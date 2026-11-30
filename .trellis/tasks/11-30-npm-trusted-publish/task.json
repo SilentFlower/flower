@@ -3,7 +3,7 @@
   "name": "npm-trusted-publish",
   "title": "npm 包经 GitHub Actions 可信发布",
   "description": "参照 flower-trellis，为 Flower 工作区 npm 包新增 tag 触发的 GitHub Actions 发布（npm OIDC Trusted Publishing），并用它发布 @flower-ai/agent-runtime 0.3.0",
-  "status": "in_progress",
+  "status": "completed",
   "dev_type": null,
   "scope": null,
   "package": "flower-code-reviewer",
@@ -11,10 +11,10 @@
   "creator": "silentflower",
   "assignee": "silentflower",
   "createdAt": "2026-11-30",
-  "completedAt": null,
+  "completedAt": "2026-11-30",
   "closeout": {
-    "status": "pending",
-    "closedAt": null,
+    "status": "closed",
+    "closedAt": "2026-11-30T11:55:29Z",
     "blockers": []
   },
   "branch": null,
@@ -1181,13 +1181,14 @@
     }
   },
   "progress": {
-    "updatedAt": "2026-11-30T11:35:59+00:00",
+    "updatedAt": "2026-11-30T11:55:29+00:00",
     "completedSteps": [
       "新增 npm 发布工作流与发布脚本，改写发版说明",
-      "0.3.0 版本准备与本机预演（check、pack、notes 通过，6 个反例被拦下）"
+      "0.3.0 版本准备与本机预演",
+      "经工作流发布 @flower-ai/agent-runtime@0.3.0 并完成验收（npm 带 provenance、仓外安装与签名校验、非 Latest Release）"
     ],
-    "partialStep": "用新流程发布 @flower-ai/agent-runtime@0.3.0",
-    "nextStep": "在 npmjs.com 为 @flower-ai/agent-runtime 配置可信发布者后，推送 tag @flower-ai/agent-runtime@0.3.0，核对 npm、provenance 与非 Latest Release",
-    "notes": "推 tag 会触发对外发布，需单独确认"
+    "partialStep": null,
+    "nextStep": "企业 sidecar 在 v25 中接入 0.3.0",
+    "notes": ""
   }
 }
