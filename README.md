@@ -65,20 +65,18 @@ npm run dev --workspace @flower-ai/flower-observer
 
 ## npm 发版检查
 
-`npm run release:verify` 构建并新打包 Reviewer 和它依赖的 Flower 工作区包，在临时本机 registry 中提供这些制品。全新的仓外目录只安装 Reviewer，使用安装出来的 `flower-review` 对合成 MR 跑正常评审，检查两条评论和 Observer 回读。Flower 包由本机 registry 提供，第三方依赖从 npm 公共 registry 获取。运行 `node --test scripts/release-verify.test.mjs` 可验证缺包、错版本和同版本制品不一致时的发布阻断。
+npm 包由 GitHub Actions 的 [npm 发布工作流](.github/workflows/npm-publish.yml) 发出：推送 `@flower-ai/<包名>@<版本>` tag 后，工作流校验、构建、测试并试装，再用 npm 可信发布（OIDC）推送到 npm，附带 provenance，最后创建不标 Latest 的 GitHub Release，说明取自该包 CHANGELOG 的本版本段落。本地不再直接发布到 npm。
 
-`npm run release` 在 Changesets 发布前检查公开 Reviewer 的当前版本是否待发。待发时，检查从目标 registry 匿名下载指定的核心 tarball，核对其 SHA-512 SRI 与本次仓外试装所用的核心 tarball 一致。同批制品还须通过正常评审。任一检查失败都会终止发布。Reviewer 的当前版本已存在于目标 registry、清单标记为 `private`，或发布访问级别为 `restricted` 时，其他包继续按原发布流程处理。
+发布一个包：
 
-当目标 registry 缺少 Reviewer 固定依赖的核心版本时，先完成本批版本准备。有待发 Changeset 时，运行 `npm run version-packages`，再用 `npm install --package-lock-only` 同步锁文件。在同一个候选工作区运行以下命令。试装通过后，`--export-core` 保存本轮实际安装的核心 tarball。`npm publish` 直接发布这份制品。随后 `npm run release` 使用仓库 `.npmrc` 中的同一 npm registry，重新核对核心匿名下载、SRI 和正常评审，再交给 Changesets 发布其余待发包。
+1. 写好 changeset 后运行 `npm run version-packages`，只让本次要发的包的 changeset 被消耗（其余可暂时移出 `.changeset/` 再放回），再用 `npm install --package-lock-only` 同步锁文件；若锁文件出现与版本无关的改动，只保留版本字段。应用对 Flower 工作区依赖使用精确版本，Changesets 升版时同步依赖声明。
+2. 本地预演：`npm run build` 后依次运行 `node scripts/npm-release.mjs check <tag>`、`pack <tag> <tarball 路径>`、`notes <tag> <输出文件>`，再提交并推送版本改动。
+3. 包第一次走这条流程前，在 npmjs.com 的包设置中添加可信发布者：仓库 `SilentFlower/flower`，工作流 `npm-publish.yml`，环境留空。
+4. 推送 tag：`git tag @flower-ai/<包名>@<版本> && git push origin @flower-ai/<包名>@<版本>`。不要用 `changeset tag`，它会给所有包的当前版本补打 tag，触发尚未准备好的包去发布。
 
-```bash
-release_dir="$(mktemp -d)" &&
-npm run release:verify -- --export-core "$release_dir/agent-runtime.tgz" &&
-npm publish "$release_dir/agent-runtime.tgz" --access public --registry https://registry.npmjs.org/ &&
-npm run release
-```
+工作流的发布前校验会拒绝：tag 版本与该包 `package.json` 不一致、私有包、已发布的版本，以及传递依赖的 `@flower-ai` 包未发布或 npm 上的内容与本地打包不一致（用户安装时拿到的依赖必须就是本次测试过的代码，此时先为该依赖升版并发布）。Reviewer 及其依赖的 Flower 工作区包随 `npm run release:verify` 的仓外试装一起验证：它在临时本机 registry 中提供这些制品，全新的仓外目录只安装 Reviewer，用安装出来的 `flower-review` 对合成 MR 跑正常评审，检查两条评论和 Observer 回读；发布的就是试装用的那份 tarball。其它包打包后在隔离目录试装，并核对入口文件。
 
-目标 registry 已有本批精确版本的核心时，直接运行 `npm run release`。Changesets 会跳过已发布的核心版本。核心包按自己的 Changeset 升版，宿主可通过 `npm install --save-exact @flower-ai/agent-runtime@0.2.0` 安装。应用对 Flower 工作区依赖使用精确版本，Changesets 升版时同步依赖声明。同步锁文件后，按同批候选版本执行试装和发布。
+工作流合入默认分支 `main` 后，可在 Actions 页面手动运行“npm 发布”预演某个 tag（只校验、构建、测试与打包，不发布）。发布前失败时删除远端 tag，修复后重打；已发布但创建 Release 失败时，手动运行 `gh release create <tag> --title <tag> --notes-file <说明文件> --latest=false` 补建。脚本测试：`node --test scripts/*.test.mjs`。宿主可通过 `npm install --save-exact @flower-ai/agent-runtime@0.3.0` 安装核心。
 
 ## v2 计划
 

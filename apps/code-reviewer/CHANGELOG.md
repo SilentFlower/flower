@@ -1,5 +1,12 @@
 # @flower-ai/flower-code-reviewer
 
+## 0.1.2
+
+### Patch Changes
+
+- Updated dependencies [4b857a4]
+  - @flower-ai/agent-runtime@0.3.0
+
 ## 0.1.1
 
 ### Patch Changes

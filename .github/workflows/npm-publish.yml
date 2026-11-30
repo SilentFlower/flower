@@ -1,0 +1,119 @@
+# npm 发布：推送 @flower-ai/<包名>@<版本> tag 时校验并以 npm 可信发布（OIDC）发出，随后创建不标 Latest 的 GitHub Release。
+#
+# 职责边界：版本号、CHANGELOG 与依赖声明由本地 `npm run version-packages` 生成、人工把关后提交，这里只负责发布。
+# 一次性前置：每个包首次走本流程前，在 npmjs.com 的包设置中把 SilentFlower/flower 与本文件（npm-publish.yml）
+# 配置为可信发布者，之后无需 NPM_TOKEN。
+# 手动触发只做预演：执行全部校验、构建、测试与打包，不发布、不建 Release。GitHub 只对默认分支上的工作流开放手动触发。
+name: npm 发布
+
+on:
+  push:
+    tags: ['@flower-ai/*@*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: '预演的 tag，例如 @flower-ai/agent-runtime@0.3.0'
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: npm-publish-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  TAG: ${{ inputs.tag || github.ref_name }}
+
+jobs:
+  verify:
+    if: github.repository == 'SilentFlower/flower'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    outputs:
+      name: ${{ steps.check.outputs.name }}
+      version: ${{ steps.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '22'
+          cache: npm
+
+      - name: 安装依赖
+        run: npm ci --ignore-scripts --no-audit --no-fund
+
+      # 依赖一致性校验要比较本地打包结果，须在构建之后运行。
+      - name: 构建
+        run: npm run build
+
+      - name: 发布前校验
+        id: check
+        run: node scripts/npm-release.mjs check "$TAG"
+
+      - name: 测试
+        run: |
+          npm test
+          node --test scripts/*.test.mjs
+
+      - name: 打包与仓外试装
+        run: node scripts/npm-release.mjs pack "$TAG" "$RUNNER_TEMP/package.tgz"
+
+      - name: 抽取变更说明
+        run: node scripts/npm-release.mjs notes "$TAG" "$RUNNER_TEMP/notes.md"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: npm-package
+          path: |
+            ${{ runner.temp }}/package.tgz
+            ${{ runner.temp }}/notes.md
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: verify
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write # 创建 GitHub Release
+      id-token: write # npm 可信发布签发短时令牌并生成 provenance
+    steps:
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '22'
+          registry-url: 'https://registry.npmjs.org'
+
+      # 可信发布要求 npm ≥ 11.5.1；固定版本，避免新 major 在 provenance 路径引入回归。
+      - name: 安装 npm 11 发布工具链
+        run: npm install -g npm@11.18.0
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: npm-package
+          path: ${{ runner.temp }}/npm-package
+
+      # 发布的是 verify 中试装通过的原始 tarball；用绝对路径，避免 npm 把相对路径当成 GitHub 简写。
+      - name: 发布到 npm
+        env:
+          NAME: ${{ needs.verify.outputs.name }}
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          set -eu
+          if [ -n "$(npm view "$NAME@$VERSION" version 2>/dev/null)" ]; then
+            echo "$NAME@$VERSION 已在 npm 上，不重复发布" >&2
+            exit 1
+          fi
+          npm publish "$RUNNER_TEMP/npm-package/package.tgz" --access public --tag latest
+
+      # Releases 页面顶部保留 Desktop 安装包，npm 包的 Release 不标为 Latest。
+      - name: 创建 GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "$TAG" \
+            --notes-file "$RUNNER_TEMP/npm-package/notes.md" --latest=false

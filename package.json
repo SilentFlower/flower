@@ -27,8 +27,7 @@
 		"test": "npm run test --workspaces --if-present",
 		"changeset": "changeset",
 		"version-packages": "changeset version",
-		"release:verify": "npm run build && node scripts/release-verify.mjs",
-		"release": "npm run build && node scripts/release-verify.mjs --publish-check && changeset publish"
+		"release:verify": "npm run build && node scripts/release-verify.mjs"
 	},
 	"devDependencies": {
 		"@biomejs/biome": "^2.3.5",
