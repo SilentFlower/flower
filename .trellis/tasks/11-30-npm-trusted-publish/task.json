@@ -1,0 +1,1193 @@
+{
+  "id": "npm-trusted-publish",
+  "name": "npm-trusted-publish",
+  "title": "npm 包经 GitHub Actions 可信发布",
+  "description": "参照 flower-trellis，为 Flower 工作区 npm 包新增 tag 触发的 GitHub Actions 发布（npm OIDC Trusted Publishing），并用它发布 @flower-ai/agent-runtime 0.3.0",
+  "status": "in_progress",
+  "dev_type": null,
+  "scope": null,
+  "package": "flower-code-reviewer",
+  "priority": "P2",
+  "creator": "silentflower",
+  "assignee": "silentflower",
+  "createdAt": "2026-11-30",
+  "completedAt": null,
+  "closeout": {
+    "status": "pending",
+    "closedAt": null,
+    "blockers": []
+  },
+  "branch": null,
+  "base_branch": "main",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [],
+  "parent": null,
+  "relatedFiles": [],
+  "notes": "",
+  "meta": {
+    "intentRouting": {
+      "autoCreated": true,
+      "createdAt": "2026-11-30T11:00:19Z",
+      "contextKey": "claude_5d8e44fe-2f7d-4b46-830d-a4c63209026f",
+      "implementationStarted": false,
+      "baseline": {
+        "head": "8b59f398fb643f23c2a9e2beb3113044c9c8d28d",
+        "status": [
+          {
+            "status": " D",
+            "path": ".changeset/agent-runtime-subagents.md"
+          },
+          {
+            "status": " M",
+            "path": ".trellis/spec/flower-desktop/frontend/workbench-contracts.md"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-24-flower-v2-desktop-ux-tier3/brief.md"
+          },
+          {
+            "status": " M",
+            "path": ".trellis/tasks/11-24-flower-v2-desktop-ux-tier3/check.jsonl"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-24-flower-v2-desktop-ux-tier3/design.md"
+          },
+          {
+            "status": " M",
+            "path": ".trellis/tasks/11-24-flower-v2-desktop-ux-tier3/implement.jsonl"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-24-flower-v2-desktop-ux-tier3/implement.md"
+          },
+          {
+            "status": " M",
+            "path": ".trellis/tasks/11-24-flower-v2-desktop-ux-tier3/prd.md"
+          },
+          {
+            "status": " M",
+            "path": ".trellis/tasks/11-24-flower-v2-desktop-ux-tier3/task.json"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-24-flower-v2-desktop-ux-tier3/verification.md"
+          },
+          {
+            "status": " M",
+            "path": ".trellis/tasks/11-24-flower-v2-desktop-ux/prd.md"
+          },
+          {
+            "status": " M",
+            "path": ".trellis/tasks/11-24-flower-v2-desktop-ux/research/cindy-qone-ux-gap.md"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-25-desktop-automation-extensions/brief.md"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-25-desktop-automation-extensions/check.jsonl"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-25-desktop-automation-extensions/design.md"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-25-desktop-automation-extensions/implement.jsonl"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-25-desktop-automation-extensions/implement.md"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-25-desktop-automation-extensions/prd.md"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-25-desktop-automation-extensions/task.json"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-25-desktop-installer-ux/brief.md"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-25-desktop-installer-ux/check.jsonl"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-25-desktop-installer-ux/design.md"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-25-desktop-installer-ux/implement.jsonl"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-25-desktop-installer-ux/implement.md"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-25-desktop-installer-ux/prd.md"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-25-desktop-installer-ux/task.json"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-25-desktop-installer-ux/verification.md"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-25-desktop-management-pages/brief.md"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-25-desktop-management-pages/check.jsonl"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-25-desktop-management-pages/design.md"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-25-desktop-management-pages/handoff.md"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-25-desktop-management-pages/implement.jsonl"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-25-desktop-management-pages/implement.md"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-25-desktop-management-pages/prd.md"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-25-desktop-management-pages/task.json"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-25-desktop-management-pages/verification.md"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-25-desktop-public-installers/brief.md"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-25-desktop-public-installers/check.jsonl"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-25-desktop-public-installers/design.md"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-25-desktop-public-installers/implement.jsonl"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-25-desktop-public-installers/implement.md"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-25-desktop-public-installers/prd.md"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-25-desktop-public-installers/task.json"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-25-desktop-public-installers/verification.md"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-25-desktop-public-release/brief.md"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-25-desktop-public-release/check.jsonl"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-25-desktop-public-release/design.md"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-25-desktop-public-release/evidence/public-assets-0.1.5.txt"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-25-desktop-public-release/evidence/public-portable-sha256.txt"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-25-desktop-public-release/evidence/windows-0.1.4-to-0.1.5.txt"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-25-desktop-public-release/implement.jsonl"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-25-desktop-public-release/implement.md"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-25-desktop-public-release/mac-handoff-result.md"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-25-desktop-public-release/mac-handoff.md"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-25-desktop-public-release/prd.md"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-25-desktop-public-release/preview-files.txt"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-25-desktop-public-release/task.json"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-25-desktop-public-release/verification.md"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-25-desktop-tray-icon/brief.md"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-25-desktop-tray-icon/check.jsonl"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-25-desktop-tray-icon/design.md"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-25-desktop-tray-icon/implement.jsonl"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-25-desktop-tray-icon/implement.md"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-25-desktop-tray-icon/prd.md"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-25-desktop-tray-icon/task.json"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-25-desktop-tray-icon/verification.md"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-25-desktop-workbench-automation/brief.md"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-25-desktop-workbench-automation/check.jsonl"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-25-desktop-workbench-automation/design.md"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-25-desktop-workbench-automation/handoff.md"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-25-desktop-workbench-automation/implement.jsonl"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-25-desktop-workbench-automation/implement.md"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-25-desktop-workbench-automation/prd.md"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-25-desktop-workbench-automation/task.json"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-25-desktop-workbench-automation/verification.md"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-25-desktop-workbench-panels/brief.md"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-25-desktop-workbench-panels/check.jsonl"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-25-desktop-workbench-panels/design.md"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-25-desktop-workbench-panels/implement.jsonl"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-25-desktop-workbench-panels/implement.md"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-25-desktop-workbench-panels/prd.md"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-25-desktop-workbench-panels/task.json"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-30-agent-runtime-subagent/check.jsonl"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-30-agent-runtime-subagent/implement.jsonl"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-30-agent-runtime-subagent/prd.md"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-30-agent-runtime-subagent/research/subagent-landscape.md"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-30-agent-runtime-subagent/task.json"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-30-subagent-desktop/check.jsonl"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-30-subagent-desktop/implement.jsonl"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-30-subagent-desktop/prd.md"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-30-subagent-desktop/task.json"
+          },
+          {
+            "status": " M",
+            "path": "README.md"
+          },
+          {
+            "status": " M",
+            "path": "apps/code-reviewer/CHANGELOG.md"
+          },
+          {
+            "status": " M",
+            "path": "apps/code-reviewer/package.json"
+          },
+          {
+            "status": " M",
+            "path": "apps/desktop/CHANGELOG.md"
+          },
+          {
+            "status": " M",
+            "path": "apps/desktop/package.json"
+          },
+          {
+            "status": " M",
+            "path": "package-lock.json"
+          },
+          {
+            "status": " M",
+            "path": "packages/agent-runtime/CHANGELOG.md"
+          },
+          {
+            "status": " M",
+            "path": "packages/agent-runtime/package.json"
+          }
+        ],
+        "repositories": [
+          {
+            "root": ".",
+            "head": "8b59f398fb643f23c2a9e2beb3113044c9c8d28d",
+            "status": [
+              {
+                "status": " D",
+                "path": ".changeset/agent-runtime-subagents.md"
+              },
+              {
+                "status": " M",
+                "path": ".trellis/spec/flower-desktop/frontend/workbench-contracts.md"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-24-flower-v2-desktop-ux-tier3/brief.md"
+              },
+              {
+                "status": " M",
+                "path": ".trellis/tasks/11-24-flower-v2-desktop-ux-tier3/check.jsonl"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-24-flower-v2-desktop-ux-tier3/design.md"
+              },
+              {
+                "status": " M",
+                "path": ".trellis/tasks/11-24-flower-v2-desktop-ux-tier3/implement.jsonl"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-24-flower-v2-desktop-ux-tier3/implement.md"
+              },
+              {
+                "status": " M",
+                "path": ".trellis/tasks/11-24-flower-v2-desktop-ux-tier3/prd.md"
+              },
+              {
+                "status": " M",
+                "path": ".trellis/tasks/11-24-flower-v2-desktop-ux-tier3/task.json"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-24-flower-v2-desktop-ux-tier3/verification.md"
+              },
+              {
+                "status": " M",
+                "path": ".trellis/tasks/11-24-flower-v2-desktop-ux/prd.md"
+              },
+              {
+                "status": " M",
+                "path": ".trellis/tasks/11-24-flower-v2-desktop-ux/research/cindy-qone-ux-gap.md"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-25-desktop-automation-extensions/brief.md"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-25-desktop-automation-extensions/check.jsonl"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-25-desktop-automation-extensions/design.md"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-25-desktop-automation-extensions/implement.jsonl"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-25-desktop-automation-extensions/implement.md"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-25-desktop-automation-extensions/prd.md"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-25-desktop-automation-extensions/task.json"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-25-desktop-installer-ux/brief.md"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-25-desktop-installer-ux/check.jsonl"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-25-desktop-installer-ux/design.md"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-25-desktop-installer-ux/implement.jsonl"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-25-desktop-installer-ux/implement.md"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-25-desktop-installer-ux/prd.md"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-25-desktop-installer-ux/task.json"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-25-desktop-installer-ux/verification.md"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-25-desktop-management-pages/brief.md"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-25-desktop-management-pages/check.jsonl"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-25-desktop-management-pages/design.md"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-25-desktop-management-pages/handoff.md"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-25-desktop-management-pages/implement.jsonl"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-25-desktop-management-pages/implement.md"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-25-desktop-management-pages/prd.md"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-25-desktop-management-pages/task.json"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-25-desktop-management-pages/verification.md"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-25-desktop-public-installers/brief.md"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-25-desktop-public-installers/check.jsonl"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-25-desktop-public-installers/design.md"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-25-desktop-public-installers/implement.jsonl"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-25-desktop-public-installers/implement.md"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-25-desktop-public-installers/prd.md"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-25-desktop-public-installers/task.json"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-25-desktop-public-installers/verification.md"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-25-desktop-public-release/brief.md"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-25-desktop-public-release/check.jsonl"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-25-desktop-public-release/design.md"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-25-desktop-public-release/evidence/public-assets-0.1.5.txt"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-25-desktop-public-release/evidence/public-portable-sha256.txt"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-25-desktop-public-release/evidence/windows-0.1.4-to-0.1.5.txt"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-25-desktop-public-release/implement.jsonl"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-25-desktop-public-release/implement.md"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-25-desktop-public-release/mac-handoff-result.md"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-25-desktop-public-release/mac-handoff.md"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-25-desktop-public-release/prd.md"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-25-desktop-public-release/preview-files.txt"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-25-desktop-public-release/task.json"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-25-desktop-public-release/verification.md"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-25-desktop-tray-icon/brief.md"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-25-desktop-tray-icon/check.jsonl"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-25-desktop-tray-icon/design.md"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-25-desktop-tray-icon/implement.jsonl"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-25-desktop-tray-icon/implement.md"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-25-desktop-tray-icon/prd.md"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-25-desktop-tray-icon/task.json"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-25-desktop-tray-icon/verification.md"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-25-desktop-workbench-automation/brief.md"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-25-desktop-workbench-automation/check.jsonl"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-25-desktop-workbench-automation/design.md"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-25-desktop-workbench-automation/handoff.md"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-25-desktop-workbench-automation/implement.jsonl"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-25-desktop-workbench-automation/implement.md"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-25-desktop-workbench-automation/prd.md"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-25-desktop-workbench-automation/task.json"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-25-desktop-workbench-automation/verification.md"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-25-desktop-workbench-panels/brief.md"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-25-desktop-workbench-panels/check.jsonl"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-25-desktop-workbench-panels/design.md"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-25-desktop-workbench-panels/implement.jsonl"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-25-desktop-workbench-panels/implement.md"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-25-desktop-workbench-panels/prd.md"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-25-desktop-workbench-panels/task.json"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-30-agent-runtime-subagent/check.jsonl"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-30-agent-runtime-subagent/implement.jsonl"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-30-agent-runtime-subagent/prd.md"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-30-agent-runtime-subagent/research/subagent-landscape.md"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-30-agent-runtime-subagent/task.json"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-30-subagent-desktop/check.jsonl"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-30-subagent-desktop/implement.jsonl"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-30-subagent-desktop/prd.md"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-30-subagent-desktop/task.json"
+              },
+              {
+                "status": " M",
+                "path": "README.md"
+              },
+              {
+                "status": " M",
+                "path": "apps/code-reviewer/CHANGELOG.md"
+              },
+              {
+                "status": " M",
+                "path": "apps/code-reviewer/package.json"
+              },
+              {
+                "status": " M",
+                "path": "apps/desktop/CHANGELOG.md"
+              },
+              {
+                "status": " M",
+                "path": "apps/desktop/package.json"
+              },
+              {
+                "status": " M",
+                "path": "package-lock.json"
+              },
+              {
+                "status": " M",
+                "path": "packages/agent-runtime/CHANGELOG.md"
+              },
+              {
+                "status": " M",
+                "path": "packages/agent-runtime/package.json"
+              }
+            ],
+            "worktreeDiffSha256": "2a84516f62b1a13f9cdb3f644f92f14c42513a798ed0e2b74423a9555b66bf8e",
+            "indexDiffSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "untracked": [
+              {
+                "path": ".trellis/tasks/11-24-flower-v2-desktop-ux-tier3/brief.md",
+                "sha256": "a1c77058f171cac7191ffd232ba5bca5e1e0208929f4f8ac482d8a3a43a73080"
+              },
+              {
+                "path": ".trellis/tasks/11-24-flower-v2-desktop-ux-tier3/design.md",
+                "sha256": "873d69f9e150cd99480e87e583c429d0f913eab5b2d72a13fc067739f24f255c"
+              },
+              {
+                "path": ".trellis/tasks/11-24-flower-v2-desktop-ux-tier3/implement.md",
+                "sha256": "86b081f5ae930004b170363d98f3571f582cef167531ab8837e95de3bd1b3a2e"
+              },
+              {
+                "path": ".trellis/tasks/11-24-flower-v2-desktop-ux-tier3/verification.md",
+                "sha256": "bb268b3a984d30b1fadf5e11038e228fe5ab2b4ebf244a298171c09bca39e71f"
+              },
+              {
+                "path": ".trellis/tasks/11-25-desktop-automation-extensions/brief.md",
+                "sha256": "878bba59752fd56eb509261c8cd57e4231ed5811f6568bcc8e1c3cacd9bdc362"
+              },
+              {
+                "path": ".trellis/tasks/11-25-desktop-automation-extensions/check.jsonl",
+                "sha256": "f4dc4777fcd367601936a1a05cc9988c8194be60076bdf37bafab41862da87c4"
+              },
+              {
+                "path": ".trellis/tasks/11-25-desktop-automation-extensions/design.md",
+                "sha256": "fcf65ab868a62099b7dc5e072aa54b54c5b691e1dbb0f0e763dc2864cd526ef6"
+              },
+              {
+                "path": ".trellis/tasks/11-25-desktop-automation-extensions/implement.jsonl",
+                "sha256": "f4dc4777fcd367601936a1a05cc9988c8194be60076bdf37bafab41862da87c4"
+              },
+              {
+                "path": ".trellis/tasks/11-25-desktop-automation-extensions/implement.md",
+                "sha256": "7689aea6b0b8029ceda27f6d21d6e799647943f12408aa40bfc00888fa400db0"
+              },
+              {
+                "path": ".trellis/tasks/11-25-desktop-automation-extensions/prd.md",
+                "sha256": "6185e16dc15d9a866c2df03327cd418a4435cbc189180531f2c2dbb0bd064d2e"
+              },
+              {
+                "path": ".trellis/tasks/11-25-desktop-automation-extensions/task.json",
+                "sha256": "048b097318d3f631a87ca642123fc6c01af8ba3862533ee510c4e24652452302"
+              },
+              {
+                "path": ".trellis/tasks/11-25-desktop-installer-ux/brief.md",
+                "sha256": "5ddd89110b7a0e260fd2b0426b42eb592ec452ec08d0d7f1eac947a535c897cf"
+              },
+              {
+                "path": ".trellis/tasks/11-25-desktop-installer-ux/check.jsonl",
+                "sha256": "40dabff4b3e0949c79f6dbbbec55ba4d8eb31ab989ba5c77786bf2c951c88b92"
+              },
+              {
+                "path": ".trellis/tasks/11-25-desktop-installer-ux/design.md",
+                "sha256": "5058ccf5bf4c6417ab9a55a03eec075f6a0eed76986824075b094ba51770e781"
+              },
+              {
+                "path": ".trellis/tasks/11-25-desktop-installer-ux/implement.jsonl",
+                "sha256": "40dabff4b3e0949c79f6dbbbec55ba4d8eb31ab989ba5c77786bf2c951c88b92"
+              },
+              {
+                "path": ".trellis/tasks/11-25-desktop-installer-ux/implement.md",
+                "sha256": "681292af4340915bf3045fa3dd29f406a8efc1347318b18ca07e070a4d987b13"
+              },
+              {
+                "path": ".trellis/tasks/11-25-desktop-installer-ux/prd.md",
+                "sha256": "5ddd89110b7a0e260fd2b0426b42eb592ec452ec08d0d7f1eac947a535c897cf"
+              },
+              {
+                "path": ".trellis/tasks/11-25-desktop-installer-ux/task.json",
+                "sha256": "c0c61b3e4a7e4111ea271026e1b99dd6aaa74cde8fd6d45d92f43686eb66e123"
+              },
+              {
+                "path": ".trellis/tasks/11-25-desktop-installer-ux/verification.md",
+                "sha256": "4de23dc41246a48df3b90aba0ffcfc6adb4e02c05156d1beabc0ab62b4aa2682"
+              },
+              {
+                "path": ".trellis/tasks/11-25-desktop-management-pages/brief.md",
+                "sha256": "39a91007f08068fc9b57fb79f9058bfec1c97da1c5df3609d9667aa971ab2065"
+              },
+              {
+                "path": ".trellis/tasks/11-25-desktop-management-pages/check.jsonl",
+                "sha256": "40dabff4b3e0949c79f6dbbbec55ba4d8eb31ab989ba5c77786bf2c951c88b92"
+              },
+              {
+                "path": ".trellis/tasks/11-25-desktop-management-pages/design.md",
+                "sha256": "f9b22cde85755723ffe22cda911aeaf692eaf1a6cbda6f8c65111ed46feba2df"
+              },
+              {
+                "path": ".trellis/tasks/11-25-desktop-management-pages/handoff.md",
+                "sha256": "ab9748ae3fdc41d6a7b2326528892a113247a883f5c9b3937c1ec8a1d02a1dd7"
+              },
+              {
+                "path": ".trellis/tasks/11-25-desktop-management-pages/implement.jsonl",
+                "sha256": "40dabff4b3e0949c79f6dbbbec55ba4d8eb31ab989ba5c77786bf2c951c88b92"
+              },
+              {
+                "path": ".trellis/tasks/11-25-desktop-management-pages/implement.md",
+                "sha256": "65cbf786e50e9f0ed9dfcfa3f7341f5a868f192dbd45080e8f6cd5ed679ec27e"
+              },
+              {
+                "path": ".trellis/tasks/11-25-desktop-management-pages/prd.md",
+                "sha256": "16a26aa8c006dceb5d4e52becf863b38a580c707ee854916188430bbd60e851a"
+              },
+              {
+                "path": ".trellis/tasks/11-25-desktop-management-pages/task.json",
+                "sha256": "4751f6aa7f2237bed80c490270181ad7a49202b0db938c7393cd2c62313cb634"
+              },
+              {
+                "path": ".trellis/tasks/11-25-desktop-management-pages/verification.md",
+                "sha256": "bad3560d0f9723041a3e422bc4b23d9eec1af40c466c162e74c83999f1dd6ee8"
+              },
+              {
+                "path": ".trellis/tasks/11-25-desktop-public-installers/brief.md",
+                "sha256": "7a70f5bf97f3f622d6119a1a3b7b0b9d0d6edbef5842c2cbcd741efcc33e0720"
+              },
+              {
+                "path": ".trellis/tasks/11-25-desktop-public-installers/check.jsonl",
+                "sha256": "40dabff4b3e0949c79f6dbbbec55ba4d8eb31ab989ba5c77786bf2c951c88b92"
+              },
+              {
+                "path": ".trellis/tasks/11-25-desktop-public-installers/design.md",
+                "sha256": "807e47fe6eeb05bec9092cbfc99caa14eeb362ba692885bebab09a757c7f24dc"
+              },
+              {
+                "path": ".trellis/tasks/11-25-desktop-public-installers/implement.jsonl",
+                "sha256": "40dabff4b3e0949c79f6dbbbec55ba4d8eb31ab989ba5c77786bf2c951c88b92"
+              },
+              {
+                "path": ".trellis/tasks/11-25-desktop-public-installers/implement.md",
+                "sha256": "f0f1fe784bfdbf53c7f9635dca5dc1e0af1e59996fad7a54fb31f00ab0f36f7b"
+              },
+              {
+                "path": ".trellis/tasks/11-25-desktop-public-installers/prd.md",
+                "sha256": "7a70f5bf97f3f622d6119a1a3b7b0b9d0d6edbef5842c2cbcd741efcc33e0720"
+              },
+              {
+                "path": ".trellis/tasks/11-25-desktop-public-installers/task.json",
+                "sha256": "1f151435898f364207a37efabb928f78b698d5c457553bdcba9ce1a6efa6aabb"
+              },
+              {
+                "path": ".trellis/tasks/11-25-desktop-public-installers/verification.md",
+                "sha256": "cbad63a40fcf2e0222acd1ebda70f3fa960a3ec8a46912b0e740ea68119bc419"
+              },
+              {
+                "path": ".trellis/tasks/11-25-desktop-public-release/brief.md",
+                "sha256": "6fa84efc64f5e8eb3aec883887c3f7f6e5f77c31817066321826fd9f53514d7f"
+              },
+              {
+                "path": ".trellis/tasks/11-25-desktop-public-release/check.jsonl",
+                "sha256": "40dabff4b3e0949c79f6dbbbec55ba4d8eb31ab989ba5c77786bf2c951c88b92"
+              },
+              {
+                "path": ".trellis/tasks/11-25-desktop-public-release/design.md",
+                "sha256": "559ea616ef969a02851ce3bf103f9e6e577bba5dad148854875f87b56c3ecbee"
+              },
+              {
+                "path": ".trellis/tasks/11-25-desktop-public-release/evidence/public-assets-0.1.5.txt",
+                "sha256": "e613ef5ec72be64b0338cc8b947e33a62471eab568d57a1a05ba8369c5891dc3"
+              },
+              {
+                "path": ".trellis/tasks/11-25-desktop-public-release/evidence/public-portable-sha256.txt",
+                "sha256": "faecf0fdef26e7d8af0a8b8d8712e46a5de558494cd76467c051c1396865de71"
+              },
+              {
+                "path": ".trellis/tasks/11-25-desktop-public-release/evidence/windows-0.1.4-to-0.1.5.txt",
+                "sha256": "f96a5e8209d985973d017232c33ebc805612739e3954cb5dc2ecc492570ebd08"
+              },
+              {
+                "path": ".trellis/tasks/11-25-desktop-public-release/implement.jsonl",
+                "sha256": "40dabff4b3e0949c79f6dbbbec55ba4d8eb31ab989ba5c77786bf2c951c88b92"
+              },
+              {
+                "path": ".trellis/tasks/11-25-desktop-public-release/implement.md",
+                "sha256": "193a870983fcd20ac54f37d85b1f2ad083409ab2284b4851dcc336b6b76ccf64"
+              },
+              {
+                "path": ".trellis/tasks/11-25-desktop-public-release/mac-handoff-result.md",
+                "sha256": "b10d82c59f7fe7132751155a73b8ab8fc27b2c976da13f6a2104e66ddf53b284"
+              },
+              {
+                "path": ".trellis/tasks/11-25-desktop-public-release/mac-handoff.md",
+                "sha256": "e5cab77476f5db69ae50386d0b671bcbac5573e84bf43d009dcb786270766f7e"
+              },
+              {
+                "path": ".trellis/tasks/11-25-desktop-public-release/prd.md",
+                "sha256": "1cd983578ad8ca5d88a3574ee8b35bd278a138fd490a4ffb27740e4fcc023769"
+              },
+              {
+                "path": ".trellis/tasks/11-25-desktop-public-release/preview-files.txt",
+                "sha256": "dc72ea5c122ecb7ec01c9e92404aa0a83ee3919797a62b46a4258f4b19a61174"
+              },
+              {
+                "path": ".trellis/tasks/11-25-desktop-public-release/task.json",
+                "sha256": "1e1f8dba9b66bac89f7cef91b7c9bd51bd0727747817a5ee900abbc079ff6d8d"
+              },
+              {
+                "path": ".trellis/tasks/11-25-desktop-public-release/verification.md",
+                "sha256": "017352fd92b033a33fb671cff67835c3825ea56741f4c23693055d92f7cbb9ab"
+              },
+              {
+                "path": ".trellis/tasks/11-25-desktop-tray-icon/brief.md",
+                "sha256": "bc546bd5511f42b0406034148959f96c43028d6c7914efee156868153f57f953"
+              },
+              {
+                "path": ".trellis/tasks/11-25-desktop-tray-icon/check.jsonl",
+                "sha256": "40dabff4b3e0949c79f6dbbbec55ba4d8eb31ab989ba5c77786bf2c951c88b92"
+              },
+              {
+                "path": ".trellis/tasks/11-25-desktop-tray-icon/design.md",
+                "sha256": "949a5a3e145574335b72d898fcfabffc4617a8c15a0f2bcd2b874a75a460a10f"
+              },
+              {
+                "path": ".trellis/tasks/11-25-desktop-tray-icon/implement.jsonl",
+                "sha256": "40dabff4b3e0949c79f6dbbbec55ba4d8eb31ab989ba5c77786bf2c951c88b92"
+              },
+              {
+                "path": ".trellis/tasks/11-25-desktop-tray-icon/implement.md",
+                "sha256": "5089e0c42f8c45f386c6444257c2bc07b914e93460a3862e7713eba1b609360c"
+              },
+              {
+                "path": ".trellis/tasks/11-25-desktop-tray-icon/prd.md",
+                "sha256": "4bccae90da0ba1fea6559ca7e33a5328106ab22bee005c88cc337966dca12529"
+              },
+              {
+                "path": ".trellis/tasks/11-25-desktop-tray-icon/task.json",
+                "sha256": "417b062626be5e077897237751d3f3ce783383526e34d865d889829ea4f3096a"
+              },
+              {
+                "path": ".trellis/tasks/11-25-desktop-tray-icon/verification.md",
+                "sha256": "e45cd9349ecdf8a9f82a6eb2cf2c9695fc74f3c38b6fab5f028c6d0056b54d8d"
+              },
+              {
+                "path": ".trellis/tasks/11-25-desktop-workbench-automation/brief.md",
+                "sha256": "d6cde421ae02cc47eafb55d19ef06451c00e2613195341b52cbcff85db002dca"
+              },
+              {
+                "path": ".trellis/tasks/11-25-desktop-workbench-automation/check.jsonl",
+                "sha256": "f4dc4777fcd367601936a1a05cc9988c8194be60076bdf37bafab41862da87c4"
+              },
+              {
+                "path": ".trellis/tasks/11-25-desktop-workbench-automation/design.md",
+                "sha256": "be9cbc4aa672a5c2b6c8f58cf4037f574ae35dbd9eb64f465497d8b45a5d2c05"
+              },
+              {
+                "path": ".trellis/tasks/11-25-desktop-workbench-automation/handoff.md",
+                "sha256": "a68d36298e1e654c7170223df1d249ceee204baa2c87e9e64db9f9aae72ee4fc"
+              },
+              {
+                "path": ".trellis/tasks/11-25-desktop-workbench-automation/implement.jsonl",
+                "sha256": "f4dc4777fcd367601936a1a05cc9988c8194be60076bdf37bafab41862da87c4"
+              },
+              {
+                "path": ".trellis/tasks/11-25-desktop-workbench-automation/implement.md",
+                "sha256": "3ae3b2702acbcf46fea6b4629a4fbb0aa42ec7f536ae80683d8fce53c7bbe3ee"
+              },
+              {
+                "path": ".trellis/tasks/11-25-desktop-workbench-automation/prd.md",
+                "sha256": "f44dbe889b09731c0f4d5c3f95ceafa4ffa69f936a45b3996acff8ca82896086"
+              },
+              {
+                "path": ".trellis/tasks/11-25-desktop-workbench-automation/task.json",
+                "sha256": "e4407a79d74eadf2cf6637c6f9221ff25a5ed8da5048c00c43e6f887fce4e67b"
+              },
+              {
+                "path": ".trellis/tasks/11-25-desktop-workbench-automation/verification.md",
+                "sha256": "53c7d4304d8e469153f5d9146f7ac4503724420734c287b223ff952fffdab6f5"
+              },
+              {
+                "path": ".trellis/tasks/11-25-desktop-workbench-panels/brief.md",
+                "sha256": "1b1e104e3bb2d5e5e898b54aa074994ac0d38ccfa471a26beea639c1f21c60ca"
+              },
+              {
+                "path": ".trellis/tasks/11-25-desktop-workbench-panels/check.jsonl",
+                "sha256": "f4dc4777fcd367601936a1a05cc9988c8194be60076bdf37bafab41862da87c4"
+              },
+              {
+                "path": ".trellis/tasks/11-25-desktop-workbench-panels/design.md",
+                "sha256": "56190414f3f410471d7d3e42412c3317ba2dc8948e5dd895ada2afb29be79981"
+              },
+              {
+                "path": ".trellis/tasks/11-25-desktop-workbench-panels/implement.jsonl",
+                "sha256": "f4dc4777fcd367601936a1a05cc9988c8194be60076bdf37bafab41862da87c4"
+              },
+              {
+                "path": ".trellis/tasks/11-25-desktop-workbench-panels/implement.md",
+                "sha256": "8c4dad1ea358b6cfa1a59759e911ce6ce9c253d4c666f5865685e15f98f83f0d"
+              },
+              {
+                "path": ".trellis/tasks/11-25-desktop-workbench-panels/prd.md",
+                "sha256": "f04b06d87a131ed2fd324a643f2117b91e73715d36f4427072291e95b6e61d2e"
+              },
+              {
+                "path": ".trellis/tasks/11-25-desktop-workbench-panels/task.json",
+                "sha256": "80a1cd6ebd06d9fa81749e1c5c2678178a42d2ca3c805d3ecd63aba705f0345d"
+              },
+              {
+                "path": ".trellis/tasks/11-30-agent-runtime-subagent/check.jsonl",
+                "sha256": "40dabff4b3e0949c79f6dbbbec55ba4d8eb31ab989ba5c77786bf2c951c88b92"
+              },
+              {
+                "path": ".trellis/tasks/11-30-agent-runtime-subagent/implement.jsonl",
+                "sha256": "40dabff4b3e0949c79f6dbbbec55ba4d8eb31ab989ba5c77786bf2c951c88b92"
+              },
+              {
+                "path": ".trellis/tasks/11-30-agent-runtime-subagent/prd.md",
+                "sha256": "642a4f018dca0ebf23be577e2daaaaecd792e3e7f90bdf54bf969b1460a6e87d"
+              },
+              {
+                "path": ".trellis/tasks/11-30-agent-runtime-subagent/research/subagent-landscape.md",
+                "sha256": "60ef34b12b4f6a39fe109cca74a932c91344227fb3f556dc61274306c4414e0e"
+              },
+              {
+                "path": ".trellis/tasks/11-30-agent-runtime-subagent/task.json",
+                "sha256": "eb00e2ab12727a7dbc54e7faf060b700c1a6fdbee76ffd90ad06ba7707a96f2c"
+              },
+              {
+                "path": ".trellis/tasks/11-30-subagent-desktop/check.jsonl",
+                "sha256": "40dabff4b3e0949c79f6dbbbec55ba4d8eb31ab989ba5c77786bf2c951c88b92"
+              },
+              {
+                "path": ".trellis/tasks/11-30-subagent-desktop/implement.jsonl",
+                "sha256": "40dabff4b3e0949c79f6dbbbec55ba4d8eb31ab989ba5c77786bf2c951c88b92"
+              },
+              {
+                "path": ".trellis/tasks/11-30-subagent-desktop/prd.md",
+                "sha256": "6b2a113c18385c26d8c91ce6d93b1617330bb9476393b8ac76565022ab632cb3"
+              },
+              {
+                "path": ".trellis/tasks/11-30-subagent-desktop/task.json",
+                "sha256": "7c7ecc759341995a0c0958074fc0132dd9ac9b8153af2d55f95b61649943b95f"
+              }
+            ],
+            "conflicts": [],
+            "integration": [],
+            "fingerprint": "fa986a3e1162117f801fe556a4cefa9ec0f35bc21fdfbe5834acc5acbf694481"
+          }
+        ],
+        "fingerprint": "83693974e295ab58cc29965febfc5ced78b320c663e5f0af7cf209f7d43af9c8"
+      }
+    }
+  },
+  "progress": {
+    "updatedAt": "2026-11-30T11:35:59+00:00",
+    "completedSteps": [
+      "新增 npm 发布工作流与发布脚本，改写发版说明",
+      "0.3.0 版本准备与本机预演（check、pack、notes 通过，6 个反例被拦下）"
+    ],
+    "partialStep": "用新流程发布 @flower-ai/agent-runtime@0.3.0",
+    "nextStep": "在 npmjs.com 为 @flower-ai/agent-runtime 配置可信发布者后，推送 tag @flower-ai/agent-runtime@0.3.0，核对 npm、provenance 与非 Latest Release",
+    "notes": "推 tag 会触发对外发布，需单独确认"
+  }
+}

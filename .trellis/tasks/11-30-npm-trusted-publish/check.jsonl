@@ -1,0 +1,2 @@
+{"file": ".trellis/spec/flower-desktop/frontend/public-release.md", "reason": "核对新工作流与现有发布工作流的约定一致（权限最小化、固定 SHA、tag 规则）"}
+{"file": ".trellis/spec/agent-runtime/backend/index.md", "reason": "核对发布前验证覆盖运行时、code-reviewer 与 Desktop 测试"}
