@@ -1,0 +1,42 @@
+{
+  "id": "subagent-runtime",
+  "name": "subagent-runtime",
+  "title": "运行时子代理能力",
+  "description": "在 @flower-ai/agent-runtime 内实现 C 档子代理：前台、请求内异步、后台常驻、控制、fork、按子代理选模型，测试宿主验证后发版",
+  "status": "completed",
+  "dev_type": null,
+  "scope": null,
+  "package": "agent-runtime",
+  "priority": "P2",
+  "creator": "silentflower",
+  "assignee": "silentflower",
+  "createdAt": "2026-11-30",
+  "completedAt": "2026-11-30",
+  "closeout": {
+    "status": "closed",
+    "closedAt": "2026-11-30T10:25:28Z",
+    "blockers": []
+  },
+  "branch": null,
+  "base_branch": "main",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [],
+  "parent": "11-30-agent-runtime-subagent",
+  "relatedFiles": [],
+  "notes": "",
+  "meta": {},
+  "progress": {
+    "updatedAt": "2026-11-30T10:25:28+00:00",
+    "completedSteps": [
+      "运行时子代理实现（三种方式、控制、fork、按子代理选模型、宿主端口）",
+      "测试与 Check-All（CHK-001、CHK-002 已修复并重检）",
+      "规范 subagents.md 与 changeset"
+    ],
+    "partialStep": null,
+    "nextStep": "另行确认后发布运行时新版本，随后规划 Desktop 子代理接入（11-30-subagent-desktop）",
+    "notes": "npm 发布按 README 发版检查执行，需单独确认"
+  }
+}

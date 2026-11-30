@@ -1,0 +1,4 @@
+{"file": ".trellis/spec/agent-runtime/backend/index.md", "reason": "共享运行时模块职责、构建方式与改动前检查清单"}
+{"file": ".trellis/spec/agent-runtime/backend/event-persistence.md", "reason": "事件整份提交、可选字段与不新增事件种类的约束，子会话持久化须遵守"}
+{"file": ".trellis/tasks/11-30-agent-runtime-subagent/research/subagent-landscape.md", "reason": "Cindy、QoneAgent、小仙与 pi-subagents 的工具契约、上限与结果回送参考"}
+{"file": ".trellis/spec/guides/index.md", "reason": "共享编码与验证准则"}
