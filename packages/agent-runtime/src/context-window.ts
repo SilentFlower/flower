@@ -37,7 +37,7 @@ export function modelMessages(history: readonly AgentMessage[]): Message[] {
 			return [user];
 		}
 		if (supported(message)) return [message];
-		return message.role === "flowerToolReceipt"
+		return message.role === "flowerToolReceipt" || message.role === "flowerSubagentResult"
 			? [{ role: "user", timestamp: message.timestamp, content: message.content }]
 			: [];
 	});
@@ -172,6 +172,23 @@ function summaryRecord(message: Message): string {
 			? `工具 ${message.toolName} (${message.toolCallId}) ${message.isError ? "失败" : "完成"}`
 			: message.role;
 	return `[${role}]\n${content}\n`;
+}
+
+/**
+ * 按检查点投影模型可见的对话，逐条渲染为文本，供子代理带父对话快照时裁剪。不含系统消息与思考内容。
+ * @param history 完整归档消息
+ * @param checkpoint 当前检查点
+ * @returns 时间顺序的文本记录，以及最后一条用户记录的位置（没有时为 -1）
+ */
+export function transcriptRecords(
+	history: readonly AgentMessage[],
+	checkpoint?: ContextCheckpoint,
+): { records: string[]; lastUser: number } {
+	const context = split(normalizeContext({ messages: modelMessages(history) }));
+	const body = project(context, validCheckpoint(checkpoint, context.body.length)).filter(
+		(message) => message.role !== "system",
+	);
+	return { records: body.map(summaryRecord), lastUser: lastUser(body) };
 }
 
 function batchEnd(text: string, start: number, budget: number): number {

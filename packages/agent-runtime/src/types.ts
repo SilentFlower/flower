@@ -19,7 +19,97 @@ export interface SessionScope {
 	readonly host: string;
 	readonly subject: RuntimeSubject;
 	readonly sessionId: string;
+	/** 子会话与父会话的关联；仅子会话有，宿主据此按角色授权。 */
+	readonly parent?: SubagentLink;
 }
+
+/** 子代理的运行方式：前台等待、本次请求结束前收回、或比父请求活得更久。 */
+export type SubagentMode = "foreground" | "async" | "background";
+
+/** 子会话与父会话的关联，由运行时生成并持久化。 */
+export interface SubagentLink {
+	/** 父会话。 */
+	readonly sessionId: string;
+	/** 派发批次，一次 subagent 工具调用对应一个批次。 */
+	readonly runId: string;
+	/** 派发它的父会话工具调用。 */
+	readonly toolCallId: string;
+	/** 子会话 ID，也是批次内的子任务标识。 */
+	readonly childId: string;
+	/** 宿主声明的角色名。 */
+	readonly role: string;
+	/** 显式指定的模型 ID；缺省沿用父会话模型。 */
+	readonly model?: string;
+}
+
+/** 宿主声明的子代理角色。提示词与工具由宿主在授权子会话时按角色装配。 */
+export interface SubagentRole {
+	readonly name: string;
+	readonly description: string;
+}
+
+/** 子代理上限。宿主只能调低默认值，超时可在允许范围内设默认。 */
+export interface SubagentLimits {
+	/** 单次派发的子任务数。 */
+	readonly maxTasks: number;
+	/** 同一父会话同时运行的子会话数，超出的排队。 */
+	readonly maxConcurrent: number;
+	/** 单个结果返回给模型的字符数。 */
+	readonly maxResultChars: number;
+	/** 一次返回或一次回送的合计字符数。 */
+	readonly maxTotalResultChars: number;
+	/** 单批整体超时秒数。 */
+	readonly timeoutSeconds: number;
+	/** fork 父对话快照的字符数。 */
+	readonly forkChars: number;
+}
+
+/** 父会话授权上开启子代理。缺省时不提供子代理工具。 */
+export interface SubagentPolicy {
+	readonly roles: readonly SubagentRole[];
+	/** 允许的运行方式，缺省为前台与请求内异步。 */
+	readonly modes?: readonly SubagentMode[];
+	/** 是否允许带父对话快照，缺省不允许。 */
+	readonly fork?: boolean;
+	/** 允许显式指定的模型 ID；缺省只能沿用父会话模型。 */
+	readonly models?: readonly string[];
+	readonly limits?: Partial<SubagentLimits>;
+}
+
+/** 子代理当前一轮的状态。 */
+export type SubagentStatus = "queued" | "running" | "succeeded" | "failed" | "cancelled" | "interrupted" | "timed_out";
+
+/** 父会话快照中的子代理记录。 */
+export interface SubagentRecord {
+	link: SubagentLink;
+	title?: string;
+	/** 派发时的任务原文。 */
+	task: string;
+	mode: SubagentMode;
+	status: SubagentStatus;
+	/** 发起当前一轮的父请求；续跑时更新。 */
+	requestId: string;
+	/** 结果是否已交给父会话模型。 */
+	delivered: boolean;
+	/** 创建时刻，毫秒时间戳。 */
+	createdAt: number;
+	/** 当前一轮结束时刻，毫秒时间戳。 */
+	endedAt?: number;
+	/** 子会话最后一条回复正文，按单个结果上限截断。 */
+	result?: string;
+	failure?: RuntimeFailure;
+}
+
+/** 宿主与模型共用的子代理控制。不指定批次与子任务时作用于该父会话的全部子代理。 */
+export type SubagentControl = {
+	readonly runId?: string;
+	readonly childId?: string;
+} & (
+	| { readonly action: "stop" }
+	| { readonly action: "steer"; readonly steerId: string; readonly message: string }
+	| { readonly action: "follow_up"; readonly message: string }
+	| { readonly action: "resume"; readonly message: string; readonly mode?: SubagentMode }
+);
 
 /** 宿主范围内的资料引用，正文与凭据由宿主按次读取。 */
 export interface RuntimeAttachment {
@@ -44,6 +134,8 @@ export type SessionGrant = {
 	 * @returns 展示目标，最长保留 120 字符
 	 */
 	describeTool?(toolName: string, args: unknown): string | undefined;
+	/** 开启子代理。子会话的授权中声明此项不生效，子代理不能再派子代理。 */
+	readonly subagents?: SubagentPolicy;
 } & (
 	| {
 			readonly model: Model<Api>;
@@ -65,6 +157,8 @@ export interface RuntimeExecutionContext {
 	readonly attachments?: readonly RuntimeAttachment[];
 	readonly providerSessionId: string;
 	readonly signal: AbortSignal;
+	/** 运行时提供的工具（如子代理工具）。原生执行自动加入，宿主执行器需自行注册。 */
+	readonly tools?: readonly AgentTool[];
 }
 
 /** 宿主 SDK 适配。调度、取消与持久化由共享核心负责。 */
@@ -86,6 +180,12 @@ export interface RuntimeExecution {
 	 * @returns 已排入执行体后兑现
 	 */
 	steer?(input: string, attachments?: readonly RuntimeAttachment[]): Promise<void>;
+	/**
+	 * 执行体空闲后追加一条消息并继续运行，用于在本次请求结束前送入子代理结果。缺省时不开放请求内异步。
+	 * @param message 追加的消息
+	 * @returns 消息已送入且运行开始后兑现
+	 */
+	followUp?(message: AgentMessage): Promise<void>;
 	/** 释放本轮 SDK 生命周期资源。 */
 	dispose?(): void | Promise<void>;
 }
@@ -169,9 +269,17 @@ interface ArchivedToolReceipt {
 	content: string;
 }
 
+/** 交给父会话模型的子代理结果。只在模型投影时转成会话数据。 */
+interface SubagentResultMessage {
+	role: "flowerSubagentResult";
+	timestamp: number;
+	content: string;
+}
+
 declare module "@earendil-works/pi-agent-core" {
 	interface CustomAgentMessages {
 		flowerToolReceipt: ArchivedToolReceipt;
+		flowerSubagentResult: SubagentResultMessage;
 	}
 }
 
@@ -208,6 +316,10 @@ export interface SessionSnapshot {
 	contextCheckpoint?: ContextCheckpoint;
 	artifacts: string[];
 	operations: ExternalOperation[];
+	/** 本会话派出的子代理，未派发过时缺省。 */
+	subagents?: SubagentRecord[];
+	/** 子会话所属的父会话，顶层会话缺省。 */
+	parent?: SubagentLink;
 }
 
 /** 早期快照只在请求记录中保存工作区，读取时恢复会话级绑定。 */
@@ -239,6 +351,8 @@ export type RuntimeEvent = {
 	sequence: number;
 	/** 提交时刻，毫秒时间戳。 */
 	at: number;
+	/** 子会话发出的事件带上与父会话的关联。 */
+	parent?: SubagentLink;
 } & (
 	| { type: "queued"; position: number }
 	| { type: "started" }
@@ -324,6 +438,30 @@ export interface SubjectRuntime {
 	 * @returns 写入了新检查点时为 true，没有可归纳的新对话时为 false；失败、取消时拒绝且检查点不变
 	 */
 	compact(sessionId: string, signal?: AbortSignal): Promise<boolean>;
+
+	/**
+	 * 列出父会话派出的子代理。
+	 * @param sessionId 当前主体可访问的父会话
+	 * @returns 子代理记录，未派发过时为空
+	 */
+	listSubagents(sessionId: string): Promise<SubagentRecord[]>;
+
+	/**
+	 * 经父会话读取一个子会话的完整记录。
+	 * @param sessionId 当前主体可访问的父会话
+	 * @param childId 子会话 ID
+	 * @returns 子会话快照
+	 */
+	getSubagent(sessionId: string, childId: string): Promise<SessionSnapshot>;
+
+	/**
+	 * 控制父会话的子代理，与模型可用的控制动作共用实现。宿主发起的续跑结果在父会话下次请求时带入。
+	 * 宿主删除父会话前应以不带目标的 stop 停止全部子代理；会话没有子代理时该调用返回空数组。
+	 * @param sessionId 当前主体可访问的父会话
+	 * @param control 控制动作与目标
+	 * @returns 受影响的子代理记录
+	 */
+	controlSubagent(sessionId: string, control: SubagentControl): Promise<SubagentRecord[]>;
 }
 
 /** 用于宿主绑定已核验主体的共享运行时。 */

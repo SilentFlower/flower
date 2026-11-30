@@ -1,11 +1,26 @@
 import { createHash, randomUUID } from "node:crypto";
-import { Agent, type AgentEvent, type AgentMessage, type StreamFn } from "@earendil-works/pi-agent-core";
+import {
+	Agent,
+	type AgentEvent,
+	type AgentMessage,
+	type AgentTool,
+	type StreamFn,
+} from "@earendil-works/pi-agent-core";
 import type { ImageContent, TextContent } from "@earendil-works/pi-ai";
 import { compactHistory, createContextWindow, estimateRuntimeUsage, modelMessages } from "./context-window.js";
+import { RuntimeError } from "./errors.js";
+import {
+	deliveryMessage,
+	describeSubagentCall,
+	isSettled,
+	resolveLimits,
+	SUBAGENT_TOOL_NAME,
+	SubagentCoordinator,
+	validRoles,
+} from "./subagents.js";
 import type {
 	AgentRuntime,
 	ContextCheckpoint,
-	FailureCode,
 	RequestRecord,
 	RuntimeAttachment,
 	RuntimeContextUsage,
@@ -18,10 +33,16 @@ import type {
 	SessionSnapshot,
 	SteerRecord,
 	StoredSessionSnapshot,
+	SubagentControl,
+	SubagentLink,
+	SubagentPolicy,
+	SubagentRecord,
 	TerminalStatus,
 	ToolStep,
 } from "./types.js";
 
+export { RuntimeError } from "./errors.js";
+export { SUBAGENT_TOOL_NAME } from "./subagents.js";
 export type {
 	AgentRuntime,
 	ContextCheckpoint,
@@ -44,6 +65,14 @@ export type {
 	SessionStore,
 	SteerRecord,
 	StoredSessionSnapshot,
+	SubagentControl,
+	SubagentLimits,
+	SubagentLink,
+	SubagentMode,
+	SubagentPolicy,
+	SubagentRecord,
+	SubagentRole,
+	SubagentStatus,
 	SubjectRuntime,
 	TerminalStatus,
 	ToolResult,
@@ -69,22 +98,6 @@ interface ActiveRun {
 	prompted: boolean;
 }
 
-/** 宿主可识别的运行时异常。 */
-export class RuntimeError extends Error {
-	/**
-	 * 创建可展示的异常。
-	 * @param code 稳定的错误类别
-	 * @param message 排除凭据与底层异常细节的说明
-	 */
-	constructor(
-		readonly code: FailureCode,
-		message: string,
-	) {
-		super(message);
-		this.name = "RuntimeError";
-	}
-}
-
 /**
  * 创建一个由宿主管理授权和存储的运行时。
  * @param options 宿主分区、授权入口与持久化能力
@@ -94,6 +107,23 @@ export function createAgentRuntime(options: RuntimeOptions): AgentRuntime {
 	assertPresent(options.host);
 	const host = options.host;
 	const sessions = new Map<string, SessionRunner>();
+	const resolve = (scope: SessionScope, parentWorkspace?: string): SessionRunner => {
+		// 顶层会话沿用原分区键，提供方会话标识保持不变；子会话另带父会话，避免与直接访问同 ID 的会话共用执行器。
+		const parts = [host, scope.subject.kind, scope.subject.id, scope.sessionId];
+		const key = JSON.stringify(scope.parent ? [...parts, scope.parent.sessionId] : parts);
+		let runner = sessions.get(key);
+		if (!runner) {
+			runner = new SessionRunner(
+				Object.freeze(scope),
+				createHash("sha256").update(key).digest("hex"),
+				options,
+				resolve,
+				parentWorkspace,
+			);
+			sessions.set(key, runner);
+		}
+		return runner;
+	};
 
 	return {
 		bindSubject(subject, onEvent) {
@@ -104,17 +134,7 @@ export function createAgentRuntime(options: RuntimeOptions): AgentRuntime {
 			const identity = Object.freeze({ id: subject.id, kind: subject.kind });
 			const getRunner = (sessionId: string) => {
 				assertPresent(sessionId);
-				const key = JSON.stringify([host, identity.kind, identity.id, sessionId]);
-				let runner = sessions.get(key);
-				if (!runner) {
-					runner = new SessionRunner(
-						Object.freeze({ host, subject: identity, sessionId }),
-						createHash("sha256").update(key).digest("hex"),
-						options,
-					);
-					sessions.set(key, runner);
-				}
-				return runner;
+				return resolve({ host, subject: identity, sessionId });
 			};
 			return {
 				submit: (sessionId, input, attachments) => getRunner(sessionId).submit(input, onEvent, attachments),
@@ -125,6 +145,9 @@ export function createAgentRuntime(options: RuntimeOptions): AgentRuntime {
 				steer: (sessionId, runId, steerId, input, attachments) =>
 					getRunner(sessionId).steer(runId, steerId, input, attachments),
 				compact: (sessionId, signal) => getRunner(sessionId).compact(signal),
+				listSubagents: (sessionId) => getRunner(sessionId).listSubagents(),
+				getSubagent: (sessionId, childId) => getRunner(sessionId).getSubagent(childId),
+				controlSubagent: (sessionId, control) => getRunner(sessionId).controlSubagent(control, onEvent),
 			};
 		},
 	};
@@ -137,11 +160,21 @@ class SessionRunner {
 	private fault?: RuntimeError;
 	private readonly observers = new Map<string, Observer>();
 	private active?: ActiveRun;
+	private coordinator?: SubagentCoordinator;
 
+	/**
+	 * @param scope 会话分区；子会话带父子关联
+	 * @param providerSessionId 交给模型提供方的稳定会话标识
+	 * @param options 宿主配置
+	 * @param resolve 取得其他会话（子会话）的执行器
+	 * @param parentWorkspace 子会话必须沿用的父会话工作区
+	 */
 	constructor(
 		private readonly scope: SessionScope,
 		private readonly providerSessionId: string,
 		private readonly options: RuntimeOptions,
+		private readonly resolve: (scope: SessionScope, parentWorkspace?: string) => SessionRunner,
+		private readonly parentWorkspace?: string,
 	) {}
 
 	submit(input: string, observer: Observer, attachments?: readonly RuntimeAttachment[]): Promise<RequestRecord> {
@@ -296,6 +329,35 @@ class SessionRunner {
 		return this.withAccess((snapshot) => snapshot);
 	}
 
+	listSubagents(): Promise<SubagentRecord[]> {
+		return this.withAccess((snapshot) => snapshot.subagents ?? []);
+	}
+
+	async getSubagent(childId: string): Promise<SessionSnapshot> {
+		assertPresent(childId);
+		const record = await this.withAccess((snapshot) =>
+			snapshot.subagents?.find((entry) => entry.link.childId === childId),
+		);
+		if (!record) throw new RuntimeError("not-found", "当前会话没有这个子代理");
+		return this.child(record.link).getSession();
+	}
+
+	async controlSubagent(control: SubagentControl, observer: Observer): Promise<SubagentRecord[]> {
+		if (control.runId !== undefined) assertPresent(control.runId);
+		if (control.childId !== undefined) assertPresent(control.childId);
+		if (control.action === "steer") assertPresent(control.steerId);
+		if (control.action !== "stop") assertPresent(control.message);
+		// 先以父会话身份授权并加载记录，协调器之后只在已加载的快照上工作。
+		const access = await this.withAccess((snapshot, grant) => {
+			if (snapshot.subagents?.length) return { policy: grant.subagents };
+			// 宿主删除任意会话前都会调用不带目标的 stop，没有子代理时按幂等返回。
+			if (control.action === "stop" && !control.runId && !control.childId) return undefined;
+			throw new RuntimeError("not-found", "当前会话没有子代理");
+		}, false);
+		if (!access) return [];
+		return this.subagents().control(control, access.policy, observer);
+	}
+
 	getContextUsage(): Promise<RuntimeContextUsage | undefined> {
 		return this.withAccess((snapshot, grant) => {
 			if (!("model" in grant)) return undefined;
@@ -307,6 +369,37 @@ class SessionRunner {
 				grant.tools,
 			);
 		}, false);
+	}
+
+	/** 父会话的子代理协调器，首次使用时创建。 */
+	private subagents(): SubagentCoordinator {
+		this.coordinator ??= new SubagentCoordinator({
+			sessionId: this.scope.sessionId,
+			read: () =>
+				this.serialize(() => {
+					if (!this.snapshot) throw new RuntimeError("not-found", "当前会话没有子代理");
+					return structuredClone(this.snapshot);
+				}),
+			record: (change) =>
+				this.serialize(async () => {
+					if (!this.snapshot) throw new RuntimeError("not-found", "当前会话没有子代理");
+					const snapshot = structuredClone(this.snapshot);
+					const result = change(snapshot);
+					await this.commit(snapshot, []);
+					return result;
+				}),
+			child: (link) => this.child(link),
+		});
+		return this.coordinator;
+	}
+
+	private child(link: SubagentLink): SessionRunner {
+		const workspace = this.snapshot?.workspaceId;
+		if (!workspace) throw new RuntimeError("not-found", "当前会话没有子代理");
+		return this.resolve(
+			{ host: this.scope.host, subject: this.scope.subject, sessionId: link.childId, parent: link },
+			workspace,
+		);
 	}
 
 	private serialize<T>(operation: () => Promise<T> | T): Promise<T> {
@@ -351,12 +444,19 @@ class SessionRunner {
 	}
 
 	private async getGrant(): Promise<SessionGrant | undefined> {
+		let grant: SessionGrant | undefined;
 		try {
-			const grant = await this.options.authorize(this.scope);
-			return grant?.workspaceId ? grant : undefined;
+			grant = await this.options.authorize(this.scope);
 		} catch {
 			return undefined;
 		}
+		if (!grant?.workspaceId) return undefined;
+		const parent = this.scope.parent;
+		if (!parent) return grant;
+		// 子会话只能在父会话的工作区内，显式指定的模型必须由宿主按原样授权。
+		if (grant.workspaceId !== this.parentWorkspace) return undefined;
+		if (parent.model && "model" in grant && grant.model.id !== parent.model) return undefined;
+		return grant;
 	}
 
 	private async restore(workspaceId: string): Promise<SessionSnapshot | undefined> {
@@ -382,7 +482,10 @@ class SessionRunner {
 			request.status = "interrupted";
 			rememberToolReceipts(snapshot, request);
 		}
-		if (pending.length || stored.workspaceId === undefined) await this.commit(snapshot, []);
+		// 进程重启后子代理的内存状态已不在，未结束的记录与子会话请求一样标为中断，可续跑。
+		const unsettled = snapshot.subagents?.filter(({ status }) => !isSettled(status)) ?? [];
+		for (const record of unsettled) record.status = "interrupted";
+		if (pending.length || unsettled.length || stored.workspaceId === undefined) await this.commit(snapshot, []);
 		return snapshot;
 	}
 
@@ -393,6 +496,8 @@ class SessionRunner {
 			if (body.type === "started") request.startedAt = at;
 			if (body.type === "terminal") request.endedAt = at;
 		}
+		const parent = this.scope.parent;
+		if (parent && !snapshot.parent) snapshot.parent = parent;
 		const events: RuntimeEvent[] = notifications.map(([request, body]) => ({
 			...body,
 			sessionId: this.scope.sessionId,
@@ -400,6 +505,7 @@ class SessionRunner {
 			runId: request.runId,
 			sequence: ++snapshot.lastSequence,
 			at,
+			...(parent && { parent }),
 		}));
 		try {
 			await this.options.store.save(this.scope, structuredClone(snapshot));
@@ -441,18 +547,24 @@ class SessionRunner {
 				await this.commit(snapshot, [[request, { type: "started" }], ...positions(snapshot)]);
 				const controller = new AbortController();
 				this.active = { controller, runId, steering: [], steerTail: Promise.resolve(), prompted: false };
+				// 已结束、尚未交给模型的子代理结果放在本次输入之前；请求成功提交后才算送达，失败时下次重送。
+				const pending = (snapshot.subagents ?? []).filter(({ status, delivered }) => isSettled(status) && !delivered);
+				const messages = pending.length
+					? [...snapshot.messages, deliveryMessage(pending, resolveLimits(grant.subagents))]
+					: snapshot.messages;
 				this.background(
 					this.run(
 						grant,
 						request,
 						runId,
 						{
-							messages: snapshot.messages,
+							messages,
 							attachments: request.attachments,
 							providerSessionId: this.providerSessionId,
 							signal: controller.signal,
 						},
 						snapshot.contextCheckpoint,
+						pending.map(({ link }) => link.childId),
 					),
 				);
 			}),
@@ -464,7 +576,8 @@ class SessionRunner {
 		request: RequestRecord,
 		runId: string,
 		context: RuntimeExecutionContext,
-		checkpoint?: ContextCheckpoint,
+		checkpoint: ContextCheckpoint | undefined,
+		preDelivered: readonly string[],
 	): Promise<void> {
 		let execution: RuntimeExecution | undefined;
 		let unsubscribe: (() => void) | undefined;
@@ -473,6 +586,29 @@ class SessionRunner {
 		let status: TerminalStatus = "succeeded";
 		let failure: RuntimeError | undefined;
 		let projection: ReturnType<typeof createContextWindow> | undefined;
+		const delivered = new Set(preDelivered);
+		// 子会话不提供子代理工具，子代理不能再派子代理。
+		const policy = this.scope.parent ? undefined : grant.subagents;
+		const subagents = policy && validRoles(policy).length ? this.subagents() : undefined;
+		const observer = this.observers.get(request.requestId) ?? (() => undefined);
+		const tools: AgentTool[] =
+			subagents && policy
+				? [
+						subagents.tool({
+							policy,
+							requestId: request.requestId,
+							observer,
+							parentModel: "model" in grant ? grant.model.id : undefined,
+							canFollowUp: () => Boolean(execution?.followUp),
+							forkSource: () => ({
+								messages: execution?.getMessages() ?? context.messages,
+								checkpoint: projection?.checkpoint() ?? checkpoint,
+							}),
+						}),
+					]
+				: [];
+		const describe = (toolName: string, args: unknown) =>
+			grant.describeTool?.(toolName, args) ?? (toolName === SUBAGENT_TOOL_NAME ? describeSubagentCall(args) : undefined);
 		const abort = () => {
 			aborting = Promise.resolve()
 				.then(() => execution?.abort())
@@ -481,22 +617,23 @@ class SessionRunner {
 				});
 		};
 		try {
-			if ("createExecution" in grant) execution = await grant.createExecution(context);
+			if ("createExecution" in grant)
+				execution = await grant.createExecution(tools.length ? { ...context, tools } : context);
 			else {
 				projection = createContextWindow(grant.streamFn, checkpoint);
-				execution = createNativeExecution(grant, context, projection.streamFn);
+				execution = createNativeExecution(grant, context, projection.streamFn, tools);
 			}
 			if (this.active?.runId === runId) this.active.execution = execution;
 			if (context.signal.aborted) {
 				status = "cancelled";
 			} else {
 				context.signal.addEventListener("abort", abort, { once: true });
-				unsubscribe = execution.subscribe((event) =>
-					this.recordProgress(runId, event, (toolName, args) => grant.describeTool?.(toolName, args)),
-				);
+				unsubscribe = execution.subscribe((event) => this.recordProgress(runId, event, describe));
 				await execution.prompt(request.input);
 				// agent_end 的监听器与 SDK 重试可能尚未结束。
 				await execution.waitForIdle();
+				if (subagents && policy)
+					await collectAsync(subagents, execution, request.requestId, delivered, policy, context.signal);
 				messages = execution.getMessages();
 				const last = messages.at(-1);
 				if (last?.role === "assistant") {
@@ -511,6 +648,8 @@ class SessionRunner {
 			if (error instanceof RuntimeError) failure = error;
 		} finally {
 			context.signal.removeEventListener("abort", abort);
+			// 父请求结束时，未收回的前台与请求内异步子代理一并停止；后台子代理不受影响。
+			subagents?.stopRequest(request.requestId);
 			try {
 				await aborting;
 				if (status === "failed") await execution?.waitForIdle();
@@ -535,7 +674,11 @@ class SessionRunner {
 				record.failure = { code: failure?.code ?? "agent-error", message: failure?.message ?? "模型运行失败" };
 			if (record.status === "succeeded") {
 				// 重新注入当前授权的系统提示与工具，避免从旧轮次恢复其工具定义。
-				const firstNew = snapshot.messages.length;
+				// 开头送入的子代理结果位于本次用户消息之前。
+				const firstNew = snapshot.messages.length + (preDelivered.length ? 1 : 0);
+				for (const entry of snapshot.subagents ?? []) {
+					if (delivered.has(entry.link.childId)) entry.delivered = true;
+				}
 				snapshot.messages = structuredClone(messages.filter((message) => message.role !== "system"));
 				if (projection) {
 					const message = snapshot.messages[firstNew];
@@ -631,17 +774,52 @@ class SessionRunner {
 	}
 }
 
+/**
+ * 在父请求结束前收回请求内异步子代理的结果：等待本次请求派出的子代理结束，把结果追加给执行体继续一轮，直到没有待收结果。
+ * @param subagents 父会话的协调器
+ * @param execution 父请求的执行体
+ * @param requestId 父请求
+ * @param delivered 本次请求已送入模型的子代理，随送入追加
+ * @param policy 当前授权的子代理声明
+ * @param signal 父请求的取消信号
+ */
+async function collectAsync(
+	subagents: SubagentCoordinator,
+	execution: RuntimeExecution,
+	requestId: string,
+	delivered: Set<string>,
+	policy: SubagentPolicy,
+	signal: AbortSignal,
+): Promise<void> {
+	if (!execution.followUp) return;
+	const limits = resolveLimits(policy);
+	for (;;) {
+		const last = execution.getMessages().at(-1);
+		// 与 run() 的成功判定一致：只在模型出错或已取消时不再续跑，未收回的子代理随父请求结束而停止。
+		if (signal.aborted || (last?.role === "assistant" && (last.stopReason === "error" || last.stopReason === "aborted")))
+			return;
+		await subagents.waitAsync(requestId, signal);
+		if (signal.aborted) return;
+		const ready = await subagents.asyncResults(requestId, delivered);
+		if (!ready.length) return;
+		for (const record of ready) delivered.add(record.link.childId);
+		await execution.followUp(deliveryMessage(ready, limits));
+		await execution.waitForIdle();
+	}
+}
+
 function createNativeExecution(
 	grant: Extract<SessionGrant, { model: unknown }>,
 	context: RuntimeExecutionContext,
 	streamFn: StreamFn,
+	extraTools: readonly AgentTool[] = [],
 ): RuntimeExecution {
 	const agent = new Agent({
 		initialState: {
 			model: grant.model,
 			systemPrompt: grant.systemPrompt,
 			messages: [...context.messages],
-			tools: [...grant.tools],
+			tools: [...grant.tools, ...extraTools],
 		},
 		streamFn,
 		convertToLlm: modelMessages,
@@ -671,6 +849,7 @@ function createNativeExecution(
 			}
 			agent.steer({ role: "user", content, timestamp: Date.now() });
 		},
+		followUp: (message) => agent.prompt(message),
 		subscribe: (listener) => agent.subscribe(listener),
 		abort: () => agent.abort(),
 		waitForIdle: () => agent.waitForIdle(),
