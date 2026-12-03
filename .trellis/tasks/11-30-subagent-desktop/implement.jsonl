@@ -1,0 +1,4 @@
+{"file": ".trellis/spec/agent-runtime/backend/subagents.md", "reason": "宿主开启子代理的声明、子会话授权、控制、事件区分与删除前停止契约"}
+{"file": ".trellis/spec/agent-runtime/backend/event-persistence.md", "reason": "事件落盘与宿主旁路规则，插话与压缩契约"}
+{"file": ".trellis/spec/flower-desktop/frontend/workbench-contracts.md", "reason": "Desktop 工作台 Host/worker/界面契约与验收惯例"}
+{"file": ".trellis/tasks/11-30-agent-runtime-subagent/research/subagent-landscape.md", "reason": "Cindy 角色与结果回送参考"}

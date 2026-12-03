@@ -1,0 +1,42 @@
+{
+  "id": "subagent-desktop",
+  "name": "subagent-desktop",
+  "title": "Desktop 子代理接入",
+  "description": "Desktop worker 为子会话授权并声明角色，界面展示子代理并支持停止、插话、续跑与后台结果回送",
+  "status": "completed",
+  "dev_type": null,
+  "scope": null,
+  "package": "flower-desktop",
+  "priority": "P2",
+  "creator": "silentflower",
+  "assignee": "silentflower",
+  "createdAt": "2026-11-30",
+  "completedAt": "2026-12-03",
+  "closeout": {
+    "status": "closed",
+    "closedAt": "2026-12-03T13:31:53Z",
+    "blockers": []
+  },
+  "branch": null,
+  "base_branch": "main",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [],
+  "parent": "11-30-agent-runtime-subagent",
+  "relatedFiles": [],
+  "notes": "",
+  "meta": {},
+  "progress": {
+    "updatedAt": "2026-12-03T13:31:53.097510+00:00",
+    "completedSteps": [
+      "worker 子会话授权、角色与开放范围；Host 子会话归属、审批路由、完成提醒、忙碌约束与删除回收",
+      "父回复子代理卡片、右栏完整记录、带入标签与后台任务行",
+      "Check-All 5 项修复与重检，Windows 候选 candidate-5 验收，工作台契约与运行时规范更新"
+    ],
+    "partialStep": null,
+    "nextStep": "随下一个 Desktop 版本发布子代理功能",
+    "notes": ""
+  }
+}
