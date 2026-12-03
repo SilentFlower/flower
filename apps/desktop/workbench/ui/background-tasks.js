@@ -14,6 +14,7 @@
 		cancelled: "已取消",
 		interrupted: "已中断",
 		missed: "已错过",
+		timed_out: "已超时",
 	};
 	const actions = new Set(["running", "starting", "queued", "waiting-model", "waiting-answer", "waiting-write"]);
 	const timestamp = new Intl.DateTimeFormat("zh-CN", { dateStyle: "short", timeStyle: "short" });
@@ -22,9 +23,10 @@
 	 * 显示来自真实会话和自动化的后台任务。
 	 * @param host 工作台受限接口
 	 * @param root 右栏任务面板
+	 * @param openSubagent 打开父会话中的子代理记录
 	 * @returns 显隐和刷新入口
 	 */
-	function createBackgroundTasks(host, root) {
+	function createBackgroundTasks(host, root, openSubagent) {
 		const { button, element, icon, feedback, softScroll } = window.flowerUI;
 		const header = element("header", "background-heading");
 		const heading = element("h3", "", "后台任务");
@@ -51,28 +53,35 @@
 			item.dataset.task = task.id;
 			const body = element("div", "background-copy");
 			const controls = element("div", "background-actions");
+			// 后台子代理行以角色和任务命名，点击回到父会话并在右栏打开该子代理。
+			const subagent = task.kind === "subagent";
+			const label = subagent
+				? `${window.flowerSubagents.roleName(task.role)}子代理 · ${task.input}`
+				: task.title || task.input;
 			const open = task.session
 				? button(
-						task.title || task.input,
-						async () => {
+						label,
+						async (event) => {
+							const trigger = event.currentTarget;
 							try {
 								await host.selectSession(task.session);
+								if (subagent) openSubagent(task.session, task.id, trigger);
 							} catch {
 								feedback(note, "这条任务关联的会话已移除，请刷新列表。", "error");
 							}
 						},
 						"quiet background-open",
 					)
-				: element("strong", "", task.title || task.input);
+				: element("strong", "", label);
 			const state = element("span", "background-state", labels[task.status] ?? task.status);
-			const details = element("small", "", task.workspace);
+			const details = element("small", "", subagent ? `${task.title} · ${task.workspace}` : task.workspace);
 			if (task.path) details.title = task.path;
 			if (task.at) {
 				const time = new Date(task.at);
 				if (Number.isFinite(time.getTime())) details.append(` · ${timestamp.format(time)}`);
 			}
 			body.append(open, details);
-			if (task.input && task.title !== task.input) body.append(element("p", "", task.input));
+			if (!subagent && task.input && task.title !== task.input) body.append(element("p", "", task.input));
 			if (task.progress && actions.has(task.status)) body.append(element("p", "", task.progress));
 			if (task.result) body.append(element("p", "background-result", task.result));
 			controls.append(state);

@@ -1,0 +1,272 @@
+.subagent-card {
+	box-sizing: border-box;
+	inline-size: 100%;
+	max-inline-size: 500px;
+	margin-block: 5px 6px;
+	border: 1px solid var(--line);
+	border-radius: var(--radius);
+	background: var(--surface);
+	font-size: 13px;
+}
+
+.subagent-card > h3 {
+	margin: 0;
+	padding: 8px 10px 2px;
+	color: var(--muted);
+	font-size: 12px;
+	font-weight: 550;
+}
+
+.subagent-rows {
+	margin: 0;
+	padding: 0 10px 4px;
+	list-style: none;
+}
+
+.subagent-row {
+	padding: 7px 0;
+	border-top: 1px solid var(--line);
+}
+
+.subagent-row:first-child {
+	border-top: 0;
+}
+
+.subagent-row-head,
+.subagent-view-head {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	min-width: 0;
+}
+
+.subagent-open.button {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	flex: 1;
+	min-width: 0;
+	height: auto;
+	min-height: 26px;
+	margin-left: -4px;
+	padding: 2px 4px;
+	text-align: left;
+	white-space: normal;
+}
+
+.subagent-name {
+	min-width: 0;
+	overflow-wrap: anywhere;
+	font-weight: 600;
+}
+
+.subagent-role,
+.subagent-mode {
+	flex-shrink: 0;
+	padding: 1px 6px;
+	border-radius: 999px;
+	font-size: 11px;
+	line-height: 18px;
+}
+
+.subagent-role {
+	background: var(--accent-tint);
+	color: var(--accent);
+}
+
+.subagent-mode {
+	border: 1px solid var(--line);
+	color: var(--muted);
+}
+
+.subagent-mode[hidden],
+.subagent-detail[hidden],
+.subagent-form[hidden],
+.subagent-card[hidden],
+.subagent-delivered[hidden] {
+	display: none;
+}
+
+.subagent-state {
+	flex-shrink: 0;
+	color: var(--muted);
+	font-size: 12px;
+}
+
+:is(.subagent-row, .subagent-view)[data-status="running"] .subagent-state {
+	color: var(--accent);
+}
+
+:is(.subagent-row, .subagent-view):is([data-status="failed"], [data-status="timed_out"]) .subagent-state {
+	color: var(--danger);
+}
+
+.subagent-detail,
+.subagent-pending,
+.subagent-task {
+	margin: 3px 0 0;
+	overflow-wrap: anywhere;
+}
+
+.subagent-detail {
+	display: -webkit-box;
+	-webkit-box-orient: vertical;
+	-webkit-line-clamp: 3;
+	overflow: hidden;
+	color: var(--ink);
+}
+
+.subagent-row[data-status="running"] .subagent-detail,
+.subagent-pending {
+	color: var(--muted);
+	font-size: 12px;
+}
+
+.subagent-actions,
+.subagent-form-actions {
+	display: flex;
+	flex-wrap: wrap;
+	justify-content: flex-end;
+	gap: 4px;
+	margin-top: 4px;
+}
+
+.subagent-actions:not(:has(.button:not([hidden]))) {
+	display: none;
+}
+
+.subagent-actions .button,
+.subagent-form-actions .button {
+	min-height: 26px;
+	padding: 0 8px;
+	font-size: 12px;
+}
+
+.subagent-form {
+	margin-top: 6px;
+}
+
+.subagent-form textarea {
+	box-sizing: border-box;
+	inline-size: 100%;
+	min-block-size: 52px;
+	padding: 6px 8px;
+	border: 1px solid var(--edge);
+	border-radius: var(--radius);
+	background: var(--surface);
+	color: var(--ink);
+	font: inherit;
+	resize: vertical;
+}
+
+.subagent-form textarea:focus-visible {
+	outline: 2px solid var(--focus);
+	outline-offset: 0;
+}
+
+.subagent-note:empty {
+	display: none;
+}
+
+.subagent-note {
+	margin: 4px 0 0;
+	font-size: 12px;
+}
+
+.subagent-delivered {
+	margin-block: 2px 4px;
+	font-size: 12px;
+}
+
+.subagent-delivered > summary {
+	display: inline-flex;
+	align-items: center;
+	padding: 2px 8px;
+	border-radius: 999px;
+	background: var(--wash);
+	color: var(--muted);
+	cursor: pointer;
+	list-style: none;
+}
+
+.subagent-delivered > summary::-webkit-details-marker {
+	display: none;
+}
+
+.subagent-delivered > summary:focus-visible {
+	outline: 2px solid var(--focus);
+	outline-offset: 1px;
+}
+
+.subagent-delivered ul {
+	margin: 4px 0 0;
+	padding: 0;
+	list-style: none;
+}
+
+.subagent-delivered .button {
+	min-height: 24px;
+	padding: 0 6px;
+	font-size: 12px;
+}
+
+#subagent-view:not([hidden]) {
+	min-height: 0;
+	height: 100%;
+	overflow: auto;
+	padding: 12px 14px 20px;
+	font-size: 13px;
+}
+
+.subagent-view-title {
+	flex: 1;
+	min-width: 0;
+	margin: 0;
+	overflow-wrap: anywhere;
+	font-size: 15px;
+}
+
+.subagent-task {
+	padding: 8px 10px;
+	border-radius: var(--radius);
+	background: var(--wash);
+	white-space: pre-wrap;
+}
+
+.subagent-view-status:empty {
+	display: none;
+}
+
+.subagent-round {
+	padding-top: 10px;
+	margin-top: 10px;
+	border-top: 1px solid var(--line);
+}
+
+.subagent-round-input,
+.subagent-steer {
+	display: flex;
+	gap: 6px;
+	margin: 0 0 6px;
+	overflow-wrap: anywhere;
+	white-space: pre-wrap;
+}
+
+.subagent-round h4 {
+	margin: 8px 0 2px;
+	color: var(--muted);
+	font-size: 12px;
+}
+
+.subagent-files {
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.subagent-open.button,
+	.subagent-delivered > summary {
+		transition: none;
+	}
+}

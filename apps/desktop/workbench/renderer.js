@@ -11,6 +11,10 @@ let contextRevision = 0;
 let streamFrame = 0;
 const drafts = new Map();
 const timelines = new Map();
+// 各会话的子代理摘要与各子代理最近一个工具步骤，子会话事件到达时节流刷新。
+const subagentRows = new Map();
+const subagentSteps = new Map();
+const subagentLoads = new Map();
 const firstSending = new Set();
 let recentSession;
 const visits = [];
@@ -440,6 +444,20 @@ const thread = agentUI.thread(
 		previewAttachment: workspacePanel.previewAttachment,
 		preview: (path, trigger) => workspacePanel.preview(path, trigger),
 		revise: conversationActions.openRevision,
+		subagents: {
+			rows: () => subagentRows.get(session) ?? [],
+			progress: (childId) => {
+				const step = subagentSteps.get(childId);
+				return step && (step.toolName ? agentUI.stepProgress(step) : "正在处理…");
+			},
+			open: (childId, trigger) => workspacePanel.showSubagent(session, childId, trigger),
+			control: async (control) => {
+				const owner = session;
+				const result = await ui.controlSubagent(owner, control);
+				scheduleSubagents(owner);
+				return result;
+			},
+		},
 		turnChanges: {
 			inspect: (id) => ui.turnChanges(session, id),
 			undo: async (id) => {
@@ -1082,6 +1100,8 @@ async function reloadHistory(id) {
 		timeline.stale = false;
 		timeline.failed = false;
 		if (id === session) renderRequests();
+		if (rows.some((row) => row.subagentResults || row.steps?.some(({ toolName }) => toolName === "subagent")))
+			scheduleSubagents(id);
 	} catch {
 		if (timelines.get(id) !== timeline || timeline.reading !== stamp) return;
 		timeline.failed = true;
@@ -1258,6 +1278,8 @@ function update(next) {
 			drafts.delete("");
 		}
 		thread.reset(old, session);
+		// 离开期间后台子代理可能已结束，回到会话时刷新卡片。
+		if (subagentRows.has(session)) scheduleSubagents(session);
 		releaseReplyImages(old);
 		prompt.value = drafts.get(session) ?? "";
 		renderRequests();
@@ -1337,6 +1359,10 @@ function syncWriteControls(next) {
 	if (pending?.id === writeApproval?.id) return;
 	writeApproval = pending;
 	writePanel.hidden = !pending;
+	// 子代理的写入按父会话权限审批，标明来源；取消改为停止该子代理。
+	const role = pending?.subagent && flowerSubagents.roleName(pending.subagent.role);
+	by("write-approval-title").textContent = role ? `允许${role}子代理生成文件？` : "允许生成文件？";
+	by("write-cancel-task").textContent = role ? "停止子代理" : "取消任务";
 	by("write-workspace").textContent = pending?.workspace ?? "";
 	by("write-input").textContent = pending?.input || "当前对话";
 	by("write-files").replaceChildren(...(pending?.files ?? []).map((file) => flowerUI.element("li", "", file)));
@@ -1370,7 +1396,12 @@ by("write-deny").addEventListener("click", denyWrite);
 by("write-allow").addEventListener("click", () => void respondToWrite(({ id }) => ui.decideWrite(id, true)));
 by("write-cancel-task").addEventListener(
 	"click",
-	() => void respondToWrite(({ session, requestId, runId }) => ui.cancel(session, requestId, runId)),
+	() =>
+		void respondToWrite(({ session, requestId, runId, subagent }) =>
+			subagent
+				? ui.controlSubagent(session, { action: "stop", childId: subagent.childId })
+				: ui.cancel(session, requestId, runId),
+		),
 );
 function syncSend() {
 	const send = by("send");
@@ -1447,8 +1478,60 @@ function applyEvent(record, event) {
 	}
 }
 
+/**
+ * 读取会话的子代理摘要后重绘卡片。读取中再有变化时，结束后再读一次。
+ * @param {string} id 父会话 ID
+ * @returns {void}
+ */
+function scheduleSubagents(id) {
+	if (!id) return;
+	const load = subagentLoads.get(id) ?? {};
+	subagentLoads.set(id, load);
+	if (load.timer || load.running) {
+		load.dirty = true;
+		return;
+	}
+	load.timer = setTimeout(async () => {
+		load.timer = undefined;
+		load.running = true;
+		load.dirty = false;
+		try {
+			subagentRows.set(id, await ui.subagents(id));
+			if (id === session) renderRequests();
+		} catch {
+			// 保留上次的摘要，下次事件或打开会话时再读。
+		} finally {
+			load.running = false;
+			if (load.dirty) scheduleSubagents(id);
+			else subagentLoads.delete(id);
+		}
+	}, 150);
+}
+
+/**
+ * 子会话事件只更新父会话的子代理卡片与右栏记录，不进入会话时间线。
+ * @param {object} event 带 parent 的运行事件
+ * @returns {void}
+ */
+function receiveSubagent(event) {
+	const { sessionId: child, type } = event;
+	const parent = event.parent.sessionId;
+	if (type === "started") subagentSteps.set(child, {});
+	if (type === "tool_started") subagentSteps.set(child, { toolName: event.toolName, target: event.target });
+	if (type === "tool_result") {
+		const step = subagentSteps.get(child);
+		if (step?.toolName) step.endedAt = event.at;
+	}
+	if (type === "terminal") subagentSteps.delete(child);
+	workspacePanel.receiveSubagent(event);
+	if (parent !== session) return;
+	if (type === "tool_started" || type === "tool_result") renderRequests();
+	else if (type !== "text_delta") scheduleSubagents(parent);
+}
+
 function receive(event) {
 	if (!event?.sessionId || sideChat.receive(event)) return;
+	if (event.parent) return receiveSubagent(event);
 	const { sessionId, requestId, type } = event;
 	if (type === "terminal" && !timelines.has(sessionId)) return;
 	const timeline = timelineFor(sessionId);

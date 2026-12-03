@@ -210,6 +210,10 @@ export async function launchDesktop(root, { version = "test" } = {}) {
 				await delay(20);
 			}
 		},
+		/** 向 Main 注入一帧工作进程消息，用于构造真实运行难以触发的时序（如停止后仍未结束的子代理）。 */
+		injectWorkerMessage(frame) {
+			for (const child of children) child.emit("message", frame);
+		},
 		async restart() {
 			await stopChildren();
 			updates.length = 0;

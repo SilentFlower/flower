@@ -28,6 +28,7 @@ export function describeToolCall(toolName, args, attachmentName) {
 		if (attachmentPattern.test(path)) return attachmentName(path.replace("attachment:", "asset:")) ?? "对话附件";
 		return shortPath(path.replaceAll("\\", "/"));
 	};
+	if (toolName === "subagent") return describeSubagent(args, field);
 	if (toolName === "list_workspace") {
 		const directory = field(args.directory);
 		return !directory || directory === "." ? "工作区" : display(directory);
@@ -36,4 +37,29 @@ export function describeToolCall(toolName, args, attachmentName) {
 	const target = display(field(args.path));
 	const sheet = toolName === "analyze_excel" ? field(args.sheet) : undefined;
 	return target && sheet ? `${target} · ${sheet}` : target;
+}
+
+const subagentActions = {
+	capabilities: "查看子代理能力",
+	list: "查看子代理",
+	get: "读取子代理结果",
+	wait: "等待子代理",
+	stop: "停止子代理",
+	steer: "向子代理插话",
+	follow_up: "给子代理追加任务",
+	resume: "续跑子代理",
+};
+
+/**
+ * 子代理工具的展示目标：派发写明数量或标题，控制动作写明操作。
+ * @param {object} args 模型给出的参数
+ * @param {(value: unknown) => string | undefined} field 读取非空字符串
+ * @returns {string | undefined} 展示目标
+ */
+function describeSubagent(args, field) {
+	const action = field(args.action) ?? "run";
+	if (action !== "run") return subagentActions[action];
+	if (Array.isArray(args.tasks)) return `派出 ${args.tasks.length} 个子代理`;
+	const name = field(args.title) ?? field(args.agent);
+	return name ? `派出子代理：${name}` : "派出子代理";
 }

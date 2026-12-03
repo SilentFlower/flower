@@ -443,12 +443,12 @@ export async function artifactSummary(workspace, path, signal)
 
 ### 1. Scope / Trigger
 
-- 触发：改动 `createSession`、`submit` 处理器的首条命名、`manage-sidebar` 重命名、`rename-session-ai`、`session-title.mjs`，或标题请求所用的模型调用。
+- 触发：改动 `enterDraft`、`submitFirst`、`promoteDraft`、历史会话的首次命名、侧栏重命名或标题请求所用的模型调用。
 
 ### 2. Signatures
 
 ```js
-// workbench.json 会话项：新建时写入，首条消息或手动/AI 改名后删除；旧会话没有此字段
+// 兼容此前已登记、尚待首条消息触发命名的会话
 titlePending?: true
 // preload
 renameSessionWithAI(id)        // → 新标题；串行区外生成，30 秒超时
@@ -460,7 +460,8 @@ titleSystemPrompt                      // 含「生成会话标题」，回环�
 
 ### 3. Contracts
 
-- 首条消息：`queue.accept` 成功后，会话有 `titlePending` 才命名：删除标记、标题改为 `placeholderTitle(text)`（空白折叠、前 40 码点，超出加「…」）并持久化；保存失败不影响已提交的消息。随后不等待地生成，15 秒超时；结果在串行区内写入，仅当会话仍在且标题仍等于临时标题；失败静默。
+- 新建及选择工作区进入临时草稿。草稿通过独立 ID 持有文字与附件；侧栏和 `workbench.json.sessions` 只列出正式会话。首条消息被运行时接受后，使用原草稿 ID 登记会话，以 `placeholderTitle(text)` 生成临时标题。首发失败保留可重试草稿，重复点击只提交一次；重启时根据首发意图和已落盘的请求恢复归属。
+- 旧版已登记的空会话继续显示。已有 `titlePending` 标记的会话在首条消息接受后移除标记并命名。模型标题在后台生成，超时为 15 秒；仅在标题仍等于临时标题时写入。生成失败保留临时标题。
 - 模型请求：`openModelStream({ settings, model, reasoning: undefined, maxTokens: 256 })`，不占用会话运行与队列，不写会话记录文件。上下文必须经 pi 的 `normalizeContext` 把 `systemPrompt` 转成首条 system 消息：pi 1.6 的 OpenAI 兼容适配只发送 system 消息，直接传 `{ systemPrompt, messages }` 时系统提示会丢失。
 - 提示：消息原文放在 `<user_message>` / `<conversation>` 分隔符内，声明其中指令不执行；首条只取前 200 码点；整段对话取第一轮与最近 8 轮，提问 300、回复 400 码点，空的提问或回复不输出。
 - 输出：取第一行非空文字，去「标题：」「Title:」前缀、引号、书名号、`*`/`#`、首尾标点与省略号，≤40 码点；`stopReason` 非 `stop` 或清洗后为空视为失败。
@@ -489,3 +490,76 @@ titleSystemPrompt                      // 含「生成会话标题」，回环�
 - `testing/session-title.test.mjs`：临时标题截断与 emoji、上下文截断与分隔符、清洗规则、`generateTitle` 的错误事件、非 stop、空结果与取消。
 - `testing/session-title-flow.test.mjs`（真实 Main、worker 与回环模型）：首条命名与请求无推理字段、第二条不再命名、生成期间手动改名优先、失败保留截断后的临时标题、用 AI 重命名的内容与空会话/失败报错、旧会话不命名。
 - Windows `verify-title-windows.mjs`：侧栏与标题栏的首条命名、菜单「用 AI 重命名」、失败保留临时标题；`verify-write-permission-windows.mjs` 核对权限文案「只读 / 请求批准 / 帮我批准」。
+- Windows `verify-first-session-windows.mjs`：首发前分别检查侧栏、Host 状态和磁盘会话列表，首发后核对唯一记录、附件预览、模型标题及重启回读。
+
+## Scenario: 主区工具与统一技能扩展目录
+
+- 「工具」保存独立的折叠偏好 `flower.desktop.tools-expanded`。缺省为收起，窄侧栏保留带名称的相同按钮与两个子入口。设置常驻。管理页通过 `flowerManagement` 出入，侧栏历史继续按实际访问的页面和会话记录。
+- 统一目录调用 `listLocalExtensions(sessionId)`。`kind === "skill"` 是 Markdown 技能，既有 JSON 工具条目的类型依据该公开结果区分。目录只展示当前工作区安装项；详情返回保留类型筛选，切换工作区重置。输入框「使用技能」只临时把目录定位到技能。筛选不写入安装数据。
+- 统一导入调用 `installLocalExtension(sessionId)`，Host 的同一个文件选择器接受 `.md` 与 `.json`，实际读取、格式校验、确认和工作区归属检查沿用原有处理。导入成功后列表可见新条目；如果当前筛选隐藏该类型，则返回「全部」。详情阅读 Markdown 复用安全渲染器。扩展试运行保留原来的工作区相对路径限制，结果由路径、匹配数和有界正文组成。展开后只保留「运行扩展」为主按钮。收起后，同一详情保留路径并丢弃旧结果及迟到响应，切走详情后清除这次输入。
+- 自动化计划直接提供「立即执行」，「更多计划操作」提供编辑、启停、删除。预填起点填写相同表单，提交前保持计划数量。验收用 `testing/verify-management-pages-windows.mjs` 覆盖默认、重启、键盘、混合目录、权限、试运行和实际计划，保留 `verify-local-skills-windows.mjs` 的技能选用和模型请求核对。
+
+---
+
+## Scenario: 子代理接入
+
+### 1. Scope / Trigger
+
+- 触发：改动 worker 的 `authorize` / `subagentPolicy` / `subagent*` 命令、`request-history.mjs` 的 `store.save`、Main 的 `onEvent` 子会话分支、`authorizeWrite`、`subagentsBusy`、`manage-sidebar` 删除分支与 `retiredSubagents`，或 `ui/subagents.js`。运行时侧契约见 `.trellis/spec/agent-runtime/backend/subagents.md`。
+
+### 2. Signatures
+
+```js
+// Main → worker
+{ type: "register", session, workspace, readOnly?, subagents?: "full" | "inline" } // 普通会话 full，自动化 inline，侧边追问不传
+{ type: "subagents", session }                    // → 行：{ childId, runId, toolCallId, role, title, task(≤240), mode, status, requestId, delivered, createdAt, endedAt?, result(≤240), failure? }
+{ type: "subagent-history", session, child }      // → 与 history 同形的行
+{ type: "subagent-control", session, control }    // control: { action: "stop", childId? } | { action: "steer", childId, steerId, message } | { action: "resume", childId, message }
+// worker → Main 写入审批帧（子会话）
+{ kind: "write", session: childId, requestId, runId, ...plan, subagent: { parent, childId, role } }
+// preload（subagent-control 校验当前选中会话，调用超时 40 秒）
+subagents(session) / subagentHistory(session, child) / controlSubagent(session, control)
+// history 行（仅父会话本轮开头带入了子代理结果时出现）
+subagentResults?: string[]
+// state().writeApproval 来自子代理时
+{ session: parentId, child: childId, subagent: { childId, role }, requestId, runId, ... }
+```
+
+### 3. Contracts
+
+- 授权：`owner = scope.parent?.sessionId ?? scope.sessionId`，工作区、只读、附件（先父请求本轮引用，再父会话已成功请求）与 `resolveStoredSource` 都按 owner。scout、reviewer 写入回调固定 `"read"` 并去掉 `write_report`；worker 角色走 `approveWrite`。子会话不加提问工具、不声明 `subagents`，模型同父会话。未知角色返回 `undefined`。
+- 存储：子会话请求由运行时追加，`store.save` 对带 `parent` 的快照跳过「请求数增加必有桌面原话」的关联，否则派发即以存储错误失败。
+- 事件：Main 对带 `parent` 的事件只登记 `activeRequests`（带 `parent`）、收回审批、在父会话空闲且状态非取消时标未读并提醒「子代理已完成 / 未完成：原因」，并转发界面；不进入队列、草稿、侧边追问、自动化与 `noticeTerminal`。渲染层 `receive` 遇到 `parent` 交给 `receiveSubagent`，不建会话时间线。
+- 写入：`authorizeWrite` 以 `subagent.parent` 取 owner 的写入方式，并要求该子请求的 `activeRequests.parent === owner.id`；`isCurrentRun` 用 `child ?? session` 核对运行。审批的「取消任务」对子代理改为 `controlSubagent` 停止。回执记入 owner 账本、`SubagentRecord.requestId` 那一轮。
+- 忙碌：`subagentsBusy(id)` 只约束修订、改写入权限、移除工作区（「请先停止或等待此工作区中的子代理结束。」）、撤销与侧栏状态点；`sessionBusy` 不变，父会话照常发消息、排队、压缩。`activeRequests.size` 包含子请求，退出确认、更新忙碌、模型设置锁定随之覆盖子代理。
+- 删除单个会话：先 `subagent-control` 全部停止，再从父快照读子会话 ID 一并删除。停止返回后仍有活动子请求的父会话，在删除保存成功后登记 `retiredSubagents`；其子代理全部终态后先经 worker `subagents` 走一次父会话串行区，再删除父、子记录；登记时已结束的立即回收，工作进程退出时直接清理。
+- 卡片：按 `toolCallId` 归到派发它的回复；更新时只在位置不符时 `insertBefore`，带入列表只在 ID 或名称变化时重建。`append` 已在原位的节点也会先移除再插入，正在输入的插话或续跑会失去焦点。
+- 带入标签：worker 读 `messages[userMessageIndex - 1]` 的 `flowerSubagentResult`，按行首 `## … childId=<id> 批次=` 提取，并只保留父快照 `subagents` 中的 ID。派生会话不拷贝 `subagents`，因此无标签、无卡片，对原子代理的控制返回「当前会话没有子代理」。
+
+### 4. Validation & Error Matrix
+
+| 条件 | 结果 |
+| --- | --- |
+| 子会话角色不在 scout / reviewer / worker | 授权为空，子会话按无权限失败 |
+| 控制的 `childId` 或 `steerId` 不是 UUID、说明为空或超 16000 字 | `RuntimeError("invalid-input")`「无效的子代理。」/「请填写不超过 16000 字的说明。」 |
+| 非当前选中会话调用 `controlSubagent` | 「会话已切换，请在当前会话操作。」 |
+| 子代理运行中修订、改写入权限 | 「请先停止或等待此会话的子代理结束。」 |
+| 子代理运行中移除工作区 | 「请先停止或等待此工作区中的子代理结束。」，会话保留 |
+| 子代理写入帧的父会话与活动子请求的 `parent` 不符 | 审批返回 `deny` |
+| 自动化计划以 `background` 派发 | pi 参数校验失败，不创建子代理 |
+
+### 5. Scenarios and Examples
+
+- Normal：前台派出调研与核对，卡片显示「已读取 …」，父回复引用结果；后台执行子代理按「请求批准」在父会话审批，结束后父会话未读并通知，下一轮回复头「已带入 1 个子代理结果」，派发轮变更卡可撤销该报告。
+- Base：重启后运行中的子代理为 `interrupted`，卡片不显示待交付提示，续跑后完成。
+- Incorrect use：卡片每次更新 `list.append(view.node)`，同一子代理的工具事件就让插话输入框失焦（Check-All CHK-002）。
+- Correct handling：`if (list.children[index] !== view.node) list.insertBefore(view.node, list.children[index] ?? null)`。
+- Incorrect use：删除父会话时只调用一次停止就清理，停止等待超时的子代理稍后进入终态，把已删除的父、子快照重新写回 sessions 目录（FBK-001）。
+- Correct handling：保存删除后登记 `retiredSubagents`，在其终态后经父会话串行区再清理一次。
+
+### 6. Tests Required
+
+- `testing/subagents.test.mjs`（真实 Main、worker 与回环模型）：主会话与子代理请求的工具清单、角色提示、侧边追问无 `subagent`、指定模型被拒；后台审批的 `writeApproval.subagent`、账本归属、`subagentResults`、`delivered`；运行中修订、改权限、移除工作区被拒；派生会话无子代理且控制被拒；插话、停止、续跑、重启中断；删除父会话后父、子记录文件不存在；经 `desktop.injectWorkerMessage` 注入停止后仍运行的子代理，删除后模拟重新写出记录，终态后两份记录都被清理；自动化以后台派发被拒。
+- `testing/automation.test.mjs`：`summarizeSubagents` 只列后台方式，`mergeSubagents` 校正运行中、待批准、中断。
+- `testing/tool-display.test.mjs`：`subagent` 派发写明数量或标题，控制动作写明操作。
+- Windows `verify-subagents-windows.mjs`：AC1–AC5 与 660 像素深色；输入插话期间放行一次工具调用后焦点与内容保持。

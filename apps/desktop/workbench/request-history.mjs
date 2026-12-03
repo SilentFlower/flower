@@ -33,7 +33,8 @@ export function createRequestHistory(directory) {
 				const before = saved.get(sessionId) ?? { count: 0, messages: {} };
 				const count = snapshot.requests.length;
 				let { messages } = before;
-				if (count !== before.count) {
+				// 子会话的请求由运行时按派发或续跑追加，没有桌面原话可关联。
+				if (count !== before.count && !snapshot.parent) {
 					const message = pending.get(sessionId);
 					const request = snapshot.requests.at(-1);
 					// 核心只追加请求。当前提交串行到入队落盘，状态更新和恢复沿用已保存的请求数。

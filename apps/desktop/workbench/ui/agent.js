@@ -36,6 +36,8 @@ window.agentUI = (() => {
 		analyze_excel: ["正在分析", "已分析", "分析", "个工作簿"],
 		write_report: ["正在写入", "已写入", "写入", "份报告"],
 		ask_user_question: ["提出问题", "已询问", "询问", "组问题"],
+		// 子代理步骤的目标已写明动作，如「派出 2 个子代理」「等待子代理」。
+		subagent: ["", "", "调用", "次子代理"],
 	};
 	const otherAction = ["正在调用工具", "已调用工具", "调用工具"];
 	const endings = {
@@ -890,6 +892,10 @@ window.agentUI = (() => {
 	/** 展示用目标只保留最后一级，完整路径放在悬停提示。@param {object} step 工具步骤 @returns {string} 目标名 */
 	const targetName = ({ target }) => target?.split("/").at(-1) ?? "";
 
+	/** 步骤的一句话，如「正在读取 notes.txt」，已结束的为「已读取 notes.txt」。@param {object} step 工具步骤 @returns {string} 文案 */
+	const stepProgress = (step) =>
+		`${(toolActions[step.toolName] ?? otherAction)[step.endedAt ? 1 : 0]} ${targetName(step)}`.trim();
+
 	/** 渲染工具步骤：运行中展开显示当前动作，结束后折叠为耗时与动作计数。@returns {object} 节点与更新接口 */
 	function toolSteps() {
 		const node = element("details", "step-list");
@@ -1098,7 +1104,13 @@ window.agentUI = (() => {
 			actions.paths?.menu,
 			actions.artifactInfo,
 		);
-		reply.append(head, thought, steps.node, firstReply, failure, deliveries.node);
+		// 子代理卡片紧随派发它的工具步骤；带入结果的标签在回复头下方。
+		const subagents = actions.subagents && window.flowerSubagents.card(actions.subagents);
+		reply.append(head);
+		if (subagents) reply.append(subagents.delivered);
+		reply.append(thought, steps.node);
+		if (subagents) reply.append(subagents.node);
+		reply.append(firstReply, failure, deliveries.node);
 		const changes = actions.turnChanges && window.flowerTurnChanges.card(actions.turnChanges);
 		if (changes) reply.append(changes.node);
 		// 最近一次压缩落在本轮之前或之后时显示分隔，注明自动还是手动；早期检查点不区分。
@@ -1160,6 +1172,7 @@ window.agentUI = (() => {
 					record,
 				);
 				deliveries.update(record.artifacts ?? []);
+				subagents?.update(record);
 				changes?.update(record);
 			},
 		};
@@ -1504,6 +1517,8 @@ window.agentUI = (() => {
 		sessionList,
 		bindComposer,
 		thread,
+		toolSteps,
+		stepProgress,
 		inputRecall,
 		navigatorTurn,
 		turnPreview,

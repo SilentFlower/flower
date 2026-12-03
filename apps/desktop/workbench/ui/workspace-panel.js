@@ -22,7 +22,13 @@
 		const native = window.createNativePanels(host);
 		const nativeView = by("native-panel-view");
 		const tasksView = by("background-tasks");
-		const tasks = window.createBackgroundTasks(host, tasksView);
+		const tasks = window.createBackgroundTasks(host, tasksView, (session, childId, trigger) =>
+			showSubagent(session, childId, trigger),
+		);
+		const subagentView = window.flowerSubagents.view(host, by("subagent-view"), {
+			preview: (path, trigger) => preview(path, trigger),
+			openLink: (url) => void host.openReplyLink(url).catch(() => {}),
+		});
 		const toolTrigger = by("panel-more-tools");
 		const toolMenu = by("panel-tool-menu");
 		const gitDialog = by("git-commit-dialog");
@@ -44,6 +50,8 @@
 		let mode = "files";
 		let sideVisible = false;
 		let targetTask;
+		// 右栏正在显示的子代理：{ session, childId }，切换到其他会话时回到文件页。
+		let subagentTarget;
 		let gitCandidate;
 		let change;
 		const collator = new Intl.Collator(undefined, { numeric: true });
@@ -60,7 +68,7 @@
 		let fitStamp = 0;
 		let preferredWidth = 0;
 		let drag;
-		const labels = { terminal: "终端", browser: "浏览器", tasks: "后台任务" };
+		const labels = { terminal: "终端", browser: "浏览器", tasks: "后台任务", subagent: "子代理" };
 
 		function status(text = "", error = false) {
 			const line = by("panel-status");
@@ -309,6 +317,7 @@
 			by("side-chat-view").hidden = mode !== "side";
 			nativeView.hidden = !["terminal", "browser"].includes(mode);
 			tasksView.hidden = mode !== "tasks";
+			by("subagent-view").hidden = mode !== "subagent";
 		}
 		toolTrigger.onclick = () => {
 			if (toolMenu.matches(":popover-open")) return toolMenu.hidePopover();
@@ -552,6 +561,7 @@
 			}
 			if (panel.hidden || !["terminal", "browser"].includes(mode)) native.hide();
 			if (panel.hidden || mode !== "tasks") tasks.hide();
+			if (panel.hidden || mode !== "subagent") subagentView.hide();
 			if (panel.hidden) return;
 			previewAdd.hidden = true;
 			if (labels[mode]) {
@@ -559,7 +569,8 @@
 				if (mode === "tasks") {
 					tasks.show(targetTask);
 					targetTask = undefined;
-				} else native.show(mode, selected);
+				} else if (mode === "subagent") subagentView.show(subagentTarget.session, subagentTarget.childId);
+				else native.show(mode, selected);
 				return;
 			}
 			if (mode === "side") {
@@ -932,7 +943,43 @@
 			}
 		});
 
+		/**
+		 * 在右栏打开子代理的完整记录。
+		 * @param {string} session 父会话 ID
+		 * @param {string} childId 子会话 ID
+		 * @param {HTMLElement} [trigger] 收起时返回焦点的按钮
+		 * @returns {void}
+		 */
+		function showSubagent(session, childId, trigger) {
+			subagentTarget = { session, childId };
+			setMode("subagent");
+			opener = trigger ?? toggle;
+			if (panel.hidden) display(true);
+			else void load();
+		}
+
+		/**
+		 * 从交付文件或回复中的路径进入预览；有多个同名候选时先列出候选。
+		 * @param {string} path 工作区相对路径
+		 * @param {HTMLElement} trigger 来源按钮
+		 * @param {string[]} [candidates] 同名文件的相对路径
+		 * @returns {void}
+		 */
+		function preview(path, trigger, candidates) {
+			if (!selected) return;
+			setMode("files");
+			attachment = undefined;
+			opener = trigger;
+			choices = candidates?.length ? { name: path, paths: candidates } : undefined;
+			folders = choices ? [] : path.split(/[\\/]/);
+			file = choices ? "" : folders.pop();
+			display(true);
+		}
+
 		return {
+			showSubagent,
+			/** 子会话事件交给正在显示的子代理记录。@param {object} event 带 parent 的运行事件 @returns {void} */
+			receiveSubagent: (event) => subagentView.receive(event),
 			/** 打开右栏后台任务并定位指定记录。@param id 可选任务 ID @returns 无 */
 			showTasks(id) {
 				setMode("tasks");
@@ -977,6 +1024,7 @@
 				if (gitDialog.open) gitDialog.close();
 				attachment = undefined;
 				choices = undefined;
+				if (mode === "subagent" && subagentTarget?.session !== next?.id) setMode("files");
 				selected = next;
 				ready = initialized;
 				folders = [];
@@ -1027,23 +1075,7 @@
 				opener = trigger;
 				display(true);
 			},
-			/**
-			 * 从交付文件或回复中的路径进入预览；有多个同名候选时先列出候选。
-			 * @param {string} path 工作区相对路径
-			 * @param {HTMLElement} trigger 来源按钮
-			 * @param {string[]} [candidates] 同名文件的相对路径
-			 * @returns {void}
-			 */
-			preview(path, trigger, candidates) {
-				if (!selected) return;
-				setMode("files");
-				attachment = undefined;
-				opener = trigger;
-				choices = candidates?.length ? { name: path, paths: candidates } : undefined;
-				folders = choices ? [] : path.split(/[\\/]/);
-				file = choices ? "" : folders.pop();
-				display(true);
-			},
+			preview,
 		};
 	}
 	window.createWorkspacePanel = createWorkspacePanel;

@@ -33,7 +33,13 @@ import { draftAttachments, fileReference, mergeAttachments } from "./attachment-
 import { historyReference, sentImage } from "./attachment-history.mjs";
 import { createAttention } from "./attention.mjs";
 import { createAutomation } from "./automation.mjs";
-import { mergeBackground, recentBackground, summarizeBackground } from "./background-tasks.mjs";
+import {
+	mergeBackground,
+	mergeSubagents,
+	recentBackground,
+	summarizeBackground,
+	summarizeSubagents,
+} from "./background-tasks.mjs";
 import { contextMenuItems, replyMenuItems, revealLabel } from "./context-menu.mjs";
 import { conversationHtml, conversationMarkdown, exportSelectedSegments, exportTurns } from "./conversation-export.mjs";
 import { bundledUpdateChannel, createDesktopUpdater, electronReleaseFetch } from "./desktop-update.mjs";
@@ -200,6 +206,8 @@ export function launchWorkbench() {
 	});
 	// 正在手动压缩的会话：视为忙碌，新消息排队，结束后派发。
 	const compacting = new Set();
+	// 删除时停止等待内未结束的子代理：父会话 ID → 子会话 ID，终态写盘后再清理一次。
+	const retiredSubagents = new Map();
 	const attention = createAttention();
 	// 系统通知在被点击前需要保持引用，否则可能被回收而丢失点击回调。
 	const notices = new Set();
@@ -320,7 +328,7 @@ export function launchWorkbench() {
 			runtimeRevision,
 			modelBusy: activeRequests.size > 0,
 			writeMode: selectedWriteMode(),
-			writeModeBusy: sessionBusy(workbench.selected),
+			writeModeBusy: sessionBusy(workbench.selected) || subagentsBusy(workbench.selected),
 			writeApproval: waiting.find(({ session }) => session === workbench.selected),
 			question: questions.current(),
 			modelSettings: publicService(settings, catalogFor(settings)),
@@ -347,7 +355,11 @@ export function launchWorkbench() {
 				awaitingWrite: waitingSessions.has(owner.id),
 				awaitingAnswer: questionSessions.has(owner.id),
 				busy: sessionBusy(owner.id),
-				indicator: attention.indicator(owner.id, waitingSessions.has(owner.id), sessionBusy(owner.id)),
+				indicator: attention.indicator(
+					owner.id,
+					waitingSessions.has(owner.id),
+					sessionBusy(owner.id) || subagentsBusy(owner.id),
+				),
 			})),
 			selected: workbench.selected,
 			draft: draft && sessionView(draft),
@@ -463,7 +475,7 @@ export function launchWorkbench() {
 		const info = await stat(file).catch(() => undefined);
 		if (!info) {
 			bodyIndex.delete(id);
-			return { turns: [], tasks: [] };
+			return { turns: [], tasks: [], subagents: [] };
 		}
 		const cached = bodyIndex.get(id);
 		if (cached?.mtimeMs === info.mtimeMs && cached.size === info.size) return cached;
@@ -473,6 +485,7 @@ export function launchWorkbench() {
 			size: info.size,
 			turns: searchableTurns(snapshot),
 			tasks: summarizeBackground(snapshot),
+			subagents: summarizeSubagents(snapshot),
 		};
 		bodyIndex.set(id, entry);
 		return entry;
@@ -483,11 +496,15 @@ export function launchWorkbench() {
 	}
 
 	async function backgroundRows() {
-		const activeSessions = new Set([...activeRequests.values()].map(({ session }) => session));
+		const activeSessions = new Set([...activeRequests.values()].map(({ session, parent }) => parent ?? session));
 		const owners = workbench.sessions.filter(
 			(owner, index) => index < 60 || activeSessions.has(owner.id) || storedQueue(owner).length,
 		);
 		const awaiting = new Set([...approvals.values()].map(({ prompt }) => prompt.requestId));
+		const activeChildren = new Set(
+			[...activeRequests.values()].filter(({ parent }) => parent).map(({ session }) => session),
+		);
+		const awaitingChildren = new Set([...approvals.values()].map(({ prompt }) => prompt.child).filter(Boolean));
 		const questionSessions = questions.sessions();
 		const rows = [];
 		for (let offset = 0; offset < owners.length; offset += 8) {
@@ -495,10 +512,10 @@ export function launchWorkbench() {
 			const batch = await Promise.all(
 				owners.slice(offset, offset + 8).map(async (owner) => ({
 					id: owner.id,
-					tasks: (await indexedSession(owner.id)).tasks,
+					...(await indexedSession(owner.id)),
 				})),
 			);
-			for (const { id, tasks } of batch) {
+			for (const { id, tasks, subagents } of batch) {
 				const owner = workbench.sessions.find((entry) => entry.id === id);
 				if (!owner) continue;
 				const { workspace } = owner;
@@ -521,6 +538,16 @@ export function launchWorkbench() {
 						workspace: display.workspace,
 						path: display.path,
 						cancellable: active.has(task.id),
+					});
+				// 后台子代理在父会话空闲后继续运行，单独列出以便离开父会话后找到；停止等操作在父会话卡片中进行。
+				for (const task of mergeSubagents(subagents, { active: activeChildren, approvals: awaitingChildren }))
+					rows.push({
+						...task,
+						session: id,
+						title: display.title,
+						workspace: display.workspace,
+						path: display.path,
+						cancellable: false,
 					});
 			}
 		}
@@ -660,13 +687,40 @@ export function launchWorkbench() {
 		);
 	}
 
+	/**
+	 * 已删除父会话的子代理全部结束后再清理一次父、子会话记录。先经父会话串行区读取一次，等运行时把收尾提交写盘。
+	 * @param {object} instance 当前工作进程
+	 * @param {string} parent 已删除的父会话 ID
+	 * @returns {void}
+	 */
+	function retireSubagents(instance, parent) {
+		const ids = [parent, ...retiredSubagents.get(parent)];
+		retiredSubagents.delete(parent);
+		void Promise.resolve(instance?.call("subagents", { session: parent }))
+			.catch(() => {})
+			.then(() => {
+				workbench.deletions.push(...ids);
+				return cleanDeleted();
+			})
+			.catch(() => {});
+	}
+
 	function sessionBusy(id) {
 		return compacting.has(id) || [...activeRequests.values()].some(({ session }) => session === id);
 	}
 
-	function isCurrentRun({ session, requestId, runId }) {
+	/**
+	 * 父会话是否有排队或运行中的子代理。只约束修订、改权限与撤销，父会话发消息不受影响。
+	 * @param {string} id 父会话 ID
+	 * @returns {boolean} 是否有未结束的子代理
+	 */
+	function subagentsBusy(id) {
+		return [...activeRequests.values()].some(({ parent }) => parent === id);
+	}
+
+	function isCurrentRun({ session, child, requestId, runId }) {
 		const active = activeRequests.get(requestId);
-		return active && active.session === session && active.runId === runId && active.running;
+		return active && active.session === (child ?? session) && active.runId === runId && active.running;
 	}
 
 	function dismissApprovals(matches = () => true) {
@@ -699,7 +753,10 @@ export function launchWorkbench() {
 			!uid.test(folder.slice("Flower-分析-".length))
 		)
 			return "deny";
-		const owner = findSession(session);
+		// 子代理以自身运行发起写入，按派发它的父会话的写入方式裁决，审批显示在父会话。
+		const { subagent } = frame;
+		const owner = findSession(subagent ? subagent.parent : session);
+		if (subagent && activeRequests.get(requestId)?.parent !== owner.id) return "deny";
 		if (owner.workspace.id !== workspaceId) return "deny";
 		const names = [analysisFiles, reportFiles].find(
 			(items) =>
@@ -713,7 +770,8 @@ export function launchWorkbench() {
 		if (approvals.has(id) || !window || window.isDestroyed()) return "deny";
 		const prompt = {
 			id,
-			session,
+			session: owner.id,
+			...(subagent && { child: session, subagent: { childId: session, role: subagent.role } }),
 			requestId,
 			runId,
 			input,
@@ -731,7 +789,7 @@ export function launchWorkbench() {
 			approvals.set(id, { prompt, finish });
 			signal.addEventListener("abort", abort, { once: true });
 			announce();
-			remind(session, "需要你批准写入");
+			remind(owner.id, subagent ? "子代理需要你批准写入" : "需要你批准写入");
 		});
 	}
 
@@ -792,6 +850,23 @@ export function launchWorkbench() {
 		remind(session, mark === "done" ? "任务已完成" : `任务未完成${reason ? `：${reason}` : ""}`);
 	}
 
+	/**
+	 * 子代理在父会话空闲时结束：父会话标未读并提醒，结果在下次发消息时交给 Flower。
+	 * 父会话仍在运行时由其本轮收回结果，不另提醒；用户主动停止的不提醒。
+	 * @param {string} parent 父会话 ID
+	 * @param {object} event 子会话终态事件
+	 * @returns {void}
+	 */
+	function noticeSubagent(parent, event) {
+		if (!workbench.sessions.some(({ id }) => id === parent)) return;
+		if ([...activeRequests.values()].some(({ session }) => session === parent)) return;
+		const viewing = parent === workbench.selected && Boolean(window?.isFocused());
+		const mark = attention.terminal(parent, event.status, viewing);
+		if (!mark) return;
+		const reason = event.failure?.message?.split(/(?<=[。！？])/)[0];
+		remind(parent, mark === "done" ? "子代理已完成" : `子代理未完成${reason ? `：${reason}` : ""}`);
+	}
+
 	function prepare() {
 		if (ready) return ready;
 		const instance = createRuntimeHost({
@@ -802,12 +877,15 @@ export function launchWorkbench() {
 			onEvent(event) {
 				if (host !== instance) return;
 				const { type, sessionId: session, requestId, runId } = event;
+				// 子会话事件带 parent：只登记活动请求与收回审批，不参与草稿、队列、侧边追问和自动化。
+				const parent = event.parent?.sessionId;
 				if (type === "queued" && drafts.has(session)) {
 					const first = firstSends.get(session);
 					if (first) promoteDraft(first.owner, first.input);
 				}
 				const added = type === "queued" && !activeRequests.has(requestId);
-				if (added || type === "started") activeRequests.set(requestId, { session, runId, running: type === "started" });
+				if (added || type === "started")
+					activeRequests.set(requestId, { session, runId, running: type === "started", ...(parent && { parent }) });
 				if (type === "cancelling") {
 					const active = activeRequests.get(requestId);
 					if (active) active.running = false;
@@ -823,11 +901,15 @@ export function launchWorkbench() {
 					questions.dismiss(matches);
 				}
 				// 插话送达时附上原文，界面无须等待历史重读即可显示；终态后派发下一条排队消息。
-				const steered = queue.receive(event);
+				const steered = parent ? undefined : queue.receive(event);
 				const visible = event.type === "tool_result" ? { ...event, text: [] } : steered ? { ...event, ...steered } : event;
 				send({ kind: "event", event: visible });
+				if (type === "terminal" && parent) noticeSubagent(parent, event);
+				if (type === "terminal" && parent && retiredSubagents.has(parent) && !subagentsBusy(parent))
+					retireSubagents(instance, parent);
 				// 侧边追问在右栏中进行，不单独提醒。
-				if (type === "terminal" && workbench.sessions.some(({ id }) => id === session)) noticeTerminal(session, event);
+				if (type === "terminal" && !parent && workbench.sessions.some(({ id }) => id === session))
+					noticeTerminal(session, event);
 				if (type === "terminal" && workbench.sessions.some(({ id, automation }) => id === session && automation)) {
 					bodyIndex.delete(session);
 					void indexedSession(session)
@@ -854,6 +936,12 @@ export function launchWorkbench() {
 				for (const { session } of activeRequests.values())
 					void automation.finish(session, "interrupted", "工作进程已关闭。").catch(() => {});
 				activeRequests.clear();
+				// 工作进程已退出，不会再有收尾提交，直接清理已删除父会话残留的子代理记录。
+				if (retiredSubagents.size) {
+					for (const [parent, children] of retiredSubagents) workbench.deletions.push(parent, ...children);
+					retiredSubagents.clear();
+					void cleanDeleted().catch(() => {});
+				}
 				questions.dismiss();
 				queue.pauseAll();
 				runtimeRevision++;
@@ -952,7 +1040,12 @@ export function launchWorkbench() {
 	async function getSessionRuntime(id) {
 		const session = findSession(id);
 		const runtime = await prepare();
-		await runtime.call("register", { session: id, workspace: session.workspace });
+		// 普通会话开放全部子代理方式；自动化计划无人值守，不开放后台方式。
+		await runtime.call("register", {
+			session: id,
+			workspace: session.workspace,
+			subagents: session.automation ? "inline" : "full",
+		});
 		return runtime;
 	}
 
@@ -1121,6 +1214,8 @@ export function launchWorkbench() {
 			requireWritableWorkbench();
 			if (session !== workbench.selected || !writeModes.has(mode)) throw new Error("无效的会话权限选择。");
 			if (sessionBusy(session)) throw new Error("等待本会话的运行和排队任务结束后可更改权限。");
+			// 执行子代理按父会话的写入方式审批，运行期间改权限会让同一批写入前后口径不一致。
+			if (subagentsBusy(session)) throw new Error("请先停止或等待此会话的子代理结束。");
 			const draft = drafts.get(session);
 			if (draft) {
 				draft.writeMode = mode;
@@ -1240,6 +1335,23 @@ export function launchWorkbench() {
 		}),
 	);
 
+	/**
+	 * 读取父会话记录中的子会话 ID，删除父会话时一并清理子会话记录文件。
+	 * @param {readonly {id: string}[]} owners 将删除的父会话
+	 * @returns {Promise<string[]>} 子会话 ID
+	 */
+	async function subagentIds(owners) {
+		const ids = [];
+		for (const { id } of owners) {
+			const snapshot = await readJson(join(sessionsDirectory, `${id}.json`)).catch(() => undefined);
+			for (const record of snapshot?.subagents ?? []) {
+				const child = record?.link?.childId;
+				if (typeof child === "string" && uid.test(child)) ids.push(child);
+			}
+		}
+		return ids;
+	}
+
 	async function cleanDeleted() {
 		// 先持久化移除意图。中途退出时，下次启动按同一组会话 ID 继续清理。
 		const base = await lstat(sessionsDirectory).catch((error) => {
@@ -1278,6 +1390,8 @@ export function launchWorkbench() {
 			}
 			const previous = structuredClone(workbench);
 			const removedDrafts = [];
+			// 停止等待后仍有子代理运行的父会话，删除保存成功后才登记回收，保存失败回滚时不误删。
+			const lingering = new Map();
 			if (operation === "pin" && typeof value === "boolean") item.pinned = value;
 			else if (operation === "rename" && typeof value === "string" && value.trim() && value.trim().length <= 120) {
 				item.title = value.trim();
@@ -1286,6 +1400,15 @@ export function launchWorkbench() {
 			} else if (operation === "delete") {
 				if (space && value !== members.length) throw new Error("工作区的会话数已变化，请重新确认。");
 				if (members.some((entry) => sessionBusy(entry.id))) throw new Error("请先结束此处正在运行或排队的任务。");
+				// 移除工作区会删除其中全部会话，有子代理运行时交给用户先处理；删除单个会话时直接停止其子代理。
+				if (space && members.some((entry) => subagentsBusy(entry.id)))
+					throw new Error("请先停止或等待此工作区中的子代理结束。");
+				// 运行时最多等 30 秒让子代理写回终态，子会话记录随父会话一并清理。
+				for (const entry of members.filter(({ id: key }) => subagentsBusy(key)))
+					await host?.call("subagent-control", { session: entry.id, control: { action: "stop" } }, 40000).catch(() => {});
+				const lingered = members.filter(({ id: key }) => subagentsBusy(key));
+				const children = await subagentIds(members);
+				for (const entry of lingered) lingering.set(entry.id, children);
 				const deleted = new Set(members.map((entry) => entry.id));
 				workbench.sessions = workbench.sessions.filter((entry) => !deleted.has(entry.id));
 				for (const side of workbench.sideChats.filter((entry) => deleted.has(entry.parent))) dropSideChat(side);
@@ -1303,9 +1426,14 @@ export function launchWorkbench() {
 							workbench.sessions[0]?.id ??
 							"",
 					);
-				workbench.deletions.push(...deleted);
+				workbench.deletions.push(...deleted, ...children);
 			} else throw new Error("无效的侧栏操作或名称。");
 			await persistChange(previous);
+			// 仍未结束的子代理稍后进入终态时会重新写出记录，等其终态写盘后再清理一次；登记前已结束的立即回收。
+			for (const [parent, children] of lingering) {
+				retiredSubagents.set(parent, children);
+				if (!subagentsBusy(parent)) retireSubagents(host, parent);
+			}
 			if (removedDrafts.length) {
 				for (const key of removedDrafts) {
 					drafts.delete(key);
@@ -1884,6 +2012,27 @@ export function launchWorkbench() {
 			return runtime.call("history", { session: id });
 		}),
 	);
+	handle("subagents", (id) =>
+		serializeTaskChange(async () => {
+			const runtime = await getSessionRuntime(id);
+			return runtime.call("subagents", { session: id });
+		}),
+	);
+	handle("subagent-history", (id, child) =>
+		serializeTaskChange(async () => {
+			if (typeof child !== "string" || !uid.test(child)) throw new Error("无效的子代理。");
+			const runtime = await getSessionRuntime(id);
+			return runtime.call("subagent-history", { session: id, child });
+		}),
+	);
+	// 停止要等子会话写回终态（运行时最多 30 秒），不进入任务变更队列，以免阻塞其他提交。
+	handle("subagent-control", async (id, control) => {
+		requireWritableWorkbench();
+		findSession(id);
+		if (id !== workbench.selected) throw new Error("会话已切换，请在当前会话操作。");
+		const runtime = await getSessionRuntime(id);
+		return runtime.call("subagent-control", { session: id, control }, 40000);
+	});
 	handle("context-usage", (id) =>
 		serializeTaskChange(async () => {
 			const runtime = await getSessionRuntime(id);
@@ -1947,7 +2096,7 @@ export function launchWorkbench() {
 
 	function workspaceHasRunning(workspace) {
 		return [...workbench.sessions, ...workbench.sideChats].some(
-			({ id, workspace: space }) => space.id === workspace && sessionBusy(id),
+			({ id, workspace: space }) => space.id === workspace && (sessionBusy(id) || subagentsBusy(id)),
 		);
 	}
 
@@ -1984,6 +2133,8 @@ export function launchWorkbench() {
 	async function revisionPlan(id, requestId, mode) {
 		const view = await selectedSnapshot(id);
 		if (sessionBusy(id) || storedQueue(view.owner).length) throw new Error("请先完成当前会话的运行和排队任务。");
+		// 派生会话不继承子代理；运行中的子代理仍会写入原会话的记录与账本。
+		if (subagentsBusy(id)) throw new Error("请先停止或等待此会话的子代理结束。");
 		return { ...view, plan: planSessionRevision(view.snapshot, requestId, mode) };
 	}
 
@@ -2299,7 +2450,7 @@ export function launchWorkbench() {
 		if (current?.id !== workspace.id) throw new Error("工作区位置已变化，请重新选择目录。");
 		await saveFirstIntent(sessionsDirectory, owner);
 		const runtime = await prepare();
-		await runtime.call("register", { session: id, workspace });
+		await runtime.call("register", { session: id, workspace, subagents: "full" });
 		let first;
 		try {
 			first = await runtime.call("submit", { session: id, input, attachments, first: true, ...(skill && { skill }) });

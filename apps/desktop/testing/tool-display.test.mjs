@@ -21,6 +21,14 @@ test("工具目标取路径参数，附件编号显示为附件名", () => {
 	assert.equal(describeToolCall("read_text_file", null, names), undefined);
 });
 
+test("子代理工具写明派发数量或标题，控制动作写明操作", () => {
+	assert.equal(describeToolCall("subagent", { tasks: [{}, {}] }, names), "派出 2 个子代理");
+	assert.equal(describeToolCall("subagent", { agent: "scout", title: " 读行动项 " }, names), "派出子代理：读行动项");
+	assert.equal(describeToolCall("subagent", { agent: "worker" }, names), "派出子代理：worker");
+	assert.equal(describeToolCall("subagent", { action: "wait" }, names), "等待子代理");
+	assert.equal(describeToolCall("subagent", { action: "unknown" }, names), undefined);
+});
+
 test("长路径保留末尾文件名", () => {
 	const path = `${"目录/".repeat(60)}结果.md`;
 	const short = shortPath(path);

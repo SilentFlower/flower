@@ -5,7 +5,13 @@ import { join } from "node:path";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { createAutomation, latestScheduleSlot } from "../workbench/automation.mjs";
-import { mergeBackground, recentBackground, summarizeBackground } from "../workbench/background-tasks.mjs";
+import {
+	mergeBackground,
+	mergeSubagents,
+	recentBackground,
+	summarizeBackground,
+	summarizeSubagents,
+} from "../workbench/background-tasks.mjs";
 import { launchDesktop } from "./desktop-harness.mjs";
 import { startMockModel } from "./mock-model.mjs";
 
@@ -158,6 +164,49 @@ test("任务摘要只显示同一授权工作区，未恢复的在途状态有�
 		],
 	);
 	assert.equal(rows.find(({ id }) => id === "a").progress, "读取文件");
+});
+
+test("后台任务只列后台子代理，按本次运行的子会话校正中断与待批准", () => {
+	const link = (childId, role = "scout") => ({ sessionId: "p", runId: "r", toolCallId: "t", childId, role });
+	const rows = summarizeSubagents({
+		subagents: [
+			{ link: link("a"), task: "前台任务", mode: "foreground", status: "running", createdAt: 1 },
+			{ link: link("b"), title: " 汇总 ", task: "汇总资料", mode: "background", status: "running", createdAt: 2 },
+			{ link: link("c", "worker"), task: "生成报告", mode: "background", status: "queued", createdAt: 3 },
+			{ link: link("d"), task: "核对", mode: "background", status: "running", createdAt: 4 },
+			{
+				link: link("e"),
+				task: "已结束",
+				mode: "background",
+				status: "failed",
+				failure: { message: "模型请求未完成" },
+				createdAt: 5,
+				endedAt: 9,
+			},
+		],
+	});
+	assert.deepEqual(
+		rows.map(({ id, kind, role, input, result, status, at }) => [id, kind, role, input, result, status, at]),
+		[
+			["b", "subagent", "scout", "汇总", "", "running", 2],
+			["c", "subagent", "worker", "生成报告", "", "queued", 3],
+			["d", "subagent", "scout", "核对", "", "running", 4],
+			["e", "subagent", "scout", "已结束", "模型请求未完成", "failed", 9],
+		],
+	);
+	assert.deepEqual(summarizeSubagents({}), []);
+	assert.deepEqual(
+		mergeSubagents(rows, { active: new Set(["b", "c"]), approvals: new Set(["c"]) }).map(({ id, status }) => [
+			id,
+			status,
+		]),
+		[
+			["b", "running"],
+			["c", "waiting-write"],
+			["d", "interrupted"],
+			["e", "failed"],
+		],
+	);
 });
 
 test("自动化通过真实宿主与 pi 执行，后台记录关联会话，重启后保留结果", { timeout: 30000 }, async (t) => {
