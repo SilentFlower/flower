@@ -1,0 +1,8 @@
+{"file": ".trellis/spec/flower-desktop/frontend/index.md", "reason": "Desktop 前端规范入口"}
+{"file": ".trellis/spec/flower-desktop/frontend/workbench-contracts.md", "reason": "工作台跨层契约：管理页、审批、子代理接入"}
+{"file": ".trellis/spec/flower-desktop/frontend/windows-verification.md", "reason": "Windows 实机验收惯例"}
+{"file": ".trellis/spec/agent-runtime/backend/subagents.md", "reason": "子代理授权与宿主装配工具的契约"}
+{"file": ".trellis/spec/guides/cross-layer-thinking-guide.md", "reason": "worker、Main、渲染层跨进程数据流"}
+{"file": ".trellis/tasks/12-04-desktop-general-agent/research/flower-integration-points.md", "reason": "工具装配、审批通道、设置、账本、生命周期接入点"}
+{"file": ".trellis/tasks/12-04-desktop-general-agent/research/pi-tools-and-mcp.md", "reason": "pi-mcp 接口与不引入 pi-coding-agent 的依据"}
+{"file": ".trellis/tasks/12-04-desktop-general-agent/prd.md", "reason": "父任务决策 D1-D6 与跨子任务规则"}

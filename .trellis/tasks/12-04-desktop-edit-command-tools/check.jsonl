@@ -1,0 +1,5 @@
+{"file": ".trellis/spec/flower-desktop/frontend/workbench-contracts.md", "reason": "核对跨层契约与管理页约定"}
+{"file": ".trellis/spec/flower-desktop/frontend/windows-verification.md", "reason": "核对 Windows 验收证据是否完整"}
+{"file": ".trellis/spec/agent-runtime/backend/subagents.md", "reason": "核对子代理工具裁剪与审批归属"}
+{"file": ".trellis/tasks/12-04-desktop-general-agent/prd.md", "reason": "核对父任务决策与跨子任务验收"}
+{"file": ".trellis/tasks/12-04-desktop-general-agent/research/flower-integration-points.md", "reason": "核对接入点改动是否完整"}

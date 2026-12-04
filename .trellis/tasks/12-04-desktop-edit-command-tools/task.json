@@ -1,0 +1,43 @@
+{
+  "id": "desktop-edit-command-tools",
+  "name": "desktop-edit-command-tools",
+  "title": "Desktop 工作区编辑与命令工具",
+  "description": "",
+  "status": "completed",
+  "dev_type": null,
+  "scope": null,
+  "package": "flower-desktop",
+  "priority": "P2",
+  "creator": "silentflower",
+  "assignee": "silentflower",
+  "createdAt": "2026-12-04",
+  "completedAt": "2026-12-04",
+  "closeout": {
+    "status": "closed",
+    "closedAt": "2026-12-04T09:21:35Z",
+    "blockers": []
+  },
+  "branch": null,
+  "base_branch": "main",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [],
+  "parent": "12-04-desktop-general-agent",
+  "relatedFiles": [],
+  "notes": "",
+  "meta": {},
+  "progress": {
+    "updatedAt": "2026-12-04T09:21:35+00:00",
+    "completedSteps": [
+      "文件工具、命令与后台命令、写前快照撤销与子代理角色工具实现",
+      "Windows 实机验收 13 项通过",
+      "Check-All 严格通过（CHK-001～004、FBK-001 已修复）",
+      "工作台契约规范更新"
+    ],
+    "partialStep": null,
+    "nextStep": "父任务 12-04-desktop-general-agent 收尾",
+    "notes": "上线后验证：macOS 命令启动方式；远程 MCP 服务真实 OAuth 登录"
+  }
+}
