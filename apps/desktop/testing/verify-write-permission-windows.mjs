@@ -105,15 +105,15 @@ async function expectTerminal(task, status = "succeeded") {
 
 async function pendingApproval() {
 	await page.locator("#write-approval").waitFor();
-	const { writeApproval } = await state();
-	assert(writeApproval);
-	assert.equal(writeApproval.workspace.toLowerCase(), workspace.toLowerCase());
-	assert.equal(writeApproval.input, "orders.xlsx");
+	const { approval } = await state();
+	assert(approval);
+	assert.equal(approval.workspace.toLowerCase(), workspace.toLowerCase());
+	assert.equal(approval.input, "orders.xlsx");
 	assert.deepEqual(
-		writeApproval.files.map((name) => name.split("/").at(-1)),
+		approval.files.map((name) => name.split("/").at(-1)),
 		["分析报告.md", "汇总.xlsx"],
 	);
-	return writeApproval;
+	return approval;
 }
 
 async function verifyOutputs(expected) {
@@ -139,9 +139,9 @@ try {
 	const menu = await showModePicker();
 	assert.equal(await menu.locator("[aria-pressed=true]").getAttribute("data-write-mode"), "auto");
 	assert.equal(await menu.locator("[data-write-mode]").count(), 3);
-	// 按 QoneAgent 命名：只读 / 请求批准 / 帮我批准。
-	assert.deepEqual(await menu.locator(".mode-label").allInnerTexts(), ["只读", "请求批准", "帮我批准"]);
-	assert.equal(await page.locator("#write-mode-open").getAttribute("aria-label"), "工作区权限：帮我批准");
+	// 四档：只读 / 请求批准 / 自动编辑 / 完全访问。
+	assert.deepEqual(await menu.locator(".mode-label").allInnerTexts(), ["只读", "请求批准", "自动编辑", "完全访问"]);
+	assert.equal(await page.locator("#write-mode-open").getAttribute("aria-label"), "工作区权限：自动编辑");
 	await page.screenshot({ path: join(evidence, "权限菜单-浅色.png") });
 	await page.keyboard.press("Escape");
 	await setMode("read");
@@ -174,14 +174,14 @@ try {
 	await page.locator("#write-deny").click();
 	await expectTerminal(rejected);
 	assert((await rejected.textContent()).includes("未经批准"));
-	assert.equal(await page.evaluate((id) => window.flower.decideWrite(id, true), rejectId), false);
+	assert.equal(await page.evaluate((id) => window.flower.decideApproval(id, "once"), rejectId), false);
 	await verifyOutputs(0);
 
 	const doubled = await submit("双次写入");
 	const first = await pendingApproval();
 	await page.locator("#write-allow").click();
 	await page.waitForFunction(
-		(id) => window.flower.state().then(({ writeApproval }) => Boolean(writeApproval && writeApproval.id !== id)),
+		(id) => window.flower.state().then(({ approval }) => Boolean(approval && approval.id !== id)),
 		first.id,
 	);
 	const second = await pendingApproval();
@@ -207,7 +207,7 @@ try {
 	});
 	await page.locator("#write-cancel-task").click();
 	await expectTerminal(cancelling, "cancelled");
-	assert.equal(await page.evaluate((id) => window.flower.decideWrite(id, true), cancellingApproval.id), false);
+	assert.equal(await page.evaluate((id) => window.flower.decideApproval(id, "once"), cancellingApproval.id), false);
 	await verifyOutputs(1);
 	results.push("待审批运行和排队时禁止切换权限，取消任务移除审批，迟到同意失效");
 
@@ -236,7 +236,7 @@ try {
 	await back.press("Enter");
 	await page.waitForFunction((id) => window.flower.state().then((value) => value.selected === id), session);
 	assert.equal((await state()).writeMode, "ask");
-	results.push("会话权限独立，「帮我批准」在当前工作区生成文件");
+	results.push("会话权限独立，「自动编辑」在当前工作区生成文件");
 
 	await current.evaluate(() => {
 		const { mock } = process.getBuiltinModule("node:test");
@@ -268,11 +268,11 @@ try {
 	assert.equal((await pendingApproval()).id, originalApproval.id);
 	await forward.press("Enter");
 	await page.locator("#write-approval").waitFor({ state: "hidden" });
-	assert.equal((await state()).writeApproval, undefined);
+	assert.equal((await state()).approval, undefined);
 	assert.equal(await page.locator("#write-workspace").textContent(), "");
 	await originalRow.locator(".session-approval").waitFor();
 	assert.match(await originalRow.getAttribute("aria-label"), /待批准/);
-	assert.equal(await page.evaluate((id) => window.flower.decideWrite(id, true), originalApproval.id), false);
+	assert.equal(await page.evaluate((id) => window.flower.decideApproval(id, "once"), originalApproval.id), false);
 	await submit("后台触发");
 	await back.press("Enter");
 	assert.equal((await pendingApproval()).id, originalApproval.id);
@@ -282,21 +282,21 @@ try {
 	await page.screenshot({ path: join(evidence, "两会话待批准.png") });
 	await forward.press("Enter");
 	await page.waitForFunction(
-		(id) => window.flower.state().then(({ selected, writeApproval }) => selected === id && writeApproval?.session === id),
+		(id) => window.flower.state().then(({ selected, approval }) => selected === id && approval?.session === id),
 		other,
 	);
 	const otherApproval = await pendingApproval();
 	assert.notEqual(otherApproval.id, originalApproval.id);
-	assert.equal(await page.evaluate((id) => window.flower.decideWrite(id, true), originalApproval.id), false);
+	assert.equal(await page.evaluate((id) => window.flower.decideApproval(id, "once"), originalApproval.id), false);
 	await back.press("Enter");
 	await page.waitForFunction(
-		(id) => window.flower.state().then(({ writeApproval }) => writeApproval?.id === id),
+		(id) => window.flower.state().then(({ approval }) => approval?.id === id),
 		originalApproval.id,
 	);
-	assert.equal(await page.evaluate((id) => window.flower.decideWrite(id, true), otherApproval.id), false);
+	assert.equal(await page.evaluate((id) => window.flower.decideApproval(id, "once"), otherApproval.id), false);
 	await page.locator("#write-allow").click();
 	await expectTerminal(switching);
-	assert.equal(await page.evaluate((id) => window.flower.decideWrite(id, true), originalApproval.id), false);
+	assert.equal(await page.evaluate((id) => window.flower.decideApproval(id, "once"), originalApproval.id), false);
 	await verifyOutputs(3);
 	await otherRow.click();
 	await page.locator("#write-approval").waitFor();
@@ -313,7 +313,7 @@ try {
 	await current.evaluate(() => globalThis.permissionQAProcess.kill());
 	await page.locator("#write-approval").waitFor({ state: "hidden" });
 	await page.locator('.task[data-status="interrupted"]').filter({ hasText: "权限验收进程退出" }).waitFor();
-	assert.equal(await page.evaluate((id) => window.flower.decideWrite(id, true), interrupted.id), false);
+	assert.equal(await page.evaluate((id) => window.flower.decideApproval(id, "once"), interrupted.id), false);
 	await verifyOutputs(3);
 
 	await page.locator("#theme-open").click();
@@ -345,8 +345,8 @@ try {
 	await boot();
 	assert.equal((await state()).writeMode, "ask");
 	assert(await page.locator("#write-approval").isHidden());
-	assert.equal(await page.evaluate((id) => window.flower.decideWrite(id, true), closing.id), false);
-	assert.equal(await page.evaluate((id) => window.flower.decideWrite(id, true), originalApproval.id), false);
+	assert.equal(await page.evaluate((id) => window.flower.decideApproval(id, "once"), closing.id), false);
+	assert.equal(await page.evaluate((id) => window.flower.decideApproval(id, "once"), originalApproval.id), false);
 	await page
 		.locator(".task")
 		.filter({ hasText: "权限验收应用关闭" })
@@ -355,7 +355,7 @@ try {
 	await page.evaluate((selected) => window.flower.selectSession(selected), other);
 	assert.equal((await state()).writeMode, "auto");
 	await verifyOutputs(3);
-	results.push("工作进程退出和应用关闭都撤销待批写入。重启恢复会话权限及中断记录，旧会话缺字段时采用「帮我批准」");
+	results.push("工作进程退出和应用关闭都撤销待批写入。重启恢复会话权限及中断记录，旧会话缺字段时采用「自动编辑」");
 	const report = { exe: resolve(exeArg), profile, sourceSha256, outputs: 3, waitedMs, results };
 	await writeFile(join(evidence, "result.json"), JSON.stringify(report, null, 2));
 	console.log(JSON.stringify(report));

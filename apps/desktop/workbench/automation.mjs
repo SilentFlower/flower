@@ -3,7 +3,7 @@ import { readJson, writeJson } from "./storage.mjs";
 
 const active = new Set(["queued", "starting", "running", "cancelling"]);
 const terminal = new Set(["succeeded", "failed", "denied", "cancelled", "interrupted", "missed"]);
-const permissions = new Set(["read", "ask", "auto"]);
+const permissions = new Set(["read", "ask", "auto", "full"]);
 
 /**
  * 求给定本地时刻最近一次到期的计划时刻。

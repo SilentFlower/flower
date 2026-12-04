@@ -82,7 +82,7 @@
 	font-size: 12px;
 }
 
-.background-row:is([data-status="running"], [data-status="waiting-write"], [data-status="waiting-answer"])
+.background-row:is([data-status="running"], [data-status="waiting-approval"], [data-status="waiting-answer"])
 	.background-state {
 	color: var(--accent);
 }

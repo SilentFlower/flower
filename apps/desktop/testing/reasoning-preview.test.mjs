@@ -119,7 +119,7 @@ test("Desktop 子进程把回环网关的推理转为瞬时预览，不增加会
 			previews.push(frame);
 		},
 		gateway: ({ context, signal, maxTokens }) => openModelStream({ context, signal, maxTokens, model, settings }),
-		authorizeWrite: async () => "deny",
+		authorizeTool: async () => "deny",
 	});
 	t.after(async () => {
 		const exited = child.exitCode === null && child.signalCode === null ? once(child, "exit") : undefined;

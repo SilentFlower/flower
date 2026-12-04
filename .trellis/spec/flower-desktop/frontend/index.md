@@ -9,7 +9,7 @@
 | 层 | 位置 | 职责 |
 |---|---|---|
 | Main | `workbench/main.mjs` | 窗口、原生菜单与通知、preload IPC 处理器；逐项复核发送窗口、当前会话、请求归属与工作区路径 |
-| Host | `workbench/runtime-host.mjs` | 管理 worker 子进程，转发事件、模型流与写入审批 |
+| Host | `workbench/runtime-host.mjs` | 管理 worker 子进程，转发事件、模型流、工具审批（`approval`）与 MCP 请求（`mcp-tools` / `mcp-call`） |
 | Worker | `workbench/worker.mjs` | 装配共享运行时、工作区工具与附件读取；推理预览等瞬时信息在此旁路 |
 | Renderer | `workbench/renderer.js`、`workbench/ui/*.js` | 界面与交互；组件目录见 [workbench/ui/README.md](../../../../apps/desktop/workbench/ui/README.md) |
 
@@ -23,7 +23,7 @@
 |-------|------|
 | [开源发版与自动更新](./public-release.md) | GitHub Actions 触发条件、三端制品、签名与公证、稳定频道投放和失败恢复 |
 | [Windows Verification](./windows-verification.md) | Playwright `_electron` 实机验收脚本：私有桌面运行、主进程替身、收尾与超时、前台焦点的限制 |
-| [Workbench Contracts](./workbench-contracts.md) | 回复路径核对 IPC、推理档位「关闭思考」的请求字段映射、本机排队消息与插话、侧边追问会话、@ 补全文件清单、正文搜索与中断恢复、删除会话先确认、全局指令与 FLOWER.md、交付卡片元信息、会话自动标题与用 AI 重命名、子代理接入（子会话授权与存储、审批路由、删除回收、卡片节点复用、右栏原位归并）、推理预览与思考时间线（`detail`、`parent` 转发、历史 `thoughts`） |
+| [Workbench Contracts](./workbench-contracts.md) | 回复路径核对 IPC、推理档位「关闭思考」的请求字段映射、本机排队消息与插话、侧边追问会话、@ 补全文件清单、正文搜索与中断恢复、删除会话先确认、全局指令与 FLOWER.md、交付卡片元信息、会话自动标题与用 AI 重命名、子代理接入（子会话授权与存储、审批路由、删除回收、卡片节点复用、右栏原位归并）、推理预览与思考时间线（`detail`、`parent` 转发、历史 `thoughts`）、工具权限与 MCP（四档裁决、`approval` 帧、规则与会话允许、MCP 管理器与 OAuth） |
 
 > 共享运行时的事件持久化契约见 [agent-runtime backend spec](../../agent-runtime/backend/index.md)。
 
@@ -32,6 +32,8 @@
 ## Pre-Development Checklist
 
 - 新增 Main 的 electron 具名导入（如 `Notification`）时，同步补到 `testing/workspace-panel.test.mjs` 的假 electron 模块导出列表，否则该测试在导入阶段失败。
+- Main 新增 `app.getPath(name)` 的取值（现有 `userData`、`home`）时，同步放宽 `testing/workspace-panel.test.mjs` 中假 `app.getPath` 的断言。
+- 表单里的原生 `select` 用 `window.flowerSelect.mirror(field, label)` 换成主题下拉（原生弹出层不跟随应用深浅色）；改动选项后调用它返回的函数重绘。字段须有 `id` 且位于 `label` 内。
 - 新的滚动容器调用 `flowerUI.softScroll(node)` 使用自动隐藏细滚动条，不要再写 `scrollbar-width: thin`：Chromium 中标准属性 `scrollbar-width` 一旦设置，`::-webkit-scrollbar` 样式整体失效，Windows 上会回到带箭头的原生滚动条。
 - 窄到放不下 12 像素滑块的滚动容器（如 28 像素宽的会话导航刻度列表 `.navigator-ticks`）不调用 `softScroll`，用 `scrollbar-width: none` 完全隐藏滚动条，靠滚轮与 `scrollIntoView({ block: "nearest" })` 让当前项可见；Windows 经典滚动条占布局宽度，挂 `softScroll` 会挤占命中区。
 - Markdown 渲染出的滚动容器（代码块、`.markdown-table-scroll`）不要调用 `softScroll`：由 `ui/markdown.js` 在 HTML 中直接输出 `soft-scroll` 类，`style.css` 的 `:where(pre, .markdown-table-scroll).soft-scroll:hover` 显示滑块。脚本切换的 `data-scrolling` 会让流式更新时 `updateBlocks` 的 `isEqualNode` 不相等，反复替换节点并丢失横向滚动位置。表格单元格不要设 `white-space: nowrap`，用 `overflow-wrap: anywhere` 加 `min-width`（`border-box` 下 4.5em 约三个汉字）。

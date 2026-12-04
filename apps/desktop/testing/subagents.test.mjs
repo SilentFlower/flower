@@ -204,12 +204,12 @@ test("后台执行子代理按父会话方式审批写入并计入派发轮，�
 		(await desktop.event((event) => event.requestId === dispatch.requestId && event.type === "terminal")).status,
 		"succeeded",
 	);
-	const { writeApproval } = await desktop.state((state) => state.writeApproval?.subagent);
+	const { approval } = await desktop.state((state) => state.approval?.subagent);
 	const [child] = await api.subagents(session);
-	assert.equal(writeApproval.session, session);
-	assert.deepEqual(writeApproval.subagent, { childId: child.childId, role: "worker" });
+	assert.equal(approval.session, session);
+	assert.deepEqual(approval.subagent, { childId: child.childId, role: "worker" });
 	assert.equal((await api.state()).sessions.find(({ id }) => id === session).indicator, "approval");
-	assert.equal(await api.decideWrite(writeApproval.id, true), true);
+	assert.equal(await api.decideApproval(approval.id, "once"), true);
 	await until(() => calls.some(({ system, last }) => system.includes(childMarker) && last.role === "tool"));
 
 	// 子代理运行期间：父会话照常收发消息，修订与改权限被拒，后台任务列出该子代理。

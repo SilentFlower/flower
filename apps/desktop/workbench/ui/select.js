@@ -108,5 +108,34 @@
 		};
 	}
 
-	window.flowerSelect = createSelect;
+	/**
+	 * 用主题下拉替代表单中的原生 select：原生控件隐藏但保留取值与 change 事件，选项变化后调用返回的函数重绘。
+	 * 原生下拉的弹出层不跟随应用深浅色，表单里统一换成主题下拉。
+	 * @param {HTMLSelectElement} field 原生 select，需有 id 且位于 label 内
+	 * @param {string} label 无障碍名称
+	 * @returns {() => void} 按原生选项与当前值重绘
+	 */
+	function mirror(field, label) {
+		const target = document.createElement("span");
+		target.className = "theme-select";
+		const trigger = `${field.id}-choice`;
+		field.after(target);
+		field.hidden = true;
+		field.parentElement.htmlFor = trigger;
+		const control = createSelect(target, trigger, label, (value) => {
+			field.value = value;
+			field.dispatchEvent(new Event("change"));
+			update();
+		});
+		function update() {
+			control.render(
+				Array.from(field.options, (option) => ({ value: option.value, label: option.label, title: option.title })),
+				field.value,
+			);
+		}
+		update();
+		return update;
+	}
+
+	window.flowerSelect = Object.assign(createSelect, { mirror });
 })();

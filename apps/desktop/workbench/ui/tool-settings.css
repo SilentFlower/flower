@@ -1,0 +1,183 @@
+/* 设置中的「MCP」「权限规则」两页与会话里的 .mcp.json 提示。沿用管理页的表面、徽标与目录行。 */
+.tool-settings-heading {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 12px;
+	flex-wrap: wrap;
+}
+.tool-settings-heading .automation-toolbar {
+	display: flex;
+	gap: 8px;
+}
+.tool-settings-block {
+	display: grid;
+	gap: 10px;
+	min-width: 0;
+	padding: 14px 16px;
+	border: 1px solid var(--line);
+	border-radius: 12px;
+	background: var(--surface);
+}
+.tool-settings-block h3 {
+	margin: 0;
+	font-size: 14px;
+}
+.tool-settings-block .settings-actions {
+	padding: 0;
+	border: 0;
+	justify-content: flex-end;
+	flex-wrap: wrap;
+}
+.tool-settings-list {
+	display: grid;
+	gap: 6px;
+	min-width: 0;
+}
+/* 服务列表与扩展目录同一版式：一张底板，行间细线，状态徽标在箭头前。 */
+#mcp-list {
+	gap: 0;
+	border: 1px solid var(--line);
+	border-radius: 12px;
+	background: var(--surface);
+	overflow: hidden;
+}
+#mcp-list .directory-row {
+	grid-template-columns: auto minmax(0, 1fr) auto auto;
+	grid-template-areas: "mark copy meta arrow";
+	border: 0;
+	border-radius: 0;
+}
+#mcp-list .directory-row + .directory-row {
+	border-top: 1px solid var(--line);
+}
+#mcp-list .directory-row:focus-visible {
+	outline-offset: -2px;
+}
+#mcp-list .management-empty {
+	border: 0;
+}
+.tool-settings-modes {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px 16px;
+	font-size: 13px;
+}
+.tool-settings-modes label,
+.tool-settings-check {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	font-size: 13px;
+	overflow-wrap: anywhere;
+}
+:is(.tool-settings-tools, .tool-settings-servers, .tool-settings-rules) {
+	display: grid;
+	gap: 8px;
+	margin: 0;
+	padding: 0;
+	list-style: none;
+	font-size: 13px;
+}
+.tool-settings-tools li {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: baseline;
+	gap: 4px 8px;
+}
+.tool-settings-tools .directory-caption {
+	flex-basis: 100%;
+}
+.tool-settings-servers li {
+	display: grid;
+	gap: 2px;
+}
+:is(.tool-settings-servers, .tool-settings-rules) code {
+	font-family: ui-monospace, Consolas, monospace;
+	overflow-wrap: anywhere;
+}
+.tool-settings-rules li {
+	display: grid;
+	grid-template-columns: max-content max-content minmax(0, 1fr) max-content;
+	align-items: center;
+	gap: 8px;
+}
+.workspace-mcp-notice {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	margin: 0 0 10px;
+	padding: 8px 12px;
+	border: 1px solid var(--line);
+	border-radius: var(--radius-l);
+	background: var(--surface);
+	color: var(--muted);
+	font-size: 13px;
+}
+.workspace-mcp-notice span {
+	flex: 1;
+	min-width: 0;
+}
+:is(
+	.tool-settings-block,
+	.tool-settings-list,
+	.tool-settings-modes,
+	.workspace-mcp-notice,
+	.tool-settings-check,
+	#mcp-tool-count,
+	#permission-match-field
+)[hidden],
+#mcp-form [data-mcp-mode][hidden] {
+	display: none;
+}
+@media (max-width: 720px) {
+	.tool-settings-rules li {
+		grid-template-columns: max-content minmax(0, 1fr) max-content;
+	}
+	.tool-settings-rules .directory-caption {
+		display: none;
+	}
+}
+
+:is(#mcp-settings, #permission-settings) .settings-field textarea {
+	box-sizing: border-box;
+	width: 100%;
+	min-height: 76px;
+	max-height: 40vh;
+	resize: vertical;
+	padding: 8px 10px;
+	border: 1px solid var(--edge);
+	border-radius: var(--radius);
+	background: var(--canvas);
+	color: var(--ink);
+	font:
+		13px / 1.5 ui-monospace,
+		Consolas,
+		monospace;
+}
+:is(#mcp-settings, #permission-settings) .settings-field textarea:focus-visible {
+	outline: 2px solid var(--focus);
+	outline-offset: 2px;
+}
+
+.tool-settings-import-row {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 6px 12px;
+}
+.tool-settings-rename {
+	box-sizing: border-box;
+	min-height: 32px;
+	padding: 4px 10px;
+	border: 1px solid var(--edge);
+	border-radius: var(--radius);
+	background: var(--canvas);
+	color: var(--ink);
+	font: inherit;
+	font-size: 13px;
+}
+.tool-settings-rename:focus-visible {
+	outline: 2px solid var(--focus);
+	outline-offset: 2px;
+}

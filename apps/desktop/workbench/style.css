@@ -537,6 +537,50 @@ summary:focus-visible {
 	margin: 0;
 	padding-inline-start: 16px;
 }
+.write-approval .settings-heading {
+	display: flex;
+	align-items: baseline;
+	gap: 10px;
+}
+.approval-queue {
+	color: var(--muted);
+	font-size: 12px;
+}
+.approval-queue[hidden],
+.approval-scope[hidden],
+.approval-prefix[hidden] {
+	display: none;
+}
+.approval-command {
+	font-family: ui-monospace, Consolas, monospace;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+.approval-scope {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px 16px;
+	margin: 0;
+	padding: 0;
+	border: 0;
+	font-size: 13px;
+}
+.approval-scope legend {
+	margin-bottom: 4px;
+	padding: 0;
+	color: var(--muted);
+}
+.approval-scope label:not(.approval-prefix) {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+}
+.approval-prefix {
+	flex-basis: 100%;
+}
+#write-approval-limit:empty {
+	display: none;
+}
 #write-cancel-task {
 	margin-inline-end: auto;
 }

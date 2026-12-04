@@ -228,7 +228,7 @@ try {
 	await queued.waitFor();
 	await draft().fill("切换期间一直保留的草稿");
 	const before = await state();
-	assert(before.writeApproval?.id && before.modelBusy && before.writeModeBusy);
+	assert(before.approval?.id && before.modelBusy && before.writeModeBusy);
 	assert.equal(await waiting.getAttribute("data-status"), "running");
 	assert(await aToggle().getByText("待批准").isVisible());
 	const nav = () =>

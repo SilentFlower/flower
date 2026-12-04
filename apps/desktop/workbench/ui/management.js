@@ -9,6 +9,8 @@
 		models: by("model-dialog"),
 		appearance: by("appearance-page"),
 		instructions: by("instructions-dialog"),
+		mcp: by("mcp-settings"),
+		permissions: by("permission-settings"),
 		update: by("desktop-update"),
 		automation: by("automation-settings"),
 		extensions: by("extension-settings"),

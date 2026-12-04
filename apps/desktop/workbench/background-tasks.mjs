@@ -48,7 +48,7 @@ export function mergeBackground(tasks, queued, { workspaceId, active, approvals,
 		.map((task) => ({
 			...task,
 			status: approvals.has(task.id)
-				? "waiting-write"
+				? "waiting-approval"
 				: questions && active.has(task.id)
 					? "waiting-answer"
 					: ["queued", "running", "cancelling"].includes(task.status) && !active.has(task.id)
@@ -98,7 +98,7 @@ export function mergeSubagents(rows, { active, approvals }) {
 	return rows.map((row) => ({
 		...row,
 		status: approvals.has(row.id)
-			? "waiting-write"
+			? "waiting-approval"
 			: ["queued", "running"].includes(row.status) && !active.has(row.id)
 				? "interrupted"
 				: row.status,
@@ -119,7 +119,7 @@ export function recentBackground(tasks) {
 		"cancelling",
 		"paused",
 		"waiting-answer",
-		"waiting-write",
+		"waiting-approval",
 	]);
 	return tasks.sort((a, b) => Number(ongoing.has(b.status)) - Number(ongoing.has(a.status)) || b.at - a.at).slice(0, 80);
 }

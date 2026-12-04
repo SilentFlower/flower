@@ -18,8 +18,10 @@ export function createRuntimeHost({
 	onReasoning,
 	onExit,
 	gateway,
-	authorizeWrite,
+	authorizeTool,
 	requestQuestion,
+	mcpTools,
+	callMcp,
 }) {
 	const env = Object.fromEntries(
 		Object.entries(process.env).filter(([key]) => /^(systemroot|windir|temp|tmp)$/i.test(key)),
@@ -31,8 +33,10 @@ export function createRuntimeHost({
 	});
 	const pending = new Map();
 	const streams = new Map();
-	const writes = new Map();
+	const approvals = new Map();
 	const questions = new Map();
+	// worker 发起、由 Main 完成的 MCP 请求，按帧 ID 保存取消控制。
+	const hostCalls = new Map();
 	let closed = false;
 
 	function send(frame) {
@@ -49,10 +53,12 @@ export function createRuntimeHost({
 		closed = true;
 		for (const controller of streams.values()) controller.abort();
 		streams.clear();
-		for (const controller of writes.values()) controller.abort();
-		writes.clear();
+		for (const controller of approvals.values()) controller.abort();
+		approvals.clear();
 		for (const controller of questions.values()) controller.abort();
 		questions.clear();
+		for (const controller of hostCalls.values()) controller.abort();
+		hostCalls.clear();
 		for (const { reject, timeout } of pending.values()) {
 			clearTimeout(timeout);
 			reject(new Error("当前工作进程已关闭"));
@@ -62,19 +68,41 @@ export function createRuntimeHost({
 		else onExit();
 	}
 
-	async function writeRequest(frame) {
-		if (writes.has(frame.id)) return;
+	async function approvalRequest(frame) {
+		if (approvals.has(frame.id)) return;
 		const controller = new AbortController();
-		writes.set(frame.id, controller);
+		approvals.set(frame.id, controller);
 		let decision = "deny";
 		try {
-			decision = (await authorizeWrite?.(frame, controller.signal)) ?? "deny";
+			decision = (await authorizeTool?.(frame, controller.signal)) ?? "deny";
 		} catch {
 			// Host 无法核验授权时，工具按拒绝处理。
 		} finally {
-			writes.delete(frame.id);
+			approvals.delete(frame.id);
 		}
-		if (!controller.signal.aborted) send({ type: "write-decision", id: frame.id, decision });
+		if (!controller.signal.aborted) send({ type: "approval-decision", id: frame.id, decision });
+	}
+
+	/**
+	 * 把 worker 的请求交给 Main 处理，结果或错误信息回帧。worker 取消后不再回复。
+	 * @param {object} frame worker 请求帧
+	 * @param {string} reply 回帧类型
+	 * @param {Function} [handler] Main 的处理函数
+	 */
+	async function hostRequest(frame, reply, handler) {
+		if (hostCalls.has(frame.id)) return;
+		const controller = new AbortController();
+		hostCalls.set(frame.id, controller);
+		let message;
+		try {
+			if (!handler) throw new Error("当前应用不支持 MCP。");
+			message = { result: await handler(frame, controller.signal) };
+		} catch (error) {
+			message = { error: error instanceof Error ? error.message : String(error) };
+		} finally {
+			hostCalls.delete(frame.id);
+		}
+		if (!controller.signal.aborted) send({ type: reply, id: frame.id, ...message });
 	}
 
 	async function questionRequest(frame) {
@@ -175,17 +203,26 @@ export function createRuntimeHost({
 			case "cancel-model":
 				streams.get(frame.id)?.abort();
 				break;
-			case "write":
-				if (typeof frame.id === "string") void writeRequest(frame);
+			case "approval":
+				if (typeof frame.id === "string") void approvalRequest(frame);
 				break;
-			case "cancel-write":
-				writes.get(frame.id)?.abort();
+			case "cancel-approval":
+				approvals.get(frame.id)?.abort();
 				break;
 			case "question":
 				if (typeof frame.id === "string") void questionRequest(frame);
 				break;
 			case "cancel-question":
 				questions.get(frame.id)?.abort();
+				break;
+			case "mcp-tools":
+				if (typeof frame.id === "string") void hostRequest(frame, "mcp-tools-result", mcpTools);
+				break;
+			case "mcp-call":
+				if (typeof frame.id === "string") void hostRequest(frame, "mcp-call-result", callMcp);
+				break;
+			case "cancel-host-call":
+				hostCalls.get(frame.id)?.abort();
 				break;
 		}
 	});

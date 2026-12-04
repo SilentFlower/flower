@@ -273,7 +273,7 @@ test("真实工作进程调用扩展与技能，所选技能只进入当前出�
 				}
 				return openModelStream({ model, settings, context, signal, maxTokens });
 			},
-			authorizeWrite: async () => "deny",
+			authorizeTool: async () => "deny",
 		});
 		await host.ready;
 	}

@@ -24,6 +24,7 @@ const picker = by("model-picker");
 const modePicker = by("write-mode-picker");
 const modeOptions = [...modePicker.querySelectorAll("[data-write-mode]")];
 const writePanel = by("write-approval");
+const redrawPrefix = window.flowerSelect.mirror(by("approval-prefix"), "记住的命令前缀");
 const showQuestion = window.flowerQuestion(by("ask-user"), {
 	answer: (id, selection) => ui.answerQuestion(id, selection),
 	cancel: ({ session, requestId, runId }) => void action(() => ui.cancel(session, requestId, runId))(),
@@ -57,7 +58,7 @@ const statusOptions = [
 ];
 const back = by("sidebar-back");
 const forward = by("sidebar-forward");
-let writeApproval;
+let approval;
 let pickerRequest = 0;
 let pickerRevision;
 let choosingModel = false;
@@ -288,6 +289,7 @@ const automationSettings = window.createAutomationSettings(ui, {
 		renderDraftSkill();
 	},
 });
+const toolSettings = window.createToolSettings(ui, { confirm: confirmAction });
 by("composer-skill-remove").onclick = () => {
 	draftSkills.delete(session);
 	renderDraftSkill();
@@ -1256,6 +1258,7 @@ function update(next) {
 	workspacePanel.setSession(selected, next.ready);
 	workspacePanel.refreshTasks();
 	automationSettings.sync(next);
+	toolSettings.sync(next);
 	renderDraftSkill();
 	by("title").textContent = selected?.title ?? "Flower Desktop";
 	by("title").title = selected ? `${selected.title} · ${selected.path}` : by("title").textContent;
@@ -1360,20 +1363,76 @@ function syncWriteControls(next) {
 		button.setAttribute("aria-pressed", String(button === mode));
 	}
 
-	const pending = next.writeApproval;
-	if (pending?.id === writeApproval?.id) return;
-	writeApproval = pending;
+	const pending = next.approval;
+	const more = pending ? Math.max(0, (next.approvalCount ?? 1) - 1) : 0;
+	by("write-approval-queue").hidden = !more;
+	by("write-approval-queue").textContent = more ? `还有 ${more} 项待批准` : "";
+	if (pending?.id === approval?.id) return;
+	approval = pending;
 	writePanel.hidden = !pending;
-	// 子代理的写入按父会话权限审批，标明来源；取消改为停止该子代理。
-	const role = pending?.subagent && flowerSubagents.roleName(pending.subagent.role);
-	by("write-approval-title").textContent = role ? `允许${role}子代理生成文件？` : "允许生成文件？";
-	by("write-cancel-task").textContent = role ? "停止子代理" : "取消任务";
-	by("write-workspace").textContent = pending?.workspace ?? "";
-	by("write-input").textContent = pending?.input || "当前对话";
-	by("write-files").replaceChildren(...(pending?.files ?? []).map((file) => flowerUI.element("li", "", file)));
+	if (pending) renderApproval(pending);
 	flowerUI.feedback(by("write-approval-error"), "");
-	by("write-approval-live").textContent = pending ? "当前会话有待批准的文件生成。" : "";
+	by("write-approval-live").textContent = pending
+		? `当前会话有待批准的操作：${approvalTitles[pending.category] ?? ""}`
+		: "";
 }
+
+const approvalTitles = { write: "生成文件", command: "运行命令", mcp: "调用 MCP 工具" };
+
+/**
+ * 按类别填写审批卡：写入列出文件，命令显示全文与可记住的前缀，MCP 显示服务、工具和参数摘要。
+ * @param {object} pending Main 下发的待批操作
+ */
+function renderApproval(pending) {
+	// 子代理的操作按父会话权限审批，标明来源；取消改为停止该子代理。
+	const role = pending.subagent && flowerSubagents.roleName(pending.subagent.role);
+	const action = approvalTitles[pending.category] ?? "继续";
+	by("write-approval-title").textContent = role ? `允许${role}子代理${action}？` : `允许${action}？`;
+	by("write-cancel-task").textContent = role ? "停止子代理" : "取消任务";
+	const rows = [["工作区", pending.workspace ?? ""]];
+	if (pending.category === "write") {
+		rows.push(["输入文件", pending.input || "当前对话"]);
+		const files = flowerUI.element("ul");
+		files.append(...(pending.files ?? []).map((file) => flowerUI.element("li", "", file)));
+		rows.push(["将新建", files]);
+	} else if (pending.category === "command") {
+		rows.push(["命令", flowerUI.element("code", "approval-command", pending.command ?? "")]);
+	} else if (pending.category === "mcp") {
+		rows.push(["工具", `${pending.server ?? ""} · ${pending.mcpTool ?? ""}`]);
+		if (pending.args) rows.push(["参数", flowerUI.element("code", "approval-command", pending.args)]);
+	}
+	by("write-details").replaceChildren(
+		...rows.flatMap(([label, value]) => {
+			const cell = flowerUI.element("dd");
+			cell.append(value);
+			return [flowerUI.element("dt", "", label), cell];
+		}),
+	);
+	const scope = by("approval-scope");
+	scope.hidden = !pending.remember;
+	for (const input of scope.querySelectorAll("input")) input.checked = input.value === "once";
+	const prefixes = pending.category === "command" && pending.remember ? (pending.prefixes ?? []) : [];
+	by("approval-prefix-field").hidden = true;
+	by("approval-prefix").replaceChildren(
+		...prefixes.map((text, index) => {
+			const option = flowerUI.element("option", "", `${text}${index + 1 < prefixes.length ? " …" : ""}`);
+			option.value = String(index + 1);
+			option.selected = index + 1 === pending.prefix;
+			return option;
+		}),
+	);
+	redrawPrefix();
+	by("write-approval-limit").textContent = !pending.remember
+		? "此操作涉及工作区外或由多段命令组成，只能单次批准。"
+		: pending.category === "write"
+			? "「始终允许」后，此工作区内的写入不再询问。"
+			: "";
+}
+
+by("approval-scope").addEventListener("change", () => {
+	const always = by("approval-scope").querySelector("input:checked")?.value !== "once";
+	by("approval-prefix-field").hidden = !(always && approval?.category === "command" && approval.prefixes?.length);
+});
 
 for (const button of modeOptions)
 	button.addEventListener(
@@ -1385,24 +1444,33 @@ for (const button of modeOptions)
 		}),
 	);
 
-async function respondToWrite(action) {
-	const pending = writeApproval;
+async function respondToApproval(action) {
+	const pending = approval;
 	if (!pending) return;
 	try {
 		await action(pending);
 	} catch {
-		if (writeApproval?.id === pending.id)
-			flowerUI.feedback(by("write-approval-error"), "处理未完成，请重试或拒绝本次生成。", "error");
+		if (approval?.id === pending.id)
+			flowerUI.feedback(by("write-approval-error"), "处理未完成，请重试或拒绝本次操作。", "error");
 	}
 }
 
-const denyWrite = () => void respondToWrite(({ id }) => ui.decideWrite(id, false));
+const denyWrite = () => void respondToApproval(({ id }) => ui.decideApproval(id, "deny"));
 by("write-deny").addEventListener("click", denyWrite);
-by("write-allow").addEventListener("click", () => void respondToWrite(({ id }) => ui.decideWrite(id, true)));
+by("write-allow").addEventListener(
+	"click",
+	() =>
+		void respondToApproval(({ id, category }) => {
+			const choice = by("approval-scope").hidden ? "once" : by("approval-scope").querySelector("input:checked")?.value;
+			const prefix =
+				category === "command" && choice !== "once" ? Number(by("approval-prefix").value) || undefined : undefined;
+			return ui.decideApproval(id, choice ?? "once", prefix);
+		}),
+);
 by("write-cancel-task").addEventListener(
 	"click",
 	() =>
-		void respondToWrite(({ session, requestId, runId, subagent }) =>
+		void respondToApproval(({ session, requestId, runId, subagent }) =>
 			subagent
 				? ui.controlSubagent(session, { action: "stop", childId: subagent.childId })
 				: ui.cancel(session, requestId, runId),

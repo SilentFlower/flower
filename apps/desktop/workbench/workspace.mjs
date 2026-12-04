@@ -881,6 +881,8 @@ export function workspaceTools(
 		{
 			name: "analyze_excel",
 			label: "分析工作簿",
+			// 生成产物需要审批，顺序执行以免同一轮同时弹出多张审批卡。
+			executionMode: "sequential",
 			description: "按工作表首行的确切列名分组与求和。用户明确要求交付时才设置 createOutputs 为 true。",
 			parameters: schema(
 				{
@@ -899,6 +901,7 @@ export function workspaceTools(
 		{
 			name: "write_report",
 			label: "写入核对报告",
+			executionMode: "sequential",
 			description:
 				"用户明确要求交付报告时，在当前工作区新建核对报告.md。markdown 是报告正文。input 可指定一份来源的工作区相对路径或本轮附件的 attachment: 编号。",
 			parameters: schema({ markdown: { type: "string", minLength: 1, maxLength: textLimit }, input: pathField }, [

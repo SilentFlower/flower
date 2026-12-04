@@ -144,7 +144,7 @@ test("Desktop 子进程经真实 pi、回环网关和附件，摘要后重启续
 				caps.push({ budget: maxTokens, first: context.messages[0]?.content });
 				return openModelStream({ context, signal, maxTokens, model: selectedModel, settings });
 			},
-			async authorizeWrite(plan) {
+			async authorizeTool(plan) {
 				approvals.push(plan);
 				return plan.workspaceId === workspace.id && plan.files?.join() === "核对报告.md" ? "allow" : "deny";
 			},

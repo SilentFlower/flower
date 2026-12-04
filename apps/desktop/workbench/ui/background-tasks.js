@@ -7,7 +7,7 @@
 		starting: "正在准备",
 		"waiting-model": "等待模型",
 		"waiting-answer": "待回答",
-		"waiting-write": "待批准",
+		"waiting-approval": "待批准",
 		succeeded: "已完成",
 		failed: "失败",
 		denied: "已拒绝",
@@ -16,7 +16,7 @@
 		missed: "已错过",
 		timed_out: "已超时",
 	};
-	const actions = new Set(["running", "starting", "queued", "waiting-model", "waiting-answer", "waiting-write"]);
+	const actions = new Set(["running", "starting", "queued", "waiting-model", "waiting-answer", "waiting-approval"]);
 	const timestamp = new Intl.DateTimeFormat("zh-CN", { dateStyle: "short", timeStyle: "short" });
 
 	/**

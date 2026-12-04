@@ -20,6 +20,7 @@
 	<link rel="stylesheet" href="./ui/conversation-actions.css">
 	<link rel="stylesheet" href="./ui/ask-user.css">
 	<link rel="stylesheet" href="./ui/management.css">
+	<link rel="stylesheet" href="./ui/tool-settings.css">
 	<script src="./ui/foundation.js" defer></script>
 	<script src="./ui/toast.js" defer></script>
 	<script src="../node_modules/marked/lib/marked.umd.js" defer></script>
@@ -30,6 +31,7 @@
 	<script src="./ui/native-panels.js" defer></script>
 	<script src="./ui/background-tasks.js" defer></script>
 	<script src="./ui/workbench-automation.js" defer></script>
+	<script src="./ui/tool-settings.js" defer></script>
 	<script src="./ui/workspace-panel.js" defer></script>
 	<script src="./ui/image-viewer.js" defer></script>
 	<script src="./ui/attachments.js" defer></script>
@@ -211,21 +213,25 @@
 						</div>
 						<h2 class="home-custom-title" id="empty-title" data-theme-home-title hidden>你想完成什么？</h2>
 					</section>
+					<p class="workspace-mcp-notice" id="workspace-mcp-notice" hidden><svg class="icon" aria-hidden="true"><use href="#icon-tool"/></svg><span id="workspace-mcp-notice-text"></span><button class="button quiet" id="workspace-mcp-notice-open" type="button">查看</button></p>
 					<section class="write-approval" hidden id="write-approval" aria-labelledby="write-approval-title" aria-describedby="write-approval-limit">
-						<header class="settings-heading"><h2 id="write-approval-title">允许生成文件？</h2></header>
+						<header class="settings-heading"><h2 id="write-approval-title">允许生成文件？</h2><span class="approval-queue" id="write-approval-queue" hidden></span></header>
 						<div class="settings-scroll">
-							<dl class="write-details">
-								<dt>工作区</dt><dd id="write-workspace"></dd>
-								<dt>输入文件</dt><dd id="write-input"></dd>
-								<dt>将新建</dt><dd><ul id="write-files"></ul></dd>
-							</dl>
+							<dl class="write-details" id="write-details"></dl>
+							<fieldset class="approval-scope" id="approval-scope" hidden>
+								<legend>授权范围</legend>
+								<label><input type="radio" name="approval-scope" value="once" checked>仅本次</label>
+								<label><input type="radio" name="approval-scope" value="session">本会话允许</label>
+								<label><input type="radio" name="approval-scope" value="always">此工作区始终允许</label>
+								<label class="settings-field approval-prefix" id="approval-prefix-field" for="approval-prefix" hidden>记住的命令前缀<select id="approval-prefix"></select></label>
+							</fieldset>
 							<p class="model-help" id="write-approval-limit">仅限本次生成。</p>
 							<p class="feedback" id="write-approval-error" role="status"></p>
 						</div>
 						<footer class="settings-actions">
 							<button class="button quiet" id="write-cancel-task" type="button">取消任务</button>
 							<button class="button secondary" id="write-deny" type="button">拒绝</button>
-							<button class="button primary" id="write-allow" type="button">同意一次</button>
+							<button class="button primary" id="write-allow" type="button">允许</button>
 						</footer>
 					</section>
 					<p class="sr-only" id="write-approval-live" role="status"></p>
@@ -256,7 +262,7 @@
 						<div class="composer-toolbar">
 							<div class="composer-start">
 								<button class="button icon-button" id="composer-add" type="button" popovertarget="composer-add-menu" aria-haspopup="menu" aria-label="添加到对话" title="添加到对话" disabled><svg class="icon" aria-hidden="true"><use href="#icon-plus"/></svg></button>
-								<button class="button write-mode-choice" id="write-mode-open" type="button" popovertarget="write-mode-picker" aria-haspopup="dialog" aria-label="工作区权限：帮我批准" disabled><svg class="icon" aria-hidden="true"><use href="#icon-shield-check"/></svg><span id="write-mode-name">帮我批准</span><svg class="icon" aria-hidden="true"><use href="#icon-chevron"/></svg></button>
+								<button class="button write-mode-choice" id="write-mode-open" type="button" popovertarget="write-mode-picker" aria-haspopup="dialog" aria-label="工作区权限：自动编辑" disabled><svg class="icon" aria-hidden="true"><use href="#icon-shield-check"/></svg><span id="write-mode-name">自动编辑</span><svg class="icon" aria-hidden="true"><use href="#icon-chevron"/></svg></button>
 							</div>
 							<div class="composer-end">
 								<div class="context-meter" id="context-meter" hidden>
@@ -347,6 +353,8 @@
 						<button type="button" class="button" data-setting="models" aria-controls="model-dialog"><svg class="icon" aria-hidden="true"><use href="#icon-sparkle"/></svg>模型与服务商</button>
 						<button type="button" class="button" data-setting="appearance" id="settings-appearance" aria-controls="appearance-page"><svg class="icon" aria-hidden="true"><use href="#icon-settings"/></svg>外观</button>
 						<button type="button" class="button" data-setting="instructions" id="settings-instructions" aria-controls="instructions-dialog"><svg class="icon" aria-hidden="true"><use href="#icon-checklist"/></svg>全局指令</button>
+						<button type="button" class="button" data-setting="mcp" id="settings-mcp" aria-controls="mcp-settings"><svg class="icon" aria-hidden="true"><use href="#icon-tool"/></svg>MCP</button>
+						<button type="button" class="button" data-setting="permissions" id="settings-permissions" aria-controls="permission-settings"><svg class="icon" aria-hidden="true"><use href="#icon-shield"/></svg>权限规则</button>
 						<button type="button" class="button" data-setting="update" id="settings-update" aria-controls="desktop-update"><svg class="icon" aria-hidden="true"><use href="#icon-up"/></svg>应用更新</button>
 					</nav>
 					<div class="settings-content">
@@ -448,6 +456,82 @@
 								<footer class="settings-actions"><button class="button secondary" id="instructions-cancel" type="button">取消</button><button class="button primary" type="submit">保存</button></footer>
 							</form>
 						</section>
+						<section class="management-pane" id="mcp-settings" hidden aria-labelledby="mcp-title">
+							<header class="settings-heading tool-settings-heading">
+								<h2 id="mcp-title" tabindex="-1">MCP</h2>
+								<div class="automation-toolbar">
+									<button class="button quiet" id="mcp-import" type="button">从其他应用导入</button>
+									<button class="button primary" id="mcp-add" type="button"><svg class="icon" aria-hidden="true"><use href="#icon-plus"/></svg>添加</button>
+								</div>
+							</header>
+							<div class="settings-scroll">
+								<p class="model-help">接入外部工具服务，供模型在对话中调用。每次调用按当前会话的权限档和工作区规则审批。</p>
+								<p class="feedback" id="mcp-status" role="status"></p>
+								<section class="tool-settings-block" id="mcp-workspace" hidden aria-labelledby="mcp-workspace-title">
+									<h3 id="mcp-workspace-title">当前工作区的 .mcp.json</h3>
+									<p class="model-help" id="mcp-workspace-help"></p>
+									<ul class="tool-settings-servers" id="mcp-workspace-servers"></ul>
+									<div class="settings-actions"><button class="button primary" id="mcp-trust" type="button">信任并启用</button></div>
+								</section>
+								<div class="tool-settings-list" id="mcp-list" aria-label="MCP 服务"></div>
+								<p class="model-help" id="mcp-tool-count" hidden></p>
+								<section class="tool-settings-block" id="mcp-detail" hidden aria-labelledby="mcp-detail-title">
+									<h3 id="mcp-detail-title"></h3>
+									<p class="model-help" id="mcp-detail-summary"></p>
+									<p class="feedback" id="mcp-detail-error" role="status"></p>
+									<ul class="tool-settings-tools" id="mcp-detail-tools"></ul>
+									<div class="settings-actions" id="mcp-detail-actions"></div>
+								</section>
+								<form class="tool-settings-block" id="mcp-form" hidden aria-labelledby="mcp-form-title">
+									<h3 id="mcp-form-title">添加 MCP 服务</h3>
+									<div class="tool-settings-modes" id="mcp-modes" role="radiogroup" aria-label="添加方式">
+										<label><input type="radio" name="mcp-mode" value="json" checked>粘贴 JSON</label>
+										<label><input type="radio" name="mcp-mode" value="stdio">本机命令</label>
+										<label><input type="radio" name="mcp-mode" value="http">远程网址</label>
+										<label><input type="radio" name="mcp-mode" value="preset">联网搜索</label>
+									</div>
+									<label class="settings-field" for="mcp-json" data-mcp-mode="json">mcpServers 配置<textarea id="mcp-json" rows="7" spellcheck="false" placeholder='{"mcpServers": {"filesystem": {"command": "npx", "args": ["-y", "@modelcontextprotocol/server-filesystem", "."]}}}'></textarea></label>
+									<label class="settings-field" for="mcp-name" data-mcp-mode="stdio http">名称<input id="mcp-name" maxlength="32" autocomplete="off" placeholder="字母、数字、下划线或连字符"></label>
+									<label class="settings-field" for="mcp-command" data-mcp-mode="stdio">命令<input id="mcp-command" autocomplete="off" placeholder="npx"></label>
+									<label class="settings-field" for="mcp-args" data-mcp-mode="stdio">参数<input id="mcp-args" autocomplete="off" placeholder="-y @modelcontextprotocol/server-filesystem ."></label>
+									<label class="settings-field" for="mcp-env" data-mcp-mode="stdio">环境变量<textarea id="mcp-env" rows="3" spellcheck="false" placeholder="KEY=VALUE，每行一个"></textarea></label>
+									<label class="settings-field" for="mcp-url" data-mcp-mode="http">网址<input id="mcp-url" type="url" autocomplete="off" placeholder="https://example.com/mcp"></label>
+									<label class="settings-field" for="mcp-headers" data-mcp-mode="http">请求头<textarea id="mcp-headers" rows="3" spellcheck="false" placeholder="Authorization: Bearer …，每行一个"></textarea></label>
+									<label class="tool-settings-check" data-mcp-mode="stdio http" id="mcp-keep-field" hidden><input type="checkbox" id="mcp-keep" checked>保留已保存的环境变量和请求头</label>
+									<label class="settings-field" for="mcp-preset" data-mcp-mode="preset">服务<select id="mcp-preset"></select></label>
+									<label class="settings-field" for="mcp-preset-key" data-mcp-mode="preset">Key<input id="mcp-preset-key" type="password" autocomplete="off"></label>
+									<p class="model-help">环境变量、请求头和 Key 加密保存在本机，之后只显示名称。</p>
+									<p class="feedback" id="mcp-form-status" role="status"></p>
+									<div class="settings-actions"><button class="button secondary" id="mcp-form-cancel" type="button">取消</button><button class="button primary" type="submit">保存</button></div>
+								</form>
+								<section class="tool-settings-block" id="mcp-import-panel" hidden aria-labelledby="mcp-import-title">
+									<h3 id="mcp-import-title">从其他应用导入</h3>
+									<p class="model-help">读取本机 Claude Code、Claude Desktop 与 Cursor 的 MCP 配置。勾选后导入，重名的服务不会覆盖。</p>
+									<div class="tool-settings-list" id="mcp-import-list"></div>
+									<p class="feedback" id="mcp-import-status" role="status"></p>
+									<div class="settings-actions"><button class="button secondary" id="mcp-import-cancel" type="button">取消</button><button class="button primary" id="mcp-import-apply" type="button">导入所选</button></div>
+								</section>
+							</div>
+						</section>
+						<section class="management-pane" id="permission-settings" hidden aria-labelledby="permission-title">
+							<header class="settings-heading tool-settings-heading">
+								<h2 id="permission-title" tabindex="-1">权限规则</h2>
+								<div class="automation-toolbar"><button class="button primary" id="permission-add" type="button"><svg class="icon" aria-hidden="true"><use href="#icon-plus"/></svg>添加拒绝规则</button></div>
+							</header>
+							<div class="settings-scroll">
+								<p class="model-help">审批卡上选择「此工作区始终允许」的操作记在这里，只在对应工作区生效。拒绝规则在任何权限档下都生效，包括完全访问。</p>
+								<p class="feedback" id="permission-status" role="status"></p>
+								<form class="tool-settings-block" id="permission-form" hidden aria-labelledby="permission-form-title">
+									<h3 id="permission-form-title">添加拒绝规则</h3>
+									<label class="settings-field" for="permission-workspace">工作区<select id="permission-workspace"></select></label>
+									<label class="settings-field" for="permission-category">类别<select id="permission-category"><option value="command">命令前缀</option><option value="mcp">MCP 工具</option><option value="write">工作区内写入</option></select></label>
+									<label class="settings-field" for="permission-match" id="permission-match-field">命令前缀<input id="permission-match" autocomplete="off" placeholder="例如 git push"></label>
+									<p class="feedback" id="permission-form-status" role="status"></p>
+									<div class="settings-actions"><button class="button secondary" id="permission-form-cancel" type="button">取消</button><button class="button primary" type="submit">保存</button></div>
+								</form>
+								<div id="permission-list"></div>
+							</div>
+						</section>
 						<section class="management-pane" id="desktop-update" hidden aria-labelledby="desktop-update-title">
 							<div>
 								<header class="tier3-heading"><h2 id="desktop-update-title" tabindex="-1">应用更新</h2><p id="desktop-update-version"></p></header>
@@ -492,7 +576,7 @@
 								<label class="settings-field" for="automation-frequency">频率<select id="automation-frequency"><option value="daily">每天</option><option value="weekly">每周</option></select></label>
 								<label class="settings-field" for="automation-weekday" hidden>星期<select id="automation-weekday"><option value="1">周一</option><option value="2">周二</option><option value="3">周三</option><option value="4">周四</option><option value="5">周五</option><option value="6">周六</option><option value="0">周日</option></select></label>
 								<label class="settings-field" for="automation-time">本机时间<input id="automation-time" type="text" placeholder="09:00" pattern="[0-9]{2}:[0-9]{2}" maxlength="5" required></label>
-								<label class="settings-field" for="automation-permission">权限<select id="automation-permission"><option value="read">只读</option><option value="ask">请求批准</option><option value="auto">帮我批准</option></select></label>
+								<label class="settings-field" for="automation-permission">权限<select id="automation-permission"><option value="read">只读</option><option value="ask">请求批准</option><option value="auto">自动编辑</option><option value="full">完全访问</option></select></label>
 							</div>
 							<p id="automation-edit-status" class="feedback" role="status"></p>
 							<div class="automation-actions">
@@ -641,8 +725,9 @@ description: 汇总本周进展与下周计划
 		<p class="feedback" id="write-mode-busy" role="status" hidden>任务结束后可更改本会话权限。</p>
 		<div class="write-mode-options">
 			<button class="button" type="button" data-write-mode="read"><svg class="icon mode-glyph" aria-hidden="true"><use href="#icon-eye"/></svg><span class="mode-label">只读</span><small>浏览、读取和汇总数据</small><svg class="icon mode-check" aria-hidden="true"><use href="#icon-check"/></svg></button>
-			<button class="button" type="button" data-write-mode="ask"><svg class="icon mode-glyph" aria-hidden="true"><use href="#icon-ask"/></svg><span class="mode-label">请求批准</span><small>生成文件前先询问</small><svg class="icon mode-check" aria-hidden="true"><use href="#icon-check"/></svg></button>
-			<button class="button" type="button" data-write-mode="auto"><svg class="icon mode-glyph" aria-hidden="true"><use href="#icon-shield-check"/></svg><span class="mode-label">帮我批准</span><small>工作区内生成文件自动批准</small><svg class="icon mode-check" aria-hidden="true"><use href="#icon-check"/></svg></button>
+			<button class="button" type="button" data-write-mode="ask"><svg class="icon mode-glyph" aria-hidden="true"><use href="#icon-ask"/></svg><span class="mode-label">请求批准</span><small>修改文件、运行命令和调用工具前先询问</small><svg class="icon mode-check" aria-hidden="true"><use href="#icon-check"/></svg></button>
+			<button class="button" type="button" data-write-mode="auto"><svg class="icon mode-glyph" aria-hidden="true"><use href="#icon-shield-check"/></svg><span class="mode-label">自动编辑</span><small>工作区内编辑自动批准，命令和 MCP 仍会询问</small><svg class="icon mode-check" aria-hidden="true"><use href="#icon-check"/></svg></button>
+			<button class="button" type="button" data-write-mode="full"><svg class="icon mode-glyph" aria-hidden="true"><use href="#icon-shield"/></svg><span class="mode-label">完全访问</span><small>全部自动批准，包括命令和工作区外的操作；获批后的操作不受 Flower 限制</small><svg class="icon mode-check" aria-hidden="true"><use href="#icon-check"/></svg></button>
 		</div>
 	</section>
 	<section id="model-picker" class="model-picker" popover aria-labelledby="model-picker-title" role="dialog">

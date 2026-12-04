@@ -159,7 +159,7 @@ test("任务摘要只显示同一授权工作区，未恢复的在途状态有�
 		recentBackground(rows).map(({ id, status }) => [id, status]),
 		[
 			["d", "paused"],
-			["a", "waiting-write"],
+			["a", "waiting-approval"],
 			["c", "interrupted"],
 		],
 	);
@@ -202,7 +202,7 @@ test("后台任务只列后台子代理，按本次运行的子会话校正中�
 		]),
 		[
 			["b", "running"],
-			["c", "waiting-write"],
+			["c", "waiting-approval"],
 			["d", "interrupted"],
 			["e", "failed"],
 		],

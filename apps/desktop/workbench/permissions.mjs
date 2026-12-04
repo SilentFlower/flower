@@ -1,0 +1,175 @@
+/**
+ * 工具调用的权限裁决。只做审批关口，不是系统沙箱：命令或 MCP 工具获批后能做什么不受这里限制。
+ * 全部为纯函数，由 Main 结合会话档位、会话允许与工作区规则调用。
+ */
+
+/** 会话权限档：只读、请求批准、自动编辑、完全访问。 */
+export const permissionModes = Object.freeze(["read", "ask", "auto", "full"]);
+
+/** 工具类别。读取不经档位限制，其余按档位默认值裁决。 */
+export const toolCategories = Object.freeze(["read", "write", "command", "mcp"]);
+
+// 「自动编辑」只放行工作区内写入；命令与 MCP 可能造成工作区外的副作用，仍然询问。
+const defaults = {
+	read: { write: "read", command: "read", mcp: "read" },
+	ask: { write: "ask", command: "ask", mcp: "ask" },
+	auto: { write: "allow", command: "ask", mcp: "ask" },
+	full: { write: "allow", command: "allow", mcp: "allow" },
+};
+
+const credentialFolders = /(?:^|\/)\.(?:ssh|aws|gnupg|azure|kube)(?:\/|$)/;
+const homeCredentials = [".docker/config.json", ".git-credentials", ".npmrc"];
+// 命令文本里的凭据目录：前面是开头、空白、引号、分隔或路径符，后面是路径符、空白或结尾。
+const credentialText = /(?:^|[\s"'`=;|&(<>\\/])\.(?:ssh|aws|gnupg|azure|kube)(?=[\\/\s"'`;|&)<>]|$)/i;
+const credentialFileText = /(?:\.git-credentials|\.docker[\\/]config\.json)(?=[\s"'`;|&)<>]|$)/i;
+const homeNpmrcText = /(?:~|\$HOME|\$env:USERPROFILE|%USERPROFILE%)[\\/]\.npmrc(?=[\s"'`;|&)<>]|$)/i;
+
+const normalized = (path) => path.replaceAll("\\", "/").toLowerCase();
+
+/**
+ * 判断路径是否指向凭据存放位置。任意位置的凭据目录都算；单文件类凭据只认用户主目录下的那份，项目内的 `.npmrc` 不受限。
+ * @param {string} path 绝对路径
+ * @param {string} [home] 用户主目录
+ * @returns {boolean} 是否为受保护的凭据位置
+ */
+export function isCredentialPath(path, home) {
+	if (typeof path !== "string" || !path) return false;
+	const target = normalized(path);
+	if (credentialFolders.test(target)) return true;
+	if (typeof home !== "string" || !home) return false;
+	const base = normalized(home).replace(/\/+$/, "");
+	return homeCredentials.some((name) => target === `${base}/${name}`);
+}
+
+/**
+ * 判断命令文本是否引用了凭据位置。只做保守的文本匹配，无法识别经变量拼接的路径。
+ * @param {string} command 命令全文
+ * @returns {boolean} 是否引用凭据位置
+ */
+export function mentionsCredentials(command) {
+	return (
+		typeof command === "string" &&
+		(credentialText.test(command) || credentialFileText.test(command) || homeNpmrcText.test(command))
+	);
+}
+
+/**
+ * 按空白切分命令，引号内的空白不切分，引号本身去掉。
+ * @param {string} command 命令全文
+ * @returns {string[]} 词列表
+ */
+export function commandTokens(command) {
+	const tokens = [];
+	let current = "";
+	let quote = "";
+	let started = false;
+	for (const character of command) {
+		if (quote) {
+			if (character === quote) quote = "";
+			else current += character;
+		} else if (character === '"' || character === "'") {
+			quote = character;
+			started = true;
+		} else if (/\s/.test(character)) {
+			if (started) tokens.push(current);
+			current = "";
+			started = false;
+		} else {
+			current += character;
+			started = true;
+		}
+	}
+	if (started) tokens.push(current);
+	return tokens;
+}
+
+/**
+ * 判断命令是否由多段组成或带有替换、重定向。这类命令不匹配允许规则，避免 `npm test; rm -rf …` 借规则放行。
+ * 单引号内按字面处理；双引号内仍可能发生命令替换，`$(` 与反引号照样计入。
+ * @param {string} command 命令全文
+ * @returns {boolean} 是否为复合命令
+ */
+export function isCompoundCommand(command) {
+	let quote = "";
+	for (let index = 0; index < command.length; index += 1) {
+		const character = command[index];
+		if (quote === "'") {
+			if (character === "'") quote = "";
+			continue;
+		}
+		if (character === "`" || (character === "$" && command[index + 1] === "(")) return true;
+		if (quote === '"') {
+			if (character === '"') quote = "";
+			continue;
+		}
+		if (character === "'" || character === '"') quote = character;
+		else if (/[;|&<>\r\n]/.test(character)) return true;
+	}
+	return false;
+}
+
+/**
+ * 「始终允许」默认记录的命令前缀：前两个词，只有一个词时取一个。
+ * @param {string} command 命令全文
+ * @param {number} [length] 前缀词数
+ * @returns {string[]} 前缀
+ */
+export function commandPrefix(command, length = 2) {
+	return commandTokens(command).slice(0, Math.max(1, length));
+}
+
+const startsWith = (tokens, prefix) =>
+	Array.isArray(prefix) && prefix.length > 0 && prefix.every((token, index) => tokens[index] === token);
+
+// 拒绝规则对复合命令的每一段都生效；分段只用于匹配，粗略切分即可。
+const commandSegments = (command) =>
+	command
+		.split(/&&|\|\||[;|&\r\n]/)
+		.map(commandTokens)
+		.filter((tokens) => tokens.length);
+
+/**
+ * 判断一条规则是否适用于本次请求。
+ * @param {object} rule 规则或会话允许项
+ * @param {object} request 审批请求
+ * @returns {boolean} 是否命中
+ */
+export function matchesRule(rule, request) {
+	if (!rule || rule.category !== request.category || !rule.match) return false;
+	if (request.category === "mcp") return rule.match.server === request.server && rule.match.tool === request.mcpTool;
+	if (request.category === "write") return rule.match.scope === "workspace";
+	if (request.category !== "command" || typeof request.command !== "string") return false;
+	if (rule.decision === "deny")
+		return commandSegments(request.command).some((tokens) => startsWith(tokens, rule.match.prefix));
+	return !isCompoundCommand(request.command) && startsWith(commandTokens(request.command), rule.match.prefix);
+}
+
+/**
+ * 裁决一次工具调用。顺序：凭据位置、拒绝规则、只读档、工作区外、允许规则、档位默认值。
+ * @param {object} input 裁决输入
+ * @param {string} input.mode 会话权限档
+ * @param {object} input.request 审批请求，含 category，以及 paths、command、server、mcpTool 等
+ * @param {object[]} [input.rules] 当前工作区规则
+ * @param {object[]} [input.sessionAllows] 本会话允许项
+ * @param {(path: string) => boolean} input.inside 路径是否位于工作区内（含工作区根）
+ * @param {string} [input.home] 用户主目录
+ * @returns {{ decision: "allow" | "ask" | "deny" | "read", reason: string }} 裁决与原因
+ */
+export function evaluatePermission({ mode, request, rules = [], sessionAllows = [], inside, home }) {
+	const level = permissionModes.includes(mode) ? mode : "read";
+	const category = toolCategories.includes(request?.category) ? request.category : undefined;
+	if (!category) return { decision: "deny", reason: "unknown-category" };
+	const paths = Array.isArray(request.paths) ? request.paths : [];
+	if (paths.some((path) => isCredentialPath(path, home)) || mentionsCredentials(request.command))
+		return { decision: "deny", reason: "credential" };
+	if (rules.some((rule) => rule.decision === "deny" && matchesRule(rule, request)))
+		return { decision: "deny", reason: "rule" };
+	if (category !== "read" && level === "read") return { decision: "read", reason: "read-only" };
+	// 允许规则只放宽询问，不能越过工作区边界，所以工作区外先于允许规则判断。
+	if (level !== "full" && paths.some((path) => !inside(path))) return { decision: "ask", reason: "outside" };
+	if (category === "read") return { decision: "allow", reason: "read" };
+	const allowed = (rule) => rule.decision === "allow" && matchesRule(rule, request);
+	if (sessionAllows.some(allowed)) return { decision: "allow", reason: "session" };
+	if (rules.some(allowed)) return { decision: "allow", reason: "rule" };
+	return { decision: defaults[level][category], reason: "mode" };
+}

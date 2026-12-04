@@ -1,0 +1,609 @@
+(() => {
+	/**
+	 * 设置中的「MCP」与「权限规则」两页，以及会话里工作区 .mcp.json 的提示。
+	 * 密钥只在 Main 中保存和解密，这里只显示名称。
+	 * @param host 工作台受限接口
+	 * @param actions 确认对话框
+	 * @returns 工作台状态同步入口
+	 */
+	function createToolSettings(host, { confirm }) {
+		const { element, button, feedback, icon } = window.flowerUI;
+		const by = (id) => document.getElementById(id);
+		const mcpPane = by("mcp-settings");
+		const rulePane = by("permission-settings");
+		const list = by("mcp-list");
+		const form = by("mcp-form");
+		const detail = by("mcp-detail");
+		const importPanel = by("mcp-import-panel");
+		const workspaceBlock = by("mcp-workspace");
+		const notice = by("workspace-mcp-notice");
+		let state;
+		let servers = [];
+		let editing;
+		let detailId;
+		let renderedRevision;
+		let workspaceDigest;
+		let noticeKey;
+		const signingIn = new Set();
+		const redraw = {
+			preset: window.flowerSelect.mirror(by("mcp-preset"), "服务"),
+			workspace: window.flowerSelect.mirror(by("permission-workspace"), "工作区"),
+			category: window.flowerSelect.mirror(by("permission-category"), "类别"),
+		};
+
+		const statusText = {
+			idle: "未连接",
+			connecting: "连接中",
+			connected: "已连接",
+			failed: "连接失败",
+			"needs-login": "需要登录",
+			disabled: "已停用",
+		};
+		// 徽标配色沿用管理页：已连接为启用色，失败为错误色，停用为暂停色。
+		const badgeStates = { connected: "enabled", failed: "failed", disabled: "paused" };
+		const sourceText = (source = "") =>
+			source.startsWith("preset:")
+				? "联网搜索预设"
+				: source.startsWith("import:")
+					? `从 ${source.slice("import:".length)} 导入`
+					: "手动添加";
+		const errorMessage = (error) =>
+			String(error?.message ?? error).replace(/^Error invoking remote method '[^']+': (?:Error: )?/, "");
+
+		function selected() {
+			return state?.draft ?? state?.sessions?.find(({ id }) => id === state.selected);
+		}
+
+		function badge(label, stateName) {
+			const node = element("span", "management-badge", label);
+			if (stateName) node.dataset.state = stateName;
+			return node;
+		}
+
+		/** 与 Main 的命令分词一致：空白切分，引号内不切分。 */
+		function tokens(text) {
+			const result = [];
+			let current = "";
+			let quote = "";
+			let started = false;
+			for (const character of text) {
+				if (quote) {
+					if (character === quote) quote = "";
+					else current += character;
+				} else if (character === '"' || character === "'") {
+					quote = character;
+					started = true;
+				} else if (/\s/.test(character)) {
+					if (started) result.push(current);
+					current = "";
+					started = false;
+				} else {
+					current += character;
+					started = true;
+				}
+			}
+			if (started) result.push(current);
+			return result;
+		}
+
+		function pairs(text, separator) {
+			const result = {};
+			for (const line of text.split(/\r?\n/)) {
+				if (!line.trim()) continue;
+				const index = line.indexOf(separator);
+				if (index <= 0)
+					throw new Error(`无法识别「${line.trim()}」，请按 ${separator === "=" ? "KEY=VALUE" : "名称: 值"} 填写。`);
+				result[line.slice(0, index).trim()] = line.slice(index + 1).trim();
+			}
+			return result;
+		}
+
+		// ---------- MCP ----------
+
+		function serverSummary(server) {
+			return server.transport === "http" ? server.url : [server.command, ...(server.args ?? [])].join(" ");
+		}
+
+		function showOnly(panel) {
+			for (const node of [form, detail, importPanel]) node.hidden = node !== panel;
+			list.hidden = Boolean(panel);
+			by("mcp-tool-count").hidden = Boolean(panel) || by("mcp-tool-count").textContent === "";
+		}
+
+		function drawList() {
+			list.replaceChildren();
+			if (!servers.length) {
+				const empty = element("div", "management-empty");
+				const mark = element("span", "management-empty-mark");
+				mark.append(icon("tool"));
+				empty.append(
+					mark,
+					element("h3", "", "还没有 MCP 服务"),
+					element("p", "", "可以粘贴 mcpServers 配置、填写命令或网址，也可以从其他应用导入。"),
+				);
+				list.append(empty);
+			}
+			for (const server of servers) {
+				const row = button("", () => openDetail(server.id), "directory-row");
+				row.dataset.mcpServer = server.id;
+				row.setAttribute("aria-label", server.name);
+				const mark = element("span", "package-mark");
+				mark.append(icon(server.transport === "http" ? "globe" : "terminal"));
+				const copy = element("span", "directory-copy");
+				copy.append(element("strong", "", server.name), element("span", "directory-caption", serverSummary(server)));
+				const meta = element("span", "directory-meta");
+				const count = server.status === "connected" ? ` · ${server.tools.length} 个工具` : "";
+				meta.append(badge(`${statusText[server.status] ?? server.status}${count}`, badgeStates[server.status]));
+				row.append(mark, copy, meta, icon("forward"));
+				list.append(row);
+			}
+			const total = servers.reduce((sum, server) => sum + server.tools.length, 0);
+			by("mcp-tool-count").textContent =
+				total > 40 ? `已启用 ${total} 个工具。工具很多时会占用更多上下文，可以停用暂时不用的服务。` : "";
+			by("mcp-tool-count").hidden = total <= 40 || list.hidden;
+		}
+
+		function openDetail(id, focus = true) {
+			const server = servers.find((item) => item.id === id);
+			if (!server) {
+				detailId = undefined;
+				showOnly();
+				return;
+			}
+			detailId = id;
+			by("mcp-detail-title").textContent = server.name;
+			by("mcp-detail-summary").textContent =
+				`${statusText[server.status] ?? server.status} · ${sourceText(server.source)} · ${serverSummary(server)}${
+					server.envKeys.length ? ` · 环境变量：${server.envKeys.join("、")}` : ""
+				}${server.headerKeys.length ? ` · 请求头：${server.headerKeys.join("、")}` : ""}`;
+			feedback(by("mcp-detail-error"), server.error ?? "", server.error ? "error" : undefined);
+			by("mcp-detail-tools").replaceChildren(
+				...server.tools.map((tool) => {
+					const item = element("li");
+					item.append(element("strong", "", tool.name));
+					if (tool.readOnly) item.append(badge("只读", "enabled"));
+					if (tool.description) item.append(element("span", "directory-caption", tool.description));
+					return item;
+				}),
+			);
+			const act = (label, run, variant = "secondary") =>
+				button(
+					label,
+					async (event) => {
+						const control = event.currentTarget;
+						control.disabled = true;
+						try {
+							await run();
+							feedback(by("mcp-status"), "");
+						} catch (error) {
+							feedback(by("mcp-detail-error"), errorMessage(error), "error");
+						} finally {
+							control.disabled = false;
+						}
+					},
+					variant,
+				);
+			const actions = [act("返回列表", () => closeDetail(), "quiet")];
+			if (server.enabled)
+				actions.push(act(server.status === "connected" ? "重新连接" : "连接", () => host.refreshMcpServer(server.id)));
+			if (server.transport === "http" && server.signedIn) actions.push(act("退出登录", () => host.mcpSignOut(server.id)));
+			else if (signingIn.has(server.id)) {
+				// 登录进行中：重绘时保留等待状态和取消入口，放弃授权后不必等到超时。
+				const waiting = button("正在等待浏览器登录…", () => {}, "primary");
+				waiting.disabled = true;
+				actions.push(
+					waiting,
+					button("取消登录", () => void host.cancelMcpSignIn(server.id), "secondary"),
+				);
+			} else if (server.transport === "http" && server.status === "needs-login")
+				actions.push(
+					act(
+						"在浏览器中登录",
+						async () => {
+							signingIn.add(server.id);
+							openDetail(server.id, false);
+							feedback(by("mcp-detail-error"), "请在浏览器中完成登录，最长等待 5 分钟。");
+							try {
+								await host.mcpSignIn(server.id);
+							} finally {
+								signingIn.delete(server.id);
+								await renderMcp();
+							}
+						},
+						"primary",
+					),
+				);
+			actions.push(act("编辑", async () => openForm(server)));
+			actions.push(act(server.enabled ? "停用" : "启用", () => host.toggleMcpServer(server.id, !server.enabled)));
+			actions.push(
+				act("删除", async () => {
+					if (!(await confirm(`删除「${server.name}」？`, "模型将不能再调用这个服务的工具。", "删除"))) return;
+					await host.deleteMcpServer(server.id);
+					closeDetail();
+				}),
+			);
+			by("mcp-detail-actions").replaceChildren(...actions);
+			showOnly(detail);
+			if (focus) by("mcp-detail-title").setAttribute("tabindex", "-1");
+			if (focus) by("mcp-detail-title").focus({ preventScroll: true });
+		}
+
+		function closeDetail() {
+			detailId = undefined;
+			showOnly();
+			by("mcp-add").focus({ preventScroll: true });
+		}
+
+		function setMode(mode) {
+			for (const input of by("mcp-modes").querySelectorAll("input")) input.checked = input.value === mode;
+			for (const field of form.querySelectorAll("[data-mcp-mode]"))
+				field.hidden = !field.dataset.mcpMode.split(" ").includes(mode) || (field.id === "mcp-keep-field" && !editing);
+		}
+
+		function openForm(server) {
+			editing = server;
+			form.reset();
+			by("mcp-form-title").textContent = server ? `编辑「${server.name}」` : "添加 MCP 服务";
+			by("mcp-modes").hidden = Boolean(server);
+			if (server) {
+				by("mcp-name").value = server.name;
+				if (server.transport === "http") by("mcp-url").value = server.url;
+				else {
+					by("mcp-command").value = server.command;
+					by("mcp-args").value = (server.args ?? []).map((arg) => (/\s/.test(arg) ? `"${arg}"` : arg)).join(" ");
+				}
+				by("mcp-keep").checked = true;
+			}
+			setMode(server ? server.transport : "json");
+			redraw.preset();
+			feedback(by("mcp-form-status"), "");
+			showOnly(form);
+			(server ? by("mcp-name") : by("mcp-json")).focus();
+		}
+
+		async function submitForm(event) {
+			event.preventDefault();
+			const mode = editing?.transport ?? by("mcp-modes").querySelector("input:checked").value;
+			const status = by("mcp-form-status");
+			try {
+				if (mode === "json") {
+					const { added, errors } = await host.addMcpJson(by("mcp-json").value);
+					if (errors.length && !added.length) throw new Error(errors.join("\n"));
+					feedback(
+						by("mcp-status"),
+						[added.length ? `已添加：${added.join("、")}` : "", ...errors].filter(Boolean).join("\n"),
+					);
+				} else if (mode === "preset") {
+					const saved = await host.addMcpPreset(by("mcp-preset").value, by("mcp-preset-key").value);
+					feedback(by("mcp-status"), `已添加：${saved.name}`);
+				} else {
+					const keep = Boolean(editing) && by("mcp-keep").checked;
+					const input = {
+						...(editing && { id: editing.id }),
+						name: by("mcp-name").value.trim(),
+						transport: mode,
+						enabled: editing?.enabled ?? true,
+						keepSecrets: keep,
+					};
+					if (mode === "http") {
+						input.url = by("mcp-url").value.trim();
+						if (!keep) input.headers = pairs(by("mcp-headers").value, ":");
+					} else {
+						input.command = by("mcp-command").value.trim();
+						input.args = tokens(by("mcp-args").value);
+						if (!keep) input.env = pairs(by("mcp-env").value, "=");
+					}
+					const saved = await host.saveMcpServer(input);
+					feedback(by("mcp-status"), `已保存：${saved.name}`);
+				}
+				editing = undefined;
+				showOnly();
+				await renderMcp();
+				by("mcp-add").focus();
+			} catch (error) {
+				feedback(status, errorMessage(error), "error");
+			}
+		}
+
+		async function openImport() {
+			showOnly(importPanel);
+			const rows = by("mcp-import-list");
+			rows.replaceChildren(element("p", "model-help", "正在读取…"));
+			feedback(by("mcp-import-status"), "");
+			try {
+				const entries = await host.importMcpPreview();
+				rows.replaceChildren();
+				if (!entries.length) rows.append(element("p", "model-help", "本机没有找到其他应用的 MCP 配置。"));
+				for (const entry of entries) {
+					const row = element("div", "tool-settings-import-row");
+					const label = element("label", "tool-settings-check");
+					const box = element("input");
+					box.type = "checkbox";
+					box.dataset.app = entry.app;
+					box.dataset.name = entry.name;
+					box.disabled = Boolean(entry.error);
+					// 重名的服务默认不勾选，勾选后按右侧的新名称导入，原服务保留。
+					box.checked = !entry.error && !entry.exists;
+					const note = entry.error ? `（无法导入：${entry.error}）` : entry.exists ? "（已有同名服务，可改名导入）" : "";
+					label.append(
+						box,
+						`${entry.app} · ${entry.name}${entry.transport ? ` · ${entry.transport === "http" ? "远程" : "本机命令"}` : ""}${note}`,
+					);
+					row.append(label);
+					if (entry.exists && !entry.error) {
+						const rename = element("input", "tool-settings-rename");
+						rename.value = `${entry.name}-${entry.app.replace(/[^A-Za-z0-9]/g, "").toLowerCase()}`.slice(0, 32);
+						rename.maxLength = 32;
+						rename.setAttribute("aria-label", `「${entry.name}」导入后的新名称`);
+						rename.dataset.renameFor = `${entry.app}\u0000${entry.name}`;
+						row.append(rename);
+					}
+					rows.append(row);
+				}
+				by("mcp-import-apply").disabled = !entries.some((entry) => !entry.error);
+			} catch (error) {
+				rows.replaceChildren();
+				feedback(by("mcp-import-status"), errorMessage(error), "error");
+			}
+		}
+
+		async function applyImport() {
+			const list = by("mcp-import-list");
+			const picks = [...list.querySelectorAll("input[type=checkbox]:checked")].map((box) => {
+				const rename = [...list.querySelectorAll("[data-rename-for]")].find(
+					(input) => input.dataset.renameFor === `${box.dataset.app}\u0000${box.dataset.name}`,
+				);
+				return { app: box.dataset.app, name: box.dataset.name, ...(rename && { as: rename.value.trim() }) };
+			});
+			try {
+				const { added, errors } = await host.importMcp(picks);
+				feedback(
+					by("mcp-status"),
+					[added.length ? `已导入：${added.join("、")}` : "没有导入任何服务。", ...errors].join("\n"),
+				);
+				showOnly();
+				await renderMcp();
+			} catch (error) {
+				feedback(by("mcp-import-status"), errorMessage(error), "error");
+			}
+		}
+
+		async function renderWorkspace() {
+			const current = selected();
+			const config = current ? await host.workspaceMcp(current.id).catch(() => undefined) : undefined;
+			workspaceBlock.hidden = !config?.exists;
+			if (!config?.exists) return;
+			workspaceDigest = config.sha256;
+			by("mcp-workspace-help").textContent = config.error
+				? config.error
+				: config.trusted
+					? `已信任「${current.workspace}」当前版本的配置，服务随会话启动。`
+					: config.changed
+						? "文件在信任后发生了变化。请检查下面的命令，确认后才会启动。"
+						: `「${current.workspace}」带有 MCP 配置。确认信任前不会启动其中的任何命令，请先检查。`;
+			by("mcp-workspace-servers").replaceChildren(
+				...(config.servers ?? []).map((server) => {
+					const item = element("li");
+					item.append(element("strong", "", `ws-${server.name}`), element("code", "", server.error ?? server.summary));
+					return item;
+				}),
+			);
+			by("mcp-trust").hidden = config.trusted || !config.sha256 || Boolean(config.error);
+		}
+
+		async function renderMcp() {
+			try {
+				const data = await host.listMcpServers();
+				servers = data.servers;
+				renderedRevision = state?.mcpRevision;
+				const presets = by("mcp-preset");
+				if (!presets.options.length) {
+					presets.replaceChildren(
+						...data.presets.map((preset) => {
+							const option = element("option", "", `${preset.title}（${preset.key}）`);
+							option.value = preset.id;
+							return option;
+						}),
+					);
+					redraw.preset();
+				}
+				drawList();
+				if (detailId && !detail.hidden) openDetail(detailId, false);
+				await renderWorkspace();
+			} catch (error) {
+				feedback(by("mcp-status"), errorMessage(error), "error");
+			}
+		}
+
+		by("mcp-add").onclick = () => openForm();
+		by("mcp-import").onclick = () => void openImport();
+		by("mcp-import-apply").onclick = () => void applyImport();
+		by("mcp-import-cancel").onclick = () => showOnly();
+		by("mcp-form-cancel").onclick = () => {
+			editing = undefined;
+			showOnly();
+			by("mcp-add").focus();
+		};
+		by("mcp-modes").addEventListener("change", (event) => setMode(event.target.value));
+		form.addEventListener("submit", (event) => void submitForm(event));
+		by("mcp-trust").onclick = async () => {
+			const current = selected();
+			if (!current || !workspaceDigest) return;
+			const accepted = await confirm(
+				"信任此工作区的 MCP 配置？",
+				"其中的命令会以你的身份在本机运行。只在确认来源可靠时信任；文件之后再改需要重新确认。",
+				"信任并启用",
+			);
+			if (!accepted) return;
+			try {
+				await host.trustWorkspaceMcp(current.id, workspaceDigest);
+				feedback(by("mcp-status"), "已信任，服务正在启动。");
+				await renderWorkspace();
+				void syncNotice(true);
+			} catch (error) {
+				feedback(by("mcp-status"), errorMessage(error), "error");
+			}
+		};
+		mcpPane.addEventListener("managemententer", () => {
+			editing = undefined;
+			detailId = undefined;
+			feedback(by("mcp-status"), "");
+			showOnly();
+			void renderMcp();
+		});
+		mcpPane.addEventListener("keydown", (event) => {
+			if (event.key !== "Escape" || event.isComposing || (form.hidden && detail.hidden && importPanel.hidden)) return;
+			event.preventDefault();
+			event.stopPropagation();
+			editing = undefined;
+			closeDetail();
+		});
+
+		// ---------- 权限规则 ----------
+
+		const categoryText = { command: "命令前缀", mcp: "MCP 工具", write: "工作区内写入" };
+		const matchText = (rule) =>
+			rule.category === "command"
+				? rule.match.prefix.join(" ")
+				: rule.category === "mcp"
+					? `${rule.match.server} · ${rule.match.tool}`
+					: "此工作区内的文件";
+
+		async function renderRules() {
+			const target = by("permission-list");
+			try {
+				const entries = await host.listPermissionRules();
+				target.replaceChildren();
+				if (!entries.length) {
+					const empty = element("div", "management-empty");
+					const mark = element("span", "management-empty-mark");
+					mark.append(icon("shield"));
+					empty.append(
+						mark,
+						element("h3", "", "还没有权限规则"),
+						element("p", "", "在审批卡上选择「此工作区始终允许」后，规则会出现在这里。"),
+					);
+					target.append(empty);
+				}
+				for (const entry of entries) {
+					const group = element("section", "tool-settings-block");
+					group.append(element("h3", "", entry.title || "已移除的工作区"));
+					if (entry.root) group.append(element("p", "model-help", entry.root));
+					const rows = element("ul", "tool-settings-rules");
+					for (const rule of entry.rules) {
+						const item = element("li");
+						item.dataset.rule = rule.id;
+						item.append(
+							badge(rule.decision === "allow" ? "允许" : "拒绝", rule.decision === "allow" ? "enabled" : "failed"),
+							element("span", "directory-caption", categoryText[rule.category]),
+							element("code", "", matchText(rule)),
+						);
+						const remove = button("删除", async () => {
+							remove.disabled = true;
+							try {
+								await host.deletePermissionRule(entry.id, rule.id);
+								await renderRules();
+								by("permission-add").focus();
+							} catch (error) {
+								remove.disabled = false;
+								feedback(by("permission-status"), errorMessage(error), "error");
+							}
+						});
+						remove.setAttribute("aria-label", `删除规则：${categoryText[rule.category]} ${matchText(rule)}`);
+						item.append(remove);
+						rows.append(item);
+					}
+					group.append(rows);
+					target.append(group);
+				}
+			} catch (error) {
+				feedback(by("permission-status"), errorMessage(error), "error");
+			}
+		}
+
+		function syncRuleField() {
+			const category = by("permission-category").value;
+			by("permission-match-field").hidden = category === "write";
+			by("permission-match-field").firstChild.textContent = category === "mcp" ? "服务 · 工具" : "命令前缀";
+			by("permission-match").placeholder = category === "mcp" ? "例如 search · query" : "例如 git push";
+		}
+
+		by("permission-add").onclick = () => {
+			const workspaces = state?.workspaces ?? [];
+			by("permission-workspace").replaceChildren(
+				...workspaces.map((item) => {
+					const option = element("option", "", item.workspace);
+					option.value = item.workspaceId;
+					option.title = item.path;
+					return option;
+				}),
+			);
+			const current = selected();
+			const known = workspaces.find((item) => item.path === current?.path);
+			if (known) by("permission-workspace").value = known.workspaceId;
+			by("permission-form").reset();
+			if (known) by("permission-workspace").value = known.workspaceId;
+			redraw.workspace();
+			redraw.category();
+			syncRuleField();
+			feedback(by("permission-form-status"), workspaces.length ? "" : "先在一个工作区里发送过消息，才能为它添加规则。");
+			by("permission-form").hidden = false;
+			by("permission-workspace").focus();
+		};
+		by("permission-category").onchange = syncRuleField;
+		by("permission-form-cancel").onclick = () => {
+			by("permission-form").hidden = true;
+			by("permission-add").focus();
+		};
+		by("permission-form").addEventListener("submit", async (event) => {
+			event.preventDefault();
+			const category = by("permission-category").value;
+			const value = by("permission-match").value.trim();
+			let match;
+			if (category === "command") match = { prefix: tokens(value) };
+			else if (category === "mcp") {
+				const [server, tool] = value.split(/\s*[·:/]\s*/);
+				match = { server: server ?? "", tool: tool ?? "" };
+			} else match = { scope: "workspace" };
+			try {
+				await host.addPermissionRule(by("permission-workspace").value, { category, match, decision: "deny" });
+				by("permission-form").hidden = true;
+				await renderRules();
+				by("permission-add").focus();
+			} catch (error) {
+				feedback(by("permission-form-status"), errorMessage(error), "error");
+			}
+		});
+		rulePane.addEventListener("managemententer", () => {
+			by("permission-form").hidden = true;
+			feedback(by("permission-status"), "");
+			void renderRules();
+		});
+
+		// ---------- 会话中的 .mcp.json 提示 ----------
+
+		async function syncNotice(force = false) {
+			const current = selected();
+			const key = current ? `${current.id}:${current.path}:${state?.mcpRevision ?? 0}` : "";
+			if (!force && key === noticeKey) return;
+			noticeKey = key;
+			const config = current ? await host.workspaceMcp(current.id).catch(() => undefined) : undefined;
+			if (selected()?.id !== current?.id) return;
+			notice.hidden = !config?.exists || config.trusted || Boolean(config.error);
+			by("workspace-mcp-notice-text").textContent = config?.changed
+				? "此工作区的 .mcp.json 已变化，重新确认前不会启动。"
+				: "此工作区带有 MCP 配置（.mcp.json），确认信任前不会启动。";
+		}
+		by("workspace-mcp-notice-open").onclick = (event) => window.flowerManagement.show("mcp", event.currentTarget);
+
+		return {
+			sync(next) {
+				state = next;
+				if (!mcpPane.hidden && next.mcpRevision !== renderedRevision) void renderMcp();
+				void syncNotice();
+			},
+		};
+	}
+
+	window.createToolSettings = createToolSettings;
+})();

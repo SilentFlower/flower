@@ -537,7 +537,8 @@ test("通过真实 preload 和 Host 处理器限制当前会话，并在重启�
 	const app = Object.assign(new EventEmitter(), {
 		commandLine: { hasSwitch: (name) => name === "user-data-dir", appendSwitch() {} },
 		getPath(name) {
-			assert.equal(name, "userData");
+			// 资料目录之外，MCP 与权限引擎还读取用户主目录。
+			assert.ok(["userData", "home"].includes(name), name);
 			return profile;
 		},
 		getVersion: () => "test",

@@ -47,6 +47,7 @@ import { bundledMacUpdateChannel, createMacDesktopUpdater } from "./desktop-upda
 import { acceptedFirst, finishFirstIntent, recoverFirstSessions, saveFirstIntent } from "./first-session.mjs";
 import { listAvailableModels, openModelStream } from "./gateway.mjs";
 import { createLocalExtensions, readLocalExtensionPackage } from "./local-extensions.mjs";
+import { createMcpManager } from "./mcp.mjs";
 import {
 	describeEffortPreset,
 	findService,
@@ -60,6 +61,8 @@ import {
 	writeModelLibrary,
 } from "./model-library.mjs";
 import { createNativePanelHost } from "./native-panels.mjs";
+import { createPermissionRules, normalizeRule } from "./permission-rules.mjs";
+import { commandPrefix, commandTokens, evaluatePermission, isCompoundCommand } from "./permissions.mjs";
 import { findPortableInstallation } from "./portable-update-install.mjs";
 import { createRuntimeHost } from "./runtime-host.mjs";
 import { createSessionQueue, storedQueue } from "./session-queue.mjs";
@@ -107,8 +110,21 @@ function replyLink(value) {
 	if (!url?.hostname || url.username || url.password) throw new Error("此回复链接无法打开。");
 	return url;
 }
-const writeModes = new Set(["read", "ask", "auto"]);
+const writeModes = new Set(["read", "ask", "auto", "full"]);
 const storedWriteMode = (mode) => (mode === undefined ? "auto" : writeModes.has(mode) ? mode : "read");
+// 会话允许项只保留可识别的允许规则，旧会话没有此字段。
+const storedAllows = (items) => {
+	if (!Array.isArray(items)) return undefined;
+	const allows = items.slice(0, 100).flatMap((item) => {
+		try {
+			const rule = normalizeRule(item);
+			return rule.decision === "allow" ? [rule] : [];
+		} catch {
+			return [];
+		}
+	});
+	return allows.length ? allows : undefined;
+};
 const titlebarPalettes = {
 	light: { backgroundColor: "#f2f2ed", symbolColor: "#22221f" },
 	dark: { backgroundColor: "#151515", symbolColor: "#eeeeec" },
@@ -198,6 +214,28 @@ export function launchWorkbench() {
 		changed: () => send({ kind: "automation-changed" }),
 	});
 	const extensions = createLocalExtensions(directory);
+	const permissionRules = createPermissionRules(directory);
+	// 状态变化时递增，渲染层据此刷新 MCP 页。
+	let mcpRevision = 0;
+	const mcp = createMcpManager({
+		directory,
+		safeStorage,
+		openExternal: (url) => shell.openExternal(url),
+		// 正式应用经 Electron 网络栈访问远程服务，跟随系统代理；开发与测试环境用 Node fetch。
+		fetch: app.isPackaged
+			? async (input, init) => {
+					const { net } = await import("electron");
+					return net.fetch(input, init);
+				}
+			: undefined,
+		home: app.getPath("home"),
+		version: app.getVersion(),
+		onChange: () => {
+			mcpRevision += 1;
+			announce();
+		},
+	});
+	const mcpSignIns = new Map();
 	const nativePanels = createNativePanelHost({
 		window: () => window,
 		current: (session) => session === workbench.selected,
@@ -329,7 +367,9 @@ export function launchWorkbench() {
 			modelBusy: activeRequests.size > 0,
 			writeMode: selectedWriteMode(),
 			writeModeBusy: sessionBusy(workbench.selected) || subagentsBusy(workbench.selected),
-			writeApproval: waiting.find(({ session }) => session === workbench.selected),
+			approval: waiting.find(({ session }) => session === workbench.selected),
+			approvalCount: waiting.filter(({ session }) => session === workbench.selected).length,
+			mcpRevision,
 			question: questions.current(),
 			modelSettings: publicService(settings, catalogFor(settings)),
 			modelServices: library.services.map((service) => publicService(service, catalogFor(service))),
@@ -418,6 +458,7 @@ export function launchWorkbench() {
 					return {
 						...entry,
 						writeMode: storedWriteMode(entry.writeMode),
+						toolAllows: storedAllows(entry.toolAllows),
 						queue: items.length ? items : undefined,
 						queuePaused: items.length ? true : undefined,
 					};
@@ -455,6 +496,7 @@ export function launchWorkbench() {
 			}
 		}
 		initialized = true;
+		warmMcp(workbench.sessions.find((item) => item.id === workbench.selected));
 		void automation.load().catch(() => {});
 		automationTimer = setInterval(() => void automation.tick().catch(() => {}), 10_000).unref();
 		announce();
@@ -653,6 +695,7 @@ export function launchWorkbench() {
 		workspaceSelection.abort(new Error("会话已切换，请重新读取工作区。"));
 		workspaceSelection = new AbortController();
 		workbench.selected = id;
+		warmMcp(drafts.get(id) ?? workbench.sessions.find((item) => item.id === id));
 	}
 
 	async function readSelectedWorkspace(id, read) {
@@ -739,44 +782,156 @@ export function launchWorkbench() {
 		return cancellation;
 	}
 
-	function authorizeWrite(frame, signal) {
-		const { id, session, requestId, runId, workspaceId, input, directory: folder } = frame;
+	/**
+	 * 把 worker 的审批帧整理成权限引擎的请求与审批卡字段。字段不合法或类别尚未接入时返回空，按拒绝处理。
+	 * @param {object} frame worker 审批帧
+	 * @param {object} workspace 会话工作区
+	 * @returns {object | undefined} 审批请求
+	 */
+	function approvalRequest(frame, workspace) {
+		if (frame.category === "mcp") {
+			const server = mcp.label(frame.key);
+			// 工作区服务的连接键带工作区 ID，不能借别的工作区已信任的服务调用。
+			const scoped =
+				typeof frame.key === "string" && (frame.key.startsWith("g:") || frame.key.startsWith(`w:${workspace.id}:`));
+			if (!server || !scoped || typeof frame.tool !== "string" || !frame.tool || frame.tool.length > 200) return undefined;
+			const args = JSON.stringify(frame.args ?? {});
+			return { category: "mcp", server, mcpTool: frame.tool, args: args.length > 2048 ? `${args.slice(0, 2048)}…` : args };
+		}
+		if (frame.category !== "write") return undefined;
+		const { input, directory: folder } = frame;
 		if (
-			signal.aborted ||
-			!uid.test(id) ||
-			!uid.test(runId) ||
-			!isCurrentRun(frame) ||
 			typeof input !== "string" ||
 			input.length > 1024 ||
 			typeof folder !== "string" ||
 			!folder.startsWith("Flower-分析-") ||
 			!uid.test(folder.slice("Flower-分析-".length))
 		)
-			return "deny";
-		// 子代理以自身运行发起写入，按派发它的父会话的写入方式裁决，审批显示在父会话。
-		const { subagent } = frame;
-		const owner = findSession(subagent ? subagent.parent : session);
-		if (subagent && activeRequests.get(requestId)?.parent !== owner.id) return "deny";
-		if (owner.workspace.id !== workspaceId) return "deny";
+			return undefined;
 		const names = [analysisFiles, reportFiles].find(
 			(items) =>
 				Array.isArray(frame.files) &&
 				items.length === frame.files.length &&
 				items.every((name, index) => name === frame.files[index]),
 		);
-		if (!names) return "deny";
-		if (owner.writeMode === "read") return "read";
-		if (owner.writeMode === "auto") return "allow";
-		if (approvals.has(id) || !window || window.isDestroyed()) return "deny";
+		if (!names) return undefined;
+		const files = names.map((name) => `${folder}/${name}`);
+		return { category: "write", input, files, paths: files.map((file) => join(workspace.root, ...file.split("/"))) };
+	}
+
+	/**
+	 * 按会话权限档、本会话允许与工作区规则裁决。
+	 * @param {object} owner 父会话（子代理按父会话裁决）
+	 * @param {object} request 审批请求
+	 * @returns {Promise<string>} allow、ask、deny 或 read
+	 */
+	async function permissionDecision(owner, request) {
+		const { workspace } = owner;
+		const rules = await permissionRules.list(workspace.id).catch(() => undefined);
+		const { decision } = evaluatePermission({
+			mode: owner.writeMode,
+			request,
+			rules: rules ?? [],
+			sessionAllows: owner.toolAllows ?? [],
+			inside: (path) => path === workspace.root || isWorkspacePath(workspace, path),
+			home: app.getPath("home"),
+		});
+		// 规则文件无法读取时拒绝规则可能缺失，除读取外的放行一律改为询问。
+		if (!rules && decision === "allow" && request.category !== "read") return "ask";
+		return decision;
+	}
+
+	/**
+	 * 审批卡「本会话允许 / 始终允许」要记住的规则。命令前缀只接受词数，界面无法传入命令以外的文字。
+	 * @param {object} request 审批请求
+	 * @param {number} [prefixLength] 命令前缀的词数
+	 * @returns {object} 允许规则
+	 */
+	function rememberedRule(request, prefixLength) {
+		if (request.category === "command") {
+			const tokens = commandTokens(request.command);
+			const length = prefixLength === undefined ? commandPrefix(request.command).length : prefixLength;
+			if (!Number.isInteger(length) || length < 1 || length > tokens.length) throw new Error("无效的命令前缀。");
+			return normalizeRule({ category: "command", match: { prefix: tokens.slice(0, length) }, decision: "allow" });
+		}
+		if (request.category === "mcp")
+			return normalizeRule({
+				category: "mcp",
+				match: { server: request.server, tool: request.mcpTool },
+				decision: "allow",
+			});
+		return normalizeRule({ category: "write", match: { scope: "workspace" }, decision: "allow" });
+	}
+
+	const approvalActions = { write: "写入", command: "运行命令", mcp: "调用工具" };
+
+	/**
+	 * 为一次请求准备 MCP 工具。只读档不提供；只取已连接的工具，未连接的在后台继续连接。
+	 * @param {object} frame worker 帧，session 为父会话
+	 * @returns {Promise<object[]>} 工具描述
+	 */
+	async function mcpTools(frame) {
+		// 第一条消息被接受前，会话仍是草稿。
+		const owner = drafts.get(frame.session) ?? findSession(frame.session);
+		if (owner.workspace.id !== frame.workspaceId || owner.writeMode === "read") return [];
+		return mcp.tools(owner.workspace, { wait: false });
+	}
+
+	/** 打开会话时在后台预先连接 MCP 服务，提交第一条消息时工具通常已就绪。 */
+	function warmMcp(owner) {
+		if (owner?.workspace && owner.writeMode !== "read") void mcp.tools(owner.workspace).catch(() => {});
+	}
+
+	/**
+	 * 先按权限裁决，获准后调用 MCP 工具。
+	 * @param {object} frame worker 帧
+	 * @param {AbortSignal} signal 取消信号
+	 * @returns {Promise<object>} 模型内容与是否出错
+	 */
+	async function callMcp(frame, signal) {
+		// 服务在本轮中被停用、编辑或退出时如实说明，不报成「未经批准」，免得模型反复请求批准。
+		if (!mcp.label(frame.key)) throw new Error("MCP 服务未连接。请稍后重试，或在设置的 MCP 页检查该服务。");
+		const decision = await authorizeTool({ ...frame, category: "mcp" }, signal);
+		if (decision === "read") throw new Error("当前会话为只读，不能调用 MCP 工具。");
+		if (decision !== "allow") throw new Error("本次 MCP 工具调用未经批准。");
+		return mcp.call(frame.key, frame.tool, frame.args ?? {}, signal);
+	}
+
+	async function authorizeTool(frame, signal) {
+		const { id, session, requestId, runId, workspaceId } = frame;
+		if (signal.aborted || !uid.test(id) || !uid.test(runId) || !isCurrentRun(frame)) return "deny";
+		// 子代理以自身运行发起，按派发它的父会话的权限档裁决，审批显示在父会话。
+		const { subagent } = frame;
+		const owner = findSession(subagent ? subagent.parent : session);
+		if (subagent && activeRequests.get(requestId)?.parent !== owner.id) return "deny";
+		if (owner.workspace.id !== workspaceId) return "deny";
+		const request = approvalRequest(frame, owner.workspace);
+		if (!request) return "deny";
+		const decision = await permissionDecision(owner, request);
+		if (decision !== "ask") return decision;
+		if (signal.aborted || !isCurrentRun(frame) || approvals.has(id) || !window || window.isDestroyed()) return "deny";
+		const { workspace } = owner;
+		// 工作区外的操作和复合命令不能被规则放行，审批卡只提供「仅本次」。
+		const remember =
+			!request.paths?.some((path) => path !== workspace.root && !isWorkspacePath(workspace, path)) &&
+			!(request.category === "command" && isCompoundCommand(request.command));
+		const { paths: _paths, ...shown } = request;
 		const prompt = {
 			id,
 			session: owner.id,
 			...(subagent && { child: session, subagent: { childId: session, role: subagent.role } }),
 			requestId,
 			runId,
-			input,
-			workspace: owner.workspace.root,
-			files: names.map((name) => `${folder}/${name}`),
+			workspace: workspace.root,
+			...shown,
+			...(request.category === "command" && {
+				prefix: commandPrefix(request.command).length,
+				// 审批卡的前缀选项：前 1～4 个词，所选词数原样回传给 rememberedRule。
+				prefixes: commandTokens(request.command)
+					.slice(0, 4)
+					.map((_, index, tokens) => tokens.slice(0, index + 1).join(" ")),
+			}),
+			remember,
 		};
 		return new Promise((resolve) => {
 			const finish = (decision) => {
@@ -786,10 +941,10 @@ export function launchWorkbench() {
 				announce();
 			};
 			const abort = () => finish("deny");
-			approvals.set(id, { prompt, finish });
+			approvals.set(id, { prompt, request, finish });
 			signal.addEventListener("abort", abort, { once: true });
 			announce();
-			remind(owner.id, subagent ? "子代理需要你批准写入" : "需要你批准写入");
+			remind(owner.id, `${subagent ? "子代理" : ""}需要你批准${approvalActions[request.category]}`);
 		});
 	}
 
@@ -962,7 +1117,9 @@ export function launchWorkbench() {
 					maxTokens,
 				});
 			},
-			authorizeWrite,
+			authorizeTool,
+			mcpTools,
+			callMcp,
 			requestQuestion: (frame, signal) => (window && !window.isDestroyed() ? questions.request(frame, signal) : undefined),
 		});
 		host = instance;
@@ -1239,7 +1396,7 @@ export function launchWorkbench() {
 			}
 		}),
 	);
-	handle("decide-write", (id, allowed) => {
+	handle("decide-approval", async (id, choice, prefixLength) => {
 		const entry = approvals.get(id);
 		if (!entry) return false;
 		if (!isCurrentRun(entry.prompt)) {
@@ -1247,9 +1404,121 @@ export function launchWorkbench() {
 			return false;
 		}
 		if (entry.prompt.session !== workbench.selected) return false;
-		entry.finish(allowed === true ? "allow" : "deny");
+		if (!["once", "session", "always", "deny"].includes(choice)) throw new Error("无效的审批选择。");
+		if (choice === "deny") {
+			entry.finish("deny");
+			return true;
+		}
+		if (choice !== "once") {
+			if (!entry.prompt.remember) throw new Error("这次操作只能单次批准。");
+			const rule = rememberedRule(entry.request, prefixLength);
+			const owner = findSession(entry.prompt.session);
+			if (choice === "always") await permissionRules.add(owner.workspace.id, rule);
+			else {
+				const previous = owner.toolAllows;
+				const same = (item) => JSON.stringify(item) === JSON.stringify(rule);
+				owner.toolAllows = [...(previous ?? []).filter((item) => !same(item)), rule].slice(-100);
+				try {
+					await record();
+				} catch (error) {
+					owner.toolAllows = previous;
+					throw error;
+				}
+			}
+			// 保存期间任务可能已取消，审批随之收回。
+			if (approvals.get(id) !== entry) return false;
+		}
+		entry.finish("allow");
 		return true;
 	});
+	handle("list-permission-rules", async () => {
+		const stored = await permissionRules.all();
+		return Object.entries(stored).map(([id, rules]) => {
+			const known = workbench.workspaces.find((item) => item.workspace.id === id);
+			return { id, title: known ? known.title || known.workspace.name : "", root: known?.workspace.root ?? "", rules };
+		});
+	});
+	handle("add-permission-rule", async (workspaceId, rule) => {
+		if (!workbench.workspaces.some((item) => item.workspace.id === workspaceId))
+			throw new Error("请选择已授权的工作区。");
+		// 规则页只用于添加拒绝规则；允许规则来自审批卡，保证每条都对应一次真实操作。
+		if (rule?.decision !== "deny") throw new Error("规则页只能添加拒绝规则。");
+		const saved = await permissionRules.add(workspaceId, rule);
+		announce();
+		return saved;
+	});
+	handle("delete-permission-rule", async (workspaceId, id) => {
+		const removed = await permissionRules.remove(workspaceId, id);
+		announce();
+		return removed;
+	});
+	// 本机其他应用的 MCP 配置位置；读取与导入都在 Main 中进行，密钥不经渲染层往返。
+	function mcpImportSources() {
+		const home = app.getPath("home");
+		const roaming = process.env.APPDATA || join(home, "AppData", "Roaming");
+		return {
+			"Claude Code": join(home, ".claude.json"),
+			"Claude Desktop":
+				process.platform === "win32"
+					? join(roaming, "Claude", "claude_desktop_config.json")
+					: join(home, "Library", "Application Support", "Claude", "claude_desktop_config.json"),
+			Cursor: join(home, ".cursor", "mcp.json"),
+		};
+	}
+	const mcpOwner = (session) => drafts.get(session) ?? findSession(session);
+	handle("list-mcp-servers", async () => ({
+		servers: await mcp.list(),
+		presets: mcp.presets.map(({ id, title, key }) => ({ id, title, key })),
+	}));
+	handle("save-mcp-server", (input) => mcp.save(input));
+	handle("add-mcp-preset", (id, key) => {
+		const preset = mcp.presets.find((item) => item.id === id);
+		if (!preset || typeof key !== "string" || !key.trim() || key.length > 512) throw new Error("请填写有效的 Key。");
+		return mcp.save({
+			name: preset.name,
+			transport: "stdio",
+			command: preset.command,
+			args: preset.args,
+			env: { [preset.key]: key.trim() },
+			source: `preset:${preset.id}`,
+		});
+	});
+	handle("add-mcp-json", (text) => mcp.addFromJson(text));
+	handle("delete-mcp-server", (id) => mcp.remove(id));
+	handle("toggle-mcp-server", (id, enabled) => mcp.toggle(id, enabled));
+	handle("refresh-mcp-server", (id) => mcp.refresh(id));
+	handle("import-mcp-preview", () => mcp.importPreview(mcpImportSources()));
+	handle("import-mcp", (picks) => {
+		if (!Array.isArray(picks) || picks.length > 100) throw new Error("请选择要导入的服务。");
+		return mcp.importServers(
+			mcpImportSources(),
+			picks.filter((pick) => typeof pick?.app === "string" && typeof pick.name === "string"),
+		);
+	});
+	handle("workspace-mcp", (session) => (session ? mcp.workspaceConfig(mcpOwner(session).workspace) : { exists: false }));
+	handle("trust-workspace-mcp", async (session, digest) => {
+		if (session !== workbench.selected) throw new Error("会话已切换，请在当前会话操作。");
+		const owner = mcpOwner(session);
+		await mcp.trustWorkspace(owner.workspace, digest);
+		// 信任后立即在后台启动工作区服务，下一条消息就能用到它的工具。
+		warmMcp(owner);
+		return mcp.workspaceConfig(owner.workspace);
+	});
+	handle("mcp-sign-in", async (id) => {
+		mcpSignIns.get(id)?.abort();
+		const controller = new AbortController();
+		mcpSignIns.set(id, controller);
+		try {
+			await mcp.signIn(id, controller.signal);
+		} finally {
+			if (mcpSignIns.get(id) === controller) mcpSignIns.delete(id);
+		}
+	});
+	handle("cancel-mcp-sign-in", (id) => {
+		mcpSignIns.get(id)?.abort();
+		mcpSignIns.delete(id);
+	});
+	handle("mcp-sign-out", (id) => mcp.signOut(id));
 	handle("answer-question", (id, selection) => questions.answer(id, selection));
 	handle("choose-workspace", async () => {
 		requireWritableWorkbench();
@@ -2909,6 +3178,7 @@ export function launchWorkbench() {
 		clearInterval(periodicUpdate);
 		host?.close();
 		questions.dismiss();
+		void mcp.closeAll();
 		if (handingOffUpdate) {
 			event.preventDefault();
 			return;

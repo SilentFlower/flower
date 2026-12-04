@@ -132,7 +132,9 @@ const streams = new Map();
 const running = new Map();
 // 进行中的手动压缩，按会话保存取消控制。
 const compactions = new Map();
-const writes = new Map();
+const approvals = new Map();
+// 向 Main 发起并等待回帧的请求（MCP 工具清单与调用）。
+const hostCalls = new Map();
 const questionReplies = new Map();
 // 工具步骤在运行时同步描述，附件名需要提前缓存；本轮附件在读取时登记，历史附件在读取会话历史时登记。
 const attachmentNames = new Map();
@@ -149,42 +151,119 @@ let model;
 const localService = Object.freeze({ kind: "service", id: "local-workbench" });
 
 /**
- * 请 Host 按会话写入方式裁决本次写入。子代理以自身运行发起，Host 据 subagent 找到父会话的写入方式。
- * @param {string} session 发起写入的会话或子会话
+ * 请 Host 按会话权限档与工作区规则裁决一次工具调用。子代理以自身运行发起，Host 据 subagent 找到父会话的权限。
+ * @param {string} session 发起调用的会话或子会话
  * @param {string} workspaceId 工作区 ID
- * @param {object} plan 写入计划
+ * @param {object} request 审批请求，含 category 及该类别的摘要字段
  * @param {AbortSignal} [signal] 本轮取消信号
  * @param {object} [link] 子会话与父会话的关联
  * @returns {Promise<string>} allow、deny 或 read
  */
-function approveWrite(session, workspaceId, plan, signal, link) {
+function requestApproval(session, workspaceId, request, signal, link) {
 	const run = running.get(session);
 	if (!run || signal?.aborted) return Promise.resolve("deny");
 	const id = randomUUID();
 	const subagent = link && { parent: link.sessionId, childId: link.childId, role: link.role };
 	return new Promise((resolve) => {
 		const finish = (decision) => {
-			writes.delete(id);
+			approvals.delete(id);
 			signal?.removeEventListener("abort", abort);
 			resolve(decision);
 		};
 		const abort = () => {
 			finish("deny");
-			send({ kind: "cancel-write", id });
+			send({ kind: "cancel-approval", id });
 		};
-		writes.set(id, finish);
+		approvals.set(id, finish);
 		signal?.addEventListener("abort", abort, { once: true });
 		send({
-			kind: "write",
+			kind: "approval",
 			id,
 			session,
 			workspaceId,
 			requestId: run.requestId,
 			runId: run.runId,
-			...plan,
+			...request,
 			...(subagent && { subagent }),
 		});
 	});
+}
+
+/**
+ * 向 Main 发起请求并等待回帧。取消时通知 Host 放弃这次请求。
+ * @param {string} kind 请求帧类型
+ * @param {object} fields 请求字段
+ * @param {AbortSignal} [signal] 取消信号
+ * @returns {Promise<unknown>} Main 返回的结果
+ */
+function hostCall(kind, fields, signal) {
+	if (signal?.aborted) return Promise.reject(new Error("操作已取消。"));
+	const id = randomUUID();
+	return new Promise((resolve, reject) => {
+		const abort = () => {
+			hostCalls.delete(id);
+			send({ kind: "cancel-host-call", id });
+			reject(new Error("操作已取消。"));
+		};
+		hostCalls.set(id, (frame) => {
+			hostCalls.delete(id);
+			signal?.removeEventListener("abort", abort);
+			if (typeof frame.error === "string") reject(new Error(frame.error));
+			else resolve(frame.result);
+		});
+		signal?.addEventListener("abort", abort, { once: true });
+		send({ kind, id, ...fields });
+	});
+}
+
+/**
+ * 读取父会话可用的 MCP 工具描述。Main 按当前权限档只返回已连接的服务，不等待连接，
+ * 所以读取历史、估算用量等授权也不会被拖慢；失败时按没有 MCP 工具处理。
+ * @param {string} owner 父会话
+ * @param {string} workspaceId 工作区 ID
+ * @returns {Promise<object[]>} 工具描述
+ */
+async function mcpCatalog(owner, workspaceId) {
+	const tools = await hostCall("mcp-tools", { session: owner, workspaceId }).catch(() => []);
+	return Array.isArray(tools) ? tools : [];
+}
+
+/**
+ * 把 MCP 工具描述包装成模型工具。调用经 Main 按权限裁决后执行，顺序执行以免同时弹出多张审批卡。
+ * @param {object} descriptor Main 给出的工具描述
+ * @param {string} session 发起调用的会话或子会话
+ * @param {string} workspaceId 工作区 ID
+ * @param {object} [link] 子会话与父会话的关联
+ * @returns {object} pi AgentTool
+ */
+function mcpTool(descriptor, session, workspaceId, link) {
+	const subagent = link && { parent: link.sessionId, childId: link.childId, role: link.role };
+	return {
+		name: descriptor.toolName,
+		label: `${descriptor.server} · ${descriptor.tool}`,
+		description: descriptor.description,
+		parameters: descriptor.inputSchema,
+		executionMode: "sequential",
+		async execute(_toolCallId, params, signal) {
+			const run = running.get(session);
+			if (!run) throw new Error("当前运行已结束。");
+			const result = await hostCall(
+				"mcp-call",
+				{
+					session,
+					workspaceId,
+					requestId: run.requestId,
+					runId: run.runId,
+					key: descriptor.key,
+					tool: descriptor.tool,
+					args: params ?? {},
+					...(subagent && { subagent }),
+				},
+				signal,
+			);
+			return { content: result.content, details: {}, ...(result.isError && { isError: true }) };
+		},
+	};
 }
 
 function streamModel(model, context, options, session) {
@@ -377,6 +456,11 @@ function init(frame) {
 				};
 			}
 			const scopeName = !scope.parent && subagentScopes.get(owner);
+			// 侧边追问不提供 MCP；只读角色的子代理只拿服务标为只读的工具。
+			const mcp = readOnlySessions.has(owner)
+				? []
+				: (await mcpCatalog(owner, workspace.id)).filter((tool) => !readOnly || tool.readOnly);
+			const mcpLabels = new Map(mcp.map((tool) => [tool.toolName, `${tool.server} · ${tool.tool}`]));
 			return {
 				workspaceId: workspace.id,
 				model,
@@ -384,13 +468,15 @@ function init(frame) {
 					const projected = await withSelectedSkill(scope.sessionId, workspace, context, options);
 					return streamModel(current, projected, options, scope.sessionId);
 				},
-				describeTool: (toolName, args) => describeToolCall(toolName, args, (id) => attachmentNames.get(owner)?.get(id)),
+				describeTool: (toolName, args) =>
+					mcpLabels.get(toolName) ?? describeToolCall(toolName, args, (id) => attachmentNames.get(owner)?.get(id)),
 				readAttachments: (refs, signal) => attachmentContent(scope.sessionId, workspace, refs, signal),
 				tools: workspaceTools(
 					workspace,
 					readOnly
 						? async () => "read"
-						: (plan, signal) => approveWrite(scope.sessionId, workspace.id, plan, signal, scope.parent),
+						: (plan, signal) =>
+								requestApproval(scope.sessionId, workspace.id, { category: "write", ...plan }, signal, scope.parent),
 					async (path, signal) => {
 						// 子代理读取父会话的附件：父请求仍在运行时取其本轮引用，否则查父会话已成功的请求。
 						const refs = running.get(scope.parent ? owner : scope.sessionId)?.refs ?? [];
@@ -437,6 +523,7 @@ function init(frame) {
 							: createQuestionTool((questions, signal) => askQuestion(scope.sessionId, questions, signal)),
 						// 扩展注册不可读时仍保留工作区的内置工具。每次授权重新读取启用状态。
 						await extensions.tools(workspace).catch(() => []),
+						mcp.map((tool) => mcpTool(tool, scope.sessionId, workspace.id, scope.parent)),
 					),
 				systemPrompt: composePrompt(readOnly, await workspaceInstructions(workspace), role),
 				// 子会话的声明会被运行时忽略，这里也只给登记了开放范围的父会话。
@@ -614,8 +701,12 @@ port.on("message", async ({ data: frame }) => {
 		fail(frame.id, "error", frame.overflow === true);
 		return;
 	}
-	if (frame.type === "write-decision") {
-		writes.get(frame.id)?.(frame.decision);
+	if (frame.type === "approval-decision") {
+		approvals.get(frame.id)?.(frame.decision);
+		return;
+	}
+	if (frame.type === "mcp-tools-result" || frame.type === "mcp-call-result") {
+		hostCalls.get(frame.id)?.(frame);
 		return;
 	}
 	if (frame.type === "question-decision") {
