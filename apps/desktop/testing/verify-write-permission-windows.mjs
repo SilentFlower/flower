@@ -141,7 +141,7 @@ try {
 	assert.equal(await menu.locator("[data-write-mode]").count(), 3);
 	// 四档：只读 / 请求批准 / 自动编辑 / 完全访问。
 	assert.deepEqual(await menu.locator(".mode-label").allInnerTexts(), ["只读", "请求批准", "自动编辑", "完全访问"]);
-	assert.equal(await page.locator("#write-mode-open").getAttribute("aria-label"), "工作区权限：自动编辑");
+	assert.equal(await page.locator("#write-mode-open").getAttribute("aria-label"), "权限：自动编辑");
 	await page.screenshot({ path: join(evidence, "权限菜单-浅色.png") });
 	await page.keyboard.press("Escape");
 	await setMode("read");

@@ -442,7 +442,7 @@ summary:focus-visible {
 .write-mode-picker {
 	position-anchor: --composer-write-mode;
 	position-area: top span-right;
-	width: min(264px, calc(100vw - 24px));
+	width: min(300px, calc(100vw - 24px));
 }
 .model-picker h2,
 .write-mode-picker h2 {
@@ -463,9 +463,9 @@ summary:focus-visible {
 	display: grid;
 	grid-template-columns: 18px minmax(0, 1fr) 14px;
 	grid-template-rows: auto auto;
-	align-items: center;
-	gap: 2px 10px;
-	padding: 8px;
+	align-items: start;
+	gap: 1px 10px;
+	padding: 8px 10px;
 	text-align: start;
 	font-size: 13px;
 }
@@ -475,13 +475,19 @@ summary:focus-visible {
 }
 .write-mode-options .mode-glyph {
 	grid-area: 1 / 1 / span 2;
+	margin-top: 1px;
 	color: var(--muted);
+}
+/* 完全访问不再询问，图标用警示色提醒 */
+.write-mode-options [data-write-mode="full"] .mode-glyph {
+	color: var(--warn);
 }
 .write-mode-options .mode-label {
 	grid-area: 1 / 2;
 }
 .write-mode-options .mode-check {
 	grid-area: 1 / 3 / span 2;
+	align-self: center;
 	width: 14px;
 	color: var(--accent);
 	visibility: hidden;

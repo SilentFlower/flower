@@ -1351,12 +1351,10 @@ function syncWriteControls(next) {
 			.querySelector("use")
 			.setAttribute("href", mode.querySelector(".mode-glyph use").getAttribute("href"));
 		by("write-mode-name").textContent = label;
-		by("write-mode-open").title = `工作区权限：${label}`;
+		by("write-mode-open").title = `权限：${label}`;
 		by("write-mode-open").setAttribute("aria-label", by("write-mode-open").title);
 	}
-	by("write-mode-scope").textContent = next.selected
-		? "仅限本会话已授权的工作区。"
-		: "选择工作区后，此权限将用于新会话。";
+	by("write-mode-scope").textContent = next.selected ? "仅对本会话生效。" : "选择工作区后，此权限将用于新会话。";
 	by("write-mode-busy").hidden = !next.writeModeBusy;
 	for (const button of modeOptions) {
 		button.disabled = Boolean(next.writeModeBusy);
