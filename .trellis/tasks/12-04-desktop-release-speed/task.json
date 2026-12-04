@@ -1,0 +1,44 @@
+{
+  "id": "desktop-release-speed",
+  "name": "desktop-release-speed",
+  "title": "Desktop 发版提速：更新实测并行、安装包提前、macOS 单机双架构",
+  "description": "",
+  "status": "completed",
+  "dev_type": null,
+  "scope": null,
+  "package": "flower-code-reviewer",
+  "priority": "P2",
+  "creator": "silentflower",
+  "assignee": "silentflower",
+  "createdAt": "2026-12-04",
+  "completedAt": "2026-12-04",
+  "closeout": {
+    "status": "closed",
+    "closedAt": "2026-12-04T03:04:36Z",
+    "blockers": []
+  },
+  "branch": null,
+  "base_branch": "main",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [],
+  "parent": null,
+  "relatedFiles": [],
+  "notes": "",
+  "meta": {},
+  "progress": {
+    "updatedAt": "2026-12-04T03:04:36+00:00",
+    "completedSteps": [
+      "规划",
+      "实现",
+      "线上预演",
+      "Check-All",
+      "提交推送"
+    ],
+    "partialStep": null,
+    "nextStep": "下次正式发版核对 installers-publish 与各作业用时",
+    "notes": ""
+  }
+}
