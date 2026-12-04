@@ -52,7 +52,7 @@ Mac 预演使用独立的 `.preview` 应用身份，客户端更新功能关闭�
 
 ## 验收
 
-- **Windows** 从首装 ZIP 解压并启动顶层入口，核对实际窗口所属版本。用回环清单演练 `0.0.1 → 0.0.2`，验证后台下载、正常退出安装、版本指针和新版读回旧设置。[首装验收](../../../../apps/desktop/testing/verify-release-windows.ps1) · [升级验收](../../../../apps/desktop/testing/verify-windows-update.mjs)
+- **Windows** 从首装 ZIP 解压并启动顶层入口，核对实际窗口所属版本。并行作业 `windows-update` 另打两个 QA 版本，用回环清单演练 `0.0.1 → 0.0.2`，验证后台下载、正常退出安装、版本指针和新版读回旧设置；`verify` 要求它与主包作业都成功。[首装验收](../../../../apps/desktop/testing/verify-release-windows.ps1) · [升级验收](../../../../apps/desktop/testing/verify-windows-update.mjs)
 - **两种 Mac** 分别挂载 DMG 并与 ZIP 中的应用核对架构、版本和资源，启动对应架构的应用。正式标签另验签名、公证票据和两个签名 QA 版本的原位升级，验证升级后可读回旧设置。[制品验收](../../../../apps/desktop/testing/verify-macos-release.mjs) · [升级验收](../../../../apps/desktop/testing/verify-macos-update.mjs)
 - **汇总核验** 在仓库根目录执行下面两条命令。`ASSETS_DIR` 指向本轮平台的制品目录，`VERSION` 填对应版本号。第二条命令只读校验本地制品，`RELEASE_TARGET` 填本轮工作流的 `windows` 或 `all`。
 
@@ -64,8 +64,10 @@ Mac 预演使用独立的 `.preview` 应用身份，客户端更新功能关闭�
 
 ## 首装 EXE 和手动更新的 Mac DMG
 
-版本 Release 发布后调用安装包工作流。历史版本使用 `flower-desktop-installers-vX.Y.Z` 补发。Windows 安装器输入为版本页的便携 ZIP 和原始 SHA-256，用户级安装后复用同一顶层启动器和更新指针。验收在真实向导中填写自选目录，核对多尺寸品牌图标、桌面及开始菜单入口、取消桌面快捷方式、防止降级，以及卸载时保留自选目录中的其他文件。两种 Mac 架构从原始源码标签分别组包、临时签名，在各自 runner 验收应用启动、终端与工作区，分发文件名带 `-manual.dmg`，应用内自动更新关闭。
+正式标签与手动预演在 `version` 之后即调用可复用的 [安装包构建工作流](../../../../.github/workflows/desktop-installer-builds.yml)：`installer-macos` 从源码标签与 Windows 主包同时组包（仅 `RELEASE_TARGET=windows` 时的免费手动 DMG），`installer-windows` 在主包完成后用同一次运行的 `desktop-windows-x64` 制品（`source: run`）。`publish` 不依赖这些作业，安装包失败不阻断稳定频道。正式标签的 `installers-publish` 在版本页公开且安装包验收通过后上架：以 `publish.py --portable-sha` 要求本次便携 ZIP 的 SHA-256 等于版本页 `…-win32-x64-portable.zip` 附件的 `digest`，不一致（如版本页公开后重跑重建出不同字节）时拒绝并提示用 `flower-desktop-installers-vX.Y.Z` 补发。PR 预演不构建安装包。
 
-补发选定的全部附件及 `INSTALLER-SHA256SUMS.txt`，保留同名已发布制品作为重试依据。发布器只更新对应版本页，原有 `SHA256SUMS.txt` 和稳定频道独立。运行方式见[安装包工作流](../../../../.github/workflows/desktop-installers.yml)。
+历史版本使用 `flower-desktop-installers-vX.Y.Z` 补发，由 [安装包工作流](../../../../.github/workflows/desktop-installers.yml) 以 `source: release` 调用同一构建工作流。Windows 安装器输入为版本页的便携 ZIP 和原始 SHA-256，用户级安装后复用同一顶层启动器和更新指针。验收在真实向导中填写自选目录，核对多尺寸品牌图标、桌面及开始菜单入口、取消桌面快捷方式、防止降级，以及卸载时保留自选目录中的其他文件。两种 Mac 架构从原始源码标签分别组包、临时签名，在各自 runner 验收应用启动、终端与工作区，分发文件名带 `-manual.dmg`，应用内自动更新关闭。
+
+补发选定的全部附件及 `INSTALLER-SHA256SUMS.txt`，保留同名已发布制品作为重试依据。发布器只更新对应版本页，原有 `SHA256SUMS.txt` 和稳定频道独立。
 
 Windows 向导修订标签 `flower-desktop-setup-vX.Y.Z-rN` 只构建并验收 Windows 安装器。修订文件及独立 SHA-256 附加到原版本页，并更新主下载入口；更早的修订禁止覆盖已公开的较新入口。

@@ -1,0 +1,124 @@
+name: Flower Desktop 安装包构建
+
+# 由主发行工作流（版本页公开前提前开工）和安装包工作流（补发、修订与 PR 预演）调用，只构建并验收，不上架。
+on:
+  workflow_call:
+    inputs:
+      version:
+        required: true
+        type: string
+      sha:
+        description: macOS 组包检出的源码提交
+        required: true
+        type: string
+      platform:
+        description: all、windows 或 macos
+        required: true
+        type: string
+      manual_mac:
+        required: true
+        type: boolean
+      source:
+        description: release 从已公开版本页下载便携包；run 使用同一次运行的 desktop-windows-x64 制品
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    if: inputs.platform == 'all' || inputs.platform == 'windows'
+    runs-on: windows-2022
+    timeout-minutes: 25
+    env:
+      VERSION: ${{ inputs.version }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: 取本次运行的便携包
+        if: inputs.source == 'run'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: desktop-windows-x64
+          path: ${{ runner.temp }}/run-release
+      - name: 准备便携包与固定版本的 Inno Setup
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE: ${{ inputs.source }}
+        run: |
+          $downloads = Join-Path $env:RUNNER_TEMP downloads
+          New-Item -ItemType Directory -Force -Path $downloads | Out-Null
+          $portable = "Flower-Desktop-$env:VERSION-win32-x64-portable.zip"
+          if ($env:SOURCE -eq 'run') {
+            # 版本页尚未公开：按本次制品的实际摘要写校验表，与公开版本的一致性在上架时核对。
+            Copy-Item -LiteralPath (Join-Path $env:RUNNER_TEMP "run-release/$portable") -Destination $downloads
+            $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $downloads $portable)).Hash.ToLowerInvariant()
+            Set-Content -LiteralPath (Join-Path $downloads SHA256SUMS.txt) -Value "$hash  $portable" -NoNewline
+          } else {
+            gh release download "flower-desktop-v$env:VERSION" --repo $env:GITHUB_REPOSITORY -p '*-win32-x64-portable.zip' -p SHA256SUMS.txt --dir $downloads
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+          gh release download is-7_1_1 --repo jrsoftware/issrc -p innosetup-7.1.1-x64.exe --dir $downloads
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: 制作安装 EXE 并验收真实安装、启动和卸载
+        shell: pwsh
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP installers
+          ./apps/desktop/installer/build-windows.ps1 -Version $env:VERSION -Downloads (Join-Path $env:RUNNER_TEMP downloads) -BuildDir (Join-Path $env:RUNNER_TEMP build) -Output $out
+          ./apps/desktop/testing/verify-setup-windows.ps1 -Version $env:VERSION -Setup (Join-Path $out "Flower-Desktop-$env:VERSION-win32-x64-setup.exe")
+      - name: 保存 Windows 原生向导截图
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: windows-wizard-screenshots
+          path: ${{ runner.temp }}/wizard-evidence/*.png
+          if-no-files-found: warn
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: installer-win32-x64
+          path: ${{ runner.temp }}/installers/*.exe
+          if-no-files-found: error
+          compression-level: 0
+
+  macos:
+    if: inputs.manual_mac && (inputs.platform == 'all' || inputs.platform == 'macos')
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {arch: arm64, runner: macos-15}
+          - {arch: x64, runner: macos-15-intel}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 35
+    env:
+      VERSION: ${{ inputs.version }}
+      ARCH: ${{ matrix.arch }}
+      FLOWER_MAC_REQUIRE_SIGNING: '0'
+    steps:
+      - name: 检出当前发行版本的原始源码
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ inputs.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '22'
+          architecture: ${{ matrix.arch }}
+          cache: npm
+      - name: 生成临时签名 DMG 并验证对应架构的实际应用
+        run: |
+          npm ci --ignore-scripts --no-fund --no-audit
+          npm exec -- tsc --build packages/agent-runtime
+          out="$RUNNER_TEMP/manual-mac"
+          node apps/desktop/scripts/release-macos.mjs --version "$VERSION" --arch "$ARCH" --output "$out"
+          node apps/desktop/testing/verify-macos-release.mjs --version "$VERSION" --arch "$ARCH" --output "$out"
+          mv "$out/Flower-Desktop-$VERSION-darwin-$ARCH.dmg" "$out/Flower-Desktop-$VERSION-darwin-$ARCH-manual.dmg"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: installer-darwin-${{ matrix.arch }}
+          path: ${{ runner.temp }}/manual-mac/*-manual.dmg
+          if-no-files-found: error
+          compression-level: 0

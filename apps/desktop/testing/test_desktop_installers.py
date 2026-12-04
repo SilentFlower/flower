@@ -80,6 +80,27 @@ class InstallerTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "更新"):
                 installers.publish(folder, "0.1.5", False, "2")
 
+    def test_portable_digest_must_match_public_release(self):
+        version = "0.1.8"
+        tag = "flower-desktop-v" + version
+        portable = f"Flower-Desktop-{version}-win32-x64-portable.zip"
+        setup = f"Flower-Desktop-{version}-win32-x64-setup.exe"
+        public = hashlib.sha256(b"public portable").hexdigest()
+        item = {"id": 2, "tag_name": tag, "draft": False, "prerelease": False, "body": ""}
+        known = {portable: {"state": "uploaded", "size": 15, "digest": "sha256:" + public}}
+        with tempfile.TemporaryDirectory() as temp, patch.object(installers, "api", return_value=item), \
+                patch.object(installers, "release_assets", return_value=known), \
+                patch.object(installers, "upload", side_effect=lambda tag, rid, path, old: installers.sha(path)) as uploaded:
+            root = Path(temp)
+            (root / setup).write_bytes(b"setup")
+            # 版本页公开后重跑时重建的便携包字节不同：拒绝上架，不上传任何文件。
+            rebuilt = hashlib.sha256(b"rebuilt portable").hexdigest()
+            with self.assertRaisesRegex(ValueError, f"flower-desktop-installers-v{version}"):
+                installers.publish(root, version, False, portable=rebuilt)
+            uploaded.assert_not_called()
+            installers.publish(root, version, False, portable=public)
+            self.assertEqual([c.args[2].name for c in uploaded.call_args_list], [setup, installers.SUMS])
+
     def test_draft_is_not_modified(self):
         with patch.object(installers, "api", return_value={"draft": True}), patch.object(installers, "gh") as gh:
             with self.assertRaisesRegex(ValueError, "正式版本"):
