@@ -95,6 +95,42 @@ jobs:
       - name: 验证 Windows 品牌图标、托盘与后台任务
         shell: pwsh
         run: node apps/desktop/testing/verify-tray-windows.mjs (Join-Path $env:RUNNER_TEMP windows-release/install)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: desktop-windows-x64
+          path: ${{ runner.temp }}/windows-release/updates/
+          if-no-files-found: error
+          compression-level: 0
+
+  windows-update:
+    # 更新实测另打 0.0.1、0.0.2 两个 QA 包，不依赖本次正式包，与主包并行以缩短发版关键路径；仍是 verify 的前置条件。
+    needs: version
+    runs-on: windows-2022
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '22'
+          cache: npm
+      # release-windows.mjs 用 Python 写 ZIP，与主包作业使用同一版本。
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+      - name: 构建共享核心并下载 Electron
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm exec -- tsc --build packages/agent-runtime
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $electron = (Get-Content -Raw apps/desktop/package.json | ConvertFrom-Json).config.electronVersion
+          gh release download "v$electron" --repo electron/electron --pattern "electron-v$electron-win32-x64.zip" --pattern SHASUMS256.txt --dir (Join-Path $env:RUNNER_TEMP electron)
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: 实测 Windows 后台下载、退出安装及重启回读
         shell: pwsh
         run: |
@@ -115,12 +151,6 @@ jobs:
             Remove-Item -LiteralPath $flat -Recurse -Force
           }
           node apps/desktop/testing/verify-windows-update.mjs (Join-Path $env:RUNNER_TEMP qa-release-0.0.1/install) (Join-Path $env:RUNNER_TEMP qa-release-0.0.2/updates) $source
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: desktop-windows-x64
-          path: ${{ runner.temp }}/windows-release/updates/
-          if-no-files-found: error
-          compression-level: 0
 
   macos:
     needs: version
@@ -189,9 +219,10 @@ jobs:
           compression-level: 0
 
   verify:
-    needs: [version, windows, macos]
+    needs: [version, windows, windows-update, macos]
     if: >-
       ${{ !cancelled() && needs.version.result == 'success' && needs.windows.result == 'success' &&
+      needs.windows-update.result == 'success' &&
       ((needs.version.outputs.target == 'windows' && needs.macos.result == 'skipped') ||
       (needs.version.outputs.target == 'all' && needs.macos.result == 'success')) }}
     runs-on: ubuntu-24.04
@@ -236,12 +267,62 @@ jobs:
         run: |
           python3 apps/desktop/scripts/publish-desktop.py "$RUNNER_TEMP/release-assets" "$VERSION" --target "$RELEASE_TARGET" --publish-commit "$(git rev-parse HEAD)"
 
-  installers:
-    needs: [version, publish]
-    if: ${{ !cancelled() && needs.publish.result == 'success' }}
-    uses: ./.github/workflows/desktop-installers.yml
-    permissions:
-      contents: write
+  # 安装包不等版本页公开：macOS 从源码与主包同时开工，Windows 安装器用本次主包制品。只在标签推送与手动预演时运行，
+  # 上架作业在版本页公开后执行。publish 不依赖这些作业，安装包失败不影响稳定频道。
+  installer-macos:
+    needs: version
+    if: github.event_name != 'pull_request' && needs.version.outputs.target == 'windows'
+    uses: ./.github/workflows/desktop-installer-builds.yml
     with:
       version: ${{ needs.version.outputs.number }}
-      manual_mac: ${{ needs.version.outputs.target == 'windows' }}
+      sha: ${{ github.sha }}
+      platform: macos
+      manual_mac: true
+      source: run
+
+  installer-windows:
+    needs: [version, windows]
+    if: github.event_name != 'pull_request'
+    uses: ./.github/workflows/desktop-installer-builds.yml
+    with:
+      version: ${{ needs.version.outputs.number }}
+      sha: ${{ github.sha }}
+      platform: windows
+      manual_mac: false
+      source: run
+
+  installers-publish:
+    needs: [version, publish, installer-windows, installer-macos]
+    if: >-
+      ${{ !cancelled() && needs.publish.result == 'success' && needs.installer-windows.result == 'success' &&
+      ((needs.version.outputs.target == 'windows' && needs.installer-macos.result == 'success') ||
+      (needs.version.outputs.target == 'all' && needs.installer-macos.result == 'skipped')) }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    concurrency:
+      group: flower-desktop-installers-${{ needs.version.outputs.number }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: installer-*
+          path: ${{ runner.temp }}/installers
+          merge-multiple: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: desktop-windows-x64
+          path: ${{ runner.temp }}/run-release
+      - name: 核对安装器所含便携包与版本页一致后上架
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.version.outputs.number }}
+          MANUAL_MAC: ${{ needs.version.outputs.target == 'windows' }}
+        run: |
+          set -eu
+          python3 -m unittest discover -s apps/desktop/testing -p test_desktop_installers.py
+          portable=$(sha256sum "$RUNNER_TEMP/run-release/Flower-Desktop-$VERSION-win32-x64-portable.zip" | cut -d' ' -f1)
+          python3 apps/desktop/installer/publish.py "$RUNNER_TEMP/installers" "$VERSION" "$MANUAL_MAC" --portable-sha "$portable"

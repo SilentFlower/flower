@@ -1,10 +1,10 @@
 """向已发布的版本附加通过原生验收的首装包，保留更新频道与原制品。"""
+import argparse
 import hashlib
 import json
 from pathlib import Path
 import re
 import subprocess
-import sys
 import tempfile
 import time
 
@@ -84,8 +84,12 @@ def publish_revision(directory, item, known, tag, setup, revision):
         api(f"releases/{item['id']}", "-X", "PATCH", "-f", "body=" + new_body)
 
 
-def publish(directory, version, manual_mac, revision=""):
-    """上传选定平台的安装包，按版本页已有附件恢复中断的补发。"""
+def publish(directory, version, manual_mac, revision="", portable=""):
+    """上传选定平台的安装包，按版本页已有附件恢复中断的补发。
+
+    portable 为安装器所用便携 ZIP 的 SHA-256。主发行工作流在版本页公开前就用本次运行的制品构建安装器，
+    版本页公开后重跑时本次重建的便携包可能与公开的字节不同，因此上架前必须与版本页的便携包摘要一致。
+    """
     if not re.fullmatch(r"(?:0|[1-9][0-9]{0,7})(?:\.(?:0|[1-9][0-9]{0,7})){2}", version):
         raise ValueError("无效的桌面版本")
     tag = "flower-desktop-v" + version
@@ -94,6 +98,8 @@ def publish(directory, version, manual_mac, revision=""):
         raise ValueError("仅支持已公开的正式版本")
     known = release_assets(item["id"])
     prefix = f"Flower-Desktop-{version}-"
+    if portable and known.get(prefix + "win32-x64-portable.zip", {}).get("digest") != "sha256:" + portable:
+        raise ValueError(f"安装器所含便携包与已公开版本不一致，请推送 flower-desktop-installers-v{version} 补发")
     names = [prefix + "win32-x64-setup.exe"]
     if revision:
         if manual_mac:
@@ -132,7 +138,11 @@ def publish(directory, version, manual_mac, revision=""):
 
 
 if __name__ == "__main__":
-    folder, number, mac, *revision = sys.argv[1:]
-    if mac not in ("true", "false"):
-        raise ValueError("未知的 Mac 发行方式")
-    publish(Path(folder), number, mac == "true", *revision)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("folder", type=Path)
+    parser.add_argument("version")
+    parser.add_argument("manual_mac", choices=["true", "false"])
+    parser.add_argument("revision", nargs="?", default="")
+    parser.add_argument("--portable-sha", default="", help="安装器所用便携 ZIP 的 SHA-256，须与版本页一致")
+    options = parser.parse_args()
+    publish(options.folder, options.version, options.manual_mac == "true", options.revision, options.portable_sha)

@@ -37,7 +37,7 @@ macOS 免费分发版提供 `*-darwin-arm64-manual.dmg`（Apple Silicon）和 `*
 
 Windows 版本的更新说明可写在 `apps/desktop/release-notes/X.Y.Z.txt`。发行作业将对应版本的文字放入稳定清单，旧客户端可在「应用更新」中阅读。
 
-Windows 首装 ZIP 含顶层启动器、版本指针及运行目录。稳定频道的 Windows 更新 ZIP 只含一个版本的载荷。0.1.4 客户端继续读取 `flower-desktop-stable/flower-desktop-update.json`。应用自动下载校验，用户可立即重启或安排退出安装。流水线从首装 ZIP 启动真实程序，并用两个回环版本演练旧应用后台下载、退出安装和重开资料。
+Windows 首装 ZIP 含顶层启动器、版本指针及运行目录。稳定频道的 Windows 更新 ZIP 只含一个版本的载荷。0.1.4 客户端继续读取 `flower-desktop-stable/flower-desktop-update.json`。应用自动下载校验，用户可立即重启或安排退出安装。流水线从首装 ZIP 启动真实程序；另一个并行作业用两个回环版本演练旧应用后台下载、退出安装和重开资料，两者都通过才进入汇总核验。
 
 Mac 的 DMG 用于首次安装。应用内由 Electron 的原生 Squirrel 更新器按架构读取 `flower-desktop-mac-arm64.json` 或 `flower-desktop-mac-x64.json`，下载同一架构且签名匹配的应用 ZIP。正式标签构建会校验签名、公证票据，另以隔离身份演练两版签名应用的真实升级。原生更新就绪后，可立即重启或在正常退出时应用。
 
@@ -45,6 +45,6 @@ Mac 的 DMG 用于首次安装。应用内由 Electron 的原生 Squirrel 更新
 
 ## 补发首装包
 
-版本页公开后，安装包工作流会从该版本的便携 ZIP 制作 Windows EXE，从原始源码标签构建两种免费 Mac DMG。已开启正式 Mac 更新的版本只补 Windows EXE。对历史版本可推送 `flower-desktop-installers-vX.Y.Z` 补发，首装包摘要另列于 `INSTALLER-SHA256SUMS.txt`。现有版本标签及更新清单继续使用原有内容。只修订 Windows 安装界面时使用 `flower-desktop-setup-vX.Y.Z-rN`：版本页将主下载链接指向通过验收的 `setup-rN.exe`，并附独立 `.sha256` 文件。
+正式标签的安装包不等版本页公开：两种免费 Mac DMG 从原始源码标签与 Windows 主包同时构建，Windows EXE 在主包完成后用本次运行的便携 ZIP 制作，各自完成原有验收。版本页公开后，上架作业先核对本次便携 ZIP 与版本页公开的摘要一致，再附加安装包；不一致时拒绝上架，改用补发标签。安装包失败不影响稳定频道。手动预演（`workflow_dispatch`）同样构建并验收安装包，但不上架。已开启正式 Mac 更新的版本只补 Windows EXE。对历史版本可推送 `flower-desktop-installers-vX.Y.Z` 补发，首装包摘要另列于 `INSTALLER-SHA256SUMS.txt`。现有版本标签及更新清单继续使用原有内容。只修订 Windows 安装界面时使用 `flower-desktop-setup-vX.Y.Z-rN`：版本页将主下载链接指向通过验收的 `setup-rN.exe`，并附独立 `.sha256` 文件。
 
 npm 库继续使用仓根的 Changesets 流程。桌面应用的版本由标签传给打包程序。
