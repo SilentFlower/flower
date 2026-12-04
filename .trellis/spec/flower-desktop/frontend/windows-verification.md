@@ -29,6 +29,7 @@ cmd.exe /c "python D:\…\flower-ui-private-desktop.py D:\…\run.log cmd /c D:\
 - 观察流式任务时优先通过界面或 Host 的历史入口等待终态。必须并发读取 Windows 会话 JSON 时，使用包含 `FileShare.Delete` 的 Windows 读句柄。WSL 直接打开挂载盘上的文件可使 Windows 的原子替换返回 `EPERM`。
 - `writeJson` 在 Windows 替换同目录临时文件遇到 `EBUSY`、`EACCES`、`EPERM` 时，对同一份已刷盘的内容有限重试。持续占用须保留原快照，清理临时文件，并报告保存失败。用 `testing/storage-windows.test.mjs` 覆盖短暂和持续占用；流式场景须核对完整正文、界面终态及重启回读。
 - 主进程替身在 `boot()` 里用 `app.evaluate` 安装：`dialog.showOpenDialog` 返回测试目录、`dialog.showMessageBox` 按 `answers` 队列应答并记录、`shell.showItemInFolder` 只记录、`Notification.prototype.show` 记录并监听 `show`/`failed`、`BrowserWindow.prototype.flashFrame` 记录、`Menu.buildFromTemplate` 返回只记录模板并可按标签点击的替身。应用代码从 `"electron"` 导入的是同一对象，替换静态方法或原型即可生效。
+- MCP OAuth 登录验收用 `shell.openExternal` 替身代替系统浏览器：`fetch(url, { redirect: "manual" })` 取授权地址的跳转，再请求响应头 `location`，把授权码送回应用的回环回调。授权服务用 `fixtures/mcp-oauth-server.mjs`（自动同意，`observed.codes` 记换码次数）。见 `verify-general-agent-windows.mjs`。
 - 图片剪贴板验收使用独立 Window Station。Electron 45.3.2 主进程用 `clipboard.write([new ClipboardItem({ "image/png": blob })])` 写入，按 `clipboard.read()` 返回条目的 `types` 及 `getType()` 读回。系统读写保留原始方法，测试直接回读实际 PNG。系统文本读写等待 `readText()`、`writeText()` 的 Promise。
 - 自动更新验收用 `package:windows --version <版本> --qa-source <回环清单>` 和 `release:windows` 生成两个完整版本。每个安装场景使用独立的受管理目录和资料目录。Playwright 可连接 `install/versions/<版本>/Flower Desktop.exe`，恢复启动从 `install/Flower Desktop.exe` 进入。检查 `current.txt`、真实新进程的路径和版本，以及原会话正文。配置正式包时省略 `--qa-source`。
 - 验收退出时更新须先模拟用户取消关闭，核对旧进程和启动指针。真正退出后验证已切换指针，随后手动双击根入口打开新版。验收立即重启须检查进行中任务门禁、旧进程实际结束、独立助手启动新版和原资料恢复。
@@ -45,6 +46,7 @@ cmd.exe /c "python D:\…\flower-ui-private-desktop.py D:\…\run.log cmd /c D:\
 | 日志停在某一步、看门狗没触发 | 出错后 `finally` 先清看门狗，`app.close()` 被关窗确认挡住 | 按第 3 节收尾顺序 |
 | 私有桌面里 `minimize()` 后 `isFocused()` 仍为 true | 非输入桌面没有真实前台切换 | 在主进程替换 `BrowserWindow.prototype.isFocused` 模拟后台，并在验收记录中注明「模拟」 |
 | 打开侧栏后窗口不外扩 | 侧栏已被前面的路径预览打开，再点开关是关闭 | 先确认 `#workspace-panel` 隐藏再打开 |
+| 打开右栏（如后台任务）后，切换工作区或发送消息时点击超时 | 窄窗口下右栏覆盖会话区，主区域不可交互 | 用完右栏先点 `#workspace-panel-close` 收起，再操作会话区 |
 | `verify-panel-layout-windows.mjs` 第 15 步「重启后左侧展开」`composerWidth` 前后不等；`verify-markdown-windows.mjs` 的 HTML 比对多出 `data-path-pending` | 时序竞态：重启后会话历史尚在读取时 `data-home="false"`，读完空会话翻为首页版式，两次快照落在翻转两侧；Markdown 快照早于回复路径核对完成 | 同一候选包重跑一次；仍失败时在快照里加记 `data-home` 与 `.composition` 内边距判断是否跨版式，并用改动前候选包跑基线，不要据此改布局 |
 | `verify-windows.mjs:522` 顶栏「后退」在访问到第一条后仍可用，脚本停在这里，后面的流式阅读位置检查（863–873 行）不执行 | 既有漂移：0.1.8 候选包（改动前）同样失败 | 阅读位置改动改看 `verify-markdown-windows.mjs:228`，并说明本行为既有漂移；修脚本另行处理 |
 | 本机没有官方 Electron zip，`package:windows` 无法运行 | 打包脚本要校验官方 zip 的 SHA-256 | 验收时可按打包脚本的同一步骤组装（`npm ci --os=win32`、组装 `workbench` 与 `agent-runtime`、`@electron/asar` 打包），Electron 运行时复制自已验收候选包并核对 `version` 为 45.3.2；在 `verification.md` 写明来源与 ASAR 哈希。正式发版仍用 `package:windows` |
