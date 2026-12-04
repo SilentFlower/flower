@@ -978,8 +978,13 @@
 
 		return {
 			showSubagent,
-			/** 子会话事件交给正在显示的子代理记录。@param {object} event 带 parent 的运行事件 @returns {void} */
-			receiveSubagent: (event) => subagentView.receive(event),
+			/**
+			 * 子会话事件交给正在显示的子代理记录。
+			 * @param {object} event 带 parent 的运行事件
+			 * @param {(record: object, event: object) => void} apply 会话时间线的事件归并，用于原位追加
+			 * @returns {void}
+			 */
+			receiveSubagent: (event, apply) => subagentView.receive(event, apply),
 			/** 打开右栏后台任务并定位指定记录。@param id 可选任务 ID @returns 无 */
 			showTasks(id) {
 				setMode("tasks");

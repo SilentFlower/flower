@@ -296,20 +296,20 @@
 	flex: 1;
 	height: 5px;
 }
-:is(#desktop-update-progress, #desktop-update-mini-progress) {
+:is(#desktop-update-progress, #desktop-update-mini-progress, #update-reminder-progress) {
 	appearance: none;
 	border: 0;
 	border-radius: 99px;
 	overflow: hidden;
 }
-:is(#desktop-update-progress, #desktop-update-mini-progress)::-webkit-progress-bar {
+:is(#desktop-update-progress, #desktop-update-mini-progress, #update-reminder-progress)::-webkit-progress-bar {
 	background: var(--line);
 }
-:is(#desktop-update-progress, #desktop-update-mini-progress)::-webkit-progress-value {
+:is(#desktop-update-progress, #desktop-update-mini-progress, #update-reminder-progress)::-webkit-progress-value {
 	border-radius: inherit;
 	background: var(--accent);
 }
-:is(#desktop-update-progress, #desktop-update-mini-progress):indeterminate {
+:is(#desktop-update-progress, #desktop-update-mini-progress, #update-reminder-progress):indeterminate {
 	appearance: auto;
 	accent-color: var(--accent);
 }
@@ -330,5 +330,128 @@
 @container (max-width: 430px) {
 	.tier3-revise-turn {
 		margin-inline-start: 0;
+	}
+}
+/* 侧栏底部的更新提醒卡：居中排版，右上角关闭，底部整宽「立即重启」。 */
+.update-reminder {
+	position: relative;
+	display: grid;
+	justify-items: center;
+	gap: 4px;
+	margin-block-end: 8px;
+	padding: 16px 14px 12px;
+	border: 1px solid var(--line);
+	border-radius: var(--radius-l);
+	background: var(--surface);
+	box-shadow: var(--shadow);
+	text-align: center;
+}
+.update-reminder[hidden] {
+	display: none;
+}
+@media (prefers-reduced-motion: no-preference) {
+	.update-reminder:not([hidden]) {
+		animation: update-reminder-in 220ms ease-out;
+	}
+}
+@keyframes update-reminder-in {
+	from {
+		opacity: 0;
+		transform: translateY(8px);
+	}
+}
+.update-reminder-mark {
+	width: 30px;
+	height: 30px;
+	margin-block-end: 4px;
+	border-radius: 8px;
+}
+.update-reminder h2 {
+	margin: 0;
+	color: var(--ink);
+	font-size: 14px;
+	font-weight: 650;
+	overflow-wrap: anywhere;
+}
+.update-reminder p {
+	margin: 0;
+	color: var(--muted);
+	font-size: 12px;
+}
+.update-reminder p[data-tone="error"] {
+	color: var(--danger);
+}
+/* 侧栏底部的按钮默认是胶囊样式，卡片内的按钮需要单独还原。 */
+.sidebar-footer .update-reminder .button {
+	width: auto;
+	min-height: 0;
+	border: 0;
+	border-radius: var(--radius);
+	text-align: center;
+}
+.sidebar-footer .update-reminder .update-reminder-close {
+	position: absolute;
+	inset-block-start: 6px;
+	inset-inline-end: 6px;
+	display: grid;
+	place-items: center;
+	width: 24px;
+	height: 24px;
+	padding: 0;
+	color: var(--muted);
+}
+.update-reminder-close .icon {
+	width: 14px;
+	height: 14px;
+}
+.sidebar-footer .update-reminder .update-reminder-link {
+	display: inline;
+	padding: 0 2px;
+	color: var(--muted);
+	font-size: 12px;
+	text-decoration: underline;
+	text-underline-offset: 3px;
+}
+.sidebar-footer .update-reminder .update-reminder-link:hover {
+	background: transparent;
+	color: var(--ink);
+}
+.update-reminder-link[hidden],
+.update-reminder-action[hidden],
+.update-reminder-progress[hidden] {
+	display: none;
+}
+/* 更新公告对话框：一行一段，段间留白。 */
+.update-notes-body {
+	padding: 14px 20px 18px;
+	line-height: 1.75;
+}
+.update-notes-body p {
+	margin: 0;
+}
+.update-notes-body p + p {
+	margin-block-start: 10px;
+}
+#update-notes-dialog .settings-actions .button[hidden] {
+	display: none;
+}
+.update-reminder-progress {
+	justify-self: stretch;
+	width: auto;
+	height: 4px;
+	margin-block: 4px 2px;
+}
+.sidebar-footer .update-reminder .update-reminder-action {
+	justify-self: stretch;
+	justify-content: center;
+	min-height: 34px;
+	margin-block-start: 8px;
+	border-radius: 999px;
+	font-size: 13px;
+	font-weight: 600;
+}
+@media (prefers-reduced-motion: reduce) {
+	.update-reminder:not([hidden]) {
+		animation: none;
 	}
 }

@@ -165,8 +165,9 @@ try {
 	await first.locator(".reasoning-preview").filter({ hasText: "先读取说明文件，确认行动项。" }).waitFor();
 	await page.screenshot({ path: join(evidence, "运行中推理.png") });
 	await first.locator('.status[data-state="succeeded"]').waitFor();
-	const summary = await first.locator(".step-list summary").innerText();
-	assert.match(summary, /^已处理 \d+ 秒 · 读取 1 个文件$/);
+	const summary = await first.locator(".step-list > summary").innerText();
+	// 思考原文随历史保存，折叠标题同时计入思考段数。
+	assert.match(summary, /^已处理 \d+ 秒 · 读取 1 个文件、思考 1 段$/);
 	assert.equal(await first.locator(".step-list").evaluate((node) => node.open), false);
 	assert.equal(await first.locator(".reasoning-preview").isHidden(), true);
 	results.push(`运行中显示最新一句推理，结束后折叠为「${summary}」`);
@@ -370,8 +371,8 @@ try {
 		assert(Math.abs(restored[key] - expected) <= 2, `${key}: ${restored[key]} ≠ ${expected}`);
 	await page.locator(".session-row").first().click();
 	await page
-		.locator(".step-list summary")
-		.filter({ hasText: /^已处理 .* · 读取 1 个文件$/ })
+		.locator(".step-list > summary")
+		.filter({ hasText: /^已处理 .* · 读取 1 个文件、思考 1 段$/ })
 		.first()
 		.waitFor();
 	await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].maximize());

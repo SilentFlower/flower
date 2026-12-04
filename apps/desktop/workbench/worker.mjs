@@ -26,12 +26,13 @@ const sidePrompt =
 	"当前是侧边追问：基于此前主会话的记录回答用户的追问，只读取和分析，不生成报告或工作簿，也不写入工作区。";
 const subagentPrompt =
 	"你是主会话派出的子代理，只完成下面交给你的任务。你无法向用户提问；遇到缺失或不确定的信息，在结果中写明，由主会话决定。结果要自成一体：结论、依据（文件、页码、表名、行号）和未完成项。";
-// 子代理角色：名称交给模型选择，界面另用中文名。只有执行角色可按父会话的写入方式生成产物。
+// 子代理角色：名称交给模型选择，界面另用中文名。说明以中文名开头，模型向用户提及时沿用，不写英文角色名。
+// 只有执行角色可按父会话的写入方式生成产物。
 const subagentRoles = new Map([
 	[
 		"scout",
 		{
-			description: "只读调研：查找并读取工作区文件与对话附件，整理事实与来源，不生成文件",
+			description: "调研子代理（向用户提及时这样称呼）：只读，查找并读取工作区文件与对话附件，整理事实与来源，不生成文件",
 			prompt: "你的角色是调研：查找并读取相关文件、工作表和附件，整理事实并列出来源。只读取，不生成报告或工作簿。",
 			write: false,
 		},
@@ -39,7 +40,7 @@ const subagentRoles = new Map([
 	[
 		"reviewer",
 		{
-			description: "只读核对：对照资料核实数据与结论，列出差异、问题和依据，不生成文件",
+			description: "核对子代理（向用户提及时这样称呼）：只读，对照资料核实数据与结论，列出差异、问题和依据，不生成文件",
 			prompt: "你的角色是核对：对照资料逐项核实数据与结论，列出差异、问题及依据。只读取，不生成报告或工作簿。",
 			write: false,
 		},
@@ -47,13 +48,16 @@ const subagentRoles = new Map([
 	[
 		"worker",
 		{
-			description: "执行：按任务完成分析，需要时生成分析表或核对报告，写入经用户的写入方式审批",
+			description:
+				"执行子代理（向用户提及时这样称呼）：按任务完成分析，需要时生成分析表或核对报告，写入经用户的写入方式审批",
 			prompt: "你的角色是执行：按任务完成分析；任务要求交付时生成分析表或核对报告，写入以用户批准为准。",
 			write: true,
 		},
 	],
 ]);
 const workspaceNoteLimit = 8000;
+// 历史里每段思考最多带的字数，避免长会话打开时随历史传输过多推理原文。
+const thoughtLimit = 4000;
 // 用户在设置中保存的个人全局指令，由 Host 随初始化与保存下发。
 let personalInstructions = "";
 // 工作区根下 FLOWER.md 的读取结果，按工作区缓存，修改时间与大小未变时复用。
@@ -133,9 +137,9 @@ const questionReplies = new Map();
 // 工具步骤在运行时同步描述，附件名需要提前缓存；本轮附件在读取时登记，历史附件在读取会话历史时登记。
 const attachmentNames = new Map();
 // 推理只作运行中的瞬时提示，不经共享核心落盘，按会话节流后直接交给 Host。
-const reasoning = createReasoningPreview((session, text) => {
+const reasoning = createReasoningPreview((session, text, detail) => {
 	const run = running.get(session);
-	if (run) send({ kind: "reasoning", sessionId: session, requestId: run.requestId, text });
+	if (run) send({ kind: "reasoning", sessionId: session, requestId: run.requestId, text, detail });
 });
 let sessionsDirectory;
 let runtime;
@@ -469,6 +473,35 @@ function deliveredSubagents(snapshot, record, children) {
 }
 
 /**
+ * 每轮的思考原文：取该轮用户消息到下一轮之间助手消息里的推理，记下其前已有几次工具调用，界面据此插在步骤之间。
+ * 只有成功的请求记录了用户消息位置；失败、取消的请求不保存消息，也就没有思考。
+ * @param {object} snapshot 运行时快照
+ * @returns {(record: object) => {after: number, text: string}[]} 按请求取思考
+ */
+function requestThoughts(snapshot) {
+	const starts = snapshot.requests
+		.map(({ userMessageIndex }) => userMessageIndex)
+		.filter(Number.isSafeInteger)
+		.sort((left, right) => left - right);
+	return ({ userMessageIndex: start }) => {
+		if (!Number.isSafeInteger(start)) return [];
+		const end = starts.find((index) => index > start) ?? snapshot.messages.length;
+		const thoughts = [];
+		let calls = 0;
+		for (const message of snapshot.messages.slice(start + 1, end)) {
+			if (message.role !== "assistant" || !Array.isArray(message.content)) continue;
+			for (const part of message.content) {
+				const text = part.type === "thinking" ? part.thinking?.trim() : "";
+				if (text)
+					thoughts.push({ after: calls, text: text.length > thoughtLimit ? `${text.slice(0, thoughtLimit)}…` : text });
+				if (part.type === "toolCall") calls++;
+			}
+		}
+		return thoughts;
+	};
+}
+
+/**
  * 把会话或子会话快照映射为界面历史行。
  * @param {string} session 快照所属的会话 ID
  * @param {object} snapshot 运行时快照
@@ -478,7 +511,9 @@ async function historyRows(session, snapshot) {
 	const mark = compactionMark(snapshot);
 	const changed = await recordedTurnChangeIds(sessionsDirectory, session);
 	const children = new Set((snapshot.subagents ?? []).map(({ link }) => link.childId));
+	const thoughtsOf = requestThoughts(snapshot);
 	return snapshot.requests.map((record) => {
+		const thoughts = thoughtsOf(record);
 		const artifacts = turnArtifacts(record);
 		const { input, file, attachments, requestId, runId, status, text, skill } = requestHistory.display(session, record);
 		const subagentResults = children.size ? deliveredSubagents(snapshot, record, children) : [];
@@ -509,6 +544,7 @@ async function historyRows(session, snapshot) {
 			compactedAfter: mark?.after === requestId,
 			compactedBy: mark && [mark.before, mark.after].includes(requestId) ? mark.trigger : undefined,
 			...(subagentResults.length && { subagentResults }),
+			...(thoughts.length && { thoughts }),
 		};
 	});
 }
@@ -518,7 +554,7 @@ function history(session) {
 }
 
 /**
- * 子代理记录的界面摘要，任务与结果截到 240 字。
+ * 子代理记录的界面摘要。任务保留原文供右栏完整显示（运行时已限制长度）；结果截到 240 字，完整结果在子会话记录里。
  * @param {object} record 运行时子代理记录
  * @returns {object} 卡片与右栏使用的行
  */
@@ -529,7 +565,7 @@ function subagentRow({ link, title, task, mode, status, requestId, delivered, cr
 		toolCallId: link.toolCallId,
 		role: link.role,
 		title: title?.trim() ?? "",
-		task: task.trim().slice(0, 240),
+		task: task.trim(),
 		mode,
 		status,
 		requestId,
@@ -566,6 +602,8 @@ port.on("message", async ({ data: frame }) => {
 		const entry = streams.get(frame.id);
 		if (entry) {
 			if (frame.event.type === "done" || frame.event.type === "error") entry.terminal = true;
+			// 每段推理从头累积，界面展开看到的是正在进行的这一段，而不是上一轮工具调用前的旧思考。
+			if (entry.session && frame.event.type === "thinking_start") reasoning.clear(entry.session);
 			if (entry.session && frame.event.type === "thinking_delta") reasoning.push(entry.session, frame.event.delta);
 			if (entry.session && frame.event.type === "text_delta") reasoning.clear(entry.session);
 			entry.stream.push(frame.event);

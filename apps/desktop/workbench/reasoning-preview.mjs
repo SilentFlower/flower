@@ -19,7 +19,7 @@ export function latestSentence(text, limit = 120) {
 
 /**
  * 按会话累积推理分片，节流后输出最新一句。只在内存中保存末尾 2 KiB。
- * @param {(session: string, sentence: string) => void} publish 输出最新一句
+ * @param {(session: string, sentence: string, detail: string) => void} publish 输出最新一句与这一段推理的末尾原文
  * @param {number} interval 两次输出的最短间隔，毫秒
  * @returns {{push(session: string, delta: string): void, clear(session: string): void}} 累积与清理接口
  */
@@ -33,7 +33,7 @@ export function createReasoningPreview(publish, interval = 1000) {
 		const sentence = latestSentence(entry.text);
 		if (sentence && sentence !== entry.sent) {
 			entry.sent = sentence;
-			publish(session, sentence);
+			publish(session, sentence, entry.text);
 		}
 	}
 	return {

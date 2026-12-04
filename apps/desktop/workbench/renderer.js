@@ -448,8 +448,13 @@ const thread = agentUI.thread(
 			rows: () => subagentRows.get(session) ?? [],
 			progress: (childId) => {
 				const step = subagentSteps.get(childId);
-				return step && (step.toolName ? agentUI.stepProgress(step) : "正在处理…");
+				if (!step) return undefined;
+				// 工具进行中显示动作；工具之间模型在思考时显示最新一句推理。
+				if (step.toolName && !step.endedAt) return agentUI.stepProgress(step);
+				if (step.reasoning) return `思考：${step.reasoning}`;
+				return step.toolName ? agentUI.stepProgress(step) : "正在处理…";
 			},
+			startedAt: (childId) => subagentSteps.get(childId)?.startedAt,
 			open: (childId, trigger) => workspacePanel.showSubagent(session, childId, trigger),
 			control: async (control) => {
 				const owner = session;
@@ -1444,6 +1449,7 @@ function applyEvent(record, event) {
 			break;
 		case "text_delta":
 			record.text += event.delta;
+			settleThought(record);
 			break;
 		case "steered":
 			// 送达位置以此刻已收到的正文长度为准，终态后由历史记录校正。
@@ -1458,6 +1464,7 @@ function applyEvent(record, event) {
 			];
 			break;
 		case "tool_started":
+			settleThought(record);
 			record.steps.push({
 				toolCallId: event.toolCallId,
 				toolName: event.toolName,
@@ -1476,6 +1483,19 @@ function applyEvent(record, event) {
 			record.endedAt = event.at;
 			break;
 	}
+}
+
+/**
+ * 一段推理结束（开始写正文或调用工具）：底部的「思考中」收起，这段原文留在步骤时间线里。
+ * 终态后由历史中的完整原文替换。
+ * @param {object} record 运行中的请求记录
+ * @returns {void}
+ */
+function settleThought(record) {
+	const text = record.thinking?.trim();
+	if (text) record.thoughts = [...(record.thoughts ?? []), { after: record.steps.length, text }];
+	record.reasoning = "";
+	record.thinking = "";
 }
 
 /**
@@ -1516,16 +1536,25 @@ function scheduleSubagents(id) {
 function receiveSubagent(event) {
 	const { sessionId: child, type } = event;
 	const parent = event.parent.sessionId;
-	if (type === "started") subagentSteps.set(child, {});
-	if (type === "tool_started") subagentSteps.set(child, { toolName: event.toolName, target: event.target });
+	// 记下本轮开始时刻，卡片据此计时；续跑的子代理从新一轮开始算。
+	if (type === "started") subagentSteps.set(child, { startedAt: event.at });
+	if (type === "tool_started")
+		subagentSteps.set(child, {
+			startedAt: subagentSteps.get(child)?.startedAt,
+			toolName: event.toolName,
+			target: event.target,
+		});
 	if (type === "tool_result") {
 		const step = subagentSteps.get(child);
 		if (step?.toolName) step.endedAt = event.at;
 	}
 	if (type === "terminal") subagentSteps.delete(child);
-	workspacePanel.receiveSubagent(event);
+	// 开始写结果后收起上一句推理；只在确有推理时重绘，避免流式文字逐片重绘卡片。
+	const settled = type === "text_delta" && subagentSteps.get(child)?.reasoning;
+	if (settled) subagentSteps.get(child).reasoning = "";
+	workspacePanel.receiveSubagent(event, applyEvent);
 	if (parent !== session) return;
-	if (type === "tool_started" || type === "tool_result") renderRequests();
+	if (type === "tool_started" || type === "tool_result" || settled) renderRequests();
 	else if (type !== "text_delta") scheduleSubagents(parent);
 }
 
@@ -1566,12 +1595,31 @@ function receive(event) {
 	}
 }
 
-/** 记录运行中请求的最新一句推理。只放在内存时间线，不随历史保存或复制。@param {{sessionId: string, requestId: string, text: string}} message 推理预览 @returns {void} */
-function receiveReasoning({ sessionId, requestId, text }) {
+/** 记录运行中请求的最新一句推理。只放在内存时间线，不随历史保存或复制。@param {{sessionId: string, requestId: string, text: string, parent?: object}} message 推理预览 @returns {void} */
+function receiveReasoning(message) {
+	if (message.parent) return receiveSubagentReasoning(message);
+	const { sessionId, requestId, text, detail } = message;
 	const record = timelines.get(sessionId)?.requests.get(requestId);
-	if (!record || record.status !== "running" || record.text) return;
+	if (!record || record.status !== "running") return;
 	record.reasoning = text;
+	record.thinking = detail;
 	if (sessionId === session) renderRequests();
+}
+
+/**
+ * 子代理的最新一句推理：工具之间模型在思考时显示在卡片进度与右栏记录里，避免看起来停住。
+ * @param {{sessionId: string, requestId: string, text: string, parent: {sessionId: string}}} message 推理预览
+ * @returns {void}
+ */
+function receiveSubagentReasoning(message) {
+	// 推理只在子代理运行中送达；打开应用时已在运行的子代理没有收到开始事件，这里补上条目。
+	subagentSteps.set(message.sessionId, { ...subagentSteps.get(message.sessionId), reasoning: message.text });
+	workspacePanel.receiveSubagent({ ...message, type: "reasoning" }, (record) => {
+		if (record.status !== "running") return;
+		record.reasoning = message.text;
+		record.thinking = message.detail;
+	});
+	if (message.parent.sessionId === session) renderRequests();
 }
 
 function modelIcon(id = "") {

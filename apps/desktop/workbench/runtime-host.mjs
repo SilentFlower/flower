@@ -161,7 +161,13 @@ export function createRuntimeHost({
 				break;
 			case "reasoning":
 				if (typeof frame.sessionId === "string" && typeof frame.requestId === "string" && typeof frame.text === "string")
-					onReasoning?.({ sessionId: frame.sessionId, requestId: frame.requestId, text: frame.text.slice(0, 120) });
+					onReasoning?.({
+						sessionId: frame.sessionId,
+						requestId: frame.requestId,
+						text: frame.text.slice(0, 120),
+						// 展开时显示的这一段推理原文，worker 已限制为末尾 2 KiB。
+						detail: typeof frame.detail === "string" ? frame.detail.slice(-2048) : "",
+					});
 				break;
 			case "model":
 				if (typeof frame.id === "string") void modelRequest(frame);

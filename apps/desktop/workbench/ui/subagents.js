@@ -1,5 +1,5 @@
 window.flowerSubagents = (() => {
-	const { button, element, feedback } = window.flowerUI;
+	const { button, element, feedback, icon } = window.flowerUI;
 	const roles = { scout: "调研", reviewer: "核对", worker: "执行" };
 	const states = {
 		queued: "排队中",
@@ -13,10 +13,6 @@ window.flowerSubagents = (() => {
 	const live = new Set(["queued", "running"]);
 	// 有结论的终态才提示待交付；停止和中断只会告知状态，界面以续跑为主。
 	const outcomes = new Set(["succeeded", "failed", "timed_out"]);
-	const forms = {
-		steer: { label: "插话", placeholder: "补充给这个子代理的要求…", done: "插话已发送。" },
-		resume: { label: "续跑", placeholder: "续跑说明，例如：继续完成剩余部分…", done: "已开始续跑。" },
-	};
 
 	/** 角色中文名，未知角色原样显示。@param {string} role 角色名 @returns {string} 中文名 */
 	const roleName = (role) => roles[role] ?? role;
@@ -25,169 +21,130 @@ window.flowerSubagents = (() => {
 	/** 去掉 IPC 包装，只保留宿主给出的说明。@param {unknown} error 异常 @returns {string} 说明 */
 	const reason = (error) =>
 		error?.message?.replace(/^Error invoking remote method '[^']+': Error: /, "") || "操作未完成，请重试。";
+	/** 中文时长，与会话工具步骤同一格式。@param {number} ms 毫秒 @returns {string} 如「1 分 20 秒」 */
+	const duration = (ms) => window.agentUI.duration(ms);
 
+	// 运行中的耗时每秒刷新。所有显示耗时的节点共用一个计时器，节点离开文档（切换会话后视图重建）即移除。
+	const clocks = new Map();
+	let ticker;
+	function tick() {
+		for (const [node, render] of clocks) {
+			if (node.isConnected) render();
+			else clocks.delete(node);
+		}
+		if (!clocks.size) {
+			clearInterval(ticker);
+			ticker = undefined;
+		}
+	}
 	/**
-	 * 子代理的停止、插话与续跑。运行中可插话和停止，排队中可停止，已结束可续跑；说明在行内填写。
-	 * @param {(control: object) => Promise<unknown>} control 提交控制
-	 * @param {HTMLElement} note 原位反馈
-	 * @returns {{node: HTMLElement, update(row: object): void}} 操作区
+	 * 登记或取消每秒刷新的文字。
+	 * @param {HTMLElement} node 显示耗时的节点
+	 * @param {() => void} [render] 刷新函数，缺省表示停止刷新
+	 * @returns {void}
 	 */
-	function controls(control, note) {
-		const node = element("div", "subagent-controls");
-		const actions = element("div", "subagent-actions");
-		const form = element("form", "subagent-form");
-		form.hidden = true;
-		const input = element("textarea");
-		input.rows = 2;
-		input.maxLength = 16000;
-		const submit = element("button", "button primary", "发送");
-		submit.type = "submit";
-		const cancel = button("取消", () => close(true));
-		const formActions = element("div", "subagent-form-actions");
-		formActions.append(cancel, submit);
-		form.append(input, formActions);
-		let row;
-		let mode;
-		let busy = false;
-		let opener;
-		const steer = button("插话", (event) => open("steer", event.currentTarget));
-		const resume = button("续跑", (event) => open("resume", event.currentTarget));
-		const stop = button("停止", () => void send({ action: "stop" }, "已停止。"));
-		actions.append(steer, stop, resume);
-		node.append(actions, form);
+	function clock(node, render) {
+		if (!render) {
+			clocks.delete(node);
+			return;
+		}
+		clocks.set(node, render);
+		render();
+		ticker ??= setInterval(tick, 1000);
+	}
 
-		function open(next, trigger) {
-			mode = next;
-			opener = trigger;
-			input.value = "";
-			input.placeholder = forms[next].placeholder;
-			input.setAttribute("aria-label", `${forms[next].label}：${nameOf(row)}`);
-			submit.textContent = forms[next].label;
-			form.hidden = false;
-			sync();
-			input.focus({ preventScroll: true });
-			// 会话区底部被输入框覆盖，展开后让整个表单进入可见范围。
-			form.scrollIntoView({
-				block: "center",
-				behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth",
-			});
-		}
-		function close(restore) {
-			form.hidden = true;
-			mode = undefined;
-			sync();
-			if (restore && opener?.isConnected && !opener.hidden) opener.focus();
-		}
-		async function send(fields, done) {
-			if (busy || !row) return;
-			busy = true;
-			sync();
-			try {
-				await control({ ...fields, childId: row.childId });
-				feedback(note, done);
-				if (fields.action !== "stop") close(true);
-			} catch (error) {
-				feedback(note, reason(error), "error");
-			} finally {
-				busy = false;
-				sync();
-			}
-		}
-		function sync() {
-			const running = row?.status === "running";
-			const ended = row && !live.has(row.status);
-			// 状态变化后表单对应的操作已不可用（如插话时子代理已结束），收起表单。
-			if ((mode === "steer" && !running) || (mode === "resume" && !ended)) {
-				form.hidden = true;
-				mode = undefined;
-			}
-			steer.hidden = !running || mode !== undefined;
-			stop.hidden = !row || !live.has(row.status) || mode !== undefined;
-			resume.hidden = !ended || mode !== undefined;
-			for (const item of [steer, stop, resume, submit]) item.disabled = busy;
-			const name = row ? `${roleName(row.role)}子代理「${nameOf(row)}」` : "";
-			steer.setAttribute("aria-label", `插话：${name}`);
-			stop.setAttribute("aria-label", `停止${name}`);
-			resume.setAttribute("aria-label", `续跑${name}`);
-		}
-		form.addEventListener("submit", (event) => {
-			event.preventDefault();
-			const message = input.value.trim();
-			if (!message) return input.focus();
-			const fields = mode === "steer" ? { action: "steer", steerId: crypto.randomUUID() } : { action: "resume" };
-			void send({ ...fields, message }, forms[mode].done);
-		});
-		input.addEventListener("keydown", (event) => {
-			if (event.isComposing) return;
-			if (event.key === "Escape") {
-				event.preventDefault();
-				close(true);
-			} else if (event.key === "Enter" && !event.shiftKey) {
-				event.preventDefault();
-				form.requestSubmit();
-			}
-		});
-		return {
-			node,
-			update(next) {
-				row = next;
-				sync();
-			},
-		};
+	/** 状态图标：运行中转圈、完成对勾、失败叹号、停止方块，样式按自身的 data-status 切换。@returns {HTMLElement} 图标 */
+	function statusMark() {
+		const node = element("span", "subagent-mark");
+		node.setAttribute("aria-hidden", "true");
+		node.append(icon("check"));
+		return node;
 	}
 
 	/**
-	 * 一行子代理摘要：角色、名称、状态，运行中显示当前步骤，结束后显示结果或失败原因。
+	 * 父回复里的一行子代理：状态图标、角色、名称、状态与耗时，运行中显示当前步骤，结束后显示结果。
+	 * 插话与续跑在右栏记录里进行，这里只保留停止，避免每行常驻多组按钮。
 	 * @param {object} actions 打开记录与提交控制
-	 * @returns {{node: HTMLElement, update(row: object, progress?: string): void}} 行
+	 * @returns {{node: HTMLElement, update(row: object, progress?: string, startedAt?: number): void}} 行
 	 */
 	function summaryRow(actions) {
 		const node = element("li", "subagent-row");
 		const head = element("div", "subagent-row-head");
-		const badge = element("span", "subagent-role");
+		const mark = statusMark();
 		const name = element("span", "subagent-name");
+		const badge = element("span", "subagent-role");
 		const open = button("", (event) => actions.open(row.childId, event.currentTarget), "quiet subagent-open");
 		open.append(badge, name);
 		const mode = element("span", "subagent-mode", "后台");
-		const state = element("span", "subagent-state");
-		head.append(open, mode, state);
+		const meta = element("span", "subagent-meta");
+		const stop = button("", () => void halt(), "quiet subagent-stop");
+		stop.title = "停止";
+		stop.append(icon("stop"));
+		head.append(mark, open, mode, meta, stop);
 		const detail = element("p", "subagent-detail");
 		const pending = element("p", "subagent-pending", "结果将在下次发消息时交给 Flower");
 		const note = element("p", "feedback subagent-note");
 		note.setAttribute("role", "status");
-		const control = controls(actions.control, note);
-		node.append(head, detail, pending, control.node, note);
+		node.append(head, detail, pending, note);
 		let row;
+		let busy = false;
+		async function halt() {
+			if (busy || !row) return;
+			busy = true;
+			stop.disabled = true;
+			try {
+				await actions.control({ action: "stop", childId: row.childId });
+				feedback(note, "");
+			} catch (error) {
+				feedback(note, reason(error), "error");
+			} finally {
+				busy = false;
+				stop.disabled = false;
+			}
+		}
 		return {
 			node,
-			update(next, progress) {
+			update(next, progress, startedAt) {
 				row = next;
 				node.dataset.status = row.status;
+				mark.dataset.status = row.status;
 				badge.textContent = roleName(row.role);
 				name.textContent = nameOf(row);
-				open.title = row.task;
-				open.setAttribute("aria-label", `查看${roleName(row.role)}子代理「${nameOf(row)}」的完整记录`);
+				const label = `${roleName(row.role)}子代理「${nameOf(row)}」`;
+				open.setAttribute("aria-label", `查看${label}的完整记录`);
+				stop.setAttribute("aria-label", `停止${label}`);
+				stop.hidden = !live.has(row.status);
 				mode.hidden = row.mode !== "background";
-				state.textContent = states[row.status] ?? row.status;
+				const state = states[row.status] ?? row.status;
+				// 结束的子代理可能续跑过，创建到结束的间隔不等于运行时长，只有运行中才计时。
+				if (row.status === "running") {
+					const from = startedAt ?? row.createdAt;
+					clock(meta, () => {
+						meta.textContent = `${state} · ${duration(Date.now() - from)}`;
+					});
+				} else {
+					clock(meta);
+					meta.textContent = state;
+				}
 				const text = live.has(row.status) ? (progress ?? "") : row.failure || row.result;
 				detail.textContent = text ?? "";
 				detail.hidden = !text;
 				pending.hidden = row.mode !== "background" || row.delivered || !outcomes.has(row.status);
-				control.update(row);
 			},
 		};
 	}
 
 	/**
 	 * 父回复内的子代理卡片与回复头的带入标签。只显示本轮派发的子代理；派生会话没有记录时不显示卡片。
-	 * @param {object} actions rows 当前会话的子代理、progress 运行中的步骤、open 打开右栏记录、control 提交控制
+	 * @param {object} actions rows 当前会话的子代理、progress 运行中的步骤、startedAt 本轮开始时刻、open 打开右栏记录、control 提交控制
 	 * @returns {{node: HTMLElement, delivered: HTMLElement, update(record: object): void}} 卡片与标签
 	 */
 	function card(actions) {
 		const node = element("section", "subagent-card");
+		node.setAttribute("aria-label", "子代理");
 		node.hidden = true;
 		const list = element("ul", "subagent-rows");
-		node.append(element("h3", "", "子代理"), list);
+		node.append(list);
 		const delivered = element("details", "subagent-delivered");
 		delivered.hidden = true;
 		const summary = element("summary");
@@ -206,11 +163,12 @@ window.flowerSubagents = (() => {
 				const all = actions.rows();
 				const mine = all.filter(({ toolCallId }) => calls.has(toolCallId));
 				const progress = mine.map(({ childId }) => actions.progress(childId));
+				const starts = mine.map(({ childId }) => actions.startedAt(childId));
 				const brought = (record.subagentResults ?? []).map(
 					(id) => all.find(({ childId }) => childId === id) ?? { childId: id },
 				);
 				const labels = brought.map((row) => (row.role ? `${roleName(row.role)} · ${nameOf(row)}` : "子代理"));
-				const key = JSON.stringify([mine, progress]);
+				const key = JSON.stringify([mine, progress, starts]);
 				if (key !== previous) {
 					previous = key;
 					node.hidden = !mine.length;
@@ -222,8 +180,8 @@ window.flowerSubagents = (() => {
 					for (const [index, row] of mine.entries()) {
 						if (!rows.has(row.childId)) rows.set(row.childId, summaryRow(actions));
 						const view = rows.get(row.childId);
-						view.update(row, progress[index]);
-						// 只在顺序不符时移动：已在原位的行再次插入会先被移除，正在输入的插话或续跑会失去焦点。
+						view.update(row, progress[index], starts[index]);
+						// 只在顺序不符时移动：已在原位的行再次插入会先被移除，按钮会失去焦点。
 						if (list.children[index] !== view.node) list.insertBefore(view.node, list.children[index] ?? null);
 					}
 				}
@@ -244,94 +202,261 @@ window.flowerSubagents = (() => {
 		};
 	}
 
+	/** 续跑轮的说明。未成功的子代理续跑时运行时把原任务一并送入，记录里只显示续跑说明。@param {string} input 该轮输入 @returns {string} 说明 */
+	function resumeNote(input) {
+		const marker = "\n\n续跑说明：\n";
+		const index = input.indexOf(marker);
+		return index < 0 ? input : input.slice(index + marker.length);
+	}
+
 	/**
-	 * 右栏的子代理完整记录：任务原文、每轮工具步骤、回复、插话、失败原因与交付文件，运行中随事件刷新。
+	 * 右栏一轮记录：工具步骤、插话、回复、失败原因与交付文件。节点创建一次，之后原位更新，
+	 * 这样流式文字可以逐片追加，工具步骤的展开状态也不会因刷新丢失。
+	 * @param {object} actions preview 预览交付文件、openLink 打开回复中的链接
+	 * @returns {{node: HTMLElement, update(record: object, index: number): void}} 轮
+	 */
+	function roundView(actions) {
+		const node = element("article", "subagent-round");
+		const input = element("p", "subagent-round-input");
+		const inputText = element("span");
+		input.append(element("span", "steer-label", "续跑"), inputText);
+		const steps = window.agentUI.toolSteps();
+		const steers = element("div", "subagent-steers");
+		// 工具之间模型在思考时显示最新一句推理，让运行中的记录不像停住。
+		const thought = window.agentUI.thinking();
+		const text = element("div", "message-text markdown-reply");
+		const markdown = window.flowerMarkdown.view(text, actions.openLink);
+		const failure = element("p", "message-text message-error");
+		const files = element("div", "subagent-files-block");
+		node.append(input, steps.node, steers, text, thought.node, failure, files);
+		let steerKey = "";
+		let fileKey = "";
+		return {
+			node,
+			update(record, index) {
+				node.dataset.status = record.status;
+				// 第一轮的输入就是任务原文，已在顶部显示。
+				input.hidden = index === 0;
+				if (index > 0) inputText.textContent = resumeNote(record.input ?? "");
+				const reasoning = record.status === "running" ? (record.reasoning ?? "") : "";
+				steps.update(record.steps ?? [], record, reasoning ? "正在思考" : undefined);
+				thought.update(reasoning, record.thinking);
+				const nextSteers = JSON.stringify((record.steers ?? []).map(({ input }) => input));
+				if (nextSteers !== steerKey) {
+					steerKey = nextSteers;
+					steers.replaceChildren(
+						...(record.steers ?? []).map((steer) => {
+							const bubble = element("p", "subagent-steer");
+							bubble.append(element("span", "steer-label", "插话"), element("span", "", steer.input));
+							return bubble;
+						}),
+					);
+				}
+				markdown.update(record.text ?? "");
+				text.hidden = !record.text;
+				failure.hidden = !record.failure;
+				failure.textContent = record.failure ?? "";
+				const nextFiles = JSON.stringify(record.artifacts ?? []);
+				if (nextFiles !== fileKey) {
+					fileKey = nextFiles;
+					const list = element("ul", "subagent-files");
+					for (const path of record.artifacts ?? []) {
+						const item = element("li");
+						item.append(
+							button(`预览 ${path.split(/[\\/]/).at(-1)}`, (event) => actions.preview(path, event.currentTarget), "quiet"),
+						);
+						list.append(item);
+					}
+					files.replaceChildren(...(record.artifacts?.length ? [element("h4", "", "交付文件"), list] : []));
+				}
+			},
+		};
+	}
+
+	/**
+	 * 右栏的子代理：先列出本会话全部子代理，点进去是单个子代理的完整记录。
+	 * 记录按事件原位追加（流式文字、工具步骤），新一轮与终态再从宿主读取；底部输入框运行中插话、结束后续跑。
 	 * @param {object} host 工作台受限接口
 	 * @param {HTMLElement} root 右栏视图容器
 	 * @param {object} actions preview 预览交付文件、openLink 打开回复中的链接
 	 * @returns {object} 显示、隐藏与事件入口
 	 */
 	function view(host, root, actions) {
+		const scroller = element("div", "subagent-scroll");
+		const listPane = element("section", "subagent-list-pane");
+		const groups = element("div", "subagent-groups");
+		listPane.append(element("h3", "subagent-list-title", "本会话的子代理"), groups);
+		const detailPane = element("section", "subagent-detail-pane");
 		const header = element("header", "subagent-view-head");
+		const back = button("", () => show(target.session), "quiet subagent-back");
+		back.append(icon("back"));
+		back.title = "全部子代理";
+		back.setAttribute("aria-label", "返回本会话的全部子代理");
+		const mark = statusMark();
 		const badge = element("span", "subagent-role");
 		const title = element("h3", "subagent-view-title");
-		const mode = element("span", "subagent-mode", "后台");
-		const state = element("span", "subagent-state");
-		header.append(badge, title, mode, state);
-		const task = element("p", "subagent-task");
-		const note = element("p", "feedback subagent-note");
-		note.setAttribute("role", "status");
-		const control = controls(async (fields) => {
-			const result = await host.controlSubagent(target.session, fields);
-			refreshSoon();
-			return result;
-		}, note);
+		const stop = button("", () => void send({ action: "stop" }, "已停止。"), "quiet subagent-view-stop");
+		stop.append(icon("stop"), element("span", "", "停止"));
+		header.append(back, mark, badge, title, stop);
+		const meta = element("p", "subagent-view-meta");
+		const task = element("div", "subagent-task-block");
+		const taskText = element("p", "subagent-task");
+		const more = button("展开全文", () => {
+			const open = task.toggleAttribute("data-open");
+			more.textContent = open ? "收起" : "展开全文";
+		});
+		more.classList.add("subagent-task-more");
+		task.append(taskText, more);
 		const rounds = element("div", "subagent-rounds");
 		const status = element("p", "feedback subagent-view-status");
 		status.setAttribute("role", "status");
-		root.replaceChildren(header, task, control.node, note, status, rounds);
-		window.flowerUI.softScroll(root);
+		detailPane.append(header, meta, task, rounds, status);
+		scroller.append(listPane, detailPane);
+		const footer = element("form", "subagent-composer");
+		const input = element("textarea");
+		input.rows = 2;
+		input.maxLength = 16000;
+		const submit = element("button", "button primary", "发送");
+		submit.type = "submit";
+		const note = element("p", "feedback subagent-note");
+		note.setAttribute("role", "status");
+		const field = element("div", "subagent-composer-field");
+		field.append(input, submit);
+		footer.append(note, field);
+		root.replaceChildren(scroller, footer);
+		window.flowerUI.softScroll(scroller);
 		let target;
 		let visible = false;
 		let stamp = 0;
 		let timer;
+		let frame;
+		let row;
+		let history = [];
+		let busy = false;
+		const views = [];
 
-		function round(record, index) {
-			const node = element("article", "subagent-round");
-			node.dataset.status = record.status;
-			if (index > 0) {
-				const input = element("p", "subagent-round-input");
-				input.append(element("span", "steer-label", "续跑"), element("span", "", record.input));
-				node.append(input);
+		/** 是否停在底部附近：是则新内容到达后继续跟随。@returns {boolean} 是否跟随 */
+		const atBottom = () => scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 48;
+
+		/** 状态与耗时：运行中按本轮开始计时，结束后合计每轮耗时。@returns {string} 如「运行中 · 1 分 20 秒 · 18 步」 */
+		function metaText() {
+			const parts = [states[row.status] ?? row.status];
+			if (row.status === "running") parts.push(duration(Date.now() - (history.at(-1)?.startedAt ?? row.createdAt)));
+			else {
+				const spent = history.reduce(
+					(sum, { startedAt, endedAt }) => sum + (startedAt && endedAt ? endedAt - startedAt : 0),
+					0,
+				);
+				if (spent) parts.push(`耗时 ${duration(spent)}`);
 			}
-			const steps = window.agentUI.toolSteps();
-			steps.update(record.steps ?? [], record);
-			node.append(steps.node);
-			for (const steer of record.steers ?? []) {
-				const bubble = element("p", "subagent-steer");
-				bubble.append(element("span", "steer-label", "插话"), element("span", "", steer.input));
-				node.append(bubble);
-			}
-			const text = element("div", "message-text markdown-reply");
-			window.flowerMarkdown.view(text, actions.openLink).update(record.text ?? "");
-			node.append(text);
-			if (record.failure) node.append(element("p", "message-text message-error", record.failure));
-			if (record.artifacts?.length) {
-				const files = element("ul", "subagent-files");
-				for (const path of record.artifacts) {
-					const item = element("li");
-					item.append(
-						button(`预览 ${path.split(/[\\/]/).at(-1)}`, (event) => actions.preview(path, event.currentTarget), "quiet"),
-					);
-					files.append(item);
-				}
-				node.append(element("h4", "", "交付文件"), files);
-			}
-			return node;
+			const count = history.reduce((sum, { steps }) => sum + (steps?.length ?? 0), 0);
+			if (count) parts.push(`${count} 步`);
+			if (row.mode === "background") parts.push("后台");
+			return parts.join(" · ");
 		}
 
-		async function load() {
+		function paintComposer() {
+			const running = row?.status === "running";
+			const queued = row?.status === "queued";
+			input.disabled = !row || queued || busy;
+			submit.disabled = !row || queued || busy;
+			submit.textContent = running ? "插话" : "续跑";
+			input.placeholder = queued
+				? "排队中，开始运行后可以插话"
+				: running
+					? "插话：补充或纠正要求，Enter 发送"
+					: "续跑说明，例如：继续完成剩余部分";
+			input.setAttribute("aria-label", row ? `${running ? "插话" : "续跑"}：${nameOf(row)}` : "子代理说明");
+			stop.hidden = !row || !live.has(row.status);
+			stop.disabled = busy;
+		}
+
+		/** 把当前子代理的记录画到详情页。@param {boolean} first 是否刚切到这个子代理 @returns {void} */
+		function paintDetail(first) {
+			const follow = !first && atBottom();
+			mark.dataset.status = row.status;
+			badge.textContent = roleName(row.role);
+			title.textContent = nameOf(row);
+			if (row.status === "running") {
+				clock(meta, () => {
+					meta.textContent = metaText();
+				});
+			} else {
+				clock(meta);
+				meta.textContent = metaText();
+			}
+			if (taskText.textContent !== row.task) {
+				taskText.textContent = row.task;
+				task.removeAttribute("data-open");
+				more.textContent = "展开全文";
+			}
+			while (views.length > history.length) views.pop().node.remove();
+			for (const [index, record] of history.entries()) {
+				if (!views[index]) {
+					views[index] = roundView(actions);
+					rounds.append(views[index].node);
+				}
+				views[index].update(record, index);
+			}
+			// 任务原文超过三行才提供展开。
+			more.hidden = !task.hasAttribute("data-open") && taskText.scrollHeight <= taskText.clientHeight + 1;
+			paintComposer();
+			// 刚打开运行中的子代理时直接看最新进展；已结束的从任务开头读起。
+			if (first) scroller.scrollTop = live.has(row.status) ? scroller.scrollHeight : 0;
+			else if (follow) scroller.scrollTop = scroller.scrollHeight;
+		}
+
+		function paintList(rows) {
+			const sections = [
+				["运行中", rows.filter(({ status }) => live.has(status))],
+				["已结束", rows.filter(({ status }) => !live.has(status))],
+			].filter(([, items]) => items.length);
+			if (!sections.length) {
+				groups.replaceChildren(element("p", "subagent-empty", "本会话还没有子代理。"));
+				return;
+			}
+			groups.replaceChildren(
+				...sections.map(([label, items]) => {
+					const group = element("section", "subagent-group");
+					const list = element("ul", "subagent-list");
+					for (const item of items) {
+						const entry = element("li", "subagent-list-item");
+						entry.dataset.status = item.status;
+						const open = button("", () => show(target.session, item.childId), "quiet subagent-list-open");
+						const itemMark = statusMark();
+						itemMark.dataset.status = item.status;
+						open.append(
+							itemMark,
+							element("span", "subagent-role", roleName(item.role)),
+							element("span", "subagent-name", nameOf(item)),
+							element("span", "subagent-meta", states[item.status] ?? item.status),
+						);
+						open.setAttribute("aria-label", `查看${roleName(item.role)}子代理「${nameOf(item)}」`);
+						entry.append(open);
+						list.append(entry);
+					}
+					group.append(element("h4", "", label), list);
+					return group;
+				}),
+			);
+		}
+
+		async function load(first = false) {
 			if (!visible || !target) return;
 			const current = ++stamp;
 			try {
-				const [rows, history] = await Promise.all([
-					host.subagents(target.session),
-					host.subagentHistory(target.session, target.childId),
-				]);
+				const rows = await host.subagents(target.session);
+				const next = target.childId ? await host.subagentHistory(target.session, target.childId) : [];
 				if (current !== stamp) return;
-				const row = rows.find(({ childId }) => childId === target.childId);
-				if (!row) throw new Error("这个子代理已不在当前会话中。");
-				badge.textContent = roleName(row.role);
-				title.textContent = nameOf(row);
-				mode.hidden = row.mode !== "background";
-				state.textContent = states[row.status] ?? row.status;
-				root.dataset.status = row.status;
-				task.textContent = row.task;
-				control.update(row);
 				feedback(status, "");
-				const offset = root.scrollTop;
-				rounds.replaceChildren(...history.map(round));
-				root.scrollTop = offset;
+				if (!target.childId) {
+					paintList(rows);
+					return;
+				}
+				row = rows.find(({ childId }) => childId === target.childId);
+				if (!row) throw new Error("这个子代理已不在当前会话中。");
+				history = next;
+				paintDetail(first);
 			} catch (error) {
 				if (current === stamp) feedback(status, reason(error), "error");
 			}
@@ -345,29 +470,92 @@ window.flowerSubagents = (() => {
 			}, 200);
 		}
 
+		async function send(fields, done) {
+			if (busy || !row) return;
+			busy = true;
+			paintComposer();
+			try {
+				await host.controlSubagent(target.session, { ...fields, childId: row.childId });
+				feedback(note, done);
+				if (fields.action !== "stop") input.value = "";
+			} catch (error) {
+				feedback(note, reason(error), "error");
+			} finally {
+				busy = false;
+				paintComposer();
+				refreshSoon();
+			}
+		}
+
+		footer.addEventListener("submit", (event) => {
+			event.preventDefault();
+			const message = input.value.trim();
+			if (!message || !row) return input.focus();
+			if (row.status === "running") void send({ action: "steer", steerId: crypto.randomUUID(), message }, "插话已发送。");
+			else void send({ action: "resume", message }, "已开始续跑。");
+		});
+		input.addEventListener("keydown", (event) => {
+			if (event.isComposing || event.key !== "Enter" || event.shiftKey) return;
+			event.preventDefault();
+			footer.requestSubmit();
+		});
+
+		/** 切换显示对象：只给父会话时列出全部子代理。@param {string} session 父会话 @param {string} [childId] 子会话 @returns {void} */
+		function show(session, childId) {
+			const changed = target?.session !== session || target?.childId !== childId;
+			target = { session, childId };
+			visible = true;
+			if (changed) {
+				row = undefined;
+				history = [];
+				while (views.length) views.pop().node.remove();
+				clock(meta);
+				feedback(note, "");
+				input.value = "";
+				feedback(status, childId ? "正在读取子代理记录…" : "");
+				listPane.hidden = Boolean(childId);
+				detailPane.hidden = !childId;
+				footer.hidden = !childId;
+				scroller.scrollTop = 0;
+			}
+			void load(changed);
+		}
+
 		return {
-			/** 显示指定子代理。@param {string} session 父会话 @param {string} childId 子会话 @returns {void} */
-			show(session, childId) {
-				const changed = target?.session !== session || target?.childId !== childId;
-				target = { session, childId };
-				visible = true;
-				if (changed) {
-					rounds.replaceChildren();
-					feedback(note, "");
-					feedback(status, "正在读取子代理记录…");
-					root.scrollTop = 0;
-				}
-				void load();
-			},
+			show,
 			hide() {
 				visible = false;
 				stamp++;
+				clock(meta);
 			},
 			/** 当前显示的子代理所属父会话。@returns {string | undefined} 父会话 ID */
 			session: () => target?.session,
-			/** 子会话事件到达时刷新正在显示的记录。@param {object} event 带 parent 的运行事件 @returns {void} */
-			receive(event) {
-				if (target && event.sessionId === target.childId) refreshSoon();
+			/**
+			 * 子会话事件到达：正在显示的那一轮原位追加，新一轮与终态再读宿主记录；列表页只在状态变化时刷新。
+			 * 推理预览以 type 为 reasoning 的事件送入，只更新内存中的记录。
+			 * @param {object} event 带 parent 的运行事件
+			 * @param {(record: object, event: object) => void} apply 与会话时间线相同的事件归并，推理预览另有写入函数
+			 * @returns {void}
+			 */
+			receive(event, apply) {
+				if (!visible || !target || event.parent.sessionId !== target.session) return;
+				if (!target.childId) {
+					if (!["text_delta", "tool_started", "tool_result", "reasoning"].includes(event.type)) refreshSoon();
+					return;
+				}
+				if (event.sessionId !== target.childId) return;
+				const record = history.find(({ requestId }) => requestId === event.requestId);
+				// 宿主记录与事件按同一顺序送达，读回的记录已包含此前的事件，之后的事件直接追加。
+				if (record && ["text_delta", "tool_started", "tool_result", "steered", "reasoning"].includes(event.type)) {
+					apply(record, event);
+					if (!frame)
+						frame = requestAnimationFrame(() => {
+							frame = undefined;
+							if (row) paintDetail(false);
+						});
+					return;
+				}
+				refreshSoon();
 			},
 		};
 	}

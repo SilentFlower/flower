@@ -512,7 +512,7 @@ titleSystemPrompt                      // 含「生成会话标题」，回环�
 ```js
 // Main → worker
 { type: "register", session, workspace, readOnly?, subagents?: "full" | "inline" } // 普通会话 full，自动化 inline，侧边追问不传
-{ type: "subagents", session }                    // → 行：{ childId, runId, toolCallId, role, title, task(≤240), mode, status, requestId, delivered, createdAt, endedAt?, result(≤240), failure? }
+{ type: "subagents", session }                    // → 行：{ childId, runId, toolCallId, role, title, task（完整原文，运行时已限长）, mode, status, requestId, delivered, createdAt, endedAt?, result(≤240), failure? }
 { type: "subagent-history", session, child }      // → 与 history 同形的行
 { type: "subagent-control", session, control }    // control: { action: "stop", childId? } | { action: "steer", childId, steerId, message } | { action: "resume", childId, message }
 // worker → Main 写入审批帧（子会话）
@@ -533,7 +533,8 @@ subagentResults?: string[]
 - 写入：`authorizeWrite` 以 `subagent.parent` 取 owner 的写入方式，并要求该子请求的 `activeRequests.parent === owner.id`；`isCurrentRun` 用 `child ?? session` 核对运行。审批的「取消任务」对子代理改为 `controlSubagent` 停止。回执记入 owner 账本、`SubagentRecord.requestId` 那一轮。
 - 忙碌：`subagentsBusy(id)` 只约束修订、改写入权限、移除工作区（「请先停止或等待此工作区中的子代理结束。」）、撤销与侧栏状态点；`sessionBusy` 不变，父会话照常发消息、排队、压缩。`activeRequests.size` 包含子请求，退出确认、更新忙碌、模型设置锁定随之覆盖子代理。
 - 删除单个会话：先 `subagent-control` 全部停止，再从父快照读子会话 ID 一并删除。停止返回后仍有活动子请求的父会话，在删除保存成功后登记 `retiredSubagents`；其子代理全部终态后先经 worker `subagents` 走一次父会话串行区，再删除父、子记录；登记时已结束的立即回收，工作进程退出时直接清理。
-- 卡片：按 `toolCallId` 归到派发它的回复；更新时只在位置不符时 `insertBefore`，带入列表只在 ID 或名称变化时重建。`append` 已在原位的节点也会先移除再插入，正在输入的插话或续跑会失去焦点。
+- 卡片：按 `toolCallId` 归到派发它的回复；更新时只在位置不符时 `insertBefore`，带入列表只在 ID 或名称变化时重建。`append` 已在原位的节点也会先移除再插入，焦点会丢失。被卡片展示的派发步骤（`toolName === "subagent"` 且 `toolCallId` 在行中）不再进入 `toolSteps`，未结束时步骤标题传 `waiting`「等待子代理回报」；模型的查看、停止等控制步骤照常列出。行尾只有停止；插话与续跑在右栏记录底部同一输入框（运行中 `steer`，结束后 `resume`），右栏任务原文取行的完整 `task`。
+- 右栏记录：子会话事件经 `workspacePanel.receiveSubagent(event, applyEvent)` 原位归并到读回的同一轮（`text_delta`、`tool_started`、`tool_result`、`steered` 与推理预览），新一轮和终态才重新读取 `subagent-history`；读回结果整体替换本地轮次，不与已收到的事件合并。
 - 带入标签：worker 读 `messages[userMessageIndex - 1]` 的 `flowerSubagentResult`，按行首 `## … childId=<id> 批次=` 提取，并只保留父快照 `subagents` 中的 ID。派生会话不拷贝 `subagents`，因此无标签、无卡片，对原子代理的控制返回「当前会话没有子代理」。
 
 ### 4. Validation & Error Matrix
@@ -563,3 +564,49 @@ subagentResults?: string[]
 - `testing/automation.test.mjs`：`summarizeSubagents` 只列后台方式，`mergeSubagents` 校正运行中、待批准、中断。
 - `testing/tool-display.test.mjs`：`subagent` 派发写明数量或标题，控制动作写明操作。
 - Windows `verify-subagents-windows.mjs`：AC1–AC5 与 660 像素深色；输入插话期间放行一次工具调用后焦点与内容保持。
+
+## Scenario: 推理预览与思考时间线
+
+### 1. Scope / Trigger
+
+- 触发：改动 `reasoning-preview.mjs`、worker 的模型事件旁路、`runtime-host.mjs` 的 `reasoning` 帧、Main `onReasoning`、渲染层 `receiveReasoning` / `applyEvent`，或 worker `historyRows` 的 `thoughts`。
+
+### 2. Signatures
+
+```js
+// worker → Host → Main → 渲染层（瞬时，不经共享核心提交）
+{ kind: "reasoning", sessionId, requestId, text /* 最新一句，≤120 */, detail /* 这一段推理末尾原文，≤2048 */, parent?: { sessionId, childId } }
+createReasoningPreview(publish /* (session, sentence, detail) */, interval = 1000)
+// history 行（父会话与子会话相同）
+thoughts?: { after: number /* 其前已有的工具调用次数 */, text: string /* ≤4000，超出加「…」 */ }[]
+```
+
+### 3. Contracts
+
+- 分段：worker 收到模型 `thinking_start` 或 `text_delta` 时清理该会话的累积，`detail` 只含正在进行的一段。
+- 归属：Main 先查 `activeRequests.get(requestId)`，`session` 与帧一致且带 `parent` 时附 `parent` 转发；否则只转发侧栏会话的帧。子会话不在侧栏，缺少这一步推理会被丢弃。
+- 渲染层：带 `parent` 的帧写入子代理条目（卡片第二行「思考：…」）并交给右栏记录；主会话帧写 `record.reasoning` / `record.thinking`，运行中有正文时也显示。`applyEvent` 在 `text_delta`、`tool_started` 时调用 `settleThought`：把非空 `thinking` 以 `{ after: steps.length, text }` 追加到 `record.thoughts`，再清空预览。终态后历史行的 `thoughts` 整体替换内存中的段落。
+- 历史：`thoughts` 取请求 `userMessageIndex` 到下一个更大的 `userMessageIndex` 之间助手消息的 `thinking` 部分，按 `toolCall` 计数定位。没有 `userMessageIndex` 的请求（失败、取消、旧记录）为空，不输出字段。上下文压缩只写检查点，不改写 `messages`，位置保持有效。
+- 展示：`toolSteps.update(steps, record, waiting)` 按 `timeline()` 把思考插在 `after` 指向的步骤之前，位置按 `record.steps` 全量换算，被隐藏的步骤不影响顺序；相邻同类同状态步骤合为一行，思考把前后步骤隔开。变化判断只用段数与末段长度，不对原文做 JSON 序列化。
+
+### 4. Validation & Error Matrix
+
+| 条件 | 结果 |
+| --- | --- |
+| 帧缺少字符串 `sessionId`、`requestId` 或 `text` | Host 丢弃 |
+| 子会话推理在其终态之后到达 | `activeRequests` 已删除，Main 不转发 |
+| 请求失败或取消 | 运行中显示过的思考在读回历史后消失（模型消息未保存） |
+| 单段思考超过 4000 字 | 历史中截断并加「…」 |
+
+### 5. Scenarios and Examples
+
+- Normal：模型先思考再读文件，思考段落为 `{ after: 0 }`，读完后再思考为 `{ after: 1 }`；折叠标题「已处理 N 秒 · 读取 1 个文件、思考 2 段」。
+- Base：只有思考没有工具调用时，执行过程仍显示，运行中标题为「思考 1 段」，不出现「已执行 0 步」。
+- Incorrect use：Main 只按 `workbench.sessions` 过滤推理帧，子代理的思考全部被丢弃。
+- Correct handling：按 `activeRequests` 识别子请求并附 `parent`，渲染层按 `parent` 分流。
+
+### 6. Tests Required
+
+- `testing/reasoning-preview.test.mjs`：节流与清理；`publish` 带这一段原文，清理后从新一段累积；子进程转发的帧含 `detail`，会话序号只覆盖运行时事件，历史行 `thoughts` 为 `[{ after: 0, text }]`。
+- `testing/subagents.test.mjs`：子代理推理帧带 `parent.sessionId` 送达界面；子会话历史行 `thoughts` 为 `[{ after: 0, text: "先读取 notes.txt。" }]`，父会话行没有 `thoughts`。
+- Windows `verify-ux-tier1-windows.mjs`：运行中 `.reasoning-preview` 显示最新一句，结束后隐藏，折叠标题含「、思考 1 段」，重启后仍在。

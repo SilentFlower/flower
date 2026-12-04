@@ -85,7 +85,8 @@ test("前台子代理沿父会话授权、按角色收窄工具，结果回到�
 }, async (t) => {
 	const { desktop, calls, tools, session } = await setup(t, "flower-subagent-front-", ({ system, last, messages }) => {
 		if (system.includes(childMarker)) {
-			if (last.role !== "tool") return { toolCall: { name: "read_text_file", args: { path: "notes.txt" } } };
+			if (last.role !== "tool")
+				return { reasoning: ["先读取 notes.txt。"], toolCall: { name: "read_text_file", args: { path: "notes.txt" } } };
 			const role = system.includes("你的角色是调研") ? "调研" : "核对";
 			return { text: `${role}：${textOf(last).includes("核对库存清单") ? "行动项为核对库存清单" : "未读到"}` };
 		}
@@ -118,6 +119,15 @@ test("前台子代理沿父会话授权、按角色收窄工具，结果回到�
 	assert.match(row.text, /调研：行动项为核对库存清单/);
 	assert.match(row.text, /核对：行动项为核对库存清单/);
 	assert.equal(row.steps.find(({ toolName }) => toolName === "subagent").target, "派出 2 个子代理");
+	// 子会话不在侧栏，推理预览仍带父会话归属送到界面，供卡片与右栏显示。
+	const thoughts = desktop.updates.filter(({ kind }) => kind === "reasoning");
+	assert(
+		thoughts.some(
+			({ text, detail, parent }) =>
+				text === "先读取 notes.txt。" && detail === "先读取 notes.txt。" && parent?.sessionId === session,
+		),
+	);
+	assert(thoughts.every(({ parent }) => parent?.childId !== session));
 
 	const children = await api.subagents(session);
 	assert.deepEqual(
@@ -132,6 +142,9 @@ test("前台子代理沿父会话授权、按角色收窄工具，结果回到�
 	assert.equal(childRows[0].status, "succeeded");
 	assert.match(childRows[0].input, /读取 notes\.txt 的行动项/);
 	assert.equal(childRows[0].steps[0].target, "notes.txt");
+	// 思考原文随会话保存，历史行按其前的工具调用次数给出位置，结束后仍可回看。
+	assert.deepEqual(childRows[0].thoughts, [{ after: 0, text: "先读取 notes.txt。" }]);
+	assert.equal(row.thoughts, undefined);
 	const state = await api.state();
 	assert.ok(state.sessions.every(({ id }) => !children.some(({ childId }) => childId === id)));
 

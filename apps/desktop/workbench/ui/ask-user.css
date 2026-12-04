@@ -3,26 +3,47 @@
 	border: 1px solid var(--line);
 	border-radius: var(--radius-l);
 	background: var(--surface);
+	box-shadow: var(--shadow);
+}
+@media (prefers-reduced-motion: no-preference) {
+	.ask-user:not([hidden]) {
+		animation: ask-user-in 180ms ease-out;
+	}
+}
+@keyframes ask-user-in {
+	from {
+		opacity: 0;
+		transform: translateY(6px);
+	}
 }
 .ask-user-header {
 	display: flex;
 	align-items: center;
-	gap: 8px;
-	padding: 9px 16px;
-	border-block-end: 1px solid var(--line);
+	gap: 6px;
+	padding: 8px 10px 0 16px;
+	color: var(--muted);
 }
 .ask-user-header .icon {
-	width: 16px;
+	width: 15px;
+	height: 15px;
 	color: var(--accent);
 }
 .ask-user-header h2 {
+	flex: 1;
+	min-width: 0;
 	margin: 0;
-	font-size: 14px;
-	font-weight: 650;
+	font-size: 12px;
+	font-weight: 550;
+}
+#stop-question {
+	min-height: 26px;
+	padding: 0 8px;
+	color: var(--muted);
+	font-size: 12px;
 }
 .ask-user-body {
-	max-block-size: min(35vh, 280px);
-	padding: 11px 16px;
+	max-block-size: min(40vh, 320px);
+	padding: 6px 16px 10px;
 	overflow: auto;
 }
 .ask-user-question {
@@ -32,73 +53,117 @@
 	border: 0;
 }
 .ask-user-question + .ask-user-question {
-	margin-block-start: 12px;
-	padding-block-start: 4px;
+	margin-block-start: 14px;
 }
 .ask-user-question legend {
 	max-width: 100%;
 	padding: 0;
 	color: var(--ink);
-	font-size: 14px;
+	font-size: 15px;
 	font-weight: 600;
+	line-height: 1.5;
 	overflow-wrap: anywhere;
 }
 .ask-user-multiple {
-	margin-inline-start: 7px;
+	margin-inline-start: 8px;
+	padding: 1px 6px;
+	border-radius: 999px;
+	background: var(--wash);
 	color: var(--muted);
 	font-size: 11px;
 	font-weight: 400;
+	vertical-align: 2px;
 	white-space: nowrap;
 }
+/* 选项竖排在一个圆角框里：序号、文字，行间细线分隔，选中整行高亮。 */
 .ask-user-options {
-	display: grid;
-	grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr));
-	gap: 5px 8px;
-	margin-block-start: 6px;
-}
-.ask-user-option {
-	display: flex;
-	align-items: baseline;
-	gap: 7px;
-	min-width: 0;
-	padding: 5px 8px;
+	margin-block-start: 8px;
+	overflow: hidden;
 	border: 1px solid var(--line);
 	border-radius: var(--radius);
+}
+.ask-user-option {
+	position: relative;
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	min-width: 0;
+	padding: 8px 12px;
 	color: var(--ink);
-	font-size: 13px;
-	line-height: 1.4;
+	font-size: 14px;
+	line-height: 1.45;
 	overflow-wrap: anywhere;
 	cursor: pointer;
+	transition: background-color 120ms ease;
+}
+.ask-user-option + .ask-user-option {
+	border-block-start: 1px solid var(--line);
 }
 .ask-user-option:hover {
 	background: var(--wash);
 }
 .ask-user-option:has(:checked) {
-	border-color: var(--accent);
 	background: var(--accent-tint);
 }
 .ask-user-option:has(:focus-visible) {
 	outline: 2px solid var(--focus);
 	outline-offset: -2px;
 }
+/* 原生单选、多选框保留键盘与读屏语义，视觉上由序号徽标表示选中。 */
 .ask-user-option input {
-	flex: none;
+	position: absolute;
+	inset-inline-start: 0;
+	width: 1px;
+	height: 1px;
 	margin: 0;
-	accent-color: var(--accent);
+	opacity: 0;
+}
+.ask-user-key {
+	display: grid;
+	flex: none;
+	place-items: center;
+	inline-size: 24px;
+	block-size: 24px;
+	border-radius: 6px;
+	background: var(--wash);
+	color: var(--muted);
+	font-size: 12px;
+	font-variant-numeric: tabular-nums;
+	font-weight: 600;
+	transition:
+		background-color 120ms ease,
+		color 120ms ease;
+}
+.ask-user-option:hover .ask-user-key {
+	background: var(--hover);
+}
+.ask-user-option:has(:checked) .ask-user-key {
+	background: var(--accent);
+	color: var(--on-accent);
+}
+.ask-user-label {
+	min-width: 0;
 }
 .ask-user-actions {
 	display: flex;
-	flex-wrap: wrap;
-	justify-content: flex-end;
+	align-items: center;
 	gap: 6px;
-	padding: 8px 16px;
+	padding: 8px 12px 10px 16px;
 	border-block-start: 1px solid var(--line);
+}
+.ask-user-hint {
+	flex: 1;
+	min-width: 0;
+	margin: 0;
+	color: var(--muted);
+	font-size: 12px;
 }
 .ask-user-actions .button {
 	min-height: 30px;
 }
-#stop-question {
-	margin-inline-end: auto;
+/* 一道单选题点选即回答，不需要提交按钮。 */
+.ask-user[data-quick] #answer-question {
+	display: none;
 }
 #ask-user-error {
 	margin: 0;
@@ -106,6 +171,12 @@
 }
 #ask-user-error:empty {
 	display: none;
+}
+@media (prefers-reduced-motion: reduce) {
+	.ask-user-option,
+	.ask-user-key {
+		transition: none;
+	}
 }
 
 .status[data-state="awaiting-answer"] {

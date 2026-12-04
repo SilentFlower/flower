@@ -69,6 +69,7 @@
 		<symbol id="icon-sparkle" viewBox="0 0 24 24"><path d="M11 3.5 12.8 9l5.7 1.8-5.7 1.8L11 18.5l-1.8-5.9L3.5 10.8 9.2 9zM18.5 3v4M16.5 5h4"/></symbol>
 		<symbol id="icon-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></symbol>
 		<symbol id="icon-check" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></symbol>
+		<symbol id="icon-stop" viewBox="0 0 24 24"><rect x="6.5" y="6.5" width="11" height="11" rx="2"/></symbol>
 		<symbol id="icon-reset" viewBox="0 0 24 24"><path d="M4 5v5h5M4.4 10a8 8 0 1 1 .3 5"/></symbol>
 		<symbol id="icon-eye" viewBox="0 0 24 24"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="2.7"/></symbol>
 		<symbol id="icon-ask" viewBox="0 0 24 24"><path d="M20 13.5a3 3 0 0 1-3 3H9l-5 4v-14a3 3 0 0 1 3-3h10a3 3 0 0 1 3 3zM9.8 8.3a2.2 2.2 0 1 1 3.6 1.7c-.9.6-1.4 1-1.4 2M12 14h.01"/></symbol>
@@ -158,6 +159,15 @@
 				</div>
 			</div>
 			<div class="sidebar-footer">
+				<section class="update-reminder" id="update-reminder" aria-labelledby="update-reminder-title" hidden>
+					<button class="button quiet update-reminder-close" id="update-reminder-close" type="button" aria-label="关闭更新提醒" title="关闭"><svg class="icon" aria-hidden="true"><use href="#icon-panel-close"/></svg></button>
+					<img src="./ui/flower-icon.png" class="update-reminder-mark" width="30" height="30" alt="">
+					<h2 id="update-reminder-title"></h2>
+					<p id="update-reminder-detail"></p>
+					<progress class="update-reminder-progress" id="update-reminder-progress" max="100" aria-label="更新下载进度" hidden></progress>
+					<button class="button quiet update-reminder-link" id="update-reminder-notes" type="button" aria-haspopup="dialog" aria-controls="update-notes-dialog">查看更新公告</button>
+					<button class="button primary update-reminder-action" id="update-reminder-action" type="button">立即重启</button>
+				</section>
 				<button class="button quiet" id="theme-open" type="button" aria-controls="management-page" aria-label="本机工作台，应用设置" title="应用设置">
 					<img src="./ui/flower-avatar.webp" class="settings-avatar" width="26" height="26" alt="">
 					<span class="settings-capsule-copy"><strong>设置</strong><small id="desktop-version"></small></span>
@@ -222,14 +232,15 @@
 					<section class="ask-user" hidden id="ask-user" aria-labelledby="ask-user-title">
 						<header class="ask-user-header">
 							<svg class="icon" aria-hidden="true"><use href="#icon-question-choice"/></svg>
-							<h2 id="ask-user-title">选择答案</h2>
+							<h2 id="ask-user-title">Flower 需要你决定</h2>
+							<button class="button quiet" id="stop-question" type="button">取消任务</button>
 						</header>
 						<form>
 							<div class="ask-user-body"></div>
 							<p class="feedback" id="ask-user-error" role="status"></p>
 							<footer class="ask-user-actions">
-								<button class="button quiet" id="stop-question" type="button">取消任务</button>
-								<button class="button secondary" id="skip-question" type="button">跳过</button>
+								<p class="ask-user-hint" id="ask-user-hint"></p>
+								<button class="button quiet" id="skip-question" type="button">跳过</button>
 								<button class="button primary" id="answer-question" type="submit" disabled>提交回答</button>
 							</footer>
 						</form>
@@ -591,6 +602,16 @@ description: 汇总本周进展与下周计划
 		<div class="theme-select" id="session-status-select"></div>
 		<div class="theme-select" id="session-workspace-select"></div>
 	</div>
+	<dialog id="update-notes-dialog" class="flower-settings tier3-dialog" aria-labelledby="update-notes-title">
+		<form method="dialog">
+			<header class="tier3-heading"><h2 id="update-notes-title"></h2><p id="update-notes-meta"></p></header>
+			<div class="tier3-scroll update-notes-body" id="update-notes-body"></div>
+			<footer class="settings-actions">
+				<button type="submit" class="button secondary" value="close">关闭</button>
+				<button type="button" class="button primary" id="update-notes-action">立即重启</button>
+			</footer>
+		</form>
+	</dialog>
 	<dialog id="sidebar-dialog" aria-labelledby="sidebar-dialog-title">
 		<form id="sidebar-dialog-form">
 			<h2 id="sidebar-dialog-title"></h2>

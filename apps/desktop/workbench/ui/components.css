@@ -361,13 +361,73 @@
 		background-position: 0 0;
 	}
 }
+/* 运行中的思考：标签与最新一句占一行，展开看这一段推理原文。 */
 .reasoning-preview {
-	margin: -2px 0 0;
-	overflow: hidden;
+	/* 回复是网格布局，不设最小宽度时一整行不换行的思考会把会话区撑出横向滚动。 */
+	min-width: 0;
+	max-width: 100%;
+	margin: 6px 0 0;
 	color: var(--muted);
 	font-size: 12px;
+}
+.reasoning-preview > summary {
+	display: flex;
+	align-items: baseline;
+	gap: 6px;
+	min-width: 0;
+	cursor: pointer;
+	list-style: none;
+}
+.reasoning-preview > summary::-webkit-details-marker {
+	display: none;
+}
+.reasoning-preview > summary::after {
+	content: "›";
+	flex: none;
+	transition: transform 120ms ease;
+}
+.reasoning-preview[open] > summary::after {
+	transform: rotate(90deg);
+}
+.reasoning-preview > summary:focus-visible {
+	outline: 2px solid var(--focus);
+	outline-offset: 2px;
+	border-radius: 4px;
+}
+.reasoning-label {
+	flex: none;
+	color: var(--accent);
+	font-weight: 550;
+}
+.reasoning-line {
+	min-width: 0;
+	overflow: hidden;
 	text-overflow: ellipsis;
 	white-space: nowrap;
+}
+.reasoning-text {
+	margin: 6px 0 2px 4px;
+	padding: 0 0 0 12px;
+	border-inline-start: 2px solid var(--line);
+	line-height: 1.65;
+	overflow-wrap: anywhere;
+	white-space: pre-wrap;
+}
+.reasoning-preview[open] .reasoning-line {
+	display: none;
+}
+@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+	.reasoning-label {
+		background: linear-gradient(90deg, var(--accent) 35%, var(--muted) 50%, var(--accent) 65%) 0 0 / 300% 100%;
+		background-clip: text;
+		color: transparent;
+		animation: status-thinking 4s linear infinite;
+	}
+}
+@media (prefers-reduced-motion: reduce) {
+	.reasoning-preview > summary::after {
+		transition: none;
+	}
 }
 .cancel-task {
 	margin-left: auto;
@@ -530,41 +590,134 @@
 .markdown-reply .markdown-literal {
 	white-space: pre-wrap;
 }
+/* 执行过程：一行可展开的标题，展开后左侧细线串起思考与步骤，不用底色框住。 */
 .step-list {
-	width: min(100%, 460px);
-	background: var(--wash);
-	border-radius: var(--radius);
+	width: min(100%, 560px);
+	/* 同上：折叠的思考预览不换行，百分比宽度在求最小内容宽度时不生效，需显式允许收窄。 */
+	min-width: 0;
 	color: var(--muted);
 	font-size: 12px;
 }
-.step-list summary {
+.step-list > summary {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	max-width: 100%;
+	padding: 2px 0;
+	border-radius: 4px;
 	cursor: pointer;
-	padding: 6px 9px;
-	border-radius: var(--radius);
+	list-style: none;
+}
+.step-list > summary::-webkit-details-marker {
+	display: none;
+}
+.step-list > summary::after {
+	content: "›";
+	flex: none;
+	transition: transform 120ms ease;
+}
+.step-list[open] > summary::after {
+	transform: rotate(90deg);
+}
+.step-list > summary:hover {
+	color: var(--ink);
+}
+.step-list > summary:focus-visible {
+	outline: 2px solid var(--focus);
+	outline-offset: 2px;
 }
 .step-list ol {
-	margin: 0;
-	padding: 0 11px 8px;
+	margin: 4px 0 2px 4px;
+	padding: 0 0 0 12px;
+	border-inline-start: 2px solid var(--line);
 	list-style: none;
 }
 .step-list li {
 	display: flex;
 	justify-content: space-between;
 	gap: 6px;
-	padding: 4px 0;
-	border-top: 1px solid var(--line);
+	padding: 3px 0;
 }
-.step-list li span:last-child {
+.step-list .step-state {
 	flex: none;
 }
-.step-list li span:first-child {
+.step-list .step-state:empty {
+	display: none;
+}
+.step-list .step-what {
 	min-width: 0;
 	overflow: hidden;
 	text-overflow: ellipsis;
 	white-space: nowrap;
 }
-.step-list li[data-state="error"] span:last-child {
+.step-list li[data-state="error"] .step-state {
 	color: var(--danger);
+}
+/* 合并的同类步骤：标题一行，展开列出完整路径。 */
+.step-group {
+	flex: 1;
+	min-width: 0;
+}
+.step-group > summary {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	cursor: pointer;
+	list-style: none;
+}
+.step-group > summary::-webkit-details-marker {
+	display: none;
+}
+.step-group > summary::after {
+	content: "›";
+	order: 1;
+	flex: none;
+	transition: transform 120ms ease;
+}
+.step-group[open] > summary::after {
+	transform: rotate(90deg);
+}
+.step-group > summary .step-state {
+	order: 2;
+	margin-inline-start: auto;
+}
+.step-group > summary:hover .step-what {
+	color: var(--ink);
+}
+.step-group > summary:focus-visible {
+	outline: 2px solid var(--focus);
+	outline-offset: 1px;
+	border-radius: 4px;
+}
+.step-group .step-label {
+	flex: none;
+	font-weight: 550;
+}
+/* 展开的思考原文直接铺开，不再套一层滚动；标题只留「思考」，不重复第一句。 */
+.step-thought-text {
+	margin: 4px 0 6px;
+	line-height: 1.65;
+	overflow-wrap: anywhere;
+	white-space: pre-wrap;
+}
+li[data-state="thought"] > .step-group[open] > summary .step-what {
+	display: none;
+}
+.step-group ul {
+	margin: 2px 0 2px 2px;
+	padding: 0 0 0 10px;
+	border-inline-start: 1px solid var(--line);
+	list-style: none;
+}
+.step-group li {
+	display: block;
+	padding: 1px 0;
+	overflow-wrap: anywhere;
+}
+@media (prefers-reduced-motion: reduce) {
+	.step-group > summary::after {
+		transition: none;
+	}
 }
 .deliveries {
 	display: grid;

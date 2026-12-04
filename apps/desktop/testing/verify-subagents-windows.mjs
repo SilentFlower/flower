@@ -125,7 +125,14 @@ async function until(test, message = "等待 Windows 状态超时") {
 }
 const task = (text) => page.locator(".task").filter({ hasText: text }).last();
 const row = (title) => page.locator(".subagent-card .subagent-row").filter({ hasText: title }).last();
-const rowState = (title) => row(title).locator(".subagent-state").innerText();
+// 状态与计时在同一处，如「运行中 · 12 秒」，只取状态。
+const rowState = async (title) => (await row(title).locator(".subagent-meta").innerText()).split(" · ")[0];
+// 插话与续跑在右栏记录底部的输入框里进行。应用重启后 page 会换成新窗口，每次按当前页面取。
+const composer = () => page.locator("#subagent-view .subagent-composer textarea");
+async function openRecord(title) {
+	await row(title).locator(".subagent-open").click();
+	await page.locator("#subagent-view:not([hidden]) .subagent-view-title").filter({ hasText: title }).waitFor();
+}
 async function send(text) {
 	await by("prompt").fill(text);
 	await by("send").click();
@@ -254,15 +261,15 @@ try {
 	await changes.locator(".turn-changes-file").filter({ hasText: "核对报告.md" }).waitFor();
 	await shot("07-带入标签与本轮变更");
 
-	// AC3 插话（键盘操作）、停止与续跑。
+	// AC3 插话（键盘操作）、停止与续跑：在右栏记录底部的输入框里进行。
 	await send("派出任务甲");
 	await until(() => gate("任务甲-读取").waiting);
 	await until(async () => (await rowState("任务甲")) === "运行中");
-	await row("任务甲").getByRole("button", { name: /^插话/ }).focus();
-	await page.keyboard.press("Enter");
+	await openRecord("任务甲");
+	await composer().focus();
 	assert.equal(await call(() => document.activeElement.getAttribute("aria-label")), "插话：任务甲");
 	await page.keyboard.type("补充要求：");
-	// 输入期间放行一次读取，工具开始与结束事件刷新卡片后焦点和已输入内容仍在。
+	// 输入期间放行一次读取，工具开始与结束事件刷新卡片和右栏记录后焦点和已输入内容仍在。
 	gate("任务甲-读取").release();
 	await until(async () => (await row("任务甲").locator(".subagent-detail").innerText()).includes("已读取"));
 	await until(() => gate("任务甲").waiting);
@@ -270,7 +277,7 @@ try {
 	assert.equal(await call(() => document.activeElement.value), "补充要求：列出税率");
 	result.focusKept = true;
 	await page.keyboard.press("Enter");
-	await row("任务甲").getByText("插话已发送。", { exact: true }).waitFor();
+	await page.locator("#subagent-view .subagent-note").getByText("插话已发送。", { exact: true }).waitFor();
 	gate("任务甲").release();
 	await until(async () => (await rowState("任务甲")) === "已完成");
 	assert.match(await row("任务甲").locator(".subagent-detail").innerText(), /已按补充要求列出税率/);
@@ -280,12 +287,10 @@ try {
 	await until(async () => (await rowState("任务乙")) === "运行中");
 	await row("任务乙").getByRole("button", { name: /^停止/ }).click();
 	await until(async () => (await rowState("任务乙")) === "已停止");
-	const resume = row("任务乙").getByRole("button", { name: /^续跑/ });
-	await resume.click();
-	await page.keyboard.press("Escape");
-	assert(await row("任务乙").locator(".subagent-form").isHidden());
-	assert.equal(await call(() => document.activeElement.getAttribute("aria-label")), "续跑调研子代理「任务乙」");
-	await resume.click();
+	// 结束后同一个输入框改为续跑。
+	await openRecord("任务乙");
+	await until(async () => (await composer().getAttribute("aria-label")) === "续跑：任务乙");
+	await composer().focus();
 	await page.keyboard.type("继续完成剩余部分");
 	await page.keyboard.press("Enter");
 	await until(async () => (await rowState("任务乙")) === "已完成");
@@ -313,7 +318,9 @@ try {
 	await until(async () => (await row("任务丙").count()) > 0 && (await rowState("任务丙")) === "已中断");
 	assert(await row("任务丙").locator(".subagent-pending").isHidden());
 	await shot("10-重启后中断");
-	await row("任务丙").getByRole("button", { name: /^续跑/ }).click();
+	await openRecord("任务丙");
+	await until(async () => (await composer().getAttribute("aria-label")) === "续跑：任务丙");
+	await composer().focus();
 	await page.keyboard.type("继续完成");
 	await page.keyboard.press("Enter");
 	await until(async () => (await rowState("任务丙")) === "已完成");

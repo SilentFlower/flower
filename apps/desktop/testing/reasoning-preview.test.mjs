@@ -43,7 +43,27 @@ test("推理预览按会话节流，清理后不再输出", (t) => {
 	assert.equal(published.length, 3);
 });
 
-test("Desktop 子进程把回环网关的推理转为瞬时预览，不增加会话提交", { timeout: 20000 }, async (t) => {
+test("推理预览附带这一段的原文，清理后从新的一段重新累积", (t) => {
+	t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+	const published = [];
+	const preview = createReasoningPreview((_session, sentence, detail) => published.push([sentence, detail]), 1000);
+	preview.push("a", "先看目录。");
+	t.mock.timers.tick(1000);
+	preview.push("a", "再读说明。");
+	t.mock.timers.tick(1000);
+	assert.deepEqual(published, [
+		["先看目录。", "先看目录。"],
+		["再读说明。", "先看目录。再读说明。"],
+	]);
+	// worker 在每段推理开始时清理，展开看到的只有新的一段。
+	preview.clear("a");
+	preview.push("a", "比较两个入口。");
+	assert.deepEqual(published.at(-1), ["比较两个入口。", "比较两个入口。"]);
+});
+
+test("Desktop 子进程把回环网关的推理转为瞬时预览，不增加会话提交；结束后历史给出思考原文", {
+	timeout: 20000,
+}, async (t) => {
 	const root = await mkdtemp(join(tmpdir(), "flower-reasoning-"));
 	const directory = join(root, "profile");
 	const workspaceDirectory = join(root, "工作区");
@@ -113,13 +133,13 @@ test("Desktop 子进程把回环网关的推理转为瞬时预览，不增加会
 	const { requestId } = await host.call("submit", { session, input: "核对差额" });
 	assert.equal((await done.promise).status, "succeeded");
 	assert.deepEqual(previews, [
-		{ sessionId: session, requestId, text: "先确认用户要的口径。" },
-		{ sessionId: session, requestId, text: "再给出结论。" },
+		{ sessionId: session, requestId, text: "先确认用户要的口径。", detail: "先确认用户要的口径。" },
+		{ sessionId: session, requestId, text: "再给出结论。", detail: "先确认用户要的口径。再给出结论。" },
 	]);
-	// 推理不经共享核心提交：会话序号只覆盖运行时事件，历史也不含推理文本。
+	// 预览不经共享核心提交：会话序号只覆盖运行时事件。推理原文随模型消息保存，历史行只在 thoughts 中给出，正文不含推理。
 	const saved = JSON.parse(await readFile(join(directory, "sessions", `${session}.json`), "utf8"));
 	assert.equal(saved.lastSequence, events.length);
 	const [row] = await host.call("history", { session });
 	assert.equal(row.text, "结论：差额 37。");
-	assert.doesNotMatch(JSON.stringify(row), /口径/);
+	assert.deepEqual(row.thoughts, [{ after: 0, text: "先确认用户要的口径。再给出结论。" }]);
 });

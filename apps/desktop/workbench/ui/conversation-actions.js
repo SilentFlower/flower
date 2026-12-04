@@ -355,6 +355,136 @@ window.flowerConversationActions = (() => {
 		const showText = (node, value) => {
 			if (node.textContent !== value) node.textContent = value;
 		};
+		// 侧栏底部的更新提醒：发现新版本时显示下载进度，下载中断可重试，就绪时提示重启；重启进入新版本后提示一次「已更新到」。
+		// 重启后更新服务不再保留当前版本的公告，就绪时先存一份。公告与关闭记录只是本机便利，读写失败时照常显示。
+		const reminder = by("update-reminder");
+		const reminderTitle = by("update-reminder-title");
+		const reminderDetail = by("update-reminder-detail");
+		const reminderProgress = by("update-reminder-progress");
+		const reminderNotes = by("update-reminder-notes");
+		const reminderAction = by("update-reminder-action");
+		const notesDialog = by("update-notes-dialog");
+		const notesAction = by("update-notes-action");
+		softScroll(by("update-notes-body"));
+		const noticeKey = "flower.desktop.update.notice";
+		const dismissedKey = "flower.desktop.update.dismissed";
+		const stored = (key) => {
+			try {
+				return window.localStorage.getItem(key);
+			} catch {
+				return null;
+			}
+		};
+		const store = (key, value) => {
+			try {
+				if (value === undefined) window.localStorage.removeItem(key);
+				else window.localStorage.setItem(key, value);
+			} catch {
+				// 存不下时本次会话照常提醒，只是下次启动不记得。
+			}
+		};
+		const notice = () => {
+			try {
+				return JSON.parse(stored(noticeKey) ?? "null");
+			} catch {
+				return null;
+			}
+		};
+
+		/**
+		 * 按更新阶段画提醒卡。关闭按「阶段:版本」记录，关掉下载提醒不影响之后的就绪提醒。
+		 * @param {number} [percent] 下载百分比，未知时为空
+		 * @param {boolean} preparing 字节已收齐、正在校验准备
+		 * @returns {void}
+		 */
+		function renderReminder(percent, preparing) {
+			const { phase, currentVersion, version, notes, scheduled, canRestart, installPolicy, error } = state ?? {};
+			const found = Boolean(version);
+			if (phase === "ready" && found && notice()?.version !== version)
+				store(noticeKey, JSON.stringify({ version, notes: notes ?? "" }));
+			const saved = notice();
+			const mode =
+				found && phase === "ready"
+					? "ready"
+					: found && phase === "downloading"
+						? "downloading"
+						: found && phase === "error"
+							? "interrupted"
+							: saved?.version && saved.version === currentVersion
+								? "updated"
+								: "";
+			const show = Boolean(mode) && (mode === "updated" || stored(dismissedKey) !== `${mode}:${version}`);
+			reminder.hidden = !show;
+			if (!show) return;
+			reminder.dataset.mode = mode;
+			const nativeExit = installPolicy === "on-exit";
+			const titles = {
+				downloading: `发现新版本 ${version}`,
+				interrupted: `新版本 ${version} 下载中断`,
+				ready: `新版本 ${version} 已就绪`,
+				updated: `已更新到 ${currentVersion}`,
+			};
+			const details = {
+				downloading: preparing
+					? "下载完成，正在准备安装…"
+					: percent === undefined
+						? "正在后台下载，可以继续使用"
+						: `正在后台下载 ${percent}%`,
+				interrupted: actionError || error || "请检查网络后重试",
+				// 上次安装失败时，更新服务带着失败原因重新进入就绪，先说明原因再提示重启。
+				ready:
+					actionError ||
+					error ||
+					(nativeExit
+						? "退出应用后自动安装"
+						: canRestart === false
+							? "任务结束后即可重启更新"
+							: scheduled
+								? "已安排退出时更新，也可以现在重启"
+								: "重启以应用更新"),
+				updated: "新版本已经可以使用",
+			};
+			showText(reminderTitle, titles[mode]);
+			showText(reminderDetail, details[mode]);
+			reminderDetail.dataset.tone =
+				mode === "interrupted" || (mode === "ready" && (actionError || error)) ? "error" : "neutral";
+			reminderProgress.hidden = mode !== "downloading";
+			if (mode === "downloading") {
+				if (percent === undefined || preparing) reminderProgress.removeAttribute("value");
+				else reminderProgress.value = percent;
+			}
+			reminderNotes.hidden = !(mode === "updated" ? saved.notes : notes);
+			// 就绪时立即重启，中断时重试；下载中与已更新没有操作。
+			reminderAction.hidden = !(mode === "interrupted" || (mode === "ready" && !nativeExit));
+			showText(reminderAction, mode === "interrupted" ? "重试" : "立即重启");
+			reminderAction.disabled = pending || (mode === "ready" && canRestart === false);
+			notesAction.hidden = mode !== "ready" || nativeExit;
+			notesAction.disabled = reminderAction.disabled;
+		}
+
+		/** 打开更新公告：标题写版本，正文按行分段；就绪时可在对话框里直接重启。@returns {void} */
+		function openNotes() {
+			const mode = reminder.dataset.mode;
+			const updated = mode === "updated";
+			const version = updated ? state?.currentVersion : state?.version;
+			const text = (updated ? notice()?.notes : state?.notes) ?? "";
+			const meta = {
+				downloading: "正在后台下载，完成后提示你重启",
+				interrupted: "下载中断，可以在提醒卡上重试",
+				ready: "已下载完成，重启后生效",
+				updated: "当前使用的版本",
+			};
+			showText(by("update-notes-title"), `Flower ${version} 更新内容`);
+			showText(by("update-notes-meta"), meta[mode] ?? "");
+			by("update-notes-body").replaceChildren(
+				...text
+					.split(/\n+/)
+					.map((line) => line.trim())
+					.filter(Boolean)
+					.map((line) => element("p", "", line)),
+			);
+			notesDialog.showModal();
+		}
 
 		function render() {
 			const { phase, currentVersion, version, channel, received, size, scheduled, canRestart, error, installPolicy } =
@@ -380,6 +510,7 @@ window.flowerConversationActions = (() => {
 				}
 			}
 			setting.classList.toggle("has-desktop-update", ready || downloading || interrupted);
+			renderReminder(percent, preparing);
 			if (panel.hidden) return;
 
 			showText(
@@ -457,6 +588,26 @@ window.flowerConversationActions = (() => {
 			if (!state) void run(() => ui.desktopUpdateState());
 		});
 		badge.addEventListener("click", () => window.flowerManagement.show("update", badge));
+		reminderAction.addEventListener(
+			"click",
+			() =>
+				void run(() => (reminder.dataset.mode === "interrupted" ? ui.checkDesktopUpdate() : ui.restartDesktopUpdate())),
+		);
+		reminderNotes.addEventListener("click", openNotes);
+		notesDialog.addEventListener("close", () => {
+			if (!reminder.hidden) reminderNotes.focus({ preventScroll: true });
+		});
+		notesAction.addEventListener("click", () => {
+			notesDialog.close();
+			void run(() => ui.restartDesktopUpdate());
+		});
+		// 关闭只针对这一版的这一阶段，顶部徽标仍在；「已更新到」看过即清除。
+		by("update-reminder-close").addEventListener("click", () => {
+			if (reminder.dataset.mode === "updated") store(noticeKey);
+			else store(dismissedKey, `${reminder.dataset.mode}:${state?.version}`);
+			reminder.hidden = true;
+			by("theme-open").focus({ preventScroll: true });
+		});
 		check.addEventListener("click", () => void run(() => ui.checkDesktopUpdate()));
 		restart.addEventListener("click", () => void run(() => ui.restartDesktopUpdate()));
 		schedule.addEventListener("click", () => void run(() => ui.scheduleDesktopUpdate(!state?.scheduled)));

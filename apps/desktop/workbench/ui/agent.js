@@ -896,7 +896,7 @@ window.agentUI = (() => {
 	const stepProgress = (step) =>
 		`${(toolActions[step.toolName] ?? otherAction)[step.endedAt ? 1 : 0]} ${targetName(step)}`.trim();
 
-	/** 渲染工具步骤：运行中展开显示当前动作，结束后折叠为耗时与动作计数。@returns {object} 节点与更新接口 */
+	/** 渲染工具步骤与思考：运行中展开显示当前动作，结束后折叠为耗时与动作计数。@returns {object} 节点与更新接口 */
 	function toolSteps() {
 		const node = element("details", "step-list");
 		const summary = element("summary");
@@ -904,13 +904,31 @@ window.agentUI = (() => {
 		node.append(summary, list);
 		let previous = "";
 		let active;
+		const expanded = new Set();
 		return {
 			node,
-			update(steps, record) {
-				const key = JSON.stringify([steps, record.status, record.startedAt, record.endedAt]);
+			/**
+			 * 按最新步骤重绘。
+			 * @param {object[]} steps 工具步骤
+			 * @param {object} record 所属请求，thoughts 为已结束的思考
+			 * @param {string} [waiting] 运行中没有进行中的步骤时的标题，如等待子代理回报
+			 * @returns {void}
+			 */
+			update(steps, record, waiting) {
+				const thoughts = record.thoughts ?? [];
+				// 思考原文可能很长，只用段数与末段长度判断是否变化。
+				const key = JSON.stringify([
+					steps,
+					record.status,
+					record.startedAt,
+					record.endedAt,
+					waiting,
+					thoughts.length,
+					thoughts.at(-1)?.text.length,
+				]);
 				if (previous === key) return;
 				previous = key;
-				node.hidden = steps.length === 0;
+				node.hidden = steps.length === 0 && thoughts.length === 0;
 				const running = activeStatuses.has(record.status);
 				// 只在运行与结束之间切换时改变展开状态，保留用户手动展开或收起的选择。
 				if (active !== running) node.open = running;
@@ -918,26 +936,126 @@ window.agentUI = (() => {
 				const current = steps.findLast(({ endedAt }) => !endedAt);
 				if (running) {
 					const [doing] = toolActions[current?.toolName] ?? otherAction;
-					summary.textContent = current ? `${doing} ${targetName(current)}`.trim() : `已执行 ${steps.length} 步`;
+					summary.textContent = current
+						? `${doing} ${targetName(current)}`.trim()
+						: (waiting ?? (steps.length ? `已执行 ${steps.length} 步` : `思考 ${thoughts.length} 段`));
 				} else {
 					const ending = endings[record.status] ?? "已结束";
 					const spent = record.startedAt && record.endedAt ? ` ${duration(record.endedAt - record.startedAt)}` : "";
 					const label = ending.endsWith("耗时") && !spent ? ending.slice(0, -3) : `${ending}${spent}`;
-					summary.textContent = `${label} · ${stepCounts(steps)}`;
+					const counts = [stepCounts(steps), thoughts.length ? `思考 ${thoughts.length} 段` : ""];
+					summary.textContent = `${label} · ${counts.filter(Boolean).join("、")}`;
 				}
 				list.replaceChildren(
-					...steps.map((step) => {
-						const [doing, done, action] = toolActions[step.toolName] ?? otherAction;
-						const state = step.endedAt ? (step.isError ? "error" : "done") : running ? "running" : "stopped";
-						const verb = state === "running" ? doing : state === "done" ? done : action;
+					...timeline(steps, thoughts, record.steps ?? steps, running).map((item, index) => {
 						const line = element("li");
+						if (item.thought) {
+							// 思考：标题一行预览，展开看原文。
+							line.dataset.state = "thought";
+							const body = element("div", "step-thought-text", item.thought.text);
+							const preview = item.thought.text.replace(/\s+/g, " ").slice(0, 200);
+							line.append(fold(index, [element("span", "step-label", "思考"), element("span", "step-what", preview)], body));
+							return line;
+						}
+						const [doing, done, action, unit = "项"] = toolActions[item.toolName] ?? otherAction;
+						const { state } = item;
+						const verb = state === "running" ? doing : state === "done" ? done : action;
 						line.dataset.state = state;
-						const what = element("span", "", `${verb} ${targetName(step)}`.trim());
-						if (step.target) what.title = step.target;
-						line.append(what, element("span", "", stepStates[state] ?? ""));
+						const status = element("span", "step-state", stepStates[state] ?? "");
+						if (item.steps.length === 1) {
+							const [step] = item.steps;
+							const what = element("span", "step-what", `${verb} ${targetName(step)}`.trim());
+							if (step.target) what.title = step.target;
+							line.append(what, status);
+							return line;
+						}
+						// 多步一组：标题写数量与名称，展开列出完整路径。
+						const names = groupNames(item.steps).join("、");
+						const head = verb ? `${verb} ${item.steps.length} ${unit}：${names}` : names;
+						const paths = element("ul");
+						paths.append(...item.steps.map((step) => element("li", "", step.target || targetName(step))));
+						line.append(fold(index, [element("span", "step-what", head), status], paths));
 						return line;
 					}),
 				);
+			},
+		};
+
+		/**
+		 * 可展开的一行。展开状态按行序号保留，运行中刷新列表时不收起。
+		 * @param {number} index 行序号
+		 * @param {HTMLElement[]} head 标题内容
+		 * @param {HTMLElement} content 展开内容
+		 * @returns {HTMLDetailsElement} 行
+		 */
+		function fold(index, head, content) {
+			const node = element("details", "step-group");
+			const title = element("summary");
+			title.append(...head);
+			node.append(title, content);
+			node.open = expanded.has(index);
+			node.addEventListener("toggle", () => {
+				if (node.open) expanded.add(index);
+				else expanded.delete(index);
+			});
+			return node;
+		}
+	}
+
+	/**
+	 * 按发生顺序排出思考与步骤：思考插在其后第一次工具调用之前；相邻的同类、同状态步骤合为一组，
+	 * 连续查看多个目录只占一行，进行中、出错的步骤与已完成的分开，思考也会把前后的步骤隔开。
+	 * @param {object[]} steps 要显示的步骤
+	 * @param {{after: number, text: string}[]} thoughts 思考，after 为其前已有的工具调用次数
+	 * @param {object[]} all 本轮全部步骤，用于换算被隐藏步骤之后的位置
+	 * @param {boolean} running 所属请求是否仍在运行
+	 * @returns {object[]} 行：思考 `{thought}` 或步骤组 `{toolName, state, steps}`
+	 */
+	function timeline(steps, thoughts, all, running) {
+		const order = new Map(all.map(({ toolCallId }, index) => [toolCallId, index]));
+		const items = [];
+		let next = 0;
+		for (const step of steps) {
+			const position = order.get(step.toolCallId) ?? all.length;
+			while (next < thoughts.length && thoughts[next].after <= position) items.push({ thought: thoughts[next++] });
+			const state = step.endedAt ? (step.isError ? "error" : "done") : running ? "running" : "stopped";
+			const last = items.at(-1);
+			if (last && !last.thought && last.toolName === step.toolName && last.state === state) last.steps.push(step);
+			else items.push({ toolName: step.toolName, state, steps: [step] });
+		}
+		while (next < thoughts.length) items.push({ thought: thoughts[next++] });
+		return items;
+	}
+
+	/** 组内名称：重名的目标（如多个 src）带上一级目录以便区分。@param {object[]} steps 组内步骤 @returns {string[]} 名称 */
+	function groupNames(steps) {
+		const names = steps.map(targetName);
+		return steps.map(({ target }, index) => {
+			const repeated = names.indexOf(names[index]) !== names.lastIndexOf(names[index]);
+			return repeated && target ? target.split("/").slice(-2).join("/") : names[index];
+		});
+	}
+
+	/**
+	 * 运行中的思考：「思考中」标签加最新一句，展开可看这一段推理的原文。只在内存中，不随历史保存。
+	 * @returns {{node: HTMLElement, update(sentence: string, detail?: string): void}} 节点与更新接口
+	 */
+	function thinking() {
+		const node = element("details", "reasoning-preview");
+		const summary = element("summary");
+		const line = element("span", "reasoning-line");
+		line.setAttribute("aria-live", "polite");
+		summary.append(element("span", "reasoning-label", "思考中"), line);
+		const body = element("div", "reasoning-text");
+		node.append(summary, body);
+		node.hidden = true;
+		return {
+			node,
+			update(sentence, detail) {
+				node.hidden = !sentence;
+				if (line.textContent !== sentence) line.textContent = sentence;
+				const text = detail?.trim() || sentence;
+				if (body.textContent !== text) body.textContent = text;
 			},
 		};
 	}
@@ -1044,9 +1162,8 @@ window.agentUI = (() => {
 		const retry = button("重试", () => actions.retry(id), "quiet retry-task");
 		const edit = button("编辑", () => actions.edit(id), "quiet retry-task");
 		head.append(mark("small"), element("h2", "", "Flower"), status, cancel, retry, edit, revise, copy);
-		// 推理只是运行中的瞬时提示，单独成行避免挤压状态与操作按钮。
-		const thought = element("p", "reasoning-preview");
-		thought.setAttribute("aria-live", "polite");
+		// 推理只是运行中的瞬时提示，放在回复末尾当前进展的位置，单独成行避免挤压状态与操作按钮。
+		const thought = thinking();
 		const text = element("div", "message-text markdown-reply");
 		const markdown = window.flowerMarkdown.view(text, actions.openLink, actions.paths);
 		const firstReply = element("div", "tier3-share-piece");
@@ -1108,9 +1225,10 @@ window.agentUI = (() => {
 		const subagents = actions.subagents && window.flowerSubagents.card(actions.subagents);
 		reply.append(head);
 		if (subagents) reply.append(subagents.delivered);
-		reply.append(thought, steps.node);
+		reply.append(steps.node);
 		if (subagents) reply.append(subagents.node);
-		reply.append(firstReply, failure, deliveries.node);
+		// 插话后的回复段插在上一段之后，思考始终留在最后一段正文下方。
+		reply.append(firstReply, thought.node, failure, deliveries.node);
 		const changes = actions.turnChanges && window.flowerTurnChanges.card(actions.turnChanges);
 		if (changes) reply.append(changes.node);
 		// 最近一次压缩落在本轮之前或之后时显示分隔，注明自动还是手动；早期检查点不区分。
@@ -1148,9 +1266,8 @@ window.agentUI = (() => {
 				if (status.textContent !== label) status.textContent = label;
 				status.dataset.state = awaitingAnswer ? "awaiting-answer" : record.status;
 				status.toggleAttribute("data-thinking", waiting);
-				const reasoning = record.status === "running" && !awaitingAnswer && !record.text ? (record.reasoning ?? "") : "";
-				if (thought.textContent !== reasoning) thought.textContent = reasoning;
-				thought.hidden = !reasoning;
+				const reasoning = record.status === "running" && !awaitingAnswer ? (record.reasoning ?? "") : "";
+				thought.update(reasoning, record.thinking);
 				cancel.hidden = awaitingAnswer || !["queued", "running"].includes(record.status);
 				const unfinished =
 					["failed", "cancelled", "interrupted", "denied"].includes(record.status) && Boolean(record.input);
@@ -1167,9 +1284,13 @@ window.agentUI = (() => {
 				failure.hidden = !record.failure;
 				if (failure.textContent !== (record.failure ?? "")) failure.textContent = record.failure ?? "";
 				// 等待时只保留标题状态和可操作的问题。工具历史在真正收到结果后再显示。
+				// 已由子代理卡片展示的派发不再列为步骤，同一子代理只出现一次；模型的查看、停止等控制仍列出。
+				const dispatched = new Set(subagents ? actions.subagents.rows().map(({ toolCallId }) => toolCallId) : []);
+				const card = ({ toolName, toolCallId }) => toolName === "subagent" && dispatched.has(toolCallId);
 				steps.update(
-					(record.steps ?? []).filter(({ toolName, endedAt }) => toolName !== "ask_user_question" || endedAt),
+					(record.steps ?? []).filter((step) => !card(step) && (step.toolName !== "ask_user_question" || step.endedAt)),
 					record,
+					record.steps?.some((step) => card(step) && !step.endedAt) ? "等待子代理回报" : reasoning ? "正在思考" : undefined,
 				);
 				deliveries.update(record.artifacts ?? []);
 				subagents?.update(record);
@@ -1442,6 +1563,10 @@ window.agentUI = (() => {
 		const navigation = navigator && navigatorView(navigator, scroll, root, views);
 		let pending;
 		let unseen = false;
+		// 是否跟随输出贴底。由用户的滚动决定：往上翻立即停止，回到最底部再恢复。
+		// 不用「离底部多近」判断，否则刚开始往上滚时下一帧又被拉回底部。
+		let stick = true;
+		let lastTop = 0;
 		const distance = () => scroll.scrollHeight - scroll.clientHeight - scroll.scrollTop;
 		function syncBottom() {
 			const away = !scroll.hidden && distance() >= 65;
@@ -1452,7 +1577,25 @@ window.agentUI = (() => {
 			// 下方还有内容时底部渐隐，贴底时不遮挡最后一行。
 			scroll.toggleAttribute("data-more", !scroll.hidden && distance() > 1);
 		}
-		scroll.addEventListener("scroll", syncBottom, { passive: true });
+		scroll.addEventListener(
+			"scroll",
+			() => {
+				// 先看是否到底：内容收起导致位置被压回底部时仍算贴底。滚轮、键盘、拖动滚动条往上都会让位置变小。
+				if (distance() < 4) stick = true;
+				else if (scroll.scrollTop < lastTop - 1) stick = false;
+				lastTop = scroll.scrollTop;
+				syncBottom();
+			},
+			{ passive: true },
+		);
+		// 滚轮往上在滚动真正发生前就停止跟随，避免这一帧的输出又把位置拉回底部。
+		scroll.addEventListener(
+			"wheel",
+			(event) => {
+				if (event.deltaY < 0) stick = false;
+			},
+			{ passive: true },
+		);
 		bottom.addEventListener("click", () => {
 			const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
 			scroll.scrollTo({ top: scroll.scrollHeight, behavior: reduced ? "auto" : "smooth" });
@@ -1460,12 +1603,13 @@ window.agentUI = (() => {
 		return {
 			/** 切换会话前记住旧会话的位置。@param {string} [previous] 旧会话 @param {string} [next] 新会话 @returns {void} */
 			reset(previous, next) {
-				if (previous && views.size) positions.set(previous, { offset: scroll.scrollTop, atBottom: distance() < 65 });
+				if (previous && views.size) positions.set(previous, { offset: scroll.scrollTop, atBottom: stick });
 				for (const view of views.values()) view.dispose();
 				root.replaceChildren();
 				views.clear();
 				scroll.scrollTop = 0;
 				pending = next ? positions.get(next) : undefined;
+				stick = pending?.atBottom ?? true;
 				unseen = false;
 				navigation?.reset();
 			},
@@ -1474,7 +1618,7 @@ window.agentUI = (() => {
 				const offset = scroll.scrollTop;
 				const height = scroll.scrollHeight;
 				const overflow = height - scroll.clientHeight;
-				const follow = forceFollow || overflow <= 0 || (offset > 0 && overflow - offset < 65);
+				const follow = forceFollow || overflow <= 0 || (offset > 0 && stick);
 				let cursor = root.firstElementChild;
 				const list = [...records];
 				for (const record of list) {
@@ -1489,9 +1633,12 @@ window.agentUI = (() => {
 					const max = scroll.scrollHeight - scroll.clientHeight;
 					scroll.scrollTop = pending.atBottom ? scroll.scrollHeight : Math.min(pending.offset, max);
 					pending = undefined;
-				} else {
-					if (!follow && scroll.scrollHeight > height) unseen = true;
-					scroll.scrollTop = follow ? scroll.scrollHeight : offset;
+				} else if (follow) {
+					scroll.scrollTop = scroll.scrollHeight;
+				} else if (scroll.scrollHeight > height) {
+					// 不跟随时不改写滚动位置：输出追加在下方，阅读位置本来就不变；
+					// 逐帧写回同一位置会打断滚轮的平滑滚动，流式输出时上下滚动就会发涩。
+					unseen = true;
 				}
 				syncBottom();
 				navigation?.update(list);
@@ -1506,6 +1653,7 @@ window.agentUI = (() => {
 				const view = views.get(requestId);
 				if (!view) return false;
 				pending = undefined;
+				stick = false;
 				scrollToTurn(scroll, view.node);
 				flashTurn(view.node, query);
 				return true;
@@ -1518,7 +1666,9 @@ window.agentUI = (() => {
 		bindComposer,
 		thread,
 		toolSteps,
+		thinking,
 		stepProgress,
+		duration,
 		inputRecall,
 		navigatorTurn,
 		turnPreview,

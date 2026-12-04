@@ -926,8 +926,12 @@ export function launchWorkbench() {
 				if (added || type === "started" || type === "terminal") announce();
 			},
 			onReasoning(frame) {
-				if (host !== instance || !workbench.sessions.some(({ id }) => id === frame.sessionId)) return;
-				send({ kind: "reasoning", ...frame });
+				if (host !== instance) return;
+				// 子会话不在侧栏，按活动子请求核对归属后带上父会话，交给父会话的子代理卡片与右栏记录。
+				const active = activeRequests.get(frame.requestId);
+				const parent = active?.session === frame.sessionId ? active.parent : undefined;
+				if (!parent && !workbench.sessions.some(({ id }) => id === frame.sessionId)) return;
+				send({ kind: "reasoning", ...frame, ...(parent && { parent: { sessionId: parent, childId: frame.sessionId } }) });
 			},
 			onExit() {
 				if (host !== instance) return;
