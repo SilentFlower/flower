@@ -1,0 +1,43 @@
+{
+  "id": "desktop-mcp-permissions",
+  "name": "desktop-mcp-permissions",
+  "title": "Desktop MCP 接入与工具权限规则",
+  "description": "",
+  "status": "completed",
+  "dev_type": null,
+  "scope": null,
+  "package": "flower-desktop",
+  "priority": "P2",
+  "creator": "silentflower",
+  "assignee": "silentflower",
+  "createdAt": "2026-12-04",
+  "completedAt": "2026-12-04",
+  "closeout": {
+    "status": "closed",
+    "closedAt": "2026-12-04T06:44:16Z",
+    "blockers": []
+  },
+  "branch": null,
+  "base_branch": "main",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [],
+  "parent": "12-04-desktop-general-agent",
+  "relatedFiles": [],
+  "notes": "",
+  "meta": {},
+  "progress": {
+    "updatedAt": "2026-12-04T14:44:16+08:00",
+    "completedSteps": [
+      "权限引擎与通用审批卡",
+      "MCP 管理器、OAuth、预设、导入与工作区信任",
+      "MCP 与权限规则设置页",
+      "Check-All 修复与 Windows 实机验收"
+    ],
+    "partialStep": null,
+    "nextStep": "启动兄弟子任务 12-04-desktop-edit-command-tools（编辑与命令工具）",
+    "notes": ""
+  }
+}
