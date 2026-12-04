@@ -29,6 +29,21 @@ export function describeToolCall(toolName, args, attachmentName) {
 		return shortPath(path.replaceAll("\\", "/"));
 	};
 	if (toolName === "subagent") return describeSubagent(args, field);
+	if (toolName === "run_command") {
+		const command = field(args.command)?.replace(/\s+/g, " ");
+		if (!command) return undefined;
+		const shown = Array.from(command).length > 120 ? `${Array.from(command).slice(0, 119).join("")}…` : command;
+		return args.background === true ? `后台：${shown}` : shown;
+	}
+	if (toolName === "command_job") return describeCommandJob(args, field);
+	if (toolName === "search_files" || toolName === "find_files") {
+		const pattern = field(args.pattern);
+		const scope = [field(args.path), field(args.glob)].filter(Boolean).map(display).join(" · ");
+		return (
+			pattern &&
+			(scope ? `${Array.from(pattern).slice(0, 80).join("")} · ${scope}` : Array.from(pattern).slice(0, 80).join(""))
+		);
+	}
 	if (toolName === "list_workspace") {
 		const directory = field(args.directory);
 		return !directory || directory === "." ? "工作区" : display(directory);
@@ -37,6 +52,20 @@ export function describeToolCall(toolName, args, attachmentName) {
 	const target = display(field(args.path));
 	const sheet = toolName === "analyze_excel" ? field(args.sheet) : undefined;
 	return target && sheet ? `${target} · ${sheet}` : target;
+}
+
+/**
+ * 命令管理工具的展示目标：写明动作与命令编号。
+ * @param {object} args 模型给出的参数
+ * @param {(value: unknown) => string | undefined} field 读取非空字符串
+ * @returns {string | undefined} 展示目标
+ */
+function describeCommandJob(args, field) {
+	const id = field(args.id) ?? "";
+	if (args.action === "list") return "查看命令";
+	if (args.action === "read") return `读取命令输出 ${id}`.trim();
+	if (args.action === "stop") return `停止命令 ${id}`.trim();
+	return undefined;
 }
 
 const subagentActions = {

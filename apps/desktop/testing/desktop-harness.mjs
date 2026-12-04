@@ -32,6 +32,7 @@ export async function launchDesktop(root, { version = "test" } = {}) {
 	}
 	const prompts = [];
 	let sender;
+	let mainWindow;
 	let selectedPath;
 	let savePath;
 	let dialogAnswer = 0;
@@ -74,6 +75,7 @@ export async function launchDesktop(root, { version = "test" } = {}) {
 			getNormalBounds = () => ({ x: 0, y: 0, width: 1282, height: 801 });
 			loadFile(path) {
 				sender = this.webContents;
+				mainWindow = this;
 				sender.mainFrame = { url: pathToFileURL(path).href };
 				sender.emit("dom-ready");
 			}
@@ -209,6 +211,10 @@ export async function launchDesktop(root, { version = "test" } = {}) {
 				if (Date.now() > deadline) throw new Error("等待工作台状态超时");
 				await delay(20);
 			}
+		},
+		/** 模拟用户关闭主窗口；有未完成任务时 Main 会弹出关闭确认，答案用 confirm 预设。 */
+		requestClose() {
+			mainWindow.emit("close", { preventDefault() {} });
 		},
 		/** 向 Main 注入一帧工作进程消息，用于构造真实运行难以触发的时序（如停止后仍未结束的子代理）。 */
 		injectWorkerMessage(frame) {

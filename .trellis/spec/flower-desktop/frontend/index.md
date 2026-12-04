@@ -9,7 +9,7 @@
 | 层 | 位置 | 职责 |
 |---|---|---|
 | Main | `workbench/main.mjs` | 窗口、原生菜单与通知、preload IPC 处理器；逐项复核发送窗口、当前会话、请求归属与工作区路径 |
-| Host | `workbench/runtime-host.mjs` | 管理 worker 子进程，转发事件、模型流、工具审批（`approval`）与 MCP 请求（`mcp-tools` / `mcp-call`） |
+| Host | `workbench/runtime-host.mjs` | 管理 worker 子进程，转发事件、模型流、工具审批（`approval`）、MCP 请求（`mcp-tools` / `mcp-call`）与命令请求（`shell` / `shell-job`） |
 | Worker | `workbench/worker.mjs` | 装配共享运行时、工作区工具与附件读取；推理预览等瞬时信息在此旁路 |
 | Renderer | `workbench/renderer.js`、`workbench/ui/*.js` | 界面与交互；组件目录见 [workbench/ui/README.md](../../../../apps/desktop/workbench/ui/README.md) |
 
@@ -23,7 +23,7 @@
 |-------|------|
 | [开源发版与自动更新](./public-release.md) | GitHub Actions 触发条件、三端制品、签名与公证、稳定频道投放和失败恢复 |
 | [Windows Verification](./windows-verification.md) | Playwright `_electron` 实机验收脚本：私有桌面运行、主进程替身、收尾与超时、前台焦点的限制 |
-| [Workbench Contracts](./workbench-contracts.md) | 回复路径核对 IPC、推理档位「关闭思考」的请求字段映射、本机排队消息与插话、侧边追问会话、@ 补全文件清单、正文搜索与中断恢复、删除会话先确认、全局指令与 FLOWER.md、交付卡片元信息、会话自动标题与用 AI 重命名、子代理接入（子会话授权与存储、审批路由、删除回收、卡片节点复用、右栏原位归并）、推理预览与思考时间线（`detail`、`parent` 转发、历史 `thoughts`）、工具权限与 MCP（四档裁决、`approval` 帧、规则与会话允许、MCP 管理器与 OAuth） |
+| [Workbench Contracts](./workbench-contracts.md) | 回复路径核对 IPC、推理档位「关闭思考」的请求字段映射、本机排队消息与插话、侧边追问会话、@ 补全文件清单、正文搜索与中断恢复、删除会话先确认、全局指令与 FLOWER.md、交付卡片元信息、会话自动标题与用 AI 重命名、子代理接入（子会话授权与存储、审批路由、删除回收、卡片节点复用、右栏原位归并）、推理预览与思考时间线（`detail`、`parent` 转发、历史 `thoughts`）、工具权限与 MCP（四档裁决、`approval` 帧、规则与会话允许、MCP 管理器与 OAuth）、工作区编辑与命令工具（路径与审批、撤销账本、命令执行与收尾、搜索匹配线程） |
 
 > 共享运行时的事件持久化契约见 [agent-runtime backend spec](../../agent-runtime/backend/index.md)。
 
@@ -48,6 +48,8 @@
 - 根目录 `npm run typecheck`（`tsc --build --noEmit`）要在根 `npm run build` 之后运行：被引用项目的产物过期时，`--noEmit` 无法重建它们，会报 `TS6310 Referenced project … may not disable emit`。
 - 改动运行中发送、关窗确认等交互后，复查依赖旧行为的 Windows 脚本：运行中再发消息返回本机队列项 `{ queued }`（没有 `requestId`），要用 `removeQueueItem` 移除；有未完成任务时 `app.close()` 会弹原生确认框，脚本须桩 `dialog.showMessageBox`，否则在私有桌面里无限等待。`verify-write-permission-windows.mjs` 曾因这两处在第二档后挂住。
 - `testing/desktop-harness.mjs` 的 `state(predicate)` 同步调用判断函数；传入异步函数时返回的 Promise 恒为真，等于不等待。需要等待异步条件时自行轮询。
+- 测试关窗确认用 `desktop.requestClose()`，先用 `desktop.confirm(1)` 选「取消」：替身窗口没有 `close()`，选「仍然关闭」会在 Main 中抛错。
+- 子代理的父会话记录（`status`、`result`）由运行时在子会话 `terminal` 事件之后才提交，并且不另发事件。测试读取 `api.subagents` 前，用 `until` 等它反映终态，否则在整套测试并发时偶发读到旧值。
 - 会话区等跟随输出的滚动容器，不跟随时不要每帧写回 `scrollTop`（即使值不变）：Chromium 中任何程序设置滚动位置都会打断正在进行的平滑滚动，流式输出时滚轮每格只动一帧。跟随由用户操作决定：`wheel` 向上或 `scroll` 位置变小即停止，回到最底部（离底 < 4 像素）才恢复；不要用「离底部 65 像素内」判断，刚开始往上滚时下一帧会被拉回底部。
 - 回复（`.assistant-message`）是网格布局。其中含不换行文字的子元素（思考预览、折叠的执行过程、子代理卡片）要设 `min-width: 0`：百分比宽度在求最小内容宽度时不生效，一行很长的英文推理或子代理标题会把会话区撑出横向滚动条。
 - 浏览器夹具或源码直接启动时，`marked` 从仓根异步加载，首屏贴底后回复由纯文本重排变高，滚动停在离底部数千像素处且「回到底部」不出现；核对贴底、当前轮次等依赖滚动位置的行为前先显式滚到底部。正式包从应用本地 `node_modules` 同步加载，不受影响，不要据此改动阅读位置逻辑。

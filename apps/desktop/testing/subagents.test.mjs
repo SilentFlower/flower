@@ -148,15 +148,17 @@ test("前台子代理沿父会话授权、按角色收窄工具，结果回到�
 	const state = await api.state();
 	assert.ok(state.sessions.every(({ id }) => !children.some(({ childId }) => childId === id)));
 
-	// 主会话带子代理、提问与写报告工具；子代理只读、无提问，也不能再派子代理。
+	// 主会话带子代理、提问、编辑与命令工具；调研、核对子代理只读（可查看命令输出）、无提问，也不能再派子代理。
 	const parentIndex = calls.findIndex(({ system }) => !system.includes(childMarker));
-	assert.ok(tools(parentIndex).includes("subagent"));
-	assert.ok(tools(parentIndex).includes("ask_user_question"));
+	for (const name of ["subagent", "ask_user_question", "edit_file", "write_file", "run_command", "command_job"])
+		assert.ok(tools(parentIndex).includes(name), name);
 	const childIndexes = calls.flatMap(({ system }, index) => (system.includes(childMarker) ? [index] : []));
 	assert.equal(childIndexes.length, 4);
 	for (const index of childIndexes) {
-		assert.ok(tools(index).includes("read_text_file"));
-		for (const name of ["write_report", "ask_user_question", "subagent"]) assert.ok(!tools(index).includes(name));
+		for (const name of ["read_text_file", "search_files", "find_files", "list_workspace", "command_job"])
+			assert.ok(tools(index).includes(name), name);
+		for (const name of ["write_report", "edit_file", "write_file", "run_command", "ask_user_question", "subagent"])
+			assert.ok(!tools(index).includes(name), name);
 	}
 	assert.ok(calls.some(({ system }) => system.includes("你的角色是调研")));
 	assert.ok(calls.some(({ system }) => system.includes("你的角色是核对")));
@@ -170,12 +172,15 @@ test("前台子代理沿父会话授权、按角色收窄工具，结果回到�
 	const side = await api.submitSideChat(session, "追问一下");
 	await desktop.event((event) => event.requestId === side.requestId && event.type === "terminal");
 	const sideIndex = calls.findIndex(({ system }) => system.includes("当前是侧边追问"));
-	assert.ok(!tools(sideIndex).includes("subagent"));
+	// 侧边追问只读取和搜索，没有子代理、编辑与命令工具。
+	for (const name of ["subagent", "edit_file", "write_file", "run_command", "command_job"])
+		assert.ok(!tools(sideIndex).includes(name), name);
+	assert.ok(tools(sideIndex).includes("search_files"));
 });
 
 test("后台执行子代理按父会话方式审批写入并计入派发轮，空闲时提醒，下次请求带入结果", { timeout: 40000 }, async (t) => {
 	const finish = deferred();
-	const { desktop, calls, session, workspace } = await setup(
+	const { desktop, calls, session, workspace, tools } = await setup(
 		t,
 		"flower-subagent-back-",
 		async ({ system, last, messages }) => {
@@ -211,6 +216,10 @@ test("后台执行子代理按父会话方式审批写入并计入派发轮，�
 	assert.equal((await api.state()).sessions.find(({ id }) => id === session).indicator, "approval");
 	assert.equal(await api.decideApproval(approval.id, "once"), true);
 	await until(() => calls.some(({ system, last }) => system.includes(childMarker) && last.role === "tool"));
+	// 执行子代理拿到编辑与命令工具，按父会话的权限审批。
+	const workerIndex = calls.findIndex(({ system }) => system.includes("你的角色是执行"));
+	for (const name of ["edit_file", "write_file", "run_command", "write_report"])
+		assert.ok(tools(workerIndex).includes(name), name);
 
 	// 子代理运行期间：父会话照常收发消息，修订与改权限被拒，后台任务列出该子代理。
 	const plain = await api.submit(session, "普通追问");
@@ -236,6 +245,8 @@ test("后台执行子代理按父会话方式审批写入并计入派发轮，�
 	finish.resolve();
 	await desktop.event((event) => event.sessionId === child.childId && event.type === "terminal");
 	await desktop.state((state) => state.sessions.find(({ id }) => id === session).indicator === "done");
+	// 父会话的子代理记录在子会话终态之后才写入，等它反映终态再核对。
+	await until(async () => (await api.subagents(session))[0]?.status === "succeeded");
 	const done = (await api.subagents(session))[0];
 	assert.deepEqual([done.status, done.delivered, done.result], ["succeeded", false, "报告已生成。"]);
 	assert.equal((await api.backgroundTasks()).find(({ id }) => id === child.childId).status, "succeeded");
@@ -335,6 +346,8 @@ test("子代理插话、停止、续跑与重启中断；删除父会话时停�
 	const mark = desktop.updates.length;
 	await api.controlSubagent(session, { action: "resume", childId: b, message: "继续完成" });
 	assert.equal((await childTerminal(b, mark)).status, "succeeded");
+	// 运行时在子会话终态事件之后才提交父会话的子代理记录（不另发事件），等记录写入后再核对结果。
+	await until(async () => (await record(b))?.status === "succeeded");
 	assert.equal((await record(b)).result, "续跑完成");
 
 	const c = await dispatch("长任务C");

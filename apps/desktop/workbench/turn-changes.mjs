@@ -1,16 +1,23 @@
-import { randomUUID } from "node:crypto";
-import { readdir } from "node:fs/promises";
-import { join } from "node:path";
+import { createHash, randomUUID } from "node:crypto";
+import { lstat, mkdir, readdir, readFile, rename, rm, rmdir, writeFile } from "node:fs/promises";
+import { basename, dirname, isAbsolute, join } from "node:path";
+import { replaceContent, textFileLimit } from "./file-tools.mjs";
 import { readJson, writeJson } from "./storage.mjs";
 import {
 	checkRoot,
 	inspectGeneratedOutputs,
 	isGeneratedOutput,
+	isWorkspacePath,
 	undoGeneratedOutputs,
 	validOutputReceipt,
 } from "./workspace.mjs";
 
 const uid = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/;
+/** 单个文件快照上限，超过的改动记为不可撤销。 */
+export const snapshotLimit = 10 * 1024 * 1024;
+const digest = (bytes) => createHash("sha256").update(bytes).digest("hex");
+// 同一请求里同一文件只有一条记录；Windows 本机路径不区分大小写。
+const fileKey = (path) => digest(process.platform === "win32" && !/^\\\\wsl/i.test(path) ? path.toLowerCase() : path);
 
 function sessionLedger(directory, session) {
 	if (typeof session !== "string" || !uid.test(session)) throw new Error("文件变更的会话无效。");
@@ -97,8 +104,157 @@ export async function recordedTurnChangeIds(directory, session) {
 	return new Set(entries.filter((entry) => entry.isDirectory() && uid.test(entry.name)).map(({ name }) => name));
 }
 
+/**
+ * 编辑或写入工具改动文件前登记：同一请求第一次改这个文件时保存原内容快照，之后只更新改动后的摘要。
+ * @param directory 本机工作台的会话存储目录
+ * @param workspace 运行时绑定的授权工作区
+ * @param session 所属会话 ID
+ * @param requestId 所属请求 ID
+ * @param change 目标绝对路径 path、展示路径 file 与原内容 before（新文件为空）
+ * @returns 供 finishFileChange 与 discardFileChange 使用的登记项
+ */
+export async function beginFileChange(directory, workspace, session, requestId, { path, file, before }) {
+	if (typeof path !== "string" || !isAbsolute(path) || typeof file !== "string") throw new Error("文件变更的路径无效。");
+	const folder = requestLedger(directory, session, requestId);
+	const key = fileKey(path);
+	const recordPath = join(folder, "files", `${key}.json`);
+	const saved = await readJson(recordPath);
+	if (saved) {
+		if (saved.workspaceId !== workspace.id || fileKey(saved.path) !== key)
+			throw new Error("文件变更记录与当前工作区不符。");
+		return { recordPath, record: saved, created: false };
+	}
+	const record = { kind: before ? "edit" : "create", workspaceId: workspace.id, path, file, createdAt: Date.now() };
+	let snapshot;
+	if (before && before.length <= snapshotLimit) {
+		snapshot = join(folder, "snapshots", `${key}.bin`);
+		await mkdir(dirname(snapshot), { recursive: true, mode: 0o700 });
+		// 快照先于写入落盘，写入后崩溃也能恢复原内容。
+		await writeFile(snapshot, before, { mode: 0o600, flush: true });
+		record.before = { snapshot: `${key}.bin`, sha256: digest(before), size: before.length };
+	} else if (before) record.before = { size: before.length };
+	record.undoable = !before || Boolean(snapshot);
+	await writeJson(recordPath, record);
+	return { recordPath, record, created: true, snapshot };
+}
+
+/**
+ * 写入成功后记录改动后的内容摘要，撤销时据此判断文件是否又被改过。
+ * @param entry beginFileChange 的登记项
+ * @param after 写入的内容
+ * @returns 落盘完成的 Promise
+ */
+export async function finishFileChange(entry, after) {
+	entry.record = { ...entry.record, after: { sha256: digest(after), size: after.length } };
+	await writeJson(entry.recordPath, entry.record);
+}
+
+/**
+ * 写入失败时撤回本次新建的登记，已有记录保持不变（原子替换失败时文件仍是上次的内容）。
+ * @param entry beginFileChange 的登记项
+ * @returns 清理完成的 Promise
+ */
+export async function discardFileChange(entry) {
+	if (!entry.created) return;
+	await rm(entry.recordPath, { force: true });
+	if (entry.snapshot) await rm(entry.snapshot, { force: true });
+}
+
+async function fileRecords(folder, workspace) {
+	const records = [];
+	for (const entry of await ledgerEntries(join(folder, "files"))) {
+		if (!entry.isFile() || !/^[a-f\d]{64}\.json$/.test(entry.name)) continue;
+		const path = join(folder, "files", entry.name);
+		const record = await readJson(path);
+		if (!record) continue;
+		if (
+			record.workspaceId !== workspace.id ||
+			!["edit", "create"].includes(record.kind) ||
+			typeof record.path !== "string" ||
+			!isAbsolute(record.path) ||
+			typeof record.file !== "string" ||
+			entry.name !== `${fileKey(record.path)}.json` ||
+			(record.before?.snapshot !== undefined && record.before.snapshot !== `${fileKey(record.path)}.bin`)
+		) {
+			throw new Error("文件变更记录与当前工作区不符。");
+		}
+		records.push({ path, record });
+	}
+	return records.sort((left, right) => left.record.createdAt - right.record.createdAt);
+}
+
+async function currentFile(path) {
+	let info;
+	try {
+		info = await lstat(path);
+	} catch (error) {
+		if (error.code === "ENOENT" || error.code === "ENOTDIR") return { missing: true };
+		throw error;
+	}
+	if (!info.isFile() || info.size > textFileLimit) return { info };
+	return { info, bytes: await readFile(path) };
+}
+
+/**
+ * 核对文件记录的当前状态：内容与改动后一致才可撤销；之后被手动修改的保留现状。
+ * @param record 文件变更记录
+ * @returns 状态，可撤销时带当前内容
+ */
+async function inspectFileChange(record) {
+	const recoveryPath = record.recovery;
+	if (record.undoneAt) return { status: "undone", recoveryPath };
+	const current = await currentFile(record.path);
+	const sha = current.bytes && digest(current.bytes);
+	// 撤销做到一半中断（已登记恢复位置但未标记完成）：内容已回到原状即视为已撤销。
+	if (recoveryPath && (record.kind === "create" ? current.missing : sha === record.before?.sha256))
+		return { status: "undone", recoveryPath };
+	if (current.missing) return { status: "missing" };
+	if (!record.after || sha !== record.after.sha256) return { status: "changed" };
+	if (!record.undoable) return { status: "irreversible" };
+	return { status: "ready", current };
+}
+
+/**
+ * 撤销一个文件：改动后的内容先存进恢复目录，修改的文件写回快照，新建的文件移入恢复目录。
+ * @param root 工作区实际根目录
+ * @param folder 请求账本目录
+ * @param record 文件变更记录
+ * @param current 核对时读到的当前内容
+ * @param recoveryPath 恢复位置（工作区相对路径）
+ * @returns 撤销后的状态
+ */
+async function undoFileChange(root, folder, record, current, recoveryPath) {
+	const backup = join(root, ...recoveryPath.split("/"));
+	await mkdir(dirname(backup), { recursive: true, mode: 0o700 });
+	try {
+		if (record.kind === "create") {
+			try {
+				await rename(record.path, backup);
+			} catch (error) {
+				// 工作区外的文件可能在另一个磁盘上，无法直接移动。
+				if (error.code !== "EXDEV") throw error;
+				await writeFile(backup, current.bytes, { flag: "wx", mode: 0o600 });
+				await rm(record.path);
+			}
+			return { status: "undone", recoveryPath };
+		}
+		const snapshot = await readFile(join(folder, "snapshots", record.before.snapshot));
+		if (digest(snapshot) !== record.before.sha256) return { status: "changed" };
+		await writeFile(backup, current.bytes, { flag: "wx", mode: 0o600 });
+		// 保存恢复副本期间文件仍可能被改动，写回前再核对一次。
+		const latest = await currentFile(record.path);
+		if (!latest.bytes || digest(latest.bytes) !== record.after.sha256) return { status: "changed" };
+		await replaceContent(record.path, snapshot, latest.info.mode);
+		return { status: "undone", recoveryPath };
+	} catch (error) {
+		// 被其他程序占用（如开发服务器、编辑器）时保留现状，稍后可重试。
+		if (["EACCES", "EBUSY", "EPERM"].includes(error.code)) return { status: "locked" };
+		throw error;
+	}
+}
+
 async function changeFiles(directory, workspace, session, requestId, artifacts, allowed) {
-	await checkRoot(workspace);
+	const root = await checkRoot(workspace);
 	const groups = await recordedGroups(directory, workspace, session, requestId);
 	const files = new Map();
 	let undone = 0;
@@ -123,6 +279,39 @@ async function changeFiles(directory, workspace, session, requestId, artifacts, 
 			files.set(path, recoveryPath ? { path, status, recoveryPath } : { path, status });
 		}
 	}
+	const folder = requestLedger(directory, session, requestId);
+	// 本次撤销的文件共用一个恢复目录，工作区外的文件放在其中的「工作区外」下。
+	let recovery;
+	const taken = new Set();
+	for (const { path: ledgerPath, record } of await fileRecords(folder, workspace)) {
+		let result = await inspectFileChange(record);
+		if (result.status === "ready" && (allowed === true || allowed?.has(record.file))) {
+			if (!recovery) {
+				recovery = `.flower-撤销-${randomUUID()}`;
+				await mkdir(join(root, recovery), { mode: 0o700 });
+			}
+			let name = isWorkspacePath(workspace, record.path) ? record.file : `工作区外/${basename(record.path)}`;
+			for (let index = 2; taken.has(name.toLowerCase()); index++)
+				name = name.replace(/(?:-\d+)?(\.[^./]*)?$/, `-${index}$1`);
+			taken.add(name.toLowerCase());
+			const recoveryPath = `${recovery}/${name}`;
+			await writeJson(ledgerPath, { ...record, recovery: recoveryPath });
+			result = await undoFileChange(root, folder, record, result.current, recoveryPath);
+			if (result.status === "undone") {
+				undone++;
+				await writeJson(ledgerPath, { ...record, recovery: recoveryPath, undoneAt: Date.now() });
+			} else await writeJson(ledgerPath, record);
+		}
+		files.set(record.file, {
+			path: record.file,
+			kind: record.kind,
+			status: result.status,
+			...(result.recoveryPath && { recoveryPath: result.recoveryPath }),
+			...(!isWorkspacePath(workspace, record.path) && { outside: true }),
+		});
+	}
+	// 一个文件也没撤销时不留下空的恢复目录。
+	if (recovery) await rmdir(join(root, recovery)).catch(() => {});
 	return { files: [...files.values()], undone };
 }
 

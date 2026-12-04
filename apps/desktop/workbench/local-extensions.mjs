@@ -4,7 +4,7 @@ import { lstat, open } from "node:fs/promises";
 import { extname, isAbsolute, join } from "node:path";
 import { parseDocument } from "yaml";
 import { writeJson } from "./storage.mjs";
-import { checkRoot, workspaceTools } from "./workspace.mjs";
+import { checkRoot, readWorkspaceText } from "./workspace.mjs";
 
 const packageLimit = 16 * 1024;
 const storeLimit = 2 * 1024 * 1024;
@@ -265,10 +265,8 @@ export function createLocalExtensions(directory) {
 		if (typeof path !== "string" || !path.trim() || path.length > 1024)
 			throw new Error("请输入工作区内的相对文本文件路径。");
 		const { action, contains, caseSensitive, maxMatches } = manifest;
-		// 与普通 Agent 读取使用同一路径和文件大小校验，扩展无权扩大文件访问范围。
-		const readText = workspaceTools(workspace, () => "deny").find(({ name }) => name === "read_text_file");
-		const data = await readText.execute(undefined, { path }, signal);
-		const source = data.content[0].text;
+		// 只读工作区内的常见文本文件，扩展无权扩大文件访问范围。
+		const source = await readWorkspaceText(workspace, path, signal);
 		const lines = source === "" ? [] : source.replace(/(?:\r\n|\r|\n)$/, "").split(/\r\n|\r|\n/);
 		const keyword = caseSensitive ? contains : contains.toLowerCase();
 		const matches = [];

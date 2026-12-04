@@ -12,6 +12,7 @@
 		failed: "失败",
 		denied: "已拒绝",
 		cancelled: "已取消",
+		stopped: "已停止",
 		interrupted: "已中断",
 		missed: "已错过",
 		timed_out: "已超时",
@@ -53,11 +54,14 @@
 			item.dataset.task = task.id;
 			const body = element("div", "background-copy");
 			const controls = element("div", "background-actions");
-			// 后台子代理行以角色和任务命名，点击回到父会话并在右栏打开该子代理。
+			// 后台子代理行以角色和任务命名，点击回到父会话并在右栏打开该子代理；后台命令行以命令命名。
 			const subagent = task.kind === "subagent";
+			const command = task.kind === "shell";
 			const label = subagent
 				? `${window.flowerSubagents.roleName(task.role)}子代理 · ${task.input}`
-				: task.title || task.input;
+				: command
+					? `命令 · ${task.input}`
+					: task.title || task.input;
 			const open = task.session
 				? button(
 						label,
@@ -74,24 +78,26 @@
 					)
 				: element("strong", "", label);
 			const state = element("span", "background-state", labels[task.status] ?? task.status);
-			const details = element("small", "", subagent ? `${task.title} · ${task.workspace}` : task.workspace);
+			const details = element("small", "", subagent || command ? `${task.title} · ${task.workspace}` : task.workspace);
 			if (task.path) details.title = task.path;
 			if (task.at) {
 				const time = new Date(task.at);
 				if (Number.isFinite(time.getTime())) details.append(` · ${timestamp.format(time)}`);
 			}
 			body.append(open, details);
-			if (!subagent && task.input && task.title !== task.input) body.append(element("p", "", task.input));
+			if (!subagent && !command && task.input && task.title !== task.input) body.append(element("p", "", task.input));
 			if (task.progress && actions.has(task.status)) body.append(element("p", "", task.progress));
-			if (task.result) body.append(element("p", "background-result", task.result));
+			if (task.result)
+				body.append(element("p", command ? "background-result background-output" : "background-result", task.result));
 			controls.append(state);
 			if (task.cancellable && actions.has(task.status)) {
 				const cancel = button(
-					"取消",
+					command ? "停止" : "取消",
 					async () => {
 						cancel.disabled = true;
 						try {
 							if (task.automation) await host.cancelAutomation(task.id);
+							else if (command) await host.stopShellJob(task.session, task.id);
 							else await host.cancelBackgroundTask(task.session, task.id);
 							refreshSoon();
 						} catch {
@@ -101,7 +107,7 @@
 					},
 					"quiet",
 				);
-				cancel.setAttribute("aria-label", `取消任务：${task.title || task.input}`);
+				cancel.setAttribute("aria-label", command ? `停止命令：${task.input}` : `取消任务：${task.title || task.input}`);
 				controls.append(cancel);
 			}
 			item.append(body, controls);

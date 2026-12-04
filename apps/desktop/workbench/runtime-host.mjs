@@ -22,6 +22,8 @@ export function createRuntimeHost({
 	requestQuestion,
 	mcpTools,
 	callMcp,
+	runShell,
+	shellJob,
 }) {
 	const env = Object.fromEntries(
 		Object.entries(process.env).filter(([key]) => /^(systemroot|windir|temp|tmp)$/i.test(key)),
@@ -35,7 +37,7 @@ export function createRuntimeHost({
 	const streams = new Map();
 	const approvals = new Map();
 	const questions = new Map();
-	// worker 发起、由 Main 完成的 MCP 请求，按帧 ID 保存取消控制。
+	// worker 发起、由 Main 完成的 MCP 与命令请求，按帧 ID 保存取消控制。
 	const hostCalls = new Map();
 	let closed = false;
 
@@ -95,7 +97,7 @@ export function createRuntimeHost({
 		hostCalls.set(frame.id, controller);
 		let message;
 		try {
-			if (!handler) throw new Error("当前应用不支持 MCP。");
+			if (!handler) throw new Error("当前应用不支持该操作。");
 			message = { result: await handler(frame, controller.signal) };
 		} catch (error) {
 			message = { error: error instanceof Error ? error.message : String(error) };
@@ -220,6 +222,12 @@ export function createRuntimeHost({
 				break;
 			case "mcp-call":
 				if (typeof frame.id === "string") void hostRequest(frame, "mcp-call-result", callMcp);
+				break;
+			case "shell":
+				if (typeof frame.id === "string") void hostRequest(frame, "shell-result", runShell);
+				break;
+			case "shell-job":
+				if (typeof frame.id === "string") void hostRequest(frame, "shell-job-result", shellJob);
 				break;
 			case "cancel-host-call":
 				hostCalls.get(frame.id)?.abort();

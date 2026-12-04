@@ -723,14 +723,20 @@ export function createMcpManager({ directory, safeStorage, openExternal, fetch, 
 			};
 			try {
 				if ((await authorizeMcp(provider, flow)) === "REDIRECT") {
-					await openExternal(authorizationUrl.href);
+					// 先登记回调再打开浏览器：已登录的身份服务会立即跳回，回调服务不缓存未登记的 state，早到的回调会被拒绝。
 					const state = await provider.state();
+					const answered = callback.waitForCallback(state);
+					// 打开浏览器失败时 finally 关闭回调服务会拒绝这个等待，先标记已处理。
+					answered.catch(() => {});
 					// 回调服务不接受取消信号，用 race 让取消和超时及时生效；创建时已取消则立即结束。
 					const aborted = new Promise((_, reject) => {
 						if (limit.aborted) reject(limit.reason);
 						else limit.addEventListener("abort", () => reject(limit.reason), { once: true });
 					});
-					const response = await Promise.race([callback.waitForCallback(state), aborted]);
+					// 登录完成后超时仍会触发，避免成为未处理的拒绝。
+					aborted.catch(() => {});
+					await Promise.race([openExternal(authorizationUrl.href), aborted]);
+					const response = await Promise.race([answered, aborted]);
 					await authorizeMcp(provider, {
 						...flow,
 						authorizationCode: response.code,

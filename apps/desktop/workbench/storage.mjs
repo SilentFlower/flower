@@ -29,7 +29,7 @@ export async function readJson(path) {
  * @param path 最终文件路径
  * @returns 原子替换完成的 Promise
  */
-async function replaceJson(temporary, path) {
+export async function replaceFile(temporary, path) {
 	for (let wait = 20; ; wait *= 2) {
 		try {
 			await rename(temporary, path);
@@ -52,7 +52,7 @@ export async function writeJson(path, value) {
 	const temporary = `${path}.${randomUUID()}.tmp`;
 	try {
 		await writeFile(temporary, JSON.stringify(value), { flag: "wx", mode: 0o600, flush: true });
-		await replaceJson(temporary, path);
+		await replaceFile(temporary, path);
 	} catch (error) {
 		await rm(temporary, { force: true });
 		throw error;

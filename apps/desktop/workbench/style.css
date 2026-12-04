@@ -556,6 +556,18 @@ summary:focus-visible {
 	white-space: pre-wrap;
 	overflow-wrap: anywhere;
 }
+/* 编辑审批的改动预览：「- 原内容 / + 新内容」，过长时在卡片内滚动。 */
+.approval-diff {
+	max-block-size: 220px;
+	margin: 0;
+	overflow: auto;
+	font:
+		12px / 1.5 ui-monospace,
+		Consolas,
+		monospace;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
 .approval-scope {
 	display: flex;
 	flex-wrap: wrap;

@@ -467,9 +467,9 @@ const thread = agentUI.thread(
 		},
 		turnChanges: {
 			inspect: (id) => ui.turnChanges(session, id),
-			undo: async (id) => {
+			undo: async (id, paths) => {
 				const selected = session;
-				const result = await ui.undoTurnChanges(selected, id);
+				const result = await ui.undoTurnChanges(selected, id, paths);
 				if (result?.undone) {
 					forgetMissingPaths(selected);
 					toast(`已撤销 ${result.undone} 个文件。`);
@@ -1377,7 +1377,8 @@ function syncWriteControls(next) {
 		: "";
 }
 
-const approvalTitles = { write: "生成文件", command: "运行命令", mcp: "调用 MCP 工具" };
+const approvalTitles = { read: "读取工作区外的文件", write: "生成文件", command: "运行命令", mcp: "调用 MCP 工具" };
+const operationTitles = { edit: "编辑文件", create: "新建文件", overwrite: "覆盖文件" };
 
 /**
  * 按类别填写审批卡：写入列出文件，命令显示全文与可记住的前缀，MCP 显示服务、工具和参数摘要。
@@ -1386,17 +1387,24 @@ const approvalTitles = { write: "生成文件", command: "运行命令", mcp: "�
 function renderApproval(pending) {
 	// 子代理的操作按父会话权限审批，标明来源；取消改为停止该子代理。
 	const role = pending.subagent && flowerSubagents.roleName(pending.subagent.role);
-	const action = approvalTitles[pending.category] ?? "继续";
+	const action = operationTitles[pending.operation] ?? approvalTitles[pending.category] ?? "继续";
 	by("write-approval-title").textContent = role ? `允许${role}子代理${action}？` : `允许${action}？`;
 	by("write-cancel-task").textContent = role ? "停止子代理" : "取消任务";
 	const rows = [["工作区", pending.workspace ?? ""]];
-	if (pending.category === "write") {
+	if (pending.category === "write" && pending.operation) {
+		rows.push(["文件", pending.file ?? ""]);
+		rows.push(["改动", `+${pending.added ?? 0} −${pending.removed ?? 0} 行`]);
+		if (pending.preview) rows.push(["预览", flowerUI.element("pre", "approval-diff", pending.preview)]);
+	} else if (pending.category === "write") {
 		rows.push(["输入文件", pending.input || "当前对话"]);
 		const files = flowerUI.element("ul");
 		files.append(...(pending.files ?? []).map((file) => flowerUI.element("li", "", file)));
 		rows.push(["将新建", files]);
+	} else if (pending.category === "read") {
+		rows.push(["位置", pending.file ?? ""]);
 	} else if (pending.category === "command") {
 		rows.push(["命令", flowerUI.element("code", "approval-command", pending.command ?? "")]);
+		if (pending.background) rows.push(["方式", "后台运行，之后可在右栏「后台任务」停止"]);
 	} else if (pending.category === "mcp") {
 		rows.push(["工具", `${pending.server ?? ""} · ${pending.mcpTool ?? ""}`]);
 		if (pending.args) rows.push(["参数", flowerUI.element("code", "approval-command", pending.args)]);
@@ -1422,11 +1430,16 @@ function renderApproval(pending) {
 		}),
 	);
 	redrawPrefix();
-	by("write-approval-limit").textContent = !pending.remember
-		? "此操作涉及工作区外或由多段命令组成，只能单次批准。"
-		: pending.category === "write"
-			? "「始终允许」后，此工作区内的写入不再询问。"
-			: "";
+	const limits = [
+		!pending.remember
+			? "此操作涉及工作区外或由多段命令组成，只能单次批准。"
+			: pending.category === "write"
+				? "「始终允许」后，此工作区内的写入不再询问。"
+				: "",
+		// 权限只是审批关口：命令获批后能做什么不受 Flower 限制，命令造成的改动也不能从变更卡撤销。
+		pending.category === "command" ? "命令获批后能做什么不受 Flower 限制，它造成的文件改动不能撤销。" : "",
+	];
+	by("write-approval-limit").textContent = limits.filter(Boolean).join(" ");
 }
 
 by("approval-scope").addEventListener("change", () => {
@@ -1542,7 +1555,10 @@ function applyEvent(record, event) {
 			break;
 		case "tool_result": {
 			const step = record.steps.find(({ toolCallId, endedAt }) => toolCallId === event.toolCallId && !endedAt);
-			if (step) Object.assign(step, { endedAt: event.at, isError: event.isError });
+			if (step) Object.assign(step, { endedAt: event.at, isError: event.isError, output: undefined });
+			// 命令结果第一行是「退出码 … · 用时 …」，与历史中的 note 一致。
+			if (step && event.toolName === "run_command" && typeof event.text?.[0] === "string")
+				step.note = event.text[0].split("\n", 1)[0].slice(0, 80);
 			break;
 		}
 		case "terminal":
@@ -1664,6 +1680,21 @@ function receive(event) {
 }
 
 /** 记录运行中请求的最新一句推理。只放在内存时间线，不随历史保存或复制。@param {{sessionId: string, requestId: string, text: string, parent?: object}} message 推理预览 @returns {void} */
+/**
+ * 运行中命令的最后几行输出，显示在该命令步骤下方；结果返回后清除。
+ * @param {{sessionId: string, toolCallId: string, tail: string}} message 实时输出
+ * @returns {void}
+ */
+function receiveToolOutput(message) {
+	for (const record of timelines.get(message.sessionId)?.requests.values() ?? []) {
+		const step = record.steps?.find(({ toolCallId, endedAt }) => toolCallId === message.toolCallId && !endedAt);
+		if (!step) continue;
+		step.output = message.tail;
+		if (message.sessionId === session) renderRequests();
+		return;
+	}
+}
+
 function receiveReasoning(message) {
 	if (message.parent) return receiveSubagentReasoning(message);
 	const { sessionId, requestId, text, detail } = message;
@@ -2423,6 +2454,7 @@ const unsubscribe = ui.subscribe((message) => {
 		automationSettings.refresh();
 	} else if (message.kind === "event") receive(message.event);
 	else if (message.kind === "reasoning") receiveReasoning(message);
+	else if (message.kind === "tool-output") receiveToolOutput(message);
 	else if (message.kind === "reply-menu" && menuSelection) {
 		const text = menuSelection;
 		menuSelection = undefined;

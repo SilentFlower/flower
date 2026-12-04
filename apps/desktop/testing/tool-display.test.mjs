@@ -29,6 +29,26 @@ test("子代理工具写明派发数量或标题，控制动作写明操作", ()
 	assert.equal(describeToolCall("subagent", { action: "unknown" }, names), undefined);
 });
 
+test("命令、搜索与命令管理写明内容，长命令截断", () => {
+	assert.equal(describeToolCall("run_command", { command: "npm   test\n -- --watch" }, names), "npm test -- --watch");
+	assert.equal(
+		describeToolCall("run_command", { command: "npm run dev", background: true }, names),
+		"后台：npm run dev",
+	);
+	const long = describeToolCall("run_command", { command: "x".repeat(200) }, names);
+	assert.equal(Array.from(long).length, 120);
+	assert.ok(long.endsWith("…"));
+	assert.equal(
+		describeToolCall("search_files", { pattern: "TODO", path: "src", glob: "*.ts" }, names),
+		"TODO · src · *.ts",
+	);
+	assert.equal(describeToolCall("find_files", { pattern: "*.md" }, names), "*.md");
+	assert.equal(describeToolCall("command_job", { action: "read", id: "1a2b3c4d" }, names), "读取命令输出 1a2b3c4d");
+	assert.equal(describeToolCall("command_job", { action: "stop", id: "1a2b3c4d" }, names), "停止命令 1a2b3c4d");
+	assert.equal(describeToolCall("command_job", { action: "list" }, names), "查看命令");
+	assert.equal(describeToolCall("edit_file", { path: "src/a.ts", edits: [] }, names), "src/a.ts");
+});
+
 test("长路径保留末尾文件名", () => {
 	const path = `${"目录/".repeat(60)}结果.md`;
 	const short = shortPath(path);

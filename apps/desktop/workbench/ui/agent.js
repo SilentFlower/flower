@@ -35,6 +35,13 @@ window.agentUI = (() => {
 		inspect_excel: ["正在检查", "已检查", "检查", "个工作簿"],
 		analyze_excel: ["正在分析", "已分析", "分析", "个工作簿"],
 		write_report: ["正在写入", "已写入", "写入", "份报告"],
+		search_files: ["正在搜索", "已搜索", "搜索", "次"],
+		find_files: ["正在查找", "已查找", "查找", "次"],
+		edit_file: ["正在编辑", "已编辑", "编辑", "个文件"],
+		write_file: ["正在写入", "已写入", "写入", "个文件"],
+		run_command: ["正在运行", "已运行", "运行", "条命令"],
+		// 命令管理的目标已写明动作，如「读取命令输出 1a2b3c4d」。
+		command_job: ["", "", "操作", "次命令"],
 		ask_user_question: ["提出问题", "已询问", "询问", "组问题"],
 		// 子代理步骤的目标已写明动作，如「派出 2 个子代理」「等待子代理」。
 		subagent: ["", "", "调用", "次子代理"],
@@ -889,8 +896,11 @@ window.agentUI = (() => {
 			.join("、");
 	}
 
+	// 目标不是文件路径的工具，展示时不按 / 截取最后一级。
+	const plainTargets = new Set(["run_command", "search_files", "find_files", "command_job", "subagent"]);
 	/** 展示用目标只保留最后一级，完整路径放在悬停提示。@param {object} step 工具步骤 @returns {string} 目标名 */
-	const targetName = ({ target }) => target?.split("/").at(-1) ?? "";
+	const targetName = ({ toolName, target }) =>
+		plainTargets.has(toolName) ? (target ?? "") : (target?.split("/").at(-1) ?? "");
 
 	/** 步骤的一句话，如「正在读取 notes.txt」，已结束的为「已读取 notes.txt」。@param {object} step 工具步骤 @returns {string} 文案 */
 	const stepProgress = (step) =>
@@ -966,14 +976,21 @@ window.agentUI = (() => {
 							const [step] = item.steps;
 							const what = element("span", "step-what", `${verb} ${targetName(step)}`.trim());
 							if (step.target) what.title = step.target;
+							// 命令步骤写明退出码与用时，运行中显示最后几行输出。
+							if (step.note) status.textContent = [status.textContent, step.note].filter(Boolean).join(" · ");
 							line.append(what, status);
+							if (step.output && state === "running") line.append(element("pre", "step-output", step.output));
 							return line;
 						}
 						// 多步一组：标题写数量与名称，展开列出完整路径。
 						const names = groupNames(item.steps).join("、");
 						const head = verb ? `${verb} ${item.steps.length} ${unit}：${names}` : names;
 						const paths = element("ul");
-						paths.append(...item.steps.map((step) => element("li", "", step.target || targetName(step))));
+						paths.append(
+							...item.steps.map((step) =>
+								element("li", "", [step.target || targetName(step), step.note].filter(Boolean).join(" — ")),
+							),
+						);
 						line.append(fold(index, [element("span", "step-what", head), status], paths));
 						return line;
 					}),

@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { lstat, rm, stat, writeFile } from "node:fs/promises";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
 	app,
@@ -44,6 +44,7 @@ import { contextMenuItems, replyMenuItems, revealLabel } from "./context-menu.mj
 import { conversationHtml, conversationMarkdown, exportSelectedSegments, exportTurns } from "./conversation-export.mjs";
 import { bundledUpdateChannel, createDesktopUpdater, electronReleaseFetch } from "./desktop-update.mjs";
 import { bundledMacUpdateChannel, createMacDesktopUpdater } from "./desktop-update-macos.mjs";
+import { displayPath } from "./file-tools.mjs";
 import { acceptedFirst, finishFirstIntent, recoverFirstSessions, saveFirstIntent } from "./first-session.mjs";
 import { listAvailableModels, openModelStream } from "./gateway.mjs";
 import { createLocalExtensions, readLocalExtensionPackage } from "./local-extensions.mjs";
@@ -69,6 +70,7 @@ import { createSessionQueue, storedQueue } from "./session-queue.mjs";
 import { copySessionPrefix, planSessionRevision, revisionPaths } from "./session-revision.mjs";
 import { interruptedTurns, searchableTurns, searchSnippets } from "./session-search.mjs";
 import { conversationContext, firstMessageContext, generateTitle, placeholderTitle } from "./session-title.mjs";
+import { commandTimeouts, createShellRunner } from "./shell-runner.mjs";
 import { readJson, writeJson } from "./storage.mjs";
 import { listTurnChanges, turnArtifacts, undoTurnChanges } from "./turn-changes.mjs";
 import { containsBounds, expandedBounds, restoredBounds, roundingCorrection } from "./window-fit.mjs";
@@ -236,6 +238,8 @@ export function launchWorkbench() {
 		},
 	});
 	const mcpSignIns = new Map();
+	// 模型的命令在 Main 中运行：worker 的环境没有 PATH，后台命令也要跨轮次存活，由 Main 在删除会话和退出时收尾。
+	const shells = createShellRunner({ directory, onChange: () => announce() });
 	const nativePanels = createNativePanelHost({
 		window: () => window,
 		current: (session) => session === workbench.selected,
@@ -337,9 +341,22 @@ export function launchWorkbench() {
 			activeRequests.size +
 			compacting.size +
 			firstSends.size +
+			shells.running() +
 			workbench.sessions.reduce((count, session) => count + (session.queuePaused ? 0 : storedQueue(session).length), 0)
 		);
 	}
+	/**
+	 * 关闭确认的说明：会话任务下次打开时显示为已中断，后台命令则直接结束。
+	 * @param {number} pending 未完成的任务总数
+	 * @param {number} commands 其中运行中的后台命令数
+	 * @returns {string} 说明
+	 */
+	function closeDetail(pending, commands) {
+		if (commands === pending) return "关闭后运行中的后台命令会被结束。";
+		const tasks = "关闭后这些任务会被中断，下次打开时显示为已中断。";
+		return commands ? `${tasks}运行中的后台命令会被结束。` : tasks;
+	}
+
 	function sessionView(owner) {
 		return {
 			id: owner.id,
@@ -620,6 +637,19 @@ export function launchWorkbench() {
 				cancellable: ["running", "starting", "queued"].includes(run.status),
 			});
 		}
+		// 后台命令在 Main 的注册表中，会话离开后仍可从右栏找到并停止。
+		for (const job of shells.rows()) {
+			const owner = workbench.sessions.find(({ id }) => id === job.session);
+			if (!owner) continue;
+			const display = sessionView(owner);
+			manual.push({
+				...job,
+				title: display.title,
+				workspace: display.workspace,
+				path: display.path,
+				cancellable: job.status === "running",
+			});
+		}
 		return recentBackground(manual);
 	}
 
@@ -798,6 +828,30 @@ export function launchWorkbench() {
 			const args = JSON.stringify(frame.args ?? {});
 			return { category: "mcp", server, mcpTool: frame.tool, args: args.length > 2048 ? `${args.slice(0, 2048)}…` : args };
 		}
+		if (frame.category === "command") {
+			const { command } = frame;
+			if (typeof command !== "string" || !command.trim() || command.length > 16000 || command.includes("\0"))
+				return undefined;
+			return { category: "command", command, ...(frame.background === true && { background: true }) };
+		}
+		// 文件工具的读取（工作区外）与写入：worker 给出实际绝对路径，是否在工作区内由这里判断。
+		if (frame.category === "read" || (frame.category === "write" && frame.operation !== undefined)) {
+			const { path } = frame;
+			if (typeof path !== "string" || path.length > 4096 || !isAbsolute(path) || /\p{Cc}/u.test(path)) return undefined;
+			const file = displayPath(workspace, path);
+			if (frame.category === "read") return { category: "read", file, paths: [path] };
+			if (!["edit", "create", "overwrite"].includes(frame.operation)) return undefined;
+			const count = (value) => (Number.isSafeInteger(value) && value >= 0 ? value : 0);
+			return {
+				category: "write",
+				operation: frame.operation,
+				file,
+				added: count(frame.added),
+				removed: count(frame.removed),
+				preview: typeof frame.preview === "string" ? frame.preview.slice(0, 4000) : "",
+				paths: [path],
+			};
+		}
 		if (frame.category !== "write") return undefined;
 		const { input, directory: folder } = frame;
 		if (
@@ -863,7 +917,7 @@ export function launchWorkbench() {
 		return normalizeRule({ category: "write", match: { scope: "workspace" }, decision: "allow" });
 	}
 
-	const approvalActions = { write: "写入", command: "运行命令", mcp: "调用工具" };
+	const approvalActions = { read: "读取工作区外的文件", write: "写入", command: "运行命令", mcp: "调用工具" };
 
 	/**
 	 * 为一次请求准备 MCP 工具。只读档不提供；只取已连接的工具，未连接的在后台继续连接。
@@ -895,6 +949,52 @@ export function launchWorkbench() {
 		if (decision === "read") throw new Error("当前会话为只读，不能调用 MCP 工具。");
 		if (decision !== "allow") throw new Error("本次 MCP 工具调用未经批准。");
 		return mcp.call(frame.key, frame.tool, frame.args ?? {}, signal);
+	}
+
+	/**
+	 * 先按权限裁决，获准后运行模型的命令。命令归属父会话，实时输出推给发起调用的会话（子代理为子会话）。
+	 * @param {object} frame worker 帧
+	 * @param {AbortSignal} signal 取消信号，前台命令随之结束进程树
+	 * @returns {Promise<{text: string, isError: boolean}>} 交给模型的结果
+	 */
+	async function runShell(frame, signal) {
+		const decision = await authorizeTool({ ...frame, category: "command" }, signal);
+		if (decision === "read") throw new Error("当前会话为只读，不能运行命令。");
+		if (decision !== "allow") throw new Error("本次命令未经批准，没有运行。");
+		const owner = findSession(frame.subagent ? frame.subagent.parent : frame.session);
+		const toolCallId = typeof frame.toolCallId === "string" ? frame.toolCallId.slice(0, 200) : undefined;
+		const timeout = Number.isInteger(frame.timeout)
+			? Math.min(Math.max(frame.timeout, 1), commandTimeouts.max)
+			: commandTimeouts.default;
+		return shells.run(
+			{
+				session: owner.id,
+				workspace: owner.workspace,
+				root: await checkRoot(owner.workspace),
+				command: frame.command,
+				timeout,
+				background: frame.background === true,
+				toolCallId,
+				onOutput: (tail) => toolCallId && send({ kind: "tool-output", sessionId: frame.session, toolCallId, tail }),
+			},
+			signal,
+		);
+	}
+
+	/**
+	 * 模型查看、读取或停止本会话的命令。只认当前运行发来的请求，子代理按父会话查找。
+	 * @param {object} frame worker 帧
+	 * @returns {Promise<string>} 交给模型的结果
+	 */
+	async function shellJob(frame) {
+		const owner = findSession(frame.subagent ? frame.subagent.parent : frame.session);
+		if (!isCurrentRun(frame) || (frame.subagent && activeRequests.get(frame.requestId)?.parent !== owner.id))
+			throw new Error("当前运行已结束。");
+		if (!["list", "read", "stop"].includes(frame.action)) throw new Error("无效的动作。");
+		if (frame.action !== "list" && (typeof frame.job !== "string" || !/^[a-f\d]{8}$/.test(frame.job)))
+			throw new Error("无效的命令编号。");
+		const offset = Number.isSafeInteger(frame.offset) && frame.offset >= 0 ? frame.offset : 0;
+		return shells.control(owner.id, { action: frame.action, id: frame.job, offset });
 	}
 
 	async function authorizeTool(frame, signal) {
@@ -1120,6 +1220,8 @@ export function launchWorkbench() {
 			authorizeTool,
 			mcpTools,
 			callMcp,
+			runShell,
+			shellJob,
 			requestQuestion: (frame, signal) => (window && !window.isDestroyed() ? questions.request(frame, signal) : undefined),
 		});
 		host = instance;
@@ -1702,6 +1804,8 @@ export function launchWorkbench() {
 				workbench.deletions.push(...deleted, ...children);
 			} else throw new Error("无效的侧栏操作或名称。");
 			await persistChange(previous);
+			// 被删除会话的后台命令随之结束，输出文件一并删除。
+			if (operation === "delete") for (const entry of members) await shells.stopSession(entry.id);
 			// 仍未结束的子代理稍后进入终态时会重新写出记录，等其终态写盘后再清理一次；登记前已结束的立即回收。
 			for (const [parent, children] of lingering) {
 				retiredSubagents.set(parent, children);
@@ -1902,6 +2006,12 @@ export function launchWorkbench() {
 		if (!host || active?.session !== session) throw new Error("任务已经结束，请刷新。");
 		if (active.runId) return cancelRun(session, requestId, active.runId);
 		return host.call("cancel-queued", { session, requestId });
+	});
+	handle("stop-shell-job", async (session, id) => {
+		requireWritableWorkbench();
+		findSession(session);
+		if (typeof id !== "string" || !/^[a-f\d]{8}$/.test(id)) throw new Error("无效命令。");
+		await shells.stop(session, id);
 	});
 	handle("automation-state", () => automation.view());
 	handle("automation-skills", async (workspaceId) => {
@@ -2379,15 +2489,23 @@ export function launchWorkbench() {
 		signal.throwIfAborted();
 		return { files, canUndo: owner.writeMode !== "read" && !workspaceHasRunning(owner.workspace.id) };
 	});
-	handle("undo-turn-changes", (id, requestId) =>
+	handle("undo-turn-changes", (id, requestId, paths) =>
 		serializeTaskChange(async () => {
 			requireWritableWorkbench();
+			if (
+				paths !== undefined &&
+				(!Array.isArray(paths) || paths.length > 60 || paths.some((path) => typeof path !== "string" || path.length > 4096))
+			)
+				throw new Error("撤销文件范围无效。");
 			const { owner, record, signal } = await ownedTurn(id, requestId);
 			if (owner.writeMode === "read") throw new Error("只读会话不能撤销工作区文件。");
 			if (workspaceHasRunning(owner.workspace.id)) throw new Error("请等待此工作区中的任务结束。");
 			const artifacts = turnArtifacts(record);
 			const files = await listTurnChanges(sessionsDirectory, owner.workspace, id, requestId, artifacts);
-			const ready = files.filter(({ status }) => status === "ready").map(({ path }) => path);
+			// 卡片上逐个撤销时只处理所选文件。
+			const ready = files
+				.filter(({ path, status }) => status === "ready" && (!paths || paths.includes(path)))
+				.map(({ path }) => path);
 			if (!ready.length) return { files, undone: 0 };
 			const { response } = await dialog.showMessageBox(window, {
 				type: "warning",
@@ -2395,7 +2513,7 @@ export function launchWorkbench() {
 				defaultId: 0,
 				cancelId: 0,
 				message: "撤销本轮文件变更？",
-				detail: `工作区：${owner.workspace.root}\n${ready.slice(0, 10).join("\n")}${ready.length > 10 ? `\n另有 ${ready.length - 10} 个文件` : ""}\n已修改的文件会保留。可撤销的文件将移至此工作区的恢复目录。`,
+				detail: `工作区：${owner.workspace.root}\n${ready.slice(0, 10).join("\n")}${ready.length > 10 ? `\n另有 ${ready.length - 10} 个文件` : ""}\n之后又被修改的文件会保留。新建的文件移至此工作区的恢复目录；修改过的文件恢复原内容，当前内容也存入恢复目录。`,
 			});
 			if (response !== 1) return;
 			signal.throwIfAborted();
@@ -3076,7 +3194,8 @@ export function launchWorkbench() {
 					cancelId: 1,
 					noLink: true,
 					message: `还有 ${pending} 个任务未完成`,
-					detail: "关闭后这些任务会被中断，下次打开时显示为已中断。",
+					// 后台命令关闭时直接结束，下次打开不会恢复，也不会显示为已中断。
+					detail: closeDetail(pending, shells.running()),
 				})
 				.catch(() => ({ response: 1 }))
 				.then(({ response }) => {
@@ -3179,6 +3298,7 @@ export function launchWorkbench() {
 		host?.close();
 		questions.dismiss();
 		void mcp.closeAll();
+		shells.closeAll();
 		if (handingOffUpdate) {
 			event.preventDefault();
 			return;

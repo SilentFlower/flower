@@ -78,7 +78,7 @@
 
 .turn-changes-file {
 	display: grid;
-	grid-template-columns: minmax(0, 1fr) auto;
+	grid-template-columns: minmax(0, 1fr) auto auto;
 	align-items: center;
 	gap: 4px 10px;
 	min-block-size: 35px;
@@ -111,6 +111,22 @@ button.turn-changes-name {
 .turn-changes-recovery {
 	grid-column: 1 / -1;
 	overflow-wrap: anywhere;
+}
+
+.turn-changes-undo {
+	min-block-size: 26px;
+	padding: 0 6px;
+	font-size: 12px;
+}
+
+.turn-changes-undo[hidden] {
+	display: none;
+}
+
+.turn-changes-scope {
+	margin: 6px 0 0;
+	color: var(--muted);
+	font-size: 12px;
 }
 
 .turn-changes-controls {

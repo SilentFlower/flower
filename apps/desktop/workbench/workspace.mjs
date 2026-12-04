@@ -23,7 +23,7 @@ const outputs = /^Flower-分析-[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}\/(分�
 export const analysisFiles = Object.freeze(["分析报告.md", "汇总.xlsx"]);
 /** 核对报告固定文件名，供审批与写入共用。 */
 export const reportFiles = Object.freeze(["核对报告.md"]);
-const toolReadExtensions = new Set([
+const commonTextExtensions = new Set([
 	".txt",
 	".md",
 	".csv",
@@ -37,7 +37,7 @@ const toolReadExtensions = new Set([
 	".xml",
 ]);
 const previewTextExtensions = new Set([
-	...toolReadExtensions,
+	...commonTextExtensions,
 	...".adoc .bash .bat .c .cc .cfg .cjs .cmd .conf .cpp .cs .css .fish .go .h .hpp .htm .html .ini .java .json5 .jsonc .jsx .kt .less .markdown .mdx .mjs .ndjson .php .pl .properties .ps1 .rb .rs .rst .scala .scss .sh .sln .sql .svelte .svg .tex .text .toml .tsx .vue .zsh".split(
 		" ",
 	),
@@ -114,7 +114,13 @@ function wslKey(path) {
 	const match = /^\\\\(?:wsl\.localhost|wsl\$)\\([^\\]+)(.*)$/i.exec(path);
 	if (match) return `/${match[1].toLowerCase()}${match[2].replaceAll("\\", "/")}`;
 }
-function same(left, right) {
+/**
+ * 比较两个本机路径是否指向同一位置：Windows 本机目录不区分大小写，WSL 共享目录按 Linux 规则区分。
+ * @param {string} left 本机绝对路径
+ * @param {string} right 本机绝对路径
+ * @returns {boolean} 是否为同一路径
+ */
+export function samePath(left, right) {
 	const linux = wslKey(left);
 	if (linux) return linux === wslKey(right);
 	return process.platform === "win32" ? left.toLowerCase() === right.toLowerCase() : left === right;
@@ -148,7 +154,7 @@ export function isWorkspacePath(workspace, path) {
 export async function approveWorkspace(path) {
 	const root = await realpath(path);
 	const info = await stat(root);
-	if (!info.isDirectory() || same(resolve(root, ".."), root)) throw new Error("请选一个具体的工作目录");
+	if (!info.isDirectory() || samePath(resolve(root, ".."), root)) throw new Error("请选一个具体的工作目录");
 	const identity = [info.dev, info.ino, process.platform === "win32" ? root.toLowerCase() : root];
 	return { id: storageKey(identity), root, name: basename(root), dev: info.dev, ino: info.ino };
 }
@@ -157,7 +163,12 @@ export async function approveWorkspace(path) {
 export async function checkRoot(workspace) {
 	const real = await realpath(workspace.root);
 	const info = await stat(real);
-	if (!same(real, workspace.root) || info.dev !== workspace.dev || info.ino !== workspace.ino || !info.isDirectory()) {
+	if (
+		!samePath(real, workspace.root) ||
+		info.dev !== workspace.dev ||
+		info.ino !== workspace.ino ||
+		!info.isDirectory()
+	) {
 		throw new Error("工作区位置已变化，请重新选择");
 	}
 	return real;
@@ -204,7 +215,7 @@ async function locate(workspace, path, directory = false) {
 		if (error.code === "ENOENT" || error.code === "ENOTDIR") throw new Error("文件不存在或已被移动");
 		throw error;
 	});
-	if (!same(actual, chosen) || !(isChild(root, actual) || (directory === true && same(root, actual)))) {
+	if (!samePath(actual, chosen) || !(isChild(root, actual) || (directory === true && samePath(root, actual)))) {
 		throw new Error("拒绝访问工作区外的文件及链接");
 	}
 	const info = await lstat(actual);
@@ -614,6 +625,19 @@ export async function readAttachmentEvidence(workspace, relativePath, signal) {
 	];
 }
 
+/**
+ * 读取工作区内的常见文本文件，最多 64 KiB：只接受相对路径和固定的文本扩展名。供本地扩展使用，扩展不能借此扩大读取范围。
+ * @param workspace 已批准工作区
+ * @param path 工作区相对路径
+ * @param signal 取消信号
+ * @returns UTF-8 文本
+ */
+export async function readWorkspaceText(workspace, path, signal) {
+	if (!commonTextExtensions.has(extname(path).toLowerCase())) throw new Error("该文件类型不支持文本读取");
+	const { bytes } = await readBounded(workspace, path, textLimit, signal);
+	return bytes.toString("utf8");
+}
+
 function text(result) {
 	return {
 		content: [{ type: "text", text: typeof result === "string" ? result : JSON.stringify(result) }],
@@ -822,7 +846,7 @@ const schema = (properties, required) => ({ type: "object", properties, required
  * @param authorizeWrite 由 Host 裁定当前写入的回调
  * @param resolveInput 将工具输入绑定到用户授权的工作区文件或单个会话附件
  * @param beginRecord 进入写入工具时绑定该次运行的产物账本，防止取消后归属丢失
- * @returns 受限浏览、读取、Excel 分析和 Markdown 核对报告工具
+ * @returns 目录浏览、Excel 分析和 Markdown 核对报告工具；读取文本见 file-tools.mjs
  */
 export function workspaceTools(
 	workspace,
@@ -846,18 +870,6 @@ export function workspaceTools(
 						.slice(0, directoryLimit)
 						.map((item) => ({ name: item.name, type: item.isDirectory() ? "目录" : "文件" })),
 				);
-			},
-		},
-		{
-			name: "read_text_file",
-			label: "读取文件",
-			description: "按工作区相对路径读取 UTF-8 文本，最多 64 KiB。",
-			parameters: schema({ path: pathField }, ["path"]),
-			async execute(_id, { path }, signal) {
-				const origin = await resolveInput(path, signal);
-				if (!toolReadExtensions.has(extname(origin.path).toLowerCase())) throw new Error("该文件类型不支持文本读取");
-				const { bytes } = await readBounded(origin.workspace, origin.path, textLimit, signal);
-				return text(bytes.toString("utf8"));
 			},
 		},
 		{

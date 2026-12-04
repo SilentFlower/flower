@@ -21,6 +21,7 @@ import {
 	previewWorkspaceFile,
 	rankWorkspaceFiles,
 	readAttachmentEvidence,
+	readWorkspaceText,
 	resolveArtifact,
 	resolveMentionedPaths,
 	workspaceTools,
@@ -125,10 +126,9 @@ test("大文本和 Markdown 仅预览开头，保留完整 UTF-8 字符和 Agent
 		truncated: true,
 	});
 	assert.deepEqual(await previewWorkspaceFile(workspace, "exact.txt"), { kind: "text", text: textStart });
-	const tool = workspaceTools(workspace).find(({ name }) => name === "read_text_file");
-	await assert.rejects(tool.execute("read", { path: "report.md" }), /读取上限/);
-	const exact = await tool.execute("read", { path: "exact.txt" });
-	assert.equal(exact.content[0].text, textStart);
+	// 本地扩展的文本读取沿用 64 KiB 上限。
+	await assert.rejects(readWorkspaceText(workspace, "report.md"), /读取上限/);
+	assert.equal(await readWorkspaceText(workspace, "exact.txt"), textStart);
 });
 
 function smallPdf(pages = [""]) {
@@ -455,9 +455,8 @@ test("CSV 和 TSV 正确处理引号、分隔符和换行，源码保持纯文�
 		await writeFile(join(root, path), text);
 		assert.deepEqual(await previewWorkspaceFile(workspace, path), { kind: "text", text });
 	}
-	const tool = workspaceTools(workspace).find(({ name }) => name === "read_text_file");
-	assert.equal((await tool.execute("read", { path: "data.csv" })).content[0].text, csv);
-	await assert.rejects(tool.execute("read", { path: "index.html" }), /不支持文本读取/);
+	assert.equal(await readWorkspaceText(workspace, "data.csv"), csv);
+	await assert.rejects(readWorkspaceText(workspace, "index.html"), /不支持文本读取/);
 });
 
 test("限制目录条数并拒绝越界路径、链接和被替换的工作区", async (t) => {

@@ -1,0 +1,236 @@
+import assert from "node:assert/strict";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
+import { launchDesktop } from "./desktop-harness.mjs";
+import { startMockModel } from "./mock-model.mjs";
+
+const childMarker = "你是主会话派出的子代理";
+const server = `import { writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+const server = createServer((_request, response) => response.end("pong"));
+server.listen(0, "127.0.0.1", () => {
+	writeFileSync(process.argv[2], String(process.pid));
+	console.log("PORT=" + server.address().port);
+});
+`;
+
+function textOf(message) {
+	const content = message?.content;
+	if (typeof content === "string") return content;
+	return Array.isArray(content) ? content.map((part) => part.text ?? "").join("") : "";
+}
+
+const alive = (pid) => {
+	try {
+		process.kill(pid, 0);
+		return true;
+	} catch {
+		return false;
+	}
+};
+
+async function until(check, timeout = 10000) {
+	const deadline = Date.now() + timeout;
+	while (!(await check())) {
+		if (Date.now() > deadline) throw new Error("等待超时");
+		await delay(50);
+	}
+}
+
+/**
+ * 模型按用户消息里的关键词调用一个工具，拿到工具结果后原样回复。子代理按任务调用命令。
+ * @param {object[]} messages 请求消息
+ * @returns {object} 模型回复
+ */
+function reply(messages) {
+	const last = messages.at(-1);
+	if (last.role === "tool") return { text: `工具结果：${textOf(last)}` };
+	const system = textOf(messages.find(({ role }) => role === "system"));
+	const prompt = textOf(messages.findLast(({ role }) => role === "user"));
+	if (system.includes(childMarker)) return { toolCall: { name: "run_command", args: { command: "npm test" } } };
+	if (prompt.includes("编辑文件"))
+		return {
+			toolCall: {
+				name: "edit_file",
+				args: { path: "notes.txt", edits: [{ oldText: "旧内容", newText: "新内容\n追加一行" }] },
+			},
+		};
+	if (prompt.includes("运行测试")) return { toolCall: { name: "run_command", args: { command: "npm test" } } };
+	if (prompt.includes("启动服务"))
+		return { toolCall: { name: "run_command", args: { command: "node server.mjs server.pid", background: true } } };
+	const read = /读取输出 ([\da-f]{8})/.exec(prompt);
+	if (read) return { toolCall: { name: "command_job", args: { action: "read", id: read[1] } } };
+	if (prompt.includes("派执行子代理"))
+		return { toolCall: { name: "subagent", args: { agent: "worker", task: "跑测试", title: "跑测试" } } };
+	return { text: "好的。" };
+}
+
+async function setup(t) {
+	const root = await mkdtemp(join(tmpdir(), "flower-edit-command-"));
+	const workspace = join(root, "工作区");
+	const other = join(root, "另一工作区");
+	for (const folder of [workspace, other]) {
+		await mkdir(folder);
+		await writeFile(
+			join(folder, "package.json"),
+			JSON.stringify({ name: "fixture", private: true, scripts: { test: "node -e \"console.log('测试通过')\"" } }),
+		);
+		await writeFile(join(folder, "server.mjs"), server);
+	}
+	const fixture = await startMockModel({ attachmentReply: reply });
+	const desktop = await launchDesktop(root);
+	t.after(async () => {
+		await desktop.close();
+		await fixture.close();
+		await rm(root, { recursive: true, force: true });
+	});
+	await desktop.state((state) => state.ready);
+	await desktop.api.saveModel({
+		serviceId: "",
+		name: "回环夹具",
+		baseUrl: fixture.baseUrl,
+		modelId: fixture.modelId,
+		apiKey: "",
+	});
+	desktop.choose(workspace);
+	const session = await desktop.api.chooseWorkspace();
+	return { root, workspace, other, desktop, session, fixture };
+}
+
+/** 提交一条消息，出现审批卡时交给 decide 处理。返回请求、最终回复与见到的审批卡。 */
+async function run(desktop, session, input, decide = () => "once") {
+	const { api } = desktop;
+	const { requestId } = await api.submit(session, input);
+	let done = false;
+	const terminal = desktop
+		.event((event) => event.requestId === requestId && event.type === "terminal", 30000)
+		.then((event) => {
+			done = true;
+			return event;
+		});
+	const approvals = [];
+	while (!done) {
+		const { approval } = await api.state();
+		if (approval?.requestId === requestId || (approval?.subagent && approval.session === session)) {
+			approvals.push(approval);
+			const [choice, prefix] = [].concat(decide(approval));
+			await api.decideApproval(approval.id, choice, prefix);
+		}
+		await Promise.race([terminal, delay(30)]);
+	}
+	assert.equal((await terminal).status, "succeeded");
+	const rows = await api.history(session);
+	return { requestId, approvals, row: rows.find((row) => row.requestId === requestId) };
+}
+
+test("请求批准档编辑：审批卡带改动摘要，变更卡逐字节撤销，之后手动修改的文件跳过", { timeout: 60000 }, async (t) => {
+	const { desktop, session, workspace } = await setup(t);
+	const { api } = desktop;
+	await api.setWriteMode(session, "ask");
+	const path = join(workspace, "notes.txt");
+	const original = Buffer.from("﻿标题\r\n旧内容\r\n结尾\r\n");
+	await writeFile(path, original);
+	const first = await run(desktop, session, "编辑文件");
+	assert.equal(first.approvals.length, 1);
+	const [approval] = first.approvals;
+	assert.deepEqual(
+		[approval.category, approval.operation, approval.file, approval.added, approval.removed, approval.remember],
+		["write", "edit", "notes.txt", 2, 1, true],
+	);
+	assert.equal(approval.preview, "@@ 第 2 行 @@\n- 旧内容\n+ 新内容\n+ 追加一行");
+	assert.equal(await readFile(path, "utf8"), "﻿标题\r\n新内容\r\n追加一行\r\n结尾\r\n");
+	assert.equal(first.row.hasTurnChanges, true);
+	assert.deepEqual(
+		first.row.steps.map(({ toolName, target }) => [toolName, target]),
+		[["edit_file", "notes.txt"]],
+	);
+	const listed = await api.turnChanges(session, first.requestId);
+	assert.deepEqual(listed, { files: [{ path: "notes.txt", kind: "edit", status: "ready" }], canUndo: true });
+	desktop.confirm(1);
+	const undone = await api.undoTurnChanges(session, first.requestId, ["notes.txt"]);
+	assert.equal(undone.undone, 1);
+	assert.deepEqual(await readFile(path), original);
+
+	// 再编辑一次，之后手动修改：撤销时保留手动修改。
+	const second = await run(desktop, session, "编辑文件");
+	await writeFile(path, "用户手动改过");
+	desktop.confirm(1);
+	const kept = await api.undoTurnChanges(session, second.requestId);
+	assert.equal(kept.undone, 0);
+	assert.equal(kept.files[0].status, "changed");
+	assert.equal(await readFile(path, "utf8"), "用户手动改过");
+});
+
+test("自动编辑档：编辑不询问，命令询问；始终允许 npm test 后同一工作区不再询问，另一工作区仍询问", {
+	timeout: 60000,
+}, async (t) => {
+	const { desktop, session, workspace, other } = await setup(t);
+	const { api } = desktop;
+	await writeFile(join(workspace, "notes.txt"), "旧内容\n");
+	const edited = await run(desktop, session, "编辑文件");
+	assert.equal(edited.approvals.length, 0);
+	assert.equal(await readFile(join(workspace, "notes.txt"), "utf8"), "新内容\n追加一行\n");
+	const tested = await run(desktop, session, "运行测试", () => "always");
+	assert.equal(tested.approvals.length, 1);
+	const [command] = tested.approvals;
+	assert.deepEqual([command.category, command.command, command.prefixes[1]], ["command", "npm test", "npm test"]);
+	assert.match(tested.row.text, /退出码 0 · 用时 [\d.]+ 秒 · 编号 [\da-f]{8}[\s\S]*测试通过/);
+	// 命令步骤带退出码说明，重启前后的历史都从工具结果第一行取。
+	assert.match(tested.row.steps[0].note, /^退出码 0 · 用时/);
+	assert.equal(tested.row.steps[0].target, "npm test");
+	assert.equal((await run(desktop, session, "运行测试")).approvals.length, 0);
+	desktop.choose(other);
+	const elsewhere = await api.chooseWorkspace();
+	assert.equal((await run(desktop, elsewhere, "运行测试")).approvals.length, 1);
+});
+
+test("后台命令：启动本地服务后模型读取输出，右栏可见可停止，删除会话后进程结束", { timeout: 60000 }, async (t) => {
+	const { desktop, session, workspace } = await setup(t);
+	const { api } = desktop;
+	await api.setWriteMode(session, "full");
+	const started = await run(desktop, session, "启动服务");
+	assert.equal(started.approvals.length, 0);
+	const [, id] = /编号 ([\da-f]{8})/.exec(started.row.text);
+	const [, port] = /PORT=(\d+)/.exec(started.row.text);
+	assert.equal(await (await fetch(`http://127.0.0.1:${port}/`)).text(), "pong");
+	const pid = Number(await readFile(join(workspace, "server.pid"), "utf8"));
+	const read = await run(desktop, session, `读取输出 ${id}`);
+	assert.match(read.row.text, /运行中 · 已运行 [\d.]+ 秒 · 编号 [\da-f]{8} · 输出第 0–\d+ 字节[\s\S]*PORT=/);
+	const row = (await api.backgroundTasks()).find((task) => task.id === id);
+	assert.deepEqual([row.kind, row.session, row.status, row.cancellable], ["shell", session, "running", true]);
+	assert.equal(row.input, "node server.mjs server.pid");
+	assert.match(row.result, /^PORT=\d+$/);
+	// 只有后台命令未完成时关窗：确认框写明后台命令会被结束（不会显示为已中断）；这里选择取消。
+	desktop.confirm(1);
+	desktop.requestClose();
+	await until(() => desktop.prompts.some(({ message }) => message === "还有 1 个任务未完成"));
+	assert.equal(desktop.prompts.at(-1).detail, "关闭后运行中的后台命令会被结束。");
+	await api.stopShellJob(session, id);
+	await until(() => !alive(pid));
+	assert.equal((await api.backgroundTasks()).find((task) => task.id === id).status, "stopped");
+
+	// 删除会话时结束它的后台命令。
+	await run(desktop, session, "启动服务");
+	const again = Number(await readFile(join(workspace, "server.pid"), "utf8"));
+	assert.notEqual(again, pid);
+	assert.equal(alive(again), true);
+	await api.manageSidebar("session", session, "delete");
+	await until(() => !alive(again));
+	assert.equal((await api.backgroundTasks()).filter((task) => task.kind === "shell").length, 0);
+});
+
+test("执行子代理运行命令时审批显示在父会话，结果计入父会话", { timeout: 60000 }, async (t) => {
+	const { desktop, session } = await setup(t);
+	const result = await run(desktop, session, "派执行子代理");
+	assert.equal(result.approvals.length, 1);
+	const [approval] = result.approvals;
+	assert.deepEqual(
+		[approval.session, approval.category, approval.command, approval.subagent.role],
+		[session, "command", "npm test", "worker"],
+	);
+	const [child] = await desktop.api.subagents(session);
+	assert.match(child.result, /退出码 0/);
+});

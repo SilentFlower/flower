@@ -48,6 +48,7 @@ contextBridge.exposeInMainWorld("flower", {
 	browserBounds: (session, bounds) => invoke("browser-bounds", session, bounds),
 	backgroundTasks: () => invoke("background-tasks"),
 	cancelBackgroundTask: (session, id) => invoke("cancel-background-task", session, id),
+	stopShellJob: (session, id) => invoke("stop-shell-job", session, id),
 	automationState: () => invoke("automation-state"),
 	automationSkills: (workspace) => invoke("automation-skills", workspace),
 	saveAutomation: (id, input) => invoke("save-automation", id, input),
@@ -94,7 +95,7 @@ contextBridge.exposeInMainWorld("flower", {
 	cancelCompaction: (session) => invoke("cancel-compact", session),
 	copyReply: (session, request) => invoke("copy-reply", session, request),
 	turnChanges: (session, request) => invoke("turn-changes", session, request),
-	undoTurnChanges: (session, request) => invoke("undo-turn-changes", session, request),
+	undoTurnChanges: (session, request, paths) => invoke("undo-turn-changes", session, request, paths),
 	sessionRevisionPreview: (session, request, mode) => invoke("session-revision-preview", session, request, mode),
 	applySessionRevision: (session, request, mode, revision, input, undoPaths) =>
 		invoke("apply-session-revision", session, request, mode, revision, input, undoPaths),

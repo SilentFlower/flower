@@ -8,6 +8,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { createAgentRuntime } from "@flower-ai/agent-runtime";
 import Excel from "exceljs";
+import { fileTools } from "../workbench/file-tools.mjs";
 import { listAvailableModels, openModelStream } from "../workbench/gateway.mjs";
 import { findService, loadModelLibrary, updateService, writeModelLibrary } from "../workbench/model-library.mjs";
 import { describeModel, normalizeBaseUrl } from "../workbench/model-settings.mjs";
@@ -217,12 +218,24 @@ test("真实 pi 经回环 SSE 分析工作簿，临时工作区逃逸被拒", { 
 	await writeFile(join(dir, "outside.txt"), "边界样例");
 	const workspace = await approveWorkspace(root);
 	const tools = workspaceTools(workspace, async () => "allow");
-	const read = tools.find(({ name }) => name === "read_text_file");
+	// 工作区外的读取须经审批，这里一律拒绝；指向外部的链接按实际位置裁决。
+	const outsideReads = [];
+	const [read] = fileTools({
+		workspace,
+		home: dir,
+		approve: async (request) => {
+			outsideReads.push(request.path);
+			return "deny";
+		},
+		resolveInput: async (path) => ({ workspace, path, label: path }),
+		track: () => undefined,
+	});
 	for (const path of ["../outside.txt", "C:\\Windows\\win.ini", "orders.xlsx:secret"]) {
 		await assert.rejects(read.execute("t", { path }));
 	}
 	await symlink(join(dir, "outside.txt"), join(root, "link.txt"));
-	await assert.rejects(read.execute("t", { path: "link.txt" }), /拒绝/);
+	await assert.rejects(read.execute("t", { path: "link.txt" }), /未经批准/);
+	assert.deepEqual(outsideReads, [join(dir, "outside.txt"), join(dir, "outside.txt")]);
 	const settings = { baseUrl: service.baseUrl, modelId: service.modelId };
 	const model = describeModel(settings);
 	const events = [];

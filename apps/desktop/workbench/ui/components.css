@@ -653,6 +653,26 @@
 .step-list li[data-state="error"] .step-state {
 	color: var(--danger);
 }
+/* 运行中命令的最后几行输出，换到步骤下一行，最多显示约六行。 */
+.step-list li:has(> .step-output) {
+	flex-wrap: wrap;
+}
+.step-output {
+	flex: 1 0 100%;
+	max-block-size: 9.5em;
+	margin: 2px 0 0;
+	padding: 4px 8px;
+	overflow: hidden;
+	border-radius: 6px;
+	background: var(--wash);
+	color: var(--muted);
+	font:
+		12px / 1.5 ui-monospace,
+		Consolas,
+		monospace;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
 /* 合并的同类步骤：标题一行，展开列出完整路径。 */
 .step-group {
 	flex: 1;

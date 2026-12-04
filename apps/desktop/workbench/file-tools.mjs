@@ -1,0 +1,790 @@
+import { createHash, randomUUID } from "node:crypto";
+import { chmod, mkdir, open, opendir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { basename, dirname, join, relative, resolve, sep, win32 } from "node:path";
+import { Worker } from "node:worker_threads";
+import { isCredentialPath } from "./permissions.mjs";
+import { replaceFile } from "./storage.mjs";
+import { checkRoot, isWorkspacePath, samePath, workspaceEntryPath } from "./workspace.mjs";
+
+/** 读取、编辑时整份载入的文件上限。 */
+export const textFileLimit = 16 * 1024 * 1024;
+const outputLimit = 64 * 1024;
+const defaultLines = 2000;
+const lineWidth = 2000;
+const writeLimit = 4 * 1024 * 1024;
+const searchFileLimit = 2 * 1024 * 1024;
+const scanLimit = 20000;
+const scanTime = 15000;
+const resultLimit = 200;
+const previewLimit = 4000;
+const wslRoot = /^\\\\(?:wsl\.localhost|wsl\$)\\[^\\]+/i;
+// 遍历时跳过的目录：版本库内部、依赖目录与撤销文件时生成的恢复目录。
+const skippedNames = /^(?:\.git|node_modules|\.flower-撤销-[a-f\d-]{36})$/i;
+const strictUtf8 = new TextDecoder("utf-8", { fatal: true });
+// 匹配线程的源码：以字符串启动，不依赖文件路径，打包进 asar 后也能加载。
+const matchSource = `const { parentPort, workerData } = require("node:worker_threads");
+const expression = new RegExp(workerData.pattern, workerData.flags);
+parentPort.on("message", ({ id, lines }) => {
+	const hits = [];
+	for (let index = 0; index < lines.length; index++) if (expression.test(lines[index])) hits.push(index);
+	parentPort.postMessage({ id, hits });
+});`;
+
+/**
+ * 把工具参数里的路径解析为本机绝对路径（未解析符号链接）。相对路径按工作区根解析；
+ * WSL 工作区里以 / 开头的路径按同一发行版的 Linux 路径处理。
+ * @param {string} root 工作区实际根目录
+ * @param {string} input 模型给出的路径
+ * @returns {string} 本机绝对路径
+ */
+export function toolPath(root, input) {
+	if (typeof input !== "string" || !input.trim() || input.length > 4096 || /\p{Cc}/u.test(input))
+		throw new Error("路径无效。");
+	const wsl = process.platform === "win32" && wslRoot.exec(root);
+	if (wsl && input.startsWith("/")) return win32.join(wsl[0], ...input.split("/").filter(Boolean));
+	return resolve(root, input);
+}
+
+/**
+ * 工具回执与审批卡中展示的路径：工作区内为相对路径，工作区外为绝对路径。
+ * @param {object} workspace 已批准工作区
+ * @param {string} path 本机绝对路径
+ * @returns {string} 展示路径
+ */
+export function displayPath(workspace, path) {
+	if (samePath(path, workspace.root)) return ".";
+	if (!isWorkspacePath(workspace, path)) return path;
+	return relative(workspace.root, path).split(sep).join("/");
+}
+
+const inside = (workspace, path) => samePath(path, workspace.root) || isWorkspacePath(workspace, path);
+
+/**
+ * 把 glob 转为正则：`*`、`?` 不跨目录，`**` 可跨目录，支持 `{a,b}` 与 `[abc]`。
+ * @param {string} glob 通配模式
+ * @param {boolean} [fold] 是否忽略大小写
+ * @returns {RegExp} 整串匹配的正则
+ */
+export function globRegex(glob, fold = false) {
+	const literal = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+	let source = "";
+	for (let index = 0; index < glob.length; index++) {
+		const character = glob[index];
+		if (character === "*" && glob[index + 1] === "*") {
+			index++;
+			if (glob[index + 1] === "/") {
+				index++;
+				source += "(?:.*/)?";
+			} else source += ".*";
+		} else if (character === "*") source += "[^/]*";
+		else if (character === "?") source += "[^/]";
+		else if (character === "{" && glob.indexOf("}", index) > index) {
+			const end = glob.indexOf("}", index);
+			source += `(?:${glob
+				.slice(index + 1, end)
+				.split(",")
+				.map(literal)
+				.join("|")})`;
+			index = end;
+		} else if (character === "[" && glob.indexOf("]", index + 2) > index) {
+			const end = glob.indexOf("]", index + 2);
+			source += `[${glob
+				.slice(index + 1, end)
+				.replace(/^!/, "^")
+				.replaceAll("\\", "\\\\")}]`;
+			index = end;
+		} else source += literal(character);
+	}
+	return new RegExp(`^${source}$`, fold ? "i" : "");
+}
+
+/**
+ * 解析根目录 .gitignore 的常见写法：目录名、`*` 通配、开头或中间带 `/` 的锚定路径。不支持 `!` 取反。
+ * @param {string} text .gitignore 内容
+ * @param {boolean} fold 是否忽略大小写
+ * @returns {{pattern: RegExp, anchored: boolean, directory: boolean}[]} 规则
+ */
+function ignoreRules(text, fold) {
+	const rules = [];
+	for (const raw of text.split(/\r?\n/)) {
+		let line = raw.trim();
+		if (!line || line.startsWith("#") || line.startsWith("!")) continue;
+		const directory = line.endsWith("/");
+		if (directory) line = line.slice(0, -1);
+		const anchored = line.slice(0, -1).includes("/");
+		line = line.replace(/^\/+/, "");
+		if (line) rules.push({ pattern: globRegex(line, fold), anchored, directory });
+	}
+	return rules;
+}
+
+const ignored = (rules, path, directory) => {
+	const name = path.slice(path.lastIndexOf("/") + 1);
+	return rules.some((rule) => (!rule.directory || directory) && rule.pattern.test(rule.anchored ? path : name));
+};
+
+/**
+ * 解码文本文件：识别 UTF-8 与 UTF-16LE 的 BOM；不是合法 UTF-8 时按 GB18030 解码并标记，含 NUL 的视为二进制。
+ * @param {Buffer} bytes 文件内容
+ * @returns {{text: string, bom: string, legacy?: boolean} | undefined} 文本与编码，二进制为空
+ */
+function decodeText(bytes) {
+	if (bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf)
+		return { text: bytes.subarray(3).toString("utf8"), bom: "utf8" };
+	if (bytes[0] === 0xff && bytes[1] === 0xfe) return { text: bytes.subarray(2).toString("utf16le"), bom: "utf16le" };
+	if (bytes.subarray(0, 8000).includes(0)) return undefined;
+	try {
+		return { text: strictUtf8.decode(bytes), bom: "" };
+	} catch {
+		// 中文 Windows 上的旧文本常为 GBK，按 GB18030 读出；写回时没有对应编码器，因此只读不改。
+		return { text: new TextDecoder("gb18030").decode(bytes), bom: "", legacy: true };
+	}
+}
+
+function encodeText(text, bom) {
+	if (bom === "utf16le") return Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(text, "utf16le")]);
+	const body = Buffer.from(text, "utf8");
+	return bom === "utf8" ? Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), body]) : body;
+}
+
+const digest = (bytes) => createHash("sha256").update(bytes).digest("hex");
+const binaryHint =
+	"这是二进制文件（如 PDF、Office 文档、图片或压缩包），不能按文本读取。工作簿请用 inspect_excel；PDF、Word 请让用户作为对话附件提供。";
+
+async function existing(path) {
+	try {
+		const actual = await realpath(path);
+		return { actual, info: await stat(actual) };
+	} catch (error) {
+		if (error.code === "ENOENT" || error.code === "ENOTDIR") return undefined;
+		throw error;
+	}
+}
+
+/**
+ * 读取文件全部内容，并核对打开的正是此前检查过的文件，避免检查后被替换成链接或别的文件。
+ * @param {string} actual 实际路径
+ * @param {import("node:fs").Stats} info 检查时的文件信息
+ * @param {number} limit 大小上限
+ * @param {AbortSignal} [signal] 取消信号
+ * @returns {Promise<Buffer>} 文件内容
+ */
+async function readChecked(actual, info, limit, signal) {
+	if (info.size > limit) throw new Error(`文件超过 ${limit / 1024 / 1024} MiB 的读取上限。`);
+	const handle = await open(actual, "r");
+	try {
+		const opened = await handle.stat();
+		if (!opened.isFile() || opened.dev !== info.dev || opened.ino !== info.ino)
+			throw new Error("文件位置已变化，请重试。");
+		const bytes = await handle.readFile({ signal });
+		if (bytes.length > limit) throw new Error(`文件超过 ${limit / 1024 / 1024} MiB 的读取上限。`);
+		return bytes;
+	} finally {
+		await handle.close();
+	}
+}
+
+/**
+ * 写入前核对目标：已有文件不能经由符号链接，新文件逐级检查已存在的上级目录不是链接；Windows 上拒绝会被系统改写的名称。
+ * @param {string} target 目标绝对路径
+ * @returns {Promise<{actual: string, info: import("node:fs").Stats} | undefined>} 已有文件，新文件为空
+ */
+async function writableTarget(target) {
+	const found = await existing(target);
+	if (found) {
+		if (!samePath(found.actual, target)) throw new Error("拒绝写入符号链接指向的位置。");
+		if (!found.info.isFile()) throw new Error("目标已存在且不是文件。");
+		return found;
+	}
+	let parent = dirname(target);
+	const created = [basename(target)];
+	for (;;) {
+		const folder = await existing(parent);
+		if (folder) {
+			if (!samePath(folder.actual, parent) || !folder.info.isDirectory()) throw new Error("拒绝写入符号链接指向的位置。");
+			break;
+		}
+		if (dirname(parent) === parent) throw new Error("目标位置不存在。");
+		created.unshift(basename(parent));
+		parent = dirname(parent);
+	}
+	// Windows 会去掉名称末尾的点和空格，保留设备名，冒号会写入备用数据流；写到的位置与审批时显示的不同。
+	if (
+		process.platform === "win32" &&
+		created.some(
+			(part) => /[. ]$/.test(part) || /[:*?"<>|]/.test(part) || /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/i.test(part),
+		)
+	)
+		throw new Error("文件名在 Windows 上无效。");
+	return undefined;
+}
+
+/**
+ * 逐行比较（最长公共子序列），给出保留、删除、新增的行。规模过大时整段视为替换，只影响摘要精度。
+ * @param {string[]} before 原有行
+ * @param {string[]} after 新行
+ * @returns {[string, string][]} 「 」保留、「-」删除、「+」新增
+ */
+function lineDiff(before, after) {
+	if (before.length * after.length > 250000)
+		return [...before.map((line) => ["-", line]), ...after.map((line) => ["+", line])];
+	const table = Array.from({ length: before.length + 1 }, () => new Uint32Array(after.length + 1));
+	for (let left = before.length - 1; left >= 0; left--)
+		for (let right = after.length - 1; right >= 0; right--)
+			table[left][right] =
+				before[left] === after[right]
+					? table[left + 1][right + 1] + 1
+					: Math.max(table[left + 1][right], table[left][right + 1]);
+	const ops = [];
+	let left = 0;
+	let right = 0;
+	while (left < before.length && right < after.length) {
+		if (before[left] === after[right]) {
+			ops.push([" ", before[left++]]);
+			right++;
+		} else if (table[left + 1][right] >= table[left][right + 1]) ops.push(["-", before[left++]]);
+		else ops.push(["+", after[right++]]);
+	}
+	while (left < before.length) ops.push(["-", before[left++]]);
+	while (right < after.length) ops.push(["+", after[right++]]);
+	return ops;
+}
+
+/**
+ * 统计改动的增删行数并生成预览：每处修改去掉前后相同的行后逐行比较，按「- 原内容 / + 新内容」列出，中间未变的行作上下文。
+ * @param {{line: number, before: string, after: string}[]} changes 修改处，line 为起始行号
+ * @returns {{added: number, removed: number, preview: string}} 摘要
+ */
+function summarize(changes) {
+	let added = 0;
+	let removed = 0;
+	const preview = [];
+	for (const change of changes) {
+		const before = change.before === "" ? [] : change.before.replace(/\r\n/g, "\n").split("\n");
+		const after = change.after === "" ? [] : change.after.replace(/\r\n/g, "\n").split("\n");
+		let start = 0;
+		while (start < before.length && start < after.length && before[start] === after[start]) start++;
+		let end = 0;
+		while (
+			end < before.length - start &&
+			end < after.length - start &&
+			before[before.length - 1 - end] === after[after.length - 1 - end]
+		)
+			end++;
+		const ops = lineDiff(before.slice(start, before.length - end), after.slice(start, after.length - end));
+		removed += ops.filter(([op]) => op === "-").length;
+		added += ops.filter(([op]) => op === "+").length;
+		preview.push(`@@ 第 ${change.line + start} 行 @@`, ...ops.map(([op, line]) => `${op} ${line}`));
+	}
+	const text = preview.join("\n");
+	return { added, removed, preview: text.length > previewLimit ? `${text.slice(0, previewLimit)}\n…` : text };
+}
+
+const lineCount = (text) => (text ? text.replace(/\r?\n$/, "").split(/\r?\n/).length : 0);
+
+/**
+ * 按片段替换：每段 oldText 必须恰好出现一次且互不重叠。文件使用 CRLF 时把片段里的 LF 换成 CRLF 再匹配，其余行保持原样。
+ * @param {string} text 文件原文
+ * @param {{oldText: string, newText: string}[]} edits 修改
+ * @returns {{text: string, changes: {line: number, before: string, after: string}[]}} 新文本与修改处
+ */
+function applyEdits(text, edits) {
+	const crlf = text.includes("\r\n");
+	const adapt = (value) => (crlf ? value.replace(/\r?\n/g, "\r\n") : value);
+	const ranges = edits.map(({ oldText, newText }, index) => {
+		const label = edits.length > 1 ? `第 ${index + 1} 处修改的 oldText` : "oldText";
+		if (typeof oldText !== "string" || !oldText) throw new Error(`${label}不能为空。`);
+		if (typeof newText !== "string") throw new Error(`第 ${index + 1} 处修改缺少 newText。`);
+		for (const needle of new Set([adapt(oldText), oldText])) {
+			const first = text.indexOf(needle);
+			if (first < 0) continue;
+			let count = 0;
+			for (let at = first; at >= 0; at = text.indexOf(needle, at + needle.length)) count++;
+			if (count > 1) throw new Error(`${label}在文件中出现了 ${count} 次，请加入更多上下文使其唯一。`);
+			return { start: first, end: first + needle.length, replacement: adapt(newText) };
+		}
+		throw new Error(
+			`${label}在文件中找不到。请先用 read_text_file 读取最新内容，oldText 须与文件逐字一致，不含行号前缀。`,
+		);
+	});
+	ranges.sort((left, right) => left.start - right.start);
+	for (let index = 1; index < ranges.length; index++)
+		if (ranges[index].start < ranges[index - 1].end) throw new Error("多处修改的 oldText 互相重叠，请合并为一处。");
+	let result = "";
+	let cursor = 0;
+	const changes = [];
+	for (const { start, end, replacement } of ranges) {
+		result += text.slice(cursor, start) + replacement;
+		changes.push({
+			line: text.slice(0, start).split("\n").length,
+			before: text.slice(start, end),
+			after: replacement,
+		});
+		cursor = end;
+	}
+	result += text.slice(cursor);
+	if (result === text) throw new Error("修改前后内容相同，文件未改动。");
+	return { text: result, changes };
+}
+
+/**
+ * 原子写回已有文件：同目录临时文件写完后替换，保留原权限位。
+ * @param {string} target 目标绝对路径
+ * @param {Buffer} bytes 新内容
+ * @param {number} mode 原文件权限
+ * @returns {Promise<void>}
+ */
+export async function replaceContent(target, bytes, mode) {
+	const temporary = join(dirname(target), `.${basename(target)}.flower-${randomUUID()}.tmp`);
+	try {
+		await writeFile(temporary, bytes, { flag: "wx", flush: true });
+		if (process.platform !== "win32") await chmod(temporary, mode & 0o7777);
+		await replaceFile(temporary, target);
+	} catch (error) {
+		await rm(temporary, { force: true });
+		throw error;
+	}
+}
+
+/**
+ * 在独立线程里逐行匹配正则。JavaScript 正则没有线性时间保证，嵌套量词遇到长行时可能长时间回溯；
+ * 放在独立线程里，到达截止时间或取消时直接结束线程，不会占住 worker 的事件循环、拖住其他会话。
+ * @param {string} pattern 正则源码，已在调用方校验语法
+ * @param {string} flags 正则标志
+ * @param {number} deadline 截止时间戳
+ * @param {AbortSignal} [signal] 取消信号
+ * @returns {{match(lines: string[]): Promise<number[]>, close(): void}} 匹配与收尾
+ */
+function lineMatcher(pattern, flags, deadline, signal) {
+	const thread = new Worker(matchSource, { eval: true, workerData: { pattern, flags } });
+	const pending = new Map();
+	let sequence = 0;
+	let failure;
+	const stop = (error) => {
+		if (failure) return;
+		failure = error;
+		clearTimeout(timer);
+		signal?.removeEventListener("abort", abort);
+		void thread.terminate();
+		for (const { reject } of pending.values()) reject(error);
+		pending.clear();
+	};
+	const abort = () => stop(new Error("操作已取消。"));
+	const timer = setTimeout(
+		() => stop(Object.assign(new Error("搜索超时。"), { timedOut: true })),
+		deadline - Date.now(),
+	);
+	signal?.addEventListener("abort", abort, { once: true });
+	thread.on("message", ({ id, hits }) => {
+		pending.get(id)?.resolve(hits);
+		pending.delete(id);
+	});
+	thread.on("error", stop);
+	return {
+		match(lines) {
+			if (failure) return Promise.reject(failure);
+			const id = ++sequence;
+			return new Promise((resolve, reject) => {
+				pending.set(id, { resolve, reject });
+				thread.postMessage({ id, lines });
+			});
+		},
+		close: () => stop(new Error("搜索已结束。")),
+	};
+}
+
+/**
+ * 广度优先遍历目录下的文件：跳过 .git、node_modules、恢复目录、凭据目录、符号链接与根目录 .gitignore 列出的路径。
+ * 扫描数量或时间达到上限时停止，并在 budget 中标记。
+ * @param {object} options 遍历参数
+ * @returns {AsyncGenerator<{path: string, relative: string}>} 文件绝对路径与相对起点的路径
+ */
+async function* walkFiles({ start, rules, prefix, home, budget, signal }) {
+	const queue = [[start, ""]];
+	while (queue.length) {
+		const [directory, base] = queue.shift();
+		let entries;
+		try {
+			entries = await opendir(directory);
+		} catch {
+			continue;
+		}
+		for await (const item of entries) {
+			signal?.throwIfAborted();
+			if (++budget.scanned > scanLimit || Date.now() > budget.deadline) {
+				budget.truncated = true;
+				return;
+			}
+			if (item.isSymbolicLink() || skippedNames.test(item.name)) continue;
+			const path = join(directory, item.name);
+			const relativePath = base ? `${base}/${item.name}` : item.name;
+			const rooted = prefix === undefined ? undefined : prefix ? `${prefix}/${relativePath}` : relativePath;
+			if (rooted !== undefined && ignored(rules, rooted, item.isDirectory())) continue;
+			if (item.isDirectory()) {
+				if (!isCredentialPath(`${path}/`, home)) queue.push([path, relativePath]);
+			} else if (item.isFile() && !isCredentialPath(path, home)) yield { path, relative: relativePath };
+		}
+	}
+}
+
+/**
+ * 创建通用文件工具：读取、按内容搜索、按名称查找、按片段编辑、新建或覆盖。
+ * 工作区内读取直接进行；工作区外的读取与全部写入经 approve 由 Main 按权限档和规则裁决。
+ * @param {object} options 工具依赖
+ * @param {object} options.workspace 已批准工作区
+ * @param {string} options.home 用户主目录，判断凭据位置
+ * @param {(request: object, signal?: AbortSignal) => Promise<string>} options.approve 请求裁决，返回 allow、deny 或 read
+ * @param {(path: string, signal?: AbortSignal) => Promise<object>} options.resolveInput 把附件编号解析为存储位置
+ * @param {() => object | undefined} options.track 进入写入工具时绑定本轮文件变更账本，运行已结束时为空
+ * @param {number} [options.searchTime] 搜索与查找的时间上限（毫秒），测试可调低
+ * @returns {object[]} pi AgentTool
+ */
+export function fileTools({ workspace, home, approve, resolveInput, track, searchTime = scanTime }) {
+	async function allowRead(path, signal) {
+		if (isCredentialPath(path, home)) throw new Error("凭据位置一律不允许读取。");
+		if (inside(workspace, path)) return;
+		const decision = await approve({ category: "read", path }, signal);
+		signal?.throwIfAborted();
+		if (decision !== "allow") throw new Error("读取工作区外的位置未经批准。");
+	}
+
+	async function searchStart(input, signal) {
+		const root = await checkRoot(workspace);
+		const target = input ? toolPath(root, input) : root;
+		const found = await existing(target);
+		if (!found) throw new Error(`位置不存在：${input}`);
+		await allowRead(found.actual, signal);
+		const fold = process.platform === "win32" && !wslRoot.test(root);
+		let rules = [];
+		let prefix;
+		if (inside(workspace, found.actual)) {
+			prefix = samePath(found.actual, root) ? "" : displayPath(workspace, found.actual);
+			const gitignore = await readFile(join(root, ".gitignore"), "utf8").catch(() => "");
+			rules = ignoreRules(gitignore, fold);
+		}
+		return { found, rules, prefix, fold };
+	}
+
+	const label = (start, file) => (start.prefix === undefined ? file.path : displayPath(workspace, file.path));
+
+	async function write(params, signal, plan) {
+		const ledger = track();
+		if (!ledger) throw new Error("当前运行已结束，文件未改动。");
+		const root = await checkRoot(workspace);
+		const target = toolPath(root, params.path);
+		const current = await writableTarget(target);
+		const before = current && (await readChecked(current.actual, current.info, textFileLimit, signal));
+		const { bytes, operation, summary } = plan(before);
+		const file = displayPath(workspace, target);
+		const decision = await approve({ category: "write", operation, path: target, ...summary }, signal);
+		signal?.throwIfAborted();
+		if (decision === "read") throw new Error("当前会话为只读，不能修改文件。");
+		if (decision !== "allow") throw new Error("本次修改未经批准，文件未改动。");
+		// 审批期间文件可能被用户或命令改动，按审批时的内容核对后再写。
+		const latest = await writableTarget(target);
+		if (Boolean(latest) !== Boolean(current)) throw new Error("审批期间文件被新建或删除，未写入。请重新读取后再试。");
+		if (latest && digest(await readChecked(latest.actual, latest.info, textFileLimit, signal)) !== digest(before))
+			throw new Error("审批期间文件被修改，未写入。请重新读取后再试。");
+		const entry = await ledger.prepare({ path: target, file, before });
+		try {
+			if (current) await replaceContent(target, bytes, current.info.mode);
+			else {
+				await mkdir(dirname(target), { recursive: true });
+				await writeFile(target, bytes, { flag: "wx", flush: true });
+			}
+		} catch (error) {
+			await ledger.discard(entry).catch(() => {});
+			throw error;
+		}
+		await ledger.commit(entry, bytes);
+		return file;
+	}
+
+	return [
+		{
+			name: "read_text_file",
+			label: "读取文件",
+			description:
+				"读取文本文件，返回带行号的内容（行号仅供定位，不属于文件内容）。路径相对工作区，也可用绝对路径；对话附件用 attachment: 编号。大文件用 offset（起始行，从 1 开始）和 limit（行数）分段读取。",
+			parameters: {
+				type: "object",
+				properties: {
+					path: { type: "string", minLength: 1, maxLength: 4096 },
+					offset: { type: "integer", minimum: 1 },
+					limit: { type: "integer", minimum: 1, maximum: defaultLines },
+				},
+				required: ["path"],
+				additionalProperties: false,
+			},
+			async execute(_id, { path, offset = 1, limit = defaultLines }, signal) {
+				const origin = await resolveInput(path, signal);
+				let found;
+				if (origin.workspace === workspace) {
+					const target = toolPath(await checkRoot(workspace), path);
+					found = await existing(target);
+					if (!found) throw new Error(`文件不存在：${path}`);
+					if (!found.info.isFile()) throw new Error("这是目录，请用 list_workspace 或 find_files 查看。");
+					await allowRead(found.actual, signal);
+				} else {
+					// 对话附件保存在会话资料目录，已随会话授权。
+					const actual = await workspaceEntryPath(origin.workspace, origin.path);
+					found = { actual, info: await stat(actual) };
+				}
+				const decoded = decodeText(await readChecked(found.actual, found.info, textFileLimit, signal));
+				if (!decoded) throw new Error(binaryHint);
+				const lines = decoded.text.replace(/\r?\n$/, "").split(/\r?\n/);
+				if (!decoded.text) return text("（空文件）");
+				if (offset > lines.length) throw new Error(`offset 超出文件行数（共 ${lines.length} 行）。`);
+				const rows = [];
+				let size = 0;
+				let index = offset - 1;
+				for (; index < lines.length && index < offset - 1 + limit; index++) {
+					const line = lines[index].length > lineWidth ? `${lines[index].slice(0, lineWidth)}…（本行已截断）` : lines[index];
+					const row = `${String(index + 1).padStart(6)}\t${line}`;
+					size += Buffer.byteLength(row) + 1;
+					if (size > outputLimit && rows.length) break;
+					rows.push(row);
+				}
+				const notes = [];
+				if (decoded.legacy) notes.push("（文件不是 UTF-8 编码，已按 GB18030 读取。）");
+				if (index < lines.length)
+					notes.push(`（共 ${lines.length} 行，已显示第 ${offset}–${index} 行；继续读取请设置 offset 为 ${index + 1}。）`);
+				return text([rows.join("\n"), ...notes].join("\n"));
+			},
+		},
+		{
+			name: "search_files",
+			label: "搜索内容",
+			description:
+				"在文件内容中按正则表达式（JavaScript 语法）搜索，返回「路径:行号: 内容」。path 为搜索起点（默认工作区根），glob 按文件名或相对路径过滤，如 *.ts、src/**/*.md。跳过 .git、node_modules、.gitignore 列出的路径、二进制与大于 2 MiB 的文件。",
+			parameters: {
+				type: "object",
+				properties: {
+					pattern: { type: "string", minLength: 1, maxLength: 1000 },
+					path: { type: "string", minLength: 1, maxLength: 4096 },
+					glob: { type: "string", minLength: 1, maxLength: 200 },
+					ignoreCase: { type: "boolean" },
+					context: { type: "integer", minimum: 0, maximum: 5 },
+					limit: { type: "integer", minimum: 1, maximum: resultLimit },
+				},
+				required: ["pattern"],
+				additionalProperties: false,
+			},
+			async execute(_id, { pattern, path, glob, ignoreCase = false, context = 0, limit = 100 }, signal) {
+				const flags = ignoreCase ? "i" : "";
+				try {
+					new RegExp(pattern, flags);
+				} catch (error) {
+					throw new Error(`正则表达式无效：${error.message}`);
+				}
+				const start = await searchStart(path, signal);
+				const filter = glob && globRegex(glob, start.fold);
+				const budget = { scanned: 0, deadline: Date.now() + searchTime, truncated: false };
+				const matcher = lineMatcher(pattern, flags, budget.deadline, signal);
+				const blocks = [];
+				let matches = 0;
+				let files = 0;
+				let size = 0;
+				let full = false;
+				const search = async (file) => {
+					const info = await stat(file.path).catch(() => undefined);
+					if (!info || info.size > searchFileLimit) return;
+					const decoded = decodeText(await readFile(file.path).catch(() => Buffer.alloc(0)));
+					if (!decoded?.text) return;
+					const lines = decoded.text.replace(/\r?\n$/, "").split(/\r?\n/);
+					const hits = await matcher.match(lines);
+					return hits.length ? { name: label(start, file), lines, hits } : undefined;
+				};
+				// 每批并发读取 16 个文件，按遍历顺序输出。
+				let batch = [];
+				const flush = async () => {
+					const results = await Promise.all(batch.map(search));
+					batch = [];
+					for (const result of results) {
+						if (!result || full) continue;
+						files++;
+						const shown = new Set();
+						const rows = [];
+						for (const hit of result.hits) {
+							if (matches >= limit) {
+								full = true;
+								break;
+							}
+							matches++;
+							const last = Math.min(result.lines.length - 1, hit + context);
+							for (let index = Math.max(0, hit - context); index <= last; index++) {
+								if (shown.has(index)) continue;
+								if (rows.length && !shown.has(index - 1)) rows.push("--");
+								shown.add(index);
+								const mark = index === hit ? ":" : "-";
+								rows.push(`${result.name}${mark}${index + 1}${mark} ${result.lines[index].slice(0, 300)}`);
+							}
+						}
+						const block = rows.join("\n");
+						size += Buffer.byteLength(block) + 1;
+						if (size > outputLimit) {
+							full = true;
+							break;
+						}
+						blocks.push(block);
+					}
+				};
+				const nested = glob?.includes("/");
+				let timedOut = false;
+				try {
+					for await (const file of walkFiles({ start: start.found.actual, ...start, home, budget, signal })) {
+						if (filter && !filter.test(nested ? file.relative : basename(file.relative))) continue;
+						batch.push(file);
+						if (batch.length >= 16) await flush();
+						if (full) break;
+					}
+					if (!full) await flush();
+				} catch (error) {
+					if (!error?.timedOut) throw error;
+					timedOut = true;
+				} finally {
+					matcher.close();
+				}
+				const notes = [];
+				if (timedOut)
+					notes.push("（搜索超时：已达时间上限，可能是 pattern 回溯过多或范围过大。请简化 pattern，或缩小 path、glob。）");
+				if (full) notes.push(`（结果不完整：已达 ${limit} 处匹配或输出上限，请缩小 path、glob 或改写 pattern。）`);
+				if (budget.truncated) notes.push("（结果不完整：扫描文件数或时间已达上限，请缩小 path 或 glob。）");
+				if (!blocks.length) return text(["没有匹配。", ...notes].join("\n"));
+				return text([`共 ${matches} 处匹配，位于 ${files} 个文件：`, blocks.join("\n"), ...notes].join("\n"));
+			},
+		},
+		{
+			name: "find_files",
+			label: "查找文件",
+			description:
+				"按 glob 查找文件，如 *.json、src/**/test-*.ts。不含 / 的模式只匹配文件名。path 为查找起点（默认工作区根）。跳过 .git、node_modules 与 .gitignore 列出的路径。",
+			parameters: {
+				type: "object",
+				properties: {
+					pattern: { type: "string", minLength: 1, maxLength: 200 },
+					path: { type: "string", minLength: 1, maxLength: 4096 },
+					limit: { type: "integer", minimum: 1, maximum: resultLimit },
+				},
+				required: ["pattern"],
+				additionalProperties: false,
+			},
+			async execute(_id, { pattern, path, limit = 100 }, signal) {
+				const start = await searchStart(path, signal);
+				const matcher = globRegex(pattern, start.fold);
+				const nested = pattern.includes("/");
+				const budget = { scanned: 0, deadline: Date.now() + searchTime, truncated: false };
+				const found = [];
+				let full = false;
+				for await (const file of walkFiles({ start: start.found.actual, ...start, home, budget, signal })) {
+					if (!matcher.test(nested ? file.relative : basename(file.relative))) continue;
+					if (found.length >= limit) {
+						full = true;
+						break;
+					}
+					found.push(label(start, file));
+				}
+				const notes = [];
+				if (full) notes.push(`（只列出前 ${limit} 个，请缩小 path 或 pattern。）`);
+				if (budget.truncated) notes.push("（结果不完整：扫描文件数或时间已达上限，请缩小 path。）");
+				if (!found.length) return text(["没有找到匹配的文件。", ...notes].join("\n"));
+				return text([...found, ...notes].join("\n"));
+			},
+		},
+		{
+			name: "edit_file",
+			label: "编辑文件",
+			// 写入需要审批，顺序执行以免同一轮同时弹出多张审批卡，也避免同一文件的快照交错。
+			executionMode: "sequential",
+			description:
+				"按片段修改已有文本文件：edits 中每段 oldText 须与文件内容逐字一致（不含 read_text_file 的行号前缀）且只出现一次，替换为 newText。可一次替换多处，互不重叠。先读取再编辑；保留文件原有的换行符与编码。",
+			parameters: {
+				type: "object",
+				properties: {
+					path: { type: "string", minLength: 1, maxLength: 4096 },
+					edits: {
+						type: "array",
+						minItems: 1,
+						maxItems: 50,
+						items: {
+							type: "object",
+							properties: { oldText: { type: "string", minLength: 1 }, newText: { type: "string" } },
+							required: ["oldText", "newText"],
+							additionalProperties: false,
+						},
+					},
+				},
+				required: ["path", "edits"],
+				additionalProperties: false,
+			},
+			async execute(_id, params, signal) {
+				let summary;
+				const file = await write(params, signal, (before) => {
+					if (!before) throw new Error(`文件不存在：${params.path}。新建文件请用 write_file。`);
+					const decoded = decodeText(before);
+					if (!decoded) throw new Error(binaryHint);
+					if (decoded.legacy)
+						throw new Error("该文件不是 UTF-8 编码，不能按片段编辑；如需修改，可用 write_file 以 UTF-8 重写。");
+					const { text: next, changes } = applyEdits(decoded.text, params.edits);
+					summary = summarize(changes);
+					return { bytes: encodeText(next, decoded.bom), operation: "edit", summary };
+				});
+				return text(`已编辑 ${file}：+${summary.added} −${summary.removed} 行。`);
+			},
+		},
+		{
+			name: "write_file",
+			label: "写入文件",
+			executionMode: "sequential",
+			description:
+				"新建文本文件，或用 content 整体覆盖已有文件（会自动创建上级目录）。修改已有文件的局部内容请用 edit_file。覆盖时沿用原文件的换行符与编码。",
+			parameters: {
+				type: "object",
+				properties: {
+					path: { type: "string", minLength: 1, maxLength: 4096 },
+					content: { type: "string", maxLength: writeLimit },
+				},
+				required: ["path", "content"],
+				additionalProperties: false,
+			},
+			async execute(_id, params, signal) {
+				if (typeof params.content !== "string" || Buffer.byteLength(params.content) > writeLimit)
+					throw new Error("content 最多 4 MiB。");
+				let summary;
+				let operation;
+				const file = await write(params, signal, (before) => {
+					if (!before) {
+						operation = "create";
+						summary = summarize([{ line: 1, before: "", after: params.content.replace(/\r?\n$/, "") }]);
+						return { bytes: Buffer.from(params.content, "utf8"), operation, summary };
+					}
+					operation = "overwrite";
+					const decoded = decodeText(before);
+					const previous = decoded?.text ?? "";
+					// 覆盖时沿用原文件的 CRLF 与 BOM，避免整份文件因换行符不同而全部变化。
+					const content =
+						previous.includes("\r\n") && !params.content.includes("\r\n")
+							? params.content.replace(/\n/g, "\r\n")
+							: params.content;
+					summary = decoded
+						? summarize([{ line: 1, before: previous, after: content }])
+						: { added: lineCount(content), removed: 0, preview: "（原文件不是文本，将被整体替换。）" };
+					return {
+						bytes: decoded && !decoded.legacy ? encodeText(content, decoded.bom) : Buffer.from(content),
+						operation,
+						summary,
+					};
+				});
+				return text(
+					operation === "create"
+						? `已新建 ${file}（${summary.added} 行）。`
+						: `已覆盖 ${file}：+${summary.added} −${summary.removed} 行。`,
+				);
+			},
+		},
+	];
+}
+
+function text(value) {
+	return { content: [{ type: "text", text: value }], details: {} };
+}

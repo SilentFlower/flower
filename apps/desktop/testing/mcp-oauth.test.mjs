@@ -99,3 +99,29 @@ test("取消登录：等待浏览器回调时取消，报告已取消且不保�
 	assert.equal(remote.observed.codes, 0);
 	assert.equal((await mcp.list())[0].signedIn, false);
 });
+
+test("身份服务立即跳回：回调在打开浏览器返回之前送达，登录仍然完成", { timeout: 15000 }, async (t) => {
+	const root = await mkdtemp(join(tmpdir(), "flower-mcp-oauth-early-"));
+	const remote = await startOAuthMcpServer();
+	const mcp = createMcpManager({
+		directory: root,
+		safeStorage,
+		// 已登录的身份服务立刻跳回：回调完整送达并得到应答后，打开浏览器才返回。
+		openExternal: async (url) => {
+			const consent = await fetch(url, { redirect: "manual" });
+			const response = await fetch(consent.headers.get("location"));
+			assert.equal(response.status, 200);
+		},
+		home: root,
+		version: "test",
+	});
+	t.after(async () => {
+		await mcp.closeAll();
+		await remote.close();
+		await rm(root, { recursive: true, force: true });
+	});
+	const saved = await mcp.save({ name: "remote", transport: "http", url: remote.url });
+	await mcp.signIn(saved.id);
+	assert.equal(remote.observed.codes, 1);
+	assert.deepEqual([(await mcp.list())[0].status, (await mcp.list())[0].signedIn], ["connected", true]);
+});
