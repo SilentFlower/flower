@@ -181,3 +181,21 @@
 	outline: 2px solid var(--focus);
 	outline-offset: 2px;
 }
+/* 设置中的「诊断」：版本信息为两列清单，手动代理时才显示地址输入。 */
+.diagnostics-facts {
+	display: grid;
+	grid-template-columns: max-content minmax(0, 1fr);
+	gap: 6px 16px;
+	margin: 0;
+	font-size: 13px;
+}
+.diagnostics-facts dt {
+	color: var(--muted);
+}
+.diagnostics-facts dd {
+	margin: 0;
+	overflow-wrap: anywhere;
+}
+#proxy-url-field[hidden] {
+	display: none;
+}

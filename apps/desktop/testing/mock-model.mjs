@@ -1,13 +1,23 @@
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { createServer } from "node:http";
+import { createServer as createSecureServer } from "node:https";
 import { setTimeout } from "node:timers/promises";
 
 const token = () => randomBytes(32).toString("hex");
 
 /** 启动只用于验收的 OpenAI 兼容回环模型。
- * @param options 测试模型、发现清单、可选 Key 和工具调用控制
- * @returns 地址、调用记录和关闭操作
+ * 故障脚本按对话请求的到达顺序逐条消费，每条只作用于一次请求：
+ * - `{ status, headers?, body? }`：直接以该状态应答；
+ * - `{ reset: true }`：不应答，直接断开连接；
+ * - `{ resetAfter: "文字" }`：输出这段正文后断开连接；
+ * - `{ hangMs }`：等待这么久才发送响应头，随后正常应答；
+ * - `{ silenceMs, text? }`：输出一段正文后静默这么久，再输出剩余正文并结束；
+ * - `{ slow: { chunks, gapMs } }`：分多片、按间隔输出正文；
+ * - `{ redirect: 307 }`：以该状态跳转到同一服务的另一地址，`observations.redirected` 记录跳转目标是否被请求。
+ * 传入 `tls`（{ key, cert }）时以 HTTPS 提供服务，供需要非回环主机名的代理验收使用。
+ * @param options 测试模型、发现清单、可选 Key、工具调用控制、故障脚本与 TLS 证书
+ * @returns 地址、调用记录、可继续追加的故障脚本和关闭操作
  */
 export async function startMockModel({
 	model = "local-test",
@@ -18,6 +28,8 @@ export async function startMockModel({
 	attachmentReply,
 	effortByModel = new Map(),
 	titleReply,
+	faults = [],
+	tls,
 } = {}) {
 	const models = [model, ...alternatives];
 	const observations = {
@@ -28,9 +40,14 @@ export async function startMockModel({
 		tools: [],
 		interrupted: 0,
 		titles: [],
+		// 对话请求的到达时间（毫秒），用于核对重试间隔与请求次数。
+		arrivals: [],
+		redirected: 0,
 	};
 	let origin;
-	const server = createServer(async (req, res) => {
+	const handler = async (req, res) => {
+		// 每次应答后关闭连接：Chromium 在复用的连接上遇到重置会自动重发一次，故障脚本须落在新连接上才可预期。
+		res.shouldKeepAlive = false;
 		try {
 			const path = new URL(req.url, origin).pathname;
 			const expectedKey = typeof apiKey === "function" ? apiKey() : apiKey;
@@ -49,6 +66,11 @@ export async function startMockModel({
 						})),
 					}),
 				);
+				return;
+			}
+			if (path === "/compatible/v1/redirected") {
+				observations.redirected++;
+				res.writeHead(404).end();
 				return;
 			}
 			if (req.method !== "POST" || path !== "/compatible/v1/chat/completions") {
@@ -99,6 +121,9 @@ export async function startMockModel({
 				reasoning: input.reasoning_effort ?? null,
 				thinking: input.thinking?.type ?? null,
 			});
+			observations.arrivals.push(Date.now());
+			const fault = faults.shift();
+			if (fault && (await injectFault(fault, req, res, input.model, observations))) return;
 			if (!models.includes(input.model) || !tokenMatches) {
 				res.writeHead(401).end();
 				return;
@@ -212,17 +237,86 @@ export async function startMockModel({
 			if (!res.headersSent) res.writeHead(500);
 			res.end();
 		}
-	});
+	};
+	const server = tls ? createSecureServer(tls, handler) : createServer(handler);
 	server.listen(0, "127.0.0.1");
 	await once(server, "listening");
-	origin = `http://127.0.0.1:${server.address().port}`;
+	origin = `${tls ? "https" : "http"}://127.0.0.1:${server.address().port}`;
 	return {
 		baseUrl: `${origin}/compatible/v1`,
+		port: server.address().port,
 		modelId: model,
 		observations,
+		faults,
 		close() {
 			server.closeAllConnections();
 			return new Promise((resolve) => server.close(resolve));
 		},
 	};
+}
+
+/** 按故障脚本应答一次对话请求。
+ * @param fault 故障脚本中的一条
+ * @param req 原始请求
+ * @param res 原始响应
+ * @param model 请求中的模型名
+ * @param observations 调用记录
+ * @returns 已完成应答时为 true；`hangMs` 只推迟响应头，返回 false 交回正常应答
+ */
+async function injectFault(fault, req, res, model, observations) {
+	const sse = (delta, finish_reason = null) =>
+		res.write(
+			`data: ${JSON.stringify({
+				id: "chatcmpl-flower-fault",
+				object: "chat.completion.chunk",
+				created: 1790000000,
+				model,
+				choices: [{ index: 0, delta, finish_reason }],
+			})}\n\n`,
+		);
+	const stream = () => res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
+	if (fault.hangMs) {
+		await setTimeout(fault.hangMs);
+		return res.destroyed;
+	}
+	if (fault.reset) {
+		req.socket.destroy();
+		return true;
+	}
+	if (fault.redirect) {
+		res.writeHead(fault.redirect, { location: "/compatible/v1/redirected" }).end();
+		return true;
+	}
+	if (fault.status) {
+		const body = typeof fault.body === "string" || fault.body === undefined ? fault.body : JSON.stringify(fault.body);
+		res.writeHead(fault.status, { "content-type": "application/json", ...fault.headers }).end(body);
+		return true;
+	}
+	stream();
+	if (fault.resetAfter !== undefined) {
+		sse({ role: "assistant", content: fault.resetAfter });
+		// 等这一片写出后再断开，客户端才能先收到正文。
+		await setTimeout(50);
+		req.socket.destroy();
+		return true;
+	}
+	// 客户端中途断开（如用户停止）时计数，供验收核对连接已关闭。
+	res.once("close", () => {
+		if (!res.writableEnded) observations.interrupted++;
+	});
+	if (fault.silenceMs) {
+		sse({ role: "assistant", content: fault.text ?? "静默之前的内容。" });
+		await setTimeout(fault.silenceMs);
+		if (res.destroyed) return true;
+		sse({ content: "静默之后的内容。" });
+	} else if (fault.slow) {
+		for (let index = 0; index < fault.slow.chunks; index++) {
+			if (index) await setTimeout(fault.slow.gapMs);
+			if (res.destroyed) return true;
+			sse(index ? { content: `片段${index + 1}。` } : { role: "assistant", content: "片段1。" });
+		}
+	}
+	sse({}, "stop");
+	res.end("data: [DONE]\n\n");
+	return true;
 }

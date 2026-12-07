@@ -172,3 +172,56 @@ interface ContextCheckpoint { through: number; summary: string; trigger?: "auto"
 
 - `packages/agent-runtime/test/context-window.test.ts`「手动压缩」：全量归纳与续接（检查点 `trigger` 为 `manual`）、无新对话不调用模型、失败与取消保留检查点、压缩期间提交的请求排队并在之后完成、运行中与 `createExecution` 拒绝；自动压缩用例断言 `trigger` 为 `auto`。
 - `apps/desktop/testing/request-history.test.mjs`：`compactionMark` 跳过缺位置的旧轮次、带出自动/手动方式、早期检查点方式为空、无检查点不显示。
+
+## Scenario: 自动压缩策略与失败说明钩子
+
+### 1. Scope / Trigger
+
+- 触发：改动 `SessionGrant` 原生分支的 `compaction`、`describeFailure`，`context-window.ts` 的 `createContextWindow` 触发线、`CONTEXT_FULL_MESSAGE`，或 `index.ts` 中失败记录的生成。
+- 两项都是可选字段：宿主不提供时触发线、目标与报错与此前完全一致，企业宿主和 code-reviewer（`createExecution`）不经过这条路径。
+
+### 2. Signatures
+
+```ts
+export interface CompactionPolicy {
+	readonly auto?: boolean;      // false：不自动压缩，缺省 true
+	readonly threshold?: number;  // 占模型上下文窗口的比例，0.5～0.9，超出范围按缺省处理
+}
+export const CONTEXT_FULL_MESSAGE = "上下文已满。自动压缩已关闭，请先压缩上下文后再重试。";
+// SessionGrant 原生分支
+readonly compaction?: CompactionPolicy;
+describeFailure?(message: AssistantMessage): string | undefined;
+export function createContextWindow(stream, initial?: ContextCheckpoint, policy?: CompactionPolicy);
+```
+
+### 3. Contracts
+
+- 触发线：`limit = budgets(model).input` 是硬上限。`auto` 且比例合法时 `trigger = min(limit, floor(window × threshold))`，否则 `trigger = limit`。`size <= trigger` 原样发送；超出时压缩，目标 `floor(min(limit, trigger × 0.92))`，压缩后仍按 `limit` 校验。
+- 阈值触发（`size <= limit`）而 `chooseCut` 找不到切点（小窗口、系统提示占比大）时照常发送，不因设置让本来放得下的请求失败。
+- `auto === false`：`size <= limit` 原样发送；超出 `limit`，或服务报告上下文超长，都以 `ContextWindowError(CONTEXT_FULL_MESSAGE)` 失败，不发摘要请求、不强制压缩。失败说明经 `projection.failure()` 写入 `record.failure.message`。
+- `describeFailure`：运行以 `stopReason === "error"` 结束、且不是上下文窗口错误时调用；返回值去掉首尾空白后截断到 200 字符，作为 `RuntimeError("agent-error", text)` 写入请求记录与终态事件。抛错、非字符串、空串时为默认「模型运行失败」。上下文窗口错误优先于钩子。
+- 不新增事件种类，不新增 `RequestRecord` 字段；宿主从失败说明推导的展示标记（如 Desktop 的 `contextFull`）在读取时计算，不写回快照。
+
+### 4. Validation & Error Matrix
+
+| 条件 | 结果 |
+| --- | --- |
+| `threshold` 为 0.95、0.4、非数字 | 按缺省处理，触发线为输入预算 |
+| `auto: false` 且本地估算超出输入预算 | 不调用模型，失败说明为 `CONTEXT_FULL_MESSAGE` |
+| `auto: false` 且服务报告上下文超长 | 不重试、不压缩，失败说明为 `CONTEXT_FULL_MESSAGE` |
+| `describeFailure` 抛错或返回 `"  "` | 失败说明为「模型运行失败」 |
+| 同一失败既有上下文窗口错误又有钩子 | 使用上下文窗口错误说明 |
+
+### 5. Scenarios and Examples
+
+- Normal：Desktop 授权带 `{ auto: true, threshold: 0.5 }`，16384 窗口的会话在约 50% 时压缩，缺省设置要到输入预算才压缩。
+- Base：未提供 `compaction` 的宿主（企业宿主、旧版 Desktop）行为不变，现有压缩用例不改即通过。
+- Incorrect use：阈值触发后找不到切点直接抛出 `overflowText`，阈值设得越低，原本放得下的请求越容易失败。
+- Correct handling：只有 `size > limit` 时才把找不到切点当作失败。
+- Incorrect use：宿主在终态事件到达后自行改写失败说明，会话文件仍写着「模型运行失败」，重启后文案回退。
+- Correct handling：通过 `describeFailure` 在提交前写入 `record.failure`，事件与会话文件一致。
+
+### 6. Tests Required
+
+- `packages/agent-runtime/test/context-window.test.ts`：阈值 0.5 比缺省更早发出摘要请求，0.95 与 `{ auto: true, threshold: 0.9 }` 与缺省同轮；阈值触发但找不到切点时只调用一次模型、不发摘要；`auto: false` 时超出预算的那一轮不调用模型且失败说明为 `CONTEXT_FULL_MESSAGE`，服务报告超长时只调用一次；`describeFailure` 返回值、抛错、空串、缺省、超长截断与上下文错误优先。
+- `apps/desktop/testing/reliability-desktop.test.mjs`：关闭后失败事件与历史行带 `contextFull: true`、无摘要请求；开启 50% 后重试先压缩再成功；设置经初始化帧与运行中设置帧两条路径下发。

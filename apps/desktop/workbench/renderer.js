@@ -9,6 +9,8 @@ let model;
 let eventRevision = 0;
 let contextRevision = 0;
 let streamFrame = 0;
+// 有请求在等待自动重试时每秒刷新倒计时，没有时停止。
+let retryTicker;
 const drafts = new Map();
 const timelines = new Map();
 // 各会话的子代理摘要与各子代理最近一个工具步骤，子会话事件到达时节流刷新。
@@ -290,6 +292,7 @@ const automationSettings = window.createAutomationSettings(ui, {
 	},
 });
 const toolSettings = window.createToolSettings(ui, { confirm: confirmAction });
+window.createDiagnostics(ui);
 by("composer-skill-remove").onclick = () => {
 	draftSkills.delete(session);
 	renderDraftSkill();
@@ -446,6 +449,7 @@ const thread = agentUI.thread(
 		previewAttachment: workspacePanel.previewAttachment,
 		preview: (path, trigger) => workspacePanel.preview(path, trigger),
 		revise: conversationActions.openRevision,
+		compact: { run: () => compactCurrentContext(), view: compactView },
 		subagents: {
 			rows: () => subagentRows.get(session) ?? [],
 			progress: (childId) => {
@@ -671,25 +675,39 @@ function renderRequests(follow = false) {
 	if (homeChanged) void refreshContextUsage(true);
 }
 
-/** 同步详情卡的「压缩上下文」：最近一次压缩之后仍有已完成的轮次才可用，运行中停用，压缩中可取消。@returns {void} */
-function syncCompact() {
-	const button = by("context-compact");
+/**
+ * 「压缩上下文」的可用性：最近一次压缩之后仍有已完成的轮次才可用，运行中停用，压缩中可取消。
+ * 上下文详情卡与「上下文已满」提示共用。
+ * @returns {{compacting: boolean, disabled: boolean, title: string}} 是否压缩中、是否停用与说明
+ */
+function compactView() {
 	const compacting = Boolean(state?.compacting);
 	const records = [...(timelines.get(session)?.requests.values() ?? [])];
 	const marker = records.findIndex(({ compactedBefore, compactedAfter }) => compactedBefore || compactedAfter);
 	const fresh = marker < 0 ? records : records.slice(records[marker].compactedAfter ? marker + 1 : marker);
 	const available = fresh.some(({ status }) => status === "succeeded");
 	const busy = !compacting && state?.sessions.find(({ id }) => id === session)?.busy;
+	return {
+		compacting,
+		disabled: !compacting && Boolean(busy || !available),
+		title: compacting
+			? "取消压缩，保留原上下文"
+			: busy
+				? "当前任务结束后可压缩"
+				: available
+					? "把迄今的对话归纳为摘要，后续以摘要续接"
+					: "没有尚未压缩的对话",
+	};
+}
+
+/** 同步详情卡的「压缩上下文」。@returns {void} */
+function syncCompact() {
+	const button = by("context-compact");
+	const { compacting, disabled, title } = compactView();
 	button.textContent = compacting ? "正在压缩… 取消" : "压缩上下文";
 	button.toggleAttribute("data-compacting", compacting);
-	button.disabled = !compacting && (busy || !available);
-	button.title = compacting
-		? "取消压缩，保留原上下文"
-		: busy
-			? "当前任务结束后可压缩"
-			: available
-				? "把迄今的对话归纳为摘要，后续以摘要续接"
-				: "没有尚未压缩的对话";
+	button.disabled = disabled;
+	button.title = title;
 }
 
 function matchingSessions(query, hits) {
@@ -1139,7 +1157,7 @@ function showContextUsage(usage) {
 	const ratio = usage ? Math.min(1, usage.tokens / limit) : 0;
 	const percent = ratio * 100;
 	const shortPercent = !usage ? "" : percent > 0 && percent < 1 ? "<1%" : `${Math.round(percent)}%`;
-	// 70% 起提醒，90% 时转红。运行时按输入预算自动压缩，实际阈值随窗口与输出上限约在 72%～89% 之间。
+	// 70% 起提醒，90% 时转红。自动压缩按模型设置中的阈值（缺省 80%）触发，不超过输入预算；颜色阈值不随设置变化。
 	meter.dataset.level = ratio >= 0.9 ? "danger" : ratio >= 0.7 ? "warn" : "normal";
 	by("context-ring-value").style.strokeDasharray = `${percent} 100`;
 	by("context-bar-value").style.width = `${percent}%`;
@@ -1293,7 +1311,12 @@ function update(next) {
 		renderRequests();
 		if (!moving && !management.current()) prompt.focus();
 	}
-	if (accepted || (old === session && next.question?.id !== previous?.question?.id)) renderRequests();
+	// 压缩开始或结束时重绘，回复里「上下文已满」旁的压缩按钮与详情卡的按钮同步可用性与说明。
+	if (
+		accepted ||
+		(old === session && (next.question?.id !== previous?.question?.id || next.compacting !== previous?.compacting))
+	)
+		renderRequests();
 	syncSend();
 	syncCompact();
 	if (
@@ -1525,9 +1548,11 @@ function applyEvent(record, event) {
 			break;
 		case "cancelling":
 			record.status = "cancelling";
+			delete record.retry;
 			break;
 		case "text_delta":
 			record.text += event.delta;
+			delete record.retry;
 			settleThought(record);
 			break;
 		case "steered":
@@ -1543,6 +1568,7 @@ function applyEvent(record, event) {
 			];
 			break;
 		case "tool_started":
+			delete record.retry;
 			settleThought(record);
 			record.steps.push({
 				toolCallId: event.toolCallId,
@@ -1562,7 +1588,9 @@ function applyEvent(record, event) {
 		case "terminal":
 			record.status = event.status;
 			record.failure = event.failure?.message;
+			record.contextFull = Boolean(event.contextFull);
 			record.endedAt = event.at;
+			delete record.retry;
 			break;
 	}
 }
@@ -1700,7 +1728,30 @@ function receiveReasoning(message) {
 	if (!record || record.status !== "running") return;
 	record.reasoning = text;
 	record.thinking = detail;
+	delete record.retry;
 	if (sessionId === session) renderRequests();
+}
+
+/**
+ * 自动重试的等待状态：写入运行中的请求记录，回复状态处每秒刷新倒计时；正文、推理、工具、取消或终态到达时清除。
+ * 子代理的重试只写运行日志，这里不显示。
+ * @param {{sessionId: string, requestId: string, attempt: number, delayMs: number, reason: string, parent?: object}} message 重试通知
+ * @returns {void}
+ */
+function receiveRetry(message) {
+	if (message.parent) return;
+	const record = timelines.get(message.sessionId)?.requests.get(message.requestId);
+	if (!record || record.status !== "running") return;
+	record.retry = { attempt: message.attempt, reason: message.reason, until: Date.now() + message.delayMs };
+	if (message.sessionId === session) renderRequests();
+	retryTicker ??= setInterval(() => {
+		const waiting = (id) =>
+			[...(timelines.get(id)?.requests.values() ?? [])].some((item) => item.status === "running" && item.retry);
+		if (![...timelines.keys()].some(waiting)) {
+			clearInterval(retryTicker);
+			retryTicker = undefined;
+		} else if (waiting(session)) renderRequests();
+	}, 1000);
 }
 
 /**
@@ -2073,8 +2124,17 @@ function fillModelSettings(saved, modelId = saved?.modelId ?? "") {
 	syncSettingsDiscovery();
 }
 
+/** 按当前设置填充「自动压缩」表单，关闭时停用阈值输入。@param {{auto: boolean, threshold: number}} [compaction] 自动压缩设置 @returns {void} */
+function fillCompaction(compaction = { auto: true, threshold: 80 }) {
+	by("compaction-auto").checked = compaction.auto;
+	by("compaction-threshold").value = String(compaction.threshold);
+	by("compaction-threshold").disabled = !compaction.auto;
+	flowerUI.feedback(by("compaction-status"), "");
+}
+
 function renderModelOverview(snapshot = state) {
 	by("model-editor-identity").hidden = true;
+	fillCompaction(snapshot?.compaction);
 	const saved = snapshot?.modelSettings;
 	by("model-title").textContent = "模型设置";
 	delete by("model-dialog").dataset.editor;
@@ -2175,6 +2235,19 @@ function openModelSettings(trigger, resumeTask = false) {
 	returnToTaskAfterSetup = resumeTask;
 	management.show("models", trigger);
 }
+
+by("compaction-auto").addEventListener("change", () => {
+	by("compaction-threshold").disabled = !by("compaction-auto").checked;
+});
+by("compaction-form").addEventListener("submit", async (event) => {
+	event.preventDefault();
+	try {
+		await ui.saveCompaction(by("compaction-auto").checked, Number(by("compaction-threshold").value));
+		flowerUI.feedback(by("compaction-status"), "已保存，从下一轮起生效。");
+	} catch (error) {
+		flowerUI.feedback(by("compaction-status"), modelError(error, "无法保存自动压缩设置。"), "error");
+	}
+});
 
 const modelPage = by("model-dialog");
 modelPage.addEventListener("managemententer", () => {
@@ -2359,20 +2432,19 @@ by("new-session").addEventListener(
 	}),
 );
 
-by("context-compact").addEventListener(
-	"click",
-	action(async () => {
-		const target = session;
-		if (state?.compacting) return ui.cancelCompaction(target);
-		const changed = await ui.compactContext(target);
-		toast(changed ? "已压缩上下文，后续以摘要续接。" : "没有尚未压缩的对话。");
-		const timeline = timelines.get(target);
-		if (timeline) invalidateHistory(timeline);
-		if (target !== session) return;
-		void reloadHistory(target);
-		void refreshContextUsage();
-	}),
-);
+/** 压缩当前会话的上下文，压缩中再次触发则取消。详情卡按钮与「上下文已满」提示共用。 */
+const compactCurrentContext = action(async () => {
+	const target = session;
+	if (state?.compacting) return ui.cancelCompaction(target);
+	const changed = await ui.compactContext(target);
+	toast(changed ? "已压缩上下文，后续以摘要续接。" : "没有尚未压缩的对话。");
+	const timeline = timelines.get(target);
+	if (timeline) invalidateHistory(timeline);
+	if (target !== session) return;
+	void reloadHistory(target);
+	void refreshContextUsage();
+});
+by("context-compact").addEventListener("click", compactCurrentContext);
 by("prompt").addEventListener("input", syncSend);
 by("send").addEventListener(
 	"click",
@@ -2452,6 +2524,7 @@ const unsubscribe = ui.subscribe((message) => {
 		automationSettings.refresh();
 	} else if (message.kind === "event") receive(message.event);
 	else if (message.kind === "reasoning") receiveReasoning(message);
+	else if (message.kind === "model-retry") receiveRetry(message);
 	else if (message.kind === "tool-output") receiveToolOutput(message);
 	else if (message.kind === "reply-menu" && menuSelection) {
 		const text = menuSelection;

@@ -343,6 +343,18 @@
 .status[data-state="denied"] {
 	color: var(--danger);
 }
+/* 上下文已满时失败说明下方的「压缩上下文」。 */
+.message-error-actions {
+	display: flex;
+	gap: 8px;
+}
+.message-error-actions[hidden] {
+	display: none;
+}
+/* 自动重试的等待倒计时：仍在运行，用提醒色与正常输出区分。 */
+.status[data-state="retrying"] {
+	color: var(--warn);
+}
 /* 首包前的等待提示：扫光只在允许动效时出现，减弱动效时保留静态文字。 */
 @media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
 	.status[data-thinking] {

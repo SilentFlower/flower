@@ -53,3 +53,17 @@ test("导航预览：提问取原话或附件名，回复取正文开头，无�
 	assert.equal(Array.from(body).length, 160);
 	assert.equal(body, `${"表".repeat(150)} ${"😀".repeat(9)}`);
 });
+
+test("自动重试的等待说明：倒计时向上取整，到点后显示正在重试", () => {
+	const { retryLabel } = load();
+	const now = 1_000_000;
+	assert.equal(
+		retryLabel({ attempt: 1, reason: "unavailable", until: now + 2100 }, now),
+		"服务暂不可用，3 秒后第 1 次重试",
+	);
+	assert.equal(retryLabel({ attempt: 2, reason: "rate", until: now + 1000 }, now), "请求过于频繁，1 秒后第 2 次重试");
+	assert.equal(retryLabel({ attempt: 3, reason: "network", until: now + 400 }, now), "连接中断，1 秒后第 3 次重试");
+	assert.equal(retryLabel({ attempt: 1, reason: "timeout", until: now + 4000 }, now), "连接超时，4 秒后第 1 次重试");
+	assert.equal(retryLabel({ attempt: 3, reason: "network", until: now }, now), "正在第 3 次重试");
+	assert.equal(retryLabel({ attempt: 1, reason: "其他", until: now + 1000 }, now), "请求未完成，1 秒后第 1 次重试");
+});

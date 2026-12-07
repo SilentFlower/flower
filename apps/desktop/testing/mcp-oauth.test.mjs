@@ -77,6 +77,55 @@ test("HTTP 服务 OAuth：需要登录 → 浏览器授权 → 调用 → 令牌
 	assert.deepEqual([(await mcp.list())[0].status, (await mcp.list())[0].signedIn], ["needs-login", false]);
 });
 
+test("本机记录的令牌已到期：注入 fetch 时照常发送，服务返回 401 后经注入的 fetch 刷新，不经全局 fetch", {
+	timeout: 30000,
+}, async (t) => {
+	const root = await mkdtemp(join(tmpdir(), "flower-mcp-oauth-"));
+	// 有效期 1 秒，短于 pi-mcp 的 30 秒提前量：按本机时间，令牌一到手就视为将到期。
+	const remote = await startOAuthMcpServer({ expiresIn: 1 });
+	const nodeFetch = globalThis.fetch;
+	const requested = [];
+	const mcp = createMcpManager({
+		directory: root,
+		safeStorage,
+		openExternal: browser,
+		fetch: (input, init) => {
+			requested.push(new URL(input instanceof Request ? input.url : input).pathname);
+			return nodeFetch(input, init);
+		},
+		home: root,
+		version: "test",
+	});
+	const global = [];
+	t.after(async () => {
+		globalThis.fetch = nodeFetch;
+		await mcp.closeAll();
+		await remote.close();
+		await rm(root, { recursive: true, force: true });
+	});
+	const workspace = { id: "e".repeat(64), root };
+	const saved = await mcp.save({ name: "remote", transport: "http", url: remote.url });
+	await mcp.tools(workspace);
+	await mcp.signIn(saved.id);
+	// 登录完成后再监视全局 fetch：模拟浏览器的回调请求不计入。
+	globalThis.fetch = (input, init) => {
+		global.push(new URL(input instanceof Request ? input.url : input).pathname);
+		return nodeFetch(input, init);
+	};
+	const [tool] = await mcp.tools(workspace);
+	assert.equal((await mcp.call(tool.key, "whoami", {})).content[0].text, "令牌 at-1");
+	assert.equal(remote.observed.refreshes, 0, "服务仍接受的令牌不应提前刷新");
+
+	remote.expire();
+	const before = requested.filter((path) => path === "/token").length;
+	await mcp.refresh(saved.id);
+	assert.equal((await mcp.list())[0].status, "connected");
+	assert.equal(remote.observed.refreshes, 1);
+	assert.equal(requested.filter((path) => path === "/token").length, before + 1);
+	assert.deepEqual(global, []);
+	assert.equal((await mcp.call(tool.key, "whoami", {})).content[0].text, "令牌 at-2");
+});
+
 test("取消登录：等待浏览器回调时取消，报告已取消且不保存凭据", { timeout: 30000 }, async (t) => {
 	const root = await mkdtemp(join(tmpdir(), "flower-mcp-oauth-cancel-"));
 	const remote = await startOAuthMcpServer();

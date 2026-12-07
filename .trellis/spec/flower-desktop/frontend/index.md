@@ -23,7 +23,7 @@
 |-------|------|
 | [开源发版与自动更新](./public-release.md) | GitHub Actions 触发条件、三端制品、签名与公证、稳定频道投放和失败恢复 |
 | [Windows Verification](./windows-verification.md) | Playwright `_electron` 实机验收脚本：私有桌面运行、主进程替身、收尾与超时、前台焦点的限制 |
-| [Workbench Contracts](./workbench-contracts.md) | 回复路径核对 IPC、推理档位「关闭思考」的请求字段映射、本机排队消息与插话、侧边追问会话、@ 补全文件清单、正文搜索与中断恢复、删除会话先确认、全局指令与 FLOWER.md、交付卡片元信息、会话自动标题与用 AI 重命名、子代理接入（子会话授权与存储、审批路由、删除回收、卡片节点复用、右栏原位归并）、推理预览与思考时间线（`detail`、`parent` 转发、历史 `thoughts`）、工具权限与 MCP（四档裁决、`approval` 帧、规则与会话允许、MCP 管理器与 OAuth）、工作区编辑与命令工具（路径与审批、撤销账本、命令执行与收尾、搜索匹配线程） |
+| [Workbench Contracts](./workbench-contracts.md) | 回复路径核对 IPC、推理档位「关闭思考」的请求字段映射、本机排队消息与插话、侧边追问会话、@ 补全文件清单、正文搜索与中断恢复、删除会话先确认、全局指令与 FLOWER.md、交付卡片元信息、会话自动标题与用 AI 重命名、子代理接入（子会话授权与存储、审批路由、删除回收、卡片节点复用、右栏原位归并）、推理预览与思考时间线（`detail`、`parent` 转发、历史 `thoughts`）、工具权限与 MCP（四档裁决、`approval` 帧、规则与会话允许、MCP 管理器与 OAuth）、工作区编辑与命令工具（路径与审批、撤销账本、命令执行与收尾、搜索匹配线程）、模型请求重试与失败分类（正文前重试、空闲超时、`model-retry` 帧、分类说明落盘）、网络代理（`network.json`、`net.fetch`、浏览器分区与 MCP 令牌刷新）、运行日志与诊断（日志位置与脱敏、诊断信息与导出） |
 
 > 共享运行时的事件持久化契约见 [agent-runtime backend spec](../../agent-runtime/backend/index.md)。
 
@@ -31,8 +31,9 @@
 
 ## Pre-Development Checklist
 
-- 新增 Main 的 electron 具名导入（如 `Notification`）时，同步补到 `testing/workspace-panel.test.mjs` 的假 electron 模块导出列表，否则该测试在导入阶段失败。
-- Main 新增 `app.getPath(name)` 的取值（现有 `userData`、`home`）时，同步放宽 `testing/workspace-panel.test.mjs` 中假 `app.getPath` 的断言。
+- 新增 Main 的 electron 具名导入（如 `Notification`）时，同步补到 `testing/workspace-panel.test.mjs` 与 `testing/desktop-harness.mjs` 的假 electron 模块导出列表，否则测试在导入阶段失败。现有导入含 `net`、`session`（Main 中别名 `electronSession`）；两个假 `app` 都要有 `setAppLogsPath()`，假 `session.defaultSession.setProxy` 返回 Promise（harness 记录到 `desktop.proxies`）。
+- Main 新增 `app.getPath(name)` 的取值（现有 `userData`、`home`、`logs`）时，同步放宽 `testing/workspace-panel.test.mjs` 中假 `app.getPath` 的断言；harness 对 `logs` 返回 `<profile>/logs`。
+- Main 的 ready 处理先 `await` 代理设置再创建窗口：`desktop-harness.mjs` 的 `launch()` 与 `restart()` 会等到新窗口加载，直接调用 `desktop.launch()` 的测试必须 `await`；自建假 electron 的测试（如 `workspace-panel.test.mjs`）在 `app.emit("ready")` 后至少等一个事件循环再调用 preload。需要保存 API Key 的 harness 测试给 `launchDesktop(root, { safeStorage })` 传可用的加密替身，缺省为不可用。
 - 表单里的原生 `select` 用 `window.flowerSelect.mirror(field, label)` 换成主题下拉（原生弹出层不跟随应用深浅色）；改动选项后调用它返回的函数重绘。字段须有 `id` 且位于 `label` 内。
 - 新的滚动容器调用 `flowerUI.softScroll(node)` 使用自动隐藏细滚动条，不要再写 `scrollbar-width: thin`：Chromium 中标准属性 `scrollbar-width` 一旦设置，`::-webkit-scrollbar` 样式整体失效，Windows 上会回到带箭头的原生滚动条。
 - 窄到放不下 12 像素滑块的滚动容器（如 28 像素宽的会话导航刻度列表 `.navigator-ticks`）不调用 `softScroll`，用 `scrollbar-width: none` 完全隐藏滚动条，靠滚轮与 `scrollIntoView({ block: "nearest" })` 让当前项可见；Windows 经典滚动条占布局宽度，挂 `softScroll` 会挤占命中区。

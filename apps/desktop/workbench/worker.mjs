@@ -3,11 +3,12 @@ import { stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname } from "node:path";
 import { createAssistantMessageEventStream, PI_AI_VERSION } from "@earendil-works/pi-ai";
-import { createAgentRuntime, RuntimeError } from "@flower-ai/agent-runtime";
+import { CONTEXT_FULL_MESSAGE, createAgentRuntime, RuntimeError } from "@flower-ai/agent-runtime";
 import { createQuestionTool } from "./ask-user.mjs";
 import { readStoredEvidence, resolveStoredSource } from "./attachment-assets.mjs";
 import { fileTools } from "./file-tools.mjs";
 import { createLocalExtensions } from "./local-extensions.mjs";
+import { isFailureText } from "./model-failure.mjs";
 import { createReasoningPreview } from "./reasoning-preview.mjs";
 import { compactionMark, createRequestHistory } from "./request-history.mjs";
 import { commandTimeouts, shellName } from "./shell-runner.mjs";
@@ -77,6 +78,20 @@ const workspaceNoteLimit = 8000;
 const thoughtLimit = 4000;
 // 用户在设置中保存的个人全局指令，由 Host 随初始化与保存下发。
 let personalInstructions = "";
+// 自动压缩设置；Main 未下发时为 undefined，沿用运行时原有的触发线。
+let compactionPolicy;
+
+/**
+ * 把 Main 下发的压缩设置换算为运行时策略：阈值为 50～90 的百分比整数，换成比例。
+ * @param {unknown} value 帧中的 { auto, threshold }
+ * @returns {{auto: boolean, threshold?: number} | undefined} 运行时策略；缺省或格式不对时为 undefined
+ */
+function compactionFrom(value) {
+	if (!value || typeof value !== "object") return undefined;
+	const { auto, threshold } = value;
+	const valid = Number.isInteger(threshold) && threshold >= 50 && threshold <= 90;
+	return { auto: auto !== false, ...(valid && { threshold: threshold / 100 }) };
+}
 // 工作区根下 FLOWER.md 的读取结果，按工作区缓存，修改时间与大小未变时复用。
 const workspaceNotes = new Map();
 
@@ -378,7 +393,16 @@ function streamModel(model, context, options, session) {
 	if (signal?.aborted) abort();
 	else {
 		signal?.addEventListener("abort", abort, { once: true });
-		send({ kind: "model", id, context, maxTokens: options?.maxTokens, reasoningOff: options?.purpose === "summary" });
+		// 带上会话与当前请求，Main 据此把自动重试的等待状态显示在对应回复上；手动压缩不属于请求，没有 requestId。
+		send({
+			kind: "model",
+			id,
+			context,
+			maxTokens: options?.maxTokens,
+			reasoningOff: options?.purpose === "summary",
+			session,
+			requestId: running.get(session)?.requestId,
+		});
 	}
 	return stream;
 }
@@ -530,6 +554,7 @@ function init(frame) {
 	if (runtime || typeof frame.directory !== "string") throw new Error("无法初始化本机运行时。");
 	model = frame.model;
 	personalInstructions = typeof frame.instructions === "string" ? frame.instructions.slice(0, 4000) : "";
+	compactionPolicy = compactionFrom(frame.compaction);
 	sessionsDirectory = frame.directory;
 	extensions = createLocalExtensions(dirname(sessionsDirectory));
 	requestHistory = createRequestHistory(frame.directory);
@@ -610,6 +635,8 @@ function init(frame) {
 				},
 				describeTool: (toolName, args) =>
 					mcpLabels.get(toolName) ?? describeToolCall(toolName, args, (id) => attachmentNames.get(owner)?.get(id)),
+				// Main 已把模型失败改写为分类说明；只放行这些说明，其余仍用运行时的默认说明。
+				describeFailure: ({ errorMessage }) => (isFailureText(errorMessage) ? errorMessage : undefined),
 				readAttachments: (refs, signal) => attachmentContent(scope.sessionId, workspace, refs, signal),
 				tools: [
 					...workspaceTools(
@@ -666,6 +693,8 @@ function init(frame) {
 				),
 				// 子会话的声明会被运行时忽略，这里也只给登记了开放范围的父会话。
 				...(scopeName && { subagents: subagentPolicy(scopeName) }),
+				// 每次授权读取当前设置：运行中修改从下一轮起生效。
+				...(compactionPolicy && { compaction: compactionPolicy }),
 			};
 		},
 	});
@@ -676,7 +705,9 @@ function init(frame) {
 			running.delete(sessionId);
 			reasoning.clear(sessionId);
 		}
-		send({ kind: "event", event });
+		// 上下文已满（关闭了自动压缩）时标记，界面在失败说明旁提供手动压缩入口。
+		const full = type === "terminal" && event.failure?.message === CONTEXT_FULL_MESSAGE;
+		send({ kind: "event", event: full ? { ...event, contextFull: true } : event });
 	});
 	return { pi: PI_AI_VERSION, pid: process.pid };
 }
@@ -754,6 +785,7 @@ async function historyRows(session, snapshot) {
 			status,
 			text,
 			failure: record.failure?.message,
+			...(record.failure?.message === CONTEXT_FULL_MESSAGE && { contextFull: true }),
 			artifacts,
 			hasTurnChanges: changed.has(requestId),
 			steps: (record.steps ?? []).map((step) => stepWithNote(step, record.toolResults ?? [])),
@@ -857,6 +889,7 @@ port.on("message", async ({ data: frame }) => {
 		else if (frame.type === "configure" && runtime) model = frame.model;
 		else if (frame.type === "instructions" && runtime)
 			personalInstructions = typeof frame.text === "string" ? frame.text.slice(0, 4000) : "";
+		else if (frame.type === "compaction" && runtime) compactionPolicy = compactionFrom(frame);
 		else {
 			if (!runtime || typeof frame.session !== "string" || !/^[a-f\d-]{36}$/.test(frame.session))
 				throw new Error("无效会话");
@@ -947,6 +980,14 @@ port.on("message", async ({ data: frame }) => {
 		}
 		send({ kind: "response", id: frame.id, value });
 	} catch (error) {
+		// 非预期异常只给界面固定提示，错误名与消息交 Main 脱敏后写入运行日志，便于排查。
+		if (!(error instanceof RuntimeError))
+			send({
+				kind: "log",
+				category: "worker-error",
+				code: String(error?.name ?? "Error"),
+				message: String(error?.message ?? error),
+			});
 		// 共享核心的异常说明可直接展示（如「当前运行已结束，无法插话」），其余异常只给固定提示。
 		let message = error instanceof RuntimeError ? error.message : "工作区任务未能执行，请检查模型设置或文件状态。";
 		if (error instanceof RuntimeError && error.code === "storage") {

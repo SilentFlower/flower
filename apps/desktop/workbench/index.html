@@ -32,6 +32,7 @@
 	<script src="./ui/background-tasks.js" defer></script>
 	<script src="./ui/workbench-automation.js" defer></script>
 	<script src="./ui/tool-settings.js" defer></script>
+	<script src="./ui/diagnostics.js" defer></script>
 	<script src="./ui/workspace-panel.js" defer></script>
 	<script src="./ui/image-viewer.js" defer></script>
 	<script src="./ui/attachments.js" defer></script>
@@ -356,6 +357,7 @@
 						<button type="button" class="button" data-setting="mcp" id="settings-mcp" aria-controls="mcp-settings"><svg class="icon" aria-hidden="true"><use href="#icon-tool"/></svg>MCP</button>
 						<button type="button" class="button" data-setting="permissions" id="settings-permissions" aria-controls="permission-settings"><svg class="icon" aria-hidden="true"><use href="#icon-shield"/></svg>权限规则</button>
 						<button type="button" class="button" data-setting="update" id="settings-update" aria-controls="desktop-update"><svg class="icon" aria-hidden="true"><use href="#icon-up"/></svg>应用更新</button>
+						<button type="button" class="button" data-setting="diagnostics" id="settings-diagnostics" aria-controls="diagnostics-settings"><svg class="icon" aria-hidden="true"><use href="#icon-report"/></svg>诊断</button>
 					</nav>
 					<div class="settings-content">
 						<section class="management-pane" id="model-dialog" hidden aria-labelledby="model-title">
@@ -386,6 +388,14 @@
 										<p class="model-help" id="settings-model-empty" hidden>暂无模型。添加模型后即可发起任务。</p>
 										<p class="feedback" id="settings-overview-feedback" role="status"></p>
 									</div>
+									<form class="tool-settings-block" id="compaction-form" aria-labelledby="compaction-title">
+										<h3 id="compaction-title">自动压缩</h3>
+										<label class="tool-settings-check"><input type="checkbox" id="compaction-auto">上下文接近上限时自动压缩为摘要</label>
+										<label class="settings-field" for="compaction-threshold">触发阈值（占上下文窗口的百分比）<input type="number" id="compaction-threshold" min="50" max="90" step="5" inputmode="numeric"></label>
+										<p class="model-help">对所有模型生效，运行中修改从下一轮起生效。关闭后，上下文已满的请求会失败，可在提示处手动压缩。</p>
+										<p class="feedback" id="compaction-status" role="status"></p>
+										<div class="settings-actions"><button class="button primary" type="submit">保存</button></div>
+									</form>
 								</section>
 								<form id="model-form" hidden>
 									<div class="settings-scroll">
@@ -546,6 +556,39 @@
 									<button type="button" class="button secondary" id="desktop-update-schedule" hidden>退出时更新</button>
 									<button type="button" class="button primary" id="desktop-update-restart" hidden>立即重启更新</button>
 								</footer>
+							</div>
+						</section>
+						<section class="management-pane" id="diagnostics-settings" hidden aria-labelledby="diagnostics-title">
+							<header class="settings-heading tool-settings-heading">
+								<h2 id="diagnostics-title" tabindex="-1">诊断</h2>
+							</header>
+							<div class="settings-scroll">
+								<section class="tool-settings-block" aria-labelledby="diagnostics-version-title">
+									<h3 id="diagnostics-version-title">版本信息</h3>
+									<dl class="diagnostics-facts" id="diagnostics-facts"></dl>
+								</section>
+								<form class="tool-settings-block" id="proxy-form" aria-labelledby="proxy-title">
+									<h3 id="proxy-title">网络代理</h3>
+									<div class="settings-segmented" id="proxy-mode" role="radiogroup" aria-labelledby="proxy-title">
+										<label><input type="radio" name="proxy-mode" value="system" checked><span>跟随系统</span></label>
+										<label><input type="radio" name="proxy-mode" value="direct"><span>不使用代理</span></label>
+										<label><input type="radio" name="proxy-mode" value="manual"><span>手动</span></label>
+									</div>
+									<label class="settings-field" for="proxy-url" id="proxy-url-field" hidden>HTTP 代理地址<input id="proxy-url" autocomplete="off" spellcheck="false" placeholder="http://127.0.0.1:7890"></label>
+									<p class="model-help">作用于模型请求、MCP、内置浏览器与更新检查；命令工具与 MCP 本机命令不受影响。需要用户名密码的代理暂不支持。</p>
+									<p class="feedback" id="proxy-status" role="status"></p>
+									<div class="settings-actions"><button class="button primary" type="submit">保存</button></div>
+								</form>
+								<section class="tool-settings-block" aria-labelledby="diagnostics-log-title">
+									<h3 id="diagnostics-log-title">运行日志</h3>
+									<p class="model-help">日志保存在本机 7 天，只记录请求状态与错误类别，不含对话内容、附件与密钥。导出的诊断文件包含诊断信息与这些日志，不含会话记录。</p>
+									<p class="feedback" id="diagnostics-status" role="status"></p>
+									<div class="settings-actions">
+										<button class="button secondary" id="diagnostics-open-logs" type="button">打开日志目录</button>
+										<button class="button secondary" id="diagnostics-copy" type="button">复制诊断信息</button>
+										<button class="button primary" id="diagnostics-export" type="button">导出诊断文件</button>
+									</div>
+								</section>
 							</div>
 						</section>
 					</div>

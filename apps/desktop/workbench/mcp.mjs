@@ -132,9 +132,19 @@ function wslLocation(root) {
  * @param {string} options.home 用户主目录，也是全局 stdio 服务的工作目录
  * @param {string} options.version 应用版本
  * @param {() => void} [options.onChange] 服务状态变化
+ * @param {(entry: object) => void} [options.log] 运行日志：连接与登录失败时记录服务名、传输方式、主机名与错误说明
  * @returns MCP 管理接口
  */
-export function createMcpManager({ directory, safeStorage, openExternal, fetch, home, version, onChange = () => {} }) {
+export function createMcpManager({
+	directory,
+	safeStorage,
+	openExternal,
+	fetch,
+	home,
+	version,
+	onChange = () => {},
+	log,
+}) {
 	const serversPath = join(directory, "mcp-servers.json");
 	const trustPath = join(directory, "mcp-trust.json");
 	const connections = new Map();
@@ -278,15 +288,28 @@ export function createMcpManager({ directory, safeStorage, openExternal, fetch, 
 		const { server, secret } = target;
 		if (server.transport === "http") {
 			const headers = Object.fromEntries(Object.entries(secret.headers ?? {}).map(([key, value]) => [key, expand(value)]));
-			const authProvider = target.id
-				? createMcpAuthProvider({
-						serverUrl: server.url,
-						store: oauthStore(target.id),
-						settings: () => oauthSettings(server, secret),
-						clientName,
-						onChallenge,
-					})
-				: undefined;
+			const store = target.id ? oauthStore(target.id) : undefined;
+			const provider =
+				store &&
+				createMcpAuthProvider({
+					serverUrl: server.url,
+					store,
+					settings: () => oauthSettings(server, secret),
+					clientName,
+					onChallenge,
+				});
+			// pi-mcp 到期前的主动刷新固定使用全局 fetch，不跟随代理设置。注入 fetch 时改为发送已保存的令牌，
+			// 过期由服务返回 401，再经传输层注入的 fetch 刷新；共用 pi-mcp 的刷新去重与跨进程锁。
+			const authProvider =
+				provider && fetch
+					? {
+							...provider,
+							token: async () => {
+								await provider.settled();
+								return (await store.load())?.tokens?.access_token;
+							},
+						}
+					: provider;
 			return new StreamableHttpTransport({
 				url: server.url,
 				headers,
@@ -360,6 +383,15 @@ export function createMcpManager({ directory, safeStorage, openExternal, fetch, 
 				connection.error = login
 					? undefined
 					: [error instanceof Error ? error.message : String(error), stderr].filter(Boolean).join("\n");
+				// 日志不含本机命令的 stderr，它可能回显参数或环境变量。
+				log?.({
+					category: "mcp-failed",
+					server: target.label,
+					transport: target.server.transport,
+					...(target.server.transport === "http" && { host: URL.parse(target.server.url)?.host }),
+					kind: login ? "needs-login" : "failed",
+					...(!login && { message: error instanceof Error ? error.message : String(error) }),
+				});
 				void client.close().catch(() => {});
 			}
 			onChange();
@@ -744,6 +776,14 @@ export function createMcpManager({ directory, safeStorage, openExternal, fetch, 
 					});
 				}
 			} catch (error) {
+				log?.({
+					category: "mcp-failed",
+					server: server.name,
+					transport: "http",
+					host: URL.parse(server.url)?.host,
+					kind: "sign-in",
+					message: signal?.aborted ? "cancelled" : timeout.aborted ? "timeout" : String(error?.message ?? error),
+				});
 				if (signal?.aborted) throw new Error("已取消登录。");
 				if (timeout.aborted) throw new Error("登录超时，请重试。");
 				throw error;

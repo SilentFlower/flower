@@ -12,6 +12,7 @@
 		mcp: by("mcp-settings"),
 		permissions: by("permission-settings"),
 		update: by("desktop-update"),
+		diagnostics: by("diagnostics-settings"),
 		automation: by("automation-settings"),
 		extensions: by("extension-settings"),
 	};

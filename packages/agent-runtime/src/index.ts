@@ -6,7 +6,7 @@ import {
 	type AgentTool,
 	type StreamFn,
 } from "@earendil-works/pi-agent-core";
-import type { ImageContent, TextContent } from "@earendil-works/pi-ai";
+import type { AssistantMessage, ImageContent, TextContent } from "@earendil-works/pi-ai";
 import { compactHistory, createContextWindow, estimateRuntimeUsage, modelMessages } from "./context-window.js";
 import { RuntimeError } from "./errors.js";
 import {
@@ -41,10 +41,12 @@ import type {
 	ToolStep,
 } from "./types.js";
 
+export { CONTEXT_FULL_MESSAGE } from "./context-window.js";
 export { RuntimeError } from "./errors.js";
 export { SUBAGENT_TOOL_NAME } from "./subagents.js";
 export type {
 	AgentRuntime,
+	CompactionPolicy,
 	ContextCheckpoint,
 	ExternalOperation,
 	FailureCode,
@@ -620,7 +622,7 @@ class SessionRunner {
 			if ("createExecution" in grant)
 				execution = await grant.createExecution(tools.length ? { ...context, tools } : context);
 			else {
-				projection = createContextWindow(grant.streamFn, checkpoint);
+				projection = createContextWindow(grant.streamFn, checkpoint, grant.compaction);
 				execution = createNativeExecution(grant, context, projection.streamFn, tools);
 			}
 			if (this.active?.runId === runId) this.active.execution = execution;
@@ -642,6 +644,13 @@ class SessionRunner {
 				}
 				const contextError = projection?.failure();
 				if (status === "failed" && contextError) failure = new RuntimeError("agent-error", contextError);
+				else if (
+					status === "failed" &&
+					last?.role === "assistant" &&
+					last.stopReason === "error" &&
+					"describeFailure" in grant
+				)
+					failure = failureNote(grant.describeFailure, last);
 			}
 		} catch (error) {
 			status = "failed";
@@ -883,6 +892,28 @@ function toolTarget(
 	if (typeof target !== "string") return undefined;
 	const trimmed = target.trim();
 	return trimmed ? Array.from(trimmed).slice(0, 120).join("") : undefined;
+}
+
+/**
+ * 调用宿主钩子生成失败说明。
+ * @param describe 宿主提供的描述函数
+ * @param message 以 error 结束的最后一条助手消息
+ * @returns 截断后的失败；宿主异常或返回空值时为 undefined，由调用方使用默认说明
+ */
+function failureNote(
+	describe: ((message: AssistantMessage) => string | undefined) | undefined,
+	message: AssistantMessage,
+): RuntimeError | undefined {
+	let note: unknown;
+	try {
+		note = describe?.(message);
+	} catch {
+		// 失败说明只是辅助信息，宿主异常不能影响请求的终态。
+		return undefined;
+	}
+	if (typeof note !== "string") return undefined;
+	const trimmed = note.trim();
+	return trimmed ? new RuntimeError("agent-error", Array.from(trimmed).slice(0, 200).join("")) : undefined;
 }
 
 function rememberToolReceipts(snapshot: SessionSnapshot, request: RequestRecord): void {

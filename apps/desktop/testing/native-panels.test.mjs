@@ -124,6 +124,10 @@ function browserFixture() {
 							network.urlCheck = callback;
 						},
 					},
+					proxies: [],
+					setProxy: async (config) => {
+						network.proxies.push(config);
+					},
 					closeAllConnections: async () => {},
 					clearAuthCache: async () => {},
 					clearCache: async () => {},
@@ -194,12 +198,18 @@ test("浏览器从未选择工作区的首页可运行，前后导航与权限�
 		current: (id) => current === id,
 		associate: async () => assert.fail("网页无需读取工作区"),
 		send: (event) => events.push(event),
+		proxy: () => ({ mode: "fixed_servers", proxyRules: "http://127.0.0.1:7890" }),
 		electron: async () => mock.electron,
 	});
+	await host.setProxy({ mode: "direct" });
 	host.browserBounds("", { x: 400, y: 80, width: 260, height: 500 });
 	await host.browserNavigate("", "http://127.0.0.1:9001/one");
 	await host.browserNavigate("", "http://127.0.0.1:9001/two");
 	assert.equal(mock.views.length, 1);
+	// 分区首次创建时套用当前代理设置，此前的变更没有分区可套用；之后的变更同步到分区。
+	assert.deepEqual(mock.sessions[0].proxies, [{ mode: "fixed_servers", proxyRules: "http://127.0.0.1:7890" }]);
+	await host.setProxy({ mode: "direct" });
+	assert.deepEqual(mock.sessions[0].proxies.at(-1), { mode: "direct" });
 	const [view] = mock.views;
 	assert.deepEqual(view.bounds, { x: 500, y: 100, width: 300, height: 500 });
 	assert.equal(view.visible, true);

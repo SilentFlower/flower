@@ -110,7 +110,7 @@ test("临时草稿首发接受后才创建会话，失败和并发保留归属�
 	await saveFirstIntent(sessions, owner);
 	await writeFile(workbenchFile, JSON.stringify({ ...workbench, selected: "", sessions: [] }));
 	const modelsBeforeRestart = fixture.observations.model.length;
-	desktop.launch();
+	await desktop.launch();
 	await desktop.state(({ ready }) => ready);
 	const recovered = await api.state();
 	assert.equal(recovered.sessions.length, 1);

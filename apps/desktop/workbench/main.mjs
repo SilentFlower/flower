@@ -1,19 +1,22 @@
 import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
-import { lstat, rm, stat, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { PI_AI_VERSION } from "@earendil-works/pi-ai";
 import {
 	app,
 	BrowserWindow,
 	ClipboardItem,
 	clipboard,
 	dialog,
+	session as electronSession,
 	ipcMain,
 	Menu,
 	Notification,
 	nativeImage,
 	nativeTheme,
+	net,
 	safeStorage,
 	screen,
 	shell,
@@ -44,6 +47,7 @@ import { contextMenuItems, replyMenuItems, revealLabel } from "./context-menu.mj
 import { conversationHtml, conversationMarkdown, exportSelectedSegments, exportTurns } from "./conversation-export.mjs";
 import { bundledUpdateChannel, createDesktopUpdater, electronReleaseFetch } from "./desktop-update.mjs";
 import { bundledMacUpdateChannel, createMacDesktopUpdater } from "./desktop-update-macos.mjs";
+import { diagnosticBundle, diagnosticText } from "./diagnostics.mjs";
 import { displayPath } from "./file-tools.mjs";
 import { acceptedFirst, finishFirstIntent, recoverFirstSessions, saveFirstIntent } from "./first-session.mjs";
 import { listAvailableModels, openModelStream } from "./gateway.mjs";
@@ -62,9 +66,11 @@ import {
 	writeModelLibrary,
 } from "./model-library.mjs";
 import { createNativePanelHost } from "./native-panels.mjs";
+import { normalizeProxy, proxyConfig, readProxySetting } from "./network-settings.mjs";
 import { createPermissionRules, normalizeRule } from "./permission-rules.mjs";
 import { commandPrefix, commandTokens, evaluatePermission, isCompoundCommand } from "./permissions.mjs";
 import { findPortableInstallation } from "./portable-update-install.mjs";
+import { createRunLog } from "./run-log.mjs";
 import { createRuntimeHost } from "./runtime-host.mjs";
 import { createSessionQueue, storedQueue } from "./session-queue.mjs";
 import { copySessionPrefix, planSessionRevision, revisionPaths } from "./session-revision.mjs";
@@ -114,6 +120,11 @@ function replyLink(value) {
 }
 const writeModes = new Set(["read", "ask", "auto", "full"]);
 const storedWriteMode = (mode) => (mode === undefined ? "auto" : writeModes.has(mode) ? mode : "read");
+/** 自动压缩设置：缺省开启，阈值为占上下文窗口的百分比 50～90，缺省 80。 */
+const storedCompaction = (value) => ({
+	auto: value?.auto !== false,
+	threshold: Number.isInteger(value?.threshold) && value.threshold >= 50 && value.threshold <= 90 ? value.threshold : 80,
+});
 // 会话允许项只保留可识别的允许规则，旧会话没有此字段。
 const storedAllows = (items) => {
 	if (!Array.isArray(items)) return undefined;
@@ -161,11 +172,19 @@ export function launchWorkbench() {
 		app.quit();
 		return;
 	}
+	// 运行日志：Windows 与 Linux 在资料目录的 logs 下，macOS 在 ~/Library/Logs/<应用名>。
+	app.setAppLogsPath();
+	const runLog = createRunLog({ directory: app.getPath("logs"), home: app.getPath("home") });
+	const log = (entry) => runLog.write(entry);
 
 	const directory = join(app.getPath("userData"), "local-workbench");
 	// 窗口外框需在创建窗口前同步读取，workbench.json 在页面加载后才读取，因此单独保存。
 	const windowStatePath = join(directory, "window-state.json");
 	let windowSave;
+	// 代理设置也要在任何出站请求之前生效，同样在创建窗口前同步读取。
+	const networkPath = join(directory, "network.json");
+	let proxy = { mode: "system" };
+	let proxySaving = Promise.resolve();
 	const workbenchPath = join(directory, "workbench.json");
 	const settingsPath = join(directory, "model.json");
 	let desktopUpdater;
@@ -185,6 +204,7 @@ export function launchWorkbench() {
 		selected: "",
 		draftWriteMode: "auto",
 		instructions: "",
+		compaction: storedCompaction(),
 	};
 	let persistedSelection = "";
 	const drafts = new Map();
@@ -217,25 +237,22 @@ export function launchWorkbench() {
 	});
 	const extensions = createLocalExtensions(directory);
 	const permissionRules = createPermissionRules(directory);
+	// 正式应用的模型请求与 MCP 经 Electron 网络栈访问远程服务，跟随代理设置（含 PAC 与集成认证）；开发与测试环境用 Node fetch。
+	const networkFetch = app.isPackaged ? (input, init) => net.fetch(input, init) : undefined;
 	// 状态变化时递增，渲染层据此刷新 MCP 页。
 	let mcpRevision = 0;
 	const mcp = createMcpManager({
 		directory,
 		safeStorage,
 		openExternal: (url) => shell.openExternal(url),
-		// 正式应用经 Electron 网络栈访问远程服务，跟随系统代理；开发与测试环境用 Node fetch。
-		fetch: app.isPackaged
-			? async (input, init) => {
-					const { net } = await import("electron");
-					return net.fetch(input, init);
-				}
-			: undefined,
+		fetch: networkFetch,
 		home: app.getPath("home"),
 		version: app.getVersion(),
 		onChange: () => {
 			mcpRevision += 1;
 			announce();
 		},
+		log,
 	});
 	const mcpSignIns = new Map();
 	// 模型的命令在 Main 中运行：worker 的环境没有 PATH，后台命令也要跨轮次存活，由 Main 在删除会话和退出时收尾。
@@ -245,6 +262,7 @@ export function launchWorkbench() {
 		current: (session) => session === workbench.selected,
 		associate: (session) => readSelectedWorkspace(session, (workspace) => workspace),
 		send,
+		proxy: () => proxyConfig(proxy),
 	});
 	// 正在手动压缩的会话：视为忙碌，新消息排队，结束后派发。
 	const compacting = new Set();
@@ -254,6 +272,7 @@ export function launchWorkbench() {
 	// 系统通知在被点击前需要保持引用，否则可能被回收而丢失点击回调。
 	const notices = new Set();
 	let notifiedUpdateVersion;
+	let updateFailure;
 	let tray;
 	let quitRequested = false;
 	let closeConfirmed = false;
@@ -325,6 +344,10 @@ export function launchWorkbench() {
 	function announceUpdate() {
 		const update = updateState();
 		send({ kind: "desktop-update", update });
+		// 每次进入失败状态记一次；说明由 Flower 生成，不含服务返回的原文。
+		if (update.phase === "error" && updateFailure !== update.error)
+			log({ category: "update-failed", channel: update.channel, message: update.error });
+		updateFailure = update.phase === "error" ? update.error : undefined;
 		if (exiting || update.phase !== "ready" || !update.version || notifiedUpdateVersion === update.version) return;
 		notifiedUpdateVersion = update.version;
 		if (!window || window.isDestroyed()) return;
@@ -393,6 +416,7 @@ export function launchWorkbench() {
 			queue: workbench.selected && !draft ? queue.view(workbench.selected) : undefined,
 			compacting: compacting.has(workbench.selected),
 			instructions: workbench.instructions ?? "",
+			compaction: workbench.compaction,
 			interrupted: interruptedDismissed
 				? []
 				: workbench.sessions
@@ -483,6 +507,7 @@ export function launchWorkbench() {
 				selected: sessions.some(({ id }) => id === stored?.selected) ? stored.selected : "",
 				draftWriteMode: storedWriteMode(stored?.draftWriteMode),
 				instructions: typeof stored?.instructions === "string" ? stored.instructions.slice(0, 4000) : "",
+				compaction: storedCompaction(stored?.compaction),
 			};
 			persistedSelection = workbench.selected;
 		} catch {
@@ -1129,6 +1154,7 @@ export function launchWorkbench() {
 			directory,
 			model,
 			instructions: workbench.instructions,
+			compaction: workbench.compaction,
 			onEvent(event) {
 				if (host !== instance) return;
 				const { type, sessionId: session, requestId, runId } = event;
@@ -1188,6 +1214,20 @@ export function launchWorkbench() {
 				if (!parent && !workbench.sessions.some(({ id }) => id === frame.sessionId)) return;
 				send({ kind: "reasoning", ...frame, ...(parent && { parent: { sessionId: parent, childId: frame.sessionId } }) });
 			},
+			onLog: log,
+			onRetry(frame) {
+				if (host !== instance) return;
+				// 只转发仍在运行的请求；归属核对与推理预览相同，子会话带上父会话。
+				const active = activeRequests.get(frame.requestId);
+				if (active?.session !== frame.sessionId) return;
+				const parent = active.parent;
+				if (!parent && !workbench.sessions.some(({ id }) => id === frame.sessionId)) return;
+				send({
+					...frame,
+					kind: "model-retry",
+					...(parent && { parent: { sessionId: parent, childId: frame.sessionId } }),
+				});
+			},
 			onExit() {
 				if (host !== instance) return;
 				host = undefined;
@@ -1207,7 +1247,7 @@ export function launchWorkbench() {
 				gatewayError = "工作进程已关闭，请重新发起任务。";
 				announce();
 			},
-			gateway({ context, maxTokens, reasoningOff, signal }) {
+			gateway({ context, maxTokens, reasoningOff, signal, purpose, onRetry }) {
 				return openModelStream({
 					settings,
 					model,
@@ -1215,6 +1255,10 @@ export function launchWorkbench() {
 					context,
 					signal,
 					maxTokens,
+					fetcher: networkFetch,
+					purpose,
+					onRetry,
+					log,
 				});
 			},
 			authorizeTool,
@@ -1410,7 +1454,7 @@ export function launchWorkbench() {
 		const request = Symbol();
 		modelDiscovery.set(configured, request);
 		const levels = new Map();
-		const ids = await listAvailableModels(configured, undefined, levels);
+		const ids = await listAvailableModels(configured, networkFetch, levels, { log });
 		return serializeTaskChange(async () => {
 			if (started !== library) throw new Error("模型设置已变化，请重新打开模型选择。");
 			// 正在执行的请求和队列共用当前运行配置，发现列表只能在空闲时更新能力。
@@ -1458,6 +1502,99 @@ export function launchWorkbench() {
 		serializeTaskChange(() => {
 			requireModelChange(revision);
 			return applyLibrary(setModelEffort(library, effort, catalogFor(settings)));
+		}),
+	);
+	/** 诊断页与导出文件共用的版本、平台、代理和配置摘要。@returns {Promise<object>} 诊断数据与脱敏后的文字 */
+	async function diagnosticInfo() {
+		const info = {
+			version: app.getVersion(),
+			channel: updateChannel?.id ?? "stable",
+			platform: process.platform,
+			arch: process.arch,
+			system: process.getSystemVersion?.(),
+			electron: process.versions.electron,
+			chrome: process.versions.chrome,
+			node: process.versions.node,
+			pi: PI_AI_VERSION,
+			logDirectory: runLog.directory,
+			proxy,
+		};
+		const text = diagnosticText(
+			{
+				...info,
+				generatedAt: new Date().toISOString(),
+				compaction: workbench.compaction,
+				services: library.services.map((service) => ({
+					...publicService(service, catalogFor(service)),
+					active: service.id === library.activeId,
+				})),
+				mcp: await mcp.list().catch(() => []),
+			},
+			app.getPath("home"),
+		);
+		return { ...info, text };
+	}
+	handle("diagnostics", diagnosticInfo);
+	handle("open-log-folder", async () => {
+		await mkdir(runLog.directory, { recursive: true });
+		// openPath 以字符串返回失败原因，成功时为空串。
+		if (await shell.openPath(runLog.directory)) throw new Error("无法打开日志目录。");
+	});
+	handle("export-diagnostics", async () => {
+		const today = new Date();
+		const day = [today.getFullYear(), today.getMonth() + 1, today.getDate()]
+			.map((part) => String(part).padStart(2, "0"))
+			.join("-");
+		const { canceled, filePath } = await dialog.showSaveDialog(window, {
+			title: "导出诊断文件",
+			defaultPath: `Flower 诊断 ${day}.txt`,
+			filters: [{ name: "文本文件", extensions: ["txt"] }],
+		});
+		if (canceled || !filePath) return false;
+		const { text } = await diagnosticInfo();
+		await runLog.flush();
+		const logs = [];
+		for (const file of await runLog.files())
+			logs.push({ name: basename(file), content: await readFile(file, "utf8").catch(() => "") });
+		await writeFile(filePath, diagnosticBundle(text, logs), { encoding: "utf8", flag: "wx" }).catch((error) => {
+			if (error.code === "EEXIST") throw new Error("目标文件已存在，请选择另一个文件名。");
+			throw error;
+		});
+		return filePath;
+	});
+	handle("save-proxy", (mode, url) => {
+		// 串行保存，连续切换时写入与生效的顺序一致。
+		const task = proxySaving.then(async () => {
+			const next = normalizeProxy({ mode, url });
+			await writeJson(networkPath, { proxy: next });
+			proxy = next;
+			const config = proxyConfig(next);
+			try {
+				// 只影响新发起的请求；进行中的模型流不中断。
+				await electronSession.defaultSession.setProxy(config);
+				await nativePanels.setProxy(config);
+			} catch (error) {
+				log({ category: "proxy-failed", mode: next.mode, message: String(error?.message ?? error) });
+				throw new Error("代理设置已保存，但未能生效，请重启应用。");
+			}
+			log({ category: "proxy-changed", mode: next.mode });
+			return next;
+		});
+		proxySaving = task.catch(() => {});
+		return task;
+	});
+	handle("save-compaction", (auto, threshold) =>
+		serializeTaskChange(async () => {
+			requireWritableWorkbench();
+			if (typeof auto !== "boolean") throw new Error("无效的自动压缩设置。");
+			if (!Number.isInteger(threshold) || threshold < 50 || threshold > 90)
+				throw new Error("触发阈值须在 50%～90% 之间。");
+			const previous = structuredClone(workbench);
+			workbench.compaction = { auto, threshold };
+			await persistChange(previous);
+			// 工作进程尚未启动时，初始化帧会带上新的设置；运行中的这一轮不受影响，从下一轮起生效。
+			const runtime = await ready?.catch(() => undefined);
+			if (runtime) await runtime.call("compaction", { auto, threshold });
 		}),
 	);
 	handle("save-instructions", (text) =>
@@ -2778,7 +2915,17 @@ export function launchWorkbench() {
 
 	/** 以当前模型设置打开标题请求：关闭推理并限定输出，不占用会话运行。@param {object} context 模型上下文 @param {AbortSignal} signal 超时信号 @returns {AsyncIterable<object>} 模型事件 */
 	const openTitleStream = (context, signal) =>
-		openModelStream({ settings, model, reasoning: undefined, context, signal, maxTokens: 256 });
+		openModelStream({
+			settings,
+			model,
+			reasoning: undefined,
+			context,
+			signal,
+			maxTokens: 256,
+			fetcher: networkFetch,
+			purpose: "title",
+			log,
+		});
 
 	/**
 	 * 首条消息的自动命名：立即写入临时标题，再在后台用当前模型生成；只在标题仍是临时标题时覆盖，失败静默保留。
@@ -3080,6 +3227,24 @@ export function launchWorkbench() {
 
 	app.commandLine.appendSwitch("disable-background-networking");
 	app.once("ready", async () => {
+		// 代理须在 MCP 预热、更新检查与模型请求之前生效；失败时保持 Chromium 默认，即跟随系统。
+		proxy = readProxySetting(networkPath);
+		try {
+			await electronSession.defaultSession.setProxy(proxyConfig(proxy));
+		} catch (error) {
+			log({ category: "proxy-failed", mode: proxy.mode, message: String(error?.message ?? error) });
+		}
+		log({
+			category: "app-start",
+			version: app.getVersion(),
+			channel: updateChannel?.id ?? "stable",
+			platform: process.platform,
+			arch: process.arch,
+			electron: process.versions.electron,
+			chrome: process.versions.chrome,
+			node: process.versions.node,
+			mode: proxy.mode,
+		});
 		Menu.setApplicationMenu(
 			macOS ? Menu.buildFromTemplate([{ role: "appMenu" }, { role: "editMenu" }, { role: "windowMenu" }]) : null,
 		);
@@ -3118,7 +3283,8 @@ export function launchWorkbench() {
 			},
 		});
 		window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
-		window.webContents.on("render-process-gone", () => {
+		window.webContents.on("render-process-gone", (_event, details) => {
+			log({ category: "renderer-gone", reason: details?.reason, exitCode: details?.exitCode });
 			nativePanels.close();
 			dismissApprovals();
 			const pending = questions.sessions();

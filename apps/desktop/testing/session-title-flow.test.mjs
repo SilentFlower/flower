@@ -22,7 +22,8 @@ test("新会话首条消息自动命名、手动改名优先、失败保留临�
 				.slice(0, 8)}`,
 		}),
 		async titleReply() {
-			if (mode === "fail") return { status: 500 };
+			// 400 不会自动重试，失败用例保持快速。
+			if (mode === "fail") return { status: 400 };
 			if (mode === "hold") await new Promise((resolve) => (release = resolve));
 			return { text: reply };
 		},
@@ -97,7 +98,10 @@ test("新会话首条消息自动命名、手动改名优先、失败保留临�
 	const empty = await api.newSession(third);
 	await assert.rejects(api.renameSessionWithAI(empty), /没有找到对应的本机会话/);
 	mode = "fail";
-	await assert.rejects(api.renameSessionWithAI(id), /暂时无法生成标题/);
+	await assert.rejects(
+		api.renameSessionWithAI(id),
+		/暂时无法生成标题：模型服务拒绝了请求，请检查模型名与服务设置。（HTTP 400）/,
+	);
 	assert.equal(await title(id), "季度对账");
 
 	// 升级前已有的会话没有待命名标记：首条消息不改名。
@@ -114,7 +118,7 @@ test("新会话首条消息自动命名、手动改名优先、失败保留临�
 	});
 	stored.selected = empty;
 	await writeFile(file, JSON.stringify(stored));
-	desktop.launch();
+	await desktop.launch();
 	await desktop.state((state) => state.ready);
 	await assert.rejects(api.renameSessionWithAI(empty), /没有可用于命名的内容/);
 	const before = fixture.observations.titles.length;

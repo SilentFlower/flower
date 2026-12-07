@@ -1,12 +1,16 @@
 // 本地模拟的 OAuth 授权服务器 + Streamable HTTP MCP 服务，只供 testing/mcp-oauth.test.mjs 使用。
 import { once } from "node:events";
 import { createServer } from "node:http";
+import { createServer as createSecureServer } from "node:https";
 
 /**
  * 启动模拟服务。访问令牌 `at-1` 由授权码换得，`at-2` 由刷新令牌换得；`expire()` 让当前访问令牌失效。
+ * @param {{expiresIn?: number, host?: string, tls?: {key: Buffer, cert: Buffer}}} [options] 颁发令牌时声明的有效秒数
+ * （只影响客户端记录的到期时间）；对外主机名，缺省 127.0.0.1，验收代理时用只能经代理解析的名称，元数据中的各端点随之
+ * 使用该名称；TLS 证书，非回环主机名须用 HTTPS（OAuth 客户端拒绝向非 HTTPS 的令牌端点发送凭据）
  * @returns {Promise<object>} 地址、观测记录与关闭函数
  */
-export async function startOAuthMcpServer() {
+export async function startOAuthMcpServer({ expiresIn = 3600, host = "127.0.0.1", tls } = {}) {
 	const observed = { registrations: 0, codes: 0, refreshes: 0, calls: [] };
 	let valid = new Set();
 	let origin;
@@ -19,7 +23,7 @@ export async function startOAuthMcpServer() {
 		for await (const chunk of req) chunks.push(chunk);
 		return Buffer.concat(chunks).toString("utf8");
 	};
-	const server = createServer(async (req, res) => {
+	const handler = async (req, res) => {
 		const url = new URL(req.url, origin);
 		if (url.pathname.startsWith("/.well-known/oauth-protected-resource"))
 			return json(res, 200, { resource: `${origin}/mcp`, authorization_servers: [origin] });
@@ -52,12 +56,12 @@ export async function startOAuthMcpServer() {
 			if (form.get("grant_type") === "authorization_code" && form.get("code") === "code-1") {
 				observed.codes++;
 				valid = new Set(["at-1"]);
-				return json(res, 200, { access_token: "at-1", token_type: "Bearer", expires_in: 3600, refresh_token: "rt-1" });
+				return json(res, 200, { access_token: "at-1", token_type: "Bearer", expires_in: expiresIn, refresh_token: "rt-1" });
 			}
 			if (form.get("grant_type") === "refresh_token" && form.get("refresh_token") === "rt-1") {
 				observed.refreshes++;
 				valid = new Set(["at-2"]);
-				return json(res, 200, { access_token: "at-2", token_type: "Bearer", expires_in: 3600, refresh_token: "rt-1" });
+				return json(res, 200, { access_token: "at-2", token_type: "Bearer", expires_in: expiresIn, refresh_token: "rt-1" });
 			}
 			return json(res, 400, { error: "invalid_grant" });
 		}
@@ -111,10 +115,11 @@ export async function startOAuthMcpServer() {
 		}
 		res.writeHead(404);
 		res.end();
-	});
+	};
+	const server = tls ? createSecureServer(tls, handler) : createServer(handler);
 	server.listen(0, "127.0.0.1");
 	await once(server, "listening");
-	origin = `http://127.0.0.1:${server.address().port}`;
+	origin = `${tls ? "https" : "http"}://${host}:${server.address().port}`;
 	return {
 		url: `${origin}/mcp`,
 		observed,

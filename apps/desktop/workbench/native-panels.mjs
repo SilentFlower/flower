@@ -71,14 +71,15 @@ function layoutBounds(host, value) {
 }
 
 /** 管理本窗口独立的终端和网页视图，受选中会话和工作区生命周期约束。
- * @param {object} options 主窗口、当前选择、工作区复核、事件通道与测试替身
- * @returns {object} 原生面板动作与关闭入口
+ * @param {object} options 主窗口、当前选择、工作区复核、事件通道、当前代理配置 proxy 与测试替身
+ * @returns {object} 原生面板动作、代理变更与关闭入口
  */
 export function createNativePanelHost({
 	window: getWindow,
 	current,
 	associate,
 	send,
+	proxy = () => ({ mode: "system" }),
 	spawnTerminal = openPty,
 	electron = () => import("electron"),
 }) {
@@ -227,11 +228,19 @@ export function createNativePanelHost({
 					throw new Error("无法清理上一个网页会话，请稍后重试。");
 				}
 			}
+			// 一个窗口只保留一个独立内存分区，切换会话时回收 WebContents 并清空分区状态。
+			// 分区与模型请求使用同一代理设置，首次创建时套用，之后的变更经 setProxy 同步。
+			if (!network) {
+				network = initializeNetwork(session);
+				try {
+					await network.setProxy(proxy());
+				} catch {
+					// 保持 Chromium 默认，即跟随系统。
+				}
+			}
 			requireCurrent(id);
 			if (stamp !== epoch) throw new Error(windowChange);
 			const win = desktopWindow();
-			// 一个窗口只保留一个独立内存分区，切换会话时回收 WebContents 并清空分区状态。
-			network ??= initializeNetwork(session);
 			const view = new WebContentsView({
 				webPreferences: {
 					session: network,
@@ -296,6 +305,10 @@ export function createNativePanelHost({
 	}
 
 	return {
+		/** 代理设置变更后同步到已创建的浏览器分区。@param {object} config Electron 代理配置 @returns {Promise<void>} */
+		async setProxy(config) {
+			await network?.setProxy(config);
+		},
 		async terminalOpen(session, cols, rows) {
 			requireCurrent(session);
 			const size = terminalSize(cols, rows);

@@ -2,11 +2,13 @@ import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isContextOverflow } from "@earendil-works/pi-ai";
+import { isFailureText } from "./model-failure.mjs";
 
 const protocol = 1;
 
 /** 管理本机工作台的专用运行时子进程和模型调用 IPC。
- * @param options Electron 启动器、分区、模型代理、个人全局指令和事件回调
+ * @param options Electron 启动器、分区、模型代理、个人全局指令、自动压缩设置 compaction（{ auto, threshold 百分比 }）和事件回调；onRetry 接收带会话与请求归属的自动重试通知，
+ * onLog 接收工作进程退出、失去响应与异常的运行日志条目
  * @returns 启动、请求与关闭操作
  */
 export function createRuntimeHost({
@@ -14,8 +16,11 @@ export function createRuntimeHost({
 	directory,
 	model,
 	instructions = "",
+	compaction,
 	onEvent,
 	onReasoning,
+	onRetry,
+	onLog,
 	onExit,
 	gateway,
 	authorizeTool,
@@ -135,6 +140,7 @@ export function createRuntimeHost({
 		return new Promise((resolve, reject) => {
 			const timeout = setTimeout(() => {
 				pending.delete(id);
+				onLog?.({ process: "host", category: "worker-timeout", reason: type });
 				reject(new Error("工作进程响应超时"));
 				close();
 				onExit();
@@ -145,22 +151,35 @@ export function createRuntimeHost({
 	}
 
 	async function modelRequest(frame) {
-		const { id, context, maxTokens, reasoningOff } = frame;
+		const { id, context, maxTokens, reasoningOff, session, requestId } = frame;
 		if (streams.has(id)) return;
 		const controller = new AbortController();
 		streams.set(id, controller);
+		const owned = typeof session === "string" && typeof requestId === "string";
 		try {
-			const events = await gateway({ context, maxTokens, reasoningOff, signal: controller.signal });
+			const events = await gateway({
+				context,
+				maxTokens,
+				reasoningOff,
+				signal: controller.signal,
+				purpose: reasoningOff ? "summary" : "chat",
+				onRetry: owned ? (info) => onRetry?.({ sessionId: session, requestId, ...info }) : undefined,
+			});
 			for await (const event of events) {
 				if (closed || controller.signal.aborted) break;
-				// SDK 的原始错误可能含网关返回体，通用事件只转发固定提示。
+				// SDK 的原始错误可能含网关返回体：只放行上下文超长标记与 gateway 生成的分类说明，其余换成固定提示。
+				const message = event.error?.errorMessage;
 				const safe =
 					event.type === "error"
 						? {
 								...event,
 								error: {
 									...event.error,
-									errorMessage: isContextOverflow(event.error) ? "exceeds the context window" : "模型请求未完成",
+									errorMessage: isContextOverflow(event.error)
+										? "exceeds the context window"
+										: isFailureText(message)
+											? message
+											: "模型请求未完成",
 								},
 							}
 						: event;
@@ -202,6 +221,16 @@ export function createRuntimeHost({
 			case "model":
 				if (typeof frame.id === "string") void modelRequest(frame);
 				break;
+			case "log":
+				// 只接收约定的异常类别与字符串字段，其余丢弃；脱敏由运行日志负责。
+				if (frame.category === "worker-error")
+					onLog?.({
+						process: "worker",
+						category: "worker-error",
+						...(typeof frame.code === "string" && { code: frame.code }),
+						...(typeof frame.message === "string" && { message: frame.message }),
+					});
+				break;
 			case "cancel-model":
 				streams.get(frame.id)?.abort();
 				break;
@@ -234,6 +263,19 @@ export function createRuntimeHost({
 				break;
 		}
 	});
-	child.once("exit", () => close(false));
-	return { call, close, ready: call("init", { directory: join(directory, "sessions"), model, instructions }) };
+	child.once("exit", (code) => {
+		// 主动关闭（退出、更新、重启工作进程）时已先标记 closed。
+		onLog?.({
+			process: "host",
+			category: "worker-exit",
+			...(Number.isInteger(code) && { exitCode: code }),
+			reason: closed ? "expected" : "unexpected",
+		});
+		close(false);
+	});
+	return {
+		call,
+		close,
+		ready: call("init", { directory: join(directory, "sessions"), model, instructions, compaction }),
+	};
 }

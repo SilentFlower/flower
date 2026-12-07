@@ -1,6 +1,7 @@
 import type { Agent, AgentMessage, AgentTool, StreamFn } from "@earendil-works/pi-agent-core";
 import type {
 	Api,
+	AssistantMessage,
 	ImageContent,
 	Model,
 	SimpleStreamOptions,
@@ -124,6 +125,14 @@ export type RuntimeModelStream = (
 	options?: SimpleStreamOptions & { readonly purpose?: "summary" },
 ) => ReturnType<StreamFn>;
 
+/** 宿主为原生运行提供的自动压缩设置。缺省时只按输入预算触发，与此前一致。 */
+export interface CompactionPolicy {
+	/** 为 false 时不自动压缩：超出输入预算或服务报告上下文超长时，以 CONTEXT_FULL_MESSAGE 失败。默认 true。 */
+	readonly auto?: boolean;
+	/** 触发比例（占模型上下文窗口），取 0.5～0.9，超出范围按缺省处理；实际触发线不超过输入预算。 */
+	readonly threshold?: number;
+}
+
 /** 宿主为一个会话提供的当前权限与 pi 运行能力。 */
 export type SessionGrant = {
 	readonly workspaceId: string;
@@ -144,6 +153,15 @@ export type SessionGrant = {
 			/** 执行时读取本次已授权的附件。@param refs 有序资料引用 @param signal 本轮取消信号 @returns 模型可读内容 */
 			readAttachments?(refs: readonly RuntimeAttachment[], signal: AbortSignal): Promise<(TextContent | ImageContent)[]>;
 			readonly systemPrompt?: string;
+			/**
+			 * 运行因模型错误失败、且不是上下文窗口错误时，为请求记录生成可展示的失败说明。
+			 * 抛错、返回非字符串或空串时使用默认说明「模型运行失败」。
+			 * @param message 以 error 结束的最后一条助手消息
+			 * @returns 失败说明，最长保留 200 字符
+			 */
+			describeFailure?(message: AssistantMessage): string | undefined;
+			/** 自动压缩设置；子会话授权同样适用。 */
+			readonly compaction?: CompactionPolicy;
 	  }
 	| {
 			/** 队首复核通过后按次装配 SDK 会话。 */

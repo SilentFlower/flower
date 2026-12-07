@@ -2,6 +2,8 @@ import type { AgentTool, StreamFn } from "@earendil-works/pi-agent-core";
 import { type Api, type AssistantMessage, createAssistantMessageEventStream, type Model } from "@earendil-works/pi-ai";
 import { estimateMessageTokens } from "@earendil-works/pi-ai/utils/estimate";
 import {
+	CONTEXT_FULL_MESSAGE,
+	type CompactionPolicy,
 	createAgentRuntime,
 	type RuntimeEvent,
 	type SessionGrant,
@@ -80,7 +82,12 @@ function fixture(
 	store: SessionStore,
 	streamFn: StreamFn,
 	tools: AgentTool[] = [],
-	overrides: Partial<Pick<Extract<SessionGrant, { model: unknown }>, "model" | "readAttachments" | "describeTool">> = {},
+	overrides: Partial<
+		Pick<
+			Extract<SessionGrant, { model: unknown }>,
+			"model" | "readAttachments" | "describeTool" | "describeFailure" | "compaction"
+		>
+	> = {},
 ) {
 	const events: RuntimeEvent[] = [];
 	const terminal = new Map<string, (event: RuntimeEvent) => void>();
@@ -368,6 +375,133 @@ describe("共享运行时长会话", () => {
 		});
 		expect(calls).toBe(before);
 		expect((await host.client.getSession(session)).requests.at(-1)?.input).toBe(tooLarge);
+	});
+
+	it("宿主失败说明写入请求记录与终态事件，异常、空串与缺省时为默认说明，上下文错误优先", async () => {
+		const failing: StreamFn = () => response([], "error", "503 upstream raw text");
+		const seen: (string | undefined)[] = [];
+		const cases: [((message: AssistantMessage) => string | undefined) | undefined, string][] = [
+			[
+				(message) => {
+					seen.push(message.errorMessage);
+					return "模型服务暂不可用，请稍后重试。（HTTP 503）";
+				},
+				"模型服务暂不可用，请稍后重试。（HTTP 503）",
+			],
+			[
+				() => {
+					throw new Error("宿主异常");
+				},
+				"模型运行失败",
+			],
+			[() => "  ", "模型运行失败"],
+			[undefined, "模型运行失败"],
+			[() => `  ${"长".repeat(250)}`, "长".repeat(200)],
+		];
+		for (const [describeFailure, expected] of cases) {
+			const host = fixture(memory(), failing, [], describeFailure ? { describeFailure } : {});
+			expect(await host.submit("触发失败")).toMatchObject({
+				status: "failed",
+				failure: { code: "agent-error", message: expected },
+			});
+			expect((await host.client.getSession(session)).requests.at(-1)?.failure?.message).toBe(expected);
+		}
+		expect(seen).toEqual(["503 upstream raw text"]);
+
+		const described = fixture(memory(), () => response([{ type: "text", text: fact }]), [], {
+			describeFailure: () => "宿主说明",
+		});
+		expect(await described.submit("大".repeat(3000))).toMatchObject({
+			status: "failed",
+			failure: { message: expect.stringContaining("减少附件") },
+		});
+	});
+
+	it("自动压缩阈值让压缩提前，未设置或超出范围时沿用输入预算触发", async () => {
+		const chunk = "old_record ".repeat(40);
+		async function firstSummaryTurn(compaction?: CompactionPolicy) {
+			let summaries = 0;
+			const host = fixture(
+				memory(),
+				(_model, { messages }) => {
+					if (summary(messages)) summaries++;
+					return response([{ type: "text", text: summary(messages) ? fact : "记录完成。" }]);
+				},
+				[],
+				compaction ? { compaction } : {},
+			);
+			for (let turn = 1; turn <= 30; turn++) {
+				expect(await host.submit(`${turn} ${chunk}`)).toMatchObject({ status: "succeeded" });
+				if (summaries) return turn;
+			}
+			return Number.POSITIVE_INFINITY;
+		}
+		const fallback = await firstSummaryTurn();
+		expect(fallback).toBeLessThan(30);
+		expect(await firstSummaryTurn({ threshold: 0.5 })).toBeLessThan(fallback);
+		expect(await firstSummaryTurn({ threshold: 0.95 })).toBe(fallback);
+		expect(await firstSummaryTurn({ auto: true, threshold: 0.9 })).toBe(fallback);
+	});
+
+	it("阈值触发但找不到切点时照常发送本来放得下的请求", async () => {
+		let calls = 0;
+		let summaries = 0;
+		const host = fixture(
+			memory(),
+			(_model, { messages }) => {
+				calls++;
+				if (summary(messages)) summaries++;
+				return response([{ type: "text", text: "记录完成。" }]);
+			},
+			[],
+			{ compaction: { threshold: 0.5 } },
+		);
+		// 约 1100 token：超过 50% 触发线（1024），仍在输入预算（1476）之内，但留不出摘要的位置。
+		expect(await host.submit("old_record ".repeat(350))).toMatchObject({ status: "succeeded" });
+		expect([calls, summaries]).toEqual([1, 0]);
+	});
+
+	it("关闭自动压缩：超出输入预算以上下文已满失败且不调用模型，服务报告超长时也不压缩", async () => {
+		const chunk = "old_record ".repeat(40);
+		let calls = 0;
+		let summaries = 0;
+		const host = fixture(
+			memory(),
+			(_model, { messages }) => {
+				calls++;
+				if (summary(messages)) summaries++;
+				return response([{ type: "text", text: "记录完成。" }]);
+			},
+			[],
+			{ compaction: { auto: false } },
+		);
+		let failed: RuntimeEvent | undefined;
+		for (let turn = 1; turn <= 30 && !failed; turn++) {
+			const before = calls;
+			const result = await host.submit(`${turn} ${chunk}`);
+			if (result.type === "terminal" && result.status === "failed") {
+				failed = result;
+				expect(calls).toBe(before);
+			}
+		}
+		expect(failed).toMatchObject({ failure: { message: CONTEXT_FULL_MESSAGE } });
+		expect(summaries).toBe(0);
+
+		let overflowCalls = 0;
+		const overflow = fixture(
+			memory(),
+			() => {
+				overflowCalls++;
+				return response([], "error", "Request exceeds the context window");
+			},
+			[],
+			{ compaction: { auto: false } },
+		);
+		expect(await overflow.submit("服务端报告超长")).toMatchObject({
+			status: "failed",
+			failure: { message: CONTEXT_FULL_MESSAGE },
+		});
+		expect(overflowCalls).toBe(1);
 	});
 
 	it("已完成写入后的摘要失败会保留回执，重启追问不自动重做", async () => {

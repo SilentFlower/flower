@@ -28,6 +28,8 @@ const greetingEnd = [
 const firstPrompt = "你好啊";
 const errorPrompt = "验证错误 **用户原话**\n- 仍按文本";
 const errorText = "模型拒绝 **保持标记** <b>普通错误</b>";
+// 回环服务以 400 拒绝时界面显示的分类说明，不透出服务返回的原文。
+const rejectedText = "模型服务拒绝了请求，请检查模型名与服务设置。（HTTP 400）";
 const wideCell = "季度统计分组".repeat(42);
 const wideCode = `const summary = '${"工作区小计".repeat(76)}';`;
 const additions = [
@@ -257,7 +259,7 @@ try {
 	await failed.waitFor();
 	assert.equal(await failed.locator(".user-message-text").textContent(), errorPrompt);
 	const printedError = failed.locator(".message-error");
-	assert.equal(await printedError.textContent(), "模型运行失败");
+	assert.equal(await printedError.textContent(), rejectedText);
 	assert.equal(await printedError.locator("strong, b").count(), 0);
 	assert.deepEqual(
 		await page.evaluate((failure) => {
@@ -279,7 +281,7 @@ try {
 	await assistant().locator("table").waitFor();
 	await assertFormatted();
 	assert.equal(await assistant().innerHTML(), previousHtml);
-	assert.equal(await page.locator('.task[data-status="failed"] .message-error').textContent(), "模型运行失败");
+	assert.equal(await page.locator('.task[data-status="failed"] .message-error').textContent(), rejectedText);
 	assert.equal(await page.evaluate(async (id) => (await window.flower.history(id))[0].text, session), raw);
 	await page.getByRole("button", { name: "复制回复原文", exact: true }).first().click();
 	await page.getByText("已复制回复原文。", { exact: true }).waitFor();

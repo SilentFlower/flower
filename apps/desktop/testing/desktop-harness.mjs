@@ -11,10 +11,10 @@ import { runInNewContext } from "node:vm";
 /**
  * 以假 Electron 启动真实 Main 与 preload，模型进程用 Node 子进程模拟 utilityProcess。
  * @param {string} root 测试目录，profile 与工作区都在其中
- * @param {{version?: string}} options 模拟应用安装版本
+ * @param {{version?: string, safeStorage?: object}} options 模拟应用安装版本；safeStorage 缺省为不可用，需要保存 API Key 的测试传入替身
  * @returns {Promise<object>} preload 接口、界面收到的消息与重启、关闭操作
  */
-export async function launchDesktop(root, { version = "test" } = {}) {
+export async function launchDesktop(root, { version = "test", safeStorage = {} } = {}) {
 	const profile = join(root, "profile");
 	const handlers = new Map();
 	const updates = [];
@@ -31,6 +31,10 @@ export async function launchDesktop(root, { version = "test" } = {}) {
 		}
 	}
 	const prompts = [];
+	// 默认会话收到的代理配置，按调用顺序记录。
+	const proxies = [];
+	// shell.openPath 打开过的路径。
+	const openedPaths = [];
 	let sender;
 	let mainWindow;
 	let selectedPath;
@@ -52,9 +56,10 @@ export async function launchDesktop(root, { version = "test" } = {}) {
 	);
 	const app = Object.assign(new EventEmitter(), {
 		commandLine: { hasSwitch: (name) => name === "user-data-dir", appendSwitch() {} },
-		getPath: () => profile,
+		getPath: (name) => (name === "logs" ? join(profile, "logs") : profile),
 		getVersion: () => version,
 		setAppUserModelId() {},
+		setAppLogsPath() {},
 		requestSingleInstanceLock: () => true,
 	});
 	const electron = {
@@ -115,10 +120,21 @@ export async function launchDesktop(root, { version = "test" } = {}) {
 			createFromBuffer: (buffer) => ({ isEmpty: () => !buffer.length, toPNG: () => Buffer.from(buffer) }),
 		},
 		nativeTheme: { shouldUseDarkColors: false },
-		safeStorage: {},
+		// 未打包时模型请求与 MCP 走 Node fetch，调用到这里说明分支判断有误。
+		net: {
+			fetch: () => Promise.reject(new Error("测试环境不应调用 net.fetch")),
+		},
+		safeStorage,
 		screen: {
 			getDisplayMatching: () => ({ id: 1, workArea: { x: 0, y: 0, width: 1920, height: 1040 } }),
 			getAllDisplays: () => [{ id: 1, workArea: { x: 0, y: 0, width: 1920, height: 1040 } }],
+		},
+		session: {
+			defaultSession: {
+				async setProxy(config) {
+					proxies.push(config);
+				},
+			},
 		},
 		utilityProcess: {
 			fork(entry) {
@@ -129,12 +145,17 @@ export async function launchDesktop(root, { version = "test" } = {}) {
 				return child;
 			},
 		},
-		shell: {},
+		shell: {
+			async openPath(path) {
+				openedPaths.push(path);
+				return "";
+			},
+		},
 	};
 	const key = randomUUID();
 	const fixture = Symbol.for(`flower.desktop-harness.electron.${key}`);
 	const moduleURL = `data:text/javascript,${encodeURIComponent(
-		`export const {app, BrowserWindow, clipboard, ClipboardItem, dialog, ipcMain, Menu, Notification, nativeImage, nativeTheme, safeStorage, screen, shell, Tray, utilityProcess} = globalThis[Symbol.for(${JSON.stringify(Symbol.keyFor(fixture))})];`,
+		`export const {app, BrowserWindow, clipboard, ClipboardItem, dialog, ipcMain, Menu, Notification, nativeImage, nativeTheme, net, safeStorage, screen, session, shell, Tray, utilityProcess} = globalThis[Symbol.for(${JSON.stringify(Symbol.keyFor(fixture))})];`,
 	)}`;
 	globalThis[fixture] = electron;
 	const hooks = registerHooks({
@@ -172,6 +193,8 @@ export async function launchDesktop(root, { version = "test" } = {}) {
 			return api;
 		},
 		updates,
+		proxies,
+		openedPaths,
 		clipboardWrites,
 		seedClipboard(bytes) {
 			clipboardItems = bytes ? [new FixtureClipboardItem({ "image/png": new Blob([bytes], { type: "image/png" }) })] : [];
@@ -186,11 +209,18 @@ export async function launchDesktop(root, { version = "test" } = {}) {
 		save(path) {
 			savePath = path;
 		},
-		launch() {
+		/** 启动 Main。它先异步应用代理设置再创建窗口，等到本次启动的窗口加载后才返回。 */
+		async launch() {
+			const previous = mainWindow;
 			app.removeAllListeners();
 			handlers.clear();
 			launchWorkbench();
 			app.emit("ready");
+			const deadline = Date.now() + 5000;
+			while (mainWindow === previous) {
+				if (Date.now() > deadline) throw new Error("等待主窗口创建超时");
+				await delay(5);
+			}
 		},
 		/** 等到界面收到满足条件的消息。 */
 		async event(predicate, timeout = 15000) {
@@ -223,10 +253,10 @@ export async function launchDesktop(root, { version = "test" } = {}) {
 		async restart() {
 			await stopChildren();
 			updates.length = 0;
-			desktop.launch();
+			await desktop.launch();
 		},
 		close: stopChildren,
 	};
-	desktop.launch();
+	await desktop.launch();
 	return desktop;
 }

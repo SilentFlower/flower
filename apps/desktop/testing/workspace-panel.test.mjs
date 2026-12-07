@@ -536,11 +536,12 @@ test("通过真实 preload 和 Host 处理器限制当前会话，并在重启�
 	const app = Object.assign(new EventEmitter(), {
 		commandLine: { hasSwitch: (name) => name === "user-data-dir", appendSwitch() {} },
 		getPath(name) {
-			// 资料目录之外，MCP 与权限引擎还读取用户主目录。
-			assert.ok(["userData", "home"].includes(name), name);
-			return profile;
+			// 资料目录之外，MCP 与权限引擎还读取用户主目录，运行日志读取日志目录。
+			assert.ok(["userData", "home", "logs"].includes(name), name);
+			return name === "logs" ? join(profile, "logs") : profile;
 		},
 		getVersion: () => "test",
+		setAppLogsPath() {},
 		requestSingleInstanceLock: () => true,
 	});
 	const electron = {
@@ -598,12 +599,13 @@ test("通过真实 preload 和 Host 处理器限制当前会话，并在重启�
 			getDisplayMatching: () => ({ id: 1, workArea: { x: 0, y: 0, width: 1920, height: 1040 } }),
 			getAllDisplays: () => [{ id: 1, workArea: { x: 0, y: 0, width: 1920, height: 1040 } }],
 		},
+		session: { defaultSession: { setProxy: async () => {} } },
 		utilityProcess: { fork: () => assert.fail("预览启动了模型进程") },
 		shell: { openPath: () => assert.fail("预览调用了系统打开文件") },
 	};
 	const fixture = Symbol.for("flower.workspace-panel.test.electron");
 	const moduleURL = `data:text/javascript,${encodeURIComponent(
-		`export const {app, BrowserWindow, clipboard, ClipboardItem, dialog, ipcMain, Menu, Notification, nativeImage, nativeTheme, safeStorage, screen, shell, Tray, utilityProcess} = globalThis[Symbol.for(${JSON.stringify(Symbol.keyFor(fixture))})];`,
+		`export const {app, BrowserWindow, clipboard, ClipboardItem, dialog, ipcMain, Menu, Notification, nativeImage, nativeTheme, net, safeStorage, screen, session, shell, Tray, utilityProcess} = globalThis[Symbol.for(${JSON.stringify(Symbol.keyFor(fixture))})];`,
 	)}`;
 	globalThis[fixture] = electron;
 	const hooks = registerHooks({
@@ -633,14 +635,16 @@ test("通过真实 preload 和 Host 处理器限制当前会话，并在重启�
 			};
 		},
 	});
-	function launch() {
+	async function launch() {
 		app.removeAllListeners();
 		handlers.clear();
 		launchWorkbench();
 		app.emit("ready");
+		// 启动时先异步应用代理设置，再创建窗口。
+		await new Promise((resolve) => setImmediate(resolve));
 	}
 
-	launch();
+	await launch();
 	selectedPath = firstRoot;
 	const first = await api.chooseWorkspace();
 	selectedPath = secondRoot;
@@ -720,7 +724,7 @@ test("通过真实 preload 和 Host 处理器限制当前会话，并在重启�
 			],
 		}),
 	);
-	launch();
+	await launch();
 	assert.deepEqual(await api.previewWorkspaceFile(second, "note.md"), {
 		kind: "markdown",
 		text: "会话乙",

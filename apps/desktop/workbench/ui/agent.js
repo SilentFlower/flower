@@ -880,6 +880,21 @@ window.agentUI = (() => {
 		return minutes % 60 ? `${Math.floor(minutes / 60)} 小时 ${minutes % 60} 分` : `${Math.floor(minutes / 60)} 小时`;
 	}
 
+	// 自动重试前的失败原因，与 Main 的失败类别对应。
+	const retryReasons = { network: "连接中断", timeout: "连接超时", rate: "请求过于频繁", unavailable: "服务暂不可用" };
+
+	/**
+	 * 自动重试的等待说明，显示在运行中回复的状态处。
+	 * @param {{attempt: number, reason: string, until: number}} retry 第几次重试、失败类别与开始重试的时刻
+	 * @param {number} now 当前时刻
+	 * @returns {string} 如「服务暂不可用，3 秒后第 1 次重试」；等待结束后为「正在第 1 次重试」
+	 */
+	function retryLabel(retry, now) {
+		const seconds = Math.ceil((retry.until - now) / 1000);
+		if (seconds <= 0) return `正在第 ${retry.attempt} 次重试`;
+		return `${retryReasons[retry.reason] ?? "请求未完成"}，${seconds} 秒后第 ${retry.attempt} 次重试`;
+	}
+
 	/** 按工具统计摘要计数。@param {object[]} steps 工具步骤 @returns {string} 如「读取 3 个文件、分析 1 个工作簿」 */
 	function stepCounts(steps) {
 		const counts = new Map();
@@ -1231,6 +1246,10 @@ window.agentUI = (() => {
 			}
 		}
 		const failure = element("p", "message-text message-error");
+		// 关闭自动压缩后上下文已满：失败说明下方给出手动压缩入口，可用性与上下文详情卡的按钮一致。
+		const compactRow = element("div", "message-error-actions");
+		const compactFull = button("压缩上下文", () => actions.compact?.run(), "secondary");
+		compactRow.append(compactFull);
 		const steps = toolSteps();
 		const deliveries = deliverables(
 			(path) => actions.open(id, path),
@@ -1245,7 +1264,7 @@ window.agentUI = (() => {
 		reply.append(steps.node);
 		if (subagents) reply.append(subagents.node);
 		// 插话后的回复段插在上一段之后，思考始终留在最后一段正文下方。
-		reply.append(firstReply, thought.node, failure, deliveries.node);
+		reply.append(firstReply, thought.node, failure, compactRow, deliveries.node);
 		const changes = actions.turnChanges && window.flowerTurnChanges.card(actions.turnChanges);
 		if (changes) reply.append(changes.node);
 		// 最近一次压缩落在本轮之前或之后时显示分隔，注明自动还是手动；早期检查点不区分。
@@ -1279,10 +1298,18 @@ window.agentUI = (() => {
 				// 首个正文或工具步骤到达前给出等待提示，避免用户以为没有响应。
 				const awaitingAnswer = record.status === "running" && record.awaitingAnswer;
 				const waiting = record.status === "running" && !awaitingAnswer && !record.text && !record.steps?.length;
-				const label = awaitingAnswer ? "待回答" : waiting ? "正在思考" : state;
+				const retrying = record.status === "running" && !awaitingAnswer && record.retry;
+				const label = awaitingAnswer
+					? "待回答"
+					: retrying
+						? retryLabel(record.retry, Date.now())
+						: waiting
+							? "正在思考"
+							: state;
 				if (status.textContent !== label) status.textContent = label;
-				status.dataset.state = awaitingAnswer ? "awaiting-answer" : record.status;
-				status.toggleAttribute("data-thinking", waiting);
+				status.dataset.state = awaitingAnswer ? "awaiting-answer" : retrying ? "retrying" : record.status;
+				// 重试等待用提醒色显示倒计时，不叠加首包前的扫光。
+				status.toggleAttribute("data-thinking", waiting && !retrying);
 				const reasoning = record.status === "running" && !awaitingAnswer ? (record.reasoning ?? "") : "";
 				thought.update(reasoning, record.thinking);
 				cancel.hidden = awaitingAnswer || !["queued", "running"].includes(record.status);
@@ -1300,6 +1327,13 @@ window.agentUI = (() => {
 				showSteers(record.steers ?? [], record.text ?? "", canSelect);
 				failure.hidden = !record.failure;
 				if (failure.textContent !== (record.failure ?? "")) failure.textContent = record.failure ?? "";
+				const contextFull = Boolean(actions.compact) && record.status === "failed" && Boolean(record.contextFull);
+				compactRow.hidden = !contextFull;
+				if (contextFull) {
+					const view = actions.compact.view();
+					compactFull.disabled = view.disabled;
+					compactFull.title = view.title;
+				}
 				// 等待时只保留标题状态和可操作的问题。工具历史在真正收到结果后再显示。
 				// 已由子代理卡片展示的派发不再列为步骤，同一子代理只出现一次；模型的查看、停止等控制仍列出。
 				const dispatched = new Set(subagents ? actions.subagents.rows().map(({ toolCallId }) => toolCallId) : []);
@@ -1695,5 +1729,6 @@ window.agentUI = (() => {
 		artifactMeta,
 		mentionQuery,
 		mentionPicker,
+		retryLabel,
 	};
 })();
