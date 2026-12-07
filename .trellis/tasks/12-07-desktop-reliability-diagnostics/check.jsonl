@@ -1,0 +1,5 @@
+{"file": ".trellis/spec/flower-desktop/frontend/workbench-contracts.md", "reason": "核对跨层契约与设置约定"}
+{"file": ".trellis/spec/flower-desktop/frontend/windows-verification.md", "reason": "核对 Windows 验收证据"}
+{"file": ".trellis/spec/agent-runtime/backend/index.md", "reason": "核对共享运行时改动兼容性"}
+{"file": ".trellis/tasks/12-07-desktop-roadmap-s2/prd.md", "reason": "核对父任务决策与跨子任务验收"}
+{"file": ".trellis/tasks/12-07-desktop-roadmap-s2/research/reliability-logs-compaction.md", "reason": "核对重试边界与代理覆盖面是否完整"}

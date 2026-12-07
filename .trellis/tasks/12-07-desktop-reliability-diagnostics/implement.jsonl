@@ -1,0 +1,7 @@
+{"file": ".trellis/spec/flower-desktop/frontend/index.md", "reason": "Desktop 前端规范入口与预开发清单"}
+{"file": ".trellis/spec/flower-desktop/frontend/workbench-contracts.md", "reason": "工作台跨层契约：模型请求、MCP 与 OAuth、设置、IPC 校验"}
+{"file": ".trellis/spec/flower-desktop/frontend/windows-verification.md", "reason": "Windows 实机验收惯例"}
+{"file": ".trellis/spec/agent-runtime/backend/index.md", "reason": "共享运行时规范：上下文窗口与压缩"}
+{"file": ".trellis/tasks/12-07-desktop-roadmap-s2/research/reliability-logs-compaction.md", "reason": "重试、代理、日志与压缩的现状调研"}
+{"file": ".trellis/spec/guides/cross-layer-thinking-guide.md", "reason": "worker、Host、Main、渲染层跨进程数据流"}
+{"file": ".trellis/spec/guides/debugging-llm-integration.md", "reason": "模型服务错误与流式调试要点"}
