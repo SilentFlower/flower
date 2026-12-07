@@ -1,0 +1,42 @@
+{
+  "id": "desktop-automation-extensions",
+  "name": "desktop-automation-extensions",
+  "title": "Desktop 定时任务与可安装扩展",
+  "description": "设置自动化任务、恢复调度、安装和管理本地扩展",
+  "status": "completed",
+  "dev_type": null,
+  "scope": null,
+  "package": "flower-desktop",
+  "priority": "P2",
+  "creator": "silentflower",
+  "assignee": "silentflower",
+  "createdAt": "2026-11-25",
+  "completedAt": "2026-12-07",
+  "closeout": {
+    "status": "closed",
+    "closedAt": "2026-12-07T06:00:30Z",
+    "blockers": []
+  },
+  "branch": null,
+  "base_branch": "v2",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [],
+  "parent": "11-25-desktop-workbench-automation",
+  "relatedFiles": [],
+  "notes": "",
+  "meta": {},
+  "progress": {
+    "completedSteps": [
+      "工作区日/周计划、立即执行、启停删除与运行历史",
+      "本地时钟到期、重启回读、错过记录与单次派发已验收",
+      "本地 JSON 扩展与 Markdown 技能的安装、调用、停用与卸载生效"
+    ],
+    "partialStep": null,
+    "nextStep": "代码随 flower-desktop-v0.1.5 公开交付",
+    "notes": "自动化取消仅单测覆盖；复用写入审批未单列证据",
+    "updatedAt": "2026-12-07T06:00:30Z"
+  }
+}

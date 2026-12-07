@@ -1,0 +1,42 @@
+{
+  "id": "desktop-workbench-panels",
+  "name": "desktop-workbench-panels",
+  "title": "Desktop 右栏终端、浏览器、Git 与任务",
+  "description": "用户操作右栏终端、浏览器、Git 和任务历史",
+  "status": "completed",
+  "dev_type": null,
+  "scope": null,
+  "package": "flower-desktop",
+  "priority": "P2",
+  "creator": "silentflower",
+  "assignee": "silentflower",
+  "createdAt": "2026-11-25",
+  "completedAt": "2026-12-07",
+  "closeout": {
+    "status": "closed",
+    "closedAt": "2026-12-07T06:00:30Z",
+    "blockers": []
+  },
+  "branch": null,
+  "base_branch": "v2",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [],
+  "parent": "11-25-desktop-workbench-automation",
+  "relatedFiles": [],
+  "notes": "",
+  "meta": {},
+  "progress": {
+    "completedSteps": [
+      "右栏加号接入终端、浏览器、Git 与后台任务",
+      "Windows 真实交互 Shell、隔离浏览器上下文、Git 逐文件暂存与提交已验收",
+      "窄窗、深浅主题与原有停靠行为回归通过"
+    ],
+    "partialStep": null,
+    "nextStep": "代码随 flower-desktop-v0.1.5 公开交付",
+    "notes": "后台任务的取消与失败路径仅有 Linux 单测覆盖",
+    "updatedAt": "2026-12-07T06:00:30Z"
+  }
+}

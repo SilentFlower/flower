@@ -3,7 +3,7 @@
   "name": "flower-v2-enterprise",
   "title": "Flower v2 企业服务接入",
   "description": "在现有 Flower 企业入口验证运行时和业务行为的兼容性。",
-  "status": "in_progress",
+  "status": "completed",
   "dev_type": null,
   "scope": null,
   "package": "flower-code-reviewer",
@@ -11,10 +11,10 @@
   "creator": "silentflower",
   "assignee": "silentflower",
   "createdAt": "2026-11-23",
-  "completedAt": null,
+  "completedAt": "2026-12-07",
   "closeout": {
-    "status": "pending",
-    "closedAt": null,
+    "status": "closed",
+    "closedAt": "2026-12-07T06:01:27Z",
     "blockers": []
   },
   "branch": null,
@@ -27,5 +27,16 @@
   "parent": "11-23-flower-v2",
   "relatedFiles": [],
   "notes": "",
-  "meta": {}
+  "meta": {},
+  "progress": {
+    "completedSteps": [
+      "reviewer 经 agent-runtime 调度会话",
+      "同一合成 MR 新旧入口 16 组对照一致",
+      "代理兼容、仓外 bin 与最终镜像验证通过"
+    ],
+    "partialStep": null,
+    "nextStep": "已交付 reviewer 批次；钉钉迁移按 PRD 另行安排",
+    "notes": "ops-bot 接入共享核心、公司 CI、真实 MR 写入与正式 npm 分发延后，需要时另开任务",
+    "updatedAt": "2026-12-07T06:01:27Z"
+  }
 }

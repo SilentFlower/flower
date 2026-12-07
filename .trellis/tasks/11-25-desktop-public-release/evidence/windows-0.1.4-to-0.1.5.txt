@@ -1,0 +1,6 @@
+进展 checking  
+进展 downloading 86985088 216124988
+进展 downloading 144025344 216124988
+进展 downloading 216124988 216124988
+{"channel":"stable","phase":"ready","version":"0.1.5","size":216124988}
+通过：0.1.4 从真实稳定源下载 0.1.5，正常退出安装，重开后保留设置。

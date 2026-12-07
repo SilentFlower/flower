@@ -3,7 +3,7 @@
   "name": "flower-v2-layout",
   "title": "Flower v2 现有项目目录与内容整理",
   "description": "先迁移三个现有应用并校准文档、工作区与构建入口，再推进共享核心。",
-  "status": "in_progress",
+  "status": "completed",
   "dev_type": null,
   "scope": null,
   "package": "flower-code-reviewer",
@@ -11,7 +11,7 @@
   "creator": "silentflower",
   "assignee": "silentflower",
   "createdAt": "2026-11-23",
-  "completedAt": null,
+  "completedAt": "2026-12-07",
   "branch": null,
   "base_branch": "v2",
   "worktree_path": null,
@@ -24,8 +24,19 @@
   "notes": "",
   "meta": {},
   "closeout": {
-    "status": "pending",
-    "closedAt": null,
+    "status": "closed",
+    "closedAt": "2026-12-07T06:00:31Z",
     "blockers": []
+  },
+  "progress": {
+    "completedSteps": [
+      "三个应用迁入 apps/，删除 arms 与 common",
+      "评论转义移入 GitLab 工具包并通过包外验证",
+      "七包安装、构建、测试与三镜像冒烟通过"
+    ],
+    "partialStep": null,
+    "nextStep": "目录整理已交付",
+    "notes": "公司 CI 的子目录与路径筛选配套延后",
+    "updatedAt": "2026-12-07T06:00:31Z"
   }
 }

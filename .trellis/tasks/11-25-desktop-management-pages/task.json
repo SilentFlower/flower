@@ -1,0 +1,42 @@
+{
+  "id": "desktop-management-pages",
+  "name": "desktop-management-pages",
+  "title": "Desktop 设置、自动化、技能与扩展独立页面",
+  "description": "用主区全页导航替换管理类弹窗，保持工作现场和现有功能",
+  "status": "completed",
+  "dev_type": null,
+  "scope": null,
+  "package": "flower-desktop",
+  "priority": "P2",
+  "creator": "silentflower",
+  "assignee": "silentflower",
+  "createdAt": "2026-11-25",
+  "completedAt": "2026-12-07",
+  "closeout": {
+    "status": "closed",
+    "closedAt": "2026-12-07T06:00:30Z",
+    "blockers": []
+  },
+  "branch": null,
+  "base_branch": "v2",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [],
+  "parent": null,
+  "relatedFiles": [],
+  "notes": "",
+  "meta": {},
+  "progress": {
+    "completedSteps": [
+      "设置、自动化、技能与扩展改为主区独立页面，返回后恢复工作现场",
+      "工具折叠组与按工作区统一的技能扩展目录",
+      "宽窗浅色、660 像素深色、旧版升级回读与重启偏好已在 Windows 验收"
+    ],
+    "partialStep": null,
+    "nextStep": "代码随 flower-desktop-v0.1.5 公开交付",
+    "notes": "任务内验收记录止于本地候选 0.1.3 / 0.1.4，公开发布以 v0.1.5 代码内容为准",
+    "updatedAt": "2026-12-07T06:00:30Z"
+  }
+}

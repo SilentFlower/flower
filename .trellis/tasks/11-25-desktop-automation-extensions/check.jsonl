@@ -1,0 +1,3 @@
+{"file": ".trellis/spec/flower-desktop/frontend/index.md", "reason": "工作台分层与主进程授权"}
+{"file": ".trellis/spec/flower-desktop/frontend/workbench-contracts.md", "reason": "会话队列、历史和授权约定"}
+{"file": ".trellis/spec/flower-desktop/frontend/windows-verification.md", "reason": "Windows 私有桌面和打包验收"}

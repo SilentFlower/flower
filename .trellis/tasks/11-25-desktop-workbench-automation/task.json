@@ -1,0 +1,45 @@
+{
+  "id": "desktop-workbench-automation",
+  "name": "desktop-workbench-automation",
+  "title": "Desktop 右栏工作台、自动化与扩展",
+  "description": "",
+  "status": "completed",
+  "dev_type": null,
+  "scope": null,
+  "package": "flower-desktop",
+  "priority": "P2",
+  "creator": "silentflower",
+  "assignee": "silentflower",
+  "createdAt": "2026-11-25",
+  "completedAt": "2026-12-07",
+  "closeout": {
+    "status": "closed",
+    "closedAt": "2026-12-07T06:00:31Z",
+    "blockers": []
+  },
+  "branch": null,
+  "base_branch": "v2",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [
+    "11-25-desktop-workbench-panels",
+    "11-25-desktop-automation-extensions"
+  ],
+  "parent": null,
+  "relatedFiles": [],
+  "notes": "",
+  "meta": {},
+  "progress": {
+    "completedSteps": [
+      "两个子任务实现并在隔离 Windows 冻结包复验",
+      "跨模块验收：计划结果进入右栏后台任务、重开去重、工作区隔离、便携更新保留",
+      "代码随 flower-desktop-v0.1.5 公开发布"
+    ],
+    "partialStep": null,
+    "nextStep": "右栏工作台、自动化与扩展整体交付完成",
+    "notes": "",
+    "updatedAt": "2026-12-07T06:00:31Z"
+  }
+}

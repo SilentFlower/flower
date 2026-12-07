@@ -3,7 +3,7 @@
   "name": "flower-v2-runtime",
   "title": "Flower v2 共享 pi 运行时",
   "description": "定义并验证企业服务与桌面可共同使用的会话、工具和运行事件。",
-  "status": "in_progress",
+  "status": "completed",
   "dev_type": null,
   "scope": null,
   "package": "flower-code-reviewer",
@@ -11,10 +11,10 @@
   "creator": "silentflower",
   "assignee": "silentflower",
   "createdAt": "2026-11-23",
-  "completedAt": null,
+  "completedAt": "2026-12-07",
   "closeout": {
-    "status": "pending",
-    "closedAt": null,
+    "status": "closed",
+    "closedAt": "2026-12-07T06:00:31Z",
     "blockers": []
   },
   "branch": null,
@@ -27,5 +27,16 @@
   "parent": "11-23-flower-v2",
   "relatedFiles": [],
   "notes": "",
-  "meta": {}
+  "meta": {},
+  "progress": {
+    "completedSteps": [
+      "agent-runtime 包接入工作区",
+      "企业 Node 与桌面子进程使用同一产物的双宿主验证",
+      "排队取消、双主体隔离与重启恢复验证"
+    ],
+    "partialStep": null,
+    "nextStep": "已交付，并已发布 @flower-ai/agent-runtime 0.2.0 / 0.3.0",
+    "notes": "Windows 安装版、员工登录与公司 CI 属后续集成验收",
+    "updatedAt": "2026-12-07T06:00:31Z"
+  }
 }

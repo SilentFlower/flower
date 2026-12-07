@@ -3,7 +3,7 @@
   "name": "flower-v2-pi-upgrade",
   "title": "Flower v2 将 pi 升级到稳定版 1.6.0",
   "description": "先升级现有工作区 pi 依赖并验证评审、模型与钉钉路径，再以同一版本验证共享核心。",
-  "status": "in_progress",
+  "status": "completed",
   "dev_type": null,
   "scope": null,
   "package": "flower-code-reviewer",
@@ -11,7 +11,7 @@
   "creator": "silentflower",
   "assignee": "silentflower",
   "createdAt": "2026-11-23",
-  "completedAt": null,
+  "completedAt": "2026-12-07",
   "branch": null,
   "base_branch": "v2",
   "worktree_path": null,
@@ -24,8 +24,19 @@
   "notes": "",
   "meta": {},
   "closeout": {
-    "status": "pending",
-    "closedAt": null,
+    "status": "closed",
+    "closedAt": "2026-12-07T06:00:31Z",
     "blockers": []
+  },
+  "progress": {
+    "completedSteps": [
+      "七包 pi 依赖固定 1.6.0 并核验锁文件",
+      "reviewer、ops-bot 真实入口与旧会话回归通过",
+      "仓外 tarball 与三镜像运行层通过"
+    ],
+    "partialStep": null,
+    "nextStep": "pi 1.6.0 升级已交付",
+    "notes": "providers、gitlab、ops-bot 的 npm 公开发布延后（changeset 未消耗）",
+    "updatedAt": "2026-12-07T06:00:31Z"
   }
 }

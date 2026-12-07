@@ -1,0 +1,42 @@
+{
+  "id": "desktop-public-release",
+  "name": "desktop-public-release",
+  "title": "开源 Desktop 的 Windows 与 macOS GitHub Actions 发版和更新",
+  "description": "版本标签驱动两端首装、稳定更新与发布前验证",
+  "status": "completed",
+  "dev_type": null,
+  "scope": null,
+  "package": "flower-desktop",
+  "priority": "P2",
+  "creator": "silentflower",
+  "assignee": "silentflower",
+  "createdAt": "2026-11-25",
+  "completedAt": "2026-11-25",
+  "closeout": {
+    "status": "closed",
+    "closedAt": "2026-11-25T05:40:46Z",
+    "blockers": []
+  },
+  "branch": null,
+  "base_branch": "v2",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [],
+  "parent": null,
+  "relatedFiles": [],
+  "notes": "",
+  "meta": {},
+  "progress": {
+    "updatedAt": "2026-11-25T05:40:45.951870+00:00",
+    "completedSteps": [
+      "发布 Flower Desktop 0.1.5 Windows x64 首装包及稳定更新",
+      "实测原 0.1.4 客户端从公开频道升级并恢复设置",
+      "完成首发草稿可见性修复及 CI 回归"
+    ],
+    "partialStep": null,
+    "nextStep": "本次 Windows 发行已完成",
+    "notes": "macOS 正式发行依用户决定暂缓。"
+  }
+}

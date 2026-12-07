@@ -1,0 +1,2058 @@
+{
+  "id": "desktop-installer-ux",
+  "name": "desktop-installer-ux",
+  "title": "美化 Windows 安装向导、安装目录与桌面快捷方式",
+  "description": "更新已公开的 Windows 安装器，支持可选安装位置、品牌图标和完整向导样式，提供可选桌面快捷方式并在 Windows 上验收。",
+  "status": "completed",
+  "dev_type": null,
+  "scope": null,
+  "package": "flower-desktop",
+  "priority": "P2",
+  "creator": "silentflower",
+  "assignee": "silentflower",
+  "createdAt": "2026-11-25",
+  "completedAt": "2026-11-25",
+  "closeout": {
+    "status": "closed",
+    "closedAt": "2026-11-25T06:48:56Z",
+    "blockers": []
+  },
+  "branch": null,
+  "base_branch": "main",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [],
+  "parent": null,
+  "relatedFiles": [],
+  "notes": "",
+  "meta": {
+    "intentRouting": {
+      "autoCreated": true,
+      "createdAt": "2026-11-25T06:15:43Z",
+      "contextKey": "codex_01a205e9-b437-7120-a613-f050d49416c7",
+      "implementationStarted": false,
+      "baseline": {
+        "head": "52c93b6780717b46a86209a5dae687bccd066bd7",
+        "status": [
+          {
+            "status": "??",
+            "path": ".github/workflows/desktop-installers.yml"
+          },
+          {
+            "status": "??",
+            "path": ".github/workflows/desktop-release.yml"
+          },
+          {
+            "status": " M",
+            "path": ".trellis/spec/flower-desktop/frontend/index.md"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/spec/flower-desktop/frontend/public-release.md"
+          },
+          {
+            "status": " M",
+            "path": ".trellis/spec/flower-desktop/frontend/windows-verification.md"
+          },
+          {
+            "status": " M",
+            "path": ".trellis/spec/flower-desktop/frontend/workbench-contracts.md"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-24-flower-v2-desktop-ux-tier3/brief.md"
+          },
+          {
+            "status": " M",
+            "path": ".trellis/tasks/11-24-flower-v2-desktop-ux-tier3/check.jsonl"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-24-flower-v2-desktop-ux-tier3/design.md"
+          },
+          {
+            "status": " M",
+            "path": ".trellis/tasks/11-24-flower-v2-desktop-ux-tier3/implement.jsonl"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-24-flower-v2-desktop-ux-tier3/implement.md"
+          },
+          {
+            "status": " M",
+            "path": ".trellis/tasks/11-24-flower-v2-desktop-ux-tier3/prd.md"
+          },
+          {
+            "status": " M",
+            "path": ".trellis/tasks/11-24-flower-v2-desktop-ux-tier3/task.json"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-24-flower-v2-desktop-ux-tier3/verification.md"
+          },
+          {
+            "status": " M",
+            "path": ".trellis/tasks/11-24-flower-v2-desktop-ux/prd.md"
+          },
+          {
+            "status": " M",
+            "path": ".trellis/tasks/11-24-flower-v2-desktop-ux/research/cindy-qone-ux-gap.md"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-25-desktop-automation-extensions/brief.md"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-25-desktop-automation-extensions/check.jsonl"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-25-desktop-automation-extensions/design.md"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-25-desktop-automation-extensions/implement.jsonl"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-25-desktop-automation-extensions/implement.md"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-25-desktop-automation-extensions/prd.md"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-25-desktop-automation-extensions/task.json"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-25-desktop-management-pages/brief.md"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-25-desktop-management-pages/check.jsonl"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-25-desktop-management-pages/design.md"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-25-desktop-management-pages/handoff.md"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-25-desktop-management-pages/implement.jsonl"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-25-desktop-management-pages/implement.md"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-25-desktop-management-pages/prd.md"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-25-desktop-management-pages/task.json"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-25-desktop-management-pages/verification.md"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-25-desktop-public-installers/brief.md"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-25-desktop-public-installers/check.jsonl"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-25-desktop-public-installers/design.md"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-25-desktop-public-installers/implement.jsonl"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-25-desktop-public-installers/implement.md"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-25-desktop-public-installers/prd.md"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-25-desktop-public-installers/task.json"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-25-desktop-public-installers/verification.md"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-25-desktop-public-release/brief.md"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-25-desktop-public-release/check.jsonl"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-25-desktop-public-release/design.md"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-25-desktop-public-release/evidence/public-assets-0.1.5.txt"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-25-desktop-public-release/evidence/public-portable-sha256.txt"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-25-desktop-public-release/evidence/windows-0.1.4-to-0.1.5.txt"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-25-desktop-public-release/implement.jsonl"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-25-desktop-public-release/implement.md"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-25-desktop-public-release/mac-handoff-result.md"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-25-desktop-public-release/mac-handoff.md"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-25-desktop-public-release/prd.md"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-25-desktop-public-release/preview-files.txt"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-25-desktop-public-release/task.json"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-25-desktop-public-release/verification.md"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-25-desktop-workbench-automation/brief.md"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-25-desktop-workbench-automation/check.jsonl"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-25-desktop-workbench-automation/design.md"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-25-desktop-workbench-automation/handoff.md"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-25-desktop-workbench-automation/implement.jsonl"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-25-desktop-workbench-automation/implement.md"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-25-desktop-workbench-automation/prd.md"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-25-desktop-workbench-automation/task.json"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-25-desktop-workbench-automation/verification.md"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-25-desktop-workbench-panels/brief.md"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-25-desktop-workbench-panels/check.jsonl"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-25-desktop-workbench-panels/design.md"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-25-desktop-workbench-panels/implement.jsonl"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-25-desktop-workbench-panels/implement.md"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-25-desktop-workbench-panels/prd.md"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/11-25-desktop-workbench-panels/task.json"
+          },
+          {
+            "status": " M",
+            "path": "README.md"
+          },
+          {
+            "status": " M",
+            "path": "apps/desktop/README.Windows.txt"
+          },
+          {
+            "status": "??",
+            "path": "apps/desktop/RELEASE.md"
+          },
+          {
+            "status": "??",
+            "path": "apps/desktop/installer/build-windows.ps1"
+          },
+          {
+            "status": "??",
+            "path": "apps/desktop/installer/publish.py"
+          },
+          {
+            "status": "??",
+            "path": "apps/desktop/installer/windows.iss"
+          },
+          {
+            "status": " M",
+            "path": "apps/desktop/package.json"
+          },
+          {
+            "status": "??",
+            "path": "apps/desktop/scripts/PortableLauncher.cs"
+          },
+          {
+            "status": "??",
+            "path": "apps/desktop/scripts/macos-signing.mjs"
+          },
+          {
+            "status": " M",
+            "path": "apps/desktop/scripts/package-windows.mjs"
+          },
+          {
+            "status": "??",
+            "path": "apps/desktop/scripts/publish-desktop.py"
+          },
+          {
+            "status": "??",
+            "path": "apps/desktop/scripts/release-macos.mjs"
+          },
+          {
+            "status": "??",
+            "path": "apps/desktop/scripts/release-windows.mjs"
+          },
+          {
+            "status": "??",
+            "path": "apps/desktop/scripts/windows-archive.py"
+          },
+          {
+            "status": "??",
+            "path": "apps/desktop/scripts/windows-release-contract.mjs"
+          },
+          {
+            "status": "??",
+            "path": "apps/desktop/testing/ask-user.test.mjs"
+          },
+          {
+            "status": "??",
+            "path": "apps/desktop/testing/automation.test.mjs"
+          },
+          {
+            "status": "??",
+            "path": "apps/desktop/testing/conversation-tier3.test.mjs"
+          },
+          {
+            "status": " M",
+            "path": "apps/desktop/testing/desktop-harness.mjs"
+          },
+          {
+            "status": "??",
+            "path": "apps/desktop/testing/desktop-update-macos.test.mjs"
+          },
+          {
+            "status": "??",
+            "path": "apps/desktop/testing/desktop-update.test.mjs"
+          },
+          {
+            "status": "??",
+            "path": "apps/desktop/testing/first-session.test.mjs"
+          },
+          {
+            "status": "??",
+            "path": "apps/desktop/testing/fixtures/review-lines.flower-extension.json"
+          },
+          {
+            "status": "??",
+            "path": "apps/desktop/testing/fixtures/weekly-report.SKILL.md"
+          },
+          {
+            "status": "??",
+            "path": "apps/desktop/testing/local-extensions.test.mjs"
+          },
+          {
+            "status": "??",
+            "path": "apps/desktop/testing/native-panels.test.mjs"
+          },
+          {
+            "status": "??",
+            "path": "apps/desktop/testing/portable-update-install.test.mjs"
+          },
+          {
+            "status": " M",
+            "path": "apps/desktop/testing/queue-side-chat.test.mjs"
+          },
+          {
+            "status": " M",
+            "path": "apps/desktop/testing/session-title-flow.test.mjs"
+          },
+          {
+            "status": "??",
+            "path": "apps/desktop/testing/storage-windows.test.mjs"
+          },
+          {
+            "status": "??",
+            "path": "apps/desktop/testing/test_desktop_installers.py"
+          },
+          {
+            "status": "??",
+            "path": "apps/desktop/testing/test_desktop_release.py"
+          },
+          {
+            "status": "??",
+            "path": "apps/desktop/testing/turn-changes.test.mjs"
+          },
+          {
+            "status": " M",
+            "path": "apps/desktop/testing/verify-attachments-windows.mjs"
+          },
+          {
+            "status": "??",
+            "path": "apps/desktop/testing/verify-first-session-windows.mjs"
+          },
+          {
+            "status": "??",
+            "path": "apps/desktop/testing/verify-local-skills-windows.mjs"
+          },
+          {
+            "status": "??",
+            "path": "apps/desktop/testing/verify-macos-release.mjs"
+          },
+          {
+            "status": "??",
+            "path": "apps/desktop/testing/verify-macos-update.mjs"
+          },
+          {
+            "status": "??",
+            "path": "apps/desktop/testing/verify-management-pages-windows.mjs"
+          },
+          {
+            "status": " M",
+            "path": "apps/desktop/testing/verify-management-windows.mjs"
+          },
+          {
+            "status": " M",
+            "path": "apps/desktop/testing/verify-markdown-windows.mjs"
+          },
+          {
+            "status": " M",
+            "path": "apps/desktop/testing/verify-model-presets-windows.mjs"
+          },
+          {
+            "status": " M",
+            "path": "apps/desktop/testing/verify-model-suite-windows.mjs"
+          },
+          {
+            "status": "??",
+            "path": "apps/desktop/testing/verify-native-panels-windows.mjs"
+          },
+          {
+            "status": " M",
+            "path": "apps/desktop/testing/verify-panel-layout-windows.mjs"
+          },
+          {
+            "status": "??",
+            "path": "apps/desktop/testing/verify-release-windows.ps1"
+          },
+          {
+            "status": "??",
+            "path": "apps/desktop/testing/verify-setup-windows.ps1"
+          },
+          {
+            "status": " M",
+            "path": "apps/desktop/testing/verify-sidebar-windows.mjs"
+          },
+          {
+            "status": " M",
+            "path": "apps/desktop/testing/verify-title-windows.mjs"
+          },
+          {
+            "status": " M",
+            "path": "apps/desktop/testing/verify-ux-tier1-windows.mjs"
+          },
+          {
+            "status": " M",
+            "path": "apps/desktop/testing/verify-ux-tier2-windows.mjs"
+          },
+          {
+            "status": "??",
+            "path": "apps/desktop/testing/verify-ux-tier3-windows.mjs"
+          },
+          {
+            "status": "??",
+            "path": "apps/desktop/testing/verify-windows-update.mjs"
+          },
+          {
+            "status": " M",
+            "path": "apps/desktop/testing/verify-windows.mjs"
+          },
+          {
+            "status": "??",
+            "path": "apps/desktop/testing/verify-workbench-automation-windows.mjs"
+          },
+          {
+            "status": "??",
+            "path": "apps/desktop/testing/verify-workbench-git-windows.mjs"
+          },
+          {
+            "status": "??",
+            "path": "apps/desktop/testing/verify-workbench-visual-windows.mjs"
+          },
+          {
+            "status": " M",
+            "path": "apps/desktop/testing/verify-write-permission-windows.mjs"
+          },
+          {
+            "status": " M",
+            "path": "apps/desktop/testing/verify-wsl-workspace-windows.mjs"
+          },
+          {
+            "status": "??",
+            "path": "apps/desktop/testing/workspace-git-host.test.mjs"
+          },
+          {
+            "status": "??",
+            "path": "apps/desktop/testing/workspace-git-write.test.mjs"
+          },
+          {
+            "status": " M",
+            "path": "apps/desktop/testing/workspace-panel.test.mjs"
+          },
+          {
+            "status": "??",
+            "path": "apps/desktop/workbench/ask-user.mjs"
+          },
+          {
+            "status": " M",
+            "path": "apps/desktop/workbench/attachment-assets.mjs"
+          },
+          {
+            "status": " M",
+            "path": "apps/desktop/workbench/attachment-history.mjs"
+          },
+          {
+            "status": "??",
+            "path": "apps/desktop/workbench/automation.mjs"
+          },
+          {
+            "status": "??",
+            "path": "apps/desktop/workbench/background-tasks.mjs"
+          },
+          {
+            "status": "??",
+            "path": "apps/desktop/workbench/conversation-export.mjs"
+          },
+          {
+            "status": "??",
+            "path": "apps/desktop/workbench/desktop-update-macos.mjs"
+          },
+          {
+            "status": "??",
+            "path": "apps/desktop/workbench/desktop-update.mjs"
+          },
+          {
+            "status": "??",
+            "path": "apps/desktop/workbench/first-session.mjs"
+          },
+          {
+            "status": " M",
+            "path": "apps/desktop/workbench/index.html"
+          },
+          {
+            "status": "??",
+            "path": "apps/desktop/workbench/local-extensions.mjs"
+          },
+          {
+            "status": " M",
+            "path": "apps/desktop/workbench/main.mjs"
+          },
+          {
+            "status": "??",
+            "path": "apps/desktop/workbench/native-panels.mjs"
+          },
+          {
+            "status": "??",
+            "path": "apps/desktop/workbench/portable-update-install.mjs"
+          },
+          {
+            "status": " M",
+            "path": "apps/desktop/workbench/preload.cjs"
+          },
+          {
+            "status": " M",
+            "path": "apps/desktop/workbench/renderer.js"
+          },
+          {
+            "status": " M",
+            "path": "apps/desktop/workbench/request-history.mjs"
+          },
+          {
+            "status": " M",
+            "path": "apps/desktop/workbench/runtime-host.mjs"
+          },
+          {
+            "status": " M",
+            "path": "apps/desktop/workbench/session-queue.mjs"
+          },
+          {
+            "status": "??",
+            "path": "apps/desktop/workbench/session-revision.mjs"
+          },
+          {
+            "status": " M",
+            "path": "apps/desktop/workbench/storage.mjs"
+          },
+          {
+            "status": " M",
+            "path": "apps/desktop/workbench/style.css"
+          },
+          {
+            "status": "??",
+            "path": "apps/desktop/workbench/turn-changes.mjs"
+          },
+          {
+            "status": " M",
+            "path": "apps/desktop/workbench/ui/README.md"
+          },
+          {
+            "status": " M",
+            "path": "apps/desktop/workbench/ui/agent.js"
+          },
+          {
+            "status": "??",
+            "path": "apps/desktop/workbench/ui/ask-user.css"
+          },
+          {
+            "status": "??",
+            "path": "apps/desktop/workbench/ui/ask-user.js"
+          },
+          {
+            "status": "??",
+            "path": "apps/desktop/workbench/ui/background-tasks.css"
+          },
+          {
+            "status": "??",
+            "path": "apps/desktop/workbench/ui/background-tasks.js"
+          },
+          {
+            "status": "??",
+            "path": "apps/desktop/workbench/ui/conversation-actions.css"
+          },
+          {
+            "status": "??",
+            "path": "apps/desktop/workbench/ui/conversation-actions.js"
+          },
+          {
+            "status": "??",
+            "path": "apps/desktop/workbench/ui/management.css"
+          },
+          {
+            "status": "??",
+            "path": "apps/desktop/workbench/ui/management.js"
+          },
+          {
+            "status": " M",
+            "path": "apps/desktop/workbench/ui/model-editor.css"
+          },
+          {
+            "status": "??",
+            "path": "apps/desktop/workbench/ui/native-panels.css"
+          },
+          {
+            "status": "??",
+            "path": "apps/desktop/workbench/ui/native-panels.js"
+          },
+          {
+            "status": "??",
+            "path": "apps/desktop/workbench/ui/native-terminal.css"
+          },
+          {
+            "status": "??",
+            "path": "apps/desktop/workbench/ui/native-terminal.html"
+          },
+          {
+            "status": "??",
+            "path": "apps/desktop/workbench/ui/native-terminal.js"
+          },
+          {
+            "status": " M",
+            "path": "apps/desktop/workbench/ui/theme-settings.js"
+          },
+          {
+            "status": " M",
+            "path": "apps/desktop/workbench/ui/theme.css"
+          },
+          {
+            "status": "??",
+            "path": "apps/desktop/workbench/ui/turn-changes.css"
+          },
+          {
+            "status": "??",
+            "path": "apps/desktop/workbench/ui/turn-changes.js"
+          },
+          {
+            "status": "??",
+            "path": "apps/desktop/workbench/ui/workbench-automation.css"
+          },
+          {
+            "status": "??",
+            "path": "apps/desktop/workbench/ui/workbench-automation.js"
+          },
+          {
+            "status": " M",
+            "path": "apps/desktop/workbench/ui/workspace-panel.css"
+          },
+          {
+            "status": " M",
+            "path": "apps/desktop/workbench/ui/workspace-panel.js"
+          },
+          {
+            "status": " M",
+            "path": "apps/desktop/workbench/worker.mjs"
+          },
+          {
+            "status": " M",
+            "path": "apps/desktop/workbench/workspace-git.mjs"
+          },
+          {
+            "status": " M",
+            "path": "apps/desktop/workbench/workspace.mjs"
+          },
+          {
+            "status": " M",
+            "path": "package-lock.json"
+          }
+        ],
+        "repositories": [
+          {
+            "root": ".",
+            "head": "52c93b6780717b46a86209a5dae687bccd066bd7",
+            "status": [
+              {
+                "status": "??",
+                "path": ".github/workflows/desktop-installers.yml"
+              },
+              {
+                "status": "??",
+                "path": ".github/workflows/desktop-release.yml"
+              },
+              {
+                "status": " M",
+                "path": ".trellis/spec/flower-desktop/frontend/index.md"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/spec/flower-desktop/frontend/public-release.md"
+              },
+              {
+                "status": " M",
+                "path": ".trellis/spec/flower-desktop/frontend/windows-verification.md"
+              },
+              {
+                "status": " M",
+                "path": ".trellis/spec/flower-desktop/frontend/workbench-contracts.md"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-24-flower-v2-desktop-ux-tier3/brief.md"
+              },
+              {
+                "status": " M",
+                "path": ".trellis/tasks/11-24-flower-v2-desktop-ux-tier3/check.jsonl"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-24-flower-v2-desktop-ux-tier3/design.md"
+              },
+              {
+                "status": " M",
+                "path": ".trellis/tasks/11-24-flower-v2-desktop-ux-tier3/implement.jsonl"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-24-flower-v2-desktop-ux-tier3/implement.md"
+              },
+              {
+                "status": " M",
+                "path": ".trellis/tasks/11-24-flower-v2-desktop-ux-tier3/prd.md"
+              },
+              {
+                "status": " M",
+                "path": ".trellis/tasks/11-24-flower-v2-desktop-ux-tier3/task.json"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-24-flower-v2-desktop-ux-tier3/verification.md"
+              },
+              {
+                "status": " M",
+                "path": ".trellis/tasks/11-24-flower-v2-desktop-ux/prd.md"
+              },
+              {
+                "status": " M",
+                "path": ".trellis/tasks/11-24-flower-v2-desktop-ux/research/cindy-qone-ux-gap.md"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-25-desktop-automation-extensions/brief.md"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-25-desktop-automation-extensions/check.jsonl"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-25-desktop-automation-extensions/design.md"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-25-desktop-automation-extensions/implement.jsonl"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-25-desktop-automation-extensions/implement.md"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-25-desktop-automation-extensions/prd.md"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-25-desktop-automation-extensions/task.json"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-25-desktop-management-pages/brief.md"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-25-desktop-management-pages/check.jsonl"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-25-desktop-management-pages/design.md"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-25-desktop-management-pages/handoff.md"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-25-desktop-management-pages/implement.jsonl"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-25-desktop-management-pages/implement.md"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-25-desktop-management-pages/prd.md"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-25-desktop-management-pages/task.json"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-25-desktop-management-pages/verification.md"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-25-desktop-public-installers/brief.md"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-25-desktop-public-installers/check.jsonl"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-25-desktop-public-installers/design.md"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-25-desktop-public-installers/implement.jsonl"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-25-desktop-public-installers/implement.md"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-25-desktop-public-installers/prd.md"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-25-desktop-public-installers/task.json"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-25-desktop-public-installers/verification.md"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-25-desktop-public-release/brief.md"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-25-desktop-public-release/check.jsonl"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-25-desktop-public-release/design.md"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-25-desktop-public-release/evidence/public-assets-0.1.5.txt"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-25-desktop-public-release/evidence/public-portable-sha256.txt"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-25-desktop-public-release/evidence/windows-0.1.4-to-0.1.5.txt"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-25-desktop-public-release/implement.jsonl"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-25-desktop-public-release/implement.md"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-25-desktop-public-release/mac-handoff-result.md"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-25-desktop-public-release/mac-handoff.md"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-25-desktop-public-release/prd.md"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-25-desktop-public-release/preview-files.txt"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-25-desktop-public-release/task.json"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-25-desktop-public-release/verification.md"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-25-desktop-workbench-automation/brief.md"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-25-desktop-workbench-automation/check.jsonl"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-25-desktop-workbench-automation/design.md"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-25-desktop-workbench-automation/handoff.md"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-25-desktop-workbench-automation/implement.jsonl"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-25-desktop-workbench-automation/implement.md"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-25-desktop-workbench-automation/prd.md"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-25-desktop-workbench-automation/task.json"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-25-desktop-workbench-automation/verification.md"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-25-desktop-workbench-panels/brief.md"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-25-desktop-workbench-panels/check.jsonl"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-25-desktop-workbench-panels/design.md"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-25-desktop-workbench-panels/implement.jsonl"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-25-desktop-workbench-panels/implement.md"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-25-desktop-workbench-panels/prd.md"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/11-25-desktop-workbench-panels/task.json"
+              },
+              {
+                "status": " M",
+                "path": "README.md"
+              },
+              {
+                "status": " M",
+                "path": "apps/desktop/README.Windows.txt"
+              },
+              {
+                "status": "??",
+                "path": "apps/desktop/RELEASE.md"
+              },
+              {
+                "status": "??",
+                "path": "apps/desktop/installer/build-windows.ps1"
+              },
+              {
+                "status": "??",
+                "path": "apps/desktop/installer/publish.py"
+              },
+              {
+                "status": "??",
+                "path": "apps/desktop/installer/windows.iss"
+              },
+              {
+                "status": " M",
+                "path": "apps/desktop/package.json"
+              },
+              {
+                "status": "??",
+                "path": "apps/desktop/scripts/PortableLauncher.cs"
+              },
+              {
+                "status": "??",
+                "path": "apps/desktop/scripts/macos-signing.mjs"
+              },
+              {
+                "status": " M",
+                "path": "apps/desktop/scripts/package-windows.mjs"
+              },
+              {
+                "status": "??",
+                "path": "apps/desktop/scripts/publish-desktop.py"
+              },
+              {
+                "status": "??",
+                "path": "apps/desktop/scripts/release-macos.mjs"
+              },
+              {
+                "status": "??",
+                "path": "apps/desktop/scripts/release-windows.mjs"
+              },
+              {
+                "status": "??",
+                "path": "apps/desktop/scripts/windows-archive.py"
+              },
+              {
+                "status": "??",
+                "path": "apps/desktop/scripts/windows-release-contract.mjs"
+              },
+              {
+                "status": "??",
+                "path": "apps/desktop/testing/ask-user.test.mjs"
+              },
+              {
+                "status": "??",
+                "path": "apps/desktop/testing/automation.test.mjs"
+              },
+              {
+                "status": "??",
+                "path": "apps/desktop/testing/conversation-tier3.test.mjs"
+              },
+              {
+                "status": " M",
+                "path": "apps/desktop/testing/desktop-harness.mjs"
+              },
+              {
+                "status": "??",
+                "path": "apps/desktop/testing/desktop-update-macos.test.mjs"
+              },
+              {
+                "status": "??",
+                "path": "apps/desktop/testing/desktop-update.test.mjs"
+              },
+              {
+                "status": "??",
+                "path": "apps/desktop/testing/first-session.test.mjs"
+              },
+              {
+                "status": "??",
+                "path": "apps/desktop/testing/fixtures/review-lines.flower-extension.json"
+              },
+              {
+                "status": "??",
+                "path": "apps/desktop/testing/fixtures/weekly-report.SKILL.md"
+              },
+              {
+                "status": "??",
+                "path": "apps/desktop/testing/local-extensions.test.mjs"
+              },
+              {
+                "status": "??",
+                "path": "apps/desktop/testing/native-panels.test.mjs"
+              },
+              {
+                "status": "??",
+                "path": "apps/desktop/testing/portable-update-install.test.mjs"
+              },
+              {
+                "status": " M",
+                "path": "apps/desktop/testing/queue-side-chat.test.mjs"
+              },
+              {
+                "status": " M",
+                "path": "apps/desktop/testing/session-title-flow.test.mjs"
+              },
+              {
+                "status": "??",
+                "path": "apps/desktop/testing/storage-windows.test.mjs"
+              },
+              {
+                "status": "??",
+                "path": "apps/desktop/testing/test_desktop_installers.py"
+              },
+              {
+                "status": "??",
+                "path": "apps/desktop/testing/test_desktop_release.py"
+              },
+              {
+                "status": "??",
+                "path": "apps/desktop/testing/turn-changes.test.mjs"
+              },
+              {
+                "status": " M",
+                "path": "apps/desktop/testing/verify-attachments-windows.mjs"
+              },
+              {
+                "status": "??",
+                "path": "apps/desktop/testing/verify-first-session-windows.mjs"
+              },
+              {
+                "status": "??",
+                "path": "apps/desktop/testing/verify-local-skills-windows.mjs"
+              },
+              {
+                "status": "??",
+                "path": "apps/desktop/testing/verify-macos-release.mjs"
+              },
+              {
+                "status": "??",
+                "path": "apps/desktop/testing/verify-macos-update.mjs"
+              },
+              {
+                "status": "??",
+                "path": "apps/desktop/testing/verify-management-pages-windows.mjs"
+              },
+              {
+                "status": " M",
+                "path": "apps/desktop/testing/verify-management-windows.mjs"
+              },
+              {
+                "status": " M",
+                "path": "apps/desktop/testing/verify-markdown-windows.mjs"
+              },
+              {
+                "status": " M",
+                "path": "apps/desktop/testing/verify-model-presets-windows.mjs"
+              },
+              {
+                "status": " M",
+                "path": "apps/desktop/testing/verify-model-suite-windows.mjs"
+              },
+              {
+                "status": "??",
+                "path": "apps/desktop/testing/verify-native-panels-windows.mjs"
+              },
+              {
+                "status": " M",
+                "path": "apps/desktop/testing/verify-panel-layout-windows.mjs"
+              },
+              {
+                "status": "??",
+                "path": "apps/desktop/testing/verify-release-windows.ps1"
+              },
+              {
+                "status": "??",
+                "path": "apps/desktop/testing/verify-setup-windows.ps1"
+              },
+              {
+                "status": " M",
+                "path": "apps/desktop/testing/verify-sidebar-windows.mjs"
+              },
+              {
+                "status": " M",
+                "path": "apps/desktop/testing/verify-title-windows.mjs"
+              },
+              {
+                "status": " M",
+                "path": "apps/desktop/testing/verify-ux-tier1-windows.mjs"
+              },
+              {
+                "status": " M",
+                "path": "apps/desktop/testing/verify-ux-tier2-windows.mjs"
+              },
+              {
+                "status": "??",
+                "path": "apps/desktop/testing/verify-ux-tier3-windows.mjs"
+              },
+              {
+                "status": "??",
+                "path": "apps/desktop/testing/verify-windows-update.mjs"
+              },
+              {
+                "status": " M",
+                "path": "apps/desktop/testing/verify-windows.mjs"
+              },
+              {
+                "status": "??",
+                "path": "apps/desktop/testing/verify-workbench-automation-windows.mjs"
+              },
+              {
+                "status": "??",
+                "path": "apps/desktop/testing/verify-workbench-git-windows.mjs"
+              },
+              {
+                "status": "??",
+                "path": "apps/desktop/testing/verify-workbench-visual-windows.mjs"
+              },
+              {
+                "status": " M",
+                "path": "apps/desktop/testing/verify-write-permission-windows.mjs"
+              },
+              {
+                "status": " M",
+                "path": "apps/desktop/testing/verify-wsl-workspace-windows.mjs"
+              },
+              {
+                "status": "??",
+                "path": "apps/desktop/testing/workspace-git-host.test.mjs"
+              },
+              {
+                "status": "??",
+                "path": "apps/desktop/testing/workspace-git-write.test.mjs"
+              },
+              {
+                "status": " M",
+                "path": "apps/desktop/testing/workspace-panel.test.mjs"
+              },
+              {
+                "status": "??",
+                "path": "apps/desktop/workbench/ask-user.mjs"
+              },
+              {
+                "status": " M",
+                "path": "apps/desktop/workbench/attachment-assets.mjs"
+              },
+              {
+                "status": " M",
+                "path": "apps/desktop/workbench/attachment-history.mjs"
+              },
+              {
+                "status": "??",
+                "path": "apps/desktop/workbench/automation.mjs"
+              },
+              {
+                "status": "??",
+                "path": "apps/desktop/workbench/background-tasks.mjs"
+              },
+              {
+                "status": "??",
+                "path": "apps/desktop/workbench/conversation-export.mjs"
+              },
+              {
+                "status": "??",
+                "path": "apps/desktop/workbench/desktop-update-macos.mjs"
+              },
+              {
+                "status": "??",
+                "path": "apps/desktop/workbench/desktop-update.mjs"
+              },
+              {
+                "status": "??",
+                "path": "apps/desktop/workbench/first-session.mjs"
+              },
+              {
+                "status": " M",
+                "path": "apps/desktop/workbench/index.html"
+              },
+              {
+                "status": "??",
+                "path": "apps/desktop/workbench/local-extensions.mjs"
+              },
+              {
+                "status": " M",
+                "path": "apps/desktop/workbench/main.mjs"
+              },
+              {
+                "status": "??",
+                "path": "apps/desktop/workbench/native-panels.mjs"
+              },
+              {
+                "status": "??",
+                "path": "apps/desktop/workbench/portable-update-install.mjs"
+              },
+              {
+                "status": " M",
+                "path": "apps/desktop/workbench/preload.cjs"
+              },
+              {
+                "status": " M",
+                "path": "apps/desktop/workbench/renderer.js"
+              },
+              {
+                "status": " M",
+                "path": "apps/desktop/workbench/request-history.mjs"
+              },
+              {
+                "status": " M",
+                "path": "apps/desktop/workbench/runtime-host.mjs"
+              },
+              {
+                "status": " M",
+                "path": "apps/desktop/workbench/session-queue.mjs"
+              },
+              {
+                "status": "??",
+                "path": "apps/desktop/workbench/session-revision.mjs"
+              },
+              {
+                "status": " M",
+                "path": "apps/desktop/workbench/storage.mjs"
+              },
+              {
+                "status": " M",
+                "path": "apps/desktop/workbench/style.css"
+              },
+              {
+                "status": "??",
+                "path": "apps/desktop/workbench/turn-changes.mjs"
+              },
+              {
+                "status": " M",
+                "path": "apps/desktop/workbench/ui/README.md"
+              },
+              {
+                "status": " M",
+                "path": "apps/desktop/workbench/ui/agent.js"
+              },
+              {
+                "status": "??",
+                "path": "apps/desktop/workbench/ui/ask-user.css"
+              },
+              {
+                "status": "??",
+                "path": "apps/desktop/workbench/ui/ask-user.js"
+              },
+              {
+                "status": "??",
+                "path": "apps/desktop/workbench/ui/background-tasks.css"
+              },
+              {
+                "status": "??",
+                "path": "apps/desktop/workbench/ui/background-tasks.js"
+              },
+              {
+                "status": "??",
+                "path": "apps/desktop/workbench/ui/conversation-actions.css"
+              },
+              {
+                "status": "??",
+                "path": "apps/desktop/workbench/ui/conversation-actions.js"
+              },
+              {
+                "status": "??",
+                "path": "apps/desktop/workbench/ui/management.css"
+              },
+              {
+                "status": "??",
+                "path": "apps/desktop/workbench/ui/management.js"
+              },
+              {
+                "status": " M",
+                "path": "apps/desktop/workbench/ui/model-editor.css"
+              },
+              {
+                "status": "??",
+                "path": "apps/desktop/workbench/ui/native-panels.css"
+              },
+              {
+                "status": "??",
+                "path": "apps/desktop/workbench/ui/native-panels.js"
+              },
+              {
+                "status": "??",
+                "path": "apps/desktop/workbench/ui/native-terminal.css"
+              },
+              {
+                "status": "??",
+                "path": "apps/desktop/workbench/ui/native-terminal.html"
+              },
+              {
+                "status": "??",
+                "path": "apps/desktop/workbench/ui/native-terminal.js"
+              },
+              {
+                "status": " M",
+                "path": "apps/desktop/workbench/ui/theme-settings.js"
+              },
+              {
+                "status": " M",
+                "path": "apps/desktop/workbench/ui/theme.css"
+              },
+              {
+                "status": "??",
+                "path": "apps/desktop/workbench/ui/turn-changes.css"
+              },
+              {
+                "status": "??",
+                "path": "apps/desktop/workbench/ui/turn-changes.js"
+              },
+              {
+                "status": "??",
+                "path": "apps/desktop/workbench/ui/workbench-automation.css"
+              },
+              {
+                "status": "??",
+                "path": "apps/desktop/workbench/ui/workbench-automation.js"
+              },
+              {
+                "status": " M",
+                "path": "apps/desktop/workbench/ui/workspace-panel.css"
+              },
+              {
+                "status": " M",
+                "path": "apps/desktop/workbench/ui/workspace-panel.js"
+              },
+              {
+                "status": " M",
+                "path": "apps/desktop/workbench/worker.mjs"
+              },
+              {
+                "status": " M",
+                "path": "apps/desktop/workbench/workspace-git.mjs"
+              },
+              {
+                "status": " M",
+                "path": "apps/desktop/workbench/workspace.mjs"
+              },
+              {
+                "status": " M",
+                "path": "package-lock.json"
+              }
+            ],
+            "worktreeDiffSha256": "f2a2e130cac48dfd5f473875d75f3f41d381ccb7cc7e0fd43d0c7b795ce176cc",
+            "indexDiffSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "untracked": [
+              {
+                "path": ".github/workflows/desktop-installers.yml",
+                "sha256": "af3d1e10799a15fca7e81811b224cec91dbcc41c033d1e1bad42829d06aefd2e"
+              },
+              {
+                "path": ".github/workflows/desktop-release.yml",
+                "sha256": "219ec29fed11a2d5aeddbf0c9a054bfe8707c9975436939f960954e4c9e8ee8b"
+              },
+              {
+                "path": ".trellis/spec/flower-desktop/frontend/public-release.md",
+                "sha256": "03ff156e007d03e039f1ab4846859c1daee7b36b17819eabbd0263f14fbee722"
+              },
+              {
+                "path": ".trellis/tasks/11-24-flower-v2-desktop-ux-tier3/brief.md",
+                "sha256": "a1c77058f171cac7191ffd232ba5bca5e1e0208929f4f8ac482d8a3a43a73080"
+              },
+              {
+                "path": ".trellis/tasks/11-24-flower-v2-desktop-ux-tier3/design.md",
+                "sha256": "873d69f9e150cd99480e87e583c429d0f913eab5b2d72a13fc067739f24f255c"
+              },
+              {
+                "path": ".trellis/tasks/11-24-flower-v2-desktop-ux-tier3/implement.md",
+                "sha256": "86b081f5ae930004b170363d98f3571f582cef167531ab8837e95de3bd1b3a2e"
+              },
+              {
+                "path": ".trellis/tasks/11-24-flower-v2-desktop-ux-tier3/verification.md",
+                "sha256": "bb268b3a984d30b1fadf5e11038e228fe5ab2b4ebf244a298171c09bca39e71f"
+              },
+              {
+                "path": ".trellis/tasks/11-25-desktop-automation-extensions/brief.md",
+                "sha256": "878bba59752fd56eb509261c8cd57e4231ed5811f6568bcc8e1c3cacd9bdc362"
+              },
+              {
+                "path": ".trellis/tasks/11-25-desktop-automation-extensions/check.jsonl",
+                "sha256": "f4dc4777fcd367601936a1a05cc9988c8194be60076bdf37bafab41862da87c4"
+              },
+              {
+                "path": ".trellis/tasks/11-25-desktop-automation-extensions/design.md",
+                "sha256": "fcf65ab868a62099b7dc5e072aa54b54c5b691e1dbb0f0e763dc2864cd526ef6"
+              },
+              {
+                "path": ".trellis/tasks/11-25-desktop-automation-extensions/implement.jsonl",
+                "sha256": "f4dc4777fcd367601936a1a05cc9988c8194be60076bdf37bafab41862da87c4"
+              },
+              {
+                "path": ".trellis/tasks/11-25-desktop-automation-extensions/implement.md",
+                "sha256": "7689aea6b0b8029ceda27f6d21d6e799647943f12408aa40bfc00888fa400db0"
+              },
+              {
+                "path": ".trellis/tasks/11-25-desktop-automation-extensions/prd.md",
+                "sha256": "6185e16dc15d9a866c2df03327cd418a4435cbc189180531f2c2dbb0bd064d2e"
+              },
+              {
+                "path": ".trellis/tasks/11-25-desktop-automation-extensions/task.json",
+                "sha256": "048b097318d3f631a87ca642123fc6c01af8ba3862533ee510c4e24652452302"
+              },
+              {
+                "path": ".trellis/tasks/11-25-desktop-management-pages/brief.md",
+                "sha256": "39a91007f08068fc9b57fb79f9058bfec1c97da1c5df3609d9667aa971ab2065"
+              },
+              {
+                "path": ".trellis/tasks/11-25-desktop-management-pages/check.jsonl",
+                "sha256": "40dabff4b3e0949c79f6dbbbec55ba4d8eb31ab989ba5c77786bf2c951c88b92"
+              },
+              {
+                "path": ".trellis/tasks/11-25-desktop-management-pages/design.md",
+                "sha256": "f9b22cde85755723ffe22cda911aeaf692eaf1a6cbda6f8c65111ed46feba2df"
+              },
+              {
+                "path": ".trellis/tasks/11-25-desktop-management-pages/handoff.md",
+                "sha256": "ab9748ae3fdc41d6a7b2326528892a113247a883f5c9b3937c1ec8a1d02a1dd7"
+              },
+              {
+                "path": ".trellis/tasks/11-25-desktop-management-pages/implement.jsonl",
+                "sha256": "40dabff4b3e0949c79f6dbbbec55ba4d8eb31ab989ba5c77786bf2c951c88b92"
+              },
+              {
+                "path": ".trellis/tasks/11-25-desktop-management-pages/implement.md",
+                "sha256": "65cbf786e50e9f0ed9dfcfa3f7341f5a868f192dbd45080e8f6cd5ed679ec27e"
+              },
+              {
+                "path": ".trellis/tasks/11-25-desktop-management-pages/prd.md",
+                "sha256": "16a26aa8c006dceb5d4e52becf863b38a580c707ee854916188430bbd60e851a"
+              },
+              {
+                "path": ".trellis/tasks/11-25-desktop-management-pages/task.json",
+                "sha256": "4751f6aa7f2237bed80c490270181ad7a49202b0db938c7393cd2c62313cb634"
+              },
+              {
+                "path": ".trellis/tasks/11-25-desktop-management-pages/verification.md",
+                "sha256": "bad3560d0f9723041a3e422bc4b23d9eec1af40c466c162e74c83999f1dd6ee8"
+              },
+              {
+                "path": ".trellis/tasks/11-25-desktop-public-installers/brief.md",
+                "sha256": "7a70f5bf97f3f622d6119a1a3b7b0b9d0d6edbef5842c2cbcd741efcc33e0720"
+              },
+              {
+                "path": ".trellis/tasks/11-25-desktop-public-installers/check.jsonl",
+                "sha256": "40dabff4b3e0949c79f6dbbbec55ba4d8eb31ab989ba5c77786bf2c951c88b92"
+              },
+              {
+                "path": ".trellis/tasks/11-25-desktop-public-installers/design.md",
+                "sha256": "807e47fe6eeb05bec9092cbfc99caa14eeb362ba692885bebab09a757c7f24dc"
+              },
+              {
+                "path": ".trellis/tasks/11-25-desktop-public-installers/implement.jsonl",
+                "sha256": "40dabff4b3e0949c79f6dbbbec55ba4d8eb31ab989ba5c77786bf2c951c88b92"
+              },
+              {
+                "path": ".trellis/tasks/11-25-desktop-public-installers/implement.md",
+                "sha256": "f0f1fe784bfdbf53c7f9635dca5dc1e0af1e59996fad7a54fb31f00ab0f36f7b"
+              },
+              {
+                "path": ".trellis/tasks/11-25-desktop-public-installers/prd.md",
+                "sha256": "7a70f5bf97f3f622d6119a1a3b7b0b9d0d6edbef5842c2cbcd741efcc33e0720"
+              },
+              {
+                "path": ".trellis/tasks/11-25-desktop-public-installers/task.json",
+                "sha256": "1f151435898f364207a37efabb928f78b698d5c457553bdcba9ce1a6efa6aabb"
+              },
+              {
+                "path": ".trellis/tasks/11-25-desktop-public-installers/verification.md",
+                "sha256": "cbad63a40fcf2e0222acd1ebda70f3fa960a3ec8a46912b0e740ea68119bc419"
+              },
+              {
+                "path": ".trellis/tasks/11-25-desktop-public-release/brief.md",
+                "sha256": "6fa84efc64f5e8eb3aec883887c3f7f6e5f77c31817066321826fd9f53514d7f"
+              },
+              {
+                "path": ".trellis/tasks/11-25-desktop-public-release/check.jsonl",
+                "sha256": "40dabff4b3e0949c79f6dbbbec55ba4d8eb31ab989ba5c77786bf2c951c88b92"
+              },
+              {
+                "path": ".trellis/tasks/11-25-desktop-public-release/design.md",
+                "sha256": "559ea616ef969a02851ce3bf103f9e6e577bba5dad148854875f87b56c3ecbee"
+              },
+              {
+                "path": ".trellis/tasks/11-25-desktop-public-release/evidence/public-assets-0.1.5.txt",
+                "sha256": "e613ef5ec72be64b0338cc8b947e33a62471eab568d57a1a05ba8369c5891dc3"
+              },
+              {
+                "path": ".trellis/tasks/11-25-desktop-public-release/evidence/public-portable-sha256.txt",
+                "sha256": "faecf0fdef26e7d8af0a8b8d8712e46a5de558494cd76467c051c1396865de71"
+              },
+              {
+                "path": ".trellis/tasks/11-25-desktop-public-release/evidence/windows-0.1.4-to-0.1.5.txt",
+                "sha256": "f96a5e8209d985973d017232c33ebc805612739e3954cb5dc2ecc492570ebd08"
+              },
+              {
+                "path": ".trellis/tasks/11-25-desktop-public-release/implement.jsonl",
+                "sha256": "40dabff4b3e0949c79f6dbbbec55ba4d8eb31ab989ba5c77786bf2c951c88b92"
+              },
+              {
+                "path": ".trellis/tasks/11-25-desktop-public-release/implement.md",
+                "sha256": "193a870983fcd20ac54f37d85b1f2ad083409ab2284b4851dcc336b6b76ccf64"
+              },
+              {
+                "path": ".trellis/tasks/11-25-desktop-public-release/mac-handoff-result.md",
+                "sha256": "b10d82c59f7fe7132751155a73b8ab8fc27b2c976da13f6a2104e66ddf53b284"
+              },
+              {
+                "path": ".trellis/tasks/11-25-desktop-public-release/mac-handoff.md",
+                "sha256": "e5cab77476f5db69ae50386d0b671bcbac5573e84bf43d009dcb786270766f7e"
+              },
+              {
+                "path": ".trellis/tasks/11-25-desktop-public-release/prd.md",
+                "sha256": "1cd983578ad8ca5d88a3574ee8b35bd278a138fd490a4ffb27740e4fcc023769"
+              },
+              {
+                "path": ".trellis/tasks/11-25-desktop-public-release/preview-files.txt",
+                "sha256": "dc72ea5c122ecb7ec01c9e92404aa0a83ee3919797a62b46a4258f4b19a61174"
+              },
+              {
+                "path": ".trellis/tasks/11-25-desktop-public-release/task.json",
+                "sha256": "1e1f8dba9b66bac89f7cef91b7c9bd51bd0727747817a5ee900abbc079ff6d8d"
+              },
+              {
+                "path": ".trellis/tasks/11-25-desktop-public-release/verification.md",
+                "sha256": "017352fd92b033a33fb671cff67835c3825ea56741f4c23693055d92f7cbb9ab"
+              },
+              {
+                "path": ".trellis/tasks/11-25-desktop-workbench-automation/brief.md",
+                "sha256": "d6cde421ae02cc47eafb55d19ef06451c00e2613195341b52cbcff85db002dca"
+              },
+              {
+                "path": ".trellis/tasks/11-25-desktop-workbench-automation/check.jsonl",
+                "sha256": "f4dc4777fcd367601936a1a05cc9988c8194be60076bdf37bafab41862da87c4"
+              },
+              {
+                "path": ".trellis/tasks/11-25-desktop-workbench-automation/design.md",
+                "sha256": "be9cbc4aa672a5c2b6c8f58cf4037f574ae35dbd9eb64f465497d8b45a5d2c05"
+              },
+              {
+                "path": ".trellis/tasks/11-25-desktop-workbench-automation/handoff.md",
+                "sha256": "a68d36298e1e654c7170223df1d249ceee204baa2c87e9e64db9f9aae72ee4fc"
+              },
+              {
+                "path": ".trellis/tasks/11-25-desktop-workbench-automation/implement.jsonl",
+                "sha256": "f4dc4777fcd367601936a1a05cc9988c8194be60076bdf37bafab41862da87c4"
+              },
+              {
+                "path": ".trellis/tasks/11-25-desktop-workbench-automation/implement.md",
+                "sha256": "3ae3b2702acbcf46fea6b4629a4fbb0aa42ec7f536ae80683d8fce53c7bbe3ee"
+              },
+              {
+                "path": ".trellis/tasks/11-25-desktop-workbench-automation/prd.md",
+                "sha256": "f44dbe889b09731c0f4d5c3f95ceafa4ffa69f936a45b3996acff8ca82896086"
+              },
+              {
+                "path": ".trellis/tasks/11-25-desktop-workbench-automation/task.json",
+                "sha256": "e4407a79d74eadf2cf6637c6f9221ff25a5ed8da5048c00c43e6f887fce4e67b"
+              },
+              {
+                "path": ".trellis/tasks/11-25-desktop-workbench-automation/verification.md",
+                "sha256": "53c7d4304d8e469153f5d9146f7ac4503724420734c287b223ff952fffdab6f5"
+              },
+              {
+                "path": ".trellis/tasks/11-25-desktop-workbench-panels/brief.md",
+                "sha256": "1b1e104e3bb2d5e5e898b54aa074994ac0d38ccfa471a26beea639c1f21c60ca"
+              },
+              {
+                "path": ".trellis/tasks/11-25-desktop-workbench-panels/check.jsonl",
+                "sha256": "f4dc4777fcd367601936a1a05cc9988c8194be60076bdf37bafab41862da87c4"
+              },
+              {
+                "path": ".trellis/tasks/11-25-desktop-workbench-panels/design.md",
+                "sha256": "56190414f3f410471d7d3e42412c3317ba2dc8948e5dd895ada2afb29be79981"
+              },
+              {
+                "path": ".trellis/tasks/11-25-desktop-workbench-panels/implement.jsonl",
+                "sha256": "f4dc4777fcd367601936a1a05cc9988c8194be60076bdf37bafab41862da87c4"
+              },
+              {
+                "path": ".trellis/tasks/11-25-desktop-workbench-panels/implement.md",
+                "sha256": "8c4dad1ea358b6cfa1a59759e911ce6ce9c253d4c666f5865685e15f98f83f0d"
+              },
+              {
+                "path": ".trellis/tasks/11-25-desktop-workbench-panels/prd.md",
+                "sha256": "f04b06d87a131ed2fd324a643f2117b91e73715d36f4427072291e95b6e61d2e"
+              },
+              {
+                "path": ".trellis/tasks/11-25-desktop-workbench-panels/task.json",
+                "sha256": "80a1cd6ebd06d9fa81749e1c5c2678178a42d2ca3c805d3ecd63aba705f0345d"
+              },
+              {
+                "path": "apps/desktop/RELEASE.md",
+                "sha256": "9cdc9e686ff86276585a6fbdc4bdcfe8d386777e1ff852f820a7363bef3f6844"
+              },
+              {
+                "path": "apps/desktop/installer/build-windows.ps1",
+                "sha256": "c7a688a10d3573bafe2112463de2025ac7ebe37a38f10ffaf4381e7e19622690"
+              },
+              {
+                "path": "apps/desktop/installer/publish.py",
+                "sha256": "26aa06c152becafc3c15a4fdee74a006a1caa1892ea835156676cb49f1804b81"
+              },
+              {
+                "path": "apps/desktop/installer/windows.iss",
+                "sha256": "e26f802c1f12a2121aa36b4f5acd3fbf0e641cd58644c3b1782cefa25c7a78e2"
+              },
+              {
+                "path": "apps/desktop/scripts/PortableLauncher.cs",
+                "sha256": "bd650e6073435c96aad76ecced08c4bf3de1e8f30b768882ca966170e0ed1529"
+              },
+              {
+                "path": "apps/desktop/scripts/macos-signing.mjs",
+                "sha256": "466d63ef7aea3c5f20fbe6f5cc7dc51d5b21650424162b421fb6e947cb2e4cb6"
+              },
+              {
+                "path": "apps/desktop/scripts/publish-desktop.py",
+                "sha256": "249d799d30c691c996e5fbef8c01d05b8e387b0e9a4b117c7348c0117e64411f"
+              },
+              {
+                "path": "apps/desktop/scripts/release-macos.mjs",
+                "sha256": "473b95115e21c66a55cdc7823bc73b918bd07574d6b2361b8cb7bd8a4c145e04"
+              },
+              {
+                "path": "apps/desktop/scripts/release-windows.mjs",
+                "sha256": "a7a07158986c72016630a4f30cd1920ce182715cb29b9b6c13931b63d37a4e26"
+              },
+              {
+                "path": "apps/desktop/scripts/windows-archive.py",
+                "sha256": "7e7e9cd4f322ae6f9125983cfe9dfcf89f9faf4dacaa4a70700dcc7ba15ad14d"
+              },
+              {
+                "path": "apps/desktop/scripts/windows-release-contract.mjs",
+                "sha256": "cd5d4a8e0f7c997770b663a6723e8c702e8f2fc237dafa5fd07e9bea2bf3ecbb"
+              },
+              {
+                "path": "apps/desktop/testing/ask-user.test.mjs",
+                "sha256": "2fe4c1f32fcfe6aa952a5df29c8c015d099dd9d2121a82d99421d9bb446550eb"
+              },
+              {
+                "path": "apps/desktop/testing/automation.test.mjs",
+                "sha256": "fead96a2a4e30c0d87d7fade69e1423503a40adb9466c59ce3f19ce9776de716"
+              },
+              {
+                "path": "apps/desktop/testing/conversation-tier3.test.mjs",
+                "sha256": "b44078cd887e283727463d77e0748961dc4d151daaee9dd9bdf5b7834505b111"
+              },
+              {
+                "path": "apps/desktop/testing/desktop-update-macos.test.mjs",
+                "sha256": "a5756e95be520c470fe302de252105b53a38325a9ada4f575559fa9e7848ce71"
+              },
+              {
+                "path": "apps/desktop/testing/desktop-update.test.mjs",
+                "sha256": "b6058e9588188d11b3a8faa9bda1058f8c659a91edfaec0d6731622271d888d6"
+              },
+              {
+                "path": "apps/desktop/testing/first-session.test.mjs",
+                "sha256": "86e1595a14c381ee61beeb25783fd684076189a7ae0db23b1837f22eba992603"
+              },
+              {
+                "path": "apps/desktop/testing/fixtures/review-lines.flower-extension.json",
+                "sha256": "5017fb1d42fb7d3cde107558cca85b2f215fcd3d2f31d625ef1fef73e1e8d02d"
+              },
+              {
+                "path": "apps/desktop/testing/fixtures/weekly-report.SKILL.md",
+                "sha256": "92675774fdd9b523390494c104e7cdf64a01a42c0a9cb7155dfaba80852a9d38"
+              },
+              {
+                "path": "apps/desktop/testing/local-extensions.test.mjs",
+                "sha256": "342b3e573fd318f00d479d6caa95f08604dd68ead59199e4aa9f7e9609a0cb88"
+              },
+              {
+                "path": "apps/desktop/testing/native-panels.test.mjs",
+                "sha256": "05692df2e21192674c7aa061af74047722196e634ad1e123b61497c0e3ead024"
+              },
+              {
+                "path": "apps/desktop/testing/portable-update-install.test.mjs",
+                "sha256": "a21a67aab18e91a8193cdd97ab4fa7f839718cc6b2354a5cfb2914b4908988ea"
+              },
+              {
+                "path": "apps/desktop/testing/storage-windows.test.mjs",
+                "sha256": "069c69d0a10f4924951d2b1b3e687f45b0c90867c6d761286940152d53774c2c"
+              },
+              {
+                "path": "apps/desktop/testing/test_desktop_installers.py",
+                "sha256": "4f1ef30202dff0c48046baa70ebe0b5601b4aab81b22a71ebda1efe0e120e867"
+              },
+              {
+                "path": "apps/desktop/testing/test_desktop_release.py",
+                "sha256": "36fc59883e80be68abb3c43ac44617e515f38bacb0523693b8654ced953edd58"
+              },
+              {
+                "path": "apps/desktop/testing/turn-changes.test.mjs",
+                "sha256": "a1f82f5cca42e0ed70cd43f5150172b4f86b3a91f5ac90a27b8f900a8ddca6f5"
+              },
+              {
+                "path": "apps/desktop/testing/verify-first-session-windows.mjs",
+                "sha256": "30ecfc0a76b9fdee693611c683b3a6b2fa2af009c2095e20660b277ddb97140f"
+              },
+              {
+                "path": "apps/desktop/testing/verify-local-skills-windows.mjs",
+                "sha256": "43abbd7ca05e0ffcb03d62d81a45f379f95853ba769da782f1600e75fe3b171b"
+              },
+              {
+                "path": "apps/desktop/testing/verify-macos-release.mjs",
+                "sha256": "0ad95257010e1c35fb830be77b0c65c4e20e947c43c1de208e16849a0eb7d53e"
+              },
+              {
+                "path": "apps/desktop/testing/verify-macos-update.mjs",
+                "sha256": "5484752db8feff101b965c09851865685060d88821b159cdce73bd58ee5911b8"
+              },
+              {
+                "path": "apps/desktop/testing/verify-management-pages-windows.mjs",
+                "sha256": "f66260a28dc8707dddca876cf791c4b63b1dc237be140ab2c0b0456f96d26856"
+              },
+              {
+                "path": "apps/desktop/testing/verify-native-panels-windows.mjs",
+                "sha256": "30c86c0f2bce7628bcc3079d57c3cd672fe93d4b8b93767d14a5354031af99c3"
+              },
+              {
+                "path": "apps/desktop/testing/verify-release-windows.ps1",
+                "sha256": "c1780626bd0472036e41ee5d8447d57edc8ea040f3c1f40695cc99494113f153"
+              },
+              {
+                "path": "apps/desktop/testing/verify-setup-windows.ps1",
+                "sha256": "e1a96d361ebff8ae5330e29bd7eab0bbae40974bfe34f160605c6a8904066a7e"
+              },
+              {
+                "path": "apps/desktop/testing/verify-ux-tier3-windows.mjs",
+                "sha256": "bfd4aa6a9200424fe683ac0cdfe63f0235281d6e1d81295feb0ac0abd590aef7"
+              },
+              {
+                "path": "apps/desktop/testing/verify-windows-update.mjs",
+                "sha256": "d3767cfb91b72447c97ef61cf4efd4f134b0844fde3c2af353943c15b2c25999"
+              },
+              {
+                "path": "apps/desktop/testing/verify-workbench-automation-windows.mjs",
+                "sha256": "be5e239220cbe268b4b58da3e5f641c0ff06187b1ab5a026f1e97352165c57e3"
+              },
+              {
+                "path": "apps/desktop/testing/verify-workbench-git-windows.mjs",
+                "sha256": "601b7139615fb06e82945a6d9590fc34cee55f890939d067537f2989431e6503"
+              },
+              {
+                "path": "apps/desktop/testing/verify-workbench-visual-windows.mjs",
+                "sha256": "ace783e9a41776335e7e04081da6dcc768031335fb38d439e65e643da978db17"
+              },
+              {
+                "path": "apps/desktop/testing/workspace-git-host.test.mjs",
+                "sha256": "817f172d7ad2b72ecc62777f1131dd0608094ffda37a9b0a82cbe7babac75415"
+              },
+              {
+                "path": "apps/desktop/testing/workspace-git-write.test.mjs",
+                "sha256": "3c2dc959c41a3838a6df2b7e938cf7beb53e578b480a0235ed94cd029a973bc5"
+              },
+              {
+                "path": "apps/desktop/workbench/ask-user.mjs",
+                "sha256": "2d5c45e88292650e86318e8eb1a9ecb2180d50e9db09e03be827e65e3a0d2ab0"
+              },
+              {
+                "path": "apps/desktop/workbench/automation.mjs",
+                "sha256": "2cf5afd0be5f05818eca2cfa7d7b2a888f4d4d310ceb6a7eb6ef7b634ad46a84"
+              },
+              {
+                "path": "apps/desktop/workbench/background-tasks.mjs",
+                "sha256": "5e6525575f81b487dc1fe94065361f233de61b98405201b96123b853e8120813"
+              },
+              {
+                "path": "apps/desktop/workbench/conversation-export.mjs",
+                "sha256": "445a7c3afd71b9518144b1a663198e5e20f0415e62c365dd9f4da9b2f8b59358"
+              },
+              {
+                "path": "apps/desktop/workbench/desktop-update-macos.mjs",
+                "sha256": "11f44b7ab4eed21ff3e6b36703cc10a3143f02f8725cba8c5c9f5c05a9cea202"
+              },
+              {
+                "path": "apps/desktop/workbench/desktop-update.mjs",
+                "sha256": "eab311da28d99507b8b629c44b76bad2b8153a5193f43dae3015470e83fa1c6d"
+              },
+              {
+                "path": "apps/desktop/workbench/first-session.mjs",
+                "sha256": "d23974b3f0961c7dfc962df51ad9adafbe9a947f4d58717c5ba25978bdd45b47"
+              },
+              {
+                "path": "apps/desktop/workbench/local-extensions.mjs",
+                "sha256": "0d0e6fbd25e7f3ec500c5238768e44f351b04a6093179f630cc37e57c3cc1ee7"
+              },
+              {
+                "path": "apps/desktop/workbench/native-panels.mjs",
+                "sha256": "e94be5dd07436690cf13c63b99624f5fc54d7e40c9b114bbf2403b6ff263f4f5"
+              },
+              {
+                "path": "apps/desktop/workbench/portable-update-install.mjs",
+                "sha256": "c5a22325e74f675425b0c481be5c077214c00ba37bc5996ae766b0eada4abd7b"
+              },
+              {
+                "path": "apps/desktop/workbench/session-revision.mjs",
+                "sha256": "f94b26265e0f4abd82a676cdfe48cac240fb39ea37cc69162eef8642c9065190"
+              },
+              {
+                "path": "apps/desktop/workbench/turn-changes.mjs",
+                "sha256": "270a79c4746baddfa7d9536d332871f41d53f536daacd9fdbdf0bfd8a7983afa"
+              },
+              {
+                "path": "apps/desktop/workbench/ui/ask-user.css",
+                "sha256": "88b8fdb0728be5fd6cd87b8ddd5a9f70016ef89ec88fd0050e2385f556dba754"
+              },
+              {
+                "path": "apps/desktop/workbench/ui/ask-user.js",
+                "sha256": "2bfd2bc52b1eae7efa42b7e9a575b0f4957083ec29b0fd88165bf182186f84a6"
+              },
+              {
+                "path": "apps/desktop/workbench/ui/background-tasks.css",
+                "sha256": "db9e687db38c2edd96307844fe32f8fa8215d306e79b4bdcc3e51345b898a300"
+              },
+              {
+                "path": "apps/desktop/workbench/ui/background-tasks.js",
+                "sha256": "7e552f5ed634535f27a1c42e0ee416c0dd4454d867251a7408a180ec8ffbdb1e"
+              },
+              {
+                "path": "apps/desktop/workbench/ui/conversation-actions.css",
+                "sha256": "78377be7b8d449ea0304dcc0ba76225397269238c27a6cccacedac09c06538ef"
+              },
+              {
+                "path": "apps/desktop/workbench/ui/conversation-actions.js",
+                "sha256": "40dd79c996bc0465ee91e03d6662e9a2ff469e2a02e6989fa0cea6aabee5bb98"
+              },
+              {
+                "path": "apps/desktop/workbench/ui/management.css",
+                "sha256": "faaca000397c09dfaa3c1902170204f59d814b90907149dfc91482d324bed8d1"
+              },
+              {
+                "path": "apps/desktop/workbench/ui/management.js",
+                "sha256": "d91c6094f7279719c4aa6b6bd8f44d7ec897740cc44d3cd6370a8ed4242bfa43"
+              },
+              {
+                "path": "apps/desktop/workbench/ui/native-panels.css",
+                "sha256": "4f76bf036afa570e34c0db203fbbcd206d0b5e8d771eeab307bab29789b76152"
+              },
+              {
+                "path": "apps/desktop/workbench/ui/native-panels.js",
+                "sha256": "147ecd6aac3aabee3f2202a94befcdb7635878d119d65d89cc2b77d1d900c96c"
+              },
+              {
+                "path": "apps/desktop/workbench/ui/native-terminal.css",
+                "sha256": "34e27667dae0862c664ebdc577705e692af2762382693af9d007a2b3feb2612d"
+              },
+              {
+                "path": "apps/desktop/workbench/ui/native-terminal.html",
+                "sha256": "e18b19cd121fb364880040c3a29927483d2a65f302f33262042af34e1d99ecdc"
+              },
+              {
+                "path": "apps/desktop/workbench/ui/native-terminal.js",
+                "sha256": "5b5244e0dbc151a15b8f8977ea68d041e4d612fdb99f49b032f9c8b6042feacc"
+              },
+              {
+                "path": "apps/desktop/workbench/ui/turn-changes.css",
+                "sha256": "3753e6c5c4e3551e5dc4590f6ed12b0639b1d32434c9db6f1f290fe44532cd3f"
+              },
+              {
+                "path": "apps/desktop/workbench/ui/turn-changes.js",
+                "sha256": "31ab230dc6a02b5e821e7fae940c361e3e31fc8d8f18045d07d9eaa9714cf216"
+              },
+              {
+                "path": "apps/desktop/workbench/ui/workbench-automation.css",
+                "sha256": "4a0740bddcb3394825154a94a44789db74dbd6f4e796ffd20c2fa5a89cdc7e14"
+              },
+              {
+                "path": "apps/desktop/workbench/ui/workbench-automation.js",
+                "sha256": "39ee3c5a448c44267bca11aad86f750a2a8da6d651d59705361d1cf0619b4c5c"
+              }
+            ],
+            "conflicts": [],
+            "integration": [],
+            "fingerprint": "11d3ec4fbc7b2c0f6098e066a9cf395f3114ae1093cb1808efa811c07d53bedc"
+          }
+        ],
+        "fingerprint": "3501de092c29b9211bd7b238ef073702c890bd7ba434468531e12aba4315c67d"
+      }
+    }
+  },
+  "progress": {
+    "updatedAt": "2026-11-25T06:48:56.887411+00:00",
+    "completedSteps": [
+      "完成品牌安装图标和五个原生向导页面",
+      "验证自选目录、桌面和开始菜单快捷方式及安全卸载",
+      "公开发布 R2 并从公网下载、核对摘要和保存本地安装器"
+    ],
+    "partialStep": null,
+    "nextStep": "Windows 安装向导修订已交付",
+    "notes": "当前桌面应用点关闭退出，系统托盘不属于本次安装向导范围。"
+  }
+}

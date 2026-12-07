@@ -55,3 +55,14 @@
 ## 不跟进
 
 终端、内置浏览器、子代理与后台任务、Goal 模式、语音输入、全局截图、AgentIsland、机器人、计费、技能市场、远程控制。
+
+## 第三档交付对照
+
+- 文件变更卡按真实工具写入建账，支持撤销 Flower 本轮新建的报告和工作簿，保留手动修改的文件。当前工作区工具生成独立新文件，账本以原路径此前不存在作为撤销依据。
+- 编辑重发、回到此处和从此处分叉均提供影响预览，原会话保留。回退时可另外选择撤销仍可核验的文件。
+- 结构化提问支持单选、多选、跳过，以及把结果送回所属运行。
+- HTML、Markdown 和所选消息 PNG 均已交付。图片选择可精确到提问、回复或插话。
+- Cindy 0.1.143 的 Windows 包随附独立更新器。其主进程 `updateService` 启动后延迟检查，再定时检查并预下载；开启空闲安装时会核对系统空闲时间、任务活动与最近唤醒状态。Qone 的设置页主动检查内置 GitHub 仓库，下载显示进度，Windows 用户可立即重启进入安装，或安排退出时安装。对照位置为 Cindy 本机 `resources/app.asar` 中的 `initUpdateService`、`getAutoRelaunchBlockReasonForCurrentState`，以及 Qone 的 `apps/desktop/src/components/settings/general-section.tsx` 和 `apps/desktop/electron/updater.ts`。
+- Flower 的第一版更新面板提供 ZIP 保存。根据试用反馈，现有 Windows 版启动后在后台从内置稳定频道准备更新，校验后由独立启动器在旧进程退出时切换完整版本。用户可选立即重启或退出时安装。运行任务期间保留工作现场；首次从旧平铺包切换到新启动入口后，后续更新沿用原入口、会话和设置。
+
+第三档另按试用反馈增加首条消息被接受后才登记会话的行为。Windows 视觉和操作证据见[第三档验收](../../11-24-flower-v2-desktop-ux-tier3/verification.md)。前两档各项已交付和调整的记录见[第一档验收](../../11-24-flower-v2-desktop-ux-tier1/verification.md)和[第二档验收](../../11-24-flower-v2-desktop-ux-tier2/verification.md)。

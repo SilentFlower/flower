@@ -3,7 +3,7 @@
   "name": "flower-v2-desktop",
   "title": "Flower v2 新 Desktop 应用",
   "description": "交付使用共享核心的桌面产品，并验收首个完整用户场景。",
-  "status": "in_progress",
+  "status": "completed",
   "dev_type": null,
   "scope": null,
   "package": "flower-code-reviewer",
@@ -11,10 +11,10 @@
   "creator": "silentflower",
   "assignee": "silentflower",
   "createdAt": "2026-11-23",
-  "completedAt": null,
+  "completedAt": "2026-12-07",
   "closeout": {
-    "status": "pending",
-    "closedAt": null,
+    "status": "closed",
+    "closedAt": "2026-12-07T06:00:31Z",
     "blockers": []
   },
   "branch": null,
@@ -27,5 +27,17 @@
   "parent": "11-23-flower-v2",
   "relatedFiles": [],
   "notes": "",
-  "meta": {}
+  "meta": {},
+  "progress": {
+    "completedSteps": [
+      "开源工作台、主题、模型设置与推理强度经 Windows 实物验收",
+      "工具权限三档、侧栏双模式、WSL 工作区、文件浏览器与多附件已验收",
+      "右栏停靠与窗口扩展（含 150% 缩放修复）已验收",
+      "长会话压缩与重启续接已验收"
+    ],
+    "partialStep": null,
+    "nextStep": "开源 Desktop 首个完整场景已交付，随 flower-desktop-v0.1.5 发布",
+    "notes": "企业员工准入归 v2-company，不在本任务验收范围",
+    "updatedAt": "2026-12-07T06:00:31Z"
+  }
 }

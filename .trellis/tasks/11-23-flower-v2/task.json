@@ -3,7 +3,7 @@
   "name": "flower-v2",
   "title": "Flower v2：共享 pi 运行时、企业接入与新 Desktop",
   "description": "",
-  "status": "planning",
+  "status": "completed",
   "dev_type": null,
   "scope": null,
   "package": "flower-code-reviewer",
@@ -11,10 +11,10 @@
   "creator": "silentflower",
   "assignee": "silentflower",
   "createdAt": "2026-11-23",
-  "completedAt": null,
+  "completedAt": "2026-12-07",
   "closeout": {
-    "status": "pending",
-    "closedAt": null,
+    "status": "closed",
+    "closedAt": "2026-12-07T06:02:44Z",
     "blockers": []
   },
   "branch": null,
@@ -1438,5 +1438,16 @@
         "fingerprint": "a7915dfdf29ab577982db51d3bf9ecbb6882a53a45a8794e048743d8dedbad4e"
       }
     }
+  },
+  "progress": {
+    "completedSteps": [
+      "目录整理、pi 1.6.0 升级、共享运行时、企业 reviewer 接入与开源 Desktop 子任务交付并关闭",
+      "Desktop 交互打磨三档交付并关闭",
+      "企业入口与桌面子进程共用同一核心产物，排队取消、双主体隔离与重启恢复已验收"
+    ],
+    "partialStep": null,
+    "nextStep": "v2 首轮重构交付完成",
+    "notes": "钉钉 / ops-bot 迁移、公司 CI 配套、v2-company 员工准入及 providers / gitlab / ops-bot 的 npm 发布延后，需要时另开任务",
+    "updatedAt": "2026-12-07T06:02:44Z"
   }
 }

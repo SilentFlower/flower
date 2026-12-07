@@ -3,7 +3,7 @@
   "name": "flower-v2-desktop-ux",
   "title": "Desktop 交互打磨（借鉴 Cindy 与 QoneAgent）",
   "description": "按三档借鉴 Cindy 与 QoneAgent 的运行态与会话交互",
-  "status": "planning",
+  "status": "completed",
   "dev_type": null,
   "scope": null,
   "package": "flower-code-reviewer",
@@ -11,7 +11,7 @@
   "creator": "silentflower",
   "assignee": "silentflower",
   "createdAt": "2026-11-24",
-  "completedAt": null,
+  "completedAt": "2026-12-07",
   "branch": null,
   "base_branch": "v2",
   "worktree_path": null,
@@ -28,8 +28,19 @@
   "notes": "",
   "meta": {},
   "closeout": {
-    "status": "pending",
-    "closedAt": null,
+    "status": "closed",
+    "closedAt": "2026-12-07T06:02:44Z",
     "blockers": []
+  },
+  "progress": {
+    "completedSteps": [
+      "第一档、第二档子任务已完成并归档",
+      "第三档完成本机与独立 Windows 验收并关闭",
+      "研究文件补充三档交付对照"
+    ],
+    "partialStep": null,
+    "nextStep": "三档交互打磨全部交付",
+    "notes": "",
+    "updatedAt": "2026-12-07T06:02:44Z"
   }
 }

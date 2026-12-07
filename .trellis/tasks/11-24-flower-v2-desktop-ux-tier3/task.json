@@ -3,7 +3,7 @@
   "name": "flower-v2-desktop-ux-tier3",
   "title": "第三档 改动回滚、分叉与导出",
   "description": "",
-  "status": "planning",
+  "status": "completed",
   "dev_type": null,
   "scope": null,
   "package": "flower-code-reviewer",
@@ -11,7 +11,7 @@
   "creator": "silentflower",
   "assignee": "silentflower",
   "createdAt": "2026-11-24",
-  "completedAt": null,
+  "completedAt": "2026-12-07",
   "branch": null,
   "base_branch": "v2",
   "worktree_path": null,
@@ -24,8 +24,19 @@
   "notes": "",
   "meta": {},
   "closeout": {
-    "status": "pending",
-    "closedAt": null,
+    "status": "closed",
+    "closedAt": "2026-12-07T06:00:31Z",
     "blockers": []
+  },
+  "progress": {
+    "completedSteps": [
+      "首发建会话、本轮变更撤销、编辑重发、回到此处与分叉经 Windows 验收",
+      "结构化提问与 HTML、Markdown、图片导出已验收",
+      "后台自动更新在回环渠道实测立即重启与退出时安装"
+    ],
+    "partialStep": null,
+    "nextStep": "第三档已交付，随 flower-desktop-v0.1.5 发布",
+    "notes": "公网首发由 11-25-desktop-public-release 完成；全仓测试中续接与推理预览各有一次偶发失败，单独复跑通过",
+    "updatedAt": "2026-12-07T06:00:31Z"
   }
 }
