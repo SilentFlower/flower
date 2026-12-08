@@ -1,0 +1,46 @@
+{
+  "id": "desktop-regenerate-shortcuts",
+  "name": "desktop-regenerate-shortcuts",
+  "title": "Desktop 重新回答与快捷键",
+  "description": "",
+  "status": "completed",
+  "dev_type": null,
+  "scope": null,
+  "package": "flower-desktop",
+  "priority": "P2",
+  "creator": "silentflower",
+  "assignee": "silentflower",
+  "createdAt": "2026-12-07",
+  "completedAt": "2026-12-08",
+  "closeout": {
+    "status": "closed",
+    "closedAt": "2026-12-08T03:18:46Z",
+    "blockers": []
+  },
+  "branch": null,
+  "base_branch": "main",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [],
+  "parent": "12-07-desktop-roadmap-s2",
+  "relatedFiles": [],
+  "notes": "",
+  "meta": {},
+  "progress": {
+    "updatedAt": "2026-12-08T03:18:46+00:00",
+    "completedSteps": [
+      "规划与 Brief",
+      "共享运行时移除最后一轮",
+      "Desktop 重新回答",
+      "全局快捷键与帮助",
+      "Check-All 修复 FBK-001/002",
+      "Spec 更新",
+      "Windows 实机验收"
+    ],
+    "partialStep": null,
+    "nextStep": "路线图第二节子任务 4：侧栏会话管理的技术设计与 Brief",
+    "notes": ""
+  }
+}
