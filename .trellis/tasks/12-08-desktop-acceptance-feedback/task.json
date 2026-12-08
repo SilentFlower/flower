@@ -1,0 +1,103 @@
+{
+  "id": "desktop-acceptance-feedback",
+  "name": "desktop-acceptance-feedback",
+  "title": "Desktop 视觉升级第 1 批：墨刻底座、会话区、审批与撤销",
+  "description": "",
+  "status": "completed",
+  "dev_type": null,
+  "scope": null,
+  "package": "flower-desktop",
+  "priority": "P2",
+  "creator": "silentflower",
+  "assignee": "silentflower",
+  "createdAt": "2026-12-08",
+  "completedAt": "2026-12-08",
+  "closeout": {
+    "status": "closed",
+    "closedAt": "2026-12-08T08:07:00Z",
+    "blockers": []
+  },
+  "branch": null,
+  "base_branch": "main",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [],
+  "parent": "12-08-desktop-visual-upgrade",
+  "relatedFiles": [],
+  "notes": "",
+  "meta": {
+    "intentRouting": {
+      "autoCreated": true,
+      "createdAt": "2026-12-08T05:34:06Z",
+      "contextKey": "claude_51e17f3a-cae4-45f0-9286-9cb4c14c1966",
+      "implementationStarted": false,
+      "baseline": {
+        "head": "c168ab6e795bb0603d8f1460a7460de5d0da9f39",
+        "status": [
+          {
+            "status": "??",
+            "path": ".flower-撤销-48646eb9-0d86-4c38-8e22-54b9b8b82a3e/scripts/Get-DirTree.ps1"
+          },
+          {
+            "status": "??",
+            "path": ".flower-撤销-e684b13a-4e1b-4847-92d4-66eb904e533f/scripts/quicksort.py"
+          }
+        ],
+        "repositories": [
+          {
+            "root": ".",
+            "head": "c168ab6e795bb0603d8f1460a7460de5d0da9f39",
+            "status": [
+              {
+                "status": "??",
+                "path": ".flower-撤销-48646eb9-0d86-4c38-8e22-54b9b8b82a3e/scripts/Get-DirTree.ps1"
+              },
+              {
+                "status": "??",
+                "path": ".flower-撤销-e684b13a-4e1b-4847-92d4-66eb904e533f/scripts/quicksort.py"
+              }
+            ],
+            "worktreeDiffSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "indexDiffSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "untracked": [
+              {
+                "path": ".flower-撤销-48646eb9-0d86-4c38-8e22-54b9b8b82a3e/scripts/Get-DirTree.ps1",
+                "sha256": "ce76a3d59c260a59b04f0b146045de222e843be402d3706b2570f979c9eca219"
+              },
+              {
+                "path": ".flower-撤销-e684b13a-4e1b-4847-92d4-66eb904e533f/scripts/quicksort.py",
+                "sha256": "4b9ed6df8b6cdde9aea26aedfbac2154d85f3129b22c9b849763c24849214a12"
+              }
+            ],
+            "conflicts": [],
+            "integration": [],
+            "fingerprint": "4b03afdc30c3ccdbc1420398f1882b98b4971a5ff55a24549e234ac71d4b20ac"
+          }
+        ],
+        "fingerprint": "0b1972e17a3c9ce3560e45a0c07450836398f589cc9a274088817240b0fab0eb"
+      }
+    }
+  },
+  "progress": {
+    "updatedAt": "2026-12-08T08:07:00+00:00",
+    "completedSteps": [
+      "规划与 Brief",
+      "Ctrl+, 抬起补发",
+      "完整命令与固定位置规则",
+      "运行中切换权限",
+      "墨刻 token 与内置字体",
+      "代码块与回复区",
+      "审批卡与权限菜单",
+      "撤销恢复移出工作区",
+      "侧栏已归档入口",
+      "Windows 实机验收",
+      "Check-All 修复 CHK-001～003",
+      "Spec 更新"
+    ],
+    "partialStep": null,
+    "nextStep": "用户在候选包上复验 A～E；父任务第 2 批（侧栏其余部分与首页）先出样式稿",
+    "notes": ""
+  }
+}

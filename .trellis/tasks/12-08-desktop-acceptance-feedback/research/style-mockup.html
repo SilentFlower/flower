@@ -1,0 +1,1217 @@
+<title>Flower 样式稿</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500&family=Noto+Sans+SC:wght@400;500;700&display=swap">
+<style>
+/* 布局：页头一行控件，下方两套方向并排（窄屏上下堆叠），每列是一段同样内容的回复。 */
+:root {
+	/* 页面与方向一「清朗」：偏冷的灰白底、白色表面、钴蓝点缀、浅色代码块 */
+	--bg: #f4f6f9;
+	--surface: #ffffff;
+	--ink: #1a1e26;
+	--muted: #5d6474;
+	--line: #e2e6ed;
+	--wash: #eef1f6;
+	--accent: #2d5bd3;
+	--accent-tint: #e7eefc;
+	--good: #1d8556;
+	--code-bg: #f6f8fb;
+	--code-ink: #1f2430;
+	--code-line: #e1e6ee;
+	--code-muted: #6b7384;
+	--code-good: #1d8556;
+	--syn-kw: #8b3fd9;
+	--syn-fn: #2d5bd3;
+	--syn-str: #1d7a4a;
+	--syn-num: #b2580c;
+	--syn-com: #8a91a0;
+	--bubble: #e9eef7;
+	--hover-row: color-mix(in srgb, var(--ink) 6%, transparent);
+	--column: var(--bg);
+	--warn: #a8610a;
+	--warn-tint: #fdf3e3;
+	--danger: #c13a3f;
+	--danger-tint: #fdecec;
+	--radius-s: 8px;
+	--radius-m: 12px;
+	--shadow: 0 1px 2px rgb(20 30 50 / 5%), 0 6px 20px rgb(20 30 50 / 6%);
+	--sans: "Noto Sans SC", "HarmonyOS Sans SC", "Microsoft YaHei UI", "PingFang SC", sans-serif;
+	--mono: "JetBrains Mono", "Cascadia Mono", Consolas, ui-monospace, monospace;
+}
+@media (prefers-color-scheme: dark) {
+	:root:not([data-theme="light"]) {
+		--bg: #111318;
+		--surface: #181b21;
+		--ink: #e5e8ee;
+		--muted: #9aa1af;
+		--line: #2a2f38;
+		--wash: #1f232b;
+		--accent: #7f9dff;
+		--accent-tint: #1f2a45;
+		--good: #4cc28a;
+		--code-bg: #14171c;
+		--code-ink: #dde2ea;
+		--code-line: #262b33;
+		--code-muted: #8a92a2;
+		--code-good: #4cc28a;
+		--syn-kw: #c29bff;
+		--syn-fn: #8fb0ff;
+		--syn-str: #7fd3a1;
+		--syn-num: #f0a868;
+		--syn-com: #6f7686;
+		--bubble: #232a37;
+		--warn: #f0b05e;
+		--warn-tint: #3a2c17;
+		--danger: #ff7b7f;
+		--danger-tint: #3d1f22;
+		--shadow: 0 1px 2px rgb(0 0 0 / 30%), 0 8px 24px rgb(0 0 0 / 25%);
+		color-scheme: dark;
+	}
+}
+:root[data-theme="dark"] {
+	--bg: #111318;
+	--surface: #181b21;
+	--ink: #e5e8ee;
+	--muted: #9aa1af;
+	--line: #2a2f38;
+	--wash: #1f232b;
+	--accent: #7f9dff;
+	--accent-tint: #1f2a45;
+	--good: #4cc28a;
+	--code-bg: #14171c;
+	--code-ink: #dde2ea;
+	--code-line: #262b33;
+	--code-muted: #8a92a2;
+	--code-good: #4cc28a;
+	--syn-kw: #c29bff;
+	--syn-fn: #8fb0ff;
+	--syn-str: #7fd3a1;
+	--syn-num: #f0a868;
+	--syn-com: #6f7686;
+	--bubble: #232a37;
+	--warn: #f0b05e;
+	--warn-tint: #3a2c17;
+	--danger: #ff7b7f;
+	--danger-tint: #3d1f22;
+	--shadow: 0 1px 2px rgb(0 0 0 / 30%), 0 8px 24px rgb(0 0 0 / 25%);
+	color-scheme: dark;
+}
+/* 方向二「墨刻」：中性灰底、细线小圆角、无阴影，代码块始终为墨色，花红点缀 */
+.dir-b {
+	--surface: #fbfbfa;
+	--ink: #17181b;
+	--muted: #62646b;
+	--line: #dadad6;
+	--wash: #efefec;
+	--accent: #c8304f;
+	--accent-tint: #fbe8ec;
+	--good: #1f7d4f;
+	--code-bg: #1c1e23;
+	--code-ink: #e6e8ed;
+	--code-line: #2d3038;
+	--code-muted: #8d929c;
+	--code-good: #7fd8a5;
+	--syn-kw: #ff7a9a;
+	--syn-fn: #8ec5ff;
+	--syn-str: #b5e08a;
+	--syn-num: #f5b266;
+	--syn-com: #6e7480;
+	--bubble: #ececea;
+	--warn: #9c5a07;
+	--warn-tint: #f8efe0;
+	--danger: #b8303a;
+	--danger-tint: #f9e6e7;
+	--radius-s: 5px;
+	--radius-m: 7px;
+	--shadow: none;
+	--column: #f3f3f1;
+}
+@media (prefers-color-scheme: dark) {
+	:root:not([data-theme="light"]) .dir-b {
+		--surface: #18191c;
+		--ink: #ececee;
+		--muted: #9b9da4;
+		--line: #2c2d32;
+		--wash: #202125;
+		--accent: #ff6d8b;
+		--accent-tint: #3b1e27;
+		--good: #5cc893;
+		--code-bg: #0e0f11;
+		--code-line: #26282e;
+		--bubble: #25262b;
+		--warn: #f2b463;
+		--warn-tint: #352915;
+		--danger: #ff7d84;
+		--danger-tint: #3a1d21;
+		--column: #131416;
+	}
+}
+:root[data-theme="dark"] .dir-b {
+	--surface: #18191c;
+	--ink: #ececee;
+	--muted: #9b9da4;
+	--line: #2c2d32;
+	--wash: #202125;
+	--accent: #ff6d8b;
+	--accent-tint: #3b1e27;
+	--good: #5cc893;
+	--code-bg: #0e0f11;
+	--code-line: #26282e;
+	--bubble: #25262b;
+	--warn: #f2b463;
+	--warn-tint: #352915;
+	--danger: #ff7d84;
+	--danger-tint: #3a1d21;
+	--column: #131416;
+}
+
+* { box-sizing: border-box; }
+/* 本地打开时没有发布外壳的重置样式，标签页与菜单靠 hidden 切换，这里补上。 */
+[hidden] { display: none !important; }
+body {
+	background: var(--bg);
+	color: var(--ink);
+	font-family: var(--sans);
+	font-size: 14px;
+	line-height: 1.7;
+	padding-inline: 16px;
+	padding-block: 24px 48px;
+}
+.page { max-width: 1240px; margin-inline: auto; display: grid; gap: 20px; }
+
+/* 页头 */
+.masthead { display: flex; flex-wrap: wrap; align-items: end; justify-content: space-between; gap: 16px; }
+.masthead h1 { margin: 0; font-size: 22px; font-weight: 700; letter-spacing: 0.01em; text-wrap: balance; }
+.masthead p { margin: 4px 0 0; color: var(--muted); max-width: 62ch; }
+.steps { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.steps button {
+	font: inherit; font-size: 12px; padding: 2px 12px; border-radius: 999px; cursor: pointer;
+	border: 1px solid var(--line); background: transparent; color: var(--muted);
+}
+.steps button:hover { color: var(--ink); border-color: var(--muted); }
+.steps button[aria-selected="true"] { border-color: var(--accent); color: var(--accent); background: var(--accent-tint); font-weight: 500; }
+.panel { display: grid; gap: 20px; }
+.placeholder { padding: 40px 24px; border: 1px dashed var(--line); border-radius: 16px; color: var(--muted); text-align: center; background: var(--surface); }
+.placeholder strong { display: block; color: var(--ink); font-size: 15px; margin-bottom: 4px; }
+.segmented { display: inline-flex; padding: 3px; border-radius: 10px; background: var(--wash); border: 1px solid var(--line); }
+.segmented button {
+	font: inherit; font-size: 13px; border: 0; background: transparent; color: var(--muted);
+	padding: 4px 12px; border-radius: 7px; cursor: pointer;
+}
+.segmented button[aria-pressed="true"] { background: var(--surface); color: var(--ink); box-shadow: 0 1px 2px rgb(0 0 0 / 8%); }
+button:focus-visible, .copy:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* 两列对比 */
+.compare { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; }
+@media (max-width: 980px) { .compare { grid-template-columns: minmax(0, 1fr); } }
+.column {
+	min-width: 0;
+	display: grid;
+	gap: 14px;
+	align-content: start;
+	padding: 20px;
+	border-radius: 16px;
+	background: var(--bg);
+	border: 1px solid var(--line);
+	color: var(--ink);
+}
+.dir-b.column { background: var(--column); border-radius: 10px; }
+.column-head { display: grid; gap: 2px; padding-bottom: 12px; border-bottom: 1px dashed var(--line); }
+.column-head h2 { margin: 0; font-size: 16px; font-weight: 700; }
+.column-head p { margin: 0; color: var(--muted); font-size: 13px; }
+
+/* 会话：用户气泡 */
+.user { justify-self: end; max-width: 80%; padding: 8px 14px; border-radius: var(--radius-m); background: var(--bubble); }
+.dir-b .user { border-radius: var(--radius-m) var(--radius-m) 2px var(--radius-m); }
+
+/* 回复 */
+.reply { min-width: 0; display: grid; gap: 12px; }
+.reply-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.avatar { width: 24px; height: 24px; border-radius: 50%; object-fit: cover; }
+.reply-head strong { font-weight: 700; }
+.status { font-size: 12px; color: var(--good); }
+.status.live { color: var(--accent); }
+.dir-b .status { padding: 0 6px; border: 1px solid currentColor; border-radius: 3px; line-height: 18px; }
+.trace { font-size: 12px; color: var(--muted); display: flex; align-items: center; gap: 6px; }
+.trace svg { width: 14px; height: 14px; }
+.reply p { margin: 0; max-width: 68ch; }
+.reply :not(pre) > code {
+	font-family: var(--mono); font-size: 0.86em; padding: 0.12em 0.42em;
+	border-radius: 5px; background: var(--wash); border: 1px solid var(--line);
+}
+.dir-b .reply :not(pre) > code { background: transparent; color: var(--accent); border-color: var(--line); border-radius: 3px; }
+
+/* 代码块 */
+.code { min-width: 0; border-radius: var(--radius-m); background: var(--code-bg); color: var(--code-ink); border: 1px solid var(--code-line); overflow: hidden; position: relative; }
+.code-head { display: flex; align-items: center; gap: 8px; padding: 6px 8px 0 14px; font-size: 12px; color: var(--code-muted); }
+.lang { font-family: var(--mono); font-size: 11.5px; letter-spacing: 0.02em; }
+.dir-b .code-head { padding: 7px 8px 7px 14px; border-bottom: 1px solid var(--code-line); }
+.dir-b .lang { text-transform: uppercase; letter-spacing: 0.08em; font-size: 10.5px; }
+.copy {
+	margin-left: auto; display: inline-flex; align-items: center; gap: 5px;
+	font: inherit; font-size: 12px; color: var(--code-muted); background: transparent;
+	border: 0; border-radius: 6px; padding: 3px 8px; cursor: pointer;
+}
+.copy svg { width: 14px; height: 14px; }
+.copy:hover { background: color-mix(in srgb, var(--code-ink) 9%, transparent); color: var(--code-ink); }
+.copy[data-done] { color: var(--code-good); }
+pre { margin: 0; padding: 10px 14px 14px; overflow-x: auto; font-family: var(--mono); font-size: 12.8px; line-height: 1.65; tab-size: 4; }
+.dir-b pre { padding-top: 12px; }
+.kw { color: var(--syn-kw); }
+.fn { color: var(--syn-fn); }
+.str { color: var(--syn-str); }
+.num { color: var(--syn-num); }
+.com { color: var(--syn-com); font-style: italic; }
+
+/* 无语言的输出块：标注「输出」，与代码区分 */
+.output { border-style: dashed; }
+.output .code-head svg { width: 13px; height: 13px; }
+.dir-b .output { border-style: solid; background: color-mix(in srgb, var(--code-bg) 96%, var(--code-muted)); }
+
+/* 表格 */
+.table-wrap { min-width: 0; overflow-x: auto; border: 1px solid var(--line); border-radius: var(--radius-m); background: var(--surface); }
+table { border-collapse: collapse; width: 100%; font-size: 13px; }
+th, td { text-align: left; padding: 8px 14px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+th { font-weight: 500; color: var(--muted); background: var(--wash); }
+tr:last-child td { border-bottom: 0; }
+td.num-cell { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+.dir-b .table-wrap { border-radius: var(--radius-s); }
+.dir-b th { background: transparent; text-transform: none; border-bottom: 1.5px solid var(--ink); color: var(--ink); }
+
+/* 第二段：运行中的回复、审批卡、输入区与权限菜单 */
+.scene { min-width: 0; display: grid; gap: 12px; }
+.demo-switch { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); }
+.demo-switch .segmented button { font-size: 12px; padding: 2px 10px; }
+.steps-list { display: grid; gap: 4px; font-size: 12.5px; color: var(--muted); padding-left: 2px; }
+.steps-list div { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.steps-list span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.steps-list svg { width: 14px; height: 14px; flex: none; }
+.spin { width: 12px; height: 12px; flex: none; border-radius: 50%; border: 1.6px solid var(--line); border-top-color: var(--accent); }
+@media (prefers-reduced-motion: no-preference) { .spin { animation: spin 0.9s linear infinite; } }
+@keyframes spin { to { transform: rotate(360deg); } }
+
+.approval { min-width: 0; border: 1px solid var(--line); border-radius: var(--radius-m); background: var(--surface); box-shadow: var(--shadow); overflow: hidden; }
+.approval-head { display: flex; align-items: center; gap: 12px; padding: 14px 16px 10px; }
+.approval-icon { width: 32px; height: 32px; flex: none; display: grid; place-items: center; border-radius: 10px; background: var(--warn-tint); color: var(--warn); }
+.approval-icon svg { width: 17px; height: 17px; }
+.approval-title { min-width: 0; display: grid; }
+.approval-title strong { font-size: 15px; }
+.approval-title span { font-size: 12px; color: var(--muted); }
+.approval-body { display: grid; gap: 12px; padding: 0 16px 14px; min-width: 0; }
+.meta { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 14px; margin: 0; font-size: 12.5px; }
+.meta dt { color: var(--muted); }
+.meta dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.chip { display: inline-flex; align-items: center; gap: 4px; padding: 0 8px; border-radius: 999px; font-size: 12px; line-height: 20px; }
+.chip.warn { background: var(--warn-tint); color: var(--warn); }
+.chip svg { width: 12px; height: 12px; }
+.command { margin: 0; max-height: 132px; overflow: auto; padding: 10px 12px; border-radius: var(--radius-s); background: var(--code-bg); color: var(--code-ink); border: 1px solid var(--code-line); font-family: var(--mono); font-size: 12.3px; line-height: 1.6; white-space: pre; }
+.scope { border: 0; margin: 0; padding: 0; display: grid; gap: 6px; min-width: 0; }
+.scope legend { padding: 0; font-size: 12px; color: var(--muted); margin-bottom: 6px; }
+.scope-options { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+@media (max-width: 520px) { .scope-options { grid-template-columns: minmax(0, 1fr); } }
+.scope-option { position: relative; display: grid; gap: 1px; padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--radius-s); cursor: pointer; background: var(--surface); }
+.scope-option input { position: absolute; opacity: 0; pointer-events: none; }
+.scope-option b { font-size: 13px; font-weight: 500; }
+.scope-option small { font-size: 11.5px; color: var(--muted); line-height: 1.4; }
+.scope-option:has(input:checked) { border-color: var(--accent); background: var(--accent-tint); }
+.scope-option:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
+.prefixes { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); }
+.prefixes button { font: inherit; font-family: var(--mono); font-size: 11.5px; padding: 1px 8px; border-radius: 999px; border: 1px solid var(--line); background: transparent; color: var(--ink); cursor: pointer; }
+.prefixes button[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); background: var(--accent-tint); }
+.rule { display: flex; gap: 6px; font-size: 12px; color: var(--muted); }
+.rule svg { width: 14px; height: 14px; flex: none; margin-top: 3px; }
+.approval-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 10px 16px; border-top: 1px solid var(--line); background: var(--wash); }
+.btn { font: inherit; font-size: 13px; padding: 5px 14px; border-radius: var(--radius-s); border: 1px solid var(--line); background: var(--surface); color: var(--ink); cursor: pointer; }
+.btn:hover { border-color: var(--muted); }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: var(--surface); font-weight: 500; }
+.btn.primary:hover { filter: brightness(1.06); }
+.btn.text { border-color: transparent; background: transparent; color: var(--muted); padding-inline: 6px; }
+.btn.text:hover { color: var(--ink); }
+.btn.danger { background: var(--danger); border-color: var(--danger); color: var(--surface); }
+.spacer { flex: 1; }
+.resolved { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 9px 14px; border-radius: var(--radius-s); border: 1px solid var(--line); background: var(--surface); font-size: 13px; }
+.resolved svg { width: 15px; height: 15px; flex: none; }
+.resolved.ok svg { color: var(--good); }
+.resolved.no svg { color: var(--danger); }
+.resolved button { margin-left: auto; font: inherit; font-size: 12px; color: var(--accent); background: none; border: 0; cursor: pointer; }
+.dir-b .approval-icon { border-radius: 4px; }
+.dir-b .approval-head { border-bottom: 1px solid var(--line); padding-bottom: 12px; margin-bottom: 12px; }
+.dir-b .approval-foot { background: transparent; }
+
+.composer { position: relative; min-width: 0; display: grid; gap: 10px; padding: 12px 12px 10px; border: 1px solid var(--line); border-radius: 18px; background: var(--surface); box-shadow: var(--shadow); }
+.dir-b .composer { border-radius: 8px; }
+.composer-input { color: var(--muted); padding: 2px 4px; min-height: 22px; }
+.composer-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.icon-btn { width: 30px; height: 30px; display: grid; place-items: center; border-radius: 8px; border: 0; background: transparent; color: var(--muted); cursor: pointer; }
+.icon-btn:hover { background: var(--wash); color: var(--ink); }
+.icon-btn svg { width: 16px; height: 16px; }
+.mode-chip { display: inline-flex; align-items: center; gap: 6px; font: inherit; font-size: 12.5px; padding: 4px 10px; border-radius: 999px; border: 1px solid var(--line); background: transparent; color: var(--ink); cursor: pointer; }
+.dir-b .mode-chip { border-radius: 5px; }
+.mode-chip svg { width: 14px; height: 14px; }
+.mode-chip[aria-expanded="true"] { border-color: var(--accent); color: var(--accent); }
+.mode-chip[data-mode="full"] { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 45%, var(--line)); }
+.running { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.stop { width: 26px; height: 26px; display: grid; place-items: center; border-radius: 50%; border: 0; background: var(--ink); color: var(--surface); cursor: pointer; }
+.stop svg { width: 10px; height: 10px; }
+.model { font-size: 12px; color: var(--muted); }
+
+.menu { position: absolute; left: 10px; bottom: calc(100% + 8px); z-index: 2; width: min(360px, calc(100% - 20px)); padding: 6px; border-radius: var(--radius-m); border: 1px solid var(--line); background: var(--surface); box-shadow: 0 12px 32px rgb(0 0 0 / 14%); }
+.dir-b .menu { box-shadow: 0 8px 24px rgb(0 0 0 / 12%); border-color: var(--muted); }
+.menu-head { padding: 8px 10px 6px; display: grid; gap: 4px; }
+.menu-head strong { font-size: 13px; }
+.menu-head .live { display: flex; gap: 6px; align-items: flex-start; font-size: 12px; color: var(--muted); }
+.menu-head .live svg { width: 13px; height: 13px; flex: none; margin-top: 3px; color: var(--accent); }
+.mode-item { width: 100%; display: grid; grid-template-columns: 22px minmax(0, 1fr) 16px; align-items: center; gap: 10px; text-align: left; font: inherit; padding: 8px 10px; border: 0; border-radius: var(--radius-s); background: transparent; color: var(--ink); cursor: pointer; }
+.mode-item:hover, .mode-item:focus-visible { background: var(--wash); }
+.mode-item > svg { width: 17px; height: 17px; color: var(--muted); }
+.mode-item b { display: block; font-size: 13px; font-weight: 500; }
+.mode-item small { display: block; font-size: 11.5px; color: var(--muted); line-height: 1.45; }
+.mode-item .check { width: 15px; height: 15px; color: var(--accent); visibility: hidden; }
+.mode-item[aria-checked="true"] { background: var(--accent-tint); }
+.mode-item[aria-checked="true"] .check { visibility: visible; }
+.mode-item[aria-checked="true"] > svg { color: var(--accent); }
+.mode-item[data-mode="full"] > svg { color: var(--warn); }
+.confirm-full { margin: 4px 4px 2px; padding: 10px 12px; border-radius: var(--radius-s); background: var(--warn-tint); display: grid; gap: 8px; font-size: 12.5px; }
+.confirm-full p { margin: 0; color: var(--ink); }
+.confirm-full div { display: flex; justify-content: flex-end; gap: 6px; }
+.toast { justify-self: center; font-size: 12.5px; padding: 6px 14px; border-radius: 999px; background: var(--ink); color: var(--surface); }
+
+/* 第三段：侧栏会话与撤销（只画选定的方向二） */
+.stage { display: grid; grid-template-columns: minmax(250px, 300px) minmax(0, 1fr); gap: 0; min-width: 0; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; background: var(--column); }
+@media (max-width: 860px) { .stage { grid-template-columns: minmax(0, 1fr); } }
+.side { display: grid; align-content: start; gap: 10px; padding: 14px 10px; background: var(--wash); border-right: 1px solid var(--line); min-width: 0; }
+@media (max-width: 860px) { .side { border-right: 0; border-bottom: 1px solid var(--line); } }
+.side-actions { display: grid; gap: 4px; }
+.side-btn { display: flex; align-items: center; gap: 8px; width: 100%; font: inherit; font-size: 13px; padding: 6px 8px; border: 0; border-radius: 5px; background: transparent; color: var(--ink); cursor: pointer; text-align: left; }
+.side-btn:hover { background: var(--hover-row); }
+.side-btn svg { width: 15px; height: 15px; color: var(--muted); }
+.list-head { display: flex; align-items: center; gap: 2px; padding: 6px 8px 2px; }
+.list-head h3 { flex: 1; margin: 0; font-size: 11.5px; font-weight: 500; color: var(--muted); letter-spacing: 0.06em; }
+.list-head .icon-btn { width: 24px; height: 24px; }
+.list-head .icon-btn svg { width: 14px; height: 14px; }
+.group-label { margin: 8px 8px 2px; font-size: 11px; font-weight: 500; color: var(--muted); letter-spacing: 0.06em; }
+.group-label:first-child { margin-top: 0; }
+.rows { display: grid; gap: 1px; min-width: 0; }
+.row { position: relative; display: flex; align-items: center; gap: 8px; min-width: 0; padding: 5px 6px 5px 8px; border-radius: 5px; font-size: 13px; cursor: default; }
+.row:hover, .row:focus-within { background: var(--hover-row); }
+.row[aria-current="true"] { background: var(--surface); box-shadow: inset 2px 0 0 var(--accent); font-weight: 500; }
+.row-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.row-mark { display: inline-flex; align-items: center; gap: 6px; flex: none; color: var(--muted); }
+.row-mark svg { width: 13px; height: 13px; }
+.dot { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
+.badge { font-size: 11px; padding: 0 6px; border-radius: 3px; line-height: 17px; color: var(--warn); border: 1px solid currentColor; }
+.archived-tag { font-size: 11px; color: var(--muted); border: 1px solid var(--line); border-radius: 3px; padding: 0 5px; line-height: 17px; }
+.row-more { width: 24px; height: 24px; display: grid; place-items: center; border: 0; border-radius: 4px; background: transparent; color: var(--muted); cursor: pointer; opacity: 0; }
+.row:hover .row-more, .row:focus-within .row-more, .row-more[aria-expanded="true"] { opacity: 1; }
+.row-more:hover { background: var(--line); color: var(--ink); }
+.row-more svg { width: 15px; height: 15px; }
+@media (hover: none) { .row-more { opacity: 1; } }
+.row-menu { position: absolute; z-index: 3; right: 4px; top: calc(100% + 2px); width: 188px; padding: 4px; border-radius: 6px; border: 1px solid var(--muted); background: var(--surface); box-shadow: 0 8px 24px rgb(0 0 0 / 14%); }
+.row-menu button { display: flex; align-items: center; gap: 8px; width: 100%; font: inherit; font-size: 12.5px; padding: 6px 8px; border: 0; border-radius: 4px; background: transparent; color: var(--ink); cursor: pointer; text-align: left; }
+.row-menu button:hover, .row-menu button:focus-visible { background: var(--wash); }
+.row-menu button svg { width: 14px; height: 14px; color: var(--muted); }
+.row-menu hr { border: 0; border-top: 1px solid var(--line); margin: 4px 2px; }
+.row-menu .destructive { color: var(--danger); }
+.row-menu .destructive svg { color: var(--danger); }
+.archive-link { display: flex; align-items: center; gap: 6px; margin: 6px 8px 0; padding: 6px 0 0; border-top: 1px dashed var(--line); font: inherit; font-size: 12px; color: var(--muted); background: none; border-left: 0; border-right: 0; border-bottom: 0; cursor: pointer; text-align: left; }
+.archive-link:hover { color: var(--ink); }
+.archive-link svg { width: 13px; height: 13px; }
+.archive-head { display: flex; align-items: center; gap: 6px; padding: 2px 4px 4px; font-size: 12.5px; }
+.archive-head button { font: inherit; font-size: 12px; border: 0; background: transparent; color: var(--accent); cursor: pointer; padding: 2px 4px; }
+.empty { padding: 8px; font-size: 12px; color: var(--muted); }
+.side-toast { margin: 6px 4px 0; padding: 7px 10px; border-radius: 5px; background: var(--ink); color: var(--surface); font-size: 12px; display: flex; align-items: center; gap: 8px; }
+.side-toast button { margin-left: auto; font: inherit; font-size: 12px; border: 0; background: none; color: var(--surface); text-decoration: underline; cursor: pointer; }
+
+.convo { display: grid; align-content: start; gap: 14px; padding: 18px 20px 22px; min-width: 0; background: var(--column); }
+.changes { min-width: 0; border: 1px solid var(--line); border-radius: 7px; background: var(--surface); }
+.changes-head { display: flex; align-items: center; gap: 8px; padding: 10px 14px; border-bottom: 1px solid var(--line); font-size: 13px; }
+.changes-head svg { width: 15px; height: 15px; color: var(--muted); }
+.changes-head strong { font-weight: 500; }
+.changes-head span { margin-left: auto; font-size: 12px; color: var(--muted); }
+.file { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 12px; padding: 8px 14px; border-bottom: 1px solid var(--line); font-size: 12.5px; }
+.file:last-of-type { border-bottom: 0; }
+.file-path { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--mono); font-size: 12px; }
+.file-state { font-size: 11px; padding: 0 6px; border-radius: 3px; border: 1px solid var(--line); color: var(--muted); line-height: 18px; }
+.file-state.new { color: var(--good); border-color: color-mix(in srgb, var(--good) 40%, var(--line)); }
+.file-state.undone { color: var(--muted); }
+.delta { font-family: var(--mono); font-size: 11.5px; font-variant-numeric: tabular-nums; color: var(--muted); }
+.delta .add { color: var(--good); }
+.delta .del { color: var(--danger); }
+.changes-foot { display: grid; gap: 10px; padding: 10px 14px 12px; border-top: 1px solid var(--line); background: var(--wash); border-radius: 0 0 7px 7px; }
+.changes-foot .row-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.changes-foot small { color: var(--muted); font-size: 11.5px; }
+.undo-confirm { display: grid; gap: 8px; padding: 10px 12px; border-radius: 5px; border: 1px solid var(--warn); background: var(--warn-tint); font-size: 12.5px; }
+.undo-confirm p { margin: 0; }
+.undo-confirm div { display: flex; justify-content: flex-end; gap: 6px; flex-wrap: wrap; }
+.undo-result { display: grid; gap: 8px; font-size: 12.5px; }
+.undo-result .title { display: flex; align-items: center; gap: 6px; font-weight: 500; }
+.undo-result .title svg { width: 15px; height: 15px; color: var(--good); }
+.recovery-path { min-width: 0; overflow-x: auto; padding: 6px 10px; border-radius: 4px; background: var(--code-bg); color: var(--code-ink); font-family: var(--mono); font-size: 11.5px; white-space: nowrap; }
+.undo-result p { margin: 0; color: var(--muted); font-size: 12px; }
+.undo-result .row-actions button.btn { font-size: 12.5px; padding: 4px 12px; }
+.git-peek { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); }
+.git-peek svg { width: 14px; height: 14px; }
+.git-peek b { font-weight: 500; color: var(--ink); }
+.dir-b { --hover-row: color-mix(in srgb, var(--ink) 6%, transparent); }
+.chosen { display: inline-flex; align-items: center; gap: 6px; margin-left: 6px; font-size: 12px; color: var(--accent); }
+
+/* 底部说明 */
+.notes { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); gap: 16px; }
+.note { padding: 16px 18px; border-radius: 12px; background: var(--surface); border: 1px solid var(--line); }
+.note h3 { margin: 0 0 6px; font-size: 14px; }
+.note ul { margin: 0; padding-left: 1.2em; color: var(--muted); }
+.note li + li { margin-top: 4px; }
+.question { border-color: var(--accent); background: var(--accent-tint); }
+.question p { margin: 0; }
+.question p + p { margin-top: 6px; color: var(--muted); font-size: 13px; }
+
+@media (prefers-reduced-motion: no-preference) {
+	.copy { transition: background 120ms, color 120ms; }
+}
+</style>
+
+<div class="page">
+	<header class="masthead">
+		<div>
+			<h1>Flower 样式稿</h1>
+			<p>前两段左右对比两套方向；已选定方向二「墨刻」，第三段只画这一套。点下面的标签切换。</p>
+			<div class="steps" role="tablist" aria-label="分段">
+				<button type="button" role="tab" id="tab-1" aria-controls="panel-1" aria-selected="true">① 回复与代码块</button>
+				<button type="button" role="tab" id="tab-2" aria-controls="panel-2" aria-selected="false">② 审批卡与运行中切换权限</button>
+				<button type="button" role="tab" id="tab-3" aria-controls="panel-3" aria-selected="false">③ 侧栏会话与撤销</button>
+			</div>
+		</div>
+		<div class="segmented" role="group" aria-label="明暗">
+			<button type="button" id="theme-system" data-theme-choice="" aria-pressed="true">跟随系统</button>
+			<button type="button" id="theme-light" data-theme-choice="light" aria-pressed="false">浅色</button>
+			<button type="button" id="theme-dark" data-theme-choice="dark" aria-pressed="false">深色</button>
+		</div>
+	</header>
+
+	<div class="panel" role="tabpanel" id="panel-1" aria-labelledby="tab-1">
+	<main class="compare">
+		<section class="column dir-a" aria-labelledby="a-title">
+			<div class="column-head">
+				<h2 id="a-title">方向一 · 清朗</h2>
+				<p>冷调灰白底、白色表面、柔和阴影与 12px 圆角；代码块是浅色的，语言名与复制按钮轻放在顶部。</p>
+			</div>
+			<!--reply-->
+		</section>
+		<section class="column dir-b" aria-labelledby="b-title">
+			<div class="column-head">
+				<h2 id="b-title">方向二 · 墨刻</h2>
+				<p>中性灰底、细线与小圆角、不用阴影；代码块在浅色主题下也是墨色，花红只用在点缀上。</p>
+			</div>
+			<!--reply-->
+		</section>
+	</main>
+
+	<section class="notes" aria-label="说明">
+		<div class="note">
+			<h3>两套方向共同的改动</h3>
+			<ul>
+				<li>代码统一用等宽字体 JetBrains Mono（随应用内置），不再回退到系统 Consolas。</li>
+				<li>代码块顶部只放语言名和带图标的「复制」，点击后变为「已复制」；没有语言标注的块显示为「输出」，和代码区分开。</li>
+				<li>行内代码、表格、用户气泡、执行摘要按同一套颜色和圆角重画；深浅两种主题都单独配色。</li>
+			</ul>
+		</div>
+		<div class="note">
+			<h3>还没画的部分</h3>
+			<ul>
+				<li>第二段：审批卡（含「本会话允许 / 始终允许」）、运行中切换权限的菜单。</li>
+				<li>第三段：侧栏会话行、本轮文件变更与撤销后的恢复位置。</li>
+				<li>选定方向后，后两段只画选定的那一套。</li>
+			</ul>
+		</div>
+		<div class="note question">
+			<h3>请你选</h3>
+			<p>选方向一、方向二，或者混搭（比如方向一的整体加方向二的墨色代码块）。也可以直接说哪里不喜欢。</p>
+			<p>页面里的「复制」按钮可以点；右上角可以切换浅色和深色。</p>
+		</div>
+	</section>
+	</div>
+
+	<div class="panel" role="tabpanel" id="panel-2" aria-labelledby="tab-2" hidden>
+		<main class="compare">
+			<section class="column dir-a" aria-labelledby="a2-title">
+				<div class="column-head">
+					<h2 id="a2-title">方向一 · 清朗</h2>
+					<p>任务运行到一半，Flower 要运行一条写到工作区外的复合命令。</p>
+				</div>
+				<!--scene-->
+			</section>
+			<section class="column dir-b" aria-labelledby="b2-title">
+				<div class="column-head">
+					<h2 id="b2-title">方向二 · 墨刻</h2>
+					<p>同一个场景，换成方向二的视觉。</p>
+				</div>
+				<!--scene-->
+			</section>
+		</main>
+		<section class="notes" aria-label="第二段说明">
+			<div class="note">
+				<h3>审批的新规则</h3>
+				<ul>
+					<li>复合命令和写到工作区外的命令，也能选「本会话内」或「始终」，但只按完整命令精确匹配，命令有一个字不同就会再问。</li>
+					<li>简单命令（如 <code>npm run build</code>）可以按前缀记住，前缀由你在卡片上选。</li>
+					<li>「始终」保存到「设置 → 权限规则」，可以随时删除。</li>
+				</ul>
+			</div>
+			<div class="note">
+				<h3>运行中切换权限</h3>
+				<ul>
+					<li>任务运行中也能切换，从下一个操作起生效，正在运行的命令不中断。</li>
+					<li>正在等你批准的那一条按新权限重新判断：切到「完全访问」自动允许，切到「只读」自动拒绝，其余档位继续等你。</li>
+					<li>切到「完全访问」要在菜单里再确认一次。</li>
+				</ul>
+			</div>
+			<div class="note question">
+				<h3>请你确认</h3>
+				<p>上面两组规则是否同意，以及最终选哪套方向。</p>
+				<p>可以试：在审批卡上换「记住这次选择」和示例；点输入区的「自动编辑」打开权限菜单，切到「完全访问」或「只读」看审批卡怎么变。</p>
+			</div>
+		</section>
+	</div>
+
+	<div class="panel" role="tabpanel" id="panel-3" aria-labelledby="tab-3" hidden>
+		<div class="stage dir-b" id="stage">
+			<aside class="side" aria-label="侧栏">
+				<div class="side-actions">
+					<button type="button" class="side-btn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>新建会话</button>
+					<button type="button" class="side-btn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="6"/><path d="m20 20-4.5-4.5"/></svg>搜索</button>
+				</div>
+				<div class="list-head">
+					<h3 id="list-title">会话</h3>
+					<button type="button" class="icon-btn" aria-label="排序：最近活动" title="排序：最近活动"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 4v16m-3-3 3 3 3-3M14 6h6m-6 6h4m-4 6h2"/></svg></button>
+					<button type="button" class="icon-btn" aria-label="定位当前会话" title="定位当前会话"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3"/></svg></button>
+				</div>
+				<div id="session-list"></div>
+			</aside>
+			<section class="convo" aria-label="会话区">
+				<div class="user">把快速排序写进 scripts，再在 README 里补一段用法</div>
+				<article class="reply">
+					<div class="reply-head"><img class="avatar" data-avatar alt="" width="24" height="24"><strong>Flower</strong><span class="status">已完成</span></div>
+					<p>已新建 <code>scripts/quicksort.py</code>，并在 <code>README.md</code> 末尾补了「排序脚本」一节。</p>
+					<div class="changes" id="changes"></div>
+					<div class="git-peek" id="git-peek"></div>
+				</article>
+			</section>
+		</div>
+		<section class="notes" aria-label="第三段说明">
+			<div class="note">
+				<h3>侧栏会话行</h3>
+				<ul>
+					<li>日期分组标题小而淡；当前会话用左侧细花红线标出，不再整行铺色。</li>
+					<li>行尾只放一个状态：运行中转圈、未读圆点、「待批准」字标、免打扰图标；「…」悬停才出现。</li>
+					<li>新增：列表底部「已归档（N）」入口，不用再进搜索筛选；归档后的提示带「撤销」。这两点是新提议，需要你确认。</li>
+				</ul>
+			</div>
+			<div class="note">
+				<h3>文件变更与撤销</h3>
+				<ul>
+					<li>撤销前在卡片里确认，写清会删除几个新建文件、还原几个修改过的文件。</li>
+					<li>恢复副本改存到应用资料目录，不再放进工作区，Git 变更里不会再出现 <code>.flower-撤销-…</code>。</li>
+					<li>撤销结果给出恢复位置，可「打开恢复位置」或「复制路径」。</li>
+				</ul>
+			</div>
+			<div class="note question">
+				<h3>请你确认</h3>
+				<p>侧栏和撤销这两块的样子与交互是否可以；「已归档（N）」入口和归档后的「撤销」要不要加。</p>
+				<p>可以试：悬停会话行点「…」，试免打扰和归档；点底部「已归档」查看并取消归档；点「撤销本轮全部改动」走一遍。</p>
+			</div>
+		</section>
+	</div>
+</div>
+
+<template id="reply">
+	<div class="user">用 Python 写个快速排序，并跑一下自测</div>
+	<article class="reply">
+		<div class="reply-head">
+			<img class="avatar" src="data:image/webp;base64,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" alt="" width="24" height="24">
+			<strong>Flower</strong>
+			<span class="status">已完成</span>
+		</div>
+		<div class="trace"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M4 7h16M4 12h10M4 17h7"/></svg>已处理 6 秒 · 运行 2 条命令 · 写入 1 个文件</div>
+		<p>写好了 <code>scripts/quicksort.py</code>，用中位元素做基准，返回新列表、不改原列表。自测和 <code>sorted()</code> 逐一对拍了 200 组随机数据。</p>
+		<div class="code">
+			<div class="code-head"><span class="lang">Python</span><button type="button" class="copy"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg><span>复制</span></button></div>
+<pre><code><span class="kw">def</span> <span class="fn">quicksort</span>(items):
+    <span class="com">"""返回排好序的新列表，不修改原列表。"""</span>
+    <span class="kw">if</span> <span class="fn">len</span>(items) &lt;= <span class="num">1</span>:
+        <span class="kw">return</span> <span class="fn">list</span>(items)
+    pivot = items[<span class="fn">len</span>(items) // <span class="num">2</span>]
+    left = [x <span class="kw">for</span> x <span class="kw">in</span> items <span class="kw">if</span> x &lt; pivot]
+    middle = [x <span class="kw">for</span> x <span class="kw">in</span> items <span class="kw">if</span> x == pivot]
+    right = [x <span class="kw">for</span> x <span class="kw">in</span> items <span class="kw">if</span> x &gt; pivot]
+    <span class="kw">return</span> <span class="fn">quicksort</span>(left) + middle + <span class="fn">quicksort</span>(right)</code></pre>
+		</div>
+		<p>运行结果：</p>
+		<div class="code output">
+			<div class="code-head"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 8 4 4-4 4M12 16h7"/></svg><span>输出</span><button type="button" class="copy"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg><span>复制</span></button></div>
+<pre><code>全部测试通过
+排序前   : [9, 4, 7, 1, 8, 2, 6, 3, 5, 0]
+quicksort: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]</code></pre>
+		</div>
+		<div class="table-wrap">
+			<table>
+				<thead><tr><th>情况</th><th>时间复杂度</th><th>额外空间</th></tr></thead>
+				<tbody>
+					<tr><td>平均</td><td class="num-cell">O(n log n)</td><td class="num-cell">O(n)</td></tr>
+					<tr><td>最坏（已排序且基准选得差）</td><td class="num-cell">O(n²)</td><td class="num-cell">O(n)</td></tr>
+					<tr><td>原地版本</td><td class="num-cell">O(n log n)</td><td class="num-cell">O(log n)</td></tr>
+				</tbody>
+			</table>
+		</div>
+	</article>
+</template>
+
+<template id="scene">
+	<div class="demo-switch">演示示例
+		<div class="segmented" role="group" aria-label="审批示例">
+			<button type="button" data-example="compound" aria-pressed="true">复合命令</button>
+			<button type="button" data-example="simple" aria-pressed="false">简单命令</button>
+		</div>
+	</div>
+	<div class="user">在 /tmp 下建个测试目录，跑一遍 Get-DirTree 的过滤参数</div>
+	<article class="reply">
+		<div class="reply-head">
+			<img class="avatar" data-avatar alt="" width="24" height="24">
+			<strong>Flower</strong>
+			<span class="status live">进行中</span>
+		</div>
+		<div class="steps-list">
+			<div><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg><span>已读取 scripts/Get-DirTree.ps1</span></div>
+			<div><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg><span>已运行 pwsh --version</span></div>
+			<div><span class="spin"></span><span class="current-step">等待你确认运行命令</span></div>
+		</div>
+	</article>
+	<div class="approval-slot"></div>
+	<div class="toast" role="status" hidden></div>
+	<div class="composer">
+		<div class="menu" role="menu" aria-label="本会话权限" hidden></div>
+		<div class="composer-input">描述你想完成的工作…</div>
+		<div class="composer-bar">
+			<button type="button" class="icon-btn" aria-label="添加附件"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
+			<button type="button" class="mode-chip" aria-haspopup="menu" aria-expanded="false"></button>
+			<span class="spacer"></span>
+			<span class="running"><span class="spin"></span>运行中 <time>0:42</time></span>
+			<span class="model">deepseek-flash · 低</span>
+			<button type="button" class="stop" aria-label="停止任务"><svg viewBox="0 0 10 10" aria-hidden="true"><rect width="10" height="10" rx="2" fill="currentColor"/></svg></button>
+		</div>
+	</div>
+</template>
+
+<script>
+	const templates = { reply: document.getElementById("reply"), scene: document.getElementById("scene") };
+	const avatar = templates.reply.content.querySelector(".avatar").getAttribute("src");
+	for (const column of document.querySelectorAll(".column")) {
+		const marker = [...column.childNodes].find((node) => node.nodeType === Node.COMMENT_NODE);
+		const kind = marker.nodeValue.trim();
+		marker.replaceWith(templates[kind].content.cloneNode(true));
+		for (const image of column.querySelectorAll("img[data-avatar]")) image.src = avatar;
+		if (kind === "scene") scene(column);
+	}
+
+	// 分段标签。
+	const tabs = [...document.querySelectorAll('[role="tab"]')];
+	function selectTab(tab) {
+		for (const item of tabs) {
+			const selected = item === tab;
+			item.setAttribute("aria-selected", String(selected));
+			document.getElementById(item.getAttribute("aria-controls")).hidden = !selected;
+		}
+	}
+	for (const tab of tabs) {
+		tab.addEventListener("click", () => selectTab(tab));
+		tab.addEventListener("keydown", (event) => {
+			const step = { ArrowRight: 1, ArrowLeft: -1 }[event.key];
+			if (!step) return;
+			const next = tabs[(tabs.indexOf(tab) + step + tabs.length) % tabs.length];
+			next.focus();
+			selectTab(next);
+		});
+	}
+
+	/**
+	 * 第二段的场景：审批卡、权限菜单与运行计时，每列各自一份状态。
+	 * @param {HTMLElement} column 所在列
+	 */
+	function scene(column) {
+		const icon = {
+			terminal: '<path d="m5 8 4 4-4 4M12 16h7"/>',
+			eye: '<path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>',
+			ask: '<path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z"/><path d="M9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.6.3-1 .8-1 1.5M12 16.5h.01"/>',
+			pencil: '<path d="M4 20h4L19 9l-4-4L4 16v4z"/><path d="m13.5 6.5 4 4"/>',
+			unlock: '<rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 7.5-2"/>',
+			check: '<path d="m5 12 4 4L19 6"/>',
+			cross: '<path d="M6 6l12 12M18 6 6 18"/>',
+			info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/>',
+			folder: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
+			chevron: '<path d="m7 10 5 5 5-5"/>',
+		};
+		const svg = (name, extra = "") =>
+			`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" ${extra}>${icon[name]}</svg>`;
+		const modes = [
+			{ id: "read", name: "只读", desc: "只浏览和读取，不做任何修改", icon: "eye" },
+			{ id: "ask", name: "请求批准", desc: "改文件、运行命令前都先问你", icon: "ask" },
+			{ id: "edit", name: "自动编辑", desc: "工作区内的文件改动自动允许，命令先问你", icon: "pencil" },
+			{ id: "full", name: "完全访问", desc: "所有操作自动允许，包括工作区外的命令", icon: "unlock" },
+		];
+		const examples = {
+			compound: {
+				command:
+					"mkdir -p /tmp/dirtree-demo/src/a /tmp/dirtree-demo/node_modules/pkg\nprintf 'export const a = 1;\\n' > /tmp/dirtree-demo/src/a/index.ts\nprintf 'console.log(1)\\n' > /tmp/dirtree-demo/node_modules/pkg/index.js\npwsh -File scripts/Get-DirTree.ps1 -Path /tmp/dirtree-demo -Exclude node_modules",
+				outside: "/tmp/dirtree-demo",
+			},
+			simple: { command: "npm run build -- --mode qa", prefixes: ["npm", "npm run", "npm run build"] },
+		};
+		const scopes = {
+			once: { name: "仅这一次", hint: "下次同样询问", button: "允许一次" },
+			session: { name: "本会话内", hint: "关闭会话前不再询问", button: "本会话允许" },
+			always: { name: "始终", hint: "此工作区内不再询问", button: "始终允许" },
+		};
+		const state = { mode: "edit", example: "compound", scope: "once", prefix: "npm run", resolved: null, menu: false, confirming: false, seconds: 42 };
+		const slot = column.querySelector(".approval-slot");
+		const menu = column.querySelector(".menu");
+		const chip = column.querySelector(".mode-chip");
+		const toast = column.querySelector(".toast");
+		const step = column.querySelector(".current-step");
+		let toastTimer;
+
+		function match() {
+			const example = examples[state.example];
+			return example.prefixes ? `以「${state.prefix}」开头的命令` : "完整命令一字不差时";
+		}
+		function rule() {
+			if (state.scope === "once") return "只允许这一次。";
+			const where = state.scope === "session" ? "本会话内" : "此工作区内";
+			const tail = state.scope === "always" ? "保存到「设置 → 权限规则」，可随时删除。" : "关闭会话后失效。";
+			return `${where}，${match()}自动允许；${tail}`;
+		}
+		function renderApproval() {
+			const example = examples[state.example];
+			if (state.resolved) {
+				const ok = state.resolved.ok;
+				slot.innerHTML = `<div class="resolved ${ok ? "ok" : "no"}">${svg(ok ? "check" : "cross")}<span>${state.resolved.text}</span><button type="button" data-reset>重新演示</button></div>`;
+				step.textContent = ok ? "正在运行命令…" : "已拒绝，正在换一种做法";
+				return;
+			}
+			step.textContent = "等待你确认运行命令";
+			const options = Object.entries(scopes)
+				.map(
+					([id, scope]) =>
+						`<label class="scope-option"><input type="radio" name="scope-${column.id || column.className}" value="${id}" ${state.scope === id ? "checked" : ""}><b>${scope.name}</b><small>${scope.hint}</small></label>`,
+				)
+				.join("");
+			const prefixes =
+				example.prefixes && state.scope !== "once"
+					? `<div class="prefixes">按前缀记住：${example.prefixes.map((prefix) => `<button type="button" data-prefix="${prefix}" aria-pressed="${prefix === state.prefix}">${prefix}</button>`).join("")}</div>`
+					: "";
+			slot.innerHTML = `<section class="approval" aria-label="命令审批">
+				<div class="approval-head">
+					<div class="approval-icon">${svg("terminal")}</div>
+					<div class="approval-title"><strong>允许运行这条命令？</strong><span>当前权限「${modes.find(({ id }) => id === state.mode).name}」下，命令需要你确认</span></div>
+				</div>
+				<div class="approval-body">
+					<dl class="meta">
+						<dt>工作区</dt><dd>\\\\wsl.localhost\\ubuntu\\root\\project\\flower</dd>
+						${example.outside ? `<dt>涉及位置</dt><dd><span class="chip warn">${svg("folder")}工作区外 · ${example.outside}</span></dd>` : ""}
+					</dl>
+					<pre class="command">${example.command.replace(/&/g, "&amp;").replace(/</g, "&lt;")}</pre>
+					<fieldset class="scope"><legend>记住这次选择</legend><div class="scope-options">${options}</div></fieldset>
+					${prefixes}
+					<div class="rule">${svg("info")}<span>${rule()}</span></div>
+				</div>
+				<div class="approval-foot">
+					<button type="button" class="btn text" data-cancel>取消任务</button>
+					<span class="spacer"></span>
+					<button type="button" class="btn" data-deny>拒绝</button>
+					<button type="button" class="btn primary" data-allow>${scopes[state.scope].button}</button>
+				</div>
+			</section>`;
+		}
+		function renderChip() {
+			const mode = modes.find(({ id }) => id === state.mode);
+			chip.dataset.mode = mode.id;
+			chip.innerHTML = `${svg(mode.icon)}<span>${mode.name}</span>${svg("chevron")}`;
+			chip.setAttribute("aria-expanded", String(state.menu));
+		}
+		function renderMenu() {
+			menu.hidden = !state.menu;
+			if (!state.menu) return;
+			const pending = !state.resolved;
+			const items = modes
+				.map(
+					(mode) =>
+						`<button type="button" role="menuitemradio" class="mode-item" data-mode="${mode.id}" aria-checked="${mode.id === state.mode}">${svg(mode.icon)}<span><b>${mode.name}</b><small>${mode.desc}</small></span>${svg("check", 'class="check"')}</button>`,
+				)
+				.join("");
+			const confirm = state.confirming
+				? `<div class="confirm-full"><p>完全访问会自动允许所有操作，包括删除文件和工作区外的命令。确认切换？</p><div><button type="button" class="btn" data-confirm-cancel>取消</button><button type="button" class="btn danger" data-confirm-full>切换到完全访问</button></div></div>`
+				: "";
+			menu.innerHTML = `<div class="menu-head"><strong>本会话权限</strong><div class="live">${svg("info")}<span>任务运行中也能切换，从下一个操作起生效。${pending ? "等你批准的 1 个请求会按新权限重新判断。" : ""}</span></div></div>${items}${confirm}`;
+		}
+		function render() {
+			renderApproval();
+			renderChip();
+			renderMenu();
+		}
+		function say(text) {
+			toast.textContent = text;
+			toast.hidden = false;
+			clearTimeout(toastTimer);
+			toastTimer = setTimeout(() => {
+				toast.hidden = true;
+			}, 2600);
+		}
+		function setMode(id) {
+			state.mode = id;
+			state.menu = false;
+			state.confirming = false;
+			const name = modes.find((mode) => mode.id === id).name;
+			if (!state.resolved && id === "full") state.resolved = { ok: true, text: "已按「完全访问」自动允许" };
+			else if (!state.resolved && id === "read") state.resolved = { ok: false, text: "已按「只读」自动拒绝" };
+			say(`已切换到「${name}」，从下一个操作起生效`);
+			render();
+			chip.focus();
+		}
+
+		column.addEventListener("click", (event) => {
+			const target = event.target.closest("button");
+			if (!target || !column.contains(target)) return;
+			if (target.dataset.example) {
+				state.example = target.dataset.example;
+				state.resolved = null;
+				for (const button of column.querySelectorAll("[data-example]")) button.setAttribute("aria-pressed", String(button === target));
+				return render();
+			}
+			if (target.dataset.prefix) {
+				state.prefix = target.dataset.prefix;
+				return render();
+			}
+			if (target.hasAttribute("data-allow")) {
+				const texts = {
+					once: "已允许一次",
+					session: `已允许 · 本会话内${match()}不再询问`,
+					always: "已允许，并保存到「设置 → 权限规则」",
+				};
+				state.resolved = { ok: true, text: texts[state.scope] };
+				return render();
+			}
+			if (target.hasAttribute("data-deny")) {
+				state.resolved = { ok: false, text: "已拒绝 · Flower 会换一种做法，或停下来问你" };
+				return render();
+			}
+			if (target.hasAttribute("data-cancel")) return say("演示：会结束这一轮任务");
+			if (target.hasAttribute("data-reset")) {
+				state.resolved = null;
+				if (state.mode === "full" || state.mode === "read") state.mode = "edit";
+				return render();
+			}
+			if (target === chip) {
+				state.menu = !state.menu;
+				state.confirming = false;
+				render();
+				menu.querySelector('[aria-checked="true"]')?.focus();
+				return;
+			}
+			if (target.classList.contains("mode-item")) {
+				const id = target.dataset.mode;
+				if (id === state.mode) {
+					state.menu = false;
+					return render();
+				}
+				if (id === "full") {
+					state.confirming = true;
+					return renderMenu();
+				}
+				return setMode(id);
+			}
+			if (target.hasAttribute("data-confirm-full")) return setMode("full");
+			if (target.hasAttribute("data-confirm-cancel")) {
+				state.confirming = false;
+				return renderMenu();
+			}
+			if (target.classList.contains("stop")) return say("演示：会停止当前任务");
+		});
+		column.addEventListener("change", (event) => {
+			if (event.target.name?.startsWith("scope-")) {
+				state.scope = event.target.value;
+				render();
+				column.querySelector(`.scope-option input[value="${state.scope}"]`)?.focus();
+			}
+		});
+		document.addEventListener("click", (event) => {
+			// 菜单内容点击后会重绘，用事件路径判断，避免把菜单内的点击当成外部点击。
+			const path = event.composedPath();
+			if (state.menu && !path.includes(menu) && !path.includes(chip)) {
+				state.menu = false;
+				state.confirming = false;
+				render();
+			}
+		});
+		column.addEventListener("keydown", (event) => {
+			if (event.key === "Escape" && state.menu) {
+				state.menu = false;
+				state.confirming = false;
+				render();
+				chip.focus();
+			}
+		});
+		const clock = column.querySelector(".running time");
+		setInterval(() => {
+			state.seconds += 1;
+			clock.textContent = `${Math.floor(state.seconds / 60)}:${String(state.seconds % 60).padStart(2, "0")}`;
+		}, 1000);
+		render();
+	}
+
+	// 第三段：侧栏会话与撤销，只用方向二。
+	(() => {
+		const stage = document.getElementById("stage");
+		for (const image of stage.querySelectorAll("img[data-avatar]")) image.src = avatar;
+		const svg = (body, size = "") =>
+			`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" ${size}>${body}</svg>`;
+		const glyph = {
+			pin: '<path d="m15 3 6 6-3 1-3 5 .5 2.5-9-9L9 9l5-3zM10 14l-6 6"/>',
+			mute: '<path d="M9 4.6A6 6 0 0 1 18 10v3.5l1.5 2.5M6.3 6.6A6 6 0 0 0 6 8.5V13l-2 3h12M10 19a2 2 0 0 0 4 0M4 4l16 16"/>',
+			more: '<circle cx="5" cy="12" r="1.2"/><circle cx="12" cy="12" r="1.2"/><circle cx="19" cy="12" r="1.2"/>',
+			archive: '<rect x="3" y="4" width="18" height="5" rx="1"/><path d="M5 9v10a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V9M10 13h4"/>',
+			pencil: '<path d="M4 20h4L19 9l-4-4L4 16v4z"/>',
+			sparkle: '<path d="M12 3v4M12 17v4M3 12h4M17 12h4M6 6l2.5 2.5M15.5 15.5 18 18M6 18l2.5-2.5M15.5 8.5 18 6"/>',
+			trash: '<path d="M4 6h16M9 6V3h6v3M6 6l1 14h10l1-14"/>',
+			back: '<path d="m15 6-6 6 6 6"/>',
+			file: '<path d="M6 3h8l4 4v14H6zM14 3v5h4"/>',
+			check: '<path d="m5 12 4 4L19 6"/>',
+			git: '<circle cx="7" cy="5" r="2"/><circle cx="7" cy="19" r="2"/><circle cx="17" cy="7" r="2"/><path d="M7 7v10m0-2c7 0 10-2 10-6"/>',
+		};
+		const sessions = [
+			{ id: 1, title: "周报模板整理", group: "置顶", pinned: true },
+			{ id: 2, title: "把快速排序写进 scripts", group: "今天", current: true, running: true },
+			{ id: 3, title: "季度销售分析", group: "今天", unread: true },
+			{ id: 4, title: "合同条款比对", group: "今天", approval: true },
+			{ id: 5, title: "会议纪要整理", group: "昨天", muted: true },
+			{ id: 6, title: "派子代理研究项目", group: "近 7 天" },
+			{ id: 7, title: "杭州今日天气查询", group: "近 7 天" },
+			{ id: 8, title: "月球为何总以同一面朝地球", group: "更早" },
+			{ id: 9, title: "旧版报表核对", group: "更早", archived: true },
+			{ id: 10, title: "测试会话", group: "更早", archived: true },
+		];
+		const list = document.getElementById("session-list");
+		let view = "main";
+		let openMenu = null;
+		let notice = null;
+		function marks(item) {
+			if (view === "archived") return '<span class="archived-tag">已归档</span>';
+			const parts = [];
+			if (item.muted) parts.push(svg(glyph.mute));
+			if (item.running) parts.push('<span class="spin" aria-label="运行中"></span>');
+			else if (item.approval) parts.push('<span class="badge">待批准</span>');
+			else if (item.unread) parts.push('<span class="dot" aria-label="已完成，未查看"></span>');
+			if (item.pinned) parts.push(svg(glyph.pin));
+			return parts.length ? `<span class="row-mark">${parts.join("")}</span>` : "";
+		}
+		function menuFor(item) {
+			if (view === "archived")
+				return `<div class="row-menu" role="menu"><button type="button" role="menuitem" data-act="unarchive">${svg(glyph.archive)}取消归档</button><hr><button type="button" role="menuitem" class="destructive" data-act="delete">${svg(glyph.trash)}删除会话</button></div>`;
+			return `<div class="row-menu" role="menu">
+				<button type="button" role="menuitem" data-act="pin">${svg(glyph.pin)}${item.pinned ? "取消置顶" : "置顶"}</button>
+				<button type="button" role="menuitem" data-act="rename">${svg(glyph.pencil)}重命名</button>
+				<button type="button" role="menuitem" data-act="ai">${svg(glyph.sparkle)}用 AI 重命名</button>
+				<button type="button" role="menuitem" data-act="mute">${svg(glyph.mute)}${item.muted ? "取消免打扰" : "免打扰"}</button>
+				<button type="button" role="menuitem" data-act="archive">${svg(glyph.archive)}归档</button>
+				<hr>
+				<button type="button" role="menuitem" class="destructive" data-act="delete">${svg(glyph.trash)}删除会话</button>
+			</div>`;
+		}
+		function row(item) {
+			return `<div class="row" ${item.current && view === "main" ? 'aria-current="true"' : ""} data-id="${item.id}">
+				<span class="row-name">${item.title}</span>${marks(item)}
+				<button type="button" class="row-more" aria-haspopup="menu" aria-expanded="${openMenu === item.id}" aria-label="会话操作：${item.title}">${svg(glyph.more)}</button>
+				${openMenu === item.id ? menuFor(item) : ""}
+			</div>`;
+		}
+		function render() {
+			const archived = sessions.filter((item) => item.archived);
+			let html = "";
+			if (view === "archived") {
+				html += `<div class="archive-head"><button type="button" data-view="main">${svg(glyph.back, 'width="13" height="13"')}返回</button><strong>已归档 · ${archived.length}</strong></div>`;
+				html += archived.length ? `<div class="rows">${archived.map(row).join("")}</div>` : '<p class="empty">没有已归档的会话。</p>';
+			} else {
+				const order = ["置顶", "今天", "昨天", "近 7 天", "更早"];
+				for (const group of order) {
+					const items = sessions.filter((item) => !item.archived && (item.pinned ? "置顶" : item.group) === group);
+					if (!items.length) continue;
+					html += `<p class="group-label">${group}</p><div class="rows">${items.map(row).join("")}</div>`;
+				}
+				html += `<button type="button" class="archive-link" data-view="archived">${svg(glyph.archive)}已归档（${archived.length}）</button>`;
+			}
+			if (notice) html += `<div class="side-toast" role="status"><span>${notice.text}</span>${notice.undo ? '<button type="button" data-undo>撤销</button>' : ""}</div>`;
+			list.innerHTML = html;
+			document.getElementById("list-title").textContent = view === "archived" ? "已归档" : "会话";
+		}
+		let noticeTimer;
+		function say(text, undo) {
+			notice = { text, undo };
+			clearTimeout(noticeTimer);
+			noticeTimer = setTimeout(() => {
+				notice = null;
+				render();
+			}, 5000);
+		}
+		list.addEventListener("click", (event) => {
+			const button = event.target.closest("button");
+			if (!button) return;
+			if (button.dataset.view) {
+				view = button.dataset.view;
+				openMenu = null;
+				return render();
+			}
+			if (button.hasAttribute("data-undo")) {
+				notice.undo();
+				notice = null;
+				return render();
+			}
+			const item = sessions.find(({ id }) => id === Number(button.closest(".row")?.dataset.id));
+			if (button.classList.contains("row-more")) {
+				openMenu = openMenu === item.id ? null : item.id;
+				render();
+				list.querySelector(".row-menu button")?.focus();
+				return;
+			}
+			const act = button.dataset.act;
+			if (!act) return;
+			openMenu = null;
+			if (act === "pin") item.pinned = !item.pinned;
+			if (act === "mute") {
+				item.muted = !item.muted;
+				say(item.muted ? `「${item.title}」已开启免打扰：完成时不再通知` : `「${item.title}」已取消免打扰`);
+			}
+			if (act === "archive") {
+				if (item.running) say("请先结束此会话正在运行或排队的任务。");
+				else {
+					item.archived = true;
+					say(`已归档「${item.title}」`, () => {
+						item.archived = false;
+					});
+				}
+			}
+			if (act === "unarchive") {
+				item.archived = false;
+				say(`已取消归档「${item.title}」`);
+			}
+			if (act === "rename" || act === "ai" || act === "delete") say("演示：这一项沿用现有流程");
+			render();
+		});
+		document.addEventListener("click", (event) => {
+			if (openMenu !== null && !event.composedPath().some((node) => node.classList?.contains?.("row"))) {
+				openMenu = null;
+				render();
+			}
+		});
+		list.addEventListener("keydown", (event) => {
+			if (event.key === "Escape" && openMenu !== null) {
+				const id = openMenu;
+				openMenu = null;
+				render();
+				list.querySelector(`.row[data-id="${id}"] .row-more`)?.focus();
+			}
+		});
+		render();
+
+		// 本轮文件变更与撤销。
+		const changes = document.getElementById("changes");
+		const peek = document.getElementById("git-peek");
+		const files = [
+			{ path: "scripts/quicksort.py", kind: "new", add: 18, del: 0 },
+			{ path: "README.md", kind: "edit", add: 12, del: 3 },
+		];
+		let phase = "ready";
+		const recovery = "C:\\Users\\SilentFlower\\AppData\\Roaming\\Flower Desktop Open\\撤销恢复\\2026-12-08 14-32-05";
+		function renderChanges() {
+			const undone = phase === "done";
+			const rows = files
+				.map(
+					(file) => `<div class="file"><span class="file-path" title="${file.path}">${file.path}</span>
+						<span class="file-state ${undone ? "undone" : file.kind === "new" ? "new" : ""}">${undone ? "已撤销" : file.kind === "new" ? "新建" : "修改"}</span>
+						<span class="delta"><span class="add">+${file.add}</span> <span class="del">−${file.del}</span></span></div>`,
+				)
+				.join("");
+			let foot;
+			if (phase === "ready")
+				foot = `<div class="row-actions"><button type="button" class="btn" data-undo-start>撤销本轮全部改动</button><small>命令造成的改动不在此列</small></div>`;
+			else if (phase === "confirm")
+				foot = `<div class="undo-confirm"><p>将删除 1 个新建的文件，并把 1 个修改过的文件还原到改动前。当前内容会先另存到应用资料目录，不会留在工作区里。</p><div><button type="button" class="btn" data-undo-cancel>取消</button><button type="button" class="btn danger" data-undo-go>撤销 2 个文件</button></div></div>`;
+			else
+				foot = `<div class="undo-result"><span class="title">${svg(glyph.check)}已撤销 2 个文件</span>
+					<div class="recovery-path" tabindex="0" aria-label="恢复位置">${recovery}</div>
+					<p>撤销前的内容保存在这里，可以随时找回。恢复副本不在工作区里，Git 变更中不会出现。</p>
+					<div class="row-actions"><button type="button" class="btn" data-open>打开恢复位置</button><button type="button" class="btn" data-copy-path>复制路径</button><span class="spacer"></span><button type="button" class="btn text" data-undo-reset>重新演示</button></div></div>`;
+			changes.innerHTML = `<div class="changes-head">${svg(glyph.file)}<strong>本轮文件变更</strong><span>${files.length} 个文件</span></div>${rows}<div class="changes-foot">${foot}</div>`;
+			peek.innerHTML = `${svg(glyph.git)}Git 变更：<b>${undone ? "README.md 已还原，没有新增文件" : "2 个文件有改动"}</b>`;
+		}
+		changes.addEventListener("click", async (event) => {
+			const button = event.target.closest("button");
+			if (!button) return;
+			if (button.hasAttribute("data-undo-start")) phase = "confirm";
+			if (button.hasAttribute("data-undo-cancel")) phase = "ready";
+			if (button.hasAttribute("data-undo-go")) phase = "done";
+			if (button.hasAttribute("data-undo-reset")) phase = "ready";
+			if (button.hasAttribute("data-open")) {
+				button.textContent = "演示：在资源管理器中打开";
+				return;
+			}
+			if (button.hasAttribute("data-copy-path")) {
+				try {
+					await navigator.clipboard.writeText(recovery);
+					button.textContent = "已复制";
+				} catch {
+					button.textContent = "请手动选中路径复制";
+				}
+				return;
+			}
+			renderChanges();
+			changes.querySelector("button")?.focus();
+		});
+		renderChanges();
+	})();
+
+	// 复制按钮：复制代码原文，短暂显示「已复制」；剪贴板不可用时选中代码供手动复制。
+	document.addEventListener("click", async (event) => {
+		const button = event.target.closest(".copy");
+		if (!button) return;
+		const code = button.closest(".code").querySelector("pre code");
+		const label = button.querySelector("span");
+		try {
+			await navigator.clipboard.writeText(code.textContent);
+			label.textContent = "已复制";
+		} catch {
+			const range = document.createRange();
+			range.selectNodeContents(code);
+			getSelection().removeAllRanges();
+			getSelection().addRange(range);
+			label.textContent = "已选中，按 Ctrl+C";
+		}
+		button.toggleAttribute("data-done", true);
+		setTimeout(() => {
+			label.textContent = "复制";
+			button.removeAttribute("data-done");
+		}, 1600);
+	});
+
+	// 明暗切换：跟随系统时不设 data-theme。
+	const themeButtons = document.querySelectorAll("[data-theme-choice]");
+	function applyTheme(choice) {
+		if (choice) document.documentElement.dataset.theme = choice;
+		else delete document.documentElement.dataset.theme;
+		for (const button of themeButtons) button.setAttribute("aria-pressed", String(button.dataset.themeChoice === choice));
+		try {
+			localStorage.setItem("flower-style-theme", choice);
+		} catch {}
+	}
+	for (const button of themeButtons) button.addEventListener("click", () => applyTheme(button.dataset.themeChoice));
+	try {
+		const saved = localStorage.getItem("flower-style-theme");
+		if (saved === "light" || saved === "dark") applyTheme(saved);
+	} catch {}
+</script>
