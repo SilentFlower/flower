@@ -106,24 +106,43 @@ try {
 		run("/usr/bin/lipo", [join(pty, name), "-verify_arch", arch === "x64" ? "x86_64" : arch]);
 	}
 
-	// PDF.js 在 Chromium 中预览，在 Node 工作者中仅提取文字，保留两个入口及其本地资源。
-	const pdf = join(modules, "pdfjs-dist");
-	const pdfSource = join(scratch, "pdfjs-dist");
-	await rename(pdf, pdfSource);
-	await mkdir(join(pdf, "build"), { recursive: true });
-	for (const resource of [
-		"LICENSE",
-		"package.json",
-		"build/pdf.mjs",
-		"build/pdf.worker.mjs",
-		"legacy/build/pdf.mjs",
-		"legacy/build/pdf.worker.mjs",
-		"cmaps",
-		"iccs",
-		"standard_fonts",
-		"wasm",
-	]) {
-		await cp(join(pdfSource, resource), join(pdf, resource), { recursive: true });
+	const runtimeFiles = {
+		// Chromium 使用阅读器入口，Node 工作者使用 legacy 入口提取附件文字。
+		"pdfjs-dist": [
+			"LICENSE",
+			"package.json",
+			"build/pdf.mjs",
+			"build/pdf.worker.mjs",
+			"legacy/build/pdf.mjs",
+			"legacy/build/pdf.worker.mjs",
+			"cmaps",
+			"iccs",
+			"standard_fonts",
+			"wasm",
+		],
+		// 渲染层加载压缩脚本、样式与字体，会话导出由 Main 导入同一脚本；命令行与源码不进安装包。
+		katex: ["LICENSE", "package.json", "dist/katex.min.js", "dist/katex.min.css", "dist/fonts"],
+		// 渲染层加载浏览器包与两个语言文件，Main 导入同一浏览器包并注册 ES 版语言文件；其余语言与主题不使用。
+		"@highlightjs/cdn-assets": [
+			"LICENSE",
+			"package.json",
+			"highlight.min.js",
+			"languages/powershell.min.js",
+			"languages/dos.min.js",
+			"es/package.json",
+			"es/languages/powershell.min.js",
+			"es/languages/dos.min.js",
+		],
+	};
+	// 只保留运行时加载的文件，缺失任一文件时 cp 报错，打包失败。
+	for (const [name, resources] of Object.entries(runtimeFiles)) {
+		const target = join(modules, name);
+		const source = join(scratch, name);
+		await mkdir(dirname(source), { recursive: true });
+		await rename(target, source);
+		for (const resource of resources) {
+			await cp(join(source, resource), join(target, resource), { recursive: true });
+		}
 	}
 	const nativeCanvas = ["@napi-rs/canvas", `@napi-rs/canvas-darwin-${arch}`];
 	const sharedCanvas = Object.entries(lock.packages).some(

@@ -40,8 +40,13 @@ window.flowerConversationActions = (() => {
 		const box = element("div");
 		window.flowerMarkdown.view(box, () => {}).update(text);
 		if (!box.children.length) return box.textContent;
+		// 图片中的公式写 TeX 原文；绘制结果的文字里同时有 MathML 与排版字符，不可读。
+		for (const formula of box.querySelectorAll("[data-source]")) formula.textContent = formula.dataset.source;
+		// 代码块标题栏（语言名与复制按钮）不进入图片，列表、引用中的代码块同样去掉。
+		for (const header of box.querySelectorAll(".code-header")) header.remove();
 		return [...box.children]
 			.map((block) => {
+				if (block.matches(".code-block")) return block.querySelector("pre").textContent;
 				if (block.matches("ul,ol"))
 					return [...block.children]
 						.map((item, index) => (block.tagName === "UL" ? "• " : `${index + 1}. `) + item.textContent)

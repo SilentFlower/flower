@@ -2,12 +2,20 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { runInNewContext } from "node:vm";
+import dos from "@highlightjs/cdn-assets/es/languages/dos.min.js";
+import powershell from "@highlightjs/cdn-assets/es/languages/powershell.min.js";
+import hljs from "@highlightjs/cdn-assets/highlight.min.js";
 import * as marked from "marked";
+import * as flowerMarkdownSyntax from "../workbench/ui/markdown-syntax.mjs";
 
 const source = readFileSync(new URL("../workbench/ui/markdown.js", import.meta.url), "utf8");
+// 与页面中的语言文件一致：常用语言包之外另加 PowerShell 与批处理。
+hljs.registerLanguage("powershell", powershell);
+hljs.registerLanguage("dos", dos);
 
 function render(markdown, workspace, check) {
-	const window = { marked };
+	// 不注入 KaTeX：公式停在占位，由 Windows 实机验收核对绘制结果。
+	const window = { marked, hljs, flowerMarkdownSyntax };
 	let html;
 	const document = {
 		createElement() {
@@ -18,6 +26,7 @@ function render(markdown, workspace, check) {
 				content: { childNodes: [] },
 			};
 		},
+		head: { append() {} },
 	};
 	runInNewContext(source, { window, document, URL });
 	const root = { addEventListener() {} };
@@ -33,8 +42,8 @@ function render(markdown, workspace, check) {
 }
 
 function workspacePath(root, text) {
-	const window = { marked };
-	runInNewContext(source, { window, document: { createElement() {} }, URL });
+	const window = { marked, hljs, flowerMarkdownSyntax };
+	runInNewContext(source, { window, document: { createElement: () => ({}), head: { append() {} } }, URL });
 	return window.flowerMarkdown.workspacePath(root, text);
 }
 
@@ -45,7 +54,10 @@ test("渲染中文强调、嵌套列表、引用、代码和 GFM 表格", () => 
 	assert.match(html, /<h1>你好<\/h1>/);
 	assert.match(html, /<ul>\s*<li><strong>查看工作区<\/strong>：列出目录\s*<ul>\s*<li><em>只读<\/em>/);
 	assert.match(html, /<blockquote>\s*<p>使用 <code>notes\.txt<\/code>/);
-	assert.match(html, /<pre class="soft-scroll"[^>]*><code>&lt;代码&gt;&amp;<\/code><\/pre>/);
+	assert.match(
+		html,
+		/<div class="code-block"><div class="code-header"><span class="code-language">text<\/span><button type="button" class="code-copy" data-code-copy>复制<\/button><\/div><pre class="soft-scroll"[^>]*><code class="hljs language-text">&lt;代码&gt;&amp;<\/code><\/pre><\/div>/,
+	);
 	assert.match(html, /<div class="markdown-table-scroll soft-scroll"[^>]*><table>/);
 	assert.match(render("首段\n\n等待 **半个"), /<p>等待 \*\*半个<\/p>/);
 	assert.match(render("首段\n\n等待 **半个**"), /<strong>半个<\/strong>/);
@@ -142,4 +154,123 @@ test("宿主核对前路径与普通代码一致，核对后按存在、同名�
 	// 缺失的文件只保留链接文字，不显示 Markdown 原文。
 	assert.match(html, /<\/a> 丁<\/p>/);
 	assert.doesNotMatch(html, /\(丁\.md\)/);
+});
+
+const plain = (html) =>
+	html
+		.replace(/<[^>]+>/g, "")
+		.replaceAll("&lt;", "<")
+		.replaceAll("&gt;", ">")
+		.replaceAll("&quot;", '"')
+		.replaceAll("&#x27;", "'")
+		.replaceAll("&#39;", "'")
+		.replaceAll("&amp;", "&");
+
+test("代码块按标注语言高亮，标题栏显示原始标记，复制按钮不进入代码", () => {
+	const samples = {
+		ts: "const total: number = items.length; // 合计\nexport type Row = { id: string };",
+		python: "def main():\n    return {'ok': True}",
+		json: '{"name": "flower", "count": 3}',
+		bash: 'npm test && echo "完成"',
+		powershell: 'Get-ChildItem -Path "C:\\data" | Where-Object { $_.Length -gt 1 }',
+		ps1: "$items = @(1, 2)",
+		bat: "@echo off\nset NAME=flower",
+	};
+	for (const [language, code] of Object.entries(samples)) {
+		const html = render(`\`\`\`${language}\n${code}\n\`\`\``);
+		assert.match(html, new RegExp(`<span class="code-language">${language}</span>`), language);
+		assert.match(html, /<code class="hljs language-[a-z0-9]+">[\s\S]*<span class="hljs-/, language);
+		const inner = html.match(/<code[^>]*>([\s\S]*)<\/code>/)[1];
+		assert.equal(plain(inner), code, `${language} 去掉标签后与原文一致`);
+	}
+	// 未标注语言：纯文本、没有语言名，复制按钮照常。
+	const bare = render("```\nconst a = 1;\n```");
+	assert.match(
+		bare,
+		/<div class="code-header"><button[^>]*data-code-copy>复制<\/button><\/div><pre[^>]*><code>const a = 1;<\/code>/,
+	);
+	// 不认识的语言（含 Mermaid）显示原始标记，不高亮，不自动识别。
+	const mermaid = render("```mermaid info\ngraph TD; A-->B\n```");
+	assert.match(mermaid, /<span class="code-language">mermaid<\/span>/);
+	assert.match(mermaid, /<code>graph TD; A--&gt;B<\/code>/);
+	assert.match(render("    const a = 1;"), /<div class="code-header"><button/);
+	// 超长代码块按纯文本显示。
+	const long = `let a = 1;\n`.repeat(flowerMarkdownSyntax.HIGHLIGHT_LIMIT / 10);
+	assert.doesNotMatch(render(`\`\`\`js\n${long}\`\`\``), /hljs-/);
+	assert.match(render(`\`\`\`js\n${long.slice(0, 2000)}\`\`\``), /hljs-/);
+});
+
+test("同一原文两次渲染输出一致，流式更新不会反复替换节点", () => {
+	const text = "## 例子\n\n```ts\nconst a = 1;\n```\n\n面积 $x^2$，以及\n\n$$\n\\int_0^1 x\\,dx\n$$";
+	assert.equal(render(text), render(text));
+});
+
+test("公式输出占位并保留原文，价格与代码中的 $ 保持原样", () => {
+	const html = render(
+		[
+			"$$\\int_0^1 x^2\\,dx$$",
+			"\\[a^2+b^2=c^2\\]",
+			"欧拉 \\(e^{i\\pi}+1=0\\) 与面积 $x^2$，段内 $$y$$",
+			"价格 $5 和 $10，a $ b $ c，$x$5",
+			"代码 `$x$` 与 \\$5",
+			"```\n$x$\n```",
+			'引号 $a<"b"$',
+			"参考文献 \\[1\\] 与 \\[2\\]",
+			"\\[注\\] 这是说明",
+			"段落第一行\n\\[\nE=mc^2\n\\]",
+		].join("\n\n"),
+	);
+	assert.match(
+		html,
+		/<div class="math-block soft-scroll" tabindex="0" aria-label="公式" data-tex="\\int_0\^1 x\^2\\,dx" data-source="\$\$\\int_0\^1 x\^2\\,dx\$\$" data-display>\$\$\\int_0\^1 x\^2\\,dx\$\$<\/div>/,
+	);
+	assert.match(
+		html,
+		/<div class="math-block[^>]*data-tex="a\^2\+b\^2=c\^2" data-source="\\\[a\^2\+b\^2=c\^2\\\]" data-display>/,
+	);
+	assert.match(html, /<span class="math-inline" data-tex="e\^\{i\\pi\}\+1=0" data-source="\\\(e\^\{i\\pi\}\+1=0\\\)">/);
+	assert.match(html, /<span class="math-inline" data-tex="x\^2" data-source="\$x\^2\$">\$x\^2\$<\/span>/);
+	assert.match(html, /<span class="math-inline" data-tex="y" data-source="\$\$y\$\$" data-display>/);
+	assert.match(html, /<p>价格 \$5 和 \$10，a \$ b \$ c，\$x\$5<\/p>/);
+	assert.match(html, /<p>代码 <code>\$x\$<\/code> 与 \$5<\/p>/);
+	assert.match(html, /<code>\$x\$<\/code><\/pre>/);
+	assert.match(
+		html,
+		/data-tex="a&lt;&quot;b&quot;" data-source="\$a&lt;&quot;b&quot;\$">\$a&lt;&quot;b&quot;\$<\/span>/,
+	);
+	// 段内的 \[…\] 是 Markdown 转义的方括号；独占行时才是块级公式。
+	assert.match(html, /<p>参考文献 \[1\] 与 \[2\]<\/p>/);
+	assert.match(html, /<p>\[注\] 这是说明<\/p>/);
+	assert.match(html, /<p>段落第一行<\/p>\s*<div class="math-block[^>]*data-tex="E=mc\^2"/);
+	assert.equal(html.match(/data-tex=/g).length, 7);
+	// 块级公式不跨空行：相隔几段的 $$ 不配成一对。
+	const apart = render("$$x$$ 后面文字\n\n中间段\n\n$$y$$");
+	assert.match(
+		apart,
+		/<p><span class="math-inline" data-tex="x"[^>]*>\$\$x\$\$<\/span> 后面文字<\/p>\s*<p>中间段<\/p>\s*<div class="math-block[^>]*data-tex="y"/,
+	);
+});
+
+test("流式输出长代码块时，未变的代码块始终命中高亮缓存", () => {
+	const counts = new Map();
+	const spy = {
+		getLanguage: (name) => hljs.getLanguage(name),
+		highlight(code, options) {
+			counts.set(code, (counts.get(code) ?? 0) + 1);
+			return hljs.highlight(code, options);
+		},
+	};
+	const window = { marked, hljs: spy, flowerMarkdownSyntax };
+	const document = {
+		createElement: () => ({ content: { childNodes: [] } }),
+		head: { append() {} },
+	};
+	runInNewContext(source, { window, document, URL });
+	const view = window.flowerMarkdown.view({ addEventListener() {} }, () => {});
+	const stable = "const stable = true;";
+	const line = `const wide = '${"x".repeat(200)}';\n`;
+	// 每个中间版本约数万字符，300 个版本远超缓存的字符容量，较早的版本被淘汰。
+	for (let step = 100; step <= 400; step++) view.update(`\`\`\`ts\n${stable}\n\`\`\`\n\n\`\`\`js\n${line.repeat(step)}`);
+	assert.equal(counts.get(stable), 1);
+	assert.equal(counts.size, 302);
 });

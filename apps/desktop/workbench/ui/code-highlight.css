@@ -1,0 +1,68 @@
+/* 代码高亮配色：GitHub 浅色与深色，按代码块底色（浅 #eeeee7、深 #2a2a2a）核对对比度不低于 4.5。
+   颜色只用 light-dark()，随应用主题的 color-scheme 即时切换；导出 HTML 内嵌同一文件，随系统深浅色。 */
+.hljs-doctag,
+.hljs-keyword,
+.hljs-meta .hljs-keyword,
+.hljs-template-tag,
+.hljs-template-variable,
+.hljs-type,
+.hljs-variable.language_ {
+	color: light-dark(#cf222e, #ff7b72);
+}
+.hljs-title,
+.hljs-title.class_,
+.hljs-title.class_.inherited__,
+.hljs-title.function_ {
+	color: light-dark(#6f42c1, #d2a8ff);
+}
+.hljs-attr,
+.hljs-attribute,
+.hljs-literal,
+.hljs-meta,
+.hljs-number,
+.hljs-operator,
+.hljs-variable,
+.hljs-selector-attr,
+.hljs-selector-class,
+.hljs-selector-id,
+.hljs-section {
+	color: light-dark(#0550ae, #79c0ff);
+}
+.hljs-regexp,
+.hljs-string,
+.hljs-meta .hljs-string {
+	color: light-dark(#0a3069, #a5d6ff);
+}
+.hljs-built_in,
+.hljs-symbol {
+	color: light-dark(#953800, #ffa657);
+}
+.hljs-comment,
+.hljs-code,
+.hljs-formula {
+	color: light-dark(#57606a, #8b949e);
+}
+.hljs-name,
+.hljs-quote,
+.hljs-selector-tag,
+.hljs-selector-pseudo {
+	color: light-dark(#116329, #7ee787);
+}
+.hljs-bullet {
+	color: light-dark(#735c0f, #f2cc60);
+}
+.hljs-addition {
+	color: light-dark(#116329, #aff5b4);
+	background-color: light-dark(#dafbe1, #033a16);
+}
+.hljs-deletion {
+	color: light-dark(#82071e, #ffdcd7);
+	background-color: light-dark(#ffebe9, #67060c);
+}
+.hljs-section,
+.hljs-strong {
+	font-weight: 700;
+}
+.hljs-emphasis {
+	font-style: italic;
+}

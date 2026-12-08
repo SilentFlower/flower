@@ -568,17 +568,66 @@
 	border-radius: 4px;
 	background: var(--wash);
 }
-.markdown-reply :is(pre, .markdown-table-scroll) {
-	overflow: auto;
+.markdown-reply :is(.code-block, .markdown-table-scroll) {
 	max-width: 100%;
 	border: 1px solid var(--line);
 	border-radius: var(--radius);
 }
-.markdown-reply pre {
-	padding: 0.6em 0.85em;
+.markdown-reply :is(pre, .markdown-table-scroll) {
+	overflow: auto;
+}
+/* 代码块：常驻标题栏显示语言并提供复制，代码区不换行、横向滚动。 */
+.markdown-reply .code-block {
 	background: var(--wash);
+}
+.markdown-reply .code-header {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	min-height: 28px;
+	padding: 2px 4px 2px 0.85em;
+	border-block-end: 1px solid var(--line);
+	color: var(--muted);
+	font-size: 12px;
+	line-height: 1.4;
+	/* 标题栏不进入选区，引用或复制选中文字时不带语言名与「复制」。 */
+	user-select: none;
+}
+.markdown-reply .code-language {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.markdown-reply .code-copy {
+	flex: none;
+	margin-inline-start: auto;
+	padding: 2px 8px;
+	border: 0;
+	border-radius: 6px;
+	background: transparent;
+	color: inherit;
+	cursor: pointer;
+}
+.markdown-reply .code-copy:hover {
+	background: var(--hover);
+	color: var(--ink);
+}
+.markdown-reply pre {
+	/* 包在 .code-block 内，去掉浏览器默认外边距，块间距由回复的段间距统一控制。 */
+	margin: 0;
+	padding: 0.6em 0.85em;
 	white-space: pre;
 	overflow-wrap: normal;
+}
+/* 公式：块级公式过宽时横向滚动；上下间距交给回复的段间距，不用 KaTeX 自带的外边距。 */
+.markdown-reply .math-block {
+	overflow-x: auto;
+	overflow-y: hidden;
+	max-width: 100%;
+}
+.markdown-reply .math-block .katex-display {
+	margin: 0;
 }
 .markdown-reply table {
 	border-collapse: collapse;

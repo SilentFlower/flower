@@ -942,7 +942,7 @@ summary:focus-visible {
 /* 自动隐藏的细滚动条（侧栏、主会话区、右栏共用，脚本见 flowerUI.softScroll）。
    滑块隐藏时仍保留滚动条的命中范围，显示和收起不会移动内容。
    标准属性 scrollbar-width 会让 ::-webkit-scrollbar 失效，这些容器不能再设置它。
-   Markdown 渲染的代码块与表格由渲染器直接带 soft-scroll 类，不挂脚本，指针悬停时显示滑块。 */
+   Markdown 渲染的代码块、表格与块级公式由渲染器直接带 soft-scroll 类，不挂脚本，指针悬停时显示滑块。 */
 @media (forced-colors: none) {
 	.soft-scroll::-webkit-scrollbar {
 		width: 12px;
@@ -964,7 +964,7 @@ summary:focus-visible {
 		background-clip: padding-box;
 	}
 	.soft-scroll[data-scrolling]::-webkit-scrollbar-thumb,
-	:where(pre, .markdown-table-scroll).soft-scroll:hover::-webkit-scrollbar-thumb {
+	:where(pre, .markdown-table-scroll, .math-block).soft-scroll:hover::-webkit-scrollbar-thumb {
 		background-color: light-dark(#d7d7d4, #3c3c3a);
 	}
 	.soft-scroll[data-scrolling]::-webkit-scrollbar-thumb:hover,

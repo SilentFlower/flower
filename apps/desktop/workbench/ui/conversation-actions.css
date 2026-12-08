@@ -67,6 +67,10 @@
 	accent-color: var(--accent);
 	margin: 0;
 }
+/* 包装是回复网格的子项，须允许收窄：否则宽代码块的不换行文字按最小内容宽度撑开网格，会话区整体横向溢出，代码块自身反而无法滚动。 */
+.tier3-share-piece {
+	min-width: 0;
+}
 .tier3-share-piece:has(> .tier3-select-message input:checked) {
 	background: var(--accent-tint);
 	border-radius: var(--radius-l);

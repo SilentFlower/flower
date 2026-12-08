@@ -1,10 +1,33 @@
+import { readFileSync } from "node:fs";
+import dos from "@highlightjs/cdn-assets/es/languages/dos.min.js";
+import powershell from "@highlightjs/cdn-assets/es/languages/powershell.min.js";
+import hljs from "@highlightjs/cdn-assets/highlight.min.js";
+import katex from "katex/dist/katex.min.js";
 import { Marked } from "marked";
+import { highlightCode, katexOptions, mathExtensions } from "./ui/markdown-syntax.mjs";
 
 const maximum = 2_000_000;
 const entities = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
 const escapeHtml = (value) => value.replace(/[&<>"']/g, (character) => entities[character]);
+// 与渲染层的页面脚本一致：常用语言包之外另加 PowerShell 与批处理；配色与应用共用同一文件。
+hljs.registerLanguage("powershell", powershell);
+hljs.registerLanguage("dos", dos);
+const highlightStyle = readFileSync(new URL("./ui/code-highlight.css", import.meta.url), "utf8");
+
+function exportMath({ tex, source, display, block }) {
+	let html;
+	try {
+		// 导出文档不带字体与样式表，公式输出为浏览器原生显示的 MathML。
+		html = katex.renderToString(tex, { ...katexOptions, displayMode: display, output: "mathml" });
+	} catch {
+		html = escapeHtml(source);
+	}
+	return block ? `<div class="math">${html}</div>\n` : html;
+}
+
 const markdown = new Marked({
 	gfm: true,
+	extensions: mathExtensions(exportMath),
 	renderer: {
 		html({ raw, block }) {
 			return block ? `<p>${escapeHtml(raw)}</p>` : escapeHtml(raw);
@@ -17,6 +40,11 @@ const markdown = new Marked({
 			const url = typeof href === "string" && /^https?:\/\//i.test(href) ? URL.parse(href) : undefined;
 			if (!url?.hostname || url.username || url.password || /[\p{Cc}\\]/u.test(href)) return label;
 			return `<a href="${escapeHtml(url.href)}" rel="noopener noreferrer">${label}</a>`;
+		},
+		code({ text, lang }) {
+			const { language, html } = highlightCode(hljs, text, lang);
+			const type = language ? ` class="hljs language-${escapeHtml(language)}"` : "";
+			return `<pre><code${type}>${html ?? escapeHtml(text)}</code></pre>\n`;
 		},
 	},
 });
@@ -136,5 +164,6 @@ article{padding:14px 20px;margin:0 0 16px;border-radius:14px}article.user{backgr
 article>h2{font-size:15px;margin:0 0 8px;color:var(--muted)}p{margin:.6em 0}.question{white-space:pre-wrap}
 a{color:var(--accent)}pre{background:var(--surface);padding:12px;overflow:auto;border-radius:8px}table{display:block;overflow:auto;border-collapse:collapse}
 th,td{border:1px solid var(--line);padding:5px 9px}blockquote{padding-left:12px;margin-left:0;border-left:2px solid var(--line)}
-</style><main><header><small>Flower Desktop</small><h1>${escapeHtml(title)}</h1></header>${sections.join("\n")}</main></html>`;
+.math{overflow-x:auto}
+${highlightStyle}</style><main><header><small>Flower Desktop</small><h1>${escapeHtml(title)}</h1></header>${sections.join("\n")}</main></html>`;
 }

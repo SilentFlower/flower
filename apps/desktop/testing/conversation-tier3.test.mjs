@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { exportSelectedSegments } from "../workbench/conversation-export.mjs";
+import { conversationHtml, exportSelectedSegments } from "../workbench/conversation-export.mjs";
 import { launchDesktop } from "./desktop-harness.mjs";
 import { startMockModel } from "./mock-model.mjs";
 
@@ -189,4 +189,30 @@ test("图片选择兼容旧原文和插话的独立位置，保留原顺序", ()
 		["选择口径", "甲后", "问题乙"],
 	);
 	assert(!JSON.stringify(picked).includes("旧 Host"));
+});
+
+test("导出 HTML 的代码按语言高亮并内嵌配色，公式为 MathML，错误公式与价格保留原文", () => {
+	const text = [
+		"```ts\nconst a: number = 1;\n```",
+		"```ps1\nGet-ChildItem -Path .\n```",
+		"```\n<plain>\n```",
+		"面积 $x^2$，价格 $5 和 $10",
+		"$$\\int_0^1 x\\,dx$$",
+		"错误 $\\frac{$",
+	].join("\n\n");
+	const html = conversationHtml("公式与代码", [{ requestId: "r1", input: "问题", text, names: [], steers: [] }]);
+	assert.match(html, /<code class="hljs language-ts"><span class="hljs-keyword">const<\/span>/);
+	assert.match(html, /<code class="hljs language-ps1"><span class="hljs-built_in">Get-ChildItem<\/span>/);
+	assert.match(html, /<pre><code>&lt;plain&gt;<\/code><\/pre>/);
+	assert.match(html, /面积 <span class="katex"><math[^>]*><semantics><mrow><msup><mi>x<\/mi><mn>2<\/mn><\/msup>/);
+	assert.match(
+		html,
+		/<div class="math"><span class="katex"><math[^>]*display="block"><semantics><mrow><msubsup><mo>∫<\/mo>/,
+	);
+	assert.match(html, /价格 \$5 和 \$10/);
+	assert.match(html, /错误 \$\\frac\{\$/);
+	assert.equal(html.match(/<math/g).length, 2);
+	// 配色与应用共用同一文件，导出页跟随系统深浅色；公式不依赖字体与样式表。
+	assert.match(html, /\.hljs-keyword,[^}]*\{\s*color: light-dark\(#cf222e, #ff7b72\);/);
+	assert.doesNotMatch(html, /<script|<link|@font-face|katex\.min\.css/i);
 });

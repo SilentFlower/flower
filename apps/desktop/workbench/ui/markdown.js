@@ -1,6 +1,7 @@
 window.flowerMarkdown = (() => {
 	const entities = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
 	const escapeText = (value) => value.replace(/[&<>"']/g, (character) => entities[character]);
+	const syntax = window.flowerMarkdownSyntax;
 
 	function safeLink(value) {
 		if (typeof value !== "string" || value.length > 2048 || !/^https?:\/\//i.test(value) || /[\p{Cc}\\]/u.test(value))
@@ -66,6 +67,79 @@ window.flowerMarkdown = (() => {
 		return `data-workspace-path="${name}" title="${escapeText(title)}"`;
 	}
 
+	/**
+	 * 读取或写入有容量上限的缓存。命中的条目移到末尾，流式更新中每帧都用到的结果不会被正在增长的块挤掉；
+	 * 总占用超过上限时从最早的条目淘汰，至少保留刚写入的一条。
+	 * @param {{entries: Map, size: number, limit: number, weigh: (key: string, value: unknown) => number}} cache 缓存、当前占用、上限与单条占用
+	 * @param {string} key 键
+	 * @param {() => unknown} compute 未命中时计算
+	 * @returns {unknown} 缓存值
+	 */
+	function cached(cache, key, compute) {
+		const { entries } = cache;
+		if (entries.has(key)) {
+			const value = entries.get(key);
+			entries.delete(key);
+			entries.set(key, value);
+			return value;
+		}
+		const value = compute();
+		entries.set(key, value);
+		cache.size += cache.weigh(key, value);
+		for (const [oldest, old] of entries) {
+			if (cache.size <= cache.limit || entries.size === 1) break;
+			entries.delete(oldest);
+			cache.size -= cache.weigh(oldest, old);
+		}
+		return value;
+	}
+	const emptyCache = (cache) => {
+		cache.entries.clear();
+		cache.size = 0;
+	};
+
+	// 流式更新时每帧都重新解析整篇回复，未变的代码块与公式直接复用上次结果。
+	// 正在输出的代码块每帧产生一个新键，高亮缓存按字符数计容量，避免长代码块的中间版本占住大量内存。
+	const highlights = {
+		entries: new Map(),
+		size: 0,
+		limit: 1_000_000,
+		weigh: (key, value) => key.length + (value.html?.length ?? 0),
+	};
+	const formulas = { entries: new Map(), size: 0, limit: 500, weigh: () => 1 };
+	const highlight = (text, info) =>
+		cached(highlights, `${info ?? ""}\0${text}`, () => syntax.highlightCode(window.hljs, text, info));
+
+	function mathHtml({ tex, source, display, block }) {
+		const attributes = `data-tex="${escapeText(tex)}" data-source="${escapeText(source)}"${display ? " data-display" : ""}`;
+		// 解析后由 KaTeX 绘制；绘制前、出错或缺少 KaTeX 时显示原文。
+		return block
+			? `<div class="math-block soft-scroll" tabindex="0" aria-label="公式" ${attributes}>${escapeText(source)}</div>\n`
+			: `<span class="math-inline" ${attributes}>${escapeText(source)}</span>`;
+	}
+
+	/**
+	 * 在解析结果进入页面前绘制公式。CSP 拦截 innerHTML 中的 style 属性，只能用 katex.render 经 CSSOM 写入样式；
+	 * 同一公式的绘制结果相同，流式更新时 isEqualNode 相等，公式节点不会被反复替换。
+	 * @param {DocumentFragment} fragment 解析得到的模板内容
+	 */
+	function drawMath(fragment) {
+		for (const node of fragment.querySelectorAll("[data-tex]")) {
+			const display = node.hasAttribute("data-display");
+			const drawn = cached(formulas, `${display ? "D" : "I"}${node.dataset.tex}`, () => {
+				// katex.render 会先清空目标再解析，绘制到临时节点，出错时占位仍是原文。
+				const scratch = document.createElement("span");
+				try {
+					window.katex.render(node.dataset.tex, scratch, { ...syntax.katexOptions, displayMode: display });
+					return scratch.firstChild;
+				} catch {
+					return null;
+				}
+			});
+			if (drawn) node.replaceChildren(drawn.cloneNode(true));
+		}
+	}
+
 	function createParser(marked) {
 		const renderer = {
 			html({ raw, block }) {
@@ -103,32 +177,87 @@ window.flowerMarkdown = (() => {
 				if (tokens) return this.parser.parseInline(tokens);
 				return escaped ? escapeText(text) : false;
 			},
-			code({ text }) {
+			code({ text, lang }) {
+				const { label, language, html } = highlight(text, lang);
+				const name = label ? `<span class="code-language">${escapeText(label)}</span>` : "";
+				const type = language ? ` class="hljs language-${escapeText(language)}"` : "";
 				// 代码块与宽表格直接带上细滚动条样式，悬停显示滑块，流式重渲染时节点保持一致。
-				return `<pre class="soft-scroll" tabindex="0" aria-label="代码块"><code>${escapeText(text)}</code></pre>\n`;
+				return `<div class="code-block"><div class="code-header">${name}<button type="button" class="code-copy" data-code-copy>复制</button></div><pre class="soft-scroll" tabindex="0" aria-label="代码块"><code${type}>${html ?? escapeText(text)}</code></pre></div>\n`;
 			},
 			table(token) {
 				const table = marked.Renderer.prototype.table.call(this, token);
 				return `<div class="markdown-table-scroll soft-scroll" tabindex="0" role="region" aria-label="表格">${table}</div>\n`;
 			},
 		};
-		return new marked.Marked({ gfm: true, renderer });
+		return new marked.Marked({ gfm: true, renderer, extensions: syntax.mathExtensions(mathHtml) });
 	}
 
 	let parser = window.marked && createParser(window.marked);
 	let ready;
-	if (!parser) {
-		// 源码直接启动时，npm 工作区依赖位于仓根。正式包从应用本地 node_modules 同步加载。
-		const script = document.createElement("script");
-		script.src = "../../../node_modules/marked/lib/marked.umd.js";
-		ready = new Promise((resolve) => {
-			script.onload = () => {
-				if (window.marked) parser = createParser(window.marked);
-				resolve();
-			};
-			script.onerror = resolve;
+	// 源码直接启动时，npm 工作区依赖位于仓根，补载缺失的库。正式包从应用本地 node_modules 同步加载。
+	const libraries = [
+		["marked", ["marked/lib/marked.umd.js"]],
+		[
+			"hljs",
+			[
+				"@highlightjs/cdn-assets/highlight.min.js",
+				"@highlightjs/cdn-assets/languages/powershell.min.js",
+				"@highlightjs/cdn-assets/languages/dos.min.js",
+			],
+		],
+		["katex", ["katex/dist/katex.min.js"]],
+	];
+	const missing = libraries.filter(([name]) => !window[name]).flatMap(([, files]) => files);
+	if (missing.length) {
+		if (!window.katex) {
+			const style = document.createElement("link");
+			style.rel = "stylesheet";
+			style.href = "../../../node_modules/katex/dist/katex.min.css";
+			document.head.append(style);
+		}
+		const loads = missing.map(
+			(file) =>
+				new Promise((resolve) => {
+					const script = document.createElement("script");
+					script.src = `../../../node_modules/${file}`;
+					// 动态插入的脚本默认异步；按插入顺序执行，语言文件才能注册到已加载的 hljs。
+					script.async = false;
+					script.onload = resolve;
+					script.onerror = resolve;
+					document.head.append(script);
+				}),
+		);
+		ready = Promise.all(loads).then(() => {
+			if (!parser && window.marked) parser = createParser(window.marked);
+			// 补载前得到的是未高亮、未绘制的结果。
+			emptyCache(highlights);
+			emptyCache(formulas);
 		});
-		document.head.append(script);
+	}
+
+	const copyTimers = new WeakMap();
+	/**
+	 * 复制代码块原文（不含标题栏），按钮短暂显示结果。
+	 * @param {HTMLButtonElement} button 代码块标题栏中的复制按钮
+	 */
+	async function copyCode(button) {
+		const code = button.closest(".code-block")?.querySelector("pre > code");
+		if (!code) return;
+		let label = "已复制";
+		try {
+			await window.flower.copyText(code.textContent);
+		} catch {
+			// 超过剪贴板上限或内容为空时 Main 拒绝。
+			label = "复制失败";
+		}
+		button.textContent = label;
+		clearTimeout(copyTimers.get(button));
+		copyTimers.set(
+			button,
+			setTimeout(() => {
+				button.textContent = "复制";
+			}, 1500),
+		);
 	}
 
 	function updateBlocks(root, fragment) {
@@ -136,7 +265,15 @@ window.flowerMarkdown = (() => {
 		for (const incoming of [...fragment.childNodes]) {
 			const next = current?.nextSibling;
 			if (!current) root.append(incoming);
-			else if (!current.isEqualNode(incoming)) current.replaceWith(incoming);
+			else if (!current.isEqualNode(incoming)) {
+				// 正在输出的代码块每帧都会被替换，保留读者拖到的横向位置。
+				const left =
+					current.classList?.contains("code-block") && incoming.classList?.contains("code-block")
+						? current.querySelector("pre").scrollLeft
+						: 0;
+				current.replaceWith(incoming);
+				if (left) incoming.querySelector("pre").scrollLeft = left;
+			}
 			current = next;
 		}
 		while (current) {
@@ -176,6 +313,7 @@ window.flowerMarkdown = (() => {
 						resolvePath = undefined;
 						checkPath = undefined;
 					}
+					if (window.katex) drawMath(template.content);
 					updateBlocks(root, template.content);
 					paths?.hydrate(root, refresh);
 					return;
@@ -198,6 +336,11 @@ window.flowerMarkdown = (() => {
 			return target && root.contains(target) ? target : undefined;
 		};
 		root.addEventListener("click", (event) => {
+			const copy = event.target.closest?.("[data-code-copy]");
+			if (copy && root.contains(copy)) {
+				if (event.isTrusted) copyCode(copy);
+				return;
+			}
 			const target = paths && pathTarget(event);
 			if (target) {
 				event.preventDefault();

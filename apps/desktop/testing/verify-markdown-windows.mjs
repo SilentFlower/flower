@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
@@ -46,6 +46,39 @@ const additions = [
 ].join("\n\n");
 const tail = "\n\n以上条目可逐项检查。";
 const raw = `${fragment}${greetingEnd}\n\n${additions}${tail}`;
+// 第二轮：代码高亮、复制、公式、右栏预览、导出与复制为图片。
+const richPrompt = "代码与公式验收";
+const codeSamples = [
+	["ts", "const total: number = items.length; // 合计"],
+	["python", "def main():\n    return {'ok': True}"],
+	["json", '{"name": "flower", "count": 3}'],
+	["bash", 'npm test && echo "完成"'],
+	["powershell", 'Get-ChildItem -Path "C:\\data" | Where-Object { $_.Length -gt 1 }'],
+	["bat", "@echo off\nset NAME=flower"],
+	["", "未标注语言的纯文本 <tag>"],
+	["mermaid", "graph TD; A-->B"],
+];
+const formulas = ["$$\\int_0^1 x^2\\,dx$$", "\\[a^2+b^2=c^2\\]", "\\(e^{i\\pi}+1=0\\)", "$x^2$"];
+const brokenFormula = "$\\frac{$";
+const priceText = "价格 $5 和 $10";
+const nestedCode = "npm install --omit=dev";
+const growingCode = `const wide = '${"代码横向滚动".repeat(60)}';`;
+const richHead = [
+	...codeSamples.map(([language, code]) => `\`\`\`${language}\n${code}\n\`\`\``),
+	formulas[0],
+	formulas[1],
+	`欧拉公式 ${formulas[2]}，面积 ${formulas[3]}。`,
+	priceText,
+	`错误公式 ${brokenFormula}`,
+	// 列表中的代码块：复制为图片时同样不带标题栏文字。
+	`1. 安装依赖\n   \`\`\`bash\n   ${nestedCode}\n   \`\`\``,
+	"预览文件 `公式.md`",
+	`\`\`\`js\n${growingCode}\n`,
+].join("\n\n");
+const richTail = "const after = 1;\n```\n\n代码与公式到此结束。";
+const previewMarkdown = ["# 公式预览", "```ts\nconst preview = true;\n```", "$$\\sum_{i=1}^{n} i$$", "行内 $y^2$"].join(
+	"\n\n",
+);
 function deferred() {
 	let resolve;
 	const promise = new Promise((done) => {
@@ -54,6 +87,7 @@ function deferred() {
 	return { promise, resolve };
 }
 const gates = Array.from({ length: 3 }, deferred);
+const richGate = deferred();
 const requests = [];
 const server = createServer(async (req, res) => {
 	try {
@@ -83,6 +117,15 @@ const server = createServer(async (req, res) => {
 					choices: [{ index: 0, delta, finish_reason }],
 				})}\n\n`,
 			);
+		if (prompt.startsWith(richPrompt)) {
+			// 先停在未闭合的长代码块，验收流式更新时的横向位置，再补完代码块。
+			emit({ role: "assistant", content: richHead });
+			await richGate.promise;
+			emit({ content: richTail });
+			emit({}, "stop");
+			res.end("data: [DONE]\n\n");
+			return;
+		}
 		emit({ role: "assistant", content: fragment });
 		await gates[0].promise;
 		emit({ content: greetingEnd });
@@ -105,7 +148,10 @@ let app;
 let page;
 const outbound = [];
 const by = (id) => page.locator(`#${id}`);
-const assistant = () => page.locator(".markdown-reply").first();
+const assistant = () => page.locator("#timeline .markdown-reply").first();
+const savePath = join(evidence, "导出的会话.html");
+// 回复中的工作区路径要等宿主核对完成，节点才稳定。
+const pathsSettled = () => page.waitForFunction(() => !document.querySelector(".markdown-reply [data-path-pending]"));
 
 async function boot() {
 	app = await electron.launch({
@@ -123,8 +169,13 @@ async function boot() {
 			if (!app.isPackaged || app.getPath("userData").toLowerCase() !== ids.profile.toLowerCase()) {
 				throw new Error("候选程序或隔离资料目录不匹配");
 			}
-			globalThis.markdownQA = { copied: [], dialogs: 0, opened: [] };
+			globalThis.markdownQA = { copied: [], dialogs: 0, opened: [], images: 0 };
 			dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [ids.workspace] });
+			dialog.showSaveDialog = async () => ({ canceled: false, filePath: ids.savePath });
+			// 复制为图片只计数，不写系统剪贴板；画到图片上的文字在渲染层记录。
+			clipboard.write = () => {
+				globalThis.markdownQA.images++;
+			};
 			dialog.showMessageBox = async () => {
 				globalThis.markdownQA.dialogs++;
 				return { response: 0 };
@@ -139,10 +190,20 @@ async function boot() {
 				throw new Error("验收无法隔离剪贴板或外部浏览器");
 			}
 		},
-		{ profile, workspace },
+		{ profile, workspace, savePath },
 	);
 	await page.waitForFunction(() => !document.querySelector("#model-picker-open").disabled);
-	assert.equal(await page.evaluate(() => typeof window.marked?.Marked), "function");
+	// 正式包从应用本地 node_modules 同步加载全部渲染库，共享模块先于 markdown.js 就绪。
+	assert.deepEqual(
+		await page.evaluate(() => [
+			typeof window.marked?.Marked,
+			typeof window.hljs?.highlight,
+			typeof window.katex?.render,
+			typeof window.flowerMarkdownSyntax?.mathExtensions,
+			Boolean(window.hljs?.getLanguage("ps1") && window.hljs.getLanguage("bat")),
+		]),
+		["function", "function", "function", "function", true],
+	);
 }
 
 async function screenshot(name) {
@@ -274,11 +335,13 @@ try {
 		{ text: errorText, childElements: 0 },
 	);
 
+	await pathsSettled();
 	const previousHtml = await reply.innerHTML();
 	await app.close();
 	app = undefined;
 	await boot();
 	await assistant().locator("table").waitFor();
+	await pathsSettled();
 	await assertFormatted();
 	assert.equal(await assistant().innerHTML(), previousHtml);
 	assert.equal(await page.locator('.task[data-status="failed"] .message-error').textContent(), rejectedText);
@@ -287,11 +350,170 @@ try {
 	await page.getByText("已复制回复原文。", { exact: true }).waitFor();
 	assert.deepEqual((await readEvidence()).copied, [raw]);
 
+	// 第二轮：代码与公式。
+	await writeFile(join(workspace, "公式.md"), previewMarkdown, "utf8");
+	await by("prompt").fill(richPrompt);
+	await by("send").click();
+	const richTask = page.locator(".task").filter({ hasText: richPrompt }).last();
+	const rich = richTask.locator(".markdown-reply").first();
+	const blocks = rich.locator(".code-block");
+	// 顶层示例之后依次是列表中的代码块与正在增长的长代码块。
+	const growingIndex = codeSamples.length + 1;
+	await blocks.nth(growingIndex).waitFor();
+	const growingPre = () => blocks.nth(growingIndex).locator("pre");
+	await growingPre().evaluate((node) => {
+		node.scrollLeft = 200;
+	});
+	// 读者向上滚动后跟随停止，后续输出不改变会话区阅读位置。
+	const readingTop = await by("thread-scroll").evaluate((pane) => {
+		pane.scrollTop = Math.max(0, pane.scrollTop - 120);
+		return pane.scrollTop;
+	});
+	const streamingLeft = await growingPre().evaluate((node) => node.scrollLeft);
+	richGate.resolve();
+	await rich.getByText("代码与公式到此结束。", { exact: true }).waitFor();
+	const streamed = {
+		before: streamingLeft,
+		after: await growingPre().evaluate((node) => node.scrollLeft),
+		threadBefore: readingTop,
+		threadAfter: await by("thread-scroll").evaluate((pane) => pane.scrollTop),
+		code: await growingPre().locator("code").textContent(),
+	};
+	assert.equal(streamed.before, 200);
+	assert.equal(streamed.after, 200, "流式更新后代码块横向位置不变");
+	assert(Math.abs(streamed.threadAfter - streamed.threadBefore) <= 1, "流式更新后会话区阅读位置不变");
+	assert.equal(streamed.code, `${growingCode}\nconst after = 1;`);
+	await page.locator('.task[data-status="succeeded"]').filter({ hasText: richPrompt }).waitFor();
+	await pathsSettled();
+
+	assert.equal(await blocks.count(), growingIndex + 1);
+	const codeResults = [];
+	for (const [index, [language, code]] of codeSamples.entries()) {
+		const result = await blocks.nth(index).evaluate((node) => ({
+			label: node.querySelector(".code-language")?.textContent ?? "",
+			copy: node.querySelector(".code-copy").textContent,
+			text: node.querySelector("pre > code").textContent,
+			type: node.querySelector("pre > code").className,
+			tokens: node.querySelectorAll("pre > code [class^='hljs-']").length,
+		}));
+		codeResults.push({ language, ...result });
+		assert.equal(result.label, language);
+		assert.equal(result.copy, "复制");
+		assert.equal(result.text, code);
+		if (language && language !== "mermaid") {
+			assert(result.tokens > 0, `${language} 有高亮`);
+			assert.match(result.type, /^hljs language-/);
+		} else assert.deepEqual([result.tokens, result.type], [0, ""], `${language || "无语言"} 不高亮`);
+	}
+	const math = await rich.evaluate((node) => ({
+		drawn: [...node.querySelectorAll("[data-source]")].map((item) => [
+			item.dataset.source,
+			Boolean(item.querySelector(".katex")),
+		]),
+		integralHeight: node.querySelector(".math-block .katex-html").getBoundingClientRect().height,
+		brokenText: [...node.querySelectorAll("[data-source]")].at(-1).textContent,
+		price: [...node.querySelectorAll("p")].some((paragraph) => paragraph.textContent === "价格 $5 和 $10"),
+		font: document.fonts.check("16px KaTeX_Main"),
+	}));
+	assert.deepEqual(math.drawn, [...formulas.map((source) => [source, true]), [brokenFormula, false]]);
+	assert(math.integralHeight > 40, "积分上下限排版生效（CSP 未拦截 KaTeX 样式）");
+	assert.equal(math.brokenText, brokenFormula);
+	assert(math.price);
+	assert(math.font, "KaTeX 字体随包加载");
+	const showBlock = (selector, index) =>
+		by("thread-scroll").evaluate(
+			(pane, target) => {
+				const node = pane.querySelectorAll(target.selector)[target.index];
+				pane.scrollTop += node.getBoundingClientRect().top - pane.getBoundingClientRect().top - 40;
+			},
+			{ selector, index },
+		);
+	await showBlock("#timeline .markdown-reply .code-block", 4);
+	await screenshot("浅色-代码高亮");
+	await showBlock("#timeline .markdown-reply .math-block", 0);
+	await screenshot("浅色-公式");
+	const lightColor = await rich
+		.locator(".hljs-keyword")
+		.first()
+		.evaluate((node) => getComputedStyle(node).color);
+
+	// 复制：鼠标点击与键盘 Enter 各一次，剪贴板内容与代码原文逐字一致。
+	await blocks.nth(0).getByRole("button", { name: "复制", exact: true }).click();
+	await blocks.nth(0).getByRole("button", { name: "已复制", exact: true }).waitFor();
+	const keyboardButton = blocks.nth(4).getByRole("button", { name: "复制", exact: true });
+	await keyboardButton.focus();
+	await keyboardButton.press("Enter");
+	await blocks.nth(4).getByRole("button", { name: "已复制", exact: true }).waitFor();
+	assert.deepEqual((await readEvidence()).copied.slice(-2), [codeSamples[0][1], codeSamples[4][1]]);
+	await blocks.nth(0).getByRole("button", { name: "复制", exact: true }).waitFor({ timeout: 5000 });
+
+	// 右栏预览工作区中的 .md 文件，渲染与回复一致。
+	await rich.locator('.path-ref[data-workspace-path="公式.md"]').click();
+	const preview = page.locator("#panel-content .markdown-reply");
+	await preview.locator(".katex").first().waitFor();
+	const panel = await preview.evaluate((node) => ({
+		label: node.querySelector(".code-language")?.textContent,
+		tokens: node.querySelectorAll(".code-block [class^='hljs-']").length,
+		formulas: node.querySelectorAll("[data-source] .katex").length,
+	}));
+	assert.deepEqual([panel.label, panel.tokens > 0, panel.formulas], ["ts", true, 2]);
+	await screenshot("右栏-公式预览");
+	await by("workspace-panel-close").click();
+
+	// 导出 HTML：代码有高亮类与内嵌配色，公式为 MathML。
+	await by("conversation-actions-open").click();
+	await by("conversation-actions").locator('[data-share="html"]').click();
+	for (let attempt = 0; attempt < 100 && !(await stat(savePath).catch(() => undefined)); attempt++)
+		await setTimeout(100);
+	const exported = await readFile(savePath, "utf8");
+	assert.match(exported, /<code class="hljs language-ts"><span class="hljs-keyword">const<\/span>/);
+	assert.match(exported, /<code class="hljs language-powershell">/);
+	assert(exported.includes("color: light-dark(#cf222e, #ff7b72)"));
+	assert.equal(exported.match(/<math/g)?.length, 4);
+	assert(exported.includes(priceText));
+	assert(exported.includes(`错误公式 ${brokenFormula}`));
+	assert.doesNotMatch(exported, /<script\b|<link\b|@font-face/i);
+
+	// 复制为图片：记录画到画布上的文字，代码不含标题栏，公式写 TeX 原文。
+	await page.evaluate(() => {
+		window.markdownQADrawn = [];
+		const fillText = CanvasRenderingContext2D.prototype.fillText;
+		CanvasRenderingContext2D.prototype.fillText = function (text, ...rest) {
+			window.markdownQADrawn.push(String(text));
+			return fillText.call(this, text, ...rest);
+		};
+	});
+	await by("conversation-actions-open").click();
+	await by("conversation-actions").locator('[data-share="image"]').click();
+	await richTask.getByRole("checkbox", { name: "选择助手回复" }).check();
+	await by("conversation-selection-copy").click();
+	for (let attempt = 0; attempt < 100 && (await readEvidence()).images < 1; attempt++) await setTimeout(100);
+	assert.equal((await readEvidence()).images, 1);
+	const drawn = await page.evaluate(() => window.markdownQADrawn);
+	const drawnText = drawn.join("\n");
+	for (const expected of [codeSamples[0][1], formulas[0], formulas[1], "面积 $x^2$", priceText, nestedCode]) {
+		assert(drawnText.includes(expected), `图片包含 ${expected}`);
+	}
+	assert(!drawn.some((line) => line.includes("复制")), "图片不含复制按钮文字");
+	assert(!drawn.some((line) => /^(ts|python|powershell)$/.test(line.trim())), "图片不含语言栏");
+	await by("conversation-selection").waitFor({ state: "hidden" });
+	assert.deepEqual(outbound, []);
+
 	await by("theme-open").click();
 	await by("settings-appearance").click();
 	await page.locator(".theme-settings").getByText("深色", { exact: true }).click();
 	await page.locator(".theme-save").click();
 	await page.locator("#settings-close-dialog").click();
+	// 切换主题后不刷新，高亮颜色即随之变化。
+	const darkColor = await rich
+		.locator(".hljs-keyword")
+		.first()
+		.evaluate((node) => getComputedStyle(node).color);
+	assert.notEqual(darkColor, lightColor);
+	await showBlock("#timeline .markdown-reply .code-block", 4);
+	await screenshot("深色-代码高亮");
+	await showBlock("#timeline .markdown-reply .math-block", 0);
+	await screenshot("深色-公式");
 	await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(660, 710));
 	await page.waitForFunction(() => innerWidth === 660 && innerHeight === 710);
 	const scroll = await assistant().evaluate((node) => {
@@ -317,7 +539,17 @@ try {
 		pane.scrollTop += code.getBoundingClientRect().top - pane.getBoundingClientRect().top - 85;
 	});
 	await screenshot("深色窄窗-代码和表格");
-	const images = ["流式-半个标记", "用户截图-中文粗体和列表", "浅色-完整 Markdown", "深色窄窗-代码和表格"];
+	const images = [
+		"流式-半个标记",
+		"用户截图-中文粗体和列表",
+		"浅色-完整 Markdown",
+		"浅色-代码高亮",
+		"浅色-公式",
+		"右栏-公式预览",
+		"深色-代码高亮",
+		"深色-公式",
+		"深色窄窗-代码和表格",
+	];
 	await writeFile(
 		join(evidence, "evidence.json"),
 		JSON.stringify(
@@ -325,6 +557,7 @@ try {
 				executablePath,
 				profile,
 				scroll,
+				codeAndMath: { streamed, codeResults, math, panel, colors: [lightColor, darkColor], drawn },
 				requests,
 				outbound,
 				copiedMatchesOriginal: true,
@@ -342,13 +575,15 @@ try {
 			2,
 		),
 	);
-	console.log("Windows Markdown 验收通过。流式、历史、主题、窄窗、原文、剪贴板和可信链接交互已核对。");
+	console.log(
+		"Windows Markdown 验收通过。流式、历史、主题、窄窗、原文、剪贴板、可信链接、代码高亮与复制、公式、右栏预览、导出与复制为图片已核对。",
+	);
 } catch (error) {
 	await page?.screenshot({ path: join(evidence, "failure.png"), timeout: 2000 }).catch(() => {});
 	await writeFile(join(evidence, "failure-requests.json"), JSON.stringify(requests, null, 2)).catch(() => {});
 	throw error;
 } finally {
-	for (const gate of gates) gate.resolve();
+	for (const gate of [...gates, richGate]) gate.resolve();
 	await app?.close();
 	server.closeAllConnections();
 	await new Promise((resolveClose) => server.close(resolveClose));

@@ -23,7 +23,7 @@
 |-------|------|
 | [开源发版与自动更新](./public-release.md) | GitHub Actions 触发条件、三端制品、签名与公证、稳定频道投放和失败恢复 |
 | [Windows Verification](./windows-verification.md) | Playwright `_electron` 实机验收脚本：私有桌面运行、主进程替身、收尾与超时、前台焦点的限制 |
-| [Workbench Contracts](./workbench-contracts.md) | 回复路径核对 IPC、推理档位「关闭思考」的请求字段映射、本机排队消息与插话、侧边追问会话、@ 补全文件清单、正文搜索与中断恢复、删除会话先确认、全局指令与 FLOWER.md、交付卡片元信息、会话自动标题与用 AI 重命名、子代理接入（子会话授权与存储、审批路由、删除回收、卡片节点复用、右栏原位归并）、推理预览与思考时间线（`detail`、`parent` 转发、历史 `thoughts`）、工具权限与 MCP（四档裁决、`approval` 帧、规则与会话允许、MCP 管理器与 OAuth）、工作区编辑与命令工具（路径与审批、撤销账本、命令执行与收尾、搜索匹配线程）、模型请求重试与失败分类（正文前重试、空闲超时、`model-retry` 帧、分类说明落盘）、网络代理（`network.json`、`net.fetch`、浏览器分区与 MCP 令牌刷新）、运行日志与诊断（日志位置与脱敏、诊断信息与导出） |
+| [Workbench Contracts](./workbench-contracts.md) | 回复路径核对 IPC、推理档位「关闭思考」的请求字段映射、本机排队消息与插话、侧边追问会话、@ 补全文件清单、正文搜索与中断恢复、删除会话先确认、全局指令与 FLOWER.md、交付卡片元信息、会话自动标题与用 AI 重命名、子代理接入（子会话授权与存储、审批路由、删除回收、卡片节点复用、右栏原位归并）、推理预览与思考时间线（`detail`、`parent` 转发、历史 `thoughts`）、工具权限与 MCP（四档裁决、`approval` 帧、规则与会话允许、MCP 管理器与 OAuth）、工作区编辑与命令工具（路径与审批、撤销账本、命令执行与收尾、搜索匹配线程）、模型请求重试与失败分类（正文前重试、空闲超时、`model-retry` 帧、分类说明落盘）、网络代理（`network.json`、`net.fetch`、浏览器分区与 MCP 令牌刷新）、运行日志与诊断（日志位置与脱敏、诊断信息与导出）、Markdown 代码高亮与公式（渲染库加载与打包裁剪、共享分词、KaTeX DOM 绘制、复制与导出） |
 
 > 共享运行时的事件持久化契约见 [agent-runtime backend spec](../../agent-runtime/backend/index.md)。
 
@@ -37,7 +37,7 @@
 - 表单里的原生 `select` 用 `window.flowerSelect.mirror(field, label)` 换成主题下拉（原生弹出层不跟随应用深浅色）；改动选项后调用它返回的函数重绘。字段须有 `id` 且位于 `label` 内。
 - 新的滚动容器调用 `flowerUI.softScroll(node)` 使用自动隐藏细滚动条，不要再写 `scrollbar-width: thin`：Chromium 中标准属性 `scrollbar-width` 一旦设置，`::-webkit-scrollbar` 样式整体失效，Windows 上会回到带箭头的原生滚动条。
 - 窄到放不下 12 像素滑块的滚动容器（如 28 像素宽的会话导航刻度列表 `.navigator-ticks`）不调用 `softScroll`，用 `scrollbar-width: none` 完全隐藏滚动条，靠滚轮与 `scrollIntoView({ block: "nearest" })` 让当前项可见；Windows 经典滚动条占布局宽度，挂 `softScroll` 会挤占命中区。
-- Markdown 渲染出的滚动容器（代码块、`.markdown-table-scroll`）不要调用 `softScroll`：由 `ui/markdown.js` 在 HTML 中直接输出 `soft-scroll` 类，`style.css` 的 `:where(pre, .markdown-table-scroll).soft-scroll:hover` 显示滑块。脚本切换的 `data-scrolling` 会让流式更新时 `updateBlocks` 的 `isEqualNode` 不相等，反复替换节点并丢失横向滚动位置。表格单元格不要设 `white-space: nowrap`，用 `overflow-wrap: anywhere` 加 `min-width`（`border-box` 下 4.5em 约三个汉字）。
+- Markdown 渲染出的滚动容器（代码块、`.markdown-table-scroll`、块级公式 `.math-block`）不要调用 `softScroll`：由 `ui/markdown.js` 在 HTML 中直接输出 `soft-scroll` 类，`style.css` 的 `:where(pre, .markdown-table-scroll).soft-scroll:hover` 显示滑块。脚本切换的 `data-scrolling` 会让流式更新时 `updateBlocks` 的 `isEqualNode` 不相等，反复替换节点并丢失横向滚动位置。表格单元格不要设 `white-space: nowrap`，用 `overflow-wrap: anywhere` 加 `min-width`（`border-box` 下 4.5em 约三个汉字）。
 - 悬停显示的浮层（如上下文详情卡、会话导航预览卡）不要设 `pointer-events: none`，与触发元素之间有空隙时用浮层的透明伪元素（`::after`/`::before`）桥接，否则指针移向浮层途中就失去 `:hover`。只有覆盖大片区域的透明定位容器（如 `.thread-navigator`）可设 `pointer-events: none`，其中的触发元素与浮层显式恢复 `auto`；脚本收起浮层时用容器的 `pointerleave` 与 `matches(":hover")`，点击浮层前用 `mousedown` 的 `preventDefault()` 保住触发元素的焦点。
 - `.conversation-body` 是 `position: relative` 且 `overflow: auto`：挂在其上的绝对定位浮层（导航条、预览卡）要把位置收在 `#thread-scroll` 的可视范围内（`offsetTop`/`clientHeight`），超出会让会话区本身出现滚动条。
 - `.conversation-body` 同时是尺寸查询容器（`container-type: inline-size`）。会话版式（消息列正文最宽 914、`.timeline`/`.composition` 的 `--gutter` 50，输入区内边距 `--gutter - 10`）按 `@container (max-width: 699px)` 收到 20，不要改用视口媒体查询：侧栏折叠与右栏并排时会话区宽度与窗口宽度不成比例。首页编辑卡由 `.workbench[data-home="true"] .composition` 覆盖 `--gutter`、`max-width` 与 `padding-inline`，改会话版式时保持首页尺寸不变。
@@ -52,5 +52,5 @@
 - 测试关窗确认用 `desktop.requestClose()`，先用 `desktop.confirm(1)` 选「取消」：替身窗口没有 `close()`，选「仍然关闭」会在 Main 中抛错。
 - 子代理的父会话记录（`status`、`result`）由运行时在子会话 `terminal` 事件之后才提交，并且不另发事件。测试读取 `api.subagents` 前，用 `until` 等它反映终态，否则在整套测试并发时偶发读到旧值。
 - 会话区等跟随输出的滚动容器，不跟随时不要每帧写回 `scrollTop`（即使值不变）：Chromium 中任何程序设置滚动位置都会打断正在进行的平滑滚动，流式输出时滚轮每格只动一帧。跟随由用户操作决定：`wheel` 向上或 `scroll` 位置变小即停止，回到最底部（离底 < 4 像素）才恢复；不要用「离底部 65 像素内」判断，刚开始往上滚时下一帧会被拉回底部。
-- 回复（`.assistant-message`）是网格布局。其中含不换行文字的子元素（思考预览、折叠的执行过程、子代理卡片）要设 `min-width: 0`：百分比宽度在求最小内容宽度时不生效，一行很长的英文推理或子代理标题会把会话区撑出横向滚动条。
-- 浏览器夹具或源码直接启动时，`marked` 从仓根异步加载，首屏贴底后回复由纯文本重排变高，滚动停在离底部数千像素处且「回到底部」不出现；核对贴底、当前轮次等依赖滚动位置的行为前先显式滚到底部。正式包从应用本地 `node_modules` 同步加载，不受影响，不要据此改动阅读位置逻辑。
+- 回复（`.assistant-message`）是网格布局。其中含不换行文字的子元素（思考预览、折叠的执行过程、子代理卡片，以及包住正文的分享选择包装 `.tier3-share-piece`）要设 `min-width: 0`：百分比宽度在求最小内容宽度时不生效，一行很长的英文推理或子代理标题会把会话区撑出横向滚动条。
+- 浏览器夹具或源码直接启动时，`marked`、highlight.js 与 KaTeX 从仓根异步加载，首屏贴底后回复由纯文本重排变高，滚动停在离底部数千像素处且「回到底部」不出现；核对贴底、当前轮次等依赖滚动位置的行为前先显式滚到底部。正式包从应用本地 `node_modules` 同步加载，不受影响，不要据此改动阅读位置逻辑。

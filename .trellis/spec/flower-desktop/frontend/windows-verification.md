@@ -47,7 +47,9 @@ cmd.exe /c "python D:\…\flower-ui-private-desktop.py D:\…\run.log cmd /c D:\
 | 私有桌面里 `minimize()` 后 `isFocused()` 仍为 true | 非输入桌面没有真实前台切换 | 在主进程替换 `BrowserWindow.prototype.isFocused` 模拟后台，并在验收记录中注明「模拟」 |
 | 打开侧栏后窗口不外扩 | 侧栏已被前面的路径预览打开，再点开关是关闭 | 先确认 `#workspace-panel` 隐藏再打开 |
 | 打开右栏（如后台任务）后，切换工作区或发送消息时点击超时 | 窄窗口下右栏覆盖会话区，主区域不可交互 | 用完右栏先点 `#workspace-panel-close` 收起，再操作会话区 |
-| `verify-panel-layout-windows.mjs` 第 15 步「重启后左侧展开」`composerWidth` 前后不等；`verify-markdown-windows.mjs` 的 HTML 比对多出 `data-path-pending` | 时序竞态：重启后会话历史尚在读取时 `data-home="false"`，读完空会话翻为首页版式，两次快照落在翻转两侧；Markdown 快照早于回复路径核对完成 | 同一候选包重跑一次；仍失败时在快照里加记 `data-home` 与 `.composition` 内边距判断是否跨版式，并用改动前候选包跑基线，不要据此改布局 |
+| `verify-panel-layout-windows.mjs` 第 15 步「重启后左侧展开」`composerWidth` 前后不等 | 时序竞态：重启后会话历史尚在读取时 `data-home="false"`，读完空会话翻为首页版式，两次快照落在翻转两侧 | 同一候选包重跑一次；仍失败时在快照里加记 `data-home` 与 `.composition` 内边距判断是否跨版式，并用改动前候选包跑基线，不要据此改布局。`verify-markdown-windows.mjs` 原有的 `data-path-pending` 竞态已在脚本中改为比对前等待核对完成（`pathsSettled`） |
+| `verify-panel-layout-windows.mjs:196`「右侧展开」窗口外扩宽度不等于面板宽度 | 既有漂移：2026-12-08 用改动前的候选包（可靠性与诊断任务的 `candidate-3`）跑同一脚本，同样在此失败 | 与面板外扩无关的改动可据此判为既有漂移，并在验收记录中注明基线结果；修脚本另行处理 |
+| `verify-preview-windows.mjs` 启动后等待 `#start` 超时，报错引用 `#core-status` | 该脚本验收的是 `testing/preview` 样例应用（`h1`「本地隔离演示」、`window.flowerPreview`），工作台没有这些元素 | 不要把它列入工作台回归；右栏文件预览用 `verify-markdown-windows.mjs`（含 `.md` 预览）等工作台脚本验收 |
 | `verify-windows.mjs:522` 顶栏「后退」在访问到第一条后仍可用，脚本停在这里，后面的流式阅读位置检查（863–873 行）不执行 | 既有漂移：0.1.8 候选包（改动前）同样失败 | 阅读位置改动改看 `verify-markdown-windows.mjs:228`，并说明本行为既有漂移；修脚本另行处理 |
 | 本机没有官方 Electron zip，`package:windows` 无法运行 | 打包脚本要校验官方 zip 的 SHA-256 | 验收时可按打包脚本的同一步骤组装（`npm ci --os=win32`、组装 `workbench` 与 `agent-runtime`、`@electron/asar` 打包），Electron 运行时复制自已验收候选包并核对 `version` 为 45.3.2；在 `verification.md` 写明来源与 ASAR 哈希。正式发版仍用 `package:windows` |
 | 脚本在早期断言失败，后续步骤全部未执行 | 产品文案或默认值变化后脚本断言过期；也可能是改动前就存在的漂移 | 逐处修正后重跑直到退出码为 0；判断是否为既有漂移时，用 `git show HEAD:<脚本>` 的旧版本对改动前的候选包跑一次基线，同样失败即为既有漂移 |

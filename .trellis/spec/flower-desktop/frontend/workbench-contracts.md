@@ -992,3 +992,72 @@ diagnosticText(info, home) / diagnosticBundle(text, logs)
 - `testing/run-log.test.mjs`：行格式与白名单、脱敏规则逐条、按 `maxBytes` 轮转且每个文件不超过上限、注入 `now` 与 `utimes` 的 7 天清理、目录不可写不抛错。
 - `testing/reliability-desktop.test.mjs`：日志含 `app-start`，重试场景的行与 `durationMs`，不含提问原文、回复、API Key 与 Base URL 路径；诊断信息与导出文件不含 Key、MCP 地址令牌、请求头与会话正文；同名导出报错、取消返回 `false`；`openLogFolder` 打开日志目录。
 - Windows `verify-diagnostics-windows.mjs`：日志位置、清理与轮转、字段与脱敏、诊断页版本与三个按钮（替身记录 `shell.openPath` 与剪贴板，不影响用户桌面）、导出、阈值 50% 与关闭自动压缩后的手动压缩入口、重启保留、660 像素无横向溢出。
+
+## Scenario: Markdown 代码高亮与公式
+
+### 1. Scope / Trigger
+
+- 触发：改动 `ui/markdown.js` 的 `code()`、公式占位或 `updateBlocks`，`ui/markdown-syntax.mjs`，`ui/code-highlight.css`，`conversation-export.mjs` 的渲染器，`ui/conversation-actions.js` 的 `imageText`；或者为渲染层新增、升级前端库（需要同时改页面加载、源码启动回退、打包裁剪与测试注入）。
+
+### 2. Signatures
+
+```js
+// ui/markdown-syntax.mjs：渲染层以 <script type="module"> 加载并挂到 window.flowerMarkdownSyntax，Main 导出直接 import
+HIGHLIGHT_LIMIT = 100_000
+katexOptions = { throwOnError: true, strict: false }
+highlightCode(hljs, text, info) // → { label, language?, html? }；label 为围栏首个单词，未标注、不认识或超长时没有 html
+mathExtensions(render)          // → [mathBlock, mathInline]；render({ tex, source, display, block }) 返回 HTML
+
+// 渲染层输出
+// <div class="code-block"><div class="code-header">[<span class="code-language">label</span>]<button type="button" class="code-copy" data-code-copy>复制</button></div>
+//   <pre class="soft-scroll" tabindex="0" aria-label="代码块"><code[ class="hljs language-x"]>…</code></pre></div>
+// <div class="math-block soft-scroll" tabindex="0" aria-label="公式" data-tex data-source data-display>原文</div>
+// <span class="math-inline" data-tex data-source [data-display]>原文</span>
+```
+
+页面加载顺序（`index.html`）：`marked.umd.js` → `@highlightjs/cdn-assets/highlight.min.js` → `languages/{powershell,dos}.min.js` → `katex/dist/katex.min.js` → 模块脚本 `ui/markdown-syntax.mjs` → `ui/markdown.js`。不带 `async` 的模块脚本与 `defer` 脚本按文档顺序执行；样式另加 `katex.min.css` 与 `ui/code-highlight.css`。
+
+### 3. Contracts
+
+- 公式分词（渲染层与导出共用）：块级 `$$…$$`、`\[…\]` 从行首开始，结尾分隔符后只能是行尾，内容不跨空行；段内只认 `$$…$$`（显示公式）、`\(…\)`、`$…$`。`$…$` 要求开头 `$` 后不是空白、结尾 `$` 前不是空白且其后不是数字。段内的 `\[1\]` 是 Markdown 转义的方括号，保持普通文字。
+- KaTeX 只用 `katex.render` 经 CSSOM 写样式，绘制到 `template.content` 的占位节点上，然后再 `updateBlocks`。CSP 的 `style-src 'self'` 会拦截 `renderToString` 经 innerHTML 写入的 `style` 属性，导致竖排塌缩。绘制结果确定，流式更新时 `isEqualNode` 相等，节点不会被替换。先绘制到临时 span，出错时占位保留原文；`katex.render` 会先清空目标节点。
+- 缓存：高亮结果按字符计容量（键与结果合计 1,000,000 字符），公式节点按 500 条，命中时移到末尾。正在输出的代码块每帧都会产生新键，不能只按条数限制。补载库完成后清空两个缓存。
+- 复制按钮走根节点点击委托，要求 `event.isTrusted`，调用 `window.flower.copyText(pre > code 的 textContent)`。按钮显示「已复制」或「复制失败」，1.5 秒后恢复。标题栏设 `user-select: none`。
+- `updateBlocks` 替换 `.code-block` 时，把旧 `pre.scrollLeft` 写回新节点。`.markdown-reply pre` 设 `margin: 0`，块间距由 `.markdown-reply > :not(:first-child)` 统一控制。
+- 复制为图片：`imageText` 先把 `[data-source]` 的文字换成原文，再删除全部 `.code-header`（列表与引用中的代码块也要处理）。
+- 导出 HTML：Main 用同一份 `highlight.min.js`，注册 `es/languages/{powershell,dos}.min.js`。公式用 `katex.renderToString(..., { output: "mathml" })`，出错时输出转义原文。内联 `ui/code-highlight.css`（只用 `light-dark()` 颜色，不引用应用变量）。
+- 打包：`package-windows.mjs` 与 `release-macos.mjs` 的 `runtimeFiles` 表只保留运行时加载的文件，`cp` 缺失文件时打包失败。新增运行时文件（包括 Main 导入的 ES 语言文件与 `es/package.json`）必须同时写进两个表。
+
+### 4. Validation & Error Matrix
+
+| 条件 | 结果 |
+| --- | --- |
+| 未标注语言、不认识的语言（含 mermaid）或超过 10 万字符 | 不高亮；有标注时标题栏照常显示原始标记，复制按钮照常可用 |
+| `window.hljs` / `window.katex` 缺失（源码启动补载前） | 代码按纯文本、公式按原文显示；补载完成后经 `ready` 刷新 |
+| KaTeX `ParseError` 或其它异常 | 占位保留含分隔符的原文，不显示红色报错；缓存为失败，不再重复绘制 |
+| `\href`、`\url` 等受限命令（`trust: false`） | KaTeX 显示为红色命令名，不执行 |
+| `copy-text` 拒绝（空内容或超过 20 万字符） | 按钮显示「复制失败」 |
+| `markdown-syntax.mjs` 未先于 `markdown.js` 执行 | `createParser` 读取 `syntax.mathExtensions` 时抛错，整个 Markdown 模块不可用；不要把模块脚本改成 `async` 或挪到 `markdown.js` 之后 |
+
+### 5. Scenarios and Examples
+
+- Normal：回复中的 ```` ```ps1 ```` 代码块标题栏显示 `ps1`，PowerShell 高亮；`欧拉 \(e^{i\pi}+1=0\)` 为行内公式；切换深色主题后颜色立即变化。
+- Base：源码直接启动时应用目录下没有 `node_modules`，首屏为纯文本与公式原文，从仓根补载 marked、hljs（及语言文件）、katex 与 `katex.min.css` 后自动重渲染。
+- Incorrect use：`template.innerHTML = katex.renderToString(tex)`。CSP 拦截 style 属性，分式只有正常高度的一半。
+- Correct handling：在 `template.content` 的占位节点上 `katex.render(tex, scratch)`，再移入占位。
+- Incorrect use：段内也把 `\[…\]` 当公式，或块级正则允许跨空行。`参考文献 \[1\]` 会变成独占一行的公式，相隔几段的 `$$` 会配成一对。
+- Correct handling：段内只认 `$$…$$`，块级内容排除 `\n[ \t]*\n`。
+- Incorrect use：分享包装 `.tier3-share-piece` 不设 `min-width: 0`。宽代码块按最小内容宽度撑开回复网格，会话区整体横向溢出，`pre` 自身反而不能滚动。
+
+### 6. Tests Required
+
+- `testing/markdown.test.mjs`：注入真实 `hljs`（Main 方式注册两种语言）与共享模块。断言常用语言与 `ps1`、`bat` 有 `hljs-` 类，去标签后与原文一致；无语言、mermaid、缩进代码不高亮；超长代码按纯文本；同一输入两次输出相同；公式占位与转义；价格、代码中的 `$` 与段内 `\[1\]` 保持原样；相隔几段的 `$$` 不配对；300 个中间版本后稳定代码块只高亮 1 次。
+- `testing/conversation-tier3.test.mjs`：`conversationHtml` 的高亮类、内嵌 `light-dark()` 配色、`<math`、错误公式原文，且没有脚本、外链与字体。
+- Windows `verify-markdown-windows.mjs`：
+  - `window.hljs`、`window.katex`、`window.flowerMarkdownSyntax` 均已就绪；
+  - ts、python、json、bash、powershell、bat 共 6 种语言高亮；鼠标与键盘复制，剪贴板内容与原文一致；
+  - 流式输出时 `scrollLeft` 保持 200，会话区 `scrollTop` 不变；
+  - 积分公式高度大于 40px，`document.fonts.check("16px KaTeX_Main")` 为真，无外部请求；
+  - 深浅主题颜色不同；右栏 `.md` 预览正常；导出 HTML 含 `<math`；
+  - 复制为图片的画布文字不含「复制」，含列表内的代码原文；
+  - 窄窗下 `pre` 的 `scrollWidth` 大于 `clientWidth`。
