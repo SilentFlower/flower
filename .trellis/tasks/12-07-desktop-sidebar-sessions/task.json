@@ -1,0 +1,47 @@
+{
+  "id": "desktop-sidebar-sessions",
+  "name": "desktop-sidebar-sessions",
+  "title": "Desktop 侧栏会话管理：日期分组、归档与免打扰",
+  "description": "",
+  "status": "completed",
+  "dev_type": null,
+  "scope": null,
+  "package": "flower-desktop",
+  "priority": "P2",
+  "creator": "silentflower",
+  "assignee": "silentflower",
+  "createdAt": "2026-12-07",
+  "completedAt": "2026-12-08",
+  "closeout": {
+    "status": "closed",
+    "closedAt": "2026-12-08T04:18:02Z",
+    "blockers": []
+  },
+  "branch": null,
+  "base_branch": "main",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [],
+  "parent": "12-07-desktop-roadmap-s2",
+  "relatedFiles": [],
+  "notes": "",
+  "meta": {},
+  "progress": {
+    "updatedAt": "2026-12-08T04:18:02+00:00",
+    "completedSteps": [
+      "规划与 Brief",
+      "会话时间写入与回填",
+      "归档与免打扰的 Main 处理",
+      "渲染层日期分组与排序",
+      "归档与免打扰界面",
+      "Check-All 修复 CHK-001",
+      "Spec 更新",
+      "Windows 实机验收"
+    ],
+    "partialStep": null,
+    "nextStep": "路线图第二节四个子任务均已完成：父任务跨子任务验收与收尾",
+    "notes": ""
+  }
+}
