@@ -89,6 +89,26 @@
 	text-overflow: ellipsis;
 	white-space: nowrap;
 }
+/* 标题占满剩余宽度，静音图标、「已归档」与状态点靠右。 */
+.session-name {
+	flex: 1;
+	min-width: 0;
+}
+.session-archived {
+	flex: none;
+	color: var(--muted);
+	font-size: 11px;
+	font-weight: 500;
+}
+.session-row .sidebar-muted {
+	display: none;
+	width: 13px;
+	height: 13px;
+	color: var(--muted);
+}
+.managed-row[data-muted="true"] .sidebar-muted {
+	display: block;
+}
 .session-approval {
 	flex: none;
 	margin-inline-start: auto;

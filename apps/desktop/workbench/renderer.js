@@ -36,8 +36,12 @@ const workbench = by("workbench");
 const management = window.flowerManagement;
 const sidebarPreference = "flower.desktop.sidebar.collapsed";
 const sidebarViewPreference = "flower.desktop.sidebar.view";
+const sidebarSortPreference = "flower.desktop.sidebar.sort";
 const sidebarView = by("sidebar-view");
 let groupedByWorkspace = false;
+// 会话排序方式：最近活动或创建时间，两种视图共用。
+let sessionSort = "activity";
+const sortNames = { activity: "最近活动", created: "创建时间" };
 // 侧栏当前列出的工作区或会话数，决定「全部折叠」是否显示。
 let listedCount = 0;
 const searchBox = by("session-search-box");
@@ -51,12 +55,14 @@ const statusFilters = {
 	busy: (item) => item.busy,
 	waiting: (item) => item.awaitingWrite,
 	answering: (item) => item.awaitingAnswer,
+	archived: (item) => item.archived,
 };
 const statusOptions = [
 	{ value: "", label: "全部" },
 	{ value: "busy", label: "进行中" },
 	{ value: "waiting", label: "待批准" },
 	{ value: "answering", label: "待回答" },
+	{ value: "archived", label: "已归档" },
 ];
 const back = by("sidebar-back");
 const forward = by("sidebar-forward");
@@ -122,13 +128,21 @@ function openSidebarMenu(type, key, trigger) {
 		: state.sessions.find((entry) => entry.id === key);
 	if (!item) return;
 	const label = space ? item.workspace : item.title;
-	const members = state.sessions.filter((entry) => entry.workspaceId === key).length;
+	// 移除工作区会一并删除其中已归档的会话，成员数与 Main 的核对口径都包含它们。
+	const members = state.sessions.filter((entry) => entry.workspaceId === key);
+	const archived = members.filter((entry) => entry.archived).length;
 	const noun = space ? "工作区" : "会话";
 	const options = [
 		...(space ? [["create", "plus", "新建会话"]] : []),
 		["pin", "pin", item.pinned ? "取消置顶" : "置顶"],
 		["rename", "pencil", "重命名"],
-		...(space ? [] : [["ai-rename", "sparkle", "用 AI 重命名"]]),
+		...(space
+			? []
+			: [
+					["ai-rename", "sparkle", "用 AI 重命名"],
+					["mute", "mute", item.muted ? "取消免打扰" : "免打扰"],
+					["archive", "archive", item.archived ? "取消归档" : "归档"],
+				]),
 		["delete", "trash", space ? "移除工作区" : "删除会话"],
 	];
 	sidebarOptions.replaceChildren(
@@ -140,18 +154,24 @@ function openSidebarMenu(type, key, trigger) {
 					trigger.focus();
 					if (operation === "create") return action(() => goToConversation(() => ui.manageSidebar(type, key, operation)))();
 					if (operation === "pin") return action(() => ui.manageSidebar(type, key, operation, !item.pinned))();
+					if (operation === "mute") return action(() => ui.manageSidebar(type, key, operation, !item.muted))();
+					if (operation === "archive")
+						return action(async () => {
+							await ui.manageSidebar(type, key, operation, !item.archived);
+							if (!item.archived) toast(`已归档「${label}」，可在搜索的筛选条件中查看。`);
+						})();
 					if (operation === "ai-rename")
 						return action(async () => {
 							toast("正在用 AI 起名…");
 							toast(`已重命名为「${await ui.renameSessionWithAI(key)}」。`);
 						})();
-					sidebarEdit = { type, key, operation, members, trigger };
+					sidebarEdit = { type, key, operation, members: members.length, trigger };
 					const rename = operation === "rename";
 					by("sidebar-dialog-title").textContent = rename ? `重命名${noun}` : title;
 					by("sidebar-detail").textContent = rename
 						? ""
 						: space
-							? `从 Flower 移除「${label}」及其 ${members} 条会话。磁盘上的工作区文件会保留。`
+							? `从 Flower 移除「${label}」及其 ${members.length} 条会话${archived ? `（含 ${archived} 条已归档）` : ""}。磁盘上的工作区文件会保留。`
 							: `将删除「${label}」的聊天记录和附件副本，删除后无法恢复。`;
 					const field = by("sidebar-name");
 					field.hidden = field.disabled = !rename;
@@ -787,6 +807,8 @@ function matchingSessions(query, hits) {
 		(item) =>
 			(!workspaceId || item.workspaceId === workspaceId) &&
 			(!status || statusFilters[status](item)) &&
+			// 已归档会话只在「已归档」筛选或搜索时列出，搜索结果上标明已归档。
+			(!item.archived || status === "archived" || Boolean(query)) &&
 			(!query ||
 				hits?.has(item.id) ||
 				[
@@ -862,7 +884,9 @@ function renderSessions() {
 	const pinnedFirst = (a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned));
 	// 只采用与当前输入一致的正文结果，避免显示上一次查询的片段。
 	const hits = query && bodyQuery.toLocaleLowerCase() === query ? bodyHits : undefined;
-	const items = matchingSessions(query, hits).slice().sort(pinnedFirst);
+	const items = agentUI
+		.arrangeSessions(matchingSessions(query, hits), sessionSort, Date.now())
+		.map(({ item, section }) => ({ ...item, section }));
 	const matches = new Set(items.map((item) => item.workspaceId));
 	const spaces = (state?.workspaces ?? [])
 		.filter(
@@ -883,6 +907,7 @@ function renderSessions() {
 		spaces,
 		query: searchKey,
 		snippets: hits,
+		sections: !groupedByWorkspace,
 	});
 	listedCount = count;
 	syncSessionTools();
@@ -891,7 +916,11 @@ function renderSessions() {
 	by("session-search-hint").hidden = [...query].length !== 1;
 	const empty = by("session-list-empty");
 	empty.hidden = !state?.ready || Boolean(searchKey) || Boolean(count);
-	empty.textContent = groupedByWorkspace ? "暂无工作区" : "暂无会话";
+	empty.textContent = groupedByWorkspace
+		? "暂无工作区"
+		: state?.sessions.some(({ archived }) => archived)
+			? "暂无会话。已归档的会话可在搜索的筛选条件中查看。"
+			: "暂无会话";
 	filterButton.toggleAttribute("data-active", filtered);
 	filterButton.setAttribute("aria-label", filtered ? "搜索条件，已启用筛选" : "搜索条件");
 }
@@ -966,8 +995,54 @@ function showSearch(open) {
 	renderSessions();
 }
 
+/** 切换会话排序方式并同步排序按钮。@param {"activity" | "created"} sort 排序方式 @returns {void} */
+function setSessionSort(sort) {
+	sessionSort = sort;
+	const sortButton = by("sessions-sort");
+	sortButton.title = `排序：${sortNames[sort]}`;
+	sortButton.setAttribute("aria-label", sortButton.title);
+	renderSessions();
+}
+by("sessions-sort").addEventListener("click", (event) => {
+	const trigger = event.currentTarget;
+	sidebarOptions.replaceChildren(
+		...Object.entries(sortNames).map(([value, name]) => {
+			const control = flowerUI.button(
+				"",
+				() => {
+					sidebarOptions.hidePopover();
+					trigger.focus();
+					setSessionSort(value);
+					try {
+						window.localStorage.setItem(sidebarSortPreference, value);
+					} catch {
+						// 仅保留当前窗口的排序方式。
+					}
+				},
+				"sidebar-menu-item",
+			);
+			control.setAttribute("role", "menuitemradio");
+			control.setAttribute("aria-checked", String(value === sessionSort));
+			control.append(flowerUI.icon("check"), document.createTextNode(`按${name}`));
+			return control;
+		}),
+	);
+	showMenu(sidebarOptions, trigger);
+});
+/** 每到本机零点后重绘一次，应用跨天开着时「今天」「昨天」分组随之更新。@returns {void} */
+function scheduleDayChange() {
+	const next = new Date();
+	next.setHours(24, 0, 1, 0);
+	setTimeout(() => {
+		renderSessions();
+		scheduleDayChange();
+	}, next.getTime() - Date.now());
+}
+scheduleDayChange();
+
 try {
 	collapseSidebar(window.localStorage.getItem(sidebarPreference) === "true");
+	setSessionSort(window.localStorage.getItem(sidebarSortPreference) === "created" ? "created" : "activity");
 	setSidebarView(window.localStorage.getItem(sidebarViewPreference) === "workspace");
 } catch {
 	// 使用初始视图，本机偏好不可用时仍允许切换。

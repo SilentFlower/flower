@@ -110,6 +110,9 @@
 		<symbol id="icon-table" viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="14" rx="2"/><path d="M4 10h16m-16 5h16m-10-10v14"/></symbol>
 		<symbol id="icon-tool" viewBox="0 0 24 24"><rect x="3" y="7" width="18" height="13" rx="2"/><path d="M8 7V5a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2M3 12h18m-11 0v2h4v-2"/></symbol>
 		<symbol id="icon-report" viewBox="0 0 24 24"><path d="M6 3h8l4 4v14H6zM14 3v5h4M9 12h6m-6 4h6"/></symbol>
+		<symbol id="icon-sort" viewBox="0 0 24 24"><path d="M7 4v16m-3-3 3 3 3-3M14 6h6m-6 6h4m-4 6h2"/></symbol>
+		<symbol id="icon-archive" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="5" rx="1"/><path d="M5 9v10a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V9M10 13h4"/></symbol>
+		<symbol id="icon-mute" viewBox="0 0 24 24"><path d="M9 4.6A6 6 0 0 1 18 10v3.5l1.5 2.5M6.3 6.6A6 6 0 0 0 6 8.5V13l-2 3h12M10 19a2 2 0 0 0 4 0M4 4l16 16"/></symbol>
 	</svg>
 	<main id="workbench" class="workbench" data-home="true">
 		<aside class="sidebar" aria-label="工作区与会话">
@@ -160,6 +163,7 @@
 					<nav class="session-list" aria-labelledby="sessions-title">
 						<div class="session-list-head">
 							<h2 id="sessions-title">会话</h2>
+							<button type="button" class="button icon-button session-list-tool" id="sessions-sort" aria-label="排序：最近活动" title="排序：最近活动" aria-haspopup="menu"><svg class="icon" aria-hidden="true"><use href="#icon-sort"/></svg></button>
 							<button type="button" class="button icon-button session-list-tool" id="sessions-locate" aria-label="定位当前会话" title="定位当前会话"><svg class="icon" aria-hidden="true"><use href="#icon-locate"/></svg></button>
 							<button type="button" class="button icon-button session-list-tool" id="sessions-collapse" aria-label="全部折叠" title="全部折叠" hidden><svg class="icon" aria-hidden="true"><use href="#icon-collapse-all"/></svg></button>
 						</div>

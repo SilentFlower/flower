@@ -75,6 +75,7 @@ import { createRuntimeHost } from "./runtime-host.mjs";
 import { createSessionQueue, storedQueue } from "./session-queue.mjs";
 import { copySessionPrefix, planSessionRevision, revisionPaths } from "./session-revision.mjs";
 import { interruptedTurns, searchableTurns, searchSnippets } from "./session-search.mjs";
+import { reconcileTimes, requestSpan } from "./session-times.mjs";
 import { conversationContext, firstMessageContext, generateTitle, placeholderTitle } from "./session-title.mjs";
 import { commandTimeouts, createShellRunner } from "./shell-runner.mjs";
 import { readJson, writeJson } from "./storage.mjs";
@@ -420,7 +421,7 @@ export function launchWorkbench() {
 			interrupted: interruptedDismissed
 				? []
 				: workbench.sessions
-						.filter(({ id }) => interrupted.has(id) && !sessionBusy(id))
+						.filter(({ id, archived }) => interrupted.has(id) && !archived && !sessionBusy(id))
 						.map(({ id, title }) => ({ id, title })),
 			sideChats: workbench.sideChats.map(({ id, parent, turns }) => ({ id, parent, turns, busy: sessionBusy(id) })),
 			gatewayError: workbenchError || gatewayError,
@@ -432,7 +433,11 @@ export function launchWorkbench() {
 			})),
 			sessions: workbench.sessions.map((owner) => ({
 				...sessionView(owner),
+				...(owner.createdAt && { createdAt: owner.createdAt }),
+				...(owner.activeAt && { activeAt: owner.activeAt }),
 				pinned: owner.pinned === true,
+				archived: owner.archived === true,
+				muted: owner.muted === true,
 				awaitingWrite: waitingSessions.has(owner.id),
 				awaitingAnswer: questionSessions.has(owner.id),
 				busy: sessionBusy(owner.id),
@@ -542,10 +547,19 @@ export function launchWorkbench() {
 		void automation.load().catch(() => {});
 		automationTimer = setInterval(() => void automation.tick().catch(() => {}), 10_000).unref();
 		announce();
-		// 工作台就绪后在后台扫描记录文件；处理器等待的初始化不包含这一步，不拖慢首次交互。
+		// 工作台就绪后在后台扫描记录文件：识别中断，并按请求时间回填升级前会话的时间、补回未及保存的最近活动。
+		// 处理器等待的初始化不包含这一步，不拖慢首次交互。
 		void (async () => {
-			for (const { id } of [...workbench.sessions]) if (interruptedTurns(await indexedTurns(id))) interrupted.add(id);
-			if (interrupted.size) announce();
+			let timed = false;
+			for (const owner of [...workbench.sessions]) {
+				const { turns, span } = await indexedSession(owner.id);
+				if (interruptedTurns(turns)) interrupted.add(owner.id);
+				// 扫描期间会话可能已被删除，只改仍在列表中的条目。
+				if (workbench.sessions.includes(owner) && reconcileTimes(owner, span)) timed = true;
+			}
+			// 保存失败时仍按内存中的时间显示，下次启动再回填。
+			if (timed) await record().catch(() => announce());
+			else if (interrupted.size) announce();
 		})().catch(() => {});
 	}
 
@@ -559,7 +573,7 @@ export function launchWorkbench() {
 		const info = await stat(file).catch(() => undefined);
 		if (!info) {
 			bodyIndex.delete(id);
-			return { turns: [], tasks: [], subagents: [] };
+			return { turns: [], tasks: [], subagents: [], span: {} };
 		}
 		const cached = bodyIndex.get(id);
 		if (cached?.mtimeMs === info.mtimeMs && cached.size === info.size) return cached;
@@ -570,6 +584,7 @@ export function launchWorkbench() {
 			turns: searchableTurns(snapshot),
 			tasks: summarizeBackground(snapshot),
 			subagents: summarizeSubagents(snapshot),
+			span: requestSpan(snapshot),
 		};
 		bodyIndex.set(id, entry);
 		return entry;
@@ -581,8 +596,9 @@ export function launchWorkbench() {
 
 	async function backgroundRows() {
 		const activeSessions = new Set([...activeRequests.values()].map(({ session, parent }) => parent ?? session));
+		// 已归档会话不在右栏列出；归档前已确认它没有运行中的任务与后台命令。
 		const owners = workbench.sessions.filter(
-			(owner, index) => index < 60 || activeSessions.has(owner.id) || storedQueue(owner).length,
+			(owner, index) => !owner.archived && (index < 60 || activeSessions.has(owner.id) || storedQueue(owner).length),
 		);
 		const awaiting = new Set([...approvals.values()].map(({ prompt }) => prompt.requestId));
 		const activeChildren = new Set(
@@ -640,6 +656,7 @@ export function launchWorkbench() {
 		const manual = rows.filter((row) => !automatic.has(row.session));
 		for (const run of automatic.values()) {
 			const owner = workbench.sessions.find(({ id }) => id === run.id);
+			if (owner?.archived) continue;
 			const space = workbench.workspaces.find(({ workspace }) => workspace.id === run.workspaceId);
 			const result = rows.find((row) => row.session === run.id && (!run.request || row.id === run.request));
 			manual.push({
@@ -665,7 +682,7 @@ export function launchWorkbench() {
 		// 后台命令在 Main 的注册表中，会话离开后仍可从右栏找到并停止。
 		for (const job of shells.rows()) {
 			const owner = workbench.sessions.find(({ id }) => id === job.session);
-			if (!owner) continue;
+			if (!owner || owner.archived) continue;
 			const display = sessionView(owner);
 			manual.push({
 				...job,
@@ -1117,7 +1134,7 @@ export function launchWorkbench() {
 	}
 
 	/**
-	 * 任务进入终态后标记未读并提醒。用户主动取消或拒绝授权的任务不提醒。
+	 * 任务进入终态后标记未读并提醒。用户主动取消或拒绝授权的任务不提醒；免打扰会话只标记未读。
 	 * @param {string} session 会话 ID
 	 * @param {object} event 终态事件
 	 * @returns {void}
@@ -1125,14 +1142,15 @@ export function launchWorkbench() {
 	function noticeTerminal(session, event) {
 		const viewing = session === workbench.selected && Boolean(window?.isFocused());
 		const mark = attention.terminal(session, event.status, viewing);
-		if (!mark) return;
+		// 免打扰只静音完成与失败提醒，侧栏未读照常标记。
+		if (!mark || muted(session)) return;
 		const reason = event.failure?.message?.split(/(?<=[。！？])/)[0];
 		remind(session, mark === "done" ? "任务已完成" : `任务未完成${reason ? `：${reason}` : ""}`);
 	}
 
 	/**
 	 * 子代理在父会话空闲时结束：父会话标未读并提醒，结果在下次发消息时交给 Flower。
-	 * 父会话仍在运行时由其本轮收回结果，不另提醒；用户主动停止的不提醒。
+	 * 父会话仍在运行时由其本轮收回结果，不另提醒；用户主动停止的不提醒；父会话免打扰时只标记未读。
 	 * @param {string} parent 父会话 ID
 	 * @param {object} event 子会话终态事件
 	 * @returns {void}
@@ -1142,9 +1160,14 @@ export function launchWorkbench() {
 		if ([...activeRequests.values()].some(({ session }) => session === parent)) return;
 		const viewing = parent === workbench.selected && Boolean(window?.isFocused());
 		const mark = attention.terminal(parent, event.status, viewing);
-		if (!mark) return;
+		if (!mark || muted(parent)) return;
 		const reason = event.failure?.message?.split(/(?<=[。！？])/)[0];
 		remind(parent, mark === "done" ? "子代理已完成" : `子代理未完成${reason ? `：${reason}` : ""}`);
+	}
+
+	/** 会话是否开启了免打扰。@param {string} id 会话 ID @returns {boolean} 开启时为 true */
+	function muted(id) {
+		return workbench.sessions.some((entry) => entry.id === id && entry.muted);
 	}
 
 	function prepare() {
@@ -1188,6 +1211,8 @@ export function launchWorkbench() {
 				if (type === "terminal" && parent) noticeSubagent(parent, event);
 				if (type === "terminal" && parent && retiredSubagents.has(parent) && !subagentsBusy(parent))
 					retireSubagents(instance, parent);
+				// 新请求被接受与进入终态计为主会话的最近活动；侧边追问不在会话列表中，由 touchSession 跳过。
+				if (!parent && (added || type === "terminal")) touchSession(session, added);
 				// 侧边追问在右栏中进行，不单独提醒。
 				if (type === "terminal" && !parent && workbench.sessions.some(({ id }) => id === session))
 					noticeTerminal(session, event);
@@ -1806,12 +1831,34 @@ export function launchWorkbench() {
 		return id;
 	}
 
+	/**
+	 * 把会话登记进侧栏，记下创建时间作为初始的最近活动；工作区尚未登记时一并登记。
+	 * @param {object} owner 会话条目
+	 * @returns {void}
+	 */
 	function addAcceptedSession(owner) {
 		if (!workbench.workspaces.some((item) => item.workspace.id === owner.workspace.id)) {
 			const { workspace } = owner;
 			workbench.workspaces.unshift({ workspace, title: workspace.name });
 		}
+		owner.createdAt ??= Date.now();
+		owner.activeAt = Math.max(owner.activeAt ?? 0, owner.createdAt);
 		workbench.sessions.unshift(owner);
+	}
+
+	/**
+	 * 主会话的请求被运行时接受或进入终态时记下最近活动；新请求被接受时取消归档。
+	 * 与审批记住规则一样即时保存，不排进串行队列；未能保存的时间在下次启动时按记录文件补回。
+	 * @param {string} id 会话 ID
+	 * @param {boolean} accepted 是否为新接受的请求
+	 * @returns {void}
+	 */
+	function touchSession(id, accepted) {
+		const owner = workbench.sessions.find((entry) => entry.id === id);
+		if (!owner) return;
+		owner.activeAt = Math.max(owner.activeAt ?? 0, Date.now());
+		if (accepted) delete owner.archived;
+		void record().catch(() => {});
 	}
 
 	function promoteDraft(owner, input) {
@@ -1905,7 +1952,26 @@ export function launchWorkbench() {
 			// 停止等待后仍有子代理运行的父会话，删除保存成功后才登记回收，保存失败回滚时不误删。
 			const lingering = new Map();
 			if (operation === "pin" && typeof value === "boolean") item.pinned = value;
-			else if (operation === "rename" && typeof value === "string" && value.trim() && value.trim().length <= 120) {
+			else if (operation === "mute" && !space && typeof value === "boolean") {
+				if (value) item.muted = true;
+				else delete item.muted;
+			} else if (operation === "archive" && !space && typeof value === "boolean") {
+				if (value) {
+					if (sessionBusy(id) || storedQueue(item).length) throw new Error("请先结束此会话正在运行或排队的任务。");
+					if (subagentsBusy(id)) throw new Error("请先停止或等待此会话的子代理结束。");
+					// 归档后右栏不再列出此会话，仍在运行的后台命令就无处可停。
+					if (shells.rows().some((job) => job.session === id && job.status === "running"))
+						throw new Error("请先停止此会话的后台命令。");
+					item.archived = true;
+					// 与删除相同，改选同工作区的其他会话，但跳过已归档的。
+					if (workbench.selected === id)
+						selectWorkspaceSession(
+							workbench.sessions.find((entry) => !entry.archived && entry.workspace.id === item.workspace.id)?.id ??
+								workbench.sessions.find((entry) => !entry.archived)?.id ??
+								"",
+						);
+				} else delete item.archived;
+			} else if (operation === "rename" && typeof value === "string" && value.trim() && value.trim().length <= 120) {
 				item.title = value.trim();
 				// 手动起的名不再被首条消息的自动命名覆盖。
 				delete item.titlePending;
@@ -2741,7 +2807,7 @@ export function launchWorkbench() {
 				const title = owner.title;
 				if (mode === "rewind") owner.title = `${Array.from(title).slice(0, 48).join("")} · 回退前`;
 				const suffix = mode === "edit" ? " · 编辑重发" : " · 分叉";
-				workbench.sessions.unshift({
+				addAcceptedSession({
 					id: nextId,
 					workspace: owner.workspace,
 					writeMode: owner.writeMode,

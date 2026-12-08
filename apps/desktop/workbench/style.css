@@ -876,6 +876,16 @@ summary:focus-visible {
 	flex: 1;
 	margin-block: 0;
 }
+/* 平铺视图的日期分组标题，只做分隔，不可折叠。 */
+.session-section {
+	margin: 10px 9px 3px;
+	color: var(--muted);
+	font-size: 11px;
+	font-weight: 500;
+}
+.session-section:first-child {
+	margin-top: 0;
+}
 .button.session-list-tool {
 	width: 24px;
 	min-height: 24px;
@@ -2042,6 +2052,10 @@ summary:focus-visible {
 	justify-content: flex-start;
 	padding: 5px 9px;
 	font-size: 13px;
+}
+/* 排序菜单只在选中项前显示勾。 */
+.sidebar-menu-item[aria-checked="false"] .icon {
+	visibility: hidden;
 }
 .sidebar-menu-item[data-operation="delete"] {
 	color: var(--danger);

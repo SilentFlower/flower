@@ -95,8 +95,41 @@ window.agentUI = (() => {
 	}
 
 	/** 按平铺或工作区组织会话，复用可聚焦的会话行。@param {HTMLElement} root 列表 @param {Function} select 选择会话 @param {Function} openMenu 打开所选行的操作菜单 @param {(id: string, requestId: string) => void} [openHit] 打开正文命中的那一轮 @returns {Function} 更新列表 */
+	/**
+	 * 侧栏会话的排序与日期分组：置顶在前单独成组，其余按所选时间从新到旧，并按本机日历日分为今天、昨天、近 7 天、更早。
+	 * 时间缺失的会话排在最后；时间相同时保持传入顺序。
+	 * @param {object[]} items 会话（含 pinned、createdAt、activeAt）
+	 * @param {"activity" | "created"} sort 排序方式
+	 * @param {number} now 当前时刻
+	 * @returns {{item: object, section: string}[]} 排好序的会话及其分组名
+	 */
+	function arrangeSessions(items, sort, now) {
+		const time = (item) => (sort === "created" ? item.createdAt : (item.activeAt ?? item.createdAt)) ?? 0;
+		// 按本机年月日换算成日序号再相减，夏令时切换日也不会错组。
+		const day = (moment) => {
+			const date = new Date(moment);
+			return Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()) / 86400000;
+		};
+		const today = day(now);
+		const section = (item) => {
+			if (item.pinned) return "置顶";
+			const moment = time(item);
+			if (!moment) return "更早";
+			// 时钟回拨导致的未来时刻也归入今天。
+			const ago = today - day(moment);
+			return ago <= 0 ? "今天" : ago === 1 ? "昨天" : ago < 7 ? "近 7 天" : "更早";
+		};
+		return items
+			.map((item) => ({ item, section: section(item) }))
+			.sort((a, b) => Number(Boolean(b.item.pinned)) - Number(Boolean(a.item.pinned)) || time(b.item) - time(a.item));
+	}
+
 	function sessionList(root, select, openMenu, openHit) {
 		const nodes = new Map();
+		// 会话行内需要更新的元素：标题、「已归档」标记、状态点与待处理徽标。
+		const parts = new Map();
+		// 平铺视图的日期分组标题，按分组名复用。
+		const headings = new Map();
 		// 正文搜索的命中片段，显示在会话行下方。
 		const hitNodes = new Map();
 
@@ -204,7 +237,7 @@ window.agentUI = (() => {
 		/** 按当前搜索态取折叠集合。@returns {Set<string>} 折叠的工作区 */
 		const foldSet = () => (query ? searchCollapsed : collapsed);
 
-		const render = (items, { active, grouped, spaces, query: nextQuery, snippets }) => {
+		const render = (items, { active, grouped, spaces, query: nextQuery, snippets, sections }) => {
 			// 搜索自动展开结果，清除查询后恢复原来的折叠状态。
 			if (query !== nextQuery) searchCollapsed.clear();
 			query = nextQuery;
@@ -213,35 +246,60 @@ window.agentUI = (() => {
 				if (live.has(id)) continue;
 				control.remove();
 				nodes.delete(id);
+				parts.delete(id);
 			}
 			for (const id of hitNodes.keys()) if (!live.has(id) || !snippets?.has(id)) hits(id);
-			const rows = items.map(({ id, title, awaitingWrite, awaitingAnswer, pinned, indicator }) => {
+			const rows = items.map(({ id, title, awaitingWrite, awaitingAnswer, pinned, indicator, archived, muted }) => {
 				if (!nodes.has(id)) {
 					const control = button("", () => select(id), "session-row");
-					control.append(
-						element("span"),
-						element("span", "session-indicator"),
-						element("span", "session-approval", "待批准"),
-					);
+					const quiet = icon("mute");
+					quiet.classList.add("sidebar-muted");
+					const part = {
+						name: element("span", "session-name"),
+						tag: element("span", "session-archived"),
+						dot: element("span", "session-indicator"),
+						badge: element("span", "session-approval", "待批准"),
+					};
+					control.append(part.name, part.tag, quiet, part.dot, part.badge);
 					nodes.set(id, managedRow(control, "session", id));
+					parts.set(id, part);
 				}
 				const row = nodes.get(id);
+				const { name, tag, dot, badge } = parts.get(id);
 				row.dataset.pinned = String(Boolean(pinned));
+				row.dataset.muted = String(Boolean(muted));
 				row.lastElementChild.setAttribute("aria-label", `会话操作：${title}`);
 				const control = row.firstElementChild;
-				control.firstElementChild.textContent = title;
+				name.textContent = title;
+				// 标记只在已归档时带文字，避免隐藏的文字混进行内容。
+				tag.hidden = !archived;
+				tag.textContent = archived ? "已归档" : "";
 				const label = awaitingWrite ? "approval" : awaitingAnswer ? "answer" : indicator;
-				control.lastElementChild.hidden = !needsUser(label);
-				control.lastElementChild.textContent = needsUser(label) ? indicators[label] : "";
-				showIndicator(control.children[1], label);
+				badge.hidden = !needsUser(label);
+				badge.textContent = needsUser(label) ? indicators[label] : "";
+				showIndicator(dot, label);
 				control.title = title;
 				control.setAttribute("aria-current", String(id === active));
-				control.setAttribute("aria-label", label ? `${title}，${indicators[label]}` : title);
+				control.setAttribute(
+					"aria-label",
+					[title, label && indicators[label], muted && "免打扰", archived && "已归档"].filter(Boolean).join("，"),
+				);
 				const hit = hits(id, snippets?.get(id));
 				return hit ? [row, hit] : [row];
 			});
 			if (!grouped) {
-				orderChildren(root, rows.flat());
+				// 日期标题插在每组第一行之前；分组名随会话传入，与行一同排列。
+				const children = [];
+				const shown = new Set();
+				for (const [index, item] of items.entries()) {
+					if (sections && !shown.has(item.section)) {
+						shown.add(item.section);
+						if (!headings.has(item.section)) headings.set(item.section, element("h3", "session-section", item.section));
+						children.push(headings.get(item.section));
+					}
+					children.push(...rows[index]);
+				}
+				orderChildren(root, children);
 				groups.clear();
 				return;
 			}
@@ -1733,6 +1791,7 @@ window.agentUI = (() => {
 	}
 
 	return {
+		arrangeSessions,
 		sessionList,
 		bindComposer,
 		thread,

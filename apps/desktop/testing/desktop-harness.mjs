@@ -37,6 +37,10 @@ export async function launchDesktop(root, { version = "test", safeStorage = {} }
 	const proxies = [];
 	// shell.openPath 打开过的路径。
 	const openedPaths = [];
+	// 窗口失焦时 Main 发出的系统通知与任务栏闪烁。窗口缺省聚焦，此时 Main 不提醒。
+	const notices = [];
+	const flashes = [];
+	let focused = true;
 	let sender;
 	let mainWindow;
 	let selectedPath;
@@ -74,7 +78,10 @@ export async function launchDesktop(root, { version = "test", safeStorage = {} }
 				session: { setPermissionRequestHandler() {} },
 			});
 			isDestroyed = () => false;
-			isFocused = () => true;
+			isFocused = () => focused;
+			flashFrame(value) {
+				flashes.push(value);
+			}
 			isMaximized = () => false;
 			isFullScreen = () => false;
 			getMinimumSize = () => [640, 560];
@@ -117,7 +124,17 @@ export async function launchDesktop(root, { version = "test", safeStorage = {} }
 			showSaveDialog: async () => ({ canceled: !savePath, filePath: savePath }),
 		},
 		Menu: { setApplicationMenu() {}, buildFromTemplate: () => ({ popup() {} }) },
-		Notification: { isSupported: () => false },
+		// 只在测试让窗口失焦后可用，聚焦时的行为与原先「不支持通知」一致。
+		Notification: class extends EventEmitter {
+			static isSupported = () => !focused;
+			constructor({ title, body }) {
+				super();
+				Object.assign(this, { title, body });
+			}
+			show() {
+				notices.push({ title: this.title, body: this.body });
+			}
+		},
 		nativeImage: {
 			createFromBuffer: (buffer) => ({ isEmpty: () => !buffer.length, toPNG: () => Buffer.from(buffer) }),
 		},
@@ -208,6 +225,16 @@ export async function launchDesktop(root, { version = "test", safeStorage = {} }
 			clipboardItems = bytes ? [new FixtureClipboardItem({ "image/png": new Blob([bytes], { type: "image/png" }) })] : [];
 		},
 		prompts,
+		notices,
+		flashes,
+		/**
+		 * 设置窗口是否在前台。失焦后 Main 的提醒会闪烁任务栏并发出系统通知，分别记入 flashes 与 notices。
+		 * @param {boolean} value 是否聚焦
+		 * @returns {void}
+		 */
+		focus(value) {
+			focused = value;
+		},
 		confirm(response) {
 			dialogAnswer = response;
 		},
