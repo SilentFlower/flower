@@ -1,0 +1,73 @@
+{
+  "id": "desktop-roadmap-s2",
+  "name": "desktop-roadmap-s2",
+  "title": "Desktop 路线图第二节：可靠性与体验小项",
+  "description": "代码块高亮与复制、Mermaid/KaTeX、快捷键、重新回答、自动重试退避与系统代理、日志诊断与压缩阈值、侧栏日期分组与会话归档",
+  "status": "completed",
+  "dev_type": null,
+  "scope": null,
+  "package": "flower-desktop",
+  "priority": "P2",
+  "creator": "silentflower",
+  "assignee": "silentflower",
+  "createdAt": "2026-12-07",
+  "completedAt": "2026-12-08",
+  "closeout": {
+    "status": "closed",
+    "closedAt": "2026-12-08T04:42:50Z",
+    "blockers": []
+  },
+  "branch": null,
+  "base_branch": "main",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [
+    "12-07-desktop-reliability-diagnostics",
+    "12-07-desktop-code-rendering",
+    "12-07-desktop-regenerate-shortcuts",
+    "12-07-desktop-sidebar-sessions"
+  ],
+  "parent": null,
+  "relatedFiles": [],
+  "notes": "",
+  "meta": {
+    "intentRouting": {
+      "autoCreated": true,
+      "createdAt": "2026-12-07T07:24:40Z",
+      "contextKey": "claude_118193fb-7090-44e5-982d-e760e4e6d654",
+      "implementationStarted": false,
+      "baseline": {
+        "head": "000d1e2c1e01b7cbfdb14969f4815b071ccd3fa8",
+        "status": [],
+        "repositories": [
+          {
+            "root": ".",
+            "head": "000d1e2c1e01b7cbfdb14969f4815b071ccd3fa8",
+            "status": [],
+            "worktreeDiffSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "indexDiffSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "untracked": [],
+            "conflicts": [],
+            "integration": [],
+            "fingerprint": "4872c22812a6c6ee4b8da218434128f307fae94792bbd145c01871665b02de1b"
+          }
+        ],
+        "fingerprint": "c952900e6006204f030c4c29f2484f8290132999d07907f4a71bacd4d77946bf"
+      }
+    }
+  },
+  "progress": {
+    "updatedAt": "2026-12-08T04:42:49+00:00",
+    "completedSteps": [
+      "四个子任务完成并推送",
+      "交付对照",
+      "跨子任务验收",
+      "轻量 Check-All"
+    ],
+    "partialStep": null,
+    "nextStep": "路线图第二节已收尾，Mermaid 暂缓待以后单独评估",
+    "notes": ""
+  }
+}
