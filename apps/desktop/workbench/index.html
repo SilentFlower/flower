@@ -50,6 +50,7 @@
 	<script src="./ui/turn-changes.js" defer></script>
 	<script src="./ui/subagents.js" defer></script>
 	<script src="./ui/conversation-actions.js" defer></script>
+	<script src="./ui/shortcuts.js" defer></script>
 	<script src="./renderer.js" defer></script>
 </head>
 <body>
@@ -81,6 +82,7 @@
 		<symbol id="icon-check" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></symbol>
 		<symbol id="icon-stop" viewBox="0 0 24 24"><rect x="6.5" y="6.5" width="11" height="11" rx="2"/></symbol>
 		<symbol id="icon-reset" viewBox="0 0 24 24"><path d="M4 5v5h5M4.4 10a8 8 0 1 1 .3 5"/></symbol>
+		<symbol id="icon-keyboard" viewBox="0 0 24 24"><rect x="3" y="6" width="18" height="12" rx="2"/><path d="M7 10h.01M11 10h.01M15 10h.01M7 14h10"/></symbol>
 		<symbol id="icon-eye" viewBox="0 0 24 24"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="2.7"/></symbol>
 		<symbol id="icon-ask" viewBox="0 0 24 24"><path d="M20 13.5a3 3 0 0 1-3 3H9l-5 4v-14a3 3 0 0 1 3-3h10a3 3 0 0 1 3 3zM9.8 8.3a2.2 2.2 0 1 1 3.6 1.7c-.9.6-1.4 1-1.4 2M12 14h.01"/></symbol>
 		<symbol id="icon-clip" viewBox="0 0 24 24"><path d="m8 13 6.6-6.6a2.1 2.1 0 0 1 3 3l-8 8a3.6 3.6 0 0 1-5.1-5.1l9-9"/></symbol>
@@ -132,11 +134,11 @@
 					</section>
 					<div class="sidebar-actions">
 						<button class="button workspace-choice" id="workspace" type="button" disabled><svg class="icon" aria-hidden="true"><use href="#icon-folder"/></svg><span id="workspace-label">选择工作区</span><small id="workspace-hint" hidden>点击切换</small></button>
-						<button class="button" id="session-search-toggle" type="button" aria-controls="session-search-box" aria-keyshortcuts="Control+K Meta+K"><svg class="icon" aria-hidden="true"><use href="#icon-search"/></svg>搜索</button>
+						<button class="button" id="session-search-toggle" type="button" aria-controls="session-search-box"><svg class="icon" aria-hidden="true"><use href="#icon-search"/></svg>搜索</button>
 						<div class="session-search" id="session-search-box" hidden>
 							<svg class="icon" aria-hidden="true"><use href="#icon-search"/></svg>
 							<label class="sr-only" for="session-search">按名称、工作区或对话内容搜索会话</label>
-							<input id="session-search" type="search" maxlength="180" placeholder="搜索标题或内容…" autocomplete="off" aria-keyshortcuts="Control+K Meta+K">
+							<input id="session-search" type="search" maxlength="180" placeholder="搜索标题或内容…" autocomplete="off">
 							<button class="button icon-button" id="session-filter-open" type="button" aria-label="搜索条件" title="搜索条件" aria-haspopup="dialog" popovertarget="session-filter"><svg class="icon" aria-hidden="true"><use href="#icon-filter"/></svg></button>
 						</div>
 					</div>
@@ -365,6 +367,7 @@
 						<button type="button" class="button" data-setting="permissions" id="settings-permissions" aria-controls="permission-settings"><svg class="icon" aria-hidden="true"><use href="#icon-shield"/></svg>权限规则</button>
 						<button type="button" class="button" data-setting="update" id="settings-update" aria-controls="desktop-update"><svg class="icon" aria-hidden="true"><use href="#icon-up"/></svg>应用更新</button>
 						<button type="button" class="button" data-setting="diagnostics" id="settings-diagnostics" aria-controls="diagnostics-settings"><svg class="icon" aria-hidden="true"><use href="#icon-report"/></svg>诊断</button>
+						<button type="button" class="button" data-setting="shortcuts" id="settings-shortcuts" aria-controls="shortcut-settings"><svg class="icon" aria-hidden="true"><use href="#icon-keyboard"/></svg>快捷键</button>
 					</nav>
 					<div class="settings-content">
 						<section class="management-pane" id="model-dialog" hidden aria-labelledby="model-title">
@@ -598,6 +601,17 @@
 								</section>
 							</div>
 						</section>
+						<section class="management-pane" id="shortcut-settings" hidden aria-labelledby="shortcut-settings-title">
+							<header class="settings-heading tool-settings-heading">
+								<h2 id="shortcut-settings-title" tabindex="-1">快捷键</h2>
+							</header>
+							<div class="settings-scroll">
+								<section class="tool-settings-block" aria-label="快捷键清单">
+									<p class="model-help">焦点在输入框中同样可用；焦点在右栏终端或内置浏览器时，按键交给它们。</p>
+									<div id="shortcut-settings-list"></div>
+								</section>
+							</div>
+						</section>
 					</div>
 				</div>
 				<section id="automation-settings" hidden class="management-pane" aria-labelledby="automation-heading">
@@ -736,6 +750,15 @@ description: 汇总本周进展与下周计划
 		<div class="theme-select" id="session-status-select"></div>
 		<div class="theme-select" id="session-workspace-select"></div>
 	</div>
+	<dialog id="shortcut-dialog" class="flower-settings tier3-dialog" aria-labelledby="shortcut-title">
+		<form method="dialog">
+			<header class="tier3-heading"><h2 id="shortcut-title">快捷键</h2><p>焦点在输入框中同样可用；焦点在右栏终端或内置浏览器时，按键交给它们。</p></header>
+			<div class="tier3-scroll" id="shortcut-dialog-list"></div>
+			<footer class="settings-actions">
+				<button type="submit" class="button secondary" value="close">关闭</button>
+			</footer>
+		</form>
+	</dialog>
 	<dialog id="update-notes-dialog" class="flower-settings tier3-dialog" aria-labelledby="update-notes-title">
 		<form method="dialog">
 			<header class="tier3-heading"><h2 id="update-notes-title"></h2><p id="update-notes-meta"></p></header>

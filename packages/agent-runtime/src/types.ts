@@ -458,6 +458,15 @@ export interface SubjectRuntime {
 	compact(sessionId: string, signal?: AbortSignal): Promise<boolean>;
 
 	/**
+	 * 在会话空闲时移除最后一轮成功的问答：删除其请求记录与本轮模型消息，整份落盘但不发事件，供宿主实现「重新回答」。
+	 * 检查点已包含这一轮时一并删除；本轮派出或续跑的子代理标为已送达，不再带入之后的请求。
+	 * @param sessionId 当前主体可访问的会话
+	 * @param requestId 宿主看到的最后一轮请求，会话已变化时拒绝
+	 * @returns 被移除的请求记录；运行中、有排队或子代理未结束、目标不是最后一轮成功请求、宿主执行体不支持时拒绝
+	 */
+	removeLastTurn(sessionId: string, requestId: string): Promise<RequestRecord>;
+
+	/**
 	 * 列出父会话派出的子代理。
 	 * @param sessionId 当前主体可访问的父会话
 	 * @returns 子代理记录，未派发过时为空

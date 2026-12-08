@@ -620,6 +620,7 @@ test("通过真实 preload 和 Host 处理器限制当前会话，并在重启�
 	let api;
 	const preload = await readFile(new URL("../workbench/preload.cjs", import.meta.url), "utf8");
 	runInNewContext(preload, {
+		process: { platform: process.platform },
 		require(name) {
 			assert.equal(name, "electron");
 			return {

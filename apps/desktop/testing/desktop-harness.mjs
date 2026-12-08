@@ -19,6 +19,8 @@ export async function launchDesktop(root, { version = "test", safeStorage = {} }
 	const handlers = new Map();
 	const updates = [];
 	const children = new Set();
+	// 一次性的工作进程调用故障：返回错误文字时该帧不送达，Main 收到同名错误响应。
+	let failWorkerCall;
 	const clipboardWrites = [];
 	let clipboardItems = [];
 	class FixtureClipboardItem {
@@ -139,7 +141,12 @@ export async function launchDesktop(root, { version = "test", safeStorage = {} }
 		utilityProcess: {
 			fork(entry) {
 				const child = fork(bootstrap, [pathToFileURL(entry).href], { stdio: ["ignore", "ignore", "inherit", "ipc"] });
-				child.postMessage = (message) => child.send(message);
+				child.postMessage = (message) => {
+					const error = failWorkerCall?.(message);
+					if (!error) return child.send(message);
+					failWorkerCall = undefined;
+					setImmediate(() => child.emit("message", { protocol: message.protocol, kind: "response", id: message.id, error }));
+				};
 				children.add(child);
 				child.once("exit", () => children.delete(child));
 				return child;
@@ -169,6 +176,7 @@ export async function launchDesktop(root, { version = "test", safeStorage = {} }
 	let api;
 	const preload = await readFile(new URL("../workbench/preload.cjs", import.meta.url), "utf8");
 	runInNewContext(preload, {
+		process: { platform: process.platform },
 		require: () => ({
 			contextBridge: {
 				exposeInMainWorld(_name, value) {
@@ -245,6 +253,14 @@ export async function launchDesktop(root, { version = "test", safeStorage = {} }
 		/** 模拟用户关闭主窗口；有未完成任务时 Main 会弹出关闭确认，答案用 confirm 预设。 */
 		requestClose() {
 			mainWindow.emit("close", { preventDefault() {} });
+		},
+		/**
+		 * 让下一条匹配的 Main→工作进程调用不送达、直接以错误回应，用于构造工作进程在某一步失败的时序。
+		 * @param {(frame: object) => string | undefined} match 返回错误文字时生效，只生效一次
+		 * @returns {void}
+		 */
+		failNextWorkerCall(match) {
+			failWorkerCall = match;
 		},
 		/** 向 Main 注入一帧工作进程消息，用于构造真实运行难以触发的时序（如停止后仍未结束的子代理）。 */
 		injectWorkerMessage(frame) {

@@ -34,10 +34,14 @@ export function createRequestHistory(directory) {
 				const count = snapshot.requests.length;
 				let { messages } = before;
 				// 子会话的请求由运行时按派发或续跑追加，没有桌面原话可关联。
-				if (count !== before.count && !snapshot.parent) {
+				if (count === before.count - 1 && !snapshot.parent) {
+					// 「重新回答」移除最后一轮时请求数减一，只删去被移除请求的原话。
+					const kept = new Set(snapshot.requests.map(({ requestId }) => requestId));
+					messages = Object.fromEntries(Object.entries(messages).filter(([requestId]) => kept.has(requestId)));
+				} else if (count !== before.count && !snapshot.parent) {
 					const message = pending.get(sessionId);
 					const request = snapshot.requests.at(-1);
-					// 核心只追加请求。当前提交串行到入队落盘，状态更新和恢复沿用已保存的请求数。
+					// 核心只追加请求或移除最后一轮。当前提交串行到入队落盘，状态更新和恢复沿用已保存的请求数。
 					if (!message || count !== before.count + 1 || request.status !== "queued")
 						throw new Error("无法关联桌面请求与原始输入");
 					messages = { ...messages, [request.requestId]: message };

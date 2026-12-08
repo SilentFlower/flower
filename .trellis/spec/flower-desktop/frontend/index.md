@@ -23,7 +23,7 @@
 |-------|------|
 | [开源发版与自动更新](./public-release.md) | GitHub Actions 触发条件、三端制品、签名与公证、稳定频道投放和失败恢复 |
 | [Windows Verification](./windows-verification.md) | Playwright `_electron` 实机验收脚本：私有桌面运行、主进程替身、收尾与超时、前台焦点的限制 |
-| [Workbench Contracts](./workbench-contracts.md) | 回复路径核对 IPC、推理档位「关闭思考」的请求字段映射、本机排队消息与插话、侧边追问会话、@ 补全文件清单、正文搜索与中断恢复、删除会话先确认、全局指令与 FLOWER.md、交付卡片元信息、会话自动标题与用 AI 重命名、子代理接入（子会话授权与存储、审批路由、删除回收、卡片节点复用、右栏原位归并）、推理预览与思考时间线（`detail`、`parent` 转发、历史 `thoughts`）、工具权限与 MCP（四档裁决、`approval` 帧、规则与会话允许、MCP 管理器与 OAuth）、工作区编辑与命令工具（路径与审批、撤销账本、命令执行与收尾、搜索匹配线程）、模型请求重试与失败分类（正文前重试、空闲超时、`model-retry` 帧、分类说明落盘）、网络代理（`network.json`、`net.fetch`、浏览器分区与 MCP 令牌刷新）、运行日志与诊断（日志位置与脱敏、诊断信息与导出）、Markdown 代码高亮与公式（渲染库加载与打包裁剪、共享分词、KaTeX DOM 绘制、复制与导出） |
+| [Workbench Contracts](./workbench-contracts.md) | 回复路径核对 IPC、推理档位「关闭思考」的请求字段映射、本机排队消息与插话、侧边追问会话、@ 补全文件清单、正文搜索与中断恢复、删除会话先确认、全局指令与 FLOWER.md、交付卡片元信息、会话自动标题与用 AI 重命名、子代理接入（子会话授权与存储、审批路由、删除回收、卡片节点复用、右栏原位归并）、推理预览与思考时间线（`detail`、`parent` 转发、历史 `thoughts`）、工具权限与 MCP（四档裁决、`approval` 帧、规则与会话允许、MCP 管理器与 OAuth）、工作区编辑与命令工具（路径与审批、撤销账本、命令执行与收尾、搜索匹配线程）、模型请求重试与失败分类（正文前重试、空闲超时、`model-retry` 帧、分类说明落盘）、网络代理（`network.json`、`net.fetch`、浏览器分区与 MCP 令牌刷新）、运行日志与诊断（日志位置与脱敏、诊断信息与导出）、Markdown 代码高亮与公式（渲染库加载与打包裁剪、共享分词、KaTeX DOM 绘制、复制与导出）、重新回答与全局快捷键（`regenerate-turn` 先移除再撤销、失败并入草稿、`timeline.removed`、`flowerShortcuts` 平台修饰键与 inert 守卫） |
 
 > 共享运行时的事件持久化契约见 [agent-runtime backend spec](../../agent-runtime/backend/index.md)。
 
@@ -45,6 +45,7 @@
 - 给带 `display` 规则的元素（如 `.panel-tabs .button { display: flex }`）用 `hidden` 属性切换显隐时，同时补 `<选择器>[hidden] { display: none }`：作者样式的 `display` 盖过 `hidden` 的默认样式，元素仍然可见可点。测试与 Windows 验收用 `isVisible()` 断言，不要只读 `hidden` 属性。
 - 替换共用选择器的样式块时连同逗号前的选择器一起检查，例如 `.sidebar-heading, .session-list h2 { … }`，只替换后半段会把前一个选择器接到新规则上。
 - 新增 preload 接口要在 `preload.cjs` 与 `main.mjs` 的 `handle` 两侧同时出现，处理器先校验会话为当前选中会话、路径经 `workspace.mjs` 的 `locate` 校验。
+- preload 读取的 Node 全局（现有 `process.platform`）要同时补进以 `runInNewContext` 加载真实 preload 的两个上下文：`testing/desktop-harness.mjs` 与 `testing/workspace-panel.test.mjs`，否则加载即抛 `ReferenceError`。需要让某次 Main→工作进程调用失败时，用 harness 的 `desktop.failNextWorkerCall(frame => 错误文字)`（一次性，帧不送达、Main 收到该错误响应）。
 - 改动后运行 `cd apps/desktop && npm test`、`npx biome check apps/desktop`；涉及 Windows 行为时按 [Windows Verification](./windows-verification.md) 打包并实机验收。
 - 根目录 `npm run typecheck`（`tsc --build --noEmit`）要在根 `npm run build` 之后运行：被引用项目的产物过期时，`--noEmit` 无法重建它们，会报 `TS6310 Referenced project … may not disable emit`。
 - 改动运行中发送、关窗确认等交互后，复查依赖旧行为的 Windows 脚本：运行中再发消息返回本机队列项 `{ queued }`（没有 `requestId`），要用 `removeQueueItem` 移除；有未完成任务时 `app.close()` 会弹原生确认框，脚本须桩 `dialog.showMessageBox`，否则在私有桌面里无限等待。`verify-write-permission-windows.mjs` 曾因这两处在第二档后挂住。

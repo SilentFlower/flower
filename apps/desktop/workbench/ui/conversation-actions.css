@@ -11,7 +11,8 @@
 .conversation-selection[hidden],
 .tier3-check[hidden],
 .tier3-select-message[hidden],
-.tier3-revise-turn[hidden] {
+.tier3-revise-turn[hidden],
+.regenerate-turn[hidden] {
 	display: none;
 }
 
@@ -34,7 +35,8 @@
 	padding-inline: 10px;
 	white-space: nowrap;
 }
-.tier3-revise-turn {
+.tier3-revise-turn,
+.regenerate-turn {
 	flex: none;
 	min-width: 28px;
 	min-height: 28px;
@@ -42,7 +44,9 @@
 	margin-inline-start: auto;
 	color: var(--muted);
 }
-.tier3-revise-turn:not([hidden]) + .copy-reply:not([hidden]) {
+/* 靠右的按钮组只由第一个可见按钮推到右侧：最后一轮有重新回答时它在最前，修订与复制紧随其后。 */
+.tier3-revise-turn:not([hidden]) + .copy-reply:not([hidden]),
+.regenerate-turn:not([hidden]) + .tier3-revise-turn {
 	margin-inline-start: 0;
 }
 
@@ -332,7 +336,8 @@
 	margin-top: 3px;
 }
 @container (max-width: 430px) {
-	.tier3-revise-turn {
+	.tier3-revise-turn,
+	.regenerate-turn {
 		margin-inline-start: 0;
 	}
 }

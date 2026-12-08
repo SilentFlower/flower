@@ -402,20 +402,28 @@ function releaseReplyImages(owner) {
 	}
 }
 
+/**
+ * 把未能发出的原话放回某会话的输入框草稿；该会话当前打开时直接填入并聚焦。
+ * @param {string} id 会话 ID
+ * @param {string} input 原话
+ * @returns {void}
+ */
+function restoreDraft(id, input) {
+	drafts.set(id, input);
+	if (session !== id) return;
+	const prompt = by("prompt");
+	prompt.value = input;
+	syncSend();
+	prompt.focus();
+}
+
 const conversationActions = window.flowerConversationActions.mount({
 	ui,
 	getSession: () => session,
 	showMenu,
 	menuNavigation,
 	notify: toast,
-	restoreDraft(id, input) {
-		drafts.set(id, input);
-		if (session !== id) return;
-		const prompt = by("prompt");
-		prompt.value = input;
-		syncSend();
-		prompt.focus();
-	},
+	restoreDraft,
 });
 
 const thread = agentUI.thread(
@@ -495,6 +503,52 @@ const thread = agentUI.thread(
 				await ui.copyText(input);
 				toast("已复制提问原文。");
 			})(),
+		regenerate: {
+			view: regenerateView,
+			run: (id) =>
+				action(async () => {
+					const selected = session;
+					const result = await ui.regenerateTurn(selected, id);
+					// 用户在文件改动弹窗中取消。
+					if (!result) return;
+					const timeline = timelines.get(selected);
+					if (timeline) {
+						// 历史读取可能早于移除，合并时不能把旧的一轮带回来。
+						timeline.removed.add(result.removed);
+						timeline.requests.delete(result.removed);
+						const { record } = result;
+						if (record) {
+							const current = timeline.requests.get(record.requestId);
+							// 事件可能先于返回值建好占位记录，原话与附件以返回值为准，运行进度以事件为准。
+							timeline.requests.set(record.requestId, {
+								...record,
+								...current,
+								input: record.input,
+								attachments: record.attachments,
+								steps: current?.steps ?? [],
+							});
+						}
+					}
+					if (result.undone) forgetMissingPaths(selected);
+					if (result.draft) {
+						// 输入框里尚未发送的文字接在原问题之后，不被覆盖。
+						const pending = session === selected ? by("prompt").value : (drafts.get(selected) ?? "");
+						restoreDraft(selected, pending.trim() ? `${result.draft}\n\n${pending}` : result.draft);
+						toast(
+							result.restored
+								? "旧回答已移除，但新的提问未能发出，原问题与附件已放回输入框。"
+								: "旧回答已移除，但新的提问未能发出，原问题已放回输入框；原附件超过上限或未能保存，需要重新添加。",
+							{ tone: "error" },
+						);
+					} else if (result.undone || result.unresolved)
+						toast(
+							result.unresolved
+								? `已撤销 ${result.undone} 个文件，${result.unresolved} 个文件未能撤销，已保留。`
+								: `已撤销 ${result.undone} 个文件，正在重新回答。`,
+						);
+					if (session === selected) renderRequests(true);
+				})(),
+		},
 		retry: (id) =>
 			action(async () => {
 				const selected = session;
@@ -625,7 +679,9 @@ function action(fn) {
 }
 
 function timelineFor(id) {
-	if (!timelines.has(id)) timelines.set(id, { requests: new Map(), active: new Set(), submitting: 0 });
+	// removed：本窗口里经「重新回答」移除的轮次，历史读取合并时跳过。
+	if (!timelines.has(id))
+		timelines.set(id, { requests: new Map(), active: new Set(), removed: new Set(), submitting: 0 });
 	return timelines.get(id);
 }
 
@@ -680,6 +736,21 @@ function renderRequests(follow = false) {
  * 上下文详情卡与「上下文已满」提示共用。
  * @returns {{compacting: boolean, disabled: boolean, title: string}} 是否压缩中、是否停用与说明
  */
+/**
+ * 「重新回答」的可用性：会话运行中、子代理未结束、正在压缩或本机队列还有消息时禁用并说明原因。
+ * @returns {{disabled: boolean, title: string}} 按钮状态与提示
+ */
+function regenerateView() {
+	const reason = state?.compacting
+		? "正在压缩上下文，结束后可重新回答"
+		: state?.writeModeBusy
+			? "请先等待当前任务与子代理结束"
+			: state?.queue?.items.length
+				? "请先发送或移除排队的消息"
+				: "";
+	return { disabled: Boolean(reason), title: reason || "重新回答" };
+}
+
 function compactView() {
 	const compacting = Boolean(state?.compacting);
 	const records = [...(timelines.get(session)?.requests.values() ?? [])];
@@ -1050,11 +1121,54 @@ searchInput.addEventListener("keydown", (event) => {
 		first?.click();
 	}
 });
+// 全局快捷键：macOS 用 Cmd，其余平台用 Ctrl。焦点在右栏终端或内置浏览器时按键到不了这里，交给它们自己处理。
+const mac = ui.platform === "darwin";
+const shortcuts = window.flowerShortcuts;
+for (const list of ["shortcut-dialog-list", "shortcut-settings-list"]) shortcuts.render(by(list), mac);
+for (const [id, name] of [
+	["new-session", "new"],
+	["sidebar-toggle", "sidebar"],
+	["workspace-panel-toggle", "panel"],
+	["session-search-toggle", "search"],
+	["session-search", "search"],
+	["theme-open", "settings"],
+])
+	by(id).setAttribute("aria-keyshortcuts", shortcuts.keys(name, mac).aria);
+
+/**
+ * 以快捷键点击按钮。按钮禁用或位于被右栏抽屉、放大面板遮住的区域（inert）时不执行。
+ * @param {HTMLButtonElement} button 目标按钮
+ * @returns {boolean} 是否已执行
+ */
+function pressShortcut(button) {
+	if (button.disabled || button.closest("[inert]")) return false;
+	button.click();
+	return true;
+}
+
+const shortcutActions = {
+	new: () => pressShortcut(by("new-session")),
+	sidebar: () => pressShortcut(by("sidebar-toggle")),
+	// 右栏开关在会话区内，抽屉或放大时会话区被遮住，关闭改走右栏自己的关闭按钮；管理页等让开关不可见时不打开。
+	panel: () =>
+		by("workspace-panel").hidden
+			? by("workspace-panel-toggle").checkVisibility() && pressShortcut(by("workspace-panel-toggle"))
+			: pressShortcut(by("workspace-panel-close")),
+	search: () => {
+		if (sidebarScroll.closest("[inert]")) return false;
+		showSearch(true);
+		return true;
+	},
+	settings: () => pressShortcut(by("theme-open")),
+	help: () => {
+		by("shortcut-dialog").showModal();
+		return true;
+	},
+};
 document.addEventListener("keydown", (event) => {
-	if (event.isComposing || event.altKey || event.shiftKey || !(event.ctrlKey || event.metaKey)) return;
-	if (event.key.toLowerCase() !== "k" || document.querySelector("dialog[open]")) return;
-	event.preventDefault();
-	showSearch(true);
+	const name = shortcuts.match(event, mac);
+	if (!name || document.querySelector("dialog[open]")) return;
+	if (shortcutActions[name]()) event.preventDefault();
 });
 by("assistant-home").addEventListener(
 	"click",
@@ -1092,6 +1206,7 @@ async function reloadHistory(id) {
 		// 已持久化的顺序为准。读取期间收到的事件可继续补充同一条消息。
 		const merged = new Map();
 		for (const row of rows) {
+			if (timeline.removed.has(row.requestId)) continue;
 			const current = timeline.requests.get(row.requestId);
 			const newer =
 				current &&
@@ -1311,10 +1426,15 @@ function update(next) {
 		renderRequests();
 		if (!moving && !management.current()) prompt.focus();
 	}
-	// 压缩开始或结束时重绘，回复里「上下文已满」旁的压缩按钮与详情卡的按钮同步可用性与说明。
+	// 压缩开始或结束时重绘，回复里「上下文已满」旁的压缩按钮与详情卡的按钮同步可用性与说明；
+	// 运行、子代理与排队状态变化时同样重绘，「重新回答」按钮随之启用或禁用。
 	if (
 		accepted ||
-		(old === session && (next.question?.id !== previous?.question?.id || next.compacting !== previous?.compacting))
+		(old === session &&
+			(next.question?.id !== previous?.question?.id ||
+				next.compacting !== previous?.compacting ||
+				next.writeModeBusy !== previous?.writeModeBusy ||
+				(next.queue?.items.length ?? 0) !== (previous?.queue?.items.length ?? 0)))
 	)
 		renderRequests();
 	syncSend();

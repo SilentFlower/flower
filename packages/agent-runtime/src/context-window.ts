@@ -97,6 +97,20 @@ function validCheckpoint(checkpoint: ContextCheckpoint | undefined, messages: nu
 	return checkpoint;
 }
 
+/**
+ * 历史截断后核对检查点：只归纳了保留部分时原样返回，已归纳到被截掉的消息时返回空，避免摘要把截掉的内容带回上下文。
+ * 截断点位于某轮提问之前，保留部分由完整轮次组成，单独归一化的长度与全量归一化中这一段的长度一致。
+ * @param history 截断后的完整归档
+ * @param checkpoint 截断前的检查点
+ * @returns 仍然有效的检查点，否则为 undefined
+ */
+export function checkpointWithin(
+	history: readonly AgentMessage[],
+	checkpoint: ContextCheckpoint | undefined,
+): ContextCheckpoint | undefined {
+	return validCheckpoint(checkpoint, split(normalizeContext({ messages: modelMessages(history) })).body.length);
+}
+
 function lastUser(body: readonly Message[]): number {
 	for (let index = body.length - 1; index >= 0; index -= 1) if (body[index]?.role === "user") return index;
 	return -1;

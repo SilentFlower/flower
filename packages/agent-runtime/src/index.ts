@@ -7,7 +7,13 @@ import {
 	type StreamFn,
 } from "@earendil-works/pi-agent-core";
 import type { AssistantMessage, ImageContent, TextContent } from "@earendil-works/pi-ai";
-import { compactHistory, createContextWindow, estimateRuntimeUsage, modelMessages } from "./context-window.js";
+import {
+	checkpointWithin,
+	compactHistory,
+	createContextWindow,
+	estimateRuntimeUsage,
+	modelMessages,
+} from "./context-window.js";
 import { RuntimeError } from "./errors.js";
 import {
 	deliveryMessage,
@@ -147,6 +153,7 @@ export function createAgentRuntime(options: RuntimeOptions): AgentRuntime {
 				steer: (sessionId, runId, steerId, input, attachments) =>
 					getRunner(sessionId).steer(runId, steerId, input, attachments),
 				compact: (sessionId, signal) => getRunner(sessionId).compact(signal),
+				removeLastTurn: (sessionId, requestId) => getRunner(sessionId).removeLastTurn(requestId),
 				listSubagents: (sessionId) => getRunner(sessionId).listSubagents(),
 				getSubagent: (sessionId, childId) => getRunner(sessionId).getSubagent(childId),
 				controlSubagent: (sessionId, control) => getRunner(sessionId).controlSubagent(control, onEvent),
@@ -324,6 +331,36 @@ class SessionRunner {
 				throw new RuntimeError("agent-error", failure instanceof Error ? failure.message : "会话摘要未完成");
 			}
 			return changed;
+		});
+	}
+
+	removeLastTurn(requestId: string): Promise<RequestRecord> {
+		assertPresent(requestId);
+		return this.withAccess(async (snapshot, grant) => {
+			// 只有原生执行体会给本轮提问标注请求位置，宿主自带执行体的消息无法按轮次截断。
+			if (!("model" in grant)) throw new RuntimeError("invalid-input", "当前宿主不支持移除对话");
+			if (this.active || queued(snapshot.requests).length) {
+				throw new RuntimeError("invalid-input", "会话正在运行，结束后再重新回答");
+			}
+			if (snapshot.subagents?.some(({ status }) => !isSettled(status))) {
+				throw new RuntimeError("invalid-input", "子代理尚未结束，结束后再重新回答");
+			}
+			const record = snapshot.requests.at(-1);
+			if (record?.requestId !== requestId || record.status !== "succeeded") {
+				throw new RuntimeError("invalid-input", "只能重新回答最后一轮成功的回答");
+			}
+			const index = userMessageIndex(snapshot.messages, record);
+			if (index < 0) throw new RuntimeError("invalid-input", "这一轮的上下文位置无法核对，请改用「编辑重发」");
+			snapshot.requests.pop();
+			// 从本轮提问起截断；本轮开头送入的子代理结果在提问之前，属于更早派出的子代理，随前文保留。
+			snapshot.messages = snapshot.messages.slice(0, index);
+			const checkpoint = checkpointWithin(snapshot.messages, snapshot.contextCheckpoint);
+			if (checkpoint) snapshot.contextCheckpoint = checkpoint;
+			else delete snapshot.contextCheckpoint;
+			// 本轮派出或续跑的子代理已随本轮移出上下文，结果不再作为未送达结果带入之后的请求；记录保留供宿主回收子会话。
+			for (const entry of snapshot.subagents ?? []) if (entry.requestId === requestId) entry.delivered = true;
+			await this.commit(snapshot, []);
+			return structuredClone(record);
 		});
 	}
 
@@ -864,6 +901,19 @@ function createNativeExecution(
 		waitForIdle: () => agent.waitForIdle(),
 		getMessages: () => agent.state.messages,
 	};
+}
+
+/**
+ * 找到请求本轮提问所在的模型消息：优先用记录的位置，早期记录按消息上的请求标识找回。
+ * @param messages 会话归档消息
+ * @param record 成功的请求记录
+ * @returns 消息下标；位置缺失或与请求不符时为 -1
+ */
+function userMessageIndex(messages: readonly AgentMessage[], record: RequestRecord): number {
+	const owns = (message: AgentMessage | undefined) =>
+		message?.role === "user" && "flowerRequestId" in message && message.flowerRequestId === record.requestId;
+	const index = record.userMessageIndex ?? messages.findIndex(owns);
+	return owns(messages[index]) ? index : -1;
 }
 
 function queued(requests: RequestRecord[]): RequestRecord[] {

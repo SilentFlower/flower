@@ -866,3 +866,156 @@ describe("手动压缩", () => {
 		expect(events).toEqual([]);
 	});
 });
+
+describe("移除最后一轮", () => {
+	/** 普通回答按调用次数编号，摘要请求返回固定检查点；「长任务」等到 hold 兑现才回答；记录每次请求的完整上下文。 */
+	function numbered(hold?: Promise<void>) {
+		const calls: { summary: boolean; body: string }[] = [];
+		let answers = 0;
+		const streamFn: StreamFn = async (_model, context) => {
+			const isSummary = summary(context.messages);
+			const body = JSON.stringify(context.messages);
+			calls.push({ summary: isSummary, body });
+			if (isSummary) return response([{ type: "text", text: "检查点：已讨论报价" }]);
+			if (body.includes("失败的提问")) return response([], "error", "服务不可用");
+			if (body.includes("长任务")) await hold;
+			answers += 1;
+			return response([{ type: "text", text: `第 ${answers} 次回答` }]);
+		};
+		return { calls, streamFn };
+	}
+	const scope: SessionScope = { host: "enterprise-node", subject, sessionId: session };
+
+	it("移除后会话回到上一轮结束时的状态，不发事件；同一问题重发时上下文不含旧回答", async () => {
+		const run = numbered();
+		const host = fixture(memory(), run.streamFn);
+		await host.submit("第一问");
+		const second = await host.client.submit(session, "第二问");
+		await host.result(second.requestId);
+		const before = await host.client.getSession(session);
+		const count = host.events.length;
+		const removed = await host.client.removeLastTurn(session, second.requestId);
+		expect(removed).toMatchObject({ requestId: second.requestId, input: "第二问", status: "succeeded" });
+		expect(host.events).toHaveLength(count);
+		const after = await host.client.getSession(session);
+		expect(after.lastSequence).toBe(before.lastSequence);
+		expect(after.requests).toEqual(before.requests.slice(0, 1));
+		expect(after.messages).toEqual(before.messages.slice(0, before.requests[1]?.userMessageIndex));
+		expect(await host.submit("第二问")).toMatchObject({ status: "succeeded" });
+		const context = run.calls.at(-1)?.body ?? "";
+		expect(context).toContain("第 1 次回答");
+		expect(context).not.toContain("第 2 次回答");
+		expect(context.match(/第二问/g)).toHaveLength(1);
+		expect((await host.client.getSession(session)).requests.map(({ input }) => input)).toEqual(["第一问", "第二问"]);
+	});
+
+	it("只能移除最后一轮成功的回答，运行中、排队时与宿主执行体不支持时拒绝", async () => {
+		let release = () => {};
+		const run = numbered();
+		const host = fixture(memory(), run.streamFn);
+		const first = await host.client.submit(session, "第一问");
+		await host.result(first.requestId);
+		const failed = await host.client.submit(session, "失败的提问");
+		expect(await host.result(failed.requestId)).toMatchObject({ status: "failed" });
+		await expect(host.client.removeLastTurn(session, first.requestId)).rejects.toThrow("只能重新回答最后一轮成功的回答");
+		await expect(host.client.removeLastTurn(session, failed.requestId)).rejects.toThrow("只能重新回答最后一轮成功的回答");
+
+		const held = numbered(new Promise<void>((resolve) => (release = resolve)));
+		const busy = fixture(memory(), held.streamFn);
+		const done = await busy.client.submit(session, "第一问");
+		await busy.result(done.requestId);
+		const running = await busy.client.submit(session, "长任务");
+		while (!held.calls.some(({ body }) => body.includes("长任务")))
+			await new Promise((resolve) => setTimeout(resolve, 5));
+		const waiting = await busy.client.submit(session, "排队中");
+		expect(waiting.status).toBe("queued");
+		await expect(busy.client.removeLastTurn(session, done.requestId)).rejects.toThrow("会话正在运行");
+		release();
+		await busy.result(running.requestId);
+		await busy.result(waiting.requestId);
+		expect((await busy.client.getSession(session)).requests).toHaveLength(3);
+
+		const client = createAgentRuntime({
+			host: "enterprise-node",
+			store: memory(),
+			authorize: () => ({
+				workspaceId: "workspace-a",
+				createExecution: () => {
+					throw new Error("不应执行");
+				},
+			}),
+		}).bindSubject(subject, () => undefined);
+		await expect(client.removeLastTurn(session, first.requestId)).rejects.toThrow("当前宿主不支持移除对话");
+	});
+
+	it("检查点已包含这一轮时删除，只覆盖前文时保留", async () => {
+		const covering = numbered();
+		const host = fixture(memory(), covering.streamFn);
+		await host.submit("第一问");
+		const second = await host.client.submit(session, "第二问");
+		await host.result(second.requestId);
+		expect(await host.client.compact(session)).toBe(true);
+		await host.client.removeLastTurn(session, second.requestId);
+		expect((await host.client.getSession(session)).contextCheckpoint).toBeUndefined();
+		await host.submit("第二问");
+		expect(covering.calls.at(-1)?.body).not.toContain("此前会话的检查点");
+
+		const earlier = numbered();
+		const other = fixture(memory(), earlier.streamFn);
+		await other.submit("第一问");
+		expect(await other.client.compact(session)).toBe(true);
+		const checkpoint = (await other.client.getSession(session)).contextCheckpoint;
+		const next = await other.client.submit(session, "第二问");
+		await other.result(next.requestId);
+		await other.client.removeLastTurn(session, next.requestId);
+		expect((await other.client.getSession(session)).contextCheckpoint).toEqual(checkpoint);
+		await other.submit("第二问");
+		expect(earlier.calls.at(-1)?.body).toContain("此前会话的检查点");
+	});
+
+	it("本轮派出的子代理标为已送达，更早轮次的未送达结果不变", async () => {
+		const store = memory();
+		const host = fixture(store, numbered().streamFn);
+		const first = await host.client.submit(session, "第一问");
+		await host.result(first.requestId);
+		const second = await host.client.submit(session, "第二问");
+		await host.result(second.requestId);
+		const stored = await store.load(scope);
+		if (!stored) throw new Error("会话未保存");
+		const link = (childId: string) => ({
+			sessionId: session,
+			runId: "batch",
+			toolCallId: `call-${childId}`,
+			childId,
+			role: "researcher",
+		});
+		stored.subagents = [
+			{
+				link: link("child-earlier"),
+				task: "更早的任务",
+				mode: "background",
+				status: "succeeded",
+				requestId: first.requestId,
+				delivered: false,
+				createdAt: 1,
+			},
+			{
+				link: link("child-current"),
+				task: "本轮的任务",
+				mode: "background",
+				status: "succeeded",
+				requestId: second.requestId,
+				delivered: false,
+				createdAt: 2,
+			},
+		];
+		await store.save(scope, stored);
+		const restarted = fixture(store, numbered().streamFn);
+		await restarted.client.removeLastTurn(session, second.requestId);
+		const records = (await restarted.client.getSession(session)).subagents ?? [];
+		expect(records.map(({ link: { childId }, delivered }) => [childId, delivered])).toEqual([
+			["child-earlier", false],
+			["child-current", true],
+		]);
+	});
+});

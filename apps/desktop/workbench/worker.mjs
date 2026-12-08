@@ -961,6 +961,11 @@ port.on("message", async ({ data: frame }) => {
 				case "steer":
 					await runtime.steer(frame.session, frame.runId, frame.steerId, frame.input, frame.attachments);
 					break;
+				case "remove-last-turn":
+					if (typeof frame.requestId !== "string" || !/^[a-f\d-]{36}$/.test(frame.requestId))
+						throw new RuntimeError("invalid-input", "无效的消息。");
+					value = await runtime.removeLastTurn(frame.session, frame.requestId);
+					break;
 				case "compact": {
 					const controller = new AbortController();
 					compactions.set(frame.session, controller);

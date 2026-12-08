@@ -82,6 +82,49 @@ test("并发提交原子保存原话与附件，恢复时完整保留旧文字�
 	}
 });
 
+test("移除最后一轮时只删去该请求的原话，一次减少多条或无原话的追加仍然拒绝", async (t) => {
+	const directory = await mkdtemp(join(tmpdir(), "flower-request-history-"));
+	t.after(() => rm(directory, { recursive: true, force: true }));
+	const scope = { sessionId: "session" };
+	const path = join(directory, "session.json");
+	const request = (requestId) => ({
+		requestId,
+		workspaceId: "workspace",
+		input: requestId,
+		status: "succeeded",
+		text: "",
+		toolResults: [],
+	});
+	await writeJson(path, {
+		version: 1,
+		workspaceId: "workspace",
+		lastSequence: 4,
+		requests: [request("first"), request("second")],
+		messages: [],
+		artifacts: [],
+		operations: [],
+		desktopMessages: { first: { input: "第一问" }, second: { input: "第二问", skill: { id: "skill", token: "token" } } },
+	});
+
+	const history = createRequestHistory(directory);
+	const stored = await history.store.load(scope);
+	await history.store.save(scope, { ...stored, requests: stored.requests.slice(0, 1) });
+	const saved = await readJson(path);
+	assert.deepEqual(saved.desktopMessages, { first: { input: "第一问" } });
+	assert.equal(history.selectedSkill("session", "second"), undefined);
+
+	const reopened = createRequestHistory(directory);
+	const restored = await reopened.store.load(scope);
+	await assert.rejects(
+		reopened.store.save(scope, { ...restored, requests: [...restored.requests, request("extra")] }),
+		/无法关联/,
+	);
+	const twice = createRequestHistory(directory);
+	await writeJson(path, { ...saved, requests: [request("first"), request("second"), request("third")] });
+	const three = await twice.store.load(scope);
+	await assert.rejects(twice.store.save(scope, { ...three, requests: three.requests.slice(0, 1) }), /无法关联/);
+});
+
 test("历史截图按成功轮次和同名附件的位置恢复，文字与消息不匹配时放弃回读", () => {
 	const first = { id: "clip:first", name: "截图 1.png" };
 	const second = { id: "file:设计/截图 1.png", name: "截图 1.png" };

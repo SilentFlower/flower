@@ -1190,10 +1190,15 @@ window.agentUI = (() => {
 		revise.setAttribute("aria-label", revise.title);
 		revise.setAttribute("aria-haspopup", "menu");
 		revise.append(icon("more"));
+		// 最后一轮成功回答可在原会话重新回答；更早的轮次只能经「修订此轮消息」另开会话。
+		const regenerate = button("", () => actions.regenerate.run(id), "quiet regenerate-turn");
+		regenerate.title = "重新回答";
+		regenerate.setAttribute("aria-label", regenerate.title);
+		regenerate.append(icon("reset"));
 		// 未完成请求的回复正文不进入模型上下文（只保留工具回执），可以原样重试，或放回输入框修改后再发。
 		const retry = button("重试", () => actions.retry(id), "quiet retry-task");
 		const edit = button("编辑", () => actions.edit(id), "quiet retry-task");
-		head.append(mark("small"), element("h2", "", "Flower"), status, cancel, retry, edit, revise, copy);
+		head.append(mark("small"), element("h2", "", "Flower"), status, cancel, retry, edit, regenerate, revise, copy);
 		// 推理只是运行中的瞬时提示，放在回复末尾当前进展的位置，单独成行避免挤压状态与操作按钮。
 		const thought = thinking();
 		const text = element("div", "message-text markdown-reply");
@@ -1283,7 +1288,8 @@ window.agentUI = (() => {
 				showFiles.dispose();
 				for (const segment of segments) segment.showFiles.dispose();
 			},
-			update(next) {
+			/** @param {object} next 请求记录 @param {boolean} [last] 是否为会话最后一轮 */
+			update(next, last = false) {
 				record = next;
 				node.dataset.status = record.status;
 				compactedBefore.hidden = !record.compactedBefore;
@@ -1322,6 +1328,12 @@ window.agentUI = (() => {
 				const finished = Boolean(record.status) && !["queued", "running", "cancelling"].includes(record.status);
 				copy.hidden = !record.text || !finished;
 				revise.hidden = !actions.revise || record.status !== "succeeded" || !record.input;
+				regenerate.hidden = !actions.regenerate || !last || record.status !== "succeeded" || !record.input;
+				if (!regenerate.hidden) {
+					const view = actions.regenerate.view();
+					regenerate.disabled = view.disabled;
+					regenerate.title = view.title;
+				}
 				const canSelect = Boolean(actions.revise) && finished;
 				selectInput.hidden = !canSelect || !record.input;
 				showSteers(record.steers ?? [], record.text ?? "", canSelect);
@@ -1672,12 +1684,20 @@ window.agentUI = (() => {
 				const follow = forceFollow || overflow <= 0 || (offset > 0 && stick);
 				let cursor = root.firstElementChild;
 				const list = [...records];
-				for (const record of list) {
+				for (const [index, record] of list.entries()) {
 					if (!views.has(record.requestId)) views.set(record.requestId, message(record.requestId, actions));
 					const view = views.get(record.requestId);
-					view.update(record);
+					view.update(record, index === list.length - 1);
 					if (view.node !== cursor) root.insertBefore(view.node, cursor);
 					cursor = view.node.nextElementSibling;
+				}
+				// 重新回答会从会话中移除一轮，列表里已不存在的轮次一并移出。
+				const kept = new Set(list.map(({ requestId }) => requestId));
+				for (const [requestId, view] of views) {
+					if (kept.has(requestId)) continue;
+					view.dispose();
+					view.node.remove();
+					views.delete(requestId);
 				}
 				if (pending && views.size) {
 					// 会话内容首次渲染后回到上次离开的位置，离开时贴底的会话继续跟随输出。

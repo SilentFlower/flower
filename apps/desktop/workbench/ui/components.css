@@ -981,3 +981,29 @@ li[data-state="thought"] > .step-group[open] > summary .step-what {
 	font-size: 13px;
 	color: var(--muted);
 }
+
+/* 快捷键清单：说明在左、按键在右，帮助对话框与设置「快捷键」栏目共用。 */
+.shortcut-list {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) auto;
+	align-items: center;
+	gap: 10px 16px;
+	margin: 0;
+}
+.shortcut-list dd {
+	display: flex;
+	gap: 4px;
+	margin: 0;
+}
+.shortcut-list kbd {
+	min-width: 26px;
+	padding: 2px 6px;
+	border: 1px solid var(--line);
+	border-block-end-width: 2px;
+	border-radius: 6px;
+	background: var(--surface);
+	color: var(--ink);
+	font: inherit;
+	font-size: 12px;
+	text-align: center;
+}

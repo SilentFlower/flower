@@ -346,3 +346,13 @@ export async function undoTurnChanges(directory, workspace, session, requestId, 
 		allowedPaths === undefined || new Set(allowedPaths),
 	);
 }
+
+/** 删除某请求的变更账本与写前快照。「重新回答」移除这一轮后调用：这一轮已不在会话中，账本无处再用，保留只会随重答累积。
+ * @param directory 本机工作台的会话存储目录
+ * @param session 所属会话 ID
+ * @param requestId 所属请求 ID
+ * @returns 删除完成的 Promise
+ */
+export async function discardTurnChanges(directory, session, requestId) {
+	await rm(requestLedger(directory, session, requestId), { recursive: true, force: true, maxRetries: 2 });
+}

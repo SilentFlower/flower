@@ -78,7 +78,7 @@ import { interruptedTurns, searchableTurns, searchSnippets } from "./session-sea
 import { conversationContext, firstMessageContext, generateTitle, placeholderTitle } from "./session-title.mjs";
 import { commandTimeouts, createShellRunner } from "./shell-runner.mjs";
 import { readJson, writeJson } from "./storage.mjs";
-import { listTurnChanges, turnArtifacts, undoTurnChanges } from "./turn-changes.mjs";
+import { discardTurnChanges, listTurnChanges, turnArtifacts, undoTurnChanges } from "./turn-changes.mjs";
 import { containsBounds, expandedBounds, restoredBounds, roundingCorrection } from "./window-fit.mjs";
 import { readWindowState, restorableBounds, savedBounds, writeWindowState } from "./window-state.mjs";
 import {
@@ -2788,6 +2788,106 @@ export function launchWorkbench() {
 				}
 			}
 			return { id: nextId, undone, unresolved };
+		}),
+	);
+
+	// 重新回答：在原会话移除最后一轮成功的问答，按原话、原附件与原技能重发。可预见的失败都在移除前拒绝，会话保持原样。
+	handle("regenerate-turn", (id, requestId) =>
+		serializeTaskChange(async () => {
+			requireWritableWorkbench();
+			const { owner, record, snapshot, signal } = await ownedTurn(id, requestId);
+			if (snapshot.requests.at(-1) !== record || record.status !== "succeeded")
+				throw new Error("只能重新回答最后一轮成功的回答。");
+			if (sessionBusy(id) || storedQueue(owner).length) throw new Error("请先完成当前会话的运行和排队任务。");
+			if (subagentsBusy(id)) throw new Error("请先停止或等待此会话的子代理结束。");
+			if (!model) throw new Error("请先配置模型。");
+			const original = snapshot.desktopMessages?.[requestId];
+			const input = typeof original?.input === "string" ? original.input : record.input;
+			const skill = original?.skill?.id;
+			const refs = record.attachments ?? (typeof original?.file === "string" ? [fileReference(original.file)] : []);
+			if (skill) {
+				try {
+					await extensions.selectedSkill(owner.workspace, skill, signal);
+				} catch {
+					throw new Error("这一轮使用的技能已停用或卸载，无法按原技能重新回答。");
+				}
+			}
+			requireImageSupport(refs);
+			const artifacts = turnArtifacts(record);
+			const files = await listTurnChanges(sessionsDirectory, owner.workspace, id, requestId, artifacts);
+			signal.throwIfAborted();
+			const ready = files.filter(({ status }) => status === "ready").map(({ path }) => path);
+			let undo = false;
+			let undone = 0;
+			let unresolved = 0;
+			if (ready.length) {
+				const reason =
+					owner.writeMode === "read"
+						? "只读会话不能撤销工作区文件，只能保留改动重新回答。"
+						: workspaceHasRunning(owner.workspace.id)
+							? "此工作区中有任务在运行，暂不能撤销，只能保留改动重新回答。"
+							: "";
+				const kept = files.filter(({ status }) => !["ready", "undone", "missing"].includes(status)).length;
+				const { response } = await dialog.showMessageBox(window, {
+					type: "warning",
+					buttons: reason ? ["取消", "保留改动并重新回答"] : ["取消", "保留改动并重新回答", "撤销改动再重新回答"],
+					defaultId: 0,
+					cancelId: 0,
+					message: "这一轮回答改动过工作区文件，重新回答前如何处理？",
+					detail: [
+						`工作区：${owner.workspace.root}`,
+						`${ready.slice(0, 10).join("\n")}${ready.length > 10 ? `\n另有 ${ready.length - 10} 个文件` : ""}`,
+						...(kept ? [`另有 ${kept} 个文件之后被修改或无法撤销，将保留。`] : []),
+						reason ||
+							"撤销时，新建的文件移至此工作区的恢复目录；修改过的文件恢复原内容，当前内容也存入恢复目录；之后又被修改的文件会保留。命令造成的改动不在撤销范围内。",
+					].join("\n"),
+				});
+				if (!response) return;
+				signal.throwIfAborted();
+				undo = response === 2;
+			}
+			// 先移除再撤销：运行时仍可能拒绝移除（如早期记录缺少本轮位置），此时工作区文件保持原样。
+			const runtime = await getSessionRuntime(id);
+			await runtime.call("remove-last-turn", { session: id, requestId });
+			interrupted.delete(id);
+			if (undo) {
+				// 撤销只依赖已读到的记录与账本；这一轮已移除，撤销失败时如实计数，照常重答。
+				try {
+					const outcome = await undoTurnChanges(sessionsDirectory, owner.workspace, id, requestId, artifacts, ready);
+					undone = outcome.undone;
+					unresolved = outcome.files.filter(
+						({ path, status }) => ready.includes(path) && status !== "undone" && status !== "missing",
+					).length;
+				} catch {
+					unresolved = ready.length;
+				}
+			}
+			// 这一轮已不在会话中，账本无处再用；清理失败不影响重答。
+			await discardTurnChanges(sessionsDirectory, id, requestId).catch(() => {});
+			try {
+				return {
+					removed: requestId,
+					record: await submitRequest(id, { input, attachments: refs, skill }),
+					undone,
+					unresolved,
+				};
+			} catch {
+				// 响应可能在新请求落盘后才丢失：已接收时以记录为准，避免用户再发一次。
+				const latest = await readJson(join(sessionsDirectory, `${id}.json`)).catch(() => undefined);
+				if (latest?.requests.length === snapshot.requests.length && latest.requests.at(-1)?.requestId !== requestId)
+					return { removed: requestId, undone, unresolved };
+				// 旧回答已移除，原话与附件并入草稿，可直接再发；不覆盖用户尚未发送的附件，超过上限或保存失败时如实返回。
+				let restored = true;
+				if (refs.length) {
+					try {
+						const current = findSession(id);
+						await writeDraft(current, mergeAttachments(current, refs));
+					} catch {
+						restored = false;
+					}
+				}
+				return { removed: requestId, draft: input, restored, undone, unresolved };
+			}
 		}),
 	);
 

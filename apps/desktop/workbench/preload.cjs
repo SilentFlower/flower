@@ -2,6 +2,8 @@ const { contextBridge, ipcRenderer, webUtils } = require("electron");
 const invoke = (name, ...args) => ipcRenderer.invoke(`flower:${name}`, ...args);
 
 contextBridge.exposeInMainWorld("flower", {
+	// 渲染层按平台选择快捷键修饰键（macOS 用 Cmd，其余用 Ctrl）。
+	platform: process.platform,
 	state: () => invoke("state"),
 	setTitlebarTheme: (mode) => invoke("titlebar-theme", mode),
 	setPanelExpansion: (width) => invoke("panel-expansion", width),
@@ -104,6 +106,7 @@ contextBridge.exposeInMainWorld("flower", {
 	sessionRevisionPreview: (session, request, mode) => invoke("session-revision-preview", session, request, mode),
 	applySessionRevision: (session, request, mode, revision, input, undoPaths) =>
 		invoke("apply-session-revision", session, request, mode, revision, input, undoPaths),
+	regenerateTurn: (session, request) => invoke("regenerate-turn", session, request),
 	copySessionMarkdown: (session) => invoke("copy-session-markdown", session),
 	exportSessionHtml: (session) => invoke("export-session-html", session),
 	sessionImageContent: (session, requests) => invoke("session-image-content", session, requests),
