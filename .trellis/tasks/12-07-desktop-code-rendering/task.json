@@ -1,0 +1,49 @@
+{
+  "id": "desktop-code-rendering",
+  "name": "desktop-code-rendering",
+  "title": "Desktop 代码渲染：高亮、复制按钮与 KaTeX",
+  "description": "",
+  "status": "completed",
+  "dev_type": null,
+  "scope": null,
+  "package": "flower-desktop",
+  "priority": "P2",
+  "creator": "silentflower",
+  "assignee": "silentflower",
+  "createdAt": "2026-12-07",
+  "completedAt": "2026-12-08",
+  "closeout": {
+    "status": "closed",
+    "closedAt": "2026-12-08T01:50:32Z",
+    "blockers": []
+  },
+  "branch": null,
+  "base_branch": "main",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [],
+  "parent": "12-07-desktop-roadmap-s2",
+  "relatedFiles": [],
+  "notes": "",
+  "meta": {},
+  "progress": {
+    "completedSteps": [
+      "步骤 0：基线",
+      "步骤 1：依赖、共享模块与加载",
+      "步骤 2：代码块高亮、标题栏、复制、横向位置保留",
+      "步骤 3：公式分词与 KaTeX DOM 绘制",
+      "步骤 4：导出 HTML 与复制为图片",
+      "步骤 5：打包裁剪",
+      "步骤 6：Windows 验收（candidate-3）",
+      "Check-All 通过（CHK-001～003 已修复）",
+      "Update-Spec written",
+      "业务提交推送"
+    ],
+    "partialStep": null,
+    "nextStep": "路线图第二节子任务 3：重新回答与快捷键的技术设计与 Brief",
+    "notes": "layout 回归第 196 行为既有漂移，preview 脚本不适用于工作台；macOS 打包裁剪未实机验证。详见 verification.md。",
+    "updatedAt": "2026-12-08T01:50:32Z"
+  }
+}
