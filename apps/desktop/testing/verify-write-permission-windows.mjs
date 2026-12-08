@@ -83,7 +83,10 @@ async function setMode(mode) {
 	const picker = await showModePicker();
 	const glyph = await picker.locator(`[data-write-mode="${mode}"] .mode-glyph use`).getAttribute("href");
 	assert.equal(await picker.locator(".mode-check:visible").count(), 1);
+	// 切到完全访问要在菜单内再确认一次。
+	const confirming = mode === "full" && (await state()).writeMode !== "full";
 	await picker.locator(`[data-write-mode="${mode}"]`).press("Enter");
+	if (confirming) await picker.locator("#write-mode-confirm-full").click();
 	await picker.waitFor({ state: "hidden" });
 	assert.equal((await state()).writeMode, mode);
 	await page.waitForFunction(
@@ -138,7 +141,7 @@ try {
 	assert.equal(fixture.observations.model.length, 0);
 	const menu = await showModePicker();
 	assert.equal(await menu.locator("[aria-pressed=true]").getAttribute("data-write-mode"), "auto");
-	assert.equal(await menu.locator("[data-write-mode]").count(), 3);
+	assert.equal(await menu.locator("[data-write-mode]").count(), 4);
 	// 四档：只读 / 请求批准 / 自动编辑 / 完全访问。
 	assert.deepEqual(await menu.locator(".mode-label").allInnerTexts(), ["只读", "请求批准", "自动编辑", "完全访问"]);
 	assert.equal(await page.locator("#write-mode-open").getAttribute("aria-label"), "权限：自动编辑");
@@ -195,10 +198,10 @@ try {
 	const cancelling = await submit("取消待审批");
 	const cancellingApproval = await pendingApproval();
 	const waiting = await page.evaluate((selected) => window.flower.submit(selected, "权限验收排队任务"), session);
-	await assert.rejects(
-		page.evaluate((selected) => window.flower.setWriteMode(selected, "auto"), session),
-		/运行和排队/,
-	);
+	// 运行中也能切换权限：切到同样需要询问的档位时，等待中的审批保持不变。
+	const mode = (await state()).writeMode;
+	await page.evaluate(({ selected, mode }) => window.flower.setWriteMode(selected, mode), { selected: session, mode });
+	assert.equal((await pendingApproval()).id, cancellingApproval.id);
 	// 第二档起运行中发送的消息排在本机队列（返回 { queued }），从队列移除而不是取消运行时请求。
 	assert.ok(waiting.queued, JSON.stringify(waiting));
 	await page.evaluate(({ session, item }) => window.flower.removeQueueItem(session, item), {
@@ -209,7 +212,7 @@ try {
 	await expectTerminal(cancelling, "cancelled");
 	assert.equal(await page.evaluate((id) => window.flower.decideApproval(id, "once"), cancellingApproval.id), false);
 	await verifyOutputs(1);
-	results.push("待审批运行和排队时禁止切换权限，取消任务移除审批，迟到同意失效");
+	results.push("待审批运行和排队时可切换权限且审批保留，取消任务移除审批，迟到同意失效");
 
 	await page.locator("#new-session").click();
 	await page.waitForFunction((previous) => window.flower.state().then((value) => value.selected !== previous), session);
@@ -231,8 +234,13 @@ try {
 	await page.waitForFunction((id) => window.flower.state().then((value) => value.selected === id), other);
 	assert.equal((await state()).writeMode, "auto");
 	await setMode("ask");
-	const originalRow = page.locator("#sessions .session-row").last();
-	const otherRow = page.locator("#sessions .session-row").first();
+	// 列表按最近活动排序，发消息的会话会移到最前，按标题定位行而不是按位置。
+	const titles = Object.fromEntries((await state()).sessions.map(({ id, title }) => [id, title]));
+	assert.notEqual(titles[session], titles[other]);
+	const rowFor = (id) =>
+		page.locator("#sessions .session-row").filter({ has: page.getByText(titles[id], { exact: true }) });
+	const originalRow = rowFor(session);
+	const otherRow = rowFor(other);
 	await back.press("Enter");
 	await page.waitForFunction((id) => window.flower.state().then((value) => value.selected === id), session);
 	assert.equal((await state()).writeMode, "ask");
@@ -269,7 +277,7 @@ try {
 	await forward.press("Enter");
 	await page.locator("#write-approval").waitFor({ state: "hidden" });
 	assert.equal((await state()).approval, undefined);
-	assert.equal(await page.locator("#write-workspace").textContent(), "");
+	assert.equal(await page.locator("#write-approval-live").textContent(), "");
 	await originalRow.locator(".session-approval").waitFor();
 	assert.match(await originalRow.getAttribute("aria-label"), /待批准/);
 	assert.equal(await page.evaluate((id) => window.flower.decideApproval(id, "once"), originalApproval.id), false);

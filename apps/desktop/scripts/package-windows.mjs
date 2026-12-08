@@ -232,6 +232,10 @@ try {
 	await cp(join(workspace, "README.Windows.txt"), join(output, "使用说明.txt"));
 	// 字体许可要求保留协议文本，交付目录根部另放一份便于查阅
 	await cp(join(workspace, "workbench", "ui", "fonts", "LICENSE_Fonts"), join(output, "HarmonyOS-Sans-字体许可.txt"));
+	await cp(
+		join(workspace, "workbench", "ui", "fonts", "LICENSE_JetBrainsMono"),
+		join(output, "JetBrains-Mono-字体许可.txt"),
+	);
 	console.log(`Windows ${version} ${channel.id} 版本载荷已生成 ${join(output, `${product}.exe`)}`);
 } catch (error) {
 	await rm(output, { recursive: true, force: true });

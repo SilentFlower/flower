@@ -25,6 +25,30 @@ window.flowerShortcuts = (() => {
 	}
 
 	/**
+	 * 补发按下事件被吃掉的快捷键。搜狗等输入法会在按下到达窗口前吞掉 Ctrl+, 之类的组合，只放行抬起：
+	 * 记下窗口收到过按下的按键，抬起时若没见过同一按键的按下，就按抬起事件判断是否为快捷键。
+	 * 先松开 Ctrl 再松开字符键时抬起不带修饰键，无法确认是快捷键，不补发。
+	 * @param {boolean} mac 是否为 macOS
+	 * @returns {{down(event: KeyboardEvent): void, up(event: KeyboardEvent): string | undefined, reset(): void}} 按下记录、抬起判断与清空
+	 */
+	function tracker(mac) {
+		const pressed = new Set();
+		return {
+			down(event) {
+				pressed.add(event.code);
+			},
+			up(event) {
+				if (pressed.delete(event.code)) return;
+				return match(event, mac);
+			},
+			// 窗口失焦时抬起可能落在别处，清空记录，免得残留的按下记录挡住下一次补发。
+			reset() {
+				pressed.clear();
+			},
+		};
+	}
+
+	/**
 	 * 按平台写出某个动作的按键。
 	 * @param {string} action 动作
 	 * @param {boolean} mac 是否为 macOS
@@ -52,5 +76,5 @@ window.flowerShortcuts = (() => {
 		container.replaceChildren(list);
 	}
 
-	return { table, match, keys, render };
+	return { table, match, tracker, keys, render };
 })();

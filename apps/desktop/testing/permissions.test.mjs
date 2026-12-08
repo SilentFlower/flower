@@ -114,6 +114,59 @@ test("复合命令不匹配允许规则，拒绝规则对每一段都生效", ()
 	assert.equal(isCompoundCommand('echo "$(date)"'), true);
 });
 
+test("完整命令一字不差才放行，复合命令也可按全文记住", () => {
+	const command = "mkdir -p /tmp/demo\nprintf 'a' > /tmp/demo/a.txt";
+	const exact = { category: "command", match: { command }, decision: "allow" };
+	assert.equal(decide("auto", { category: "command", command }, { sessionAllows: [exact] }), "allow");
+	assert.equal(decide("auto", { category: "command", command }, { rules: [exact] }), "allow");
+	assert.equal(decide("auto", { category: "command", command: `${command} ` }, { rules: [exact] }), "ask");
+	assert.equal(decide("auto", { category: "command", command: `${command}; rm -rf /` }, { rules: [exact] }), "ask");
+	// 拒绝规则、凭据与只读仍然优先。
+	const deny = { category: "command", match: { prefix: ["printf"] }, decision: "deny" };
+	assert.equal(decide("auto", { category: "command", command }, { rules: [exact, deny] }), "deny");
+	assert.equal(decide("read", { category: "command", command }, { rules: [exact] }), "read");
+	const secret = "cat ~/.ssh/id_rsa && echo ok";
+	assert.equal(
+		decide("auto", { category: "command", command: secret }, { rules: [{ ...exact, match: { command: secret } }] }),
+		"deny",
+	);
+	// 全文规则不当作拒绝前缀使用。
+	assert.equal(matchesRule({ ...exact, decision: "deny" }, { category: "command", command }), false);
+});
+
+test("工作区外的读写只有固定位置的允许能放行", () => {
+	const write = { category: "write", paths: ["/tmp/out.txt"] };
+	const fixed = { category: "write", match: { path: "/tmp/out.txt" }, decision: "allow" };
+	assert.equal(decide("auto", write, { sessionAllows: [fixed] }), "allow");
+	assert.equal(
+		evaluatePermission({ mode: "auto", request: write, sessionAllows: [fixed], inside, home }).reason,
+		"session",
+	);
+	assert.equal(evaluatePermission({ mode: "ask", request: write, rules: [fixed], inside, home }).reason, "rule");
+	// 其他位置、其他类别仍询问；只读档仍不能写。
+	assert.equal(decide("auto", { category: "write", paths: ["/tmp/other.txt"] }, { rules: [fixed] }), "ask");
+	assert.equal(decide("auto", { category: "read", paths: ["/tmp/out.txt"] }, { rules: [fixed] }), "ask");
+	assert.equal(decide("read", write, { rules: [fixed] }), "read");
+	const read = { category: "read", paths: ["/etc/hosts"] };
+	assert.equal(
+		decide("read", read, { rules: [{ category: "read", match: { path: "/etc/hosts" }, decision: "allow" }] }),
+		"allow",
+	);
+	// 分隔符与大小写不同的同一路径视为相同。
+	const windows = { category: "write", paths: ["C:\\Temp\\Out.txt"] };
+	assert.equal(matchesRule({ category: "write", match: { path: "c:/temp/out.txt" }, decision: "allow" }, windows), true);
+	// 凭据位置不能借固定位置放行。
+	const key = `${home}/.ssh/config`;
+	assert.equal(
+		decide(
+			"auto",
+			{ category: "write", paths: [key] },
+			{ rules: [{ category: "write", match: { path: key }, decision: "allow" }] },
+		),
+		"deny",
+	);
+});
+
 test("命令分词与默认前缀", () => {
 	assert.deepEqual(commandTokens(`git commit -m "fix: 中文 说明" 'a b'`), [
 		"git",

@@ -170,7 +170,9 @@
 						<p id="session-search-hint" class="session-search-empty" hidden>输入两个字以上会同时搜索对话内容</p>
 						<p id="session-search-empty" class="session-search-empty" role="status" hidden>没有匹配的会话</p>
 						<p id="session-list-empty" class="session-search-empty" hidden>暂无会话</p>
+						<div class="archived-head" id="archived-head" hidden><svg class="icon" aria-hidden="true"><use href="#icon-archive"/></svg><span>已归档的会话</span><button type="button" class="button quiet" id="archived-back">返回</button></div>
 						<div id="sessions"></div>
+						<button type="button" class="button quiet archived-entry" id="archived-entry" hidden><svg class="icon" aria-hidden="true"><use href="#icon-archive"/></svg><span id="archived-entry-text">已归档</span></button>
 					</nav>
 				</div>
 			</div>
@@ -228,24 +230,34 @@
 						<h2 class="home-custom-title" id="empty-title" data-theme-home-title hidden>你想完成什么？</h2>
 					</section>
 					<p class="workspace-mcp-notice" id="workspace-mcp-notice" hidden><svg class="icon" aria-hidden="true"><use href="#icon-tool"/></svg><span id="workspace-mcp-notice-text"></span><button class="button quiet" id="workspace-mcp-notice-open" type="button">查看</button></p>
-					<section class="write-approval" hidden id="write-approval" aria-labelledby="write-approval-title" aria-describedby="write-approval-limit">
-						<header class="settings-heading"><h2 id="write-approval-title">允许生成文件？</h2><span class="approval-queue" id="write-approval-queue" hidden></span></header>
-						<div class="settings-scroll">
+					<section class="write-approval" hidden id="write-approval" aria-labelledby="write-approval-title" aria-describedby="write-approval-mode write-approval-rule">
+						<header class="approval-head">
+							<span class="approval-glyph"><svg class="icon" aria-hidden="true"><use id="write-approval-glyph" href="#icon-terminal"/></svg></span>
+							<div class="approval-heading">
+								<h2 id="write-approval-title">允许运行命令？</h2>
+								<p id="write-approval-mode"></p>
+							</div>
+							<span class="approval-queue" id="write-approval-queue" hidden></span>
+						</header>
+						<div class="settings-scroll approval-body">
 							<dl class="write-details" id="write-details"></dl>
-							<fieldset class="approval-scope" id="approval-scope" hidden>
-								<legend>授权范围</legend>
-								<label><input type="radio" name="approval-scope" value="once" checked>仅本次</label>
-								<label><input type="radio" name="approval-scope" value="session">本会话允许</label>
-								<label><input type="radio" name="approval-scope" value="always">此工作区始终允许</label>
-								<label class="settings-field approval-prefix" id="approval-prefix-field" for="approval-prefix" hidden>记住的命令前缀<select id="approval-prefix"></select></label>
+							<fieldset class="approval-scope" id="approval-scope">
+								<legend>记住这次选择</legend>
+								<div class="approval-scope-options">
+									<label class="approval-scope-option"><input type="radio" name="approval-scope" value="once" checked><b>仅这一次</b><small>下次同样询问</small></label>
+									<label class="approval-scope-option"><input type="radio" name="approval-scope" value="session"><b>本会话内</b><small>关闭会话前不再询问</small></label>
+									<label class="approval-scope-option"><input type="radio" name="approval-scope" value="always"><b>始终</b><small>此工作区内不再询问</small></label>
+								</div>
 							</fieldset>
-							<p class="model-help" id="write-approval-limit">仅限本次生成。</p>
+							<div class="approval-prefixes" id="approval-prefixes" role="group" aria-labelledby="approval-prefixes-label" hidden><span id="approval-prefixes-label">按前缀记住：</span></div>
+							<p class="approval-rule" id="write-approval-rule"><svg class="icon" aria-hidden="true"><use href="#icon-shield"/></svg><span id="write-approval-rule-text"></span></p>
+							<p class="model-help" id="write-approval-limit" hidden></p>
 							<p class="feedback" id="write-approval-error" role="status"></p>
 						</div>
-						<footer class="settings-actions">
+						<footer class="approval-foot">
 							<button class="button quiet" id="write-cancel-task" type="button">取消任务</button>
 							<button class="button secondary" id="write-deny" type="button">拒绝</button>
-							<button class="button primary" id="write-allow" type="button">允许</button>
+							<button class="button primary" id="write-allow" type="button">允许一次</button>
 						</footer>
 					</section>
 					<p class="sr-only" id="write-approval-live" role="status"></p>
@@ -543,7 +555,7 @@
 								<div class="automation-toolbar"><button class="button primary" id="permission-add" type="button"><svg class="icon" aria-hidden="true"><use href="#icon-plus"/></svg>添加拒绝规则</button></div>
 							</header>
 							<div class="settings-scroll">
-								<p class="model-help">审批卡上选择「此工作区始终允许」的操作记在这里，只在对应工作区生效。拒绝规则在任何权限档下都生效，包括完全访问。</p>
+								<p class="model-help">审批卡上选择「始终」并允许的操作记在这里，只在对应工作区生效。拒绝规则在任何权限档下都生效，包括完全访问。</p>
 								<p class="feedback" id="permission-status" role="status"></p>
 								<form class="tool-settings-block" id="permission-form" hidden aria-labelledby="permission-form-title">
 									<h3 id="permission-form-title">添加拒绝规则</h3>
@@ -796,15 +808,23 @@ description: 汇总本周进展与下周计划
 		<hr>
 		<button class="button" id="composer-workspace" type="button" role="menuitem"><svg class="icon" aria-hidden="true"><use href="#icon-forward"/></svg><span>选择工作区…</span></button>
 	</div>
-	<section id="write-mode-picker" class="write-mode-picker" popover role="dialog" aria-labelledby="write-mode-title">
-		<h2 id="write-mode-title">权限</h2>
-		<p id="write-mode-scope"></p>
-		<p class="feedback" id="write-mode-busy" role="status" hidden>任务结束后可更改本会话权限。</p>
+	<section id="write-mode-picker" class="write-mode-picker" popover role="dialog" aria-labelledby="write-mode-title" aria-describedby="write-mode-scope">
+		<div class="write-mode-head">
+			<h2 id="write-mode-title">本会话权限</h2>
+			<p id="write-mode-scope"></p>
+		</div>
 		<div class="write-mode-options">
-			<button class="button" type="button" data-write-mode="read"><svg class="icon mode-glyph" aria-hidden="true"><use href="#icon-eye"/></svg><span class="mode-label">只读</span><small>浏览和读取，不做任何修改</small><svg class="icon mode-check" aria-hidden="true"><use href="#icon-check"/></svg></button>
-			<button class="button" type="button" data-write-mode="ask"><svg class="icon mode-glyph" aria-hidden="true"><use href="#icon-ask"/></svg><span class="mode-label">请求批准</span><small>改文件、运行命令或调用工具前先问</small><svg class="icon mode-check" aria-hidden="true"><use href="#icon-check"/></svg></button>
-			<button class="button" type="button" data-write-mode="auto"><svg class="icon mode-glyph" aria-hidden="true"><use href="#icon-pencil"/></svg><span class="mode-label">自动编辑</span><small>自动改工作区内的文件，其余先问</small><svg class="icon mode-check" aria-hidden="true"><use href="#icon-check"/></svg></button>
-			<button class="button" type="button" data-write-mode="full"><svg class="icon mode-glyph" aria-hidden="true"><use href="#icon-unlock"/></svg><span class="mode-label">完全访问</span><small>全部自动批准，命令不受 Flower 限制</small><svg class="icon mode-check" aria-hidden="true"><use href="#icon-check"/></svg></button>
+			<button class="button" type="button" data-write-mode="read"><svg class="icon mode-glyph" aria-hidden="true"><use href="#icon-eye"/></svg><span class="mode-text"><span class="mode-label">只读</span><small>只浏览和读取，不做任何修改</small></span><svg class="icon mode-check" aria-hidden="true"><use href="#icon-check"/></svg></button>
+			<button class="button" type="button" data-write-mode="ask"><svg class="icon mode-glyph" aria-hidden="true"><use href="#icon-ask"/></svg><span class="mode-text"><span class="mode-label">请求批准</span><small>改文件、运行命令或调用工具前都先问你</small></span><svg class="icon mode-check" aria-hidden="true"><use href="#icon-check"/></svg></button>
+			<button class="button" type="button" data-write-mode="auto"><svg class="icon mode-glyph" aria-hidden="true"><use href="#icon-pencil"/></svg><span class="mode-text"><span class="mode-label">自动编辑</span><small>工作区内的文件改动自动允许，命令先问你</small></span><svg class="icon mode-check" aria-hidden="true"><use href="#icon-check"/></svg></button>
+			<button class="button" type="button" data-write-mode="full"><svg class="icon mode-glyph" aria-hidden="true"><use href="#icon-unlock"/></svg><span class="mode-text"><span class="mode-label">完全访问</span><small>所有操作自动允许，命令不受 Flower 限制</small></span><svg class="icon mode-check" aria-hidden="true"><use href="#icon-check"/></svg></button>
+		</div>
+		<div class="write-mode-confirm" id="write-mode-confirm" hidden>
+			<p>完全访问会自动允许所有操作，包括删除文件和工作区外的命令。确认切换？</p>
+			<div class="write-mode-confirm-actions">
+				<button class="button secondary" id="write-mode-confirm-cancel" type="button">取消</button>
+				<button class="button danger-action" id="write-mode-confirm-full" type="button">切换到完全访问</button>
+			</div>
 		</div>
 	</section>
 	<section id="model-picker" class="model-picker" popover aria-labelledby="model-picker-title" role="dialog">

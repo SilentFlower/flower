@@ -221,14 +221,14 @@ test("后台执行子代理按父会话方式审批写入并计入派发轮，�
 	for (const name of ["edit_file", "write_file", "run_command", "write_report"])
 		assert.ok(tools(workerIndex).includes(name), name);
 
-	// 子代理运行期间：父会话照常收发消息，修订与改权限被拒，后台任务列出该子代理。
+	// 子代理运行期间：父会话照常收发消息，修订被拒、权限照常可改，后台任务列出该子代理。
 	const plain = await api.submit(session, "普通追问");
 	assert.equal(
 		(await desktop.event((event) => event.requestId === plain.requestId && event.type === "terminal")).status,
 		"succeeded",
 	);
 	await assert.rejects(api.sessionRevisionPreview(session, dispatch.requestId, "fork"), /子代理/);
-	await assert.rejects(api.setWriteMode(session, "auto"), /子代理/);
+	await api.setWriteMode(session, "ask");
 	assert.equal((await api.turnChanges(session, dispatch.requestId)).canUndo, false);
 	const { workspaceId } = (await api.state()).sessions.find(({ id }) => id === session);
 	await assert.rejects(api.manageSidebar("workspace", workspaceId, "delete", 1), /子代理/);

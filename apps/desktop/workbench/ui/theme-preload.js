@@ -1,7 +1,9 @@
 /** 在首帧前应用工作台主题，并管理仅属于本机的外观偏好。 */
 window.flowerTheme = (() => {
 	const storageKey = "flower.desktop.appearance.v1";
+	// 第一项为默认强调色。已保存的外观设置原样沿用，只有没改过外观的用户随默认值变化。
 	const presets = [
+		["花红", "#c8304f"],
 		["花瓣紫", "#6c54b4"],
 		["深海蓝", "#2f6bd8"],
 		["松石绿", "#0f9f8f"],
@@ -12,8 +14,8 @@ window.flowerTheme = (() => {
 	const defaults = Object.freeze({
 		mode: "system",
 		accent: presets[0][1],
-		success: "#237250",
-		danger: "#a22e33",
+		success: "#1f7d4f",
+		danger: "#b8303a",
 		title: "你想完成什么？",
 		prompt: "描述你想完成的工作…",
 	});

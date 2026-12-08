@@ -340,7 +340,7 @@ try {
 	assert.match(await by("interrupted-list").textContent(), /五天前会话/);
 	assert((await page.evaluate(() => window.flower.backgroundTasks())).some(({ session }) => session === ids.五天前会话));
 	await menu("五天前会话", "归档");
-	await page.getByText("已归档「五天前会话」，可在搜索的筛选条件中查看。").first().waitFor();
+	await page.getByText("已归档「五天前会话」。").first().waitFor();
 	await until(async () => !(await listing()).includes("五天前会话"), "归档后从列表消失");
 	await by("interrupted-banner").waitFor({ state: "hidden" });
 	assert(

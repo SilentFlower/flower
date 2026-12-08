@@ -531,7 +531,7 @@ subagentResults?: string[]
 - 存储：子会话请求由运行时追加，`store.save` 对带 `parent` 的快照跳过「请求数增加必有桌面原话」的关联，否则派发即以存储错误失败。
 - 事件：Main 对带 `parent` 的事件只登记 `activeRequests`（带 `parent`）、收回审批、在父会话空闲且状态非取消时标未读并提醒「子代理已完成 / 未完成：原因」，并转发界面；不进入队列、草稿、侧边追问、自动化与 `noticeTerminal`。渲染层 `receive` 遇到 `parent` 交给 `receiveSubagent`，不建会话时间线。
 - 审批：`authorizeTool` 以 `subagent.parent` 取 owner 的权限档与规则，并要求该子请求的 `activeRequests.parent === owner.id`；`isCurrentRun` 用 `child ?? session` 核对运行。审批的「取消任务」对子代理改为 `controlSubagent` 停止。回执记入 owner 账本、`SubagentRecord.requestId` 那一轮。
-- 忙碌：`subagentsBusy(id)` 只约束修订、改写入权限、移除工作区（「请先停止或等待此工作区中的子代理结束。」）、撤销与侧栏状态点；`sessionBusy` 不变，父会话照常发消息、排队、压缩。`activeRequests.size` 包含子请求，退出确认、更新忙碌、模型设置锁定随之覆盖子代理。
+- 忙碌：`subagentsBusy(id)` 只约束修订、移除工作区（「请先停止或等待此工作区中的子代理结束。」）、撤销与侧栏状态点；`sessionBusy` 不变，父会话照常发消息、排队、压缩。`activeRequests.size` 包含子请求，退出确认、更新忙碌、模型设置锁定随之覆盖子代理。
 - 删除单个会话：先 `subagent-control` 全部停止，再从父快照读子会话 ID 一并删除。停止返回后仍有活动子请求的父会话，在删除保存成功后登记 `retiredSubagents`；其子代理全部终态后先经 worker `subagents` 走一次父会话串行区，再删除父、子记录；登记时已结束的立即回收，工作进程退出时直接清理。
 - 卡片：按 `toolCallId` 归到派发它的回复；更新时只在位置不符时 `insertBefore`，带入列表只在 ID 或名称变化时重建。`append` 已在原位的节点也会先移除再插入，焦点会丢失。被卡片展示的派发步骤（`toolName === "subagent"` 且 `toolCallId` 在行中）不再进入 `toolSteps`，未结束时步骤标题传 `waiting`「等待子代理回报」；模型的查看、停止等控制步骤照常列出。行尾只有停止；插话与续跑在右栏记录底部同一输入框（运行中 `steer`，结束后 `resume`），右栏任务原文取行的完整 `task`。
 - 右栏记录：子会话事件经 `workspacePanel.receiveSubagent(event, applyEvent)` 原位归并到读回的同一轮（`text_delta`、`tool_started`、`tool_result`、`steered` 与推理预览），新一轮和终态才重新读取 `subagent-history`；读回结果整体替换本地轮次，不与已收到的事件合并。
@@ -617,7 +617,7 @@ thoughts?: { after: number /* 其前已有的工具调用次数 */, text: string
 
 ### 1. Scope / Trigger
 
-- 触发：改动 `permissions.mjs`、`permission-rules.mjs`、`mcp.mjs`，Main 的 `authorizeTool` / `approvalRequest` / `permissionDecision` / `mcpTools` / `callMcp` / `warmMcp`，worker 的 `requestApproval` / `hostCall` / `mcpCatalog` / `mcpTool`，Host 的 `approval` / `mcp-*` 帧，审批卡（`renderer.js` 的 `renderApproval`），或 `ui/tool-settings.js`。
+- 触发：改动 `permissions.mjs`、`permission-rules.mjs`、`mcp.mjs`，Main 的 `authorizeTool` / `approvalRequest` / `permissionDecision` / `rememberedRule` / `reconsiderApprovals` / `set-write-mode` / `mcpTools` / `callMcp` / `warmMcp`，worker 的 `requestApproval` / `hostCall` / `mcpCatalog` / `mcpTool`，Host 的 `approval` / `mcp-*` 帧，审批卡（`renderer.js` 的 `renderApproval`），或 `ui/tool-settings.js`。
 - 权限只是审批关口，不是系统沙箱：命令或 MCP 工具获批后能做什么不受 Flower 限制。密钥与 OAuth 令牌只在 Main 中解密。
 
 ### 2. Signatures
@@ -633,7 +633,9 @@ evaluatePermission({ mode, request, rules, sessionAllows, inside, home }) // →
 { kind: "cancel-host-call", id }
 // descriptor：{ key: "g:<serverId>"|"w:<workspaceId>:<name>", server, tool, toolName: "mcp__<server>__<tool>", description, inputSchema, readOnly }
 // preload
-decideApproval(id, "once"|"session"|"always"|"deny", prefixLength?) // 命令前缀只传词数
+decideApproval(id, "once"|"session"|"always"|"deny", prefixLength?) // 命令前缀只传词数；复合命令忽略
+setWriteMode(session, mode) // 运行中也可调用；保存后按新档位重新裁决本会话（含子代理）等待中的审批
+// 审批卡数据：remember: "prefix"|"command"|"path"|"workspace"|"tool"（记住方式，恒有值）；prefix、prefixes 只在 remember === "prefix" 时下发
 listPermissionRules() / addPermissionRule(workspaceId, { category, match, decision: "deny" }) / deletePermissionRule(workspaceId, id)
 listMcpServers() / saveMcpServer(input) / addMcpPreset(id, key) / addMcpJson(text) / deleteMcpServer(id) / toggleMcpServer(id, enabled) / refreshMcpServer(id)
 importMcpPreview() / importMcp([{ app, name, as? }]) / workspaceMcp(session) / trustWorkspaceMcp(session, sha256)
@@ -647,13 +649,18 @@ mcpSignIn(id) / cancelMcpSignIn(id) / mcpSignOut(id)
   1. 凭据位置拒绝：任意位置的 `.ssh` / `.aws` / `.gnupg` / `.azure` / `.kube`，以及主目录下的 `.docker/config.json`、`.git-credentials`、`.npmrc`。
   2. 工作区拒绝规则拒绝。
   3. 只读档对写入、命令、MCP 返回 `read`。
-  4. 非完全访问的工作区外操作询问；允许规则不能放宽这一条。
+  4. 非完全访问的工作区外操作询问；只有覆盖全部工作区外路径的固定位置允许（本会话或规则，`{ path }`）能放行，其它允许规则不能放宽这一条。
   5. 本会话允许或工作区允许规则放行。
   6. 按档位默认值裁决：`auto` 只放行工作区内写入，命令和 MCP 询问；`full` 全部放行。
-- 规则按工作区保存在 `<资料目录>/permission-rules.json`（`schemaVersion: 1`）。`match` 按类别：命令为 `{ prefix: string[] }`，MCP 为 `{ server, tool }`，写入为 `{ scope: "workspace" }`。
-  - 含 `;`、`&&`、`||`、`|`、重定向、换行、反引号、`$(` 的命令不匹配允许规则。拒绝规则对每一段都生效。
+- 规则按工作区保存在 `<资料目录>/permission-rules.json`（`schemaVersion: 1`）。`match` 按类别：
+  - 命令：`{ prefix: string[] }`（≤8 词），或完整命令 `{ command: string }`（≤16000 字，只能是允许，全文一字不差才命中，复合命令也可用）。
+  - 读取与写入：工作区写入 `{ scope: "workspace" }`，或固定位置 `{ path: <绝对路径> }`（≤4096 字，只能是允许；请求的每个路径都与之相同才命中，统一分隔符并忽略大小写）。
+  - MCP：`{ server, tool }`。
+  - 含 `;`、`&&`、`||`、`|`、重定向、换行、反引号、`$(` 的命令不匹配前缀允许规则。拒绝规则只按前缀，对每一段都生效。
+  - 规则文件不升版本：降级到不认识新形状的旧版时，旧版把整份规则文件判为无法读取（降级为询问）；会话允许项（`workbench.json` 的 `toolAllows`）中不认识的形状被静默丢弃。
   - 文件损坏时 `list` 抛错，Main 把非读取的放行降级为询问，不能当作没有拒绝规则。
-- 审批卡：「始终允许」只在 `remember` 为真时出现（工作区外操作和复合命令为假）。允许规则只能来自审批卡，规则页只添加拒绝规则，且只列出已登记（收到过消息）的工作区。
+- 审批卡：所有审批都提供「仅这一次 / 本会话内 / 始终」，记住方式由 `rememberedRule(request, workspace, prefixLength)` 决定：简单命令按卡片选的前缀（`prefix`），复合命令按完整命令（`command`），工作区外的读写按第一个工作区外路径（`path`），工作区内写入按 `workspace`，MCP 按服务与工具（`tool`）。界面无法传入词数以外的规则内容。允许规则只能来自审批卡，规则页只添加拒绝规则（显示「完整命令」时只显示首行，悬停看全文），且只列出已登记（收到过消息）的工作区。
+- 运行中切换权限：`set-write-mode` 不再因 `sessionBusy` / `subagentsBusy` 拒绝。每次工具调用都按父会话当时的 `writeMode` 裁决，所以改动从下一个操作起生效，运行中的命令不中断。保存成功后 `reconsiderApprovals(owner)` 对 `prompt.session === owner.id` 的每个等待项重跑 `permissionDecision`，结果不是 `ask` 就以该结果结束等待（完全访问放行、只读返回 `read`、命中拒绝规则 `deny`、从请求批准切到自动编辑时工作区内写入放行），裁决出错按继续等待处理。渲染层切到「完全访问」先在菜单内确认；`state().writeModeBusy` 仍保留，供「重新回答」说明禁用原因。
 - MCP 在 Main 中运行：
   - 全局服务保存在 `mcp-servers.json`，`secret`（环境变量、请求头、clientSecret）与 `oauth` 用 `safeStorage` 加密，加密不可用时拒绝保存。
   - 工作区 `.mcp.json` 按 sha256 记在 `mcp-trust.json`，哈希不一致即视为未信任、不启动。信任后立即后台连接。
@@ -672,29 +679,33 @@ mcpSignIn(id) / cancelMcpSignIn(id) / mcpSignOut(id)
 | `mcp-call` 的连接键已不存在（服务被停用、编辑或退出） | 「MCP 服务未连接。请稍后重试，或在设置的 MCP 页检查该服务。」不进入审批 |
 | MCP 的连接键是 `w:` 开头，但不属于本会话工作区 | `deny` |
 | `decide-approval` 收到未知 choice | 「无效的审批选择。」 |
-| 对 `remember` 为假的审批选本会话或始终允许 | 「这次操作只能单次批准。」 |
-| 命令前缀词数越界 | 「无效的命令前缀。」 |
+| 命令前缀词数越界（前缀记住方式） | 「无效的命令前缀。」 |
+| 规则形状不符：完整命令为空、超过 16000 字或含 `\0`；固定位置不是绝对路径、超过 4096 字或含控制字符；完整命令或固定位置的 `decision` 不是 `allow` | 「无效的权限规则。」 |
 | 规则页添加允许规则，或工作区未登记 | 「规则页只能添加拒绝规则。」/「请选择已授权的工作区。」 |
 | 某个服务的密钥无法解密 | 列表中只有该项为 `failed` 并带错误说明，其余照常；本轮不提供它的工具 |
 | 登录被取消 / 超过 5 分钟 | 「已取消登录。」/「登录超时，请重试。」 |
 
 ### 5. Scenarios and Examples
 
-- Normal：自动编辑档，模型调用 `mcp__echo__echo` → 审批卡显示「echo · echo」和参数 → 选「此工作区始终允许」→ 规则 `{ category: "mcp", match: { server: "echo", tool: "echo" } }`，同一工作区不再询问。
+- Normal：自动编辑档，模型调用 `mcp__echo__echo` → 审批卡显示「echo · echo」和参数 → 选「始终」→ 规则 `{ category: "mcp", match: { server: "echo", tool: "echo" } }`，同一工作区不再询问。
 - Base：旧会话没有 `writeMode` 和 `toolAllows` → 按 `auto` 处理，`write_report` 与升级前一致，命令和 MCP 仍然询问。降级后遇到 `full` → 回落为 `read`。
 - Incorrect：在 authorize 里等待 MCP 连接，或在 worker 里缓存工具清单。前者会让读取历史卡住最多 10 秒；后者在切到只读后仍会把工具交给模型。
 - Correct：authorize 只取已连接的工具，打开会话时预热；权限档改变后，下一次 authorize 立即反映。
 - Incorrect：读取 Claude Desktop 配置时回退成「整份文件是服务表」，会把偏好设置当成几十个无效服务。Correct：导入用 `importMap`，只认 `mcpServers`。
+- Incorrect：给复合命令 `mkdir -p /tmp/a && printf x > /tmp/a/b` 记前缀 `mkdir -p`，之后 `mkdir -p x && rm -rf .` 也会被放行。Correct：复合命令只记 `{ command }` 全文，多一个字也重新询问。
+- Normal：命令等待批准时把档位切到「完全访问」并确认 → `reconsiderApprovals` 放行，命令随即运行；切到「只读」→ 工具收到「当前会话为只读，不能运行命令。」。
 
 ### 6. Tests Required
 
-- `testing/permissions.test.mjs`：四档默认表、凭据位置（含项目内 `.npmrc` 不受限）、工作区外、拒绝规则优先于完全访问、复合命令不匹配允许规则、分词与前缀。
-- `testing/permission-rules.test.mjs`：按工作区持久化、去重、并发写入、损坏文件抛错。
+- `testing/permissions.test.mjs`：四档默认表、凭据位置（含项目内 `.npmrc` 不受限）、工作区外、拒绝规则优先于完全访问、复合命令不匹配前缀允许规则、分词与前缀；完整命令多一个字不命中且不作拒绝用；固定位置只放行同一路径（分隔符与大小写不敏感），凭据位置不能借它放行。
+- `testing/permission-rules.test.mjs`：按工作区持久化、去重、并发写入、损坏文件抛错；完整命令与固定位置的保存、读回、去重、删除，拒绝形式与相对路径被拒。
+- `testing/edit-command-desktop.test.mjs`：复合命令 `remember === "command"` 且无 `prefixes`，本会话内第二次不询问；工作区外写入「始终」得到 `{ path }` 规则，同一路径不询问、另一路径询问；运行中切换档位对等待项的四种结果。
 - `testing/permission-approval.test.mjs`（真实 Main、worker 与回环模型）：四档下 `write_report` 的行为；本会话允许只在本会话生效；始终允许作用于工作区，删除后恢复询问；拒绝规则在完全访问下生效；规则文件损坏时降级为询问。
 - `testing/mcp.test.mjs`：stdio 连接、关闭后进程退出、密钥不落明文、stderr 失败原因、`.mcp.json` 信任与文件变化、导入只认 `mcpServers`、改名导入、密钥无法解密只标记该项。
 - `testing/mcp-oauth.test.mjs`（`fixtures/mcp-oauth-server.mjs`）：需要登录 → 授权 → 调用 → 刷新 → 退出登录；注册、换令牌、调用都经过注入的 fetch；取消登录后不保存令牌；回调在 `openExternal` 返回之前送达时登录仍完成。
 - `testing/mcp-desktop.test.mjs`：审批与始终允许、调研子代理只拿只读工具、运行中停用服务报「未连接」、只读档不提供 MCP。
 - Windows `verify-mcp-permissions-windows.mjs`：`.cmd` 启动 stdio、DPAPI 无明文、键盘审批、规则删除、`.mcp.json` 信任、660 像素深色、退出后无残留进程。
+- Windows `verify-ink-session-windows.mjs`：复合命令「本会话内」后不再询问；多行命令「始终」后规则页显示「完整命令」与首行、删除后再次询问；运行中切到完全访问（菜单内确认）放行等待项、切到只读拒绝；工作区写入两种范围的规则说明全文。
 
 ## Scenario: 工作区编辑与命令工具
 
@@ -722,7 +733,8 @@ toolPath(root, input) / displayPath(workspace, path) / globRegex(glob, fold?) / 
 // Main：createShellRunner({ directory, onChange, environment? })
 //   → run(spec, signal) / control(session, { action, id, offset }) / rows() / running() / stop(session, id) / stopSession(session) / closeAll()
 // 账本：beginFileChange(directory, workspace, session, requestId, { path, file, before }) → entry；finishFileChange(entry, after)；discardFileChange(entry)
-// preload：stopShellJob(session, id)；undoTurnChanges(session, request, paths?)
+// preload：stopShellJob(session, id)；undoTurnChanges(session, request, paths?)；turnRecovery(session, request, location, "open"|"copy")
+// turn-changes.mjs：recoveryRoot(directory /* <资料目录>/sessions */) → <资料目录>/撤销恢复；列表与撤销结果的文件带 recoveryPath（绝对路径），在恢复根下的另带 recovery（本次撤销的目录）
 // history 行的 steps：run_command 步骤带 note（结果第一行，≤80 字）
 ```
 
@@ -746,7 +758,10 @@ toolPath(root, input) / displayPath(workspace, path) / globRegex(glob, fold?) / 
   - 同一请求、同一文件一条记录：`turn-changes/<会话>/<请求>/files/<sha256(路径)>.json`。快照在 `snapshots/<同名>.bin`，写入前落盘，超过 10 MiB 不存快照（`undoable: false`）。
   - 同一请求多次修改时保留最早的 `before`，`after` 只记最后一次的 `{ sha256, size }`。
   - 撤销按内容 sha256 核对，不按 inode：撤销本身是原子替换，按 inode 链式回退会全部判为已变化。
-  - 修改过的文件撤销时，先把当前内容存进 `.flower-撤销-<uuid>/<相对路径>`（工作区外的放 `工作区外/<文件名>`），再写回快照。新建的文件移入恢复目录。
+  - 修改过的文件撤销时，先把当前内容存进恢复目录 `<资料目录>/撤销恢复/<YYYYMMDD-HHmmss>-<8 位随机>/<相对路径>`（工作区外的放 `工作区外/<文件名>`），再写回快照。新建的文件移入恢复目录；工作区（含 WSL）与资料目录不在同一磁盘时 `rename` 得到 `EXDEV`，改为写副本再删除原文件。恢复目录不放进工作区，免得 Git 与文件树把副本当成新文件。
+  - 账本 `recovery` 新记录为绝对路径；旧记录的工作区相对路径（`.flower-撤销-*`）按工作区根解析后显示。分析产物文件夹的整组撤销仍在工作区内建 `.flower-撤销-<uuid>/文件`（依赖同盘原子 `rename` 与目录身份核对）。
+  - 确认在渲染层变更卡片内完成（写明删除几个新建文件、还原几个修改过的文件），Main 的 `undo-turn-changes` 不弹系统对话框，只撤销卡片传来的范围内仍为 `ready` 的文件；只读与工作区运行中的拒绝不变。修订流程（重新回答、编辑重发）的撤销保留各自原有的确认。
+  - `turn-recovery` 重新列出该请求的变更，`location` 必须等于其中某个文件的 `recovery` 且直接位于恢复根下，才 `shell.openPath` 或 `clipboard.writeText`；渲染层传来的路径只用于比对。
   - 状态：`ready`、`undone`、`changed`、`missing`、`irreversible`、`locked`。
 - 搜索与查找：
   - 共用遍历器：跳过 `.git`、`node_modules`、`.flower-撤销-*`、凭据目录、符号链接和根目录 `.gitignore` 的简单模式。
@@ -792,11 +807,12 @@ toolPath(root, input) / displayPath(workspace, path) / globRegex(glob, fold?) / 
 | `command_job` 编号不属于本会话 | 「本会话没有这个编号的命令…」；只读角色调用 stop 被拒 |
 | 命令裁决为 `read` / 拒绝 | 「当前会话为只读，不能运行命令。」/「本次命令未经批准，没有运行。」 |
 | 撤销时文件被其他程序占用 | 状态 `locked`，保留现状 |
+| `turn-recovery` 的位置不在该请求的变更记录中、不在恢复根下（含分析产物组与旧记录在工作区内的目录），或操作不是 `open` / `copy` | 「恢复位置无效。」；`openPath` 失败为「无法打开恢复位置。」 |
 
 ### 5. Scenarios and Examples
 
 - Normal：请求批准档，`edit_file` 弹出「允许编辑文件？」，卡片显示「+2 −1 行」和预览；批准后变更卡显示「已修改 · 可撤销」，按单个文件撤销后内容逐字节一致。
-- Base：自动编辑档，工作区内编辑不询问；`npm test` 询问，选「此工作区始终允许」后同一前缀不再询问。后台启动 `node server.mjs`，右栏显示「命令 · …」并可停止。
+- Base：自动编辑档，工作区内编辑不询问；`npm test` 询问，选「始终」并按前缀「npm test」记住后不再询问。后台启动 `node server.mjs`，右栏显示「命令 · …」并可停止。
 - Incorrect use：`shell-job` 帧把命令编号放在 `id` 字段，覆盖了 `hostCall` 的帧 ID，回帧对不上，`command_job` 永远等待。
 - Correct handling：命令编号放在 `job` 字段，帧 `id` 只用于对应回帧。
 - Incorrect use：`closeAll()` 只异步 `spawn taskkill`。主进程退出时 taskkill 与外壳被作业对象结束，开发服务器残留；它还占住 Playwright 的管道，使 `app.close()` 超时。
@@ -810,13 +826,13 @@ toolPath(root, input) / displayPath(workspace, path) / globRegex(glob, fold?) / 
   - 读取：行号分页、二进制、GB18030、凭据与链接、工作区外审批请求。
   - 搜索与查找：跳过规则、glob、上下文；病态正则在 `searchTime` 内返回「搜索超时」，取消后 3 秒内结束。
   - 编辑与审批：CRLF 与 BOM 保留、审批摘要、审批期间被改动。
-  - 账本：逐字节撤销、手动修改跳过、最早快照、超过 10 MiB 不可撤销、按单个文件撤销。
+  - 账本：逐字节撤销、手动修改跳过、最早快照、超过 10 MiB 不可撤销、按单个文件撤销；恢复目录在 `<临时根>/撤销恢复/<时间-随机>`、两个文件共用一个目录、工作区无 `.flower-撤销-*`。
 - `testing/shell-runner.test.mjs`：
   - 三平台启动参数；截断与按字节位置读取。
   - 超时与取消后孙进程退出；后台命令的会话隔离与 8 条上限；`stopSession` 删除日志。
   - 命令留下后台进程时按时返回；`closeAll` 同步结束忽略 SIGTERM 的进程；启动时清理旧日志。
 - `testing/edit-command-desktop.test.mjs`（真实 Main、worker 与回环模型）：
-  - 编辑审批与撤销；自动编辑档的命令审批与始终允许；另一工作区仍询问。
+  - 编辑审批与撤销（Main 不弹对话框）；`turnRecovery` 打开与复制记录中的目录，工作区路径与未知操作被拒；自动编辑档的命令审批与始终允许；另一工作区仍询问。
   - 后台服务的读取、右栏行、关窗确认文案（`desktop.requestClose()`）、删除会话后进程结束。
   - 执行子代理的命令审批显示在父会话。
 - `testing/subagents.test.mjs`：
@@ -824,7 +840,8 @@ toolPath(root, input) / displayPath(workspace, path) / globRegex(glob, fold?) / 
   - 读子代理记录前用 `until` 等它反映终态。
 - Windows `verify-edit-command-windows.mjs`：
   - PowerShell 中文与退出码、超时与取消、搜索与超时、后台服务与托盘、回到此处、子代理、WSL 命令与撤销。
-  - 删除会话与退出后无残留；`dialogs.log` 核对关闭确认文案。
+  - 删除会话与退出后无残留；`dialogs.log` 核对关闭确认文案。撤销点卡片内「撤销变更」，不再有撤销对话框。
+- Windows `verify-ink-session-windows.mjs`：卡片内确认文字写明数量；撤销后工作区无新建文件与 `.flower-撤销-*`，恢复目录在资料目录下，「打开恢复位置」「复制路径」作用于该目录。
 
 ## Scenario: 模型请求重试、空闲超时与失败分类
 
@@ -1087,6 +1104,7 @@ discardTurnChanges(directory, session, requestId) // 删除该请求的账本与
 // ui/shortcuts.js → window.flowerShortcuts
 table            // [{ action: "new"|"sidebar"|"panel"|"search"|"settings"|"help", key: "n"|"b"|"j"|"k"|","|"/", label }]
 match(event, mac) // → action | undefined
+tracker(mac) // → { down(event), up(event) → action | undefined, reset() }：补发按下被吞掉的快捷键
 keys(action, mac) // → { keys: ["Ctrl"|"⌘", "N"], aria: "Control+N"|"Meta+N" }
 render(container, mac) // <dl class="shortcut-list">，帮助对话框与设置栏目共用
 ```
@@ -1107,6 +1125,7 @@ render(container, mac) // <dl class="shortcut-list">，帮助对话框与设置�
 - 存储：`request-history.mjs` 的 `save` 接受请求数减一，并只保留仍在 `snapshot.requests` 中的 `desktopMessages`；其余减少与没有待登记原话的追加仍抛「无法关联桌面请求与原始输入」。
 - 渲染层：`message().update(record, last)` 由 `thread.update` 传入是否为最后一轮；按钮只在 `last && status === "succeeded" && input` 时显示，`actions.regenerate.view()` 依据 `state.compacting`、`state.writeModeBusy`（运行中或子代理未结束）、`state.queue.items.length` 禁用并给出 `title`；状态重绘条件含这三项的变化。`thread.update` 删除不在本次列表中的 view。`timelineFor` 建 `removed` 集合，重答后记入被移除的请求，`reloadHistory` 合并时跳过这些行：合并会保留「时间线有、读回历史没有」的条目，读取早于移除时旧轮次会被带回。
 - 快捷键：Windows 只认 Ctrl、macOS 只认 Cmd（macOS 的 Ctrl 组合交还给文本框）；输入法组字（`isComposing`、`keyCode 229`）、`repeat`、`defaultPrevented`、Alt、Shift 不命中；`dialog[open]` 时不执行。动作复用现有按钮：`#new-session`、`#sidebar-toggle`、`#theme-open` 位于 `[inert]` 中或禁用时不执行；`search` 在侧栏 `inert` 时不执行；`panel` 在右栏已打开时点 `#workspace-panel-close`（开关在会话区内，抽屉或放大时会话区 `inert`），未打开且开关不可见时不执行。执行了才 `preventDefault()`。焦点在终端 iframe 或浏览器视图时按键到不了主文档，不另加 Main 侧拦截。启动时按平台写 `aria-keyshortcuts`，不在 HTML 中写死。
+- 按下被吞掉的补发：搜狗拼音等输入法会在按下到达窗口前吞掉 Ctrl+, 之类的组合，只放行抬起（2026-12-08 在用户机器上抓到：只有 `keyup`，`RegisterHotKey` 探测 Ctrl+, 空闲）。`renderer.js` 在 `window` 捕获阶段对每个 `keydown` 调 `tracker.down` 记下 `event.code`，`document` 的 `keyup` 调 `tracker.up`：同一 `code` 的按下没被记下时按 `match` 判断并执行（`dialog[open]` 时同样不执行），记下过的只抵消一次；`blur` 时 `reset()`。先松开 Ctrl 再松开字符键时抬起不带修饰键，不补发。
 
 | 文件改动弹窗情形 | `buttons`（`defaultId`/`cancelId` 均为 0） |
 | --- | --- |
@@ -1145,7 +1164,8 @@ render(container, mac) // <dl class="shortcut-list">，帮助对话框与设置�
   - 删去最后一轮位置标记后选择撤销被拒、产物仍在；
   - 以 `desktop.failNextWorkerCall` 让重发失败，草稿附件为两者合并。
 - `testing/request-history.test.mjs`：减一时删去对应原话；一次减少多条、无原话的追加报错。
-- `testing/shortcuts.test.mjs`：平台修饰键、组字/229/重复/Alt/Shift/已接管不命中、大写键值命中、`keys` 输出。
+- `testing/shortcuts.test.mjs`：平台修饰键、组字/229/重复/Alt/Shift/已接管不命中、大写键值命中、`keys` 输出；`tracker` 只有抬起时补发、按下加抬起只触发一次、先松开 Ctrl 不补发、组字不补发、`reset` 后仍补发、macOS 只认 Cmd。
+- Windows `verify-ink-session-windows.mjs`：只派发 `keyup`（Ctrl+,）即打开设置。真实输入法吞按下的情形无法用 Playwright 合成（合成按键不经过输入法），需人工复验。
 - Windows `verify-regenerate-shortcuts-windows.mjs`：
   - 按钮只在最后一轮；取消、保留、撤销三种选择；
   - 压缩中与排队时禁用；压缩后重答分隔线消失；重启后一致；
@@ -1201,6 +1221,7 @@ desktop.focus(boolean); desktop.notices; desktop.flashes
   - 已归档会话仍在 `workbench.sessions` 与 `state.sessions` 中（`archived: true`）：删除、移除工作区计数（渲染层成员数与 Main `members.length` 都包含它们）、`select-session`、`search-sessions`、自动化回写都不变，渲染层「列表变短视为删除」的缓存回收不会触发。
   - Main 只排除两处：`state().interrupted`（`interrupted` 集合保留，取消归档后横幅恢复）与 `backgroundRows` 的会话行、自动化运行行、后台命令行。
   - 渲染层 `matchingSessions` 只在状态筛选为 `archived` 或有搜索关键字时列出已归档会话；行内 `span.session-archived` 显示「已归档」，未归档时 `hidden` 且文字为空。
+  - 列表底部 `#archived-entry` 显示「已归档（N）」（N 为全部已归档会话数），在有已归档会话、未处于已归档筛选且无搜索关键字时出现；点击把状态筛选设为 `archived`，列表顶部 `#archived-head` 的「返回」清除该筛选。归档后的 Toast「已归档「<标题>」。」带操作「撤销」，调 `manageSidebar(type, key, "archive", false)`。
   - 归档当前会话时改选同工作区第一个未归档会话，其次第一个未归档会话，否则首页。
   - 取消归档：菜单，或该会话任何新请求被运行时接受（发消息、重试、重新回答、继续中断任务）；自动化回写与手动压缩不取消。
 - 免打扰：`noticeTerminal`、`noticeSubagent` 先 `attention.terminal` 标未读，会话 `muted` 时跳过 `remind`（不发通知、不 `flashFrame`）；待批准、待回答直接调用 `remind`，不受影响。行内静音图标 `svg.sidebar-muted` 由 `row.dataset.muted` 控制。
@@ -1219,7 +1240,7 @@ desktop.focus(boolean); desktop.notices; desktop.flashes
 
 ### 5. Scenarios and Examples
 
-- Normal：右键会话选「归档」，它离开列表、中断横幅与右栏后台任务，提示「已归档「<标题>」，可在搜索的筛选条件中查看。」；搜索正文命中时行上标「已归档」；在其中发消息后回到「今天」最前。
+- Normal：右键会话选「归档」，它离开列表、中断横幅与右栏后台任务，提示「已归档「<标题>」。」并可「撤销」；列表底部出现「已归档（1）」；搜索正文命中时行上标「已归档」；在其中发消息后回到「今天」最前。
 - Base：升级后首次启动，旧会话没有时间，暂排「更早」末尾；后台扫描按请求时间回填后一次性重排。
 - Incorrect use：Main 从 `state().sessions` 中滤掉已归档会话。渲染层看到列表变短，按删除清理草稿与时间线；移除工作区时渲染层成员数少于 Main 的 `members.length`，确认被拒。
 - Correct handling：保留在 `state.sessions` 中带 `archived`，由渲染层 `matchingSessions` 过滤；Main 只排除中断提示与后台任务。
@@ -1238,3 +1259,4 @@ desktop.focus(boolean); desktop.notices; desktop.flashes
   - 移除工作区计数包含已归档会话；
   - `desktop.focus(false)` 下免打扰完成时 `notices`、`flashes` 为空且 `indicator` 为 `done`，待批准仍有通知，取消后恢复。
 - Windows `verify-sidebar-sessions-windows.mjs`：分组与排序、偏好重启保留、升级回填、归档全流程（含中断横幅与后台任务）、移除工作区计数、免打扰（替换 `isFocused` 模拟后台）。
+- Windows `verify-ink-session-windows.mjs`：归档 Toast 的「撤销」恢复会话；「已归档（1）」进入已归档视图并可返回。

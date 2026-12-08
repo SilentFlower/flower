@@ -1,13 +1,14 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { launchDesktop } from "./desktop-harness.mjs";
 import { startMockModel } from "./mock-model.mjs";
 
 const childMarker = "你是主会话派出的子代理";
+const compound = `node -e "console.log('第一段')" && node -e "console.log('第二段')"`;
 const server = `import { writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 const server = createServer((_request, response) => response.end("pong"));
@@ -59,6 +60,9 @@ function reply(messages) {
 			},
 		};
 	if (prompt.includes("运行测试")) return { toolCall: { name: "run_command", args: { command: "npm test" } } };
+	if (prompt.includes("运行复合命令")) return { toolCall: { name: "run_command", args: { command: compound } } };
+	const outside = /写到工作区外 (\S+)/.exec(prompt);
+	if (outside) return { toolCall: { name: "write_file", args: { path: outside[1], content: "外部内容" } } };
 	if (prompt.includes("启动服务"))
 		return { toolCall: { name: "run_command", args: { command: "node server.mjs server.pid", background: true } } };
 	const read = /读取输出 ([\da-f]{8})/.exec(prompt);
@@ -138,7 +142,7 @@ test("请求批准档编辑：审批卡带改动摘要，变更卡逐字节撤�
 	const [approval] = first.approvals;
 	assert.deepEqual(
 		[approval.category, approval.operation, approval.file, approval.added, approval.removed, approval.remember],
-		["write", "edit", "notes.txt", 2, 1, true],
+		["write", "edit", "notes.txt", 2, 1, "workspace"],
 	);
 	assert.equal(approval.preview, "@@ 第 2 行 @@\n- 旧内容\n+ 新内容\n+ 追加一行");
 	assert.equal(await readFile(path, "utf8"), "﻿标题\r\n新内容\r\n追加一行\r\n结尾\r\n");
@@ -149,15 +153,27 @@ test("请求批准档编辑：审批卡带改动摘要，变更卡逐字节撤�
 	);
 	const listed = await api.turnChanges(session, first.requestId);
 	assert.deepEqual(listed, { files: [{ path: "notes.txt", kind: "edit", status: "ready" }], canUndo: true });
-	desktop.confirm(1);
 	const undone = await api.undoTurnChanges(session, first.requestId, ["notes.txt"]);
 	assert.equal(undone.undone, 1);
 	assert.deepEqual(await readFile(path), original);
+	// 恢复副本在资料目录的「撤销恢复」下，工作区里不留 .flower-撤销-*；只能打开或复制变更记录里列出的目录。
+	const [restored] = undone.files;
+	assert.equal(await readFile(restored.recoveryPath, "utf8"), "\ufeff标题\r\n新内容\r\n追加一行\r\n结尾\r\n");
+	assert.equal(basename(dirname(restored.recovery)), "撤销恢复");
+	assert.deepEqual(
+		(await readdir(workspace)).filter((name) => name.startsWith(".flower-撤销-")),
+		[],
+	);
+	await api.turnRecovery(session, first.requestId, restored.recovery, "open");
+	assert.equal(desktop.openedPaths.at(-1), restored.recovery);
+	await api.turnRecovery(session, first.requestId, restored.recovery, "copy");
+	assert.equal(desktop.clipboardWrites.at(-1).text, restored.recovery);
+	await assert.rejects(api.turnRecovery(session, first.requestId, workspace, "open"), /恢复位置无效/);
+	await assert.rejects(api.turnRecovery(session, first.requestId, restored.recovery, "delete"), /恢复位置无效/);
 
 	// 再编辑一次，之后手动修改：撤销时保留手动修改。
 	const second = await run(desktop, session, "编辑文件");
 	await writeFile(path, "用户手动改过");
-	desktop.confirm(1);
 	const kept = await api.undoTurnChanges(session, second.requestId);
 	assert.equal(kept.undone, 0);
 	assert.equal(kept.files[0].status, "changed");
@@ -185,6 +201,81 @@ test("自动编辑档：编辑不询问，命令询问；始终允许 npm test �
 	desktop.choose(other);
 	const elsewhere = await api.chooseWorkspace();
 	assert.equal((await run(desktop, elsewhere, "运行测试")).approvals.length, 1);
+});
+
+test("复合命令按完整命令记住：本会话内同一命令不再询问，规则页不新增规则", { timeout: 60000 }, async (t) => {
+	const { desktop, session } = await setup(t);
+	const { api } = desktop;
+	await api.setWriteMode(session, "auto");
+	const first = await run(desktop, session, "运行复合命令", () => "session");
+	assert.equal(first.approvals.length, 1);
+	const [approval] = first.approvals;
+	assert.equal(approval.remember, "command");
+	// 复合命令没有前缀选项，界面无法按前缀放行后面拼接的命令。
+	assert.equal(approval.prefixes, undefined);
+	assert.match(first.row.text, /第二段/);
+	const second = await run(desktop, session, "运行复合命令");
+	assert.equal(second.approvals.length, 0);
+	assert.deepEqual(await api.listPermissionRules(), []);
+	// 简单命令仍按前缀询问。
+	assert.equal((await run(desktop, session, "运行测试")).approvals[0].remember, "prefix");
+});
+
+test("工作区外写入按固定位置记住：同一路径不再询问，其他位置仍询问", { timeout: 60000 }, async (t) => {
+	const { desktop, session, root } = await setup(t);
+	const { api } = desktop;
+	await api.setWriteMode(session, "auto");
+	const target = join(root, "外部", "a.txt");
+	const first = await run(desktop, session, `写到工作区外 ${target}`, () => "always");
+	assert.equal(first.approvals[0].remember, "path");
+	assert.equal(await readFile(target, "utf8"), "外部内容");
+	const [entry] = await api.listPermissionRules();
+	assert.deepEqual(
+		entry.rules.map(({ category, match }) => [category, match]),
+		[["write", { path: target }]],
+	);
+	assert.equal((await run(desktop, session, `写到工作区外 ${target}`)).approvals.length, 0);
+	assert.equal((await run(desktop, session, `写到工作区外 ${join(root, "外部", "b.txt")}`)).approvals.length, 1);
+});
+
+test("运行中切换权限：等待中的审批按新档位重新裁决", { timeout: 60000 }, async (t) => {
+	const { desktop, session, workspace } = await setup(t);
+	const { api } = desktop;
+	await api.setWriteMode(session, "ask");
+	/** 提交后等到审批卡出现，返回请求与审批。 */
+	const pending = async (input) => {
+		const { requestId } = await api.submit(session, input);
+		const { approval } = await desktop.state((state) => state.approval?.requestId === requestId);
+		return { requestId, approval };
+	};
+	const finished = (requestId) =>
+		desktop.event((event) => event.requestId === requestId && event.type === "terminal", 30000);
+	const reply = async (requestId) => (await api.history(session)).find((row) => row.requestId === requestId).text;
+
+	// 命令等待中切到自动编辑：命令仍要批准；再切到完全访问：自动放行。
+	const command = await pending("运行测试");
+	await api.setWriteMode(session, "auto");
+	assert.equal((await api.state()).approval?.id, command.approval.id);
+	await api.setWriteMode(session, "full");
+	assert.equal((await finished(command.requestId)).status, "succeeded");
+	assert.match(await reply(command.requestId), /测试通过/);
+
+	// 切到只读：按只读拒绝，模型收到只读说明。
+	await api.setWriteMode(session, "ask");
+	const denied = await pending("运行测试");
+	await api.setWriteMode(session, "read");
+	await finished(denied.requestId);
+	assert.match(await reply(denied.requestId), /只读/);
+
+	// 工作区内写入等待中切到自动编辑：自动编辑本就放行工作区内写入。
+	await api.setWriteMode(session, "ask");
+	await writeFile(join(workspace, "notes.txt"), "标题\n旧内容\n");
+	const edit = await pending("编辑文件");
+	assert.equal(edit.approval.category, "write");
+	await api.setWriteMode(session, "auto");
+	await finished(edit.requestId);
+	assert.equal(await readFile(join(workspace, "notes.txt"), "utf8"), "标题\n新内容\n追加一行\n");
+	assert.equal((await api.state()).approval, undefined);
 });
 
 test("后台命令：启动本地服务后模型读取输出，右栏可见可停止，删除会话后进程结束", { timeout: 60000 }, async (t) => {

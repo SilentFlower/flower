@@ -55,3 +55,28 @@ test("按平台写出显示按键与 aria-keyshortcuts，清单覆盖全部动�
 	assert.deepEqual(plain(keys("help", true)), { keys: ["⌘", "/"], aria: "Meta+/" });
 	assert.deepEqual(plain(keys("settings", false).keys), ["Ctrl", ","]);
 });
+
+test("输入法吞掉按下时凭抬起补发，正常按键只触发一次", () => {
+	const { tracker } = load();
+	const keys = tracker(false);
+	const comma = (type, modifiers = {}) => ({ type, key: ",", code: "Comma", keyCode: 188, ...modifiers });
+	// 只收到抬起：按快捷键处理。
+	assert.equal(keys.up(comma("keyup", { ctrlKey: true })), "settings");
+	// 按下与抬起都收到：按下时已处理，抬起不再补发。
+	keys.down(comma("keydown", { ctrlKey: true }));
+	assert.equal(keys.up(comma("keyup", { ctrlKey: true })), undefined);
+	// 记录只抵消一次，下一次只有抬起时照常补发。
+	assert.equal(keys.up(comma("keyup", { ctrlKey: true })), "settings");
+	// 先松开 Ctrl：抬起不带修饰键，不补发。
+	assert.equal(keys.up(comma("keyup")), undefined);
+	// 组字中与非快捷键不补发。
+	assert.equal(keys.up(comma("keyup", { ctrlKey: true, isComposing: true })), undefined);
+	assert.equal(keys.up({ key: "x", code: "KeyX", keyCode: 88, ctrlKey: true }), undefined);
+	// 失焦清空记录：按下后窗口失焦，回来后只收到抬起时仍补发。
+	keys.down(comma("keydown", { ctrlKey: true }));
+	keys.reset();
+	assert.equal(keys.up(comma("keyup", { ctrlKey: true })), "settings");
+	// macOS 只认 Cmd。
+	assert.equal(tracker(true).up(comma("keyup", { metaKey: true })), "settings");
+	assert.equal(tracker(true).up(comma("keyup", { ctrlKey: true })), undefined);
+});

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import test from "node:test";
 import { fileTools, globRegex, toolPath } from "../workbench/file-tools.mjs";
 import {
@@ -239,11 +239,19 @@ test("账本：编辑可逐字节撤销，手动修改后跳过，同一请求�
 	const byPath = Object.fromEntries(result.files.map((file) => [file.path, file]));
 	assert.equal(byPath["c.txt"].status, "changed");
 	assert.equal(byPath["a.txt"].status, "undone");
-	assert.match(byPath["a.txt"].recoveryPath, /^\.flower-撤销-[\da-f-]{36}\/a\.txt$/);
-	// 恢复目录里保存撤销前的内容，两个文件共用同一个恢复目录。
-	assert.equal(await readFile(join(location, byPath["a.txt"].recoveryPath), "utf8"), "改一\r\n改二\r\n 尾部");
-	assert.equal(await readFile(join(location, byPath["新目录/b.md"].recoveryPath), "utf8"), "# 新\n");
-	assert.equal((await readdir(location)).filter((name) => name.startsWith(".flower-撤销-")).length, 1);
+	// 恢复目录在本机资料目录下（与会话存储同级的「撤销恢复」），不进工作区；两个文件共用同一个恢复目录。
+	const recovery = byPath["a.txt"].recovery;
+	assert.equal(dirname(recovery), join(dirname(directory), "撤销恢复"));
+	assert.match(basename(recovery), /^\d{8}-\d{6}-[\da-f]{8}$/);
+	assert.equal(byPath["新目录/b.md"].recovery, recovery);
+	assert.equal(byPath["a.txt"].recoveryPath, join(recovery, "a.txt"));
+	assert.equal(byPath["新目录/b.md"].recoveryPath, join(recovery, "新目录", "b.md"));
+	assert.equal(await readFile(byPath["a.txt"].recoveryPath, "utf8"), "改一\r\n改二\r\n 尾部");
+	assert.equal(await readFile(byPath["新目录/b.md"].recoveryPath, "utf8"), "# 新\n");
+	assert.deepEqual(
+		(await readdir(location)).filter((name) => name.startsWith(".flower-撤销-")),
+		[],
+	);
 	assert.deepEqual(await undoTurnChanges(...ledger), { files: result.files, undone: 0 });
 });
 

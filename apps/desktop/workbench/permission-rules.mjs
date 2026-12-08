@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { readJson, writeJson } from "./storage.mjs";
 
 const workspacePattern = /^[a-f\d]{64}$/;
@@ -7,6 +7,9 @@ const rulePattern = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/;
 const rulesPerWorkspace = 500;
 const prefixLimit = 8;
 const textLimit = 200;
+// 完整命令与固定位置的上限与审批请求一致（命令 16000 字、路径 4096 字）。
+const commandLimit = 16000;
+const pathLimit = 4096;
 
 const text = (value) => typeof value === "string" && value.length > 0 && value.length <= textLimit;
 
@@ -18,6 +21,17 @@ const text = (value) => typeof value === "string" && value.length > 0 && value.l
 export function normalizeRule(input) {
 	const { category, match, decision } = input ?? {};
 	if (!["allow", "deny"].includes(decision)) throw new Error("无效的权限规则。");
+	// 完整命令与固定位置只用于审批卡记住的允许：规则页按前缀添加拒绝，拒绝规则也只按前缀匹配。
+	if (category === "command" && typeof match?.command === "string" && decision === "allow") {
+		const { command } = match;
+		if (command.trim() && command.length <= commandLimit && !command.includes("\0"))
+			return { category, match: { command }, decision };
+	}
+	if (["read", "write"].includes(category) && typeof match?.path === "string" && decision === "allow") {
+		const { path } = match;
+		if (path.length <= pathLimit && isAbsolute(path) && !/\p{Cc}/u.test(path))
+			return { category, match: { path }, decision };
+	}
 	if (category === "command" && Array.isArray(match?.prefix)) {
 		const prefix = match.prefix;
 		if (prefix.length > 0 && prefix.length <= prefixLimit && prefix.every(text))

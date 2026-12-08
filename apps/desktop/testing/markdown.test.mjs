@@ -56,7 +56,7 @@ test("渲染中文强调、嵌套列表、引用、代码和 GFM 表格", () => 
 	assert.match(html, /<blockquote>\s*<p>使用 <code>notes\.txt<\/code>/);
 	assert.match(
 		html,
-		/<div class="code-block"><div class="code-header"><span class="code-language">text<\/span><button type="button" class="code-copy" data-code-copy>复制<\/button><\/div><pre class="soft-scroll"[^>]*><code class="hljs language-text">&lt;代码&gt;&amp;<\/code><\/pre><\/div>/,
+		/<div class="code-block"><div class="code-header"><span class="code-language">text<\/span><button type="button" class="code-copy" data-code-copy><svg class="icon" aria-hidden="true"><use href="#icon-copy"\/><\/svg><span>复制<\/span><\/button><\/div><pre class="soft-scroll"[^>]*><code class="hljs language-text">&lt;代码&gt;&amp;<\/code><\/pre><\/div>/,
 	);
 	assert.match(html, /<div class="markdown-table-scroll soft-scroll"[^>]*><table>/);
 	assert.match(render("首段\n\n等待 **半个"), /<p>等待 \*\*半个<\/p>/);
@@ -183,17 +183,17 @@ test("代码块按标注语言高亮，标题栏显示原始标记，复制按�
 		const inner = html.match(/<code[^>]*>([\s\S]*)<\/code>/)[1];
 		assert.equal(plain(inner), code, `${language} 去掉标签后与原文一致`);
 	}
-	// 未标注语言：纯文本、没有语言名，复制按钮照常。
+	// 未标注语言：纯文本，标题栏显示「文本」，复制按钮照常。
 	const bare = render("```\nconst a = 1;\n```");
 	assert.match(
 		bare,
-		/<div class="code-header"><button[^>]*data-code-copy>复制<\/button><\/div><pre[^>]*><code>const a = 1;<\/code>/,
+		/<div class="code-header"><span class="code-language">文本<\/span><button[^>]*data-code-copy>.*<span>复制<\/span><\/button><\/div><pre[^>]*><code>const a = 1;<\/code>/,
 	);
 	// 不认识的语言（含 Mermaid）显示原始标记，不高亮，不自动识别。
 	const mermaid = render("```mermaid info\ngraph TD; A-->B\n```");
 	assert.match(mermaid, /<span class="code-language">mermaid<\/span>/);
 	assert.match(mermaid, /<code>graph TD; A--&gt;B<\/code>/);
-	assert.match(render("    const a = 1;"), /<div class="code-header"><button/);
+	assert.match(render("    const a = 1;"), /<div class="code-header"><span class="code-language">文本<\/span><button/);
 	// 超长代码块按纯文本显示。
 	const long = `let a = 1;\n`.repeat(flowerMarkdownSyntax.HIGHLIGHT_LIMIT / 10);
 	assert.doesNotMatch(render(`\`\`\`js\n${long}\`\`\``), /hljs-/);

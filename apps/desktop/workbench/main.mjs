@@ -79,7 +79,7 @@ import { reconcileTimes, requestSpan } from "./session-times.mjs";
 import { conversationContext, firstMessageContext, generateTitle, placeholderTitle } from "./session-title.mjs";
 import { commandTimeouts, createShellRunner } from "./shell-runner.mjs";
 import { readJson, writeJson } from "./storage.mjs";
-import { discardTurnChanges, listTurnChanges, turnArtifacts, undoTurnChanges } from "./turn-changes.mjs";
+import { discardTurnChanges, listTurnChanges, recoveryRoot, turnArtifacts, undoTurnChanges } from "./turn-changes.mjs";
 import { containsBounds, expandedBounds, restoredBounds, roundingCorrection } from "./window-fit.mjs";
 import { readWindowState, restorableBounds, savedBounds, writeWindowState } from "./window-state.mjs";
 import {
@@ -140,8 +140,8 @@ const storedAllows = (items) => {
 	return allows.length ? allows : undefined;
 };
 const titlebarPalettes = {
-	light: { backgroundColor: "#f2f2ed", symbolColor: "#22221f" },
-	dark: { backgroundColor: "#151515", symbolColor: "#eeeeec" },
+	light: { backgroundColor: "#f3f3f1", symbolColor: "#17181b" },
+	dark: { backgroundColor: "#131416", symbolColor: "#ececee" },
 };
 
 // 系统按钮绘制在网页上方，透明底色让标题栏和弹窗遮罩都能延伸到按钮下方。
@@ -939,11 +939,15 @@ export function launchWorkbench() {
 
 	/**
 	 * 审批卡「本会话允许 / 始终允许」要记住的规则。命令前缀只接受词数，界面无法传入命令以外的文字。
+	 * 复合命令借前缀放行会连带放行后面拼接的命令，只按完整命令记住；工作区外的读写只记住这一个位置。
 	 * @param {object} request 审批请求
-	 * @param {number} [prefixLength] 命令前缀的词数
+	 * @param {object} workspace 父会话的工作区
+	 * @param {number} [prefixLength] 命令前缀的词数，复合命令忽略
 	 * @returns {object} 允许规则
 	 */
-	function rememberedRule(request, prefixLength) {
+	function rememberedRule(request, workspace, prefixLength) {
+		if (request.category === "command" && isCompoundCommand(request.command))
+			return normalizeRule({ category: "command", match: { command: request.command }, decision: "allow" });
 		if (request.category === "command") {
 			const tokens = commandTokens(request.command);
 			const length = prefixLength === undefined ? commandPrefix(request.command).length : prefixLength;
@@ -956,8 +960,18 @@ export function launchWorkbench() {
 				match: { server: request.server, tool: request.mcpTool },
 				decision: "allow",
 			});
+		const outside = request.paths?.find((path) => path !== workspace.root && !isWorkspacePath(workspace, path));
+		if (outside) return normalizeRule({ category: request.category, match: { path: outside }, decision: "allow" });
 		return normalizeRule({ category: "write", match: { scope: "workspace" }, decision: "allow" });
 	}
+
+	/**
+	 * 审批卡说明记住方式用的类别。
+	 * @param {object} rule rememberedRule 给出的规则
+	 * @returns {"prefix" | "command" | "path" | "workspace" | "tool"} 记住方式
+	 */
+	const rememberKind = ({ match }) =>
+		match.prefix ? "prefix" : match.command ? "command" : match.path ? "path" : match.scope ? "workspace" : "tool";
 
 	const approvalActions = { read: "读取工作区外的文件", write: "写入", command: "运行命令", mcp: "调用工具" };
 
@@ -1053,11 +1067,9 @@ export function launchWorkbench() {
 		if (decision !== "ask") return decision;
 		if (signal.aborted || !isCurrentRun(frame) || approvals.has(id) || !window || window.isDestroyed()) return "deny";
 		const { workspace } = owner;
-		// 工作区外的操作和复合命令不能被规则放行，审批卡只提供「仅本次」。
-		const remember =
-			!request.paths?.some((path) => path !== workspace.root && !isWorkspacePath(workspace, path)) &&
-			!(request.category === "command" && isCompoundCommand(request.command));
 		const { paths: _paths, ...shown } = request;
+		// 所有审批都能记住，记住方式按请求类型决定：简单命令按前缀，复合命令按全文，工作区外按位置。
+		const remember = rememberKind(rememberedRule(request, workspace));
 		const prompt = {
 			id,
 			session: owner.id,
@@ -1066,7 +1078,7 @@ export function launchWorkbench() {
 			runId,
 			workspace: workspace.root,
 			...shown,
-			...(request.category === "command" && {
+			...(remember === "prefix" && {
 				prefix: commandPrefix(request.command).length,
 				// 审批卡的前缀选项：前 1～4 个词，所选词数原样回传给 rememberedRule。
 				prefixes: commandTokens(request.command)
@@ -1638,9 +1650,7 @@ export function launchWorkbench() {
 		serializeTaskChange(async () => {
 			requireWritableWorkbench();
 			if (session !== workbench.selected || !writeModes.has(mode)) throw new Error("无效的会话权限选择。");
-			if (sessionBusy(session)) throw new Error("等待本会话的运行和排队任务结束后可更改权限。");
-			// 执行子代理按父会话的写入方式审批，运行期间改权限会让同一批写入前后口径不一致。
-			if (subagentsBusy(session)) throw new Error("请先停止或等待此会话的子代理结束。");
+			// 运行中也可切换：每次工具调用都按父会话当时的档位裁决，改动从下一个操作起生效，正在运行的命令不受影响。
 			const draft = drafts.get(session);
 			if (draft) {
 				draft.writeMode = mode;
@@ -1658,8 +1668,24 @@ export function launchWorkbench() {
 				announce();
 				throw error;
 			}
+			if (session) await reconsiderApprovals(owner);
 		}),
 	);
+
+	/**
+	 * 改档位后按新档位重新裁决本会话（含子代理）等待中的审批，不再需要询问的立即结束等待。
+	 * 切到完全访问放行，切到只读按只读拒绝，命中拒绝规则的拒绝，其余继续等待。
+	 * @param {object} owner 父会话
+	 * @returns {Promise<void>} 裁决完成
+	 */
+	async function reconsiderApprovals(owner) {
+		for (const entry of [...approvals.values()]) {
+			if (entry.prompt.session !== owner.id) continue;
+			// 规则文件读取失败等异常按继续等待处理，交给用户手动决定。
+			const decision = await permissionDecision(owner, entry.request).catch(() => "ask");
+			if (decision !== "ask") entry.finish(decision);
+		}
+	}
 	handle("decide-approval", async (id, choice, prefixLength) => {
 		const entry = approvals.get(id);
 		if (!entry) return false;
@@ -1674,9 +1700,8 @@ export function launchWorkbench() {
 			return true;
 		}
 		if (choice !== "once") {
-			if (!entry.prompt.remember) throw new Error("这次操作只能单次批准。");
-			const rule = rememberedRule(entry.request, prefixLength);
 			const owner = findSession(entry.prompt.session);
+			const rule = rememberedRule(entry.request, owner.workspace, prefixLength);
 			if (choice === "always") await permissionRules.add(owner.workspace.id, rule);
 			else {
 				const previous = owner.toolAllows;
@@ -2710,19 +2735,23 @@ export function launchWorkbench() {
 				.filter(({ path, status }) => status === "ready" && (!paths || paths.includes(path)))
 				.map(({ path }) => path);
 			if (!ready.length) return { files, undone: 0 };
-			const { response } = await dialog.showMessageBox(window, {
-				type: "warning",
-				buttons: ["取消", "撤销变更"],
-				defaultId: 0,
-				cancelId: 0,
-				message: "撤销本轮文件变更？",
-				detail: `工作区：${owner.workspace.root}\n${ready.slice(0, 10).join("\n")}${ready.length > 10 ? `\n另有 ${ready.length - 10} 个文件` : ""}\n之后又被修改的文件会保留。新建的文件移至此工作区的恢复目录；修改过的文件恢复原内容，当前内容也存入恢复目录。`,
-			});
-			if (response !== 1) return;
+			// 确认在变更卡片内完成（写明删除与还原的数量），这里只按卡片传来的范围撤销仍可撤销的文件。
 			signal.throwIfAborted();
 			return undoTurnChanges(sessionsDirectory, owner.workspace, id, requestId, artifacts, ready);
 		}),
 	);
+	// 打开或复制本轮某次撤销的恢复目录。只接受该请求变更记录里列出、且位于资料目录「撤销恢复」下的目录。
+	handle("turn-recovery", async (id, requestId, location, operation) => {
+		if (typeof location !== "string" || !["open", "copy"].includes(operation)) throw new Error("恢复位置无效。");
+		const { owner, record } = await ownedTurn(id, requestId);
+		const files = await listTurnChanges(sessionsDirectory, owner.workspace, id, requestId, turnArtifacts(record));
+		const root = recoveryRoot(sessionsDirectory);
+		if (!files.some(({ recovery }) => recovery === location && dirname(recovery) === root))
+			throw new Error("恢复位置无效。");
+		if (operation === "copy") return clipboard.writeText(location);
+		// openPath 以字符串返回失败原因，成功时为空串。
+		if (await shell.openPath(location)) throw new Error("无法打开恢复位置。");
+	});
 
 	async function revisionPlan(id, requestId, mode) {
 		const view = await selectedSnapshot(id);

@@ -461,13 +461,30 @@
 
 		// ---------- 权限规则 ----------
 
-		const categoryText = { command: "命令前缀", mcp: "MCP 工具", write: "工作区内写入" };
+		// 完整命令来自审批卡对复合命令的「始终允许」，固定位置来自对工作区外读写的「始终允许」。
+		const kindText = (rule) =>
+			rule.match.command !== undefined
+				? "完整命令"
+				: rule.match.path !== undefined
+					? rule.category === "read"
+						? "读取位置"
+						: "写入位置"
+					: { command: "命令前缀", mcp: "MCP 工具", write: "工作区内写入" }[rule.category];
 		const matchText = (rule) =>
-			rule.category === "command"
-				? rule.match.prefix.join(" ")
-				: rule.category === "mcp"
-					? `${rule.match.server} · ${rule.match.tool}`
-					: "此工作区内的文件";
+			rule.match.command !== undefined
+				? rule.match.command
+				: rule.match.path !== undefined
+					? rule.match.path
+					: rule.category === "command"
+						? rule.match.prefix.join(" ")
+						: rule.category === "mcp"
+							? `${rule.match.server} · ${rule.match.tool}`
+							: "此工作区内的文件";
+		// 多行命令只显示首行，悬停看全文。
+		const shortText = (text) => {
+			const [first, ...rest] = text.split(/\r?\n/);
+			return rest.length ? `${first} …` : first;
+		};
 
 		async function renderRules() {
 			const target = by("permission-list");
@@ -481,7 +498,7 @@
 					empty.append(
 						mark,
 						element("h3", "", "还没有权限规则"),
-						element("p", "", "在审批卡上选择「此工作区始终允许」后，规则会出现在这里。"),
+						element("p", "", "在审批卡上选择「始终」并允许后，规则会出现在这里。"),
 					);
 					target.append(empty);
 				}
@@ -495,9 +512,11 @@
 						item.dataset.rule = rule.id;
 						item.append(
 							badge(rule.decision === "allow" ? "允许" : "拒绝", rule.decision === "allow" ? "enabled" : "failed"),
-							element("span", "directory-caption", categoryText[rule.category]),
-							element("code", "", matchText(rule)),
+							element("span", "directory-caption", kindText(rule)),
 						);
+						const match = element("code", "", shortText(matchText(rule)));
+						match.title = matchText(rule);
+						item.append(match);
 						const remove = button("删除", async () => {
 							remove.disabled = true;
 							try {
@@ -509,7 +528,7 @@
 								feedback(by("permission-status"), errorMessage(error), "error");
 							}
 						});
-						remove.setAttribute("aria-label", `删除规则：${categoryText[rule.category]} ${matchText(rule)}`);
+						remove.setAttribute("aria-label", `删除规则：${kindText(rule)} ${shortText(matchText(rule))}`);
 						item.append(remove);
 						rows.append(item);
 					}

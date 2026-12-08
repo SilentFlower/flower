@@ -136,16 +136,23 @@ const commandSegments = (command) =>
  */
 export function matchesRule(rule, request) {
 	if (!rule || rule.category !== request.category || !rule.match) return false;
+	// 固定位置：请求的每个路径都与规则相同。分隔符统一、忽略大小写，与 Windows 和 macOS 默认文件系统一致。
+	if (typeof rule.match.path === "string") {
+		const paths = Array.isArray(request.paths) ? request.paths : [];
+		return paths.length > 0 && paths.every((path) => normalized(path) === normalized(rule.match.path));
+	}
 	if (request.category === "mcp") return rule.match.server === request.server && rule.match.tool === request.mcpTool;
 	if (request.category === "write") return rule.match.scope === "workspace";
 	if (request.category !== "command" || typeof request.command !== "string") return false;
+	// 完整命令一字不差才命中，复合命令也可以按全文记住。
+	if (typeof rule.match.command === "string") return rule.decision === "allow" && request.command === rule.match.command;
 	if (rule.decision === "deny")
 		return commandSegments(request.command).some((tokens) => startsWith(tokens, rule.match.prefix));
 	return !isCompoundCommand(request.command) && startsWith(commandTokens(request.command), rule.match.prefix);
 }
 
 /**
- * 裁决一次工具调用。顺序：凭据位置、拒绝规则、只读档、工作区外、允许规则、档位默认值。
+ * 裁决一次工具调用。顺序：凭据位置、拒绝规则、只读档、工作区外（固定位置的允许可放行）、允许规则、档位默认值。
  * @param {object} input 裁决输入
  * @param {string} input.mode 会话权限档
  * @param {object} input.request 审批请求，含 category，以及 paths、command、server、mcpTool 等
@@ -165,10 +172,15 @@ export function evaluatePermission({ mode, request, rules = [], sessionAllows = 
 	if (rules.some((rule) => rule.decision === "deny" && matchesRule(rule, request)))
 		return { decision: "deny", reason: "rule" };
 	if (category !== "read" && level === "read") return { decision: "read", reason: "read-only" };
-	// 允许规则只放宽询问，不能越过工作区边界，所以工作区外先于允许规则判断。
-	if (level !== "full" && paths.some((path) => !inside(path))) return { decision: "ask", reason: "outside" };
-	if (category === "read") return { decision: "allow", reason: "read" };
 	const allowed = (rule) => rule.decision === "allow" && matchesRule(rule, request);
+	// 允许规则只放宽询问，不能越过工作区边界，所以工作区外先于允许规则判断；只有逐个记住的固定位置能放行。
+	if (level !== "full" && paths.some((path) => !inside(path))) {
+		const fixed = (rule) => typeof rule.match?.path === "string" && allowed(rule);
+		if (sessionAllows.some(fixed)) return { decision: "allow", reason: "session" };
+		if (rules.some(fixed)) return { decision: "allow", reason: "rule" };
+		return { decision: "ask", reason: "outside" };
+	}
+	if (category === "read") return { decision: "allow", reason: "read" };
 	if (sessionAllows.some(allowed)) return { decision: "allow", reason: "session" };
 	if (rules.some(allowed)) return { decision: "allow", reason: "rule" };
 	return { decision: defaults[level][category], reason: "mode" };

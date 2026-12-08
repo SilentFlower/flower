@@ -1,28 +1,32 @@
 :root[data-scheme="dark"] {
 	color-scheme: dark;
-	--canvas: #151515;
-	--sidebar: #1b1b1b;
-	--surface: #252525;
-	--wash: #2a2a2a;
-	--hover: #333333;
-	--ink: #eeeeec;
-	--muted: #adadaa;
-	--line: #323232;
-	--edge: #484848;
-	--good: #7ad3aa;
-	--danger: #f69b9f;
-	--warn: #f0b45c;
-	--shadow: 0 4px 14px rgb(0 0 0 / 22%);
+	--canvas: #131416;
+	--sidebar: #17181a;
+	--surface: #1b1c1f;
+	--wash: #212226;
+	--hover: #2a2b30;
+	--ink: #ececee;
+	--muted: #9b9da4;
+	--line: #2c2d32;
+	--edge: #3c3d43;
+	--good: #5cc893;
+	--good-tint: #183024;
+	--danger: #ff7d84;
+	--danger-tint: #3a1d21;
+	--warn: #f2b463;
+	--warn-tint: #352915;
+	--code-bg: #0e0f11;
+	--code-line: #26282e;
+	--shadow-float: 0 12px 32px rgb(0 0 0 / 45%);
 }
 .flower-settings {
 	max-width: min(560px, calc(100vw - 32px));
 	max-height: calc(100dvh - 48px);
 	padding: 0;
 	border: 1px solid var(--line);
-	border-radius: 16px;
+	border-radius: var(--radius-l);
 	background: var(--surface);
 	color: var(--ink);
-	box-shadow: 0 18px 60px rgb(0 0 0 / 18%);
 	font: inherit;
 }
 .flower-settings::backdrop {
@@ -156,8 +160,8 @@
 }
 .theme-palette {
 	display: grid;
-	grid-template-columns: repeat(6, 32px);
-	gap: 5px;
+	grid-template-columns: repeat(7, 32px);
+	gap: 4px;
 	padding-inline: 2px;
 }
 .button.theme-swatch {

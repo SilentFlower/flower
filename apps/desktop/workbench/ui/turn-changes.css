@@ -165,3 +165,66 @@ button.turn-changes-name {
 .turn-changes-note[data-tone="error"] {
 	color: var(--danger);
 }
+
+/* 撤销确认：在卡片内写明删除与还原的数量，代替系统对话框。 */
+.turn-changes-confirm {
+	display: grid;
+	gap: 8px;
+	margin-block-start: 8px;
+	padding: 10px 12px;
+	border: 1px solid color-mix(in srgb, var(--danger) 35%, var(--line));
+	border-radius: var(--radius);
+	background: var(--danger-tint);
+	font-size: var(--text-s);
+	line-height: 1.5;
+}
+
+.turn-changes-question {
+	margin: 0;
+}
+
+.turn-changes-confirm-actions,
+.turn-changes-recovery-actions {
+	display: flex;
+	flex-wrap: wrap;
+	justify-content: flex-end;
+	gap: 6px;
+}
+
+.turn-changes-confirm .button,
+.turn-changes-recovery-bar .button {
+	display: inline-flex;
+	align-items: center;
+	gap: 5px;
+	min-block-size: 28px;
+	padding: 3px 10px;
+	font-size: var(--text-s);
+}
+
+.turn-changes-recovery-bar .button .icon {
+	width: 14px;
+	height: 14px;
+}
+
+/* 撤销结果：恢复副本所在的资料目录，可打开或复制。 */
+.turn-changes-recovery-bar {
+	display: grid;
+	gap: 6px;
+	margin-block-start: 8px;
+	padding: 8px 10px;
+	border: 1px solid var(--line);
+	border-radius: var(--radius);
+	background: var(--wash);
+}
+
+.turn-changes-recovery-text {
+	margin: 0;
+	color: var(--muted);
+	font-size: var(--text-s);
+	overflow-wrap: anywhere;
+}
+
+.turn-changes-confirm[hidden],
+.turn-changes-recovery-bar[hidden] {
+	display: none;
+}

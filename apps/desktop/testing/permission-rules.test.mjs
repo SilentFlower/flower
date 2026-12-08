@@ -48,6 +48,27 @@ test("规则按工作区保存，相同规则不重复，删除后为空", async
 	);
 });
 
+test("完整命令与固定位置的规则可保存、读回、去重与删除", async () => {
+	const { directory, rules } = await store();
+	const command = "mkdir -p /tmp/demo\nprintf 'a' > /tmp/demo/a.txt";
+	const exact = await rules.add(workspace, { category: "command", match: { command, extra: 1 }, decision: "allow" });
+	assert.equal(
+		(await rules.add(workspace, { category: "command", match: { command }, decision: "allow" })).id,
+		exact.id,
+	);
+	const fixed = await rules.add(workspace, { category: "write", match: { path: "/tmp/demo/a.txt" }, decision: "allow" });
+	const reread = await createPermissionRules(directory).list(workspace);
+	assert.deepEqual(
+		reread.map(({ category, match }) => [category, match]),
+		[
+			["command", { command }],
+			["write", { path: "/tmp/demo/a.txt" }],
+		],
+	);
+	assert.equal(await rules.remove(workspace, fixed.id), true);
+	assert.equal((await rules.list(workspace)).length, 1);
+});
+
 test("并发添加都能保存", async () => {
 	const { rules } = await store();
 	await Promise.all(
@@ -66,6 +87,13 @@ test("规则校验与损坏文件", async () => {
 		{ category: "mcp", match: { server: "search" }, decision: "allow" },
 		{ category: "write", match: { scope: "anywhere" }, decision: "allow" },
 		{ category: "read", match: {}, decision: "deny" },
+		// 完整命令与固定位置只能是允许，路径必须为绝对路径。
+		{ category: "command", match: { command: "npm test && rm -rf ." }, decision: "deny" },
+		{ category: "command", match: { command: "  " }, decision: "allow" },
+		{ category: "command", match: { command: "x".repeat(16001) }, decision: "allow" },
+		{ category: "write", match: { path: "relative/out.txt" }, decision: "allow" },
+		{ category: "read", match: { path: "/tmp/a" }, decision: "deny" },
+		{ category: "mcp", match: { path: "/tmp/a" }, decision: "allow" },
 	])
 		assert.throws(() => normalizeRule(input), /无效的权限规则/);
 	await assert.rejects(rules.list("bad"), /请选择已授权的工作区/);

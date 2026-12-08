@@ -179,10 +179,11 @@ window.flowerMarkdown = (() => {
 			},
 			code({ text, lang }) {
 				const { label, language, html } = highlight(text, lang);
-				const name = label ? `<span class="code-language">${escapeText(label)}</span>` : "";
+				// 未标注语言的输出块也给出标题，免得整条标题栏只有「复制」。
+				const name = `<span class="code-language">${label ? escapeText(label) : "文本"}</span>`;
 				const type = language ? ` class="hljs language-${escapeText(language)}"` : "";
 				// 代码块与宽表格直接带上细滚动条样式，悬停显示滑块，流式重渲染时节点保持一致。
-				return `<div class="code-block"><div class="code-header">${name}<button type="button" class="code-copy" data-code-copy>复制</button></div><pre class="soft-scroll" tabindex="0" aria-label="代码块"><code${type}>${html ?? escapeText(text)}</code></pre></div>\n`;
+				return `<div class="code-block"><div class="code-header">${name}<button type="button" class="code-copy" data-code-copy><svg class="icon" aria-hidden="true"><use href="#icon-copy"/></svg><span>复制</span></button></div><pre class="soft-scroll" tabindex="0" aria-label="代码块"><code${type}>${html ?? escapeText(text)}</code></pre></div>\n`;
 			},
 			table(token) {
 				const table = marked.Renderer.prototype.table.call(this, token);
@@ -250,13 +251,17 @@ window.flowerMarkdown = (() => {
 			// 超过剪贴板上限或内容为空时 Main 拒绝。
 			label = "复制失败";
 		}
-		button.textContent = label;
+		// 只换文字与图标，按钮节点不变，流式重渲染比较节点时不受影响。
+		const show = (text, icon) => {
+			button.querySelector("span").textContent = text;
+			button.querySelector("use")?.setAttribute("href", icon);
+			button.toggleAttribute("data-done", text === "已复制");
+		};
+		show(label, label === "已复制" ? "#icon-check" : "#icon-copy");
 		clearTimeout(copyTimers.get(button));
 		copyTimers.set(
 			button,
-			setTimeout(() => {
-				button.textContent = "复制";
-			}, 1500),
+			setTimeout(() => show("复制", "#icon-copy"), 1500),
 		);
 	}
 

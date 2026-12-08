@@ -216,7 +216,7 @@
 .panel-text {
 	white-space: pre-wrap;
 	overflow-wrap: anywhere;
-	font-family: ui-monospace, Consolas, monospace;
+	font-family: var(--mono);
 }
 
 .panel-sheet {
@@ -575,9 +575,7 @@
 	padding: 12px;
 	background: var(--wash);
 	border-radius: 6px;
-	font:
-		12px / 1.7 Consolas,
-		monospace;
+	font: 12px / 1.7 var(--mono);
 	tab-size: 4;
 }
 #workspace-panel {
@@ -671,9 +669,7 @@
 	border-radius: 5px;
 	background: color-mix(in srgb, var(--git-tone) 15%, transparent);
 	color: var(--git-tone);
-	font:
-		700 11px / 16px Consolas,
-		monospace;
+	font: 700 11px / 16px var(--mono);
 	text-align: center;
 }
 .git-row[data-code="D"] .git-name {
@@ -859,7 +855,7 @@
 	border: 1px solid var(--accent);
 	border-radius: 10px;
 	background: var(--surface);
-	box-shadow: 0 8px 24px rgb(0 0 0 / 14%);
+	box-shadow: var(--shadow-float);
 	transform: translate(-50%, -60%) rotate(-2deg);
 	font-size: 13px;
 	opacity: 0.94;

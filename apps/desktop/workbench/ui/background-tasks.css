@@ -71,7 +71,7 @@
 
 /* 后台命令最近一行输出用等宽字体，便于看出端口与报错。 */
 .background-copy .background-output {
-	font-family: ui-monospace, Consolas, monospace;
+	font-family: var(--mono);
 	font-size: 12px;
 	overflow-wrap: anywhere;
 }

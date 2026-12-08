@@ -27,7 +27,7 @@
 .primary {
 	background: var(--accent);
 	color: var(--on-accent);
-	font-weight: 650;
+	font-weight: 600;
 }
 .primary:not(:disabled):hover {
 	background: var(--accent-hover);
@@ -35,6 +35,19 @@
 .secondary {
 	background: var(--surface);
 	border-color: var(--edge);
+}
+.secondary:not(:disabled):hover {
+	border-color: var(--muted);
+	background: var(--surface);
+}
+/* 不可撤回的确认（如撤销文件变更、切到完全访问）。 */
+.danger-action {
+	background: var(--danger);
+	color: var(--surface);
+	font-weight: 600;
+}
+.danger-action:not(:disabled):hover {
+	background: color-mix(in srgb, var(--danger) 88%, black);
 }
 .quiet {
 	color: var(--muted);
@@ -80,9 +93,11 @@
 	border: 1px solid var(--muted);
 	border-radius: 3px 3px 3px 1px;
 }
+/* 当前会话：浅底加左侧强调色细条，不靠加粗字重撑出层次。 */
 .session-row[aria-current="true"] {
-	background: var(--hover);
-	font-weight: 600;
+	background: var(--surface);
+	box-shadow: inset 2px 0 0 var(--accent);
+	font-weight: 500;
 }
 .session-row span {
 	overflow: hidden;
@@ -96,9 +111,13 @@
 }
 .session-archived {
 	flex: none;
+	padding: 0 5px;
+	border: 1px solid var(--line);
+	border-radius: var(--radius-s);
 	color: var(--muted);
-	font-size: 11px;
-	font-weight: 500;
+	font-size: var(--text-xs);
+	font-weight: 400;
+	line-height: 17px;
 }
 .session-row .sidebar-muted {
 	display: none;
@@ -112,9 +131,13 @@
 .session-approval {
 	flex: none;
 	margin-inline-start: auto;
-	color: var(--accent);
-	font-size: 11px;
-	font-weight: 500;
+	padding: 0 6px;
+	border: 1px solid currentColor;
+	border-radius: var(--radius-s);
+	color: var(--warn);
+	font-size: var(--text-xs);
+	font-weight: 400;
+	line-height: 17px;
 }
 /* 侧栏状态点：运行中、完成未读、失败未读。待批准沿用文字徽标。 */
 .session-indicator {
@@ -154,7 +177,7 @@
 	padding: var(--composer-padding, 8px 8px 7px);
 	background: var(--surface);
 	border: 1px solid var(--line);
-	border-radius: var(--composer-radius, 24px);
+	border-radius: var(--composer-radius, 12px);
 	box-shadow: var(--shadow);
 }
 .composer:focus-within {
@@ -316,7 +339,7 @@
 }
 .user-message-text {
 	min-width: 0;
-	border-radius: 18px;
+	border-radius: var(--radius-l);
 	padding: 9px 14px;
 	background: var(--wash);
 	white-space: pre-wrap;
@@ -578,15 +601,13 @@
 	object-fit: contain;
 }
 .markdown-reply code {
-	font:
-		0.92em / 1.55 Consolas,
-		"Cascadia Mono",
-		monospace;
+	font: 0.92em / 1.55 var(--mono);
 }
 .markdown-reply :not(pre) > code {
-	padding: 0.13em 0.28em;
-	border-radius: 4px;
-	background: var(--wash);
+	padding: 0.06em 0.32em;
+	border: 1px solid var(--line);
+	border-radius: var(--radius-s);
+	background: transparent;
 }
 .markdown-reply :is(.code-block, .markdown-table-scroll) {
 	max-width: 100%;
@@ -596,19 +617,22 @@
 .markdown-reply :is(pre, .markdown-table-scroll) {
 	overflow: auto;
 }
-/* 代码块：常驻标题栏显示语言并提供复制，代码区不换行、横向滚动。 */
+/* 代码块：两种主题下都是墨色。color-scheme 设为深色，code-highlight.css 的 light-dark() 在块内取深色配色。
+   常驻标题栏显示语言并提供复制，代码区不换行、横向滚动。 */
 .markdown-reply .code-block {
-	background: var(--wash);
+	color-scheme: dark;
+	border-color: var(--code-line);
+	background: var(--code-bg);
+	color: var(--code-ink);
 }
 .markdown-reply .code-header {
 	display: flex;
 	align-items: center;
 	gap: 8px;
-	min-height: 28px;
-	padding: 2px 4px 2px 0.85em;
-	border-block-end: 1px solid var(--line);
-	color: var(--muted);
-	font-size: 12px;
+	min-height: 30px;
+	padding: 3px 5px 0 0.95em;
+	color: var(--code-muted);
+	font-size: var(--text-s);
 	line-height: 1.4;
 	/* 标题栏不进入选区，引用或复制选中文字时不带语言名与「复制」。 */
 	user-select: none;
@@ -618,25 +642,37 @@
 	overflow: hidden;
 	text-overflow: ellipsis;
 	white-space: nowrap;
+	font-family: var(--mono);
 }
 .markdown-reply .code-copy {
 	flex: none;
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
 	margin-inline-start: auto;
-	padding: 2px 8px;
+	padding: 3px 8px;
 	border: 0;
-	border-radius: 6px;
+	border-radius: var(--radius-s);
 	background: transparent;
 	color: inherit;
+	font: inherit;
 	cursor: pointer;
 }
+.markdown-reply .code-copy .icon {
+	width: 14px;
+	height: 14px;
+}
 .markdown-reply .code-copy:hover {
-	background: var(--hover);
-	color: var(--ink);
+	background: color-mix(in srgb, var(--code-ink) 9%, transparent);
+	color: var(--code-ink);
+}
+.markdown-reply .code-copy[data-done] {
+	color: var(--code-good);
 }
 .markdown-reply pre {
 	/* 包在 .code-block 内，去掉浏览器默认外边距，块间距由回复的段间距统一控制。 */
 	margin: 0;
-	padding: 0.6em 0.85em;
+	padding: 0.45em 0.95em 0.8em;
 	white-space: pre;
 	overflow-wrap: normal;
 }
@@ -663,7 +699,7 @@
 }
 .markdown-reply th {
 	background: var(--wash);
-	font-weight: 650;
+	font-weight: 600;
 }
 .markdown-reply tbody tr:last-child td {
 	border-block-end: 0;
@@ -747,10 +783,7 @@
 	border-radius: 6px;
 	background: var(--wash);
 	color: var(--muted);
-	font:
-		12px / 1.5 ui-monospace,
-		Consolas,
-		monospace;
+	font: 12px / 1.5 var(--mono);
 	white-space: pre-wrap;
 	overflow-wrap: anywhere;
 }
@@ -928,10 +961,10 @@ li[data-state="thought"] > .step-group[open] > summary .step-what {
 	box-sizing: border-box;
 	padding: 0;
 	border: 1px solid var(--line);
-	border-radius: 14px;
+	border-radius: var(--radius-l);
 	background: var(--surface);
 	color: var(--ink);
-	box-shadow: 0 16px 56px rgb(0 0 0 / 22%);
+	box-shadow: var(--shadow-float);
 }
 #image-viewer[open] {
 	display: grid;

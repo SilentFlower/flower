@@ -5,33 +5,68 @@
 	font-weight: 40 900;
 	font-style: normal;
 }
+/* JetBrains Mono 2.304 官方无连字版（NL，常规与粗体），按 SIL OFL 1.1 原样分发，许可见 fonts/LICENSE_JetBrainsMono。
+   用无连字版：=>、!= 等按原字符显示，与复制出来的原文一致。 */
+@font-face {
+	font-family: "JetBrains Mono";
+	src: url("./fonts/JetBrainsMonoNL-Regular.ttf") format("truetype");
+	font-weight: 400;
+	font-style: normal;
+}
+@font-face {
+	font-family: "JetBrains Mono";
+	src: url("./fonts/JetBrainsMonoNL-Bold.ttf") format("truetype");
+	font-weight: 700;
+	font-style: normal;
+}
 :root {
 	color-scheme: light;
-	--canvas: #f2f2ed;
-	--sidebar: #eaeae5;
-	--surface: #fdfdf8;
-	--wash: #eeeee7;
-	--hover: #e1e1da;
-	--ink: #22221f;
-	--muted: #676760;
-	--line: #deded6;
-	--edge: #cdcdc4;
+	/* 「墨刻」：中性灰底、细线、小圆角、不用阴影；强调色由外观设置写入，只做点缀。深色值见 theme.css。 */
+	--canvas: #f3f3f1;
+	--sidebar: #ebebe8;
+	--surface: #fbfbfa;
+	--wash: #efefec;
+	--hover: #e4e4e0;
+	--ink: #17181b;
+	--muted: #62646b;
+	--line: #dadad6;
+	--edge: #c6c6c1;
 	--brand-end: #ed1437;
-	--accent: #2459d6;
-	--accent-hover: #1946b4;
-	--accent-tint: #eaf0ff;
+	--accent: #c8304f;
+	--accent-hover: #a82842;
+	--accent-tint: #fbe8ec;
 	--on-accent: #ffffff;
-	--good: #237250;
-	--danger: #a22e33;
-	--warn: #a85f0a;
-	--focus: #346de4;
-	--shadow: 0 4px 18px rgb(0 0 0 / 6%);
+	--good: #1f7d4f;
+	--good-tint: #e4f1e9;
+	--danger: #b8303a;
+	--danger-tint: #f9e6e7;
+	--warn: #9c5a07;
+	--warn-tint: #f8efe0;
+	--focus: var(--accent);
+	/* 卡片、输入框不用阴影，只有悬浮在内容上的菜单、弹窗与提示带一层轻阴影。 */
+	--shadow: none;
+	--shadow-float: 0 12px 32px rgb(0 0 0 / 12%);
+	/* 代码区在浅色与深色主题下都是墨色，代码块内按深色取高亮配色。 */
+	--code-bg: #1c1e23;
+	--code-ink: #e6e8ed;
+	--code-line: #2d3038;
+	--code-muted: #8d929c;
+	--code-good: #7fd8a5;
 	--body: "HarmonyOS Sans SC", "Microsoft YaHei UI", "Segoe UI", "Noto Sans CJK SC", sans-serif;
 	--display: var(--body);
 	--brand: "HarmonyOS Sans SC", "Segoe UI", "Microsoft YaHei UI", sans-serif;
+	/* 代码字体：西文用内置的 JetBrains Mono，中文落到 HarmonyOS Sans SC。 */
+	--mono: "JetBrains Mono", "HarmonyOS Sans SC", Consolas, monospace;
+	--text-xs: 11px;
+	--text-s: 12px;
+	--text-m: 13px;
+	--text-l: 14px;
+	--text-xl: 16px;
+	--text-2xl: 20px;
 	--space-2: 8px;
 	--space-3: 12px;
-	--radius: 8px;
-	--radius-l: 14px;
+	--radius-s: 4px;
+	--radius: 6px;
+	--radius-l: 8px;
 	--titlebar-height: 45px;
 }

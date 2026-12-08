@@ -103,6 +103,8 @@ contextBridge.exposeInMainWorld("flower", {
 	copyReply: (session, request) => invoke("copy-reply", session, request),
 	turnChanges: (session, request) => invoke("turn-changes", session, request),
 	undoTurnChanges: (session, request, paths) => invoke("undo-turn-changes", session, request, paths),
+	turnRecovery: (session, request, location, operation) =>
+		invoke("turn-recovery", session, request, location, operation),
 	sessionRevisionPreview: (session, request, mode) => invoke("session-revision-preview", session, request, mode),
 	applySessionRevision: (session, request, mode, revision, input, undoPaths) =>
 		invoke("apply-session-revision", session, request, mode, revision, input, undoPaths),

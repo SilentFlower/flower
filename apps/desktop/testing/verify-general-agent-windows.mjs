@@ -128,13 +128,13 @@ async function boot() {
 	});
 	page = await app.firstWindow();
 	await app.evaluate(({ dialog, shell }, log) => {
-		// 撤销确认选「撤销变更」，关窗确认选「仍然关闭」，确认框文字记入日志。
+		// 撤销已改为卡片内确认；关窗确认选「仍然关闭」，确认框文字记入日志。
 		// 系统浏览器由替身代替：打开授权地址后跟随跳转，把授权码送回回环地址。
 		const fs = process.getBuiltinModule("node:fs");
 		dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [globalThis.flowerPick] });
 		dialog.showMessageBox = async (_window, options) => {
 			fs.appendFileSync(log, `${JSON.stringify({ message: options.message, detail: options.detail })}\n`);
-			return { response: options.buttons?.includes("撤销变更") ? 1 : 0 };
+			return { response: 0 };
 		};
 		shell.openExternal = async (url) => {
 			const consent = await fetch(url, { redirect: "manual" });
@@ -165,7 +165,10 @@ async function setMode(mode) {
 	await page.locator("#write-mode-open").click();
 	const picker = page.locator("#write-mode-picker");
 	await picker.waitFor();
+	// 切到完全访问要在菜单内再确认一次。
+	const confirming = mode === "full" && (await state()).writeMode !== "full";
 	await picker.locator(`[data-write-mode="${mode}"]`).press("Enter");
+	if (confirming) await picker.locator("#write-mode-confirm-full").click();
 	await picker.waitFor({ state: "hidden" });
 	assert.equal((await state()).writeMode, mode);
 }
@@ -258,6 +261,9 @@ try {
 	await card.locator("summary").click();
 	const fileRow = card.locator(".turn-changes-file", { hasText: "notes.txt" });
 	await fileRow.locator(".turn-changes-undo").click();
+	// 卡片内确认：写明还原 1 个修改过的文件。
+	await card.locator(".turn-changes-question", { hasText: "还原 1 个修改过的文件" }).waitFor();
+	await card.locator(".turn-changes-confirm").getByRole("button", { name: "撤销变更", exact: true }).click();
 	await fileRow.locator(".turn-changes-state", { hasText: "已恢复原内容" }).waitFor();
 	assert.deepEqual(await readFile(join(workspace, "notes.txt")), original);
 	record("编辑已有文件后从变更卡撤销，内容逐字节恢复");

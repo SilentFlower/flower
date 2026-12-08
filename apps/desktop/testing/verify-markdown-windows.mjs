@@ -397,7 +397,8 @@ try {
 			tokens: node.querySelectorAll("pre > code [class^='hljs-']").length,
 		}));
 		codeResults.push({ language, ...result });
-		assert.equal(result.label, language);
+		// 未标注语言的块标题显示「文本」。
+		assert.equal(result.label, language || "文本");
 		assert.equal(result.copy, "复制");
 		assert.equal(result.text, code);
 		if (language && language !== "mermaid") {
@@ -504,12 +505,13 @@ try {
 	await page.locator(".theme-settings").getByText("深色", { exact: true }).click();
 	await page.locator(".theme-save").click();
 	await page.locator("#settings-close-dialog").click();
-	// 切换主题后不刷新，高亮颜色即随之变化。
+	// 代码块在两种主题下都是墨色，块内始终取高亮的深色配色，切换主题后颜色不变。
 	const darkColor = await rich
 		.locator(".hljs-keyword")
 		.first()
 		.evaluate((node) => getComputedStyle(node).color);
-	assert.notEqual(darkColor, lightColor);
+	assert.equal(lightColor, "rgb(255, 123, 114)");
+	assert.equal(darkColor, lightColor);
 	await showBlock("#timeline .markdown-reply .code-block", 4);
 	await screenshot("深色-代码高亮");
 	await showBlock("#timeline .markdown-reply .math-block", 0);

@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { lstat, mkdir, readdir, readFile, rename, rm, rmdir, writeFile } from "node:fs/promises";
-import { basename, dirname, isAbsolute, join } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
 import { replaceContent, textFileLimit } from "./file-tools.mjs";
 import { readJson, writeJson } from "./storage.mjs";
 import {
@@ -18,6 +18,39 @@ export const snapshotLimit = 10 * 1024 * 1024;
 const digest = (bytes) => createHash("sha256").update(bytes).digest("hex");
 // 同一请求里同一文件只有一条记录；Windows 本机路径不区分大小写。
 const fileKey = (path) => digest(process.platform === "win32" && !/^\\\\wsl/i.test(path) ? path.toLowerCase() : path);
+
+/**
+ * 撤销恢复目录的根：与会话存储同在本机资料目录下（`<资料目录>/撤销恢复`），不放进工作区，
+ * 免得 Git 与文件树把恢复副本当成新文件。每次撤销在其下建一个「时间-随机」子目录。
+ * @param directory 本机工作台的会话存储目录（`<资料目录>/sessions`）
+ * @returns 恢复目录的根
+ */
+export function recoveryRoot(directory) {
+	return join(dirname(directory), "撤销恢复");
+}
+
+/**
+ * 某个恢复路径所属的那次撤销的目录；不在恢复根下（旧记录在工作区内）时返回 undefined。
+ * @param root 恢复目录的根
+ * @param path 恢复副本的绝对路径
+ * @returns 本次撤销的恢复目录
+ */
+function recoveryOf(root, path) {
+	if (typeof path !== "string" || !isAbsolute(path)) return;
+	// 不同盘符时 relative 返回绝对路径。
+	const inner = relative(root, path);
+	if (!inner || isAbsolute(inner) || inner.startsWith("..")) return;
+	const [first, ...rest] = inner.split(sep);
+	return rest.length ? join(root, first) : undefined;
+}
+
+/** 本次撤销的恢复目录名：本地时间加 8 位随机，按名称排序即按时间排序。@returns {string} 目录名 */
+function recoveryName() {
+	const now = new Date();
+	const two = (value) => String(value).padStart(2, "0");
+	const stamp = `${now.getFullYear()}${two(now.getMonth() + 1)}${two(now.getDate())}-${two(now.getHours())}${two(now.getMinutes())}${two(now.getSeconds())}`;
+	return `${stamp}-${randomUUID().slice(0, 8)}`;
+}
 
 function sessionLedger(directory, session) {
 	if (typeof session !== "string" || !uid.test(session)) throw new Error("文件变更的会话无效。");
@@ -216,22 +249,21 @@ async function inspectFileChange(record) {
 
 /**
  * 撤销一个文件：改动后的内容先存进恢复目录，修改的文件写回快照，新建的文件移入恢复目录。
- * @param root 工作区实际根目录
  * @param folder 请求账本目录
  * @param record 文件变更记录
  * @param current 核对时读到的当前内容
- * @param recoveryPath 恢复位置（工作区相对路径）
+ * @param recoveryPath 恢复副本的绝对路径
  * @returns 撤销后的状态
  */
-async function undoFileChange(root, folder, record, current, recoveryPath) {
-	const backup = join(root, ...recoveryPath.split("/"));
+async function undoFileChange(folder, record, current, recoveryPath) {
+	const backup = recoveryPath;
 	await mkdir(dirname(backup), { recursive: true, mode: 0o700 });
 	try {
 		if (record.kind === "create") {
 			try {
 				await rename(record.path, backup);
 			} catch (error) {
-				// 工作区外的文件可能在另一个磁盘上，无法直接移动。
+				// 恢复目录在本机资料目录，工作区（含 WSL 工作区与工作区外的文件）可能在另一个磁盘上，无法直接移动。
 				if (error.code !== "EXDEV") throw error;
 				await writeFile(backup, current.bytes, { flag: "wx", mode: 0o600 });
 				await rm(record.path);
@@ -255,6 +287,9 @@ async function undoFileChange(root, folder, record, current, recoveryPath) {
 
 async function changeFiles(directory, workspace, session, requestId, artifacts, allowed) {
 	const root = await checkRoot(workspace);
+	const recoveries = recoveryRoot(directory);
+	// 旧记录的恢复位置是工作区相对路径，分析产物组至今仍在工作区内，显示时都换成绝对路径。
+	const located = (path) => path && (isAbsolute(path) ? path : join(root, ...path.split("/")));
 	const groups = await recordedGroups(directory, workspace, session, requestId);
 	const files = new Map();
 	let undone = 0;
@@ -274,44 +309,48 @@ async function changeFiles(directory, workspace, session, requestId, artifacts, 
 			}
 		}
 		for (const { path } of receipt.files) {
-			const { recoveryPath } = result;
+			const recoveryPath = located(result.recoveryPath);
 			const status = record.undoneAt ? "undone" : result.status;
 			files.set(path, recoveryPath ? { path, status, recoveryPath } : { path, status });
 		}
 	}
 	const folder = requestLedger(directory, session, requestId);
-	// 本次撤销的文件共用一个恢复目录，工作区外的文件放在其中的「工作区外」下。
+	// 本次撤销的文件共用一个恢复目录（在本机资料目录下），工作区外的文件放在其中的「工作区外」下。
 	let recovery;
 	const taken = new Set();
 	for (const { path: ledgerPath, record } of await fileRecords(folder, workspace)) {
 		let result = await inspectFileChange(record);
 		if (result.status === "ready" && (allowed === true || allowed?.has(record.file))) {
 			if (!recovery) {
-				recovery = `.flower-撤销-${randomUUID()}`;
-				await mkdir(join(root, recovery), { mode: 0o700 });
+				recovery = join(recoveries, recoveryName());
+				await mkdir(recovery, { recursive: true, mode: 0o700 });
 			}
 			let name = isWorkspacePath(workspace, record.path) ? record.file : `工作区外/${basename(record.path)}`;
 			for (let index = 2; taken.has(name.toLowerCase()); index++)
 				name = name.replace(/(?:-\d+)?(\.[^./]*)?$/, `-${index}$1`);
 			taken.add(name.toLowerCase());
-			const recoveryPath = `${recovery}/${name}`;
+			const recoveryPath = join(recovery, ...name.split("/"));
 			await writeJson(ledgerPath, { ...record, recovery: recoveryPath });
-			result = await undoFileChange(root, folder, record, result.current, recoveryPath);
+			result = await undoFileChange(folder, record, result.current, recoveryPath);
 			if (result.status === "undone") {
 				undone++;
 				await writeJson(ledgerPath, { ...record, recovery: recoveryPath, undoneAt: Date.now() });
 			} else await writeJson(ledgerPath, record);
 		}
+		const recoveryPath = located(result.recoveryPath);
+		const operation = recoveryOf(recoveries, recoveryPath);
 		files.set(record.file, {
 			path: record.file,
 			kind: record.kind,
 			status: result.status,
-			...(result.recoveryPath && { recoveryPath: result.recoveryPath }),
+			...(recoveryPath && { recoveryPath }),
+			// 本次撤销的恢复目录：界面据此提供「打开恢复位置」「复制路径」，Main 只认这里列出的目录。
+			...(operation && { recovery: operation }),
 			...(!isWorkspacePath(workspace, record.path) && { outside: true }),
 		});
 	}
 	// 一个文件也没撤销时不留下空的恢复目录。
-	if (recovery) await rmdir(join(root, recovery)).catch(() => {});
+	if (recovery) await rmdir(recovery).catch(() => {});
 	return { files: [...files.values()], undone };
 }
 

@@ -52,7 +52,10 @@ test("无 Git 工作区撤销真实产物，重启回读，其他请求和旧资
 	assert.equal(saved.undone, 1);
 	assert.equal(saved.files[0].status, "undone");
 	await assert.rejects(readFile(join(workspace.root, path)), { code: "ENOENT" });
-	assert.equal(await readFile(join(workspace.root, saved.files[0].recoveryPath, "核对报告.md"), "utf8"), markdown);
+	// 分析产物组整组原子移动，恢复目录仍在工作区内，显示为绝对路径。
+	assert.equal(dirname(dirname(saved.files[0].recoveryPath)), workspace.root);
+	assert.match(saved.files[0].recoveryPath, /[\\/]\.flower-撤销-[\da-f-]{36}[\\/]文件$/);
+	assert.equal(await readFile(join(saved.files[0].recoveryPath, "核对报告.md"), "utf8"), markdown);
 	assert.equal(await readFile(join(workspace.root, "核对报告.md"), "utf8"), independent);
 	assert.deepEqual(await listTurnChanges(...args), saved.files);
 	assert.deepEqual(await undoTurnChanges(...args), { files: saved.files, undone: 0 });
@@ -64,7 +67,7 @@ test("无 Git 工作区撤销真实产物，重启回读，其他请求和旧资
 	assert.deepEqual(await listTurnChanges(...args), saved.files);
 	assert.equal((await undoTurnChanges(...args)).undone, 0);
 	await writeFile(join(ledger, receipt), JSON.stringify(recorded));
-	await rm(join(workspace.root, dirname(saved.files[0].recoveryPath)), { recursive: true });
+	await rm(dirname(saved.files[0].recoveryPath), { recursive: true });
 	assert.deepEqual(await listTurnChanges(...args), [{ path, status: "undone" }]);
 });
 
@@ -185,13 +188,13 @@ test("真实 worker 写后失败仍可从账本回读，Main 按所选会话、�
 	assert.equal(desktop.prompts.length, 0);
 	await current.setWriteMode(session, "ask");
 	assert.equal((await current.turnChanges(session, requestId)).canUndo, true);
-	assert.equal(await current.undoTurnChanges(session, requestId), undefined);
-	assert.deepEqual(desktop.prompts[0].buttons, ["取消", "撤销变更"]);
-	assert.equal(desktop.prompts[0].defaultId, 0);
-	assert.ok(desktop.prompts[0].detail.includes(change.path));
 	assert.equal(await readFile(join(workspace.root, change.path), "utf8"), "# 正式产物\n\n来源依据");
-	desktop.confirm(1);
+	// 确认在变更卡片内完成，Main 不再弹系统对话框。
 	assert.equal((await current.undoTurnChanges(session, requestId)).undone, 1);
+	assert.equal(desktop.prompts.length, 0);
+	// 分析产物组的恢复目录仍在工作区内，不能经恢复位置接口打开。
+	const [undone] = (await current.turnChanges(session, requestId)).files;
+	await assert.rejects(() => current.turnRecovery(session, requestId, undone.recoveryPath, "open"), /恢复位置无效/);
 	assert.equal((await current.turnChanges(session, requestId)).files[0].status, "undone");
 	await assert.rejects(readFile(join(workspace.root, change.path)), { code: "ENOENT" });
 });

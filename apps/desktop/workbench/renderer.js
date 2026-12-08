@@ -26,7 +26,6 @@ const picker = by("model-picker");
 const modePicker = by("write-mode-picker");
 const modeOptions = [...modePicker.querySelectorAll("[data-write-mode]")];
 const writePanel = by("write-approval");
-const redrawPrefix = window.flowerSelect.mirror(by("approval-prefix"), "记住的命令前缀");
 const showQuestion = window.flowerQuestion(by("ask-user"), {
 	answer: (id, selection) => ui.answerQuestion(id, selection),
 	cancel: ({ session, requestId, runId }) => void action(() => ui.cancel(session, requestId, runId))(),
@@ -158,7 +157,11 @@ function openSidebarMenu(type, key, trigger) {
 					if (operation === "archive")
 						return action(async () => {
 							await ui.manageSidebar(type, key, operation, !item.archived);
-							if (!item.archived) toast(`已归档「${label}」，可在搜索的筛选条件中查看。`);
+							// 归档后可直接撤销；之后也能在列表底部的「已归档」中找回。
+							if (!item.archived)
+								toast(`已归档「${label}」。`, {
+									action: { label: "撤销", run: action(() => ui.manageSidebar(type, key, operation, false)) },
+								});
 						})();
 					if (operation === "ai-rename")
 						return action(async () => {
@@ -508,6 +511,7 @@ const thread = agentUI.thread(
 				}
 				return result;
 			},
+			recovery: (id, location, operation) => ui.turnRecovery(session, id, location, operation),
 			preview: (path, trigger) => workspacePanel.preview(path, trigger),
 		},
 		openLink: (url) => action(() => ui.openReplyLink(url))(),
@@ -914,13 +918,15 @@ function renderSessions() {
 	by("session-search-empty").hidden = !searchKey || Boolean(count);
 	// 单字只按名称匹配，提示再多输入一个字即可搜对话内容。
 	by("session-search-hint").hidden = [...query].length !== 1;
+	const archived = (state?.sessions ?? []).filter((item) => item.archived).length;
+	const archiveView = sessionFilter.status === "archived";
 	const empty = by("session-list-empty");
 	empty.hidden = !state?.ready || Boolean(searchKey) || Boolean(count);
-	empty.textContent = groupedByWorkspace
-		? "暂无工作区"
-		: state?.sessions.some(({ archived }) => archived)
-			? "暂无会话。已归档的会话可在搜索的筛选条件中查看。"
-			: "暂无会话";
+	empty.textContent = groupedByWorkspace ? "暂无工作区" : archived ? "暂无会话，已归档的会话在下方。" : "暂无会话";
+	// 已归档的会话不在常规列表里，从列表底部的入口进入；进入后顶部可返回。
+	by("archived-head").hidden = !archiveView;
+	by("archived-entry").hidden = !state?.ready || !archived || archiveView || Boolean(query);
+	by("archived-entry-text").textContent = `已归档（${archived}）`;
 	filterButton.toggleAttribute("data-active", filtered);
 	filterButton.setAttribute("aria-label", filtered ? "搜索条件，已启用筛选" : "搜索条件");
 }
@@ -1122,6 +1128,22 @@ for (const [button, step] of [
 	);
 }
 
+/**
+ * 进入或离开已归档视图（即状态筛选为「已归档」），焦点停在对侧的入口上。
+ * @param {boolean} open 是否进入
+ * @returns {void}
+ */
+function showArchived(open) {
+	sessionFilter.status = open ? "archived" : "";
+	renderSessionFilter();
+	renderSessions();
+	(open ? by("archived-back") : by("archived-entry").hidden ? by("new-session") : by("archived-entry")).focus({
+		preventScroll: !open,
+	});
+}
+by("archived-entry").addEventListener("click", () => showArchived(true));
+by("archived-back").addEventListener("click", () => showArchived(false));
+
 const statusSelect = window.flowerSelect(by("session-status-select"), "session-status", "状态", (value) => {
 	sessionFilter.status = value;
 	renderSessionFilter();
@@ -1244,6 +1266,15 @@ document.addEventListener("keydown", (event) => {
 	const name = shortcuts.match(event, mac);
 	if (!name || document.querySelector("dialog[open]")) return;
 	if (shortcutActions[name]()) event.preventDefault();
+});
+// 输入法吞掉按下时凭抬起补发。按下在捕获阶段记录，子元素阻止冒泡也记得到。
+const shortcutKeys = shortcuts.tracker(mac);
+window.addEventListener("keydown", (event) => shortcutKeys.down(event), true);
+window.addEventListener("blur", () => shortcutKeys.reset());
+document.addEventListener("keyup", (event) => {
+	const name = shortcutKeys.up(event);
+	if (!name || document.querySelector("dialog[open]")) return;
+	shortcutActions[name]();
 });
 by("assistant-home").addEventListener(
 	"click",
@@ -1565,24 +1596,24 @@ function syncWriteControls(next) {
 	const mode = modeOptions.find((button) => button.dataset.writeMode === next.writeMode);
 	if (mode) {
 		const label = mode.querySelector(".mode-label").textContent;
-		by("write-mode-open")
-			.querySelector("use")
-			.setAttribute("href", mode.querySelector(".mode-glyph use").getAttribute("href"));
+		const chip = by("write-mode-open");
+		chip.querySelector("use").setAttribute("href", mode.querySelector(".mode-glyph use").getAttribute("href"));
+		chip.dataset.mode = next.writeMode;
 		by("write-mode-name").textContent = label;
-		by("write-mode-open").title = `权限：${label}`;
-		by("write-mode-open").setAttribute("aria-label", by("write-mode-open").title);
+		chip.title = `权限：${label}`;
+		chip.setAttribute("aria-label", chip.title);
 	}
-	by("write-mode-scope").textContent = next.selected ? "仅对本会话生效。" : "选择工作区后，此权限将用于新会话。";
-	by("write-mode-busy").hidden = !next.writeModeBusy;
-	for (const button of modeOptions) {
-		button.disabled = Boolean(next.writeModeBusy);
-		button.setAttribute("aria-pressed", String(button === mode));
-	}
+	const waiting = next.approval ? (next.approvalCount ?? 1) : 0;
+	by("write-mode-scope").textContent = next.selected
+		? `任务运行中也能切换，从下一个操作起生效。${waiting ? `等你批准的 ${waiting} 个请求会按新权限重新判断。` : ""}`
+		: "选择工作区后，此权限将用于新会话。";
+	for (const button of modeOptions) button.setAttribute("aria-pressed", String(button === mode));
 
 	const pending = next.approval;
 	const more = pending ? Math.max(0, (next.approvalCount ?? 1) - 1) : 0;
 	by("write-approval-queue").hidden = !more;
 	by("write-approval-queue").textContent = more ? `还有 ${more} 项待批准` : "";
+	if (pending) by("write-approval-mode").textContent = approvalModeText(pending, mode);
 	if (pending?.id === approval?.id) return;
 	approval = pending;
 	writePanel.hidden = !pending;
@@ -1595,6 +1626,56 @@ function syncWriteControls(next) {
 
 const approvalTitles = { read: "读取工作区外的文件", write: "生成文件", command: "运行命令", mcp: "调用 MCP 工具" };
 const operationTitles = { edit: "编辑文件", create: "新建文件", overwrite: "覆盖文件" };
+const approvalGlyphs = { read: "#icon-eye", write: "#icon-pencil", command: "#icon-terminal", mcp: "#icon-tool" };
+const approvalNouns = { read: "读取工作区外的文件", write: "文件改动", command: "命令", mcp: "MCP 工具调用" };
+const scopeButtons = { once: "允许一次", session: "本会话允许", always: "始终允许" };
+// 审批卡上选中的命令前缀词数，只对按前缀记住的简单命令有效。
+let approvalPrefix;
+
+/**
+ * 审批卡副标题：说明是哪个权限档要求确认。
+ * @param {object} pending 待批操作
+ * @param {HTMLElement} [mode] 当前档位的菜单项
+ * @returns {string} 副标题
+ */
+function approvalModeText(pending, mode) {
+	const name = mode?.querySelector(".mode-label").textContent;
+	const noun = approvalNouns[pending.category] ?? "这次操作";
+	return name ? `当前权限「${name}」下，${noun}需要你确认` : `${noun}需要你确认`;
+}
+
+/**
+ * 写出所选范围会记住什么，与 Main 的 rememberedRule 一一对应。
+ * @param {object} pending 待批操作
+ * @param {string} scope once、session 或 always
+ * @returns {string} 规则说明
+ */
+function approvalRuleText(pending, scope) {
+	if (scope === "once") return "只允许这一次，下次同样询问。";
+	const where = scope === "session" ? "本会话内" : "此工作区内";
+	const tail = scope === "session" ? "关闭会话后失效。" : "保存到「设置 → 权限规则」，可随时删除。";
+	const subject = {
+		prefix: `以「${pending.prefixes?.[(approvalPrefix ?? pending.prefix) - 1] ?? ""}」开头的命令`,
+		command: "这条命令一字不差时",
+		path: `${pending.category === "read" ? "读取" : "写入"}这个位置时`,
+		// 「始终」已限定在此工作区，主语不再重复「工作区内」。
+		workspace: scope === "session" ? "工作区内的文件改动" : "文件改动",
+		tool: `调用「${pending.server ?? ""} · ${pending.mcpTool ?? ""}」时`,
+	}[pending.remember];
+	return `${where}，${subject}自动允许；${tail}`;
+}
+
+/** 按所选范围刷新前缀芯片、规则说明与主按钮文字。@returns {void} */
+function syncApprovalScope() {
+	if (!approval) return;
+	const scope = by("approval-scope").querySelector("input:checked")?.value ?? "once";
+	const prefixes = by("approval-prefixes");
+	prefixes.hidden = !(scope !== "once" && approval.remember === "prefix" && approval.prefixes?.length);
+	for (const chip of prefixes.querySelectorAll("button"))
+		chip.setAttribute("aria-pressed", String(Number(chip.dataset.prefix) === approvalPrefix));
+	by("write-approval-rule-text").textContent = approvalRuleText(approval, scope);
+	by("write-allow").textContent = scopeButtons[scope];
+}
 
 /**
  * 按类别填写审批卡：写入列出文件，命令显示全文与可记住的前缀，MCP 显示服务、工具和参数摘要。
@@ -1605,10 +1686,19 @@ function renderApproval(pending) {
 	const role = pending.subagent && flowerSubagents.roleName(pending.subagent.role);
 	const action = operationTitles[pending.operation] ?? approvalTitles[pending.category] ?? "继续";
 	by("write-approval-title").textContent = role ? `允许${role}子代理${action}？` : `允许${action}？`;
+	by("write-approval-glyph").setAttribute("href", approvalGlyphs[pending.category] ?? "#icon-shield");
 	by("write-cancel-task").textContent = role ? "停止子代理" : "取消任务";
+	// 工作区外的位置用警示底色标出，审批卡只在文件类请求上显示涉及位置，不从命令里猜路径。
+	const place = (file) => {
+		if (pending.remember !== "path") return file;
+		const chip = flowerUI.element("span", "approval-outside", "工作区外");
+		const cell = flowerUI.element("span", "approval-place");
+		cell.append(chip, flowerUI.element("span", "", file));
+		return cell;
+	};
 	const rows = [["工作区", pending.workspace ?? ""]];
 	if (pending.category === "write" && pending.operation) {
-		rows.push(["文件", pending.file ?? ""]);
+		rows.push(["文件", place(pending.file ?? "")]);
 		rows.push(["改动", `+${pending.added ?? 0} −${pending.removed ?? 0} 行`]);
 		if (pending.preview) rows.push(["预览", flowerUI.element("pre", "approval-diff", pending.preview)]);
 	} else if (pending.category === "write") {
@@ -1617,9 +1707,9 @@ function renderApproval(pending) {
 		files.append(...(pending.files ?? []).map((file) => flowerUI.element("li", "", file)));
 		rows.push(["将新建", files]);
 	} else if (pending.category === "read") {
-		rows.push(["位置", pending.file ?? ""]);
+		rows.push(["位置", place(pending.file ?? "")]);
 	} else if (pending.category === "command") {
-		rows.push(["命令", flowerUI.element("code", "approval-command", pending.command ?? "")]);
+		rows.push(["命令", flowerUI.element("pre", "approval-command", pending.command ?? "")]);
 		if (pending.background) rows.push(["方式", "后台运行，之后可在右栏「后台任务」停止"]);
 	} else if (pending.category === "mcp") {
 		rows.push(["工具", `${pending.server ?? ""} · ${pending.mcpTool ?? ""}`]);
@@ -1632,46 +1722,74 @@ function renderApproval(pending) {
 			return [flowerUI.element("dt", "", label), cell];
 		}),
 	);
-	const scope = by("approval-scope");
-	scope.hidden = !pending.remember;
-	for (const input of scope.querySelectorAll("input")) input.checked = input.value === "once";
-	const prefixes = pending.category === "command" && pending.remember ? (pending.prefixes ?? []) : [];
-	by("approval-prefix-field").hidden = true;
-	by("approval-prefix").replaceChildren(
-		...prefixes.map((text, index) => {
-			const option = flowerUI.element("option", "", `${text}${index + 1 < prefixes.length ? " …" : ""}`);
-			option.value = String(index + 1);
-			option.selected = index + 1 === pending.prefix;
-			return option;
+	for (const input of by("approval-scope").querySelectorAll("input")) input.checked = input.value === "once";
+	approvalPrefix = pending.prefix;
+	const label = by("approval-prefixes-label");
+	by("approval-prefixes").replaceChildren(
+		label,
+		...(pending.prefixes ?? []).map((text, index) => {
+			const chip = flowerUI.button(
+				text,
+				() => {
+					approvalPrefix = index + 1;
+					syncApprovalScope();
+				},
+				"approval-prefix",
+			);
+			chip.dataset.prefix = String(index + 1);
+			return chip;
 		}),
 	);
-	redrawPrefix();
-	const limits = [
-		!pending.remember
-			? "此操作涉及工作区外或由多段命令组成，只能单次批准。"
-			: pending.category === "write"
-				? "「始终允许」后，此工作区内的写入不再询问。"
-				: "",
-		// 权限只是审批关口：命令获批后能做什么不受 Flower 限制，命令造成的改动也不能从变更卡撤销。
-		pending.category === "command" ? "命令获批后能做什么不受 Flower 限制，它造成的文件改动不能撤销。" : "",
-	];
-	by("write-approval-limit").textContent = limits.filter(Boolean).join(" ");
+	// 权限只是审批关口：命令获批后能做什么不受 Flower 限制，命令造成的改动也不能从变更卡撤销。
+	const limit = by("write-approval-limit");
+	limit.hidden = pending.category !== "command";
+	limit.textContent = limit.hidden ? "" : "命令获批后能做什么不受 Flower 限制，它造成的文件改动不能撤销。";
+	syncApprovalScope();
 }
 
-by("approval-scope").addEventListener("change", () => {
-	const always = by("approval-scope").querySelector("input:checked")?.value !== "once";
-	by("approval-prefix-field").hidden = !(always && approval?.category === "command" && approval.prefixes?.length);
-});
+by("approval-scope").addEventListener("change", syncApprovalScope);
+
+/**
+ * 切换本会话权限。运行中也可切换；Main 随后按新档位重新裁决等待中的审批。
+ * @param {string} mode 新档位
+ * @returns {Promise<void>} 切换完成
+ */
+async function chooseWriteMode(mode) {
+	const busy = state?.writeModeBusy;
+	await ui.setWriteMode(session, mode);
+	by("write-mode-confirm").hidden = true;
+	modePicker.hidePopover();
+	by("write-mode-open").focus();
+	const label = modeOptions
+		.find((button) => button.dataset.writeMode === mode)
+		?.querySelector(".mode-label").textContent;
+	if (busy && label) toast(`已切换到「${label}」，从下一个操作起生效。`);
+}
 
 for (const button of modeOptions)
 	button.addEventListener(
 		"click",
 		action(async () => {
-			await ui.setWriteMode(session, button.dataset.writeMode);
-			modePicker.hidePopover();
-			by("write-mode-open").focus();
+			// 完全访问会放行所有操作，先在菜单内确认一次。
+			if (button.dataset.writeMode === "full" && state?.writeMode !== "full") {
+				by("write-mode-confirm").hidden = false;
+				by("write-mode-confirm-full").focus();
+				return;
+			}
+			await chooseWriteMode(button.dataset.writeMode);
 		}),
 	);
+by("write-mode-confirm-full").addEventListener(
+	"click",
+	action(() => chooseWriteMode("full")),
+);
+by("write-mode-confirm-cancel").addEventListener("click", () => {
+	by("write-mode-confirm").hidden = true;
+	modeOptions.find((button) => button.dataset.writeMode === "full")?.focus();
+});
+modePicker.addEventListener("toggle", (event) => {
+	if (event.newState === "closed") by("write-mode-confirm").hidden = true;
+});
 
 async function respondToApproval(action) {
 	const pending = approval;
@@ -1689,11 +1807,10 @@ by("write-deny").addEventListener("click", denyWrite);
 by("write-allow").addEventListener(
 	"click",
 	() =>
-		void respondToApproval(({ id, category }) => {
-			const choice = by("approval-scope").hidden ? "once" : by("approval-scope").querySelector("input:checked")?.value;
-			const prefix =
-				category === "command" && choice !== "once" ? Number(by("approval-prefix").value) || undefined : undefined;
-			return ui.decideApproval(id, choice ?? "once", prefix);
+		void respondToApproval(({ id, remember }) => {
+			const choice = by("approval-scope").querySelector("input:checked")?.value ?? "once";
+			const prefix = remember === "prefix" && choice !== "once" ? approvalPrefix : undefined;
+			return ui.decideApproval(id, choice, prefix);
 		}),
 );
 by("write-cancel-task").addEventListener(

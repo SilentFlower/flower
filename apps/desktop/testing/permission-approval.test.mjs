@@ -65,7 +65,7 @@ async function run(desktop, session, choice) {
 		if (approval?.requestId === requestId) {
 			asked = true;
 			assert.equal(approval.category, "write");
-			assert.equal(approval.remember, true);
+			assert.equal(approval.remember, "workspace");
 			await api.decideApproval(approval.id, choice);
 		}
 		await Promise.race([terminal, delay(30)]);

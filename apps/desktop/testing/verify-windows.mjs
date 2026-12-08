@@ -267,7 +267,7 @@ try {
 	assert(wideSidebar.every(({ scrollWidth, clientWidth }) => scrollWidth <= clientWidth));
 	assert.deepEqual(
 		[homeLayout.canvas, homeLayout.sidebar, homeLayout.card],
-		["rgb(242, 242, 237)", "rgb(234, 234, 229)", "rgb(253, 253, 248)"],
+		["rgb(243, 243, 241)", "rgb(235, 235, 232)", "rgb(251, 251, 250)"],
 	);
 	await page.locator("#prompt").fill("第一行\n第二行\n第三行\n第四行\n第五行");
 	assert((await composer.boundingBox()).height > homeLayout.height + 20);
@@ -376,33 +376,33 @@ try {
 	assert.equal(settingsLayout.previewAvatar, "./ui/flower-avatar.webp");
 	assert.equal(settingsLayout.previewPrompt, await page.locator("#prompt").getAttribute("placeholder"));
 	assert.equal(settingsLayout.previewSuggestions, 4);
-	assert.equal(settingsLayout.swatches, 6);
+	assert.equal(settingsLayout.swatches, 7);
 	assert.equal(settingsLayout.paletteRows, 1);
 	const blue = themeDialog.getByRole("button", { name: "深海蓝", exact: true });
 	assert.equal(await blue.getAttribute("title"), "深海蓝");
 	await blue.focus();
 	await blue.press("Space");
 	assert.equal(await blue.getAttribute("aria-pressed"), "true");
-	assert.equal(await themeDialog.getByRole("button", { name: "花瓣紫" }).getAttribute("aria-pressed"), "false");
+	assert.equal(await themeDialog.getByRole("button", { name: "花红" }).getAttribute("aria-pressed"), "false");
 	await page.screenshot({ path: join(evidence, "主题设置-浅色.png") });
 	assert.equal(
 		await page.locator("#empty-title").evaluate((heading) => getComputedStyle(heading).color),
-		"rgb(34, 34, 31)",
+		"rgb(23, 24, 27)",
 	);
 	assert.equal(
 		await page.locator(".desktop-chrome").evaluate((heading) => getComputedStyle(heading).backgroundColor),
-		"rgb(242, 242, 237)",
+		"rgb(243, 243, 241)",
 	);
 	await darkMode.click();
 	await themeDialog.locator('input[name="title"]').fill("不保存的标题");
 	assert.equal(await page.locator("#empty-title").textContent(), "不保存的标题");
 	assert(await page.locator("#empty-title").isHidden());
 	assert.deepEqual(
-		await wait(() => current.evaluate(() => globalThis.lastOverlay?.symbolColor === "#eeeeec" && globalThis.lastOverlay)),
+		await wait(() => current.evaluate(() => globalThis.lastOverlay?.symbolColor === "#ececee" && globalThis.lastOverlay)),
 		{
 			height: 45,
 			color: "#00000000",
-			symbolColor: "#eeeeec",
+			symbolColor: "#ececee",
 		},
 	);
 	await themeDialog.locator(".theme-cancel").click();
