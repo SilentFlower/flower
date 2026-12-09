@@ -1,0 +1,4 @@
+{"file": ".trellis/spec/flower-desktop/frontend/index.md", "reason": "Desktop 分层、[hidden] 与 display 冲突、softScroll、popover 状态、@container 版式、墨刻 token，新增 preload 接口时两侧同步与假模块"}
+{"file": ".trellis/spec/flower-desktop/frontend/workbench-contracts.md", "reason": "全局指令与 FLOWER.md、工具权限与 MCP、侧栏入口与首页工作区标签、重新回答与全局快捷键等将被触及或需保持的契约"}
+{"file": ".trellis/spec/flower-desktop/frontend/windows-verification.md", "reason": "Windows 实机验收脚本的私有桌面运行、主进程替身、重启与收尾"}
+{"file": ".trellis/tasks/12-09-desktop-settings-pages/research/style-mockup.html", "reason": "用户确认的第 4 批样式稿：设置侧栏、页头与面包屑、设置行、各页列表与菜单、表单与厂商图标"}

@@ -1,0 +1,45 @@
+{
+  "id": "desktop-settings-pages",
+  "name": "desktop-settings-pages",
+  "title": "Desktop 设置与管理页：模型与服务商、权限规则、MCP、自动化、技能与扩展、诊断、快捷键",
+  "description": "",
+  "status": "completed",
+  "dev_type": null,
+  "scope": null,
+  "package": "flower-desktop",
+  "priority": "P2",
+  "creator": "silentflower",
+  "assignee": "silentflower",
+  "createdAt": "2026-12-09",
+  "completedAt": "2026-12-09",
+  "closeout": {
+    "status": "closed",
+    "closedAt": "2026-12-09T10:47:39Z",
+    "blockers": []
+  },
+  "branch": null,
+  "base_branch": "main",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [],
+  "parent": "12-08-desktop-visual-upgrade",
+  "relatedFiles": [],
+  "notes": "",
+  "meta": {},
+  "progress": {
+    "updatedAt": "2026-12-09T10:47:39+00:00",
+    "completedSteps": [
+      "选定 31 条（含厂商图标 M6）",
+      "实现",
+      "Windows 验收",
+      "Check-All 修复与重检",
+      "Spec 更新",
+      "推送"
+    ],
+    "partialStep": null,
+    "nextStep": "用户在 b4-candidate-4 上复验设置与管理页；父任务 4 批均已完成，进入父任务收尾",
+    "notes": ""
+  }
+}
