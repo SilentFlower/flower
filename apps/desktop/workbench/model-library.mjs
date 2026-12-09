@@ -229,7 +229,7 @@ export function publicService(service, catalog) {
 		name,
 		baseUrl,
 		modelId,
-		models,
+		models: models.map((entry) => ({ ...entry, context: describeContextWindow(entry.id, entry.contextWindow) })),
 		hasKey: Boolean(encryptedKey),
 		keyUnavailable,
 		available,
@@ -281,14 +281,72 @@ export function updateService(library, input, safeStorage) {
 		next.encryptedKey = safeStorage.encryptString(newKey).toString("base64");
 		next.apiKey = newKey;
 	}
-	return replaceService(library, next);
+	// 从服务商列表编辑非当前服务时只改它自己；新建服务与编辑当前服务仍在保存后选用它。
+	const keepActive = previous && previous.id !== library.activeId && findService(library);
+	return replaceService(library, next, keepActive ? library.activeId : next.id);
 }
 
-function replaceService(library, service) {
+function replaceService(library, service, activeId = service.id) {
 	const services = library.services.some(({ id }) => id === service.id)
 		? library.services.map((item) => (item.id === service.id ? service : item))
 		: [...library.services, service];
-	return { activeId: service.id, services };
+	return { activeId, services };
+}
+
+/** 被删项之后的一项，没有则取之前的一项。@param {object[]} items 删除前的列表 @param {number} index 被删项位置 @returns {object|undefined} 接替项 */
+function neighbour(items, index) {
+	return items[index + 1] ?? items[index - 1];
+}
+
+/**
+ * 删除一个模型；删的是该服务的当前模型时改用下一个，只剩一个时拒绝。
+ * @param {object} library 服务库
+ * @param {string} serviceId 服务 ID
+ * @param {string} modelId 模型 ID
+ * @returns {object} 新服务库，当前服务不变
+ */
+export function removeModel(library, serviceId, modelId) {
+	const service = findService(library, serviceId);
+	if (!service) throw new Error("模型服务已变化，请重新打开设置。");
+	const index = service.models.findIndex(({ id }) => id === modelId);
+	if (index < 0) throw new Error("模型已变化，请重新打开设置。");
+	if (service.models.length === 1) throw new Error("至少保留一个模型。");
+	const models = service.models.filter((_, position) => position !== index);
+	const selected = service.modelId === modelId ? neighbour(service.models, index).id : service.modelId;
+	return replaceService(library, { ...service, modelId: selected, models }, library.activeId);
+}
+
+/**
+ * 删除一个服务及其凭据；删的是当前服务时切到下一个，只剩一个时拒绝。
+ * @param {object} library 服务库
+ * @param {string} serviceId 服务 ID
+ * @returns {object} 新服务库，写盘后不再含该服务的加密 Key
+ */
+export function removeService(library, serviceId) {
+	const index = library.services.findIndex(({ id }) => id === serviceId);
+	if (index < 0) throw new Error("模型服务已变化，请重新打开设置。");
+	if (library.services.length === 1) throw new Error("至少保留一个模型服务。");
+	const activeId = library.activeId === serviceId ? neighbour(library.services, index).id : library.activeId;
+	return { activeId, services: library.services.filter(({ id }) => id !== serviceId) };
+}
+
+/**
+ * 给服务批量登记模型，能力按推荐、上下文自动识别；已有的跳过。
+ * @param {object} library 服务库
+ * @param {string} serviceId 服务 ID
+ * @param {string[]} ids 1–50 个模型名
+ * @returns {object} 新服务库；不改当前模型，服务原本没有模型时选第一个
+ */
+export function addModels(library, serviceId, ids) {
+	const service = findService(library, serviceId);
+	if (!service) throw new Error("模型服务已变化，请重新打开设置。");
+	const parsed = Array.isArray(ids) && ids.length <= 50 ? ids.map(parseModelId) : [];
+	if (!parsed.length || parsed.includes(undefined)) throw new Error("请选择要添加的模型。");
+	const known = new Set(service.models.map(({ id }) => id));
+	const added = [...new Set(parsed)].filter((id) => !known.has(id)).map((id) => modelRecord({ id }));
+	if (!added.length) return library;
+	const modelId = service.modelId || added[0].id;
+	return replaceService(library, { ...service, modelId, models: [...service.models, ...added] }, library.activeId);
 }
 
 /** 更换当前服务的模型。@param {object} library 服务库 @param {string} value 模型 ID @returns {object} 新服务库 */

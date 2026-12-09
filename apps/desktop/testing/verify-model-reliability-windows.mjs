@@ -106,14 +106,16 @@ async function watchStatus(input, terminal = /^(已完成|未完成|已取消)$/
 	);
 	return seen;
 }
-/** 在设置的「诊断」栏目选择代理方式并保存。 */
+/** 在设置的「诊断」栏目选择代理方式并保存：「手动」填地址后点保存，其余方式即改即存。 */
 async function chooseProxy(label, url) {
 	await by("theme-open").click();
 	await by("settings-diagnostics").click();
 	await by("diagnostics-facts").locator("dd").first().waitFor();
 	await by("proxy-mode").getByText(label, { exact: true }).click();
-	if (url !== undefined) await by("proxy-url").fill(url);
-	await by("proxy-form").getByRole("button", { name: "保存" }).click();
+	if (label === "手动") {
+		if (url !== undefined) await by("proxy-url").fill(url);
+		await by("proxy-form").getByRole("button", { name: "保存" }).click();
+	}
 	await by("proxy-status").filter({ hasText: "已保存" }).waitFor();
 }
 async function closeSettings() {
@@ -224,7 +226,7 @@ try {
 	await by("prompt").fill("准备可靠性验收");
 	await by("send").click();
 	await until(async () => (await evaluate(() => window.flower.state())).selected);
-	if (await by("send").isEnabled()) await by("send").click();
+	// 没有模型时，选定目录后直接进入模型设置，不要再按发送（首发流程见 windows-verification.md）。
 	await by("model-dialog").waitFor();
 	await by("base-url").fill(fixture.baseUrl);
 	await by("model-id").fill(fixture.modelId);

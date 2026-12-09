@@ -59,22 +59,77 @@ window.flowerShortcuts = (() => {
 		return { keys: [mac ? "⌘" : "Ctrl", key.toUpperCase()], aria: `${mac ? "Meta" : "Control"}+${key.toUpperCase()}` };
 	}
 
+	// 只用于展示的现有按键（D3）：输入框与右栏的按键由各自组件处理，这里不参与匹配。mod 按平台写成 Ctrl 或 ⌘。
+	const reference = Object.freeze([
+		{
+			group: "输入框",
+			items: [
+				{ label: "发送", combos: [["Enter"]] },
+				{ label: "换行", combos: [["Shift", "Enter"]] },
+				{ label: "召回本会话已发的输入", combos: [["↑"], ["↓"]] },
+				{ label: "召回后恢复原来的草稿", combos: [["Esc"]] },
+				{
+					label: "调整排队消息的顺序",
+					combos: [
+						["alt", "↑"],
+						["alt", "↓"],
+					],
+				},
+			],
+		},
+		{
+			group: "右栏",
+			items: [
+				{ label: "提交 Git 变更", combos: [["mod", "Enter"]] },
+				{ label: "文件树展开与折叠", combos: [["→"], ["←"]] },
+				{ label: "在源码中查找", combos: [["mod", "F"]] },
+			],
+		},
+	]);
+
 	/**
-	 * 在容器中写出快捷键清单。
+	 * 按平台列出全部快捷键分组：「全局」来自 table，「输入框」「右栏」来自 reference。
+	 * @param {boolean} mac 是否为 macOS
+	 * @returns {{group: string, items: {label: string, combos: string[][]}[]}[]} 分组清单
+	 */
+	function groups(mac) {
+		const names = { mod: mac ? "⌘" : "Ctrl", alt: mac ? "⌥" : "Alt", Enter: mac ? "Return" : "Enter" };
+		// 只有和修饰键一起按的 Enter 在 macOS 写成 Return，单独的 Enter 保持原样。
+		const platform = (combo) => combo.map((key) => (key === "Enter" && combo.length === 1 ? key : (names[key] ?? key)));
+		return [
+			{ group: "全局", items: table.map(({ action, label }) => ({ label, combos: [keys(action, mac).keys] })) },
+			...reference.map(({ group, items }) => ({
+				group,
+				items: items.map(({ label, combos }) => ({ label, combos: combos.map(platform) })),
+			})),
+		];
+	}
+
+	/**
+	 * 在容器中按「全局」「输入框」「右栏」分组写出快捷键清单。帮助对话框与设置栏目共用。
 	 * @param {HTMLElement} container 清单容器
 	 * @param {boolean} mac 是否为 macOS
 	 * @returns {void}
 	 */
 	function render(container, mac) {
 		const { element } = window.flowerUI;
-		const list = element("dl", "shortcut-list");
-		for (const { action, label } of table) {
-			const combo = element("dd");
-			combo.append(...keys(action, mac).keys.map((key) => element("kbd", "", key)));
-			list.append(element("dt", "", label), combo);
-		}
-		container.replaceChildren(list);
+		container.replaceChildren(
+			...groups(mac).map(({ group, items }) => {
+				const section = element("section", "shortcut-group");
+				const list = element("dl", "shortcut-list");
+				for (const { label, combos } of items) {
+					const cell = element("dd");
+					combos.forEach((combo, index) => {
+						if (index) cell.append(element("span", "shortcut-or", "/"));
+						cell.append(...combo.map((key) => element("kbd", "", key)));
+					});
+					list.append(element("dt", "", label), cell);
+				}
+				section.append(element("h3", "", group), list);
+				return section;
+			}),
+		);
 	}
 
-	return { table, match, tracker, keys, render };
+	return { table, reference, match, tracker, keys, groups, render };
 })();

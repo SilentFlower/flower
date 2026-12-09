@@ -497,7 +497,90 @@ titleSystemPrompt                      // 含「生成会话标题」，回环�
 - 「自动化」「技能与扩展」平铺在搜索框下（`.sidebar-workflows`），不再有「工具」折叠组，旧偏好 `flower.desktop.tools-expanded` 不再读取；窄侧栏只显示两者图标。设置常驻。管理页通过 `flowerManagement` 出入，侧栏历史继续按实际访问的页面和会话记录。
 - 统一目录调用 `listLocalExtensions(sessionId)`。`kind === "skill"` 是 Markdown 技能，既有 JSON 工具条目的类型依据该公开结果区分。目录只展示当前工作区安装项；详情返回保留类型筛选，切换工作区重置。输入框「使用技能」只临时把目录定位到技能。筛选不写入安装数据。
 - 统一导入调用 `installLocalExtension(sessionId)`，Host 的同一个文件选择器接受 `.md` 与 `.json`，实际读取、格式校验、确认和工作区归属检查沿用原有处理。导入成功后列表可见新条目；如果当前筛选隐藏该类型，则返回「全部」。详情阅读 Markdown 复用安全渲染器。扩展试运行保留原来的工作区相对路径限制，结果由路径、匹配数和有界正文组成。展开后只保留「运行扩展」为主按钮。收起后，同一详情保留路径并丢弃旧结果及迟到响应，切走详情后清除这次输入。
-- 自动化计划直接提供「立即执行」，「更多计划操作」提供编辑、启停、删除。预填起点填写相同表单，提交前保持计划数量。验收用 `testing/verify-management-pages-windows.mjs` 覆盖默认、重启、键盘、混合目录、权限、试运行和实际计划，保留 `verify-local-skills-windows.mjs` 的技能选用和模型请求核对。
+- 自动化计划行提供 ▶ 图标按钮（`aria-label`「立即执行 <标题>」，运行中为「取消执行 <标题>」）与启停开关（`启用 <标题>`，即改即存），「更多计划操作」只有编辑与删除计划。预填起点填写相同表单，提交前保持计划数量。验收用 `testing/verify-management-pages-windows.mjs` 覆盖默认、重启、键盘、混合目录、权限、试运行和实际计划，保留 `verify-local-skills-windows.mjs` 的技能选用和模型请求核对。
+
+---
+
+## Scenario: 设置与管理页：模型库增删、离开确认与即改即存
+
+### 1. Scope / Trigger
+
+- 触发：改动 `model-library.mjs` 的 `removeModel`、`removeService`、`addModels`、`updateService`，Main 的 `delete-model`、`delete-service`、`add-models` 处理器，渲染层 `window.flowerManagement`（`guard`、`release`、`back`、`crumbs`），设置栏目侧栏，或管理页里即改即存的控件。
+
+### 2. Signatures
+
+```js
+// preload → Main：在 serializeTaskChange 内先 requireModelChange(revision)，再 applyLibrary(next)
+deleteModel(serviceId, modelId, revision)
+deleteService(serviceId, revision)
+addModels(serviceId, ids, revision)                   // ids：1–50 个模型名
+// model-library.mjs（纯函数，返回新服务库）
+removeModel(library, serviceId, modelId)
+removeService(library, serviceId)
+addModels(library, serviceId, ids)
+replaceService(library, service, activeId = service.id)
+// 渲染层 window.flowerManagement
+show(section, trigger) / leave(restore) / back(go)    // → Promise<boolean>，是否已切换
+guard(section, isDirty)                               // isDirty: () => boolean
+release(step)                                         // step 可为 async；→ Promise<boolean>
+crumbs(nav, [{ text, go? }])                          // 最后一项为当前页，空数组隐藏
+```
+
+### 3. Contracts
+
+- 模型库：
+  - `publicService(service).models[]` 带 `context`（`describeContextWindow(id, contextWindow)` 的结果），只用于展示，不写入 `model.json`；逐字比较持久化记录的测试要先去掉它。
+  - 删除当前模型改选同服务的下一个，删最后一个取前一个；当前服务商不变。
+  - 删除当前服务商时 `activeId` 移到下一个，删最后一个取前一个；Main 同时丢弃该服务的 `modelCatalogs` 缓存，写盘后不再含其地址与加密 Key。
+  - `addModels` 去首尾空白、去重并跳过已有 ID；全部已有时返回原服务库；不改当前模型，服务原本没有模型时选第一个；不改 `activeId`。
+  - `updateService` 编辑非当前服务商时保留 `activeId`；新建服务商成为当前。
+- 离开确认：
+  - `show`、`leave`、`back` 在当前页没有未保存修改时同步切换，调用者紧接着移焦点仍按原顺序生效；有修改时先调用注入的确认框：「放弃未保存的修改？」「「<栏目>」里的修改还没有保存。」，按钮「放弃」。
+  - 登记了 `guard` 的表单：全局指令、模型编辑、MCP 添加与编辑、计划表单、代理「手动」地址（选了手动且与已保存值不同）、添加拒绝规则（与打开表单时不同）。表单里的「取消」是明确放弃，不再询问。
+  - 跨多步的切换（先选会话再离开管理页、导航前进后退）用 `release(step)` 包住整次切换：确认后执行 `step`，期间的 `leave`、`show` 不再重复询问；结束或失败都在 `finally` 复位，失败留在原页时下次离开重新确认。
+- 即改即存：开关、分段、色卡、滑杆保存成功后在本页状态行原位提示，文字以「已保存」开头（如「已保存，「每日待办」已暂停。」「已保存外观。」）；失败时控件回到实际生效的值并显示原因。
+- 设置栏目：`workbench.dataset.managementKind` 为 `settings` 时 `#sidebar-settings` 取代 `.sidebar-main` 与 `.sidebar-footer`（搜索框随之隐藏），Ctrl+K 先 `leave(false)`，离开后再聚焦 `#session-search`；自动化、技能与扩展为 `page`，仍是会话侧栏。返回按钮只有一个 `#settings-close-dialog` 节点，随模式移到 `#sidebar-settings` 或 `.management-top`。
+
+### 4. Validation & Error Matrix
+
+| 条件 | 结果 |
+| --- | --- |
+| 有运行或排队中的任务、正在压缩 | 「请等待运行和排队任务结束后再更改模型设置。」 |
+| `revision` 不是当前 `modelRevision` | 「模型设置已变化，请重新打开模型选择。」 |
+| 服务商不存在 | 「模型服务已变化，请重新打开设置。」 |
+| 模型不存在 | 「模型已变化，请重新打开设置。」 |
+| 删除服务的最后一个模型 | 「至少保留一个模型。」（界面上该菜单项停用并以 `title` 说明） |
+| 删除最后一个服务商 | 「至少保留一个模型服务。」 |
+| `ids` 为空、超过 50 个、不是数组或含无效模型名 | 「请选择要添加的模型。」 |
+| 离开确认选「取消」 | 留在原页，输入保留，Promise 为 `false` |
+
+### 5. Scenarios and Examples
+
+- Normal：删除当前模型 `glm-4.6` → 当前模型改为下一个 `qwen-max`，`state.modelSettings` 与模型行同步。
+- Base：只剩一个服务商时「删除服务商」停用；多选两个模型添加后当前模型不变。
+- Incorrect use：
+
+  ```js
+  if (!(await management.release())) return;
+  await select();                       // 抛错时页面留在原处
+  await management.leave(false);
+  ```
+
+  选会话失败时「已放弃」标记残留，用户继续编辑后再离开不再确认，修改被直接丢弃。
+- Correct handling：
+
+  ```js
+  await management.release(async () => {
+    await select();
+    await management.leave(false);
+  });
+  ```
+
+### 6. Tests Required
+
+- `testing/model-library.test.mjs`：`removeModel`、`removeService`、`addModels` 的选择规则与拒绝条件；编辑非当前服务后 `activeId` 不变；`publicService` 的 `context`。
+- `testing/model-manage.test.mjs`：经真实 preload 与 Main 写盘；过期 `revision` 与运行中被拒。
+- Windows `verify-settings-pages-windows.mjs`：全局指令、拒绝规则、代理手动地址改过后切栏目弹出确认，选「取消」留在原页；MCP、计划、技能开关的「已保存，…」提示；在设置栏目按 Ctrl+K 后 `data-management` 为空、焦点在 `#session-search`；删除服务商与规则的确认文案。
 
 ---
 

@@ -326,8 +326,9 @@ try {
 
 	await page.locator("#theme-open").click();
 	await page.locator("#settings-appearance").click();
-	await page.getByText("深色", { exact: true }).click();
-	await page.locator(".theme-save").click();
+	// 外观即改即存，没有保存按钮。
+	await page.locator(".theme-settings").getByText("深色", { exact: true }).click();
+	await page.locator(".theme-settings .theme-feedback").filter({ hasText: "已保存外观" }).waitFor();
 	await page.locator("#settings-close-dialog").click();
 	await current.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(660, 615));
 	await page.waitForFunction(() => innerWidth <= 660);

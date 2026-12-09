@@ -502,8 +502,9 @@ try {
 
 	await by("theme-open").click();
 	await by("settings-appearance").click();
+	// 外观即改即存，没有保存按钮。
 	await page.locator(".theme-settings").getByText("深色", { exact: true }).click();
-	await page.locator(".theme-save").click();
+	await page.locator(".theme-settings .theme-feedback").filter({ hasText: "已保存外观" }).waitFor();
 	await page.locator("#settings-close-dialog").click();
 	// 代码块在两种主题下都是墨色，块内始终取高亮的深色配色，切换主题后颜色不变。
 	const darkColor = await rich

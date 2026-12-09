@@ -51,6 +51,7 @@
 	<script src="./ui/subagents.js" defer></script>
 	<script src="./ui/conversation-actions.js" defer></script>
 	<script src="./ui/shortcuts.js" defer></script>
+	<script src="./ui/model-icons.js" defer></script>
 	<script src="./renderer.js" defer></script>
 </head>
 <body>
@@ -81,6 +82,7 @@
 		<symbol id="icon-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></symbol>
 		<symbol id="icon-check" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></symbol>
 		<symbol id="icon-stop" viewBox="0 0 24 24"><rect x="6.5" y="6.5" width="11" height="11" rx="2"/></symbol>
+		<symbol id="icon-play" viewBox="0 0 24 24"><path d="M8.5 6.2v11.6a.8.8 0 0 0 1.2.7l9.1-5.8a.8.8 0 0 0 0-1.4L9.7 5.5a.8.8 0 0 0-1.2.7z"/></symbol>
 		<symbol id="icon-reset" viewBox="0 0 24 24"><path d="M4 5v5h5M4.4 10a8 8 0 1 1 .3 5"/></symbol>
 		<symbol id="icon-keyboard" viewBox="0 0 24 24"><rect x="3" y="6" width="18" height="12" rx="2"/><path d="M7 10h.01M11 10h.01M15 10h.01M7 14h10"/></symbol>
 		<symbol id="icon-eye" viewBox="0 0 24 24"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="2.7"/></symbol>
@@ -182,6 +184,18 @@
 					</nav>
 				</div>
 			</div>
+			<nav class="sidebar-settings" id="sidebar-settings" aria-label="设置栏目" hidden>
+				<h2>设置</h2>
+				<button type="button" class="button" title="模型与服务商" data-setting="models" aria-controls="model-dialog"><svg class="icon" aria-hidden="true"><use href="#icon-sparkle"/></svg><span>模型与服务商</span></button>
+				<button type="button" class="button" title="外观" data-setting="appearance" id="settings-appearance" aria-controls="appearance-page"><svg class="icon" aria-hidden="true"><use href="#icon-settings"/></svg><span>外观</span></button>
+				<button type="button" class="button" title="全局指令" data-setting="instructions" id="settings-instructions" aria-controls="instructions-dialog"><svg class="icon" aria-hidden="true"><use href="#icon-checklist"/></svg><span>全局指令</span></button>
+				<button type="button" class="button" title="MCP" data-setting="mcp" id="settings-mcp" aria-controls="mcp-settings"><svg class="icon" aria-hidden="true"><use href="#icon-tool"/></svg><span>MCP</span></button>
+				<button type="button" class="button" title="权限规则" data-setting="permissions" id="settings-permissions" aria-controls="permission-settings"><svg class="icon" aria-hidden="true"><use href="#icon-shield"/></svg><span>权限规则</span></button>
+				<hr>
+				<button type="button" class="button" title="应用更新" data-setting="update" id="settings-update" aria-controls="desktop-update"><svg class="icon" aria-hidden="true"><use href="#icon-up"/></svg><span>应用更新</span></button>
+				<button type="button" class="button" title="诊断" data-setting="diagnostics" id="settings-diagnostics" aria-controls="diagnostics-settings"><svg class="icon" aria-hidden="true"><use href="#icon-report"/></svg><span>诊断</span></button>
+				<button type="button" class="button" title="快捷键" data-setting="shortcuts" id="settings-shortcuts" aria-controls="shortcut-settings"><svg class="icon" aria-hidden="true"><use href="#icon-keyboard"/></svg><span>快捷键</span></button>
+			</nav>
 			<div class="sidebar-footer">
 				<section class="update-reminder" id="update-reminder" aria-labelledby="update-reminder-title" hidden>
 					<button class="button quiet update-reminder-close" id="update-reminder-close" type="button" aria-label="关闭更新提醒" title="关闭"><svg class="icon" aria-hidden="true"><use href="#icon-panel-close"/></svg></button>
@@ -390,56 +404,41 @@
 		</aside>
 		<div id="management-page" class="management-page" hidden>
 			<div class="management-inner">
-				<div class="management-top"><button class="button quiet management-back" id="settings-close-dialog" type="button"><svg class="icon" aria-hidden="true"><use href="#icon-back"/></svg>返回工作台</button></div>
+				<div class="management-top"><button class="button quiet management-back" id="settings-close-dialog" type="button" title="返回工作台"><svg class="icon" aria-hidden="true"><use href="#icon-back"/></svg><span>返回工作台</span></button></div>
 				<div id="settings-page" class="settings-page" hidden>
-					<nav class="settings-categories" aria-label="设置栏目">
-						<h2>设置</h2>
-						<button type="button" class="button" data-setting="models" aria-controls="model-dialog"><svg class="icon" aria-hidden="true"><use href="#icon-sparkle"/></svg>模型与服务商</button>
-						<button type="button" class="button" data-setting="appearance" id="settings-appearance" aria-controls="appearance-page"><svg class="icon" aria-hidden="true"><use href="#icon-settings"/></svg>外观</button>
-						<button type="button" class="button" data-setting="instructions" id="settings-instructions" aria-controls="instructions-dialog"><svg class="icon" aria-hidden="true"><use href="#icon-checklist"/></svg>全局指令</button>
-						<button type="button" class="button" data-setting="mcp" id="settings-mcp" aria-controls="mcp-settings"><svg class="icon" aria-hidden="true"><use href="#icon-tool"/></svg>MCP</button>
-						<button type="button" class="button" data-setting="permissions" id="settings-permissions" aria-controls="permission-settings"><svg class="icon" aria-hidden="true"><use href="#icon-shield"/></svg>权限规则</button>
-						<button type="button" class="button" data-setting="update" id="settings-update" aria-controls="desktop-update"><svg class="icon" aria-hidden="true"><use href="#icon-up"/></svg>应用更新</button>
-						<button type="button" class="button" data-setting="diagnostics" id="settings-diagnostics" aria-controls="diagnostics-settings"><svg class="icon" aria-hidden="true"><use href="#icon-report"/></svg>诊断</button>
-						<button type="button" class="button" data-setting="shortcuts" id="settings-shortcuts" aria-controls="shortcut-settings"><svg class="icon" aria-hidden="true"><use href="#icon-keyboard"/></svg>快捷键</button>
-					</nav>
 					<div class="settings-content">
 						<section class="management-pane" id="model-dialog" hidden aria-labelledby="model-title">
 							<div id="model-settings-shell">
-								<header class="settings-heading">
-									<div class="model-heading-copy">
-										<h2 id="model-title" tabindex="-1">模型设置</h2>
-										<div class="model-editor-identity" id="model-editor-identity" hidden></div>
+								<nav class="management-crumbs" id="model-crumbs" aria-label="位置" hidden></nav>
+								<header class="management-heading">
+									<div>
+										<h2 id="model-title" tabindex="-1">模型与服务商</h2>
+										<p id="model-intro">点模型设为当前，新任务与下一轮对话都用它。</p>
+									</div>
+									<div class="management-actions" id="model-actions">
+										<button class="button primary" id="settings-add-service" type="button"><svg class="icon" aria-hidden="true"><use href="#icon-plus"/></svg>添加服务商</button>
 									</div>
 								</header>
-								<section id="model-overview" class="settings-scroll" aria-label="服务商与模型" hidden>
-									<div class="model-overview-toolbar management-surface">
-										<div class="settings-field">
-											<span>当前服务商</span>
-											<div class="model-provider-control">
-												<div class="theme-select" id="settings-service-select"></div>
-												<button class="button quiet" id="settings-edit-service" type="button" aria-label="编辑服务" title="编辑服务"><svg class="icon" aria-hidden="true"><use href="#icon-pencil"/></svg></button>
+								<section id="model-overview" aria-label="服务商与模型" hidden>
+									<section class="settings-group" aria-labelledby="model-providers-title">
+										<div class="settings-group-head"><h3 id="model-providers-title">服务商</h3></div>
+										<div id="model-providers" class="management-surface"></div>
+										<p class="feedback" id="settings-overview-feedback" role="status"></p>
+									</section>
+									<section class="settings-group" aria-labelledby="compaction-title">
+										<div class="settings-group-head"><h3 id="compaction-title">对话</h3></div>
+										<div class="settings-rows">
+											<div class="settings-row">
+												<div class="settings-row-label"><span class="settings-row-name" id="compaction-auto-label">自动压缩</span><span class="settings-row-hint">上下文接近上限时自动压缩为摘要。关闭后，上下文已满的请求会失败，可在提示处手动压缩。</span></div>
+												<div class="settings-row-control" id="compaction-auto-slot"></div>
+											</div>
+											<div class="settings-row">
+												<div class="settings-row-label"><label class="settings-row-name" for="compaction-threshold">触发阈值</label><span class="settings-row-hint">占上下文窗口的百分比，对所有模型生效，运行中修改从下一轮起生效。</span></div>
+												<div class="settings-row-control settings-range"><input type="range" id="compaction-threshold" min="50" max="90" step="5"><output id="compaction-threshold-value" for="compaction-threshold"></output></div>
 											</div>
 										</div>
-										<button class="button secondary" id="settings-add-model" type="button"><svg class="icon" aria-hidden="true"><use href="#icon-plus"/></svg>添加模型</button>
-									</div>
-									<div class="model-catalog management-surface">
-										<div class="model-overview-heading">
-											<h3>模型</h3>
-											<span id="settings-provider-meta"></span>
-										</div>
-										<ul id="settings-model-cards" aria-label="已保存模型"></ul>
-										<p class="model-help" id="settings-model-empty" hidden>暂无模型。添加模型后即可发起任务。</p>
-										<p class="feedback" id="settings-overview-feedback" role="status"></p>
-									</div>
-									<form class="tool-settings-block" id="compaction-form" aria-labelledby="compaction-title">
-										<h3 id="compaction-title">自动压缩</h3>
-										<label class="tool-settings-check"><input type="checkbox" id="compaction-auto">上下文接近上限时自动压缩为摘要</label>
-										<label class="settings-field" for="compaction-threshold">触发阈值（占上下文窗口的百分比）<input type="number" id="compaction-threshold" min="50" max="90" step="5" inputmode="numeric"></label>
-										<p class="model-help">对所有模型生效，运行中修改从下一轮起生效。关闭后，上下文已满的请求会失败，可在提示处手动压缩。</p>
 										<p class="feedback" id="compaction-status" role="status"></p>
-										<div class="settings-actions"><button class="button primary" type="submit">保存</button></div>
-									</form>
+									</section>
 								</section>
 								<form id="model-form" hidden>
 									<div class="settings-scroll">
@@ -467,10 +466,11 @@
 											</div>
 											<p id="settings-discovery" class="feedback" role="status"></p>
 											<ul id="settings-models" aria-label="服务模型"></ul>
-											<label class="settings-field" for="context-window">上下文窗口（tokens）
+											<p class="model-help" id="model-batch-note" hidden>批量添加按推荐档位、自动识别上下文，添加后可分别编辑。</p>
+											<label class="settings-field" for="context-window" id="context-window-field">上下文窗口（tokens）
 												<input id="context-window" name="contextWindow" type="number" min="1024" max="10000000" step="1" placeholder="留空自动识别">
 											</label>
-											<section class="model-effort-settings" aria-labelledby="model-policy-title">
+											<section class="model-effort-settings" id="model-effort-settings" aria-labelledby="model-policy-title">
 												<h3 id="model-policy-title">推理档位</h3>
 												<div class="settings-segmented model-policy" id="model-capability" role="radiogroup" aria-labelledby="model-policy-title">
 													<label><input type="radio" name="model-policy" value="auto" checked><span>推荐</span></label>
@@ -498,28 +498,37 @@
 						<section id="appearance-page" class="management-pane theme-settings" aria-labelledby="theme-title" hidden></section>
 						<section class="management-pane" id="instructions-dialog" hidden aria-labelledby="instructions-title">
 							<form id="instructions-form">
-								<header class="settings-heading"><h2 id="instructions-title" tabindex="-1">全局指令</h2></header>
+								<header class="management-heading"><div><h2 id="instructions-title" tabindex="-1">全局指令</h2><p>写给模型的长期口径，保存后从下一轮起对本机所有会话生效。</p></div></header>
 								<div class="settings-scroll">
 									<label class="settings-field" for="instructions-text">个人全局指令
 										<textarea id="instructions-text" rows="8" maxlength="4000" placeholder="例如：金额保留两位小数；部门名称用全称；结论先写在开头。" aria-describedby="instructions-count instructions-help"></textarea>
 									</label>
 									<p class="model-help" id="instructions-count"></p>
-									<p class="model-help" id="instructions-help">保存后从下一轮起对本机所有会话生效。工作区根目录下的 FLOWER.md 也会作为口径读取（最多 8000 字），同部门共用一个目录即可统一口径。</p>
+									<p class="model-help" id="instructions-help">工作区根目录下的 FLOWER.md 也会作为口径读取（最多 8000 字），排在全局指令之后。同部门共用一个目录即可统一口径。</p>
+									<div class="instructions-workspace" id="instructions-workspace" hidden>
+										<p id="instructions-workspace-text" role="status"></p>
+										<button class="button secondary" id="instructions-workspace-open" type="button" hidden>在右栏打开</button>
+									</div>
 									<p class="feedback" id="instructions-feedback" role="status"></p>
 								</div>
 								<footer class="settings-actions"><button class="button secondary" id="instructions-cancel" type="button">取消</button><button class="button primary" type="submit">保存</button></footer>
 							</form>
 						</section>
 						<section class="management-pane" id="mcp-settings" hidden aria-labelledby="mcp-title">
-							<header class="settings-heading tool-settings-heading">
-								<h2 id="mcp-title" tabindex="-1">MCP</h2>
-								<div class="automation-toolbar">
+							<nav class="management-crumbs" id="mcp-crumbs" aria-label="位置" hidden></nav>
+							<header class="management-heading">
+								<div>
+									<h2 id="mcp-title" tabindex="-1">MCP</h2>
+									<p id="mcp-intro">接入外部工具服务，供模型在对话中调用。每次调用按当前会话的权限档和工作区规则审批。</p>
+									<p class="feedback" id="mcp-detail-error" role="status"></p>
+								</div>
+								<div class="management-actions" id="mcp-actions">
 									<button class="button quiet" id="mcp-import" type="button">从其他应用导入</button>
 									<button class="button primary" id="mcp-add" type="button"><svg class="icon" aria-hidden="true"><use href="#icon-plus"/></svg>添加</button>
 								</div>
+								<div class="management-actions" id="mcp-detail-actions" hidden></div>
 							</header>
 							<div class="settings-scroll">
-								<p class="model-help">接入外部工具服务，供模型在对话中调用。每次调用按当前会话的权限档和工作区规则审批。</p>
 								<p class="feedback" id="mcp-status" role="status"></p>
 								<section class="tool-settings-block" id="mcp-workspace" hidden aria-labelledby="mcp-workspace-title">
 									<h3 id="mcp-workspace-title">当前工作区的 .mcp.json</h3>
@@ -529,20 +538,21 @@
 								</section>
 								<div class="tool-settings-list" id="mcp-list" aria-label="MCP 服务"></div>
 								<p class="model-help" id="mcp-tool-count" hidden></p>
-								<section class="tool-settings-block" id="mcp-detail" hidden aria-labelledby="mcp-detail-title">
-									<h3 id="mcp-detail-title"></h3>
-									<p class="model-help" id="mcp-detail-summary"></p>
-									<p class="feedback" id="mcp-detail-error" role="status"></p>
-									<ul class="tool-settings-tools" id="mcp-detail-tools"></ul>
-									<div class="settings-actions" id="mcp-detail-actions"></div>
+								<section id="mcp-detail" hidden aria-labelledby="mcp-title">
+									<dl class="mcp-facts" id="mcp-detail-summary"></dl>
+									<section class="settings-group" aria-labelledby="mcp-detail-tools-title">
+										<div class="settings-group-head"><h3 id="mcp-detail-tools-title">工具</h3></div>
+										<ul class="tool-settings-tools" id="mcp-detail-tools"></ul>
+									</section>
 								</section>
-								<form class="tool-settings-block" id="mcp-form" hidden aria-labelledby="mcp-form-title">
-									<h3 id="mcp-form-title">添加 MCP 服务</h3>
-									<div class="tool-settings-modes" id="mcp-modes" role="radiogroup" aria-label="添加方式">
-										<label><input type="radio" name="mcp-mode" value="json" checked>粘贴 JSON</label>
-										<label><input type="radio" name="mcp-mode" value="stdio">本机命令</label>
-										<label><input type="radio" name="mcp-mode" value="http">远程网址</label>
-										<label><input type="radio" name="mcp-mode" value="preset">联网搜索</label>
+								<form class="mcp-form" id="mcp-form" hidden aria-labelledby="mcp-title">
+									<div class="settings-field" id="mcp-modes-field">添加方式
+										<div class="settings-segmented" id="mcp-modes" role="radiogroup" aria-label="添加方式">
+											<label><input type="radio" name="mcp-mode" value="json" checked><span>粘贴 JSON</span></label>
+											<label><input type="radio" name="mcp-mode" value="stdio"><span>本机命令</span></label>
+											<label><input type="radio" name="mcp-mode" value="http"><span>远程网址</span></label>
+											<label><input type="radio" name="mcp-mode" value="preset"><span>联网搜索</span></label>
+										</div>
 									</div>
 									<label class="settings-field" for="mcp-json" data-mcp-mode="json">mcpServers 配置<textarea id="mcp-json" rows="7" spellcheck="false" placeholder='{"mcpServers": {"filesystem": {"command": "npx", "args": ["-y", "@modelcontextprotocol/server-filesystem", "."]}}}'></textarea></label>
 									<label class="settings-field" for="mcp-name" data-mcp-mode="stdio http">名称<input id="mcp-name" maxlength="32" autocomplete="off" placeholder="字母、数字、下划线或连字符"></label>
@@ -558,8 +568,7 @@
 									<p class="feedback" id="mcp-form-status" role="status"></p>
 									<div class="settings-actions"><button class="button secondary" id="mcp-form-cancel" type="button">取消</button><button class="button primary" type="submit">保存</button></div>
 								</form>
-								<section class="tool-settings-block" id="mcp-import-panel" hidden aria-labelledby="mcp-import-title">
-									<h3 id="mcp-import-title">从其他应用导入</h3>
+								<section class="mcp-form" id="mcp-import-panel" hidden aria-labelledby="mcp-title">
 									<p class="model-help">读取本机 Claude Code、Claude Desktop 与 Cursor 的 MCP 配置。勾选后导入，重名的服务不会覆盖。</p>
 									<div class="tool-settings-list" id="mcp-import-list"></div>
 									<p class="feedback" id="mcp-import-status" role="status"></p>
@@ -568,90 +577,98 @@
 							</div>
 						</section>
 						<section class="management-pane" id="permission-settings" hidden aria-labelledby="permission-title">
-							<header class="settings-heading tool-settings-heading">
-								<h2 id="permission-title" tabindex="-1">权限规则</h2>
-								<div class="automation-toolbar"><button class="button primary" id="permission-add" type="button"><svg class="icon" aria-hidden="true"><use href="#icon-plus"/></svg>添加拒绝规则</button></div>
+							<header class="management-heading">
+								<div><h2 id="permission-title" tabindex="-1">权限规则</h2><p>审批卡上选择「始终」并允许的操作记在这里，只在对应工作区生效。拒绝规则在任何权限档下都生效，包括完全访问。</p></div>
+								<div class="management-actions"><button class="button primary" id="permission-add" type="button"><svg class="icon" aria-hidden="true"><use href="#icon-plus"/></svg>添加拒绝规则</button></div>
 							</header>
 							<div class="settings-scroll">
-								<p class="model-help">审批卡上选择「始终」并允许的操作记在这里，只在对应工作区生效。拒绝规则在任何权限档下都生效，包括完全访问。</p>
 								<p class="feedback" id="permission-status" role="status"></p>
-								<form class="tool-settings-block" id="permission-form" hidden aria-labelledby="permission-form-title">
-									<h3 id="permission-form-title">添加拒绝规则</h3>
+								<form class="permission-form" id="permission-form" hidden aria-label="添加拒绝规则">
 									<label class="settings-field" for="permission-workspace">工作区<select id="permission-workspace"></select></label>
 									<label class="settings-field" for="permission-category">类别<select id="permission-category"><option value="command">命令前缀</option><option value="mcp">MCP 工具</option><option value="write">工作区内写入</option></select></label>
 									<label class="settings-field" for="permission-match" id="permission-match-field">命令前缀<input id="permission-match" autocomplete="off" placeholder="例如 git push"></label>
+									<div class="permission-form-actions"><button class="button secondary" id="permission-form-cancel" type="button">取消</button><button class="button primary" type="submit">保存</button></div>
 									<p class="feedback" id="permission-form-status" role="status"></p>
-									<div class="settings-actions"><button class="button secondary" id="permission-form-cancel" type="button">取消</button><button class="button primary" type="submit">保存</button></div>
 								</form>
 								<div id="permission-list"></div>
 							</div>
 						</section>
 						<section class="management-pane" id="desktop-update" hidden aria-labelledby="desktop-update-title">
-							<div>
-								<header class="tier3-heading"><h2 id="desktop-update-title" tabindex="-1">应用更新</h2><p id="desktop-update-version"></p></header>
-								<div class="tier3-scroll" id="desktop-update-scroll">
-									<p class="feedback" id="desktop-update-feedback" role="status"></p>
-									<div id="desktop-update-transfer" hidden><progress id="desktop-update-progress" max="100" aria-label="更新下载进度"></progress><span id="desktop-update-transfer-label" aria-hidden="true"></span></div>
-									<div id="desktop-update-candidate" class="update-candidate" hidden><strong id="desktop-update-release"></strong><p id="desktop-update-notes" hidden></p></div>
-									<p class="tier3-summary" id="desktop-update-schedule-note" hidden></p>
+							<header class="management-heading"><div><h2 id="desktop-update-title" tabindex="-1">应用更新</h2><p>新版本在后台下载，可以选择退出时更新或立即重启更新。</p></div></header>
+							<section class="settings-group" aria-label="版本与更新">
+								<div class="settings-rows">
+									<div class="settings-row">
+										<div class="settings-row-label"><span class="settings-row-name">当前版本</span><span class="settings-row-hint" id="desktop-update-version"></span></div>
+										<div class="settings-row-control"><button type="button" class="button secondary" id="desktop-update-check">检查更新</button></div>
+									</div>
+									<div class="settings-row desktop-update-state">
+										<div class="settings-row-label">
+											<span class="settings-row-name">更新状态</span>
+											<p class="feedback settings-row-hint" id="desktop-update-feedback" role="status"></p>
+											<div id="desktop-update-transfer" hidden><progress id="desktop-update-progress" max="100" aria-label="更新下载进度"></progress><span id="desktop-update-transfer-label" aria-hidden="true"></span></div>
+											<div id="desktop-update-candidate" class="update-candidate" hidden><strong id="desktop-update-release"></strong><p id="desktop-update-notes" hidden></p></div>
+											<p class="settings-row-hint" id="desktop-update-schedule-note" hidden></p>
+										</div>
+										<div class="settings-row-control">
+											<button type="button" class="button secondary" id="desktop-update-schedule" hidden>退出时更新</button>
+											<button type="button" class="button primary" id="desktop-update-restart" hidden>立即重启更新</button>
+										</div>
+									</div>
 								</div>
-								<footer class="settings-actions">
-									<button type="button" class="button secondary" id="desktop-update-check">检查更新</button>
-									<button type="button" class="button secondary" id="desktop-update-schedule" hidden>退出时更新</button>
-									<button type="button" class="button primary" id="desktop-update-restart" hidden>立即重启更新</button>
-								</footer>
-							</div>
+							</section>
 						</section>
 						<section class="management-pane" id="diagnostics-settings" hidden aria-labelledby="diagnostics-title">
-							<header class="settings-heading tool-settings-heading">
-								<h2 id="diagnostics-title" tabindex="-1">诊断</h2>
-							</header>
-							<div class="settings-scroll">
-								<section class="tool-settings-block" aria-labelledby="diagnostics-version-title">
-									<h3 id="diagnostics-version-title">版本信息</h3>
-									<dl class="diagnostics-facts" id="diagnostics-facts"></dl>
-								</section>
-								<form class="tool-settings-block" id="proxy-form" aria-labelledby="proxy-title">
-									<h3 id="proxy-title">网络代理</h3>
-									<div class="settings-segmented" id="proxy-mode" role="radiogroup" aria-labelledby="proxy-title">
-										<label><input type="radio" name="proxy-mode" value="system" checked><span>跟随系统</span></label>
-										<label><input type="radio" name="proxy-mode" value="direct"><span>不使用代理</span></label>
-										<label><input type="radio" name="proxy-mode" value="manual"><span>手动</span></label>
+							<header class="management-heading"><div><h2 id="diagnostics-title" tabindex="-1">诊断</h2><p>排查连接与运行问题时使用。</p></div></header>
+							<p class="feedback" id="diagnostics-status" role="status"></p>
+							<section class="settings-group" aria-labelledby="diagnostics-version-title">
+								<div class="settings-group-head"><h3 id="diagnostics-version-title">版本信息</h3><button class="button quiet" id="diagnostics-copy" type="button"><svg class="icon" aria-hidden="true"><use href="#icon-copy"/></svg>复制诊断信息</button></div>
+								<dl class="diagnostics-facts" id="diagnostics-facts"></dl>
+							</section>
+							<form class="settings-group" id="proxy-form" aria-labelledby="proxy-title">
+								<div class="settings-group-head"><h3 id="proxy-title">网络代理</h3></div>
+								<div class="settings-rows">
+									<div class="settings-row">
+										<div class="settings-row-label"><span class="settings-row-name" id="proxy-mode-title">连接方式</span><span class="settings-row-hint">作用于模型请求、MCP、内置浏览器与更新检查；命令工具与 MCP 本机命令不受影响。</span></div>
+										<div class="settings-row-control">
+											<div class="settings-segmented" id="proxy-mode" role="radiogroup" aria-labelledby="proxy-mode-title">
+												<label><input type="radio" name="proxy-mode" value="system" checked><span>跟随系统</span></label>
+												<label><input type="radio" name="proxy-mode" value="direct"><span>不使用代理</span></label>
+												<label><input type="radio" name="proxy-mode" value="manual"><span>手动</span></label>
+											</div>
+										</div>
 									</div>
-									<label class="settings-field" for="proxy-url" id="proxy-url-field" hidden>HTTP 代理地址<input id="proxy-url" autocomplete="off" spellcheck="false" placeholder="http://127.0.0.1:7890"></label>
-									<p class="model-help">作用于模型请求、MCP、内置浏览器与更新检查；命令工具与 MCP 本机命令不受影响。需要用户名密码的代理暂不支持。</p>
-									<p class="feedback" id="proxy-status" role="status"></p>
-									<div class="settings-actions"><button class="button primary" type="submit">保存</button></div>
-								</form>
-								<section class="tool-settings-block" aria-labelledby="diagnostics-log-title">
-									<h3 id="diagnostics-log-title">运行日志</h3>
-									<p class="model-help">日志保存在本机 7 天，只记录请求状态与错误类别，不含对话内容、附件与密钥。导出的诊断文件包含诊断信息与这些日志，不含会话记录。</p>
-									<p class="feedback" id="diagnostics-status" role="status"></p>
-									<div class="settings-actions">
-										<button class="button secondary" id="diagnostics-open-logs" type="button">打开日志目录</button>
-										<button class="button secondary" id="diagnostics-copy" type="button">复制诊断信息</button>
-										<button class="button primary" id="diagnostics-export" type="button">导出诊断文件</button>
+									<div class="settings-row" id="proxy-url-field" hidden>
+										<div class="settings-row-label"><label class="settings-row-name" for="proxy-url">HTTP 代理地址</label><span class="settings-row-hint">需要用户名密码的代理暂不支持。保存前仍按原设置连接。</span></div>
+										<div class="settings-row-control settings-field proxy-url-control"><input id="proxy-url" autocomplete="off" spellcheck="false" placeholder="http://127.0.0.1:7890"><button class="button primary" type="submit">保存</button></div>
 									</div>
-								</section>
-							</div>
+								</div>
+								<p class="feedback" id="proxy-status" role="status"></p>
+							</form>
+							<section class="settings-group" aria-labelledby="diagnostics-log-title">
+								<div class="settings-group-head"><h3 id="diagnostics-log-title">运行日志</h3></div>
+								<div class="settings-rows">
+									<div class="settings-row">
+										<div class="settings-row-label"><span class="settings-row-name">日志目录</span><span class="settings-row-hint diagnostics-path" id="diagnostics-log-path"></span></div>
+										<div class="settings-row-control"><button class="button secondary" id="diagnostics-open-logs" type="button">打开</button></div>
+									</div>
+									<div class="settings-row">
+										<div class="settings-row-label"><span class="settings-row-name">导出诊断文件</span><span class="settings-row-hint">日志保存在本机 7 天，只记录请求状态与错误类别，不含对话内容、附件与密钥。导出的文件包含诊断信息与这些日志，不含会话记录。</span></div>
+										<div class="settings-row-control"><button class="button secondary" id="diagnostics-export" type="button">导出</button></div>
+									</div>
+								</div>
+							</section>
 						</section>
 						<section class="management-pane" id="shortcut-settings" hidden aria-labelledby="shortcut-settings-title">
-							<header class="settings-heading tool-settings-heading">
-								<h2 id="shortcut-settings-title" tabindex="-1">快捷键</h2>
-							</header>
-							<div class="settings-scroll">
-								<section class="tool-settings-block" aria-label="快捷键清单">
-									<p class="model-help">焦点在输入框中同样可用；焦点在右栏终端或内置浏览器时，按键交给它们。</p>
-									<div id="shortcut-settings-list"></div>
-								</section>
-							</div>
+							<header class="management-heading"><div><h2 id="shortcut-settings-title" tabindex="-1">快捷键</h2><p>焦点在输入框中同样可用；焦点在右栏终端或内置浏览器时，按键交给它们。</p></div></header>
+							<div id="shortcut-settings-list"></div>
 						</section>
 					</div>
 				</div>
 				<section id="automation-settings" hidden class="management-pane" aria-labelledby="automation-heading">
+					<nav class="management-crumbs" id="automation-crumbs" aria-label="位置" hidden></nav>
 					<header class="management-heading">
 						<div><h2 id="automation-heading" tabindex="-1">自动化</h2><p id="automation-clock-note">按本机时间在 Flower 运行时执行。关闭或休眠期间错过的最近一次会留记录。</p></div>
-						<div class="automation-toolbar" id="automation-toolbar">
+						<div class="management-actions" id="automation-toolbar">
 							<button type="button" id="automation-tasks" class="button quiet">后台任务</button>
 							<button type="button" id="automation-new" class="button primary"><svg class="icon" aria-hidden="true"><use href="#icon-plus"/></svg>新建计划</button>
 						</div>
@@ -670,12 +687,39 @@
 							</div>
 							<label class="settings-field" for="automation-prompt">任务<textarea id="automation-prompt" rows="3" maxlength="16000" required></textarea></label>
 							<label class="settings-field" for="automation-skill">技能<select id="automation-skill"><option value="">不选择</option></select></label>
-							<div class="automation-line automation-schedule">
-								<label class="settings-field" for="automation-frequency">频率<select id="automation-frequency"><option value="daily">每天</option><option value="weekly">每周</option></select></label>
-								<label class="settings-field" for="automation-weekday" hidden>星期<select id="automation-weekday"><option value="1">周一</option><option value="2">周二</option><option value="3">周三</option><option value="4">周四</option><option value="5">周五</option><option value="6">周六</option><option value="0">周日</option></select></label>
-								<label class="settings-field" for="automation-time">本机时间<input id="automation-time" type="text" placeholder="09:00" pattern="[0-9]{2}:[0-9]{2}" maxlength="5" required></label>
-								<label class="settings-field" for="automation-permission">权限<select id="automation-permission"><option value="read">只读</option><option value="ask">请求批准</option><option value="auto">自动编辑</option><option value="full">完全访问</option></select></label>
+							<div class="settings-rows automation-schedule">
+								<div class="settings-row">
+									<div class="settings-row-label"><span class="settings-row-name" id="automation-frequency-title">频率</span></div>
+									<div class="settings-row-control">
+										<div class="settings-segmented" id="automation-frequency-choice" role="radiogroup" aria-labelledby="automation-frequency-title">
+											<label><input type="radio" name="automation-frequency-choice" value="daily" checked><span>每天</span></label>
+											<label><input type="radio" name="automation-frequency-choice" value="weekly"><span>每周</span></label>
+										</div>
+										<select id="automation-frequency" hidden><option value="daily">每天</option><option value="weekly">每周</option></select>
+									</div>
+								</div>
+								<div class="settings-row" id="automation-weekday-row" hidden>
+									<div class="settings-row-label"><span class="settings-row-name" id="automation-weekday-title">星期</span></div>
+									<div class="settings-row-control">
+										<div class="automation-days" id="automation-days" role="radiogroup" aria-labelledby="automation-weekday-title"></div>
+										<select id="automation-weekday" hidden><option value="1">周一</option><option value="2">周二</option><option value="3">周三</option><option value="4">周四</option><option value="5">周五</option><option value="6">周六</option><option value="0">周日</option></select>
+									</div>
+								</div>
+								<div class="settings-row">
+									<div class="settings-row-label"><span class="settings-row-name" id="automation-time-title">本机时间</span></div>
+									<div class="settings-row-control automation-time-pick" role="group" aria-labelledby="automation-time-title">
+										<label class="settings-field" for="automation-hour"><span class="sr-only">时</span><select id="automation-hour"></select></label>
+										<span aria-hidden="true">:</span>
+										<label class="settings-field" for="automation-minute"><span class="sr-only">分</span><select id="automation-minute"></select></label>
+										<input id="automation-time" type="hidden" value="09:00">
+									</div>
+								</div>
+								<div class="settings-row">
+									<div class="settings-row-label"><span class="settings-row-name">权限</span></div>
+									<div class="settings-row-control"><label class="settings-field" for="automation-permission"><select id="automation-permission"><option value="read">只读</option><option value="ask">请求批准</option><option value="auto">自动编辑</option><option value="full">完全访问</option></select></label></div>
+								</div>
 							</div>
+							<p class="automation-next" id="automation-next" role="status"></p>
 							<p id="automation-edit-status" class="feedback" role="status"></p>
 							<div class="automation-actions">
 								<button type="button" id="automation-cancel-edit" class="button secondary">取消</button>
@@ -685,53 +729,35 @@
 					</div>
 				</section>
 				<section id="extension-settings" hidden class="management-pane" aria-labelledby="extension-heading">
+					<nav class="management-crumbs" id="extension-crumbs" aria-label="位置" hidden></nav>
 					<header class="management-heading">
-						<div><h2 id="extension-heading" tabindex="-1">技能与扩展</h2><p id="extension-workspace"></p></div>
-						<div class="automation-toolbar" id="extension-toolbar">
-							<button type="button" id="extension-choose-workspace" class="button quiet">选择工作区</button>
-							<button type="button" id="extension-install" class="button primary"><svg class="icon" aria-hidden="true"><use href="#icon-plus"/></svg>导入</button>
+						<div>
+							<h2 id="extension-heading" tabindex="-1">技能与扩展</h2>
+							<p id="extension-intro">导入 Markdown 技能或 JSON 扩展，供这个工作区里的任务使用。</p>
+							<p id="extension-description" hidden></p>
 						</div>
+						<div class="management-actions" id="extension-toolbar">
+							<div class="split-button" role="group" aria-label="导入">
+								<button type="button" id="extension-install" class="button primary"><svg class="icon" aria-hidden="true"><use href="#icon-plus"/></svg>导入</button>
+								<button type="button" id="extension-import-more" class="button primary split-more" aria-label="更多导入方式" title="更多导入方式" aria-haspopup="menu"><svg class="icon" aria-hidden="true"><use href="#icon-chevron"/></svg></button>
+							</div>
+						</div>
+						<div class="management-actions" id="extension-detail-actions" hidden></div>
 					</header>
+					<button type="button" id="extension-workspace" class="button extension-workspace" aria-haspopup="menu"><svg class="icon" aria-hidden="true"><use href="#icon-folder"/></svg><span id="extension-workspace-label"></span><svg class="icon" aria-hidden="true"><use href="#icon-chevron"/></svg></button>
 					<div class="tier3-scroll automation-scroll" id="extension-scroll">
 						<p id="extension-status" class="feedback" role="status"></p>
-						<div id="extension-catalog" class="management-surface">
-							<div id="extension-filters" role="group" aria-label="按类型筛选">
-								<button type="button" class="button" data-package-filter="all" aria-pressed="true">全部</button>
-								<button type="button" class="button" data-package-filter="skill" aria-pressed="false">技能</button>
-								<button type="button" class="button" data-package-filter="extension" aria-pressed="false">扩展</button>
+						<div id="extension-catalog">
+							<div id="extension-filters" class="text-tabs" role="group" aria-label="按类型筛选">
+								<button type="button" class="button" data-package-filter="all" aria-pressed="true">全部<small></small></button>
+								<button type="button" class="button" data-package-filter="skill" aria-pressed="false">技能<small></small></button>
+								<button type="button" class="button" data-package-filter="extension" aria-pressed="false">扩展<small></small></button>
 							</div>
-							<div id="extension-list" class="automation-list" aria-label="已安装的技能与扩展"></div>
+							<div id="extension-list" class="automation-list management-surface" aria-label="已安装的技能与扩展"></div>
 						</div>
-						<details id="extension-format">
-							<summary>格式与示例</summary>
-							<div><p>选择本地 Markdown 技能文件，可使用任意文件名。技能说明会供工作区中的模型任务参考。</p>
-							<pre>---
-name: weekly-report
-description: 汇总本周进展与下周计划
----
-# 撰写周报
-
-读取工作区里本周的记录。按「已完成」「风险」「下周计划」汇总，保留来源。</pre></div>
-							<div><p>扩展工具也支持 JSON 文件。以下示例会提取包含 TODO 的文本行。</p>
-							<pre>{
-  "schemaVersion": 1,
-  "id": "review-lines",
-  "name": "核对项",
-  "description": "提取待核对的事项",
-  "action": "find-lines",
-  "contains": "TODO",
-  "caseSensitive": false,
-  "maxMatches": 20
-}</pre></div>
-						</details>
-						<section id="extension-detail" class="management-surface" hidden>
-							<div class="package-detail-actions">
-								<button type="button" class="button quiet management-back" id="extension-detail-back"><svg class="icon" aria-hidden="true"><use href="#icon-back"/></svg>返回列表</button>
-								<div class="automation-actions" id="extension-detail-actions"></div>
-							</div>
+						<section id="extension-detail" hidden aria-labelledby="extension-heading">
 							<div id="extension-detail-body">
 								<div id="extension-identity"></div>
-								<p id="extension-description"></p>
 								<article id="extension-skill-text" class="markdown-reply" hidden></article>
 							</div>
 							<form id="extension-run-form" class="automation-form" hidden>
@@ -763,8 +789,45 @@ description: 汇总本周进展与下周计划
 	</div>
 	<div id="sidebar-options" role="menu" popover="auto" aria-label="侧栏操作"></div>
 	<div id="automation-plan-menu" class="tier3-menu" role="menu" popover="auto" aria-label="计划操作"></div>
+	<div id="model-provider-menu" class="tier3-menu" role="menu" popover="auto" aria-label="服务商操作"></div>
+	<div id="model-row-menu" class="tier3-menu" role="menu" popover="auto" aria-label="模型操作"></div>
+	<div id="mcp-detail-menu" class="tier3-menu" role="menu" popover="auto" aria-label="MCP 服务操作"></div>
 	<div id="queue-options" role="menu" popover="auto" aria-label="排队消息操作"></div>
 	<div id="workspace-menu" role="menu" popover="auto" aria-label="选择工作区"></div>
+	<div id="extension-package-menu" class="tier3-menu" role="menu" popover="auto" aria-label="技能与扩展操作"></div>
+	<div id="extension-import-menu" class="tier3-menu" role="menu" popover="auto" aria-label="导入方式">
+		<button type="button" class="button quiet" role="menuitem" id="extension-import-file">选择文件导入…</button>
+		<button type="button" class="button quiet" role="menuitem" id="extension-format-open">查看格式与示例</button>
+	</div>
+	<dialog id="extension-format-dialog" class="flower-settings tier3-dialog" aria-labelledby="extension-format-title">
+		<form method="dialog">
+			<header class="tier3-heading"><h2 id="extension-format-title">格式与示例</h2></header>
+			<div class="tier3-scroll extension-format">
+				<div><p>选择本地 Markdown 技能文件，可使用任意文件名。技能说明会供工作区中的模型任务参考。</p>
+							<pre>---
+name: weekly-report
+description: 汇总本周进展与下周计划
+---
+# 撰写周报
+
+读取工作区里本周的记录。按「已完成」「风险」「下周计划」汇总，保留来源。</pre></div>
+				<div><p>扩展工具也支持 JSON 文件。以下示例会提取包含 TODO 的文本行。</p>
+							<pre>{
+  "schemaVersion": 1,
+  "id": "review-lines",
+  "name": "核对项",
+  "description": "提取待核对的事项",
+  "action": "find-lines",
+  "contains": "TODO",
+  "caseSensitive": false,
+  "maxMatches": 20
+}</pre></div>
+			</div>
+			<footer class="settings-actions">
+				<button type="submit" class="button secondary" value="close">关闭</button>
+			</footer>
+		</form>
+	</dialog>
 	<dialog id="shortcut-dialog" class="flower-settings tier3-dialog" aria-labelledby="shortcut-title">
 		<form method="dialog">
 			<header class="tier3-heading"><h2 id="shortcut-title">快捷键</h2><p>焦点在输入框中同样可用；焦点在右栏终端或内置浏览器时，按键交给它们。</p></header>

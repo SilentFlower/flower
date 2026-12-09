@@ -270,6 +270,8 @@ try {
 	assert.equal(await ruleRow.locator("code").getAttribute("title"), multiline);
 	await page.screenshot({ path: join(evidence, "权限规则-完整命令.png") });
 	await ruleRow.getByRole("button", { name: '删除规则：完整命令 Write-Output "甲" …', exact: true }).click();
+	// 删除规则前先确认。
+	await page.locator("#confirm-apply").click();
 	await ruleRow.waitFor({ state: "detached" });
 	await page.locator("#settings-close-dialog").click();
 	await page.locator("#management-page").waitFor({ state: "hidden" });

@@ -13,7 +13,61 @@
 		missed: "已错过",
 	};
 	const cancellable = new Set(["queued", "starting", "running"]);
-	const dateFormat = new Intl.DateTimeFormat("zh-CN", { dateStyle: "short", timeStyle: "short" });
+	const inFlight = new Set(["queued", "starting", "running", "cancelling"]);
+	const clockFormat = new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false });
+
+	/**
+	 * 计划在 now 之后的下一次执行时刻（本机时间）。与 Main 的到期判断一致：恰好等于 now 的钟点已到期，下一次顺延一个周期。
+	 * @param {{frequency: string, weekday: number, time: string}} plan 日或周计划
+	 * @param {number} now 当前毫秒时间戳
+	 * @returns {number} 毫秒时间戳
+	 */
+	function nextRun({ frequency, weekday, time }, now) {
+		const date = new Date(now);
+		const [hour, minute] = time.split(":").map(Number);
+		const offset = frequency === "weekly" ? (weekday - date.getDay() + 7) % 7 : 0;
+		date.setDate(date.getDate() + offset);
+		date.setHours(hour, minute, 0, 0);
+		if (date.getTime() <= now) {
+			date.setDate(date.getDate() + (frequency === "weekly" ? 7 : 1));
+			date.setHours(hour, minute, 0, 0);
+		}
+		return date.getTime();
+	}
+
+	/** 两个时刻相差的本机日历天数，夏令时切换日也按整天计。 */
+	function dayDistance(at, now) {
+		const start = (value) => new Date(value).setHours(0, 0, 0, 0);
+		return Math.round((start(at) - start(now)) / 86_400_000);
+	}
+
+	/**
+	 * 写成「今天 09:00」「明天 09:00」「昨天 15:10」「周五 17:30」「12 月 15 日 09:00」：前后 7 天内写星期，更远写日期。
+	 * @param {number} at 目标时刻
+	 * @param {number} now 当前时刻
+	 * @returns {string} 说明
+	 */
+	function whenText(at, now) {
+		const date = new Date(at);
+		const distance = dayDistance(at, now);
+		const day =
+			{ 0: "今天", 1: "明天", "-1": "昨天" }[distance] ??
+			(Math.abs(distance) < 7 ? days[date.getDay()] : `${date.getMonth() + 1} 月 ${date.getDate()} 日`);
+		return `${day} ${clockFormat.format(date)}`;
+	}
+
+	/** 执行记录的日期分组：「今天」「昨天」「12 月 5 日 周五」。@param {number} at 时刻 @param {number} now 当前时刻 @returns {string} 分组名 */
+	function dayLabel(at, now) {
+		const date = new Date(at);
+		const distance = dayDistance(at, now);
+		return distance === 0
+			? "今天"
+			: distance === -1
+				? "昨天"
+				: `${date.getMonth() + 1} 月 ${date.getDate()} 日 ${days[date.getDay()]}`;
+	}
+
+	window.flowerSchedule = { nextRun, whenText, dayLabel };
 	const planExamples = [
 		{
 			title: "每日待办",
@@ -38,8 +92,8 @@
 	 * @param actions 打开任务、确认、菜单与技能选用操作
 	 * @returns 工作台状态同步入口
 	 */
-	function createAutomationSettings(host, { showTasks, confirm, selectSkill, showMenu, menuNavigation }) {
-		const { element, button, feedback, icon } = window.flowerUI;
+	function createAutomationSettings(host, { showTasks, confirm, selectSkill, showMenu, menuNavigation, pickWorkspace }) {
+		const { element, button, feedback, icon, toggle } = window.flowerUI;
 		const by = (id) => document.getElementById(id);
 		const plans = by("automation-settings");
 		const extensions = by("extension-settings");
@@ -49,6 +103,8 @@
 		const resultPanel = by("extension-result-panel");
 		const extensionPath = by("extension-path");
 		const planMenu = by("automation-plan-menu");
+		const packageMenu = by("extension-package-menu");
+		const importMenu = by("extension-import-menu");
 		const packageCatalog = by("extension-catalog");
 		const filters = [...by("extension-filters").querySelectorAll("[data-package-filter]")];
 		const packageList = by("extension-list");
@@ -73,6 +129,8 @@
 		let skillRevision = 0;
 		let detailId;
 		let planTrigger;
+		// 进入计划表单时的字段快照，用于离开确认。
+		let formSnapshot = "";
 		let libraryItems = [];
 		let savedFilter = "all";
 		let activeFilter = "all";
@@ -80,8 +138,8 @@
 		const themeFields = new Map(
 			[
 				["automation-workspace", "工作区"],
-				["automation-frequency", "频率"],
-				["automation-weekday", "星期"],
+				["automation-hour", "时"],
+				["automation-minute", "分"],
 				["automation-permission", "权限"],
 				["automation-skill", "技能"],
 			].map(([id, label]) => {
@@ -167,8 +225,74 @@
 			by("automation-overview").hidden = editing;
 			by("automation-clock-note").hidden = editing;
 			by("automation-toolbar").hidden = editing;
-			by("automation-heading").textContent = editing ? (existing ? "编辑计划" : "新建计划") : "自动化";
+			const heading = existing ? "编辑计划" : "新建计划";
+			by("automation-heading").textContent = editing ? heading : "自动化";
+			management.crumbs(
+				by("automation-crumbs"),
+				editing ? [{ text: "自动化", go: () => backToPlans() }, { text: heading }] : [],
+			);
 			by("management-page").scrollTop = 0;
+		}
+
+		/**
+		 * 时、分两个下拉（U3）：分钟步长 5，原计划的分钟不是 5 的倍数时保留在选项里。
+		 * @param {string} time HH:MM
+		 * @returns {void}
+		 */
+		function fillTime(time) {
+			const [hour, minute] = time.split(":");
+			const pad = (value) => String(value).padStart(2, "0");
+			const hours = by("automation-hour");
+			hours.replaceChildren(...Array.from({ length: 24 }, (_, value) => new Option(pad(value), pad(value))));
+			const steps = Array.from({ length: 12 }, (_, index) => pad(index * 5));
+			if (!steps.includes(minute)) steps.push(minute);
+			steps.sort();
+			by("automation-minute").replaceChildren(...steps.map((value) => new Option(value, value)));
+			hours.value = hour;
+			by("automation-minute").value = minute;
+			syncTime();
+		}
+
+		function syncTime() {
+			by("automation-time").value = `${by("automation-hour").value}:${by("automation-minute").value}`;
+			themeFields.get("automation-hour")();
+			themeFields.get("automation-minute")();
+			syncNext();
+		}
+
+		/** 频率分段、星期按钮与隐藏的原生字段保持一致，提交仍从隐藏字段取值。 */
+		function syncSchedule() {
+			for (const input of by("automation-frequency-choice").querySelectorAll("input"))
+				input.checked = input.value === frequency.value;
+			by("automation-weekday-row").hidden = frequency.value !== "weekly";
+			for (const day of by("automation-days").children)
+				day.setAttribute("aria-checked", String(day.dataset.weekday === by("automation-weekday").value));
+			syncNext();
+		}
+
+		/** 表单底部预览保存后的下次执行时间。 */
+		function syncNext() {
+			const plan = {
+				frequency: frequency.value,
+				weekday: Number(by("automation-weekday").value),
+				time: by("automation-time").value,
+			};
+			by("automation-next").textContent = /^\d{2}:\d{2}$/.test(plan.time)
+				? `下次执行：${whenText(nextRun(plan, Date.now()), Date.now())}`
+				: "";
+		}
+
+		function formFields() {
+			return JSON.stringify([
+				by("automation-name").value,
+				by("automation-prompt").value,
+				spaces.value,
+				skills.value,
+				frequency.value,
+				by("automation-weekday").value,
+				by("automation-time").value,
+				by("automation-permission").value,
+			]);
 		}
 
 		function showPlan(plan) {
@@ -177,14 +301,17 @@
 			feedback(editStatus, "");
 			by("automation-name").value = plan?.title || "";
 			by("automation-prompt").value = plan?.prompt || "";
-			by("automation-time").value = plan?.time || "09:00";
 			by("automation-permission").value = plan?.writeMode || "read";
 			frequency.value = plan?.frequency || "daily";
 			by("automation-weekday").value = String(plan?.weekday ?? 1);
-			frequency.onchange();
+			fillTime(plan?.time || "09:00");
+			syncSchedule();
 			syncWorkspace(plan?.workspaceId ?? selected()?.workspaceId ?? "");
-			void syncSkills(plan?.skill);
+			void syncSkills(plan?.skill).then(() => {
+				formSnapshot = formFields();
+			});
 			for (const update of themeFields.values()) update();
+			formSnapshot = formFields();
 			by("automation-name").focus();
 		}
 
@@ -208,32 +335,29 @@
 			const next = [
 				["编辑", () => showPlan(plan)],
 				[
-					plan.enabled ? "暂停" : "启用",
+					"删除计划",
 					async () => {
-						await host.enableAutomation(plan.id, !plan.enabled);
-						await renderPlans();
-						if (!plans.hidden) plans.querySelector(`[data-plan="${plan.id}"] .plan-more`)?.focus();
-					},
-				],
-				[
-					"删除",
-					async () => {
-						if (!(await confirm(`删除「${plan.title}」？`, "这项计划以后不会再执行。", "删除"))) return;
+						if (!(await confirm(`删除「${plan.title}」？`, "这项计划以后不会再执行。", "删除", true))) return;
 						await host.removeAutomation(plan.id);
 						await renderPlans();
 						if (!plans.hidden) by("automation-new").focus();
 					},
+					true,
 				],
 			];
 			planMenu.replaceChildren(
-				...next.map(([title, perform]) => {
-					const item = button(title, () => {
-						planMenu.hidePopover();
-						trigger.focus();
-						void invoke(trigger, status, perform).then(() => {
-							if (document.activeElement === document.body && trigger.isConnected) trigger.focus();
-						});
-					});
+				...next.map(([title, perform, danger]) => {
+					const item = button(
+						title,
+						() => {
+							planMenu.hidePopover();
+							trigger.focus();
+							void invoke(trigger, status, perform).then(() => {
+								if (document.activeElement === document.body && trigger.isConnected) trigger.focus();
+							});
+						},
+						danger ? "quiet danger-item" : "quiet",
+					);
 					item.setAttribute("role", "menuitem");
 					return item;
 				}),
@@ -265,20 +389,51 @@
 					list.append(element("h3", "management-list-heading", "从示例开始"), examples);
 				} else list.append(element("h3", "management-list-heading", "计划"));
 				const planRows = element("div", "management-surface automation-rows");
-				for (const plan of data.plans) {
-					const name =
-						state?.workspaces?.find(({ workspaceId }) => workspaceId === plan.workspaceId)?.workspace ?? "工作区已移除";
-					const timing = `${plan.frequency === "daily" ? "每天" : days[plan.weekday]} ${plan.time}`;
-					const { row, actions } = card(plan.title, name);
-					row.classList.add("automation-plan");
-					row.dataset.plan = plan.id;
-					const mark = element("span", "package-mark");
-					mark.append(icon("clock"));
-					const schedule = element("span", "plan-schedule", timing);
-					row.prepend(mark);
-					actions.before(schedule, badge(plan.enabled ? "已启用" : "已暂停", plan.enabled ? "enabled" : "paused"));
-					const run = button(
-						"立即执行",
+				const now = Date.now();
+				for (const plan of data.plans) planRows.append(planRow(plan, data.runs, now));
+				if (planRows.childElementCount) list.append(planRows);
+				if (!data.runs.length) return;
+				history.append(element("h3", "management-list-heading", "最近执行"));
+				// 执行记录按本机日期分组（U4）。
+				let group;
+				let label;
+				for (const record of data.runs.slice(0, 20)) {
+					const day = dayLabel(record.at, now);
+					if (day !== label) {
+						label = day;
+						history.append(element("h4", "automation-day", day));
+						group = element("div", "management-surface automation-rows automation-history-rows");
+						history.append(group);
+					}
+					group.append(runRow(record));
+				}
+			} catch (error) {
+				if (!plans.hidden && revision === autoRevision) feedback(status, errorMessage(error), "error");
+			}
+		}
+
+		/**
+		 * 计划行：第二行写工作区、频率与时间、下次与上次执行；行尾是 ▶ 执行（进行中时为取消）、启用开关与「⋯」（U1、U2）。
+		 * @returns {HTMLElement} 行
+		 */
+		function planRow(plan, runs, now) {
+			const name =
+				state?.workspaces?.find(({ workspaceId }) => workspaceId === plan.workspaceId)?.workspace ?? "工作区已移除";
+			const timing = `${plan.frequency === "daily" ? "每天" : `每${days[plan.weekday]}`} ${plan.time}`;
+			const last = runs.find((record) => record.plan === plan.id);
+			const parts = [name, timing, plan.enabled ? `下次 ${whenText(nextRun(plan, now), now)}` : "已暂停"];
+			if (last) parts.push(`上次 ${whenText(last.at, now)} ${statuses[last.status] ?? last.status}`);
+			const { row, actions } = card(plan.title, parts.join(" · "));
+			row.classList.add("automation-plan");
+			row.dataset.plan = plan.id;
+			const mark = element("span", "package-mark");
+			mark.append(icon("clock"));
+			row.prepend(mark);
+			const active = runs.find((record) => record.plan === plan.id && inFlight.has(record.status));
+			const run = active
+				? button("", () => void invoke(run, status, () => host.cancelAutomation(active.id)), "quiet icon-button plan-run")
+				: button(
+						"",
 						() =>
 							void invoke(run, status, async () => {
 								const id = await host.runAutomation(plan.id);
@@ -287,47 +442,74 @@
 									showTasks(id);
 								}
 							}),
-						"primary",
+						"quiet icon-button plan-run",
 					);
-					const more = button("", () => openPlanMenu(plan, more), "quiet icon-button plan-more");
-					more.setAttribute("aria-label", "更多计划操作");
-					more.setAttribute("aria-haspopup", "menu");
-					more.append(icon("more"));
-					run.disabled = data.runs.some(
-						(record) => record.plan === plan.id && ["queued", "starting", "running", "cancelling"].includes(record.status),
-					);
-					actions.append(run, more);
-					planRows.append(row);
-				}
-				if (planRows.childElementCount) list.append(planRows);
-				if (!data.runs.length) return;
-				const recent = element("div", "management-surface automation-rows");
-				history.append(element("h3", "management-list-heading", "最近执行"), recent);
-				for (const record of data.runs.slice(0, 20)) {
-					const waiting = record.status === "queued" && !state?.model;
-					const { row, actions, copy } = card(record.title, dateFormat.format(record.at));
-					row.dataset.run = record.id;
-					actions.before(badge(waiting ? "等待模型" : (statuses[record.status] ?? record.status), record.status));
-					if (record.result) copy.append(element("p", "", record.result));
-					actions.append(
-						button(
-							"查看任务",
-							() => {
-								management.leave(false);
-								showTasks(record.id);
-							},
-							"quiet",
-						),
-					);
-					if (cancellable.has(record.status)) {
-						const cancel = button("取消", () => void invoke(cancel, status, () => host.cancelAutomation(record.id)), "quiet");
-						actions.append(cancel);
-					}
-					recent.append(row);
-				}
-			} catch (error) {
-				if (!plans.hidden && revision === autoRevision) feedback(status, errorMessage(error), "error");
+			run.append(icon(active ? "stop" : "play"));
+			run.setAttribute("aria-label", `${active ? "取消执行" : "立即执行"} ${plan.title}`);
+			run.title = active ? "取消执行" : "立即执行";
+			run.disabled = active?.status === "cancelling";
+			const enable = toggle(`启用 ${plan.title}`, plan.enabled);
+			enable.addEventListener(
+				"change",
+				() =>
+					void invoke(enable, status, async () => {
+						const enabled = enable.getAttribute("aria-checked") === "true";
+						await host.enableAutomation(plan.id, enabled);
+						await renderPlans();
+						feedback(status, `已保存，「${plan.title}」已${enabled ? "启用" : "暂停"}。`);
+						if (!plans.hidden) plans.querySelector(`[data-plan="${plan.id}"] .switch`)?.focus();
+					}).then(() => {
+						// 失败时 invoke 已提示，开关回到实际状态。
+						if (enable.isConnected) enable.setAttribute("aria-checked", String(plan.enabled));
+					}),
+			);
+			const more = button("", () => openPlanMenu(plan, more), "quiet icon-button plan-more");
+			more.setAttribute("aria-label", "更多计划操作");
+			more.setAttribute("aria-haspopup", "menu");
+			more.append(icon("more"));
+			actions.append(run, enable, more);
+			return row;
+		}
+
+		/** 执行记录行：时间、计划名、状态与回复第一句；「查看任务」「取消」悬停或聚焦时出现（U4）。 */
+		function runRow(record) {
+			const waiting = record.status === "queued" && !state?.model;
+			const row = element("div", "automation-run");
+			row.dataset.run = record.id;
+			const time = element("time", "", clockFormat.format(new Date(record.at)));
+			time.dateTime = new Date(record.at).toISOString();
+			const copy = element("div", "automation-run-copy");
+			copy.append(element("strong", "", record.title));
+			if (record.result) copy.append(element("span", "", firstSentence(record.result)));
+			const actions = element("div", "automation-actions row-reveal");
+			actions.append(
+				button(
+					"查看任务",
+					() => {
+						management.leave(false);
+						showTasks(record.id);
+					},
+					"quiet",
+				),
+			);
+			if (cancellable.has(record.status)) {
+				const cancel = button("取消", () => void invoke(cancel, status, () => host.cancelAutomation(record.id)), "quiet");
+				actions.append(cancel);
 			}
+			row.append(
+				time,
+				copy,
+				badge(waiting ? "等待模型" : (statuses[record.status] ?? record.status), record.status),
+				actions,
+			);
+			return row;
+		}
+
+		/** 回复的第一句，用于执行记录的摘要。 */
+		function firstSentence(text) {
+			const line = text.trim().split(/\r?\n/)[0];
+			const end = line.search(/[。！？!?]/);
+			return end < 0 ? line : line.slice(0, end + 1);
 		}
 
 		function directoryRow(title, description, symbol, open) {
@@ -387,11 +569,42 @@
 			detailId = undefined;
 			packageDetail.hidden = true;
 			packageCatalog.hidden = false;
-			by("extension-format").hidden = false;
 			by("extension-toolbar").hidden = false;
+			by("extension-detail-actions").hidden = true;
+			by("extension-intro").hidden = false;
+			by("extension-description").hidden = true;
+			by("extension-workspace").hidden = false;
 			by("extension-heading").textContent = "技能与扩展";
+			management.crumbs(by("extension-crumbs"), []);
 			skillReader.update("");
 			resetExtensionRun();
+		}
+
+		/** 详情页「⋯」：卸载放在菜单末尾并用危险色，确认后执行（K3、S6）。 */
+		function openPackageMenu(extension, current, trigger) {
+			const remove = button(
+				"卸载",
+				() => {
+					packageMenu.hidePopover();
+					trigger.focus();
+					// 先确认再执行：确认框关闭后焦点回到「⋯」，取消时留在详情页。
+					void confirm(`卸载「${extension.name}」？`, "该工作区将移除此本地包。", "卸载", true).then((accepted) => {
+						if (!accepted || selected()?.id !== current.id) return;
+						return invoke(trigger, extStatus, async () => {
+							await host.uninstallLocalExtension(current.id, extension.id);
+							if (!extensions.hidden) {
+								showPackageList();
+								await renderExtensions();
+								by("extension-install").focus();
+							}
+						});
+					});
+				},
+				"quiet danger-item",
+			);
+			remove.setAttribute("role", "menuitem");
+			packageMenu.replaceChildren(remove);
+			showMenu(packageMenu, trigger);
 		}
 
 		function showPackage(extension, current, focus = true) {
@@ -399,12 +612,21 @@
 			detailId = extension.id;
 			packageCatalog.hidden = true;
 			by("extension-toolbar").hidden = true;
-			by("extension-format").hidden = true;
+			by("extension-workspace").hidden = true;
+			by("extension-intro").hidden = true;
 			packageDetail.hidden = false;
-			by("extension-heading").textContent = extension.name;
+			management.crumbs(by("extension-crumbs"), [
+				{ text: "技能与扩展", go: leavePackageDetail },
+				{ text: extension.name },
+			]);
+			by("extension-heading").replaceChildren(
+				extension.name,
+				badge(skill ? "技能" : "扩展", "", "management-badge package-type"),
+			);
 			by("extension-description").textContent = extension.description;
+			by("extension-description").hidden = !extension.description;
 			const identity = by("extension-identity");
-			identity.replaceChildren(...packageBadges(extension));
+			identity.replaceChildren();
 			if (!skill)
 				identity.append(
 					element("span", "extension-ability", extension.action === "count-lines" ? "统计匹配行" : "提取匹配行"),
@@ -436,34 +658,30 @@
 				run.setAttribute("aria-controls", extForm.id);
 				updateRunToggle(run);
 			}
-			const toggle = button(
-				extension.enabled ? "停用" : "启用",
+			// 启用开关即改即存（K3、S5）。
+			const enable = toggle(`启用 ${extension.name}`, extension.enabled);
+			enable.id = "extension-detail-toggle";
+			enable.addEventListener(
+				"change",
 				() =>
-					void invoke(toggle, extStatus, async () => {
+					void invoke(enable, extStatus, async () => {
 						await host.enableLocalExtension(current.id, extension.id, !extension.enabled);
 						resetExtensionRun();
 						await renderExtensions();
+						feedback(extStatus, `已保存，「${extension.name}」已${extension.enabled ? "停用" : "启用"}。`);
 						if (!extensions.hidden && detailId === extension.id) by("extension-detail-toggle")?.focus();
+					}).then(() => {
+						if (enable.isConnected) enable.setAttribute("aria-checked", String(extension.enabled));
 					}),
-				"secondary",
 			);
-			toggle.id = "extension-detail-toggle";
-			const remove = button(
-				"卸载",
-				() =>
-					void invoke(remove, extStatus, async () => {
-						const accepted = await confirm(`卸载「${extension.name}」？`, "该工作区将移除此本地包。", "卸载");
-						if (!accepted || selected()?.id !== current.id) return;
-						await host.uninstallLocalExtension(current.id, extension.id);
-						if (!extensions.hidden) {
-							showPackageList();
-							await renderExtensions();
-							by("extension-install").focus();
-						}
-					}),
-				"quiet",
-			);
-			by("extension-detail-actions").replaceChildren(toggle, remove, run);
+			const more = button("", () => openPackageMenu(extension, current, more), "quiet icon-button row-more");
+			more.setAttribute("aria-label", `更多操作：${extension.name}`);
+			more.setAttribute("aria-haspopup", "menu");
+			more.append(icon("more"));
+			const enableLabel = element("span", "extension-enable", "启用");
+			enableLabel.setAttribute("aria-hidden", "true");
+			by("extension-detail-actions").replaceChildren(enableLabel, enable, run, more);
+			by("extension-detail-actions").hidden = false;
 			if (focus) {
 				feedback(extStatus, "");
 				by("management-page").scrollTop = 0;
@@ -472,22 +690,31 @@
 		}
 
 		function drawLibrary() {
-			for (const filter of filters)
+			for (const filter of filters) {
 				filter.setAttribute("aria-pressed", String(filter.dataset.packageFilter === activeFilter));
+				const kind = filter.dataset.packageFilter;
+				// 页签后写数量（K1）。
+				filter.querySelector("small").textContent = String(
+					libraryItems.filter((item) => kind === "all" || packageType(item) === kind).length,
+				);
+			}
 			const current = selected();
 			const items = libraryItems.filter((item) => activeFilter === "all" || packageType(item) === activeFilter);
 			packageList.replaceChildren();
 			if (!current) {
-				packageList.append(empty("folder", "选择工作区", "技能与扩展按工作区管理。"));
+				const node = empty("folder", "选择工作区", "技能与扩展按工作区管理。");
+				node.append(button("查看格式与示例", () => by("extension-format-dialog").showModal(), "quiet"));
+				packageList.append(node);
 			} else if (!items.length) {
 				const filtered = activeFilter !== "all" && libraryItems.length > 0;
-				packageList.append(
-					empty(
-						"sparkle",
-						filtered ? (activeFilter === "skill" ? "暂无技能" : "暂无扩展") : "暂无技能与扩展",
-						filtered ? "切换到「全部」查看已安装项。" : "可以导入 Markdown 技能或 JSON 扩展。",
-					),
+				const node = empty(
+					"sparkle",
+					filtered ? (activeFilter === "skill" ? "暂无技能" : "暂无扩展") : "暂无技能与扩展",
+					filtered ? "切换到「全部」查看已安装项。" : "可以导入 Markdown 技能或 JSON 扩展。",
 				);
+				// 空状态同样给出格式与示例的入口（K4）。
+				if (!filtered) node.append(button("查看格式与示例", () => by("extension-format-dialog").showModal(), "quiet"));
+				packageList.append(node);
 			}
 			for (const item of items) {
 				const kind = packageType(item);
@@ -509,12 +736,11 @@
 			const revision = ++extensionRevision;
 			const current = selected();
 			const workspace = by("extension-workspace");
-			workspace.textContent = current?.workspace ?? "尚未选择工作区";
-			workspace.title = current?.path ?? "";
-			by("extension-install").hidden = by("extension-install").disabled = !current;
-			const choose = by("extension-choose-workspace");
-			choose.classList.toggle("primary", !current);
-			choose.classList.toggle("quiet", Boolean(current));
+			by("extension-workspace-label").textContent = current?.workspace ?? "选择工作区";
+			workspace.title = current?.path ?? "选择要管理的工作区";
+			workspace.toggleAttribute("data-empty", !current);
+			by("extension-install").disabled = by("extension-import-more").disabled = !current;
+			by("extension-toolbar").querySelector(".split-button").hidden = !current;
 			try {
 				const modules = current ? await host.listLocalExtensions(current.id) : [];
 				if (extensions.hidden || revision !== extensionRevision) return;
@@ -538,9 +764,11 @@
 		}
 
 		function backToPlans() {
+			formSnapshot = formFields();
 			editMode(false);
 			by("automation-new").focus();
 		}
+		management.guard("automation", () => !autoForm.hidden && formFields() !== formSnapshot);
 		plans.addEventListener("managemententer", () => {
 			editMode(false);
 			feedback(status, "");
@@ -550,7 +778,8 @@
 			if (event.key !== "Escape" || event.isComposing || autoForm.hidden || document.querySelector(":popover-open"))
 				return;
 			event.preventDefault();
-			backToPlans();
+			// Esc 与面包屑相同：有未保存的修改先确认。
+			void management.back(backToPlans);
 		});
 		extensions.addEventListener("managemententer", () => {
 			activeFilter = fromComposer ? "skill" : savedFilter;
@@ -559,7 +788,6 @@
 			showPackageList();
 			packageList.replaceChildren();
 			feedback(extStatus, "");
-			by("extension-format").open = false;
 			void renderExtensions();
 		});
 		extensions.addEventListener("managementleave", () => {
@@ -573,13 +801,25 @@
 			showPackageList();
 			(row ?? by("extension-install")).focus();
 		}
-		by("extension-detail-back").onclick = leavePackageDetail;
 		extensions.addEventListener("keydown", (event) => {
 			if (event.key !== "Escape" || event.isComposing || !detailId) return;
+			if (document.querySelector("dialog[open], :popover-open")) return;
 			event.preventDefault();
 			if (!extForm.hidden) by("extension-run-toggle").click();
 			else leavePackageDetail();
 		});
+		packageMenu.addEventListener("keydown", menuNavigation);
+		importMenu.addEventListener("keydown", menuNavigation);
+		by("extension-import-more").onclick = (event) => showMenu(importMenu, event.currentTarget);
+		by("extension-import-file").onclick = () => {
+			importMenu.hidePopover();
+			by("extension-install").click();
+		};
+		by("extension-format-open").onclick = () => {
+			importMenu.hidePopover();
+			by("extension-format-dialog").showModal();
+		};
+		by("extension-workspace").onclick = (event) => pickWorkspace(event.currentTarget);
 		by("automation-new").onclick = () => showPlan();
 		by("automation-cancel-edit").onclick = backToPlans;
 		by("automation-tasks").onclick = () => {
@@ -595,11 +835,28 @@
 				}
 			});
 		spaces.onchange = () => void syncSkills();
-		by("extension-choose-workspace").onclick = (event) =>
-			void invoke(event.currentTarget, extStatus, () => host.chooseWorkspace());
-		frequency.onchange = () => {
-			by("automation-weekday").parentElement.hidden = frequency.value !== "weekly";
-		};
+		by("automation-frequency-choice").addEventListener("change", (event) => {
+			frequency.value = event.target.value;
+			syncSchedule();
+		});
+		by("automation-days").append(
+			...[1, 2, 3, 4, 5, 6, 0].map((weekday) => {
+				const day = button(
+					days[weekday].slice(1),
+					() => {
+						by("automation-weekday").value = String(weekday);
+						syncSchedule();
+					},
+					"automation-day-choice",
+				);
+				day.dataset.weekday = String(weekday);
+				day.setAttribute("role", "radio");
+				day.setAttribute("aria-label", days[weekday]);
+				return day;
+			}),
+		);
+		by("automation-hour").addEventListener("change", syncTime);
+		by("automation-minute").addEventListener("change", syncTime);
 		autoForm.addEventListener("submit", (event) => {
 			event.preventDefault();
 			void invoke(autoForm.querySelector("[type=submit]"), editStatus, async () => {

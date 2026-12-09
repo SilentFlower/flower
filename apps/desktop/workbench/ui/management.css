@@ -59,117 +59,212 @@
 }
 
 .settings-page {
-	display: grid;
-	grid-template-columns: clamp(145px, 19%, 190px) minmax(0, 1fr);
-	gap: clamp(22px, 4vw, 52px);
+	max-width: 760px;
+	margin-inline: auto;
 	padding-bottom: 44px;
 }
 
-.settings-categories {
-	position: sticky;
-	z-index: 1;
-	inset-block-start: var(--management-top-height);
-	align-self: start;
-	background: var(--canvas);
-	display: grid;
-	gap: 4px;
+/* 设置栏目时返回按钮已移到侧栏，页面顶部不再留出返回行。 */
+.workbench[data-management-kind="settings"] .management-top {
+	display: none;
 }
 
-.settings-categories h2 {
-	margin: 0 0 11px 9px;
-	font-size: 20px;
+.workbench[data-management-kind="settings"] .settings-page {
+	padding-top: 26px;
+}
+
+.workbench[data-management-kind="settings"] .sidebar :is(.sidebar-main, .sidebar-footer) {
+	display: none;
+}
+
+.sidebar-settings {
+	display: flex;
+	flex: 1;
+	flex-direction: column;
+	gap: 1px;
+	min-height: 0;
+	padding-block: 2px 12px;
+	overflow: hidden auto;
+}
+
+.sidebar-settings[hidden] {
+	display: none;
+}
+
+.sidebar-settings h2 {
+	margin: 12px 9px 8px;
+	font-size: 18px;
 	line-height: 24px;
-	letter-spacing: -0.035em;
+	font-weight: 650;
+	letter-spacing: -0.02em;
 }
 
-.settings-categories .button,
+.sidebar-settings .button,
 .sidebar-workflows .button {
 	display: flex;
 	align-items: center;
 	gap: 9px;
-	color: var(--muted);
 	text-align: start;
 }
 
-.settings-categories .button {
-	padding: 7px 9px;
-	border-radius: 8px;
+.sidebar-settings .button {
+	flex: none;
+	min-height: 32px;
+	padding: 5px 9px;
+	color: var(--ink);
+	font-size: 13px;
 }
 
-.settings-categories .button .icon,
+.sidebar-settings .button .icon,
 .sidebar-workflows .button .icon {
 	flex: none;
 	width: 15px;
 	height: 15px;
 }
 
-:is(.settings-categories, .sidebar-workflows, .sidebar-footer) .button[aria-current="page"] {
+.sidebar-settings .button .icon {
+	color: var(--muted);
+}
+
+.sidebar-settings .management-back {
+	margin: 0;
+	color: var(--muted);
+}
+
+.sidebar-settings hr {
+	width: calc(100% - 18px);
+	margin: 6px 9px;
+	border: 0;
+	border-top: 1px solid var(--line);
+}
+
+:is(.sidebar-settings, .sidebar-workflows, .sidebar-footer) .button[aria-current="page"] {
 	color: var(--ink);
 	background: var(--wash);
 	font-weight: 650;
+}
+
+.sidebar-settings .button[aria-current="page"] .icon {
+	color: var(--ink);
+}
+
+.workbench[data-sidebar="collapsed"] .sidebar-settings {
+	align-items: center;
+}
+
+.workbench[data-sidebar="collapsed"] .sidebar-settings :is(h2, .button span) {
+	display: none;
+}
+
+.workbench[data-sidebar="collapsed"] .sidebar-settings .button {
+	justify-content: center;
+	width: 34px;
+	min-height: 34px;
+	padding: 0;
+}
+
+.workbench[data-sidebar="collapsed"] .sidebar-settings hr {
+	width: 24px;
 }
 
 .management-inner > .management-pane {
 	padding-bottom: 44px;
 }
 
-.management-heading,
-.management-pane :is(.settings-heading, .tier3-heading) {
+.management-heading {
 	display: flex;
 	align-items: flex-start;
 	justify-content: space-between;
 	flex-wrap: wrap;
-	gap: 14px;
-	margin: 0 0 18px;
-	padding: 0 0 14px;
-	border-bottom: 1px solid var(--line);
-}
-
-.management-heading {
-	box-sizing: border-box;
-	min-block-size: 64px;
+	gap: 10px 16px;
+	margin: 0 0 8px;
+	padding: 0 0 12px;
 }
 
 .management-heading > div:first-child {
+	flex: 1 1 260px;
 	min-width: 0;
 	overflow-wrap: anywhere;
 }
 
-.management-heading h2,
-.management-pane :is(.settings-heading, .tier3-heading) h2 {
+.management-heading h2 {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 8px;
 	margin: 0;
-	font-size: 24px;
+	font-size: 22px;
 	line-height: 30px;
-	font-weight: 640;
-	letter-spacing: -0.035em;
+	font-weight: 650;
+	letter-spacing: -0.025em;
+}
+
+.management-actions {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 6px;
+	min-height: 32px;
+}
+
+.management-actions .button:not([hidden]) {
+	display: inline-flex;
+	align-items: center;
+	gap: 5px;
+}
+
+.management-actions .button .icon {
+	width: 15px;
+	height: 15px;
+}
+
+.management-crumbs {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 3px;
+	min-height: 22px;
+	margin-bottom: 2px;
+	color: var(--muted);
+	font-size: 12.5px;
+}
+
+.management-crumbs .button {
+	min-height: 22px;
+	padding: 0 3px;
+	color: var(--muted);
+	font-size: inherit;
+}
+
+.management-crumbs .button:hover {
+	background: transparent;
+	color: var(--ink);
+	text-decoration: underline;
+	text-underline-offset: 3px;
+}
+
+.management-crumbs-sep {
+	padding-inline: 1px;
+}
+
+.management-crumbs [aria-current="page"] {
+	min-width: 0;
+	overflow: hidden;
+	color: var(--ink);
+	text-overflow: ellipsis;
+	white-space: nowrap;
 }
 
 .management-pane h2[tabindex="-1"]:focus {
 	outline: none;
 }
 
-.management-heading p,
-.management-pane .tier3-heading p {
-	margin: 4px 0 0;
+.management-heading p {
+	max-width: 62ch;
+	margin: 3px 0 0;
 	color: var(--muted);
 	font-size: 13px;
 	line-height: 20px;
-}
-
-.management-heading .automation-toolbar {
-	gap: 7px;
-	min-height: 36px;
-}
-
-.automation-toolbar .primary:not([hidden]) {
-	display: inline-flex;
-	align-items: center;
-	gap: 5px;
-}
-
-.automation-toolbar .primary .icon {
-	width: 15px;
-	height: 15px;
 }
 
 .management-page :is(.settings-scroll, .tier3-scroll, .automation-scroll),
@@ -185,20 +280,7 @@
 	min-width: 0;
 }
 
-.management-page .theme-settings .settings-heading {
-	padding: 0 0 16px;
-}
-
-.management-page #model-settings-shell .settings-heading {
-	justify-content: start;
-	padding: 0 0 16px;
-}
-
-.management-page #model-dialog[data-editor] .settings-heading {
-	padding: 0 0 16px;
-}
-
-.management-page :is(#model-form, #instructions-form, .automation-form, #desktop-update) {
+.management-page :is(#model-form, .automation-form) {
 	max-width: 720px;
 }
 
@@ -213,12 +295,6 @@
 
 .management-page .feedback:empty {
 	display: none;
-}
-
-.management-page .theme-layout {
-	grid-template-columns: minmax(0, 1fr) minmax(170px, 0.8fr);
-	align-items: start;
-	gap: 18px;
 }
 
 .management-list-heading {
@@ -238,14 +314,8 @@
 	background: var(--surface);
 }
 
-.management-page .model-overview-toolbar,
-.model-catalog,
 .management-page .settings-editor {
 	padding: 15px 16px;
-}
-
-.model-catalog .model-overview-heading {
-	margin: 0 0 12px;
 }
 
 .settings-editor > h3 {
@@ -273,13 +343,8 @@
 
 .management-page .automation-plan {
 	display: grid;
-	grid-template-columns: auto minmax(95px, 1fr) auto auto auto;
+	grid-template-columns: auto minmax(95px, 1fr) auto;
 	align-items: center;
-}
-
-.automation-plan .automation-actions .primary {
-	min-height: 33px;
-	padding-inline: 11px;
 }
 
 .automation-plan .plan-more {
@@ -290,13 +355,6 @@
 .automation-plan .plan-more .icon {
 	width: 16px;
 	height: 16px;
-}
-
-.plan-schedule {
-	color: var(--muted);
-	font-size: 13px;
-	font-variant-numeric: tabular-nums;
-	white-space: nowrap;
 }
 
 .automation-examples {
@@ -359,31 +417,162 @@
 	grid-row: span 2;
 }
 
-#extension-format {
-	width: fit-content;
-	max-width: 100%;
-	margin: 12px 0 0;
-}
-
-#extension-filters {
+/* 「全部 / 技能 / 扩展」文字页签，字重与强调色短线同侧栏「会话 | 工作区」，后面带数量（K1）。 */
+.text-tabs {
 	display: flex;
 	flex-wrap: wrap;
-	gap: 4px;
-	padding: 9px 11px;
+	gap: 18px;
+	margin: 0 0 10px;
 	border-bottom: 1px solid var(--line);
 }
 
-#extension-filters .button {
+.text-tabs .button {
+	position: relative;
 	min-height: 32px;
-	padding: 3px 12px;
+	padding: 0 1px;
+	border-radius: 0;
 	color: var(--muted);
 	font-size: 13px;
 }
 
-#extension-filters .button[aria-pressed="true"] {
-	background: var(--wash);
+.text-tabs .button:not(:disabled):hover {
+	background: transparent;
 	color: var(--ink);
-	font-weight: 650;
+}
+
+.text-tabs .button small {
+	margin-inline-start: 4px;
+	font: 11px / 1 var(--mono);
+}
+
+.text-tabs .button[aria-pressed="true"] {
+	color: var(--ink);
+	font-weight: 600;
+}
+
+.text-tabs .button[aria-pressed="true"]::after {
+	content: "";
+	position: absolute;
+	inset-inline: 0;
+	inset-block-end: -1px;
+	height: 2px;
+	border-radius: 1px;
+	background: var(--accent);
+}
+
+/* 技能页的工作区标签：与首页工作区标签同一菜单（K2）。 */
+.button.extension-workspace {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	max-width: 100%;
+	min-height: 28px;
+	margin: -4px 0 14px;
+	padding: 2px 8px;
+	border: 1px solid var(--line);
+	background: var(--surface);
+	font-size: 12.5px;
+}
+
+.extension-workspace[data-empty] {
+	color: var(--muted);
+}
+
+.extension-workspace .icon {
+	width: 14px;
+	height: 14px;
+	color: var(--muted);
+}
+
+#extension-workspace-label {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+/* 分体按钮：主按钮导入，箭头菜单里是「选择文件导入…」「查看格式与示例」（K4）。 */
+.split-button {
+	display: inline-flex;
+}
+
+.split-button[hidden] {
+	display: none;
+}
+
+.split-button > .button:first-child {
+	border-start-end-radius: 0;
+	border-end-end-radius: 0;
+}
+
+.button.split-more {
+	display: grid;
+	place-items: center;
+	width: 30px;
+	padding: 0;
+	border-inline-start: 1px solid color-mix(in srgb, var(--on-accent) 35%, transparent);
+	border-start-start-radius: 0;
+	border-end-start-radius: 0;
+}
+
+.split-more .icon {
+	width: 14px;
+	height: 14px;
+}
+
+.extension-format {
+	display: grid;
+	gap: 14px;
+	font-size: 13px;
+}
+
+.extension-format p {
+	margin: 0 0 6px;
+	color: var(--muted);
+}
+
+.extension-format pre {
+	max-height: 14rem;
+	margin: 0;
+	overflow: auto;
+	padding: 9px 11px;
+	border-radius: var(--radius);
+	background: var(--code-bg);
+	color: var(--code-ink);
+	font: 12px / 1.55 var(--mono);
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+	color-scheme: dark;
+}
+
+.management-empty > .button {
+	grid-column: 2;
+	justify-self: start;
+	min-height: 28px;
+	margin-top: 4px;
+	padding: 2px 8px;
+	color: var(--accent);
+}
+
+#extension-detail-actions .row-more {
+	width: 32px;
+	min-height: 32px;
+}
+
+.extension-enable {
+	color: var(--muted);
+	font-size: 13px;
+}
+
+#extension-detail-actions .switch {
+	margin-inline-end: 6px;
+}
+
+#extension-description {
+	margin-top: 4px;
+	color: var(--ink);
+	font-size: 13.5px;
+	line-height: 1.6;
 }
 
 .directory-row {
@@ -490,7 +679,11 @@
 }
 
 #extension-workspace {
-	max-inline-size: 52ch;
+	max-inline-size: min(52ch, 100%);
+}
+
+#extension-workspace[hidden] {
+	display: none;
 }
 
 .sidebar-actions:has(+ .sidebar-workflows) {
@@ -533,23 +726,8 @@
 	padding: 0;
 }
 
-.package-detail-actions {
-	display: flex;
-	justify-content: space-between;
-	align-items: center;
-	flex-wrap: wrap;
-	gap: 10px;
-	padding: 11px 16px;
-	border-bottom: 1px solid var(--line);
-}
-
 #extension-detail-body {
-	padding: 16px;
-}
-
-#extension-detail-body > p {
-	margin: 8px 0 0;
-	line-height: 1.6;
+	padding: 0;
 }
 
 #extension-detail :is(p, pre) {
@@ -562,7 +740,7 @@
 }
 
 #extension-detail #extension-run-form {
-	margin: 0 16px 16px;
+	margin: 0;
 	padding: 14px 0 0;
 	border-top: 1px solid var(--line);
 }
@@ -591,7 +769,7 @@
 	}
 
 	.management-page .automation-plan {
-		grid-template-columns: auto minmax(0, 1fr) auto;
+		grid-template-columns: auto minmax(0, 1fr);
 		column-gap: 8px;
 	}
 
@@ -600,37 +778,11 @@
 		justify-content: flex-start;
 	}
 
-	.automation-plan .plan-schedule {
-		grid-column: 2;
-	}
-
 	#extension-list .directory-row {
 		grid-template-columns: auto minmax(0, 1fr) auto;
 		grid-template-areas: "mark copy arrow" "mark meta arrow";
 		column-gap: 10px;
 		row-gap: 6px;
-	}
-}
-
-@media (max-width: 900px) {
-	.settings-page {
-		grid-template-columns: minmax(0, 1fr);
-		gap: 22px;
-	}
-
-	.settings-categories {
-		display: flex;
-		padding-block: 1px 8px;
-		flex-wrap: wrap;
-	}
-
-	.settings-categories h2 {
-		flex-basis: 100%;
-		margin-inline-start: 0;
-	}
-
-	.management-page .theme-layout {
-		grid-template-columns: minmax(0, 1fr);
 	}
 }
 
@@ -646,4 +798,182 @@
 	.management-page .automation-schedule .settings-field {
 		flex-basis: 110px;
 	}
+}
+
+/* 分组标题 + 细线分隔的设置行（S3）；控件窄时换到名称下方。 */
+.settings-group {
+	margin-top: 18px;
+}
+
+.settings-group-head {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	min-height: 28px;
+	margin: 0 0 6px;
+}
+
+.settings-group-head h3 {
+	margin: 0;
+	color: var(--muted);
+	font-size: 12.5px;
+	font-weight: 600;
+	letter-spacing: 0.02em;
+}
+
+.settings-group-head > :not(h3):first-of-type {
+	margin-inline-start: auto;
+}
+
+.settings-rows {
+	border-top: 1px solid var(--line);
+}
+
+.settings-row {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) auto;
+	align-items: center;
+	gap: 6px 18px;
+	min-height: 48px;
+	padding: 10px 0;
+	border-bottom: 1px solid var(--line);
+}
+
+.settings-row[hidden] {
+	display: none;
+}
+
+.settings-row-label {
+	display: grid;
+	gap: 1px;
+	min-width: 0;
+}
+
+.settings-row-name {
+	color: var(--ink);
+	font-weight: 550;
+}
+
+.settings-row-hint {
+	color: var(--muted);
+	font-size: var(--text-s);
+	line-height: 1.5;
+	overflow-wrap: anywhere;
+}
+
+.settings-row-control {
+	display: flex;
+	align-items: center;
+	justify-content: flex-end;
+	justify-self: end;
+	flex-wrap: wrap;
+	gap: 8px;
+	min-width: 0;
+}
+
+.settings-row[data-wide] {
+	grid-template-columns: minmax(0, 1fr);
+}
+
+.settings-row[data-wide] .settings-row-control {
+	justify-content: flex-start;
+	justify-self: stretch;
+}
+
+.settings-row .settings-segmented {
+	min-width: 0;
+}
+
+.settings-row .settings-segmented label {
+	flex: none;
+}
+
+.settings-row .settings-segmented span {
+	min-height: 28px;
+	padding-inline: 12px;
+	white-space: nowrap;
+}
+
+.danger-item {
+	color: var(--danger);
+}
+
+/* 悬停或聚焦时才出现的行内操作。 */
+.row-reveal {
+	opacity: 0;
+}
+
+:is(:hover, :focus-within) > .row-reveal,
+:is(:hover, :focus-within) > * > .row-reveal,
+.row-reveal[aria-expanded="true"] {
+	opacity: 1;
+}
+
+@container (max-width: 470px) {
+	.settings-row {
+		grid-template-columns: minmax(0, 1fr);
+	}
+
+	.settings-row-control {
+		justify-content: flex-start;
+		justify-self: start;
+	}
+}
+
+/* 全局指令页：当前工作区 FLOWER.md 的读取情况（I1）。 */
+.instructions-workspace {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 8px 12px;
+	padding: 9px 12px;
+	border-radius: var(--radius);
+	background: var(--wash);
+	color: var(--muted);
+	font-size: 12.5px;
+}
+
+.instructions-workspace[hidden] {
+	display: none;
+}
+
+.instructions-workspace p {
+	flex: 1 1 240px;
+	min-width: 0;
+	overflow-wrap: anywhere;
+}
+
+.instructions-workspace .button {
+	min-height: 28px;
+	padding: 2px 10px;
+}
+
+/* 应用更新：状态行内的进度、新版本与提醒（D2）。 */
+.desktop-update-state .settings-row-label {
+	gap: 6px;
+}
+
+.desktop-update-state .feedback:empty {
+	display: none;
+}
+
+/* 详情标题旁的类型标签沿用标题行的字号会过大，单独收小。 */
+#extension-heading .management-badge,
+#extension-detail-actions .row-more {
+	font-size: 12px;
+	font-weight: 500;
+	letter-spacing: normal;
+}
+
+/* 管理页里的输入框、文本框与主题下拉统一为表面底色加细线边框，聚焦时强调色描边（S4）。 */
+.management-page .settings-field :is(input:not([type="checkbox"], [type="radio"], [type="color"]), textarea),
+.management-page .button.theme-select-trigger,
+.management-page .theme-hex {
+	border-color: var(--line);
+	background: var(--surface);
+}
+
+.management-page .button.theme-select-trigger:is(:hover, [aria-expanded="true"]) {
+	border-color: var(--edge);
+	background: var(--surface);
 }

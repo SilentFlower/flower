@@ -81,6 +81,10 @@ let returnToTaskAfterSetup = false;
 let capabilityRequest = 0;
 let recommendedLevels = [];
 let manualLevelsInitialized = false;
+// 「添加模型」时从读到的列表里多选的模型；选了多个时走批量添加。
+const pickedModels = new Set();
+// 进入模型编辑表单时的字段快照，用于离开确认。
+let editorSnapshot = "";
 const effortNames = {
 	off: "关闭思考",
 	minimal: "极低",
@@ -92,17 +96,6 @@ const effortNames = {
 };
 const reduceEffortMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
 let lastEffortPosition = 0;
-const modelsWithIcons = [
-	[/^(?:openai\/)?(?:gpt-|o[134](?:-|$))/, "openai", "openai.svg"],
-	[/^(?:deepseek-ai\/)?deepseek/, "deepseek", "deepseek-color.svg"],
-	[/^(?:anthropic\/)?claude/, "anthropic", "claude-color.svg"],
-	[/^(?:google\/)?gemini/, "gemini", "gemini-color.svg"],
-	[/^(?:alibaba\/)?(?:qwen|qwq)/, "qwen", "qwen-color.svg"],
-	[/^(?:x-ai\/|xai\/)?grok/, "grok", "grok.svg"],
-	[/^(?:moonshot(?:ai)?\/)?(?:kimi|moonshot)/, "moonshot", "moonshot.svg"],
-	[/^(?:z-ai\/|zhipu\/)?glm-/, "zhipu", "zhipu-color.svg"],
-	[/^(?:mistralai\/)?(?:mistral|codestral|pixtral|ministral)/, "mistral", "mistral-color.svg"],
-];
 /** 读取本机保存的折叠工作区。@returns {string[]} 工作区 ID */
 function storedFolds() {
 	try {
@@ -334,8 +327,9 @@ const automationSettings = window.createAutomationSettings(ui, {
 		draftSkills.set(session, skill);
 		renderDraftSkill();
 	},
+	pickWorkspace: (trigger) => openWorkspaceMenu(false, trigger),
 });
-const toolSettings = window.createToolSettings(ui, { confirm: confirmAction });
+const toolSettings = window.createToolSettings(ui, { confirm: confirmAction, menus: { showMenu, menuNavigation } });
 window.createDiagnostics(ui);
 by("composer-skill-remove").onclick = () => {
 	draftSkills.delete(session);
@@ -639,13 +633,16 @@ const thread = agentUI.thread(
  * @param {string} title 标题
  * @param {string} detail 说明
  * @param {string} apply 确认按钮文字
+ * @param {boolean} danger 不可撤回的删除、卸载用危险色确认按钮
  * @returns {Promise<boolean>} 用户是否确认
  */
-function confirmAction(title, detail, apply) {
+function confirmAction(title, detail, apply, danger = false) {
 	const dialog = by("confirm-dialog");
 	by("confirm-title").textContent = title;
 	by("confirm-detail").textContent = detail;
 	by("confirm-apply").textContent = apply;
+	by("confirm-apply").classList.toggle("primary", !danger);
+	by("confirm-apply").classList.toggle("danger-action", danger);
 	const trigger = document.activeElement;
 	dialog.returnValue = "";
 	dialog.showModal();
@@ -660,6 +657,7 @@ function confirmAction(title, detail, apply) {
 		);
 	});
 }
+management.useConfirm(confirmAction);
 const sideChat = window.createSideChat(ui, {
 	panel: workspacePanel,
 	menus: { showMenu, menuNavigation },
@@ -1118,17 +1116,20 @@ function rememberVisit() {
 async function goToConversation(select) {
 	if (moving) return;
 	if (!management.current()) return select();
-	moving = true;
-	syncNavigation();
-	try {
-		await select();
-		management.leave(false);
-		if (!by("prompt").closest("[inert]")) by("prompt").focus({ preventScroll: true });
-	} finally {
-		moving = false;
-		rememberVisit();
+	// 确认放弃与打开会话作为一次切换：打开失败留在原页时，下次离开重新确认。
+	await management.release(async () => {
+		moving = true;
 		syncNavigation();
-	}
+		try {
+			await select();
+			await management.leave(false);
+			if (!by("prompt").closest("[inert]")) by("prompt").focus({ preventScroll: true });
+		} finally {
+			moving = false;
+			rememberVisit();
+			syncNavigation();
+		}
+	});
 }
 
 for (const [button, step] of [
@@ -1141,21 +1142,26 @@ for (const [button, step] of [
 			const target = visits[visitIndex + step];
 			if (moving || !target) return;
 			const restoreFocus = document.activeElement === button;
-			moving = true;
-			syncNavigation();
-			try {
-				if (target.session !== session) await ui.selectSession(target.session);
-				if (target.page) management.show(target.page, button);
-				else management.leave(false);
-				visitIndex = visits.indexOf(target);
-			} finally {
-				moving = false;
+			const go = async () => {
+				moving = true;
 				syncNavigation();
-				if (restoreFocus) {
-					const alternate = step < 0 ? forward : back;
-					(!button.disabled ? button : !alternate.disabled ? alternate : by("sidebar-toggle")).focus();
+				try {
+					if (target.session !== session) await ui.selectSession(target.session);
+					if (target.page) await management.show(target.page, button);
+					else await management.leave(false);
+					visitIndex = visits.indexOf(target);
+				} finally {
+					moving = false;
+					syncNavigation();
+					if (restoreFocus) {
+						const alternate = step < 0 ? forward : back;
+						(!button.disabled ? button : !alternate.disabled ? alternate : by("sidebar-toggle")).focus();
+					}
 				}
-			}
+			};
+			// 换页时先确认放弃未保存的修改，与选会话作为一次切换：失败留在原页时下次离开重新确认。
+			if (target.page === management.current()) await go();
+			else await management.release(go);
 		}),
 	);
 }
@@ -1302,7 +1308,10 @@ const shortcutActions = {
 			: pressShortcut(by("workspace-panel-close")),
 	search: () => {
 		if (sidebarScroll.closest("[inert]")) return false;
-		focusSearch();
+		// 设置栏目时侧栏换成了设置栏目，搜索框不可见：先回到工作台（有未保存修改时确认），取消则不聚焦。
+		if (workbench.dataset.managementKind === "settings")
+			void management.leave(false).then((left) => left && focusSearch());
+		else focusSearch();
 		return true;
 	},
 	settings: () => pressShortcut(by("theme-open")),
@@ -2119,9 +2128,9 @@ function receiveSubagentReasoning(message) {
 
 function modelIcon(id = "") {
 	const icon = flowerUI.element("img", "model-mark");
-	const match = modelsWithIcons.find(([pattern]) => pattern.test(id.toLowerCase()));
-	icon.dataset.family = match?.[1] ?? "other";
-	icon.src = `./ui/models/${match?.[2] ?? "unknown.svg"}`;
+	const { family, file } = window.flowerModelIcons.match(id);
+	icon.dataset.family = family;
+	icon.src = `./ui/models/${file}`;
 	icon.alt = "";
 	icon.draggable = false;
 	return icon;
@@ -2233,13 +2242,9 @@ function syncPickerControls() {
 	if (busy) pickerService.close();
 	by("effort-range").disabled = Boolean(state?.modelBusy || choosingModel || state?.modelSettings?.keyUnavailable);
 	by("effort-reset").disabled = by("effort-range").disabled || by("effort-range").value === "0";
-	for (const id of ["save-settings", "settings-service", "settings-add-model", "settings-edit-service"]) {
-		by(id).disabled = busy || settingsSaving;
-	}
-	if (by("settings-service").disabled) settingsService.close();
-	for (const button of by("settings-model-cards").querySelectorAll("button")) {
-		button.disabled = busy || settingsSaving;
-	}
+	for (const id of ["save-settings", "settings-add-service"]) by(id).disabled = busy || settingsSaving;
+	// 只剩一个时停用的删除项由菜单在打开时决定，这里只按运行状态停用行内按钮。
+	for (const button of by("model-providers").querySelectorAll("button")) button.disabled = busy || settingsSaving;
 	for (const control of by("model-editor").querySelectorAll('[name="model-policy"], .model-level, #context-window')) {
 		control.disabled = busy || settingsSaving;
 	}
@@ -2260,15 +2265,14 @@ function showModelChoices(ids, current) {
 	syncPickerControls();
 }
 
-function serviceOptions(control, id, allowNew) {
+function serviceOptions(control, id) {
 	const options = (state?.modelServices ?? []).map(({ id, name, baseUrl }) => ({
 		value: id,
 		label: name,
 		title: baseUrl,
 	}));
-	if (allowNew) options.push({ value: "", label: "添加服务" });
 	control.render(options, id ?? "");
-	if (!allowNew) by("picker-service-select").hidden = options.length < 2;
+	by("picker-service-select").hidden = options.length < 2;
 }
 
 async function discoverModels() {
@@ -2280,7 +2284,7 @@ async function discoverModels() {
 	by("model-manual").value = "";
 	flowerUI.feedback(by("model-choice-feedback"), "");
 	const saved = configured?.models.map(({ id }) => id) ?? [];
-	serviceOptions(pickerService, configured?.id, false);
+	serviceOptions(pickerService, configured?.id);
 	showModelChoices(saved, configured?.modelId);
 	flowerUI.feedback(status, configured ? "正在读取服务模型…" : "请先配置模型服务。");
 	if (!configured) return;
@@ -2329,7 +2333,7 @@ const pickerService = window.flowerSelect(by("picker-service-select"), "picker-s
 		showPickerPage(false);
 		void discoverModels();
 	} catch (error) {
-		serviceOptions(pickerService, state?.modelSettings?.id, false);
+		serviceOptions(pickerService, state?.modelSettings?.id);
 		flowerUI.feedback(by("model-choice-feedback"), modelError(error, "无法切换模型服务。"), "error");
 	} finally {
 		choosingModel = false;
@@ -2420,26 +2424,68 @@ function showCapability() {
 	void showRecommendation();
 }
 
+/** 「添加模型」是否允许多选：只在给已保存服务添加新模型时。@returns {boolean} 是否多选 */
+function batchPicking() {
+	return settingsEditor === "model" && !editorFocus?.model;
+}
+
+/** 按多选结果切换单个与批量两种表单：单个时显示上下文与推理档位，多个时隐藏并提示。@returns {void} */
+function syncPickedModels() {
+	const batch = pickedModels.size > 1;
+	by("model-batch-note").hidden = !batch;
+	by("context-window-field").hidden = batch;
+	by("model-effort-settings").hidden = batch;
+	by("model-id").required = settingsEditor === "model" && !editorFocus?.model && !batch;
+	by("save-settings").textContent = batch ? `添加 ${pickedModels.size} 个模型` : "保存";
+	for (const chip of by("settings-models").querySelectorAll("[data-model]"))
+		if (!chip.disabled) chip.setAttribute("aria-pressed", String(pickedModels.has(chip.dataset.model)));
+}
+
+/**
+ * 列出服务读到的模型。添加模型时可多选，已添加的标「已添加」并停用；其他表单点选即填入模型名。
+ * @param {string[]} ids 模型名
+ * @returns {void}
+ */
 function renderSettingsModels(ids) {
+	const saved = new Set(batchPicking() ? (editingService?.models.map(({ id }) => id) ?? []) : []);
+	pickedModels.clear();
 	by("settings-models").replaceChildren(
 		...[...new Set(ids)].map((id) => {
 			const item = flowerUI.element("li");
 			const button = flowerUI.button(
 				id,
 				() => {
-					by("model-id").value = id;
-					showCapability();
-					by("model-id").focus();
+					if (!batchPicking()) {
+						by("model-id").value = id;
+						showCapability();
+						by("model-id").focus();
+						return;
+					}
+					if (pickedModels.has(id)) pickedModels.delete(id);
+					else pickedModels.add(id);
+					// 只选一个时与手动输入相同，可设上下文与推理档位。
+					by("model-id").value = pickedModels.size === 1 ? [...pickedModels][0] : "";
+					if (pickedModels.size <= 1) showCapability();
+					syncPickedModels();
 				},
 				"model-option",
 			);
 			button.prepend(modelIcon(id));
-			button.setAttribute("aria-label", id);
+			button.dataset.model = id;
 			button.title = id;
+			if (saved.has(id)) {
+				button.disabled = true;
+				button.append(flowerUI.element("small", "model-option-added", "已添加"));
+				button.setAttribute("aria-label", `${id}，已添加`);
+			} else {
+				button.setAttribute("aria-label", id);
+				if (batchPicking()) button.setAttribute("aria-pressed", "false");
+			}
 			item.append(button);
 			return item;
 		}),
 	);
+	syncPickedModels();
 }
 
 function syncSettingsDiscovery() {
@@ -2466,24 +2512,223 @@ function fillModelSettings(saved, modelId = saved?.modelId ?? "") {
 	by("key-hint").textContent = hint;
 	flowerUI.feedback(by("settings-feedback"), "");
 	flowerUI.feedback(by("settings-discovery"), saved ? "" : "保存服务后可读取模型列表。");
-	renderSettingsModels(by("model-id").readOnly ? [] : (saved?.models.map(({ id }) => id) ?? []));
+	renderSettingsModels([]);
 	showCapability();
 	syncSettingsDiscovery();
 }
 
+/** 模型编辑表单当前的字段值，用于判断是否有未保存的修改。@returns {string} 字段快照 */
+function editorFields() {
+	return JSON.stringify([
+		by("service-name").value,
+		by("base-url").value,
+		by("api-key").value,
+		by("clear-key").checked,
+		by("model-id").value,
+		by("context-window").value,
+		selectedModelPolicy(),
+		[...modelLevels].map(([, chip]) => chip.getAttribute("aria-pressed")),
+		[...pickedModels],
+	]);
+}
+
 /** 按当前设置填充「自动压缩」表单，关闭时停用阈值输入。@param {{auto: boolean, threshold: number}} [compaction] 自动压缩设置 @returns {void} */
 function fillCompaction(compaction = { auto: true, threshold: 80 }) {
-	by("compaction-auto").checked = compaction.auto;
+	compactionAuto.setAttribute("aria-checked", String(compaction.auto));
 	by("compaction-threshold").value = String(compaction.threshold);
 	by("compaction-threshold").disabled = !compaction.auto;
+	by("compaction-threshold-value").textContent = `${compaction.threshold}%`;
 	flowerUI.feedback(by("compaction-status"), "");
 }
 
+/** 服务商行下方第二行：地址、模型数与 Key 状态。@param {object} service 服务摘要 @returns {string} 说明 */
+function providerMeta(service) {
+	const address = URL.parse(service.baseUrl);
+	const host = address ? `${address.host}${address.pathname.replace(/\/$/, "")}` : service.baseUrl;
+	const key = service.keyUnavailable ? "Key 无法解密" : service.hasKey ? "Key 已保存" : "无 Key";
+	return `${host} · ${service.models.length} 个模型 · ${key}`;
+}
+
+/** 模型行第二行：上下文窗口与推理档位。@param {object} model 模型摘要 @returns {string} 说明 */
+function modelMeta(model) {
+	const context =
+		model.context?.source === "fallback" ? "上下文未识别" : `上下文 ${compactTokens(model.context?.limit ?? 0)}`;
+	const effort =
+		model.mode === "none"
+			? "服务默认"
+			: model.mode === "standard"
+				? `手动 · ${(model.levels ?? []).map((level) => effortNames[level]).join("、")}`
+				: "推荐";
+	return `${context} · 推理 ${effort}`;
+}
+
+/**
+ * 打开服务商或模型的「⋯」菜单，删除放在末尾并用危险色。
+ * @param {HTMLElement} menu 菜单
+ * @param {HTMLElement} trigger 触发按钮
+ * @param {[string, boolean | string, () => void, boolean?][]} entries 名称、可用（字符串为停用原因）、动作、是否危险
+ * @returns {void}
+ */
+function openRowMenu(menu, trigger, entries) {
+	menu.replaceChildren(
+		...entries.map(([title, enabled, run, danger]) => {
+			const item = flowerUI.button(
+				title,
+				() => {
+					menu.hidePopover();
+					trigger.focus();
+					run();
+				},
+				danger ? "quiet danger-item" : "quiet",
+			);
+			item.setAttribute("role", "menuitem");
+			item.disabled = enabled !== true;
+			if (typeof enabled === "string") item.title = enabled;
+			return item;
+		}),
+	);
+	showMenu(menu, trigger);
+}
+
+/** 删除服务商或模型前确认，确认后经 changeOverview 执行。@returns {Promise<void>} 完成 */
+async function confirmRemoval(title, detail, change, focusModel) {
+	if (!(await confirmAction(title, detail, "删除", true))) return;
+	await changeOverview(change, focusModel);
+}
+
+/** 服务商行：名称、地址等说明，当前标签或「设为当前」，以及「⋯」。@returns {HTMLElement} 行 */
+function providerRow(service, snapshot) {
+	const current = service.id === snapshot.modelSettings?.id;
+	const row = flowerUI.element("div", "provider-row");
+	row.dataset.service = service.id;
+	const mark = flowerUI.element("span", "provider-mark");
+	mark.append(modelIcon(service.modelId));
+	const copy = flowerUI.element("div", "provider-copy");
+	copy.append(flowerUI.element("strong", "", service.name), flowerUI.element("span", "", providerMeta(service)));
+	const end = flowerUI.element("div", "provider-end");
+	if (current) end.append(flowerUI.element("span", "management-badge provider-current", "当前"));
+	else {
+		const choose = flowerUI.button(
+			"设为当前",
+			() => void changeOverview(() => ui.chooseModelService(service.id, snapshot.modelRevision)),
+			"quiet row-reveal",
+		);
+		choose.dataset.chooseService = service.id;
+		end.append(choose);
+	}
+	const more = flowerUI.button("", () => openProviderMenu(service, snapshot, more), "quiet icon-button row-more");
+	more.setAttribute("aria-label", `服务商操作：${service.name}`);
+	more.setAttribute("aria-haspopup", "menu");
+	more.append(flowerUI.icon("more"));
+	end.append(more);
+	row.append(mark, copy, end);
+	return row;
+}
+
+function openProviderMenu(service, snapshot, trigger) {
+	const current = service.id === snapshot.modelSettings?.id;
+	const last = snapshot.modelServices.length < 2 && "至少保留一个模型服务。";
+	openRowMenu(by("model-provider-menu"), trigger, [
+		["编辑", true, () => showSettingsEditor("service", service)],
+		...(current
+			? []
+			: [["设为当前", true, () => void changeOverview(() => ui.chooseModelService(service.id, snapshot.modelRevision))]]),
+		[
+			"删除服务商",
+			last || true,
+			() =>
+				void confirmRemoval(`删除「${service.name}」？`, "会同时删除它的模型和已保存的 Key。", () =>
+					ui.deleteService(service.id, snapshot.modelRevision),
+				),
+			true,
+		],
+	]);
+}
+
+/** 当前服务商下展开的模型列表与「添加模型」。@returns {HTMLElement} 模型区 */
+function modelBlock(service, snapshot) {
+	const block = flowerUI.element("div", "provider-models");
+	const head = flowerUI.element("div", "provider-models-head");
+	const add = flowerUI.button("添加模型", () => showSettingsEditor("model", service), "quiet");
+	add.id = "settings-add-model";
+	add.prepend(flowerUI.icon("plus"));
+	head.append(flowerUI.element("span", "", "模型"), add);
+	const list = flowerUI.element("ul");
+	list.id = "settings-model-cards";
+	list.setAttribute("aria-label", "已保存模型");
+	list.replaceChildren(
+		...service.models.map((model, index) => {
+			const current = model.id === service.modelId;
+			const item = flowerUI.element("li", "model-row");
+			item.dataset.model = model.id;
+			if (current) item.setAttribute("aria-current", "true");
+			const main = flowerUI.button(
+				"",
+				() => {
+					if (!current) void changeOverview(() => ui.chooseModel(model.id, snapshot.modelRevision), model.id);
+				},
+				"model-row-main",
+			);
+			main.dataset.model = model.id;
+			main.setAttribute("aria-pressed", String(current));
+			// 名称就是模型名，上下文与推理档位作为说明读出。
+			main.setAttribute("aria-label", model.id);
+			const meta = flowerUI.element("span", "model-row-meta", modelMeta(model));
+			meta.id = `model-row-meta-${index}`;
+			main.setAttribute("aria-describedby", meta.id);
+			main.append(modelIcon(model.id), flowerUI.element("span", "model-row-name", model.id), meta);
+			item.append(main);
+			if (current) item.append(flowerUI.element("span", "management-badge provider-current", "当前"));
+			const more = flowerUI.button("", () => openModelMenu(service, model, snapshot, more), "quiet icon-button row-more");
+			more.dataset.editModel = model.id;
+			more.setAttribute("aria-label", `模型操作：${model.id}`);
+			more.setAttribute("aria-haspopup", "menu");
+			more.append(flowerUI.icon("more"));
+			item.append(more);
+			return item;
+		}),
+	);
+	block.append(head, list);
+	if (!service.models.length) block.append(flowerUI.element("p", "model-help", "暂无模型。添加模型后即可发起任务。"));
+	return block;
+}
+
+function openModelMenu(service, model, snapshot, trigger) {
+	const current = model.id === service.modelId;
+	openRowMenu(by("model-row-menu"), trigger, [
+		["编辑", true, () => showSettingsEditor("model", service, model.id)],
+		...(current
+			? []
+			: [["设为当前", true, () => void changeOverview(() => ui.chooseModel(model.id, snapshot.modelRevision), model.id)]]),
+		[
+			"删除模型",
+			service.models.length < 2 ? "至少保留一个模型。" : true,
+			() =>
+				void confirmRemoval(
+					`删除「${model.id}」？`,
+					current ? "删除后改用这个服务商的下一个模型。" : "之后可以重新添加。",
+					() => ui.deleteModel(service.id, model.id, snapshot.modelRevision),
+				),
+			true,
+		],
+	]);
+}
+
+/** 模型页的标题、说明、主操作与面包屑：总览时为「模型与服务商」，子页时写当前位置。@param {string[]} trail 子页各级，空为总览 @returns {void} */
+function setModelHeading(trail) {
+	const overview = !trail.length;
+	by("model-intro").hidden = !overview;
+	by("model-actions").hidden = !overview;
+	management.crumbs(
+		by("model-crumbs"),
+		overview ? [] : [{ text: "模型与服务商", go: () => returnToModelOverview() }, ...trail.map((text) => ({ text }))],
+	);
+}
+
 function renderModelOverview(snapshot = state) {
-	by("model-editor-identity").hidden = true;
 	fillCompaction(snapshot?.compaction);
-	const saved = snapshot?.modelSettings;
-	by("model-title").textContent = "模型设置";
+	by("model-title").textContent = "模型与服务商";
+	setModelHeading([]);
 	delete by("model-dialog").dataset.editor;
 	by("model-overview").hidden = false;
 	by("model-form").hidden = true;
@@ -2491,36 +2736,13 @@ function renderModelOverview(snapshot = state) {
 	by("model-id").readOnly = false;
 	settingsDiscovery++;
 	capabilityRequest++;
-	serviceOptions(settingsService, saved?.id, true);
-	const models = saved?.models ?? [];
-	by("settings-provider-meta").textContent = `${models.length} 个`;
-	by("settings-model-empty").hidden = Boolean(models.length);
+	pickedModels.clear();
 	flowerUI.feedback(by("settings-overview-feedback"), "");
-	by("settings-model-cards").replaceChildren(
-		...models.map(({ id }) => {
-			const current = id === saved.modelId;
-			const card = flowerUI.element("li", "catalog-model-card");
-			card.dataset.current = String(current);
-			const select = flowerUI.button(
-				"",
-				() => {
-					if (!current) void changeOverview(() => ui.chooseModel(id, snapshot.modelRevision), id);
-				},
-				"catalog-model-select",
-			);
-			select.dataset.model = id;
-			select.setAttribute("aria-label", id);
-			select.setAttribute("aria-pressed", String(current));
-			const label = flowerUI.element("span", "catalog-model-name", id);
-			const selected = flowerUI.element("span", "catalog-model-selected");
-			selected.setAttribute("aria-hidden", "true");
-			select.append(modelIcon(id), label, selected);
-			const edit = flowerUI.button("", () => showSettingsEditor("model", saved, id), "quiet catalog-model-edit");
-			edit.dataset.editModel = id;
-			edit.setAttribute("aria-label", `编辑模型：${id}`);
-			edit.append(flowerUI.icon("pencil"));
-			card.append(select, edit);
-			return card;
+	by("model-providers").replaceChildren(
+		...(snapshot?.modelServices ?? []).flatMap((service) => {
+			const row = providerRow(service, snapshot);
+			// 只展开当前服务商的模型；其他服务商「设为当前」后展开。
+			return service.id === snapshot.modelSettings?.id ? [row, modelBlock(service, snapshot)] : [row];
 		}),
 	);
 	syncPickerControls();
@@ -2539,19 +2761,25 @@ async function changeOverview(change, focusModel) {
 	} finally {
 		settingsSaving = false;
 		syncPickerControls();
-		const row = [...by("settings-model-cards").querySelectorAll(".catalog-model-select")].find(
-			(button) => button.dataset.model === focusModel,
-		);
-		if (management.current() === "models") (row ?? by("settings-service")).focus();
+		if (management.current() === "models" && !by("model-overview").hidden) {
+			const rows = by("model-providers");
+			const row = [...rows.querySelectorAll(".model-row-main")].find((button) => button.dataset.model === focusModel);
+			(row ?? rows.querySelector(".provider-row .row-more") ?? by("settings-add-service")).focus();
+		}
 	}
 }
 
 function showSettingsEditor(kind, saved, id) {
-	editorFocus = { id: document.activeElement?.id, model: id };
+	editorFocus = { service: saved?.id, model: id };
 	settingsEditor = kind;
 	editingRevision = state?.modelRevision;
-	const names = { setup: "添加服务", service: "编辑服务", model: id ? "编辑模型" : "添加模型" };
+	const names = { setup: "添加服务商", service: `编辑「${saved?.name}」`, model: id ?? "添加模型" };
 	by("model-title").textContent = names[kind];
+	if (id) by("model-title").prepend(modelIcon(id));
+	// 首次配置（还没有服务）没有可返回的总览，不显示面包屑。
+	setModelHeading(kind === "setup" && !state?.modelSettings ? [] : [names[kind]]);
+	by("model-intro").hidden = true;
+	by("model-actions").hidden = true;
 	by("model-dialog").dataset.editor = kind;
 	by("model-overview").hidden = true;
 	by("model-form").hidden = false;
@@ -2560,21 +2788,20 @@ function showSettingsEditor(kind, saved, id) {
 	by("base-url").required = kind !== "model";
 	by("model-id").required = kind === "model" && !id;
 	by("model-id").readOnly = kind === "model" && Boolean(id);
-	const identity = by("model-editor-identity");
-	identity.hidden = !id;
-	identity.replaceChildren(...(id ? [modelIcon(id), flowerUI.element("strong", "", id)] : []));
 	by("model-entry").hidden = Boolean(id);
 	fillModelSettings(saved, kind === "model" ? (id ?? "") : saved?.modelId);
 	syncPickerControls();
+	editorSnapshot = editorFields();
 	by(id ? "model-title" : kind === "model" ? "model-id" : "service-name").focus();
 }
 
 function returnToModelOverview(snapshot = state) {
 	renderModelOverview(snapshot);
-	const edit = [...by("settings-model-cards").querySelectorAll("[data-edit-model]")].find(
-		(button) => button.dataset.editModel === editorFocus?.model,
-	);
-	(edit ?? by(editorFocus?.id) ?? by("model-title")).focus({ preventScroll: true });
+	const rows = by("model-providers");
+	const target = editorFocus?.model
+		? [...rows.querySelectorAll("[data-edit-model]")].find((button) => button.dataset.editModel === editorFocus.model)
+		: rows.querySelector(`[data-service="${CSS.escape(editorFocus?.service ?? "")}"] .row-more`);
+	(target ?? by("model-title")).focus({ preventScroll: true });
 }
 
 function openModelSettings(trigger, resumeTask = false) {
@@ -2583,18 +2810,26 @@ function openModelSettings(trigger, resumeTask = false) {
 	management.show("models", trigger);
 }
 
-by("compaction-auto").addEventListener("change", () => {
-	by("compaction-threshold").disabled = !by("compaction-auto").checked;
-});
-by("compaction-form").addEventListener("submit", async (event) => {
-	event.preventDefault();
+const compactionAuto = flowerUI.toggle("自动压缩", true);
+compactionAuto.id = "compaction-auto";
+compactionAuto.setAttribute("aria-labelledby", "compaction-auto-label");
+by("compaction-auto-slot").append(compactionAuto);
+/** 自动压缩即改即存（S5）：开关与阈值滑杆改动后立即保存。@returns {Promise<void>} 保存完成 */
+async function saveCompaction() {
+	const auto = compactionAuto.getAttribute("aria-checked") === "true";
+	by("compaction-threshold").disabled = !auto;
 	try {
-		await ui.saveCompaction(by("compaction-auto").checked, Number(by("compaction-threshold").value));
+		await ui.saveCompaction(auto, Number(by("compaction-threshold").value));
 		flowerUI.feedback(by("compaction-status"), "已保存，从下一轮起生效。");
 	} catch (error) {
 		flowerUI.feedback(by("compaction-status"), modelError(error, "无法保存自动压缩设置。"), "error");
 	}
+}
+compactionAuto.addEventListener("change", () => void saveCompaction());
+by("compaction-threshold").addEventListener("input", () => {
+	by("compaction-threshold-value").textContent = `${by("compaction-threshold").value}%`;
 });
+by("compaction-threshold").addEventListener("change", () => void saveCompaction());
 
 const modelPage = by("model-dialog");
 modelPage.addEventListener("managemententer", () => {
@@ -2618,9 +2853,54 @@ function resetInstructions() {
 	syncInstructionsCount();
 	flowerUI.feedback(by("instructions-feedback"), "");
 }
-instructionsPage.addEventListener("managemententer", resetInstructions);
+// 进入页面时的指令原文，用于离开确认。
+let instructionsSnapshot = "";
+/**
+ * 按 worker 读取 FLOWER.md 的规则，写明当前会话工作区的情况：没有、为空、超过 8000 字只读开头、已读取（I1）。
+ * @returns {Promise<void>} 读取完成
+ */
+async function showWorkspaceInstructions() {
+	const owner = session;
+	const current =
+		state?.sessions.find(({ id }) => id === owner) ?? (state?.draft?.id === owner ? state.draft : undefined);
+	const region = by("instructions-workspace");
+	region.hidden = !current;
+	by("instructions-workspace-open").hidden = true;
+	if (!current) return;
+	const name = `当前工作区「${current.workspace}」`;
+	let text;
+	let readable = false;
+	try {
+		const preview = await ui.previewWorkspaceFile(owner, "FLOWER.md");
+		const chars = [...(preview?.text ?? "")];
+		readable = true;
+		if (!chars.slice(0, 8000).join("").trim()) text = `${name}的 FLOWER.md 是空的，不会读取。`;
+		else if (chars.length > 8000 || preview.truncated === true)
+			text = `${name}：FLOWER.md 超过 8000 字，只读取开头部分。`;
+		else text = `${name}：已读取 FLOWER.md，排在全局指令之后。`;
+	} catch {
+		text = `${name}没有 FLOWER.md。`;
+	}
+	if (owner !== session || management.current() !== "instructions") return;
+	by("instructions-workspace-text").textContent = text;
+	by("instructions-workspace-open").hidden = !readable;
+}
+instructionsPage.addEventListener("managemententer", () => {
+	resetInstructions();
+	instructionsSnapshot = by("instructions-text").value;
+	void showWorkspaceInstructions();
+});
+management.guard("instructions", () => by("instructions-text").value !== instructionsSnapshot);
 by("instructions-text").addEventListener("input", syncInstructionsCount);
-by("instructions-cancel").addEventListener("click", resetInstructions);
+by("instructions-cancel").addEventListener("click", () => {
+	resetInstructions();
+	instructionsSnapshot = by("instructions-text").value;
+});
+by("instructions-workspace-open").addEventListener("click", async (event) => {
+	const trigger = event.currentTarget;
+	if (!(await management.leave(false))) return;
+	workspacePanel.preview("FLOWER.md", trigger);
+});
 by("instructions-form").addEventListener("submit", async (event) => {
 	event.preventDefault();
 	const save = event.currentTarget.querySelector('[type="submit"]');
@@ -2628,6 +2908,7 @@ by("instructions-form").addEventListener("submit", async (event) => {
 	save.disabled = true;
 	try {
 		await ui.saveInstructions(by("instructions-text").value);
+		instructionsSnapshot = by("instructions-text").value;
 		flowerUI.feedback(by("instructions-feedback"), "已保存，下一轮起生效。");
 		void refreshContextUsage();
 	} catch (error) {
@@ -2638,13 +2919,15 @@ by("instructions-form").addEventListener("submit", async (event) => {
 });
 by("settings").addEventListener("click", () => openModelSettings(by("model-picker-open")));
 by("theme-open").addEventListener("click", () => openModelSettings(by("theme-open")));
-const settingsService = window.flowerSelect(by("settings-service-select"), "settings-service", "当前服务商", (id) => {
-	if (id) void changeOverview(() => ui.chooseModelService(id, state.modelRevision));
-	else showSettingsEditor("setup");
+by("settings-add-service").addEventListener("click", () => showSettingsEditor("setup"));
+by("model-id").addEventListener("input", () => {
+	// 手动输入模型名时放弃多选，按单个模型添加。
+	if (pickedModels.size) {
+		pickedModels.clear();
+		syncPickedModels();
+	}
+	showCapability();
 });
-by("settings-edit-service").addEventListener("click", () => showSettingsEditor("service", state?.modelSettings));
-by("settings-add-model").addEventListener("click", () => showSettingsEditor("model", state?.modelSettings));
-by("model-id").addEventListener("input", showCapability);
 by("model-capability").addEventListener("change", () => {
 	if (selectedModelPolicy() === "standard" && !manualLevelsInitialized) {
 		manualLevelsInitialized = true;
@@ -2655,7 +2938,7 @@ by("model-capability").addEventListener("change", () => {
 for (const id of ["base-url", "api-key", "clear-key"]) by(id).addEventListener("input", syncSettingsDiscovery);
 by("base-url").addEventListener("input", () => {
 	settingsDiscovery++;
-	renderSettingsModels(editingSavedAddress() ? editingService.models.map(({ id }) => id) : []);
+	renderSettingsModels([]);
 	flowerUI.feedback(by("settings-discovery"), editingSavedAddress() ? "" : "保存新地址后可读取模型列表。");
 	showCapability();
 });
@@ -2667,7 +2950,8 @@ by("settings-discover").addEventListener("click", async () => {
 	try {
 		const ids = await ui.listModels(service.id, editingRevision);
 		if (revision !== settingsDiscovery) return;
-		renderSettingsModels([...service.models.map(({ id }) => id), ...ids]);
+		// 添加模型时只列服务返回的模型（已添加的停用）；其他表单连同已保存的一起列出，点选即填入。
+		renderSettingsModels(batchPicking() ? ids : [...service.models.map(({ id }) => id), ...ids]);
 		void showRecommendation();
 		flowerUI.feedback(by("settings-discovery"), ids.length ? "" : "服务没有返回模型，可手动输入。");
 	} catch (error) {
@@ -2677,15 +2961,19 @@ by("settings-discover").addEventListener("click", async () => {
 });
 function cancelModelEditor() {
 	if (settingsSaving) return;
-	if (!state?.modelSettings) management.leave();
+	editorSnapshot = editorFields();
+	if (!state?.modelSettings) void management.leave();
 	else returnToModelOverview();
 }
 by("close-settings").addEventListener("click", cancelModelEditor);
+management.guard("models", () => !by("model-form").hidden && !settingsSaving && editorFields() !== editorSnapshot);
 modelPage.addEventListener("keydown", (event) => {
 	if (event.key !== "Escape" || event.isComposing || by("model-form").hidden || document.querySelector(":popover-open"))
 		return;
 	event.preventDefault();
-	cancelModelEditor();
+	// Esc 与面包屑一样：有未保存的修改先确认；首次配置时直接离开设置。
+	if (!state?.modelSettings) void management.leave();
+	else void management.back(() => returnToModelOverview());
 });
 by("model-form").addEventListener("submit", async (event) => {
 	event.preventDefault();
@@ -2694,6 +2982,14 @@ by("model-form").addEventListener("submit", async (event) => {
 	settingsSaving = true;
 	syncPickerControls();
 	try {
+		if (pickedModels.size > 1) {
+			// 批量添加不改变当前模型，能力按推荐、上下文自动识别。
+			await ui.addModels(editingService.id, [...pickedModels], editingRevision);
+			editorFocus = { service: editingService.id, model: [...pickedModels][0] };
+			settingsSaving = false;
+			if (management.current() === "models") returnToModelOverview(await ui.state());
+			return;
+		}
 		await ui.saveModel({
 			serviceId: editingService?.id ?? "",
 			revision: editingRevision,
@@ -2715,6 +3011,7 @@ by("model-form").addEventListener("submit", async (event) => {
 						},
 		});
 		if (management.current() !== "models") return;
+		editorSnapshot = editorFields();
 		if (settingsEditor === "setup" && returnToTaskAfterSetup) {
 			management.leave(false);
 			by("prompt").focus({ preventScroll: true });
@@ -2769,28 +3066,17 @@ async function switchWorkspace(workspaceId, sendAfter) {
 	if (sendAfter) by("send").click();
 }
 /**
- * 打开工作区菜单：置顶的在前，最后是「选择其他文件夹…」。一个工作区都没有时直接打开文件夹对话框。
- * @param {boolean} sendAfter 选定后是否接着发送
- * @returns {void}
+ * 工作区菜单项：置顶的在前，最后是「选择其他文件夹…」。首页工作区标签与技能页共用。
+ * @param {string | undefined} current 当前工作区 ID，打勾
+ * @param {(workspaceId: string | undefined) => void} pick 选择回调，「选择其他文件夹…」传 undefined
+ * @returns {HTMLElement[]} 菜单项
  */
-function openWorkspaceMenu(sendAfter) {
+function workspaceMenuItems(current, pick) {
 	const spaces = [...(state?.workspaces ?? [])].sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)));
-	const pick = (workspaceId) => {
-		workspaceMenu.hidePopover();
-		workspaceChip.focus({ preventScroll: true });
-		void action(() => switchWorkspace(workspaceId, sendAfter))();
-	};
-	if (!spaces.length) return pick(undefined);
-	const current = state?.draft?.workspaceId;
-	const notes = [
-		sendAfter && "选好工作区后接着发送这条消息",
-		state?.draft?.attachments?.length && "附件不会带到新工作区",
-	].filter(Boolean);
 	const other = flowerUI.button("", () => pick(undefined), "workspace-menu-item");
 	other.setAttribute("role", "menuitem");
 	other.append(flowerUI.icon("plus"), flowerUI.element("span", "workspace-menu-name", "选择其他文件夹…"));
-	workspaceMenu.replaceChildren(
-		...notes.map((text) => flowerUI.element("p", "workspace-menu-note", text)),
+	return [
 		...spaces.map(({ workspaceId, workspace, path, pinned }) => {
 			const control = flowerUI.button("", () => pick(workspaceId), "workspace-menu-item");
 			control.setAttribute("role", "menuitemradio");
@@ -2809,10 +3095,33 @@ function openWorkspaceMenu(sendAfter) {
 		}),
 		flowerUI.element("hr", "workspace-menu-separator"),
 		other,
+	];
+}
+/**
+ * 打开工作区菜单；一个工作区都没有时直接打开文件夹对话框。选定后与首页标签相同：在该工作区新建草稿并选中。
+ * @param {boolean} sendAfter 选定后是否接着发送
+ * @param {HTMLElement} trigger 菜单锚点，缺省为首页工作区标签
+ * @returns {void}
+ */
+function openWorkspaceMenu(sendAfter, trigger = workspaceChip) {
+	const pick = (workspaceId) => {
+		workspaceMenu.hidePopover();
+		trigger.focus({ preventScroll: true });
+		void action(() => switchWorkspace(workspaceId, sendAfter))();
+	};
+	if (!state?.workspaces?.length) return pick(undefined);
+	const owner = state.draft ?? state.sessions.find(({ id }) => id === session);
+	const notes = [
+		sendAfter && "选好工作区后接着发送这条消息",
+		trigger === workspaceChip && state?.draft?.attachments?.length && "附件不会带到新工作区",
+	].filter(Boolean);
+	workspaceMenu.replaceChildren(
+		...notes.map((text) => flowerUI.element("p", "workspace-menu-note", text)),
+		...workspaceMenuItems(trigger === workspaceChip ? state.draft?.workspaceId : owner?.workspaceId, pick),
 	);
-	showMenu(workspaceMenu, workspaceChip);
+	showMenu(workspaceMenu, trigger);
 	// 与标签左对齐，菜单不伸进侧栏。
-	const left = workspaceChip.getBoundingClientRect().left;
+	const left = trigger.getBoundingClientRect().left;
 	workspaceMenu.style.left = `${Math.max(6, Math.min(innerWidth - workspaceMenu.offsetWidth - 6, left))}px`;
 }
 workspaceChip.addEventListener("click", () => {

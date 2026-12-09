@@ -141,7 +141,7 @@ try {
 	await by("prompt").fill(`准备 ${feature}`);
 	await by("send").click();
 	await until(async () => (await evaluate(() => window.flower.state())).selected);
-	if (await by("send").isEnabled()) await by("send").click();
+	// 没有模型时，选定目录后直接进入模型设置，不要再按发送（首发流程见 windows-verification.md）。
 	await by("model-dialog").waitFor();
 	await by("base-url").fill(fixture.baseUrl);
 	await by("model-id").fill(fixture.modelId);
@@ -210,7 +210,8 @@ try {
 	const facts = await by("diagnostics-facts").innerText();
 	for (const value of await qa(() => [process.versions.electron, process.versions.chrome, process.versions.node]))
 		assert(facts.includes(value), `版本信息缺少 ${value}`);
-	assert(facts.includes(logs), "版本信息缺少日志目录");
+	// 日志目录在「运行日志」组的设置行里（D1）。
+	assert.equal(await by("diagnostics-log-path").textContent(), logs, "运行日志组缺少日志目录");
 	await by("diagnostics-open-logs").click();
 	await until(async () => (await qa(() => globalThis.flowerQA.opened)).length === 1);
 	assert.deepEqual(await qa(() => globalThis.flowerQA.opened), [logs]);
@@ -241,9 +242,10 @@ try {
 	await by("diagnostics-export").click();
 	await by("diagnostics-status").filter({ hasText: "目标文件已存在" }).waitFor();
 	// 下一阶段起不使用代理，重启后核对保留。
+	// 「不使用代理」即改即存，没有保存按钮。
 	await by("proxy-mode").getByText("不使用代理", { exact: true }).click();
-	await by("proxy-form").getByRole("button", { name: "保存" }).click();
 	await by("proxy-status").filter({ hasText: "已保存" }).waitFor();
+	assert(await by("proxy-url-field").isHidden());
 	await by("settings-close-dialog").click();
 	results.push("导出的诊断文件含诊断信息与日志段落，不含会话正文与密钥；同名再次导出提示目标文件已存在");
 
@@ -261,9 +263,11 @@ try {
 		{ baseUrl: fixture.baseUrl, key: apiKey },
 	);
 	await openSettings("models");
-	await by("compaction-threshold").fill("50");
-	await by("compaction-form").getByRole("button", { name: "保存" }).click();
+	// 阈值滑杆即改即存：Home 键移到最小值 50%。
+	await by("compaction-threshold").focus();
+	await page.keyboard.press("Home");
 	await by("compaction-status").filter({ hasText: "已保存" }).waitFor();
+	assert.equal(await by("compaction-threshold-value").textContent(), "50%");
 	await page.screenshot({ path: join(evidence, "02-自动压缩设置.png") });
 	await by("settings-close-dialog").click();
 	const session = (await evaluate(() => window.flower.state())).selected;
@@ -286,9 +290,9 @@ try {
 
 	step("阶段 6：关闭自动压缩后的上下文已满与手动压缩入口");
 	await openSettings("models");
-	await by("compaction-auto").uncheck();
+	await by("compaction-auto").click();
+	assert.equal(await by("compaction-auto").getAttribute("aria-checked"), "false");
 	assert(await by("compaction-threshold").isDisabled());
-	await by("compaction-form").getByRole("button", { name: "保存" }).click();
 	await by("compaction-status").filter({ hasText: "已保存" }).waitFor();
 	await by("settings-close-dialog").click();
 	const summariesBefore = summaries;
@@ -321,7 +325,7 @@ try {
 	await shutdown();
 	await boot();
 	await openSettings("models");
-	assert.equal(await by("compaction-auto").isChecked(), false);
+	assert.equal(await by("compaction-auto").getAttribute("aria-checked"), "false");
 	assert.equal(await by("compaction-threshold").inputValue(), "50");
 	await page.locator('[data-setting="diagnostics"]').click();
 	await by("diagnostics-facts").locator("dd").first().waitFor();

@@ -2,80 +2,105 @@
 	const theme = window.flowerTheme;
 	const panel = document.getElementById("appearance-page");
 	if (!panel) return;
+	const colors = [
+		["accent", "强调色", "theme-picker"],
+		["success", "成功色", "theme-success"],
+		["danger", "错误色", "theme-danger"],
+	];
 	// 固定模板只包含控件结构，用户填写的文案始终通过 value 或 textContent 渲染。
 	panel.innerHTML = `
 		<form>
-			<header class="settings-heading"><h2 id="theme-title" tabindex="-1">外观</h2></header>
-			<div class="settings-scroll theme-layout">
-				<div class="theme-controls">
-					<fieldset class="theme-group"><legend>外观模式</legend><div class="settings-segmented"></div></fieldset>
-					<fieldset class="theme-group"><legend>强调色</legend>
-						<div class="theme-palette"></div>
-						<div class="theme-custom"><label for="theme-picker">自定义颜色</label><input type="color" id="theme-picker"><code id="theme-hex"></code></div>
-					</fieldset>
-					<fieldset class="theme-group"><legend>状态色</legend><div class="theme-tones">
-						<label>成功<input type="color" name="success" aria-label="成功状态色"></label>
-						<label>错误<input type="color" name="danger" aria-label="错误状态色"></label>
-					</div></fieldset>
-					<fieldset class="theme-group"><legend>首页内容</legend>
-						<label class="settings-field">首页标题<input type="text" name="title" maxlength="64"></label>
-						<label class="settings-field">输入框提示<input type="text" name="prompt" maxlength="120"></label>
-					</fieldset>
-				</div>
-				<section class="theme-preview" aria-labelledby="theme-preview-title">
-					<h3 id="theme-preview-title">实时预览</h3>
-					<div class="theme-preview-workbench">
-						<div class="theme-preview-brand" aria-hidden="true"><img src="./ui/flower-avatar.webp" class="home-avatar" width="23" height="23" alt=""><span class="home-wordmark">FLOWER</span></div>
-						<div class="theme-preview-heading"></div>
-						<div class="composer theme-preview-input">
-							<p class="theme-preview-prompt"></p>
-							<div class="composer-toolbar" aria-hidden="true">
-								<div class="composer-start"><svg class="icon"><use href="#icon-plus"/></svg><svg class="icon"><use href="#icon-shield"/></svg></div>
-								<div class="composer-end">
-									<span class="theme-preview-model">选择模型<svg class="icon"><use href="#icon-chevron"/></svg></span>
-									<span class="theme-preview-send"><svg class="icon"><use href="#icon-up"/></svg></span>
-								</div>
-							</div>
-						</div>
-						<div class="theme-preview-suggestions" aria-hidden="true">
-							<svg class="icon"><use href="#icon-folder"/></svg>
-							<svg class="icon"><use href="#icon-checklist"/></svg>
-							<svg class="icon"><use href="#icon-table"/></svg>
-							<svg class="icon"><use href="#icon-report"/></svg>
-						</div>
+			<header class="management-heading">
+				<div><h2 id="theme-title" tabindex="-1">外观</h2><p>改动立即生效，并保存在这台电脑上。</p></div>
+				<div class="management-actions"><button class="button secondary theme-default" type="button">恢复默认</button></div>
+			</header>
+			<section class="theme-preview" aria-labelledby="theme-preview-title">
+				<div class="settings-group-head"><h3 id="theme-preview-title">预览</h3></div>
+				<div class="theme-preview-workbench" aria-hidden="true">
+					<div class="theme-mini-side">
+						<span class="theme-mini-new"><svg class="icon"><use href="#icon-plus"/></svg>新建会话</span>
+						<span class="theme-mini-cap">今天</span>
+						<span class="theme-mini-row" data-current>季度收入汇总</span>
+						<span class="theme-mini-row" data-unread>合同条款审阅</span>
+						<span class="theme-mini-row">周报</span>
+					</div>
+					<div class="theme-mini-main">
+						<p class="theme-mini-ask">按部门汇总本季度收入</p>
+						<p class="theme-mini-answer">已汇总 6 个部门，合计 500 万元，明细见汇总表。</p>
+						<pre class="theme-mini-code"><code><span class="hljs-keyword">const</span> total = rows.<span class="hljs-title function_">reduce</span>((sum, row) =&gt; sum + row.amount, <span class="hljs-number">0</span>);</code></pre>
 						<ul class="theme-preview-states">
-							<li class="status" data-state="queued">已排队</li>
+							<li class="status" data-state="running">运行中</li>
 							<li class="status" data-state="succeeded">已完成</li>
 							<li class="status" data-state="failed">执行出错</li>
 						</ul>
+						<div class="composer theme-preview-input">
+							<p class="theme-preview-prompt"></p>
+							<span class="theme-preview-send"><svg class="icon"><use href="#icon-up"/></svg></span>
+						</div>
 					</div>
-					<p class="theme-font-credit">界面字体：HarmonyOS Sans SC，© Huawei Device Co., Ltd.</p>
-				</section>
-			</div>
-			<footer class="settings-actions"><button class="button quiet theme-default" type="button">恢复默认</button><button class="button secondary theme-cancel" type="button">取消</button><button class="button primary theme-save" type="submit">保存</button></footer>
+				</div>
+				<p class="theme-preview-home">首页标题：<span class="theme-preview-heading"></span></p>
+			</section>
+			<section class="settings-group" aria-labelledby="theme-colors-title">
+				<div class="settings-group-head"><h3 id="theme-colors-title">主题</h3></div>
+				<div class="settings-rows">
+					<div class="settings-row">
+						<div class="settings-row-label"><span class="settings-row-name" id="theme-mode-title">外观模式</span></div>
+						<div class="settings-row-control"><div class="settings-segmented" role="radiogroup" aria-labelledby="theme-mode-title"></div></div>
+					</div>
+					${colors
+						.map(
+							([key, name, id]) => `
+					<div class="settings-row" data-color="${key}">
+						<div class="settings-row-label"><span class="settings-row-name" id="${id}-title">${name}</span>${
+							key === "accent" ? `<span class="settings-row-hint">按钮、选中项与链接。可选预设，或输入 #RRGGBB。</span>` : ""
+						}</div>
+						<div class="settings-row-control">${key === "accent" ? `<div class="theme-palette"></div>` : ""}
+							<div class="theme-color">
+								<input type="color" id="${id}" name="${key}" aria-label="${name}取色器" title="打开取色器">
+								<input type="text" class="theme-hex" name="${key}-hex" aria-labelledby="${id}-title" maxlength="7" spellcheck="false" autocomplete="off">
+							</div>
+						</div>
+					</div>`,
+						)
+						.join("")}
+				</div>
+			</section>
+			<section class="settings-group" aria-labelledby="theme-home-title">
+				<div class="settings-group-head"><h3 id="theme-home-title">首页</h3></div>
+				<div class="settings-rows">
+					<div class="settings-row" data-wide>
+						<div class="settings-row-label"><label class="settings-row-name" for="theme-home-heading">首页标题</label></div>
+						<div class="settings-row-control settings-field"><input type="text" id="theme-home-heading" name="title" maxlength="64"></div>
+					</div>
+					<div class="settings-row" data-wide>
+						<div class="settings-row-label"><label class="settings-row-name" for="theme-home-prompt">输入框提示</label></div>
+						<div class="settings-row-control settings-field"><input type="text" id="theme-home-prompt" name="prompt" maxlength="120"></div>
+					</div>
+				</div>
+			</section>
 			<p class="feedback theme-feedback" role="status"></p>
 			<p class="theme-error" role="alert" hidden></p>
+			<p class="theme-font-credit">界面字体：HarmonyOS Sans SC，© Huawei Device Co., Ltd.</p>
 		</form>`;
 	const one = (selector) => panel.querySelector(selector);
 	const form = one("form");
-	const picker = one("#theme-picker");
 	const title = form.elements.namedItem("title");
 	const prompt = form.elements.namedItem("prompt");
 	let draft;
 
 	function paint() {
 		theme.apply(draft);
-		picker.value = draft.accent;
-		form.elements.namedItem("success").value = draft.success;
-		form.elements.namedItem("danger").value = draft.danger;
-		one("#theme-hex").textContent = draft.accent.toUpperCase();
+		for (const [key] of colors) {
+			form.elements.namedItem(key).value = draft[key];
+			const hex = form.elements.namedItem(`${key}-hex`);
+			// 正在输入的十六进制不被覆盖，失焦或回车时再校验。
+			if (document.activeElement !== hex) hex.value = draft[key].toUpperCase();
+		}
 		for (const node of panel.querySelectorAll("[data-mode]")) node.checked = node.value === draft.mode;
 		for (const node of panel.querySelectorAll("[data-swatch]"))
 			node.setAttribute("aria-pressed", String(node.dataset.swatch === draft.accent));
-		const title = draft.title.trim() || theme.defaults.title;
-		const previewHeading = one(".theme-preview-heading");
-		previewHeading.textContent = title;
-		previewHeading.hidden = title === theme.defaults.title;
+		one(".theme-preview-heading").textContent = draft.title.trim() || theme.defaults.title;
 		one(".theme-preview-prompt").textContent = draft.prompt.trim() || theme.defaults.prompt;
 	}
 
@@ -85,6 +110,25 @@
 		title.value = value.title;
 		prompt.value = value.prompt;
 		paint();
+	}
+
+	/** 即改即存（S5）：每次改动都写入本机外观设置。@returns {void} */
+	function save() {
+		try {
+			theme.save(draft);
+			one(".theme-error").hidden = true;
+			window.flowerUI.feedback(one(".theme-feedback"), "已保存外观。");
+		} catch {
+			const error = one(".theme-error");
+			error.textContent = "本机外观设置保存失败，请检查当前用户的存储空间后重试。";
+			error.hidden = false;
+		}
+	}
+
+	function change(key, value) {
+		draft[key] = value;
+		paint();
+		save();
 	}
 
 	for (const [mode, name] of [
@@ -98,22 +142,12 @@
 		input.name = "mode";
 		input.value = mode;
 		input.dataset.mode = mode;
-		input.addEventListener("change", () => {
-			draft.mode = mode;
-			paint();
-		});
+		input.addEventListener("change", () => change("mode", mode));
 		label.append(input, window.flowerUI.element("span", "", name));
 		one(".settings-segmented").append(label);
 	}
 	for (const [name, color] of theme.presets) {
-		const swatch = window.flowerUI.button(
-			"",
-			() => {
-				draft.accent = color;
-				paint();
-			},
-			"theme-swatch",
-		);
+		const swatch = window.flowerUI.button("", () => change("accent", color), "theme-swatch");
 		swatch.dataset.swatch = color;
 		swatch.title = name;
 		swatch.setAttribute("aria-label", name);
@@ -123,41 +157,49 @@
 		swatch.append(dot);
 		one(".theme-palette").append(swatch);
 	}
-	for (const key of ["success", "danger"]) {
-		const field = form.elements.namedItem(key);
-		field.addEventListener("input", () => {
-			draft[key] = field.value;
+	for (const [key] of colors) {
+		const picker = form.elements.namedItem(key);
+		const hex = form.elements.namedItem(`${key}-hex`);
+		// 拖动取色器时只预览，关闭取色器时保存。
+		picker.addEventListener("input", () => {
+			draft[key] = picker.value;
 			paint();
 		});
+		picker.addEventListener("change", () => change(key, picker.value));
+		hex.addEventListener("change", () => {
+			const value = hex.value.trim();
+			if (/^#[0-9a-f]{6}$/i.test(value)) {
+				change(key, value.toLowerCase());
+				hex.value = value.toUpperCase();
+				return;
+			}
+			hex.value = draft[key].toUpperCase();
+			window.flowerUI.feedback(one(".theme-feedback"), "请输入 #RRGGBB 格式的颜色。", "error");
+		});
+		hex.addEventListener("keydown", (event) => {
+			if (event.key !== "Enter" || event.isComposing) return;
+			event.preventDefault();
+			hex.dispatchEvent(new Event("change"));
+		});
 	}
-	picker.addEventListener("input", () => {
-		draft.accent = picker.value;
-		paint();
-	});
-	for (const field of [title, prompt])
+	for (const field of [title, prompt]) {
 		field.addEventListener("input", () => {
 			draft[field.name] = field.value;
 			paint();
 		});
+		field.addEventListener("change", () => change(field.name, field.value));
+	}
+	form.addEventListener("submit", (event) => event.preventDefault());
 	panel.addEventListener("managemententer", () => {
 		one(".theme-error").hidden = true;
 		fill(theme.saved);
 	});
+	// 已即改即存，离开时只补存仍在输入框里未失焦的文字，不再回滚。
 	panel.addEventListener("managementleave", () => {
-		theme.apply(theme.saved);
+		if (JSON.stringify(draft) !== JSON.stringify(theme.saved)) save();
 	});
-	one(".theme-default").addEventListener("click", () => fill(theme.defaults));
-	one(".theme-cancel").addEventListener("click", () => fill(theme.saved));
-	form.addEventListener("submit", (event) => {
-		event.preventDefault();
-		try {
-			theme.save(draft);
-			one(".theme-error").hidden = true;
-			window.flowerUI.feedback(one(".theme-feedback"), "已保存外观。");
-		} catch {
-			const error = one(".theme-error");
-			error.textContent = "本机外观设置保存失败，请检查当前用户的存储空间后重试。";
-			error.hidden = false;
-		}
+	one(".theme-default").addEventListener("click", () => {
+		fill(theme.defaults);
+		save();
 	});
 })();

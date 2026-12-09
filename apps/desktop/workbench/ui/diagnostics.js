@@ -1,6 +1,8 @@
 (() => {
 	/**
-	 * 设置中的「诊断」：版本信息、网络代理与运行日志。进入栏目时向 Main 读取最新信息。
+	 * 设置中的「诊断」：版本信息、网络代理与运行日志三组设置行（D1）。进入栏目时向 Main 读取最新信息。
+	 * 代理选「跟随系统」「不使用代理」时即改即存；选「手动」时出现地址行，点「保存」前不改变当前生效的设置，
+	 * 此时离开栏目先确认（S5）。
 	 * @param host 工作台受限接口
 	 * @returns {void}
 	 */
@@ -15,8 +17,32 @@
 			String(error?.message ?? error).replace(/^Error invoking remote method '[^']+': (?:Error: )?/, "");
 		const mode = () => form.querySelector('input[name="proxy-mode"]:checked')?.value ?? "system";
 
+		// 当前生效的代理模式与地址：切回原模式不再保存、离开确认与即改即存失败后恢复都以此为准。
+		let savedMode = "system";
+		let savedUrl = "";
+
 		function syncAddress() {
 			by("proxy-url-field").hidden = mode() !== "manual";
+		}
+
+		function pick(value) {
+			for (const input of form.querySelectorAll('input[name="proxy-mode"]')) input.checked = input.value === value;
+			syncAddress();
+		}
+
+		async function saveProxy() {
+			const next = mode();
+			try {
+				const saved = await host.saveProxy(next, by("proxy-url").value);
+				savedMode = saved.mode ?? next;
+				savedUrl = saved.url ?? "";
+				by("proxy-url").value = savedUrl;
+				feedback(proxyStatus, "已保存，新发起的请求按此设置连接。");
+			} catch (error) {
+				// 即改即存失败时选项回到实际生效的方式；手动地址保存失败则留在地址行里修改。
+				if (next !== "manual" && mode() === next) pick(savedMode);
+				feedback(proxyStatus, errorMessage(error), "error");
+			}
 		}
 
 		function render(info) {
@@ -28,15 +54,15 @@
 				["Chromium", info.chrome],
 				["Node", info.node],
 				["pi", info.pi],
-				["日志目录", info.logDirectory],
 			].filter(([, value]) => value);
+			by("diagnostics-log-path").textContent = info.logDirectory ?? "";
 			by("diagnostics-facts").replaceChildren(
 				...facts.flatMap(([label, value]) => [element("dt", "", label), element("dd", "", value)]),
 			);
-			for (const input of form.querySelectorAll('input[name="proxy-mode"]'))
-				input.checked = input.value === info.proxy.mode;
-			by("proxy-url").value = info.proxy.url ?? "";
-			syncAddress();
+			savedMode = info.proxy.mode;
+			savedUrl = info.proxy.url ?? "";
+			by("proxy-url").value = savedUrl;
+			pick(savedMode);
 		}
 
 		pane.addEventListener("managemententer", async () => {
@@ -49,18 +75,21 @@
 			}
 		});
 		form.addEventListener("change", (event) => {
-			if (event.target.name === "proxy-mode") syncAddress();
+			if (event.target.name !== "proxy-mode") return;
+			syncAddress();
+			feedback(proxyStatus, "");
+			if (mode() === "manual") by("proxy-url").focus();
+			else if (mode() !== savedMode) void saveProxy();
 		});
-		form.addEventListener("submit", async (event) => {
+		form.addEventListener("submit", (event) => {
 			event.preventDefault();
-			try {
-				const saved = await host.saveProxy(mode(), by("proxy-url").value);
-				by("proxy-url").value = saved.url ?? "";
-				feedback(proxyStatus, "已保存，新发起的请求按此设置连接。");
-			} catch (error) {
-				feedback(proxyStatus, errorMessage(error), "error");
-			}
+			void saveProxy();
 		});
+		// 选了「手动」而地址还没保存（含刚从其他方式切到手动）时算未保存的修改。
+		window.flowerManagement.guard(
+			"diagnostics",
+			() => mode() === "manual" && (savedMode !== "manual" || by("proxy-url").value.trim() !== savedUrl),
+		);
 		by("diagnostics-open-logs").onclick = async () => {
 			try {
 				await host.openLogFolder();

@@ -52,7 +52,21 @@ try {
 	const time = [due.getHours(), due.getMinutes()].map((part) => String(part).padStart(2, "0")).join(":");
 	await page.locator("#automation-name").fill("核对本周费用");
 	await page.locator("#automation-prompt").fill("请检查这份合成工作区。");
-	await page.locator("#automation-time").fill(time);
+	// 表单的时、分下拉步长 5 分钟；验收要在一分钟后执行，直接写原生下拉并补上这个分钟选项。
+	await page.evaluate((value) => {
+		const [hour, minute] = value.split(":");
+		const minutes = document.getElementById("automation-minute");
+		if (![...minutes.options].some((option) => option.value === minute)) minutes.add(new Option(minute, minute));
+		for (const [id, part] of [
+			["automation-hour", hour],
+			["automation-minute", minute],
+		]) {
+			const field = document.getElementById(id);
+			field.value = part;
+			field.dispatchEvent(new Event("change"));
+		}
+	}, time);
+	assert.equal(await page.locator("#automation-time").inputValue(), time);
 	await page.getByRole("button", { name: "保存计划", exact: true }).click();
 	await page.locator("#automation-plans").getByText("核对本周费用").waitFor();
 	await page.screenshot({ path: join(output, "自动化计划.png") });

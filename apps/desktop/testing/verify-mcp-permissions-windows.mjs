@@ -180,7 +180,9 @@ try {
 	// 设置 → MCP：用表单添加经 .cmd 启动的 stdio 服务，环境变量加密保存。
 	await openSettings("mcp");
 	await page.locator("#mcp-add").click();
-	await page.locator('input[name="mcp-mode"][value="stdio"]').check();
+	// 添加方式是分段控件，点文字选中（C3）。
+	await page.locator('#mcp-modes label:has(input[value="stdio"])').click();
+	assert(await page.locator('input[name="mcp-mode"][value="stdio"]').isChecked());
 	await page.locator("#mcp-name").fill("echo");
 	await page.locator("#mcp-command").fill(wrapper);
 	await page.locator("#mcp-env").fill(`MCP_TOKEN=secret-windows\nMCP_PID_FILE=${pidFile}`);
@@ -193,7 +195,8 @@ try {
 	await page.locator("[data-mcp-server]").first().click();
 	await page.locator("#mcp-detail-actions button", { hasText: "连接" }).click();
 	await until(
-		async () => /^已连接/.test(await page.locator("#mcp-detail-summary").innerText()),
+		// 状态标签在标题旁（C2）。
+		async () => /^已连接/.test(await page.locator("#mcp-title .management-badge").innerText()),
 		"连接 MCP 服务",
 		60_000,
 	);
@@ -229,6 +232,8 @@ try {
 	const rule = page.locator("#permission-list li", { hasText: "echo · echo" });
 	await rule.waitFor();
 	await rule.locator("button", { hasText: "删除" }).click();
+	// 删除规则前先确认（R1）。
+	await page.locator("#confirm-apply").click();
 	await rule.waitFor({ state: "detached" });
 	record("规则页列出始终允许规则并可删除");
 

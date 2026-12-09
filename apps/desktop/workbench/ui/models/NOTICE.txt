@@ -1,4 +1,5 @@
 品牌图标来自 @lobehub/icons-static-svg 1.102.0。
 上游 https://github.com/lobehub/lobe-icons
 随附 LobeHub MIT 许可。品牌标识仅用于区分对应模型家族。
+文件：baichuan-color.svg、claude-color.svg、deepseek-color.svg、doubao-color.svg、gemini-color.svg、gemma-color.svg、grok.svg、hunyuan-color.svg、meta-color.svg、minimax-color.svg、mistral-color.svg、moonshot.svg、openai.svg、qwen-color.svg、spark-color.svg、stepfun-color.svg、wenxin-color.svg、yi-color.svg、zhipu-color.svg。
 unknown.svg 由 Flower 项目绘制。

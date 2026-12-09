@@ -106,7 +106,11 @@ async function route(id, section, trigger = id) {
 	await by(id).waitFor();
 }
 
-const filter = (name) => by("extension-filters").getByRole("button", { name, exact: true });
+// 文字页签后带数量（K1），按开头匹配。
+const filter = (name) => by("extension-filters").getByRole("button", { name: new RegExp(`^${name}\\d+$`) });
+// 详情用面包屑返回列表（K3）。
+const packageBack = () => by("extension-crumbs").getByRole("button", { name: "技能与扩展", exact: true });
+const detailToggle = () => by("extension-detail-toggle");
 const packageRow = (name) => by("extension-list").getByRole("button", { name, exact: true });
 
 async function size(width) {
@@ -186,9 +190,10 @@ try {
 	await route("extension-settings", "extensions", "sidebar-extensions");
 	await by("extension-list").getByText("技能与扩展按工作区管理。").waitFor();
 	assert(await by("extension-install").isHidden());
-	assert(await by("extension-choose-workspace").isEnabled());
+	// 工作区标签与首页相同；还没有工作区时直接打开文件夹对话框（K2）。
+	assert.equal(await by("extension-workspace").textContent(), "选择工作区");
 	await shot("目录-未选工作区");
-	await by("extension-choose-workspace").press("Enter");
+	await by("extension-workspace").press("Enter");
 	await by("extension-list").getByText("暂无技能与扩展").waitFor();
 	assert(await by("extension-install").isVisible());
 	assert(await by("extension-install").isEnabled());
@@ -200,11 +205,26 @@ try {
 	await by("save-settings").click();
 	await by("model-overview").waitFor();
 	await shot("设置-模型与服务商");
-	await by("settings-edit-service").press("Enter");
+	// 服务商列表（M1）：编辑在行尾「⋯」里。
+	await by("model-providers").locator(".provider-row:has(.provider-current) .row-more").press("Enter");
+	await by("model-provider-menu").getByRole("menuitem", { name: "编辑", exact: true }).press("Enter");
 	assert.equal(await by("service-name").inputValue(), "本地验收模型");
+	assert.equal(await by("model-crumbs").innerText(), "模型与服务商\n›\n编辑「本地验收模型」");
 	await by("service-name").fill("未保存的修改");
+	// 有未保存的修改时 Esc 先确认；取消留在原处，确认后回到总览（S5）。
 	await page.keyboard.press("Escape");
+	await by("confirm-dialog").waitFor();
+	await by("confirm-dialog").getByRole("button", { name: "取消", exact: true }).click();
+	assert.equal(await by("service-name").inputValue(), "未保存的修改");
+	// 切换栏目同样先确认；选「放弃」后才离开。
+	await by("settings-instructions").press("Enter");
+	await by("confirm-dialog").waitFor();
+	assert.equal(await page.locator("#workbench").getAttribute("data-management"), "models");
+	await by("confirm-apply").click();
+	await page.waitForFunction(() => document.getElementById("workbench").dataset.management === "instructions");
+	await page.locator('[data-setting="models"]').press("Enter");
 	await by("model-overview").waitFor();
+	assert.equal((await state()).modelSettings.name, "本地验收模型");
 	await route("instructions-dialog", "instructions", "settings-instructions");
 	await by("instructions-text").fill("验收指令。");
 	await by("instructions-form").getByRole("button", { name: "保存", exact: true }).click();
@@ -213,15 +233,20 @@ try {
 		.waitFor();
 	await route("desktop-update", "update", "settings-update");
 	await by("desktop-update-version")
-		.getByText(/当前版本/)
+		.getByText(/Flower Desktop/)
 		.waitFor();
 	await route("appearance-page", "appearance", "settings-appearance");
 	const firstScheme = await page.locator("html").getAttribute("data-scheme");
+	const otherScheme = firstScheme === "dark" ? "light" : "dark";
 	await by("appearance-page")
 		.getByText(firstScheme === "dark" ? "浅色" : "深色", { exact: true })
 		.click();
+	// 外观即改即存，离开时不再还原（S5）；再切回原来的模式。
 	await route("desktop-update", "update", "settings-update");
-	assert.equal(await page.locator("html").getAttribute("data-scheme"), firstScheme, "离开时应还原未保存的主题");
+	assert.equal(await page.locator("html").getAttribute("data-scheme"), otherScheme, "外观改动应立即保存");
+	await route("appearance-page", "appearance", "settings-appearance");
+	await by("appearance-page").getByText("跟随系统", { exact: true }).click();
+	await page.waitForFunction((scheme) => document.documentElement.dataset.scheme === scheme, firstScheme);
 	await by("settings-close-dialog").press("Enter");
 
 	await page.waitForFunction(() => window.flower.state().then(({ draft }) => Boolean(draft)));
@@ -251,7 +276,7 @@ try {
 	assert.equal(await article.locator("img, script").count(), 0);
 	assert(await by("extension-install").isHidden());
 	await shot("技能-详情");
-	await by("extension-detail-back").press("Enter");
+	await packageBack().press("Enter");
 	await filter("技能").press("Enter");
 	await visit("sidebar-back", "");
 	assert.equal(await by("prompt").inputValue(), "原会话未发送的草稿");
@@ -270,12 +295,15 @@ try {
 	await filter("扩展").press("Enter");
 	assert.equal(await skillRow().count(), 0);
 	await extRow().press("Enter");
-	const runExtension = by("extension-detail").getByRole("button", { name: "试运行" });
-	await by("extension-detail-toggle").click();
-	await by("extension-detail-toggle").getByText("启用", { exact: true }).waitFor();
-	assert(await runExtension.isDisabled());
-	await by("extension-detail-toggle").click();
-	await by("extension-detail-toggle").getByText("停用", { exact: true }).waitFor();
+	// 详情页头：启用开关、主操作与「⋯」（K3）。
+	const runExtension = by("extension-detail-actions").getByRole("button", { name: "试运行" });
+	// 开关先在本地翻转，保存后重绘详情；等主操作随之停用或恢复。
+	await detailToggle().click();
+	await runExtension.and(page.locator(":disabled")).waitFor();
+	assert.equal(await detailToggle().getAttribute("aria-checked"), "false");
+	await detailToggle().click();
+	await runExtension.and(page.locator(":enabled")).waitFor();
+	assert.equal(await detailToggle().getAttribute("aria-checked"), "true");
 	await runExtension.click();
 	const runToggle = by("extension-run-toggle");
 	await runToggle.getByText("收起试运行", { exact: true }).waitFor();
@@ -300,14 +328,15 @@ try {
 	await runToggle.press("Enter");
 	assert.equal(await by("extension-path").inputValue(), "重试资料.txt");
 	assert(await by("extension-result-panel").isHidden());
-	await by("extension-detail-toggle").click();
-	await by("extension-detail-toggle").getByText("启用", { exact: true }).waitFor();
+	await detailToggle().click();
+	await runToggle.and(page.locator(":disabled")).waitFor();
+	assert.equal(await detailToggle().getAttribute("aria-checked"), "false");
 	assert(await by("extension-run-form").isHidden());
-	assert(await runToggle.isDisabled());
-	assert.equal(await page.evaluate(() => document.activeElement.id), "extension-detail-toggle");
-	await by("extension-detail-toggle").press("Enter");
-	await by("extension-detail-toggle").getByText("停用", { exact: true }).waitFor();
-	await by("extension-detail-back").click();
+	await page.waitForFunction(() => document.activeElement?.id === "extension-detail-toggle");
+	await detailToggle().press("Enter");
+	await runToggle.and(page.locator(":enabled")).waitFor();
+	assert.equal(await detailToggle().getAttribute("aria-checked"), "true");
+	await packageBack().click();
 	assert.equal(await filter("扩展").getAttribute("aria-pressed"), "true");
 	await route("automation-settings", "automation", "sidebar-automation");
 	await by("automation-new").click();
@@ -321,19 +350,21 @@ try {
 	await by("automation-form").getByRole("button", { name: "保存计划" }).click();
 	const planRow = page.locator("[data-plan]").filter({ hasText: "周报计划" });
 	await planRow.waitFor();
-	assert.match(await planRow.locator(".plan-schedule").textContent(), /每天 09:00/);
+	// 计划行第二行写工作区、频率与时间、下次执行（U2）。
+	assert.match(await planRow.locator(".automation-copy p").textContent(), /每天 09:00 · 下次 /);
+	assert.equal(await planRow.getByRole("button", { name: "立即执行 周报计划", exact: true }).count(), 1);
 	const more = planRow.getByRole("button", { name: "更多计划操作" });
 	await more.press("Enter");
 	const planMenu = by("automation-plan-menu");
 	await planMenu.getByRole("menuitem", { name: "编辑" }).press("Enter");
 	assert.equal(await by("automation-name").inputValue(), "周报计划");
 	await by("automation-cancel-edit").click();
-	await more.press("Enter");
-	await planMenu.getByRole("menuitem", { name: "暂停", exact: true }).press("Enter");
-	await planRow.getByText("已暂停", { exact: true }).waitFor();
-	await more.press("Enter");
-	await planMenu.getByRole("menuitem", { name: "启用", exact: true }).press("Enter");
-	await planRow.getByText("已启用", { exact: true }).waitFor();
+	// 启停改为行尾开关，即改即存（U2、S5）。
+	const enabled = planRow.getByRole("switch", { name: "启用 周报计划", exact: true });
+	await enabled.press("Enter");
+	await planRow.locator(".automation-copy p", { hasText: "已暂停" }).waitFor();
+	await enabled.press("Enter");
+	await planRow.locator(".automation-copy p", { hasText: "下次" }).waitFor();
 	await shot("自动化-列表");
 	await by("automation-new").click();
 	await by("automation-name").fill("待删除的临时计划");
@@ -341,7 +372,7 @@ try {
 	await by("automation-form").getByRole("button", { name: "保存计划" }).click();
 	const obsolete = page.locator("[data-plan]").filter({ hasText: "待删除的临时计划" });
 	await obsolete.getByRole("button", { name: "更多计划操作" }).press("Enter");
-	await planMenu.getByRole("menuitem", { name: "删除", exact: true }).press("Enter");
+	await planMenu.getByRole("menuitem", { name: "删除计划", exact: true }).press("Enter");
 	await by("confirm-apply").click();
 	await obsolete.waitFor({ state: "detached" });
 	await by("settings-close-dialog").click();
@@ -359,7 +390,8 @@ try {
 	);
 	await by("background-tasks").getByRole("button", { name: "周报计划" }).click();
 	await by("timeline").getByText("已用核对周报技能。").waitFor();
-	await route("model-dialog", "models", "theme-open");
+	// 设置时侧栏只有设置栏目，从自动化页（仍是会话侧栏）点会话回到工作台。
+	await route("automation-settings", "automation", "sidebar-automation");
 	await page.locator(".session-row").filter({ hasText: "首个会话" }).first().click();
 	await by("prompt").waitFor();
 	assert.equal(await by("prompt").inputValue(), "原会话未发送的草稿");
@@ -369,16 +401,17 @@ try {
 	await route("model-dialog", "models", "theme-open");
 	await route("appearance-page", "appearance", "settings-appearance");
 	await by("appearance-page").getByText("深色", { exact: true }).click();
-	await by("appearance-page").getByRole("button", { name: "保存", exact: true }).press("Enter");
 	await by("appearance-page").getByText("已保存外观。", { exact: true }).waitFor();
 	await by("settings-close-dialog").focus();
 	await shot("设置-660深色");
+	await by("settings-close-dialog").press("Enter");
 	await route("automation-settings", "automation", "sidebar-automation");
 	alignments.push(await checkAlignment());
 	await by("automation-new").click();
 	await by("automation-name").fill("未保存计划");
 	assert(await by("management-page").evaluate((node) => node.scrollWidth <= node.clientWidth));
 	await page.keyboard.press("Escape");
+	await by("confirm-apply").click();
 	await by("automation-new").waitFor();
 	await route("extension-settings", "extensions", "sidebar-extensions");
 	assert(await by("management-page").evaluate((node) => node.scrollWidth <= node.clientWidth));
@@ -397,7 +430,12 @@ try {
 	await app.evaluate(() => {
 		globalThis.flowerLibraryQA.other = true;
 	});
-	await by("extension-choose-workspace").click();
+	// 工作区标签菜单列出已有工作区，另有「选择其他文件夹…」（K2）。
+	await by("extension-workspace").click();
+	await by("workspace-menu")
+		.getByRole("menuitemradio", { name: /管理页面工作区/ })
+		.waitFor();
+	await by("workspace-menu").getByRole("menuitem", { name: "选择其他文件夹…" }).click();
 	await by("extension-workspace").getByText("隔离工作区").waitFor();
 	await by("extension-list").getByText("暂无技能与扩展").waitFor();
 	assert.equal(await filter("全部").getAttribute("aria-pressed"), "true");
@@ -428,10 +466,16 @@ try {
 	assert.equal(await filter("全部").getAttribute("aria-pressed"), "true");
 	await extRow().waitFor();
 	await skillRow().press("Enter");
-	await by("extension-detail-toggle").click();
-	await by("extension-detail-toggle").getByText("启用", { exact: true }).waitFor();
-	assert(await by("extension-detail").getByRole("button", { name: "用于本次对话" }).isDisabled());
-	await by("extension-detail").getByRole("button", { name: "卸载" }).click();
+	await detailToggle().click();
+	await by("extension-detail-actions")
+		.getByRole("button", { name: "用于本次对话" })
+		.and(page.locator(":disabled"))
+		.waitFor();
+	// 卸载在「⋯」里，危险色并先确认（S6）。
+	await by("extension-detail-actions")
+		.getByRole("button", { name: /^更多操作/ })
+		.click();
+	await by("extension-package-menu").getByRole("menuitem", { name: "卸载", exact: true }).click();
 	await by("confirm-apply").click();
 	await skillRow().waitFor({ state: "detached" });
 	await extRow().waitFor();

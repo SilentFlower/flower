@@ -34,31 +34,30 @@ try {
 	await by("automation-new").click();
 	assert.equal(await by("automation-heading").textContent(), "新建计划");
 	for (const id of ["automation-new", "automation-tasks", "automation-plans"]) assert(await by(id).isHidden());
-	await by("automation-frequency-choice").press("ArrowDown");
-	await by("automation-frequency-choice-options").getByRole("option", { name: "每周" }).press("Enter");
-	await by("automation-weekday-choice").waitFor();
-	await by("automation-weekday-choice").press("ArrowDown");
-	await by("automation-weekday-choice-options").getByRole("option", { name: "周三" }).press("Enter");
-	assert.equal(await by("automation-weekday-choice-value").textContent(), "周三");
+	// 频率是分段控件，每周时出现星期按钮（U3）。
+	await by("automation-frequency-choice").getByText("每周", { exact: true }).click();
+	await by("automation-days").getByRole("radio", { name: "周三", exact: true }).click();
+	assert.equal(await by("automation-weekday").inputValue(), "3");
+	assert.match(await by("automation-next").textContent(), /^下次执行：/);
 	assert(await by("automation-scroll").evaluate((node) => node.scrollWidth <= node.clientWidth));
 	await page.screenshot({ path: join(output, "新建计划-深色窄窗.png") });
+	// 表单改过后按 Esc 先确认放弃（S5）。
 	await page.keyboard.press("Escape");
+	await by("confirm-apply").click();
 	assert(await by("automation-new").isVisible());
 	await by("settings-close-dialog").click();
 	await by("theme-open").press("Enter");
-	for (const id of [
-		"settings-instructions",
-		"sidebar-automation",
-		"sidebar-extensions",
-		"settings-update",
-		"settings-appearance",
-	])
+	// 设置时侧栏换成设置栏目，会话侧栏的入口隐藏（S1-A）。
+	for (const id of ["settings-instructions", "settings-update", "settings-appearance", "settings-close-dialog"])
 		assert(await by(id).isVisible());
+	for (const id of ["sidebar-automation", "sidebar-extensions", "theme-open"]) assert(await by(id).isHidden());
 	await page.screenshot({ path: join(output, "设置入口-深色窄窗.png") });
+	await by("settings-close-dialog").click();
 	await by("sidebar-extensions").press("Enter");
 	assert(await by("extension-settings").isVisible());
-	await by("extension-format").locator("summary").press("Enter");
-	assert(await by("extension-format").getByText("name: weekly-report", { exact: false }).isVisible());
+	// 格式与示例在对话框里；还没有工作区时，空状态同样给出这个入口（K4）。
+	await by("extension-list").getByRole("button", { name: "查看格式与示例", exact: true }).click();
+	assert(await by("extension-format-dialog").getByText("name: weekly-report", { exact: false }).isVisible());
 	await page.screenshot({ path: join(output, "技能格式-深色窄窗.png") });
 	assert.deepEqual(errors, []);
 	await writeFile(

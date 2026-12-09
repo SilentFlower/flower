@@ -23,7 +23,6 @@
 	display: none;
 }
 
-.automation-toolbar,
 .automation-actions,
 .automation-line {
 	display: flex;
@@ -92,15 +91,141 @@
 	justify-content: flex-end;
 }
 
-.automation-form #automation-time {
-	width: 100%;
-	min-height: 36px;
-	padding: 4px 8px;
+/* 计划表单的频率、星期、时间与权限是设置行（U3）。 */
+.automation-schedule {
+	margin-top: 4px;
+}
+
+.automation-days {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 4px;
+}
+
+.button.automation-day-choice {
+	width: 30px;
+	min-height: 30px;
+	padding: 0;
 	border: 1px solid var(--line);
-	border-radius: 7px;
-	color: var(--ink);
 	background: var(--surface);
-	font: inherit;
+	font-size: 12.5px;
+}
+
+.button.automation-day-choice[aria-checked="true"] {
+	border-color: var(--accent);
+	background: var(--accent-tint);
+	color: var(--accent);
+	font-weight: 650;
+}
+
+.automation-time-pick {
+	flex-wrap: nowrap;
+	gap: 4px;
+}
+
+.automation-time-pick .settings-field {
+	width: 76px;
+}
+
+.automation-schedule .theme-select-trigger {
+	min-height: 32px;
+}
+
+.automation-time-pick .theme-select-trigger {
+	font-family: var(--mono);
+	font-size: 12.5px;
+}
+
+.automation-schedule .settings-row-control > .settings-field:only-child {
+	width: 150px;
+}
+
+.automation-next {
+	margin: 0;
+	color: var(--muted);
+	font-size: 12.5px;
+}
+
+.automation-next:empty {
+	display: none;
+}
+
+/* 计划行：▶ 立即执行、启用开关与「⋯」（U1、U2）。 */
+.button.plan-run {
+	display: grid;
+	place-items: center;
+	width: 32px;
+	min-height: 32px;
+	padding: 0;
+	color: var(--ink);
+}
+
+.plan-run .icon {
+	width: 16px;
+	height: 16px;
+	fill: currentColor;
+}
+
+.automation-plan .switch {
+	margin-inline: 4px;
+}
+
+/* 执行记录按日分组（U4）。 */
+.automation-day {
+	margin: 12px 0 4px;
+	color: var(--muted);
+	font-size: 12px;
+	font-weight: 600;
+}
+
+.automation-history-rows {
+	padding: 2px 6px;
+}
+
+.automation-run {
+	display: grid;
+	grid-template-columns: 44px minmax(0, 1fr) auto auto;
+	align-items: center;
+	gap: 10px;
+	min-height: 40px;
+	padding: 3px 6px;
+	border-radius: var(--radius);
+}
+
+.automation-run:hover {
+	background: var(--hover);
+}
+
+.automation-run time {
+	color: var(--muted);
+	font: 12px / 1.5 var(--mono);
+}
+
+.automation-run-copy {
+	display: flex;
+	align-items: baseline;
+	gap: 8px;
+	min-width: 0;
+	overflow: hidden;
+	white-space: nowrap;
+}
+
+.automation-run-copy strong {
+	flex: none;
+	font-weight: 600;
+}
+
+.automation-run-copy span {
+	overflow: hidden;
+	color: var(--muted);
+	font-size: 12.5px;
+	text-overflow: ellipsis;
+}
+
+.automation-run .automation-actions .button {
+	min-height: 26px;
+	padding: 0 7px;
+	font-size: 12px;
 }
 
 .automation-form .theme-select-trigger {
@@ -120,30 +245,9 @@
 	overflow-wrap: anywhere;
 }
 
-#automation-history h3 {
-	margin: 14px 0 4px;
+#automation-history > h3 {
+	margin: 14px 0 0;
 	font-size: 13px;
-}
-
-#extension-format {
-	margin: 8px 0;
-	font-size: 12px;
-	color: var(--muted);
-}
-
-#extension-format summary {
-	cursor: pointer;
-	width: fit-content;
-}
-
-#extension-format pre {
-	max-height: 12rem;
-	overflow: auto;
-	white-space: pre-wrap;
-	overflow-wrap: anywhere;
-	padding: 8px 10px;
-	border-radius: 8px;
-	background: var(--wash);
 }
 
 .composer-skill:not([hidden]) {
@@ -167,6 +271,17 @@
 
 #composer-skill-remove {
 	min-height: 24px;
+}
+
+@container (max-width: 560px) {
+	.automation-run {
+		grid-template-columns: 44px minmax(0, 1fr) auto;
+	}
+
+	.automation-run .automation-actions {
+		grid-column: 2 / -1;
+		justify-content: flex-start;
+	}
 }
 
 @media (max-width: 760px) {

@@ -162,7 +162,6 @@ window.flowerConversationActions = (() => {
 		const report = (error) =>
 			error?.message?.replace(/^Error invoking remote method '[^']+': Error: /, "") ?? "操作未完成。";
 		softScroll(by("turn-revision-scroll"));
-		softScroll(by("desktop-update-scroll"));
 
 		function checked() {
 			return [...timeline.querySelectorAll(".tier3-select-message:not([hidden]) input:checked")].map((entry) => ({
@@ -520,7 +519,7 @@ window.flowerConversationActions = (() => {
 
 			showText(
 				current,
-				currentVersion ? `当前版本 ${currentVersion} · ${channel === "qa" ? "测试渠道" : "稳定渠道"}` : "",
+				currentVersion ? `Flower Desktop ${currentVersion} · ${channel === "qa" ? "测试渠道" : "稳定渠道"}` : "",
 			);
 			const nativeDescription =
 				nativeExit && phase === "unavailable" ? "此构建用于本机预演。正式版会在这里检查更新。" : undefined;

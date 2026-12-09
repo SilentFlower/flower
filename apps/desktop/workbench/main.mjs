@@ -54,11 +54,14 @@ import { listAvailableModels, openModelStream } from "./gateway.mjs";
 import { createLocalExtensions, readLocalExtensionPackage } from "./local-extensions.mjs";
 import { createMcpManager } from "./mcp.mjs";
 import {
+	addModels,
 	describeEffortPreset,
 	findService,
 	loadModelLibrary,
 	publicService,
 	rememberModelEffortCatalog,
+	removeModel,
+	removeService,
 	runtimeSelection,
 	selectModel,
 	setModelEffort,
@@ -1543,6 +1546,27 @@ export function launchWorkbench() {
 		serializeTaskChange(() => {
 			requireModelChange(revision);
 			return applyLibrary(setModelEffort(library, effort, catalogFor(settings)));
+		}),
+	);
+	handle("delete-model", (serviceId, modelId, revision) =>
+		serializeTaskChange(() => {
+			requireModelChange(revision);
+			return applyLibrary(removeModel(library, serviceId, modelId));
+		}),
+	);
+	handle("delete-service", (serviceId, revision) =>
+		serializeTaskChange(() => {
+			requireModelChange(revision);
+			const next = removeService(library, serviceId);
+			// applyLibrary 只清理仍在库中的服务，被删服务读到的档位声明要在这里丢掉。
+			modelCatalogs.delete(serviceId);
+			return applyLibrary(next);
+		}),
+	);
+	handle("add-models", (serviceId, ids, revision) =>
+		serializeTaskChange(() => {
+			requireModelChange(revision);
+			return applyLibrary(addModels(library, serviceId, ids));
 		}),
 	);
 	/** 诊断页与导出文件共用的版本、平台、代理和配置摘要。@returns {Promise<object>} 诊断数据与脱敏后的文字 */

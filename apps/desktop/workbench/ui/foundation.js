@@ -70,5 +70,24 @@ window.flowerUI = (() => {
 		);
 	}
 
-	return { element, button, icon, mark, feedback, softScroll };
+	/**
+	 * 创建开关。点击时切换 aria-checked，并派发冒泡的 change 事件，供即改即存的设置项使用。
+	 * @param {string} label 无障碍名称
+	 * @param {boolean} checked 初始状态
+	 * @returns {HTMLButtonElement} 开关按钮
+	 */
+	function toggle(label, checked) {
+		const node = element("button", "switch");
+		node.type = "button";
+		node.setAttribute("role", "switch");
+		node.setAttribute("aria-label", label);
+		node.setAttribute("aria-checked", String(Boolean(checked)));
+		node.addEventListener("click", () => {
+			node.setAttribute("aria-checked", String(node.getAttribute("aria-checked") !== "true"));
+			node.dispatchEvent(new Event("change", { bubbles: true }));
+		});
+		return node;
+	}
+
+	return { element, button, icon, mark, feedback, softScroll, toggle };
 })();

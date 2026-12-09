@@ -80,3 +80,28 @@ test("输入法吞掉按下时凭抬起补发，正常按键只触发一次", ()
 	assert.equal(tracker(true).up(comma("keyup", { metaKey: true })), "settings");
 	assert.equal(tracker(true).up(comma("keyup", { ctrlKey: true })), undefined);
 });
+
+test("快捷键清单分「全局」「输入框」「右栏」三组，按平台写出修饰键", () => {
+	const shortcuts = load();
+	// 脚本在独立的 vm 上下文中运行，数组原型不同，转成本上下文的值再比较。
+	const local = (value) => JSON.parse(JSON.stringify(value));
+	assert.deepEqual(local(shortcuts.reference.map(({ group }) => group)), ["输入框", "右栏"]);
+	for (const mac of [false, true]) {
+		const listed = local(shortcuts.groups(mac));
+		assert.deepEqual(
+			listed.map(({ group }) => group),
+			["全局", "输入框", "右栏"],
+		);
+		for (const { items } of listed) assert(items.length > 0);
+		const combos = (group, label) =>
+			listed.find((entry) => entry.group === group).items.find((item) => item.label === label).combos;
+		assert.deepEqual(combos("全局", "打开设置"), [[mac ? "⌘" : "Ctrl", ","]]);
+		assert.deepEqual(combos("输入框", "发送"), [["Enter"]]);
+		assert.deepEqual(combos("输入框", "调整排队消息的顺序"), [
+			[mac ? "⌥" : "Alt", "↑"],
+			[mac ? "⌥" : "Alt", "↓"],
+		]);
+		assert.deepEqual(combos("右栏", "提交 Git 变更"), [mac ? ["⌘", "Return"] : ["Ctrl", "Enter"]]);
+		assert.deepEqual(combos("右栏", "在源码中查找"), [[mac ? "⌘" : "Ctrl", "F"]]);
+	}
+});

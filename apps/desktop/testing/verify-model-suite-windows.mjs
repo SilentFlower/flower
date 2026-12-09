@@ -116,6 +116,18 @@ async function chooseOption(control, option) {
 	await by(`${control}-options`).getByRole("option", { name: option, exact: true }).click();
 }
 
+// 服务商列表（M1）：当前服务商行带「当前」标签，编辑在行尾「⋯」里，其他服务商可「设为当前」。
+async function editCurrentService() {
+	await by("model-providers").locator(".provider-row:has(.provider-current) .row-more").click();
+	await by("model-provider-menu").getByRole("menuitem", { name: "编辑", exact: true }).click();
+}
+async function chooseService(name) {
+	await by("model-providers")
+		.locator(".provider-row", { hasText: name })
+		.getByRole("button", { name: "设为当前", exact: true })
+		.click();
+}
+
 // 提交会清空草稿附件；核对「切换档位或服务保留草稿」前先重新附上 notes.txt。
 async function attachNotes() {
 	await by("composer-add").click();
@@ -179,7 +191,7 @@ try {
 	const originalCard = by("settings-model-cards").getByRole("button", { name: modelId, exact: true });
 	assert.equal(await originalCard.getAttribute("aria-pressed"), "true");
 	assert.match(await originalCard.locator("img").getAttribute("src"), /deepseek-color\.svg$/);
-	await by("settings-edit-service").click();
+	await editCurrentService();
 	assert(await by("base-url").isVisible());
 	assert(await by("model-capability").isHidden());
 	assert.equal(await by("api-key").inputValue(), "");
@@ -344,7 +356,7 @@ try {
 	results.push("重置回到关闭思考并发送 thinking.type=disabled，660 像素与减弱动效模式仍可键盘操作");
 
 	await openSettings();
-	await chooseOption("settings-service", "添加服务");
+	await by("settings-add-service").click();
 	await by("service-name").fill("服务乙");
 	await by("base-url").fill(b.baseUrl);
 	await by("model-id").fill(modelId);
@@ -394,10 +406,10 @@ try {
 	await fallback.click();
 	await waitState(({ model }) => model === "manual-b");
 	await catalog.locator('button[aria-label="manual-b"][aria-pressed="true"]').waitFor();
-	await chooseOption("settings-service", "服务甲");
+	await chooseService("服务甲");
 	await waitState(({ modelSettings }) => modelSettings.id === aId);
-	await catalog.getByRole("button", { name: "编辑模型：deepseek-flash", exact: true }).waitFor();
-	await chooseOption("settings-service", "服务乙");
+	await catalog.getByRole("button", { name: "模型操作：deepseek-flash", exact: true }).waitFor();
+	await chooseService("服务乙");
 	await waitState(({ modelSettings }) => modelSettings.id === serviceB.id);
 	await catalog.locator('button[aria-label="manual-b"][aria-pressed="true"]').waitFor();
 	await by("settings-close-dialog").click();

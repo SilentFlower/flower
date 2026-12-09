@@ -71,7 +71,7 @@ try {
 	await row.press("Enter");
 	await page.locator("#extension-skill-text").getByText("WEEKLY-731", { exact: false }).waitFor();
 	await page.screenshot({ path: join(output, "已安装周报技能.png") });
-	await page.locator("#extension-detail").getByRole("button", { name: "用于本次对话" }).click();
+	await page.locator("#extension-detail-actions").getByRole("button", { name: "用于本次对话" }).click();
 	await page.locator("#composer-skill").getByText("周报核对", { exact: false }).waitFor();
 	await page.locator("#prompt").fill("汇总本周进展。");
 	await page.locator("#send").click();
@@ -106,11 +106,15 @@ try {
 	await showSkills(page);
 	row = page.locator("[data-extension]").filter({ hasText: "周报核对" });
 	await row.press("Enter");
-	const detail = page.locator("#extension-detail");
-	await detail.getByRole("button", { name: "停用", exact: true }).click();
-	await detail.getByRole("button", { name: "启用", exact: true }).waitFor();
-	assert(await detail.getByRole("button", { name: "用于本次对话" }).isDisabled());
-	await detail.getByRole("button", { name: "卸载", exact: true }).click();
+	// 详情页头：启用开关即改即存，卸载在「⋯」里（设置与管理页第 4 批）。
+	const detail = page.locator("#extension-detail-actions");
+	const enabled = page.locator("#extension-detail-toggle");
+	await enabled.click();
+	// 开关先在本地翻转，保存后重绘详情；等主操作随之停用。
+	await detail.getByRole("button", { name: "用于本次对话" }).and(page.locator(":disabled")).waitFor();
+	assert.equal(await enabled.getAttribute("aria-checked"), "false");
+	await detail.getByRole("button", { name: /^更多操作/ }).click();
+	await page.locator("#extension-package-menu").getByRole("menuitem", { name: "卸载", exact: true }).click();
 	await page.locator("#confirm-apply").click();
 	await row.waitFor({ state: "detached" });
 	assert(received.filter(Boolean).length >= 2);

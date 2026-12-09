@@ -6,11 +6,14 @@ import test from "node:test";
 import { getBuiltinModel } from "@earendil-works/pi-ai/providers/all";
 import { listAvailableModels, openModelStream } from "../workbench/gateway.mjs";
 import {
+	addModels,
 	describeEffortPreset,
 	findService,
 	loadModelLibrary,
 	publicService,
 	rememberModelEffortCatalog,
+	removeModel,
+	removeService,
 	runtimeSelection,
 	selectModel,
 	setModelEffort,
@@ -114,8 +117,10 @@ test("迁移旧 Key，服务与模型各自保存能力，改变地址不复用�
 		},
 		safeStorage,
 	);
-	assert.equal(findService(edited).apiKey, undefined);
-	assert.deepEqual(publicService(findService(edited)).available, []);
+	// 从服务商列表编辑非当前服务，当前服务不变。
+	assert.equal(edited.activeId, b.id);
+	assert.equal(findService(edited, a.id).apiKey, undefined);
+	assert.deepEqual(publicService(findService(edited, a.id)).available, []);
 	assert.equal(findService(edited, b.id).apiKey, "key-beta");
 });
 
@@ -351,4 +356,106 @@ test("同一服务重启恢复已保存模型的声明，换 Key 或地址后重
 	await writeFile(path, JSON.stringify(changedOnDisk));
 	const invalidScope = await loadModelLibrary(path, safeStorage);
 	assert.deepEqual(publicService(findService(invalidScope)).available, []);
+});
+
+test("删除模型与服务时改用下一个，只剩一个时拒绝，被删服务的 Key 不再写盘", async (t) => {
+	const root = await mkdtemp(join(tmpdir(), "flower-model-remove-"));
+	t.after(() => rm(root, { recursive: true, force: true }));
+	const path = join(root, "model.json");
+	let library = updateService(empty, { name: "甲", baseUrl: "http://localhost:4101/v1", modelId: "m-1" }, safeStorage);
+	const first = findService(library);
+	library = addModels(library, first.id, ["m-2", "m-3"]);
+	library = selectModel(library, "m-2");
+	library = updateService(
+		library,
+		{ serviceId: "", name: "乙", baseUrl: "http://localhost:4102/v1", modelId: "n-1", apiKey: "key-removed" },
+		safeStorage,
+	);
+	const second = findService(library);
+	library = updateService(
+		library,
+		{ serviceId: "", name: "丙", baseUrl: "http://localhost:4103/v1", modelId: "p-1" },
+		safeStorage,
+	);
+	const third = findService(library);
+
+	// 删非当前服务的当前模型：该服务改用下一个，当前服务不变。
+	let next = removeModel(library, first.id, "m-2");
+	assert.equal(next.activeId, third.id);
+	assert.equal(findService(next, first.id).modelId, "m-3");
+	assert.deepEqual(
+		findService(next, first.id).models.map(({ id }) => id),
+		["m-1", "m-3"],
+	);
+	// 删的是最后一个时取前一个；删非当前模型不改选择。
+	next = removeModel(selectModel(library, "p-1"), first.id, "m-3");
+	assert.equal(findService(next, first.id).modelId, "m-2");
+	assert.equal(findService(removeModel(library, first.id, "m-1"), first.id).modelId, "m-2");
+	assert.throws(() => removeModel(library, third.id, "p-1"), /至少保留一个模型。/);
+	assert.throws(() => removeModel(library, "missing", "m-1"), /模型服务已变化/);
+	assert.throws(() => removeModel(library, first.id, "missing"), /模型已变化/);
+
+	// 删当前服务切到下一个；删最后一个服务时取前一个；删非当前服务不改当前。
+	assert.equal(removeService({ ...library, activeId: second.id }, second.id).activeId, third.id);
+	assert.equal(removeService(library, third.id).activeId, second.id);
+	next = removeService(library, second.id);
+	assert.equal(next.activeId, third.id);
+	assert.deepEqual(
+		next.services.map(({ name }) => name),
+		["甲", "丙"],
+	);
+	await writeModelLibrary(path, next);
+	const disk = await readFile(path, "utf8");
+	assert.ok(!disk.includes(second.encryptedKey));
+	assert.doesNotMatch(disk, /localhost:4102/);
+	assert.equal((await loadModelLibrary(path, safeStorage)).services.length, 2);
+	assert.throws(() => removeService(removeService(next, first.id), third.id), /至少保留一个模型服务。/);
+	assert.throws(() => removeService(library, "missing"), /模型服务已变化/);
+});
+
+test("批量添加模型跳过已有并去重，不改当前模型，服务原本没有模型时选第一个", () => {
+	let library = updateService(empty, { baseUrl: "http://localhost:4201/v1", modelId: "a-1" }, safeStorage);
+	const service = findService(library);
+	library = addModels(library, service.id, ["a-2", "a-1", "a-2", " a-3 "]);
+	assert.equal(findService(library).modelId, "a-1");
+	assert.deepEqual(
+		findService(library).models.map(({ id, mode }) => [id, mode]),
+		[
+			["a-1", "auto"],
+			["a-2", "auto"],
+			["a-3", "auto"],
+		],
+	);
+	assert.deepEqual(
+		publicService(findService(library)).models.map(({ context }) => context.source),
+		["fallback", "fallback", "fallback"],
+	);
+	assert.equal(addModels(library, service.id, ["a-1"]), library);
+	let blank = updateService(empty, { baseUrl: "http://localhost:4202/v1" }, safeStorage);
+	blank = addModels(blank, findService(blank).id, ["b-1", "b-2"]);
+	assert.equal(findService(blank).modelId, "b-1");
+	for (const ids of [[], Array.from({ length: 51 }, (_, index) => `c-${index}`), [""], ["a\u0000"], "a-9"])
+		assert.throws(() => addModels(library, service.id, ids), /请选择要添加的模型。/);
+	assert.throws(() => addModels(library, "missing", ["a-9"]), /模型服务已变化/);
+});
+
+test("新建服务仍成为当前，服务摘要的每个模型带上下文窗口说明", () => {
+	const known = "claude-fable-5-1";
+	let library = updateService(empty, { baseUrl: "http://localhost:4301/v1", modelId: known }, safeStorage);
+	const first = findService(library);
+	library = updateService(
+		library,
+		{ serviceId: first.id, baseUrl: first.baseUrl, modelId: "local-x", capability: { contextWindow: "8192" } },
+		safeStorage,
+	);
+	assert.equal(library.activeId, first.id);
+	assert.deepEqual(
+		publicService(findService(library)).models.map(({ id, context }) => [id, context.source]),
+		[
+			[known, "catalog"],
+			["local-x", "custom"],
+		],
+	);
+	library = updateService(library, { serviceId: "", baseUrl: "http://localhost:4302/v1", modelId: "q-1" }, safeStorage);
+	assert.notEqual(library.activeId, first.id);
 });

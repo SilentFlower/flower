@@ -337,7 +337,9 @@ try {
 	await by("prompt").focus();
 	await page.keyboard.press("Control+/");
 	await page.locator("#shortcut-dialog[open]").waitFor();
-	assert.deepEqual(await page.locator("#shortcut-dialog-list dt").allTextContents(), [
+	// 清单分「全局」「输入框」「右栏」三组（D3），全局组仍是这六项。
+	assert.deepEqual(await page.locator("#shortcut-dialog-list h3").allTextContents(), ["全局", "输入框", "右栏"]);
+	assert.deepEqual(await page.locator("#shortcut-dialog-list .shortcut-group").first().locator("dt").allTextContents(), [
 		"新建会话",
 		"折叠或展开侧栏",
 		"打开或关闭右栏",
@@ -356,7 +358,11 @@ try {
 	await by("model-dialog").waitFor();
 	await by("settings-shortcuts").click();
 	await by("shortcut-settings").waitFor();
-	assert.equal(await page.locator("#shortcut-settings-list dt").count(), 6);
+	// 设置栏目与帮助对话框用同一份清单。
+	assert.deepEqual(
+		await page.locator("#shortcut-settings-list dt").allTextContents(),
+		await page.locator("#shortcut-dialog-list dt").allTextContents(),
+	);
 	await page.screenshot({ path: join(evidence, "设置-快捷键.png") });
 	await page.keyboard.press("Control+n");
 	await until(async () => Boolean((await state()).draft), "Ctrl+N 新建会话");

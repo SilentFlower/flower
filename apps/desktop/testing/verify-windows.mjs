@@ -303,12 +303,11 @@ try {
 	assert.equal(await current.evaluate(() => globalThis.offlineRequests), 0);
 	await page.keyboard.press("Escape");
 	await unconfigured.waitFor({ state: "hidden" });
-	const initialScheme = await page.evaluate(() => {
+	await page.evaluate(() => {
 		const scheme = document.documentElement.dataset.scheme;
 		if (scheme !== (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"))
 			throw new Error("首启外观与系统不一致");
 		if (window.flowerTheme.saved.mode !== "system") throw new Error("首启应跟随系统");
-		return scheme;
 	});
 	await assert.rejects(
 		page.evaluate(() => window.flower.setTitlebarTheme("purple")),
@@ -345,37 +344,29 @@ try {
 		await page.locator(".home-avatar").first().getAttribute("src"),
 	);
 	await lightMode.click();
+	// 外观预览是迷你工作台：侧栏、提问、墨色代码块、状态标签与输入框（A1）。
 	const settingsLayout = await themeDialog.evaluate((dialog) => {
-		const layout = dialog.querySelector(".theme-layout");
-		const preview = dialog.querySelector(".theme-preview");
-		const previewCard = preview.querySelector(".composer");
-		const previewPrompt = previewCard.querySelector(".theme-preview-prompt").getBoundingClientRect();
-		const previewToolbar = previewCard.querySelector(".composer-toolbar").getBoundingClientRect();
+		const preview = dialog.querySelector(".theme-preview-workbench");
 		const swatches = Array.from(dialog.querySelectorAll(".theme-swatch"));
 		return {
 			width: dialog.getBoundingClientRect().width,
-			columns: getComputedStyle(layout).gridTemplateColumns.split(" ").length,
-			scrolls: layout.scrollHeight > layout.clientHeight,
+			overflow: dialog.scrollWidth > dialog.clientWidth,
 			paletteRows: new Set(swatches.map((button) => button.getBoundingClientRect().top)).size,
 			swatches: swatches.length,
-			previewTwoRows: previewPrompt.bottom < previewToolbar.top,
-			previewStatic: !previewCard.querySelector("button, input, [tabindex], [popovertarget]"),
-			previewBrand: preview.querySelector(".home-wordmark").textContent,
-			previewAvatar: preview.querySelector(".home-avatar").getAttribute("src"),
-			previewPrompt: previewCard.querySelector(".theme-preview-prompt").textContent,
-			previewSuggestions: preview.querySelectorAll(".theme-preview-suggestions .icon").length,
-			previewAndFooterFit:
-				preview.getBoundingClientRect().bottom <= layout.getBoundingClientRect().bottom &&
-				dialog.querySelector(".settings-actions").getBoundingClientRect().bottom <= dialog.getBoundingClientRect().bottom,
+			previewStatic: !preview.querySelector("button, input, [tabindex], [popovertarget]"),
+			previewParts: [".theme-mini-side", ".theme-mini-ask", ".theme-mini-code", ".theme-preview-input"].every((selector) =>
+				preview.querySelector(selector),
+			),
+			states: preview.querySelectorAll(".theme-preview-states .status").length,
+			previewPrompt: preview.querySelector(".theme-preview-prompt").textContent,
+			saveButtons: dialog.querySelectorAll('[type="submit"], .theme-save, .theme-cancel').length,
 		};
 	});
-	assert(settingsLayout.width > 550 && settingsLayout.columns === 2);
-	assert(!settingsLayout.scrolls && settingsLayout.previewAndFooterFit);
-	assert(settingsLayout.previewTwoRows && settingsLayout.previewStatic);
-	assert.equal(settingsLayout.previewBrand, "FLOWER");
-	assert.equal(settingsLayout.previewAvatar, "./ui/flower-avatar.webp");
+	assert(settingsLayout.width > 550 && !settingsLayout.overflow);
+	assert(settingsLayout.previewStatic && settingsLayout.previewParts);
+	assert.equal(settingsLayout.states, 3);
 	assert.equal(settingsLayout.previewPrompt, await page.locator("#prompt").getAttribute("placeholder"));
-	assert.equal(settingsLayout.previewSuggestions, 4);
+	assert.equal(settingsLayout.saveButtons, 0);
 	assert.equal(settingsLayout.swatches, 7);
 	assert.equal(settingsLayout.paletteRows, 1);
 	const blue = themeDialog.getByRole("button", { name: "深海蓝", exact: true });
@@ -393,9 +384,11 @@ try {
 		await page.locator(".desktop-chrome").evaluate((heading) => getComputedStyle(heading).backgroundColor),
 		"rgb(243, 243, 241)",
 	);
+	// 外观即改即存（S5）：切换深色后立即保存，离开页面不再回滚。
 	await darkMode.click();
-	await themeDialog.locator('input[name="title"]').fill("不保存的标题");
-	assert.equal(await page.locator("#empty-title").textContent(), "不保存的标题");
+	await themeDialog.locator(".theme-feedback").filter({ hasText: "已保存外观" }).waitFor();
+	await themeDialog.locator('input[name="title"]').fill("即改即存的标题");
+	assert.equal(await page.locator("#empty-title").textContent(), "即改即存的标题");
 	assert(await page.locator("#empty-title").isHidden());
 	assert.deepEqual(
 		await wait(() => current.evaluate(() => globalThis.lastOverlay?.symbolColor === "#ececee" && globalThis.lastOverlay)),
@@ -405,13 +398,11 @@ try {
 			symbolColor: "#ececee",
 		},
 	);
-	await themeDialog.locator(".theme-cancel").click();
 	await page.locator("#settings-close-dialog").click();
-	await page.waitForFunction((scheme) => {
-		return document.activeElement?.id === "theme-open" && document.documentElement.dataset.scheme === scheme;
-	}, initialScheme);
-	assert.equal(await page.locator("#empty-title").textContent(), "你想完成什么？");
-	assert(await page.locator("#empty-title").isHidden());
+	await page.waitForFunction(() => {
+		return document.activeElement?.id === "theme-open" && document.documentElement.dataset.scheme === "dark";
+	});
+	assert.equal(await page.evaluate(() => window.flowerTheme.saved.title), "即改即存的标题");
 	await themeButton.click();
 	await page.locator("#settings-appearance").click();
 	await darkMode.click();
@@ -428,7 +419,6 @@ try {
 	assert.equal(await themeDialog.locator(".theme-preview-heading").textContent(), titleText);
 	assert.equal(await themeDialog.locator(".theme-preview-prompt").textContent(), promptText);
 	await page.screenshot({ path: join(evidence, "主题设置-深色.png") });
-	await themeDialog.locator(".theme-save").click();
 	await page.locator("#settings-close-dialog").click();
 	await themeDialog.waitFor({ state: "hidden" });
 	assert.equal(await page.locator("#empty-title").textContent(), titleText);
@@ -709,14 +699,7 @@ try {
 	assert(
 		await themeDialog.evaluate((element) => {
 			const { width } = element.getBoundingClientRect();
-			const layout = element.querySelector(".theme-layout");
-			const footer = element.querySelector(".settings-actions");
-			return (
-				width < innerWidth &&
-				element.clientWidth === element.scrollWidth &&
-				getComputedStyle(layout).gridTemplateColumns.split(" ").length === 1 &&
-				footer.getBoundingClientRect().bottom <= element.getBoundingClientRect().bottom
-			);
+			return width < innerWidth && element.clientWidth === element.scrollWidth;
 		}),
 	);
 	await themeDialog.locator(".theme-preview").scrollIntoViewIfNeeded();
@@ -916,8 +899,7 @@ try {
 	const previousRevision = await page.evaluate(async () => (await window.flower.state()).modelRevision);
 	await openPicker(page);
 	await page.locator("#settings").click();
-	await page.locator("#settings-service").click();
-	await page.locator("#settings-service-options").getByRole("option", { name: "添加服务", exact: true }).click();
+	await page.locator("#settings-add-service").click();
 	await fillModel(page, protectedFixture, testKey);
 	await assert.rejects(
 		page.evaluate(({ alternate, previousRevision }) => window.flower.chooseModel(alternate, previousRevision), {
@@ -954,7 +936,6 @@ try {
 	await page.locator("#theme-open").click();
 	await page.locator("#settings-appearance").click();
 	await page.locator(".theme-default").click();
-	await page.locator(".theme-save").click();
 	await page.locator("#settings-close-dialog").click();
 	assert.equal(await page.locator("#empty-title").textContent(), "你想完成什么？");
 	assert.equal(await page.locator("#prompt").getAttribute("placeholder"), "描述你想完成的工作…");
@@ -983,7 +964,9 @@ try {
 	results.push("用户亲写的附件同形句及末尾换行完整保留，真实附件独立显示，重启回读一致");
 	await openPicker(page);
 	await page.locator("#settings").click();
-	await page.locator("#settings-edit-service").click();
+	// 服务商列表（M1）：编辑在当前服务商行的「⋯」里。
+	await page.locator("#model-providers .provider-row:has(.provider-current) .row-more").click();
+	await page.locator("#model-provider-menu").getByRole("menuitem", { name: "编辑", exact: true }).click();
 	assert.equal(await page.locator("#api-key").inputValue(), "");
 	await page.locator("#settings-close-dialog").click();
 	await page.locator("#prompt").fill("请读取 notes.txt 并列出 Windows 行动项");

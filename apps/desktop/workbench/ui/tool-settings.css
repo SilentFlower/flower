@@ -1,14 +1,11 @@
 /* 设置中的「MCP」「权限规则」两页与会话里的 .mcp.json 提示。沿用管理页的表面、徽标与目录行。 */
-.tool-settings-heading {
-	display: flex;
-	align-items: center;
-	justify-content: space-between;
-	gap: 12px;
-	flex-wrap: wrap;
+#mcp-settings .settings-scroll,
+#permission-settings .settings-scroll {
+	display: grid;
+	gap: 14px;
 }
-.tool-settings-heading .automation-toolbar {
-	display: flex;
-	gap: 8px;
+#mcp-workspace.is-subpage {
+	display: none;
 }
 .tool-settings-block {
 	display: grid;
@@ -34,36 +31,115 @@
 	gap: 6px;
 	min-width: 0;
 }
-/* 服务列表与扩展目录同一版式：一张底板，行间细线，状态徽标在箭头前。 */
+/* 服务列表：一张底板，行间细线。主按钮覆盖整行打开详情，状态标签与开关在行尾（C1）。 */
 #mcp-list {
 	gap: 0;
 	border: 1px solid var(--line);
-	border-radius: 12px;
+	border-radius: var(--radius-l);
 	background: var(--surface);
 	overflow: hidden;
 }
-#mcp-list .directory-row {
-	grid-template-columns: auto minmax(0, 1fr) auto auto;
-	grid-template-areas: "mark copy meta arrow";
-	border: 0;
-	border-radius: 0;
+.mcp-row {
+	position: relative;
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) auto auto auto;
+	align-items: center;
+	gap: 12px;
+	min-height: 58px;
+	padding: 8px 14px;
 }
-#mcp-list .directory-row + .directory-row {
+.mcp-row + .mcp-row {
 	border-top: 1px solid var(--line);
 }
-#mcp-list .directory-row:focus-visible {
+.mcp-row:hover {
+	background: color-mix(in srgb, var(--hover) 45%, var(--surface));
+}
+.button.mcp-row-main {
+	position: static;
+	display: grid;
+	grid-template-columns: auto minmax(0, 1fr);
+	align-items: center;
+	gap: 12px;
+	min-width: 0;
+	padding: 0;
+	text-align: start;
+}
+.mcp-row-main > * {
+	grid-area: auto;
+}
+.button.mcp-row-main:not(:disabled):hover {
+	background: transparent;
+}
+.mcp-row-main::after {
+	content: "";
+	position: absolute;
+	inset: 0;
+}
+.mcp-row-main:focus-visible {
+	outline: none;
+}
+.mcp-row:has(.mcp-row-main:focus-visible) {
+	outline: 2px solid var(--focus);
 	outline-offset: -2px;
+}
+.mcp-row .switch {
+	position: relative;
+	z-index: 1;
+}
+.mcp-row > .icon {
+	width: 14px;
+	height: 14px;
+	color: var(--muted);
 }
 #mcp-list .management-empty {
 	border: 0;
 }
-.tool-settings-modes {
-	display: flex;
-	flex-wrap: wrap;
-	gap: 6px 16px;
+#mcp-title .management-badge {
+	font-size: 12px;
+	font-weight: 500;
+	letter-spacing: normal;
+}
+#mcp-detail-actions .row-more {
+	width: 32px;
+	min-height: 32px;
+}
+/* 详情：来源、命令或网址、环境变量或请求头（只列名称）、启用各占一行（C2）。 */
+.mcp-facts {
+	display: grid;
+	grid-template-columns: max-content minmax(0, 1fr);
+	align-items: center;
+	margin: 0;
+	border-top: 1px solid var(--line);
 	font-size: 13px;
 }
-.tool-settings-modes label,
+.mcp-facts :is(dt, dd) {
+	display: flex;
+	align-items: center;
+	min-height: 42px;
+	margin: 0;
+	padding: 8px 0;
+	border-bottom: 1px solid var(--line);
+}
+.mcp-facts dt {
+	padding-inline-end: 24px;
+	color: var(--muted);
+}
+.mcp-facts dd {
+	overflow-wrap: anywhere;
+}
+.mcp-facts .mono {
+	font: 12.5px / 1.5 var(--mono);
+}
+.mcp-form {
+	display: grid;
+	gap: 14px;
+	max-width: 640px;
+}
+.mcp-form[hidden],
+#mcp-detail[hidden],
+#mcp-modes-field[hidden] {
+	display: none;
+}
 .tool-settings-check {
 	display: inline-flex;
 	align-items: center;
@@ -79,11 +155,20 @@
 	list-style: none;
 	font-size: 13px;
 }
+.tool-settings-tools {
+	gap: 0;
+	border-top: 1px solid var(--line);
+}
 .tool-settings-tools li {
 	display: flex;
 	flex-wrap: wrap;
 	align-items: baseline;
-	gap: 4px 8px;
+	gap: 2px 8px;
+	padding: 8px 0;
+	border-bottom: 1px solid var(--line);
+}
+.tool-settings-tools strong {
+	font: 600 12.5px / 1.5 var(--mono);
 }
 .tool-settings-tools .directory-caption {
 	flex-basis: 100%;
@@ -96,11 +181,98 @@
 	font-family: var(--mono);
 	overflow-wrap: anywhere;
 }
+/* 权限规则：工作区分组，组内「允许」「拒绝」两个子列表（R1）。 */
+.permission-workspace + .permission-workspace {
+	margin-top: 22px;
+}
+.permission-root {
+	min-width: 0;
+	overflow: hidden;
+	color: var(--muted);
+	font: 11.5px / 1.5 var(--mono);
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.permission-decision {
+	margin: 10px 0 4px;
+	color: var(--muted);
+	font-size: 12px;
+	font-weight: 600;
+}
+.tool-settings-rules {
+	gap: 0;
+	padding: 2px 6px;
+}
 .tool-settings-rules li {
 	display: grid;
-	grid-template-columns: max-content max-content minmax(0, 1fr) max-content;
+	grid-template-columns: 84px minmax(0, 1fr) max-content;
 	align-items: center;
-	gap: 8px;
+	gap: 10px;
+	min-height: 38px;
+	padding: 2px 6px;
+	border-radius: var(--radius);
+}
+.tool-settings-rules li:hover {
+	background: var(--hover);
+}
+.tool-settings-rules code {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.tool-settings-rules .button {
+	min-height: 28px;
+	padding: 2px 9px;
+}
+/* 添加拒绝规则：列表上方一行，窄时两行（R2）。 */
+.permission-form {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.6fr) auto;
+	align-items: end;
+	gap: 8px 10px;
+	padding: 12px;
+	border: 1px solid var(--line);
+	border-radius: var(--radius-l);
+	background: var(--surface);
+	--settings-field-height: 34px;
+}
+.permission-form[hidden] {
+	display: none;
+}
+.permission-form:has(#permission-match-field[hidden]) {
+	grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+}
+
+.permission-form-actions {
+	display: flex;
+	gap: 6px;
+}
+.permission-form .feedback {
+	grid-column: 1 / -1;
+}
+.permission-form .feedback:empty {
+	display: none;
+}
+@container (max-width: 560px) {
+	.permission-form,
+	.permission-form:has(#permission-match-field[hidden]) {
+		grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+	}
+	.permission-form-actions {
+		grid-column: 1 / -1;
+		justify-content: flex-end;
+	}
+	.mcp-row {
+		grid-template-columns: minmax(0, 1fr) auto auto;
+	}
+	.mcp-row .management-badge {
+		grid-column: 1;
+		justify-self: start;
+		margin-inline-start: 46px;
+	}
+	.mcp-row > .icon {
+		display: none;
+	}
 }
 .workspace-mcp-notice {
 	display: flex;
@@ -121,7 +293,6 @@
 :is(
 	.tool-settings-block,
 	.tool-settings-list,
-	.tool-settings-modes,
 	.workspace-mcp-notice,
 	.tool-settings-check,
 	#mcp-tool-count,
@@ -130,9 +301,9 @@
 #mcp-form [data-mcp-mode][hidden] {
 	display: none;
 }
-@media (max-width: 720px) {
+@container (max-width: 470px) {
 	.tool-settings-rules li {
-		grid-template-columns: max-content minmax(0, 1fr) max-content;
+		grid-template-columns: minmax(0, 1fr) max-content;
 	}
 	.tool-settings-rules .directory-caption {
 		display: none;
@@ -178,13 +349,44 @@
 	outline: 2px solid var(--focus);
 	outline-offset: 2px;
 }
-/* 设置中的「诊断」：版本信息为两列清单，手动代理时才显示地址输入。 */
+/* 设置中的「诊断」：版本信息为两列清单，网络代理与运行日志为设置行；手动代理时才显示地址行（D1）。 */
 .diagnostics-facts {
 	display: grid;
 	grid-template-columns: max-content minmax(0, 1fr);
 	gap: 6px 16px;
 	margin: 0;
+	padding: 10px 0;
+	border-top: 1px solid var(--line);
+	border-bottom: 1px solid var(--line);
 	font-size: 13px;
+}
+.settings-group-head .button {
+	display: inline-flex;
+	align-items: center;
+	gap: 5px;
+	min-height: 28px;
+	padding: 2px 8px;
+	font-size: 12.5px;
+}
+.settings-group-head .button .icon {
+	width: 14px;
+	height: 14px;
+}
+.diagnostics-path {
+	font-family: var(--mono);
+	font-size: 12px;
+}
+.settings-field.proxy-url-control {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+}
+.proxy-url-control input {
+	width: min(260px, 100%);
+	--settings-field-height: 32px;
+}
+#diagnostics-status:not(:empty) {
+	margin-bottom: 4px;
 }
 .diagnostics-facts dt {
 	color: var(--muted);
@@ -195,4 +397,22 @@
 }
 #proxy-url-field[hidden] {
 	display: none;
+}
+/* 添加方式分段：按文字宽度排列，不平分整行（C3）。 */
+#mcp-modes {
+	width: fit-content;
+	max-width: 100%;
+}
+#mcp-modes label {
+	flex: none;
+}
+#mcp-modes span {
+	padding-inline: 12px;
+	white-space: nowrap;
+}
+/* 添加拒绝规则：输入框与主题下拉同高，一行里上下对齐（R2）。 */
+.permission-form .button.theme-select-trigger,
+#permission-match {
+	min-height: 34px;
+	padding-block: 5px;
 }

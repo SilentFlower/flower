@@ -1,55 +1,210 @@
-.model-heading-copy {
+/* 服务商列表：每行名称与说明，当前服务商下展开它的模型（M1、M2）。 */
+#model-providers {
+	overflow: hidden;
+}
+
+#model-providers:empty {
+	display: none;
+}
+
+.provider-row {
+	display: grid;
+	grid-template-columns: auto minmax(0, 1fr) auto;
+	align-items: center;
+	gap: 10px;
+	min-height: 54px;
+	padding: 8px 8px 8px 12px;
+}
+
+.provider-row + .provider-row,
+.provider-models + .provider-row {
+	border-top: 1px solid var(--line);
+}
+
+.provider-mark {
+	display: grid;
+	place-items: center;
+	width: 30px;
+	height: 30px;
+	border: 1px solid var(--line);
+	border-radius: var(--radius-l);
+	background: var(--canvas);
+}
+
+.provider-copy {
+	display: grid;
 	min-width: 0;
 }
 
-#model-dialog[data-editor="model"] .settings-heading {
-	padding: 19px 22px 17px;
+.provider-copy strong {
+	overflow: hidden;
+	font-weight: 600;
+	text-overflow: ellipsis;
+	white-space: nowrap;
 }
 
-.model-heading-copy:has(.model-editor-identity:not([hidden])) {
-	display: grid;
-	grid-template-columns: 42px minmax(0, 1fr);
-	column-gap: 12px;
+.provider-copy span {
+	overflow: hidden;
+	color: var(--muted);
+	font: 11.5px / 1.5 var(--mono);
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.provider-end {
+	display: flex;
 	align-items: center;
+	gap: 4px;
 }
 
-.model-heading-copy:has(.model-editor-identity:not([hidden])) #model-title {
-	grid-area: 1 / 2;
+.provider-end .button:not(.row-more) {
+	min-height: 28px;
+	padding: 2px 9px;
+	font-size: 12.5px;
+}
+
+.management-badge.provider-current {
+	background: var(--accent-tint);
+	color: var(--accent);
+}
+
+.row-more {
+	display: grid;
+	place-items: center;
+	width: 30px;
+	min-height: 30px;
+	padding: 0;
+	color: var(--muted);
+}
+
+.row-more .icon {
+	width: 16px;
+	height: 16px;
+}
+
+.provider-models {
+	padding: 2px 10px 10px 52px;
+	border-top: 1px solid var(--line);
+	background: var(--canvas);
+}
+
+.provider-models-head {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	min-height: 34px;
 	color: var(--muted);
 	font-size: 12px;
-	line-height: 1.45;
-	font-weight: 500;
-	letter-spacing: normal;
 }
 
-.model-editor-identity:not([hidden]) {
-	display: contents;
+#settings-add-model {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	min-height: 28px;
+	margin-inline-start: auto;
+	padding: 2px 8px;
+	font-size: 12.5px;
 }
 
-.model-editor-identity .model-mark {
-	grid-area: 1 / 1 / span 2;
-	box-sizing: border-box;
-	width: 42px;
-	height: 42px;
-	padding: 8px;
-	border: 1px solid var(--line);
-	border-radius: 12px;
-	background: var(--wash);
+#settings-add-model .icon {
+	width: 14px;
+	height: 14px;
 }
 
-.model-editor-identity strong {
-	grid-area: 2 / 2;
-	min-width: 0;
-	color: var(--ink);
-	font-size: 18px;
-	line-height: 1.35;
-	font-weight: 650;
-	letter-spacing: -0.018em;
-	overflow-wrap: anywhere;
+#settings-model-cards {
+	display: grid;
+	gap: 1px;
+	margin: 0;
+	padding: 0;
+	list-style: none;
 }
 
-#model-dialog[data-editor="model"] .settings-scroll {
-	padding: 20px 22px 22px;
+.model-row {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) auto auto;
+	align-items: center;
+	gap: 6px;
+	border-radius: var(--radius);
+}
+
+.model-row:hover {
+	background: var(--hover);
+}
+
+/* 只有当前模型带「当前」标签，「⋯」固定在最后一列，各行对齐。 */
+.model-row .provider-current {
+	grid-column: 2;
+}
+
+.model-row .row-more {
+	grid-column: 3;
+}
+
+.button.model-row-main {
+	display: grid;
+	grid-template-columns: 18px minmax(0, 1fr) auto;
+	align-items: center;
+	gap: 10px;
+	min-height: 38px;
+	padding: 4px 6px;
+	text-align: start;
+}
+
+.button.model-row-main:not(:disabled):hover {
+	background: transparent;
+}
+
+.model-row-main .model-mark {
+	width: 18px;
+	height: 18px;
+}
+
+.model-row-name {
+	overflow: hidden;
+	font: 500 12.5px / 1.5 var(--mono);
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.model-row[aria-current="true"] .model-row-name {
+	font-weight: 700;
+}
+
+.model-row-meta {
+	color: var(--muted);
+	font-size: 12px;
+	white-space: nowrap;
+}
+
+#model-title .model-mark {
+	width: 22px;
+	height: 22px;
+}
+
+@container (max-width: 520px) {
+	.provider-models {
+		padding-inline-start: 12px;
+	}
+
+	.button.model-row-main {
+		grid-template-columns: 18px minmax(0, 1fr);
+	}
+
+	.model-row-meta {
+		grid-column: 2;
+		white-space: normal;
+	}
+}
+
+.settings-range input[type="range"] {
+	width: 160px;
+}
+
+.settings-range output {
+	min-width: 3em;
+	text-align: end;
+	font-variant-numeric: tabular-nums;
 }
 
 #model-editor:not([hidden]) {

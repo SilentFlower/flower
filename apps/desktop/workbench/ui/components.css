@@ -1039,18 +1039,44 @@ li[data-state="thought"] > .step-group[open] > summary .step-what {
 	color: var(--muted);
 }
 
-/* 快捷键清单：说明在左、按键在右，帮助对话框与设置「快捷键」栏目共用。 */
+/* 快捷键清单：「全局」「输入框」「右栏」三组，说明在左、按键在右，帮助对话框与设置「快捷键」栏目共用。 */
+.shortcut-group + .shortcut-group {
+	margin-top: 18px;
+}
+.shortcut-group h3 {
+	margin: 0 0 6px;
+	color: var(--muted);
+	font-size: 12.5px;
+	font-weight: 600;
+}
 .shortcut-list {
 	display: grid;
 	grid-template-columns: minmax(0, 1fr) auto;
 	align-items: center;
-	gap: 10px 16px;
 	margin: 0;
+	border-top: 1px solid var(--line);
+}
+.shortcut-list :is(dt, dd) {
+	min-height: 40px;
+	padding: 7px 0;
+	border-bottom: 1px solid var(--line);
+}
+.shortcut-list dt {
+	display: flex;
+	align-items: center;
 }
 .shortcut-list dd {
 	display: flex;
+	align-items: center;
+	justify-content: flex-end;
 	gap: 4px;
 	margin: 0;
+	padding-inline-start: 16px;
+}
+.shortcut-or {
+	padding-inline: 2px;
+	color: var(--muted);
+	font-size: 12px;
 }
 .shortcut-list kbd {
 	min-width: 26px;
@@ -1060,7 +1086,6 @@ li[data-state="thought"] > .step-group[open] > summary .step-what {
 	border-radius: 6px;
 	background: var(--surface);
 	color: var(--ink);
-	font: inherit;
-	font-size: 12px;
+	font: 12px / 1.4 var(--mono);
 	text-align: center;
 }

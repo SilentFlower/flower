@@ -36,27 +36,14 @@ let page;
 const cases = [];
 const by = (id) => page.locator(`#${id}`);
 const state = () => page.evaluate(() => window.flower.state());
+// 模型摘要给每个模型带上下文窗口说明（M2），与保存的记录比较时去掉这一项。
+const savedModels = async () => (await state()).modelSettings.models.map(({ context, ...entry }) => entry);
+// 模型行（M2）：点行设为当前，编辑在行尾「⋯」菜单里。
 const editButton = (model) =>
-	by("settings-model-cards").getByRole("button", { name: `编辑模型：${model}`, exact: true });
+	by("settings-model-cards").getByRole("button", { name: `模型操作：${model}`, exact: true });
 const modelButton = (model) => by("settings-model-cards").getByRole("button", { name: model, exact: true });
-
-const cardSurface = (button) =>
-	button.evaluate((node) => {
-		const card = node.closest(".catalog-model-card");
-		const style = getComputedStyle(card);
-		return {
-			background: style.backgroundColor,
-			border: style.borderTopColor,
-			buttons: [...card.querySelectorAll("button")].map((control) => {
-				const css = getComputedStyle(control);
-				return {
-					background: css.backgroundColor,
-					border: css.borderTopColor,
-					title: control.getAttribute("title"),
-				};
-			}),
-		};
-	});
+const rowBackground = (button) =>
+	button.evaluate((node) => getComputedStyle(node.closest(".model-row")).backgroundColor);
 
 async function size(width, height = 801) {
 	await app.evaluate(
@@ -108,7 +95,8 @@ async function openOverview() {
 
 async function edit(model) {
 	await editButton(model).click();
-	await by("model-editor-identity").getByText(model, { exact: true }).waitFor();
+	await by("model-row-menu").getByRole("menuitem", { name: "编辑", exact: true }).click();
+	await page.waitForFunction((id) => document.getElementById("model-title").textContent === id, model);
 	assert(await by("model-id").isHidden());
 }
 
@@ -188,11 +176,13 @@ try {
 	);
 	await boot();
 	assert.equal(remote.observations.discovery.length, 0);
-	assert.deepEqual((await state()).modelSettings.models, previous);
+	assert.deepEqual(await savedModels(), previous);
 	assert.equal((await state()).modelSettings.effort, "high");
 	await by("prompt").fill("等待模型操作后保留的草稿");
 	await openOverview();
-	assert.match(await by("settings-service").textContent(), /newapi/);
+	// 服务商列表（M1）：当前服务商带「当前」标签并展开它的模型。
+	const current = by("model-providers").locator(".provider-row:has(.provider-current)");
+	assert.match(await current.textContent(), /newapi/);
 	assert.equal(await by("model-title").evaluate((title) => getComputedStyle(title).outlineStyle), "none");
 	const overview = await by("model-dialog").boundingBox();
 	assert(
@@ -203,26 +193,12 @@ try {
 
 	const selectClaude = modelButton(claude);
 	const editClaude = editButton(claude);
-	const neutral = await cardSurface(selectClaude);
-	const pencilRest = await editClaude.evaluate((node) => getComputedStyle(node).color);
-	await selectClaude.locator(".catalog-model-name").hover();
-	const nameHover = await cardSurface(selectClaude);
-	assert.notEqual(nameHover.background, neutral.background);
-	assert.notEqual(nameHover.border, neutral.border);
-	assert.deepEqual(
-		nameHover.buttons,
-		Array.from({ length: 2 }, () => ({ background: "rgba(0, 0, 0, 0)", border: "rgba(0, 0, 0, 0)", title: null })),
-	);
-	await screenshot("浅色-悬停模型名");
-	await page.mouse.down();
-	const pressed = await cardSurface(selectClaude);
-	await page.mouse.up();
-	assert.notEqual(pressed.background, nameHover.background);
-	assert.deepEqual(pressed.buttons, nameHover.buttons);
-	await editClaude.hover();
-	assert.deepEqual(await cardSurface(editClaude), nameHover);
-	assert.notEqual(await editClaude.evaluate((node) => getComputedStyle(node).color), pencilRest);
-	await screenshot("浅色-悬停铅笔");
+	assert.match(await by("settings-model-cards").locator(".model-row", { hasText: claude }).textContent(), /推理/);
+	const neutral = await rowBackground(selectClaude);
+	await selectClaude.hover();
+	const rowHover = await rowBackground(selectClaude);
+	assert.notEqual(rowHover, neutral);
+	await screenshot("浅色-悬停模型行");
 
 	await by("settings-add-model").focus();
 	await page.keyboard.press("Tab");
@@ -231,38 +207,42 @@ try {
 			(node) => node.matches(":focus-visible") && getComputedStyle(node).outlineWidth === "2px",
 		),
 	);
-	await screenshot("键盘-模型名焦点");
+	await screenshot("键盘-模型行焦点");
 	await page.keyboard.press("Tab");
 	assert(
 		await editClaude.evaluate((node) => node.matches(":focus-visible") && getComputedStyle(node).outlineWidth === "2px"),
 	);
-	await screenshot("键盘-铅笔焦点");
+	await screenshot("键盘-更多焦点");
 	await page.emulateMedia({ forcedColors: "active" });
 	assert(await page.evaluate(() => matchMedia("(forced-colors: active)").matches));
-	await screenshot("高对比-铅笔焦点");
+	await screenshot("高对比-更多焦点");
 	await page.emulateMedia({ forcedColors: "none" });
 
 	await page.keyboard.press("Tab");
 	await page.keyboard.press("Tab");
 	assert(await editButton(deepseek).evaluate((node) => document.activeElement === node));
 	await page.keyboard.press("Enter");
+	await by("model-row-menu").getByRole("menuitem", { name: "编辑", exact: true }).waitFor();
+	await page.keyboard.press("Enter");
 	assert.equal(await by("model-id").inputValue(), deepseek);
 	assert.equal((await state()).model, claude);
 	await by("close-settings").click();
 	assert(await editButton(deepseek).evaluate((node) => document.activeElement === node));
 
-	await by("settings-service").focus();
-	await page.keyboard.press("ArrowDown");
-	const providers = by("settings-service-options");
-	await providers.waitFor();
-	const serviceOption = providers.getByRole("option", { name: "newapi", exact: true });
-	assert.equal(await serviceOption.getAttribute("aria-selected"), "true");
-	await page.keyboard.press("End");
-	await page.waitForFunction(() => document.activeElement.getAttribute("aria-label") === "添加服务");
+	// 服务商行的「⋯」可用键盘打开，Esc 关闭后焦点回到按钮。
+	const providerMore = current.locator(".row-more");
+	await providerMore.focus();
+	await page.keyboard.press("Enter");
+	const providerMenu = by("model-provider-menu");
+	await providerMenu.getByRole("menuitem", { name: "编辑", exact: true }).waitFor();
+	// 只有一个服务商时不能删除，菜单项停用并写明原因。
+	const removeService = providerMenu.getByRole("menuitem", { name: "删除服务商", exact: true });
+	assert(await removeService.isDisabled());
+	assert.equal(await removeService.getAttribute("title"), "至少保留一个模型服务。");
 	await screenshot("浅色-服务商菜单");
 	await page.keyboard.press("Escape");
-	await focusIs("settings-service");
-	assert(await providers.isHidden());
+	assert(await providerMore.evaluate((node) => document.activeElement === node));
+	assert(await providerMenu.isHidden());
 
 	await edit(claude);
 	const manual = by("model-capability").getByRole("radio", { name: "手动", exact: true });
@@ -283,10 +263,14 @@ try {
 	assert.equal(await by("model-recommendation-levels").textContent(), "低 · 中 · 高 · 很高 · 最高");
 	assert(await by("model-levels").isHidden());
 	await screenshot("浅色-编辑模型-推荐");
+	// 改过档位后按 Esc，先确认放弃未保存的修改（S5）。
 	await page.keyboard.press("Escape");
+	await by("confirm-dialog").waitFor();
+	assert.equal(await by("confirm-title").textContent(), "放弃未保存的修改？");
+	await by("confirm-apply").click();
 	await by("model-overview").waitFor();
 	assert(await editButton(claude).evaluate((button) => button === document.activeElement));
-	assert.deepEqual((await state()).modelSettings.models, previous);
+	assert.deepEqual(await savedModels(), previous);
 	await edit(deepseek);
 	await changeMode("推荐");
 	await by("model-recommendation-source").getByText("pi 本地目录", { exact: true }).waitFor();
@@ -299,15 +283,16 @@ try {
 
 	await by("settings-appearance").click();
 	await page.locator(".theme-settings").getByText("深色", { exact: true }).click();
-	await by("theme-picker").fill("#bf6c35");
-	await page.locator(".theme-save").click();
+	// 外观即改即存：十六进制输入框回车后保存（A2）。
+	await page.locator('.theme-settings [name="accent-hex"]').fill("#BF6C35");
+	await page.locator('.theme-settings [name="accent-hex"]').press("Enter");
+	await page.locator(".theme-settings .theme-feedback").filter({ hasText: "已保存外观" }).waitFor();
 	await size(660, 710);
+	await by("settings-close-dialog").click();
 	await openOverview();
 	assert(await by("model-dialog").evaluate((dialog) => dialog.scrollWidth <= dialog.clientWidth));
-	await editClaude.hover();
-	const darkPencil = await cardSurface(editClaude);
-	await selectClaude.locator(".catalog-model-name").hover();
-	assert.deepEqual(await cardSurface(selectClaude), darkPencil);
+	await selectClaude.hover();
+	const darkHover = await rowBackground(selectClaude);
 	await screenshot("深色窄窗-模型总览");
 	await edit(deepseek);
 	assert(
@@ -338,9 +323,6 @@ try {
 	await openOverview();
 	assert(await selectClaude.isDisabled());
 	assert(await editClaude.isDisabled());
-	const disabled = await cardSurface(selectClaude);
-	await editClaude.hover();
-	assert.deepEqual(await cardSurface(editClaude), disabled);
 	await closeSettings();
 	await busy.getByRole("button", { name: "取消任务", exact: true }).click();
 	await busy.and(page.locator('[data-status="cancelled"]')).waitFor();
@@ -353,7 +335,7 @@ try {
 
 	await boot();
 	assert.equal((await state()).modelSettings.effort, "high");
-	assert.deepEqual((await state()).modelSettings.models, previous);
+	assert.deepEqual(await savedModels(), previous);
 	assert.equal(await page.locator("html").getAttribute("data-scheme"), "dark");
 	await openOverview();
 	await edit(deepseek);
@@ -372,10 +354,19 @@ try {
 	await openOverview();
 	await by("settings-add-model").click();
 	await by("settings-discover").click();
-	await by("settings-models").getByRole("button", { name: deepseek, exact: true }).click();
+	// 读出的模型里，已添加的标「已添加」并停用（M4）；读取同时更新服务声明的档位。
+	const added = by("settings-models").getByRole("button", { name: `${deepseek}，已添加`, exact: true });
+	await added.waitFor();
+	assert(await added.isDisabled());
+	for (let attempt = 0; ; attempt++) {
+		if (JSON.stringify((await state()).modelSettings.available) === '["off","low"]') break;
+		assert(attempt < 100, "读取模型列表后档位未更新");
+		await page.waitForTimeout(100);
+	}
+	await by("close-settings").click();
+	await edit(deepseek);
 	await by("model-recommendation-source").getByText("服务模型列表", { exact: true }).waitFor();
 	assert.equal(await by("model-recommendation-levels").textContent(), "关闭思考 · 低");
-	assert.deepEqual((await state()).modelSettings.available, ["off", "low"]);
 	await by("close-settings").click();
 	await closeSettings();
 	await setEffort("low");
@@ -399,7 +390,11 @@ try {
 	await openOverview();
 	await by("settings-add-model").click();
 	await by("settings-discover").click();
-	await by("settings-models").getByRole("button", { name: claude, exact: true }).click();
+	await by("settings-models")
+		.getByRole("button", { name: `${claude}，已添加`, exact: true })
+		.waitFor();
+	await by("close-settings").click();
+	await edit(claude);
 	await by("model-recommendation-source").getByText("服务模型列表", { exact: true }).waitFor();
 	assert.equal(await by("model-recommendation-levels").textContent(), "低 · 最高");
 	await by("close-settings").click();
@@ -469,7 +464,7 @@ try {
 				narrow: [660, 710],
 				restartsFromConfiguredProfile: 3,
 				cases,
-				cardSurfaces: { neutral, nameHover, pressed, darkPencil },
+				rowBackgrounds: { neutral, rowHover, darkHover },
 				discoveryRequests: remote.observations.discovery.length,
 			},
 			null,
