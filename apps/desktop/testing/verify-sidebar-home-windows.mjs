@@ -270,7 +270,7 @@ try {
 	results.push(`「会话 | 工作区」为文字页签，选中项加粗、短线为强调色 ${accent}`);
 	results.push("搜索平时是一行「搜索 Ctrl K」，无边框、无底色、无筛选按钮");
 
-	// 二、首页：空工作区标签、字标字体、2×2 建议卡片只填入不发送。
+	// 二、首页：空工作区标签、字标字体、四列建议卡片只填入不发送。
 	assert(await chip().isVisible());
 	assert.equal(await chip().getAttribute("data-empty"), "");
 	assert.equal(await by("workspace-label").textContent(), "选择工作区");
@@ -285,18 +285,21 @@ try {
 	const cards = await page.locator("#home-suggestions .button").evaluateAll((nodes) =>
 		nodes.map((node) => {
 			const rect = node.getBoundingClientRect();
-			return [Math.round(rect.x), Math.round(rect.y), node.querySelector("span").textContent];
+			return [Math.round(rect.x), Math.round(rect.y), node.querySelector(".suggestion-detail").textContent];
 		}),
 	);
 	assert.equal(cards.length, 4);
-	assert.equal(cards[0][1], cards[1][1]);
-	assert(cards[1][0] > cards[0][0] && cards[2][1] > cards[0][1], JSON.stringify(cards));
+	// 1282 宽窗口下四张排成一行，从左到右。
+	assert(
+		cards.every(([x, y], index) => y === cards[0][1] && (!index || x > cards[index - 1][0])),
+		JSON.stringify(cards),
+	);
 	assert(cards.every(([, , text]) => text));
 	await page.locator("#home-suggestions .button").first().click();
 	assert.match(await by("prompt").inputValue(), /^请浏览工作区/);
 	assert.equal((await state()).sessions.length, 0);
 	await shot("首页-未选工作区");
-	results.push(`首页字标 ${brand.family.split(",")[0]}、无压缩；建议为 2×2 卡片，点击只填入`);
+	results.push(`首页字标 ${brand.family.split(",")[0]}、无压缩；建议为一行四张卡片，点击只填入`);
 
 	// 三、还没有任何工作区时发送：直接打开目录对话框；取消保留文字，选定后这条消息直接发出。
 	await by("prompt").fill("整理第三季度报表");
@@ -446,7 +449,9 @@ try {
 	await filters.waitFor({ state: "hidden" });
 	assert(await by("session-search-key").isVisible());
 	assert.equal(await by("session-search").getAttribute("placeholder"), "搜索");
-	results.push("Ctrl+K 就地变成输入框并展开筛选；状态与工作区筛选生效且标签保持选中；点会话区不清空，Esc 清空，离开后恢复为一行");
+	results.push(
+		"Ctrl+K 就地变成输入框并展开筛选；状态与工作区筛选生效且标签保持选中；点会话区不清空，Esc 清空，离开后恢复为一行",
+	);
 
 	// 九、工作区视图：同名带路径、无竖线对齐、空组新建、组头「+」、折叠计数、重启保持。
 	await menu("市场调研草案", "归档");

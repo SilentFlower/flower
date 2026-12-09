@@ -2025,22 +2025,24 @@ body:has(#write-mode-picker:popover-open) .write-mode-choice[data-mode="full"] {
 	min-height: 84px;
 	padding: 5px 0;
 }
-/* 建议为 2×2 卡片：图标、标题与一行说明，点击只填入输入框；首页编辑区窄时排成一列。 */
+/* 建议为一行四张的紧凑卡片：图标方块、标题与说明竖排，底色比输入框更淡，层级在其下；点击只填入输入框。
+   首页编辑区变窄时依次排成两列、一列。 */
 .home-suggestions {
 	display: grid;
-	grid-template-columns: repeat(2, minmax(0, 1fr));
-	gap: 8px;
+	grid-template-columns: repeat(4, minmax(0, 1fr));
+	gap: 10px;
 	margin-top: 15px;
 }
 .home-suggestions .button {
 	display: grid;
-	grid-template-columns: 16px minmax(0, 1fr);
-	align-items: start;
+	align-content: start;
 	justify-content: stretch;
-	gap: 2px 10px;
-	padding: 10px 12px;
+	justify-items: start;
+	gap: 6px;
+	padding: 12px 12px 13px;
 	border: 1px solid var(--line);
-	border-radius: var(--radius-l);
+	border-radius: 10px;
+	background: color-mix(in srgb, var(--surface) 55%, transparent);
 	color: var(--ink);
 	text-align: start;
 }
@@ -2048,23 +2050,39 @@ body:has(#write-mode-picker:popover-open) .write-mode-choice[data-mode="full"] {
 	border-color: var(--edge);
 	background: var(--surface);
 }
-.home-suggestions .icon {
-	width: 16px;
-	height: 16px;
-	margin-top: 2px;
-	color: var(--muted);
+.suggestion-icon {
+	display: grid;
+	place-items: center;
+	width: 28px;
+	height: 28px;
+	margin-bottom: 2px;
+	border-radius: 7px;
+	background: var(--wash);
+	color: var(--ink);
+}
+.home-suggestions .button:not(:disabled):is(:hover, :focus-visible) .suggestion-icon {
+	background: var(--accent-tint);
+	color: var(--accent);
+}
+.suggestion-icon .icon {
+	width: 15px;
+	height: 15px;
 }
 .home-suggestions strong {
 	font-size: 13px;
 	font-weight: 600;
 }
-.home-suggestions span {
-	grid-column: 2;
+.suggestion-detail {
 	color: var(--muted);
 	font-size: var(--text-s);
 	line-height: 1.5;
 }
-@container (max-width: 559px) {
+@container (max-width: 759px) {
+	.home-suggestions {
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+	}
+}
+@container (max-width: 459px) {
 	.home-suggestions {
 		grid-template-columns: minmax(0, 1fr);
 	}
