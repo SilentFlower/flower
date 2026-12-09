@@ -1,0 +1,3 @@
+@font-face { font-family: "JetBrains Mono"; src: url("./fonts/JetBrainsMonoNL-Regular.ttf") format("truetype"); font-weight: 400; }
+@font-face { font-family: "HarmonyOS Sans SC"; src: url("./fonts/HarmonyOS_Sans_SC.ttf") format("truetype"); font-weight: 40 900; }
+html, body, #editor { margin: 0; width: 100%; height: 100%; overflow: hidden; background: #1c1e23; }

@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; worker-src 'self'; connect-src 'self'; font-src 'self' blob: data:; style-src 'self'; img-src 'self' blob:; frame-src 'self'; base-uri 'none'; form-action 'none'">
+<link rel="stylesheet" href="./spike.css">
+<script src="./host.js" defer></script>
+</head>
+<body>
+<div class="frame">
+	<section class="panel"><header>文件 · report.js（主工作台 CSP 不变，Monaco 在独立页面里）</header><iframe class="host" id="viewer" src="./viewer.html" sandbox="allow-scripts allow-same-origin" title="源码查看"></iframe></section>
+	<section class="panel"><header>Git · 报告/项目计划.md · 工作区更改</header><iframe class="host" id="differ" src="./viewer.html#diff" sandbox="allow-scripts allow-same-origin" title="差异查看"></iframe></section>
+</div>
+</body>
+</html>

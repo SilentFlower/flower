@@ -1,0 +1,45 @@
+{
+  "id": "desktop-right-panel",
+  "name": "desktop-right-panel",
+  "title": "Desktop 右栏：文件、Git、终端、浏览器、后台任务与侧边追问",
+  "description": "",
+  "status": "completed",
+  "dev_type": null,
+  "scope": null,
+  "package": "flower-desktop",
+  "priority": "P2",
+  "creator": "silentflower",
+  "assignee": "silentflower",
+  "createdAt": "2026-12-09",
+  "completedAt": "2026-12-09",
+  "closeout": {
+    "status": "closed",
+    "closedAt": "2026-12-09T06:57:22Z",
+    "blockers": []
+  },
+  "branch": null,
+  "base_branch": "main",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [],
+  "parent": "12-08-desktop-visual-upgrade",
+  "relatedFiles": [],
+  "notes": "",
+  "meta": {},
+  "progress": {
+    "updatedAt": "2026-12-09T14:57:22+08:00",
+    "completedSteps": [
+      "样式稿选定",
+      "实现",
+      "Windows 验收",
+      "Check-All 修复与重检",
+      "Spec 更新",
+      "推送"
+    ],
+    "partialStep": null,
+    "nextStep": "用户在 b3-candidate-6 上复验真实 VS Code、IDEA 的打开方式；父任务进入下一批样式稿",
+    "notes": ""
+  }
+}

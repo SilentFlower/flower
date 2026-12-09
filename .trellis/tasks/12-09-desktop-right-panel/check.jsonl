@@ -1,0 +1,5 @@
+{"file": ".trellis/spec/flower-desktop/frontend/index.md", "reason": "Desktop 分层、[hidden] 与 display 冲突、softScroll、popover 状态、@container 版式、墨刻 token，以及新增 electron 导入与 preload 全局时要同步的假模块"}
+{"file": ".trellis/spec/flower-desktop/frontend/workbench-contracts.md", "reason": "快捷键与终端 iframe 焦点、侧边追问会话、子代理右栏原位归并、网络代理的浏览器分区等将被触及或需保持的契约"}
+{"file": ".trellis/spec/flower-desktop/frontend/windows-verification.md", "reason": "Windows 实机验收脚本的私有桌面运行、主进程替身与收尾"}
+{"file": ".trellis/tasks/12-09-desktop-right-panel/research/style-mockup.html", "reason": "用户确认的第 3 批样式稿：右栏页签、文件树、Git、终端、浏览器、任务与侧边追问的结构、文案与交互"}
+{"file": ".trellis/tasks/12-09-desktop-right-panel/research/monaco-spike/spike.js", "reason": "Monaco 在 Electron 45 独立内嵌页中的加载方式、worker 与中文文案、墨色主题的实测代码"}
