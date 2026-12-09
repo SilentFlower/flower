@@ -11,15 +11,30 @@
 		const surface = document.getElementById("native-panel-view");
 		const terminalView = element("section", "native-panel-body");
 		terminalView.setAttribute("aria-label", "终端");
-		const terminalToolbar = element("div", "native-panel-toolbar");
-		const terminalPath = element("span", "native-terminal-path");
-		const terminalStart = button("打开终端", () => void startTerminal(true), "secondary");
-		terminalStart.id = "native-terminal-start";
-		const terminalInterrupt = button("中断", () => sendInput("\x03"), "quiet");
-		terminalInterrupt.id = "native-terminal-interrupt";
-		terminalInterrupt.title = "中断当前命令 (Ctrl+C)";
+		// 工具条：左边终端路径与运行状态，右边中断、结束；退出后换成重新打开。
+		const terminalToolbar = element("div", "native-panel-toolbar panel-bar");
+		const terminalLocation = element("p", "panel-bar-location");
+		const terminalPath = element("strong", "native-terminal-path");
+		const terminalState = element("span", "native-terminal-state");
+		terminalLocation.append(icon("terminal"), terminalPath, terminalState);
+		const toolButton = (id, label, symbol, action) => {
+			const control = button("", action, "icon-button");
+			control.id = id;
+			control.title = label;
+			control.setAttribute("aria-label", label);
+			control.append(icon(symbol));
+			return control;
+		};
+		const terminalInterrupt = toolButton("native-terminal-interrupt", "中断当前命令（Ctrl+C）", "stop", () =>
+			sendInput("\x03"),
+		);
+		const terminalClose = toolButton("native-terminal-close", "结束终端", "trash", () => {
+			closeTerminal();
+			showTerminalState("ended");
+		});
+		const terminalStart = toolButton("native-terminal-start", "重新打开终端", "reset", () => void startTerminal(true));
 		terminalInterrupt.disabled = true;
-		terminalToolbar.append(terminalPath, terminalStart, terminalInterrupt);
+		terminalToolbar.append(terminalLocation, terminalInterrupt, terminalClose, terminalStart);
 		const terminalCanvas = element("div", "native-terminal-canvas");
 		terminalCanvas.id = "native-terminal";
 		const terminalHint = element("p", "native-panel-status");
@@ -29,11 +44,11 @@
 
 		const browserView = element("section", "native-panel-body");
 		browserView.setAttribute("aria-label", "浏览器");
-		const browserToolbar = element("form", "native-panel-toolbar native-browser-toolbar");
+		const browserToolbar = element("form", "native-panel-toolbar native-browser-toolbar panel-bar");
 		const browserAddress = element("input", "native-browser-address");
 		browserAddress.type = "text";
 		browserAddress.id = "native-browser-address";
-		browserAddress.placeholder = "输入网页地址";
+		browserAddress.placeholder = "输入网页地址，按回车打开";
 		browserAddress.setAttribute("aria-label", "网页地址");
 		browserAddress.autocomplete = "off";
 		browserAddress.spellcheck = false;
@@ -50,21 +65,29 @@
 		const back = navigationControl("native-browser-back", "后退", "back", "back");
 		const forward = navigationControl("native-browser-forward", "前进", "forward", "forward");
 		const reload = navigationControl("native-browser-reload", "刷新网页", "reset", "reload");
-		const go = element("button", "button secondary", "打开");
-		go.type = "submit";
-		go.id = "native-browser-go";
-		browserToolbar.append(back, forward, reload, browserAddress, go);
+		// 地址栏回车即打开，不另设按钮；加载中在工具条下显示细进度线。
+		browserToolbar.append(back, forward, reload, browserAddress);
+		const progress = element("div", "native-browser-progress");
+		progress.setAttribute("aria-hidden", "true");
 		const browserStatus = element("p", "native-panel-status");
 		browserStatus.id = "native-browser-status";
 		browserStatus.setAttribute("role", "status");
 		const viewport = element("div", "native-browser-viewport");
 		viewport.id = "native-browser-viewport";
-		viewport.append(element("p", "native-browser-empty", "输入网址后在这里查看网页。"));
-		browserView.append(browserToolbar, browserStatus, viewport);
+		// 还没有网页时，说明居中显示在网页区域里；打不开的地址也显示在这里。
+		const empty = element("div", "native-browser-empty");
+		const emptyTitle = element("strong");
+		const emptyDetail = element("span");
+		empty.append(icon("globe"), emptyTitle, emptyDetail);
+		viewport.append(empty);
+		browserView.append(browserToolbar, progress, browserStatus, viewport);
 		surface.append(terminalView, browserView);
 
 		let mode;
 		let session;
+		// 终端所属的会话：切页签、收起右栏时保留，换会话或点「结束」才关闭。
+		let terminalOwner;
+		let terminalExit;
 		let terminal;
 		let opening;
 		let terminalId;
@@ -79,15 +102,53 @@
 		const textError = (error) =>
 			error?.message?.replace(/^Error invoking remote method '[^']+': Error: /, "") || "无法完成这项操作。";
 
+		/** 终端在两种主题下都是墨色底，16 色取与代码高亮相同的深色配色。@returns {object} xterm 主题 */
 		function terminalPalette() {
 			const css = getComputedStyle(surface);
 			const sample = (name, fallback) => css.getPropertyValue(name).trim() || fallback;
+			const background = sample("--code-bg", "#1c1e23");
 			return {
-				background: sample("--surface", "#fff"),
-				foreground: sample("--ink", "#242420"),
-				cursor: sample("--ink", "#242420"),
-				selectionBackground: sample("--wash", "#b7aed8"),
+				background,
+				foreground: sample("--code-ink", "#e6e8ed"),
+				cursor: sample("--code-ink", "#e6e8ed"),
+				cursorAccent: background,
+				selectionBackground: "#3a4252",
+				scrollbarSliderBackground: "rgb(255 255 255 / 10%)",
+				scrollbarSliderHoverBackground: "rgb(255 255 255 / 18%)",
+				scrollbarSliderActiveBackground: "rgb(255 255 255 / 24%)",
+				black: background,
+				red: "#ff7b72",
+				green: "#7ee787",
+				yellow: "#e3b341",
+				blue: "#79c0ff",
+				magenta: "#d2a8ff",
+				cyan: "#76e3ea",
+				white: "#c9ccd3",
+				brightBlack: "#8b949e",
+				brightRed: "#ffa198",
+				brightGreen: "#aff5b4",
+				brightYellow: "#f2cc60",
+				brightBlue: "#a5d6ff",
+				brightMagenta: "#e2c5ff",
+				brightCyan: "#b3f0ff",
+				brightWhite: "#f0f2f5",
 			};
+		}
+
+		/** 工具条状态：运行中、已退出或已结束；提示行只在出错时出现。@param {"running"|"opening"|"exited"|"ended"} state */
+		function showTerminalState(state, code) {
+			terminalState.textContent = {
+				running: "运行中",
+				opening: "正在打开…",
+				exited: `已退出（${code}）`,
+				ended: "已结束",
+			}[state];
+			terminalState.dataset.state = state;
+			const alive = state === "running" || state === "opening";
+			terminalInterrupt.hidden = terminalClose.hidden = !alive;
+			terminalInterrupt.disabled = state !== "running";
+			terminalStart.hidden = alive;
+			terminalStart.disabled = !session?.id;
 		}
 
 		function resizeTerminal({ cols, rows }) {
@@ -98,9 +159,9 @@
 		}
 
 		function sendInput(data) {
-			if (mode !== "terminal" || !session?.id || !terminalId) return;
+			if (!terminalOwner || !terminalId) return;
 			const id = terminalId;
-			const owner = session.id;
+			const owner = terminalOwner;
 			terminalInputTail = terminalInputTail
 				.then(async () => {
 					// 粘贴大段内容时拆成有界块，保持单次输入内的字符和顺序。
@@ -117,9 +178,9 @@
 				});
 		}
 
-		function stopTerminal() {
+		function closeTerminal() {
 			if (terminalId || opening) {
-				void host.terminalClose(session?.id, terminalId).catch(() => {});
+				void host.terminalClose(terminalOwner, terminalId).catch(() => {});
 			}
 			terminalId = undefined;
 			terminalSize = undefined;
@@ -128,6 +189,8 @@
 			opening = undefined;
 			terminal?.close();
 			terminal = undefined;
+			terminalOwner = undefined;
+			terminalExit = undefined;
 			terminalCanvas.replaceChildren();
 			terminalInterrupt.disabled = true;
 			terminalStart.disabled = !session?.id;
@@ -137,10 +200,8 @@
 			if (event.type === "output") terminal?.postMessage({ type: "write", data: event.data });
 			if (event.type === "exit") {
 				terminalId = undefined;
-				terminalInterrupt.disabled = true;
-				terminalStart.disabled = false;
-				terminalStart.textContent = "重新打开";
-				feedback(terminalHint, `终端已退出（状态 ${event.exitCode}）。`);
+				terminalExit = event.exitCode;
+				showTerminalState("exited", event.exitCode);
 			}
 		}
 
@@ -148,7 +209,11 @@
 			if (opening !== attempt) return;
 			clearTimeout(attempt.timer);
 			opening = undefined;
-			terminalStart.disabled = false;
+			terminal?.close();
+			terminal = undefined;
+			terminalOwner = undefined;
+			terminalCanvas.replaceChildren();
+			showTerminalState("ended");
 			feedback(terminalHint, description, "error");
 		}
 
@@ -163,9 +228,8 @@
 				}
 				terminalId = id;
 				terminalSize = `${cols}:${rows}`;
-				terminalStart.textContent = "终端已打开";
-				terminalInterrupt.disabled = false;
-				feedback(terminalHint, "以当前系统用户运行，Ctrl+C 可中断命令。");
+				showTerminalState("running");
+				feedback(terminalHint, "");
 				for (const pending of attempt.output) {
 					if (pending.id === terminalId) processTerminal(pending);
 				}
@@ -179,6 +243,8 @@
 
 		function startTerminal(focus = false) {
 			if (!session?.id || opening || terminalId || mode !== "terminal") return;
+			// 重新打开前清掉已退出终端的画面与端口。
+			if (terminal) closeTerminal();
 			if (typeof host.terminalOpen !== "function") {
 				feedback(terminalHint, "终端组件暂不可用。", "error");
 				return;
@@ -218,8 +284,10 @@
 				if (data.type === "error") failTerminal(attempt, "终端组件暂不可用。");
 			};
 			terminalCanvas.replaceChildren(frame);
-			terminalStart.disabled = true;
-			feedback(terminalHint, "正在打开终端…");
+			terminalOwner = owner;
+			terminalExit = undefined;
+			showTerminalState("opening");
+			feedback(terminalHint, "");
 		}
 
 		function showBrowserState(next) {
@@ -229,7 +297,16 @@
 			forward.disabled = !next?.canGoForward;
 			reload.disabled = !next?.url;
 			viewport.dataset.page = String(Boolean(next?.url));
-			feedback(browserStatus, next?.error || (next?.loading ? "正在加载网页…" : ""), next?.error ? "error" : "neutral");
+			progress.dataset.loading = String(Boolean(next?.loading));
+			// 已有网页时错误显示在工具条下；还没有网页时说明居中显示在网页区域。
+			showEmpty(next?.url ? "" : next?.error);
+			feedback(browserStatus, next?.url ? next?.error || "" : "", "error");
+		}
+
+		function showEmpty(error) {
+			empty.dataset.error = String(Boolean(error));
+			emptyTitle.textContent = error ? "无法打开这个地址" : "输入网址后按回车打开";
+			emptyDetail.textContent = error || "支持 HTTP 与 HTTPS 网页，例如 localhost:5173";
 		}
 
 		async function navigateAction(action) {
@@ -249,11 +326,14 @@
 			if (mode !== "browser" || !browserAddress.value.trim()) return;
 			const owner = browserOwner;
 			addressEdited = false;
-			feedback(browserStatus, "正在加载网页…");
+			progress.dataset.loading = "true";
 			try {
 				await host.browserNavigate(owner, browserAddress.value);
 			} catch (error) {
-				if (mode === "browser" && owner === browserOwner) feedback(browserStatus, textError(error), "error");
+				if (mode !== "browser" || owner !== browserOwner) return;
+				progress.dataset.loading = "false";
+				if (browserState?.url) feedback(browserStatus, textError(error), "error");
+				else showEmpty(textError(error));
 			}
 		});
 
@@ -295,15 +375,18 @@
 				attributes: true,
 				attributeFilter: ["data-panel-dragging", "data-panel-side", "data-panel", "data-panel-size"],
 			});
+		// 应用主题写在 data-scheme 上，深浅切换时代码区底色随之变化。
 		new MutationObserver(() => {
 			terminal?.postMessage({ type: "theme", theme: terminalPalette() });
-		}).observe(document.documentElement, { attributes: true, attributeFilter: ["class", "style", "data-theme"] });
+		}).observe(document.documentElement, {
+			attributes: true,
+			attributeFilter: ["class", "style", "data-theme", "data-scheme"],
+		});
 
+		/** 收起工具视图：终端进程与画面保留，浏览器视图移开。 */
 		function hide() {
 			if (!mode) return;
-			if (mode === "terminal") stopTerminal();
 			mode = undefined;
-			session = undefined;
 			surface.hidden = true;
 			visibility();
 		}
@@ -316,6 +399,8 @@
 					refreshLayout();
 					return;
 				}
+				// 终端只属于一个会话；换了会话的终端由 close() 结束，这里兜底。
+				if (terminalOwner && terminalOwner !== selected?.id) closeTerminal();
 				hide();
 				mode = next;
 				session = selected;
@@ -325,10 +410,14 @@
 				if (mode === "terminal") {
 					terminalPath.textContent = selected?.workspace || "终端";
 					terminalPath.title = selected?.path || "";
-					terminalStart.textContent = "打开终端";
-					terminalStart.disabled = !selected?.id;
-					feedback(terminalHint, selected?.id ? "终端从当前工作区启动。" : "先选择一个工作区。");
-					if (selected?.id) void startTerminal();
+					if (!selected?.id) {
+						showTerminalState("ended");
+						feedback(terminalHint, "先选择一个工作区。");
+					} else if (terminal) {
+						// 回到已有终端：等显示后按新尺寸重新排版。
+						requestAnimationFrame(() => terminal?.postMessage({ type: "fit" }));
+						if (terminalExit !== undefined) showTerminalState("exited", terminalExit);
+					} else void startTerminal();
 				}
 				if (mode === "browser") {
 					const owner = selected?.id ?? "";
@@ -343,11 +432,16 @@
 				}
 			},
 			hide,
+			/** 结束当前终端（换会话时由面板调用）。@returns {void} */
+			close() {
+				closeTerminal();
+			},
 			refreshVisibility: visibility,
 			/** 接收当前面板的事件。@param {object} event Host 事件 @returns {void} */
 			receive(event) {
 				if (event.panel === "browser" && event.session === browserOwner) showBrowserState(event);
-				if (event.panel !== "terminal" || mode !== "terminal" || event.session !== session?.id) return;
+				// 终端隐藏期间的输出照常写入，回到终端页时内容连续。
+				if (event.panel !== "terminal" || event.session !== terminalOwner) return;
 				if (event.id === terminalId) processTerminal(event);
 				else if (opening && opening.length < openOutputLimit) {
 					opening.output.push(event);

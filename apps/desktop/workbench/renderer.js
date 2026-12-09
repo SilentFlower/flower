@@ -662,6 +662,7 @@ function confirmAction(title, detail, apply) {
 }
 const sideChat = window.createSideChat(ui, {
 	panel: workspacePanel,
+	menus: { showMenu, menuNavigation },
 	toast,
 	confirm: confirmAction,
 	apply: applyEvent,

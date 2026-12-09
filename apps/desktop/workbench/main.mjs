@@ -67,6 +67,7 @@ import {
 } from "./model-library.mjs";
 import { createNativePanelHost } from "./native-panels.mjs";
 import { normalizeProxy, proxyConfig, readProxySetting } from "./network-settings.mjs";
+import { detectEditors, editorLaunch, launchEditor, runnable, runsOnOpen } from "./open-with.mjs";
 import { createPermissionRules, normalizeRule } from "./permission-rules.mjs";
 import { commandPrefix, commandTokens, evaluatePermission, isCompoundCommand } from "./permissions.mjs";
 import { findPortableInstallation } from "./portable-update-install.mjs";
@@ -91,11 +92,13 @@ import {
 	checkRoot,
 	isWorkspacePath,
 	listWorkspaceEntries,
+	panelTextLimit,
 	previewWorkspaceFile,
 	rankWorkspaceFiles,
 	reportFiles,
 	resolveArtifact,
 	resolveMentionedPaths,
+	workspaceDirectory,
 	workspaceEntryPath,
 	workspaceFiles,
 } from "./workspace.mjs";
@@ -104,6 +107,7 @@ import {
 	gitChanges,
 	gitCommitPreview,
 	gitDifference,
+	gitRepositories,
 	trackedFiles,
 	updateGitStage,
 } from "./workspace-git.mjs";
@@ -2175,23 +2179,28 @@ export function launchWorkbench() {
 			await cleanDeleted().catch(() => {});
 		}),
 	);
-	handle("git-changes", (id) => readSelectedWorkspace(id, gitChanges));
-	handle("git-difference", (id, path, group) =>
-		readSelectedWorkspace(id, (workspace, signal) => gitDifference(workspace, path, group, signal)),
+	// repo 为工作区内的仓库目录（"" 为工作区自身），由 workspace-git.mjs 经 workspaceDirectory 校验。
+	handle("git-repositories", (id) => readSelectedWorkspace(id, gitRepositories));
+	handle("git-changes", (id, repo = "") =>
+		readSelectedWorkspace(id, (workspace, signal) => gitChanges(workspace, signal, repo)),
 	);
-	handle("git-stage", (id, path, action) =>
+	handle("git-difference", (id, path, group, repo = "") =>
+		readSelectedWorkspace(id, (workspace, signal) => gitDifference(workspace, path, group, signal, repo)),
+	);
+	handle("git-stage", (id, path, action, repo = "") =>
 		serializeTaskChange(() => {
 			requireWritableWorkbench();
-			return readSelectedWorkspace(id, (workspace, signal) => updateGitStage(workspace, path, action, signal));
+			return readSelectedWorkspace(id, (workspace, signal) => updateGitStage(workspace, path, action, signal, repo));
 		}),
 	);
-	handle("git-commit", async (id, message) => {
+	handle("git-commit", async (id, message, repo = "") => {
 		requireWritableWorkbench();
 		if (typeof message !== "string" || !message.trim() || message.length > 1000)
 			throw new Error("请输入有效的提交说明。");
 		const { signal } = workspaceSelection;
-		const preview = await readSelectedWorkspace(id, gitCommitPreview);
+		const preview = await readSelectedWorkspace(id, (workspace, current) => gitCommitPreview(workspace, current, repo));
 		const paths = preview.paths.slice(0, 8);
+		const { workspace: owner } = drafts.get(id) ?? findSession(id);
 		const { response } = await dialog.showMessageBox(window, {
 			type: "question",
 			buttons: ["提交", "取消"],
@@ -2200,6 +2209,8 @@ export function launchWorkbench() {
 			noLink: true,
 			message: `将 ${preview.total} 项暂存变更提交到 ${preview.branch}`,
 			detail: [
+				`仓库：${repo || owner.name}`,
+				"",
 				...paths,
 				...(paths.length < preview.total ? [`还有 ${preview.total - paths.length} 项`] : []),
 				"",
@@ -2211,7 +2222,7 @@ export function launchWorkbench() {
 			requireWritableWorkbench();
 			signal.throwIfAborted();
 			return readSelectedWorkspace(id, (workspace, current) =>
-				commitGitChanges(workspace, message.trim(), preview, current),
+				commitGitChanges(workspace, message.trim(), preview, current, repo),
 			);
 		});
 	});
@@ -2368,13 +2379,80 @@ export function launchWorkbench() {
 			};
 		}),
 	);
+	/**
+	 * 用编辑器、默认程序或资源管理器打开工作区内的文件或目录。
+	 * @param {string} actual 已校验的本机路径
+	 * @param {boolean} directory 是否为目录
+	 * @param {string} target "editor:<ID>"、"default" 或 "reveal"
+	 * @param {number} [line] 文件行号，只用于编辑器
+	 * @returns {Promise<void>}
+	 */
+	async function openWorkspacePath(actual, directory, target, line) {
+		if (target === "reveal") return shell.showItemInFolder(actual);
+		if (target === "default") {
+			if (runsOnOpen(actual, directory))
+				throw new Error(directory ? "这个文件夹是应用或安装包，打开会直接运行。" : "这类文件会直接运行，请用编辑器打开。");
+			// openPath 以字符串返回失败原因，成功时为空串。
+			if (await shell.openPath(actual)) throw new Error("系统无法打开这个文件。");
+			return;
+		}
+		const id = typeof target === "string" && target.startsWith("editor:") ? target.slice(7) : "";
+		// 每次重新检测：渲染层只能选本机已安装的编辑器，不能指定程序路径。
+		const editor = (await detectEditors()).find((item) => item.id === id);
+		if (!editor) throw new Error("没有找到这个编辑器。");
+		const at = Number.isInteger(line) && line >= 1 && line <= 10_000_000 ? line : undefined;
+		try {
+			await launchEditor(editorLaunch(editor, actual, { directory, line: at }));
+		} catch {
+			throw new Error(`无法启动 ${editor.name}。`);
+		}
+	}
+
+	/** 工作区内的文件或目录（"." 为工作区本身）的本机路径。 */
+	async function workspaceTarget(workspace, path) {
+		if (path === ".") return { actual: await workspaceDirectory(workspace, "."), directory: true };
+		const actual = await workspaceEntryPath(workspace, path);
+		return { actual, directory: (await lstat(actual)).isDirectory() };
+	}
+
+	// 同时给出「默认程序」停用的扩展名，渲染层据此停用菜单项；实际拦截仍在 openWorkspacePath。
+	handle("list-editors", async () => ({
+		editors: (await detectEditors()).map(({ id, name }) => ({ id, name })),
+		runnable: [...runnable],
+	}));
+	handle("open-with", (id, path, target, line) =>
+		readSelectedWorkspace(id, async (workspace) => {
+			const { actual, directory } = await workspaceTarget(workspace, path);
+			await openWorkspacePath(actual, directory, target, line);
+		}),
+	);
+	handle("copy-workspace-path", (id, path) =>
+		readSelectedWorkspace(id, async (workspace) => {
+			const { actual } = await workspaceTarget(workspace, path);
+			try {
+				await clipboard.writeText(actual);
+			} catch {
+				throw new Error("无法将路径复制到剪贴板。");
+			}
+		}),
+	);
 	handle("show-path-menu", (id, path, preview) =>
 		readSelectedWorkspace(id, async (workspace) => {
-			const actual = await workspaceEntryPath(workspace, path);
+			const { actual, directory } = await workspaceTarget(workspace, path);
+			const editors = await detectEditors();
+			const open = (target) =>
+				openWorkspacePath(actual, directory, target).catch((error) =>
+					send({ kind: "notice", session: id, tone: "error", text: error.message }),
+				);
 			// 菜单点击与关闭回调的先后因平台而异，先到者决定结果，「预览」交还渲染层在右栏打开。
 			return new Promise((resolve) => {
 				const items = [
 					...(preview === true ? [{ label: "预览", click: () => resolve("preview") }, { type: "separator" }] : []),
+					...editors.map((editor) => ({ label: `用 ${editor.name} 打开`, click: () => void open(`editor:${editor.id}`) })),
+					...(directory
+						? []
+						: [{ label: "用默认程序打开", enabled: !runsOnOpen(actual), click: () => void open("default") }]),
+					...(editors.length || !directory ? [{ type: "separator" }] : []),
 					{ label: revealLabel, click: () => shell.showItemInFolder(actual) },
 					{
 						label: "复制路径",
@@ -2415,7 +2493,7 @@ export function launchWorkbench() {
 	);
 	handle("preview-workspace-file", (id, path) =>
 		readSelectedWorkspace(id, async (workspace, signal) => ({
-			...(await previewWorkspaceFile(workspace, path, signal)),
+			...(await previewWorkspaceFile(workspace, path, signal, { textBytes: panelTextLimit })),
 			attachable: canAttachWorkspaceFile(path),
 		})),
 	);

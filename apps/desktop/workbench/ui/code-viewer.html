@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+	<meta charset="utf-8">
+	<!-- Monaco 需要内联样式与 blob 后台线程，只在这个独立页面放宽，主工作台的 CSP 不变。 -->
+	<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; worker-src 'self' blob:; font-src 'self' data:; img-src 'self' data:; base-uri 'none'; form-action 'none'">
+	<title>源码查看</title>
+	<link rel="stylesheet" href="./code-viewer.css">
+	<link rel="stylesheet" data-name="vs/editor/editor.main" href="../../node_modules/monaco-editor/min/vs/editor/editor.main.css">
+	<!-- 中文文案只设置全局变量，必须早于 AMD 加载器。 -->
+	<script src="../../node_modules/monaco-editor/min/vs/nls/lang/zh-cn.js"></script>
+	<script src="../../node_modules/monaco-editor/min/vs/loader.js"></script>
+	<script src="./code-viewer.js" defer></script>
+</head>
+<body>
+	<div id="code" class="viewer"></div>
+	<div id="diff" class="viewer" hidden></div>
+</body>
+</html>

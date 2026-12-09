@@ -14,6 +14,7 @@ import {
 	macUpdateChannel,
 } from "../workbench/desktop-update-macos.mjs";
 import { macSigningPolicy } from "./macos-signing.mjs";
+import { monacoResources, pruneMonaco } from "./monaco-runtime.mjs";
 
 const { values } = parseArgs({
 	options: {
@@ -133,6 +134,8 @@ try {
 			"es/languages/powershell.min.js",
 			"es/languages/dos.min.js",
 		],
+		// 右栏源码与差异查看页加载 AMD 压缩构建，语言包与后台线程由 pruneMonaco 裁剪和核对。
+		"monaco-editor": monacoResources,
 	};
 	// 只保留运行时加载的文件，缺失任一文件时 cp 报错，打包失败。
 	for (const [name, resources] of Object.entries(runtimeFiles)) {
@@ -144,6 +147,7 @@ try {
 			await cp(join(source, resource), join(target, resource), { recursive: true });
 		}
 	}
+	await pruneMonaco(modules, lock, join(desktop, "workbench", "ui", "code-viewer.js"));
 	const nativeCanvas = ["@napi-rs/canvas", `@napi-rs/canvas-darwin-${arch}`];
 	const sharedCanvas = Object.entries(lock.packages).some(
 		([path, pkg]) =>

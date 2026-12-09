@@ -60,12 +60,30 @@ async function rename(label, name) {
 	await by("sidebar-name").fill(name);
 	await by("sidebar-apply").click();
 }
+/** 右栏差异由独立内嵌页里的 Monaco 显示，读出差异编辑器两侧的全文。 */
+async function diffText(check, reason) {
+	const end = Date.now() + 20000;
+	do {
+		const frame = page.frames().find((item) => item.url().includes("code-viewer.html"));
+		const value = await frame
+			?.evaluate(() => {
+				const model = window.monaco?.editor.getDiffEditors()[0]?.getModel();
+				return model && { original: model.original.getValue(), modified: model.modified.getValue() };
+			})
+			.catch(() => undefined);
+		if (value && check(value)) return value;
+		await new Promise((done) => setTimeout(done, 120));
+	} while (Date.now() < end);
+	throw new Error(`等待超时：${reason}`);
+}
 async function gitPane() {
 	await by("workspace-panel-toggle").click();
 	await by("panel-git").click();
 	await exact("未暂存：项目计划.md，修改").click();
-	await page.locator(".diff-added").filter({ hasText: "周五提交初稿" }).waitFor();
-	await page.locator(".diff-removed").filter({ hasText: "周三提交初稿" }).waitFor();
+	await diffText(
+		({ original, modified }) => original.includes("周三提交初稿") && modified.includes("周五提交初稿"),
+		"工作区差异",
+	);
 }
 try {
 	await boot();
@@ -77,16 +95,15 @@ try {
 	await keepDraft("桌面项目");
 	await gitPane();
 	const width = (await by("workspace-panel").boundingBox()).width;
-	await page.locator(".diff-number").first().waitFor();
-	assert(!(await page.locator(".git-diff").textContent()).includes("diff --git"));
+	assert(await by("panel-code").isVisible());
 	assert(width >= 480 && width <= 530);
 	await page.screenshot({ scale: "css", path: join(output, "Git差异.png") });
 	await by("panel-up").click();
 	await exact("已暂存：项目计划.md，新增").click();
-	await page.locator(".diff-added").filter({ hasText: "周三提交初稿" }).waitFor();
+	await diffText(({ original, modified }) => !original && modified.includes("周三提交初稿"), "暂存区新增文件");
 	await by("panel-up").click();
-	await exact("未暂存：验收清单.txt，未跟踪").click();
-	await by("panel-content").getByText("核对交付日期。").waitFor();
+	await exact("未暂存：验收清单.txt，新增").click();
+	await diffText(({ original, modified }) => !original && modified.includes("核对交付日期。"), "未跟踪文本");
 	await by("panel-files").click();
 	await by("workspace-panel-close").click();
 	const external = join(resolve(output), "会议记录.txt");

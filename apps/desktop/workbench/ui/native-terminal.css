@@ -1,3 +1,27 @@
+/* 内置等宽字体，与回复代码块一致；中文落到 HarmonyOS Sans SC。 */
+@font-face {
+	font-family: "JetBrains Mono";
+	src: url("./fonts/JetBrainsMonoNL-Regular.ttf") format("truetype");
+	font-weight: 400;
+	font-style: normal;
+}
+@font-face {
+	font-family: "JetBrains Mono";
+	src: url("./fonts/JetBrainsMonoNL-Bold.ttf") format("truetype");
+	font-weight: 700;
+	font-style: normal;
+}
+@font-face {
+	font-family: "HarmonyOS Sans SC";
+	src: url("./fonts/HarmonyOS_Sans_SC.ttf") format("truetype");
+	font-weight: 40 900;
+	font-style: normal;
+}
+/* xterm 自带样式把视口涂成黑色，行高除不尽时最后一行下方露出一条黑边；改为透明，透出随主题设置的墨色底。 */
+.xterm .xterm-viewport {
+	background-color: transparent;
+}
+
 html,
 body,
 #terminal {

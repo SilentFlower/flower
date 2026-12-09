@@ -201,8 +201,7 @@ async function send(text, decide = async () => page.locator("#write-allow").clic
 
 async function openTasks() {
 	if (!(await page.locator("#workspace-panel").isVisible())) await page.locator("#workspace-panel-toggle").click();
-	await page.locator("#panel-more-tools").click();
-	await page.locator('#panel-tool-menu [data-panel-mode="tasks"]').click();
+	await page.locator("#panel-tasks").click();
 	await page.locator("#background-tasks").waitFor();
 }
 
@@ -284,7 +283,7 @@ try {
 	await openTasks();
 	const taskRow = page.locator(`#background-tasks [data-task="${job}"]`);
 	await taskRow.waitFor();
-	await taskRow.locator("button", { hasText: "停止" }).click();
+	await taskRow.getByRole("button", { name: /^停止命令/ }).click();
 	await until(() => !alive(server), "停止后服务进程结束", 15_000);
 	await taskRow.locator(".background-state", { hasText: "已停止" }).waitFor();
 	await page.screenshot({ path: join(evidence, "集成-后台命令.png") });

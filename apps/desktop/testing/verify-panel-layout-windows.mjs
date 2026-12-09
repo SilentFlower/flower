@@ -294,9 +294,22 @@ try {
 	const expanded = await snapshot("拖动前");
 	await by("panel-git").click();
 	await page.locator(".git-row", { hasText: "说明.txt" }).click();
-	const diff = page.locator(".git-diff");
+	// 差异显示在独立内嵌页的 Monaco 里：停靠前后同一个内嵌页，改后文本不变。
+	const diff = page.locator(".panel-code-frame");
 	await diff.waitFor();
-	const diffText = await diff.textContent();
+	const viewerText = async () => {
+		const end = Date.now() + 20000;
+		do {
+			const frame = page.frames().find((item) => item.url().includes("code-viewer.html"));
+			const text = await frame
+				?.evaluate(() => window.monaco?.editor.getDiffEditors()[0]?.getModel()?.modified.getValue())
+				.catch(() => undefined);
+			if (text) return text;
+			await new Promise((done) => setTimeout(done, 120));
+		} while (Date.now() < end);
+		throw new Error("等待超时：Monaco 差异");
+	};
+	const diffText = await viewerText();
 	assert(diffText.includes("停靠后仍显示的改动"));
 	await diff.evaluate((node) => {
 		globalThis.dockedDiff = node;
@@ -322,7 +335,7 @@ try {
 	assert.deepEqual(docked.native.bounds, expanded.native.bounds);
 	sameChat(before, docked, "拖到左侧后的聊天宽度", false);
 	assert(await diff.evaluate((node) => node === globalThis.dockedDiff));
-	assert.equal(await diff.textContent(), diffText);
+	assert.equal(await viewerText(), diffText);
 	assert.equal(await by("panel-git").getAttribute("aria-pressed"), "true");
 	assert.equal(await page.locator(".panel-drop-zone, .panel-drag-ghost").count(), 0);
 	await page.mouse.move(5, 300);
@@ -342,7 +355,7 @@ try {
 	assert(await by("workspace-panel").isVisible());
 	assert.equal((await session.snapshot("取消后")).page.side, "left");
 	assert(await diff.evaluate((node) => node === globalThis.dockedDiff));
-	assert.equal(await diff.textContent(), diffText);
+	assert.equal(await viewerText(), diffText);
 	results.scenarios.cancel = { side: "left", panelOpen: true, diffPreserved: true, blankWidth: leftBlank.width };
 
 	// 10. 点击标签与拖动调宽手柄不触发停靠。
@@ -435,12 +448,12 @@ try {
 	}
 	await place(home);
 
-	// 15. 并排布局下把面板收至最小宽度，分别验证隐藏和显示工具标签时仍可拖动。
+	// 15. 并排布局下把面板收至最小宽度（页签只留图标），在文件页与任务页分别验证仍可拖动。
 	await toggle(true);
 	await by("workspace-panel-resize").press("Home");
 	const narrowPanel = await snapshot("面板最小宽度");
 	assert.equal(narrowPanel.page.panel.width, 320);
-	assert(await by("panel-current-tool").isHidden());
+	assert.equal(await by("panel-git").getAttribute("aria-pressed"), "true");
 	const toRight = await headerDragPoint(page);
 	await page.mouse.move(toRight.x, toRight.y);
 	await page.mouse.down();
@@ -455,9 +468,8 @@ try {
 	assert.deepEqual(narrowRight.native.bounds, narrowPanel.native.bounds);
 	assert.equal(await page.locator(".panel-drop-zone, .panel-drag-ghost").count(), 0);
 
-	await by("panel-more-tools").click();
-	await page.locator('#panel-tool-menu [data-panel-mode="tasks"]').click();
-	assert(await by("panel-current-tool").isVisible());
+	await by("panel-tasks").click();
+	assert.equal(await by("panel-tasks").getAttribute("aria-pressed"), "true");
 	const toLeft = await headerDragPoint(page);
 	await page.mouse.move(toLeft.x, toLeft.y);
 	await page.mouse.down();
@@ -469,7 +481,7 @@ try {
 	assert.equal(narrowLeft.page.side, "left");
 	assert.equal(narrowLeft.page.panel.width, 320);
 	assert.deepEqual(narrowLeft.native.bounds, narrowPanel.native.bounds);
-	assert(await by("panel-current-tool").isVisible());
+	assert.equal(await by("panel-tasks").getAttribute("aria-pressed"), "true");
 	assert.equal(await page.locator(".panel-drop-zone, .panel-drag-ghost").count(), 0);
 	await toggle(false);
 	results.scenarios.minimumWidthDrag = {

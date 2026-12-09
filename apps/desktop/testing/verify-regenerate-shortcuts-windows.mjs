@@ -367,8 +367,7 @@ try {
 	await page.locator("#sessions .session-row").first().click();
 	await until(async () => (await state()).selected === session, "回到验收会话");
 	if (!(await by("workspace-panel").isVisible())) await by("workspace-panel-toggle").click();
-	await by("panel-more-tools").click();
-	await page.locator('#panel-tool-menu [data-panel-mode="terminal"]').click();
+	await by("panel-terminal").click();
 	await page.locator("#native-terminal-interrupt:not(:disabled)").waitFor({ timeout: 20000 });
 	const terminal = page.frameLocator("#native-terminal-frame").locator(".xterm-helper-textarea");
 	await terminal.focus();
@@ -377,7 +376,9 @@ try {
 	await page.keyboard.press("Control+k");
 	await setTimeout(300);
 	assert.equal(await collapsed(), terminalBefore);
-	assert(await by("session-search").isHidden());
+	// 搜索框自第 2 批起常驻：Ctrl+K 未被处理时焦点不进搜索框、筛选行不展开。
+	assert.notEqual(await page.evaluate(() => document.activeElement?.id), "session-search");
+	assert(await by("session-filters").isHidden());
 	results.push("焦点在终端时 Ctrl+B、Ctrl+K 不改变侧栏与搜索");
 
 	await writeFile(

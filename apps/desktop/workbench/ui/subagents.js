@@ -316,8 +316,10 @@ window.flowerSubagents = (() => {
 		const input = element("textarea");
 		input.rows = 2;
 		input.maxLength = 16000;
-		const submit = element("button", "button primary", "发送");
+		// 与主输入框一致的圆形发送按钮，名称随状态在「插话」「续跑」之间切换。
+		const submit = element("button", "button icon-button send");
 		submit.type = "submit";
+		submit.append(icon("up"));
 		const note = element("p", "feedback subagent-note");
 		note.setAttribute("role", "status");
 		const field = element("div", "subagent-composer-field");
@@ -360,7 +362,8 @@ window.flowerSubagents = (() => {
 			const queued = row?.status === "queued";
 			input.disabled = !row || queued || busy;
 			submit.disabled = !row || queued || busy;
-			submit.textContent = running ? "插话" : "续跑";
+			submit.title = running ? "插话" : "续跑";
+			submit.setAttribute("aria-label", submit.title);
 			input.placeholder = queued
 				? "排队中，开始运行后可以插话"
 				: running

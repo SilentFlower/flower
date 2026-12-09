@@ -1,99 +1,187 @@
 #background-tasks:not([hidden]) {
+	display: flex;
+	flex-direction: column;
 	min-height: 0;
 	height: 100%;
+}
+
+.background-body {
+	flex: 1;
+	min-height: 0;
 	overflow: auto;
-	padding: 12px 14px 20px;
+	padding: 4px 8px 20px;
 }
 
-.background-heading,
-.background-row {
+.background-note:empty {
+	display: none;
+}
+
+.background-note {
+	margin: 10px 8px;
+}
+
+/* 分组标题：「进行中」「已结束」，右侧是条数。 */
+.background-group {
 	display: flex;
-	align-items: flex-start;
-	justify-content: space-between;
-	gap: 12px;
-}
-
-.background-heading {
 	align-items: center;
-	margin-bottom: 10px;
+	gap: 6px;
+	margin: 10px 8px 4px;
+	color: var(--muted);
+	font-size: var(--text-s);
+	font-weight: 600;
 }
 
-.background-heading h3 {
-	margin: 0;
-	font-size: 15px;
+.background-group small {
+	min-width: 18px;
+	padding: 0 6px;
+	border-radius: 999px;
+	background: var(--wash);
+	font-weight: 500;
+	text-align: center;
 }
 
 .background-list {
-	padding: 0;
 	margin: 0;
+	padding: 0;
 	list-style: none;
 }
 
+/* 每行：状态位 | 主文字 | 行尾状态与操作；下面是会话 · 工作区 · 时间与一行结果。 */
 .background-row {
-	padding: 12px 0;
-	border-top: 1px solid var(--line);
-}
-
-.background-copy {
-	min-width: 0;
-	overflow-wrap: anywhere;
-}
-
-.background-copy .background-open {
-	padding: 2px 4px;
-	margin-left: -4px;
-	text-align: left;
-	height: auto;
-	white-space: normal;
-	font-weight: 650;
-	line-height: 1.4;
-}
-
-.background-copy small,
-.background-copy p,
-.background-state {
-	color: var(--muted);
-	font-size: 12px;
-}
-
-.background-copy small {
-	display: block;
-	margin-top: 3px;
-}
-
-.background-copy p {
-	margin: 5px 0 0;
-}
-
-.background-copy .background-result {
-	color: var(--ink);
-}
-
-/* 后台命令最近一行输出用等宽字体，便于看出端口与报错。 */
-.background-copy .background-output {
-	font-family: var(--mono);
-	font-size: 12px;
-	overflow-wrap: anywhere;
-}
-
-.background-actions {
-	flex-shrink: 0;
 	display: grid;
-	justify-items: end;
+	grid-template-columns: 14px minmax(0, 1fr) auto;
+	column-gap: 8px;
+	align-items: center;
+	padding: 6px 6px 7px 8px;
+	border-radius: var(--radius);
+}
+
+.background-row:is(:hover, :focus-within) {
+	background: var(--hover);
+}
+
+.background-indicator {
+	justify-self: center;
+	box-sizing: border-box;
+	width: 8px;
+	height: 8px;
+	border-radius: 50%;
+}
+
+.background-indicator[data-indicator="running"] {
+	width: 10px;
+	height: 10px;
+	border: 1.5px solid var(--accent);
+	border-right-color: transparent;
+}
+
+.background-indicator[data-indicator="waiting"] {
+	background: var(--warn);
+}
+
+.background-indicator[data-indicator="failed"] {
+	background: var(--danger);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+	.background-indicator[data-indicator="running"] {
+		animation: session-running 0.9s linear infinite;
+	}
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.background-indicator[data-indicator="running"] {
+		border-right-color: var(--accent);
+	}
+}
+
+.button.background-open,
+strong.background-open {
+	display: block;
+	min-width: 0;
+	min-height: 0;
+	margin: 0;
+	padding: 0;
+	border: 0;
+	background: transparent;
+	color: var(--ink);
+	font-size: var(--text-m);
+	font-weight: 500;
+	line-height: 1.5;
+	text-align: start;
+}
+
+.button.background-open:not(:disabled):hover {
+	background: transparent;
+	text-decoration: underline;
+	text-underline-offset: 3px;
+}
+
+.background-name {
+	display: block;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.background-kind {
+	color: var(--muted);
+	font-weight: 400;
+}
+
+.background-side {
+	display: flex;
+	align-items: center;
 	gap: 2px;
+	color: var(--muted);
+	font-size: var(--text-s);
+	white-space: nowrap;
 }
 
-.background-actions .button {
-	min-height: 24px;
-	padding: 0 6px;
-	font-size: 12px;
-}
-
-.background-row:is([data-status="running"], [data-status="waiting-approval"], [data-status="waiting-answer"])
-	.background-state {
-	color: var(--accent);
+.background-row:is([data-status="waiting-approval"], [data-status="waiting-answer"]) .background-state {
+	color: var(--warn);
 }
 
 .background-row:is([data-status="failed"], [data-status="denied"]) .background-state {
 	color: var(--danger);
+}
+
+/* 停止、取消只在悬停或键盘聚焦这一行时出现；触屏没有悬停，常驻显示。 */
+#workspace-panel .button.background-cancel {
+	width: 24px;
+	min-height: 24px;
+	opacity: 0;
+}
+
+#workspace-panel .background-row:is(:hover, :focus-within) .background-cancel {
+	opacity: 1;
+}
+
+@media (hover: none) {
+	#workspace-panel .button.background-cancel {
+		opacity: 1;
+	}
+}
+
+.background-meta,
+.background-result {
+	grid-column: 2 / 4;
+	min-width: 0;
+	margin: 0;
+	overflow: hidden;
+	color: var(--muted);
+	font-size: var(--text-s);
+	line-height: 1.5;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.background-result {
+	color: var(--ink);
+}
+
+/* 后台命令最近一行输出用等宽字体，便于看出端口与报错。 */
+.background-result.background-output {
+	font-family: var(--mono);
+	font-size: var(--text-xs);
 }

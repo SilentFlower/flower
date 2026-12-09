@@ -11,6 +11,8 @@ const binaryPreviewLimit = 16 * 1024 * 1024;
 const attachmentImageLimit = 4 * 1024 * 1024;
 const attachmentImageTypes = new Set(["image/png", "image/jpeg", "image/webp"]);
 const textLimit = 64 * 1024;
+// 右栏文本预览的读取上限；附件证据、本地扩展与写入工具仍用 textLimit。
+export const panelTextLimit = 1024 * 1024;
 const directoryLimit = 160;
 const mentionLimit = 64;
 const candidateLimit = 20;
@@ -353,6 +355,15 @@ export async function workspaceEntryPath(workspace, path) {
 	return (await locate(workspace, path, "any")).actual;
 }
 
+/** 工作区内目录的本机路径，"." 为工作区本身；拒绝越界、链接与非目录。
+ * @param workspace 会话已批准的工作区
+ * @param path 工作区相对目录
+ * @returns 实际目录路径
+ */
+export async function workspaceDirectory(workspace, path) {
+	return (await locate(workspace, path, true)).actual;
+}
+
 /** 将原生文件选择转成被批准的相对路径。
  * @param workspace 当前工作区
  * @param path Host 对话框给出的文件
@@ -538,9 +549,10 @@ export function canAttachWorkspaceFile(name) {
  * @param workspace 会话已批准的工作区
  * @param path 工作区相对文件路径
  * @param signal 会话切换时取消正在进行的读取
+ * @param options.textBytes 文本与 Markdown 的读取上限，缺省 64 KiB；右栏查看传 panelTextLimit
  * @returns 文本、Markdown、文档、表格、图片、PDF、工作簿样本或不支持的类型
  */
-export async function previewWorkspaceFile(workspace, path, signal) {
+export async function previewWorkspaceFile(workspace, path, signal, { textBytes = textLimit } = {}) {
 	signal?.throwIfAborted();
 	const { kind, mime, matches, delimiter } = workspaceFileFormat(path);
 	let preview;
@@ -555,7 +567,7 @@ export async function previewWorkspaceFile(workspace, path, signal) {
 		const { bytes, truncated } = await readBounded(workspace, path, textLimit, signal, { prefix: true });
 		preview = previewDelimitedTable(bytes, delimiter, truncated);
 	} else if (kind === "text" || kind === "markdown") {
-		const { bytes, truncated } = await readBounded(workspace, path, textLimit, signal, { prefix: true });
+		const { bytes, truncated } = await readBounded(workspace, path, textBytes, signal, { prefix: true });
 		// 截断时让解码器暂存不完整的尾字，预览只返回完整字符。
 		const content = truncated ? new StringDecoder("utf8").write(bytes) : bytes.toString("utf8");
 		preview = { kind, text: content };
@@ -632,6 +644,19 @@ export async function readAttachmentEvidence(workspace, relativePath, signal) {
  * @param signal 取消信号
  * @returns UTF-8 文本
  */
+/** 读取工作区内文件的原始字节，超过上限时返回 null（不读取）。
+ * @param workspace 会话已批准的工作区
+ * @param path 工作区相对文件路径
+ * @param max 字节上限
+ * @param signal 会话切换时取消正在进行的读取
+ * @returns 文件内容或 null
+ */
+export async function readWorkspaceBounded(workspace, path, max, signal) {
+	const { info } = await locate(workspace, path);
+	if (info.size > max) return null;
+	return (await readBounded(workspace, path, max, signal)).bytes;
+}
+
 export async function readWorkspaceText(workspace, path, signal) {
 	if (!commonTextExtensions.has(extname(path).toLowerCase())) throw new Error("该文件类型不支持文本读取");
 	const { bytes } = await readBounded(workspace, path, textLimit, signal);

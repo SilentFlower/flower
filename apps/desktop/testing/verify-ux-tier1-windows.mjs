@@ -335,15 +335,16 @@ try {
 		Object.fromEntries(
 			[...document.querySelectorAll("#workspace-panel .panel-file-row")].map((row) => [
 				row.dataset.ext || row.dataset.kind,
-				getComputedStyle(row.querySelector(".icon")).color,
+				getComputedStyle(row.querySelector(".icon:not(.panel-twisty)")).color,
 			]),
 		),
 	);
-	assert.notEqual(tones.png, tones.txt);
-	assert.notEqual(tones.xlsx, tones.txt);
+	// 文件类型图标统一为灰色线条（第 3 批 F1-A）。
+	assert.equal(tones.png, tones.txt);
+	assert.equal(tones.xlsx, tones.txt);
 	await page.screenshot({ path: join(evidence, "右栏文件.png") });
 	results.push(
-		`工作区模式下全部折叠、定位当前会话可用；三个滚动区使用自动隐藏细滚动条；右栏图标按类型着色 ${JSON.stringify(tones)}`,
+		`工作区模式下全部折叠、定位当前会话可用；三个滚动区使用自动隐藏细滚动条；右栏文件图标为单色 ${JSON.stringify(tones)}`,
 	);
 
 	step("窗口状态");

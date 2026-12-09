@@ -98,6 +98,9 @@ try {
 	await checkToggle();
 	await by("workspace-panel-toggle").click();
 	await by("panel-content").getByRole("button", { name: "选择工作区" }).click();
+	// 本脚本覆盖「逐级浏览」：文件页默认树形，先切换；树形由 verify-right-panel-windows.mjs 覆盖。
+	await by("panel-file-view").waitFor();
+	if ((await by("panel-file-view").getAttribute("aria-label")) === "改为逐级浏览") await by("panel-file-view").click();
 	await row("进入目录：周报").waitFor();
 	await checkToggle();
 	assert.equal(await by("workspace-panel-toggle").getAttribute("aria-expanded"), "true");
@@ -109,8 +112,12 @@ try {
 	await page.waitForFunction(() => document.querySelectorAll(".panel-file-row").length === 160);
 	await row("显示更多").click();
 	await page.waitForFunction(() => document.querySelectorAll(".panel-file-row").length === 167);
+	// 右栏预览按 1 MiB 读取：约 88 KiB 的 Markdown 完整显示，不再提示截断。
 	await row("预览文件：完整记录.md").click();
-	await by("panel-status").getByText("仅预览文件开头的 64 KiB。").waitFor();
+	await page.waitForFunction(
+		() => (document.querySelector("#panel-content .markdown-reply")?.textContent.length ?? 0) >= 30000,
+	);
+	assert(await by("panel-status").isHidden());
 	assert(!(await by("panel-content").textContent()).includes("�"));
 	await by("panel-up").click();
 	await by("panel-up").click();
@@ -126,12 +133,32 @@ try {
 	for (const [name, selector, expected] of [
 		["费用.csv", "td", "产品,设计"],
 		["进度.tsv", "td", "已验收"],
-		["样式.css", "pre", ".report { color: teal; }"],
-		["示例.html", "pre", "<h1>仅预览源文件</h1>"],
 		["交付说明.docx", "p", "第一阶段已完成验收。"],
 	]) {
 		await row(`预览文件：${name}`).click();
 		await by("panel-content").locator(selector).filter({ hasText: expected }).waitFor();
+		await by("panel-up").click();
+	}
+	// 源码在独立内嵌页的 Monaco 中只读显示，按扩展名选语言。
+	for (const [name, language, expected] of [
+		["样式.css", "css", ".report { color: teal; }"],
+		["示例.html", "html", "<h1>仅预览源文件</h1>"],
+	]) {
+		await row(`预览文件：${name}`).click();
+		const deadline = Date.now() + 20000;
+		let code;
+		do {
+			const frame = page.frames().find((item) => item.url().includes("code-viewer.html"));
+			code = await frame
+				?.evaluate(() => {
+					const model = window.monaco?.editor.getEditors()[0]?.getModel();
+					return model && { language: model.getLanguageId(), text: model.getValue() };
+				})
+				.catch(() => undefined);
+			if (code?.text === expected) break;
+			await new Promise((done) => setTimeout(done, 120));
+		} while (Date.now() < deadline);
+		assert.deepEqual(code, { language, text: expected });
 		await by("panel-up").click();
 	}
 	await row("预览文件：封面.png").click();

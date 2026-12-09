@@ -37,6 +37,8 @@
 
 #workspace-panel:not([hidden]) {
 	position: relative;
+	/* 尺寸查询容器：面板窄于 400px 时页签只留图标。 */
+	container: workspace-panel / inline-size;
 	grid-area: 2 / 3;
 	display: flex;
 	flex-direction: column;
@@ -53,7 +55,8 @@
 	width: 8px;
 	cursor: col-resize;
 	touch-action: none;
-	z-index: 1;
+	/* 高于随列表固定在顶部的工具条（z-index 1），面板左缘整条都能拖动。 */
+	z-index: 2;
 }
 
 #workspace-panel-resize:is(:hover, :focus-visible, [data-dragging])::after {
@@ -83,16 +86,47 @@
 	cursor: col-resize;
 }
 
-.workspace-panel-header,
-.workspace-panel-path:not([hidden]) {
+.workspace-panel-header {
 	display: flex;
 	align-items: center;
+	gap: 2px;
+	min-height: 42px;
+	padding: 4px 8px 4px 10px;
+	border-bottom: 1px solid var(--line);
 }
 
-.workspace-panel-header {
+/* 各页顶部的工具条：左边是位置，右边是本页的图标操作。 */
+.panel-bar:not([hidden]) {
+	display: flex;
+	flex: none;
+	align-items: center;
 	gap: 2px;
-	padding: 4px 8px 4px 16px;
+	min-height: 38px;
+	padding: 4px 8px 4px 12px;
 	border-bottom: 1px solid var(--line);
+	color: var(--muted);
+	font-size: var(--text-s);
+}
+.panel-bar-location {
+	flex: 1;
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	min-width: 0;
+	margin: 0;
+	overflow: hidden;
+	white-space: nowrap;
+}
+.panel-bar-location > * {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+.panel-bar-location strong {
+	flex: none;
+	max-width: 60%;
+	color: var(--ink);
+	font-weight: 600;
 }
 
 .workspace-panel-header h2 {
@@ -102,7 +136,7 @@
 }
 
 #workspace-panel .icon-button {
-	border-radius: 50%;
+	border-radius: var(--radius);
 	width: 28px;
 	min-height: 28px;
 	color: var(--muted);
@@ -110,18 +144,60 @@
 
 #workspace-panel-view {
 	min-height: 0;
-	padding: 10px 12px 18px;
+	padding: 0 0 18px;
 	overflow: auto;
 }
 
-.workspace-panel-path {
-	gap: 3px;
-	min-height: 30px;
-	margin-block-end: 5px;
-	padding-inline-start: 6px;
+/* 文件与 Git 视图为纵向排列，源码查看页占满工具条下方的剩余高度。 */
+#workspace-panel-view:not([hidden]) {
+	flex: 1;
+	display: flex;
+	flex-direction: column;
 }
 
-.workspace-panel-path strong {
+#panel-content,
+#panel-status {
+	flex: none;
+}
+
+.panel-code:not([hidden]) {
+	flex: 1;
+	display: flex;
+	min-height: 220px;
+	margin: 6px 10px 0;
+	overflow: hidden;
+	border: 1px solid var(--code-line);
+	border-radius: var(--radius);
+	background: var(--code-bg);
+}
+
+.panel-code-frame {
+	flex: 1;
+	min-width: 0;
+	border: 0;
+}
+
+/* 左右对照只在面板够宽时提供，窄面板由 Monaco 自动合并显示。 */
+@container workspace-panel (max-width: 559px) {
+	#panel-diff-layout {
+		display: none;
+	}
+}
+
+/* 文件与 Git 的工具条随列表滚动时停在顶部。 */
+.workspace-panel-path {
+	position: sticky;
+	top: 0;
+	z-index: 1;
+	background: var(--canvas);
+}
+
+#panel-content {
+	padding: 6px 10px 0;
+}
+
+/* 只有位置容器本身占满剩余宽度；其中的文件名、仓库名按内容宽度排列。 */
+.workspace-panel-path > strong {
 	flex: 1;
 	min-width: 0;
 	overflow: hidden;
@@ -184,7 +260,7 @@
 }
 
 #panel-status {
-	margin: 9px 6px;
+	margin: 9px 16px;
 	color: var(--muted);
 	font-size: 13px;
 	overflow-wrap: anywhere;
@@ -386,6 +462,7 @@
 	margin: 0;
 }
 
+/* 页签：与侧栏「会话 | 工作区」相同的文字页签，选中加粗、下方强调色短线。 */
 .panel-tabs {
 	flex: 1;
 	display: flex;
@@ -394,94 +471,68 @@
 	min-width: 0;
 }
 .panel-tabs .button {
-	display: flex;
+	position: relative;
+	display: inline-flex;
+	flex: none;
 	align-items: center;
-	gap: 6px;
-	border-radius: 6px;
-	min-height: 29px;
-	padding: 3px 9px;
-	font-size: 12px;
+	justify-content: center;
+	min-height: 32px;
+	padding: 0 6px;
+	border-radius: var(--radius-s);
 	color: var(--muted);
+	font-size: var(--text-m);
+	white-space: nowrap;
 }
-#panel-tool-menu [hidden] {
+.panel-tabs .button:not(:disabled):hover {
+	background: transparent;
+	color: var(--ink);
+}
+.panel-tabs .button .icon {
 	display: none;
-}
-
-#panel-tool-menu .button {
-	min-height: 31px;
-	gap: 8px;
-	border-radius: 7px;
-}
-
-#panel-tool-menu .button > .icon {
 	width: 15px;
 	height: 15px;
-	color: var(--muted);
-}
-
-#panel-tool-menu .button[aria-checked="true"] {
-	background: var(--wash);
-	color: var(--ink);
-	font-weight: 650;
-}
-
-#panel-tool-menu .button[aria-checked="true"]::after {
-	content: "";
-	width: 9px;
-	height: 5px;
-	margin-inline-start: auto;
-	border-inline-start: 1.5px solid var(--accent);
-	border-block-end: 1.5px solid var(--accent);
-	transform: rotate(-45deg) translateY(-2px);
-}
-
-.git-operation-row {
-	display: flex;
-	align-items: center;
-	gap: 4px;
-}
-
-.git-operation-row :where(.git-row) {
-	flex: 1;
-	min-width: 0;
-	width: auto;
-}
-
-.git-operation-row .git-operation,
-.git-commit-open {
-	flex-shrink: 0;
-	min-height: 25px;
-	padding: 0 6px;
-	font-size: 12px;
 }
 .panel-tabs .button[aria-pressed="true"] {
-	background: var(--wash);
 	color: var(--ink);
 	font-weight: 600;
 }
+.panel-tabs .button[aria-pressed="true"]::after {
+	content: "";
+	position: absolute;
+	inset-inline-start: 50%;
+	inset-block-end: 2px;
+	width: 14px;
+	height: 2px;
+	margin-inline-start: -7px;
+	border-radius: 1px;
+	background: var(--accent);
+}
+@container workspace-panel (max-width: 399px) {
+	.panel-tabs .button {
+		width: 30px;
+		padding: 0;
+	}
+	.panel-tabs .button .icon {
+		display: block;
+	}
+	.panel-tabs .button span {
+		display: none;
+	}
+}
+
 /* 上面的 display 会盖过 hidden 属性，没有当前会话时须显式隐藏侧边追问标签。 */
 .panel-tabs .button[hidden] {
 	display: none;
-}
-.panel-tabs .icon {
-	width: 14px;
-	height: 14px;
-}
-.workspace-panel-header {
-	padding: 7px 10px;
-}
-#workspace-panel-view {
-	padding: 9px 14px 18px;
-}
-.workspace-panel-path {
-	padding-bottom: 7px;
-	border-bottom: 1px solid var(--line);
-	margin-bottom: 7px;
 }
 #panel-location {
 	display: flex;
 	align-items: center;
 	gap: 5px;
+}
+#panel-location > :is(strong, span) {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
 }
 #panel-location .crumb,
 #panel-location .crumb-link {
@@ -500,13 +551,9 @@
 	color: var(--muted);
 	font-weight: normal;
 }
-/* 文件类型与 Git 状态的识别色，深色模式提高明度。 */
+/* Git 状态的识别色（修改、重命名），深色模式提高明度。 */
 #workspace-panel {
-	--tone-folder: light-dark(#a88143, #d4ad6e);
-	--tone-pdf: light-dark(#c4473c, #ee7d72);
 	--tone-word: light-dark(#2f6bc9, #7ea8ef);
-	--tone-image: light-dark(#8656c2, #b998e6);
-	--tone-code: light-dark(#14857a, #52bfb2);
 	--tone-modified: light-dark(#b57417, #e2b25b);
 }
 .panel-file-list li {
@@ -516,49 +563,71 @@
 .panel-file-list li:is(:hover, :focus-within) {
 	background: var(--wash);
 }
+/* 文件类型图标统一为灰色线条，文件夹为实心灰。 */
 .panel-file-row[data-kind="folder"] {
 	font-weight: 500;
 }
-.panel-file-row[data-kind="folder"] .icon:first-child {
-	color: var(--tone-folder);
-	fill: color-mix(in srgb, currentColor 16%, transparent);
-}
-.panel-file-row[data-kind="table"] .icon {
-	color: var(--good);
-}
-.panel-file-row[data-kind="report"] .icon {
-	color: color-mix(in srgb, var(--accent) 55%, var(--muted));
-}
-.panel-file-row[data-ext="pdf"] .icon {
-	color: var(--tone-pdf);
-}
-.panel-file-row[data-ext="docx"] .icon {
-	color: var(--tone-word);
-}
-.panel-file-row[data-kind="image"] .icon {
-	color: var(--tone-image);
-}
-.panel-file-row[data-kind="code"] .icon {
-	color: var(--tone-code);
+.panel-file-row[data-kind="folder"] > .icon:not(.panel-twisty, .panel-enter) {
+	fill: color-mix(in srgb, var(--muted) 28%, transparent);
 }
 .panel-file-row .panel-enter {
 	color: var(--muted);
 	opacity: 0.7;
 }
+/* 树形：按层级缩进，目录前是可旋转的箭头，文件在同一位置留空。 */
+.panel-tree .button.panel-file-row {
+	gap: 6px;
+	padding-inline-start: calc(4px + var(--depth, 0) * 16px);
+}
+.panel-tree .panel-twisty {
+	flex: none;
+	width: 12px;
+	height: 12px;
+	color: var(--muted);
+	opacity: 0.75;
+	rotate: -90deg;
+	transition: rotate 0.12s ease;
+}
+.panel-tree span.panel-twisty {
+	display: block;
+}
+.panel-tree .panel-file-row[aria-expanded="true"] .panel-twisty {
+	rotate: 0deg;
+}
+.panel-tree .panel-file-row > .icon:not(.panel-twisty) {
+	margin-inline-end: 3px;
+}
+.panel-tree-note {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	min-height: 28px;
+	padding-inline-start: calc(26px + var(--depth, 0) * 16px);
+	color: var(--muted);
+	font-size: var(--text-s);
+}
+.panel-tree-note .button {
+	min-height: 24px;
+	padding: 0 6px;
+	font-size: var(--text-s);
+}
+.panel-tree-note .button.panel-more {
+	width: auto;
+	margin: 0;
+}
 @media (prefers-reduced-motion: reduce) {
-	.panel-file-list li {
+	.panel-file-list li,
+	.panel-tree .panel-twisty {
 		transition: none;
 	}
 }
+/* 文档预览直接排在面板里，不再套一层卡片。 */
 #panel-content > :is(.markdown-reply, .panel-prose, .panel-document) {
-	margin: 12px auto;
+	margin: 8px auto;
 	max-width: 76ch;
-	padding: clamp(12px, 1.8vw, 28px);
+	padding: 4px 10px;
 	line-height: 1.8;
-	font-size: 14px;
-	border: 1px solid var(--line);
-	border-radius: 8px;
-	background: var(--surface);
+	font-size: var(--text-l);
 }
 .panel-prose {
 	font-family: var(--body);
@@ -570,8 +639,7 @@
 #panel-content .markdown-reply h2 {
 	font-size: 17px;
 }
-#panel-content .panel-text:not(.panel-prose),
-.git-diff {
+#panel-content .panel-text:not(.panel-prose) {
 	padding: 12px;
 	background: var(--wash);
 	border-radius: 6px;
@@ -581,34 +649,101 @@
 #workspace-panel {
 	background: var(--canvas);
 }
-.git-branch,
-.git-row,
+/* Git：工具条左侧为仓库切换、分支与领先落后；页顶提交框；每行一行完整路径，悬停出现暂存按钮。 */
+.button.git-repo {
+	display: inline-flex;
+	flex: 0 1 auto;
+	align-items: center;
+	gap: 6px;
+	min-width: 0;
+	min-height: 26px;
+	margin-inline-start: -6px;
+	padding: 0 6px;
+	border-radius: var(--radius);
+	color: var(--muted);
+	font-size: var(--text-s);
+}
+.button.git-repo:disabled {
+	opacity: 1;
+	cursor: default;
+}
+.button.git-repo .icon {
+	flex: none;
+	width: 14px;
+	height: 14px;
+}
+.button.git-repo strong {
+	min-width: 0;
+	overflow: hidden;
+	color: var(--ink);
+	font-weight: 600;
+	text-overflow: ellipsis;
+}
+.git-branch-name {
+	flex: none;
+	max-width: 12em;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+.git-sync,
+.git-total {
+	flex: none;
+}
+.git-sync {
+	color: var(--warn);
+}
+.git-total::before {
+	content: "· ";
+}
+.git-commit {
+	display: grid;
+	gap: 6px;
+	padding: 4px 0 6px;
+}
+.git-commit textarea {
+	box-sizing: border-box;
+	width: 100%;
+	min-height: 54px;
+	max-height: 160px;
+	padding: 7px 9px;
+	border: 1px solid var(--line);
+	border-radius: var(--radius);
+	background: var(--surface);
+	color: var(--ink);
+	font: inherit;
+	font-size: var(--text-m);
+	line-height: 1.5;
+	resize: vertical;
+}
+.git-commit textarea:focus-visible {
+	outline: 2px solid var(--focus);
+	outline-offset: -1px;
+}
+.git-commit-row {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+}
+.git-commit-note {
+	flex: 1;
+	min-width: 0;
+	margin: 0;
+	color: var(--muted);
+	font-size: var(--text-s);
+}
+.git-commit-row .button.primary {
+	flex: none;
+	min-height: 28px;
+	padding: 0 14px;
+}
 .git-group {
 	display: flex;
 	align-items: center;
-	gap: 9px;
-}
-.git-branch {
-	width: fit-content;
-	max-width: 100%;
-	margin: 4px 6px;
-	padding: 4px 10px 4px 8px;
-	border: 1px solid var(--line);
-	border-radius: 999px;
-	background: var(--surface);
-	font-size: 12px;
-	overflow-wrap: anywhere;
-}
-.git-branch .icon {
-	width: 14px;
-	height: 14px;
-	color: var(--accent);
-}
-.git-group {
-	margin: 16px 8px 6px;
-	font-size: 12px;
-	font-weight: 600;
+	gap: 6px;
+	margin: 12px 8px 4px;
 	color: var(--muted);
+	font-size: var(--text-s);
+	font-weight: 600;
 }
 .git-group small {
 	min-width: 18px;
@@ -618,31 +753,63 @@
 	font-weight: 500;
 	text-align: center;
 }
-.button.git-row {
-	width: 100%;
-	padding: 5px 8px;
-	border-radius: 6px;
-	text-align: start;
-	min-height: 32px;
-	font-size: 13px;
+.git-operation-row {
+	display: flex;
+	align-items: center;
+	gap: 2px;
+	border-radius: var(--radius);
 }
-.git-row .icon {
+.git-operation-row:is(:hover, :focus-within) {
+	background: var(--hover);
+}
+.button.git-row {
+	display: flex;
+	flex: 1;
+	align-items: center;
+	gap: 8px;
+	min-width: 0;
+	min-height: 30px;
+	padding: 0 6px 0 8px;
+	border-radius: var(--radius);
+	background: transparent;
+	font-size: var(--text-m);
+	text-align: start;
+}
+.git-operation-row .button.git-row:not(:disabled):hover {
+	background: transparent;
+}
+.git-row > .icon {
+	flex: none;
 	width: 15px;
 	height: 15px;
-	flex: none;
-	color: var(--muted);
+	color: var(--git-tone);
 }
-.git-name,
-.git-parent {
+.git-path {
+	display: flex;
+	flex: 1;
+	min-width: 0;
 	overflow: hidden;
-	text-overflow: ellipsis;
 	white-space: nowrap;
 }
-.git-parent {
+.git-dir {
+	flex: 0 100 auto;
+	min-width: 0;
+	overflow: hidden;
 	color: var(--muted);
-	font-size: 11px;
+	direction: rtl;
+	text-overflow: ellipsis;
 }
-/* 状态标签：修改为琥珀色，新增与未跟踪为绿色，删除为红色，重命名为蓝色。 */
+.git-name {
+	flex: 0 1 auto;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+.git-row[data-code="D"] .git-name {
+	color: var(--muted);
+	text-decoration: line-through;
+}
+/* 状态文字：修改为琥珀色，新增为绿色，删除与冲突为红色，类型变化为蓝色。 */
 .git-row {
 	--git-tone: var(--muted);
 }
@@ -652,96 +819,83 @@
 .git-row:is([data-code="?"], [data-code="A"]) {
 	--git-tone: var(--good);
 }
-.git-row[data-code="D"] {
+.git-row:is([data-code="D"], [data-code="U"]) {
 	--git-tone: var(--danger);
 }
-.git-row[data-code="R"] {
+.git-row[data-code="T"] {
 	--git-tone: var(--tone-word);
-}
-.git-row .icon {
-	color: var(--git-tone);
 }
 .git-state {
 	flex: none;
-	min-width: 20px;
-	margin-left: auto;
-	padding: 1px 5px;
-	border-radius: 5px;
-	background: color-mix(in srgb, var(--git-tone) 15%, transparent);
+	padding: 0 6px;
+	border-radius: var(--radius-s);
+	background: color-mix(in srgb, var(--git-tone) 14%, transparent);
 	color: var(--git-tone);
-	font: 700 11px / 16px var(--mono);
+	font-size: var(--text-xs);
+	line-height: 18px;
+}
+#workspace-panel .button.git-stage {
+	width: 26px;
+	min-height: 26px;
+	opacity: 0;
+}
+#workspace-panel .git-operation-row:is(:hover, :focus-within) .git-stage {
+	opacity: 1;
+}
+@media (hover: none) {
+	#workspace-panel .button.git-stage {
+		opacity: 1;
+	}
+}
+.git-repo-row > .icon:first-child {
+	color: var(--muted);
+}
+.git-repo-kind {
+	flex: none;
+	padding: 0 5px;
+	border: 1px solid var(--line);
+	border-radius: var(--radius-s);
+	color: var(--muted);
+	font-size: var(--text-xs);
+	line-height: 17px;
+}
+.git-repo-changes {
+	flex: none;
+	color: var(--warn);
+	font-size: var(--text-s);
+}
+#git-repo-menu .button {
+	gap: 8px;
+	min-height: 40px;
+}
+#git-repo-menu .button > .icon {
+	flex: none;
+	width: 15px;
+	height: 15px;
+	color: var(--muted);
+}
+.git-repo-option {
+	flex: 1;
+	display: grid;
+	min-width: 0;
+	line-height: 1.35;
+	text-align: start;
+}
+.git-repo-option small {
+	color: var(--muted);
+	font-size: var(--text-xs);
+}
+.git-repo-count {
+	min-width: 18px;
+	padding: 0 6px;
+	border-radius: 999px;
+	background: var(--wash);
+	color: var(--muted);
+	font-size: var(--text-xs);
 	text-align: center;
 }
-.git-row[data-code="D"] .git-name {
-	color: var(--muted);
-	text-decoration: line-through;
-}
-.diff-caption {
-	margin: 16px 2px 8px;
-	font-size: 12px;
+#git-repo-menu .button[aria-checked="true"] {
 	font-weight: 600;
-	color: var(--muted);
-}
-.git-diff {
-	margin: 0;
-	padding: 0;
-	overflow: auto;
-	border: 1px solid var(--line);
-	background: var(--surface);
-}
-.git-diff > div {
-	min-width: 100%;
-	width: max-content;
-}
-.git-diff :is(.diff-added, .diff-removed, .diff-context) {
-	display: grid;
-	grid-template-columns: 3ch 3ch 2ch auto;
-	gap: 4px;
-	padding: 0 8px;
-}
-.git-diff code {
-	font: inherit;
-	white-space: pre;
-}
-.diff-number,
-.diff-sign {
-	color: var(--muted);
-	user-select: none;
-	text-align: end;
-	font-size: 11px;
-}
-/* 行号栏用底色与正文分开，增删行左侧加色条，便于快速扫读。 */
-.git-diff :is(.diff-added, .diff-removed, .diff-context) {
-	box-shadow: inset 3px 0 transparent;
-}
-.git-diff .diff-number {
-	padding-inline-end: 4px;
-	background: color-mix(in srgb, var(--wash) 70%, transparent);
-}
-.diff-added {
-	background: color-mix(in srgb, var(--good) 12%, transparent);
-}
-.git-diff .diff-added {
-	box-shadow: inset 3px 0 var(--good);
-}
-.diff-added .diff-sign {
-	color: var(--good);
-}
-.diff-removed {
-	background: color-mix(in srgb, var(--danger) 11%, transparent);
-}
-.git-diff .diff-removed {
-	box-shadow: inset 3px 0 var(--danger);
-}
-.diff-removed .diff-sign {
-	color: var(--danger);
-}
-.diff-hunk {
-	padding: 5px 12px;
-	border-block: 1px solid var(--line);
-	font: 12px var(--body);
-	color: color-mix(in srgb, var(--accent) 60%, var(--muted));
-	background: color-mix(in srgb, var(--accent) 6%, var(--wash));
 }
 
 /* 面板停靠：左侧时交换面板与聊天区的网格列，窄窗抽屉从左缘展开。 */
@@ -881,19 +1035,16 @@
 	flex-direction: column;
 	min-height: 0;
 }
-.side-chat-head {
-	display: flex;
-	align-items: center;
-	gap: 4px;
-	padding: 8px 10px 8px 16px;
-	border-bottom: 1px solid var(--line);
-}
 #side-chat-reference {
 	flex: 1;
 	min-width: 0;
 	margin: 0;
-	color: var(--muted);
-	font-size: 12px;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+#side-chat-menu .danger-item {
+	color: var(--danger);
 }
 .side-chat-scroll {
 	flex: 1;
@@ -928,10 +1079,89 @@
 	margin-inline-start: auto;
 	width: 32px;
 	min-height: 32px;
-	background: var(--accent);
-	color: var(--on-accent);
 }
-#workspace-panel #side-chat-send:disabled {
-	background: var(--wash);
+/* 面板内图标按钮是方角，发送按钮与主输入框一致保持圆形。 */
+#workspace-panel .button.send {
+	border-radius: 50%;
+}
+
+/* 打开方式：主按钮用上次所选的方式，右侧箭头选其他方式；窄面板只留图标。 */
+.panel-open-with:not([hidden]) {
+	display: inline-flex;
+	flex: none;
+	align-items: stretch;
+	height: 26px;
+	margin-inline: 4px 2px;
+	overflow: hidden;
+	border: 1px solid var(--line);
+	border-radius: var(--radius);
+}
+.panel-open-with .button {
+	min-height: 24px;
+	border-radius: 0;
 	color: var(--muted);
+	font-size: var(--text-s);
+}
+.panel-open-with .button:not(:disabled):hover {
+	color: var(--ink);
+}
+#panel-open-with {
+	display: inline-flex;
+	align-items: center;
+	gap: 5px;
+	max-width: 140px;
+	padding: 0 8px;
+	white-space: nowrap;
+}
+#panel-open-with .icon {
+	flex: none;
+	width: 13px;
+	height: 13px;
+}
+#panel-open-with-label {
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+#workspace-panel #panel-open-with-more {
+	width: 22px;
+	min-height: 24px;
+	border-radius: 0;
+	border-inline-start: 1px solid var(--line);
+}
+#panel-open-with-more .icon {
+	width: 12px;
+	height: 12px;
+}
+@container workspace-panel (max-width: 399px) {
+	#panel-open-with-label {
+		display: none;
+	}
+}
+#panel-open-with-menu hr {
+	margin: 4px 2px;
+	border: 0;
+	border-block-start: 1px solid var(--line);
+}
+#panel-open-with-menu .button {
+	gap: 8px;
+}
+#panel-open-with-menu .button .icon {
+	width: 15px;
+	height: 15px;
+	color: var(--muted);
+}
+#panel-open-with-menu .button[aria-checked="true"]::after {
+	content: "";
+	width: 9px;
+	height: 5px;
+	margin-inline-start: auto;
+	border-inline-start: 1.5px solid var(--accent);
+	border-block-end: 1.5px solid var(--accent);
+	transform: rotate(-45deg) translateY(-2px);
+}
+.button.panel-status-action {
+	min-height: 22px;
+	padding: 0 6px;
+	font-size: var(--text-s);
+	vertical-align: baseline;
 }

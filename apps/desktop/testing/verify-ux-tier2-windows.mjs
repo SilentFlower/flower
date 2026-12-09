@@ -193,6 +193,8 @@ try {
 	results.push("从回复选区打开右栏侧边追问，引用带入侧边输入框，得到回答且系统提示为只读侧边追问");
 
 	step("侧边追问标签直接发送");
+	// 关闭侧边追问在页头「⋯」菜单里，仍先确认。
+	await page.locator("#side-chat-more").click();
 	await page.locator("#side-chat-close").click();
 	await page.locator("#confirm-apply").click();
 	await until(async () => !(await state()).sideChats.length, "侧边追问未关闭");

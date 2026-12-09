@@ -231,8 +231,7 @@ try {
 	const original = (await state()).selected;
 	await by("prompt").fill("原会话未发送的草稿");
 	await by("workspace-panel-toggle").click();
-	await by("panel-more-tools").click();
-	await page.locator('#panel-tool-menu [data-panel-mode="browser"]').click();
+	await by("panel-browser").click();
 	await by("native-browser-address").fill(url);
 	await by("native-browser-address").press("Enter");
 	const browserBefore = await until(browser, (view) => view.visible && view.bounds.width > 100);

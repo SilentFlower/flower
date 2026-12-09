@@ -8,6 +8,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { Data, NtExecutable, NtExecutableResource, Resource } from "resedit";
+import { monacoResources, pruneMonaco } from "./monaco-runtime.mjs";
 import { buildMarker, packChannel, platform, product, releaseVersion } from "./windows-release-contract.mjs";
 
 const { values, positionals } = parseArgs({
@@ -155,6 +156,8 @@ try {
 			"es/languages/powershell.min.js",
 			"es/languages/dos.min.js",
 		],
+		// 右栏源码与差异查看页加载 AMD 压缩构建，语言包与后台线程由 pruneMonaco 裁剪和核对。
+		"monaco-editor": monacoResources,
 	};
 	// 只保留运行时加载的文件，缺失任一文件时 cp 报错，打包失败。
 	for (const [name, resources] of Object.entries(runtimeFiles)) {
@@ -166,6 +169,7 @@ try {
 			await cp(join(source, resource), join(target, resource), { recursive: true });
 		}
 	}
+	await pruneMonaco(modules, lock, join(workspace, "workbench", "ui", "code-viewer.js"));
 	// PDF 附件只提取文字，两个入口都由 Chromium 或受限的 Node 消息端处理，无需原生 canvas。
 	const nativeCanvas = ["@napi-rs/canvas", "@napi-rs/canvas-win32-x64-msvc"];
 	const sharedCanvas = Object.entries(lock.packages).some(

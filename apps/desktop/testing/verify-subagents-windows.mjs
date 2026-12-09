@@ -217,17 +217,19 @@ try {
 
 	// AC4 右栏后台任务列出后台子代理，点击打开完整记录。
 	if (await by("workspace-panel").isHidden()) await by("workspace-panel-toggle").click();
-	await by("panel-more-tools").click();
-	await page.locator('#panel-tool-menu [data-panel-mode="tasks"]').click();
+	await by("panel-tasks").click();
 	const backgroundRow = page
 		.locator("#background-tasks .background-row")
 		.filter({ hasText: "执行子代理 · 生成核对报告" });
 	await backgroundRow.waitFor();
-	assert.match(await backgroundRow.locator(".background-state").innerText(), /运行中/);
+	assert.equal(await backgroundRow.locator(".background-indicator").getAttribute("data-indicator"), "running");
 	await shot("04-后台任务列出子代理");
 	await backgroundRow.locator(".background-open").click();
 	await page.locator("#subagent-view:not([hidden]) .subagent-view-title").filter({ hasText: "生成核对报告" }).waitFor();
 	await page.locator("#subagent-view .subagent-round").first().waitFor();
+	// 子代理记录属于「任务」：该页签保持选中，其余页签照常显示。
+	assert.equal(await by("panel-tasks").getAttribute("aria-pressed"), "true", "子代理记录时「任务」为选中");
+	assert(await by("panel-files").isVisible(), "子代理记录时页签仍常驻");
 	await shot("05-右栏子代理记录");
 
 	await by("new-session").click();

@@ -81,8 +81,7 @@ try {
 
 	async function panel(mode) {
 		if (!(await by("workspace-panel").isVisible())) await by("workspace-panel-toggle").click();
-		await by("panel-more-tools").click();
-		await page.locator(`#panel-tool-menu [data-panel-mode="${mode}"]`).click();
+		await by(`panel-${mode}`).click();
 	}
 	async function browserInfo() {
 		return app.evaluate(async ({ BrowserWindow }, prefix) => {
@@ -174,14 +173,19 @@ try {
 	assert(!(await lines()).includes("SLEEP-COMPLETED"));
 	await page.screenshot({ path: join(evidence, "terminal.png") });
 	const owner = (await page.evaluate(() => window.flower.state())).selected;
+	// 收起右栏不结束终端，再打开时内容还在；点「结束」才关闭。
 	await by("workspace-panel-close").click();
+	await panel("terminal");
+	await until(async () => (await lines()).includes("FLOWER-AFTER"), "收起再打开后终端仍在");
+	await by("native-terminal-close").click();
 	await until(
 		() =>
 			by("native-terminal-frame")
 				.count()
 				.then((count) => count === 0),
-		"收起清理终端",
+		"结束清理终端",
 	);
+	assert(await by("native-terminal-start").isVisible());
 	assert(owner);
 	assert.deepEqual(errors, []);
 	await writeFile(

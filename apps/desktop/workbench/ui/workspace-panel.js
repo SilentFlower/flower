@@ -29,13 +29,7 @@
 			preview: (path, trigger) => preview(path, trigger),
 			openLink: (url) => void host.openReplyLink(url).catch(() => {}),
 		});
-		const toolTrigger = by("panel-more-tools");
-		const toolMenu = by("panel-tool-menu");
-		const gitDialog = by("git-commit-dialog");
-		const gitForm = by("git-commit-form");
-		const gitMessage = by("git-commit-message");
-		const gitConfirm = gitForm.querySelector("[type=submit]");
-		const gitFeedback = by("git-commit-status");
+		const repoMenu = by("git-repo-menu");
 		window.flowerUI.softScroll(view);
 		const narrow = matchMedia("(max-width: 980px)");
 		const previewAdd = by("panel-reference");
@@ -52,14 +46,32 @@
 		let targetTask;
 		// 右栏正在显示的子代理：{ session, childId }，切换到其他会话时回到文件页。
 		let subagentTarget;
-		let gitCandidate;
+		// 仓库清单（进入 Git 页、刷新与提交后重读）与各仓库未提交的说明草稿。
+		let repositories;
+		const commitDrafts = new Map();
 		let change;
 		const collator = new Intl.Collator(undefined, { numeric: true });
+		const revealName = navigator.platform.startsWith("Mac") ? "在访达中显示" : "在资源管理器中显示";
+		// Git 页当前选中的仓库：工作区内的相对目录，"" 为工作区所在的仓库。
+		let gitRepo = "";
 		let revision = 0;
 		let disposePreview;
 		let opener = toggle;
 		let pageOffset = 0;
 		const entries = new Map();
+		// 文件页的视图：tree 为树形（缺省），list 为逐级浏览；选择保存在本机。
+		let fileView = "tree";
+		try {
+			if (localStorage.getItem("flower.workspace-panel.files-view") === "list") fileView = "list";
+		} catch {
+			/* 偏好不可用时使用树形。 */
+		}
+		// 树形：已展开的目录，与各目录已读取的条目 { entries, truncated, loading, error }；根目录为 "."。
+		const expanded = new Set();
+		const treeEntries = new Map();
+		// 从树形打开预览前的滚动位置与所在行，返回时恢复。
+		let treeScroll = 0;
+		let treeFocus = "";
 		let side = "right";
 		// requested 表示已请求 Main 为并排面板扩展窗口，granted 是实际扩出的页面宽度。
 		let requested = false;
@@ -68,13 +80,27 @@
 		let fitStamp = 0;
 		let preferredWidth = 0;
 		let drag;
-		const labels = { terminal: "终端", browser: "浏览器", tasks: "后台任务", subagent: "子代理" };
+		// 页签与视图：子代理记录归在「任务」页签下显示。
+		const tabs = {
+			files: "panel-files",
+			git: "panel-git",
+			terminal: "panel-terminal",
+			browser: "panel-browser",
+			tasks: "panel-tasks",
+			side: "panel-side",
+		};
+		const titles = { terminal: "终端", browser: "浏览器", tasks: "后台任务", subagent: "子代理记录", side: "侧边追问" };
 
 		function status(text = "", error = false) {
 			const line = by("panel-status");
 			line.textContent = text;
 			line.hidden = !text;
 			line.dataset.error = String(error);
+		}
+
+		/** 在状态行末尾放一个操作按钮，下一次 status() 时随文字一起清除。 */
+		function statusAction(label, action) {
+			by("panel-status").append(" ", button(label, action, "quiet panel-status-action"));
 		}
 
 		function message(error) {
@@ -161,17 +187,262 @@
 					)
 					.update(result.text);
 				content.append(article);
-			} else {
-				content.append(
-					element(
-						"pre",
-						/\.txt$/i.test(mode === "git" ? change?.path : file) ? "panel-text panel-prose" : "panel-text",
-						result.text,
-					),
-				);
+			} else if (/\.txt$/i.test(mode === "git" ? change?.path : file)) {
+				content.append(element("pre", "panel-text panel-prose", result.text));
+			} else showCode(mode === "git" ? change.path : [...folders, file].join("/"), result.text);
+			// 附件预览仍按 64 KiB 读取，右栏打开的工作区文件按 1 MiB 读取，完整内容交给编辑器。
+			if (result.truncated) {
+				status(`仅预览文件开头的 ${attachment ? "64 KiB" : "1 MiB"}。`);
+				if (openTarget()) statusAction("用编辑器打开", () => void openWith(preferredOpener()));
 			}
-			if (result.truncated) status("仅预览文件开头的 64 KiB。");
 		}
+
+		// 源码与差异由独立内嵌页里的 Monaco 显示，首次用到时创建，之后隐藏复用，保留加载好的编辑器。
+		const codeHost = by("panel-code");
+		const wrapToggle = by("panel-wrap");
+		const layoutToggle = by("panel-diff-layout");
+		let viewer;
+		let wrapCode = false;
+		let sideBySide = false;
+
+		/** 代码区配色取自墨刻 token，两种主题下都是墨色。@returns {object} 查看页主题色 */
+		function codeColors() {
+			const css = getComputedStyle(document.documentElement);
+			const read = (name) => css.getPropertyValue(name).trim();
+			return {
+				background: read("--code-bg"),
+				foreground: read("--code-ink"),
+				line: read("--code-line"),
+				muted: read("--code-muted"),
+				accent: read("--accent"),
+			};
+		}
+
+		/** 取得查看页：8 秒内未就绪或加载失败时记为不可用，之后的源码退回纯文本。@returns {object} 查看页状态 */
+		function codeViewer() {
+			if (viewer) return viewer;
+			const channel = new MessageChannel();
+			const frame = element("iframe", "panel-code-frame");
+			frame.title = "源码查看";
+			// 与终端相同：Chromium 的 file:// 页面须保留原有来源才能读取同一 ASAR 内的脚本。端口只交给这个固定本地页面。
+			frame.setAttribute("sandbox", "allow-scripts allow-same-origin");
+			frame.src = "./ui/code-viewer.html";
+			viewer = { frame, port: channel.port1, ready: false, failed: false, line: 1, shown: undefined };
+			const fail = () => {
+				if (viewer.ready || viewer.failed) return;
+				viewer.failed = true;
+				clearTimeout(viewer.timer);
+				codeHost.hidden = true;
+				// 正在显示的源码改为纯文本；差异无法退回逐行视图，只给说明。
+				const shown = viewer.shown;
+				viewer.shown = undefined;
+				if (shown?.kind === "code") content.append(element("pre", "panel-text", shown.text));
+				if (shown) status(shown.kind === "code" ? "源码查看器未能加载，以纯文本显示。" : "差异查看器未能加载。", true);
+			};
+			frame.addEventListener(
+				"load",
+				() => frame.contentWindow.postMessage({ type: "flower-code-viewer", colors: codeColors() }, "*", [channel.port2]),
+				{ once: true },
+			);
+			viewer.port.onmessage = ({ data }) => {
+				if (data.type === "ready") {
+					viewer.ready = true;
+					clearTimeout(viewer.timer);
+				}
+				if (data.type === "line") viewer.line = data.line;
+				if (data.type === "error") fail();
+			};
+			viewer.timer = setTimeout(fail, 8000);
+			codeHost.append(frame);
+			return viewer;
+		}
+		new MutationObserver(() => viewer?.port.postMessage({ type: "theme", colors: codeColors() })).observe(
+			document.documentElement,
+			{ attributes: true, attributeFilter: ["class", "style", "data-scheme", "data-theme"] },
+		);
+
+		/** 在 Monaco 中只读显示源码；查看器不可用时为纯文本。@param {string} path 文件路径 @param {string} text 内容 */
+		function showCode(path, text) {
+			const instance = codeViewer();
+			if (instance.failed) return void content.append(element("pre", "panel-text", text));
+			instance.shown = { kind: "code", text };
+			instance.line = 1;
+			instance.port.postMessage({ type: "code", path, text, line: 1 });
+			codeHost.hidden = false;
+			wrapToggle.hidden = false;
+		}
+
+		/** 在 Monaco 差异编辑器中显示改动前后的全文。@param {string} path 文件路径 @param {string} original 改动前 @param {string} modified 改动后 */
+		function showDiff(path, original, modified) {
+			const instance = codeViewer();
+			if (instance.failed) return void status("差异查看器未能加载。", true);
+			instance.shown = { kind: "diff" };
+			instance.port.postMessage({ type: "diff", path, original, modified, sideBySide });
+			codeHost.hidden = false;
+			wrapToggle.hidden = false;
+			layoutToggle.hidden = false;
+		}
+
+		/** 换页或换文件时收起查看页，释放其中的文本模型。 */
+		function hideCode() {
+			codeHost.hidden = true;
+			wrapToggle.hidden = true;
+			layoutToggle.hidden = true;
+			if (viewer?.shown) {
+				viewer.shown = undefined;
+				viewer.port.postMessage({ type: "clear" });
+			}
+		}
+
+		wrapToggle.addEventListener("click", () => {
+			wrapCode = !wrapCode;
+			wrapToggle.setAttribute("aria-pressed", String(wrapCode));
+			viewer?.port.postMessage({ type: "wrap", on: wrapCode });
+		});
+		layoutToggle.addEventListener("click", () => {
+			sideBySide = !sideBySide;
+			layoutToggle.setAttribute("aria-pressed", String(sideBySide));
+			viewer?.port.postMessage({ type: "layout", sideBySide });
+		});
+
+		// 打开方式：主按钮用上次所选的方式，箭头列出本机检测到的编辑器与默认程序等；选择保存在本机。
+		const openGroup = by("panel-open-with-group");
+		const openMain = by("panel-open-with");
+		const openMore = by("panel-open-with-more");
+		const openMenu = by("panel-open-with-menu");
+		let openers;
+		let openersLoading;
+
+		/** 读取本机编辑器与「默认程序」停用的扩展名，本次运行内缓存。@returns {Promise<object>} */
+		function loadOpeners() {
+			openersLoading ??= host
+				.listEditors()
+				.catch(() => ({ editors: [], runnable: [] }))
+				.then((result) => {
+					openers = result;
+					return result;
+				});
+			return openersLoading;
+		}
+
+		/** 当前位置要打开的对象：预览中的文件或差异文件，目录列表处为工作区文件夹。 */
+		function openTarget() {
+			if (!selected || attachment) return undefined;
+			if (mode === "git") return change ? { path: [gitRepo, change.path].filter(Boolean).join("/") } : undefined;
+			if (mode !== "files" || choices) return undefined;
+			return file ? { path: [...folders, file].join("/") } : { path: ".", directory: true };
+		}
+
+		function runnableFile(target) {
+			const name = target?.directory ? "" : target?.path.split("/").pop().toLowerCase();
+			return Boolean(name?.includes(".") && openers?.runnable.includes(name.slice(name.lastIndexOf("."))));
+		}
+
+		/** 实际使用的打开方式：保存的编辑器已卸载时取第一个检测到的编辑器，一个都没有时用默认程序。 */
+		function preferredOpener() {
+			let saved;
+			try {
+				saved = localStorage.getItem("flower.workspace-panel.open-with");
+			} catch {
+				/* 偏好不可用时按检测结果。 */
+			}
+			const editors = openers?.editors ?? [];
+			if (saved === "default" || editors.some(({ id }) => saved === `editor:${id}`)) return saved;
+			return editors[0] ? `editor:${editors[0].id}` : "default";
+		}
+
+		const openerName = (target) =>
+			target === "default" ? "默认程序" : (openers?.editors.find(({ id }) => target === `editor:${id}`)?.name ?? "编辑器");
+
+		function syncOpenWith() {
+			const target = openTarget();
+			openGroup.hidden = !target;
+			if (!target) return;
+			void loadOpeners().then(() => {
+				const opener = preferredOpener();
+				const blocked = opener === "default" && runnableFile(target);
+				by("panel-open-with-label").textContent = openerName(opener);
+				openMain.disabled = blocked;
+				openMain.title = blocked
+					? "这类文件会直接运行，请在箭头菜单里选编辑器"
+					: `用${openerName(opener)}打开${target.directory ? "工作区文件夹" : "这个文件"}`;
+				openMain.setAttribute("aria-label", openMain.title);
+			});
+		}
+
+		/** 交给 Main 打开；源码查看中带上当前行。@param {string} how 打开方式 @returns {Promise<void>} */
+		async function openWith(how) {
+			const target = openTarget();
+			if (!target) return;
+			const stamp = revision;
+			const line = viewer?.shown?.kind === "code" ? viewer.line : undefined;
+			try {
+				await host.openWith(selected.id, target.path, how, line);
+			} catch (error) {
+				if (stamp === revision) status(message(error), true);
+			}
+		}
+
+		openMain.addEventListener("click", () => void openWith(preferredOpener()));
+		openMore.addEventListener("click", async () => {
+			if (openMenu.matches(":popover-open")) return openMenu.hidePopover();
+			await loadOpeners();
+			const target = openTarget();
+			if (!target) return;
+			const current = preferredOpener();
+			const choice = (how, label, symbol, disabled = false) => {
+				const item = button("", () => {}, "quiet");
+				item.setAttribute("role", "menuitemradio");
+				item.setAttribute("aria-checked", String(how === current));
+				item.dataset.open = how;
+				item.disabled = disabled;
+				if (disabled) item.title = "这类文件会直接运行，请用编辑器打开";
+				item.append(icon(symbol), element("span", "", label));
+				return item;
+			};
+			const action = (name, label, symbol) => {
+				const item = button("", () => {}, "quiet");
+				item.setAttribute("role", "menuitem");
+				item.dataset.action = name;
+				item.append(icon(symbol), element("span", "", label));
+				return item;
+			};
+			openMenu.replaceChildren(
+				...openers.editors.map(({ id, name }) => choice(`editor:${id}`, name, "code")),
+				choice("default", "默认程序", "document", runnableFile(target)),
+				element("hr"),
+				action("reveal", revealName, "folder"),
+				action("copy", "复制路径", "copy"),
+			);
+			menus.showMenu(openMenu, openMore);
+		});
+		openMenu.addEventListener("toggle", () =>
+			openMore.setAttribute("aria-expanded", String(openMenu.matches(":popover-open"))),
+		);
+		openMenu.addEventListener("keydown", menus.menuNavigation);
+		openMenu.addEventListener("click", async (event) => {
+			const item = event.target.closest("button:not(:disabled)");
+			if (!item) return;
+			openMenu.hidePopover();
+			openMore.focus();
+			if (item.dataset.open) {
+				try {
+					localStorage.setItem("flower.workspace-panel.open-with", item.dataset.open);
+				} catch {
+					/* 只在本次运行内记住。 */
+				}
+				syncOpenWith();
+				return openWith(item.dataset.open);
+			}
+			if (item.dataset.action === "reveal") return openWith("reveal");
+			const target = openTarget();
+			try {
+				await host.copyWorkspacePath(selected.id, target.path);
+				status("已复制路径。");
+			} catch (error) {
+				status(message(error), true);
+			}
+		});
 
 		function updateReference(control) {
 			const path = control.dataset.path;
@@ -236,6 +507,67 @@
 			content.replaceChildren(list);
 		}
 
+		/**
+		 * 文件行：树形与逐级浏览共用，带右键菜单、拖到输入框与「+」加入对话。
+		 * @param {{name: string, kind: string, attachable?: boolean}} entry 目录项
+		 * @param {string} path 工作区相对路径
+		 * @param {number} [depth] 树形中的层级，逐级浏览时省略
+		 * @returns {HTMLLIElement} 列表项
+		 */
+		function fileRow(entry, path, depth) {
+			const directory = entry.kind === "directory";
+			const tree = depth !== undefined;
+			const control = button("", () => void openEntry(entry, path), "panel-file-row");
+			const type = fileKind(entry.name, directory);
+			control.dataset.kind = type;
+			control.dataset.path = path;
+			// 同属文档类的 PDF 与 Word 按扩展名区分，供图标与测试识别。
+			control.dataset.ext = directory ? "" : (/\.([^.]+)$/.exec(entry.name)?.[1] ?? "").toLowerCase();
+			if (tree) {
+				control.setAttribute("role", "treeitem");
+				control.setAttribute("aria-level", String(depth + 1));
+				control.style.setProperty("--depth", String(depth));
+				if (directory) control.setAttribute("aria-expanded", String(expanded.has(path)));
+				const twisty = directory ? icon("chevron") : element("span");
+				twisty.classList.add("panel-twisty");
+				control.append(twisty);
+			}
+			control.append(icon(type), element("span", "", entry.name));
+			control.title = entry.name;
+			control.setAttribute(
+				"aria-label",
+				tree && directory ? entry.name : `${directory ? "进入目录" : "预览文件"}：${entry.name}`,
+			);
+			if (directory && !tree) {
+				const chevron = icon("chevron");
+				chevron.classList.add("panel-enter");
+				control.append(chevron);
+			}
+			const row = element("li");
+			if (tree) row.setAttribute("role", "none");
+			row.append(control);
+			// 右键或菜单键在系统文件管理器中定位，或复制本机路径；单击本身已负责预览。
+			control.addEventListener("contextmenu", (event) => {
+				event.preventDefault();
+				const owner = selected?.id;
+				if (owner) void host.showPathMenu(owner, path, false).catch(() => {});
+			});
+			if (entry.attachable) {
+				// 可加入对话的文件行可以拖到输入框，效果与「+」相同。
+				control.draggable = true;
+				control.addEventListener("dragstart", (event) => {
+					event.dataTransfer.setData("application/x-flower-path", path);
+					event.dataTransfer.effectAllowed = "copy";
+				});
+				const add = button("", (event) => void addReference(event.currentTarget), "icon-button panel-add");
+				add.append(icon("plus"));
+				add.dataset.path = path;
+				updateReference(add);
+				row.append(add);
+			}
+			return row;
+		}
+
 		function renderDirectory(result, restoreName) {
 			for (const entry of result.entries) entries.set(entry.name, entry);
 			pageOffset += result.entries.length;
@@ -245,54 +577,9 @@
 				a.kind === b.kind ? collator.compare(a.name, b.name) : a.kind === "directory" ? -1 : 1,
 			);
 			for (const entry of ordered) {
-				const directory = entry.kind === "directory";
-				const control = button(
-					"",
-					() => {
-						if (directory) folders.push(entry.name);
-						else file = entry.name;
-						view.focus({ preventScroll: true });
-						void load();
-					},
-					"panel-file-row",
-				);
-				const name = element("span", "", entry.name);
-				const type = fileKind(entry.name, directory);
-				control.dataset.kind = type;
-				// 同属文档类的 PDF 与 Word 按扩展名再区分图标颜色。
-				control.dataset.ext = directory ? "" : (/\.([^.]+)$/.exec(entry.name)?.[1] ?? "").toLowerCase();
-				control.append(icon(type), name);
-				control.title = entry.name;
-				control.setAttribute("aria-label", `${directory ? "进入目录" : "预览文件"}：${entry.name}`);
-				if (directory) {
-					const chevron = icon("chevron");
-					chevron.classList.add("panel-enter");
-					control.append(chevron);
-				}
-				const row = element("li");
-				row.append(control);
-				// 右键或菜单键在系统文件管理器中定位，或复制本机路径；单击本身已负责预览。
-				const entryPath = [...folders, entry.name].join("/");
-				control.addEventListener("contextmenu", (event) => {
-					event.preventDefault();
-					const owner = selected?.id;
-					if (owner) void host.showPathMenu(owner, entryPath, false).catch(() => {});
-				});
-				if (entry.attachable) {
-					// 可加入对话的文件行可以拖到输入框，效果与「+」相同。
-					control.draggable = true;
-					control.addEventListener("dragstart", (event) => {
-						event.dataTransfer.setData("application/x-flower-path", entryPath);
-						event.dataTransfer.effectAllowed = "copy";
-					});
-					const add = button("", (event) => void addReference(event.currentTarget), "icon-button panel-add");
-					add.append(icon("plus"));
-					add.dataset.path = [...folders, entry.name].join("/");
-					updateReference(add);
-					row.append(add);
-				}
+				const row = fileRow(entry, [...folders, entry.name].join("/"));
 				list.append(row);
-				if (entry.name === restoreName) restore = control;
+				if (entry.name === restoreName) restore = row.firstChild;
 			}
 			content.replaceChildren(list);
 			if (!entries.size) status("这个目录没有可显示的文件。");
@@ -303,68 +590,225 @@
 			if (document.activeElement === view) restore?.focus();
 		}
 
+		/**
+		 * 点文件行：树形中目录原地展开或折叠、文件打开预览；逐级浏览时进入目录或预览。
+		 * @param {{name: string, kind: string}} entry 目录项
+		 * @param {string} path 工作区相对路径
+		 * @returns {Promise<void>}
+		 */
+		async function openEntry(entry, path) {
+			const directory = entry.kind === "directory";
+			if (fileView === "tree") {
+				if (directory) return toggleFolder(path, !expanded.has(path));
+				treeScroll = view.scrollTop;
+				treeFocus = path;
+				folders = path.split("/").slice(0, -1);
+			} else if (directory) folders.push(entry.name);
+			if (!directory) file = entry.name;
+			view.focus({ preventScroll: true });
+			await load();
+		}
+
+		/**
+		 * 读取树中一个目录的一页条目，续读时追加；结果过期（换会话、刷新）时丢弃。
+		 * @param {string} path 目录，根目录为 "."
+		 * @param {boolean} [more] 是否续读下一页
+		 * @returns {Promise<void>}
+		 */
+		async function readDirectory(path, more = false) {
+			const stamp = revision;
+			const owner = selected?.id;
+			const current = treeEntries.get(path);
+			const offset = more ? current.entries.length : 0;
+			treeEntries.set(path, { entries: more ? current.entries : [], truncated: false, loading: true });
+			try {
+				const result = await host.listWorkspaceEntries(owner, path, offset);
+				if (stamp !== revision) return;
+				const previous = more ? current.entries : [];
+				treeEntries.set(path, { entries: [...previous, ...result.entries], truncated: result.truncated });
+			} catch (error) {
+				if (stamp !== revision) return;
+				// 刷新后已不存在的子目录直接收起；根目录或其他错误原位显示，可重试。
+				if (path !== "." && /不存在|已被移动/.test(message(error))) {
+					expanded.delete(path);
+					treeEntries.delete(path);
+				} else treeEntries.set(path, { entries: [], truncated: false, error: message(error) });
+			}
+		}
+
+		/** 展开或折叠目录，首次展开时读取。@param {string} path 目录 @param {boolean} open 是否展开 @returns {Promise<void>} */
+		async function toggleFolder(path, open) {
+			treeFocus = path;
+			if (!open) {
+				expanded.delete(path);
+				return drawTree();
+			}
+			expanded.add(path);
+			if (treeEntries.has(path) && !treeEntries.get(path).error) return drawTree();
+			const stamp = revision;
+			treeEntries.set(path, { entries: [], truncated: false, loading: true });
+			drawTree();
+			await readDirectory(path);
+			if (stamp === revision) drawTree();
+		}
+
+		/** 树中的说明行：读取中、空目录、读取失败（可重试）。 */
+		function treeNote(text, depth, retry) {
+			const row = element("li", "panel-tree-note");
+			row.setAttribute("role", "none");
+			row.style.setProperty("--depth", String(depth));
+			row.append(element("span", "", text));
+			if (retry) row.append(button("重试", retry, "quiet panel-tree-retry"));
+			return row;
+		}
+
+		/** 按已展开的目录与读取结果重绘文件树，并把焦点放回刚操作的行。@returns {void} */
+		function drawTree() {
+			if (mode !== "files" || fileView !== "tree" || file || choices || attachment) return;
+			const root = treeEntries.get(".");
+			const tree = element("ul", "panel-file-list panel-tree");
+			tree.setAttribute("role", "tree");
+			tree.setAttribute("aria-label", selected?.workspace ?? "工作区文件");
+			const append = (dir, depth) => {
+				const state = treeEntries.get(dir);
+				for (const entry of state.entries) {
+					const path = dir === "." ? entry.name : `${dir}/${entry.name}`;
+					tree.append(fileRow(entry, path, depth));
+					if (entry.kind !== "directory" || !expanded.has(path)) continue;
+					const child = treeEntries.get(path);
+					if (!child || child.loading) tree.append(treeNote("正在读取…", depth + 1));
+					else if (child.error) tree.append(treeNote(child.error, depth + 1, () => void toggleFolder(path, true)));
+					else {
+						append(path, depth + 1);
+						if (!child.entries.length) tree.append(treeNote("空目录", depth + 1));
+					}
+				}
+				if (state.truncated) {
+					const row = treeNote("", depth);
+					row.replaceChildren(
+						button(
+							"显示更多",
+							async () => {
+								const stamp = revision;
+								await readDirectory(dir, true);
+								if (stamp === revision) drawTree();
+							},
+							"quiet panel-more",
+						),
+					);
+					tree.append(row);
+				}
+			};
+			if (root && !root.loading && !root.error) append(".", 0);
+			const focused = content.contains(document.activeElement) || document.activeElement === view;
+			content.replaceChildren(tree);
+			if (root?.error) status(root.error, true);
+			else if (root && !root.loading && !root.entries.length) status("这个目录没有可显示的文件。");
+			if (focused && treeFocus)
+				tree.querySelector(`.panel-file-row[data-path="${CSS.escape(treeFocus)}"]`)?.focus({ preventScroll: true });
+		}
+
+		/** 读取根目录与所有已展开的目录后绘制文件树（首次进入与刷新）。@param {number} stamp 本次读取的版本 @returns {Promise<void>} */
+		async function renderTree(stamp) {
+			treeEntries.clear();
+			await readDirectory(".");
+			// 由浅到深逐层读取，父目录消失时其下的已展开目录随之丢弃。
+			for (const path of [...expanded].sort((a, b) => a.split("/").length - b.split("/").length)) {
+				if (stamp !== revision) return;
+				const parent = path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : ".";
+				if (parent === "." || expanded.has(parent)) await readDirectory(path);
+				else expanded.delete(path);
+			}
+			if (stamp !== revision) return;
+			status();
+			drawTree();
+			view.scrollTop = treeScroll;
+		}
+
+		// 树形的键盘操作：↑↓ Home End 移动，→ 展开或进入子项，← 折叠或回到上级。
+		content.addEventListener("keydown", (event) => {
+			const row = event.target.closest?.(".panel-tree .panel-file-row");
+			if (!row || !["ArrowDown", "ArrowUp", "ArrowRight", "ArrowLeft", "Home", "End"].includes(event.key)) return;
+			event.preventDefault();
+			const rows = [...content.querySelectorAll(".panel-tree .panel-file-row")];
+			const index = rows.indexOf(row);
+			const path = row.dataset.path;
+			const directory = row.hasAttribute("aria-expanded");
+			const open = row.getAttribute("aria-expanded") === "true";
+			const parent = path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "";
+			if (event.key === "ArrowRight" && directory && !open) return void toggleFolder(path, true);
+			if (event.key === "ArrowLeft" && open) return void toggleFolder(path, false);
+			const target = {
+				ArrowDown: rows[index + 1],
+				ArrowUp: rows[index - 1],
+				Home: rows[0],
+				End: rows.at(-1),
+				ArrowRight: open ? rows[index + 1] : undefined,
+				ArrowLeft: parent
+					? content.querySelector(`.panel-tree .panel-file-row[data-path="${CSS.escape(parent)}"]`)
+					: undefined,
+			}[event.key];
+			if (target) {
+				treeFocus = target.dataset.path;
+				target.focus();
+			}
+		});
+
+		const collapseTree = by("panel-collapse-tree");
+		const viewToggle = by("panel-file-view");
+		collapseTree.addEventListener("click", () => {
+			expanded.clear();
+			treeFocus = "";
+			drawTree();
+		});
+		viewToggle.addEventListener("click", () => {
+			fileView = fileView === "tree" ? "list" : "tree";
+			try {
+				localStorage.setItem("flower.workspace-panel.files-view", fileView);
+			} catch {
+				/* 只在本次运行内切换。 */
+			}
+			folders = [];
+			file = "";
+			choices = undefined;
+			treeScroll = 0;
+			viewToggle.focus({ preventScroll: true });
+			void load();
+		});
+
 		function setMode(next) {
 			mode = next;
-			const tool = labels[mode];
-			by("panel-files").setAttribute("aria-pressed", String(mode === "files"));
-			by("panel-git").setAttribute("aria-pressed", String(mode === "git"));
-			by("panel-side").setAttribute("aria-pressed", String(mode === "side"));
-			for (const id of ["panel-files", "panel-git"]) by(id).hidden = Boolean(tool);
-			by("panel-side").hidden = Boolean(tool) || !sideVisible;
-			by("panel-current-tool").textContent = tool || "";
-			by("panel-current-tool").hidden = !tool;
+			const tab = mode === "subagent" ? "tasks" : mode;
+			for (const [key, id] of Object.entries(tabs)) by(id).setAttribute("aria-pressed", String(key === tab));
+			by("panel-side").hidden = !sideVisible;
 			view.hidden = !["files", "git"].includes(mode);
 			by("side-chat-view").hidden = mode !== "side";
 			nativeView.hidden = !["terminal", "browser"].includes(mode);
 			tasksView.hidden = mode !== "tasks";
 			by("subagent-view").hidden = mode !== "subagent";
 		}
-		toolTrigger.onclick = () => {
-			if (toolMenu.matches(":popover-open")) return toolMenu.hidePopover();
-			toolMenu.querySelector('[data-panel-mode="side"]').hidden = !sideVisible;
-			for (const item of toolMenu.querySelectorAll("[data-panel-mode]"))
-				item.setAttribute("aria-checked", String(item.dataset.panelMode === mode));
-			menus.showMenu(toolMenu, toolTrigger);
-			toolMenu.querySelector('[aria-checked="true"]:not([hidden])')?.focus();
-		};
-		toolMenu.addEventListener("toggle", () => {
-			toolTrigger.setAttribute("aria-expanded", String(toolMenu.matches(":popover-open")));
-		});
-		toolMenu.addEventListener("keydown", menus.menuNavigation);
-		toolMenu.addEventListener("click", (event) => {
-			const choice = event.target.closest("button[data-panel-mode]")?.dataset.panelMode;
-			if (!choice) return;
-			toolMenu.hidePopover();
-			toolTrigger.focus();
-			setMode(choice);
-			void load();
-		});
-		by("panel-current-tool").onclick = () => toolTrigger.click();
-		for (const [id, next] of [
-			["panel-files", "files"],
-			["panel-git", "git"],
-			["panel-side", "side"],
-		])
+		for (const [key, id] of Object.entries(tabs))
 			by(id).onclick = () => {
-				setMode(next);
+				if (key === "git" && mode !== "git") repositories = undefined;
+				setMode(key);
 				void load();
 			};
 
 		function breadcrumbs() {
 			location.replaceChildren();
 			if (!selected) return;
-			const parts =
-				mode === "git"
-					? [selected.workspace, change?.path].filter(Boolean)
-					: attachment
-						? ["对话附件", file]
-						: choices && !file
-							? [selected.workspace, `名为 ${choices.name} 的文件`]
-							: [selected.workspace, ...folders, file].filter(Boolean);
+			// Git 页的位置（仓库、分支或文件名）由 renderGit 写入。
+			if (mode === "git") return;
+			const parts = attachment
+				? ["对话附件", file]
+				: choices && !file
+					? [selected.workspace, `名为 ${choices.name} 的文件`]
+					: [selected.workspace, ...folders, file].filter(Boolean);
 			location.title = parts.join(" / ");
 			for (const [index, part] of parts.entries()) {
 				if (index) location.append(element("span", "crumb-separator", "›"));
-				if (index === parts.length - 1 || attachment || mode === "git") location.append(element("span", "crumb", part));
+				if (index === parts.length - 1 || attachment || mode === "git" || fileView === "tree")
+					location.append(element("span", "crumb", part));
 				else
 					location.append(
 						button(
@@ -382,82 +826,182 @@
 			}
 		}
 
-		async function renderGit(stamp) {
-			if (change) {
-				const result = await host.gitDifference(selected.id, change.path, change.group);
-				if (stamp !== revision) return;
-				status();
-				if (result.preview) return renderPreview(result.preview, stamp);
-				if (!result.text) return status("文件状态已变化，当前没有可显示的文本差异。");
-				const lines = result.text.replace(/\n$/, "").split("\n");
-				const firstHunk = lines.findIndex((line) => line.startsWith("@@"));
-				if (firstHunk < 0) {
-					if (lines.some((line) => line.startsWith("Binary files "))) return status("二进制文件已变化。");
-					content.append(
-						element(
-							"pre",
-							"panel-text",
-							lines.filter((line) => !line.startsWith("diff --git ")).join("\n") || "文件状态已变化。",
-						),
+		const gitLabels = { M: "修改", A: "新增", "?": "新增", D: "删除", T: "类型变化", U: "冲突" };
+		const repoKinds = { workspace: "工作区", submodule: "子模块", nested: "独立仓库" };
+
+		/** Git 页工具条左侧：仓库切换、分支与领先落后、变更数。 */
+		function gitLocation(result) {
+			location.replaceChildren();
+			const list = repositories?.repositories ?? [];
+			const current = list.find((item) => item.path === gitRepo);
+			const picker = button("", () => {}, "quiet git-repo");
+			picker.id = "git-repo";
+			picker.append(
+				icon("git"),
+				element("strong", "", current?.name ?? selected.workspace),
+				element("span", "git-branch-name", result.branch),
+			);
+			if (list.length > 1) {
+				picker.setAttribute("aria-haspopup", "menu");
+				picker.setAttribute("aria-expanded", "false");
+				picker.append(icon("chevron"));
+				picker.title = "切换仓库";
+				picker.addEventListener("click", () => openRepoMenu(picker));
+			} else picker.disabled = true;
+			location.append(picker);
+			if (result.upstream && (result.ahead || result.behind)) {
+				const sync = element(
+					"span",
+					"git-sync",
+					[result.ahead && `领先 ${result.ahead}`, result.behind && `落后 ${result.behind}`].filter(Boolean).join(" · "),
+				);
+				sync.title = `相对于上次拉取的 ${result.upstream}`;
+				location.append(sync);
+			}
+			location.append(element("span", "git-total", `${result.total} 项变更`));
+			location.title = "";
+		}
+
+		function openRepoMenu(trigger) {
+			if (repoMenu.matches(":popover-open")) return repoMenu.hidePopover();
+			repoMenu.replaceChildren(
+				...repositories.repositories.map((item) => {
+					const choice = button("", () => {}, "quiet");
+					choice.setAttribute("role", "menuitemradio");
+					choice.setAttribute("aria-checked", String(item.path === gitRepo));
+					choice.dataset.repo = item.path;
+					const name = element("span", "git-repo-option");
+					name.append(
+						element("span", "", item.name),
+						element("small", "", [repoKinds[item.kind], item.branch, item.moved && "有新提交"].filter(Boolean).join(" · ")),
 					);
-					return;
-				}
-				const diff = element("div", "git-diff");
-				window.flowerUI.softScroll(diff);
-				const caption = element("div", "diff-caption", change.group === "staged" ? "已暂存的更改" : "工作区更改");
-				content.append(caption, diff);
-				let oldLine = 0;
-				let newLine = 0;
-				for (const line of lines.slice(firstHunk, firstHunk + 1800)) {
-					const hunk = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@(.*)/.exec(line);
-					if (hunk) {
-						oldLine = Number(hunk[1]);
-						newLine = Number(hunk[2]);
-						diff.append(
-							element("div", "diff-hunk", `第 ${newLine || oldLine} 行${hunk[3].trim() ? ` · ${hunk[3].trim()}` : ""}`),
-						);
-						continue;
-					}
-					const sign = line[0];
-					if (!["+", "-", " "].includes(sign)) {
-						diff.append(element("div", "diff-hunk", line));
-						continue;
-					}
-					const row = element("div", sign === "+" ? "diff-added" : sign === "-" ? "diff-removed" : "diff-context");
-					row.append(
-						element("small", "diff-number", sign === "+" ? "" : String(oldLine++)),
-						element("small", "diff-number", sign === "-" ? "" : String(newLine++)),
-						element("span", "diff-sign", sign),
-						element("code", "", line.slice(1)),
-					);
-					diff.append(row);
-				}
-				if (result.truncated || lines.length - firstHunk > 1800) status("差异较长，仅显示开头部分。");
+					choice.append(icon("git"), name, element("span", "git-repo-count", String(item.changes)));
+					return choice;
+				}),
+			);
+			repoMenu.trigger = trigger;
+			menus.showMenu(repoMenu, trigger);
+			repoMenu.querySelector('[aria-checked="true"]')?.focus();
+		}
+		repoMenu.addEventListener("toggle", () =>
+			repoMenu.trigger?.setAttribute("aria-expanded", String(repoMenu.matches(":popover-open"))),
+		);
+		repoMenu.addEventListener("keydown", menus.menuNavigation);
+		repoMenu.addEventListener("click", (event) => {
+			const choice = event.target.closest("[data-repo]");
+			if (!choice) return;
+			repoMenu.hidePopover();
+			switchRepo(choice.dataset.repo);
+		});
+
+		function switchRepo(path) {
+			gitRepo = path;
+			change = undefined;
+			view.focus({ preventScroll: true });
+			void load();
+		}
+
+		/** 文件路径一行显示：目录灰色在前（过长时从开头省略），文件名在后始终完整。 */
+		function gitPath(path) {
+			const parts = path.split("/");
+			const name = parts.pop();
+			const wrapper = element("span", "git-path");
+			if (parts.length) {
+				const directory = element("span", "git-dir");
+				// rtl 让省略号出现在开头，bdi 保持路径本身从左到右排列。
+				directory.append(element("bdi", "", `${parts.join("/")}/`));
+				wrapper.append(directory);
+			}
+			wrapper.append(element("span", "git-name", name));
+			return wrapper;
+		}
+
+		async function renderDifference(stamp) {
+			location.replaceChildren(
+				element("strong", "", change.path.split("/").pop()),
+				element("span", "git-total", change.group === "staged" ? "已暂存的更改" : "工作区更改"),
+			);
+			location.title = change.path;
+			const result = await host.gitDifference(selected.id, change.path, change.group, gitRepo);
+			if (stamp !== revision) return;
+			status();
+			if (result.preview) return renderPreview(result.preview, stamp);
+			if (result.binary) return status("二进制文件已变化。");
+			if (result.tooLarge) {
+				status("文件超过 1 MiB，无法对照差异。");
+				statusAction("用编辑器打开", () => void openWith(preferredOpener()));
 				return;
 			}
-			const result = await host.gitChanges(selected.id);
+			showDiff(change.path, result.original, result.modified);
+		}
+
+		async function renderGit(stamp) {
+			if (change) return renderDifference(stamp);
+			repositories ??= await host.gitRepositories(selected.id).catch(() => ({ repositories: [] }));
+			if (stamp !== revision) return;
+			// 工作区本身不在仓库中时，直接显示下面的第一个仓库。
+			if (!gitRepo && !repositories.repositories.some((item) => item.path === "") && repositories.repositories.length)
+				gitRepo = repositories.repositories[0].path;
+			const result = await host.gitChanges(selected.id, gitRepo);
 			if (stamp !== revision) return;
 			if (!result.repository) return status("当前工作区不在 Git 仓库中。");
 			status();
-			const branch = element("div", "git-branch");
-			branch.append(icon("git"), element("strong", "", result.branch));
-			content.append(branch);
-			if (!result.total) return status("当前工作区没有变更。");
-			if (result.entries.some(({ group }) => group === "staged")) {
-				const commit = button(
-					"提交暂存的变更",
-					() => {
-						gitCandidate = { id: selected.id, control: commit };
-						gitMessage.value = "";
-						by("git-commit-branch").textContent = result.branch;
-						feedback(gitFeedback, "");
-						gitDialog.showModal();
-						gitMessage.focus();
-					},
-					"quiet git-commit-open",
-				);
-				branch.append(commit);
+			gitLocation(result);
+			const staged = result.entries.filter((entry) => entry.group === "staged");
+			const key = `${selected.id}\n${gitRepo}`;
+			// 页顶提交框：Ctrl+Enter 提交，Main 仍弹系统确认框。
+			const box = element("div", "git-commit");
+			const draft = element("textarea");
+			draft.id = "git-commit-message";
+			draft.rows = 2;
+			draft.maxLength = 1000;
+			draft.placeholder = "提交说明（Ctrl+Enter 提交）";
+			draft.setAttribute("aria-label", "提交说明");
+			draft.value = commitDrafts.get(key) ?? "";
+			draft.addEventListener("input", () => commitDrafts.set(key, draft.value));
+			const note = element(
+				"p",
+				"feedback git-commit-note",
+				staged.length ? `将提交已暂存的 ${staged.length} 个文件` : "没有已暂存的文件",
+			);
+			note.id = "git-commit-status";
+			note.setAttribute("role", "status");
+			const commit = button("提交", () => void submit(), "primary");
+			commit.id = "git-commit";
+			commit.disabled = !staged.length;
+			const row = element("div", "git-commit-row");
+			row.append(note, commit);
+			box.append(draft, row);
+			content.append(box);
+			async function submit() {
+				const text = draft.value.trim();
+				if (!staged.length || commit.disabled) return;
+				if (!text) {
+					feedback(note, "写一句提交说明。", "error");
+					return draft.focus();
+				}
+				commit.disabled = true;
+				feedback(note, "");
+				try {
+					const done = await host.gitCommit(selected.id, text, gitRepo);
+					if (!done || stamp !== revision) return;
+					commitDrafts.delete(key);
+					repositories = undefined;
+					await load();
+					status(`已提交 ${done.commit.slice(0, 10)}。`);
+				} catch (error) {
+					if (stamp === revision) feedback(note, message(error), "error");
+				} finally {
+					if (stamp === revision) commit.disabled = false;
+				}
 			}
+			draft.addEventListener("keydown", (event) => {
+				if (event.key === "Enter" && (event.ctrlKey || event.metaKey) && !event.isComposing) {
+					event.preventDefault();
+					void submit();
+				}
+			});
+			if (!result.total) status("这个仓库没有变更。");
 			for (const [group, title] of [
 				["staged", "已暂存"],
 				["working", "未暂存"],
@@ -468,7 +1012,8 @@
 				heading.append(element("small", "", String(rows.length)));
 				content.append(heading);
 				for (const entry of rows) {
-					const row = button(
+					const label = gitLabels[entry.code] ?? entry.label;
+					const open = button(
 						"",
 						() => {
 							change = entry;
@@ -477,26 +1022,19 @@
 						},
 						"git-row",
 					);
-					row.title = entry.path;
-					row.setAttribute("aria-label", `${title}：${entry.path}，${entry.label}`);
-					const parts = entry.path.split("/");
-					row.append(
-						icon("document"),
-						element("span", "git-name", parts.pop()),
-						element("small", "git-parent", parts.join("/")),
-						element("span", "git-state", entry.code),
-					);
-					row.dataset.code = entry.code;
+					open.title = entry.path;
+					open.setAttribute("aria-label", `${title}：${entry.path}，${label}`);
+					open.dataset.code = entry.code;
+					open.append(icon("document"), gitPath(entry.path), element("span", "git-state", label));
 					const action = group === "staged" ? "unstage" : "stage";
-					const label = group === "staged" ? "取消暂存" : "暂存";
-					const item = element("div", "git-operation-row");
+					const name = group === "staged" ? "取消暂存" : "暂存";
 					const write = button(
-						label,
+						"",
 						async () => {
 							if (stamp !== revision) return;
 							write.disabled = true;
 							try {
-								await host.gitStage(selected.id, entry.path, action);
+								await host.gitStage(selected.id, entry.path, action, gitRepo);
 								if (stamp === revision) await load();
 							} catch (error) {
 								if (stamp !== revision) return;
@@ -504,40 +1042,41 @@
 								status(message(error), true);
 							}
 						},
-						"quiet git-operation",
+						"icon-button git-stage",
 					);
-					write.setAttribute("aria-label", `${label}：${entry.path}`);
-					item.append(row, write);
+					write.append(icon(group === "staged" ? "minus" : "plus"));
+					write.title = name;
+					write.setAttribute("aria-label", `${name}：${entry.path}`);
+					const item = element("div", "git-operation-row");
+					item.append(open, write);
 					content.append(item);
 				}
 			}
 			if (result.total > result.entries.length) status(`显示前 ${result.entries.length} 项，共 ${result.total} 项变更。`);
-		}
-
-		by("git-commit-cancel").onclick = () => gitDialog.close();
-		gitDialog.addEventListener("close", () => {
-			if (gitCandidate?.control.isConnected) gitCandidate.control.focus();
-		});
-		gitForm.addEventListener("submit", async (event) => {
-			event.preventDefault();
-			const id = gitCandidate?.id;
-			const title = gitMessage.value.trim();
-			if (!title || gitConfirm.disabled || id !== selected?.id) return;
-			gitConfirm.disabled = true;
-			feedback(gitFeedback, "");
-			try {
-				const result = await host.gitCommit(id, title);
-				if (result && id === selected?.id) {
-					gitDialog.close();
-					await load();
-					status(`已提交 ${result.commit.slice(0, 10)}。`);
+			// 工作区仓库底部列出子模块与工作区里的其他仓库，点一下切过去。
+			const others = gitRepo ? [] : repositories.repositories.filter((item) => item.path);
+			if (others.length) {
+				const heading = element("h3", "git-group", "子模块与其他仓库");
+				heading.append(element("small", "", String(others.length)));
+				content.append(heading);
+				for (const item of others) {
+					const open = button("", () => switchRepo(item.path), "git-row git-repo-row");
+					open.dataset.repo = item.path;
+					open.append(
+						icon("git"),
+						element("span", "git-path", item.name),
+						element("span", "git-repo-kind", repoKinds[item.kind]),
+						element(
+							"span",
+							"git-repo-changes",
+							[item.moved && "有新提交", `${item.changes} 项变更`].filter(Boolean).join(" · "),
+						),
+					);
+					open.setAttribute("aria-label", `切换到${repoKinds[item.kind]} ${item.name}`);
+					content.append(open);
 				}
-			} catch (error) {
-				feedback(gitFeedback, message(error), "error");
-			} finally {
-				gitConfirm.disabled = false;
 			}
-		});
+		}
 
 		let suspended = false;
 		let pendingLoad = false;
@@ -556,7 +1095,10 @@
 				disposePreview = undefined;
 				pageOffset = 0;
 				entries.clear();
+				// 刷新文件树时保留当前滚动位置，重绘后恢复。
+				if (content.querySelector(".panel-tree")) treeScroll = view.scrollTop;
 				content.replaceChildren();
+				hideCode();
 				view.scrollTop = 0;
 			}
 			if (panel.hidden || !["terminal", "browser"].includes(mode)) native.hide();
@@ -564,8 +1106,8 @@
 			if (panel.hidden || mode !== "subagent") subagentView.hide();
 			if (panel.hidden) return;
 			previewAdd.hidden = true;
-			if (labels[mode]) {
-				by("panel-title").textContent = labels[mode];
+			if (["terminal", "browser", "tasks", "subagent"].includes(mode)) {
+				by("panel-title").textContent = titles[mode];
 				if (mode === "tasks") {
 					tasks.show(targetTask);
 					targetTask = undefined;
@@ -575,11 +1117,21 @@
 			}
 			if (mode === "side") {
 				status();
-				by("panel-title").textContent = "侧边追问";
+				by("panel-title").textContent = titles.side;
 				return;
 			}
 			back.hidden = mode === "git" ? !change : !folders.length && !file && !choices;
+			back.title = mode === "files" && fileView === "tree" && file ? "返回文件树" : "返回上一级";
+			back.setAttribute("aria-label", back.title);
 			refresh.hidden = !selected;
+			// 全部折叠与视图切换只在文件页的目录列表处出现。
+			const listing = mode === "files" && Boolean(selected) && !file && !choices && !attachment;
+			collapseTree.hidden = !listing || fileView !== "tree";
+			viewToggle.hidden = !listing;
+			viewToggle.title = fileView === "tree" ? "改为逐级浏览" : "改为树形浏览";
+			viewToggle.setAttribute("aria-label", viewToggle.title);
+			viewToggle.querySelector("use").setAttribute("href", fileView === "tree" ? "#icon-list" : "#icon-tree");
+			syncOpenWith();
 			by("panel-title").textContent = mode === "git" ? "Git 变更" : file ? "文件预览" : "工作区文件";
 			breadcrumbs();
 			location.parentElement.hidden = !selected;
@@ -606,6 +1158,7 @@
 			try {
 				if (mode === "git") return await renderGit(stamp);
 				if (choices && !file && !attachment) return renderChoices();
+				if (fileView === "tree" && !file && !attachment) return await renderTree(stamp);
 				const path = [...folders, file].filter(Boolean).join("/") || ".";
 				const result = attachment
 					? await host.previewAttachment(selected.id, attachment.request, attachment.id)
@@ -724,7 +1277,10 @@
 		expand.addEventListener("click", () => maximize(panel.dataset.maximized !== "true"));
 		for (const id of ["workspace-panel-close", "workspace-panel-scrim"])
 			by(id).addEventListener("click", () => display(false));
-		refresh.addEventListener("click", () => void load());
+		refresh.addEventListener("click", () => {
+			if (mode === "git") repositories = undefined;
+			void load();
+		});
 		back.addEventListener("click", () => {
 			if (mode === "git") {
 				change = undefined;
@@ -737,6 +1293,14 @@
 				// 从候选进入的预览返回候选列表，候选列表再返回到工作区根目录。
 				if (file) folders = [];
 				else choices = undefined;
+				file = "";
+				view.focus({ preventScroll: true });
+				void load();
+				return;
+			}
+			if (fileView === "tree") {
+				// 树形中只有预览一层：返回文件树，恢复展开状态、滚动位置与所在行。
+				folders = [];
 				file = "";
 				view.focus({ preventScroll: true });
 				void load();
@@ -866,10 +1430,9 @@
 			drag.zone = element("div", "panel-drop-zone");
 			drag.zone.append(element("span"));
 			drag.ghost = element("div", "panel-drag-ghost");
-			drag.ghost.append(
-				icon(mode === "git" ? "git" : mode === "side" ? "side-chat" : "folder"),
-				element("span", "", mode === "git" ? "Git 变更" : mode === "side" ? "侧边追问" : "文件"),
-			);
+			// 拖动幻影取当前页签的图标与名称。
+			const current = by(tabs[mode === "subagent" ? "tasks" : mode]);
+			drag.ghost.append(current.querySelector("svg").cloneNode(true), element("span", "", current.textContent));
 			for (const node of [drag.zone, drag.ghost]) node.setAttribute("aria-hidden", "true");
 			document.body.append(drag.zone, drag.ghost);
 			workbench.dataset.panelDragging = "true";
@@ -1025,8 +1588,12 @@
 					}
 					return;
 				}
+				// 终端只属于一个会话，换会话时结束；同一会话内切页签、收起右栏都保留。
+				native.close();
 				change = undefined;
-				if (gitDialog.open) gitDialog.close();
+				gitRepo = "";
+				repositories = undefined;
+				commitDrafts.clear();
 				attachment = undefined;
 				choices = undefined;
 				if (mode === "subagent" && subagentTarget?.session !== next?.id) setMode("files");
@@ -1034,6 +1601,10 @@
 				ready = initialized;
 				folders = [];
 				file = "";
+				expanded.clear();
+				treeEntries.clear();
+				treeScroll = 0;
+				treeFocus = "";
 				opener = toggle;
 				void load();
 			},
@@ -1055,7 +1626,7 @@
 			 */
 			sideAvailable(available) {
 				sideVisible = available;
-				by("panel-side").hidden = !available || Boolean(labels[mode]);
+				by("panel-side").hidden = !available;
 				if (available || mode !== "side") return;
 				setMode("files");
 				void load();

@@ -7,13 +7,14 @@
 	 * @param {object} host 桌面接口
 	 * @param {object} options 工作台能力
 	 * @param {{showSide(trigger?: HTMLElement): void, sideAvailable(available: boolean): void}} options.panel 右栏面板，有当前主会话时才显示侧边追问页
+	 * @param {{showMenu(menu: HTMLElement, trigger: HTMLElement): void, menuNavigation(event: KeyboardEvent): void}} options.menus 弹出菜单的定位与键盘行为
 	 * @param {(text: string, options?: object) => void} options.toast 显示提示
 	 * @param {(title: string, detail: string, apply: string) => Promise<boolean>} options.confirm 打开确认框
 	 * @param {(record: object, event: object) => void} options.apply 按运行事件更新请求记录
 	 * @param {(error: unknown, fallback: string) => string} options.errorText 取出宿主给出的错误说明
 	 * @returns {object} 侧边追问接口
 	 */
-	function createSideChat(host, { panel, toast, confirm, apply, errorText }) {
+	function createSideChat(host, { panel, menus, toast, confirm, apply, errorText }) {
 		const by = (id) => document.getElementById(id);
 		const prompt = by("side-chat-prompt");
 		const send = by("side-chat-send");
@@ -83,8 +84,8 @@
 			by("side-chat-reference").textContent = chat
 				? `基于主会话已完成的 ${chat.turns} 轮对话`
 				: "发送第一条后，以主会话已完成的对话为参考开始";
-			// 新建与关闭只对已有的侧边追问有意义。
-			by("side-chat-new").hidden = by("side-chat-close").hidden = !chat;
+			// 重新开始与关闭只对已有的侧边追问有意义，没有时连「⋯」一起隐藏。
+			by("side-chat-more").hidden = !chat;
 		}
 		function reset(next) {
 			chat = next;
@@ -166,6 +167,24 @@
 			sync();
 		}
 
+		const more = by("side-chat-more");
+		const menu = by("side-chat-menu");
+		more.addEventListener("click", () => {
+			if (menu.matches(":popover-open")) return menu.hidePopover();
+			menus.showMenu(menu, more);
+		});
+		menu.addEventListener("toggle", () => more.setAttribute("aria-expanded", String(menu.matches(":popover-open"))));
+		menu.addEventListener("keydown", menus.menuNavigation);
+		// 捕获阶段先收起菜单、焦点回到「⋯」，再由菜单项打开确认框，确认框关闭后焦点仍有落点。
+		menu.addEventListener(
+			"click",
+			(event) => {
+				if (!event.target.closest("button")) return;
+				menu.hidePopover();
+				more.focus();
+			},
+			true,
+		);
 		prompt.addEventListener("input", sync);
 		send.addEventListener("click", () => void submit());
 		by("side-chat-new").addEventListener("click", async () => {

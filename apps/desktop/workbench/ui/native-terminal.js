@@ -1,6 +1,6 @@
 (() => {
 	let attached = false;
-	window.addEventListener("message", (event) => {
+	window.addEventListener("message", async (event) => {
 		if (attached || event.source !== window.parent || event.data?.type !== "flower-terminal" || event.ports.length !== 1)
 			return;
 		attached = true;
@@ -10,8 +10,11 @@
 			return;
 		}
 		const container = document.getElementById("terminal");
+		document.body.style.background = event.data.theme.background;
+		// 等内置等宽字体就绪再创建终端，避免先按回退字体量出字宽、之后行列错位。
+		await document.fonts.load('13px "JetBrains Mono"').catch(() => {});
 		const terminal = new window.Terminal({
-			fontFamily: '"Cascadia Mono", Consolas, monospace',
+			fontFamily: '"JetBrains Mono", "HarmonyOS Sans SC", Consolas, monospace',
 			fontSize: 13,
 			scrollback: 1500,
 			cursorBlink: true,
@@ -28,7 +31,12 @@
 		terminal.parser.registerOscHandler(52, () => true);
 		port.onmessage = ({ data }) => {
 			if (data.type === "write") terminal.write(data.data);
-			if (data.type === "theme") terminal.options.theme = data.theme;
+			if (data.type === "theme") {
+				terminal.options.theme = data.theme;
+				document.body.style.background = data.theme.background;
+			}
+			// 终端页隐藏后再显示时，按新的可见尺寸重新排版。
+			if (data.type === "fit") size("size");
 		};
 		function size(type) {
 			fit.fit();

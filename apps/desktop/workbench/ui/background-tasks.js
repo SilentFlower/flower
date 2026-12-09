@@ -29,11 +29,12 @@
 	 */
 	function createBackgroundTasks(host, root, openSubagent) {
 		const { button, element, icon, feedback, softScroll } = window.flowerUI;
-		const header = element("header", "background-heading");
-		const heading = element("h3", "", "后台任务");
-		const list = element("ul", "background-list");
-		const note = element("p", "feedback");
+		const header = element("div", "panel-bar background-bar");
+		const location = element("p", "panel-bar-location");
+		location.append(element("strong", "", "所有会话"), element("span", "", "最近的任务"));
+		const note = element("p", "feedback background-note");
 		note.setAttribute("role", "status");
+		const groups = element("div", "background-groups");
 		let visible = false;
 		let revision = 0;
 		let timer;
@@ -44,27 +45,52 @@
 		refresh.append(icon("reset"));
 		refresh.title = "刷新后台任务";
 		refresh.setAttribute("aria-label", refresh.title);
-		header.append(heading, refresh);
-		root.replaceChildren(header, note, list);
-		softScroll(root);
+		header.append(location, refresh);
+		const body = element("div", "background-body");
+		body.append(note, groups);
+		root.replaceChildren(header, body);
+		softScroll(body);
 
-		function append(task) {
+		// 行首状态位：运行中为转动的圆环，等用户处理的为琥珀点，失败为红点；与侧栏会话行一致。
+		const indicators = {
+			running: "running",
+			starting: "running",
+			"waiting-model": "running",
+			cancelling: "running",
+			"waiting-approval": "waiting",
+			"waiting-answer": "waiting",
+			failed: "failed",
+			denied: "failed",
+		};
+		// 行尾写出的状态：运行中与已完成不写，交给状态位与结果行表达。
+		const quiet = new Set(["running", "starting", "waiting-model", "succeeded"]);
+
+		function append(list, task) {
 			const item = element("li", "background-row");
 			item.dataset.status = task.status;
 			item.dataset.task = task.id;
-			const body = element("div", "background-copy");
-			const controls = element("div", "background-actions");
 			// 后台子代理行以角色和任务命名，点击回到父会话并在右栏打开该子代理；后台命令行以命令命名。
 			const subagent = task.kind === "subagent";
 			const command = task.kind === "shell";
-			const label = subagent
-				? `${window.flowerSubagents.roleName(task.role)}子代理 · ${task.input}`
+			// 自动化运行以计划名区分（提示词放在悬停提示里），其余以提问、命令或子代理任务区分。
+			const automation = Boolean(task.automation);
+			const prefix = subagent
+				? `${window.flowerSubagents.roleName(task.role)}子代理 · `
 				: command
-					? `命令 · ${task.input}`
-					: task.title || task.input;
+					? "命令 · "
+					: automation
+						? "自动化 · "
+						: "";
+			const text = (automation ? task.title : task.input) || task.title || task.input;
+			const dot = element("span", "background-indicator");
+			dot.setAttribute("aria-hidden", "true");
+			if (indicators[task.status]) dot.dataset.indicator = indicators[task.status];
+			const name = element("span", "background-name");
+			if (prefix) name.append(element("span", "background-kind", prefix));
+			name.append(text);
 			const open = task.session
 				? button(
-						label,
+						"",
 						async (event) => {
 							const trigger = event.currentTarget;
 							try {
@@ -76,23 +102,22 @@
 						},
 						"quiet background-open",
 					)
-				: element("strong", "", label);
-			const state = element("span", "background-state", labels[task.status] ?? task.status);
-			const details = element("small", "", subagent || command ? `${task.title} · ${task.workspace}` : task.workspace);
-			if (task.path) details.title = task.path;
+				: element("strong", "background-open");
+			open.append(name);
+			open.title = automation && task.input ? `${prefix}${text}\n${task.input}` : `${prefix}${text}`;
+			const meta = [automation ? "" : task.title, task.workspace].filter(Boolean);
 			if (task.at) {
 				const time = new Date(task.at);
-				if (Number.isFinite(time.getTime())) details.append(` · ${timestamp.format(time)}`);
+				if (Number.isFinite(time.getTime())) meta.push(timestamp.format(time));
 			}
-			body.append(open, details);
-			if (!subagent && !command && task.input && task.title !== task.input) body.append(element("p", "", task.input));
-			if (task.progress && actions.has(task.status)) body.append(element("p", "", task.progress));
-			if (task.result)
-				body.append(element("p", command ? "background-result background-output" : "background-result", task.result));
-			controls.append(state);
+			const details = element("small", "background-meta", meta.join(" · "));
+			if (task.path) details.title = task.path;
+			const side = element("span", "background-side");
+			if (!quiet.has(task.status)) side.append(element("span", "background-state", labels[task.status] ?? task.status));
 			if (task.cancellable && actions.has(task.status)) {
+				const label = command ? "停止命令" : subagent ? "停止子代理" : "取消任务";
 				const cancel = button(
-					command ? "停止" : "取消",
+					"",
 					async () => {
 						cancel.disabled = true;
 						try {
@@ -105,17 +130,37 @@
 							feedback(note, "任务状态已变化，请刷新后重试。", "error");
 						}
 					},
-					"quiet",
+					"icon-button background-cancel",
 				);
-				cancel.setAttribute("aria-label", command ? `停止命令：${task.input}` : `取消任务：${task.title || task.input}`);
-				controls.append(cancel);
+				cancel.append(icon("stop"));
+				cancel.title = label;
+				cancel.setAttribute("aria-label", `${label}：${text}`);
+				side.append(cancel);
 			}
-			item.append(body, controls);
+			item.append(dot, open, side, details);
+			const result = task.progress && actions.has(task.status) ? task.progress : task.result;
+			if (result) item.append(element("p", command ? "background-result background-output" : "background-result", result));
 			list.append(item);
 			if (task.id === target) {
 				target = undefined;
 				item.scrollIntoView({ block: "nearest" });
 				if (task.session) open.focus({ preventScroll: true });
+			}
+		}
+
+		function render(rows) {
+			groups.replaceChildren();
+			for (const [title, matches] of [
+				["进行中", (task) => actions.has(task.status) || ["queued", "paused", "cancelling"].includes(task.status)],
+				["已结束", (task) => !actions.has(task.status) && !["queued", "paused", "cancelling"].includes(task.status)],
+			]) {
+				const tasks = rows.filter(matches);
+				if (!tasks.length) continue;
+				const heading = element("h3", "background-group", title);
+				heading.append(element("small", "", String(tasks.length)));
+				const list = element("ul", "background-list");
+				for (const task of tasks) append(list, task);
+				groups.append(heading, list);
 			}
 		}
 
@@ -131,11 +176,10 @@
 				const rows = await host.backgroundTasks();
 				if (stamp !== revision) return;
 				const focused = document.activeElement?.closest("[data-task]")?.dataset.task;
-				list.replaceChildren();
 				feedback(note, rows.length ? "" : "任务开始后会显示在这里。");
-				for (const task of rows) append(task);
+				render(rows);
 				if (focused && document.activeElement === document.body) {
-					Array.from(list.children)
+					[...groups.querySelectorAll("[data-task]")]
 						.find((item) => item.dataset.task === focused)
 						?.querySelector("button")
 						?.focus({ preventScroll: true });

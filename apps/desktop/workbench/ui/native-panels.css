@@ -21,15 +21,6 @@
 	flex-direction: column;
 }
 
-.native-panel-toolbar {
-	display: flex;
-	min-width: 0;
-	align-items: center;
-	gap: 5px;
-	padding: 9px 11px;
-	border-bottom: 1px solid var(--line);
-}
-
 .native-panel-toolbar .button {
 	flex: none;
 }
@@ -39,22 +30,43 @@
 	height: 28px;
 }
 
-.native-terminal-path {
-	min-width: 0;
-	flex: 1;
-	overflow: hidden;
-	text-overflow: ellipsis;
-	white-space: nowrap;
-	color: var(--muted);
-	font-size: 12px;
+.native-panel-toolbar .panel-bar-location > .icon {
+	flex: none;
+	width: 14px;
+	height: 14px;
 }
 
+/* 运行状态：绿点为运行中，灰点为已退出或已结束。 */
+.native-terminal-state {
+	display: inline-flex;
+	flex: none;
+	align-items: center;
+	gap: 5px;
+}
+
+.native-terminal-state::before {
+	content: "";
+	width: 7px;
+	height: 7px;
+	border-radius: 50%;
+	background: var(--muted);
+}
+
+.native-terminal-state[data-state="running"]::before {
+	background: var(--good);
+}
+
+.native-terminal-state:empty {
+	display: none;
+}
+
+/* 终端在两种主题下都是墨色底，与回复代码块一致。 */
 .native-terminal-canvas {
 	min-height: 0;
 	flex: 1;
 	overflow: hidden;
-	margin: 8px 10px 2px;
-	background: var(--surface);
+	padding: 6px 0 0 8px;
+	background: var(--code-bg);
 }
 
 .native-terminal-frame {
@@ -67,14 +79,53 @@
 .native-browser-address {
 	min-width: 42px;
 	flex: 1;
-	height: 32px;
-	padding-inline: 8px;
+	height: 28px;
+	margin-inline-start: 4px;
+	padding-inline: 9px;
 	border: 1px solid var(--line);
-	border-radius: 7px;
+	border-radius: var(--radius);
 	background: var(--surface);
 	color: var(--ink);
 	font: inherit;
-	font-size: 13px;
+	font-size: var(--text-m);
+}
+
+.native-browser-address:focus-visible {
+	outline: none;
+	border-color: var(--focus);
+}
+
+/* 加载中的细进度线；减弱动效时为静止的整条线。 */
+.native-browser-progress {
+	flex: none;
+	height: 2px;
+	overflow: hidden;
+}
+
+.native-browser-progress[data-loading="true"]::before {
+	content: "";
+	display: block;
+	width: 40%;
+	height: 100%;
+	background: var(--accent);
+	animation: browser-progress 0.9s ease-in-out infinite;
+}
+
+@keyframes browser-progress {
+	from {
+		translate: -100%;
+	}
+	to {
+		translate: 260%;
+	}
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.native-browser-progress[data-loading="true"]::before {
+		width: 100%;
+		opacity: 0.6;
+		animation: none;
+	}
 }
 
 .native-panel-status {
@@ -100,10 +151,37 @@
 	background: var(--surface);
 }
 
+.native-browser-viewport:not([data-page="true"]) {
+	display: grid;
+	place-items: center;
+}
+
 .native-browser-empty {
-	margin: 20px 13px;
+	display: grid;
+	justify-items: center;
+	gap: 6px;
+	max-width: 44ch;
+	padding: 24px;
 	color: var(--muted);
-	font-size: 13px;
+	font-size: var(--text-m);
+	text-align: center;
+}
+
+.native-browser-viewport .native-browser-empty > .icon {
+	width: 26px;
+	height: 26px;
+	margin-block-end: 4px;
+	stroke-width: 1.3;
+}
+
+.native-browser-empty strong {
+	color: var(--ink);
+	font-size: var(--text-l);
+	font-weight: 600;
+}
+
+.native-browser-empty[data-error="true"] strong {
+	color: var(--danger);
 }
 
 .native-browser-viewport[data-page="true"] .native-browser-empty {

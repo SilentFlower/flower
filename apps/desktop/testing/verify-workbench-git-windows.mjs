@@ -105,9 +105,9 @@ try {
 	await writeFile(join(first.root, "outside.txt"), "新范围外资料");
 	git(first.root, "add", "--", "outside.txt");
 	const description = "核对甲工作区的报告";
-	await a.win.locator(".git-commit-open").click();
+	// 提交框在 Git 页顶部：写说明后按「提交」，Main 仍弹系统确认框。
 	await a.win.locator("#git-commit-message").fill(description);
-	const submit = a.win.getByRole("button", { name: "核对并提交", exact: true });
+	const submit = a.win.locator("#git-commit");
 	await submit.click();
 	await a.win.getByText("暂存区含工作区之外", { exact: false }).waitFor();
 	assert.equal(await a.application.evaluate(() => globalThis.gitQa.prompts.length), 0);
@@ -123,10 +123,12 @@ try {
 		globalThis.gitQa.answer = 0;
 	});
 	await submit.click();
-	await a.win.locator("#git-commit-dialog").waitFor({ state: "hidden" });
+	await a.win.locator("#panel-status").getByText("已提交", { exact: false }).waitFor();
 	const confirmation = await a.application.evaluate(() => globalThis.gitQa.prompts.at(-1));
 	assert.match(confirmation.message, /将 1 项暂存变更提交到 qa/);
-	assert.match(confirmation.detail, /report\.md\n\n核对甲工作区的报告/);
+	assert.match(confirmation.detail, /^仓库：资料\n\nreport\.md\n\n核对甲工作区的报告/);
+	assert.equal(await a.win.locator("#git-commit-message").inputValue(), "");
+	assert(await submit.isDisabled(), "提交后没有已暂存文件，按钮停用");
 	assert.equal(git(first.root, "show", `HEAD:${report}`), "# 甲的报告\n");
 	assert.equal(git(first.root, "show", "HEAD:outside.txt"), "原始范围外资料");
 	assert.equal(await readFile(join(first.root, "outside.txt"), "utf8"), "新范围外资料");

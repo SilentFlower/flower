@@ -19,16 +19,13 @@ try {
 	const by = (id) => page.locator(`#${id}`);
 	await by("workspace").waitFor();
 	await by("workspace-panel-toggle").click();
-	await by("panel-more-tools").press("Enter");
-	const menu = by("panel-tool-menu");
-	await menu.waitFor();
-	assert.equal(await menu.locator('button[aria-checked="true"]').getAttribute("data-panel-mode"), "files");
-	assert.equal(await menu.locator("button:not([hidden])").count(), 5);
-	assert.equal(await menu.locator("button:not([hidden]) .icon").count(), 5);
-	await page.screenshot({ path: join(output, "右栏面板菜单.png") });
-	await page.keyboard.press("ArrowDown");
-	assert.equal(await page.evaluate(() => document.activeElement.dataset.panelMode), "git");
-	await page.keyboard.press("Escape");
+	// 右栏页签常驻：五个页签（没有侧边追问时不显示「追问」），文件页默认选中。
+	const tabs = page.locator("#workspace-panel .panel-tabs .button:not([hidden])");
+	assert.equal(await tabs.count(), 5);
+	assert.equal(await by("panel-files").getAttribute("aria-pressed"), "true");
+	await page.screenshot({ path: join(output, "右栏页签.png") });
+	await by("panel-git").press("Enter");
+	assert.equal(await by("panel-git").getAttribute("aria-pressed"), "true");
 	await by("workspace-panel-close").click();
 	await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(660, 760));
 	await page.evaluate(() => window.flowerTheme.apply({ ...window.flowerTheme.saved, mode: "dark" }));

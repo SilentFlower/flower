@@ -685,6 +685,21 @@ test("通过真实 preload 和 Host 处理器限制当前会话，并在重启�
 	await assert.rejects(api.showPathMenu(first, "note.md", true), /只能读取当前会话的工作区/);
 	await assert.rejects(api.showPathMenu(second, "../first/note.md", false), /工作区路径无效/);
 	await assert.rejects(api.showPathMenu(second, "missing.md", false), /文件不存在或已被移动/);
+	// 打开方式：只开当前会话工作区内的路径，编辑器只能从本机检测结果里选，可执行文件不交给默认程序。
+	await writeFile(join(secondRoot, "启动.ps1"), "Write-Output 1");
+	await writeFile(join(secondRoot, "build.py"), "print(1)");
+	await mkdir(join(secondRoot, "计算器.app"));
+	assert.deepEqual((await api.listEditors()).runnable.includes(".ps1"), true);
+	await assert.rejects(api.openWith(first, "note.md", "default"), /只能读取当前会话的工作区/);
+	await assert.rejects(api.openWith(second, "../first/note.md", "default"), /工作区路径无效/);
+	await assert.rejects(api.openWith(second, "note.md", "editor:C:\\Windows\\notepad.exe"), /没有找到这个编辑器/);
+	await assert.rejects(api.openWith(second, "启动.ps1", "default"), /直接运行/);
+	await assert.rejects(api.openWith(second, "build.py", "default"), /直接运行/);
+	// macOS 的应用是目录，默认程序打开即启动，同样拒绝。
+	await assert.rejects(api.openWith(second, "计算器.app", "default"), /应用或安装包/);
+	await assert.rejects(api.copyWorkspacePath(second, "../first/note.md"), /工作区路径无效/);
+	await api.copyWorkspacePath(second, ".");
+	assert.equal(copied.at(-1), secondRoot);
 	// 回复路径核对同样只读当前会话工作区，结果与输入一一对应。
 	await assert.rejects(api.resolveReplyPaths(first, ["note.md"]), /只能读取当前会话的工作区/);
 	assert.deepEqual(await api.resolveReplyPaths(second, ["note.md", "missing.md", "../note.md"]), [
@@ -795,9 +810,18 @@ test("Git 子目录仅显示授权范围内的暂存、未暂存和未跟踪文�
 		state.entries.filter((row) => row.path === path).map((row) => row.group),
 		["staged", "working"],
 	);
-	assert.match((await gitDifference(workspace, path, "staged")).text, /\+旧文案/);
-	assert.match((await gitDifference(workspace, path, "working")).text, /\+新文案/);
-	assert.equal((await gitDifference(workspace, "草稿.txt", "working")).preview.text, "尚未暂存");
+	// 差异返回改动前后全文：暂存区对照 HEAD（尚无提交时为空），工作区对照暂存区；未跟踪文本只有改后。
+	assert.deepEqual(await gitDifference(workspace, path, "staged"), { original: "", modified: "旧文案\n", path });
+	assert.deepEqual(await gitDifference(workspace, path, "working"), {
+		original: "旧文案\n",
+		modified: "新文案\n",
+		path,
+	});
+	assert.deepEqual(await gitDifference(workspace, "草稿.txt", "working"), {
+		original: "",
+		modified: "尚未暂存",
+		path: "草稿.txt",
+	});
 	await assert.rejects(gitDifference(workspace, "../其他工作区.txt", "staged"), /更新/);
 	await assert.rejects(gitChanges(workspace, AbortSignal.abort()));
 });
