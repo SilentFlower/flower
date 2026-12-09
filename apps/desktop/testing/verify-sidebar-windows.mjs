@@ -62,7 +62,14 @@ async function boot() {
 }
 
 const state = () => page.evaluate(() => window.flower.state());
-const view = () => page.getByRole("button", { name: "按工作区分组", exact: true });
+// 列表标题处的「会话 | 工作区」分段按钮：view() 指工作区按钮（aria-pressed 表示是否按工作区分组），toggleView 切到另一侧。
+const view = () => page.locator("#view-workspaces");
+async function toggleView(key) {
+	const grouped = (await view().getAttribute("aria-pressed")) === "true";
+	const target = page.locator(grouped ? "#view-sessions" : "#view-workspaces");
+	if (key) await target.press(key);
+	else await target.click();
+}
 const groups = () => page.locator("#sessions .workspace-group");
 const rows = () => page.locator("#sessions .session-row");
 const groupAt = (path) => groups().filter({ has: page.getByTitle(path, { exact: true }) });
@@ -119,19 +126,17 @@ async function assertSidebarFits() {
 try {
 	await boot();
 	assert.equal(await view().getAttribute("aria-pressed"), "false");
-	assert.equal(await view().getAttribute("title"), "切换到工作区模式");
 	assert.equal(await page.locator("#session-list-empty").textContent(), "暂无会话");
 	assert(await page.locator("#session-list-empty").isVisible());
-	await view().press("Space");
+	await toggleView("Space");
 	assert.equal(await view().getAttribute("aria-pressed"), "true");
-	assert.equal(await view().getAttribute("title"), "切换到会话模式");
 	assert.equal(await page.locator("#session-list-empty").textContent(), "暂无工作区");
 	assert.equal(await groups().count(), 0);
 	assert.deepEqual(await nativePicks(), [0, 0]);
 	assert.equal((await state()).selected, "");
 	assert(await page.locator("#sidebar-back").isDisabled());
 	assert(await page.locator("#sidebar-forward").isDisabled());
-	await view().press("Enter");
+	await toggleView("Enter");
 	results.push("首启平铺，空视图可用键盘切换，零目录对话框、零会话与导航变化");
 
 	await page.evaluate(({ baseUrl, modelId }) => window.flower.saveModel({ baseUrl, modelId }), {
@@ -159,7 +164,7 @@ try {
 	assert.equal(await groups().count(), 0);
 	assert((await state()).draft === undefined);
 	await page.screenshot({ path: join(evidence, "会话平铺.png") });
-	await view().click();
+	await toggleView();
 	assert.equal(await groups().count(), 2);
 	assert.deepEqual(await groups().locator(".workspace-group-name").allTextContents(), ["资料", "资料"]);
 	assert.deepEqual(await groups().locator(".workspace-group-path").allTextContents(), [
@@ -195,11 +200,11 @@ try {
 	await search.fill("项目甲");
 	assert.equal(await groups().count(), 1);
 	assert.equal(await aToggle().getAttribute("aria-expanded"), "true");
-	await view().click();
+	await toggleView();
 	assert.equal(await search.inputValue(), "项目甲");
 	assert.equal(await rows().count(), 3);
 	assert.equal(await groups().count(), 0);
-	await view().click();
+	await toggleView();
 	assert.equal(await groups().count(), 1);
 	await search.fill("新会话");
 	assert.equal(await rows().count(), 1);
@@ -236,7 +241,7 @@ try {
 	const navigation = await nav();
 	const persisted = await readFile(stateFile, "utf8");
 	for (const grouped of [false, true]) {
-		await view().press("Enter");
+		await toggleView("Enter");
 		assert.equal(await view().getAttribute("aria-pressed"), String(grouped));
 		assert.deepEqual(await state(), before);
 		assert.equal(await draft().inputValue(), "切换期间一直保留的草稿");
@@ -260,8 +265,10 @@ try {
 	assert.equal((await state()).selected, a);
 	assert.equal((await state()).writeMode, "ask");
 	assert.deepEqual(await nativePicks(), [0, 0]);
-	assert(await groupAt(roots[0]).locator('.session-row[aria-current="true"]').isVisible());
-	await view().click();
+	// 折叠状态保存在本机：重启前折叠的 A 组仍折叠，组头标出其中有当前会话。
+	assert.equal(await groupAt(roots[0]).locator(".workspace-group-toggle").getAttribute("aria-expanded"), "false");
+	assert.equal(await groupAt(roots[0]).locator(".workspace-group-toggle").getAttribute("data-current"), "true");
+	await toggleView();
 	await app.close();
 	app = undefined;
 	await boot();

@@ -22,6 +22,8 @@ let recentSession;
 const visits = [];
 let visitIndex = -1;
 let moving = false;
+// 在首页或未发送的草稿里经工作区标签（或「+」菜单）换工作区时置位，下一次切到新草稿时把输入框文字带过去。
+let carryPrompt = false;
 const picker = by("model-picker");
 const modePicker = by("write-mode-picker");
 const modeOptions = [...modePicker.querySelectorAll("[data-write-mode]")];
@@ -36,33 +38,30 @@ const management = window.flowerManagement;
 const sidebarPreference = "flower.desktop.sidebar.collapsed";
 const sidebarViewPreference = "flower.desktop.sidebar.view";
 const sidebarSortPreference = "flower.desktop.sidebar.sort";
-const sidebarView = by("sidebar-view");
+// 工作区分组中折叠的工作区 ID（JSON 数组），重启后保持。
+const sidebarFoldPreference = "flower.desktop.sidebar.folded";
 let groupedByWorkspace = false;
 // 会话排序方式：最近活动或创建时间，两种视图共用。
 let sessionSort = "activity";
 const sortNames = { activity: "最近活动", created: "创建时间" };
 // 侧栏当前列出的工作区或会话数，决定「全部折叠」是否显示。
 let listedCount = 0;
-const searchBox = by("session-search-box");
+const searchRegion = by("session-search-region");
 const searchInput = by("session-search");
-const searchButton = by("session-search-toggle");
+const searchClear = by("session-search-clear");
 const filterButton = by("session-filter-open");
-const filterPanel = by("session-filter");
-// 空字符串表示“全部”，与选择框的默认选项对应
+const filterRow = by("session-filters");
+const workspaceFilter = by("session-workspace-filter");
+// 空字符串表示“全部”，与「全部」「所有工作区」对应
 const sessionFilter = { status: "", workspace: "" };
+// 筛选行是否由聚焦或筛选按钮展开；有关键字或筛选时无论如何都显示。
+let filtersOpen = false;
 const statusFilters = {
 	busy: (item) => item.busy,
 	waiting: (item) => item.awaitingWrite,
 	answering: (item) => item.awaitingAnswer,
 	archived: (item) => item.archived,
 };
-const statusOptions = [
-	{ value: "", label: "全部" },
-	{ value: "busy", label: "进行中" },
-	{ value: "waiting", label: "待批准" },
-	{ value: "answering", label: "待回答" },
-	{ value: "archived", label: "已归档" },
-];
 const back = by("sidebar-back");
 const forward = by("sidebar-forward");
 let approval;
@@ -103,11 +102,33 @@ const modelsWithIcons = [
 	[/^(?:z-ai\/|zhipu\/)?glm-/, "zhipu", "zhipu-color.svg"],
 	[/^(?:mistralai\/)?(?:mistral|codestral|pixtral|ministral)/, "mistral", "mistral-color.svg"],
 ];
+/** 读取本机保存的折叠工作区。@returns {string[]} 工作区 ID */
+function storedFolds() {
+	try {
+		const value = JSON.parse(window.localStorage.getItem(sidebarFoldPreference) ?? "[]");
+		return Array.isArray(value) ? value.filter((id) => typeof id === "string") : [];
+	} catch {
+		return [];
+	}
+}
 const updateSessions = agentUI.sessionList(
 	by("sessions"),
 	(id) => action(() => goToConversation(() => (id === session ? undefined : ui.selectSession(id))))(),
 	openSidebarMenu,
 	openHit,
+	{
+		create: (workspaceId) => action(() => goToConversation(() => ui.manageSidebar("workspace", workspaceId, "create")))(),
+		folded: storedFolds(),
+		onFold: (ids) => {
+			// 状态尚未就绪时保留全部记录，避免启动瞬间把还没列出的工作区当成已移除。
+			const live = state?.ready ? new Set(state.workspaces.map(({ workspaceId }) => workspaceId)) : undefined;
+			try {
+				window.localStorage.setItem(sidebarFoldPreference, JSON.stringify(live ? ids.filter((id) => live.has(id)) : ids));
+			} catch {
+				// 仅保留当前窗口的折叠状态。
+			}
+		},
+	},
 );
 // 正文搜索：两个字起由 Main 查找会话正文，结果按查询序号丢弃过期响应。
 let bodyHits = new Map();
@@ -293,7 +314,6 @@ by("sidebar-dialog-form").addEventListener("submit", (event) => {
 const workspacePanel = window.createWorkspacePanel(ui, { showMenu, menuNavigation });
 workbench.addEventListener("managementchange", ({ detail }) => {
 	workspacePanel.setSuspended(Boolean(detail));
-	by("assistant-home").setAttribute("aria-current", String(!detail && !session));
 	rememberVisit();
 	renderSessions();
 });
@@ -864,19 +884,18 @@ function revealPending() {
 	if (thread.reveal(pendingReveal.requestId, pendingReveal.query)) pendingReveal = undefined;
 }
 
+/** 同步筛选行：状态标签的选中态、工作区标签文字，以及筛选行与清除按钮的显隐。@returns {void} */
 function renderSessionFilter() {
-	statusSelect.render(statusOptions, sessionFilter.status);
-	workspaceSelect.render(
-		[
-			{ value: "", label: "所有工作区" },
-			...(state?.workspaces ?? []).map(({ workspaceId, workspace, path }) => ({
-				value: workspaceId,
-				label: workspace || path,
-				title: path,
-			})),
-		],
-		sessionFilter.workspace,
-	);
+	for (const chip of filterRow.querySelectorAll("[data-status]"))
+		chip.setAttribute("aria-pressed", String(chip.dataset.status === sessionFilter.status));
+	const space = state?.workspaces.find(({ workspaceId }) => workspaceId === sessionFilter.workspace);
+	by("session-workspace-filter-label").textContent = space ? space.workspace || space.path : "所有工作区";
+	workspaceFilter.title = space ? space.path : "按工作区筛选";
+	workspaceFilter.toggleAttribute("data-active", Boolean(space));
+	const active = Boolean(searchInput.value.trim() || sessionFilter.status || sessionFilter.workspace);
+	filterRow.hidden = !filtersOpen && !active;
+	filterButton.setAttribute("aria-expanded", String(!filterRow.hidden));
+	searchClear.hidden = !active;
 }
 
 function renderSessions() {
@@ -928,15 +947,14 @@ function renderSessions() {
 	by("archived-entry").hidden = !state?.ready || !archived || archiveView || Boolean(query);
 	by("archived-entry-text").textContent = `已归档（${archived}）`;
 	filterButton.toggleAttribute("data-active", filtered);
-	filterButton.setAttribute("aria-label", filtered ? "搜索条件，已启用筛选" : "搜索条件");
+	filterButton.setAttribute("aria-label", filtered ? "筛选，已启用" : "筛选");
+	renderSessionFilter();
 }
 
 function setSidebarView(grouped) {
 	groupedByWorkspace = grouped;
-	sidebarView.setAttribute("aria-pressed", String(grouped));
-	sidebarView.title = grouped ? "切换到会话模式" : "切换到工作区模式";
-	sidebarView.querySelector("use").setAttribute("href", grouped ? "#icon-session-list" : "#icon-folder");
-	by("sessions-title").textContent = grouped ? "工作区" : "会话";
+	by("view-sessions").setAttribute("aria-pressed", String(!grouped));
+	by("view-workspaces").setAttribute("aria-pressed", String(grouped));
 	renderSessions();
 }
 
@@ -977,28 +995,33 @@ by("sessions-locate").addEventListener("click", () => {
 	if (workbench.dataset.sidebar === "collapsed") collapseSidebar(false);
 	// 搜索或筛选可能把当前会话隐藏，恢复完整列表后再定位。
 	if (!updateSessions.reveal(session) && (searchInput.value || sessionFilter.status || sessionFilter.workspace)) {
-		showSearch(false);
+		clearSearch();
 		updateSessions.reveal(session);
 	}
 	syncSessionTools();
 });
 
-function showSearch(open) {
-	if (open && workbench.dataset.sidebar === "collapsed") collapseSidebar(false);
-	searchBox.hidden = !open;
-	searchButton.hidden = open;
-	if (open) {
-		searchInput.focus();
-		searchInput.select();
-	} else {
-		// 收起后列表不应停留在看不见的条件上，关键字与筛选一起清空
-		searchInput.value = "";
-		searchBodies();
-		sessionFilter.status = "";
-		sessionFilter.workspace = "";
-		if (filterPanel.matches(":popover-open")) filterPanel.hidePopover();
-	}
+/** 聚焦常驻的搜索框并全选；侧栏折叠时先展开。@returns {void} */
+function focusSearch() {
+	if (workbench.dataset.sidebar === "collapsed") collapseSidebar(false);
+	searchInput.focus();
+	searchInput.select();
+}
+
+/** 清空关键字、正文结果与筛选，恢复完整列表；焦点不移动。@returns {void} */
+function clearSearch() {
+	searchInput.value = "";
+	searchBodies();
+	sessionFilter.status = "";
+	sessionFilter.workspace = "";
 	renderSessions();
+}
+
+/** 展开或收起筛选行；有关键字或筛选时始终显示。@param {boolean} open 是否展开 @returns {void} */
+function openFilters(open) {
+	if (filtersOpen === open) return;
+	filtersOpen = open;
+	renderSessionFilter();
 }
 
 /** 切换会话排序方式并同步排序按钮。@param {"activity" | "created"} sort 排序方式 @returns {void} */
@@ -1053,14 +1076,19 @@ try {
 } catch {
 	// 使用初始视图，本机偏好不可用时仍允许切换。
 }
-sidebarView.addEventListener("click", () => {
-	setSidebarView(!groupedByWorkspace);
-	try {
-		window.localStorage.setItem(sidebarViewPreference, groupedByWorkspace ? "workspace" : "session");
-	} catch {
-		// 仅保留当前窗口的视图选择。
-	}
-});
+for (const [id, grouped] of [
+	["view-sessions", false],
+	["view-workspaces", true],
+])
+	by(id).addEventListener("click", () => {
+		if (groupedByWorkspace === grouped) return;
+		setSidebarView(grouped);
+		try {
+			window.localStorage.setItem(sidebarViewPreference, grouped ? "workspace" : "session");
+		} catch {
+			// 仅保留当前窗口的视图选择。
+		}
+	});
 by("sidebar-toggle").addEventListener("click", () => collapseSidebar(workbench.dataset.sidebar !== "collapsed"));
 
 function syncNavigation() {
@@ -1144,79 +1172,82 @@ function showArchived(open) {
 by("archived-entry").addEventListener("click", () => showArchived(true));
 by("archived-back").addEventListener("click", () => showArchived(false));
 
-const statusSelect = window.flowerSelect(by("session-status-select"), "session-status", "状态", (value) => {
-	sessionFilter.status = value;
-	renderSessionFilter();
+filterRow.addEventListener("click", (event) => {
+	const chip = event.target.closest("[data-status]");
+	if (!chip) return;
+	// 再点一次已选中的状态回到「全部」。
+	const value = chip.dataset.status;
+	sessionFilter.status = sessionFilter.status === value ? "" : value;
 	renderSessions();
 });
-const workspaceSelect = window.flowerSelect(by("session-workspace-select"), "session-workspace", "工作区", (value) => {
-	sessionFilter.workspace = value;
-	renderSessionFilter();
-	renderSessions();
+workspaceFilter.addEventListener("click", () => {
+	const options = [{ workspaceId: "", workspace: "所有工作区", path: "" }, ...(state?.workspaces ?? [])];
+	sidebarOptions.replaceChildren(
+		...options.map(({ workspaceId, workspace, path }) => {
+			const control = flowerUI.button(
+				"",
+				() => {
+					sidebarOptions.hidePopover();
+					workspaceFilter.focus();
+					sessionFilter.workspace = workspaceId;
+					renderSessions();
+				},
+				"sidebar-menu-item",
+			);
+			control.setAttribute("role", "menuitemradio");
+			control.setAttribute("aria-checked", String(workspaceId === sessionFilter.workspace));
+			if (path) control.title = path;
+			control.append(flowerUI.icon("check"), document.createTextNode(workspace || path));
+			return control;
+		}),
+	);
+	showMenu(sidebarOptions, workspaceFilter);
 });
-// 与 Cindy 的菜单一致：整行是触发按钮，悬停即展开右侧选项，点击只展开不收起
-for (const [id, name] of [
-	["session-status", "状态"],
-	["session-workspace", "工作区"],
-]) {
-	const trigger = by(id);
-	const menu = by(`${id}-options`);
-	trigger.prepend(flowerUI.element("span", "session-filter-name", name));
-	trigger.setAttribute("popovertargetaction", "show");
-	trigger.addEventListener("pointerenter", () => {
-		if (!menu.matches(":popover-open")) menu.showPopover({ source: trigger });
-	});
-	trigger.addEventListener("keydown", (event) => {
-		if (event.key !== "ArrowRight") return;
-		event.preventDefault();
-		menu.showPopover({ source: trigger });
-	});
-	menu.addEventListener("keydown", (event) => {
-		if (event.key !== "ArrowLeft") return;
-		event.preventDefault();
-		menu.hidePopover();
-		trigger.focus();
-	});
-}
-// 工作区列表随状态变化，打开时再生成选项，避免状态推送重建正在操作的菜单
-filterPanel.addEventListener("beforetoggle", ({ newState }) => {
-	if (newState === "open") renderSessionFilter();
+filterButton.addEventListener("click", () => openFilters(filterRow.hidden));
+searchClear.addEventListener("click", () => {
+	clearSearch();
+	searchInput.focus();
 });
-searchButton.addEventListener("click", () => showSearch(true));
-// 鼠标点到搜索区以外即恢复成按钮。正在搜索时点结果列表、行菜单或视图切换除外，便于逐条处理结果
-const searchResultRegions = [by("sessions"), sidebarOptions, sidebarDialog, sidebarView];
+searchInput.addEventListener("focus", () => openFilters(true));
+// 搜索框常驻：离开搜索区只收起没有条件的筛选行，已有的关键字和筛选保留到 Esc 或清除按钮。
+// 筛选行在列表上方，按下指针时收起会让列表上移，抬起时（Windows 的右键菜单同样在抬起时）落到另一行；
+// 所以侧栏内的点击先保留筛选行，点到侧栏以外或用键盘离开时再收起。
+const insideSearch = (node) => Boolean(node) && (searchRegion.contains(node) || sidebarOptions.contains(node));
+let pointerHeld = false;
 document.addEventListener(
 	"pointerdown",
 	({ target }) => {
-		if (searchBox.hidden || searchBox.contains(target) || filterPanel.contains(target)) return;
-		const searching = searchInput.value || filterButton.hasAttribute("data-active");
-		if (searching && searchResultRegions.some((node) => node.contains(target))) return;
-		showSearch(false);
+		pointerHeld = true;
+		if (filtersOpen && !insideSearch(target) && !target.closest?.(".sidebar")) openFilters(false);
 	},
 	true,
 );
-// 键盘 Tab 移出时只在没有关键字和筛选时收起，避免还没走到结果就被清空
-for (const region of [searchBox, filterPanel]) {
-	region.addEventListener("focusout", ({ relatedTarget }) => {
-		if (!relatedTarget || searchBox.contains(relatedTarget) || filterPanel.contains(relatedTarget)) return;
-		if (!searchInput.value && !filterButton.hasAttribute("data-active")) showSearch(false);
-	});
-}
+for (const type of ["pointerup", "pointercancel"])
+	document.addEventListener(
+		type,
+		() => {
+			pointerHeld = false;
+		},
+		true,
+	);
+searchRegion.addEventListener("focusout", ({ relatedTarget }) => {
+	if (!pointerHeld && relatedTarget && !insideSearch(relatedTarget)) openFilters(false);
+});
+searchRegion.addEventListener("keydown", (event) => {
+	if (event.isComposing || event.key !== "Escape") return;
+	event.preventDefault();
+	if (searchInput.value.trim() || sessionFilter.status || sessionFilter.workspace) clearSearch();
+	else openFilters(false);
+});
 searchInput.addEventListener("input", () => {
 	renderSessions();
 	searchBodies();
 });
 searchInput.addEventListener("keydown", (event) => {
-	if (event.isComposing) return;
-	if (event.key === "Escape") {
-		event.preventDefault();
-		showSearch(false);
-		searchButton.focus();
-	} else if (event.key === "Enter") {
-		event.preventDefault();
-		const first = [...by("sessions").querySelectorAll(".session-row")].find((button) => !button.closest("[hidden]"));
-		first?.click();
-	}
+	if (event.isComposing || event.key !== "Enter") return;
+	event.preventDefault();
+	const first = [...by("sessions").querySelectorAll(".session-row")].find((button) => !button.closest("[hidden]"));
+	first?.click();
 });
 // 全局快捷键：macOS 用 Cmd，其余平台用 Ctrl。焦点在右栏终端或内置浏览器时按键到不了这里，交给它们自己处理。
 const mac = ui.platform === "darwin";
@@ -1226,7 +1257,6 @@ for (const [id, name] of [
 	["new-session", "new"],
 	["sidebar-toggle", "sidebar"],
 	["workspace-panel-toggle", "panel"],
-	["session-search-toggle", "search"],
 	["session-search", "search"],
 	["theme-open", "settings"],
 ])
@@ -1253,7 +1283,7 @@ const shortcutActions = {
 			: pressShortcut(by("workspace-panel-close")),
 	search: () => {
 		if (sidebarScroll.closest("[inert]")) return false;
-		showSearch(true);
+		focusSearch();
 		return true;
 	},
 	settings: () => pressShortcut(by("theme-open")),
@@ -1276,13 +1306,6 @@ document.addEventListener("keyup", (event) => {
 	if (!name || document.querySelector("dialog[open]")) return;
 	shortcutActions[name]();
 });
-by("assistant-home").addEventListener(
-	"click",
-	action(async () => {
-		await goToConversation(() => (session ? ui.selectSession("") : undefined));
-		if (!session) by("prompt").focus();
-	}),
-);
 by("home-suggestions").addEventListener("click", (event) => {
 	const button = event.target.closest("[data-suggestion]");
 	if (!button || workbench.dataset.home !== "true") return;
@@ -1456,19 +1479,12 @@ function update(next) {
 		for (const id of timelines.keys()) if (!live.has(id)) timelines.delete(id);
 	}
 	if (next.ready) rememberVisit();
-	by("desktop-version").textContent = next.version ? `版本 ${next.version}` : "";
+	by("desktop-version").textContent = next.version ?? "";
 	by("theme-open").setAttribute(
 		"aria-label",
 		next.version ? `本机工作台，版本 ${next.version}，应用设置` : "本机工作台，应用设置",
 	);
-	for (const id of [
-		"workspace",
-		"composer-add",
-		"new-session",
-		"model-picker-open",
-		"write-mode-open",
-		"assistant-home",
-	])
+	for (const id of ["workspace", "composer-add", "new-session", "model-picker-open", "write-mode-open"])
 		by(id).disabled = !next.ready;
 	syncWriteControls(next);
 	showQuestion(next.question);
@@ -1492,7 +1508,6 @@ function update(next) {
 	by("gateway-notice").hidden = !next.gatewayError;
 	by("gateway-notice").textContent = next.gatewayError ?? "";
 	renderSessions();
-	by("assistant-home").setAttribute("aria-current", String(!management.current() && !session));
 	const selected = next.draft ?? next.sessions.find(({ id }) => id === session);
 	workspacePanel.setSession(selected, next.ready);
 	workspacePanel.refreshTasks();
@@ -1501,12 +1516,12 @@ function update(next) {
 	renderDraftSkill();
 	by("title").textContent = selected?.title ?? "Flower Desktop";
 	by("title").title = selected ? `${selected.title} · ${selected.path}` : by("title").textContent;
-	const workspaceLabel = selected?.workspace || "选择工作区";
-	by("workspace-label").textContent = workspaceLabel;
-	// 未选工作区时按钮文案已是“选择工作区”，只在已选中时补充切换提示
-	by("workspace-hint").hidden = !selected;
-	by("workspace").title = selected ? `切换工作区 · ${selected.path}` : workspaceLabel;
-	by("workspace").setAttribute("aria-label", selected ? `切换工作区：${workspaceLabel}` : workspaceLabel);
+	// 顶栏在标题前标出所属工作区，标题本身的文字保持只有会话名。
+	const titleWorkspace = by("title-workspace");
+	titleWorkspace.textContent = selected?.workspace ?? "";
+	titleWorkspace.title = selected?.path ?? "";
+	titleWorkspace.hidden = !selected?.workspace;
+	syncWorkspaceChip(next);
 	showDraftFiles(selected?.attachments, session);
 	showInterrupted(next.interrupted ?? []);
 	updateQueue(next.queue);
@@ -1519,11 +1534,12 @@ function update(next) {
 		if (old) recentSession = old;
 		const created =
 			session && wasReady && !previous.draftIds?.includes(session) && !previous.sessions.some(({ id }) => id === session);
-		// 首页草稿只随刚选定的新工作区转移。打开已有会话时读取该会话的草稿。
-		if (old === "" && created) {
+		// 首页草稿只随刚选定的新工作区转移；未发送的草稿经工作区标签换工作区时同样带走文字。打开已有会话时读取该会话的草稿。
+		if ((old === "" || carryPrompt) && created) {
 			drafts.set(session, prompt.value);
-			drafts.delete("");
+			drafts.delete(old);
 		}
+		carryPrompt = false;
 		thread.reset(old, session);
 		// 离开期间后台子代理可能已结束，回到会话时刷新卡片。
 		if (subagentRows.has(session)) scheduleSubagents(session);
@@ -2695,10 +2711,95 @@ by("model-form").addEventListener("submit", async (event) => {
 		syncPickerControls();
 	}
 });
-by("workspace").addEventListener(
-	"click",
-	action(() => ui.chooseWorkspace()),
-);
+const workspaceChip = by("workspace");
+const workspaceMenu = by("workspace-menu");
+workspaceMenu.addEventListener("keydown", menuNavigation);
+/** 首页工作区标签：只在首页（不带工作区的首页或未发送的草稿）显示，草稿时显示其工作区名。@param {object} next 状态 @returns {void} */
+function syncWorkspaceChip(next) {
+	const draft = next.draft;
+	workspaceChip.hidden = Boolean(session) && !draft;
+	workspaceChip.toggleAttribute("data-empty", !draft);
+	by("workspace-label").textContent = draft ? draft.workspace : "选择工作区";
+	workspaceChip.title = draft ? draft.path : "选择这次会话使用的文件夹";
+	workspaceChip.setAttribute("aria-label", draft ? `工作区：${draft.workspace}，点击切换` : "选择工作区");
+}
+/**
+ * 换到所选工作区的新草稿，未指定时打开文件夹对话框；输入框文字随之带过去，需要时接着发送。
+ * @param {string | undefined} workspaceId 已有工作区 ID
+ * @param {boolean} sendAfter 选定后是否发送输入框里的消息
+ * @returns {Promise<void>} 切换完成
+ */
+async function switchWorkspace(workspaceId, sendAfter) {
+	if (!workspaceId || workspaceId !== state?.draft?.workspaceId) {
+		// 只有首页与未发送的草稿带走文字；从已有会话（「+」菜单）换工作区时，原会话的草稿留在原处。
+		carryPrompt = !session || state?.draft?.id === session;
+		try {
+			const id = await (workspaceId ? ui.manageSidebar("workspace", workspaceId, "create") : ui.chooseWorkspace());
+			// 取消对话框时留在原处，文字不动。
+			if (!id) return;
+			// 状态推送可能晚于调用返回，先补一次同步，保证接着发送时已在新草稿里。
+			if (session !== id) {
+				const next = await ui.state();
+				if (next.selected !== id) return;
+				update(next);
+			}
+		} finally {
+			carryPrompt = false;
+		}
+	}
+	if (sendAfter) by("send").click();
+}
+/**
+ * 打开工作区菜单：置顶的在前，最后是「选择其他文件夹…」。一个工作区都没有时直接打开文件夹对话框。
+ * @param {boolean} sendAfter 选定后是否接着发送
+ * @returns {void}
+ */
+function openWorkspaceMenu(sendAfter) {
+	const spaces = [...(state?.workspaces ?? [])].sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)));
+	const pick = (workspaceId) => {
+		workspaceMenu.hidePopover();
+		workspaceChip.focus({ preventScroll: true });
+		void action(() => switchWorkspace(workspaceId, sendAfter))();
+	};
+	if (!spaces.length) return pick(undefined);
+	const current = state?.draft?.workspaceId;
+	const notes = [
+		sendAfter && "选好工作区后接着发送这条消息",
+		state?.draft?.attachments?.length && "附件不会带到新工作区",
+	].filter(Boolean);
+	const other = flowerUI.button("", () => pick(undefined), "workspace-menu-item");
+	other.setAttribute("role", "menuitem");
+	other.append(flowerUI.icon("plus"), flowerUI.element("span", "workspace-menu-name", "选择其他文件夹…"));
+	workspaceMenu.replaceChildren(
+		...notes.map((text) => flowerUI.element("p", "workspace-menu-note", text)),
+		...spaces.map(({ workspaceId, workspace, path, pinned }) => {
+			const control = flowerUI.button("", () => pick(workspaceId), "workspace-menu-item");
+			control.setAttribute("role", "menuitemradio");
+			control.setAttribute("aria-checked", String(workspaceId === current));
+			control.title = path;
+			// 路径过长时省略开头，保留能区分同名目录的末尾；bdi 让盘符与分隔符按原顺序显示。
+			const location = flowerUI.element("span", "workspace-menu-path");
+			location.append(flowerUI.element("bdi", "", path));
+			control.append(
+				flowerUI.icon(pinned ? "pin" : "folder"),
+				flowerUI.element("span", "workspace-menu-name", workspace || path),
+				location,
+			);
+			if (workspaceId === current) control.append(flowerUI.icon("check"));
+			return control;
+		}),
+		flowerUI.element("hr", "workspace-menu-separator"),
+		other,
+	);
+	showMenu(workspaceMenu, workspaceChip);
+	// 与标签左对齐，菜单不伸进侧栏。
+	const left = workspaceChip.getBoundingClientRect().left;
+	workspaceMenu.style.left = `${Math.max(6, Math.min(innerWidth - workspaceMenu.offsetWidth - 6, left))}px`;
+}
+workspaceChip.addEventListener("click", () => {
+	if (workspaceMenu.matches(":popover-open")) workspaceMenu.hidePopover();
+	else openWorkspaceMenu(false);
+});
 const addMenu = by("composer-add-menu");
 const addTrigger = by("composer-add");
 addMenu.addEventListener("keydown", menuNavigation);
@@ -2715,7 +2816,7 @@ addMenu.addEventListener("click", (event) => {
 	addTrigger.focus({ preventScroll: true });
 	void action(async () => {
 		if (item.id === "composer-local-extensions") return automationSettings.openExtensions(addTrigger);
-		if (item.id === "composer-workspace") return ui.chooseWorkspace();
+		if (item.id === "composer-workspace") return switchWorkspace(undefined, false);
 		const id = session || (await ui.chooseWorkspace());
 		if (!id) return;
 		if (item.id === "file") return ui.chooseFile(id);
@@ -2765,10 +2866,8 @@ by("send").addEventListener(
 		const prompt = by("prompt");
 		const text = prompt.value;
 		if (!text.trim() || firstSending.has(selected)) return;
-		if (!selected) {
-			await ui.chooseWorkspace();
-			return;
-		}
+		// 还没有工作区：先在工作区标签处选，选定后接着发送这条消息。
+		if (!selected) return openWorkspaceMenu(true);
 		if (!model) {
 			if (state?.modelSettings && !state.modelSettings.keyUnavailable)
 				picker.showPopover({ source: by("model-picker-open") });

@@ -204,7 +204,7 @@ try {
 	assert.equal(await page.locator("#empty-title").textContent(), "你想完成什么？");
 	assert(await page.locator("#empty-title").isHidden());
 	await page.waitForFunction(() =>
-		[...document.querySelectorAll(".home-identity img, .assistant-home img")].every(
+		[...document.querySelectorAll(".home-identity img, .settings-avatar")].every(
 			(image) => image.complete && image.naturalWidth > 0,
 		),
 	);
@@ -338,7 +338,7 @@ try {
 	await themeDialog.waitFor();
 	const desktopVersion = await page.evaluate(() => window.flower.state().then(({ version }) => version));
 	assert.match(desktopVersion, /^\d+\.\d+\.\d+/);
-	assert.equal(await page.locator("#desktop-version").textContent(), `版本 ${desktopVersion}`);
+	assert.equal(await page.locator("#desktop-version").textContent(), desktopVersion);
 	assert.equal(await themeButton.getAttribute("aria-label"), `本机工作台，版本 ${desktopVersion}，应用设置`);
 	assert.equal(
 		await themeButton.locator("img").getAttribute("src"),
@@ -471,7 +471,11 @@ try {
 	await current.evaluate(() => {
 		globalThis.flowerQA.cancelDirectory = false;
 	});
+	// 还没有任何工作区时发送直接打开目录对话框；选定后接着发送，没有模型就进入模型设置，关掉后回到草稿。
 	await send.click();
+	await page.locator("#model-dialog").waitFor();
+	await page.locator("#settings-close-dialog").click();
+	await page.locator("#model-dialog").waitFor({ state: "hidden" });
 	await page.waitForFunction(
 		(label) => document.querySelector("#send").getAttribute("aria-label") === label,
 		modelLabel,
@@ -503,9 +507,6 @@ try {
 	assert.equal(await page.locator("#prompt").inputValue(), addition);
 	assert.equal(fixture.observations.model.length, 0);
 	await page.locator("#prompt").fill("第二条会话草稿");
-	await page.locator("#assistant-home").click();
-	await suggestions.waitFor();
-	await page.locator("#prompt").fill("独立的首页草稿");
 	const expectVisit = async (id, draft) => {
 		await page.waitForFunction((id) => window.flower.state().then(({ selected }) => selected === id), id);
 		await page.waitForFunction((draft) => document.querySelector("#prompt").value === draft, draft);
@@ -513,31 +514,27 @@ try {
 	};
 	assert(await forward.isDisabled());
 	await back.press("Enter");
-	await expectVisit(otherSession, "第二条会话草稿");
+	await expectVisit(session, task);
 	await page.screenshot({ path: join(evidence, "新建空会话与导航.png") });
-	await back.press("Enter");
-	await expectVisit(session, task);
-	await back.press("Enter");
-	await expectVisit("", "独立的首页草稿");
-	assert(await back.isDisabled());
-	await forward.press("Enter");
-	await expectVisit(session, task);
 	await forward.press("Enter");
 	await expectVisit(otherSession, "第二条会话草稿");
-	await forward.press("Enter");
-	await expectVisit("", "独立的首页草稿");
 	assert(await forward.isDisabled());
-	await back.press("Enter");
-	await expectVisit(otherSession, "第二条会话草稿");
 	await back.press("Enter");
 	await expectVisit(session, task);
-	await page.locator("#assistant-home").click();
-	await expectVisit("", "独立的首页草稿");
+	assert(await forward.isEnabled());
+	// 另行访问截断旧的前进记录：在有文字的草稿上新建，得到第三份空白草稿。
+	await page.locator("#new-session").click();
+	await page.waitForFunction(
+		(known) => window.flower.state().then(({ selected }) => selected && !known.includes(selected)),
+		[session, otherSession],
+	);
+	const thirdSession = await page.evaluate(async () => (await window.flower.state()).selected);
+	await expectVisit(thirdSession, "");
 	assert(await forward.isDisabled());
-	results.push("键盘前进和后退恢复真实访问与独立草稿，边界停用，另行访问截断旧的前进记录");
+	results.push("键盘前进和后退恢复真实访问与各自的草稿，边界停用，另行访问截断旧的前进记录");
 	await page.locator("#sidebar-toggle").press("Enter");
 	assert.equal(await page.locator("#sidebar-toggle").getAttribute("aria-expanded"), "false");
-	assert(await page.locator("#assistant-home").isHidden());
+	assert(await page.locator("#sidebar-automation").isVisible());
 	assert(await page.locator("#sidebar-back").isHidden());
 	assert(await page.locator("#theme-open").isVisible());
 	await page.screenshot({ path: join(evidence, "首页折叠侧栏.png") });
@@ -554,12 +551,19 @@ try {
 	await search.fill("新会话");
 	assert.equal(await page.locator("#sessions .session-row").count(), 0);
 	await search.press("Escape");
+	assert.equal(await search.inputValue(), "");
 	await suggestions.waitFor();
-	assert.equal(await page.locator("#prompt").inputValue(), "独立的首页草稿");
-	await back.press("Enter");
+	assert.equal(await page.locator("#prompt").inputValue(), "");
+	// 访问记录里还有刚才打开的外观设置页，逐步后退直到回到第一份草稿。
+	for (let step = 0; step < 5; step++) {
+		const { selected } = await page.evaluate(() => window.flower.state());
+		if (selected === session && !(await page.locator("#workbench").getAttribute("data-management"))) break;
+		await back.press("Enter");
+		await page.waitForTimeout(300);
+	}
 	await page.waitForFunction((id) => window.flower.state().then((state) => state.selected === id), session);
 	await page.waitForFunction((text) => document.querySelector("#prompt").value === text, task);
-	results.push("建议追加草稿并聚焦，首页与已选目录的草稿分开，侧栏搜索不显示未发草稿");
+	results.push("建议追加草稿并聚焦，各草稿分开保存，侧栏搜索不显示未发草稿");
 	await assert.rejects(
 		page.evaluate((id) => window.flower.history(id), session),
 		/没有找到对应的本机会话/,
@@ -571,7 +575,7 @@ try {
 	results.push("全新本机资料离线进入正式工作台，可选目录和编辑临时草稿，无出站请求，旧资料原样保留");
 	assert.equal(fixture.observations.model.length, 0);
 	assert(await page.locator("#model-dialog").isHidden());
-	results.push("发送箭头的键盘焦点可见，空任务停用；取消或确认目录都保留草稿，选择后仍需再次确认");
+	results.push("发送箭头的键盘焦点可见，空任务停用；取消目录保留草稿，选定目录后接着发送并进入模型设置");
 	await page.locator("#send").click();
 	await page.locator("#model-dialog").waitFor();
 	assert.equal(await page.locator("#base-url").inputValue(), "");

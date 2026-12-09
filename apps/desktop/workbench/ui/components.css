@@ -85,14 +85,6 @@
 	font-size: 13px;
 	min-width: 0;
 }
-.session-row::before {
-	content: "";
-	flex: none;
-	width: 10px;
-	height: 8px;
-	border: 1px solid var(--muted);
-	border-radius: 3px 3px 3px 1px;
-}
 /* 当前会话：浅底加左侧强调色细条，不靠加粗字重撑出层次。 */
 .session-row[aria-current="true"] {
 	background: var(--surface);
@@ -104,7 +96,7 @@
 	text-overflow: ellipsis;
 	white-space: nowrap;
 }
-/* 标题占满剩余宽度，静音图标、「已归档」与状态点靠右。 */
+/* 标题占满剩余宽度，「已归档」、静音图标与待处理文字靠右；状态位在行首。 */
 .session-name {
 	flex: 1;
 	min-width: 0;
@@ -139,33 +131,45 @@
 	font-weight: 400;
 	line-height: 17px;
 }
-/* 侧栏状态点：运行中、完成未读、失败未读。待批准沿用文字徽标。 */
+/* 状态点：运行中为转动的圆环，完成未读为强调色，失败为红色，待批准、待回答为琥珀色（会话行首，组头折叠时由文字表示）。 */
 .session-indicator {
 	flex: none;
-	width: 7px;
-	height: 7px;
-	margin-inline-start: auto;
+	box-sizing: border-box;
+	width: 8px;
+	height: 8px;
 	border-radius: 50%;
 	background: var(--accent);
 }
+/* 会话行首的状态位空闲时也占位，标题始终左对齐。 */
+.session-row > .session-indicator[hidden] {
+	display: block;
+	visibility: hidden;
+}
 .session-indicator[data-indicator="running"] {
+	border: 1.5px solid var(--accent);
+	border-right-color: transparent;
 	background: transparent;
-	box-shadow: inset 0 0 0 1.5px var(--accent);
 }
 .session-indicator[data-indicator="failed"] {
 	background: var(--danger);
 }
-.session-indicator:not([hidden]) + .session-approval {
-	margin-inline-start: 6px;
+.session-indicator:is([data-indicator="approval"], [data-indicator="answer"]) {
+	background: var(--warn);
 }
 @media (prefers-reduced-motion: no-preference) {
 	.session-indicator[data-indicator="running"] {
-		animation: session-running 1.6s ease-in-out infinite;
+		animation: session-running 0.9s linear infinite;
+	}
+}
+/* 减弱动效时圆环静止并补全，仍与完成未读的实心点区分。 */
+@media (prefers-reduced-motion: reduce) {
+	.session-indicator[data-indicator="running"] {
+		border-right-color: var(--accent);
 	}
 }
 @keyframes session-running {
-	50% {
-		opacity: 0.35;
+	to {
+		transform: rotate(1turn);
 	}
 }
 

@@ -42,7 +42,7 @@ async function open() {
 		},
 		{ profile, workspace },
 	);
-	await page.locator("#workspace:not(:disabled)").waitFor();
+	await page.locator("#new-session:not(:disabled)").waitFor();
 	const by = (id) => page.locator(`#${id}`);
 	async function settle() {
 		await page.waitForFunction(() => !document.getElementById("workbench").dataset.windowFit);

@@ -165,7 +165,7 @@ async function open() {
 		},
 		{ profile, workspace },
 	);
-	await page.locator("#workspace:not(:disabled)").waitFor();
+	await page.locator("#new-session:not(:disabled)").waitFor();
 }
 
 async function shutdown() {

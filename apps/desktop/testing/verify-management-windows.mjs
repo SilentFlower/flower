@@ -32,7 +32,7 @@ async function boot() {
 	page = await app.firstWindow();
 	page.setDefaultTimeout(14000);
 	await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1282, 800));
-	await page.locator("#workspace:not(:disabled)").waitFor();
+	await page.locator("#new-session:not(:disabled)").waitFor();
 }
 const by = (id) => page.locator(`#${id}`);
 const exact = (name) => page.getByRole("button", { name, exact: true });
@@ -40,7 +40,8 @@ async function choose(path) {
 	await app.evaluate(({ dialog }, root) => {
 		dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [root] });
 	}, path);
-	await by("workspace").click();
+	// 工作区标签只在首页显示，已有工作区时先展开菜单；这里只需要进入新目录的草稿，直接走同一个选择接口。
+	await page.evaluate(() => window.flower.chooseWorkspace());
 }
 async function keepDraft(title) {
 	await page.waitForFunction(() => window.flower.state().then(({ draft }) => Boolean(draft)));
@@ -116,7 +117,7 @@ try {
 			.then((s) => s.replace("待批准", "")),
 		"排期讨论",
 	);
-	await by("sidebar-view").click();
+	await by("view-workspaces").click();
 	await rename("工作区操作：桌面项目", "桌面工作台");
 	await menu("工作区操作：桌面工作台", "pin");
 	await choose(linuxRepo);

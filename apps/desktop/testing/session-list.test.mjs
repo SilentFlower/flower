@@ -75,3 +75,23 @@ test("没有时间的会话排在最后并保持原顺序，未来时刻归入�
 		["零点前", "昨天"],
 	]);
 });
+
+test("工作区组头只给同名工作区补区分路径，逐级补到能区分为止", () => {
+	const { workspaceLocation } = load();
+	const windows = [
+		{ workspace: "订单分析", path: "D:\\工作\\订单分析" },
+		{ workspace: "资料", path: "D:\\项目甲\\阶段\\资料" },
+		{ workspace: "资料", path: "D:\\项目乙\\阶段\\资料" },
+	];
+	// 名字唯一时不显示位置，完整路径只在悬停提示里。
+	assert.equal(workspaceLocation(windows[0], windows), "");
+	// 上一级同名（阶段）时再补一级，前面省略为「…」。
+	assert.equal(workspaceLocation(windows[1], windows), "…\\项目甲\\阶段");
+	assert.equal(workspaceLocation(windows[2], windows), "…\\项目乙\\阶段");
+	const posix = [
+		{ workspace: "notes", path: "/home/a/notes" },
+		{ workspace: "notes", path: "/srv/notes" },
+	];
+	assert.equal(workspaceLocation(posix[0], posix), "…/a");
+	assert.equal(workspaceLocation(posix[1], posix), "…/srv");
+});

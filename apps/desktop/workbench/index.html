@@ -122,7 +122,6 @@
 					<button class="button icon-button" id="sidebar-back" type="button" aria-label="后退" title="后退" disabled><svg class="icon" aria-hidden="true"><use href="#icon-back"/></svg></button>
 					<button class="button icon-button" id="sidebar-forward" type="button" aria-label="前进" title="前进" disabled><svg class="icon" aria-hidden="true"><use href="#icon-forward"/></svg></button>
 				</div>
-				<button class="button icon-button" id="sidebar-view" type="button" aria-label="按工作区分组" aria-pressed="false" aria-controls="sessions" title="切换到工作区模式"><svg class="icon" aria-hidden="true"><use href="#icon-folder"/></svg></button>
 			</div>
 			<div class="sidebar-main" id="sidebar-main">
 				<button class="button new-thread" id="new-session" type="button" disabled><svg class="icon" aria-hidden="true"><use href="#icon-plus"/></svg>新建会话</button>
@@ -135,34 +134,34 @@
 							<button class="button quiet" id="interrupted-dismiss" type="button">忽略</button>
 						</div>
 					</section>
-					<div class="sidebar-actions">
-						<button class="button workspace-choice" id="workspace" type="button" disabled><svg class="icon" aria-hidden="true"><use href="#icon-folder"/></svg><span id="workspace-label">选择工作区</span><small id="workspace-hint" hidden>点击切换</small></button>
-						<button class="button" id="session-search-toggle" type="button" aria-controls="session-search-box"><svg class="icon" aria-hidden="true"><use href="#icon-search"/></svg>搜索</button>
-						<div class="session-search" id="session-search-box" hidden>
+					<div class="sidebar-actions" id="session-search-region">
+						<div class="session-search">
 							<svg class="icon" aria-hidden="true"><use href="#icon-search"/></svg>
 							<label class="sr-only" for="session-search">按名称、工作区或对话内容搜索会话</label>
 							<input id="session-search" type="search" maxlength="180" placeholder="搜索标题或内容…" autocomplete="off">
-							<button class="button icon-button" id="session-filter-open" type="button" aria-label="搜索条件" title="搜索条件" aria-haspopup="dialog" popovertarget="session-filter"><svg class="icon" aria-hidden="true"><use href="#icon-filter"/></svg></button>
+							<button class="button icon-button" id="session-search-clear" type="button" aria-label="清除搜索与筛选" title="清除搜索与筛选（Esc）" hidden><svg class="icon" aria-hidden="true"><use href="#icon-panel-close"/></svg></button>
+							<button class="button icon-button" id="session-filter-open" type="button" aria-label="筛选" title="筛选" aria-expanded="false" aria-controls="session-filters"><svg class="icon" aria-hidden="true"><use href="#icon-filter"/></svg></button>
+						</div>
+						<div class="session-filters" id="session-filters" role="group" aria-label="筛选会话" hidden>
+							<button class="button session-filter-chip" type="button" data-status="" aria-pressed="true">全部</button>
+							<button class="button session-filter-chip" type="button" data-status="busy" aria-pressed="false">进行中</button>
+							<button class="button session-filter-chip" type="button" data-status="waiting" aria-pressed="false">待批准</button>
+							<button class="button session-filter-chip" type="button" data-status="answering" aria-pressed="false">待回答</button>
+							<button class="button session-filter-chip" type="button" data-status="archived" aria-pressed="false">已归档</button>
+							<button class="button session-filter-chip session-filter-workspace" id="session-workspace-filter" type="button" aria-haspopup="menu"><span id="session-workspace-filter-label">所有工作区</span><svg class="icon" aria-hidden="true"><use href="#icon-chevron"/></svg></button>
 						</div>
 					</div>
 					<nav class="sidebar-workflows" aria-label="工作台工具">
-						<button class="button" type="button" id="sidebar-tools" aria-label="工具" title="工具" aria-expanded="false" aria-controls="sidebar-tool-links"><svg class="icon" aria-hidden="true"><use href="#icon-tool"/></svg><span>工具</span><svg class="icon workflow-chevron" aria-hidden="true"><use href="#icon-chevron"/></svg></button>
-						<div id="sidebar-tool-links" hidden>
-							<button class="button" type="button" id="sidebar-automation" aria-label="自动化" title="自动化" aria-controls="automation-settings"><svg class="icon" aria-hidden="true"><use href="#icon-clock"/></svg><span>自动化</span></button>
-							<button class="button" type="button" id="sidebar-extensions" aria-label="技能与扩展" title="技能与扩展" aria-controls="extension-settings"><svg class="icon" aria-hidden="true"><use href="#icon-sparkle"/></svg><span>技能与扩展</span></button>
-						</div>
+						<button class="button" type="button" id="sidebar-automation" aria-label="自动化" title="自动化" aria-controls="automation-settings"><svg class="icon" aria-hidden="true"><use href="#icon-clock"/></svg><span>自动化</span></button>
+						<button class="button" type="button" id="sidebar-extensions" aria-label="技能与扩展" title="技能与扩展" aria-controls="extension-settings"><svg class="icon" aria-hidden="true"><use href="#icon-sparkle"/></svg><span>技能与扩展</span></button>
 					</nav>
-					<section class="sidebar-assistant" aria-labelledby="assistant-heading">
-						<h2 class="sidebar-heading" id="assistant-heading">助手</h2>
-						<button class="button assistant-home" id="assistant-home" type="button" disabled>
-							<img src="./ui/flower-avatar.webp" class="assistant-avatar" width="40" height="40" alt="">
-							<span><strong>Flower</strong><small>首页</small></span>
-						</button>
-					</section>
 
-					<nav class="session-list" aria-labelledby="sessions-title">
+					<nav class="session-list" aria-label="会话列表">
 						<div class="session-list-head">
-							<h2 id="sessions-title">会话</h2>
+							<div class="sidebar-view" role="group" aria-label="列表视图">
+								<button type="button" class="button" id="view-sessions" aria-pressed="true" aria-controls="sessions">会话</button>
+								<button type="button" class="button" id="view-workspaces" aria-pressed="false" aria-controls="sessions">工作区</button>
+							</div>
 							<button type="button" class="button icon-button session-list-tool" id="sessions-sort" aria-label="排序：最近活动" title="排序：最近活动" aria-haspopup="menu"><svg class="icon" aria-hidden="true"><use href="#icon-sort"/></svg></button>
 							<button type="button" class="button icon-button session-list-tool" id="sessions-locate" aria-label="定位当前会话" title="定位当前会话"><svg class="icon" aria-hidden="true"><use href="#icon-locate"/></svg></button>
 							<button type="button" class="button icon-button session-list-tool" id="sessions-collapse" aria-label="全部折叠" title="全部折叠" hidden><svg class="icon" aria-hidden="true"><use href="#icon-collapse-all"/></svg></button>
@@ -187,14 +186,16 @@
 					<button class="button primary update-reminder-action" id="update-reminder-action" type="button">立即重启</button>
 				</section>
 				<button class="button quiet" id="theme-open" type="button" aria-controls="management-page" aria-label="本机工作台，应用设置" title="应用设置">
-					<img src="./ui/flower-avatar.webp" class="settings-avatar" width="26" height="26" alt="">
-					<span class="settings-capsule-copy"><strong>设置</strong><small id="desktop-version"></small></span>
+					<img src="./ui/flower-avatar.webp" class="settings-avatar" width="22" height="22" alt="">
+					<span class="settings-label">设置</span>
+					<small class="settings-version" id="desktop-version"></small>
 					<svg class="icon" aria-hidden="true"><use href="#icon-settings"/></svg>
 				</button>
 			</div>
 		</aside>
 		<header class="desktop-chrome">
 			<div class="chrome-content">
+				<span class="title-workspace" id="title-workspace" hidden></span>
 				<h1 class="wordmark" id="title" hidden>Flower Desktop</h1>
 				<button type="button" class="button quiet" id="desktop-update-ready" aria-controls="desktop-update" hidden>
 					<svg class="icon" aria-hidden="true"><use href="#icon-up"/></svg><span id="desktop-update-label"></span>
@@ -288,6 +289,7 @@
 						<div class="composer-toolbar">
 							<div class="composer-start">
 								<button class="button icon-button" id="composer-add" type="button" popovertarget="composer-add-menu" aria-haspopup="menu" aria-label="添加到对话" title="添加到对话" disabled><svg class="icon" aria-hidden="true"><use href="#icon-plus"/></svg></button>
+								<button class="button workspace-chip" id="workspace" type="button" aria-haspopup="menu" aria-controls="workspace-menu" disabled hidden><svg class="icon" aria-hidden="true"><use href="#icon-folder"/></svg><span id="workspace-label">选择工作区</span><svg class="icon workspace-chip-chevron" aria-hidden="true"><use href="#icon-chevron"/></svg></button>
 								<button class="button write-mode-choice" id="write-mode-open" type="button" popovertarget="write-mode-picker" aria-haspopup="dialog" aria-label="权限：自动编辑" disabled><svg class="icon" aria-hidden="true"><use href="#icon-pencil"/></svg><span id="write-mode-name">自动编辑</span><svg class="icon" aria-hidden="true"><use href="#icon-chevron"/></svg></button>
 							</div>
 							<div class="composer-end">
@@ -308,11 +310,11 @@
 					</div>
 					<p class="sr-only" id="input-hint">Enter 执行右侧操作，Shift + Enter 换行。</p>
 					<p id="feedback" class="feedback" role="status"></p>
-					<div class="home-suggestions" id="home-suggestions" role="group" aria-label="任务建议">
-						<button class="button" type="button" data-suggestion="请浏览工作区，简要说明主要目录和文件的用途。"><svg class="icon" aria-hidden="true"><use href="#icon-folder"/></svg>浏览工作区</button>
-						<button class="button" type="button" data-suggestion="请从工作区的相关文档中提炼待办，并标出已知的负责人和截止日期。"><svg class="icon" aria-hidden="true"><use href="#icon-checklist"/></svg>提炼待办</button>
-						<button class="button" type="button" data-suggestion="请检查工作簿，按合适的类别汇总数据，并说明总量和主要发现。"><svg class="icon" aria-hidden="true"><use href="#icon-table"/></svg>汇总数据</button>
-						<button class="button" type="button" data-suggestion="请分析工作区中的工作簿，生成一份分析报告和汇总工作簿。"><svg class="icon" aria-hidden="true"><use href="#icon-report"/></svg>生成分析报告</button>
+					<div class="home-suggestions" id="home-suggestions" role="group" aria-label="任务建议（点击填入输入框）">
+						<button class="button" type="button" data-suggestion="请浏览工作区，简要说明主要目录和文件的用途。"><svg class="icon" aria-hidden="true"><use href="#icon-folder"/></svg><strong>浏览工作区</strong><span>说明主要目录和文件的用途</span></button>
+						<button class="button" type="button" data-suggestion="请从工作区的相关文档中提炼待办，并标出已知的负责人和截止日期。"><svg class="icon" aria-hidden="true"><use href="#icon-checklist"/></svg><strong>提炼待办</strong><span>从文档里找出待办、负责人和截止日期</span></button>
+						<button class="button" type="button" data-suggestion="请检查工作簿，按合适的类别汇总数据，并说明总量和主要发现。"><svg class="icon" aria-hidden="true"><use href="#icon-table"/></svg><strong>汇总数据</strong><span>按类别汇总工作簿，给出总量和发现</span></button>
+						<button class="button" type="button" data-suggestion="请分析工作区中的工作簿，生成一份分析报告和汇总工作簿。"><svg class="icon" aria-hidden="true"><use href="#icon-report"/></svg><strong>生成分析报告</strong><span>产出一份报告和一个汇总工作簿</span></button>
 					</div>
 				</div>
 			</div>
@@ -761,11 +763,7 @@ description: 汇总本周进展与下周计划
 	<div id="sidebar-options" role="menu" popover="auto" aria-label="侧栏操作"></div>
 	<div id="automation-plan-menu" class="tier3-menu" role="menu" popover="auto" aria-label="计划操作"></div>
 	<div id="queue-options" role="menu" popover="auto" aria-label="排队消息操作"></div>
-	<div id="session-filter" role="dialog" popover="auto" aria-labelledby="session-filter-title">
-		<h2 id="session-filter-title">搜索条件</h2>
-		<div class="theme-select" id="session-status-select"></div>
-		<div class="theme-select" id="session-workspace-select"></div>
-	</div>
+	<div id="workspace-menu" role="menu" popover="auto" aria-label="选择工作区"></div>
 	<dialog id="shortcut-dialog" class="flower-settings tier3-dialog" aria-labelledby="shortcut-title">
 		<form method="dialog">
 			<header class="tier3-heading"><h2 id="shortcut-title">快捷键</h2><p>焦点在输入框中同样可用；焦点在右栏终端或内置浏览器时，按键交给它们。</p></header>

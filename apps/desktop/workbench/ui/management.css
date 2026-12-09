@@ -497,43 +497,22 @@
 	margin-bottom: 0;
 }
 
+/* 自动化与技能扩展平铺在搜索框下，不再收进折叠组。 */
 .sidebar-workflows {
-	margin: 1px 0 14px;
+	display: grid;
+	gap: 1px;
+	margin: 1px 0 12px;
 }
 
 .sidebar-workflows .button {
-	min-height: 33px;
+	min-height: 32px;
 	padding: 5px 9px;
 	color: var(--ink);
-}
-
-#sidebar-tools[aria-expanded="false"][data-current] {
-	background: var(--wash);
-	font-weight: 650;
-}
-
-#sidebar-tools .workflow-chevron {
-	margin-inline-start: auto;
-	color: var(--muted);
-	width: 12px;
-	height: 12px;
-	rotate: -90deg;
-}
-
-#sidebar-tools[aria-expanded="true"] .workflow-chevron {
-	rotate: 0deg;
-}
-
-#sidebar-tool-links:not([hidden]) {
-	display: grid;
-	gap: 2px;
-	margin-inline-start: 11px;
-	padding-inline-start: 4px;
-	border-inline-start: 1px solid var(--line);
+	font-size: 13px;
 }
 
 .workbench[data-sidebar="collapsed"]
-	:is(#new-session, .sidebar-actions, .sidebar-assistant, .session-list, .interrupted-banner, .sidebar-workflows span) {
+	:is(#new-session, .sidebar-actions, .session-list, .interrupted-banner, .sidebar-workflows span) {
 	display: none;
 }
 
@@ -552,17 +531,6 @@
 	width: 34px;
 	min-height: 34px;
 	padding: 0;
-}
-
-.workbench[data-sidebar="collapsed"] #sidebar-tools .workflow-chevron {
-	display: none;
-}
-
-.workbench[data-sidebar="collapsed"] #sidebar-tool-links {
-	margin: 0;
-	padding: 3px 0 0;
-	border: 0;
-	border-top: 1px solid var(--line);
 }
 
 .package-detail-actions {

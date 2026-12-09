@@ -66,6 +66,25 @@ summary:focus-visible {
 	text-overflow: ellipsis;
 	font: 650 14px / 1.35 var(--body);
 }
+/* 顶栏在会话标题前标出工作区；分隔符画在标题前，#title 的文字仍只有会话名。 */
+.title-workspace {
+	flex: none;
+	max-width: 32%;
+	overflow: hidden;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+	color: var(--muted);
+	font: 500 14px / 1.35 var(--body);
+}
+.title-workspace[hidden] {
+	display: none;
+}
+.title-workspace:not([hidden]) + .wordmark::before {
+	content: "/";
+	margin-inline-end: 8px;
+	color: var(--muted);
+	font-weight: 400;
+}
 .model-choice,
 .write-mode-choice {
 	display: flex;
@@ -886,9 +905,6 @@ body:has(#write-mode-picker:popover-open) .write-mode-choice[data-mode="full"] {
 	width: 16px;
 	height: 16px;
 }
-#sidebar-view {
-	margin-inline-start: auto;
-}
 .sidebar-main {
 	display: flex;
 	flex: 1;
@@ -917,9 +933,7 @@ body:has(#write-mode-picker:popover-open) .write-mode-choice[data-mode="full"] {
 	margin-bottom: 14px;
 	min-width: 0;
 }
-#new-session,
-.sidebar-actions .button,
-.assistant-home {
+#new-session {
 	display: flex;
 	align-items: center;
 	gap: 9px;
@@ -929,45 +943,25 @@ body:has(#write-mode-picker:popover-open) .write-mode-choice[data-mode="full"] {
 	text-align: start;
 	font-size: 13px;
 }
-#new-session .icon,
-.sidebar-actions .icon {
+#new-session .icon {
 	width: 16px;
 	height: 16px;
 }
-#workspace-label {
-	flex: 1;
-	min-inline-size: 0;
-	overflow: hidden;
-	white-space: nowrap;
-	text-overflow: ellipsis;
-}
-/* 切换提示只在悬停或键盘聚焦时出现，平时让工作区名独占整行 */
-#workspace-hint {
-	display: none;
-	flex: none;
-	color: var(--muted);
-	font-size: 11px;
-}
-#workspace:is(:hover, :focus-visible) #workspace-hint:not([hidden]) {
-	display: inline;
-}
+/* 搜索框常驻；聚焦、输入或点筛选按钮时下方展开筛选行。 */
 .session-search {
 	display: flex;
 	align-items: center;
-	gap: 7px;
-	min-height: 33px;
-	padding-inline: 10px 3px;
+	gap: 6px;
+	min-height: 32px;
+	margin-block: 2px;
+	padding-inline: 9px 3px;
 	border: 1px solid var(--line);
-	border-radius: 17px;
+	border-radius: var(--radius);
 	background: var(--surface);
 }
-#session-search-toggle[hidden],
-.session-search[hidden] {
-	display: none;
-}
-/* 文本框始终匹配 :focus-visible，聚焦时只加深边框，避免展开即出现粗描边 */
+/* 文本框始终匹配 :focus-visible，聚焦时只把边框换成强调色，避免出现粗描边 */
 .session-search:focus-within {
-	border-color: var(--edge);
+	border-color: var(--accent);
 }
 .session-search > .icon {
 	width: 15px;
@@ -990,50 +984,71 @@ body:has(#write-mode-picker:popover-open) .write-mode-choice[data-mode="full"] {
 #session-search::-webkit-search-cancel-button {
 	display: none;
 }
-#session-filter-open {
+:is(#session-search-clear, #session-filter-open) {
 	display: grid;
-	width: 26px;
-	min-height: 26px;
+	flex: none;
+	width: 24px;
+	min-height: 24px;
 	padding: 0;
-	anchor-name: --session-filter;
+	color: var(--muted);
 }
-#session-filter-open .icon {
-	width: 15px;
-	height: 15px;
+:is(#session-search-clear, #session-filter-open) .icon {
+	width: 14px;
+	height: 14px;
 }
+#session-search-clear[hidden] {
+	display: none;
+}
+#session-filter-open[aria-expanded="true"] {
+	background: var(--hover);
+	color: var(--ink);
+}
+/* 有生效的筛选时筛选按钮带强调色，收起筛选行也能看出列表被筛过。 */
 #session-filter-open[data-active] {
 	color: var(--accent);
 }
-#session-filter {
-	position: fixed;
-	inset: auto;
-	position-anchor: --session-filter;
-	position-area: bottom span-right;
-	position-try-fallbacks:
-		flip-block,
-		flip-inline,
-		flip-block flip-inline;
-	width: 224px;
-	margin: 6px 0;
-	padding: 6px;
+.session-filters {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 4px;
+	padding-block: 2px 4px;
+}
+.session-filters[hidden] {
+	display: none;
+}
+.button.session-filter-chip {
+	display: inline-flex;
+	align-items: center;
+	gap: 3px;
+	min-height: 24px;
+	padding: 0 8px;
 	border: 1px solid var(--line);
-	border-radius: var(--radius-l);
-	background: var(--surface);
+	border-radius: var(--radius-s);
+	color: var(--muted);
+	font-size: var(--text-s);
+	white-space: nowrap;
+}
+.button.session-filter-chip:not([aria-pressed="true"], [data-active], :disabled):hover {
 	color: var(--ink);
-	box-shadow: var(--shadow-float);
 }
-#session-filter h2 {
-	margin: 2px 8px 4px;
-	color: var(--muted);
-	font-size: 12px;
-	font-weight: 500;
+.button.session-filter-chip[aria-pressed="true"],
+.button.session-filter-workspace[data-active] {
+	border-color: var(--ink);
+	background: var(--ink);
+	color: var(--canvas);
 }
-.sidebar-heading,
-.session-list h2 {
-	margin: 0 9px 4px;
-	color: var(--muted);
-	font-size: 12px;
-	font-weight: 500;
+.session-filter-workspace {
+	max-inline-size: 100%;
+}
+.session-filter-workspace span {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+.session-filter-workspace .icon {
+	flex: none;
+	width: 12px;
+	height: 12px;
 }
 .session-list-head {
 	display: flex;
@@ -1041,9 +1056,26 @@ body:has(#write-mode-picker:popover-open) .write-mode-choice[data-mode="full"] {
 	gap: 2px;
 	margin: 0 3px 4px 0;
 }
-.session-list-head h2 {
-	flex: 1;
-	margin-block: 0;
+/* 列表标题处的「会话 | 工作区」分段按钮，选中项浮起为表面色。 */
+.sidebar-view {
+	display: inline-flex;
+	gap: 2px;
+	margin-inline-end: auto;
+	padding: 2px;
+	border-radius: var(--radius);
+	background: var(--wash);
+}
+.sidebar-view .button {
+	min-height: 22px;
+	padding: 0 9px;
+	border-radius: var(--radius-s);
+	color: var(--muted);
+	font-size: var(--text-s);
+}
+.sidebar-view .button[aria-pressed="true"] {
+	background: var(--surface);
+	color: var(--ink);
+	box-shadow: 0 0 0 1px var(--line);
 }
 /* 已归档入口在列表底部，用虚线与常规会话分开；进入后列表顶部显示返回条。 */
 .button.archived-entry {
@@ -1124,26 +1156,10 @@ body:has(#write-mode-picker:popover-open) .write-mode-choice[data-mode="full"] {
 		background: color-mix(in srgb, var(--accent) 18%, transparent);
 	}
 }
-.sidebar-assistant {
-	margin-bottom: 15px;
-}
-.assistant-home {
-	width: 100%;
-	min-height: 53px;
-}
-.assistant-home span {
-	display: grid;
-	gap: 1px;
-}
-.assistant-home strong {
-	font-weight: 650;
-}
-.assistant-home small,
 .session-search-empty {
 	color: var(--muted);
 	font-size: 12px;
 }
-.assistant-avatar,
 .home-avatar,
 .settings-avatar {
 	flex: none;
@@ -1197,15 +1213,17 @@ body:has(#write-mode-picker:popover-open) .write-mode-choice[data-mode="full"] {
 	}
 }
 .workspace-group + .workspace-group {
-	margin-block-start: 5px;
+	margin-block-start: 6px;
 }
+/* 组头一行：箭头与会话行首的状态位同宽对齐，组名与会话标题左对齐。 */
 .button.workspace-group-toggle {
 	display: flex;
-	align-items: flex-start;
-	gap: 8px;
+	align-items: center;
+	gap: 9px;
 	width: 100%;
 	min-width: 0;
-	padding: 6px 8px;
+	min-height: 32px;
+	padding: 4px 8px;
 	text-align: start;
 }
 .workspace-group-toggle[data-current="true"] {
@@ -1213,9 +1231,10 @@ body:has(#write-mode-picker:popover-open) .write-mode-choice[data-mode="full"] {
 }
 .workspace-disclosure {
 	flex: none;
+	box-sizing: border-box;
 	width: 6px;
 	height: 6px;
-	margin: 7px 3px 0 1px;
+	margin-inline: 1px;
 	border: solid currentColor;
 	border-width: 0 1px 1px 0;
 	color: var(--muted);
@@ -1225,60 +1244,97 @@ body:has(#write-mode-picker:popover-open) .write-mode-choice[data-mode="full"] {
 	transform: rotate(45deg);
 }
 .workspace-group-caption {
-	display: grid;
+	display: flex;
+	align-items: baseline;
 	flex: 1;
+	gap: 6px;
 	min-width: 0;
-	gap: 1px;
-	overflow-wrap: anywhere;
 }
 .workspace-group-name {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
 	font-size: 13px;
 	font-weight: 550;
 }
+/* 只有同名工作区才显示区分路径。 */
 .workspace-group-path {
+	flex: none;
+	max-width: 50%;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
 	color: var(--muted);
 	font-size: 11px;
-	line-height: 1.35;
+}
+.workspace-group-state {
+	display: flex;
+	flex: none;
+	align-items: center;
+	gap: 6px;
+}
+.workspace-group-count {
+	color: var(--muted);
+	font-size: var(--text-xs);
+	font-variant-numeric: tabular-nums;
+}
+.workspace-group-count[hidden] {
+	display: none;
 }
 .workspace-group-entries {
 	min-width: 0;
-	margin-inline-start: 11px;
-	border-inline-start: 1px solid var(--line);
-	padding-inline-start: 4px;
+}
+.workspace-group-empty {
+	margin: 0;
+	padding: 4px 8px 4px 25px;
+	color: var(--muted);
+	font-size: var(--text-s);
+}
+.button.workspace-group-create {
+	min-height: 0;
+	padding: 0;
+	color: var(--accent);
+	font-size: var(--text-s);
+}
+.button.workspace-group-create:not(:disabled):hover {
+	background: transparent;
+	text-decoration: underline;
 }
 .sidebar-footer {
 	flex: none;
 	margin-top: auto;
 	padding-block: 8px 10px;
 }
+/* 设置与其他侧栏行同形：无边框整行，头像、「设置」，版本号靠右；齿轮只在窄侧栏显示。 */
 .sidebar-footer .button {
 	display: flex;
 	align-items: center;
-	gap: 8px;
+	gap: 9px;
 	width: 100%;
-	min-height: 42px;
+	min-height: 36px;
 	padding: 4px 9px;
-	border: 1px solid var(--line);
-	border-radius: 22px;
+	border: 0;
+	border-radius: var(--radius);
 	text-align: start;
 	font-size: 13px;
 }
-.settings-capsule-copy {
-	display: grid;
+.settings-label {
 	flex: 1;
 	min-width: 0;
 }
-.settings-capsule-copy strong {
-	font-weight: 550;
-}
-.settings-capsule-copy small {
+.settings-version {
 	color: var(--muted);
-	font-size: 11px;
+	font-size: var(--text-xs);
+	font-variant-numeric: tabular-nums;
 }
 .sidebar-footer .icon {
 	width: 16px;
 	height: 16px;
 	color: var(--muted);
+}
+.workbench:not([data-sidebar="collapsed"]) #theme-open > .icon {
+	display: none;
 }
 .workbench[data-sidebar="collapsed"] .sidebar {
 	padding-inline: 0;
@@ -1289,7 +1345,7 @@ body:has(#write-mode-picker:popover-open) .write-mode-choice[data-mode="full"] {
 	width: 34px;
 	padding: 0;
 }
-.workbench[data-sidebar="collapsed"] :is(.sidebar-history, #sidebar-view, .settings-avatar, .settings-capsule-copy) {
+.workbench[data-sidebar="collapsed"] :is(.sidebar-history, .settings-avatar, .settings-label, .settings-version) {
 	display: none;
 }
 
@@ -1651,44 +1707,6 @@ body:has(#write-mode-picker:popover-open) .write-mode-choice[data-mode="full"] {
 .model-service-bar .theme-select-trigger {
 	min-height: 30px;
 }
-#session-filter .button.theme-select-trigger {
-	gap: 4px;
-	min-height: 32px;
-	padding: 4px 6px 4px 8px;
-	border: 0;
-	background: transparent;
-	color: var(--muted);
-	font-size: 13px;
-	font-weight: 400;
-}
-#session-filter .button.theme-select-trigger:is(:hover, [aria-expanded="true"]) {
-	background: var(--hover);
-}
-.session-filter-name {
-	flex: 1;
-	color: var(--ink);
-}
-/* 与 Cindy 一致用 › 表示二级菜单，选项列表从右侧展开 */
-#session-filter .theme-select-trigger .icon {
-	transform: rotate(-90deg);
-}
-/* 菜单内边距加边框共 5px，上移同样距离让首项与当前行对齐 */
-#session-filter .theme-select-menu {
-	position-area: right span-bottom;
-	margin: -5px 4px 0;
-}
-#session-status {
-	anchor-name: --session-status;
-}
-#session-status-options {
-	position-anchor: --session-status;
-}
-#session-workspace {
-	anchor-name: --session-workspace;
-}
-#session-workspace-options {
-	position-anchor: --session-workspace;
-}
 #settings-models {
 	display: grid;
 	grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1937,25 +1955,20 @@ body:has(#write-mode-picker:popover-open) .write-mode-choice[data-mode="full"] {
 	gap: 11px;
 	min-height: 48px;
 }
+/* 字标用随应用分发的 HarmonyOS Sans SC 粗体，不再依赖未打包的 Archivo Black 和横向压缩。 */
 .home-wordmark {
 	display: inline-block;
-	font:
-		900 clamp(35px, calc(4.1 * var(--layout-vw, 1vw)), 52px) / 0.9 "Archivo Black",
-		"Arial Black",
-		"Segoe UI",
-		sans-serif;
-	letter-spacing: -0.06em;
-	transform: scaleX(0.68);
-	transform-origin: left center;
+	font: 900 clamp(28px, calc(2.9 * var(--layout-vw, 1vw)), 38px) / 1 var(--brand);
+	letter-spacing: 0.01em;
 	white-space: nowrap;
 	color: var(--ink);
 }
 .home-wordmark::after {
 	content: "";
 	display: inline-block;
-	width: 0.24em;
-	height: 0.15em;
-	margin-inline-start: 0.13em;
+	width: 0.22em;
+	height: 0.22em;
+	margin-inline-start: 0.08em;
 	background: var(--brand-end);
 }
 .home-custom-title {
@@ -1971,24 +1984,150 @@ body:has(#write-mode-picker:popover-open) .write-mode-choice[data-mode="full"] {
 	min-height: 84px;
 	padding: 5px 0;
 }
+/* 建议为 2×2 卡片：图标、标题与一行说明，点击只填入输入框；首页编辑区窄时排成一列。 */
 .home-suggestions {
 	display: grid;
-	justify-items: start;
+	grid-template-columns: repeat(2, minmax(0, 1fr));
+	gap: 8px;
 	margin-top: 15px;
 }
 .home-suggestions .button {
-	display: flex;
-	align-items: center;
-	gap: 10px;
-	min-height: 39px;
-	padding: 5px 10px;
-	color: var(--muted);
-	font-size: 13px;
+	display: grid;
+	grid-template-columns: 16px minmax(0, 1fr);
+	align-items: start;
+	justify-content: stretch;
+	gap: 2px 10px;
+	padding: 10px 12px;
+	border: 1px solid var(--line);
+	border-radius: var(--radius-l);
+	color: var(--ink);
 	text-align: start;
+}
+.home-suggestions .button:not(:disabled):hover {
+	border-color: var(--edge);
+	background: var(--surface);
 }
 .home-suggestions .icon {
 	width: 16px;
 	height: 16px;
+	margin-top: 2px;
+	color: var(--muted);
+}
+.home-suggestions strong {
+	font-size: 13px;
+	font-weight: 600;
+}
+.home-suggestions span {
+	grid-column: 2;
+	color: var(--muted);
+	font-size: var(--text-s);
+	line-height: 1.5;
+}
+@container (max-width: 559px) {
+	.home-suggestions {
+		grid-template-columns: minmax(0, 1fr);
+	}
+}
+/* 首页输入框的工作区标签：药丸形，与权限芯片同高；没有工作区时为强调色虚线。 */
+.button.workspace-chip {
+	display: flex;
+	flex: none;
+	align-items: center;
+	gap: 5px;
+	min-width: 0;
+	max-width: min(220px, calc(24 * var(--layout-vw, 1vw)));
+	min-height: 32px;
+	padding: 3px 9px;
+	border-color: var(--line);
+	border-radius: 999px;
+	color: var(--ink);
+	font-size: 12px;
+	white-space: nowrap;
+}
+.button.workspace-chip[hidden] {
+	display: none;
+}
+.button.workspace-chip[data-empty] {
+	border-style: dashed;
+	border-color: var(--accent);
+	color: var(--accent);
+}
+.workspace-chip .icon {
+	width: 14px;
+	height: 14px;
+}
+.workspace-chip .workspace-chip-chevron {
+	width: 12px;
+	height: 12px;
+}
+#workspace-label {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+body:has(#workspace-menu:popover-open) .workspace-chip:not([data-empty]) {
+	border-color: var(--accent);
+}
+#workspace-menu {
+	position: fixed;
+	inset: auto;
+	width: min(340px, calc(100vw - 12px));
+	margin: 0;
+	padding: 4px;
+	border: 1px solid var(--line);
+	border-radius: var(--radius-l);
+	background: var(--surface);
+	color: var(--ink);
+	box-shadow: var(--shadow-float);
+}
+.workspace-menu-note {
+	margin: 0 0 4px;
+	padding: 6px 9px;
+	border-radius: var(--radius);
+	background: var(--accent-tint);
+	color: var(--accent);
+	font-size: var(--text-s);
+}
+.button.workspace-menu-item {
+	display: grid;
+	grid-template-columns: 16px auto minmax(0, 1fr) 14px;
+	align-items: center;
+	gap: 8px;
+	width: 100%;
+	min-height: 32px;
+	padding: 4px 9px;
+	font-size: 13px;
+	text-align: start;
+}
+.workspace-menu-item .icon {
+	width: 16px;
+	height: 16px;
+	color: var(--muted);
+}
+.workspace-menu-item .icon:last-child:not(:first-child) {
+	width: 14px;
+	height: 14px;
+	color: var(--accent);
+}
+.workspace-menu-name {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+/* 从右往左排版，省略号落在开头；内部 bdi 保持路径本身从左到右。 */
+.workspace-menu-path {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	direction: rtl;
+	text-align: left;
+	color: var(--muted);
+	font: 11px / 1.4 var(--mono);
+}
+.workspace-menu-separator {
+	margin: 4px 0;
+	border: 0;
+	border-top: 1px solid var(--line);
 }
 /* 上下文圆环：静止时只占一个小环，详情卡在悬停或键盘聚焦时浮出。 */
 .context-meter {
@@ -2231,8 +2370,26 @@ body:has(#write-mode-picker:popover-open) .write-mode-choice[data-mode="full"] {
 .managed-row:is(:hover, :focus-within) .sidebar-pin {
 	visibility: hidden;
 }
+/* 悬停或键盘聚焦组头时，状态让位给「+」与「⋯」；鼠标点击后焦点留在组头，移开指针即恢复显示会话数。 */
+.managed-row[data-type="workspace"] > .button:first-child {
+	padding-inline-end: 53px;
+}
+.managed-row[data-type="workspace"]:is(:hover, :has(:focus-visible)) .workspace-group-state {
+	visibility: hidden;
+}
+.managed-row .sidebar-create {
+	position: absolute;
+	right: 27px;
+	width: 24px;
+	min-height: 24px;
+	padding: 4px;
+	opacity: 0;
+}
+.managed-row:is(:hover, :focus-within) .sidebar-create {
+	opacity: 1;
+}
 @media (hover: none) {
-	.managed-row .sidebar-options {
+	.managed-row :is(.sidebar-options, .sidebar-create) {
 		opacity: 1;
 	}
 	.managed-row .sidebar-pin {

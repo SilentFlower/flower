@@ -22,42 +22,12 @@
 		automation: by("sidebar-automation"),
 		extensions: by("sidebar-extensions"),
 	};
-	const toolToggle = by("sidebar-tools");
-	const toolLinks = by("sidebar-tool-links");
-	const toolsPreference = "flower.desktop.tools-expanded";
 	let active;
 	let opener;
-
-	function setToolsExpanded(expanded) {
-		toolLinks.hidden = !expanded;
-		toolToggle.setAttribute("aria-expanded", String(expanded));
-	}
-
-	try {
-		setToolsExpanded(localStorage.getItem(toolsPreference) === "true");
-	} catch {
-		setToolsExpanded(false);
-	}
-	toolToggle.onclick = () => {
-		const expanded = toolLinks.hidden;
-		setToolsExpanded(expanded);
-		try {
-			localStorage.setItem(toolsPreference, String(expanded));
-		} catch {
-			// 存储不可用时保留当前窗口的展开状态。
-		}
-	};
-	toolLinks.addEventListener("keydown", (event) => {
-		if (event.key !== "Escape") return;
-		event.preventDefault();
-		toolToggle.click();
-		toolToggle.focus();
-	});
 
 	function updateNavigation(section) {
 		const tab = settingsTabs.find(({ dataset }) => dataset.setting === section);
 		settings.hidden = !tab;
-		toolToggle.toggleAttribute("data-current", Object.hasOwn(primaryNav, section));
 		for (const control of settingsTabs) control.setAttribute("aria-current", control === tab ? "page" : "false");
 		by("theme-open").setAttribute("aria-current", tab ? "page" : "false");
 		for (const [key, control] of Object.entries(primaryNav))
@@ -103,12 +73,7 @@
 		active = undefined;
 		setActive();
 		if (restore) {
-			const target =
-				opener?.getClientRects().length && !opener.disabled
-					? opener
-					: toolLinks.contains(opener)
-						? toolToggle
-						: by("prompt");
+			const target = opener?.getClientRects().length && !opener.disabled ? opener : by("prompt");
 			target.focus({ preventScroll: true });
 		}
 		opener = undefined;

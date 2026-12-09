@@ -16,7 +16,7 @@ const fixture = await startMockModel({ attachmentReply: () => ({ text: "工作�
 let app = await launch();
 try {
 	const page = await app.firstWindow();
-	await page.locator("#workspace:not(:disabled)").waitFor();
+	await page.locator("#new-session:not(:disabled)").waitFor();
 	// 用 WSL 共享路径模拟原生目录选择结果，第二次打开时取消以检查起始目录。
 	await app.evaluate(({ dialog }, path) => {
 		dialog.showOpenDialog = async (_win, options) => {
@@ -50,7 +50,7 @@ try {
 	await app.close();
 	app = await launch();
 	const restored = await app.firstWindow();
-	await restored.locator("#workspace:not(:disabled)").waitFor();
+	await restored.locator("#new-session:not(:disabled)").waitFor();
 	assert.equal((await restored.evaluate(() => window.flower.state())).selected, selected);
 	await restored.locator("#workspace-panel-toggle").click();
 	await restored.getByRole("button", { name: "预览文件：项目说明.md" }).click();

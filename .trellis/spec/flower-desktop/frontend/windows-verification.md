@@ -50,7 +50,9 @@ cmd.exe /c "python D:\…\flower-ui-private-desktop.py D:\…\run.log cmd /c D:\
 | `verify-panel-layout-windows.mjs` 第 15 步「重启后左侧展开」`composerWidth` 前后不等 | 时序竞态：重启后会话历史尚在读取时 `data-home="false"`，读完空会话翻为首页版式，两次快照落在翻转两侧 | 同一候选包重跑一次；仍失败时在快照里加记 `data-home` 与 `.composition` 内边距判断是否跨版式，并用改动前候选包跑基线，不要据此改布局。`verify-markdown-windows.mjs` 原有的 `data-path-pending` 竞态已在脚本中改为比对前等待核对完成（`pathsSettled`） |
 | `verify-panel-layout-windows.mjs:196`「右侧展开」窗口外扩宽度不等于面板宽度 | 既有漂移：2026-12-08 用改动前的候选包（可靠性与诊断任务的 `candidate-3`）跑同一脚本，同样在此失败 | 与面板外扩无关的改动可据此判为既有漂移，并在验收记录中注明基线结果；修脚本另行处理 |
 | `verify-preview-windows.mjs` 启动后等待 `#start` 超时，报错引用 `#core-status` | 该脚本验收的是 `testing/preview` 样例应用（`h1`「本地隔离演示」、`window.flowerPreview`），工作台没有这些元素 | 不要把它列入工作台回归；右栏文件预览用 `verify-markdown-windows.mjs`（含 `.md` 预览）等工作台脚本验收 |
-| `verify-windows.mjs:522` 顶栏「后退」在访问到第一条后仍可用，脚本停在这里，后面的流式阅读位置检查（863–873 行）不执行 | 既有漂移：0.1.8 候选包（改动前）同样失败 | 阅读位置改动改看 `verify-markdown-windows.mjs:228`，并说明本行为既有漂移；修脚本另行处理 |
+| 就绪等待 `#workspace:not(:disabled)` 超时（重启后回到已有会话时） | `#workspace` 已是首页输入框的工作区标签，只在首页或未发送草稿时显示 | 就绪信号改用 `#new-session:not(:disabled)`；需要进入某个目录的草稿时调 `window.flower.chooseWorkspace()`，或在首页经标签菜单「选择其他文件夹…」 |
+| 首发时「选目录后再按一次发送」卡住或多发一次 | 没有工作区时发送会先选工作区，选定后接着发送；还没有模型时直接进入模型设置 | 选定目录后等 `#model-dialog`，不要再点发送 |
+| `verify-wsl-workspace-windows.mjs:35` 选目录后 `state.draft` 为空 | 既有漂移：第 1 批 `candidate-5` 用改动前的脚本同样失败（2026-12-09） | 说明为既有漂移，修脚本另行处理 |
 | 本机没有官方 Electron zip，`package:windows` 无法运行 | 打包脚本要校验官方 zip 的 SHA-256 | 验收时可按打包脚本的同一步骤组装（`npm ci --os=win32`、组装 `workbench` 与 `agent-runtime`、`@electron/asar` 打包），Electron 运行时复制自已验收候选包并核对 `version` 为 45.3.2；在 `verification.md` 写明来源与 ASAR 哈希。正式发版仍用 `package:windows` |
 | 脚本在早期断言失败，后续步骤全部未执行 | 产品文案或默认值变化后脚本断言过期；也可能是改动前就存在的漂移 | 逐处修正后重跑直到退出码为 0；判断是否为既有漂移时，用 `git show HEAD:<脚本>` 的旧版本对改动前的候选包跑一次基线，同样失败即为既有漂移 |
 

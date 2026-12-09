@@ -22,7 +22,7 @@ async function open() {
 	});
 	const page = await app.firstWindow();
 	page.setDefaultTimeout(15000);
-	await page.locator("#workspace:not(:disabled)").waitFor();
+	await page.locator("#new-session:not(:disabled)").waitFor();
 	await app.evaluate(({ dialog }, directory) => {
 		dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [directory] });
 		dialog.showMessageBox = async () => ({ response: 1 });
@@ -46,7 +46,6 @@ try {
 	await writeFile(join(store, "model.json"), JSON.stringify({ modelId: fixture.modelId, baseUrl: fixture.baseUrl }));
 	const page = await open();
 	await page.locator("#workspace").click();
-	await page.locator("#sidebar-tools").click();
 	await page.locator("#sidebar-automation").click();
 	await page.locator("#automation-new").click();
 	const due = new Date(Date.now() + 65000);

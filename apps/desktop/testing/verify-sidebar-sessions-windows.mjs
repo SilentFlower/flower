@@ -277,7 +277,7 @@ try {
 	results.push("平铺视图按置顶、今天、昨天、近 7 天、更早分组，组内按最近活动；升级前会话按请求时间回填");
 
 	// 工作区视图：没有日期标题，组内同样排序、置顶在前。
-	await by("sidebar-view").click();
+	await by("view-workspaces").click();
 	await until(
 		async () =>
 			JSON.stringify(await page.locator("#sessions .session-name").allTextContents()) ===
@@ -285,7 +285,7 @@ try {
 		"工作区视图组内排序",
 	);
 	assert.equal(await page.locator("#sessions .session-section").count(), 0);
-	await by("sidebar-view").click();
+	await by("view-sessions").click();
 	await page.locator("#sessions .session-section").first().waitFor();
 	results.push("工作区视图无日期标题，组内按所选方式排序且置顶在前");
 
@@ -346,7 +346,6 @@ try {
 	assert(
 		!(await page.evaluate(() => window.flower.backgroundTasks())).some(({ session }) => session === ids.五天前会话),
 	);
-	await by("session-search-toggle").click();
 	await by("session-search").fill("长任务");
 	await rowOf("五天前会话").locator(".session-archived").waitFor();
 	assert.equal(await rowOf("五天前会话").locator(".session-archived").textContent(), "已归档");
@@ -356,10 +355,7 @@ try {
 
 	// 「已归档」筛选中取消归档，回到列表与中断提示。
 	await by("session-search").fill("");
-	await by("session-filter-open").click();
-	await by("session-status").click();
-	await by("session-status-options").getByRole("option", { name: "已归档", exact: true }).click();
-	await page.keyboard.press("Escape");
+	await by("session-filters").getByRole("button", { name: "已归档", exact: true }).click();
 	await until(async () => JSON.stringify(await listing()) === JSON.stringify(["# 今天", "五天前会话"]), "已归档筛选");
 	await page.screenshot({ path: join(evidence, "已归档筛选.png") });
 	await menu("五天前会话", "取消归档");
@@ -372,11 +368,10 @@ try {
 	// 再次归档后打开它发消息，请求被接受后自动回到列表。
 	await menu("五天前会话", "归档");
 	await until(async () => !(await listing()).includes("五天前会话"), "再次归档");
-	await by("session-search-toggle").click();
 	await by("session-search").fill("五天前会话");
 	await rowOf("五天前会话").locator(".session-row").click();
 	await until(async () => (await state()).selected === ids.五天前会话, "从搜索结果打开已归档会话");
-	if (await by("session-search").isVisible()) await by("session-search").press("Escape");
+	await by("session-search").press("Escape");
 	const archivedTurns = await send("归档后再问");
 	await settled("五天前会话", archivedTurns + 1);
 	await until(async () => (await listing())[3] === "五天前会话", "发消息后回到今天最前");
@@ -437,7 +432,7 @@ try {
 	// 七、移除含已归档会话的工作区：确认框数量包含已归档，移除后记录文件删除。
 	await menu("昨天会话", "归档");
 	await until(async () => !(await listing()).includes("昨天会话"), "归档昨天会话");
-	await by("sidebar-view").click();
+	await by("view-workspaces").click();
 	await page.locator("#sessions .workspace-group-toggle").first().click({ button: "right" });
 	await page.locator("#sidebar-options").getByRole("menuitem", { name: "移除工作区", exact: true }).click();
 	assert.match(await by("sidebar-detail").textContent(), /及其 6 条会话（含 1 条已归档）/);

@@ -45,7 +45,7 @@ async function boot() {
 		},
 		{ profile, workspace, external },
 	);
-	await page.locator("#workspace:not(:disabled)").waitFor();
+	await page.locator("#new-session:not(:disabled)").waitFor();
 }
 
 async function shutdown() {
@@ -73,6 +73,10 @@ try {
 	await by("send").click();
 	await page.waitForFunction(() => window.flower.state().then(({ draft }) => Boolean(draft)));
 	const first = (await state()).draft.id;
+	// 选定工作区后接着发送，还没有模型时进入模型设置；先关掉，加附件后再发。
+	await by("model-dialog").waitFor();
+	await by("settings-close-dialog").click();
+	await by("model-dialog").waitFor({ state: "hidden" });
 	assert.equal(await by("prompt").inputValue(), "核对首发材料的内容");
 	await attach();
 	await by("send").click();

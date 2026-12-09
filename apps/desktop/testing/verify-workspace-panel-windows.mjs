@@ -76,7 +76,7 @@ try {
 		},
 		{ profile, workspace },
 	);
-	await page.locator("#workspace:not(:disabled)").waitFor();
+	await page.locator("#new-session:not(:disabled)").waitFor();
 	async function checkToggle() {
 		// 开关浮在会话区右上角、标题栏下方，不占行（会话内容紧贴会话区顶部），且能接收点击。
 		const position = await by("workspace-panel-toggle").evaluate((node) => {

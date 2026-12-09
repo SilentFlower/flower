@@ -33,7 +33,6 @@ try {
 	await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(660, 760));
 	await page.evaluate(() => window.flowerTheme.apply({ ...window.flowerTheme.saved, mode: "dark" }));
 	await page.waitForFunction(() => innerWidth === 660 && document.documentElement.dataset.scheme === "dark");
-	await by("sidebar-tools").press("Enter");
 	await by("sidebar-automation").press("Enter");
 	await by("automation-new").click();
 	assert.equal(await by("automation-heading").textContent(), "新建计划");

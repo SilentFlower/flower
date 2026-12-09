@@ -120,7 +120,6 @@ try {
 	await page.locator("#prompt").fill("慢：核对二月预算");
 	await page.locator("#send").click();
 	await until(async () => (await state()).selected);
-	if (await page.locator("#send").isEnabled()) await page.locator("#send").click();
 	await page.locator("#model-dialog").waitFor();
 	await page.locator("#base-url").fill(fixture.baseUrl);
 	await page.locator("#model-id").fill(fixture.modelId);
@@ -238,7 +237,7 @@ try {
 	assert.equal((await state()).draft.id, blank);
 	await send("准备一条可删除的验收会话");
 	await task("准备一条可删除的验收会话").locator('.status[data-state="succeeded"]').waitFor();
-	assert.equal(await page.locator("#session-search-toggle").innerText(), "搜索");
+	assert(await page.locator("#session-search").isVisible());
 	await page.keyboard.press("Control+K");
 	assert.equal(await page.locator("#session-search").getAttribute("placeholder"), "搜索标题或内容…");
 	await page.locator("#session-search").fill("差");

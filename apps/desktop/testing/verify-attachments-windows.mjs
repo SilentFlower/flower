@@ -100,7 +100,7 @@ async function boot() {
 		},
 		{ profile, workspace, files: [source, externalBudget] },
 	);
-	await page.locator("#workspace:not(:disabled)").waitFor();
+	await page.locator("#new-session:not(:disabled)").waitFor();
 }
 const by = (id) => page.locator(`#${id}`);
 const button = (name) => page.getByRole("button", { name, exact: true });

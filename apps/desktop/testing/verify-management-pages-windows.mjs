@@ -94,7 +94,7 @@ async function open() {
 		},
 		{ profile, workspace, otherWorkspace, skill, extension },
 	);
-	await page.locator("#workspace:not(:disabled)").waitFor();
+	await page.locator("#new-session:not(:disabled)").waitFor();
 }
 
 async function route(id, section, trigger = id) {
@@ -154,13 +154,11 @@ const browser = () =>
 
 try {
 	await open();
-	assert.equal(await by("sidebar-tools").getAttribute("aria-expanded"), "false");
-	assert(await by("sidebar-automation").isHidden());
-	assert(await by("sidebar-extensions").isHidden());
+	// 自动化、技能与扩展平铺在搜索框下，不再有「工具」折叠组。
+	assert(await by("sidebar-automation").isVisible());
+	assert(await by("sidebar-extensions").isVisible());
 	assert(await by("theme-open").isVisible());
-	await shot("工具-默认收起");
-	await by("sidebar-tools").press("Enter");
-	await by("sidebar-automation").waitFor();
+	await shot("工具-平铺");
 	await route("automation-settings", "automation", "sidebar-automation");
 	const alignments = [];
 	for (const width of [1782, 1282]) {
@@ -409,10 +407,10 @@ try {
 	await by("prompt").waitFor();
 	assert.equal(await by("prompt").inputValue(), "原会话未发送的草稿");
 	await by("sidebar-toggle").press("Enter");
-	await by("sidebar-tools").press("Enter");
-	assert(await by("sidebar-automation").isHidden());
+	// 窄侧栏只显示两个工具图标，按 Tab 顺序访问。
+	assert(await by("sidebar-automation").isVisible());
 	assert(await by("theme-open").isVisible());
-	await by("sidebar-tools").press("Enter");
+	await by("sidebar-toggle").focus();
 	await page.keyboard.press("Tab");
 	assert.equal(await page.evaluate(() => document.activeElement.id), "sidebar-automation");
 	await page.keyboard.press("Tab");
@@ -424,7 +422,6 @@ try {
 	app = undefined;
 
 	await open();
-	assert.equal(await by("sidebar-tools").getAttribute("aria-expanded"), "true");
 	assert.equal(await page.locator("html").getAttribute("data-scheme"), "dark");
 	assert.equal((await state()).instructions, "验收指令。");
 	assert.equal((await state()).modelSettings.name, "本地验收模型");
@@ -439,12 +436,10 @@ try {
 	await by("confirm-apply").click();
 	await skillRow().waitFor({ state: "detached" });
 	await extRow().waitFor();
-	await by("sidebar-tools").press("Enter");
 	await app.close();
 	app = undefined;
 	await open();
-	assert.equal(await by("sidebar-tools").getAttribute("aria-expanded"), "false");
-	assert(await by("sidebar-automation").isHidden());
+	assert(await by("sidebar-automation").isVisible());
 	const automation = await page.evaluate(() => window.flower.automationState());
 	assert.equal(automation.plans.length, 1);
 	assert.equal(automation.runs[0].id, run.id);

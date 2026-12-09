@@ -289,7 +289,7 @@ compactedBefore: boolean; compactedAfter: boolean; compactedBy?: "auto" | "manua
 - 「全部继续」逐个取最后一条未完成请求，以原输入与原附件重新发送；会话有保留的排队消息时插到队首再恢复队列，保证先续跑中断的任务。
 - 压缩期间 `sessionBusy` 为真：新消息排队、模型设置不可改；结束后补派发队列。
 - 渲染层：正文结果按查询序号丢弃过期响应，只采用与当前输入一致的结果；点击片段先记下 `pendingReveal`，会话历史渲染后由 `thread().reveal` 跳转并用 `CSS.highlights`（找不到时整轮提示）高亮约 2 秒，覆盖待恢复的阅读位置。
-- 入口文案：侧栏按钮「搜索」、输入框提示「搜索标题或内容…」；去空白后恰好 1 个码点时显示 `#session-search-hint`「输入两个字以上会同时搜索对话内容」。片段前缀 `.session-snippet-kind` 为「提问」或「回复」。
+- 入口文案：侧栏常驻搜索框 `#session-search`，提示「搜索标题或内容…」（筛选行与清除规则见「侧栏入口、工作区分组与首页工作区标签」）；去空白后恰好 1 个码点时显示 `#session-search-hint`「输入两个字以上会同时搜索对话内容」。片段前缀 `.session-snippet-kind` 为「提问」或「回复」。
 - 压缩分隔：文案为「以上对话已自动压缩为摘要」「以上对话已手动压缩为摘要」，`compactedBy` 缺失时为「以上对话已压缩为摘要」；定位规则见 agent-runtime `event-persistence.md`「手动压缩」。
 
 ### 4. Validation & Error Matrix
@@ -494,7 +494,7 @@ titleSystemPrompt                      // 含「生成会话标题」，回环�
 
 ## Scenario: 主区工具与统一技能扩展目录
 
-- 「工具」保存独立的折叠偏好 `flower.desktop.tools-expanded`。缺省为收起，窄侧栏保留带名称的相同按钮与两个子入口。设置常驻。管理页通过 `flowerManagement` 出入，侧栏历史继续按实际访问的页面和会话记录。
+- 「自动化」「技能与扩展」平铺在搜索框下（`.sidebar-workflows`），不再有「工具」折叠组，旧偏好 `flower.desktop.tools-expanded` 不再读取；窄侧栏只显示两者图标。设置常驻。管理页通过 `flowerManagement` 出入，侧栏历史继续按实际访问的页面和会话记录。
 - 统一目录调用 `listLocalExtensions(sessionId)`。`kind === "skill"` 是 Markdown 技能，既有 JSON 工具条目的类型依据该公开结果区分。目录只展示当前工作区安装项；详情返回保留类型筛选，切换工作区重置。输入框「使用技能」只临时把目录定位到技能。筛选不写入安装数据。
 - 统一导入调用 `installLocalExtension(sessionId)`，Host 的同一个文件选择器接受 `.md` 与 `.json`，实际读取、格式校验、确认和工作区归属检查沿用原有处理。导入成功后列表可见新条目；如果当前筛选隐藏该类型，则返回「全部」。详情阅读 Markdown 复用安全渲染器。扩展试运行保留原来的工作区相对路径限制，结果由路径、匹配数和有界正文组成。展开后只保留「运行扩展」为主按钮。收起后，同一详情保留路径并丢弃旧结果及迟到响应，切走详情后清除这次输入。
 - 自动化计划直接提供「立即执行」，「更多计划操作」提供编辑、启停、删除。预填起点填写相同表单，提交前保持计划数量。验收用 `testing/verify-management-pages-windows.mjs` 覆盖默认、重启、键盘、混合目录、权限、试运行和实际计划，保留 `verify-local-skills-windows.mjs` 的技能选用和模型请求核对。
@@ -1260,3 +1260,107 @@ desktop.focus(boolean); desktop.notices; desktop.flashes
   - `desktop.focus(false)` 下免打扰完成时 `notices`、`flashes` 为空且 `indicator` 为 `done`，待批准仍有通知，取消后恢复。
 - Windows `verify-sidebar-sessions-windows.mjs`：分组与排序、偏好重启保留、升级回填、归档全流程（含中断横幅与后台任务）、移除工作区计数、免打扰（替换 `isFocused` 模拟后台）。
 - Windows `verify-ink-session-windows.mjs`：归档 Toast 的「撤销」恢复会话；「已归档（1）」进入已归档视图并可返回。
+
+## Scenario: 侧栏入口、工作区分组与首页工作区标签
+
+### 1. Scope / Trigger
+
+- 触发：改动 `index.html` 侧栏（`#session-search-region`、`#session-filters`、`.sidebar-view`、`#theme-open`）、首页工作区标签 `#workspace` / `#workspace-menu`、顶栏 `#title-workspace`；`ui/agent.js` 的 `sessionList` 选项、`showGroup`、`workspaceLocation`；`renderer.js` 的 `renderSessionFilter`、`focusSearch`、`clearSearch`、`openFilters`、`syncWorkspaceChip`、`openWorkspaceMenu`、`switchWorkspace`、`carryPrompt` 与发送处理器。
+- Main 与 preload 不变：工作区标签复用 `manageSidebar("workspace", id, "create")` 与 `chooseWorkspace()`。
+
+### 2. Signatures
+
+```js
+// ui/agent.js → window.agentUI
+sessionList(root, select, openMenu, openHit, {
+	create?: (workspaceId) => void, // 组头「+」与空组「新建会话」
+	folded?: string[],              // 启动时折叠的工作区 ID
+	onFold?: (ids: string[]) => void, // 单组切换、全部折叠/展开、定位展开后回调；搜索中的折叠不回调
+})
+workspaceLocation(entry, entries) // → "" | "…\\项目甲"：只有同名工作区才返回最短可区分的上级目录
+// 渲染层偏好
+localStorage["flower.desktop.sidebar.folded"] = JSON.stringify(string[]) // 写入前过滤已不存在的工作区
+localStorage["flower.desktop.sidebar.view"] = "session" | "workspace"   // 沿用
+// renderer.js
+openWorkspaceMenu(sendAfter: boolean) // 没有工作区时直接 chooseWorkspace()
+switchWorkspace(workspaceId?: string, sendAfter: boolean) // 无 ID 时打开文件夹对话框
+```
+
+### 3. Contracts
+
+- 侧栏顺序：
+  - 折叠与后退、前进；
+  - `#new-session`；
+  - 常驻搜索框与筛选行；
+  - `#sidebar-automation`、`#sidebar-extensions`；
+  - 列表标题（`#view-sessions` / `#view-workspaces` 分段按钮，`aria-pressed`；排序、定位、全部折叠）；
+  - 列表、`#archived-entry`；
+  - `#theme-open`（头像、「设置」、只写版本号的 `#desktop-version`；齿轮只在窄侧栏显示）。
+
+  没有 `#sidebar-view`、`#session-search-toggle`、`#sidebar-tools`、`#assistant-home`、`#session-filter` 弹层。
+- 搜索与筛选：
+  - 聚焦输入框、或点 `#session-filter-open`，置 `filtersOpen`；
+  - 筛选行在 `filtersOpen` 或有关键字、状态或工作区筛选时显示，有条件时显示 `#session-search-clear`；
+  - 状态标签 `[data-status]` 再点一次回到「全部」；
+  - 工作区标签复用 `#sidebar-options` 与 `showMenu` 弹 `menuitemradio`；
+  - `Esc`（非组字）有条件时 `clearSearch()`，否则只收起；
+  - `Ctrl K` 调 `focusSearch()`，侧栏折叠时先展开。
+- 收起筛选行只影响没有条件的情况，触发有两种：
+  - `pointerdown` 落在 `.sidebar` 以外；
+  - 搜索区 `focusout` 到区外，且不是由指针按下引起（`pointerHeld`）。
+
+  已有的关键字和筛选只由 `Esc` 或清除按钮清空。
+- 会话行：
+  - `.session-indicator` 是行首第一个子元素；
+  - `showIndicator(dot, label, true)` 让待批准、待回答也显示琥珀点，并保留行尾文字；
+  - 空闲时 `[hidden]` 由样式改为 `visibility: hidden` 占位。
+- 组头：
+  - 组头不加这个参数，待处理状态仍只显示文字；
+  - 折叠时显示 `.workspace-group-count`（按会话计数，不按 DOM 行），读屏名称同步追加「，N 个会话」；
+  - 展开、没有会话、且不在搜索时显示 `.workspace-group-empty`。
+- 首页工作区标签：
+  - `#workspace` 只在 `!session || state.draft` 时显示；
+  - 没有草稿时带 `data-empty`，文字为「选择工作区」；
+  - 菜单置顶在前，路径从开头省略（`direction: rtl` 加 `bdi`），与标签左对齐；
+  - 当前草稿带附件时提示「附件不会带到新工作区」。
+- 文字转移：
+  - `switchWorkspace` 只在首页或未发送草稿时置 `carryPrompt`；
+  - `update()` 在切到新建草稿时，`(old === "" || carryPrompt) && created` 才把输入框文字搬过去，用后清除；
+  - 「+」菜单的「切换工作区…」走同一函数。
+- 发送：
+  - 没有选中会话时调用 `openWorkspaceMenu(true)`；
+  - 选定后先用 `ui.state()` 补同步，再 `by("send").click()` 走原首发流程，所以只产生一条会话；
+  - 取消对话框或 Esc 关闭菜单时不发送，文字不动。
+
+### 4. Validation & Error Matrix
+
+| 条件 | 结果 |
+| --- | --- |
+| 折叠偏好不是 JSON 数组或含非字符串 | 读取为空数组或过滤掉非字符串；本机存储不可写时只保留当前窗口 |
+| 状态未就绪时触发 `onFold` | 原样保存，不按未列出的工作区过滤 |
+| 对话框取消，或 `ui.state().selected` 不是新草稿 | 不发送，`carryPrompt` 在 `finally` 中清除 |
+| 选的是当前草稿的工作区 | 不新建草稿；`sendAfter` 时直接发送 |
+
+### 5. Scenarios and Examples
+
+- Normal：首页写好文字，标签选「合同」，文字仍在、侧栏不新增会话；发送后会话归入「合同」。
+- Base：首次启动没有任何工作区，按发送直接打开文件夹对话框；选定后这条消息直接发出。
+- Incorrect use：筛选行在 `pointerdown` 时就收起。列表随之上移，Windows 在抬起时才判定点击和右键菜单，结果落到另一行（`verify-sidebar-sessions-windows.mjs` 右键会话不出菜单）。
+- Correct handling：侧栏内的指针操作先保留筛选行，点到侧栏以外或键盘离开时再收起。
+- Incorrect use：组头悬停状态用 `:focus-within` 隐藏。鼠标点折叠后焦点留在组头，会话数一直被「+」「⋯」遮住。
+- Correct handling：用 `:is(:hover, :has(:focus-visible))`。
+
+### 6. Tests Required
+
+- `testing/session-list.test.mjs`：`workspaceLocation` 唯一名返回空串；同名逐级补父目录（`…\\项目甲\\阶段`）；POSIX 为 `…/a`。
+- Windows `verify-sidebar-home-windows.mjs`：
+  - 入口顺序与已删元素；
+  - 顶栏工作区名，`#title` 只有会话名；
+  - 搜索筛选、`Esc`、点会话区不清空；
+  - 行首状态位、待批准色与标题对齐；
+  - 分组路径、对齐、空组与「+」新建、折叠计数与读屏名称、重启保持；
+  - 窄侧栏；
+  - 工作区标签切换带文字；
+  - 无工作区发送；
+  - 建议卡片与字标；
+  - 深浅截图。

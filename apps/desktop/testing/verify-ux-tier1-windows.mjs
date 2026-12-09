@@ -152,7 +152,6 @@ try {
 	await page.locator("#prompt").fill("读取说明");
 	await page.locator("#send").click();
 	await until(async () => (await state()).selected);
-	if (await page.locator("#send").isEnabled()) await page.locator("#send").click();
 	await page.locator("#model-dialog").waitFor();
 	await page.locator("#base-url").fill(fixture.baseUrl);
 	await page.locator("#model-id").fill(fixture.modelId);
@@ -297,7 +296,7 @@ try {
 
 	// 窗口状态
 	step("侧栏折叠定位、细滚动条与右栏样式");
-	if (!(await page.locator("#sessions-collapse").isVisible())) await page.locator("#sidebar-view").click();
+	if (!(await page.locator("#sessions-collapse").isVisible())) await page.locator("#view-workspaces").click();
 	await page.locator("#sessions-collapse").waitFor();
 	if ((await page.locator("#sessions-collapse").getAttribute("title")) === "全部折叠")
 		await page.locator("#sessions-collapse").click();

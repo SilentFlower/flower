@@ -160,7 +160,6 @@ try {
 	await until(async () => (await lines()).replace(/[\r\n]/g, "").includes(workspace), "终端起始目录");
 	await type("Write-Output ('FLOWER-'+'READY')");
 	await until(async () => (await lines()).includes("FLOWER-READY"), "同一终端执行第二条命令");
-	await by("sidebar-tools").click();
 	await by("sidebar-automation").click();
 	assert(await by("automation-settings").isVisible());
 	assert(await by("native-terminal-frame").isHidden());

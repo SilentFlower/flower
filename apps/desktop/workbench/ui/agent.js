@@ -22,10 +22,16 @@ window.agentUI = (() => {
 	const indicatorRank = { approval: 5, answer: 4, running: 3, failed: 2, done: 1 };
 	const needsUser = (indicator) => indicator === "approval" || indicator === "answer";
 
-	/** 设置状态点。@param {HTMLElement} dot 状态点 @param {string | undefined} indicator 状态 @returns {void} */
-	function showIndicator(dot, indicator) {
+	/**
+	 * 设置状态点。
+	 * @param {HTMLElement} dot 状态点
+	 * @param {string | undefined} indicator 状态
+	 * @param {boolean} [waiting] 待批准、待回答也显示点（会话行首的状态位）；否则这两种只由文字徽标表示
+	 * @returns {void}
+	 */
+	function showIndicator(dot, indicator, waiting = false) {
 		dot.dataset.indicator = indicator ?? "";
-		dot.hidden = !indicator || needsUser(indicator);
+		dot.hidden = !indicator || (!waiting && needsUser(indicator));
 	}
 	const activeStatuses = new Set(["queued", "running", "cancelling"]);
 	// 每个工具的进行中、完成、基础动作与摘要量词；未知工具归入「另外 N 项」。
@@ -76,14 +82,21 @@ window.agentUI = (() => {
 		}
 	}
 
+	/**
+	 * 工作区组头上用来区分同名工作区的位置片段。
+	 * @param {{workspace: string, path: string}} entry 工作区
+	 * @param {{workspace: string, path: string}[]} entries 当前列出的全部工作区
+	 * @returns {string} 没有同名工作区时为空串；否则为最短可区分的上级目录，如「…\项目甲」
+	 */
 	function workspaceLocation(entry, entries) {
 		const separator = entry.path.startsWith("/") ? "/" : "\\";
 		const parentsOf = (path) => path.split(separator).slice(0, -1);
 		const parents = parentsOf(entry.path);
-		// 同名目录逐级补充父目录，直到侧栏能区分它们。
+		// 同名目录逐级补充父目录，直到侧栏能区分它们；没有同名工作区时不显示位置，完整路径在悬停提示里。
 		const peers = entries
 			.filter((other) => other.workspace === entry.workspace && other.path !== entry.path)
 			.map(({ path }) => parentsOf(path));
+		if (!peers.length) return "";
 		let length = 1;
 		let location = parents.at(-1);
 		while (length < parents.length && peers.some((parts) => parts.slice(-length).join(separator) === location)) {
@@ -94,7 +107,7 @@ window.agentUI = (() => {
 		return length < parents.length ? `…${separator}${location}` : location;
 	}
 
-	/** 按平铺或工作区组织会话，复用可聚焦的会话行。@param {HTMLElement} root 列表 @param {Function} select 选择会话 @param {Function} openMenu 打开所选行的操作菜单 @param {(id: string, requestId: string) => void} [openHit] 打开正文命中的那一轮 @returns {Function} 更新列表 */
+	/** 按平铺或工作区组织会话，复用可聚焦的会话行。@param {HTMLElement} root 列表 @param {Function} select 选择会话 @param {Function} openMenu 打开所选行的操作菜单 @param {(id: string, requestId: string) => void} [openHit] 打开正文命中的那一轮 @param {{create?: (workspaceId: string) => void, folded?: string[], onFold?: (ids: string[]) => void}} [options] 组头「+」与空组的新建动作、启动时折叠的工作区、折叠变化回调 @returns {Function} 更新列表 */
 	/**
 	 * 侧栏会话的排序与日期分组：置顶在前单独成组，其余按所选时间从新到旧，并按本机日历日分为今天、昨天、近 7 天、更早。
 	 * 时间缺失的会话排在最后；时间相同时保持传入顺序。
@@ -124,7 +137,7 @@ window.agentUI = (() => {
 			.sort((a, b) => Number(Boolean(b.item.pinned)) - Number(Boolean(a.item.pinned)) || time(b.item) - time(a.item));
 	}
 
-	function sessionList(root, select, openMenu, openHit) {
+	function sessionList(root, select, openMenu, openHit, options = {}) {
 		const nodes = new Map();
 		// 会话行内需要更新的元素：标题、「已归档」标记、状态点与待处理徽标。
 		const parts = new Map();
@@ -167,8 +180,10 @@ window.agentUI = (() => {
 			return node;
 		}
 		const groups = new Map();
-		const collapsed = new Set();
+		// 常规折叠记录由渲染层存到本机，重启后保持；搜索时的折叠只在本次搜索内有效。
+		const collapsed = new Set(options.folded ?? []);
 		const searchCollapsed = new Set();
+		const saveFolds = () => options.onFold?.([...collapsed]);
 		let query = "";
 		let groupNumber = 0;
 
@@ -183,7 +198,15 @@ window.agentUI = (() => {
 				event.preventDefault();
 				openMenu(type, key, more);
 			});
-			row.append(control, pin, more);
+			row.dataset.type = type;
+			row.append(control, pin);
+			// 工作区组头悬停时在「⋯」前多一个「+」，直接在该工作区新建会话。
+			if (type === "workspace" && options.create) {
+				const create = button("", () => options.create(key), "icon-button sidebar-create");
+				create.append(icon("plus"));
+				row.append(create);
+			}
+			row.append(more);
 			return row;
 		}
 
@@ -192,12 +215,16 @@ window.agentUI = (() => {
 			// 折叠时组上只显示最高优先级的状态，展开后由各会话行显示。
 			const indicator = expanded ? undefined : group.indicator;
 			const badge = indicator ? `，${indicators[indicator]}` : "";
-			group.control.setAttribute("aria-label", `${group.name.textContent}，${group.control.title}${badge}`);
+			// aria-label 覆盖按钮内的可见文字，折叠时可见的会话数也要写进来。
+			const count = expanded ? "" : `，${group.count.textContent} 个会话`;
+			group.control.setAttribute("aria-label", `${group.name.textContent}，${group.control.title}${badge}${count}`);
 			group.control.dataset.current = String(!expanded && group.containsActive);
 			group.entries.hidden = !expanded;
 			group.badge.hidden = !needsUser(indicator);
 			group.badge.textContent = needsUser(indicator) ? indicators[indicator] : "";
 			showIndicator(group.dot, indicator);
+			// 折叠时显示组内会话数（含 0），分得清空组与折叠的组。
+			group.count.hidden = expanded;
 		}
 
 		function workspaceGroup(id) {
@@ -211,6 +238,9 @@ window.agentUI = (() => {
 			caption.append(name, path);
 			const badge = element("span", "session-approval", "待批准");
 			const dot = element("span", "session-indicator");
+			const count = element("span", "workspace-group-count");
+			const status = element("span", "workspace-group-state");
+			status.append(dot, badge, count);
 			const disclosure = element("span", "workspace-disclosure");
 			disclosure.setAttribute("aria-hidden", "true");
 			const control = button(
@@ -222,14 +252,21 @@ window.agentUI = (() => {
 						folds.add(id);
 						showGroup(group, false);
 					}
+					if (!query) saveFolds();
 				},
 				"workspace-group-toggle",
 			);
 			control.setAttribute("aria-controls", entries.id);
-			control.append(disclosure, caption, dot, badge);
+			control.append(disclosure, caption, status);
 			const row = managedRow(control, "workspace", id);
 			elementRoot.append(row, entries);
-			const group = { elementRoot, entries, name, path, badge, dot, control, row };
+			// 空组提示：展开且不在搜索时显示，「新建会话」在该工作区开草稿。
+			const empty = element("p", "workspace-group-empty", "暂无会话 · ");
+			if (options.create) {
+				const create = button("新建会话", () => options.create(id), "workspace-group-create");
+				empty.append(create);
+			}
+			const group = { elementRoot, entries, name, path, badge, dot, count, empty, control, row };
 			groups.set(id, group);
 			return group;
 		}
@@ -260,7 +297,8 @@ window.agentUI = (() => {
 						dot: element("span", "session-indicator"),
 						badge: element("span", "session-approval", "待批准"),
 					};
-					control.append(part.name, part.tag, quiet, part.dot, part.badge);
+					// 状态位在行首，空闲时由样式保留占位，标题始终左对齐。
+					control.append(part.dot, part.name, part.tag, quiet, part.badge);
 					nodes.set(id, managedRow(control, "session", id));
 					parts.set(id, part);
 				}
@@ -277,7 +315,7 @@ window.agentUI = (() => {
 				const label = awaitingWrite ? "approval" : awaitingAnswer ? "answer" : indicator;
 				badge.hidden = !needsUser(label);
 				badge.textContent = needsUser(label) ? indicators[label] : "";
-				showIndicator(dot, label);
+				showIndicator(dot, label, true);
 				control.title = title;
 				control.setAttribute("aria-current", String(id === active));
 				control.setAttribute(
@@ -305,11 +343,16 @@ window.agentUI = (() => {
 			}
 
 			const entries = new Map(
-				spaces.map((space) => [space.workspaceId, { ...space, rows: [], indicator: undefined, containsActive: false }]),
+				spaces.map((space) => [
+					space.workspaceId,
+					{ ...space, rows: [], count: 0, indicator: undefined, containsActive: false },
+				]),
 			);
 			for (const [index, item] of items.entries()) {
 				const { workspaceId, awaitingWrite, awaitingAnswer, id } = item;
 				const entry = entries.get(workspaceId);
+				// 按会话计数：正文命中片段也占一行，不能用行数代替。
+				entry.count++;
 				entry.rows.push(...rows[index]);
 				const indicator = awaitingWrite ? "approval" : awaitingAnswer ? "answer" : item.indicator;
 				if ((indicatorRank[indicator] ?? 0) > (indicatorRank[entry.indicator] ?? 0)) entry.indicator = indicator;
@@ -321,13 +364,17 @@ window.agentUI = (() => {
 			for (const [id, entry] of entries) {
 				const group = workspaceGroup(id);
 				group.name.textContent = entry.workspace || entry.path;
-				group.path.textContent = workspaceLocation(entry, workspaces);
+				const location = workspaceLocation(entry, workspaces);
+				group.path.textContent = location;
+				group.path.hidden = !location;
 				group.control.title = entry.path;
 				group.row.dataset.pinned = String(Boolean(entry.pinned));
 				group.row.lastElementChild.setAttribute("aria-label", `工作区操作：${entry.workspace}`);
+				group.row.querySelector(".sidebar-create")?.setAttribute("aria-label", `在「${entry.workspace}」新建会话`);
 				group.indicator = entry.indicator;
 				group.containsActive = entry.containsActive;
-				orderChildren(group.entries, entry.rows);
+				group.count.textContent = String(entry.count);
+				orderChildren(group.entries, entry.count || query ? entry.rows : [group.empty]);
 				showGroup(group, !folds.has(id));
 				roots.push(group.elementRoot);
 			}
@@ -343,6 +390,7 @@ window.agentUI = (() => {
 				else foldSet().delete(id);
 				showGroup(group, !collapse);
 			}
+			if (!query) saveFolds();
 		};
 		/** 是否还有展开的分组。@returns {boolean} 有展开分组时为 true */
 		render.anyExpanded = () => [...groups.keys()].some((id) => !foldSet().has(id));
@@ -357,6 +405,7 @@ window.agentUI = (() => {
 			for (const [key, group] of groups) {
 				if (!group.entries.contains(row) || !foldSet().delete(key)) continue;
 				showGroup(group, true);
+				if (!query) saveFolds();
 			}
 			const control = row.firstElementChild;
 			const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -1793,6 +1842,7 @@ window.agentUI = (() => {
 	return {
 		arrangeSessions,
 		sessionList,
+		workspaceLocation,
 		bindComposer,
 		thread,
 		toolSteps,

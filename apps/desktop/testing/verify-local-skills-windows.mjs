@@ -30,7 +30,7 @@ async function open() {
 		timeout: 45000,
 	});
 	const page = await app.firstWindow();
-	await page.locator("#workspace:not(:disabled)").waitFor();
+	await page.locator("#new-session:not(:disabled)").waitFor();
 	await app.evaluate(
 		({ dialog }, paths) => {
 			dialog.showOpenDialog = async (_window, options) => ({
@@ -81,7 +81,6 @@ try {
 	assert.equal(history[0].input, "汇总本周进展。");
 	assert(history[0].skill);
 
-	await page.locator("#sidebar-tools").click();
 	await page.locator("#sidebar-automation").click();
 	await page.locator("#automation-new").click();
 	await page.locator("#automation-name").fill("周报自动化");

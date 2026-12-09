@@ -149,9 +149,9 @@ async function verify() {
 	assert.deepEqual(appearance, {
 		entry: "应用设置",
 		enabled: true,
-		version: `版本 ${state.version}`,
+		version: state.version,
 		mode: "system",
-		accent: "#6c54b4",
+		accent: "#c8304f",
 	});
 	assert.equal(await evaluate(`${main}.browserRequests`), 0);
 	const browserFailure = await evaluate(`${main}.session.defaultSession.fetch("http://127.0.0.1:1/offline-test")

@@ -111,7 +111,6 @@ try {
 	assert((await state()).draft);
 	assert.equal((await state()).sessions.length, 0);
 	assert.equal(fixture.observations.titles.length, 0);
-	if (await page.locator("#send").isEnabled()) await page.locator("#send").click();
 	await page.locator("#model-dialog").waitFor();
 	await page.locator("#base-url").fill(fixture.baseUrl);
 	await page.locator("#model-id").fill(fixture.modelId);
