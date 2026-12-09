@@ -1,0 +1,45 @@
+{
+  "id": "desktop-sidebar-home",
+  "name": "desktop-sidebar-home",
+  "title": "Desktop 侧栏搜索筛选、工作区分组与首页",
+  "description": "",
+  "status": "completed",
+  "dev_type": null,
+  "scope": null,
+  "package": "flower-code-reviewer",
+  "priority": "P2",
+  "creator": "silentflower",
+  "assignee": "silentflower",
+  "createdAt": "2026-12-08",
+  "completedAt": "2026-12-09",
+  "closeout": {
+    "status": "closed",
+    "closedAt": "2026-12-09T02:12:13Z",
+    "blockers": []
+  },
+  "branch": null,
+  "base_branch": "main",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [],
+  "parent": "12-08-desktop-visual-upgrade",
+  "relatedFiles": [],
+  "notes": "",
+  "meta": {},
+  "progress": {
+    "updatedAt": "2026-12-09T10:12:13+08:00",
+    "completedSteps": [
+      "样式稿选定（S1–S6、S8、W1–W6、H1–H3，H4-A）",
+      "实现",
+      "Windows 验收（b2-candidate-4/5）",
+      "Check-All 修复与重检",
+      "Spec 更新",
+      "推送"
+    ],
+    "partialStep": null,
+    "nextStep": "用户在 b2-candidate-5 上复验；父任务进入第 3 批（右栏）样式稿",
+    "notes": "verify-wsl-workspace-windows.mjs:35 为既有漂移，另行处理"
+  }
+}
