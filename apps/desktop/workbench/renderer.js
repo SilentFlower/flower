@@ -47,6 +47,7 @@ const sortNames = { activity: "最近活动", created: "创建时间" };
 // 侧栏当前列出的工作区或会话数，决定「全部折叠」是否显示。
 let listedCount = 0;
 const searchRegion = by("session-search-region");
+const searchField = searchRegion.querySelector(".session-search");
 const searchInput = by("session-search");
 const searchClear = by("session-search-clear");
 const filterButton = by("session-filter-open");
@@ -894,6 +895,8 @@ function renderSessionFilter() {
 	workspaceFilter.toggleAttribute("data-active", Boolean(space));
 	const active = Boolean(searchInput.value.trim() || sessionFilter.status || sessionFilter.workspace);
 	filterRow.hidden = !filtersOpen && !active;
+	// 筛选行展开时搜索显示为输入框；平时与侧栏其他行同形。
+	searchField.toggleAttribute("data-active", !filterRow.hidden);
 	filterButton.setAttribute("aria-expanded", String(!filterRow.hidden));
 	searchClear.hidden = !active;
 }
@@ -1208,7 +1211,17 @@ searchClear.addEventListener("click", () => {
 	clearSearch();
 	searchInput.focus();
 });
-searchInput.addEventListener("focus", () => openFilters(true));
+searchInput.addEventListener("focus", () => {
+	searchInput.placeholder = "搜索标题或内容…";
+	openFilters(true);
+});
+searchInput.addEventListener("blur", () => {
+	searchInput.placeholder = "搜索";
+});
+// 平时整行都是搜索入口，点图标或空白处同样进入输入。
+searchField.addEventListener("click", (event) => {
+	if (!event.target.closest("button")) searchInput.focus();
+});
 // 搜索框常驻：离开搜索区只收起没有条件的筛选行，已有的关键字和筛选保留到 Esc 或清除按钮。
 // 筛选行在列表上方，按下指针时收起会让列表上移，抬起时（Windows 的右键菜单同样在抬起时）落到另一行；
 // 所以侧栏内的点击先保留筛选行，点到侧栏以外或用键盘离开时再收起。
@@ -1222,6 +1235,10 @@ document.addEventListener(
 	},
 	true,
 );
+// 侧栏内的左键点击在落点确定后再收起，不会让这次点击落到别的行。
+document.addEventListener("click", ({ target }) => {
+	if (filtersOpen && !insideSearch(target) && target.closest?.(".sidebar")) openFilters(false);
+});
 for (const type of ["pointerup", "pointercancel"])
 	document.addEventListener(
 		type,
@@ -1253,6 +1270,7 @@ searchInput.addEventListener("keydown", (event) => {
 const mac = ui.platform === "darwin";
 const shortcuts = window.flowerShortcuts;
 for (const list of ["shortcut-dialog-list", "shortcut-settings-list"]) shortcuts.render(by(list), mac);
+by("session-search-key").textContent = shortcuts.keys("search", mac).keys.join(" ");
 for (const [id, name] of [
 	["new-session", "new"],
 	["sidebar-toggle", "sidebar"],

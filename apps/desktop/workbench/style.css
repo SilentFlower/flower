@@ -948,15 +948,25 @@ body:has(#write-mode-picker:popover-open) .write-mode-choice[data-mode="full"] {
 	height: 16px;
 }
 /* 搜索框常驻；聚焦、输入或点筛选按钮时下方展开筛选行。 */
+/* 搜索平时与侧栏其他行同形：无边框、透明底，右侧是快捷键提示；聚焦或筛选行展开时显示为输入框。
+   边框始终占 1 像素（平时透明），两种样式切换时文字不移动。 */
 .session-search {
 	display: flex;
 	align-items: center;
 	gap: 6px;
 	min-height: 32px;
 	margin-block: 2px;
-	padding-inline: 9px 3px;
-	border: 1px solid var(--line);
+	padding-inline: 8px 3px;
+	border: 1px solid transparent;
 	border-radius: var(--radius);
+	background: transparent;
+	cursor: text;
+}
+.session-search:not([data-active]):hover {
+	background: var(--hover);
+}
+.session-search[data-active] {
+	border-color: var(--line);
 	background: var(--surface);
 }
 /* 文本框始终匹配 :focus-visible，聚焦时只把边框换成强调色，避免出现粗描边 */
@@ -964,9 +974,22 @@ body:has(#write-mode-picker:popover-open) .write-mode-choice[data-mode="full"] {
 	border-color: var(--accent);
 }
 .session-search > .icon {
-	width: 15px;
-	height: 15px;
+	width: 16px;
+	height: 16px;
+	margin-inline-end: 3px;
+}
+.session-search[data-active] > .icon {
 	color: var(--muted);
+}
+.session-search-key {
+	flex: none;
+	padding-inline-end: 6px;
+	color: var(--muted);
+	font: 500 11px / 1 var(--mono);
+}
+.session-search[data-active] .session-search-key,
+.session-search:not([data-active]) #session-filter-open {
+	display: none;
 }
 #session-search {
 	flex: 1;
@@ -980,6 +1003,10 @@ body:has(#write-mode-picker:popover-open) .write-mode-choice[data-mode="full"] {
 }
 #session-search::placeholder {
 	color: var(--muted);
+}
+/* 平时占位文字就是这一行的名称，颜色与其他行一致。 */
+.session-search:not([data-active]) #session-search::placeholder {
+	color: var(--ink);
 }
 #session-search::-webkit-search-cancel-button {
 	display: none;
@@ -1056,26 +1083,40 @@ body:has(#write-mode-picker:popover-open) .write-mode-choice[data-mode="full"] {
 	gap: 2px;
 	margin: 0 3px 4px 0;
 }
-/* 列表标题处的「会话 | 工作区」分段按钮，选中项浮起为表面色。 */
+/* 列表标题处的「会话 | 工作区」文字页签：没有底色和边框，选中项墨色加粗，下方一道强调色短线。 */
+/* 左侧补 5 像素，让「会话」与上方各行的图标左缘对齐。 */
 .sidebar-view {
 	display: inline-flex;
-	gap: 2px;
-	margin-inline-end: auto;
-	padding: 2px;
-	border-radius: var(--radius);
-	background: var(--wash);
+	align-items: stretch;
+	gap: 6px;
+	margin-inline: 5px auto;
 }
 .sidebar-view .button {
-	min-height: 22px;
-	padding: 0 9px;
+	position: relative;
+	min-height: 28px;
+	padding: 0 4px;
 	border-radius: var(--radius-s);
 	color: var(--muted);
-	font-size: var(--text-s);
+	font-size: 13px;
+}
+.sidebar-view .button:not(:disabled):hover {
+	background: transparent;
+	color: var(--ink);
 }
 .sidebar-view .button[aria-pressed="true"] {
-	background: var(--surface);
 	color: var(--ink);
-	box-shadow: 0 0 0 1px var(--line);
+	font-weight: 600;
+}
+.sidebar-view .button[aria-pressed="true"]::after {
+	content: "";
+	position: absolute;
+	inset-inline-start: 50%;
+	inset-block-end: 2px;
+	width: 14px;
+	height: 2px;
+	margin-inline-start: -7px;
+	border-radius: 1px;
+	background: var(--accent);
 }
 /* 已归档入口在列表底部，用虚线与常规会话分开；进入后列表顶部显示返回条。 */
 .button.archived-entry {

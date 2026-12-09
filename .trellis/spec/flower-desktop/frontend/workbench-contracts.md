@@ -289,7 +289,7 @@ compactedBefore: boolean; compactedAfter: boolean; compactedBy?: "auto" | "manua
 - 「全部继续」逐个取最后一条未完成请求，以原输入与原附件重新发送；会话有保留的排队消息时插到队首再恢复队列，保证先续跑中断的任务。
 - 压缩期间 `sessionBusy` 为真：新消息排队、模型设置不可改；结束后补派发队列。
 - 渲染层：正文结果按查询序号丢弃过期响应，只采用与当前输入一致的结果；点击片段先记下 `pendingReveal`，会话历史渲染后由 `thread().reveal` 跳转并用 `CSS.highlights`（找不到时整轮提示）高亮约 2 秒，覆盖待恢复的阅读位置。
-- 入口文案：侧栏常驻搜索框 `#session-search`，提示「搜索标题或内容…」（筛选行与清除规则见「侧栏入口、工作区分组与首页工作区标签」）；去空白后恰好 1 个码点时显示 `#session-search-hint`「输入两个字以上会同时搜索对话内容」。片段前缀 `.session-snippet-kind` 为「提问」或「回复」。
+- 入口文案：侧栏搜索 `#session-search` 平时占位为「搜索」，聚焦时为「搜索标题或内容…」（行式样式、筛选行与清除规则见「侧栏入口、工作区分组与首页工作区标签」）；去空白后恰好 1 个码点时显示 `#session-search-hint`「输入两个字以上会同时搜索对话内容」。片段前缀 `.session-snippet-kind` 为「提问」或「回复」。
 - 压缩分隔：文案为「以上对话已自动压缩为摘要」「以上对话已手动压缩为摘要」，`compactedBy` 缺失时为「以上对话已压缩为摘要」；定位规则见 agent-runtime `event-persistence.md`「手动压缩」。
 
 ### 4. Validation & Error Matrix
@@ -1291,22 +1291,24 @@ switchWorkspace(workspaceId?: string, sendAfter: boolean) // 无 ID 时打开文
 - 侧栏顺序：
   - 折叠与后退、前进；
   - `#new-session`；
-  - 常驻搜索框与筛选行；
+  - 搜索（平时与其他行同形）与筛选行；
   - `#sidebar-automation`、`#sidebar-extensions`；
-  - 列表标题（`#view-sessions` / `#view-workspaces` 分段按钮，`aria-pressed`；排序、定位、全部折叠）；
+  - 列表标题（`#view-sessions` / `#view-workspaces` 文字页签，`aria-pressed`，选中项 600 字重加 `::after` 强调色短线，`.sidebar-view` 无底色；排序、定位、全部折叠）；
   - 列表、`#archived-entry`；
   - `#theme-open`（头像、「设置」、只写版本号的 `#desktop-version`；齿轮只在窄侧栏显示）。
 
   没有 `#sidebar-view`、`#session-search-toggle`、`#sidebar-tools`、`#assistant-home`、`#session-filter` 弹层。
 - 搜索与筛选：
+  - `.session-search` 的 `data-active` 与筛选行同显隐。没有 `data-active` 时：透明边框与底色、占位「搜索」为墨色、右侧 `#session-search-key`（`flowerShortcuts.keys("search")`，如「Ctrl K」）、`#session-filter-open` 隐藏；有 `data-active` 时为输入框样式，快捷键提示隐藏。聚焦时占位换成「搜索标题或内容…」，失焦恢复。点这一行除按钮外的任何位置都聚焦输入框；
   - 聚焦输入框、或点 `#session-filter-open`，置 `filtersOpen`；
   - 筛选行在 `filtersOpen` 或有关键字、状态或工作区筛选时显示，有条件时显示 `#session-search-clear`；
   - 状态标签 `[data-status]` 再点一次回到「全部」；
   - 工作区标签复用 `#sidebar-options` 与 `showMenu` 弹 `menuitemradio`；
   - `Esc`（非组字）有条件时 `clearSearch()`，否则只收起；
   - `Ctrl K` 调 `focusSearch()`，侧栏折叠时先展开。
-- 收起筛选行只影响没有条件的情况，触发有两种：
+- 收起筛选行只影响没有条件的情况，触发有三种：
   - `pointerdown` 落在 `.sidebar` 以外；
+  - 侧栏内搜索区以外的 `click`（落点已确定后再收起）；
   - 搜索区 `focusout` 到区外，且不是由指针按下引起（`pointerHeld`）。
 
   已有的关键字和筛选只由 `Esc` 或清除按钮清空。
@@ -1355,6 +1357,8 @@ switchWorkspace(workspaceId?: string, sendAfter: boolean) // 无 ID 时打开文
 - `testing/session-list.test.mjs`：`workspaceLocation` 唯一名返回空串；同名逐级补父目录（`…\\项目甲\\阶段`）；POSIX 为 `…/a`。
 - Windows `verify-sidebar-home-windows.mjs`：
   - 入口顺序与已删元素；
+  - 搜索平时为透明行、占位「搜索」、快捷键提示「Ctrl K」、筛选按钮隐藏；聚焦后占位与筛选按钮切换，离开后恢复；
+  - 视图页签：`.sidebar-view` 透明底，选中项字重 600、`::after` 为 `--accent`，未选项无 `::after`；
   - 顶栏工作区名，`#title` 只有会话名；
   - 搜索筛选、`Esc`、点会话区不清空；
   - 行首状态位、待批准色与标题对齐；

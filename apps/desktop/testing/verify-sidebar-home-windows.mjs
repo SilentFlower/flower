@@ -233,7 +233,42 @@ try {
 	assert(footer.height <= 40, JSON.stringify(footer));
 	assert.equal(footer.gear, "none");
 	assert.match(footer.version, /^\d+\.\d+\.\d+/);
+	// 搜索平时与侧栏其他行同形：透明底与边框，占位文字「搜索」，右侧快捷键提示，筛选按钮隐藏。
+	const searchRest = await page.locator(".session-search").evaluate((node) => ({
+		border: getComputedStyle(node).borderTopColor,
+		background: getComputedStyle(node).backgroundColor,
+		placeholder: node.querySelector("input").placeholder,
+		key: node.querySelector(".session-search-key").textContent,
+	}));
+	assert.deepEqual(searchRest, {
+		border: "rgba(0, 0, 0, 0)",
+		background: "rgba(0, 0, 0, 0)",
+		placeholder: "搜索",
+		key: "Ctrl K",
+	});
+	assert(await by("session-filter-open").isHidden());
+	// 「会话 | 工作区」是文字页签：无底色，选中项加粗并带强调色短线。
+	const tabs = await page.evaluate(() => {
+		const style = (id, pseudo) => getComputedStyle(document.getElementById(id), pseudo);
+		return {
+			group: getComputedStyle(document.querySelector(".sidebar-view")).backgroundColor,
+			weight: style("view-sessions").fontWeight,
+			mark: style("view-sessions", "::after").backgroundColor,
+			idleMark: style("view-workspaces", "::after").content,
+		};
+	});
+	const accent = await page.evaluate(() => {
+		const probe = document.createElement("span");
+		probe.style.color = "var(--accent)";
+		document.body.append(probe);
+		const color = getComputedStyle(probe).color;
+		probe.remove();
+		return color;
+	});
+	assert.deepEqual(tabs, { group: "rgba(0, 0, 0, 0)", weight: "600", mark: accent, idleMark: "none" });
 	results.push(`侧栏顺序为新建、搜索、自动化、技能与扩展、列表标题、设置；设置行 ${JSON.stringify(footer)}`);
+	results.push(`「会话 | 工作区」为文字页签，选中项加粗、短线为强调色 ${accent}`);
+	results.push("搜索平时是一行「搜索 Ctrl K」，无边框、无底色、无筛选按钮");
 
 	// 二、首页：空工作区标签、字标字体、2×2 建议卡片只填入不发送。
 	assert(await chip().isVisible());
@@ -384,6 +419,9 @@ try {
 	await page.keyboard.press("Control+K");
 	await until(() => page.evaluate(() => document.activeElement?.id === "session-search"), "Ctrl+K 聚焦搜索框");
 	await by("session-filters").waitFor();
+	assert.equal(await by("session-search").getAttribute("placeholder"), "搜索标题或内容…");
+	assert(await by("session-filter-open").isVisible());
+	assert(await by("session-search-key").isHidden());
 	const filters = by("session-filters");
 	await filters.getByRole("button", { name: "待批准", exact: true }).click();
 	await until(async () => JSON.stringify(await names()) === JSON.stringify(["编辑文件 notes"]), "待批准筛选");
@@ -406,7 +444,9 @@ try {
 	await until(async () => (await names()).length === 7, "Esc 清空后恢复完整列表");
 	await by("prompt").click();
 	await filters.waitFor({ state: "hidden" });
-	results.push("搜索框常驻，Ctrl+K 聚焦；状态与工作区筛选生效且标签保持选中；点会话区不清空，Esc 清空");
+	assert(await by("session-search-key").isVisible());
+	assert.equal(await by("session-search").getAttribute("placeholder"), "搜索");
+	results.push("Ctrl+K 就地变成输入框并展开筛选；状态与工作区筛选生效且标签保持选中；点会话区不清空，Esc 清空，离开后恢复为一行");
 
 	// 九、工作区视图：同名带路径、无竖线对齐、空组新建、组头「+」、折叠计数、重启保持。
 	await menu("市场调研草案", "归档");
