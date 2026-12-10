@@ -1,0 +1,48 @@
+{
+  "id": "desktop-automation-plus",
+  "name": "desktop-automation-plus",
+  "title": "自动化增强",
+  "description": "",
+  "status": "completed",
+  "dev_type": null,
+  "scope": null,
+  "package": "flower-code-reviewer",
+  "priority": "P2",
+  "creator": "silentflower",
+  "assignee": "silentflower",
+  "createdAt": "2026-12-10",
+  "completedAt": "2026-12-10",
+  "closeout": {
+    "status": "closed",
+    "closedAt": "2026-12-10T11:37:15Z",
+    "blockers": []
+  },
+  "branch": null,
+  "base_branch": "main",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [],
+  "parent": "12-10-desktop-roadmap-s3",
+  "relatedFiles": [],
+  "notes": "",
+  "meta": {},
+  "progress": {
+    "updatedAt": "2026-12-10T11:37:14Z",
+    "completedSteps": [
+      "调度模块与 Cron",
+      "账本按计划保留与终态回调",
+      "推送渠道与消息格式",
+      "Main 自动归档与清理",
+      "计划页与推送渠道页",
+      "Linux 与 Windows 验收",
+      "Check-All",
+      "Spec 更新",
+      "推送"
+    ],
+    "partialStep": null,
+    "nextStep": "用真实企业微信与飞书群机器人各发一次测试消息；父任务第一组已完成，下一项为第二组的技能体系升级。",
+    "notes": ""
+  }
+}
