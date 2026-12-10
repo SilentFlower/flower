@@ -2630,7 +2630,7 @@ body:has(#workspace-menu:popover-open) .workspace-chip:not([data-empty]) {
 	width: 15px;
 	height: 15px;
 }
-/* @ 补全：浮在输入框上方，按文件名与所在目录两行显示。 */
+/* @ 补全与「/」菜单：浮在输入框上方，按名称与说明（或所在目录）两行显示。 */
 .mention-list:not([hidden]) {
 	position: absolute;
 	bottom: calc(100% + 6px);
@@ -2673,6 +2673,17 @@ body:has(#workspace-menu:popover-open) .workspace-chip:not([data-empty]) {
 	padding: 6px 9px;
 	color: var(--muted);
 	font-size: 13px;
+}
+/* 「/」菜单：命令与技能分组，当前不能用的命令显示为停用并写明原因。 */
+.mention-group {
+	padding: 6px 9px 2px;
+	color: var(--muted);
+	font-size: var(--text-xs);
+	letter-spacing: 0.04em;
+}
+.mention-option[aria-disabled="true"] {
+	cursor: default;
+	opacity: 0.55;
 }
 /* 正文搜索：命中片段列在会话行下方，左侧竖线归属到该会话，标出提问或回复，关键词加底色。 */
 .session-snippets {

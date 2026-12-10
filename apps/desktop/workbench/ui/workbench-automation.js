@@ -156,7 +156,7 @@
 	 */
 	function createAutomationSettings(
 		host,
-		{ showTasks, openSession, confirm, selectSkill, showMenu, menuNavigation, pickWorkspace },
+		{ showTasks, openSession, confirm, selectSkill, writeSkill, showMenu, menuNavigation, pickWorkspace },
 	) {
 		const { element, button, feedback, icon, toggle } = window.flowerUI;
 		const by = (id) => document.getElementById(id);
@@ -190,6 +190,15 @@
 			by("extension-skill-text"),
 			(url) => void host.openReplyLink(url).catch((error) => feedback(extStatus, errorMessage(error), "error")),
 		);
+		const editor = window.createSkillEditor(host, {
+			selected,
+			done: (saved) => void leaveSkillForm(saved),
+			synced: async (message) => {
+				await renderExtensions();
+				if (message) feedback(extStatus, message);
+			},
+		});
+		management.guard("extensions", () => editor.dirty());
 		let state;
 		let planId;
 		let extJob;
@@ -200,6 +209,9 @@
 		let previewRevision = 0;
 		let previewTimer;
 		let detailId;
+		let detailRevision = 0;
+		// 编辑表单打开前所在的技能详情，放弃编辑时回到这里。
+		let formOrigin;
 		let planTrigger;
 		// 进入计划表单时的字段快照，用于离开确认。
 		let formSnapshot = "";
@@ -253,7 +265,7 @@
 			} catch (error) {
 				feedback(output, errorMessage(error), "error");
 			} finally {
-				control.disabled = control.id === "extension-install" && !selected();
+				control.disabled = false;
 			}
 		}
 
@@ -709,13 +721,28 @@
 			return node;
 		}
 
+		const placeNames = { personal: "个人", project: "工作区", stored: "工作区", builtin: "内置" };
+		// 技能按引用区分（个人与工作区可能同名），扩展按标识。
+		const packageKey = (item) => item.ref ?? item.id;
+
 		function packageType(item) {
 			return item.kind === "skill" ? "skill" : "extension";
 		}
 
+		function typeLabel(item) {
+			return item.kind === "skill" ? `${placeNames[item.place] ?? ""}技能` : "扩展";
+		}
+
+		/** 技能行的说明：无法读取、被同名技能覆盖时写原因，同步来的写来源。@param {object} item 技能 @returns {string} 说明 */
+		function skillCaption(item) {
+			if (item.error) return `无法读取：${item.error}`;
+			if (item.shadowedBy) return `被同名的${item.shadowedBy === "personal" ? "个人" : "工作区"}技能覆盖`;
+			return item.origin ? `${item.origin.source} · ${item.description}` : item.description;
+		}
+
 		function packageBadges(item) {
 			return [
-				badge(item.kind === "skill" ? "技能" : "扩展", "", "management-badge package-type"),
+				badge(typeLabel(item), "", "management-badge package-type"),
 				badge(item.enabled ? "已启用" : "已停用", item.enabled ? "enabled" : "paused"),
 			];
 		}
@@ -745,7 +772,10 @@
 
 		function showPackageList() {
 			detailId = undefined;
+			// 作废仍在读取的技能详情。
+			detailRevision++;
 			packageDetail.hidden = true;
+			by("skill-form").hidden = true;
 			packageCatalog.hidden = false;
 			by("extension-toolbar").hidden = false;
 			by("extension-detail-actions").hidden = true;
@@ -755,40 +785,116 @@
 			by("extension-heading").textContent = "技能与扩展";
 			management.crumbs(by("extension-crumbs"), []);
 			skillReader.update("");
+			by("skill-files").hidden = true;
 			resetExtensionRun();
 		}
 
-		/** 详情页「⋯」：卸载放在菜单末尾并用危险色，确认后执行（K3、S6）。 */
-		function openPackageMenu(extension, current, trigger) {
-			const remove = button(
-				"卸载",
-				() => {
-					packageMenu.hidePopover();
-					trigger.focus();
-					// 先确认再执行：确认框关闭后焦点回到「⋯」，取消时留在详情页。
-					void confirm(`卸载「${extension.name}」？`, "该工作区将移除此本地包。", "卸载", true).then((accepted) => {
-						if (!accepted || selected()?.id !== current.id) return;
-						return invoke(trigger, extStatus, async () => {
-							await host.uninstallLocalExtension(current.id, extension.id);
-							if (!extensions.hidden) {
-								showPackageList();
-								await renderExtensions();
-								by("extension-install").focus();
-							}
-						});
-					});
-				},
-				"quiet danger-item",
+		/** 删除或卸载：先确认再执行，确认框关闭后焦点回到「⋯」，取消时留在详情页。 */
+		function removePackage(extension, current, trigger, verb, detail, remove) {
+			return confirm(`${verb}「${extension.name}」？`, detail, verb, true).then((accepted) => {
+				if (!accepted || selected()?.id !== current?.id) return;
+				return invoke(trigger, extStatus, async () => {
+					await remove();
+					if (!extensions.hidden) {
+						showPackageList();
+						await renderExtensions();
+						by("extension-install").focus();
+					}
+				});
+			});
+		}
+
+		/**
+		 * 详情页「⋯」的菜单项。技能按范围给出编辑、打开文件夹、复制为个人技能、重新同步与删除，扩展只有卸载；
+		 * .claude/skills 与内置技能不能在 Flower 里删除，只能停用。删除类放在末尾并用危险色（K3、S6）。
+		 */
+		function packageActions(extension, current, trigger) {
+			if (extension.kind !== "skill")
+				return [
+					[
+						"卸载",
+						() =>
+							removePackage(extension, current, trigger, "卸载", "该工作区将移除此本地包。", () =>
+								host.uninstallLocalExtension(current.id, extension.id),
+							),
+						true,
+					],
+				];
+			const after = async (message) => {
+				if (extensions.hidden) return;
+				await renderExtensions();
+				feedback(extStatus, message);
+			};
+			const local = extension.place !== "builtin";
+			const usable = !extension.error;
+			return [
+				local && usable && ["编辑", () => showSkillForm(extension)],
+				local && ["打开文件夹", () => invoke(trigger, extStatus, () => host.openSkillFolder(current?.id, extension.ref))],
+				(extension.place === "project" || extension.place === "stored") &&
+					usable && [
+						"复制为个人技能",
+						() =>
+							invoke(trigger, extStatus, async () => {
+								const copied = await host.copySkillToPersonal(current?.id, extension.ref);
+								await after(`已复制为个人技能「${copied.name}」，所有工作区可用。`);
+							}),
+					],
+				extension.origin && [
+					"重新同步",
+					() =>
+						invoke(trigger, extStatus, async () => {
+							const synced = await host.resyncSkill(extension.ref);
+							await after(`已从 ${extension.origin.source} 重新同步「${synced.name}」。`);
+						}),
+				],
+				(extension.place === "personal" || extension.place === "stored") && [
+					"删除",
+					() =>
+						removePackage(extension, current, trigger, "删除", "技能文件夹一并移除，删除后不能恢复。", () =>
+							host.removeSkill(current?.id, extension.ref),
+						),
+					true,
+				],
+			].filter(Boolean);
+		}
+
+		function openPackageMenu(items, trigger) {
+			packageMenu.replaceChildren(
+				...items.map(([title, perform, danger]) => {
+					const item = button(
+						title,
+						() => {
+							packageMenu.hidePopover();
+							trigger.focus();
+							void perform();
+						},
+						danger ? "quiet danger-item" : "quiet",
+					);
+					item.setAttribute("role", "menuitem");
+					return item;
+				}),
 			);
-			remove.setAttribute("role", "menuitem");
-			packageMenu.replaceChildren(remove);
 			showMenu(packageMenu, trigger);
+		}
+
+		/** 打开详情：技能先向 Main 读取正文、位置与附带文件。@param {object} item 列表条目 @param {object} [current] 当前会话 @param {boolean} [focus] 是否聚焦标题 */
+		async function openPackage(item, current, focus = true) {
+			if (item.kind !== "skill") return showPackage(item, current, focus);
+			const stamp = ++detailRevision;
+			try {
+				const detail = await host.skillDetail(current?.id, item.ref);
+				if (stamp !== detailRevision || extensions.hidden || selected()?.id !== current?.id) return;
+				showPackage(detail, current, focus);
+			} catch (error) {
+				if (stamp === detailRevision) feedback(extStatus, errorMessage(error), "error");
+			}
 		}
 
 		function showPackage(extension, current, focus = true) {
 			const skill = extension.kind === "skill";
-			detailId = extension.id;
+			detailId = packageKey(extension);
 			packageCatalog.hidden = true;
+			by("skill-form").hidden = true;
 			by("extension-toolbar").hidden = true;
 			by("extension-workspace").hidden = true;
 			by("extension-intro").hidden = true;
@@ -799,7 +905,7 @@
 			]);
 			by("extension-heading").replaceChildren(
 				extension.name,
-				badge(skill ? "技能" : "扩展", "", "management-badge package-type"),
+				badge(typeLabel(extension), "", "management-badge package-type"),
 			);
 			by("extension-description").textContent = extension.description;
 			by("extension-description").hidden = !extension.description;
@@ -809,11 +915,33 @@
 				identity.append(
 					element("span", "extension-ability", extension.action === "count-lines" ? "统计匹配行" : "提取匹配行"),
 				);
+			else {
+				if (extension.error) identity.append(element("span", "skill-note", `无法读取：${extension.error}`));
+				if (extension.shadowedBy)
+					identity.append(
+						element(
+							"span",
+							"skill-note",
+							`被同名的${extension.shadowedBy === "personal" ? "个人" : "工作区"}技能覆盖，模型和「/」菜单使用那一份。`,
+						),
+					);
+				if (extension.origin)
+					identity.append(
+						element(
+							"span",
+							"skill-note",
+							`同步自 ${extension.origin.source}。在 Claude Code 里改了以后，用「⋯ › 重新同步」覆盖。`,
+						),
+					);
+				by("skill-location").textContent = extension.location;
+				by("skill-file-list").replaceChildren(...extension.files.map((file) => element("li", "", file)));
+			}
+			by("skill-files").hidden = !skill;
 			skillReader.update(skill ? extension.body : "");
 			const run = button(
 				skill ? "用于本次对话" : "试运行",
 				() => {
-					if (selected()?.id !== current.id) return;
+					if (selected()?.id !== current?.id) return;
 					if (skill) {
 						selectSkill({ id: extension.id, name: extension.name });
 						management.leave(false);
@@ -830,7 +958,9 @@
 				},
 				"primary",
 			);
-			run.disabled = !extension.enabled;
+			// 被覆盖或无法读取的技能不能选用；还没有会话时先选工作区。
+			run.disabled = !extension.enabled || (skill && (Boolean(extension.shadowedBy || extension.error) || !current));
+			if (skill && !current) run.title = "先选择工作区";
 			if (!skill) {
 				run.id = "extension-run-toggle";
 				run.setAttribute("aria-controls", extForm.id);
@@ -843,28 +973,81 @@
 				"change",
 				() =>
 					void invoke(enable, extStatus, async () => {
-						await host.enableLocalExtension(current.id, extension.id, !extension.enabled);
+						await (skill
+							? host.enableSkill(current?.id, extension.ref, !extension.enabled)
+							: host.enableLocalExtension(current.id, extension.id, !extension.enabled));
 						resetExtensionRun();
 						await renderExtensions();
 						feedback(extStatus, `已保存，「${extension.name}」已${extension.enabled ? "停用" : "启用"}。`);
-						if (!extensions.hidden && detailId === extension.id) by("extension-detail-toggle")?.focus();
+						if (!extensions.hidden && detailId === packageKey(extension)) by("extension-detail-toggle")?.focus();
 					}).then(() => {
 						if (enable.isConnected) enable.setAttribute("aria-checked", String(extension.enabled));
 					}),
 			);
-			const more = button("", () => openPackageMenu(extension, current, more), "quiet icon-button row-more");
+			const enableLabel = element("span", "extension-enable", "启用");
+			enableLabel.setAttribute("aria-hidden", "true");
+			const controls = [enableLabel, enable, run];
+			const more = button(
+				"",
+				() => openPackageMenu(packageActions(extension, current, more), more),
+				"quiet icon-button row-more",
+			);
 			more.setAttribute("aria-label", `更多操作：${extension.name}`);
 			more.setAttribute("aria-haspopup", "menu");
 			more.append(icon("more"));
-			const enableLabel = element("span", "extension-enable", "启用");
-			enableLabel.setAttribute("aria-hidden", "true");
-			by("extension-detail-actions").replaceChildren(enableLabel, enable, run, more);
+			// 内置技能没有可用的菜单项。
+			if (packageActions(extension, current, more).length) controls.push(more);
+			by("extension-detail-actions").replaceChildren(...controls);
 			by("extension-detail-actions").hidden = false;
 			if (focus) {
 				feedback(extStatus, "");
 				by("management-page").scrollTop = 0;
 				by("extension-heading").focus();
 			}
+		}
+
+		/** 新建或编辑技能：技能页内的子视图，面包屑返回列表或原详情。@param {object} [skill] 编辑时的技能详情 @returns {void} */
+		function showSkillForm(skill) {
+			formOrigin = skill && packageKey(skill);
+			detailId = undefined;
+			detailRevision++;
+			packageCatalog.hidden = true;
+			packageDetail.hidden = true;
+			for (const id of [
+				"extension-toolbar",
+				"extension-detail-actions",
+				"extension-workspace",
+				"extension-intro",
+				"extension-description",
+			])
+				by(id).hidden = true;
+			const title = skill ? "编辑技能" : "新建技能";
+			by("extension-heading").textContent = title;
+			management.crumbs(by("extension-crumbs"), [
+				{ text: "技能与扩展", go: () => void leaveSkillForm(undefined, true) },
+				...(skill ? [{ text: skill.name, go: () => void leaveSkillForm() }] : []),
+				{ text: title },
+			]);
+			feedback(extStatus, "");
+			by("management-page").scrollTop = 0;
+			editor.edit(skill);
+		}
+
+		/**
+		 * 离开技能表单：保存后打开保存的技能；放弃时回到原详情，新建或经面包屑「技能与扩展」时回到列表。
+		 * @param {object} [saved] 保存结果
+		 * @param {boolean} [toList] 回到列表
+		 * @returns {Promise<void>}
+		 */
+		async function leaveSkillForm(saved, toList = false) {
+			const target = saved ? packageKey(saved) : toList ? undefined : formOrigin;
+			showPackageList();
+			detailId = target;
+			await renderExtensions();
+			if (saved) feedback(extStatus, `已保存「${saved.name}」。`);
+			if (extensions.hidden) return;
+			if (detailId) by("extension-heading").focus();
+			else by("extension-install").focus();
 		}
 
 		function drawLibrary() {
@@ -879,30 +1062,32 @@
 			const current = selected();
 			const items = libraryItems.filter((item) => activeFilter === "all" || packageType(item) === activeFilter);
 			packageList.replaceChildren();
-			if (!current) {
-				const node = empty("folder", "选择工作区", "技能与扩展按工作区管理。");
-				node.append(button("查看格式与示例", () => by("extension-format-dialog").showModal(), "quiet"));
-				packageList.append(node);
-			} else if (!items.length) {
+			if (!items.length) {
 				const filtered = activeFilter !== "all" && libraryItems.length > 0;
-				const node = empty(
-					"sparkle",
-					filtered ? (activeFilter === "skill" ? "暂无技能" : "暂无扩展") : "暂无技能与扩展",
-					filtered ? "切换到「全部」查看已安装项。" : "可以导入 Markdown 技能或 JSON 扩展。",
-				);
+				const node =
+					!current && activeFilter === "extension"
+						? empty("folder", "选择工作区", "JSON 扩展按工作区安装。")
+						: empty(
+								"sparkle",
+								filtered ? (activeFilter === "skill" ? "暂无技能" : "暂无扩展") : "暂无技能与扩展",
+								filtered ? "切换到「全部」查看已安装项。" : "可以新建、导入技能或 JSON 扩展。",
+							);
 				// 空状态同样给出格式与示例的入口（K4）。
 				if (!filtered) node.append(button("查看格式与示例", () => by("extension-format-dialog").showModal(), "quiet"));
 				packageList.append(node);
 			}
 			for (const item of items) {
 				const kind = packageType(item);
-				const row = directoryRow(item.name, item.description, kind === "skill" ? "document" : "sparkle", () =>
-					showPackage(item, current),
+				const row = directoryRow(
+					item.name,
+					kind === "skill" ? skillCaption(item) : item.description,
+					kind === "skill" ? "document" : "sparkle",
+					() => void openPackage(item, current),
 				);
-				row.dataset.extension = item.id;
+				row.dataset.extension = packageKey(item);
 				row.dataset.packageKind = kind;
 				const metadata = element("span", "directory-meta");
-				metadata.id = `package-meta-${item.id}`;
+				metadata.id = `package-meta-${packageKey(item).replace(/[^\w-]/g, "-")}`;
 				metadata.append(...packageBadges(item));
 				row.setAttribute("aria-describedby", metadata.id);
 				row.lastElementChild.before(metadata);
@@ -917,15 +1102,19 @@
 			by("extension-workspace-label").textContent = current?.workspace ?? "选择工作区";
 			workspace.title = current?.path ?? "选择要管理的工作区";
 			workspace.toggleAttribute("data-empty", !current);
-			by("extension-install").disabled = by("extension-import-more").disabled = !current;
-			by("extension-toolbar").querySelector(".split-button").hidden = !current;
+			// 个人与内置技能不需要工作区，导入常驻；JSON 扩展仍按工作区安装。
+			by("extension-scope-note").hidden = Boolean(current);
 			try {
-				const modules = current ? await host.listLocalExtensions(current.id) : [];
+				const [{ skills: found, notice }, modules] = await Promise.all([
+					host.listSkills(current?.id),
+					current ? host.listLocalExtensions(current.id) : [],
+				]);
 				if (extensions.hidden || revision !== extensionRevision) return;
-				libraryItems = modules;
+				libraryItems = [...found, ...modules];
 				drawLibrary();
-				const detail = modules.find(({ id }) => id === detailId);
-				if (detail) showPackage(detail, current, false);
+				if (notice) feedback(extStatus, notice, "error");
+				const detail = libraryItems.find((item) => packageKey(item) === detailId);
+				if (detail) await openPackage(detail, current, false);
 				else if (detailId) showPackageList();
 			} catch (error) {
 				if (!extensions.hidden && revision === extensionRevision) feedback(extStatus, errorMessage(error), "error");
@@ -985,8 +1174,15 @@
 			(row ?? by("extension-install")).focus();
 		}
 		extensions.addEventListener("keydown", (event) => {
-			if (event.key !== "Escape" || event.isComposing || !detailId) return;
+			if (event.key !== "Escape" || event.isComposing) return;
 			if (document.querySelector("dialog[open], :popover-open")) return;
+			if (!by("skill-form").hidden) {
+				// Esc 与面包屑相同：有未保存的修改先确认。
+				event.preventDefault();
+				void management.back(() => void leaveSkillForm());
+				return;
+			}
+			if (!detailId) return;
 			event.preventDefault();
 			if (!extForm.hidden) by("extension-run-toggle").click();
 			else leavePackageDetail();
@@ -998,6 +1194,21 @@
 			importMenu.hidePopover();
 			by("extension-install").click();
 		};
+		const fromImportMenu = (perform) => () => {
+			importMenu.hidePopover();
+			perform();
+		};
+		by("skill-new").onclick = fromImportMenu(() => showSkillForm());
+		by("skill-write-ai").onclick = fromImportMenu(() => writeSkill());
+		by("skill-sync-open").onclick = fromImportMenu(() => void editor.sync());
+		by("skill-import-folder").onclick = fromImportMenu(
+			() =>
+				void invoke(by("extension-install"), extStatus, async () => {
+					const current = selected();
+					const installed = await host.importSkillFolder(current?.id);
+					if (installed && !extensions.hidden && selected()?.id === current?.id) await afterImport(installed);
+				}),
+		);
 		by("extension-format-open").onclick = () => {
 			importMenu.hidePopover();
 			by("extension-format-dialog").showModal();
@@ -1062,18 +1273,21 @@
 				await renderPlans();
 			});
 		});
+		/** 导入后：当前筛选隐藏该类型时回到「全部」，提示跳过的缓存文件。@param {object} installed 导入结果 */
+		async function afterImport(installed) {
+			if (activeFilter !== "all" && activeFilter !== packageType(installed)) {
+				activeFilter = "all";
+				if (!fromComposer) savedFilter = activeFilter;
+			}
+			await renderExtensions();
+			const skipped = installed.skipped ? `，跳过 ${installed.skipped} 项缓存、版本库或链接` : "";
+			feedback(extStatus, `已导入「${installed.name}」${skipped}。`);
+		}
 		by("extension-install").onclick = (event) =>
 			void invoke(event.currentTarget, extStatus, async () => {
 				const current = selected();
-				if (!current) return;
-				const installed = await host.installLocalExtension(current.id);
-				if (!installed || extensions.hidden || selected()?.id !== current.id) return;
-				if (activeFilter !== "all" && activeFilter !== packageType(installed)) {
-					activeFilter = "all";
-					if (!fromComposer) savedFilter = activeFilter;
-				}
-				await renderExtensions();
-				feedback(extStatus, `已导入「${installed.name}」。`);
+				const installed = await host.installLocalExtension(current?.id);
+				if (installed && !extensions.hidden && selected()?.id === current?.id) await afterImport(installed);
 			});
 		extForm.addEventListener("submit", (event) => {
 			event.preventDefault();

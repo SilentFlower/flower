@@ -376,6 +376,9 @@ try {
 	await page.screenshot({ path: join(evidence, "本轮文件变更-浅色.png") });
 	const before = await readFile(join(workspace, artifact), "utf8");
 	await changes.getByRole("button", { name: /撤销本轮文件/ }).click();
+	// 撤销在卡片内确认（ef7edb54 起不再弹原生确认框）。
+	await changes.locator(".turn-changes-question").filter({ hasText: "删除 1 个新建的文件" }).waitFor();
+	await changes.getByRole("button", { name: "撤销变更", exact: true }).click();
 	await changes.getByText("已撤销", { exact: true }).waitFor();
 	await assert.rejects(stat(join(workspace, artifact)), { code: "ENOENT" });
 	assert.equal(await readFile(join(workspace, "用户原有资料.txt"), "utf8"), "保留这份文件。");
@@ -387,7 +390,8 @@ try {
 		"读取撤销结果",
 	);
 	assert.equal(outcome.files[0].status, "undone");
-	assert.equal(await readFile(join(workspace, outcome.files[0].recoveryPath, basename(artifact)), "utf8"), before);
+	// recoveryPath 是恢复副本所在目录的绝对路径。
+	assert.equal(await readFile(join(outcome.files[0].recoveryPath, basename(artifact)), "utf8"), before);
 	verifies.push("真实写入产物通过非 Git 文件卡和确认框撤销，恢复位置字节相同，原有资料保留");
 
 	step("旧版便携应用更新迁移说明");

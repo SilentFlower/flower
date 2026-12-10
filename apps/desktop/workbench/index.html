@@ -25,6 +25,7 @@
 	<link rel="stylesheet" href="./ui/tool-settings.css">
 	<link rel="stylesheet" href="./ui/usage.css">
 	<link rel="stylesheet" href="./ui/notify-settings.css">
+	<link rel="stylesheet" href="./ui/skill-editor.css">
 	<script src="./ui/foundation.js" defer></script>
 	<script src="./ui/toast.js" defer></script>
 	<script src="../node_modules/marked/lib/marked.umd.js" defer></script>
@@ -39,6 +40,7 @@
 	<script src="./ui/pdf-preview.js" defer></script>
 	<script src="./ui/native-panels.js" defer></script>
 	<script src="./ui/background-tasks.js" defer></script>
+	<script src="./ui/skill-editor.js" defer></script>
 	<script src="./ui/workbench-automation.js" defer></script>
 	<script src="./ui/tool-settings.js" defer></script>
 	<script src="./ui/diagnostics.js" defer></script>
@@ -843,7 +845,7 @@
 					<header class="management-heading">
 						<div>
 							<h2 id="extension-heading" tabindex="-1">技能与扩展</h2>
-							<p id="extension-intro">导入 Markdown 技能或 JSON 扩展，供这个工作区里的任务使用。</p>
+							<p id="extension-intro">个人技能在所有工作区可用，工作区 .claude/skills 里的技能自动生效；JSON 扩展按工作区安装。</p>
 							<p id="extension-description" hidden></p>
 						</div>
 						<div class="management-actions" id="extension-toolbar">
@@ -863,12 +865,18 @@
 								<button type="button" class="button" data-package-filter="skill" aria-pressed="false">技能<small></small></button>
 								<button type="button" class="button" data-package-filter="extension" aria-pressed="false">扩展<small></small></button>
 							</div>
+							<p id="extension-scope-note" class="skill-note" hidden>选择工作区后可看到工作区技能与扩展。</p>
 							<div id="extension-list" class="automation-list management-surface" aria-label="已安装的技能与扩展"></div>
 						</div>
 						<section id="extension-detail" hidden aria-labelledby="extension-heading">
 							<div id="extension-detail-body">
 								<div id="extension-identity"></div>
 								<article id="extension-skill-text" class="markdown-reply" hidden></article>
+								<section id="skill-files" class="skill-files" hidden aria-labelledby="skill-files-title">
+									<h3 id="skill-files-title">位置与附带文件</h3>
+									<p id="skill-location" class="skill-location"></p>
+									<ul id="skill-file-list"></ul>
+								</section>
 							</div>
 							<form id="extension-run-form" class="automation-form" hidden>
 								<label class="settings-field" for="extension-path">工作区相对路径<input id="extension-path" required maxlength="1024" placeholder="例如 资料/核对清单.md"></label>
@@ -881,6 +889,28 @@
 								</section>
 							</form>
 						</section>
+						<form id="skill-form" class="skill-form" hidden aria-labelledby="extension-heading">
+							<label class="settings-field" for="skill-name">名称<input id="skill-name" maxlength="64" autocomplete="off" spellcheck="false" required placeholder="例如 weekly-report" aria-describedby="skill-name-hint"></label>
+							<p class="skill-hint" id="skill-name-hint">小写英文、数字和连字符，也是「/」菜单里的名字和文件夹名。</p>
+							<label class="settings-field" for="skill-description">说明<textarea id="skill-description" rows="2" maxlength="1024" required placeholder="做什么、什么时候用。模型凭这段说明判断是否读取技能。"></textarea></label>
+							<div class="settings-rows" id="skill-scope-row">
+								<div class="settings-row">
+									<div class="settings-row-label"><span class="settings-row-name" id="skill-scope-title">保存到</span><span class="settings-row-hint" id="skill-scope-desc">个人技能在所有工作区可用。</span></div>
+									<div class="settings-row-control">
+										<div class="settings-segmented" id="skill-scope" role="radiogroup" aria-labelledby="skill-scope-title" aria-describedby="skill-scope-desc">
+											<label><input type="radio" name="skill-scope" value="personal" checked><span>个人技能</span></label>
+											<label><input type="radio" name="skill-scope" value="workspace"><span>当前工作区</span></label>
+										</div>
+									</div>
+								</div>
+							</div>
+							<label class="settings-field" for="skill-body">正文（Markdown）<textarea id="skill-body" rows="14" required spellcheck="false" placeholder="# 步骤&#10;&#10;1. …"></textarea></label>
+							<p class="feedback" id="skill-form-status" role="status"></p>
+							<div class="automation-actions">
+								<button type="button" class="button secondary" id="skill-cancel">取消</button>
+								<button type="submit" class="button primary">保存</button>
+							</div>
+						</form>
 					</div>
 				</section>
 			</div>
@@ -908,21 +938,32 @@
 	<div id="workspace-menu" role="menu" popover="auto" aria-label="选择工作区"></div>
 	<div id="extension-package-menu" class="tier3-menu" role="menu" popover="auto" aria-label="技能与扩展操作"></div>
 	<div id="extension-import-menu" class="tier3-menu" role="menu" popover="auto" aria-label="导入方式">
+		<button type="button" class="button quiet" role="menuitem" id="skill-new">新建技能…</button>
+		<button type="button" class="button quiet" role="menuitem" id="skill-write-ai">让 AI 帮我写…</button>
+		<hr>
+		<button type="button" class="button quiet" role="menuitem" id="skill-import-folder">从文件夹导入技能…</button>
 		<button type="button" class="button quiet" role="menuitem" id="extension-import-file">选择文件导入…</button>
+		<button type="button" class="button quiet" role="menuitem" id="skill-sync-open">从 Claude Code 同步…</button>
+		<hr>
 		<button type="button" class="button quiet" role="menuitem" id="extension-format-open">查看格式与示例</button>
 	</div>
 	<dialog id="extension-format-dialog" class="flower-settings tier3-dialog" aria-labelledby="extension-format-title">
 		<form method="dialog">
 			<header class="tier3-heading"><h2 id="extension-format-title">格式与示例</h2></header>
 			<div class="tier3-scroll extension-format">
-				<div><p>选择本地 Markdown 技能文件，可使用任意文件名。技能说明会供工作区中的模型任务参考。</p>
+				<div><p>技能是一个文件夹：SKILL.md 写名称、说明和步骤，脚本、参考资料和模板放在同一文件夹里，在正文中写明怎么用。也可以只导入一个 Markdown 文件。与 Claude Code 的技能格式相同，工作区的 .claude/skills 自动生效。</p>
+							<pre>weekly-report/
+  SKILL.md
+  scripts/collect.py
+  templates/周报.md</pre>
 							<pre>---
 name: weekly-report
-description: 汇总本周进展与下周计划
+description: 汇总本周进展与下周计划。用户要写周报时使用。
 ---
 # 撰写周报
 
-读取工作区里本周的记录。按「已完成」「风险」「下周计划」汇总，保留来源。</pre></div>
+1. 运行 python scripts/collect.py 汇总本周记录。
+2. 按 templates/周报.md 的格式整理，保留来源。</pre></div>
 				<div><p>扩展工具也支持 JSON 文件。以下示例会提取包含 TODO 的文本行。</p>
 							<pre>{
   "schemaVersion": 1,
@@ -937,6 +978,17 @@ description: 汇总本周进展与下周计划
 			</div>
 			<footer class="settings-actions">
 				<button type="submit" class="button secondary" value="close">关闭</button>
+			</footer>
+		</form>
+	</dialog>
+	<dialog id="skill-sync-dialog" class="flower-settings tier3-dialog" aria-labelledby="skill-sync-title">
+		<form method="dialog" id="skill-sync-form">
+			<header class="tier3-heading"><h2 id="skill-sync-title">从 Claude Code 同步</h2><p>勾选的技能复制为个人技能。之后在 Claude Code 里改了，再同步一次即可覆盖。</p></header>
+			<div class="tier3-scroll skill-sync-list" id="skill-sync-list" role="group" aria-label="可同步的技能"></div>
+			<p class="feedback" id="skill-sync-status" role="status"></p>
+			<footer class="settings-actions">
+				<button type="submit" class="button secondary" value="close">取消</button>
+				<button type="button" class="button primary" id="skill-sync-apply" disabled>同步</button>
 			</footer>
 		</form>
 	</dialog>

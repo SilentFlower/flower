@@ -2,7 +2,6 @@ import { createHash, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import { lstat, open } from "node:fs/promises";
 import { extname, isAbsolute, join } from "node:path";
-import { parseDocument } from "yaml";
 import { writeJson } from "./storage.mjs";
 import { checkRoot, readWorkspaceText } from "./workspace.mjs";
 
@@ -34,7 +33,6 @@ const pathArgument = {
 	required: ["path"],
 	additionalProperties: false,
 };
-const noArguments = { type: "object", properties: {}, additionalProperties: false };
 
 function boundedText(text, limit) {
 	return typeof text === "string" && Boolean(text.trim()) && text.length <= limit && !/[\p{Cc}\p{Cf}]/u.test(text);
@@ -67,6 +65,7 @@ function normalizePackage(raw) {
 	};
 }
 
+// 升级前技能记录的标识规则，只用于读取旧记录后交给迁移。
 function skillId(name) {
 	const candidate = name.toLowerCase().replace(/[\s_]+/gu, "-");
 	return candidate.length <= 40 && extensionId.test(candidate)
@@ -97,28 +96,15 @@ function normalizeSkill(raw) {
 	};
 }
 
-function parseSkill(markdown) {
-	const sections = /^---[ \t]*\r?\n([\s\S]*?)\r?\n(?:---|\.\.\.)[ \t]*(?:\r?\n|$)([\s\S]*)$/u.exec(markdown);
-	if (!sections) throw new Error("技能文件须以 YAML 头部声明 name 和 description，并包含 Markdown 正文。");
-	let name;
-	let description;
-	try {
-		const document = parseDocument(sections[1], { schema: "core", uniqueKeys: true, strict: true });
-		if (document.errors.length || document.warnings.length) throw new Error();
-		// 只取两项字符串标量。其余元数据不转换为对象，别名和脚本声明不参与执行。
-		name = document.get("name");
-		description = document.get("description");
-	} catch {
-		throw new Error("技能文件的 YAML 头部无效。");
-	}
-	if (typeof name !== "string" || typeof description !== "string")
-		throw new Error("技能文件须声明文字类型的 name 和 description。");
-	name = name.trim();
-	description = description.replace(/\s+/gu, " ").trim();
-	return normalizeSkill({ kind: "skill", schemaVersion: 1, id: skillId(name), name, description, body: sections[2] });
-}
-
-async function readBoundedText(file, limit, message, optional = false) {
+/**
+ * 按选择时的大小读取普通 UTF-8 文本文件，拒绝链接、读取期间变化的文件与无效编码。
+ * @param {string} file 本机绝对路径
+ * @param {number} limit 字节上限
+ * @param {string} message 不符合要求时的说明
+ * @param {boolean} [optional] 文件不存在时返回 undefined 而不报错
+ * @returns {Promise<string | undefined>} 文件全文
+ */
+export async function readBoundedText(file, limit, message, optional = false) {
 	const info = await lstat(file).catch((error) => {
 		if (optional && error.code === "ENOENT") return undefined;
 		throw error;
@@ -163,7 +149,6 @@ function requireWorkspaceId(value) {
 }
 
 function publicEntry({ manifest, enabled }) {
-	if (manifest.kind === "skill") return { ...skillContent(manifest), enabled };
 	return {
 		id: manifest.id,
 		name: manifest.name,
@@ -177,37 +162,25 @@ function publicEntry({ manifest, enabled }) {
 	};
 }
 
-function skillContent({ id, name, description, body }) {
-	return { kind: "skill", id, name, description, toolName: toolName({ kind: "skill", id }), body };
-}
-
-function toolName({ kind, id }) {
-	return `flower_${kind === "skill" ? "skill" : "extension"}_${id.replaceAll("-", "_")}`;
+function toolName({ id }) {
+	return `flower_extension_${id.replaceAll("-", "_")}`;
 }
 
 /**
- * 读取用户在原生对话框中选定的扩展包。
+ * 读取用户在原生对话框中选定的 JSON 扩展包。Markdown 技能由 skills.mjs 读取。
  * @param {string} absolutePath 主进程从原生对话框得到的本机文件路径
  * @returns {Promise<object>} 可供展示与确认安装的规范化清单
  */
 export async function readLocalExtensionPackage(absolutePath) {
 	if (typeof absolutePath !== "string" || !isAbsolute(absolutePath)) throw new Error("请选择本机扩展包文件。");
-	const suffix = extname(absolutePath).toLowerCase();
-	if (suffix === ".md" || suffix === ".markdown") {
-		const markdown = await readBoundedText(
-			absolutePath,
-			packageLimit,
-			"技能包须为不超过 16 KiB 的普通 UTF-8 Markdown 文件。",
-		);
-		return parseSkill(markdown);
-	}
-	if (suffix !== ".json") throw new Error("请选择 Markdown 技能或 JSON 扩展文件。");
+	if (extname(absolutePath).toLowerCase() !== ".json") throw new Error("请选择 JSON 扩展文件。");
 	const message = "扩展包须为不超过 16 KiB 的普通 UTF-8 JSON 文件。";
 	return normalizePackage(parseJson(await readBoundedText(absolutePath, packageLimit, message), message));
 }
 
 /**
  * 管理指定 Flower 本机资料中的工作区扩展。安装记录由主进程写，工具执行时重新读取。
+ * 升级前的 Markdown 技能也存在这里，只供 skills.mjs 迁移读取，不再列出或提供给模型。
  * @param {string} directory Flower 本机工作台资料目录
  * @returns 工作区扩展目录、安装操作和只读调用入口
  */
@@ -249,7 +222,9 @@ export function createLocalExtensions(directory) {
 	}
 
 	function find(entries, workspaceId, id) {
-		const index = entries.findIndex((entry) => entry.workspaceId === workspaceId && entry.manifest.id === id);
+		const index = entries.findIndex(
+			(entry) => entry.workspaceId === workspaceId && entry.manifest.id === id && entry.manifest.kind !== "skill",
+		);
 		if (index < 0) throw new Error("当前工作区未安装该扩展。");
 		return index;
 	}
@@ -287,14 +262,12 @@ export function createLocalExtensions(directory) {
 		return { path, examined: lines.length, matched, matches, truncated };
 	}
 
-	async function execute(workspace, id, path, signal, token, skillOnly = false) {
+	async function execute(workspace, id, path, signal, token) {
 		signal?.throwIfAborted();
 		requireWorkspaceId(workspace?.id);
 		await checkRoot(workspace);
 		const entry = await current(workspace.id, id, token);
-		const isSkill = entry.manifest.kind === "skill";
-		if (skillOnly && !isSkill) throw new Error("请选择 Markdown 技能。");
-		const result = isSkill ? skillContent(entry.manifest) : await matchLines(workspace, entry.manifest, path, signal);
+		const result = await matchLines(workspace, entry.manifest, path, signal);
 		// 避免在读取期间停用、卸载或重新安装后仍交出先前的能力结果。
 		await current(workspace.id, id, entry.token);
 		await checkRoot(workspace);
@@ -310,7 +283,9 @@ export function createLocalExtensions(directory) {
 		 */
 		async list(workspaceId) {
 			requireWorkspaceId(workspaceId);
-			return (await read()).filter((entry) => entry.workspaceId === workspaceId).map(publicEntry);
+			return (await read())
+				.filter((entry) => entry.workspaceId === workspaceId && entry.manifest.kind !== "skill")
+				.map(publicEntry);
 		},
 		/**
 		 * 安装已核对的扩展包。
@@ -321,6 +296,7 @@ export function createLocalExtensions(directory) {
 		install(workspaceId, raw) {
 			requireWorkspaceId(workspaceId);
 			const manifest = normalizePackage(raw);
+			if (manifest.kind === "skill") throw new Error("技能请从技能页导入。");
 			return modify((entries) => {
 				const siblings = entries.filter((entry) => entry.workspaceId === workspaceId);
 				if (siblings.some((entry) => entry.manifest.id === manifest.id))
@@ -373,16 +349,21 @@ export function createLocalExtensions(directory) {
 			return (await execute(workspace, id, path, signal)).result;
 		},
 		/**
-		 * 校验用户选择的只读 Markdown 技能并返回本次安装令牌。
-		 * @param {object} workspace 当前会话已经批准的工作区
-		 * @param {string} id 用户选择的技能标识
-		 * @param {AbortSignal} [signal] 当前请求的取消信号
-		 * @param {string} [token] 提交时绑定的安装令牌
-		 * @returns {Promise<object>} 只读说明和仅供宿主使用的令牌
+		 * 升级前按工作区导入的 Markdown 技能，供迁移读取。
+		 * @returns {Promise<object[]>} 含工作区、启用状态、令牌与清单的记录
 		 */
-		async selectedSkill(workspace, id, signal, token) {
-			const selected = await execute(workspace, id, undefined, signal, token, true);
-			return { ...selected.result, token: selected.token };
+		async legacySkills() {
+			return (await read()).filter((entry) => entry.manifest.kind === "skill");
+		},
+		/**
+		 * 迁移完成后移除记录中的 Markdown 技能。
+		 * @returns {Promise<void>} 落盘完成
+		 */
+		dropSkills() {
+			return modify((entries) => {
+				const kept = entries.filter((entry) => entry.manifest.kind !== "skill");
+				entries.splice(0, entries.length, ...kept);
+			});
 		},
 		/**
 		 * 按本轮授权为 pi 提供工作区已启用的工具。
@@ -393,26 +374,18 @@ export function createLocalExtensions(directory) {
 			requireWorkspaceId(workspace?.id);
 			const entries = await read();
 			return entries
-				.filter((entry) => entry.enabled && entry.workspaceId === workspace.id)
-				.map(({ manifest, token }) => {
-					const isSkill = manifest.kind === "skill";
-					return {
-						name: toolName(manifest),
-						label: isSkill ? "读取本机技能" : actions[manifest.action],
-						// 显示说明取自包。模型工具说明只描述受信实现的操作及数据范围。
-						description: isSkill
-							? `读取当前工作区已启用的本机技能说明。技能名称为 ${JSON.stringify(manifest.name)}。仅返回 Markdown 文本，脚本及链接只作为文字。`
-							: `在指定工作区文本内${actions[manifest.action]}。匹配文字由已安装的本地扩展确定。仅接受工作区相对路径，返回来源行号和统计结果。`,
-						parameters: isSkill ? noArguments : pathArgument,
-						async execute(_invocation, params, signal) {
-							const { result } = await execute(workspace, manifest.id, isSkill ? undefined : params?.path, signal, token);
-							return {
-								content: [{ type: "text", text: isSkill ? result.body : JSON.stringify(result) }],
-								details: result,
-							};
-						},
-					};
-				});
+				.filter((entry) => entry.enabled && entry.workspaceId === workspace.id && entry.manifest.kind !== "skill")
+				.map(({ manifest, token }) => ({
+					name: toolName(manifest),
+					label: actions[manifest.action],
+					// 显示说明取自包。模型工具说明只描述受信实现的操作及数据范围。
+					description: `在指定工作区文本内${actions[manifest.action]}。匹配文字由已安装的本地扩展确定。仅接受工作区相对路径，返回来源行号和统计结果。`,
+					parameters: pathArgument,
+					async execute(_invocation, params, signal) {
+						const { result } = await execute(workspace, manifest.id, params?.path, signal, token);
+						return { content: [{ type: "text", text: JSON.stringify(result) }], details: result };
+					},
+				}));
 		},
 	};
 }

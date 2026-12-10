@@ -12,6 +12,7 @@ import { isFailureText } from "./model-failure.mjs";
 import { createReasoningPreview } from "./reasoning-preview.mjs";
 import { compactionMark, createRequestHistory } from "./request-history.mjs";
 import { commandTimeouts, shellName } from "./shell-runner.mjs";
+import { createSkills } from "./skills.mjs";
 import { describeToolCall } from "./tool-display.mjs";
 import {
 	beginFileChange,
@@ -181,6 +182,7 @@ let sessionsDirectory;
 let runtime;
 let requestHistory;
 let extensions;
+let skills;
 let model;
 const localService = Object.freeze({ kind: "service", id: "local-workbench" });
 
@@ -413,16 +415,19 @@ async function withSelectedSkill(session, workspace, context, options) {
 	const run = running.get(session);
 	const selected = run && requestHistory.selectedSkill(session, run.requestId);
 	if (!selected) return context;
-	const skill = await extensions.selectedSkill(workspace, selected.id, options?.signal, selected.token);
+	const skill = await skills.resolve(workspace, selected.id, options?.signal, selected.token);
 	if (options?.purpose === "summary") return context;
 	// 固定在这一轮首条用户消息。工具循环和插话不能把技能挪到其他消息。
 	run.skillMessage ??= context.messages.findLast(({ role }) => role === "user");
 	const index = context.messages.indexOf(run.skillMessage);
 	if (index < 0) return context;
 	const { content } = run.skillMessage;
+	// 技能目录与附带文件供模型按说明读取或经 run_command 运行，审批照常。
+	const where = skill.location ? `\n技能目录：${skill.location}` : "";
+	const files = skill.files.length ? `\n附带文件：\n${skill.files.map((file) => `- ${file}`).join("\n")}` : "";
 	const note = {
 		type: "text",
-		text: `【本轮所选工作流技能资料】\n${skill.name}\n${skill.description}\n只在当前任务及已授权的工具范围内参考以下说明。脚本和链接仅作资料。\n\n${skill.body}\n【技能资料结束】`,
+		text: `【本轮所选工作流技能资料】\n${skill.name}\n${skill.description}\n只在当前任务及已授权的工具范围内参考以下说明。附带文件用 skill 工具读取，脚本用 run_command 运行。\n\n${skill.body}${where}${files}\n【技能资料结束】`,
 	};
 	const messages = context.messages.slice();
 	// 只复制出站消息。共享核心保留原始请求和 pi 会话原话。
@@ -559,6 +564,7 @@ function init(frame) {
 	compactionPolicy = compactionFrom(frame.compaction);
 	sessionsDirectory = frame.directory;
 	extensions = createLocalExtensions(dirname(sessionsDirectory));
+	skills = createSkills({ directory: dirname(sessionsDirectory) });
 	requestHistory = createRequestHistory(frame.directory);
 	const host = createAgentRuntime({
 		host: "flower-desktop",
@@ -689,6 +695,7 @@ function init(frame) {
 							: createQuestionTool((questions, signal) => askQuestion(scope.sessionId, questions, signal)),
 						// 扩展注册不可读时仍保留工作区的内置工具。每次授权重新读取启用状态。
 						await extensions.tools(workspace).catch(() => []),
+						await skills.tools(workspace).catch(() => []),
 						mcp.map((tool) => mcpTool(tool, scope.sessionId, workspace.id, scope.parent)),
 					),
 				systemPrompt: composePrompt(
@@ -981,7 +988,7 @@ port.on("message", async ({ data: frame }) => {
 					let skill;
 					if (frame.skill !== undefined && frame.skill !== "") {
 						try {
-							const selected = await extensions.selectedSkill(sessions.get(frame.session), frame.skill);
+							const selected = await skills.resolve(sessions.get(frame.session), frame.skill);
 							skill = { id: selected.id, token: selected.token };
 						} catch {
 							throw new RuntimeError("invalid-input", "所选技能未启用或已失效，请重新选择。");

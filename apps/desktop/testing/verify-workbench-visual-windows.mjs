@@ -59,8 +59,10 @@ try {
 	await by("settings-close-dialog").click();
 	await by("sidebar-extensions").press("Enter");
 	assert(await by("extension-settings").isVisible());
-	// 格式与示例在对话框里；还没有工作区时，空状态同样给出这个入口（K4）。
-	await by("extension-list").getByRole("button", { name: "查看格式与示例", exact: true }).click();
+	// 格式与示例在导入菜单里；内置技能总会列出，还没有工作区时列表也不为空。
+	await by("extension-list").getByRole("button", { name: "skill-creator", exact: true }).waitFor();
+	await by("extension-import-more").click();
+	await by("extension-format-open").click();
 	assert(await by("extension-format-dialog").getByText("name: weekly-report", { exact: false }).isVisible());
 	await page.screenshot({ path: join(output, "技能格式-深色窄窗.png") });
 	assert.deepEqual(errors, []);

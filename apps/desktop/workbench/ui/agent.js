@@ -46,6 +46,7 @@ window.agentUI = (() => {
 		edit_file: ["正在编辑", "已编辑", "编辑", "个文件"],
 		write_file: ["正在写入", "已写入", "写入", "个文件"],
 		run_command: ["正在运行", "已运行", "运行", "条命令"],
+		skill: ["正在读取技能", "已读取技能", "读取", "次技能"],
 		// 命令管理的目标已写明动作，如「读取命令输出 1a2b3c4d」。
 		command_job: ["", "", "操作", "次命令"],
 		ask_user_question: ["提出问题", "已询问", "询问", "组问题"],
@@ -852,19 +853,55 @@ window.agentUI = (() => {
 	}
 
 	/**
-	 * 输入框 @ 补全工作区文件。列表打开时方向键、Enter、Tab 与 Esc 由补全处理，不触发历史召回与发送；输入法组合中不触发。
+	 * 取光标前正在输入的「/」查询：「/」是输入框的第一个字符，光标仍在第一个词里。
+	 * @param {string} value 输入框原文
+	 * @param {number} caret 光标位置
+	 * @returns {{start: number, query: string} | undefined} 「/」的位置与查询
+	 */
+	function slashQuery(value, caret) {
+		const match = /^\/([^\s/]{0,80})$/.exec(value.slice(0, caret));
+		if (!match) return;
+		return { start: 0, query: match[1] };
+	}
+
+	/**
+	 * @ 补全的来源：工作区文件，按文件名与所在目录两行显示。
+	 * @param {{search(query: string): Promise<string[] | undefined>, pick(path: string): void}} actions 查询与选中
+	 * @returns {object} completionPicker 的来源
+	 */
+	function mentionSource(actions) {
+		return {
+			detect: mentionQuery,
+			search: (query) => actions.search(query),
+			describe(path) {
+				const slash = path.lastIndexOf("/");
+				return { name: path.slice(slash + 1), detail: slash > 0 ? path.slice(0, slash) : "", title: path };
+			},
+			empty: "没有匹配的文件",
+			pick: actions.pick,
+		};
+	}
+
+	/**
+	 * 输入框补全：按光标前的文字找到第一个匹配的来源（如 @ 文件、「/」命令与技能），列出候选。
+	 * 列表打开时方向键、Enter、Tab 与 Esc 由补全处理，不触发历史召回与发送；输入法组合中不触发。
+	 * 来源：detect(value, caret) 返回 {start, query}；search(query, fresh) 返回候选，fresh 表示列表打开后的第一次查询；
+	 * describe(item) 返回 {name, detail, title, group, disabled}；pick(item) 在删去输入的查询文字后调用。
 	 * @param {HTMLTextAreaElement} input 输入框
 	 * @param {HTMLElement} list 候选列表
-	 * @param {{search(query: string): Promise<string[] | undefined>, pick(path: string): void}} actions 查询与选中
+	 * @param {object[]} sources 补全来源，按顺序匹配
 	 * @returns {{close(): void}} 关闭列表
 	 */
-	function mentionPicker(input, list, actions) {
+	function completionPicker(input, list, sources) {
 		let composing = false;
 		let current;
 		let options = [];
+		let nodes = [];
 		let active = -1;
 		let stamp = 0;
 		let timer;
+		// 列表刚为某个来源打开、尚未实际查询。连续按键合并查询时保留到真正执行的那次。
+		let opening = false;
 		window.flowerUI.softScroll(list);
 		input.setAttribute("aria-autocomplete", "list");
 		input.setAttribute("aria-controls", list.id);
@@ -873,7 +910,9 @@ window.agentUI = (() => {
 			clearTimeout(timer);
 			stamp++;
 			current = undefined;
+			opening = false;
 			options = [];
+			nodes = [];
 			active = -1;
 			list.hidden = true;
 			list.replaceChildren();
@@ -882,63 +921,75 @@ window.agentUI = (() => {
 		}
 		function highlight(index) {
 			active = index;
-			for (const [position, node] of [...list.children].entries())
-				node.setAttribute("aria-selected", String(position === index));
-			const node = list.children[index];
+			for (const [position, node] of nodes.entries()) node.setAttribute("aria-selected", String(position === index));
+			const node = nodes[index];
 			if (!node) return input.removeAttribute("aria-activedescendant");
 			input.setAttribute("aria-activedescendant", node.id);
 			node.scrollIntoView({ block: "nearest" });
 		}
-		function show(paths) {
-			if (!paths) return close();
-			options = paths;
+		function show(items, source) {
+			if (!items) return close();
+			options = items;
 			list.hidden = false;
 			input.setAttribute("aria-expanded", "true");
-			list.replaceChildren(
-				...(paths.length
-					? paths.map((path, index) => {
-							const slash = path.lastIndexOf("/");
-							const option = element("div", "mention-option");
-							option.id = `mention-option-${index}`;
-							option.setAttribute("role", "option");
-							option.title = path;
-							option.append(
-								element("span", "mention-name", path.slice(slash + 1)),
-								element("span", "mention-path", slash > 0 ? path.slice(0, slash) : ""),
-							);
-							return option;
-						})
-					: [element("div", "mention-empty", "没有匹配的文件")]),
-			);
-			highlight(paths.length ? 0 : -1);
+			const children = [];
+			let group;
+			nodes = items.map((item, index) => {
+				const view = source.describe(item);
+				// 分组标题只是说明，不是候选项，方向键跳过它。
+				if (view.group && view.group !== group) {
+					group = view.group;
+					const heading = element("div", "mention-group", group);
+					heading.setAttribute("role", "presentation");
+					children.push(heading);
+				}
+				const option = element("div", "mention-option");
+				option.id = `mention-option-${index}`;
+				option.setAttribute("role", "option");
+				if (view.title) option.title = view.title;
+				if (view.disabled) option.setAttribute("aria-disabled", "true");
+				option.append(element("span", "mention-name", view.name), element("span", "mention-path", view.detail ?? ""));
+				children.push(option);
+				return option;
+			});
+			list.replaceChildren(...(items.length ? children : [element("div", "mention-empty", source.empty)]));
+			const first = items.findIndex((item) => !source.describe(item).disabled);
+			highlight(first);
 		}
 		function refresh() {
 			if (composing) return;
-			const next = input.selectionStart === input.selectionEnd && mentionQuery(input.value, input.selectionStart);
-			if (!next) return close();
-			current = next;
+			const caret = input.selectionStart;
+			let next;
+			const source =
+				input.selectionStart === input.selectionEnd &&
+				sources.find((candidate) => (next = candidate.detect(input.value, caret)));
+			if (!source) return close();
+			if (current?.source !== source) opening = true;
+			current = { ...next, source };
 			clearTimeout(timer);
 			const ticket = ++stamp;
 			// 连续输入时合并查询，迟到的结果按序号丢弃。
 			timer = setTimeout(async () => {
-				let paths;
+				const fresh = opening;
+				opening = false;
+				let items;
 				try {
-					paths = await actions.search(next.query);
+					items = await source.search(next.query, fresh);
 				} catch {
-					paths = [];
+					items = [];
 				}
-				if (ticket === stamp) show(paths);
+				if (ticket === stamp) show(items, source);
 			}, 120);
 		}
 		function choose(index) {
-			const path = options[index];
-			if (!path || !current) return;
-			const { start } = current;
+			const item = options[index];
+			if (!item || !current || current.source.describe(item).disabled) return;
+			const { start, source } = current;
 			input.value = input.value.slice(0, start) + input.value.slice(input.selectionStart);
 			input.setSelectionRange(start, start);
 			close();
 			input.dispatchEvent(new Event("input", { bubbles: true }));
-			actions.pick(path);
+			source.pick(item);
 		}
 		input.addEventListener("input", refresh);
 		input.addEventListener("compositionstart", () => {
@@ -973,7 +1024,7 @@ window.agentUI = (() => {
 		list.addEventListener("mousedown", (event) => event.preventDefault());
 		list.addEventListener("click", (event) => {
 			const option = event.target.closest(".mention-option");
-			if (option) choose([...list.children].indexOf(option));
+			if (option) choose(nodes.indexOf(option));
 		});
 		return { close };
 	}
@@ -1888,7 +1939,9 @@ window.agentUI = (() => {
 		selectionActions,
 		artifactMeta,
 		mentionQuery,
-		mentionPicker,
+		slashQuery,
+		mentionSource,
+		completionPicker,
 		retryLabel,
 	};
 })();

@@ -86,7 +86,7 @@ async function open() {
 			dialog.showOpenDialog = async (_, options) => {
 				if (options.properties.includes("openDirectory"))
 					return { canceled: false, filePaths: [globalThis.flowerLibraryQA.other ? otherWorkspace : workspace] };
-				if (options.filters?.[0]?.extensions?.join(",") !== "md,json")
+				if (!["md", "json"].every((type) => options.filters?.[0]?.extensions?.includes(type)))
 					throw new Error("导入窗口须同时支持 Markdown 和 JSON。");
 				return { canceled: false, filePaths: [globalThis.flowerLibraryQA.file === "skill" ? skill : extension] };
 			};
@@ -189,13 +189,16 @@ try {
 	}
 	assert.equal((await page.evaluate(() => window.flower.automationState())).plans.length, 0);
 	await route("extension-settings", "extensions", "sidebar-extensions");
-	await by("extension-list").getByText("技能与扩展按工作区管理。").waitFor();
-	assert(await by("extension-install").isHidden());
+	// 没有工作区时仍列个人与内置技能，导入常驻；JSON 扩展与工作区技能要先选工作区。
+	await by("extension-scope-note").filter({ hasText: "选择工作区后可看到工作区技能与扩展。" }).waitFor();
+	await packageRow("skill-creator").waitFor();
+	assert(await by("extension-install").isVisible());
 	// 工作区标签与首页相同；还没有工作区时直接打开文件夹对话框（K2）。
 	assert.equal(await by("extension-workspace").textContent(), "选择工作区");
 	await shot("目录-未选工作区");
 	await by("extension-workspace").press("Enter");
-	await by("extension-list").getByText("暂无技能与扩展").waitFor();
+	await by("extension-scope-note").waitFor({ state: "hidden" });
+	await packageRow("skill-creator").waitFor();
 	assert(await by("extension-install").isVisible());
 	assert(await by("extension-install").isEnabled());
 	await shot("目录-已选工作区且未导入");
@@ -294,7 +297,7 @@ try {
 	await by("extension-install").click();
 	await extRow().waitFor();
 	assert.equal(await filter("全部").getAttribute("aria-pressed"), "true");
-	assert.equal(await skillRow().locator(".package-type").textContent(), "技能");
+	assert.equal(await skillRow().locator(".package-type").textContent(), "个人技能");
 	assert.equal(await extRow().locator(".package-type").textContent(), "扩展");
 	await shot("目录-混合列表");
 	await filter("扩展").press("Enter");
@@ -446,9 +449,10 @@ try {
 		.waitFor();
 	await by("workspace-menu").getByRole("menuitem", { name: "选择其他文件夹…" }).click();
 	await by("extension-workspace").getByText("隔离工作区").waitFor();
-	await by("extension-list").getByText("暂无技能与扩展").waitFor();
+	// 个人技能跨工作区可见，扩展只属于原工作区。
+	await skillRow().waitFor();
 	assert.equal(await filter("全部").getAttribute("aria-pressed"), "true");
-	assert.equal(await page.locator("[data-package-kind]").count(), 0);
+	assert.equal(await page.locator("[data-package-kind='extension']").count(), 0);
 	await page.locator(".session-row").filter({ hasText: "首个会话" }).first().click();
 	await by("prompt").waitFor();
 	assert.equal(await by("prompt").inputValue(), "原会话未发送的草稿");
@@ -480,11 +484,11 @@ try {
 		.getByRole("button", { name: "用于本次对话" })
 		.and(page.locator(":disabled"))
 		.waitFor();
-	// 卸载在「⋯」里，危险色并先确认（S6）。
+	// 个人技能的删除在「⋯」里，危险色并先确认（S6）。
 	await by("extension-detail-actions")
 		.getByRole("button", { name: /^更多操作/ })
 		.click();
-	await by("extension-package-menu").getByRole("menuitem", { name: "卸载", exact: true }).click();
+	await by("extension-package-menu").getByRole("menuitem", { name: "删除", exact: true }).click();
 	await by("confirm-apply").click();
 	await skillRow().waitFor({ state: "detached" });
 	await extRow().waitFor();

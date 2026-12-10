@@ -82,3 +82,95 @@ test("@ 查询只在行首或空白之后识别，查询中不含空白与 @", (
 	assert.deepEqual(at("@预算 表", 3), { start: 0, query: "预算" });
 	assert.equal(at("@@"), undefined);
 });
+
+test("「/」查询只在输入框开头识别，光标仍在第一个词里", () => {
+	const { slashQuery } = load("agent.js").agentUI;
+	const at = (value, caret = value.length) => {
+		const found = slashQuery(value, caret);
+		return found && { ...found };
+	};
+	assert.deepEqual(at("/"), { start: 0, query: "" });
+	assert.deepEqual(at("/com"), { start: 0, query: "com" });
+	assert.deepEqual(at("/权限"), { start: 0, query: "权限" });
+	assert.deepEqual(at("/compact 之后", 4), { start: 0, query: "com" });
+	assert.equal(at("/compact 之后"), undefined);
+	assert.equal(at("请看 /tmp"), undefined);
+	assert.equal(at("第一行\n/new"), undefined);
+	assert.equal(at("/usr/bin"), undefined);
+});
+
+test("补全列表刚打开时连续输入，合并后的查询仍标记为打开后的第一次", async () => {
+	// 最小的 DOM 替身：补全器只用到这些属性与方法。
+	const node = () => ({
+		children: [],
+		attributes: {},
+		hidden: true,
+		setAttribute(name, value) {
+			this.attributes[name] = value;
+		},
+		removeAttribute(name) {
+			delete this.attributes[name];
+		},
+		append(...items) {
+			this.children.push(...items);
+		},
+		replaceChildren(...items) {
+			this.children = items;
+		},
+		scrollIntoView() {},
+		addEventListener() {},
+	});
+	const window = {
+		flowerUI: { element: () => node(), icon() {}, button() {}, mark() {}, softScroll() {} },
+	};
+	runInNewContext(readFileSync(new URL("../workbench/ui/agent.js", import.meta.url), "utf8"), {
+		window,
+		setTimeout,
+		clearTimeout,
+	});
+	const listeners = {};
+	const input = {
+		...node(),
+		value: "",
+		selectionStart: 0,
+		selectionEnd: 0,
+		addEventListener(kind, listener) {
+			listeners[kind] = listener;
+		},
+	};
+	const list = node();
+	const calls = [];
+	const { agentUI } = window;
+	agentUI.completionPicker(input, list, [
+		{
+			detect: agentUI.slashQuery,
+			async search(query, fresh) {
+				calls.push([query, fresh]);
+				return [query];
+			},
+			describe: (item) => ({ name: item }),
+			empty: "",
+			pick() {},
+		},
+	]);
+	const type = (value) => {
+		input.value = value;
+		input.selectionStart = input.selectionEnd = value.length;
+		listeners.input();
+	};
+	const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+	type("/");
+	await pause(40);
+	type("/q");
+	await pause(200);
+	assert.deepEqual(calls, [["q", true]]);
+	type("/qa");
+	await pause(200);
+	assert.deepEqual(calls.at(-1), ["qa", false]);
+	assert.equal(list.hidden, false);
+	// 关闭后再打开，又是第一次查询。
+	type("请看");
+	type("/");
+	await pause(200);
+	assert.deepEqual(calls.at(-1), ["", true]);
+});

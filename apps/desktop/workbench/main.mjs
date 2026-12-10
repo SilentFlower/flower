@@ -84,6 +84,8 @@ import { interruptedTurns, searchableTurns, searchSnippets } from "./session-sea
 import { reconcileTimes, requestSpan } from "./session-times.mjs";
 import { conversationContext, firstMessageContext, generateTitle, placeholderTitle } from "./session-title.mjs";
 import { commandTimeouts, createShellRunner } from "./shell-runner.mjs";
+import { claudeSkillSources, sourceKey, sourceLabel, syncPreview } from "./skill-sources.mjs";
+import { createSkills, readSkillSource } from "./skills.mjs";
 import { readJson, writeJson } from "./storage.mjs";
 import { discardTurnChanges, listTurnChanges, recoveryRoot, turnArtifacts, undoTurnChanges } from "./turn-changes.mjs";
 import { createUsageLedger } from "./usage-ledger.mjs";
@@ -262,6 +264,9 @@ export function launchWorkbench() {
 		settled: (run) => void pushRun(run),
 	});
 	const extensions = createLocalExtensions(directory);
+	const skills = createSkills({ directory });
+	// 旧技能迁移失败的原因，技能页显示；下次启动重试。
+	let skillNotice;
 	const permissionRules = createPermissionRules(directory);
 	// 正式应用的模型请求与 MCP 经 Electron 网络栈访问远程服务，跟随代理设置（含 PAC 与集成认证）；开发与测试环境用 Node fetch。
 	const networkFetch = app.isPackaged ? (input, init) => net.fetch(input, init) : undefined;
@@ -614,6 +619,16 @@ export function launchWorkbench() {
 				);
 			}
 		}
+		// 升级前按工作区导入的技能迁到技能目录，须在自动化派发之前完成。
+		await skills.migrate(extensions).then(
+			() => {
+				skillNotice = undefined;
+			},
+			(error) => {
+				skillNotice = `旧技能迁移失败：${error.message}`;
+				log({ category: "skill-migration-failed", reason: error.message });
+			},
+		);
 		initialized = true;
 		warmMcp(workbench.sessions.find((item) => item.id === workbench.selected));
 		void automation
@@ -2566,9 +2581,7 @@ export function launchWorkbench() {
 		const draft = drafts.get(workbench.selected);
 		const { workspace } = draft?.workspace.id === workspaceId ? draft : automationWorkspace(workspaceId);
 		await checkRoot(workspace);
-		return (await extensions.list(workspace.id))
-			.filter(({ kind, enabled }) => kind === "skill" && enabled)
-			.map(({ id, name }) => ({ id, name }));
+		return (await skills.available(workspace)).map(({ id, name }) => ({ id, name }));
 	});
 	handle("save-automation", (id, input) => {
 		requireWritableWorkbench();
@@ -2584,7 +2597,7 @@ export function launchWorkbench() {
 				workbench.workspaces.unshift({ workspace, title: workspace.name });
 				await persistChange(previous);
 			}
-			if (input?.skill) await extensions.selectedSkill(automationWorkspace(input.workspaceId).workspace, input.skill);
+			if (input?.skill) await skills.resolve(automationWorkspace(input.workspaceId).workspace, input.skill);
 			const channel = input?.notify?.channel;
 			if (channel && !(await notify.list()).some((entry) => entry.id === channel))
 				throw new Error("推送渠道已删除，请重新选择。");
@@ -2627,27 +2640,20 @@ export function launchWorkbench() {
 			return extensions.list(workspace.id);
 		}),
 	);
-	handle("install-local-extension", (id, kind) =>
-		readSelectedWorkspace(id, async (workspace, signal) => {
+	handle("install-local-extension", (id) =>
+		skillScope(id, async (workspace, signal) => {
 			requireWritableWorkbench();
-			if (kind !== undefined && kind !== "skill" && kind !== "extension") throw new Error("未知的本地包类型。");
-			const fileType =
-				kind === "skill"
-					? { name: "Markdown 技能", extensions: ["md"] }
-					: kind === "extension"
-						? { name: "JSON 扩展", extensions: ["json"] }
-						: { name: "技能和本地扩展包", extensions: ["md", "json"] };
-			await checkRoot(workspace);
+			if (workspace) await checkRoot(workspace);
 			const { canceled, filePaths } = await dialog.showOpenDialog(window, {
-				title: `选择${fileType.name}`,
+				title: "选择技能或扩展",
 				properties: ["openFile"],
-				filters: [fileType],
+				filters: [{ name: "Markdown 技能或 JSON 扩展", extensions: ["md", "markdown", "json"] }],
 			});
 			if (canceled || !filePaths[0]) return undefined;
-			signal.throwIfAborted();
+			signal?.throwIfAborted();
+			if (/\.(?:md|markdown)$/i.test(filePaths[0])) return installSkill(await readSkillSource(filePaths[0]), workspace);
+			if (!workspace) throw new Error("请先选择工作区，JSON 扩展按工作区安装。");
 			const manifest = await readLocalExtensionPackage(filePaths[0]);
-			const actualKind = manifest.kind === "skill" ? "skill" : "extension";
-			if (kind && actualKind !== kind) throw new Error(`请选择${fileType.name}文件。`);
 			const { response } = await dialog.showMessageBox(window, {
 				type: "question",
 				buttons: ["安装", "取消"],
@@ -2657,9 +2663,7 @@ export function launchWorkbench() {
 				message: `安装「${manifest.name}」`,
 				detail: [
 					manifest.description,
-					manifest.kind === "skill"
-						? `将技能说明供「${workspace.name}」中的模型任务读取。`
-						: `在「${workspace.name}」${manifest.action === "count-lines" ? "统计" : "提取"}含「${manifest.contains}」的文本行。`,
+					`在「${workspace.name}」${manifest.action === "count-lines" ? "统计" : "提取"}含「${manifest.contains}」的文本行。`,
 				]
 					.filter(Boolean)
 					.join("\n\n"),
@@ -2667,12 +2671,141 @@ export function launchWorkbench() {
 			if (response !== 0) return undefined;
 			return serializeTaskChange(async () => {
 				requireWritableWorkbench();
-				signal.throwIfAborted();
+				signal?.throwIfAborted();
 				await checkRoot(workspace);
 				return extensions.install(workspace.id, manifest);
 			});
 		}),
 	);
+	/**
+	 * 技能页与「/」菜单使用的工作区：当前会话或草稿的工作区；没有会话时为空，只涉及个人与内置技能。
+	 * @param {string | undefined} id 当前会话 ID
+	 * @param {(workspace: object | undefined, signal?: AbortSignal) => Promise<unknown>} read 处理函数
+	 * @returns {Promise<unknown>} 处理结果
+	 */
+	function skillScope(id, read) {
+		if (id === undefined || id === null) return read(undefined);
+		return readSelectedWorkspace(id, read);
+	}
+	/**
+	 * 导入前确认：选择装为个人技能或装到当前工作区。
+	 * @param {object} source readSkillSource 的结果
+	 * @param {object | undefined} workspace 当前工作区
+	 * @returns {Promise<object>} 安装结果，取消时为 undefined
+	 */
+	async function installSkill(source, workspace) {
+		const buttons = ["装为个人技能", ...(workspace ? [`装到「${workspace.name}」`] : []), "取消"];
+		const { response } = await dialog.showMessageBox(window, {
+			type: "question",
+			buttons,
+			defaultId: 0,
+			cancelId: buttons.length - 1,
+			noLink: true,
+			message: `导入技能「${source.name}」`,
+			detail: [
+				source.description,
+				source.directory &&
+					`共 ${source.fileCount} 个文件${source.skipped ? `，跳过 ${source.skipped} 项缓存、版本库或链接` : ""}。`,
+				workspace
+					? `个人技能在所有工作区可用；装到「${workspace.name}」会写入该工作区的 .claude/skills 文件夹。`
+					: "个人技能在所有工作区可用。",
+			]
+				.filter(Boolean)
+				.join("\n\n"),
+		});
+		if (response === buttons.length - 1) return undefined;
+		requireWritableWorkbench();
+		const { skill, skipped } = await skills.install(response === 0 ? "personal" : workspace, source);
+		return { ...skill, skipped };
+	}
+	handle("list-skills", (id) =>
+		skillScope(id, async (workspace) => ({
+			skills: await skills.list(workspace),
+			...(skillNotice && { notice: skillNotice }),
+		})),
+	);
+	handle("skill-detail", (id, ref) => skillScope(id, (workspace) => skills.detail(workspace, ref)));
+	handle("composer-skills", (id) => skillScope(id, (workspace) => skills.available(workspace)));
+	handle("import-skill-folder", (id) =>
+		skillScope(id, async (workspace, signal) => {
+			requireWritableWorkbench();
+			const { canceled, filePaths } = await dialog.showOpenDialog(window, {
+				title: "选择技能文件夹（含 SKILL.md）",
+				properties: ["openDirectory"],
+			});
+			if (canceled || !filePaths[0]) return undefined;
+			signal?.throwIfAborted();
+			return installSkill(await readSkillSource(filePaths[0]), workspace);
+		}),
+	);
+	handle("create-skill", (id, target, input) =>
+		skillScope(id, async (workspace) => {
+			requireWritableWorkbench();
+			if (target !== "personal" && target !== "workspace") throw new Error("请选择技能的范围。");
+			if (target === "workspace" && !workspace) throw new Error("请先选择工作区。");
+			return (await skills.create(target === "workspace" ? workspace : "personal", input)).skill;
+		}),
+	);
+	handle("update-skill", (id, ref, input) =>
+		skillScope(id, (workspace) => {
+			requireWritableWorkbench();
+			return skills.update(workspace, ref, input);
+		}),
+	);
+	handle("enable-skill", (id, ref, enabled) =>
+		skillScope(id, (workspace) => {
+			requireWritableWorkbench();
+			return skills.setEnabled(workspace, ref, enabled);
+		}),
+	);
+	handle("remove-skill", (id, ref) =>
+		skillScope(id, (workspace) => {
+			requireWritableWorkbench();
+			return skills.remove(workspace, ref);
+		}),
+	);
+	handle("copy-skill-to-personal", (id, ref) =>
+		skillScope(id, async (workspace) => {
+			requireWritableWorkbench();
+			if (!workspace) throw new Error("请先选择工作区。");
+			return (await skills.copyToPersonal(workspace, ref)).skill;
+		}),
+	);
+	handle("resync-skill", async (ref) => {
+		requireWritableWorkbench();
+		return (await skills.resync(ref)).skill;
+	});
+	handle("open-skill-folder", (id, ref) =>
+		skillScope(id, async (workspace) => {
+			if (await shell.openPath(await skills.folder(workspace, ref))) throw new Error("无法打开技能文件夹。");
+		}),
+	);
+	// Claude Code 的技能位置只在 Main 中扫描；导入时重新扫描并按编号匹配，渲染层不能传入路径。
+	const claudeSources = () => claudeSkillSources({ home: app.getPath("home") });
+	handle("claude-skill-preview", async () => syncPreview(await claudeSources(), await skills.syncState()));
+	handle("import-claude-skills", async (keys) => {
+		requireWritableWorkbench();
+		if (!Array.isArray(keys) || !keys.length || keys.length > 200 || keys.some((key) => typeof key !== "string"))
+			throw new Error("请选择要同步的技能。");
+		const rows = new Map(
+			(await claudeSources()).filter(({ directory }) => directory).map((row) => [sourceKey(row.directory), row]),
+		);
+		const result = { added: [], updated: [], errors: [] };
+		for (const key of new Set(keys)) {
+			const row = rows.get(key);
+			if (!row) {
+				result.errors.push("有来源已变化，请重新打开同步。");
+				continue;
+			}
+			try {
+				const { skill, updated } = await skills.syncFrom(row.directory, sourceLabel(row));
+				(updated ? result.updated : result.added).push(skill.name);
+			} catch (error) {
+				result.errors.push(`${sourceLabel(row)}：${error.message}`);
+			}
+		}
+		return result;
+	});
 	handle("enable-local-extension", (id, extension, enabled) =>
 		readSelectedWorkspace(id, (workspace, signal) =>
 			serializeTaskChange(async () => {
@@ -3320,7 +3453,7 @@ export function launchWorkbench() {
 			const refs = record.attachments ?? (typeof original?.file === "string" ? [fileReference(original.file)] : []);
 			if (skill) {
 				try {
-					await extensions.selectedSkill(owner.workspace, skill, signal);
+					await skills.resolve(owner.workspace, skill, signal);
 				} catch {
 					throw new Error("这一轮使用的技能已停用或卸载，无法按原技能重新回答。");
 				}
@@ -3641,7 +3774,7 @@ export function launchWorkbench() {
 			}
 			if (!model) throw new Error("请先配置模型。");
 			const owner = draftOwner(id);
-			if (skill !== undefined) await extensions.selectedSkill(owner.workspace, skill, workspaceSelection.signal);
+			if (skill !== undefined) await skills.resolve(owner.workspace, skill, workspaceSelection.signal);
 			const refs = draftAttachments(owner);
 			requireImageSupport(refs);
 			if (draft) return submitFirst(owner, text, refs, skill);

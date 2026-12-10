@@ -1,0 +1,137 @@
+/* 技能页：新建与编辑表单、详情的位置与附带文件、从 Claude Code 同步的预览对话框。 */
+.skill-form:not([hidden]) {
+	display: grid;
+	gap: 12px;
+	max-width: 760px;
+	padding: 4px 0 12px;
+}
+
+.skill-form .settings-rows[hidden] {
+	display: none;
+}
+
+.skill-form #skill-name,
+.skill-form #skill-body {
+	font-family: var(--mono);
+}
+
+.skill-form #skill-body {
+	min-height: 260px;
+	resize: vertical;
+}
+
+.skill-hint {
+	margin: -6px 0 0;
+	color: var(--muted);
+	font-size: var(--text-s);
+}
+
+.skill-files:not([hidden]) {
+	display: grid;
+	gap: 6px;
+	max-inline-size: 74ch;
+	margin-block: 0 18px;
+	padding-top: 14px;
+	border-top: 1px solid var(--line);
+}
+
+.skill-files h3 {
+	margin: 0;
+	font-size: 14px;
+}
+
+.skill-location,
+.skill-files li {
+	margin: 0;
+	font-family: var(--mono);
+	font-size: var(--text-s);
+	overflow-wrap: anywhere;
+}
+
+.skill-location {
+	color: var(--muted);
+}
+
+.skill-files ul {
+	display: grid;
+	gap: 2px;
+	margin: 0;
+	padding-inline-start: 18px;
+}
+
+.skill-files ul:empty {
+	display: none;
+}
+
+.skill-note {
+	color: var(--muted);
+	font-size: var(--text-s);
+}
+
+#extension-import-menu hr {
+	margin: 4px 2px;
+	border: 0;
+	border-block-start: 1px solid var(--line);
+}
+
+.skill-sync-list {
+	display: grid;
+	gap: 14px;
+	max-height: min(60vh, 520px);
+}
+
+.skill-sync-group {
+	display: grid;
+	gap: 2px;
+}
+
+.skill-sync-group h3 {
+	margin: 0 0 4px;
+	color: var(--muted);
+	font-size: var(--text-s);
+	font-weight: 600;
+}
+
+.skill-sync-row {
+	display: grid;
+	grid-template-columns: auto minmax(0, 1fr) auto;
+	align-items: start;
+	gap: 10px;
+	padding: 6px 8px;
+	border-radius: var(--radius);
+	cursor: pointer;
+}
+
+.skill-sync-row:hover {
+	background: var(--hover);
+}
+
+.skill-sync-row:has(input:disabled) {
+	cursor: default;
+	opacity: 0.6;
+}
+
+.skill-sync-row input {
+	margin-top: 3px;
+}
+
+.skill-sync-copy {
+	display: grid;
+	gap: 2px;
+	min-width: 0;
+}
+
+.skill-sync-copy span {
+	overflow: hidden;
+	color: var(--muted);
+	font-size: var(--text-s);
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.skill-sync-empty,
+.skill-sync-unavailable {
+	margin: 0;
+	color: var(--muted);
+	font-size: var(--text-s);
+}

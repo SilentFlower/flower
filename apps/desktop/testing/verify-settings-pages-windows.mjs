@@ -513,7 +513,8 @@ try {
 	});
 	await by("extension-install").click();
 	await by("extension-list").getByRole("button", { name: "提取核对项", exact: true }).waitFor();
-	assert.deepEqual(await by("extension-filters").getByRole("button").allInnerTexts(), ["全部2", "技能1", "扩展1"]);
+	// 技能含内置的「skill-creator」。
+	assert.deepEqual(await by("extension-filters").getByRole("button").allInnerTexts(), ["全部3", "技能2", "扩展1"]);
 	await by("extension-workspace").click();
 	assert.equal(await by("workspace-menu").getByRole("menuitemradio").count(), 1);
 	await by("workspace-menu").getByRole("menuitem", { name: "选择其他文件夹…" }).waitFor();

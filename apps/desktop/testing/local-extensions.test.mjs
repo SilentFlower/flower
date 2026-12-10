@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { fork } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { access, copyFile, mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -12,13 +12,14 @@ import { openModelStream } from "../workbench/gateway.mjs";
 import { createLocalExtensions, readLocalExtensionPackage } from "../workbench/local-extensions.mjs";
 import { runtimeSelection, updateService } from "../workbench/model-library.mjs";
 import { createRuntimeHost } from "../workbench/runtime-host.mjs";
+import { createSkills, readSkillSource } from "../workbench/skills.mjs";
 import { approveWorkspace } from "../workbench/workspace.mjs";
 import { startMockModel } from "./mock-model.mjs";
 
 const sampleFile = fileURLToPath(new URL("./fixtures/review-lines.flower-extension.json", import.meta.url));
 const skillSample = fileURLToPath(new URL("./fixtures/weekly-report.SKILL.md", import.meta.url));
 const toolName = "flower_extension_review_lines";
-const skillTool = "flower_skill_weekly_report";
+const skillTool = "skill";
 
 async function setup(context) {
 	const temporary = await mkdtemp(join(tmpdir(), "flower-local-extension-"));
@@ -102,6 +103,7 @@ test("扩展声明经过版本和能力校验，统计与提取遵守输出和�
 	}
 	await writeFile(extPath, "x".repeat(16 * 1024 + 1));
 	await assert.rejects(readLocalExtensionPackage(extPath), /16 KiB/);
+	await assert.rejects(readLocalExtensionPackage(skillSample), /JSON 扩展/);
 	const extensions = createLocalExtensions(profile);
 	await Promise.all([
 		extensions.install(workspace.id, { ...manifest, maxMatches: 1 }),
@@ -129,76 +131,12 @@ test("扩展声明经过版本和能力校验，统计与提取遵守输出和�
 	await assert.rejects(extensions.run(workspace, manifest.id, "核对.txt"), /位置已变化/);
 });
 
-test("任意命名的 Markdown 技能保留正文，附属脚本、链接和工具声明只作为资料", async (t) => {
-	const { temporary, profile, workspace, other } = await setup(t);
-	const selected = join(temporary, "任意周报名称.markdown");
-	const script = join(temporary, "helper.cjs");
-	const sentinel = join(temporary, "不得创建");
-	await writeFile(script, `require("node:fs").writeFileSync(${JSON.stringify(sentinel)}, "脚本")`);
-	const body = "# 周报模板\n\n先汇总工作记录。\n\n[脚本示例](helper.cjs)\n\n```sh\nnode helper.cjs\n```\n";
-	await writeFile(
-		selected,
-		`---\r\nname: weekly-report\r\ndescription: >-\r\n  草拟周报，\r\n  含风险。\r\nallowed-tools: Bash\r\nscripts: [helper.cjs]\r\n---\r\n${body}`,
-	);
-	const manifest = await readLocalExtensionPackage(selected);
-	assert.deepEqual(manifest, {
-		kind: "skill",
-		schemaVersion: 1,
-		id: "weekly-report",
-		name: "weekly-report",
-		description: "草拟周报， 含风险。",
-		body,
-	});
-	const catalog = createLocalExtensions(profile);
-	const installed = await catalog.install(workspace.id, manifest);
-	assert.equal(installed.kind, "skill");
-	assert.equal(installed.toolName, skillTool);
-	assert.deepEqual(await catalog.list(workspace.id), [installed]);
-	const { enabled, ...publicSkill } = installed;
-	assert.equal(enabled, true);
-	assert.deepEqual(await catalog.run(workspace, installed.id, undefined), publicSkill);
-	assert.deepEqual(await catalog.tools(other), []);
-	await assert.rejects(catalog.selectedSkill(other, installed.id), /未安装/);
-	const [tool] = await catalog.tools(workspace);
-	assert.match(tool.description, /技能名称为 "weekly-report"/);
-	assert.deepEqual(tool.parameters, { type: "object", properties: {}, additionalProperties: false });
-	const response = await tool.execute("skill", {});
-	assert.equal(response.content[0].text, body);
-	await assert.rejects(access(sentinel), { code: "ENOENT" });
-	await rm(selected);
-	assert.deepEqual(await createLocalExtensions(profile).run(workspace, installed.id, undefined), publicSkill);
-	await catalog.setEnabled(workspace.id, installed.id, false);
-	assert.deepEqual(await catalog.tools(workspace), []);
-	await assert.rejects(tool.execute("skill", {}), /停用/);
-	await catalog.uninstall(workspace.id, installed.id);
-	assert.deepEqual(await catalog.list(workspace.id), []);
-});
-
-test("Markdown 技能拒绝无效 YAML、别名字段与超限内容", async (t) => {
-	const { temporary } = await setup(t);
-	const path = join(temporary, "test.md");
-	for (const [header, message] of [
-		["name: weekly-report\nname: repeated\ndescription: 汇总", /YAML/],
-		["name: &title 例子\ndescription: *title", /文字类型/],
-		["name: !!js/function unsafe\ndescription: 汇总", /YAML/],
-		["name: [a,b]\ndescription: 汇总", /文字类型/],
-	]) {
-		await writeFile(path, `---\n${header}\n---\n# 正文\n`);
-		await assert.rejects(readLocalExtensionPackage(path), message);
-	}
-	await writeFile(path, "# 普通文本");
-	await assert.rejects(readLocalExtensionPackage(path), /YAML 头部/);
-	await writeFile(path, "字".repeat(16 * 1024));
-	await assert.rejects(readLocalExtensionPackage(path), /16 KiB/);
-});
-
 test("真实工作进程调用扩展与技能，所选技能只进入当前出站用户块并在排队时复核", { timeout: 60000 }, async (t) => {
 	const { temporary, profile, workspace, other } = await setup(t);
 	const extensions = createLocalExtensions(profile);
+	const skills = createSkills({ directory: profile });
 	const manifest = await readLocalExtensionPackage(sampleFile);
-	const arbitraryName = join(temporary, "这是周会整理.md");
-	await copyFile(skillSample, arbitraryName);
-	const skill = await readLocalExtensionPackage(arbitraryName);
+	const skill = await readSkillSource(skillSample);
 	const selectedMessages = [];
 	const heldRequest = Promise.withResolvers();
 	const release = Promise.withResolvers();
@@ -208,7 +146,7 @@ test("真实工作进程调用扩展与技能，所选技能只进入当前出�
 			if (last.role === "tool") return { text: `读取扩展结果：${last.content}` };
 			const prompt = JSON.stringify(last.content);
 			if (prompt.includes("调用核对扩展")) return { toolCall: { name: toolName, args: { path: "核对.txt" } } };
-			if (prompt.includes("请读取周报技能")) return { toolCall: { name: skillTool, args: {} } };
+			if (prompt.includes("请读取周报技能")) return { toolCall: { name: skillTool, args: { skill: "weekly-report" } } };
 			if (prompt.includes("选用周报技能") || prompt.includes("下一轮查看") || prompt.includes("撤权后不得发送"))
 				selectedMessages.push(messages);
 			return { text: "检查工具表。" };
@@ -292,7 +230,10 @@ test("真实工作进程调用扩展与技能，所选技能只进入当前出�
 	const session = randomUUID();
 	const unrelated = randomUUID();
 	await extensions.install(workspace.id, manifest);
-	await extensions.install(workspace.id, skill);
+	// 装到工作区 .claude/skills：只在该工作区生效。内置技能各工作区都有，先停用以核对隔离。
+	const { skill: installed } = await skills.install(workspace, skill);
+	const builtin = (await skills.list()).find(({ place }) => place === "builtin");
+	await skills.setEnabled(undefined, builtin.ref, false);
 	await start();
 	await host.call("register", { session, workspace });
 	await host.call("register", { session: unrelated, workspace: other });
@@ -310,6 +251,7 @@ test("真实工作进程调用扩展与技能，所选技能只进入当前出�
 	assert.equal(explicit.input, input);
 	assert.equal(explicit.skill, skill.id);
 	assert.match(JSON.stringify(selectedMessages[0].at(-1).content), /本轮所选工作流技能资料.*周报工作流/);
+	assert.match(JSON.stringify(selectedMessages[0].at(-1).content), /技能目录：\.claude\/skills\/weekly-report/);
 	assert.doesNotMatch(
 		JSON.stringify(selectedMessages[0].filter(({ role }) => role === "system")),
 		/本轮所选工作流技能资料/,
@@ -328,13 +270,13 @@ test("真实工作进程调用扩展与技能，所选技能只进入当前出�
 	const first = await host.call("submit", { session, input: "暂缓队首" });
 	await heldRequest.promise;
 	const waiting = await host.call("submit", { session, input: "撤权后不得发送", skill: skill.id });
-	await extensions.setEnabled(workspace.id, skill.id, false);
+	await skills.setEnabled(workspace, installed.ref, false);
 	release.resolve();
 	await terminal(first.requestId);
 	await terminal(waiting.requestId, "failed");
 	assert.equal(selectedMessages.length, 2);
 	await assert.rejects(host.call("submit", { session, input: "停用后直接使用", skill: skill.id }), /所选技能/);
-	await extensions.setEnabled(workspace.id, skill.id, true);
+	await skills.setEnabled(workspace, installed.ref, true);
 
 	await close();
 	await start();
@@ -342,7 +284,8 @@ test("真实工作进程调用扩展与技能，所选技能只进入当前出�
 	const afterRestart = await run(session, "再次调用核对扩展");
 	assert.match(afterRestart.text, /核对乙/);
 	assert.ok(fixture.observations.tools.at(-1).includes(skillTool));
-	await extensions.uninstall(workspace.id, skill.id);
+	// 移除工作区技能后没有生效技能，skill 工具不再注册。
+	await rm(join(workspace.root, ".claude"), { recursive: true });
 	await extensions.setEnabled(workspace.id, manifest.id, false);
 	await run(session, "检查停用后的能力");
 	assert.ok(!fixture.observations.tools.at(-1).includes(toolName));

@@ -178,11 +178,7 @@ function openSidebarMenu(type, key, trigger) {
 									action: { label: "撤销", run: action(() => ui.manageSidebar(type, key, operation, false)) },
 								});
 						})();
-					if (operation === "ai-rename")
-						return action(async () => {
-							toast("正在用 AI 起名…");
-							toast(`已重命名为「${await ui.renameSessionWithAI(key)}」。`);
-						})();
+					if (operation === "ai-rename") return renameWithAI(key);
 					sidebarEdit = { type, key, operation, members: members.length, trigger };
 					const rename = operation === "rename";
 					by("sidebar-dialog-title").textContent = rename ? `重命名${noun}` : title;
@@ -324,11 +320,25 @@ const automationSettings = window.createAutomationSettings(ui, {
 	confirm: confirmAction,
 	showMenu,
 	menuNavigation,
-	selectSkill(skill) {
-		if (!session) return;
-		draftSkills.set(session, skill);
+	selectSkill: chooseSkill,
+	// 「让 AI 帮我写」：在当前工作区新开会话并选用内置的「创建技能」；没有会话时先选工作区。
+	writeSkill: action(async () => {
+		let id;
+		if (!session) {
+			id = await ui.chooseWorkspace();
+			if (!id) return;
+			await goToConversation(() => undefined);
+		} else {
+			const blank = state?.draft?.id === session && !by("prompt").value && !state.draft.attachments?.length;
+			await goToConversation(async () => {
+				id = blank ? session : await ui.newSession(session);
+			});
+		}
+		if (!id) return;
+		draftSkills.set(id, { id: "skill-creator", name: "创建技能" });
 		renderDraftSkill();
-	},
+		toast("已选用「创建技能」，在输入框描述你想要的技能。");
+	}),
 	pickWorkspace: (trigger) => openWorkspaceMenu(false, trigger),
 });
 const toolSettings = window.createToolSettings(ui, { confirm: confirmAction, menus: { showMenu, menuNavigation } });
@@ -710,10 +720,93 @@ agentUI.bindComposer(by("prompt"), by("send"), () => {
 	return inputs;
 });
 
-agentUI.mentionPicker(by("prompt"), by("mention-list"), {
-	search: (query) => (session ? ui.workspaceFiles(session, query) : Promise.resolve(undefined)),
-	pick: (path) => action(() => ui.referenceFile(session, path))(),
-});
+/** 用 AI 给会话起名，侧栏菜单与「/rename」共用。@param {string} id 会话 ID @returns {Promise<void>} */
+function renameWithAI(id) {
+	return action(async () => {
+		toast("正在用 AI 起名…");
+		toast(`已重命名为「${await ui.renameSessionWithAI(id)}」。`);
+	})();
+}
+
+/** 为当前会话选定本轮技能，输入框上方显示技能标签。@param {{id: string, name: string}} skill 技能 @returns {void} */
+function chooseSkill(skill) {
+	if (!session) return;
+	draftSkills.set(session, skill);
+	renderDraftSkill();
+}
+
+// 「/」菜单的内置命令：都是界面上已有的操作，当前不能用时停用并写明原因。
+const afterFirstMessage = () => (!session || state?.draft?.id === session ? "发送第一条消息后可用" : "");
+const slashCommands = [
+	{
+		name: "new",
+		label: "新会话",
+		run: () => pressShortcut(by("new-session")),
+		blocked: () => (by("new-session").disabled ? "工作台尚未就绪" : ""),
+	},
+	{
+		name: "compact",
+		label: "压缩上下文",
+		run: () => compactCurrentContext(),
+		blocked: () => afterFirstMessage() || (compactView().disabled ? compactView().title : ""),
+	},
+	{
+		name: "model",
+		label: "选择模型",
+		run: () => pressShortcut(by("model-picker-open")),
+		blocked: () => (by("model-picker-open").disabled ? "工作台尚未就绪" : ""),
+	},
+	{
+		name: "permission",
+		label: "切换权限",
+		run: () => pressShortcut(by("write-mode-open")),
+		blocked: () => (by("write-mode-open").disabled ? "工作台尚未就绪" : ""),
+	},
+	{ name: "side", label: "侧边追问", run: () => void sideChat.open(), blocked: afterFirstMessage },
+	{ name: "rename", label: "用 AI 重命名", run: () => renameWithAI(session), blocked: afterFirstMessage },
+];
+// 「/」菜单打开时按当前会话读一次可选技能，同一次打开期间继续输入只在本地过滤。
+// 保存读取中的 Promise：读取尚未返回时继续输入，后续查询等待同一次读取；换了会话则重新读取。
+let slashSkills;
+agentUI.completionPicker(by("prompt"), by("mention-list"), [
+	agentUI.mentionSource({
+		search: (query) => (session ? ui.workspaceFiles(session, query) : Promise.resolve(undefined)),
+		pick: (path) => action(() => ui.referenceFile(session, path))(),
+	}),
+	{
+		detect: agentUI.slashQuery,
+		async search(query, fresh) {
+			if (fresh || slashSkills?.session !== session)
+				slashSkills = {
+					session,
+					list: session ? ui.composerSkills(session).catch(() => []) : Promise.resolve([]),
+				};
+			const skills = await slashSkills.list;
+			const needle = query.toLocaleLowerCase();
+			const items = [
+				...slashCommands
+					.filter(({ name, label }) => name.startsWith(needle) || label.includes(query))
+					.map((command) => ({ command })),
+				...skills
+					.filter((skill) =>
+						[skill.id, skill.name, skill.description].some((text) => text.toLocaleLowerCase().includes(needle)),
+					)
+					.map((skill) => ({ skill })),
+			];
+			// 没有匹配时不弹出，以「/」开头的普通文字照常发送。
+			return items.length ? items : undefined;
+		},
+		describe({ command, skill }) {
+			if (skill) return { name: `/${skill.name}`, detail: skill.description, group: "技能", title: skill.description };
+			const reason = command.blocked();
+			return { name: `/${command.name}`, detail: reason || command.label, group: "命令", disabled: Boolean(reason) };
+		},
+		pick({ command, skill }) {
+			if (skill) chooseSkill({ id: skill.id, name: skill.name });
+			else command.run();
+		},
+	},
+]);
 
 function action(fn) {
 	return async () => {

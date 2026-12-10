@@ -54,7 +54,7 @@ test("重新回答在原会话替换最后一轮，带原附件与技能，按�
 	await finish(first);
 	desktop.choose(skillSample);
 	desktop.confirm(0);
-	const skill = await api.installLocalExtension(session, "skill");
+	const skill = await api.installLocalExtension(session);
 	assert.equal(skill.kind, "skill");
 	desktop.choose(attachment);
 	await api.chooseFile(session);
@@ -141,7 +141,7 @@ test("重新回答在原会话替换最后一轮，带原附件与技能，按�
 	// 技能停用时在移除前拒绝，会话保持原样。
 	const withSkill = await api.submit(session, "带技能的提问", false, skill.id);
 	await finish(withSkill);
-	await api.enableLocalExtension(session, skill.id, false);
+	await api.enableSkill(session, skill.ref, false);
 	const unchanged = await api.history(session);
 	await assert.rejects(api.regenerateTurn(session, withSkill.requestId), /技能已停用或卸载/);
 	assert.deepEqual(await api.history(session), unchanged);

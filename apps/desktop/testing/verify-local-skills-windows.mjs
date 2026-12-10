@@ -114,7 +114,7 @@ try {
 	await detail.getByRole("button", { name: "用于本次对话" }).and(page.locator(":disabled")).waitFor();
 	assert.equal(await enabled.getAttribute("aria-checked"), "false");
 	await detail.getByRole("button", { name: /^更多操作/ }).click();
-	await page.locator("#extension-package-menu").getByRole("menuitem", { name: "卸载", exact: true }).click();
+	await page.locator("#extension-package-menu").getByRole("menuitem", { name: "删除", exact: true }).click();
 	await page.locator("#confirm-apply").click();
 	await row.waitFor({ state: "detached" });
 	assert(received.filter(Boolean).length >= 2);

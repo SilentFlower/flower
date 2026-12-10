@@ -49,6 +49,8 @@ export function describeToolCall(toolName, args, attachmentName) {
 		return !directory || directory === "." ? "工作区" : display(directory);
 	}
 	if (toolName === "write_report") return display(field(args.input));
+	if (toolName === "skill")
+		return [field(args.skill), display(field(args.path))].filter(Boolean).join(" · ") || undefined;
 	const target = display(field(args.path));
 	const sheet = toolName === "analyze_excel" ? field(args.sheet) : undefined;
 	return target && sheet ? `${target} · ${sheet}` : target;
