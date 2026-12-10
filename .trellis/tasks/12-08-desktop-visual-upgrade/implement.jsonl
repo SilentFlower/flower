@@ -1,0 +1,2 @@
+{"file": ".trellis/spec/flower-desktop/frontend/index.md", "reason": "墨刻 token 约定：不写死颜色、阴影与字号，卡片 --shadow: none，浮层 --shadow-float"}
+{"file": ".trellis/tasks/12-08-desktop-acceptance-feedback/design.md", "reason": "第 1 批对 token 阶梯与写死值清理范围的原始设计"}

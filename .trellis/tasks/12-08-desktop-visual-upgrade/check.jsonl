@@ -1,0 +1,2 @@
+{"file": ".trellis/spec/flower-desktop/frontend/index.md", "reason": "核对收口后的样式是否符合墨刻 token 约定"}
+{"file": ".trellis/spec/flower-desktop/frontend/windows-verification.md", "reason": "Windows 候选包回归的运行方式、证据前缀与既有漂移判定"}
