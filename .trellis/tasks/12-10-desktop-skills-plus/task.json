@@ -1,0 +1,45 @@
+{
+  "id": "desktop-skills-plus",
+  "name": "desktop-skills-plus",
+  "title": "技能体系升级",
+  "description": "",
+  "status": "completed",
+  "dev_type": null,
+  "scope": null,
+  "package": "flower-code-reviewer",
+  "priority": "P2",
+  "creator": "silentflower",
+  "assignee": "silentflower",
+  "createdAt": "2026-12-10",
+  "completedAt": "2026-12-10",
+  "closeout": {
+    "status": "closed",
+    "closedAt": "2026-12-10T16:36:22Z",
+    "blockers": []
+  },
+  "branch": null,
+  "base_branch": "main",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [],
+  "parent": "12-10-desktop-roadmap-s3",
+  "relatedFiles": [],
+  "notes": "",
+  "meta": {},
+  "progress": {
+    "updatedAt": "2026-12-11T00:00:00+08:00",
+    "completedSteps": [
+      "规划与 Brief 确认",
+      "实现：目录型技能、范围与迁移、skill 工具、「/」菜单、技能页表单与让 AI 帮我写、从 Claude Code 同步",
+      "Linux 全量与 Windows 实机验收（sk-candidate-3）",
+      "Check-All full 修复 CHK-001、CHK-002 并重检通过",
+      "Update-Spec written",
+      "业务提交与推送"
+    ],
+    "partialStep": null,
+    "nextStep": "路线图第三节第二组：多协议服务商",
+    "notes": "顺带修好漂移脚本 verify-ux-tier3-windows.mjs:379"
+  }
+}
