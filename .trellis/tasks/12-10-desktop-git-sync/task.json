@@ -1,0 +1,47 @@
+{
+  "id": "desktop-git-sync",
+  "name": "desktop-git-sync",
+  "title": "Git 拉取与推送",
+  "description": "",
+  "status": "completed",
+  "dev_type": null,
+  "scope": null,
+  "package": "flower-code-reviewer",
+  "priority": "P2",
+  "creator": "silentflower",
+  "assignee": "silentflower",
+  "createdAt": "2026-12-10",
+  "completedAt": "2026-12-10",
+  "closeout": {
+    "status": "closed",
+    "closedAt": "2026-12-10T09:31:19Z",
+    "blockers": []
+  },
+  "branch": null,
+  "base_branch": "main",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [],
+  "parent": "12-10-desktop-roadmap-s3",
+  "relatedFiles": [],
+  "notes": "",
+  "meta": {},
+  "progress": {
+    "updatedAt": "2026-12-10T09:31:19Z",
+    "completedSteps": [
+      "Git 层同步状态与拉取推送分支",
+      "Main 接口与推送确认",
+      "Git 页同步行与分支菜单",
+      "漂移脚本修复",
+      "Linux 与 Windows 验收",
+      "Check-All 修复与重检",
+      "Spec 更新",
+      "推送"
+    ],
+    "partialStep": null,
+    "nextStep": "用真实 https 远程试一次 Git 页登录与拉取；父任务下一项为自动化增强",
+    "notes": ""
+  }
+}
