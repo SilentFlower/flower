@@ -647,8 +647,9 @@
 #workspace-panel {
 	background: var(--canvas);
 }
-/* Git：工具条左侧为仓库切换、分支与领先落后；页顶提交框；每行一行完整路径，悬停出现暂存按钮。 */
-.button.git-repo {
+/* Git：工具条左侧为仓库切换、分支切换与变更数；页顶同步行与提交框；每行一行完整路径，悬停出现暂存按钮。 */
+.button.git-repo,
+.button.git-branch {
 	display: inline-flex;
 	flex: 0 1 auto;
 	align-items: center;
@@ -661,14 +662,19 @@
 	color: var(--muted);
 	font-size: var(--text-s);
 }
-.button.git-repo:disabled {
+.button.git-repo:disabled,
+.button.git-branch:disabled {
 	opacity: 1;
 	cursor: default;
 }
-.button.git-repo .icon {
+.button.git-repo .icon,
+.button.git-branch .icon {
 	flex: none;
 	width: 14px;
 	height: 14px;
+}
+.button.git-branch {
+	margin-inline-start: 0;
 }
 .button.git-repo strong {
 	min-width: 0;
@@ -678,17 +684,99 @@
 	text-overflow: ellipsis;
 }
 .git-branch-name {
-	flex: none;
-	max-width: 12em;
+	min-width: 0;
+	max-width: 14em;
 	overflow: hidden;
+	color: var(--ink);
 	text-overflow: ellipsis;
+	white-space: nowrap;
 }
-.git-sync,
 .git-total {
 	flex: none;
 }
-.git-sync {
+.git-sync-row {
+	display: grid;
+	gap: 4px;
+	padding: 6px 0 4px;
+}
+.git-sync-line {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 6px 10px;
+	min-height: 28px;
+	font-size: var(--text-s);
+}
+.git-sync-track {
+	display: inline-flex;
+	align-items: center;
+	gap: 5px;
+	min-width: 0;
+	color: var(--muted);
+}
+.git-sync-track > * {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.git-sync-track strong {
+	color: var(--ink);
+	font-weight: 600;
+}
+.git-sync-arrow {
+	flex: none;
+}
+.git-sync-counts {
+	flex: none;
 	color: var(--warn);
+}
+.git-sync-actions {
+	display: inline-flex;
+	gap: 6px;
+	margin-inline-start: auto;
+}
+.button.git-sync-action {
+	gap: 5px;
+	min-height: 26px;
+	padding: 0 10px;
+	font-size: var(--text-s);
+}
+.button.git-sync-action .icon {
+	width: 14px;
+	height: 14px;
+}
+.git-sync-row .feedback {
+	margin: 0;
+}
+.git-sync-note:empty {
+	display: none;
+}
+.git-sync-output summary {
+	color: var(--muted);
+	font-size: var(--text-s);
+	cursor: pointer;
+}
+.git-sync-output pre {
+	max-height: 220px;
+	margin: 4px 0 0;
+	padding: 8px 10px;
+	overflow: auto;
+	border-radius: var(--radius);
+	background: var(--wash);
+	font: var(--text-xs) / 1.6 var(--mono);
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+@container workspace-panel (max-width: 399px) {
+	.button.git-sync-action:has(.icon) {
+		width: 28px;
+		padding: 0;
+		justify-content: center;
+	}
+	.button.git-sync-action:has(.icon) span {
+		display: none;
+	}
 }
 .git-total::before {
 	content: "· ";
@@ -894,6 +982,78 @@
 }
 #git-repo-menu .button[aria-checked="true"] {
 	font-weight: 600;
+}
+#git-branch-menu {
+	width: min(320px, calc(100vw - 12px));
+	padding: 6px;
+}
+#git-branch-filter {
+	box-sizing: border-box;
+	width: 100%;
+	min-height: 30px;
+	padding: 0 9px;
+	border: 1px solid var(--line);
+	border-radius: var(--radius);
+	background: var(--surface);
+	color: var(--ink);
+	font: inherit;
+	font-size: var(--text-m);
+}
+#git-branch-filter:focus-visible {
+	outline: 2px solid var(--focus);
+	outline-offset: -1px;
+}
+.git-branch-note {
+	margin: 6px 4px 0;
+}
+.git-branch-note:empty {
+	display: none;
+}
+.git-branch-list {
+	max-height: min(360px, 60vh);
+	margin-top: 4px;
+	overflow-y: auto;
+}
+.git-branch-heading,
+.git-branch-more {
+	margin: 8px 8px 2px;
+	color: var(--muted);
+	font-size: var(--text-xs);
+}
+.git-branch-heading {
+	font-weight: 600;
+}
+#git-branch-menu .button.git-branch-option {
+	gap: 8px;
+	min-height: 34px;
+}
+#git-branch-menu .button.git-branch-option > .icon {
+	flex: none;
+	width: 15px;
+	height: 15px;
+	color: var(--muted);
+}
+.git-branch-label {
+	flex: 1;
+	display: grid;
+	min-width: 0;
+	line-height: 1.35;
+	text-align: start;
+}
+.git-branch-label > * {
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+.git-branch-label small {
+	color: var(--muted);
+	font-size: var(--text-xs);
+}
+#git-branch-menu .button[aria-checked="true"] {
+	font-weight: 600;
+}
+#git-branch-menu .button[aria-disabled="true"] {
+	opacity: 0.5;
+	cursor: not-allowed;
 }
 
 /* 面板停靠：左侧时交换面板与聊天区的网格列，窄窗抽屉从左缘展开。 */

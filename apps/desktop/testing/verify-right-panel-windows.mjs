@@ -488,8 +488,8 @@ try {
 	step("五、Git：状态文字、路径一行、悬停暂存、页顶提交、领先落后、Monaco 差异");
 	await tab("panel-git");
 	await page.locator(".git-row").first().waitFor();
-	assert.equal((await page.locator(".git-sync").innerText()).trim(), "领先 1 · 落后 1");
-	assert.match(await page.locator(".git-sync").getAttribute("title"), /origin\/main/);
+	assert.equal((await page.locator(".git-sync-counts").innerText()).trim(), "领先 1 · 落后 1");
+	assert.match(await page.locator(".git-sync-counts").getAttribute("title"), /origin\/main/);
 	const feedbackRow = page.locator('.git-row[title="交付/第二轮/客户反馈/汇总表.csv"]');
 	assert.equal(await feedbackRow.locator(".git-dir").innerText(), "交付/第二轮/客户反馈/");
 	assert.equal(await feedbackRow.locator(".git-name").innerText(), "汇总表.csv");

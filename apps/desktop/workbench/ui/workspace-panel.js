@@ -30,6 +30,7 @@
 			openLink: (url) => void host.openReplyLink(url).catch(() => {}),
 		});
 		const repoMenu = by("git-repo-menu");
+		const branchMenu = by("git-branch-menu");
 		window.flowerUI.softScroll(view);
 		const narrow = matchMedia("(max-width: 980px)");
 		const previewAdd = by("panel-reference");
@@ -54,6 +55,17 @@
 		const revealName = navigator.platform.startsWith("Mac") ? "在访达中显示" : "在资源管理器中显示";
 		// Git 页当前选中的仓库：工作区内的相对目录，"" 为工作区所在的仓库。
 		let gitRepo = "";
+		// 当前工作区是否有会话在运行，此时拉取与切换分支停用；由渲染层按 state 推送更新，不重读 Git 页。
+		let workspaceBusy = false;
+		const busyText = "Agent 正在这个工作区运行，结束后才能拉取或切换分支。";
+		const otherText = "另一个 Git 联网操作正在进行。";
+		// 当前仓库的同步状态（gitSync）与打开分支菜单时读取的分支清单。
+		let gitState;
+		let branches;
+		// 进行中的拉取或推送 { kind, key }，与完成后在 Git 页显示一次的结果 { key, text, error, output, terminal }。
+		let gitOperation;
+		let gitNotice;
+		const gitKey = () => `${selected?.id}\n${gitRepo}`;
 		let revision = 0;
 		let disposePreview;
 		let opener = toggle;
@@ -829,18 +841,14 @@
 		const gitLabels = { M: "修改", A: "新增", "?": "新增", D: "删除", T: "类型变化", U: "冲突" };
 		const repoKinds = { workspace: "工作区", submodule: "子模块", nested: "独立仓库" };
 
-		/** Git 页工具条左侧：仓库切换、分支与领先落后、变更数。 */
-		function gitLocation(result) {
+		/** Git 页工具条左侧：仓库切换、分支切换与变更数。 */
+		function gitLocation(result, sync) {
 			location.replaceChildren();
 			const list = repositories?.repositories ?? [];
 			const current = list.find((item) => item.path === gitRepo);
 			const picker = button("", () => {}, "quiet git-repo");
 			picker.id = "git-repo";
-			picker.append(
-				icon("git"),
-				element("strong", "", current?.name ?? selected.workspace),
-				element("span", "git-branch-name", result.branch),
-			);
+			picker.append(icon("git"), element("strong", "", current?.name ?? selected.workspace));
 			if (list.length > 1) {
 				picker.setAttribute("aria-haspopup", "menu");
 				picker.setAttribute("aria-expanded", "false");
@@ -848,19 +856,325 @@
 				picker.title = "切换仓库";
 				picker.addEventListener("click", () => openRepoMenu(picker));
 			} else picker.disabled = true;
-			location.append(picker);
-			if (result.upstream && (result.ahead || result.behind)) {
-				const sync = element(
-					"span",
-					"git-sync",
-					[result.ahead && `领先 ${result.ahead}`, result.behind && `落后 ${result.behind}`].filter(Boolean).join(" · "),
-				);
-				sync.title = `相对于上次拉取的 ${result.upstream}`;
-				location.append(sync);
+			const branch = button("", () => void openBranchMenu(branch), "quiet git-branch");
+			branch.id = "git-branch";
+			const detached = sync.head ? `分离于 ${sync.head.slice(0, 7)}` : "不在分支上";
+			branch.append(
+				icon("branch"),
+				element("span", "git-branch-name", sync.error ? result.branch : (sync.branch ?? detached)),
+			);
+			if (sync.error || gitOperation?.key === gitKey()) branch.disabled = true;
+			else {
+				branch.append(icon("chevron"));
+				branch.title = "切换分支";
+				branch.setAttribute("aria-haspopup", "menu");
+				branch.setAttribute("aria-expanded", "false");
 			}
-			location.append(element("span", "git-total", `${result.total} 项变更`));
+			location.append(picker, branch, element("span", "git-total", `${result.total} 项变更`));
 			location.title = "";
 		}
+
+		/** 拉取被停用的原因：Main 给出的仓库原因优先，其次是工作区里 Agent 正在运行。 */
+		function pullBlocked() {
+			return gitState?.blocked?.pull || (workspaceBusy ? busyText : "");
+		}
+
+		function switchBlocked() {
+			return gitState?.blocked?.switch || (workspaceBusy ? busyText : "") || (gitOperation ? otherText : "");
+		}
+
+		/**
+		 * Git 页同步行：分支与上游、领先落后、拉取与推送。停用时写明原因，进行中可取消，结果与失败说明显示一次。
+		 * @param {object} sync gitSync 的结果，读取失败时为 { error }
+		 * @param {string} key 会话与仓库
+		 * @returns {void}
+		 */
+		function renderSync(sync, key) {
+			const row = element("div", "git-sync-row");
+			row.id = "git-sync";
+			const line = element("div", "git-sync-line");
+			const track = element("span", "git-sync-track");
+			const actions = element("span", "git-sync-actions");
+			const note = element("p", "feedback git-sync-note");
+			note.id = "git-sync-note";
+			note.setAttribute("role", "status");
+			line.append(track);
+			row.append(line, note);
+			content.append(row);
+			if (sync.error) return feedback(note, sync.error, "error");
+			if (!sync.branch) track.textContent = "当前不在分支上";
+			else if (!sync.remotes) track.textContent = "这个仓库没有远程";
+			else {
+				track.append(element("strong", "", sync.branch));
+				if (sync.upstream) track.append(element("span", "git-sync-arrow", "→"), element("span", "", sync.upstream));
+				else track.append(element("span", "git-sync-none", "还没有上游"));
+				if (sync.upstream && (sync.ahead || sync.behind)) {
+					const counts = element(
+						"span",
+						"git-sync-counts",
+						[sync.ahead && `领先 ${sync.ahead}`, sync.behind && `落后 ${sync.behind}`].filter(Boolean).join(" · "),
+					);
+					counts.title = `相对于上次获取的 ${sync.upstream}`;
+					line.append(counts);
+				}
+				line.append(actions);
+				if (gitOperation?.key === key) markRunning(gitOperation.kind);
+				else {
+					if (sync.upstream) {
+						const pull = button("", () => void runSync("pull"), "secondary git-sync-action");
+						pull.id = "git-pull";
+						pull.append(icon("pull"), element("span", "", "拉取"));
+						actions.append(pull);
+					}
+					// 有多个远程、分支又没有上游时无法确定推送目标，只写原因。
+					if (sync.remote) {
+						const label = sync.upstream ? "推送" : `推送到 ${sync.remote}`;
+						const push = button("", () => void runSync("push"), "secondary git-sync-action");
+						push.id = "git-push";
+						push.append(icon("push"), element("span", "", label));
+						actions.append(push);
+					} else feedback(note, sync.blocked.push);
+					for (const control of actions.children) {
+						control.title = control.textContent;
+						control.setAttribute("aria-label", control.textContent);
+					}
+					syncControls();
+				}
+			}
+			if (gitNotice?.key !== key) return;
+			const { text, error, output, terminal } = gitNotice;
+			gitNotice = undefined;
+			const result = element("div", "git-sync-result");
+			const outcome = element("p", "feedback");
+			outcome.id = "git-sync-result";
+			outcome.setAttribute("role", error ? "alert" : "status");
+			feedback(outcome, text, error ? "error" : "neutral");
+			result.append(outcome);
+			if (terminal) {
+				const open = button("打开终端", () => by(tabs.terminal).click(), "quiet panel-status-action");
+				open.id = "git-sync-terminal";
+				outcome.append(" ", open);
+			}
+			if (output) {
+				const details = element("details", "git-sync-output");
+				details.append(element("summary", "", "Git 输出"), element("pre", "", output));
+				result.append(details);
+			}
+			row.append(result);
+		}
+
+		/** 按运行状态与仓库原因更新拉取、推送按钮与原因说明；分支菜单打开时一并刷新。 */
+		function syncControls() {
+			const pull = by("git-pull");
+			const push = by("git-push");
+			const note = by("git-sync-note");
+			if (note && (pull || push)) {
+				// 另一个仓库的拉取或推送还没结束（Main 同一时间只允许一个）。
+				const other = gitOperation ? otherText : "";
+				if (pull) pull.disabled = Boolean(other || pullBlocked());
+				if (push) push.disabled = Boolean(other || gitState?.blocked?.push);
+				// 同一原因（如 LFS）同时停用两项时只写一次。
+				const reasons = new Set([other, pull ? pullBlocked() : "", push ? gitState?.blocked?.push : ""].filter(Boolean));
+				feedback(note, [...reasons].join(" "));
+			}
+			if (branchMenu.matches(":popover-open")) renderBranches();
+		}
+
+		/** 进行中：按钮换成「取消」，提交、暂存与分支切换停用，直到操作结束后重读。 */
+		function markRunning(kind) {
+			const actions = content.querySelector(".git-sync-actions");
+			const cancel = button("取消", () => void host.gitCancel().catch(() => {}), "quiet git-sync-action");
+			cancel.id = "git-sync-cancel";
+			actions?.replaceChildren(cancel);
+			const note = by("git-sync-note");
+			if (note) feedback(note, kind === "pull" ? "正在拉取…" : "正在推送…");
+			for (const control of content.querySelectorAll("#git-commit, .git-stage")) control.disabled = true;
+			const branch = by("git-branch");
+			if (branch) branch.disabled = true;
+		}
+
+		/** 拉取或推送；结果记为一次性提示后重读 Git 页。推送在 Main 弹确认框，取消时只恢复按钮。 */
+		async function runSync(kind) {
+			if (gitOperation) return;
+			const key = gitKey();
+			const id = selected.id;
+			const repo = gitRepo;
+			gitOperation = { kind, key };
+			markRunning(kind);
+			let result;
+			try {
+				result = await (kind === "pull" ? host.gitPull(id, repo) : host.gitPush(id, repo));
+			} catch (error) {
+				result = { ok: false, message: message(error) };
+			}
+			gitOperation = undefined;
+			if (result) gitNotice = { key, ...describeSync(kind, result) };
+			if (gitKey() !== key || mode !== "git" || change) {
+				// 已切到别的仓库或会话：那里因本次操作停用的按钮与分支菜单恢复可用。
+				syncControls();
+				return;
+			}
+			if (result?.ok) repositories = undefined;
+			void load();
+		}
+
+		function describeSync(kind, result) {
+			if (!result.ok)
+				return {
+					text: result.message,
+					error: result.reason !== "cancelled",
+					output: result.output,
+					terminal: ["diverged", "dirty", "auth", "timeout"].includes(result.reason),
+				};
+			if (kind === "pull")
+				return {
+					text:
+						result.status === "current" ? "已是最新。" : `已拉取 ${result.commits} 个提交，更新了 ${result.files} 个文件。`,
+				};
+			const target = `${result.remote}/${result.destination.replace(/^refs\/heads\//, "")}`;
+			return {
+				text: result.setUpstream ? `已推送到 ${target}，并设为上游。` : `已推送 ${result.total} 个提交到 ${target}。`,
+			};
+		}
+
+		/** 打开分支菜单：先读取分支清单再弹出，免得弹出后高度变化。 */
+		async function openBranchMenu(trigger) {
+			if (branchMenu.matches(":popover-open")) return branchMenu.hidePopover();
+			const key = gitKey();
+			trigger.disabled = true;
+			try {
+				branches = await host.gitBranches(selected.id, gitRepo);
+			} catch (error) {
+				status(message(error), true);
+				return;
+			} finally {
+				trigger.disabled = false;
+			}
+			if (gitKey() !== key || !trigger.isConnected) return;
+			const filter = element("input");
+			filter.id = "git-branch-filter";
+			filter.type = "search";
+			filter.maxLength = 255;
+			filter.autocomplete = "off";
+			filter.spellcheck = false;
+			filter.placeholder = "筛选或新建分支";
+			filter.setAttribute("aria-label", "筛选或新建分支");
+			filter.setAttribute("aria-controls", "git-branch-list");
+			const note = element("p", "feedback git-branch-note");
+			note.id = "git-branch-note";
+			note.setAttribute("role", "status");
+			const list = element("div", "git-branch-list");
+			list.id = "git-branch-list";
+			list.setAttribute("role", "menu");
+			list.setAttribute("aria-label", "分支");
+			list.addEventListener("keydown", menus.menuNavigation);
+			window.flowerUI.softScroll(list);
+			filter.addEventListener("input", renderBranches);
+			filter.addEventListener("keydown", (event) => {
+				if (event.key === "ArrowDown") {
+					event.preventDefault();
+					list.querySelector("button")?.focus();
+				} else if (event.key === "Enter" && !event.isComposing && filter.value.trim()) {
+					event.preventDefault();
+					// 完全同名的分支优先，其次是第一项（新建或第一个包含匹配）。
+					(list.querySelector("[data-exact]") ?? list.querySelector("button"))?.click();
+				}
+			});
+			branchMenu.replaceChildren(filter, note, list);
+			branchMenu.trigger = trigger;
+			renderBranches();
+			menus.showMenu(branchMenu, trigger);
+			filter.focus();
+		}
+
+		/** 按筛选文字列出本地与远程分支，每组最多 50 个；没有同名分支时第一项是新建。 */
+		function renderBranches() {
+			const filter = by("git-branch-filter");
+			const list = by("git-branch-list");
+			const note = by("git-branch-note");
+			if (!filter || !branches) return;
+			const text = filter.value.trim();
+			const lower = text.toLowerCase();
+			const blocked = switchBlocked();
+			if (!note.dataset.busy) feedback(note, blocked);
+			const item = (kind, name, label, detail, checked) => {
+				const choice = button("", () => void chooseBranch(kind, name), "quiet git-branch-option");
+				choice.setAttribute("role", kind === "create" ? "menuitem" : "menuitemradio");
+				if (kind !== "create") choice.setAttribute("aria-checked", String(checked));
+				choice.dataset.kind = kind;
+				choice.dataset.name = name;
+				if (blocked && !checked) choice.setAttribute("aria-disabled", "true");
+				const title = element("span", "git-branch-label");
+				title.append(element("span", "", label));
+				if (detail) title.append(element("small", "", detail));
+				choice.append(icon(kind === "create" ? "plus" : "branch"), title);
+				if (checked) choice.append(icon("check"));
+				return choice;
+			};
+			const groups = [];
+			// 本地名、远程完整名（origin/x）或远程短名（x）与输入完全相同即为同名，排在组首，Enter 选它，也不再提供新建。
+			const exact = (kind, entry) => entry.name === text || (kind === "remote" && entry.branch === text);
+			const exists =
+				branches.local.some((entry) => exact("local", entry)) || branches.remote.some((entry) => exact("remote", entry));
+			if (text && !exists) groups.push(item("create", text, `新建分支 ${text}`, "从当前位置新建并切换"));
+			for (const [kind, title, entries] of [
+				["local", "本地分支", branches.local],
+				["remote", "远程分支", branches.remote],
+			]) {
+				const matched = entries
+					.filter(({ name }) => name.toLowerCase().includes(lower))
+					.sort((left, right) => Number(exact(kind, right)) - Number(exact(kind, left)));
+				if (!matched.length) continue;
+				const group = element("div", "git-branch-group");
+				group.setAttribute("role", "group");
+				group.setAttribute("aria-label", title);
+				const heading = element("p", "git-branch-heading", title);
+				heading.setAttribute("aria-hidden", "true");
+				group.append(heading);
+				for (const entry of matched.slice(0, 50)) {
+					const choice = item(
+						kind,
+						entry.name,
+						entry.name,
+						kind === "local" ? entry.upstream : "在本地建同名分支并跟踪它",
+						kind === "local" && entry.name === branches.current,
+					);
+					if (text && exact(kind, entry)) choice.dataset.exact = "";
+					group.append(choice);
+				}
+				if (matched.length > 50)
+					group.append(element("p", "git-branch-more", `还有 ${matched.length - 50} 个，输入名称筛选`));
+				groups.push(group);
+			}
+			if (!groups.length) groups.push(element("p", "git-branch-more", "没有匹配的分支"));
+			list.replaceChildren(...groups);
+		}
+
+		/** 切换或新建分支。Agent 运行中、LFS 或正在合并时 Main 也会拒绝，这里只做提示。 */
+		async function chooseBranch(kind, name) {
+			const note = by("git-branch-note");
+			if (kind === "local" && name === branches?.current) return branchMenu.hidePopover();
+			if (switchBlocked() || note.dataset.busy) return;
+			const key = gitKey();
+			note.dataset.busy = "true";
+			feedback(note, kind === "create" ? "正在新建分支…" : "正在切换分支…");
+			try {
+				const done = await host.gitSwitch(selected.id, { kind, name }, gitRepo);
+				if (gitKey() !== key) return;
+				branchMenu.hidePopover();
+				repositories = undefined;
+				change = undefined;
+				gitNotice = { key, text: `已切换到 ${done.branch}。` };
+				void load();
+			} catch (error) {
+				feedback(note, message(error), "error");
+			} finally {
+				delete note.dataset.busy;
+			}
+		}
+		branchMenu.addEventListener("toggle", () =>
+			branchMenu.trigger?.setAttribute("aria-expanded", String(branchMenu.matches(":popover-open"))),
+		);
 
 		function openRepoMenu(trigger) {
 			if (repoMenu.matches(":popover-open")) return repoMenu.hidePopover();
@@ -942,13 +1256,19 @@
 			// 工作区本身不在仓库中时，直接显示下面的第一个仓库。
 			if (!gitRepo && !repositories.repositories.some((item) => item.path === "") && repositories.repositories.length)
 				gitRepo = repositories.repositories[0].path;
-			const result = await host.gitChanges(selected.id, gitRepo);
+			const [result, sync] = await Promise.all([
+				host.gitChanges(selected.id, gitRepo),
+				host.gitSync(selected.id, gitRepo).catch((error) => ({ error: message(error) })),
+			]);
 			if (stamp !== revision) return;
 			if (!result.repository) return status("当前工作区不在 Git 仓库中。");
 			status();
-			gitLocation(result);
+			gitState = sync.error ? undefined : sync;
+			gitLocation(result, sync);
 			const staged = result.entries.filter((entry) => entry.group === "staged");
-			const key = `${selected.id}\n${gitRepo}`;
+			const key = gitKey();
+			const locked = gitOperation?.key === key;
+			renderSync(sync, key);
 			// 页顶提交框：Ctrl+Enter 提交，Main 仍弹系统确认框。
 			const box = element("div", "git-commit");
 			const draft = element("textarea");
@@ -968,14 +1288,14 @@
 			note.setAttribute("role", "status");
 			const commit = button("提交", () => void submit(), "primary");
 			commit.id = "git-commit";
-			commit.disabled = !staged.length;
+			commit.disabled = !staged.length || locked;
 			const row = element("div", "git-commit-row");
 			row.append(note, commit);
 			box.append(draft, row);
 			content.append(box);
 			async function submit() {
 				const text = draft.value.trim();
-				if (!staged.length || commit.disabled) return;
+				if (!staged.length || commit.disabled || gitOperation) return;
 				if (!text) {
 					feedback(note, "写一句提交说明。", "error");
 					return draft.focus();
@@ -992,7 +1312,7 @@
 				} catch (error) {
 					if (stamp === revision) feedback(note, message(error), "error");
 				} finally {
-					if (stamp === revision) commit.disabled = false;
+					if (stamp === revision) commit.disabled = Boolean(gitOperation);
 				}
 			}
 			draft.addEventListener("keydown", (event) => {
@@ -1031,7 +1351,7 @@
 					const write = button(
 						"",
 						async () => {
-							if (stamp !== revision) return;
+							if (stamp !== revision || gitOperation) return;
 							write.disabled = true;
 							try {
 								await host.gitStage(selected.id, entry.path, action, gitRepo);
@@ -1045,6 +1365,7 @@
 						"icon-button git-stage",
 					);
 					write.append(icon(group === "staged" ? "minus" : "plus"));
+					write.disabled = locked;
 					write.title = name;
 					write.setAttribute("aria-label", `${name}：${entry.path}`);
 					const item = element("div", "git-operation-row");
@@ -1567,6 +1888,16 @@
 			},
 			/** 刷新可见的任务面板。@returns 无 */
 			refreshTasks: tasks.refresh,
+			/**
+			 * 当前工作区是否有会话在运行。只更新 Git 页拉取与切换分支的停用状态，不重读页面，正在写的提交说明不受影响。
+			 * @param {boolean} value 是否有会话在排队、运行或压缩
+			 * @returns {void}
+			 */
+			setWorkspaceBusy(value) {
+				if (workspaceBusy === value) return;
+				workspaceBusy = value;
+				syncControls();
+			},
 			/** 处理主进程的当前工具事件。@param event 宿主事件 @returns 无 */
 			receiveNative: native.receive,
 			/** 绑定当前会话并清除上一会话的目录和预览。@param {object} next 当前选中会话 @param {boolean} initialized 工作台就绪状态 @returns {void} */
@@ -1593,6 +1924,9 @@
 				change = undefined;
 				gitRepo = "";
 				repositories = undefined;
+				gitState = undefined;
+				branches = undefined;
+				if (branchMenu.matches(":popover-open")) branchMenu.hidePopover();
 				commitDrafts.clear();
 				attachment = undefined;
 				choices = undefined;

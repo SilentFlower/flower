@@ -109,10 +109,16 @@ import {
 } from "./workspace.mjs";
 import {
 	commitGitChanges,
+	gitBranches,
 	gitChanges,
 	gitCommitPreview,
 	gitDifference,
+	gitPushPreview,
 	gitRepositories,
+	gitSync,
+	pullGit,
+	pushGit,
+	switchGitBranch,
 	trackedFiles,
 	updateGitStage,
 } from "./workspace-git.mjs";
@@ -221,6 +227,9 @@ export function launchWorkbench() {
 	const draftAssetIntents = new Set();
 	const firstSends = new Map();
 	let workspaceSelection = new AbortController();
+	// 进行中的 Git 联网操作（拉取或推送）的取消控制器；同一时间只有一个。
+	let gitNetwork;
+	const gitBusyText = "Agent 正在这个工作区运行，结束后才能拉取或切换分支。";
 	let settings;
 	let model;
 	let reasoning;
@@ -831,6 +840,31 @@ export function launchWorkbench() {
 		}
 	}
 
+	/**
+	 * 运行一次 Git 联网操作（拉取或推送）。同一时间只允许一个，可由 git-cancel 取消。
+	 * 不接工作区选择的取消信号：切换会话不会中断推送，渲染层按版本号丢弃旧结果。
+	 * @param {string} id 当前会话 ID
+	 * @param {(workspace: object, signal: AbortSignal) => Promise<unknown>} action 联网操作
+	 * @returns {Promise<unknown>} 操作结果
+	 */
+	async function gitNetworkRun(id, action) {
+		requireWritableWorkbench();
+		if (id !== workbench.selected) throw new Error("只能操作当前会话的工作区。");
+		if (gitNetwork) throw new Error("另一个 Git 联网操作正在进行。");
+		const { workspace } = drafts.get(id) ?? findSession(id);
+		const controller = new AbortController();
+		gitNetwork = controller;
+		try {
+			return await action(workspace, controller.signal);
+		} catch (error) {
+			// 取消可能落在联网之前的仓库检查或确认框期间，统一按已取消返回。
+			if (controller.signal.aborted) return { ok: false, reason: "cancelled", message: "已取消。", output: "" };
+			throw error;
+		} finally {
+			if (gitNetwork === controller) gitNetwork = undefined;
+		}
+	}
+
 	function requireWritableWorkbench() {
 		if (workbenchError) throw new Error(workbenchError);
 		if (updateRestarting) throw new Error("应用正在为更新重启。");
@@ -880,6 +914,18 @@ export function launchWorkbench() {
 	 */
 	function subagentsBusy(id) {
 		return [...activeRequests.values()].some(({ parent }) => parent === id);
+	}
+
+	/**
+	 * 工作区里是否有会话（含侧边追问与子代理）在排队、运行或压缩。拉取与切换分支会改写工作区文件，此时停用。
+	 * 与渲染层按 state 推送算出的停用状态一致。
+	 * @param {string} workspaceId 工作区 ID
+	 * @returns {boolean} 是否有未结束的任务
+	 */
+	function workspaceBusy(workspaceId) {
+		return [...workbench.sessions, ...workbench.sideChats].some(
+			(owner) => owner.workspace.id === workspaceId && (sessionBusy(owner.id) || subagentsBusy(owner.id)),
+		);
 	}
 
 	function isCurrentRun({ session, child, requestId, runId }) {
@@ -2297,6 +2343,63 @@ export function launchWorkbench() {
 				commitGitChanges(workspace, message.trim(), preview, current, repo),
 			);
 		});
+	});
+	handle("git-sync", (id, repo = "") =>
+		readSelectedWorkspace(id, (workspace, signal) => gitSync(workspace, signal, repo)),
+	);
+	handle("git-branches", (id, repo = "") =>
+		readSelectedWorkspace(id, (workspace, signal) => gitBranches(workspace, signal, repo)),
+	);
+	handle("git-switch", (id, target, repo = "") =>
+		serializeTaskChange(() => {
+			requireWritableWorkbench();
+			if (gitNetwork) throw new Error("另一个 Git 联网操作正在进行。");
+			return readSelectedWorkspace(id, (workspace, signal) => {
+				if (workspaceBusy(workspace.id)) throw new Error(gitBusyText);
+				return switchGitBranch(workspace, target, signal, repo);
+			});
+		}),
+	);
+	handle("git-pull", (id, repo = "") =>
+		gitNetworkRun(id, (workspace, signal) => {
+			if (workspaceBusy(workspace.id)) throw new Error(gitBusyText);
+			// 获取可能要几分钟，快进前再核对一次，期间开始运行的 Agent 不会看到文件被替换。
+			return pullGit(workspace, signal, repo, {
+				ready: () => {
+					if (workspaceBusy(workspace.id)) throw new Error(gitBusyText);
+				},
+			});
+		}),
+	);
+	handle("git-push", (id, repo = "") =>
+		gitNetworkRun(id, async (workspace, signal) => {
+			const plan = await gitPushPreview(workspace, signal, repo);
+			const target = plan.destination.replace(/^refs\/heads\//, "");
+			const { response } = await dialog.showMessageBox(window, {
+				type: "question",
+				buttons: ["推送", "取消"],
+				defaultId: 1,
+				cancelId: 1,
+				noLink: true,
+				message: plan.total
+					? `将 ${plan.total} 个提交推送到 ${plan.remote}/${target}${plan.setUpstream ? "，并设为上游" : ""}`
+					: `将 ${plan.branch} 推送到 ${plan.remote}/${target}，并设为上游`,
+				detail: [
+					`仓库：${repo || workspace.name}`,
+					`远程：${plan.url}`,
+					...(plan.subjects.length ? ["", ...plan.subjects] : []),
+					...(plan.total > plan.subjects.length ? [`还有 ${plan.total - plan.subjects.length} 个提交`] : []),
+					...(plan.hook ? ["", `不会运行仓库的推送前检查（${plan.hook}）。`] : []),
+				].join("\n"),
+			});
+			if (response !== 0) return undefined;
+			signal.throwIfAborted();
+			return pushGit(workspace, plan, signal, repo);
+		}),
+	);
+	handle("git-cancel", () => {
+		gitNetwork?.abort();
+		return Boolean(gitNetwork);
 	});
 	for (const [channel, method] of [
 		["terminal-open", "terminalOpen"],

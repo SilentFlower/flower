@@ -1028,6 +1028,23 @@ function openFilters(open) {
 }
 
 /** 切换会话排序方式并同步排序按钮。@param {"activity" | "created"} sort 排序方式 @returns {void} */
+/**
+ * 工作区里是否有会话（含子代理与侧边追问）在排队或运行。与 Main 的 workspaceBusy 一致，用于停用 Git 页的拉取与切换分支。
+ * @param {object} next state 推送
+ * @param {string} [space] 工作区 ID
+ * @returns {boolean} 是否有未结束的任务
+ */
+function workspaceBusy(next, space) {
+	if (!space) return false;
+	const running = ({ busy, indicator }) => busy || indicator === "running" || indicator === "approval";
+	return (
+		next.sessions.some((item) => item.workspaceId === space && running(item)) ||
+		next.sideChats.some(
+			({ parent, busy }) => busy && next.sessions.find(({ id }) => id === parent)?.workspaceId === space,
+		)
+	);
+}
+
 function setSessionSort(sort) {
 	sessionSort = sort;
 	const sortButton = by("sessions-sort");
@@ -1539,6 +1556,7 @@ function update(next) {
 	renderSessions();
 	const selected = next.draft ?? next.sessions.find(({ id }) => id === session);
 	workspacePanel.setSession(selected, next.ready);
+	workspacePanel.setWorkspaceBusy(workspaceBusy(next, selected?.workspaceId));
 	workspacePanel.refreshTasks();
 	automationSettings.sync(next);
 	toolSettings.sync(next);
