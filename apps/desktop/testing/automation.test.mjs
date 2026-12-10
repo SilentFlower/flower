@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -140,6 +140,180 @@ test("空转收尾时同时扫描和手动入队，无须下一轮定时器即�
 	automation.close();
 });
 
+/** 注入时钟的账本；launch 记录派发，失败时抛出 launchError。 */
+function ledger(directory, extra = {}) {
+	const state = { now: +new Date(2026, 11, 9, 9, 0, 10), launched: [], settled: [], launchError: undefined };
+	const automation = createAutomation({
+		path: join(directory, "automation.json"),
+		clock: () => state.now,
+		workspace() {},
+		available: () => true,
+		async launch(run) {
+			if (state.launchError) throw new Error(state.launchError);
+			state.launched.push(run);
+			return { requestId: `request-${state.launched.length}` };
+		},
+		async abort() {},
+		async recover() {},
+		changed() {},
+		settled: (run) => state.settled.push(run),
+		...extra,
+	});
+	return { automation, state };
+}
+
+test("间隔与 Cron 计划按对齐时刻派发，视图带下次执行时刻，预览与保存用同一套校验", async (t) => {
+	const directory = await mkdtemp(join(tmpdir(), "flower-automation-clock-"));
+	t.after(() => rm(directory, { recursive: true, force: true }));
+	const { automation, state } = ledger(directory);
+	const every = await automation.savePlan(undefined, { ...plan, frequency: "interval", every: 45, time: undefined });
+	const weekdays = await automation.savePlan(undefined, {
+		...plan,
+		title: "工作日半点",
+		frequency: "cron",
+		cron: " */30  9-18 * * 1-5 ",
+	});
+	const view = await automation.view();
+	const saved = view.plans.find(({ id }) => id === weekdays);
+	assert.equal(saved.cron, "*/30 9-18 * * 1-5");
+	assert.equal(saved.time, undefined);
+	// 12 月 9 日周三 9:00:10，下一次是 9:30；间隔 45 分钟的下一次是 9:45。
+	assert.equal(saved.next, +new Date(2026, 11, 9, 9, 30));
+	assert.equal(view.plans.find(({ id }) => id === every).next, +new Date(2026, 11, 9, 9, 45));
+	// 保存时刻的最近到期已记为游标，不会立即补跑 9:00。
+	await automation.tick();
+	assert.equal(state.launched.length, 0);
+	state.now = +new Date(2026, 11, 9, 9, 30, 20);
+	await automation.tick();
+	assert.deepEqual(
+		state.launched.map(({ plan }) => plan),
+		[weekdays],
+	);
+	state.now = +new Date(2026, 11, 9, 9, 45, 5);
+	await automation.tick();
+	assert.deepEqual(
+		state.launched.map(({ plan }) => plan),
+		[weekdays, every],
+	);
+	await automation.enable(weekdays, false);
+	assert.equal((await automation.view()).plans.find(({ id }) => id === weekdays).next, null);
+	assert.deepEqual(automation.preview({ frequency: "interval", every: 720 }), [
+		+new Date(2026, 11, 9, 12),
+		+new Date(2026, 11, 10, 0),
+		+new Date(2026, 11, 10, 12),
+	]);
+	assert.throws(() => automation.preview({ frequency: "cron", cron: "* * * * *" }), /两次执行至少间隔 5 分钟/);
+	await assert.rejects(
+		automation.savePlan(undefined, { ...plan, frequency: "cron", cron: "0 0 31 2 *" }),
+		/5 年内不会执行/,
+	);
+	await assert.rejects(
+		automation.savePlan(undefined, { ...plan, notify: { channel: "c", when: "sometimes" } }),
+		/请选择有效的推送方式/,
+	);
+	automation.close();
+});
+
+test("执行记录按计划各保留 50 条已结束的，未结束的保留，旧格式计划照常派发", async (t) => {
+	const directory = await mkdtemp(join(tmpdir(), "flower-automation-keep-"));
+	t.after(() => rm(directory, { recursive: true, force: true }));
+	const path = join(directory, "automation.json");
+	const run = (id, owner, status) => ({
+		id,
+		plan: owner,
+		workspaceId: "a",
+		title: owner,
+		prompt: "x",
+		writeMode: "read",
+		at: 1,
+		trigger: "manual",
+		status,
+	});
+	const runs = [];
+	for (let index = 0; index < 60; index++) runs.push(run(`busy-${index}`, "busy", "succeeded"));
+	for (let index = 0; index < 60; index++) runs.push(run(`calm-${index}`, "calm", "failed"));
+	// 启动时在途的记录补记为已中断，按已结束计数。
+	runs.splice(3, 0, run("pending", "busy", "queued"));
+	// 旧版本保存的每天计划：没有 next、notify 等新字段。
+	const old = { ...plan, id: "calm", enabled: true, cursor: +new Date(2026, 11, 8, 12, 1) };
+	await writeFile(path, JSON.stringify({ plans: [old], runs }));
+	const { automation, state } = ledger(directory, { available: () => false });
+	// 先在到期前加载，启动补算不会把 12:01 记为已错过。
+	state.now = +new Date(2026, 11, 9, 12, 0, 50);
+	await automation.load();
+	state.now += 30_000;
+	await automation.tick();
+	const saved = JSON.parse(await readFile(path, "utf8")).runs;
+	const kept = (owner) => saved.filter((entry) => entry.plan === owner && entry.status !== "queued").map(({ id }) => id);
+	assert.deepEqual(
+		kept("busy"),
+		Array.from({ length: 50 }, (_, index) => `busy-${index + 10}`),
+	);
+	assert.equal(kept("calm").length, 50);
+	assert.equal(kept("calm")[0], "calm-10");
+	assert.equal(
+		saved.some(({ id }) => id === "pending"),
+		false,
+	);
+	// 旧计划 12:01 到期排进队列；未结束的记录不计入 50 条，calm 仍保留 50 条已结束的。
+	assert.equal(saved.at(-1).plan, "calm");
+	assert.equal(saved.at(-1).status, "queued");
+	assert.equal(saved.filter(({ plan: owner }) => owner === "calm").length, 51);
+	assert.equal(state.settled.length, 0);
+	automation.close();
+});
+
+test("运行结束、启动失败与取消排队各回调一次，启动补记不回调；推送结果与运行中判断", async (t) => {
+	const directory = await mkdtemp(join(tmpdir(), "flower-automation-settled-"));
+	t.after(() => rm(directory, { recursive: true, force: true }));
+	const notify = { channel: "team", when: "failure" };
+	let ready = true;
+	const { automation, state } = ledger(directory, { available: () => ready });
+	const id = await automation.savePlan(undefined, { ...plan, notify });
+	assert.deepEqual((await automation.view()).plans[0].notify, notify);
+	const first = await automation.runNow(id);
+	await until(async () => (await automation.view()).runs[0].status === "running");
+	assert.equal(automation.running(first), true);
+	assert.equal(automation.running("missing"), false);
+	await automation.finish(first, "succeeded", "完成", "request-1");
+	await automation.finish(first, "failed", "重复", "request-1");
+	assert.equal(automation.running(first), false);
+	assert.deepEqual(
+		state.settled.map(({ id: key, status, notify: setting }) => [key, status, setting]),
+		[[first, "succeeded", notify]],
+	);
+	await automation.notePush(first, { ok: false, message: "推送渠道已删除。", at: 5 });
+	const noted = (await automation.view()).runs.find(({ id: key }) => key === first);
+	assert.deepEqual([noted.status, noted.push], ["succeeded", { ok: false, message: "推送渠道已删除。", at: 5 }]);
+	assert.equal(state.settled.length, 1);
+
+	state.launchError = "工作区已移除";
+	const broken = await automation.runNow(id);
+	await until(async () => (await automation.view()).runs[0].status === "failed");
+	assert.deepEqual(state.settled.at(-1).id, broken);
+	assert.equal(state.settled.at(-1).result, "工作区已移除");
+
+	ready = false;
+	const waiting = await automation.runNow(id);
+	await automation.cancel(waiting);
+	assert.deepEqual(
+		state.settled.map(({ status }) => status),
+		["succeeded", "failed", "cancelled"],
+	);
+
+	// 留一条运行中的记录，重启时补记为已中断，不回调。
+	ready = true;
+	state.launchError = undefined;
+	const hanging = await automation.runNow(id);
+	await until(async () => (await automation.view()).runs[0].status === "running");
+	automation.close();
+	const reopened = ledger(directory);
+	await reopened.automation.load();
+	assert.equal((await reopened.automation.view()).runs.find(({ id: key }) => key === hanging).status, "interrupted");
+	assert.deepEqual(reopened.state.settled, []);
+	reopened.automation.close();
+});
+
 test("任务摘要只显示同一授权工作区，未恢复的在途状态有明确结果", () => {
 	const snapshot = {
 		requests: [
@@ -235,6 +409,13 @@ test("自动化通过真实宿主与 pi 执行，后台记录关联会话，重�
 	const planId = await desktop.api.saveAutomation(undefined, { ...plan, workspaceId, title: "系统检查" });
 	const run = await desktop.api.runAutomation(planId);
 	await desktop.event((event) => event.type === "terminal" && event.sessionId === run);
+	// 成功的运行自动归档，右栏不列已归档会话；取消归档后在右栏可见。
+	await until(async () => (await desktop.api.state()).sessions.find(({ id }) => id === run)?.archived);
+	assert.equal(
+		(await desktop.api.backgroundTasks()).some(({ id }) => id === run),
+		false,
+	);
+	await desktop.api.manageSidebar("session", run, "archive", false);
 	const task = await until(async () =>
 		(await desktop.api.backgroundTasks()).find(({ id, status }) => id === run && status === "succeeded"),
 	);

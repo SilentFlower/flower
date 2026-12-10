@@ -74,12 +74,18 @@ try {
 		const state = await page.evaluate(() => window.flower.automationState());
 		return state.runs.find(({ trigger, status }) => trigger === "scheduled" && status === "succeeded");
 	});
+	// 成功的运行自动归档，不进侧栏，从「最近执行」打开会话。
+	await waitFor(() =>
+		page.evaluate(
+			async (id) => (await window.flower.state()).sessions.find((entry) => entry.id === id)?.archived,
+			run.id,
+		),
+	);
 	const row = page.locator(`[data-run="${run.id}"]`);
-	await row.getByRole("button", { name: "查看任务" }).click();
-	await page.locator("#background-tasks").getByText("合成定时任务已完成。费用口径通过。").waitFor();
-	await page.screenshot({ path: join(output, "后台执行结果.png") });
-	await page.locator("#background-tasks").getByRole("button", { name: "核对本周费用" }).click();
+	await row.hover();
+	await row.getByRole("button", { name: "打开会话" }).click();
 	await waitFor(() => page.evaluate(async (id) => (await window.flower.state()).selected === id, run.id));
+	await page.screenshot({ path: join(output, "后台执行结果.png") });
 	await page.locator("#timeline").getByText("合成定时任务已完成。费用口径通过。").waitFor();
 	await app.close();
 	const reopened = await open();
@@ -88,12 +94,18 @@ try {
 			schedule: await window.flower.automationState(),
 			history: await window.flower.history(id),
 			tasks: await window.flower.backgroundTasks(),
+			archived: (await window.flower.state()).sessions.find((entry) => entry.id === id)?.archived,
 		}),
 		run.id,
 	);
 	assert.equal(proof.schedule.runs.filter(({ trigger }) => trigger === "scheduled").length, 1);
 	assert.equal(proof.history[0].text, "合成定时任务已完成。费用口径通过。");
-	assert(proof.tasks.some(({ id, status }) => id === run.id && status === "succeeded"));
+	// 已归档会话不在右栏任务中，重启后仍是归档状态。
+	assert.equal(
+		proof.tasks.some(({ id }) => id === run.id),
+		false,
+	);
+	assert.equal(proof.archived, true);
 	const saved = JSON.parse(await readFile(join(store, "automation.json"), "utf8"));
 	assert.equal(saved.runs[0].id, run.id);
 	await writeFile(

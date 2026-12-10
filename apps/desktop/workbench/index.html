@@ -24,6 +24,7 @@
 	<link rel="stylesheet" href="./ui/management.css">
 	<link rel="stylesheet" href="./ui/tool-settings.css">
 	<link rel="stylesheet" href="./ui/usage.css">
+	<link rel="stylesheet" href="./ui/notify-settings.css">
 	<script src="./ui/foundation.js" defer></script>
 	<script src="./ui/toast.js" defer></script>
 	<script src="../node_modules/marked/lib/marked.umd.js" defer></script>
@@ -43,6 +44,7 @@
 	<script src="./ui/diagnostics.js" defer></script>
 	<script src="./ui/usage-format.js" defer></script>
 	<script src="./ui/usage.js" defer></script>
+	<script src="./ui/notify-settings.js" defer></script>
 	<script src="./ui/workspace-panel.js" defer></script>
 	<script src="./ui/image-viewer.js" defer></script>
 	<script src="./ui/attachments.js" defer></script>
@@ -77,6 +79,7 @@
 		<symbol id="icon-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
 		<symbol id="icon-folder" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z"/></symbol>
 		<symbol id="icon-up" viewBox="0 0 24 24"><path d="M12 19V5m-6 6 6-6 6 6"/></symbol>
+		<symbol id="icon-send" viewBox="0 0 24 24"><path d="M20.5 3.5 3.5 10.6l6.8 3.1 3.1 6.8z"/><path d="m10.3 13.7 4.6-4.6"/></symbol>
 		<symbol id="icon-settings" viewBox="0 0 24 24"><path d="m9 3-.6 2.1-2 .9-2-.5-1.5 2.6 1.5 1.6v2.6l-1.5 1.6 1.5 2.6 2-.5 2 .9L9 19h3l.6-2.1 2-.9 2 .5 1.5-2.6-1.5-1.6v-2.6L18.1 8l-1.5-2.6-2 .5-2-.9L12 3z" transform="translate(1.5 1)"/><circle cx="12" cy="12" r="2.7"/></symbol>
 		<symbol id="icon-chevron" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
 		<symbol id="effort-petal" viewBox="0 0 18 18">
@@ -199,6 +202,7 @@
 				<button type="button" class="button" title="全局指令" data-setting="instructions" id="settings-instructions" aria-controls="instructions-dialog"><svg class="icon" aria-hidden="true"><use href="#icon-checklist"/></svg><span>全局指令</span></button>
 				<button type="button" class="button" title="MCP" data-setting="mcp" id="settings-mcp" aria-controls="mcp-settings"><svg class="icon" aria-hidden="true"><use href="#icon-tool"/></svg><span>MCP</span></button>
 				<button type="button" class="button" title="权限规则" data-setting="permissions" id="settings-permissions" aria-controls="permission-settings"><svg class="icon" aria-hidden="true"><use href="#icon-shield"/></svg><span>权限规则</span></button>
+				<button type="button" class="button" title="推送渠道" data-setting="notify" id="settings-notify" aria-controls="notify-settings"><svg class="icon" aria-hidden="true"><use href="#icon-send"/></svg><span>推送渠道</span></button>
 				<hr>
 				<button type="button" class="button" title="应用更新" data-setting="update" id="settings-update" aria-controls="desktop-update"><svg class="icon" aria-hidden="true"><use href="#icon-up"/></svg><span>应用更新</span></button>
 				<button type="button" class="button" title="诊断" data-setting="diagnostics" id="settings-diagnostics" aria-controls="diagnostics-settings"><svg class="icon" aria-hidden="true"><use href="#icon-report"/></svg><span>诊断</span></button>
@@ -611,6 +615,43 @@
 								<div id="permission-list"></div>
 							</div>
 						</section>
+						<section class="management-pane" id="notify-settings" hidden aria-labelledby="notify-title">
+							<nav class="management-crumbs" id="notify-crumbs" aria-label="位置" hidden></nav>
+							<header class="management-heading">
+								<div><h2 id="notify-title" tabindex="-1">推送渠道</h2><p id="notify-intro">自动化计划结束后，把结果发到企业微信或飞书群。地址加密保存在本机。</p></div>
+								<div class="management-actions" id="notify-actions"><button class="button primary" id="notify-add" type="button"><svg class="icon" aria-hidden="true"><use href="#icon-plus"/></svg>添加渠道</button></div>
+							</header>
+							<div class="settings-scroll">
+								<p class="feedback" id="notify-status" role="status"></p>
+								<div id="notify-list"></div>
+								<form class="notify-form" id="notify-form" hidden aria-labelledby="notify-title">
+									<label class="settings-field" for="notify-name">名称<input id="notify-name" maxlength="40" autocomplete="off" required></label>
+									<div class="settings-rows">
+										<div class="settings-row">
+											<div class="settings-row-label"><span class="settings-row-name" id="notify-type-title">类型</span></div>
+											<div class="settings-row-control">
+												<div class="settings-segmented" id="notify-type" role="radiogroup" aria-labelledby="notify-type-title">
+													<label><input type="radio" name="notify-type" value="wecom" checked><span>企业微信</span></label>
+													<label><input type="radio" name="notify-type" value="feishu"><span>飞书</span></label>
+												</div>
+											</div>
+										</div>
+									</div>
+									<div class="automation-line">
+										<label class="settings-field" for="notify-url">Webhook 地址<input id="notify-url" type="password" autocomplete="off" spellcheck="false"></label>
+										<button type="button" id="notify-url-show" class="button secondary" aria-pressed="false">显示</button>
+									</div>
+									<label class="settings-field" for="notify-secret" id="notify-secret-field">签名密钥（可选）<input id="notify-secret" type="password" autocomplete="off" spellcheck="false"></label>
+									<p class="notify-keep" id="notify-keep" hidden>地址与密钥留空表示保留原值。</p>
+									<p class="feedback" id="notify-form-status" role="status"></p>
+									<div class="automation-actions notify-form-actions">
+										<button class="button secondary" id="notify-cancel" type="button">取消</button>
+										<button class="button secondary" id="notify-test" type="button">发送测试</button>
+										<button class="button primary" type="submit">保存</button>
+									</div>
+								</form>
+							</div>
+						</section>
 						<section class="management-pane" id="desktop-update" hidden aria-labelledby="desktop-update-title">
 							<header class="management-heading"><div><h2 id="desktop-update-title" tabindex="-1">应用更新</h2><p>新版本在后台下载，可以选择退出时更新或立即重启更新。</p></div></header>
 							<section class="settings-group" aria-label="版本与更新">
@@ -716,6 +757,7 @@
 						<div><h2 id="automation-heading" tabindex="-1">自动化</h2><p id="automation-clock-note">按本机时间在 Flower 运行时执行。关闭或休眠期间错过的最近一次会留记录。</p></div>
 						<div class="management-actions" id="automation-toolbar">
 							<button type="button" id="automation-tasks" class="button quiet">后台任务</button>
+							<button type="button" id="automation-templates" class="button secondary">从模板新建</button>
 							<button type="button" id="automation-new" class="button primary"><svg class="icon" aria-hidden="true"><use href="#icon-plus"/></svg>新建计划</button>
 						</div>
 					</header>
@@ -725,6 +767,7 @@
 							<section id="automation-plans" class="automation-list" aria-label="计划"></section>
 							<section id="automation-history" aria-label="执行记录"></section>
 						</div>
+						<section id="automation-library" hidden aria-label="模板库"></section>
 						<form id="automation-form" class="automation-form" hidden>
 							<label class="settings-field" for="automation-name">计划名称<input id="automation-name" maxlength="120" required></label>
 							<div class="automation-line">
@@ -740,8 +783,10 @@
 										<div class="settings-segmented" id="automation-frequency-choice" role="radiogroup" aria-labelledby="automation-frequency-title">
 											<label><input type="radio" name="automation-frequency-choice" value="daily" checked><span>每天</span></label>
 											<label><input type="radio" name="automation-frequency-choice" value="weekly"><span>每周</span></label>
+											<label><input type="radio" name="automation-frequency-choice" value="interval"><span>间隔</span></label>
+											<label><input type="radio" name="automation-frequency-choice" value="cron"><span>Cron</span></label>
 										</div>
-										<select id="automation-frequency" hidden><option value="daily">每天</option><option value="weekly">每周</option></select>
+										<select id="automation-frequency" hidden><option value="daily">每天</option><option value="weekly">每周</option><option value="interval">间隔</option><option value="cron">Cron</option></select>
 									</div>
 								</div>
 								<div class="settings-row" id="automation-weekday-row" hidden>
@@ -751,7 +796,15 @@
 										<select id="automation-weekday" hidden><option value="1">周一</option><option value="2">周二</option><option value="3">周三</option><option value="4">周四</option><option value="5">周五</option><option value="6">周六</option><option value="0">周日</option></select>
 									</div>
 								</div>
-								<div class="settings-row">
+								<div class="settings-row" id="automation-every-row" hidden>
+									<div class="settings-row-label"><span class="settings-row-name">间隔</span><span class="settings-row-hint">从本机零点起计</span></div>
+									<div class="settings-row-control"><label class="settings-field" for="automation-every"><span class="sr-only">间隔</span><select id="automation-every"></select></label></div>
+								</div>
+								<div class="settings-row" id="automation-cron-row" hidden>
+									<div class="settings-row-label"><span class="settings-row-name">Cron</span><span class="settings-row-hint">分 时 日 月 星期，按本机时间</span></div>
+									<div class="settings-row-control"><label class="settings-field automation-cron-field" for="automation-cron"><span class="sr-only">Cron 表达式</span><input id="automation-cron" autocomplete="off" spellcheck="false" maxlength="100" placeholder="*/30 9-18 * * 1-5"></label></div>
+								</div>
+								<div class="settings-row" id="automation-time-row">
 									<div class="settings-row-label"><span class="settings-row-name" id="automation-time-title">本机时间</span></div>
 									<div class="settings-row-control automation-time-pick" role="group" aria-labelledby="automation-time-title">
 										<label class="settings-field" for="automation-hour"><span class="sr-only">时</span><select id="automation-hour"></select></label>
@@ -763,6 +816,17 @@
 								<div class="settings-row">
 									<div class="settings-row-label"><span class="settings-row-name">权限</span></div>
 									<div class="settings-row-control"><label class="settings-field" for="automation-permission"><select id="automation-permission"><option value="read">只读</option><option value="ask">请求批准</option><option value="auto">自动编辑</option><option value="full">完全访问</option></select></label></div>
+								</div>
+								<div class="settings-row">
+									<div class="settings-row-label"><span class="settings-row-name">推送</span><span class="settings-row-hint" id="automation-notify-empty" hidden>在 设置 › 推送渠道 中添加企业微信或飞书机器人。</span></div>
+									<div class="settings-row-control automation-notify-pick">
+										<label class="settings-field" for="automation-notify"><span class="sr-only">推送渠道</span><select id="automation-notify"><option value="">不推送</option></select></label>
+										<div class="settings-segmented" id="automation-notify-when" role="radiogroup" aria-label="推送时机" hidden>
+											<label><input type="radio" name="automation-notify-when" value="always" checked><span>每次结束</span></label>
+											<label><input type="radio" name="automation-notify-when" value="failure"><span>仅失败时</span></label>
+										</div>
+										<button type="button" id="automation-notify-add" class="button secondary" hidden>去添加</button>
+									</div>
 								</div>
 							</div>
 							<p class="automation-next" id="automation-next" role="status"></p>
@@ -836,6 +900,7 @@
 	</div>
 	<div id="sidebar-options" role="menu" popover="auto" aria-label="侧栏操作"></div>
 	<div id="automation-plan-menu" class="tier3-menu" role="menu" popover="auto" aria-label="计划操作"></div>
+	<div id="notify-row-menu" class="tier3-menu" role="menu" popover="auto" aria-label="渠道操作"></div>
 	<div id="model-provider-menu" class="tier3-menu" role="menu" popover="auto" aria-label="服务商操作"></div>
 	<div id="model-row-menu" class="tier3-menu" role="menu" popover="auto" aria-label="模型操作"></div>
 	<div id="mcp-detail-menu" class="tier3-menu" role="menu" popover="auto" aria-label="MCP 服务操作"></div>

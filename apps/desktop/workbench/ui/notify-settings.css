@@ -1,0 +1,82 @@
+/* 设置「推送渠道」：渠道行与添加、编辑表单（R6）。 */
+.notify-rows {
+	display: grid;
+	padding: 2px 6px;
+}
+
+.notify-row {
+	display: grid;
+	grid-template-columns: auto minmax(0, 1fr) auto auto;
+	align-items: center;
+	gap: 10px;
+	min-height: 52px;
+	padding: 6px 0;
+	border-top: 1px solid var(--line);
+}
+
+.notify-row:first-child {
+	border-top: 0;
+}
+
+.notify-copy {
+	display: grid;
+	gap: 2px;
+	min-width: 0;
+}
+
+.notify-copy strong {
+	color: var(--ink);
+	font-weight: 650;
+	overflow-wrap: anywhere;
+}
+
+.notify-hint {
+	color: var(--muted);
+	font-family: var(--mono);
+	font-size: var(--text-s);
+	overflow-wrap: anywhere;
+}
+
+.notify-row .automation-actions .button {
+	min-height: 28px;
+	padding: 0 7px;
+	font-size: 12px;
+}
+
+.notify-form:not([hidden]) {
+	display: grid;
+	gap: 12px;
+	max-width: 640px;
+	padding: 4px 0 12px;
+}
+
+.notify-form .settings-field[hidden] {
+	display: none;
+}
+
+.notify-form input[type="password"],
+#notify-url {
+	font-family: var(--mono);
+}
+
+.notify-keep {
+	margin: 0;
+	color: var(--muted);
+	font-size: var(--text-s);
+}
+
+.notify-form-actions {
+	justify-content: flex-end;
+}
+
+@container (max-width: 520px) {
+	.notify-row {
+		grid-template-columns: auto minmax(0, 1fr);
+	}
+
+	.notify-row > .management-badge,
+	.notify-row > .automation-actions {
+		grid-column: 2;
+		justify-self: start;
+	}
+}

@@ -319,6 +319,8 @@ function renderDraftSkill() {
 }
 const automationSettings = window.createAutomationSettings(ui, {
 	showTasks: workspacePanel.showTasks,
+	// 打开自动归档的运行会话，与点击系统通知回到会话同一路径。
+	openSession: (id) => void action(() => goToConversation(() => (id === session ? undefined : ui.selectSession(id))))(),
 	confirm: confirmAction,
 	showMenu,
 	menuNavigation,
@@ -332,6 +334,7 @@ const automationSettings = window.createAutomationSettings(ui, {
 const toolSettings = window.createToolSettings(ui, { confirm: confirmAction, menus: { showMenu, menuNavigation } });
 window.createDiagnostics(ui);
 window.createUsagePage(ui);
+window.createNotifySettings(ui, { confirm: confirmAction, showMenu, menuNavigation });
 by("composer-skill-remove").onclick = () => {
 	draftSkills.delete(session);
 	renderDraftSkill();

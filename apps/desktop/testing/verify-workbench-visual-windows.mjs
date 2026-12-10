@@ -38,13 +38,17 @@ try {
 	await by("automation-frequency-choice").getByText("每周", { exact: true }).click();
 	await by("automation-days").getByRole("radio", { name: "周三", exact: true }).click();
 	assert.equal(await by("automation-weekday").inputValue(), "3");
-	assert.match(await by("automation-next").textContent(), /^下次执行：/);
+	// 预览由 Main 计算，输入停顿后异步写入。
+	await by("automation-next")
+		.filter({ hasText: /^接下来：/ })
+		.waitFor();
 	assert(await by("automation-scroll").evaluate((node) => node.scrollWidth <= node.clientWidth));
 	await page.screenshot({ path: join(output, "新建计划-深色窄窗.png") });
 	// 表单改过后按 Esc 先确认放弃（S5）。
 	await page.keyboard.press("Escape");
 	await by("confirm-apply").click();
-	assert(await by("automation-new").isVisible());
+	// 确认放弃后返回计划列表是异步的，等它出现，不要立即断言。
+	await by("automation-new").waitFor();
 	await by("settings-close-dialog").click();
 	await by("theme-open").press("Enter");
 	// 设置时侧栏换成设置栏目，会话侧栏的入口隐藏（S1-A）。

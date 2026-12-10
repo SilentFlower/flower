@@ -171,6 +171,7 @@ try {
 		assert.equal(
 			await page
 				.locator(".automation-examples")
+				.first()
 				.evaluate((node) => getComputedStyle(node).gridTemplateColumns.split(" ").length),
 			2,
 		);
@@ -249,7 +250,11 @@ try {
 	await page.waitForFunction((scheme) => document.documentElement.dataset.scheme === scheme, firstScheme);
 	await by("settings-close-dialog").press("Enter");
 
-	await page.waitForFunction(() => window.flower.state().then(({ draft }) => Boolean(draft)));
+	// waitForFunction 不等待返回的 Promise，异步条件自行轮询。
+	await until(
+		() => page.evaluate(() => window.flower.state()),
+		({ draft }) => Boolean(draft),
+	);
 	await by("prompt").fill("第一次正常提交");
 	await by("send").click();
 	await page.getByText("管理页面验证回执。", { exact: true }).waitFor();
@@ -383,12 +388,16 @@ try {
 
 	await route("automation-settings", "automation", "sidebar-automation");
 	await by("automation-plans").getByRole("button", { name: "立即执行" }).click();
-	await by("background-tasks").getByText("已用核对周报技能。").first().waitFor();
 	const run = await until(
 		() => page.evaluate(() => window.flower.automationState().then(({ runs }) => runs[0])),
 		(record) => record.status === "succeeded",
 	);
-	await by("background-tasks").getByRole("button", { name: "周报计划" }).click();
+	// 成功的运行自动归档，不在右栏任务中；从自动化页「最近执行」打开会话。
+	await until(state, ({ sessions }) => sessions.some(({ id, archived }) => id === run.id && archived));
+	await route("automation-settings", "automation", "sidebar-automation");
+	const record = page.locator(`[data-run="${run.id}"]`);
+	await record.hover();
+	await record.getByRole("button", { name: "打开会话" }).click();
 	await by("timeline").getByText("已用核对周报技能。").waitFor();
 	// 设置时侧栏只有设置栏目，从自动化页（仍是会话侧栏）点会话回到工作台。
 	await route("automation-settings", "automation", "sidebar-automation");

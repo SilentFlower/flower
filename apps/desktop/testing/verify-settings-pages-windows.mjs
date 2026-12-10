@@ -197,13 +197,13 @@ try {
 	assert(await by("sidebar-settings").isVisible());
 	assert(await by("sidebar-main").isHidden());
 	assert(await by("theme-open").isHidden());
-	// 栏目：模型与服务商、用量、外观、全局指令、MCP、权限规则、应用更新、诊断、快捷键。
-	assert.equal(await by("sidebar-settings").locator("[data-setting]").count(), 9);
+	// 栏目：模型与服务商、用量、外观、全局指令、MCP、权限规则、推送渠道、应用更新、诊断、快捷键。
+	assert.equal(await by("sidebar-settings").locator("[data-setting]").count(), 10);
 	assert.equal(await by("settings-close-dialog").evaluate((node) => node.parentElement.id), "sidebar-settings");
 	await shot("01-设置侧栏");
 	await by("sidebar-toggle").click();
 	assert.equal(await by("sidebar-settings").locator("[data-setting] span:visible").count(), 0);
-	assert.equal(await by("sidebar-settings").locator("[data-setting]:visible").count(), 9);
+	assert.equal(await by("sidebar-settings").locator("[data-setting]:visible").count(), 10);
 	await shot("01b-设置侧栏-折叠");
 	await by("sidebar-toggle").click();
 	await by("settings-close-dialog").click();
@@ -221,6 +221,7 @@ try {
 		"instructions",
 		"mcp",
 		"permissions",
+		"notify",
 		"update",
 		"diagnostics",
 		"shortcuts",
@@ -496,7 +497,10 @@ try {
 	await by("automation-days").getByRole("radio", { name: "周三", exact: true }).click();
 	await by("automation-hour-choice").waitFor();
 	await by("automation-minute-choice").waitFor();
-	assert.match(await by("automation-next").innerText(), /^下次执行：/);
+	// 预览由 Main 计算，输入停顿后异步写入。
+	await by("automation-next")
+		.filter({ hasText: /^接下来：/ })
+		.waitFor();
 	await shot("11b-自动化-表单");
 	await by("automation-cancel-edit").click();
 
@@ -586,6 +590,7 @@ try {
 		"instructions",
 		"mcp",
 		"permissions",
+		"notify",
 		"update",
 		"diagnostics",
 		"shortcuts",

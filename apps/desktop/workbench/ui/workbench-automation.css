@@ -294,3 +294,53 @@
 		justify-content: flex-start;
 	}
 }
+
+/* 间隔、Cron 与推送行；预览失败时写明原因。 */
+.automation-next[data-tone="error"] {
+	color: var(--danger);
+}
+
+.automation-schedule .settings-row-control > .automation-cron-field:only-child {
+	width: min(240px, 100%);
+}
+
+.automation-cron-field input {
+	font-family: var(--mono);
+}
+
+.automation-notify-pick > .settings-field {
+	width: 150px;
+}
+
+.automation-notify-pick [hidden] {
+	display: none;
+}
+
+/* 模板库按组排列，没有计划时与「从模板新建」共用。 */
+#automation-library:not([hidden]) {
+	display: grid;
+	padding: 4px 0 12px;
+}
+
+.automation-template-group {
+	margin: 14px 0 8px;
+	color: var(--muted);
+	font-size: 12px;
+	font-weight: 600;
+}
+
+#automation-library > .automation-template-group:first-child {
+	margin-top: 4px;
+}
+
+/* 推送失败的原因另起一行。 */
+.automation-run-copy:has(.automation-push-failed) {
+	flex-wrap: wrap;
+	row-gap: 0;
+}
+
+.automation-run-copy .automation-push-failed {
+	flex-basis: 100%;
+	color: var(--danger);
+	white-space: normal;
+}

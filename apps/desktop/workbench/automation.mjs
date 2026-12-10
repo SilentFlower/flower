@@ -1,31 +1,17 @@
 import { randomUUID } from "node:crypto";
+import { latestScheduleSlot, nextRuns, scheduleFields } from "./automation-schedule.mjs";
 import { readJson, writeJson } from "./storage.mjs";
+
+export { latestScheduleSlot };
 
 const active = new Set(["queued", "starting", "running", "cancelling"]);
 const terminal = new Set(["succeeded", "failed", "denied", "cancelled", "interrupted", "missed"]);
 const permissions = new Set(["read", "ask", "auto", "full"]);
+// 每个计划保留的已结束执行记录条数；高频计划不会挤掉其他计划的记录。
+const keepRuns = 50;
 
-/**
- * 求给定本地时刻最近一次到期的计划时刻。
- * @param plan 日或周计划
- * @param now 当前毫秒时间戳
- * @returns 最近的到期时间和是否为有效本地钟点
- */
-export function latestScheduleSlot(plan, now) {
-	const date = new Date(now);
-	const [hour, minute] = plan.time.split(":").map(Number);
-	const offset = plan.frequency === "weekly" ? (date.getDay() + 7 - plan.weekday) % 7 : 0;
-	date.setDate(date.getDate() - offset);
-	date.setHours(hour, minute, 0, 0);
-	if (date.getTime() > now) {
-		date.setDate(date.getDate() - (plan.frequency === "weekly" ? 7 : 1));
-		date.setHours(hour, minute, 0, 0);
-	}
-	return { at: date.getTime(), valid: date.getHours() === hour && date.getMinutes() === minute };
-}
-
-function planInput(value) {
-	const { workspaceId, title, prompt, frequency, time, weekday, writeMode, skill } = value ?? {};
+function planInput(value, now) {
+	const { workspaceId, title, prompt, writeMode, skill, notify } = value ?? {};
 	if (
 		typeof workspaceId !== "string" ||
 		!workspaceId ||
@@ -35,24 +21,26 @@ function planInput(value) {
 		typeof prompt !== "string" ||
 		!prompt.trim() ||
 		prompt.length > 16000 ||
-		!["daily", "weekly"].includes(frequency) ||
-		typeof time !== "string" ||
-		!/^([01][0-9]|2[0-3]):[0-5][0-9]$/.test(time) ||
-		time.length !== 5 ||
-		(frequency === "weekly" && (!Number.isInteger(weekday) || weekday < 0 || weekday > 6)) ||
 		!permissions.has(writeMode) ||
 		(skill !== undefined && (typeof skill !== "string" || !/^[a-z0-9][a-z0-9-]{0,63}$/.test(skill)))
 	)
 		throw new Error("请填写有效的标题、工作区、任务和执行时刻。");
+	if (
+		notify !== undefined &&
+		(typeof notify?.channel !== "string" ||
+			!notify.channel ||
+			notify.channel.length > 64 ||
+			!["always", "failure"].includes(notify.when))
+	)
+		throw new Error("请选择有效的推送方式。");
 	return {
 		workspaceId,
 		title: title.trim(),
 		prompt,
-		frequency,
-		time,
-		weekday: frequency === "weekly" ? weekday : 0,
+		...scheduleFields(value, now),
 		writeMode,
 		...(skill && { skill }),
+		...(notify && { notify: { channel: notify.channel, when: notify.when } }),
 	};
 }
 
@@ -66,6 +54,8 @@ function newRun(plan, at, trigger, status) {
 		prompt: plan.prompt,
 		writeMode: plan.writeMode,
 		...(plan.skill && { skill: plan.skill }),
+		// 推送按运行开始时的设置，运行中改计划不影响这一次。
+		...(plan.notify && { notify: plan.notify }),
 		at,
 		trigger,
 		status,
@@ -74,10 +64,20 @@ function newRun(plan, at, trigger, status) {
 
 /**
  * 持久化自动化计划和运行账本，恢复记录，向现有运行时派发新任务。
- * @param options 保存文件和工作台的运行、取消、恢复回调
+ * @param options 保存文件和工作台的运行、取消、恢复回调；settled 在运行结束（含启动失败、取消排队）并保存后调用，启动时补记的结果不调用
  * @returns 加载、调度和管理计划的入口
  */
-export function createAutomation({ path, workspace, available, launch, abort, recover, changed, clock = Date.now }) {
+export function createAutomation({
+	path,
+	workspace,
+	available,
+	launch,
+	abort,
+	recover,
+	changed,
+	settled = () => {},
+	clock = Date.now,
+}) {
 	let data = { plans: [], runs: [] };
 	let pending = Promise.resolve();
 	let loading;
@@ -87,17 +87,33 @@ export function createAutomation({ path, workspace, available, launch, abort, re
 	const starts = new Map();
 
 	function view() {
-		return { plans: data.plans.map(({ cursor, ...plan }) => plan), runs: [...data.runs].reverse() };
+		const now = clock();
+		return {
+			plans: data.plans.map(({ cursor, ...plan }) => ({
+				...plan,
+				next: plan.enabled ? (nextRuns(plan, now)[0] ?? null) : null,
+			})),
+			runs: [...data.runs].reverse(),
+		};
 	}
 
 	async function save(next) {
-		// 历史采用有界保留，未结束的任务保留到收敛。
-		const old = next.runs.filter(({ status }) => !active.has(status));
-		const recent = new Set(old.slice(-200).map(({ id }) => id));
-		next.runs = next.runs.filter(({ id, status }) => active.has(status) || recent.has(id));
+		// 历史按计划各自有界保留，未结束的任务保留到收敛。
+		const recent = new Set();
+		const counts = new Map();
+		for (let index = next.runs.length - 1; index >= 0; index--) {
+			const { id, plan, status } = next.runs[index];
+			const count = counts.get(plan) ?? 0;
+			if (active.has(status) || count < keepRuns) recent.add(id);
+			if (!active.has(status)) counts.set(plan, count + 1);
+		}
+		next.runs = next.runs.filter(({ id }) => recent.has(id));
+		const before = new Map(data.runs.map(({ id, status }) => [id, status]));
 		await writeJson(path, next);
 		data = next;
 		changed();
+		for (const run of next.runs)
+			if (!active.has(run.status) && active.has(before.get(run.id))) settled(structuredClone(run));
 	}
 
 	function mutate(action) {
@@ -218,7 +234,7 @@ export function createAutomation({ path, workspace, available, launch, abort, re
 		},
 		drain,
 		async savePlan(id, input) {
-			const fields = planInput(input);
+			const fields = planInput(input, clock());
 			workspace(fields.workspaceId);
 			const result = await mutate((next) => {
 				const prior = id ? requirePlan(next, id) : undefined;
@@ -269,6 +285,30 @@ export function createAutomation({ path, workspace, available, launch, abort, re
 			});
 			if (!affected) throw new Error("找不到这次运行。");
 			if (affected.status === "cancelling") await abort(affected).catch(() => {});
+		},
+		/**
+		 * 计划时间字段的接下来 3 次执行时刻，供表单预览。
+		 * @param input 表单的时间字段
+		 * @returns {number[]} 毫秒时间戳；字段无效时抛出与保存相同的错误
+		 */
+		preview(input) {
+			const now = clock();
+			return nextRuns(scheduleFields(input, now), now, 3);
+		},
+		/** 这个 ID 是否为尚未结束的自动化运行（运行 ID 即会话 ID）。@param {string} id 会话 ID @returns {boolean} */
+		running(id) {
+			return data.runs.some((run) => run.id === id && active.has(run.status));
+		},
+		/**
+		 * 记下这次运行的推送结果，不改运行状态。
+		 * @param {string} id 运行 ID
+		 * @param {{ok: boolean, message?: string, at: number}} push 推送结果
+		 * @returns {Promise<unknown>}
+		 */
+		notePush(id, push) {
+			return update(id, (run) => {
+				run.push = push;
+			});
 		},
 		finish(id, status, result, request) {
 			if (!terminal.has(status)) return Promise.resolve(false);

@@ -36,6 +36,7 @@ import { draftAttachments, fileReference, mergeAttachments } from "./attachment-
 import { historyReference, sentImage } from "./attachment-history.mjs";
 import { createAttention } from "./attention.mjs";
 import { createAutomation } from "./automation.mjs";
+import { createNotifyChannels } from "./automation-notify.mjs";
 import {
 	mergeBackground,
 	mergeSubagents,
@@ -244,6 +245,8 @@ export function launchWorkbench() {
 	let taskChanges = Promise.resolve();
 	const activeRequests = new Map();
 	let automationTimer;
+	// 进入这些终态的自动化运行按计划设置推送；已取消、已错过不推送。
+	const pushStatuses = new Set(["succeeded", "failed", "denied", "interrupted"]);
 	let exiting = false;
 	const automation = createAutomation({
 		path: join(directory, "automation.json"),
@@ -252,12 +255,23 @@ export function launchWorkbench() {
 		launch: launchAutomation,
 		abort: abortAutomation,
 		recover: recoverAutomation,
-		changed: () => send({ kind: "automation-changed" }),
+		changed() {
+			send({ kind: "automation-changed" });
+			schedulePrune();
+		},
+		settled: (run) => void pushRun(run),
 	});
 	const extensions = createLocalExtensions(directory);
 	const permissionRules = createPermissionRules(directory);
 	// 正式应用的模型请求与 MCP 经 Electron 网络栈访问远程服务，跟随代理设置（含 PAC 与集成认证）；开发与测试环境用 Node fetch。
 	const networkFetch = app.isPackaged ? (input, init) => net.fetch(input, init) : undefined;
+	const notify = createNotifyChannels({
+		path: join(directory, "notify-channels.json"),
+		safeStorage,
+		fetch: networkFetch ?? fetch,
+	});
+	// 自动化执行记录变化后的会话清理已排队、尚未开始时为真，多次变化只排一次。
+	let pruneQueued = false;
 	// 状态变化时递增，渲染层据此刷新 MCP 页。
 	let mcpRevision = 0;
 	const mcp = createMcpManager({
@@ -602,7 +616,10 @@ export function launchWorkbench() {
 		}
 		initialized = true;
 		warmMcp(workbench.sessions.find((item) => item.id === workbench.selected));
-		void automation.load().catch(() => {});
+		void automation
+			.load()
+			.then(() => schedulePrune())
+			.catch(() => {});
 		automationTimer = setInterval(() => void automation.tick().catch(() => {}), 10_000).unref();
 		announce();
 		// 工作台就绪后在后台扫描记录文件：识别中断，并按请求时间回填升级前会话的时间、补回未及保存的最近活动。
@@ -1272,6 +1289,60 @@ export function launchWorkbench() {
 		remind(parent, mark === "done" ? "子代理已完成" : `子代理未完成${reason ? `：${reason}` : ""}`);
 	}
 
+	/**
+	 * 自动化运行成功结束时自动归档：不标未读、不提醒，之后随执行记录的保留期清理。
+	 * 用户正打开、还有排队消息、子代理或后台命令时不归档，照常留在侧栏。
+	 * @param {string} id 会话 ID
+	 * @param {object} event 终态事件
+	 * @returns {boolean} 已归档时为 true，调用方不再提醒
+	 */
+	function archiveAutomation(id, event) {
+		const owner = workbench.sessions.find((entry) => entry.id === id);
+		if (event.status !== "succeeded" || !owner?.automation || !automation.running(id)) return false;
+		if (
+			id === workbench.selected ||
+			sessionBusy(id) ||
+			storedQueue(owner).length ||
+			subagentsBusy(id) ||
+			shells.rows().some((job) => job.session === id && job.status === "running")
+		)
+			return false;
+		owner.archived = true;
+		owner.autoArchived = true;
+		void record().catch(() => {});
+		return true;
+	}
+
+	/**
+	 * 按运行开始时的推送设置，把结果发到企业微信或飞书；结果记在执行记录上，失败只记原因，不影响运行状态。
+	 * 已取消、已错过不推送；「仅失败时」不推送已完成。
+	 * @param {object} run 已结束的运行记录副本
+	 * @returns {Promise<void>}
+	 */
+	async function pushRun(run) {
+		const setting = run.notify;
+		if (!setting || !pushStatuses.has(run.status) || (setting.when === "failure" && run.status === "succeeded")) return;
+		let push;
+		try {
+			const turn = run.request
+				? (await indexedTurns(run.id)).find(({ requestId }) => requestId === run.request)
+				: undefined;
+			const space = workbench.workspaces.find(({ workspace }) => workspace.id === run.workspaceId);
+			await notify.send(setting.channel, {
+				title: run.title,
+				status: run.status,
+				workspace: space?.title ?? "工作区已移除",
+				at: run.at,
+				text: turn?.text || run.result,
+			});
+			push = { ok: true, at: Date.now() };
+		} catch (error) {
+			push = { ok: false, message: String(error?.message ?? error).slice(0, 240), at: Date.now() };
+			log({ category: "automation-push-failed", channel: setting.channel, reason: push.message });
+		}
+		await automation.notePush(run.id, push).catch(() => {});
+	}
+
 	/** 会话是否开启了免打扰。@param {string} id 会话 ID @returns {boolean} 开启时为 true */
 	function muted(id) {
 		return workbench.sessions.some((entry) => entry.id === id && entry.muted);
@@ -1321,7 +1392,13 @@ export function launchWorkbench() {
 				// 新请求被接受与进入终态计为主会话的最近活动；侧边追问不在会话列表中，由 touchSession 跳过。
 				if (!parent && (added || type === "terminal")) touchSession(session, added);
 				// 侧边追问在右栏中进行，不单独提醒。
-				if (type === "terminal" && !parent && workbench.sessions.some(({ id }) => id === session))
+				// 成功的自动化运行没人在看时直接归档，不标未读、不提醒；其余照常提醒。
+				if (
+					type === "terminal" &&
+					!parent &&
+					workbench.sessions.some(({ id }) => id === session) &&
+					!archiveAutomation(session, event)
+				)
 					noticeTerminal(session, event);
 				if (type === "terminal" && workbench.sessions.some(({ id, automation }) => id === session && automation)) {
 					bodyIndex.delete(session);
@@ -2002,7 +2079,11 @@ export function launchWorkbench() {
 		const owner = workbench.sessions.find((entry) => entry.id === id);
 		if (!owner) return;
 		owner.activeAt = Math.max(owner.activeAt ?? 0, Date.now());
-		if (accepted) delete owner.archived;
+		if (accepted) {
+			delete owner.archived;
+			// 在自动归档的会话里继续发消息后，它不再随执行记录清理。
+			delete owner.autoArchived;
+		}
 		void record().catch(() => {});
 	}
 
@@ -2054,6 +2135,61 @@ export function launchWorkbench() {
 			}
 		}
 		return ids;
+	}
+
+	/**
+	 * 从侧栏移除会话并登记删除，连同它们的侧边追问、正文索引与中断记录；子会话记录文件随父会话清理。
+	 * 调用方负责先停止子代理、改选会话，之后保存并调用 cleanDeleted。
+	 * @param {readonly object[]} members 要删除的会话
+	 * @returns {Promise<string[]>} 子会话 ID
+	 */
+	async function forgetSessions(members) {
+		const children = await subagentIds(members);
+		const deleted = new Set(members.map((entry) => entry.id));
+		workbench.sessions = workbench.sessions.filter((entry) => !deleted.has(entry.id));
+		for (const side of workbench.sideChats.filter((entry) => deleted.has(entry.parent))) dropSideChat(side);
+		for (const key of deleted) {
+			bodyIndex.delete(key);
+			interrupted.delete(key);
+		}
+		workbench.deletions.push(...deleted, ...children);
+		return children;
+	}
+
+	/** 执行记录变化后排一次会话清理；已排队尚未开始时不重复排。@returns {void} */
+	function schedulePrune() {
+		if (pruneQueued) return;
+		pruneQueued = true;
+		void serializeTaskChange(() => {
+			pruneQueued = false;
+			return pruneAutomationSessions();
+		}).catch(() => {});
+	}
+
+	/**
+	 * 删除已被挤出执行记录的自动归档会话及其记录文件。
+	 * 只删仍带 autoArchived 标记、仍在归档中的会话；用户取消归档、继续发过消息或手动归档的不受影响，正打开的也不删。
+	 * @returns {Promise<void>}
+	 */
+	async function pruneAutomationSessions() {
+		if (!initialized || workbenchError || updateRestarting) return;
+		const recorded = new Set((await automation.view()).runs.map(({ id }) => id));
+		const stale = workbench.sessions.filter(
+			(owner) =>
+				owner.automation &&
+				owner.autoArchived &&
+				owner.archived &&
+				owner.id !== workbench.selected &&
+				!recorded.has(owner.id) &&
+				!sessionBusy(owner.id) &&
+				!subagentsBusy(owner.id),
+		);
+		if (!stale.length) return;
+		const previous = structuredClone(workbench);
+		await forgetSessions(stale);
+		await persistChange(previous);
+		for (const entry of stale) await shells.stopSession(entry.id);
+		await cleanDeleted();
 	}
 
 	async function cleanDeleted() {
@@ -2110,6 +2246,8 @@ export function launchWorkbench() {
 					if (shells.rows().some((job) => job.session === id && job.status === "running"))
 						throw new Error("请先停止此会话的后台命令。");
 					item.archived = true;
+					// 手动归档或取消归档都表示用户决定保留，不再随执行记录清理。
+					delete item.autoArchived;
 					// 与删除相同，改选同工作区的其他会话，但跳过已归档的。
 					if (workbench.selected === id)
 						selectWorkspaceSession(
@@ -2117,7 +2255,10 @@ export function launchWorkbench() {
 								workbench.sessions.find((entry) => !entry.archived)?.id ??
 								"",
 						);
-				} else delete item.archived;
+				} else {
+					delete item.archived;
+					delete item.autoArchived;
+				}
 			} else if (operation === "rename" && typeof value === "string" && value.trim() && value.trim().length <= 120) {
 				item.title = value.trim();
 				// 手动起的名不再被首条消息的自动命名覆盖。
@@ -2132,15 +2273,9 @@ export function launchWorkbench() {
 				for (const entry of members.filter(({ id: key }) => subagentsBusy(key)))
 					await host?.call("subagent-control", { session: entry.id, control: { action: "stop" } }, 40000).catch(() => {});
 				const lingered = members.filter(({ id: key }) => subagentsBusy(key));
-				const children = await subagentIds(members);
+				const children = await forgetSessions(members);
 				for (const entry of lingered) lingering.set(entry.id, children);
 				const deleted = new Set(members.map((entry) => entry.id));
-				workbench.sessions = workbench.sessions.filter((entry) => !deleted.has(entry.id));
-				for (const side of workbench.sideChats.filter((entry) => deleted.has(entry.parent))) dropSideChat(side);
-				for (const key of deleted) {
-					bodyIndex.delete(key);
-					interrupted.delete(key);
-				}
 				if (space) {
 					workbench.workspaces = workbench.workspaces.filter((entry) => entry !== item);
 					for (const draft of drafts.values()) if (draft.workspace.id === id) removedDrafts.push(draft.id);
@@ -2151,7 +2286,6 @@ export function launchWorkbench() {
 							workbench.sessions[0]?.id ??
 							"",
 					);
-				workbench.deletions.push(...deleted, ...children);
 			} else throw new Error("无效的侧栏操作或名称。");
 			await persistChange(previous);
 			// 被删除会话的后台命令随之结束，输出文件一并删除。
@@ -2451,6 +2585,9 @@ export function launchWorkbench() {
 				await persistChange(previous);
 			}
 			if (input?.skill) await extensions.selectedSkill(automationWorkspace(input.workspaceId).workspace, input.skill);
+			const channel = input?.notify?.channel;
+			if (channel && !(await notify.list()).some((entry) => entry.id === channel))
+				throw new Error("推送渠道已删除，请重新选择。");
 			return automation.savePlan(id, input);
 		});
 	});
@@ -2467,6 +2604,23 @@ export function launchWorkbench() {
 		return automation.runNow(id);
 	});
 	handle("cancel-automation", (id) => automation.cancel(id));
+	handle("automation-preview", (input) => automation.preview(input));
+	handle("notify-channels", async () => {
+		const [channels, { plans }] = await Promise.all([notify.list(), automation.view()]);
+		return channels.map((channel) => ({
+			...channel,
+			plans: plans.filter((plan) => plan.notify?.channel === channel.id).length,
+		}));
+	});
+	handle("save-notify-channel", (id, input) => {
+		requireWritableWorkbench();
+		return notify.save(id ?? undefined, input);
+	});
+	handle("remove-notify-channel", (id) => {
+		requireWritableWorkbench();
+		return notify.remove(id);
+	});
+	handle("test-notify-channel", (id, input) => notify.test(id ?? undefined, input ?? undefined));
 	handle("list-local-extensions", (id) =>
 		readSelectedWorkspace(id, async (workspace) => {
 			await checkRoot(workspace);

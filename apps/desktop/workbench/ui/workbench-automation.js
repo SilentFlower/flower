@@ -16,25 +16,6 @@
 	const inFlight = new Set(["queued", "starting", "running", "cancelling"]);
 	const clockFormat = new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false });
 
-	/**
-	 * 计划在 now 之后的下一次执行时刻（本机时间）。与 Main 的到期判断一致：恰好等于 now 的钟点已到期，下一次顺延一个周期。
-	 * @param {{frequency: string, weekday: number, time: string}} plan 日或周计划
-	 * @param {number} now 当前毫秒时间戳
-	 * @returns {number} 毫秒时间戳
-	 */
-	function nextRun({ frequency, weekday, time }, now) {
-		const date = new Date(now);
-		const [hour, minute] = time.split(":").map(Number);
-		const offset = frequency === "weekly" ? (weekday - date.getDay() + 7) % 7 : 0;
-		date.setDate(date.getDate() + offset);
-		date.setHours(hour, minute, 0, 0);
-		if (date.getTime() <= now) {
-			date.setDate(date.getDate() + (frequency === "weekly" ? 7 : 1));
-			date.setHours(hour, minute, 0, 0);
-		}
-		return date.getTime();
-	}
-
 	/** 两个时刻相差的本机日历天数，夏令时切换日也按整天计。 */
 	function dayDistance(at, now) {
 		const start = (value) => new Date(value).setHours(0, 0, 0, 0);
@@ -67,22 +48,103 @@
 				: `${date.getMonth() + 1} 月 ${date.getDate()} 日 ${days[date.getDay()]}`;
 	}
 
-	window.flowerSchedule = { nextRun, whenText, dayLabel };
-	const planExamples = [
+	window.flowerSchedule = { whenText, dayLabel };
+	// 可选的间隔（分钟），与 Main 的 automation-schedule.mjs 相同，保存时由 Main 再校验。
+	const intervals = [5, 10, 15, 20, 30, 45, 60, 120, 180, 240, 360, 480, 720];
+	const everyText = (minutes) => (minutes < 60 ? `${minutes} 分钟` : `${minutes / 60} 小时`);
+	// 模板库（D5）：选中后预填计划表单，保存前可修改；需要命令或搜索工具的模板在说明里写明前提。
+	const templateGroups = [
 		{
-			title: "每日待办",
-			icon: "checklist",
-			description: "每天梳理未完成事项",
-			frequency: "daily",
-			prompt: "核对工作区资料中的未完成事项，按优先级列出待办、截止日期和出处。资料不足的字段标为待确认。",
+			title: "日常工作",
+			items: [
+				{
+					title: "每日待办",
+					icon: "checklist",
+					description: "每天 09:00 梳理未完成事项",
+					frequency: "daily",
+					time: "09:00",
+					writeMode: "read",
+					prompt: "核对工作区资料中的未完成事项，按优先级列出待办、截止日期和出处。资料不足的字段标为待确认。",
+				},
+				{
+					title: "每周工作摘要",
+					icon: "report",
+					description: "每周五 17:00 汇总进展与风险",
+					frequency: "weekly",
+					weekday: 5,
+					time: "17:00",
+					writeMode: "read",
+					prompt: "根据工作区资料总结本周进展、待解决风险与下周安排。每项注明出处。",
+				},
+				{
+					title: "周报草稿",
+					icon: "document",
+					description: "每周五 16:00 写一份周报草稿，会在工作区写入报告文件",
+					frequency: "weekly",
+					weekday: 5,
+					time: "16:00",
+					writeMode: "auto",
+					prompt:
+						"根据工作区本周新增或修改的资料写一份周报草稿，分本周完成、进行中、风险和下周计划四部分，每项注明出处。保存为工作区根目录下的「周报-<本周五日期>.md」，资料不足的部分写明待补充。",
+				},
+				{
+					title: "资讯简报",
+					icon: "globe",
+					description: "每天 08:30 汇总关注主题的新消息；需要已接入搜索类 MCP（如 Exa、Tavily），并把任务里的主题改成你的",
+					frequency: "daily",
+					time: "08:30",
+					writeMode: "read",
+					prompt:
+						"用已接入的搜索工具查找过去 24 小时内与以下主题相关的新闻和公告：<关注主题，例如：大模型、开源许可证>。列出 5–10 条，每条一句话摘要并附原文链接。没有可用的搜索工具时说明原因。",
+				},
+				{
+					title: "资料整理建议",
+					icon: "folder",
+					description: "每周一 09:00 找出重复、过期与命名混乱的资料",
+					frequency: "weekly",
+					weekday: 1,
+					time: "09:00",
+					writeMode: "read",
+					prompt:
+						"检查工作区中的文件，找出重复或内容相近的文件、长期未更新可能过期的资料，以及命名不一致的文件。按问题类型列出文件路径和整理建议，不要移动或修改任何文件。",
+				},
+			],
 		},
 		{
-			title: "每周工作摘要",
-			icon: "report",
-			description: "每周五汇总进展与风险",
-			frequency: "weekly",
-			weekday: 5,
-			prompt: "根据工作区资料总结本周进展、待解决风险与下周安排。每项注明出处。",
+			title: "开发",
+			items: [
+				{
+					title: "昨日提交日报",
+					icon: "git",
+					description: "工作日 09:00 汇总仓库前一天的提交；第一次运行时对 git log 选「始终允许」",
+					frequency: "cron",
+					cron: "0 9 * * 1-5",
+					writeMode: "ask",
+					prompt:
+						"在工作区的 Git 仓库中运行 git log --since=yesterday.midnight --until=midnight --no-merges --stat，按作者和模块汇总前一天的提交：做了什么、改了哪些文件、有没有值得关注的大改动。没有提交时回复「昨天没有提交」。",
+				},
+				{
+					title: "依赖更新检查",
+					icon: "shield",
+					description: "每周一 10:00 检查过期依赖与安全公告；第一次运行时对检查命令选「始终允许」",
+					frequency: "weekly",
+					weekday: 1,
+					time: "10:00",
+					writeMode: "ask",
+					prompt:
+						"识别工作区项目使用的包管理器，运行对应的只读检查命令（如 npm outdated、npm audit、pip list --outdated），列出有新版本的依赖和安全公告，按严重程度排序并给出升级建议。不要修改任何文件，也不要安装依赖。",
+				},
+				{
+					title: "测试巡检",
+					icon: "terminal",
+					description: "每 2 小时运行测试，只报告失败；第一次运行时对测试命令选「始终允许」",
+					frequency: "interval",
+					every: 120,
+					writeMode: "ask",
+					prompt:
+						"运行工作区项目的测试命令（如 npm test、pytest），只报告失败的用例：用例名、错误摘要和可能原因。全部通过时只回复「测试全部通过」。不要修改任何文件。",
+				},
+			],
 		},
 	];
 
@@ -92,7 +154,10 @@
 	 * @param actions 打开任务、确认、菜单与技能选用操作
 	 * @returns 工作台状态同步入口
 	 */
-	function createAutomationSettings(host, { showTasks, confirm, selectSkill, showMenu, menuNavigation, pickWorkspace }) {
+	function createAutomationSettings(
+		host,
+		{ showTasks, openSession, confirm, selectSkill, showMenu, menuNavigation, pickWorkspace },
+	) {
 		const { element, button, feedback, icon, toggle } = window.flowerUI;
 		const by = (id) => document.getElementById(id);
 		const plans = by("automation-settings");
@@ -117,6 +182,10 @@
 		const spaces = by("automation-workspace");
 		const skills = by("automation-skill");
 		const frequency = by("automation-frequency");
+		const library = by("automation-library");
+		const everyField = by("automation-every");
+		const notifyField = by("automation-notify");
+		everyField.replaceChildren(...intervals.map((minutes) => new Option(everyText(minutes), String(minutes))));
 		const skillReader = window.flowerMarkdown.view(
 			by("extension-skill-text"),
 			(url) => void host.openReplyLink(url).catch((error) => feedback(extStatus, errorMessage(error), "error")),
@@ -127,6 +196,9 @@
 		let autoRevision = 0;
 		let extensionRevision = 0;
 		let skillRevision = 0;
+		let channelRevision = 0;
+		let previewRevision = 0;
+		let previewTimer;
 		let detailId;
 		let planTrigger;
 		// 进入计划表单时的字段快照，用于离开确认。
@@ -142,6 +214,8 @@
 				["automation-minute", "分"],
 				["automation-permission", "权限"],
 				["automation-skill", "技能"],
+				["automation-every", "间隔"],
+				["automation-notify", "推送渠道"],
 			].map(([id, label]) => {
 				const field = by(id);
 				const target = element("span", "theme-select");
@@ -220,16 +294,57 @@
 			}
 		}
 
-		function editMode(editing, existing = false) {
-			autoForm.hidden = !editing;
-			by("automation-overview").hidden = editing;
-			by("automation-clock-note").hidden = editing;
-			by("automation-toolbar").hidden = editing;
-			const heading = existing ? "编辑计划" : "新建计划";
-			by("automation-heading").textContent = editing ? heading : "自动化";
+		/**
+		 * 推送渠道下拉：「不推送」与已保存的渠道；原渠道已删除时保留一项说明，与技能的写法相同。
+		 * @param {{channel: string, when: string} | undefined} setting 计划的推送设置
+		 * @returns {Promise<void>}
+		 */
+		async function syncChannels(setting) {
+			const stamp = ++channelRevision;
+			let items = [];
+			try {
+				items = await host.notifyChannels();
+			} catch (error) {
+				feedback(editStatus, errorMessage(error), "error");
+			}
+			if (stamp !== channelRevision) return;
+			notifyField.replaceChildren(new Option("不推送", ""), ...items.map(({ id, name }) => new Option(name, id)));
+			if (setting && !items.some(({ id }) => id === setting.channel))
+				notifyField.append(new Option("原渠道已删除", setting.channel));
+			notifyField.value = setting?.channel ?? "";
+			for (const input of by("automation-notify-when").querySelectorAll("input"))
+				input.checked = input.value === (setting?.when ?? "always");
+			by("automation-notify-empty").hidden = items.length > 0;
+			by("automation-notify-add").hidden = items.length > 0;
+			themeFields.get(notifyField.id)();
+			syncNotify();
+		}
+
+		function syncNotify() {
+			by("automation-notify-when").hidden = !notifyField.value;
+		}
+
+		function notifyWhen() {
+			return by("automation-notify-when").querySelector("input:checked")?.value ?? "always";
+		}
+
+		/**
+		 * 切换计划页的三种视图：计划列表、模板库与计划表单。
+		 * @param {"plans" | "library" | "form"} view 视图
+		 * @param {boolean} [existing] 表单是否在编辑已有计划
+		 * @returns {void}
+		 */
+		function showView(view, existing = false) {
+			autoForm.hidden = view !== "form";
+			library.hidden = view !== "library";
+			by("automation-overview").hidden = view !== "plans";
+			by("automation-clock-note").hidden = view !== "plans";
+			by("automation-toolbar").hidden = view !== "plans";
+			const heading = view === "library" ? "模板库" : existing ? "编辑计划" : "新建计划";
+			by("automation-heading").textContent = view === "plans" ? "自动化" : heading;
 			management.crumbs(
 				by("automation-crumbs"),
-				editing ? [{ text: "自动化", go: () => backToPlans() }, { text: heading }] : [],
+				view === "plans" ? [] : [{ text: "自动化", go: () => backToPlans() }, { text: heading }],
 			);
 			by("management-page").scrollTop = 0;
 		}
@@ -260,26 +375,48 @@
 			syncNext();
 		}
 
-		/** 频率分段、星期按钮与隐藏的原生字段保持一致，提交仍从隐藏字段取值。 */
+		/** 频率分段、星期按钮与隐藏的原生字段保持一致，提交仍从隐藏字段取值；只显示当前频率用到的行。 */
 		function syncSchedule() {
+			const value = frequency.value;
 			for (const input of by("automation-frequency-choice").querySelectorAll("input"))
-				input.checked = input.value === frequency.value;
-			by("automation-weekday-row").hidden = frequency.value !== "weekly";
+				input.checked = input.value === value;
+			by("automation-weekday-row").hidden = value !== "weekly";
+			by("automation-time-row").hidden = value !== "daily" && value !== "weekly";
+			by("automation-every-row").hidden = value !== "interval";
+			by("automation-cron-row").hidden = value !== "cron";
 			for (const day of by("automation-days").children)
 				day.setAttribute("aria-checked", String(day.dataset.weekday === by("automation-weekday").value));
 			syncNext();
 		}
 
-		/** 表单底部预览保存后的下次执行时间。 */
+		/** 表单当前的时间字段，只含所选频率用到的字段。 */
+		function scheduleInput() {
+			const value = frequency.value;
+			if (value === "interval") return { frequency: value, every: Number(everyField.value) };
+			if (value === "cron") return { frequency: value, cron: by("automation-cron").value };
+			return { frequency: value, time: by("automation-time").value, weekday: Number(by("automation-weekday").value) };
+		}
+
+		/**
+		 * 表单底部预览接下来 3 次执行时刻，由 Main 按与到期判断相同的规则计算；字段无效时写明原因。
+		 * 输入停顿 200 毫秒后请求，迟到的旧结果丢弃。
+		 * @returns {void}
+		 */
 		function syncNext() {
-			const plan = {
-				frequency: frequency.value,
-				weekday: Number(by("automation-weekday").value),
-				time: by("automation-time").value,
-			};
-			by("automation-next").textContent = /^\d{2}:\d{2}$/.test(plan.time)
-				? `下次执行：${whenText(nextRun(plan, Date.now()), Date.now())}`
-				: "";
+			clearTimeout(previewTimer);
+			const revision = ++previewRevision;
+			const input = scheduleInput();
+			const node = by("automation-next");
+			previewTimer = setTimeout(async () => {
+				try {
+					const runs = await host.automationPreview(input);
+					if (revision !== previewRevision) return;
+					const now = Date.now();
+					feedback(node, runs.length ? `接下来：${runs.map((at) => whenText(at, now)).join("、")}` : "");
+				} catch (error) {
+					if (revision === previewRevision) feedback(node, errorMessage(error), "error");
+				}
+			}, 200);
 		}
 
 		function formFields() {
@@ -291,23 +428,31 @@
 				frequency.value,
 				by("automation-weekday").value,
 				by("automation-time").value,
+				everyField.value,
+				by("automation-cron").value,
 				by("automation-permission").value,
+				notifyField.value,
+				notifyWhen(),
 			]);
 		}
 
 		function showPlan(plan) {
 			planId = plan?.id;
-			editMode(true, Boolean(planId));
+			showView("form", Boolean(planId));
 			feedback(editStatus, "");
+			// 清掉上一次打开表单时的预览，新预览稍后由 Main 算出。
+			feedback(by("automation-next"), "");
 			by("automation-name").value = plan?.title || "";
 			by("automation-prompt").value = plan?.prompt || "";
 			by("automation-permission").value = plan?.writeMode || "read";
 			frequency.value = plan?.frequency || "daily";
 			by("automation-weekday").value = String(plan?.weekday ?? 1);
+			everyField.value = String(plan?.every ?? 30);
+			by("automation-cron").value = plan?.cron ?? "";
 			fillTime(plan?.time || "09:00");
 			syncSchedule();
 			syncWorkspace(plan?.workspaceId ?? selected()?.workspaceId ?? "");
-			void syncSkills(plan?.skill).then(() => {
+			void Promise.all([syncSkills(plan?.skill), syncChannels(plan?.notify)]).then(() => {
 				formSnapshot = formFields();
 			});
 			for (const update of themeFields.values()) update();
@@ -334,6 +479,8 @@
 			planTrigger = trigger;
 			const next = [
 				["编辑", () => showPlan(plan)],
+				// 复制得到新建表单，名称加「（副本）」，保存后是一个新计划。
+				["复制", () => showPlan({ ...plan, id: undefined, title: `${plan.title.slice(0, 116)}（副本）` })],
 				[
 					"删除计划",
 					async () => {
@@ -375,22 +522,19 @@
 		async function renderPlans() {
 			const revision = ++autoRevision;
 			try {
-				const data = await host.automationState();
+				const [data, channels] = await Promise.all([host.automationState(), host.notifyChannels().catch(() => [])]);
 				if (plans.hidden || revision !== autoRevision) return;
 				const list = by("automation-plans");
 				const history = by("automation-history");
 				list.replaceChildren();
 				history.replaceChildren();
-				if (!data.plans.length) {
-					const examples = element("div", "automation-examples");
-					for (const example of planExamples) {
-						examples.append(directoryRow(example.title, example.description, example.icon, () => showPlan(example)));
-					}
-					list.append(element("h3", "management-list-heading", "从示例开始"), examples);
-				} else list.append(element("h3", "management-list-heading", "计划"));
+				// 没有计划时列表区直接显示模板库。
+				if (!data.plans.length) list.append(element("h3", "management-list-heading", "从模板开始"), ...templateNodes());
+				else list.append(element("h3", "management-list-heading", "计划"));
 				const planRows = element("div", "management-surface automation-rows");
 				const now = Date.now();
-				for (const plan of data.plans) planRows.append(planRow(plan, data.runs, now));
+				const names = new Map(channels.map(({ id, name }) => [id, name]));
+				for (const plan of data.plans) planRows.append(planRow(plan, data.runs, now, names));
 				if (planRows.childElementCount) list.append(planRows);
 				if (!data.runs.length) return;
 				history.append(element("h3", "management-list-heading", "最近执行"));
@@ -412,17 +556,45 @@
 			}
 		}
 
+		/** 模板库的两组模板，计划页为空时与「从模板新建」共用。@returns {HTMLElement[]} 节点 */
+		function templateNodes() {
+			return templateGroups.flatMap(({ title, items }) => {
+				const grid = element("div", "automation-examples");
+				for (const template of items)
+					grid.append(directoryRow(template.title, template.description, template.icon, () => showPlan(template)));
+				return [element("h4", "automation-template-group", title), grid];
+			});
+		}
+
+		function showLibrary() {
+			showView("library");
+			library.replaceChildren(...templateNodes());
+			library.querySelector(".directory-row")?.focus();
+		}
+
+		// 计划的频率写法：「每天 09:00」「每周五 09:00」「每 30 分钟」「Cron 0 9 * * 1-5」。
+		function timingText(plan) {
+			if (plan.frequency === "interval") return `每 ${everyText(plan.every)}`;
+			if (plan.frequency === "cron") return `Cron ${plan.cron}`;
+			return `${plan.frequency === "daily" ? "每天" : `每${days[plan.weekday]}`} ${plan.time}`;
+		}
+
 		/**
-		 * 计划行：第二行写工作区、频率与时间、下次与上次执行；行尾是 ▶ 执行（进行中时为取消）、启用开关与「⋯」（U1、U2）。
+		 * 计划行：第二行写工作区、频率、下次与上次执行和推送渠道；行尾是 ▶ 执行（进行中时为取消）、启用开关与「⋯」（U1、U2）。
+		 * @param {Map<string, string>} channels 推送渠道 ID 到名称
 		 * @returns {HTMLElement} 行
 		 */
-		function planRow(plan, runs, now) {
+		function planRow(plan, runs, now, channels) {
 			const name =
 				state?.workspaces?.find(({ workspaceId }) => workspaceId === plan.workspaceId)?.workspace ?? "工作区已移除";
-			const timing = `${plan.frequency === "daily" ? "每天" : `每${days[plan.weekday]}`} ${plan.time}`;
 			const last = runs.find((record) => record.plan === plan.id);
-			const parts = [name, timing, plan.enabled ? `下次 ${whenText(nextRun(plan, now), now)}` : "已暂停"];
+			const upcoming = plan.next ? `下次 ${whenText(plan.next, now)}` : "不会再执行";
+			const parts = [name, timingText(plan), plan.enabled ? upcoming : "已暂停"];
 			if (last) parts.push(`上次 ${whenText(last.at, now)} ${statuses[last.status] ?? last.status}`);
+			if (plan.notify)
+				parts.push(
+					`${plan.notify.when === "failure" ? "失败时推送到" : "推送到"} ${channels.get(plan.notify.channel) ?? "已删除的渠道"}`,
+				);
 			const { row, actions } = card(plan.title, parts.join(" · "));
 			row.classList.add("automation-plan");
 			row.dataset.plan = plan.id;
@@ -481,16 +653,22 @@
 			const copy = element("div", "automation-run-copy");
 			copy.append(element("strong", "", record.title));
 			if (record.result) copy.append(element("span", "", firstSentence(record.result)));
+			if (record.push?.ok === false)
+				copy.append(element("span", "automation-push-failed", `推送失败：${record.push.message}`));
 			const actions = element("div", "automation-actions row-reveal");
+			// 成功后自动归档的运行不在右栏任务中，直接打开会话。
+			const archived = state?.sessions?.some(({ id, archived: hidden }) => id === record.id && hidden);
 			actions.append(
-				button(
-					"查看任务",
-					() => {
-						management.leave(false);
-						showTasks(record.id);
-					},
-					"quiet",
-				),
+				archived
+					? button("打开会话", () => openSession(record.id), "quiet")
+					: button(
+							"查看任务",
+							() => {
+								management.leave(false);
+								showTasks(record.id);
+							},
+							"quiet",
+						),
 			);
 			if (cancellable.has(record.status)) {
 				const cancel = button("取消", () => void invoke(cancel, status, () => host.cancelAutomation(record.id)), "quiet");
@@ -765,18 +943,23 @@
 
 		function backToPlans() {
 			formSnapshot = formFields();
-			editMode(false);
+			showView("plans");
 			by("automation-new").focus();
 		}
 		management.guard("automation", () => !autoForm.hidden && formFields() !== formSnapshot);
 		plans.addEventListener("managemententer", () => {
-			editMode(false);
+			showView("plans");
 			feedback(status, "");
 			void renderPlans();
 		});
 		plans.addEventListener("keydown", (event) => {
-			if (event.key !== "Escape" || event.isComposing || autoForm.hidden || document.querySelector(":popover-open"))
+			if (event.key !== "Escape" || event.isComposing || document.querySelector(":popover-open")) return;
+			if (!library.hidden) {
+				event.preventDefault();
+				backToPlans();
 				return;
+			}
+			if (autoForm.hidden) return;
 			event.preventDefault();
 			// Esc 与面包屑相同：有未保存的修改先确认。
 			void management.back(backToPlans);
@@ -821,6 +1004,7 @@
 		};
 		by("extension-workspace").onclick = (event) => pickWorkspace(event.currentTarget);
 		by("automation-new").onclick = () => showPlan();
+		by("automation-templates").onclick = showLibrary;
 		by("automation-cancel-edit").onclick = backToPlans;
 		by("automation-tasks").onclick = () => {
 			management.leave(false);
@@ -857,6 +1041,10 @@
 		);
 		by("automation-hour").addEventListener("change", syncTime);
 		by("automation-minute").addEventListener("change", syncTime);
+		everyField.addEventListener("change", syncNext);
+		by("automation-cron").addEventListener("input", syncNext);
+		notifyField.addEventListener("change", syncNotify);
+		by("automation-notify-add").onclick = (event) => void management.show("notify", event.currentTarget);
 		autoForm.addEventListener("submit", (event) => {
 			event.preventDefault();
 			void invoke(autoForm.querySelector("[type=submit]"), editStatus, async () => {
@@ -865,11 +1053,10 @@
 					title: by("automation-name").value,
 					workspaceId: spaces.value,
 					prompt: by("automation-prompt").value,
-					frequency: frequency.value,
-					time: by("automation-time").value,
-					weekday: Number(by("automation-weekday").value),
+					...scheduleInput(),
 					writeMode: by("automation-permission").value,
 					...(skills.value && { skill: skills.value }),
+					...(notifyField.value && { notify: { channel: notifyField.value, when: notifyWhen() } }),
 				});
 				if (!plans.hidden) backToPlans();
 				await renderPlans();

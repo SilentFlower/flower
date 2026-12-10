@@ -15,6 +15,7 @@
 		instructions: by("instructions-dialog"),
 		mcp: by("mcp-settings"),
 		permissions: by("permission-settings"),
+		notify: by("notify-settings"),
 		update: by("desktop-update"),
 		diagnostics: by("diagnostics-settings"),
 		shortcuts: by("shortcut-settings"),

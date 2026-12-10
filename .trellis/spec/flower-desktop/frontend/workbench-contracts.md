@@ -497,7 +497,7 @@ titleSystemPrompt                      // 含「生成会话标题」，回环�
 - 「自动化」「技能与扩展」平铺在搜索框下（`.sidebar-workflows`），不再有「工具」折叠组，旧偏好 `flower.desktop.tools-expanded` 不再读取；窄侧栏只显示两者图标。设置常驻。管理页通过 `flowerManagement` 出入，侧栏历史继续按实际访问的页面和会话记录。
 - 统一目录调用 `listLocalExtensions(sessionId)`。`kind === "skill"` 是 Markdown 技能，既有 JSON 工具条目的类型依据该公开结果区分。目录只展示当前工作区安装项；详情返回保留类型筛选，切换工作区重置。输入框「使用技能」只临时把目录定位到技能。筛选不写入安装数据。
 - 统一导入调用 `installLocalExtension(sessionId)`，Host 的同一个文件选择器接受 `.md` 与 `.json`，实际读取、格式校验、确认和工作区归属检查沿用原有处理。导入成功后列表可见新条目；如果当前筛选隐藏该类型，则返回「全部」。详情阅读 Markdown 复用安全渲染器。扩展试运行保留原来的工作区相对路径限制，结果由路径、匹配数和有界正文组成。展开后只保留「运行扩展」为主按钮。收起后，同一详情保留路径并丢弃旧结果及迟到响应，切走详情后清除这次输入。
-- 自动化计划行提供 ▶ 图标按钮（`aria-label`「立即执行 <标题>」，运行中为「取消执行 <标题>」）与启停开关（`启用 <标题>`，即改即存），「更多计划操作」只有编辑与删除计划。预填起点填写相同表单，提交前保持计划数量。验收用 `testing/verify-management-pages-windows.mjs` 覆盖默认、重启、键盘、混合目录、权限、试运行和实际计划，保留 `verify-local-skills-windows.mjs` 的技能选用和模型请求核对。
+- 自动化计划行提供 ▶ 图标按钮（`aria-label`「立即执行 <标题>」，运行中为「取消执行 <标题>」）与启停开关（`启用 <标题>`，即改即存），「更多计划操作」为编辑、复制与删除计划。模板库的模板填写相同表单，提交前保持计划数量（见「自动化：间隔与 Cron、模板库、自动归档与推送」）。验收用 `testing/verify-management-pages-windows.mjs` 覆盖默认、重启、键盘、混合目录、权限、试运行和实际计划，保留 `verify-local-skills-windows.mjs` 的技能选用和模型请求核对。
 
 ---
 
@@ -1271,6 +1271,7 @@ render(container, mac) // <dl class="shortcut-list">，帮助对话框与设置�
 createdAt?: number // 毫秒，登记进侧栏的时刻
 activeAt?: number  // 毫秒，本会话新请求被运行时接受或进入终态的最晚时刻
 archived?: true
+autoArchived?: true // 自动化运行成功后由 Main 自动归档；取消归档、新请求被接受、手动归档时删去
 muted?: true
 // state().sessions[] 新增
 createdAt?, activeAt? // 缺失时省略
@@ -1307,6 +1308,7 @@ desktop.focus(boolean); desktop.notices; desktop.flashes
   - 列表底部 `#archived-entry` 显示「已归档（N）」（N 为全部已归档会话数），在有已归档会话、未处于已归档筛选且无搜索关键字时出现；点击把状态筛选设为 `archived`，列表顶部 `#archived-head` 的「返回」清除该筛选。归档后的 Toast「已归档「<标题>」。」带操作「撤销」，调 `manageSidebar(type, key, "archive", false)`。
   - 归档当前会话时改选同工作区第一个未归档会话，其次第一个未归档会话，否则首页。
   - 取消归档：菜单，或该会话任何新请求被运行时接受（发消息、重试、重新回答、继续中断任务）；自动化回写与手动压缩不取消。
+  - 自动归档：自动化运行成功结束时由 Main 设 `archived` 与 `autoArchived`，规则见「自动化：间隔与 Cron、模板库、自动归档与推送」；三个删去 `archived` 的入口同时删去 `autoArchived`，手动归档也删去它，表示用户决定保留。
 - 免打扰：`noticeTerminal`、`noticeSubagent` 先 `attention.terminal` 标未读，会话 `muted` 时跳过 `remind`（不发通知、不 `flashFrame`）；待批准、待回答直接调用 `remind`，不受影响。行内静音图标 `svg.sidebar-muted` 由 `row.dataset.muted` 控制。
 - 兼容：`loadLocal` 以 `...entry` 读入，旧版本同样原样保留新字段；降级后已归档会话重新出现在列表中。
 
@@ -1860,3 +1862,132 @@ usageStats(range)                     // IPC "usage-stats"
   - gateway：重试放弃的尝试不计、费用按单价、停止时仍记一次且 `outputMs` 从首段正文算；
   - 经真实 Main：三次调用的推送依次为 1、2、3 次，历史行 `usage` 与推送一致，自动标题与手动压缩只进统计，重启保留，删除会话后统计不变；失败轮次记已完成调用；子代理计入父轮次；侧边追问历史带 `usage` 且收到推送；分叉后复制轮次的 `usage` 与原会话相同、统计不变。
 - Windows `verify-usage-windows.mjs`：标题行与浮层、三种单价来源、单价校验、失败轮次、统计页四个时间段与币种分列、重启与删除、升级前的回答、660 像素窄窗无横向溢出。
+
+---
+
+## Scenario: 自动化：间隔与 Cron、模板库、自动归档与推送
+
+### 1. Scope / Trigger
+
+- 触发：改动 `automation-schedule.mjs`、`automation.mjs` 的 `planInput`/`save`/`settled`/`preview`/`running`/`notePush`、`automation-notify.mjs`；Main 的终态处理（`archiveAutomation`、`noticeTerminal` 分支）、`pushRun`、`forgetSessions`、`schedulePrune`/`pruneAutomationSessions`、`touchSession` 与 `manage-sidebar` 的归档分支；IPC `automation-preview`、`notify-channels`、`save-notify-channel`、`remove-notify-channel`、`test-notify-channel`；渲染层 `ui/workbench-automation.js`、`ui/notify-settings.js`。
+- 持久化：`automation.json` 的计划字段与执行记录、`workbench.json` 会话的 `autoArchived`、新文件 `notify-channels.json`（`safeStorage` 密文）；出站请求经 Main 网络栈。
+
+### 2. Signatures
+
+```js
+// automation-schedule.mjs（Main 与表单预览共用，渲染层不再自己算下次时刻）
+intervals                                  // [5,10,15,20,30,45,60,120,180,240,360,480,720] 分钟，都能整除一天
+parseCron(text)                            // → { minutes, hours, days, months, weekdays: Set<number>, anyDay, anyWeekday }
+latestScheduleSlot(plan, now)              // → { at, valid }；Cron 5 年内没有到期为 { at: 0, valid: false }；automation.mjs 再导出
+nextRuns(plan, now, count = 1)             // → number[]，严格晚于 now
+scheduleFields(input, now)                 // → 只含所选频率字段的对象，无效时抛中文错误
+// 计划时间字段
+{ frequency: "daily", time, weekday: 0 } | { frequency: "weekly", time, weekday }
+{ frequency: "interval", every }           | { frequency: "cron", cron }   // cron 去首尾空白、连续空白压成一个，≤ 100 字
+// automation.mjs
+createAutomation({ …, settled?(run) })     // 运行首次从未结束变为结束并写盘后调用，参数为副本；load 补记的「已中断」「已错过」不调用
+automation.preview(input)                  // → 接下来 3 个时刻
+automation.running(id)                     // 同步：id 是否为未结束的运行（运行 ID 即会话 ID）
+automation.notePush(id, { ok, message?, at })
+automation.view().plans[].next             // 启用时为下一次时刻（5 年内没有时为 null），暂停为 null
+plan.notify / run.notify = { channel, when: "always" | "failure" }   // 运行复制开始时的设置
+run.push = { ok, message?, at }
+// automation-notify.mjs
+createNotifyChannels({ path, safeStorage, fetch, clock?, timeout? = 10000 })
+  .list()            // → [{ id, name, type: "wecom"|"feishu", hint }]，不含地址与密钥
+  .save(id?, { name, type, url?, secret? })  // → id；编辑时 url、secret 为空表示沿用
+  .remove(id) / .test(id?, input?) / .send(id, { title, status, workspace, at, text })
+channelType(url) / noticeBody(type, notice, { secret, now })
+// preload
+automationPreview(input) · notifyChannels() → [{ …list(), plans }] · saveNotifyChannel(id, input) · removeNotifyChannel(id) · testNotifyChannel(id, input)
+```
+
+### 3. Contracts
+
+- 调度：
+  - 每天、每周沿用原规则：恰好等于 now 的钟点已到期，下一次顺延一个周期。
+  - 间隔从本机零点起对齐，第 k 个时刻为 `new Date(y, m, d, 0, k * every)`，最后一个之后接次日零点。
+  - Cron 五段按本机时间：`*`、`n`、`a-b`、`a,b`、`*/n`、`a-b/n`、`a/n`（等同 `a-最大值/n`），月份与星期支持英文缩写，星期 7 为周日。日与星期两段都有限定时任一满足；以 `*` 开头的段视为不限定，此时两段都要满足。
+  - 本机不存在的钟点（夏令时跳过的一小时）不触发；向前、向后各查 5 × 366 天。
+  - 最短间隔：分钟集合相邻差 ≥ 5；小时集合有相邻两个钟点（含 23 与 0）时，`首项 + 60 − 末项` ≥ 5。
+  - 到期、错过、「上一次还没结束」与 60 秒窗口的规则不变。
+- 账本：
+  - 执行记录按 `plan` 分组，各保留最近 50 条已结束的，未结束的全部保留；替换原来的合计 200 条。
+  - `settled` 覆盖 `finish`、启动失败、取消排队三种来源；重复 `finish` 不再调用。
+- 自动归档（终态事件里同步判断，在 `automation.finish` 之前，`running(id)` 仍为真）：
+  - 条件：`event.status === "succeeded"`、会话 `automation`、`running(id)`，且不是当前选中会话、不 `sessionBusy`、本机队列为空、没有运行中的子代理与后台命令。
+  - 满足时设 `archived`、`autoArchived`，`void record()`，不调用 `noticeTerminal`（不标未读、不提醒）；否则照常 `noticeTerminal`。
+  - 右栏任务仍不列已归档会话；「最近执行」对已归档运行显示「打开会话」，与点击系统通知回到会话同一路径。
+- 保留期清理：
+  - `schedulePrune` 在账本 `changed` 与启动 `load` 后排一次 `serializeTaskChange`，排队未开始时不重复排。
+  - 候选：`automation && autoArchived && archived`、不是当前选中、ID 不在执行记录中、不 `sessionBusy`、无运行中子代理。
+  - 删除复用 `forgetSessions`（侧栏删除同用：子会话 ID、侧边追问、正文索引、`interrupted`、`deletions`），再 `persistChange`、`shells.stopSession`、`cleanDeleted`。
+- 推送：
+  - 只推 `succeeded`、`failed`、`denied`、`interrupted`；`when === "failure"` 时不推 `succeeded`；已取消、已错过不推。
+  - 正文取 `indexedTurns(run.id)` 中 `requestId === run.request` 的 `text`，没有时用 `run.result`，都空时写「没有回复内容。」。
+  - 失败只写 `run.push` 与日志 `automation-push-failed`（渠道 ID 与中文原因），不改运行状态，不重试。
+  - `fetch(url, { method: "POST", body, signal: AbortSignal.timeout(timeout), redirect: "error" })`；正式应用为 `net.fetch`（超时抛信号的 `TimeoutError`），开发与测试为 Node `fetch`。
+  - 企业微信：`{ msgtype: "markdown", markdown: { content } }`，正文 UTF-8 ≤ 4096 字节；成功要求 `errcode === 0`。
+  - 飞书：`interactive` 卡片，标题「<计划名> · <状态>」，`template` 已完成 `green`、测试 `grey`、其余 `red`；序列化后 ≤ 20000 字节；有密钥时顶层加 `timestamp`（秒，字符串）与 `sign = base64(HMAC-SHA256(key = "<timestamp>\n<secret>", message = ""))`；成功要求 `code === 0`（旧格式 `StatusCode === 0`）。
+  - 超长时按码点二分截断回复，接「\n\n……内容过长，完整内容请在 Flower 中查看。」。
+- 渠道存储：`{ version: 1, channels: [{ id, name, type, hint, sealed }] }`，`sealed = base64(safeStorage.encryptString(JSON.stringify({ url, secret? })))`；`hint` 为「主机名 · ••••末 4 位」（企业微信取 `key`，飞书取路径最后一段）。加密可用的判断与模型 Key 相同，`basic_text` 视为不可用。企业微信不保存 `secret`。
+- 界面：表单预览输入停顿 200 毫秒后调用 `automationPreview`，按序号丢弃过期结果，失败时 `data-tone="error"` 写原因；打开表单时先清空旧预览。保存时 Main 再校验，`save-automation` 引用不存在的渠道被拒。
+
+### 4. Validation & Error Matrix
+
+| 条件 | 结果 |
+| --- | --- |
+| 频率不是四种之一 | 「请选择执行频率。」 |
+| 每天、每周的钟点或星期无效 | 「请填写有效的标题、工作区、任务和执行时刻。」 |
+| `every` 不在 `intervals` | 「请选择有效的间隔。」 |
+| Cron 不是 5 段 | 「Cron 需要 5 段：分 时 日 月 星期。」 |
+| 某段无法解析、越界、`a > b`、步长 0 | 「Cron 的「<分钟/小时/日/月/星期>」段无效：<原文>。」 |
+| 相邻两次少于 5 分钟 | 「两次执行至少间隔 5 分钟。」 |
+| 5 年内不会执行（如 `0 0 31 2 *`） | 「这个 Cron 在 5 年内不会执行。」 |
+| Cron 超过 100 字 | 「Cron 表达式太长。」 |
+| `notify` 字段无效 | 「请选择有效的推送方式。」 |
+| 保存计划时渠道已删除 | 「推送渠道已删除，请重新选择。」 |
+| 渠道名称为空或超过 40 字 | 「请填写渠道名称（不超过 40 字）。」 |
+| 类型不是 `wecom`、`feishu` | 「请选择企业微信或飞书。」 |
+| 新建没有地址或地址无法解析 | 「请填写 Webhook 地址。」 |
+| 不是 https，且不是回环地址上的 http | 「Webhook 地址必须以 https:// 开头。」 |
+| 地址超过 2048 或密钥超过 256 字符 | 「地址或密钥太长。」 |
+| 系统凭据保护不可用（含 `basic_text`） | 保存：「系统凭据保护不可用，无法保存推送地址。」；读取：「无法读取推送地址，请重新编辑这个渠道。」 |
+| 渠道不存在 | 「推送渠道已删除。」（发送、编辑、删除；推送失败记在 `run.push.message`） |
+| 企业微信 93000 / 45009 | 「Webhook 地址无效，或机器人已被移出群。」/「发送太频繁：企业微信每个机器人每分钟最多 20 条。」 |
+| 飞书 19021 / 19022 / 19024 / 11232 | 「签名校验失败，请检查签名密钥。」/「本机 IP 不在机器人的 IP 白名单内。」/「消息不含机器人设置的关键词。」/「发送太频繁，请稍后再试。」 |
+| 其他错误码 | 「<企业微信/飞书>返回错误 <code>：<msg 前 120 字>」 |
+| HTTP 非 2xx | 「<平台>返回 HTTP <status>。」 |
+| 响应不是 JSON 或没有错误码字段 | 「<平台>返回了无法识别的响应。」 |
+| 超时 | 「推送超时：10 秒内没有响应。」 |
+| 网络错误 | 「无法连接 <主机名>：<原文前 120 字>」，原文中的完整地址换成主机名 |
+
+### 5. Scenarios and Examples
+
+- Normal：计划「每 45 分钟」在 00:00、00:45、01:30… 触发；Cron `*/30 9-18 * * 1-5` 在 12 月 11 日周五 18:30 之后的下一次是 12 月 14 日周一 09:00。
+- Normal：「每次结束」推企业微信的计划成功后，会话 `archived` 与 `autoArchived` 为真、侧栏不出现、无系统通知，群里收到含回复全文的 markdown，`run.push.ok === true`。
+- Base：用户正打开这个会话时运行成功，不归档、照常提醒；取消归档或在里面发消息后 `autoArchived` 删去，之后被挤出执行记录也不删除。
+- Base：旧版本保存的每天计划（没有 `next`、`notify`）读入后照常派发；单个计划超过 50 条的旧记录在下次写盘时裁到 50 条，旧会话没有 `autoArchived`，不会被清理。
+- Incorrect use：在 `automation.finish` 的回调或 `settled` 里判断是否归档。
+
+  ```js
+  settled(run) { if (run.status === "succeeded") archive(run.id); }
+  ```
+
+  终态事件已先调用 `noticeTerminal` 标了未读并弹出通知，之后再归档，「不提醒」落空；`finish` 写盘之后 `running(id)` 也已为假。
+- Correct handling：在终态事件里、`automation.finish` 之前同步判断，归档时跳过 `noticeTerminal`：
+
+  ```js
+  if (type === "terminal" && !parent && isMain(session) && !archiveAutomation(session, event)) noticeTerminal(session, event);
+  ```
+
+- Incorrect use：清理被挤出的会话时直接过滤 `workbench.sessions` 并删除记录文件，漏掉侧边追问、子会话记录与 `deletions` 落盘，中途退出后残留文件不再清理。
+- Correct handling：与侧栏删除共用 `forgetSessions`，先 `persistChange` 写下 `deletions`，再 `cleanDeleted`。
+
+### 6. Tests Required
+
+- `testing/automation-schedule.test.mjs`：每天、每周、间隔的 `nextRuns` 与 `latestScheduleSlot`（含恰好等于、跨日、跨月）；Cron 列表、范围、步长、`a/n`、缩写、星期 7；日与星期的「任一满足」及以 `*` 开头视为不限定；最短间隔放行 `0,58 9 * * *`、拒绝 `0,58 9,10 * * *` 与 `58,0 23,0 * * *`；各段错误文案逐条；`TZ=America/New_York` 子进程中 `30 2 * * *` 跳过切换日、每小时间隔跳过 2:00。改动日历计算时在该时区下运行。
+- `testing/automation.test.mjs`：间隔与 Cron 按对齐时刻派发、`next` 与 `preview`；按计划各保留 50 条、未结束保留、旧格式计划派发；`settled` 三种来源各一次、重复 `finish` 不再调用、`load` 补记不调用；`notePush` 不改状态；既有「真实宿主」用例先断言已归档、右栏不列，取消归档后再核对右栏。
+- `testing/automation-notify.test.mjs`（替身 `safeStorage` + 本机 HTTP 服务，飞书签名由服务端独立计算）：磁盘无明文、`hint` 打码、留空沿用、企业微信不存密钥；校验表与 `basic_text`；两平台请求体与按码点截断（`isWellFormed()`、字节上限）；错误码、HTTP 500、非 JSON、超时（`timeout: 300`）、连不上，错误文案不含 Key。
+- `testing/automation-plus-host.test.mjs`（真实 Main、worker、回环模型，`desktop.focus(false)`）：成功归档且 `desktop.notices` 为空；「仅失败时」成功不推、失败推红色卡片并有通知；选中会话不归档；删除渠道后 `push.message`；改写 `automation.json` 移除记录后重启，自动归档会话与记录文件被删，取消归档过的保留。
+- Windows `verify-automation-plus-windows.mjs`：模板库 2 组 8 个与预填；间隔预览相邻差 45 分钟且零点对齐；Cron 错误文案与保存被拒；渠道的类型识别、发送测试、打码、留空保留、签名错误、`notify-channels.json` 无明文；成功归档与推送、「打开会话」、失败推送；复制计划；删除在用渠道的确认文案与推送失败行；深色 660 宽无横向溢出。回归 `verify-workbench-automation-windows.mjs`、`verify-management-pages-windows.mjs` 改为从「最近执行」打开自动归档的会话。
