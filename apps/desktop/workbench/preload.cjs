@@ -23,6 +23,7 @@ contextBridge.exposeInMainWorld("flower", {
 	diagnostics: () => invoke("diagnostics"),
 	openLogFolder: () => invoke("open-log-folder"),
 	exportDiagnostics: () => invoke("export-diagnostics"),
+	usageStats: (range) => invoke("usage-stats", range),
 	decideApproval: (id, choice, prefixLength) => invoke("decide-approval", id, choice, prefixLength),
 	listPermissionRules: () => invoke("list-permission-rules"),
 	addPermissionRule: (workspaceId, rule) => invoke("add-permission-rule", workspaceId, rule),

@@ -226,6 +226,20 @@
 				void reload();
 			},
 			/**
+			 * 一次模型调用结束后的本轮累计用量。
+			 * @param {{sessionId: string, requestId: string, usage: object}} message Main 推送的用量
+			 * @returns {boolean} 用量属于某个侧边追问时为 true，主会话不再处理
+			 */
+			usage(message) {
+				if (!chats.some(({ id }) => id === message.sessionId)) return false;
+				const record = message.sessionId === chat?.id && requests.get(message.requestId);
+				if (record) {
+					record.usage = message.usage;
+					render();
+				}
+				return true;
+			},
+			/**
 			 * 处理侧边追问的运行事件。
 			 * @param {object} event 运行时事件
 			 * @returns {boolean} 事件属于某个侧边追问时为 true，主会话不再处理

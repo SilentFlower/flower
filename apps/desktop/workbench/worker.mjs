@@ -379,7 +379,7 @@ function stepWithNote(step, results) {
 	return typeof first === "string" ? { ...step, note: first.split("\n", 1)[0].slice(0, 80) } : step;
 }
 
-function streamModel(model, context, options, session) {
+function streamModel(model, context, options, session, owner) {
 	const id = randomUUID();
 	const stream = createAssistantMessageEventStream();
 	const signal = options?.signal;
@@ -402,6 +402,8 @@ function streamModel(model, context, options, session) {
 			reasoningOff: options?.purpose === "summary",
 			session,
 			requestId: running.get(session)?.requestId,
+			// 用量计入的轮次，子代理换成派出它的父请求；不属于请求时省略。
+			...(owner && { owner }),
 		});
 	}
 	return stream;
@@ -631,7 +633,11 @@ function init(frame) {
 				model,
 				async streamFn(current, context, options) {
 					const projected = await withSelectedSkill(scope.sessionId, workspace, context, options);
-					return streamModel(current, projected, options, scope.sessionId);
+					// 与写入账本相同的归属：子代理计入派出它的父请求，手动压缩不在运行中，没有归属。
+					const resolve = ledgerRequest();
+					const requestId = resolve && (await resolve());
+					const owned = requestId && { session: scope.parent ? owner : scope.sessionId, requestId };
+					return streamModel(current, projected, options, scope.sessionId, owned);
 				},
 				describeTool: (toolName, args) =>
 					mcpLabels.get(toolName) ?? describeToolCall(toolName, args, (id) => attachmentNames.get(owner)?.get(id)),
@@ -729,12 +735,12 @@ function deliveredSubagents(snapshot, record, children) {
 }
 
 /**
- * 每轮的思考原文：取该轮用户消息到下一轮之间助手消息里的推理，记下其前已有几次工具调用，界面据此插在步骤之间。
- * 只有成功的请求记录了用户消息位置；失败、取消的请求不保存消息，也就没有思考。
+ * 按请求切出归档中本轮的消息：该轮用户消息之后、下一轮用户消息之前。
+ * 只有成功的请求记录了用户消息位置；失败、取消的请求不保存消息。
  * @param {object} snapshot 运行时快照
- * @returns {(record: object) => {after: number, text: string}[]} 按请求取思考
+ * @returns {(record: object) => object[]} 按请求取本轮消息，没有记录位置时为空数组
  */
-function requestThoughts(snapshot) {
+function turnMessages(snapshot) {
 	const starts = snapshot.requests
 		.map(({ userMessageIndex }) => userMessageIndex)
 		.filter(Number.isSafeInteger)
@@ -742,9 +748,21 @@ function requestThoughts(snapshot) {
 	return ({ userMessageIndex: start }) => {
 		if (!Number.isSafeInteger(start)) return [];
 		const end = starts.find((index) => index > start) ?? snapshot.messages.length;
+		return snapshot.messages.slice(start + 1, end);
+	};
+}
+
+/**
+ * 每轮的思考原文：取本轮助手消息里的推理，记下其前已有几次工具调用，界面据此插在步骤之间。
+ * @param {object} snapshot 运行时快照
+ * @returns {(record: object) => {after: number, text: string}[]} 按请求取思考
+ */
+function requestThoughts(snapshot) {
+	const messagesOf = turnMessages(snapshot);
+	return (record) => {
 		const thoughts = [];
 		let calls = 0;
-		for (const message of snapshot.messages.slice(start + 1, end)) {
+		for (const message of messagesOf(record)) {
 			if (message.role !== "assistant" || !Array.isArray(message.content)) continue;
 			for (const part of message.content) {
 				const text = part.type === "thinking" ? part.thinking?.trim() : "";
@@ -754,6 +772,27 @@ function requestThoughts(snapshot) {
 			}
 		}
 		return thoughts;
+	};
+}
+
+/**
+ * 按归档消息累加成功请求的 tokens，供升级前没有用量记录的回答显示。
+ * 当时单价写死为 0，归档中的费用没有意义，只取 tokens。
+ * @param {object} snapshot 会话快照
+ * @returns {(record: object) => object|undefined} 请求 → tokens，没有归档消息或都为 0 时为空
+ */
+function requestUsage(snapshot) {
+	const messagesOf = turnMessages(snapshot);
+	return (record) => {
+		const total = { input: 0, cacheRead: 0, cacheWrite: 0, output: 0, reasoning: 0 };
+		for (const message of messagesOf(record)) {
+			if (message.role !== "assistant") continue;
+			for (const field of Object.keys(total)) {
+				const value = message.usage?.[field];
+				if (Number.isFinite(value) && value > 0) total[field] += value;
+			}
+		}
+		return total.input + total.cacheRead + total.cacheWrite + total.output ? total : undefined;
 	};
 }
 
@@ -768,8 +807,10 @@ async function historyRows(session, snapshot) {
 	const changed = await recordedTurnChangeIds(sessionsDirectory, session);
 	const children = new Set((snapshot.subagents ?? []).map(({ link }) => link.childId));
 	const thoughtsOf = requestThoughts(snapshot);
+	const usageOf = requestUsage(snapshot);
 	return snapshot.requests.map((record) => {
 		const thoughts = thoughtsOf(record);
+		const archivedUsage = usageOf(record);
 		const artifacts = turnArtifacts(record);
 		const { input, file, attachments, requestId, runId, status, text, skill } = requestHistory.display(session, record);
 		const subagentResults = children.size ? deliveredSubagents(snapshot, record, children) : [];
@@ -802,6 +843,7 @@ async function historyRows(session, snapshot) {
 			compactedBy: mark && [mark.before, mark.after].includes(requestId) ? mark.trigger : undefined,
 			...(subagentResults.length && { subagentResults }),
 			...(thoughts.length && { thoughts }),
+			...(archivedUsage && { archivedUsage }),
 		};
 	});
 }

@@ -1,0 +1,212 @@
+/* 回复标题行的本轮用量：状态后的一段小字，悬停或聚焦时在下方浮出明细。 */
+.turn-usage {
+	position: relative;
+	display: flex;
+	min-width: 0;
+}
+.turn-usage[hidden] {
+	display: none;
+}
+.turn-usage-total {
+	min-width: 0;
+	padding: 0;
+	overflow: hidden;
+	border: 0;
+	background: none;
+	color: var(--muted);
+	font-size: var(--text-s);
+	font-variant-numeric: tabular-nums;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	cursor: default;
+}
+.turn-usage-total::before {
+	content: "·";
+	margin-right: 8px;
+}
+.turn-usage-card {
+	position: absolute;
+	top: calc(100% + 6px);
+	left: 0;
+	z-index: 20;
+	width: max-content;
+	min-width: 200px;
+	max-width: 320px;
+	padding: 10px 12px;
+	border: 1px solid var(--line);
+	border-radius: var(--radius-l);
+	background: var(--surface);
+	box-shadow: var(--shadow-float);
+	color: var(--ink);
+	font-size: var(--text-s);
+	line-height: 1.5;
+	opacity: 0;
+	visibility: hidden;
+	transform: translateY(-4px);
+}
+/* 透明桥接文字与浮层之间的空隙，指针移到浮层上时仍处于悬停状态。 */
+.turn-usage-card::before {
+	content: "";
+	position: absolute;
+	inset: auto 0 100%;
+	height: 7px;
+}
+.turn-usage:hover .turn-usage-card,
+.turn-usage:focus-within .turn-usage-card {
+	opacity: 1;
+	visibility: visible;
+	transform: none;
+}
+.turn-usage-card strong {
+	display: block;
+	margin-bottom: 6px;
+	font-weight: 600;
+}
+.turn-usage-card dl {
+	display: grid;
+	grid-template-columns: auto minmax(0, 1fr);
+	gap: 2px 14px;
+	margin: 0;
+}
+.turn-usage-card dt {
+	color: var(--muted);
+}
+.turn-usage-card dd {
+	margin: 0;
+	font-variant-numeric: tabular-nums;
+	overflow-wrap: anywhere;
+}
+.turn-usage-card p {
+	margin-top: 6px;
+	color: var(--muted);
+}
+
+/* 设置「用量」栏目。 */
+.usage-range {
+	max-width: 420px;
+	margin-top: 4px;
+}
+.usage-content[hidden],
+.usage-empty[hidden],
+#usage-chart-group[hidden] {
+	display: none;
+}
+.usage-totals {
+	display: grid;
+	grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
+	gap: 10px;
+	margin: 18px 0 0;
+}
+.usage-total {
+	display: grid;
+	align-content: start;
+	gap: 2px;
+	padding: 12px 14px;
+	border: 1px solid var(--line);
+	border-radius: var(--radius-l);
+	background: var(--surface);
+}
+.usage-total dt {
+	color: var(--muted);
+	font-size: var(--text-s);
+}
+.usage-total dd {
+	margin: 0;
+	font-size: var(--text-xl);
+	font-weight: 650;
+	font-variant-numeric: tabular-nums;
+}
+.usage-total .usage-total-hint {
+	color: var(--muted);
+	font-size: var(--text-s);
+	font-weight: 400;
+}
+.usage-chart {
+	display: flex;
+	align-items: stretch;
+	justify-content: space-around;
+	gap: 3px;
+	height: 148px;
+	padding: 12px 12px 0;
+	border: 1px solid var(--line);
+	border-radius: var(--radius-l);
+	background: var(--surface);
+}
+/* 柱条限宽：天数少时（如「全部」只有一天）不撑满整行。 */
+.usage-bar {
+	display: grid;
+	flex: 1;
+	grid-template-rows: minmax(0, 1fr) 22px;
+	min-width: 0;
+	max-width: 56px;
+}
+.usage-bar-fill {
+	align-self: end;
+	/* 有用量时至少露出 2 像素，便于和没有用量的日子区分。 */
+	height: max(calc(var(--value, 0) * 100%), calc(min(var(--value, 0) * 1000, 1) * 2px));
+	border-radius: var(--radius-s) var(--radius-s) 0 0;
+	background: var(--accent);
+}
+.usage-bar:hover .usage-bar-fill {
+	background: var(--accent-hover);
+}
+.usage-bar-label {
+	overflow: visible;
+	color: var(--muted);
+	font-size: var(--text-xs);
+	line-height: 22px;
+	white-space: nowrap;
+}
+.usage-table-scroll {
+	overflow-x: auto;
+	border: 1px solid var(--line);
+	border-radius: var(--radius-l);
+	background: var(--surface);
+}
+.usage-table {
+	width: 100%;
+	border-collapse: collapse;
+	font-size: var(--text-m);
+	font-variant-numeric: tabular-nums;
+}
+.usage-table :is(th, td) {
+	padding: 8px 12px;
+	border-bottom: 1px solid var(--line);
+	text-align: right;
+	white-space: nowrap;
+}
+.usage-table tbody tr:last-child :is(th, td) {
+	border-bottom: 0;
+}
+.usage-table thead th {
+	color: var(--muted);
+	font-size: var(--text-s);
+	font-weight: 500;
+}
+.usage-table :is(thead th:first-child, tbody th) {
+	text-align: left;
+}
+.usage-table tbody th {
+	font-weight: 500;
+	white-space: normal;
+}
+.usage-model {
+	display: block;
+	overflow-wrap: anywhere;
+}
+.usage-service {
+	display: block;
+	color: var(--muted);
+	font-size: var(--text-s);
+}
+.usage-empty {
+	margin-top: 18px;
+	border: 1px solid var(--line);
+	border-radius: var(--radius-l);
+	background: var(--surface);
+}
+.usage-note {
+	margin-top: 14px;
+	color: var(--muted);
+	font-size: var(--text-s);
+}

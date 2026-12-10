@@ -16,7 +16,9 @@ const token = () => randomBytes(32).toString("hex");
  * - `{ slow: { chunks, gapMs } }`：分多片、按间隔输出正文；
  * - `{ redirect: 307 }`：以该状态跳转到同一服务的另一地址，`observations.redirected` 记录跳转目标是否被请求。
  * 传入 `tls`（{ key, cert }）时以 HTTPS 提供服务，供需要非回环主机名的代理验收使用。
- * @param options 测试模型、发现清单、可选 Key、工具调用控制、故障脚本与 TLS 证书
+ * 传入 `usage` 时，正常结束的对话与标题请求在 `[DONE]` 前追加一个用量分片：可为固定的 OpenAI 用量对象，
+ * 或 `({ kind: "chat" | "title", model, messages }) => 用量对象 | undefined`。
+ * @param options 测试模型、发现清单、可选 Key、工具调用控制、故障脚本、用量与 TLS 证书
  * @returns 地址、调用记录、可继续追加的故障脚本和关闭操作
  */
 export async function startMockModel({
@@ -29,6 +31,7 @@ export async function startMockModel({
 	effortByModel = new Map(),
 	titleReply,
 	faults = [],
+	usage,
 	tls,
 } = {}) {
 	const models = [model, ...alternatives];
@@ -45,6 +48,16 @@ export async function startMockModel({
 		redirected: 0,
 	};
 	let origin;
+	// 正常结束的流在 [DONE] 前按 stream_options.include_usage 的格式补一个只含用量的分片。
+	const finish = (res, kind, input) => {
+		const value = typeof usage === "function" ? usage({ kind, model: input.model, messages: input.messages }) : usage;
+		if (value && input.stream_options?.include_usage) {
+			res.write(
+				`data: ${JSON.stringify({ id: "chatcmpl-flower-usage", object: "chat.completion.chunk", created: 1790000000, model: input.model, choices: [], usage: value })}\n\n`,
+			);
+		}
+		res.end("data: [DONE]\n\n");
+	};
 	const handler = async (req, res) => {
 		// 每次应答后关闭连接：Chromium 在复用的连接上遇到重置会自动重发一次，故障脚本须落在新连接上才可预期。
 		res.shouldKeepAlive = false;
@@ -100,7 +113,7 @@ export async function startMockModel({
 					);
 				chunk({ role: "assistant", content: reply.text });
 				chunk({}, "stop");
-				res.end("data: [DONE]\n\n");
+				finish(res, "title", input);
 				return;
 			}
 			observations.requestFields.push({
@@ -172,7 +185,7 @@ export async function startMockModel({
 					sse({ role: "assistant", content: answer.text });
 					sse({}, "stop");
 				}
-				res.end("data: [DONE]\n\n");
+				finish(res, "chat", input);
 				return;
 			}
 			if (prompt.includes("取消用例")) {
@@ -231,7 +244,7 @@ export async function startMockModel({
 				sse({ content: "请查看分析报告和汇总工作簿。" });
 				sse({}, "stop");
 			}
-			res.end("data: [DONE]\n\n");
+			finish(res, "chat", input);
 			return;
 		} catch {
 			if (!res.headersSent) res.writeHead(500);

@@ -331,6 +331,7 @@ const automationSettings = window.createAutomationSettings(ui, {
 });
 const toolSettings = window.createToolSettings(ui, { confirm: confirmAction, menus: { showMenu, menuNavigation } });
 window.createDiagnostics(ui);
+window.createUsagePage(ui);
 by("composer-skill-remove").onclick = () => {
 	draftSkills.delete(session);
 	renderDraftSkill();
@@ -2111,6 +2112,19 @@ function receiveRetry(message) {
 }
 
 /**
+ * 一次模型调用结束后的本轮累计用量：写入请求记录并重绘当前会话的标题行。
+ * @param {{sessionId: string, requestId: string, usage: object}} message Main 推送的用量
+ * @returns {void}
+ */
+function receiveUsage(message) {
+	if (sideChat.usage(message)) return;
+	const record = timelines.get(message.sessionId)?.requests.get(message.requestId);
+	if (!record) return;
+	record.usage = message.usage;
+	if (message.sessionId === session) renderRequests();
+}
+
+/**
  * 子代理的最新一句推理：工具之间模型在思考时显示在卡片进度与右栏记录里，避免看起来停住。
  * @param {{sessionId: string, requestId: string, text: string, parent: {sessionId: string}}} message 推理预览
  * @returns {void}
@@ -2245,7 +2259,9 @@ function syncPickerControls() {
 	for (const id of ["save-settings", "settings-add-service"]) by(id).disabled = busy || settingsSaving;
 	// 只剩一个时停用的删除项由菜单在打开时决定，这里只按运行状态停用行内按钮。
 	for (const button of by("model-providers").querySelectorAll("button")) button.disabled = busy || settingsSaving;
-	for (const control of by("model-editor").querySelectorAll('[name="model-policy"], .model-level, #context-window')) {
+	for (const control of by("model-editor").querySelectorAll(
+		'[name="model-policy"], .model-level, #context-window, #price-currency, #price-input, #price-output, #price-cache',
+	)) {
 		control.disabled = busy || settingsSaving;
 	}
 }
@@ -2412,11 +2428,42 @@ async function showRecommendation() {
 	}
 }
 
+const priceCurrency = window.flowerSelect.mirror(by("price-currency"), "币种");
+const priceFields = ["price-input", "price-output", "price-cache"];
+
+/**
+ * 回填手动单价，并在占位文字与说明中给出自动识别的标价。
+ * @param {object|undefined} record 已保存的模型条目（带 price 与展示用的 pricing），新模型为空
+ * @returns {void}
+ */
+function showPrice(record) {
+	const price = record?.price;
+	by("price-currency").value = price?.currency ?? "USD";
+	priceCurrency();
+	by("price-input").value = price?.input ?? "";
+	by("price-output").value = price?.output ?? "";
+	by("price-cache").value = price?.cacheRead ?? "";
+	const pricing = record?.pricing;
+	const recognized = pricing?.source === "catalog" ? pricing : undefined;
+	by("price-input").placeholder = recognized ? String(recognized.input) : "";
+	by("price-output").placeholder = recognized ? String(recognized.output) : "";
+	by("price-cache").placeholder = recognized ? String(recognized.cacheRead) : "";
+	const { money } = window.flowerUsage;
+	by("price-hint").textContent = !record
+		? "三项都留空时，保存后按服务地址和模型名自动识别标价。"
+		: price
+			? "缓存命中留空时按输入单价计算。三项都清空后改用自动识别的标价。"
+			: recognized
+				? `自动识别：输入 ${money(recognized.input, "USD")}、输出 ${money(recognized.output, "USD")}、缓存命中 ${money(recognized.cacheRead, "USD")}（${recognized.provider} 公开标价，不含折扣）。手动填写后以手动为准。`
+				: "未识别到标价，留空时只统计 tokens。";
+}
+
 function showCapability() {
 	const editedRecord =
 		editingSavedAddress() && editingService.models.find(({ id }) => id === by("model-id").value.trim());
 	manualLevelsInitialized = Boolean(editedRecord?.levels);
 	by("context-window").value = editedRecord?.contextWindow ?? "";
+	showPrice(editedRecord || undefined);
 	for (const policy of modelPolicies) policy.checked = policy.value === (editedRecord?.mode ?? "auto");
 	recommendedLevels = [];
 	setManualLevels(editedRecord?.levels ?? []);
@@ -2434,6 +2481,7 @@ function syncPickedModels() {
 	const batch = pickedModels.size > 1;
 	by("model-batch-note").hidden = !batch;
 	by("context-window-field").hidden = batch;
+	by("model-price-field").hidden = batch;
 	by("model-effort-settings").hidden = batch;
 	by("model-id").required = settingsEditor === "model" && !editorFocus?.model && !batch;
 	by("save-settings").textContent = batch ? `添加 ${pickedModels.size} 个模型` : "保存";
@@ -2526,6 +2574,8 @@ function editorFields() {
 		by("clear-key").checked,
 		by("model-id").value,
 		by("context-window").value,
+		by("price-currency").value,
+		...priceFields.map((field) => by(field).value),
 		selectedModelPolicy(),
 		[...modelLevels].map(([, chip]) => chip.getAttribute("aria-pressed")),
 		[...pickedModels],
@@ -3005,6 +3055,12 @@ by("model-form").addEventListener("submit", async (event) => {
 					: {
 							mode: selectedModelPolicy(),
 							contextWindow: by("context-window").value,
+							price: {
+								currency: by("price-currency").value,
+								input: by("price-input").value,
+								output: by("price-output").value,
+								cacheRead: by("price-cache").value,
+							},
 							levels: [...modelLevels]
 								.filter(([, chip]) => chip.getAttribute("aria-pressed") === "true")
 								.map(([level]) => level),
@@ -3264,6 +3320,7 @@ const unsubscribe = ui.subscribe((message) => {
 	} else if (message.kind === "event") receive(message.event);
 	else if (message.kind === "reasoning") receiveReasoning(message);
 	else if (message.kind === "model-retry") receiveRetry(message);
+	else if (message.kind === "usage") receiveUsage(message);
 	else if (message.kind === "tool-output") receiveToolOutput(message);
 	else if (message.kind === "reply-menu" && menuSelection) {
 		const text = menuSelection;

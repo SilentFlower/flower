@@ -197,12 +197,13 @@ try {
 	assert(await by("sidebar-settings").isVisible());
 	assert(await by("sidebar-main").isHidden());
 	assert(await by("theme-open").isHidden());
-	assert.equal(await by("sidebar-settings").locator("[data-setting]").count(), 8);
+	// 栏目：模型与服务商、用量、外观、全局指令、MCP、权限规则、应用更新、诊断、快捷键。
+	assert.equal(await by("sidebar-settings").locator("[data-setting]").count(), 9);
 	assert.equal(await by("settings-close-dialog").evaluate((node) => node.parentElement.id), "sidebar-settings");
 	await shot("01-设置侧栏");
 	await by("sidebar-toggle").click();
 	assert.equal(await by("sidebar-settings").locator("[data-setting] span:visible").count(), 0);
-	assert.equal(await by("sidebar-settings").locator("[data-setting]:visible").count(), 8);
+	assert.equal(await by("sidebar-settings").locator("[data-setting]:visible").count(), 9);
 	await shot("01b-设置侧栏-折叠");
 	await by("sidebar-toggle").click();
 	await by("settings-close-dialog").click();

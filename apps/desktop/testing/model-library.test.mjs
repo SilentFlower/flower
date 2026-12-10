@@ -56,6 +56,116 @@ test("上下文窗口按模型保存，可清除声明并回到 pi 目录或标�
 	);
 });
 
+test("单价按模型保存：手动优先，其次按服务地址、官方服务商识别，聚合服务与零价套餐不作数", async (t) => {
+	const root = await mkdtemp(join(tmpdir(), "flower-model-price-"));
+	t.after(() => rm(root, { recursive: true, force: true }));
+	const path = join(root, "model.json");
+	const official = getBuiltinModel("anthropic", "claude-sonnet-5-5").cost;
+	const pricing = (library, id) => publicService(findService(library)).models.find((entry) => entry.id === id).pricing;
+	// 公司网关地址不在目录中：按官方服务商的标价识别，带上来源。
+	let library = updateService(empty, { baseUrl: "http://localhost:4012/v1", modelId: "claude-sonnet-5-5" }, safeStorage);
+	assert.deepEqual(pricing(library, "claude-sonnet-5-5"), {
+		source: "catalog",
+		currency: "USD",
+		provider: "anthropic",
+		...official,
+	});
+	assert.deepEqual(runtimeSelection(findService(library)).model.cost, {
+		input: official.input,
+		output: official.output,
+		cacheRead: official.cacheRead,
+		cacheWrite: official.cacheWrite,
+	});
+	// 服务地址命中目录中的服务商时采用该服务商的价格，即使是聚合服务。
+	const routed = getBuiltinModel("openrouter", "deepseek/deepseek-v4-pro").cost;
+	library = updateService(
+		empty,
+		{ baseUrl: "https://openrouter.ai/api/v1", modelId: "deepseek/deepseek-v4-pro" },
+		safeStorage,
+	);
+	assert.equal(pricing(library, "deepseek/deepseek-v4-pro").provider, "openrouter");
+	assert.equal(pricing(library, "deepseek/deepseek-v4-pro").input, routed.input);
+	// 只有聚合或套餐服务收录的模型：地址不命中时不识别；套餐地址命中但标价为 0 也视为没有单价。
+	library = updateService(
+		empty,
+		{ baseUrl: "http://localhost:4012/v1", modelId: "deepseek/deepseek-v4-pro" },
+		safeStorage,
+	);
+	assert.equal(pricing(library, "deepseek/deepseek-v4-pro"), undefined);
+	library = updateService(
+		empty,
+		{ baseUrl: "https://token-plan.maas.qwencloudapi.com/compatible-mode/v1", modelId: "glm-5.3" },
+		safeStorage,
+	);
+	assert.equal(pricing(library, "glm-5.3"), undefined);
+	assert.deepEqual(runtimeSelection(findService(library)).model.cost, {
+		input: 0,
+		output: 0,
+		cacheRead: 0,
+		cacheWrite: 0,
+	});
+	// 手动单价写盘并在重启后生效；缓存命中留空、缓存写入都按输入单价计算。
+	const baseUrl = "http://localhost:4012/v1";
+	library = updateService(empty, { baseUrl, modelId: "claude-sonnet-5-5" }, safeStorage);
+	library = updateService(
+		library,
+		{
+			baseUrl,
+			modelId: "claude-sonnet-5-5",
+			capability: { price: { currency: "CNY", input: "14.5", output: "72", cacheRead: "" } },
+		},
+		safeStorage,
+	);
+	await writeModelLibrary(path, library);
+	assert.deepEqual(JSON.parse(await readFile(path, "utf8")).services[0].models[0].price, {
+		currency: "CNY",
+		input: 14.5,
+		output: 72,
+	});
+	library = await loadModelLibrary(path, safeStorage);
+	assert.deepEqual(pricing(library, "claude-sonnet-5-5"), {
+		source: "custom",
+		currency: "CNY",
+		input: 14.5,
+		output: 72,
+		cacheRead: 14.5,
+		cacheWrite: 14.5,
+	});
+	assert.deepEqual(runtimeSelection(findService(library)).model.cost, {
+		input: 14.5,
+		output: 72,
+		cacheRead: 14.5,
+		cacheWrite: 14.5,
+	});
+	// 编辑服务商（不带模型能力）保留手动单价；三项清空后回到自动识别。
+	library = updateService(library, { baseUrl, modelId: "claude-sonnet-5-5", name: "公司网关" }, safeStorage);
+	assert.equal(pricing(library, "claude-sonnet-5-5").source, "custom");
+	library = updateService(
+		library,
+		{
+			baseUrl,
+			modelId: "claude-sonnet-5-5",
+			capability: { price: { currency: "CNY", input: "", output: "", cacheRead: "" } },
+		},
+		safeStorage,
+	);
+	assert.equal(findService(library).models[0].price, undefined);
+	assert.equal(pricing(library, "claude-sonnet-5-5").source, "catalog");
+	for (const [price, message] of [
+		[{ currency: "USD", input: "", output: "", cacheRead: "0.3" }, /同时填写输入和输出/],
+		[{ currency: "USD", input: "3", output: "", cacheRead: "" }, /同时填写输入和输出/],
+		[{ currency: "USD", input: "-1", output: "2" }, /0 到 10000/],
+		[{ currency: "USD", input: "1.0000001", output: "2" }, /最多 6 位小数/],
+		[{ currency: "USD", input: "3", output: "10001" }, /0 到 10000/],
+		[{ currency: "EUR", input: "3", output: "15" }, /币种/],
+	]) {
+		assert.throws(
+			() => updateService(library, { baseUrl, modelId: "claude-sonnet-5-5", capability: { price } }, safeStorage),
+			message,
+		);
+	}
+});
+
 test("迁移旧 Key，服务与模型各自保存能力，改变地址不复用凭据", async (t) => {
 	const root = await mkdtemp(join(tmpdir(), "flower-model-library-"));
 	t.after(() => rm(root, { recursive: true, force: true }));

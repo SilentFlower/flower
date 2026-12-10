@@ -1286,6 +1286,17 @@ window.agentUI = (() => {
 		const head = element("header", "assistant-head");
 		const status = element("span", "status");
 		status.setAttribute("role", "status");
+		// 本轮用量：状态后常显总 tokens 与费用，悬停或键盘聚焦时浮出明细。
+		const usage = element("span", "turn-usage");
+		const usageTotal = element("button", "turn-usage-total");
+		usageTotal.type = "button";
+		const usageCard = element("div", "turn-usage-card");
+		usageCard.id = `turn-usage-${id}`;
+		usageCard.setAttribute("role", "tooltip");
+		usageTotal.setAttribute("aria-describedby", usageCard.id);
+		usage.append(usageTotal, usageCard);
+		usage.hidden = true;
+		let usageKey;
 		let record;
 		const cancel = button("取消任务", () => actions.cancel(id, record.runId), "quiet cancel-task");
 		const copy = button("", () => actions.copy(id), "quiet copy-reply");
@@ -1305,7 +1316,7 @@ window.agentUI = (() => {
 		// 未完成请求的回复正文不进入模型上下文（只保留工具回执），可以原样重试，或放回输入框修改后再发。
 		const retry = button("重试", () => actions.retry(id), "quiet retry-task");
 		const edit = button("编辑", () => actions.edit(id), "quiet retry-task");
-		head.append(mark("small"), element("h2", "", "Flower"), status, cancel, retry, edit, regenerate, revise, copy);
+		head.append(mark("small"), element("h2", "", "Flower"), status, usage, cancel, retry, edit, regenerate, revise, copy);
 		// 推理只是运行中的瞬时提示，放在回复末尾当前进展的位置，单独成行避免挤压状态与操作按钮。
 		const thought = thinking();
 		const text = element("div", "message-text markdown-reply");
@@ -1388,6 +1399,25 @@ window.agentUI = (() => {
 			return divider;
 		});
 		node.append(compactedBefore, prompt, reply, compactedAfter);
+		/**
+		 * 刷新标题行的用量与明细浮层；用量不变时不重建节点。
+		 * @param {object|undefined} used 本轮累计用量，或升级前回答的归档 tokens
+		 * @param {boolean} legacy 是否只有归档 tokens
+		 */
+		function showUsage(used, legacy) {
+			const { summary, details } = window.flowerUsage;
+			const text = used ? summary(used) : "";
+			usage.hidden = !text;
+			const key = text && JSON.stringify([used, legacy]);
+			if (key === usageKey) return;
+			usageKey = key;
+			if (!text) return;
+			usageTotal.textContent = text;
+			const list = element("dl");
+			for (const [name, value] of details(used, legacy)) list.append(element("dt", "", name), element("dd", "", value));
+			usageCard.replaceChildren(element("strong", "", "本轮用量"), list);
+			if (legacy) usageCard.append(element("p", "", "升级前的回答只记录了 tokens。"));
+		}
 		return {
 			node,
 			reply: text,
@@ -1423,6 +1453,7 @@ window.agentUI = (() => {
 				status.dataset.state = awaitingAnswer ? "awaiting-answer" : retrying ? "retrying" : record.status;
 				// 重试等待用提醒色显示倒计时，不叠加首包前的扫光。
 				status.toggleAttribute("data-thinking", waiting && !retrying);
+				showUsage(record.usage ?? record.archivedUsage, !record.usage);
 				const reasoning = record.status === "running" && !awaitingAnswer ? (record.reasoning ?? "") : "";
 				thought.update(reasoning, record.thinking);
 				cancel.hidden = awaitingAnswer || !["queued", "running"].includes(record.status);

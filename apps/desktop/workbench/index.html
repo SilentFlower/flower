@@ -23,6 +23,7 @@
 	<link rel="stylesheet" href="./ui/ask-user.css">
 	<link rel="stylesheet" href="./ui/management.css">
 	<link rel="stylesheet" href="./ui/tool-settings.css">
+	<link rel="stylesheet" href="./ui/usage.css">
 	<script src="./ui/foundation.js" defer></script>
 	<script src="./ui/toast.js" defer></script>
 	<script src="../node_modules/marked/lib/marked.umd.js" defer></script>
@@ -40,6 +41,8 @@
 	<script src="./ui/workbench-automation.js" defer></script>
 	<script src="./ui/tool-settings.js" defer></script>
 	<script src="./ui/diagnostics.js" defer></script>
+	<script src="./ui/usage-format.js" defer></script>
+	<script src="./ui/usage.js" defer></script>
 	<script src="./ui/workspace-panel.js" defer></script>
 	<script src="./ui/image-viewer.js" defer></script>
 	<script src="./ui/attachments.js" defer></script>
@@ -112,6 +115,7 @@
 		<symbol id="icon-table" viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="14" rx="2"/><path d="M4 10h16m-16 5h16m-10-10v14"/></symbol>
 		<symbol id="icon-tool" viewBox="0 0 24 24"><rect x="3" y="7" width="18" height="13" rx="2"/><path d="M8 7V5a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2M3 12h18m-11 0v2h4v-2"/></symbol>
 		<symbol id="icon-report" viewBox="0 0 24 24"><path d="M6 3h8l4 4v14H6zM14 3v5h4M9 12h6m-6 4h6"/></symbol>
+		<symbol id="icon-chart" viewBox="0 0 24 24"><path d="M4 20h16M7 16v-4m5 4V6m5 10V9"/></symbol>
 		<symbol id="icon-sort" viewBox="0 0 24 24"><path d="M7 4v16m-3-3 3 3 3-3M14 6h6m-6 6h4m-4 6h2"/></symbol>
 		<symbol id="icon-archive" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="5" rx="1"/><path d="M5 9v10a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V9M10 13h4"/></symbol>
 		<symbol id="icon-mute" viewBox="0 0 24 24"><path d="M9 4.6A6 6 0 0 1 18 10v3.5l1.5 2.5M6.3 6.6A6 6 0 0 0 6 8.5V13l-2 3h12M10 19a2 2 0 0 0 4 0M4 4l16 16"/></symbol>
@@ -187,6 +191,7 @@
 			<nav class="sidebar-settings" id="sidebar-settings" aria-label="设置栏目" hidden>
 				<h2>设置</h2>
 				<button type="button" class="button" title="模型与服务商" data-setting="models" aria-controls="model-dialog"><svg class="icon" aria-hidden="true"><use href="#icon-sparkle"/></svg><span>模型与服务商</span></button>
+				<button type="button" class="button" title="用量" data-setting="usage" id="settings-usage" aria-controls="usage-settings"><svg class="icon" aria-hidden="true"><use href="#icon-chart"/></svg><span>用量</span></button>
 				<button type="button" class="button" title="外观" data-setting="appearance" id="settings-appearance" aria-controls="appearance-page"><svg class="icon" aria-hidden="true"><use href="#icon-settings"/></svg><span>外观</span></button>
 				<button type="button" class="button" title="全局指令" data-setting="instructions" id="settings-instructions" aria-controls="instructions-dialog"><svg class="icon" aria-hidden="true"><use href="#icon-checklist"/></svg><span>全局指令</span></button>
 				<button type="button" class="button" title="MCP" data-setting="mcp" id="settings-mcp" aria-controls="mcp-settings"><svg class="icon" aria-hidden="true"><use href="#icon-tool"/></svg><span>MCP</span></button>
@@ -470,6 +475,16 @@
 											<label class="settings-field" for="context-window" id="context-window-field">上下文窗口（tokens）
 												<input id="context-window" name="contextWindow" type="number" min="1024" max="10000000" step="1" placeholder="留空自动识别">
 											</label>
+											<section class="model-price-settings" id="model-price-field" aria-labelledby="model-price-title">
+												<h3 id="model-price-title">单价（每百万 tokens）</h3>
+												<div class="model-price-grid">
+													<label class="settings-field" for="price-currency">币种<select id="price-currency"><option value="USD">美元</option><option value="CNY">人民币</option></select></label>
+													<label class="settings-field" for="price-input">输入<input id="price-input" inputmode="decimal" autocomplete="off" spellcheck="false"></label>
+													<label class="settings-field" for="price-output">输出<input id="price-output" inputmode="decimal" autocomplete="off" spellcheck="false"></label>
+													<label class="settings-field" for="price-cache">缓存命中<input id="price-cache" inputmode="decimal" autocomplete="off" spellcheck="false"></label>
+												</div>
+												<p class="model-help" id="price-hint"></p>
+											</section>
 											<section class="model-effort-settings" id="model-effort-settings" aria-labelledby="model-policy-title">
 												<h3 id="model-policy-title">推理档位</h3>
 												<div class="settings-segmented model-policy" id="model-capability" role="radiogroup" aria-labelledby="model-policy-title">
@@ -616,6 +631,34 @@
 									</div>
 								</div>
 							</section>
+						</section>
+						<section class="management-pane usage-page" id="usage-settings" hidden aria-labelledby="usage-title">
+							<header class="management-heading"><div><h2 id="usage-title" tabindex="-1">用量</h2><p id="usage-since">每次调用模型的 tokens 与费用。</p></div></header>
+							<p class="feedback" id="usage-status" role="status"></p>
+							<div class="settings-segmented usage-range" id="usage-range" role="radiogroup" aria-label="时间段">
+								<label><input type="radio" name="usage-range" value="today"><span>今天</span></label>
+								<label><input type="radio" name="usage-range" value="7d" checked><span>近 7 天</span></label>
+								<label><input type="radio" name="usage-range" value="30d"><span>近 30 天</span></label>
+								<label><input type="radio" name="usage-range" value="all"><span>全部</span></label>
+							</div>
+							<div class="usage-content" id="usage-content">
+								<dl class="usage-totals" id="usage-totals" aria-label="合计"></dl>
+								<section class="settings-group" id="usage-chart-group" aria-labelledby="usage-chart-title">
+									<div class="settings-group-head"><h3 id="usage-chart-title">每日 tokens</h3></div>
+									<div class="usage-chart" id="usage-chart" role="img"></div>
+								</section>
+								<section class="settings-group" aria-labelledby="usage-models-title">
+									<div class="settings-group-head"><h3 id="usage-models-title">按模型</h3></div>
+									<div class="usage-table-scroll" id="usage-table-scroll">
+										<table class="usage-table">
+											<thead><tr><th scope="col">模型</th><th scope="col">调用</th><th scope="col">输入</th><th scope="col">输出</th><th scope="col">缓存命中</th><th scope="col">费用</th></tr></thead>
+											<tbody id="usage-models"></tbody>
+										</table>
+									</div>
+								</section>
+							</div>
+							<div class="usage-empty" id="usage-empty" hidden></div>
+							<p class="usage-note">费用按模型单价计算，自动识别的是公开标价，不含折扣；没有单价的模型只统计 tokens。</p>
 						</section>
 						<section class="management-pane" id="diagnostics-settings" hidden aria-labelledby="diagnostics-title">
 							<header class="management-heading"><div><h2 id="diagnostics-title" tabindex="-1">诊断</h2><p>排查连接与运行问题时使用。</p></div></header>

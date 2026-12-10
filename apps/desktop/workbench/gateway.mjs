@@ -106,8 +106,10 @@ export async function listAvailableModels(
  * 正文开始输出前遇到连接失败、未收到响应的超时、限流或服务暂不可用时自动重试；连续 120 秒没有收到数据判定超时。
  * 每次安排重试前调用 onRetry({ attempt, delayMs, reason, status? })：attempt 为即将进行的第几次重试，reason 为失败类别。
  * 最终失败的说明改写为分类文案，原文不离开本模块；上下文超长改写为运行时识别的标记。
+ * 本次调用产出终态（完成、失败或取消）时调用一次 onUsage({ purpose, usage, outputMs })：usage 为 pi 按模型单价算好费用的用量，
+ * outputMs 为本次尝试从首个实质内容到结束的用时，没有输出时为 0；被放弃并重试的尝试不计。
  * @param options 私有模型设置、运行上下文、取消信号、可替换的 HTTP 调用、用途（chat、summary、title，写入日志）、
- * 重试通知 onRetry、运行日志回调 log，以及仅供测试缩短等待的 policy
+ * 重试通知 onRetry、用量回调 onUsage、运行日志回调 log，以及仅供测试缩短等待的 policy
  * @returns 可转发给运行时的 pi 模型事件
  */
 export function openModelStream({
@@ -120,6 +122,7 @@ export function openModelStream({
 	fetcher = fetch,
 	purpose = "chat",
 	onRetry,
+	onUsage,
 	log,
 	policy = retryPolicy,
 }) {
@@ -143,6 +146,15 @@ export function openModelStream({
 	const endpoint = new URL(`${settings.baseUrl}/chat/completions`).href;
 	const host = new URL(endpoint).host;
 	const outgoing = createAssistantMessageEventStream();
+	// 先记账再转发终态，Main 在运行时提交终态、界面重读历史之前已有本轮用量。
+	const report = (message, outputAt) => {
+		if (!onUsage || !message?.usage) return;
+		try {
+			onUsage({ purpose, usage: message.usage, outputMs: outputAt ? Date.now() - outputAt : 0 });
+		} catch {
+			log?.({ category: "usage-failed", purpose });
+		}
+	};
 	const attemptOnce = (probe, idle, attemptSignal) =>
 		streamSimple(model, context, {
 			// pi 要求构造客户端时给出非空值。无 Key 时显式省略线上授权头。
@@ -181,6 +193,7 @@ export function openModelStream({
 			const attemptSignal = signal ? AbortSignal.any([signal, attemptAbort.signal]) : attemptAbort.signal;
 			let failure;
 			let published = false;
+			let outputAt;
 			let pending = [];
 			try {
 				for await (const event of attemptOnce(probe, idle, attemptSignal)) {
@@ -196,6 +209,8 @@ export function openModelStream({
 					for (const item of pending) outgoing.push(item);
 					pending = [];
 					published = true;
+					outputAt ??= Date.now();
+					if (event.type === "done") report(event.message, outputAt);
 					outgoing.push(event);
 					if (event.type === "done") {
 						log?.({
@@ -217,6 +232,7 @@ export function openModelStream({
 			if (!failure) return;
 			const entry = { purpose, host, attempt: attempt + 1, status: probe.status, durationMs: Date.now() - started };
 			if (signal?.aborted) {
+				report(failure.error, outputAt);
 				outgoing.push(failure);
 				return;
 			}
@@ -224,6 +240,7 @@ export function openModelStream({
 			const code = probe.network ?? probe.streamError ?? errorCode(message);
 			if (!idle.fired && isContextOverflow(failure.error)) {
 				log?.({ category: "model-failed", ...entry, kind: "overflow", retries: attempt, code });
+				report(failure.error, outputAt);
 				outgoing.push(rewrite(failure, "exceeds the context window"));
 				return;
 			}
@@ -231,6 +248,7 @@ export function openModelStream({
 			const delayMs = published ? undefined : waitFor(verdict, attempt, policy, probe.retryAfterMs);
 			if (delayMs === undefined) {
 				log?.({ category: "model-failed", ...entry, kind: verdict.kind, retries: attempt, code });
+				report(failure.error, outputAt);
 				outgoing.push(rewrite(failure, failureText(verdict.kind, verdict.status)));
 				return;
 			}

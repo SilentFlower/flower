@@ -10,6 +10,7 @@
 	window.flowerUI.softScroll(root);
 	const panes = {
 		models: by("model-dialog"),
+		usage: by("usage-settings"),
 		appearance: by("appearance-page"),
 		instructions: by("instructions-dialog"),
 		mcp: by("mcp-settings"),

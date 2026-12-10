@@ -8,6 +8,7 @@ const protocol = 1;
 
 /** 管理本机工作台的专用运行时子进程和模型调用 IPC。
  * @param options Electron 启动器、分区、模型代理、个人全局指令、自动压缩设置 compaction（{ auto, threshold 百分比 }）和事件回调；onRetry 接收带会话与请求归属的自动重试通知，
+ * onUsage 接收每次模型调用的用量（带会话、请求与所属轮次 owner，子代理的 owner 是派出它的父轮次），
  * onLog 接收工作进程退出、失去响应与异常的运行日志条目
  * @returns 启动、请求与关闭操作
  */
@@ -20,6 +21,7 @@ export function createRuntimeHost({
 	onEvent,
 	onReasoning,
 	onRetry,
+	onUsage,
 	onLog,
 	onExit,
 	gateway,
@@ -151,11 +153,16 @@ export function createRuntimeHost({
 	}
 
 	async function modelRequest(frame) {
-		const { id, context, maxTokens, reasoningOff, session, requestId } = frame;
+		const { id, context, maxTokens, reasoningOff, session, requestId, owner } = frame;
 		if (streams.has(id)) return;
 		const controller = new AbortController();
 		streams.set(id, controller);
 		const owned = typeof session === "string" && typeof requestId === "string";
+		// 手动压缩等不属于请求的调用没有 owner，只计入统计。
+		const turn =
+			typeof owner?.session === "string" && typeof owner.requestId === "string"
+				? { session: owner.session, requestId: owner.requestId }
+				: undefined;
 		try {
 			const events = await gateway({
 				context,
@@ -164,6 +171,8 @@ export function createRuntimeHost({
 				signal: controller.signal,
 				purpose: reasoningOff ? "summary" : "chat",
 				onRetry: owned ? (info) => onRetry?.({ sessionId: session, requestId, ...info }) : undefined,
+				onUsage: (info) =>
+					onUsage?.({ sessionId: typeof session === "string" ? session : undefined, owner: turn, ...info }),
 			});
 			for await (const event of events) {
 				if (closed || controller.signal.aborted) break;

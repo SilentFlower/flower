@@ -68,6 +68,7 @@ import {
 	updateService,
 	writeModelLibrary,
 } from "./model-library.mjs";
+import { currentPrice } from "./model-settings.mjs";
 import { createNativePanelHost } from "./native-panels.mjs";
 import { normalizeProxy, proxyConfig, readProxySetting } from "./network-settings.mjs";
 import { detectEditors, editorLaunch, launchEditor, runnable, runsOnOpen } from "./open-with.mjs";
@@ -84,6 +85,7 @@ import { conversationContext, firstMessageContext, generateTitle, placeholderTit
 import { commandTimeouts, createShellRunner } from "./shell-runner.mjs";
 import { readJson, writeJson } from "./storage.mjs";
 import { discardTurnChanges, listTurnChanges, recoveryRoot, turnArtifacts, undoTurnChanges } from "./turn-changes.mjs";
+import { createUsageLedger } from "./usage-ledger.mjs";
 import { containsBounds, expandedBounds, restoredBounds, roundingCorrection } from "./window-fit.mjs";
 import { readWindowState, restorableBounds, savedBounds, writeWindowState } from "./window-state.mjs";
 import {
@@ -286,6 +288,11 @@ export function launchWorkbench() {
 	let closeConfirmed = false;
 	let askingToClose = false;
 	const sessionsDirectory = join(directory, "sessions");
+	const usage = createUsageLedger({
+		directory,
+		sessionsDirectory,
+		onError: (path) => log({ category: "usage-storage", reason: basename(path) }),
+	});
 	let lastAttachmentDirectory;
 	// 侧栏扩展前后的窗口外框。open 为 false 表示最大化期间已收起，退出最大化后再还原。
 	let panelExpansion;
@@ -333,6 +340,41 @@ export function launchWorkbench() {
 
 	function send(message) {
 		if (window && !window.isDestroyed()) window.webContents.send("flower:update", message);
+	}
+
+	/** 打开模型流时记下的用量来源：服务名称、模型与单价币种。运行中修改单价从下一次调用起生效。@returns {object} 记账字段 */
+	function usageSource() {
+		return { service: settings?.name ?? "", model: model?.id ?? "", currency: currentPrice(settings)?.currency };
+	}
+
+	/**
+	 * 记一次模型调用的用量，并把所属轮次的累计用量推送给界面。
+	 * @param {object} entry gateway 的用量（purpose、usage、outputMs）加上来源；sessionId 为发起调用的会话，owner 为计入的轮次
+	 * @returns {void}
+	 */
+	function recordUsage({ sessionId, owner, purpose, usage: used, outputMs, service, model: modelId, currency }) {
+		// 子会话的调用计入父会话的轮次，同时计为子代理调用次数。
+		const subagent = Boolean(owner && sessionId && sessionId !== owner.session);
+		void usage
+			.add({ owner, subagent, service, model: modelId, currency, usage: used, outputMs })
+			.then((totals) => {
+				// 已删除的会话不推送；侧边追问不在会话列表中，按侧边追问列表核对。
+				const listed = (entries) => entries.some(({ id }) => id === owner.session);
+				if (totals && (listed(workbench.sessions) || listed(workbench.sideChats)))
+					send({ kind: "usage", sessionId: owner.session, requestId: owner.requestId, usage: totals });
+			})
+			.catch(() => log({ category: "usage-failed", purpose }));
+	}
+
+	/**
+	 * 把 Main 记账的每轮用量按请求合并进历史行；没有记录的旧行沿用工作进程从归档消息算出的 archivedUsage。
+	 * @param {string} id 会话或侧边追问 ID
+	 * @param {object[]} rows 工作进程返回的历史行
+	 * @returns {Promise<object[]>} 带 usage 的历史行
+	 */
+	async function withUsage(id, rows) {
+		const turns = await usage.requests(id);
+		return rows.map((row) => (turns[row.requestId] ? { ...row, usage: turns[row.requestId] } : row));
 	}
 	function updateState() {
 		const state = desktopUpdater?.state() ?? {
@@ -1259,6 +1301,8 @@ export function launchWorkbench() {
 				send({ kind: "reasoning", ...frame, ...(parent && { parent: { sessionId: parent, childId: frame.sessionId } }) });
 			},
 			onLog: log,
+			// 工作进程已更换时仍记账：已发出的调用照常计费。
+			onUsage: recordUsage,
 			onRetry(frame) {
 				if (host !== instance) return;
 				// 只转发仍在运行的请求；归属核对与推理预览相同，子会话带上父会话。
@@ -1291,7 +1335,8 @@ export function launchWorkbench() {
 				gatewayError = "工作进程已关闭，请重新发起任务。";
 				announce();
 			},
-			gateway({ context, maxTokens, reasoningOff, signal, purpose, onRetry }) {
+			gateway({ context, maxTokens, reasoningOff, signal, purpose, onRetry, onUsage }) {
+				const source = usageSource();
 				return openModelStream({
 					settings,
 					model,
@@ -1302,6 +1347,7 @@ export function launchWorkbench() {
 					fetcher: networkFetch,
 					purpose,
 					onRetry,
+					onUsage: onUsage && ((info) => onUsage({ ...info, ...source })),
 					log,
 				});
 			},
@@ -1982,6 +2028,8 @@ export function launchWorkbench() {
 		if (ledger && (!ledger.isDirectory() || ledger.isSymbolicLink())) throw new Error("本机文件变更目录位置已变化。");
 		for (const id of workbench.deletions) {
 			await rm(join(sessionsDirectory, `${id}.json`), { force: true });
+			// 每轮用量随会话删除，按天的统计保留。
+			await usage.remove([id]);
 			if (info) await rm(join(assets, id), { recursive: true, force: true, maxRetries: 2 });
 			if (ledger) await rm(join(changes, id), { recursive: true, force: true, maxRetries: 2 });
 		}
@@ -2149,7 +2197,7 @@ export function launchWorkbench() {
 		serializeTaskChange(async () => {
 			const side = sideChatOf(parent);
 			const runtime = await getSideRuntime(side);
-			return runtime.call("history", { session: side.id });
+			return withUsage(side.id, await runtime.call("history", { session: side.id }));
 		}),
 	);
 	/**
@@ -2722,9 +2770,10 @@ export function launchWorkbench() {
 	handle("history", (id) =>
 		serializeTaskChange(async () => {
 			const runtime = await getSessionRuntime(id);
-			return runtime.call("history", { session: id });
+			return withUsage(id, await runtime.call("history", { session: id }));
 		}),
 	);
+	handle("usage-stats", (range) => usage.stats(range));
 	handle("subagents", (id) =>
 		serializeTaskChange(async () => {
 			const runtime = await getSessionRuntime(id);
@@ -2934,6 +2983,12 @@ export function launchWorkbench() {
 					}
 				}
 				await writeJson(recordPath, copies.snapshot);
+				// 复制来的轮次沿用原会话的每轮用量，与原会话显示一致。
+				await usage.copy(
+					id,
+					nextId,
+					copies.snapshot.requests.map(({ requestId }) => requestId),
+				);
 				const previous = structuredClone(workbench);
 				const title = owner.title;
 				if (mode === "rewind") owner.title = `${Array.from(title).slice(0, 48).join("")} · 回退前`;
@@ -2947,7 +3002,11 @@ export function launchWorkbench() {
 				selectWorkspaceSession(nextId);
 				await persistChange(previous);
 			} catch (error) {
-				await Promise.allSettled([rm(recordPath, { force: true }), rm(assetsPath, { recursive: true, force: true })]);
+				await Promise.allSettled([
+					rm(recordPath, { force: true }),
+					rm(assetsPath, { recursive: true, force: true }),
+					usage.remove([nextId]),
+				]);
 				if (scratch) await finishFirstIntent(sessionsDirectory, nextId).catch(() => {});
 				throw error;
 			}
@@ -3211,8 +3270,10 @@ export function launchWorkbench() {
 	}
 
 	/** 以当前模型设置打开标题请求：关闭推理并限定输出，不占用会话运行。@param {object} context 模型上下文 @param {AbortSignal} signal 超时信号 @returns {AsyncIterable<object>} 模型事件 */
-	const openTitleStream = (context, signal) =>
-		openModelStream({
+	const openTitleStream = (context, signal) => {
+		// 自动标题不属于任何轮次，只计入统计。
+		const source = usageSource();
+		return openModelStream({
 			settings,
 			model,
 			reasoning: undefined,
@@ -3221,8 +3282,10 @@ export function launchWorkbench() {
 			maxTokens: 256,
 			fetcher: networkFetch,
 			purpose: "title",
+			onUsage: (info) => recordUsage({ ...info, ...source }),
 			log,
 		});
+	};
 
 	/**
 	 * 首条消息的自动命名：立即写入临时标题，再在后台用当前模型生成；只在标题仍是临时标题时覆盖，失败静默保留。

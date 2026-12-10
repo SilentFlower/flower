@@ -37,7 +37,8 @@ const cases = [];
 const by = (id) => page.locator(`#${id}`);
 const state = () => page.evaluate(() => window.flower.state());
 // 模型摘要给每个模型带上下文窗口说明（M2），与保存的记录比较时去掉这一项。
-const savedModels = async () => (await state()).modelSettings.models.map(({ context, ...entry }) => entry);
+// context 与 pricing 只用于展示，比较已保存的模型条目时去掉。
+const savedModels = async () => (await state()).modelSettings.models.map(({ context, pricing, ...entry }) => entry);
 // 模型行（M2）：点行设为当前，编辑在行尾「⋯」菜单里。
 const editButton = (model) =>
 	by("settings-model-cards").getByRole("button", { name: `模型操作：${model}`, exact: true });

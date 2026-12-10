@@ -7,9 +7,11 @@ import {
 	catalogModelId,
 	describeContextWindow,
 	describeModel,
+	describePrice,
 	normalizeBaseUrl,
 	parseContextWindow,
 	parseModelId,
+	parsePrice,
 } from "./model-settings.mjs";
 import { readJson, storageKey, writeJson } from "./storage.mjs";
 
@@ -58,12 +60,14 @@ function modelRecord(input) {
 			: undefined;
 	if (mode === "standard" && !allowed?.length) throw new Error("请至少选择一个服务支持的推理档位。");
 	const contextWindow = parseContextWindow(input.contextWindow);
+	const price = parsePrice(input.price);
 	return {
 		id,
 		mode,
 		levels: allowed,
 		effort: levels.includes(input.effort) ? input.effort : "default",
 		...(contextWindow === undefined ? {} : { contextWindow }),
+		...(price === undefined ? {} : { price }),
 	};
 }
 
@@ -229,7 +233,12 @@ export function publicService(service, catalog) {
 		name,
 		baseUrl,
 		modelId,
-		models: models.map((entry) => ({ ...entry, context: describeContextWindow(entry.id, entry.contextWindow) })),
+		// context 与 pricing 只用于展示，不写入 model.json。
+		models: models.map((entry) => ({
+			...entry,
+			context: describeContextWindow(entry.id, entry.contextWindow),
+			pricing: describePrice(baseUrl, entry.id, entry.price),
+		})),
 		hasKey: Boolean(encryptedKey),
 		keyUnavailable,
 		available,
