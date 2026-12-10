@@ -1,0 +1,47 @@
+{
+  "id": "desktop-usage-cost",
+  "name": "desktop-usage-cost",
+  "title": "Desktop 用量与费用",
+  "description": "",
+  "status": "completed",
+  "dev_type": null,
+  "scope": null,
+  "package": "flower-code-reviewer",
+  "priority": "P2",
+  "creator": "silentflower",
+  "assignee": "silentflower",
+  "createdAt": "2026-12-10",
+  "completedAt": "2026-12-10",
+  "closeout": {
+    "status": "closed",
+    "closedAt": "2026-12-10T06:47:50Z",
+    "blockers": []
+  },
+  "branch": null,
+  "base_branch": "main",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [],
+  "parent": "12-10-desktop-roadmap-s3",
+  "relatedFiles": [],
+  "notes": "",
+  "meta": {},
+  "progress": {
+    "updatedAt": "2026-12-10T14:47:50+08:00",
+    "completedSteps": [
+      "单价解析与模型编辑页",
+      "gateway 采集与账本",
+      "每轮显示",
+      "统计页",
+      "Linux 与 Windows 验收",
+      "Check-All 修复与重检",
+      "Spec 更新",
+      "推送"
+    ],
+    "partialStep": null,
+    "nextStep": "用真实服务在候选包上看一眼用量是否返回；父任务下一项为 Git 拉取与推送",
+    "notes": ""
+  }
+}
