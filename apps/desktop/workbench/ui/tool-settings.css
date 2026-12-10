@@ -13,7 +13,7 @@
 	min-width: 0;
 	padding: 14px 16px;
 	border: 1px solid var(--line);
-	border-radius: 12px;
+	border-radius: var(--radius-l);
 	background: var(--surface);
 }
 .tool-settings-block h3 {

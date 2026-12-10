@@ -310,7 +310,7 @@
 .management-surface {
 	min-width: 0;
 	border: 1px solid var(--line);
-	border-radius: 12px;
+	border-radius: var(--radius-l);
 	background: var(--surface);
 }
 
@@ -320,7 +320,7 @@
 
 .settings-editor > h3 {
 	margin: 0 0 2px;
-	font-size: 15px;
+	font-size: var(--text-l);
 	font-weight: 650;
 }
 
@@ -390,7 +390,7 @@
 }
 
 .management-empty h3 {
-	font-size: 15px;
+	font-size: var(--text-l);
 }
 
 .management-empty p,
@@ -408,7 +408,7 @@
 	width: 34px;
 	height: 34px;
 	border: 1px solid var(--line);
-	border-radius: 9px;
+	border-radius: var(--radius-l);
 	color: var(--muted);
 	background: var(--surface);
 }
@@ -591,7 +591,7 @@
 	min-height: 76px;
 	padding: 13px;
 	border: 1px solid var(--line);
-	border-radius: 12px;
+	border-radius: var(--radius-l);
 	background: var(--surface);
 }
 
@@ -654,7 +654,7 @@
 	display: inline-flex;
 	width: fit-content;
 	padding: 3px 8px;
-	border-radius: 7px;
+	border-radius: var(--radius);
 	background: var(--wash);
 	color: var(--muted);
 	font-size: 12px;
@@ -748,7 +748,7 @@
 #extension-result-panel {
 	padding: 12px;
 	border: 1px solid var(--line);
-	border-radius: 9px;
+	border-radius: var(--radius-l);
 	background: var(--canvas);
 }
 

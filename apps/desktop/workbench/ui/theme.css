@@ -383,7 +383,7 @@
 	align-items: center;
 	gap: 5px;
 	padding: 2px 7px;
-	border-radius: 12px;
+	border-radius: 999px;
 	background: color-mix(in srgb, currentColor 10%, var(--surface));
 	white-space: nowrap;
 }

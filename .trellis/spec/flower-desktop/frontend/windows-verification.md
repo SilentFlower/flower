@@ -57,6 +57,7 @@ cmd.exe /c "python D:\…\flower-ui-private-desktop.py D:\…\run.log cmd /c D:\
 | 首发时「选目录后再按一次发送」卡住或多发一次 | 没有工作区时发送会先选工作区，选定后接着发送；还没有模型时直接进入模型设置 | 选定目录后等 `#model-dialog`，不要再点发送 |
 | `verify-wsl-workspace-windows.mjs:35` 选目录后 `state.draft` 为空 | 既有漂移：第 1 批 `candidate-5` 用改动前的脚本同样失败（2026-12-09） | 说明为既有漂移，修脚本另行处理 |
 | 本机没有官方 Electron zip，`package:windows` 无法运行 | 打包脚本要校验官方 zip 的 SHA-256 | 验收时可按打包脚本的同一步骤组装（`npm ci --os=win32`、组装 `workbench` 与 `agent-runtime`、`@electron/asar` 打包），Electron 运行时复制自已验收候选包并核对 `version` 为 45.3.2；在 `verification.md` 写明来源与 ASAR 哈希。正式发版仍用 `package:windows` |
+| `verify-model-presets-windows.mjs:53` 等待 `innerWidth === 1282 && innerHeight === 801` 超时；不带 `--force-device-scale-factor=1` 的脚本截图是 CSS 尺寸的 1.5 倍（如 1923×1203） | 私有桌面的显示缩放不是 100%（2026-12-10 为 150%）：801 CSS 像素换不成整数物理像素，`setContentSize(1282, 801)` 后窗口内高度落在 802 | 先看截图像素尺寸判断缩放；在改动前的候选包上跑同一脚本，同样失败就是环境问题，在验收记录中注明（2026-12-10 `b4-candidate-4` 上的 `vu1base-model-presets`）；只为截图核对的临时脚本启动时加 `--force-device-scale-factor=1`（同 `verify-workbench-visual-windows.mjs`）；要让脚本本身通过，先把私有桌面的显示缩放调回 100% |
 | 批处理循环里某脚本 `-exit=1`，日志为 `EEXIST: file already exists, mkdir '<证据目录>'` | 前缀与早先的运行重复，脚本拒绝覆盖已有证据目录，没有执行任何步骤 | 运行前 `ls -d <前缀>*` 确认前缀未用过，换新前缀重跑；已有证据不会被覆盖，但运行器日志 `<前缀>.log` 会被替换 |
 | 管理页开关点击后断言 `aria-checked` 时有时失败 | 即改即存的开关先在本地翻转，保存后整行或详情重绘，失败时再翻回 | 等可观察的结果：主操作停用或恢复、状态标签变化或「已保存，…」提示，不要只读开关自身的 `aria-checked` |
 | 脚本在早期断言失败，后续步骤全部未执行 | 产品文案或默认值变化后脚本断言过期；也可能是改动前就存在的漂移 | 逐处修正后重跑直到退出码为 0；判断是否为既有漂移时，用 `git show HEAD:<脚本>` 的旧版本对改动前的候选包跑一次基线，同样失败即为既有漂移 |

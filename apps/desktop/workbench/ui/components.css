@@ -266,7 +266,7 @@
 	height: 30px;
 	padding: 0 5px 0 7px;
 	border: 1px solid var(--line);
-	border-radius: 7px;
+	border-radius: var(--radius);
 	background: var(--surface);
 	color: var(--ink);
 	font-size: 12px;
@@ -303,7 +303,7 @@
 	min-height: 22px;
 	width: 22px;
 	padding: 0;
-	border-radius: 5px;
+	border-radius: var(--radius-s);
 	color: var(--muted);
 }
 .chip-remove .icon {
@@ -879,7 +879,7 @@ li[data-state="thought"] > .step-group[open] > summary .step-what {
 .document-icon {
 	color: var(--accent);
 	background: var(--accent-tint);
-	border-radius: 7px;
+	border-radius: var(--radius);
 	padding: 5px 6px;
 	font-size: 10px;
 	font-weight: 700;

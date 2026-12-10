@@ -352,7 +352,7 @@
 	min-width: 0;
 	margin: 0;
 	overflow-wrap: anywhere;
-	font-size: 15px;
+	font-size: var(--text-l);
 }
 
 .subagent-view-stop.button {

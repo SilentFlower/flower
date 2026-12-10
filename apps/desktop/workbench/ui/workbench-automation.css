@@ -258,7 +258,7 @@
 	max-width: calc(100% - 24px);
 	margin: 4px 12px;
 	padding: 0 4px 0 8px;
-	border-radius: 7px;
+	border-radius: var(--radius);
 	background: var(--wash);
 	font-size: 12px;
 }

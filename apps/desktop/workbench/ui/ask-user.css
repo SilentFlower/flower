@@ -59,7 +59,7 @@
 	max-width: 100%;
 	padding: 0;
 	color: var(--ink);
-	font-size: 15px;
+	font-size: var(--text-l);
 	font-weight: 600;
 	line-height: 1.5;
 	overflow-wrap: anywhere;
