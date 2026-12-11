@@ -1,7 +1,7 @@
 import { fork } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { EventEmitter, once } from "node:events";
-import { readFile, writeFile } from "node:fs/promises";
+import { readFile, rm, writeFile } from "node:fs/promises";
 import { registerHooks } from "node:module";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -35,8 +35,11 @@ export async function launchDesktop(root, { version = "test", safeStorage = {} }
 	const prompts = [];
 	// 默认会话收到的代理配置，按调用顺序记录。
 	const proxies = [];
-	// shell.openPath 打开过的路径。
+	// shell.openPath 打开过的路径；shell.trashItem 移到回收站的路径（替身直接删除）。
 	const openedPaths = [];
+	const trashedPaths = [];
+	// Menu.buildFromTemplate 收到的菜单项，测试可调用其中的 click 模拟选择。
+	const menus = [];
 	// 窗口失焦时 Main 发出的系统通知与任务栏闪烁。窗口缺省聚焦，此时 Main 不提醒。
 	const notices = [];
 	const flashes = [];
@@ -123,7 +126,13 @@ export async function launchDesktop(root, { version = "test", safeStorage = {} }
 			showOpenDialog: async () => ({ canceled: !selectedPath, filePaths: selectedPath ? [selectedPath] : [] }),
 			showSaveDialog: async () => ({ canceled: !savePath, filePath: savePath }),
 		},
-		Menu: { setApplicationMenu() {}, buildFromTemplate: () => ({ popup() {} }) },
+		Menu: {
+			setApplicationMenu() {},
+			buildFromTemplate: (items) => {
+				menus.push(items);
+				return { popup() {} };
+			},
+		},
 		// 只在测试让窗口失焦后可用，聚焦时的行为与原先「不支持通知」一致。
 		Notification: class extends EventEmitter {
 			static isSupported = () => !focused;
@@ -174,6 +183,10 @@ export async function launchDesktop(root, { version = "test", safeStorage = {} }
 				openedPaths.push(path);
 				return "";
 			},
+			async trashItem(path) {
+				trashedPaths.push(path);
+				await rm(path, { recursive: true });
+			},
 		},
 	};
 	const key = randomUUID();
@@ -220,6 +233,8 @@ export async function launchDesktop(root, { version = "test", safeStorage = {} }
 		updates,
 		proxies,
 		openedPaths,
+		trashedPaths,
+		menus,
 		clipboardWrites,
 		seedClipboard(bytes) {
 			clipboardItems = bytes ? [new FixtureClipboardItem({ "image/png": new Blob([bytes], { type: "image/png" }) })] : [];

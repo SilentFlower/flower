@@ -111,6 +111,14 @@ import {
 	workspaceFiles,
 } from "./workspace.mjs";
 import {
+	createEntry,
+	readEditable,
+	renameEntry,
+	saveEditable,
+	searchWorkspace,
+	trashEntry,
+} from "./workspace-files.mjs";
+import {
 	commitGitChanges,
 	gitBranches,
 	gitChanges,
@@ -315,6 +323,10 @@ export function launchWorkbench() {
 	let quitRequested = false;
 	let closeConfirmed = false;
 	let askingToClose = false;
+	// 右栏正在编辑且未保存的文件名，只用于关闭确认。
+	let unsavedEdit = "";
+	// 右栏全文搜索：新的搜索开始时中止上一次。
+	let workspaceSearch;
 	const sessionsDirectory = join(directory, "sessions");
 	const usage = createUsageLedger({
 		directory,
@@ -2912,7 +2924,8 @@ export function launchWorkbench() {
 			}
 		}),
 	);
-	handle("show-path-menu", (id, path, preview) =>
+	// edit 为 true 时（右栏文件页）追加新建（文件行在其所在目录新建）、重命名与删除，选择与「预览」一样交回渲染层执行。
+	handle("show-path-menu", (id, path, preview, edit) =>
 		readSelectedWorkspace(id, async (workspace) => {
 			const { actual, directory } = await workspaceTarget(workspace, path);
 			const editors = await detectEditors();
@@ -2940,6 +2953,19 @@ export function launchWorkbench() {
 							}
 						},
 					},
+					...(edit === true
+						? [
+								{ type: "separator" },
+								{ label: "新建文件", click: () => resolve("new-file") },
+								{ label: "新建文件夹", click: () => resolve("new-folder") },
+								...(path === "."
+									? []
+									: [
+											{ label: "重命名", accelerator: "F2", registerAccelerator: false, click: () => resolve("rename") },
+											{ label: "删除", accelerator: "Delete", registerAccelerator: false, click: () => resolve("delete") },
+										]),
+							]
+						: []),
 				];
 				Menu.buildFromTemplate(items).popup({ window, callback: () => resolve("") });
 			});
@@ -2956,15 +2982,24 @@ export function launchWorkbench() {
 	);
 	// @ 补全逐字查询，同一工作区的文件清单缓存 30 秒，避免每次按键都遍历或调用 Git。
 	const fileLists = new Map();
+	/**
+	 * 工作区文件清单，缓存 30 秒；右栏搜索的文件名匹配共用同一份。
+	 * @param {object} workspace 当前会话工作区
+	 * @param {AbortSignal} signal 取消信号
+	 * @returns {Promise<string[]>} 工作区相对路径
+	 */
+	async function cachedFiles(workspace, signal) {
+		let cached = fileLists.get(workspace.id);
+		if (!cached || Date.now() - cached.at > 30_000) {
+			cached = { at: Date.now(), files: await workspaceFiles(workspace, signal, () => trackedFiles(workspace, signal)) };
+			fileLists.set(workspace.id, cached);
+		}
+		return cached.files;
+	}
 	handle("workspace-files", (id, query) =>
 		readSelectedWorkspace(id, async (workspace, signal) => {
 			if (typeof query !== "string" || query.length > 200) throw new Error("查询无效");
-			let cached = fileLists.get(workspace.id);
-			if (!cached || Date.now() - cached.at > 30_000) {
-				cached = { at: Date.now(), files: await workspaceFiles(workspace, signal, () => trackedFiles(workspace, signal)) };
-				fileLists.set(workspace.id, cached);
-			}
-			return rankWorkspaceFiles(cached.files, query);
+			return rankWorkspaceFiles(await cachedFiles(workspace, signal), query);
 		}),
 	);
 	handle("preview-workspace-file", (id, path) =>
@@ -2973,6 +3008,59 @@ export function launchWorkbench() {
 			attachable: canAttachWorkspaceFile(path),
 		})),
 	);
+	// 右栏的编辑、新建、改名、删除是用户本人的操作，不经模型的权限裁决；改动目录后 @ 补全的清单缓存随之失效。
+	handle("read-editable-file", (id, path) =>
+		readSelectedWorkspace(id, (workspace, signal) => readEditable(workspace, path, signal)),
+	);
+	handle("save-workspace-file", (id, path, input) => {
+		requireWritableWorkbench();
+		return readSelectedWorkspace(id, (workspace, signal) => saveEditable(workspace, path, input, signal));
+	});
+	/**
+	 * 改动当前会话工作区的条目，成功后清除该工作区的文件清单缓存。
+	 * @param {string} id 当前会话 ID
+	 * @param {(workspace: object) => Promise<unknown>} change 改动
+	 * @returns {Promise<unknown>} 改动结果
+	 */
+	function changeEntries(id, change) {
+		requireWritableWorkbench();
+		return readSelectedWorkspace(id, async (workspace) => {
+			try {
+				return await change(workspace);
+			} finally {
+				fileLists.delete(workspace.id);
+			}
+		});
+	}
+	handle("create-workspace-entry", (id, directory, name, kind) =>
+		changeEntries(id, (workspace) => createEntry(workspace, directory, name, kind)),
+	);
+	handle("rename-workspace-entry", (id, path, name) =>
+		changeEntries(id, (workspace) => renameEntry(workspace, path, name)),
+	);
+	handle("trash-workspace-entry", (id, path) =>
+		changeEntries(id, (workspace) => trashEntry(workspace, path, (actual) => shell.trashItem(actual))),
+	);
+	handle("search-workspace", (id, input) =>
+		readSelectedWorkspace(id, async (workspace, signal) => {
+			workspaceSearch?.abort();
+			const controller = new AbortController();
+			workspaceSearch = controller;
+			const combined = AbortSignal.any([signal, controller.signal]);
+			try {
+				return await searchWorkspace(workspace, input, {
+					home: app.getPath("home"),
+					signal: combined,
+					names: () => cachedFiles(workspace, combined),
+				});
+			} finally {
+				if (workspaceSearch === controller) workspaceSearch = undefined;
+			}
+		}),
+	);
+	handle("unsaved-edit", (name) => {
+		unsavedEdit = typeof name === "string" ? name.slice(0, 255) : "";
+	});
 	function draftOwner(id) {
 		requireWritableWorkbench();
 		if (workbench.selected !== id) throw new Error("会话已切换，请在当前会话添加附件。");
@@ -4106,9 +4194,10 @@ export function launchWorkbench() {
 				window.hide();
 				return;
 			}
-			// 已提交和接下来会自动派发的任务都要通过关闭确认。
+			// 已提交和接下来会自动派发的任务、右栏未保存的修改都要通过关闭确认。
 			const pending = pendingWork();
-			if (closeConfirmed || !pending) {
+			const unsaved = unsavedEdit && `「${unsavedEdit}」有未保存的修改，关闭后修改会丢失。`;
+			if (closeConfirmed || (!pending && !unsaved)) {
 				saveWindowState();
 				return;
 			}
@@ -4123,9 +4212,11 @@ export function launchWorkbench() {
 					defaultId: 1,
 					cancelId: 1,
 					noLink: true,
-					message: `还有 ${pending} 个任务未完成`,
+					message: pending ? `还有 ${pending} 个任务未完成` : `「${unsavedEdit}」有未保存的修改`,
 					// 后台命令关闭时直接结束，下次打开不会恢复，也不会显示为已中断。
-					detail: closeDetail(pending, shells.running()),
+					detail: pending
+						? [closeDetail(pending, shells.running()), unsaved].filter(Boolean).join("\n")
+						: "关闭后修改会丢失。",
 				})
 				.catch(() => ({ response: 1 }))
 				.then(({ response }) => {

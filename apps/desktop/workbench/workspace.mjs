@@ -5,6 +5,7 @@ import { StringDecoder } from "node:string_decoder";
 import { attachmentTextLimit, clipAttachmentText, pdfEvidence, workbookEvidence } from "./attachment-reader.mjs";
 import { previewDelimitedTable, previewDocx } from "./document-preview.mjs";
 import { storageKey } from "./storage.mjs";
+import { decodeText } from "./text-codec.mjs";
 
 const xlsxLimit = 16 * 1024 * 1024;
 const binaryPreviewLimit = 16 * 1024 * 1024;
@@ -285,6 +286,17 @@ export async function workspaceFiles(workspace, signal, listFiles) {
  * @returns {string[]} 匹配的相对路径
  */
 export function rankWorkspaceFiles(files, query, limit = 50) {
+	return rankPaths(files.filter(canAttachWorkspaceFile), query, limit);
+}
+
+/**
+ * 按文件名前缀、文件名包含、路径包含的顺序排列匹配的路径，同级按路径长度与名称。@ 补全与右栏搜索的文件名匹配共用。
+ * @param {string[]} files 工作区相对路径
+ * @param {string} query 关键字
+ * @param {number} [limit] 返回上限
+ * @returns {string[]} 匹配的相对路径
+ */
+export function rankPaths(files, query, limit = 50) {
 	if (typeof query !== "string" || query.length > 200) throw new Error("查询无效");
 	const needle = query.trim().toLocaleLowerCase();
 	const rank = (file) => {
@@ -293,7 +305,6 @@ export function rankWorkspaceFiles(files, query, limit = 50) {
 		return name.startsWith(needle) ? 0 : name.includes(needle) ? 1 : lower.includes(needle) ? 2 : -1;
 	};
 	return files
-		.filter(canAttachWorkspaceFile)
 		.map((file) => [rank(file), file])
 		.filter(([score]) => score >= 0)
 		.sort(([left, a], [right, b]) => left - right || a.length - b.length || a.localeCompare(b, "zh-CN"))
@@ -545,6 +556,21 @@ export function canAttachWorkspaceFile(name) {
 	return attachmentFileFormat(name).kind !== "unsupported";
 }
 
+/**
+ * 去掉 UTF-8 前缀末尾不完整的字符。
+ * @param {Buffer} bytes 截断的文件开头
+ * @returns {Buffer} 只含完整字符的前缀
+ */
+function wholeUtf8(bytes) {
+	for (let back = 1; back <= Math.min(4, bytes.length); back++) {
+		const byte = bytes[bytes.length - back];
+		if ((byte & 0xc0) === 0x80) continue;
+		const size = byte >= 0xf0 ? 4 : byte >= 0xe0 ? 3 : byte >= 0xc0 ? 2 : 1;
+		return size > back ? bytes.subarray(0, bytes.length - back) : bytes;
+	}
+	return bytes;
+}
+
 /** 只读预览当前工作区内受支持的文件。
  * @param workspace 会话已批准的工作区
  * @param path 工作区相对文件路径
@@ -568,9 +594,13 @@ export async function previewWorkspaceFile(workspace, path, signal, { textBytes 
 		preview = previewDelimitedTable(bytes, delimiter, truncated);
 	} else if (kind === "text" || kind === "markdown") {
 		const { bytes, truncated } = await readBounded(workspace, path, textBytes, signal, { prefix: true });
-		// 截断时让解码器暂存不完整的尾字，预览只返回完整字符。
-		const content = truncated ? new StringDecoder("utf8").write(bytes) : bytes.toString("utf8");
-		preview = { kind, text: content };
+		// 与模型读取相同的编码规则：BOM、UTF-16LE，不是合法 UTF-8 时按 GB18030；截断时先去掉不完整的尾字，免得误判为旧编码。
+		const utf16 = bytes[0] === 0xff && bytes[1] === 0xfe;
+		const decoded = decodeText(truncated && !utf16 ? wholeUtf8(bytes) : bytes);
+		// 含 NUL 的内容仍按 UTF-8 显示，与改动前相同。
+		preview = { kind, text: decoded?.text ?? new StringDecoder("utf8").write(bytes) };
+		// 旧编码只能预览，右栏据此停用「编辑」。
+		if (decoded?.legacy) preview.legacy = true;
 		if (truncated) preview.truncated = true;
 	} else if (kind === "workbook") {
 		const book = await workbook(workspace, path, signal);

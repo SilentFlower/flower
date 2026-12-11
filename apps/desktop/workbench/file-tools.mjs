@@ -4,6 +4,7 @@ import { basename, dirname, join, relative, resolve, sep, win32 } from "node:pat
 import { Worker } from "node:worker_threads";
 import { isCredentialPath } from "./permissions.mjs";
 import { replaceFile } from "./storage.mjs";
+import { decodeText, encodeText } from "./text-codec.mjs";
 import { checkRoot, isWorkspacePath, samePath, workspaceEntryPath } from "./workspace.mjs";
 
 /** 读取、编辑时整份载入的文件上限。 */
@@ -20,14 +21,27 @@ const previewLimit = 4000;
 const wslRoot = /^\\\\(?:wsl\.localhost|wsl\$)\\[^\\]+/i;
 // 遍历时跳过的目录：版本库内部、依赖目录与撤销文件时生成的恢复目录。
 const skippedNames = /^(?:\.git|node_modules|\.flower-撤销-[a-f\d-]{36})$/i;
-const strictUtf8 = new TextDecoder("utf-8", { fatal: true });
 // 匹配线程的源码：以字符串启动，不依赖文件路径，打包进 asar 后也能加载。
+// 需要命中范围时（右栏搜索高亮），每个命中行另给最多 20 段 [起, 止)，空匹配前进一格以免死循环。
 const matchSource = `const { parentPort, workerData } = require("node:worker_threads");
 const expression = new RegExp(workerData.pattern, workerData.flags);
+const global = workerData.ranges && new RegExp(workerData.pattern, workerData.flags + "g");
 parentPort.on("message", ({ id, lines }) => {
 	const hits = [];
-	for (let index = 0; index < lines.length; index++) if (expression.test(lines[index])) hits.push(index);
-	parentPort.postMessage({ id, hits });
+	const ranges = [];
+	for (let index = 0; index < lines.length; index++) {
+		if (!expression.test(lines[index])) continue;
+		hits.push(index);
+		if (!global) continue;
+		const found = [];
+		global.lastIndex = 0;
+		for (let match; found.length < 20 && (match = global.exec(lines[index])); ) {
+			found.push([match.index, match.index + match[0].length]);
+			if (!match[0].length) global.lastIndex++;
+		}
+		ranges.push(found);
+	}
+	parentPort.postMessage({ id, hits, ranges: global ? ranges : undefined });
 });`;
 
 /**
@@ -123,30 +137,6 @@ const ignored = (rules, path, directory) => {
 	return rules.some((rule) => (!rule.directory || directory) && rule.pattern.test(rule.anchored ? path : name));
 };
 
-/**
- * 解码文本文件：识别 UTF-8 与 UTF-16LE 的 BOM；不是合法 UTF-8 时按 GB18030 解码并标记，含 NUL 的视为二进制。
- * @param {Buffer} bytes 文件内容
- * @returns {{text: string, bom: string, legacy?: boolean} | undefined} 文本与编码，二进制为空
- */
-function decodeText(bytes) {
-	if (bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf)
-		return { text: bytes.subarray(3).toString("utf8"), bom: "utf8" };
-	if (bytes[0] === 0xff && bytes[1] === 0xfe) return { text: bytes.subarray(2).toString("utf16le"), bom: "utf16le" };
-	if (bytes.subarray(0, 8000).includes(0)) return undefined;
-	try {
-		return { text: strictUtf8.decode(bytes), bom: "" };
-	} catch {
-		// 中文 Windows 上的旧文本常为 GBK，按 GB18030 读出；写回时没有对应编码器，因此只读不改。
-		return { text: new TextDecoder("gb18030").decode(bytes), bom: "", legacy: true };
-	}
-}
-
-function encodeText(text, bom) {
-	if (bom === "utf16le") return Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(text, "utf16le")]);
-	const body = Buffer.from(text, "utf8");
-	return bom === "utf8" ? Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), body]) : body;
-}
-
 const digest = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const binaryHint =
 	"这是二进制文件（如 PDF、Office 文档、图片或压缩包），不能按文本读取。工作簿请用 inspect_excel；PDF、Word 请让用户作为对话附件提供。";
@@ -169,7 +159,7 @@ async function existing(path) {
  * @param {AbortSignal} [signal] 取消信号
  * @returns {Promise<Buffer>} 文件内容
  */
-async function readChecked(actual, info, limit, signal) {
+export async function readChecked(actual, info, limit, signal) {
 	if (info.size > limit) throw new Error(`文件超过 ${limit / 1024 / 1024} MiB 的读取上限。`);
 	const handle = await open(actual, "r");
 	try {
@@ -189,7 +179,7 @@ async function readChecked(actual, info, limit, signal) {
  * @param {string} target 目标绝对路径
  * @returns {Promise<{actual: string, info: import("node:fs").Stats} | undefined>} 已有文件，新文件为空
  */
-async function writableTarget(target) {
+export async function writableTarget(target) {
 	const found = await existing(target);
 	if (found) {
 		if (!samePath(found.actual, target)) throw new Error("拒绝写入符号链接指向的位置。");
@@ -353,10 +343,11 @@ export async function replaceContent(target, bytes, mode) {
  * @param {string} flags 正则标志
  * @param {number} deadline 截止时间戳
  * @param {AbortSignal} [signal] 取消信号
- * @returns {{match(lines: string[]): Promise<number[]>, close(): void}} 匹配与收尾
+ * @param {boolean} [ranges] 是否同时给出命中范围
+ * @returns {{match(lines: string[]): Promise<{hits: number[], ranges?: number[][][]}>, close(): void}} 匹配与收尾
  */
-function lineMatcher(pattern, flags, deadline, signal) {
-	const thread = new Worker(matchSource, { eval: true, workerData: { pattern, flags } });
+function lineMatcher(pattern, flags, deadline, signal, ranges = false) {
+	const thread = new Worker(matchSource, { eval: true, workerData: { pattern, flags, ranges } });
 	const pending = new Map();
 	let sequence = 0;
 	let failure;
@@ -375,8 +366,8 @@ function lineMatcher(pattern, flags, deadline, signal) {
 		deadline - Date.now(),
 	);
 	signal?.addEventListener("abort", abort, { once: true });
-	thread.on("message", ({ id, hits }) => {
-		pending.get(id)?.resolve(hits);
+	thread.on("message", ({ id, hits, ranges }) => {
+		pending.get(id)?.resolve({ hits, ranges });
 		pending.delete(id);
 	});
 	thread.on("error", stop);
@@ -428,6 +419,67 @@ async function* walkFiles({ start, rules, prefix, home, budget, signal }) {
 }
 
 /**
+ * 搜索与查找的范围：起点在工作区内时带上根目录 .gitignore 规则与相对前缀。不做权限裁决，调用方须先确认可读。
+ * @param {object} workspace 已批准工作区，调用方已用 checkRoot 复核
+ * @param {{actual: string, info: import("node:fs").Stats}} found 已存在的起点
+ * @returns {Promise<{found: object, rules: object[], prefix?: string, fold: boolean}>} 遍历参数
+ */
+export async function searchScope(workspace, found) {
+	const root = workspace.root;
+	const fold = process.platform === "win32" && !wslRoot.test(root);
+	let rules = [];
+	let prefix;
+	if (inside(workspace, found.actual)) {
+		prefix = samePath(found.actual, root) ? "" : displayPath(workspace, found.actual);
+		const gitignore = await readFile(join(root, ".gitignore"), "utf8").catch(() => "");
+		rules = ignoreRules(gitignore, fold);
+	}
+	return { found, rules, prefix, fold };
+}
+
+/**
+ * 按遍历顺序逐个产出有命中的文本文件：每批并发读取 16 个，跳过大于 2 MiB 与无法按文本解码的文件，逐行匹配在独立线程中进行。
+ * 到达截止时间时抛出带 timedOut 的错误；调用方提前结束遍历时线程随之结束。
+ * @param {object} options 搜索参数
+ * @param {object} options.scope searchScope 的结果
+ * @param {string} options.pattern 已校验的正则源码
+ * @param {string} options.flags 正则标志
+ * @param {string} [options.glob] 文件名或相对路径过滤
+ * @param {string} options.home 用户主目录，判断凭据位置
+ * @param {{scanned: number, deadline: number, truncated: boolean}} options.budget 扫描预算
+ * @param {AbortSignal} [options.signal] 取消信号
+ * @param {boolean} [options.ranges] 是否给出命中范围
+ * @returns {AsyncGenerator<{path: string, relative: string, lines: string[], hits: number[], ranges?: number[][][]}>} 命中的文件
+ */
+export async function* matchFiles({ scope, pattern, flags, glob, home, budget, signal, ranges = false }) {
+	const filter = glob && globRegex(glob, scope.fold);
+	const nested = glob?.includes("/");
+	const matcher = lineMatcher(pattern, flags, budget.deadline, signal, ranges);
+	const search = async (file) => {
+		const info = await stat(file.path).catch(() => undefined);
+		if (!info || info.size > searchFileLimit) return;
+		const decoded = decodeText(await readFile(file.path).catch(() => Buffer.alloc(0)));
+		if (!decoded?.text) return;
+		const lines = decoded.text.replace(/\r?\n$/, "").split(/\r?\n/);
+		const found = await matcher.match(lines);
+		return found.hits.length ? { ...file, lines, ...found } : undefined;
+	};
+	try {
+		let batch = [];
+		for await (const file of walkFiles({ start: scope.found.actual, ...scope, home, budget, signal })) {
+			if (filter && !filter.test(nested ? file.relative : basename(file.relative))) continue;
+			batch.push(file);
+			if (batch.length < 16) continue;
+			for (const result of await Promise.all(batch.map(search))) if (result) yield result;
+			batch = [];
+		}
+		for (const result of await Promise.all(batch.map(search))) if (result) yield result;
+	} finally {
+		matcher.close();
+	}
+}
+
+/**
  * 创建通用文件工具：读取、按内容搜索、按名称查找、按片段编辑、新建或覆盖。
  * 工作区内读取直接进行；工作区外的读取与全部写入经 approve 由 Main 按权限档和规则裁决。
  * @param {object} options 工具依赖
@@ -454,15 +506,7 @@ export function fileTools({ workspace, home, approve, resolveInput, track, searc
 		const found = await existing(target);
 		if (!found) throw new Error(`位置不存在：${input}`);
 		await allowRead(found.actual, signal);
-		const fold = process.platform === "win32" && !wslRoot.test(root);
-		let rules = [];
-		let prefix;
-		if (inside(workspace, found.actual)) {
-			prefix = samePath(found.actual, root) ? "" : displayPath(workspace, found.actual);
-			const gitignore = await readFile(join(root, ".gitignore"), "utf8").catch(() => "");
-			rules = ignoreRules(gitignore, fold);
-		}
-		return { found, rules, prefix, fold };
+		return searchScope(workspace, found);
 	}
 
 	const label = (start, file) => (start.prefix === undefined ? file.path : displayPath(workspace, file.path));
@@ -578,30 +622,16 @@ export function fileTools({ workspace, home, approve, resolveInput, track, searc
 					throw new Error(`正则表达式无效：${error.message}`);
 				}
 				const start = await searchStart(path, signal);
-				const filter = glob && globRegex(glob, start.fold);
 				const budget = { scanned: 0, deadline: Date.now() + searchTime, truncated: false };
-				const matcher = lineMatcher(pattern, flags, budget.deadline, signal);
 				const blocks = [];
 				let matches = 0;
 				let files = 0;
 				let size = 0;
 				let full = false;
-				const search = async (file) => {
-					const info = await stat(file.path).catch(() => undefined);
-					if (!info || info.size > searchFileLimit) return;
-					const decoded = decodeText(await readFile(file.path).catch(() => Buffer.alloc(0)));
-					if (!decoded?.text) return;
-					const lines = decoded.text.replace(/\r?\n$/, "").split(/\r?\n/);
-					const hits = await matcher.match(lines);
-					return hits.length ? { name: label(start, file), lines, hits } : undefined;
-				};
-				// 每批并发读取 16 个文件，按遍历顺序输出。
-				let batch = [];
-				const flush = async () => {
-					const results = await Promise.all(batch.map(search));
-					batch = [];
-					for (const result of results) {
-						if (!result || full) continue;
+				let timedOut = false;
+				try {
+					for await (const result of matchFiles({ scope: start, pattern, flags, glob, home, budget, signal })) {
+						const name = label(start, result);
 						files++;
 						const shown = new Set();
 						const rows = [];
@@ -617,7 +647,7 @@ export function fileTools({ workspace, home, approve, resolveInput, track, searc
 								if (rows.length && !shown.has(index - 1)) rows.push("--");
 								shown.add(index);
 								const mark = index === hit ? ":" : "-";
-								rows.push(`${result.name}${mark}${index + 1}${mark} ${result.lines[index].slice(0, 300)}`);
+								rows.push(`${name}${mark}${index + 1}${mark} ${result.lines[index].slice(0, 300)}`);
 							}
 						}
 						const block = rows.join("\n");
@@ -627,23 +657,11 @@ export function fileTools({ workspace, home, approve, resolveInput, track, searc
 							break;
 						}
 						blocks.push(block);
-					}
-				};
-				const nested = glob?.includes("/");
-				let timedOut = false;
-				try {
-					for await (const file of walkFiles({ start: start.found.actual, ...start, home, budget, signal })) {
-						if (filter && !filter.test(nested ? file.relative : basename(file.relative))) continue;
-						batch.push(file);
-						if (batch.length >= 16) await flush();
 						if (full) break;
 					}
-					if (!full) await flush();
 				} catch (error) {
 					if (!error?.timedOut) throw error;
 					timedOut = true;
-				} finally {
-					matcher.close();
 				}
 				const notes = [];
 				if (timedOut)

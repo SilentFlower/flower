@@ -43,6 +43,10 @@
 	let colors;
 	let wrap = false;
 	let pending = [];
+	// 编辑：是否可编辑、最近一次保存时的模型版本，以及上次回报的未保存状态（变化时才发）。
+	let editable = false;
+	let savedVersion = 0;
+	let reportedDirty = false;
 
 	/** 按父页面的墨刻配色定义主题；颜色缺失时沿用浅色主题下的代码区取值。 */
 	function theme(next = colors) {
@@ -135,7 +139,30 @@
 		port?.postMessage({ type: "line", line });
 	}
 
-	function showCode({ path, text, line }) {
+	/** 回报是否有未保存的修改，只在状态变化时发送。 */
+	function reportDirty() {
+		const dirty = editable && Boolean(code?.getModel()) && code.getModel().getAlternativeVersionId() !== savedVersion;
+		if (dirty === reportedDirty) return;
+		reportedDirty = dirty;
+		port?.postMessage({ type: "dirty", dirty });
+	}
+
+	/** 交出当前全文供主页面保存；换行符按模型统一的 LF 或 CRLF。 */
+	function requestSave() {
+		const model = code?.getModel();
+		if (!editable || !model) return;
+		port?.postMessage({ type: "save", text: model.getValue(), version: model.getAlternativeVersionId() });
+	}
+
+	/** 切换可编辑状态，不换模型。@param {boolean} on 是否可编辑 */
+	function setEditable(on) {
+		editable = on;
+		code?.updateOptions({ readOnly: !on, domReadOnly: !on });
+		if (on) code?.focus();
+		reportDirty();
+	}
+
+	function showCode({ path, text, line, editable: edit = false, dirty = false }) {
 		document.getElementById("diff").hidden = true;
 		document.getElementById("code").hidden = false;
 		if (!code) {
@@ -147,10 +174,17 @@
 			});
 			code.onDidChangeCursorPosition(report);
 			code.onDidScrollChange(report);
+			code.onDidChangeModelContent(reportDirty);
+			// Ctrl+S 只在内嵌页有焦点时到达这里，交给主页面保存；只读时不拦截。
+			code.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, requestSave);
 		}
 		const previous = code.getModel();
 		code.setModel(monaco.editor.createModel(text, language(path)));
 		previous?.dispose();
+		// 恢复未保存的草稿时没有对应的已保存版本，打开即为未保存。
+		savedVersion = dirty ? -1 : code.getModel().getAlternativeVersionId();
+		reportedDirty = false;
+		setEditable(edit);
 		if (line > 1) {
 			code.revealLineInCenter(line);
 			code.setPosition({ lineNumber: line, column: 1 });
@@ -195,7 +229,15 @@
 			for (const editor of [code, diff]) editor?.updateOptions({ wordWrap: wrap ? "on" : "off" });
 		}
 		if (data.type === "layout") diff?.updateOptions({ renderSideBySide: Boolean(data.sideBySide) });
+		if (data.type === "edit") setEditable(Boolean(data.on));
+		if (data.type === "request-save") requestSave();
+		if (data.type === "saved") {
+			savedVersion = data.version;
+			reportDirty();
+		}
 		if (data.type === "clear") {
+			editable = false;
+			reportedDirty = false;
 			code?.getModel()?.dispose();
 			code?.setModel(null);
 			const models = diff?.getModel();

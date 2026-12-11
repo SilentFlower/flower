@@ -1322,3 +1322,150 @@
 	font-size: var(--text-s);
 	vertical-align: baseline;
 }
+
+/* 编辑：工具条上的「编辑 / 完成」与「保存」，未保存时文件名前加圆点。 */
+.panel-edit,
+.panel-save {
+	flex: none;
+	min-height: 26px;
+	padding: 2px 8px;
+	font-size: 12px;
+}
+.panel-edit .icon {
+	width: 14px;
+	height: 14px;
+}
+.panel-edit.icon-button {
+	padding: 2px;
+}
+.panel-edit span:empty {
+	display: none;
+}
+.panel-edit[hidden],
+.panel-save[hidden] {
+	display: none;
+}
+#panel-location[data-dirty="true"] .crumb:last-child::before {
+	content: "●";
+	margin-inline-end: 4px;
+	color: var(--accent);
+	font-size: 10px;
+	vertical-align: 1px;
+}
+
+/* 新建与改名的原位输入行。 */
+.panel-file-list li[hidden] {
+	display: none;
+}
+.panel-file-list li.panel-name-row {
+	flex-wrap: wrap;
+	gap: 3px;
+	padding: 2px 4px 4px calc(4px + var(--depth, 0) * 16px);
+}
+.panel-name-input {
+	flex: 1 1 100%;
+	min-width: 0;
+	padding: 4px 7px;
+	border: 1px solid var(--line);
+	border-radius: var(--radius-s);
+	outline: 0;
+	background: var(--surface);
+	color: var(--ink);
+	font: 12.5px / 18px var(--body);
+}
+.panel-name-input:focus {
+	border-color: var(--focus);
+}
+.panel-name-input[aria-invalid="true"] {
+	border-color: var(--danger);
+}
+.panel-name-error {
+	flex: 1 1 100%;
+	margin: 0;
+	color: var(--danger);
+	font-size: var(--text-xs);
+	overflow-wrap: anywhere;
+}
+
+/* 全文搜索：第一行关键字与两个开关，第二行文件筛选。 */
+.panel-search {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) auto auto;
+	gap: 4px;
+	padding: 6px 10px 0;
+}
+.panel-search[hidden] {
+	display: none;
+}
+.panel-search input {
+	min-width: 0;
+	padding: 4px 8px;
+	border: 1px solid var(--line);
+	border-radius: var(--radius-s);
+	outline: 0;
+	background: var(--surface);
+	color: var(--ink);
+	font: 12.5px / 18px var(--body);
+}
+.panel-search input:focus {
+	border-color: var(--focus);
+}
+.panel-search input[aria-invalid="true"] {
+	border-color: var(--danger);
+}
+.panel-search input::placeholder {
+	color: var(--muted);
+}
+#panel-search-glob {
+	grid-column: 1 / -1;
+}
+.panel-search-toggle {
+	min-width: 28px;
+	font: 600 11.5px / 1 var(--mono);
+	color: var(--muted);
+}
+.panel-search-toggle[aria-pressed="true"] {
+	color: var(--accent);
+	background: var(--accent-tint);
+}
+.panel-search-results .panel-search-group {
+	display: block;
+	padding: 8px 6px 2px;
+	overflow: hidden;
+	color: var(--muted);
+	font-size: 11.5px;
+	font-weight: 600;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.panel-search-results .panel-search-group:hover {
+	background: none;
+}
+.panel-search-hit {
+	gap: 8px;
+}
+/* 文件行的 span 缺省各占一份宽度（.panel-file-row > span），行号与文件名改为按内容宽度。 */
+.panel-search-hit > .panel-search-line {
+	flex: none;
+	min-width: 2.5em;
+	color: var(--muted);
+	font: 11px / 18px var(--mono);
+	text-align: end;
+	font-variant-numeric: tabular-nums;
+}
+.panel-search-hit:not([data-line]) > span {
+	flex: 0 1 auto;
+}
+.panel-search-hit > .panel-search-text {
+	flex: 1;
+	min-width: 0;
+	overflow: hidden;
+	font: 12px / 18px var(--mono);
+	text-overflow: ellipsis;
+	white-space: pre;
+}
+.panel-search-text mark {
+	border-radius: 2px;
+	background: color-mix(in srgb, var(--accent) 24%, transparent);
+	color: var(--ink);
+}

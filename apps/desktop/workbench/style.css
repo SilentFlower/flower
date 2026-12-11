@@ -2358,9 +2358,13 @@ body:has(#workspace-menu:popover-open) .workspace-chip:not([data-empty]) {
 #sidebar-dialog footer,
 #confirm-dialog footer {
 	display: flex;
+	flex-wrap: wrap;
 	justify-content: flex-end;
 	gap: 8px;
 	margin-top: 19px;
+}
+#confirm-alternate[hidden] {
+	display: none;
 }
 #sidebar-apply.destructive {
 	background: var(--danger);

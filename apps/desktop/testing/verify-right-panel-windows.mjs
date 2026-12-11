@@ -477,12 +477,18 @@ try {
 	await by("panel-up").click();
 	await row("启动.ps1").click({ button: "right" });
 	await until(async () => (await qa()).menus.length, "文件行右键菜单");
+	// 文件页的文件行另有新建、重命名与删除（12-11 文件面板增强）。
 	assert.deepEqual((await qa()).menus.at(-1), [
 		"用 VS Code 打开",
 		"用默认程序打开（停用）",
 		"—",
 		"在资源管理器中显示",
 		"复制路径",
+		"—",
+		"新建文件",
+		"新建文件夹",
+		"重命名",
+		"删除",
 	]);
 
 	step("五、Git：状态文字、路径一行、悬停暂存、页顶提交、领先落后、Monaco 差异");

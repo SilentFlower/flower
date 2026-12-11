@@ -301,7 +301,13 @@ by("sidebar-dialog-form").addEventListener("submit", (event) => {
 	void action(() => ui.manageSidebar(type, key, operation, value))();
 });
 
-const workspacePanel = window.createWorkspacePanel(ui, { showMenu, menuNavigation });
+const workspacePanel = window.createWorkspacePanel(ui, {
+	showMenu,
+	menuNavigation,
+	confirm: confirmAction,
+	choose: chooseAction,
+	toast,
+});
 workbench.addEventListener("managementchange", ({ detail }) => {
 	workspacePanel.setSuspended(Boolean(detail));
 	rememberVisit();
@@ -643,20 +649,22 @@ const thread = agentUI.thread(
 );
 
 /**
- * 打开通用确认框。
+ * 打开确认框，按需显示第二个操作按钮。
  * @param {string} title 标题
  * @param {string} detail 说明
- * @param {string} apply 确认按钮文字
- * @param {boolean} danger 不可撤回的删除、卸载用危险色确认按钮
- * @returns {Promise<boolean>} 用户是否确认
+ * @param {string} apply 主按钮文字
+ * @param {{danger?: boolean, alternate?: string}} [options] 危险色主按钮；第二个按钮的文字
+ * @returns {Promise<"apply" | "alternate" | "cancel">} 用户的选择，按 Esc 关闭为取消
  */
-function confirmAction(title, detail, apply, danger = false) {
+function openConfirm(title, detail, apply, { danger = false, alternate } = {}) {
 	const dialog = by("confirm-dialog");
 	by("confirm-title").textContent = title;
 	by("confirm-detail").textContent = detail;
 	by("confirm-apply").textContent = apply;
 	by("confirm-apply").classList.toggle("primary", !danger);
 	by("confirm-apply").classList.toggle("danger-action", danger);
+	by("confirm-alternate").textContent = alternate ?? "";
+	by("confirm-alternate").hidden = !alternate;
 	const trigger = document.activeElement;
 	dialog.returnValue = "";
 	dialog.showModal();
@@ -665,11 +673,34 @@ function confirmAction(title, detail, apply, danger = false) {
 			"close",
 			() => {
 				trigger?.focus?.();
-				resolve(dialog.returnValue === "apply");
+				resolve(["apply", "alternate"].includes(dialog.returnValue) ? dialog.returnValue : "cancel");
 			},
 			{ once: true },
 		);
 	});
+}
+
+/**
+ * 打开通用确认框。
+ * @param {string} title 标题
+ * @param {string} detail 说明
+ * @param {string} apply 确认按钮文字
+ * @param {boolean} danger 不可撤回的删除、卸载用危险色确认按钮
+ * @returns {Promise<boolean>} 用户是否确认
+ */
+function confirmAction(title, detail, apply, danger = false) {
+	return openConfirm(title, detail, apply, { danger }).then((choice) => choice === "apply");
+}
+
+/**
+ * 打开三选确认框，如「保存 / 不保存 / 取消」。
+ * @param {string} title 标题
+ * @param {string} detail 说明
+ * @param {{apply: string, alternate: string}} labels 主按钮与第二个按钮的文字
+ * @returns {Promise<"apply" | "alternate" | "cancel">} 用户的选择
+ */
+function chooseAction(title, detail, { apply, alternate }) {
+	return openConfirm(title, detail, apply, { alternate });
 }
 management.useConfirm(confirmAction);
 const sideChat = window.createSideChat(ui, {
@@ -1229,6 +1260,8 @@ function rememberVisit() {
 /** 打开指定会话。管理页在选择成功后退出，只记录最终目的地。@param {Function} select 选择或创建会话 @returns {Promise<void>} 切换完成 */
 async function goToConversation(select) {
 	if (moving) return;
+	// 右栏有未保存的编辑时先确认；没有时不等待，切换仍与原来一样同步开始。
+	if (workspacePanel.dirty() && !(await workspacePanel.release())) return;
 	if (!management.current()) return select();
 	// 确认放弃与打开会话作为一次切换：打开失败留在原页时，下次离开重新确认。
 	await management.release(async () => {
@@ -1255,6 +1288,7 @@ for (const [button, step] of [
 		action(async () => {
 			const target = visits[visitIndex + step];
 			if (moving || !target) return;
+			if (target.session !== session && workspacePanel.dirty() && !(await workspacePanel.release())) return;
 			const restoreFocus = document.activeElement === button;
 			const go = async () => {
 				moving = true;

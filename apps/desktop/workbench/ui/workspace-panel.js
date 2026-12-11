@@ -34,7 +34,35 @@
 		window.flowerUI.softScroll(view);
 		const narrow = matchMedia("(max-width: 980px)");
 		const previewAdd = by("panel-reference");
+		const editButton = by("panel-edit");
+		const saveButton = by("panel-save");
+		const newButton = by("panel-new");
+		const newMenu = by("panel-new-menu");
+		const searchForm = by("panel-search");
+		const search = window.createFileSearch(host, {
+			form: searchForm,
+			content,
+			status,
+			session: () => selected,
+			open: (path, line) => {
+				folders = path.split("/");
+				file = folders.pop();
+				pendingLine = line;
+				view.focus({ preventScroll: true });
+				void load();
+			},
+			leave: () => void load(),
+		});
 		let attached = new Set();
+		// 正在编辑的文件 { session, path, name, hash, bom, dirty }；未经确认就换走会话时，未保存的内容存为唯一的草稿。
+		let editing;
+		let draft;
+		let saving = false;
+		let reportedUnsaved = "";
+		// 等待内嵌页交回全文的保存请求；新建后要直接编辑的路径；从搜索结果打开时要定位的行。
+		let collecting;
+		let pendingEdit;
+		let pendingLine;
 		let selected;
 		let ready = false;
 		let folders = [];
@@ -189,7 +217,10 @@
 			}
 			if (result.kind === "unsupported") return status("此格式暂不支持预览。");
 			if (!result.text) return status("这个文件是空的。");
-			if (result.kind === "markdown") {
+			// 从搜索结果打开时，Markdown 与纯文本也以源码显示，才能定位到命中的行。
+			const jump = mode === "files" ? pendingLine : undefined;
+			pendingLine = undefined;
+			if (result.kind === "markdown" && !jump) {
 				const article = element("article", "markdown-reply");
 				window.flowerMarkdown
 					.view(article, (url) =>
@@ -199,9 +230,9 @@
 					)
 					.update(result.text);
 				content.append(article);
-			} else if (/\.txt$/i.test(mode === "git" ? change?.path : file)) {
+			} else if (!jump && /\.txt$/i.test(mode === "git" ? change?.path : file)) {
 				content.append(element("pre", "panel-text panel-prose", result.text));
-			} else showCode(mode === "git" ? change.path : [...folders, file].join("/"), result.text);
+			} else showCode(mode === "git" ? change.path : [...folders, file].join("/"), result.text, { line: jump ?? 1 });
 			// 附件预览仍按 64 KiB 读取，右栏打开的工作区文件按 1 MiB 读取，完整内容交给编辑器。
 			if (result.truncated) {
 				status(`仅预览文件开头的 ${attachment ? "64 KiB" : "1 MiB"}。`);
@@ -245,6 +276,10 @@
 				viewer.failed = true;
 				clearTimeout(viewer.timer);
 				codeHost.hidden = true;
+				if (editing) {
+					editing = undefined;
+					syncEdit();
+				}
 				// 正在显示的源码改为纯文本；差异无法退回逐行视图，只给说明。
 				const shown = viewer.shown;
 				viewer.shown = undefined;
@@ -263,6 +298,15 @@
 				}
 				if (data.type === "line") viewer.line = data.line;
 				if (data.type === "error") fail();
+				if (data.type === "dirty" && editing) {
+					editing.dirty = data.dirty;
+					syncEdit();
+				}
+				if (data.type === "save") {
+					// 保存按钮与离开确认在等全文；内嵌页里按 Ctrl+S 时直接保存。
+					if (collecting) collecting(data);
+					else void store(data.text, data.version);
+				}
 			};
 			viewer.timer = setTimeout(fail, 8000);
 			codeHost.append(frame);
@@ -273,13 +317,19 @@
 			{ attributes: true, attributeFilter: ["class", "style", "data-scheme", "data-theme"] },
 		);
 
-		/** 在 Monaco 中只读显示源码；查看器不可用时为纯文本。@param {string} path 文件路径 @param {string} text 内容 */
-		function showCode(path, text) {
+		/**
+		 * 在 Monaco 中显示源码；查看器不可用时为纯文本。
+		 * @param {string} path 文件路径
+		 * @param {string} text 内容
+		 * @param {{line?: number, editable?: boolean, dirty?: boolean}} [options] 定位的行、是否可编辑、是否以未保存状态打开（恢复草稿）
+		 * @returns {void}
+		 */
+		function showCode(path, text, { line = 1, editable = false, dirty = false } = {}) {
 			const instance = codeViewer();
 			if (instance.failed) return void content.append(element("pre", "panel-text", text));
 			instance.shown = { kind: "code", text };
-			instance.line = 1;
-			instance.port.postMessage({ type: "code", path, text, line: 1 });
+			instance.line = line;
+			instance.port.postMessage({ type: "code", path, text, line, editable, dirty });
 			codeHost.hidden = false;
 			wrapToggle.hidden = false;
 		}
@@ -315,6 +365,213 @@
 			sideBySide = !sideBySide;
 			layoutToggle.setAttribute("aria-pressed", String(sideBySide));
 			viewer?.port.postMessage({ type: "layout", sideBySide });
+		});
+
+		const readOnlyTexts = {
+			legacy: "这个文件不是 UTF-8 编码，只能预览。",
+			binary: "这是二进制文件，不能在这里编辑。",
+			large: "文件超过 1 MiB，不能在这里编辑。",
+		};
+
+		/** 预览后按种类显示「编辑」：旧编码与截断的文本停用并说明原因。@param {object} result 预览结果 @returns {void} */
+		function offerEdit(result) {
+			editButton.hidden = Boolean(attachment) || mode !== "files" || !["text", "markdown", "table"].includes(result.kind);
+			// 表格预览只读开头几十 KiB，截断不代表文件超过上限，点「编辑」时由 Main 判断。
+			const reason = result.legacy
+				? readOnlyTexts.legacy
+				: result.kind !== "table" && result.truncated
+					? readOnlyTexts.large
+					: "";
+			editButton.disabled = Boolean(reason);
+			editButton.title = reason || "在这里编辑";
+			if (result.legacy) status(`${readOnlyTexts.legacy}不能在这里编辑。`);
+		}
+
+		/** 同步编辑按钮、保存按钮、标题中的未保存圆点，并告知 Main 关闭时要确认的文件名。 */
+		function syncEdit() {
+			const on = Boolean(editing);
+			// 预览时只显示铅笔图标，编辑中显示「完成」；工具条窄，文件名要留得下。
+			editButton.querySelector("span").textContent = on ? "完成" : "";
+			editButton.classList.toggle("icon-button", !on);
+			editButton.setAttribute("aria-label", on ? "完成编辑" : "编辑");
+			editButton.setAttribute("aria-pressed", String(on));
+			if (on) previewAdd.hidden = true;
+			syncOpenWith();
+			if (on) {
+				editButton.disabled = false;
+				editButton.title = "退出编辑";
+			} else if (editButton.title === "退出编辑") editButton.title = "在这里编辑";
+			saveButton.hidden = !on;
+			saveButton.disabled = !editing?.dirty || saving;
+			location.dataset.dirty = String(Boolean(editing?.dirty));
+			const unsaved = editing?.dirty ? editing.name : (draft?.name ?? "");
+			if (unsaved === reportedUnsaved) return;
+			reportedUnsaved = unsaved;
+			void host.setUnsavedEdit(unsaved).catch(() => {});
+		}
+
+		/**
+		 * 进入编辑：读取全文后在 Monaco 中可编辑地打开；传入草稿时以草稿内容打开并标为未保存。
+		 * @param {{text: string, hash: string, bom: string, dirty?: boolean}} [source] 恢复的草稿
+		 * @returns {Promise<void>}
+		 */
+		async function beginEdit(source) {
+			const path = [...folders, file].join("/");
+			const owner = selected?.id;
+			const stamp = revision;
+			if (!owner) return;
+			if (codeViewer().failed) return status("编辑器未能加载，不能在这里编辑。", true);
+			let opened = source;
+			if (!opened) {
+				editButton.disabled = true;
+				try {
+					opened = await host.readEditableFile(owner, path);
+				} catch (error) {
+					if (stamp === revision) status(message(error), true);
+					return;
+				} finally {
+					editButton.disabled = false;
+				}
+				if (stamp !== revision) return;
+				if (opened.readOnly) {
+					editButton.disabled = true;
+					editButton.title = readOnlyTexts[opened.readOnly];
+					return status(readOnlyTexts[opened.readOnly]);
+				}
+			}
+			editing = { session: owner, path, name: file, hash: opened.hash, bom: opened.bom, dirty: Boolean(source?.dirty) };
+			// Markdown、表格与纯文本预览换成源文本。
+			disposePreview?.();
+			disposePreview = undefined;
+			content.replaceChildren();
+			status(source?.dirty ? "已恢复未保存的修改。" : "");
+			showCode(path, opened.text, { editable: true, dirty: editing.dirty });
+			syncEdit();
+		}
+
+		/**
+		 * 向内嵌页要当前全文。内嵌页不可编辑或没有回应时为空。
+		 * @returns {Promise<{text: string, version: number} | undefined>} 全文与模型版本
+		 */
+		function collect() {
+			if (!viewer?.ready || !editing) return Promise.resolve(undefined);
+			return new Promise((resolve) => {
+				const timer = setTimeout(() => finish(undefined), 5000);
+				const finish = (data) => {
+					clearTimeout(timer);
+					if (collecting === finish) collecting = undefined;
+					resolve(data);
+				};
+				collecting = finish;
+				viewer.port.postMessage({ type: "request-save" });
+			});
+		}
+
+		/**
+		 * 保存编辑中的文件。文件在别处被改动或删除时询问覆盖、重新载入或取消。
+		 * @param {string} text 内嵌页交回的全文
+		 * @param {number} version 对应的模型版本
+		 * @param {boolean} [force] 覆盖
+		 * @returns {Promise<boolean>} 是否已保存
+		 */
+		async function store(text, version, force = false) {
+			const target = editing;
+			if (!target || saving) return false;
+			saving = true;
+			syncEdit();
+			let result;
+			try {
+				result = await host.saveWorkspaceFile(target.session, target.path, {
+					text,
+					hash: target.hash,
+					bom: target.bom,
+					force,
+				});
+			} catch (error) {
+				if (editing === target) status(message(error), true);
+				return false;
+			} finally {
+				saving = false;
+				syncEdit();
+			}
+			if (editing !== target) return false;
+			if (!result.conflict) {
+				target.hash = result.hash;
+				viewer?.port.postMessage({ type: "saved", version });
+				status(`已保存 ${target.name}。`);
+				return true;
+			}
+			const missing = result.conflict === "missing";
+			const choice = await menus.choose(
+				missing ? "文件已被删除" : "文件已在别处修改",
+				missing
+					? `「${target.name}」已不在原位置。覆盖会用你的内容重新建出这个文件。`
+					: `「${target.name}」在打开后被模型或其他程序改动过。覆盖会用你的内容替换它，重新载入会放弃你的修改。`,
+				{ apply: "覆盖", alternate: missing ? undefined : "重新载入" },
+			);
+			if (editing !== target) return false;
+			if (choice === "apply") return store(text, version, true);
+			if (choice === "alternate") await reopen(target);
+			return false;
+		}
+
+		/** 放弃修改，重新读取文件后继续编辑；已不能编辑时回到预览。@param {object} target 编辑中的文件 @returns {Promise<void>} */
+		async function reopen(target) {
+			try {
+				const opened = await host.readEditableFile(target.session, target.path);
+				if (editing !== target) return;
+				if (opened.readOnly) {
+					editing = undefined;
+					syncEdit();
+					return void load();
+				}
+				Object.assign(target, { hash: opened.hash, bom: opened.bom, dirty: false });
+				showCode(target.path, opened.text, { editable: true });
+				status("已重新载入。");
+				syncEdit();
+			} catch (error) {
+				if (editing === target) status(message(error), true);
+			}
+		}
+
+		/**
+		 * 离开正在编辑的文件前确认「保存 / 不保存 / 取消」；没有未保存的修改时直接结束编辑。
+		 * @returns {Promise<boolean>} 是否可以离开
+		 */
+		async function release() {
+			const target = editing;
+			if (!target) return true;
+			if (target.dirty) {
+				const choice = await menus.choose("保存修改？", `「${target.name}」有未保存的修改。`, {
+					apply: "保存",
+					alternate: "不保存",
+				});
+				if (editing !== target || choice === "cancel") return false;
+				if (choice === "apply") {
+					const latest = await collect();
+					if (!latest || !(await store(latest.text, latest.version))) return false;
+				}
+			}
+			editing = undefined;
+			viewer?.port.postMessage({ type: "edit", on: false });
+			syncEdit();
+			return true;
+		}
+
+		/** 面板内的切换先过离开确认。@param {() => void} step 切换动作 @returns {void} */
+		function leave(step) {
+			if (!editing) return step();
+			void release().then((done) => done && step());
+		}
+
+		editButton.addEventListener("click", () => {
+			if (!editing) return void beginEdit();
+			// 完成编辑：未保存时先确认，之后回到预览，Markdown 与表格重新渲染。
+			leave(() => void load());
+		});
+		saveButton.addEventListener("click", async () => {
+			const latest = await collect();
+			if (latest) await store(latest.text, latest.version);
 		});
 
 		// 打开方式：主按钮用上次所选的方式，箭头列出本机检测到的编辑器与默认程序等；选择保存在本机。
@@ -368,7 +625,8 @@
 
 		function syncOpenWith() {
 			const target = openTarget();
-			openGroup.hidden = !target;
+			// 编辑中让出工具条给位置与保存；外部程序打开的是磁盘上的内容，不含未保存的修改。
+			openGroup.hidden = !target || Boolean(editing);
 			if (!target) return;
 			void loadOpeners().then(() => {
 				const opener = preferredOpener();
@@ -558,11 +816,23 @@
 			const row = element("li");
 			if (tree) row.setAttribute("role", "none");
 			row.append(control);
-			// 右键或菜单键在系统文件管理器中定位，或复制本机路径；单击本身已负责预览。
+			// 右键或菜单键：打开方式、在系统文件管理器中定位、复制路径，以及新建、重命名、删除；单击本身已负责预览。
 			control.addEventListener("contextmenu", (event) => {
 				event.preventDefault();
 				const owner = selected?.id;
-				if (owner) void host.showPathMenu(owner, path, false).catch(() => {});
+				if (!owner) return;
+				void host
+					.showPathMenu(owner, path, false, true)
+					.then((choice) => {
+						if (selected?.id !== owner) return;
+						// 文件行的新建放在它所在的目录。
+						const parent = path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : ".";
+						if (choice === "new-file" || choice === "new-folder")
+							void createIn(directory ? path : parent, choice === "new-file" ? "file" : "directory");
+						else if (choice === "rename") void renameAt(path);
+						else if (choice === "delete") void removeAt(path, directory);
+					})
+					.catch(() => {});
 			});
 			if (entry.attachable) {
 				// 可加入对话的文件行可以拖到输入框，效果与「+」相同。
@@ -579,6 +849,206 @@
 			}
 			return row;
 		}
+
+		let nameInputs = 0;
+		/**
+		 * 在文件列表中插入原位输入行：Enter 提交，Esc 或失焦取消；提交失败时保留输入并在下方说明原因。
+		 * @param {Element | null} after 插在其后的行，为空时插到列表开头
+		 * @param {{depth?: number, value?: string, label: string, submit: (name: string) => Promise<void>, cancel: () => void}} options 选项
+		 * @returns {void}
+		 */
+		function nameInput(after, { depth, value = "", label, submit, cancel }) {
+			const list = content.querySelector(".panel-file-list");
+			if (!list) return;
+			const row = element("li", "panel-name-row");
+			row.setAttribute("role", "none");
+			if (depth !== undefined) row.style.setProperty("--depth", String(depth));
+			const input = element("input", "panel-name-input");
+			input.type = "text";
+			input.value = value;
+			input.maxLength = 255;
+			input.spellcheck = false;
+			input.placeholder = label;
+			input.setAttribute("aria-label", label);
+			const note = element("p", "panel-name-error");
+			note.id = `panel-name-error-${++nameInputs}`;
+			note.hidden = true;
+			input.setAttribute("aria-describedby", note.id);
+			row.append(input, note);
+			if (after) after.after(row);
+			else list.prepend(row);
+			let busy = false;
+			let closed = false;
+			const close = (done) => {
+				if (closed) return;
+				closed = true;
+				row.remove();
+				if (!done) cancel();
+			};
+			input.addEventListener("keydown", async (event) => {
+				// 不让树形的方向键与 F2、Delete 处理输入框里的按键。
+				event.stopPropagation();
+				if (event.key === "Escape") {
+					event.preventDefault();
+					return close(false);
+				}
+				if (event.key !== "Enter" || busy) return;
+				event.preventDefault();
+				busy = true;
+				try {
+					await submit(input.value);
+					close(true);
+				} catch (error) {
+					note.textContent = message(error);
+					note.hidden = false;
+					input.setAttribute("aria-invalid", "true");
+					input.focus();
+				} finally {
+					busy = false;
+				}
+			});
+			input.addEventListener("blur", () => {
+				if (!busy) close(false);
+			});
+			input.focus();
+			// 改名时先选中扩展名之前的部分。
+			const dot = value.lastIndexOf(".");
+			input.setSelectionRange(0, dot > 0 ? dot : value.length);
+		}
+
+		/** 新建、改名、删除后重读文件列表，焦点放到受影响的行。@param {string} path 受影响的路径，空串为根 @returns {void} */
+		function afterChange(path) {
+			treeFocus = path;
+			view.focus({ preventScroll: true });
+			const name = path.slice(path.lastIndexOf("/") + 1);
+			void load(fileView === "list" && name ? name : undefined);
+		}
+
+		/** 新建的位置：逐级浏览为当前目录；树形为焦点所在的目录或文件所在目录，缺省为工作区根。@returns {string} 工作区相对目录 */
+		function createTarget() {
+			if (fileView === "list") return folders.join("/") || ".";
+			const row = treeFocus && content.querySelector(`.panel-tree .panel-file-row[data-path="${CSS.escape(treeFocus)}"]`);
+			if (!row) return ".";
+			if (row.dataset.kind === "folder") return treeFocus;
+			return treeFocus.includes("/") ? treeFocus.slice(0, treeFocus.lastIndexOf("/")) : ".";
+		}
+
+		/**
+		 * 在目录下新建文件或文件夹；新建的文件直接进入编辑。
+		 * @param {string} directory 工作区相对目录，根为 "."
+		 * @param {"file" | "directory"} kind 类型
+		 * @returns {Promise<void>}
+		 */
+		async function createIn(directory, kind) {
+			if (!selected) return;
+			const owner = selected.id;
+			let anchor = null;
+			let depth = fileView === "tree" ? 0 : undefined;
+			if (fileView === "tree" && directory !== ".") {
+				if (!expanded.has(directory)) await toggleFolder(directory, true);
+				const control = content.querySelector(`.panel-tree .panel-file-row[data-path="${CSS.escape(directory)}"]`);
+				anchor = control?.closest("li") ?? null;
+				depth = Number(control?.style.getPropertyValue("--depth") || 0) + 1;
+			}
+			nameInput(anchor, {
+				depth,
+				label: kind === "file" ? "新文件名" : "新文件夹名",
+				submit: async (name) => {
+					const { path } = await host.createWorkspaceEntry(owner, directory, name, kind);
+					if (directory !== ".") expanded.add(directory);
+					if (kind === "directory") return afterChange(path);
+					// 以点开头的文件不在文件树中显示，仍会打开编辑。
+					if (fileView === "tree") {
+						treeScroll = view.scrollTop;
+						treeFocus = path;
+					}
+					folders = path.split("/");
+					file = folders.pop();
+					pendingEdit = path;
+					view.focus({ preventScroll: true });
+					void load();
+				},
+				cancel: () => view.focus({ preventScroll: true }),
+			});
+		}
+
+		/** 原位改名，已展开的子目录随之换到新路径。@param {string} path 工作区相对路径 @returns {void} */
+		function renameAt(path) {
+			const control = content.querySelector(`.panel-file-row[data-path="${CSS.escape(path)}"]`);
+			const item = control?.closest("li");
+			if (!item || !selected) return;
+			const owner = selected.id;
+			const name = path.slice(path.lastIndexOf("/") + 1);
+			const depth = control.style.getPropertyValue("--depth");
+			item.hidden = true;
+			nameInput(item, {
+				depth: depth === "" ? undefined : Number(depth),
+				value: name,
+				label: `重命名 ${name}`,
+				submit: async (value) => {
+					const { path: renamed } = await host.renameWorkspaceEntry(owner, path, value);
+					for (const open of [...expanded])
+						if (open === path || open.startsWith(`${path}/`)) {
+							expanded.delete(open);
+							expanded.add(renamed + open.slice(path.length));
+						}
+					afterChange(renamed);
+				},
+				cancel: () => {
+					item.hidden = false;
+					control.focus();
+				},
+			});
+		}
+
+		/** 确认后移到回收站。@param {string} path 工作区相对路径 @param {boolean} directory 是否为文件夹 @returns {Promise<void>} */
+		async function removeAt(path, directory) {
+			if (!selected) return;
+			const owner = selected.id;
+			const name = path.slice(path.lastIndexOf("/") + 1);
+			const confirmed = await menus.confirm(
+				`删除「${name}」？`,
+				directory ? "文件夹及其中的内容将移到回收站。" : "文件将移到回收站。",
+				"删除",
+				true,
+			);
+			if (!confirmed || selected?.id !== owner) return;
+			try {
+				await host.trashWorkspaceEntry(owner, path);
+			} catch (error) {
+				// 状态行在文件树末尾，列表长时看不到；用工作台的提示条说明。
+				return menus.toast(message(error), { tone: "error" });
+			}
+			for (const open of [...expanded]) if (open === path || open.startsWith(`${path}/`)) expanded.delete(open);
+			afterChange(path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "");
+		}
+
+		// 文件行上的 F2 改名、Delete 删除；搜索结果与同名候选不响应。
+		content.addEventListener("keydown", (event) => {
+			const row = event.target.closest?.(".panel-file-row[data-path]:not(.panel-search-hit)");
+			if (!row || !selected || !["F2", "Delete"].includes(event.key)) return;
+			if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+			event.preventDefault();
+			if (event.key === "F2") renameAt(row.dataset.path);
+			else void removeAt(row.dataset.path, row.dataset.kind === "folder");
+		});
+
+		newButton.addEventListener("click", () => {
+			if (newMenu.matches(":popover-open")) return newMenu.hidePopover();
+			menus.showMenu(newMenu, newButton);
+		});
+		newMenu.addEventListener("toggle", () =>
+			newButton.setAttribute("aria-expanded", String(newMenu.matches(":popover-open"))),
+		);
+		newMenu.addEventListener("keydown", menus.menuNavigation);
+		for (const [id, kind] of [
+			["panel-new-file", "file"],
+			["panel-new-folder", "directory"],
+		])
+			by(id).addEventListener("click", () => {
+				newMenu.hidePopover();
+				void createIn(createTarget(), kind);
+			});
 
 		function renderDirectory(result, restoreName) {
 			for (const entry of result.entries) entries.set(entry.name, entry);
@@ -801,9 +1271,12 @@
 		}
 		for (const [key, id] of Object.entries(tabs))
 			by(id).onclick = () => {
-				if (key === "git" && mode !== "git") repositories = undefined;
-				setMode(key);
-				void load();
+				if (key === mode && editing) return;
+				leave(() => {
+					if (key === "git" && mode !== "git") repositories = undefined;
+					setMode(key);
+					void load();
+				});
 			};
 
 		function breadcrumbs() {
@@ -825,13 +1298,14 @@
 					location.append(
 						button(
 							part,
-							() => {
-								choices = undefined;
-								folders = folders.slice(0, index);
-								file = "";
-								view.focus();
-								void load();
-							},
+							() =>
+								leave(() => {
+									choices = undefined;
+									folders = folders.slice(0, index);
+									file = "";
+									view.focus();
+									void load();
+								}),
 							"crumb-link",
 						),
 					);
@@ -1403,6 +1877,17 @@
 		let pendingLoad = false;
 
 		async function load(restoreName, more = false) {
+			// 正在编辑的文件仍在原位置（如从管理页返回）时，保留编辑器与未保存的内容。
+			if (
+				editing &&
+				!more &&
+				!suspended &&
+				mode === "files" &&
+				!attachment &&
+				editing.session === selected?.id &&
+				[...folders, file].join("/") === editing.path
+			)
+				return;
 			const stamp = ++revision;
 			if (suspended) {
 				pendingLoad = true;
@@ -1427,6 +1912,10 @@
 			if (panel.hidden || mode !== "subagent") subagentView.hide();
 			if (panel.hidden) return;
 			previewAdd.hidden = true;
+			editButton.hidden = true;
+			// 页面重读后没有编辑中的文件（离开前已确认或已存为草稿）。
+			editing = undefined;
+			syncEdit();
 			if (["terminal", "browser", "tasks", "subagent"].includes(mode)) {
 				by("panel-title").textContent = titles[mode];
 				if (mode === "tasks") {
@@ -1447,8 +1936,10 @@
 			refresh.hidden = !selected;
 			// 全部折叠与视图切换只在文件页的目录列表处出现。
 			const listing = mode === "files" && Boolean(selected) && !file && !choices && !attachment;
-			collapseTree.hidden = !listing || fileView !== "tree";
+			collapseTree.hidden = !listing || fileView !== "tree" || search.active();
 			viewToggle.hidden = !listing;
+			newButton.hidden = !listing || search.active();
+			searchForm.hidden = !listing;
 			viewToggle.title = fileView === "tree" ? "改为逐级浏览" : "改为树形浏览";
 			viewToggle.setAttribute("aria-label", viewToggle.title);
 			viewToggle.querySelector("use").setAttribute("href", fileView === "tree" ? "#icon-list" : "#icon-tree");
@@ -1479,6 +1970,10 @@
 			try {
 				if (mode === "git") return await renderGit(stamp);
 				if (choices && !file && !attachment) return renderChoices();
+				if (search.active() && !file && !attachment) {
+					status();
+					return search.redraw();
+				}
 				if (fileView === "tree" && !file && !attachment) return await renderTree(stamp);
 				const path = [...folders, file].filter(Boolean).join("/") || ".";
 				const result = attachment
@@ -1494,6 +1989,17 @@
 					previewAdd.dataset.path = path;
 					updateReference(previewAdd);
 					renderPreview(result, stamp);
+					if (mode !== "files" || attachment) return;
+					offerEdit(result);
+					// 新建的文件直接进入编辑；回到草稿所在的会话时以草稿内容恢复编辑。
+					if (pendingEdit === path) {
+						pendingEdit = undefined;
+						void beginEdit();
+					} else if (draft && draft.session === selected.id && draft.path === path) {
+						const restored = draft;
+						draft = undefined;
+						void beginEdit(restored);
+					}
 				} else renderDirectory(result, more ? result.entries[0]?.name : restoreName);
 			} catch (error) {
 				if (stamp === revision) {
@@ -1593,16 +2099,21 @@
 
 		toggle.addEventListener("click", () => {
 			opener = toggle;
-			display(panel.hidden);
+			if (panel.hidden) display(true);
+			else leave(() => display(false));
 		});
 		expand.addEventListener("click", () => maximize(panel.dataset.maximized !== "true"));
 		for (const id of ["workspace-panel-close", "workspace-panel-scrim"])
-			by(id).addEventListener("click", () => display(false));
-		refresh.addEventListener("click", () => {
-			if (mode === "git") repositories = undefined;
-			void load();
-		});
-		back.addEventListener("click", () => {
+			by(id).addEventListener("click", () => leave(() => display(false)));
+		refresh.addEventListener("click", () =>
+			leave(() => {
+				if (mode === "git") repositories = undefined;
+				void load();
+			}),
+		);
+		back.addEventListener("click", () => leave(goBack));
+		/** 返回上一级：Git 差异回到变更列表，预览回到文件树、候选或上级目录。 */
+		function goBack() {
 			if (mode === "git") {
 				change = undefined;
 				view.focus();
@@ -1631,7 +2142,7 @@
 			file = "";
 			view.focus({ preventScroll: true });
 			void load(previous);
-		});
+		}
 		narrow.addEventListener("change", overlay);
 		const handle = by("workspace-panel-resize");
 		const minWidth = 320;
@@ -1835,11 +2346,13 @@
 		 * @returns {void}
 		 */
 		function showSubagent(session, childId, trigger) {
-			subagentTarget = { session, childId };
-			setMode("subagent");
-			opener = trigger ?? toggle;
-			if (panel.hidden) display(true);
-			else void load();
+			leave(() => {
+				subagentTarget = { session, childId };
+				setMode("subagent");
+				opener = trigger ?? toggle;
+				if (panel.hidden) display(true);
+				else void load();
+			});
 		}
 
 		/**
@@ -1851,13 +2364,15 @@
 		 */
 		function preview(path, trigger, candidates) {
 			if (!selected) return;
-			setMode("files");
-			attachment = undefined;
-			opener = trigger;
-			choices = candidates?.length ? { name: path, paths: candidates } : undefined;
-			folders = choices ? [] : path.split(/[\\/]/);
-			file = choices ? "" : folders.pop();
-			display(true);
+			leave(() => {
+				setMode("files");
+				attachment = undefined;
+				opener = trigger;
+				choices = candidates?.length ? { name: path, paths: candidates } : undefined;
+				folders = choices ? [] : path.split(/[\\/]/);
+				file = choices ? "" : folders.pop();
+				display(true);
+			});
 		}
 
 		return {
@@ -1871,10 +2386,12 @@
 			receiveSubagent: (event, apply) => subagentView.receive(event, apply),
 			/** 打开右栏后台任务并定位指定记录。@param id 可选任务 ID @returns 无 */
 			showTasks(id) {
-				setMode("tasks");
-				targetTask = id;
-				if (panel.hidden) display(true);
-				else void load();
+				leave(() => {
+					setMode("tasks");
+					targetTask = id;
+					if (panel.hidden) display(true);
+					else void load();
+				});
 			},
 			/** 临时切走管理页面时保留面板 DOM 和正在运行的终端。@param {boolean} value 是否显示管理内容 @returns {void} */
 			setSuspended(value) {
@@ -1919,6 +2436,18 @@
 					}
 					return;
 				}
+				// 未经确认就换了会话（如 Main 主动切换）：未保存的内容存为草稿，回到该会话的文件页时恢复。
+				// 取全文的请求先于下面清空编辑器的消息到达内嵌页，按序处理，拿到的仍是原内容。
+				if (editing?.dirty && editing.session !== next?.id) {
+					const target = editing;
+					void collect().then((latest) => {
+						if (!latest) return;
+						draft = { ...target, text: latest.text, dirty: true };
+						syncEdit();
+					});
+				}
+				editing = undefined;
+				search.reset();
 				// 终端只属于一个会话，换会话时结束；同一会话内切页签、收起右栏都保留。
 				native.close();
 				change = undefined;
@@ -1935,6 +2464,10 @@
 				ready = initialized;
 				folders = [];
 				file = "";
+				if (draft && draft.session === next?.id) {
+					folders = draft.path.split("/");
+					file = folders.pop();
+				}
 				expanded.clear();
 				treeEntries.clear();
 				treeScroll = 0;
@@ -1948,10 +2481,12 @@
 			 * @returns {void}
 			 */
 			showSide(trigger) {
-				setMode("side");
-				opener = trigger ?? toggle;
-				if (panel.hidden) display(true);
-				else void load();
+				leave(() => {
+					setMode("side");
+					opener = trigger ?? toggle;
+					if (panel.hidden) display(true);
+					else void load();
+				});
 			},
 			/**
 			 * 当前会话有无侧边追问：没有时隐藏标签，正在显示时回到文件页。
@@ -1968,24 +2503,31 @@
 			/** 从输入框打开当前工作区的文件列表。@param id 动作所属会话 @param trigger 返回焦点的按钮 @returns 无 */
 			browseFiles(id, trigger) {
 				if (selected?.id !== id) return;
-				setMode("files");
-				attachment = undefined;
-				choices = undefined;
-				file = "";
-				opener = trigger;
-				display(true);
+				leave(() => {
+					setMode("files");
+					attachment = undefined;
+					choices = undefined;
+					file = "";
+					opener = trigger;
+					display(true);
+				});
 			},
 			/** 从草稿或消息读取附件。@param ref 附件引用 @param request 历史请求标识 @param trigger 来源按钮 @returns 无 */
 			previewAttachment(ref, request, trigger) {
 				if (!selected) return;
-				setMode("files");
-				choices = undefined;
-				attachment = { id: ref.id, request };
-				file = ref.name;
-				opener = trigger;
-				display(true);
+				leave(() => {
+					setMode("files");
+					choices = undefined;
+					attachment = { id: ref.id, request };
+					file = ref.name;
+					opener = trigger;
+					display(true);
+				});
 			},
 			preview,
+			/** 右栏是否有未保存的编辑。同步判断，没有时会话切换不必等待。@returns {boolean} 是否有未保存的修改 */
+			dirty: () => Boolean(editing?.dirty),
+			release,
 		};
 	}
 	window.createWorkspacePanel = createWorkspacePanel;

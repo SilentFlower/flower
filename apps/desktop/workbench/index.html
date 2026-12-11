@@ -47,6 +47,7 @@
 	<script src="./ui/usage-format.js" defer></script>
 	<script src="./ui/usage.js" defer></script>
 	<script src="./ui/notify-settings.js" defer></script>
+	<script src="./ui/file-search.js" defer></script>
 	<script src="./ui/workspace-panel.js" defer></script>
 	<script src="./ui/image-viewer.js" defer></script>
 	<script src="./ui/attachments.js" defer></script>
@@ -378,16 +379,25 @@
 					<button type="button" id="panel-up" class="button icon-button" aria-label="返回上一级" title="返回上一级" hidden><svg class="icon" aria-hidden="true"><use href="#icon-back"/></svg></button>
 					<strong id="panel-location"></strong>
 					<button type="button" class="button quiet panel-reference" id="panel-reference" hidden>加入对话</button>
+					<button type="button" class="button quiet icon-button panel-edit" id="panel-edit" aria-label="编辑" aria-pressed="false" hidden><svg class="icon" aria-hidden="true"><use href="#icon-pencil"/></svg><span></span></button>
+					<button type="button" class="button primary panel-save" id="panel-save" hidden disabled>保存</button>
 					<span class="panel-open-with" id="panel-open-with-group" hidden>
 						<button type="button" class="button" id="panel-open-with"><svg class="icon" aria-hidden="true"><use href="#icon-open-external"/></svg><span id="panel-open-with-label">打开</span></button>
 						<button type="button" class="button icon-button" id="panel-open-with-more" aria-label="选择打开方式" title="选择打开方式" aria-haspopup="menu" aria-controls="panel-open-with-menu" aria-expanded="false"><svg class="icon" aria-hidden="true"><use href="#icon-chevron"/></svg></button>
 					</span>
 					<button type="button" id="panel-wrap" class="button icon-button" aria-label="自动换行" title="自动换行" aria-pressed="false" hidden><svg class="icon" aria-hidden="true"><use href="#icon-wrap"/></svg></button>
 					<button type="button" id="panel-diff-layout" class="button icon-button" aria-label="左右对照" title="左右对照" aria-pressed="false" hidden><svg class="icon" aria-hidden="true"><use href="#icon-columns"/></svg></button>
+					<button type="button" id="panel-new" class="button icon-button" aria-label="新建" title="新建" aria-haspopup="menu" aria-controls="panel-new-menu" aria-expanded="false" hidden><svg class="icon" aria-hidden="true"><use href="#icon-plus"/></svg></button>
 					<button type="button" id="panel-collapse-tree" class="button icon-button" aria-label="全部折叠" title="全部折叠" hidden><svg class="icon" aria-hidden="true"><use href="#icon-collapse-all"/></svg></button>
 					<button type="button" id="panel-file-view" class="button icon-button" aria-label="改为逐级浏览" title="改为逐级浏览" hidden><svg class="icon" aria-hidden="true"><use href="#icon-list"/></svg></button>
 					<button type="button" id="panel-refresh" class="button icon-button" aria-label="刷新文件" title="刷新文件" hidden><svg class="icon" aria-hidden="true"><use href="#icon-reset"/></svg></button>
 				</div>
+				<form id="panel-search" class="panel-search" role="search" aria-label="搜索工作区文件" hidden>
+					<input id="panel-search-input" type="search" placeholder="搜索文件内容，回车开始" aria-label="搜索文件内容" maxlength="1000" spellcheck="false" autocomplete="off">
+					<button type="button" id="panel-search-case" class="button icon-button panel-search-toggle" aria-pressed="false" aria-label="区分大小写" title="区分大小写">Aa</button>
+					<button type="button" id="panel-search-regex" class="button icon-button panel-search-toggle" aria-pressed="false" aria-label="正则表达式" title="正则表达式">.*</button>
+					<input id="panel-search-glob" type="text" placeholder="文件筛选，如 *.ts、src/**/*.md" aria-label="文件筛选" maxlength="200" spellcheck="false" autocomplete="off">
+				</form>
 				<div id="panel-content"></div>
 				<p id="panel-status" role="status" hidden></p>
 				<div id="panel-code" class="panel-code" hidden></div>
@@ -931,6 +941,10 @@
 	</main>
 	<div id="panel-open-with-menu" class="tier3-menu" popover="auto" role="menu" aria-label="打开方式"></div>
 	<div id="git-repo-menu" class="tier3-menu" popover="auto" role="menu" aria-label="切换仓库"></div>
+	<div id="panel-new-menu" class="tier3-menu" popover="auto" role="menu" aria-label="新建">
+		<button type="button" class="button quiet" role="menuitem" id="panel-new-file"><svg class="icon" aria-hidden="true"><use href="#icon-document"/></svg><span>新建文件</span></button>
+		<button type="button" class="button quiet" role="menuitem" id="panel-new-folder"><svg class="icon" aria-hidden="true"><use href="#icon-folder"/></svg><span>新建文件夹</span></button>
+	</div>
 	<div id="git-branch-menu" class="tier3-menu" popover="auto" aria-label="切换分支"></div>
 	<div id="side-chat-menu" class="tier3-menu" popover="auto" role="menu" aria-label="侧边追问操作">
 		<button type="button" class="button quiet" role="menuitem" id="side-chat-new"><svg class="icon" aria-hidden="true"><use href="#icon-reset"/></svg><span>重新开始</span></button>
@@ -1036,7 +1050,7 @@ description: 汇总本周进展与下周计划。用户要写周报时使用。
 		<form method="dialog">
 			<h2 id="confirm-title"></h2>
 			<p id="confirm-detail"></p>
-			<footer><button class="button secondary" type="submit" value="cancel" autofocus>取消</button><button class="button primary" type="submit" id="confirm-apply" value="apply"></button></footer>
+			<footer><button class="button secondary" type="submit" value="cancel" autofocus>取消</button><button class="button secondary" type="submit" id="confirm-alternate" value="alternate" hidden></button><button class="button primary" type="submit" id="confirm-apply" value="apply"></button></footer>
 		</form>
 	</dialog>
 	<div id="composer-add-menu" class="composer-add-menu" popover role="menu" aria-label="添加到对话">
