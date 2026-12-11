@@ -12,6 +12,7 @@
  */
 
 import { createHash } from "node:crypto";
+import type { AckReader } from "./ack.js";
 import { buildStagePrompt } from "./agent/prompts.js";
 import type { StageRunner } from "./agent/session.js";
 import { type AnalysisReport, createReleaseTools, type ResultReport, type StageHandlers } from "./agent/tools.js";
@@ -62,6 +63,8 @@ export interface OrchestratorDeps {
 	notifier: Notifier;
 	/** 钉钉卡片投放;配置了企业内部应用时才有,待确认、待审批改发卡片 */
 	cards?: CardApi;
+	/** 生产 ACK 只读查询;配置了 ack 时各阶段 agent 都能用 */
+	ack?: AckReader;
 	specs: SpecSource;
 	runStage: StageRunner;
 	stateKey: string;
@@ -1407,7 +1410,12 @@ export class Orchestrator {
 			observeMinutes: config.observeMinutes,
 		});
 		try {
-			await this.deps.runStage({ prompt, tools: createReleaseTools(handlers), timeoutMs: this.timings.stageTimeoutMs });
+			const ack = this.deps.ack;
+			const tools = createReleaseTools({
+				...handlers,
+				ackGet: ack && config.ack ? (query) => ack.get(query) : undefined,
+			});
+			await this.deps.runStage({ prompt, tools, timeoutMs: this.timings.stageTimeoutMs });
 		} catch (error) {
 			// 会话异常按"agent 未给出结论"处理,由调用方决定后续状态
 			console.error(`[release-agent] ${stage} 阶段会话失败:`, error instanceof Error ? error.message : error);

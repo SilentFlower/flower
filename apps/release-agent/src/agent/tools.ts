@@ -36,6 +36,8 @@ export interface StageHandlers {
 	fail?(reason: string): Promise<string>;
 	reportResult?(report: ResultReport): Promise<string>;
 	updateSpec?(input: { path: string; content: string; reason: string }): Promise<string>;
+	/** 生产 ACK 只读查询;配置了 ack 时各阶段都注册 */
+	ackGet?(query: { namespace: string; resource: string; name?: string | undefined }): Promise<string>;
 }
 
 const checkSchema = Type.Object({
@@ -53,8 +55,30 @@ export function createReleaseTools(handlers: StageHandlers): ToolDefinition[] {
 	const tools: ToolDefinition[] = [];
 	const text = (value: string) => ({ content: [{ type: "text" as const, text: value }], details: undefined });
 
-	const { reportAnalysis, merge, playJobs, defer, block, fail, reportResult, updateSpec } = handlers;
+	const { reportAnalysis, merge, playJobs, defer, block, fail, reportResult, updateSpec, ackGet } = handlers;
 
+	if (ackGet) {
+		tools.push(
+			defineTool({
+				name: "release_ack_get",
+				label: "查询生产 ACK",
+				description: [
+					"只读查询生产 ACK 集群里的资源,返回 JSON(含 status;看起来像密码、令牌的值已打码)。",
+					"沙箱访问不到生产 APIServer,也没有 Workbench,不要在 bash 里用 ack.py,查 ACK 一律用本工具。",
+					"resource 可选 pods、deployments、replicasets、configmaps、services;namespace 只能是配置允许的命名空间。",
+					"name 不传时列出命名空间内同类资源,输出可能很长,知道名字时尽量带上。每次查询约需 1 分钟。",
+				].join("\n"),
+				parameters: Type.Object({
+					namespace: Type.String(),
+					resource: Type.String(),
+					name: Type.Optional(Type.String()),
+				}),
+				async execute(_id, params) {
+					return text(await ackGet(params));
+				},
+			}),
+		);
+	}
 	if (reportAnalysis) {
 		tools.push(
 			defineTool({

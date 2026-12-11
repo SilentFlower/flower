@@ -16,6 +16,7 @@
 | `src/sandbox/` | 沙箱 exec 服务与 pi 工具后端转发 |
 | `src/agent/` | 阶段提示词、`release_*` 工具、pi 会话与模型配置 |
 | `src/specs.ts` | 上线经验 spec 的解析、发现与提交 |
+| `src/ack.ts` | 生产 ACK 只读查询:白名单校验、经 Workbench 执行、凭据打码 |
 
 ---
 
@@ -33,7 +34,7 @@
 
 | Guide | 说明 |
 |-------|------|
-| [Release Contracts](./release-contracts.md) | 守卫、同仓合批、钉钉卡片、状态、沙箱、流水线、模型配置的可执行契约与测试要求 |
+| [Release Contracts](./release-contracts.md) | 守卫、同仓合批、钉钉卡片、状态、沙箱、生产 ACK 只读查询、流水线、模型配置的可执行契约与测试要求 |
 
 ---
 

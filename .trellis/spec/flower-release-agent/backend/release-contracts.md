@@ -189,7 +189,7 @@ HTTP(`Authorization: Bearer <SANDBOX_EXEC_TOKEN>`):`POST /exec {command, cwd, ti
 
 ### 3. Contracts
 
-- 同一 Pod 两个容器,同一镜像:`flower-release-agent serve`(写凭据)与 `flower-release-agent sandbox`(只读凭据),经 `127.0.0.1:4820` 通信,不共享 `/proc`。
+- 同一 Pod 两个容器,同一应用入口:`flower-release-agent serve`(写凭据)与 `flower-release-agent sandbox`(只读凭据),经 `127.0.0.1:4820` 通信,不共享 `/proc`。私有部署在基础镜像上各自叠加工具:沙箱叠加 aliyun-ops 只读脚本,主容器另加 Workbench(见下一节)。
 - pi 会话把 `createBashToolDefinition` / `createReadToolDefinition` / `createWriteToolDefinition` / `createEditToolDefinition` 的 `operations` 换成沙箱转发,作为同名 `customTools` 覆盖内置工具,并用 `tools` 白名单只启用这些名字;内置工具定义用 `defineTool(...)` 包一层以收敛类型。
 - 会话资源目录是主容器空目录:`noSkills` / `noPromptTemplates` / `noThemes` / `noContextFiles`。
 - 超时约定与 pi 一致:`timeout` 单位为秒,超时抛 `timeout:<秒>`,中止抛 `aborted`。
@@ -218,6 +218,71 @@ HTTP(`Authorization: Bearer <SANDBOX_EXEC_TOKEN>`):`POST /exec {command, cwd, ti
 - `__tests__/sandbox.test.ts`:错误令牌 401;超时抛 `timeout:1` 且保留已有输出;工作区外路径被拒;文件往返;未映射的会话 cwd 被拒(400)、`bindToWorkspace` 映射后 `pwd` 为工作区且文件落在工作区。
 - 改动会话或工具后端时,用真实 pi 会话 + 本机沙箱服务 + 真实模型跑一次集成验证:让 agent 用 bash 执行 `pwd` 并经自定义工具上报,输出应为工作区路径(单元测试用假沙箱,覆盖不到 pi 对 cwd 的处理)。
 - 部署后:在沙箱容器执行 `env`、`cat /proc/1/environ` 拿不到 `GITLAB_BOT_TOKEN` / `DINGTALK_ROBOT_SECRET`。
+
+---
+
+## Scenario: 生产 ACK 只读查询(主容器 Workbench)
+
+### 1. Scope / Trigger
+
+- Trigger:生产 ACK 只有内网 APIServer,k3s 访问不到,只能经 Workbench 在 ACK Worker 上执行 kubectl;Workbench 能在生产节点上执行任意命令,不能交给沙箱里由模型驱动的命令。
+
+### 2. Signatures
+
+```typescript
+// config.ts:未配置时不注册工具
+interface AckConfig { script: string; cluster: string; namespaces: string[] }
+// ack.ts
+createAckReader(config: () => AckConfig | undefined, run?: CommandRunner): AckReader;
+interface AckReader { get(query: { namespace: string; resource: string; name?: string }): Promise<string> }
+maskSensitive(value: unknown): unknown;
+runCommand: CommandRunner; // 默认执行器:execFile + killSignal SIGINT
+// agent/tools.ts:StageHandlers.ackGet → 工具 release_ack_get {namespace, resource, name?}
+```
+
+执行:`python3 <script> get --cluster <cluster> --namespace <ns> --resource <r> [--name <n>] --format json --keep-status --via-workbench --workbench-timeout 90`,`execFile` 不经 shell,超时 240 秒,超时用 `SIGINT` 中断。
+
+### 3. Contracts
+
+- `release_ack_get` 在所有阶段注册,条件是 `deps.ack` 与 `config.ack` 同时存在;配置热重读后白名单立即生效。
+- 资源类型只允许 `pods`、`deployments`、`replicasets`、`configmaps`、`services`,不含 `secrets`;命名空间必须在 `config.ack.namespaces`;资源名必须是 DNS 子域名。
+- 子进程环境只传 `PATH`、`HOME`、`LANG`、`LC_ALL`、`TZ` 和 `ALIYUN_*`,不带 GitLab、钉钉等其它凭据。
+- 输出先经 `maskSensitive`,凭据词为 pass / pwd / secret / token / credential / private / access_key / api_key / signature(不区分大小写):
+  - env 项 `{name, value}` 中 name 含凭据词时 value 打码;以键名为键的字符串值(如 ConfigMap `data`)同样按键名打码;
+  - 其它字符串值里的 `键: 值` / `键=值`(挂成文件的 YAML、properties、JDBC 参数、`-Dkey=value`)键含凭据词时值打码,值取引号内或到行尾、`,`、`;`、`&` 为止;
+  - 以 `{` / `[` 开头且能解析的字符串(如 `kubectl.kubernetes.io/last-applied-configuration` 注解,ack.py 不会去掉它)解析后递归打码;
+  - 键只从词首匹配(`(?<![\w.-])`),证书、base64 等长串保持线性耗时;`valueFrom` 引用原样保留。
+- 超过 60000 字符截断并提示带资源名查询。
+- 超时用 `SIGINT`:Python 抛 KeyboardInterrupt 并执行 finally,ack.py 才会删掉上传到 Worker 和留在本地的临时 KubeConfig(带客户端私钥,30 分钟有效);默认 SIGTERM 会直接退出、跳过清理。execFile 超时后先关掉子进程输出管道,清理阶段的输出收不到。
+- 私有部署:主容器镜像 = 基础镜像 + aliyun-ops + Workbench 二进制 + CredentialsCmd 脚本(从 `ALIYUN_ACCESS_KEY_ID/SECRET` 环境变量输出 AK);入口脚本每次启动把 profile 模板复制到 `$HOME/.workbench/config.json`。沙箱镜像不含 Workbench。
+- 提示词要求查 ACK 一律用 `release_ack_get`;spec 里写的 `ack.py get` 换成同样的命名空间、资源类型和资源名调用该工具。
+
+### 4. Validation & Error Matrix
+
+| 条件 | 结果 |
+|------|------|
+| 未配置 `ack` | 不注册工具;直接调用读取器抛 `未配置生产 ACK 查询` |
+| 命名空间不在白名单 | 抛错并列出可查命名空间,不执行命令 |
+| 资源类型不在允许列表(如 `secrets`) | 抛错,不执行命令 |
+| 资源名含空格、分号等 | 抛 `资源名不合法`,不执行命令 |
+| ack.py 非零退出 | 抛 `ACK 查询失败:<stderr/stdout 末尾 800 字>` |
+| 超过 240 秒 | 发 SIGINT 等 ack.py 清理后退出,抛 `ACK 查询失败:超过 240 秒,已中断;…` |
+| 输出不是 JSON | 抛 `ACK 查询没有返回合法 JSON` |
+
+### 5. Scenarios and Examples
+
+- Normal:pre-merge 核实 chat 超时配置,agent 调 `release_ack_get {namespace: "xhgj-sprite", resource: "configmaps", name: "xiaoxian-runtime-env"}`,拿到打码后的 ConfigMap。
+- Incorrect use:把 Workbench 装进沙箱镜像让 agent 在 bash 里跑 `ack.py --via-workbench`——agent 可以直接 `workbench exec` 在生产节点上执行任意命令。
+- Incorrect use:沙箱里直接跑 `ack.py get`(不带 Workbench)——连内网 APIServer 超时,agent 只能推迟(2026-12-11 !1595 实际出现过)。
+- Incorrect use:只按键名打码——挂成文件的配置和 last-applied 注解里的密码会原样进入模型上下文。
+- Incorrect use:用默认 SIGTERM 中断超时的 ack.py——临时 KubeConfig 留在生产 Worker 的 `/tmp`。
+- Correct handling:Workbench 只在主容器,agent 只能经白名单工具读取。
+
+### 6. Tests Required
+
+- `__tests__/ack.test.ts`:参数拼装与子进程环境裁剪(不含 `GITLAB_BOT_TOKEN`);越出白名单的命名空间 / 资源类型 / 资源名直接拒绝且不执行命令;未配置拒绝;非 JSON 报错;超长截断;env 与 ConfigMap 打码且保留 `valueFrom`;挂成文件的配置(YAML、properties、JDBC、`-D`)逐处打码、普通行保留;last-applied 注解里的 JSON 递归打码;30 万字符长串 2 秒内完成;`runCommand` 超时后子进程收到 SIGINT 并完成清理(用标记文件断言);配置解析与缺 `ack.namespaces` 报错。
+- `__tests__/orchestrator.test.ts`:未配置 `ack` 时不注册 `release_ack_get`;配置后注册且查询交给注入的读取器。
+- 部署后:主容器里 `release_ack_get` 能查到 `xhgj-sprite` 的 Deployment;沙箱容器里没有 `workbench` 命令。
 
 ---
 

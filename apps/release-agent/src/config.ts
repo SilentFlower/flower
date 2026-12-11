@@ -58,7 +58,19 @@ export interface ReleaseConfig {
 	features: { execute: boolean };
 	/** 钉钉企业内部应用的卡片投放配置;未配置时待确认、待审批仍走群机器人消息 */
 	dingtalkApp: { robotCode: string; cardTemplateId: string; openConversationId: string } | undefined;
+	/** 生产 ACK 只读查询;未配置时不注册 release_ack_get */
+	ack: AckConfig | undefined;
 	labels: Record<LabelKey, string>;
+}
+
+/** 生产 ACK 只读查询配置:查询在主容器里经 Workbench 执行,agent 只能按白名单读 */
+export interface AckConfig {
+	/** aliyun-ops 的 ack.py 路径 */
+	script: string;
+	/** ACK 集群 id */
+	cluster: string;
+	/** 允许查询的命名空间 */
+	namespaces: string[];
 }
 
 /** 标签默认名称 */
@@ -123,6 +135,7 @@ export function parseConfig(raw: unknown): ReleaseConfig {
 	const workordersRaw = root.workorders === undefined ? undefined : asRecord(root.workorders, "workorders");
 	const specRepo = asRecord(root.specRepo, "specRepo");
 	const dingtalkAppRaw = root.dingtalkApp === undefined ? undefined : asRecord(root.dingtalkApp, "dingtalkApp");
+	const ackRaw = root.ack === undefined ? undefined : asRecord(root.ack, "ack");
 	const features = asRecord(root.features ?? {}, "features");
 	const labels = { ...DEFAULT_LABELS };
 	for (const [key, value] of Object.entries(asRecord(root.labels ?? {}, "labels"))) {
@@ -157,6 +170,15 @@ export function parseConfig(raw: unknown): ReleaseConfig {
 					robotCode: asString(dingtalkAppRaw.robotCode, "dingtalkApp.robotCode"),
 					cardTemplateId: asString(dingtalkAppRaw.cardTemplateId, "dingtalkApp.cardTemplateId"),
 					openConversationId: asString(dingtalkAppRaw.openConversationId, "dingtalkApp.openConversationId"),
+				}
+			: undefined,
+		ack: ackRaw
+			? {
+					script: asString(ackRaw.script, "ack.script"),
+					cluster: asString(ackRaw.cluster, "ack.cluster"),
+					namespaces: asArray(ackRaw.namespaces, "ack.namespaces").map((value, index) =>
+						asString(value, `ack.namespaces[${index}]`),
+					),
 				}
 			: undefined,
 		labels,

@@ -7,6 +7,7 @@
  */
 
 import { join } from "node:path";
+import { createAckReader } from "./ack.js";
 import { createPiStageRunner, resolveModelConfig } from "./agent/session.js";
 import { ConfigStore, readServeSecrets, requireEnv } from "./config.js";
 import { createCardApi, startCardStream } from "./dingtalk-app.js";
@@ -34,6 +35,7 @@ async function serve(): Promise<void> {
 		sandbox,
 		notifier: createRobotNotifier(secrets.robotWebhook, secrets.robotSecret),
 		cards: secrets.dingtalkApp ? createCardApi(secrets.dingtalkApp) : undefined,
+		ack: createAckReader(() => store.current().ack),
 		specs: new SpecRepo(
 			join(secrets.stateDir, "specs"),
 			`${initial.gitlab.url}/${initial.specRepo.project}.git`,

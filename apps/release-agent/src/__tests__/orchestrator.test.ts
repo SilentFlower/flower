@@ -292,6 +292,40 @@ describe("编排", () => {
 		await orch.idle();
 	};
 
+	it("配置了 ack 时各阶段都注册 release_ack_get,查询交给主容器的读取器", async () => {
+		const queries: unknown[] = [];
+		const agent = scriptedAgent(calls);
+		const seen: string[][] = [];
+		const ack = {
+			async get(query: unknown) {
+				queries.push(query);
+				return '{"kind":"Deployment"}';
+			},
+		};
+		const runStage = async (run: StageRun) => {
+			seen.push(run.tools.map((tool) => tool.name));
+			const tool = run.tools.find((item) => item.name === "release_ack_get");
+			await (tool?.execute as unknown as (id: string, params: unknown) => Promise<unknown>)?.("call-ack", {
+				namespace: "xhgj-sprite",
+				resource: "deployments",
+				name: "chat",
+			});
+			await agent(run);
+		};
+		await openAndAnalyze(orchestrator(fakeSandbox(), undefined, { ack, runStage }));
+		expect(seen[0]).not.toContain("release_ack_get");
+
+		config = parseConfig({ ...baseConfig, ack: { script: "/opt/ack.py", cluster: "c1", namespaces: ["xhgj-sprite"] } });
+		seen.length = 0;
+		gitlab.mr(1).sha = "sha2";
+		gitlab.mr(1).description = "## 发布范围\n\n发布 a 即可";
+		const second = orchestrator(fakeSandbox(), undefined, { ack, runStage });
+		await second.onMergeRequestEvent(mrPayload(1, AUTHOR, { action: "open" }), "evt-open-2");
+		await second.idle();
+		expect(seen[0]).toContain("release_ack_get");
+		expect(queries).toEqual([{ namespace: "xhgj-sprite", resource: "deployments", name: "chat" }]);
+	});
+
 	it("完整一单:分析 → 确认 → 批准 → 合并 → 只点已选 job → 完成并给工单打标", async () => {
 		const orch = orchestrator();
 		await openAndAnalyze(orch);
