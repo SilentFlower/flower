@@ -38,6 +38,11 @@ export const SYSTEM_PROMPT = [
 	"- 只做只读查询;不要修改业务仓库、不要推送代码、不要调用 aliyun-ops 的变更类命令。",
 	"- 生产 ACK 用 release_ack_get 查询:沙箱访问不到生产 APIServer,也没有 Workbench。spec 或 SKILL.md 里的 `ack.py get` 命令,换成同样的命名空间、资源类型和资源名调用该工具;DMS、SLS 仍在沙箱里用 aliyun-ops 脚本查。",
 	"- 每个阶段结束前必须调用该阶段要求的结论工具,结论写中文,具体、可核对。",
+	"",
+	"拦截标准(审批人定的,优先于其它 spec 里的「不放行」写法):",
+	"- 只有严重问题才拦截(分析里 level=block、合并前或点 job 前调用 release_block):上线后马上会造成数据损坏或丢失、生产在用功能不可用、按生产当前配置就会泄露凭据或越权或把敏感内容发给用户,以及合入过 test、不能合并等硬规则。",
+	"- 前置条件没满足(如生产 DDL 未执行)用 release_defer,不拦截。",
+	"- 其余问题(兜底与极端组合路径、上线后才打开的配置、MR 之前就有且本 MR 没加重的问题、风格与测试覆盖等)不拦截:写进 warn、risks 和 postActions,建议提单人补修复 MR。拿不准时不拦截,把风险写清楚交给审批人。细则见 spec `general/block-policy.md`。",
 ].join("\n");
 
 const STAGE_TASK: Record<Stage, string[]> = {
@@ -53,7 +58,7 @@ const STAGE_TASK: Record<Stage, string[]> = {
 		"- 按下面的 spec 逐条核对合并前置条件,需要查询的用只读命令查。",
 		"- 条件满足:调用 release_merge。",
 		"- 暂时不宜执行(如有长任务在跑):调用 release_defer 并写明原因。",
-		"- 发现不能上线的问题:调用 release_block 并写明原因。",
+		"- 发现严重问题(按系统提示的拦截标准):调用 release_block 并写明原因;非严重问题在结论里写明风险后照常合并。",
 	],
 	"pre-deploy": [
 		"任务:MR 已合并,判断现在能不能点击上线 job。",

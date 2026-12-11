@@ -85,6 +85,7 @@ buildBatchMessage(kind: "done" | "failed", project, mrs: MessageContext[], detai
 
 - 成批:仓库内 `queued` 成员中最晚的 `approved.at + batchWindowMinutes` 到点后成批,成员按 `approved.at` 排序;未到点在本仓库上线线里 `sleep` 剩余时间后重新判断。
 - 进行中的批(成员处于 `merging` / `deploying` / `observing`,或带 `mergeCommitSha` 的 `deferred`)优先跑完,期间不开新批;整批推迟到点前也不开新批。
+- 拦截标准写在 `SYSTEM_PROMPT`(优先于 spec 里的「不放行」写法):只有数据损坏或丢失、生产在用功能不可用、按生产当前配置会泄露或越权、合入过 test 或不能合并才 `release_block` / `level=block`;前置条件缺失用 `release_defer`;其余写 warn、risks、postActions。私有 spec `general/block-policy.md` 给细则。
 - 合并阶段对每个 `queued` 成员单独走原 `stepMerge`(test 检查、HEAD 守卫、pre-merge 阶段);拦截、退回、推迟、失败的成员清掉 `batch` 并从其余成员的 `batch.members` 移除。
 - 全部合并后 `batch.jobs = mergeJobOrder(各成员 jobs.selected)`;`pipelineId`、`played`、`observeSince`、`deferUntil`、`status`、`result` 通过 `updateBatch` 写到每个成员。
 - `done` / `failed` 多成员时只发一条 `buildBatchMessage`:成功 @全部提单人 + 审批人并附各成员发布后动作,失败只 @审批人;通知键写进每个成员 `notified`。失败只复盘一次。

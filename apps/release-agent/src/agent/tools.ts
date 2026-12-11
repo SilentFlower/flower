@@ -87,7 +87,7 @@ export function createReleaseTools(handlers: StageHandlers): ToolDefinition[] {
 				description: [
 					"上报本 MR 的上线分析,写入 MR 面板。分析阶段必须且只能调用一次,作为本阶段的结论。",
 					"jobs 必须覆盖提示里给出的全部可选 job,recommended 表示是否建议本次发布,reason 写一句依据。",
-					"checks 只写你根据 spec 和代码判断出的检查项;level=block 表示不能上线(会拦截 MR)。",
+					"checks 只写你根据 spec 和代码判断出的检查项;level=block 会拦截 MR,只用于系统提示里拦截标准所列的严重问题,其余写 warn。",
 					"risks 写上线风险,postActions 写发布后需要提单人做的事,没有就传空数组。",
 				].join("\n"),
 				parameters: Type.Object({
@@ -152,7 +152,7 @@ export function createReleaseTools(handlers: StageHandlers): ToolDefinition[] {
 			defineTool({
 				name: "release_block",
 				label: "拦截上线",
-				description: "发现不能上线的问题时调用,MR 会被标为已拦截并通知提单人修复。",
+				description: "发现严重问题(见系统提示的拦截标准)时调用,MR 会被标为已拦截并通知提单人修复;非严重问题不要调用。",
 				parameters: Type.Object({ reason: Type.String() }),
 				async execute(_id, params) {
 					return text(await block(params.reason));
