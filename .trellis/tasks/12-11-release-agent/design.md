@@ -178,7 +178,7 @@ T = git rev-list --first-parent origin/<test> ^origin/<prod>
 
 ### 5.6 通知（R5、R11）
 
-通过钉钉自定义机器人 Webhook 加签名发到预备组，用 `at.atUserIds` 精确 @。GitLab 用户和钉钉 userId 的映射来自配置，结构与 workorders `config/sync.json` 的 `users` 相同。
+通过钉钉自定义机器人 Webhook 加签名发到预备组，用 `at.atUserIds` 精确 @。**R22 起改为 release-agent 应用机器人发送**：`POST /v1.0/robot/groupMessages/send`，`msgKey=sampleMarkdown`，`msgParam={title,text}`，`robotCode` 与 `openConversationId` 复用 `config.dingtalkApp`，accessToken 与卡片共用缓存；该接口不支持 @，所以按本人决定分流：`deferred` / `blocked` / `rejected` / `failed` 用 `createAndDeliver` 发「通知卡片」（`config.dingtalkApp.noticeTemplateId`，只展示，无按钮，`atUserIds` 真正 @），其余键发文字；未配置 `noticeTemplateId` 或卡片投放失败时退回文字。`Notifier` 接口不变，只换实现；未配置应用时仍可退回 webhook。GitLab 用户和钉钉 userId 的映射来自配置，结构与 workorders `config/sync.json` 的 `users` 相同。
 
 | 通知键 | 时机 | @ 谁 |
 | --- | --- | --- |
@@ -223,12 +223,13 @@ T = git rev-list --first-parent origin/<test> ^origin/<prod>
 | observe | 本批 deploy-verify 全部通过 | `release_report_result` | 成功，或失败加诊断（整批） |
 | retro | 出现驳回、失败、拦截、作者事后补充 | `release_update_spec` | spec 变更，并通知审批人 |
 
-待增加（PRD R18，开执行前完成）：滚动发布卡 Pending 的自动处理不经过模型，由主进程在 `waitForDeploy` 轮询时执行：
+滚动发布卡 Pending 的自动处理（PRD R18、AC17，A15）不经过模型，由主进程在 `waitForDeploy` 轮询时执行：
 
-- 配置 `rolloutRecovery: [{ project, job, namespace, deployment, pendingMinutes }]` 登记允许处理的 Deployment；
-- 主进程在主容器里经 Workbench 读取 Pod 状态（R21：Workbench 只在主容器），满足 R18 条件时删除一个旧版本 Pod；
-- 守卫条件在删除脚本里再校验一遍（命名空间、Deployment、旧版本、新 Pod Pending）；agent 没有任何删除入口，沙箱也没有 Workbench；
-- 每次删除都写面板结果行，并发群通知。
+- **登记**：配置 `rolloutRecovery: [{ project, job, namespace, deployment, pendingMinutes }]`，目前只登记 `xhgj-ai-platform` 的 `deploy-submit-workflow` → `xhgj-ai/ai-xhgj-workflow`，`pendingMinutes=2`。只有正在等校验的 job 命中登记项才处理。
+- **读取**：每次轮询经 `ack.ts` 读该命名空间的 Pod（与 `release_ack_get` 同一通道），只看名字以 `<deployment>-` 开头、且 ownerReferences 指向该 Deployment 的 ReplicaSet 的 Pod。镜像 tag 含本批合并提交前 8 位的是新 Pod，否则是旧 Pod。
+- **判定**：新 Pod 处于 Pending 且已超过 `pendingMinutes`（按 Pod 创建时间），旧 Pod 中有 Running 的；面板状态里记录的上一次删除对应的新 Pod 已经 Running（或还没删过）；本次发布累计删除数小于副本数减一，且命名空间里没有正在删除（带 deletionTimestamp）的旧 Pod。全部满足才删，每次只删一个（按创建时间最早的旧 Pod）。
+- **删除**：aliyun-ops `ack.py` 新增 `delete-pod` 子命令，经 Workbench 执行 `kubectl delete pod --wait=false`。脚本里再校验一遍：命名空间在 `ALIYUN_ACK_WRITE_NAMESPACES`（主容器设为 `xhgj-ai`，沙箱仍是不存在的命名空间）、Pod 属于该 Deployment、Pod 是旧版本（镜像不含给定的合并提交前 8 位）、同一 Deployment 有超过给定分钟数的 Pending 新 Pod。任一不满足就拒绝。agent 没有任何删除入口，沙箱也没有 Workbench。
+- **记录**：删除写进面板状态 `rollout = { deployment, deleted: [{ pod, at }] }`（重启后据此续判，保证不重复删），结果行写"🔁 新 Pod Pending 超过 2 分钟，已删除旧 Pod <名字>"，群里通知审批人。读取或删除失败只记日志和结果行，不中断部署校验，由原有超时兜底。
 
 待增加（PRD R17，开执行前完成）：pre-merge 与 pre-deploy 阶段新增 `release_wait_until({ command, intervalMinutes, timeoutMinutes, reason })` 和 `release_defer_until({ at, reason })`。
 

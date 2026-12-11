@@ -65,10 +65,24 @@
   - 私有仓库：`Dockerfile.agent`（基础镜像 + aliyun-ops + Workbench + CredentialsCmd）、`deploy/agent/` 入口与 profile 模板；`deploy.sh` 构建主容器镜像；`apply-secrets.sh` 给主容器加 AK；配置 `ack`。
   - 部署后：先跑 `apply-secrets.sh` 再 `deploy.sh`；在主容器里查一次 `xhgj-sprite` Deployment；确认沙箱没有 `workbench`。
 
-- [ ] **A15 滚动发布卡 Pending 自动处理**（PRD R18，B6 开执行前完成）：
-  - 私有仓库：在 aliyun-ops 增加带守卫的删 Pod 命令（只在主容器经 Workbench 执行，沙箱没有 Workbench）；把 `platform/workflow-pending.md` 改为自动处理说明。
-  - flower：配置项 `rolloutRecovery`；`waitForDeploy` 轮询时调用脚本；面板记录和群通知。
-  - 编排测试：Pending 超时删一个旧 Pod；新 Pod Running 前不重复删；未登记的 Deployment 不处理。
+- [ ] **A15 滚动发布卡 Pending 自动处理**（PRD R18、AC17，B6 开执行前完成；方案见 design 第 6 节）：
+  - 私有仓库：`ack.py` 新增 `delete-pod`（命名空间写白名单、属于该 Deployment、旧版本、存在超时 Pending 新 Pod 四重校验，经 Workbench `kubectl delete pod --wait=false`）及其单测；部署清单给主容器设 `ALIYUN_ACK_WRITE_NAMESPACES=xhgj-ai`；配置 `rolloutRecovery`；`platform/workflow-pending.md` 改为"服务自动处理，agent 只在诊断里引用面板记录"。
+  - flower：`config.ts` 的 `rolloutRecovery`；`ack.ts` 增加 Pod 列表读取与 `deletePod`；`orchestrator.ts` 在 `waitForDeploy` 每次轮询时判定并删除，状态 `rollout` 记录已删 Pod；`panel.ts` 结果行；通知审批人。
+  - 测试：Pending 超时删最早的旧 Pod；新 Pod Running 前不删第二个；累计删除不超过副本数减一；未登记的 job 或 Deployment 不处理；没有 Pending 不处理；读取或删除失败不影响部署校验；重启后按 `rollout` 续判不重复删。
+  - 上线后验证：下一次 workflow 发布时观察；没有 Pending 时只确认"不做任何处理"。
+
+- [ ] **A20 群通知统一走应用机器人**（PRD R22、AC16；本人 2026-12-11 决定纳入规划，暂不实施）。现状：只有待确认、待审批卡片走应用机器人，其余文字通知仍走已失效的自定义机器人 webhook，线上发不出去。分两步：
+  - **A20-1 文字通知全部切到应用机器人**（不依赖新模板，先做）：
+    - `dingtalk-app.ts` 增加群消息发送（`groupMessages/send`，`sampleMarkdown`），复用 accessToken 缓存；`cli.ts` 配置了应用时用它作为 `Notifier`，webhook 凭据改为可选。
+    - 所有通知先以文字发送，正文写明提单人或审批人（该接口不能真正 @）。
+    - 测试：请求体（robotCode、openConversationId、msgKey、msgParam）；失败抛错后沿用"群通知发送失败,请直接查看 MR"；未配置应用时退回 webhook。
+    - 完成标准：部署后推迟、拦截、失败、已上线消息能出现在预备组，日志不再有 `token is not exist`。
+  - **A20-2 需要处理的通知改发卡片并 @**（依赖卡片模板能正常渲染）：
+    - 前置：先查清现有确认/审批卡片渲染空白的原因（模板是否发布、数据是否到达），通知卡片沿用同一结论。
+    - 准备「通知卡片」模板 JSON（只展示，无按钮）放到本人桌面，本人导入并发布后配置 `dingtalkApp.noticeTemplateId`。
+    - 分流：`deferred` / `blocked` / `rejected` / `failed` 发通知卡片并 @，未配置模板或投放失败退回文字；其余仍发文字。
+    - 测试：分流规则、`atUserIds`、退回文字。
+
 
 - [ ] **A19 运行状态网页**（本人 2026-12-11 提出，后续迭代，不在本期验收内）：
   - 现状：进度只在 MR 面板的一行结果、群消息和服务日志里，agent 阶段内部（查了什么、为什么推迟）只有结论，日志不打印。

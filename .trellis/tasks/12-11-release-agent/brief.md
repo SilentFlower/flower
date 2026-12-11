@@ -14,7 +14,8 @@
   - 带 SHA 的合并；
   - 在最新 prod 流水线里点 `deploy-submit-*`；
   - 跟踪 `deploy-verify-*`，用 aliyun-ops 观察；
-  - 钉钉群机器人通知、给 workorders 工单打「₆🚀 已上线」；
+  - 钉钉通知（统一走 release-agent 应用机器人：待确认、待审批及推迟、拦截、驳回、失败发卡片并 @，其余发文字）、给 workorders 工单打「₆🚀 已上线」；
+  - workflow 滚动发布新 Pod Pending 时，由主进程按守卫条件自动删一个旧 Pod；
   - spec 发现器和 spec 自更新；
   - 沙箱 exec 服务；
   - 一个镜像，`serve` 和 `sandbox` 两种命令分别跑主容器和沙箱容器。
