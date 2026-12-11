@@ -382,10 +382,26 @@ export type RuntimeEvent = {
 	| { type: "terminal"; status: TerminalStatus; failure?: RuntimeFailure }
 );
 
+/** 运行时内存中空闲会话的驱逐策略。驱逐只释放内存缓存，不删除持久化存储，下次访问时从 SessionStore 恢复。 */
+export interface SessionCachePolicy {
+	/**
+	 * 内存中最多保留的空闲会话数（含已结束的子会话）。
+	 * 缺省为 256；设为 0 表示空闲后立即释放；仅非负整数生效，其它值按缺省处理。
+	 */
+	readonly maxIdleSessions?: number;
+	/**
+	 * 空闲会话在内存中的最长驻留时长（毫秒），超期后释放内存；缺省不按时长驱逐。
+	 * 仅正整数生效，其它值按缺省处理。
+	 */
+	readonly idleTtlMs?: number;
+}
+
 /** 宿主为运行时提供的配置。 */
 export interface RuntimeOptions {
 	readonly host: string;
 	readonly store: SessionStore;
+	/** 空闲会话内存驱逐策略；缺省最多保留 256 个空闲会话。 */
+	readonly sessionCache?: SessionCachePolicy;
 
 	/**
 	 * 按当前身份和会话授权，接收请求和启动运行时分别复核。
@@ -489,6 +505,15 @@ export interface SubjectRuntime {
 	 * @returns 受影响的子代理记录
 	 */
 	controlSubagent(sessionId: string, control: SubagentControl): Promise<SubagentRecord[]>;
+
+	/**
+	 * 释放指定会话及其已结束子会话的内存缓存，不修改也不删除持久化记录。
+	 * 会话正在运行、有排队请求或有未结束子代理时跳过；已完全停稳的存储故障会话可借此手动清理，
+	 * 下次访问时自动从 SessionStore 重新加载（与进程重启恢复语义一致）。
+	 * @param sessionId 当前主体下的会话标识
+	 * @returns 是否从内存中释放了该会话或至少一个已结束的子会话
+	 */
+	evictSession(sessionId: string): Promise<boolean>;
 }
 
 /** 用于宿主绑定已核验主体的共享运行时。 */

@@ -85,6 +85,8 @@ export interface SubagentParent {
 	 * @returns 子会话端口
 	 */
 	child(link: SubagentLink): ChildSession;
+	/** 子代理彻底结束并完成父快照写回后的通知，供父会话触发空闲检查。 */
+	settled?(): void;
 }
 
 /** 一次子代理工具调用可用的父会话运行信息。 */
@@ -333,9 +335,19 @@ export function describeSubagentCall(args: unknown): string | undefined {
 export class SubagentCoordinator {
 	private readonly live = new Map<string, LiveChild>();
 	private readonly gate = new Gate(defaults.maxConcurrent);
+	/** 正在收尾（已移出 live 但尚未写回父快照并 settle）的子代理计数，防止父会话在收尾窗口被驱逐。 */
+	private finishing = 0;
 
 	/** @param parent 父会话一侧的能力 */
 	constructor(private readonly parent: SubagentParent) {}
+
+	/**
+	 * 是否有仍在运行、排队或写回收尾中的子代理。
+	 * @returns 仍有活跃子代理时为 true
+	 */
+	hasLive(): boolean {
+		return this.live.size > 0 || this.finishing > 0;
+	}
 
 	/**
 	 * 创建面向模型的子代理工具。
@@ -411,8 +423,12 @@ export class SubagentCoordinator {
 		const pending = [...this.live.values()].filter((live) => live.mode === "async" && live.requestId === requestId);
 		if (!pending.length || signal.aborted) return;
 		await new Promise<void>((resolve) => {
-			signal.addEventListener("abort", () => resolve(), { once: true });
-			void Promise.all(pending.map((live) => live.idle)).then(() => resolve());
+			const done = () => {
+				signal.removeEventListener("abort", done);
+				resolve();
+			};
+			signal.addEventListener("abort", done, { once: true });
+			void Promise.all(pending.map((live) => live.idle)).then(done);
 		});
 	}
 
@@ -758,6 +774,7 @@ export class SubagentCoordinator {
 			live.timedOut = true;
 			void this.stopLive(live);
 		}, timeoutSeconds * 1000);
+		live.timer.unref?.();
 		void (async () => {
 			const acquired = await this.gate.acquire(live.abort.signal);
 			if (!acquired) {
@@ -811,24 +828,25 @@ export class SubagentCoordinator {
 
 	private async finish(live: LiveChild, released: boolean, failure?: RuntimeFailure): Promise<void> {
 		if (this.live.get(live.link.childId) !== live) return;
+		this.finishing += 1;
 		this.live.delete(live.link.childId);
 		clearTimeout(live.timer);
 		if (released) this.gate.release();
 		let status: SubagentStatus = live.timedOut ? "timed_out" : "cancelled";
 		let result = "";
 		let reason = failure;
-		if (live.last) {
-			status = recordStatus(live.last.status, live);
-			reason = live.last.failure ?? reason;
-			try {
-				const snapshot = await this.parent.child(live.link).getSession();
-				const request = snapshot.requests.find(({ requestId }) => requestId === live.last?.requestId);
-				result = status === "succeeded" ? finalText(snapshot.messages) : (request?.text ?? "");
-			} catch {
-				// 子会话记录不可读时只写回状态。
-			}
-		} else if (failure) status = "failed";
 		try {
+			if (live.last) {
+				status = recordStatus(live.last.status, live);
+				reason = live.last.failure ?? reason;
+				try {
+					const snapshot = await this.parent.child(live.link).getSession();
+					const request = snapshot.requests.find(({ requestId }) => requestId === live.last?.requestId);
+					result = status === "succeeded" ? finalText(snapshot.messages) : (request?.text ?? "");
+				} catch {
+					// 子会话记录不可读时只写回状态。
+				}
+			} else if (failure) status = "failed";
 			await this.parent.record((snapshot) => {
 				const record = snapshot.subagents?.find((entry) => entry.link.childId === live.link.childId);
 				if (!record) return;
@@ -841,6 +859,8 @@ export class SubagentCoordinator {
 			});
 		} finally {
 			live.settle();
+			this.finishing -= 1;
+			this.parent.settled?.();
 		}
 	}
 
@@ -868,14 +888,18 @@ export class SubagentCoordinator {
 			const live = this.live.get(childId);
 			return live ? [live.idle] : [];
 		});
-		if (!waits.length) return;
+		if (!waits.length || signal?.aborted) return;
 		await new Promise<void>((resolve) => {
-			const timer = seconds === undefined ? undefined : setTimeout(resolve, seconds * 1000);
-			signal?.addEventListener("abort", () => resolve(), { once: true });
-			void Promise.all(waits).then(() => {
+			let timer: ReturnType<typeof setTimeout> | undefined;
+			const done = () => {
 				clearTimeout(timer);
+				signal?.removeEventListener("abort", done);
 				resolve();
-			});
+			};
+			timer = seconds === undefined ? undefined : setTimeout(done, seconds * 1000);
+			timer?.unref?.();
+			signal?.addEventListener("abort", done, { once: true });
+			void Promise.all(waits).then(done);
 		});
 	}
 

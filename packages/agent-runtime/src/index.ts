@@ -34,6 +34,8 @@ import type {
 	RuntimeExecution,
 	RuntimeExecutionContext,
 	RuntimeOptions,
+	RuntimeSubject,
+	SessionCachePolicy,
 	SessionGrant,
 	SessionScope,
 	SessionSnapshot,
@@ -67,6 +69,7 @@ export type {
 	RuntimeModelStream,
 	RuntimeOptions,
 	RuntimeSubject,
+	SessionCachePolicy,
 	SessionGrant,
 	SessionScope,
 	SessionSnapshot,
@@ -106,6 +109,29 @@ interface ActiveRun {
 	prompted: boolean;
 }
 
+const DEFAULT_MAX_IDLE_SESSIONS = 256;
+/** Node.js setTimeout 的 32 位有符号毫秒上限，超限会溢出回绕成 1ms。 */
+const MAX_TIMER_MS = 2_147_483_647;
+
+interface ResolvedCachePolicy {
+	readonly maxIdleSessions: number;
+	readonly idleTtlMs?: number;
+}
+
+/**
+ * 规范化空闲会话驱逐策略：缺省最多保留 256 个空闲会话；非法数值按缺省处理。
+ * @param policy 宿主传入的驱逐策略
+ * @returns 生效的上限与超时
+ */
+function resolveCachePolicy(policy: SessionCachePolicy | undefined): ResolvedCachePolicy {
+	const max = policy?.maxIdleSessions;
+	const ttl = policy?.idleTtlMs;
+	return {
+		maxIdleSessions: Number.isSafeInteger(max) && (max as number) >= 0 ? (max as number) : DEFAULT_MAX_IDLE_SESSIONS,
+		...(Number.isSafeInteger(ttl) && (ttl as number) > 0 ? { idleTtlMs: ttl as number } : {}),
+	};
+}
+
 /**
  * 创建一个由宿主管理授权和存储的运行时。
  * @param options 宿主分区、授权入口与持久化能力
@@ -114,23 +140,112 @@ interface ActiveRun {
 export function createAgentRuntime(options: RuntimeOptions): AgentRuntime {
 	assertPresent(options.host);
 	const host = options.host;
+	const cache = resolveCachePolicy(options.sessionCache);
 	const sessions = new Map<string, SessionRunner>();
+	let sweepTimer: ReturnType<typeof setTimeout> | undefined;
+
+	const touch = (key: string, runner: SessionRunner): void => {
+		// 刷新 LRU 位置：Map 保持插入顺序，最近活跃的移至末尾，最久未用的留在头部。
+		if (sessions.get(key) === runner) {
+			sessions.delete(key);
+			sessions.set(key, runner);
+		}
+	};
+
+	const scheduleSweep = (): void => {
+		if (sweepTimer) {
+			clearTimeout(sweepTimer);
+			sweepTimer = undefined;
+		}
+		if (cache.idleTtlMs === undefined) return;
+		let earliest: number | undefined;
+		for (const runner of sessions.values()) {
+			const since = runner.idleAt();
+			if (since !== undefined && (earliest === undefined || since < earliest)) earliest = since;
+		}
+		if (earliest === undefined) return;
+		const delay = Math.min(MAX_TIMER_MS, Math.max(1, earliest + cache.idleTtlMs - Date.now()));
+		sweepTimer = setTimeout(() => {
+			sweepTimer = undefined;
+			sweepIdle();
+		}, delay);
+		// 不阻止进程自然退出（CLI / 单测 / 一次性评审无需额外 close）。
+		sweepTimer.unref?.();
+	};
+
+	const sweepIdle = (): void => {
+		const now = Date.now();
+		let idleCount = 0;
+		// 先驱逐已过 TTL 的空闲会话，并统计剩余空闲数量。
+		for (const [key, runner] of [...sessions.entries()]) {
+			const since = runner.idleAt();
+			if (since === undefined) continue;
+			if (cache.idleTtlMs !== undefined && now - since >= cache.idleTtlMs) {
+				sessions.delete(key);
+				continue;
+			}
+			idleCount += 1;
+		}
+		// 超出 maxIdleSessions 时从 Map 头部（最久未活跃）依次驱逐空闲会话，活动会话永不驱逐。
+		if (idleCount > cache.maxIdleSessions) {
+			let excess = idleCount - cache.maxIdleSessions;
+			for (const [key, runner] of [...sessions.entries()]) {
+				if (excess <= 0) break;
+				if (runner.idleAt() === undefined) continue;
+				sessions.delete(key);
+				excess -= 1;
+			}
+		}
+		scheduleSweep();
+	};
+
 	const resolve = (scope: SessionScope, parentWorkspace?: string): SessionRunner => {
 		// 顶层会话沿用原分区键，提供方会话标识保持不变；子会话另带父会话，避免与直接访问同 ID 的会话共用执行器。
 		const parts = [host, scope.subject.kind, scope.subject.id, scope.sessionId];
 		const key = JSON.stringify(scope.parent ? [...parts, scope.parent.sessionId] : parts);
 		let runner = sessions.get(key);
-		if (!runner) {
-			runner = new SessionRunner(
-				Object.freeze(scope),
-				createHash("sha256").update(key).digest("hex"),
-				options,
-				resolve,
-				parentWorkspace,
-			);
-			sessions.set(key, runner);
+		if (runner) {
+			touch(key, runner);
+			return runner;
 		}
+		runner = new SessionRunner(
+			Object.freeze(scope),
+			createHash("sha256").update(key).digest("hex"),
+			options,
+			resolve,
+			parentWorkspace,
+			() => {
+				touch(key, runner as SessionRunner);
+				sweepIdle();
+			},
+			() => {
+				touch(key, runner as SessionRunner);
+				if (cache.idleTtlMs !== undefined) scheduleSweep();
+			},
+		);
+		sessions.set(key, runner);
 		return runner;
+	};
+
+	const evict = async (subject: RuntimeSubject, sessionId: string): Promise<boolean> => {
+		assertPresent(sessionId);
+		const targets: Array<[string, SessionRunner]> = [];
+		for (const [key, runner] of sessions.entries()) {
+			if (runner.belongsTo(subject, sessionId)) targets.push([key, runner]);
+		}
+		if (!targets.length) return false;
+		// 先尝试驱逐子会话，再驱逐父会话；只等待串行区里的微步骤收尾，不阻塞于活动模型运行。
+		targets.sort(([, a], [, b]) => Number(b.isChild) - Number(a.isChild));
+		let evicted = false;
+		for (const [key, runner] of targets) {
+			await runner.drainSerialized();
+			if (sessions.get(key) === runner && runner.canEvictExplicitly()) {
+				sessions.delete(key);
+				evicted = true;
+			}
+		}
+		if (evicted) scheduleSweep();
+		return evicted;
 	};
 
 	return {
@@ -157,6 +272,7 @@ export function createAgentRuntime(options: RuntimeOptions): AgentRuntime {
 				listSubagents: (sessionId) => getRunner(sessionId).listSubagents(),
 				getSubagent: (sessionId, childId) => getRunner(sessionId).getSubagent(childId),
 				controlSubagent: (sessionId, control) => getRunner(sessionId).controlSubagent(control, onEvent),
+				evictSession: (sessionId) => evict(identity, sessionId),
 			};
 		},
 	};
@@ -170,6 +286,12 @@ class SessionRunner {
 	private readonly observers = new Map<string, Observer>();
 	private active?: ActiveRun;
 	private coordinator?: SubagentCoordinator;
+	/** 正在执行中的公共入口计数（覆盖跨多次 serialize 的复合操作，防止中途被驱逐）。 */
+	private leases = 0;
+	/** 已排入或正在执行的 serialize 操作计数。 */
+	private pending = 0;
+	/** 最近一次进入完全空闲状态的时刻（毫秒时间戳）。 */
+	private idleSince?: number;
 
 	/**
 	 * @param scope 会话分区；子会话带父子关联
@@ -177,101 +299,168 @@ class SessionRunner {
 	 * @param options 宿主配置
 	 * @param resolve 取得其他会话（子会话）的执行器
 	 * @param parentWorkspace 子会话必须沿用的父会话工作区
+	 * @param onIdle 进入完全空闲态时的通知回调
+	 * @param onBusy 从空闲重新进入活跃态时的通知回调
 	 */
 	constructor(
 		private readonly scope: SessionScope,
 		private readonly providerSessionId: string,
 		private readonly options: RuntimeOptions,
 		private readonly resolve: (scope: SessionScope, parentWorkspace?: string) => SessionRunner,
-		private readonly parentWorkspace?: string,
+		private readonly parentWorkspace: string | undefined,
+		private readonly onIdle: () => void,
+		private readonly onBusy: () => void,
 	) {}
 
+	/** 是否为子会话。 */
+	get isChild(): boolean {
+		return Boolean(this.scope.parent);
+	}
+
+	/**
+	 * 判断该执行器是否归属指定主体与父会话（包含顶层会话本身及其子会话）。
+	 * @param subject 已核验主体
+	 * @param sessionId 顶层会话 ID
+	 * @returns 归属一致时为 true
+	 */
+	belongsTo(subject: RuntimeSubject, sessionId: string): boolean {
+		if (this.scope.subject.kind !== subject.kind || this.scope.subject.id !== subject.id) return false;
+		return this.scope.parent ? this.scope.parent.sessionId === sessionId : this.scope.sessionId === sessionId;
+	}
+
+	/**
+	 * 是否处于可安全从内存自动驱逐的完全空闲状态。
+	 * @returns 无在途操作、无活动运行、无排队请求、无活跃子代理且无存储故障时为 true
+	 */
+	isIdle(): boolean {
+		return (
+			this.leases === 0 &&
+			this.pending === 0 &&
+			!this.active &&
+			!this.fault &&
+			this.observers.size === 0 &&
+			(!this.snapshot || queued(this.snapshot.requests).length === 0) &&
+			!this.coordinator?.hasLive()
+		);
+	}
+
+	/**
+	 * 是否允许宿主通过 evictSession 显式释放内存缓存。
+	 * 在 isIdle 基础上，额外允许清理已完全停稳（无在途操作、无活动运行、无活跃子代理）的存储故障会话，
+	 * 以便宿主在存储恢复后重读 SessionStore，而不必重启整个服务进程。
+	 * @returns 允许显式驱逐时为 true
+	 */
+	canEvictExplicitly(): boolean {
+		if (this.isIdle()) return true;
+		return Boolean(this.fault) && this.leases === 0 && this.pending === 0 && !this.active && !this.coordinator?.hasLive();
+	}
+
+	/**
+	 * 返回空闲开始时刻；当前不空闲时为空。
+	 * @returns 毫秒时间戳或 undefined
+	 */
+	idleAt(): number | undefined {
+		return this.isIdle() ? this.idleSince : undefined;
+	}
+
+	/** 等待当前串行链里已在途的提交/调度微步骤收尾（不等待模型运行本身）。 */
+	async drainSerialized(): Promise<void> {
+		while (this.pending > 0) await this.tail;
+	}
+
 	submit(input: string, observer: Observer, attachments?: readonly RuntimeAttachment[]): Promise<RequestRecord> {
-		const refs = attachments?.map(({ id, name }) => {
-			assertPresent(id);
-			assertPresent(name);
-			return { id, name };
-		});
-		return this.withAccess(async (snapshot) => {
-			assertPresent(input);
-			const position = queued(snapshot.requests).length + 1;
-			const request: RequestRecord = {
-				requestId: randomUUID(),
-				workspaceId: snapshot.workspaceId,
-				input,
-				...(refs?.length ? { attachments: refs } : {}),
-				status: "queued",
-				text: "",
-				toolResults: [],
-			};
-			snapshot.requests.push(request);
-			this.observers.set(request.requestId, observer);
-			try {
-				await this.commit(snapshot, [[request, { type: "queued", position }]]);
-			} catch (error) {
-				this.observers.delete(request.requestId);
-				throw error;
-			}
-			this.schedule();
-			return structuredClone(request);
+		return this.withLease(async () => {
+			const refs = attachments?.map(({ id, name }) => {
+				assertPresent(id);
+				assertPresent(name);
+				return { id, name };
+			});
+			return this.withAccess(async (snapshot) => {
+				assertPresent(input);
+				const position = queued(snapshot.requests).length + 1;
+				const request: RequestRecord = {
+					requestId: randomUUID(),
+					workspaceId: snapshot.workspaceId,
+					input,
+					...(refs?.length ? { attachments: refs } : {}),
+					status: "queued",
+					text: "",
+					toolResults: [],
+				};
+				snapshot.requests.push(request);
+				this.observers.set(request.requestId, observer);
+				try {
+					await this.commit(snapshot, [[request, { type: "queued", position }]]);
+				} catch (error) {
+					this.observers.delete(request.requestId);
+					throw error;
+				}
+				this.schedule();
+				return structuredClone(request);
+			});
 		});
 	}
 
 	cancelQueued(requestId: string): Promise<RequestRecord> {
-		assertPresent(requestId);
-		return this.withAccess(async (snapshot) => {
-			const request = requireRequest(snapshot.requests.find((entry) => entry.requestId === requestId));
-			if (request.status !== "queued") return request;
-			const index = queued(snapshot.requests).indexOf(request);
-			request.status = "cancelled";
-			await this.commit(snapshot, [[request, { type: "terminal", status: "cancelled" }], ...positions(snapshot, index)]);
-			this.observers.delete(requestId);
-			return structuredClone(request);
+		return this.withLease(async () => {
+			assertPresent(requestId);
+			return this.withAccess(async (snapshot) => {
+				const request = requireRequest(snapshot.requests.find((entry) => entry.requestId === requestId));
+				if (request.status !== "queued") return request;
+				const index = queued(snapshot.requests).indexOf(request);
+				request.status = "cancelled";
+				await this.commit(snapshot, [[request, { type: "terminal", status: "cancelled" }], ...positions(snapshot, index)]);
+				this.observers.delete(requestId);
+				return structuredClone(request);
+			});
 		});
 	}
 
 	cancelRunning(runId: string): Promise<RequestRecord> {
-		assertPresent(runId);
-		return this.withAccess(async (snapshot) => {
-			const request = requireRequest(snapshot.requests.find((entry) => entry.runId === runId));
-			if (request.status !== "running") return request;
-			request.status = "cancelling";
-			await this.commit(snapshot, [[request, { type: "cancelling" }]]);
-			this.active?.controller.abort();
-			return structuredClone(request);
+		return this.withLease(async () => {
+			assertPresent(runId);
+			return this.withAccess(async (snapshot) => {
+				const request = requireRequest(snapshot.requests.find((entry) => entry.runId === runId));
+				if (request.status !== "running") return request;
+				request.status = "cancelling";
+				await this.commit(snapshot, [[request, { type: "cancelling" }]]);
+				this.active?.controller.abort();
+				return structuredClone(request);
+			});
 		});
 	}
 
 	steer(runId: string, steerId: string, input: string, attachments?: readonly RuntimeAttachment[]): Promise<void> {
-		assertPresent(runId);
-		assertPresent(steerId);
-		const refs = attachments?.map(({ id, name }) => {
-			assertPresent(id);
-			assertPresent(name);
-			return { id, name };
-		});
-		return this.withAccess((snapshot) => {
-			assertPresent(input);
-			const request = requireRequest(snapshot.requests.find((entry) => entry.runId === runId));
-			const active = this.active;
-			if (request.status !== "running" || active?.runId !== runId) {
-				throw new RuntimeError("invalid-input", "当前运行已结束，无法插话");
-			}
-			const execution = active.execution;
-			if (!execution?.steer) throw new RuntimeError("invalid-input", "当前运行不支持插话");
-			if (
-				active.steering.some((entry) => entry.steerId === steerId) ||
-				request.steers?.some((entry) => entry.steerId === steerId)
-			) {
-				throw new RuntimeError("invalid-input", "这条插话已经提交");
-			}
-			const pending: PendingSteer = { steerId, input, ...(refs?.length ? { attachments: refs } : {}) };
-			active.steering.push(pending);
-			// 附件读取可能较慢，放在串行区外，避免阻塞运行进度的提交。
-			const queued = active.steerTail.then(() => execution.steer?.(input, pending.attachments));
-			active.steerTail = queued.catch(() => undefined);
-			return { active, pending, queued };
-		}, false).then(async ({ active, pending, queued }) => {
+		return this.withLease(async () => {
+			assertPresent(runId);
+			assertPresent(steerId);
+			const refs = attachments?.map(({ id, name }) => {
+				assertPresent(id);
+				assertPresent(name);
+				return { id, name };
+			});
+			const { active, pending, queued } = await this.withAccess((snapshot) => {
+				assertPresent(input);
+				const request = requireRequest(snapshot.requests.find((entry) => entry.runId === runId));
+				const active = this.active;
+				if (request.status !== "running" || active?.runId !== runId) {
+					throw new RuntimeError("invalid-input", "当前运行已结束，无法插话");
+				}
+				const execution = active.execution;
+				if (!execution?.steer) throw new RuntimeError("invalid-input", "当前运行不支持插话");
+				if (
+					active.steering.some((entry) => entry.steerId === steerId) ||
+					request.steers?.some((entry) => entry.steerId === steerId)
+				) {
+					throw new RuntimeError("invalid-input", "这条插话已经提交");
+				}
+				const pending: PendingSteer = { steerId, input, ...(refs?.length ? { attachments: refs } : {}) };
+				active.steering.push(pending);
+				// 附件读取可能较慢，放在串行区外，避免阻塞运行进度的提交。
+				const queued = active.steerTail.then(() => execution.steer?.(input, pending.attachments));
+				active.steerTail = queued.catch(() => undefined);
+				return { active, pending, queued };
+			}, false);
 			try {
 				await queued;
 			} catch (error) {
@@ -283,23 +472,24 @@ class SessionRunner {
 	}
 
 	compact(signal?: AbortSignal): Promise<boolean> {
-		return this.withAccess((snapshot, grant) => {
-			if (!("model" in grant)) throw new RuntimeError("invalid-input", "当前宿主不支持手动压缩");
-			if (this.active || queued(snapshot.requests).length) {
-				throw new RuntimeError("invalid-input", "会话正在运行，结束后再压缩");
-			}
-			// 占用活动位：压缩期间新请求只入队，不会与摘要并行改写检查点。
-			const runId = `compact:${randomUUID()}`;
-			const controller = new AbortController();
-			this.active = { runId, controller, steering: [], steerTail: Promise.resolve(), prompted: true };
-			return {
-				grant,
-				runId,
-				controller,
-				messages: structuredClone(snapshot.messages),
-				checkpoint: snapshot.contextCheckpoint,
-			};
-		}, false).then(async ({ grant, runId, controller, messages, checkpoint }) => {
+		return this.withLease(async () => {
+			const { grant, runId, controller, messages, checkpoint } = await this.withAccess((snapshot, grant) => {
+				if (!("model" in grant)) throw new RuntimeError("invalid-input", "当前宿主不支持手动压缩");
+				if (this.active || queued(snapshot.requests).length) {
+					throw new RuntimeError("invalid-input", "会话正在运行，结束后再压缩");
+				}
+				// 占用活动位：压缩期间新请求只入队，不会与摘要并行改写检查点。
+				const runId = `compact:${randomUUID()}`;
+				const controller = new AbortController();
+				this.active = { runId, controller, steering: [], steerTail: Promise.resolve(), prompted: true };
+				return {
+					grant,
+					runId,
+					controller,
+					messages: structuredClone(snapshot.messages),
+					checkpoint: snapshot.contextCheckpoint,
+				};
+			}, false);
 			const abort = () => controller.abort();
 			signal?.addEventListener("abort", abort, { once: true });
 			if (signal?.aborted) abort();
@@ -313,19 +503,23 @@ class SessionRunner {
 				signal?.removeEventListener("abort", abort);
 			}
 			const changed = !failure && next !== undefined && next !== checkpoint;
-			await this.serialize(async () => {
-				if (this.active?.runId !== runId) return;
-				try {
-					if (changed && this.snapshot) {
-						const snapshot = structuredClone(this.snapshot);
-						snapshot.contextCheckpoint = next;
-						await this.commit(snapshot, []);
+			try {
+				await this.serialize(async () => {
+					if (this.active?.runId !== runId) return;
+					try {
+						if (changed && this.snapshot) {
+							const snapshot = structuredClone(this.snapshot);
+							snapshot.contextCheckpoint = next;
+							await this.commit(snapshot, []);
+						}
+					} finally {
+						this.active = undefined;
+						if (this.snapshot && queued(this.snapshot.requests).length) this.schedule();
 					}
-				} finally {
-					this.active = undefined;
-					this.schedule();
-				}
-			});
+				});
+			} finally {
+				if (this.active?.runId === runId) this.active = undefined;
+			}
 			if (failure) {
 				if (controller.signal.aborted) throw new RuntimeError("invalid-input", "已取消压缩，原上下文保留");
 				throw new RuntimeError("agent-error", failure instanceof Error ? failure.message : "会话摘要未完成");
@@ -335,79 +529,87 @@ class SessionRunner {
 	}
 
 	removeLastTurn(requestId: string): Promise<RequestRecord> {
-		assertPresent(requestId);
-		return this.withAccess(async (snapshot, grant) => {
-			// 只有原生执行体会给本轮提问标注请求位置，宿主自带执行体的消息无法按轮次截断。
-			if (!("model" in grant)) throw new RuntimeError("invalid-input", "当前宿主不支持移除对话");
-			if (this.active || queued(snapshot.requests).length) {
-				throw new RuntimeError("invalid-input", "会话正在运行，结束后再重新回答");
-			}
-			if (snapshot.subagents?.some(({ status }) => !isSettled(status))) {
-				throw new RuntimeError("invalid-input", "子代理尚未结束，结束后再重新回答");
-			}
-			const record = snapshot.requests.at(-1);
-			if (record?.requestId !== requestId || record.status !== "succeeded") {
-				throw new RuntimeError("invalid-input", "只能重新回答最后一轮成功的回答");
-			}
-			const index = userMessageIndex(snapshot.messages, record);
-			if (index < 0) throw new RuntimeError("invalid-input", "这一轮的上下文位置无法核对，请改用「编辑重发」");
-			snapshot.requests.pop();
-			// 从本轮提问起截断；本轮开头送入的子代理结果在提问之前，属于更早派出的子代理，随前文保留。
-			snapshot.messages = snapshot.messages.slice(0, index);
-			const checkpoint = checkpointWithin(snapshot.messages, snapshot.contextCheckpoint);
-			if (checkpoint) snapshot.contextCheckpoint = checkpoint;
-			else delete snapshot.contextCheckpoint;
-			// 本轮派出或续跑的子代理已随本轮移出上下文，结果不再作为未送达结果带入之后的请求；记录保留供宿主回收子会话。
-			for (const entry of snapshot.subagents ?? []) if (entry.requestId === requestId) entry.delivered = true;
-			await this.commit(snapshot, []);
-			return structuredClone(record);
+		return this.withLease(async () => {
+			assertPresent(requestId);
+			return this.withAccess(async (snapshot, grant) => {
+				// 只有原生执行体会给本轮提问标注请求位置，宿主自带执行体的消息无法按轮次截断。
+				if (!("model" in grant)) throw new RuntimeError("invalid-input", "当前宿主不支持移除对话");
+				if (this.active || queued(snapshot.requests).length) {
+					throw new RuntimeError("invalid-input", "会话正在运行，结束后再重新回答");
+				}
+				if (snapshot.subagents?.some(({ status }) => !isSettled(status))) {
+					throw new RuntimeError("invalid-input", "子代理尚未结束，结束后再重新回答");
+				}
+				const record = snapshot.requests.at(-1);
+				if (record?.requestId !== requestId || record.status !== "succeeded") {
+					throw new RuntimeError("invalid-input", "只能重新回答最后一轮成功的回答");
+				}
+				const index = userMessageIndex(snapshot.messages, record);
+				if (index < 0) throw new RuntimeError("invalid-input", "这一轮的上下文位置无法核对，请改用「编辑重发」");
+				snapshot.requests.pop();
+				// 从本轮提问起截断；本轮开头送入的子代理结果在提问之前，属于更早派出的子代理，随前文保留。
+				snapshot.messages = snapshot.messages.slice(0, index);
+				const checkpoint = checkpointWithin(snapshot.messages, snapshot.contextCheckpoint);
+				if (checkpoint) snapshot.contextCheckpoint = checkpoint;
+				else delete snapshot.contextCheckpoint;
+				// 本轮派出或续跑的子代理已随本轮移出上下文，结果不再作为未送达结果带入之后的请求；记录保留供宿主回收子会话。
+				for (const entry of snapshot.subagents ?? []) if (entry.requestId === requestId) entry.delivered = true;
+				await this.commit(snapshot, []);
+				return structuredClone(record);
+			});
 		});
 	}
 
 	getSession(): Promise<SessionSnapshot> {
-		return this.withAccess((snapshot) => snapshot);
+		return this.withLease(() => this.withAccess((snapshot) => snapshot));
 	}
 
 	listSubagents(): Promise<SubagentRecord[]> {
-		return this.withAccess((snapshot) => snapshot.subagents ?? []);
+		return this.withLease(() => this.withAccess((snapshot) => snapshot.subagents ?? []));
 	}
 
-	async getSubagent(childId: string): Promise<SessionSnapshot> {
-		assertPresent(childId);
-		const record = await this.withAccess((snapshot) =>
-			snapshot.subagents?.find((entry) => entry.link.childId === childId),
-		);
-		if (!record) throw new RuntimeError("not-found", "当前会话没有这个子代理");
-		return this.child(record.link).getSession();
+	getSubagent(childId: string): Promise<SessionSnapshot> {
+		return this.withLease(async () => {
+			assertPresent(childId);
+			const record = await this.withAccess((snapshot) =>
+				snapshot.subagents?.find((entry) => entry.link.childId === childId),
+			);
+			if (!record) throw new RuntimeError("not-found", "当前会话没有这个子代理");
+			return this.child(record.link).getSession();
+		});
 	}
 
-	async controlSubagent(control: SubagentControl, observer: Observer): Promise<SubagentRecord[]> {
-		if (control.runId !== undefined) assertPresent(control.runId);
-		if (control.childId !== undefined) assertPresent(control.childId);
-		if (control.action === "steer") assertPresent(control.steerId);
-		if (control.action !== "stop") assertPresent(control.message);
-		// 先以父会话身份授权并加载记录，协调器之后只在已加载的快照上工作。
-		const access = await this.withAccess((snapshot, grant) => {
-			if (snapshot.subagents?.length) return { policy: grant.subagents };
-			// 宿主删除任意会话前都会调用不带目标的 stop，没有子代理时按幂等返回。
-			if (control.action === "stop" && !control.runId && !control.childId) return undefined;
-			throw new RuntimeError("not-found", "当前会话没有子代理");
-		}, false);
-		if (!access) return [];
-		return this.subagents().control(control, access.policy, observer);
+	controlSubagent(control: SubagentControl, observer: Observer): Promise<SubagentRecord[]> {
+		return this.withLease(async () => {
+			if (control.runId !== undefined) assertPresent(control.runId);
+			if (control.childId !== undefined) assertPresent(control.childId);
+			if (control.action === "steer") assertPresent(control.steerId);
+			if (control.action !== "stop") assertPresent(control.message);
+			// 先以父会话身份授权并加载记录，协调器之后只在已加载的快照上工作。
+			const access = await this.withAccess((snapshot, grant) => {
+				if (snapshot.subagents?.length) return { policy: grant.subagents };
+				// 宿主删除任意会话前都会调用不带目标的 stop，没有子代理时按幂等返回。
+				if (control.action === "stop" && !control.runId && !control.childId) return undefined;
+				throw new RuntimeError("not-found", "当前会话没有子代理");
+			}, false);
+			if (!access) return [];
+			return this.subagents().control(control, access.policy, observer);
+		});
 	}
 
 	getContextUsage(): Promise<RuntimeContextUsage | undefined> {
-		return this.withAccess((snapshot, grant) => {
-			if (!("model" in grant)) return undefined;
-			return estimateRuntimeUsage(
-				grant.model,
-				snapshot.messages,
-				snapshot.contextCheckpoint,
-				grant.systemPrompt,
-				grant.tools,
-			);
-		}, false);
+		return this.withLease(() =>
+			this.withAccess((snapshot, grant) => {
+				if (!("model" in grant)) return undefined;
+				return estimateRuntimeUsage(
+					grant.model,
+					snapshot.messages,
+					snapshot.contextCheckpoint,
+					grant.systemPrompt,
+					grant.tools,
+				);
+			}, false),
+		);
 	}
 
 	/** 父会话的子代理协调器，首次使用时创建。 */
@@ -428,6 +630,7 @@ class SessionRunner {
 					return result;
 				}),
 			child: (link) => this.child(link),
+			settled: () => this.checkIdle(),
 		});
 		return this.coordinator;
 	}
@@ -441,15 +644,39 @@ class SessionRunner {
 		);
 	}
 
+	private async withLease<T>(operation: () => Promise<T>): Promise<T> {
+		this.leases += 1;
+		this.idleSince = undefined;
+		this.onBusy();
+		try {
+			return await operation();
+		} finally {
+			this.leases -= 1;
+			this.checkIdle();
+		}
+	}
+
+	private checkIdle(): void {
+		if (!this.isIdle()) {
+			this.idleSince = undefined;
+			return;
+		}
+		this.idleSince ??= Date.now();
+		this.onIdle();
+	}
+
 	private serialize<T>(operation: () => Promise<T> | T): Promise<T> {
+		this.pending += 1;
+		this.idleSince = undefined;
 		const next = this.tail.then(() => {
 			if (this.fault) throw this.fault;
 			return operation();
 		});
-		this.tail = next.then(
-			() => undefined,
-			() => undefined,
-		);
+		const finish = () => {
+			this.pending -= 1;
+			this.checkIdle();
+		};
+		this.tail = next.then(finish, finish);
 		return next;
 	}
 
@@ -564,7 +791,7 @@ class SessionRunner {
 	private schedule(): void {
 		this.background(
 			this.serialize(async () => {
-				if (this.active || !this.snapshot) return;
+				if (this.active || !this.snapshot || !queued(this.snapshot.requests).length) return;
 				const snapshot = structuredClone(this.snapshot);
 				const request = queued(snapshot.requests)[0];
 				if (!request) return;
@@ -577,7 +804,7 @@ class SessionRunner {
 						...positions(snapshot),
 					]);
 					this.observers.delete(request.requestId);
-					this.schedule();
+					if (queued(snapshot.requests).length) this.schedule();
 					return;
 				}
 				const runId = randomUUID();
@@ -667,7 +894,8 @@ class SessionRunner {
 				status = "cancelled";
 			} else {
 				context.signal.addEventListener("abort", abort, { once: true });
-				unsubscribe = execution.subscribe((event) => this.recordProgress(runId, event, describe));
+				// 流式进度落盘失败走统一后台故障通道，避免成为未处理拒绝并及时中止运行。
+				unsubscribe = execution.subscribe((event) => this.background(this.recordProgress(runId, event, describe)));
 				await execution.prompt(request.input);
 				// agent_end 的监听器与 SDK 重试可能尚未结束。
 				await execution.waitForIdle();
@@ -711,36 +939,44 @@ class SessionRunner {
 			}
 		}
 
-		await this.serialize(async () => {
-			if (!this.snapshot || this.active?.runId !== runId) return;
-			const snapshot = structuredClone(this.snapshot);
-			const record = requireRequest(snapshot.requests.find((entry) => entry.runId === runId));
-			record.status = record.status === "cancelling" ? "cancelled" : status;
-			if (record.status === "failed")
-				record.failure = { code: failure?.code ?? "agent-error", message: failure?.message ?? "模型运行失败" };
-			if (record.status === "succeeded") {
-				// 重新注入当前授权的系统提示与工具，避免从旧轮次恢复其工具定义。
-				// 开头送入的子代理结果位于本次用户消息之前。
-				const firstNew = snapshot.messages.length + (preDelivered.length ? 1 : 0);
-				for (const entry of snapshot.subagents ?? []) {
-					if (delivered.has(entry.link.childId)) entry.delivered = true;
-				}
-				snapshot.messages = structuredClone(messages.filter((message) => message.role !== "system"));
-				if (projection) {
-					const message = snapshot.messages[firstNew];
-					if (message?.role === "user") {
-						const owned = { ...message, flowerRequestId: record.requestId };
-						snapshot.messages[firstNew] = owned;
-						record.userMessageIndex = firstNew;
+		try {
+			await this.serialize(async () => {
+				if (!this.snapshot || this.active?.runId !== runId) return;
+				const snapshot = structuredClone(this.snapshot);
+				const record = requireRequest(snapshot.requests.find((entry) => entry.runId === runId));
+				record.status = record.status === "cancelling" ? "cancelled" : status;
+				if (record.status === "failed")
+					record.failure = { code: failure?.code ?? "agent-error", message: failure?.message ?? "模型运行失败" };
+				if (record.status === "succeeded") {
+					// 重新注入当前授权的系统提示与工具，避免从旧轮次恢复其工具定义。
+					// 开头送入的子代理结果位于本次用户消息之前。
+					const firstNew = snapshot.messages.length + (preDelivered.length ? 1 : 0);
+					for (const entry of snapshot.subagents ?? []) {
+						if (delivered.has(entry.link.childId)) entry.delivered = true;
 					}
-					snapshot.contextCheckpoint = projection.checkpoint();
-				} else delete snapshot.contextCheckpoint;
-			} else rememberToolReceipts(snapshot, record);
-			await this.commit(snapshot, [[record, { type: "terminal", status: record.status, failure: record.failure }]]);
-			this.observers.delete(record.requestId);
-			this.active = undefined;
-			this.schedule();
-		});
+					snapshot.messages = structuredClone(messages.filter((message) => message.role !== "system"));
+					if (projection) {
+						const message = snapshot.messages[firstNew];
+						if (message?.role === "user") {
+							const owned = { ...message, flowerRequestId: record.requestId };
+							snapshot.messages[firstNew] = owned;
+							record.userMessageIndex = firstNew;
+						}
+						snapshot.contextCheckpoint = projection.checkpoint();
+					} else delete snapshot.contextCheckpoint;
+				} else rememberToolReceipts(snapshot, record);
+				await this.commit(snapshot, [[record, { type: "terminal", status: record.status, failure: record.failure }]]);
+				this.observers.delete(record.requestId);
+				this.active = undefined;
+				if (queued(snapshot.requests).length) this.schedule();
+			});
+		} finally {
+			// 持久化故障跳过最终 serialize 时也要释放活动位，避免已停稳的故障会话永久卡住无法显式驱逐。
+			if (this.active?.runId === runId) {
+				this.observers.delete(request.requestId);
+				this.active = undefined;
+			}
+		}
 	}
 
 	private async recordProgress(
