@@ -1,0 +1,285 @@
+/**
+ * 钉钉企业内部应用:互动卡片投放与 Stream 卡片回调
+ *
+ * 卡片按钮的点击走 Stream 长连接回传:由本服务用应用密钥主动连接钉钉,不需要对外暴露回调地址,
+ * 回调里的点击人由钉钉给出,外部无法伪造。HTTP 回调没有可校验的签名,批准上线这类操作不用它。
+ */
+
+const API = "https://api.dingtalk.com";
+const GATEWAY_URL = `${API}/v1.0/gateway/connections/open`;
+/** 卡片回传请求的 Stream topic */
+export const CARD_CALLBACK_TOPIC = "/v1.0/card/instances/callback";
+
+type FetchLike = typeof fetch;
+
+/** 企业内部应用凭据 */
+export interface DingtalkAppCredentials {
+	clientId: string;
+	clientSecret: string;
+}
+
+/** 一张要投放到群里的卡片 */
+export interface CardDelivery {
+	/** 卡片唯一标识,回调时原样带回 */
+	outTrackId: string;
+	cardTemplateId: string;
+	openConversationId: string;
+	robotCode: string;
+	/** 卡片公有数据,值必须是字符串 */
+	cardParamMap: Record<string, string>;
+	/** 要 @ 的人:钉钉 userId → 显示名 */
+	atUserIds: Record<string, string>;
+}
+
+/** 卡片投放与更新能力 */
+export interface CardApi {
+	deliver(card: CardDelivery): Promise<void>;
+	/** 按 outTrackId 更新卡片公有数据(只更新给出的键) */
+	update(outTrackId: string, cardParamMap: Record<string, string>): Promise<void>;
+}
+
+/** 一次卡片按钮点击 */
+export interface CardAction {
+	/** Stream 消息 id,钉钉重推时不变,用于去重 */
+	messageId: string;
+	/** 点击人的钉钉 userId */
+	userId: string;
+	outTrackId: string;
+	/** 按钮回传参数 action,如 agree / reject */
+	action: string | undefined;
+}
+
+/** 点击处理结果:返回 status 时更新卡片公有数据,否则卡片不变 */
+export interface CardActionResult {
+	status?: string;
+}
+
+/**
+ * 创建卡片投放客户端
+ *
+ * accessToken 缓存到过期前一分钟,避免每张卡片都换一次令牌。
+ *
+ * @param credentials 应用凭据
+ * @param fetchImpl 可注入的 fetch,测试用
+ * @returns 卡片投放能力
+ */
+export function createCardApi(credentials: DingtalkAppCredentials, fetchImpl: FetchLike = fetch): CardApi {
+	let token: { value: string; expiresAt: number } | undefined;
+
+	const accessToken = async (): Promise<string> => {
+		if (token && Date.now() < token.expiresAt) return token.value;
+		const data = await postJson(fetchImpl, `${API}/v1.0/oauth2/accessToken`, {
+			appKey: credentials.clientId,
+			appSecret: credentials.clientSecret,
+		});
+		const value = data.accessToken;
+		const expireIn = typeof data.expireIn === "number" ? data.expireIn : 7200;
+		if (typeof value !== "string" || value === "") throw new Error("钉钉应用换取 accessToken 失败:响应缺少 accessToken");
+		token = { value, expiresAt: Date.now() + (expireIn - 60) * 1000 };
+		return value;
+	};
+
+	return {
+		async deliver(card) {
+			const data = await postJson(
+				fetchImpl,
+				`${API}/v1.0/card/instances/createAndDeliver`,
+				{
+					cardTemplateId: card.cardTemplateId,
+					outTrackId: card.outTrackId,
+					// 只有 createAndDeliver 投放且 callbackType=STREAM 的卡片,点击才会推到 Stream 连接
+					callbackType: "STREAM",
+					openSpaceId: `dtv1.card//IM_GROUP.${card.openConversationId}`,
+					userIdType: 1,
+					cardData: { cardParamMap: card.cardParamMap },
+					imGroupOpenSpaceModel: { supportForward: false },
+					imGroupOpenDeliverModel: { robotCode: card.robotCode, atUserIds: card.atUserIds },
+				},
+				{ "x-acs-dingtalk-access-token": await accessToken() },
+			);
+			const results = Array.isArray(record(data.result)?.deliverResults)
+				? (record(data.result)?.deliverResults as unknown[])
+				: [];
+			const failed = results.map(record).find((item) => item && item.success === false);
+			if (failed) throw new Error(`钉钉卡片投放失败:${String(failed.errorMsg ?? "未知原因")}`);
+		},
+		async update(outTrackId, cardParamMap) {
+			await postJson(
+				fetchImpl,
+				`${API}/v1.0/card/instances`,
+				{ outTrackId, cardData: { cardParamMap }, cardUpdateOptions: { updateCardDataByKey: true } },
+				{ "x-acs-dingtalk-access-token": await accessToken() },
+				"PUT",
+			);
+		},
+	};
+}
+
+/** Stream 连接所需的 WebSocket 最小接口 */
+export interface SocketLike {
+	send(data: string): void;
+	close(): void;
+	onmessage: ((event: { data: unknown }) => void) | null;
+	onclose: (() => void) | null;
+	onerror: ((event: unknown) => void) | null;
+}
+
+/** Stream 连接选项 */
+export interface CardStreamOptions {
+	fetchImpl?: FetchLike;
+	/** 创建 WebSocket;默认用 Node 22 内置的全局 WebSocket */
+	openSocket?: (url: string) => SocketLike;
+	/** 断线后重连等待(毫秒) */
+	reconnectMs?: number;
+}
+
+/**
+ * 启动卡片回调的 Stream 长连接
+ *
+ * 一个 Client ID 同一时间只能有一个 Stream 连接,与服务单副本部署一致。断线后自动重连。
+ *
+ * @param credentials 应用凭据
+ * @param onAction 处理一次按钮点击
+ * @param options 可注入的 fetch / WebSocket,测试用
+ * @returns stop 用于关闭连接、停止重连
+ */
+export function startCardStream(
+	credentials: DingtalkAppCredentials,
+	onAction: (action: CardAction) => Promise<CardActionResult>,
+	options: CardStreamOptions = {},
+): { stop(): void } {
+	const fetchImpl = options.fetchImpl ?? fetch;
+	const openSocket =
+		options.openSocket ??
+		((url: string) => new (globalThis as unknown as { WebSocket: new (url: string) => SocketLike }).WebSocket(url));
+	const reconnectMs = options.reconnectMs ?? 5_000;
+	let stopped = false;
+	let socket: SocketLike | undefined;
+
+	const connect = async () => {
+		if (stopped) return;
+		try {
+			const data = await postJson(fetchImpl, GATEWAY_URL, {
+				clientId: credentials.clientId,
+				clientSecret: credentials.clientSecret,
+				subscriptions: [{ type: "CALLBACK", topic: CARD_CALLBACK_TOPIC }],
+				ua: "flower-release-agent",
+			});
+			if (typeof data.endpoint !== "string" || typeof data.ticket !== "string") {
+				throw new Error("Stream 网关响应缺少 endpoint 或 ticket");
+			}
+			const current = openSocket(`${data.endpoint}?ticket=${encodeURIComponent(data.ticket)}`);
+			socket = current;
+			current.onmessage = (event) => {
+				void handleStreamFrame(String(event.data), onAction, (frame) => current.send(frame)).then((outcome) => {
+					if (outcome === "close") current.close();
+				});
+			};
+			current.onerror = (error) =>
+				console.warn("[release-agent] 钉钉 Stream 连接出错:", error instanceof Error ? error.message : error);
+			current.onclose = () => {
+				if (socket === current) socket = undefined;
+				if (!stopped) setTimeout(() => void connect(), reconnectMs).unref?.();
+			};
+			console.log("[release-agent] 钉钉 Stream 已连接");
+		} catch (error) {
+			console.warn("[release-agent] 钉钉 Stream 连接失败,稍后重试:", error instanceof Error ? error.message : error);
+			setTimeout(() => void connect(), reconnectMs).unref?.();
+		}
+	};
+	void connect();
+	return {
+		stop() {
+			stopped = true;
+			socket?.close();
+		},
+	};
+}
+
+/**
+ * 处理一帧 Stream 下行消息
+ *
+ * - SYSTEM ping / disconnect:按协议原样回执;disconnect 回执后关闭连接,由 onclose 重连;
+ * - CALLBACK 卡片回调:解析点击人、卡片和按钮参数,交给处理函数,把结果作为卡片更新回执。
+ * 未回执的消息钉钉约 60 秒后会重推,所以处理失败也要回执,避免同一次点击反复触发。
+ *
+ * @param raw 下行帧原文
+ * @param onAction 处理一次按钮点击
+ * @param send 发送上行帧
+ * @returns 需要关闭连接时返回 "close"
+ */
+export async function handleStreamFrame(
+	raw: string,
+	onAction: (action: CardAction) => Promise<CardActionResult>,
+	send: (frame: string) => void,
+): Promise<"close" | undefined> {
+	let frame: Record<string, unknown> | undefined;
+	try {
+		frame = record(JSON.parse(raw));
+	} catch {
+		return undefined;
+	}
+	const headers = record(frame?.headers);
+	if (!frame || !headers) return undefined;
+	const topic = headers.topic;
+	if (frame.type === "SYSTEM") {
+		send(JSON.stringify({ code: 200, headers, message: "OK", data: frame.data }));
+		return topic === "disconnect" ? "close" : undefined;
+	}
+	if (frame.type !== "CALLBACK" || topic !== CARD_CALLBACK_TOPIC) return undefined;
+	const messageId = typeof headers.messageId === "string" ? headers.messageId : "";
+	let result: CardActionResult = {};
+	try {
+		const data = record(JSON.parse(String(frame.data)));
+		const content = record(typeof data?.content === "string" ? JSON.parse(data.content) : data?.content);
+		const params = record(record(content?.cardPrivateData)?.params);
+		if (data && typeof data.userId === "string" && typeof data.outTrackId === "string") {
+			result = await onAction({
+				messageId,
+				userId: data.userId,
+				outTrackId: data.outTrackId,
+				action: typeof params?.action === "string" ? params.action : undefined,
+			});
+		}
+	} catch (error) {
+		console.error("[release-agent] 处理卡片点击失败:", error instanceof Error ? error.message : error);
+	}
+	const response =
+		result.status === undefined
+			? {}
+			: { cardUpdateOptions: { updateCardDataByKey: true }, cardData: { cardParamMap: { status: result.status } } };
+	send(
+		JSON.stringify({
+			code: 200,
+			headers: { contentType: "application/json", messageId },
+			message: "OK",
+			data: JSON.stringify({ response }),
+		}),
+	);
+	return undefined;
+}
+
+async function postJson(
+	fetchImpl: FetchLike,
+	url: string,
+	body: unknown,
+	headers: Record<string, string> = {},
+	method = "POST",
+): Promise<Record<string, unknown>> {
+	const response = await fetchImpl(url, {
+		method,
+		headers: { "Content-Type": "application/json", Accept: "application/json", ...headers },
+		body: JSON.stringify(body),
+		signal: AbortSignal.timeout(15_000),
+	});
+	const text = await response.text();
+	if (!response.ok)
+		throw new Error(`钉钉接口 ${new URL(url).pathname} 返回 HTTP ${response.status}:${text.slice(0, 200)}`);
+	return record(JSON.parse(text)) ?? {};
+}
+
+function record(value: unknown): Record<string, unknown> | undefined {
+	return typeof value === "object" && value !== null && !Array.isArray(value)
+		? (value as Record<string, unknown>)
+		: undefined;
+}

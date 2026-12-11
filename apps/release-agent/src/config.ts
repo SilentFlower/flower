@@ -56,6 +56,8 @@ export interface ReleaseConfig {
 	batchWindowMinutes: number;
 	/** 功能开关;execute=false 为只读试运行 */
 	features: { execute: boolean };
+	/** 钉钉企业内部应用的卡片投放配置;未配置时待确认、待审批仍走群机器人消息 */
+	dingtalkApp: { robotCode: string; cardTemplateId: string; openConversationId: string } | undefined;
 	labels: Record<LabelKey, string>;
 }
 
@@ -120,6 +122,7 @@ export function parseConfig(raw: unknown): ReleaseConfig {
 	}
 	const workordersRaw = root.workorders === undefined ? undefined : asRecord(root.workorders, "workorders");
 	const specRepo = asRecord(root.specRepo, "specRepo");
+	const dingtalkAppRaw = root.dingtalkApp === undefined ? undefined : asRecord(root.dingtalkApp, "dingtalkApp");
 	const features = asRecord(root.features ?? {}, "features");
 	const labels = { ...DEFAULT_LABELS };
 	for (const [key, value] of Object.entries(asRecord(root.labels ?? {}, "labels"))) {
@@ -149,6 +152,13 @@ export function parseConfig(raw: unknown): ReleaseConfig {
 		batchWindowMinutes:
 			root.batchWindowMinutes === undefined ? 3 : asNonNegative(root.batchWindowMinutes, "batchWindowMinutes"),
 		features: { execute: features.execute === true },
+		dingtalkApp: dingtalkAppRaw
+			? {
+					robotCode: asString(dingtalkAppRaw.robotCode, "dingtalkApp.robotCode"),
+					cardTemplateId: asString(dingtalkAppRaw.cardTemplateId, "dingtalkApp.cardTemplateId"),
+					openConversationId: asString(dingtalkAppRaw.openConversationId, "dingtalkApp.openConversationId"),
+				}
+			: undefined,
 		labels,
 	};
 }
@@ -204,6 +214,8 @@ export interface ServeSecrets {
 	/** 沙箱里的工作区根目录(两个容器挂同一个 PVC 时路径一致) */
 	workspaceDir: string;
 	port: number;
+	/** 钉钉企业内部应用凭据;两项都配置才启用卡片 */
+	dingtalkApp: { clientId: string; clientSecret: string } | undefined;
 }
 
 /**
@@ -226,6 +238,10 @@ export function readServeSecrets(env: NodeJS.ProcessEnv): ServeSecrets {
 		stateDir: env.RELEASE_AGENT_STATE_DIR ?? "/var/lib/release-agent",
 		workspaceDir: env.SANDBOX_WORKSPACE ?? "/workspace",
 		port: Number.parseInt(env.PORT ?? "3000", 10),
+		dingtalkApp:
+			env.DINGTALK_APP_CLIENT_ID && env.DINGTALK_APP_CLIENT_SECRET
+				? { clientId: env.DINGTALK_APP_CLIENT_ID, clientSecret: env.DINGTALK_APP_CLIENT_SECRET }
+				: undefined,
 	};
 }
 

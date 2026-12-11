@@ -85,17 +85,19 @@ export interface MessageContext {
  * @returns 群消息
  */
 export function buildMessage(
-	kind: "approval" | "rejected" | "done" | "failed" | "blocked" | "spec",
+	kind: "confirm" | "approval" | "rejected" | "done" | "failed" | "blocked" | "deferred" | "spec",
 	context: MessageContext,
 	detail: string[],
 	at: string[],
 ): RobotMessage {
 	const heading: Record<typeof kind, string> = {
+		confirm: "🟡 上线待确认",
 		approval: "🟠 上线待审批",
 		rejected: "⚪ 上线已驳回",
 		done: "✅ 已上线",
 		failed: "❌ 上线失败",
 		blocked: "⛔ 上线已拦截",
+		deferred: "⏸️ 上线已推迟",
 		spec: "📚 上线经验已更新",
 	};
 	const mention = at.map((id) => `@${id}`).join(" ");
@@ -123,13 +125,13 @@ export function buildMessage(
  * @returns 群消息
  */
 export function buildBatchMessage(
-	kind: "done" | "failed",
+	kind: "done" | "failed" | "deferred",
 	project: string,
 	mrs: MessageContext[],
 	detail: string[],
 	at: string[],
 ): RobotMessage {
-	const heading = kind === "done" ? "✅ 已上线" : "❌ 上线失败";
+	const heading = { done: "✅ 已上线", failed: "❌ 上线失败", deferred: "⏸️ 上线已推迟" }[kind];
 	const mention = at.map((id) => `@${id}`).join(" ");
 	const lines = [
 		`### ${heading}(同批 ${mrs.length} 个 MR)`,

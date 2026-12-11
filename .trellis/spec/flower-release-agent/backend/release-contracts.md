@@ -313,3 +313,63 @@ resolveModelConfig(): { provider: string; modelId: string; thinkingLevel: ModelT
 
 - `__tests__/model-config.test.ts`:推理强度取 env;缺 `LLM_PROVIDER` / `LLM_BASE_URL` / `LLM_API_KEY` 时抛错。
 - 镜像冒烟:其它凭据齐全、缺 `LLM_PROVIDER` 时 `serve` 启动即退出。
+
+---
+
+## Scenario: 钉钉卡片与 Stream 回调
+
+### 1. Scope / Trigger
+
+- Trigger:群里卡片按钮可以确认、批准、驳回上线,属于外部系统发起的授权操作;点击人身份、卡片与 MR 的对应、面板与卡片的状态同步都必须是确定性契约(PRD R19、R20)。
+
+### 2. Signatures
+
+```typescript
+// src/dingtalk-app.ts(主容器,企业内部应用凭据)
+createCardApi(credentials, fetchImpl?): CardApi; // deliver → POST /v1.0/card/instances/createAndDeliver;update → PUT /v1.0/card/instances
+startCardStream(credentials, onAction, options?): { stop(): void }; // 订阅 CALLBACK /v1.0/card/instances/callback
+handleStreamFrame(raw, onAction, send): Promise<"close" | undefined>;
+
+// src/orchestrator.ts
+onCardAction(action: CardAction): Promise<CardActionResult>; // { status?: "agree" | "reject" }
+cardTrackId(projectPath, iid, kind: "confirm" | "approval", sequence): string; // ra-<sha1(path)[0..8]>-<iid>-<kind>-<sequence>
+parseCardTrackId(outTrackId, projects);
+
+// src/config.ts
+dingtalkApp?: { robotCode; cardTemplateId; openConversationId };         // release-agent.json
+DINGTALK_APP_CLIENT_ID / DINGTALK_APP_CLIENT_SECRET                       // 主容器环境变量,两项都有才启用
+```
+
+### 3. Contracts
+
+- 发卡:`callbackType = "STREAM"`、`openSpaceId = dtv1.card//IM_GROUP.<openConversationId>`、`imGroupOpenDeliverModel = { robotCode, atUserIds }`、`cardParamMap` 值全是字符串。只有 createAndDeliver 投放的 STREAM 卡片才会把点击推到 Stream 连接。
+- 模板:钉钉官方「审批模板」导入本应用,变量 `title` / `type`(阶段)/ `amount`(发布 job)/ `reason`(说明)/ `createTime` / `status` / `lastMessage`;按钮回传 `cardPrivateData.params.action = agree | reject`;`status` 置 `agree` / `reject` 后按钮置灰。
+- 何时发卡:`confirm`(分析完成进入 `pending_confirm`,@提单人)和 `approval`(确认后,@审批人)在配置了 `cards` + `config.dingtalkApp` 时发卡片,否则发群机器人消息;投放失败退回群机器人消息。发卡后 `state.card = { outTrackId, kind }`。
+- 点击鉴权:`userId` 按 `config.members[*].dingtalkUserId` 反查 GitLab 用户,查不到拒绝;`state.card.outTrackId` 不等于点击的卡片(已同步结束或被新卡片取代)按失效拒绝;其余在当前描述上 `setTick(confirm | approve | reject)` 后走 `handleEvent` → `decide`,权限、HEAD 校验、通知、入队与勾面板一致。被拒绝时卡片不变,用群机器人 @点击人说明原因。
+- 去重:`card-<Stream messageId>` 进 `seenEvents`;回调必须回执(处理失败也回 `{ response: {} }`),否则钉钉约 60 秒后重推。
+- 双向同步:`persist` 写回前调用 `syncCard`,状态离开 `CARD_STAGE[kind]`(`pending_confirm` / `pending_approval`)或重新分析换了 `analyzedSha` 时,`update` 卡片为最终状态并清空 `state.card`:确认卡 → `agree`「已确认,等待审批」;审批卡 → `agree`「已批准,开始上线」;驳回 → `reject`「已驳回」;其它 → `reject`「已作废」。
+- `deferred` 通知 @提单人(多成员批次一条汇总),推迟到点恢复时从 `notified` 移除 `deferred`,下次推迟仍会提醒。
+
+### 4. Validation & Error Matrix
+
+| 条件 | 结果 |
+|------|------|
+| 点击人不在 `config.members` | 返回 `{}`,群里 @点击人「不在成员名单里」 |
+| 点击人不是作者也不在 `confirmers`(确认卡) | `decide` 复位,返回 `{}`,群里 @点击人附面板结果行 |
+| 点了已同步结束或被取代的卡片 | 返回 `{}`,群里 @点击人「已失效」 |
+| 待确认卡片点「拒绝」 | 返回 `{}`,提示到 MR 面板操作 |
+| 同一 `messageId` 重推 | 第二次直接返回 `{}`,不重复处理 |
+| 投放失败(机器人不在群里等) | 改发群机器人消息,`notified` 照常记账 |
+| 卡片更新失败 | 只记日志,不影响面板写回 |
+
+### 5. Scenarios and Examples
+
+- Normal:分析完成 → 待确认卡 @提单人 → 提单人点同意 → 面板 `pending_approval`、确认卡显示「已确认」、审批卡 @审批人 → 审批人点同意 → `queued` 开始上线、审批卡显示「已批准」。
+- Base/boundary:提单人在 GitLab 面板勾确认 → 确认卡同步「已确认」;推新提交 → 旧确认卡「已作废」并发新卡。
+- Incorrect use:用 StandardCard + HTTP `callbackUrl` 收点击(回调无可校验签名,外部可伪造批准),或在回调里自己判断权限而不走 `decide`。
+- Correct handling:Stream 长连接收回调,身份由钉钉给出;点击统一转成面板勾选走同一条状态流转。
+
+### 6. Tests Required
+
+- `__tests__/dingtalk-app.test.ts`:令牌只换一次;createAndDeliver 请求体含 `callbackType: "STREAM"`、群 `openSpaceId`、`robotCode`、`atUserIds`;投放失败项抛错;update 为 PUT 且带 `updateCardDataByKey`;ping 原样回执、disconnect 返回 `"close"`;卡片回调解析 `userId` / `outTrackId` / `action` 并回执状态;处理抛错仍回执 `{ response: {} }`。
+- `__tests__/orchestrator.test.ts`「钉钉卡片(AC13、AC14)」:分析后发确认卡且不发群消息;提单人点同意进入待审批、确认卡同步、发审批卡;无权限 / 非成员点击状态不变并 @点击人;GitLab 面板确认后卡片同步且旧卡失效;新提交使旧卡作废并发新卡;重推只处理一次;审批卡同意上线完成、拒绝驳回;推迟 @提单人。

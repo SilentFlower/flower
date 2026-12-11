@@ -9,7 +9,7 @@
 import { type PanelState, type PanelTicks, parseTicks } from "./panel.js";
 
 /** 通知键(用于去重) */
-export type NotifyKey = "approval" | "rejected" | "done" | "failed" | "blocked";
+export type NotifyKey = "confirm" | "approval" | "rejected" | "done" | "failed" | "blocked" | "deferred";
 
 /** 一次 MR 事件中与面板相关的信息 */
 export interface PanelEvent {

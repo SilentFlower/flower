@@ -33,7 +33,7 @@
 
 | Guide | 说明 |
 |-------|------|
-| [Release Contracts](./release-contracts.md) | 守卫、同仓合批、状态、沙箱、流水线、模型配置的可执行契约与测试要求 |
+| [Release Contracts](./release-contracts.md) | 守卫、同仓合批、钉钉卡片、状态、沙箱、流水线、模型配置的可执行契约与测试要求 |
 
 ---
 

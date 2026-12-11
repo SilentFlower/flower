@@ -11,6 +11,7 @@
  * 点 job 前查 job 状态并逐个记账,保证恢复后不重复合并、不重复点 job。
  */
 
+import { createHash } from "node:crypto";
 import { buildStagePrompt } from "./agent/prompts.js";
 import type { StageRunner } from "./agent/session.js";
 import { type AnalysisReport, createReleaseTools, type ResultReport, type StageHandlers } from "./agent/tools.js";
@@ -27,6 +28,7 @@ import {
 	shellQuote,
 } from "./checks.js";
 import { LABEL_COLORS, type LabelKey, type ProjectConfig, type ReleaseConfig } from "./config.js";
+import type { CardAction, CardActionResult, CardApi } from "./dingtalk-app.js";
 import { type MergeRequestEvent, parseMergeRequestEvent } from "./events.js";
 import { GitlabHttpError, type Job, type MergeRequest, type ReleaseGitlab } from "./gitlab.js";
 import { buildBatchMessage, buildMessage, type Notifier } from "./notify.js";
@@ -38,6 +40,7 @@ import {
 	readState,
 	renderPanel,
 	replacePanel,
+	setTick,
 } from "./panel.js";
 import type { Sandbox } from "./sandbox/client.js";
 import { routeSpecs, type Spec, type Stage } from "./specs.js";
@@ -57,6 +60,8 @@ export interface OrchestratorDeps {
 	gitlab: ReleaseGitlab;
 	sandbox: Sandbox;
 	notifier: Notifier;
+	/** 钉钉卡片投放;配置了企业内部应用时才有,待确认、待审批改发卡片 */
+	cards?: CardApi;
 	specs: SpecSource;
 	runStage: StageRunner;
 	stateKey: string;
@@ -373,7 +378,7 @@ export class Orchestrator {
 				),
 				sequence: (previous?.sequence ?? 0) + 1,
 			};
-			await this.persist(project, fresh, state, blocked ? "blocked" : undefined);
+			await this.persist(project, fresh, state, blocked ? "blocked" : "confirm");
 		});
 	}
 
@@ -433,6 +438,8 @@ export class Orchestrator {
 						...current,
 						status: current.mergeCommitSha ? "deploying" : "queued",
 						deferUntil: undefined,
+						// 恢复后清掉推迟通知键,下次推迟还能再提醒
+						notified: current.notified.filter((key) => key !== "deferred"),
 					}));
 				}
 				continue;
@@ -892,12 +899,18 @@ export class Orchestrator {
 	private async defer(project: ProjectConfig, iids: number[], minutes: number, reason: string): Promise<string> {
 		const clamped = Math.min(240, Math.max(1, Math.round(minutes)));
 		const until = new Date(this.now().getTime() + clamped * 60_000).toISOString();
-		await this.updateBatch(project, iids, (current) => ({
-			...current,
-			status: "deferred",
-			deferUntil: until,
-			result: resultLine(this.now().toISOString(), "⏸️", `推迟 ${clamped} 分钟:${reason}`),
-		}));
+		await this.updateBatch(
+			project,
+			iids,
+			(current) => ({
+				...current,
+				status: "deferred",
+				deferUntil: until,
+				result: resultLine(this.now().toISOString(), "⏸️", `推迟 ${clamped} 分钟:${reason}`),
+			}),
+			"deferred",
+			[`推迟 ${clamped} 分钟:${reason}`],
+		);
 		return `已推迟到 ${until}`;
 	}
 
@@ -981,7 +994,7 @@ export class Orchestrator {
 			let sent = false;
 			let note = "";
 			if (
-				(notify === "done" || notify === "failed") &&
+				(notify === "done" || notify === "failed" || notify === "deferred") &&
 				config.features.execute &&
 				members.some(({ state }) => !state.notified.includes(notify))
 			) {
@@ -1016,10 +1029,22 @@ export class Orchestrator {
 		detail: string[] = [],
 	): Promise<PanelState> {
 		const config = this.deps.config();
-		let next = state;
+		let next = await this.syncCard(project, mr, state);
 		if (notify && config.features.execute && !state.notified.includes(notify)) {
 			try {
-				await this.deps.notifier.send(this.message(notify, project, mr, state, detail));
+				const app = config.dingtalkApp;
+				if (this.deps.cards && app && (notify === "confirm" || notify === "approval")) {
+					try {
+						const outTrackId = await this.deliverCard(notify, project, mr, next, app);
+						next = { ...next, card: { outTrackId, kind: notify } };
+					} catch (error) {
+						// 卡片投放失败时退回群机器人消息,保证提单人和审批人仍能收到提醒
+						console.warn("[release-agent] 钉钉卡片投放失败,改发群消息:", error instanceof Error ? error.message : error);
+						await this.deps.notifier.send(this.message(notify, project, mr, state, detail));
+					}
+				} else {
+					await this.deps.notifier.send(this.message(notify, project, mr, state, detail));
+				}
 				next = { ...next, notified: [...next.notified, notify] };
 			} catch (error) {
 				console.warn("[release-agent] 群通知发送失败:", error instanceof Error ? error.message : error);
@@ -1041,6 +1066,153 @@ export class Orchestrator {
 		});
 		this.states.set(this.keyOf(project.path, mr.iid), next);
 		return next;
+	}
+
+	/**
+	 * 同步钉钉卡片
+	 *
+	 * 状态离开卡片对应的阶段时(无论是点卡片、勾 GitLab 面板,还是推新提交重新分析),把卡片改成最终状态,
+	 * 避免群里留着还能点的旧卡片。卡片更新失败只记日志,不影响面板写回。
+	 *
+	 * @returns 清掉已结束卡片后的状态
+	 */
+	private async syncCard(project: ProjectConfig, mr: MergeRequest, next: PanelState): Promise<PanelState> {
+		const previous = this.latestState(project.path, mr);
+		// 重新分析会生成不带卡片的新状态,这时要关掉上一版状态里的卡片
+		const open = next.card ?? (previous?.card && previous.analyzedSha !== next.analyzedSha ? previous.card : undefined);
+		if (!open || (next.card && next.status === CARD_STAGE[open.kind])) return next;
+		const outcome = cardOutcome(open.kind, next.status);
+		await this.deps.cards
+			?.update(open.outTrackId, outcome)
+			.catch((error: unknown) =>
+				console.warn("[release-agent] 钉钉卡片状态同步失败:", error instanceof Error ? error.message : error),
+			);
+		return { ...next, card: undefined };
+	}
+
+	/**
+	 * 投放待确认 / 待审批卡片
+	 *
+	 * @returns 卡片 outTrackId,记在状态里用于点击校验和后续同步
+	 */
+	private async deliverCard(
+		kind: "confirm" | "approval",
+		project: ProjectConfig,
+		mr: MergeRequest,
+		state: PanelState,
+		app: NonNullable<ReleaseConfig["dingtalkApp"]>,
+	): Promise<string> {
+		const config = this.deps.config();
+		const atUserIds: Record<string, string> = {};
+		for (const id of kind === "confirm" ? [mr.authorId] : config.approvers) {
+			const member = config.members[String(id)];
+			if (member) atUserIds[member.dingtalkUserId] = member.name;
+		}
+		const notes = [
+			...state.analysis.checks
+				.filter((check) => check.level !== "ok")
+				.map((check) => `${check.level === "block" ? "⛔" : "⚠️"} ${check.text}`),
+			...(kind === "approval" ? state.analysis.risks.map((risk) => `风险:${risk}`) : []),
+		];
+		const reason = [state.analysis.summary, ...notes, `MR:${mr.webUrl}`].join("\n");
+		const outTrackId = cardTrackId(project.path, mr.iid, kind, state.sequence);
+		await this.deps.cards?.deliver({
+			outTrackId,
+			cardTemplateId: app.cardTemplateId,
+			openConversationId: app.openConversationId,
+			robotCode: app.robotCode,
+			atUserIds,
+			cardParamMap: {
+				lastMessage: `${kind === "confirm" ? "上线待确认" : "上线待审批"} !${mr.iid}`,
+				title: `${project.path.split("/").at(-1)}!${mr.iid} ${mr.title}`,
+				type:
+					kind === "confirm"
+						? `待确认:请 ${mr.authorName} 点「同意」确认上线,调整 job 请到 MR 面板`
+						: "待审批:点「同意」批准上线,点「拒绝」驳回(理由写在 MR 评论里)",
+				amount: state.jobs.selected.join(" → ") || "未选择 job",
+				reason: reason.length > 1500 ? `${reason.slice(0, 1500)}…` : reason,
+				createTime: resultLine(this.now().toISOString(), "", mr.authorName).trim(),
+				status: "",
+			},
+		});
+		return outTrackId;
+	}
+
+	/**
+	 * 处理钉钉卡片按钮点击
+	 *
+	 * 钉钉 userId 按成员名单换成 GitLab 用户后,在当前描述上模拟一次面板勾选,交给与 Webhook 完全相同的状态流转,
+	 * 所以确认、批准、驳回的权限、HEAD 校验、通知和入队都和勾面板一致。被拒绝时卡片不变,在群里 @点击人说明原因。
+	 *
+	 * @param action 点击信息
+	 * @returns 处理成功时返回卡片要显示的状态
+	 */
+	async onCardAction(action: CardAction): Promise<CardActionResult> {
+		const config = this.deps.config();
+		const uuid = `card-${action.messageId}`;
+		if (action.messageId) {
+			// 钉钉对未及时回执的点击会重推,同一条消息只处理一次
+			if (this.seenEvents.includes(uuid)) return {};
+			this.seenEvents.push(uuid);
+		}
+		const card = parseCardTrackId(action.outTrackId, config.projects);
+		if (!card) return {};
+		const { project, iid, kind } = card;
+		const tell = (text: string) =>
+			this.deps.notifier
+				.send({ title: "上线助手", text: `@${action.userId} ${text}(!${iid})`, atUserIds: [action.userId] })
+				.catch((error: unknown) =>
+					console.warn("[release-agent] 卡片点击提示发送失败:", error instanceof Error ? error.message : error),
+				);
+		const memberId = Object.entries(config.members).find(([, member]) => member.dingtalkUserId === action.userId)?.[0];
+		if (!memberId) {
+			await tell("你不在上线助手的成员名单里,不能操作这张卡片");
+			return {};
+		}
+		const key =
+			kind === "confirm"
+				? action.action === "agree"
+					? "confirm"
+					: undefined
+				: action.action === "agree"
+					? "approve"
+					: action.action === "reject"
+						? "reject"
+						: undefined;
+		if (!key) {
+			await tell("待确认卡片只能点「同意」;不上线或要调整 job,请到 MR 面板操作");
+			return {};
+		}
+		const expected = { confirm: "pending_approval", approve: "queued", reject: "rejected" }[key];
+		const problem = await this.lock.push(async () => {
+			const mr = await this.deps.gitlab.getMergeRequest(project.path, iid);
+			const state = this.latestState(project.path, mr);
+			if (!state || state.card?.outTrackId !== action.outTrackId || mr.state !== "opened") {
+				return "这张卡片已失效(状态已经变化),请到 MR 面板查看最新状态";
+			}
+			const previousDescription = mr.description;
+			await this.handleEvent(
+				project,
+				{
+					project: project.path,
+					iid,
+					action: "update",
+					targetBranch: project.targetBranch,
+					actorId: Number(memberId),
+					newCommits: false,
+					changedDescription: setTick(previousDescription, key, true),
+					previousDescription,
+				},
+				uuid,
+			);
+			const after = this.latestState(project.path, await this.deps.gitlab.getMergeRequest(project.path, iid));
+			return after?.status === expected ? undefined : (after?.result ?? "操作未生效");
+		});
+		if (problem !== undefined) {
+			await tell(problem);
+			return {};
+		}
+		return { status: key === "reject" ? "reject" : "agree" };
 	}
 
 	private message(kind: NotifyKey, project: ProjectConfig, mr: MergeRequest, state: PanelState, detail: string[]) {
@@ -1079,7 +1251,12 @@ export class Orchestrator {
 	/**
 	 * 同批多个 MR 的汇总消息:成功 @全部提单人和审批人并附各 MR 的发布后动作,失败只 @审批人
 	 */
-	private batchMessage(kind: "done" | "failed", project: ProjectConfig, members: BatchMember[], detail: string[]) {
+	private batchMessage(
+		kind: "done" | "failed" | "deferred",
+		project: ProjectConfig,
+		members: BatchMember[],
+		detail: string[],
+	) {
 		const config = this.deps.config();
 		const dingtalk = (id: number) => config.members[String(id)]?.dingtalkUserId;
 		const approvers = config.approvers.map(dingtalk).filter((id): id is string => !!id);
@@ -1093,6 +1270,7 @@ export class Orchestrator {
 		const lines = [`job:${batchJobs((members.at(-1) as BatchMember).state).join("、")}`, ...detail];
 		if (kind === "failed") return buildBatchMessage("failed", project.path, contexts, lines, approvers);
 		const authors = members.map(({ mr }) => dingtalk(mr.authorId)).filter((id): id is string => !!id);
+		if (kind === "deferred") return buildBatchMessage("deferred", project.path, contexts, lines, [...new Set(authors)]);
 		const actions = members.flatMap(({ mr, state }) =>
 			state.analysis.postActions.map((action) => `!${mr.iid} 发布后动作:${action}`),
 		);
@@ -1425,6 +1603,64 @@ export function mergeJobOrder(lists: string[][]): string[] {
 		order.push(next);
 	}
 	return order;
+}
+
+/** 卡片对应的阶段:状态离开这个阶段时卡片就结束了 */
+const CARD_STAGE = { confirm: "pending_confirm", approval: "pending_approval" } as const;
+
+/** 已经过了卡片阶段的状态(继续往后走,而不是退回或作废) */
+const PAST_CONFIRM = new Set([
+	"pending_approval",
+	"queued",
+	"merging",
+	"deploying",
+	"observing",
+	"deferred",
+	"done",
+	"failed",
+]);
+const PAST_APPROVAL = new Set(["queued", "merging", "deploying", "observing", "deferred", "done", "failed"]);
+
+/**
+ * 卡片结束时显示的内容
+ *
+ * 模板只认 status=agree / reject;作废的卡片用 reject 置灰按钮,并在阶段行写明原因。
+ */
+function cardOutcome(kind: "confirm" | "approval", status: PanelState["status"]): Record<string, string> {
+	if (status === "rejected") return { status: "reject", type: "已驳回(理由见 MR 评论)" };
+	if (kind === "confirm" && PAST_CONFIRM.has(status)) return { status: "agree", type: "已确认,等待审批" };
+	if (kind === "approval" && PAST_APPROVAL.has(status)) return { status: "agree", type: "已批准,开始上线" };
+	return { status: "reject", type: "已作废:状态已变化(如有新提交或调整了 job),请看最新卡片或 MR 面板" };
+}
+
+/** 仓库路径的短哈希:放进卡片 outTrackId,配置里仓库顺序变化也能找回 */
+function projectHash(path: string): string {
+	return createHash("sha1").update(path).digest("hex").slice(0, 8);
+}
+
+/**
+ * 卡片 outTrackId:ra-<仓库短哈希>-<iid>-<confirm|approval>-<发卡时的状态序号>
+ *
+ * @returns outTrackId
+ */
+export function cardTrackId(projectPath: string, iid: number, kind: "confirm" | "approval", sequence: number): string {
+	return `ra-${projectHash(projectPath)}-${iid}-${kind}-${sequence}`;
+}
+
+/**
+ * 从卡片 outTrackId 找回仓库和 MR
+ *
+ * @returns 不是本服务发出的卡片或仓库已不在配置里时返回 undefined
+ */
+export function parseCardTrackId(
+	outTrackId: string,
+	projects: ProjectConfig[],
+): { project: ProjectConfig; iid: number; kind: "confirm" | "approval" } | undefined {
+	const match = /^ra-([0-9a-f]{8})-(\d+)-(confirm|approval)-\d+$/.exec(outTrackId);
+	if (!match) return undefined;
+	const project = projects.find((item) => projectHash(item.path) === match[1]);
+	if (!project) return undefined;
+	return { project, iid: Number(match[2]), kind: match[3] as "confirm" | "approval" };
 }
 
 /** 已开始合并的批:合并中、已合并待点 job、观察中,或合并后整批推迟 */

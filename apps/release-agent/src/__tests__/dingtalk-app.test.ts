@@ -1,0 +1,161 @@
+/**
+ * dingtalk-app.ts 单元测试
+ *
+ * 覆盖:换取并缓存 accessToken、createAndDeliver 请求体(群场域、STREAM 回调、@人)、投放失败抛错、更新卡片;
+ * Stream 帧处理:ping 回执、disconnect 关闭、卡片回调解析与回执、处理失败也要回执。
+ */
+
+import { describe, expect, it } from "vitest";
+import { CARD_CALLBACK_TOPIC, type CardAction, createCardApi, handleStreamFrame } from "../dingtalk-app.js";
+
+/** 记录请求并按地址返回固定响应的 fetch */
+function fakeFetch(responses: Record<string, unknown>) {
+	const calls: Array<{ url: string; method: string; headers: Record<string, string>; body: Record<string, unknown> }> =
+		[];
+	const impl = (async (input: string | URL | Request, init?: RequestInit) => {
+		const url = String(input);
+		calls.push({
+			url,
+			method: init?.method ?? "GET",
+			headers: (init?.headers ?? {}) as Record<string, string>,
+			body: JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>,
+		});
+		const path = new URL(url).pathname;
+		return new Response(JSON.stringify(responses[path] ?? {}), { status: 200 });
+	}) as typeof fetch;
+	return { calls, impl };
+}
+
+const credentials = { clientId: "app-id", clientSecret: "app-secret" };
+const delivery = {
+	outTrackId: "ra-abc-1-confirm-3",
+	cardTemplateId: "tpl.schema",
+	openConversationId: "cid123==",
+	robotCode: "robot",
+	cardParamMap: { title: "标题", status: "" },
+	atUserIds: { "ding-author": "作者" },
+};
+
+describe("卡片投放", () => {
+	it("先换 accessToken 再投放到群,令牌在有效期内复用", async () => {
+		const { calls, impl } = fakeFetch({
+			"/v1.0/oauth2/accessToken": { accessToken: "tok", expireIn: 7200 },
+			"/v1.0/card/instances/createAndDeliver": { success: true, result: { deliverResults: [{ success: true }] } },
+		});
+		const api = createCardApi(credentials, impl);
+		await api.deliver(delivery);
+		await api.deliver({ ...delivery, outTrackId: "ra-abc-1-confirm-4" });
+
+		expect(calls.filter((call) => call.url.endsWith("/oauth2/accessToken"))).toHaveLength(1);
+		expect(calls[0]?.body).toEqual({ appKey: "app-id", appSecret: "app-secret" });
+		const send = calls[1];
+		expect(send?.headers["x-acs-dingtalk-access-token"]).toBe("tok");
+		expect(send?.body).toMatchObject({
+			cardTemplateId: "tpl.schema",
+			outTrackId: "ra-abc-1-confirm-3",
+			callbackType: "STREAM",
+			openSpaceId: "dtv1.card//IM_GROUP.cid123==",
+			cardData: { cardParamMap: { title: "标题", status: "" } },
+			imGroupOpenDeliverModel: { robotCode: "robot", atUserIds: { "ding-author": "作者" } },
+		});
+	});
+
+	it("投放结果里有失败项时抛错", async () => {
+		const { impl } = fakeFetch({
+			"/v1.0/oauth2/accessToken": { accessToken: "tok", expireIn: 7200 },
+			"/v1.0/card/instances/createAndDeliver": {
+				success: true,
+				result: { deliverResults: [{ success: false, errorMsg: "机器人不在群里" }] },
+			},
+		});
+		await expect(createCardApi(credentials, impl).deliver(delivery)).rejects.toThrow("机器人不在群里");
+	});
+
+	it("按 outTrackId 只更新给出的卡片数据", async () => {
+		const { calls, impl } = fakeFetch({ "/v1.0/oauth2/accessToken": { accessToken: "tok", expireIn: 7200 } });
+		await createCardApi(credentials, impl).update("ra-abc-1-confirm-3", { status: "agree" });
+		const update = calls.at(-1);
+		expect(update?.method).toBe("PUT");
+		expect(update?.url).toBe("https://api.dingtalk.com/v1.0/card/instances");
+		expect(update?.body).toEqual({
+			outTrackId: "ra-abc-1-confirm-3",
+			cardData: { cardParamMap: { status: "agree" } },
+			cardUpdateOptions: { updateCardDataByKey: true },
+		});
+	});
+});
+
+describe("Stream 帧", () => {
+	const callbackFrame = (content: unknown) =>
+		JSON.stringify({
+			specVersion: "1.0",
+			type: "CALLBACK",
+			headers: { topic: CARD_CALLBACK_TOPIC, messageId: "msg-1", contentType: "application/json" },
+			data: JSON.stringify({
+				type: "actionCallback",
+				outTrackId: "ra-abc-1-confirm-3",
+				userId: "ding-author",
+				corpId: "corp",
+				content: JSON.stringify(content),
+			}),
+		});
+
+	it("ping 原样回执,disconnect 回执后要求关闭连接", async () => {
+		const sent: string[] = [];
+		const ping = JSON.stringify({ type: "SYSTEM", headers: { topic: "ping", messageId: "p1" }, data: '{"opaque":"x"}' });
+		expect(
+			await handleStreamFrame(
+				ping,
+				async () => ({}),
+				(frame) => sent.push(frame),
+			),
+		).toBeUndefined();
+		expect(JSON.parse(sent[0] as string)).toEqual({
+			code: 200,
+			headers: { topic: "ping", messageId: "p1" },
+			message: "OK",
+			data: '{"opaque":"x"}',
+		});
+		const disconnect = JSON.stringify({ type: "SYSTEM", headers: { topic: "disconnect", messageId: "d1" }, data: "" });
+		expect(
+			await handleStreamFrame(
+				disconnect,
+				async () => ({}),
+				(frame) => sent.push(frame),
+			),
+		).toBe("close");
+	});
+
+	it("卡片回调解析点击人和按钮参数,处理成功时回执里更新卡片状态", async () => {
+		const sent: string[] = [];
+		const actions: CardAction[] = [];
+		await handleStreamFrame(
+			callbackFrame({ cardPrivateData: { actionIds: ["1"], params: { action: "agree" } } }),
+			async (action) => {
+				actions.push(action);
+				return { status: "agree" };
+			},
+			(frame) => sent.push(frame),
+		);
+		expect(actions).toEqual([
+			{ messageId: "msg-1", userId: "ding-author", outTrackId: "ra-abc-1-confirm-3", action: "agree" },
+		]);
+		const ack = JSON.parse(sent[0] as string);
+		expect(ack).toMatchObject({ code: 200, headers: { messageId: "msg-1" }, message: "OK" });
+		expect(JSON.parse(ack.data)).toEqual({
+			response: { cardUpdateOptions: { updateCardDataByKey: true }, cardData: { cardParamMap: { status: "agree" } } },
+		});
+	});
+
+	it("处理失败也回执,卡片不变,避免钉钉重推后反复触发", async () => {
+		const sent: string[] = [];
+		await handleStreamFrame(
+			callbackFrame({ cardPrivateData: { params: { action: "agree" } } }),
+			async () => {
+				throw new Error("GitLab 不可用");
+			},
+			(frame) => sent.push(frame),
+		);
+		expect(JSON.parse(JSON.parse(sent[0] as string).data)).toEqual({ response: {} });
+	});
+});

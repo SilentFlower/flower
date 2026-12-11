@@ -7,6 +7,7 @@
  * - AC4:合入过 test 时拦截并通知提单人;
  * - AC8:重启后从 MR 恢复,不重复合并、不重复点 job;
  * - AC11:只读试运行不出现批准选项、勾选被拒;
+ * - AC13/AC14:钉钉卡片发送、点击鉴权、与面板双向同步、旧卡片失效、推迟提醒;
  * - AC12:同仓合批(合并顺序、job 并集只点一次、成员退出、下一批、合批窗口、仓库间并行、两阶段重启、整批失败);
  * - 最新流水线不包含本次合并时不点 job。
  */
@@ -15,6 +16,7 @@ import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { StageRun } from "../agent/session.js";
 import { parseConfig, type ReleaseConfig } from "../config.js";
+import type { CardAction, CardApi, CardDelivery } from "../dingtalk-app.js";
 import { GitlabHttpError, type Job, type MergeRequest, type Pipeline, type ReleaseGitlab } from "../gitlab.js";
 import type { RobotMessage } from "../notify.js";
 import { mergeJobOrder, Orchestrator, type OrchestratorDeps, type SpecSource } from "../orchestrator.js";
@@ -540,6 +542,167 @@ describe("编排", () => {
 		await orch.reconcile();
 		await orch.idle();
 		expect(gitlab.merges.map((merge) => merge.iid)).toEqual([2, 3]);
+	});
+
+	describe("钉钉卡片(AC13、AC14)", () => {
+		let deliveries: CardDelivery[];
+		let updates: Array<{ outTrackId: string; params: Record<string, string> }>;
+		const cards: CardApi = {
+			async deliver(card) {
+				deliveries.push(card);
+			},
+			async update(outTrackId, params) {
+				updates.push({ outTrackId, params });
+			},
+		};
+		let clicks: number;
+		const click = (orch: Orchestrator, card: CardDelivery | undefined, userId: string, action: string) =>
+			orch
+				.onCardAction({
+					messageId: `msg-${clicks++}`,
+					userId,
+					outTrackId: card?.outTrackId ?? "",
+					action,
+				} satisfies CardAction)
+				.then(async (result) => {
+					await orch.idle();
+					return result;
+				});
+
+		beforeEach(() => {
+			deliveries = [];
+			updates = [];
+			clicks = 1;
+			config = parseConfig({
+				...baseConfig,
+				members: { ...baseConfig.members, "7": { name: "路人", dingtalkUserId: "ding-other" } },
+				dingtalkApp: { robotCode: "robot", cardTemplateId: "tpl.schema", openConversationId: "cid==" },
+			});
+		});
+
+		it("分析完成后给提单人发待确认卡片,不再发群消息", async () => {
+			const orch = orchestrator(fakeSandbox(), undefined, { cards });
+			await openAndAnalyze(orch);
+			expect(deliveries).toHaveLength(1);
+			expect(deliveries[0]).toMatchObject({
+				cardTemplateId: "tpl.schema",
+				openConversationId: "cid==",
+				robotCode: "robot",
+				atUserIds: { "ding-author": "作者" },
+				cardParamMap: { amount: "deploy-submit-a", status: "" },
+			});
+			expect(deliveries[0]?.cardParamMap.type).toContain("待确认");
+			expect(state(1)?.card).toEqual({ outTrackId: deliveries[0]?.outTrackId, kind: "confirm" });
+			expect(sent).toEqual([]);
+		});
+
+		it("提单人点同意:面板变待审批,待确认卡片显示已确认,审批人收到待审批卡片", async () => {
+			const orch = orchestrator(fakeSandbox(), undefined, { cards });
+			await openAndAnalyze(orch);
+			expect(await click(orch, deliveries[0], "ding-author", "agree")).toEqual({ status: "agree" });
+			expect(state(1)?.status).toBe("pending_approval");
+			expect(updates).toContainEqual({
+				outTrackId: deliveries[0]?.outTrackId,
+				params: { status: "agree", type: "已确认,等待审批" },
+			});
+			expect(deliveries[1]?.atUserIds).toEqual({ "ding-approver": "审批人" });
+			expect(state(1)?.card).toEqual({ outTrackId: deliveries[1]?.outTrackId, kind: "approval" });
+		});
+
+		it("既不是作者也不在白名单的人点卡片:状态不变,群里 @点击人说明原因", async () => {
+			const orch = orchestrator(fakeSandbox(), undefined, { cards });
+			await openAndAnalyze(orch);
+			expect(await click(orch, deliveries[0], "ding-other", "agree")).toEqual({});
+			expect(state(1)?.status).toBe("pending_confirm");
+			expect(sent.at(-1)?.atUserIds).toEqual(["ding-other"]);
+			expect(sent.at(-1)?.text).toContain("只有 MR 作者或白名单成员可以确认上线");
+			expect(await click(orch, deliveries[0], "ding-stranger", "agree")).toEqual({});
+			expect(sent.at(-1)?.text).toContain("不在上线助手的成员名单里");
+		});
+
+		it("在 GitLab 面板确认后卡片同步为已确认,再点旧卡片提示已失效", async () => {
+			const orch = orchestrator(fakeSandbox(), undefined, { cards });
+			await openAndAnalyze(orch);
+			await tickAs(orch, 1, AUTHOR, "confirm", true);
+			expect(updates).toContainEqual({
+				outTrackId: deliveries[0]?.outTrackId,
+				params: { status: "agree", type: "已确认,等待审批" },
+			});
+			expect(await click(orch, deliveries[0], "ding-author", "agree")).toEqual({});
+			expect(sent.at(-1)?.text).toContain("已失效");
+		});
+
+		it("推新提交重新分析后,旧的待确认卡片标为作废并发新卡片", async () => {
+			const orch = orchestrator(fakeSandbox(), undefined, { cards });
+			await openAndAnalyze(orch);
+			gitlab.mr(1).sha = "sha2";
+			await orch.onMergeRequestEvent(mrPayload(1, AUTHOR, { oldrev: "sha1" }), "evt-push");
+			await orch.idle();
+			expect(updates[0]?.outTrackId).toBe(deliveries[0]?.outTrackId);
+			expect(updates[0]?.params.type).toContain("已作废");
+			expect(deliveries).toHaveLength(2);
+			expect(state(1)?.card?.outTrackId).toBe(deliveries[1]?.outTrackId);
+		});
+
+		it("同一次点击被钉钉重推时只处理一次", async () => {
+			const orch = orchestrator(fakeSandbox(), undefined, { cards });
+			await openAndAnalyze(orch);
+			const action = {
+				messageId: "same",
+				userId: "ding-author",
+				outTrackId: deliveries[0]?.outTrackId ?? "",
+				action: "agree",
+			};
+			expect(await orch.onCardAction(action)).toEqual({ status: "agree" });
+			expect(await orch.onCardAction(action)).toEqual({});
+		});
+
+		it("审批卡片点同意开始上线并完成,点拒绝即驳回", async () => {
+			const orch = orchestrator(fakeSandbox(), undefined, { cards });
+			await openAndAnalyze(orch);
+			await click(orch, deliveries[0], "ding-author", "agree");
+			expect(await click(orch, deliveries[1], "ding-approver", "agree")).toEqual({ status: "agree" });
+			expect(gitlab.merges).toEqual([{ iid: 1, sha: "sha1" }]);
+			expect(state(1)?.status).toBe("done");
+			expect(updates).toContainEqual({
+				outTrackId: deliveries[1]?.outTrackId,
+				params: { status: "agree", type: "已批准,开始上线" },
+			});
+
+			gitlab.mrs.set(2, { ...structuredClone(gitlab.mr(1)), iid: 2, state: "opened", description: "发布 a" });
+			await orch.onMergeRequestEvent(mrPayload(2, AUTHOR, { action: "open" }), "evt-open-2");
+			await orch.idle();
+			const confirmCard = deliveries.find((card) => card.outTrackId.includes("-2-confirm-"));
+			await click(orch, confirmCard, "ding-author", "agree");
+			const approvalCard = deliveries.find((card) => card.outTrackId.includes("-2-approval-"));
+			expect(await click(orch, approvalCard, "ding-approver", "reject")).toEqual({ status: "reject" });
+			expect(state(2)?.status).toBe("rejected");
+		});
+
+		it("推迟时群里 @提单人并写明原因", async () => {
+			const agent = scriptedAgent(calls);
+			const orch = orchestrator(fakeSandbox(), undefined, {
+				cards,
+				runStage: async (run) => {
+					const defer = run.tools.find((tool) => tool.name === "release_defer");
+					if (run.tools.some((tool) => tool.name === "release_merge") && defer) {
+						await (defer.execute as unknown as (id: string, params: unknown) => Promise<unknown>)("call-1", {
+							minutes: 30,
+							reason: "生产库还没有 c_reasoning 列",
+						});
+						return;
+					}
+					await agent(run);
+				},
+			});
+			await openAndAnalyze(orch);
+			await click(orch, deliveries[0], "ding-author", "agree");
+			await click(orch, deliveries[1], "ding-approver", "agree");
+			expect(state(1)?.status).toBe("deferred");
+			const deferred = sent.find((message) => message.title.includes("已推迟"));
+			expect(deferred?.atUserIds).toEqual(["ding-author"]);
+			expect(deferred?.text).toContain("生产库还没有 c_reasoning 列");
+		});
 	});
 
 	describe("同仓合批(AC12)", () => {

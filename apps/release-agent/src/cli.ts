@@ -9,6 +9,7 @@
 import { join } from "node:path";
 import { createPiStageRunner, resolveModelConfig } from "./agent/session.js";
 import { ConfigStore, readServeSecrets, requireEnv } from "./config.js";
+import { createCardApi, startCardStream } from "./dingtalk-app.js";
 import { createReleaseGitlab } from "./gitlab.js";
 import { createRobotNotifier } from "./notify.js";
 import { Orchestrator } from "./orchestrator.js";
@@ -32,6 +33,7 @@ async function serve(): Promise<void> {
 		gitlab: createReleaseGitlab(initial.gitlab.url, secrets.gitlabToken),
 		sandbox,
 		notifier: createRobotNotifier(secrets.robotWebhook, secrets.robotSecret),
+		cards: secrets.dingtalkApp ? createCardApi(secrets.dingtalkApp) : undefined,
 		specs: new SpecRepo(
 			join(secrets.stateDir, "specs"),
 			`${initial.gitlab.url}/${initial.specRepo.project}.git`,
@@ -59,11 +61,16 @@ async function serve(): Promise<void> {
 			);
 	void reconcile();
 	const timer = setInterval(reconcile, RECONCILE_INTERVAL_MS);
+	// 卡片按钮点击经 Stream 长连接回传;同一个 Client ID 只能有一个连接,与单副本部署一致
+	const stream = secrets.dingtalkApp
+		? startCardStream(secrets.dingtalkApp, (action) => orchestrator.onCardAction(action))
+		: undefined;
 
 	for (const signal of ["SIGINT", "SIGTERM"] as const) {
 		process.on(signal, () => {
 			console.log(`[release-agent] 收到 ${signal},准备关闭`);
 			clearInterval(timer);
+			stream?.stop();
 			server.close();
 			process.exit(0);
 		});

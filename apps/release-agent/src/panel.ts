@@ -72,6 +72,8 @@ export interface PanelState {
 	/** job 名 → job id */
 	played?: Record<string, number>;
 	deferUntil?: string;
+	/** 当前还能点的钉钉卡片;状态离开卡片对应阶段时由服务更新卡片并清空 */
+	card?: { outTrackId: string; kind: "confirm" | "approval" };
 	/** 进入观察期的时间 */
 	observeSince?: string;
 	/** 已发送的通知键 */
@@ -245,6 +247,23 @@ export function parseTicks(description: string): PanelTicks | undefined {
 		else if (key === "reject") ticks.reject = checked;
 	}
 	return ticks;
+}
+
+/**
+ * 设置面板上某个勾选框的值
+ *
+ * 钉钉卡片点击时用它在当前描述上模拟一次勾选,再交给与 Webhook 相同的状态流转,保证鉴权规则一致。
+ *
+ * @param description MR 描述
+ * @param key 勾选框键,如 `confirm`、`approve`、`reject`
+ * @param checked 目标值
+ * @returns 新描述;面板里没有这一项时原样返回
+ */
+export function setTick(description: string, key: string, checked: boolean): string {
+	return description
+		.split("\n")
+		.map((line) => (line.includes(`<!-- ra:${key} -->`) ? line.replace(/\[[ xX]\]/, checked ? "[x]" : "[ ]") : line))
+		.join("\n");
 }
 
 /**
