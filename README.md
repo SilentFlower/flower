@@ -1,6 +1,6 @@
 # Flower
 
-Flower 基于 [pi-mono](https://github.com/earendil-works/pi-mono) 构建。仓库包含 GitLab 代码评审、钉钉运维机器人和 Observer 观测服务。
+Flower 基于 [pi-mono](https://github.com/earendil-works/pi-mono) 构建。仓库包含 GitLab 代码评审、钉钉运维机器人、上线助手和 Observer 观测服务。
 
 ## 应用入口
 
@@ -8,6 +8,7 @@ Flower 基于 [pi-mono](https://github.com/earendil-works/pi-mono) 构建。仓�
 | --- | --- | --- |
 | [GitLab 代码评审](apps/code-reviewer/README.md) | 根据 MR 变更选择评审清单并读取相关代码，通过 GitLab 工具提交行内和整体评论。已接入只读约束、审计和评审 trace。 | `flower-review`，通常由 GitLab CI 启动，一次评审后退出。 |
 | [钉钉运维机器人](apps/ops-bot/README.md) | 接收钉钉 webhook，按会话管理历史并流式回复。配置 `REDIS_URL` 后使用 Redis 保存会话。 | `flower-ops-bot`，默认监听 `3000`，健康检查为 `/healthz`。 |
+| [上线助手](apps/release-agent/README.md) | 在 prod MR 描述顶部生成上线面板，作者确认、审批人批准后自动合并、点上线 job、跟踪部署并观察线上，结果写回 MR 并通知钉钉群。agent 命令在只读沙箱容器中执行。 | `flower-release-agent serve` 与 `flower-release-agent sandbox` 两个容器同 Pod 部署，默认监听 `3000`，Webhook 为 `/hooks/gitlab`。 |
 | [Flower Desktop](apps/desktop/README.Windows.txt) | 本地工作区、Agent 会话与文件交付。可配置模型、主题和首页内容。 | Windows x64 安装 EXE、便携 ZIP 及两种 Mac 架构的手动安装 DMG 通过 [GitHub Releases](https://github.com/SilentFlower/flower/releases) 分发，详见[桌面发行说明](apps/desktop/RELEASE.md)。 |
 | [Observer](apps/observer/README.md) | 接收遥测与审计事件，经 SQLite 幂等入库，提供 trace 列表、回放和指标页面。 | Node 常驻服务，默认监听 `4810`。访问 `/traces`、`/metrics` 和 `/healthz`。 |
 
@@ -20,6 +21,7 @@ flower/
 ├── apps/
 │   ├── code-reviewer/       # CLI、评审清单、GitLab CI 示例及 Dockerfile
 │   ├── ops-bot/             # 钉钉 webhook、会话与 Dockerfile
+│   ├── release-agent/       # MR 上线面板、受守卫的合并与上线、沙箱与 Dockerfile
 │   ├── observer/            # 事件接收、SQLite、页面资源与 Dockerfile
 │   └── desktop/             # Electron 工作台、界面组件与 Windows 打包
 ├── packages/

@@ -1,0 +1,196 @@
+/**
+ * agent 可调用的 release_* 工具
+ *
+ * 工具只是薄包装,真正的守卫在编排层的处理函数里(合并必须有真实批准且 SHA 一致、
+ * 只在最新流水线点已批准的 job 等)。每个阶段只注册该阶段需要的工具。
+ * 守卫拒绝时抛错,pi 会把错误作为工具结果交给模型。
+ */
+
+import { defineTool, type ToolDefinition } from "@earendil-works/pi-coding-agent";
+import * as Type from "typebox";
+import type { CheckItem } from "../panel.js";
+
+/** 分析阶段的上报内容 */
+export interface AnalysisReport {
+	summary: string;
+	jobs: Array<{ name: string; recommended: boolean; reason: string }>;
+	checks: CheckItem[];
+	risks: string[];
+	postActions: string[];
+}
+
+/** 观察阶段的上报内容 */
+export interface ResultReport {
+	ok: boolean;
+	summary: string;
+	diagnosis?: string | undefined;
+}
+
+/** 各工具对应的处理函数;未提供的工具不注册 */
+export interface StageHandlers {
+	reportAnalysis?(report: AnalysisReport): Promise<string>;
+	merge?(): Promise<string>;
+	playJobs?(): Promise<string>;
+	defer?(minutes: number, reason: string): Promise<string>;
+	block?(reason: string): Promise<string>;
+	fail?(reason: string): Promise<string>;
+	reportResult?(report: ResultReport): Promise<string>;
+	updateSpec?(input: { path: string; content: string; reason: string }): Promise<string>;
+}
+
+const checkSchema = Type.Object({
+	level: Type.Union([Type.Literal("ok"), Type.Literal("warn"), Type.Literal("block")]),
+	text: Type.String(),
+});
+
+/**
+ * 按处理函数创建工具
+ *
+ * @param handlers 当前阶段的处理函数
+ * @returns 工具定义
+ */
+export function createReleaseTools(handlers: StageHandlers): ToolDefinition[] {
+	const tools: ToolDefinition[] = [];
+	const text = (value: string) => ({ content: [{ type: "text" as const, text: value }], details: undefined });
+
+	const { reportAnalysis, merge, playJobs, defer, block, fail, reportResult, updateSpec } = handlers;
+
+	if (reportAnalysis) {
+		tools.push(
+			defineTool({
+				name: "release_report_analysis",
+				label: "上报上线分析",
+				description: [
+					"上报本 MR 的上线分析,写入 MR 面板。分析阶段必须且只能调用一次,作为本阶段的结论。",
+					"jobs 必须覆盖提示里给出的全部可选 job,recommended 表示是否建议本次发布,reason 写一句依据。",
+					"checks 只写你根据 spec 和代码判断出的检查项;level=block 表示不能上线(会拦截 MR)。",
+					"risks 写上线风险,postActions 写发布后需要提单人做的事,没有就传空数组。",
+				].join("\n"),
+				parameters: Type.Object({
+					summary: Type.String({ description: "一两句话的总体结论" }),
+					jobs: Type.Array(Type.Object({ name: Type.String(), recommended: Type.Boolean(), reason: Type.String() })),
+					checks: Type.Array(checkSchema),
+					risks: Type.Array(Type.String()),
+					postActions: Type.Array(Type.String()),
+				}),
+				async execute(_id, params) {
+					return text(await reportAnalysis(params));
+				},
+			}),
+		);
+	}
+	if (merge) {
+		tools.push(
+			defineTool({
+				name: "release_merge",
+				label: "合并 MR",
+				description:
+					"用审批时记录的 SHA 合并本 MR。服务会再次校验批准记录和源分支 HEAD,不一致时拒绝合并并退回待确认。确认没有需要推迟或拦截的情况后调用。",
+				parameters: Type.Object({}),
+				async execute() {
+					return text(await merge());
+				},
+			}),
+		);
+	}
+	if (playJobs) {
+		tools.push(
+			defineTool({
+				name: "release_play_jobs",
+				label: "点击上线 job",
+				description:
+					"开始上线:在包含本次合并的最新 prod 流水线里点击第一个已批准的 deploy job。job 列表由审批锁定,不能增减;后续 job 由服务在前一个部署校验通过后依次点击,任一失败即停止,所以本阶段只需调用一次。流水线尚未打包完成时会返回错误,此时调用 release_defer 稍后重试。",
+				parameters: Type.Object({}),
+				async execute() {
+					return text(await playJobs());
+				},
+			}),
+		);
+	}
+	if (defer) {
+		tools.push(
+			defineTool({
+				name: "release_defer",
+				label: "推迟上线",
+				description: "按 spec 判断现在不宜执行(如有长任务在跑)时调用,服务会在指定分钟后重新执行当前步骤。",
+				parameters: Type.Object({
+					minutes: Type.Number({ description: "推迟分钟数,1 到 240" }),
+					reason: Type.String(),
+				}),
+				async execute(_id, params) {
+					return text(await defer(params.minutes, params.reason));
+				},
+			}),
+		);
+	}
+	if (block) {
+		tools.push(
+			defineTool({
+				name: "release_block",
+				label: "拦截上线",
+				description: "发现不能上线的问题时调用,MR 会被标为已拦截并通知提单人修复。",
+				parameters: Type.Object({ reason: Type.String() }),
+				async execute(_id, params) {
+					return text(await block(params.reason));
+				},
+			}),
+		);
+	}
+	if (fail) {
+		tools.push(
+			defineTool({
+				name: "release_fail",
+				label: "终止上线",
+				description: "已合并但无法继续上线时调用,上线标为失败并通知审批人,reason 写清原因。",
+				parameters: Type.Object({ reason: Type.String() }),
+				async execute(_id, params) {
+					return text(await fail(params.reason));
+				},
+			}),
+		);
+	}
+	if (reportResult) {
+		tools.push(
+			defineTool({
+				name: "release_report_result",
+				label: "上报上线结果",
+				description:
+					"观察结束后上报结论,本阶段必须且只能调用一次。ok=true 表示服务可用且正常;ok=false 时 diagnosis 写清失败环节、证据和建议。",
+				parameters: Type.Object({
+					ok: Type.Boolean(),
+					summary: Type.String(),
+					diagnosis: Type.Optional(Type.String()),
+				}),
+				async execute(_id, params) {
+					return text(await reportResult(params));
+				},
+			}),
+		);
+	}
+	if (updateSpec) {
+		tools.push(
+			defineTool({
+				name: "release_update_spec",
+				label: "更新上线经验",
+				description: [
+					"新增或覆盖一条 spec,提交到私有 spec 仓库并通知审批人。path 必须是 specs/ 下的 .md。",
+					"content 是完整文件内容,开头必须有 front matter:",
+					"---",
+					"title: 一句话标题",
+					"stages: [analyze, pre-merge, pre-deploy, observe]",
+					"projects: [group/repo]",
+					"jobs: [deploy-submit-xxx]",
+					"paths: [some/dir/**]",
+					"keywords: [关键词]",
+					"---",
+					"除 title 外的字段按需填写,值里不要出现逗号。正文写清触发条件、应该怎么做和原因。",
+				].join("\n"),
+				parameters: Type.Object({ path: Type.String(), content: Type.String(), reason: Type.String() }),
+				async execute(_id, params) {
+					return text(await updateSpec(params));
+				},
+			}),
+		);
+	}
+	return tools;
+}

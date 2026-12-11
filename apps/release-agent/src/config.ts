@@ -1,0 +1,259 @@
+/**
+ * 配置与凭据
+ *
+ * 公司差异全部来自配置文件(ConfigMap 挂载,只读),代码里不出现具体仓库、成员或地址。
+ * 配置文件每次处理前按 mtime 判断是否重读,改 ConfigMap 后无需重启(PRD R13)。
+ * 凭据只从环境变量读,启动期缺失直接失败。
+ */
+
+import { readFileSync, statSync } from "node:fs";
+
+/** 上线状态对应的标签键 */
+export type LabelKey =
+	| "pending_confirm"
+	| "pending_approval"
+	| "in_progress"
+	| "done"
+	| "failed"
+	| "blocked"
+	| "rejected";
+
+/** 单个业务仓库的上线配置 */
+export interface ProjectConfig {
+	/** 仓库路径,如 `group/repo` */
+	path: string;
+	/** 上线目标分支 */
+	targetBranch: string;
+	/** test 分支名,用于"是否合入过 test"检查 */
+	testBranch: string;
+	/** 子流水线里可上线 job 的名称正则 */
+	deployJobPattern: string;
+}
+
+/** 成员信息(键为 GitLab 用户 id) */
+export interface MemberConfig {
+	name: string;
+	/** 钉钉 userId,用于群机器人精确 @ */
+	dingtalkUserId: string;
+}
+
+/** 上线 agent 的完整配置 */
+export interface ReleaseConfig {
+	gitlab: { url: string; botUserId: number };
+	projects: ProjectConfig[];
+	/** 可以批准、驳回的 GitLab 用户 id */
+	approvers: number[];
+	members: Record<string, MemberConfig>;
+	/** 工单项目与上线成功后打的标签;未配置时不打标 */
+	workorders: { project: string; deployedLabel: string } | undefined;
+	/** spec 所在的私有仓库 */
+	specRepo: { project: string; branch: string };
+	/** 部署成功后的观察时长(分钟) */
+	observeMinutes: number;
+	/** 功能开关;execute=false 为只读试运行 */
+	features: { execute: boolean };
+	labels: Record<LabelKey, string>;
+}
+
+/** 标签默认名称 */
+export const DEFAULT_LABELS: Record<LabelKey, string> = {
+	pending_confirm: "🟡 上线-待确认",
+	pending_approval: "🟠 上线-待审批",
+	in_progress: "🔵 上线-进行中",
+	done: "✅ 上线-已完成",
+	failed: "❌ 上线-失败",
+	blocked: "⛔ 上线-已拦截",
+	rejected: "⚪ 上线-已驳回",
+};
+
+/** 标签底色:深色底配白字,与 emoji 同色系 */
+export const LABEL_COLORS: Record<LabelKey, string> = {
+	pending_confirm: "#8a6d00",
+	pending_approval: "#9a4a00",
+	in_progress: "#1f4e8c",
+	done: "#1e6b3a",
+	failed: "#8b1e1e",
+	blocked: "#5c2a2a",
+	rejected: "#4a4a4a",
+};
+
+/**
+ * 校验并规范化配置
+ *
+ * @param raw JSON.parse 后的原始值
+ * @returns 校验通过的配置
+ * @throws 字段缺失或类型不符时抛错,错误信息指明字段路径
+ */
+export function parseConfig(raw: unknown): ReleaseConfig {
+	const root = asRecord(raw, "配置");
+	const gitlab = asRecord(root.gitlab, "gitlab");
+	const projects = asArray(root.projects, "projects").map((item, index) => {
+		const project = asRecord(item, `projects[${index}]`);
+		const pattern =
+			optionalString(project.deployJobPattern, `projects[${index}].deployJobPattern`) ?? "^(fc-)?deploy-submit-";
+		// 提前编译一次,坏正则在加载期就暴露,而不是在上线途中才失败
+		new RegExp(pattern);
+		return {
+			path: asString(project.path, `projects[${index}].path`),
+			targetBranch: optionalString(project.targetBranch, `projects[${index}].targetBranch`) ?? "prod",
+			testBranch: optionalString(project.testBranch, `projects[${index}].testBranch`) ?? "test",
+			deployJobPattern: pattern,
+		};
+	});
+	if (projects.length === 0) throw new Error("配置 projects 不能为空");
+	const approvers = asArray(root.approvers, "approvers").map((value, index) => asInteger(value, `approvers[${index}]`));
+	if (approvers.length === 0) throw new Error("配置 approvers 不能为空");
+	const members: Record<string, MemberConfig> = {};
+	for (const [id, value] of Object.entries(asRecord(root.members ?? {}, "members"))) {
+		const member = asRecord(value, `members.${id}`);
+		members[id] = {
+			name: asString(member.name, `members.${id}.name`),
+			dingtalkUserId: asString(member.dingtalkUserId, `members.${id}.dingtalkUserId`),
+		};
+	}
+	const workordersRaw = root.workorders === undefined ? undefined : asRecord(root.workorders, "workorders");
+	const specRepo = asRecord(root.specRepo, "specRepo");
+	const features = asRecord(root.features ?? {}, "features");
+	const labels = { ...DEFAULT_LABELS };
+	for (const [key, value] of Object.entries(asRecord(root.labels ?? {}, "labels"))) {
+		if (!(key in DEFAULT_LABELS)) throw new Error(`配置 labels.${key} 不是已知状态`);
+		labels[key as LabelKey] = asString(value, `labels.${key}`);
+	}
+	return {
+		gitlab: {
+			url: asString(gitlab.url, "gitlab.url").replace(/\/+$/, ""),
+			botUserId: asInteger(gitlab.botUserId, "gitlab.botUserId"),
+		},
+		projects,
+		approvers,
+		members,
+		workorders: workordersRaw
+			? {
+					project: asString(workordersRaw.project, "workorders.project"),
+					deployedLabel: asString(workordersRaw.deployedLabel, "workorders.deployedLabel"),
+				}
+			: undefined,
+		specRepo: {
+			project: asString(specRepo.project, "specRepo.project"),
+			branch: optionalString(specRepo.branch, "specRepo.branch") ?? "main",
+		},
+		observeMinutes: root.observeMinutes === undefined ? 10 : asInteger(root.observeMinutes, "observeMinutes"),
+		features: { execute: features.execute === true },
+		labels,
+	};
+}
+
+/**
+ * 按 mtime 热重读的配置来源
+ *
+ * ConfigMap 更新通过符号链接切换实现,stat 跟随链接后 mtime 会变化。
+ * 新内容校验失败时保留上一份有效配置并告警,避免改坏配置让服务停摆。
+ */
+export class ConfigStore {
+	private cached: ReleaseConfig | undefined;
+	private cachedMtime = -1;
+
+	/**
+	 * @param path 配置文件路径
+	 */
+	constructor(private readonly path: string) {}
+
+	/**
+	 * 读取当前配置
+	 *
+	 * @returns 最新的有效配置
+	 * @throws 首次加载就失败时抛错(启动期 fail-fast)
+	 */
+	current(): ReleaseConfig {
+		const mtime = statSync(this.path).mtimeMs;
+		if (this.cached && mtime === this.cachedMtime) return this.cached;
+		try {
+			this.cached = parseConfig(JSON.parse(readFileSync(this.path, "utf8")));
+			this.cachedMtime = mtime;
+		} catch (error) {
+			if (!this.cached) throw error;
+			console.warn("[release-agent] 配置重读失败,继续使用上一份配置:", error instanceof Error ? error.message : error);
+			this.cachedMtime = mtime;
+		}
+		return this.cached;
+	}
+}
+
+/** 主容器需要的凭据与路径 */
+export interface ServeSecrets {
+	gitlabToken: string;
+	webhookSecret: string;
+	stateKey: string;
+	robotWebhook: string;
+	robotSecret: string;
+	sandboxUrl: string;
+	sandboxToken: string;
+	configPath: string;
+	/** 主容器私有目录:spec 仓库 clone、pi 会话等 */
+	stateDir: string;
+	/** 沙箱里的工作区根目录(两个容器挂同一个 PVC 时路径一致) */
+	workspaceDir: string;
+	port: number;
+}
+
+/**
+ * 读取主容器凭据
+ *
+ * @param env 进程环境
+ * @returns 凭据与路径
+ * @throws 必填项缺失时抛错
+ */
+export function readServeSecrets(env: NodeJS.ProcessEnv): ServeSecrets {
+	return {
+		gitlabToken: requireEnv(env, "GITLAB_BOT_TOKEN"),
+		webhookSecret: requireEnv(env, "GITLAB_WEBHOOK_SECRET"),
+		stateKey: requireEnv(env, "RELEASE_STATE_KEY"),
+		robotWebhook: requireEnv(env, "DINGTALK_ROBOT_WEBHOOK"),
+		robotSecret: requireEnv(env, "DINGTALK_ROBOT_SECRET"),
+		sandboxUrl: env.SANDBOX_URL ?? "http://127.0.0.1:4820",
+		sandboxToken: requireEnv(env, "SANDBOX_EXEC_TOKEN"),
+		configPath: env.RELEASE_AGENT_CONFIG ?? "/etc/release-agent/release-agent.json",
+		stateDir: env.RELEASE_AGENT_STATE_DIR ?? "/var/lib/release-agent",
+		workspaceDir: env.SANDBOX_WORKSPACE ?? "/workspace",
+		port: Number.parseInt(env.PORT ?? "3000", 10),
+	};
+}
+
+/**
+ * 读取必填环境变量
+ *
+ * @param env 进程环境
+ * @param name 变量名
+ * @returns 非空值
+ */
+export function requireEnv(env: NodeJS.ProcessEnv, name: string): string {
+	const value = env[name];
+	if (!value) throw new Error(`${name} 环境变量未配置`);
+	return value;
+}
+
+function asRecord(value: unknown, field: string): Record<string, unknown> {
+	if (typeof value !== "object" || value === null || Array.isArray(value)) {
+		throw new Error(`配置 ${field} 必须是对象`);
+	}
+	return value as Record<string, unknown>;
+}
+
+function asArray(value: unknown, field: string): unknown[] {
+	if (!Array.isArray(value)) throw new Error(`配置 ${field} 必须是数组`);
+	return value;
+}
+
+function asString(value: unknown, field: string): string {
+	if (typeof value !== "string" || value.trim() === "") throw new Error(`配置 ${field} 必须是非空字符串`);
+	return value;
+}
+
+function optionalString(value: unknown, field: string): string | undefined {
+	return value === undefined ? undefined : asString(value, field);
+}
+
+function asInteger(value: unknown, field: string): number {
+	if (typeof value !== "number" || !Number.isInteger(value)) throw new Error(`配置 ${field} 必须是整数`);
+	return value;
+}

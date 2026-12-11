@@ -1,0 +1,204 @@
+/**
+ * transition.ts 单元测试
+ *
+ * 覆盖 AC2/AC3/AC11 的判定:作者确认、审批人批准/驳回、非授权勾选复位、确认后改 job、
+ * 批准前 HEAD 变化、推新提交重新分析、只读试运行拒绝勾选、状态标记被改动时恢复。
+ */
+
+import { describe, expect, it } from "vitest";
+import { type PanelState, renderPanel } from "../panel.js";
+import { type DecideContext, decide, type PanelEvent } from "../transition.js";
+import { sampleState, tick } from "./fixtures.js";
+
+const KEY = "test-key";
+const AUTHOR = 2;
+const APPROVER = 4;
+const OTHER = 9;
+const context: DecideContext = { approvers: [APPROVER], executeEnabled: true };
+
+function render(state: PanelState): string {
+	return renderPanel(state, { authorName: "作者", executeEnabled: true }, KEY);
+}
+
+function event(overrides: Partial<PanelEvent>): PanelEvent {
+	return {
+		uuid: "uuid-1",
+		actorId: AUTHOR,
+		authorId: AUTHOR,
+		newCommits: false,
+		changedDescription: undefined,
+		stateIntact: true,
+		headSha: "sha1",
+		now: "2026-12-11T02:00:00.000Z",
+		...overrides,
+	};
+}
+
+describe("作者确认", () => {
+	it("作者勾选确认后进入待审批并通知审批人", () => {
+		const state = sampleState();
+		const decision = decide(state, event({ changedDescription: tick(render(state), "confirm", true) }), context);
+		expect(decision.kind).toBe("update");
+		if (decision.kind !== "update") return;
+		expect(decision.state.status).toBe("pending_approval");
+		expect(decision.state.confirmed).toEqual({ userId: AUTHOR, at: "2026-12-11T02:00:00.000Z", sha: "sha1" });
+		expect(decision.notify).toBe("approval");
+	});
+
+	it("非作者勾选确认被拒绝,状态不变", () => {
+		const state = sampleState();
+		const decision = decide(
+			state,
+			event({ actorId: OTHER, changedDescription: tick(render(state), "confirm", true) }),
+			context,
+		);
+		expect(decision.kind).toBe("update");
+		if (decision.kind !== "update") return;
+		expect(decision.state.status).toBe("pending_confirm");
+		expect(decision.state.result).toContain("只有 MR 作者可以确认上线");
+		expect(decision.notify).toBeUndefined();
+	});
+
+	it("已拦截的单子不能确认", () => {
+		const state = sampleState({ status: "blocked" });
+		const decision = decide(state, event({ changedDescription: tick(render(state), "confirm", true) }), context);
+		expect(decision.kind === "update" && decision.state.result).toContain("上线前检查未通过");
+	});
+
+	it("作者确认后又改 job,回到待确认", () => {
+		const state = sampleState({ status: "pending_approval", confirmed: { userId: AUTHOR, at: "x", sha: "sha1" } });
+		const decision = decide(
+			state,
+			event({ changedDescription: tick(render(state), "job:deploy-submit-b", true) }),
+			context,
+		);
+		expect(decision.kind).toBe("update");
+		if (decision.kind !== "update") return;
+		expect(decision.state.status).toBe("pending_confirm");
+		expect(decision.state.confirmed).toBeUndefined();
+		expect(decision.state.jobs.selected).toEqual(["deploy-submit-a", "deploy-submit-b"]);
+	});
+
+	it("非作者改 job 被拒绝", () => {
+		const state = sampleState();
+		const decision = decide(
+			state,
+			event({ actorId: APPROVER, changedDescription: tick(render(state), "job:deploy-submit-b", true) }),
+			context,
+		);
+		expect(decision.kind === "update" && decision.state.jobs.selected).toEqual(["deploy-submit-a"]);
+	});
+});
+
+describe("审批", () => {
+	const confirmed = () =>
+		sampleState({ status: "pending_approval", confirmed: { userId: AUTHOR, at: "x", sha: "sha1" } });
+
+	it("审批人批准后排队上线并记录 SHA 与事件", () => {
+		const state = confirmed();
+		const decision = decide(
+			state,
+			event({ actorId: APPROVER, uuid: "evt-9", changedDescription: tick(render(state), "approve", true) }),
+			context,
+		);
+		expect(decision.kind).toBe("update");
+		if (decision.kind !== "update") return;
+		expect(decision.state.status).toBe("queued");
+		expect(decision.state.approved).toMatchObject({ userId: APPROVER, sha: "sha1", eventUuid: "evt-9" });
+		expect(decision.enqueueRelease).toBe(true);
+	});
+
+	it("非审批人批准被拒绝", () => {
+		const state = confirmed();
+		const decision = decide(state, event({ changedDescription: tick(render(state), "approve", true) }), context);
+		expect(decision.kind === "update" && decision.state.status).toBe("pending_approval");
+		expect(decision.kind === "update" && decision.enqueueRelease).toBeFalsy();
+	});
+
+	it("确认后 HEAD 变化时不批准,退回待确认", () => {
+		const state = confirmed();
+		const decision = decide(
+			state,
+			event({ actorId: APPROVER, headSha: "sha2", changedDescription: tick(render(state), "approve", true) }),
+			context,
+		);
+		expect(decision.kind === "update" && decision.state.status).toBe("pending_confirm");
+		expect(decision.kind === "update" && decision.enqueueRelease).toBeFalsy();
+	});
+
+	it("审批人驳回后通知提单人", () => {
+		const state = confirmed();
+		const decision = decide(
+			state,
+			event({ actorId: APPROVER, changedDescription: tick(render(state), "reject", true) }),
+			context,
+		);
+		expect(decision.kind === "update" && decision.state.status).toBe("rejected");
+		expect(decision.kind === "update" && decision.notify).toBe("rejected");
+	});
+
+	it("非审批人驳回被拒绝", () => {
+		const state = confirmed();
+		const decision = decide(state, event({ changedDescription: tick(render(state), "reject", true) }), context);
+		expect(decision.kind === "update" && decision.state.status).toBe("pending_approval");
+	});
+
+	it("一次勾选多项操作整体拒绝", () => {
+		const state = confirmed();
+		const description = tick(tick(render(state), "approve", true), "reject", true);
+		const decision = decide(state, event({ actorId: APPROVER, changedDescription: description }), context);
+		expect(decision.kind === "update" && decision.state.result).toContain("一次只能勾选一项操作");
+	});
+
+	it("已开始合并后不能撤回批准", () => {
+		const state = sampleState({
+			status: "deploying",
+			confirmed: { userId: AUTHOR, at: "x", sha: "sha1" },
+			approved: { userId: APPROVER, at: "x", sha: "sha1", eventUuid: "e" },
+			mergeCommitSha: "m1",
+		});
+		const decision = decide(
+			state,
+			event({ actorId: APPROVER, changedDescription: tick(render(state), "approve", false) }),
+			context,
+		);
+		expect(decision.kind === "update" && decision.state.status).toBe("deploying");
+	});
+});
+
+describe("其它事件", () => {
+	it("没有状态时需要分析", () => {
+		expect(decide(undefined, event({}), context).kind).toBe("analyze");
+	});
+
+	it("合并前推新提交需要重新分析", () => {
+		const state = sampleState({ status: "queued", approved: { userId: APPROVER, at: "x", sha: "sha1", eventUuid: "e" } });
+		expect(decide(state, event({ newCommits: true }), context).kind).toBe("analyze");
+	});
+
+	it("只读试运行期间勾选被拒绝", () => {
+		const state = sampleState();
+		const decision = decide(state, event({ changedDescription: tick(render(state), "confirm", true) }), {
+			...context,
+			executeEnabled: false,
+		});
+		expect(decision.kind === "update" && decision.state.result).toContain("只读试运行");
+		expect(decision.kind === "update" && decision.state.status).toBe("pending_confirm");
+	});
+
+	it("只改了作者内容时忽略", () => {
+		const state = sampleState();
+		expect(decide(state, event({ changedDescription: `${render(state)}\n\n补充说明` }), context).kind).toBe("ignore");
+	});
+
+	it("状态标记被改动时按当前状态恢复", () => {
+		const state = sampleState();
+		const decision = decide(state, event({ changedDescription: render(state), stateIntact: false }), context);
+		expect(decision.kind === "update" && decision.state.result).toContain("状态标记被改动");
+	});
+
+	it("面板被删除时恢复", () => {
+		const decision = decide(sampleState(), event({ changedDescription: "作者重写了描述" }), context);
+		expect(decision.kind === "update" && decision.state.result).toContain("面板被删除");
+	});
+});

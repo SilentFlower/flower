@@ -1,0 +1,101 @@
+# @flower-ai/flower-release-agent
+
+MR 驱动的上线 agent。组员提交指向生产分支的 MR 后，agent 在 MR 描述顶部生成上线面板。作者确认、审批人批准后，agent 自动合并，在最新的生产流水线里点击已批准的上线 job，跟踪部署校验并观察线上情况，结果写回 MR，并通过钉钉群机器人通知。应用目录为 `apps/release-agent`，命令为 `flower-release-agent`。
+
+仓库清单、审批人、成员映射、标签名和功能开关都从配置文件读取，代码里不含任何公司专属内容。
+
+## 工作流程
+
+1. 同一个 Pod 里跑两个容器，通过 `127.0.0.1` 通信，不共享 `/proc`：
+   - 主容器 `flower-release-agent serve`：接收 GitLab MR Webhook，持有机器人写令牌；
+   - 沙箱容器 `flower-release-agent sandbox`：执行 agent 的 bash、read、write、edit，只持有只读凭据。
+2. MR 打开或推新提交时，agent 读取 diff、MR 描述和相关 spec，推荐要上的 job，并写出检查结果、风险和发布后动作。源分支合入过 test 分支、MR 是草稿或有冲突时直接拦截。
+3. 作者可以增减 job 后勾选"确认上线"；审批人勾选"批准上线"或"驳回"。授权只看 Webhook 事件里的真实操作者，非法勾选会被复位并在面板写明原因。
+4. 批准后按批准顺序串行执行：
+   - 带批准时的 SHA 合并；
+   - 等打包完成，在最新且包含本次合并的流水线里按顺序逐个点已批准的 job：前一个 verify 通过才点下一个，任一失败就停止；
+   - 等 verify job 通过，观察一段时间后上报结果。
+5. 成功后给 MR 描述里链接的工单打上已上线标签。出现拦截、失败时，agent 会复盘，并可以把经验写进 spec 仓库。
+
+进度记在 MR 面板里签名后的状态标记中。服务重启后从 MR 恢复，不会重复合并或重复点 job。
+
+## 配置
+
+配置文件默认路径为 `/etc/release-agent/release-agent.json`（`RELEASE_AGENT_CONFIG` 可改），修改后无需重启：
+
+```jsonc
+{
+	"gitlab": { "url": "https://gitlab.example.com", "botUserId": 0 },
+	"projects": [{ "path": "group/repo", "targetBranch": "prod", "testBranch": "test", "deployJobPattern": "^(fc-)?deploy-submit-" }],
+	"approvers": [0],
+	"members": { "<GitLab 用户 id>": { "name": "姓名", "dingtalkUserId": "钉钉 userId" } },
+	"workorders": { "project": "group/workorders", "deployedLabel": "已上线" },
+	"specRepo": { "project": "group/release-specs", "branch": "main" },
+	"observeMinutes": 10,
+	"features": { "execute": false }
+}
+```
+
+`features.execute=false` 为只读试运行：面板只给分析，不出现确认和批准选项。
+
+主容器环境变量：
+
+| 变量 | 说明 |
+| --- | --- |
+| `GITLAB_BOT_TOKEN` | 机器人令牌：合并、点 job、改 MR、给工单打标、推送 spec |
+| `GITLAB_WEBHOOK_SECRET` | 校验 `X-Gitlab-Token` |
+| `RELEASE_STATE_KEY` | 面板状态标记的签名密钥 |
+| `DINGTALK_ROBOT_WEBHOOK` / `DINGTALK_ROBOT_SECRET` | 钉钉自定义机器人地址与加签密钥 |
+| `SANDBOX_EXEC_TOKEN` | 调用沙箱服务的共享令牌（两个容器都要配） |
+| `LLM_*` | 模型配置，见仓库的 [环境变量样例](../../.env.example) |
+
+沙箱容器环境变量：`SANDBOX_EXEC_TOKEN`、`SANDBOX_WORKSPACE`（默认 `/workspace`）、`GITLAB_URL`、`GITLAB_READ_TOKEN`（只读令牌）、`ALIYUN_OPS_DIR` 以及阿里云只读凭据。
+
+## spec
+
+spec 存放在配置的私有仓库的 `specs/` 下，每条带一段 front matter：
+
+```markdown
+---
+title: 一句话标题
+stages: [analyze, pre-merge, pre-deploy, observe]
+projects: [group/repo]
+jobs: [deploy-submit-xxx]
+paths: [some/dir/**]
+keywords: [关键词]
+---
+触发条件、应该怎么做、原因。
+```
+
+主进程按阶段、仓库、job、改动路径和关键词挑出相关条目交给 agent。agent 只能通过 `release_update_spec` 修改 `specs/` 下的文件，由主进程校验后提交。
+
+## 本地验证
+
+```bash
+npm run build
+npm run test --workspace @flower-ai/flower-release-agent
+```
+
+## 构建镜像
+
+从仓库根目录运行：
+
+```bash
+docker build -f apps/release-agent/Dockerfile -t flower-release-agent:local .
+```
+
+## 源码入口
+
+| 路径 | 职责 |
+| --- | --- |
+| `src/cli.ts` | `serve` / `sandbox` 入口 |
+| `src/server.ts` | Webhook 与健康检查 |
+| `src/orchestrator.ts` | 分析线、上线线、状态锁、对账与守卫 |
+| `src/transition.ts` | 面板勾选的状态流转（纯函数） |
+| `src/panel.ts` | 面板渲染、解析与状态签名 |
+| `src/checks.ts` | 是否合入过 test、流水线判定 |
+| `src/gitlab.ts` | 应用内的 GitLab 写客户端 |
+| `src/agent/` | 阶段提示词、release_* 工具、pi 会话 |
+| `src/sandbox/` | 沙箱服务与转发客户端 |
+| `src/specs.ts` | spec 解析、发现与提交 |
+| `src/notify.ts` | 钉钉群机器人 |

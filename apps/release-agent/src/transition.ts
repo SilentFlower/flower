@@ -1,0 +1,212 @@
+/**
+ * 面板勾选事件的状态流转(纯函数)
+ *
+ * 授权只看 Webhook 事件里的真实操作者;勾选差异以"本服务上次写入的状态"为基准计算,
+ * 而不是以事件前的描述为基准,这样组员手改勾选或状态标记都无法绕过校验。
+ * 任何非法勾选都整体拒绝:返回原状态并附原因,重绘面板后勾选自然复位。
+ */
+
+import { type PanelState, type PanelTicks, parseTicks } from "./panel.js";
+
+/** 通知键(用于去重) */
+export type NotifyKey = "approval" | "rejected" | "done" | "failed" | "blocked";
+
+/** 一次 MR 事件中与面板相关的信息 */
+export interface PanelEvent {
+	/** X-Gitlab-Event-UUID */
+	uuid: string;
+	actorId: number;
+	authorId: number;
+	/** 本次事件推了新提交 */
+	newCommits: boolean;
+	/** 本次事件改了描述时的新描述;未改描述为 undefined */
+	changedDescription: string | undefined;
+	/** 当前描述里的状态标记是否仍是本服务写入的那份 */
+	stateIntact: boolean;
+	headSha: string;
+	/** ISO 时间 */
+	now: string;
+}
+
+/** 状态流转所需的配置 */
+export interface DecideContext {
+	approvers: number[];
+	executeEnabled: boolean;
+}
+
+/** 状态流转结果 */
+export type Decision =
+	| { kind: "ignore" }
+	| { kind: "analyze"; result: string }
+	| { kind: "update"; state: PanelState; notify?: NotifyKey; enqueueRelease?: boolean };
+
+/** 合并前的状态:这些状态下推新提交需要重新分析 */
+const PRE_MERGE: ReadonlySet<PanelState["status"]> = new Set([
+	"pending_confirm",
+	"pending_approval",
+	"queued",
+	"blocked",
+	"rejected",
+	"deferred",
+]);
+
+/**
+ * 根据事件计算新状态
+ *
+ * @param state 本服务上次写入的状态;没有时需要先分析
+ * @param event 事件
+ * @param context 审批人与执行开关
+ * @returns 流转结果
+ */
+export function decide(state: PanelState | undefined, event: PanelEvent, context: DecideContext): Decision {
+	if (!state) return { kind: "analyze", result: "" };
+
+	if (event.newCommits) {
+		if (PRE_MERGE.has(state.status) && !state.mergeCommitSha) {
+			return { kind: "analyze", result: resultLine(event.now, "🔄", "检测到新提交,已重新分析,需要作者重新确认") };
+		}
+		return { kind: "ignore" };
+	}
+
+	if (event.changedDescription === undefined) return { kind: "ignore" };
+	const ticks = parseTicks(event.changedDescription);
+	if (!ticks) return restore(state, event, "面板被删除,已按当前状态恢复");
+
+	const jobChanges = state.jobs.all.filter((job) => {
+		const checked = ticks.jobs.get(job);
+		return checked !== undefined && checked !== state.jobs.selected.includes(job);
+	});
+	const actions = changedActions(state, ticks);
+	if (jobChanges.length === 0 && actions.length === 0) {
+		return event.stateIntact ? { kind: "ignore" } : restore(state, event, "状态标记被改动,已恢复");
+	}
+	if (!context.executeEnabled) return reject(state, event, "只读试运行期间面板不接受勾选");
+	if (actions.length > 1) return reject(state, event, "一次只能勾选一项操作");
+
+	const isAuthor = event.actorId === event.authorId;
+	const isApprover = context.approvers.includes(event.actorId);
+	let next: PanelState = { ...state, jobs: { ...state.jobs }, sequence: state.sequence + 1 };
+
+	if (jobChanges.length > 0) {
+		if (!isAuthor) return reject(state, event, "只有 MR 作者可以调整 job");
+		if (next.status !== "pending_confirm" && next.status !== "pending_approval") {
+			return reject(state, event, "当前状态下 job 选择已锁定");
+		}
+		next.jobs.selected = next.jobs.all.filter((job) => ticks.jobs.get(job) ?? state.jobs.selected.includes(job));
+		next.result = resultLine(event.now, "✏️", "作者调整了 job");
+		if (next.status === "pending_approval") {
+			// 审批人看到的必须是最终选择,确认后再改 job 要重新确认
+			next = { ...next, status: "pending_confirm", confirmed: undefined };
+			next.result = resultLine(event.now, "✏️", "作者调整了 job,请重新确认");
+		}
+	}
+
+	const action = actions[0];
+	if (!action) return { kind: "update", state: next };
+
+	switch (action.key) {
+		case "confirm":
+			if (!isAuthor) return reject(state, event, "只有 MR 作者可以确认上线");
+			if (action.checked) {
+				if (next.status === "blocked") return reject(state, event, "上线前检查未通过,不能确认");
+				if (next.status !== "pending_confirm") return reject(state, event, "当前状态不能确认");
+				if (next.jobs.selected.length === 0) return reject(state, event, "至少选择一个 job");
+				next = {
+					...next,
+					status: "pending_approval",
+					confirmed: { userId: event.actorId, at: event.now, sha: event.headSha },
+					result: resultLine(event.now, "✅", "作者已确认,等待审批"),
+				};
+				return { kind: "update", state: next, notify: "approval" };
+			}
+			if (next.status !== "pending_approval") return reject(state, event, "当前状态不能撤回确认");
+			next = { ...next, status: "pending_confirm", confirmed: undefined };
+			next.result = resultLine(event.now, "↩️", "作者撤回了确认");
+			return { kind: "update", state: next };
+
+		case "approve":
+			if (!isApprover) return reject(state, event, "只有审批人可以批准");
+			if (action.checked) {
+				if (next.status !== "pending_approval" || !next.confirmed) return reject(state, event, "需要作者先确认");
+				if (next.confirmed.sha !== event.headSha) {
+					next = { ...next, status: "pending_confirm", confirmed: undefined };
+					next.result = resultLine(event.now, "⚠️", "确认后有新提交,请作者重新确认");
+					return { kind: "update", state: next };
+				}
+				next = {
+					...next,
+					status: "queued",
+					approved: { userId: event.actorId, at: event.now, sha: event.headSha, eventUuid: event.uuid },
+					result: resultLine(event.now, "🟢", "已批准,排队上线"),
+				};
+				return { kind: "update", state: next, enqueueRelease: true };
+			}
+			if (next.status !== "queued") return reject(state, event, "已开始执行,不能撤回批准");
+			next = { ...next, status: "pending_approval", approved: undefined };
+			next.result = resultLine(event.now, "↩️", "审批人撤回了批准");
+			return { kind: "update", state: next };
+
+		case "reject":
+			if (!isApprover) return reject(state, event, "只有审批人可以驳回");
+			if (action.checked) {
+				if (!PRE_MERGE.has(next.status) || next.mergeCommitSha || next.status === "rejected") {
+					return reject(state, event, "已合并或已驳回,不能驳回");
+				}
+				next = { ...next, status: "rejected", approved: undefined };
+				next.result = resultLine(event.now, "⛔", "审批人驳回,理由见 MR 评论");
+				return { kind: "update", state: next, notify: "rejected" };
+			}
+			if (next.status !== "rejected") return reject(state, event, "当前不是驳回状态");
+			next = { ...next, status: "pending_confirm", confirmed: undefined };
+			next.result = resultLine(event.now, "↩️", "审批人撤销了驳回,请作者重新确认");
+			return { kind: "update", state: next };
+	}
+}
+
+/**
+ * 生成结果行
+ *
+ * @param now ISO 时间
+ * @param icon 图标
+ * @param text 说明
+ * @returns 如 `✅ 12-11 10:02 · 作者已确认,等待审批`
+ */
+export function resultLine(now: string, icon: string, text: string): string {
+	const parts = new Intl.DateTimeFormat("zh-CN", {
+		timeZone: "Asia/Shanghai",
+		month: "2-digit",
+		day: "2-digit",
+		hour: "2-digit",
+		minute: "2-digit",
+		hour12: false,
+	}).formatToParts(new Date(now));
+	const pick = (type: string) => parts.find((part) => part.type === type)?.value ?? "";
+	return `${icon} ${pick("month")}-${pick("day")} ${pick("hour")}:${pick("minute")} · ${text}`;
+}
+
+function changedActions(
+	state: PanelState,
+	ticks: PanelTicks,
+): Array<{ key: "confirm" | "approve" | "reject"; checked: boolean }> {
+	const expected = { confirm: !!state.confirmed, approve: !!state.approved, reject: state.status === "rejected" };
+	const changes: Array<{ key: "confirm" | "approve" | "reject"; checked: boolean }> = [];
+	for (const key of ["confirm", "approve", "reject"] as const) {
+		const value = ticks[key];
+		if (value !== undefined && value !== expected[key]) changes.push({ key, checked: value });
+	}
+	return changes;
+}
+
+function reject(state: PanelState, event: PanelEvent, reason: string): Decision {
+	return {
+		kind: "update",
+		state: { ...state, sequence: state.sequence + 1, result: resultLine(event.now, "❌", reason) },
+	};
+}
+
+function restore(state: PanelState, event: PanelEvent, reason: string): Decision {
+	return {
+		kind: "update",
+		state: { ...state, sequence: state.sequence + 1, result: resultLine(event.now, "🛠️", reason) },
+	};
+}

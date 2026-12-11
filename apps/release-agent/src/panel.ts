@@ -1,0 +1,294 @@
+/**
+ * MR 描述顶部的上线面板
+ *
+ * 面板 = 人能读的上线单 + 勾选框 + 签名后的状态标记。面板外的作者内容按原样保留。
+ * 状态标记只是进度记录,不是授权:授权来自 Webhook 事件里的真实操作者(见 transition.ts)。
+ * 标记带 HMAC 签名,组员改了标记(例如伪造 approved)时校验失败,按"无状态"处理。
+ */
+
+import { createHmac, timingSafeEqual } from "node:crypto";
+import type { LabelKey } from "./config.js";
+
+export const PANEL_START = "<!-- release-agent:panel:start:v1 -->";
+export const PANEL_END = "<!-- release-agent:panel:end:v1 -->";
+const STATE_PREFIX = "<!-- release-agent:state:v1:";
+const STATE_SUFFIX = " -->";
+
+/** 上线状态 */
+export type ReleaseStatus =
+	| "pending_confirm"
+	| "pending_approval"
+	| "queued"
+	| "merging"
+	| "deploying"
+	| "observing"
+	| "deferred"
+	| "done"
+	| "failed"
+	| "blocked"
+	| "rejected";
+
+/** 一条上线前检查结果 */
+export interface CheckItem {
+	level: "ok" | "warn" | "block";
+	text: string;
+}
+
+/** agent 分析结果 */
+export interface Analysis {
+	summary: string;
+	/** job 名 → 推荐或不推荐的理由 */
+	reasons: Record<string, string>;
+	checks: CheckItem[];
+	risks: string[];
+	postActions: string[];
+}
+
+/** 面板状态(签名后写入 MR 描述) */
+export interface PanelState {
+	v: 1;
+	status: ReleaseStatus;
+	/** 分析时的源分支 HEAD */
+	analyzedSha: string;
+	jobs: { all: string[]; selected: string[] };
+	analysis: Analysis;
+	confirmed?: { userId: number; at: string; sha: string };
+	approved?: { userId: number; at: string; sha: string; eventUuid: string };
+	mergeCommitSha?: string;
+	/** 实际点 job 的父流水线 */
+	pipelineId?: number;
+	/** job 名 → job id */
+	played?: Record<string, number>;
+	deferUntil?: string;
+	/** 进入观察期的时间 */
+	observeSince?: string;
+	/** 已发送的通知键 */
+	notified: string[];
+	/** 最近一次操作结果行 */
+	result: string;
+	sequence: number;
+}
+
+/** 面板上各勾选框的当前值;undefined 表示面板里没有这一项 */
+export interface PanelTicks {
+	jobs: Map<string, boolean>;
+	confirm: boolean | undefined;
+	approve: boolean | undefined;
+	reject: boolean | undefined;
+}
+
+/** 渲染面板需要的上下文 */
+export interface RenderContext {
+	authorName: string;
+	executeEnabled: boolean;
+}
+
+const STATUS_TEXT: Record<ReleaseStatus, string> = {
+	pending_confirm: "🟡 待确认",
+	pending_approval: "🟠 待审批",
+	queued: "🔵 排队上线",
+	merging: "🔵 合并中",
+	deploying: "🔵 上线中",
+	observing: "🔵 观察中",
+	deferred: "⏸️ 已推迟",
+	done: "✅ 已上线",
+	failed: "❌ 上线失败",
+	blocked: "⛔ 已拦截",
+	rejected: "⚪ 已驳回",
+};
+
+const CHECK_ICON: Record<CheckItem["level"], string> = { ok: "✅", warn: "⚠️", block: "⛔" };
+
+/**
+ * 状态对应的标签键
+ *
+ * @param status 上线状态
+ * @returns 标签键
+ */
+export function labelKeyOf(status: ReleaseStatus): LabelKey {
+	switch (status) {
+		case "pending_confirm":
+		case "pending_approval":
+		case "done":
+		case "failed":
+		case "blocked":
+		case "rejected":
+			return status;
+		default:
+			return "in_progress";
+	}
+}
+
+/**
+ * 签名并编码状态
+ *
+ * @param state 面板状态
+ * @param key 签名密钥
+ * @returns `<base64url JSON>.<base64url HMAC>`
+ */
+export function encodeState(state: PanelState, key: string): string {
+	const payload = Buffer.from(JSON.stringify(state), "utf8").toString("base64url");
+	return `${payload}.${sign(payload, key)}`;
+}
+
+/**
+ * 校验并解码状态
+ *
+ * @param token encodeState 的输出
+ * @param key 签名密钥
+ * @returns 校验通过的状态;签名不符或结构异常时返回 undefined
+ */
+export function decodeState(token: string, key: string): PanelState | undefined {
+	const [payload, signature] = token.split(".");
+	if (!payload || !signature) return undefined;
+	const expected = Buffer.from(sign(payload, key));
+	const actual = Buffer.from(signature);
+	if (expected.length !== actual.length || !timingSafeEqual(expected, actual)) return undefined;
+	try {
+		const value = JSON.parse(Buffer.from(payload, "base64url").toString("utf8")) as unknown;
+		if (typeof value !== "object" || value === null) return undefined;
+		const state = value as PanelState;
+		// 签名已经保证内容出自本服务,这里只防御旧版本或损坏的结构
+		if (state.v !== 1 || typeof state.status !== "string" || !Array.isArray(state.jobs?.selected)) return undefined;
+		return state;
+	} catch {
+		return undefined;
+	}
+}
+
+function sign(payload: string, key: string): string {
+	return createHmac("sha256", key).update(payload).digest("base64url");
+}
+
+/**
+ * 从 MR 描述中拆出面板
+ *
+ * @param description MR 描述
+ * @returns panel 为面板块(含首尾标记),rest 为作者内容;没有完整面板时 panel 为 undefined
+ */
+export function extractPanel(description: string): { panel: string | undefined; rest: string } {
+	const start = description.indexOf(PANEL_START);
+	const end = description.indexOf(PANEL_END);
+	if (start === -1 || end === -1 || end < start) return { panel: undefined, rest: description };
+	const panelEnd = end + PANEL_END.length;
+	const before = description.slice(0, start);
+	let after = description.slice(panelEnd);
+	// 渲染时面板和作者内容之间固定隔一个空行,拆出时一并去掉,保证往返不改动作者内容
+	if (after.startsWith("\n\n")) after = after.slice(2);
+	else if (after.startsWith("\n")) after = after.slice(1);
+	return { panel: description.slice(start, panelEnd), rest: before + after };
+}
+
+/**
+ * 用新面板替换描述里的面板(没有则插到最前面)
+ *
+ * @param description 当前 MR 描述
+ * @param panel 新面板块
+ * @returns 新描述
+ */
+export function replacePanel(description: string, panel: string): string {
+	const { rest } = extractPanel(description);
+	return rest === "" ? panel : `${panel}\n\n${rest}`;
+}
+
+/**
+ * 读取描述中的有效状态
+ *
+ * @param description MR 描述
+ * @param key 签名密钥
+ * @returns 签名校验通过的状态
+ */
+export function readState(description: string, key: string): PanelState | undefined {
+	const { panel } = extractPanel(description);
+	if (!panel) return undefined;
+	const start = panel.indexOf(STATE_PREFIX);
+	if (start === -1) return undefined;
+	const end = panel.indexOf(STATE_SUFFIX, start + STATE_PREFIX.length);
+	if (end === -1) return undefined;
+	return decodeState(panel.slice(start + STATE_PREFIX.length, end), key);
+}
+
+/**
+ * 解析面板上的勾选框
+ *
+ * 每个勾选框行尾带 `<!-- ra:... -->` 键,只认这个键,不依赖可见文字,
+ * 组员改了说明文字也不影响识别。
+ *
+ * @param description MR 描述
+ * @returns 勾选值;没有面板时返回 undefined
+ */
+export function parseTicks(description: string): PanelTicks | undefined {
+	const { panel } = extractPanel(description);
+	if (!panel) return undefined;
+	const ticks: PanelTicks = { jobs: new Map(), confirm: undefined, approve: undefined, reject: undefined };
+	const pattern = /^\s*[-*] \[([ xX])\] .*<!-- ra:(confirm|approve|reject|job:([^\s]+)) -->\s*$/;
+	for (const line of panel.split("\n")) {
+		const match = pattern.exec(line);
+		if (!match) continue;
+		const checked = match[1] !== " ";
+		const key = match[2];
+		if (match[3]) ticks.jobs.set(match[3], checked);
+		else if (key === "confirm") ticks.confirm = checked;
+		else if (key === "approve") ticks.approve = checked;
+		else if (key === "reject") ticks.reject = checked;
+	}
+	return ticks;
+}
+
+/**
+ * 渲染面板
+ *
+ * 勾选框的勾选状态完全由 state 决定:非法勾选重绘后自然复位。
+ *
+ * @param state 面板状态
+ * @param context 提单人、是否开放执行
+ * @param key 签名密钥
+ * @returns 面板块
+ */
+export function renderPanel(state: PanelState, context: RenderContext, key: string): string {
+	const lines: string[] = [PANEL_START];
+	lines.push(`> **上线状态:${STATUS_TEXT[state.status]}** · 提单人:${context.authorName}`);
+	if (state.result) lines.push(`> ${state.result}`);
+	lines.push("");
+	if (state.analysis.summary) lines.push(state.analysis.summary, "");
+
+	lines.push("**发布的 job**(批准前作者可增减)");
+	if (state.jobs.all.length === 0) lines.push("- 未获取到可上线的 job,请联系审批人");
+	for (const job of state.jobs.all) {
+		const mark = state.jobs.selected.includes(job) ? "x" : " ";
+		const reason = state.analysis.reasons[job];
+		lines.push(`- [${mark}] \`${job}\`${reason ? `:${oneLine(reason)}` : ""} <!-- ra:job:${job} -->`);
+	}
+
+	if (state.analysis.checks.length > 0) {
+		lines.push("", "**上线前检查**");
+		for (const check of state.analysis.checks) lines.push(`- ${CHECK_ICON[check.level]} ${oneLine(check.text)}`);
+	}
+	if (state.analysis.risks.length > 0) {
+		lines.push("", "**风险**");
+		for (const risk of state.analysis.risks) lines.push(`- ${oneLine(risk)}`);
+	}
+	if (state.analysis.postActions.length > 0) {
+		lines.push("", "**发布后动作**");
+		for (const action of state.analysis.postActions) lines.push(`- ${oneLine(action)}`);
+	}
+
+	lines.push("");
+	if (context.executeEnabled) {
+		lines.push(`- [${state.confirmed ? "x" : " "}] ✅ 确认上线(MR 作者) <!-- ra:confirm -->`);
+		lines.push(`- [${state.approved ? "x" : " "}] 🟢 批准上线(审批人) <!-- ra:approve -->`);
+		lines.push(`- [${state.status === "rejected" ? "x" : " "}] ⛔ 驳回(审批人,理由写在评论里) <!-- ra:reject -->`);
+	} else {
+		lines.push("> 当前为只读试运行:面板只提供分析,请按原流程找审批人上线。");
+	}
+	lines.push(`${STATE_PREFIX}${encodeState(state, key)}${STATE_SUFFIX}`);
+	lines.push(PANEL_END);
+	return lines.join("\n");
+}
+
+/**
+ * 去掉换行,避免多行文本打断 Markdown 列表或勾选框行
+ */
+function oneLine(text: string): string {
+	return text.replace(/\s*\n\s*/g, " ").trim();
+}

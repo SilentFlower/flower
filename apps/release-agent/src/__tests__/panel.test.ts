@@ -1,0 +1,93 @@
+/**
+ * panel.ts 单元测试
+ *
+ * 覆盖:状态签名与篡改识别、面板与作者内容往返不变、勾选解析与渲染一致、只读试运行的面板形态。
+ */
+
+import { describe, expect, it } from "vitest";
+import { decodeState, encodeState, extractPanel, parseTicks, readState, renderPanel, replacePanel } from "../panel.js";
+import { sampleState } from "./fixtures.js";
+
+const KEY = "test-key";
+
+describe("状态签名", () => {
+	it("签名正确时解码出原状态", () => {
+		const state = sampleState();
+		expect(decodeState(encodeState(state, KEY), KEY)).toEqual(state);
+	});
+
+	it("组员改了标记内容时校验失败", () => {
+		const token = encodeState(sampleState(), KEY);
+		const [, signature] = token.split(".");
+		const forged = Buffer.from(
+			JSON.stringify(sampleState({ status: "queued", approved: { userId: 1, at: "x", sha: "sha1", eventUuid: "u" } })),
+		).toString("base64url");
+		expect(decodeState(`${forged}.${signature}`, KEY)).toBeUndefined();
+	});
+
+	it("密钥不同时校验失败", () => {
+		expect(decodeState(encodeState(sampleState(), KEY), "other")).toBeUndefined();
+	});
+});
+
+describe("面板与作者内容", () => {
+	const author = "## 发布范围\n\n发布 knowledge 即可\n\n[工单 588](https://example.com/g/wo/-/work_items/588)";
+
+	it("插入面板后能原样拆回作者内容", () => {
+		const panel = renderPanel(sampleState(), { authorName: "作者", executeEnabled: true }, KEY);
+		const description = replacePanel(author, panel);
+		expect(description.startsWith(panel)).toBe(true);
+		expect(extractPanel(description).rest).toBe(author);
+	});
+
+	it("替换面板不改动作者内容", () => {
+		const first = replacePanel(author, renderPanel(sampleState(), { authorName: "甲", executeEnabled: true }, KEY));
+		const second = replacePanel(
+			first,
+			renderPanel(
+				sampleState({ status: "pending_approval", sequence: 2 }),
+				{ authorName: "甲", executeEnabled: true },
+				KEY,
+			),
+		);
+		expect(extractPanel(second).rest).toBe(author);
+		expect(readState(second, KEY)?.status).toBe("pending_approval");
+	});
+
+	it("空描述时只有面板", () => {
+		const panel = renderPanel(sampleState(), { authorName: "甲", executeEnabled: true }, KEY);
+		expect(replacePanel("", panel)).toBe(panel);
+	});
+});
+
+describe("勾选框", () => {
+	it("渲染结果解析出的勾选与状态一致", () => {
+		const description = renderPanel(
+			sampleState({ confirmed: { userId: 2, at: "x", sha: "sha1" }, status: "pending_approval" }),
+			{ authorName: "甲", executeEnabled: true },
+			KEY,
+		);
+		const ticks = parseTicks(description);
+		expect(ticks?.jobs.get("deploy-submit-a")).toBe(true);
+		expect(ticks?.jobs.get("deploy-submit-b")).toBe(false);
+		expect(ticks?.confirm).toBe(true);
+		expect(ticks?.approve).toBe(false);
+		expect(ticks?.reject).toBe(false);
+	});
+
+	it("改了可见文字也能按行尾键识别", () => {
+		const description = renderPanel(sampleState(), { authorName: "甲", executeEnabled: true }, KEY).replace(
+			"- [ ] ✅ 确认上线(MR 作者)",
+			"- [x] 随便改的文字",
+		);
+		expect(parseTicks(description)?.confirm).toBe(true);
+	});
+
+	it("只读试运行时没有操作勾选框", () => {
+		const description = renderPanel(sampleState(), { authorName: "甲", executeEnabled: false }, KEY);
+		const ticks = parseTicks(description);
+		expect(ticks?.confirm).toBeUndefined();
+		expect(ticks?.approve).toBeUndefined();
+		expect(description).toContain("只读试运行");
+	});
+});
