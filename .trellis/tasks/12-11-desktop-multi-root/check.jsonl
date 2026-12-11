@@ -1,0 +1,3 @@
+{"file": ".trellis/spec/flower-desktop/frontend/index.md", "reason": "Pre-Development Checklist：preload 与 handle 两侧、hidden 与 display、表单隐式提交、测试替身"}
+{"file": ".trellis/spec/flower-desktop/frontend/workbench-contracts.md", "reason": "权限裁决与审批卡、工作区编辑与命令工具的搜索核心、右栏文件页与 Git 页的仓库参数、工作区路径的 locate 校验"}
+{"file": ".trellis/spec/flower-desktop/frontend/windows-verification.md", "reason": "私有桌面运行、收尾与超时、证据前缀、WSL 夹具与既有漂移基线"}
