@@ -85,19 +85,22 @@ export function decide(state: PanelState | undefined, event: PanelEvent, context
 
 	const isAuthor = event.actorId === event.authorId;
 	const isApprover = context.approvers.includes(event.actorId);
+	// 审批人对上线负责,可以替作者调整 job 和确认;批准仍只有审批人能做
+	const canPrepare = isAuthor || isApprover;
+	const who = isAuthor ? "作者" : "审批人";
 	let next: PanelState = { ...state, jobs: { ...state.jobs }, sequence: state.sequence + 1 };
 
 	if (jobChanges.length > 0) {
-		if (!isAuthor) return reject(state, event, "只有 MR 作者可以调整 job");
+		if (!canPrepare) return reject(state, event, "只有 MR 作者或审批人可以调整 job");
 		if (next.status !== "pending_confirm" && next.status !== "pending_approval") {
 			return reject(state, event, "当前状态下 job 选择已锁定");
 		}
 		next.jobs.selected = next.jobs.all.filter((job) => ticks.jobs.get(job) ?? state.jobs.selected.includes(job));
-		next.result = resultLine(event.now, "✏️", "作者调整了 job");
+		next.result = resultLine(event.now, "✏️", `${who}调整了 job`);
 		if (next.status === "pending_approval") {
 			// 审批人看到的必须是最终选择,确认后再改 job 要重新确认
 			next = { ...next, status: "pending_confirm", confirmed: undefined };
-			next.result = resultLine(event.now, "✏️", "作者调整了 job,请重新确认");
+			next.result = resultLine(event.now, "✏️", `${who}调整了 job,请重新确认`);
 		}
 	}
 
@@ -106,7 +109,7 @@ export function decide(state: PanelState | undefined, event: PanelEvent, context
 
 	switch (action.key) {
 		case "confirm":
-			if (!isAuthor) return reject(state, event, "只有 MR 作者可以确认上线");
+			if (!canPrepare) return reject(state, event, "只有 MR 作者或审批人可以确认上线");
 			if (action.checked) {
 				if (next.status === "blocked") return reject(state, event, "上线前检查未通过,不能确认");
 				if (next.status !== "pending_confirm") return reject(state, event, "当前状态不能确认");
@@ -115,13 +118,14 @@ export function decide(state: PanelState | undefined, event: PanelEvent, context
 					...next,
 					status: "pending_approval",
 					confirmed: { userId: event.actorId, at: event.now, sha: event.headSha },
-					result: resultLine(event.now, "✅", "作者已确认,等待审批"),
+					result: resultLine(event.now, "✅", `${who}已确认,等待审批`),
 				};
-				return { kind: "update", state: next, notify: "approval" };
+				// 审批人自己确认时不必再在群里 @ 审批人
+				return isApprover ? { kind: "update", state: next } : { kind: "update", state: next, notify: "approval" };
 			}
 			if (next.status !== "pending_approval") return reject(state, event, "当前状态不能撤回确认");
 			next = { ...next, status: "pending_confirm", confirmed: undefined };
-			next.result = resultLine(event.now, "↩️", "作者撤回了确认");
+			next.result = resultLine(event.now, "↩️", `${who}撤回了确认`);
 			return { kind: "update", state: next };
 
 		case "approve":

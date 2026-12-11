@@ -147,7 +147,8 @@ decide(state: PanelState | undefined, event: PanelEvent, context: DecideContext)
 
 | 条件 | 结果 |
 |------|------|
-| 非作者确认或改 job | 复位,结果行写原因 |
+| 既不是作者也不是审批人的确认或改 job | 复位,结果行写原因 |
+| 审批人替作者确认 | `pending_approval`,`confirmed.userId` 记审批人,不发 `approval` 通知 |
 | 非审批人批准 / 驳回 | 复位,结果行写原因 |
 | 一次事件改了多项操作 | 整体拒绝 |
 | 确认后改 job | 回到 `pending_confirm` |
@@ -158,14 +159,14 @@ decide(state: PanelState | undefined, event: PanelEvent, context: DecideContext)
 ### 5. Scenarios and Examples
 
 - Normal:作者勾 confirm → `pending_approval` 并 @审批人;审批人勾 approve → `queued`,记录 `approved.sha = mr.sha`。
-- Base/boundary:作者与审批人是同一人时,两步都允许。
+- Base/boundary:作者与审批人是同一人时,两步都允许;审批人可以替作者调整 job 和确认,批准仍只认审批人。
 - Incorrect use:读取描述里的 `approved` 字段就入队上线。
 - Correct handling:只有真实批准事件产生 `enqueueRelease`;恢复时只信签名有效的标记。
 
 ### 6. Tests Required
 
 - `__tests__/panel.test.ts`:伪造标记解码为 undefined;作者内容往返不变;只读试运行无操作勾选框。
-- `__tests__/transition.test.ts`:非作者 / 非审批人被拒、多项操作拒绝、确认后改 job 回退、HEAD 变化不批准。
+- `__tests__/transition.test.ts`:既不是作者也不是审批人的确认和改 job 被拒、审批人替作者确认且 `notify` 为空、审批人可改 job、非审批人批准被拒、多项操作拒绝、确认后改 job 回退、HEAD 变化不批准。
 - `__tests__/orchestrator.test.ts`:用错误密钥伪造 `queued` 后 `merges` 为空;通知期间作者补充的描述被保留。
 
 ---

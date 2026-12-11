@@ -756,7 +756,7 @@ describe("编排", () => {
 			expect(preDeploy).toContain(`!2 分析检查:⚠️ ${ddl.text}`);
 			expect(preDeploy).toContain("!3 风险:缺列会影响普通聊天");
 			expect(preDeploy).toContain("### !2 MR 2");
-			expect(preDeploy).toContain("找不到时调用 release_defer");
+			expect(preDeploy).toContain("两者都确认不了时调用 release_defer");
 		});
 
 		it("整批失败:成员都标失败,只发一条失败通知、只复盘一次,后续 job 不再点击", async () => {

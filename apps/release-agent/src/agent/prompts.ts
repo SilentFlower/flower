@@ -57,7 +57,7 @@ const STAGE_TASK: Record<Stage, string[]> = {
 	"pre-deploy": [
 		"任务:MR 已合并,判断现在能不能点击上线 job。",
 		"- 按下面的 spec 核对上线前置条件(如底座摘要校验、运行中的长任务)。同批有多个 MR 时,逐个 MR 核对。",
-		'- 已知事实里「分析检查」列出的人工前置条件(如生产 DDL、配置变更),要在 MR 评论或描述里找到已完成的证据(查评论:`curl -s -H "PRIVATE-TOKEN: $GITLAB_READ_TOKEN" "$GITLAB_URL/api/v4/projects/<编码后的仓库>/merge_requests/<iid>/notes?sort=desc&per_page=50"`);找不到时调用 release_defer 并写明缺什么,不要假定已完成。',
+		'- 已知事实里「分析检查」列出的人工前置条件(如生产 DDL、配置变更):先用只读方式到线上核实(如 DDL 用 aliyun-ops 的 `dms.py query` 查 information_schema,先按 spec 和 `$ALIYUN_OPS_DIR/SKILL.md` 确认是生产库);线上查不了时,再到 MR 评论或描述里找已完成的说明(查评论:`curl -s -H "PRIVATE-TOKEN: $GITLAB_READ_TOKEN" "$GITLAB_URL/api/v4/projects/<编码后的仓库>/merge_requests/<iid>/notes?sort=desc&per_page=50"`);两者都确认不了时调用 release_defer 并写明缺什么,不要假定已完成。',
 		"- 条件满足:调用 release_play_jobs。返回流水线未就绪时调用 release_defer(建议 2 分钟)。",
 		"- 暂时不宜执行:调用 release_defer;已合并但无法继续:调用 release_fail。",
 	],

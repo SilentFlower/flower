@@ -45,7 +45,7 @@ describe("作者确认", () => {
 		expect(decision.notify).toBe("approval");
 	});
 
-	it("非作者勾选确认被拒绝,状态不变", () => {
+	it("非作者、非审批人勾选确认被拒绝,状态不变", () => {
 		const state = sampleState();
 		const decision = decide(
 			state,
@@ -55,7 +55,22 @@ describe("作者确认", () => {
 		expect(decision.kind).toBe("update");
 		if (decision.kind !== "update") return;
 		expect(decision.state.status).toBe("pending_confirm");
-		expect(decision.state.result).toContain("只有 MR 作者可以确认上线");
+		expect(decision.state.result).toContain("只有 MR 作者或审批人可以确认上线");
+		expect(decision.notify).toBeUndefined();
+	});
+
+	it("审批人可以替作者确认,不再在群里 @ 自己", () => {
+		const state = sampleState();
+		const decision = decide(
+			state,
+			event({ actorId: APPROVER, changedDescription: tick(render(state), "confirm", true) }),
+			context,
+		);
+		expect(decision.kind).toBe("update");
+		if (decision.kind !== "update") return;
+		expect(decision.state.status).toBe("pending_approval");
+		expect(decision.state.confirmed?.userId).toBe(APPROVER);
+		expect(decision.state.result).toContain("审批人已确认");
 		expect(decision.notify).toBeUndefined();
 	});
 
@@ -79,14 +94,26 @@ describe("作者确认", () => {
 		expect(decision.state.jobs.selected).toEqual(["deploy-submit-a", "deploy-submit-b"]);
 	});
 
-	it("非作者改 job 被拒绝", () => {
+	it("非作者、非审批人改 job 被拒绝", () => {
+		const state = sampleState();
+		const decision = decide(
+			state,
+			event({ actorId: OTHER, changedDescription: tick(render(state), "job:deploy-submit-b", true) }),
+			context,
+		);
+		expect(decision.kind === "update" && decision.state.jobs.selected).toEqual(["deploy-submit-a"]);
+		expect(decision.kind === "update" && decision.state.result).toContain("只有 MR 作者或审批人可以调整 job");
+	});
+
+	it("审批人可以调整 job", () => {
 		const state = sampleState();
 		const decision = decide(
 			state,
 			event({ actorId: APPROVER, changedDescription: tick(render(state), "job:deploy-submit-b", true) }),
 			context,
 		);
-		expect(decision.kind === "update" && decision.state.jobs.selected).toEqual(["deploy-submit-a"]);
+		expect(decision.kind === "update" && decision.state.jobs.selected).toEqual(["deploy-submit-a", "deploy-submit-b"]);
+		expect(decision.kind === "update" && decision.state.result).toContain("审批人调整了 job");
 	});
 });
 
