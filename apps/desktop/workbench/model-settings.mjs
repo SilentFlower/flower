@@ -1,4 +1,5 @@
 import { getBuiltinModels, getBuiltinProviders } from "@earendil-works/pi-ai/providers/all";
+import { modelApiNames } from "./ui/model-apis.mjs";
 
 const loopback = /^(?:localhost|127(?:\.\d{1,3}){3}|\[::1\])$/;
 const modelAliases = new Map([
@@ -26,7 +27,9 @@ const officialProviders = [
 	"ant-ling",
 ];
 const currencies = new Set(["USD", "CNY"]);
-let catalogWindows;
+/** 服务商可选的接口，首项为缺省值（旧服务没有该字段）。 */
+export const modelApis = Object.keys(modelApiNames);
+let catalogLimits;
 let catalogPrices;
 
 /** 解析明确已知的兼容模型别名。@param {string} id 网关模型 ID @returns {string} pi 目录 ID */
@@ -44,23 +47,66 @@ export function parseContextWindow(value) {
 	return size;
 }
 
-/** 从本地 pi 目录和手动配置解析有效窗口。@param {string} id 模型 ID @param {number} override 手动窗口 @returns {object} 窗口大小及来源 */
-export function describeContextWindow(id, override) {
-	if (override !== undefined) return { limit: override, source: "custom" };
-	if (!catalogWindows) {
-		catalogWindows = new Map();
+/** 校验用户声明的输出上限。@param value 模型设置中的上限 @returns {number|undefined} 清空时采用自动识别 */
+export function parseMaxTokens(value) {
+	if (value === undefined || value === "") return undefined;
+	const size = typeof value === "string" && /^\d+$/.test(value) ? Number(value) : value;
+	if (!Number.isSafeInteger(size) || size < 256 || size > 1_000_000) {
+		throw new Error("输出上限须为 256 到 1000000 之间的整数。");
+	}
+	return size;
+}
+
+/** 按模型 ID 汇总 pi 目录中的上下文窗口或输出上限。@param {"contextWindow"|"maxTokens"} field 字段 @returns {Map} 模型 ID（含「服务商/ID」写法）到大小 */
+function catalogLimit(field) {
+	if (!catalogLimits) {
+		catalogLimits = { contextWindow: new Map(), maxTokens: new Map() };
+		const floors = { contextWindow: 1024, maxTokens: 256 };
 		for (const provider of getBuiltinProviders()) {
 			for (const model of getBuiltinModels(provider)) {
-				const size = model.contextWindow;
-				if (!Number.isSafeInteger(size) || size < 1024) continue;
-				catalogWindows.set(`${provider}/${model.id}`, size);
-				// 同一未限定 ID 存在不同窗口时，采用目录中保守的值。
-				catalogWindows.set(model.id, Math.min(catalogWindows.get(model.id) ?? size, size));
+				for (const [key, limits] of Object.entries(catalogLimits)) {
+					const size = model[key];
+					if (!Number.isSafeInteger(size) || size < floors[key]) continue;
+					limits.set(`${provider}/${model.id}`, size);
+					// 同一未限定 ID 在各服务商标值不同时（转售渠道常更低），采用目录中保守的值。
+					limits.set(model.id, Math.min(limits.get(model.id) ?? size, size));
+				}
 			}
 		}
 	}
-	const recorded = catalogWindows.get(catalogModelId(id));
+	return catalogLimits[field];
+}
+
+/** 从本地 pi 目录和手动配置解析有效窗口。@param {string} id 模型 ID @param {number} override 手动窗口 @returns {object} 窗口大小及来源 */
+export function describeContextWindow(id, override) {
+	if (override !== undefined) return { limit: override, source: "custom" };
+	const recorded = catalogLimit("contextWindow").get(catalogModelId(id));
 	return recorded === undefined ? { limit: 32768, source: "fallback" } : { limit: recorded, source: "catalog" };
+}
+
+/** 从本地 pi 目录和手动配置解析每次请求的输出上限。@param {string} id 模型 ID @param {number} [override] 手动上限 @returns {object} 上限及来源，目录不认识时为 4096 */
+export function describeMaxTokens(id, override) {
+	if (override !== undefined) return { limit: override, source: "custom" };
+	const recorded = catalogLimit("maxTokens").get(catalogModelId(id));
+	return recorded === undefined ? { limit: 4096, source: "fallback" } : { limit: recorded, source: "catalog" };
+}
+
+/** 解析服务商的接口。@param value 已保存或表单中的接口 @returns {string} 缺省为 Chat Completions */
+export function parseModelApi(value) {
+	if (value === undefined || value === null || value === "") return modelApis[0];
+	if (!modelApis.includes(value)) throw new Error("接口类型无效。");
+	return value;
+}
+
+/** 换算传给 pi 的服务地址：各 SDK 自行拼接的路径不同，用户按各自习惯填写即可。
+ * @param {string} api 接口
+ * @param {string} baseUrl 用户填写并已规范化的地址
+ * @returns {string} Anthropic 去掉末尾 /v1（SDK 自拼 /v1/messages），Gemini 缺版本段时补 /v1beta，其他原样
+ */
+export function sdkBaseUrl(api, baseUrl) {
+	if (api === "anthropic-messages") return baseUrl.replace(/\/v1$/, "");
+	if (api === "google-generative-ai" && !/\/v1(?:beta|alpha)?$/.test(baseUrl)) return `${baseUrl}/v1beta`;
+	return baseUrl;
 }
 
 /** 校验用户手动填写的单价（每百万 tokens）。
@@ -149,7 +195,7 @@ export function currentPrice(config) {
 	return describePrice(config.baseUrl, config.modelId, entry?.price);
 }
 
-/** 校验并规范化用户输入的 OpenAI 兼容服务地址。
+/** 校验并规范化用户输入的模型服务地址。
  * @param value 基础地址，包含服务要求的路径
  * @returns 去掉尾斜杠的地址
  */
@@ -186,17 +232,20 @@ export function parseModelId(value) {
  */
 export function describeModel(config) {
 	if (!config?.modelId || config.keyUnavailable) return undefined;
-	const contextWindow = config.models?.find(({ id }) => id === config.modelId)?.contextWindow;
+	const entry = config.models?.find(({ id }) => id === config.modelId);
+	const api = parseModelApi(config.api);
 	// pi 按这里的单价计算每次调用的费用，币种随单价来源，由 Main 记账时另行记录。
 	const price = currentPrice(config);
 	return {
 		id: config.modelId,
 		name: config.modelId,
-		api: "openai-completions",
-		provider: "flower-local",
-		baseUrl: config.baseUrl,
-		contextWindow: describeContextWindow(config.modelId, contextWindow).limit,
-		maxTokens: 4096,
+		api,
+		// pi 只在服务商、接口与模型都相同时回放思考签名；换服务后旧签名对新服务无效，非 Chat Completions 按服务区分。
+		// Chat Completions 沿用原名，已有会话的历史仍按同一模型续接。
+		provider: api === modelApis[0] ? "flower-local" : `flower-${config.id}`,
+		baseUrl: sdkBaseUrl(api, config.baseUrl),
+		contextWindow: describeContextWindow(config.modelId, entry?.contextWindow).limit,
+		maxTokens: describeMaxTokens(config.modelId, entry?.maxTokens).limit,
 		reasoning: false,
 		input: ["text"],
 		cost: price

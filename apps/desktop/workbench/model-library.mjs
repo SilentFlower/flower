@@ -2,14 +2,19 @@ import { randomUUID } from "node:crypto";
 import { getSupportedThinkingLevels } from "@earendil-works/pi-ai/models";
 import { anthropicProvider } from "@earendil-works/pi-ai/providers/anthropic";
 import { deepseekProvider } from "@earendil-works/pi-ai/providers/deepseek";
+import { googleProvider } from "@earendil-works/pi-ai/providers/google";
 import { openaiProvider } from "@earendil-works/pi-ai/providers/openai";
 import {
 	catalogModelId,
 	describeContextWindow,
+	describeMaxTokens,
 	describeModel,
 	describePrice,
+	modelApis,
 	normalizeBaseUrl,
 	parseContextWindow,
+	parseMaxTokens,
+	parseModelApi,
 	parseModelId,
 	parsePrice,
 } from "./model-settings.mjs";
@@ -33,6 +38,29 @@ const sdkModels = new Map(
 			},
 		]),
 );
+// 非 Chat Completions 接口按同接口官方服务商的目录条目识别：Anthropic、Gemini、OpenAI 各自只收本接口的模型。
+const nativeModels = new Map(
+	[anthropicProvider, googleProvider, openaiProvider].map((provider) => {
+		const models = provider().getModels();
+		return [models[0].api, new Map(models.map((model) => [model.id, model]))];
+	}),
+);
+// pi 目录标为可关闭思考、但 Gemini 不接受 thinkingBudget: 0 的模型。
+const geminiAlwaysThinks = new Set(["gemini-2.5-pro"]);
+
+/** 查找服务所用接口下的官方目录条目。@param {object} service 服务 @param {string} id 模型 ID @returns {object|undefined} pi 模型 */
+function nativeModel(service, id) {
+	const api = parseModelApi(service?.api);
+	return api === modelApis[0] ? undefined : nativeModels.get(api)?.get(catalogModelId(id));
+}
+
+/** 原生模型可发送的档位。@param {object} service 服务 @param {object} native pi 模型 @returns {string[]} 档位 */
+function nativeLevels(service, native) {
+	const supported = getSupportedThinkingLevels(native);
+	return parseModelApi(service.api) === "google-generative-ai" && geminiAlwaysThinks.has(native.id)
+		? supported.filter((level) => level !== "off")
+		: supported;
+}
 
 function deepSeekDirect(service, model) {
 	if (!service || model?.provider !== "deepseek") return false;
@@ -60,6 +88,7 @@ function modelRecord(input) {
 			: undefined;
 	if (mode === "standard" && !allowed?.length) throw new Error("请至少选择一个服务支持的推理档位。");
 	const contextWindow = parseContextWindow(input.contextWindow);
+	const maxTokens = parseMaxTokens(input.maxTokens);
 	const price = parsePrice(input.price);
 	return {
 		id,
@@ -67,6 +96,7 @@ function modelRecord(input) {
 		levels: allowed,
 		effort: levels.includes(input.effort) ? input.effort : "default",
 		...(contextWindow === undefined ? {} : { contextWindow }),
+		...(maxTokens === undefined ? {} : { maxTokens }),
 		...(price === undefined ? {} : { price }),
 	};
 }
@@ -100,6 +130,7 @@ function restoreService(input, safeStorage) {
 		id: input.id ?? randomUUID(),
 		name: serviceName(input.name, baseUrl),
 		baseUrl,
+		api: parseModelApi(input.api),
 		modelId,
 		models,
 		encryptedKey: input.encryptedKey,
@@ -138,7 +169,10 @@ export function writeModelLibrary(path, library) {
 	return writeJson(path, {
 		version: 2,
 		activeId: library.activeId,
-		services: library.services.map(({ apiKey, keyUnavailable, ...service }) => service),
+		// 接口为缺省的 Chat Completions 时不写，旧版本读取新文件不受影响。
+		services: library.services.map(({ apiKey, keyUnavailable, api, ...service }) =>
+			api === modelApis[0] ? service : { ...service, api },
+		),
 	});
 }
 
@@ -177,10 +211,18 @@ function offMethod(model, fallback) {
 }
 
 function recommendation(service, id, catalog) {
-	const model = sdkModels.get(catalogModelId(id));
-	const format = deepSeekDirect(service, model) ? "deepseek" : "openai";
 	const saved = service?.keyUnavailable ? undefined : service?.verifiedEffort?.models;
 	const declared = catalog ? catalog.get(id) : saved?.find(([modelId]) => modelId === id)?.[1];
+	if (parseModelApi(service?.api) !== modelApis[0]) {
+		// 只有 Responses 的模型列表可能带档位声明；DeepSeek 的 thinking.type 是 Chat Completions 专用字段。
+		// 先于按地址判断 DeepSeek 直连：表单里尚未保存的新服务没有地址。
+		if (declared) return { source: "service", off: "none", levels: declared };
+		const native = nativeModel(service, id);
+		if (!native?.reasoning) return { source: "default", levels: [] };
+		return { source: "builtin", native, levels: nativeLevels(service, native) };
+	}
+	const model = sdkModels.get(catalogModelId(id));
+	const format = deepSeekDirect(service, model) ? "deepseek" : "openai";
 	if (declared) {
 		// DeepSeek 的目录只列思考开启时的 effort。关闭通过单独的 thinking.type 发送。
 		const addOff =
@@ -201,6 +243,7 @@ export function describeEffortPreset(service, value, catalog) {
 function capability(service, model, catalog) {
 	if (model?.mode === "none") return {};
 	if (model?.mode === "standard") {
+		if (parseModelApi(service?.api) !== modelApis[0]) return { off: "none", levels: model.levels };
 		const native = sdkModels.get(catalogModelId(model.id));
 		return {
 			format: deepSeekDirect(service, native) ? "deepseek" : "openai",
@@ -223,7 +266,7 @@ function selection(service, catalog) {
 /** 生成可发送给渲染器的设置摘要。@param {object} service 主进程服务 @param {Map} catalog 服务声明 @returns {object|undefined} 去除凭据的摘要 */
 export function publicService(service, catalog) {
 	if (!service) return;
-	const { id, name, baseUrl, modelId, models, encryptedKey, keyUnavailable } = service;
+	const { id, name, baseUrl, api, modelId, models, encryptedKey, keyUnavailable } = service;
 	const { available, effort } = selection(service, catalog);
 	const context = modelId
 		? describeContextWindow(modelId, models.find((entry) => entry.id === modelId)?.contextWindow)
@@ -232,11 +275,13 @@ export function publicService(service, catalog) {
 		id,
 		name,
 		baseUrl,
+		api: parseModelApi(api),
 		modelId,
-		// context 与 pricing 只用于展示，不写入 model.json。
+		// context、output 与 pricing 只用于展示，不写入 model.json。
 		models: models.map((entry) => ({
 			...entry,
 			context: describeContextWindow(entry.id, entry.contextWindow),
+			output: describeMaxTokens(entry.id, entry.maxTokens),
 			pricing: describePrice(baseUrl, entry.id, entry.price),
 		})),
 		hasKey: Boolean(encryptedKey),
@@ -255,12 +300,15 @@ export function updateService(library, input, safeStorage) {
 	const baseUrl = normalizeBaseUrl(input.baseUrl);
 	const modelId = input.modelId ? parseModelId(input.modelId) : "";
 	if (modelId === undefined) throw new Error("请输入有效的模型名。");
+	const api = parseModelApi(input.api === undefined ? previous?.api : input.api);
 	const sameAddress = previous?.baseUrl === baseUrl;
 	const newKey = keyValue(input.apiKey);
 	const keepKey = sameAddress && !newKey && input.clearKey !== true;
 	const encryptedKey = keepKey ? previous.encryptedKey : undefined;
+	// 服务声明的档位来自原接口的模型列表，换接口与换凭据一样需要重新读取。
+	const keepDeclared = keepKey && parseModelApi(previous.api) === api;
 	let prior = sameAddress ? previous.models : [];
-	if (sameAddress && !keepKey && previous.verifiedEffort) {
+	if (sameAddress && !keepDeclared && previous.verifiedEffort) {
 		// 自动档位由原凭据验证。手动声明继续使用用户自己的设置。
 		const verifiedIds = new Set(previous.verifiedEffort.models.map(([id]) => id));
 		prior = prior.map((entry) =>
@@ -278,12 +326,13 @@ export function updateService(library, input, safeStorage) {
 		id: previous?.id ?? randomUUID(),
 		name: serviceName(input.name ?? previous?.name, baseUrl),
 		baseUrl,
+		api,
 		modelId: input.keepSelectedModel === true && current ? previous.modelId : modelId,
 		models,
 		encryptedKey,
 		apiKey: keepKey ? previous.apiKey : undefined,
 		keyUnavailable: keepKey ? previous.keyUnavailable : undefined,
-		verifiedEffort: keepKey ? previous.verifiedEffort : undefined,
+		verifiedEffort: keepDeclared ? previous.verifiedEffort : undefined,
 	};
 	if (newKey && input.clearKey !== true) {
 		if (!supportsEncryption(safeStorage)) throw new Error("系统凭据保护不可用。可留空，用无 Key 的服务。");
@@ -384,13 +433,30 @@ export function setModelEffort(library, effort, catalog) {
 export function runtimeSelection(service, catalog) {
 	const model = describeModel(service);
 	if (!model) return {};
+	const { available, format, off, effort, native } = selection(service, catalog);
+	const entry = native ?? nativeModel(service, model.id);
 	// 未收录的兼容网关由服务端协商图片输入；已知纯文本模型在发送前提示。
-	model.input = inputKinds.get(catalogModelId(model.id)) ?? ["text", "image"];
-	const { available, format, off, effort } = selection(service, catalog);
+	model.input = entry?.input ?? inputKinds.get(catalogModelId(model.id)) ?? ["text", "image"];
+	if (entry) {
+		// 原生条目的请求兼容项（如 Claude 的自适应思考）随模型带上；服务端备用模型会另发 beta 字段，网关多半不支持。
+		const { allowedFallbackModels, ...compat } = entry.compat ?? {};
+		model.compat = compat;
+		if (entry.promptCache) model.promptCache = entry.promptCache;
+	}
 	if (!available.length) return { model };
 	const thinkingLevelMap = Object.fromEntries(
 		levels.map((level) => [level, available.includes(level) && level !== "off" ? level : null]),
 	);
+	if (model.api !== modelApis[0]) {
+		// 推荐档位沿用目录映射（如 gpt-5.2 关闭为 none）；手动与服务声明的档位按所选生成。
+		// off 为 null 表示不能关闭：网关据此在标题、摘要等不带档位的请求里改用最低档。
+		const map = native ? { ...native.thinkingLevelMap } : { ...thinkingLevelMap, off: off === "none" ? "none" : null };
+		if (!available.includes("off")) map.off = null;
+		return {
+			model: { ...model, reasoning: true, thinkingLevelMap: map },
+			reasoning: effort === "off" ? undefined : effort,
+		};
+	}
 	let thinkingFormat = format;
 	if (effort === "off") {
 		// pi 在未指定档位时按 thinkingLevelMap.off 关闭：DeepSeek 格式下键缺省即发 thinking.type=disabled，
@@ -405,7 +471,7 @@ export function runtimeSelection(service, catalog) {
 			...model,
 			reasoning: true,
 			thinkingLevelMap,
-			compat: { thinkingFormat, supportsReasoningEffort: true },
+			compat: { ...model.compat, thinkingFormat, supportsReasoningEffort: true },
 		},
 		reasoning: effort === "off" ? undefined : effort,
 	};

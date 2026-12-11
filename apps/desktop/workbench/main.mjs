@@ -69,7 +69,7 @@ import {
 	updateService,
 	writeModelLibrary,
 } from "./model-library.mjs";
-import { currentPrice } from "./model-settings.mjs";
+import { currentPrice, parseModelApi } from "./model-settings.mjs";
 import { createNativePanelHost } from "./native-panels.mjs";
 import { normalizeProxy, proxyConfig, readProxySetting } from "./network-settings.mjs";
 import { detectEditors, editorLaunch, launchEditor, runnable, runsOnOpen } from "./open-with.mjs";
@@ -363,7 +363,12 @@ export function launchWorkbench() {
 
 	function catalogFor(service) {
 		const saved = modelCatalogs.get(service?.id);
-		if (saved?.baseUrl === service?.baseUrl && saved?.encryptedKey === service?.encryptedKey) return saved?.levels;
+		if (
+			saved?.baseUrl === service?.baseUrl &&
+			saved?.encryptedKey === service?.encryptedKey &&
+			saved?.api === service?.api
+		)
+			return saved?.levels;
 	}
 
 	function send(message) {
@@ -1697,7 +1702,12 @@ export function launchWorkbench() {
 					library = next;
 				}
 				if (levels.size) {
-					modelCatalogs.set(configured.id, { baseUrl: configured.baseUrl, encryptedKey: configured.encryptedKey, levels });
+					modelCatalogs.set(configured.id, {
+						baseUrl: configured.baseUrl,
+						encryptedKey: configured.encryptedKey,
+						api: configured.api,
+						levels,
+					});
 				} else {
 					modelCatalogs.delete(configured.id);
 				}
@@ -1709,9 +1719,13 @@ export function launchWorkbench() {
 			return ids;
 		});
 	});
-	handle("model-effort-preset", (id, value) => {
+	handle("model-effort-preset", (id, value, api) => {
 		const configured = id ? findService(library, id) : undefined;
-		return describeEffortPreset(configured, value, catalogFor(configured));
+		// 表单里改了接口但还没保存时，按表单的接口推荐；原接口读到的服务声明不再适用。
+		if (api === undefined || parseModelApi(api) === parseModelApi(configured?.api)) {
+			return describeEffortPreset(configured, value, catalogFor(configured));
+		}
+		return describeEffortPreset({ ...configured, api: parseModelApi(api), verifiedEffort: undefined }, value, new Map());
 	});
 	handle("choose-model", (value, revision) =>
 		serializeTaskChange(() => {

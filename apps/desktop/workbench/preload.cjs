@@ -9,7 +9,7 @@ contextBridge.exposeInMainWorld("flower", {
 	setPanelExpansion: (width) => invoke("panel-expansion", width),
 	saveModel: (input) => invoke("save-model", input),
 	listModels: (service, revision) => invoke("list-models", service, revision),
-	modelEffortPreset: (service, model) => invoke("model-effort-preset", service, model),
+	modelEffortPreset: (service, model, api) => invoke("model-effort-preset", service, model, api),
 	chooseModel: (id, revision) => invoke("choose-model", id, revision),
 	chooseModelService: (id, revision) => invoke("choose-model-service", id, revision),
 	setModelEffort: (effort, revision) => invoke("set-model-effort", effort, revision),

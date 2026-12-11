@@ -9,6 +9,7 @@ const texts = {
 	network: "无法连接模型服务，请检查网络或代理设置。",
 	timeout: "请求超时：模型服务连续 120 秒没有返回数据。",
 	rejected: "模型服务拒绝了请求，请检查模型名与服务设置。",
+	"output-limit": "输出上限超出模型服务允许的范围，请在模型设置里调小「输出上限」。",
 	unknown: "模型请求未完成，请重试。",
 };
 // 服务以 408 明确回复超时，与本机空闲计时的文案区分。
@@ -26,6 +27,8 @@ export const retryPolicy = Object.freeze({
 const retryableStatuses = new Set([500, 502, 503, 504, 529]);
 const quotaPattern = /insufficient_quota|quota|billing|余额|欠费/i;
 const overloadPattern = /overloaded|server_busy/i;
+// 各接口的输出上限字段：max_tokens、max_completion_tokens、max_output_tokens 与 Gemini 的 maxOutputTokens。
+const outputLimitPattern = /max_(?:completion_|output_)?tokens|maxOutputTokens/i;
 // 2xx 之后响应体中断：Node fetch 为 terminated，pi 在缺少结束标记时报 Stream ended without finish_reason。
 const interruptedPattern = /Stream ended without finish_reason|terminated|ECONNRESET|socket hang up|net::ERR_/i;
 // 证书、TLS、代理认证与跳转被拒是确定性错误，重试也不会成功。
@@ -69,6 +72,8 @@ export function classify(probe, message = "", idleFired = false) {
 		if (status >= 500) return verdict("unavailable", retryableStatuses.has(status));
 		if (status === 401 || status === 403) return verdict("auth", false);
 		if (status === 408) return verdict("timeout", false);
+		// 输出上限按目录自动识别，经网关时实际上限可能更低，说明须指向可调的设置。
+		if (status === 400 && outputLimitPattern.test(message)) return verdict("output-limit", false);
 		return verdict("rejected", false);
 	}
 	if (status === undefined) {

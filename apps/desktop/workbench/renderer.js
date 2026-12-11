@@ -2374,7 +2374,7 @@ function syncPickerControls() {
 	// 只剩一个时停用的删除项由菜单在打开时决定，这里只按运行状态停用行内按钮。
 	for (const button of by("model-providers").querySelectorAll("button")) button.disabled = busy || settingsSaving;
 	for (const control of by("model-editor").querySelectorAll(
-		'[name="model-policy"], .model-level, #context-window, #price-currency, #price-input, #price-output, #price-cache',
+		'[name="model-policy"], .model-level, #context-window, #max-tokens, #price-currency, #price-input, #price-output, #price-cache',
 	)) {
 		control.disabled = busy || settingsSaving;
 	}
@@ -2528,7 +2528,11 @@ async function showRecommendation() {
 	}
 	const sources = { builtin: "pi 本地目录", service: "服务模型列表" };
 	try {
-		const preset = await ui.modelEffortPreset(editingSavedAddress() ? editingService.id : "", id);
+		const preset = await ui.modelEffortPreset(
+			editingSavedAddress() ? editingService.id : "",
+			id,
+			by("service-api").value,
+		);
 		if (request !== capabilityRequest) return;
 		recommendedLevels = preset.levels;
 		source.textContent = sources[preset.source] ?? "";
@@ -2544,6 +2548,36 @@ async function showRecommendation() {
 
 const priceCurrency = window.flowerSelect.mirror(by("price-currency"), "币种");
 const priceFields = ["price-input", "price-output", "price-cache"];
+const serviceApi = window.flowerSelect.mirror(by("service-api"), "接口类型");
+// 各接口的 Base URL 写法不同：Anthropic 填根地址（SDK 自拼 /v1/messages），Gemini 带 /v1beta，OpenAI 系带 /v1。
+const apiPlaceholders = {
+	"openai-completions": "http://127.0.0.1:11434/v1",
+	"openai-responses": "https://api.openai.com/v1",
+	"anthropic-messages": "https://api.anthropic.com",
+	"google-generative-ai": "https://generativelanguage.googleapis.com/v1beta",
+};
+const apiShortNames = {
+	"openai-responses": "Responses",
+	"anthropic-messages": "Anthropic",
+	"google-generative-ai": "Gemini",
+};
+// 打开表单时的接口，以及用户本次是否亲手改过它；改过后不再按地址自动切换。
+let apiInitial = "openai-completions";
+let apiTouched = false;
+
+/** 显示选定的接口，并换上对应的地址示例。@param {string} value 接口 @returns {void} */
+function showServiceApi(value) {
+	by("service-api").value = value;
+	by("base-url").placeholder = apiPlaceholders[value];
+	serviceApi();
+}
+
+/** 读取模型列表前须先保存的原因：新服务、地址或接口与已保存的不同。@returns {string} 可直接读取时为空 */
+function discoveryNote() {
+	if (!editingService) return "保存服务后可读取模型列表。";
+	if (!editingSavedAddress()) return "保存新地址后可读取模型列表。";
+	return by("service-api").value === editingService.api ? "" : "保存接口类型后可读取模型列表。";
+}
 
 /**
  * 回填手动单价，并在占位文字与说明中给出自动识别的标价。
@@ -2577,6 +2611,11 @@ function showCapability() {
 		editingSavedAddress() && editingService.models.find(({ id }) => id === by("model-id").value.trim());
 	manualLevelsInitialized = Boolean(editedRecord?.levels);
 	by("context-window").value = editedRecord?.contextWindow ?? "";
+	by("max-tokens").value = editedRecord?.maxTokens ?? "";
+	const output = editedRecord?.output;
+	by("max-tokens").placeholder =
+		output && output.source !== "custom" ? `留空自动识别（${output.limit}）` : "留空自动识别";
+	by("max-tokens-hint").textContent = "单次回复（含思考）最多输出的 tokens。服务提示超出上限时在这里调小。";
 	showPrice(editedRecord || undefined);
 	for (const policy of modelPolicies) policy.checked = policy.value === (editedRecord?.mode ?? "auto");
 	recommendedLevels = [];
@@ -2595,6 +2634,8 @@ function syncPickedModels() {
 	const batch = pickedModels.size > 1;
 	by("model-batch-note").hidden = !batch;
 	by("context-window-field").hidden = batch;
+	by("max-tokens-field").hidden = batch;
+	by("max-tokens-hint").hidden = batch;
 	by("model-price-field").hidden = batch;
 	by("model-effort-settings").hidden = batch;
 	by("model-id").required = settingsEditor === "model" && !editorFocus?.model && !batch;
@@ -2652,9 +2693,7 @@ function renderSettingsModels(ids) {
 
 function syncSettingsDiscovery() {
 	by("settings-discover").disabled =
-		!editingService ||
-		!editingSavedAddress() ||
-		Boolean(by("api-key").value || by("clear-key").checked || editingService.keyUnavailable);
+		Boolean(discoveryNote()) || Boolean(by("api-key").value || by("clear-key").checked || editingService.keyUnavailable);
 }
 
 function fillModelSettings(saved, modelId = saved?.modelId ?? "") {
@@ -2662,6 +2701,9 @@ function fillModelSettings(saved, modelId = saved?.modelId ?? "") {
 	settingsDiscovery++;
 	by("service-name").value = saved?.name ?? "";
 	by("base-url").value = saved?.baseUrl ?? "";
+	apiInitial = saved?.api ?? "openai-completions";
+	apiTouched = false;
+	showServiceApi(apiInitial);
 	by("model-id").value = modelId;
 	by("api-key").value = "";
 	by("clear-key").checked = false;
@@ -2683,11 +2725,13 @@ function fillModelSettings(saved, modelId = saved?.modelId ?? "") {
 function editorFields() {
 	return JSON.stringify([
 		by("service-name").value,
+		by("service-api").value,
 		by("base-url").value,
 		by("api-key").value,
 		by("clear-key").checked,
 		by("model-id").value,
 		by("context-window").value,
+		by("max-tokens").value,
 		by("price-currency").value,
 		...priceFields.map((field) => by(field).value),
 		selectedModelPolicy(),
@@ -2710,20 +2754,23 @@ function providerMeta(service) {
 	const address = URL.parse(service.baseUrl);
 	const host = address ? `${address.host}${address.pathname.replace(/\/$/, "")}` : service.baseUrl;
 	const key = service.keyUnavailable ? "Key 无法解密" : service.hasKey ? "Key 已保存" : "无 Key";
-	return `${host} · ${service.models.length} 个模型 · ${key}`;
+	// 缺省的 Chat Completions 不写，其他接口在开头标明。
+	const api = apiShortNames[service.api];
+	return `${api ? `${api} · ` : ""}${host} · ${service.models.length} 个模型 · ${key}`;
 }
 
 /** 模型行第二行：上下文窗口与推理档位。@param {object} model 模型摘要 @returns {string} 说明 */
 function modelMeta(model) {
 	const context =
 		model.context?.source === "fallback" ? "上下文未识别" : `上下文 ${compactTokens(model.context?.limit ?? 0)}`;
+	const output = `输出 ${compactTokens(model.output?.limit ?? 4096)}`;
 	const effort =
 		model.mode === "none"
 			? "服务默认"
 			: model.mode === "standard"
 				? `手动 · ${(model.levels ?? []).map((level) => effortNames[level]).join("、")}`
 				: "推荐";
-	return `${context} · 推理 ${effort}`;
+	return `${context} · ${output} · 推理 ${effort}`;
 }
 
 /**
@@ -3099,13 +3146,28 @@ by("model-capability").addEventListener("change", () => {
 	}
 	renderModelPolicy();
 });
-for (const id of ["base-url", "api-key", "clear-key"]) by(id).addEventListener("input", syncSettingsDiscovery);
 by("base-url").addEventListener("input", () => {
+	if (!apiTouched) {
+		const { guessModelApi } = window.flowerModelApis;
+		const guess = guessModelApi(by("base-url").value);
+		// 地址换到另一类可识别的服务时才切换；已有服务只改路径或端口不改接口，换回原地址恢复原接口。
+		showServiceApi(guess && guess !== guessModelApi(editingService?.baseUrl) ? guess : apiInitial);
+	}
 	settingsDiscovery++;
 	renderSettingsModels([]);
-	flowerUI.feedback(by("settings-discovery"), editingSavedAddress() ? "" : "保存新地址后可读取模型列表。");
+	flowerUI.feedback(by("settings-discovery"), discoveryNote());
 	showCapability();
 });
+by("service-api").addEventListener("change", () => {
+	apiTouched = true;
+	showServiceApi(by("service-api").value);
+	settingsDiscovery++;
+	renderSettingsModels([]);
+	syncSettingsDiscovery();
+	flowerUI.feedback(by("settings-discovery"), discoveryNote());
+	void showRecommendation();
+});
+for (const id of ["base-url", "api-key", "clear-key"]) by(id).addEventListener("input", syncSettingsDiscovery);
 by("settings-discover").addEventListener("click", async () => {
 	const service = editingService;
 	const revision = ++settingsDiscovery;
@@ -3158,6 +3220,7 @@ by("model-form").addEventListener("submit", async (event) => {
 			serviceId: editingService?.id ?? "",
 			revision: editingRevision,
 			name: by("service-name").value.trim() || undefined,
+			api: by("service-api").value,
 			baseUrl: by("base-url").value,
 			modelId: by("model-id").value,
 			keepSelectedModel: settingsEditor === "model" && Boolean(editorFocus?.model),
@@ -3169,6 +3232,7 @@ by("model-form").addEventListener("submit", async (event) => {
 					: {
 							mode: selectedModelPolicy(),
 							contextWindow: by("context-window").value,
+							maxTokens: by("max-tokens").value,
 							price: {
 								currency: by("price-currency").value,
 								input: by("price-input").value,

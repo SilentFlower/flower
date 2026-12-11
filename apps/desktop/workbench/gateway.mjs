@@ -1,11 +1,59 @@
 import { createAssistantMessageEventStream, isContextOverflow } from "@earendil-works/pi-ai";
-import { streamSimple } from "@earendil-works/pi-ai/api/openai-completions";
+import { getSupportedThinkingLevels } from "@earendil-works/pi-ai/models";
 import { classify, errorCode, failureText, networkCode, retryAfter, retryPolicy, waitFor } from "./model-failure.mjs";
 import { parseEffortLevels } from "./model-library.mjs";
-import { normalizeBaseUrl, parseModelId } from "./model-settings.mjs";
+import { normalizeBaseUrl, parseModelApi, parseModelId, sdkBaseUrl } from "./model-settings.mjs";
 
 // 首个实质内容事件之前的占位事件：先缓存，确认本次尝试已开始输出后再转发，失败时可无痕重试。
 const bufferable = new Set(["start", "text_start", "thinking_start", "toolcall_start"]);
+// 各接口的 pi 实现。Anthropic 与 Gemini 的 SDK 较大，首次用到时才加载，不拖慢启动。
+const adapters = {
+	"openai-completions": () => import("@earendil-works/pi-ai/api/openai-completions"),
+	"openai-responses": () => import("@earendil-works/pi-ai/api/openai-responses"),
+	"anthropic-messages": () => import("@earendil-works/pi-ai/api/anthropic-messages"),
+	"google-generative-ai": () => import("@earendil-works/pi-ai/api/google-generative-ai"),
+};
+// Anthropic 与 Gemini 的密钥头；官方地址只认这一种，遇到无效的 Bearer 会按其他凭据处理而拒绝。
+const keyHeaders = { "anthropic-messages": "x-api-key", "google-generative-ai": "x-goog-api-key" };
+const officialHosts = {
+	"anthropic-messages": "api.anthropic.com",
+	"google-generative-ai": "generativelanguage.googleapis.com",
+};
+
+/** 按接口写入鉴权头，先清掉 SDK 自带的各种鉴权头，无 Key 时不带任何鉴权。
+ * @param {Headers} headers 待发送的请求头
+ * @param {object} settings 服务设置
+ * @returns {void}
+ */
+function authorize(headers, settings) {
+	for (const name of ["authorization", "x-api-key", "x-goog-api-key"]) headers.delete(name);
+	if (!settings.apiKey) return;
+	const api = parseModelApi(settings.api);
+	const name = keyHeaders[api];
+	if (name) headers.set(name, settings.apiKey);
+	// 国内服务商的 Anthropic 兼容地址多按 Bearer（ANTHROPIC_AUTH_TOKEN）鉴权，非官方地址两种都带。
+	if (!name || new URL(settings.baseUrl).hostname !== officialHosts[api]) {
+		headers.set("authorization", `Bearer ${settings.apiKey}`);
+	}
+}
+
+/** 本次对话请求唯一允许的地址：只核对路径与接口自带的查询串，不放行其他地址。
+ * @param {object} settings 服务设置
+ * @returns {(url: URL) => boolean} 地址检查
+ */
+function requestTarget(settings) {
+	const api = parseModelApi(settings.api);
+	const base = sdkBaseUrl(api, settings.baseUrl);
+	const [path, searches] = {
+		"openai-completions": ["/chat/completions", [""]],
+		"openai-responses": ["/responses", [""]],
+		// pi 经 Anthropic 的 beta 接口发送，带 ?beta=true。
+		"anthropic-messages": ["/v1/messages", ["", "?beta=true"]],
+		"google-generative-ai": [`/models/${settings.modelId}:streamGenerateContent`, ["?alt=sse"]],
+	}[api];
+	const expected = new URL(`${base}${path}`);
+	return (url) => url.origin === expected.origin && url.pathname === expected.pathname && searches.includes(url.search);
+}
 
 /** 从 Host 已配置的服务读取模型名，认证信息和原始响应留在 Host。
  * 连接失败、限流与服务暂不可用时按自动重试策略重试，每次尝试限时 8 秒。
@@ -23,7 +71,16 @@ export async function listAvailableModels(
 ) {
 	if (!settings) throw new Error("请先配置模型服务。");
 	if (settings.keyUnavailable) throw new Error("请在模型设置中重新输入或清除已保存的 API Key。");
-	const endpoint = `${normalizeBaseUrl(settings.baseUrl)}/models`;
+	const api = parseModelApi(settings.api);
+	const base = sdkBaseUrl(api, normalizeBaseUrl(settings.baseUrl));
+	// Anthropic 与 Gemini 一页最多 1000 个，只读第一页。
+	const endpoint =
+		{
+			"anthropic-messages": `${base}/v1/models?limit=1000`,
+			"google-generative-ai": `${base}/models?pageSize=1000`,
+		}[api] ?? `${base}/models`;
+	const headers = new Headers(api === "anthropic-messages" ? { "anthropic-version": "2023-06-01" } : {});
+	authorize(headers, settings);
 	const host = new URL(endpoint).host;
 	let response;
 	let signal;
@@ -33,7 +90,7 @@ export async function listAvailableModels(
 		signal = AbortSignal.timeout(8000);
 		try {
 			response = await fetcher(endpoint, {
-				headers: settings.apiKey ? { authorization: `Bearer ${settings.apiKey}` } : {},
+				headers,
 				redirect: "error",
 				credentials: "omit",
 				signal,
@@ -81,9 +138,19 @@ export async function listAvailableModels(
 			chunks.push(value);
 		}
 		const catalog = JSON.parse(Buffer.concat(chunks, size).toString("utf8"));
-		if (!Array.isArray(catalog?.data)) throw new Error();
+		// Gemini 以 models/<ID> 命名，只列能生成内容的模型；其他接口为 OpenAI 格式的 data[].id。
+		const items =
+			api === "google-generative-ai"
+				? catalog?.models
+						?.filter(
+							(item) =>
+								Array.isArray(item?.supportedGenerationMethods) && item.supportedGenerationMethods.includes("generateContent"),
+						)
+						.map((item) => ({ id: typeof item.name === "string" ? item.name.replace(/^models\//, "") : undefined }))
+				: catalog?.data;
+		if (!Array.isArray(items)) throw new Error();
 		const ids = new Set();
-		for (const item of catalog.data) {
+		for (const item of items) {
 			const id = parseModelId(item?.id);
 			if (!id || id === settings.apiKey) continue;
 			const allowed = parseEffortLevels(item.effort?.supported_levels);
@@ -102,7 +169,7 @@ export async function listAvailableModels(
 	}
 }
 
-/** 在 Host 内连接用户配置的 OpenAI 兼容模型。
+/** 在 Host 内按服务商的接口（Chat Completions、Responses、Anthropic、Gemini）连接用户配置的模型。
  * 正文开始输出前遇到连接失败、未收到响应的超时、限流或服务暂不可用时自动重试；连续 120 秒没有收到数据判定超时。
  * 每次安排重试前调用 onRetry({ attempt, delayMs, reason, status? })：attempt 为即将进行的第几次重试，reason 为失败类别。
  * 最终失败的说明改写为分类文案，原文不离开本模块；上下文超长改写为运行时识别的标记。
@@ -126,7 +193,14 @@ export function openModelStream({
 	log,
 	policy = retryPolicy,
 }) {
-	if (!settings || !model || model.baseUrl !== settings.baseUrl || model.id !== settings.modelId) {
+	const api = settings && parseModelApi(settings.api);
+	if (
+		!settings ||
+		!model ||
+		model.api !== api ||
+		model.baseUrl !== sdkBaseUrl(api, settings.baseUrl) ||
+		model.id !== settings.modelId
+	) {
 		throw new Error("请先配置模型。");
 	}
 	let imageCharacters = 0;
@@ -143,8 +217,12 @@ export function openModelStream({
 	) {
 		throw Object.assign(new Error("会话上下文超出模型请求限制。"), { code: "context-limit" });
 	}
-	const endpoint = new URL(`${settings.baseUrl}/chat/completions`).href;
-	const host = new URL(endpoint).host;
+	const allowed = requestTarget(settings);
+	const host = new URL(settings.baseUrl).host;
+	// 标题、压缩摘要不带档位即关闭思考；Gemini 不能关闭思考的模型（如 gemini-2.5-pro）收到 thinkingBudget: 0 会拒绝，改用最低档。
+	const levels =
+		api === "google-generative-ai" && !reasoning && model.reasoning ? getSupportedThinkingLevels(model) : [];
+	const effort = levels.length && !levels.includes("off") ? levels[0] : reasoning;
 	const outgoing = createAssistantMessageEventStream();
 	// 先记账再转发终态，Main 在运行时提交终态、界面重读历史之前已有本轮用量。
 	const report = (message, outputAt) => {
@@ -155,20 +233,19 @@ export function openModelStream({
 			log?.({ category: "usage-failed", purpose });
 		}
 	};
-	const attemptOnce = (probe, idle, attemptSignal) =>
+	const attemptOnce = (streamSimple, probe, idle, attemptSignal) =>
 		streamSimple(model, context, {
-			// pi 要求构造客户端时给出非空值。无 Key 时显式省略线上授权头。
+			// pi 要求构造客户端时给出非空值。无 Key 时显式省略线上授权头，fetch 包装里再统一清理。
 			apiKey: settings.apiKey ?? "unused",
-			headers: settings.apiKey ? undefined : { authorization: null },
+			headers: settings.apiKey || !api.startsWith("openai") ? undefined : { authorization: null },
 			signal: attemptSignal,
-			reasoning,
+			reasoning: effort,
 			maxTokens: Number.isSafeInteger(maxTokens) && maxTokens > 0 ? Math.min(maxTokens, model.maxTokens) : undefined,
 			fetch: async (input, options) => {
 				const url = new URL(input instanceof Request ? input.url : input);
-				if (url.href !== endpoint) throw new Error("已拒绝不匹配的模型请求地址。");
-				const headers = new Headers(options?.headers);
-				if (settings.apiKey) headers.set("authorization", `Bearer ${settings.apiKey}`);
-				else headers.delete("authorization");
+				if (!allowed(url)) throw new Error("已拒绝不匹配的模型请求地址。");
+				const headers = new Headers(options?.headers ?? (input instanceof Request ? input.headers : undefined));
+				authorize(headers, settings);
 				idle.touch();
 				let response;
 				try {
@@ -185,6 +262,7 @@ export function openModelStream({
 			},
 		});
 	void (async () => {
+		const { streamSimple } = await adapters[api]();
 		for (let attempt = 0; ; attempt++) {
 			const probe = {};
 			const started = Date.now();
@@ -196,7 +274,7 @@ export function openModelStream({
 			let outputAt;
 			let pending = [];
 			try {
-				for await (const event of attemptOnce(probe, idle, attemptSignal)) {
+				for await (const event of attemptOnce(streamSimple, probe, idle, attemptSignal)) {
 					if (event.type === "error") {
 						failure = event;
 						break;

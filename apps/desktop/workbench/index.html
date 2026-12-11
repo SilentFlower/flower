@@ -59,6 +59,7 @@
 	<script src="./ui/conversation-actions.js" defer></script>
 	<script src="./ui/shortcuts.js" defer></script>
 	<script src="./ui/model-icons.js" defer></script>
+	<script type="module" src="./ui/model-apis.mjs"></script>
 	<script src="./renderer.js" defer></script>
 </head>
 <body>
@@ -461,6 +462,14 @@
 											<label class="settings-field" for="service-name">服务名称
 												<input id="service-name" type="text" maxlength="64" placeholder="例如：本机模型">
 											</label>
+											<label class="settings-field" for="service-api">接口类型
+												<select id="service-api">
+													<option value="openai-completions">OpenAI 兼容（Chat Completions）</option>
+													<option value="openai-responses">OpenAI Responses</option>
+													<option value="anthropic-messages">Anthropic Messages</option>
+													<option value="google-generative-ai">Google Gemini</option>
+												</select>
+											</label>
 											<label class="settings-field" for="base-url">Base URL
 												<input id="base-url" name="baseUrl" type="url" placeholder="http://127.0.0.1:11434/v1" maxlength="2048">
 											</label>
@@ -484,6 +493,10 @@
 											<label class="settings-field" for="context-window" id="context-window-field">上下文窗口（tokens）
 												<input id="context-window" name="contextWindow" type="number" min="1024" max="10000000" step="1" placeholder="留空自动识别">
 											</label>
+											<label class="settings-field" for="max-tokens" id="max-tokens-field">输出上限（tokens）
+												<input id="max-tokens" name="maxTokens" type="number" min="256" max="1000000" step="1" placeholder="留空自动识别" aria-describedby="max-tokens-hint">
+											</label>
+											<p class="model-help" id="max-tokens-hint"></p>
 											<section class="model-price-settings" id="model-price-field" aria-labelledby="model-price-title">
 												<h3 id="model-price-title">单价（每百万 tokens）</h3>
 												<div class="model-price-grid">

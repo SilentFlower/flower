@@ -1,5 +1,6 @@
 import { basename } from "node:path";
 import { redact } from "./run-log.mjs";
+import { modelApiNames } from "./ui/model-apis.mjs";
 
 // 诊断信息的文字与导出文件。只含版本、平台、代理与配置摘要，不含会话、密钥、请求头、环境变量值与命令参数。
 
@@ -61,10 +62,12 @@ export function diagnosticText(info, home) {
 	for (const service of info.services) {
 		const host = URL.parse(service.baseUrl ?? "")?.host ?? "地址无效";
 		const window = service.context?.limit;
+		const output = service.models?.find((entry) => entry.id === service.modelId)?.output?.limit;
 		const key = service.keyUnavailable ? "已保存但无法解密" : service.hasKey ? "已设置" : "未设置";
 		lines.push(
 			`- ${service.name}${service.active ? "（当前）" : ""}：主机 ${host}，模型 ${service.modelId || "未选择"}，` +
-				`上下文窗口 ${window ?? "按预设"}，API Key ${key}`,
+				`接口 ${modelApiNames[service.api] ?? modelApiNames["openai-completions"]}，` +
+				`上下文窗口 ${window ?? "按预设"}，输出上限 ${output ?? "按预设"}，API Key ${key}`,
 		);
 	}
 	lines.push("", "MCP 服务：");
