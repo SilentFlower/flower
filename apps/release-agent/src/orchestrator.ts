@@ -1456,13 +1456,6 @@ export class Orchestrator {
 			const member = config.members[String(id)];
 			if (member) atUserIds[member.dingtalkUserId] = member.name;
 		}
-		const notes = [
-			...state.analysis.checks
-				.filter((check) => check.level !== "ok")
-				.map((check) => `${check.level === "block" ? "⛔" : "⚠️"} ${check.text}`),
-			...(kind === "approval" ? state.analysis.risks.map((risk) => `风险:${risk}`) : []),
-		];
-		const reason = [state.analysis.summary, ...notes, `MR:${mr.webUrl}`].join("\n");
 		const outTrackId = cardTrackId(project.path, mr.iid, kind, state.sequence);
 		await this.deps.cards?.deliver({
 			outTrackId,
@@ -1473,13 +1466,16 @@ export class Orchestrator {
 			cardParamMap: {
 				lastMessage: `${kind === "confirm" ? "上线待确认" : "上线待审批"} !${mr.iid}`,
 				title: `${project.path.split("/").at(-1)}!${mr.iid} ${mr.title}`,
-				type:
+				type: kind === "confirm" ? "待确认" : "待审批",
+				hint:
 					kind === "confirm"
-						? `待确认:请 ${mr.authorName} 点「同意」确认上线;审批人点「同意」直接批准。调整 job 请到 MR 面板`
-						: "待审批:点「同意」批准上线,点「拒绝」驳回(理由写在 MR 评论里)",
+						? `请 ${mr.authorName} 点「同意」确认上线;审批人点「同意」直接批准。调整 job 请到 MR 面板`
+						: "点「同意」批准上线,点「拒绝」驳回(理由写在 MR 评论里)",
 				amount: state.jobs.selected.join(" → ") || "未选择 job",
-				reason: reason.length > 1500 ? `${reason.slice(0, 1500)}…` : reason,
-				createTime: resultLine(this.now().toISOString(), "", mr.authorName).trim(),
+				reason: cardReason(state, kind),
+				createTime: `提单人 ${mr.authorName} · ${shortTime(this.now().toISOString())}`,
+				// 整张卡片点击打开 MR,正文里不再贴网址
+				mrUrl: mr.webUrl,
 				status: "",
 			},
 		});
@@ -2023,11 +2019,43 @@ const PAST_APPROVAL = new Set(["queued", "merging", "deploying", "observing", "d
  * 模板只认 status=agree / reject;作废的卡片用 reject 置灰按钮,并在阶段行写明原因。
  */
 function cardOutcome(kind: "confirm" | "approval", status: PanelState["status"]): Record<string, string> {
-	if (status === "rejected") return { status: "reject", type: "已驳回(理由见 MR 评论)" };
+	if (status === "rejected") return { status: "reject", type: "已驳回", hint: "理由见 MR 评论" };
 	// 审批人可以在待确认时直接批准,所以确认卡片也可能直接走到已批准
-	if (PAST_APPROVAL.has(status)) return { status: "agree", type: "已批准,开始上线" };
-	if (kind === "confirm" && status === "pending_approval") return { status: "agree", type: "已确认,等待审批" };
-	return { status: "reject", type: "已作废:状态已变化(如有新提交或调整了 job),请看最新卡片或 MR 面板" };
+	if (PAST_APPROVAL.has(status)) return { status: "agree", type: "已批准", hint: "已开始上线,进度见 MR 面板" };
+	if (kind === "confirm" && status === "pending_approval") {
+		return { status: "agree", type: "已确认", hint: "等待审批人批准" };
+	}
+	return { status: "reject", type: "已作废", hint: "状态已变化(如有新提交或调整了 job),请看最新卡片或 MR 面板" };
+}
+
+/** 卡片说明里最多列几条要点 */
+const CARD_NOTES = 4;
+
+/**
+ * 卡片说明:一句摘要 + 最多 4 条要点(需注意的检查项,审批卡片再加风险)
+ *
+ * 卡片只做提醒,完整分析在 MR 面板:每条截断到一行左右,多出的只写条数,点卡片去 MR 看。
+ *
+ * @returns 说明正文,每条一行
+ */
+export function cardReason(state: PanelState, kind: "confirm" | "approval"): string {
+	const clip = (text: string, limit: number) => {
+		const line = text.replace(/\s*\n\s*/g, " ").trim();
+		return line.length > limit ? `${line.slice(0, limit)}…` : line;
+	};
+	const notes = [
+		...state.analysis.checks
+			.filter((check) => check.level !== "ok")
+			.map((check) => `${check.level === "block" ? "⛔" : "⚠️"} ${clip(check.text, 80)}`),
+		...(kind === "approval" ? state.analysis.risks.map((risk) => `💡 ${clip(risk, 80)}`) : []),
+	];
+	const shown = notes.slice(0, CARD_NOTES);
+	const more = notes.length - shown.length;
+	return [
+		clip(state.analysis.summary || "分析未给出摘要", 160),
+		...shown,
+		...(more > 0 ? [`…另有 ${more} 条,点卡片在 MR 面板查看`] : []),
+	].join("\n");
 }
 
 /** 仓库路径的短哈希:放进卡片 outTrackId,配置里仓库顺序变化也能找回 */

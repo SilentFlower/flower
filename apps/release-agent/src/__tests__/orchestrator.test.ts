@@ -23,6 +23,7 @@ import type { CardAction, CardApi, CardDelivery } from "../dingtalk-app.js";
 import { GitlabHttpError, type Job, type MergeRequest, type Pipeline, type ReleaseGitlab } from "../gitlab.js";
 import type { RobotMessage } from "../notify.js";
 import {
+	cardReason,
 	mergeJobOrder,
 	Orchestrator,
 	type OrchestratorDeps,
@@ -1061,9 +1062,18 @@ describe("编排", () => {
 				openConversationId: "cid==",
 				robotCode: "robot",
 				atUserIds: { "ding-author": "作者" },
-				cardParamMap: { amount: "deploy-submit-a", status: "" },
+				cardParamMap: {
+					type: "待确认",
+					amount: "deploy-submit-a",
+					mrUrl: "https://gitlab.example.com/g/sprite/-/merge_requests/1",
+					status: "",
+				},
 			});
-			expect(deliveries[0]?.cardParamMap.type).toContain("待确认");
+			// 提示写明谁来点;说明以摘要开头,不再贴 MR 网址(整张卡片点击打开 MR)
+			expect(deliveries[0]?.cardParamMap.hint).toContain("请 作者 点「同意」确认上线");
+			expect(deliveries[0]?.cardParamMap.reason?.split("\n")[0]).toBe("只改了 a");
+			expect(deliveries[0]?.cardParamMap.reason).not.toContain("http");
+			expect(deliveries[0]?.cardParamMap.createTime).toMatch(/^提单人 作者 · \d{2}-\d{2} \d{2}:\d{2}$/);
 			expect(state(1)?.card).toEqual({ outTrackId: deliveries[0]?.outTrackId, kind: "confirm" });
 			expect(sent).toEqual([]);
 		});
@@ -1075,7 +1085,7 @@ describe("编排", () => {
 			expect(state(1)?.status).toBe("pending_approval");
 			expect(updates).toContainEqual({
 				outTrackId: deliveries[0]?.outTrackId,
-				params: { status: "agree", type: "已确认,等待审批" },
+				params: { status: "agree", type: "已确认", hint: "等待审批人批准" },
 			});
 			expect(deliveries[1]?.atUserIds).toEqual({ "ding-approver": "审批人" });
 			expect(state(1)?.card).toEqual({ outTrackId: deliveries[1]?.outTrackId, kind: "approval" });
@@ -1098,7 +1108,7 @@ describe("编排", () => {
 			await tickAs(orch, 1, AUTHOR, "confirm", true);
 			expect(updates).toContainEqual({
 				outTrackId: deliveries[0]?.outTrackId,
-				params: { status: "agree", type: "已确认,等待审批" },
+				params: { status: "agree", type: "已确认", hint: "等待审批人批准" },
 			});
 			expect(await click(orch, deliveries[0], "ding-author", "agree")).toEqual({});
 			expect(sent.at(-1)?.text).toContain("已失效");
@@ -1111,7 +1121,7 @@ describe("编排", () => {
 			await orch.onMergeRequestEvent(mrPayload(1, AUTHOR, { oldrev: "sha1" }), "evt-push");
 			await orch.idle();
 			expect(updates[0]?.outTrackId).toBe(deliveries[0]?.outTrackId);
-			expect(updates[0]?.params.type).toContain("已作废");
+			expect(updates[0]?.params).toMatchObject({ status: "reject", type: "已作废" });
 			expect(deliveries).toHaveLength(2);
 			expect(state(1)?.card?.outTrackId).toBe(deliveries[1]?.outTrackId);
 		});
@@ -1138,7 +1148,7 @@ describe("编排", () => {
 			expect(state(1)?.status).toBe("done");
 			expect(updates).toContainEqual({
 				outTrackId: deliveries[1]?.outTrackId,
-				params: { status: "agree", type: "已批准,开始上线" },
+				params: { status: "agree", type: "已批准", hint: "已开始上线,进度见 MR 面板" },
 			});
 
 			gitlab.mrs.set(2, { ...structuredClone(gitlab.mr(1)), iid: 2, state: "opened", description: "发布 a" });
@@ -1161,7 +1171,7 @@ describe("编排", () => {
 			expect(deliveries).toHaveLength(1);
 			expect(updates).toContainEqual({
 				outTrackId: deliveries[0]?.outTrackId,
-				params: { status: "agree", type: "已批准,开始上线" },
+				params: { status: "agree", type: "已批准", hint: "已开始上线,进度见 MR 面板" },
 			});
 		});
 
@@ -1531,5 +1541,32 @@ describe("滚动发布卡 Pending 判定", () => {
 		});
 		expect(plan([old1, v3Stuck])).toBeUndefined();
 		expect(plan([v3Old, old1, stuck])).toEqual({ pod: "old-1", pending: "new-1" });
+	});
+});
+
+describe("卡片说明", () => {
+	it("一句摘要加最多 4 条要点,每条压成一行;多出的只写条数;待确认卡片不列风险", () => {
+		const state = sampleState({
+			analysis: {
+				summary: "只改了 chat 与 web",
+				reasons: {},
+				checks: [
+					{ level: "ok", text: "可以合并" },
+					{ level: "warn", text: `先执行 70 号 SQL\n${"很长的说明".repeat(30)}` },
+					{ level: "block", text: "合入过 test" },
+					{ level: "warn", text: "第三条" },
+					{ level: "warn", text: "第四条" },
+				],
+				risks: ["开关打开后才会触发", "需要补回归"],
+				postActions: [],
+			},
+		});
+		const approval = cardReason(state, "approval").split("\n");
+		expect(approval[0]).toBe("只改了 chat 与 web");
+		expect(approval[1]).toMatch(/^⚠️ 先执行 70 号 SQL 很长的说明.*…$/);
+		expect(approval[2]).toBe("⛔ 合入过 test");
+		expect(approval).toHaveLength(6);
+		expect(approval[5]).toBe("…另有 2 条,点卡片在 MR 面板查看");
+		expect(cardReason(state, "confirm")).not.toContain("💡");
 	});
 });
