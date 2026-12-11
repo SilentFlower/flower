@@ -1,0 +1,45 @@
+{
+  "id": "desktop-plan-mode",
+  "name": "desktop-plan-mode",
+  "title": "计划模式",
+  "description": "",
+  "status": "completed",
+  "dev_type": null,
+  "scope": null,
+  "package": "flower-code-reviewer",
+  "priority": "P2",
+  "creator": "silentflower",
+  "assignee": "silentflower",
+  "createdAt": "2026-12-11",
+  "completedAt": "2026-12-11",
+  "closeout": {
+    "status": "closed",
+    "closedAt": "2026-12-11T09:49:48Z",
+    "blockers": []
+  },
+  "branch": null,
+  "base_branch": "main",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [],
+  "parent": "12-10-desktop-roadmap-s3",
+  "relatedFiles": [],
+  "notes": "",
+  "meta": {},
+  "progress": {
+    "updatedAt": "2026-12-11T09:49:48Z",
+    "completedSteps": [
+      "规划",
+      "实现",
+      "Linux 与 Windows 验收",
+      "Check-All 修复与重检",
+      "Update-Spec",
+      "业务提交与推送"
+    ],
+    "partialStep": null,
+    "nextStep": "在 macOS 上验证计划模式；路线图第三组下一项待用户选择",
+    "notes": ""
+  }
+}
