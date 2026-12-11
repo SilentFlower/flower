@@ -51,6 +51,13 @@
   - `orchestrator.ts`：上线队列按仓库拆分；成批、逐个合并、成员退出、job 顺序合成（design 5.7）；`stepDeploy` / `stepObserve` / 结束 / 通知 / retro 按批运行，进度写到全部成员；对账按批恢复。
   - 编排测试：两单同批 web 只点一次、汇总通知一条；窗口外批准进下一批；批内一单 HEAD 变化退回待确认另一单照常；两个仓库并行；合并阶段和点 job 阶段中途重启都能续上且不重复合并、不重复点；整批失败；job 顺序合成（含冲突）。
 
+- [x] **A17 群里 @提单人与钉钉卡片按钮**（PRD R19、R20、AC13、AC14）：
+  - `dingtalk-app.ts`：accessToken 缓存、`createAndDeliver` 发卡、Stream 长连接（订阅卡片回调、ping 回执、断线重连）。
+  - `orchestrator.ts`：`confirm` / `deferred` 通知；待确认、待审批改发卡片；卡片回调按成员映射找 GitLab 用户，在面板上打勾后复用 `decide`；过期和无权限的点击 @点击人说明。
+  - `config.ts`：`dingtalkApp`；`cli.ts`：凭据齐全时启动 Stream 连接。
+  - 测试：`outTrackId` 往返；作者点同意进入待审批并发审批卡片；无权限点击状态不变；过期卡片无效；审批卡片同意触发上线、拒绝驳回；推迟 @提单人；Stream 帧处理（ping 回执、回调回执）。
+  - 私有仓库：`apply-secrets.sh` 已增加应用凭据；导入卡片模板（已把官方「审批模板」改好字段标签放到本人桌面）后配置 `dingtalkApp`，再部署。
+
 - [ ] **A14 等待与定时工具**（PRD R17，B6 开执行前完成）：在 `agent/tools.ts` 增加 `release_wait_until` 和 `release_defer_until`；在 `orchestrator.ts` 增加 `waiting` 状态的轮询与恢复；在 `panel.ts` 渲染等待信息。补充编排测试：条件满足后继续、超时转失败、重启后恢复等待。
 
 - [ ] **A15 滚动发布卡 Pending 自动处理**（PRD R18，B6 开执行前完成）：

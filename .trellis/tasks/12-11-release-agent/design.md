@@ -202,6 +202,16 @@ T = git rev-list --first-parent origin/<test> ^origin/<prod>
 - **重启恢复**：对账按仓库收集进行中的成员。有成员处于 `merging` / `deploying` / `observing`，或带 `mergeCommitSha` 的 `deferred`，就按它的 `batch.id` 恢复整批：同批里仍是 `queued` 的继续合并，已合并的不重复合并，已点的 job 不重复点。没有进行中的批时，`queued` 成员按窗口重新成批。
 - **配置**：`batchWindowMinutes`（默认 3，`0` 表示不等待），随配置热加载。
 
+### 5.8 钉钉卡片（R19、R20）
+
+- **发送**：主进程用企业内部应用的 Client ID / Secret 换取 accessToken（缓存到过期前一分钟），调用 `POST /v1.0/card/instances/createAndDeliver`：`openSpaceId = dtv1.card//IM_GROUP.<群 openConversationId>`、`callbackType = STREAM`、`imGroupOpenDeliverModel = { robotCode, atUserIds }`、`cardData.cardParamMap` 全部是字符串。模板用钉钉官方「审批模板」导入到本应用：变量 `title`、`type`、`amount`、`reason`、`createTime`、`status`、`lastMessage`，按钮回传参数 `action = agree | reject`，`status` 置为 `agree` / `reject` 后卡片显示已同意 / 已拒绝。
+- **卡片与 MR 的对应**：`outTrackId = ra-<仓库路径 sha1 前 8 位>-<iid>-<confirm|approval>-<发卡时的 sequence>`，回调时据此找回仓库和 MR（配置里仓库顺序变化也不影响）。发卡后状态里记 `card = { outTrackId, kind }`；点击的卡片不是状态里当前这张，就按失效处理。
+- **双向同步**：写回面板前，状态离开卡片对应的阶段（`pending_confirm` / `pending_approval`），或重新分析换了 `analyzedSha`，就把卡片更新为最终状态（已确认、已批准、已驳回、已作废）并清空 `card`。所以无论在卡片还是在 GitLab 面板操作，群里的卡片都会同步。
+- **回调**：Stream 连接 `POST /v1.0/gateway/connections/open` 订阅 `CALLBACK /v1.0/card/instances/callback`，按返回的 endpoint + ticket 建 WebSocket；`SYSTEM ping` 原样回、`disconnect` 后重连；`CALLBACK` 解析 `data.userId`、`data.outTrackId` 和 `content.cardPrivateData.params.action`，60 秒内回执。
+- **鉴权复用面板规则**：钉钉 userId 按 `config.members` 反查 GitLab 用户 id，查不到直接拒绝；然后在当前 MR 描述里把对应勾选框打勾，生成与 Webhook 相同的事件交给 `decide`，所以确认 / 批准 / 驳回的权限、HEAD 校验、通知和入队与勾面板完全一致。被拒绝时不更新卡片，在群里 @点击人说明原因。
+- **@提单人**：`pending_confirm` 首次写入（分析完成）时通知键 `confirm`；推迟时通知键 `deferred`。配置了应用时待确认、待审批用卡片，其余消息仍走群机器人 Webhook。
+- **配置**：`config.dingtalkApp = { robotCode, cardTemplateId, openConversationId }`；凭据 `DINGTALK_APP_CLIENT_ID`、`DINGTALK_APP_CLIENT_SECRET` 只在主容器。同一个 Client ID 只能有一个 Stream 连接，与单副本 + Recreate 一致。
+
 ## 6. agent 阶段与工具
 
 | 阶段 | 触发 | 可用的 release_* 工具 | 产出 |
