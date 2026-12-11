@@ -32,6 +32,15 @@ export interface StageHandlers {
 	merge?(): Promise<string>;
 	playJobs?(): Promise<string>;
 	defer?(minutes: number, reason: string): Promise<string>;
+	/** 推迟到指定时间 */
+	deferUntil?(input: { at: string; reason: string }): Promise<string>;
+	/** 登记等待条件,满足后自动继续 */
+	waitUntil?(input: {
+		command: string;
+		intervalMinutes: number;
+		timeoutMinutes: number;
+		reason: string;
+	}): Promise<string>;
 	block?(reason: string): Promise<string>;
 	fail?(reason: string): Promise<string>;
 	reportResult?(report: ResultReport): Promise<string>;
@@ -55,7 +64,19 @@ export function createReleaseTools(handlers: StageHandlers): ToolDefinition[] {
 	const tools: ToolDefinition[] = [];
 	const text = (value: string) => ({ content: [{ type: "text" as const, text: value }], details: undefined });
 
-	const { reportAnalysis, merge, playJobs, defer, block, fail, reportResult, updateSpec, ackGet } = handlers;
+	const {
+		reportAnalysis,
+		merge,
+		playJobs,
+		defer,
+		deferUntil,
+		waitUntil,
+		block,
+		fail,
+		reportResult,
+		updateSpec,
+		ackGet,
+	} = handlers;
 
 	if (ackGet) {
 		tools.push(
@@ -144,6 +165,43 @@ export function createReleaseTools(handlers: StageHandlers): ToolDefinition[] {
 				}),
 				async execute(_id, params) {
 					return text(await defer(params.minutes, params.reason));
+				},
+			}),
+		);
+	}
+	if (deferUntil) {
+		tools.push(
+			defineTool({
+				name: "release_defer_until",
+				label: "推迟到指定时间",
+				description:
+					"要等到某个时间点再执行时调用(如「今晚 20:00 后再上」),服务到点后重新执行当前步骤。at 用带时区的 ISO 8601,如 2026-12-11T20:00:00+08:00;必须晚于现在,最多 72 小时以后。",
+				parameters: Type.Object({ at: Type.String(), reason: Type.String() }),
+				async execute(_id, params) {
+					return text(await deferUntil(params));
+				},
+			}),
+		);
+	}
+	if (waitUntil) {
+		tools.push(
+			defineTool({
+				name: "release_wait_until",
+				label: "等待条件满足",
+				description: [
+					"要等某个条件满足再执行时调用(如长任务跑完、依赖服务先上线)。服务每隔 intervalMinutes 分钟在沙箱里用 bash 执行 command(不消耗模型),",
+					"退出码 0 表示条件已满足,自动重新执行当前步骤;超过 timeoutMinutes 仍不满足则上线失败并通知审批人。",
+					"command 必须是只读检查,工作目录是沙箱工作区根目录,路径写绝对路径;凭据用环境变量引用(如 $GITLAB_READ_TOKEN),不要写字面值,命令会记在 MR 面板里。",
+					"intervalMinutes 取 1 到 60,timeoutMinutes 最多 1440。单次执行超过 120 秒按未满足处理。",
+				].join("\n"),
+				parameters: Type.Object({
+					command: Type.String(),
+					intervalMinutes: Type.Number(),
+					timeoutMinutes: Type.Number(),
+					reason: Type.String(),
+				}),
+				async execute(_id, params) {
+					return text(await waitUntil(params));
 				},
 			}),
 		);

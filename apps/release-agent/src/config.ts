@@ -60,7 +60,21 @@ export interface ReleaseConfig {
 	dingtalkApp: { robotCode: string; cardTemplateId: string; openConversationId: string } | undefined;
 	/** 生产 ACK 只读查询;未配置时不注册 release_ack_get */
 	ack: AckConfig | undefined;
+	/** 滚动发布卡 Pending 自动删旧 Pod 的登记项;默认为空,不做任何处理 */
+	rolloutRecovery: RolloutRecoveryConfig[];
 	labels: Record<LabelKey, string>;
+}
+
+/** 滚动发布卡 Pending 自动处理的登记项(PRD R18):只有正在等部署校验的 job 命中时才处理 */
+export interface RolloutRecoveryConfig {
+	/** 仓库路径 */
+	project: string;
+	/** deploy job 名,如 `deploy-submit-workflow` */
+	job: string;
+	namespace: string;
+	deployment: string;
+	/** 新 Pod Pending 超过这么多分钟才处理 */
+	pendingMinutes: number;
 }
 
 /** 生产 ACK 只读查询配置:查询在主容器里经 Workbench 执行,agent 只能按白名单读 */
@@ -136,6 +150,20 @@ export function parseConfig(raw: unknown): ReleaseConfig {
 	const specRepo = asRecord(root.specRepo, "specRepo");
 	const dingtalkAppRaw = root.dingtalkApp === undefined ? undefined : asRecord(root.dingtalkApp, "dingtalkApp");
 	const ackRaw = root.ack === undefined ? undefined : asRecord(root.ack, "ack");
+	const rolloutRecovery = asArray(root.rolloutRecovery ?? [], "rolloutRecovery").map((item, index) => {
+		const entry = asRecord(item, `rolloutRecovery[${index}]`);
+		const field = `rolloutRecovery[${index}]`;
+		const pendingMinutes =
+			entry.pendingMinutes === undefined ? 2 : asInteger(entry.pendingMinutes, `${field}.pendingMinutes`);
+		if (pendingMinutes < 1) throw new Error(`配置 ${field}.pendingMinutes 必须是正整数`);
+		return {
+			project: asString(entry.project, `${field}.project`),
+			job: asString(entry.job, `${field}.job`),
+			namespace: asString(entry.namespace, `${field}.namespace`),
+			deployment: asString(entry.deployment, `${field}.deployment`),
+			pendingMinutes,
+		};
+	});
 	const features = asRecord(root.features ?? {}, "features");
 	const labels = { ...DEFAULT_LABELS };
 	for (const [key, value] of Object.entries(asRecord(root.labels ?? {}, "labels"))) {
@@ -181,6 +209,7 @@ export function parseConfig(raw: unknown): ReleaseConfig {
 					),
 				}
 			: undefined,
+		rolloutRecovery,
 		labels,
 	};
 }

@@ -9,17 +9,25 @@
  * - AC11:只读试运行不出现批准选项、勾选被拒;
  * - AC13/AC14:钉钉卡片发送、点击鉴权、与面板双向同步、旧卡片失效、推迟提醒;
  * - AC12:同仓合批(合并顺序、job 并集只点一次、成员退出、下一批、合批窗口、仓库间并行、两阶段重启、整批失败);
+ * - R17:等待条件(未满足不改面板、满足后继续、重启恢复、超时失败、点 job 前整批等待)与推迟到指定时间;
  * - 最新流水线不包含本次合并时不点 job。
  */
 
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { AckReader, PodDeletion, PodSummary } from "../ack.js";
 import type { StageRun } from "../agent/session.js";
 import { parseConfig, type ReleaseConfig } from "../config.js";
 import type { CardAction, CardApi, CardDelivery } from "../dingtalk-app.js";
 import { GitlabHttpError, type Job, type MergeRequest, type Pipeline, type ReleaseGitlab } from "../gitlab.js";
 import type { RobotMessage } from "../notify.js";
-import { mergeJobOrder, Orchestrator, type OrchestratorDeps, type SpecSource } from "../orchestrator.js";
+import {
+	mergeJobOrder,
+	Orchestrator,
+	type OrchestratorDeps,
+	planRolloutRecovery,
+	type SpecSource,
+} from "../orchestrator.js";
 import { type PanelState, readState, renderPanel, replacePanel } from "../panel.js";
 import type { Sandbox } from "../sandbox/client.js";
 import { baseConfig, sampleState, tick } from "./fixtures.js";
@@ -42,6 +50,9 @@ class FakeGitlab implements ReleaseGitlab {
 	childDelayPolls = 0;
 	/** 点击后部署校验失败的 verify job */
 	verifyFails = new Set<string>();
+	/** 点击后 verify job 要再被列出几次才出结果,模拟滚动发布进行中 */
+	verifyDelayPolls = 0;
+	private readonly pendingVerify = new Map<number, { remaining: number; status: string }>();
 	/** MR 所属仓库;未登记的属于 PROJECT */
 	mrProject = new Map<number, string>();
 	/** 合并时要等待的闸门,模拟某个仓库的上线卡住 */
@@ -118,7 +129,17 @@ class FakeGitlab implements ReleaseGitlab {
 		return this.children.get(pipelineId);
 	}
 	async listPipelineJobs(_project: string, pipelineId: number) {
-		return structuredClone(this.jobs.get(pipelineId) ?? []);
+		const jobs = this.jobs.get(pipelineId) ?? [];
+		for (const job of jobs) {
+			const pending = this.pendingVerify.get(job.id);
+			if (!pending) continue;
+			pending.remaining--;
+			if (pending.remaining <= 0) {
+				job.status = pending.status;
+				this.pendingVerify.delete(job.id);
+			}
+		}
+		return structuredClone(jobs);
 	}
 	async playJob(_project: string, jobId: number) {
 		for (const jobs of this.jobs.values()) {
@@ -126,7 +147,15 @@ class FakeGitlab implements ReleaseGitlab {
 			if (!job) continue;
 			job.status = "success";
 			const verify = jobs.find((item) => item.name === job.name.replace("deploy-submit-", "deploy-verify-"));
-			if (verify) verify.status = this.verifyFails.has(verify.name) ? "failed" : "success";
+			if (verify) {
+				const status = this.verifyFails.has(verify.name) ? "failed" : "success";
+				if (this.verifyDelayPolls > 0) {
+					verify.status = "running";
+					this.pendingVerify.set(verify.id, { remaining: this.verifyDelayPolls, status });
+				} else {
+					verify.status = status;
+				}
+			}
 			this.plays.push(job.name);
 			return structuredClone(job);
 		}
@@ -296,10 +325,16 @@ describe("编排", () => {
 		const queries: unknown[] = [];
 		const agent = scriptedAgent(calls);
 		const seen: string[][] = [];
-		const ack = {
+		const ack: AckReader = {
 			async get(query: unknown) {
 				queries.push(query);
 				return '{"kind":"Deployment"}';
+			},
+			async rolloutSnapshot() {
+				throw new Error("本用例不读滚动发布现场");
+			},
+			async deletePod() {
+				throw new Error("本用例不删 Pod");
 			},
 		};
 		const runStage = async (run: StageRun) => {
@@ -628,6 +663,326 @@ describe("编排", () => {
 		expect(gitlab.merges.map((merge) => merge.iid)).toEqual([2, 3]);
 	});
 
+	describe("等待与定时(R17)", () => {
+		const START = Date.parse("2026-12-11T02:00:00.000Z");
+		let clock: number;
+		let ready: number;
+		let checks: string[];
+
+		/** 已批准等待上线的 MR(批准时间早于合批窗口) */
+		const queuedMr = (iid: number): MergeRequest => {
+			const at = "2026-12-11T01:00:00.000Z";
+			const approvedState = sampleState({
+				status: "queued",
+				analyzedSha: `sha-${iid}`,
+				confirmed: { userId: AUTHOR, at, sha: `sha-${iid}` },
+				approved: { userId: APPROVER, at, sha: `sha-${iid}`, eventUuid: `e-${iid}` },
+			});
+			return {
+				...structuredClone(gitlab.mr(1)),
+				iid,
+				sha: `sha-${iid}`,
+				description: renderPanel(approvedState, { authorName: "作者", executeEnabled: true }, KEY),
+				labels: [config.labels.in_progress],
+			};
+		};
+		/** 检查命令 check-ready 的退出码由 ready 决定,其余命令沿用默认沙箱 */
+		const sandbox: Sandbox = {
+			...fakeSandbox(),
+			async exec(command, cwd, timeout) {
+				if (command !== "check-ready") return fakeSandbox().exec(command, cwd, timeout);
+				checks.push(command);
+				return { exitCode: ready, output: "还有 1 个长任务在跑", timedOut: false };
+			},
+		};
+		const execute = (tool: ToolDefinition, params: unknown) =>
+			(tool.execute as unknown as (id: string, params: unknown) => Promise<unknown>)("call-1", params);
+		/** 第一次出现 marker 工具的会话(release_merge 为合并前,release_play_jobs 为点 job 前)调用 first,之后照常上线 */
+		const firstSession = (marker: string, first: (tools: Map<string, ToolDefinition>) => Promise<void>) => {
+			const agent = scriptedAgent(calls);
+			let done = false;
+			return async (run: StageRun) => {
+				if (!done && run.tools.some((tool) => tool.name === marker)) {
+					done = true;
+					await first(new Map(run.tools.map((tool) => [tool.name, tool])));
+					return;
+				}
+				await agent(run);
+			};
+		};
+		const round = async (orch: Orchestrator) => {
+			await orch.reconcile();
+			await orch.idle();
+		};
+
+		beforeEach(() => {
+			clock = START;
+			ready = 1;
+			checks = [];
+			gitlab.mrs.set(2, queuedMr(2));
+			gitlab.mrs.delete(1);
+		});
+
+		it("条件未满足时按间隔再查且不改面板,满足后继续合并上线;重启后从面板恢复等待", async () => {
+			const runStage = firstSession("release_merge", async (tools) => {
+				await execute(tools.get("release_wait_until") as ToolDefinition, {
+					command: "check-ready",
+					intervalMinutes: 5,
+					timeoutMinutes: 30,
+					reason: "等长任务跑完",
+				});
+			});
+			const deps = { now: () => new Date(clock), runStage };
+			let orch = orchestrator(sandbox, undefined, deps);
+			await round(orch);
+			expect(state(2)).toMatchObject({
+				status: "deferred",
+				deferUntil: "2026-12-11T02:05:00.000Z",
+				wait: { command: "check-ready", intervalMinutes: 5, deadline: "2026-12-11T02:30:00.000Z", reason: "等长任务跑完" },
+			});
+			expect(gitlab.mr(2).description).toContain("上线状态:⏳ 等待条件");
+			expect(sent.find((message) => message.title.includes("已推迟"))?.text).toContain("等长任务跑完");
+			expect(checks).toEqual([]);
+
+			clock = START + 5 * 60_000;
+			await round(orch);
+			expect(checks).toHaveLength(1);
+			const description = gitlab.mr(2).description;
+			clock = START + 6 * 60_000;
+			await round(orch);
+			expect(checks).toHaveLength(1);
+			expect(gitlab.mr(2).description).toBe(description);
+
+			// 重启后内存里的下次检查时间丢失:按面板里的等待条件立即检查一次
+			ready = 0;
+			orch = orchestrator(sandbox, undefined, deps);
+			await round(orch);
+			expect(checks).toHaveLength(2);
+			expect(gitlab.merges.map((merge) => merge.iid)).toEqual([2]);
+			expect(state(2)?.status).toBe("done");
+			expect(state(2)?.wait).toBeUndefined();
+		});
+
+		it("到最晚时间仍不满足:上线失败并通知审批人,不合并", async () => {
+			const runStage = firstSession("release_merge", async (tools) => {
+				await execute(tools.get("release_wait_until") as ToolDefinition, {
+					command: "check-ready",
+					intervalMinutes: 5,
+					timeoutMinutes: 10,
+					reason: "等长任务跑完",
+				});
+			});
+			const orch = orchestrator(sandbox, undefined, { now: () => new Date(clock), runStage });
+			await round(orch);
+			clock = START + 5 * 60_000;
+			await round(orch);
+			expect(state(2)?.status).toBe("deferred");
+			clock = START + 11 * 60_000;
+			await round(orch);
+			expect(checks).toHaveLength(2);
+			expect(state(2)?.status).toBe("failed");
+			expect(state(2)?.result).toContain("仍未满足:等长任务跑完");
+			expect(state(2)?.result).toContain("还有 1 个长任务在跑");
+			expect(sent.find((message) => message.title.includes("上线失败"))?.atUserIds).toEqual(["ding-approver"]);
+			expect(gitlab.merges).toEqual([]);
+		});
+
+		it("点 job 前登记等待:整批推迟、已合并不重复合并,满足后点 job 上线", async () => {
+			const runStage = firstSession("release_play_jobs", async (tools) => {
+				await execute(tools.get("release_wait_until") as ToolDefinition, {
+					command: "check-ready",
+					intervalMinutes: 2,
+					timeoutMinutes: 60,
+					reason: "等底座先发布",
+				});
+			});
+			const orch = orchestrator(sandbox, undefined, { now: () => new Date(clock), runStage });
+			await round(orch);
+			expect(gitlab.merges.map((merge) => merge.iid)).toEqual([2]);
+			expect(state(2)).toMatchObject({ status: "deferred", mergeCommitSha: "merge-2", wait: { reason: "等底座先发布" } });
+			expect(gitlab.plays).toEqual([]);
+
+			ready = 0;
+			clock = START + 2 * 60_000;
+			await round(orch);
+			expect(gitlab.merges).toHaveLength(1);
+			expect(gitlab.plays).toEqual(["deploy-submit-a"]);
+			expect(state(2)?.status).toBe("done");
+		});
+
+		it("推迟到指定时间:时间不合法时报错让 agent 修正,到点前不执行,到点后继续", async () => {
+			const errors: string[] = [];
+			const runStage = firstSession("release_merge", async (tools) => {
+				const deferUntil = tools.get("release_defer_until") as ToolDefinition;
+				for (const at of [
+					"今晚八点",
+					"2026-12-11T09:00:00+08:00",
+					"2026-12-15T12:00:00+08:00",
+					"2026-12-11T12:00:00+08:00",
+				]) {
+					try {
+						await execute(deferUntil, { at, reason: "业务要求晚上再上" });
+						break;
+					} catch (error) {
+						errors.push(error instanceof Error ? error.message : String(error));
+					}
+				}
+			});
+			const orch = orchestrator(sandbox, undefined, { now: () => new Date(clock), runStage });
+			await round(orch);
+			expect(errors).toEqual([
+				"at 不是合法时间,请用带时区的 ISO 8601,如 2026-12-11T20:00:00+08:00",
+				"at 必须晚于当前时间",
+				"最多推迟到 72 小时以后",
+			]);
+			expect(state(2)).toMatchObject({ status: "deferred", deferUntil: "2026-12-11T04:00:00.000Z" });
+			expect(state(2)?.wait).toBeUndefined();
+			expect(state(2)?.result).toContain("推迟到 12-11 12:00:业务要求晚上再上");
+
+			clock = Date.parse("2026-12-11T03:59:00.000Z");
+			await round(orch);
+			expect(gitlab.merges).toEqual([]);
+			clock = Date.parse("2026-12-11T04:00:00.000Z");
+			await round(orch);
+			expect(gitlab.merges.map((merge) => merge.iid)).toEqual([2]);
+			expect(state(2)?.status).toBe("done");
+		});
+	});
+
+	describe("滚动发布卡 Pending 自动处理(R18)", () => {
+		const NOW = Date.parse("2026-12-11T02:00:00.000Z");
+		let snapshots: number;
+		let deletions: PodDeletion[];
+		let snapshotError: Error | undefined;
+		let deleteError: Error | undefined;
+
+		const pod = (name: string, owner: string, tag: string, phase: string, createdAt: string): PodSummary => ({
+			name,
+			phase,
+			ready: phase === "Running" ? "1/1" : "0/1",
+			restarts: 0,
+			images: [`ai-xhgj-workflow:prod-${tag}-202612110958`],
+			createdAt,
+			deleting: false,
+			owner: `ReplicaSet/${owner}`,
+			reasons: phase === "Pending" ? ["PodScheduled:Unschedulable 0/5 nodes are available: Insufficient memory."] : [],
+		});
+		const ack: AckReader = {
+			async get() {
+				return "{}";
+			},
+			async rolloutSnapshot() {
+				snapshots++;
+				if (snapshotError) throw snapshotError;
+				return {
+					replicas: 2,
+					pods: [
+						pod("old-2", "ai-xhgj-workflow-5b6f", "aaaaaaaa", "Running", "2026-12-10T09:10:00Z"),
+						pod("old-1", "ai-xhgj-workflow-5b6f", "aaaaaaaa", "Running", "2026-12-10T09:00:00Z"),
+						// 合并提交 merge-2 的前 8 位就是 merge-2
+						pod("new-1", "ai-xhgj-workflow-7c9d", "merge-2", "Pending", "2026-12-11T01:55:00Z"),
+					],
+				};
+			},
+			async deletePod(deletion) {
+				if (deleteError) throw deleteError;
+				deletions.push(deletion);
+			},
+		};
+		const recovery = (job: string) =>
+			parseConfig({
+				...baseConfig,
+				ack: { script: "/opt/ack.py", cluster: "c1", namespaces: ["xhgj-ai"] },
+				rolloutRecovery: [{ project: PROJECT, job, namespace: "xhgj-ai", deployment: "ai-xhgj-workflow" }],
+			});
+		const run = async () => {
+			const orch = orchestrator(fakeSandbox(), undefined, { ack, now: () => new Date(NOW) });
+			await orch.reconcile();
+			await orch.idle();
+		};
+
+		beforeEach(() => {
+			snapshots = 0;
+			deletions = [];
+			snapshotError = undefined;
+			deleteError = undefined;
+			gitlab.verifyDelayPolls = 3;
+			const at = "2026-12-11T01:00:00.000Z";
+			const queuedState = sampleState({
+				status: "queued",
+				analyzedSha: "sha-2",
+				confirmed: { userId: AUTHOR, at, sha: "sha-2" },
+				approved: { userId: APPROVER, at, sha: "sha-2", eventUuid: "e-2" },
+			});
+			gitlab.mrs.set(2, {
+				...structuredClone(gitlab.mr(1)),
+				iid: 2,
+				sha: "sha-2",
+				description: renderPanel(queuedState, { authorName: "作者", executeEnabled: true }, KEY),
+				labels: [config.labels.in_progress],
+			});
+			gitlab.mrs.delete(1);
+		});
+
+		it("登记的 job 等校验时新 Pod Pending 超时:删最早的旧 Pod,面板常驻记录并通知审批人;之后按记录不再删第二个", async () => {
+			config = recovery("deploy-submit-a");
+			await run();
+			expect(deletions).toEqual([
+				{ namespace: "xhgj-ai", deployment: "ai-xhgj-workflow", pod: "old-1", marker: "merge-2", pendingMinutes: 2 },
+			]);
+			// 第二次轮询读到面板里的删除记录:副本数 2 只允许删 1 个
+			expect(snapshots).toBeGreaterThanOrEqual(2);
+			expect(state(2)?.rollout).toEqual({
+				deployment: "ai-xhgj-workflow",
+				deleted: [{ pod: "old-1", pending: "new-1", at: "2026-12-11T02:00:00.000Z" }],
+			});
+			expect(state(2)?.status).toBe("done");
+			expect(gitlab.mr(2).description).toContain("新 Pod new-1 一直 Pending,已自动删除旧 Pod old-1");
+			const notice = sent.find((message) => message.title.includes("发布卡住已自动处理"));
+			expect(notice?.atUserIds).toEqual(["ding-approver"]);
+			expect(notice?.text).toContain("xhgj-ai/ai-xhgj-workflow");
+		});
+
+		it("没登记的 job 不读现场、不删 Pod", async () => {
+			config = recovery("deploy-submit-b");
+			await run();
+			expect(snapshots).toBe(0);
+			expect(deletions).toEqual([]);
+			expect(state(2)?.status).toBe("done");
+		});
+
+		it("读取现场失败只记日志,不影响部署校验", async () => {
+			config = recovery("deploy-submit-a");
+			snapshotError = new Error("Workbench 超时");
+			const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+			await run();
+			warn.mockRestore();
+			expect(deletions).toEqual([]);
+			expect(state(2)?.rollout).toBeUndefined();
+			expect(state(2)?.status).toBe("done");
+		});
+
+		it("删除失败:保留记录不再重试,结果行写明失败,部署校验照常", async () => {
+			config = recovery("deploy-submit-a");
+			deleteError = new Error("ACK 查询失败:Pod 是新版本,拒绝删除");
+			const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+			const descriptions: string[] = [];
+			const orch = orchestrator(fakeSandbox(), () => {}, { ack, now: () => new Date(NOW) });
+			const update = gitlab.updateMergeRequest.bind(gitlab);
+			gitlab.updateMergeRequest = async (project, iid, change) => {
+				if (change.description) descriptions.push(change.description);
+				await update(project, iid, change);
+			};
+			await orch.reconcile();
+			await orch.idle();
+			warn.mockRestore();
+			expect(descriptions.some((text) => text.includes("自动删除旧 Pod old-1 失败"))).toBe(true);
+			expect(state(2)?.rollout?.deleted).toHaveLength(1);
+			expect(sent.some((message) => message.title.includes("发布卡住已自动处理"))).toBe(false);
+			expect(state(2)?.status).toBe("done");
+		});
+	});
+
 	describe("钉钉卡片(AC13、AC14)", () => {
 		let deliveries: CardDelivery[];
 		let updates: Array<{ outTrackId: string; params: Record<string, string> }>;
@@ -639,6 +994,7 @@ describe("编排", () => {
 				updates.push({ outTrackId, params });
 			},
 			async sendGroupMarkdown() {},
+			async sendNoticeCard() {},
 		};
 		let clicks: number;
 		const click = (orch: Orchestrator, card: CardDelivery | undefined, userId: string, action: string) =>
@@ -1065,5 +1421,84 @@ describe("合并 job 顺序", () => {
 	it("空列表返回空", () => {
 		expect(mergeJobOrder([])).toEqual([]);
 		expect(mergeJobOrder([[], ["a"]])).toEqual(["a"]);
+	});
+});
+
+describe("滚动发布卡 Pending 判定", () => {
+	const NOW = Date.parse("2026-12-11T10:05:00.000Z");
+	const pod = (
+		name: string,
+		version: "old" | "new",
+		phase: string,
+		createdAt: string,
+		extra: Partial<PodSummary> = {},
+	): PodSummary => ({
+		name,
+		phase,
+		ready: phase === "Running" ? "1/1" : "0/1",
+		restarts: 0,
+		images: [`ai-xhgj-workflow:prod-${version === "new" ? "31296a03" : "aaaaaaaa"}-2026`],
+		createdAt,
+		deleting: false,
+		owner: `ReplicaSet/ai-xhgj-workflow-${version === "new" ? "7c9d" : "5b6f"}`,
+		reasons: [],
+		...extra,
+	});
+	const plan = (pods: PodSummary[], replicas = 2, deleted: Array<{ pod: string; pending: string }> = []) =>
+		planRolloutRecovery({
+			deployment: "ai-xhgj-workflow",
+			replicas,
+			pods,
+			marker: "31296a03",
+			pendingMinutes: 2,
+			deleted,
+			now: NOW,
+		});
+	const old1 = pod("old-1", "old", "Running", "2026-12-10T09:00:00Z");
+	const old2 = pod("old-2", "old", "Running", "2026-12-10T09:10:00Z");
+	const stuck = pod("new-1", "new", "Pending", "2026-12-11T10:02:00Z");
+
+	it("新 Pod Pending 超过分钟数且旧 Pod 在跑:删创建最早的旧 Pod", () => {
+		expect(plan([old2, old1, stuck])).toEqual({ pod: "old-1", pending: "new-1" });
+	});
+
+	it("Pending 未到分钟数、没有 Pending、没有在跑的旧 Pod:都不处理", () => {
+		expect(plan([old1, pod("new-1", "new", "Pending", "2026-12-11T10:04:00Z")])).toBeUndefined();
+		expect(plan([old1, pod("new-1", "new", "Running", "2026-12-11T10:00:00Z")])).toBeUndefined();
+		expect(plan([pod("old-1", "old", "Failed", "2026-12-10T09:00:00Z"), stuck])).toBeUndefined();
+	});
+
+	it("上一次删除时 Pending 的新 Pod 还没 Running:不删第二个", () => {
+		const second = pod("new-2", "new", "Pending", "2026-12-11T10:01:00Z");
+		expect(plan([old1, old2, stuck, second], 3, [{ pod: "old-0", pending: "new-1" }])).toBeUndefined();
+		const running = pod("new-1", "new", "Running", "2026-12-11T10:02:00Z");
+		expect(plan([old1, old2, running, second], 3, [{ pod: "old-0", pending: "new-1" }])).toEqual({
+			pod: "old-1",
+			pending: "new-2",
+		});
+	});
+
+	it("累计删除不超过副本数减一,单副本从不删", () => {
+		const running = pod("new-1", "new", "Running", "2026-12-11T10:02:00Z");
+		const second = pod("new-2", "new", "Pending", "2026-12-11T10:01:00Z");
+		expect(plan([old1, running, second], 2, [{ pod: "old-0", pending: "new-1" }])).toBeUndefined();
+		expect(plan([old1, stuck], 1)).toBeUndefined();
+	});
+
+	it("有旧 Pod 正在删除:等它结束再判断", () => {
+		expect(
+			plan([old1, pod("old-2", "old", "Running", "2026-12-10T09:10:00Z", { deleting: true }), stuck]),
+		).toBeUndefined();
+	});
+
+	it("同前缀的其它 Deployment(如 xxx-v3)的 Pod 不算", () => {
+		const v3Old = pod("v3-old", "old", "Running", "2026-12-10T08:00:00Z", {
+			owner: "ReplicaSet/ai-xhgj-workflow-v3-abc12",
+		});
+		const v3Stuck = pod("v3-new", "new", "Pending", "2026-12-11T10:00:00Z", {
+			owner: "ReplicaSet/ai-xhgj-workflow-v3-def34",
+		});
+		expect(plan([old1, v3Stuck])).toBeUndefined();
+		expect(plan([v3Old, old1, stuck])).toEqual({ pod: "old-1", pending: "new-1" });
 	});
 });

@@ -6,7 +6,7 @@
  * 任何非法勾选都整体拒绝:返回原状态并附原因,重绘面板后勾选自然复位。
  */
 
-import { type PanelState, type PanelTicks, parseTicks, RECHECK_STATUSES } from "./panel.js";
+import { type PanelState, type PanelTicks, parseTicks, RECHECK_STATUSES, shortTime } from "./panel.js";
 
 /** 通知键(用于去重) */
 export type NotifyKey = "confirm" | "approval" | "rejected" | "done" | "failed" | "blocked" | "deferred";
@@ -200,16 +200,7 @@ export function decide(state: PanelState | undefined, event: PanelEvent, context
  * @returns 如 `✅ 12-11 10:02 · 作者已确认,等待审批`
  */
 export function resultLine(now: string, icon: string, text: string): string {
-	const parts = new Intl.DateTimeFormat("zh-CN", {
-		timeZone: "Asia/Shanghai",
-		month: "2-digit",
-		day: "2-digit",
-		hour: "2-digit",
-		minute: "2-digit",
-		hour12: false,
-	}).formatToParts(new Date(now));
-	const pick = (type: string) => parts.find((part) => part.type === type)?.value ?? "";
-	return `${icon} ${pick("month")}-${pick("day")} ${pick("hour")}:${pick("minute")} · ${text}`;
+	return `${icon} ${shortTime(now)} · ${text}`;
 }
 
 function changedActions(

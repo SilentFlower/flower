@@ -57,7 +57,7 @@ const STAGE_TASK: Record<Stage, string[]> = {
 		"任务:这张单已获审批,判断现在能不能合并。",
 		"- 按下面的 spec 逐条核对合并前置条件,需要查询的用只读命令查。",
 		"- 条件满足:调用 release_merge。",
-		"- 暂时不宜执行(如有长任务在跑):调用 release_defer 并写明原因。",
+		"- 暂时不宜执行:要等某个条件满足(如长任务跑完)用 release_wait_until 登记只读检查命令;要等到指定时间用 release_defer_until;只是稍后再看用 release_defer。都要写明原因。",
 		"- 发现严重问题(按系统提示的拦截标准):调用 release_block 并写明原因;非严重问题在结论里写明风险后照常合并。",
 	],
 	"pre-deploy": [
@@ -65,7 +65,7 @@ const STAGE_TASK: Record<Stage, string[]> = {
 		"- 按下面的 spec 核对上线前置条件(如底座摘要校验、运行中的长任务)。同批有多个 MR 时,逐个 MR 核对。",
 		'- 已知事实里「分析检查」列出的人工前置条件(如生产 DDL、配置变更):先用只读方式到线上核实(如 DDL 用 aliyun-ops 的 `dms.py query` 查 information_schema,先按 spec 和 `$ALIYUN_OPS_DIR/SKILL.md` 确认是生产库);线上查不了时,再到 MR 评论或描述里找已完成的说明(查评论:`curl -s -H "PRIVATE-TOKEN: $GITLAB_READ_TOKEN" "$GITLAB_URL/api/v4/projects/<编码后的仓库>/merge_requests/<iid>/notes?sort=desc&per_page=50"`);两者都确认不了时调用 release_defer 并写明缺什么,不要假定已完成。',
 		"- 条件满足:调用 release_play_jobs。返回流水线未就绪时调用 release_defer(建议 2 分钟)。",
-		"- 暂时不宜执行:调用 release_defer;已合并但无法继续:调用 release_fail。",
+		"- 暂时不宜执行:等条件满足用 release_wait_until,等到指定时间用 release_defer_until,稍后再看用 release_defer;已合并但无法继续:调用 release_fail。",
 	],
 	observe: [
 		"任务:判断这次上线是否成功,调用 release_report_result 上报。",

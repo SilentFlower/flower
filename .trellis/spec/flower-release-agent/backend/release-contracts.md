@@ -240,7 +240,11 @@ HTTP(`Authorization: Bearer <SANDBOX_EXEC_TOKEN>`):`POST /exec {command, cwd, ti
 interface AckConfig { script: string; cluster: string; namespaces: string[] }
 // ack.ts
 createAckReader(config: () => AckConfig | undefined, run?: CommandRunner): AckReader;
-interface AckReader { get(query: { namespace: string; resource: string; name?: string }): Promise<string> }
+interface AckReader {
+  get(query: { namespace: string; resource: string; name?: string }): Promise<string>;
+  rolloutSnapshot(namespace: string, deployment: string): Promise<{ replicas: number; pods: PodSummary[] }>; // 见「滚动发布卡 Pending 自动处理」
+  deletePod(deletion: PodDeletion): Promise<void>;
+}
 summarizePod(item: unknown): PodSummary; // { name, phase, ready: "就绪/总数", restarts, images, createdAt, deleting, owner, reasons }
 maskSensitive(value: unknown): unknown;
 runCommand: CommandRunner; // 默认执行器:execFile + killSignal SIGINT
@@ -296,6 +300,118 @@ runCommand: CommandRunner; // 默认执行器:execFile + killSignal SIGINT
 - `__tests__/ack.test.ts`:参数拼装与子进程环境裁剪(不含 `GITLAB_BOT_TOKEN`);越出白名单的命名空间 / 资源类型 / 资源名直接拒绝且不执行命令;未配置拒绝;空字符串资源名按列表处理;非 JSON 报错;单个资源超长截断;三个并发查询峰值为 1 且第一个失败不影响后两个;Pod 列表摘要(Pending 的调度原因、删除中、属主、镜像 tag)、Deployment 摘要(副本与条件)、ConfigMap 只给键名且值不出现;env 与 ConfigMap 打码且保留 `valueFrom`;挂成文件的配置(YAML、properties、JDBC、`-D`)逐处打码、普通行保留;last-applied 注解里的 JSON 递归打码;30 万字符长串 2 秒内完成;`runCommand` 超时后子进程收到 SIGINT 并完成清理(用标记文件断言);配置解析与缺 `ack.namespaces` 报错。
 - `__tests__/orchestrator.test.ts`:未配置 `ack` 时不注册 `release_ack_get`;配置后注册且查询交给注入的读取器。
 - 部署后:主容器里 `release_ack_get` 能查到 `xhgj-sprite` 的 Deployment;沙箱容器里没有 `workbench` 命令。
+
+---
+
+## Scenario: 等待条件与定时推迟
+
+### 1. Scope / Trigger
+
+- Trigger:PRD R17 给合并前、点 job 前阶段增加两个结论工具,改变推迟状态的字段和恢复逻辑(持久化状态 + 沙箱命令执行)。
+
+### 2. Signatures
+
+```typescript
+// agent/tools.ts:StageHandlers,只在 pre-merge 与 pre-deploy 注册
+deferUntil?(input: { at: string; reason: string }): Promise<string>;                 // 工具 release_defer_until
+waitUntil?(input: { command: string; intervalMinutes: number; timeoutMinutes: number; reason: string }): Promise<string>; // 工具 release_wait_until
+// panel.ts
+interface WaitCondition { command: string; intervalMinutes: number; deadline: string; reason: string }
+PanelState.wait?: WaitCondition;
+shortTime(at: string): string; // 北京时间 MM-DD HH:mm,resultLine 复用
+```
+
+### 3. Contracts
+
+- 不新增状态:沿用 `deferred`,有 `wait` 时面板状态显示「⏳ 等待条件」;标签、对账恢复、合批语义(合并前只影响该 MR,合并后整批)与推迟一致,登记时发 `deferred` 通知。
+- `release_wait_until`:`command` trim 后非空、≤2000 字符;`intervalMinutes` 取整夹到 1~60;`timeoutMinutes` 取整夹到 [interval, 1440];`deferUntil = now + interval`(登记时刚确认过不满足),`deadline = now + timeout`。
+- 到点(`dueAt`)后在沙箱 `exec(command, workspaceDir, 120)`;退出码 0 → 恢复为 `queued` / `deploying`,清 `wait`、`deferUntil` 与 `deferred` 通知键,结果行「▶️ 等待条件已满足」;非 0 且未过 `deadline` → 下次检查时间 `now + interval` 只记在内存 `nextWaitCheck`(不改 MR 描述,GitLab 每次改描述都会记一条系统备注);过了 `deadline` → `fail`,原因含退出码(超时写「超时」)和输出末尾 300 字。
+- `dueAt = max(deferUntil, nextWaitCheck)`(有 `wait` 时);重启后内存丢失 → 按 `deferUntil` 立即检查一次。合并后的整批推迟按 `batch.members` 只检查、恢复一次。
+- `release_defer_until`:`at` 必须可解析、晚于现在、不超过 72 小时;结果行「⏸️ 推迟到 MM-DD HH:mm:原因」,没有 `wait`,到点直接恢复。
+
+### 4. Validation & Error Matrix
+
+| 条件 | 结果 |
+|------|------|
+| `at` 不可解析 | 抛 `at 不是合法时间,请用带时区的 ISO 8601,…`,模型修正后重调 |
+| `at` 不晚于现在 / 超过 72 小时 | 抛 `at 必须晚于当前时间` / `最多推迟到 72 小时以后` |
+| `command` 为空或超长 | 抛错,状态不变 |
+| 检查命令非 0、未到最晚时间 | 状态与面板不变,内存记下次检查时间 |
+| 检查命令非 0、已过最晚时间 | 上线失败,通知审批人,不合并 / 不点 job |
+| 沙箱 exec 抛错 | 按退出码 -1 处理 |
+
+### 5. Scenarios and Examples
+
+- Normal:合并前发现长任务在跑,agent 调 `release_wait_until { command: "python3 … dms.py query …", intervalMinutes: 5, timeoutMinutes: 60 }`,5 分钟后命令退出 0,重新执行合并前阶段。
+- Base/boundary:等待中服务重启,新进程对账时立即检查一次,不满足再按间隔检查。
+- Incorrect use:每次检查都把下次检查时间写回面板——MR 活动里每隔几分钟刷一条「修改了描述」。
+- Correct handling:下次检查时间只放内存,面板只记登记时确定的 `wait`。
+
+### 6. Tests Required
+
+- `__tests__/orchestrator.test.ts`「等待与定时(R17)」:未满足按间隔再查且面板不变、满足后合并上线、新实例从面板恢复并立即检查;超过最晚时间失败并 @审批人、不合并;点 job 前登记后整批推迟、不重复合并、满足后点 job;`release_defer_until` 三种非法时间各自报错、到点前不执行、到点后上线。
+
+---
+
+## Scenario: 滚动发布卡 Pending 自动处理
+
+### 1. Scope / Trigger
+
+- Trigger:PRD R18 在主容器开放唯一的生产写操作(删 Pod),跨 flower 编排、ack.ts、私有仓库 ack.py 与部署清单。
+
+### 2. Signatures
+
+```typescript
+// config.ts(release-agent.json,缺省 [])
+interface RolloutRecoveryConfig { project: string; job: string; namespace: string; deployment: string; pendingMinutes: number /* 缺省 2,须为正整数 */ }
+// ack.ts
+interface PodSummary { name; phase; ready: "就绪/总数"; restarts; images; createdAt; deleting; owner?: "ReplicaSet/<名>"; reasons }
+interface PodDeletion { namespace; deployment; pod; marker; pendingMinutes }
+// panel.ts
+interface RolloutRecord { deployment: string; deleted: Array<{ pod: string; pending: string; at: string }> }
+PanelState.rollout?: RolloutRecord;
+// orchestrator.ts(纯函数)
+planRolloutRecovery(input: { deployment; replicas; pods: PodSummary[]; marker; pendingMinutes; deleted; now }): { pod: string; pending: string } | undefined;
+```
+
+```bash
+# 私有仓库 aliyun-ops(只走 Workbench,默认预览,--yes 执行)
+ack.py delete-pod --cluster C --namespace NS --deployment D --pod P --new-image-marker <7~40 位十六进制> [--pending-minutes 2] [--yes] [--workbench-timeout 90]
+```
+
+### 3. Contracts
+
+- 触发:`waitForDeploy` 等的 job 命中 `config.rolloutRecovery`(同仓库、同 job)且配置了 `ack` 时,每次轮询在判定 verify 未结束后调用 `recoverRollout`。`marker` = 实际点 job 的流水线提交前 8 位(在 `listPipelines` 里按 `pipelineId` 找;找不到退回本批最后一个合并提交)。
+- `rolloutSnapshot`:经同一串行队列先 `get deployments <name>` 取 `spec.replicas`(缺省 1),再列命名空间 Pod 并 `summarizePod`;命名空间须在 `config.ack.namespaces`。
+- `planRolloutRecovery` 全部满足才返回:只看属主匹配 `^ReplicaSet/<deployment>-[a-z0-9]+$` 的 Pod(`xxx-v3` 不算);镜像含 `marker` 为新 Pod;有新 Pod `Pending` 且未删除、创建超过 `pendingMinutes`;有 `Running` 未删除的旧 Pod;没有正在删除的旧 Pod;`deleted.length < replicas - 1`(单副本从不删);上一条记录的 `pending` Pod 已是 `Running`。删创建最早的旧 Pod,`pending` 取创建最早的卡住新 Pod。
+- 先记账再删:`updateBatch` 写入 `rollout`(deployment 不同则从空开始)与结果行「🔁 新 Pod X Pending 超过 N 分钟,已自动删除旧 Pod Y」,再 `deletePod`(`ack.py delete-pod … --yes --workbench-timeout 90`);成功后以文字通知审批人(`buildMessage("rollout")`,不标 actionable)。面板常驻每条记录一行「> 🔁 MM-DD HH:mm 新 Pod X 一直 Pending,已自动删除旧 Pod Y」。
+- `ack.py delete-pod`:必须配置 `ALIYUN_ACK_WRITE_NAMESPACES` 且命名空间在内(其它写命令白名单为空时不限,删 Pod 不行);按 Deployment `matchLabels` 列 Pod 与 ReplicaSet,`plan_pod_deletion` 校验 Pod 沿 ReplicaSet 的 ownerReferences 属于该 Deployment、未在删除、镜像不含 marker、存在 Pending 超时的新 Pod;通过后 `kubectl delete pod --wait=false`。
+- 部署:主容器 `ALIYUN_ACK_WRITE_NAMESPACES=xhgj-ai`,沙箱为不存在的 `release-agent-no-write` 且没有 Workbench;agent 没有任何删除入口。
+
+### 4. Validation & Error Matrix
+
+| 条件 | 结果 |
+|------|------|
+| job 未登记 / 未配置 `ack` | 不读现场、不删 |
+| 读取现场失败 | 只记日志,继续等 verify(不改描述) |
+| 判定不满足 | 不做任何处理 |
+| `deletePod` 失败(含 ack.py 四重校验拒绝) | 保留记账、不再重试,结果行「⚠️ … 自动删除旧 Pod Y 失败:原因;继续等部署校验,超时按失败处理」,不发通知 |
+| 进程在记账后、删除前中断 | 重启后按记录判定为已删,宁可少删 |
+| ack.py:未配置写白名单 / 命名空间不在内 / 标记非十六进制 / 分钟数 < 1 | 抛 AckError,不执行 |
+
+### 5. Scenarios and Examples
+
+- Normal:上线 workflow,新 Pod `new-1` 调度不上 2 分钟,删除最早的旧 Pod `old-1`,新 Pod 调度成功,verify 通过;面板留一行删除记录,审批人收到文字通知。
+- Base/boundary:2 副本已删 1 个、另一个新 Pod 仍 Pending → 不再删,等 verify 超时按失败诊断。
+- Incorrect use:按名字前缀 `ai-xhgj-workflow-` 判断归属——会把 `ai-xhgj-workflow-v3` 的 Pod 当成目标。
+- Correct handling:编排层按 `<deployment>-<hash>` 判定,ack.py 再沿 ownerReferences 核对 Deployment 名。
+
+### 6. Tests Required
+
+- `__tests__/orchestrator.test.ts`「滚动发布卡 Pending 判定」:删最早旧 Pod;未到分钟数 / 没有 Pending / 没有在跑的旧 Pod 不处理;上一次的新 Pod 未 Running 不删第二个;累计不超过副本数减一、单副本不删;有旧 Pod 删除中不处理;`-v3` 的 Pod 不算。
+- 同文件「滚动发布卡 Pending 自动处理(R18)」:登记 job 删一次、面板记录与常驻行、通知审批人、第二次轮询按记录不再删;未登记 job 不读现场;读取失败照常完成;删除失败保留记录、写失败结果行、不通知。
+- 私有仓库 `skills/aliyun-ops/tests/test_delete_pod.py`:四重校验各自拒绝、同前缀 Deployment 不算归属也不触发、未配置写白名单 / 命名空间不在内 / 标记 / 分钟数校验。
+- 上线后:下一次 workflow 发布观察;没有 Pending 时确认不做任何处理。
 
 ---
 
@@ -409,6 +525,8 @@ resolveModelConfig(): { provider: string; modelId: string; thinkingLevel: ModelT
 // src/dingtalk-app.ts(主容器,企业内部应用凭据)
 createCardApi(credentials, fetchImpl?): CardApi; // deliver → POST /v1.0/card/instances/createAndDeliver;update → PUT /v1.0/card/instances;sendGroupMarkdown → POST /v1.0/robot/groupMessages/send
 createAppNotifier(api: CardApi, config: () => Pick<ReleaseConfig, "dingtalkApp" | "members">): Notifier;
+// sendNoticeCard → POST /v1.0/im/v1.0/robot/interactiveCards/send(机器人发送互动卡片普通版,内置 StandardCard)
+// notify.ts:RobotMessage.actionable?: boolean,buildMessage / buildBatchMessage 对 deferred / blocked / rejected / failed 置 true
 startCardStream(credentials, onAction, options?): { stop(): void }; // 订阅 CALLBACK /v1.0/card/instances/callback
 handleStreamFrame(raw, onAction, send): Promise<"close" | undefined>;
 
@@ -435,6 +553,7 @@ DINGTALK_APP_CLIENT_ID / DINGTALK_APP_CLIENT_SECRET                       // 主
 - 双向同步:`persist` 写回前调用 `syncCard`,状态离开 `CARD_STAGE[kind]`(`pending_confirm` / `pending_approval`)或重新分析换了 `analyzedSha` 时,`update` 卡片为最终状态并清空 `state.card`:已批准往后走 → `agree`「已批准,开始上线」(确认卡被审批人直接批准时也是);确认卡到 `pending_approval` → `agree`「已确认,等待审批」;驳回 → `reject`「已驳回」;其它 → `reject`「已作废」。
 - `deferred` 通知 @提单人(多成员批次一条汇总),推迟到点恢复时从 `notified` 移除 `deferred`,下次推迟仍会提醒。
 - 群通知(PRD R22,A20-1):`cli.ts` 用 `selectNotifier(cards && createAppNotifier(cards, () => store.current()), secrets.robot)`,配置了企业内部应用时全部文字通知(含卡片投放失败的退路、点击被拒的说明、spec 变更)都由应用机器人发:`msgKey = "sampleMarkdown"`、`msgParam = JSON.stringify({title, text})`(字符串,不是对象)、`robotCode` 与 `openConversationId` 取 `config.dingtalkApp`,accessToken 与卡片共用缓存。该接口不能 @ 人,正文里 `@userId` 整段(`/@([^\s@]+)/`)替换为 `@名字`,只换在 `atUserIds` 里且在 `config.members` 里的 id,避免一个 id 是另一个的前缀时换错;发送时读当前配置,改成员名单立即生效。
+- 通知卡片(PRD R22,A20-2):`actionable` 且 `atUserIds` 非空时改发内置 `StandardCard`:`cardTemplateId = "StandardCard"`、`cardBizId = ra-notice-<uuid>`、`cardData` 为 JSON 字符串 `{config:{autoLayout,enableForward}, header:{title:{type:"text",text:标题}, logo}, contents:[{type:"markdown", text:正文去掉开头 ### 标题行, id:"markdown_notice"}]}`、`sendOptions = { atUserListJson: JSON.stringify([{userId, nickName}] 前 30 个), atAll: false }`、`pullStrategy: false`;不用在卡片平台导入模板,无按钮。卡片失败(非 2xx)记日志后退回 `sampleMarkdown` 文字;非 actionable 或没有要 @ 的人直接发文字。
 
 ### 4. Validation & Error Matrix
 
@@ -449,6 +568,7 @@ DINGTALK_APP_CLIENT_ID / DINGTALK_APP_CLIENT_SECRET                       // 主
 | 卡片更新失败 | 只记日志,不影响面板写回 |
 | 应用机器人群消息接口返回非 2xx(如应用缺「企业内机器人发送消息」权限) | 抛 `钉钉接口 /v1.0/robot/groupMessages/send 返回 HTTP …`,编排层在结果行追加「群通知发送失败,请直接查看 MR」 |
 | 配置里没有 `dingtalkApp` 但有应用凭据 | 发送时抛 `未配置 dingtalkApp`,同上 |
+| 通知卡片接口返回非 2xx | 记日志,改发文字,`notified` 照常记账 |
 
 ### 5. Scenarios and Examples
 
@@ -461,5 +581,6 @@ DINGTALK_APP_CLIENT_ID / DINGTALK_APP_CLIENT_SECRET                       // 主
 ### 6. Tests Required
 
 - `__tests__/dingtalk-app.test.ts`:令牌只换一次;createAndDeliver 请求体含 `callbackType: "STREAM"`、群 `openSpaceId`、`robotCode`、`atUserIds`;投放失败项抛错;update 为 PUT 且带 `updateCardDataByKey`;ping 原样回执、disconnect 返回 `"close"`;卡片回调解析 `userId` / `outTrackId` / `action` 并回执状态;处理抛错仍回执 `{ response: {} }`;应用机器人群通知请求体(`sampleMarkdown`、`msgParam` 为 JSON 字符串)、`@userId` 整段换名字(含前缀 id 与不在名单的 id)、接口非 2xx 抛错、未配置 `dingtalkApp` 抛错。
-- `__tests__/misc.test.ts`:`selectNotifier` 有应用时用应用、没有时退回 Webhook、都没有时抛 `群通知未配置`。
+- `__tests__/misc.test.ts`:`selectNotifier` 有应用时用应用、没有时退回 Webhook、都没有时抛 `群通知未配置`;四类消息标 actionable,其余不标。
+- `__tests__/dingtalk-app.test.ts`:actionable 通知发 StandardCard(请求体、atUserListJson、去掉重复标题行、不发文字);卡片失败退回文字;非 actionable / 无 @ 发文字。
 - `__tests__/orchestrator.test.ts`「钉钉卡片(AC13、AC14)」:分析后发确认卡且不发群消息;提单人点同意进入待审批、确认卡同步、发审批卡;无权限 / 非成员点击状态不变并 @点击人;GitLab 面板确认后卡片同步且旧卡失效;新提交使旧卡作废并发新卡;重推只处理一次;审批卡同意上线完成、拒绝驳回;审批人点确认卡同意直接上线且不再发审批卡;推迟 @提单人。

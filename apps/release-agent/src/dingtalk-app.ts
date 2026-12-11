@@ -5,6 +5,7 @@
  * 回调里的点击人由钉钉给出,外部无法伪造。HTTP 回调没有可校验的签名,批准上线这类操作不用它。
  */
 
+import { randomUUID } from "node:crypto";
 import type { ReleaseConfig } from "./config.js";
 import type { Notifier } from "./notify.js";
 
@@ -41,6 +42,20 @@ export interface CardApi {
 	update(outTrackId: string, cardParamMap: Record<string, string>): Promise<void>;
 	/** 以应用机器人身份往群里发 Markdown;该接口不支持 @ 人 */
 	sendGroupMarkdown(message: GroupMarkdown): Promise<void>;
+	/** 以应用机器人身份往群里发内置 StandardCard 通知卡片(只展示,无按钮),能真正 @ 人 */
+	sendNoticeCard(card: NoticeCard): Promise<void>;
+}
+
+/** 一张通知卡片 */
+export interface NoticeCard {
+	robotCode: string;
+	openConversationId: string;
+	/** 卡片唯一 ID,最长 64 字符 */
+	cardBizId: string;
+	title: string;
+	markdown: string;
+	/** 要 @ 的人,最多 30 个 */
+	atUsers: Array<{ userId: string; nickName: string }>;
 }
 
 /** 一条应用机器人群消息 */
@@ -139,6 +154,27 @@ export function createCardApi(credentials: DingtalkAppCredentials, fetchImpl: Fe
 				{ "x-acs-dingtalk-access-token": await accessToken() },
 			);
 		},
+		async sendNoticeCard(card) {
+			await postJson(
+				fetchImpl,
+				`${API}/v1.0/im/v1.0/robot/interactiveCards/send`,
+				{
+					// 钉钉内置模板,不用在卡片平台建模板;cardData 是 JSON 字符串
+					cardTemplateId: "StandardCard",
+					openConversationId: card.openConversationId,
+					cardBizId: card.cardBizId,
+					robotCode: card.robotCode,
+					cardData: JSON.stringify({
+						config: { autoLayout: true, enableForward: true },
+						header: { title: { type: "text", text: card.title }, logo: "@lALPDfJ6V_FPDmvNAfTNAfQ" },
+						contents: [{ type: "markdown", text: card.markdown, id: "markdown_notice" }],
+					}),
+					sendOptions: { atUserListJson: JSON.stringify(card.atUsers.slice(0, 30)), atAll: false },
+					pullStrategy: false,
+				},
+				{ "x-acs-dingtalk-access-token": await accessToken() },
+			);
+		},
 	};
 }
 
@@ -147,6 +183,7 @@ export function createCardApi(credentials: DingtalkAppCredentials, fetchImpl: Fe
  *
  * 应用机器人的群消息接口不能 @ 人,正文里给自定义机器人准备的 `@userId` 会显示成一串数字,
  * 这里按整段 `@userId` 换成 `@名字`(整段匹配,避免一个 userId 是另一个的前缀时换错),让被提醒的人一眼能看到自己。
+ * 需要对方处理的通知(`actionable`)改发内置 StandardCard 卡片,才能真正 @ 到人;卡片发送失败时退回文字,保证通知不丢。
  *
  * @param api 钉钉应用接口
  * @param config 读取当前配置:群取 dingtalkApp,名字取 members(热重读后立即生效)
@@ -164,6 +201,22 @@ export function createAppNotifier(
 			const text = message.text.replace(/@([^\s@]+)/g, (mention, id: string) =>
 				message.atUserIds.includes(id) && names.has(id) ? `@${names.get(id)}` : mention,
 			);
+			if (message.actionable && message.atUserIds.length > 0) {
+				try {
+					await api.sendNoticeCard({
+						robotCode: dingtalkApp.robotCode,
+						openConversationId: dingtalkApp.openConversationId,
+						cardBizId: `ra-notice-${randomUUID()}`,
+						title: message.title,
+						// 卡片头已经是标题,正文去掉重复的 ### 标题行
+						markdown: text.replace(/^### [^\n]*\n+/, ""),
+						atUsers: message.atUserIds.map((userId) => ({ userId, nickName: names.get(userId) ?? userId })),
+					});
+					return;
+				} catch (error) {
+					console.warn("[release-agent] 通知卡片发送失败,改发文字:", error instanceof Error ? error.message : error);
+				}
+			}
 			await api.sendGroupMarkdown({
 				robotCode: dingtalkApp.robotCode,
 				openConversationId: dingtalkApp.openConversationId,

@@ -2,11 +2,11 @@
  * dingtalk-app.ts 单元测试
  *
  * 覆盖:换取并缓存 accessToken、createAndDeliver 请求体(群场域、STREAM 回调、@人)、投放失败抛错、更新卡片;
- * 应用机器人群通知:请求体、@userId 换成名字、接口报错与未配置时抛错;
+ * 应用机器人群通知:请求体、@userId 换成名字、需要处理的通知发 StandardCard 并 @、卡片失败退回文字、接口报错与未配置时抛错;
  * Stream 帧处理:ping 回执、disconnect 关闭、卡片回调解析与回执、处理失败也要回执。
  */
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
 	CARD_CALLBACK_TOPIC,
 	type CardAction,
@@ -121,6 +121,63 @@ describe("应用机器人群通知", () => {
 				text: "### ⏸️ 上线已推迟\n\n- 联系 a@example.com\n\n@李四 @张三 @999",
 			}),
 		});
+	});
+
+	it("需要对方处理的通知发内置 StandardCard 卡片并真正 @ 到人", async () => {
+		const { calls, impl } = fakeFetch({
+			"/v1.0/oauth2/accessToken": { accessToken: "tok", expireIn: 7200 },
+			"/v1.0/im/v1.0/robot/interactiveCards/send": { processQueryKey: "q1" },
+		});
+		await createAppNotifier(createCardApi(credentials, impl), () => config).send({
+			title: "⏸️ 上线已推迟 g/r!1",
+			text: "### ⏸️ 上线已推迟\n\n- 缺生产 DDL\n\n@123",
+			atUserIds: ["123", "999"],
+			actionable: true,
+		});
+		const send = calls.at(-1);
+		expect(send?.url).toBe("https://api.dingtalk.com/v1.0/im/v1.0/robot/interactiveCards/send");
+		expect(send?.body).toMatchObject({
+			cardTemplateId: "StandardCard",
+			openConversationId: "cid123==",
+			robotCode: "robot",
+			sendOptions: {
+				atUserListJson: JSON.stringify([
+					{ userId: "123", nickName: "张三" },
+					{ userId: "999", nickName: "999" },
+				]),
+				atAll: false,
+			},
+		});
+		expect(String(send?.body.cardBizId)).toMatch(/^ra-notice-/);
+		expect(JSON.parse(String(send?.body.cardData))).toEqual({
+			config: { autoLayout: true, enableForward: true },
+			header: { title: { type: "text", text: "⏸️ 上线已推迟 g/r!1" }, logo: "@lALPDfJ6V_FPDmvNAfTNAfQ" },
+			contents: [{ type: "markdown", text: "- 缺生产 DDL\n\n@张三", id: "markdown_notice" }],
+		});
+		expect(calls.some((call) => call.url.endsWith("/robot/groupMessages/send"))).toBe(false);
+	});
+
+	it("卡片发送失败时退回文字;不需要处理或没有要 @ 的人时直接发文字", async () => {
+		const urls: string[] = [];
+		const impl = (async (input: string | URL | Request) => {
+			const url = String(input);
+			urls.push(new URL(url).pathname);
+			if (url.endsWith("/oauth2/accessToken")) {
+				return new Response(JSON.stringify({ accessToken: "tok", expireIn: 7200 }), { status: 200 });
+			}
+			if (url.endsWith("/interactiveCards/send")) return new Response('{"code":"param.error"}', { status: 400 });
+			return new Response("{}", { status: 200 });
+		}) as typeof fetch;
+		const notifier = createAppNotifier(createCardApi(credentials, impl), () => config);
+		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+		await notifier.send({ title: "t", text: "t", atUserIds: ["123"], actionable: true });
+		warn.mockRestore();
+		expect(urls.slice(1)).toEqual(["/v1.0/im/v1.0/robot/interactiveCards/send", "/v1.0/robot/groupMessages/send"]);
+
+		urls.length = 0;
+		await notifier.send({ title: "t", text: "t", atUserIds: ["123"] });
+		await notifier.send({ title: "t", text: "t", atUserIds: [], actionable: true });
+		expect(urls).toEqual(["/v1.0/robot/groupMessages/send", "/v1.0/robot/groupMessages/send"]);
 	});
 
 	it("接口报错时抛错,由调用方写「群通知发送失败」", async () => {

@@ -54,6 +54,27 @@ export interface BatchInfo {
 	jobs?: string[];
 }
 
+/**
+ * agent 登记的等待条件:服务按间隔在沙箱执行检查命令,退出码 0 即满足
+ *
+ * 只记登记时确定的内容;每次检查后的下次检查时间只放在内存里,避免每隔几分钟改一次 MR 描述、刷出一串"修改了描述"。
+ */
+export interface WaitCondition {
+	/** 沙箱里执行的只读检查命令 */
+	command: string;
+	intervalMinutes: number;
+	/** 最晚等到的时间,过了仍不满足即上线失败 */
+	deadline: string;
+	reason: string;
+}
+
+/** 一次发布里自动删除旧 Pod 的记录 */
+export interface RolloutRecord {
+	deployment: string;
+	/** pod 为删除的旧 Pod,pending 为当时一直 Pending 的新 Pod */
+	deleted: Array<{ pod: string; pending: string; at: string }>;
+}
+
 /** 面板状态(签名后写入 MR 描述) */
 export interface PanelState {
 	v: 1;
@@ -72,6 +93,10 @@ export interface PanelState {
 	/** job 名 → job id */
 	played?: Record<string, number>;
 	deferUntil?: string;
+	/** 推迟期间的等待条件;没有时到 deferUntil 直接恢复 */
+	wait?: WaitCondition;
+	/** 滚动发布卡 Pending 时服务自动删除的旧 Pod(PRD R18);重启后据此续判,保证不重复删 */
+	rollout?: RolloutRecord;
 	/** 当前还能点的钉钉卡片;状态离开卡片对应阶段时由服务更新卡片并清空 */
 	card?: { outTrackId: string; kind: "confirm" | "approval" };
 	/** 进入观察期的时间 */
@@ -293,8 +318,13 @@ export function setTick(description: string, key: string, checked: boolean): str
  */
 export function renderPanel(state: PanelState, context: RenderContext, key: string): string {
 	const lines: string[] = [PANEL_START];
-	lines.push(`> **上线状态:${STATUS_TEXT[state.status]}** · 提单人:${context.authorName}`);
+	const status = state.status === "deferred" && state.wait ? "⏳ 等待条件" : STATUS_TEXT[state.status];
+	lines.push(`> **上线状态:${status}** · 提单人:${context.authorName}`);
 	if (state.result) lines.push(`> ${state.result}`);
+	// 结果行很快会被后续进度覆盖,自动删 Pod 的记录单独常驻
+	for (const item of state.rollout?.deleted ?? []) {
+		lines.push(`> 🔁 ${shortTime(item.at)} 新 Pod ${item.pending} 一直 Pending,已自动删除旧 Pod ${item.pod}`);
+	}
 	if (state.batch && state.batch.members.length > 1) {
 		const order = state.batch.jobs ? ` · 发布顺序:${state.batch.jobs.join(" → ")}` : "";
 		lines.push(`> 同批上线:${state.batch.members.map((iid) => `!${iid}`).join("、")}${order}`);
@@ -345,4 +375,23 @@ export function renderPanel(state: PanelState, context: RenderContext, key: stri
  */
 function oneLine(text: string): string {
 	return text.replace(/\s*\n\s*/g, " ").trim();
+}
+
+/**
+ * 北京时间的短格式时间
+ *
+ * @param at ISO 时间
+ * @returns 如 `12-11 10:02`
+ */
+export function shortTime(at: string): string {
+	const parts = new Intl.DateTimeFormat("zh-CN", {
+		timeZone: "Asia/Shanghai",
+		month: "2-digit",
+		day: "2-digit",
+		hour: "2-digit",
+		minute: "2-digit",
+		hour12: false,
+	}).formatToParts(new Date(at));
+	const pick = (type: string) => parts.find((part) => part.type === type)?.value ?? "";
+	return `${pick("month")}-${pick("day")} ${pick("hour")}:${pick("minute")}`;
 }

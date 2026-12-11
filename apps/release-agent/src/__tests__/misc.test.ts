@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { ConfigStore, parseConfig } from "../config.js";
 import { parseMergeRequestEvent } from "../events.js";
-import { buildMessage, createRobotNotifier, robotSign, selectNotifier } from "../notify.js";
+import { buildBatchMessage, buildMessage, createRobotNotifier, robotSign, selectNotifier } from "../notify.js";
 import { createReleaseServer } from "../server.js";
 import { extractWorkorderIids } from "../workorders.js";
 import { baseConfig } from "./fixtures.js";
@@ -94,6 +94,18 @@ describe("钉钉机器人", () => {
 		await expect(
 			createRobotNotifier("https://x?access_token=t", "s", fetchImpl).send({ title: "t", text: "t", atUserIds: [] }),
 		).rejects.toThrow("310000");
+	});
+
+	it("推迟、拦截、驳回、失败标为需要对方处理,其余不标", () => {
+		const context = { project: "g/sprite", iid: 1, title: "T", webUrl: "u", authorName: "作者" };
+		for (const kind of ["deferred", "blocked", "rejected", "failed"] as const) {
+			expect(buildMessage(kind, context, [], ["ding-author"]).actionable).toBe(true);
+		}
+		for (const kind of ["confirm", "approval", "done", "spec", "rollout"] as const) {
+			expect(buildMessage(kind, context, [], ["ding-author"]).actionable).toBe(false);
+		}
+		expect(buildBatchMessage("failed", "g/sprite", [context], [], []).actionable).toBe(true);
+		expect(buildBatchMessage("done", "g/sprite", [context], [], []).actionable).toBe(false);
 	});
 
 	it("配置了钉钉应用时用应用机器人,没有应用时退回 Webhook,两者都没有时启动报错", async () => {

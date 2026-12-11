@@ -1,10 +1,11 @@
 /**
- * 生产 ACK 只读查询
+ * 生产 ACK 查询与受守卫的删 Pod
  *
  * 生产 ACK 只有内网 APIServer,k3s 访问不到,只能经 Workbench 在 ACK Worker 上执行 kubectl。
  * Workbench 能在生产节点上执行任意命令,所以它和阿里云 AK 只放在主容器:agent 只能通过
  * release_ack_get 按白名单读取(命名空间、资源类型、资源名都校验),不能传任意命令。
  * 输出里看起来像密码、令牌的值一律打码,避免生产凭据进入模型上下文。
+ * 唯一的写操作是滚动发布卡 Pending 时删一个旧 Pod(PRD R18),只由编排层按守卫条件调用,agent 没有入口。
  */
 
 import { execFile } from "node:child_process";
@@ -31,9 +32,30 @@ export type CommandRunner = (
 	options: { env: NodeJS.ProcessEnv; timeoutMs: number },
 ) => Promise<string>;
 
-/** 生产 ACK 只读查询能力 */
+/** 滚动发布现场:Deployment 期望副本数与命名空间内的 Pod 摘要 */
+export interface RolloutSnapshot {
+	replicas: number;
+	pods: PodSummary[];
+}
+
+/** 删除一个旧版本 Pod 的请求;ack.py 会再校验归属、旧版本和新 Pod Pending */
+export interface PodDeletion {
+	namespace: string;
+	deployment: string;
+	pod: string;
+	/** 新版本标记(本次发布提交号前 8 位),新 Pod 的镜像 tag 含它 */
+	marker: string;
+	pendingMinutes: number;
+}
+
+/** 生产 ACK 能力 */
 export interface AckReader {
+	/** agent 的只读查询,返回打码后的 JSON 文本 */
 	get(query: AckQuery): Promise<string>;
+	/** 读取 Deployment 副本数和命名空间 Pod 摘要(滚动发布卡住自动处理用) */
+	rolloutSnapshot(namespace: string, deployment: string): Promise<RolloutSnapshot>;
+	/** 删除一个旧版本 Pod(滚动发布卡住自动处理用) */
+	deletePod(deletion: PodDeletion): Promise<void>;
 }
 
 /** 输出上限:单个资源(如挂了大配置文件的 ConfigMap)可能很长,超出部分截断 */
@@ -59,9 +81,9 @@ const SENSITIVE_ASSIGNMENT = new RegExp(
 const PASSTHROUGH_ENV = /^(PATH|HOME|LANG|LC_ALL|TZ|ALIYUN_[A-Z_]+)$/;
 
 /**
- * 创建 ACK 只读查询
+ * 创建 ACK 查询
  *
- * 查询串行执行:每次查询都要经 Workbench 在同一台 Worker 上上传临时 KubeConfig、执行、清理,
+ * 查询与删除串行执行:每次查询都要经 Workbench 在同一台 Worker 上上传临时 KubeConfig、执行、清理,
  * agent 在一轮里并发发起多个查询时会在 Worker 上排队,部分超过 90 秒失败(!1595 观察阶段)。
  *
  * @param config 读取当前配置(热重读后白名单立即生效);返回 undefined 表示未开启
@@ -71,51 +93,64 @@ const PASSTHROUGH_ENV = /^(PATH|HOME|LANG|LC_ALL|TZ|ALIYUN_[A-Z_]+)$/;
 export function createAckReader(config: () => AckConfig | undefined, run: CommandRunner = runCommand): AckReader {
 	let tail: Promise<unknown> = Promise.resolve();
 	const serial = <T>(task: () => Promise<T>): Promise<T> => {
-		const current = tail.then(task);
-		tail = current.catch(() => undefined);
-		return current;
+		const next = tail.then(task);
+		tail = next.catch(() => undefined);
+		return next;
+	};
+
+	const env = () => Object.fromEntries(Object.entries(process.env).filter(([key]) => PASSTHROUGH_ENV.test(key)));
+	const current = (): AckConfig => {
+		const ack = config();
+		if (!ack) throw new Error("未配置生产 ACK 查询");
+		return ack;
+	};
+	const checkNamespace = (ack: AckConfig, namespace: string) => {
+		if (!ack.namespaces.includes(namespace)) {
+			throw new Error(`命名空间 ${namespace} 不在允许范围内,可查:${ack.namespaces.join("、")}`);
+		}
+	};
+	const checkName = (name: string) => {
+		if (!NAME_PATTERN.test(name)) throw new Error(`资源名不合法:${name}`);
+	};
+	/** 经 ack.py get 读取并解析 JSON;调用方已校验参数 */
+	const fetch = async (ack: AckConfig, namespace: string, resource: AckResource, name?: string): Promise<unknown> => {
+		const args = [
+			ack.script,
+			"get",
+			"--cluster",
+			ack.cluster,
+			"--namespace",
+			namespace,
+			"--resource",
+			resource,
+			...(name ? ["--name", name] : []),
+			"--format",
+			"json",
+			"--keep-status",
+			"--via-workbench",
+			"--workbench-timeout",
+			"90",
+		];
+		const stdout = await serial(() => run("python3", args, { env: env(), timeoutMs: TIMEOUT_MS }));
+		try {
+			return JSON.parse(stdout) as unknown;
+		} catch {
+			throw new Error("ACK 查询没有返回合法 JSON");
+		}
 	};
 
 	return {
 		async get(query) {
-			const ack = config();
-			if (!ack) throw new Error("未配置生产 ACK 查询");
-			if (!ack.namespaces.includes(query.namespace)) {
-				throw new Error(`命名空间 ${query.namespace} 不在允许范围内,可查:${ack.namespaces.join("、")}`);
-			}
+			const ack = current();
+			checkNamespace(ack, query.namespace);
 			if (!(ACK_RESOURCES as readonly string[]).includes(query.resource)) {
 				throw new Error(`不支持的资源类型 ${query.resource},可查:${ACK_RESOURCES.join("、")}`);
 			}
 			// 模型列命名空间时常把 name 传成空字符串,按没传处理;否则会被资源名校验拒掉(!1595 的 Pod 列表就是这样失败的)
 			const name = query.name?.trim() || undefined;
-			if (name !== undefined && !NAME_PATTERN.test(name)) {
-				throw new Error(`资源名不合法:${name}`);
-			}
-			const args = [
-				ack.script,
-				"get",
-				"--cluster",
-				ack.cluster,
-				"--namespace",
-				query.namespace,
-				"--resource",
-				query.resource,
-				...(name ? ["--name", name] : []),
-				"--format",
-				"json",
-				"--keep-status",
-				"--via-workbench",
-				"--workbench-timeout",
-				"90",
-			];
-			const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => PASSTHROUGH_ENV.test(key)));
-			const stdout = await serial(() => run("python3", args, { env, timeoutMs: TIMEOUT_MS }));
-			let body: unknown;
-			try {
-				body = JSON.parse(stdout);
-			} catch {
-				throw new Error("ACK 查询没有返回合法 JSON");
-			}
+			if (name !== undefined) checkName(name);
+			const resource = query.resource as AckResource;
+			const body = await fetch(ack, query.namespace, resource, name);
 			// 列表只给摘要:整个命名空间的完整 Pod 清单动辄几万字符,截断后是不完整的 JSON,模型读不出结论
 			const value = name
 				? body
@@ -123,10 +158,47 @@ export function createAckReader(config: () => AckConfig | undefined, run: Comman
 						namespace: query.namespace,
 						resource: query.resource,
 						note: "列表只给摘要,要看完整资源请带上 name",
-						items: listItems(body).map((item) => summarize(query.resource as AckResource, item)),
+						items: listItems(body).map((item) => summarize(resource, item)),
 					};
 			const text = JSON.stringify(maskSensitive(value));
 			return text.length > MAX_OUTPUT ? `${text.slice(0, MAX_OUTPUT)}\n…(输出过长已截断)` : text;
+		},
+
+		async rolloutSnapshot(namespace, deployment) {
+			const ack = current();
+			checkNamespace(ack, namespace);
+			checkName(deployment);
+			const spec = asObject(asObject(await fetch(ack, namespace, "deployments", deployment)).spec);
+			const pods = listItems(await fetch(ack, namespace, "pods")).map(summarizePod);
+			// Deployment 不写 replicas 时 Kubernetes 默认 1
+			return { replicas: typeof spec.replicas === "number" ? spec.replicas : 1, pods };
+		},
+
+		async deletePod(deletion) {
+			const ack = current();
+			checkNamespace(ack, deletion.namespace);
+			checkName(deletion.deployment);
+			checkName(deletion.pod);
+			const args = [
+				ack.script,
+				"delete-pod",
+				"--cluster",
+				ack.cluster,
+				"--namespace",
+				deletion.namespace,
+				"--deployment",
+				deletion.deployment,
+				"--pod",
+				deletion.pod,
+				"--new-image-marker",
+				deletion.marker,
+				"--pending-minutes",
+				String(deletion.pendingMinutes),
+				"--yes",
+				"--workbench-timeout",
+				"90",
+			];
+			await serial(() => run("python3", args, { env: env(), timeoutMs: TIMEOUT_MS }));
 		},
 	};
 }

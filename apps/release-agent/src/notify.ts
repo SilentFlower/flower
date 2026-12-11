@@ -15,7 +15,12 @@ export interface RobotMessage {
 	/** Markdown 正文;被 @ 的人需要在正文里出现 `@userId` 才会高亮 */
 	text: string;
 	atUserIds: string[];
+	/** 需要被 @ 的人去处理(推迟、拦截、驳回、失败):应用机器人改发卡片才能真正 @ 到人 */
+	actionable?: boolean;
 }
+
+/** 需要对方处理、要真正 @ 到人的通知类型(本人 2026-12-11 定) */
+const ACTIONABLE_KINDS: ReadonlySet<string> = new Set(["rejected", "failed", "blocked", "deferred"]);
 
 /** 通知发送器 */
 export interface Notifier {
@@ -109,7 +114,7 @@ export interface MessageContext {
  * @returns 群消息
  */
 export function buildMessage(
-	kind: "confirm" | "approval" | "rejected" | "done" | "failed" | "blocked" | "deferred" | "spec",
+	kind: "confirm" | "approval" | "rejected" | "done" | "failed" | "blocked" | "deferred" | "spec" | "rollout",
 	context: MessageContext,
 	detail: string[],
 	at: string[],
@@ -123,6 +128,7 @@ export function buildMessage(
 		blocked: "⛔ 上线已拦截",
 		deferred: "⏸️ 上线已推迟",
 		spec: "📚 上线经验已更新",
+		rollout: "🔁 发布卡住已自动处理",
 	};
 	const mention = at.map((id) => `@${id}`).join(" ");
 	const lines = [
@@ -133,7 +139,12 @@ export function buildMessage(
 		`[打开 MR](${context.webUrl})`,
 	];
 	if (mention) lines.push(mention);
-	return { title: `${heading[kind]} ${context.project}!${context.iid}`, text: lines.join("\n\n"), atUserIds: at };
+	return {
+		title: `${heading[kind]} ${context.project}!${context.iid}`,
+		text: lines.join("\n\n"),
+		atUserIds: at,
+		actionable: ACTIONABLE_KINDS.has(kind),
+	};
 }
 
 /**
@@ -168,5 +179,6 @@ export function buildBatchMessage(
 		title: `${heading} ${project} ${mrs.map((mr) => `!${mr.iid}`).join("、")}`,
 		text: lines.join("\n\n"),
 		atUserIds: at,
+		actionable: ACTIONABLE_KINDS.has(kind),
 	};
 }

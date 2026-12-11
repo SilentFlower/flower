@@ -12,7 +12,7 @@
  */
 
 import { createHash } from "node:crypto";
-import type { AckReader } from "./ack.js";
+import type { AckReader, PodSummary } from "./ack.js";
 import { buildStagePrompt } from "./agent/prompts.js";
 import type { StageRunner } from "./agent/session.js";
 import { type AnalysisReport, createReleaseTools, type ResultReport, type StageHandlers } from "./agent/tools.js";
@@ -28,7 +28,13 @@ import {
 	repoDir,
 	shellQuote,
 } from "./checks.js";
-import { LABEL_COLORS, type LabelKey, type ProjectConfig, type ReleaseConfig } from "./config.js";
+import {
+	LABEL_COLORS,
+	type LabelKey,
+	type ProjectConfig,
+	type ReleaseConfig,
+	type RolloutRecoveryConfig,
+} from "./config.js";
 import type { CardAction, CardActionResult, CardApi } from "./dingtalk-app.js";
 import { type MergeRequestEvent, parseMergeRequestEvent } from "./events.js";
 import { GitlabHttpError, type Job, type MergeRequest, type ReleaseGitlab } from "./gitlab.js";
@@ -42,6 +48,8 @@ import {
 	renderPanel,
 	replacePanel,
 	setTick,
+	shortTime,
+	type WaitCondition,
 } from "./panel.js";
 import type { Sandbox } from "./sandbox/client.js";
 import { routeSpecs, type Spec, type Stage } from "./specs.js";
@@ -82,6 +90,11 @@ export interface Timings {
 	stageTimeoutMs: number;
 }
 
+/** 等待条件检查命令的单次超时(秒),超过按未满足处理 */
+const WAIT_COMMAND_TIMEOUT_SECONDS = 120;
+/** release_defer_until 最远能推迟到多少小时以后 */
+const MAX_DEFER_HOURS = 72;
+
 const DEFAULT_TIMINGS: Timings = {
 	pollMs: 30_000,
 	packageTimeoutMs: 30 * 60_000,
@@ -113,6 +126,14 @@ class SerialQueue {
 	drained(): Promise<void> {
 		return this.tail;
 	}
+}
+
+/** 正在等部署校验、且登记了滚动发布自动处理的 job */
+interface RolloutTarget {
+	entry: RolloutRecoveryConfig;
+	/** 新版本标记:实际点 job 的流水线提交前 8 位 */
+	marker: string;
+	iids: number[];
 }
 
 /** 进入复盘的上下文 */
@@ -147,6 +168,8 @@ export class Orchestrator {
 	private readonly pendingRelease = new Set<string>();
 	/** 推迟到点后重新排队的定时器,键为仓库路径 */
 	private readonly releaseTimers = new Map<string, ReturnType<typeof setTimeout>>();
+	/** 等待条件的下次检查时间,键同 keyOf;只在内存里,重启后先立即检查一次 */
+	private readonly nextWaitCheck = new Map<string, number>();
 	private readonly timings: Timings;
 	private readonly now: () => Date;
 	private readonly sleep: (ms: number) => Promise<void>;
@@ -445,21 +468,24 @@ export class Orchestrator {
 			const releases = await this.activeReleases(project);
 			const now = this.now().getTime();
 
-			const due = releases.filter(({ state }) => state.status === "deferred" && dueOf(state) <= now);
+			const due = releases.filter(
+				({ mr, state }) => state.status === "deferred" && this.dueAt(project, mr.iid, state) <= now,
+			);
 			if (due.length > 0) {
-				for (const { mr } of due) {
-					await this.update(project, mr.iid, (current) => ({
-						...current,
-						status: current.mergeCommitSha ? "deploying" : "queued",
-						deferUntil: undefined,
-						// 恢复后清掉推迟通知键,下次推迟还能再提醒
-						notified: current.notified.filter((key) => key !== "deferred"),
-					}));
+				const handled = new Set<number>();
+				for (const { mr, state } of due) {
+					if (handled.has(mr.iid)) continue;
+					// 合并后的推迟作用于整批,成员状态相同,只检查、恢复一次
+					const group = state.mergeCommitSha && state.batch ? state.batch.members : [mr.iid];
+					for (const iid of group) handled.add(iid);
+					await this.resumeDue(project, group, state);
 				}
 				continue;
 			}
 			const deferred = releases.filter(({ state }) => state.status === "deferred");
-			if (deferred.length > 0) this.scheduleRelease(project, Math.min(...deferred.map(({ state }) => dueOf(state))));
+			if (deferred.length > 0) {
+				this.scheduleRelease(project, Math.min(...deferred.map(({ mr, state }) => this.dueAt(project, mr.iid, state))));
+			}
 
 			// 已经开始合并的批必须先跑完;推迟中的批到点前不开新批,避免新合并被它的 job 一起带上线
 			const inflight = releases.find(({ state }) => isInflight(state));
@@ -574,6 +600,16 @@ export class Orchestrator {
 				outcome = true;
 				return this.defer(project, [mr.iid], minutes, reason);
 			},
+			deferUntil: async (input) => {
+				const message = await this.deferUntil(project, [mr.iid], input.at, input.reason);
+				outcome = true;
+				return message;
+			},
+			waitUntil: async (input) => {
+				const message = await this.waitUntil(project, [mr.iid], input);
+				outcome = true;
+				return message;
+			},
 			block: async (reason) => {
 				outcome = true;
 				await this.block(project, mr, reason);
@@ -667,6 +703,8 @@ export class Orchestrator {
 				{
 					playJobs: () => this.guardedPlay(project, iids),
 					defer: (minutes, reason) => this.defer(project, iids, minutes, reason),
+					deferUntil: (input) => this.deferUntil(project, iids, input.at, input.reason),
+					waitUntil: (input) => this.waitUntil(project, iids, input),
 					fail: async (reason) => {
 						await this.fail(project, iids, reason);
 						return "已终止";
@@ -687,7 +725,7 @@ export class Orchestrator {
 		for (;;) {
 			const played = jobs.filter((job) => state.played?.[job] !== undefined);
 			const last = played.at(-1) as string;
-			const result = await this.waitForDeploy(project, state.pipelineId, [last]);
+			const result = await this.waitForDeploy(project, state.pipelineId, [last], { iids, shas });
 			if (result.kind !== "done") {
 				const facts =
 					result.kind === "failed"
@@ -875,12 +913,19 @@ export class Orchestrator {
 		return "等待 prod 流水线打包超时";
 	}
 
+	/**
+	 * 等指定 job 的部署校验结果;登记了滚动发布自动处理的 job 每次轮询顺带检查是否卡在 Pending
+	 *
+	 * @param batch 批内成员与合并提交;给出时才做滚动发布自动处理
+	 */
 	private async waitForDeploy(
 		project: ProjectConfig,
 		pipelineId: number | undefined,
 		jobs: string[],
+		batch?: { iids: number[]; shas: string[] },
 	): Promise<{ kind: "done" } | { kind: "failed"; jobs: Job[] } | { kind: "timeout" }> {
 		if (pipelineId === undefined) return { kind: "failed", jobs: [] };
+		const rollout = batch ? await this.rolloutTarget(project, pipelineId, jobs, batch) : undefined;
 		const deadline = this.now().getTime() + this.timings.deployTimeoutMs;
 		while (this.now().getTime() <= deadline) {
 			const childJobs = await this.childJobs(project, pipelineId);
@@ -889,9 +934,110 @@ export class Orchestrator {
 			if (result.kind === "failed") {
 				return { kind: "failed", jobs: childJobs.filter((job) => result.jobs.includes(job.name)) };
 			}
+			if (rollout) await this.recoverRollout(project, rollout);
 			await this.sleep(this.timings.pollMs);
 		}
 		return { kind: "timeout" };
+	}
+
+	/** 正在等校验的 job 是否登记了滚动发布自动处理;未登记、未配置 ACK 时返回 undefined */
+	private async rolloutTarget(
+		project: ProjectConfig,
+		pipelineId: number,
+		jobs: string[],
+		batch: { iids: number[]; shas: string[] },
+	): Promise<RolloutTarget | undefined> {
+		const config = this.deps.config();
+		const entry = config.rolloutRecovery.find((item) => item.project === project.path && jobs.includes(item.job));
+		if (!entry || !this.deps.ack || !config.ack) return undefined;
+		// 新 Pod 的镜像来自实际点 job 的流水线提交(可能晚于本批合并);找不到流水线时退回本批最后一个合并提交
+		const pipelines = await this.deps.gitlab.listPipelines(project.path, project.targetBranch);
+		const sha = pipelines.find((pipeline) => pipeline.id === pipelineId)?.sha ?? batch.shas.at(-1);
+		return sha ? { entry, marker: sha.slice(0, 8), iids: batch.iids } : undefined;
+	}
+
+	/**
+	 * 滚动发布卡 Pending 时删除一个旧 Pod(PRD R18)
+	 *
+	 * 判定见 planRolloutRecovery;ack.py 删除前还会再校验一遍。先把删除记进面板状态再删:
+	 * 进程在两步之间中断时宁可少删,不会因为漏记而多删一个。读取失败只记日志(避免每次轮询改一次 MR 描述),
+	 * 删除失败写结果行;两者都不影响部署校验,由原有超时兜底。
+	 */
+	private async recoverRollout(project: ProjectConfig, target: RolloutTarget): Promise<void> {
+		const ack = this.deps.ack;
+		if (!ack) return;
+		const { entry, marker, iids } = target;
+		let plan: { pod: string; pending: string } | undefined;
+		let lead: BatchMember | undefined;
+		let previous: Array<{ pod: string; pending: string; at: string }> = [];
+		try {
+			lead = (await this.loadMembers(project, iids)).at(-1);
+			if (!lead) return;
+			previous = lead.state.rollout?.deployment === entry.deployment ? lead.state.rollout.deleted : [];
+			const snapshot = await ack.rolloutSnapshot(entry.namespace, entry.deployment);
+			plan = planRolloutRecovery({
+				deployment: entry.deployment,
+				replicas: snapshot.replicas,
+				pods: snapshot.pods,
+				marker,
+				pendingMinutes: entry.pendingMinutes,
+				deleted: previous,
+				now: this.now().getTime(),
+			});
+		} catch (error) {
+			console.warn(
+				`[release-agent] 读取 ${entry.namespace}/${entry.deployment} 滚动发布现场失败:`,
+				error instanceof Error ? error.message : error,
+			);
+			return;
+		}
+		if (!plan) return;
+		const at = this.now().toISOString();
+		const deleted = [...previous, { pod: plan.pod, pending: plan.pending, at }];
+		const text = `新 Pod ${plan.pending} Pending 超过 ${entry.pendingMinutes} 分钟,已自动删除旧 Pod ${plan.pod}`;
+		await this.updateBatch(project, iids, (current) => ({
+			...current,
+			rollout: { deployment: entry.deployment, deleted },
+			result: resultLine(at, "🔁", text),
+		}));
+		try {
+			await ack.deletePod({
+				namespace: entry.namespace,
+				deployment: entry.deployment,
+				pod: plan.pod,
+				marker,
+				pendingMinutes: entry.pendingMinutes,
+			});
+		} catch (error) {
+			const reason = error instanceof Error ? error.message : String(error);
+			console.warn(`[release-agent] 自动删除旧 Pod ${plan.pod} 失败:`, reason);
+			await this.updateBatch(project, iids, (current) => ({
+				...current,
+				result: resultLine(
+					this.now().toISOString(),
+					"⚠️",
+					`新 Pod ${plan.pending} 一直 Pending,自动删除旧 Pod ${plan.pod} 失败:${reason.slice(0, 300)};继续等部署校验,超时按失败处理`,
+				),
+			}));
+			return;
+		}
+		const config = this.deps.config();
+		const approvers = config.approvers
+			.map((id) => config.members[String(id)]?.dingtalkUserId)
+			.filter((id): id is string => !!id);
+		const { mr } = lead;
+		await this.deps.notifier
+			.send(
+				buildMessage(
+					"rollout",
+					{ project: project.path, iid: mr.iid, title: mr.title, webUrl: mr.webUrl, authorName: mr.authorName },
+					[`${entry.namespace}/${entry.deployment}:${text}`, "继续等部署校验;新 Pod Running 前不会再删第二个"],
+					approvers,
+				),
+			)
+			.catch((error: unknown) =>
+				console.warn("[release-agent] 自动删 Pod 通知发送失败:", error instanceof Error ? error.message : error),
+			);
 	}
 
 	// ---------- 状态变更 ----------
@@ -908,24 +1054,136 @@ export class Orchestrator {
 	}
 
 	/**
-	 * 推迟:合并前只推迟该 MR(它退出本批),合并后推迟整批
+	 * 推迟若干分钟:合并前只推迟该 MR(它退出本批),合并后推迟整批
 	 */
 	private async defer(project: ProjectConfig, iids: number[], minutes: number, reason: string): Promise<string> {
 		const clamped = Math.min(240, Math.max(1, Math.round(minutes)));
-		const until = new Date(this.now().getTime() + clamped * 60_000).toISOString();
+		const until = new Date(this.now().getTime() + clamped * 60_000);
+		await this.postpone(project, iids, until, `推迟 ${clamped} 分钟:${reason}`);
+		return `已推迟到 ${until.toISOString()}`;
+	}
+
+	/**
+	 * 推迟到指定时间(如「今晚 20:00 后再上」),作用范围同 defer
+	 *
+	 * @throws 时间不合法、不晚于现在或超过 MAX_DEFER_HOURS 时抛错,交给模型修正
+	 */
+	private async deferUntil(project: ProjectConfig, iids: number[], at: string, reason: string): Promise<string> {
+		const until = Date.parse(at);
+		if (Number.isNaN(until)) throw new Error("at 不是合法时间,请用带时区的 ISO 8601,如 2026-12-11T20:00:00+08:00");
+		const now = this.now().getTime();
+		if (until <= now) throw new Error("at 必须晚于当前时间");
+		if (until - now > MAX_DEFER_HOURS * 3_600_000) throw new Error(`最多推迟到 ${MAX_DEFER_HOURS} 小时以后`);
+		const iso = new Date(until).toISOString();
+		await this.postpone(project, iids, new Date(until), `推迟到 ${shortTime(iso)}:${reason}`);
+		return `已推迟到 ${iso}`;
+	}
+
+	/**
+	 * 登记等待条件,作用范围同 defer
+	 *
+	 * 首次检查在一个间隔之后:agent 登记时刚确认过条件不满足。命令只在沙箱执行,只能做只读检查。
+	 */
+	private async waitUntil(
+		project: ProjectConfig,
+		iids: number[],
+		input: { command: string; intervalMinutes: number; timeoutMinutes: number; reason: string },
+	): Promise<string> {
+		const command = input.command.trim();
+		if (!command) throw new Error("command 不能为空");
+		if (command.length > 2000) throw new Error("command 不能超过 2000 字符");
+		const interval = Math.min(60, Math.max(1, Math.round(input.intervalMinutes)));
+		const timeout = Math.min(24 * 60, Math.max(interval, Math.round(input.timeoutMinutes)));
+		const now = this.now().getTime();
+		const wait: WaitCondition = {
+			command,
+			intervalMinutes: interval,
+			deadline: new Date(now + timeout * 60_000).toISOString(),
+			reason: input.reason,
+		};
+		await this.postpone(
+			project,
+			iids,
+			new Date(now + interval * 60_000),
+			`等待条件:${input.reason}(每 ${interval} 分钟检查一次,最晚到 ${shortTime(wait.deadline)})`,
+			wait,
+		);
+		return `已登记等待条件,服务每 ${interval} 分钟检查一次,满足后自动继续,最晚到 ${wait.deadline}`;
+	}
+
+	/** 写入推迟状态并通知提单人;wait 为空时到点直接恢复 */
+	private async postpone(
+		project: ProjectConfig,
+		iids: number[],
+		until: Date,
+		text: string,
+		wait?: WaitCondition,
+	): Promise<void> {
+		for (const iid of iids) this.nextWaitCheck.delete(this.keyOf(project.path, iid));
 		await this.updateBatch(
 			project,
 			iids,
 			(current) => ({
 				...current,
 				status: "deferred",
-				deferUntil: until,
-				result: resultLine(this.now().toISOString(), "⏸️", `推迟 ${clamped} 分钟:${reason}`),
+				deferUntil: until.toISOString(),
+				wait,
+				result: resultLine(this.now().toISOString(), wait ? "⏳" : "⏸️", text),
 			}),
 			"deferred",
-			[`推迟 ${clamped} 分钟:${reason}`],
+			[text],
 		);
-		return `已推迟到 ${until}`;
+	}
+
+	/**
+	 * 推迟到点:有等待条件时先在沙箱检查,满足才恢复;不满足按间隔再查,过了最晚时间即失败
+	 *
+	 * @param group 一起恢复的成员(合并后的整批,或合并前的单个 MR)
+	 * @param state 任一成员的状态(批内成员的推迟信息相同)
+	 */
+	private async resumeDue(project: ProjectConfig, group: number[], state: PanelState): Promise<void> {
+		const wait = state.wait;
+		const now = this.now().getTime();
+		if (wait) {
+			const result = await this.deps.sandbox
+				.exec(wait.command, this.deps.workspaceDir, WAIT_COMMAND_TIMEOUT_SECONDS)
+				.catch((error: unknown) => ({
+					exitCode: -1,
+					output: error instanceof Error ? error.message : String(error),
+					timedOut: false,
+				}));
+			if (result.exitCode !== 0) {
+				if (now >= Date.parse(wait.deadline)) {
+					for (const iid of group) this.nextWaitCheck.delete(this.keyOf(project.path, iid));
+					const tail = result.output.trim().slice(-300);
+					await this.fail(
+						project,
+						group,
+						`等待条件到 ${shortTime(wait.deadline)} 仍未满足:${wait.reason}(检查命令退出码 ${result.timedOut ? "超时" : result.exitCode}${tail ? `,输出:${tail}` : ""})`,
+					);
+					return;
+				}
+				// 下次检查时间只记内存,不改 MR 描述
+				for (const iid of group) this.nextWaitCheck.set(this.keyOf(project.path, iid), now + wait.intervalMinutes * 60_000);
+				return;
+			}
+		}
+		for (const iid of group) this.nextWaitCheck.delete(this.keyOf(project.path, iid));
+		await this.updateBatch(project, group, (current) => ({
+			...current,
+			status: current.mergeCommitSha ? "deploying" : "queued",
+			deferUntil: undefined,
+			wait: undefined,
+			// 恢复后清掉推迟通知键,下次推迟还能再提醒
+			notified: current.notified.filter((key) => key !== "deferred"),
+			...(wait ? { result: resultLine(new Date(now).toISOString(), "▶️", `等待条件已满足:${wait.reason},继续上线`) } : {}),
+		}));
+	}
+
+	/** 推迟单子下次该处理的时间:有等待条件时取登记时间与内存里下次检查时间的较晚者 */
+	private dueAt(project: ProjectConfig, iid: number, state: PanelState): number {
+		const due = dueOf(state);
+		return state.wait ? Math.max(due, this.nextWaitCheck.get(this.keyOf(project.path, iid)) ?? 0) : due;
 	}
 
 	private async block(project: ProjectConfig, mr: MergeRequest, reason: string): Promise<void> {
@@ -1626,6 +1884,50 @@ export function mergeJobOrder(lists: string[][]): string[] {
 		order.push(next);
 	}
 	return order;
+}
+
+/**
+ * 滚动发布卡 Pending 时要删哪个旧 Pod(PRD R18)
+ *
+ * 只看属主是该 Deployment 的 ReplicaSet(`<deployment>-<hash>`,hash 里没有连字符,所以 `xxx-v3` 的 Pod 不算)的 Pod;
+ * 镜像含新版本标记的是新 Pod。全部满足才删:有新 Pod Pending 超过 pendingMinutes、有 Running 的旧 Pod、
+ * 没有正在删除的旧 Pod、上一次删除时 Pending 的新 Pod 已经 Running、本次发布累计删除数小于副本数减一。
+ * 每次只删创建最早的旧 Pod。
+ *
+ * @returns 要删除的旧 Pod 和当时 Pending 的新 Pod;不需要处理时返回 undefined
+ */
+export function planRolloutRecovery(input: {
+	deployment: string;
+	replicas: number;
+	pods: PodSummary[];
+	marker: string;
+	pendingMinutes: number;
+	/** 本次发布已经删除的记录 */
+	deleted: Array<{ pod: string; pending: string }>;
+	now: number;
+}): { pod: string; pending: string } | undefined {
+	const owner = new RegExp(`^ReplicaSet/${input.deployment.replaceAll(".", "\\.")}-[a-z0-9]+$`);
+	const own = input.pods.filter((pod) => pod.owner !== undefined && owner.test(pod.owner));
+	const isNew = (pod: PodSummary) => pod.images.some((image) => image.includes(input.marker));
+	const byCreated = (a: PodSummary, b: PodSummary) => a.createdAt.localeCompare(b.createdAt);
+	const pending = own
+		.filter(
+			(pod) =>
+				isNew(pod) &&
+				pod.phase === "Pending" &&
+				!pod.deleting &&
+				input.now - Date.parse(pod.createdAt) >= input.pendingMinutes * 60_000,
+		)
+		.sort(byCreated);
+	const oldRunning = own.filter((pod) => !isNew(pod) && pod.phase === "Running" && !pod.deleting).sort(byCreated);
+	const [victim] = oldRunning;
+	const [stuck] = pending;
+	if (!victim || !stuck) return undefined;
+	if (own.some((pod) => !isNew(pod) && pod.deleting)) return undefined;
+	if (input.deleted.length >= input.replicas - 1) return undefined;
+	const last = input.deleted.at(-1);
+	if (last && own.find((pod) => pod.name === last.pending)?.phase !== "Running") return undefined;
+	return { pod: victim.name, pending: stuck.name };
 }
 
 /** 卡片对应的阶段:状态离开这个阶段时卡片就结束了 */
