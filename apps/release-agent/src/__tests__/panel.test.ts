@@ -91,3 +91,18 @@ describe("勾选框", () => {
 		expect(description).toContain("只读试运行");
 	});
 });
+
+describe("合批", () => {
+	it("多个成员时显示同批 MR 和发布顺序,单个成员时不显示", () => {
+		const batch = { id: "2@x", members: [2, 3], jobs: ["deploy-submit-a", "deploy-submit-b"] };
+		const description = renderPanel(sampleState({ batch }), { authorName: "甲", executeEnabled: true }, KEY);
+		expect(description).toContain("> 同批上线:!2、!3 · 发布顺序:deploy-submit-a → deploy-submit-b");
+		expect(readState(description, KEY)?.batch).toEqual(batch);
+		const single = renderPanel(
+			sampleState({ batch: { id: "2@x", members: [2] } }),
+			{ authorName: "甲", executeEnabled: true },
+			KEY,
+		);
+		expect(single).not.toContain("同批上线");
+	});
+});

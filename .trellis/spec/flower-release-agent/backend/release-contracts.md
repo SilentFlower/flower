@@ -19,17 +19,17 @@ playJob(project: string, jobId: number): Promise<Job>;                        //
 
 // src/orchestrator.ts(私有,经 release_merge / release_play_jobs 工具调用)
 guardedMerge(project, iid): Promise<string>;
-guardedPlay(project, iid): Promise<string>; // 每次只点下一个
+guardedPlay(project, iids: number[]): Promise<string>; // 批内成员按合并顺序;每次只点下一个
 ```
 
 ### 3. Contracts
 
 - `release_merge` 不变量:`state.status === "queued"`、`state.approved` 存在且 `approved.userId` 在 `config.approvers`、MR `opened`、`mr.sha === approved.sha`;合并请求带 `approved.sha`。
 - `release_play_jobs` 不变量:
-  - `state.status === "deploying"` 且有 `mergeCommitSha`;
-  - 只在 `ref=targetBranch` 最新一条流水线点,该流水线 sha 必须是 `mergeCommitSha` 或其后代(沙箱 `git merge-base --is-ancestor`);
-  - 按 `jobs.selected` 顺序只点下一个未点的 job;上一个 job 的 verify 未 `success` 时拒绝;
-  - 只对 `manual` 状态调用 `playJob`;每点一个立即把 `played[name] = jobId`、`pipelineId` 写回面板。
+  - 批内每个成员 `state.status === "deploying"` 且有 `mergeCommitSha`,任一成员读不到有效状态即拒绝;
+  - 只在 `ref=targetBranch` 最新一条流水线点,该流水线 sha 必须是每个成员 `mergeCommitSha` 本身或其后代(沙箱 `git merge-base --is-ancestor`,逐个核对);
+  - 按 `batch.jobs`(旧状态没有批次时用 `jobs.selected`)顺序只点下一个未点的 job;每个 job 必须属于某个成员批准时锁定的 `jobs.selected`;上一个 job 的 verify 未 `success` 时拒绝;
+  - 只对 `manual` 状态调用 `playJob`;每点一个立即把 `played[name] = jobId`、`pipelineId` 写回批内每个成员的面板。
 - agent 只触发第一个 job;后续 job 由 `stepDeploy` 在前一个 verify 通过后调用同一个 `guardedPlay`。
 - GitLab 写请求不自动重试;网络异常后回读 MR / job 状态再决定。
 
@@ -54,6 +54,68 @@ guardedPlay(project, iid): Promise<string>; // 每次只点下一个
 ### 6. Tests Required
 
 - `__tests__/orchestrator.test.ts`:完整一单只点已选 job;两个 job 逐个上线;第一个 verify 失败时第二个未点击且结果含“未点击的 job”;批准后 HEAD 变化不合并;最新流水线不包含合并时 `plays` 为空;重启后 `merges`、`plays` 均为空。
+
+---
+
+## Scenario: 同仓合批
+
+### 1. Scope / Trigger
+
+- Trigger:同一仓库多个已批准 MR 合成一批上线,改变上线状态机、队列并发和面板持久化字段(PRD R14)。
+
+### 2. Signatures
+
+```typescript
+// src/config.ts
+batchWindowMinutes: number; // 默认 3;0 表示不等待;负数在加载期报错
+
+// src/panel.ts(PanelState 新增,随签名状态持久化)
+batch?: { id: string; members: number[]; jobs?: string[] };
+
+// src/orchestrator.ts
+runProject(project): Promise<void>;                 // 每个仓库一条 SerialQueue,按批串行
+runBatch(project, members: number[]): Promise<void>; // 逐个合并 → 整批 stepDeploy / stepObserve
+export function mergeJobOrder(lists: string[][]): string[];
+
+// src/notify.ts
+buildBatchMessage(kind: "done" | "failed", project, mrs: MessageContext[], detail, at): RobotMessage;
+```
+
+### 3. Contracts
+
+- 成批:仓库内 `queued` 成员中最晚的 `approved.at + batchWindowMinutes` 到点后成批,成员按 `approved.at` 排序;未到点在本仓库上线线里 `sleep` 剩余时间后重新判断。
+- 进行中的批(成员处于 `merging` / `deploying` / `observing`,或带 `mergeCommitSha` 的 `deferred`)优先跑完,期间不开新批;整批推迟到点前也不开新批。
+- 合并阶段对每个 `queued` 成员单独走原 `stepMerge`(test 检查、HEAD 守卫、pre-merge 阶段);拦截、退回、推迟、失败的成员清掉 `batch` 并从其余成员的 `batch.members` 移除。
+- 全部合并后 `batch.jobs = mergeJobOrder(各成员 jobs.selected)`;`pipelineId`、`played`、`observeSince`、`deferUntil`、`status`、`result` 通过 `updateBatch` 写到每个成员。
+- `done` / `failed` 多成员时只发一条 `buildBatchMessage`:成功 @全部提单人 + 审批人并附各成员发布后动作,失败只 @审批人;通知键写进每个成员 `notified`。失败只复盘一次。
+- pre-merge 事实包含本单分析结论;批次阶段(pre-deploy、observe、诊断)事实包含全批每个成员的非 ok 检查项、风险、发布后动作,并附其它成员描述(`PromptInput.others`)。
+- spec 仓库的 `sync` / `load` / `commitSpec` 经 `specLane` 串行,多条上线线并发时不会同时操作同一个 clone。
+
+### 4. Validation & Error Matrix
+
+| 条件 | 结果 |
+|------|------|
+| 批内某成员批准后 HEAD 变化 | 该成员退回 `pending_confirm` 并退出本批,其余成员照常 |
+| 批次开始执行后才批准的 MR | 不进入本批,本批结束后按窗口进入下一批 |
+| 合并阶段中途重启 | 按 `batch.members` 恢复:已合并的不重复合并,仍 `queued` 的继续合并 |
+| 点 job 阶段中途重启 | 已在 `played` 的 job 不重复点,继续点下一个 |
+| 批内任一 job submit / verify 失败 | 整批停止,成员全部 `failed`,诊断相同,一条失败通知 |
+| `batch.jobs` 含有任何成员都没批准的 job | `guardedPlay` 拒绝点击 |
+| 成员 job 顺序冲突(`[a,b]` 与 `[b,a]`) | 丢弃成环约束,以先批准的为准 → `[a,b]` |
+
+### 5. Scenarios and Examples
+
+- Normal:`!2 [a]`、`!3 [a,b]` 在窗口内先后批准 → 合并 2、3 → `batch.jobs=[a,b]` → 点 a、b 各一次 → 两单 `done`,面板显示「同批上线:!2、!3」,群里一条汇总。
+- Base/boundary:`batchWindowMinutes=0` 时批准即成批;单成员批与改造前的一单流程等价,面板不显示同批行。
+- Incorrect use:每个 MR 各自走完整流程(同一组件重复打包、重复发布),或只用最后一个成员的合并提交判断流水线是否可点。
+- Correct handling:按仓库成批,job 取并集只点一次;流水线逐个核对全批合并提交。
+
+### 6. Tests Required
+
+- `__tests__/orchestrator.test.ts`「同仓合批(AC12)」:同批合并顺序与 `plays` 只含并集各一次、汇总通知一条、工单分别打标;HEAD 变化成员退出;下一批;窗口 `sleeps[0]` 等于剩余时间;两个仓库并行(一个卡在合并闸门时另一个 `done`);两阶段重启不重复合并 / 点击;整批失败只一条通知一次复盘;pre-merge 与 pre-deploy 提示含各成员 `分析检查` / `风险`。
+- `mergeJobOrder`:保持先后关系、冲突以先批准为准、空列表。
+- `__tests__/panel.test.ts`:多成员显示同批行且 `batch` 往返签名不变,单成员不显示。
+- `__tests__/misc.test.ts`:`batchWindowMinutes` 默认 3、允许 0、负数报错。
 
 ---
 

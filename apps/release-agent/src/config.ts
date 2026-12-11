@@ -50,6 +50,8 @@ export interface ReleaseConfig {
 	specRepo: { project: string; branch: string };
 	/** 部署成功后的观察时长(分钟) */
 	observeMinutes: number;
+	/** 合批窗口(分钟):同一仓库最近一次批准后再等这么久才成批;0 表示不等待 */
+	batchWindowMinutes: number;
 	/** 功能开关;execute=false 为只读试运行 */
 	features: { execute: boolean };
 	labels: Record<LabelKey, string>;
@@ -138,6 +140,8 @@ export function parseConfig(raw: unknown): ReleaseConfig {
 			branch: optionalString(specRepo.branch, "specRepo.branch") ?? "main",
 		},
 		observeMinutes: root.observeMinutes === undefined ? 10 : asInteger(root.observeMinutes, "observeMinutes"),
+		batchWindowMinutes:
+			root.batchWindowMinutes === undefined ? 3 : asNonNegative(root.batchWindowMinutes, "batchWindowMinutes"),
 		features: { execute: features.execute === true },
 		labels,
 	};
@@ -256,4 +260,10 @@ function optionalString(value: unknown, field: string): string | undefined {
 function asInteger(value: unknown, field: string): number {
 	if (typeof value !== "number" || !Number.isInteger(value)) throw new Error(`配置 ${field} 必须是整数`);
 	return value;
+}
+
+function asNonNegative(value: unknown, field: string): number {
+	const number = asInteger(value, field);
+	if (number < 0) throw new Error(`配置 ${field} 不能为负数`);
+	return number;
 }

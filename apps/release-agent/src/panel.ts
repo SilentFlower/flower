@@ -44,6 +44,16 @@ export interface Analysis {
 	postActions: string[];
 }
 
+/** 同仓合批信息 */
+export interface BatchInfo {
+	/** 批次 id:首个成员 iid + 成批时间 */
+	id: string;
+	/** 成员 iid,按批准顺序(也是合并顺序);退出的成员会被移除 */
+	members: number[];
+	/** 全部成员合并后确定的点击顺序(各成员已选 job 的并集) */
+	jobs?: string[];
+}
+
 /** 面板状态(签名后写入 MR 描述) */
 export interface PanelState {
 	v: 1;
@@ -55,6 +65,8 @@ export interface PanelState {
 	confirmed?: { userId: number; at: string; sha: string };
 	approved?: { userId: number; at: string; sha: string; eventUuid: string };
 	mergeCommitSha?: string;
+	/** 合批信息;批次进度(流水线、已点 job、观察、推迟)写到每个成员,任一成员都能用于恢复 */
+	batch?: BatchInfo;
 	/** 实际点 job 的父流水线 */
 	pipelineId?: number;
 	/** job 名 → job id */
@@ -249,6 +261,10 @@ export function renderPanel(state: PanelState, context: RenderContext, key: stri
 	const lines: string[] = [PANEL_START];
 	lines.push(`> **上线状态:${STATUS_TEXT[state.status]}** · 提单人:${context.authorName}`);
 	if (state.result) lines.push(`> ${state.result}`);
+	if (state.batch && state.batch.members.length > 1) {
+		const order = state.batch.jobs ? ` · 发布顺序:${state.batch.jobs.join(" → ")}` : "";
+		lines.push(`> 同批上线:${state.batch.members.map((iid) => `!${iid}`).join("、")}${order}`);
+	}
 	lines.push("");
 	if (state.analysis.summary) lines.push(state.analysis.summary, "");
 

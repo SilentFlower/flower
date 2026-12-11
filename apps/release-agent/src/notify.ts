@@ -109,3 +109,38 @@ export function buildMessage(
 	if (mention) lines.push(mention);
 	return { title: `${heading[kind]} ${context.project}!${context.iid}`, text: lines.join("\n\n"), atUserIds: at };
 }
+
+/**
+ * 拼装同批多个 MR 的汇总群消息
+ *
+ * 一批只发一条,避免同一次上线在群里刷多条结果。
+ *
+ * @param kind 消息类型
+ * @param project 仓库路径
+ * @param mrs 批内 MR,按合并顺序
+ * @param detail 附加内容(job、诊断、发布后动作等,每项一行)
+ * @param at 要 @ 的钉钉 userId
+ * @returns 群消息
+ */
+export function buildBatchMessage(
+	kind: "done" | "failed",
+	project: string,
+	mrs: MessageContext[],
+	detail: string[],
+	at: string[],
+): RobotMessage {
+	const heading = kind === "done" ? "✅ 已上线" : "❌ 上线失败";
+	const mention = at.map((id) => `@${id}`).join(" ");
+	const lines = [
+		`### ${heading}(同批 ${mrs.length} 个 MR)`,
+		`**${project}**`,
+		...mrs.map((mr) => `- [!${mr.iid} ${mr.title}](${mr.webUrl}) · 提单人:${mr.authorName}`),
+		...detail.map((line) => `- ${line}`),
+	];
+	if (mention) lines.push(mention);
+	return {
+		title: `${heading} ${project} ${mrs.map((mr) => `!${mr.iid}`).join("、")}`,
+		text: lines.join("\n\n"),
+		atUserIds: at,
+	};
+}

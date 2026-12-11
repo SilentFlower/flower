@@ -1,12 +1,13 @@
 /**
  * 上线编排
  *
- * 三条处理线:
+ * 处理线:
  * - 状态锁:所有 MR 面板的读改写都在这里串行,保证交互事件和上线流程不会互相覆盖;
  * - 分析线:跑分析和复盘这类较慢的 agent 阶段;
- * - 上线线:按批准顺序串行执行 合并 → 等打包 → 点 job → 等 verify → 观察。
+ * - 上线线:每个仓库一条,按批串行执行 合批 → 逐个合并 → 等打包 → 点 job → 等 verify → 观察。
+ *   同一仓库在合批窗口内批准的 MR 合成一批,job 取并集只点一次;不同仓库互不等待。
  *
- * 进度只记在 MR 面板的签名状态里,重启后由对账从 MR 恢复;合并前查 MR 状态、
+ * 进度只记在 MR 面板的签名状态里,批次进度写到每个成员,重启后由对账从 MR 恢复;合并前查 MR 状态、
  * 点 job 前查 job 状态并逐个记账,保证恢复后不重复合并、不重复点 job。
  */
 
@@ -28,7 +29,7 @@ import {
 import { LABEL_COLORS, type LabelKey, type ProjectConfig, type ReleaseConfig } from "./config.js";
 import { type MergeRequestEvent, parseMergeRequestEvent } from "./events.js";
 import { GitlabHttpError, type Job, type MergeRequest, type ReleaseGitlab } from "./gitlab.js";
-import { buildMessage, type Notifier } from "./notify.js";
+import { buildBatchMessage, buildMessage, type Notifier } from "./notify.js";
 import {
 	type CheckItem,
 	extractPanel,
@@ -113,17 +114,29 @@ interface RetroContext {
 	what: string;
 }
 
+/** 批次里的一单 */
+interface BatchMember {
+	mr: MergeRequest;
+	state: PanelState;
+}
+
 /**
  * 上线编排器
  */
 export class Orchestrator {
 	private readonly lock = new SerialQueue();
 	private readonly analysisLane = new SerialQueue();
-	private readonly releaseLane = new SerialQueue();
+	/** 上线线,键为仓库路径 */
+	private readonly releaseLanes = new Map<string, SerialQueue>();
+	/** spec 仓库的 git 操作不能并发,多条处理线共用这一条 */
+	private readonly specLane = new SerialQueue();
 	private readonly states = new Map<string, PanelState>();
 	private readonly seenEvents: string[] = [];
 	private readonly pendingAnalysis = new Set<string>();
+	/** 已排队、尚未开始的上线任务,键为仓库路径 */
 	private readonly pendingRelease = new Set<string>();
+	/** 推迟到点后重新排队的定时器,键为仓库路径 */
+	private readonly releaseTimers = new Map<string, ReturnType<typeof setTimeout>>();
 	private readonly timings: Timings;
 	private readonly now: () => Date;
 	private readonly sleep: (ms: number) => Promise<void>;
@@ -143,17 +156,20 @@ export class Orchestrator {
 	 * @returns 各处理线的任务数
 	 */
 	status(): { analysis: number; release: number } {
-		return { analysis: this.analysisLane.size, release: this.releaseLane.size };
+		let release = 0;
+		for (const lane of this.releaseLanes.values()) release += lane.size;
+		return { analysis: this.analysisLane.size, release };
 	}
 
 	/**
 	 * 等待所有处理线空闲
 	 *
-	 * 任务之间会互相入队(分析后写状态、上线后复盘),所以循环到三条线都为空为止。
+	 * 任务之间会互相入队(分析后写状态、上线后复盘),所以循环到所有处理线都为空为止。
 	 */
 	async idle(): Promise<void> {
-		const lanes = [this.lock, this.analysisLane, this.releaseLane];
-		while (lanes.some((lane) => lane.size > 0)) {
+		for (;;) {
+			const lanes = [this.lock, this.analysisLane, this.specLane, ...this.releaseLanes.values()];
+			if (!lanes.some((lane) => lane.size > 0)) return;
 			await Promise.all(lanes.map((lane) => lane.drained()));
 		}
 	}
@@ -188,7 +204,6 @@ export class Orchestrator {
 	 */
 	async reconcile(): Promise<void> {
 		const config = this.deps.config();
-		const releases: Array<{ project: ProjectConfig; iid: number; approvedAt: string }> = [];
 		for (const project of config.projects) {
 			try {
 				const open = await this.deps.gitlab.listMergeRequests(project.path, {
@@ -200,23 +215,21 @@ export class Orchestrator {
 					targetBranch: project.targetBranch,
 					labels: config.labels.in_progress,
 				});
+				let active = false;
 				for (const mr of [...open, ...merged]) {
 					const state = this.latestState(project.path, mr);
 					if (!state) {
 						if (mr.state === "opened") this.enqueueAnalysis(project, mr.iid);
 						continue;
 					}
-					if (this.isActiveRelease(state)) {
-						releases.push({ project, iid: mr.iid, approvedAt: state.approved?.at ?? "" });
-					}
+					if (this.isActiveRelease(state)) active = true;
 				}
+				// 批内顺序由上线线按批准时间排,这里只需要唤醒该仓库的上线线
+				if (active) this.enqueueRelease(project);
 			} catch (error) {
 				console.error(`[release-agent] 对账 ${project.path} 失败:`, error instanceof Error ? error.message : error);
 			}
 		}
-		// MR 列表按更新时间排序;恢复时按批准时间入队,保证"先上/后上"顺序不因重启改变(R14)
-		releases.sort((a, b) => a.approvedAt.localeCompare(b.approvedAt));
-		for (const release of releases) this.enqueueRelease(release.project, release.iid);
 	}
 
 	/**
@@ -271,7 +284,7 @@ export class Orchestrator {
 			return;
 		}
 		await this.persist(project, mr, decision.state, decision.notify);
-		if (decision.enqueueRelease) this.enqueueRelease(project, mr.iid);
+		if (decision.enqueueRelease) this.enqueueRelease(project);
 		if (decision.notify === "rejected") {
 			this.enqueueRetro({ project, iid: mr.iid, what: "审批人驳回了上线,驳回理由见 MR 评论" });
 		}
@@ -366,52 +379,131 @@ export class Orchestrator {
 
 	// ---------- 上线 ----------
 
-	private enqueueRelease(project: ProjectConfig, iid: number): void {
-		const key = this.keyOf(project.path, iid);
-		if (this.pendingRelease.has(key)) return;
-		this.pendingRelease.add(key);
-		void this.releaseLane.push(async () => {
-			this.pendingRelease.delete(key);
-			if (!this.deps.config().features.execute) return;
-			await this.runRelease(project, iid);
+	private enqueueRelease(project: ProjectConfig): void {
+		if (this.pendingRelease.has(project.path)) return;
+		this.pendingRelease.add(project.path);
+		let lane = this.releaseLanes.get(project.path);
+		if (!lane) {
+			lane = new SerialQueue();
+			this.releaseLanes.set(project.path, lane);
+		}
+		void lane.push(async () => {
+			this.pendingRelease.delete(project.path);
+			await this.runProject(project);
 		});
 	}
 
-	private async runRelease(project: ProjectConfig, iid: number): Promise<void> {
-		for (let step = 0; step < 20; step++) {
-			const { mr, state } = await this.load(project, iid);
-			if (!state) return;
-			switch (state.status) {
-				case "queued":
-					await this.stepMerge(project, mr, state);
-					break;
-				case "merging":
-					await this.recoverMerge(project, mr);
-					break;
-				case "deploying":
-					await this.stepDeploy(project, mr, state);
-					break;
-				case "observing":
-					await this.stepObserve(project, mr, state);
-					break;
-				case "deferred": {
-					const due = state.deferUntil ? Date.parse(state.deferUntil) : 0;
-					const wait = due - this.now().getTime();
-					if (wait > 0) {
-						// 到点再排队,不占着上线线
-						setTimeout(() => this.enqueueRelease(project, iid), wait).unref?.();
-						return;
-					}
-					await this.update(project, iid, (current) => ({
+	/**
+	 * 推迟的单子到点后重新唤醒该仓库的上线线
+	 *
+	 * 只保留最早的一个定时器:到点后上线线会重新扫描,再为剩下的推迟单子排下一个。
+	 */
+	private scheduleRelease(project: ProjectConfig, at: number): void {
+		const existing = this.releaseTimers.get(project.path);
+		if (existing) clearTimeout(existing);
+		const timer = setTimeout(
+			() => {
+				this.releaseTimers.delete(project.path);
+				this.enqueueRelease(project);
+			},
+			Math.max(0, at - this.now().getTime()),
+		);
+		timer.unref?.();
+		this.releaseTimers.set(project.path, timer);
+	}
+
+	/**
+	 * 处理一个仓库的上线:有进行中的批先把它跑完,否则把排队的单子按合批窗口成批
+	 *
+	 * 合批窗口从该仓库最近一次批准算起,窗口内又有批准就顺延,所以审批人接连批准的几单自然落在同一批。
+	 * 等窗口时占着本仓库的上线线:本来就要等,其它仓库的上线线不受影响。
+	 */
+	private async runProject(project: ProjectConfig): Promise<void> {
+		// 每轮处理一批,处理完再看有没有下一批;轮数上限防止异常状态下空转
+		for (let round = 0; round < 20; round++) {
+			const config = this.deps.config();
+			if (!config.features.execute) return;
+			const releases = await this.activeReleases(project);
+			const now = this.now().getTime();
+
+			const due = releases.filter(({ state }) => state.status === "deferred" && dueOf(state) <= now);
+			if (due.length > 0) {
+				for (const { mr } of due) {
+					await this.update(project, mr.iid, (current) => ({
 						...current,
 						status: current.mergeCommitSha ? "deploying" : "queued",
 						deferUntil: undefined,
 					}));
-					break;
 				}
-				default:
-					return;
+				continue;
 			}
+			const deferred = releases.filter(({ state }) => state.status === "deferred");
+			if (deferred.length > 0) this.scheduleRelease(project, Math.min(...deferred.map(({ state }) => dueOf(state))));
+
+			// 已经开始合并的批必须先跑完;推迟中的批到点前不开新批,避免新合并被它的 job 一起带上线
+			const inflight = releases.find(({ state }) => isInflight(state));
+			if (inflight) {
+				if (inflight.state.status === "deferred") return;
+				await this.runBatch(project, inflight.state.batch?.members ?? [inflight.mr.iid]);
+				continue;
+			}
+
+			const queued = releases.filter(({ state }) => state.status === "queued");
+			if (queued.length === 0) return;
+			const lastApproval = Math.max(...queued.map(({ state }) => Date.parse(state.approved?.at ?? "") || 0));
+			const remaining = lastApproval + config.batchWindowMinutes * 60_000 - now;
+			if (remaining > 0) {
+				await this.sleep(remaining);
+				continue;
+			}
+			const members = queued.map(({ mr }) => mr.iid);
+			const batch = { id: `${members[0]}@${new Date(now).toISOString()}`, members };
+			for (const iid of members) {
+				await this.update(project, iid, (current) => (current.status === "queued" ? { ...current, batch } : current));
+			}
+			await this.runBatch(project, members);
+		}
+	}
+
+	/**
+	 * 跑一批:按顺序合并还没合并的成员,再整批点 job、观察
+	 *
+	 * 合并阶段每个成员单独做检查和 HEAD 守卫;拦截、退回、推迟或失败的成员退出本批,其余照常继续。
+	 *
+	 * @param members 成员 iid,按批准顺序
+	 */
+	private async runBatch(project: ProjectConfig, members: number[]): Promise<void> {
+		for (const iid of members) {
+			let { mr, state } = await this.load(project, iid);
+			if (state?.status === "merging") {
+				await this.recoverMerge(project, mr);
+				({ mr, state } = await this.load(project, iid));
+			}
+			if (state?.status === "queued") await this.stepMerge(project, mr, state);
+		}
+
+		const loaded = await this.loadMembers(project, members);
+		const merged = loaded.filter(({ state }) => isInflight(state) && !!state.mergeCommitSha);
+		for (const { mr, state } of loaded) {
+			if (!merged.some((member) => member.mr.iid === mr.iid) && state.batch) {
+				await this.update(project, mr.iid, (current) => ({ ...current, batch: undefined }));
+			}
+		}
+		const lead = merged.at(-1);
+		if (!lead) return;
+		const iids = merged.map(({ mr }) => mr.iid);
+		const jobs = lead.state.batch?.jobs ?? mergeJobOrder(merged.map(({ state }) => state.jobs.selected));
+		if (merged.some(({ state }) => !sameBatch(state, iids, jobs))) {
+			const id = lead.state.batch?.id ?? `${iids[0]}@${this.now().toISOString()}`;
+			await this.updateBatch(project, iids, (current) => ({ ...current, batch: { id, members: iids, jobs } }));
+		}
+
+		for (let step = 0; step < 20; step++) {
+			const batch = await this.loadMembers(project, iids);
+			const status = batch.at(-1)?.state.status;
+			if (status === "deploying") await this.stepDeploy(project, batch);
+			else if (status === "observing") await this.stepObserve(project, batch);
+			else return;
 		}
 	}
 
@@ -428,7 +520,7 @@ export class Orchestrator {
 			return;
 		}
 		if (mr.state !== "opened" || !state.approved) {
-			await this.fail(project, mr, "MR 不是打开状态或缺少批准记录,停止上线");
+			await this.fail(project, [mr.iid], "MR 不是打开状态或缺少批准记录,停止上线");
 			return;
 		}
 		if (mr.sha !== state.approved.sha) {
@@ -450,7 +542,8 @@ export class Orchestrator {
 		}
 
 		let outcome = false;
-		await this.runAgentStage("pre-merge", project, mr, state.jobs, await this.changedPaths(ref, mr.iid), [], {
+		const paths = await this.changedPaths(ref, mr.iid);
+		await this.runAgentStage("pre-merge", project, mr, state.jobs, paths, analysisFacts(mr.iid, state), {
 			merge: async () => {
 				const message = await this.guardedMerge(project, mr.iid);
 				outcome = true;
@@ -458,7 +551,7 @@ export class Orchestrator {
 			},
 			defer: async (minutes, reason) => {
 				outcome = true;
-				return this.defer(project, mr.iid, minutes, reason);
+				return this.defer(project, [mr.iid], minutes, reason);
 			},
 			block: async (reason) => {
 				outcome = true;
@@ -467,7 +560,7 @@ export class Orchestrator {
 			},
 		});
 		if (!outcome && (await this.load(project, mr.iid)).state?.status === "queued") {
-			await this.fail(project, mr, "agent 未给出合并结论,请审批人人工处理");
+			await this.fail(project, [mr.iid], "agent 未给出合并结论,请审批人人工处理");
 		}
 	}
 
@@ -529,46 +622,49 @@ export class Orchestrator {
 		}
 	}
 
-	private async stepDeploy(project: ProjectConfig, mr: MergeRequest, state: PanelState): Promise<void> {
+	private async stepDeploy(project: ProjectConfig, batch: BatchMember[]): Promise<void> {
 		const ref = this.repoRef(project);
-		const mergeCommitSha = state.mergeCommitSha as string;
-		if (!state.jobs.selected.some((job) => state.played?.[job] !== undefined)) {
+		const iids = batch.map(({ mr }) => mr.iid);
+		const lead = batch.at(-1) as BatchMember;
+		const jobs = batchJobs(lead.state);
+		const shas = mergeCommits(batch);
+		let state = lead.state;
+		if (!jobs.some((job) => state.played?.[job] !== undefined)) {
 			await prepareRepo(this.deps.sandbox, ref);
-			const first = state.jobs.selected[0];
-			const ready = first ? await this.waitForPackage(project, mergeCommitSha, [first]) : "没有已批准的 job";
+			const first = jobs[0];
+			const ready = first ? await this.waitForPackage(project, shas, [first]) : "没有已批准的 job";
 			if (ready !== true) {
-				await this.fail(project, mr, ready);
+				await this.fail(project, iids, ready);
 				return;
 			}
-			await this.runAgentStage(
+			await this.runBatchStage(
 				"pre-deploy",
 				project,
-				mr,
-				state.jobs,
-				await this.changedPaths(ref, mr.iid, mergeCommitSha),
-				[`合并提交:${mergeCommitSha}`],
+				batch,
+				await this.batchChangedPaths(ref, batch),
+				[`合并提交:${shas.join("、")}`],
 				{
-					playJobs: () => this.guardedPlay(project, mr.iid),
-					defer: (minutes, reason) => this.defer(project, mr.iid, minutes, reason),
+					playJobs: () => this.guardedPlay(project, iids),
+					defer: (minutes, reason) => this.defer(project, iids, minutes, reason),
 					fail: async (reason) => {
-						await this.fail(project, mr, reason);
+						await this.fail(project, iids, reason);
 						return "已终止";
 					},
 				},
 			);
-			const after = await this.load(project, mr.iid);
-			// 推迟或终止时状态已离开 deploying,由上线循环处理
-			if (after.state?.status !== "deploying") return;
-			if (!after.state.jobs.selected.some((job) => after.state?.played?.[job] !== undefined)) {
-				await this.fail(project, mr, "agent 未给出上线结论,MR 已合并,请审批人人工点 job");
+			const after = (await this.loadMembers(project, iids)).at(-1)?.state;
+			// 推迟或终止时状态已离开 deploying,由上线线处理
+			if (after?.status !== "deploying") return;
+			if (!jobs.some((job) => after.played?.[job] !== undefined)) {
+				await this.fail(project, iids, "agent 未给出上线结论,MR 已合并,请审批人人工点 job");
 				return;
 			}
-			state = after.state;
+			state = after;
 		}
 
 		// 逐个上线:最近点的 job 校验通过后才点下一个;任一失败即停止,后续 job 不再点击(AC7)
 		for (;;) {
-			const played = state.jobs.selected.filter((job) => state.played?.[job] !== undefined);
+			const played = jobs.filter((job) => state.played?.[job] !== undefined);
 			const last = played.at(-1) as string;
 			const result = await this.waitForDeploy(project, state.pipelineId, [last]);
 			if (result.kind !== "done") {
@@ -576,29 +672,29 @@ export class Orchestrator {
 					result.kind === "failed"
 						? [`部署失败的 job:${result.jobs.map((job) => `${job.name}(id ${job.id})`).join("、")}`]
 						: [`部署超时:${last} 的 verify job 在时限内没有完成`];
-				const skipped = state.jobs.selected.filter((job) => !played.includes(job));
+				const skipped = jobs.filter((job) => !played.includes(job));
 				if (skipped.length > 0) facts.push(`未点击的 job:${skipped.join("、")}`);
-				await this.diagnoseAndFail(project, mr, state, facts);
+				await this.diagnoseAndFail(project, await this.loadMembers(project, iids), facts);
 				return;
 			}
-			const next = state.jobs.selected.find((job) => !played.includes(job));
+			const next = jobs.find((job) => !played.includes(job));
 			if (!next) break;
-			const ready = await this.waitForPackage(project, mergeCommitSha, [next]);
+			const ready = await this.waitForPackage(project, shas, [next]);
 			if (ready !== true) {
-				await this.fail(project, mr, ready);
+				await this.fail(project, iids, ready);
 				return;
 			}
 			try {
-				await this.guardedPlay(project, mr.iid);
+				await this.guardedPlay(project, iids);
 			} catch (error) {
-				await this.fail(project, mr, `点击 ${next} 失败:${error instanceof Error ? error.message : String(error)}`);
+				await this.fail(project, iids, `点击 ${next} 失败:${error instanceof Error ? error.message : String(error)}`);
 				return;
 			}
-			const after = (await this.load(project, mr.iid)).state;
+			const after = (await this.loadMembers(project, iids)).at(-1)?.state;
 			if (after?.status !== "deploying") return;
 			state = after;
 		}
-		await this.update(project, mr.iid, (current) => ({
+		await this.updateBatch(project, iids, (current) => ({
 			...current,
 			status: "observing",
 			observeSince: this.now().toISOString(),
@@ -609,13 +705,26 @@ export class Orchestrator {
 	/**
 	 * 受守卫的点 job:每次只点下一个
 	 *
-	 * 不变量:已合并;只在最新一条且包含本次合并的 prod 流水线里点;只点批准时锁定的 job,按批准列表顺序逐个点;
-	 * 上一个 job 的 verify 通过前不点下一个;只点 manual 状态的 job,点完立即记账,恢复后不会重复点。
+	 * 不变量:批内成员都已合并;只在最新一条且包含全批合并提交的 prod 流水线里点;只点成员批准时锁定的 job,
+	 * 按批次顺序逐个点;上一个 job 的 verify 通过前不点下一个;只点 manual 状态的 job,点完立即记账,恢复后不会重复点。
+	 *
+	 * @param iids 批内成员,按合并顺序
 	 */
-	private async guardedPlay(project: ProjectConfig, iid: number): Promise<string> {
-		const { state } = await this.load(project, iid);
-		if (!state || state.status !== "deploying" || !state.mergeCommitSha) throw new Error("当前状态不允许点 job");
-		const selected = state.jobs.selected;
+	private async guardedPlay(project: ProjectConfig, iids: number[]): Promise<string> {
+		const batch = await this.loadMembers(project, iids);
+		const lead = batch.at(-1);
+		if (
+			!lead ||
+			batch.length !== iids.length ||
+			batch.some(({ state }) => state.status !== "deploying" || !state.mergeCommitSha)
+		) {
+			throw new Error("当前状态不允许点 job");
+		}
+		const state = lead.state;
+		const selected = batchJobs(state);
+		// 批次顺序来自签名状态,这里再核对一次:每个 job 都必须是某个成员批准时锁定的选择
+		const approved = new Set(batch.flatMap(({ state: member }) => member.jobs.selected));
+		if (selected.some((name) => !approved.has(name))) throw new Error("批次里有成员未批准的 job,拒绝点击");
 		const next = selected.find((name) => state.played?.[name] === undefined);
 		if (!next) return "已批准的 job 都已点过";
 		const previous = selected.filter((name) => state.played?.[name] !== undefined).at(-1);
@@ -626,8 +735,8 @@ export class Orchestrator {
 					: deployState(await this.childJobs(project, state.pipelineId), [previous]);
 			if (verify.kind !== "done") throw new Error(`上一个 job ${previous} 的部署校验尚未通过,不能点下一个`);
 		}
-		const pipeline = await this.latestPipelineContaining(project, state.mergeCommitSha);
-		if (!pipeline) throw new Error("最新 prod 流水线还没包含本次合并,请调用 release_defer 稍后重试");
+		const pipeline = await this.latestPipelineContaining(project, mergeCommits(batch));
+		if (!pipeline) throw new Error("最新 prod 流水线还没包含本批合并,请调用 release_defer 稍后重试");
 		const jobs = await this.childJobs(project, pipeline.id);
 		const ready = packageState(jobs, [next]);
 		if (ready.kind === "waiting") throw new Error("最新流水线尚未打包完成,请调用 release_defer 稍后重试");
@@ -635,7 +744,7 @@ export class Orchestrator {
 		const job = jobs.find((item) => item.name === next) as Job;
 		if (job.status === "manual") await this.deps.gitlab.playJob(project.path, job.id);
 		const position = `${selected.indexOf(next) + 1}/${selected.length}`;
-		await this.update(project, iid, (current) => ({
+		await this.updateBatch(project, iids, (current) => ({
 			...current,
 			pipelineId: pipeline.id,
 			played: { ...current.played, [next]: job.id },
@@ -644,21 +753,22 @@ export class Orchestrator {
 		return `已点击 ${next}(流水线 ${pipeline.id},${position});后续 job 会在它部署校验通过后由服务依次点击`;
 	}
 
-	private async stepObserve(project: ProjectConfig, mr: MergeRequest, state: PanelState): Promise<void> {
+	private async stepObserve(project: ProjectConfig, batch: BatchMember[]): Promise<void> {
 		const config = this.deps.config();
+		const iids = batch.map(({ mr }) => mr.iid);
+		const state = (batch.at(-1) as BatchMember).state;
 		const since = state.observeSince ? Date.parse(state.observeSince) : this.now().getTime();
 		const remaining = since + config.observeMinutes * 60_000 - this.now().getTime();
 		if (remaining > 0) await this.sleep(remaining);
 
 		let report: ResultReport | undefined;
-		await this.runAgentStage(
+		await this.runBatchStage(
 			"observe",
 			project,
-			mr,
-			state.jobs,
+			batch,
 			[],
 			[
-				`部署已通过 verify,已点 job:${state.jobs.selected.join("、")}`,
+				`部署已通过 verify,已点 job:${batchJobs(state).join("、")}`,
 				`观察窗口:${state.observeSince ?? "未知"} 起 ${config.observeMinutes} 分钟`,
 			],
 			{
@@ -669,17 +779,17 @@ export class Orchestrator {
 			},
 		);
 		if (report && !report.ok) {
-			await this.fail(project, mr, report.diagnosis ? `${report.summary}:${report.diagnosis}` : report.summary);
+			await this.fail(project, iids, report.diagnosis ? `${report.summary}:${report.diagnosis}` : report.summary);
 			return;
 		}
-		await this.finishDone(project, mr, report?.summary ?? "部署校验通过,agent 未完成线上观察,请提单人自行验证");
+		await this.finishDone(project, batch, report?.summary ?? "部署校验通过,agent 未完成线上观察,请提单人自行验证");
 	}
 
-	private async finishDone(project: ProjectConfig, mr: MergeRequest, summary: string): Promise<void> {
+	private async finishDone(project: ProjectConfig, batch: BatchMember[], summary: string): Promise<void> {
 		const config = this.deps.config();
-		const state = await this.update(
+		await this.updateBatch(
 			project,
-			mr.iid,
+			batch.map(({ mr }) => mr.iid),
 			(current) => ({
 				...current,
 				status: "done",
@@ -688,44 +798,52 @@ export class Orchestrator {
 			"done",
 			[summary],
 		);
-		if (config.workorders && state) {
-			const { rest } = extractPanel(mr.description);
-			for (const iid of extractWorkorderIids(rest, config.workorders.project)) {
-				try {
-					await this.deps.gitlab.addIssueLabels(config.workorders.project, iid, [config.workorders.deployedLabel]);
-				} catch (error) {
-					console.warn(`[release-agent] 工单 #${iid} 打标失败:`, error instanceof Error ? error.message : error);
-				}
+		if (!config.workorders) return;
+		// 同一张工单可能被批内多个 MR 关联,只打一次
+		const issues = new Set<number>();
+		for (const { mr } of batch) {
+			for (const iid of extractWorkorderIids(extractPanel(mr.description).rest, config.workorders.project)) {
+				issues.add(iid);
+			}
+		}
+		for (const iid of issues) {
+			try {
+				await this.deps.gitlab.addIssueLabels(config.workorders.project, iid, [config.workorders.deployedLabel]);
+			} catch (error) {
+				console.warn(`[release-agent] 工单 #${iid} 打标失败:`, error instanceof Error ? error.message : error);
 			}
 		}
 	}
 
-	private async diagnoseAndFail(
-		project: ProjectConfig,
-		mr: MergeRequest,
-		state: PanelState,
-		facts: string[],
-	): Promise<void> {
+	private async diagnoseAndFail(project: ProjectConfig, batch: BatchMember[], facts: string[]): Promise<void> {
 		let report: ResultReport | undefined;
-		await this.runAgentStage("observe", project, mr, state.jobs, [], facts, {
+		await this.runBatchStage("observe", project, batch, [], facts, {
 			reportResult: async (value) => {
 				report = value;
 				return "已记录上线结果";
 			},
 		});
 		const diagnosis = report?.diagnosis ?? report?.summary ?? "agent 未给出诊断";
-		await this.fail(project, mr, `${facts.join(";")}。诊断:${diagnosis}`);
+		await this.fail(
+			project,
+			batch.map(({ mr }) => mr.iid),
+			`${facts.join(";")}。诊断:${diagnosis}`,
+		);
 	}
 
 	/**
-	 * 等最新且包含本次合并的 prod 流水线把指定 job 打包到可点状态
+	 * 等最新且包含全批合并的 prod 流水线把指定 job 打包到可点状态
 	 *
 	 * 合并后要先等父流水线生成子流水线,期间子流水线 job 为空,按等待处理。
 	 */
-	private async waitForPackage(project: ProjectConfig, mergeCommitSha: string, jobs: string[]): Promise<true | string> {
+	private async waitForPackage(
+		project: ProjectConfig,
+		mergeCommitShas: string[],
+		jobs: string[],
+	): Promise<true | string> {
 		const deadline = this.now().getTime() + this.timings.packageTimeoutMs;
 		while (this.now().getTime() <= deadline) {
-			const pipeline = await this.latestPipelineContaining(project, mergeCommitSha);
+			const pipeline = await this.latestPipelineContaining(project, mergeCommitShas);
 			if (pipeline) {
 				const ready = packageState(await this.childJobs(project, pipeline.id), jobs);
 				if (ready.kind === "ready") return true;
@@ -763,14 +881,18 @@ export class Orchestrator {
 			status: "pending_confirm",
 			confirmed: undefined,
 			approved: undefined,
+			batch: undefined,
 			result: resultLine(this.now().toISOString(), "⚠️", reason),
 		}));
 	}
 
-	private async defer(project: ProjectConfig, iid: number, minutes: number, reason: string): Promise<string> {
+	/**
+	 * 推迟:合并前只推迟该 MR(它退出本批),合并后推迟整批
+	 */
+	private async defer(project: ProjectConfig, iids: number[], minutes: number, reason: string): Promise<string> {
 		const clamped = Math.min(240, Math.max(1, Math.round(minutes)));
 		const until = new Date(this.now().getTime() + clamped * 60_000).toISOString();
-		await this.update(project, iid, (current) => ({
+		await this.updateBatch(project, iids, (current) => ({
 			...current,
 			status: "deferred",
 			deferUntil: until,
@@ -783,22 +905,32 @@ export class Orchestrator {
 		await this.update(
 			project,
 			mr.iid,
-			(current) => ({ ...current, status: "blocked", result: resultLine(this.now().toISOString(), "⛔", reason) }),
+			(current) => ({
+				...current,
+				status: "blocked",
+				batch: undefined,
+				result: resultLine(this.now().toISOString(), "⛔", reason),
+			}),
 			"blocked",
 			[reason],
 		);
 		this.enqueueRetro({ project, iid: mr.iid, what: `上线被拦截:${reason}` });
 	}
 
-	private async fail(project: ProjectConfig, mr: MergeRequest, reason: string): Promise<void> {
-		await this.update(
+	/**
+	 * 标记失败:同批成员一起失败,诊断相同,只发一条通知、只复盘一次
+	 */
+	private async fail(project: ProjectConfig, iids: number[], reason: string): Promise<void> {
+		await this.updateBatch(
 			project,
-			mr.iid,
+			iids,
 			(current) => ({ ...current, status: "failed", result: resultLine(this.now().toISOString(), "❌", reason) }),
 			"failed",
 			[reason],
 		);
-		this.enqueueRetro({ project, iid: mr.iid, what: `上线失败:${reason}` });
+		const lead = iids.at(-1) as number;
+		const scope = iids.length > 1 ? `(同批 ${iids.map((iid) => `!${iid}`).join("、")})` : "";
+		this.enqueueRetro({ project, iid: lead, what: `上线失败${scope}:${reason}` });
 	}
 
 	/**
@@ -819,6 +951,54 @@ export class Orchestrator {
 			if (!state) return undefined;
 			const next = { ...mutate(state), sequence: state.sequence + 1 };
 			return this.persist(project, mr, next, notify, detail);
+		});
+	}
+
+	/**
+	 * 在状态锁内把同一变更写到批内每个成员
+	 *
+	 * 单个成员时等同 update;多个成员时通知只发一条汇总,再把通知键记到每个成员。
+	 *
+	 * @param iids 批内成员,按合并顺序
+	 */
+	private updateBatch(
+		project: ProjectConfig,
+		iids: number[],
+		mutate: (state: PanelState) => PanelState,
+		notify?: NotifyKey,
+		detail: string[] = [],
+	): Promise<void> {
+		const [only] = iids;
+		if (iids.length === 1 && only !== undefined) return this.update(project, only, mutate, notify, detail).then(() => {});
+		return this.lock.push(async () => {
+			const config = this.deps.config();
+			const members: BatchMember[] = [];
+			for (const iid of iids) {
+				const mr = await this.deps.gitlab.getMergeRequest(project.path, iid);
+				const state = this.latestState(project.path, mr);
+				if (state) members.push({ mr, state: { ...mutate(state), sequence: state.sequence + 1 } });
+			}
+			let sent = false;
+			let note = "";
+			if (
+				(notify === "done" || notify === "failed") &&
+				config.features.execute &&
+				members.some(({ state }) => !state.notified.includes(notify))
+			) {
+				try {
+					await this.deps.notifier.send(this.batchMessage(notify, project, members, detail));
+					sent = true;
+				} catch (error) {
+					console.warn("[release-agent] 群通知发送失败:", error instanceof Error ? error.message : error);
+					note = "(群通知发送失败,请直接查看 MR)";
+				}
+			}
+			for (const { mr, state } of members) {
+				let next = state;
+				if (note) next = { ...next, result: `${next.result}${note}` };
+				if (sent && notify && !next.notified.includes(notify)) next = { ...next, notified: [...next.notified, notify] };
+				await this.persist(project, mr, next);
+			}
 		});
 	}
 
@@ -896,6 +1076,35 @@ export class Orchestrator {
 		}
 	}
 
+	/**
+	 * 同批多个 MR 的汇总消息:成功 @全部提单人和审批人并附各 MR 的发布后动作,失败只 @审批人
+	 */
+	private batchMessage(kind: "done" | "failed", project: ProjectConfig, members: BatchMember[], detail: string[]) {
+		const config = this.deps.config();
+		const dingtalk = (id: number) => config.members[String(id)]?.dingtalkUserId;
+		const approvers = config.approvers.map(dingtalk).filter((id): id is string => !!id);
+		const contexts = members.map(({ mr }) => ({
+			project: project.path,
+			iid: mr.iid,
+			title: mr.title,
+			webUrl: mr.webUrl,
+			authorName: mr.authorName,
+		}));
+		const lines = [`job:${batchJobs((members.at(-1) as BatchMember).state).join("、")}`, ...detail];
+		if (kind === "failed") return buildBatchMessage("failed", project.path, contexts, lines, approvers);
+		const authors = members.map(({ mr }) => dingtalk(mr.authorId)).filter((id): id is string => !!id);
+		const actions = members.flatMap(({ mr, state }) =>
+			state.analysis.postActions.map((action) => `!${mr.iid} 发布后动作:${action}`),
+		);
+		return buildBatchMessage(
+			"done",
+			project.path,
+			contexts,
+			[...lines, ...actions],
+			[...new Set([...authors, ...approvers])],
+		);
+	}
+
 	// ---------- 复盘 ----------
 
 	private enqueueRetro(context: RetroContext): void {
@@ -911,7 +1120,7 @@ export class Orchestrator {
 				[context.what],
 				{
 					updateSpec: async (input) => {
-						const commit = await this.deps.specs.commitSpec(input);
+						const commit = await this.specLane.push(() => this.deps.specs.commitSpec(input));
 						const config = this.deps.config();
 						const approvers = config.approvers
 							.map((id) => config.members[String(id)]?.dingtalkUserId)
@@ -937,6 +1146,33 @@ export class Orchestrator {
 
 	// ---------- 工具方法 ----------
 
+	/**
+	 * 以批为单位运行 agent 阶段:最后合并的成员作为主 MR,其余成员的描述和全批的分析结论一并交给 agent
+	 */
+	private runBatchStage(
+		stage: Stage,
+		project: ProjectConfig,
+		batch: BatchMember[],
+		paths: string[],
+		facts: string[],
+		handlers: StageHandlers,
+	): Promise<void> {
+		const lead = batch.at(-1) as BatchMember;
+		const others = batch.slice(0, -1).map(({ mr }) => mr);
+		const batchFacts =
+			others.length > 0 ? [`本批 MR(按合并顺序):${batch.map(({ mr }) => `!${mr.iid} ${mr.title}`).join(";")}`] : [];
+		return this.runAgentStage(
+			stage,
+			project,
+			lead.mr,
+			{ all: lead.state.jobs.all, selected: batchJobs(lead.state) },
+			paths,
+			[...batchFacts, ...batch.flatMap(({ mr, state }) => analysisFacts(mr.iid, state)), ...facts],
+			handlers,
+			others,
+		);
+	}
+
 	private async runAgentStage(
 		stage: Stage,
 		project: ProjectConfig,
@@ -945,35 +1181,40 @@ export class Orchestrator {
 		paths: string[],
 		facts: string[],
 		handlers: StageHandlers,
+		others: MergeRequest[] = [],
 	): Promise<void> {
 		const config = this.deps.config();
 		let index = "";
 		let specs: Spec[] = [];
 		try {
-			await this.deps.specs.sync();
-			const loaded = await this.deps.specs.load();
+			const loaded = await this.specLane.push(async () => {
+				await this.deps.specs.sync();
+				return this.deps.specs.load();
+			});
 			index = loaded.index;
 			specs = routeSpecs(loaded.specs, {
 				stage,
 				project: project.path,
 				paths,
 				jobs: jobs.selected.length > 0 ? jobs.selected : jobs.all,
-				text: `${mr.title}\n${mr.description}`,
+				text: [mr, ...others].map((item) => `${item.title}\n${item.description}`).join("\n"),
 			});
 		} catch (error) {
 			// spec 仓库不可用不阻断上线,agent 按通用判断处理
 			console.warn("[release-agent] 读取 spec 失败:", error instanceof Error ? error.message : error);
 		}
+		const brief = (item: MergeRequest) => ({
+			iid: item.iid,
+			title: item.title,
+			authorName: item.authorName,
+			webUrl: item.webUrl,
+			description: extractPanel(item.description).rest,
+		});
 		const prompt = buildStagePrompt({
 			stage,
 			project: project.path,
-			mr: {
-				iid: mr.iid,
-				title: mr.title,
-				authorName: mr.authorName,
-				webUrl: mr.webUrl,
-				description: extractPanel(mr.description).rest,
-			},
+			mr: brief(mr),
+			others: others.map(brief),
 			repoDir: repoDir(this.repoRef(project)),
 			targetBranch: project.targetBranch,
 			testBranch: project.testBranch,
@@ -1003,20 +1244,31 @@ export class Orchestrator {
 	}
 
 	/**
-	 * 最新一条 prod 流水线,且必须包含本次合并
+	 * 最新一条 prod 流水线,且必须包含本批全部合并
 	 *
 	 * 只看最新一条:prod 只会前进,最新流水线一定包含此前所有合并;
-	 * 在旧流水线点 job 会把后合并的改动覆盖回去。
+	 * 在旧流水线点 job 会把后合并的改动覆盖回去。逐个核对每个合并提交,
+	 * 审批人手工先合了批内后面的 MR 时也不会漏判。
 	 */
-	private async latestPipelineContaining(project: ProjectConfig, mergeCommitSha: string) {
+	private async latestPipelineContaining(project: ProjectConfig, mergeCommitShas: string[]) {
 		const [latest] = await this.deps.gitlab.listPipelines(project.path, project.targetBranch);
 		if (!latest) return undefined;
 		const ref = this.repoRef(project);
-		if (latest.sha !== mergeCommitSha) {
-			await prepareRepo(this.deps.sandbox, ref);
-			if (!(await isAncestor(this.deps.sandbox, ref, mergeCommitSha, latest.sha))) return undefined;
+		const pending = mergeCommitShas.filter((sha) => sha !== latest.sha);
+		if (pending.length > 0) await prepareRepo(this.deps.sandbox, ref);
+		for (const sha of pending) {
+			if (!(await isAncestor(this.deps.sandbox, ref, sha, latest.sha))) return undefined;
 		}
 		return latest;
+	}
+
+	/** 批内全部合并带来的改动路径(去重) */
+	private async batchChangedPaths(ref: RepoRef, batch: BatchMember[]): Promise<string[]> {
+		const paths = new Set<string>();
+		for (const { mr, state } of batch) {
+			for (const path of await this.changedPaths(ref, mr.iid, state.mergeCommitSha)) paths.add(path);
+		}
+		return [...paths];
 	}
 
 	private async changedPaths(ref: RepoRef, iid: number, mergeCommitSha?: string): Promise<string[]> {
@@ -1032,6 +1284,40 @@ export class Orchestrator {
 	private async load(project: ProjectConfig, iid: number): Promise<{ mr: MergeRequest; state: PanelState | undefined }> {
 		const mr = await this.deps.gitlab.getMergeRequest(project.path, iid);
 		return { mr, state: this.latestState(project.path, mr) };
+	}
+
+	/** 按给定顺序读取批内成员;没有有效状态的成员跳过 */
+	private async loadMembers(project: ProjectConfig, iids: number[]): Promise<BatchMember[]> {
+		const members: BatchMember[] = [];
+		for (const iid of iids) {
+			const { mr, state } = await this.load(project, iid);
+			if (state) members.push({ mr, state });
+		}
+		return members;
+	}
+
+	/**
+	 * 仓库里所有进行中的上线(已批准、未结束),按批准时间排序
+	 *
+	 * 已合并的单子只在打开的 MR 列表之外,用"进行中"标签从已合并列表里找回。
+	 */
+	private async activeReleases(project: ProjectConfig): Promise<BatchMember[]> {
+		const config = this.deps.config();
+		const open = await this.deps.gitlab.listMergeRequests(project.path, {
+			state: "opened",
+			targetBranch: project.targetBranch,
+		});
+		const merged = await this.deps.gitlab.listMergeRequests(project.path, {
+			state: "merged",
+			targetBranch: project.targetBranch,
+			labels: config.labels.in_progress,
+		});
+		const releases: BatchMember[] = [];
+		for (const mr of [...open, ...merged]) {
+			const state = this.latestState(project.path, mr);
+			if (state && this.isActiveRelease(state)) releases.push({ mr, state });
+		}
+		return releases.sort((a, b) => (a.state.approved?.at ?? "").localeCompare(b.state.approved?.at ?? ""));
 	}
 
 	/**
@@ -1091,4 +1377,99 @@ export function mergeabilityChecks(mr: MergeRequest): CheckItem[] {
 			checks.push({ level: "warn", text: `GitLab 合并状态:${mr.detailedMergeStatus}` });
 	}
 	return checks;
+}
+
+/**
+ * 合并多个 MR 的 job 顺序
+ *
+ * 每个列表里相邻两项是一条先后约束;按列表顺序(即批准顺序)加入约束,与已有约束成环的丢弃,
+ * 所以冲突时以先批准的为准。没有约束的 job 按首次出现的顺序排列。
+ *
+ * @param lists 各成员已选 job,按批准顺序
+ * @returns 去重后的点击顺序
+ */
+export function mergeJobOrder(lists: string[][]): string[] {
+	const seen: string[] = [];
+	const after = new Map<string, Set<string>>();
+	const reaches = (from: string, to: string): boolean => {
+		const stack = [from];
+		const visited = new Set<string>();
+		while (stack.length > 0) {
+			const job = stack.pop() as string;
+			if (job === to) return true;
+			if (visited.has(job)) continue;
+			visited.add(job);
+			stack.push(...(after.get(job) ?? []));
+		}
+		return false;
+	};
+	for (const list of lists) {
+		for (const job of list) if (!seen.includes(job)) seen.push(job);
+		for (let index = 1; index < list.length; index++) {
+			const before = list[index - 1] as string;
+			const job = list[index] as string;
+			if (before === job || reaches(job, before)) continue;
+			const edges = after.get(before) ?? new Set<string>();
+			edges.add(job);
+			after.set(before, edges);
+		}
+	}
+	const order: string[] = [];
+	while (order.length < seen.length) {
+		// 约束无环,总能找到一个前驱都已排好的 job
+		const next = seen.find(
+			(job) =>
+				!order.includes(job) &&
+				seen.every((other) => order.includes(other) || other === job || !after.get(other)?.has(job)),
+		) as string;
+		order.push(next);
+	}
+	return order;
+}
+
+/** 已开始合并的批:合并中、已合并待点 job、观察中,或合并后整批推迟 */
+function isInflight(state: PanelState): boolean {
+	return (
+		state.status === "merging" ||
+		state.status === "deploying" ||
+		state.status === "observing" ||
+		(state.status === "deferred" && !!state.mergeCommitSha)
+	);
+}
+
+/** 推迟到点的时间;没有记录时视为已到点 */
+function dueOf(state: PanelState): number {
+	return state.deferUntil ? Date.parse(state.deferUntil) : 0;
+}
+
+/** 批次的点击顺序;旧版本状态没有批次信息时用该单自己的选择 */
+function batchJobs(state: PanelState): string[] {
+	return state.batch?.jobs ?? state.jobs.selected;
+}
+
+/**
+ * 把一单分析时的结论转成阶段事实
+ *
+ * 面板在交给 agent 前会从描述里去掉,分析发现的前置条件(如生产 DDL)和风险只记在状态里,
+ * 不转成事实的话,合并前、上线前的会话只能从作者描述重新推断,可能漏掉。
+ */
+function analysisFacts(iid: number, state: PanelState): string[] {
+	return [
+		...state.analysis.checks
+			.filter((check) => check.level !== "ok")
+			.map((check) => `!${iid} 分析检查:${check.level === "block" ? "⛔" : "⚠️"} ${check.text}`),
+		...state.analysis.risks.map((risk) => `!${iid} 风险:${risk}`),
+		...state.analysis.postActions.map((action) => `!${iid} 发布后动作:${action}`),
+	];
+}
+
+/** 批内全部合并提交,按合并顺序 */
+function mergeCommits(batch: BatchMember[]): string[] {
+	return batch.map(({ state }) => state.mergeCommitSha).filter((sha): sha is string => !!sha);
+}
+
+/** 成员状态里的批次信息是否已经是给定的成员和顺序 */
+function sameBatch(state: PanelState, members: number[], jobs: string[]): boolean {
+	const batch = state.batch;
+	return !!batch?.jobs && batch.members.join(",") === members.join(",") && batch.jobs.join(",") === jobs.join(",");
 }

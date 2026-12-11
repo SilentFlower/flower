@@ -33,6 +33,12 @@ describe("配置", () => {
 		expect(() => parseConfig({ ...baseConfig, approvers: [] })).toThrow("approvers");
 	});
 
+	it("合批窗口默认 3 分钟,允许 0,不允许负数", () => {
+		expect(parseConfig({ ...baseConfig, batchWindowMinutes: undefined }).batchWindowMinutes).toBe(3);
+		expect(parseConfig({ ...baseConfig, batchWindowMinutes: 0 }).batchWindowMinutes).toBe(0);
+		expect(() => parseConfig({ ...baseConfig, batchWindowMinutes: -1 })).toThrow("batchWindowMinutes");
+	});
+
 	it("改坏配置时保留上一份有效配置", () => {
 		const dir = mkdtempSync(join(tmpdir(), "release-agent-config-"));
 		const path = join(dir, "c.json");

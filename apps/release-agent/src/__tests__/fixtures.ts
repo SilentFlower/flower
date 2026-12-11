@@ -16,6 +16,7 @@ export const baseConfig = {
 	workorders: { project: "g/workorders", deployedLabel: "₆🚀 已上线" },
 	specRepo: { project: "g/release-specs" },
 	observeMinutes: 0,
+	batchWindowMinutes: 0,
 	features: { execute: true },
 };
 
