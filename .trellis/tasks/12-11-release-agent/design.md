@@ -113,6 +113,7 @@ interface PanelState {
 
 ```
 MR 打开/更新 → 分析 → pending_confirm ──作者或白名单成员确认──▶ pending_approval ──审批人批准──▶ queued
+                          └──────────── 审批人直接批准(同时记确认和批准)────────────▶ queued
        ▲             │ 硬检查不过 → blocked（修复后推新提交会重新分析）
        │             │
   推新提交 / 作者在确认后改 job 勾选：回到 pending_confirm（已批准、尚未合并的也一样）
