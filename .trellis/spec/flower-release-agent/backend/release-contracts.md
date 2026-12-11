@@ -129,6 +129,7 @@ HTTP(`Authorization: Bearer <SANDBOX_EXEC_TOKEN>`):`POST /exec {command, cwd, ti
 - pi 会话把 `createBashToolDefinition` / `createReadToolDefinition` / `createWriteToolDefinition` / `createEditToolDefinition` 的 `operations` 换成沙箱转发,作为同名 `customTools` 覆盖内置工具,并用 `tools` 白名单只启用这些名字;内置工具定义用 `defineTool(...)` 包一层以收敛类型。
 - 会话资源目录是主容器空目录:`noSkills` / `noPromptTemplates` / `noThemes` / `noContextFiles`。
 - 超时约定与 pi 一致:`timeout` 单位为秒,超时抛 `timeout:<秒>`,中止抛 `aborted`。
+- pi 的 bash 工具按 `ctx?.cwd || cwd` 取工作目录(会话 cwd 优先于工具定义的 cwd),文件工具也按会话 cwd 解析相对路径;会话 cwd 是主容器里专供资源发现的空目录,所以转发前必须经 `bindToWorkspace(operations, hostCwd, workspaceDir)` 把会话目录映射到沙箱工作区。
 - spec 只经 `release_update_spec` 由主进程校验后提交;审批人等配置在只挂主容器的 ConfigMap。
 
 ### 4. Validation & Error Matrix
@@ -145,11 +146,13 @@ HTTP(`Authorization: Bearer <SANDBOX_EXEC_TOKEN>`):`POST /exec {command, cwd, ti
 
 - Normal:agent `bash` 执行 `git -C <repo> diff --stat ...`,命令在沙箱容器运行。
 - Incorrect use:在主容器里只用 `spawnHook` 替换环境变量后执行 agent 命令——同 uid 仍能读 `/proc/1/environ`。
+- Incorrect use:直接把 `sandbox.operations` 交给 pi 工具——bash 带着主容器的会话 cwd 转发,沙箱返回 400,agent 拿不到 diff(B3 部署时实际出现过)。
 - Correct handling:命令和文件操作全部转发到沙箱容器。
 
 ### 6. Tests Required
 
-- `__tests__/sandbox.test.ts`:错误令牌 401;超时抛 `timeout:1` 且保留已有输出;工作区外路径被拒;文件往返。
+- `__tests__/sandbox.test.ts`:错误令牌 401;超时抛 `timeout:1` 且保留已有输出;工作区外路径被拒;文件往返;未映射的会话 cwd 被拒(400)、`bindToWorkspace` 映射后 `pwd` 为工作区且文件落在工作区。
+- 改动会话或工具后端时,用真实 pi 会话 + 本机沙箱服务 + 真实模型跑一次集成验证:让 agent 用 bash 执行 `pwd` 并经自定义工具上报,输出应为工作区路径(单元测试用假沙箱,覆盖不到 pi 对 cwd 的处理)。
 - 部署后:在沙箱容器执行 `env`、`cat /proc/1/environ` 拿不到 `GITLAB_BOT_TOKEN` / `DINGTALK_ROBOT_SECRET`。
 
 ---

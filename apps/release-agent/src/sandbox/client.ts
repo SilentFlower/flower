@@ -126,3 +126,42 @@ export function createSandbox(baseUrl: string, token: string, fetchImpl: FetchLi
 		},
 	};
 }
+
+/**
+ * 把 pi 会话目录下的路径映射到沙箱工作区
+ *
+ * pi 的 bash 工具优先使用会话 cwd(`ctx.cwd || cwd`),文件工具也按会话 cwd 解析相对路径;
+ * 而会话 cwd 是主容器里专供资源发现的空目录,沙箱里不存在,直接转发会被当作工作区外路径拒绝。
+ * 映射后 agent 的命令和文件操作都落在沙箱工作区里。
+ *
+ * @param operations 沙箱工具后端
+ * @param hostCwd pi 会话 cwd(主容器路径)
+ * @param workspaceDir 沙箱工作区根目录
+ * @returns 映射后的工具后端
+ */
+export function bindToWorkspace(
+	operations: Sandbox["operations"],
+	hostCwd: string,
+	workspaceDir: string,
+): Sandbox["operations"] {
+	const map = (path: string) => {
+		if (path === hostCwd) return workspaceDir;
+		return path.startsWith(`${hostCwd}/`) ? `${workspaceDir}${path.slice(hostCwd.length)}` : path;
+	};
+	return {
+		bash: { exec: (command, cwd, options) => operations.bash.exec(command, map(cwd), options) },
+		read: {
+			readFile: (path) => operations.read.readFile(map(path)),
+			access: (path) => operations.read.access(map(path)),
+		},
+		write: {
+			writeFile: (path, content) => operations.write.writeFile(map(path), content),
+			mkdir: (dir) => operations.write.mkdir(map(dir)),
+		},
+		edit: {
+			readFile: (path) => operations.edit.readFile(map(path)),
+			writeFile: (path, content) => operations.edit.writeFile(map(path), content),
+			access: (path) => operations.edit.access(map(path)),
+		},
+	};
+}

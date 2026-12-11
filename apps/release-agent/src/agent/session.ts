@@ -28,7 +28,7 @@ import {
 	registerHavefunProviders,
 } from "@flower-ai/flower-providers";
 import { requireEnv } from "../config.js";
-import type { Sandbox } from "../sandbox/client.js";
+import { bindToWorkspace, type Sandbox } from "../sandbox/client.js";
 import { SYSTEM_PROMPT } from "./prompts.js";
 
 /** 一次阶段会话的输入 */
@@ -110,7 +110,8 @@ export function createPiStageRunner(options: {
 		});
 		if (!selected.model) throw new Error(selected.error ?? "上线 agent 的模型不可用");
 
-		const { operations } = options.sandbox;
+		// pi 工具按会话 cwd 定位命令和相对路径,会话 cwd 只存在于主容器,转发前映射到沙箱工作区
+		const operations = bindToWorkspace(options.sandbox.operations, cwd, options.workspaceDir);
 		// defineTool 只做类型收敛(返回值带 AnyToolDefinition),便于与 release_* 工具放进同一数组
 		const tools: ToolDefinition[] = [
 			defineTool(
