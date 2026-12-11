@@ -1,0 +1,277 @@
+# 上线助手 agent 技术设计
+
+## 1. 总体结构
+
+```
+GitLab（3 个业务仓 Webhook：MR 事件）        钉钉群机器人 Webhook（预备组）
+        │                                            ▲
+        ▼                                            │
+┌──────────────── k3s Pod（单副本，Recreate）───────────────────────┐
+│ 主容器 agent：flower-release-agent serve                          │
+│  · HTTP：POST /hooks/gitlab、GET /healthz                          │
+│  · 交互队列（串行）：面板勾选鉴权、分析                            │
+│  · 上线队列（串行，按批准时间）：合并 → 点 job → 跟踪 → 观察       │
+│  · 对账器：定时扫描 prod MR 和进行中的上线                        │
+│  · pi 会话：分阶段运行，挂载受守卫的 release_* 工具               │
+│  · 持有写凭据：机器人 Maintainer 令牌、机器人加签密钥、模型密钥   │
+│        │  bash/read/write/edit 全部转发 ↓（localhost + 共享令牌）   │
+│ 沙箱容器 sandbox：flower-release-agent sandbox                    │
+│  · 执行 agent 的命令；git / glab / python3 / aliyun-ops 脚本       │
+│  · 只有只读凭据：GitLab Reporter 令牌、阿里云只读 AK              │
+│  · /workspace（PVC）：业务仓 clone                                 │
+└──────────────────────────────────────────────────────────────────┘
+私有仓库（公司 GitLab）：config/、specs/、deploy/k8s/、sandbox 镜像扩展
+```
+
+- **代码位置**：`apps/release-agent`，包名 `@flower-ai/flower-release-agent`，bin 为 `flower-release-agent`，带 `serve` 和 `sandbox` 两个子命令。
+  - 标记为 `private: true`，一期不发布 npm，以镜像形式部署。
+  - 开源代码里不出现公司仓库、成员、地址，这些都来自配置（PRD R15）。
+- **依赖复用**：
+  - `@earendil-works/pi-coding-agent` 的会话 SDK，用法照 `apps/code-reviewer/src/review-execution.ts:139` 的 `createAgentSessionRuntime`；
+  - `@flower-ai/flower-providers` 注册模型；
+  - `@flower-ai/flower-tools-gitlab` 只用它导出的类型和只读能力，按规范不加写工具；
+  - 写 GitLab 的 client 放在本应用 `src/gitlab/` 内。
+- **HTTP 服务**：只用 Node 内置 `http`，路由手写，与 `apps/ops-bot/src/server.ts` 风格一致。
+
+## 2. 为什么是"确定性外壳 + 分阶段 agent"
+
+| 环节 | 谁来做 | 理由 |
+| --- | --- | --- |
+| 面板勾选是谁做的、能不能受理 | 主进程代码 | 授权必须来自 Webhook 事件里的真实操作者，不能交给模型判断 |
+| 是否合入过 test、是否可合并 | 主进程代码（在沙箱里跑 git） | 规则确定，结果要稳定 |
+| 推荐 job、风险、发布后动作、按 spec 推迟 | agent | 需要读 diff、「发布范围」和 spec 来判断 |
+| 合并、点 job | agent 调用受守卫的工具 | agent 决定时机，工具只校验不变量 |
+| 等打包、等 deploy-verify | 主进程轮询 | 一等就是几分钟，不必让模型空转 |
+| 线上观察、失败诊断、复盘写 spec | agent | 需要组合 aliyun-ops 查询和日志 |
+
+agent 每个阶段都是一次短会话：阶段的输入由主进程从 MR 状态拼出来，输出通过工具写回。进度都记在 MR 上，服务重启后从 MR 恢复，不依赖会话本身。
+
+## 3. 安全边界
+
+1. **凭据隔离**：写凭据只放在主容器的环境变量里。agent 的 bash、read、write、edit 都通过 pi 的 `operations` 接口（`BashOperations` / `ReadOperations` 等）转发到沙箱容器执行。同一 Pod 的两个容器不共享 `/proc`，所以 agent 读不到主容器的环境变量。
+2. **守卫写在工具里**：
+   - `release_merge`：状态必须是"已批准"，且有审批人的真实批准事件；用批准时记下的 SHA 调合并接口（`PUT /merge_requests/:iid/merge?sha=`）。HEAD 变化时 GitLab 会拒绝合并，工具把 MR 退回待确认。
+   - `release_play_jobs`：只接受已批准列表里的 job 名，按列表顺序逐个点击：每次只点下一个，上一个 job 的 verify 通过前不点下一个，任一失败就停止（AC7）。只在该仓库最新一条 prod 流水线里点，而且这条流水线必须包含本次的合并提交；只点状态为 `manual` 的 job，点过的逐个记账，不会重复点。agent 只触发第一个，后续由主进程在前一个 verify 通过后用同一个守卫点击。
+3. **配置 agent 改不了**：审批人、仓库清单、功能开关放在 ConfigMap 里，只挂载到主容器，修改后主进程自动重读（R13）。spec 只能通过 `release_update_spec` 由主进程写入私有仓库，路径限定在 `specs/` 下。
+4. **只读凭据的权限**：沙箱里的 GitLab 令牌是 Reporter 角色，不能合并、不能改 MR 描述；阿里云 AK 只给 ACK 和 SLS 的只读 RAM 权限。aliyun-ops 里那些受控变更脚本，在沙箱里调用会因为没有权限而失败。
+
+## 4. MR 面板与状态
+
+### 4.1 面板格式
+
+参照 workorders 的正文面板，放在 MR 描述最前面，作者原有内容放在面板下面并保持不变：
+
+```markdown
+<!-- release-agent:panel:start:v1 -->
+> **上线状态：🟠 待审批** · 提单人：组员甲
+> ✅ 12-11 10:02 · 作者已确认，等待审批
+
+**发布的 job**（批准前作者可增减）
+- [x] deploy-submit-knowledge：改动集中在 knowledge 模块，「发布范围」写明
+- [ ] deploy-submit-web
+
+**上线前检查**
+- ✅ 未合入 test 分支
+- ✅ 可合并
+- ⚠️ 改动了 application-prod.yml，确认配置已就绪
+
+**发布后动作**：服务发布后单独发起服务合同补缺批次
+
+- [x] ✅ 确认上线（MR 作者）
+- [ ] 🟢 批准上线（审批人）
+- [ ] ⛔ 驳回（审批人，理由写在评论里）
+<!-- release-agent:state:v1:<base64 JSON> -->
+<!-- release-agent:panel:end:v1 -->
+```
+
+### 4.2 状态标记（base64 JSON，schema v1）
+
+```ts
+interface PanelState {
+	v: 1;
+	status: "pending_confirm" | "pending_approval" | "queued" | "merging" | "deploying" | "observing"
+		| "done" | "failed" | "blocked" | "rejected" | "deferred";
+	analyzedSha: string;             // 分析时的 HEAD
+	jobs: { all: string[]; selected: string[] };
+	confirmed?: { userId: number; at: string; sha: string };
+	approved?: { userId: number; at: string; sha: string; eventUuid: string };
+	mergeCommitSha?: string;
+	pipelineId?: number;             // 实际点 job 的那条父流水线
+	played?: Record<string, number>; // job 名 → job id
+	notified?: string[];             // 已发送的通知键
+	result?: string;                 // 最近一次操作结果行
+	sequence: number;
+}
+```
+
+标记写在正文里，所以只作为进度记录，**不作为授权依据**。授权只看 Webhook 事件的 `user.id`，以及事件前后两份描述的勾选差异（`changes.description.previous/current`）。
+
+标记格式为 `<base64 JSON>.<HMAC-SHA256>`，签名密钥 `RELEASE_STATE_KEY` 只在主容器。组员可以编辑 MR 描述，如果有人改了标记，比如伪造 `approved`，签名校验会失败，这份状态按"无状态"处理：处理事件时回退到改动前那一版的有效标记；重启恢复时重新分析。这样服务重启后，也不会把伪造的批准放进上线队列。
+
+### 4.3 状态流转
+
+```
+MR 打开/更新 → 分析 → pending_confirm ──作者确认──▶ pending_approval ──审批人批准──▶ queued
+       ▲             │ 硬检查不过 → blocked（修复后推新提交会重新分析）
+       │             │
+  推新提交 / 作者在确认后改 job 勾选：回到 pending_confirm（已批准、尚未合并的也一样）
+queued → merging → deploying → observing → done
+任一步失败 → failed（不自动回滚）　 agent 按 spec 推迟 → deferred（到点重新入队）
+审批人驳回 → rejected
+```
+
+- 非授权勾选：不改状态，按当前状态重绘面板（复位），结果行写明原因。
+- 机器人自己的编辑事件直接丢弃（`user.id == botUserId`）。重复投递按 `X-Gitlab-Event-UUID` 去重。
+- 服务停机期间的勾选不会补发事件，需要重新勾一次。这和 workorders 的做法一致。
+
+### 4.4 标签
+
+每种状态一个标签，名称可配置，默认值：`🟡 上线-待确认`、`🟠 上线-待审批`、`🔵 上线-进行中`、`✅ 上线-已完成`、`❌ 上线-失败`、`⛔ 上线-已拦截`、`⚪ 上线-已驳回`。主进程启动时，在配置的仓库里补齐缺少的标签（机器人有 Maintainer 权限）。每次状态变化只保留一个上线标签。
+
+## 5. 关键规则
+
+### 5.1 是否合入过 test（硬检查，R7）
+
+在沙箱 clone 里执行：
+
+```
+C = git rev-list origin/<prod>..<源分支 HEAD>
+T = git rev-list --first-parent origin/<test> ^origin/<prod>
+```
+
+如果 C 和 T 有交集，就判定为合入过 test，面板列出这些提交。
+
+**为什么可靠**：三个仓库的 `merge_method` 都是 `merge`，合入 test 都会产生合并提交。test 第一父链上的提交都是在 test 分支上产生的；功能分支一旦 `git merge test`，或者从 test 拉出来，就一定会包含其中的提交。反过来，功能分支自己的提交合入 test 后只在第二父链上，不会误判。
+
+### 5.2 选哪条流水线（R9）
+
+- 只点该仓库最新一条 prod 流水线（`ref=prod`、按 id 倒序取第一条）。点之前用 `git merge-base --is-ancestor <mergeCommitSha> <pipeline.sha>` 确认它包含本次合并。
+- 等待期间如果 prod 上有了更新的流水线，就切到新的那条。
+- 子流水线通过 `GET /pipelines/:id/bridges` 拿到 `downstream_pipeline`，再在 `deploy-submit` 阶段找 job。
+- job 列表规则可配置，默认是 `^(fc-)?deploy-submit-`。这样新 MR 的可选 job 不用手工维护，直接取最近一条 prod 子流水线的 job 名。
+
+### 5.3 等待与超时
+
+上线队列串行执行，同一时间只有一单在跑。主进程每 30 秒轮询一次。
+
+| 阶段 | 完成条件 | 默认超时 |
+| --- | --- | --- |
+| 打包 | 当前要点的 `deploy-submit-*` 进入 `manual`；合并后父流水线先跑 plan，子流水线还没生成时按等待处理 | 30 分钟 |
+| 部署 | 最近点的 job 对应的 verify job 成功后，才点下一个。verify job 名就是把 submit job 名里的 `deploy-submit-` 换成 `deploy-verify-`，FC 也适用（已核实 `fc-deploy-submit-fc-dataplane` → `fc-deploy-verify-fc-dataplane`） | 每个 job 20 分钟 |
+
+超时或失败都转 `failed`。agent 会读 job 日志生成诊断。
+
+### 5.4 观察（R10）
+
+`deploy-verify` 通过后进入观察期，默认 10 分钟，可配置。agent 在沙箱里用 aliyun-ops 检查：
+
+- 相关 Deployment 的 Pod 有没有重启、是否全部 Ready；
+- SLS 错误日志和上线前同样时长的窗口相比有没有明显上升。
+
+组件和 ACK 集群/命名空间/Deployment/SLS logstore 的对应关系，由 spec 提供。
+
+### 5.5 工单打标（R11）
+
+上线成功后，主进程用正则从 MR 描述里找 workorders 项目的工单链接（`/-/work_items/<iid>` 或 `/-/issues/<iid>`），给这些工单加上配置的标签（默认 `₆🚀 已上线`）。重复添加是幂等的；机器人在 workorders 项目上需要 Reporter 权限。
+
+### 5.6 通知（R5、R11）
+
+通过钉钉自定义机器人 Webhook 加签名发到预备组，用 `at.atUserIds` 精确 @。GitLab 用户和钉钉 userId 的映射来自配置，结构与 workorders `config/sync.json` 的 `users` 相同。
+
+| 通知键 | 时机 | @ 谁 |
+| --- | --- | --- |
+| `approval` | 作者确认后 | 审批人 |
+| `rejected` | 审批人驳回后 | 提单人 |
+| `done` | 上线成功 | 提单人 + 审批人，附发布后动作 |
+| `failed` | 失败或超时 | 审批人，附诊断 |
+| `blocked` | 硬检查不过 | 提单人 |
+| `spec` | spec 有变更 | 审批人，附变更摘要和提交链接 |
+
+发送后把通知键写进 `notified`。机器人 Webhook 本身不去重，所以如果刚发完就崩溃，最坏情况是重复一条消息，这个可以接受。
+
+## 6. agent 阶段与工具
+
+| 阶段 | 触发 | 可用的 release_* 工具 | 产出 |
+| --- | --- | --- | --- |
+| analyze | MR 打开或推新提交 | `release_report_analysis` | 推荐 job 及依据、检查项、风险、发布后动作 |
+| pre-merge | 轮到这一单 | `release_merge`、`release_defer`、`release_block` | 合并，或推迟/拦截 |
+| pre-deploy | 打包完成 | `release_play_jobs`、`release_defer`、`release_fail` | 点 job |
+| observe | deploy-verify 全部通过 | `release_report_result` | 成功，或失败加诊断 |
+| retro | 出现驳回、失败、拦截、作者事后补充 | `release_update_spec` | spec 变更，并通知审批人 |
+
+- 所有阶段都能用 pi 内置的 bash、read、write、edit，全部在沙箱里执行。
+- 每个阶段只注册该阶段需要的 release_* 工具。
+- 会话的系统提示里注入：阶段说明、MR 摘要、面板状态、`specs/index.md`，以及发现器命中的 spec 正文（有长度上限）。
+
+### 6.1 spec 与发现器（R12）
+
+- **私有仓库结构**：`specs/index.md` 加 `specs/**/*.md`。每个文件带一段 front matter：
+
+  ```yaml
+  title: toolbox 底座过期需先重发底座
+  stages: [pre-deploy]
+  projects: [digital-ai-projects/xhgj-ai-sprite]
+  jobs: [deploy-submit-toolbox]
+  paths: ["toolbox/**"]
+  keywords: [底座, digest]
+  ```
+
+- **发现器**：在主进程里用纯代码匹配，不调模型。依次比对阶段、仓库、改动路径（glob）、已选 job 和 MR 描述关键词，返回得分最高的若干条。思路参考 `.trellis/scripts/spec_router.py`。
+- **自更新**：`release_update_spec({ path, content, reason })` 只接受 `specs/` 下的 `.md`，并校验 front matter 能解析。主进程在自己的私有仓库 clone 里提交、推送，然后发 `spec` 通知。
+- **手动维护**：本人直接在私有仓库里改。每个阶段开始前主进程会 `git pull`，所以改完马上生效。
+- **初始 spec**（实现阶段核实后写入）：
+  - 配置开关走 `application-prod.yml`；
+  - FC 改动要单独更新 prod 的 FC；
+  - toolbox 上线前检查有没有超过 900s 的任务；
+  - toolbox 底座摘要校验标黄时先重发底座；
+  - 各组件对应的 ACK 和 SLS 信息。
+
+### 6.2 aliyun-ops
+
+aliyun-ops 脚本和说明文档放进沙箱镜像的固定路径。沙箱镜像在私有仓库里基于 flower 的通用沙箱镜像扩展，这样公司的 skill 不进开源仓库。observe 阶段的提示里写明这个路径，agent 先读 `SKILL.md`，再调用对应脚本。
+
+## 7. 配置与凭据
+
+ConfigMap 里的 `release-agent.json`，只挂到主容器：
+
+```jsonc
+{
+	"gitlab": { "url": "https://gitlab.example.com", "botUserId": 0 },
+	"projects": [{ "path": "group/repo", "targetBranch": "prod", "testBranch": "test", "deployJobPattern": "^(fc-)?deploy-submit-" }],
+	"approvers": [0],
+	"members": { "<gitlabUserId>": { "name": "…", "dingtalkUserId": "…" } },
+	"workorders": { "project": "group/workorders", "deployedLabel": "₆🚀 已上线" },
+	"specRepo": { "project": "group/release-agent-private", "branch": "main" },
+	"observeMinutes": 10,
+	"features": { "execute": false },
+	"labels": {}
+}
+```
+
+| Secret | 放在哪个容器 | 用途 |
+| --- | --- | --- |
+| `GITLAB_BOT_TOKEN` | 主容器 | Maintainer：合并、点 job、改 MR 描述和标签、给工单打标、推 spec |
+| `GITLAB_WEBHOOK_SECRET` | 主容器 | 校验 `X-Gitlab-Token` |
+| `RELEASE_STATE_KEY` | 主容器 | 给面板状态标记签名 |
+| `DINGTALK_ROBOT_WEBHOOK` / `DINGTALK_ROBOT_SECRET` | 主容器 | 群机器人 |
+| 模型提供方密钥 | 主容器 | 与 code-reviewer 一致，由 flower-providers 读取 |
+| `SANDBOX_EXEC_TOKEN` | 两个容器 | 主容器调用沙箱 exec 服务的认证 |
+| `GITLAB_READ_TOKEN` | 沙箱 | Reporter：clone、读 MR、读 job 日志 |
+| 阿里云只读 AK | 沙箱 | aliyun-ops 只读查询 |
+
+## 8. 灰度与回退
+
+1. **只读试运行**（`features.execute=false`）：只分析、写面板、打标签。面板上不出现批准选项，而是提示"当前为试运行，请按原流程找本人上线"。先在真实 prod MR 上看几天推荐准不准。
+2. **开启执行**：改 ConfigMap 里的 `execute=true`，主进程自动重读。第一单本人在场盯着。
+3. **回退**：
+   - 把 `execute` 改回 false，已在执行的那一单跑完当前步骤后停下；
+   - 停掉 Deployment，可以随时回到人工流程；
+   - 面板和标签留在 MR 上，不影响 GitLab 的正常使用。
+
+## 9. 兼容性与取舍
+
+- **不改 devops-infra 模板和它的群通知**。agent 只点 job、读结果，和人工点 job 的效果完全一样。
+- **为什么不用 GitLab 原生 Approve 按钮**：社区版没有必需审批规则，而且面板勾选与 workorders 的交互习惯一致。
+- **为什么不用 dws**：通知走群机器人，没有轮转令牌要维护（PRD R5）。
+- **为什么 MR 状态用轮询**：Webhook 只订阅 MR 事件，流水线进度靠轮询。上线串行执行，同一时间只有一单需要轮询，比再订阅流水线和 job 事件更简单。
+- **为什么暂不接 Observer**：审计记录已经落在 MR 面板和私有仓库的提交历史里，Observer 遥测放到后续再做。

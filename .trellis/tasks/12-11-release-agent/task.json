@@ -1,0 +1,164 @@
+{
+  "id": "release-agent",
+  "name": "release-agent",
+  "title": "上线助手 agent：MR 驱动的 prod 合并上线与跟踪",
+  "description": "flower 新应用 apps/release-agent：组员提 prod MR 后在 MR 描述顶部生成上线面板，作者确认、审批人批准后自动合并、点 deploy-submit job、跟踪 deploy-verify 并用 aliyun-ops 观察，结果写回 MR、钉钉群机器人通知并给 workorders 工单打已上线；agent 命令在只读沙箱容器执行，spec 存放在私有仓库并可自更新。",
+  "status": "in_progress",
+  "dev_type": null,
+  "scope": null,
+  "package": "flower-code-reviewer",
+  "priority": "P2",
+  "creator": "silentflower",
+  "assignee": "silentflower",
+  "createdAt": "2026-12-11",
+  "completedAt": null,
+  "closeout": {
+    "status": "pending",
+    "closedAt": null,
+    "blockers": []
+  },
+  "branch": null,
+  "base_branch": "main",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [],
+  "parent": null,
+  "relatedFiles": [],
+  "notes": "",
+  "meta": {
+    "intentRouting": {
+      "autoCreated": true,
+      "createdAt": "2026-12-11T06:02:30Z",
+      "contextKey": "claude_a2426d1c-95cb-4350-b153-60326225e940",
+      "implementationStarted": false,
+      "baseline": {
+        "head": "e8f7272f883026b6c2b4f1a365ee90d18eb719d2",
+        "status": [
+          {
+            "status": "??",
+            "path": ".trellis/tasks/12-10-desktop-roadmap-s3/check.jsonl"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/12-10-desktop-roadmap-s3/implement.jsonl"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/12-10-desktop-roadmap-s3/prd.md"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/12-10-desktop-roadmap-s3/task.json"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/12-11-desktop-multi-root/check.jsonl"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/12-11-desktop-multi-root/implement.jsonl"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/12-11-desktop-multi-root/prd.md"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/12-11-desktop-multi-root/task.json"
+          }
+        ],
+        "repositories": [
+          {
+            "root": ".",
+            "head": "e8f7272f883026b6c2b4f1a365ee90d18eb719d2",
+            "status": [
+              {
+                "status": "??",
+                "path": ".trellis/tasks/12-10-desktop-roadmap-s3/check.jsonl"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/12-10-desktop-roadmap-s3/implement.jsonl"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/12-10-desktop-roadmap-s3/prd.md"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/12-10-desktop-roadmap-s3/task.json"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/12-11-desktop-multi-root/check.jsonl"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/12-11-desktop-multi-root/implement.jsonl"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/12-11-desktop-multi-root/prd.md"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/12-11-desktop-multi-root/task.json"
+              }
+            ],
+            "worktreeDiffSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "indexDiffSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "untracked": [
+              {
+                "path": ".trellis/tasks/12-10-desktop-roadmap-s3/check.jsonl",
+                "sha256": "40dabff4b3e0949c79f6dbbbec55ba4d8eb31ab989ba5c77786bf2c951c88b92"
+              },
+              {
+                "path": ".trellis/tasks/12-10-desktop-roadmap-s3/implement.jsonl",
+                "sha256": "40dabff4b3e0949c79f6dbbbec55ba4d8eb31ab989ba5c77786bf2c951c88b92"
+              },
+              {
+                "path": ".trellis/tasks/12-10-desktop-roadmap-s3/prd.md",
+                "sha256": "80db6ff5e36660ad188c0be9a78d529d5671c05445631b48107f83e89ae9d608"
+              },
+              {
+                "path": ".trellis/tasks/12-10-desktop-roadmap-s3/task.json",
+                "sha256": "d89ceebb13c9e6feb9e1a194f4292f23bacf6b5bc85e33528c51d94eadfa61a7"
+              },
+              {
+                "path": ".trellis/tasks/12-11-desktop-multi-root/check.jsonl",
+                "sha256": "40dabff4b3e0949c79f6dbbbec55ba4d8eb31ab989ba5c77786bf2c951c88b92"
+              },
+              {
+                "path": ".trellis/tasks/12-11-desktop-multi-root/implement.jsonl",
+                "sha256": "40dabff4b3e0949c79f6dbbbec55ba4d8eb31ab989ba5c77786bf2c951c88b92"
+              },
+              {
+                "path": ".trellis/tasks/12-11-desktop-multi-root/prd.md",
+                "sha256": "840963f74986a934cda7a6d51026ce90e6513d38c3ee48c4a9edcef77a6f2531"
+              },
+              {
+                "path": ".trellis/tasks/12-11-desktop-multi-root/task.json",
+                "sha256": "afd9ca54eea4ec8bb9403678f5664c64756f511921518c484786da89a29a8df4"
+              }
+            ],
+            "conflicts": [],
+            "integration": [],
+            "fingerprint": "c9f369c5464a328432ab244db0ad5ccd26941d6ece10cebf82c3043bbed8be64"
+          }
+        ],
+        "fingerprint": "aafec6dc6618eec555fd7c6c8d1fccc8574b6d661ad49c386e28d0bbcc9a2a01"
+      }
+    }
+  },
+  "progress": {
+    "updatedAt": "2026-12-11T07:34:49Z",
+    "completedSteps": [
+      "阶段 A：apps/release-agent 代码、测试、镜像与规范（Check-All 重检通过）"
+    ],
+    "partialStep": null,
+    "nextStep": "阶段 B1：准备机器人身份、只读令牌、钉钉自定义机器人与阿里云只读 AK",
+    "notes": "阶段 B 每一步有外部副作用，逐步向本人确认后执行"
+  }
+}

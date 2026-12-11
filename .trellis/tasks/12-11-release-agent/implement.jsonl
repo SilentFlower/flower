@@ -1,0 +1,9 @@
+{"file": ".trellis/spec/flower-tools-gitlab/frontend/quality-guidelines.md", "reason": "flower-tools-gitlab 禁止新增 MR 评论以外的写工具；合并、点 job 必须放在应用内的客户端里"}
+{"file": ".trellis/spec/flower-tools-gitlab/frontend/type-safety.md", "reason": "GitLab 响应先按 unknown 处理再窄化、projectId/mrIid 类型约定，应用内客户端沿用"}
+{"file": ".trellis/spec/flower-tools-gitlab/frontend/state-management.md", "reason": "客户端惰性单例与集中读环境变量的约定"}
+{"file": ".trellis/spec/flower-ops-bot/backend/index.md", "reason": "常驻 HTTP 服务、钉钉签名、日志前缀等后端约定"}
+{"file": ".trellis/spec/flower-ops-bot/backend/error-handling.md", "reason": "先应答后台处理与错误降级方式"}
+{"file": ".trellis/spec/flower-ops-bot/backend/logging-guidelines.md", "reason": "日志前缀约定"}
+{"file": ".trellis/spec/flower-code-reviewer/frontend/index.md", "reason": "pi 会话 SDK 用法、扩展注册顺序、GitLab REST 速查"}
+{"file": ".trellis/spec/guides/gitlab-rest-debugging.md", "reason": "联调阶段只读核查 MR、流水线、job 的方法"}
+{"file": ".trellis/spec/guides/debugging-llm-integration.md", "reason": "agent 阶段会话与工具调用的排障"}
