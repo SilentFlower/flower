@@ -196,10 +196,9 @@ HTTP(`Authorization: Bearer <SANDBOX_EXEC_TOKEN>`):`POST /exec {command, cwd, ti
 ### 3. Contracts
 
 - 同一 Pod 两个容器,同一应用入口:`flower-release-agent serve`(写凭据)与 `flower-release-agent sandbox`(只读凭据),经 `127.0.0.1:4820` 通信,不共享 `/proc`。私有部署在基础镜像上各自叠加工具:沙箱叠加 aliyun-ops 只读脚本,主容器另加 Workbench(见下一节)。
-- pi 会话把 `createBashToolDefinition` / `createReadToolDefinition` / `createWriteToolDefinition` / `createEditToolDefinition` 的 `operations` 换成沙箱转发,作为同名 `customTools` 覆盖内置工具,并用 `tools` 白名单只启用这些名字;内置工具定义用 `defineTool(...)` 包一层以收敛类型。
-- 会话资源目录是主容器空目录:`noSkills` / `noPromptTemplates` / `noThemes` / `noContextFiles`。
+- 阶段会话(见「阶段会话运行时与运行状态网页」)的工具是 pi 内置实现的 `AgentTool` 形态:`createBashTool` / `createReadTool` / `createWriteTool` / `createEditTool`,`cwd` 为沙箱工作区,`operations` 为 `createSandbox(...).operations`(bash 关闭 `exposeSessionEnvironment`),经 `tool(...)` 擦除泛型后与 `release_*` 一起交给运行时;没有其它工具,也不加载扩展、技能、模板或上下文文件。
 - 超时约定与 pi 一致:`timeout` 单位为秒,超时抛 `timeout:<秒>`,中止抛 `aborted`。
-- pi 的 bash 工具按 `ctx?.cwd || cwd` 取工作目录(会话 cwd 优先于工具定义的 cwd),文件工具也按会话 cwd 解析相对路径;会话 cwd 是主容器里专供资源发现的空目录,所以转发前必须经 `bindToWorkspace(operations, hostCwd, workspaceDir)` 把会话目录映射到沙箱工作区。
+- pi 的 bash 工具按 `ctx?.cwd || cwd` 取工作目录;运行时原生授权没有扩展上下文(`ctx` 为空),所以工具定义的 `cwd` 就是沙箱工作区,不需要再做会话目录映射(改造前用 pi-coding-agent 会话时必须映射,那时会话 cwd 是主容器目录)。
 - spec 只经 `release_update_spec` 由主进程校验后提交;审批人等配置在只挂主容器的 ConfigMap。
 
 ### 4. Validation & Error Matrix
@@ -216,13 +215,13 @@ HTTP(`Authorization: Bearer <SANDBOX_EXEC_TOKEN>`):`POST /exec {command, cwd, ti
 
 - Normal:agent `bash` 执行 `git -C <repo> diff --stat ...`,命令在沙箱容器运行。
 - Incorrect use:在主容器里只用 `spawnHook` 替换环境变量后执行 agent 命令——同 uid 仍能读 `/proc/1/environ`。
-- Incorrect use:直接把 `sandbox.operations` 交给 pi 工具——bash 带着主容器的会话 cwd 转发,沙箱返回 400,agent 拿不到 diff(B3 部署时实际出现过)。
+- Incorrect use:工具 `cwd` 用主容器目录(如改造前的 pi 会话 cwd)——bash 带着主容器路径转发,沙箱返回 400,agent 拿不到 diff(B3 部署时实际出现过)。
 - Correct handling:命令和文件操作全部转发到沙箱容器。
 
 ### 6. Tests Required
 
-- `__tests__/sandbox.test.ts`:错误令牌 401;超时抛 `timeout:1` 且保留已有输出;工作区外路径被拒;文件往返;未映射的会话 cwd 被拒(400)、`bindToWorkspace` 映射后 `pwd` 为工作区且文件落在工作区。
-- 改动会话或工具后端时,用真实 pi 会话 + 本机沙箱服务 + 真实模型跑一次集成验证:让 agent 用 bash 执行 `pwd` 并经自定义工具上报,输出应为工作区路径(单元测试用假沙箱,覆盖不到 pi 对 cwd 的处理)。
+- `__tests__/sandbox.test.ts`:错误令牌 401;超时抛 `timeout:1` 且保留已有输出;工作区外路径被拒;文件往返;`createBashTool` / `createWriteTool` / `createReadTool` 以工作区为 cwd 经真实沙箱服务执行,`pwd` 为工作区、文件落在工作区。
+- 改动会话或工具后端时,用 `createRuntimeStageRunner` + 本机沙箱服务 + 真实模型跑一次集成验证:让 agent 用 bash 执行 `pwd` 并经 `release_report_result` 上报,输出应为工作区路径(单元测试用脚本化模型,覆盖不到真实模型按工具描述调用的行为)。
 - 部署后:在沙箱容器执行 `env`、`cat /proc/1/environ` 拿不到 `GITLAB_BOT_TOKEN` / `DINGTALK_ROBOT_SECRET`。
 
 ---
@@ -300,6 +299,74 @@ runCommand: CommandRunner; // 默认执行器:execFile + killSignal SIGINT
 - `__tests__/ack.test.ts`:参数拼装与子进程环境裁剪(不含 `GITLAB_BOT_TOKEN`);越出白名单的命名空间 / 资源类型 / 资源名直接拒绝且不执行命令;未配置拒绝;空字符串资源名按列表处理;非 JSON 报错;单个资源超长截断;三个并发查询峰值为 1 且第一个失败不影响后两个;Pod 列表摘要(Pending 的调度原因、删除中、属主、镜像 tag)、Deployment 摘要(副本与条件)、ConfigMap 只给键名且值不出现;env 与 ConfigMap 打码且保留 `valueFrom`;挂成文件的配置(YAML、properties、JDBC、`-D`)逐处打码、普通行保留;last-applied 注解里的 JSON 递归打码;30 万字符长串 2 秒内完成;`runCommand` 超时后子进程收到 SIGINT 并完成清理(用标记文件断言);配置解析与缺 `ack.namespaces` 报错。
 - `__tests__/orchestrator.test.ts`:未配置 `ack` 时不注册 `release_ack_get`;配置后注册且查询交给注入的读取器。
 - 部署后:主容器里 `release_ack_get` 能查到 `xhgj-sprite` 的 Deployment;沙箱容器里没有 `workbench` 命令。
+
+---
+
+## Scenario: 阶段会话运行时与运行状态网页
+
+### 1. Scope / Trigger
+
+- Trigger:A19(本人 2026-12-11 决定)阶段会话从 pi-coding-agent 会话 + `SessionManager.inMemory` 改为共享运行时 `@flower-ai/agent-runtime` 的原生授权;会话快照落盘并在 `/ui` 只读展示,跨运行时协议、存储、HTTP 与部署。
+
+### 2. Signatures
+
+```typescript
+// agent/session.ts
+interface StageRun { prompt: string; tools: AgentTool[]; timeoutMs: number; session: { project: string; iid: number; stage: string } }
+createRuntimeStageRunner(options: { sandbox; workspaceDir; store: FileSessionStore; activity?: ActivityHub; llm?: { model; streamFn }; now? }): StageRunner;
+createModelStream(reasoning?: ThinkingLevel): RuntimeModelStream; // 按 model.api 调 pi-ai 各协议 streamSimple
+// agent/tools.ts
+tool<T>(definition: AgentTool<T>): AgentTool; createReleaseTools(handlers): AgentTool[];
+// session-store.ts
+sessionIdOf(project, iid, stage, at): string; // <sha1(仓库)[0..8]>-<iid>-<阶段>-<北京时间 yyyyMMddHHmmss>-<4 位随机 hex>
+class FileSessionStore implements SessionStore { begin(meta); load; save; read(id); list(filter?, limit = 50); prune(maxAgeMs, now?) }
+// activity.ts
+summarizeToolResult(toolName, text[]): string; describeToolCall(toolName, args): string | undefined;
+class ActivityHub { publishRuntime(meta, event); publishPanel(change); recent(); subscribe(listener) }
+// orchestrator.ts
+overview(): Promise<Array<{ project; releases: ReleaseOverview[] }>>; deps.activity?: Pick<ActivityHub, "publishPanel">
+// status-page.ts / server.ts
+createStatusPage(sources): (req, res) => Promise<boolean>; createReleaseServer({ webhookSecret, target, statusPage? })
+```
+
+HTTP(只读,经 ingress `/ui` 前缀,内网域名,不加登录):`GET /ui`、`GET /ui/api/overview`、`GET /ui/api/sessions?project=&iid=`、`GET /ui/api/sessions/<id>`、`GET /ui/api/stream`(SSE)。
+
+### 3. Contracts
+
+- 原生授权:`createAgentRuntime({ host: "flower-release-agent", store, authorize })`,主体 `{ kind: "service", id: "release-agent" }`;授权给 `workspaceId = 仓库路径`、`model = buildHavefunModel(LLM_PROVIDER, LLM_MODEL)`、`streamFn = createModelStream(推理强度)`(显式 `apiKey = LLM_API_KEY`、`X-App-Source: release-agent`;`off` 时不传 reasoning;Gemini 的 `xhigh` 降为 `high`)、`tools = 沙箱四个工具 + 本阶段 release_*`、`systemPrompt = SYSTEM_PROMPT`(不拼 pi 默认系统提示,工具自带规则只有 `PI_*` 环境变量一条,已关闭)、`describeTool = describeToolCall`、`compaction = { auto: false }`(阶段会话很短,超窗说明输出异常)。
+- 每次阶段运行一个运行时实例和一个新会话(各阶段不共享上下文,与改造前一致);实例随运行结束释放,常驻服务内存不随会话数增长。`submit` 后等 `terminal`;超时先 `cancelRunning`(已开始)或 `cancelQueued`,抛 `阶段会话超过 N 秒,已取消`;非 `succeeded` 抛 `阶段会话结束,状态 <status>:<失败说明>`;编排层照旧记日志并按"agent 未给出结论"处理。
+- 存储:`<RELEASE_AGENT_STATE_DIR>/sessions/<sessionId>.json` 内容 `{ meta, snapshot }`,先写 `.<pid>.tmp` 再 rename,权限 0600;`begin` 登记的 meta 在首次保存时落盘,未登记保存抛 `会话 … 未登记`;会话 ID 只允许 `[A-Za-z0-9._-]`,读非法 ID 返回 undefined;`list` 先按文件名筛仓库哈希、iid 并按时间倒序取前 N 个再解析;启动时和每 24 小时删除修改时间超过 30 天的 `.json` / `.tmp`。
+- 事件:`publishRuntime` 丢掉 `text_delta`,`tool_result.text` 换成 `[summarizeToolResult(...)]`;编排层 `persist` 在状态或结果行变化时 `publishPanel`;内存保留最近 500 条,订阅者抛错不影响其它订阅者。
+- 脱敏:`release_*`(除 `release_ack_get`)结果原样截断到 2000 字;bash、读文件、`release_ack_get` 等经 `maskSensitive` 打码后截断到 500 字;会话详情不返回模型输入(含 MR 描述),agent 结论正文打码后截断到 4000 字;概览不含 MR 描述和等待检查命令(只给原因与最晚时间);bash 展示目标为打码后的单行命令。
+- 网页:概览缓存 15 秒;会话列表不带 MR 时取最近 50 个、带 MR 时最多 200 个;SSE 先补发 `recent()`,再推新事件,每 25 秒发 `: ping` 心跳并带 `X-Accel-Buffering: no`;非 GET 返回 405,未知路径 404,不是 `/ui` 的请求交回 Webhook 路由。
+- 依赖:`@flower-ai/agent-runtime` 与工作区版本一致(当前 0.4.0,版本不一致时 npm 不会链接工作区包),另直接依赖 `@earendil-works/pi-agent-core` / `pi-ai` 1.6.0。
+- 部署:镜像加入 `packages/agent-runtime`;私有仓库 `deploy.sh` 用 `git archive HEAD` 导出 release-agent 与依赖包构建(共享包里其它会话的未提交改动不会进镜像),release-agent 自己的路径有未提交改动时拒绝发布;ingress 增加 `/ui` 前缀路径。
+
+### 4. Validation & Error Matrix
+
+| 条件 | 结果 |
+|------|------|
+| 模型流报错 | 会话 `failed`,执行器抛错,编排层按未给结论处理 |
+| 阶段超时 | 取消运行,会话 `cancelled`,执行器抛 `已取消` |
+| 会话文件不存在 / ID 非法 | `GET /ui/api/sessions/<id>` 404 |
+| 写请求访问 `/ui` | 405 |
+| SSE 客户端断开 | 取消订阅、停心跳 |
+| 清理会话文件失败 | 只记日志 |
+
+### 5. Scenarios and Examples
+
+- Normal:观察阶段 agent 调 bash 查 SLS、调 `release_ack_get`、最后 `release_report_result`;网页实时动态依次出现「▶ bash 命令」「✔ bash 摘要」「会话结束 完成」,会话详情列出每一步的目标、耗时和结果摘要。
+- Base/boundary:服务重启后实时动态清空,历史会话仍可在列表和详情里看到。
+- Incorrect use:网页直接展示请求记录的 `input` 或完整工具结果——会把 MR 描述和生产查询数据暴露在不登录的页面上。
+- Incorrect use:整个服务共用一个运行时实例——运行时会在内存里保留空闲会话(0.4.0 起默认最多 256 个,带完整消息),常驻服务白占内存;各阶段会话本来就互不复用。
+- Correct handling:每次运行一个实例,详情只给步骤、摘要和打码结论。
+
+### 6. Tests Required
+
+- `__tests__/runtime-runner.test.ts`:脚本化模型依次调 bash(经沙箱、cwd 为工作区)和 `release_report_result`(处理函数收到参数),快照带两步落盘、无临时文件、结论正文、bash 目标打码,实时事件含 started / tool_started / tool_result / terminal 且无 text_delta;模型失败抛 `状态 failed`;超时抛 `已取消`、快照为 `cancelled`。
+- `__tests__/status-page.test.ts`:存储往返、未登记拒绝、非法 ID、按 MR 筛选与倒序、limit、30 天清理;摘要与展示目标打码;事件汇总丢正文、容量、订阅者隔离;页面、概览缓存、非 `/ui` 交回、会话列表与详情(不含输入与密码)、404 / 405、SSE 补发与推送。
+- `__tests__/orchestrator.test.ts`:概览只给等待原因和最晚时间、不含检查命令;面板结果行变化推送。
+- 集成:见「沙箱凭据隔离」的真实模型验证。上线后:打开 `https://release-agent.k3s.xhgjdev.com/ui`,下一张 MR 分析时实时动态出现工具步骤,会话详情可查看。
 
 ---
 

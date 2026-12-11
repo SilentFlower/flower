@@ -13,6 +13,7 @@
 
 import { createHash } from "node:crypto";
 import type { AckReader, PodSummary } from "./ack.js";
+import type { ActivityHub } from "./activity.js";
 import { buildStagePrompt } from "./agent/prompts.js";
 import type { StageRunner } from "./agent/session.js";
 import { type AnalysisReport, createReleaseTools, type ResultReport, type StageHandlers } from "./agent/tools.js";
@@ -73,6 +74,8 @@ export interface OrchestratorDeps {
 	cards?: CardApi;
 	/** 生产 ACK 只读查询;配置了 ack 时各阶段 agent 都能用 */
 	ack?: AckReader;
+	/** 运行状态网页的实时事件;面板状态或结果行变化时推送 */
+	activity?: Pick<ActivityHub, "publishPanel">;
 	specs: SpecSource;
 	runStage: StageRunner;
 	stateKey: string;
@@ -134,6 +137,23 @@ interface RolloutTarget {
 	/** 新版本标记:实际点 job 的流水线提交前 8 位 */
 	marker: string;
 	iids: number[];
+}
+
+/** 运行状态网页上一张 MR 的概览 */
+export interface ReleaseOverview {
+	iid: number;
+	title: string;
+	author: string;
+	webUrl: string;
+	status: string;
+	/** 已批准、未结束 */
+	active: boolean;
+	result: string;
+	jobs: string[];
+	deferUntil?: string | undefined;
+	wait?: { reason: string; deadline: string } | undefined;
+	batch?: number[] | undefined;
+	rollout?: Array<{ pod: string; pending: string; at: string }> | undefined;
 }
 
 /** 进入复盘的上下文 */
@@ -275,6 +295,52 @@ export class Orchestrator {
 				await this.deps.gitlab.ensureLabel(project.path, name, LABEL_COLORS[key]);
 			}
 		}
+	}
+
+	/**
+	 * 运行状态网页的上线概览:各仓库打开的、带面板的 MR 和已合并仍在上线中的 MR
+	 *
+	 * 只给面板上已经公开的信息(状态、结果行、job、推迟 / 等待、批次、自动删 Pod 记录),不含 MR 描述;
+	 * 等待条件只给原因和最晚时间,不给检查命令。
+	 *
+	 * @returns 每个仓库的 MR 列表,进行中的在前
+	 */
+	async overview(): Promise<Array<{ project: string; releases: ReleaseOverview[] }>> {
+		const config = this.deps.config();
+		const result: Array<{ project: string; releases: ReleaseOverview[] }> = [];
+		for (const project of config.projects) {
+			const open = await this.deps.gitlab.listMergeRequests(project.path, {
+				state: "opened",
+				targetBranch: project.targetBranch,
+			});
+			const merged = await this.deps.gitlab.listMergeRequests(project.path, {
+				state: "merged",
+				targetBranch: project.targetBranch,
+				labels: config.labels.in_progress,
+			});
+			const releases: ReleaseOverview[] = [];
+			for (const mr of [...open, ...merged]) {
+				const state = this.latestState(project.path, mr);
+				if (!state) continue;
+				releases.push({
+					iid: mr.iid,
+					title: mr.title,
+					author: mr.authorName,
+					webUrl: mr.webUrl,
+					status: state.status,
+					active: this.isActiveRelease(state),
+					result: state.result,
+					jobs: state.jobs.selected,
+					deferUntil: state.deferUntil,
+					wait: state.wait && { reason: state.wait.reason, deadline: state.wait.deadline },
+					batch: state.batch?.members,
+					rollout: state.rollout?.deleted,
+				});
+			}
+			releases.sort((a, b) => Number(b.active) - Number(a.active) || b.iid - a.iid);
+			result.push({ project: project.path, releases });
+		}
+		return result;
 	}
 
 	// ---------- 交互事件 ----------
@@ -1336,7 +1402,17 @@ export class Orchestrator {
 			addLabels: [label],
 			removeLabels: Object.values(config.labels).filter((name) => name !== label && latest.labels.includes(name)),
 		});
+		const previous = this.latestState(project.path, mr);
 		this.states.set(this.keyOf(project.path, mr.iid), next);
+		if (previous?.result !== next.result || previous?.status !== next.status) {
+			this.deps.activity?.publishPanel({
+				project: project.path,
+				iid: mr.iid,
+				title: mr.title,
+				status: next.status,
+				result: next.result,
+			});
+		}
 		return next;
 	}
 
@@ -1684,7 +1760,12 @@ export class Orchestrator {
 				...handlers,
 				ackGet: ack && config.ack ? (query) => ack.get(query) : undefined,
 			});
-			await this.deps.runStage({ prompt, tools, timeoutMs: this.timings.stageTimeoutMs });
+			await this.deps.runStage({
+				prompt,
+				tools,
+				timeoutMs: this.timings.stageTimeoutMs,
+				session: { project: project.path, iid: mr.iid, stage },
+			});
 		} catch (error) {
 			// 会话异常按"agent 未给出结论"处理,由调用方决定后续状态
 			console.error(`[release-agent] ${stage} 阶段会话失败:`, error instanceof Error ? error.message : error);

@@ -10,10 +10,11 @@
  * - AC13/AC14:钉钉卡片发送、点击鉴权、与面板双向同步、旧卡片失效、推迟提醒;
  * - AC12:同仓合批(合并顺序、job 并集只点一次、成员退出、下一批、合批窗口、仓库间并行、两阶段重启、整批失败);
  * - R17:等待条件(未满足不改面板、满足后继续、重启恢复、超时失败、点 job 前整批等待)与推迟到指定时间;
+ * - A19:运行状态概览(不含检查命令)与面板结果行事件;
  * - 最新流水线不包含本次合并时不点 job。
  */
 
-import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
+import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { AckReader, PodDeletion, PodSummary } from "../ack.js";
 import type { StageRun } from "../agent/session.js";
@@ -198,7 +199,7 @@ const noSpecs: SpecSource = {
 /** 脚本化 agent:按本阶段提供的工具调用结论工具 */
 function scriptedAgent(calls: string[]) {
 	return async (run: StageRun) => {
-		const byName = new Map(run.tools.map((tool: ToolDefinition) => [tool.name, tool]));
+		const byName = new Map(run.tools.map((tool: AgentTool) => [tool.name, tool]));
 		const call = async (name: string, params: unknown = {}) => {
 			const tool = byName.get(name);
 			if (!tool) return;
@@ -695,10 +696,10 @@ describe("编排", () => {
 				return { exitCode: ready, output: "还有 1 个长任务在跑", timedOut: false };
 			},
 		};
-		const execute = (tool: ToolDefinition, params: unknown) =>
+		const execute = (tool: AgentTool, params: unknown) =>
 			(tool.execute as unknown as (id: string, params: unknown) => Promise<unknown>)("call-1", params);
 		/** 第一次出现 marker 工具的会话(release_merge 为合并前,release_play_jobs 为点 job 前)调用 first,之后照常上线 */
-		const firstSession = (marker: string, first: (tools: Map<string, ToolDefinition>) => Promise<void>) => {
+		const firstSession = (marker: string, first: (tools: Map<string, AgentTool>) => Promise<void>) => {
 			const agent = scriptedAgent(calls);
 			let done = false;
 			return async (run: StageRun) => {
@@ -725,7 +726,7 @@ describe("编排", () => {
 
 		it("条件未满足时按间隔再查且不改面板,满足后继续合并上线;重启后从面板恢复等待", async () => {
 			const runStage = firstSession("release_merge", async (tools) => {
-				await execute(tools.get("release_wait_until") as ToolDefinition, {
+				await execute(tools.get("release_wait_until") as AgentTool, {
 					command: "check-ready",
 					intervalMinutes: 5,
 					timeoutMinutes: 30,
@@ -763,9 +764,39 @@ describe("编排", () => {
 			expect(state(2)?.wait).toBeUndefined();
 		});
 
+		it("运行状态概览只给等待原因和最晚时间,不给检查命令;面板结果行变化推送到实时事件", async () => {
+			const runStage = firstSession("release_merge", async (tools) => {
+				await execute(tools.get("release_wait_until") as AgentTool, {
+					command: "check-ready --token=$GITLAB_READ_TOKEN",
+					intervalMinutes: 5,
+					timeoutMinutes: 30,
+					reason: "等长任务跑完",
+				});
+			});
+			const panels: Array<{ iid: number; status: string; result: string }> = [];
+			const orch = orchestrator(sandbox, undefined, {
+				now: () => new Date(clock),
+				runStage,
+				activity: { publishPanel: (change) => panels.push(change) },
+			});
+			await round(orch);
+			const [sprite] = await orch.overview();
+			expect(sprite?.releases).toEqual([
+				expect.objectContaining({
+					iid: 2,
+					status: "deferred",
+					active: true,
+					wait: { reason: "等长任务跑完", deadline: "2026-12-11T02:30:00.000Z" },
+				}),
+			]);
+			expect(JSON.stringify(sprite)).not.toContain("check-ready");
+			expect(panels.at(-1)).toMatchObject({ iid: 2, status: "deferred" });
+			expect(panels.at(-1)?.result).toContain("等待条件:等长任务跑完");
+		});
+
 		it("到最晚时间仍不满足:上线失败并通知审批人,不合并", async () => {
 			const runStage = firstSession("release_merge", async (tools) => {
-				await execute(tools.get("release_wait_until") as ToolDefinition, {
+				await execute(tools.get("release_wait_until") as AgentTool, {
 					command: "check-ready",
 					intervalMinutes: 5,
 					timeoutMinutes: 10,
@@ -789,7 +820,7 @@ describe("编排", () => {
 
 		it("点 job 前登记等待:整批推迟、已合并不重复合并,满足后点 job 上线", async () => {
 			const runStage = firstSession("release_play_jobs", async (tools) => {
-				await execute(tools.get("release_wait_until") as ToolDefinition, {
+				await execute(tools.get("release_wait_until") as AgentTool, {
 					command: "check-ready",
 					intervalMinutes: 2,
 					timeoutMinutes: 60,
@@ -813,7 +844,7 @@ describe("编排", () => {
 		it("推迟到指定时间:时间不合法时报错让 agent 修正,到点前不执行,到点后继续", async () => {
 			const errors: string[] = [];
 			const runStage = firstSession("release_merge", async (tools) => {
-				const deferUntil = tools.get("release_defer_until") as ToolDefinition;
+				const deferUntil = tools.get("release_defer_until") as AgentTool;
 				for (const at of [
 					"今晚八点",
 					"2026-12-11T09:00:00+08:00",

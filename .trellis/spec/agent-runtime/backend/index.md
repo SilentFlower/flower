@@ -1,6 +1,6 @@
 # Backend Development Guidelines
 
-> `@flower-ai/agent-runtime` 共享 pi 运行时开发规范。Desktop 与企业宿主（含 code-reviewer）共用同一份产物。
+> `@flower-ai/agent-runtime` 共享 pi 运行时开发规范。Desktop 与企业宿主（含 code-reviewer、release-agent）共用同一份产物。
 
 ---
 
@@ -34,4 +34,4 @@
 - 改 `RuntimeEvent` 或 `RequestRecord` 前读 [Event Persistence](./event-persistence.md)。
 - 改子代理或宿主接入子代理前读 [Subagents](./subagents.md)。
 - 新增字段一律可选或由运行时自行填写，宿主不提供时行为不变；不新增事件种类，除非同步更新 `test/dual-host.test.ts` 的事件序列断言并确认两个宿主都能处理。
-- 改完运行 `npm run build -w @flower-ai/agent-runtime`、`npm test -w @flower-ai/agent-runtime`、`npm test -w @flower-ai/flower-code-reviewer` 与 Desktop 的 `npm test`。
+- 改完运行 `npm run build -w @flower-ai/agent-runtime`、`npm test -w @flower-ai/agent-runtime`、`npm test -w @flower-ai/flower-code-reviewer`、`npm test -w @flower-ai/flower-release-agent` 与 Desktop 的 `npm test`。

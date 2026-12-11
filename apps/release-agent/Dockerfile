@@ -13,11 +13,13 @@ WORKDIR /build
 
 COPY package.json package-lock.json* ./
 COPY tsconfig.base.json ./
+COPY packages/agent-runtime/package.json    packages/agent-runtime/
 COPY packages/flower-providers/package.json packages/flower-providers/
 COPY apps/release-agent/package.json        apps/release-agent/
 
 RUN npm install --no-audit --no-fund
 
+COPY packages/agent-runtime    packages/agent-runtime
 COPY packages/flower-providers packages/flower-providers
 COPY apps/release-agent        apps/release-agent
 
@@ -31,8 +33,8 @@ RUN npx tsc --build --force apps/release-agent/tsconfig.json && \
 # 保留 npm 的依赖布局(pi 的嵌套依赖与动态加载模块)
 RUN npm prune --omit=dev --no-audit --no-fund
 
-# 裁剪后确认 pi 与 schema 构造器仍可从工作区入口解析,避免出现缺依赖的镜像
-RUN (cd apps/release-agent && node -e "Promise.all([import('@earendil-works/pi-coding-agent'),import('typebox'),import('@flower-ai/flower-providers')])")
+# 裁剪后确认 pi、共享运行时与 schema 构造器仍可从工作区入口解析,避免出现缺依赖的镜像
+RUN (cd apps/release-agent && node -e "Promise.all([import('@earendil-works/pi-coding-agent'),import('@earendil-works/pi-agent-core'),import('@earendil-works/pi-ai/api/openai-responses'),import('typebox'),import('@flower-ai/agent-runtime'),import('@flower-ai/flower-providers')])")
 
 # ---------- 运行时镜像 ----------
 FROM node:22-alpine
@@ -44,6 +46,8 @@ WORKDIR /app
 
 COPY --from=builder /build/node_modules                              ./node_modules
 COPY --from=builder /build/package.json                              ./
+COPY --from=builder /build/packages/agent-runtime/package.json       ./packages/agent-runtime/package.json
+COPY --from=builder /build/packages/agent-runtime/dist               ./packages/agent-runtime/dist
 COPY --from=builder /build/packages/flower-providers/package.json    ./packages/flower-providers/package.json
 COPY --from=builder /build/packages/flower-providers/dist            ./packages/flower-providers/dist
 COPY --from=builder /build/apps/release-agent/package.json           ./apps/release-agent/package.json

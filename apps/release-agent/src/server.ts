@@ -1,5 +1,5 @@
 /**
- * HTTP 入口:GitLab Webhook 与健康检查
+ * HTTP 入口:GitLab Webhook、健康检查与运行状态网页
  *
  * 只用 Node 内置 http,路由手写。Webhook 先校验 Secret token 并立即应答,
  * 处理交给编排器在后台完成,避免 GitLab 因超时重投。
@@ -19,16 +19,22 @@ const MAX_BODY_BYTES = 5 * 1024 * 1024;
 /**
  * 创建 HTTP 服务(未监听)
  *
- * @param options Webhook 密钥与编排器
+ * @param options Webhook 密钥、编排器与运行状态网页
  * @returns HTTP 服务
  */
-export function createReleaseServer(options: { webhookSecret: string; target: WebhookTarget }): Server {
+export function createReleaseServer(options: {
+	webhookSecret: string;
+	target: WebhookTarget;
+	/** 运行状态网页(`/ui` 下的只读页面与接口);返回 false 表示不是它的请求 */
+	statusPage?: (req: IncomingMessage, res: ServerResponse) => Promise<boolean>;
+}): Server {
 	const expected = Buffer.from(options.webhookSecret);
 	return createServer(async (req, res) => {
 		try {
 			if (req.method === "GET" && req.url === "/healthz") {
 				return reply(res, 200, { ok: true, ...options.target.status() });
 			}
+			if (options.statusPage && (await options.statusPage(req, res))) return;
 			if (req.method !== "POST" || req.url !== "/hooks/gitlab") return reply(res, 404, { error: "not_found" });
 			const token = Buffer.from(header(req, "x-gitlab-token"));
 			if (token.length !== expected.length || !timingSafeEqual(token, expected)) {

@@ -5,5 +5,5 @@
 		"rootDir": "./src"
 	},
 	"include": ["src/**/*"],
-	"references": [{ "path": "../../packages/flower-providers" }]
+	"references": [{ "path": "../../packages/agent-runtime" }, { "path": "../../packages/flower-providers" }]
 }

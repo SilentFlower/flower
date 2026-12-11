@@ -1,42 +1,42 @@
 /**
  * 运行一次阶段会话
  *
- * 用 pi 会话 SDK 创建短会话:内置 bash / read / write / edit 换成转发到沙箱的版本,
- * 再加上本阶段的 release_* 工具。会话的资源发现目录是主容器里的空目录,
- * 不会从沙箱工作区加载扩展、技能或上下文文件。
+ * 会话交给共享运行时 @flower-ai/agent-runtime 的原生授权执行:运行时装配 pi Agent、调度、取消,
+ * 并把每次提交的会话快照(工具步骤、结果、结论)写进文件存储,运行状态网页直接读它。
+ * 工具是沙箱里的 bash / read / write / edit(经沙箱 exec 服务执行,主容器凭据不进沙箱)
+ * 加上本阶段的 release_* 工具。系统提示只有 SYSTEM_PROMPT,不加载扩展、技能或上下文文件。
  */
 
-import { mkdir } from "node:fs/promises";
-import { join } from "node:path";
-import {
-	createAgentSessionFromServices,
-	createAgentSessionServices,
-	createBashToolDefinition,
-	createEditToolDefinition,
-	createReadToolDefinition,
-	createWriteToolDefinition,
-	defineTool,
-	resolveCliModel,
-	SessionManager,
-	type ToolDefinition,
-} from "@earendil-works/pi-coding-agent";
+import type { AgentTool } from "@earendil-works/pi-agent-core";
+import { type Api, hasApi, type Model, type ThinkingLevel } from "@earendil-works/pi-ai";
+import { streamSimple as streamAnthropic } from "@earendil-works/pi-ai/api/anthropic-messages";
+import { streamSimple as streamGemini } from "@earendil-works/pi-ai/api/google-generative-ai";
+import { streamSimple as streamCompletions } from "@earendil-works/pi-ai/api/openai-completions";
+import { streamSimple as streamResponses } from "@earendil-works/pi-ai/api/openai-responses";
+import { createBashTool, createEditTool, createReadTool, createWriteTool } from "@earendil-works/pi-coding-agent";
+import { createAgentRuntime, type RuntimeEvent, type RuntimeModelStream } from "@flower-ai/agent-runtime";
 import {
 	buildHavefunModel,
 	getDefaultModel,
 	getDefaultReasoningEffort,
 	type ModelThinkingLevel,
-	registerHavefunProviders,
+	type ProviderName,
 } from "@flower-ai/flower-providers";
+import { type ActivityHub, describeToolCall } from "../activity.js";
 import { requireEnv } from "../config.js";
-import { bindToWorkspace, type Sandbox } from "../sandbox/client.js";
+import type { Sandbox } from "../sandbox/client.js";
+import { type FileSessionStore, type SessionMeta, sessionIdOf } from "../session-store.js";
 import { SYSTEM_PROMPT } from "./prompts.js";
+import { tool } from "./tools.js";
 
 /** 一次阶段会话的输入 */
 export interface StageRun {
 	prompt: string;
-	tools: ToolDefinition[];
-	/** 超时后中止会话 */
+	tools: AgentTool[];
+	/** 超时后取消会话 */
 	timeoutMs: number;
+	/** 会话归属,写进会话文件供运行状态网页归组 */
+	session: { project: string; iid: number; stage: string };
 }
 
 /** 阶段会话执行器;编排层依赖这个接口,测试时可以替换成假实现 */
@@ -44,17 +44,20 @@ export type StageRunner = (run: StageRun) => Promise<void>;
 
 /** 解析后的模型配置 */
 export interface ModelConfig {
-	provider: string;
+	provider: ProviderName;
 	modelId: string;
 	thinkingLevel: ModelThinkingLevel;
 }
+
+/** 运行时的宿主名与主体:release-agent 是单一服务主体 */
+const HOST = "flower-release-agent";
+const SUBJECT = { kind: "service", id: "release-agent" } as const;
 
 /**
  * 读取并校验模型配置
  *
  * 启动时调用一次做 fail-fast:漏配 LLM_* 时进程直接退出,而不是到每个阶段才失败、
- * 被当作"agent 未给出结论"掩盖。推理强度按项目约定显式取 LLM_REASONING_EFFORT(或模型默认值),
- * 不落到 pi 内置默认。
+ * 被当作"agent 未给出结论"掩盖。推理强度按项目约定显式取 LLM_REASONING_EFFORT(或模型默认值)。
  *
  * @returns provider、模型 id 与推理强度
  * @throws LLM_PROVIDER / LLM_MODEL / LLM_BASE_URL / LLM_API_KEY 缺失或不匹配时抛错
@@ -68,80 +71,124 @@ export function resolveModelConfig(): ModelConfig {
 }
 
 /**
- * 创建基于 pi 的阶段会话执行器
+ * 按模型协议调用 pi-ai 的流式接口
  *
- * @param options 沙箱、工作区和主容器状态目录
+ * 直接用各协议入口并显式传凭据(与 ops-bot 相同),不依赖 pi 的 provider 注册表;
+ * `X-App-Source` 标记请求来自上线助手,用于审计与计费。
+ *
+ * @param reasoning 推理强度;关闭时不传
+ * @returns 运行时使用的模型流
+ */
+export function createModelStream(reasoning: ThinkingLevel | undefined): RuntimeModelStream {
+	return (model, context, options) => {
+		const request = {
+			...options,
+			apiKey: process.env.LLM_API_KEY,
+			headers: { ...options?.headers, "X-App-Source": "release-agent" },
+			reasoning,
+		};
+		if (hasApi(model, "openai-responses")) return streamResponses(model, context, request);
+		if (hasApi(model, "openai-completions")) return streamCompletions(model, context, request);
+		if (hasApi(model, "anthropic-messages")) return streamAnthropic(model, context, request);
+		if (hasApi(model, "google-generative-ai")) {
+			return streamGemini(model, context, { ...request, reasoning: reasoning === "xhigh" ? "high" : reasoning });
+		}
+		throw new Error(`不支持的模型协议:${model.api}`);
+	};
+}
+
+/** 按 LLM_* 环境变量构建模型与模型流 */
+function defaultLlm(): { model: Model<Api>; streamFn: RuntimeModelStream } {
+	const config = resolveModelConfig();
+	return {
+		model: buildHavefunModel(config.provider, config.modelId),
+		streamFn: createModelStream(config.thinkingLevel === "off" ? undefined : config.thinkingLevel),
+	};
+}
+
+/**
+ * 创建基于共享运行时的阶段会话执行器
+ *
+ * 每次阶段运行创建一个运行时实例和一个新会话(各阶段之间不共享上下文,与改造前一致);
+ * 实例随本次运行结束释放,常驻服务不会在内存里越积越多会话,快照留在文件存储里。
+ *
+ * @param options 沙箱、工作区、会话存储与实时事件;llm 缺省时按 LLM_* 环境变量构建(测试可注入脚本化模型)
  * @returns 执行器
  */
-export function createPiStageRunner(options: {
+export function createRuntimeStageRunner(options: {
 	sandbox: Sandbox;
 	workspaceDir: string;
-	stateDir: string;
+	store: FileSessionStore;
+	activity?: ActivityHub;
+	llm?: { model: Model<Api>; streamFn: RuntimeModelStream };
+	now?: () => Date;
 }): StageRunner {
+	const { model, streamFn } = options.llm ?? defaultLlm();
+	const { operations } = options.sandbox;
+	// pi 的内置工具实现,执行后端换成沙箱;没有 pi 会话,工具 cwd 就是沙箱工作区
+	const sandboxTools: AgentTool[] = [
+		tool(createBashTool(options.workspaceDir, { operations: operations.bash, exposeSessionEnvironment: false })),
+		tool(createReadTool(options.workspaceDir, { operations: operations.read })),
+		tool(createWriteTool(options.workspaceDir, { operations: operations.write })),
+		tool(createEditTool(options.workspaceDir, { operations: operations.edit })),
+	];
+	const now = options.now ?? (() => new Date());
+
 	return async (run) => {
-		const cwd = join(options.stateDir, "pi-cwd");
-		const agentDir = join(options.stateDir, "pi-agent");
-		await mkdir(cwd, { recursive: true });
-		await mkdir(agentDir, { recursive: true });
+		const startedAt = now();
+		const meta: SessionMeta = {
+			sessionId: sessionIdOf(run.session.project, run.session.iid, run.session.stage, startedAt),
+			...run.session,
+			startedAt: startedAt.toISOString(),
+		};
+		options.store.begin(meta);
 
-		const services = await createAgentSessionServices({
-			cwd,
-			agentDir,
-			resourceLoaderOptions: {
-				extensionFactories: [
-					{ name: "flower-release-agent", factory: (pi) => registerHavefunProviders(pi, { appSource: "release-agent" }) },
-				],
-				noSkills: true,
-				noPromptTemplates: true,
-				noThemes: true,
-				noContextFiles: true,
-				appendSystemPrompt: [SYSTEM_PROMPT],
-			},
+		type Terminal = Extract<RuntimeEvent, { type: "terminal" }>;
+		let resolveTerminal!: (event: Terminal) => void;
+		const terminal = new Promise<Terminal>((resolve) => {
+			resolveTerminal = resolve;
 		});
-		for (const diagnostic of services.diagnostics) {
-			if (diagnostic.type !== "info") console.warn(`[release-agent] ${diagnostic.message}`);
-		}
-		const model = resolveModelConfig();
-		const selected = resolveCliModel({
-			cliProvider: model.provider,
-			cliModel: model.modelId,
-			cliThinking: model.thinkingLevel,
-			modelRuntime: services.modelRuntime,
+		let runId: string | undefined;
+		const runtime = createAgentRuntime({
+			host: HOST,
+			store: options.store,
+			authorize: () => ({
+				workspaceId: run.session.project,
+				model,
+				streamFn,
+				tools: [...sandboxTools, ...run.tools],
+				systemPrompt: SYSTEM_PROMPT,
+				describeTool: describeToolCall,
+				// 阶段会话很短,超出窗口说明输出异常,直接失败比自动压缩后继续更容易发现问题
+				compaction: { auto: false },
+			}),
 		});
-		if (!selected.model) throw new Error(selected.error ?? "上线 agent 的模型不可用");
+		const client = runtime.bindSubject(SUBJECT, (event) => {
+			options.activity?.publishRuntime(meta, event);
+			if (event.type === "started") runId = event.runId;
+			if (event.type === "terminal") resolveTerminal(event);
+		});
 
-		// pi 工具按会话 cwd 定位命令和相对路径,会话 cwd 只存在于主容器,转发前映射到沙箱工作区
-		const operations = bindToWorkspace(options.sandbox.operations, cwd, options.workspaceDir);
-		// defineTool 只做类型收敛(返回值带 AnyToolDefinition),便于与 release_* 工具放进同一数组
-		const tools: ToolDefinition[] = [
-			defineTool(
-				createBashToolDefinition(options.workspaceDir, { operations: operations.bash, exposeSessionEnvironment: false }),
-			),
-			defineTool(createReadToolDefinition(options.workspaceDir, { operations: operations.read })),
-			defineTool(createWriteToolDefinition(options.workspaceDir, { operations: operations.write })),
-			defineTool(createEditToolDefinition(options.workspaceDir, { operations: operations.edit })),
-			...run.tools,
-		];
-		const { session } = await createAgentSessionFromServices({
-			services,
-			sessionManager: SessionManager.inMemory(cwd),
-			model: selected.model,
-			thinkingLevel: selected.thinkingLevel ?? model.thinkingLevel,
-			// 同名自定义工具会覆盖内置实现;显式白名单保证不会启用其它内置工具
-			customTools: tools,
-			tools: tools.map((tool) => tool.name),
-		});
-		const timer = setTimeout(() => void session.abort(), run.timeoutMs);
+		const request = await client.submit(meta.sessionId, run.prompt);
+		let timedOut = false;
+		const timer = setTimeout(() => {
+			timedOut = true;
+			const cancel = runId
+				? client.cancelRunning(meta.sessionId, runId)
+				: client.cancelQueued(meta.sessionId, request.requestId);
+			void cancel.catch((error: unknown) =>
+				console.warn("[release-agent] 取消超时会话失败:", error instanceof Error ? error.message : error),
+			);
+		}, run.timeoutMs);
+		timer.unref?.();
 		try {
-			await session.bindExtensions({
-				mode: "print",
-				onError: (error) => console.error(`[release-agent] 扩展错误 ${error.extensionPath} ${error.error}`),
-			});
-			await session.prompt(run.prompt);
-			await session.waitForIdle();
+			const result = await terminal;
+			if (timedOut) throw new Error(`阶段会话超过 ${Math.round(run.timeoutMs / 1000)} 秒,已取消`);
+			if (result.status !== "succeeded") {
+				throw new Error(`阶段会话结束,状态 ${result.status}${result.failure ? `:${result.failure.message}` : ""}`);
+			}
 		} finally {
 			clearTimeout(timer);
-			session.dispose();
 		}
 	};
 }

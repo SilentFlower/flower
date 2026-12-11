@@ -8,7 +8,8 @@
 
 import { join } from "node:path";
 import { createAckReader } from "./ack.js";
-import { createPiStageRunner, resolveModelConfig } from "./agent/session.js";
+import { ActivityHub } from "./activity.js";
+import { createRuntimeStageRunner, resolveModelConfig } from "./agent/session.js";
 import { ConfigStore, readServeSecrets, requireEnv } from "./config.js";
 import { createAppNotifier, createCardApi, startCardStream } from "./dingtalk-app.js";
 import { createReleaseGitlab } from "./gitlab.js";
@@ -17,9 +18,14 @@ import { Orchestrator } from "./orchestrator.js";
 import { createSandbox } from "./sandbox/client.js";
 import { startSandboxServer } from "./sandbox/server.js";
 import { createReleaseServer } from "./server.js";
+import { FileSessionStore } from "./session-store.js";
 import { SpecRepo } from "./specs.js";
+import { createStatusPage } from "./status-page.js";
 
 const RECONCILE_INTERVAL_MS = 5 * 60_000;
+/** agent 会话文件保留 30 天,每天清理一次 */
+const SESSION_RETENTION_MS = 30 * 24 * 3_600_000;
+const PRUNE_INTERVAL_MS = 24 * 3_600_000;
 
 async function serve(): Promise<void> {
 	const secrets = readServeSecrets(process.env);
@@ -30,6 +36,8 @@ async function serve(): Promise<void> {
 	const initial = store.current();
 	const sandbox = createSandbox(secrets.sandboxUrl, secrets.sandboxToken);
 	const cards = secrets.dingtalkApp ? createCardApi(secrets.dingtalkApp) : undefined;
+	const sessions = new FileSessionStore(join(secrets.stateDir, "sessions"));
+	const activity = new ActivityHub();
 	const orchestrator = new Orchestrator({
 		config: () => store.current(),
 		gitlab: createReleaseGitlab(initial.gitlab.url, secrets.gitlabToken),
@@ -43,7 +51,8 @@ async function serve(): Promise<void> {
 			initial.specRepo.branch,
 			secrets.gitlabToken,
 		),
-		runStage: createPiStageRunner({ sandbox, workspaceDir: secrets.workspaceDir, stateDir: secrets.stateDir }),
+		runStage: createRuntimeStageRunner({ sandbox, workspaceDir: secrets.workspaceDir, store: sessions, activity }),
+		activity,
 		stateKey: secrets.stateKey,
 		workspaceDir: secrets.workspaceDir,
 	});
@@ -53,7 +62,13 @@ async function serve(): Promise<void> {
 		.catch((error: unknown) =>
 			console.warn("[release-agent] 补齐标签失败:", error instanceof Error ? error.message : error),
 		);
-	const server = createReleaseServer({ webhookSecret: secrets.webhookSecret, target: orchestrator });
+	const statusPage = createStatusPage({
+		overview: () => orchestrator.overview(),
+		queue: () => orchestrator.status(),
+		store: sessions,
+		activity,
+	});
+	const server = createReleaseServer({ webhookSecret: secrets.webhookSecret, target: orchestrator, statusPage });
 	server.listen(secrets.port, () => console.log(`[release-agent] 监听 :${secrets.port}`));
 
 	const reconcile = () =>
@@ -64,6 +79,14 @@ async function serve(): Promise<void> {
 			);
 	void reconcile();
 	const timer = setInterval(reconcile, RECONCILE_INTERVAL_MS);
+	const prune = () =>
+		sessions
+			.prune(SESSION_RETENTION_MS)
+			.catch((error: unknown) =>
+				console.warn("[release-agent] 清理会话文件失败:", error instanceof Error ? error.message : error),
+			);
+	void prune();
+	const pruneTimer = setInterval(prune, PRUNE_INTERVAL_MS);
 	// 卡片按钮点击经 Stream 长连接回传;同一个 Client ID 只能有一个连接,与单副本部署一致
 	const stream = secrets.dingtalkApp
 		? startCardStream(secrets.dingtalkApp, (action) => orchestrator.onCardAction(action))
@@ -73,6 +96,7 @@ async function serve(): Promise<void> {
 		process.on(signal, () => {
 			console.log(`[release-agent] 收到 ${signal},准备关闭`);
 			clearInterval(timer);
+			clearInterval(pruneTimer);
 			stream?.stop();
 			server.close();
 			process.exit(0);

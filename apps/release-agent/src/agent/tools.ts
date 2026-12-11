@@ -4,9 +4,10 @@
  * 工具只是薄包装,真正的守卫在编排层的处理函数里(合并必须有真实批准且 SHA 一致、
  * 只在最新流水线点已批准的 job 等)。每个阶段只注册该阶段需要的工具。
  * 守卫拒绝时抛错,pi 会把错误作为工具结果交给模型。
+ * 工具直接声明为 pi-agent-core 的 AgentTool:共享运行时(@flower-ai/agent-runtime)的原生授权只接受这种形态。
  */
 
-import { defineTool, type ToolDefinition } from "@earendil-works/pi-coding-agent";
+import type { AgentTool } from "@earendil-works/pi-agent-core";
 import * as Type from "typebox";
 import type { CheckItem } from "../panel.js";
 
@@ -49,6 +50,19 @@ export interface StageHandlers {
 	ackGet?(query: { namespace: string; resource: string; name?: string | undefined }): Promise<string>;
 }
 
+/**
+ * 声明一个工具
+ *
+ * 按参数 schema 推导 execute 的参数类型;放进同一数组时擦除泛型(运行时按 schema 校验参数后才调用 execute)。
+ * 沙箱里的 pi 内置工具(createBashTool 等)也经它放进工具列表。
+ *
+ * @param definition 工具定义
+ * @returns 工具
+ */
+export function tool<TParameters extends object>(definition: AgentTool<TParameters>): AgentTool {
+	return definition as unknown as AgentTool;
+}
+
 const checkSchema = Type.Object({
 	level: Type.Union([Type.Literal("ok"), Type.Literal("warn"), Type.Literal("block")]),
 	text: Type.String(),
@@ -60,8 +74,8 @@ const checkSchema = Type.Object({
  * @param handlers 当前阶段的处理函数
  * @returns 工具定义
  */
-export function createReleaseTools(handlers: StageHandlers): ToolDefinition[] {
-	const tools: ToolDefinition[] = [];
+export function createReleaseTools(handlers: StageHandlers): AgentTool[] {
+	const tools: AgentTool[] = [];
 	const text = (value: string) => ({ content: [{ type: "text" as const, text: value }], details: undefined });
 
 	const {
@@ -80,7 +94,7 @@ export function createReleaseTools(handlers: StageHandlers): ToolDefinition[] {
 
 	if (ackGet) {
 		tools.push(
-			defineTool({
+			tool({
 				name: "release_ack_get",
 				label: "查询生产 ACK",
 				description: [
@@ -103,7 +117,7 @@ export function createReleaseTools(handlers: StageHandlers): ToolDefinition[] {
 	}
 	if (reportAnalysis) {
 		tools.push(
-			defineTool({
+			tool({
 				name: "release_report_analysis",
 				label: "上报上线分析",
 				description: [
@@ -127,7 +141,7 @@ export function createReleaseTools(handlers: StageHandlers): ToolDefinition[] {
 	}
 	if (merge) {
 		tools.push(
-			defineTool({
+			tool({
 				name: "release_merge",
 				label: "合并 MR",
 				description:
@@ -141,7 +155,7 @@ export function createReleaseTools(handlers: StageHandlers): ToolDefinition[] {
 	}
 	if (playJobs) {
 		tools.push(
-			defineTool({
+			tool({
 				name: "release_play_jobs",
 				label: "点击上线 job",
 				description:
@@ -155,7 +169,7 @@ export function createReleaseTools(handlers: StageHandlers): ToolDefinition[] {
 	}
 	if (defer) {
 		tools.push(
-			defineTool({
+			tool({
 				name: "release_defer",
 				label: "推迟上线",
 				description: "按 spec 判断现在不宜执行(如有长任务在跑)时调用,服务会在指定分钟后重新执行当前步骤。",
@@ -171,7 +185,7 @@ export function createReleaseTools(handlers: StageHandlers): ToolDefinition[] {
 	}
 	if (deferUntil) {
 		tools.push(
-			defineTool({
+			tool({
 				name: "release_defer_until",
 				label: "推迟到指定时间",
 				description:
@@ -185,7 +199,7 @@ export function createReleaseTools(handlers: StageHandlers): ToolDefinition[] {
 	}
 	if (waitUntil) {
 		tools.push(
-			defineTool({
+			tool({
 				name: "release_wait_until",
 				label: "等待条件满足",
 				description: [
@@ -208,7 +222,7 @@ export function createReleaseTools(handlers: StageHandlers): ToolDefinition[] {
 	}
 	if (block) {
 		tools.push(
-			defineTool({
+			tool({
 				name: "release_block",
 				label: "拦截上线",
 				description: "发现严重问题(见系统提示的拦截标准)时调用,MR 会被标为已拦截并通知提单人修复;非严重问题不要调用。",
@@ -221,7 +235,7 @@ export function createReleaseTools(handlers: StageHandlers): ToolDefinition[] {
 	}
 	if (fail) {
 		tools.push(
-			defineTool({
+			tool({
 				name: "release_fail",
 				label: "终止上线",
 				description: "已合并但无法继续上线时调用,上线标为失败并通知审批人,reason 写清原因。",
@@ -234,7 +248,7 @@ export function createReleaseTools(handlers: StageHandlers): ToolDefinition[] {
 	}
 	if (reportResult) {
 		tools.push(
-			defineTool({
+			tool({
 				name: "release_report_result",
 				label: "上报上线结果",
 				description:
@@ -252,7 +266,7 @@ export function createReleaseTools(handlers: StageHandlers): ToolDefinition[] {
 	}
 	if (updateSpec) {
 		tools.push(
-			defineTool({
+			tool({
 				name: "release_update_spec",
 				label: "更新上线经验",
 				description: [
