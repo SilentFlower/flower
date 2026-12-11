@@ -139,7 +139,7 @@ decide(state: PanelState | undefined, event: PanelEvent, context: DecideContext)
 - 标记:`<!-- release-agent:state:v1:<token> -->`,位于 `<!-- release-agent:panel:start:v1 -->` 与 `...:end:v1 -->` 之间;面板外的作者内容按原样保留(`extractPanel` / `replacePanel` 往返不变)。
 - 勾选框行尾键:`<!-- ra:confirm -->`、`<!-- ra:approve -->`、`<!-- ra:reject -->`、`<!-- ra:job:<name> -->`;只认键,不认可见文字。
 - 勾选差异以本服务最近写入的状态为基准(缓存 → 改动前描述里的有效标记 → 当前描述),不以事件前描述为基准。
-- 授权:确认 / 改 job 只认 `event.actorId === mr.authorId`;批准 / 驳回只认 `config.approvers`;机器人自身事件(`config.gitlab.botUserId`)直接丢弃;`X-Gitlab-Event-UUID` 去重。
+- 授权:确认 / 改 job 只认 `event.actorId === mr.authorId` 或 `config.confirmers` 里的人;批准 / 驳回只认 `config.approvers`;机器人自身事件(`config.gitlab.botUserId`)直接丢弃;`X-Gitlab-Event-UUID` 去重。
 - 签名密钥 `RELEASE_STATE_KEY` 只在主容器。
 - `persist` 写回前重新读取 MR 描述与标签,只替换面板部分。
 
@@ -147,8 +147,8 @@ decide(state: PanelState | undefined, event: PanelEvent, context: DecideContext)
 
 | 条件 | 结果 |
 |------|------|
-| 既不是作者也不是审批人的确认或改 job | 复位,结果行写原因 |
-| 审批人替作者确认 | `pending_approval`,`confirmed.userId` 记审批人,不发 `approval` 通知 |
+| 既不是作者也不在 `config.confirmers` 里的人确认或改 job | 复位,结果行写原因;审批人不在白名单里同样被拒 |
+| 白名单成员替作者确认 | `pending_approval`,`confirmed.userId` 记该成员;该成员同时是审批人时不发 `approval` 通知 |
 | 非审批人批准 / 驳回 | 复位,结果行写原因 |
 | 一次事件改了多项操作 | 整体拒绝 |
 | 确认后改 job | 回到 `pending_confirm` |
@@ -159,14 +159,14 @@ decide(state: PanelState | undefined, event: PanelEvent, context: DecideContext)
 ### 5. Scenarios and Examples
 
 - Normal:作者勾 confirm → `pending_approval` 并 @审批人;审批人勾 approve → `queued`,记录 `approved.sha = mr.sha`。
-- Base/boundary:作者与审批人是同一人时,两步都允许;审批人可以替作者调整 job 和确认,批准仍只认审批人。
+- Base/boundary:作者与审批人是同一人时,两步都允许;`confirmers`(默认空)里的人可以替作者调整 job 和确认,批准仍只认审批人。
 - Incorrect use:读取描述里的 `approved` 字段就入队上线。
 - Correct handling:只有真实批准事件产生 `enqueueRelease`;恢复时只信签名有效的标记。
 
 ### 6. Tests Required
 
 - `__tests__/panel.test.ts`:伪造标记解码为 undefined;作者内容往返不变;只读试运行无操作勾选框。
-- `__tests__/transition.test.ts`:既不是作者也不是审批人的确认和改 job 被拒、审批人替作者确认且 `notify` 为空、审批人可改 job、非审批人批准被拒、多项操作拒绝、确认后改 job 回退、HEAD 变化不批准。
+- `__tests__/transition.test.ts`:既不是作者也不在白名单的确认和改 job 被拒、审批人不在白名单时代确认被拒、白名单审批人替作者确认且 `notify` 为空、白名单成员可改 job、非审批人批准被拒、多项操作拒绝、确认后改 job 回退、HEAD 变化不批准。
 - `__tests__/orchestrator.test.ts`:用错误密钥伪造 `queued` 后 `merges` 为空;通知期间作者补充的描述被保留。
 
 ---

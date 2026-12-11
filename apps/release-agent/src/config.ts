@@ -43,6 +43,8 @@ export interface ReleaseConfig {
 	projects: ProjectConfig[];
 	/** 可以批准、驳回的 GitLab 用户 id */
 	approvers: number[];
+	/** 除 MR 作者外,可以调整 job 和确认上线的 GitLab 用户 id(白名单);默认为空 */
+	confirmers: number[];
 	members: Record<string, MemberConfig>;
 	/** 工单项目与上线成功后打的标签;未配置时不打标 */
 	workorders: { project: string; deployedLabel: string } | undefined;
@@ -105,6 +107,9 @@ export function parseConfig(raw: unknown): ReleaseConfig {
 	if (projects.length === 0) throw new Error("配置 projects 不能为空");
 	const approvers = asArray(root.approvers, "approvers").map((value, index) => asInteger(value, `approvers[${index}]`));
 	if (approvers.length === 0) throw new Error("配置 approvers 不能为空");
+	const confirmers = asArray(root.confirmers ?? [], "confirmers").map((value, index) =>
+		asInteger(value, `confirmers[${index}]`),
+	);
 	const members: Record<string, MemberConfig> = {};
 	for (const [id, value] of Object.entries(asRecord(root.members ?? {}, "members"))) {
 		const member = asRecord(value, `members.${id}`);
@@ -128,6 +133,7 @@ export function parseConfig(raw: unknown): ReleaseConfig {
 		},
 		projects,
 		approvers,
+		confirmers,
 		members,
 		workorders: workordersRaw
 			? {

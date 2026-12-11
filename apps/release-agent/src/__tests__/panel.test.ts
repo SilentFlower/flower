@@ -77,7 +77,7 @@ describe("勾选框", () => {
 
 	it("改了可见文字也能按行尾键识别", () => {
 		const description = renderPanel(sampleState(), { authorName: "甲", executeEnabled: true }, KEY).replace(
-			"- [ ] ✅ 确认上线(MR 作者或审批人)",
+			"- [ ] ✅ 确认上线(MR 作者或白名单成员)",
 			"- [x] 随便改的文字",
 		);
 		expect(parseTicks(description)?.confirm).toBe(true);

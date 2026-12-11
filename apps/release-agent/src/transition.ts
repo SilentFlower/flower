@@ -31,6 +31,8 @@ export interface PanelEvent {
 /** 状态流转所需的配置 */
 export interface DecideContext {
 	approvers: number[];
+	/** 除作者外可以调整 job 和确认的白名单 */
+	confirmers: number[];
 	executeEnabled: boolean;
 }
 
@@ -85,13 +87,13 @@ export function decide(state: PanelState | undefined, event: PanelEvent, context
 
 	const isAuthor = event.actorId === event.authorId;
 	const isApprover = context.approvers.includes(event.actorId);
-	// 审批人对上线负责,可以替作者调整 job 和确认;批准仍只有审批人能做
-	const canPrepare = isAuthor || isApprover;
-	const who = isAuthor ? "作者" : "审批人";
+	// 调整 job 和确认:作者,或配置白名单里的人(可替作者操作);批准仍只有审批人能做
+	const canPrepare = isAuthor || context.confirmers.includes(event.actorId);
+	const who = isAuthor ? "作者" : "白名单成员";
 	let next: PanelState = { ...state, jobs: { ...state.jobs }, sequence: state.sequence + 1 };
 
 	if (jobChanges.length > 0) {
-		if (!canPrepare) return reject(state, event, "只有 MR 作者或审批人可以调整 job");
+		if (!canPrepare) return reject(state, event, "只有 MR 作者或白名单成员可以调整 job");
 		if (next.status !== "pending_confirm" && next.status !== "pending_approval") {
 			return reject(state, event, "当前状态下 job 选择已锁定");
 		}
@@ -109,7 +111,7 @@ export function decide(state: PanelState | undefined, event: PanelEvent, context
 
 	switch (action.key) {
 		case "confirm":
-			if (!canPrepare) return reject(state, event, "只有 MR 作者或审批人可以确认上线");
+			if (!canPrepare) return reject(state, event, "只有 MR 作者或白名单成员可以确认上线");
 			if (action.checked) {
 				if (next.status === "blocked") return reject(state, event, "上线前检查未通过,不能确认");
 				if (next.status !== "pending_confirm") return reject(state, event, "当前状态不能确认");

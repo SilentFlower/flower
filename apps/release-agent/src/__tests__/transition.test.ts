@@ -1,7 +1,7 @@
 /**
  * transition.ts 单元测试
  *
- * 覆盖 AC2/AC3/AC11 的判定:作者确认、审批人批准/驳回、非授权勾选复位、确认后改 job、
+ * 覆盖 AC2/AC3/AC11 的判定:作者或白名单成员确认、审批人批准/驳回、非授权勾选复位、确认后改 job、
  * 批准前 HEAD 变化、推新提交重新分析、只读试运行拒绝勾选、状态标记被改动时恢复。
  */
 
@@ -14,7 +14,8 @@ const KEY = "test-key";
 const AUTHOR = 2;
 const APPROVER = 4;
 const OTHER = 9;
-const context: DecideContext = { approvers: [APPROVER], executeEnabled: true };
+// 审批人同时在白名单里,与生产配置一致
+const context: DecideContext = { approvers: [APPROVER], confirmers: [APPROVER], executeEnabled: true };
 
 function render(state: PanelState): string {
 	return renderPanel(state, { authorName: "作者", executeEnabled: true }, KEY);
@@ -45,7 +46,7 @@ describe("作者确认", () => {
 		expect(decision.notify).toBe("approval");
 	});
 
-	it("非作者、非审批人勾选确认被拒绝,状态不变", () => {
+	it("既不是作者也不在白名单的人勾选确认被拒绝,状态不变", () => {
 		const state = sampleState();
 		const decision = decide(
 			state,
@@ -55,11 +56,11 @@ describe("作者确认", () => {
 		expect(decision.kind).toBe("update");
 		if (decision.kind !== "update") return;
 		expect(decision.state.status).toBe("pending_confirm");
-		expect(decision.state.result).toContain("只有 MR 作者或审批人可以确认上线");
+		expect(decision.state.result).toContain("只有 MR 作者或白名单成员可以确认上线");
 		expect(decision.notify).toBeUndefined();
 	});
 
-	it("审批人可以替作者确认,不再在群里 @ 自己", () => {
+	it("白名单成员可以替作者确认;同时是审批人时不再在群里 @ 自己", () => {
 		const state = sampleState();
 		const decision = decide(
 			state,
@@ -70,7 +71,7 @@ describe("作者确认", () => {
 		if (decision.kind !== "update") return;
 		expect(decision.state.status).toBe("pending_approval");
 		expect(decision.state.confirmed?.userId).toBe(APPROVER);
-		expect(decision.state.result).toContain("审批人已确认");
+		expect(decision.state.result).toContain("白名单成员已确认");
 		expect(decision.notify).toBeUndefined();
 	});
 
@@ -94,7 +95,18 @@ describe("作者确认", () => {
 		expect(decision.state.jobs.selected).toEqual(["deploy-submit-a", "deploy-submit-b"]);
 	});
 
-	it("非作者、非审批人改 job 被拒绝", () => {
+	it("审批人不在白名单时不能替作者确认", () => {
+		const state = sampleState();
+		const decision = decide(
+			state,
+			event({ actorId: APPROVER, changedDescription: tick(render(state), "confirm", true) }),
+			{ ...context, confirmers: [] },
+		);
+		expect(decision.kind === "update" && decision.state.status).toBe("pending_confirm");
+		expect(decision.kind === "update" && decision.state.result).toContain("只有 MR 作者或白名单成员可以确认上线");
+	});
+
+	it("既不是作者也不在白名单的人改 job 被拒绝", () => {
 		const state = sampleState();
 		const decision = decide(
 			state,
@@ -102,10 +114,10 @@ describe("作者确认", () => {
 			context,
 		);
 		expect(decision.kind === "update" && decision.state.jobs.selected).toEqual(["deploy-submit-a"]);
-		expect(decision.kind === "update" && decision.state.result).toContain("只有 MR 作者或审批人可以调整 job");
+		expect(decision.kind === "update" && decision.state.result).toContain("只有 MR 作者或白名单成员可以调整 job");
 	});
 
-	it("审批人可以调整 job", () => {
+	it("白名单成员可以调整 job", () => {
 		const state = sampleState();
 		const decision = decide(
 			state,
@@ -113,7 +125,7 @@ describe("作者确认", () => {
 			context,
 		);
 		expect(decision.kind === "update" && decision.state.jobs.selected).toEqual(["deploy-submit-a", "deploy-submit-b"]);
-		expect(decision.kind === "update" && decision.state.result).toContain("审批人调整了 job");
+		expect(decision.kind === "update" && decision.state.result).toContain("白名单成员调整了 job");
 	});
 });
 

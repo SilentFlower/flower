@@ -268,7 +268,7 @@ export function renderPanel(state: PanelState, context: RenderContext, key: stri
 	lines.push("");
 	if (state.analysis.summary) lines.push(state.analysis.summary, "");
 
-	lines.push("**发布的 job**(批准前作者或审批人可增减)");
+	lines.push("**发布的 job**(批准前作者或白名单成员可增减)");
 	if (state.jobs.all.length === 0) lines.push("- 未获取到可上线的 job,请联系审批人");
 	for (const job of state.jobs.all) {
 		const mark = state.jobs.selected.includes(job) ? "x" : " ";
@@ -291,7 +291,7 @@ export function renderPanel(state: PanelState, context: RenderContext, key: stri
 
 	lines.push("");
 	if (context.executeEnabled) {
-		lines.push(`- [${state.confirmed ? "x" : " "}] ✅ 确认上线(MR 作者或审批人) <!-- ra:confirm -->`);
+		lines.push(`- [${state.confirmed ? "x" : " "}] ✅ 确认上线(MR 作者或白名单成员) <!-- ra:confirm -->`);
 		lines.push(`- [${state.approved ? "x" : " "}] 🟢 批准上线(审批人) <!-- ra:approve -->`);
 		lines.push(`- [${state.status === "rejected" ? "x" : " "}] ⛔ 驳回(审批人,理由写在评论里) <!-- ra:reject -->`);
 	} else {

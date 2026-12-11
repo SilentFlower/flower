@@ -274,7 +274,7 @@ export class Orchestrator {
 				headSha: mr.sha,
 				now: this.now().toISOString(),
 			},
-			{ approvers: config.approvers, executeEnabled: config.features.execute },
+			{ approvers: config.approvers, confirmers: config.confirmers, executeEnabled: config.features.execute },
 		);
 		if (decision.kind === "ignore") return;
 		if (decision.kind === "analyze") {

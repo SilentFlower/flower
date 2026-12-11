@@ -33,6 +33,12 @@ describe("配置", () => {
 		expect(() => parseConfig({ ...baseConfig, approvers: [] })).toThrow("approvers");
 	});
 
+	it("确认白名单默认为空,元素必须是整数", () => {
+		expect(parseConfig(baseConfig).confirmers).toEqual([]);
+		expect(parseConfig({ ...baseConfig, confirmers: [4] }).confirmers).toEqual([4]);
+		expect(() => parseConfig({ ...baseConfig, confirmers: ["4"] })).toThrow("confirmers[0]");
+	});
+
 	it("合批窗口默认 3 分钟,允许 0,不允许负数", () => {
 		expect(parseConfig({ ...baseConfig, batchWindowMinutes: undefined }).batchWindowMinutes).toBe(3);
 		expect(parseConfig({ ...baseConfig, batchWindowMinutes: 0 }).batchWindowMinutes).toBe(0);
