@@ -1,0 +1,45 @@
+{
+  "id": "desktop-multi-protocol",
+  "name": "desktop-multi-protocol",
+  "title": "多协议服务商",
+  "description": "",
+  "status": "completed",
+  "dev_type": null,
+  "scope": null,
+  "package": "flower-desktop",
+  "priority": "P2",
+  "creator": "silentflower",
+  "assignee": "silentflower",
+  "createdAt": "2026-12-11",
+  "completedAt": "2026-12-11",
+  "closeout": {
+    "status": "closed",
+    "closedAt": "2026-12-11T02:24:49Z",
+    "blockers": []
+  },
+  "branch": null,
+  "base_branch": "main",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [],
+  "parent": "12-10-desktop-roadmap-s3",
+  "relatedFiles": [],
+  "notes": "",
+  "meta": {},
+  "progress": {
+    "updatedAt": "2026-12-11T10:24:49+08:00",
+    "completedSteps": [
+      "规划",
+      "实现",
+      "Linux 与 Windows 验收",
+      "Check-All 修复与重检",
+      "Update-Spec",
+      "业务提交与推送"
+    ],
+    "partialStep": null,
+    "nextStep": "上线后用真实 Key 验证各接口；第二组下一项「文件面板增强」",
+    "notes": "真实服务（Anthropic、Gemini、OpenAI 官方与国内 Anthropic 兼容地址）只用回环服务验证过；verify-model-catalog-restart-windows.mjs:124 为既有漂移。"
+  }
+}
