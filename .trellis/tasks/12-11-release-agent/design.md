@@ -10,7 +10,7 @@ GitLab（3 个业务仓 Webhook：MR 事件）        钉钉群机器人 Webhook
 │ 主容器 agent：flower-release-agent serve                          │
 │  · HTTP：POST /hooks/gitlab、GET /healthz                          │
 │  · 交互队列（串行）：面板勾选鉴权、分析                            │
-│  · 上线队列（串行，按批准时间）：合并 → 点 job → 跟踪 → 观察       │
+│  · 上线队列（每仓库一条，按批串行）：合批 → 合并 → 点 job → 观察 │
 │  · 对账器：定时扫描 prod MR 和进行中的上线                        │
 │  · pi 会话：分阶段运行，挂载受守卫的 release_* 工具               │
 │  · 持有写凭据：机器人 Maintainer 令牌、机器人加签密钥、模型密钥   │
@@ -96,6 +96,7 @@ interface PanelState {
 	confirmed?: { userId: number; at: string; sha: string };
 	approved?: { userId: number; at: string; sha: string; eventUuid: string };
 	mergeCommitSha?: string;
+	batch?: { id: string; members: number[]; jobs?: string[] }; // 合批信息,见 5.7
 	pipelineId?: number;             // 实际点 job 的那条父流水线
 	played?: Record<string, number>; // job 名 → job id
 	notified?: string[];             // 已发送的通知键
@@ -115,7 +116,7 @@ MR 打开/更新 → 分析 → pending_confirm ──作者确认──▶ pend
        ▲             │ 硬检查不过 → blocked（修复后推新提交会重新分析）
        │             │
   推新提交 / 作者在确认后改 job 勾选：回到 pending_confirm（已批准、尚未合并的也一样）
-queued → merging → deploying → observing → done
+queued ──合批窗口到期──▶ 本批逐个 merging ──▶ 全部合并后整批 deploying → observing → done
 任一步失败 → failed（不自动回滚）　 agent 按 spec 推迟 → deferred（到点重新入队）
 审批人驳回 → rejected
 ```
@@ -145,14 +146,14 @@ T = git rev-list --first-parent origin/<test> ^origin/<prod>
 
 ### 5.2 选哪条流水线（R9）
 
-- 只点该仓库最新一条 prod 流水线（`ref=prod`、按 id 倒序取第一条）。点之前用 `git merge-base --is-ancestor <mergeCommitSha> <pipeline.sha>` 确认它包含本次合并。
+- 只点该仓库最新一条 prod 流水线（`ref=prod`、按 id 倒序取第一条）。点之前用 `git merge-base --is-ancestor <mergeCommitSha> <pipeline.sha>` 确认它包含本批最后一个合并提交（prod 只会前进，包含最后一个就包含全批）。
 - 等待期间如果 prod 上有了更新的流水线，就切到新的那条。
 - 子流水线通过 `GET /pipelines/:id/bridges` 拿到 `downstream_pipeline`，再在 `deploy-submit` 阶段找 job。
 - job 列表规则可配置，默认是 `^(fc-)?deploy-submit-`。这样新 MR 的可选 job 不用手工维护，直接取最近一条 prod 子流水线的 job 名。
 
 ### 5.3 等待与超时
 
-上线队列串行执行，同一时间只有一单在跑。主进程每 30 秒轮询一次。
+每个仓库一条上线队列，同一仓库同一时间只有一批在跑，不同仓库互不等待。主进程每 30 秒轮询一次。
 
 | 阶段 | 完成条件 | 默认超时 |
 | --- | --- | --- |
@@ -187,16 +188,28 @@ T = git rev-list --first-parent origin/<test> ^origin/<prod>
 | `blocked` | 硬检查不过 | 提单人 |
 | `spec` | spec 有变更 | 审批人，附变更摘要和提交链接 |
 
-发送后把通知键写进 `notified`。机器人 Webhook 本身不去重，所以如果刚发完就崩溃，最坏情况是重复一条消息，这个可以接受。
+发送后把通知键写进 `notified`。机器人 Webhook 本身不去重，所以如果刚发完就崩溃，最坏情况是重复一条消息，这个可以接受。合批时 `done` / `failed` 每批只发一条汇总，@全批提单人和审批人，通知键写进每个成员的 `notified`。
+
+### 5.7 合批（R14）
+
+- **队列**：上线队列按仓库拆开，每个仓库一条串行队列；交互队列和分析队列保持全局一条。
+- **成批**：批准后状态为 `queued`。仓库队列在「该仓库 queued 成员里最晚的 `approved.at` + `batchWindowMinutes`」到点后成批；没到点就在本仓库的上线线里等剩余时间，再重新判断（等待期间不影响其它仓库）。成批时按 `approved.at` 排序，给每个成员写入相同的 `batch.id`（首个成员 iid + 成批时间）和 `batch.members`。
+- **逐个合并**：按成员顺序对每个仍为 `queued` 的成员执行原单 MR 流程：硬检查 → pre-merge 阶段 → `guardedMerge`。合并成功的成员进入 `deploying` 并记下自己的 `mergeCommitSha`，等其它成员。拦截、HEAD 变化退回待确认、推迟的成员清掉 `batch`，从其余成员的 `batch.members` 中移除。全部成员都退出时本批结束。
+- **job 顺序**：全部合并后，把各成员 `jobs.selected` 合成 `batch.jobs`，写到每个成员。合成规则：按成员批准顺序，把每个成员列表里相邻两项当作先后约束；与已有约束冲突（成环）的约束丢弃，即先批准的优先；没有约束的按首次出现的顺序。例：`[chat, web]` + `[web]` → `[chat, web]`；`[admin, gateway, web]` + `[chat, web]` → `[admin, gateway, chat, web]`。
+- **点 job 与观察**：以批为单位运行现有的 `stepDeploy` / `stepObserve`。流水线要包含最后一个成员的合并提交；`pipelineId`、`played`、`observeSince`、`deferUntil` 每次更新都写到全部成员，所以任一成员都能用于恢复。pre-deploy 和 observe 会话的上下文包含全批 MR 的分析、改动路径、风险和发布后动作。
+- **结束**：成功时每个成员 `done`，面板列出同批 MR，各自的工单分别打标；失败时每个成员 `failed`，诊断相同，retro 只跑一次（上下文含全批）。
+- **面板**：有 `batch` 时在状态行下加一行「同批上线：!a、!b · 发布顺序：x → y」。
+- **重启恢复**：对账按仓库收集进行中的成员。有成员处于 `merging` / `deploying` / `observing`，或带 `mergeCommitSha` 的 `deferred`，就按它的 `batch.id` 恢复整批：同批里仍是 `queued` 的继续合并，已合并的不重复合并，已点的 job 不重复点。没有进行中的批时，`queued` 成员按窗口重新成批。
+- **配置**：`batchWindowMinutes`（默认 3，`0` 表示不等待），随配置热加载。
 
 ## 6. agent 阶段与工具
 
 | 阶段 | 触发 | 可用的 release_* 工具 | 产出 |
 | --- | --- | --- | --- |
 | analyze | MR 打开或推新提交 | `release_report_analysis` | 推荐 job 及依据、检查项、风险、发布后动作 |
-| pre-merge | 轮到这一单 | `release_merge`、`release_defer`、`release_block` | 合并，或推迟/拦截 |
-| pre-deploy | 打包完成 | `release_play_jobs`、`release_defer`、`release_fail` | 点 job |
-| observe | deploy-verify 全部通过 | `release_report_result` | 成功，或失败加诊断 |
+| pre-merge | 批内轮到该 MR | `release_merge`、`release_defer`、`release_block` | 合并，或推迟/拦截（只影响该 MR，它退出本批） |
+| pre-deploy | 本批全部合并且第一个 job 打包完成 | `release_play_jobs`、`release_defer`、`release_fail` | 点第一个 job（推迟或终止作用于整批） |
+| observe | 本批 deploy-verify 全部通过 | `release_report_result` | 成功，或失败加诊断（整批） |
 | retro | 出现驳回、失败、拦截、作者事后补充 | `release_update_spec` | spec 变更，并通知审批人 |
 
 待增加（PRD R18，开执行前完成）：滚动发布卡 Pending 的自动处理不经过模型，由主进程在 `waitForDeploy` 轮询时执行：
@@ -287,5 +300,6 @@ ConfigMap 里的 `release-agent.json`，只挂到主容器：
 - **不改 devops-infra 模板和它的群通知**。agent 只点 job、读结果，和人工点 job 的效果完全一样。
 - **为什么不用 GitLab 原生 Approve 按钮**：社区版没有必需审批规则，而且面板勾选与 workorders 的交互习惯一致。
 - **为什么不用 dws**：通知走群机器人，没有轮转令牌要维护（PRD R5）。
-- **为什么 MR 状态用轮询**：Webhook 只订阅 MR 事件，流水线进度靠轮询。上线串行执行，同一时间只有一单需要轮询，比再订阅流水线和 job 事件更简单。
+- **为什么 MR 状态用轮询**：Webhook 只订阅 MR 事件，流水线进度靠轮询。每个仓库同一时间只有一批需要轮询，比再订阅流水线和 job 事件更简单。
+- **为什么同仓合批而不是一单一单**：组员常在同一晚提多个 MR，改动往往落在同一个组件（如 web）。逐单上线会让同一组件重复打包、重复发布、重复观察，两单就要一小时左右。合批后每个组件只发一次，代价是单个 MR 也要多等一个窗口，失败时整批都标失败、需要人工判断是哪个 MR 引起的。
 - **为什么暂不接 Observer**：审计记录已经落在 MR 面板和私有仓库的提交历史里，Observer 遥测放到后续再做。
