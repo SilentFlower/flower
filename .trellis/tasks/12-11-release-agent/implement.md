@@ -58,14 +58,14 @@
   - 测试：`outTrackId` 往返；作者点同意进入待审批并发审批卡片；无权限点击状态不变；过期卡片无效；审批卡片同意触发上线、拒绝驳回；推迟 @提单人；Stream 帧处理（ping 回执、回调回执）。
   - 私有仓库：`apply-secrets.sh` 已增加应用凭据；导入卡片模板（已把官方「审批模板」改好字段标签放到本人桌面）后配置 `dingtalkApp`，再部署。
 
-- [ ] **A14 等待与定时工具**（PRD R17，B6 开执行前完成）：在 `agent/tools.ts` 增加 `release_wait_until` 和 `release_defer_until`；在 `orchestrator.ts` 增加 `waiting` 状态的轮询与恢复；在 `panel.ts` 渲染等待信息。补充编排测试：条件满足后继续、超时转失败、重启后恢复等待。
+- [x] **A14 等待与定时工具**（PRD R17）：`agent/tools.ts` 增加 `release_wait_until` 和 `release_defer_until`（合并前、点 job 前注册）；`orchestrator.ts` 沿用 `deferred` 状态加 `wait` 字段（不新增状态），到点在沙箱检查、未满足的下次检查时间只记内存、超时转失败；`panel.ts` 显示「⏳ 等待条件」。编排测试：未满足不改面板、满足后继续、重启恢复、超时失败、点 job 前整批等待、推迟到指定时间（含不合法时间报错）。
 
 - [x] **A18 生产 ACK 只读查询放在主容器**（PRD R21、AC15）：
   - flower：`ack.ts`（白名单、Workbench 执行、打码、截断）；`config.ts` 的 `ack`；`release_ack_get` 在所有阶段注册；提示词要求查 ACK 用该工具；`ack.test.ts` 与编排注册测试。
   - 私有仓库：`Dockerfile.agent`（基础镜像 + aliyun-ops + Workbench + CredentialsCmd）、`deploy/agent/` 入口与 profile 模板；`deploy.sh` 构建主容器镜像；`apply-secrets.sh` 给主容器加 AK；配置 `ack`。
   - 部署后：先跑 `apply-secrets.sh` 再 `deploy.sh`；在主容器里查一次 `xhgj-sprite` Deployment；确认沙箱没有 `workbench`。
 
-- [ ] **A15 滚动发布卡 Pending 自动处理**（PRD R18、AC17，B6 开执行前完成；方案见 design 第 6 节）：
+- [x] **A15 滚动发布卡 Pending 自动处理**（PRD R18、AC17；方案见 design 第 6 节；已实现，flower 判定 6 项与编排 4 项测试、ack.py 单测 11 项）：
   - 私有仓库：`ack.py` 新增 `delete-pod`（命名空间写白名单、属于该 Deployment、旧版本、存在超时 Pending 新 Pod 四重校验，经 Workbench `kubectl delete pod --wait=false`）及其单测；部署清单给主容器设 `ALIYUN_ACK_WRITE_NAMESPACES=xhgj-ai`；配置 `rolloutRecovery`；`platform/workflow-pending.md` 改为"服务自动处理，agent 只在诊断里引用面板记录"。
   - flower：`config.ts` 的 `rolloutRecovery`；`ack.ts` 增加 Pod 列表读取与 `deletePod`；`orchestrator.ts` 在 `waitForDeploy` 每次轮询时判定并删除，状态 `rollout` 记录已删 Pod；`panel.ts` 结果行；通知审批人。
   - 测试：Pending 超时删最早的旧 Pod；新 Pod Running 前不删第二个；累计删除不超过副本数减一；未登记的 job 或 Deployment 不处理；没有 Pending 不处理；读取或删除失败不影响部署校验；重启后按 `rollout` 续判不重复删。
@@ -90,23 +90,18 @@
   - 测试：并发查询串行执行；列表摘要字段；空资源名按列表处理；单个资源仍是完整 JSON。
   - !1595 处置：本人补查 ACK 两个 Deployment 1/1 Ready、镜像为合并提交 31296a03、Pod Running 重启 0，部署实际成功；工单补标与 MR 更正评论待本人确认后执行。
 
-- [ ] **A20 群通知统一走应用机器人**（PRD R22、AC16；本人 2026-12-11 决定与 A14、A15、A19 同批实施）。现状：只有待确认、待审批卡片走应用机器人，其余文字通知仍走已失效的自定义机器人 webhook，线上发不出去。分两步：
-  - **A20-1 文字通知全部切到应用机器人**（不依赖新模板，先做）：
-    - `dingtalk-app.ts` 增加群消息发送（`groupMessages/send`，`sampleMarkdown`），复用 accessToken 缓存；`cli.ts` 配置了应用时用它作为 `Notifier`，webhook 凭据改为可选。
-    - 所有通知先以文字发送，正文写明提单人或审批人（该接口不能真正 @）。
-    - 测试：请求体（robotCode、openConversationId、msgKey、msgParam）；失败抛错后沿用"群通知发送失败,请直接查看 MR"；未配置应用时退回 webhook。
-    - 完成标准：部署后推迟、拦截、失败、已上线消息能出现在预备组，日志不再有 `token is not exist`。
-  - **A20-2 需要处理的通知改发卡片并 @**（依赖卡片模板能正常渲染）：
-    - 前置：先查清现有确认/审批卡片渲染空白的原因（模板是否发布、数据是否到达），通知卡片沿用同一结论。
-    - 准备「通知卡片」模板 JSON（只展示，无按钮）放到本人桌面，本人导入并发布后配置 `dingtalkApp.noticeTemplateId`。
-    - 分流：`deferred` / `blocked` / `rejected` / `failed` 发通知卡片并 @，未配置模板或投放失败退回文字；其余仍发文字。
-    - 测试：分流规则、`atUserIds`、退回文字。
+- [x] **A20 群通知统一走应用机器人**（PRD R22、AC16；本人 2026-12-11 决定与 A14、A15、A19 同批实施）。改前只有待确认、待审批卡片走应用机器人，其余文字通知走已失效的自定义机器人 webhook，线上发不出去。分两步：
+  - **A20-1 文字通知全部切到应用机器人**（已部署 003ded4b-d4b18b69）：`dingtalk-app.ts` 的 `sendGroupMarkdown`（`groupMessages/send`、`sampleMarkdown`）与 `createAppNotifier`（`@userId` 整段换 `@名字`）；`notify.ts` 的 `selectNotifier`（有应用用应用，否则退回 webhook，都没有启动报错）；webhook 凭据改为可选。测试：请求体、前缀 id、退回 webhook、未配置与接口报错。
+  - **A20-2 需要处理的通知改发卡片并 @**：不再准备自定义「通知卡片」模板，改用钉钉内置 `StandardCard`（机器人发送互动卡片普通版接口，`atUserListJson` 真正 @），本人无需导入或配置；`buildMessage` / `buildBatchMessage` 给 `deferred` / `blocked` / `rejected` / `failed` 标 `actionable`，应用通知器对它们发卡片，失败退回文字。测试：卡片请求体（StandardCard、cardData、atUserListJson、去掉重复标题行）、失败退回文字、非 actionable 或无 @ 时发文字、四类消息的标记。
+  - 待确认、待审批卡片渲染空白的问题与 A20-2 无关（那是自定义审批模板），仍待本人确认模板是否发布。
 
-
-- [ ] **A19 运行状态网页**（本人 2026-12-11 提出；同日决定与 A20、A15、A14 同批实施，放在最后；访问方式定为内网域名 `release-agent.k3s.xhgjdev.com/ui` 不加登录，域名只解析到 192.168.27.x 内网地址）：
-  - 现状：进度只在 MR 面板的一行结果、群消息和服务日志里，agent 阶段内部（查了什么、为什么推迟）只有结论，日志不打印。
-  - 方向：主进程记录结构化事件（状态流转、阶段开始/结束、每次工具调用的名称、参数摘要、耗时和结果摘要、agent 结论），按 MR 和批次存到状态目录（JSONL，按天滚动）；在现有 HTTP 服务上加只读页面：各仓库上线线（排队、批次、推迟到点时间）、每张 MR 的时间线、agent 实时工具调用流（SSE 推送）。
-  - 约束：页面只经内网域名访问、不加登录；不展示 MR 描述原文、令牌和 Webhook 正文（同日志规范），查询结果只展示打码后的摘要。
+- [ ] **A19 会话改用 agent-runtime + 运行状态网页**（本人 2026-12-11 提出；同日决定改用 `@flower-ai/agent-runtime`，不再用 pi-coding-agent 会话 + `SessionManager.inMemory`；访问方式为内网域名 `release-agent.k3s.xhgjdev.com/ui` 不加登录，域名只解析到 192.168.27.x；方案见 design 6.4）：
+  - `agent/session.ts`：`createPiStageRunner` 改为原生授权的运行时执行器（模型、流、工具、系统提示、`describeTool`），`StageRunner` 接口不变，编排层不感知；`agent/tools.ts` 的 `release_*` 改为 `AgentTool`。
+  - 新增文件型 `SessionStore`（原子写、30 天清理）与事件分发（内存环形缓冲 + SSE 订阅）。
+  - `server.ts`：`/ui` 页面与 `/ui/api/*`；`orchestrator.ts` 提供进行中上线概览，面板结果行变化推送到事件流。
+  - 私有仓库：ingress 增加 `/ui` 前缀路径。
+  - 测试：文件存储往返与原子写；执行器提交后等终态、超时取消、工具经沙箱执行；`describeTool` 打码；概览与会话接口的字段和脱敏；SSE 推送。
+  - 约束：不展示 MR 描述原文、令牌和 Webhook 正文；bash 与 ACK 结果只展示打码后的 500 字符摘要。
 
 ### 阶段 A 验证命令
 

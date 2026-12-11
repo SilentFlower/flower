@@ -180,7 +180,7 @@ T = git rev-list --first-parent origin/<test> ^origin/<prod>
 
 ### 5.6 通知（R5、R11）
 
-通过钉钉自定义机器人 Webhook 加签名发到预备组，用 `at.atUserIds` 精确 @。**R22 起改为 release-agent 应用机器人发送**：`POST /v1.0/robot/groupMessages/send`，`msgKey=sampleMarkdown`，`msgParam={title,text}`，`robotCode` 与 `openConversationId` 复用 `config.dingtalkApp`，accessToken 与卡片共用缓存；该接口不支持 @，所以按本人决定分流：`deferred` / `blocked` / `rejected` / `failed` 用 `createAndDeliver` 发「通知卡片」（`config.dingtalkApp.noticeTemplateId`，只展示，无按钮，`atUserIds` 真正 @），其余键发文字；未配置 `noticeTemplateId` 或卡片投放失败时退回文字。`Notifier` 接口不变，只换实现；未配置应用时仍可退回 webhook。GitLab 用户和钉钉 userId 的映射来自配置，结构与 workorders `config/sync.json` 的 `users` 相同。
+通过钉钉自定义机器人 Webhook 加签名发到预备组，用 `at.atUserIds` 精确 @。**R22 起改为 release-agent 应用机器人发送**：`POST /v1.0/robot/groupMessages/send`，`msgKey=sampleMarkdown`，`msgParam={title,text}`，`robotCode` 与 `openConversationId` 复用 `config.dingtalkApp`，accessToken 与卡片共用缓存；该接口不支持 @，所以按本人决定分流：`deferred` / `blocked` / `rejected` / `failed`（消息标 `actionable`）改用机器人发送互动卡片普通版接口 `POST /v1.0/im/v1.0/robot/interactiveCards/send` 发钉钉内置的 `StandardCard`（`cardData` 为 JSON 字符串：标题 + 一个 markdown 元素，只展示、无按钮；`sendOptions.atUserListJson` 真正 @，最多 30 人），不用导入模板；其余键发文字；卡片发送失败时退回文字。`Notifier` 接口不变，只换实现；未配置应用时仍可退回 webhook。GitLab 用户和钉钉 userId 的映射来自配置，结构与 workorders `config/sync.json` 的 `users` 相同。
 
 | 通知键 | 时机 | @ 谁 |
 | --- | --- | --- |
@@ -228,17 +228,19 @@ T = git rev-list --first-parent origin/<test> ^origin/<prod>
 滚动发布卡 Pending 的自动处理（PRD R18、AC17，A15）不经过模型，由主进程在 `waitForDeploy` 轮询时执行：
 
 - **登记**：配置 `rolloutRecovery: [{ project, job, namespace, deployment, pendingMinutes }]`，目前只登记 `xhgj-ai-platform` 的 `deploy-submit-workflow` → `xhgj-ai/ai-xhgj-workflow`，`pendingMinutes=2`。只有正在等校验的 job 命中登记项才处理。
-- **读取**：每次轮询经 `ack.ts` 读该命名空间的 Pod（与 `release_ack_get` 同一通道），只看名字以 `<deployment>-` 开头、且 ownerReferences 指向该 Deployment 的 ReplicaSet 的 Pod。镜像 tag 含本批合并提交前 8 位的是新 Pod，否则是旧 Pod。
-- **判定**：新 Pod 处于 Pending 且已超过 `pendingMinutes`（按 Pod 创建时间），旧 Pod 中有 Running 的；面板状态里记录的上一次删除对应的新 Pod 已经 Running（或还没删过）；本次发布累计删除数小于副本数减一，且命名空间里没有正在删除（带 deletionTimestamp）的旧 Pod。全部满足才删，每次只删一个（按创建时间最早的旧 Pod）。
-- **删除**：aliyun-ops `ack.py` 新增 `delete-pod` 子命令，经 Workbench 执行 `kubectl delete pod --wait=false`。脚本里再校验一遍：命名空间在 `ALIYUN_ACK_WRITE_NAMESPACES`（主容器设为 `xhgj-ai`，沙箱仍是不存在的命名空间）、Pod 属于该 Deployment、Pod 是旧版本（镜像不含给定的合并提交前 8 位）、同一 Deployment 有超过给定分钟数的 Pending 新 Pod。任一不满足就拒绝。agent 没有任何删除入口，沙箱也没有 Workbench。
-- **记录**：删除写进面板状态 `rollout = { deployment, deleted: [{ pod, at }] }`（重启后据此续判，保证不重复删），结果行写"🔁 新 Pod Pending 超过 2 分钟，已删除旧 Pod <名字>"，群里通知审批人。读取或删除失败只记日志和结果行，不中断部署校验，由原有超时兜底。
+- **读取**：每次轮询经 `ack.ts` 的 `rolloutSnapshot` 读 Deployment 副本数和该命名空间的 Pod 摘要（与 `release_ack_get` 同一通道、同一串行队列），只看属主是 `ReplicaSet/<deployment>-<hash>` 的 Pod（hash 不含连字符，`ai-xhgj-workflow-v3` 的 Pod 不算）。镜像 tag 含实际点 job 的流水线提交前 8 位的是新 Pod（流水线找不到时退回本批最后一个合并提交），否则是旧 Pod。
+- **判定**（纯函数 `planRolloutRecovery`）：新 Pod 处于 Pending 且已超过 `pendingMinutes`（按 Pod 创建时间），旧 Pod 中有 Running 的；上一次删除时 Pending 的新 Pod 已经 Running（或还没删过）；本次发布累计删除数小于副本数减一（单副本从不删）；没有正在删除的旧 Pod。全部满足才删，每次只删创建最早的旧 Pod。
+- **删除**：aliyun-ops `ack.py` 新增 `delete-pod` 子命令（只走 Workbench），经 Workbench 执行 `kubectl delete pod --wait=false`。脚本里再校验一遍：必须配置 `ALIYUN_ACK_WRITE_NAMESPACES` 且命名空间在内（主容器设为 `xhgj-ai`，沙箱仍是不存在的命名空间；其它写命令白名单为空时不限，删 Pod 不行）、Pod 沿 ReplicaSet 的 ownerReferences 属于该 Deployment、Pod 是旧版本、同一 Deployment 有超过给定分钟数的 Pending 新 Pod。任一不满足就拒绝。agent 没有任何删除入口，沙箱也没有 Workbench。
+- **记录**：先把删除写进面板状态 `rollout = { deployment, deleted: [{ pod, pending, at }] }` 再删——进程在两步之间中断时宁可少删，不会因漏记多删；重启后据此续判。面板常驻一行「🔁 时间 新 Pod … 一直 Pending，已自动删除旧 Pod …」（结果行很快会被后续进度覆盖），群里通知审批人。读取失败只记日志（避免每次轮询改一次 MR 描述），删除失败写结果行且不再重试；两者都不中断部署校验，由原有超时兜底。
 
-待增加（PRD R17，开执行前完成）：pre-merge 与 pre-deploy 阶段新增 `release_wait_until({ command, intervalMinutes, timeoutMinutes, reason })` 和 `release_defer_until({ at, reason })`。
+等待与定时（PRD R17，A14）：pre-merge 与 pre-deploy 阶段可用 `release_wait_until({ command, intervalMinutes, timeoutMinutes, reason })` 和 `release_defer_until({ at, reason })`。
 
-- 监视条件写进面板状态，状态为 `waiting`；
-- 由主进程按间隔在沙箱执行 `command`，退出码 0 视为满足，满足后把单子放回上线队列；
-- 超时转 `failed`，并通知审批人；
-- 命令只在沙箱执行，所以只能做只读检查。
+- 不新增状态：沿用 `deferred`，状态里多一个可选的 `wait = { command, intervalMinutes, deadline, reason }`，面板状态显示「⏳ 等待条件」。标签、对账恢复、合批语义（合并前只影响该 MR，合并后作用于整批）、推迟通知都与推迟一致；
+- 首次检查在一个间隔之后（agent 登记时刚确认过不满足）。到点后主进程在沙箱用 `bash -c` 执行 `command`（单次 120 秒），退出码 0 即恢复到 `queued` / `deploying` 并重新执行当前步骤；
+- 未满足时下次检查时间只记在内存，不改 MR 描述（每次改描述 GitLab 都会记一条「修改了描述」）；重启后按面板里的 `deferUntil` 立即检查一次，再按间隔继续；
+- 过了 `deadline` 仍不满足转 `failed` 并通知审批人，结果行带检查命令最后的输出；
+- `release_defer_until` 的 `at` 必须是合法时间、晚于现在、不超过 72 小时；不合法时工具报错，由模型修正；
+- 命令只在沙箱执行，所以只能做只读检查；工具说明要求凭据用环境变量引用，因为命令会记在面板里。
 
 - 所有阶段都能用 pi 内置的 bash、read、write、edit，全部在沙箱里执行。
 - 每个阶段只注册该阶段需要的 release_* 工具。
@@ -278,6 +280,17 @@ aliyun-ops 脚本和说明文档放进沙箱镜像的固定路径。沙箱镜像
 - `ack.ts` 按配置 `ack = { script, cluster, namespaces }` 执行 `ack.py get --via-workbench`：校验命名空间、资源类型（不含 secrets）、资源名；子进程只带 `ALIYUN_*` 等必要环境变量；输出里凭据类值按键名、配置文本中的 `键: 值` / `键=值` 和字符串里嵌着的 JSON（如 last-applied 注解）打码；超时用 SIGINT 中断，让 ack.py 先清理两端的临时 KubeConfig。`release_ack_get` 在所有阶段注册。
 - DMS、SLS 仍在沙箱里用 aliyun-ops 只读脚本查（不需要节点执行能力）。
 - 已知缺口：沙箱与主容器目前共用一把 AK，它有 ECS 远程执行权限，沙箱理论上可以绕过 CLI 直接调云 API。根治需要给沙箱换一把只有 DMS 只读、ACK 描述、SLS 只读权限的 AK（本人在 RAM 操作）。
+
+### 6.4 会话运行时与运行状态网页（A19）
+
+本人 2026-12-11 决定：agent 阶段会话改用 `@flower-ai/agent-runtime`，不再用 pi-coding-agent 的 `createAgentSessionFromServices` + `SessionManager.inMemory`；运行状态网页直接读运行时落盘的会话快照和事件，不另写一套活动日志。
+
+- **原生授权**（与 desktop 相同，不走 code-reviewer 的 `createExecution`）：`createAgentRuntime({ host: "flower-release-agent", store, authorize })`，主体 `{ kind: "service", id: "release-agent" }`。授权返回 `workspaceId`（仓库路径）、`model`（`buildHavefunModel(LLM_PROVIDER, LLM_MODEL)`）、`streamFn`（pi-ai `streamSimple`，带 `LLM_API_KEY`、`X-App-Source: release-agent` 与推理强度）、`systemPrompt`（`SYSTEM_PROMPT`）、`tools`、`describeTool`。
+- **工具**：沙箱里的 bash / read / write / edit 用 pi-coding-agent 的 `createBashTool` 等 `AgentTool` 工厂，`operations` 仍转发到沙箱（凭据隔离不变）；`release_*` 工具改为 `AgentTool`。`describeTool` 给出展示目标：bash 为打码截断后的命令，`release_ack_get` 为命名空间 / 资源 / 名字，其余为空。
+- **会话粒度**：每次阶段运行一个会话（`<仓库短哈希>-<iid>-<阶段>-<时间>`），与现在一样各阶段互不带上下文，行为不变；网页按 MR 归组。`submit` 后等 `terminal` 事件；阶段超时用 `cancelRunning` 取消。
+- **存储**：`SessionStore` 写主容器状态目录 `sessions/<sessionId>.json`（临时文件 + rename 原子替换）；超过 30 天的会话文件启动时和每天清理一次。
+- **网页**：现有 HTTP 服务加 `GET /ui`（单页，原生 JS）、`/ui/api/overview`（各仓库进行中的上线：状态、结果行、推迟 / 等待条件、批次、自动删 Pod 记录）、`/ui/api/sessions?project=&iid=`（会话列表：阶段、起止、状态、步骤数）、`/ui/api/sessions/<id>`（请求记录：工具步骤、结果摘要、结论正文）、`/ui/api/stream`（SSE：运行时事件 + 面板结果行变化）。ingress 增加 `/ui` 前缀路径，只在内网域名、不加登录。
+- **脱敏**：不展示 MR 描述原文、令牌、Webhook 正文；`release_*` 工具结果原样展示；bash 与 `release_ack_get` 的结果只展示经 `maskSensitive` 打码、截断到 500 字符的摘要。
 
 ## 7. 配置与凭据
 
