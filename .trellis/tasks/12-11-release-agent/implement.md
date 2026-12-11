@@ -95,13 +95,12 @@
   - **A20-2 需要处理的通知改发卡片并 @**：不再准备自定义「通知卡片」模板，改用钉钉内置 `StandardCard`（机器人发送互动卡片普通版接口，`atUserListJson` 真正 @），本人无需导入或配置；`buildMessage` / `buildBatchMessage` 给 `deferred` / `blocked` / `rejected` / `failed` 标 `actionable`，应用通知器对它们发卡片，失败退回文字。测试：卡片请求体（StandardCard、cardData、atUserListJson、去掉重复标题行）、失败退回文字、非 actionable 或无 @ 时发文字、四类消息的标记。
   - 待确认、待审批卡片渲染空白的问题与 A20-2 无关（那是自定义审批模板），仍待本人确认模板是否发布。
 
-- [ ] **A19 会话改用 agent-runtime + 运行状态网页**（本人 2026-12-11 提出；同日决定改用 `@flower-ai/agent-runtime`，不再用 pi-coding-agent 会话 + `SessionManager.inMemory`；访问方式为内网域名 `release-agent.k3s.xhgjdev.com/ui` 不加登录，域名只解析到 192.168.27.x；方案见 design 6.4）：
-  - `agent/session.ts`：`createPiStageRunner` 改为原生授权的运行时执行器（模型、流、工具、系统提示、`describeTool`），`StageRunner` 接口不变，编排层不感知；`agent/tools.ts` 的 `release_*` 改为 `AgentTool`。
-  - 新增文件型 `SessionStore`（原子写、30 天清理）与事件分发（内存环形缓冲 + SSE 订阅）。
-  - `server.ts`：`/ui` 页面与 `/ui/api/*`；`orchestrator.ts` 提供进行中上线概览，面板结果行变化推送到事件流。
-  - 私有仓库：ingress 增加 `/ui` 前缀路径。
-  - 测试：文件存储往返与原子写；执行器提交后等终态、超时取消、工具经沙箱执行；`describeTool` 打码；概览与会话接口的字段和脱敏；SSE 推送。
-  - 约束：不展示 MR 描述原文、令牌和 Webhook 正文；bash 与 ACK 结果只展示打码后的 500 字符摘要。
+- [x] **A19 会话改用 agent-runtime + 运行状态网页**（本人 2026-12-11 提出；同日决定改用 `@flower-ai/agent-runtime`，不再用 pi-coding-agent 会话 + `SessionManager.inMemory`；访问方式为内网域名 `release-agent.k3s.xhgjdev.com/ui` 不加登录；方案见 design 6.4）：
+  - `agent/session.ts`：`createRuntimeStageRunner`（原生授权：`buildHavefunModel` + 按协议的 `createModelStream`、沙箱四个 pi 工具 + `release_*`、`describeToolCall`、关闭自动压缩），每次运行一个运行时实例；`StageRun` 增加 `session` 归属。`agent/tools.ts` 的 `release_*` 直接声明 `AgentTool`（`tool()` 擦除泛型）。删除不再需要的 `bindToWorkspace`。
+  - `session-store.ts`（文件存储、按文件名筛选、30 天清理）、`activity.ts`（事件汇总与脱敏）、`status-page.ts` + `status-page-html.ts`（`/ui` 页面与接口、SSE）；`orchestrator.ts` 的 `overview()` 与面板结果行事件；`server.ts` / `cli.ts` 接线。
+  - 镜像加入 `packages/agent-runtime`；私有仓库 `deploy.sh` 改为从 flower HEAD 导出构建，ingress 增加 `/ui`。
+  - 验证：vitest 180/180（新增执行器端到端 3、网页与存储 8、概览 1，沙箱测试改为覆盖 pi 工具经沙箱执行）；按已提交版运行时试构建镜像通过；按 spec 用真实模型 + 本机沙箱服务跑集成验证，agent 执行 `pwd` 得到工作区路径并经自定义工具上报，工具步骤与事件均记录。
+  - 上线后验证：打开 `https://release-agent.k3s.xhgjdev.com/ui`，下一张 MR 分析时实时动态出现工具步骤，会话详情可查看。
 
 ### 阶段 A 验证命令
 

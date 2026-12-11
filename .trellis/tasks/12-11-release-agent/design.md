@@ -286,9 +286,11 @@ aliyun-ops 脚本和说明文档放进沙箱镜像的固定路径。沙箱镜像
 本人 2026-12-11 决定：agent 阶段会话改用 `@flower-ai/agent-runtime`，不再用 pi-coding-agent 的 `createAgentSessionFromServices` + `SessionManager.inMemory`；运行状态网页直接读运行时落盘的会话快照和事件，不另写一套活动日志。
 
 - **原生授权**（与 desktop 相同，不走 code-reviewer 的 `createExecution`）：`createAgentRuntime({ host: "flower-release-agent", store, authorize })`，主体 `{ kind: "service", id: "release-agent" }`。授权返回 `workspaceId`（仓库路径）、`model`（`buildHavefunModel(LLM_PROVIDER, LLM_MODEL)`）、`streamFn`（pi-ai `streamSimple`，带 `LLM_API_KEY`、`X-App-Source: release-agent` 与推理强度）、`systemPrompt`（`SYSTEM_PROMPT`）、`tools`、`describeTool`。
-- **工具**：沙箱里的 bash / read / write / edit 用 pi-coding-agent 的 `createBashTool` 等 `AgentTool` 工厂，`operations` 仍转发到沙箱（凭据隔离不变）；`release_*` 工具改为 `AgentTool`。`describeTool` 给出展示目标：bash 为打码截断后的命令，`release_ack_get` 为命名空间 / 资源 / 名字，其余为空。
-- **会话粒度**：每次阶段运行一个会话（`<仓库短哈希>-<iid>-<阶段>-<时间>`），与现在一样各阶段互不带上下文，行为不变；网页按 MR 归组。`submit` 后等 `terminal` 事件；阶段超时用 `cancelRunning` 取消。
-- **存储**：`SessionStore` 写主容器状态目录 `sessions/<sessionId>.json`（临时文件 + rename 原子替换）；超过 30 天的会话文件启动时和每天清理一次。
+- **工具**：运行时原生授权只接受 pi-agent-core 的 `AgentTool`（`execute(toolCallId, params, signal?, onUpdate?)`）；现在用的是 pi-coding-agent 扩展层的 `ToolDefinition`（`execute` 多一个必填的扩展上下文 `ctx`，平时由 coding-agent 会话的 ExtensionRunner 包装成 `AgentTool`），去掉 coding-agent 会话后没有这层包装。所以只做形态适配、不改行为：bash / read / write / edit 从 `createBashToolDefinition` 等换成同包的 `createBashTool` 等（同一份实现、同样的 `cwd` + `operations` 参数，仍转发到沙箱，凭据隔离不变）；`release_*` 的 `execute` 本来就不用 `ctx`，只把 `defineTool({...})` 换成直接声明 `AgentTool`，工具名、参数、描述和处理函数不变。`describeTool` 给出展示目标：bash 为打码截断后的命令，`release_ack_get` 为命名空间 / 资源 / 名字，其余为空。
+- **会话粒度**：每次阶段运行一个运行时实例和一个新会话（`<仓库短哈希>-<iid>-<阶段>-<北京时间>-<随机>`），与现在一样各阶段互不带上下文，行为不变；实例随运行结束释放，常驻服务内存不随会话数增长（不依赖运行时 0.4.0 的空闲会话驱逐，共用一个实例时仍会常驻最多 256 个带完整消息的空闲会话）。网页按 MR 归组。`submit` 后等 `terminal` 事件；阶段超时用 `cancelRunning` 取消。
+- **系统提示**：只用 `SYSTEM_PROMPT`。pi-coding-agent 会话原来会拼一段默认提示（身份句、按工具 `promptGuidelines` 生成的规则、cwd）；核对后沙箱工具自带的规则只有「可查看 PI_* 环境变量」一条（已关闭 `exposeSessionEnvironment`，拼进去反而误导），其余是通用规则，不再拼接。自动压缩关闭：阶段会话很短，超窗说明输出异常，直接失败更容易发现。
+- **存储**：`SessionStore` 写主容器状态目录 `sessions/<sessionId>.json`（内容为本服务登记的 meta + 运行时快照；临时文件 + rename 原子替换）；列表先按文件名筛仓库哈希和 iid、按时间排序，只解析要返回的文件；超过 30 天的会话文件启动时和每天清理一次。
+- **部署**：镜像加入 `packages/agent-runtime`；私有仓库 `deploy.sh` 改为 `git archive HEAD` 导出 release-agent 与依赖包构建，共享包里其它会话的未提交改动不进镜像也不挡发布，release-agent 自己的路径有未提交改动时仍拒绝发布。
 - **网页**：现有 HTTP 服务加 `GET /ui`（单页，原生 JS）、`/ui/api/overview`（各仓库进行中的上线：状态、结果行、推迟 / 等待条件、批次、自动删 Pod 记录）、`/ui/api/sessions?project=&iid=`（会话列表：阶段、起止、状态、步骤数）、`/ui/api/sessions/<id>`（请求记录：工具步骤、结果摘要、结论正文）、`/ui/api/stream`（SSE：运行时事件 + 面板结果行变化）。ingress 增加 `/ui` 前缀路径，只在内网域名、不加登录。
 - **脱敏**：不展示 MR 描述原文、令牌、Webhook 正文；`release_*` 工具结果原样展示；bash 与 `release_ack_get` 的结果只展示经 `maskSensitive` 打码、截断到 500 字符的摘要。
 
