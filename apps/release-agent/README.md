@@ -87,7 +87,7 @@ docker build -f apps/release-agent/Dockerfile -t flower-release-agent:local .
 
 ## 运行状态网页
 
-主服务在 `/ui` 提供只读页面（只读、不加登录，部署时只经内网域名暴露）：各仓库进行中的上线（状态、结果行、推迟或等待条件、批次、自动删 Pod 记录）、每张 MR 的 agent 会话列表与详情（每一步调用的工具、目标、耗时和结果摘要、agent 结论），以及 SSE 实时动态。会话快照由共享运行时写入状态目录；页面不展示 MR 描述原文和令牌，外部查询结果只给打码后的 500 字摘要。
+主服务在根路径 `/` 提供只读页面（只读、不加登录，部署时只经内网域名暴露；`/ui` 为旧地址，会跳转到 `/`）：左侧是各仓库进行中的上线（状态、结果行、推迟或等待条件、批次、自动删 Pod 记录）和实时动态，中间是会话记录（按天分组，可按仓库、MR 号、阶段筛选并翻看 30 天内的历史），右侧是 TUI 式会话详情：系统提示、阶段提示（不含 MR 描述原文）、每一轮模型输出与 token 用量、每次工具调用的参数和结果（打码，最多 4000 字）。会话快照由共享运行时写入状态目录，接口在 `/api` 下。
 
 ## 源码入口
 
@@ -102,7 +102,7 @@ docker build -f apps/release-agent/Dockerfile -t flower-release-agent:local .
 | `src/gitlab.ts` | 应用内的 GitLab 写客户端 |
 | `src/agent/` | 阶段提示词、release_* 工具（`AgentTool`）、基于 `@flower-ai/agent-runtime` 的阶段会话执行器 |
 | `src/session-store.ts` | 会话快照文件存储（`<状态目录>/sessions`，保留 30 天） |
-| `src/activity.ts` / `src/status-page.ts` | 实时事件与脱敏、运行状态网页 `/ui` |
+| `src/activity.ts` / `src/status-page.ts` / `src/status-page-html.ts` | 实时事件与脱敏、运行状态网页（`/` 与 `/api`） |
 | `src/sandbox/` | 沙箱服务与转发客户端 |
 | `src/specs.ts` | spec 解析、发现与提交 |
 | `src/notify.ts` / `src/dingtalk-app.ts` | 群通知（应用机器人优先，退回自定义机器人）、钉钉卡片与 Stream 回调 |

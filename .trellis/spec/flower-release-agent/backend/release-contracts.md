@@ -329,18 +329,25 @@ overview(): Promise<Array<{ project; releases: ReleaseOverview[] }>>; deps.activ
 createStatusPage(sources): (req, res) => Promise<boolean>; createReleaseServer({ webhookSecret, target, statusPage? })
 ```
 
-HTTP(只读,经 ingress `/ui` 前缀,内网域名,不加登录):`GET /ui`、`GET /ui/api/overview`、`GET /ui/api/sessions?project=&iid=`、`GET /ui/api/sessions/<id>`、`GET /ui/api/stream`(SSE)。
+HTTP(只读,内网域名,不加登录;A25 起页面在根路径):`GET /`、`GET /api/overview`、`GET /api/sessions?project=&iid=&stage=&offset=&limit=`(`{ hasMore, sessions }`)、`GET /api/sessions/<id>`(`{ meta, systemPrompt, requests, transcript, toolDurations }`)、`GET /api/stream`(SSE);`/ui` 及其子路径 302 到 `/`。
+
+```typescript
+// status-page.ts
+buildTranscript(messages: readonly AgentMessage[]): TranscriptEntry[]; // prompt / assistant / tool / other
+// agent/prompts.ts
+redactMrDescriptions(prompt: string): string;
+```
 
 ### 3. Contracts
 
 - 原生授权:`createAgentRuntime({ host: "flower-release-agent", store, authorize })`,主体 `{ kind: "service", id: "release-agent" }`;授权给 `workspaceId = 仓库路径`、`model = buildHavefunModel(LLM_PROVIDER, LLM_MODEL)`、`streamFn = createModelStream(推理强度)`(显式 `apiKey = LLM_API_KEY`、`X-App-Source: release-agent`;`off` 时不传 reasoning;Gemini 的 `xhigh` 降为 `high`)、`tools = 沙箱四个工具 + 本阶段 release_*`、`systemPrompt = SYSTEM_PROMPT`(不拼 pi 默认系统提示,工具自带规则只有 `PI_*` 环境变量一条,已关闭)、`describeTool = describeToolCall`、`compaction = { auto: false }`(阶段会话很短,超窗说明输出异常)。
 - 每次阶段运行一个运行时实例和一个新会话(各阶段不共享上下文,与改造前一致);实例随运行结束释放,常驻服务内存不随会话数增长。`submit` 后等 `terminal`;超时先 `cancelRunning`(已开始)或 `cancelQueued`,抛 `阶段会话超过 N 秒,已取消`;非 `succeeded` 抛 `阶段会话结束,状态 <status>:<失败说明>`;编排层照旧记日志并按"agent 未给出结论"处理。
-- 存储:`<RELEASE_AGENT_STATE_DIR>/sessions/<sessionId>.json` 内容 `{ meta, snapshot }`,先写 `.<pid>.tmp` 再 rename,权限 0600;`begin` 登记的 meta 在首次保存时落盘,未登记保存抛 `会话 … 未登记`;会话 ID 只允许 `[A-Za-z0-9._-]`,读非法 ID 返回 undefined;`list` 先按文件名筛仓库哈希、iid 并按时间倒序取前 N 个再解析;启动时和每 24 小时删除修改时间超过 30 天的 `.json` / `.tmp`。
+- 存储:`<RELEASE_AGENT_STATE_DIR>/sessions/<sessionId>.json` 内容 `{ meta, snapshot }`,先写 `.<pid>.tmp` 再 rename,权限 0600;`begin` 登记的 meta 在首次保存时落盘,未登记保存抛 `会话 … 未登记`;会话 ID 只允许 `[A-Za-z0-9._-]`,读非法 ID 返回 undefined;`list(filter: { project?, iid?, stage? }, limit, offset)` 先按文件名筛仓库哈希、iid、阶段并按时间倒序取那一页再解析;启动时和每 24 小时删除修改时间超过 30 天的 `.json` / `.tmp`。
 - 事件:`publishRuntime` 丢掉 `text_delta`,`tool_result.text` 换成 `[summarizeToolResult(...)]`;编排层 `persist` 在状态或结果行变化时 `publishPanel`;内存保留最近 500 条,订阅者抛错不影响其它订阅者。
-- 脱敏:`release_*`(除 `release_ack_get`)结果原样截断到 2000 字;bash、读文件、`release_ack_get` 等经 `maskSensitive` 打码后截断到 500 字;会话详情不返回模型输入(含 MR 描述),agent 结论正文打码后截断到 4000 字;概览不含 MR 描述和等待检查命令(只给原因与最晚时间);bash 展示目标为打码后的单行命令。
-- 网页:概览缓存 15 秒;会话列表不带 MR 时取最近 50 个、带 MR 时最多 200 个;SSE 先补发 `recent()`,再推新事件,每 25 秒发 `: ping` 心跳并带 `X-Accel-Buffering: no`;非 GET 返回 405,未知路径 404,不是 `/ui` 的请求交回 Webhook 路由。
+- 脱敏(本人 2026-12-12 选定会话详情的展示边界):实时事件里 `release_*`(除 `release_ack_get`)结果原样截断到 2000 字,bash、读文件、`release_ack_get` 等打码后截断到 500 字;会话详情是 TUI 式完整对话:`systemPrompt` 原样,阶段提示经 `redactMrDescriptions` 从 MR 描述标题删到最后一个 `\n## 相关 spec`(描述里伪造的标题不生效,spec 索引随之隐藏),模型正文、推理(非空时)、工具参数经 `maskSensitive` 全量(正文上限 2 万字),工具结果打码后截断到 4000 字并标 `truncated`,每轮给模型名、`usage.input/output/cacheRead`、`stopReason`、`errorMessage`;概览不含 MR 描述和等待检查命令(只给原因与最晚时间);bash 展示目标为打码后的单行命令。
+- 网页:概览缓存 15 秒;会话列表每页 50 条(上限 200),多取一条判断 `hasMore`,页面按天分组、可按仓库 / MR 号 / 阶段筛选、「加载更早的会话」翻看 30 天内的历史;运行中的会话详情每 4 秒刷新,收到该会话事件时立即刷新;SSE 先补发 `recent()`,再推新事件,每 25 秒发 `: ping` 心跳并带 `X-Accel-Buffering: no`;非 GET 返回 405,`/api` 下未知路径 404,`/`、`/ui*`、`/api/*` 以外的请求交回 Webhook 与健康检查路由;页面所有服务端文本用 `textContent` 渲染,样式里 `[hidden]` 强制不显示。
 - 依赖:`@flower-ai/agent-runtime` 与工作区版本一致(当前 0.4.0,版本不一致时 npm 不会链接工作区包),另直接依赖 `@earendil-works/pi-agent-core` / `pi-ai` 1.6.0。
-- 部署:镜像加入 `packages/agent-runtime`;私有仓库 `deploy.sh` 用 `git archive HEAD` 导出 release-agent 与依赖包构建(共享包里其它会话的未提交改动不会进镜像),release-agent 自己的路径有未提交改动时拒绝发布;ingress 增加 `/ui` 前缀路径。
+- 部署:镜像加入 `packages/agent-runtime`;私有仓库 `deploy.sh` 用 `git archive HEAD` 导出 release-agent 与依赖包构建(共享包里其它会话的未提交改动不会进镜像),release-agent 自己的路径有未提交改动时拒绝发布;ingress 开放 `/`(精确)、`/api`(前缀)、`/ui`(前缀,跳转)与 `/hooks/gitlab`,`/healthz` 不对外。
 
 ### 4. Validation & Error Matrix
 
@@ -348,25 +355,27 @@ HTTP(只读,经 ingress `/ui` 前缀,内网域名,不加登录):`GET /ui`、`GET
 |------|------|
 | 模型流报错 | 会话 `failed`,执行器抛错,编排层按未给结论处理 |
 | 阶段超时 | 取消运行,会话 `cancelled`,执行器抛 `已取消` |
-| 会话文件不存在 / ID 非法 | `GET /ui/api/sessions/<id>` 404 |
-| 写请求访问 `/ui` | 405 |
+| 会话文件不存在 / ID 非法 | `GET /api/sessions/<id>` 404 |
+| 写请求访问页面或 `/api` | 405 |
+| 访问旧地址 `/ui*` | 302 到 `/` |
 | SSE 客户端断开 | 取消订阅、停心跳 |
 | 清理会话文件失败 | 只记日志 |
 
 ### 5. Scenarios and Examples
 
-- Normal:观察阶段 agent 调 bash 查 SLS、调 `release_ack_get`、最后 `release_report_result`;网页实时动态依次出现「▶ bash 命令」「✔ bash 摘要」「会话结束 完成」,会话详情列出每一步的目标、耗时和结果摘要。
+- Normal:观察阶段 agent 调 bash 查 SLS、调 `release_ack_get`、最后 `release_report_result`;实时动态依次出现「⏺ bash 命令」「⎿ bash 摘要」「结束 · 完成」;会话详情按轮展示「◆ 模型 ↑输入 ↓输出」、正文、「⏺ 工具(参数)」与「⎿ 结果」(长结果可展开)。
 - Base/boundary:服务重启后实时动态清空,历史会话仍可在列表和详情里看到。
-- Incorrect use:网页直接展示请求记录的 `input` 或完整工具结果——会把 MR 描述和生产查询数据暴露在不登录的页面上。
+- Incorrect use:网页直接展示请求记录的 `input` 或不截断的工具结果——会把 MR 描述和大段生产查询数据暴露在不登录的页面上。
+- Incorrect use:按第一个 `## 相关 spec` 截掉 MR 描述——组员在描述里写这个标题,后半段描述就会显示出来(测试实际发现)。
 - Incorrect use:整个服务共用一个运行时实例——运行时会在内存里保留空闲会话(0.4.0 起默认最多 256 个,带完整消息),常驻服务白占内存;各阶段会话本来就互不复用。
-- Correct handling:每次运行一个实例,详情只给步骤、摘要和打码结论。
+- Correct handling:每次运行一个实例;详情去掉 MR 描述、打码并截断工具结果。
 
 ### 6. Tests Required
 
 - `__tests__/runtime-runner.test.ts`:脚本化模型依次调 bash(经沙箱、cwd 为工作区)和 `release_report_result`(处理函数收到参数),快照带两步落盘、无临时文件、结论正文、bash 目标打码,实时事件含 started / tool_started / tool_result / terminal 且无 text_delta;模型失败抛 `状态 failed`;超时抛 `已取消`、快照为 `cancelled`。
-- `__tests__/status-page.test.ts`:存储往返、未登记拒绝、非法 ID、按 MR 筛选与倒序、limit、30 天清理;摘要与展示目标打码;事件汇总丢正文、容量、订阅者隔离;页面、概览缓存、非 `/ui` 交回、会话列表与详情(不含输入与密码)、404 / 405、SSE 补发与推送。
+- `__tests__/status-page.test.ts`:存储往返、未登记拒绝、非法 ID、按 MR 筛选与倒序、limit、30 天清理;摘要与展示目标打码;事件汇总丢正文、容量、订阅者隔离;根路径页面与 `/ui` 跳转、`/healthz` 和 `/hooks/gitlab` 交回其它路由、概览缓存、会话列表分页(`hasMore`、offset)与阶段筛选、会话详情(真实阶段提示含同批 MR 与描述里伪造的标题时描述原文和令牌、密码都不出现,用量与参数打码,结果截断到 4000 字)、其它角色与图片片段、404 / 405、SSE 补发与推送;`redactMrDescriptions` 无描述时原样。
 - `__tests__/orchestrator.test.ts`:概览只给等待原因和最晚时间、不含检查命令;面板结果行变化推送。
-- 集成:见「沙箱凭据隔离」的真实模型验证。上线后:打开 `https://release-agent.k3s.xhgjdev.com/ui`,下一张 MR 分析时实时动态出现工具步骤,会话详情可查看。
+- 集成:见「沙箱凭据隔离」的真实模型验证。上线后:打开 `https://release-agent.k3s.xhgjdev.com/`,下一张 MR 分析时实时动态出现工具步骤,会话详情可按轮查看模型调用。
 
 ---
 

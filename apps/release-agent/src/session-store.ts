@@ -114,13 +114,18 @@ export class FileSessionStore implements SessionStore {
 	/**
 	 * 列出会话,按开始时间倒序
 	 *
-	 * 先按文件名(会话 ID)筛选、排序,只解析要返回的文件;不符合 sessionIdOf 格式的文件跳过。
+	 * 先按文件名(会话 ID)筛选、排序,只解析要返回的那一页;不符合 sessionIdOf 格式的文件跳过。
 	 *
-	 * @param filter 只看某个仓库或某张 MR(按 MR 筛时要同时给仓库)
+	 * @param filter 只看某个仓库、某张 MR(要同时给仓库)或某个阶段
 	 * @param limit 最多返回条数
+	 * @param offset 跳过前多少条(分页翻看历史)
 	 * @returns 会话信息与快照
 	 */
-	async list(filter: { project?: string; iid?: number } = {}, limit = 50): Promise<SessionFile[]> {
+	async list(
+		filter: { project?: string; iid?: number; stage?: string } = {},
+		limit = 50,
+		offset = 0,
+	): Promise<SessionFile[]> {
 		const names = await readdir(this.directory).catch((error: NodeJS.ErrnoException) => {
 			if (error.code === "ENOENT") return [] as string[];
 			throw error;
@@ -131,8 +136,9 @@ export class FileSessionStore implements SessionStore {
 			.filter((match): match is RegExpExecArray => match !== null)
 			.filter((match) => hash === undefined || match[1] === hash)
 			.filter((match) => filter.iid === undefined || Number(match[2]) === filter.iid)
+			.filter((match) => filter.stage === undefined || match[3] === filter.stage)
 			.sort((a, b) => (b[4] as string).localeCompare(a[4] as string))
-			.slice(0, limit);
+			.slice(offset, offset + limit);
 		const files: SessionFile[] = [];
 		for (const match of candidates) {
 			const file = await this.read(match[0]).catch(() => undefined);
