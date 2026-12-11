@@ -477,6 +477,29 @@ describe("编排", () => {
 		expect(gitlab.mr(1).description).toContain("作者补充:需要先执行 SQL");
 	});
 
+	it("只读试运行:检查不通过也只写面板,不在群里发通知", async () => {
+		config = { ...config, features: { execute: false } };
+		const orch = orchestrator(fakeSandbox({ testCommits: "c1\n" }));
+		await openAndAnalyze(orch);
+		expect(state(1)?.status).toBe("blocked");
+		expect(gitlab.mr(1).labels).toEqual([config.labels.blocked]);
+		expect(sent).toEqual([]);
+	});
+
+	it("草稿 MR 不写面板,转为正式 MR 后由对账补做分析", async () => {
+		gitlab.mr(1).draft = true;
+		const orch = orchestrator();
+		await openAndAnalyze(orch);
+		await orch.reconcile();
+		await orch.idle();
+		expect(state(1)).toBeUndefined();
+		expect(gitlab.mr(1).labels).toEqual([]);
+		gitlab.mr(1).draft = false;
+		await orch.reconcile();
+		await orch.idle();
+		expect(state(1)?.status).toBe("pending_confirm");
+	});
+
 	it("FBK-002:重启恢复时按批准时间而不是 MR 更新时间排队", async () => {
 		const template = structuredClone(gitlab.mr(1));
 		const queued = (iid: number, at: string): MergeRequest => {

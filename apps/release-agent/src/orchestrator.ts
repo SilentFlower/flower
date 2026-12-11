@@ -292,6 +292,8 @@ export class Orchestrator {
 	private async analyze(project: ProjectConfig, iid: number): Promise<void> {
 		const mr = await this.deps.gitlab.getMergeRequest(project.path, iid);
 		if (mr.state !== "opened" || mr.targetBranch !== project.targetBranch) return;
+		// 草稿还没准备好上线,不写面板;转为正式 MR 后由定时对账补做分析
+		if (mr.draft) return;
 		const ref = this.repoRef(project);
 		await prepareRepo(this.deps.sandbox, ref, iid);
 
@@ -824,6 +826,7 @@ export class Orchestrator {
 	 * 写回面板、标签,并按需发通知
 	 *
 	 * 先发通知再写状态:崩溃窗口内最多重复一条消息,但不会漏发。
+	 * 只读试运行期间组员仍按原流程上线,只写面板和标签,不在群里发通知,避免误导。
 	 */
 	private async persist(
 		project: ProjectConfig,
@@ -834,7 +837,7 @@ export class Orchestrator {
 	): Promise<PanelState> {
 		const config = this.deps.config();
 		let next = state;
-		if (notify && !state.notified.includes(notify)) {
+		if (notify && config.features.execute && !state.notified.includes(notify)) {
 			try {
 				await this.deps.notifier.send(this.message(notify, project, mr, state, detail));
 				next = { ...next, notified: [...next.notified, notify] };

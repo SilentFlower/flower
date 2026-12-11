@@ -90,7 +90,8 @@ decide(state: PanelState | undefined, event: PanelEvent, context: DecideContext)
 | 一次事件改了多项操作 | 整体拒绝 |
 | 确认后改 job | 回到 `pending_confirm` |
 | 状态标记被改动(签名失败) | 用基准状态重绘;重启后无有效标记时重新分析 |
-| `features.execute=false` | 面板不渲染操作勾选框,任何勾选被拒绝 |
+| `features.execute=false` | 面板不渲染操作勾选框,任何勾选被拒绝;`persist` 不发群通知(只写面板和标签) |
+| MR 为草稿 | `analyze` 直接返回,不写面板;转为正式 MR 后由定时对账补做分析 |
 
 ### 5. Scenarios and Examples
 
