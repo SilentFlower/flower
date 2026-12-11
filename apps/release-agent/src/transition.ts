@@ -6,7 +6,7 @@
  * 任何非法勾选都整体拒绝:返回原状态并附原因,重绘面板后勾选自然复位。
  */
 
-import { type PanelState, type PanelTicks, parseTicks } from "./panel.js";
+import { type PanelState, type PanelTicks, parseTicks, RECHECK_STATUSES } from "./panel.js";
 
 /** 通知键(用于去重) */
 export type NotifyKey = "confirm" | "approval" | "rejected" | "done" | "failed" | "blocked" | "deferred";
@@ -39,7 +39,7 @@ export interface DecideContext {
 /** 状态流转结果 */
 export type Decision =
 	| { kind: "ignore" }
-	| { kind: "analyze"; result: string }
+	| { kind: "analyze"; result: string /** 审批人要求重新检查:同一提交的已驳回单子也要用新分析覆盖 */; recheck?: boolean }
 	| { kind: "update"; state: PanelState; notify?: NotifyKey; enqueueRelease?: boolean };
 
 /** 合并前的状态:这些状态下推新提交需要重新分析 */
@@ -176,6 +176,18 @@ export function decide(state: PanelState | undefined, event: PanelEvent, context
 			next = { ...next, status: "pending_confirm", confirmed: undefined };
 			next.result = resultLine(event.now, "↩️", "审批人撤销了驳回,请作者重新确认");
 			return { kind: "update", state: next };
+
+		case "recheck":
+			// 面板上的「重新检查」总是渲染为未勾选,有变化只可能是勾上
+			if (!isApprover) return reject(state, event, "只有审批人可以重新检查");
+			if (!RECHECK_STATUSES.has(state.status) || state.mergeCommitSha) {
+				return reject(state, event, "当前状态不能重新检查");
+			}
+			return {
+				kind: "analyze",
+				result: resultLine(event.now, "🔁", "审批人要求重新检查,正在按当前提交重新分析"),
+				recheck: true,
+			};
 	}
 }
 
@@ -203,10 +215,15 @@ export function resultLine(now: string, icon: string, text: string): string {
 function changedActions(
 	state: PanelState,
 	ticks: PanelTicks,
-): Array<{ key: "confirm" | "approve" | "reject"; checked: boolean }> {
-	const expected = { confirm: !!state.confirmed, approve: !!state.approved, reject: state.status === "rejected" };
-	const changes: Array<{ key: "confirm" | "approve" | "reject"; checked: boolean }> = [];
-	for (const key of ["confirm", "approve", "reject"] as const) {
+): Array<{ key: "confirm" | "approve" | "reject" | "recheck"; checked: boolean }> {
+	const expected = {
+		confirm: !!state.confirmed,
+		approve: !!state.approved,
+		reject: state.status === "rejected",
+		recheck: false,
+	};
+	const changes: Array<{ key: "confirm" | "approve" | "reject" | "recheck"; checked: boolean }> = [];
+	for (const key of ["confirm", "approve", "reject", "recheck"] as const) {
 		const value = ticks[key];
 		if (value !== undefined && value !== expected[key]) changes.push({ key, checked: value });
 	}

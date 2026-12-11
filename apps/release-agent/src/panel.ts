@@ -89,7 +89,15 @@ export interface PanelTicks {
 	confirm: boolean | undefined;
 	approve: boolean | undefined;
 	reject: boolean | undefined;
+	recheck: boolean | undefined;
 }
+
+/**
+ * 审批人可以要求「重新检查」的状态:合并前被拦截或已驳回
+ *
+ * 推迟不在内:推迟到点后服务会自动重新检查,手动重查会和它并发。
+ */
+export const RECHECK_STATUSES: ReadonlySet<ReleaseStatus> = new Set(["blocked", "rejected"]);
 
 /** 渲染面板需要的上下文 */
 export interface RenderContext {
@@ -234,8 +242,14 @@ export function readState(description: string, key: string): PanelState | undefi
 export function parseTicks(description: string): PanelTicks | undefined {
 	const { panel } = extractPanel(description);
 	if (!panel) return undefined;
-	const ticks: PanelTicks = { jobs: new Map(), confirm: undefined, approve: undefined, reject: undefined };
-	const pattern = /^\s*[-*] \[([ xX])\] .*<!-- ra:(confirm|approve|reject|job:([^\s]+)) -->\s*$/;
+	const ticks: PanelTicks = {
+		jobs: new Map(),
+		confirm: undefined,
+		approve: undefined,
+		reject: undefined,
+		recheck: undefined,
+	};
+	const pattern = /^\s*[-*] \[([ xX])\] .*<!-- ra:(confirm|approve|reject|recheck|job:([^\s]+)) -->\s*$/;
 	for (const line of panel.split("\n")) {
 		const match = pattern.exec(line);
 		if (!match) continue;
@@ -245,6 +259,7 @@ export function parseTicks(description: string): PanelTicks | undefined {
 		else if (key === "confirm") ticks.confirm = checked;
 		else if (key === "approve") ticks.approve = checked;
 		else if (key === "reject") ticks.reject = checked;
+		else if (key === "recheck") ticks.recheck = checked;
 	}
 	return ticks;
 }
@@ -313,6 +328,10 @@ export function renderPanel(state: PanelState, context: RenderContext, key: stri
 		lines.push(`- [${state.confirmed ? "x" : " "}] ✅ 确认上线(MR 作者或白名单成员) <!-- ra:confirm -->`);
 		lines.push(`- [${state.approved ? "x" : " "}] 🟢 批准上线(审批人,待确认时可直接批准) <!-- ra:approve -->`);
 		lines.push(`- [${state.status === "rejected" ? "x" : " "}] ⛔ 驳回(审批人,理由写在评论里) <!-- ra:reject -->`);
+		// 重新检查是一次性动作,勾选后服务重绘时总是复位为未勾选
+		if (RECHECK_STATUSES.has(state.status) && !state.mergeCommitSha) {
+			lines.push("- [ ] 🔁 重新检查(审批人,按当前提交重新分析) <!-- ra:recheck -->");
+		}
 	} else {
 		lines.push("> 当前为只读试运行:面板只提供分析,请按原流程找审批人上线。");
 	}

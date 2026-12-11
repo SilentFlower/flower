@@ -141,6 +141,8 @@ export class Orchestrator {
 	private readonly states = new Map<string, PanelState>();
 	private readonly seenEvents: string[] = [];
 	private readonly pendingAnalysis = new Set<string>();
+	/** 审批人要求重新检查、还没执行分析的 MR */
+	private readonly recheckRequested = new Set<string>();
 	/** 已排队、尚未开始的上线任务,键为仓库路径 */
 	private readonly pendingRelease = new Set<string>();
 	/** 推迟到点后重新排队的定时器,键为仓库路径 */
@@ -288,7 +290,7 @@ export class Orchestrator {
 		if (decision.kind === "analyze") {
 			if (decision.result)
 				await this.persist(project, mr, { ...state, sequence: state.sequence + 1, result: decision.result });
-			this.enqueueAnalysis(project, mr.iid);
+			this.enqueueAnalysis(project, mr.iid, decision.recheck === true);
 			return;
 		}
 		await this.persist(project, mr, decision.state, decision.notify);
@@ -300,8 +302,14 @@ export class Orchestrator {
 
 	// ---------- 分析 ----------
 
-	private enqueueAnalysis(project: ProjectConfig, iid: number): void {
+	/**
+	 * 排一次分析
+	 *
+	 * @param recheck 审批人要求重新检查:即使已有一次未执行的分析在排队,也要带上这个标记
+	 */
+	private enqueueAnalysis(project: ProjectConfig, iid: number, recheck = false): void {
 		const key = this.keyOf(project.path, iid);
+		if (recheck) this.recheckRequested.add(key);
 		if (this.pendingAnalysis.has(key)) return;
 		this.pendingAnalysis.add(key);
 		void this.analysisLane.push(async () => {
@@ -311,6 +319,7 @@ export class Orchestrator {
 	}
 
 	private async analyze(project: ProjectConfig, iid: number): Promise<void> {
+		const recheck = this.recheckRequested.delete(this.keyOf(project.path, iid));
 		const mr = await this.deps.gitlab.getMergeRequest(project.path, iid);
 		if (mr.state !== "opened" || mr.targetBranch !== project.targetBranch) return;
 		// 草稿还没准备好上线,不写面板;转为正式 MR 后由定时对账补做分析
@@ -357,7 +366,9 @@ export class Orchestrator {
 				previous &&
 				previous.analyzedSha === mr.sha &&
 				previous.status !== "pending_confirm" &&
-				previous.status !== "blocked"
+				previous.status !== "blocked" &&
+				// 同一提交的已驳回单子只有审批人要求重新检查时才覆盖,其它情况保留驳回
+				!(recheck && previous.status === "rejected")
 			) {
 				return;
 			}

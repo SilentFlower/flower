@@ -2,7 +2,7 @@
  * transition.ts 单元测试
  *
  * 覆盖 AC2/AC3/AC11 的判定:作者或白名单成员确认、审批人批准/驳回、非授权勾选复位、确认后改 job、
- * 批准前 HEAD 变化、推新提交重新分析、只读试运行拒绝勾选、状态标记被改动时恢复。
+ * 批准前 HEAD 变化、推新提交重新分析、审批人重新检查、只读试运行拒绝勾选、状态标记被改动时恢复。
  */
 
 import { describe, expect, it } from "vitest";
@@ -236,6 +236,51 @@ describe("审批", () => {
 			context,
 		);
 		expect(decision.kind === "update" && decision.state.status).toBe("deploying");
+	});
+});
+
+describe("审批人重新检查", () => {
+	const approvals = {
+		confirmed: { userId: AUTHOR, at: "x", sha: "sha1" },
+		approved: { userId: APPROVER, at: "x", sha: "sha1", eventUuid: "e" },
+	};
+
+	it("已拦截、已驳回时面板上有「重新检查」,其它状态和已合并时没有", () => {
+		expect(render(sampleState({ status: "blocked" }))).toContain("<!-- ra:recheck -->");
+		expect(render(sampleState({ status: "rejected" }))).toContain("<!-- ra:recheck -->");
+		expect(render(sampleState({ status: "deferred" }))).not.toContain("<!-- ra:recheck -->");
+		expect(render(sampleState({ status: "pending_confirm" }))).not.toContain("<!-- ra:recheck -->");
+		expect(render(sampleState({ status: "blocked", mergeCommitSha: "m1" }))).not.toContain("<!-- ra:recheck -->");
+	});
+
+	it.each(["blocked", "rejected"] as const)("审批人在 %s 时勾重新检查:按当前提交重新分析", (status) => {
+		const state = sampleState({ status });
+		const decision = decide(
+			state,
+			event({ actorId: APPROVER, changedDescription: tick(render(state), "recheck", true) }),
+			context,
+		);
+		expect(decision).toEqual({
+			kind: "analyze",
+			result: "🔁 12-11 10:00 · 审批人要求重新检查,正在按当前提交重新分析",
+			recheck: true,
+		});
+	});
+
+	it("非审批人勾重新检查被拒绝,状态不变", () => {
+		const state = sampleState({ status: "blocked" });
+		const decision = decide(state, event({ changedDescription: tick(render(state), "recheck", true) }), context);
+		expect(decision.kind === "update" && decision.state.status).toBe("blocked");
+		expect(decision.kind === "update" && decision.state.result).toContain("只有审批人可以重新检查");
+	});
+
+	it("排队中的单子伪造「重新检查」勾选被拒绝", () => {
+		const state = sampleState({ status: "queued", ...approvals });
+		// 用已拦截时的面板伪造勾选:除重新检查外其余勾选与当前状态一致
+		const forged = tick(render(sampleState({ status: "blocked", ...approvals })), "recheck", true);
+		const decision = decide(state, event({ actorId: APPROVER, changedDescription: forged }), context);
+		expect(decision.kind === "update" && decision.state.status).toBe("queued");
+		expect(decision.kind === "update" && decision.state.result).toContain("当前状态不能重新检查");
 	});
 });
 

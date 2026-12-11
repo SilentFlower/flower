@@ -326,6 +326,56 @@ describe("编排", () => {
 		expect(queries).toEqual([{ namespace: "xhgj-sprite", resource: "deployments", name: "chat" }]);
 	});
 
+	describe("审批人重新检查", () => {
+		/** 第一次分析报一条拦截检查,之后按正常脚本分析 */
+		const blockFirstAnalysis = () => {
+			let blockOnce = true;
+			const agent = scriptedAgent(calls);
+			return async (run: StageRun) => {
+				const report = run.tools.find((tool) => tool.name === "release_report_analysis");
+				if (report && blockOnce) {
+					blockOnce = false;
+					await (report.execute as unknown as (id: string, params: unknown) => Promise<unknown>)("call-1", {
+						summary: "代码评审意见未解决",
+						jobs: [{ name: "deploy-submit-a", recommended: true, reason: "改动在 a" }],
+						checks: [{ level: "block", text: "代码评审意见未解决" }],
+						risks: [],
+						postActions: [],
+					});
+					return;
+				}
+				await agent(run);
+			};
+		};
+
+		it("已拦截时审批人勾重新检查:按当前提交重新分析,不再拦截则回到待确认;非审批人被拒绝", async () => {
+			const orch = orchestrator(fakeSandbox(), undefined, { runStage: blockFirstAnalysis() });
+			await openAndAnalyze(orch);
+			expect(state(1)?.status).toBe("blocked");
+			expect(gitlab.mr(1).description).toContain("<!-- ra:recheck -->");
+
+			await tickAs(orch, 1, AUTHOR, "recheck", true);
+			expect(state(1)?.status).toBe("blocked");
+			expect(state(1)?.result).toContain("只有审批人可以重新检查");
+
+			await tickAs(orch, 1, APPROVER, "recheck", true);
+			expect(state(1)?.status).toBe("pending_confirm");
+			expect(state(1)?.analyzedSha).toBe("sha1");
+			expect(gitlab.mr(1).description).not.toContain("<!-- ra:recheck -->");
+		});
+
+		it("已驳回时审批人勾重新检查:同一提交的新分析覆盖驳回,回到待确认", async () => {
+			const orch = orchestrator();
+			await openAndAnalyze(orch);
+			await tickAs(orch, 1, APPROVER, "reject", true);
+			expect(state(1)?.status).toBe("rejected");
+
+			await tickAs(orch, 1, APPROVER, "recheck", true);
+			expect(state(1)?.status).toBe("pending_confirm");
+			expect(state(1)?.confirmed).toBeUndefined();
+		});
+	});
+
 	it("完整一单:分析 → 确认 → 批准 → 合并 → 只点已选 job → 完成并给工单打标", async () => {
 		const orch = orchestrator();
 		await openAndAnalyze(orch);

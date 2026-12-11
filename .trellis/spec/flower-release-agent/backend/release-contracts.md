@@ -137,9 +137,10 @@ decide(state: PanelState | undefined, event: PanelEvent, context: DecideContext)
 ### 3. Contracts
 
 - 标记:`<!-- release-agent:state:v1:<token> -->`,位于 `<!-- release-agent:panel:start:v1 -->` 与 `...:end:v1 -->` 之间;面板外的作者内容按原样保留(`extractPanel` / `replacePanel` 往返不变)。
-- 勾选框行尾键:`<!-- ra:confirm -->`、`<!-- ra:approve -->`、`<!-- ra:reject -->`、`<!-- ra:job:<name> -->`;只认键,不认可见文字。
+- 勾选框行尾键:`<!-- ra:confirm -->`、`<!-- ra:approve -->`、`<!-- ra:reject -->`、`<!-- ra:recheck -->`、`<!-- ra:job:<name> -->`;只认键,不认可见文字。
+- 重新检查:`RECHECK_STATUSES = {blocked, rejected}` 且没有 `mergeCommitSha` 时才渲染 `ra:recheck`,并且总是渲染为未勾选(一次性动作);`decide` 对审批人的勾选返回 `{kind: "analyze", result, recheck: true}`,编排层把 `recheck` 记进 `recheckRequested` 后排分析。`analyze` 写回时,同一 `analyzedSha` 的 `rejected` 只有带 `recheck` 才被新分析覆盖(`blocked` 本来就会被覆盖)。推迟不在内:到点会自动重新检查,手动重查会与它并发。
 - 勾选差异以本服务最近写入的状态为基准(缓存 → 改动前描述里的有效标记 → 当前描述),不以事件前描述为基准。
-- 授权:确认 / 改 job 只认 `event.actorId === mr.authorId` 或 `config.confirmers` 里的人;批准 / 驳回只认 `config.approvers`;机器人自身事件(`config.gitlab.botUserId`)直接丢弃;`X-Gitlab-Event-UUID` 去重。
+- 授权:确认 / 改 job 只认 `event.actorId === mr.authorId` 或 `config.confirmers` 里的人;批准 / 驳回 / 重新检查只认 `config.approvers`;机器人自身事件(`config.gitlab.botUserId`)直接丢弃;`X-Gitlab-Event-UUID` 去重。
 - 签名密钥 `RELEASE_STATE_KEY` 只在主容器。
 - `persist` 写回前重新读取 MR 描述与标签,只替换面板部分。
 
@@ -151,6 +152,9 @@ decide(state: PanelState | undefined, event: PanelEvent, context: DecideContext)
 | 白名单成员替作者确认 | `pending_approval`,`confirmed.userId` 记该成员;该成员同时是审批人时不发 `approval` 通知 |
 | 审批人在 `pending_confirm` 直接勾批准 | 至少一个 job 且 `analyzedSha === headSha` 时直接 `queued`,`confirmed` 与 `approved` 都记审批人;`analyzedSha` 不等于 HEAD 时拒绝,等重新分析 |
 | 非审批人批准 / 驳回 | 复位,结果行写原因 |
+| 非审批人勾重新检查 | 复位,结果行写「只有审批人可以重新检查」 |
+| 不在 `blocked` / `rejected` 或已合并时伪造重新检查勾选 | 复位,结果行写「当前状态不能重新检查」 |
+| 审批人在 `blocked` / `rejected` 勾重新检查 | 结果行写「🔁 审批人要求重新检查」,按当前提交重新分析;无拦截项时回到 `pending_confirm`(确认、批准清空) |
 | 一次事件改了多项操作 | 整体拒绝 |
 | 确认后改 job | 回到 `pending_confirm` |
 | 状态标记被改动(签名失败) | 用基准状态重绘;重启后无有效标记时重新分析 |
@@ -161,14 +165,15 @@ decide(state: PanelState | undefined, event: PanelEvent, context: DecideContext)
 
 - Normal:作者勾 confirm → `pending_approval` 并 @审批人;审批人勾 approve → `queued`,记录 `approved.sha = mr.sha`。
 - Base/boundary:作者与审批人是同一人时,两步都允许;`confirmers`(默认空)里的人可以替作者调整 job 和确认,批准仍只认审批人。
+- Boundary:合并前被 agent 拦截、而审批人认为应放行(如 spec 规则已更新)时,审批人勾重新检查 → 重新分析 → 直接批准,合并前检查按最新 spec 重新判断,不需要提单人推空提交。
 - Incorrect use:读取描述里的 `approved` 字段就入队上线。
 - Correct handling:只有真实批准事件产生 `enqueueRelease`;恢复时只信签名有效的标记。
 
 ### 6. Tests Required
 
 - `__tests__/panel.test.ts`:伪造标记解码为 undefined;作者内容往返不变;只读试运行无操作勾选框。
-- `__tests__/transition.test.ts`:既不是作者也不在白名单的确认和改 job 被拒、审批人不在白名单时代确认被拒、白名单审批人替作者确认且 `notify` 为空、白名单成员可改 job、非审批人批准被拒、多项操作拒绝、确认后改 job 回退、HEAD 变化不批准。
-- `__tests__/orchestrator.test.ts`:用错误密钥伪造 `queued` 后 `merges` 为空;通知期间作者补充的描述被保留。
+- `__tests__/transition.test.ts`:重新检查只在 `blocked` / `rejected` 且未合并时渲染,审批人勾选返回带 `recheck` 的 analyze,非审批人和排队中的伪造勾选被拒;既不是作者也不在白名单的确认和改 job 被拒、审批人不在白名单时代确认被拒、白名单审批人替作者确认且 `notify` 为空、白名单成员可改 job、非审批人批准被拒、多项操作拒绝、确认后改 job 回退、HEAD 变化不批准。
+- `__tests__/orchestrator.test.ts`:用错误密钥伪造 `queued` 后 `merges` 为空;通知期间作者补充的描述被保留;「审批人重新检查」已拦截时非审批人被拒、审批人重查后回到 `pending_confirm` 且面板不再有重新检查,已驳回时同一提交的新分析覆盖驳回。
 
 ---
 
