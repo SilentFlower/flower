@@ -60,10 +60,20 @@
 
 - [ ] **A14 等待与定时工具**（PRD R17，B6 开执行前完成）：在 `agent/tools.ts` 增加 `release_wait_until` 和 `release_defer_until`；在 `orchestrator.ts` 增加 `waiting` 状态的轮询与恢复；在 `panel.ts` 渲染等待信息。补充编排测试：条件满足后继续、超时转失败、重启后恢复等待。
 
+- [x] **A18 生产 ACK 只读查询放在主容器**（PRD R21、AC15）：
+  - flower：`ack.ts`（白名单、Workbench 执行、打码、截断）；`config.ts` 的 `ack`；`release_ack_get` 在所有阶段注册；提示词要求查 ACK 用该工具；`ack.test.ts` 与编排注册测试。
+  - 私有仓库：`Dockerfile.agent`（基础镜像 + aliyun-ops + Workbench + CredentialsCmd）、`deploy/agent/` 入口与 profile 模板；`deploy.sh` 构建主容器镜像；`apply-secrets.sh` 给主容器加 AK；配置 `ack`。
+  - 部署后：先跑 `apply-secrets.sh` 再 `deploy.sh`；在主容器里查一次 `xhgj-sprite` Deployment；确认沙箱没有 `workbench`。
+
 - [ ] **A15 滚动发布卡 Pending 自动处理**（PRD R18，B6 开执行前完成）：
-  - 私有仓库：新增带守卫的删 Pod 脚本（打进沙箱镜像）；把 `platform/workflow-pending.md` 改为自动处理说明。
+  - 私有仓库：在 aliyun-ops 增加带守卫的删 Pod 命令（只在主容器经 Workbench 执行，沙箱没有 Workbench）；把 `platform/workflow-pending.md` 改为自动处理说明。
   - flower：配置项 `rolloutRecovery`；`waitForDeploy` 轮询时调用脚本；面板记录和群通知。
   - 编排测试：Pending 超时删一个旧 Pod；新 Pod Running 前不重复删；未登记的 Deployment 不处理。
+
+- [ ] **A19 运行状态网页**（本人 2026-12-11 提出，后续迭代，不在本期验收内）：
+  - 现状：进度只在 MR 面板的一行结果、群消息和服务日志里，agent 阶段内部（查了什么、为什么推迟）只有结论，日志不打印。
+  - 方向：主进程记录结构化事件（状态流转、阶段开始/结束、每次工具调用的名称、参数摘要、耗时和结果摘要、agent 结论），按 MR 和批次存到状态目录（JSONL，按天滚动）；在现有 HTTP 服务上加只读页面：各仓库上线线（排队、批次、推迟到点时间）、每张 MR 的时间线、agent 实时工具调用流（SSE 推送）。
+  - 约束：页面经 ingress 加认证后只对内；不展示 MR 描述原文、令牌和 Webhook 正文（同日志规范），查询结果只展示打码后的摘要。
 
 ### 阶段 A 验证命令
 

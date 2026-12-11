@@ -20,7 +20,7 @@ GitLab（3 个业务仓 Webhook：MR 事件）        钉钉群机器人 Webhook
 │  · 只有只读凭据：GitLab Reporter 令牌、阿里云只读 AK              │
 │  · /workspace（PVC）：业务仓 clone                                 │
 └──────────────────────────────────────────────────────────────────┘
-私有仓库（公司 GitLab）：config/、specs/、deploy/k8s/、sandbox 镜像扩展
+私有仓库（公司 GitLab）：config/、specs/、deploy/k8s/、sandbox 镜像扩展、主容器镜像扩展（aliyun-ops + Workbench，见 6.3）
 ```
 
 - **代码位置**：`apps/release-agent`，包名 `@flower-ai/flower-release-agent`，bin 为 `flower-release-agent`，带 `serve` 和 `sandbox` 两个子命令。
@@ -226,8 +226,8 @@ T = git rev-list --first-parent origin/<test> ^origin/<prod>
 待增加（PRD R18，开执行前完成）：滚动发布卡 Pending 的自动处理不经过模型，由主进程在 `waitForDeploy` 轮询时执行：
 
 - 配置 `rolloutRecovery: [{ project, job, namespace, deployment, pendingMinutes }]` 登记允许处理的 Deployment；
-- 主进程通过沙箱运行私有仓库镜像里的专用脚本（复用 aliyun-ops 的 Workbench 能力），读取 Pod 状态，满足 R18 条件时删除一个旧版本 Pod；
-- 守卫条件在脚本里再校验一遍（命名空间、Deployment、旧版本、新 Pod Pending），所以即使从 agent 的 bash 调用，也越不过这些条件；
+- 主进程在主容器里经 Workbench 读取 Pod 状态（R21：Workbench 只在主容器），满足 R18 条件时删除一个旧版本 Pod；
+- 守卫条件在删除脚本里再校验一遍（命名空间、Deployment、旧版本、新 Pod Pending）；agent 没有任何删除入口，沙箱也没有 Workbench；
 - 每次删除都写面板结果行，并发群通知。
 
 待增加（PRD R17，开执行前完成）：pre-merge 与 pre-deploy 阶段新增 `release_wait_until({ command, intervalMinutes, timeoutMinutes, reason })` 和 `release_defer_until({ at, reason })`。
@@ -267,6 +267,14 @@ T = git rev-list --first-parent origin/<test> ^origin/<prod>
 ### 6.2 aliyun-ops
 
 aliyun-ops 脚本和说明文档放进沙箱镜像的固定路径。沙箱镜像在私有仓库里基于 flower 的通用沙箱镜像扩展，这样公司的 skill 不进开源仓库。observe 阶段的提示里写明这个路径，agent 先读 `SKILL.md`，再调用对应脚本。
+
+### 6.3 生产 ACK 只读查询（R21）
+
+- 生产 ACK 只有内网 APIServer（无公网端点），k3s 只能经 Workbench 在 ACK Worker 上执行 kubectl。Workbench 能在节点上执行任意命令，不能交给沙箱里由模型驱动的 bash。
+- 主容器镜像在私有仓库里另建：基础镜像 + aliyun-ops + Workbench 二进制 + CredentialsCmd 脚本（从环境变量输出 AK）；入口脚本把 profile 模板复制到 `$HOME/.workbench`。主容器 Secret 增加阿里云 AK。
+- `ack.ts` 按配置 `ack = { script, cluster, namespaces }` 执行 `ack.py get --via-workbench`：校验命名空间、资源类型（不含 secrets）、资源名；子进程只带 `ALIYUN_*` 等必要环境变量；输出里凭据类值按键名、配置文本中的 `键: 值` / `键=值` 和字符串里嵌着的 JSON（如 last-applied 注解）打码；超时用 SIGINT 中断，让 ack.py 先清理两端的临时 KubeConfig。`release_ack_get` 在所有阶段注册。
+- DMS、SLS 仍在沙箱里用 aliyun-ops 只读脚本查（不需要节点执行能力）。
+- 已知缺口：沙箱与主容器目前共用一把 AK，它有 ECS 远程执行权限，沙箱理论上可以绕过 CLI 直接调云 API。根治需要给沙箱换一把只有 DMS 只读、ACK 描述、SLS 只读权限的 AK（本人在 RAM 操作）。
 
 ## 7. 配置与凭据
 

@@ -18,7 +18,7 @@
   - spec 发现器和 spec 自更新；
   - 沙箱 exec 服务；
   - 一个镜像，`serve` 和 `sandbox` 两种命令分别跑主容器和沙箱容器。
-- **公司私有仓库（新建）**：配置（仓库清单、审批人、成员与钉钉 userId 映射、功能开关）、初始 spec、k3s 部署清单、带 aliyun-ops 的沙箱镜像扩展。
+- **公司私有仓库（新建）**：配置（仓库清单、审批人、成员与钉钉 userId 映射、功能开关）、初始 spec、k3s 部署清单、带 aliyun-ops 的沙箱镜像扩展，以及带 aliyun-ops 和 Workbench 的主容器镜像扩展（生产 ACK 只读查询）。
 - **接入范围**：xhgj-ai-sprite、xhgj-ai-platform、xhgj-document-management 三个仓库的 prod MR，部署在测试线 k3s。先只读试运行，再打开执行开关。
 
 ## Non-Goals
