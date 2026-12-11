@@ -30,6 +30,8 @@ const git = (root, ...args) =>
 async function repository(root, files) {
 	await mkdir(root, { recursive: true });
 	git(root, "init", "-qb", "main");
+	git(root, "config", "user.name", "Flower QA");
+	git(root, "config", "user.email", "flower-qa@example.invalid");
 	git(root, "config", "core.hooksPath", "/dev/null");
 	git(root, "config", "commit.gpgSign", "false");
 	for (const [name, content] of Object.entries(files)) {
