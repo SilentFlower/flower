@@ -8,11 +8,12 @@
 	 * @param {HTMLElement} options.content 结果写入的容器
 	 * @param {(text?: string, error?: boolean) => void} options.status 状态行
 	 * @param {() => object | undefined} options.session 当前会话
+	 * @param {(path: string) => string} options.label 显示路径：附加目录里的结果显示为「目录名/相对路径」
 	 * @param {(path: string, line?: number) => void} options.open 打开文件并定位到行
 	 * @param {() => void} options.leave 退出搜索后重绘文件树
 	 * @returns {{active(): boolean, redraw(): void, reset(): void, focus(): void}} 搜索状态
 	 */
-	function createFileSearch(host, { form, content, status, session, open, leave }) {
+	function createFileSearch(host, { form, content, status, session, label, open, leave }) {
 		const { element, button, icon } = window.flowerUI;
 		const input = form.querySelector("#panel-search-input");
 		const glob = form.querySelector("#panel-search-glob");
@@ -43,13 +44,13 @@
 			return line;
 		}
 
-		function row(path, line, children, label) {
+		function row(path, line, children, description) {
 			const control = button("", () => open(path, line), "panel-file-row panel-search-hit");
 			control.dataset.path = path;
 			if (line) control.dataset.line = String(line);
 			control.append(...children);
-			control.setAttribute("aria-label", label);
-			control.title = line ? `${path}:${line}` : path;
+			control.setAttribute("aria-label", description);
+			control.title = line ? `${label(path)}:${line}` : label(path);
 			const item = element("li");
 			item.append(control);
 			return item;
@@ -62,7 +63,8 @@
 			if (result.names.length) {
 				list.append(element("li", "panel-search-group", "文件名"));
 				for (const path of result.names) {
-					const name = path.slice(path.lastIndexOf("/") + 1);
+					const shown = label(path);
+					const name = shown.slice(shown.lastIndexOf("/") + 1);
 					list.append(
 						row(
 							path,
@@ -70,16 +72,17 @@
 							[
 								icon("document"),
 								element("span", "", name),
-								element("small", "panel-choice-parent", path.slice(0, -name.length - 1)),
+								element("small", "panel-choice-parent", shown.slice(0, -name.length - 1)),
 							],
-							`打开文件：${path}`,
+							`打开文件：${shown}`,
 						),
 					);
 				}
 			}
 			for (const file of result.files) {
-				const heading = element("li", "panel-search-group", file.path);
-				heading.title = file.path;
+				const shown = label(file.path);
+				const heading = element("li", "panel-search-group", shown);
+				heading.title = shown;
 				list.append(heading);
 				for (const match of file.matches)
 					list.append(
@@ -87,7 +90,7 @@
 							file.path,
 							match.line,
 							[element("span", "panel-search-line", String(match.line)), snippet(match.text, match.ranges)],
-							`${file.path} 第 ${match.line} 行：${match.text}`,
+							`${shown} 第 ${match.line} 行：${match.text}`,
 						),
 					);
 			}

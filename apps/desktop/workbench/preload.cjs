@@ -44,6 +44,8 @@ contextBridge.exposeInMainWorld("flower", {
 	mcpSignOut: (id) => invoke("mcp-sign-out", id),
 	answerQuestion: (id, selection) => invoke("answer-question", id, selection),
 	chooseWorkspace: () => invoke("choose-workspace"),
+	addWorkspaceFolder: (target) => invoke("add-workspace-folder", target),
+	removeWorkspaceFolder: (workspaceId, folderId) => invoke("remove-workspace-folder", workspaceId, folderId),
 	newSession: (session) => invoke("new-session", session),
 	selectSession: (session) => invoke("select-session", session),
 	gitRepositories: (id) => invoke("git-repositories", id),

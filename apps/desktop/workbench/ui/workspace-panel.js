@@ -44,6 +44,7 @@
 			content,
 			status,
 			session: () => selected,
+			label: (path) => rootLabel(path),
 			open: (path, line) => {
 				folders = path.split("/");
 				file = folders.pop();
@@ -65,6 +66,8 @@
 		let pendingLine;
 		let selected;
 		let ready = false;
+		// 当前工作区的附加目录 [{ id, label, path }]；文件页里它们的路径写作「:<目录 ID>/…」，根为「:<目录 ID>」。
+		let roots = [];
 		let folders = [];
 		let file = "";
 		let attachment;
@@ -831,6 +834,7 @@
 							void createIn(directory ? path : parent, choice === "new-file" ? "file" : "directory");
 						else if (choice === "rename") void renameAt(path);
 						else if (choice === "delete") void removeAt(path, directory);
+						else if (choice === "remove-folder") void removeRoot(path);
 					})
 					.catch(() => {});
 			});
@@ -944,7 +948,8 @@
 			const owner = selected.id;
 			let anchor = null;
 			let depth = fileView === "tree" ? 0 : undefined;
-			if (fileView === "tree" && directory !== ".") {
+			// 有附加目录时主目录也是树中的一行，新建行插在它下面。
+			if (fileView === "tree" && (directory !== "." || roots.length)) {
 				if (!expanded.has(directory)) await toggleFolder(directory, true);
 				const control = content.querySelector(`.panel-tree .panel-file-row[data-path="${CSS.escape(directory)}"]`);
 				anchor = control?.closest("li") ?? null;
@@ -1026,7 +1031,7 @@
 		// 文件行上的 F2 改名、Delete 删除；搜索结果与同名候选不响应。
 		content.addEventListener("keydown", (event) => {
 			const row = event.target.closest?.(".panel-file-row[data-path]:not(.panel-search-hit)");
-			if (!row || !selected || !["F2", "Delete"].includes(event.key)) return;
+			if (!row || !selected || !["F2", "Delete"].includes(event.key) || isRoot(row.dataset.path)) return;
 			if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
 			event.preventDefault();
 			if (event.key === "F2") renameAt(row.dataset.path);
@@ -1049,6 +1054,49 @@
 				newMenu.hidePopover();
 				void createIn(createTarget(), kind);
 			});
+		by("panel-add-root").addEventListener("click", async () => {
+			newMenu.hidePopover();
+			if (!selected) return;
+			const owner = selected.id;
+			try {
+				const added = await host.addWorkspaceFolder({ session: owner });
+				if (!added || selected?.id !== owner) return;
+				// 状态推送已重读文件树，这里展开新目录并把焦点放上去。
+				treeFocus = `:${added.id}`;
+				if (fileView === "tree") await toggleFolder(treeFocus, true);
+			} catch (error) {
+				menus.toast(message(error), { tone: "error" });
+			}
+		});
+
+		/**
+		 * 从工作区移除附加目录（不删除文件）。正在编辑其中的文件时先按离开确认处理。
+		 * @param {string} path 附加目录的根「:<目录 ID>」
+		 * @returns {void}
+		 */
+		function removeRoot(path) {
+			if (!selected) return;
+			const owner = selected;
+			const run = async () => {
+				try {
+					await host.removeWorkspaceFolder(owner.workspaceId, path.slice(1));
+				} catch (error) {
+					menus.toast(message(error), { tone: "error" });
+				}
+			};
+			if (editing?.path.startsWith(`${path}/`)) leave(() => void run());
+			else void run();
+		}
+
+		/** 是否为目录本身（主目录「.」或附加目录「:<目录 ID>」），没有重命名与删除。@param {string} path 工作区路径 @returns {boolean} */
+		function isRoot(path) {
+			return path === "." || /^:[a-f\d]{64}$/.test(path);
+		}
+
+		/** 工作区路径的显示形式：附加目录内为「目录名/…」。@param {string} path 工作区路径 @returns {string} */
+		function rootLabel(path) {
+			return window.flowerUI.rootLabel(path, roots);
+		}
 
 		function renderDirectory(result, restoreName) {
 			for (const entry of result.entries) entries.set(entry.name, entry);
@@ -1058,13 +1106,20 @@
 			const ordered = [...entries.values()].sort((a, b) =>
 				a.kind === b.kind ? collator.compare(a.name, b.name) : a.kind === "directory" ? -1 : 1,
 			);
+			// 逐级浏览时附加目录列在主目录顶层的最前面。
+			if (!folders.length)
+				for (const root of roots) {
+					const row = fileRow({ name: root.label, kind: "directory" }, `:${root.id}`);
+					row.firstChild.append(element("small", "panel-root-note", "附加目录"));
+					list.append(row);
+				}
 			for (const entry of ordered) {
 				const row = fileRow(entry, [...folders, entry.name].join("/"));
 				list.append(row);
 				if (entry.name === restoreName) restore = row.firstChild;
 			}
 			content.replaceChildren(list);
-			if (!entries.size) status("这个目录没有可显示的文件。");
+			if (!entries.size && (folders.length || !roots.length)) status("这个目录没有可显示的文件。");
 			if (result.truncated && result.entries.length) {
 				const more = button("显示更多", () => void load(undefined, true), "quiet panel-more");
 				content.append(more);
@@ -1085,7 +1140,7 @@
 				treeScroll = view.scrollTop;
 				treeFocus = path;
 				folders = path.split("/").slice(0, -1);
-			} else if (directory) folders.push(entry.name);
+			} else if (directory) folders = path.split("/");
 			if (!directory) file = entry.name;
 			view.focus({ preventScroll: true });
 			await load();
@@ -1181,10 +1236,28 @@
 					tree.append(row);
 				}
 			};
-			if (root && !root.loading && !root.error) append(".", 0);
+			// 有附加目录时顶层依次是主目录与各附加目录，各自可折叠；没有时与单目录相同，直接列出主目录的条目。
+			const appendRoot = (path, label) => {
+				tree.append(fileRow({ name: label, kind: "directory" }, path, 0));
+				if (!expanded.has(path)) return;
+				const state = treeEntries.get(path);
+				if (!state || state.loading) return tree.append(treeNote("正在读取…", 1));
+				if (state.error) {
+					const note = treeNote(state.error, 1, () => void toggleFolder(path, true));
+					if (path !== ".") note.append(button("移除", () => removeRoot(path), "quiet panel-tree-retry"));
+					return tree.append(note);
+				}
+				append(path, 1);
+				if (!state.entries.length) tree.append(treeNote("空目录", 1));
+			};
+			if (roots.length) {
+				appendRoot(".", selected?.workspace ?? "工作区");
+				for (const item of roots) appendRoot(`:${item.id}`, item.label);
+			} else if (root && !root.loading && !root.error) append(".", 0);
 			const focused = content.contains(document.activeElement) || document.activeElement === view;
 			content.replaceChildren(tree);
-			if (root?.error) status(root.error, true);
+			if (roots.length) status();
+			else if (root?.error) status(root.error, true);
 			else if (root && !root.loading && !root.entries.length) status("这个目录没有可显示的文件。");
 			if (focused && treeFocus)
 				tree.querySelector(`.panel-file-row[data-path="${CSS.escape(treeFocus)}"]`)?.focus({ preventScroll: true });
@@ -1197,6 +1270,12 @@
 			// 由浅到深逐层读取，父目录消失时其下的已展开目录随之丢弃。
 			for (const path of [...expanded].sort((a, b) => a.split("/").length - b.split("/").length)) {
 				if (stamp !== revision) return;
+				if (path === ".") continue;
+				// 已移除的附加目录不再读取。
+				if (path.startsWith(":") && !roots.some(({ id }) => path === `:${id}` || path.startsWith(`:${id}/`))) {
+					expanded.delete(path);
+					continue;
+				}
 				const parent = path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : ".";
 				if (parent === "." || expanded.has(parent)) await readDirectory(path);
 				else expanded.delete(path);
@@ -1217,7 +1296,8 @@
 			const path = row.dataset.path;
 			const directory = row.hasAttribute("aria-expanded");
 			const open = row.getAttribute("aria-expanded") === "true";
-			const parent = path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "";
+			// 有附加目录时主目录顶层条目的上级是主目录那一行。
+			const parent = path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : roots.length && !isRoot(path) ? "." : "";
 			if (event.key === "ArrowRight" && directory && !open) return void toggleFolder(path, true);
 			if (event.key === "ArrowLeft" && open) return void toggleFolder(path, false);
 			const target = {
@@ -1284,13 +1364,19 @@
 			if (!selected) return;
 			// Git 页的位置（仓库、分支或文件名）由 renderGit 写入。
 			if (mode === "git") return;
+			// 每一节带点击后保留的目录层数；附加目录里以目录名代替「工作区名 › :<目录 ID>」两节。
+			const extra = folders[0]?.startsWith(":") ? roots.find(({ id }) => folders[0] === `:${id}`) : undefined;
 			const parts = attachment
-				? ["对话附件", file]
+				? [["对话附件"], [file]]
 				: choices && !file
-					? [selected.workspace, `名为 ${choices.name} 的文件`]
-					: [selected.workspace, ...folders, file].filter(Boolean);
-			location.title = parts.join(" / ");
-			for (const [index, part] of parts.entries()) {
+					? [[selected.workspace], [`名为 ${choices.name} 的文件`]]
+					: [
+							extra ? [extra.label, 1] : [selected.workspace, 0],
+							...folders.slice(extra ? 1 : 0).map((part, index) => [part, index + (extra ? 2 : 1)]),
+							[file],
+						].filter(([part]) => part);
+			location.title = parts.map(([part]) => part).join(" / ");
+			for (const [index, [part, depth]] of parts.entries()) {
 				if (index) location.append(element("span", "crumb-separator", "›"));
 				if (index === parts.length - 1 || attachment || mode === "git" || fileView === "tree")
 					location.append(element("span", "crumb", part));
@@ -1301,7 +1387,7 @@
 							() =>
 								leave(() => {
 									choices = undefined;
-									folders = folders.slice(0, index);
+									folders = folders.slice(0, depth);
 									file = "";
 									view.focus();
 									void load();
@@ -1313,7 +1399,7 @@
 		}
 
 		const gitLabels = { M: "修改", A: "新增", "?": "新增", D: "删除", T: "类型变化", U: "冲突" };
-		const repoKinds = { workspace: "工作区", submodule: "子模块", nested: "独立仓库" };
+		const repoKinds = { workspace: "工作区", folder: "附加目录", submodule: "子模块", nested: "独立仓库" };
 
 		/** Git 页工具条左侧：仓库切换、分支切换与变更数。 */
 		function gitLocation(result, sync) {
@@ -2469,11 +2555,36 @@
 					file = folders.pop();
 				}
 				expanded.clear();
+				// 有附加目录时主目录在树中缺省展开。
+				expanded.add(".");
 				treeEntries.clear();
 				treeScroll = 0;
 				treeFocus = "";
 				opener = toggle;
 				void load();
+			},
+			/**
+			 * 当前工作区的附加目录。有变化时重读文件页；正在看的文件所在目录已移除时回到文件树。
+			 * @param {{id: string, label: string, path: string}[]} next 附加目录
+			 * @returns {void}
+			 */
+			setRoots(next) {
+				const list = next ?? [];
+				if (JSON.stringify(list) === JSON.stringify(roots)) return;
+				roots = list;
+				const gone = (path) => path.startsWith(":") && !roots.some(({ id }) => path.split("/")[0] === `:${id}`);
+				if (gone(folders[0] ?? "")) {
+					folders = [];
+					file = "";
+				}
+				// Git 页的仓库清单随之重读；选中的仓库所在目录已移除时回到工作区自身的仓库。
+				repositories = undefined;
+				if (gone(gitRepo)) {
+					gitRepo = "";
+					change = undefined;
+				}
+				if ((mode === "files" || mode === "git") && !editing) void load();
+				else breadcrumbs();
 			},
 			/**
 			 * 切到侧边追问页并打开右栏。

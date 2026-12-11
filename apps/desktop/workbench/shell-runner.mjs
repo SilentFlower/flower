@@ -57,6 +57,24 @@ export function shellName(root, platform = process.platform) {
 }
 
 /**
+ * 附加目录在命令环境中的写法：WSL 工作区里，同一发行版的目录用 Linux 路径，Windows 本机盘符目录用 /mnt/<盘符>/…；
+ * 其他发行版与网络路径在该环境中无法直接访问。其余情况与工具路径相同。
+ * @param {string} root 主目录
+ * @param {string} folder 附加目录
+ * @param {string} [platform] 平台
+ * @returns {string | undefined} 命令中可用的路径，无法访问时为空
+ */
+export function commandPath(root, folder, platform = process.platform) {
+	const main = platform === "win32" && wslRoot.exec(root);
+	if (!main) return folder;
+	const share = wslRoot.exec(folder);
+	if (share) return share[1].toLowerCase() === main[1].toLowerCase() ? share[2].replaceAll("\\", "/") || "/" : undefined;
+	const drive = /^([a-z]):\\(.*)$/i.exec(folder);
+	if (!drive) return undefined;
+	return `/mnt/${drive[1].toLowerCase()}/${drive[2].replaceAll("\\", "/")}`.replace(/\/+$/, "");
+}
+
+/**
  * 按工作区选择命令的启动方式：Windows 本机工作区用 PowerShell 5.1，WSL 工作区在对应发行版的 Linux 路径执行，
  * 其余平台用登录 shell（zsh、bash 读取各自的登录配置，取得 Homebrew 等加入的 PATH）。
  * @param {string} root 工作区实际根目录

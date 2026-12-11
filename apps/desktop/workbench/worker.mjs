@@ -1,17 +1,17 @@
 import { randomUUID } from "node:crypto";
 import { stat } from "node:fs/promises";
 import { homedir } from "node:os";
-import { dirname } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 import { createAssistantMessageEventStream, PI_AI_VERSION } from "@earendil-works/pi-ai";
 import { CONTEXT_FULL_MESSAGE, createAgentRuntime, RuntimeError } from "@flower-ai/agent-runtime";
 import { createQuestionTool } from "./ask-user.mjs";
 import { readStoredEvidence, resolveStoredSource } from "./attachment-assets.mjs";
-import { fileTools } from "./file-tools.mjs";
+import { fileTools, toolPath } from "./file-tools.mjs";
 import { createLocalExtensions } from "./local-extensions.mjs";
 import { isFailureText } from "./model-failure.mjs";
 import { createReasoningPreview } from "./reasoning-preview.mjs";
 import { compactionMark, createRequestHistory } from "./request-history.mjs";
-import { commandTimeouts, shellName } from "./shell-runner.mjs";
+import { commandPath, commandTimeouts, shellName } from "./shell-runner.mjs";
 import { createSkills } from "./skills.mjs";
 import { describeToolCall } from "./tool-display.mjs";
 import {
@@ -22,7 +22,15 @@ import {
 	recordTurnChanges,
 	turnArtifacts,
 } from "./turn-changes.mjs";
-import { previewWorkspaceFile, readAttachmentEvidence, workspaceEntryPath, workspaceTools } from "./workspace.mjs";
+import {
+	folderTarget,
+	previewWorkspaceFile,
+	readAttachmentEvidence,
+	splitWorkspacePath,
+	workspaceEntryPath,
+	workspaceLabel,
+	workspaceTools,
+} from "./workspace.mjs";
 
 const port = process.parentPort;
 const protocol = 1;
@@ -134,9 +142,10 @@ async function workspaceInstructions(workspace) {
  * @param {string} [shell] 可运行命令时的命令环境名称
  * @returns {string} 系统提示
  */
-function composePrompt(readOnly, notes, role, shell) {
+function composePrompt(readOnly, notes, role, shell, folders = []) {
 	const sections = [basePrompt];
 	if (shell) sections.push(`命令环境：${shell}。`);
+	if (folders.length) sections.push(folders.join("\n"));
 	if (role) sections.push(subagentPrompt, role.prompt);
 	else if (readOnly) sections.push(sidePrompt);
 	else sections.push("仅在确实需要用户作决定时使用 ask_user_question。提交问题后等待选项结果，用户可跳过。");
@@ -149,6 +158,41 @@ function composePrompt(readOnly, notes, role, shell) {
 			);
 	}
 	return sections.join("\n\n");
+}
+
+/**
+ * 系统提示中的附加目录段：工具用目录的本机路径，命令环境不同时另给命令中的写法。没有附加目录时为空。
+ * @param {object} workspace 带 folders（含 label）的工作区
+ * @param {boolean} readOnly 是否不提供命令
+ * @returns {string[]} 提示行
+ */
+function folderNotes(workspace, readOnly) {
+	const folders = workspace.folders ?? [];
+	if (!folders.length) return [];
+	return [
+		"附加目录：以下目录与工作区同等对待（权限相同），其中的文件用绝对路径访问。命令的工作目录仍是工作区根。",
+		...folders.map((folder) => {
+			const command = readOnly ? folder.root : commandPath(workspace.root, folder.root);
+			const note = command === folder.root ? "" : command ? `（命令中用 ${command}）` : "（命令环境中无法访问）";
+			return `- ${folder.label ?? folder.name}：${folder.root}${note}`;
+		}),
+	];
+}
+
+/**
+ * 工具步骤标题中的路径：附加目录内的绝对路径显示为「目录名/相对路径」，其余原样。
+ * @param {object} workspace 带 folders 的工作区
+ * @param {string} path 模型给出的路径
+ * @returns {string} 显示路径
+ */
+function folderPathLabel(workspace, path) {
+	if (!workspace.folders?.length || !isAbsolute(path)) return path;
+	try {
+		const absolute = toolPath(workspace.root, path);
+		return folderTarget(workspace, absolute) ? workspaceLabel(workspace, absolute) : path;
+	} catch {
+		return path;
+	}
 }
 
 /**
@@ -518,7 +562,10 @@ async function attachmentContent(session, workspace, refs, signal) {
 				evidence = await readStoredEvidence(sessionsDirectory, session, ref, signal);
 				blocks.push({ type: "text", text: `对话附件：${ref.name}；文件工具使用引用 ${alias}。` });
 			} else if (ref.id.startsWith("file:")) {
-				evidence = await readAttachmentEvidence(workspace, ref.id.slice(5), signal);
+				// 附加目录里的文件以绝对路径告诉模型，免得模型按主目录的相对路径再去读取。
+				const { root, path } = splitWorkspacePath(workspace, ref.id.slice(5));
+				const label = root === workspace ? path : join(root.root, ...path.split("/"));
+				evidence = await readAttachmentEvidence(root, path, signal, label);
 			} else {
 				throw new Error("这份附件已失效，请重新添加。");
 			}
@@ -646,7 +693,13 @@ function init(frame) {
 					return streamModel(current, projected, options, scope.sessionId, owned);
 				},
 				describeTool: (toolName, args) =>
-					mcpLabels.get(toolName) ?? describeToolCall(toolName, args, (id) => attachmentNames.get(owner)?.get(id)),
+					mcpLabels.get(toolName) ??
+					describeToolCall(
+						toolName,
+						args,
+						(id) => attachmentNames.get(owner)?.get(id),
+						(path) => folderPathLabel(workspace, path),
+					),
 				// Main 已把模型失败改写为分类说明；只放行这些说明，其余仍用运行时的默认说明。
 				describeFailure: ({ errorMessage }) => (isFailureText(errorMessage) ? errorMessage : undefined),
 				readAttachments: (refs, signal) => attachmentContent(scope.sessionId, workspace, refs, signal),
@@ -703,6 +756,7 @@ function init(frame) {
 					await workspaceInstructions(workspace),
 					role,
 					readOnly ? undefined : shellName(workspace.root),
+					folderNotes(workspace, readOnly),
 				),
 				// 子会话的声明会被运行时忽略，这里也只给登记了开放范围的父会话。
 				...(scopeName && { subagents: subagentPolicy(scopeName) }),

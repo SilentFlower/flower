@@ -37,6 +37,7 @@ cmd.exe /c "python D:\…\flower-ui-private-desktop.py D:\…\run.log cmd /c D:\
 - 自动更新验收用 `package:windows --version <版本> --qa-source <回环清单>` 和 `release:windows` 生成两个完整版本。每个安装场景使用独立的受管理目录和资料目录。Playwright 可连接 `install/versions/<版本>/Flower Desktop.exe`，恢复启动从 `install/Flower Desktop.exe` 进入。检查 `current.txt`、真实新进程的路径和版本，以及原会话正文。配置正式包时省略 `--qa-source`。
 - 验收退出时更新须先模拟用户取消关闭，核对旧进程和启动指针。真正退出后验证已切换指针，随后手动双击根入口打开新版。验收立即重启须检查进行中任务门禁、旧进程实际结束、独立助手启动新版和原资料恢复。
 - 所有 `page.evaluate`/`app.evaluate` 读取都包一层超时（脚本用 20 秒）；`until()` 轮询有上限。
+- Playwright 的 `app.evaluate(fn, arg)` 在主进程里以 `fn(electron, arg)` 调用：第一个参数是 Electron 模块，传入的值在第二个参数。写成 `app.evaluate((count) => …, value)` 时 `count` 拿到的是模块，读不到值也不报错（`verify-multi-root-windows.mjs` 曾因此一直等不到右键菜单记录）；不用 Electron 时写 `(_electron, value) => …`。`page.evaluate(fn, arg)` 没有这个前置参数。
 - 收尾顺序：`catch` 中先 `console.error` 失败原因并设 `process.exitCode`；`finally` 中关闭应用时先把关窗确认答案设为「仍然关闭」，`app.close()` 加超时，超时后 `app.process().kill()`；看门狗在收尾完成后才清除。
 - `timeout` 命令在 WSL 侧只能结束 `cmd.exe` 互操作进程，Windows 上的 node 与 Electron 会继续运行；清理时按命令行确认属于本次证据目录后，只按根进程 PID `taskkill /T /F`，不要按进程名或时间范围批量结束（用户自己的 Flower Desktop 也在运行）。
 

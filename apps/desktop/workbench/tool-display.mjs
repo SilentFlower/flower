@@ -18,15 +18,16 @@ export function shortPath(path, limit = 120) {
  * @param {string} toolName 工具名
  * @param {unknown} args 模型给出的工具参数
  * @param {(id: string) => string | undefined} attachmentName 按 asset: 编号查附件名
+ * @param {(path: string) => string} [labelPath] 把附加目录内的绝对路径换成「目录名/相对路径」
  * @returns {string | undefined} 工作区相对路径、附件名，或无目标
  */
-export function describeToolCall(toolName, args, attachmentName) {
+export function describeToolCall(toolName, args, attachmentName, labelPath = (path) => path) {
 	if (!args || typeof args !== "object") return undefined;
 	const field = (value) => (typeof value === "string" && value.trim() ? value.trim() : undefined);
 	const display = (path) => {
 		if (!path) return undefined;
 		if (attachmentPattern.test(path)) return attachmentName(path.replace("attachment:", "asset:")) ?? "对话附件";
-		return shortPath(path.replaceAll("\\", "/"));
+		return shortPath(labelPath(path).replaceAll("\\", "/"));
 	};
 	if (toolName === "subagent") return describeSubagent(args, field);
 	if (toolName === "run_command") {

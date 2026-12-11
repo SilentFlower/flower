@@ -89,5 +89,17 @@ window.flowerUI = (() => {
 		return node;
 	}
 
-	return { element, button, icon, mark, feedback, softScroll, toggle };
+	/**
+	 * 工作区路径的显示形式：附加目录内的路径（「:<目录 ID>/…」）换成「目录名/…」，其余原样。
+	 * @param {string} path 工作区路径
+	 * @param {{id: string, label: string}[]} [roots] 当前工作区的附加目录
+	 * @returns {string} 显示路径
+	 */
+	function rootLabel(path, roots) {
+		const match = /^:([a-f\d]{64})(?=\/|$)/.exec(path);
+		const root = match && roots?.find(({ id }) => id === match[1]);
+		return root ? root.label + path.slice(match[0].length) : path;
+	}
+
+	return { element, button, icon, mark, feedback, softScroll, toggle, rootLabel };
 })();

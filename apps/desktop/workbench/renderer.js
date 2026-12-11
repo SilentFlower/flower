@@ -150,6 +150,7 @@ function openSidebarMenu(type, key, trigger) {
 		...(space ? [["create", "plus", "新建会话"]] : []),
 		["pin", "pin", item.pinned ? "取消置顶" : "置顶"],
 		["rename", "pencil", "重命名"],
+		...(space ? [["add-folder", "folder", "添加目录…"]] : []),
 		...(space
 			? []
 			: [
@@ -167,6 +168,7 @@ function openSidebarMenu(type, key, trigger) {
 					sidebarOptions.hidePopover();
 					trigger.focus();
 					if (operation === "create") return action(() => goToConversation(() => ui.manageSidebar(type, key, operation)))();
+					if (operation === "add-folder") return action(() => ui.addWorkspaceFolder({ workspaceId: key }))();
 					if (operation === "pin") return action(() => ui.manageSidebar(type, key, operation, !item.pinned))();
 					if (operation === "mute") return action(() => ui.manageSidebar(type, key, operation, !item.muted))();
 					if (operation === "archive")
@@ -803,6 +805,7 @@ agentUI.completionPicker(by("prompt"), by("mention-list"), [
 	agentUI.mentionSource({
 		search: (query) => (session ? ui.workspaceFiles(session, query) : Promise.resolve(undefined)),
 		pick: (path) => action(() => ui.referenceFile(session, path))(),
+		label: (path) => flowerUI.rootLabel(path, currentRoots()),
 	}),
 	{
 		detect: agentUI.slashQuery,
@@ -1161,6 +1164,16 @@ function openFilters(open) {
  * @param {string} [space] 工作区 ID
  * @returns {boolean} 是否有未结束的任务
  */
+/**
+ * 当前会话所在工作区的附加目录 [{ id, label, path }]，没有选中会话或工作区未登记时为空。
+ * @param {object} [next] 状态，缺省为最近一次推送
+ * @returns {{id: string, label: string, path: string}[]} 附加目录
+ */
+function currentRoots(next = state) {
+	const owner = next?.draft ?? next?.sessions?.find(({ id }) => id === session);
+	return next?.workspaces?.find(({ workspaceId }) => workspaceId === owner?.workspaceId)?.folders ?? [];
+}
+
 function workspaceBusy(next, space) {
 	if (!space) return false;
 	const running = ({ busy, indicator }) => busy || indicator === "running" || indicator === "approval";
@@ -1686,6 +1699,7 @@ function update(next) {
 	renderSessions();
 	const selected = next.draft ?? next.sessions.find(({ id }) => id === session);
 	workspacePanel.setSession(selected, next.ready);
+	workspacePanel.setRoots(currentRoots(next));
 	workspacePanel.setWorkspaceBusy(workspaceBusy(next, selected?.workspaceId));
 	workspacePanel.refreshTasks();
 	automationSettings.sync(next);

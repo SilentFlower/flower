@@ -5,11 +5,14 @@ import { replaceContent, textFileLimit } from "./file-tools.mjs";
 import { readJson, writeJson } from "./storage.mjs";
 import {
 	checkRoot,
+	folderTarget,
 	inspectGeneratedOutputs,
 	isGeneratedOutput,
 	isWorkspacePath,
+	joinWorkspacePath,
 	undoGeneratedOutputs,
 	validOutputReceipt,
+	workspaceLabel,
 } from "./workspace.mjs";
 
 const uid = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/;
@@ -315,17 +318,23 @@ async function changeFiles(directory, workspace, session, requestId, artifacts, 
 		}
 	}
 	const folder = requestLedger(directory, session, requestId);
-	// 本次撤销的文件共用一个恢复目录（在本机资料目录下），工作区外的文件放在其中的「工作区外」下。
+	// 本次撤销的文件共用一个恢复目录（在本机资料目录下），附加目录与工作区外的文件分别放在其中的「附加目录/目录名」与「工作区外」下。
 	let recovery;
 	const taken = new Set();
 	for (const { path: ledgerPath, record } of await fileRecords(folder, workspace)) {
 		let result = await inspectFileChange(record);
+		// 附加目录里的改动：账本记的是绝对路径，列表另给「目录名/相对路径」与右栏可打开的工作区路径。
+		const extra = folderTarget(workspace, record.path);
 		if (result.status === "ready" && (allowed === true || allowed?.has(record.file))) {
 			if (!recovery) {
 				recovery = join(recoveries, recoveryName());
 				await mkdir(recovery, { recursive: true, mode: 0o700 });
 			}
-			let name = isWorkspacePath(workspace, record.path) ? record.file : `工作区外/${basename(record.path)}`;
+			let name = isWorkspacePath(workspace, record.path)
+				? record.file
+				: extra
+					? `附加目录/${extra.root.label ?? extra.root.name}/${extra.path}`
+					: `工作区外/${basename(record.path)}`;
 			for (let index = 2; taken.has(name.toLowerCase()); index++)
 				name = name.replace(/(?:-\d+)?(\.[^./]*)?$/, `-${index}$1`);
 			taken.add(name.toLowerCase());
@@ -341,12 +350,16 @@ async function changeFiles(directory, workspace, session, requestId, artifacts, 
 		const operation = recoveryOf(recoveries, recoveryPath);
 		files.set(record.file, {
 			path: record.file,
+			...(extra && {
+				label: workspaceLabel(workspace, record.path),
+				open: joinWorkspacePath(workspace, extra.root, extra.path),
+			}),
 			kind: record.kind,
 			status: result.status,
 			...(recoveryPath && { recoveryPath }),
 			// 本次撤销的恢复目录：界面据此提供「打开恢复位置」「复制路径」，Main 只认这里列出的目录。
 			...(operation && { recovery: operation }),
-			...(!isWorkspacePath(workspace, record.path) && { outside: true }),
+			...(!isWorkspacePath(workspace, record.path) && !extra && { outside: true }),
 		});
 	}
 	// 一个文件也没撤销时不留下空的恢复目录。

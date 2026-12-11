@@ -866,7 +866,8 @@ window.agentUI = (() => {
 
 	/**
 	 * @ 补全的来源：工作区文件，按文件名与所在目录两行显示。
-	 * @param {{search(query: string): Promise<string[] | undefined>, pick(path: string): void}} actions 查询与选中
+	 * @param {{search(query: string): Promise<string[] | undefined>, pick(path: string): void, label?(path: string): string}} actions
+	 *   查询与选中；label 把附加目录里的路径换成「目录名/相对路径」
 	 * @returns {object} completionPicker 的来源
 	 */
 	function mentionSource(actions) {
@@ -874,8 +875,9 @@ window.agentUI = (() => {
 			detect: mentionQuery,
 			search: (query) => actions.search(query),
 			describe(path) {
-				const slash = path.lastIndexOf("/");
-				return { name: path.slice(slash + 1), detail: slash > 0 ? path.slice(0, slash) : "", title: path };
+				const shown = actions.label ? actions.label(path) : path;
+				const slash = shown.lastIndexOf("/");
+				return { name: shown.slice(slash + 1), detail: slash > 0 ? shown.slice(0, slash) : "", title: shown };
 			},
 			empty: "没有匹配的文件",
 			pick: actions.pick,

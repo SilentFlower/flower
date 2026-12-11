@@ -5,7 +5,14 @@ import { Worker } from "node:worker_threads";
 import { isCredentialPath } from "./permissions.mjs";
 import { replaceFile } from "./storage.mjs";
 import { decodeText, encodeText } from "./text-codec.mjs";
-import { checkRoot, isWorkspacePath, samePath, workspaceEntryPath } from "./workspace.mjs";
+import {
+	checkRoot,
+	isWorkspacePath,
+	samePath,
+	workspaceEntryPath,
+	workspaceRootOf,
+	workspaceRoots,
+} from "./workspace.mjs";
 
 /** 读取、编辑时整份载入的文件上限。 */
 export const textFileLimit = 16 * 1024 * 1024;
@@ -492,9 +499,20 @@ export async function* matchFiles({ scope, pattern, flags, glob, home, budget, s
  * @returns {object[]} pi AgentTool
  */
 export function fileTools({ workspace, home, approve, resolveInput, track, searchTime = scanTime }) {
+	/** 路径所在的附加目录；目录已移动或删除时为空，按工作区外处理。 */
+	async function liveFolder(path) {
+		const root = workspaceRootOf(workspace, path);
+		if (!root || root === workspace) return undefined;
+		return checkRoot(root).then(
+			() => root,
+			() => undefined,
+		);
+	}
+
 	async function allowRead(path, signal) {
 		if (isCredentialPath(path, home)) throw new Error("凭据位置一律不允许读取。");
-		if (inside(workspace, path)) return;
+		// 附加目录与主目录同等对待，读取不经审批。
+		if (inside(workspace, path) || (await liveFolder(path))) return;
 		const decision = await approve({ category: "read", path }, signal);
 		signal?.throwIfAborted();
 		if (decision !== "allow") throw new Error("读取工作区外的位置未经批准。");
@@ -506,10 +524,25 @@ export function fileTools({ workspace, home, approve, resolveInput, track, searc
 		const found = await existing(target);
 		if (!found) throw new Error(`位置不存在：${input}`);
 		await allowRead(found.actual, signal);
-		return searchScope(workspace, found);
+		const folder = await liveFolder(found.actual);
+		// 附加目录内按该目录的 .gitignore 与 glob 起点搜索；交给模型的仍是绝对路径，模型可直接再用。
+		return folder ? { ...(await searchScope(folder, found)), folder: true } : searchScope(workspace, found);
 	}
 
-	const label = (start, file) => (start.prefix === undefined ? file.path : displayPath(workspace, file.path));
+	/** 搜索起点：给了 path 时只有它；没给时依次为主目录与仍然有效的各附加目录。 */
+	async function searchStarts(input, signal) {
+		const starts = [await searchStart(input, signal)];
+		if (input) return starts;
+		for (const folder of workspaceRoots(workspace).slice(1)) {
+			const real = await checkRoot(folder).catch(() => undefined);
+			const found = real && (await existing(real));
+			if (found) starts.push({ ...(await searchScope(folder, found)), folder: true });
+		}
+		return starts;
+	}
+
+	const label = (start, file) =>
+		start.prefix === undefined || start.folder ? file.path : displayPath(workspace, file.path);
 
 	async function write(params, signal, plan) {
 		const ledger = track();
@@ -600,7 +633,7 @@ export function fileTools({ workspace, home, approve, resolveInput, track, searc
 			name: "search_files",
 			label: "搜索内容",
 			description:
-				"在文件内容中按正则表达式（JavaScript 语法）搜索，返回「路径:行号: 内容」。path 为搜索起点（默认工作区根），glob 按文件名或相对路径过滤，如 *.ts、src/**/*.md。跳过 .git、node_modules、.gitignore 列出的路径、二进制与大于 2 MiB 的文件。",
+				"在文件内容中按正则表达式（JavaScript 语法）搜索，返回「路径:行号: 内容」。path 为搜索起点（默认工作区根与全部附加目录），glob 按文件名或相对路径过滤，如 *.ts、src/**/*.md。跳过 .git、node_modules、.gitignore 列出的路径、二进制与大于 2 MiB 的文件。",
 			parameters: {
 				type: "object",
 				properties: {
@@ -621,7 +654,7 @@ export function fileTools({ workspace, home, approve, resolveInput, track, searc
 				} catch (error) {
 					throw new Error(`正则表达式无效：${error.message}`);
 				}
-				const start = await searchStart(path, signal);
+				const starts = await searchStarts(path, signal);
 				const budget = { scanned: 0, deadline: Date.now() + searchTime, truncated: false };
 				const blocks = [];
 				let matches = 0;
@@ -630,33 +663,36 @@ export function fileTools({ workspace, home, approve, resolveInput, track, searc
 				let full = false;
 				let timedOut = false;
 				try {
-					for await (const result of matchFiles({ scope: start, pattern, flags, glob, home, budget, signal })) {
-						const name = label(start, result);
-						files++;
-						const shown = new Set();
-						const rows = [];
-						for (const hit of result.hits) {
-							if (matches >= limit) {
+					for (const start of starts) {
+						for await (const result of matchFiles({ scope: start, pattern, flags, glob, home, budget, signal })) {
+							const name = label(start, result);
+							files++;
+							const shown = new Set();
+							const rows = [];
+							for (const hit of result.hits) {
+								if (matches >= limit) {
+									full = true;
+									break;
+								}
+								matches++;
+								const last = Math.min(result.lines.length - 1, hit + context);
+								for (let index = Math.max(0, hit - context); index <= last; index++) {
+									if (shown.has(index)) continue;
+									if (rows.length && !shown.has(index - 1)) rows.push("--");
+									shown.add(index);
+									const mark = index === hit ? ":" : "-";
+									rows.push(`${name}${mark}${index + 1}${mark} ${result.lines[index].slice(0, 300)}`);
+								}
+							}
+							const block = rows.join("\n");
+							size += Buffer.byteLength(block) + 1;
+							if (size > outputLimit) {
 								full = true;
 								break;
 							}
-							matches++;
-							const last = Math.min(result.lines.length - 1, hit + context);
-							for (let index = Math.max(0, hit - context); index <= last; index++) {
-								if (shown.has(index)) continue;
-								if (rows.length && !shown.has(index - 1)) rows.push("--");
-								shown.add(index);
-								const mark = index === hit ? ":" : "-";
-								rows.push(`${name}${mark}${index + 1}${mark} ${result.lines[index].slice(0, 300)}`);
-							}
+							blocks.push(block);
+							if (full) break;
 						}
-						const block = rows.join("\n");
-						size += Buffer.byteLength(block) + 1;
-						if (size > outputLimit) {
-							full = true;
-							break;
-						}
-						blocks.push(block);
 						if (full) break;
 					}
 				} catch (error) {
@@ -676,7 +712,7 @@ export function fileTools({ workspace, home, approve, resolveInput, track, searc
 			name: "find_files",
 			label: "查找文件",
 			description:
-				"按 glob 查找文件，如 *.json、src/**/test-*.ts。不含 / 的模式只匹配文件名。path 为查找起点（默认工作区根）。跳过 .git、node_modules 与 .gitignore 列出的路径。",
+				"按 glob 查找文件，如 *.json、src/**/test-*.ts。不含 / 的模式只匹配文件名。path 为查找起点（默认工作区根与全部附加目录）。跳过 .git、node_modules 与 .gitignore 列出的路径。",
 			parameters: {
 				type: "object",
 				properties: {
@@ -688,19 +724,22 @@ export function fileTools({ workspace, home, approve, resolveInput, track, searc
 				additionalProperties: false,
 			},
 			async execute(_id, { pattern, path, limit = 100 }, signal) {
-				const start = await searchStart(path, signal);
-				const matcher = globRegex(pattern, start.fold);
+				const starts = await searchStarts(path, signal);
 				const nested = pattern.includes("/");
 				const budget = { scanned: 0, deadline: Date.now() + searchTime, truncated: false };
 				const found = [];
 				let full = false;
-				for await (const file of walkFiles({ start: start.found.actual, ...start, home, budget, signal })) {
-					if (!matcher.test(nested ? file.relative : basename(file.relative))) continue;
-					if (found.length >= limit) {
-						full = true;
-						break;
+				for (const start of starts) {
+					const matcher = globRegex(pattern, start.fold);
+					for await (const file of walkFiles({ start: start.found.actual, ...start, home, budget, signal })) {
+						if (!matcher.test(nested ? file.relative : basename(file.relative))) continue;
+						if (found.length >= limit) {
+							full = true;
+							break;
+						}
+						found.push(label(start, file));
 					}
-					found.push(label(start, file));
+					if (full) break;
 				}
 				const notes = [];
 				if (full) notes.push(`（只列出前 ${limit} 个，请缩小 path 或 pattern。）`);

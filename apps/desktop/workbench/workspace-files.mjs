@@ -6,7 +6,16 @@ import { lstat, mkdir, rename, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { matchFiles, readChecked, replaceContent, searchScope, writableTarget } from "./file-tools.mjs";
 import { decodeText, encodeText } from "./text-codec.mjs";
-import { checkRoot, panelTextLimit, rankPaths, workspaceDirectory, workspaceEntryPath } from "./workspace.mjs";
+import {
+	checkRoot,
+	joinWorkspacePath,
+	panelTextLimit,
+	rankPaths,
+	workspaceDirectory,
+	workspaceEntryPath,
+	workspacePathLabel,
+	workspaceRoots,
+} from "./workspace.mjs";
 
 /** 可在右栏编辑的文件上限，与右栏文本预览相同。 */
 export const editLimit = panelTextLimit;
@@ -176,12 +185,13 @@ export async function trashEntry(workspace, path, trash) {
 
 /**
  * 右栏全文搜索：内容匹配沿用模型 search_files 的遍历与跳过规则，另按 @ 补全的排序列出文件名匹配。
- * @param {object} workspace 已批准工作区
+ * 依次搜索主目录与仍然有效的附加目录，共用匹配上限与时间预算；附加目录里的结果为带前缀的工作区路径。
+ * @param {object} workspace 已批准工作区，附加目录在 folders 中
  * @param {{query: string, regex?: boolean, caseSensitive?: boolean, glob?: string}} input 搜索条件
  * @param {object} options 依赖
  * @param {string} options.home 用户主目录，跳过凭据位置
  * @param {AbortSignal} [options.signal] 新搜索开始或切换会话时取消
- * @param {() => Promise<string[]>} options.names 工作区文件清单（与 @ 补全共用缓存）
+ * @param {() => Promise<string[]>} options.names 全部目录的工作区路径清单（与 @ 补全共用缓存）
  * @param {number} [options.searchTime] 时间上限（毫秒），测试可调低
  * @returns {Promise<{names: string[], files: {path: string, matches: {line: number, text: string, ranges: number[][]}[]}[], matches: number, truncated: boolean, timedOut: boolean}>} 结果
  */
@@ -197,38 +207,45 @@ export async function searchWorkspace(workspace, input, { home, signal, names, s
 	} catch (error) {
 		throw new Error(`正则表达式无效：${error.message}`);
 	}
-	const root = await checkRoot(workspace);
-	const scope = await searchScope(workspace, { actual: root, info: await stat(root) });
+	const scopes = [];
+	for (const folder of workspaceRoots(workspace)) {
+		// 主目录失效时照常报错；附加目录失效（移动、删除）时跳过，其余目录照常搜索。
+		const root = folder === workspace ? await checkRoot(workspace) : await checkRoot(folder).catch(() => undefined);
+		if (root) scopes.push([folder, await searchScope(folder, { actual: root, info: await stat(root) })]);
+	}
 	const budget = { scanned: 0, deadline: Date.now() + searchTime, truncated: false };
 	const files = [];
 	let matches = 0;
 	let full = false;
 	let timedOut = false;
 	try {
-		for await (const result of matchFiles({
-			scope,
-			pattern,
-			flags,
-			glob: glob.trim() || undefined,
-			home,
-			budget,
-			signal,
-			ranges: true,
-		})) {
-			const entry = { path: result.relative, matches: [] };
-			for (const [order, line] of result.hits.entries()) {
-				if (matches >= matchLimit) {
-					full = true;
-					break;
+		for (const [folder, scope] of scopes) {
+			for await (const result of matchFiles({
+				scope,
+				pattern,
+				flags,
+				glob: glob.trim() || undefined,
+				home,
+				budget,
+				signal,
+				ranges: true,
+			})) {
+				const entry = { path: joinWorkspacePath(workspace, folder, result.relative), matches: [] };
+				for (const [order, line] of result.hits.entries()) {
+					if (matches >= matchLimit) {
+						full = true;
+						break;
+					}
+					matches++;
+					// 片段截到 300 字，命中范围随之截断。
+					const ranges = result.ranges[order]
+						.filter(([start]) => start < snippetLimit)
+						.map(([start, end]) => [start, Math.min(end, snippetLimit)]);
+					entry.matches.push({ line: line + 1, text: result.lines[line].slice(0, snippetLimit), ranges });
 				}
-				matches++;
-				// 片段截到 300 字，命中范围随之截断。
-				const ranges = result.ranges[order]
-					.filter(([start]) => start < snippetLimit)
-					.map(([start, end]) => [start, Math.min(end, snippetLimit)]);
-				entry.matches.push({ line: line + 1, text: result.lines[line].slice(0, snippetLimit), ranges });
+				if (entry.matches.length) files.push(entry);
+				if (full) break;
 			}
-			if (entry.matches.length) files.push(entry);
 			if (full) break;
 		}
 	} catch (error) {
@@ -237,6 +254,9 @@ export async function searchWorkspace(workspace, input, { home, signal, names, s
 	}
 	signal?.throwIfAborted();
 	// 正则不按文件名匹配；关键字过长时 @ 补全的排序不接受，也不列文件名。
-	const named = regex || query.length > 200 ? [] : rankPaths(await names(), query, nameLimit);
+	const named =
+		regex || query.length > 200
+			? []
+			: rankPaths(await names(), query, nameLimit, (path) => workspacePathLabel(workspace, path));
 	return { names: named, files, matches, truncated: full || budget.truncated, timedOut };
 }

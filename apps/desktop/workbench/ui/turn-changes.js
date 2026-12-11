@@ -154,22 +154,22 @@ window.flowerTurnChanges = (() => {
 			bar.hidden = !barLocation || typeof openRecovery !== "function";
 			barText.textContent = barLocation ? `撤销前的内容保存在 ${barLocation}` : "";
 			list.replaceChildren(
-				...files.map(({ path, status, recoveryPath, recovery, kind, outside }) => {
+				...files.map(({ path, label: shown, open: target, status, recoveryPath, recovery, kind, outside }) => {
 					const row = element("li", "turn-changes-file");
 					row.dataset.status = status;
 					const label = path.slice(Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\")) + 1);
-					// 工作区外的文件不能在右栏预览。
+					// 工作区外的文件不能在右栏预览；附加目录里的文件按 Main 给出的工作区路径打开，显示「目录名/相对路径」。
 					const open = typeof preview === "function" && !outside && (status === "ready" || status === "legacy");
 					const name = open
-						? button(label, () => preview(path, name), "quiet turn-changes-name")
+						? button(label, () => preview(target ?? path, name), "quiet turn-changes-name")
 						: element("span", "turn-changes-name", label);
-					name.title = path;
+					name.title = shown ?? path;
 					const described = (kind === "edit" && editDescriptions[status]) || descriptions[status];
 					const state = element("span", "turn-changes-state", outside ? `工作区外 · ${described}` : described);
 					row.append(name, state);
 					if (status === "ready" && kind) {
 						const single = button("撤销", () => ask([path]), "quiet turn-changes-undo");
-						single.setAttribute("aria-label", `撤销 ${path}`);
+						single.setAttribute("aria-label", `撤销 ${shown ?? path}`);
 						row.append(single);
 					}
 					if (recoveryPath) {

@@ -253,6 +253,13 @@
 	white-space: nowrap;
 }
 
+/* 逐级浏览中主目录顶层列出的附加目录。 */
+.panel-root-note {
+	flex: none;
+	color: var(--muted);
+	font-size: var(--text-xs);
+}
+
 .panel-file-row .panel-enter {
 	width: 11px;
 	height: 11px;

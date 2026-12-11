@@ -49,7 +49,6 @@ import { conversationHtml, conversationMarkdown, exportSelectedSegments, exportT
 import { bundledUpdateChannel, createDesktopUpdater, electronReleaseFetch } from "./desktop-update.mjs";
 import { bundledMacUpdateChannel, createMacDesktopUpdater } from "./desktop-update-macos.mjs";
 import { diagnosticBundle, diagnosticText } from "./diagnostics.mjs";
-import { displayPath } from "./file-tools.mjs";
 import { acceptedFirst, finishFirstIntent, recoverFirstSessions, saveFirstIntent } from "./first-session.mjs";
 import { listAvailableModels, openModelStream } from "./gateway.mjs";
 import { createLocalExtensions, readLocalExtensionPackage } from "./local-extensions.mjs";
@@ -94,11 +93,14 @@ import { readWindowState, restorableBounds, savedBounds, writeWindowState } from
 import {
 	analysisFiles,
 	approveFile,
+	approveFolder,
 	approveWorkspace,
 	artifactSummary,
 	canAttachWorkspaceFile,
 	checkRoot,
-	isWorkspacePath,
+	folderLimit,
+	joinWorkspacePath,
+	labelFolders,
 	listWorkspaceEntries,
 	panelTextLimit,
 	previewWorkspaceFile,
@@ -106,9 +108,14 @@ import {
 	reportFiles,
 	resolveArtifact,
 	resolveMentionedPaths,
+	splitWorkspacePath,
 	workspaceDirectory,
 	workspaceEntryPath,
 	workspaceFiles,
+	workspaceLabel,
+	workspacePathLabel,
+	workspaceRootOf,
+	workspaceRoots,
 } from "./workspace.mjs";
 import {
 	createEntry,
@@ -147,6 +154,23 @@ function replyLink(value) {
 }
 const writeModes = new Set(["read", "ask", "auto", "full"]);
 const storedWriteMode = (mode) => (mode === undefined ? "auto" : writeModes.has(mode) ? mode : "read");
+/** 工作区的附加目录只保留字段完整、不重复的项，最多 folderLimit 个；旧数据没有此字段。 */
+const storedFolders = (items) => {
+	if (!Array.isArray(items)) return undefined;
+	const folders = items
+		.filter(
+			(item, index) =>
+				/^[a-f\d]{64}$/.test(item?.id) &&
+				typeof item.root === "string" &&
+				typeof item.name === "string" &&
+				Number.isFinite(item.dev) &&
+				Number.isFinite(item.ino) &&
+				items.findIndex((other) => other?.id === item.id) === index,
+		)
+		.slice(0, folderLimit)
+		.map(({ id, root, name, dev, ino }) => ({ id, root, name, dev, ino }));
+	return folders.length ? folders : undefined;
+};
 /** 自动压缩设置：缺省开启，阈值为占上下文窗口的百分比 50～90，缺省 80。 */
 const storedCompaction = (value) => ({
 	auto: value?.auto !== false,
@@ -519,11 +543,12 @@ export function launchWorkbench() {
 						.map(({ id, title }) => ({ id, title })),
 			sideChats: workbench.sideChats.map(({ id, parent, turns }) => ({ id, parent, turns, busy: sessionBusy(id) })),
 			gatewayError: workbenchError || gatewayError,
-			workspaces: workbench.workspaces.map(({ workspace, title, pinned }) => ({
+			workspaces: workbench.workspaces.map(({ workspace, title, pinned, folders }) => ({
 				workspaceId: workspace.id,
 				workspace: title,
 				path: workspace.root,
 				pinned,
+				folders: labelFolders(workspace, folders ?? []).map(({ id, label, root }) => ({ id, label, path: root })),
 			})),
 			sessions: workbench.sessions.map((owner) => ({
 				...sessionView(owner),
@@ -568,8 +593,11 @@ export function launchWorkbench() {
 					typeof item.workspace?.id === "string" &&
 					typeof item.workspace.root === "string" &&
 					typeof item.title === "string"
-				)
-					spaces.set(item.workspace.id, item);
+				) {
+					const { folders: _folders, ...rest } = item;
+					const folders = storedFolders(item.folders);
+					spaces.set(item.workspace.id, folders ? { ...rest, folders } : rest);
+				}
 			}
 			for (const { workspace } of sessions) {
 				if (!spaces.has(workspace.id)) spaces.set(workspace.id, { workspace, title: workspace.name });
@@ -883,10 +911,57 @@ export function launchWorkbench() {
 		// 捕获本次选择的信号，切走再切回时也会丢弃旧结果。
 		const { signal } = workspaceSelection;
 		try {
-			return await read(workspace, signal);
+			return await read(withFolders(workspace), signal);
 		} finally {
 			signal.throwIfAborted();
 		}
+	}
+
+	/**
+	 * 工作区及其当前的附加目录（带显示名）。附加目录只登记在 workbench.workspaces，会话里保存的工作区不含它们，用时现查。
+	 * @param {object} workspace 会话的工作区（主目录）
+	 * @returns {object} 带 folders 的工作区，未登记时 folders 为空
+	 */
+	function withFolders(workspace) {
+		const folders = workbench.workspaces.find((item) => item.workspace.id === workspace.id)?.folders ?? [];
+		return { ...workspace, folders: labelFolders(workspace, folders) };
+	}
+
+	/**
+	 * 权限裁决用的工作区：只保留身份核对通过的附加目录，移动、删除或无法访问的目录按工作区外处理。
+	 * @param {object} workspace 会话的工作区（主目录）
+	 * @returns {Promise<object>} 带有效 folders 的工作区
+	 */
+	async function liveFolders(workspace) {
+		const current = withFolders(workspace);
+		const folders = [];
+		for (const folder of current.folders)
+			if (
+				await checkRoot(folder).then(
+					() => true,
+					() => false,
+				)
+			)
+				folders.push(folder);
+		return { ...current, folders };
+	}
+
+	/**
+	 * 按工作区路径读取当前会话的工作区：附加目录内的路径（「:<目录 ID>/…」）交给该目录，目录失效时说明。
+	 * @param {string} id 当前会话 ID
+	 * @param {string} path 工作区路径
+	 * @param {(root: object, path: string, signal: AbortSignal, workspace: object) => Promise<unknown>} read 以所属目录为工作区的处理函数
+	 * @returns {Promise<unknown>} 处理结果
+	 */
+	function readSelectedPath(id, path, read) {
+		return readSelectedWorkspace(id, async (workspace, signal) => {
+			const { root, path: inner } = splitWorkspacePath(workspace, path);
+			if (root !== workspace)
+				await checkRoot(root).catch(() => {
+					throw new Error("找不到这个目录。");
+				});
+			return read(root, inner, signal, workspace);
+		});
 	}
 
 	/**
@@ -904,7 +979,7 @@ export function launchWorkbench() {
 		const controller = new AbortController();
 		gitNetwork = controller;
 		try {
-			return await action(workspace, controller.signal);
+			return await action(withFolders(workspace), controller.signal);
 		} catch (error) {
 			// 取消可能落在联网之前的仓库检查或确认框期间，统一按已取消返回。
 			if (controller.signal.aborted) return { ok: false, reason: "cancelled", message: "已取消。", output: "" };
@@ -1024,7 +1099,7 @@ export function launchWorkbench() {
 		if (frame.category === "read" || (frame.category === "write" && frame.operation !== undefined)) {
 			const { path } = frame;
 			if (typeof path !== "string" || path.length > 4096 || !isAbsolute(path) || /\p{Cc}/u.test(path)) return undefined;
-			const file = displayPath(workspace, path);
+			const file = workspaceLabel(workspace, path);
 			if (frame.category === "read") return { category: "read", file, paths: [path] };
 			if (!["edit", "create", "overwrite"].includes(frame.operation)) return undefined;
 			const count = (value) => (Number.isSafeInteger(value) && value >= 0 ? value : 0);
@@ -1063,17 +1138,18 @@ export function launchWorkbench() {
 	 * 按会话权限档、本会话允许与工作区规则裁决。
 	 * @param {object} owner 父会话（子代理按父会话裁决）
 	 * @param {object} request 审批请求
+	 * @param {object} [workspace] 已核对身份的工作区（liveFolders），缺省时现查；审批卡与裁决共用同一份
 	 * @returns {Promise<string>} allow、ask、deny 或 read
 	 */
-	async function permissionDecision(owner, request) {
-		const { workspace } = owner;
+	async function permissionDecision(owner, request, workspace) {
+		workspace ??= await liveFolders(owner.workspace);
 		const rules = await permissionRules.list(workspace.id).catch(() => undefined);
 		const { decision } = evaluatePermission({
 			mode: owner.writeMode,
 			request,
 			rules: rules ?? [],
 			sessionAllows: owner.toolAllows ?? [],
-			inside: (path) => path === workspace.root || isWorkspacePath(workspace, path),
+			inside: (path) => Boolean(workspaceRootOf(workspace, path)),
 			home: app.getPath("home"),
 		});
 		// 规则文件无法读取时拒绝规则可能缺失，除读取外的放行一律改为询问。
@@ -1104,7 +1180,7 @@ export function launchWorkbench() {
 				match: { server: request.server, tool: request.mcpTool },
 				decision: "allow",
 			});
-		const outside = request.paths?.find((path) => path !== workspace.root && !isWorkspacePath(workspace, path));
+		const outside = request.paths?.find((path) => !workspaceRootOf(workspace, path));
 		if (outside) return normalizeRule({ category: request.category, match: { path: outside }, decision: "allow" });
 		return normalizeRule({ category: "write", match: { scope: "workspace" }, decision: "allow" });
 	}
@@ -1205,12 +1281,14 @@ export function launchWorkbench() {
 		const owner = findSession(subagent ? subagent.parent : session);
 		if (subagent && activeRequests.get(requestId)?.parent !== owner.id) return "deny";
 		if (owner.workspace.id !== workspaceId) return "deny";
-		const request = approvalRequest(frame, owner.workspace);
+		// 审批卡把附加目录里的路径显示为「目录名/相对路径」，记住方式也把附加目录当作工作区内。
+		// 与裁决用同一份核对过身份的清单：失效的附加目录里的路径显示为工作区外，「始终」只记住这个位置。
+		const workspace = await liveFolders(owner.workspace);
+		const request = approvalRequest(frame, workspace);
 		if (!request) return "deny";
-		const decision = await permissionDecision(owner, request);
+		const decision = await permissionDecision(owner, request, workspace);
 		if (decision !== "ask") return decision;
 		if (signal.aborted || !isCurrentRun(frame) || approvals.has(id) || !window || window.isDestroyed()) return "deny";
-		const { workspace } = owner;
 		const { paths: _paths, ...shown } = request;
 		// 所有审批都能记住，记住方式按请求类型决定：简单命令按前缀，复合命令按全文，工作区外按位置。
 		const remember = rememberKind(rememberedRule(request, workspace));
@@ -1239,7 +1317,8 @@ export function launchWorkbench() {
 				announce();
 			};
 			const abort = () => finish("deny");
-			approvals.set(id, { prompt, request, finish });
+			// 记下审批卡所依据的目录清单，选择记住时按同一份清单生成规则，与卡片说明一致。
+			approvals.set(id, { prompt, request, workspace, finish });
 			signal.addEventListener("abort", abort, { once: true });
 			announce();
 			remind(owner.id, `${subagent ? "子代理" : ""}需要你批准${approvalActions[request.category]}`);
@@ -1593,9 +1672,10 @@ export function launchWorkbench() {
 		const session = findSession(id);
 		const runtime = await prepare();
 		// 普通会话开放全部子代理方式；自动化计划无人值守，不开放后台方式。
+		// 每次都带上当前的附加目录，worker 以同一工作区 ID 覆盖旧值，增减从下一轮起反映到模型。
 		await runtime.call("register", {
 			session: id,
-			workspace: session.workspace,
+			workspace: withFolders(session.workspace),
 			subagents: session.automation ? "inline" : "full",
 		});
 		return runtime;
@@ -1939,7 +2019,7 @@ export function launchWorkbench() {
 		}
 		if (choice !== "once") {
 			const owner = findSession(entry.prompt.session);
-			const rule = rememberedRule(entry.request, owner.workspace, prefixLength);
+			const rule = rememberedRule(entry.request, entry.workspace, prefixLength);
 			if (choice === "always") await permissionRules.add(owner.workspace.id, rule);
 			else {
 				const previous = owner.toolAllows;
@@ -2058,21 +2138,87 @@ export function launchWorkbench() {
 			properties: ["openDirectory"],
 		});
 		if (selection.canceled || !selection.filePaths[0]) return;
-		let workspace;
-		try {
-			workspace = await approveWorkspace(selection.filePaths[0]);
-		} catch (error) {
-			if (error.code === "ENOENT" || error.code === "ENOTDIR") throw new Error("找不到这个目录。请确认目录仍然存在。");
-			if (error.code === "EACCES" || error.code === "EPERM")
-				throw new Error("没有访问这个目录的权限。请检查目录对当前用户的权限。");
-			throw error;
-		}
+		const workspace = await approveWorkspace(selection.filePaths[0]).catch(directoryError);
 		return serializeTaskChange(() => {
 			signal.throwIfAborted();
 			if (drafts.get(workbench.selected)?.workspace.id === workspace.id) return workbench.selected;
 			return enterDraft(workspace, selectedWriteMode());
 		});
 	});
+
+	/**
+	 * 把读取所选目录时的系统错误换成说明。
+	 * @param {Error} error 原始错误
+	 * @returns {never} 总是抛出
+	 */
+	function directoryError(error) {
+		if (error.code === "ENOENT" || error.code === "ENOTDIR") throw new Error("找不到这个目录。请确认目录仍然存在。");
+		if (error.code === "EACCES" || error.code === "EPERM")
+			throw new Error("没有访问这个目录的权限。请检查目录对当前用户的权限。");
+		throw error;
+	}
+
+	/**
+	 * 给工作区添加附加目录。侧栏传 { workspaceId }；右栏传 { session }（当前会话，含尚未发出消息的草稿，
+	 * 草稿的工作区随之登记到侧栏）。添加随时可以，权限立即生效，模型从下一轮起看到新目录。
+	 * @param {{workspaceId?: string, session?: string}} target 工作区或当前会话
+	 * @returns {Promise<{id: string} | undefined>} 新目录的 ID，取消选择时为空
+	 */
+	handle("add-workspace-folder", async (target) => {
+		requireWritableWorkbench();
+		let base;
+		if (typeof target?.workspaceId === "string")
+			base = workbench.workspaces.find((item) => item.workspace.id === target.workspaceId)?.workspace;
+		else if (typeof target?.session === "string" && target.session === workbench.selected)
+			base = (drafts.get(target.session) ?? findSession(target.session))?.workspace;
+		if (!base) throw new Error("请选择已授权的工作区。");
+		const home = app.getPath("home");
+		if (withFolders(base).folders.length >= folderLimit) throw new Error(`每个工作区最多添加 ${folderLimit} 个目录。`);
+		const selection = await dialog.showOpenDialog(window, {
+			title: "添加目录到工作区",
+			defaultPath: base.root,
+			properties: ["openDirectory"],
+		});
+		if (selection.canceled || !selection.filePaths[0]) return undefined;
+		const chosen = selection.filePaths[0];
+		await approveFolder(withFolders(base), chosen, home).catch(directoryError);
+		return serializeTaskChange(async () => {
+			requireWritableWorkbench();
+			// 选择框打开期间可能已在别处添加或移除，按最新的清单重新核对。
+			const { id, root, name, dev, ino } = await approveFolder(withFolders(base), chosen, home).catch(directoryError);
+			const previous = structuredClone(workbench);
+			let space = workbench.workspaces.find((item) => item.workspace.id === base.id);
+			if (!space) {
+				space = { workspace: base, title: base.name };
+				workbench.workspaces.unshift(space);
+			}
+			space.folders = [...(space.folders ?? []), { id, root, name, dev, ino }];
+			await persistChange(previous);
+			return { id };
+		});
+	});
+
+	/**
+	 * 从工作区移除附加目录：只解除关联，不动磁盘上的文件，也不清理按工作区保存的权限规则。
+	 * 工作区有任务（含侧边追问、子代理）在跑时拒绝，免得运行中的任务看到的目录与权限不一致。
+	 * @param {string} workspaceId 工作区 ID
+	 * @param {string} folderId 附加目录 ID
+	 * @returns {Promise<void>}
+	 */
+	handle("remove-workspace-folder", (workspaceId, folderId) =>
+		serializeTaskChange(async () => {
+			requireWritableWorkbench();
+			const space = workbench.workspaces.find((item) => item.workspace.id === workspaceId);
+			if (!space?.folders?.some((folder) => folder.id === folderId)) throw new Error("这个目录已不在工作区中。");
+			if (workspaceBusy(workspaceId)) throw new Error("请等待此工作区中的任务结束。");
+			const previous = structuredClone(workbench);
+			const folders = space.folders.filter((folder) => folder.id !== folderId);
+			if (folders.length) space.folders = folders;
+			else delete space.folders;
+			await persistChange(previous);
+			fileLists.delete(folderId);
+		}),
+	);
 
 	async function persistChange(previous) {
 		try {
@@ -2361,7 +2507,7 @@ export function launchWorkbench() {
 	/** 侧边追问以只读权限登记到运行时。@param {object} side 侧边追问记录 @returns {Promise<object>} 运行时 */
 	async function getSideRuntime(side) {
 		const runtime = await prepare();
-		await runtime.call("register", { session: side.id, workspace: side.workspace, readOnly: true });
+		await runtime.call("register", { session: side.id, workspace: withFolders(side.workspace), readOnly: true });
 		return runtime;
 	}
 	/**
@@ -2473,17 +2619,66 @@ export function launchWorkbench() {
 		}),
 	);
 	// repo 为工作区内的仓库目录（"" 为工作区自身），由 workspace-git.mjs 经 workspaceDirectory 校验。
-	handle("git-repositories", (id) => readSelectedWorkspace(id, gitRepositories));
+	/**
+	 * Git 页的仓库参数换成所属目录与目录内的仓库：主目录内为相对目录（"" 为主目录），附加目录内带「:<目录 ID>」前缀。
+	 * @param {object} workspace 带 folders 的工作区
+	 * @param {string} repo 仓库参数
+	 * @returns {Promise<{root: object, repo: string}>} 以所属目录为工作区的仓库目录
+	 */
+	async function gitTarget(workspace, repo) {
+		const { root, path } = splitWorkspacePath(workspace, repo);
+		if (root === workspace) return { root, repo: path };
+		await checkRoot(root).catch(() => {
+			throw new Error("找不到这个目录。");
+		});
+		return { root, repo: path === "." ? "" : path };
+	}
+	/**
+	 * 在当前会话的工作区中按仓库参数执行 Git 读写。
+	 * @param {string} id 当前会话 ID
+	 * @param {string} repo 仓库参数
+	 * @param {(root: object, repo: string, signal: AbortSignal, workspace: object) => Promise<unknown>} action 以所属目录为工作区的操作
+	 * @returns {Promise<unknown>} 操作结果
+	 */
+	function readSelectedRepo(id, repo, action) {
+		return readSelectedWorkspace(id, async (workspace, signal) => {
+			const target = await gitTarget(workspace, repo);
+			return action(target.root, target.repo, signal, workspace);
+		});
+	}
+	// 附加目录里的仓库并入清单：路径带前缀，名称前加目录显示名，附加目录自身所在的仓库种类为 folder。目录失效或读不了时跳过。
+	handle("git-repositories", (id) =>
+		readSelectedWorkspace(id, async (workspace, signal) => {
+			const own = await gitRepositories(workspace, signal);
+			const repositories = [...own.repositories];
+			let { truncated } = own;
+			for (const folder of workspace.folders) {
+				const found = await checkRoot(folder)
+					.then(() => gitRepositories(folder, signal))
+					.catch(() => signal.throwIfAborted());
+				if (!found) continue;
+				truncated ||= found.truncated;
+				for (const item of found.repositories)
+					repositories.push({
+						...item,
+						path: joinWorkspacePath(workspace, folder, item.path || "."),
+						kind: item.kind === "workspace" ? "folder" : item.kind,
+						name: item.path ? `${folder.label}/${item.path}` : folder.label,
+					});
+			}
+			return { ...own, repositories, truncated };
+		}),
+	);
 	handle("git-changes", (id, repo = "") =>
-		readSelectedWorkspace(id, (workspace, signal) => gitChanges(workspace, signal, repo)),
+		readSelectedRepo(id, repo, (root, inner, signal) => gitChanges(root, signal, inner)),
 	);
 	handle("git-difference", (id, path, group, repo = "") =>
-		readSelectedWorkspace(id, (workspace, signal) => gitDifference(workspace, path, group, signal, repo)),
+		readSelectedRepo(id, repo, (root, inner, signal) => gitDifference(root, path, group, signal, inner)),
 	);
 	handle("git-stage", (id, path, action, repo = "") =>
 		serializeTaskChange(() => {
 			requireWritableWorkbench();
-			return readSelectedWorkspace(id, (workspace, signal) => updateGitStage(workspace, path, action, signal, repo));
+			return readSelectedRepo(id, repo, (root, inner, signal) => updateGitStage(root, path, action, signal, inner));
 		}),
 	);
 	handle("git-commit", async (id, message, repo = "") => {
@@ -2491,9 +2686,9 @@ export function launchWorkbench() {
 		if (typeof message !== "string" || !message.trim() || message.length > 1000)
 			throw new Error("请输入有效的提交说明。");
 		const { signal } = workspaceSelection;
-		const preview = await readSelectedWorkspace(id, (workspace, current) => gitCommitPreview(workspace, current, repo));
+		const preview = await readSelectedRepo(id, repo, (root, inner, current) => gitCommitPreview(root, current, inner));
 		const paths = preview.paths.slice(0, 8);
-		const { workspace: owner } = drafts.get(id) ?? findSession(id);
+		const owner = withFolders((drafts.get(id) ?? findSession(id)).workspace);
 		const { response } = await dialog.showMessageBox(window, {
 			type: "question",
 			buttons: ["提交", "取消"],
@@ -2502,7 +2697,7 @@ export function launchWorkbench() {
 			noLink: true,
 			message: `将 ${preview.total} 项暂存变更提交到 ${preview.branch}`,
 			detail: [
-				`仓库：${repo || owner.name}`,
+				`仓库：${workspacePathLabel(owner, repo) || owner.name}`,
 				"",
 				...paths,
 				...(paths.length < preview.total ? [`还有 ${preview.total - paths.length} 项`] : []),
@@ -2514,32 +2709,33 @@ export function launchWorkbench() {
 		return serializeTaskChange(() => {
 			requireWritableWorkbench();
 			signal.throwIfAborted();
-			return readSelectedWorkspace(id, (workspace, current) =>
-				commitGitChanges(workspace, message.trim(), preview, current, repo),
+			return readSelectedRepo(id, repo, (root, inner, current) =>
+				commitGitChanges(root, message.trim(), preview, current, inner),
 			);
 		});
 	});
 	handle("git-sync", (id, repo = "") =>
-		readSelectedWorkspace(id, (workspace, signal) => gitSync(workspace, signal, repo)),
+		readSelectedRepo(id, repo, (root, inner, signal) => gitSync(root, signal, inner)),
 	);
 	handle("git-branches", (id, repo = "") =>
-		readSelectedWorkspace(id, (workspace, signal) => gitBranches(workspace, signal, repo)),
+		readSelectedRepo(id, repo, (root, inner, signal) => gitBranches(root, signal, inner)),
 	);
 	handle("git-switch", (id, target, repo = "") =>
 		serializeTaskChange(() => {
 			requireWritableWorkbench();
 			if (gitNetwork) throw new Error("另一个 Git 联网操作正在进行。");
-			return readSelectedWorkspace(id, (workspace, signal) => {
+			return readSelectedRepo(id, repo, (root, inner, signal, workspace) => {
 				if (workspaceBusy(workspace.id)) throw new Error(gitBusyText);
-				return switchGitBranch(workspace, target, signal, repo);
+				return switchGitBranch(root, target, signal, inner);
 			});
 		}),
 	);
 	handle("git-pull", (id, repo = "") =>
-		gitNetworkRun(id, (workspace, signal) => {
+		gitNetworkRun(id, async (workspace, signal) => {
 			if (workspaceBusy(workspace.id)) throw new Error(gitBusyText);
+			const target = await gitTarget(workspace, repo);
 			// 获取可能要几分钟，快进前再核对一次，期间开始运行的 Agent 不会看到文件被替换。
-			return pullGit(workspace, signal, repo, {
+			return pullGit(target.root, signal, target.repo, {
 				ready: () => {
 					if (workspaceBusy(workspace.id)) throw new Error(gitBusyText);
 				},
@@ -2548,7 +2744,8 @@ export function launchWorkbench() {
 	);
 	handle("git-push", (id, repo = "") =>
 		gitNetworkRun(id, async (workspace, signal) => {
-			const plan = await gitPushPreview(workspace, signal, repo);
+			const { root, repo: inner } = await gitTarget(workspace, repo);
+			const plan = await gitPushPreview(root, signal, inner);
 			const target = plan.destination.replace(/^refs\/heads\//, "");
 			const { response } = await dialog.showMessageBox(window, {
 				type: "question",
@@ -2560,7 +2757,7 @@ export function launchWorkbench() {
 					? `将 ${plan.total} 个提交推送到 ${plan.remote}/${target}${plan.setUpstream ? "，并设为上游" : ""}`
 					: `将 ${plan.branch} 推送到 ${plan.remote}/${target}，并设为上游`,
 				detail: [
-					`仓库：${repo || workspace.name}`,
+					`仓库：${workspacePathLabel(workspace, repo) || workspace.name}`,
 					`远程：${plan.url}`,
 					...(plan.subjects.length ? ["", ...plan.subjects] : []),
 					...(plan.total > plan.subjects.length ? [`还有 ${plan.total - plan.subjects.length} 个提交`] : []),
@@ -2569,7 +2766,7 @@ export function launchWorkbench() {
 			});
 			if (response !== 0) return undefined;
 			signal.throwIfAborted();
-			return pushGit(workspace, plan, signal, repo);
+			return pushGit(root, plan, signal, inner);
 		}),
 	);
 	handle("git-cancel", () => {
@@ -2856,8 +3053,8 @@ export function launchWorkbench() {
 		readSelectedWorkspace(id, (workspace, signal) => extensions.run(workspace, extension, path, signal)),
 	);
 	handle("list-workspace-entries", (id, directory, offset) =>
-		readSelectedWorkspace(id, async (workspace, signal) => {
-			const page = await listWorkspaceEntries(workspace, directory, offset, signal);
+		readSelectedPath(id, directory, async (root, path, signal) => {
+			const page = await listWorkspaceEntries(root, path, offset, signal);
 			return {
 				...page,
 				entries: page.entries.map((entry) => ({
@@ -2909,14 +3106,14 @@ export function launchWorkbench() {
 		runnable: [...runnable],
 	}));
 	handle("open-with", (id, path, target, line) =>
-		readSelectedWorkspace(id, async (workspace) => {
-			const { actual, directory } = await workspaceTarget(workspace, path);
+		readSelectedPath(id, path, async (root, inner) => {
+			const { actual, directory } = await workspaceTarget(root, inner);
 			await openWorkspacePath(actual, directory, target, line);
 		}),
 	);
 	handle("copy-workspace-path", (id, path) =>
-		readSelectedWorkspace(id, async (workspace) => {
-			const { actual } = await workspaceTarget(workspace, path);
+		readSelectedPath(id, path, async (root, inner) => {
+			const { actual } = await workspaceTarget(root, inner);
 			try {
 				await clipboard.writeText(actual);
 			} catch {
@@ -2924,10 +3121,11 @@ export function launchWorkbench() {
 			}
 		}),
 	);
-	// edit 为 true 时（右栏文件页）追加新建（文件行在其所在目录新建）、重命名与删除，选择与「预览」一样交回渲染层执行。
+	// edit 为 true 时（右栏文件页）追加新建（文件行在其所在目录新建）、重命名与删除，选择与「预览」一样交回渲染层执行；
+	// 附加目录本身没有重命名与删除，另有「从工作区移除」。
 	handle("show-path-menu", (id, path, preview, edit) =>
-		readSelectedWorkspace(id, async (workspace) => {
-			const { actual, directory } = await workspaceTarget(workspace, path);
+		readSelectedPath(id, path, async (root, inner, _signal, workspace) => {
+			const { actual, directory } = await workspaceTarget(root, inner);
 			const editors = await detectEditors();
 			const open = (target) =>
 				openWorkspacePath(actual, directory, target).catch((error) =>
@@ -2958,12 +3156,15 @@ export function launchWorkbench() {
 								{ type: "separator" },
 								{ label: "新建文件", click: () => resolve("new-file") },
 								{ label: "新建文件夹", click: () => resolve("new-folder") },
-								...(path === "."
+								...(inner === "."
 									? []
 									: [
 											{ label: "重命名", accelerator: "F2", registerAccelerator: false, click: () => resolve("rename") },
 											{ label: "删除", accelerator: "Delete", registerAccelerator: false, click: () => resolve("delete") },
 										]),
+								...(inner === "." && root !== workspace
+									? [{ type: "separator" }, { label: "从工作区移除", click: () => resolve("remove-folder") }]
+									: []),
 							]
 						: []),
 				];
@@ -2989,6 +3190,7 @@ export function launchWorkbench() {
 	 * @returns {Promise<string[]>} 工作区相对路径
 	 */
 	async function cachedFiles(workspace, signal) {
+		// 附加目录与主目录分别缓存，键为各自的目录 ID。
 		let cached = fileLists.get(workspace.id);
 		if (!cached || Date.now() - cached.at > 30_000) {
 			cached = { at: Date.now(), files: await workspaceFiles(workspace, signal, () => trackedFiles(workspace, signal)) };
@@ -2996,50 +3198,75 @@ export function launchWorkbench() {
 		}
 		return cached.files;
 	}
+	/**
+	 * 主目录与仍然有效的附加目录的文件清单，附加目录里的路径带前缀。@ 补全与右栏搜索的文件名匹配共用。
+	 * @param {object} workspace 带 folders 的工作区
+	 * @param {AbortSignal} signal 取消信号
+	 * @returns {Promise<string[]>} 工作区路径
+	 */
+	async function allFiles(workspace, signal) {
+		const files = [];
+		for (const root of workspaceRoots(workspace)) {
+			if (
+				root !== workspace &&
+				!(await checkRoot(root).then(
+					() => true,
+					() => false,
+				))
+			)
+				continue;
+			for (const file of await cachedFiles(root, signal)) files.push(joinWorkspacePath(workspace, root, file));
+		}
+		return files;
+	}
 	handle("workspace-files", (id, query) =>
 		readSelectedWorkspace(id, async (workspace, signal) => {
 			if (typeof query !== "string" || query.length > 200) throw new Error("查询无效");
-			return rankWorkspaceFiles(await cachedFiles(workspace, signal), query);
+			return rankWorkspaceFiles(await allFiles(workspace, signal), query, undefined, (path) =>
+				workspacePathLabel(workspace, path),
+			);
 		}),
 	);
 	handle("preview-workspace-file", (id, path) =>
-		readSelectedWorkspace(id, async (workspace, signal) => ({
-			...(await previewWorkspaceFile(workspace, path, signal, { textBytes: panelTextLimit })),
-			attachable: canAttachWorkspaceFile(path),
+		readSelectedPath(id, path, async (root, inner, signal) => ({
+			...(await previewWorkspaceFile(root, inner, signal, { textBytes: panelTextLimit })),
+			attachable: canAttachWorkspaceFile(inner),
 		})),
 	);
 	// 右栏的编辑、新建、改名、删除是用户本人的操作，不经模型的权限裁决；改动目录后 @ 补全的清单缓存随之失效。
 	handle("read-editable-file", (id, path) =>
-		readSelectedWorkspace(id, (workspace, signal) => readEditable(workspace, path, signal)),
+		readSelectedPath(id, path, (root, inner, signal) => readEditable(root, inner, signal)),
 	);
 	handle("save-workspace-file", (id, path, input) => {
 		requireWritableWorkbench();
-		return readSelectedWorkspace(id, (workspace, signal) => saveEditable(workspace, path, input, signal));
+		return readSelectedPath(id, path, (root, inner, signal) => saveEditable(root, inner, input, signal));
 	});
 	/**
-	 * 改动当前会话工作区的条目，成功后清除该工作区的文件清单缓存。
+	 * 改动当前会话工作区（或附加目录）的条目，成功后清除该目录的文件清单缓存。
 	 * @param {string} id 当前会话 ID
-	 * @param {(workspace: object) => Promise<unknown>} change 改动
-	 * @returns {Promise<unknown>} 改动结果
+	 * @param {string} path 改动所在的工作区路径
+	 * @param {(root: object, path: string) => Promise<{path: string} | undefined>} change 以所属目录为工作区的改动
+	 * @returns {Promise<{path: string} | undefined>} 改动结果，路径换回工作区路径
 	 */
-	function changeEntries(id, change) {
+	function changeEntries(id, path, change) {
 		requireWritableWorkbench();
-		return readSelectedWorkspace(id, async (workspace) => {
+		return readSelectedPath(id, path, async (root, inner, _signal, workspace) => {
 			try {
-				return await change(workspace);
+				const result = await change(root, inner);
+				return result?.path === undefined ? result : { ...result, path: joinWorkspacePath(workspace, root, result.path) };
 			} finally {
-				fileLists.delete(workspace.id);
+				fileLists.delete(root.id);
 			}
 		});
 	}
 	handle("create-workspace-entry", (id, directory, name, kind) =>
-		changeEntries(id, (workspace) => createEntry(workspace, directory, name, kind)),
+		changeEntries(id, directory, (root, inner) => createEntry(root, inner, name, kind)),
 	);
 	handle("rename-workspace-entry", (id, path, name) =>
-		changeEntries(id, (workspace) => renameEntry(workspace, path, name)),
+		changeEntries(id, path, (root, inner) => renameEntry(root, inner, name)),
 	);
 	handle("trash-workspace-entry", (id, path) =>
-		changeEntries(id, (workspace) => trashEntry(workspace, path, (actual) => shell.trashItem(actual))),
+		changeEntries(id, path, (root, inner) => trashEntry(root, inner, (actual) => shell.trashItem(actual))),
 	);
 	handle("search-workspace", (id, input) =>
 		readSelectedWorkspace(id, async (workspace, signal) => {
@@ -3051,7 +3278,7 @@ export function launchWorkbench() {
 				return await searchWorkspace(workspace, input, {
 					home: app.getPath("home"),
 					signal: combined,
-					names: () => cachedFiles(workspace, combined),
+					names: () => allFiles(workspace, combined),
 				});
 			} finally {
 				if (workspaceSearch === controller) workspaceSearch = undefined;
@@ -3109,14 +3336,18 @@ export function launchWorkbench() {
 		return serializeTaskChange(async () => {
 			const owner = draftOwner(id);
 			if (!Array.isArray(paths) || paths.length > 8) throw new Error("每条消息最多添加 8 个附件。");
+			const workspace = withFolders(owner.workspace);
 			const refs = [];
 			try {
 				for (const path of paths) {
 					if (typeof path !== "string" || !path || path.length > 4096) throw new Error("文件路径无效。");
 					if (!canAttachWorkspaceFile(path)) throw new Error(`暂不支持将「${basename(path)}」作为模型附件。`);
-					if (fromPanel || isWorkspacePath(owner.workspace, path)) {
-						const relative = await approveFile(owner.workspace, fromPanel ? resolve(owner.workspace.root, path) : path);
-						refs.push(fileReference(relative));
+					// 右栏给出工作区路径，拖入与选择给出本机路径；主目录与附加目录里的文件都按引用加入，不复制。
+					const target = fromPanel ? splitWorkspacePath(workspace, path) : undefined;
+					const root = target?.root ?? workspaceRootOf(workspace, path);
+					if (root) {
+						const relative = await approveFile(root, target ? resolve(root.root, target.path) : path);
+						refs.push(fileReference(joinWorkspacePath(workspace, root, relative)));
 					} else {
 						await trackDraftAssets(owner);
 						refs.push(await importAttachmentFile(sessionsDirectory, id, path));
@@ -3243,16 +3474,21 @@ export function launchWorkbench() {
 				({ ref, record } = historyReference(snapshot, requestId, key));
 			}
 			if (!ref) throw new Error("没有找到这个附件。");
+			// 工作区文件引用可能位于附加目录（「:<目录 ID>/…」）。
+			const filePreview = () => {
+				const { root, path } = splitWorkspacePath(workspace, ref.id.slice(5));
+				return previewWorkspaceFile(root, path, signal);
+			};
 			if (!imageOnly) {
 				if (ref.id.startsWith("asset:")) return readStoredPreview(sessionsDirectory, id, ref, signal);
-				if (ref.id.startsWith("file:")) return previewWorkspaceFile(workspace, ref.id.slice(5), signal);
+				if (ref.id.startsWith("file:")) return filePreview();
 			}
 			if (!/\.(png|jpe?g|jpe|jfif|webp)$/i.test(ref.name)) throw new Error("没有找到这张图片。");
 			if (ref.id.startsWith("asset:")) return readStoredImage(sessionsDirectory, id, ref, signal);
 			const captured = record && sentImage(snapshot, record, ref);
 			if (captured) return captured;
 			if (ref.id.startsWith("file:")) {
-				const preview = await previewWorkspaceFile(workspace, ref.id.slice(5), signal);
+				const preview = await filePreview();
 				if (preview.kind === "image") return { mime: preview.mime, bytes: preview.bytes };
 			}
 			throw new Error("这条历史消息中没有保存可预览的图片。");
@@ -3356,7 +3592,13 @@ export function launchWorkbench() {
 
 	handle("turn-changes", async (id, requestId) => {
 		const { owner, record, signal } = await ownedTurn(id, requestId);
-		const files = await listTurnChanges(sessionsDirectory, owner.workspace, id, requestId, turnArtifacts(record));
+		const files = await listTurnChanges(
+			sessionsDirectory,
+			withFolders(owner.workspace),
+			id,
+			requestId,
+			turnArtifacts(record),
+		);
 		signal.throwIfAborted();
 		return { files, canUndo: owner.writeMode !== "read" && !workspaceHasRunning(owner.workspace.id) };
 	});
@@ -3372,7 +3614,7 @@ export function launchWorkbench() {
 			if (owner.writeMode === "read") throw new Error("只读会话不能撤销工作区文件。");
 			if (workspaceHasRunning(owner.workspace.id)) throw new Error("请等待此工作区中的任务结束。");
 			const artifacts = turnArtifacts(record);
-			const files = await listTurnChanges(sessionsDirectory, owner.workspace, id, requestId, artifacts);
+			const files = await listTurnChanges(sessionsDirectory, withFolders(owner.workspace), id, requestId, artifacts);
 			// 卡片上逐个撤销时只处理所选文件。
 			const ready = files
 				.filter(({ path, status }) => status === "ready" && (!paths || paths.includes(path)))
@@ -3380,14 +3622,20 @@ export function launchWorkbench() {
 			if (!ready.length) return { files, undone: 0 };
 			// 确认在变更卡片内完成（写明删除与还原的数量），这里只按卡片传来的范围撤销仍可撤销的文件。
 			signal.throwIfAborted();
-			return undoTurnChanges(sessionsDirectory, owner.workspace, id, requestId, artifacts, ready);
+			return undoTurnChanges(sessionsDirectory, withFolders(owner.workspace), id, requestId, artifacts, ready);
 		}),
 	);
 	// 打开或复制本轮某次撤销的恢复目录。只接受该请求变更记录里列出、且位于资料目录「撤销恢复」下的目录。
 	handle("turn-recovery", async (id, requestId, location, operation) => {
 		if (typeof location !== "string" || !["open", "copy"].includes(operation)) throw new Error("恢复位置无效。");
 		const { owner, record } = await ownedTurn(id, requestId);
-		const files = await listTurnChanges(sessionsDirectory, owner.workspace, id, requestId, turnArtifacts(record));
+		const files = await listTurnChanges(
+			sessionsDirectory,
+			withFolders(owner.workspace),
+			id,
+			requestId,
+			turnArtifacts(record),
+		);
 		const root = recoveryRoot(sessionsDirectory);
 		if (!files.some(({ recovery }) => recovery === location && dirname(recovery) === root))
 			throw new Error("恢复位置无效。");
@@ -3410,7 +3658,7 @@ export function launchWorkbench() {
 		for (const record of plan.excluded) {
 			const affected = await listTurnChanges(
 				sessionsDirectory,
-				owner.workspace,
+				withFolders(owner.workspace),
 				id,
 				record.requestId,
 				turnArtifacts(record),
@@ -3520,7 +3768,7 @@ export function launchWorkbench() {
 					try {
 						const outcome = await undoTurnChanges(
 							sessionsDirectory,
-							owner.workspace,
+							withFolders(owner.workspace),
 							id,
 							record.requestId,
 							turnArtifacts(record),
@@ -3562,7 +3810,7 @@ export function launchWorkbench() {
 			}
 			requireImageSupport(refs);
 			const artifacts = turnArtifacts(record);
-			const files = await listTurnChanges(sessionsDirectory, owner.workspace, id, requestId, artifacts);
+			const files = await listTurnChanges(sessionsDirectory, withFolders(owner.workspace), id, requestId, artifacts);
 			signal.throwIfAborted();
 			const ready = files.filter(({ status }) => status === "ready").map(({ path }) => path);
 			let undo = false;
@@ -3601,7 +3849,14 @@ export function launchWorkbench() {
 			if (undo) {
 				// 撤销只依赖已读到的记录与账本；这一轮已移除，撤销失败时如实计数，照常重答。
 				try {
-					const outcome = await undoTurnChanges(sessionsDirectory, owner.workspace, id, requestId, artifacts, ready);
+					const outcome = await undoTurnChanges(
+						sessionsDirectory,
+						withFolders(owner.workspace),
+						id,
+						requestId,
+						artifacts,
+						ready,
+					);
 					undone = outcome.undone;
 					unresolved = outcome.files.filter(
 						({ path, status }) => ready.includes(path) && status !== "undone" && status !== "missing",
@@ -3840,7 +4095,7 @@ export function launchWorkbench() {
 		if (current?.id !== workspace.id) throw new Error("工作区位置已变化，请重新选择目录。");
 		await saveFirstIntent(sessionsDirectory, owner);
 		const runtime = await prepare();
-		await runtime.call("register", { session: id, workspace, subagents: "full" });
+		await runtime.call("register", { session: id, workspace: withFolders(workspace), subagents: "full" });
 		let first;
 		try {
 			first = await runtime.call("submit", { session: id, input, attachments, first: true, ...(skill && { skill }) });
