@@ -74,6 +74,7 @@ import { normalizeProxy, proxyConfig, readProxySetting } from "./network-setting
 import { detectEditors, editorLaunch, launchEditor, runnable, runsOnOpen } from "./open-with.mjs";
 import { createPermissionRules, normalizeRule } from "./permission-rules.mjs";
 import { commandPrefix, commandTokens, evaluatePermission, isCompoundCommand } from "./permissions.mjs";
+import { approvedInput } from "./plan-tool.mjs";
 import { findPortableInstallation } from "./portable-update-install.mjs";
 import { createRunLog } from "./run-log.mjs";
 import { createRuntimeHost } from "./runtime-host.mjs";
@@ -525,6 +526,9 @@ export function launchWorkbench() {
 			runtimeRevision,
 			modelBusy: activeRequests.size > 0,
 			writeMode: selectedWriteMode(),
+			planMode: Boolean(
+				(drafts.get(workbench.selected) ?? workbench.sessions.find(({ id }) => id === workbench.selected))?.planMode,
+			),
 			writeModeBusy: sessionBusy(workbench.selected) || subagentsBusy(workbench.selected),
 			approval: waiting.find(({ session }) => session === workbench.selected),
 			approvalCount: waiting.filter(({ session }) => session === workbench.selected).length,
@@ -626,6 +630,7 @@ export function launchWorkbench() {
 					return {
 						...entry,
 						writeMode: storedWriteMode(entry.writeMode),
+						planMode: entry.planMode === true || undefined,
 						toolAllows: storedAllows(entry.toolAllows),
 						queue: items.length ? items : undefined,
 						queuePaused: items.length ? true : undefined,
@@ -1989,6 +1994,36 @@ export function launchWorkbench() {
 			if (session) await reconsiderApprovals(owner);
 		}),
 	);
+
+	handle("set-plan-mode", (session, on) =>
+		serializeTaskChange(() => {
+			requireWritableWorkbench();
+			if (!session || session !== workbench.selected || typeof on !== "boolean") throw new Error("无效的计划模式选择。");
+			// 只影响之后发出的消息：每条消息的方式在发出时记下，运行中与排队的消息不变。
+			return changePlanMode(drafts.get(session) ?? findSession(session), on);
+		}),
+	);
+
+	/**
+	 * 打开或关闭会话的计划开关并保存；草稿只在内存中，发出第一条后随会话保存。
+	 * @param {object} owner 会话或草稿
+	 * @param {boolean} on 是否打开
+	 * @returns {Promise<void>} 保存完成
+	 */
+	async function changePlanMode(owner, on) {
+		const previous = owner.planMode;
+		if (on) owner.planMode = true;
+		else delete owner.planMode;
+		if (drafts.has(owner.id)) return announce();
+		try {
+			await record();
+		} catch (error) {
+			if (previous) owner.planMode = previous;
+			else delete owner.planMode;
+			announce();
+			throw error;
+		}
+	}
 
 	/**
 	 * 改档位后按新档位重新裁决本会话（含子代理）等待中的审批，不再需要询问的立即结束等待。
@@ -3787,7 +3822,7 @@ export function launchWorkbench() {
 		}),
 	);
 
-	// 重新回答：在原会话移除最后一轮成功的问答，按原话、原附件与原技能重发。可预见的失败都在移除前拒绝，会话保持原样。
+	// 重新回答：在原会话移除最后一轮成功的问答，按原话、原附件、原技能与计划标记重发。可预见的失败都在移除前拒绝，会话保持原样。
 	handle("regenerate-turn", (id, requestId) =>
 		serializeTaskChange(async () => {
 			requireWritableWorkbench();
@@ -3800,6 +3835,9 @@ export function launchWorkbench() {
 			const original = snapshot.desktopMessages?.[requestId];
 			const input = typeof original?.input === "string" ? original.input : record.input;
 			const skill = original?.skill?.id;
+			// 计划消息重答仍按计划模式；批准消息重答前这一轮已移除，计划回到待批准，再次附上计划全文。
+			const plan = original?.plan === true;
+			const approve = original?.approve;
 			const refs = record.attachments ?? (typeof original?.file === "string" ? [fileReference(original.file)] : []);
 			if (skill) {
 				try {
@@ -3870,7 +3908,7 @@ export function launchWorkbench() {
 			try {
 				return {
 					removed: requestId,
-					record: await submitRequest(id, { input, attachments: refs, skill }),
+					record: await submitRequest(id, { input, attachments: refs, skill, plan, approve }),
 					undone,
 					unresolved,
 				};
@@ -4073,10 +4111,10 @@ export function launchWorkbench() {
 	/**
 	 * 把一条消息直接提交给运行时。
 	 * @param {string} id 会话 ID
-	 * @param {{input: string, attachments?: object[], skill?: string}} item 消息原文、附件与可选技能
+	 * @param {{input: string, attachments?: object[], skill?: string, plan?: true, approve?: object}} item 消息原文、附件、可选技能与计划或批准标记
 	 * @returns {Promise<object>} 运行时请求记录
 	 */
-	async function submitRequest(id, { input, attachments = [], skill }) {
+	async function submitRequest(id, { input, attachments = [], skill, plan, approve }) {
 		requireWritableWorkbench();
 		if (!model) throw new Error("请先配置模型。");
 		requireImageSupport(attachments);
@@ -4086,10 +4124,12 @@ export function launchWorkbench() {
 			input,
 			...(attachments.length && { attachments }),
 			...(skill && { skill }),
+			...(plan && { plan: true }),
+			...(approve && { approve }),
 		});
 	}
 
-	async function submitFirst(owner, input, attachments, skill) {
+	async function submitFirst(owner, input, attachments, skill, plan) {
 		const { id, workspace } = owner;
 		const current = await approveWorkspace(workspace.root).catch(() => undefined);
 		if (current?.id !== workspace.id) throw new Error("工作区位置已变化，请重新选择目录。");
@@ -4098,7 +4138,14 @@ export function launchWorkbench() {
 		await runtime.call("register", { session: id, workspace: withFolders(workspace), subagents: "full" });
 		let first;
 		try {
-			first = await runtime.call("submit", { session: id, input, attachments, first: true, ...(skill && { skill }) });
+			first = await runtime.call("submit", {
+				session: id,
+				input,
+				attachments,
+				first: true,
+				...(skill && { skill }),
+				...(plan && { plan: true }),
+			});
 		} catch (error) {
 			// IPC 可能在原子落盘后中断。以本机快照为准，避免把已接收的任务再次发送。
 			first = await acceptedFirst(sessionsDirectory, owner);
@@ -4121,9 +4168,17 @@ export function launchWorkbench() {
 		return first;
 	}
 
-	handle("submit", (id, text, firstOnly = false, skill) => {
+	handle("submit", (id, text, firstOnly = false, skill, options) => {
 		const draft = drafts.get(id);
 		if (firstSends.has(id) || (firstOnly === true && !draft)) throw new Error("草稿首条消息已经在发送或已发送。");
+		if (
+			options !== undefined &&
+			(options === null ||
+				typeof options !== "object" ||
+				Object.keys(options).some((key) => key !== "plan") ||
+				(options.plan !== undefined && options.plan !== true))
+		)
+			throw new Error("无效的提交选项。");
 		if (draft) firstSends.set(id, { owner: draft, input: text });
 		return serializeTaskChange(async () => {
 			if (typeof text !== "string" || !text.trim() || text.length > 16000) {
@@ -4134,13 +4189,16 @@ export function launchWorkbench() {
 			if (skill !== undefined) await skills.resolve(owner.workspace, skill, workspaceSelection.signal);
 			const refs = draftAttachments(owner);
 			requireImageSupport(refs);
-			if (draft) return submitFirst(owner, text, refs, skill);
+			// 卡片上的修改意见按计划消息发出，开关已关时重新打开；其余消息随开关。
+			if (options?.plan && !owner.planMode) await changePlanMode(owner, true);
+			const plan = owner.planMode === true;
+			if (draft) return submitFirst(owner, text, refs, skill, plan);
 			// 附件随消息离开草稿；提交或入队失败时放回。
 			if (refs.length) await writeDraft(owner, []);
 			let record;
 			try {
 				interrupted.delete(id);
-				record = await queue.accept(owner, text, refs, skill);
+				record = await queue.accept(owner, text, refs, skill, { plan });
 			} catch (error) {
 				if (refs.length) await writeDraft(owner, refs);
 				throw error;
@@ -4149,6 +4207,36 @@ export function launchWorkbench() {
 			return record;
 		}).finally(() => firstSends.delete(id));
 	});
+	handle("approve-plan", (id, requestId, toolCallId) =>
+		serializeTaskChange(async () => {
+			requireWritableWorkbench();
+			if (workbench.selected !== id) throw new Error("会话已切换，请在当前会话操作。");
+			const owner = findSession(id);
+			if (
+				typeof requestId !== "string" ||
+				!uid.test(requestId) ||
+				typeof toolCallId !== "string" ||
+				!toolCallId ||
+				toolCallId.length > 256
+			)
+				throw new Error("无效的计划。");
+			if (!model) throw new Error("请先配置模型。");
+			// 已在本机排队、尚未交给运行时的批准在历史里还看不到，先在队列里查重。
+			if (storedQueue(owner).some(({ approve }) => approve?.toolCallId === toolCallId))
+				throw new Error("这份计划已批准。");
+			const runtime = await getSessionRuntime(id);
+			await runtime.call("plan", { session: id, requestId, toolCallId });
+			const planned = owner.planMode === true;
+			await changePlanMode(owner, false);
+			try {
+				interrupted.delete(id);
+				return await queue.accept(owner, approvedInput, [], undefined, { approve: { requestId, toolCallId } });
+			} catch (error) {
+				if (planned) await changePlanMode(owner, true).catch(() => {});
+				throw error;
+			}
+		}),
+	);
 	handle("rename-session-ai", (id) =>
 		serializeTaskChange(async () => {
 			requireWritableWorkbench();
@@ -4184,9 +4272,12 @@ export function launchWorkbench() {
 			const { record, refs } = await retryableRequest(id, requestId);
 			if (!model) throw new Error("请先配置模型。");
 			requireImageSupport(refs);
-			// 以原输入和原附件新建一轮，原记录保留在历史中，当前草稿不受影响；会话忙时排队。
+			// 以原输入和原附件新建一轮，原记录保留在历史中，当前草稿不受影响；会话忙时排队。计划与批准标记沿用原请求。
 			interrupted.delete(id);
-			return queue.accept(findSession(id), record.input, refs, record.skill);
+			return queue.accept(findSession(id), record.input, refs, record.skill, {
+				plan: record.plan,
+				approve: record.approve,
+			});
 		}),
 	);
 	handle("search-sessions", async (query) => {
@@ -4214,17 +4305,23 @@ export function launchWorkbench() {
 					const owner = findSession(id);
 					const { record, refs } = await unfinishedRequest(id);
 					requireImageSupport(refs);
-					// 继续的任务排在重启后保留的排队消息之前。
+					// 继续的任务排在重启后保留的排队消息之前；计划与批准标记沿用原请求。
 					if (storedQueue(owner).length) {
 						await queue.restore(id, {
 							id: randomUUID(),
 							input: record.input,
 							...(refs.length && { attachments: refs }),
 							...(record.skill && { skill: record.skill }),
+							...(record.plan && { plan: true }),
+							...(record.approve && { approve: record.approve }),
 							createdAt: Date.now(),
 						});
 						await queue.resume(id);
-					} else await queue.accept(owner, record.input, refs, record.skill);
+					} else
+						await queue.accept(owner, record.input, refs, record.skill, {
+							plan: record.plan,
+							approve: record.approve,
+						});
 					interrupted.delete(id);
 				} catch {
 					failed.push(workbench.sessions.find((entry) => entry.id === id)?.title ?? id);

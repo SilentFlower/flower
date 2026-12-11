@@ -18,6 +18,7 @@
 	<link rel="stylesheet" href="./ui/workbench-automation.css">
 	<link rel="stylesheet" href="./ui/native-panels.css">
 	<link rel="stylesheet" href="./ui/turn-changes.css">
+	<link rel="stylesheet" href="./ui/plan-card.css">
 	<link rel="stylesheet" href="./ui/subagents.css">
 	<link rel="stylesheet" href="./ui/conversation-actions.css">
 	<link rel="stylesheet" href="./ui/ask-user.css">
@@ -56,6 +57,7 @@
 	<script src="./ui/select.js" defer></script>
 	<script src="./ui/ask-user.js" defer></script>
 	<script src="./ui/turn-changes.js" defer></script>
+	<script src="./ui/plan-card.js" defer></script>
 	<script src="./ui/subagents.js" defer></script>
 	<script src="./ui/conversation-actions.js" defer></script>
 	<script src="./ui/shortcuts.js" defer></script>
@@ -328,6 +330,7 @@
 								<button class="button icon-button" id="composer-add" type="button" popovertarget="composer-add-menu" aria-haspopup="menu" aria-label="添加到对话" title="添加到对话" disabled><svg class="icon" aria-hidden="true"><use href="#icon-plus"/></svg></button>
 								<button class="button workspace-chip" id="workspace" type="button" aria-haspopup="menu" aria-controls="workspace-menu" disabled hidden><svg class="icon" aria-hidden="true"><use href="#icon-folder"/></svg><span id="workspace-label">选择工作区</span><svg class="icon workspace-chip-chevron" aria-hidden="true"><use href="#icon-chevron"/></svg></button>
 								<button class="button write-mode-choice" id="write-mode-open" type="button" popovertarget="write-mode-picker" aria-haspopup="dialog" aria-label="权限：自动编辑" disabled><svg class="icon" aria-hidden="true"><use href="#icon-pencil"/></svg><span id="write-mode-name">自动编辑</span><svg class="icon" aria-hidden="true"><use href="#icon-chevron"/></svg></button>
+								<button class="button plan-mode-toggle" id="plan-mode" type="button" aria-pressed="false" title="计划模式：先只读调研并给出计划，批准后再动手" disabled><svg class="icon" aria-hidden="true"><use href="#icon-checklist"/></svg><span>计划</span></button>
 							</div>
 							<div class="composer-end">
 								<div class="context-meter" id="context-meter" hidden>

@@ -9,6 +9,15 @@ import { readStoredEvidence, resolveStoredSource } from "./attachment-assets.mjs
 import { fileTools, toolPath } from "./file-tools.mjs";
 import { createLocalExtensions } from "./local-extensions.mjs";
 import { isFailureText } from "./model-failure.mjs";
+import {
+	approvedNote,
+	createPlanTool,
+	pendingPlan,
+	planCalls,
+	planHiddenTools,
+	planPrompt,
+	planStates,
+} from "./plan-tool.mjs";
 import { createReasoningPreview } from "./reasoning-preview.mjs";
 import { compactionMark, createRequestHistory } from "./request-history.mjs";
 import { commandPath, commandTimeouts, shellName } from "./shell-runner.mjs";
@@ -38,6 +47,8 @@ const send = (frame) => port.postMessage({ protocol, ...frame });
 const sessions = new Map();
 // 侧边追问以只读权限运行：只有读取与搜索工具，分析工作簿不生成产物。
 const readOnlySessions = new Set();
+// 顶层会话最近提交的消息是否为计划消息，供下一次授权决定工具与提示（见 authorize）。
+const nextPlans = new Map();
 // 可派发子代理的会话：普通会话为 full，自动化计划为 inline（不含后台，结果须在本次执行内收回）。
 const subagentScopes = new Map();
 const basePrompt = [
@@ -140,15 +151,18 @@ async function workspaceInstructions(workspace) {
  * @param {{text: string, truncated: boolean} | undefined} notes FLOWER.md 内容
  * @param {{prompt: string} | undefined} role 子代理角色，主会话与侧边追问为空
  * @param {string} [shell] 可运行命令时的命令环境名称
+ * @param {string[]} [folders] 附加目录段
+ * @param {boolean} [plan] 是否为计划消息，追加计划说明，位于口径偏好之前，冲突时以它为准
  * @returns {string} 系统提示
  */
-function composePrompt(readOnly, notes, role, shell, folders = []) {
+function composePrompt(readOnly, notes, role, shell, folders = [], plan = false) {
 	const sections = [basePrompt];
 	if (shell) sections.push(`命令环境：${shell}。`);
 	if (folders.length) sections.push(folders.join("\n"));
 	if (role) sections.push(subagentPrompt, role.prompt);
 	else if (readOnly) sections.push(sidePrompt);
 	else sections.push("仅在确实需要用户作决定时使用 ask_user_question。提交问题后等待选项结果，用户可跳过。");
+	if (plan) sections.push(planPrompt);
 	if (personalInstructions || notes) {
 		sections.push("以下是用户设定的口径偏好，作为回答与分析时的默认约定；与上文的安全、数据与工具规则冲突时以上文为准。");
 		if (personalInstructions) sections.push(`【个人全局指令】\n${personalInstructions}`);
@@ -198,11 +212,14 @@ function folderPathLabel(workspace, path) {
 /**
  * 生成父会话的子代理声明。模型与上限沿用运行时缺省：子代理只能用父会话当前模型。
  * @param {"full" | "inline"} scope 会话登记的开放范围
+ * @param {boolean} [plan] 是否为计划消息：只给只读角色，运行时据此拒绝派出执行子代理
  * @returns {object} 运行时子代理策略
  */
-function subagentPolicy(scope) {
+function subagentPolicy(scope, plan = false) {
 	return {
-		roles: [...subagentRoles].map(([name, { description }]) => ({ name, description })),
+		roles: [...subagentRoles]
+			.filter(([, { write }]) => !plan || !write)
+			.map(([name, { description }]) => ({ name, description })),
 		modes: scope === "full" ? ["foreground", "async", "background"] : ["foreground", "async"],
 		fork: true,
 	};
@@ -314,9 +331,10 @@ async function mcpCatalog(owner, workspaceId) {
  * @param {string} session 发起调用的会话或子会话
  * @param {string} workspaceId 工作区 ID
  * @param {object} [link] 子会话与父会话的关联
+ * @param {() => Promise<boolean>} planned 本次调用是否属于计划消息
  * @returns {object} pi AgentTool
  */
-function mcpTool(descriptor, session, workspaceId, link) {
+function mcpTool(descriptor, session, workspaceId, link, planned) {
 	const subagent = link && { parent: link.sessionId, childId: link.childId, role: link.role };
 	return {
 		name: descriptor.toolName,
@@ -327,6 +345,8 @@ function mcpTool(descriptor, session, workspaceId, link) {
 		async execute(_toolCallId, params, signal) {
 			const run = running.get(session);
 			if (!run) throw new Error("当前运行已结束。");
+			// MCP 调用由 Main 直接裁决、不经写入审批，计划消息在这里拦下服务未标只读的工具。
+			if (!descriptor.readOnly && (await planned())) throw new Error("计划模式下不能调用这个工具。");
 			const result = await hostCall(
 				"mcp-call",
 				{
@@ -353,9 +373,10 @@ function mcpTool(descriptor, session, workspaceId, link) {
  * @param {object} workspace 会话工作区
  * @param {object} [link] 子会话与父会话的关联
  * @param {boolean} readOnly 是否只读角色
+ * @param {() => Promise<boolean>} planned 本次调用是否属于计划消息
  * @returns {object[]} pi AgentTool
  */
-function commandTools(session, workspace, link, readOnly) {
+function commandTools(session, workspace, link, readOnly, planned) {
 	const subagent = link && { parent: link.sessionId, childId: link.childId, role: link.role };
 	const call = (kind, fields, signal) => {
 		const run = running.get(session);
@@ -380,6 +401,7 @@ function commandTools(session, workspace, link, readOnly) {
 		},
 		async execute(_toolCallId, { action, id, offset }, signal) {
 			if (readOnly && action === "stop") throw new Error("当前角色只能查看命令输出。");
+			if (action === "stop" && (await planned())) throw new Error("计划模式下不能停止命令。");
 			if (action !== "list" && !id) throw new Error("请提供命令编号 id。");
 			// 帧自身的 id 用于对应回复，命令编号放在 job 字段。
 			const result = await call("shell-job", { action, job: id, offset }, signal);
@@ -405,6 +427,8 @@ function commandTools(session, workspace, link, readOnly) {
 				additionalProperties: false,
 			},
 			async execute(toolCallId, { command, timeout = commandTimeouts.default, background = false }, signal) {
+				// 命令由 Main 直接裁决、不经写入审批，计划消息在这里拦下。
+				if (await planned()) throw new Error("计划模式下不能运行命令。");
 				const result = await call("shell", { toolCallId, command, timeout, background }, signal);
 				return { content: [{ type: "text", text: result.text }], details: {}, ...(result.isError && { isError: true }) };
 			},
@@ -453,6 +477,26 @@ function streamModel(model, context, options, session, owner) {
 		});
 	}
 	return stream;
+}
+
+/**
+ * 本次调用是否按计划消息只读。顶层会话看当前请求；子代理看派出它的父请求，与写入账本的归属相同，
+ * 另外父会话正在运行计划消息时也按只读：更早派出的后台执行子代理可能被计划消息插话或追加任务，
+ * 插话与追加不改变它的归属，不这样拦就会在计划阶段改文件或运行命令。
+ * @param {object} scope 运行时授权范围
+ * @returns {Promise<boolean>} 是否按计划消息只读
+ */
+async function planRun(scope) {
+	if (!scope.parent) {
+		const run = running.get(scope.sessionId);
+		return Boolean(run && requestHistory.planned(scope.sessionId, run.requestId));
+	}
+	const owner = scope.parent.sessionId;
+	const current = running.get(owner);
+	if (current && requestHistory.planned(owner, current.requestId)) return true;
+	const record = (await runtime.listSubagents(owner)).find(({ link }) => link.childId === scope.parent.childId);
+	// 找不到派出它的父请求时按计划消息处理，宁可多拒。
+	return !record || requestHistory.planned(owner, record.requestId);
 }
 
 async function withSelectedSkill(session, workspace, context, options) {
@@ -640,12 +684,16 @@ function init(frame) {
 				: (await mcpCatalog(owner, workspace.id)).filter((tool) => !readOnly || tool.readOnly);
 			const mcpLabels = new Map(mcp.map((tool) => [tool.toolName, `${tool.server} · ${tool.tool}`]));
 			const side = readOnlySessions.has(owner);
-			// 侧边追问不发起审批；只读角色只能为工作区外的读取请求批准，修改类请求一律按只读处理。
+			const planned = () => planRun(scope);
+			// 授权在请求开始前取得。Main 只在会话空闲时把消息交给运行时，正要开始的就是最近提交的那条，
+			// 所以按提交时记下的方式给出计划消息的工具与提示；普通请求的授权与没有计划模式时完全相同。
+			const planGrant = !scope.parent && !side && nextPlans.get(owner) === true;
+			// 侧边追问不发起审批；只读角色与计划消息（含它派出的子代理）只能为工作区外的读取请求批准，修改类请求一律按只读处理。
 			const approve = side
 				? async () => "read"
-				: (request, signal) =>
-						readOnly && request.category !== "read"
-							? Promise.resolve("read")
+				: async (request, signal) =>
+						request.category !== "read" && (readOnly || (await planned()))
+							? "read"
 							: requestApproval(scope.sessionId, workspace.id, request, signal, scope.parent);
 			// 进入写入工具时绑定账本归属，取消事件可能先于已经落盘的写入回执。
 			// 子代理的写入计入派发它（或由模型发起续跑）的父请求，变更卡、撤销与回到此处沿用父会话账本。
@@ -739,27 +787,32 @@ function init(frame) {
 							);
 						},
 					}),
-					...(side ? [] : commandTools(scope.sessionId, workspace, scope.parent, readOnly)),
+					...(side ? [] : commandTools(scope.sessionId, workspace, scope.parent, readOnly, planned)),
 				]
 					.filter(({ name }) => !readOnly || !["write_report", "edit_file", "write_file"].includes(name))
+					.filter(({ name }) => !planGrant || !planHiddenTools.includes(name))
 					.concat(
 						readOnly || scope.parent
 							? []
 							: createQuestionTool((questions, signal) => askQuestion(scope.sessionId, questions, signal)),
+						planGrant ? createPlanTool(planned) : [],
 						// 扩展注册不可读时仍保留工作区的内置工具。每次授权重新读取启用状态。
 						await extensions.tools(workspace).catch(() => []),
 						await skills.tools(workspace).catch(() => []),
-						mcp.map((tool) => mcpTool(tool, scope.sessionId, workspace.id, scope.parent)),
+						mcp
+							.filter((tool) => !planGrant || tool.readOnly)
+							.map((tool) => mcpTool(tool, scope.sessionId, workspace.id, scope.parent, planned)),
 					),
 				systemPrompt: composePrompt(
 					readOnly,
 					await workspaceInstructions(workspace),
 					role,
-					readOnly ? undefined : shellName(workspace.root),
-					folderNotes(workspace, readOnly),
+					readOnly || planGrant ? undefined : shellName(workspace.root),
+					folderNotes(workspace, readOnly || planGrant),
+					planGrant,
 				),
 				// 子会话的声明会被运行时忽略，这里也只给登记了开放范围的父会话。
-				...(scopeName && { subagents: subagentPolicy(scopeName) }),
+				...(scopeName && { subagents: subagentPolicy(scopeName, planGrant) }),
 				// 每次授权读取当前设置：运行中修改从下一轮起生效。
 				...(compactionPolicy && { compaction: compactionPolicy }),
 			};
@@ -857,6 +910,48 @@ function requestUsage(snapshot) {
 	};
 }
 
+// 未完成的批准消息不算批准：失败、取消或中断后计划卡回到待批准，可以重试或再次批准。
+const unfinishedStatuses = new Set(["failed", "cancelled", "interrupted", "denied"]);
+
+/**
+ * 会话各轮的计划与批准标记，用于推导计划卡状态与核对批准。只有成功的请求保存了本轮消息。
+ * @param {string} session 会话
+ * @param {object} snapshot 运行时快照
+ * @returns {{requestId: string, plans: object[], approve?: object}[]} 按时间顺序的各轮
+ */
+function planTurns(session, snapshot) {
+	const messagesOf = turnMessages(snapshot);
+	return snapshot.requests.map((record) => ({
+		requestId: record.requestId,
+		plans: record.status === "succeeded" ? planCalls(messagesOf(record)) : [],
+		approve: unfinishedStatuses.has(record.status) ? undefined : requestHistory.display(session, record).approve,
+	}));
+}
+
+/**
+ * 找到要批准的计划并核对仍可批准，失败说明原样交给 Main。
+ * @param {string} session 会话
+ * @param {unknown} target 批准目标 { requestId, toolCallId }
+ * @returns {Promise<{target: object, plan: {title: string, body: string}}>} 规范化的目标与计划
+ */
+async function approvalTarget(session, target) {
+	const { requestId, toolCallId } = target ?? {};
+	if (
+		typeof requestId !== "string" ||
+		!/^[a-f\d-]{36}$/.test(requestId) ||
+		typeof toolCallId !== "string" ||
+		!toolCallId ||
+		toolCallId.length > 256
+	)
+		throw new RuntimeError("invalid-input", "无效的计划。");
+	try {
+		const plan = pendingPlan(planTurns(session, await runtime.getSession(session)), requestId, toolCallId);
+		return { target: { requestId, toolCallId }, plan };
+	} catch (error) {
+		throw new RuntimeError("invalid-input", error.message);
+	}
+}
+
 /**
  * 把会话或子会话快照映射为界面历史行。
  * @param {string} session 快照所属的会话 ID
@@ -865,6 +960,7 @@ function requestUsage(snapshot) {
  */
 async function historyRows(session, snapshot) {
 	const mark = compactionMark(snapshot);
+	const plansOf = planStates(planTurns(session, snapshot));
 	const changed = await recordedTurnChangeIds(sessionsDirectory, session);
 	const children = new Set((snapshot.subagents ?? []).map(({ link }) => link.childId));
 	const thoughtsOf = requestThoughts(snapshot);
@@ -873,7 +969,11 @@ async function historyRows(session, snapshot) {
 		const thoughts = thoughtsOf(record);
 		const archivedUsage = usageOf(record);
 		const artifacts = turnArtifacts(record);
-		const { input, file, attachments, requestId, runId, status, text, skill } = requestHistory.display(session, record);
+		const { input, file, attachments, requestId, runId, status, text, skill, plan, approve } = requestHistory.display(
+			session,
+			record,
+		);
+		const plans = plansOf.get(requestId);
 		const subagentResults = children.size ? deliveredSubagents(snapshot, record, children) : [];
 		rememberAttachments(session, record.attachments);
 		for (const steer of record.steers ?? []) rememberAttachments(session, steer.attachments);
@@ -881,6 +981,9 @@ async function historyRows(session, snapshot) {
 			input,
 			file,
 			...(skill && { skill }),
+			...(plan && { plan }),
+			...(approve && { approve }),
+			...(plans && { plans }),
 			attachments,
 			requestId,
 			runId,
@@ -1048,13 +1151,25 @@ port.on("message", async ({ data: frame }) => {
 							throw new RuntimeError("invalid-input", "所选技能未启用或已失效，请重新选择。");
 						}
 					}
+					// 批准消息附上计划全文交给模型，对话里只显示原话；排队期间的变化以发出时为准，这里再核对一次。
+					const approval = frame.approve === undefined ? undefined : await approvalTarget(frame.session, frame.approve);
+					nextPlans.set(frame.session, frame.plan === true);
 					value = await requestHistory.submit(
 						frame.session,
-						{ input: frame.input, file: frame.file, ...(skill && { skill }) },
+						{
+							input: frame.input,
+							file: frame.file,
+							...(skill && { skill }),
+							...(frame.plan === true && { plan: true }),
+							...(approval && { approve: approval.target, note: approvedNote(approval.plan) }),
+						},
 						(prompt) => runtime.submit(frame.session, prompt, frame.attachments),
 					);
 					break;
 				}
+				case "plan":
+					value = (await approvalTarget(frame.session, { requestId: frame.requestId, toolCallId: frame.toolCallId })).plan;
+					break;
 				case "cancel-queued":
 					value = await runtime.cancelQueued(frame.session, frame.requestId);
 					break;

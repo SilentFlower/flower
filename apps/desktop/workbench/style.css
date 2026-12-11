@@ -129,6 +129,29 @@ body:has(#write-mode-picker:popover-open) .write-mode-choice[data-mode="full"] {
 	width: 13px;
 	height: 13px;
 }
+/* 计划开关与权限芯片同形；打开时用强调色填充，提示之后发出的消息先出计划。 */
+.plan-mode-toggle {
+	display: flex;
+	flex: none;
+	align-items: center;
+	gap: 5px;
+	min-height: 32px;
+	padding: 3px 9px;
+	border-color: var(--line);
+	border-radius: 999px;
+	color: var(--muted);
+	font-size: 12px;
+	white-space: nowrap;
+}
+.plan-mode-toggle .icon {
+	width: 13px;
+	height: 13px;
+}
+.plan-mode-toggle[aria-pressed="true"] {
+	border-color: var(--accent);
+	background: var(--accent-tint);
+	color: var(--accent);
+}
 #model {
 	overflow: hidden;
 	white-space: nowrap;

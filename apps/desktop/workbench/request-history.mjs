@@ -16,7 +16,14 @@ export function createRequestHistory(directory) {
 		const message = saved.get(sessionId)?.messages[record.requestId];
 		// 旧版记录没有附件来源字段。原样显示才能保留用户亲自输入的同形文字。
 		return typeof message?.input === "string"
-			? { ...record, input: message.input, file: message.file, ...(message.skill?.id && { skill: message.skill.id }) }
+			? {
+					...record,
+					input: message.input,
+					file: message.file,
+					...(message.skill?.id && { skill: message.skill.id }),
+					...(message.plan === true && { plan: true }),
+					...(message.approve && { approve: message.approve }),
+				}
 			: record;
 	}
 
@@ -52,11 +59,13 @@ export function createRequestHistory(directory) {
 		},
 		async submit(sessionId, message, enqueue) {
 			const previous = submissionTails.get(sessionId) ?? Promise.resolve();
+			// note 只拼进交给运行时的提示（如批准时的计划全文），不存进桌面原话。
+			const { note, ...stored } = message;
 			const submitted = previous.then(async () => {
-				pending.set(sessionId, message);
+				pending.set(sessionId, stored);
 				try {
-					const { input, file } = message;
-					const prompt = input.trim() + (file ? attachmentHint + JSON.stringify(file) : "");
+					const { input, file } = stored;
+					const prompt = input.trim() + (file ? attachmentHint + JSON.stringify(file) : "") + (note ? `\n\n${note}` : "");
 					return display(sessionId, await enqueue(prompt));
 				} finally {
 					pending.delete(sessionId);
@@ -79,6 +88,15 @@ export function createRequestHistory(directory) {
 		 */
 		selectedSkill(sessionId, requestId) {
 			return saved.get(sessionId)?.messages[requestId]?.skill;
+		},
+		/**
+		 * 此次请求是否为计划消息（计划模式下发出，只读调研并提交计划）。
+		 * @param {string} sessionId 当前会话
+		 * @param {string} requestId 本次请求
+		 * @returns {boolean} 是否为计划消息
+		 */
+		planned(sessionId, requestId) {
+			return saved.get(sessionId)?.messages[requestId]?.plan === true;
 		},
 	};
 }

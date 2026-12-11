@@ -50,6 +50,7 @@ window.agentUI = (() => {
 		// 命令管理的目标已写明动作，如「读取命令输出 1a2b3c4d」。
 		command_job: ["", "", "操作", "次命令"],
 		ask_user_question: ["提出问题", "已询问", "询问", "组问题"],
+		submit_plan: ["正在提交计划", "已提交计划", "提交", "份计划"],
 		// 子代理步骤的目标已写明动作，如「派出 2 个子代理」「等待子代理」。
 		subagent: ["", "", "调用", "次子代理"],
 	};
@@ -628,6 +629,8 @@ window.agentUI = (() => {
 				node.draggable = true;
 				const grip = icon("grip");
 				grip.classList.add("queue-grip");
+				// 计划消息与批准消息单独成一轮，标出方式，且不能插话。
+				const mode = element("span", "queue-mode");
 				const text = element("span", "queue-text");
 				const files = element("span", "queue-files");
 				const steering = element("span", "queue-steering", "插话中…");
@@ -650,14 +653,14 @@ window.agentUI = (() => {
 				more.setAttribute("aria-haspopup", "menu");
 				more.title = "更多操作";
 				more.append(icon("more"));
-				node.append(grip, text, files, steering, steer, edit, remove, more);
+				node.append(grip, mode, text, files, steering, steer, edit, remove, more);
 				// Alt + ↑/↓ 在键盘上调整顺序，与拖动等效。
 				node.addEventListener("keydown", (event) => {
 					if (!event.altKey || !["ArrowUp", "ArrowDown"].includes(event.key)) return;
 					event.preventDefault();
 					move(entry.item.id, event.key === "ArrowUp" ? -1 : 1);
 				});
-				entry = { row: node, text, files, steering, steer, edit, remove, more, signature: "" };
+				entry = { row: node, mode, text, files, steering, steer, edit, remove, more, signature: "" };
 				rows.set(item.id, entry);
 			}
 			entry.item = item;
@@ -688,7 +691,11 @@ window.agentUI = (() => {
 					entry.files.hidden = !item.attachments.length;
 					entry.files.title = item.attachments.map(({ name }) => name).join("、");
 					entry.steering.hidden = !item.steering;
-					entry.steer.hidden = item.steering || !view.steerable || Boolean(item.skill);
+					entry.mode.textContent = item.approve ? "批准计划" : item.plan ? "计划" : "";
+					entry.mode.hidden = !item.approve && !item.plan;
+					entry.steer.hidden = item.steering || !view.steerable || Boolean(item.skill || item.plan || item.approve);
+					// 批准消息的原话固定，计划全文在发出时附上，不能编辑。
+					entry.edit.hidden = Boolean(item.approve);
 					for (const control of [entry.edit, entry.remove, entry.more]) control.disabled = item.steering;
 					entry.row.draggable = !item.steering;
 					entry.row.dataset.steering = String(Boolean(item.steering));
@@ -1325,6 +1332,8 @@ window.agentUI = (() => {
 		const node = element("article", "task");
 		node.dataset.request = id;
 		const prompt = element("div", "user-message");
+		// 计划模式下发出的消息标「计划」，与普通消息区分。
+		const planTag = element("span", "user-message-mode", "计划");
 		const input = element("p", "user-message-text");
 		const file = element("div", "message-file file-chips");
 		const showFiles = window.flowerAttachments.view(file, undefined, id, actions.previewAttachment);
@@ -1334,7 +1343,7 @@ window.agentUI = (() => {
 		copyInput.append(icon("copy"));
 		const selectInput = shareCheckbox("user", 0, "选择提问");
 		prompt.classList.add("tier3-share-piece");
-		prompt.append(input, file, copyInput, selectInput);
+		prompt.append(planTag, input, file, copyInput, selectInput);
 		const reply = element("section", "assistant-message");
 		const head = element("header", "assistant-head");
 		const status = element("span", "status");
@@ -1439,8 +1448,15 @@ window.agentUI = (() => {
 		if (subagents) reply.append(subagents.delivered);
 		reply.append(steps.node);
 		if (subagents) reply.append(subagents.node);
+		// 计划审阅卡紧随正文；内容来自会话历史，运行中不显示。
+		const plans =
+			actions.plans &&
+			window.flowerPlans.card({
+				...actions.plans,
+				markdown: (target) => window.flowerMarkdown.view(target, actions.openLink, actions.paths),
+			});
 		// 插话后的回复段插在上一段之后，思考始终留在最后一段正文下方。
-		reply.append(firstReply, thought.node, failure, compactRow, deliveries.node);
+		reply.append(firstReply, thought.node, ...(plans ? [plans.node] : []), failure, compactRow, deliveries.node);
 		const changes = actions.turnChanges && window.flowerTurnChanges.card(actions.turnChanges);
 		if (changes) reply.append(changes.node);
 		// 最近一次压缩落在本轮之前或之后时显示分隔，注明自动还是手动；早期检查点不区分。
@@ -1488,6 +1504,7 @@ window.agentUI = (() => {
 				for (const divider of [compactedBefore, compactedAfter])
 					divider.firstChild.textContent = `以上对话已${how}压缩为摘要`;
 				prompt.hidden = !record.input;
+				planTag.hidden = !record.plan;
 				if (input.textContent !== (record.input ?? "")) input.textContent = record.input ?? "";
 				showFiles(record.attachments ?? (record.file ? [{ id: `file:${record.file}`, name: record.file }] : []));
 				const state = states[record.status] ?? record.status;
@@ -1547,6 +1564,7 @@ window.agentUI = (() => {
 					record.steps?.some((step) => card(step) && !step.endedAt) ? "等待子代理回报" : reasoning ? "正在思考" : undefined,
 				);
 				deliveries.update(record.artifacts ?? []);
+				plans?.update(record);
 				subagents?.update(record);
 				changes?.update(record);
 			},

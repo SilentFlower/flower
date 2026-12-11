@@ -50,6 +50,11 @@ export function describeToolCall(toolName, args, attachmentName, labelPath = (pa
 		return !directory || directory === "." ? "工作区" : display(directory);
 	}
 	if (toolName === "write_report") return display(field(args.input));
+	// 计划只显示标题，正文在审阅卡中展示。
+	if (toolName === "submit_plan") {
+		const title = field(args.title);
+		return title && Array.from(title).slice(0, 60).join("");
+	}
 	if (toolName === "skill")
 		return [field(args.skill), display(field(args.path))].filter(Boolean).join(" · ") || undefined;
 	const target = display(field(args.path));

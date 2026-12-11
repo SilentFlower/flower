@@ -125,6 +125,58 @@ test("移除最后一轮时只删去该请求的原话，一次减少多条或�
 	await assert.rejects(twice.store.save(scope, { ...three, requests: three.requests.slice(0, 1) }), /无法关联/);
 });
 
+test("计划与批准标记随原话保存并带出，批准附上的计划全文只进模型提示", async (t) => {
+	const directory = await mkdtemp(join(tmpdir(), "flower-request-history-"));
+	t.after(() => rm(directory, { recursive: true, force: true }));
+	const session = "session";
+	await writeJson(join(directory, `${session}.json`), {
+		version: 1,
+		workspaceId: "workspace",
+		lastSequence: 0,
+		requests: [],
+		messages: [],
+		artifacts: [],
+		operations: [],
+	});
+	const modelInputs = [];
+	const finished = Promise.withResolvers();
+	const history = createRequestHistory(directory);
+	const runtime = createAgentRuntime({
+		host: "desktop-test",
+		store: history.store,
+		authorize: () => ({
+			workspaceId: "workspace",
+			createExecution: () => ({
+				subscribe: () => () => {},
+				async prompt(input) {
+					modelInputs.push(input);
+				},
+				async waitForIdle() {},
+				getMessages: () => [],
+				abort() {},
+			}),
+		}),
+	}).bindSubject({ kind: "service", id: "local-test" }, (event) => {
+		if (event.type === "terminal" && modelInputs.length === 2) finished.resolve();
+	});
+	const submit = (message) => history.submit(session, message, (prompt) => runtime.submit(session, prompt));
+	const planned = await submit({ input: "先出计划", plan: true });
+	assert.equal(planned.plan, true);
+	const approve = { requestId: planned.requestId, toolCallId: "call-plan" };
+	const approved = await submit({ input: "已批准计划，开始执行", approve, note: "【已批准的计划】\n# 标题" });
+	assert.deepEqual(approved.approve, approve);
+	assert.equal(approved.input, "已批准计划，开始执行");
+	await finished.promise;
+	assert.deepEqual(modelInputs, ["先出计划", "已批准计划，开始执行\n\n【已批准的计划】\n# 标题"]);
+	assert.equal(history.planned(session, planned.requestId), true);
+	assert.equal(history.planned(session, approved.requestId), false);
+	// 计划全文不存进桌面原话。
+	assert.deepEqual((await readJson(join(directory, `${session}.json`))).desktopMessages, {
+		[planned.requestId]: { input: "先出计划", plan: true },
+		[approved.requestId]: { input: "已批准计划，开始执行", approve },
+	});
+});
+
 test("历史截图按成功轮次和同名附件的位置恢复，文字与消息不匹配时放弃回读", () => {
 	const first = { id: "clip:first", name: "截图 1.png" };
 	const second = { id: "file:设计/截图 1.png", name: "截图 1.png" };

@@ -10,6 +10,15 @@ function validInput(input) {
 	return input;
 }
 
+/**
+ * 批准标记是否有效：指向计划所在请求与提交计划的调用。
+ * @param {unknown} approve 排队消息的 approve 字段
+ * @returns {boolean} 是否有效
+ */
+function validApprove(approve) {
+	return typeof approve?.requestId === "string" && typeof approve.toolCallId === "string";
+}
+
 /** 读取会话记录中的有效排队消息。@param owner 会话记录 @returns 排队消息 */
 export function storedQueue(owner) {
 	return (Array.isArray(owner?.queue) ? owner.queue : []).filter(
@@ -17,6 +26,8 @@ export function storedQueue(owner) {
 			typeof item?.id === "string" &&
 			typeof item.input === "string" &&
 			(item.skill === undefined || typeof item.skill === "string") &&
+			(item.plan === undefined || item.plan === true) &&
+			(item.approve === undefined || validApprove(item.approve)) &&
 			(item.attachments === undefined || Array.isArray(item.attachments)),
 	);
 }
@@ -99,19 +110,23 @@ export function createSessionQueue({ find, list, persist, submit, steer, running
 		 * @param {object} record 会话记录
 		 * @param {string} input 消息原文
 		 * @param {object[]} attachments 附件引用
+		 * @param {string} [skill] 本次技能
+		 * @param {{plan?: true, approve?: {requestId: string, toolCallId: string}}} [marks] 计划消息或批准消息的标记，发出时确定
 		 * @returns {Promise<object>} 运行时请求记录，或 {queued: 排队消息 ID}
 		 */
-		async accept(record, input, attachments = [], skill) {
+		async accept(record, input, attachments = [], skill, { plan, approve } = {}) {
 			validInput(input);
 			const queue = storedQueue(record);
+			const marks = { ...(plan === true && { plan: true }), ...(approve && { approve }) };
 			if (!busy(record.id) && !queue.length && !record.queuePaused)
-				return submit(record.id, { input, attachments, skill });
+				return submit(record.id, { input, attachments, skill, ...marks });
 			if (queue.length >= queueLimit) throw new Error(`排队消息最多 ${queueLimit} 条，请等待当前任务结束。`);
 			const queued = {
 				id: randomUUID(),
 				input,
 				...(attachments.length && { attachments }),
 				...(skill && { skill }),
+				...marks,
 				createdAt: Date.now(),
 			};
 			await save(record, [...queue, queued], false);
@@ -131,6 +146,8 @@ export function createSessionQueue({ find, list, persist, submit, steer, running
 			if (!Array.isArray(keep)) throw new Error("附件列表无效。");
 			const record = owner(id);
 			const current = item(record, itemId);
+			// 批准消息的原话固定，计划全文在发出时附上。
+			if (current.approve) throw new Error("批准计划的消息不能编辑。");
 			const attachments = (current.attachments ?? []).filter((ref) => keep.includes(ref.id));
 			const next = { ...current, input };
 			if (attachments.length) next.attachments = attachments;
@@ -237,6 +254,9 @@ export function createSessionQueue({ find, list, persist, submit, steer, running
 			const record = owner(id);
 			const current = item(record, itemId);
 			if (current.skill) throw new Error("选用技能的消息会单独运行，无法作为插话发送。");
+			// 插话会并进正在进行的另一种运行：计划消息可能被直接执行，批准消息拿不到计划全文。
+			if (current.plan) throw new Error("计划模式的消息会单独运行，无法作为插话发送。");
+			if (current.approve) throw new Error("批准计划的消息会单独运行，无法作为插话发送。");
 			const run = running(id);
 			if (!run) throw new Error("当前没有运行中的任务，无法插话。");
 			steering.set(itemId, { session: id, runId: run.runId });
@@ -306,11 +326,13 @@ export function createSessionQueue({ find, list, persist, submit, steer, running
 		view(id) {
 			const record = find(id);
 			return {
-				items: storedQueue(record).map(({ id: key, input, attachments, skill }) => ({
+				items: storedQueue(record).map(({ id: key, input, attachments, skill, plan, approve }) => ({
 					id: key,
 					input,
 					attachments: attachments ?? [],
 					...(skill && { skill }),
+					...(plan && { plan: true }),
+					...(approve && { approve: true }),
 					steering: steering.has(key),
 				})),
 				paused: Boolean(record?.queuePaused),

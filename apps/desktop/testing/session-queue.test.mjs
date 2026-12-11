@@ -8,6 +8,8 @@ function harness() {
 	const id = randomUUID();
 	const record = { id };
 	const sent = [];
+	// 交给运行时的完整消息，核对计划与批准标记。
+	const submitted = [];
 	const steered = [];
 	const notices = [];
 	let tail = Promise.resolve();
@@ -21,6 +23,7 @@ function harness() {
 		submit: async (_key, item) => {
 			if (state.failSubmit) throw new Error(state.failSubmit);
 			sent.push(item.input);
+			submitted.push(item);
 			state.busy = true;
 			return { requestId: randomUUID(), input: item.input };
 		},
@@ -41,6 +44,7 @@ function harness() {
 		record,
 		queue,
 		sent,
+		submitted,
 		steered,
 		notices,
 		state,
@@ -161,6 +165,44 @@ test("插话送达后移出队列并附上原文；运行在送达前结束时�
 	assert.equal(h.queue.view(h.id).items[0].steering, false);
 	assert.deepEqual(h.notices, ["插话未能送达，已放回队首并暂停队列。"]);
 	assert.deepEqual(h.sent, []);
+});
+
+test("计划与批准标记随排队保存和派发；两种消息都不能插话，批准消息不能编辑", async () => {
+	const h = harness();
+	const approve = { requestId: randomUUID(), toolCallId: "call-plan" };
+	await h.queue.accept(h.record, "直接发出的计划", [], undefined, { plan: true });
+	assert.deepEqual(h.submitted.at(-1), { input: "直接发出的计划", attachments: [], skill: undefined, plan: true });
+	await h.queue.accept(h.record, "排队的计划", [], undefined, { plan: true });
+	await h.queue.accept(h.record, "已批准计划，开始执行", [], undefined, { approve });
+	await h.queue.accept(h.record, "普通消息");
+	const [plan, approval, plain] = h.queue.view(h.id).items;
+	assert.equal(plan.plan, true);
+	assert.equal(approval.approve, true);
+	assert.equal(plain.plan ?? plain.approve, undefined);
+	assert.deepEqual(h.record.queue[1].approve, approve);
+	h.state.run = { runId: "run-1" };
+	await assert.rejects(h.queue.steer(h.id, plan.id), /计划模式的消息会单独运行，无法作为插话发送。/);
+	await assert.rejects(h.queue.steer(h.id, approval.id), /批准计划的消息会单独运行，无法作为插话发送。/);
+	await assert.rejects(h.queue.edit(h.id, approval.id, "改", []), /批准计划的消息不能编辑。/);
+	await h.queue.edit(h.id, plan.id, "改过的计划", []);
+	assert.equal(h.record.queue[0].plan, true);
+	await h.finish("run-1");
+	assert.deepEqual(h.submitted.at(-1), {
+		id: plan.id,
+		input: "改过的计划",
+		plan: true,
+		createdAt: h.submitted.at(-1).createdAt,
+	});
+	await h.finish();
+	assert.deepEqual(h.submitted.at(-1).approve, approve);
+	// 标记不合法的排队项整项丢弃。
+	const stored = {
+		queue: [
+			{ id: "a", input: "坏标记", plan: "yes" },
+			{ id: "b", input: "坏批准", approve: {} },
+		],
+	};
+	assert.deepEqual(storedQueue(stored), []);
 });
 
 test("工作进程退出时暂停所有队列", async () => {

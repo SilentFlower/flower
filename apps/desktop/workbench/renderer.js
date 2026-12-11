@@ -518,6 +518,30 @@ const thread = agentUI.thread(
 		preview: (path, trigger) => workspacePanel.preview(path, trigger),
 		revise: conversationActions.openRevision,
 		compact: { run: () => compactCurrentContext(), view: compactView },
+		plans: {
+			approve: async (requestId, toolCallId) => {
+				const selected = session;
+				showAccepted(selected, await ui.approvePlan(selected, requestId, toolCallId));
+				return true;
+			},
+			revise: async (text) => {
+				const selected = session;
+				showAccepted(selected, await ui.submit(selected, text, false, undefined, { plan: true }));
+				return true;
+			},
+			copy: (text) =>
+				action(async () => {
+					await ui.copyText(text);
+					toast("已复制计划。");
+				})(),
+			mode: () => ({
+				label:
+					modeOptions.find((button) => button.dataset.writeMode === state?.writeMode)?.querySelector(".mode-label")
+						.textContent ?? "",
+				read: state?.writeMode === "read",
+			}),
+			changeMode: () => pressShortcut(by("write-mode-open")),
+		},
 		subagents: {
 			rows: () => subagentRows.get(session) ?? [],
 			progress: (childId) => {
@@ -794,6 +818,12 @@ const slashCommands = [
 		label: "切换权限",
 		run: () => pressShortcut(by("write-mode-open")),
 		blocked: () => (by("write-mode-open").disabled ? "工作台尚未就绪" : ""),
+	},
+	{
+		name: "plan",
+		label: "计划模式",
+		run: () => pressShortcut(by("plan-mode")),
+		blocked: () => (by("plan-mode").disabled ? "选择工作区后可用" : ""),
 	},
 	{ name: "side", label: "侧边追问", run: () => void sideChat.open(), blocked: afterFirstMessage },
 	{ name: "rename", label: "用 AI 重命名", run: () => renameWithAI(session), blocked: afterFirstMessage },
@@ -1675,6 +1705,9 @@ function update(next) {
 	);
 	for (const id of ["workspace", "composer-add", "new-session", "model-picker-open", "write-mode-open"])
 		by(id).disabled = !next.ready;
+	// 计划开关按会话保存，没有选中会话或草稿时停用。
+	by("plan-mode").disabled = !next.ready || !next.selected;
+	by("plan-mode").setAttribute("aria-pressed", String(Boolean(next.planMode)));
 	syncWriteControls(next);
 	showQuestion(next.question);
 	const modelName = next.modelSettings?.modelId;
@@ -1747,6 +1780,7 @@ function update(next) {
 			(next.question?.id !== previous?.question?.id ||
 				next.compacting !== previous?.compacting ||
 				next.writeModeBusy !== previous?.writeModeBusy ||
+				next.writeMode !== previous?.writeMode ||
 				(next.queue?.items.length ?? 0) !== (previous?.queue?.items.length ?? 0)))
 	)
 		renderRequests();
@@ -3468,7 +3502,32 @@ const compactCurrentContext = action(async () => {
 	void refreshContextUsage();
 });
 by("context-compact").addEventListener("click", compactCurrentContext);
+by("plan-mode").addEventListener(
+	"click",
+	action(() => ui.setPlanMode(session, !state?.planMode)),
+);
 by("prompt").addEventListener("input", syncSend);
+
+/**
+ * 把 Main 接受的请求放进时间线：排队的消息由队列栏显示，直接提交的立即出现在会话区。
+ * @param {string} selected 发出消息的会话
+ * @param {object} record 运行时请求记录，或 {queued: 排队消息 ID}
+ * @returns {void}
+ */
+function showAccepted(selected, record) {
+	if (record.queued) return;
+	const { requests } = timelineFor(selected);
+	const current = requests.get(record.requestId);
+	requests.set(record.requestId, {
+		...record,
+		...current,
+		input: record.input,
+		file: record.file,
+		attachments: record.attachments,
+		steps: current?.steps ?? [],
+	});
+	if (session === selected) renderRequests(true);
+}
 by("send").addEventListener(
 	"click",
 	action(async () => {
@@ -3502,18 +3561,7 @@ by("send").addEventListener(
 				if (session === selected && prompt.value === text) prompt.value = "";
 				else if (session !== selected && drafts.get(selected) === text) drafts.delete(selected);
 			}
-			if (record.queued) return;
-			const { requests } = timeline;
-			const current = requests.get(record.requestId);
-			requests.set(record.requestId, {
-				...record,
-				...current,
-				input: record.input,
-				file: record.file,
-				attachments: record.attachments,
-				steps: current?.steps ?? [],
-			});
-			if (session === selected) renderRequests(true);
+			showAccepted(selected, record);
 		} catch (error) {
 			if (session === selected && !prompt.value) prompt.value = text;
 			if (session === selected) {
