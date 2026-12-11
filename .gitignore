@@ -40,4 +40,5 @@ __pycache__/
 !/.flower/.gitignore
 !/.flower/plugins.json
 !/.flower/plugin-lock.json
+/.claude/worktrees/
 # END Flower shared records
