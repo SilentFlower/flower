@@ -133,8 +133,17 @@ export function decide(state: PanelState | undefined, event: PanelEvent, context
 		case "approve":
 			if (!isApprover) return reject(state, event, "只有审批人可以批准");
 			if (action.checked) {
-				if (next.status !== "pending_approval" || !next.confirmed) return reject(state, event, "需要作者先确认");
-				if (next.confirmed.sha !== event.headSha) {
+				// 审批人对上线负责:待确认时可以直接批准,同时记下确认和批准,作者不必再确认
+				const direct = next.status === "pending_confirm";
+				if (direct) {
+					if (next.jobs.selected.length === 0) return reject(state, event, "至少选择一个 job");
+					// 面板上的分析和 job 推荐对应 analyzedSha;之后又有提交时要等重新分析,避免批准看不到的改动
+					if (next.analyzedSha !== event.headSha) return reject(state, event, "分析后有新提交,等重新分析完成后再批准");
+				} else if (next.status !== "pending_approval" || !next.confirmed) {
+					return reject(state, event, "当前状态不能批准");
+				}
+				const confirmed = direct ? { userId: event.actorId, at: event.now, sha: event.headSha } : next.confirmed;
+				if (!confirmed || confirmed.sha !== event.headSha) {
 					next = { ...next, status: "pending_confirm", confirmed: undefined };
 					next.result = resultLine(event.now, "⚠️", "确认后有新提交,请作者重新确认");
 					return { kind: "update", state: next };
@@ -142,8 +151,9 @@ export function decide(state: PanelState | undefined, event: PanelEvent, context
 				next = {
 					...next,
 					status: "queued",
+					confirmed,
 					approved: { userId: event.actorId, at: event.now, sha: event.headSha, eventUuid: event.uuid },
-					result: resultLine(event.now, "🟢", "已批准,排队上线"),
+					result: resultLine(event.now, "🟢", direct ? "审批人直接批准,排队上线" : "已批准,排队上线"),
 				};
 				return { kind: "update", state: next, enqueueRelease: true };
 			}

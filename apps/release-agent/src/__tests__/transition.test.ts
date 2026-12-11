@@ -147,6 +147,40 @@ describe("审批", () => {
 		expect(decision.enqueueRelease).toBe(true);
 	});
 
+	it("审批人在待确认时直接批准:同时记下确认和批准并排队上线", () => {
+		const state = sampleState();
+		const decision = decide(
+			state,
+			event({ actorId: APPROVER, uuid: "evt-direct", changedDescription: tick(render(state), "approve", true) }),
+			context,
+		);
+		expect(decision.kind).toBe("update");
+		if (decision.kind !== "update") return;
+		expect(decision.state.status).toBe("queued");
+		expect(decision.state.confirmed).toMatchObject({ userId: APPROVER, sha: "sha1" });
+		expect(decision.state.approved).toMatchObject({ userId: APPROVER, sha: "sha1", eventUuid: "evt-direct" });
+		expect(decision.state.result).toContain("审批人直接批准");
+		expect(decision.enqueueRelease).toBe(true);
+	});
+
+	it("作者在待确认时勾批准被拒绝", () => {
+		const state = sampleState();
+		const decision = decide(state, event({ changedDescription: tick(render(state), "approve", true) }), context);
+		expect(decision.kind === "update" && decision.state.status).toBe("pending_confirm");
+		expect(decision.kind === "update" && decision.state.result).toContain("只有审批人可以批准");
+	});
+
+	it("分析后有新提交时不能直接批准", () => {
+		const state = sampleState();
+		const decision = decide(
+			state,
+			event({ actorId: APPROVER, headSha: "sha2", changedDescription: tick(render(state), "approve", true) }),
+			context,
+		);
+		expect(decision.kind === "update" && decision.state.status).toBe("pending_confirm");
+		expect(decision.kind === "update" && decision.state.result).toContain("等重新分析完成后再批准");
+	});
+
 	it("非审批人批准被拒绝", () => {
 		const state = confirmed();
 		const decision = decide(state, event({ changedDescription: tick(render(state), "approve", true) }), context);

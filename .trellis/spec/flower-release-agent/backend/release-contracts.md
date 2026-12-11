@@ -149,6 +149,7 @@ decide(state: PanelState | undefined, event: PanelEvent, context: DecideContext)
 |------|------|
 | 既不是作者也不在 `config.confirmers` 里的人确认或改 job | 复位,结果行写原因;审批人不在白名单里同样被拒 |
 | 白名单成员替作者确认 | `pending_approval`,`confirmed.userId` 记该成员;该成员同时是审批人时不发 `approval` 通知 |
+| 审批人在 `pending_confirm` 直接勾批准 | 至少一个 job 且 `analyzedSha === headSha` 时直接 `queued`,`confirmed` 与 `approved` 都记审批人;`analyzedSha` 不等于 HEAD 时拒绝,等重新分析 |
 | 非审批人批准 / 驳回 | 复位,结果行写原因 |
 | 一次事件改了多项操作 | 整体拒绝 |
 | 确认后改 job | 回到 `pending_confirm` |
@@ -345,9 +346,9 @@ DINGTALK_APP_CLIENT_ID / DINGTALK_APP_CLIENT_SECRET                       // 主
 - 发卡:`callbackType = "STREAM"`、`openSpaceId = dtv1.card//IM_GROUP.<openConversationId>`、`imGroupOpenDeliverModel = { robotCode, atUserIds }`、`cardParamMap` 值全是字符串。只有 createAndDeliver 投放的 STREAM 卡片才会把点击推到 Stream 连接。
 - 模板:钉钉官方「审批模板」导入本应用,变量 `title` / `type`(阶段)/ `amount`(发布 job)/ `reason`(说明)/ `createTime` / `status` / `lastMessage`;按钮回传 `cardPrivateData.params.action = agree | reject`;`status` 置 `agree` / `reject` 后按钮置灰。
 - 何时发卡:`confirm`(分析完成进入 `pending_confirm`,@提单人)和 `approval`(确认后,@审批人)在配置了 `cards` + `config.dingtalkApp` 时发卡片,否则发群机器人消息;投放失败退回群机器人消息。发卡后 `state.card = { outTrackId, kind }`。
-- 点击鉴权:`userId` 按 `config.members[*].dingtalkUserId` 反查 GitLab 用户,查不到拒绝;`state.card.outTrackId` 不等于点击的卡片(已同步结束或被新卡片取代)按失效拒绝;其余在当前描述上 `setTick(confirm | approve | reject)` 后走 `handleEvent` → `decide`,权限、HEAD 校验、通知、入队与勾面板一致。被拒绝时卡片不变,用群机器人 @点击人说明原因。
+- 点击鉴权:`userId` 按 `config.members[*].dingtalkUserId` 反查 GitLab 用户,查不到拒绝;待确认卡片的「同意」对审批人映射为 `approve`(直接批准),对其他人映射为 `confirm`;`state.card.outTrackId` 不等于点击的卡片(已同步结束或被新卡片取代)按失效拒绝;其余在当前描述上 `setTick(confirm | approve | reject)` 后走 `handleEvent` → `decide`,权限、HEAD 校验、通知、入队与勾面板一致。被拒绝时卡片不变,用群机器人 @点击人说明原因。
 - 去重:`card-<Stream messageId>` 进 `seenEvents`;回调必须回执(处理失败也回 `{ response: {} }`),否则钉钉约 60 秒后重推。
-- 双向同步:`persist` 写回前调用 `syncCard`,状态离开 `CARD_STAGE[kind]`(`pending_confirm` / `pending_approval`)或重新分析换了 `analyzedSha` 时,`update` 卡片为最终状态并清空 `state.card`:确认卡 → `agree`「已确认,等待审批」;审批卡 → `agree`「已批准,开始上线」;驳回 → `reject`「已驳回」;其它 → `reject`「已作废」。
+- 双向同步:`persist` 写回前调用 `syncCard`,状态离开 `CARD_STAGE[kind]`(`pending_confirm` / `pending_approval`)或重新分析换了 `analyzedSha` 时,`update` 卡片为最终状态并清空 `state.card`:已批准往后走 → `agree`「已批准,开始上线」(确认卡被审批人直接批准时也是);确认卡到 `pending_approval` → `agree`「已确认,等待审批」;驳回 → `reject`「已驳回」;其它 → `reject`「已作废」。
 - `deferred` 通知 @提单人(多成员批次一条汇总),推迟到点恢复时从 `notified` 移除 `deferred`,下次推迟仍会提醒。
 
 ### 4. Validation & Error Matrix
@@ -372,4 +373,4 @@ DINGTALK_APP_CLIENT_ID / DINGTALK_APP_CLIENT_SECRET                       // 主
 ### 6. Tests Required
 
 - `__tests__/dingtalk-app.test.ts`:令牌只换一次;createAndDeliver 请求体含 `callbackType: "STREAM"`、群 `openSpaceId`、`robotCode`、`atUserIds`;投放失败项抛错;update 为 PUT 且带 `updateCardDataByKey`;ping 原样回执、disconnect 返回 `"close"`;卡片回调解析 `userId` / `outTrackId` / `action` 并回执状态;处理抛错仍回执 `{ response: {} }`。
-- `__tests__/orchestrator.test.ts`「钉钉卡片(AC13、AC14)」:分析后发确认卡且不发群消息;提单人点同意进入待审批、确认卡同步、发审批卡;无权限 / 非成员点击状态不变并 @点击人;GitLab 面板确认后卡片同步且旧卡失效;新提交使旧卡作废并发新卡;重推只处理一次;审批卡同意上线完成、拒绝驳回;推迟 @提单人。
+- `__tests__/orchestrator.test.ts`「钉钉卡片(AC13、AC14)」:分析后发确认卡且不发群消息;提单人点同意进入待审批、确认卡同步、发审批卡;无权限 / 非成员点击状态不变并 @点击人;GitLab 面板确认后卡片同步且旧卡失效;新提交使旧卡作废并发新卡;重推只处理一次;审批卡同意上线完成、拒绝驳回;审批人点确认卡同意直接上线且不再发审批卡;推迟 @提单人。

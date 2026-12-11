@@ -1127,7 +1127,7 @@ export class Orchestrator {
 				title: `${project.path.split("/").at(-1)}!${mr.iid} ${mr.title}`,
 				type:
 					kind === "confirm"
-						? `待确认:请 ${mr.authorName} 点「同意」确认上线,调整 job 请到 MR 面板`
+						? `待确认:请 ${mr.authorName} 点「同意」确认上线;审批人点「同意」直接批准。调整 job 请到 MR 面板`
 						: "待审批:点「同意」批准上线,点「拒绝」驳回(理由写在 MR 评论里)",
 				amount: state.jobs.selected.join(" → ") || "未选择 job",
 				reason: reason.length > 1500 ? `${reason.slice(0, 1500)}…` : reason,
@@ -1169,10 +1169,14 @@ export class Orchestrator {
 			await tell("你不在上线助手的成员名单里,不能操作这张卡片");
 			return {};
 		}
+		// 待确认卡片:作者或白名单点同意是确认,审批人点同意直接批准(和面板上审批人直接勾批准一致)
+		const isApprover = config.approvers.includes(Number(memberId));
 		const key =
 			kind === "confirm"
 				? action.action === "agree"
-					? "confirm"
+					? isApprover
+						? "approve"
+						: "confirm"
 					: undefined
 				: action.action === "agree"
 					? "approve"
@@ -1608,17 +1612,7 @@ export function mergeJobOrder(lists: string[][]): string[] {
 /** 卡片对应的阶段:状态离开这个阶段时卡片就结束了 */
 const CARD_STAGE = { confirm: "pending_confirm", approval: "pending_approval" } as const;
 
-/** 已经过了卡片阶段的状态(继续往后走,而不是退回或作废) */
-const PAST_CONFIRM = new Set([
-	"pending_approval",
-	"queued",
-	"merging",
-	"deploying",
-	"observing",
-	"deferred",
-	"done",
-	"failed",
-]);
+/** 已经批准、往后走的状态 */
 const PAST_APPROVAL = new Set(["queued", "merging", "deploying", "observing", "deferred", "done", "failed"]);
 
 /**
@@ -1628,8 +1622,9 @@ const PAST_APPROVAL = new Set(["queued", "merging", "deploying", "observing", "d
  */
 function cardOutcome(kind: "confirm" | "approval", status: PanelState["status"]): Record<string, string> {
 	if (status === "rejected") return { status: "reject", type: "已驳回(理由见 MR 评论)" };
-	if (kind === "confirm" && PAST_CONFIRM.has(status)) return { status: "agree", type: "已确认,等待审批" };
-	if (kind === "approval" && PAST_APPROVAL.has(status)) return { status: "agree", type: "已批准,开始上线" };
+	// 审批人可以在待确认时直接批准,所以确认卡片也可能直接走到已批准
+	if (PAST_APPROVAL.has(status)) return { status: "agree", type: "已批准,开始上线" };
+	if (kind === "confirm" && status === "pending_approval") return { status: "agree", type: "已确认,等待审批" };
 	return { status: "reject", type: "已作废:状态已变化(如有新提交或调整了 job),请看最新卡片或 MR 面板" };
 }
 

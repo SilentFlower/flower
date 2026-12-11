@@ -679,6 +679,20 @@ describe("编排", () => {
 			expect(state(2)?.status).toBe("rejected");
 		});
 
+		it("审批人在待确认卡片点同意:直接批准上线,确认卡片显示已批准,不再发待审批卡片", async () => {
+			const orch = orchestrator(fakeSandbox(), undefined, { cards });
+			await openAndAnalyze(orch);
+			expect(await click(orch, deliveries[0], "ding-approver", "agree")).toEqual({ status: "agree" });
+			expect(gitlab.merges).toEqual([{ iid: 1, sha: "sha1" }]);
+			expect(state(1)?.status).toBe("done");
+			expect(state(1)?.confirmed?.userId).toBe(APPROVER);
+			expect(deliveries).toHaveLength(1);
+			expect(updates).toContainEqual({
+				outTrackId: deliveries[0]?.outTrackId,
+				params: { status: "agree", type: "已批准,开始上线" },
+			});
+		});
+
 		it("推迟时群里 @提单人并写明原因", async () => {
 			const agent = scriptedAgent(calls);
 			const orch = orchestrator(fakeSandbox(), undefined, {

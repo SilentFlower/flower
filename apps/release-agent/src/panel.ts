@@ -311,7 +311,7 @@ export function renderPanel(state: PanelState, context: RenderContext, key: stri
 	lines.push("");
 	if (context.executeEnabled) {
 		lines.push(`- [${state.confirmed ? "x" : " "}] ✅ 确认上线(MR 作者或白名单成员) <!-- ra:confirm -->`);
-		lines.push(`- [${state.approved ? "x" : " "}] 🟢 批准上线(审批人) <!-- ra:approve -->`);
+		lines.push(`- [${state.approved ? "x" : " "}] 🟢 批准上线(审批人,待确认时可直接批准) <!-- ra:approve -->`);
 		lines.push(`- [${state.status === "rejected" ? "x" : " "}] ⛔ 驳回(审批人,理由写在评论里) <!-- ra:reject -->`);
 	} else {
 		lines.push("> 当前为只读试运行:面板只提供分析,请按原流程找审批人上线。");
