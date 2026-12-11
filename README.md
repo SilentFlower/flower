@@ -78,7 +78,7 @@ npm 包由 GitHub Actions 的 [npm 发布工作流](.github/workflows/npm-publis
 
 工作流的发布前校验会拒绝：tag 版本与该包 `package.json` 不一致、私有包、已发布的版本，以及传递依赖的 `@flower-ai` 包未发布或 npm 上的内容与本地打包不一致（用户安装时拿到的依赖必须就是本次测试过的代码，此时先为该依赖升版并发布）。Reviewer 及其依赖的 Flower 工作区包随 `npm run release:verify` 的仓外试装一起验证：它在临时本机 registry 中提供这些制品，全新的仓外目录只安装 Reviewer，用安装出来的 `flower-review` 对合成 MR 跑正常评审，检查两条评论和 Observer 回读；发布的就是试装用的那份 tarball。其它包打包后在隔离目录试装，并核对入口文件。
 
-工作流合入默认分支 `main` 后，可在 Actions 页面手动运行“npm 发布”预演某个 tag（只校验、构建、测试与打包，不发布）。发布前失败时删除远端 tag，修复后重打；已发布但创建 Release 失败时，手动运行 `gh release create <tag> --title <tag> --notes-file <说明文件> --latest=false` 补建。脚本测试：`node --test scripts/*.test.mjs`。宿主可通过 `npm install --save-exact @flower-ai/agent-runtime@0.3.0` 安装核心。
+工作流合入默认分支 `main` 后，可在 Actions 页面手动运行“npm 发布”预演某个 tag（只校验、构建、测试与打包，不发布）。发布前失败时删除远端 tag，修复后重打；已发布但创建 Release 失败时，手动运行 `gh release create <tag> --title <tag> --notes-file <说明文件> --latest=false` 补建。脚本测试：`node --test scripts/*.test.mjs`。宿主可通过 `npm install --save-exact @flower-ai/agent-runtime@0.4.0` 安装核心。
 
 ## v2 计划
 

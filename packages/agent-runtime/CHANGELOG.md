@@ -1,5 +1,18 @@
 # @flower-ai/agent-runtime
 
+## 0.4.0
+
+### Minor Changes
+
+- bd2bd63: 空闲会话内存驱逐、存储故障恢复清理与子代理监听释放：
+  - `RuntimeOptions` 新增可选 `sessionCache: SessionCachePolicy`（`maxIdleSessions` 缺省 256，设为 0 表示空闲后立即释放；`idleTtlMs` 可选空闲过期时长，使用单一 `.unref()` 扫描定时器不阻塞退出），驱逐仅释放内存缓存，下次访问自动从 `SessionStore` 恢复并沿用同一 `providerSessionId`。
+  - `SubjectRuntime` 新增按主体隔离的 `evictSession(sessionId)`，排空串行尾步后先子后父释放内存缓存，不依赖仍有效的授权；并支持显式清理已停稳的存储故障会话以便重读恢复。
+  - 流式进度落盘 `recordProgress` 接入统一后台故障通道，`run` / `compact` 异常退出确保释放活动位；队列为空时跳过多余调度与快照深拷贝；修复子代理 `waitAsync` / `idle` 的 `AbortSignal` 监听器与定时器泄漏。
+- 729241c: 新增 `SubjectRuntime.removeLastTurn(sessionId, requestId)`，支持在会话空闲时移除最后一轮成功的原生问答记录与对应消息，并重验 `contextCheckpoint` 及标记本轮子代理已送达。
+- ee60cbd: 宿主可为原生运行提供失败说明与自动压缩设置，未提供时行为不变：
+  - 会话授权的原生分支新增可选钩子 `describeFailure(message)`：运行因模型错误失败（且不是上下文窗口错误）时，用它的返回值作为请求记录与终态事件中的失败说明，最长保留 200 字符；钩子抛错、返回非字符串或空串时仍为默认的「模型运行失败」。
+  - 新增可选的 `compaction: CompactionPolicy`（`auto`、`threshold`）。`threshold` 为占模型上下文窗口的比例（0.5～0.9），让自动压缩提前触发，实际触发线不超过输入预算；阈值触发但留不出摘要位置时照常发送。`auto: false` 时不再自动压缩，超出输入预算或服务报告上下文超长时以新导出的 `CONTEXT_FULL_MESSAGE` 失败，由宿主提供手动压缩入口。子会话授权同样适用。
+
 ## 0.3.0
 
 ### Minor Changes
