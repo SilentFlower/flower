@@ -53,7 +53,7 @@ agent 每个阶段都是一次短会话：阶段的输入由主进程从 MR 状�
    - `release_merge`：状态必须是"已批准"，且有审批人的真实批准事件；用批准时记下的 SHA 调合并接口（`PUT /merge_requests/:iid/merge?sha=`）。HEAD 变化时 GitLab 会拒绝合并，工具把 MR 退回待确认。
    - `release_play_jobs`：只接受已批准列表里的 job 名，按列表顺序逐个点击：每次只点下一个，上一个 job 的 verify 通过前不点下一个，任一失败就停止（AC7）。只在该仓库最新一条 prod 流水线里点，而且这条流水线必须包含本次的合并提交；只点状态为 `manual` 的 job，点过的逐个记账，不会重复点。agent 只触发第一个，后续由主进程在前一个 verify 通过后用同一个守卫点击。
 3. **配置 agent 改不了**：审批人、仓库清单、功能开关放在 ConfigMap 里，只挂载到主容器，修改后主进程自动重读（R13）。spec 只能通过 `release_update_spec` 由主进程写入私有仓库，路径限定在 `specs/` 下。
-4. **只读凭据的权限**：沙箱里的 GitLab 令牌是 Reporter 角色，不能合并、不能改 MR 描述；阿里云 AK 只给 ACK 和 SLS 的只读 RAM 权限。aliyun-ops 里那些受控变更脚本，在沙箱里调用会因为没有权限而失败。
+4. **沙箱凭据的权限**：沙箱里的 GitLab 令牌是 Reporter 角色，不能合并、不能改 MR 描述。阿里云按本人决定使用带变更权限的 AK（PRD R13 已记录风险接受），用 `ALIYUN_ACK_WRITE_NAMESPACES=release-agent-no-write` 让 aliyun-ops 自带的写命令一律被拒绝；直接调用云 API 的路径只能靠提示词约束。拿到只读 RAM AK 后替换 Secret 即可，无需改代码。
 
 ## 4. MR 面板与状态
 
@@ -199,6 +199,20 @@ T = git rev-list --first-parent origin/<test> ^origin/<prod>
 | observe | deploy-verify 全部通过 | `release_report_result` | 成功，或失败加诊断 |
 | retro | 出现驳回、失败、拦截、作者事后补充 | `release_update_spec` | spec 变更，并通知审批人 |
 
+待增加（PRD R18，开执行前完成）：滚动发布卡 Pending 的自动处理不经过模型，由主进程在 `waitForDeploy` 轮询时执行：
+
+- 配置 `rolloutRecovery: [{ project, job, namespace, deployment, pendingMinutes }]` 登记允许处理的 Deployment；
+- 主进程通过沙箱运行私有仓库镜像里的专用脚本（复用 aliyun-ops 的 Workbench 能力），读取 Pod 状态，满足 R18 条件时删除一个旧版本 Pod；
+- 守卫条件在脚本里再校验一遍（命名空间、Deployment、旧版本、新 Pod Pending），所以即使从 agent 的 bash 调用，也越不过这些条件；
+- 每次删除都写面板结果行，并发群通知。
+
+待增加（PRD R17，开执行前完成）：pre-merge 与 pre-deploy 阶段新增 `release_wait_until({ command, intervalMinutes, timeoutMinutes, reason })` 和 `release_defer_until({ at, reason })`。
+
+- 监视条件写进面板状态，状态为 `waiting`；
+- 由主进程按间隔在沙箱执行 `command`，退出码 0 视为满足，满足后把单子放回上线队列；
+- 超时转 `failed`，并通知审批人；
+- 命令只在沙箱执行，所以只能做只读检查。
+
 - 所有阶段都能用 pi 内置的 bash、read、write、edit，全部在沙箱里执行。
 - 每个阶段只注册该阶段需要的 release_* 工具。
 - 会话的系统提示里注入：阶段说明、MR 摘要、面板状态、`specs/index.md`，以及发现器命中的 spec 正文（有长度上限）。
@@ -261,7 +275,7 @@ ConfigMap 里的 `release-agent.json`，只挂到主容器：
 
 ## 8. 灰度与回退
 
-1. **只读试运行**（`features.execute=false`）：只分析、写面板、打标签。面板上不出现批准选项，而是提示"当前为试运行，请按原流程找本人上线"。先在真实 prod MR 上看几天推荐准不准。
+1. **只读试运行**（`features.execute=false`）：只分析、写面板、打标签，不发群通知；草稿 MR 跳过分析。面板上不出现批准选项，而是提示"当前为试运行，请按原流程找本人上线"。先在真实 prod MR 上看几天推荐准不准。
 2. **开启执行**：改 ConfigMap 里的 `execute=true`，主进程自动重读。第一单本人在场盯着。
 3. **回退**：
    - 把 `execute` 改回 false，已在执行的那一单跑完当前步骤后停下；

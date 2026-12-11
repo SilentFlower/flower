@@ -46,6 +46,13 @@
 - [x] **A12 工单打标**：工单链接正则和打标调用。
 - [x] **A13 镜像**：`apps/release-agent/Dockerfile` 一个镜像跑两个容器（`serve` / `sandbox` 子命令），带 bash、git、python3、curl，以仓库根目录为构建上下文。公司的沙箱镜像在私有仓库里基于它扩展 aliyun-ops（见 B2）。
 
+- [ ] **A14 等待与定时工具**（PRD R17，B6 开执行前完成）：在 `agent/tools.ts` 增加 `release_wait_until` 和 `release_defer_until`；在 `orchestrator.ts` 增加 `waiting` 状态的轮询与恢复；在 `panel.ts` 渲染等待信息。补充编排测试：条件满足后继续、超时转失败、重启后恢复等待。
+
+- [ ] **A15 滚动发布卡 Pending 自动处理**（PRD R18，B6 开执行前完成）：
+  - 私有仓库：新增带守卫的删 Pod 脚本（打进沙箱镜像）；把 `platform/workflow-pending.md` 改为自动处理说明。
+  - flower：配置项 `rolloutRecovery`；`waitForDeploy` 轮询时调用脚本；面板记录和群通知。
+  - 编排测试：Pending 超时删一个旧 Pod；新 Pod Running 前不重复删；未登记的 Deployment 不处理。
+
 ### 阶段 A 验证命令
 
 ```bash
@@ -63,16 +70,17 @@ npm run test --workspace @flower-ai/flower-release-agent
 
 ## 阶段 B：私有仓库与上线接入（每步先确认）
 
-- [ ] **B1 本人准备的前置条件**：
-  1. 一个单独的 GitLab 机器人身份（推荐管理员新建一个用户，统一显示为"上线机器人"；建不了就改用项目访问令牌）。在三个业务仓上给 Maintainer，在 workorders 上给 Reporter，在私有仓库上给 Developer。
-  2. 一个 Reporter 只读令牌，给沙箱用。
-  3. 在预备组添加钉钉自定义机器人，开启加签，拿到 Webhook 地址和密钥。
-  4. 阿里云 RAM 只读 AK，只给 ACK 和 SLS 的只读权限。
-- [ ] **B2 新建私有仓库**（名称待确认，暂定 `digital-ai-projects/xhgj-release-agent`），内容包括：
-  - `config/release-agent.json`，成员映射需要补上 workorders 映射里还没有的新成员；
-  - `specs/` 初始 spec：先用 aliyun-ops 只读查询核实各组件对应的 ACK 和 SLS；900s 长任务的查法从 sprite 代码确认，确认不了就把这条写成"提醒本人确认"；
-  - `deploy/k8s/`：namespace、Deployment（双容器、PVC、单副本、Recreate）、Service、Ingress、ConfigMap；
-  - `Dockerfile.sandbox`：基于 `flower-release-agent` 镜像加入 aliyun-ops。
+- [ ] **B1 本人准备的前置条件**（凭据统一存放在本机 `~/.config/release-agent/secrets.env`，权限 0600，不进仓库）：
+  1. ✅ GitLab 机器人身份：本人不是实例管理员，改用 `digital-ai-projects` 群组访问令牌「上线机器人」（bot 用户 id 67，Maintainer，`api`，2027-12-10 到期）。群组令牌对整个群组生效，所以在 workorders 和后续私有仓库上也是 Maintainer，权限比设计时的 Reporter / Developer 宽。
+  2. ✅ 只读令牌：群组访问令牌「上线机器人-只读」（bot 用户 id 68，Reporter，`read_api` + `read_repository`，2027-12-10 到期）。`RELEASE_STATE_KEY`、`GITLAB_WEBHOOK_SECRET`、`SANDBOX_EXEC_TOKEN` 已随机生成。
+  3. ✅ 钉钉自定义机器人：本人在客户端创建（加签），Webhook 与密钥已写入凭据文件。dws 只能建企业应用机器人，经本人确认保持自定义 Webhook 方案。
+  4. 待本人：阿里云 RAM 只读 AK。aliyun-ops 现有 AK 没有 RAM 权限（`ram:ListUsers` 返回 403），而且它带变更权限，不能放进沙箱。需要由 RAM 管理员在控制台完成：新建用户并授予 `AliyunLogReadOnlyAccess`、`AliyunCSReadOnlyAccess`，再在 ACK「授权管理」里给相关集群授予只读 RBAC。
+- [x] **B2 新建私有仓库** `digital-ai-projects/xhgj-release-agent`（初始提交 `589f0c8`）：
+  - `config/release-agent.json`：三个业务仓、审批人 id 4、8 名成员的钉钉 userId（含新成员赖凡）、工单打标；`execute=false`。
+  - `specs/` 初始 5 条：发布范围、生产配置开关、FC 上线、toolbox 底座重发、toolbox 超长任务。900s 长任务的查法还没确认，暂时写成提醒审批人；组件对应的 ACK 和 SLS 信息，等阿里云只读 AK 到位后再补。
+  - `deploy/k8s/`：双容器同 Pod（沙箱独占 longhorn 20Gi 工作区），cert-manager 证书，Ingress 只暴露 `/hooks/gitlab`（`release-agent.k3s.xhgjdev.com`，泛域名已能解析）。
+  - `Dockerfile.sandbox` + `skills/aliyun-ops`，`scripts/` 下有 deploy、apply-config、apply-secrets 三个脚本。
+  - main 分支保护改为 Maintainer 可推送（机器人提交 spec 需要），禁止强推。
 - [ ] **B3 构建并推送镜像到 Harbor**，在集群里创建 Secret（不进仓库），apply 部署清单，确认 `/healthz` 正常。在沙箱容器里执行 `env`、`cat /proc/1/environ`，确认拿不到写凭据（AC10）。
 - [ ] **B4 配置项目 Webhook**：在三个业务仓上添加 MR 事件 Webhook，指向 Ingress 地址，带上 Secret token。
 - [ ] **B5 只读试运行**（`execute=false`）：观察几天真实 prod MR 的面板。重点看推荐 job 和「发布范围」是否一致、test 检查有没有误判。这一步确认 AC1、AC2、AC4。

@@ -153,12 +153,15 @@
     }
   },
   "progress": {
-    "updatedAt": "2026-12-11T07:34:49Z",
+    "updatedAt": "2026-12-11T08:46:11Z",
     "completedSteps": [
-      "阶段 A：apps/release-agent 代码、测试、镜像与规范（Check-All 重检通过）"
+      "阶段 A：apps/release-agent 代码、测试、镜像与规范（Check-All 重检通过）",
+      "B1：GitLab 机器人令牌、钉钉自定义机器人、模型配置（gpt-6.2-sol）、阿里云 AK（本人接受变更权限风险）",
+      "B2：私有仓库 digital-ai-projects/xhgj-release-agent（配置、7 条 spec、部署清单、沙箱镜像、脚本）",
+      "只读试运行不发群通知、草稿跳过分析"
     ],
     "partialStep": null,
-    "nextStep": "阶段 B1：准备机器人身份、只读令牌、钉钉自定义机器人与阿里云只读 AK",
-    "notes": "阶段 B 每一步有外部副作用，逐步向本人确认后执行"
+    "nextStep": "B3 部署到 k3s 并验证健康与沙箱隔离；随后 B4 Webhook；开执行前完成 A14（等待与定时工具）与 A15（workflow Pending 自动处理）",
+    "notes": "900 秒长任务检查待本人确认含义与查法"
   }
 }
