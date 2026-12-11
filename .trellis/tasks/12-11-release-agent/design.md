@@ -66,7 +66,7 @@ agent 每个阶段都是一次短会话：阶段的输入由主进程从 MR 状�
 > **上线状态：🟠 待审批** · 提单人：组员甲
 > ✅ 12-11 10:02 · 作者已确认，等待审批
 
-**发布的 job**（批准前作者可增减）
+**发布的 job**（批准前作者或审批人可增减）
 - [x] deploy-submit-knowledge：改动集中在 knowledge 模块，「发布范围」写明
 - [ ] deploy-submit-web
 
@@ -112,7 +112,7 @@ interface PanelState {
 ### 4.3 状态流转
 
 ```
-MR 打开/更新 → 分析 → pending_confirm ──作者确认──▶ pending_approval ──审批人批准──▶ queued
+MR 打开/更新 → 分析 → pending_confirm ──作者或审批人确认──▶ pending_approval ──审批人批准──▶ queued
        ▲             │ 硬检查不过 → blocked（修复后推新提交会重新分析）
        │             │
   推新提交 / 作者在确认后改 job 勾选：回到 pending_confirm（已批准、尚未合并的也一样）
@@ -181,7 +181,7 @@ T = git rev-list --first-parent origin/<test> ^origin/<prod>
 
 | 通知键 | 时机 | @ 谁 |
 | --- | --- | --- |
-| `approval` | 作者确认后 | 审批人 |
+| `approval` | 作者确认后（审批人替作者确认时不发） | 审批人 |
 | `rejected` | 审批人驳回后 | 提单人 |
 | `done` | 上线成功 | 提单人 + 审批人，附发布后动作 |
 | `failed` | 失败或超时 | 审批人，附诊断 |
