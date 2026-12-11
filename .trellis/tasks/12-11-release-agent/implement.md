@@ -71,6 +71,11 @@
   - 测试：Pending 超时删最早的旧 Pod；新 Pod Running 前不删第二个；累计删除不超过副本数减一；未登记的 job 或 Deployment 不处理；没有 Pending 不处理；读取或删除失败不影响部署校验；重启后按 `rollout` 续判不重复删。
   - 上线后验证：下一次 workflow 发布时观察；没有 Pending 时只确认"不做任何处理"。
 
+- [x] **A22 拦截标准**（PRD R24、AC19）：
+  - flower：`agent/prompts.ts` 系统提示加入拦截标准（优先于 spec），合并前任务与 `release_block`、`release_report_analysis` 的说明改为只对严重问题拦截。
+  - 私有仓库：新增 `general/block-policy.md`；`sprite/chat-stream-timeout-budget.md`（agent 复盘写的）放行判断改按拦截标准；索引登记。
+  - 部署后验证：下一张含非严重问题的 MR 不再被拦截，风险里写明问题。
+
 - [x] **A21 审批人重新检查**（PRD R23、AC18）：
   - `panel.ts`：`RECHECK_STATUSES`、`ra:recheck` 解析与渲染（一次性动作，总是未勾选）。
   - `transition.ts`：审批人在已拦截、已驳回且未合并时勾选 → `analyze` 带 `recheck`；非审批人、其它状态拒绝。
