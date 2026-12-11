@@ -80,6 +80,7 @@ agent 每个阶段都是一次短会话：阶段的输入由主进程从 MR 状�
 - [x] ✅ 确认上线（MR 作者）
 - [ ] 🟢 批准上线（审批人）
 - [ ] ⛔ 驳回（审批人，理由写在评论里）
+- [ ] 🔁 重新检查（审批人，按当前提交重新分析；只在已拦截、已驳回时出现）
 <!-- release-agent:state:v1:<base64 JSON> -->
 <!-- release-agent:panel:end:v1 -->
 ```
@@ -120,6 +121,7 @@ MR 打开/更新 → 分析 → pending_confirm ──作者或白名单成员�
 queued ──合批窗口到期──▶ 本批逐个 merging ──▶ 全部合并后整批 deploying → observing → done
 任一步失败 → failed（不自动回滚）　 agent 按 spec 推迟 → deferred（到点重新入队）
 审批人驳回 → rejected
+blocked / rejected ──审批人勾「重新检查」──▶ 按当前提交重新分析 → pending_confirm 或 blocked（R23）
 ```
 
 - 非授权勾选：不改状态，按当前状态重绘面板（复位），结果行写明原因。

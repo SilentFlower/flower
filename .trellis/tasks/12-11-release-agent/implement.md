@@ -71,6 +71,12 @@
   - 测试：Pending 超时删最早的旧 Pod；新 Pod Running 前不删第二个；累计删除不超过副本数减一；未登记的 job 或 Deployment 不处理；没有 Pending 不处理；读取或删除失败不影响部署校验；重启后按 `rollout` 续判不重复删。
   - 上线后验证：下一次 workflow 发布时观察；没有 Pending 时只确认"不做任何处理"。
 
+- [x] **A21 审批人重新检查**（PRD R23、AC18）：
+  - `panel.ts`：`RECHECK_STATUSES`、`ra:recheck` 解析与渲染（一次性动作，总是未勾选）。
+  - `transition.ts`：审批人在已拦截、已驳回且未合并时勾选 → `analyze` 带 `recheck`；非审批人、其它状态拒绝。
+  - `orchestrator.ts`：`recheckRequested` 标记；`analyze` 写回时同一提交的已驳回在重新检查时被覆盖。
+  - 测试：状态流转 5 个、编排 2 个。部署等 !1595 上线结束后进行。
+
 - [ ] **A20 群通知统一走应用机器人**（PRD R22、AC16；本人 2026-12-11 决定纳入规划，暂不实施）。现状：只有待确认、待审批卡片走应用机器人，其余文字通知仍走已失效的自定义机器人 webhook，线上发不出去。分两步：
   - **A20-1 文字通知全部切到应用机器人**（不依赖新模板，先做）：
     - `dingtalk-app.ts` 增加群消息发送（`groupMessages/send`，`sampleMarkdown`），复用 accessToken 缓存；`cli.ts` 配置了应用时用它作为 `Notifier`，webhook 凭据改为可选。
