@@ -2,7 +2,7 @@
  * ack.ts 单元测试
  *
  * 覆盖:命名空间 / 资源类型 / 资源名白名单校验、ack.py 调用参数与环境变量裁剪、
- * 凭据类值打码(键名、挂成文件的配置、嵌套 JSON)、超时中断信号、输出截断、配置解析。
+ * 凭据类值打码(键名、挂成文件的配置、嵌套 JSON)、超时中断信号、输出截断、并发串行、列表摘要、配置解析。
  */
 
 import { mkdtemp, readFile, rm } from "node:fs/promises";
@@ -64,10 +64,14 @@ describe("ACK 只读查询", () => {
 		expect(calls[0]?.env.GITLAB_BOT_TOKEN).toBeUndefined();
 	});
 
-	it("不传资源名时列出整个命名空间", async () => {
+	it("不传资源名或传空字符串时列出整个命名空间", async () => {
 		const { calls, run } = fakeRun("[]");
-		await createAckReader(() => ack, run).get({ namespace: "xhgj-ai", resource: "pods" });
-		expect(calls[0]?.args).not.toContain("--name");
+		const reader = createAckReader(() => ack, run);
+		await reader.get({ namespace: "xhgj-ai", resource: "pods" });
+		await reader.get({ namespace: "xhgj-ai", resource: "pods", name: "" });
+		await reader.get({ namespace: "xhgj-ai", resource: "pods", name: "  " });
+		expect(calls).toHaveLength(3);
+		for (const call of calls) expect(call.args).not.toContain("--name");
 	});
 
 	it.each([
@@ -94,11 +98,144 @@ describe("ACK 只读查询", () => {
 		);
 	});
 
-	it("输出过长时截断并提示带资源名查询", async () => {
-		const { run } = fakeRun(JSON.stringify({ items: "x".repeat(70_000) }));
-		const text = await createAckReader(() => ack, run).get({ namespace: "xhgj-ai", resource: "pods" });
+	it("单个资源输出过长时截断", async () => {
+		const { run } = fakeRun(JSON.stringify({ data: { big: "x".repeat(70_000) } }));
+		const text = await createAckReader(() => ack, run).get({
+			namespace: "xhgj-ai",
+			resource: "configmaps",
+			name: "big",
+		});
 		expect(text.length).toBeLessThan(61_000);
-		expect(text).toContain("请带上资源名");
+		expect(text).toContain("已截断");
+	});
+
+	it("并发查询依次执行,前一个失败不影响后一个", async () => {
+		let running = 0;
+		let peak = 0;
+		let calls = 0;
+		const run: CommandRunner = async () => {
+			running++;
+			peak = Math.max(peak, running);
+			await new Promise((done) => setTimeout(done, 10));
+			running--;
+			calls++;
+			if (calls === 1) throw new Error("Workbench 超时");
+			return "[]";
+		};
+		const reader = createAckReader(() => ack, run);
+		const results = await Promise.allSettled([
+			reader.get({ namespace: "xhgj-ai", resource: "pods" }),
+			reader.get({ namespace: "xhgj-ai", resource: "deployments" }),
+			reader.get({ namespace: "xhgj-ai", resource: "services" }),
+		]);
+		expect(peak).toBe(1);
+		expect(results.map((result) => result.status)).toEqual(["rejected", "fulfilled", "fulfilled"]);
+	});
+
+	it("列表查询返回摘要:Pod 的阶段、就绪、重启、镜像和未就绪原因", async () => {
+		const pods = [
+			{
+				metadata: {
+					name: "ai-xhgj-workflow-7c9d-new",
+					creationTimestamp: "2026-12-11T10:00:00Z",
+					ownerReferences: [{ kind: "ReplicaSet", name: "ai-xhgj-workflow-7c9d" }],
+				},
+				spec: { containers: [{ name: "app", image: "registry.cn/xhgj/ai-xhgj-workflow:prod-31296a03-2026" }] },
+				status: {
+					phase: "Pending",
+					conditions: [
+						{
+							type: "PodScheduled",
+							status: "False",
+							reason: "Unschedulable",
+							message: "0/5 nodes are available: 5 Insufficient memory.",
+						},
+					],
+				},
+			},
+			{
+				metadata: {
+					name: "ai-xhgj-workflow-5b6f-old",
+					creationTimestamp: "2026-12-10T10:00:00Z",
+					deletionTimestamp: "2026-12-11T10:03:00Z",
+				},
+				spec: { containers: [{ name: "app", image: "registry.cn/xhgj/ai-xhgj-workflow:prod-aaaaaaaa-2026" }] },
+				status: {
+					phase: "Running",
+					containerStatuses: [{ name: "app", ready: true, restartCount: 2, state: { running: {} } }],
+				},
+			},
+		];
+		const { run } = fakeRun(JSON.stringify(pods));
+		const body = JSON.parse(await createAckReader(() => ack, run).get({ namespace: "xhgj-ai", resource: "pods" }));
+		expect(body.note).toContain("带上 name");
+		expect(body.items).toEqual([
+			{
+				name: "ai-xhgj-workflow-7c9d-new",
+				phase: "Pending",
+				ready: "0/1",
+				restarts: 0,
+				images: ["ai-xhgj-workflow:prod-31296a03-2026"],
+				createdAt: "2026-12-11T10:00:00Z",
+				deleting: false,
+				owner: "ReplicaSet/ai-xhgj-workflow-7c9d",
+				reasons: ["PodScheduled:Unschedulable 0/5 nodes are available: 5 Insufficient memory."],
+			},
+			{
+				name: "ai-xhgj-workflow-5b6f-old",
+				phase: "Running",
+				ready: "1/1",
+				restarts: 2,
+				images: ["ai-xhgj-workflow:prod-aaaaaaaa-2026"],
+				createdAt: "2026-12-10T10:00:00Z",
+				deleting: true,
+				owner: undefined,
+				reasons: [],
+			},
+		]);
+	});
+
+	it("列表查询返回摘要:Deployment 给副本与条件,ConfigMap 只给键名", async () => {
+		const deployments = [
+			{
+				metadata: { name: "xiaoxian-web" },
+				spec: { replicas: 1, template: { spec: { containers: [{ image: "r.cn/xhgj/xiaoxian-web:31296a03" }] } } },
+				status: {
+					readyReplicas: 1,
+					updatedReplicas: 1,
+					availableReplicas: 1,
+					conditions: [{ type: "Available", status: "True", reason: "MinimumReplicasAvailable" }],
+				},
+			},
+		];
+		const deploymentBody = JSON.parse(
+			await createAckReader(() => ack, fakeRun(JSON.stringify(deployments)).run).get({
+				namespace: "xhgj-sprite",
+				resource: "deployments",
+			}),
+		);
+		expect(deploymentBody.items).toEqual([
+			{
+				name: "xiaoxian-web",
+				replicas: 1,
+				ready: 1,
+				updated: 1,
+				available: 1,
+				images: ["xiaoxian-web:31296a03"],
+				conditions: ["Available=True(MinimumReplicasAvailable)"],
+			},
+		]);
+		const configBody = JSON.parse(
+			await createAckReader(
+				() => ack,
+				fakeRun(JSON.stringify({ items: [{ metadata: { name: "env" }, data: { DB_PASSWORD: "p", A: "1" } }] })).run,
+			).get({
+				namespace: "xhgj-sprite",
+				resource: "configmaps",
+			}),
+		);
+		expect(configBody.items).toEqual([{ name: "env", keys: ["DB_PASSWORD", "A"] }]);
+		expect(JSON.stringify(configBody)).not.toContain('"p"');
 	});
 });
 

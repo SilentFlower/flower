@@ -36,7 +36,7 @@ export interface AckReader {
 	get(query: AckQuery): Promise<string>;
 }
 
-/** 输出上限:列出整个命名空间的 Pod 时可能很长,超出部分截断并提示按名字查 */
+/** 输出上限:单个资源(如挂了大配置文件的 ConfigMap)可能很长,超出部分截断 */
 const MAX_OUTPUT = 60_000;
 /** 单次查询超时:Workbench 要上传临时 KubeConfig、执行、清理,通常 40~90 秒 */
 const TIMEOUT_MS = 240_000;
@@ -61,11 +61,21 @@ const PASSTHROUGH_ENV = /^(PATH|HOME|LANG|LC_ALL|TZ|ALIYUN_[A-Z_]+)$/;
 /**
  * 创建 ACK 只读查询
  *
+ * 查询串行执行:每次查询都要经 Workbench 在同一台 Worker 上上传临时 KubeConfig、执行、清理,
+ * agent 在一轮里并发发起多个查询时会在 Worker 上排队,部分超过 90 秒失败(!1595 观察阶段)。
+ *
  * @param config 读取当前配置(热重读后白名单立即生效);返回 undefined 表示未开启
  * @param run 可注入的命令执行,测试用
  * @returns 查询能力
  */
 export function createAckReader(config: () => AckConfig | undefined, run: CommandRunner = runCommand): AckReader {
+	let tail: Promise<unknown> = Promise.resolve();
+	const serial = <T>(task: () => Promise<T>): Promise<T> => {
+		const current = tail.then(task);
+		tail = current.catch(() => undefined);
+		return current;
+	};
+
 	return {
 		async get(query) {
 			const ack = config();
@@ -76,8 +86,10 @@ export function createAckReader(config: () => AckConfig | undefined, run: Comman
 			if (!(ACK_RESOURCES as readonly string[]).includes(query.resource)) {
 				throw new Error(`不支持的资源类型 ${query.resource},可查:${ACK_RESOURCES.join("、")}`);
 			}
-			if (query.name !== undefined && !NAME_PATTERN.test(query.name)) {
-				throw new Error(`资源名不合法:${query.name}`);
+			// 模型列命名空间时常把 name 传成空字符串,按没传处理;否则会被资源名校验拒掉(!1595 的 Pod 列表就是这样失败的)
+			const name = query.name?.trim() || undefined;
+			if (name !== undefined && !NAME_PATTERN.test(name)) {
+				throw new Error(`资源名不合法:${name}`);
 			}
 			const args = [
 				ack.script,
@@ -88,7 +100,7 @@ export function createAckReader(config: () => AckConfig | undefined, run: Comman
 				query.namespace,
 				"--resource",
 				query.resource,
-				...(query.name ? ["--name", query.name] : []),
+				...(name ? ["--name", name] : []),
 				"--format",
 				"json",
 				"--keep-status",
@@ -97,17 +109,150 @@ export function createAckReader(config: () => AckConfig | undefined, run: Comman
 				"90",
 			];
 			const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => PASSTHROUGH_ENV.test(key)));
-			const stdout = await run("python3", args, { env, timeoutMs: TIMEOUT_MS });
+			const stdout = await serial(() => run("python3", args, { env, timeoutMs: TIMEOUT_MS }));
 			let body: unknown;
 			try {
 				body = JSON.parse(stdout);
 			} catch {
 				throw new Error("ACK 查询没有返回合法 JSON");
 			}
-			const text = JSON.stringify(maskSensitive(body));
-			return text.length > MAX_OUTPUT ? `${text.slice(0, MAX_OUTPUT)}\n…(输出过长已截断,请带上资源名查询单个资源)` : text;
+			// 列表只给摘要:整个命名空间的完整 Pod 清单动辄几万字符,截断后是不完整的 JSON,模型读不出结论
+			const value = name
+				? body
+				: {
+						namespace: query.namespace,
+						resource: query.resource,
+						note: "列表只给摘要,要看完整资源请带上 name",
+						items: listItems(body).map((item) => summarize(query.resource as AckResource, item)),
+					};
+			const text = JSON.stringify(maskSensitive(value));
+			return text.length > MAX_OUTPUT ? `${text.slice(0, MAX_OUTPUT)}\n…(输出过长已截断)` : text;
 		},
 	};
+}
+
+/** Pod 摘要:判断就绪、重启和新旧版本所需的字段 */
+export interface PodSummary {
+	name: string;
+	phase: string;
+	/** 就绪容器数/容器数 */
+	ready: string;
+	restarts: number;
+	/** 各容器镜像(去掉仓库地址,保留名字和 tag) */
+	images: string[];
+	createdAt: string;
+	/** 已开始删除(带 deletionTimestamp) */
+	deleting: boolean;
+	/** 属主,如 `ReplicaSet/xiaoxian-web-64dc7b7865` */
+	owner: string | undefined;
+	/** 未就绪原因:调度失败、容器等待或终止原因 */
+	reasons: string[];
+}
+
+/**
+ * 提取 Pod 摘要
+ *
+ * @param item kubectl 返回的 Pod
+ * @returns 摘要
+ */
+export function summarizePod(item: unknown): PodSummary {
+	const pod = asObject(item);
+	const metadata = asObject(pod.metadata);
+	const status = asObject(pod.status);
+	const containers = asArray(status.containerStatuses).map(asObject);
+	const reasons = [
+		...asArray(status.conditions)
+			.map(asObject)
+			.filter((condition) => condition.status === "False" && typeof condition.reason === "string")
+			.map((condition) =>
+				`${String(condition.type)}:${String(condition.reason)} ${String(condition.message ?? "")}`.trim(),
+			),
+		...containers.flatMap((container) => {
+			const state = asObject(container.state);
+			const detail = asObject(state.waiting ?? state.terminated);
+			return typeof detail.reason === "string" ? [`${String(container.name)}:${detail.reason}`] : [];
+		}),
+	];
+	const owner = asObject(asArray(metadata.ownerReferences)[0]);
+	return {
+		name: String(metadata.name ?? ""),
+		phase: String(status.phase ?? "Unknown"),
+		ready: `${containers.filter((container) => container.ready === true).length}/${asArray(asObject(pod.spec).containers).length}`,
+		restarts: containers.reduce((sum, container) => sum + (Number(container.restartCount) || 0), 0),
+		images: asArray(asObject(pod.spec).containers).map((container) => shortImage(asObject(container).image)),
+		createdAt: String(metadata.creationTimestamp ?? ""),
+		deleting: metadata.deletionTimestamp !== undefined,
+		owner: typeof owner.kind === "string" ? `${owner.kind}/${String(owner.name)}` : undefined,
+		reasons: reasons.map((reason) => reason.slice(0, 300)),
+	};
+}
+
+/** 列表查询里每类资源的摘要 */
+function summarize(resource: AckResource, item: unknown): unknown {
+	const value = asObject(item);
+	const metadata = asObject(value.metadata);
+	const spec = asObject(value.spec);
+	const status = asObject(value.status);
+	const name = String(metadata.name ?? "");
+	const templateImages = () =>
+		asArray(asObject(asObject(spec.template).spec).containers).map((container) => shortImage(asObject(container).image));
+	switch (resource) {
+		case "pods":
+			return summarizePod(item);
+		case "deployments":
+			return {
+				name,
+				replicas: spec.replicas,
+				ready: status.readyReplicas ?? 0,
+				updated: status.updatedReplicas ?? 0,
+				available: status.availableReplicas ?? 0,
+				images: templateImages(),
+				conditions: asArray(status.conditions)
+					.map(asObject)
+					.map((condition) => `${String(condition.type)}=${String(condition.status)}(${String(condition.reason ?? "")})`),
+			};
+		case "replicasets": {
+			const owner = asObject(asArray(metadata.ownerReferences)[0]);
+			return {
+				name,
+				replicas: spec.replicas,
+				ready: status.readyReplicas ?? 0,
+				owner: typeof owner.kind === "string" ? `${owner.kind}/${String(owner.name)}` : undefined,
+				revision: asObject(metadata.annotations)["deployment.kubernetes.io/revision"],
+				images: templateImages(),
+			};
+		}
+		case "configmaps":
+			// 只列键名,值可能很长或含配置细节,需要时按名字查单个 ConfigMap
+			return { name, keys: Object.keys(asObject(value.data)) };
+		case "services":
+			return {
+				name,
+				type: spec.type,
+				ports: asArray(spec.ports)
+					.map(asObject)
+					.map((port) => `${String(port.port)}/${String(port.protocol ?? "TCP")}->${String(port.targetPort ?? port.port)}`),
+			};
+	}
+}
+
+/** ack.py 列表输出是数组;兼容 kubectl 原生的 `{items: []}` */
+function listItems(body: unknown): unknown[] {
+	return Array.isArray(body) ? body : asArray(asObject(body).items);
+}
+
+/** 镜像去掉仓库地址,只留 `名字:tag` */
+function shortImage(image: unknown): string {
+	const text = String(image ?? "");
+	return text.slice(text.lastIndexOf("/") + 1);
+}
+
+function asObject(value: unknown): Record<string, unknown> {
+	return typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
+}
+
+function asArray(value: unknown): unknown[] {
+	return Array.isArray(value) ? value : [];
 }
 
 /**

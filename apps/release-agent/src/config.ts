@@ -226,8 +226,8 @@ export interface ServeSecrets {
 	gitlabToken: string;
 	webhookSecret: string;
 	stateKey: string;
-	robotWebhook: string;
-	robotSecret: string;
+	/** 钉钉自定义机器人;只在没有配置钉钉应用时用来发群通知 */
+	robot: { webhook: string; secret: string } | undefined;
 	sandboxUrl: string;
 	sandboxToken: string;
 	configPath: string;
@@ -236,7 +236,7 @@ export interface ServeSecrets {
 	/** 沙箱里的工作区根目录(两个容器挂同一个 PVC 时路径一致) */
 	workspaceDir: string;
 	port: number;
-	/** 钉钉企业内部应用凭据;两项都配置才启用卡片 */
+	/** 钉钉企业内部应用凭据;两项都配置才启用卡片和应用机器人群通知 */
 	dingtalkApp: { clientId: string; clientSecret: string } | undefined;
 }
 
@@ -252,8 +252,10 @@ export function readServeSecrets(env: NodeJS.ProcessEnv): ServeSecrets {
 		gitlabToken: requireEnv(env, "GITLAB_BOT_TOKEN"),
 		webhookSecret: requireEnv(env, "GITLAB_WEBHOOK_SECRET"),
 		stateKey: requireEnv(env, "RELEASE_STATE_KEY"),
-		robotWebhook: requireEnv(env, "DINGTALK_ROBOT_WEBHOOK"),
-		robotSecret: requireEnv(env, "DINGTALK_ROBOT_SECRET"),
+		robot:
+			env.DINGTALK_ROBOT_WEBHOOK && env.DINGTALK_ROBOT_SECRET
+				? { webhook: env.DINGTALK_ROBOT_WEBHOOK, secret: env.DINGTALK_ROBOT_SECRET }
+				: undefined,
 		sandboxUrl: env.SANDBOX_URL ?? "http://127.0.0.1:4820",
 		sandboxToken: requireEnv(env, "SANDBOX_EXEC_TOKEN"),
 		configPath: env.RELEASE_AGENT_CONFIG ?? "/etc/release-agent/release-agent.json",

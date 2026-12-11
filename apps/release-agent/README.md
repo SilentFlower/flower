@@ -45,7 +45,8 @@ MR 驱动的上线 agent。组员提交指向生产分支的 MR 后，agent 在 
 | `GITLAB_BOT_TOKEN` | 机器人令牌：合并、点 job、改 MR、给工单打标、推送 spec |
 | `GITLAB_WEBHOOK_SECRET` | 校验 `X-Gitlab-Token` |
 | `RELEASE_STATE_KEY` | 面板状态标记的签名密钥 |
-| `DINGTALK_ROBOT_WEBHOOK` / `DINGTALK_ROBOT_SECRET` | 钉钉自定义机器人地址与加签密钥 |
+| `DINGTALK_APP_CLIENT_ID` / `DINGTALK_APP_CLIENT_SECRET` | 钉钉企业内部应用：待确认、待审批卡片和全部群通知都由它的机器人发送（配合配置里的 `dingtalkApp`） |
+| `DINGTALK_ROBOT_WEBHOOK` / `DINGTALK_ROBOT_SECRET` | 可选：钉钉自定义机器人地址与加签密钥，只在没有配置企业内部应用时用来发群通知；两种至少配一种 |
 | `SANDBOX_EXEC_TOKEN` | 调用沙箱服务的共享令牌（两个容器都要配） |
 | `LLM_*` | 模型配置，见仓库的 [环境变量样例](../../.env.example) |
 

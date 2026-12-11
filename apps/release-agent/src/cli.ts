@@ -10,9 +10,9 @@ import { join } from "node:path";
 import { createAckReader } from "./ack.js";
 import { createPiStageRunner, resolveModelConfig } from "./agent/session.js";
 import { ConfigStore, readServeSecrets, requireEnv } from "./config.js";
-import { createCardApi, startCardStream } from "./dingtalk-app.js";
+import { createAppNotifier, createCardApi, startCardStream } from "./dingtalk-app.js";
 import { createReleaseGitlab } from "./gitlab.js";
-import { createRobotNotifier } from "./notify.js";
+import { selectNotifier } from "./notify.js";
 import { Orchestrator } from "./orchestrator.js";
 import { createSandbox } from "./sandbox/client.js";
 import { startSandboxServer } from "./sandbox/server.js";
@@ -29,12 +29,13 @@ async function serve(): Promise<void> {
 	const store = new ConfigStore(secrets.configPath);
 	const initial = store.current();
 	const sandbox = createSandbox(secrets.sandboxUrl, secrets.sandboxToken);
+	const cards = secrets.dingtalkApp ? createCardApi(secrets.dingtalkApp) : undefined;
 	const orchestrator = new Orchestrator({
 		config: () => store.current(),
 		gitlab: createReleaseGitlab(initial.gitlab.url, secrets.gitlabToken),
 		sandbox,
-		notifier: createRobotNotifier(secrets.robotWebhook, secrets.robotSecret),
-		cards: secrets.dingtalkApp ? createCardApi(secrets.dingtalkApp) : undefined,
+		notifier: selectNotifier(cards && createAppNotifier(cards, () => store.current()), secrets.robot),
+		cards,
 		ack: createAckReader(() => store.current().ack),
 		specs: new SpecRepo(
 			join(secrets.stateDir, "specs"),

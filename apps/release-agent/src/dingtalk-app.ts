@@ -1,9 +1,12 @@
 /**
- * 钉钉企业内部应用:互动卡片投放与 Stream 卡片回调
+ * 钉钉企业内部应用:互动卡片投放、应用机器人群消息与 Stream 卡片回调
  *
  * 卡片按钮的点击走 Stream 长连接回传:由本服务用应用密钥主动连接钉钉,不需要对外暴露回调地址,
  * 回调里的点击人由钉钉给出,外部无法伪造。HTTP 回调没有可校验的签名,批准上线这类操作不用它。
  */
+
+import type { ReleaseConfig } from "./config.js";
+import type { Notifier } from "./notify.js";
 
 const API = "https://api.dingtalk.com";
 const GATEWAY_URL = `${API}/v1.0/gateway/connections/open`;
@@ -31,11 +34,21 @@ export interface CardDelivery {
 	atUserIds: Record<string, string>;
 }
 
-/** 卡片投放与更新能力 */
+/** 卡片投放、更新与群消息能力(共用一个 accessToken) */
 export interface CardApi {
 	deliver(card: CardDelivery): Promise<void>;
 	/** 按 outTrackId 更新卡片公有数据(只更新给出的键) */
 	update(outTrackId: string, cardParamMap: Record<string, string>): Promise<void>;
+	/** 以应用机器人身份往群里发 Markdown;该接口不支持 @ 人 */
+	sendGroupMarkdown(message: GroupMarkdown): Promise<void>;
+}
+
+/** 一条应用机器人群消息 */
+export interface GroupMarkdown {
+	robotCode: string;
+	openConversationId: string;
+	title: string;
+	text: string;
 }
 
 /** 一次卡片按钮点击 */
@@ -111,6 +124,52 @@ export function createCardApi(credentials: DingtalkAppCredentials, fetchImpl: Fe
 				{ "x-acs-dingtalk-access-token": await accessToken() },
 				"PUT",
 			);
+		},
+		async sendGroupMarkdown(message) {
+			await postJson(
+				fetchImpl,
+				`${API}/v1.0/robot/groupMessages/send`,
+				{
+					robotCode: message.robotCode,
+					openConversationId: message.openConversationId,
+					msgKey: "sampleMarkdown",
+					// msgParam 是 JSON 字符串,不是对象
+					msgParam: JSON.stringify({ title: message.title, text: message.text }),
+				},
+				{ "x-acs-dingtalk-access-token": await accessToken() },
+			);
+		},
+	};
+}
+
+/**
+ * 创建应用机器人群通知
+ *
+ * 应用机器人的群消息接口不能 @ 人,正文里给自定义机器人准备的 `@userId` 会显示成一串数字,
+ * 这里按整段 `@userId` 换成 `@名字`(整段匹配,避免一个 userId 是另一个的前缀时换错),让被提醒的人一眼能看到自己。
+ *
+ * @param api 钉钉应用接口
+ * @param config 读取当前配置:群取 dingtalkApp,名字取 members(热重读后立即生效)
+ * @returns 群通知发送器
+ */
+export function createAppNotifier(
+	api: CardApi,
+	config: () => Pick<ReleaseConfig, "dingtalkApp" | "members">,
+): Notifier {
+	return {
+		async send(message) {
+			const { dingtalkApp, members } = config();
+			if (!dingtalkApp) throw new Error("未配置 dingtalkApp,无法用应用机器人发群消息");
+			const names = new Map(Object.values(members).map((member) => [member.dingtalkUserId, member.name]));
+			const text = message.text.replace(/@([^\s@]+)/g, (mention, id: string) =>
+				message.atUserIds.includes(id) && names.has(id) ? `@${names.get(id)}` : mention,
+			);
+			await api.sendGroupMarkdown({
+				robotCode: dingtalkApp.robotCode,
+				openConversationId: dingtalkApp.openConversationId,
+				title: message.title,
+				text,
+			});
 		},
 	};
 }

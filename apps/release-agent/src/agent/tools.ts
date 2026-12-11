@@ -66,7 +66,8 @@ export function createReleaseTools(handlers: StageHandlers): ToolDefinition[] {
 					"只读查询生产 ACK 集群里的资源,返回 JSON(含 status;看起来像密码、令牌的值已打码)。",
 					"沙箱访问不到生产 APIServer,也没有 Workbench,不要在 bash 里用 ack.py,查 ACK 一律用本工具。",
 					"resource 可选 pods、deployments、replicasets、configmaps、services;namespace 只能是配置允许的命名空间。",
-					"name 不传时列出命名空间内同类资源,输出可能很长,知道名字时尽量带上。每次查询约需 1 分钟。",
+					"name 不传时列出命名空间内同类资源的摘要(Pod 给阶段、就绪、重启、镜像和未就绪原因;Deployment 给副本与条件;ConfigMap 只给键名),要看完整资源再带 name 查。",
+					"查询在服务端依次执行,不要并发发起多个查询。",
 				].join("\n"),
 				parameters: Type.Object({
 					namespace: Type.String(),
@@ -179,7 +180,7 @@ export function createReleaseTools(handlers: StageHandlers): ToolDefinition[] {
 				name: "release_report_result",
 				label: "上报上线结果",
 				description:
-					"观察结束后上报结论,本阶段必须且只能调用一次。ok=true 表示服务可用且正常;ok=false 时 diagnosis 写清失败环节、证据和建议。",
+					"观察结束后上报结论,本阶段必须且只能调用一次。ok=true 表示服务可用且正常;ok=false 只用于拿到了服务异常的证据,diagnosis 写清失败环节、证据和建议。查询失败、证据不全不算失败,写进 summary。",
 				parameters: Type.Object({
 					ok: Type.Boolean(),
 					summary: Type.String(),

@@ -638,6 +638,7 @@ describe("编排", () => {
 			async update(outTrackId, params) {
 				updates.push({ outTrackId, params });
 			},
+			async sendGroupMarkdown() {},
 		};
 		let clicks: number;
 		const click = (orch: Orchestrator, card: CardDelivery | undefined, userId: string, action: string) =>

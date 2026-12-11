@@ -2,11 +2,18 @@
  * dingtalk-app.ts 单元测试
  *
  * 覆盖:换取并缓存 accessToken、createAndDeliver 请求体(群场域、STREAM 回调、@人)、投放失败抛错、更新卡片;
+ * 应用机器人群通知:请求体、@userId 换成名字、接口报错与未配置时抛错;
  * Stream 帧处理:ping 回执、disconnect 关闭、卡片回调解析与回执、处理失败也要回执。
  */
 
 import { describe, expect, it } from "vitest";
-import { CARD_CALLBACK_TOPIC, type CardAction, createCardApi, handleStreamFrame } from "../dingtalk-app.js";
+import {
+	CARD_CALLBACK_TOPIC,
+	type CardAction,
+	createAppNotifier,
+	createCardApi,
+	handleStreamFrame,
+} from "../dingtalk-app.js";
 
 /** 记录请求并按地址返回固定响应的 fetch */
 function fakeFetch(responses: Record<string, unknown>) {
@@ -82,6 +89,59 @@ describe("卡片投放", () => {
 			cardData: { cardParamMap: { status: "agree" } },
 			cardUpdateOptions: { updateCardDataByKey: true },
 		});
+	});
+});
+
+describe("应用机器人群通知", () => {
+	const config = {
+		dingtalkApp: { robotCode: "robot", cardTemplateId: "tpl", openConversationId: "cid123==" },
+		members: { "4": { name: "张三", dingtalkUserId: "123" }, "5": { name: "李四", dingtalkUserId: "1234" } },
+	};
+
+	it("以 sampleMarkdown 发到群,正文里的 @userId 整段换成 @名字", async () => {
+		const { calls, impl } = fakeFetch({
+			"/v1.0/oauth2/accessToken": { accessToken: "tok", expireIn: 7200 },
+			"/v1.0/robot/groupMessages/send": { processQueryKey: "q1" },
+		});
+		await createAppNotifier(createCardApi(credentials, impl), () => config).send({
+			title: "⏸️ 上线已推迟 g/r!1",
+			// 123 是 1234 的前缀,按整段替换才不会把 @1234 换成 @张三4;不在 atUserIds 里或不在名单里的保持原样
+			text: "### ⏸️ 上线已推迟\n\n- 联系 a@example.com\n\n@1234 @123 @999",
+			atUserIds: ["123", "1234", "999"],
+		});
+		const send = calls.at(-1);
+		expect(send?.url).toBe("https://api.dingtalk.com/v1.0/robot/groupMessages/send");
+		expect(send?.headers["x-acs-dingtalk-access-token"]).toBe("tok");
+		expect(send?.body).toEqual({
+			robotCode: "robot",
+			openConversationId: "cid123==",
+			msgKey: "sampleMarkdown",
+			msgParam: JSON.stringify({
+				title: "⏸️ 上线已推迟 g/r!1",
+				text: "### ⏸️ 上线已推迟\n\n- 联系 a@example.com\n\n@李四 @张三 @999",
+			}),
+		});
+	});
+
+	it("接口报错时抛错,由调用方写「群通知发送失败」", async () => {
+		const impl = (async (input: string | URL | Request) =>
+			String(input).endsWith("/oauth2/accessToken")
+				? new Response(JSON.stringify({ accessToken: "tok", expireIn: 7200 }), { status: 200 })
+				: new Response('{"code":"robot.notexist"}', { status: 400 })) as typeof fetch;
+		await expect(
+			createAppNotifier(createCardApi(credentials, impl), () => config).send({ title: "t", text: "t", atUserIds: [] }),
+		).rejects.toThrow("HTTP 400");
+	});
+
+	it("配置里没有 dingtalkApp 时抛错", async () => {
+		const { impl } = fakeFetch({});
+		await expect(
+			createAppNotifier(createCardApi(credentials, impl), () => ({ ...config, dingtalkApp: undefined })).send({
+				title: "t",
+				text: "t",
+				atUserIds: [],
+			}),
+		).rejects.toThrow("未配置 dingtalkApp");
 	});
 });
 

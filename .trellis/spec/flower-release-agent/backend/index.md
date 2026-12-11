@@ -16,7 +16,8 @@
 | `src/sandbox/` | 沙箱 exec 服务与 pi 工具后端转发 |
 | `src/agent/` | 阶段提示词、`release_*` 工具、pi 会话与模型配置 |
 | `src/specs.ts` | 上线经验 spec 的解析、发现与提交 |
-| `src/ack.ts` | 生产 ACK 只读查询:白名单校验、经 Workbench 执行、凭据打码 |
+| `src/ack.ts` | 生产 ACK 只读查询:白名单校验、经 Workbench 串行执行、列表摘要、凭据打码 |
+| `src/dingtalk-app.ts` / `src/notify.ts` | 钉钉卡片、Stream 回调与群通知(有企业内部应用时走应用机器人,否则退回自定义机器人 Webhook) |
 
 ---
 

@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { ConfigStore, parseConfig } from "../config.js";
 import { parseMergeRequestEvent } from "../events.js";
-import { buildMessage, createRobotNotifier, robotSign } from "../notify.js";
+import { buildMessage, createRobotNotifier, robotSign, selectNotifier } from "../notify.js";
 import { createReleaseServer } from "../server.js";
 import { extractWorkorderIids } from "../workorders.js";
 import { baseConfig } from "./fixtures.js";
@@ -94,6 +94,21 @@ describe("钉钉机器人", () => {
 		await expect(
 			createRobotNotifier("https://x?access_token=t", "s", fetchImpl).send({ title: "t", text: "t", atUserIds: [] }),
 		).rejects.toThrow("310000");
+	});
+
+	it("配置了钉钉应用时用应用机器人,没有应用时退回 Webhook,两者都没有时启动报错", async () => {
+		const app = { send: vi.fn(async () => {}) };
+		expect(selectNotifier(app, { webhook: "https://x?access_token=t", secret: "s" })).toBe(app);
+
+		const fetchImpl = vi.fn(async () => new Response(JSON.stringify({ errcode: 0 }), { status: 200 }));
+		await selectNotifier(
+			undefined,
+			{ webhook: "https://oapi.dingtalk.com/robot/send?access_token=t", secret: "s" },
+			fetchImpl,
+		).send({ title: "t", text: "t", atUserIds: [] });
+		expect(String((fetchImpl.mock.calls[0] as unknown as [string])[0])).toContain("oapi.dingtalk.com/robot/send");
+
+		expect(() => selectNotifier(undefined, undefined)).toThrow("群通知未配置");
 	});
 });
 

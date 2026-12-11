@@ -1,7 +1,8 @@
 /**
- * 钉钉自定义机器人通知
+ * 群通知:消息拼装与钉钉自定义机器人发送
  *
- * 用群机器人 Webhook 加签名发 Markdown,`at.atUserIds` 精确 @。
+ * 配置了钉钉应用时由 dingtalk-app.ts 的应用机器人发送(不能 @,正文写名字);只在没有应用时用群机器人
+ * Webhook 加签名发 Markdown,`at.atUserIds` 精确 @。
  * 不使用 dws 用户授权,避免维护会轮转的令牌(PRD R5)。
  * Webhook 本身不去重:调用方在 MR 状态里记录已发送的通知键,崩溃窗口内最多重复一条。
  */
@@ -64,6 +65,29 @@ export function createRobotNotifier(webhook: string, secret: string, fetchImpl: 
 			}
 		},
 	};
+}
+
+/**
+ * 选择群通知方式
+ *
+ * 配置了钉钉应用时群通知全部走应用机器人(与卡片同一个机器人);自定义机器人 Webhook 只作为没有应用时的退路。
+ *
+ * @param app 应用机器人发送器;未配置钉钉应用时为 undefined
+ * @param robot 自定义机器人 Webhook 与加签密钥;未配置时为 undefined
+ * @param fetchImpl 可注入的 fetch,测试用
+ * @returns 群通知发送器
+ * @throws 两种方式都没有配置时抛错(启动期 fail-fast)
+ */
+export function selectNotifier(
+	app: Notifier | undefined,
+	robot: { webhook: string; secret: string } | undefined,
+	fetchImpl: FetchLike = fetch,
+): Notifier {
+	if (app) return app;
+	if (robot) return createRobotNotifier(robot.webhook, robot.secret, fetchImpl);
+	throw new Error(
+		"群通知未配置:需要 DINGTALK_APP_CLIENT_ID/DINGTALK_APP_CLIENT_SECRET,或 DINGTALK_ROBOT_WEBHOOK/DINGTALK_ROBOT_SECRET",
+	);
 }
 
 /** 拼消息需要的 MR 信息 */

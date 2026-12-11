@@ -241,6 +241,7 @@ interface AckConfig { script: string; cluster: string; namespaces: string[] }
 // ack.ts
 createAckReader(config: () => AckConfig | undefined, run?: CommandRunner): AckReader;
 interface AckReader { get(query: { namespace: string; resource: string; name?: string }): Promise<string> }
+summarizePod(item: unknown): PodSummary; // { name, phase, ready: "就绪/总数", restarts, images, createdAt, deleting, owner, reasons }
 maskSensitive(value: unknown): unknown;
 runCommand: CommandRunner; // 默认执行器:execFile + killSignal SIGINT
 // agent/tools.ts:StageHandlers.ackGet → 工具 release_ack_get {namespace, resource, name?}
@@ -258,10 +259,13 @@ runCommand: CommandRunner; // 默认执行器:execFile + killSignal SIGINT
   - 其它字符串值里的 `键: 值` / `键=值`(挂成文件的 YAML、properties、JDBC 参数、`-Dkey=value`)键含凭据词时值打码,值取引号内或到行尾、`,`、`;`、`&` 为止;
   - 以 `{` / `[` 开头且能解析的字符串(如 `kubectl.kubernetes.io/last-applied-configuration` 注解,ack.py 不会去掉它)解析后递归打码;
   - 键只从词首匹配(`(?<![\w.-])`),证书、base64 等长串保持线性耗时;`valueFrom` 引用原样保留。
-- 超过 60000 字符截断并提示带资源名查询。
+- 串行:同一个读取器同一时间只跑一个 ack.py(Promise 链,前一个失败不影响后一个)。每次查询都要经 Workbench 在同一台 Worker 上上传 KubeConfig、执行、清理,agent 一轮里并发发起多个查询时会排队超过 90 秒。
+- 带 `name` 返回完整资源;不带 `name` 的列表返回 `{namespace, resource, note, items}` 摘要:pods 用 `summarizePod`(未就绪原因取 status=False 的条件与容器 waiting/terminated 原因,每条 300 字);deployments 为 `{name, replicas, ready, updated, available, images, conditions: ["类型=状态(原因)"]}`;replicasets 为 `{name, replicas, ready, owner, revision, images}`;configmaps 只给 `{name, keys}`;services 为 `{name, type, ports: ["端口/协议->目标端口"]}`。镜像去掉仓库地址只留 `名字:tag`。ack.py 列表输出是数组,也兼容 `{items: []}`。
+- 打码后文本超过 60000 字符截断并标注「已截断」(列表已是摘要,实际只会发生在单个大资源上)。
 - 超时用 `SIGINT`:Python 抛 KeyboardInterrupt 并执行 finally,ack.py 才会删掉上传到 Worker 和留在本地的临时 KubeConfig(带客户端私钥,30 分钟有效);默认 SIGTERM 会直接退出、跳过清理。execFile 超时后先关掉子进程输出管道,清理阶段的输出收不到。
 - 私有部署:主容器镜像 = 基础镜像 + aliyun-ops + Workbench 二进制 + CredentialsCmd 脚本(从 `ALIYUN_ACCESS_KEY_ID/SECRET` 环境变量输出 AK);入口脚本每次启动把 profile 模板复制到 `$HOME/.workbench/config.json`。沙箱镜像不含 Workbench。
 - 提示词要求查 ACK 一律用 `release_ack_get`;spec 里写的 `ack.py get` 换成同样的命名空间、资源类型和资源名调用该工具。
+- 观察阶段(PRD R25):只有拿到服务异常证据(新 Pod 起不来或反复重启、错误日志明显上升、核心接口报错)才 `ok=false`;ACK / SLS 查询失败、证据不全但部署校验已通过且已有证据无异常时 `ok=true`,summary 写明未核实项。提示词写明这条优先于 spec 的其它写法,`release_report_result` 的描述同步。
 
 ### 4. Validation & Error Matrix
 
@@ -271,9 +275,11 @@ runCommand: CommandRunner; // 默认执行器:execFile + killSignal SIGINT
 | 命名空间不在白名单 | 抛错并列出可查命名空间,不执行命令 |
 | 资源类型不在允许列表(如 `secrets`) | 抛错,不执行命令 |
 | 资源名含空格、分号等 | 抛 `资源名不合法`,不执行命令 |
+| 资源名为空字符串或全空白 | 按没传处理,返回命名空间列表摘要(模型列命名空间时常这样传) |
 | ack.py 非零退出 | 抛 `ACK 查询失败:<stderr/stdout 末尾 800 字>` |
 | 超过 240 秒 | 发 SIGINT 等 ack.py 清理后退出,抛 `ACK 查询失败:超过 240 秒,已中断;…` |
 | 输出不是 JSON | 抛 `ACK 查询没有返回合法 JSON` |
+| 多个查询同时调用 | 依次执行;某个失败只影响它自己 |
 
 ### 5. Scenarios and Examples
 
@@ -282,11 +288,12 @@ runCommand: CommandRunner; // 默认执行器:execFile + killSignal SIGINT
 - Incorrect use:沙箱里直接跑 `ack.py get`(不带 Workbench)——连内网 APIServer 超时,agent 只能推迟(2026-12-11 !1595 实际出现过)。
 - Incorrect use:只按键名打码——挂成文件的配置和 last-applied 注解里的密码会原样进入模型上下文。
 - Incorrect use:用默认 SIGTERM 中断超时的 ack.py——临时 KubeConfig 留在生产 Worker 的 `/tmp`。
-- Correct handling:Workbench 只在主容器,agent 只能经白名单工具读取。
+- Incorrect use:列表原样返回再按 60000 字符截断——2026-12-11 !1595 观察阶段 `xhgj-sprite` 的 Pod 列表 72KB,截断成不完整 JSON;加上并发查询在 Worker 上排队超时,agent 拿不到 ACK 证据,按旧 spec 判了失败,实际 Deployment 1/1 Ready、Pod 无重启。
+- Correct handling:Workbench 只在主容器,agent 只能经白名单工具读取;列表给摘要、查询串行,证据不全时如实写明而不判失败。
 
 ### 6. Tests Required
 
-- `__tests__/ack.test.ts`:参数拼装与子进程环境裁剪(不含 `GITLAB_BOT_TOKEN`);越出白名单的命名空间 / 资源类型 / 资源名直接拒绝且不执行命令;未配置拒绝;非 JSON 报错;超长截断;env 与 ConfigMap 打码且保留 `valueFrom`;挂成文件的配置(YAML、properties、JDBC、`-D`)逐处打码、普通行保留;last-applied 注解里的 JSON 递归打码;30 万字符长串 2 秒内完成;`runCommand` 超时后子进程收到 SIGINT 并完成清理(用标记文件断言);配置解析与缺 `ack.namespaces` 报错。
+- `__tests__/ack.test.ts`:参数拼装与子进程环境裁剪(不含 `GITLAB_BOT_TOKEN`);越出白名单的命名空间 / 资源类型 / 资源名直接拒绝且不执行命令;未配置拒绝;空字符串资源名按列表处理;非 JSON 报错;单个资源超长截断;三个并发查询峰值为 1 且第一个失败不影响后两个;Pod 列表摘要(Pending 的调度原因、删除中、属主、镜像 tag)、Deployment 摘要(副本与条件)、ConfigMap 只给键名且值不出现;env 与 ConfigMap 打码且保留 `valueFrom`;挂成文件的配置(YAML、properties、JDBC、`-D`)逐处打码、普通行保留;last-applied 注解里的 JSON 递归打码;30 万字符长串 2 秒内完成;`runCommand` 超时后子进程收到 SIGINT 并完成清理(用标记文件断言);配置解析与缺 `ack.namespaces` 报错。
 - `__tests__/orchestrator.test.ts`:未配置 `ack` 时不注册 `release_ack_get`;配置后注册且查询交给注入的读取器。
 - 部署后:主容器里 `release_ack_get` 能查到 `xhgj-sprite` 的 Deployment;沙箱容器里没有 `workbench` 命令。
 
@@ -361,7 +368,8 @@ resolveModelConfig(): { provider: string; modelId: string; thinkingLevel: ModelT
 | `GITLAB_BOT_TOKEN` | 是 | 机器人写令牌 |
 | `GITLAB_WEBHOOK_SECRET` | 是 | 校验 `X-Gitlab-Token` |
 | `RELEASE_STATE_KEY` | 是 | 状态标记签名 |
-| `DINGTALK_ROBOT_WEBHOOK` / `DINGTALK_ROBOT_SECRET` | 是 | 群机器人 |
+| `DINGTALK_APP_CLIENT_ID` / `DINGTALK_APP_CLIENT_SECRET` | 否 | 钉钉企业内部应用:卡片和全部群通知(配合 `config.dingtalkApp`) |
+| `DINGTALK_ROBOT_WEBHOOK` / `DINGTALK_ROBOT_SECRET` | 否 | 自定义机器人,只在没有企业内部应用时发群通知;两种至少配一种 |
 | `SANDBOX_EXEC_TOKEN` | 是 | 沙箱共享令牌 |
 | `LLM_PROVIDER` / `LLM_MODEL` / `LLM_BASE_URL` / `LLM_API_KEY` | 是 | 模型 |
 | `LLM_REASONING_EFFORT` | 否 | 推理强度 |
@@ -374,6 +382,7 @@ resolveModelConfig(): { provider: string; modelId: string; thinkingLevel: ModelT
 | 缺 `LLM_PROVIDER` 或非法值 | 启动失败,提示合法值 |
 | 缺 `LLM_BASE_URL` / `LLM_API_KEY` | 启动失败 |
 | 配置文件改坏 | 保留上一份有效配置并告警(首次加载失败则启动失败) |
+| 企业内部应用和自定义机器人都没配 | `selectNotifier` 抛 `群通知未配置`,启动失败 |
 
 ### 5. Scenarios and Examples
 
@@ -398,7 +407,8 @@ resolveModelConfig(): { provider: string; modelId: string; thinkingLevel: ModelT
 
 ```typescript
 // src/dingtalk-app.ts(主容器,企业内部应用凭据)
-createCardApi(credentials, fetchImpl?): CardApi; // deliver → POST /v1.0/card/instances/createAndDeliver;update → PUT /v1.0/card/instances
+createCardApi(credentials, fetchImpl?): CardApi; // deliver → POST /v1.0/card/instances/createAndDeliver;update → PUT /v1.0/card/instances;sendGroupMarkdown → POST /v1.0/robot/groupMessages/send
+createAppNotifier(api: CardApi, config: () => Pick<ReleaseConfig, "dingtalkApp" | "members">): Notifier;
 startCardStream(credentials, onAction, options?): { stop(): void }; // 订阅 CALLBACK /v1.0/card/instances/callback
 handleStreamFrame(raw, onAction, send): Promise<"close" | undefined>;
 
@@ -406,6 +416,9 @@ handleStreamFrame(raw, onAction, send): Promise<"close" | undefined>;
 onCardAction(action: CardAction): Promise<CardActionResult>; // { status?: "agree" | "reject" }
 cardTrackId(projectPath, iid, kind: "confirm" | "approval", sequence): string; // ra-<sha1(path)[0..8]>-<iid>-<kind>-<sequence>
 parseCardTrackId(outTrackId, projects);
+
+// src/notify.ts
+selectNotifier(app: Notifier | undefined, robot: { webhook; secret } | undefined, fetchImpl?): Notifier;
 
 // src/config.ts
 dingtalkApp?: { robotCode; cardTemplateId; openConversationId };         // release-agent.json
@@ -421,6 +434,7 @@ DINGTALK_APP_CLIENT_ID / DINGTALK_APP_CLIENT_SECRET                       // 主
 - 去重:`card-<Stream messageId>` 进 `seenEvents`;回调必须回执(处理失败也回 `{ response: {} }`),否则钉钉约 60 秒后重推。
 - 双向同步:`persist` 写回前调用 `syncCard`,状态离开 `CARD_STAGE[kind]`(`pending_confirm` / `pending_approval`)或重新分析换了 `analyzedSha` 时,`update` 卡片为最终状态并清空 `state.card`:已批准往后走 → `agree`「已批准,开始上线」(确认卡被审批人直接批准时也是);确认卡到 `pending_approval` → `agree`「已确认,等待审批」;驳回 → `reject`「已驳回」;其它 → `reject`「已作废」。
 - `deferred` 通知 @提单人(多成员批次一条汇总),推迟到点恢复时从 `notified` 移除 `deferred`,下次推迟仍会提醒。
+- 群通知(PRD R22,A20-1):`cli.ts` 用 `selectNotifier(cards && createAppNotifier(cards, () => store.current()), secrets.robot)`,配置了企业内部应用时全部文字通知(含卡片投放失败的退路、点击被拒的说明、spec 变更)都由应用机器人发:`msgKey = "sampleMarkdown"`、`msgParam = JSON.stringify({title, text})`(字符串,不是对象)、`robotCode` 与 `openConversationId` 取 `config.dingtalkApp`,accessToken 与卡片共用缓存。该接口不能 @ 人,正文里 `@userId` 整段(`/@([^\s@]+)/`)替换为 `@名字`,只换在 `atUserIds` 里且在 `config.members` 里的 id,避免一个 id 是另一个的前缀时换错;发送时读当前配置,改成员名单立即生效。
 
 ### 4. Validation & Error Matrix
 
@@ -433,6 +447,8 @@ DINGTALK_APP_CLIENT_ID / DINGTALK_APP_CLIENT_SECRET                       // 主
 | 同一 `messageId` 重推 | 第二次直接返回 `{}`,不重复处理 |
 | 投放失败(机器人不在群里等) | 改发群机器人消息,`notified` 照常记账 |
 | 卡片更新失败 | 只记日志,不影响面板写回 |
+| 应用机器人群消息接口返回非 2xx(如应用缺「企业内机器人发送消息」权限) | 抛 `钉钉接口 /v1.0/robot/groupMessages/send 返回 HTTP …`,编排层在结果行追加「群通知发送失败,请直接查看 MR」 |
+| 配置里没有 `dingtalkApp` 但有应用凭据 | 发送时抛 `未配置 dingtalkApp`,同上 |
 
 ### 5. Scenarios and Examples
 
@@ -440,8 +456,10 @@ DINGTALK_APP_CLIENT_ID / DINGTALK_APP_CLIENT_SECRET                       // 主
 - Base/boundary:提单人在 GitLab 面板勾确认 → 确认卡同步「已确认」;推新提交 → 旧确认卡「已作废」并发新卡。
 - Incorrect use:用 StandardCard + HTTP `callbackUrl` 收点击(回调无可校验签名,外部可伪造批准),或在回调里自己判断权限而不走 `decide`。
 - Correct handling:Stream 长连接收回调,身份由钉钉给出;点击统一转成面板勾选走同一条状态流转。
+- Incorrect use:卡片改走应用机器人后文字通知仍走自定义机器人 Webhook——机器人被移出群后 Webhook 返回 `errcode=300005 token is not exist`,推迟、失败、已上线通知全部发不出去(2026-12-11 实际出现)。
 
 ### 6. Tests Required
 
-- `__tests__/dingtalk-app.test.ts`:令牌只换一次;createAndDeliver 请求体含 `callbackType: "STREAM"`、群 `openSpaceId`、`robotCode`、`atUserIds`;投放失败项抛错;update 为 PUT 且带 `updateCardDataByKey`;ping 原样回执、disconnect 返回 `"close"`;卡片回调解析 `userId` / `outTrackId` / `action` 并回执状态;处理抛错仍回执 `{ response: {} }`。
+- `__tests__/dingtalk-app.test.ts`:令牌只换一次;createAndDeliver 请求体含 `callbackType: "STREAM"`、群 `openSpaceId`、`robotCode`、`atUserIds`;投放失败项抛错;update 为 PUT 且带 `updateCardDataByKey`;ping 原样回执、disconnect 返回 `"close"`;卡片回调解析 `userId` / `outTrackId` / `action` 并回执状态;处理抛错仍回执 `{ response: {} }`;应用机器人群通知请求体(`sampleMarkdown`、`msgParam` 为 JSON 字符串)、`@userId` 整段换名字(含前缀 id 与不在名单的 id)、接口非 2xx 抛错、未配置 `dingtalkApp` 抛错。
+- `__tests__/misc.test.ts`:`selectNotifier` 有应用时用应用、没有时退回 Webhook、都没有时抛 `群通知未配置`。
 - `__tests__/orchestrator.test.ts`「钉钉卡片(AC13、AC14)」:分析后发确认卡且不发群消息;提单人点同意进入待审批、确认卡同步、发审批卡;无权限 / 非成员点击状态不变并 @点击人;GitLab 面板确认后卡片同步且旧卡失效;新提交使旧卡作废并发新卡;重推只处理一次;审批卡同意上线完成、拒绝驳回;审批人点确认卡同意直接上线且不再发审批卡;推迟 @提单人。

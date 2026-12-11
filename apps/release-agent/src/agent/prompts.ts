@@ -71,6 +71,8 @@ const STAGE_TASK: Record<Stage, string[]> = {
 		"任务:判断这次上线是否成功,调用 release_report_result 上报。",
 		'- 部署失败时:用 `curl -s -H "PRIVATE-TOKEN: $GITLAB_READ_TOKEN" "$GITLAB_URL/api/v4/projects/<编码后的仓库>/jobs/<job id>/trace" | tail -n 200` 读失败 job 日志,给出诊断,ok=false。',
 		"- 部署成功时:先读 `$ALIYUN_OPS_DIR/SKILL.md`,按 spec 找到组件对应的 ACK(用 release_ack_get 查)和 SLS,检查 Pod 是否全部 Ready、有无重启,以及观察窗口内的错误日志与上线前同样时长的窗口相比是否明显上升。",
+		"- ok=false 只用于拿到了服务异常的证据:新 Pod 起不来或反复重启、错误日志明显上升、核心接口报错。",
+		"- 查询失败或证据不全(ACK、SLS 超时、返回不完整)不是上线失败:部署校验已通过且已有证据没有异常时 ok=true,在 summary 写明哪些没核实,交提单人补看。这两条是审批人定的,优先于 spec 里的其它写法。",
 		"- 查不到组件对应关系时,如实写在 summary 里,只要部署本身成功仍可 ok=true。",
 	],
 	retro: [
