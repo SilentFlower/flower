@@ -84,6 +84,8 @@ export interface ReleaseGitlab {
 	/** 标签不存在时创建 */
 	ensureLabel(project: string, name: string, color: string): Promise<void>;
 	addIssueLabels(project: string, iid: number, labels: string[]): Promise<void>;
+	/** 在 MR 下发表机器人回复评论 */
+	createMergeRequestNote(project: string, iid: number, body: string): Promise<void>;
 }
 
 type FetchLike = typeof fetch;
@@ -200,6 +202,9 @@ export function createReleaseGitlab(host: string, token: string, fetchImpl: Fetc
 		},
 		async addIssueLabels(project, iid, labels) {
 			await request("PUT", `${projectPath(project)}/issues/${iid}`, { add_labels: labels.join(",") });
+		},
+		async createMergeRequestNote(project, iid, body) {
+			await request("POST", `${projectPath(project)}/merge_requests/${iid}/notes`, { body });
 		},
 	};
 }

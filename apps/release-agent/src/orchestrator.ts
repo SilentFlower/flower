@@ -16,8 +16,8 @@ import { createHash } from "node:crypto";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import type { AckReader, PodSummary } from "./ack.js";
 import type { ActivityHub } from "./activity.js";
-import { buildStagePrompt } from "./agent/prompts.js";
-import type { StageRunner } from "./agent/session.js";
+import { buildHumanTurnPrompt, buildStagePrompt, type HumanActorRole, type HumanChannel } from "./agent/prompts.js";
+import type { ReleaseRuntime, StageRunner, StageRunResult } from "./agent/session.js";
 import { type AnalysisReport, createReleaseTools, type ResultReport, type StageHandlers } from "./agent/tools.js";
 import {
 	deployJobNames,
@@ -38,8 +38,14 @@ import {
 	type ReleaseConfig,
 	type RolloutRecoveryConfig,
 } from "./config.js";
-import type { CardAction, CardActionResult, CardApi } from "./dingtalk-app.js";
-import { type MergeRequestEvent, parseMergeRequestEvent } from "./events.js";
+import type { BotMessage, CardAction, CardActionResult, CardApi } from "./dingtalk-app.js";
+import {
+	extractCommandMention,
+	type MergeRequestEvent,
+	parseMergeRequestEvent,
+	parseMrReference,
+	parseNoteEvent,
+} from "./events.js";
 import { GitlabHttpError, type Job, type MergeRequest, type ReleaseGitlab } from "./gitlab.js";
 import { buildBatchMessage, buildMessage, type Notifier } from "./notify.js";
 import {
@@ -57,6 +63,7 @@ import {
 } from "./panel.js";
 import type { FileReleaseArchive } from "./release-archive.js";
 import type { Sandbox } from "./sandbox/client.js";
+import { sessionIdOf } from "./session-store.js";
 import { routeSpecs, type Spec, type Stage } from "./specs.js";
 import { decide, type NotifyKey, resultLine } from "./transition.js";
 import { extractWorkorderIids } from "./workorders.js";
@@ -84,6 +91,8 @@ export interface OrchestratorDeps {
 	archive?: Pick<FileReleaseArchive, "save">;
 	specs: SpecSource;
 	runStage: StageRunner;
+	/** 可选的常驻运行时控制端口(运行中 steer 插话与优雅停机) */
+	runtime?: Pick<ReleaseRuntime, "steer" | "isActive" | "shutdown">;
 	stateKey: string;
 	workspaceDir: string;
 	now?: () => Date;
@@ -97,6 +106,8 @@ export interface Timings {
 	packageTimeoutMs: number;
 	deployTimeoutMs: number;
 	stageTimeoutMs: number;
+	/** 阶段无副作用瞬态异常的重试退避毫秒数 */
+	stageRetryDelayMs: number;
 }
 
 /** 等待条件检查命令的单次超时(秒),超过按未满足处理 */
@@ -130,6 +141,7 @@ const DEFAULT_TIMINGS: Timings = {
 	packageTimeoutMs: 30 * 60_000,
 	deployTimeoutMs: 20 * 60_000,
 	stageTimeoutMs: 15 * 60_000,
+	stageRetryDelayMs: 3_000,
 };
 
 /** 串行任务队列 */
@@ -192,6 +204,8 @@ export interface ReleaseOverview {
 	analysis?: { summary: string; checks: CheckItem[]; risks: string[]; postActions: string[] } | undefined;
 	/** 拦截、失败、推迟依据所在的会话与工具调用 */
 	evidence?: { sessionId: string; toolCallId: string } | undefined;
+	/** 绑定的主协调持久会话 ID */
+	sessionId?: string | undefined;
 	/** 下一步由谁做什么 */
 	next: string;
 }
@@ -214,12 +228,21 @@ interface BatchMember {
  */
 export class Orchestrator {
 	private readonly lock = new SerialQueue();
-	private readonly analysisLane = new SerialQueue();
+	/** 分析与复盘线,按仓库路径隔离,避免某仓长分析阻塞其它仓库 */
+	private readonly analysisLanes = new Map<string, SerialQueue>();
+	/** 人类对话纠偏线,按 MR 键串行,避免同 MR 并发状态改写又不阻塞其它 MR */
+	private readonly chatLanes = new Map<string, SerialQueue>();
 	/** 上线线,键为仓库路径 */
 	private readonly releaseLanes = new Map<string, SerialQueue>();
 	/** spec 仓库的 git 操作不能并发,多条处理线共用这一条 */
 	private readonly specLane = new SerialQueue();
 	private readonly states = new Map<string, PanelState>();
+	/** 内存缓存每张 MR 绑定的主会话 ID,键同 keyOf */
+	private readonly mrSessions = new Map<string, string>();
+	/** 当前正在运行的主会话元信息(sessionId → stage/role),用于判断 steer 安全边界 */
+	private readonly activeTurns = new Map<string, { stage: string; role?: HumanActorRole }>();
+	/** 运行中 steer 插话后挂载的回传回调,待本轮结束后把最新结论同步回原渠道 */
+	private readonly steeredRelays = new Map<string, Array<(text: string) => Promise<void>>>();
 	/** 最近写过的上线单快照内容,键同 states;内容没变不重复写文件 */
 	private readonly archived = new Map<string, string>();
 	private readonly seenEvents: string[] = [];
@@ -251,9 +274,12 @@ export class Orchestrator {
 	 * @returns 各处理线的任务数
 	 */
 	status(): { analysis: number; release: number } {
+		let analysis = 0;
+		for (const lane of this.analysisLanes.values()) analysis += lane.size;
+		for (const lane of this.chatLanes.values()) analysis += lane.size;
 		let release = 0;
 		for (const lane of this.releaseLanes.values()) release += lane.size;
-		return { analysis: this.analysisLane.size, release };
+		return { analysis, release };
 	}
 
 	/**
@@ -263,10 +289,76 @@ export class Orchestrator {
 	 */
 	async idle(): Promise<void> {
 		for (;;) {
-			const lanes = [this.lock, this.analysisLane, this.specLane, ...this.releaseLanes.values()];
+			const lanes = [
+				this.lock,
+				this.specLane,
+				...this.analysisLanes.values(),
+				...this.chatLanes.values(),
+				...this.releaseLanes.values(),
+			];
 			if (!lanes.some((lane) => lane.size > 0)) return;
 			await Promise.all(lanes.map((lane) => lane.drained()));
 		}
+	}
+
+	/**
+	 * 优雅停机:停掉推迟定时器,等待在途主会话和子代理收尾并冲刷锁内状态写回
+	 *
+	 * @param graceMs 最长等待毫秒数,默认 25 秒
+	 */
+	async shutdown(graceMs = 25_000): Promise<void> {
+		for (const timer of this.releaseTimers.values()) clearTimeout(timer);
+		this.releaseTimers.clear();
+		await this.deps.runtime?.shutdown(graceMs);
+		await Promise.race([
+			Promise.allSettled([this.lock.drained(), this.specLane.drained()]),
+			new Promise<void>((resolve) => {
+				const t = setTimeout(resolve, 3_000);
+				t.unref?.();
+			}),
+		]);
+	}
+
+	/** 取得指定仓库的分析/复盘串行线 */
+	private analysisLaneOf(projectPath: string): SerialQueue {
+		let lane = this.analysisLanes.get(projectPath);
+		if (!lane) {
+			lane = new SerialQueue();
+			this.analysisLanes.set(projectPath, lane);
+		}
+		return lane;
+	}
+
+	/** 取得指定 MR 的对话纠偏串行线 */
+	private chatLaneOf(key: string): SerialQueue {
+		let lane = this.chatLanes.get(key);
+		if (!lane) {
+			lane = new SerialQueue();
+			this.chatLanes.set(key, lane);
+		}
+		return lane;
+	}
+
+	/** 记录去重键;已见过返回 true */
+	private markSeen(key: string): boolean {
+		if (!key) return false;
+		if (this.seenEvents.includes(key)) return true;
+		this.seenEvents.push(key);
+		if (this.seenEvents.length > 1000) this.seenEvents.shift();
+		return false;
+	}
+
+	/** 获取或生成一张 MR 绑定的主协调持久会话 ID */
+	private sessionIdFor(project: string, iid: number, state?: PanelState): string {
+		const key = this.keyOf(project, iid);
+		const existing = state?.sessionId ?? this.mrSessions.get(key);
+		if (existing) {
+			this.mrSessions.set(key, existing);
+			return existing;
+		}
+		const created = sessionIdOf(project, iid, "release", this.now());
+		this.mrSessions.set(key, created);
+		return created;
 	}
 
 	/**
@@ -413,6 +505,7 @@ export class Orchestrator {
 					}
 				: undefined,
 			evidence: state.evidence,
+			sessionId: state.sessionId,
 			next: nextStep(state, { author: mr.authorName, approvers, project, observeMinutes: config.observeMinutes }),
 		};
 	}
@@ -485,7 +578,7 @@ export class Orchestrator {
 	// ---------- 分析 ----------
 
 	/**
-	 * 排一次分析
+	 * 排一次分析(按仓库分线,不同仓库互不阻塞)
 	 *
 	 * @param recheck 审批人要求重新检查:即使已有一次未执行的分析在排队,也要带上这个标记
 	 */
@@ -494,7 +587,7 @@ export class Orchestrator {
 		if (recheck) this.recheckRequested.add(key);
 		if (this.pendingAnalysis.has(key)) return;
 		this.pendingAnalysis.add(key);
-		void this.analysisLane.push(async () => {
+		void this.analysisLaneOf(project.path).push(async () => {
 			this.pendingAnalysis.delete(key);
 			await this.analyze(project, iid);
 		});
@@ -520,13 +613,32 @@ export class Orchestrator {
 
 		const allJobs = await this.availableJobs(project);
 		const paths = await this.changedPaths(ref, iid);
+		const existing = this.latestState(project.path, mr);
+		const hadSession = Boolean(existing?.sessionId ?? this.mrSessions.get(this.keyOf(project.path, iid)));
+		const targetSessionId = this.sessionIdFor(project.path, iid, existing);
 		let report: AnalysisReport | undefined;
-		const reported = await this.runAgentStage("analyze", project, mr, { all: allJobs, selected: [] }, paths, [], {
-			reportAnalysis: async (value) => {
-				report = value;
-				return "已记录分析结果";
+		const stageResult = await this.runAgentStage(
+			"analyze",
+			project,
+			mr,
+			{ all: allJobs, selected: [] },
+			paths,
+			[],
+			{
+				reportAnalysis: async (value) => {
+					report = value;
+					return "已记录分析结果";
+				},
 			},
-		});
+			[],
+			{
+				sessionId: targetSessionId,
+				continuingSession: hadSession,
+				previousAnalyzedSha: existing?.analyzedSha && existing.analyzedSha !== mr.sha ? existing.analyzedSha : undefined,
+			},
+		);
+		const reported = stageResult.evidence;
+		const sessionId = stageResult.sessionId ?? targetSessionId;
 
 		const reasons: Record<string, string> = {};
 		const selected: string[] = [];
@@ -560,6 +672,7 @@ export class Orchestrator {
 				v: 1,
 				status: blocked ? "blocked" : "pending_confirm",
 				...(blocked && evidence ? { evidence } : {}),
+				sessionId,
 				analyzedSha: mr.sha,
 				jobs: { all: allJobs, selected },
 				analysis: {
@@ -753,32 +866,46 @@ export class Orchestrator {
 
 		let outcome = false;
 		const paths = await this.changedPaths(ref, mr.iid);
-		await this.runAgentStage("pre-merge", project, mr, state.jobs, paths, analysisFacts(mr.iid, state), {
-			merge: async () => {
-				const message = await this.guardedMerge(project, mr.iid);
-				outcome = true;
-				return message;
+		const hadSession = Boolean(state.sessionId ?? this.mrSessions.get(this.keyOf(project.path, mr.iid)));
+		await this.runAgentStage(
+			"pre-merge",
+			project,
+			mr,
+			state.jobs,
+			paths,
+			analysisFacts(mr.iid, state),
+			{
+				merge: async () => {
+					const message = await this.guardedMerge(project, mr.iid);
+					outcome = true;
+					return message;
+				},
+				defer: async (minutes, reason) => {
+					outcome = true;
+					return this.defer(project, [mr.iid], minutes, reason);
+				},
+				deferUntil: async (input) => {
+					const message = await this.deferUntil(project, [mr.iid], input.at, input.reason);
+					outcome = true;
+					return message;
+				},
+				waitUntil: async (input) => {
+					const message = await this.waitUntil(project, [mr.iid], input);
+					outcome = true;
+					return message;
+				},
+				block: async (reason) => {
+					outcome = true;
+					await this.block(project, mr, reason);
+					return "已拦截";
+				},
 			},
-			defer: async (minutes, reason) => {
-				outcome = true;
-				return this.defer(project, [mr.iid], minutes, reason);
+			[],
+			{
+				sessionId: this.sessionIdFor(project.path, mr.iid, state),
+				continuingSession: hadSession,
 			},
-			deferUntil: async (input) => {
-				const message = await this.deferUntil(project, [mr.iid], input.at, input.reason);
-				outcome = true;
-				return message;
-			},
-			waitUntil: async (input) => {
-				const message = await this.waitUntil(project, [mr.iid], input);
-				outcome = true;
-				return message;
-			},
-			block: async (reason) => {
-				outcome = true;
-				await this.block(project, mr, reason);
-				return "已拦截";
-			},
-		});
+		);
 		if (!outcome && (await this.load(project, mr.iid)).state?.status === "queued") {
 			await this.fail(project, [mr.iid], "agent 未给出合并结论,请审批人人工处理");
 		}
@@ -1492,6 +1619,11 @@ export class Orchestrator {
 		}
 		const previous = this.latestState(project.path, mr);
 		next = this.stamp(previous, next);
+		const boundSessionId = next.sessionId ?? previous?.sessionId ?? this.mrSessions.get(this.keyOf(project.path, mr.iid));
+		if (boundSessionId) {
+			next = { ...next, sessionId: boundSessionId };
+			this.mrSessions.set(this.keyOf(project.path, mr.iid), boundSessionId);
+		}
 		const panel = renderPanel(
 			next,
 			{ authorName: mr.authorName, executeEnabled: config.features.execute },
@@ -1753,12 +1885,572 @@ export class Orchestrator {
 		);
 	}
 
+	// ---------- 人类对话纠偏(GitLab 评论 + 钉钉 @上线助手) ----------
+
+	/**
+	 * 接收 GitLab MR 评论 Webhook(Note Hook)
+	 *
+	 * 只响应显式唤醒(`/ra`、`/release-agent`、`@上线助手`、`@release-agent` 或 `@<botUsername>`),
+	 * 忽略系统评论与机器人自身回复;按真实 GitLab user.id 分级授权。
+	 *
+	 * @param payload Webhook 请求体
+	 * @param uuid X-Gitlab-Event-UUID
+	 * @returns 处理完成的 Promise(测试用;服务里不等待)
+	 */
+	async onNoteEvent(payload: unknown, uuid: string): Promise<void> {
+		const event = parseNoteEvent(payload);
+		if (!event) return;
+		const config = this.deps.config();
+		const project = this.projectOf(config, event.project, event.targetBranch);
+		if (!project || event.actorId === config.gitlab.botUserId) return;
+		const question = extractCommandMention(event.body, config.gitlab.botUsername);
+		if (question === undefined) return;
+		if (this.markSeen(`note-${event.noteId}`) || (uuid && this.markSeen(uuid))) return;
+
+		const mr = await this.deps.gitlab.getMergeRequest(project.path, event.iid);
+		const actorRole = this.resolveActorRole(config, event.actorId, mr.authorId);
+		const replyFn = (body: string) => this.deps.gitlab.createMergeRequestNote(project.path, mr.iid, body);
+		if (!actorRole) {
+			await replyFn("你不在上线助手的成员名单里,无法发起对话纠偏。").catch((error: unknown) =>
+				console.warn("[release-agent] 回复 MR 评论失败:", error instanceof Error ? error.message : error),
+			);
+			return;
+		}
+		const actorName = config.members[String(event.actorId)]?.name ?? mr.authorName;
+		if (!question) {
+			await replyFn(
+				"请在 `/ra` 或 `@上线助手` 后附上你的问题或说明,例如:「`/ra` 为什么被拦截?」或「`/ra` 生产 DDL 已执行,请重新核实」。",
+			).catch((error: unknown) =>
+				console.warn("[release-agent] 回复 MR 评论失败:", error instanceof Error ? error.message : error),
+			);
+			return;
+		}
+		await this.handleHumanTurn({
+			channel: "gitlab_note",
+			project,
+			mr,
+			actorId: event.actorId,
+			actorName,
+			actorRole,
+			message: question,
+			replyFn,
+		});
+	}
+
+	/**
+	 * 接收钉钉群 `@上线助手` 机器人消息(复用同一条 Stream 长连接)
+	 *
+	 * 仅接受配置群(或成员私聊)的消息,发送者身份只信任钉钉 Stream 给出的 senderStaffId 并经 config.members 反查;
+	 * 按文本里的 MR 引用定位目标 MR,未写编号且当前恰好只有一个活跃上线单时自动命中。
+	 *
+	 * @param message 钉钉机器人消息
+	 */
+	async onBotMessage(message: BotMessage): Promise<void> {
+		if (this.markSeen(`bot-${message.messageId}`)) return;
+		const config = this.deps.config();
+		const app = config.dingtalkApp;
+		// 群聊只响应配置的上线的群,避免机器人被拉到无关群后暴露上线单信息
+		if (message.conversationType === "2" && app && message.conversationId !== app.openConversationId) return;
+
+		const tell = async (text: string) => {
+			try {
+				await this.deps.notifier.send({
+					title: "上线助手",
+					text: `@${message.senderStaffId} ${text}`,
+					atUserIds: [message.senderStaffId],
+				});
+			} catch (error) {
+				console.warn("[release-agent] 钉钉对话回复发送失败:", error instanceof Error ? error.message : error);
+			}
+		};
+
+		const entry = Object.entries(config.members).find(([, member]) => member.dingtalkUserId === message.senderStaffId);
+		if (!entry) {
+			await tell("你不在上线助手的成员名单里,无法与上线助手对话。");
+			return;
+		}
+		const actorId = Number(entry[0]);
+		const actorName = entry[1].name;
+		// 清理可能残留的唤醒词前缀
+		const cleaned = extractCommandMention(message.text, config.gitlab.botUsername) ?? message.text.trim();
+		if (!cleaned) {
+			await tell("请直接说明你的问题或指令,可带 MR 编号(如 `sprite!12 为什么被拦截?`);当前只有一张活跃单时可省略编号。");
+			return;
+		}
+
+		const target = await this.resolveDingtalkTarget(config, cleaned);
+		if (target.kind === "prompt") {
+			await tell(target.message);
+			return;
+		}
+		const { project, mr } = target;
+		const actorRole = this.resolveActorRole(config, actorId, mr.authorId);
+		if (!actorRole) {
+			await tell("你没有访问该上线单的权限。");
+			return;
+		}
+		const shortRepo = project.path.split("/").at(-1) ?? project.path;
+		await this.handleHumanTurn({
+			channel: "dingtalk_bot",
+			project,
+			mr,
+			actorId,
+			actorName,
+			actorRole,
+			message: cleaned,
+			replyFn: (replyText) => tell(`[${shortRepo}!${mr.iid}] ${replyText}`),
+		});
+	}
+
+	/** 根据经核验的 GitLab 用户 ID 确定对话角色 */
+	private resolveActorRole(config: ReleaseConfig, actorId: number, authorId: number): HumanActorRole | undefined {
+		if (config.approvers.includes(actorId)) return "approver";
+		if (actorId === authorId) return "author";
+		if (config.confirmers.includes(actorId)) return "confirmer";
+		if (config.members[String(actorId)]) return "member";
+		return undefined;
+	}
+
+	/** 解析钉钉群消息指向的目标 MR:支持显式引用或唯一活跃单自动命中 */
+	private async resolveDingtalkTarget(
+		config: ReleaseConfig,
+		text: string,
+	): Promise<{ kind: "hit"; project: ProjectConfig; mr: MergeRequest } | { kind: "prompt"; message: string }> {
+		const ref = parseMrReference(text);
+		if (ref) {
+			const matchedProjects = ref.repoHint
+				? config.projects.filter((project) => matchesRepoHint(project.path, ref.repoHint as string))
+				: config.projects;
+			if (matchedProjects.length === 0) {
+				return { kind: "prompt", message: `未找到仓库 ${ref.repoHint},请确认仓库名后重试。` };
+			}
+			const hits: Array<{ project: ProjectConfig; mr: MergeRequest }> = [];
+			for (const project of matchedProjects) {
+				try {
+					const mr = await this.deps.gitlab.getMergeRequest(project.path, ref.iid);
+					if (mr.targetBranch === project.targetBranch) hits.push({ project, mr });
+				} catch {
+					// 该仓库没有此 iid 时继续查其它仓库
+				}
+			}
+			if (hits.length === 1 && hits[0]) return { kind: "hit", project: hits[0].project, mr: hits[0].mr };
+			if (hits.length > 1) {
+				const list = hits.map(({ project, mr }) => `\`${project.path.split("/").at(-1)}!${mr.iid}\``).join("、");
+				return { kind: "prompt", message: `多个仓库都存在 !${ref.iid}(${list}),请带上仓库短名重试。` };
+			}
+			return {
+				kind: "prompt",
+				message: `未找到 !${ref.iid} 对应的上线 MR,请确认编号和目标分支(如 \`${config.projects[0]?.path.split("/").at(-1)}!${ref.iid}\`)。`,
+			};
+		}
+
+		// 未写 MR 号:扫描所有仓库的当前活跃上线单,恰好唯一时自动命中
+		const active: Array<{ project: ProjectConfig; mr: MergeRequest; state: PanelState }> = [];
+		for (const project of config.projects) {
+			try {
+				const open = await this.deps.gitlab.listMergeRequests(project.path, {
+					state: "opened",
+					targetBranch: project.targetBranch,
+				});
+				const merged = await this.deps.gitlab.listMergeRequests(project.path, {
+					state: "merged",
+					targetBranch: project.targetBranch,
+					labels: config.labels.in_progress,
+				});
+				for (const mr of [...open, ...merged]) {
+					const state = this.latestState(project.path, mr);
+					if (state && !["done", "rejected"].includes(state.status)) active.push({ project, mr, state });
+				}
+			} catch (error) {
+				console.warn(`[release-agent] 扫描 ${project.path} 活跃单失败:`, error instanceof Error ? error.message : error);
+			}
+		}
+		if (active.length === 1 && active[0]) {
+			return { kind: "hit", project: active[0].project, mr: active[0].mr };
+		}
+		if (active.length === 0) {
+			return {
+				kind: "prompt",
+				message: "当前没有进行中的上线单;如需追查指定 MR,请带上编号(例如 `sprite!12 为什么失败`)。",
+			};
+		}
+		const lines = active
+			.slice(0, 6)
+			.map(({ project, mr, state }) => `- \`${project.path.split("/").at(-1)}!${mr.iid}\` ${mr.title}(${state.status})`);
+		return {
+			kind: "prompt",
+			message: `当前有 ${active.length} 张活跃上线单,请带上 MR 编号:\n${lines.join("\n")}`,
+		};
+	}
+
+	/**
+	 * 统一处理经身份核验的人类对话轮次:运行中满足安全边界则 steer 插话,否则排队唤醒同一主会话
+	 */
+	private async handleHumanTurn(input: {
+		channel: HumanChannel;
+		project: ProjectConfig;
+		mr: MergeRequest;
+		actorId: number;
+		actorName: string;
+		actorRole: HumanActorRole;
+		message: string;
+		replyFn: (text: string) => Promise<void>;
+	}): Promise<void> {
+		const { channel, project, mr, actorName, actorRole, message, replyFn } = input;
+		const key = this.keyOf(project.path, mr.iid);
+		const currentState = this.latestState(project.path, mr);
+		const sessionId = this.sessionIdFor(project.path, mr.iid, currentState);
+
+		// 若主会话正在运行且处于安全可插话阶段(绝不向 pre-merge/pre-deploy 或高权限对话插话),直接 steer
+		const active = this.activeTurns.get(sessionId);
+		if (active && this.deps.runtime?.isActive(sessionId) && canSteerActiveTurn(active, actorRole)) {
+			const steerText = [
+				`[运行中插话 · 来源:${channel === "gitlab_note" ? "GitLab MR 评论" : "钉钉群"} · 发言人:${actorName}(${actorRole})]`,
+				message,
+				"请结合这条补充继续当前分析或核查;若当前轮次没有回复工具,请在最终结论里一并回应。",
+			].join("\n");
+			if (await this.deps.runtime.steer(sessionId, steerText)) {
+				await replyFn("已转达给正在运行的上线助手,将在当前步骤完成后响应。").catch((error: unknown) =>
+					console.warn("[release-agent] 发送插话回执失败:", error instanceof Error ? error.message : error),
+				);
+				const relays = this.steeredRelays.get(sessionId) ?? [];
+				relays.push(replyFn);
+				this.steeredRelays.set(sessionId, relays);
+				return;
+			}
+		}
+
+		await this.chatLaneOf(key).push(async () => {
+			const loaded = await this.load(project, mr.iid);
+			const freshMr = loaded.mr;
+			const state = loaded.state;
+			const targetSessionId = this.sessionIdFor(project.path, freshMr.iid, state);
+			const ref = this.repoRef(project);
+			await prepareRepo(this.deps.sandbox, ref, freshMr.state === "opened" ? freshMr.iid : undefined).catch(
+				(error: unknown) =>
+					console.warn("[release-agent] 对话前同步仓库失败:", error instanceof Error ? error.message : error),
+			);
+			const allJobs = state?.jobs.all.length ? state.jobs.all : await this.availableJobs(project);
+			const paths = await this.changedPaths(ref, freshMr.iid, state?.mergeCommitSha);
+
+			let replied = false;
+			const handlers: StageHandlers = {
+				reply: async (text) => {
+					await replyFn(text);
+					replied = true;
+					return "已发送回复";
+				},
+			};
+
+			// 作者/白名单/审批人:未合并的打开 MR 可补充分析或触发重查(非审批人不能解除同一提交的已拦截状态)
+			if (
+				(actorRole === "author" || actorRole === "confirmer" || actorRole === "approver") &&
+				freshMr.state === "opened" &&
+				!state?.mergeCommitSha
+			) {
+				handlers.reportAnalysis = async (value) =>
+					this.applyChatAnalysis(project, freshMr, allJobs, targetSessionId, actorRole, actorName, value);
+				handlers.recheck = async (reason) => {
+					const latest = (await this.load(project, freshMr.iid)).state;
+					if (
+						latest &&
+						(latest.status === "blocked" || latest.status === "rejected") &&
+						latest.analyzedSha === freshMr.sha &&
+						actorRole !== "approver"
+					) {
+						throw new Error(
+							`当前提交处于${latest.status === "blocked" ? "已拦截" : "已驳回"}状态,只有推新提交或由审批人操作才能重新检查或解除`,
+						);
+					}
+					this.enqueueAnalysis(project, freshMr.iid, actorRole === "approver");
+					return `已安排重新分析(${reason})`;
+				};
+			}
+
+			// 审批人专属纠偏能力:豁免非硬拦截、提前恢复推迟、推迟/等待与更新 spec(绝不开放 merge / playJobs)
+			if (actorRole === "approver") {
+				if (state?.status === "blocked" && !state.mergeCommitSha) {
+					handlers.clearBlock = async (reason) => this.guardedClearBlock(project, freshMr.iid, actorName, reason);
+				}
+				if (state?.status === "deferred" && state.approved) {
+					handlers.resume = async (reason) => this.manualResume(project, freshMr.iid, actorName, reason);
+				}
+				if (state && ["queued", "deploying", "deferred"].includes(state.status) && state.approved) {
+					const group = state.mergeCommitSha && state.batch ? state.batch.members : [freshMr.iid];
+					handlers.defer = (minutes, reason) => this.defer(project, group, minutes, reason);
+					handlers.deferUntil = (params) => this.deferUntil(project, group, params.at, params.reason);
+					handlers.waitUntil = (params) => this.waitUntil(project, group, params);
+				}
+				handlers.updateSpec = async (specInput) => {
+					const commit = await this.specLane.push(() => this.deps.specs.commitSpec(specInput));
+					const config = this.deps.config();
+					const approvers = config.approvers
+						.map((id) => config.members[String(id)]?.dingtalkUserId)
+						.filter((id): id is string => !!id);
+					await this.deps.notifier
+						.send(
+							buildMessage(
+								"spec",
+								{
+									project: project.path,
+									iid: freshMr.iid,
+									title: freshMr.title,
+									webUrl: freshMr.webUrl,
+									authorName: freshMr.authorName,
+								},
+								[`${specInput.path}:${specInput.reason}`, `提交 ${commit.slice(0, 8)}`],
+								approvers,
+							),
+						)
+						.catch((error: unknown) =>
+							console.warn("[release-agent] spec 通知发送失败:", error instanceof Error ? error.message : error),
+						);
+					return `已提交 ${commit}`;
+				};
+			}
+
+			let index = "";
+			let specs: Spec[] = [];
+			try {
+				const specLoaded = await this.specLane.push(async () => {
+					await this.deps.specs.sync();
+					return this.deps.specs.load();
+				});
+				index = specLoaded.index;
+				specs = routeSpecs(specLoaded.specs, {
+					stage: "analyze",
+					project: project.path,
+					paths,
+					jobs: state?.jobs.selected.length ? state.jobs.selected : allJobs,
+					text: `${freshMr.title}\n${message}`,
+				});
+			} catch (error) {
+				console.warn("[release-agent] 对话读取 spec 失败:", error instanceof Error ? error.message : error);
+			}
+
+			const allowedToolNames = createReleaseTools(handlers).map((item) => item.name);
+			const facts = [
+				...(state ? analysisFacts(freshMr.iid, state) : ["尚未完成首次分析"]),
+				...(state?.result ? [`最近结果:${state.result}`] : []),
+			];
+			const prompt = buildHumanTurnPrompt({
+				channel,
+				actorName,
+				actorRole,
+				message,
+				project: project.path,
+				mr: {
+					iid: freshMr.iid,
+					title: freshMr.title,
+					authorName: freshMr.authorName,
+					webUrl: freshMr.webUrl,
+					sha: freshMr.sha,
+					state: freshMr.state,
+				},
+				status: state?.status ?? "未分析",
+				analyzedSha: state?.analyzedSha,
+				jobs: state?.jobs ?? { all: allJobs, selected: [] },
+				repoDir: repoDir(ref),
+				targetBranch: project.targetBranch,
+				testBranch: project.testBranch,
+				facts,
+				specIndex: index,
+				specs,
+				allowedTools: allowedToolNames,
+			});
+
+			const runOutcome = await this.executeStageRun({
+				stage: "chat",
+				project,
+				mr: freshMr,
+				prompt,
+				handlers,
+				sessionId: targetSessionId,
+				trigger: channel,
+				actor: actorName,
+				role: actorRole,
+			});
+
+			// 模型未显式调 release_reply 时,自动把最终答复发回原渠道,避免已读不回
+			if (!replied) {
+				const fallback = runOutcome.text?.trim() || "已完成核查,当前状态见 MR 上线面板。";
+				await replyFn(fallback).catch((error: unknown) =>
+					console.warn("[release-agent] 兜底回复发送失败:", error instanceof Error ? error.message : error),
+				);
+			}
+		});
+	}
+
+	/** 对话轮次调用 release_report_analysis 时写回面板;严格守住非审批人不可在同一提交上解除拦截 */
+	private async applyChatAnalysis(
+		project: ProjectConfig,
+		mr: MergeRequest,
+		allJobs: string[],
+		sessionId: string,
+		actorRole: HumanActorRole,
+		actorName: string,
+		report: AnalysisReport,
+	): Promise<string> {
+		const ref = this.repoRef(project);
+		const testMerges = await findTestMerges(this.deps.sandbox, ref, mr.sha);
+		const hardChecks: CheckItem[] = [
+			testMerges.length > 0
+				? { level: "block", text: `源分支合入过 ${project.testBranch} 分支:${testMerges.join(";")}` }
+				: { level: "ok", text: `未合入 ${project.testBranch} 分支` },
+			...mergeabilityChecks(mr),
+		];
+		const reasons: Record<string, string> = {};
+		const selected: string[] = [];
+		for (const job of report.jobs) {
+			if (!allJobs.includes(job.name)) continue;
+			reasons[job.name] = job.reason;
+			if (job.recommended) selected.push(job.name);
+		}
+		const checks = [...hardChecks, ...report.checks];
+		const now = this.now().toISOString();
+
+		return this.lock.push(async () => {
+			const fresh = await this.deps.gitlab.getMergeRequest(project.path, mr.iid);
+			if (fresh.state !== "opened" || fresh.sha !== mr.sha) {
+				throw new Error("MR 状态或提交已变化,本次分析结果未写入");
+			}
+			const previous = this.latestState(project.path, fresh);
+			// 代码守卫:同一提交处于已拦截状态时,作者/白名单不能借重新上报绕过拦截
+			if (previous?.status === "blocked" && previous.analyzedSha === fresh.sha && actorRole !== "approver") {
+				const existingBlocks = previous.analysis.checks.filter((check) => check.level === "block");
+				const mergedChecks = checks.some((check) => check.level === "block") ? checks : [...existingBlocks, ...checks];
+				await this.persist(project, fresh, {
+					...previous,
+					sessionId,
+					analysis: {
+						summary: report.summary,
+						reasons: Object.keys(reasons).length > 0 ? reasons : previous.analysis.reasons,
+						checks: mergedChecks,
+						risks: report.risks,
+						postActions: report.postActions,
+					},
+					result: resultLine(now, "⛔", `${actorName}补充说明已记录;当前仍处于已拦截状态,需推新提交或由审批人豁免`),
+					sequence: previous.sequence + 1,
+				});
+				return "已更新分析说明;当前仍为已拦截状态,非审批人无法在同一提交上解除拦截,请推新提交或请审批人豁免";
+			}
+
+			const blocked = checks.some((check) => check.level === "block");
+			const nextState: PanelState = {
+				v: 1,
+				status: blocked ? "blocked" : "pending_confirm",
+				sessionId,
+				analyzedSha: fresh.sha,
+				jobs: { all: allJobs, selected: selected.length > 0 ? selected : (previous?.jobs.selected ?? []) },
+				analysis: {
+					summary: report.summary,
+					reasons,
+					checks,
+					risks: report.risks,
+					postActions: report.postActions,
+				},
+				notified: [],
+				result: resultLine(
+					now,
+					blocked ? "⛔" : "🔍",
+					blocked ? `${actorName}复查后仍存在拦截项` : `${actorName}复查完成,请确认上线`,
+				),
+				sequence: (previous?.sequence ?? 0) + 1,
+			};
+			await this.persist(project, fresh, nextState, blocked ? "blocked" : "confirm");
+			return blocked ? "已更新分析(仍有拦截项)" : "已更新分析,状态已进入待确认";
+		});
+	}
+
+	/**
+	 * 审批人受守卫豁免非硬规则拦截
+	 *
+	 * 硬守卫:MR 必须打开、非草稿、HEAD 未变、未合入 test 分支、无合并冲突;
+	 * 任一硬规则失败直接抛错拒绝。通过后仅放行到待确认/待审批,不直接批准或合并。
+	 */
+	private async guardedClearBlock(
+		project: ProjectConfig,
+		iid: number,
+		actorName: string,
+		reason: string,
+	): Promise<string> {
+		const ref = this.repoRef(project);
+		await prepareRepo(this.deps.sandbox, ref, iid);
+		return this.lock.push(async () => {
+			const mr = await this.deps.gitlab.getMergeRequest(project.path, iid);
+			const state = this.latestState(project.path, mr);
+			if (!state || state.status !== "blocked") throw new Error("当前不是已拦截状态,无需豁免");
+			if (state.mergeCommitSha) throw new Error("MR 已合并,不能使用合并前豁免");
+			if (mr.state !== "opened") throw new Error(`MR 当前状态为 ${mr.state},不能豁免`);
+			if (mr.draft) throw new Error("MR 是草稿状态(硬规则),不能豁免");
+			if (mr.sha !== state.analyzedSha) {
+				throw new Error("源分支 HEAD 已变化(硬规则),请等待新提交重新分析");
+			}
+			const testMerges = await findTestMerges(this.deps.sandbox, ref, mr.sha);
+			const hardBlocks = [
+				...(testMerges.length > 0 ? [`源分支合入过 ${project.testBranch} 分支:${testMerges.join(";")}`] : []),
+				...mergeabilityChecks(mr)
+					.filter((check) => check.level === "block")
+					.map((check) => check.text),
+			];
+			if (hardBlocks.length > 0) {
+				throw new Error(`存在不可豁免的硬规则拦截(${hardBlocks.join(";")}),必须修复后推新提交`);
+			}
+
+			const now = this.now().toISOString();
+			const checks: CheckItem[] = state.analysis.checks.map((check) =>
+				check.level === "block" ? { level: "warn", text: `${check.text} [审批人 ${actorName} 已豁免:${reason}]` } : check,
+			);
+			const keepConfirmed = Boolean(state.confirmed && state.confirmed.sha === mr.sha && state.jobs.selected.length > 0);
+			const targetStatus: ReleaseStatus = keepConfirmed ? "pending_approval" : "pending_confirm";
+			const notifyKey: NotifyKey = keepConfirmed ? "approval" : "confirm";
+			const next: PanelState = {
+				...state,
+				status: targetStatus,
+				evidence: undefined,
+				analysis: { ...state.analysis, checks },
+				notified: state.notified.filter((key) => key !== notifyKey),
+				result: resultLine(
+					now,
+					"✅",
+					`审批人 ${actorName} 已豁免非硬拦截(${reason}),${keepConfirmed ? "等待审批" : "请作者确认"}`,
+				),
+				sequence: state.sequence + 1,
+			};
+			await this.persist(project, mr, next, notifyKey);
+			return `已豁免非硬拦截,状态已流转到${keepConfirmed ? "待审批" : "待确认"}(真实合并仍需走审批签字)`;
+		});
+	}
+
+	/** 审批人手动提前恢复推迟/等待中的上线单 */
+	private async manualResume(project: ProjectConfig, iid: number, actorName: string, reason: string): Promise<string> {
+		const loaded = await this.load(project, iid);
+		const state = loaded.state;
+		if (!state || state.status !== "deferred" || !state.approved) {
+			throw new Error("当前不在已批准的推迟/等待状态,无法恢复");
+		}
+		const group = state.mergeCommitSha && state.batch ? state.batch.members : [iid];
+		for (const member of group) this.nextWaitCheck.delete(this.keyOf(project.path, member));
+		const now = this.now().toISOString();
+		await this.updateBatch(project, group, (current) => ({
+			...current,
+			status: current.mergeCommitSha ? "deploying" : "queued",
+			deferUntil: undefined,
+			wait: undefined,
+			notified: current.notified.filter((key) => key !== "deferred"),
+			result: resultLine(now, "▶️", `审批人 ${actorName} 提前恢复上线:${reason}`),
+		}));
+		this.enqueueRelease(project);
+		return `已恢复上线(${group.map((id) => `!${id}`).join("、")}),已重新排入上线队列`;
+	}
+
 	// ---------- 复盘 ----------
 
 	private enqueueRetro(context: RetroContext): void {
-		void this.analysisLane.push(async () => {
+		void this.analysisLaneOf(context.project.path).push(async () => {
 			const mr = await this.deps.gitlab.getMergeRequest(context.project.path, context.iid);
 			const state = this.latestState(context.project.path, mr);
+			const hadSession = Boolean(state?.sessionId ?? this.mrSessions.get(this.keyOf(context.project.path, mr.iid)));
 			await this.runAgentStage(
 				"retro",
 				context.project,
@@ -1788,6 +2480,11 @@ export class Orchestrator {
 						return `已提交 ${commit}`;
 					},
 				},
+				[],
+				{
+					sessionId: this.sessionIdFor(context.project.path, mr.iid, state),
+					continuingSession: hadSession,
+				},
 			);
 		});
 	}
@@ -1804,11 +2501,12 @@ export class Orchestrator {
 		paths: string[],
 		facts: string[],
 		handlers: StageHandlers,
-	): Promise<{ sessionId: string; toolCallId: string } | undefined> {
+	): Promise<{ evidence?: { sessionId: string; toolCallId: string }; sessionId?: string; text?: string }> {
 		const lead = batch.at(-1) as BatchMember;
 		const others = batch.slice(0, -1).map(({ mr }) => mr);
 		const batchFacts =
 			others.length > 0 ? [`本批 MR(按合并顺序):${batch.map(({ mr }) => `!${mr.iid} ${mr.title}`).join(";")}`] : [];
+		const hadSession = Boolean(lead.state.sessionId ?? this.mrSessions.get(this.keyOf(project.path, lead.mr.iid)));
 		return this.runAgentStage(
 			stage,
 			project,
@@ -1818,6 +2516,11 @@ export class Orchestrator {
 			[...batchFacts, ...batch.flatMap(({ mr, state }) => analysisFacts(mr.iid, state)), ...facts],
 			handlers,
 			others,
+			{
+				sessionId: this.sessionIdFor(project.path, lead.mr.iid, lead.state),
+				continuingSession: hadSession,
+				batchIids: batch.length > 1 ? batch.map(({ mr }) => mr.iid) : undefined,
+			},
 		);
 	}
 
@@ -1830,7 +2533,13 @@ export class Orchestrator {
 		facts: string[],
 		handlers: StageHandlers,
 		others: MergeRequest[] = [],
-	): Promise<{ sessionId: string; toolCallId: string } | undefined> {
+		options: {
+			sessionId?: string;
+			continuingSession?: boolean;
+			previousAnalyzedSha?: string;
+			batchIids?: number[];
+		} = {},
+	): Promise<{ evidence?: { sessionId: string; toolCallId: string }; sessionId?: string; text?: string }> {
 		const config = this.deps.config();
 		let index = "";
 		let specs: Spec[] = [];
@@ -1858,8 +2567,6 @@ export class Orchestrator {
 			webUrl: item.webUrl,
 			description: extractPanel(item.description).rest,
 		});
-		// 最后一次可能改状态的工具调用;编排层在会话结束后才写回状态时(分析)用它作依据
-		let evidence: { sessionId: string; toolCallId: string } | undefined;
 		const prompt = buildStagePrompt({
 			stage,
 			project: project.path,
@@ -1873,41 +2580,134 @@ export class Orchestrator {
 			specIndex: index,
 			specs,
 			observeMinutes: config.observeMinutes,
+			continuingSession: options.continuingSession,
+			previousAnalyzedSha: options.previousAnalyzedSha,
 		});
-		try {
-			const ack = this.deps.ack;
-			let sessionId: string | undefined;
-			const tools = createReleaseTools({
-				...handlers,
-				ackGet: ack && config.ack ? (query) => ack.get(query) : undefined,
-			}).map(
-				(item): AgentTool =>
-					EVIDENCE_TOOLS.has(item.name)
-						? {
-								...item,
-								execute: (toolCallId, ...rest) => {
-									if (!sessionId) return item.execute(toolCallId, ...rest);
-									const current = { sessionId, toolCallId };
-									evidence = current;
-									return evidenceContext.run(current, () => item.execute(toolCallId, ...rest));
-								},
-							}
-						: item,
-			);
-			await this.deps.runStage({
-				prompt,
-				tools,
-				timeoutMs: this.timings.stageTimeoutMs,
-				session: { project: project.path, iid: mr.iid, stage },
-				onBegin: (id) => {
-					sessionId = id;
-				},
-			});
-		} catch (error) {
-			// 会话异常按"agent 未给出结论"处理,由调用方决定后续状态
-			console.error(`[release-agent] ${stage} 阶段会话失败:`, error instanceof Error ? error.message : error);
+		return this.executeStageRun({
+			stage,
+			project,
+			mr,
+			prompt,
+			handlers,
+			sessionId: options.sessionId,
+			batchIids: options.batchIids,
+			trigger: "stage",
+		});
+	}
+
+	/**
+	 * 统一执行主协调单轮会话:装配工具、绑定证据上下文、无副作用瞬态异常自动重试 1 次并回传插话结果
+	 */
+	private async executeStageRun(input: {
+		stage: string;
+		project: ProjectConfig;
+		mr: MergeRequest;
+		prompt: string;
+		handlers: StageHandlers;
+		sessionId?: string;
+		batchIids?: number[];
+		trigger: "stage" | HumanChannel;
+		actor?: string;
+		role?: HumanActorRole;
+	}): Promise<{ evidence?: { sessionId: string; toolCallId: string }; sessionId?: string; text?: string }> {
+		const config = this.deps.config();
+		const ack = this.deps.ack;
+		const ackGet =
+			ack && config.ack ? (query: { namespace: string; resource: string; name?: string }) => ack.get(query) : undefined;
+		let evidence: { sessionId: string; toolCallId: string } | undefined;
+		let activeSessionId: string | undefined;
+		let mutated = false;
+		let finalText: string | undefined;
+
+		// 包装全部写/外呼处理函数以记录副作用:已发生副作用时绝不自动重试
+		const trackedHandlers: StageHandlers = {};
+		for (const [name, fn] of Object.entries(input.handlers) as Array<[keyof StageHandlers, unknown]>) {
+			if (typeof fn !== "function") continue;
+			if (name === "ackGet") {
+				trackedHandlers.ackGet = fn as StageHandlers["ackGet"];
+				continue;
+			}
+			(trackedHandlers as Record<string, unknown>)[name] = (...args: unknown[]) => {
+				mutated = true;
+				return (fn as (...params: unknown[]) => Promise<string>)(...args);
+			};
 		}
-		return evidence;
+		if (ackGet) trackedHandlers.ackGet = ackGet;
+
+		const tools = createReleaseTools(trackedHandlers).map(
+			(item): AgentTool =>
+				EVIDENCE_TOOLS.has(item.name)
+					? {
+							...item,
+							execute: (toolCallId, ...rest) => {
+								if (!activeSessionId) return item.execute(toolCallId, ...rest);
+								const current = { sessionId: activeSessionId, toolCallId };
+								evidence = current;
+								return evidenceContext.run(current, () => item.execute(toolCallId, ...rest));
+							},
+						}
+					: item,
+		);
+
+		const trackId = input.sessionId;
+		if (trackId) this.activeTurns.set(trackId, { stage: input.stage, role: input.role });
+		try {
+			for (let attempt = 0; attempt < 2; attempt++) {
+				try {
+					const runResult = (await this.deps.runStage({
+						prompt: input.prompt,
+						tools,
+						timeoutMs: this.timings.stageTimeoutMs,
+						ackGet,
+						session: {
+							project: input.project.path,
+							iid: input.mr.iid,
+							stage: input.stage,
+							...(input.sessionId ? { sessionId: input.sessionId, sessionStage: "release" } : {}),
+							trigger: input.trigger,
+							...(input.actor ? { actor: input.actor } : {}),
+							...(input.role ? { role: input.role } : {}),
+							...(input.batchIids ? { batchIids: input.batchIids } : {}),
+						},
+						onBegin: (id) => {
+							activeSessionId = id;
+						},
+					})) as StageRunResult | undefined;
+					if (runResult && typeof runResult === "object") {
+						activeSessionId ??= runResult.sessionId;
+						finalText = runResult.text;
+					}
+					break;
+				} catch (error) {
+					if (attempt === 0 && !mutated && isTransientStageError(error)) {
+						console.warn(
+							`[release-agent] ${input.stage} 阶段遇瞬态异常且无副作用,退避后重试一次:`,
+							error instanceof Error ? error.message : error,
+						);
+						if (this.timings.stageRetryDelayMs > 0) await this.sleep(this.timings.stageRetryDelayMs);
+						continue;
+					}
+					// 会话异常按"agent 未给出结论"处理,由调用方决定后续状态
+					console.error(`[release-agent] ${input.stage} 阶段会话失败:`, error instanceof Error ? error.message : error);
+					break;
+				}
+			}
+		} finally {
+			if (trackId) {
+				this.activeTurns.delete(trackId);
+				const relays = this.steeredRelays.get(trackId);
+				if (relays?.length) {
+					this.steeredRelays.delete(trackId);
+					const summary = finalText?.trim() || `已完成本轮 ${input.stage} 处理,最新进展请查看 MR 面板。`;
+					for (const relay of relays) {
+						await relay(summary).catch((error: unknown) =>
+							console.warn("[release-agent] 回传插话处理结果失败:", error instanceof Error ? error.message : error),
+						);
+					}
+				}
+			}
+		}
+		return { evidence, sessionId: activeSessionId ?? input.sessionId, text: finalText };
 	}
 
 	private async availableJobs(project: ProjectConfig): Promise<string[]> {
@@ -2214,6 +3014,50 @@ export function nextStep(
 		case "done":
 			return "上线完成。";
 	}
+}
+
+/**
+ * 判断运行中主会话是否允许被指定角色的对话插话
+ *
+ * 绝不向带有写执行工具的 pre-merge / pre-deploy 阶段插话,也不允许低权限角色向高权限对话插话,
+ * 避免通过插话干扰关键执行步骤或越权复用高权限工具。
+ */
+function canSteerActiveTurn(active: { stage: string; role?: HumanActorRole }, actorRole: HumanActorRole): boolean {
+	if (active.stage === "pre-merge" || active.stage === "pre-deploy") return false;
+	if (active.stage === "chat") {
+		if (!active.role) return actorRole === "approver";
+		return roleRank(actorRole) >= roleRank(active.role);
+	}
+	return actorRole === "approver" || actorRole === "author" || actorRole === "confirmer";
+}
+
+function roleRank(role: HumanActorRole): number {
+	switch (role) {
+		case "approver":
+			return 3;
+		case "author":
+		case "confirmer":
+			return 2;
+		case "member":
+			return 1;
+	}
+}
+
+/** 匹配仓库全路径或短名提示(如 xhgj-ai-sprite / sprite) */
+function matchesRepoHint(projectPath: string, hint: string): boolean {
+	const p = projectPath.toLowerCase();
+	const h = hint.toLowerCase();
+	const short = p.split("/").at(-1) ?? p;
+	return p === h || short === h || short.endsWith(`-${h}`) || short.includes(h);
+}
+
+/** 判断阶段会话失败是否属于可重试的瞬态模型/网络异常 */
+function isTransientStageError(error: unknown): boolean {
+	const message = error instanceof Error ? error.message : String(error);
+	if (/已取消|cancelled|timed_out|服务正在停机|未能提交|上下文|denied|invalid-input/i.test(message)) return false;
+	return /状态 failed|模型运行失败|429|500|502|503|504|rate.?limit|overloaded|ETIMEDOUT|ECONNRESET|ECONNREFUSED|fetch failed|socket/i.test(
+		message,
+	);
 }
 
 /**

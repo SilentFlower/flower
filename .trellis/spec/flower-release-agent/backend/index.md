@@ -8,17 +8,17 @@
 
 | 模块 | 职责 |
 |------|------|
-| `src/orchestrator.ts` | 状态锁、分析线、上线线、对账恢复、`guardedMerge` / `guardedPlay` 守卫 |
+| `src/orchestrator.ts` | 状态锁、按仓分析线、按 MR 对话纠偏线、上线线、对账恢复、`guardedMerge` / `guardedPlay` / `guardedClearBlock` 守卫与双入口人类对话 |
 | `src/transition.ts` | 面板勾选的状态流转(纯函数 `decide`) |
-| `src/panel.ts` | 面板渲染与解析、状态标记签名 |
+| `src/panel.ts` | 面板渲染与解析、状态标记签名(`PanelState.sessionId` 绑定主协调持久会话) |
 | `src/checks.ts` | 是否合入过 test、打包 / 部署判定 |
-| `src/gitlab.ts` | 应用内 GitLab 写客户端(合并、点 job、改 MR、打标) |
-| `src/sandbox/` | 沙箱 exec 服务与 pi 工具后端转发 |
-| `src/agent/` | 阶段提示词、`release_*` 工具(`AgentTool`)、基于 `@flower-ai/agent-runtime` 的阶段会话执行器与模型配置 |
+| `src/gitlab.ts` | 应用内 GitLab 写客户端(合并、点 job、改 MR、发评论、打标) |
+| `src/sandbox/` | 沙箱 exec 服务与 pi 工具后端转发(主/子会话均仅开放只读 `bash` / `read`) |
+| `src/agent/` | 主协调与 3 类只读子代理提示词、`release_*` 工具(`AgentTool`)、基于 `@flower-ai/agent-runtime` 的常驻单例运行时(`steer` / 子代理 / `compaction` / 优雅停机)与模型配置 |
 | `src/specs.ts` | 上线经验 spec 的解析、发现与提交 |
 | `src/ack.ts` | 生产 ACK:只读查询(白名单、串行、列表摘要、打码)与滚动发布卡 Pending 时的受守卫删 Pod |
-| `src/dingtalk-app.ts` / `src/notify.ts` | 钉钉卡片、Stream 回调与群通知(有企业内部应用时走应用机器人,否则退回自定义机器人 Webhook) |
-| `src/session-store.ts` / `src/release-archive.ts` / `src/activity.ts` / `src/status-page.ts` / `ui/` | 会话与上线单快照文件存储、实时事件与脱敏、运行状态网页(值班台 `/`、`/assets`、`/api`) |
+| `src/dingtalk-app.ts` / `src/notify.ts` | 钉钉卡片、同连接 Stream 卡片回调 + 机器人群消息(`/v1.0/im/bot/messages/get`)与群通知 |
+| `src/session-store.ts` / `src/release-archive.ts` / `src/activity.ts` / `src/status-page.ts` / `ui/` | 主/子会话与上线单快照文件存储、实时事件与脱敏、运行状态网页(值班台 `/`、`/assets`、`/api` 与子代理下钻) |
 
 ---
 

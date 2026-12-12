@@ -42,20 +42,29 @@ const view = (() => {
 	 * @return {object|undefined} 匹配的会话
 	 */
 	const getSession = (sid) => sessions.find((s) => s.sessionId === sid);
-	const stageIcon = {
+	const stageIcons = {
+		release: "robot",
 		analyze: "sprite",
 		"pre-merge": "merge",
 		"pre-deploy": "verify",
 		observe: "pulse",
 		retro: "history",
+		chat: "chat",
+		code_inspector: "code",
+		ops_inspector: "server",
+		log_analyst: "terminal",
 	};
+	const stageIcon = new Proxy(stageIcons, { get: (map, name) => map[name] || "robot" });
+	const stageLabel = (name) => demo.stages[name] || demo.subagentRoles?.[name] || String(name || "");
 	const toolIcons = {
 		read: "file",
 		write: "file",
 		edit: "file",
 		bash: "terminal",
+		subagent: "robot",
 		release_ack_get: "server",
 		release_block: "block",
+		release_clear_block: "done",
 		release_fail: "fail",
 		release_merge: "merge",
 		release_play_jobs: "play",
@@ -65,14 +74,19 @@ const view = (() => {
 		release_report_analysis: "list",
 		release_report_result: "send",
 		release_update_spec: "file",
+		release_reply: "chat",
+		release_recheck: "history",
+		release_resume: "play",
 	};
 	const toolTitles = {
 		read: "读取文件",
 		write: "写入文件",
 		edit: "修改文件",
 		bash: "执行命令",
+		subagent: "派发只读子代理",
 		release_ack_get: "查询集群",
 		release_block: "拦截上线",
+		release_clear_block: "豁免非硬拦截",
 		release_fail: "终止上线",
 		release_merge: "合并变更",
 		release_play_jobs: "执行上线任务",
@@ -82,6 +96,9 @@ const view = (() => {
 		release_report_analysis: "上报分析",
 		release_report_result: "上报结果",
 		release_update_spec: "更新上线经验",
+		release_reply: "回复对话消息",
+		release_recheck: "重新分析检查",
+		release_resume: "恢复推迟上线",
 	};
 	// 未登记的工具用通用图标和工具名,避免页面出现空白
 	const toolIcon = new Proxy(toolIcons, { get: (map, name) => map[name] || "tool" });
@@ -368,6 +385,7 @@ const view = (() => {
 		getRelease,
 		getSession,
 		stageIcon,
+		stageLabel,
 		toolIcon,
 		toolTitle,
 		repoIcon,

@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { ConfigStore, parseConfig } from "../config.js";
-import { parseMergeRequestEvent } from "../events.js";
+import { extractCommandMention, parseMergeRequestEvent, parseMrReference, parseNoteEvent } from "../events.js";
 import { buildBatchMessage, buildMessage, createRobotNotifier, robotSign, selectNotifier } from "../notify.js";
 import { createReleaseServer } from "../server.js";
 import { extractWorkorderIids } from "../workorders.js";
@@ -147,6 +147,80 @@ describe("事件与工单链接", () => {
 		expect(parseMergeRequestEvent({ object_kind: "push" })).toBeUndefined();
 	});
 
+	it("解析 MR 评论 Note Hook,忽略系统评论与非 MR 评论", () => {
+		const note = parseNoteEvent({
+			object_kind: "note",
+			user: { id: 4 },
+			project: { path_with_namespace: "g/sprite" },
+			merge_request: { iid: 15, target_branch: "prod" },
+			object_attributes: {
+				id: 901,
+				noteable_type: "MergeRequest",
+				system: false,
+				note: "/ra 帮我看下拦截原因",
+				url: "https://gl/n/901",
+			},
+		});
+		expect(note).toEqual({
+			project: "g/sprite",
+			iid: 15,
+			targetBranch: "prod",
+			actorId: 4,
+			noteId: 901,
+			body: "/ra 帮我看下拦截原因",
+			url: "https://gl/n/901",
+		});
+		expect(
+			parseNoteEvent({
+				object_kind: "note",
+				user: { id: 4 },
+				project: { path_with_namespace: "g/sprite" },
+				merge_request: { iid: 15, target_branch: "prod" },
+				object_attributes: { id: 902, noteable_type: "MergeRequest", system: true, note: "added label" },
+			}),
+		).toBeUndefined();
+		expect(
+			parseNoteEvent({
+				object_kind: "note",
+				user: { id: 4 },
+				project: { path_with_namespace: "g/sprite" },
+				merge_request: { iid: 15, target_branch: "prod" },
+				object_attributes: { id: 903, noteable_type: "Issue", system: false, note: "/ra test" },
+			}),
+		).toBeUndefined();
+	});
+
+	it("识别 /ra、@上线助手 与自定义 botUsername 唤醒词,不误触普通评论与邮箱", () => {
+		expect(extractCommandMention("/ra 生产 DDL 已经执行了")).toBe("生产 DDL 已经执行了");
+		expect(extractCommandMention("/release-agent 为什么失败")).toBe("为什么失败");
+		expect(extractCommandMention("@上线助手 请重新核查")).toBe("请重新核查");
+		expect(extractCommandMention("补充下背景 @release-bot 帮我看下", "release-bot")).toBe("补充下背景  帮我看下");
+		expect(extractCommandMention("普通 review: 这里有个空指针")).toBeUndefined();
+		expect(extractCommandMention("联系 dev@release-agent.com 处理")).toBeUndefined();
+	});
+
+	it("从自由文本解析 MR 链接、仓库!iid、!iid 与 MR 编号", () => {
+		expect(
+			parseMrReference("看下 https://gitlab.xhgjdev.com/digital-ai-projects/xhgj-ai-sprite/-/merge_requests/42"),
+		).toEqual({
+			repoHint: "digital-ai-projects/xhgj-ai-sprite",
+			iid: 42,
+		});
+		expect(parseMrReference("sprite!12 为什么拦截")).toEqual({ repoHint: "sprite", iid: 12 });
+		expect(parseMrReference("!99 放行吧")).toEqual({ iid: 99 });
+		expect(parseMrReference("查下 MR 18 的日志")).toEqual({ iid: 18 });
+		expect(parseMrReference("当前有没有卡住的上线")).toBeUndefined();
+	});
+
+	it("gitlab.botUsername 为可选非空字符串", () => {
+		expect(
+			parseConfig({ ...baseConfig, gitlab: { ...baseConfig.gitlab, botUsername: "ra-bot" } }).gitlab.botUsername,
+		).toBe("ra-bot");
+		expect(() => parseConfig({ ...baseConfig, gitlab: { ...baseConfig.gitlab, botUsername: "" } })).toThrow(
+			"gitlab.botUsername",
+		);
+	});
+
 	it("只提取配置的工单项目链接", () => {
 		const text =
 			"[工单](https://gl/g/workorders/-/work_items/588) [另一个](https://gl/g/workorders/-/issues/12) [别的](https://gl/g/other/-/issues/3) 重复 g/workorders/-/work_items/588";
@@ -156,11 +230,15 @@ describe("事件与工单链接", () => {
 
 describe("HTTP 入口", () => {
 	const received: unknown[] = [];
+	const notes: unknown[] = [];
 	const server = createReleaseServer({
 		webhookSecret: "hook-secret",
 		target: {
 			async onMergeRequestEvent(payload) {
 				received.push(payload);
+			},
+			async onNoteEvent(payload) {
+				notes.push(payload);
 			},
 			status: () => ({ analysis: 0, release: 0 }),
 		},
@@ -194,6 +272,15 @@ describe("HTTP 入口", () => {
 		);
 		expect(response.status).toBe(200);
 		expect(received).toEqual([{ object_kind: "merge_request" }]);
+	});
+
+	it("Note Hook 事件 200 并交给 onNoteEvent", async () => {
+		const response = await post(
+			{ "X-Gitlab-Token": "hook-secret", "X-Gitlab-Event": "Note Hook" },
+			JSON.stringify({ object_kind: "note" }),
+		);
+		expect(response.status).toBe(200);
+		expect(notes).toEqual([{ object_kind: "note" }]);
 	});
 
 	it("健康检查返回队列长度", async () => {

@@ -67,7 +67,31 @@ export function describeToolCall(toolName: string, args: unknown): string | unde
 		case "release_ack_get":
 			return [text("namespace"), text("resource"), text("name")].filter(Boolean).join("/") || undefined;
 		case "release_wait_until":
+		case "release_clear_block":
+		case "release_recheck":
+		case "release_resume":
 			return text("reason");
+		case "release_reply": {
+			const message = text("message");
+			return message ? String(maskSensitive(message.replace(/\s+/g, " ").trim())) : undefined;
+		}
+		case "subagent": {
+			const action = text("action") ?? "run";
+			if (action !== "run") return [action, text("childId") ?? text("taskId")].filter(Boolean).join(" ");
+			if (Array.isArray(value.tasks) && value.tasks.length > 0) {
+				const roles = value.tasks
+					.map((item) =>
+						typeof item === "object" && item !== null && typeof (item as Record<string, unknown>).agent === "string"
+							? ((item as Record<string, unknown>).agent as string)
+							: "",
+					)
+					.filter(Boolean);
+				return roles.length > 0
+					? `派出 ${value.tasks.length} 个子代理(${roles.join("、")})`
+					: `派出 ${value.tasks.length} 个子代理`;
+			}
+			return [text("agent"), text("title")].filter(Boolean).join(": ") || undefined;
+		}
 		default:
 			return undefined;
 	}

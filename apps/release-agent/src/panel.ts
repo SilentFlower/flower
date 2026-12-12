@@ -107,6 +107,8 @@ export interface PanelState {
 	mergedAt?: string;
 	/** 拦截、失败、推迟依据所在的会话与工具调用;状态离开这三种时清掉 */
 	evidence?: { sessionId: string; toolCallId: string };
+	/** 该 MR 绑定的主协调持久会话 ID;跨阶段续跑与人类对话纠偏共用同一会话 */
+	sessionId?: string;
 	/** 已发送的通知键 */
 	notified: string[];
 	/** 最近一次操作结果行 */

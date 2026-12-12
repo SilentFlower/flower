@@ -6,11 +6,27 @@
 // biome-ignore lint/correctness/noUnusedVariables: 页面脚本之间共享的全局对象,由后加载的脚本使用
 const demo = (() => {
 	const stages = {
+		release: "主协调",
 		analyze: "变更分析",
 		"pre-merge": "合并前检查",
 		"pre-deploy": "上线前检查",
 		observe: "线上观察",
 		retro: "复盘",
+		chat: "对话纠偏",
+	};
+	const subagentRoles = {
+		code_inspector: "代码核查",
+		ops_inspector: "线上核验",
+		log_analyst: "日志诊断",
+	};
+	const subagentLabels = {
+		queued: "排队中",
+		running: "运行中",
+		succeeded: "已完成",
+		failed: "失败",
+		cancelled: "已停止",
+		interrupted: "已中断",
+		timed_out: "已超时",
 	};
 	const labels = {
 		pending_confirm: "待确认",
@@ -33,6 +49,8 @@ const demo = (() => {
 	const listeners = new Set();
 	const data = {
 		stages,
+		subagentRoles,
+		subagentLabels,
 		labels,
 		sessionLabels,
 		day: 86400000,
@@ -45,6 +63,7 @@ const demo = (() => {
 		ready: null,
 		onUpdate: (fn) => listeners.add(fn),
 		detail,
+		subagentDetail,
 		refresh: () => schedule(0),
 		watch: null,
 	};
@@ -144,6 +163,15 @@ const demo = (() => {
 			path: x.project,
 			iid: x.iid,
 			stage: x.stage,
+			latestStage: x.latestStage || x.stage,
+			stages: x.stages || [x.stage],
+			requestCount: x.requestCount || 1,
+			requestSlices: (x.requests || []).map((req) => ({
+				...req,
+				startedAt: ms(req.startedAt),
+				endedAt: ms(req.endedAt) ?? null,
+			})),
+			subagentSummaries: x.subagents || [],
 			startedAt: ms(x.startedAt),
 			endedAt: ms(x.endedAt) ?? null,
 			status: x.status,
@@ -186,12 +214,21 @@ const demo = (() => {
 		const next = state.sessions.map((x) => session(x, byKey));
 		for (const s of next) {
 			const old = loaded.get(s.sessionId);
-			if (old && old.status === s.status && old.steps === s.steps) {
+			if (
+				old &&
+				old.status === s.status &&
+				old.steps === s.steps &&
+				old.requestCount === s.requestCount &&
+				(old.subagentSummaries?.length || 0) === (s.subagentSummaries?.length || 0)
+			) {
 				Object.assign(s, {
 					transcript: old.transcript,
 					systemPrompt: old.systemPrompt,
 					toolDurations: old.toolDurations,
 					requests: old.requests,
+					requestDetails: old.requestDetails,
+					subagents: old.subagents,
+					subagentDetails: old.subagentDetails,
 				});
 			}
 		}
@@ -206,18 +243,9 @@ const demo = (() => {
 		data.incident = (alert && sessions.find((s) => s.sessionId === alert.evidence.sessionId)) || sessions[0] || null;
 	}
 
-	/**
-	 * 取会话详情:完整对话、系统提示、每轮起止与工具耗时。
-	 * @param {object} s 会话
-	 * @return {Promise<object>} 补全详情的会话
-	 */
-	async function detail(s) {
-		const response = await fetch(`/api/sessions/${encodeURIComponent(s.sessionId)}`, { cache: "no-store" });
-		if (!response.ok) throw new Error(`HTTP ${response.status}`);
-		const d = await response.json();
-		s.systemPrompt = d.systemPrompt;
-		s.toolDurations = d.toolDurations || {};
-		s.transcript = d.transcript.flatMap((t) => {
+	/** 把后端返回的对话数组转成前端渲染结构 */
+	function normalizeTranscript(items) {
+		const list = (items || []).flatMap((t) => {
 			if (t.kind === "prompt") return [{ type: "prompt", text: t.text }];
 			if (t.kind === "assistant")
 				return [
@@ -244,11 +272,38 @@ const demo = (() => {
 				];
 			return [];
 		});
-		if (!s.transcript.some((t) => t.type === "prompt")) s.transcript.unshift({ type: "prompt", text: "" });
+		if (!list.some((t) => t.type === "prompt")) list.unshift({ type: "prompt", text: "" });
+		return list;
+	}
+
+	/**
+	 * 取会话详情:完整对话、系统提示、每轮起止、工具耗时与子代理摘要。
+	 * @param {object} s 会话
+	 * @return {Promise<object>} 补全详情的会话
+	 */
+	async function detail(s) {
+		const response = await fetch(`/api/sessions/${encodeURIComponent(s.sessionId)}`, { cache: "no-store" });
+		if (!response.ok) throw new Error(`HTTP ${response.status}`);
+		const d = await response.json();
+		s.systemPrompt = d.systemPrompt;
+		s.toolDurations = d.toolDurations || {};
+		s.transcript = normalizeTranscript(d.transcript);
 		s.requests = (d.turns || []).map((t, j) => ({ status: "done", startedAt: t.startedAt, endedAt: t.endedAt, turn: j }));
+		s.requestDetails = d.requests || [];
+		s.subagents = d.subagents || [];
+		s.subagentDetails = s.subagentDetails || {};
 		if (d.summary) {
 			Object.assign(s, {
 				status: d.summary.status,
+				latestStage: d.summary.latestStage || d.summary.stage || s.stage,
+				stages: d.summary.stages || s.stages,
+				requestCount: d.summary.requestCount || s.requestCount,
+				requestSlices: (d.summary.requests || []).map((req) => ({
+					...req,
+					startedAt: ms(req.startedAt),
+					endedAt: ms(req.endedAt) ?? null,
+				})),
+				subagentSummaries: d.summary.subagents || s.subagentSummaries,
 				steps: d.summary.steps,
 				turnCount: d.summary.turnCount,
 				failure: d.summary.failure,
@@ -256,6 +311,60 @@ const demo = (() => {
 			});
 		}
 		return s;
+	}
+
+	/**
+	 * 按父会话与 childId 懒加载子代理完整回放。
+	 * @param {object} parent 父会话
+	 * @param {string} childId 子代理 ID
+	 * @return {Promise<object>} 子代理会话视图对象
+	 */
+	async function subagentDetail(parent, childId) {
+		parent.subagentDetails = parent.subagentDetails || {};
+		const response = await fetch(
+			`/api/sessions/${encodeURIComponent(parent.sessionId)}/subagents/${encodeURIComponent(childId)}`,
+			{ cache: "no-store" },
+		);
+		if (!response.ok) throw new Error(`HTTP ${response.status}`);
+		const d = await response.json();
+		const summary = d.summary || {};
+		const child = {
+			isSubagent: true,
+			sessionId: childId,
+			parentSessionId: parent.sessionId,
+			parentToolCallId: d.meta?.parent?.toolCallId || d.record?.toolCallId,
+			role: d.meta?.role || d.record?.role || "subagent",
+			title: d.record?.title || "",
+			task: d.record?.task || "",
+			project: parent.project,
+			path: parent.path,
+			iid: parent.iid,
+			stage: d.meta?.role || "subagent",
+			startedAt: ms(summary.startedAt || d.meta?.startedAt) || parent.startedAt,
+			endedAt: ms(summary.endedAt) ?? (d.record?.endedAt || null),
+			status: summary.status || "done",
+			failure: summary.failure || d.record?.failure,
+			model: summary.model || parent.model,
+			turnCount: summary.turnCount || 0,
+			steps: summary.steps || 0,
+			release: parent.release,
+			systemPrompt: d.systemPrompt || "",
+			toolDurations: d.toolDurations || {},
+			transcript: normalizeTranscript(d.transcript),
+			requests: (d.turns || []).map((t, j) => ({ status: "done", startedAt: t.startedAt, endedAt: t.endedAt, turn: j })),
+			summaryCalls: (summary.calls || []).map((c) => ({
+				id: c.id,
+				name: safe(c.name),
+				turn: c.turn,
+				index: c.index,
+				ms: c.ms,
+				hint: c.hint,
+				args: {},
+				reply: c.done ? { isError: c.isError } : undefined,
+			})),
+		};
+		parent.subagentDetails[childId] = child;
+		return child;
 	}
 
 	let timer = 0;

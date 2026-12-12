@@ -11,6 +11,8 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 /** 服务依赖的编排能力 */
 export interface WebhookTarget {
 	onMergeRequestEvent(payload: unknown, uuid: string): Promise<void>;
+	/** 接收 MR 评论事件(Note Hook);可选,未实现时忽略 */
+	onNoteEvent?(payload: unknown, uuid: string): Promise<void>;
 	status(): Record<string, number>;
 }
 
@@ -42,13 +44,27 @@ export function createReleaseServer(options: {
 			}
 			const payload = await readJson(req);
 			if (payload === undefined) return reply(res, 400, { error: "bad_json" });
-			if (header(req, "x-gitlab-event") !== "Merge Request Hook") return reply(res, 202, { ignored: true });
-			reply(res, 200, { ok: true });
-			void options.target
-				.onMergeRequestEvent(payload, header(req, "x-gitlab-event-uuid"))
-				.catch((error: unknown) =>
-					console.error("[release-agent] 处理 MR 事件失败:", error instanceof Error ? error.message : error),
-				);
+			const event = header(req, "x-gitlab-event");
+			const uuid = header(req, "x-gitlab-event-uuid");
+			if (event === "Merge Request Hook") {
+				reply(res, 200, { ok: true });
+				void options.target
+					.onMergeRequestEvent(payload, uuid)
+					.catch((error: unknown) =>
+						console.error("[release-agent] 处理 MR 事件失败:", error instanceof Error ? error.message : error),
+					);
+				return;
+			}
+			if (event === "Note Hook" && options.target.onNoteEvent) {
+				reply(res, 200, { ok: true });
+				void options.target
+					.onNoteEvent(payload, uuid)
+					.catch((error: unknown) =>
+						console.error("[release-agent] 处理 MR 评论事件失败:", error instanceof Error ? error.message : error),
+					);
+				return;
+			}
+			return reply(res, 202, { ignored: true });
 		} catch (error) {
 			console.error("[release-agent] 处理请求出错:", error instanceof Error ? error.message : error);
 			if (!res.headersSent) reply(res, 500, { error: "internal_error" });

@@ -1,31 +1,74 @@
 /**
  * 会话快照的文件存储
  *
- * 共享运行时(@flower-ai/agent-runtime)每次提交都整份保存会话快照。这里一个会话一个文件
- * `<目录>/<sessionId>.json`,内容为 `{ meta, snapshot }`:meta 是本服务登记的仓库、MR、阶段,
- * 供运行状态网页按 MR 归组。写入先写临时文件再 rename,进程中途退出也不会留下半个文件。
+ * 共享运行时(@flower-ai/agent-runtime)每次提交都整份保存会话快照。这里一个主会话一个文件
+ * `<目录>/<sessionId>.json`,内容为 `{ meta, snapshot }`:meta 是本服务登记的仓库、MR、阶段与每次请求信息,
+ * 供运行状态网页按 MR 归组与按阶段切片。子代理会话(scope.parent 存在)落盘在
+ * `<目录>/subagents/<childId>.json`,写入先写临时文件再 rename,进程中途退出也不会留下半个文件。
  * 文件里有 agent 看到的完整上下文(MR 描述、查询结果),只放主容器状态目录,网页只展示打码摘要。
  */
 
 import { createHash, randomBytes } from "node:crypto";
 import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import type { SessionScope, SessionSnapshot, SessionStore, StoredSessionSnapshot } from "@flower-ai/agent-runtime";
+import type {
+	SessionScope,
+	SessionSnapshot,
+	SessionStore,
+	StoredSessionSnapshot,
+	SubagentLink,
+} from "@flower-ai/agent-runtime";
 
-/** 本服务给每次阶段运行登记的会话信息 */
+/** 主会话中单次请求的归属信息(区分自动阶段与人类对话纠偏) */
+export interface RequestMeta {
+	/** 阶段:analyze / pre-merge / pre-deploy / observe / retro / chat */
+	stage: string;
+	/** 触发来源 */
+	trigger?: "stage" | "gitlab_note" | "dingtalk_bot";
+	/** 经系统核验的发言人姓名(仅人类对话请求有) */
+	actor?: string;
+	/** 经系统核验的发言人角色 */
+	role?: "approver" | "author" | "confirmer" | "member";
+	/** 请求开始时刻,ISO 时间 */
+	startedAt: string;
+}
+
+/** 本服务给主会话登记的会话信息 */
 export interface SessionMeta {
 	sessionId: string;
 	project: string;
 	iid: number;
-	/** 阶段:analyze / pre-merge / pre-deploy / observe / retro */
+	/** 阶段:新主协调持久会话为 release,历史单阶段会话为 analyze / pre-merge / pre-deploy / observe / retro */
 	stage: string;
+	/** 最近一次请求的阶段 */
+	latestStage?: string;
+	/** 合批时参与本会话的 MR 编号 */
+	batchIids?: number[];
+	/** 请求 ID → 本次请求归属(阶段、触发来源与核验操作者) */
+	requests?: Record<string, RequestMeta>;
 	/** 开始时刻,ISO 时间 */
 	startedAt: string;
 }
 
-/** 落盘的文件内容 */
-interface SessionFile {
+/** 落盘的主会话文件内容 */
+export interface SessionFile {
 	meta: SessionMeta;
+	snapshot: StoredSessionSnapshot;
+}
+
+/** 子代理会话的元信息 */
+export interface SubagentSessionMeta {
+	sessionId: string;
+	parent: SubagentLink;
+	project: string;
+	iid: number;
+	role: string;
+	startedAt: string;
+}
+
+/** 落盘的子代理会话文件内容 */
+export interface SubagentSessionFile {
+	meta: SubagentSessionMeta;
 	snapshot: StoredSessionSnapshot;
 }
 
@@ -33,6 +76,8 @@ interface SessionFile {
 const SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 /** sessionIdOf 生成的格式:仓库短哈希、iid、阶段、北京时间、随机后缀 */
 const SESSION_NAME = /^([0-9a-f]{8})-(\d+)-([a-z-]+)-(\d{14})-[0-9a-f]{4}$/;
+/** 子会话存放子目录名 */
+const SUBAGENTS_DIR = "subagents";
 
 /**
  * 生成会话 ID:`<仓库短哈希>-<iid>-<阶段>-<北京时间 yyyyMMddHHmmss>-<4 位随机>`
@@ -61,6 +106,10 @@ export function projectHash(project: string): string {
 export class FileSessionStore implements SessionStore {
 	/** 已登记、还没写过文件的会话信息 */
 	private readonly pending = new Map<string, SessionMeta>();
+	/** 尚未随快照落盘的请求元信息:sessionId → (requestId → RequestMeta) */
+	private readonly pendingRequests = new Map<string, Map<string, RequestMeta>>();
+	/** 尚未随快照落盘的合批成员:sessionId → iids */
+	private readonly pendingBatch = new Map<string, number[]>();
 
 	/**
 	 * @param directory 存放会话文件的目录(主容器状态目录下)
@@ -68,7 +117,7 @@ export class FileSessionStore implements SessionStore {
 	constructor(private readonly directory: string) {}
 
 	/**
-	 * 登记一次阶段运行的会话信息;第一次保存快照时一起落盘
+	 * 登记一次会话信息;第一次保存快照时一起落盘
 	 *
 	 * @param meta 会话信息
 	 * @throws 会话 ID 不合法时抛错
@@ -78,25 +127,54 @@ export class FileSessionStore implements SessionStore {
 		this.pending.set(meta.sessionId, meta);
 	}
 
+	/**
+	 * 为持久主会话登记一条请求的阶段与来源信息;随下一次快照提交落盘
+	 *
+	 * @param sessionId 主会话 ID
+	 * @param requestId 运行时分配的请求 ID
+	 * @param requestMeta 本次请求的阶段、触发来源与操作者信息
+	 * @param batchIids 可选的合批 MR 列表
+	 */
+	recordRequest(sessionId: string, requestId: string, requestMeta: RequestMeta, batchIids?: number[]): void {
+		this.assertId(sessionId);
+		let map = this.pendingRequests.get(sessionId);
+		if (!map) {
+			map = new Map();
+			this.pendingRequests.set(sessionId, map);
+		}
+		map.set(requestId, requestMeta);
+		if (batchIids && batchIids.length > 0) this.pendingBatch.set(sessionId, [...batchIids]);
+	}
+
 	async load(scope: SessionScope): Promise<StoredSessionSnapshot | undefined> {
+		if (scope.parent) {
+			return (await this.readSubagentFile(scope.sessionId))?.snapshot;
+		}
 		return (await this.read(scope.sessionId))?.snapshot;
 	}
 
 	async save(scope: SessionScope, snapshot: SessionSnapshot): Promise<void> {
+		if (scope.parent) {
+			await this.saveSubagent(scope.sessionId, scope.parent, snapshot);
+			return;
+		}
 		const { sessionId } = scope;
 		this.assertId(sessionId);
-		const meta = this.pending.get(sessionId) ?? (await this.read(sessionId))?.meta;
-		if (!meta) throw new Error(`会话 ${sessionId} 未登记`);
+		const existing = this.pending.get(sessionId) ?? (await this.read(sessionId))?.meta;
+		if (!existing) throw new Error(`会话 ${sessionId} 未登记`);
+		const meta = this.mergePendingMeta(sessionId, existing);
 		await mkdir(this.directory, { recursive: true });
 		const target = this.path(sessionId);
 		const temporary = `${target}.${process.pid}.tmp`;
 		await writeFile(temporary, JSON.stringify({ meta, snapshot } satisfies SessionFile), { mode: 0o600 });
 		await rename(temporary, target);
 		this.pending.delete(sessionId);
+		this.pendingRequests.delete(sessionId);
+		this.pendingBatch.delete(sessionId);
 	}
 
 	/**
-	 * 读取一个会话的信息和快照
+	 * 读取一个主会话的信息和快照
 	 *
 	 * @param sessionId 会话 ID
 	 * @returns 不存在或 ID 不合法时返回 undefined
@@ -104,7 +182,8 @@ export class FileSessionStore implements SessionStore {
 	async read(sessionId: string): Promise<SessionFile | undefined> {
 		if (!SESSION_ID.test(sessionId)) return undefined;
 		try {
-			return JSON.parse(await readFile(this.path(sessionId), "utf8")) as SessionFile;
+			const file = JSON.parse(await readFile(this.path(sessionId), "utf8")) as SessionFile;
+			return { ...file, meta: this.mergePendingMeta(sessionId, file.meta) };
 		} catch (error) {
 			if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
 			throw error;
@@ -112,9 +191,38 @@ export class FileSessionStore implements SessionStore {
 	}
 
 	/**
+	 * 按父会话校验归属后读取一个子代理会话的信息和快照
+	 *
+	 * 必须同时核对 parentSessionId 与子会话记录里的 parent.sessionId,防止猜测 childId 跨会话串读。
+	 *
+	 * @param parentSessionId 父会话 ID
+	 * @param childId 子会话 ID
+	 * @returns 归属匹配时返回子会话文件,否则返回 undefined
+	 */
+	async readSubagent(parentSessionId: string, childId: string): Promise<SubagentSessionFile | undefined> {
+		if (!SESSION_ID.test(parentSessionId) || !SESSION_ID.test(childId)) return undefined;
+		const file = await this.readSubagentFile(childId);
+		if (!file || file.meta.parent.sessionId !== parentSessionId) return undefined;
+		return file;
+	}
+
+	/**
+	 * 读取主会话文件的修改时间(毫秒),供状态页判断持久会话是否更新
+	 *
+	 * @param sessionId 会话 ID
+	 * @returns 文件 mtimeMs;不存在或 ID 不合法时返回 undefined
+	 */
+	async stat(sessionId: string): Promise<number | undefined> {
+		if (!SESSION_ID.test(sessionId)) return undefined;
+		const info = await stat(this.path(sessionId)).catch(() => undefined);
+		return info?.mtimeMs;
+	}
+
+	/**
 	 * 列出会话,按开始时间倒序
 	 *
-	 * 先按文件名(会话 ID)筛选、排序,只解析要返回的那一页;不符合 sessionIdOf 格式的文件跳过。
+	 * 先按文件名(会话 ID)筛选、排序,只解析需要返回的文件;不符合 sessionIdOf 格式的文件跳过。
+	 * 当按 stage 筛选时,持久主会话(文件名阶段为 release)会按其经历过的请求阶段匹配。
 	 *
 	 * @param filter 只看某个仓库、某张 MR(要同时给仓库)或某个阶段
 	 * @param limit 最多返回条数
@@ -131,24 +239,39 @@ export class FileSessionStore implements SessionStore {
 			throw error;
 		});
 		const hash = filter.project === undefined ? undefined : projectHash(filter.project);
-		const candidates = names
+		const baseMatches = names
 			.map((name) => (name.endsWith(".json") ? SESSION_NAME.exec(name.slice(0, -".json".length)) : null))
 			.filter((match): match is RegExpExecArray => match !== null)
 			.filter((match) => hash === undefined || match[1] === hash)
 			.filter((match) => filter.iid === undefined || Number(match[2]) === filter.iid)
-			.filter((match) => filter.stage === undefined || match[3] === filter.stage)
-			.sort((a, b) => (b[4] as string).localeCompare(a[4] as string))
-			.slice(offset, offset + limit);
+			.sort((a, b) => (b[4] as string).localeCompare(a[4] as string));
+
+		if (filter.stage === undefined) {
+			const files: SessionFile[] = [];
+			for (const match of baseMatches.slice(offset, offset + limit)) {
+				const file = await this.read(match[0]).catch(() => undefined);
+				if (file) files.push(file);
+			}
+			return files;
+		}
+
 		const files: SessionFile[] = [];
-		for (const match of candidates) {
+		let matched = 0;
+		for (const match of baseMatches) {
+			const fileStage = match[3] as string;
+			// 历史单阶段文件直接按文件名阶段排除,只有阶段命中或持久主会话(release)才需要读文件检查 requests
+			if (fileStage !== filter.stage && fileStage !== "release") continue;
 			const file = await this.read(match[0]).catch(() => undefined);
-			if (file) files.push(file);
+			if (!file || !matchesStage(file.meta, filter.stage)) continue;
+			if (matched >= offset) files.push(file);
+			matched++;
+			if (files.length >= limit) break;
 		}
 		return files;
 	}
 
 	/**
-	 * 列出全部会话 ID,按开始时间倒序;不解析文件
+	 * 列出全部主会话 ID,按开始时间倒序;不解析文件
 	 *
 	 * @returns 符合 sessionIdOf 格式的会话 ID
 	 */
@@ -165,31 +288,98 @@ export class FileSessionStore implements SessionStore {
 	}
 
 	/**
-	 * 删除超过保留期的会话文件(按修改时间),顺带清掉中断留下的临时文件
+	 * 删除超过保留期的会话文件与子代理会话文件(按修改时间),顺带清掉中断留下的临时文件
 	 *
 	 * @param maxAgeMs 保留时长
 	 * @param now 当前时间(毫秒)
 	 * @returns 删除的文件数
 	 */
 	async prune(maxAgeMs: number, now = Date.now()): Promise<number> {
-		const names = await readdir(this.directory).catch(() => [] as string[]);
 		let removed = 0;
-		for (const name of names) {
-			if (!name.endsWith(".json") && !name.endsWith(".tmp")) continue;
-			const path = join(this.directory, name);
-			const info = await stat(path).catch(() => undefined);
-			if (!info || now - info.mtimeMs <= maxAgeMs) continue;
-			await rm(path, { force: true });
-			removed++;
+		for (const dir of [this.directory, join(this.directory, SUBAGENTS_DIR)]) {
+			const names = await readdir(dir).catch(() => [] as string[]);
+			for (const name of names) {
+				if (!name.endsWith(".json") && !name.endsWith(".tmp")) continue;
+				const path = join(dir, name);
+				const info = await stat(path).catch(() => undefined);
+				if (!info || now - info.mtimeMs <= maxAgeMs) continue;
+				await rm(path, { force: true });
+				removed++;
+			}
 		}
 		return removed;
+	}
+
+	/** 保存子代理会话快照;首次保存时自动从父会话继承项目与 MR 编号 */
+	private async saveSubagent(childId: string, parent: SubagentLink, snapshot: SessionSnapshot): Promise<void> {
+		this.assertId(childId);
+		this.assertId(parent.sessionId);
+		const existing = (await this.readSubagentFile(childId))?.meta;
+		let meta = existing;
+		if (!meta) {
+			const parentMeta = this.pending.get(parent.sessionId) ?? (await this.read(parent.sessionId))?.meta;
+			meta = {
+				sessionId: childId,
+				parent,
+				project: parentMeta?.project ?? snapshot.workspaceId,
+				iid: parentMeta?.iid ?? 0,
+				role: parent.role,
+				startedAt: new Date(snapshot.requests[0]?.startedAt ?? Date.now()).toISOString(),
+			};
+		}
+		const dir = join(this.directory, SUBAGENTS_DIR);
+		await mkdir(dir, { recursive: true });
+		const target = this.subagentPath(childId);
+		const temporary = `${target}.${process.pid}.tmp`;
+		await writeFile(temporary, JSON.stringify({ meta, snapshot } satisfies SubagentSessionFile), { mode: 0o600 });
+		await rename(temporary, target);
+	}
+
+	private async readSubagentFile(childId: string): Promise<SubagentSessionFile | undefined> {
+		if (!SESSION_ID.test(childId)) return undefined;
+		try {
+			return JSON.parse(await readFile(this.subagentPath(childId), "utf8")) as SubagentSessionFile;
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+			throw error;
+		}
+	}
+
+	private mergePendingMeta(sessionId: string, base: SessionMeta): SessionMeta {
+		const pendingReq = this.pendingRequests.get(sessionId);
+		const pendingBatch = this.pendingBatch.get(sessionId);
+		if (!pendingReq?.size && !pendingBatch) return base;
+		const requests: Record<string, RequestMeta> = { ...base.requests };
+		let latestStage = base.latestStage;
+		if (pendingReq) {
+			for (const [id, item] of pendingReq) {
+				requests[id] = item;
+				latestStage = item.stage;
+			}
+		}
+		return {
+			...base,
+			...(latestStage ? { latestStage } : {}),
+			...(pendingBatch ? { batchIids: pendingBatch } : {}),
+			...(Object.keys(requests).length > 0 ? { requests } : {}),
+		};
 	}
 
 	private path(sessionId: string): string {
 		return join(this.directory, `${sessionId}.json`);
 	}
 
+	private subagentPath(childId: string): string {
+		return join(this.directory, SUBAGENTS_DIR, `${childId}.json`);
+	}
+
 	private assertId(sessionId: string): void {
 		if (!SESSION_ID.test(sessionId)) throw new Error(`会话 ID 不合法:${sessionId}`);
 	}
+}
+
+/** 判断主会话元信息是否命中指定阶段 */
+function matchesStage(meta: SessionMeta, stage: string): boolean {
+	if (meta.stage === stage || meta.latestStage === stage) return true;
+	return Object.values(meta.requests ?? {}).some((entry) => entry.stage === stage);
 }

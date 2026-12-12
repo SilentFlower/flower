@@ -537,6 +537,75 @@ ack.py delete-pod --cluster C --namespace NS --deployment D --pod P --new-image-
 | 读取现场失败 | 只记日志,继续等 verify(不改描述) |
 | 判定不满足 | 不做任何处理 |
 | `deletePod` 失败(含 ack.py 四重校验拒绝) | 保留记账、不再重试,结果行「⚠️ … 自动删除旧 Pod Y 失败:原因;继续等部署校验,超时按失败处理」,不发通知 |
+
+---
+
+## Scenario: 主协调持久会话、只读子代理与双入口分级对话纠偏
+
+### 1. Scope / Trigger
+
+- Trigger:单张 MR 跨阶段（`analyze` / `pre-merge` / `pre-deploy` / `observe` / `retro` / `chat`）复用同一持久主会话、按需派发只读子代理隔离重度调研、并支持通过 GitLab MR 评论（`Note Hook`）与钉钉群 `@上线助手`（Stream 机器人消息）分级对话纠偏。
+
+### 2. Signatures
+
+```typescript
+// src/agent/session.ts
+export interface ReleaseRuntime {
+	run: StageRunner;
+	steer(sessionId: string, input: string): Promise<boolean>;
+	isActive(sessionId: string): boolean;
+	shutdown(graceMs?: number): Promise<void>;
+}
+export function createReleaseRuntime(options: ...): ReleaseRuntime;
+
+// src/panel.ts
+PanelState.sessionId?: string;
+
+// src/session-store.ts
+recordRequest(sessionId: string, requestId: string, requestMeta: RequestMeta, batchIids?: number[]): void;
+readSubagent(parentSessionId: string, childId: string): Promise<SubagentSessionFile | undefined>;
+stat(sessionId: string): Promise<number | undefined>;
+
+// src/dingtalk-app.ts
+export const BOT_MESSAGE_TOPIC = "/v1.0/im/bot/messages/get";
+export interface BotMessage { messageId; senderStaffId; senderNick; conversationId; conversationType; text; robotCode?; }
+
+// src/events.ts
+parseNoteEvent(payload: unknown): NoteEvent | undefined;
+extractCommandMention(body: string, botUsername?: string): string | undefined;
+parseMrReference(text: string): MrReference | undefined;
+
+// src/orchestrator.ts
+onNoteEvent(payload: unknown, uuid: string): Promise<void>;
+onBotMessage(message: BotMessage): Promise<void>;
+shutdown(graceMs?: number): Promise<void>;
+```
+
+### 3. Contracts
+
+- **常驻单例与子代理边界**：
+  - 进程内单一 `createAgentRuntime`（`sessionCache: { maxIdleSessions: 64, idleTtlMs: 30min }`），主会话开启 `compaction: { auto: true, threshold: 0.75 }`，同一 `sessionId` 在运行时入口按序串行；
+  - 主会话沙箱仅保留只读 `bash` 与 `read`（彻底移除 `write` / `edit`）；
+  - 主会话开放 3 个只读子代理角色（`code_inspector`、`ops_inspector`、`log_analyst`），沿用主模型（不新增子模型配置），仅开放 `foreground` / `async` 模式且 `fork: false`；子会话按角色授最小权限（`code_inspector` 仅 `bash`/`read`，`ops_inspector`/`log_analyst` 额外开放 `release_ack_get`），**严禁授予任何状态写工具**且不能再派子代理；
+  - 子会话快照落盘在 `<sessionsDir>/subagents/<childId>.json`，`readSubagent(parentId, childId)` 强校验 `meta.parent.sessionId === parentId`；`prune()` 同步清理超 30 天的子会话文件。
+- **跨阶段持久会话与可靠性**：
+  - 首次 `analyze` 创建 `<hash>-<iid>-release-<ts>-<rand>` 写入 `PanelState.sessionId`，后续各阶段与人类对话续跑同一会话；合批时以 `lead.mr` 会话为主并带入批内成员摘要；
+  - 分析线按仓库路径隔离（`analysisLanes`），A 仓不阻塞 B 仓；阶段无副作用遇瞬态模型/网络异常自动重试 1 次（已发生任何写/外呼副作用绝不重试）；`SIGINT`/`SIGTERM` 停新入口后调用 `orchestrator.shutdown(25_000)` 等待在途会话收尾落盘。
+- **双入口分级对话纠偏**：
+  - 身份仅信任 GitLab Webhook `user.id` 与钉钉 Stream `senderStaffId`（经 `config.members` 映射）；钉钉群消息先立刻回执 200 OK 再异步处理，群聊只放行 `config.dingtalkApp.openConversationId`；
+  - GitLab 仅响应非系统 MR 评论且显式包含 `/ra`、`/release-agent`、`@上线助手`、`@release-agent` 或 `@<botUsername>`，忽略机器人自身；
+  - 分级工具边界：`member` 仅 `release_reply`；`author`/`confirmer` 仅只读追问、补充分析与新提交复查（**代码守卫禁止在同一 SHA 上借 `release_report_analysis` 解除 `blocked` 状态**）；`approver` 额外可调用 `release_clear_block`（豁免非硬拦截）、`release_recheck`、`release_resume`、`release_defer*`、`release_wait_until`、`release_update_spec`；**任何角色在对话轮次均绝不注入 `release_merge` 与 `release_play_jobs`**；
+  - `guardedClearBlock` 硬守卫：复核 MR 为 `opened`、非草稿、`mr.sha === state.analyzedSha`、未合入 `test` 分支、无合并冲突，任一硬规则失败即拒；通过后把原 `block` 项降级为带 `[审批人 <姓名> 已豁免]` 的 `warn` 并流转到 `pending_confirm` / `pending_approval`；
+  - 运行中 `steer` 插话：仅允许向 `analyze`/`observe`/`retro`（作者/白名单/审批人）或同级/低级 `chat` 轮次插话，**绝不向 `pre-merge` / `pre-deploy` 轮次插话**。
+- **值班台可观测**：
+  - `status-page.ts` 按文件 `mtimeMs` + `ActivityHub` 运行事件实时失效持久会话摘要缓存；新增 `GET /api/sessions/<id>/subagents/<childId>` 只读接口，同样执行归属校验、`redactMrDescriptions`、`maskSensitive` 与 4000 字工具结果截断。
+
+### 4. Tests Required
+
+- `__tests__/runtime-runner.test.ts`：常驻单例跨阶段续跑、收掉 `write`/`edit`、派发只读子代理（工具边界与沿用主模型）、子会话落盘与归属校验、运行中 `steer`、超时/落盘故障兜底与 `shutdown`；
+- `__tests__/orchestrator.test.ts`：单 MR 跨阶段复用 `PanelState.sessionId`、按仓并发分析、无副作用瞬态重试（有副作用不重试）、GitLab/钉钉双入口路由与分级权限、`guardedClearBlock` 硬规则拒豁免、安全 `steer` 边界；
+- `__tests__/status-page.test.ts`：持久会话追加阶段后 `/api/state` 缓存实时失效、阶段切片摘要、`GET /api/sessions/<id>/subagents/<childId>` 归属校验与打码截断、`prune` 清理过期子会话；
+- `__tests__/misc.test.ts` & `__tests__/dingtalk-app.test.ts`：`Note Hook` 解析与 HTTP 分发、唤醒词与 MR 引用解析、钉钉同连接订阅 `BOT_MESSAGE_TOPIC` 与即时回执。
 | 进程在记账后、删除前中断 | 重启后按记录判定为已删,宁可少删 |
 | ack.py:未配置写白名单 / 命名空间不在内 / 标记非十六进制 / 分钟数 < 1 | 抛 AckError,不执行 |
 

@@ -49,6 +49,7 @@ class FakeGitlab implements ReleaseGitlab {
 	merges: Array<{ iid: number; sha: string }> = [];
 	plays: string[] = [];
 	issueLabels: Array<{ project: string; iid: number; labels: string[] }> = [];
+	notes: Array<{ project: string; iid: number; body: string }> = [];
 	/** 合并后子流水线要再被查询几次才出现,模拟父流水线先跑 plan */
 	childDelayPolls = 0;
 	/** 点击后部署校验失败的 verify job */
@@ -167,6 +168,9 @@ class FakeGitlab implements ReleaseGitlab {
 	async ensureLabel() {}
 	async addIssueLabels(project: string, iid: number, labels: string[]) {
 		this.issueLabels.push({ project, iid, labels });
+	}
+	async createMergeRequestNote(project: string, iid: number, body: string) {
+		this.notes.push({ project, iid, body });
 	}
 }
 
@@ -1524,6 +1528,424 @@ describe("编排", () => {
 			expect(failures).toHaveLength(1);
 			expect(failures[0]?.atUserIds).toEqual(["ding-approver"]);
 			expect(calls.filter((call) => call === "retro")).toHaveLength(1);
+		});
+	});
+
+	describe("主协调持久会话、按仓并发与双入口分级对话纠偏", () => {
+		const notePayload = (
+			iid: number,
+			actorId: number,
+			note: string,
+			options: { noteId?: number; project?: string } = {},
+		) => ({
+			object_kind: "note",
+			user: { id: actorId },
+			project: { path_with_namespace: options.project ?? PROJECT },
+			merge_request: { iid, target_branch: "prod" },
+			object_attributes: {
+				id: options.noteId ?? eventSeq++,
+				noteable_type: "MergeRequest",
+				system: false,
+				note,
+			},
+		});
+
+		it("单 MR 跨阶段(analyze → pre-merge → pre-deploy → observe)复用同一个 PanelState.sessionId", async () => {
+			const seenSessions: Array<{ stage: string; sessionId?: string }> = [];
+			const baseAgent = scriptedAgent(calls);
+			const orch = orchestrator(fakeSandbox(), undefined, {
+				runStage: async (run) => {
+					seenSessions.push({ stage: run.session.stage, sessionId: run.session.sessionId });
+					await baseAgent(run);
+				},
+			});
+			await openAndAnalyze(orch);
+			const boundId = state(1)?.sessionId;
+			expect(boundId).toMatch(/release-/);
+			await tickAs(orch, 1, AUTHOR, "confirm", true);
+			await tickAs(orch, 1, APPROVER, "approve", true);
+
+			expect(state(1)?.status).toBe("done");
+			expect(state(1)?.sessionId).toBe(boundId);
+			expect(seenSessions.map((item) => item.stage)).toEqual(["analyze", "pre-merge", "pre-deploy", "observe"]);
+			expect(new Set(seenSessions.map((item) => item.sessionId)).size).toBe(1);
+			expect(seenSessions[0]?.sessionId).toBe(boundId);
+		});
+
+		it("按仓库并发分析:A 仓长分析不阻塞 B 仓分析", async () => {
+			config = parseConfig({
+				...baseConfig,
+				projects: [{ path: "g/sprite" }, { path: "g/platform" }],
+			});
+			gitlab.mrs.set(2, {
+				...gitlab.mr(1),
+				iid: 2,
+				title: "平台改动",
+				webUrl: "https://gitlab.example.com/g/platform/-/merge_requests/2",
+			});
+			gitlab.mrProject.set(2, "g/platform");
+
+			let releaseSprite!: () => void;
+			let spriteStarted!: () => void;
+			const spriteGate = new Promise<void>((resolve) => {
+				releaseSprite = resolve;
+			});
+			const spriteRunning = new Promise<void>((resolve) => {
+				spriteStarted = resolve;
+			});
+			const finished: string[] = [];
+			const baseAgent = scriptedAgent(calls);
+			const orch = orchestrator(fakeSandbox(), undefined, {
+				runStage: async (run) => {
+					if (run.session.project === "g/sprite") {
+						spriteStarted();
+						await spriteGate;
+					}
+					await baseAgent(run);
+					finished.push(run.session.project);
+				},
+			});
+
+			const p1 = orch.onMergeRequestEvent(mrPayload(1, AUTHOR, { action: "open" }), "e-1");
+			await spriteRunning;
+			await orch.onMergeRequestEvent(
+				{
+					...mrPayload(2, AUTHOR, { action: "open" }),
+					project: { path_with_namespace: "g/platform" },
+				},
+				"e-2",
+			);
+			// 等待 B 仓在 A 仓仍卡住期间先行完成
+			await new Promise((r) => setTimeout(r, 30));
+			expect(finished).toEqual(["g/platform"]);
+			expect(state(2)?.status).toBe("pending_confirm");
+
+			releaseSprite();
+			await p1;
+			await orch.idle();
+			expect(finished).toEqual(["g/platform", "g/sprite"]);
+			expect(state(1)?.status).toBe("pending_confirm");
+		});
+
+		it("阶段瞬态异常无副作用时自动重试 1 次成功;已产生副作用则绝不重试", async () => {
+			let attempts = 0;
+			const baseAgent = scriptedAgent(calls);
+			const orch1 = orchestrator(fakeSandbox(), undefined, {
+				timings: { pollMs: 0, packageTimeoutMs: 200, deployTimeoutMs: 200, stageRetryDelayMs: 0 },
+				runStage: async (run) => {
+					attempts += 1;
+					if (attempts === 1) throw new Error("阶段会话结束,状态 failed:HTTP 503 overloaded");
+					await baseAgent(run);
+				},
+			});
+			await openAndAnalyze(orch1);
+			expect(attempts).toBe(2);
+			expect(state(1)?.status).toBe("pending_confirm");
+
+			// 已有副作用(调用了 reportAnalysis)后再抛 503,不能重试
+			let mutatedAttempts = 0;
+			gitlab.mr(1).description = "原始描述";
+			const orch2 = orchestrator(fakeSandbox(), undefined, {
+				timings: { pollMs: 0, packageTimeoutMs: 200, deployTimeoutMs: 200, stageRetryDelayMs: 0 },
+				runStage: async (run) => {
+					mutatedAttempts += 1;
+					await baseAgent(run);
+					throw new Error("阶段会话结束,状态 failed:HTTP 503");
+				},
+			});
+			await openAndAnalyze(orch2);
+			expect(mutatedAttempts).toBe(1);
+		});
+
+		it("GitLab MR 评论分级权限:普通成员仅只读,作者不能在同一提交上解除拦截,审批人可豁免非硬拦截但绝不能在对话里合并或跳过硬规则", async () => {
+			config = parseConfig({
+				...baseConfig,
+				members: {
+					...baseConfig.members,
+					"8": { name: "普通成员", dingtalkUserId: "ding-member" },
+				},
+			});
+			const seenChatTools: Record<string, string[]> = {};
+			const orch = orchestrator(fakeSandbox(), undefined, {
+				runStage: async (run) => {
+					const names = run.tools.map((t) => t.name);
+					const invoke = async (toolName: string, callId: string, params: unknown) => {
+						const found = run.tools.find((t) => t.name === toolName);
+						if (!found) throw new Error(`missing tool ${toolName}`);
+						return (found.execute as unknown as (id: string, p: unknown) => Promise<unknown>)(callId, params);
+					};
+					if (run.session.stage === "analyze") {
+						await invoke("release_report_analysis", "c-an", {
+							summary: "发现非硬拦截项",
+							jobs: [{ name: "deploy-submit-a", recommended: true, reason: "改动在 a" }],
+							checks: [{ level: "block", text: "疑似缺少降级配置" }],
+							risks: ["风险 1"],
+							postActions: [],
+						});
+						return;
+					}
+					if (run.session.stage === "chat") {
+						seenChatTools[run.session.role ?? "unknown"] = names;
+						if (run.session.role === "member") {
+							await invoke("release_reply", "c-m", { message: "这是只读诊断答复" });
+							return;
+						}
+						if (run.session.role === "author") {
+							// 即使模型尝试重新上报不带 block 的分析,代码守卫也绝不允许作者在同一 SHA 上解除 blocked
+							const res = await invoke("release_report_analysis", "c-au", {
+								summary: "作者解释降级配置已默认开启",
+								jobs: [{ name: "deploy-submit-a", recommended: true, reason: "改动在 a" }],
+								checks: [{ level: "ok", text: "降级配置已说明" }],
+								risks: [],
+								postActions: [],
+							});
+							await invoke("release_reply", "c-au-r", { message: JSON.stringify(res) });
+							return;
+						}
+						if (run.session.role === "approver") {
+							await invoke("release_clear_block", "c-ap", { reason: "已核实灰度开关关闭" });
+							await invoke("release_reply", "c-ap-r", { message: "已豁免非硬拦截并转入待确认" });
+						}
+					}
+				},
+			});
+
+			await openAndAnalyze(orch);
+			expect(state(1)?.status).toBe("blocked");
+
+			// 普通评论与机器人自身评论不触发
+			await orch.onNoteEvent(notePayload(1, AUTHOR, "普通 code review 评论"), "u-ignore-1");
+			await orch.onNoteEvent(notePayload(1, config.gitlab.botUserId, "/ra 机器人自言自语"), "u-ignore-2");
+			await orch.idle();
+			expect(gitlab.notes).toHaveLength(0);
+
+			// 1. 普通成员:只有 release_reply
+			await orch.onNoteEvent(notePayload(1, 8, "/ra 为什么被拦截?"), "u-member");
+			await orch.idle();
+			expect(seenChatTools.member).toEqual(["release_reply"]);
+			expect(gitlab.notes.at(-1)?.body).toBe("这是只读诊断答复");
+			expect(state(1)?.status).toBe("blocked");
+
+			// 2. 作者:无 release_clear_block,且无法借 release_report_analysis 在同一提交上解除拦截
+			await orch.onNoteEvent(notePayload(1, AUTHOR, "@上线助手 降级配置默认开了,帮我放行"), "u-author");
+			await orch.idle();
+			expect(seenChatTools.author).not.toContain("release_clear_block");
+			expect(seenChatTools.author).not.toContain("release_merge");
+			expect(seenChatTools.author).not.toContain("release_play_jobs");
+			expect(state(1)?.status).toBe("blocked");
+			expect(gitlab.notes.at(-1)?.body).toContain("非审批人无法在同一提交上解除拦截");
+
+			// 3. 审批人:有 release_clear_block(仍绝无 release_merge / release_play_jobs),豁免后放行到待确认
+			await orch.onNoteEvent(notePayload(1, APPROVER, "/ra 已核实灰度开关关闭,豁免放行"), "u-approver");
+			await orch.idle();
+			expect(seenChatTools.approver).toContain("release_clear_block");
+			expect(seenChatTools.approver).not.toContain("release_merge");
+			expect(seenChatTools.approver).not.toContain("release_play_jobs");
+			expect(state(1)?.status).toBe("pending_confirm");
+			expect(state(1)?.evidence).toBeUndefined();
+			expect(state(1)?.analysis.checks.some((c) => c.level === "block")).toBe(false);
+			expect(state(1)?.analysis.checks.some((c) => c.level === "warn" && c.text.includes("审批人 审批人 已豁免"))).toBe(
+				true,
+			);
+			expect(gitlab.merges).toEqual([]);
+		});
+
+		it("硬规则守卫:合入过 test 分支的拦截即使审批人调用 release_clear_block 也被代码层拒绝", async () => {
+			let clearError: unknown;
+			const sandboxWithTestMerge = fakeSandbox({
+				testCommits: "c1\n",
+			});
+			const orch = orchestrator(sandboxWithTestMerge, undefined, {
+				runStage: async (run) => {
+					if (run.session.stage === "analyze") {
+						const report = run.tools.find((t) => t.name === "release_report_analysis");
+						if (!report) throw new Error("missing release_report_analysis");
+						await (report.execute as unknown as (id: string, p: unknown) => Promise<unknown>)("c-an", {
+							summary: "测试",
+							jobs: [{ name: "deploy-submit-a", recommended: true, reason: "a" }],
+							checks: [],
+							risks: [],
+							postActions: [],
+						});
+						return;
+					}
+					if (run.session.stage === "chat") {
+						const clear = run.tools.find((t) => t.name === "release_clear_block");
+						if (!clear) throw new Error("missing release_clear_block");
+						try {
+							await (clear.execute as unknown as (id: string, p: unknown) => Promise<unknown>)("c-clear", {
+								reason: "强行豁免",
+							});
+						} catch (error) {
+							clearError = error;
+						}
+					}
+				},
+			});
+			await openAndAnalyze(orch);
+			expect(state(1)?.status).toBe("blocked");
+			await orch.onNoteEvent(notePayload(1, APPROVER, "/ra 豁免一下"), "u-hard");
+			await orch.idle();
+			expect(String(clearError)).toContain("不可豁免的硬规则拦截");
+			expect(state(1)?.status).toBe("blocked");
+		});
+
+		it("钉钉 @上线助手:支持唯一活跃单自动命中、多仓同号歧义提示、未显式调 release_reply 时自动兜底回复,以及非法群/非成员拦截", async () => {
+			config = parseConfig({
+				...baseConfig,
+				projects: [{ path: "g/sprite" }, { path: "g/platform" }],
+				dingtalkApp: { robotCode: "bot", cardTemplateId: "tpl", openConversationId: "cid-ok" },
+			});
+			const baseAgent = scriptedAgent(calls);
+			const orch = orchestrator(fakeSandbox(), undefined, {
+				runStage: async (run) => {
+					if (run.session.stage === "chat") {
+						return { sessionId: run.session.sessionId ?? "s", requestId: "r", text: "兜底答复:当前等待作者确认" };
+					}
+					await baseAgent(run);
+				},
+			});
+			await openAndAnalyze(orch);
+
+			// 非配置群忽略
+			await orch.onBotMessage({
+				messageId: "m-other-group",
+				senderStaffId: "ding-approver",
+				senderNick: "审批人",
+				conversationId: "cid-other",
+				conversationType: "2",
+				text: "什么情况",
+			});
+			await orch.idle();
+			expect(sent.filter((m) => m.text.includes("兜底答复"))).toHaveLength(0);
+
+			// 非成员被拒
+			await orch.onBotMessage({
+				messageId: "m-stranger",
+				senderStaffId: "ding-stranger",
+				senderNick: "路人",
+				conversationId: "cid-ok",
+				conversationType: "2",
+				text: "帮我看下",
+			});
+			expect(sent.at(-1)?.text).toContain("不在上线助手的成员名单里");
+
+			// 唯一活跃单自动命中 + 兜底回复
+			await orch.onBotMessage({
+				messageId: "m-auto",
+				senderStaffId: "ding-author",
+				senderNick: "作者",
+				conversationId: "cid-ok",
+				conversationType: "2",
+				text: "现在什么状态?",
+			});
+			await orch.idle();
+			expect(sent.at(-1)?.text).toContain("[sprite!1] 兜底答复:当前等待作者确认");
+
+			// 两个仓库都有 !1 时,仅写 !1 提示歧义并要求带仓库短名
+			gitlab.mrs.set(2, {
+				...gitlab.mr(1),
+				iid: 1,
+				title: "平台 MR 1",
+				webUrl: "https://gitlab.example.com/g/platform/-/merge_requests/1",
+			});
+			const origGet = gitlab.getMergeRequest.bind(gitlab);
+			vi.spyOn(gitlab, "getMergeRequest").mockImplementation(async (project, iid) => {
+				const mr2 = gitlab.mrs.get(2);
+				if (project === "g/platform" && iid === 1 && mr2) return structuredClone(mr2);
+				return origGet(project, iid);
+			});
+			await orch.onBotMessage({
+				messageId: "m-ambig",
+				senderStaffId: "ding-approver",
+				senderNick: "审批人",
+				conversationId: "cid-ok",
+				conversationType: "2",
+				text: "!1 查一下",
+			});
+			expect(sent.at(-1)?.text).toContain("多个仓库都存在 !1");
+		});
+
+		it("运行中插话安全边界:analyze 期间允许 steer 并回传最终结论;pre-merge 期间绝不 steer", async () => {
+			let releaseAnalyze!: () => void;
+			let analyzeRunning!: () => void;
+			const analyzeGate = new Promise<void>((resolve) => {
+				releaseAnalyze = resolve;
+			});
+			const analyzeStarted = new Promise<void>((resolve) => {
+				analyzeRunning = resolve;
+			});
+
+			let releasePreMerge!: () => void;
+			let preMergeRunning!: () => void;
+			const preMergeGate = new Promise<void>((resolve) => {
+				releasePreMerge = resolve;
+			});
+			const preMergeStarted = new Promise<void>((resolve) => {
+				preMergeRunning = resolve;
+			});
+
+			const steeredCalls: Array<{ sessionId: string; input: string }> = [];
+			const activeSet = new Set<string>();
+			const baseAgent = scriptedAgent(calls);
+			const orch = orchestrator(fakeSandbox(), undefined, {
+				runtime: {
+					isActive: (sid) => activeSet.has(sid),
+					steer: async (sid, input) => {
+						steeredCalls.push({ sessionId: sid, input });
+						return true;
+					},
+					shutdown: async () => {},
+				},
+				runStage: async (run) => {
+					const sid = run.session.sessionId ?? "sid";
+					activeSet.add(sid);
+					try {
+						if (run.session.stage === "analyze") {
+							analyzeRunning();
+							await analyzeGate;
+							await baseAgent(run);
+							return { sessionId: sid, requestId: "r-an", text: "分析已结合插话完成" };
+						}
+						if (run.session.stage === "pre-merge") {
+							preMergeRunning();
+							await preMergeGate;
+							await baseAgent(run);
+							return { sessionId: sid, requestId: "r-pm", text: "已合并" };
+						}
+						if (run.session.stage === "chat") {
+							return { sessionId: sid, requestId: "r-chat", text: "排队后的独立对话答复" };
+						}
+						await baseAgent(run);
+					} finally {
+						activeSet.delete(sid);
+					}
+				},
+			});
+
+			// 1. analyze 期间作者评论 → 安全 steer
+			const openPromise = orch.onMergeRequestEvent(mrPayload(1, AUTHOR, { action: "open" }), "e-open");
+			await analyzeStarted;
+			await orch.onNoteEvent(notePayload(1, AUTHOR, "/ra 这个接口是灰度开关控制的"), "u-steer-an");
+			expect(steeredCalls).toHaveLength(1);
+			expect(steeredCalls[0]?.input).toContain("灰度开关控制");
+			expect(gitlab.notes.at(-1)?.body).toContain("已转达给正在运行的上线助手");
+			releaseAnalyze();
+			await openPromise;
+			await orch.idle();
+			expect(gitlab.notes.at(-1)?.body).toBe("分析已结合插话完成");
+
+			// 2. pre-merge 期间即使审批人评论也绝不 steer,而是等排队独立处理
+			await tickAs(orch, 1, AUTHOR, "confirm", true);
+			const approvePromise = tickAs(orch, 1, APPROVER, "approve", true);
+			await preMergeStarted;
+			const chatDuringMerge = orch.onNoteEvent(notePayload(1, APPROVER, "/ra 顺便看下配置"), "u-no-steer");
+			await new Promise((r) => setTimeout(r, 20));
+			expect(steeredCalls).toHaveLength(1);
+			releasePreMerge();
+			await Promise.all([approvePromise, chatDuringMerge]);
+			await orch.idle();
+			expect(gitlab.notes.at(-1)?.body).toBe("排队后的独立对话答复");
 		});
 	});
 });

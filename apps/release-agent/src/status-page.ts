@@ -21,7 +21,7 @@ import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { StoredSessionSnapshot } from "@flower-ai/agent-runtime";
 import { maskSensitive } from "./ack.js";
 import type { ActivityHub } from "./activity.js";
-import { redactMrDescriptions, SYSTEM_PROMPT } from "./agent/prompts.js";
+import { redactMrDescriptions, SUBAGENT_PROMPTS, type SubagentRoleName, SYSTEM_PROMPT } from "./agent/prompts.js";
 import type { ReleaseOverview } from "./orchestrator.js";
 import type { FileReleaseArchive } from "./release-archive.js";
 import type { FileSessionStore, SessionMeta } from "./session-store.js";
@@ -30,7 +30,7 @@ import type { FileSessionStore, SessionMeta } from "./session-store.js";
 export interface StatusSources {
 	overview(): Promise<Array<{ project: string; releases: ReleaseOverview[] }>>;
 	queue(): Record<string, number>;
-	store: Pick<FileSessionStore, "list" | "read" | "ids">;
+	store: Pick<FileSessionStore, "list" | "read" | "ids"> & Partial<Pick<FileSessionStore, "readSubagent" | "stat">>;
 	/** 上线单 30 天快照;缺省时历史里只有概览里的单 */
 	archive?: Pick<FileReleaseArchive, "list">;
 	activity: Pick<ActivityHub, "recent" | "subscribe">;
@@ -39,12 +39,57 @@ export interface StatusSources {
 	now?: () => number;
 }
 
+/** 会话中单次请求(阶段或人类对话)的切片摘要 */
+export interface SessionRequestSummary {
+	requestId: string;
+	stage: string;
+	trigger?: string | undefined;
+	actor?: string | undefined;
+	role?: string | undefined;
+	status: string;
+	startedAt?: string | undefined;
+	endedAt?: string | undefined;
+	failure?: string | undefined;
+	/** 覆盖的模型轮次下标区间 [startTurn, endTurn) */
+	startTurn: number;
+	endTurn: number;
+	/** 覆盖的工具调用下标区间 [startCall, endCall) */
+	startCall: number;
+	endCall: number;
+	/** 本轮送达的运行中插话条数 */
+	steerCount: number;
+}
+
+/** 挂在父会话下的只读子代理摘要 */
+export interface SubagentSummary {
+	childId: string;
+	runId: string;
+	toolCallId: string;
+	role: string;
+	title?: string | undefined;
+	status: string;
+	requestId: string;
+	createdAt: number;
+	endedAt?: number | undefined;
+	failure?: string | undefined;
+}
+
 /** `/api/state` 里的一次会话摘要 */
 export interface SessionSummary {
 	sessionId: string;
 	project: string;
 	iid: number;
 	stage: string;
+	/** 持久主会话最近一次请求的阶段 */
+	latestStage?: string | undefined;
+	/** 持久主会话经历过的阶段列表(去重保序) */
+	stages?: string[] | undefined;
+	/** 本会话累计请求轮数(阶段 + 对话) */
+	requestCount?: number | undefined;
+	/** 每次阶段/对话请求的切片信息 */
+	requests?: SessionRequestSummary[] | undefined;
+	/** 本会话派出的子代理摘要列表 */
+	subagents?: SubagentSummary[] | undefined;
 	startedAt: string;
 	endedAt?: string | undefined;
 	/** running:排队或运行中;done:成功;failed:失败、取消或中断 */
@@ -140,9 +185,15 @@ export function createStatusPage(
 	const uiDir = sources.uiDir ?? DEFAULT_UI_DIR;
 	let cached: { at: number; value: unknown } | undefined;
 	let state: { at: number; value: Promise<unknown> } | undefined;
-	// 结束了的会话不会再变,摘要按会话 ID 记住,避免每次刷新都重读全部会话文件
-	const finished = new Map<string, SessionSummary>();
+	// 已结束会话摘要按文件 mtime 缓存;持久主会话追加新阶段或收到运行事件时立即失效重算
+	const finished = new Map<string, { mtimeMs?: number; summary: SessionSummary }>();
 	const assets = new Map<string, { body: Buffer; etag: string }>();
+	sources.activity.subscribe((item) => {
+		if (item.kind === "runtime") {
+			finished.delete(item.session.sessionId);
+			state = undefined;
+		}
+	});
 
 	const overview = async () => {
 		if (!cached || now() - cached.at > OVERVIEW_TTL_MS) {
@@ -160,15 +211,21 @@ export function createStatusPage(
 		const live = new Set(ids);
 		for (const id of [...finished.keys()]) if (!live.has(id)) finished.delete(id);
 		for (const id of ids) {
-			let summary = finished.get(id);
+			const cachedEntry = finished.get(id);
+			const mtimeMs = sources.store.stat ? await sources.store.stat(id).catch(() => undefined) : undefined;
+			let summary =
+				cachedEntry && (mtimeMs === undefined ? cachedEntry.mtimeMs === undefined : cachedEntry.mtimeMs === mtimeMs)
+					? cachedEntry.summary
+					: undefined;
 			if (!summary) {
 				const file = await sources.store.read(id).catch(() => undefined);
 				if (!file) continue;
 				summary = summarizeSession(file.meta, file.snapshot);
-				if (summary.status !== "running") finished.set(id, summary);
+				if (summary.status !== "running") finished.set(id, { mtimeMs, summary });
 			}
-			// 会话 ID 按开始时间倒序,遇到第一个过期的就可以停
-			if (at - Date.parse(summary.startedAt) > RETENTION_MS) break;
+			// 会话 ID 按开始时间倒序,遇到最早活跃时刻也超期的即可停
+			const activeAt = Date.parse(summary.endedAt ?? summary.startedAt);
+			if (at - activeAt > RETENTION_MS) break;
 			list.push(summary);
 		}
 		return list;
@@ -304,6 +361,57 @@ export function createStatusPage(
 			});
 			return true;
 		}
+		const subDetail = /^\/api\/sessions\/([^/]+)\/subagents\/([^/]+)$/.exec(path);
+		if (subDetail) {
+			const parentId = decodeURIComponent(subDetail[1] as string);
+			const childId = decodeURIComponent(subDetail[2] as string);
+			const file = await sources.store.readSubagent?.(parentId, childId);
+			if (!file) {
+				json(res, 404, { error: "not_found" });
+				return true;
+			}
+			const parentFile = await sources.store.read(parentId).catch(() => undefined);
+			const parentRecord = parentFile?.snapshot.subagents?.find((entry) => entry.link.childId === childId);
+			const durations = collectDurations(file.snapshot);
+			const syntheticMeta: SessionMeta = {
+				sessionId: file.meta.sessionId,
+				project: file.meta.project,
+				iid: file.meta.iid,
+				stage: file.meta.role,
+				startedAt: file.meta.startedAt,
+			};
+			json(res, 200, {
+				meta: file.meta,
+				record: parentRecord
+					? {
+							childId: parentRecord.link.childId,
+							runId: parentRecord.link.runId,
+							toolCallId: parentRecord.link.toolCallId,
+							role: parentRecord.link.role,
+							title: parentRecord.title,
+							task: clean(parentRecord.task, 2000).text,
+							mode: parentRecord.mode,
+							status: parentRecord.status,
+							createdAt: parentRecord.createdAt,
+							endedAt: parentRecord.endedAt,
+							failure: parentRecord.failure ? clean(parentRecord.failure.message, 2000).text : undefined,
+						}
+					: undefined,
+				summary: summarizeSession(syntheticMeta, file.snapshot),
+				systemPrompt: SUBAGENT_PROMPTS[file.meta.role as SubagentRoleName] ?? "",
+				requests: file.snapshot.requests.map((request) => ({
+					requestId: request.requestId,
+					status: request.status,
+					startedAt: request.startedAt,
+					endedAt: request.endedAt,
+					failure: request.failure ? clean(request.failure.message, 2000).text : undefined,
+				})),
+				transcript: buildTranscript(file.snapshot.messages),
+				toolDurations: Object.fromEntries(durations),
+				turns: turnTimes(file.snapshot),
+			});
+			return true;
+		}
 		const detail = /^\/api\/sessions\/([^/]+)$/.exec(path);
 		if (detail) {
 			const file = await sources.store.read(decodeURIComponent(detail[1] as string));
@@ -311,21 +419,46 @@ export function createStatusPage(
 				json(res, 404, { error: "not_found" });
 				return true;
 			}
-			const durations = new Map<string, number>();
-			for (const request of file.snapshot.requests) {
-				for (const step of request.steps ?? []) {
-					if (step.endedAt !== undefined) durations.set(step.toolCallId, step.endedAt - step.startedAt);
-				}
-			}
+			const durations = collectDurations(file.snapshot);
+			const summary = summarizeSession(file.meta, file.snapshot);
+			const reqMeta = file.meta.requests ?? {};
 			json(res, 200, {
 				meta: file.meta,
-				summary: summarizeSession(file.meta, file.snapshot),
+				summary,
 				systemPrompt: SYSTEM_PROMPT,
-				requests: file.snapshot.requests.map((request) => ({
-					status: request.status,
-					startedAt: request.startedAt,
-					endedAt: request.endedAt,
-					failure: request.failure?.message,
+				requests: file.snapshot.requests.map((request) => {
+					const info = reqMeta[request.requestId];
+					return {
+						requestId: request.requestId,
+						stage: info?.stage ?? file.meta.stage,
+						trigger: info?.trigger,
+						actor: info?.actor,
+						role: info?.role,
+						status: request.status,
+						startedAt: request.startedAt,
+						endedAt: request.endedAt,
+						failure: request.failure ? clean(request.failure.message, 2000).text : undefined,
+						steers: (request.steers ?? []).map((steer) => ({
+							steerId: steer.steerId,
+							input: clean(steer.input, 2000).text,
+							at: steer.at,
+						})),
+					};
+				}),
+				subagents: (file.snapshot.subagents ?? []).map((entry) => ({
+					childId: entry.link.childId,
+					runId: entry.link.runId,
+					toolCallId: entry.link.toolCallId,
+					role: entry.link.role,
+					title: entry.title,
+					task: clean(entry.task, 500).text,
+					mode: entry.mode,
+					status: entry.status,
+					requestId: entry.requestId,
+					createdAt: entry.createdAt,
+					endedAt: entry.endedAt,
+					result: entry.result ? clean(entry.result, TOOL_RESULT_CHARS).text : undefined,
+					failure: entry.failure ? clean(entry.failure.message, 2000).text : undefined,
 				})),
 				transcript: buildTranscript(file.snapshot.messages),
 				toolDurations: Object.fromEntries(durations),
@@ -357,7 +490,7 @@ export function createStatusPage(
 }
 
 /**
- * 会话摘要:状态、模型、轮数和每次工具调用的名字、轮次、结果状态、耗时与目标
+ * 会话摘要:状态、模型、轮数、多请求阶段切片、子代理列表与每次工具调用摘要
  *
  * @param meta 会话信息
  * @param snapshot 运行时快照
@@ -374,7 +507,12 @@ export function summarizeSession(meta: SessionMeta, snapshot: StoredSessionSnaps
 	let model = "";
 	let turn = -1;
 	const calls: SessionSummary["calls"] = [];
+	/** 每条消息在 messages 中的位置对应的累计 assistant 轮数与 toolCall 数,用于按请求切片 */
+	const turnOffsetAtMsg: number[] = [];
+	const callOffsetAtMsg: number[] = [];
 	for (const message of snapshot.messages) {
+		turnOffsetAtMsg.push(turn + 1);
+		callOffsetAtMsg.push(calls.length);
 		const value = message as unknown as Record<string, unknown>;
 		if (value.role !== "assistant") continue;
 		turn++;
@@ -392,10 +530,71 @@ export function summarizeSession(meta: SessionMeta, snapshot: StoredSessionSnaps
 				isError: results.get(id) === true,
 				done: results.has(id),
 				ms: step?.endedAt === undefined ? undefined : step.endedAt - step.startedAt,
-				hint: hintOf(part.arguments),
+				hint: hintOf(part.arguments, String(part.name ?? "")),
 			});
 		}
 	}
+	const totalTurns = turn + 1;
+	const totalCalls = calls.length;
+
+	// 计算每条 RequestRecord 在 messages 中对应的起始下标,支持多阶段/多轮对话切片展示
+	const reqStarts = resolveRequestMessageIndices(snapshot);
+	const reqMeta = meta.requests ?? {};
+	const requestSummaries: SessionRequestSummary[] = snapshot.requests.map((request, index) => {
+		const info = reqMeta[request.requestId];
+		const startMsg = reqStarts[index];
+		let endMsg = snapshot.messages.length;
+		for (let next = index + 1; next < reqStarts.length; next++) {
+			const candidate = reqStarts[next];
+			if (candidate !== undefined && (startMsg === undefined || candidate >= startMsg)) {
+				endMsg = candidate;
+				break;
+			}
+		}
+		const startTurn = startMsg !== undefined ? (turnOffsetAtMsg[startMsg] ?? totalTurns) : totalTurns;
+		const endTurn = startMsg !== undefined ? (turnOffsetAtMsg[endMsg] ?? totalTurns) : totalTurns;
+		const startCall = startMsg !== undefined ? (callOffsetAtMsg[startMsg] ?? totalCalls) : totalCalls;
+		const endCall = startMsg !== undefined ? (callOffsetAtMsg[endMsg] ?? totalCalls) : totalCalls;
+		return {
+			requestId: request.requestId,
+			stage: info?.stage ?? meta.stage,
+			...(info?.trigger ? { trigger: info.trigger } : {}),
+			...(info?.actor ? { actor: info.actor } : {}),
+			...(info?.role ? { role: info.role } : {}),
+			status: request.status,
+			...(request.startedAt !== undefined ? { startedAt: new Date(request.startedAt).toISOString() } : {}),
+			...(request.endedAt !== undefined ? { endedAt: new Date(request.endedAt).toISOString() } : {}),
+			...(request.failure ? { failure: clean(request.failure.message, 2000).text } : {}),
+			startTurn,
+			endTurn,
+			startCall,
+			endCall,
+			steerCount: request.steers?.length ?? 0,
+		};
+	});
+
+	const stageList: string[] = [];
+	for (const req of requestSummaries) {
+		if (!stageList.includes(req.stage)) stageList.push(req.stage);
+	}
+	if (stageList.length === 0) stageList.push(meta.latestStage ?? meta.stage);
+	const latestStage = requestSummaries.at(-1)?.stage ?? meta.latestStage ?? meta.stage;
+
+	const subagents: SubagentSummary[] | undefined = snapshot.subagents?.length
+		? snapshot.subagents.map((entry) => ({
+				childId: entry.link.childId,
+				runId: entry.link.runId,
+				toolCallId: entry.link.toolCallId,
+				role: entry.link.role,
+				...(entry.title ? { title: entry.title } : {}),
+				status: entry.status,
+				requestId: entry.requestId,
+				createdAt: entry.createdAt,
+				...(entry.endedAt !== undefined ? { endedAt: entry.endedAt } : {}),
+				...(entry.failure ? { failure: clean(entry.failure.message, 2000).text } : {}),
+			}))
+		: undefined;
+
 	const last = snapshot.requests.at(-1);
 	const status =
 		!last || ["queued", "running", "cancelling"].includes(last.status)
@@ -408,15 +607,55 @@ export function summarizeSession(meta: SessionMeta, snapshot: StoredSessionSnaps
 		project: meta.project,
 		iid: meta.iid,
 		stage: meta.stage,
+		...(latestStage !== meta.stage ? { latestStage } : {}),
+		...(stageList.length > 0 ? { stages: stageList } : {}),
+		...(requestSummaries.length > 0 ? { requestCount: requestSummaries.length, requests: requestSummaries } : {}),
+		...(subagents ? { subagents } : {}),
 		startedAt: meta.startedAt,
 		endedAt: last?.endedAt === undefined ? undefined : new Date(last.endedAt).toISOString(),
 		status,
 		failure: last?.failure ? clean(last.failure.message, 2000).text : undefined,
 		model,
-		turnCount: turn + 1,
-		steps: calls.length,
+		turnCount: totalTurns,
+		steps: totalCalls,
 		calls,
 	};
+}
+
+/** 收集会话中所有已完成工具步骤的耗时(毫秒) */
+function collectDurations(snapshot: StoredSessionSnapshot): Map<string, number> {
+	const durations = new Map<string, number>();
+	for (const request of snapshot.requests) {
+		for (const step of request.steps ?? []) {
+			if (step.endedAt !== undefined) durations.set(step.toolCallId, step.endedAt - step.startedAt);
+		}
+	}
+	return durations;
+}
+
+/** 匹配每条 RequestRecord 在 snapshot.messages 中对应的 user 消息起点 */
+function resolveRequestMessageIndices(snapshot: StoredSessionSnapshot): Array<number | undefined> {
+	const messages = snapshot.messages.map((message) => message as unknown as Record<string, unknown>);
+	const used = new Set<number>();
+	const result: Array<number | undefined> = [];
+	for (const request of snapshot.requests) {
+		let idx = request.userMessageIndex;
+		if (idx === undefined || idx < 0 || idx >= messages.length || messages[idx]?.role !== "user") {
+			idx = messages.findIndex(
+				(msg, i) => !used.has(i) && msg.role === "user" && msg.flowerRequestId === request.requestId,
+			);
+			if (idx < 0) {
+				idx = messages.findIndex((msg, i) => !used.has(i) && msg.role === "user");
+			}
+		}
+		if (idx >= 0) {
+			used.add(idx);
+			result.push(idx);
+		} else {
+			result.push(undefined);
+		}
+	}
+	return result;
 }
 
 /**
@@ -452,10 +691,34 @@ export function turnTimes(snapshot: StoredSessionSnapshot): Array<{ startedAt: n
 }
 
 /** 工具参数里最能说明目标的一项,打码后截断 */
-function hintOf(args: unknown): string {
+function hintOf(args: unknown, toolName = ""): string {
 	if (!args || typeof args !== "object") return "";
 	const value = args as Record<string, unknown>;
-	const keys = ["path", "command", "resource", "name", "reason", "summary", "at", "jobs", "namespace"];
+	if (toolName === "subagent") {
+		const action = typeof value.action === "string" ? value.action : "run";
+		if (action !== "run") {
+			const id = typeof value.childId === "string" ? value.childId : typeof value.taskId === "string" ? value.taskId : "";
+			return clean(id ? `${action} ${id}` : action, HINT_CHARS).text;
+		}
+		if (Array.isArray(value.tasks) && value.tasks.length > 0) {
+			const roles = value.tasks
+				.map((item) =>
+					typeof item === "object" && item !== null && typeof (item as Record<string, unknown>).agent === "string"
+						? ((item as Record<string, unknown>).agent as string)
+						: "",
+				)
+				.filter(Boolean);
+			return clean(
+				roles.length > 0
+					? `派出 ${value.tasks.length} 个子代理(${roles.join("、")})`
+					: `派出 ${value.tasks.length} 个子代理`,
+				HINT_CHARS,
+			).text;
+		}
+		const label = [value.agent, value.title].filter((item) => typeof item === "string" && item.trim()).join(": ");
+		if (label) return clean(label, HINT_CHARS).text;
+	}
+	const keys = ["path", "command", "resource", "name", "reason", "message", "summary", "at", "jobs", "namespace"];
 	for (const key of keys) {
 		const item = value[key];
 		if (item === undefined || item === null || item === "") continue;
@@ -530,6 +793,14 @@ export function buildTranscript(messages: readonly AgentMessage[]): TranscriptEn
 					truncated: result.truncated,
 				};
 			}
+			case "flowerSubagentResult":
+			case "flowerToolReceipt":
+				return {
+					kind: "other",
+					at,
+					role: String(value.role),
+					text: clean(textOf(value.content), TOOL_RESULT_CHARS).text,
+				};
 			default:
 				return { kind: "other", at, role: String(value.role ?? ""), text: clean(textOf(value.content), TEXT_CHARS).text };
 		}

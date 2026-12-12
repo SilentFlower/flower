@@ -8,11 +8,14 @@
 
 import { describe, expect, it, vi } from "vitest";
 import {
+	BOT_MESSAGE_TOPIC,
+	type BotMessage,
 	CARD_CALLBACK_TOPIC,
 	type CardAction,
 	createAppNotifier,
 	createCardApi,
 	handleStreamFrame,
+	startCardStream,
 } from "../dingtalk-app.js";
 
 /** 记录请求并按地址返回固定响应的 fetch */
@@ -274,5 +277,90 @@ describe("Stream 帧", () => {
 			(frame) => sent.push(frame),
 		);
 		expect(JSON.parse(JSON.parse(sent[0] as string).data)).toEqual({ response: {} });
+	});
+
+	it("机器人群消息先立即回执 200 再异步交给 onMessage,支持纯文本与富文本", async () => {
+		const sent: string[] = [];
+		const messages: BotMessage[] = [];
+		let releaseHandler!: () => void;
+		const gate = new Promise<void>((resolve) => {
+			releaseHandler = resolve;
+		});
+		const botFrame = JSON.stringify({
+			type: "CALLBACK",
+			headers: { topic: BOT_MESSAGE_TOPIC, messageId: "hdr-1", contentType: "application/json" },
+			data: JSON.stringify({
+				msgId: "bot-msg-1",
+				senderStaffId: "619639481",
+				senderNick: "赵维豪",
+				conversationId: "cid123==",
+				conversationType: "2",
+				robotCode: "robot",
+				text: { content: " !12 帮我放行 " },
+			}),
+		});
+		await handleStreamFrame(
+			botFrame,
+			async () => ({}),
+			(frame) => sent.push(frame),
+			async (msg) => {
+				messages.push(msg);
+				await gate;
+			},
+		);
+		// 未等 onMessage 结束就已经发送 200 OK 回执,避免钉钉 60s 重推
+		expect(sent).toHaveLength(1);
+		expect(JSON.parse(sent[0] as string)).toMatchObject({ code: 200, headers: { messageId: "hdr-1" }, message: "OK" });
+		expect(messages).toEqual([
+			{
+				messageId: "bot-msg-1",
+				senderStaffId: "619639481",
+				senderNick: "赵维豪",
+				conversationId: "cid123==",
+				conversationType: "2",
+				robotCode: "robot",
+				text: "!12 帮我放行",
+			},
+		]);
+		releaseHandler();
+
+		const richFrame = JSON.stringify({
+			type: "CALLBACK",
+			headers: { topic: BOT_MESSAGE_TOPIC, messageId: "hdr-2", contentType: "application/json" },
+			data: JSON.stringify({
+				msgId: "bot-msg-2",
+				senderStaffId: "632004185",
+				senderNick: "刘英轲",
+				conversationId: "cid123==",
+				conversationType: "2",
+				content: { richText: [{ text: "sprite!9 " }, { text: "日志报错了" }] },
+			}),
+		});
+		await handleStreamFrame(
+			richFrame,
+			async () => ({}),
+			(frame) => sent.push(frame),
+			async (msg) => {
+				messages.push(msg);
+			},
+		);
+		expect(messages.at(-1)?.text).toBe("sprite!9 日志报错了");
+	});
+
+	it("startCardStream 传入 onMessage 时同连接订阅卡片回调与机器人消息两个 topic", async () => {
+		const { calls, impl } = fakeFetch({
+			"/v1.0/gateway/connections/open": { endpoint: "wss://stream.example.com", ticket: "t1" },
+		});
+		const stream = startCardStream(credentials, async () => ({}), {
+			fetchImpl: impl,
+			openSocket: () => ({ send() {}, close() {}, onmessage: null, onclose: null, onerror: null }),
+			onMessage: async () => {},
+		});
+		await new Promise((r) => setTimeout(r, 10));
+		stream.stop();
+		expect(calls[0]?.body.subscriptions).toEqual([
+			{ type: "CALLBACK", topic: CARD_CALLBACK_TOPIC },
+			{ type: "CALLBACK", topic: BOT_MESSAGE_TOPIC },
+		]);
 	});
 });

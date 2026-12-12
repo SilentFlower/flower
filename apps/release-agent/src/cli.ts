@@ -9,7 +9,7 @@
 import { join } from "node:path";
 import { createAckReader } from "./ack.js";
 import { ActivityHub } from "./activity.js";
-import { createRuntimeStageRunner, resolveModelConfig } from "./agent/session.js";
+import { createReleaseRuntime, resolveModelConfig } from "./agent/session.js";
 import { ConfigStore, readServeSecrets, requireEnv } from "./config.js";
 import { createAppNotifier, createCardApi, startCardStream } from "./dingtalk-app.js";
 import { createReleaseGitlab } from "./gitlab.js";
@@ -40,6 +40,7 @@ async function serve(): Promise<void> {
 	const sessions = new FileSessionStore(join(secrets.stateDir, "sessions"));
 	const archive = new FileReleaseArchive(join(secrets.stateDir, "releases"));
 	const activity = new ActivityHub();
+	const runtime = createReleaseRuntime({ sandbox, workspaceDir: secrets.workspaceDir, store: sessions, activity });
 	const orchestrator = new Orchestrator({
 		config: () => store.current(),
 		gitlab: createReleaseGitlab(initial.gitlab.url, secrets.gitlabToken),
@@ -53,7 +54,8 @@ async function serve(): Promise<void> {
 			initial.specRepo.branch,
 			secrets.gitlabToken,
 		),
-		runStage: createRuntimeStageRunner({ sandbox, workspaceDir: secrets.workspaceDir, store: sessions, activity }),
+		runStage: runtime.run,
+		runtime,
 		activity,
 		archive,
 		stateKey: secrets.stateKey,
@@ -89,19 +91,29 @@ async function serve(): Promise<void> {
 		);
 	void prune();
 	const pruneTimer = setInterval(prune, PRUNE_INTERVAL_MS);
-	// 卡片按钮点击经 Stream 长连接回传;同一个 Client ID 只能有一个连接,与单副本部署一致
+	// 卡片按钮点击与 @上线助手 群消息共用同一条 Stream 长连接;同一个 Client ID 只能有一个连接,与单副本部署一致
 	const stream = secrets.dingtalkApp
-		? startCardStream(secrets.dingtalkApp, (action) => orchestrator.onCardAction(action))
+		? startCardStream(secrets.dingtalkApp, (action) => orchestrator.onCardAction(action), {
+				onMessage: (message) => orchestrator.onBotMessage(message),
+			})
 		: undefined;
 
+	let shuttingDown = false;
 	for (const signal of ["SIGINT", "SIGTERM"] as const) {
 		process.on(signal, () => {
-			console.log(`[release-agent] 收到 ${signal},准备关闭`);
+			if (shuttingDown) return;
+			shuttingDown = true;
+			console.log(`[release-agent] 收到 ${signal},开始优雅关闭并等待在途会话收尾`);
 			clearInterval(timer);
 			clearInterval(pruneTimer);
 			stream?.stop();
 			server.close();
-			process.exit(0);
+			void orchestrator
+				.shutdown(25_000)
+				.catch((error: unknown) =>
+					console.warn("[release-agent] 优雅关闭出错:", error instanceof Error ? error.message : error),
+				)
+				.finally(() => process.exit(0));
 		});
 	}
 }

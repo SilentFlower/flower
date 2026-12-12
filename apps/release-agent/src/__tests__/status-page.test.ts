@@ -190,6 +190,7 @@ describe("工具结果摘要与实时事件", () => {
 
 describe("运行状态网页", () => {
 	let dir: string;
+	let store: FileSessionStore;
 	let server: Server;
 	let base: string;
 	let overviewCalls: number;
@@ -257,7 +258,7 @@ describe("运行状态网页", () => {
 
 	beforeEach(async () => {
 		dir = mkdtempSync(join(tmpdir(), "ra-ui-"));
-		const store = new FileSessionStore(dir);
+		store = new FileSessionStore(dir);
 		sessionId = sessionIdOf("g/sprite", 7, "pre-merge", AT);
 		store.begin({ sessionId, project: "g/sprite", iid: 7, stage: "pre-merge", startedAt: AT.toISOString() });
 		await store.save(
@@ -538,6 +539,229 @@ describe("运行状态网页", () => {
 			{ kind: "other", at: 1, role: "flowerToolReceipt", text: "回执 token: ***" },
 			{ kind: "prompt", at: 2, text: "[图片]" },
 		]);
+	});
+
+	it("持久主会话追加阶段后 /api/state 缓存实时失效,返回阶段切片与子代理摘要;子代理详情接口校验归属并打码截断", async () => {
+		const parentId = sessionIdOf("g/sprite", 21, "release", AT);
+		const parentScope = { host: "h", subject: { kind: "service" as const, id: "s" }, sessionId: parentId };
+		store.begin({ sessionId: parentId, project: "g/sprite", iid: 21, stage: "release", startedAt: AT.toISOString() });
+		store.recordRequest(parentId, "req-1", { stage: "analyze", trigger: "stage", startedAt: AT.toISOString() });
+		await store.save(parentScope, {
+			version: 1,
+			workspaceId: "g/sprite",
+			lastSequence: 2,
+			artifacts: [],
+			operations: [],
+			requests: [
+				{
+					requestId: "req-1",
+					workspaceId: "g/sprite",
+					input: "分析",
+					status: "succeeded",
+					userMessageIndex: 0,
+					text: "分析完成",
+					startedAt: AT.getTime(),
+					endedAt: AT.getTime() + 1_000,
+					toolResults: [],
+					steps: [{ toolCallId: "sub-call-1", toolName: "subagent", startedAt: AT.getTime(), endedAt: AT.getTime() + 500 }],
+				},
+			],
+			messages: [
+				{ role: "user", content: "第一轮分析", timestamp: AT.getTime() },
+				{
+					role: "assistant",
+					model: "gpt-5",
+					stopReason: "toolUse",
+					usage: { input: 10, output: 5, cacheRead: 0 },
+					content: [
+						{ type: "toolCall", id: "sub-call-1", name: "subagent", arguments: { agent: "ops_inspector", title: "查 ACK" } },
+					],
+					timestamp: AT.getTime() + 100,
+				},
+				{
+					role: "toolResult",
+					toolCallId: "sub-call-1",
+					toolName: "subagent",
+					content: [{ type: "text", text: "ACK 正常" }],
+					isError: false,
+					timestamp: AT.getTime() + 600,
+				},
+			] as never,
+			subagents: [
+				{
+					link: {
+						sessionId: parentId,
+						runId: "run-1",
+						toolCallId: "sub-call-1",
+						childId: "child-ops-1",
+						role: "ops_inspector",
+					},
+					title: "查 ACK",
+					task: "核实生产 Pod token=secret123",
+					mode: "foreground",
+					status: "succeeded",
+					requestId: "req-1",
+					delivered: true,
+					createdAt: AT.getTime() + 100,
+					endedAt: AT.getTime() + 550,
+					result: "Pod Ready",
+				},
+			],
+		});
+
+		// 子会话自动落盘到 subagents/
+		await store.save(
+			{
+				host: "h",
+				subject: { kind: "service", id: "s" },
+				sessionId: "child-ops-1",
+				parent: {
+					sessionId: parentId,
+					runId: "run-1",
+					toolCallId: "sub-call-1",
+					childId: "child-ops-1",
+					role: "ops_inspector",
+				},
+			},
+			{
+				version: 1,
+				workspaceId: "g/sprite",
+				lastSequence: 1,
+				artifacts: [],
+				operations: [],
+				requests: [
+					{
+						requestId: "c-req-1",
+						workspaceId: "g/sprite",
+						input: "核实生产 Pod",
+						status: "succeeded",
+						text: "Pod Ready",
+						startedAt: AT.getTime() + 120,
+						endedAt: AT.getTime() + 500,
+						toolResults: [],
+						steps: [],
+					},
+				],
+				messages: [
+					{ role: "user", content: "核实生产 Pod", timestamp: AT.getTime() + 120 },
+					{
+						role: "toolResult",
+						toolCallId: "c-t1",
+						toolName: "release_ack_get",
+						content: [{ type: "text", text: `password=hunter2\n${"a".repeat(5000)}` }],
+						isError: false,
+						timestamp: AT.getTime() + 300,
+					},
+				] as never,
+			},
+		);
+
+		// 第一次拉取 /api/state 命中 analyze
+		const first = (await (await fetch(`${base}/api/state`)).json()) as {
+			sessions: Array<{ sessionId: string; latestStage?: string; stages?: string[]; subagents?: unknown[] }>;
+		};
+		const s1 = first.sessions.find((item) => item.sessionId === parentId);
+		expect(s1?.latestStage).toBe("analyze");
+		expect(s1?.stages).toEqual(["analyze"]);
+		expect(s1?.subagents).toHaveLength(1);
+
+		// 同一持久会话追加第二轮人类对话请求 + 发布运行事件
+		store.recordRequest(parentId, "req-2", {
+			stage: "chat",
+			trigger: "gitlab_note",
+			actor: "赵维豪",
+			role: "approver",
+			startedAt: new Date(AT.getTime() + 2_000).toISOString(),
+		});
+		const prev = await store.read(parentId);
+		if (!prev) throw new Error("expected parent session");
+		await store.save(parentScope, {
+			...prev.snapshot,
+			workspaceId: "g/sprite",
+			requests: [
+				...prev.snapshot.requests,
+				{
+					requestId: "req-2",
+					workspaceId: "g/sprite",
+					input: "审批人豁免",
+					status: "succeeded",
+					userMessageIndex: 3,
+					text: "已豁免",
+					startedAt: AT.getTime() + 2_000,
+					endedAt: AT.getTime() + 2_500,
+					toolResults: [],
+					steps: [],
+				},
+			],
+			messages: [
+				...prev.snapshot.messages,
+				{ role: "user", content: "## 人类对话(已核验身份)", timestamp: AT.getTime() + 2_000 },
+				{
+					role: "assistant",
+					model: "gpt-5",
+					stopReason: "stop",
+					usage: { input: 20, output: 8, cacheRead: 0 },
+					content: [{ type: "text", text: "已豁免并通知确认" }],
+					timestamp: AT.getTime() + 2_200,
+				},
+			] as never,
+		});
+		hub.publishRuntime(prev.meta, {
+			type: "terminal",
+			status: "succeeded",
+			sessionId: parentId,
+			requestId: "req-2",
+			sequence: 3,
+			at: AT.getTime() + 2_500,
+		});
+
+		// 无需等待 5 秒缓存过期,立即看到第二阶段更新
+		const second = (await (await fetch(`${base}/api/state`)).json()) as {
+			sessions: Array<{
+				sessionId: string;
+				latestStage?: string;
+				stages?: string[];
+				requestCount?: number;
+				requests?: Array<{ stage: string; actor?: string; startTurn: number; endTurn: number }>;
+			}>;
+		};
+		const s2 = second.sessions.find((item) => item.sessionId === parentId);
+		expect(s2?.latestStage).toBe("chat");
+		expect(s2?.stages).toEqual(["analyze", "chat"]);
+		expect(s2?.requestCount).toBe(2);
+		expect(s2?.requests?.[1]).toMatchObject({ stage: "chat", actor: "赵维豪", startTurn: 1, endTurn: 2 });
+
+		// 按 stage=chat 也能筛出持久主会话
+		const filtered = (await (await fetch(`${base}/api/sessions?stage=chat`)).json()) as {
+			sessions: Array<{ sessionId: string }>;
+		};
+		expect(filtered.sessions.map((item) => item.sessionId)).toContain(parentId);
+
+		// 子代理详情接口:校验父子归属 + 打码 + 4000 字截断
+		const subRes = await fetch(`${base}/api/sessions/${encodeURIComponent(parentId)}/subagents/child-ops-1`);
+		expect(subRes.status).toBe(200);
+		const subBody = (await subRes.json()) as {
+			systemPrompt: string;
+			record: { task: string };
+			transcript: Array<{ kind: string; result?: string; truncated?: boolean }>;
+		};
+		expect(subBody.systemPrompt).toContain("ops_inspector");
+		expect(subBody.record.task).not.toContain("secret123");
+		const toolEntry = subBody.transcript.find((item) => item.kind === "tool");
+		expect(toolEntry?.result).not.toContain("hunter2");
+		expect(toolEntry?.truncated).toBe(true);
+		expect(toolEntry?.result?.length ?? 0).toBeLessThanOrEqual(4001);
+
+		// 跨父会话读取子代理返回 404
+		const wrongParent = await fetch(`${base}/api/sessions/other-parent-session/subagents/child-ops-1`);
+		expect(wrongParent.status).toBe(404);
+
+		// prune 同步清理过期的子代理快照文件
+		const subPath = join(dir, "subagents", "child-ops-1.json");
+		const oldTime = new Date(AT.getTime() - 40 * 24 * 3_600_000);
+		utimesSync(subPath, oldTime, oldTime);
+		expect(await store.prune(30 * 24 * 3_600_000, AT.getTime())).toBeGreaterThanOrEqual(1);
+		expect(await store.readSubagent(parentId, "child-ops-1")).toBeUndefined();
 	});
 });
 

@@ -13,6 +13,8 @@ const API = "https://api.dingtalk.com";
 const GATEWAY_URL = `${API}/v1.0/gateway/connections/open`;
 /** 卡片回传请求的 Stream topic */
 export const CARD_CALLBACK_TOPIC = "/v1.0/card/instances/callback";
+/** 应用机器人接收群/单聊消息的 Stream topic */
+export const BOT_MESSAGE_TOPIC = "/v1.0/im/bot/messages/get";
 
 type FetchLike = typeof fetch;
 
@@ -80,6 +82,24 @@ export interface CardAction {
 /** 点击处理结果:返回 status 时更新卡片公有数据,否则卡片不变 */
 export interface CardActionResult {
 	status?: string;
+}
+
+/** 经 Stream 接收的一条应用机器人消息(@上线助手 或私聊机器人) */
+export interface BotMessage {
+	/** Stream 消息 id(优先用消息体里的 msgId),用于去重 */
+	messageId: string;
+	/** 发送者钉钉 staffId(对应 config.members[].dingtalkUserId) */
+	senderStaffId: string;
+	/** 发送者昵称 */
+	senderNick: string;
+	/** 会话 ID(群聊时对应 openConversationId) */
+	conversationId: string;
+	/** 会话类型:"1" 单聊,"2" 群聊 */
+	conversationType: string;
+	/** 消息纯文本内容 */
+	text: string;
+	/** 机器人编码 */
+	robotCode?: string;
 }
 
 /**
@@ -243,16 +263,18 @@ export interface CardStreamOptions {
 	openSocket?: (url: string) => SocketLike;
 	/** 断线后重连等待(毫秒) */
 	reconnectMs?: number;
+	/** 处理经同一条 Stream 连接收到的应用机器人消息(@上线助手) */
+	onMessage?: (message: BotMessage) => Promise<void>;
 }
 
 /**
- * 启动卡片回调的 Stream 长连接
+ * 启动钉钉 Stream 长连接(卡片回调 + 可选的机器人群消息接收)
  *
  * 一个 Client ID 同一时间只能有一个 Stream 连接,与服务单副本部署一致。断线后自动重连。
  *
  * @param credentials 应用凭据
  * @param onAction 处理一次按钮点击
- * @param options 可注入的 fetch / WebSocket,测试用
+ * @param options 可注入的 fetch / WebSocket 及机器人消息回调
  * @returns stop 用于关闭连接、停止重连
  */
 export function startCardStream(
@@ -268,13 +290,18 @@ export function startCardStream(
 	let stopped = false;
 	let socket: SocketLike | undefined;
 
+	const subscriptions = [
+		{ type: "CALLBACK", topic: CARD_CALLBACK_TOPIC },
+		...(options.onMessage ? [{ type: "CALLBACK", topic: BOT_MESSAGE_TOPIC }] : []),
+	];
+
 	const connect = async () => {
 		if (stopped) return;
 		try {
 			const data = await postJson(fetchImpl, GATEWAY_URL, {
 				clientId: credentials.clientId,
 				clientSecret: credentials.clientSecret,
-				subscriptions: [{ type: "CALLBACK", topic: CARD_CALLBACK_TOPIC }],
+				subscriptions,
 				ua: "flower-release-agent",
 			});
 			if (typeof data.endpoint !== "string" || typeof data.ticket !== "string") {
@@ -283,9 +310,11 @@ export function startCardStream(
 			const current = openSocket(`${data.endpoint}?ticket=${encodeURIComponent(data.ticket)}`);
 			socket = current;
 			current.onmessage = (event) => {
-				void handleStreamFrame(String(event.data), onAction, (frame) => current.send(frame)).then((outcome) => {
-					if (outcome === "close") current.close();
-				});
+				void handleStreamFrame(String(event.data), onAction, (frame) => current.send(frame), options.onMessage).then(
+					(outcome) => {
+						if (outcome === "close") current.close();
+					},
+				);
 			};
 			current.onerror = (error) =>
 				console.warn("[release-agent] 钉钉 Stream 连接出错:", error instanceof Error ? error.message : error);
@@ -312,18 +341,21 @@ export function startCardStream(
  * 处理一帧 Stream 下行消息
  *
  * - SYSTEM ping / disconnect:按协议原样回执;disconnect 回执后关闭连接,由 onclose 重连;
- * - CALLBACK 卡片回调:解析点击人、卡片和按钮参数,交给处理函数,把结果作为卡片更新回执。
+ * - CALLBACK 卡片回调:解析点击人、卡片和按钮参数,交给处理函数,把结果作为卡片更新回执;
+ * - CALLBACK 机器人消息:先立刻回执 200 OK(避免大模型处理超时触发钉钉 60s 重推),再异步交给 onMessage。
  * 未回执的消息钉钉约 60 秒后会重推,所以处理失败也要回执,避免同一次点击反复触发。
  *
  * @param raw 下行帧原文
  * @param onAction 处理一次按钮点击
  * @param send 发送上行帧
+ * @param onMessage 可选的机器人消息处理函数
  * @returns 需要关闭连接时返回 "close"
  */
 export async function handleStreamFrame(
 	raw: string,
 	onAction: (action: CardAction) => Promise<CardActionResult>,
 	send: (frame: string) => void,
+	onMessage?: (message: BotMessage) => Promise<void>,
 ): Promise<"close" | undefined> {
 	let frame: Record<string, unknown> | undefined;
 	try {
@@ -338,8 +370,35 @@ export async function handleStreamFrame(
 		send(JSON.stringify({ code: 200, headers, message: "OK", data: frame.data }));
 		return topic === "disconnect" ? "close" : undefined;
 	}
-	if (frame.type !== "CALLBACK" || topic !== CARD_CALLBACK_TOPIC) return undefined;
+	if (frame.type !== "CALLBACK") return undefined;
 	const messageId = typeof headers.messageId === "string" ? headers.messageId : "";
+
+	if (topic === BOT_MESSAGE_TOPIC) {
+		// 机器人消息触发模型推理往往需要数十秒,先立即回执 200 防止钉钉重推
+		send(
+			JSON.stringify({
+				code: 200,
+				headers: { contentType: "application/json", messageId },
+				message: "OK",
+				data: "{}",
+			}),
+		);
+		if (!onMessage) return undefined;
+		try {
+			const data = record(JSON.parse(String(frame.data)));
+			const message = data ? parseBotMessage(data, messageId) : undefined;
+			if (message) {
+				void onMessage(message).catch((error: unknown) =>
+					console.error("[release-agent] 处理钉钉机器人消息失败:", error instanceof Error ? error.message : error),
+				);
+			}
+		} catch (error) {
+			console.error("[release-agent] 解析钉钉机器人消息失败:", error instanceof Error ? error.message : error);
+		}
+		return undefined;
+	}
+
+	if (topic !== CARD_CALLBACK_TOPIC) return undefined;
 	let result: CardActionResult = {};
 	try {
 		const data = record(JSON.parse(String(frame.data)));
@@ -369,6 +428,32 @@ export async function handleStreamFrame(
 		}),
 	);
 	return undefined;
+}
+
+/** 从钉钉 Stream 机器人消息体中提取纯文本与发送者身份 */
+function parseBotMessage(data: Record<string, unknown>, fallbackMessageId: string): BotMessage | undefined {
+	const senderStaffId = typeof data.senderStaffId === "string" ? data.senderStaffId : "";
+	const conversationId = typeof data.conversationId === "string" ? data.conversationId : "";
+	if (!senderStaffId || !conversationId) return undefined;
+	let text = "";
+	const textObj = record(data.text);
+	if (typeof textObj?.content === "string") {
+		text = textObj.content;
+	} else {
+		const rich = record(data.content)?.richText;
+		if (Array.isArray(rich)) {
+			text = rich.map((part) => (typeof record(part)?.text === "string" ? (record(part)?.text as string) : "")).join("");
+		}
+	}
+	return {
+		messageId: typeof data.msgId === "string" && data.msgId ? data.msgId : fallbackMessageId,
+		senderStaffId,
+		senderNick: typeof data.senderNick === "string" ? data.senderNick : senderStaffId,
+		conversationId,
+		conversationType: typeof data.conversationType === "string" ? data.conversationType : "2",
+		text: text.trim(),
+		...(typeof data.robotCode === "string" ? { robotCode: data.robotCode } : {}),
+	};
 }
 
 async function postJson(

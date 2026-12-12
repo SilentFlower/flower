@@ -48,6 +48,14 @@ export interface StageHandlers {
 	updateSpec?(input: { path: string; content: string; reason: string }): Promise<string>;
 	/** 生产 ACK 只读查询;配置了 ack 时各阶段都注册 */
 	ackGet?(query: { namespace: string; resource: string; name?: string | undefined }): Promise<string>;
+	/** 审批人豁免非硬规则拦截并放行到待确认/待审批;硬规则由编排层代码守卫拒绝 */
+	clearBlock?(reason: string): Promise<string>;
+	/** 向当前人类对话的原渠道(GitLab MR 评论或钉钉群)回复 */
+	reply?(message: string): Promise<string>;
+	/** 触发一次完整的重新分析与检查 */
+	recheck?(reason: string): Promise<string>;
+	/** 审批人提前结束推迟/等待状态,恢复该单继续走上线流程 */
+	resume?(reason: string): Promise<string>;
 }
 
 /**
@@ -90,6 +98,10 @@ export function createReleaseTools(handlers: StageHandlers): AgentTool[] {
 		reportResult,
 		updateSpec,
 		ackGet,
+		clearBlock,
+		reply,
+		recheck,
+		resume,
 	} = handlers;
 
 	if (ackGet) {
@@ -285,6 +297,64 @@ export function createReleaseTools(handlers: StageHandlers): AgentTool[] {
 				parameters: Type.Object({ path: Type.String(), content: Type.String(), reason: Type.String() }),
 				async execute(_id, params) {
 					return text(await updateSpec(params));
+				},
+			}),
+		);
+	}
+	if (clearBlock) {
+		tools.push(
+			tool({
+				name: "release_clear_block",
+				label: "豁免非硬拦截",
+				description: [
+					"审批人专属:豁免当前 MR 的非硬规则拦截项,把拦截项降级为告警并把状态放行到待确认(或已同 SHA 确认时放行到待审批)。",
+					"服务会先在代码层复核全部硬规则(MR 处于打开状态、非草稿、HEAD SHA 未变化、未合入 test 分支、无合并冲突),任一硬规则不满足会拒绝豁免。",
+					"本工具只放行到确认/审批环节,不会直接批准、合并或点 job。",
+				].join("\n"),
+				parameters: Type.Object({ reason: Type.String({ description: "审批人豁免理由与核实依据" }) }),
+				async execute(_id, params) {
+					return text(await clearBlock(params.reason));
+				},
+			}),
+		);
+	}
+	if (recheck) {
+		tools.push(
+			tool({
+				name: "release_recheck",
+				label: "重新分析检查",
+				description:
+					"安排一次完整的重新分析与上线前检查(异步更新面板)。适用于外部条件已变更、新提交未触发分析或审批人要求按最新上下文重跑检查。",
+				parameters: Type.Object({ reason: Type.String({ description: "重新检查的原因" }) }),
+				async execute(_id, params) {
+					return text(await recheck(params.reason));
+				},
+			}),
+		);
+	}
+	if (resume) {
+		tools.push(
+			tool({
+				name: "release_resume",
+				label: "恢复推迟上线",
+				description: "审批人专属:提前结束当前 MR(或同批)的推迟/等待状态,立即恢复上线流程。",
+				parameters: Type.Object({ reason: Type.String({ description: "提前恢复的原因" }) }),
+				async execute(_id, params) {
+					return text(await resume(params.reason));
+				},
+			}),
+		);
+	}
+	if (reply) {
+		tools.push(
+			tool({
+				name: "release_reply",
+				label: "回复对话消息",
+				description:
+					"向触发本次人类对话的原渠道(GitLab MR 评论或钉钉群)发送简明、结构化的中文回复。正文不要泄露凭据或令牌。",
+				parameters: Type.Object({ message: Type.String({ description: "发送给用户的中文回复内容" }) }),
+				async execute(_id, params) {
+					return text(await reply(params.message));
 				},
 			}),
 		);

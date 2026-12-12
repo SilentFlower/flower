@@ -1,5 +1,5 @@
 (() => {
-	const { stages, labels, sessionLabels, day, sessions } = demo;
+	const { stages, subagentRoles, subagentLabels, labels, sessionLabels, day, sessions } = demo;
 	const {
 		main,
 		dialog,
@@ -11,6 +11,7 @@
 		getRelease,
 		getSession,
 		stageIcon,
+		stageLabel,
 		toolIcon,
 		toolTitle,
 		repoIcon,
@@ -38,6 +39,17 @@
 		matchSession,
 		copy,
 	} = view;
+	const triggerLabels = { gitlab_note: "GitLab 评论", dingtalk_bot: "钉钉群 @" };
+	const roleLabels = { approver: "审批人", author: "作者", confirmer: "白名单", member: "成员" };
+	const subagentTone = {
+		queued: ["gray", "clock"],
+		running: ["blue", "load"],
+		succeeded: ["green", "done"],
+		failed: ["red", "fail"],
+		cancelled: ["gray", "block"],
+		interrupted: ["amber", "alert"],
+		timed_out: ["red", "clock"],
+	};
 	const statusStyle = {
 		blocked: ["red", "stop"],
 		failed: ["red", "fail"],
@@ -60,6 +72,7 @@
 		tab: "log",
 		filters: defaultFilters(),
 		session: demo.incident,
+		subagent: null,
 		selectedTool: 1,
 		from: "#desk",
 		page: "",
@@ -72,18 +85,28 @@
 	const titleMeta = (r) =>
 		`<span class="repo">${repoMark(r, 18)}<span>${r.project}</span></span><span class="slash">/</span><b class="mr mono">!${r.iid}</b>`;
 	const badge = (status, session = false) => {
-		const [color, symbol] = statusStyle[status];
+		const [color, symbol] = statusStyle[status] || statusStyle.unknown;
 		return `<span class="badge ${color}">${i(symbol, 15)}${session ? sessionLabels[status] : labels[status]}</span>`;
 	};
-	const sessionBadge = (s) =>
-		`<span class="session-state ${statusStyle[s.status][0]}">${i(statusStyle[s.status][1], 15)}${sessionLabels[s.status]}</span>`;
-	const detailLink = (s, idx = 0) => `#trace/${s.sessionId}/${idx + 1}`;
+	const sessionBadge = (s) => {
+		const [color, symbol] = statusStyle[s.status] || statusStyle.unknown;
+		return `<span class="session-state ${color}">${i(symbol, 15)}${sessionLabels[s.status] || s.status}</span>`;
+	};
+	const subagentBadge = (status) => {
+		const [color, symbol] = subagentTone[status] || ["gray", "info"];
+		return `<span class="session-state ${color}">${i(symbol, 14)}${subagentLabels?.[status] || status}</span>`;
+	};
+	const detailLink = (s, idx = 0) =>
+		s.isSubagent ? `#trace/${s.parentSessionId}/sub/${s.sessionId}/${idx + 1}` : `#trace/${s.sessionId}/${idx + 1}`;
+	const subagentLink = (parentSessionId, childId) => `#trace/${parentSessionId}/sub/${childId}`;
+	const activeSession = () => ui.subagent || ui.session;
 	const evidence = (r) => {
 		const { session, tool } = evidenceFor(r);
 		return session ? detailLink(session, tool?.index) : "#history";
 	};
 	/** 详情还没取到的会话:先显示加载中,取到后重绘 */
 	let loadingDetail = "";
+	let loadingSubagent = "";
 	let pendingRender = false;
 
 	/**
@@ -129,6 +152,18 @@
     </section>`;
 	};
 
+	/** 从单阶段会话或持久主会话切片里找到指定阶段的起止时间 */
+	function stageSlice(list, target) {
+		for (const s of list) {
+			const hit =
+				(s.requestSlices || []).findLast?.((req) => req.stage === target) ||
+				[...(s.requestSlices || [])].reverse().find((req) => req.stage === target);
+			if (hit) return { session: s, startedAt: hit.startedAt, endedAt: hit.endedAt, startCall: hit.startCall };
+			if (s.stage === target) return { session: s, startedAt: s.startedAt, endedAt: s.endedAt, startCall: 0 };
+		}
+		return null;
+	}
+
 	/**
 	 * 一条流程只展示有记录的时刻。排队和阻断分别落在所在环节。
 	 * @param {object} r 当前上线单
@@ -136,8 +171,8 @@
 	 */
 	function flow(r) {
 		const list = allFor(r);
-		const analysis = list.find((s) => s.stage === "analyze");
-		const check = list.find((s) => s.stage === "pre-deploy");
+		const analysis = stageSlice(list, "analyze");
+		const check = stageSlice(list, "pre-deploy");
 		const track = [
 			["变更分析", analysis?.endedAt],
 			["作者确认", r.confirmed?.at],
@@ -202,15 +237,15 @@
 	}
 
 	/**
-	 * 显示会话入口和对应的可点击工具链。
+	 * 显示会话入口和对应的可点击工具链(持久主会话展开各阶段与人类对话切片)。
 	 * @param {object} r 上线单
 	 * @return {string} 会话列表
 	 */
 	function sessionList(r) {
 		const list = allFor(r);
-		// 还在人工环节的任务只有一次变更分析，把决策所需的摘要直接接到该会话下方。
+		// 还在人工环节且只有单轮分析的任务，把决策所需的摘要直接接到该会话下方。
 		const summary =
-			list.length === 1 && r.analysis
+			list.length === 1 && (list[0].requestCount || 1) <= 1 && r.analysis
 				? `<dl class="brief">
       ${fact("变更摘要", esc(r.analysis.summary))}
       ${r.analysis.risks.length ? fact("风险提示", r.analysis.risks.map(esc).join("<br>")) : ""}
@@ -221,22 +256,48 @@
 		return `<div class="session-list card ${list.length >= 4 ? "compact" : ""}">${list
 			.map((s, n) => {
 				const sequence = calls(s);
+				const displayStage = s.latestStage || s.stage;
+				const subCount = s.subagentSummaries?.length || 0;
+				const slices = s.requestSlices || [];
+				const sliceHtml =
+					slices.length > 1
+						? `<div class="slice-list">${slices
+								.slice()
+								.reverse()
+								.map((req) => {
+									const label = stageLabel(req.stage);
+									const who = req.actor
+										? `<span class="slice-actor">${esc(triggerLabels[req.trigger] || "对话")} · ${esc(req.actor)}${req.role ? `(${roleLabels[req.role] || req.role})` : ""}</span>`
+										: "";
+									const stepCount = Math.max(0, (req.endCall ?? 0) - (req.startCall ?? 0));
+									const idx = Math.min(Math.max(0, sequence.length - 1), req.startCall || 0);
+									return `<a class="slice-row" href="${detailLink(s, idx)}">
+                ${i(stageIcon[req.stage], 15)}
+                <b>${esc(label)}</b>${who}
+                <span class="slice-meta">${req.startedAt ? time(req.startedAt, true) : ""}${stepCount ? ` · ${stepCount} 次调用` : ""}${req.steerCount ? ` · ${req.steerCount} 次插话` : ""}</span>
+                ${i("next", 14)}
+              </a>`;
+								})
+								.join("")}</div>`
+						: "";
 				return `<div class="session-item">
         <a class="session-row" href="${detailLink(s)}">
-          <span class="stage-mark ${s.stage}">${i(stageIcon[s.stage], 20)}</span>
-          <span class="session-name"><strong>${stages[s.stage]}</strong>${sessionBadge(s)}</span>
+          <span class="stage-mark ${s.stage}">${i(stageIcon[displayStage], 20)}</span>
+          <span class="session-name"><strong>${esc(slices.length > 1 ? `主协调 · ${stageLabel(displayStage)}` : stageLabel(displayStage))}</strong>${sessionBadge(s)}${subCount ? `<span class="subagent-pill">${i("robot", 13)}${subCount} 个子代理</span>` : ""}</span>
           <time>${time(s.startedAt, true)}</time>
           <span class="divided">${i("timer", 16)}${duration(s)}</span>
           <span class="divided">${i("tool", 15)}${s.steps} 次调用</span>${i("next", 17)}
         </a>
-        ${n === 0 && sequence.length ? `<div class="call-chain">${sequence.map((t) => `<a href="${detailLink(s, t.index)}" class="mini-call ${t.reply?.isError || t.name === "release_block" ? "warn" : !t.reply ? "live" : ""}" title="查看${toolTitle[t.name]}的参数和结果">${i(toolIcon[t.name], 14)}${t.name}</a>`).join(i("arrow", 14, "connector"))}</div>` : ""}
+        ${sliceHtml}
+        ${!sliceHtml && n === 0 && sequence.length ? `<div class="call-chain">${sequence.map((t) => `<a href="${detailLink(s, t.index)}" class="mini-call ${t.reply?.isError || t.name === "release_block" ? "warn" : !t.reply ? "live" : ""}" title="查看${toolTitle[t.name]}的参数和结果">${i(toolIcon[t.name], 14)}${t.name}</a>`).join(i("arrow", 14, "connector"))}</div>` : ""}
       </div>`;
 			})
 			.join("")}${summary}</div>`;
 	}
 
-	const analysisPanel = (r) =>
-		!r.analysis
+	const analysisPanel = (r) => {
+		const analysisTarget = stageSlice(allFor(r), "analyze");
+		return !r.analysis
 			? `<div class="card analysis-panel"><p class="empty small">还没有分析结果。</p></div>`
 			: `<div class="card analysis-panel">
     <h3>${i("sprite", 18)}变更摘要</h3><p>${esc(r.analysis.summary)}</p>
@@ -244,8 +305,9 @@
     ${r.analysis.checks.map(([level, text]) => `<p class="check-row ${level}">${i(level === "ok" ? "done" : level === "warn" ? "alert" : "stop", 16)}${esc(text)}</p>`).join("")}
     ${r.analysis.risks.length ? `<h3>风险</h3><p>${r.analysis.risks.map(esc).join("<br>")}</p>` : ""}
     <h3>上线后检查</h3><p>${r.analysis.postActions.map(esc).join("<br>")}</p>
-    ${allFor(r).some((s) => s.stage === "analyze") ? `<a class="textbtn" href="${detailLink(allFor(r).find((s) => s.stage === "analyze"))}">查看分析会话${i("arrow", 16)}</a>` : ""}
+    ${analysisTarget ? `<a class="textbtn" href="${detailLink(analysisTarget.session, analysisTarget.startCall)}">查看分析会话${i("arrow", 16)}</a>` : ""}
   </div>`;
+	};
 	const jobsPanel = (r) => `<div class="card job-panel">
     <h3>上线任务</h3>${r.jobs.map((job, n) => `<p>${i("cube", 17)}<span class="mono">${esc(job)}</span><small>顺序 ${n + 1}</small></p>`).join("")}
     ${r.wait ? `<h3>等待条件</h3><p>${esc(r.wait.reason)} · 截止 ${time(r.wait.deadline, true)}</p>` : ""}
@@ -308,11 +370,48 @@
 	}
 
 	const shortArgs = (call) => {
-		const a = call.args;
+		const a = call.args || {};
+		if (call.name === "subagent") {
+			if (Array.isArray(a.tasks) && a.tasks.length) {
+				const roles = a.tasks.map((x) => subagentRoles?.[x.agent] || x.agent).filter(Boolean);
+				return `并行派出 ${a.tasks.length} 个子代理(${roles.join("、")})`;
+			}
+			if (a.agent) return `${subagentRoles?.[a.agent] || a.agent}${a.title ? `: ${a.title}` : ""}`;
+			if (a.action) return `${a.action}${a.childId ? ` ${a.childId.slice(0, 8)}` : ""}`;
+		}
 		if (a.path) return a.path;
 		if (a.resource) return [a.namespace, a.resource, a.name].filter(Boolean).join(" / ");
-		return call.hint || a.reason || a.command || a.summary || a.jobs?.join(" · ") || JSON.stringify(a);
+		return call.hint || a.reason || a.message || a.command || a.summary || a.jobs?.join(" · ") || JSON.stringify(a);
 	};
+
+	/** 渲染与某次 subagent 调用关联的子代理卡片列表,支持点击下钻查看完整回放 */
+	function subagentCards(s, t) {
+		if (s.isSubagent || t.name !== "subagent") return "";
+		const all = s.subagents || [];
+		if (!all.length) return "";
+		let matched = all.filter((sub) => sub.toolCallId === t.id);
+		if (!matched.length && t.args?.childId) matched = all.filter((sub) => sub.childId === t.args.childId);
+		if (!matched.length && t.args?.taskId) matched = all.filter((sub) => sub.runId === t.args.taskId);
+		if (!matched.length) return "";
+		return `<div class="subagent-cards">
+      <div class="code-title"><h3>派出的只读子代理</h3><small>点击查看子代理回放</small></div>
+      ${matched
+							.map((sub) => {
+								const roleName = subagentRoles?.[sub.role] || sub.role;
+								const took = sub.endedAt ? toolTime(Math.max(0, sub.endedAt - sub.createdAt)) : "运行中";
+								return `<a class="subagent-card" href="${subagentLink(s.sessionId, sub.childId)}">
+            <div class="subagent-card-head">
+              <span class="subagent-role">${i(stageIcon[sub.role], 15)}<b>${esc(roleName)}</b></span>
+              ${subagentBadge(sub.status)}
+              <span class="mono took">${esc(took)}</span>
+            </div>
+            <p class="subagent-card-task">${esc(sub.title || sub.task || sub.childId)}</p>
+            <span class="subagent-card-link">进入子代理回放${i("arrow", 14)}</span>
+          </a>`;
+							})
+							.join("")}
+    </div>`;
+	}
 
 	/**
 	 * 展示原始参数与返回。仍在执行的工具保持等待状态。
@@ -341,6 +440,7 @@
       <span class="session-state ${reply ? (error ? "red" : "green") : "blue"}">${i(!reply ? "load" : error ? "fail" : "done", 15)}${!reply ? "执行中" : error ? "失败" : "成功"}</span>
       ${t.ms != null ? `<span class="mono took">${toolTime(t.ms)}</span>` : ""}
     </div>
+    ${subagentCards(s, t)}
     <div class="codeblock">
       <div class="code-title"><h3>调用参数</h3><small>JSON</small>${copyButton(args, "复制调用参数")}</div>
       <pre class="codebox input"><code>${markedCode(args)}</code></pre>
@@ -386,46 +486,104 @@
 	}
 
 	/**
-	 * 将模型轮次和当前调用保持在同一个阅读视口。
-	 * @param {object} s 当前会话
+	 * 将模型轮次和当前调用保持在同一个阅读视口(支持主会话阶段分节与子代理下钻视图)。
+	 * @param {object} s 当前会话(主会话或子代理)
 	 * @return {string} 会话回放页面
 	 */
 	function trace(s) {
 		const r = s.release;
 		const list = turns(s);
-		const options = Object.fromEntries(allFor(r).map((x) => [x.sessionId, stages[x.stage]]));
-		const prompt = s.transcript.find((x) => x.type === "prompt");
+		const parent = ui.session;
+		const options = Object.fromEntries(allFor(r).map((x) => [x.sessionId, stageLabel(x.latestStage || x.stage)]));
+		const prompt = s.transcript.find((x) => x.type === "prompt") || { text: "" };
 		const origin = ui.from === "#history" ? "会话历史" : "值班台";
+		const parentToolIndex =
+			s.isSubagent && parent
+				? Math.max(
+						0,
+						calls(parent).findIndex((c) => c.id === s.parentToolCallId),
+					)
+				: 0;
+		const backHref = s.isSubagent && parent ? detailLink(parent, parentToolIndex) : ui.from;
+		const backText = s.isSubagent ? "返回主会话" : origin;
+
+		const sliceByTurn = new Map();
+		const detailsById = new Map((s.requestDetails || []).map((req) => [req.requestId, req]));
+		if (!s.isSubagent && s.requestSlices?.length) {
+			const showDividers =
+				s.requestSlices.length > 1 || s.requestSlices.some((req) => req.trigger && req.trigger !== "stage");
+			if (showDividers) {
+				for (const slice of s.requestSlices) {
+					const items = sliceByTurn.get(slice.startTurn) || [];
+					items.push(slice);
+					sliceByTurn.set(slice.startTurn, items);
+				}
+			}
+		}
+
+		const renderDivider = (slice) => {
+			const reqDetail = detailsById.get(slice.requestId);
+			const source = slice.trigger && triggerLabels[slice.trigger] ? triggerLabels[slice.trigger] : "自动阶段";
+			const who = slice.actor ? `${slice.actor}${slice.role ? `(${roleLabels[slice.role] || slice.role})` : ""}` : "";
+			const steers = (reqDetail?.steers || [])
+				.map(
+					(st) =>
+						`<div class="steer-note">${i("chat", 13)}<b>运行中插话</b><span>${esc(st.input)}</span><time>${time(st.at, true)}</time></div>`,
+				)
+				.join("");
+			return `<li class="phase-divider">
+        <div class="phase-divider-head">
+          ${i(stageIcon[slice.stage], 15)}
+          <b>${esc(stageLabel(slice.stage))}</b>
+          <span class="phase-source">${esc(source)}${who ? ` · ${esc(who)}` : ""}</span>
+          ${slice.startedAt ? `<time>${time(slice.startedAt, true)}</time>` : ""}
+        </div>
+        ${steers}
+      </li>`;
+		};
+
+		const roundsHtml =
+			list
+				.map((t) => {
+					const dividers = (sliceByTurn.get(t.turn) || []).map(renderDivider).join("");
+					return dividers + transcriptItem(t);
+				})
+				.join("") || '<li class="empty small">模型还没有输出。</li>';
+
+		const headingTitle = s.isSubagent ? `子代理 · ${subagentRoles?.[s.role] || s.role}` : "会话回放";
+		const promptLabel = s.isSubagent ? "子代理任务" : "阶段提示";
+		const promptPreview = s.isSubagent
+			? s.title || s.task || prompt.text.split("\n").find((x) => x.trim()) || ""
+			: prompt.text
+					.split("\n")
+					.map((x) => x.trim())
+					.find((x) => x && !x.startsWith("#")) || "";
+
 		return `<div class="trace-layout">
       <div class="context-bar">
-        <a class="back-link" href="${ui.from}">${i("back", 18)}<span>${origin}</span></a>
+        <a class="back-link" href="${backHref}" aria-label="${backText}">${i("back", 18)}<span>${backText}</span></a>
         <div class="crumb-line">${titleMeta(r)}</div>
-        <strong>${esc(r.title)}</strong>${badge(r.status)}
-        <div class="context-actions">${picker("session", "", options, s.sessionId, stageIcon[s.stage])}
+        <strong>${esc(s.isSubagent && s.title ? `${s.title} · ${r.title}` : r.title)}</strong>${badge(r.status)}
+        <div class="context-actions">${s.isSubagent ? `<span class="subagent-pill">${i("robot", 14)}只读子代理</span>` : picker("session", "", options, s.sessionId, stageIcon[s.latestStage || s.stage])}
           <button class="textbtn" data-modal="meta">${i("info", 17)}<span>会话信息</span></button>
         </div>
       </div>
       <div class="reading">
         <section class="walk">
           <div class="walk-heading">
-            <h1>会话回放</h1>${sessionBadge(s)}
+            <h1>${esc(headingTitle)}</h1>${sessionBadge(s)}
             <button data-modal="prompt" class="textbtn">${i("file", 16)}系统提示</button>
           </div>
           <div class="walk-summary">
             <span>${esc(list[0]?.model || s.model || "")}</span><span><time>${shortDate(s.startedAt)} ${time(s.startedAt, true)}</time></span>
             <span>${duration(s)}</span><span>${list.length} 轮对话</span><span>${s.steps} 次调用</span>
+            ${!s.isSubagent && s.subagents?.length ? `<span>${s.subagents.length} 个子代理</span>` : ""}
           </div>
           ${s.failure ? `<div class="failure-line">${i("fail", 16)}${esc(s.failure)}</div>` : ""}
           <button class="prompt-strip" data-modal="phase">
-            ${i("terminal", 17)}<b>阶段提示</b><span>${esc(
-													// 第一句任务说明;标题行(## 阶段)跳过
-													prompt.text
-														.split("\n")
-														.map((x) => x.trim())
-														.find((x) => x && !x.startsWith("#")) || "",
-												)}</span>${i("open", 16)}
+            ${i("terminal", 17)}<b>${promptLabel}</b><span>${esc(promptPreview)}</span>${i("open", 16)}
           </button>
-          <ol class="rounds">${list.map(transcriptItem).join("") || '<li class="empty small">模型还没有输出。</li>'}</ol>
+          <ol class="rounds">${roundsHtml}</ol>
           <div class="endline">${s.status === "running" ? "正在等待下一条事件" : s.status === "failed" ? "会话失败" : "会话结束"}<time>${s.endedAt ? time(s.endedAt, true) : ""}</time></div>
         </section>
         <aside class="inspect-body ${ui.inspectorOpen ? "show-inspector" : ""}" aria-label="工具详情">${inspector(s)}</aside>
@@ -439,8 +597,8 @@
 	 * @return {void}
 	 */
 	function selectTool(ix) {
-		const s = ui.session;
-		if (!calls(s)[ix]) return;
+		const s = activeSession();
+		if (!s || !calls(s)[ix]) return;
 		ui.selectedTool = ix;
 		ui.inspectorOpen = true;
 		history.replaceState(null, "", detailLink(s, ix));
@@ -463,7 +621,7 @@
 		return sessions.filter(
 			(s) =>
 				(!f.project || f.project === s.project) &&
-				(!f.stage || f.stage === s.stage) &&
+				(!f.stage || f.stage === s.stage || s.stages?.includes(f.stage)) &&
 				(!f.status || f.status === s.status) &&
 				(!f.q || matchSession(s, f.q)),
 		);
@@ -533,13 +691,14 @@
 				: date(s.startedAt) === date(demo.now - day)
 					? "昨天"
 					: date(s.startedAt).slice(5).replace("-", "/");
+		const displayStage = s.latestStage || s.stage;
 		return `<a class="history-row" href="${target}">
       <span class="hist-time">${dt} <time>${time(s.startedAt, true)}</time></span>
       <span class="hist-mr">
         <span class="repo-tile ${repoIcon(r)}">${repoMark(r, 19)}</span>
         <span><strong>${esc(r.title)}${r.evidence?.sessionId === s.sessionId ? '<span class="blocked-flag">MR 已拦截</span>' : ""}</strong><small>${r.project} <b class="mono">!${r.iid}</b></small></span>
       </span>
-      <span class="hist-stage">${i(stageIcon[s.stage], 16)}${stages[s.stage]}</span>${sessionBadge(s)}
+      <span class="hist-stage">${i(stageIcon[displayStage], 16)}${esc(stageLabel(displayStage))}</span>${sessionBadge(s)}
       <span class="hist-calls">${s.steps} 次</span><span class="hist-duration">${duration(s)}</span>${i("next", 16)}
     </a>`;
 	}
@@ -609,7 +768,9 @@
 	 * @return {string} 另一个样例时刻的空闲画面
 	 */
 	function quiet() {
-		const last = sessions.filter((s) => !s.release.active && s.stage === "observe" && s.endedAt);
+		const last = sessions.filter(
+			(s) => !s.release.active && (s.stage === "observe" || s.stages?.includes("observe")) && s.endedAt,
+		);
 		return `<div class="history-inner quiet">
       <section class="quiet-head card">
         <div class="quiet-copy">
@@ -673,7 +834,7 @@
 		const list = work().filter((r) => matchRelease(r, value));
 		const historyList = sessions.filter((s) => matchSession(s, value)).slice(0, 6);
 		return `${list.length ? `<h4>上线任务</h4>${list.map((r) => `<a class="found" href="#mr/${r.key}">${repoMark(r, 17)}<span>${esc(r.title)}<small>${r.project} !${r.iid} · ${r.author}</small></span>${badge(r.status)}</a>`).join("")}` : ""}
-      ${historyList.length ? `<h4>最近会话</h4>${historyList.map((s) => `<a class="found" href="${detailLink(s)}">${i(stageIcon[s.stage], 17)}<span>${stages[s.stage]} · ${esc(s.release.title)}<small>${s.project} !${s.iid} · ${shortDate(s.startedAt)} ${time(s.startedAt)}</small></span>${sessionBadge(s)}</a>`).join("")}` : ""}
+      ${historyList.length ? `<h4>最近会话</h4>${historyList.map((s) => `<a class="found" href="${detailLink(s)}">${i(stageIcon[s.latestStage || s.stage], 17)}<span>${esc(stageLabel(s.latestStage || s.stage))} · ${esc(s.release.title)}<small>${s.project} !${s.iid} · ${shortDate(s.startedAt)} ${time(s.startedAt)}</small></span>${sessionBadge(s)}</a>`).join("")}` : ""}
       ${!list.length && !historyList.length ? '<p class="empty">没有匹配项，试试其他标题或编号。</p>' : ""}`;
 	}
 
@@ -682,8 +843,9 @@
 		const totals = usageTotal(s);
 		return `<dl class="facts">
       ${fact("会话编号", `<code>${s.sessionId}</code>${copyButton(s.sessionId, "复制会话编号")}`)}
+      ${s.isSubagent ? fact("父会话", `<code>${s.parentSessionId}</code>`) : ""}
       ${fact("合并请求", esc(`!${s.iid} ${s.release.title}`))}
-      ${fact("会话阶段", stages[s.stage])}${fact("会话状态", sessionBadge(s))}
+      ${fact(s.isSubagent ? "子代理角色" : "会话阶段", esc(stageLabel(s.latestStage || s.stage)))}${fact("会话状态", sessionBadge(s))}
       ${fact("模型", esc(turns(s)[0]?.model || s.model || ""))}
       ${fact("开始时间", `${date(s.startedAt)} ${time(s.startedAt, true)}`)}
       ${fact("结束时间", s.endedAt ? `${date(s.endedAt)} ${time(s.endedAt, true)}` : "仍在运行")}
@@ -714,7 +876,7 @@
 	 * @return {void}
 	 */
 	function openModal(key) {
-		const s = ui.session;
+		const s = activeSession();
 		const map = {
 			find: [
 				"快速查找",
@@ -724,7 +886,10 @@
 			release: ["MR 信息", () => releasePanel(getRelease(ui.key))],
 			meta: ["会话信息", () => metaPanel(s)],
 			prompt: ["系统提示", () => `<p class="prompt-full">${esc(s.systemPrompt)}</p>`],
-			phase: ["阶段提示", () => `<p class="prompt-full">${esc(s.transcript.find((x) => x.type === "prompt").text)}</p>`],
+			phase: [
+				s?.isSubagent ? "子代理任务" : "阶段提示",
+				() => `<p class="prompt-full">${esc((s.transcript.find((x) => x.type === "prompt") || { text: "" }).text)}</p>`,
+			],
 			about: [
 				"只读说明",
 				() => `<div class="about"><p>在这里查看上线状态、检查依据和最近 30 天的助手会话。</p>
@@ -878,12 +1043,13 @@
 	 * @return {void}
 	 */
 	function render() {
-		const [page, key, step] = location.hash.slice(1).split("/");
+		const [page, key, seg3, seg4, seg5] = location.hash.slice(1).split("/");
 		const sx = $(".inbox-list")?.scrollTop;
 		if (sx != null) ui.lastListScroll = sx;
 		if (dialog.open) dialog.close();
 		const prev = ui.page;
 		ui.page = page || "desk";
+		ui.subagent = null;
 		if (ui.page === "mr" && getRelease(key)?.active) {
 			if (ui.key !== key) ui.tab = "log";
 			ui.key = key;
@@ -917,14 +1083,42 @@
 				}
 				return;
 			}
-			const evidenceTool = calls(ui.session).find((c) => c.id === ui.session.release.evidence?.toolCallId);
+			let step = seg3;
+			if (seg3 === "sub" && seg4) {
+				const cachedSub = ui.session.subagentDetails?.[seg4];
+				if (!cachedSub) {
+					main.innerHTML = `<div class="empty">${i("load", 22)}正在读取子代理回放…</div>`;
+					$("#top").innerHTML = header(ui.page);
+					const subKey = `${ui.session.sessionId}/${seg4}`;
+					if (loadingSubagent !== subKey) {
+						loadingSubagent = subKey;
+						demo
+							.subagentDetail(ui.session, seg4)
+							.then(() => {
+								loadingSubagent = "";
+								render();
+							})
+							.catch(() => {
+								loadingSubagent = "";
+								main.innerHTML = `<div class="empty">${i("fail", 22)}读取子代理回放失败，<a href="${detailLink(ui.session)}">返回主会话</a></div>`;
+							});
+					}
+					return;
+				}
+				ui.subagent = cachedSub;
+				step = seg5;
+			}
+			const current = activeSession();
+			const evidenceTool = !current.isSubagent
+				? calls(current).find((c) => c.id === current.release.evidence?.toolCallId)
+				: null;
 			const fallback = evidenceTool ? evidenceTool.index : 0;
-			ui.selectedTool = Math.max(0, Math.min(ui.session.steps - 1, step ? Number(step) - 1 || 0 : fallback));
+			ui.selectedTool = Math.max(0, Math.min(Math.max(0, current.steps - 1), step ? Number(step) - 1 || 0 : fallback));
 			ui.inspectorOpen = false;
 		} else demo.watch = null;
 		$("#top").innerHTML = header(ui.page);
-		document.title = `上线助手 · ${({ history: "会话历史", trace: "会话回放", quiet: "值班台" })[page] || "值班台"}`;
-		const routes = { trace: () => trace(ui.session), history: archive, quiet };
+		document.title = `上线助手 · ${({ history: "会话历史", trace: ui.subagent ? "子代理回放" : "会话回放", quiet: "值班台" })[page] || "值班台"}`;
+		const routes = { trace: () => trace(activeSession()), history: archive, quiet };
 		main.innerHTML = Object.hasOwn(routes, ui.page) ? routes[ui.page]() : desk(ui.page === "mr");
 		if ($(".inbox-list")) $(".inbox-list").scrollTop = ui.lastListScroll;
 		if (prev !== ui.page) window.scrollTo(0, 0);
@@ -941,8 +1135,9 @@
 		}
 		pendingRender = false;
 		// 会话回放保留选中的调用,刷新只换内容
-		if (ui.page === "trace" && location.hash.startsWith("#trace/"))
-			history.replaceState(null, "", detailLink(ui.session, ui.selectedTool));
+		const current = activeSession();
+		if (ui.page === "trace" && current && location.hash.startsWith("#trace/"))
+			history.replaceState(null, "", detailLink(current, ui.selectedTool));
 		render();
 	}
 	dialog.addEventListener("close", () => {

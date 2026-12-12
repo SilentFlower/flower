@@ -39,7 +39,11 @@ export interface MemberConfig {
 
 /** 上线 agent 的完整配置 */
 export interface ReleaseConfig {
-	gitlab: { url: string; botUserId: number };
+	gitlab: {
+		url: string;
+		botUserId: number /** 机器人 GitLab 用户名,用于识别 MR 评论中的 @ 唤醒 */;
+		botUsername?: string;
+	};
 	projects: ProjectConfig[];
 	/** 可以批准、驳回的 GitLab 用户 id */
 	approvers: number[];
@@ -174,6 +178,7 @@ export function parseConfig(raw: unknown): ReleaseConfig {
 		gitlab: {
 			url: asString(gitlab.url, "gitlab.url").replace(/\/+$/, ""),
 			botUserId: asInteger(gitlab.botUserId, "gitlab.botUserId"),
+			...(gitlab.botUsername !== undefined ? { botUsername: asString(gitlab.botUsername, "gitlab.botUsername") } : {}),
 		},
 		projects,
 		approvers,
