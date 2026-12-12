@@ -52,21 +52,22 @@ export function mrRef(iid: number): string {
 const GIT_AUTH = `-c "http.extraHeader=Authorization: Basic $(printf 'oauth2:%s' "$GITLAB_READ_TOKEN" | base64 | tr -d '\\n')"`;
 
 /**
- * 在沙箱里准备仓库:不存在则初始化,然后拉取目标分支、test 分支和 MR head
+ * 在沙箱里准备仓库:不存在则初始化,然后拉取目标分支、test 分支和指定 MR head
  *
  * 用 `refs/merge-requests/<iid>/head` 而不是源分支名,来自 fork 或分支已删除时也能取到。
  *
  * @param sandbox 沙箱
  * @param ref 仓库信息
- * @param mrIid 需要同时拉取的 MR;不传则只拉分支
+ * @param mrIid 需要同时拉取的单个或多个 MR;不传则只拉分支
  */
-export async function prepareRepo(sandbox: Sandbox, ref: RepoRef, mrIid?: number): Promise<void> {
+export async function prepareRepo(sandbox: Sandbox, ref: RepoRef, mrIid?: number | number[]): Promise<void> {
 	const dir = shellQuote(repoDir(ref));
 	const url = shellQuote(`${ref.gitlabUrl}/${ref.project}.git`);
+	const mrIids = mrIid === undefined ? [] : Array.isArray(mrIid) ? [...new Set(mrIid)] : [mrIid];
 	const refspecs = [
 		`+refs/heads/${ref.targetBranch}:refs/remotes/origin/${ref.targetBranch}`,
 		`+refs/heads/${ref.testBranch}:refs/remotes/origin/${ref.testBranch}`,
-		...(mrIid === undefined ? [] : [`+refs/merge-requests/${mrIid}/head:refs/remotes/origin/mr-${mrIid}`]),
+		...mrIids.map((iid) => `+refs/merge-requests/${iid}/head:refs/remotes/origin/mr-${iid}`),
 	]
 		.map(shellQuote)
 		.join(" ");
@@ -145,6 +146,51 @@ export async function isAncestor(
 	if (result.exitCode === 0) return true;
 	if (result.exitCode === 1) return false;
 	throw new Error(`判断提交包含关系失败:${tail(result.output)}`);
+}
+
+/**
+ * 列出指定提交相对目标分支尚未合入的提交 SHA 列表
+ *
+ * 用于合批预检识别共享未合入基础提交;单次查询异常时返回空数组不阻断流程。
+ *
+ * @param sandbox 沙箱
+ * @param ref 仓库信息
+ * @param sha 源分支 HEAD 提交
+ * @returns 相对目标分支独有的提交 SHA 列表
+ */
+export async function listUniqueCommits(sandbox: Sandbox, ref: RepoRef, sha: string): Promise<string[]> {
+	const dir = shellQuote(repoDir(ref));
+	const target = shellQuote(`origin/${ref.targetBranch}`);
+	try {
+		return await gitLines(sandbox, ref, `git -C ${dir} rev-list ${target}..${shellQuote(sha)}`);
+	} catch {
+		return [];
+	}
+}
+
+/**
+ * 判断 ancestorSha 是否是 descendantSha 的「尚未合入目标分支的严格祖先」
+ *
+ * 若 ancestorSha 已经在 origin/<targetBranch> 里,说明前置提交已合入生产,不算未合入依赖;
+ * 仅当 ancestorSha 尚未进目标分支且被 descendantSha 严格包含时返回 true,用于防止后代 MR
+ * 合并时把未放行或被拦截的前置 MR 提交偷带进生产分支。
+ *
+ * @param sandbox 沙箱
+ * @param ref 仓库信息
+ * @param ancestorSha 候选前置提交(批准 SHA)
+ * @param descendantSha 候选后代提交(批准 SHA)
+ * @returns 是否构成未合入祖先依赖
+ */
+export async function isUnmergedAncestor(
+	sandbox: Sandbox,
+	ref: RepoRef,
+	ancestorSha: string,
+	descendantSha: string,
+): Promise<boolean> {
+	if (!ancestorSha || !descendantSha || ancestorSha === descendantSha) return false;
+	const target = `origin/${ref.targetBranch}`;
+	if (await isAncestor(sandbox, ref, ancestorSha, target)) return false;
+	return isAncestor(sandbox, ref, ancestorSha, descendantSha);
 }
 
 /**

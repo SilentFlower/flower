@@ -58,6 +58,7 @@ async function serve(): Promise<void> {
 		runtime,
 		activity,
 		archive,
+		sessions,
 		stateKey: secrets.stateKey,
 		workspaceDir: secrets.workspaceDir,
 	});

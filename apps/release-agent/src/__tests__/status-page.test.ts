@@ -737,6 +737,118 @@ describe("运行状态网页", () => {
 		};
 		expect(filtered.sessions.map((item) => item.sessionId)).toContain(parentId);
 
+		// 多 MR 独立 batch 会话:按 (project, batchId, batchIids) 精确恢复,非 lead 成员可检索且不串出另一 MR 的私有 release 会话
+		const batchId = "101@2026-12-12T10:00:00.000Z";
+		const mr101Id = sessionIdOf("g/sprite", 101, "release", new Date(AT.getTime() + 3_000));
+		const mr102Id = sessionIdOf("g/sprite", 102, "release", new Date(AT.getTime() + 3_100));
+		const batchSid = sessionIdOf("g/sprite", 101, "batch", new Date(AT.getTime() + 4_000));
+		// 即使旧版 release 会话带有 batchIids,也不得跨 MR 暴露给 !102
+		store.begin({
+			sessionId: mr101Id,
+			project: "g/sprite",
+			iid: 101,
+			stage: "release",
+			batchIids: [101, 102],
+			startedAt: new Date(AT.getTime() + 3_000).toISOString(),
+		});
+		await store.save(
+			{ host: "h", subject: { kind: "service", id: "s" }, sessionId: mr101Id },
+			{ ...prev.snapshot, workspaceId: "g/sprite", requests: prev.snapshot.requests.slice(0, 1) },
+		);
+		store.begin({
+			sessionId: mr102Id,
+			project: "g/sprite",
+			iid: 102,
+			stage: "release",
+			startedAt: new Date(AT.getTime() + 3_100).toISOString(),
+		});
+		await store.save(
+			{ host: "h", subject: { kind: "service", id: "s" }, sessionId: mr102Id },
+			{ ...prev.snapshot, workspaceId: "g/sprite", requests: prev.snapshot.requests.slice(0, 1) },
+		);
+		store.begin({
+			sessionId: batchSid,
+			project: "g/sprite",
+			iid: 101,
+			stage: "batch",
+			batchId,
+			batchIids: [101, 102],
+			startedAt: new Date(AT.getTime() + 4_000).toISOString(),
+		});
+		store.recordRequest(
+			batchSid,
+			"req-b1",
+			{ stage: "pre-deploy", trigger: "stage", startedAt: new Date(AT.getTime() + 4_000).toISOString() },
+			{ batchId, batchIids: [101, 102] },
+		);
+		await store.save(
+			{ host: "h", subject: { kind: "service", id: "s" }, sessionId: batchSid },
+			{
+				...prev.snapshot,
+				workspaceId: "g/sprite",
+				requests: [
+					{
+						requestId: "req-b1",
+						workspaceId: "g/sprite",
+						input: "合批上线前检查",
+						status: "succeeded",
+						userMessageIndex: 0,
+						text: "已点 job",
+						startedAt: AT.getTime() + 4_000,
+						endedAt: AT.getTime() + 4_500,
+						toolResults: [],
+						steps: [],
+					},
+				],
+			},
+		);
+
+		expect((await store.findBatchSession("g/sprite", batchId, [101, 102]))?.meta.sessionId).toBe(batchSid);
+		expect(await store.findBatchSession("g/sprite", batchId, [102, 101])).toBeUndefined();
+		expect(await store.findBatchSession("g/sprite", "other@batch", [101, 102])).toBeUndefined();
+		expect(await store.findBatchSession("g/other", batchId, [101, 102])).toBeUndefined();
+
+		// 按 iid=102 查接口:返回 !102 自己的 release 会话与所属 batch 会话,绝不返回 !101 的私有 release 会话
+		const mr102List = (await (await fetch(`${base}/api/sessions?project=g/sprite&iid=102`)).json()) as {
+			sessions: Array<{ sessionId: string; stage: string; batchId?: string; batchIids?: number[] }>;
+		};
+		expect(mr102List.sessions.map((item) => item.sessionId)).toEqual([batchSid, mr102Id]);
+		expect(mr102List.sessions.map((item) => item.sessionId)).not.toContain(mr101Id);
+
+		// 按 stage=pre-deploy 也能筛出独立 batch 会话
+		const preDeployList = (await (await fetch(`${base}/api/sessions?stage=pre-deploy`)).json()) as {
+			sessions: Array<{ sessionId: string }>;
+		};
+		expect(preDeployList.sessions.map((item) => item.sessionId)).toContain(batchSid);
+
+		// /api/state 透出 batchId 与 batchIids 供值班台校验 (projectPath, batchId, mrIid)
+		hub.publishRuntime(
+			{
+				sessionId: batchSid,
+				project: "g/sprite",
+				iid: 101,
+				stage: "batch",
+				startedAt: new Date(AT.getTime() + 4_000).toISOString(),
+			},
+			{
+				type: "terminal",
+				status: "succeeded",
+				sessionId: batchSid,
+				requestId: "req-b1",
+				sequence: 1,
+				at: AT.getTime() + 4_500,
+			},
+		);
+		const third = (await (await fetch(`${base}/api/state`)).json()) as {
+			sessions: Array<{ sessionId: string; stage: string; batchId?: string; batchIids?: number[] }>;
+		};
+		const batchSummary = third.sessions.find((item) => item.sessionId === batchSid);
+		expect(batchSummary).toMatchObject({
+			stage: "batch",
+			batchId,
+			batchIids: [101, 102],
+		});
+
 		// 子代理详情接口:校验父子归属 + 打码 + 4000 字截断
 		const subRes = await fetch(`${base}/api/sessions/${encodeURIComponent(parentId)}/subagents/child-ops-1`);
 		expect(subRes.status).toBe(200);

@@ -82,6 +82,10 @@ export interface SessionSummary {
 	stage: string;
 	/** 持久主会话最近一次请求的阶段 */
 	latestStage?: string | undefined;
+	/** 合批 ID(独立多 MR 合批会话) */
+	batchId?: string | undefined;
+	/** 合批成员 MR 编号(独立多 MR 合批会话) */
+	batchIids?: number[] | undefined;
 	/** 持久主会话经历过的阶段列表(去重保序) */
 	stages?: string[] | undefined;
 	/** 本会话累计请求轮数(阶段 + 对话) */
@@ -608,6 +612,8 @@ export function summarizeSession(meta: SessionMeta, snapshot: StoredSessionSnaps
 		iid: meta.iid,
 		stage: meta.stage,
 		...(latestStage !== meta.stage ? { latestStage } : {}),
+		...(meta.batchId ? { batchId: meta.batchId } : {}),
+		...(meta.batchIids && meta.batchIids.length > 0 ? { batchIids: meta.batchIids } : {}),
 		...(stageList.length > 0 ? { stages: stageList } : {}),
 		...(requestSummaries.length > 0 ? { requestCount: requestSummaries.length, requests: requestSummaries } : {}),
 		...(subagents ? { subagents } : {}),

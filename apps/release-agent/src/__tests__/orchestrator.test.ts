@@ -14,6 +14,9 @@
  * - 最新流水线不包含本次合并时不点 job。
  */
 
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { AckReader, PodDeletion, PodSummary } from "../ack.js";
@@ -23,16 +26,19 @@ import type { CardAction, CardApi, CardDelivery } from "../dingtalk-app.js";
 import { GitlabHttpError, type Job, type MergeRequest, type Pipeline, type ReleaseGitlab } from "../gitlab.js";
 import type { RobotMessage } from "../notify.js";
 import {
+	type BatchMember,
 	cardReason,
 	mergeJobOrder,
 	Orchestrator,
 	type OrchestratorDeps,
 	planRolloutRecovery,
 	type ReleaseOverview,
+	reconcileBatchMembers,
 	type SpecSource,
 } from "../orchestrator.js";
 import { type PanelState, readState, renderPanel, replacePanel } from "../panel.js";
 import type { Sandbox } from "../sandbox/client.js";
+import { FileSessionStore } from "../session-store.js";
 import { baseConfig, sampleState, tick } from "./fixtures.js";
 
 const KEY = "state-key";
@@ -1529,6 +1535,665 @@ describe("编排", () => {
 			expect(failures[0]?.atUserIds).toEqual(["ding-approver"]);
 			expect(calls.filter((call) => call === "retro")).toHaveLength(1);
 		});
+
+		it("单 MR 或退化为 1 个已合并 MR 时沿用该 MR 自身 release 会话,0 个已合并 MR 直接退出不建 batch 会话", async () => {
+			// 场景 A: 两单入批,一单批准后 HEAD 变化退出,仅剩 !2 合并 → 沿用 !2 自己的 release 会话
+			const sid2 = "aaaaaaaa-2-release-20261211100000-0002";
+			gitlab.mrs.set(2, approvedMr(2, "2026-12-11T02:00:00.000Z", { sessionId: sid2 }));
+			gitlab.mrs.set(3, { ...approvedMr(3, "2026-12-11T02:01:00.000Z"), sha: "sha-3-moved" });
+			const seen: Array<{ stage: string; sessionStage?: string; sessionId?: string; batchId?: string }> = [];
+			const baseAgent = scriptedAgent(calls);
+			const orch = orchestrator(fakeSandbox(), undefined, {
+				runStage: async (run) => {
+					seen.push({
+						stage: run.session.stage,
+						sessionStage: run.session.sessionStage,
+						sessionId: run.session.sessionId,
+						batchId: run.session.batchId,
+					});
+					await baseAgent(run);
+				},
+			});
+			await orch.reconcile();
+			await orch.idle();
+
+			expect(seen.map((s) => s.stage)).toEqual(["pre-merge", "pre-deploy", "observe"]);
+			expect(seen.every((s) => s.sessionId === sid2 && s.sessionStage === "release" && s.batchId === undefined)).toBe(
+				true,
+			);
+
+			// 场景 B: 两单都在合并前退出(0 个已合并 MR) → 不进部署,不创建任何 batch 会话
+			gitlab.mrs.clear();
+			gitlab.plays.length = 0;
+			seen.length = 0;
+			gitlab.mrs.set(4, { ...approvedMr(4, "2026-12-11T02:00:00.000Z"), sha: "sha-4-moved" });
+			gitlab.mrs.set(5, { ...approvedMr(5, "2026-12-11T02:01:00.000Z"), sha: "sha-5-moved" });
+			await orch.reconcile();
+			await orch.idle();
+			expect(seen).toHaveLength(0);
+			expect(gitlab.plays).toHaveLength(0);
+		});
+
+		it("多 MR 合批(≥2)使用独立 batch 会话贯通 pre-deploy → observe → retro,跨重启按 (project, batchId, batchIids) 精确恢复且隔离单 MR 对话", async () => {
+			const storeDir = mkdtempSync(join(tmpdir(), "ra-batch-sess-"));
+			try {
+				const store = new FileSessionStore(storeDir);
+				const sid2 = "bbbbbbbb-2-release-20261211100000-0002";
+				const sid3 = "bbbbbbbb-3-release-20261211100000-0003";
+				gitlab.mrs.set(2, approvedMr(2, "2026-12-11T02:00:00.000Z", { sessionId: sid2 }));
+				gitlab.mrs.set(3, approvedMr(3, "2026-12-11T02:01:00.000Z", { jobs: both, sessionId: sid3 }));
+				gitlab.verifyFails.add("deploy-verify-a");
+
+				const runs: Array<{
+					stage: string;
+					sessionId?: string;
+					sessionStage?: string;
+					batchId?: string;
+					batchIids?: number[];
+					prompt: string;
+				}> = [];
+				const baseAgent = scriptedAgent(calls);
+				const persistStage = async (run: StageRun) => {
+					const sid = run.session.sessionId ?? "fallback";
+					const existing = await store.read(sid);
+					if (!existing) {
+						store.begin({
+							sessionId: sid,
+							project: run.session.project,
+							iid: run.session.iid,
+							stage: run.session.sessionStage ?? run.session.stage,
+							...(run.session.batchId ? { batchId: run.session.batchId } : {}),
+							...(run.session.batchIids ? { batchIids: run.session.batchIids } : {}),
+							startedAt: new Date().toISOString(),
+						});
+					}
+					store.recordRequest(
+						sid,
+						`req-${runs.length}`,
+						{ stage: run.session.stage, trigger: "stage", startedAt: new Date().toISOString() },
+						{ batchId: run.session.batchId, batchIids: run.session.batchIids },
+					);
+					run.onBegin?.(sid);
+					runs.push({
+						stage: run.session.stage,
+						sessionId: sid,
+						sessionStage: run.session.sessionStage,
+						batchId: run.session.batchId,
+						batchIids: run.session.batchIids,
+						prompt: run.prompt,
+					});
+					await baseAgent(run);
+					await store.save(
+						{ host: "h", subject: { kind: "service", id: "s" }, sessionId: sid },
+						{
+							version: 1,
+							workspaceId: run.session.project,
+							lastSequence: runs.length,
+							artifacts: [],
+							operations: [],
+							requests: [],
+							messages: [],
+						},
+					);
+				};
+
+				const orch1 = orchestrator(fakeSandbox(), undefined, { sessions: store, runStage: persistStage });
+				await orch1.reconcile();
+				await orch1.idle();
+
+				const preMergeRuns = runs.filter((r) => r.stage === "pre-merge");
+				expect(preMergeRuns.map((r) => r.sessionId)).toEqual([sid2, sid3]);
+
+				// pre-deploy / observe(诊断) / retro 全部落在同一个独立 batch 会话上,绝不污染 !2 或 !3 的私有会话
+				const batchRuns = runs.filter((r) => ["pre-deploy", "observe", "retro"].includes(r.stage));
+				expect(batchRuns.map((r) => r.stage)).toEqual(["pre-deploy", "observe", "retro"]);
+				const batchSessionId = batchRuns[0]?.sessionId;
+				expect(batchSessionId).toMatch(/-2-batch-/);
+				expect(batchSessionId).not.toBe(sid2);
+				expect(batchSessionId).not.toBe(sid3);
+				for (const item of batchRuns) {
+					expect(item.sessionId).toBe(batchSessionId);
+					expect(item.sessionStage).toBe("batch");
+					expect(item.batchIids).toEqual([2, 3]);
+					expect(item.batchId).toBeTruthy();
+					expect(item.prompt).toContain("## 合批上下文");
+				}
+				// 全批成员的 evidence 都指向独立 batch 会话,供值班台「追查原因」定位
+				for (const iid of [2, 3]) {
+					expect(state(iid)?.evidence?.sessionId).toBe(batchSessionId);
+					expect(state(iid)?.sessionId).toBe(iid === 2 ? sid2 : sid3);
+				}
+
+				// 跨重启恢复:新 Orchestrator 实例传入同一 FileSessionStore,在 observing 恢复时复用同一个 batch 会话
+				const batchId = state(2)?.batch?.id as string;
+				for (const iid of [2, 3]) {
+					const cur = state(iid) as PanelState;
+					gitlab.mrs.set(iid, {
+						...gitlab.mr(iid),
+						labels: [config.labels.in_progress],
+						description: replacePanel(
+							gitlab.mr(iid).description,
+							renderPanel(
+								{ ...cur, status: "observing", observeSince: "2026-12-11T02:00:00.000Z" },
+								{ authorName: "作者", executeEnabled: true },
+								KEY,
+							),
+						),
+					});
+				}
+				const recoveredRuns: Array<{ stage: string; sessionId?: string; prompt: string }> = [];
+				const orch2 = orchestrator(fakeSandbox(), undefined, {
+					sessions: store,
+					runStage: async (run) => {
+						recoveredRuns.push({ stage: run.session.stage, sessionId: run.session.sessionId, prompt: run.prompt });
+						await baseAgent(run);
+					},
+				});
+				await orch2.reconcile();
+				await orch2.idle();
+				expect(recoveredRuns).toHaveLength(1);
+				expect(recoveredRuns[0]?.stage).toBe("observe");
+				expect(recoveredRuns[0]?.sessionId).toBe(batchSessionId);
+				expect(recoveredRuns[0]?.prompt).toContain("## 续跑说明");
+				expect(recoveredRuns[0]?.prompt).toContain("同一合批");
+
+				// MR 人类对话留在 !2 自己的 release 会话,只注入只读合批进度摘要,不串写到 batch 会话
+				const chatRuns: Array<{ sessionId?: string; prompt: string }> = [];
+				const orchChat = orchestrator(fakeSandbox(), undefined, {
+					sessions: store,
+					runStage: async (run) => {
+						chatRuns.push({ sessionId: run.session.sessionId, prompt: run.prompt });
+						return { sessionId: run.session.sessionId ?? sid2, requestId: "r-c", text: "合批已完成" };
+					},
+				});
+				await orchChat.onNoteEvent(
+					{
+						object_kind: "note",
+						user: { id: AUTHOR },
+						project: { path_with_namespace: PROJECT },
+						merge_request: { iid: 2, target_branch: "prod" },
+						object_attributes: { id: 9001, noteable_type: "MergeRequest", system: false, note: "/ra 这批进展如何?" },
+					},
+					"u-batch-chat",
+				);
+				await orchChat.idle();
+				expect(chatRuns).toHaveLength(1);
+				expect(chatRuns[0]?.sessionId).toBe(sid2);
+				expect(chatRuns[0]?.prompt).toContain("## 所属合批进度(只读)");
+				expect(chatRuns[0]?.prompt).toContain(`批次 ID:${batchId}`);
+			} finally {
+				rmSync(storeDir, { recursive: true, force: true });
+			}
+		});
+
+		it("逆序审批 + 未合入祖先强守卫 + 第三方共有提交 AC12 对照:祖先阻塞后拦截依赖单,独立单仅提示并照常上线;祖先合并后依赖单放行", async () => {
+			// 关系设定:
+			// - !101(sha-101) 是 !102(sha-102) 的未合入祖先;!102 在 02:00 先获批,!101 在 02:01 后获批(逆序审批)
+			// - !103(sha-103) 在 02:02 获批,与 !101 共享第三方未合入提交 base-x,但互不为祖先(AC12 对照)
+			let mr101Merged = false;
+			const depSandbox: Sandbox = {
+				async exec(command) {
+					if (command.includes("--first-parent")) return { exitCode: 0, output: "", timedOut: false };
+					if (command.includes("merge-base --is-ancestor")) {
+						// isUnmergedAncestor 检查 isAncestor(anc, origin/prod) 与 isAncestor(anc, desc)
+						if (command.includes("'sha-101' 'origin/prod'")) {
+							return { exitCode: mr101Merged ? 0 : 1, output: "", timedOut: false };
+						}
+						if (command.includes("'sha-101' 'sha-102'")) {
+							return { exitCode: 0, output: "", timedOut: false };
+						}
+						if (command.includes("'origin/prod'")) {
+							// 其余 sha 都尚未合入 prod
+							return { exitCode: 1, output: "", timedOut: false };
+						}
+						// latestPipelineContaining 检查 merge-* 是否是最新流水线提交的祖先
+						if (command.includes("'merge-")) {
+							return { exitCode: 0, output: "", timedOut: false };
+						}
+						return { exitCode: 1, output: "", timedOut: false };
+					}
+					if (command.includes("rev-list")) {
+						if (command.includes("sha-101")) return { exitCode: 0, output: "sha-101\nbase-x\n", timedOut: false };
+						if (command.includes("sha-102")) return { exitCode: 0, output: "sha-102\nsha-101\nbase-x\n", timedOut: false };
+						if (command.includes("sha-103")) return { exitCode: 0, output: "sha-103\nbase-x\n", timedOut: false };
+						return { exitCode: 0, output: "", timedOut: false };
+					}
+					if (command.includes("diff --name-only")) return { exitCode: 0, output: "shared/a.ts\n", timedOut: false };
+					return { exitCode: 0, output: "", timedOut: false };
+				},
+				operations: {} as Sandbox["operations"],
+			};
+
+			// 子场景 1: !101 在 pre-merge 被拦截 → 第一轮 !102 先推迟退出,!103 收到共有提交提示但照常合并上线;
+			// 到点唤醒后 !102 见到 !101 已拦截(停止等待人工修复),直接拦截而绝不无限推迟、绝不偷带 !101 代码合并
+			let clock = Date.parse("2026-12-11T02:10:00.000Z");
+			gitlab.mrs.set(102, approvedMr(102, "2026-12-11T02:00:00.000Z"));
+			gitlab.mrs.set(101, approvedMr(101, "2026-12-11T02:01:00.000Z"));
+			gitlab.mrs.set(103, approvedMr(103, "2026-12-11T02:02:00.000Z"));
+
+			const preMergePrompts: Array<{ iid: number; prompt: string }> = [];
+			const baseAgent = scriptedAgent(calls);
+			const orch = orchestrator(depSandbox, undefined, {
+				now: () => new Date(clock),
+				runStage: async (run) => {
+					if (run.session.stage === "pre-merge") {
+						preMergePrompts.push({ iid: run.session.iid, prompt: run.prompt });
+						if (run.session.iid === 101) {
+							const block = run.tools.find((t) => t.name === "release_block") as AgentTool;
+							await block.execute("blk-101", { reason: "发现高危数据风险" });
+							return;
+						}
+					}
+					await baseAgent(run);
+				},
+			});
+			await orch.reconcile();
+			await orch.idle();
+
+			// !102 推迟退出,!101 被拦截,!103 收到共有提交复查提示但独立上线成功(AC12 不破)
+			expect(gitlab.merges.map((m) => m.iid)).toEqual([103]);
+			expect(state(102)?.status).toBe("deferred");
+			expect(state(102)?.batch).toBeUndefined();
+			expect(state(101)?.status).toBe("blocked");
+			expect(state(103)?.status).toBe("done");
+			const mr103Prompt = preMergePrompts.find((p) => p.iid === 103)?.prompt ?? "";
+			expect(mr103Prompt).toContain("共有未合入提交(base-x)");
+			expect(mr103Prompt).toContain("同批更早的 MR !101 已退出本批(blocked");
+
+			// 推进时间超过 !102 推迟时间:唤醒后重检发现祖先 !101 处于 blocked → !102 转为 blocked,不再合并
+			clock += 5 * 60_000;
+			await orch.reconcile();
+			await orch.idle();
+			expect(state(102)?.status).toBe("blocked");
+			expect(state(102)?.result).toContain("!101(blocked)");
+			expect(gitlab.merges.map((m) => m.iid)).toEqual([103]);
+
+			// 子场景 2: 祖先 !101 正常合并后,推迟的 !102 到点唤醒即可顺利合并上线
+			gitlab.mrs.clear();
+			gitlab.merges.length = 0;
+			gitlab.plays.length = 0;
+			mr101Merged = false;
+			clock = Date.parse("2026-12-11T03:10:00.000Z");
+			gitlab.mrs.set(102, approvedMr(102, "2026-12-11T03:00:00.000Z"));
+			gitlab.mrs.set(101, approvedMr(101, "2026-12-11T03:01:00.000Z"));
+			gitlab.onMerged = (iid) => {
+				if (iid === 101) mr101Merged = true;
+			};
+			const orch2 = orchestrator(depSandbox, undefined, { now: () => new Date(clock) });
+			await orch2.reconcile();
+			await orch2.idle();
+			expect(gitlab.merges.map((m) => m.iid)).toEqual([101]);
+			expect(state(101)?.status).toBe("done");
+			expect(state(102)?.status).toBe("deferred");
+
+			clock += 5 * 60_000;
+			await orch2.reconcile();
+			await orch2.idle();
+			expect(gitlab.merges.map((m) => m.iid)).toEqual([101, 102]);
+			expect(state(102)?.status).toBe("done");
+		});
+
+		it("跨流水线局部写失败恢复:按 per-job playedPipelines 对账补齐落后成员,不因新流水线出现而重复点击已点 job", async () => {
+			// Pipeline 1 上 Job A 已点击且 verify 成功;写回 !2 后崩溃导致 !3 漏写;重启前 prod 又产生了 Pipeline 2(A/B 均 manual)
+			const pipe1 = gitlab.addPipeline("merge-3");
+			const jobs1 = gitlab.jobs.get(gitlab.children.get(pipe1.id) as number) as Job[];
+			const submitA1 = jobs1.find((j) => j.name === A) as Job;
+			const verifyA1 = jobs1.find((j) => j.name === "deploy-verify-a") as Job;
+			submitA1.status = "success";
+			verifyA1.status = "success";
+
+			const pipe2 = gitlab.addPipeline("merge-3");
+			const batch = { id: "2@cross-pipe", members: [2, 3], jobs: [A, B] };
+			// !2 已记录 pipe1 的 A,!3 漏写了 played 与 pipelineId
+			gitlab.mrs.set(
+				2,
+				mergedMr(approvedMr(2, "2026-12-11T02:00:00.000Z", { jobs: both }), {
+					status: "deploying",
+					batch,
+					pipelineId: pipe1.id,
+					played: { [A]: submitA1.id },
+					playedPipelines: { [A]: pipe1.id },
+				}),
+			);
+			gitlab.mrs.set(
+				3,
+				mergedMr(approvedMr(3, "2026-12-11T02:01:00.000Z", { jobs: both }), {
+					status: "deploying",
+					batch,
+				}),
+			);
+
+			const orch = orchestrator();
+			await orch.reconcile();
+			await orch.idle();
+
+			// 绝不重复点 Pipeline 2 的 A,只点 Pipeline 2 的 B,且两张 MR 最终记录各自的 per-job pipelineId
+			expect(gitlab.plays).toEqual([B]);
+			for (const iid of [2, 3]) {
+				expect(state(iid)).toMatchObject({
+					status: "done",
+					pipelineId: pipe2.id,
+					playedPipelines: { [A]: pipe1.id, [B]: pipe2.id },
+				});
+				expect(state(iid)?.played?.[A]).toBe(submitA1.id);
+				expect(state(iid)?.played?.[B]).toBeDefined();
+			}
+		});
+
+		it("批内对账冲突(不同 jobId 或 deferred/deploying 状态分裂)直接暂停标失败并通知审批人,绝不盲目点 job", async () => {
+			// 场景 A: 同一 job 记录了不同的 jobId
+			const pipe1 = gitlab.addPipeline("merge-3");
+			const batch = { id: "2@conflict", members: [2, 3], jobs: [A, B] };
+			gitlab.mrs.set(
+				2,
+				mergedMr(approvedMr(2, "2026-12-11T02:00:00.000Z", { jobs: both }), {
+					status: "deploying",
+					batch,
+					pipelineId: pipe1.id,
+					played: { [A]: 9001 },
+					playedPipelines: { [A]: pipe1.id },
+				}),
+			);
+			gitlab.mrs.set(
+				3,
+				mergedMr(approvedMr(3, "2026-12-11T02:01:00.000Z", { jobs: both }), {
+					status: "deploying",
+					batch,
+					pipelineId: pipe1.id,
+					played: { [A]: 9002 },
+					playedPipelines: { [A]: pipe1.id },
+				}),
+			);
+			const orch = orchestrator();
+			await orch.reconcile();
+			await orch.idle();
+
+			expect(gitlab.plays).toEqual([]);
+			expect(state(2)?.status).toBe("failed");
+			expect(state(3)?.status).toBe("failed");
+			expect(state(2)?.result).toContain("批内状态对账冲突");
+			expect(sent.filter((m) => m.title.includes("上线失败"))).toHaveLength(1);
+			expect(sent.find((m) => m.title.includes("上线失败"))?.atUserIds).toEqual(["ding-approver"]);
+
+			// 场景 B: postpone 中途崩溃导致 !2 为 deferred、!3 为 deploying(状态分裂)
+			gitlab.mrs.clear();
+			sent.length = 0;
+			const batchSplit = { id: "2@split", members: [2, 3], jobs: [A] };
+			gitlab.mrs.set(
+				2,
+				mergedMr(approvedMr(2, "2026-12-11T02:00:00.000Z"), {
+					status: "deferred",
+					deferUntil: "2026-12-11T05:00:00.000Z",
+					batch: batchSplit,
+				}),
+			);
+			gitlab.mrs.set(
+				3,
+				mergedMr(approvedMr(3, "2026-12-11T02:01:00.000Z"), {
+					status: "deploying",
+					batch: batchSplit,
+				}),
+			);
+			const orch2 = orchestrator(fakeSandbox(), undefined, { now: () => new Date("2026-12-11T02:10:00.000Z") });
+			await orch2.reconcile();
+			await orch2.idle();
+
+			expect(gitlab.plays).toEqual([]);
+			expect(state(2)?.status).toBe("failed");
+			expect(state(3)?.status).toBe("failed");
+			expect(state(2)?.result).toContain("状态歧义");
+		});
+
+		it("合并中途重启(mid-merging):先全量收敛所有 merging 成员,再锁定统一合批成员与单一 batch 会话", async () => {
+			// !2 已是 deploying,!3 面板卡在 merging 但 GitLab 上已经 merged
+			const batch = { id: "2@mid-merge", members: [2, 3] };
+			gitlab.mrs.set(2, mergedMr(approvedMr(2, "2026-12-11T02:00:00.000Z"), { status: "deploying", batch }));
+			const mr3 = approvedMr(3, "2026-12-11T02:01:00.000Z", { jobs: both, status: "merging", batch });
+			gitlab.mrs.set(3, { ...mr3, state: "merged", mergeCommitSha: "merge-3" });
+			gitlab.addPipeline("merge-3");
+
+			const seenBatchSessions: Array<{ stage: string; sessionId?: string; batchIids?: number[] }> = [];
+			const baseAgent = scriptedAgent(calls);
+			const orch = orchestrator(fakeSandbox(), undefined, {
+				runStage: async (run) => {
+					seenBatchSessions.push({
+						stage: run.session.stage,
+						sessionId: run.session.sessionId,
+						batchIids: run.session.batchIids,
+					});
+					await baseAgent(run);
+				},
+			});
+			await orch.reconcile();
+			await orch.idle();
+
+			expect(gitlab.merges).toHaveLength(0);
+			expect(gitlab.plays).toEqual([A, B]);
+			expect(seenBatchSessions.map((s) => s.stage)).toEqual(["pre-deploy", "observe"]);
+			expect(seenBatchSessions[0]?.batchIids).toEqual([2, 3]);
+			expect(seenBatchSessions[1]?.sessionId).toBe(seenBatchSessions[0]?.sessionId);
+			expect(state(2)?.status).toBe("done");
+			expect(state(3)?.status).toBe("done");
+		});
+
+		it("终态局部写中断补齐(不重复发通知/不重复观察且补打关联工单)与 GitLab 已点 job 核验不匹配暂停", async () => {
+			// 场景 A: finishDone 写完 !2 后崩溃导致 !3 停在 observing → 重启静默补齐 !3 为 done,不重跑 observe、不重发群通知,且幂等补打全部关联工单标签
+			const pipe1 = gitlab.addPipeline("merge-3");
+			const jobs1 = gitlab.jobs.get(gitlab.children.get(pipe1.id) as number) as Job[];
+			const submitA1 = jobs1.find((j) => j.name === A) as Job;
+			submitA1.status = "success";
+			const batch = { id: "2@done-partial", members: [2, 3], jobs: [A] };
+			gitlab.mrs.set(2, {
+				...mergedMr(approvedMr(2, "2026-12-11T02:00:00.000Z", {}, workorder(701)), {
+					status: "done",
+					batch,
+					pipelineId: pipe1.id,
+					played: { [A]: submitA1.id },
+					playedPipelines: { [A]: pipe1.id },
+					notified: ["done"],
+					result: "✅ 12-11 10:10 · 已上线:线上正常",
+				}),
+				labels: [config.labels.done],
+			});
+			gitlab.mrs.set(
+				3,
+				mergedMr(approvedMr(3, "2026-12-11T02:01:00.000Z", {}, workorder(702)), {
+					status: "observing",
+					batch,
+					pipelineId: pipe1.id,
+					played: { [A]: submitA1.id },
+					playedPipelines: { [A]: pipe1.id },
+					observeSince: "2026-12-11T02:05:00.000Z",
+				}),
+			);
+			const orch = orchestrator();
+			await orch.reconcile();
+			await orch.idle();
+			expect(state(3)?.status).toBe("done");
+			expect(state(3)?.result).toBe("✅ 12-11 10:10 · 已上线:线上正常");
+			expect(calls).toEqual([]);
+			expect(sent).toEqual([]);
+			expect(gitlab.issueLabels.map((item) => item.iid).sort()).toEqual([701, 702]);
+
+			// 场景 B: 面板记录的 jobId 在对应 GitLab 流水线上不存在 → 拒绝继续点 job,暂停标失败并通知审批人
+			gitlab.mrs.clear();
+			sent.length = 0;
+			const batchBadJob = { id: "2@bad-job", members: [2, 3], jobs: [A, B] };
+			for (const iid of [2, 3]) {
+				gitlab.mrs.set(
+					iid,
+					mergedMr(approvedMr(iid, `2026-12-11T02:0${iid}:00.000Z`, { jobs: both }), {
+						status: "deploying",
+						batch: batchBadJob,
+						pipelineId: pipe1.id,
+						played: { [A]: 999999 },
+						playedPipelines: { [A]: pipe1.id },
+					}),
+				);
+			}
+			const orch2 = orchestrator();
+			await orch2.reconcile();
+			await orch2.idle();
+			expect(gitlab.plays).toEqual([]);
+			expect(state(2)?.status).toBe("failed");
+			expect(state(3)?.status).toBe("failed");
+			expect(state(2)?.result).toContain("与 GitLab 流水线核验不一致");
+			expect(sent.filter((m) => m.title.includes("上线失败"))).toHaveLength(1);
+		});
+
+		it("依赖预检异常时 fail-closed 自动推迟,绝不放行依赖已拦截祖先的 MR 合并", async () => {
+			// 场景 A: preflight 拉取同仓 opened MR 列表时 GitLab 500 → !102 自动推迟 2 分钟,不合并
+			const blocked101 = {
+				...approvedMr(101, "2026-12-11T02:00:00.000Z", { status: "blocked" }),
+				labels: [config.labels.blocked],
+			};
+			gitlab.mrs.set(101, blocked101);
+			gitlab.mrs.set(102, approvedMr(102, "2026-12-11T02:01:00.000Z"));
+			let listCount = 0;
+			const origList = gitlab.listMergeRequests.bind(gitlab);
+			vi.spyOn(gitlab, "listMergeRequests").mockImplementation(async (project, query) => {
+				if (query.state === "opened") {
+					listCount++;
+					// 第 1 次 reconcile(),第 2 次 activeReleases(),第 3 次 preflightMergeDependencies() 模拟故障
+					if (listCount === 3) throw new Error("GitLab 502 Bad Gateway");
+				}
+				return origList(project, query);
+			});
+			const clock = Date.parse("2026-12-11T02:10:00.000Z");
+			const orch1 = orchestrator(fakeSandbox(), undefined, { now: () => new Date(clock) });
+			await orch1.reconcile();
+			await orch1.idle();
+			expect(gitlab.merges).toEqual([]);
+			expect(state(102)?.status).toBe("deferred");
+			expect(state(102)?.result).toContain("合并前依赖预检失败");
+			await orch1.shutdown();
+
+			// 场景 B: git merge-base --is-ancestor 返回 exitCode 128 异常 → 同样 fail-closed 推迟,不合并
+			vi.restoreAllMocks();
+			gitlab.mrs.clear();
+			gitlab.mrs.set(101, blocked101);
+			gitlab.mrs.set(102, approvedMr(102, "2026-12-11T02:01:00.000Z"));
+			const brokenGitSandbox: Sandbox = {
+				...fakeSandbox(),
+				async exec(command) {
+					if (command.includes("merge-base --is-ancestor")) {
+						return { exitCode: 128, output: "fatal: Not a valid commit name", timedOut: false };
+					}
+					return fakeSandbox().exec(command, "/workspace");
+				},
+			};
+			const orch2 = orchestrator(brokenGitSandbox, undefined, { now: () => new Date(clock) });
+			await orch2.reconcile();
+			await orch2.idle();
+			expect(gitlab.merges).toEqual([]);
+			expect(state(102)?.status).toBe("deferred");
+			expect(state(102)?.result).toContain("合并前依赖预检失败");
+			await orch2.shutdown();
+		});
+
+		it("批次状态分裂(一单已 failed、一单停在到期或未到期 deferred)立即收敛不空转,并放行后续排队单", async () => {
+			// 场景 A: !101=failed, !102=已到期 deferred, !103=queued
+			const batch = { id: "101@split-fail", members: [101, 102], jobs: [A] };
+			gitlab.mrs.set(101, {
+				...mergedMr(approvedMr(101, "2026-12-11T02:00:00.000Z"), {
+					status: "failed",
+					batch,
+					notified: ["failed"],
+					result: "❌ 12-11 10:02 · 等待条件超时",
+				}),
+				labels: [config.labels.failed],
+			});
+			gitlab.mrs.set(
+				102,
+				mergedMr(approvedMr(102, "2026-12-11T02:01:00.000Z"), {
+					status: "deferred",
+					deferUntil: "2026-12-11T02:02:00.000Z",
+					batch,
+				}),
+			);
+			gitlab.mrs.set(103, approvedMr(103, "2026-12-11T02:03:00.000Z"));
+			let listReads = 0;
+			const origList = gitlab.listMergeRequests.bind(gitlab);
+			vi.spyOn(gitlab, "listMergeRequests").mockImplementation(async (project, query) => {
+				listReads++;
+				return origList(project, query);
+			});
+			const orch1 = orchestrator(fakeSandbox(), undefined, { now: () => new Date("2026-12-11T02:10:00.000Z") });
+			await orch1.reconcile();
+			await orch1.idle();
+			await new Promise((r) => setTimeout(r, 30));
+			await orch1.shutdown();
+
+			expect(state(101)?.status).toBe("failed");
+			expect(state(102)?.status).toBe("failed");
+			expect(state(103)?.status).toBe("done");
+			expect(gitlab.merges.map((m) => m.iid)).toEqual([103]);
+			// 绝无 0ms 定时空转(正常只需个位数/十余次列表查询)
+			expect(listReads).toBeLessThan(20);
+
+			// 场景 B: !102 为尚未到期的 deferred,也能立即收敛 !102 为 failed 并放行 !103
+			vi.restoreAllMocks();
+			gitlab.mrs.clear();
+			gitlab.merges.length = 0;
+			gitlab.mrs.set(101, {
+				...mergedMr(approvedMr(101, "2026-12-11T02:00:00.000Z"), {
+					status: "failed",
+					batch,
+					notified: ["failed"],
+					result: "❌ 12-11 10:02 · 等待条件超时",
+				}),
+				labels: [config.labels.failed],
+			});
+			gitlab.mrs.set(
+				102,
+				mergedMr(approvedMr(102, "2026-12-11T02:01:00.000Z"), {
+					status: "deferred",
+					deferUntil: "2026-12-11T05:00:00.000Z",
+					batch,
+				}),
+			);
+			gitlab.mrs.set(103, approvedMr(103, "2026-12-11T02:03:00.000Z"));
+			const orch2 = orchestrator(fakeSandbox(), undefined, { now: () => new Date("2026-12-11T02:10:00.000Z") });
+			await orch2.reconcile();
+			await orch2.idle();
+			await orch2.shutdown();
+			expect(state(102)?.status).toBe("failed");
+			expect(state(103)?.status).toBe("done");
+		});
+
+		it("旧版无 playedPipelines 的跨流水线多 job 状态平滑升级,不误判早期 job 失败", async () => {
+			// 旧版在 pipe1 点了 A,随后在 pipe2 点了 B(两者均已 verify 通过),但状态里只有标量 pipelineId=pipe2.id
+			const pipe1 = gitlab.addPipeline("merge-3");
+			const jobs1 = gitlab.jobs.get(gitlab.children.get(pipe1.id) as number) as Job[];
+			const submitA1 = jobs1.find((j) => j.name === A) as Job;
+			submitA1.status = "success";
+			(jobs1.find((j) => j.name === "deploy-verify-a") as Job).status = "success";
+
+			const pipe2 = gitlab.addPipeline("merge-3");
+			const jobs2 = gitlab.jobs.get(gitlab.children.get(pipe2.id) as number) as Job[];
+			const submitB2 = jobs2.find((j) => j.name === B) as Job;
+			submitB2.status = "success";
+			(jobs2.find((j) => j.name === "deploy-verify-b") as Job).status = "success";
+
+			const batch = { id: "2@legacy-cross", members: [2, 3], jobs: [A, B] };
+			for (const iid of [2, 3]) {
+				gitlab.mrs.set(
+					iid,
+					mergedMr(approvedMr(iid, `2026-12-11T02:0${iid}:00.000Z`, { jobs: both }), {
+						status: "deploying",
+						batch,
+						pipelineId: pipe2.id,
+						played: { [A]: submitA1.id, [B]: submitB2.id },
+					}),
+				);
+			}
+			const orch = orchestrator();
+			await orch.reconcile();
+			await orch.idle();
+			expect(gitlab.plays).toEqual([]);
+			expect(state(2)?.status).toBe("done");
+			expect(state(3)?.status).toBe("done");
+		});
 	});
 
 	describe("主协调持久会话、按仓并发与双入口分级对话纠偏", () => {
@@ -1973,6 +2638,113 @@ describe("合并 job 顺序", () => {
 	it("空列表返回空", () => {
 		expect(mergeJobOrder([])).toEqual([]);
 		expect(mergeJobOrder([[], ["a"]])).toEqual(["a"]);
+	});
+});
+
+describe("批内成员状态对账 reconcileBatchMembers", () => {
+	const member = (iid: number, overrides: Partial<PanelState>): BatchMember => ({
+		mr: {
+			iid,
+			title: `MR ${iid}`,
+			description: "",
+			authorId: 2,
+			authorName: "作者",
+			sourceBranch: `fix/${iid}`,
+			targetBranch: "prod",
+			sha: `sha-${iid}`,
+			state: "merged",
+			draft: false,
+			detailedMergeStatus: "mergeable",
+			labels: [],
+			webUrl: `https://gitlab.example.com/g/sprite/-/merge_requests/${iid}`,
+			mergeCommitSha: `merge-${iid}`,
+		},
+		state: sampleState({ status: "deploying", mergeCommitSha: `merge-${iid}`, ...overrides }),
+	});
+
+	it("局部写失败时合并各成员的 per-job played/playedPipelines、rollout 与最早 observeSince,并标出 needsHeal", () => {
+		const res = reconcileBatchMembers(
+			[
+				member(2, {
+					status: "observing",
+					pipelineId: 20,
+					played: { a: 101, b: 202 },
+					playedPipelines: { a: 10, b: 20 },
+					observeSince: "2026-12-11T02:10:00.000Z",
+					rollout: {
+						deployment: "svc",
+						deleted: [{ pod: "svc-old-1", pending: "svc-new-1", at: "2026-12-11T02:05:00.000Z" }],
+					},
+				}),
+				member(3, {
+					status: "deploying",
+					pipelineId: 10,
+					played: { a: 101 },
+				}),
+			],
+			["a", "b"],
+		);
+		expect(res.ok).toBe(true);
+		if (!res.ok) return;
+		expect(res.status).toBe("observing");
+		expect(res.played).toEqual({ a: 101, b: 202 });
+		expect(res.playedPipelines).toEqual({ a: 10, b: 20 });
+		expect(res.pipelineId).toBe(20);
+		expect(res.observeSince).toBe("2026-12-11T02:10:00.000Z");
+		expect(res.rollout?.deleted).toHaveLength(1);
+		expect(res.needsHeal).toBe(true);
+	});
+
+	it("检测 jobId 冲突、pipelineId 冲突、done/failed 冲突、deferred/deploying 歧义与未点 job 提前 observing", () => {
+		expect(
+			reconcileBatchMembers(
+				[
+					member(2, { played: { a: 101 }, playedPipelines: { a: 10 } }),
+					member(3, { played: { a: 102 }, playedPipelines: { a: 10 } }),
+				],
+				["a"],
+			).ok,
+		).toBe(false);
+
+		expect(
+			reconcileBatchMembers(
+				[
+					member(2, { played: { a: 101 }, playedPipelines: { a: 10 } }),
+					member(3, { played: { a: 101 }, playedPipelines: { a: 11 } }),
+				],
+				["a"],
+			).ok,
+		).toBe(false);
+
+		expect(reconcileBatchMembers([member(2, { status: "done" }), member(3, { status: "failed" })], ["a"]).ok).toBe(false);
+
+		expect(reconcileBatchMembers([member(2, { status: "deferred" }), member(3, { status: "deploying" })], ["a"]).ok).toBe(
+			false,
+		);
+
+		expect(
+			reconcileBatchMembers(
+				[member(2, { status: "observing", played: { a: 101 } }), member(3, { status: "deploying" })],
+				["a", "b"],
+			).ok,
+		).toBe(false);
+
+		// 不同非空 batch.id 报冲突;一方为 undefined 允许补齐
+		expect(
+			reconcileBatchMembers(
+				[
+					member(2, { batch: { id: "2@new", members: [2, 3], jobs: ["a"] } }),
+					member(3, { batch: { id: "old-batch", members: [2, 3], jobs: ["a"] } }),
+				],
+				["a"],
+			).ok,
+		).toBe(false);
+		expect(
+			reconcileBatchMembers(
+				[member(2, { batch: { id: "2@new", members: [2, 3], jobs: ["a"] } }), member(3, { batch: undefined })],
+				["a"],
+			).ok,
+		).toBe(true);
 	});
 });
 

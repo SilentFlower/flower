@@ -560,9 +560,16 @@ export function createReleaseRuntime(options: ...): ReleaseRuntime;
 
 // src/panel.ts
 PanelState.sessionId?: string;
+PanelState.playedPipelines?: Record<string, number>;
+
+// src/checks.ts
+prepareRepo(sandbox: Sandbox, ref: RepoRef, mrIid?: number | number[]): Promise<void>;
+listUniqueCommits(sandbox: Sandbox, ref: RepoRef, sha: string): Promise<string[]>;
+isUnmergedAncestor(sandbox: Sandbox, ref: RepoRef, ancestorSha: string, descendantSha: string): Promise<boolean>;
 
 // src/session-store.ts
-recordRequest(sessionId: string, requestId: string, requestMeta: RequestMeta, batchIids?: number[]): void;
+recordRequest(sessionId: string, requestId: string, requestMeta: RequestMeta, batch?: number[] | { batchId?: string; batchIids?: number[] }): void;
+findBatchSession(project: string, batchId: string, batchIids: number[]): Promise<SessionFile | undefined>;
 readSubagent(parentSessionId: string, childId: string): Promise<SubagentSessionFile | undefined>;
 stat(sessionId: string): Promise<number | undefined>;
 
@@ -576,6 +583,7 @@ extractCommandMention(body: string, botUsername?: string): string | undefined;
 parseMrReference(text: string): MrReference | undefined;
 
 // src/orchestrator.ts
+reconcileBatchMembers(members: BatchMember[], jobs: string[]): BatchReconcileResult;
 onNoteEvent(payload: unknown, uuid: string): Promise<void>;
 onBotMessage(message: BotMessage): Promise<void>;
 shutdown(graceMs?: number): Promise<void>;
@@ -588,8 +596,12 @@ shutdown(graceMs?: number): Promise<void>;
   - 主会话沙箱仅保留只读 `bash` 与 `read`（彻底移除 `write` / `edit`）；
   - 主会话开放 3 个只读子代理角色（`code_inspector`、`ops_inspector`、`log_analyst`），沿用主模型（不新增子模型配置），仅开放 `foreground` / `async` 模式且 `fork: false`；子会话按角色授最小权限（`code_inspector` 仅 `bash`/`read`，`ops_inspector`/`log_analyst` 额外开放 `release_ack_get`），**严禁授予任何状态写工具**且不能再派子代理；
   - 子会话快照落盘在 `<sessionsDir>/subagents/<childId>.json`，`readSubagent(parentId, childId)` 强校验 `meta.parent.sessionId === parentId`；`prune()` 同步清理超 30 天的子会话文件。
-- **跨阶段持久会话与可靠性**：
-  - 首次 `analyze` 创建 `<hash>-<iid>-release-<ts>-<rand>` 写入 `PanelState.sessionId`，后续各阶段与人类对话续跑同一会话；合批时以 `lead.mr` 会话为主并带入批内成员摘要；
+- **跨阶段持久会话、多 MR 独立合批会话与可靠性**：
+  - 首次 `analyze` 创建 `<hash>-<iid>-release-<ts>-<rand>` 写入 `PanelState.sessionId`，后续单 MR 阶段与人类对话续跑同一会话；
+  - 多 MR 合批合并收敛规则：`runBatch` 先对全部 `merging` 成员执行 `recoverMerge`，再执行合并前双向依赖预检与按批准顺序逐个合并；最终已合并成员为 0 时直接退出，为 1 时继续沿用该 MR 自身 `release` 会话（不建 `batch` 会话），**仅当 ≥2 个已合并成员时**复用常驻运行时创建独立 `batch` 会话（`<hash>-<iids[0]>-batch-<ts>-<rand>`）贯通 `pre-deploy` → `observe` → 批次 `retro`，重启后按完整 `(project, batchId, batchIids)` 三元组在 `FileSessionStore.findBatchSession` 精确找回（磁盘缺失时干净新建）；
+  - **合并前双向依赖预检与未合入祖先强守卫**：在首个 `stepMerge` 前扫描本仓全部 `opened` 未合并 MR（按 `approved.sha ?? mr.sha`），预检拉取列表或 `isUnmergedAncestor` 异常时 **fail-closed 自动推迟 2 分钟重检**（绝不吞错放行）；若某 queued MR 严格包含其它未合入祖先 MR（`isUnmergedAncestor`），保留批准顺序不重排，按祖先状态分流——祖先仍在途（`queued`/`merging`/`deploying`/`observing`/`deferred`）则 `defer` 退出本批，祖先已停等待人工处理（`blocked`/`rejected`/`failed`/`pending_*`/未分析）则直接 `block`（防止无限推迟刷屏或偷带未放行提交进 `prod`）；仅共享未合入提交（互不为祖先）或重叠改动路径仅作为 `pre-merge` 复查提示，不硬拦截；
+  - **逐 job 跨流水线对账与冲突暂停**：`PanelState` 保留 `played` 并新增可选 `playedPipelines?: Record<string, number>`（旧版无该字段的多 job 状态仅将标量 `pipelineId` 归属最后已点 job，平滑升级不误杀）；部署前与 `guardedPlay` 内均对全部合并成员执行 `reconcileBatchMembers` + GitLab `childJobs` 实查核验，按各 job 自身记录的流水线检查 verify 避免新流水线导致重复点 job；局部写中断无冲突时补齐落后成员（终态补齐不重复发通知/不重复观察，`done` 终态顺带幂等补打关联工单标签），若出现不同非空 `batchId`、同 job 不同 `jobId`/不同 `pipelineId`、`done`/`failed` 冲突、`deferred`/`deploying` 状态分裂或 GitLab 核验不匹配，立即暂停/标失败并通知审批人；`runProject` 遇到同批部分 `deferred` 与非 `deferred` 分裂时直接交给 `runBatch` 收敛，杜绝 0ms 定时器空转；
+  - **对话与值班台隔离**：MR 人类对话始终留在各自 `release` 会话中，仅在所属多 MR 合批时注入只读合批进度摘要，绝不把单 MR 私有对话灌入 `batch` 会话；值班台对 `stage === "batch"` 会话按 `(projectPath, batchId, mrIid)` 完整三元组关联到全部成员供「追查原因」跳转，普通单 MR 会话严格按 `(projectPath, mrIid)` 隔离；
   - 分析线按仓库路径隔离（`analysisLanes`），A 仓不阻塞 B 仓；阶段无副作用遇瞬态模型/网络异常自动重试 1 次（已发生任何写/外呼副作用绝不重试）；`SIGINT`/`SIGTERM` 停新入口后调用 `orchestrator.shutdown(25_000)` 等待在途会话收尾落盘。
 - **双入口分级对话纠偏**：
   - 身份仅信任 GitLab Webhook `user.id` 与钉钉 Stream `senderStaffId`（经 `config.members` 映射）；钉钉群消息先立刻回执 200 OK 再异步处理，群聊只放行 `config.dingtalkApp.openConversationId`；

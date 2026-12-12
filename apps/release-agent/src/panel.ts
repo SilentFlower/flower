@@ -92,6 +92,8 @@ export interface PanelState {
 	pipelineId?: number;
 	/** job 名 → job id */
 	played?: Record<string, number>;
+	/** job 名 → 该 job 所属的父流水线 id(跨流水线逐 job 对账用;旧状态缺省时回退到 pipelineId) */
+	playedPipelines?: Record<string, number>;
 	deferUntil?: string;
 	/** 推迟期间的等待条件;没有时到 deferUntil 直接恢复 */
 	wait?: WaitCondition;

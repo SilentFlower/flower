@@ -16,7 +16,10 @@ import {
 	findTestMerges,
 	intersectCommits,
 	isAncestor,
+	isUnmergedAncestor,
+	listUniqueCommits,
 	packageState,
+	prepareRepo,
 	type RepoRef,
 	repoDir,
 	verifyJobName,
@@ -76,6 +79,15 @@ describe("findTestMerges", () => {
 		shas.dirty = git("rev-parse HEAD");
 		git("checkout -q -b from-test test");
 		shas.fromTest = commit("from test");
+		// 依赖链与第三方共有底座提交:prod → sharedBase → branchA → stackedOnA,以及 prod → sharedBase → branchB
+		git("checkout -q -b shared-base prod");
+		shas.sharedBase = commit("shared base");
+		git("checkout -q -b branch-a shared-base");
+		shas.branchA = commit("branch a");
+		git("checkout -q -b stacked-on-a branch-a");
+		shas.stackedOnA = commit("stacked on a");
+		git("checkout -q -b branch-b shared-base");
+		shas.branchB = commit("branch b");
 		git("update-ref refs/remotes/origin/prod prod");
 		git("update-ref refs/remotes/origin/test test");
 		shas.prod = git("rev-parse prod");
@@ -106,6 +118,40 @@ describe("findTestMerges", () => {
 	it("isAncestor 判断提交包含关系", async () => {
 		expect(await isAncestor(localSandbox(), ref, shas.prod as string, shas.clean as string)).toBe(true);
 		expect(await isAncestor(localSandbox(), ref, shas.clean as string, shas.prod as string)).toBe(false);
+	});
+
+	it("isUnmergedAncestor 精确识别未合入祖先,排除已合入 prod 的提交与互不为祖先的分支", async () => {
+		expect(await isUnmergedAncestor(localSandbox(), ref, shas.branchA as string, shas.stackedOnA as string)).toBe(true);
+		expect(await isUnmergedAncestor(localSandbox(), ref, shas.stackedOnA as string, shas.branchA as string)).toBe(false);
+		// prod 已经在目标分支里,不算未合入祖先
+		expect(await isUnmergedAncestor(localSandbox(), ref, shas.prod as string, shas.stackedOnA as string)).toBe(false);
+		// branchA 与 branchB 共享 sharedBase 但互不为祖先
+		expect(await isUnmergedAncestor(localSandbox(), ref, shas.branchA as string, shas.branchB as string)).toBe(false);
+		expect(await isUnmergedAncestor(localSandbox(), ref, shas.branchB as string, shas.branchA as string)).toBe(false);
+	});
+
+	it("listUniqueCommits 列出相对目标分支的独有提交,配合 intersectCommits 识别共有未合入提交", async () => {
+		const commitsA = await listUniqueCommits(localSandbox(), ref, shas.branchA as string);
+		const commitsB = await listUniqueCommits(localSandbox(), ref, shas.branchB as string);
+		expect(commitsA).toEqual([shas.branchA, shas.sharedBase]);
+		expect(commitsB).toEqual([shas.branchB, shas.sharedBase]);
+		expect(intersectCommits(commitsA, commitsB)).toEqual([shas.sharedBase]);
+	});
+
+	it("prepareRepo 支持一次拉取多个去重 MR 引用", async () => {
+		const commands: string[] = [];
+		const stubSandbox: Sandbox = {
+			async exec(command) {
+				commands.push(command);
+				return { exitCode: 0, output: "", timedOut: false };
+			},
+			operations: {} as Sandbox["operations"],
+		};
+		await prepareRepo(stubSandbox, ref, [101, 102, 101]);
+		expect(commands).toHaveLength(1);
+		expect(commands[0]).toContain("+refs/merge-requests/101/head:refs/remotes/origin/mr-101");
+		expect(commands[0]).toContain("+refs/merge-requests/102/head:refs/remotes/origin/mr-102");
+		expect(commands[0]?.match(/merge-requests\/101\/head/g)).toHaveLength(1);
 	});
 });
 

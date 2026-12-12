@@ -38,10 +38,12 @@ export interface SessionMeta {
 	sessionId: string;
 	project: string;
 	iid: number;
-	/** 阶段:新主协调持久会话为 release,历史单阶段会话为 analyze / pre-merge / pre-deploy / observe / retro */
+	/** 阶段:单 MR 主协调持久会话为 release,多 MR 合批独立会话为 batch,历史单阶段会话为 analyze / pre-merge / pre-deploy / observe / retro */
 	stage: string;
 	/** 最近一次请求的阶段 */
 	latestStage?: string;
+	/** 合批 ID(仅多 MR 独立 batch 会话写入,用于按 (project, batchId, batchIids) 精确恢复) */
+	batchId?: string;
 	/** 合批时参与本会话的 MR 编号 */
 	batchIids?: number[];
 	/** 请求 ID → 本次请求归属(阶段、触发来源与核验操作者) */
@@ -108,8 +110,8 @@ export class FileSessionStore implements SessionStore {
 	private readonly pending = new Map<string, SessionMeta>();
 	/** 尚未随快照落盘的请求元信息:sessionId → (requestId → RequestMeta) */
 	private readonly pendingRequests = new Map<string, Map<string, RequestMeta>>();
-	/** 尚未随快照落盘的合批成员:sessionId → iids */
-	private readonly pendingBatch = new Map<string, number[]>();
+	/** 尚未随快照落盘的合批元信息:sessionId → { batchId, batchIids } */
+	private readonly pendingBatch = new Map<string, { batchId?: string; batchIids?: number[] }>();
 
 	/**
 	 * @param directory 存放会话文件的目录(主容器状态目录下)
@@ -133,9 +135,14 @@ export class FileSessionStore implements SessionStore {
 	 * @param sessionId 主会话 ID
 	 * @param requestId 运行时分配的请求 ID
 	 * @param requestMeta 本次请求的阶段、触发来源与操作者信息
-	 * @param batchIids 可选的合批 MR 列表
+	 * @param batch 可选的合批信息(兼容直接传 MR 列表或 `{ batchId, batchIids }`)
 	 */
-	recordRequest(sessionId: string, requestId: string, requestMeta: RequestMeta, batchIids?: number[]): void {
+	recordRequest(
+		sessionId: string,
+		requestId: string,
+		requestMeta: RequestMeta,
+		batch?: number[] | { batchId?: string; batchIids?: number[] },
+	): void {
 		this.assertId(sessionId);
 		let map = this.pendingRequests.get(sessionId);
 		if (!map) {
@@ -143,7 +150,16 @@ export class FileSessionStore implements SessionStore {
 			this.pendingRequests.set(sessionId, map);
 		}
 		map.set(requestId, requestMeta);
-		if (batchIids && batchIids.length > 0) this.pendingBatch.set(sessionId, [...batchIids]);
+		const normalized = Array.isArray(batch) ? { batchIids: batch } : batch;
+		const batchIids = normalized?.batchIids && normalized.batchIids.length > 0 ? [...normalized.batchIids] : undefined;
+		const batchId = normalized?.batchId;
+		if (batchId || batchIids) {
+			const prev = this.pendingBatch.get(sessionId);
+			this.pendingBatch.set(sessionId, {
+				...((batchId ?? prev?.batchId) ? { batchId: batchId ?? prev?.batchId } : {}),
+				...((batchIids ?? prev?.batchIids) ? { batchIids: batchIids ?? prev?.batchIids } : {}),
+			});
+		}
 	}
 
 	async load(scope: SessionScope): Promise<StoredSessionSnapshot | undefined> {
@@ -219,10 +235,49 @@ export class FileSessionStore implements SessionStore {
 	}
 
 	/**
+	 * 按完整 `(project, batchId, batchIids)` 三元组查找已落盘的独立合批会话
+	 *
+	 * 只扫描同仓库的 `*-batch-*.json` 文件并按开始时间倒序核对完整元数据,避免短哈希碰撞或成员变更误复用旧会话。
+	 *
+	 * @param project 仓库路径
+	 * @param batchId 合批 ID
+	 * @param batchIids 合批成员 MR 列表(需顺序一致)
+	 * @returns 精确匹配的合批会话文件;不存在时返回 undefined
+	 */
+	async findBatchSession(project: string, batchId: string, batchIids: number[]): Promise<SessionFile | undefined> {
+		if (!batchId || batchIids.length < 2) return undefined;
+		const names = await readdir(this.directory).catch((error: NodeJS.ErrnoException) => {
+			if (error.code === "ENOENT") return [] as string[];
+			throw error;
+		});
+		const hash = projectHash(project);
+		const candidates = names
+			.map((name) => (name.endsWith(".json") ? SESSION_NAME.exec(name.slice(0, -".json".length)) : null))
+			.filter((match): match is RegExpExecArray => match !== null)
+			.filter((match) => match[1] === hash && match[3] === "batch")
+			.sort((a, b) => (b[4] as string).localeCompare(a[4] as string));
+		for (const match of candidates) {
+			const file = await this.read(match[0]).catch(() => undefined);
+			if (
+				file &&
+				file.meta.project === project &&
+				file.meta.stage === "batch" &&
+				file.meta.batchId === batchId &&
+				sameNumberList(file.meta.batchIids, batchIids)
+			) {
+				return file;
+			}
+		}
+		return undefined;
+	}
+
+	/**
 	 * 列出会话,按开始时间倒序
 	 *
 	 * 先按文件名(会话 ID)筛选、排序,只解析需要返回的文件;不符合 sessionIdOf 格式的文件跳过。
-	 * 当按 stage 筛选时,持久主会话(文件名阶段为 release)会按其经历过的请求阶段匹配。
+	 * 当按 `iid` 筛选时,同时纳入包含该 MR 的独立合批会话(`stage === "batch"` 且 `batchIids` 命中),
+	 * 不跨 MR 返回其它 MR 的个人 `release` 会话。
+	 * 当按 `stage` 筛选时,持久主会话(`release`)与合批会话(`batch`)会按其经历过的请求阶段匹配。
 	 *
 	 * @param filter 只看某个仓库、某张 MR(要同时给仓库)或某个阶段
 	 * @param limit 最多返回条数
@@ -243,10 +298,10 @@ export class FileSessionStore implements SessionStore {
 			.map((name) => (name.endsWith(".json") ? SESSION_NAME.exec(name.slice(0, -".json".length)) : null))
 			.filter((match): match is RegExpExecArray => match !== null)
 			.filter((match) => hash === undefined || match[1] === hash)
-			.filter((match) => filter.iid === undefined || Number(match[2]) === filter.iid)
+			.filter((match) => filter.iid === undefined || Number(match[2]) === filter.iid || match[3] === "batch")
 			.sort((a, b) => (b[4] as string).localeCompare(a[4] as string));
 
-		if (filter.stage === undefined) {
+		if (filter.stage === undefined && filter.iid === undefined && filter.project === undefined) {
 			const files: SessionFile[] = [];
 			for (const match of baseMatches.slice(offset, offset + limit)) {
 				const file = await this.read(match[0]).catch(() => undefined);
@@ -259,10 +314,21 @@ export class FileSessionStore implements SessionStore {
 		let matched = 0;
 		for (const match of baseMatches) {
 			const fileStage = match[3] as string;
-			// 历史单阶段文件直接按文件名阶段排除,只有阶段命中或持久主会话(release)才需要读文件检查 requests
-			if (fileStage !== filter.stage && fileStage !== "release") continue;
+			// 历史单阶段文件直接按文件名阶段排除,只有阶段命中或持久会话(release / batch)才读文件核对 requests
+			if (filter.stage !== undefined && fileStage !== filter.stage && fileStage !== "release" && fileStage !== "batch") {
+				continue;
+			}
 			const file = await this.read(match[0]).catch(() => undefined);
-			if (!file || !matchesStage(file.meta, filter.stage)) continue;
+			if (!file) continue;
+			if (filter.project !== undefined && file.meta.project !== filter.project) continue;
+			if (
+				filter.iid !== undefined &&
+				file.meta.iid !== filter.iid &&
+				!(file.meta.stage === "batch" && (file.meta.batchIids?.includes(filter.iid) ?? false))
+			) {
+				continue;
+			}
+			if (filter.stage !== undefined && !matchesStage(file.meta, filter.stage)) continue;
 			if (matched >= offset) files.push(file);
 			matched++;
 			if (files.length >= limit) break;
@@ -360,7 +426,8 @@ export class FileSessionStore implements SessionStore {
 		return {
 			...base,
 			...(latestStage ? { latestStage } : {}),
-			...(pendingBatch ? { batchIids: pendingBatch } : {}),
+			...(pendingBatch?.batchId ? { batchId: pendingBatch.batchId } : {}),
+			...(pendingBatch?.batchIids ? { batchIids: pendingBatch.batchIids } : {}),
 			...(Object.keys(requests).length > 0 ? { requests } : {}),
 		};
 	}
@@ -376,6 +443,12 @@ export class FileSessionStore implements SessionStore {
 	private assertId(sessionId: string): void {
 		if (!SESSION_ID.test(sessionId)) throw new Error(`会话 ID 不合法:${sessionId}`);
 	}
+}
+
+/** 判断两个数字列表是否长度与顺序完全一致 */
+function sameNumberList(a: readonly number[] | undefined, b: readonly number[]): boolean {
+	if (!a || a.length !== b.length) return false;
+	return a.every((value, index) => value === b[index]);
 }
 
 /** 判断主会话元信息是否命中指定阶段 */

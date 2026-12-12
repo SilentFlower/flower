@@ -7,6 +7,7 @@
 const demo = (() => {
 	const stages = {
 		release: "主协调",
+		batch: "合批上线",
 		analyze: "变更分析",
 		"pre-merge": "合并前检查",
 		"pre-deploy": "上线前检查",
@@ -100,6 +101,7 @@ const demo = (() => {
 			next: r.next || "",
 			jobs: r.jobs || [],
 			batch: r.batch,
+			batchId: r.batchId,
 			// 改版前写的面板没有进入时间,取完会话后再用最近一次会话的时间补上
 			stateSince: ms(r.since),
 			confirmed: r.confirmedAt ? { at: ms(r.confirmedAt) } : undefined,
@@ -152,10 +154,20 @@ const demo = (() => {
 	 */
 	function session(x, byKey) {
 		const key = `${short(x.project)}_${x.iid}`;
-		if (!byKey.has(key)) {
-			const r = orphan(x);
-			byKey.set(key, r);
-			releases.push(r);
+		let linked = byKey.get(key);
+		if (!linked && x.stage === "batch" && Array.isArray(x.batchIids)) {
+			for (const memberIid of x.batchIids) {
+				const candidate = byKey.get(`${short(x.project)}_${memberIid}`);
+				if (candidate) {
+					linked = candidate;
+					break;
+				}
+			}
+		}
+		if (!linked) {
+			linked = orphan(x);
+			byKey.set(key, linked);
+			releases.push(linked);
 		}
 		return {
 			sessionId: x.sessionId,
@@ -164,6 +176,8 @@ const demo = (() => {
 			iid: x.iid,
 			stage: x.stage,
 			latestStage: x.latestStage || x.stage,
+			batchId: x.batchId,
+			batchIids: x.batchIids,
 			stages: x.stages || [x.stage],
 			requestCount: x.requestCount || 1,
 			requestSlices: (x.requests || []).map((req) => ({
@@ -179,7 +193,7 @@ const demo = (() => {
 			model: x.model,
 			turnCount: x.turnCount,
 			steps: x.steps,
-			release: byKey.get(key),
+			release: linked,
 			summaryCalls: x.calls.map((c) => ({
 				id: c.id,
 				name: safe(c.name),
@@ -235,7 +249,15 @@ const demo = (() => {
 		sessions.splice(0, sessions.length, ...next);
 		for (const r of releases) {
 			if (r.stateSince !== undefined) continue;
-			const latest = sessions.find((s) => s.release === r);
+			const latest = sessions.find(
+				(s) =>
+					(s.path === r.path && s.iid === r.iid) ||
+					(s.stage === "batch" &&
+						s.path === r.path &&
+						Array.isArray(s.batchIids) &&
+						s.batchIids.includes(r.iid) &&
+						(!r.batchId || !s.batchId || s.batchId === r.batchId)),
+			);
 			r.stateSince = latest?.endedAt ?? latest?.startedAt ?? r.approved?.at ?? r.confirmed?.at ?? data.now;
 		}
 		// 没有指定会话时默认打开的会话:最近一单拦截或失败的依据,没有就是最新的会话

@@ -23,11 +23,30 @@ const view = (() => {
 	const needsHelp = (r) => ["blocked", "failed", "pending_approval", "pending_confirm"].includes(r.status);
 
 	/**
-	 * 按上线单匹配该 MR 的所有阶段。
+	 * 严格校验会话是否归属指定上线单：
+	 * - 独立合批会话(`stage === "batch"`)按 `(projectPath, batchId, mrIid)` 完整三元组校验，供批内全部成员查看与追查证据；
+	 * - 普通单 MR 会话严格按 `(projectPath, mrIid)` 隔离，绝不跨 MR 串出其它成员的个人对话会话。
+	 * @param {object} s 会话记录
+	 * @param {object} r 上线单
+	 * @return {boolean} 是否归属该上线单
+	 */
+	const belongsToRelease = (s, r) => {
+		if (!s || !r) return false;
+		if (s.stage === "batch") {
+			if (s.path !== r.path) return false;
+			if (!Array.isArray(s.batchIids) || !s.batchIids.includes(r.iid)) return false;
+			if (r.batchId && s.batchId && s.batchId !== r.batchId) return false;
+			return true;
+		}
+		return s.path === r.path && s.iid === r.iid;
+	};
+
+	/**
+	 * 按上线单匹配该 MR 的所有阶段(含所属多 MR 合批独立会话,严格隔离其它 MR 私有会话)。
 	 * @param {object} r 上线单
 	 * @return {object[]} 按开始时间倒序排列的会话
 	 */
-	const allFor = (r) => sessions.filter((s) => s.release === r);
+	const allFor = (r) => sessions.filter((s) => belongsToRelease(s, r));
 
 	/**
 	 * 按仓库与 MR 编号找到上线单。
@@ -44,6 +63,7 @@ const view = (() => {
 	const getSession = (sid) => sessions.find((s) => s.sessionId === sid);
 	const stageIcons = {
 		release: "robot",
+		batch: "merge",
 		analyze: "sprite",
 		"pre-merge": "merge",
 		"pre-deploy": "verify",
@@ -347,12 +367,20 @@ const view = (() => {
 	const matchRelease = (r, q) => norm(`${r.project} !${r.iid} ${r.title} ${r.author}`).includes(norm(q));
 
 	/**
-	 * 检索会话编号及对应的 MR。
+	 * 检索会话编号及对应的 MR(独立合批会话按全部成员 MR 编号与批次 ID 匹配)。
 	 * @param {object} s 会话记录
 	 * @param {string} q 查询词
 	 * @return {boolean} 是否匹配
 	 */
-	const matchSession = (s, q) => matchRelease(s.release, q) || norm(s.sessionId).includes(norm(q));
+	const matchSession = (s, q) => {
+		const nq = norm(q);
+		if (matchRelease(s.release, q) || norm(s.sessionId).includes(nq)) return true;
+		if (s.stage === "batch") {
+			const batchText = `${s.project} ${(s.batchIids || []).map((id) => `!${id}`).join(" ")} ${s.batchId || ""}`;
+			if (norm(batchText).includes(nq)) return true;
+		}
+		return false;
+	};
 	/**
 	 * 在文件模式中复制原文。如果浏览器禁用剪贴板，提供可选中的原文。
 	 * @param {string} value 待复制的原文

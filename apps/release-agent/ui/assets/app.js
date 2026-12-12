@@ -280,10 +280,20 @@
 								})
 								.join("")}</div>`
 						: "";
+				const isBatch = s.stage === "batch";
+				const batchTag =
+					isBatch && s.batchIids?.length
+						? `<span class="batch-pill">${i("merge", 13)}合批 ${esc(s.batchIids.map((id) => `!${id}`).join("、"))}</span>`
+						: "";
+				const rowTitle = isBatch
+					? `合批上线 · ${stageLabel(displayStage)}`
+					: slices.length > 1
+						? `主协调 · ${stageLabel(displayStage)}`
+						: stageLabel(displayStage);
 				return `<div class="session-item">
         <a class="session-row" href="${detailLink(s)}">
-          <span class="stage-mark ${s.stage}">${i(stageIcon[displayStage], 20)}</span>
-          <span class="session-name"><strong>${esc(slices.length > 1 ? `主协调 · ${stageLabel(displayStage)}` : stageLabel(displayStage))}</strong>${sessionBadge(s)}${subCount ? `<span class="subagent-pill">${i("robot", 13)}${subCount} 个子代理</span>` : ""}</span>
+          <span class="stage-mark ${s.stage}">${i(stageIcon[isBatch ? "batch" : displayStage], 20)}</span>
+          <span class="session-name"><strong>${esc(rowTitle)}</strong>${batchTag}${sessionBadge(s)}${subCount ? `<span class="subagent-pill">${i("robot", 13)}${subCount} 个子代理</span>` : ""}</span>
           <time>${time(s.startedAt, true)}</time>
           <span class="divided">${i("timer", 16)}${duration(s)}</span>
           <span class="divided">${i("tool", 15)}${s.steps} 次调用</span>${i("next", 17)}
@@ -491,10 +501,16 @@
 	 * @return {string} 会话回放页面
 	 */
 	function trace(s) {
-		const r = s.release;
+		const focused = getRelease(ui.key);
+		const r = s.stage === "batch" && focused && allFor(focused).includes(s) ? focused : s.release;
 		const list = turns(s);
 		const parent = ui.session;
-		const options = Object.fromEntries(allFor(r).map((x) => [x.sessionId, stageLabel(x.latestStage || x.stage)]));
+		const options = Object.fromEntries(
+			allFor(r).map((x) => [
+				x.sessionId,
+				x.stage === "batch" ? `合批 · ${stageLabel(x.latestStage || x.stage)}` : stageLabel(x.latestStage || x.stage),
+			]),
+		);
 		const prompt = s.transcript.find((x) => x.type === "prompt") || { text: "" };
 		const origin = ui.from === "#history" ? "会话历史" : "值班台";
 		const parentToolIndex =
@@ -550,7 +566,11 @@
 				})
 				.join("") || '<li class="empty small">模型还没有输出。</li>';
 
-		const headingTitle = s.isSubagent ? `子代理 · ${subagentRoles?.[s.role] || s.role}` : "会话回放";
+		const headingTitle = s.isSubagent
+			? `子代理 · ${subagentRoles?.[s.role] || s.role}`
+			: s.stage === "batch"
+				? `合批会话 · ${(s.batchIids || [s.iid]).map((id) => `!${id}`).join("、")}`
+				: "会话回放";
 		const promptLabel = s.isSubagent ? "子代理任务" : "阶段提示";
 		const promptPreview = s.isSubagent
 			? s.title || s.task || prompt.text.split("\n").find((x) => x.trim()) || ""
@@ -692,13 +712,19 @@
 					? "昨天"
 					: date(s.startedAt).slice(5).replace("-", "/");
 		const displayStage = s.latestStage || s.stage;
+		const isBatch = s.stage === "batch" && s.batchIids?.length > 1;
+		const mrRefs = isBatch ? s.batchIids.map((id) => `!${id}`).join("、") : `!${r.iid}`;
+		const evidenceFlag =
+			r.evidence?.sessionId === s.sessionId
+				? `<span class="blocked-flag">${r.status === "failed" ? "上线失败" : "MR 已拦截"}</span>`
+				: "";
 		return `<a class="history-row" href="${target}">
       <span class="hist-time">${dt} <time>${time(s.startedAt, true)}</time></span>
       <span class="hist-mr">
         <span class="repo-tile ${repoIcon(r)}">${repoMark(r, 19)}</span>
-        <span><strong>${esc(r.title)}${r.evidence?.sessionId === s.sessionId ? '<span class="blocked-flag">MR 已拦截</span>' : ""}</strong><small>${r.project} <b class="mono">!${r.iid}</b></small></span>
+        <span><strong>${esc(isBatch ? `合批上线 ${mrRefs}` : r.title)}${evidenceFlag}</strong><small>${r.project} <b class="mono">${esc(mrRefs)}</b></small></span>
       </span>
-      <span class="hist-stage">${i(stageIcon[displayStage], 16)}${esc(stageLabel(displayStage))}</span>${sessionBadge(s)}
+      <span class="hist-stage">${i(stageIcon[isBatch ? "batch" : displayStage], 16)}${esc(isBatch ? `合批 · ${stageLabel(displayStage)}` : stageLabel(displayStage))}</span>${sessionBadge(s)}
       <span class="hist-calls">${s.steps} 次</span><span class="hist-duration">${duration(s)}</span>${i("next", 16)}
     </a>`;
 	}
@@ -844,7 +870,8 @@
 		return `<dl class="facts">
       ${fact("会话编号", `<code>${s.sessionId}</code>${copyButton(s.sessionId, "复制会话编号")}`)}
       ${s.isSubagent ? fact("父会话", `<code>${s.parentSessionId}</code>`) : ""}
-      ${fact("合并请求", esc(`!${s.iid} ${s.release.title}`))}
+      ${s.stage === "batch" && s.batchIids?.length ? fact("合批成员", esc(s.batchIids.map((id) => `!${id}`).join("、"))) : fact("合并请求", esc(`!${s.iid} ${s.release.title}`))}
+      ${s.stage === "batch" && s.batchId ? fact("批次 ID", `<code>${esc(s.batchId)}</code>`) : ""}
       ${fact(s.isSubagent ? "子代理角色" : "会话阶段", esc(stageLabel(s.latestStage || s.stage)))}${fact("会话状态", sessionBadge(s))}
       ${fact("模型", esc(turns(s)[0]?.model || s.model || ""))}
       ${fact("开始时间", `${date(s.startedAt)} ${time(s.startedAt, true)}`)}
@@ -867,6 +894,7 @@
       ${r.mergedAt ? fact("合并完成", time(r.mergedAt, true)) : ""}
       ${r.observeSince ? fact("开始观察", time(r.observeSince, true)) : ""}
       ${fact("上线任务", r.jobs.map(esc).join("、") || "—")}
+      ${r.batch?.length > 1 ? fact("所属合批", `${esc(r.batch.map((id) => `!${id}`).join("、"))}${r.batchId ? ` · <code>${esc(r.batchId)}</code>` : ""}`) : ""}
       ${r.webUrl ? fact("GitLab", `<a href="${esc(r.webUrl)}" target="_blank" rel="noopener">打开 MR</a>`) : ""}
     </dl><p class="note">${i("eye", 17)}确认和审批在 GitLab MR 面板或钉钉卡片中完成。</p>`;
 

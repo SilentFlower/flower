@@ -60,6 +60,8 @@ export interface StageRun {
 		actor?: string;
 		/** 经核验的发言人角色 */
 		role?: RequestMeta["role"];
+		/** 合批 ID(独立多 MR 合批会话时传入) */
+		batchId?: string;
 		/** 合批成员 MR 编号 */
 		batchIids?: number[];
 	};
@@ -152,6 +154,7 @@ interface ActiveTurn {
 	ackGet?: StageRun["ackGet"];
 	enableSubagents: boolean;
 	requestMeta: RequestMeta;
+	batchId?: string;
 	batchIids?: number[];
 	requestId?: string;
 	runId?: string;
@@ -327,7 +330,10 @@ export function createReleaseRuntime(options: {
 		if (event.type === "queued" && !turn.requestId) {
 			turn.requestId = event.requestId;
 			// queued 刚提交时立刻登记本轮请求元信息,紧接着 started 落盘时即写入磁盘
-			options.store.recordRequest(turn.meta.sessionId, event.requestId, turn.requestMeta, turn.batchIids);
+			options.store.recordRequest(turn.meta.sessionId, event.requestId, turn.requestMeta, {
+				batchId: turn.batchId,
+				batchIids: turn.batchIids,
+			});
 			return;
 		}
 		if (turn.requestId && event.requestId !== turn.requestId) return;
@@ -372,6 +378,7 @@ export function createReleaseRuntime(options: {
 			ackGet: run.ackGet,
 			enableSubagents: run.enableSubagents ?? true,
 			requestMeta,
+			batchId: run.session.batchId,
 			batchIids: run.session.batchIids,
 			currentSegment: "",
 			lastSegment: "",
@@ -391,7 +398,10 @@ export function createReleaseRuntime(options: {
 			const request = await client.submit(sessionId, run.prompt);
 			if (!turn.requestId) {
 				turn.requestId = request.requestId;
-				options.store.recordRequest(sessionId, request.requestId, requestMeta, run.session.batchIids);
+				options.store.recordRequest(sessionId, request.requestId, requestMeta, {
+					batchId: run.session.batchId,
+					batchIids: run.session.batchIids,
+				});
 			}
 			timer = setTimeout(() => {
 				timedOut = true;
@@ -461,6 +471,10 @@ export function createReleaseRuntime(options: {
 				project: input.session.project,
 				iid: input.session.iid,
 				stage: input.session.sessionStage ?? input.session.stage,
+				...(input.session.batchId ? { batchId: input.session.batchId } : {}),
+				...(input.session.batchIids && input.session.batchIids.length > 0
+					? { batchIids: [...input.session.batchIids] }
+					: {}),
 				startedAt: startedAt.toISOString(),
 			};
 			if (!existing) options.store.begin(meta);

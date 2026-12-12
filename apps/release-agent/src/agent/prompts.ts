@@ -89,6 +89,8 @@ export interface PromptInput {
 	continuingSession?: boolean;
 	/** 上一次已分析的源分支 SHA(有新提交增量复查时给出) */
 	previousAnalyzedSha?: string;
+	/** 多 MR 独立合批上下文(仅 ≥2 个已合并 MR 的批次阶段提供) */
+	batchContext?: { batchId: string; members: number[] };
 }
 
 /** 构造人类对话纠偏提示所需的上下文 */
@@ -106,6 +108,8 @@ export interface HumanTurnPromptInput {
 	targetBranch: string;
 	testBranch: string;
 	facts: string[];
+	/** 本 MR 所属多 MR 合批的只读进度摘要(不引入其它 MR 的对话记录) */
+	batchProgress?: string[];
 	specIndex: string;
 	specs: Spec[];
 	/** 本轮实际开放给主协调的状态/回复工具名 */
@@ -169,6 +173,7 @@ const STAGE_TASK: Record<Stage, string[]> = {
 	"pre-merge": [
 		"任务:这张单已获审批,判断现在能不能合并。",
 		"- 按下面的 spec 逐条核对合并前置条件,需要查询的用只读命令查。",
+		"- 若已知事实提示同批其它 MR 已退出(拦截/推迟/失败),或与其它未合入 MR 存在共有提交/重叠改动文件,合并前先用只读 git 命令核实本 MR 是否依赖对方改动;确有依赖时调用 release_defer(或严重冲突时 release_block),互不依赖则照常合并。",
 		"- 条件满足:调用 release_merge。",
 		"- 暂时不宜执行:要等某个条件满足(如长任务跑完)用 release_wait_until 登记只读检查命令;要等到指定时间用 release_defer_until;只是稍后再看用 release_defer。都要写明原因。",
 		"- 发现严重问题(按系统提示的拦截标准):调用 release_block 并写明原因;非严重问题在结论里写明风险后照常合并。",
@@ -216,13 +221,25 @@ export function buildStagePrompt(input: PromptInput): string {
 		`- 已选 job:${input.jobs.selected.join("、") || "无"}`,
 		`- 观察窗口:${input.observeMinutes} 分钟`,
 	];
+	if (input.batchContext && input.batchContext.members.length > 1) {
+		lines.push(
+			"",
+			"## 合批上下文",
+			`- 批次 ID:${input.batchContext.batchId}`,
+			`- 已合并成员:${input.batchContext.members.map((id) => `!${id}`).join("、")}`,
+			"- 本会话为多 MR 独立合批会话,仅依据各成员绑定提交 SHA 的分析摘要、线上只读核查与本批流水线结果做决策,不依赖各 MR 私有对话记录。",
+		);
+	}
 	if (input.continuingSession) {
+		const isBatch = (input.batchContext?.members.length ?? 0) > 1;
 		lines.push(
 			"",
 			"## 续跑说明",
 			input.previousAnalyzedSha
 				? `- 本会话承接同一 MR 的历史上下文;上次已分析提交为 ${input.previousAnalyzedSha},请结合已有结论重点核查新提交增量 diff 及变化部分。`
-				: "- 本会话承接同一 MR 的历史上下文,请复用前序已知背景并对本阶段实时状态重新只读核实。",
+				: isBatch
+					? "- 本会话承接同一合批的历史上下文,请复用本批前序已核实结论并对本阶段实时状态重新只读核实。"
+					: "- 本会话承接同一 MR 的历史上下文,请复用前序已知背景并对本阶段实时状态重新只读核实。",
 		);
 	}
 	if (input.facts.length > 0) {
@@ -292,6 +309,10 @@ export function buildHumanTurnPrompt(input: HumanTurnPromptInput): string {
 		`- 可选 job:${input.jobs.all.join("、") || "无"}`,
 		`- 已选 job:${input.jobs.selected.join("、") || "无"}`,
 	];
+	if (input.batchProgress && input.batchProgress.length > 0) {
+		lines.push("", "## 所属合批进度(只读)");
+		for (const item of input.batchProgress) lines.push(`- ${item}`);
+	}
 	if (input.facts.length > 0) {
 		lines.push("", "## 已知事实");
 		for (const fact of input.facts) lines.push(`- ${fact}`);
