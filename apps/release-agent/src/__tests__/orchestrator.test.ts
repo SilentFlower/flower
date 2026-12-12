@@ -28,6 +28,7 @@ import {
 	Orchestrator,
 	type OrchestratorDeps,
 	planRolloutRecovery,
+	type ReleaseOverview,
 	type SpecSource,
 } from "../orchestrator.js";
 import { type PanelState, readState, renderPanel, replacePanel } from "../panel.js";
@@ -434,6 +435,94 @@ describe("编排", () => {
 		const done = sent.at(-1);
 		expect(done?.atUserIds).toEqual(["ding-author", "ding-approver"]);
 		expect(done?.text).toContain("发起补缺批次");
+	});
+
+	it("面板记录进入当前状态的时间与合并时刻;上线单快照随写回更新,内容不变不重写", async () => {
+		let clock = Date.parse("2026-12-12T02:00:00.000Z");
+		const saved: Array<{ project: string; release: ReleaseOverview }> = [];
+		const orch = orchestrator(fakeSandbox(), undefined, {
+			now: () => new Date(clock),
+			archive: {
+				async save(project, release) {
+					saved.push({ project, release });
+				},
+			},
+		});
+		await openAndAnalyze(orch);
+		expect(state(1)?.since).toBe("2026-12-12T02:00:00.000Z");
+
+		clock += 60_000;
+		await tickAs(orch, 1, AUTHOR, "confirm", true);
+		expect(state(1)?.since).toBe("2026-12-12T02:01:00.000Z");
+		const confirmed = saved.at(-1)?.release;
+		expect(confirmed).toMatchObject({
+			status: "pending_approval",
+			approvers: ["审批人"],
+			next: "审批人可在 GitLab MR 面板或钉钉卡片中批准或驳回。",
+			analysis: { summary: "只改了 a", risks: ["注意配置"] },
+		});
+		// 概览经过同样的内容时不重复写
+		const before = saved.length;
+		await orch.overview();
+		expect(saved).toHaveLength(before);
+
+		clock += 60_000;
+		await tickAs(orch, 1, APPROVER, "approve", true);
+		expect(state(1)).toMatchObject({ status: "done", mergedAt: "2026-12-12T02:02:00.000Z" });
+		expect(saved.at(-1)).toMatchObject({
+			project: PROJECT,
+			release: { iid: 1, status: "done", mergedAt: "2026-12-12T02:02:00.000Z", next: "上线完成。" },
+		});
+	});
+
+	it("拦截时记下依据所在的会话与工具调用;重新检查后回到待确认时清掉", async () => {
+		let sessions = 0;
+		const agent = scriptedAgent(calls);
+		const runStage = async (run: StageRun) => {
+			run.onBegin?.(`sess-${++sessions}`);
+			const block = run.tools.find((tool) => tool.name === "release_block");
+			if (block && run.tools.some((tool) => tool.name === "release_merge")) {
+				await (block.execute as unknown as (id: string, params: unknown) => Promise<unknown>)("call-9", {
+					reason: "生产缺少必填配置",
+				});
+				return;
+			}
+			await agent(run);
+		};
+		const orch = orchestrator(fakeSandbox(), undefined, { runStage });
+		await openAndAnalyze(orch);
+		await tickAs(orch, 1, AUTHOR, "confirm", true);
+		await tickAs(orch, 1, APPROVER, "approve", true);
+		expect(state(1)).toMatchObject({ status: "blocked", evidence: { sessionId: "sess-2", toolCallId: "call-9" } });
+		const [group] = await orch.overview();
+		expect(group?.releases[0]).toMatchObject({
+			status: "blocked",
+			evidence: { sessionId: "sess-2", toolCallId: "call-9" },
+			next: "请作者处理后推新提交,会重新分析;审批人也可以在面板勾「重新检查」。",
+		});
+
+		await tickAs(orch, 1, APPROVER, "recheck", true);
+		expect(state(1)?.status).toBe("pending_confirm");
+		expect(state(1)?.evidence).toBeUndefined();
+	});
+
+	it("分析带拦截项时依据记在分析那次上报上", async () => {
+		const runStage = async (run: StageRun) => {
+			run.onBegin?.("sess-analyze");
+			const report = run.tools.find((tool) => tool.name === "release_report_analysis");
+			await (report?.execute as unknown as (id: string, params: unknown) => Promise<unknown>)("call-report", {
+				summary: "删除了在用接口",
+				jobs: [{ name: "deploy-submit-a", recommended: true, reason: "改动在 a" }],
+				checks: [{ level: "block", text: "删除了在用接口" }],
+				risks: [],
+				postActions: [],
+			});
+		};
+		await openAndAnalyze(orchestrator(fakeSandbox(), undefined, { runStage }));
+		expect(state(1)).toMatchObject({
+			status: "blocked",
+			evidence: { sessionId: "sess-analyze", toolCallId: "call-report" },
+		});
 	});
 
 	it("非审批人勾选批准被拒绝,不会合并", async () => {

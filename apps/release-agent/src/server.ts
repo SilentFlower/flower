@@ -25,7 +25,7 @@ const MAX_BODY_BYTES = 5 * 1024 * 1024;
 export function createReleaseServer(options: {
 	webhookSecret: string;
 	target: WebhookTarget;
-	/** 运行状态网页(`/ui` 下的只读页面与接口);返回 false 表示不是它的请求 */
+	/** 运行状态网页(值班台 `/`、时间线 `/timeline`、`/assets` 与 `/api` 只读接口);返回 false 表示不是它的请求 */
 	statusPage?: (req: IncomingMessage, res: ServerResponse) => Promise<boolean>;
 }): Server {
 	const expected = Buffer.from(options.webhookSecret);

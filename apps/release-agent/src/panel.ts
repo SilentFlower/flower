@@ -101,6 +101,12 @@ export interface PanelState {
 	card?: { outTrackId: string; kind: "confirm" | "approval" };
 	/** 进入观察期的时间 */
 	observeSince?: string;
+	/** 进入当前状态的时间;状态变化时由服务写入,网页据此显示已等多久 */
+	since?: string;
+	/** 守卫合并成功的时间 */
+	mergedAt?: string;
+	/** 拦截、失败、推迟依据所在的会话与工具调用;状态离开这三种时清掉 */
+	evidence?: { sessionId: string; toolCallId: string };
 	/** 已发送的通知键 */
 	notified: string[];
 	/** 最近一次操作结果行 */

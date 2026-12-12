@@ -3,22 +3,27 @@
  *
  * 覆盖:存储往返与原子写、未登记拒绝、按 MR 筛选与时间倒序、非法 ID、保留期清理;
  * 工具结果摘要(自家工具原样、外部查询打码截断)与展示目标;事件汇总丢流式正文、容量、订阅;
- * 网页路由:根路径页面与 /ui 跳转、不接管 Webhook 与健康检查、概览缓存、会话列表分页与阶段筛选、
- * TUI 式会话详情(去掉 MR 描述原文、参数与结果打码、结果截断到 4000 字、用量)、404 / 405、SSE 补发与推送;
+ * 网页路由:值班台与时间线页面、静态资源(类型白名单、ETag、拒绝穿越)、/ui 跳转、不接管 Webhook 与健康检查、
+ * 概览缓存、/api/state(上线单合并快照、会话摘要、缓存)、会话列表分页与阶段筛选、
+ * TUI 式会话详情(去掉 MR 描述原文、参数与结果打码、结果截断到 4000 字、用量、每轮起止)、404 / 405、SSE 补发与推送;
+ * 会话摘要(轮次、结果状态、耗时、参数摘要打码)与每轮起止推算;
  * redactMrDescriptions 对真实阶段提示(含同批 MR、描述里自带代码块)去掉描述原文。
  */
 
-import { mkdtempSync, readdirSync, rmSync, utimesSync } from "node:fs";
+import { mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
+import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { SessionSnapshot } from "@flower-ai/agent-runtime";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ActivityHub, describeToolCall, summarizeToolResult } from "../activity.js";
 import { buildStagePrompt, redactMrDescriptions } from "../agent/prompts.js";
+import type { ReleaseOverview } from "../orchestrator.js";
+import { FileReleaseArchive } from "../release-archive.js";
 import { FileSessionStore, sessionIdOf } from "../session-store.js";
-import { buildTranscript, createStatusPage } from "../status-page.js";
+import { buildTranscript, createStatusPage, summarizeSession, turnTimes } from "../status-page.js";
 
 const AT = new Date("2026-12-11T14:00:00.000Z");
 
@@ -97,6 +102,47 @@ describe("会话文件存储", () => {
 	});
 });
 
+describe("上线单快照存储", () => {
+	let dir: string;
+	beforeEach(() => {
+		dir = mkdtempSync(join(tmpdir(), "ra-releases-"));
+	});
+	afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+	const release = (iid: number): ReleaseOverview => ({
+		iid,
+		title: `T${iid}`,
+		author: "作者",
+		webUrl: "u",
+		status: "done",
+		active: false,
+		result: "已上线",
+		jobs: [],
+		approvers: [],
+		next: "上线完成。",
+	});
+
+	it("同一张 MR 覆盖写入;按写入时间倒序列出保留期内的;坏文件跳过;超过保留期的文件被清理", async () => {
+		const archive = new FileReleaseArchive(dir);
+		await archive.save("g/sprite", release(1), new Date(AT.getTime() - 3_600_000));
+		await archive.save("g/sprite", { ...release(1), title: "新标题" }, AT);
+		await archive.save("g/web", release(1), new Date(AT.getTime() - 40 * 86_400_000));
+		writeFileSync(join(dir, "0000abcd-9.json"), "{坏");
+		expect(readdirSync(dir).filter((name) => name.endsWith(".tmp"))).toEqual([]);
+
+		const listed = await archive.list(30 * 86_400_000, AT.getTime());
+		expect(listed).toEqual([
+			{ project: "g/sprite", updatedAt: AT.toISOString(), release: expect.objectContaining({ title: "新标题" }) },
+		]);
+
+		const old = readdirSync(dir).map((name) => join(dir, name));
+		for (const path of old)
+			utimesSync(path, new Date(AT.getTime() - 40 * 86_400_000), new Date(AT.getTime() - 40 * 86_400_000));
+		expect(await archive.prune(30 * 86_400_000, AT.getTime())).toBe(3);
+		expect(await new FileReleaseArchive(join(dir, "missing")).list(1)).toEqual([]);
+	});
+});
+
 describe("工具结果摘要与实时事件", () => {
 	it("自家 release_* 结果原样,外部查询与 ACK 打码并截断到 500 字", () => {
 		expect(summarizeToolResult("release_merge", ["已合并"])).toBe("已合并");
@@ -147,8 +193,23 @@ describe("运行状态网页", () => {
 	let server: Server;
 	let base: string;
 	let overviewCalls: number;
+	let archiveCalls: number;
+	/** 网页看到的当前时间,测试里手动推进 */
+	let clock: number;
 	let hub: ActivityHub;
 	let sessionId: string;
+	const release = (iid: number, status: string): ReleaseOverview => ({
+		iid,
+		title: `T${iid}`,
+		author: "作者",
+		webUrl: `u${iid}`,
+		status,
+		active: false,
+		result: "✅ 12-11 22:00 · 已上线",
+		jobs: ["deploy-submit-a"],
+		approvers: ["审批人"],
+		next: "上线完成。",
+	});
 
 	const prompt = buildStagePrompt({
 		stage: "observe",
@@ -217,18 +278,28 @@ describe("运行状态网页", () => {
 			await store.save({ host: "h", subject: { kind: "service", id: "s" }, sessionId: id }, snapshot());
 		}
 		overviewCalls = 0;
+		archiveCalls = 0;
 		hub = new ActivityHub();
 		hub.publishPanel({ project: "g/sprite", iid: 7, title: "T", status: "queued", result: "排队" });
-		let clock = 0;
+		clock = AT.getTime();
 		const page = createStatusPage({
 			overview: async () => {
 				overviewCalls++;
-				return [{ project: "g/sprite", releases: [] }];
+				return [{ project: "g/sprite", releases: [release(8, "pending_approval")] }];
 			},
 			queue: () => ({ analysis: 0, release: 1 }),
 			store,
+			archive: {
+				list: async () => {
+					archiveCalls++;
+					return [
+						{ project: "g/sprite", updatedAt: AT.toISOString(), release: release(8, "pending_confirm") },
+						{ project: "g/sprite", updatedAt: AT.toISOString(), release: release(5, "done") },
+					];
+				},
+			},
 			activity: hub,
-			now: () => (clock += 1_000),
+			now: () => clock,
 		});
 		server = createServer((req, res) => {
 			void page(req, res).then((handled) => {
@@ -247,17 +318,87 @@ describe("运行状态网页", () => {
 		rmSync(dir, { recursive: true, force: true });
 	});
 
-	it("页面在根路径,/ui 跳转到根路径;Webhook 与健康检查交回其它路由;概览 15 秒内复用缓存", async () => {
+	it("值班台在根路径、时间线在 /timeline,/ui 跳转到根路径;Webhook 与健康检查交回其它路由;概览 15 秒内复用缓存", async () => {
 		const page = await fetch(`${base}/`);
 		expect(page.headers.get("content-type")).toContain("text/html");
-		expect(await page.text()).toContain("上线助手");
+		expect(page.headers.get("cache-control")).toBe("no-store");
+		expect(await page.text()).toContain("上线助手 · 值班台");
+		expect(await (await fetch(`${base}/timeline`)).text()).toContain("上线助手 · 运行现场");
 		const legacy = await fetch(`${base}/ui/api/overview`, { redirect: "manual" });
 		expect(legacy.status).toBe(302);
 		expect(legacy.headers.get("location")).toBe("/");
 		for (const path of ["/healthz", "/hooks/gitlab"]) expect((await fetch(`${base}${path}`)).status).toBe(418);
 		expect(await (await fetch(`${base}/api/overview`)).json()).toMatchObject({ queue: { release: 1 } });
+		clock += 14_000;
 		await fetch(`${base}/api/overview`);
 		expect(overviewCalls).toBe(1);
+		clock += 2_000;
+		await fetch(`${base}/api/overview`);
+		expect(overviewCalls).toBe(2);
+	});
+
+	it("静态资源按类型白名单下发,带 ETag,未变化时回 304;不在白名单或不存在的路径 404,不会读到 ui 目录外", async () => {
+		const script = await fetch(`${base}/assets/data.js`);
+		expect(script.status).toBe(200);
+		expect(script.headers.get("content-type")).toBe("text/javascript; charset=utf-8");
+		expect(script.headers.get("cache-control")).toBe("no-cache");
+		const etag = script.headers.get("etag") as string;
+		expect(etag).toMatch(/^"[0-9a-f]{16}"$/);
+		expect((await fetch(`${base}/assets/data.js`, { headers: { "If-None-Match": etag } })).status).toBe(304);
+		const font = await fetch(`${base}/assets/fonts/noto-mono.woff2`);
+		expect(font.headers.get("content-type")).toBe("font/woff2");
+		for (const path of [
+			"/assets/fonts/README.md",
+			"/assets/nope.js",
+			"/assets/.hidden.js",
+			"/assets/%2e%2e%2fpackage.js",
+		]) {
+			expect((await fetch(`${base}${path}`)).status, path).toBe(404);
+		}
+		// 带 .. 的路径按规范化后的地址处理,不再落在 /assets 下,交回其它路由
+		const raw = await new Promise<number>((done) => {
+			const request = createConnection((server.address() as AddressInfo).port, "127.0.0.1", () =>
+				request.write("GET /assets/../package.json HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n"),
+			);
+			let text = "";
+			request.on("data", (chunk) => {
+				text += chunk.toString();
+			});
+			request.on("end", () => done(Number(text.split(" ")[1])));
+		});
+		expect(raw).toBe(418);
+	});
+
+	it("/api/state 合并概览与 30 天快照(概览为准),带会话摘要;5 秒内复用", async () => {
+		const state = (await (await fetch(`${base}/api/state`)).json()) as {
+			projects: string[];
+			queue: Record<string, number>;
+			releases: Array<{ iid: number; status: string; current: boolean; project: string }>;
+			sessions: Array<Record<string, unknown>>;
+		};
+		expect(state.projects).toEqual(["g/sprite"]);
+		expect(state.queue).toEqual({ analysis: 0, release: 1 });
+		expect(state.releases).toEqual([
+			expect.objectContaining({ iid: 8, status: "pending_approval", current: true, project: "g/sprite" }),
+			expect.objectContaining({ iid: 5, status: "done", current: false, project: "g/sprite" }),
+		]);
+		expect(state.sessions).toHaveLength(4);
+		expect(state.sessions[0]).toMatchObject({
+			sessionId,
+			stage: "pre-merge",
+			status: "done",
+			model: "gpt-6.2-sol",
+			turnCount: 1,
+			steps: 1,
+			calls: [{ id: "c1", name: "bash", turn: 0, index: 0, isError: false, done: true, ms: 1_000 }],
+		});
+		expect(JSON.stringify(state)).not.toContain("glpat-x");
+		clock += 4_000;
+		await fetch(`${base}/api/state`);
+		expect(archiveCalls).toBe(1);
+		clock += 2_000;
+		await fetch(`${base}/api/state`);
+		expect(archiveCalls).toBe(2);
 	});
 
 	it("会话列表分页翻看历史,可按阶段筛选", async () => {
@@ -288,6 +429,13 @@ describe("运行状态网页", () => {
 		};
 		expect(body.systemPrompt).toContain("上线助手 agent");
 		expect(body.toolDurations).toMatchObject({ c1: 1_000 });
+		// 唯一一轮从模型消息时刻到工具开始
+		expect((body as unknown as { turns: unknown }).turns).toEqual(
+			[{ startedAt: AT.getTime() + 1000, endedAt: AT.getTime() }].map((turn) => ({
+				...turn,
+				endedAt: Math.max(turn.startedAt, turn.endedAt),
+			})),
+		);
 		const [user, assistant, tool] = body.transcript;
 		expect(user).toMatchObject({ kind: "prompt" });
 		expect(String(user?.text)).toContain("(原文不展示,请在 GitLab 查看;spec 索引一并隐藏)");
@@ -323,6 +471,61 @@ describe("运行状态网页", () => {
 		hub.publishPanel({ project: "g/sprite", iid: 7, title: "T", status: "merging", result: "合并中" });
 		await vi.waitFor(() => readUntil("合并中"));
 		controller.abort();
+	});
+
+	it("会话摘要:运行中的请求为 running,失败带原因;参数摘要打码截断;每轮结束取最早的工具开始或下一条消息", () => {
+		const meta = { sessionId: "s", project: "g/sprite", iid: 7, stage: "observe", startedAt: AT.toISOString() };
+		const base = snapshot({ status: "failed", failure: { message: "超时 token: abc" } } as never);
+		const messages = [
+			{
+				role: "assistant",
+				model: "m",
+				content: [
+					{
+						type: "toolCall",
+						id: "a",
+						name: "release_ack_get",
+						arguments: { namespace: "xhgj-ai", resource: "pods", name: "web" },
+					},
+					{ type: "toolCall", id: "b", name: "bash", arguments: { command: `echo password=hunter2 ${"z".repeat(300)}` } },
+				],
+				timestamp: 100,
+			},
+			{ role: "toolResult", toolCallId: "a", toolName: "release_ack_get", content: [], isError: true, timestamp: 400 },
+			{ role: "assistant", model: "m", content: [{ type: "text", text: "完" }], timestamp: 500 },
+			{ role: "user", content: "继续", timestamp: 900 },
+		];
+		const value = {
+			...base,
+			messages,
+			requests: [
+				{
+					...base.requests[0],
+					steps: [
+						{ toolCallId: "a", toolName: "release_ack_get", startedAt: 300, endedAt: 400 },
+						{ toolCallId: "b", toolName: "bash", startedAt: 200 },
+					],
+				},
+			],
+		} as never;
+		const summary = summarizeSession(meta, value);
+		expect(summary).toMatchObject({ status: "failed", failure: "超时 token: ***", turnCount: 2, steps: 2 });
+		expect(summary.calls[0]).toMatchObject({
+			name: "release_ack_get",
+			isError: true,
+			done: true,
+			ms: 100,
+			hint: "xhgj-ai/pods/web",
+		});
+		expect(summary.calls[1]).toMatchObject({ name: "bash", isError: false, done: false, ms: undefined });
+		expect(summary.calls[1]?.hint).not.toContain("hunter2");
+		expect(summary.calls[1]?.hint.length).toBeLessThanOrEqual(121);
+		expect(turnTimes(value)).toEqual([
+			{ startedAt: 100, endedAt: 200 },
+			{ startedAt: 500, endedAt: 900 },
+		]);
+		const running = summarizeSession(meta, snapshot({ status: "running" }) as never);
+		expect(running.status).toBe("running");
 	});
 
 	it("其它角色的消息与图片片段也能展示", () => {

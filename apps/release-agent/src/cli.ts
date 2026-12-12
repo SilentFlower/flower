@@ -15,6 +15,7 @@ import { createAppNotifier, createCardApi, startCardStream } from "./dingtalk-ap
 import { createReleaseGitlab } from "./gitlab.js";
 import { selectNotifier } from "./notify.js";
 import { Orchestrator } from "./orchestrator.js";
+import { FileReleaseArchive } from "./release-archive.js";
 import { createSandbox } from "./sandbox/client.js";
 import { startSandboxServer } from "./sandbox/server.js";
 import { createReleaseServer } from "./server.js";
@@ -23,7 +24,7 @@ import { SpecRepo } from "./specs.js";
 import { createStatusPage } from "./status-page.js";
 
 const RECONCILE_INTERVAL_MS = 5 * 60_000;
-/** agent 会话文件保留 30 天,每天清理一次 */
+/** agent 会话文件与上线单快照保留 30 天,每天清理一次 */
 const SESSION_RETENTION_MS = 30 * 24 * 3_600_000;
 const PRUNE_INTERVAL_MS = 24 * 3_600_000;
 
@@ -37,6 +38,7 @@ async function serve(): Promise<void> {
 	const sandbox = createSandbox(secrets.sandboxUrl, secrets.sandboxToken);
 	const cards = secrets.dingtalkApp ? createCardApi(secrets.dingtalkApp) : undefined;
 	const sessions = new FileSessionStore(join(secrets.stateDir, "sessions"));
+	const archive = new FileReleaseArchive(join(secrets.stateDir, "releases"));
 	const activity = new ActivityHub();
 	const orchestrator = new Orchestrator({
 		config: () => store.current(),
@@ -53,6 +55,7 @@ async function serve(): Promise<void> {
 		),
 		runStage: createRuntimeStageRunner({ sandbox, workspaceDir: secrets.workspaceDir, store: sessions, activity }),
 		activity,
+		archive,
 		stateKey: secrets.stateKey,
 		workspaceDir: secrets.workspaceDir,
 	});
@@ -66,6 +69,7 @@ async function serve(): Promise<void> {
 		overview: () => orchestrator.overview(),
 		queue: () => orchestrator.status(),
 		store: sessions,
+		archive,
 		activity,
 	});
 	const server = createReleaseServer({ webhookSecret: secrets.webhookSecret, target: orchestrator, statusPage });
@@ -80,11 +84,9 @@ async function serve(): Promise<void> {
 	void reconcile();
 	const timer = setInterval(reconcile, RECONCILE_INTERVAL_MS);
 	const prune = () =>
-		sessions
-			.prune(SESSION_RETENTION_MS)
-			.catch((error: unknown) =>
-				console.warn("[release-agent] 清理会话文件失败:", error instanceof Error ? error.message : error),
-			);
+		Promise.all([sessions.prune(SESSION_RETENTION_MS), archive.prune(SESSION_RETENTION_MS)]).catch((error: unknown) =>
+			console.warn("[release-agent] 清理会话文件与上线单快照失败:", error instanceof Error ? error.message : error),
+		);
 	void prune();
 	const pruneTimer = setInterval(prune, PRUNE_INTERVAL_MS);
 	// 卡片按钮点击经 Stream 长连接回传;同一个 Client ID 只能有一个连接,与单副本部署一致

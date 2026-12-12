@@ -1,0 +1,12 @@
+@font-face {
+	font-family: "Noto SC";
+	src: url("fonts/noto-sc.woff2") format("woff2");
+	font-weight: 400 700;
+	font-display: swap;
+}
+@font-face {
+	font-family: "Noto Mono";
+	src: url("fonts/noto-mono.woff2") format("woff2");
+	font-weight: 400;
+	font-display: swap;
+}

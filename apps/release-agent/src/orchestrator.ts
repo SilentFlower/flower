@@ -11,7 +11,9 @@
  * 点 job 前查 job 状态并逐个记账,保证恢复后不重复合并、不重复点 job。
  */
 
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
+import type { AgentTool } from "@earendil-works/pi-agent-core";
 import type { AckReader, PodSummary } from "./ack.js";
 import type { ActivityHub } from "./activity.js";
 import { buildStagePrompt } from "./agent/prompts.js";
@@ -45,6 +47,7 @@ import {
 	extractPanel,
 	labelKeyOf,
 	type PanelState,
+	type ReleaseStatus,
 	readState,
 	renderPanel,
 	replacePanel,
@@ -52,6 +55,7 @@ import {
 	shortTime,
 	type WaitCondition,
 } from "./panel.js";
+import type { FileReleaseArchive } from "./release-archive.js";
 import type { Sandbox } from "./sandbox/client.js";
 import { routeSpecs, type Spec, type Stage } from "./specs.js";
 import { decide, type NotifyKey, resultLine } from "./transition.js";
@@ -76,6 +80,8 @@ export interface OrchestratorDeps {
 	ack?: AckReader;
 	/** 运行状态网页的实时事件;面板状态或结果行变化时推送 */
 	activity?: Pick<ActivityHub, "publishPanel">;
+	/** 上线单 30 天快照;网页的历史与空闲页用,上完线的 MR 不在概览里 */
+	archive?: Pick<FileReleaseArchive, "save">;
 	specs: SpecSource;
 	runStage: StageRunner;
 	stateKey: string;
@@ -95,6 +101,27 @@ export interface Timings {
 
 /** 等待条件检查命令的单次超时(秒),超过按未满足处理 */
 const WAIT_COMMAND_TIMEOUT_SECONDS = 120;
+/**
+ * 阶段工具执行期间的依据上下文
+ *
+ * 拦截、失败、推迟都是 agent 调工具时由服务写面板;用异步上下文把「哪次会话的哪次调用」带到 persist,
+ * 不用改各处理函数的签名,并行的分析线与上线线也不会串。
+ */
+const evidenceContext = new AsyncLocalStorage<{ sessionId: string; toolCallId: string }>();
+/** 网页「追查原因」要定位依据的状态 */
+const EVIDENCE_STATUS = new Set<ReleaseStatus>(["blocked", "failed", "deferred"]);
+/** 调用时记录依据的工具:执行期间可能把状态写成拦截、失败或推迟的都在内(分析带拦截项、合并被拒、点 job 失败) */
+const EVIDENCE_TOOLS = new Set([
+	"release_report_analysis",
+	"release_merge",
+	"release_play_jobs",
+	"release_block",
+	"release_fail",
+	"release_report_result",
+	"release_defer",
+	"release_defer_until",
+	"release_wait_until",
+]);
 /** release_defer_until 最远能推迟到多少小时以后 */
 const MAX_DEFER_HOURS = 72;
 
@@ -154,6 +181,19 @@ export interface ReleaseOverview {
 	wait?: { reason: string; deadline: string } | undefined;
 	batch?: number[] | undefined;
 	rollout?: Array<{ pod: string; pending: string; at: string }> | undefined;
+	/** 进入当前状态的时间 */
+	since?: string | undefined;
+	confirmedAt?: string | undefined;
+	approvedAt?: string | undefined;
+	mergedAt?: string | undefined;
+	observeSince?: string | undefined;
+	/** 配置里的审批人姓名 */
+	approvers: string[];
+	analysis?: { summary: string; checks: CheckItem[]; risks: string[]; postActions: string[] } | undefined;
+	/** 拦截、失败、推迟依据所在的会话与工具调用 */
+	evidence?: { sessionId: string; toolCallId: string } | undefined;
+	/** 下一步由谁做什么 */
+	next: string;
 }
 
 /** 进入复盘的上下文 */
@@ -180,6 +220,8 @@ export class Orchestrator {
 	/** spec 仓库的 git 操作不能并发,多条处理线共用这一条 */
 	private readonly specLane = new SerialQueue();
 	private readonly states = new Map<string, PanelState>();
+	/** 最近写过的上线单快照内容,键同 states;内容没变不重复写文件 */
+	private readonly archived = new Map<string, string>();
 	private readonly seenEvents: string[] = [];
 	private readonly pendingAnalysis = new Set<string>();
 	/** 审批人要求重新检查、还没执行分析的 MR */
@@ -322,25 +364,76 @@ export class Orchestrator {
 			for (const mr of [...open, ...merged]) {
 				const state = this.latestState(project.path, mr);
 				if (!state) continue;
-				releases.push({
-					iid: mr.iid,
-					title: mr.title,
-					author: mr.authorName,
-					webUrl: mr.webUrl,
-					status: state.status,
-					active: this.isActiveRelease(state),
-					result: state.result,
-					jobs: state.jobs.selected,
-					deferUntil: state.deferUntil,
-					wait: state.wait && { reason: state.wait.reason, deadline: state.wait.deadline },
-					batch: state.batch?.members,
-					rollout: state.rollout?.deleted,
-				});
+				const release = this.describe(project, mr, state);
+				releases.push(release);
+				this.archive(project.path, release);
 			}
 			releases.sort((a, b) => Number(b.active) - Number(a.active) || b.iid - a.iid);
 			result.push({ project: project.path, releases });
 		}
 		return result;
+	}
+
+	/**
+	 * 把一张 MR 的面板状态整理成网页用的上线单
+	 *
+	 * @param project 仓库配置
+	 * @param mr MR
+	 * @param state 面板状态
+	 * @returns 上线单
+	 */
+	private describe(project: ProjectConfig, mr: MergeRequest, state: PanelState): ReleaseOverview {
+		const config = this.deps.config();
+		const approvers = config.approvers.map((id) => config.members[String(id)]?.name ?? `用户 ${id}`);
+		return {
+			iid: mr.iid,
+			title: mr.title,
+			author: mr.authorName,
+			webUrl: mr.webUrl,
+			status: state.status,
+			active: this.isActiveRelease(state),
+			result: state.result,
+			jobs: state.jobs.selected,
+			deferUntil: state.deferUntil,
+			wait: state.wait && { reason: state.wait.reason, deadline: state.wait.deadline },
+			batch: state.batch?.members,
+			rollout: state.rollout?.deleted,
+			since: state.since,
+			confirmedAt: state.confirmed?.at,
+			approvedAt: state.approved?.at,
+			mergedAt: state.mergedAt,
+			observeSince: state.observeSince,
+			approvers,
+			analysis: state.analysis.summary
+				? {
+						summary: state.analysis.summary,
+						checks: state.analysis.checks,
+						risks: state.analysis.risks,
+						postActions: state.analysis.postActions,
+					}
+				: undefined,
+			evidence: state.evidence,
+			next: nextStep(state, { author: mr.authorName, approvers, project, observeMinutes: config.observeMinutes }),
+		};
+	}
+
+	/**
+	 * 存一份上线单快照;内容没变时不重复写(概览每次刷新都会经过这里)
+	 *
+	 * @param project 仓库路径
+	 * @param release 上线单
+	 */
+	private archive(project: string, release: ReleaseOverview): void {
+		const store = this.deps.archive;
+		if (!store) return;
+		const key = this.keyOf(project, release.iid);
+		const content = JSON.stringify(release);
+		if (this.archived.get(key) === content) return;
+		this.archived.set(key, content);
+		void store.save(project, release, this.now()).catch((error: unknown) => {
+			this.archived.delete(key);
+			console.warn("[release-agent] 写上线单快照失败:", error instanceof Error ? error.message : error);
+		});
 	}
 
 	// ---------- 交互事件 ----------
@@ -428,7 +521,7 @@ export class Orchestrator {
 		const allJobs = await this.availableJobs(project);
 		const paths = await this.changedPaths(ref, iid);
 		let report: AnalysisReport | undefined;
-		await this.runAgentStage("analyze", project, mr, { all: allJobs, selected: [] }, paths, [], {
+		const reported = await this.runAgentStage("analyze", project, mr, { all: allJobs, selected: [] }, paths, [], {
 			reportAnalysis: async (value) => {
 				report = value;
 				return "已记录分析结果";
@@ -444,6 +537,8 @@ export class Orchestrator {
 		}
 		checks.push(...(report?.checks ?? []));
 		const blocked = checks.some((check) => check.level === "block");
+		// 拦截项来自 agent 上报时,依据就是那次上报;合入过 test 等硬检查的拦截没有会话依据
+		const evidence = report?.checks.some((check) => check.level === "block") ? reported : undefined;
 		const now = this.now().toISOString();
 
 		await this.lock.push(async () => {
@@ -464,6 +559,7 @@ export class Orchestrator {
 			const state: PanelState = {
 				v: 1,
 				status: blocked ? "blocked" : "pending_confirm",
+				...(blocked && evidence ? { evidence } : {}),
 				analyzedSha: mr.sha,
 				jobs: { all: allJobs, selected },
 				analysis: {
@@ -628,6 +724,7 @@ export class Orchestrator {
 				...current,
 				status: "deploying",
 				mergeCommitSha: mr.mergeCommitSha,
+				mergedAt: now,
 				result: resultLine(now, "🔀", "MR 已被手工合并,继续上线"),
 			}));
 			return;
@@ -723,11 +820,13 @@ export class Orchestrator {
 				throw new Error(`合并失败:${reason}`);
 			}
 		}
+		const mergedAt = this.now().toISOString();
 		await this.update(project, iid, (current) => ({
 			...current,
 			status: "deploying",
 			mergeCommitSha,
-			result: resultLine(this.now().toISOString(), "🔀", `已合并,合并提交 ${mergeCommitSha.slice(0, 8)}`),
+			mergedAt,
+			result: resultLine(mergedAt, "🔀", `已合并,合并提交 ${mergeCommitSha.slice(0, 8)}`),
 		}));
 		return `已合并,合并提交 ${mergeCommitSha}`;
 	}
@@ -739,6 +838,8 @@ export class Orchestrator {
 				...current,
 				status: "deploying",
 				mergeCommitSha: mr.mergeCommitSha,
+				// 中断前合并时刻没记下,以恢复时为准
+				mergedAt: current.mergedAt ?? this.now().toISOString(),
 			}));
 		} else {
 			await this.update(project, mr.iid, (current) => ({ ...current, status: "queued" }));
@@ -1389,6 +1490,8 @@ export class Orchestrator {
 				next = { ...next, result: `${next.result}(群通知发送失败,请直接查看 MR)` };
 			}
 		}
+		const previous = this.latestState(project.path, mr);
+		next = this.stamp(previous, next);
 		const panel = renderPanel(
 			next,
 			{ authorName: mr.authorName, executeEnabled: config.features.execute },
@@ -1402,8 +1505,8 @@ export class Orchestrator {
 			addLabels: [label],
 			removeLabels: Object.values(config.labels).filter((name) => name !== label && latest.labels.includes(name)),
 		});
-		const previous = this.latestState(project.path, mr);
 		this.states.set(this.keyOf(project.path, mr.iid), next);
+		this.archive(project.path, this.describe(project, mr, next));
 		if (previous?.result !== next.result || previous?.status !== next.status) {
 			this.deps.activity?.publishPanel({
 				project: project.path,
@@ -1414,6 +1517,25 @@ export class Orchestrator {
 			});
 		}
 		return next;
+	}
+
+	/**
+	 * 补上状态进入时间与依据
+	 *
+	 * 状态变化时记当前时间,没变时沿用;在依据上下文里写拦截、失败、推迟时记下对应的会话与工具调用,
+	 * 状态离开这三种时清掉,避免网页把旧依据当成当前原因。
+	 *
+	 * @param previous 写回前的状态
+	 * @param next 要写回的状态
+	 * @returns 补全后的状态
+	 */
+	private stamp(previous: PanelState | undefined, next: PanelState): PanelState {
+		const at = this.now().toISOString();
+		const since = previous?.status === next.status ? (next.since ?? previous.since ?? at) : at;
+		const { evidence, ...rest } = next;
+		if (!EVIDENCE_STATUS.has(next.status)) return { ...rest, since };
+		const current = evidenceContext.getStore() ?? evidence;
+		return current ? { ...rest, since, evidence: current } : { ...rest, since };
 	}
 
 	/**
@@ -1682,7 +1804,7 @@ export class Orchestrator {
 		paths: string[],
 		facts: string[],
 		handlers: StageHandlers,
-	): Promise<void> {
+	): Promise<{ sessionId: string; toolCallId: string } | undefined> {
 		const lead = batch.at(-1) as BatchMember;
 		const others = batch.slice(0, -1).map(({ mr }) => mr);
 		const batchFacts =
@@ -1708,7 +1830,7 @@ export class Orchestrator {
 		facts: string[],
 		handlers: StageHandlers,
 		others: MergeRequest[] = [],
-	): Promise<void> {
+	): Promise<{ sessionId: string; toolCallId: string } | undefined> {
 		const config = this.deps.config();
 		let index = "";
 		let specs: Spec[] = [];
@@ -1736,6 +1858,8 @@ export class Orchestrator {
 			webUrl: item.webUrl,
 			description: extractPanel(item.description).rest,
 		});
+		// 最后一次可能改状态的工具调用;编排层在会话结束后才写回状态时(分析)用它作依据
+		let evidence: { sessionId: string; toolCallId: string } | undefined;
 		const prompt = buildStagePrompt({
 			stage,
 			project: project.path,
@@ -1752,20 +1876,38 @@ export class Orchestrator {
 		});
 		try {
 			const ack = this.deps.ack;
+			let sessionId: string | undefined;
 			const tools = createReleaseTools({
 				...handlers,
 				ackGet: ack && config.ack ? (query) => ack.get(query) : undefined,
-			});
+			}).map(
+				(item): AgentTool =>
+					EVIDENCE_TOOLS.has(item.name)
+						? {
+								...item,
+								execute: (toolCallId, ...rest) => {
+									if (!sessionId) return item.execute(toolCallId, ...rest);
+									const current = { sessionId, toolCallId };
+									evidence = current;
+									return evidenceContext.run(current, () => item.execute(toolCallId, ...rest));
+								},
+							}
+						: item,
+			);
 			await this.deps.runStage({
 				prompt,
 				tools,
 				timeoutMs: this.timings.stageTimeoutMs,
 				session: { project: project.path, iid: mr.iid, stage },
+				onBegin: (id) => {
+					sessionId = id;
+				},
 			});
 		} catch (error) {
 			// 会话异常按"agent 未给出结论"处理,由调用方决定后续状态
 			console.error(`[release-agent] ${stage} 阶段会话失败:`, error instanceof Error ? error.message : error);
 		}
+		return evidence;
 	}
 
 	private async availableJobs(project: ProjectConfig): Promise<string[]> {
@@ -2030,6 +2172,49 @@ function cardOutcome(kind: "confirm" | "approval", status: PanelState["status"])
 
 /** 卡片说明里最多列几条要点 */
 const CARD_NOTES = 4;
+
+/**
+ * 网页上的下一步说明:由谁、在哪里、做什么
+ *
+ * @param state 面板状态
+ * @param context 作者、审批人、仓库与观察时长
+ * @returns 一句说明
+ */
+export function nextStep(
+	state: PanelState,
+	context: { author: string; approvers: string[]; project: ProjectConfig; observeMinutes: number },
+): string {
+	const approvers = context.approvers.join("、") || "审批人";
+	switch (state.status) {
+		case "pending_confirm":
+			return `请${context.author}在 GitLab MR 面板或钉钉卡片中确认分析结果。`;
+		case "pending_approval":
+			return `${approvers}可在 GitLab MR 面板或钉钉卡片中批准或驳回。`;
+		case "queued":
+			return "轮到这一单后,助手自动做合并前检查并合并。";
+		case "merging":
+			return `正在合并到 ${context.project.targetBranch}。`;
+		case "deploying":
+			return "正在逐个执行上线 job,前一个校验通过才点下一个。";
+		case "observing": {
+			const since = state.observeSince ? Date.parse(state.observeSince) : Number.NaN;
+			return Number.isNaN(since)
+				? "正在观察线上情况,结束后上报结果。"
+				: `观察到 ${shortTime(new Date(since + context.observeMinutes * 60_000).toISOString())},之后上报结果。`;
+		}
+		case "deferred":
+			if (state.wait) return `等待条件满足后自动继续:${state.wait.reason}(最晚 ${shortTime(state.wait.deadline)})。`;
+			return state.deferUntil ? `${shortTime(state.deferUntil)} 自动重新检查。` : "到点后自动重新检查。";
+		case "blocked":
+			return `请${context.author}处理后推新提交,会重新分析;${approvers}也可以在面板勾「重新检查」。`;
+		case "rejected":
+			return "需要上线时推新提交,会重新分析。";
+		case "failed":
+			return `请${approvers}查看诊断,人工处理后续。`;
+		case "done":
+			return "上线完成。";
+	}
+}
 
 /**
  * 卡片说明:一句摘要 + 最多 4 条要点(需注意的检查项,审批卡片再加风险)

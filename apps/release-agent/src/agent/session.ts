@@ -37,6 +37,8 @@ export interface StageRun {
 	timeoutMs: number;
 	/** 会话归属,写进会话文件供运行状态网页归组 */
 	session: { project: string; iid: number; stage: string };
+	/** 会话登记后回传会话 ID,编排层据此记录拦截、失败等的依据 */
+	onBegin?: (sessionId: string) => void;
 }
 
 /** 阶段会话执行器;编排层依赖这个接口,测试时可以替换成假实现 */
@@ -142,6 +144,7 @@ export function createRuntimeStageRunner(options: {
 			startedAt: startedAt.toISOString(),
 		};
 		options.store.begin(meta);
+		run.onBegin?.(meta.sessionId);
 
 		type Terminal = Extract<RuntimeEvent, { type: "terminal" }>;
 		let resolveTerminal!: (event: Terminal) => void;

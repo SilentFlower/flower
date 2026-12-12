@@ -52,6 +52,8 @@ COPY --from=builder /build/packages/flower-providers/package.json    ./packages/
 COPY --from=builder /build/packages/flower-providers/dist            ./packages/flower-providers/dist
 COPY --from=builder /build/apps/release-agent/package.json           ./apps/release-agent/package.json
 COPY --from=builder /build/apps/release-agent/dist                   ./apps/release-agent/dist
+# 运行状态网页的页面、脚本、样式与字体,status-page 按 dist 的上一级目录读取
+COPY --from=builder /build/apps/release-agent/ui                     ./apps/release-agent/ui
 
 RUN printf '#!/bin/sh\nexec node /app/apps/release-agent/dist/cli.js "$@"\n' > /usr/local/bin/flower-release-agent && \
     chmod +x /usr/local/bin/flower-release-agent

@@ -1,0 +1,318 @@
+/*
+ * 运行状态网页的数据层:取 /api/state 组装成两张页面共用的数据结构,会话详情点开时再取,
+ * 订阅 /api/stream 后防抖重取。首次取到数据后才依次加载页面脚本,页面初始化时就能用上真实数据。
+ * 数组在刷新时原地替换内容,页面里解构出来的引用一直有效。
+ */
+// biome-ignore lint/correctness/noUnusedVariables: 页面脚本之间共享的全局对象,由后加载的脚本使用
+const demo = (() => {
+	const stages = {
+		analyze: "变更分析",
+		"pre-merge": "合并前检查",
+		"pre-deploy": "上线前检查",
+		observe: "线上观察",
+		retro: "复盘",
+	};
+	const labels = {
+		pending_confirm: "待确认",
+		pending_approval: "待审批",
+		queued: "排队中",
+		merging: "合并中",
+		deploying: "上线中",
+		observing: "观察中",
+		deferred: "已推迟",
+		done: "已上线",
+		failed: "上线失败",
+		blocked: "已拦截",
+		rejected: "已驳回",
+		unknown: "未记录",
+	};
+	const sessionLabels = { running: "运行中", done: "已完成", failed: "失败" };
+	const releases = [];
+	const sessions = [];
+	const projects = [];
+	const listeners = new Set();
+	const data = {
+		stages,
+		labels,
+		sessionLabels,
+		day: 86400000,
+		now: Date.now(),
+		releases,
+		sessions,
+		projects,
+		queue: {},
+		incident: null,
+		ready: null,
+		onUpdate: (fn) => listeners.add(fn),
+		detail,
+		refresh: () => schedule(0),
+		watch: null,
+	};
+
+	const short = (path) => String(path).split("/").pop();
+	// 工具名与结束原因来自模型输出,只保留标识符字符,页面里可以直接拼接
+	const safe = (name) => String(name ?? "").replace(/[^\w.:-]/g, "_");
+	const ms = (iso) => (iso ? Date.parse(iso) : undefined);
+
+	/**
+	 * 结果行去掉开头的图标和时间,只留说明。
+	 * @param {string} result 面板结果行,如「⛔ 12-12 10:00 · 原因」
+	 * @return {string} 说明
+	 */
+	const plain = (result) => (/^\S+\s+\d{2}-\d{2} \d{2}:\d{2} · ([\s\S]*)$/.exec(result || "") || [])[1] || result || "";
+
+	/**
+	 * 把接口里的上线单换成页面使用的结构,时间一律换成毫秒。
+	 * @param {object} r 接口里的上线单
+	 * @return {object} 上线单
+	 */
+	function release(r) {
+		return {
+			key: `${short(r.project)}_${r.iid}`,
+			project: short(r.project),
+			path: r.project,
+			iid: r.iid,
+			title: r.title,
+			author: r.author || "提单人",
+			webUrl: r.webUrl,
+			status: r.status,
+			active: r.current && !["done", "rejected"].includes(r.status),
+			result: plain(r.result),
+			next: r.next || "",
+			jobs: r.jobs || [],
+			batch: r.batch,
+			// 改版前写的面板没有进入时间,取完会话后再用最近一次会话的时间补上
+			stateSince: ms(r.since),
+			confirmed: r.confirmedAt ? { at: ms(r.confirmedAt) } : undefined,
+			approved: r.approvedAt ? { at: ms(r.approvedAt) } : undefined,
+			mergedAt: ms(r.mergedAt),
+			observeSince: ms(r.observeSince),
+			wait: r.wait ? { reason: r.wait.reason, deadline: ms(r.wait.deadline) } : undefined,
+			deferUntil: ms(r.deferUntil),
+			rollout: (r.rollout || []).map((x) => ({ pod: x.pod, pending: x.pending, at: ms(x.at) })),
+			approvers: r.approvers || [],
+			analysis: r.analysis
+				? {
+						summary: r.analysis.summary,
+						checks: (r.analysis.checks || []).map((c) => [c.level, c.text]),
+						risks: r.analysis.risks || [],
+						postActions: r.analysis.postActions || [],
+					}
+				: undefined,
+			evidence: r.evidence,
+		};
+	}
+
+	/**
+	 * 会话里出现、但没有上线单快照的 MR(快照功能上线前的会话),补一个只有编号的上线单。
+	 * @param {object} x 会话摘要
+	 * @return {object} 上线单
+	 */
+	const orphan = (x) => ({
+		key: `${short(x.project)}_${x.iid}`,
+		project: short(x.project),
+		path: x.project,
+		iid: x.iid,
+		title: `!${x.iid}`,
+		author: "提单人",
+		status: "unknown",
+		active: false,
+		result: "没有这张 MR 的上线记录",
+		next: "",
+		jobs: [],
+		rollout: [],
+		approvers: [],
+		stateSince: ms(x.startedAt),
+	});
+
+	/**
+	 * 会话摘要换成页面结构;工具调用先只有名字、轮次和结果状态,点开会话再取参数与结果。
+	 * @param {object} x 接口里的会话摘要
+	 * @param {Map<string, object>} byKey 上线单索引
+	 * @return {object} 会话
+	 */
+	function session(x, byKey) {
+		const key = `${short(x.project)}_${x.iid}`;
+		if (!byKey.has(key)) {
+			const r = orphan(x);
+			byKey.set(key, r);
+			releases.push(r);
+		}
+		return {
+			sessionId: x.sessionId,
+			project: short(x.project),
+			path: x.project,
+			iid: x.iid,
+			stage: x.stage,
+			startedAt: ms(x.startedAt),
+			endedAt: ms(x.endedAt) ?? null,
+			status: x.status,
+			failure: x.failure,
+			model: x.model,
+			turnCount: x.turnCount,
+			steps: x.steps,
+			release: byKey.get(key),
+			summaryCalls: x.calls.map((c) => ({
+				id: c.id,
+				name: safe(c.name),
+				turn: c.turn,
+				index: c.index,
+				ms: c.ms,
+				hint: c.hint,
+				args: {},
+				reply: c.done ? { isError: c.isError } : undefined,
+			})),
+		};
+	}
+
+	/**
+	 * 取全量数据,原地替换数组;已经取过详情、之后没再变化的会话保留详情。
+	 * @return {Promise<void>} 替换完成
+	 */
+	async function load() {
+		const response = await fetch("/api/state", { cache: "no-store" });
+		if (!response.ok) throw new Error(`HTTP ${response.status}`);
+		const state = await response.json();
+		data.now = state.now;
+		data.queue = state.queue || {};
+		projects.splice(0, projects.length, ...state.projects.map(short));
+		const loaded = new Map(sessions.filter((s) => s.transcript).map((s) => [s.sessionId, s]));
+		// 按处理优先级排:拦截、失败最先,其次等审批、等确认,再是自动执行中的
+		const order = { blocked: 0, failed: 1, pending_approval: 2, pending_confirm: 3 };
+		const list = state.releases.map(release);
+		list.sort((a, b) => (order[a.status] ?? 9) - (order[b.status] ?? 9));
+		releases.splice(0, releases.length, ...list);
+		const byKey = new Map(releases.map((r) => [r.key, r]));
+		const next = state.sessions.map((x) => session(x, byKey));
+		for (const s of next) {
+			const old = loaded.get(s.sessionId);
+			if (old && old.status === s.status && old.steps === s.steps) {
+				Object.assign(s, {
+					transcript: old.transcript,
+					systemPrompt: old.systemPrompt,
+					toolDurations: old.toolDurations,
+					requests: old.requests,
+				});
+			}
+		}
+		sessions.splice(0, sessions.length, ...next);
+		for (const r of releases) {
+			if (r.stateSince !== undefined) continue;
+			const latest = sessions.find((s) => s.release === r);
+			r.stateSince = latest?.endedAt ?? latest?.startedAt ?? r.approved?.at ?? r.confirmed?.at ?? data.now;
+		}
+		// 没有指定会话时默认打开的会话:最近一单拦截或失败的依据,没有就是最新的会话
+		const alert = releases.find((r) => r.active && r.evidence && ["blocked", "failed"].includes(r.status));
+		data.incident = (alert && sessions.find((s) => s.sessionId === alert.evidence.sessionId)) || sessions[0] || null;
+	}
+
+	/**
+	 * 取会话详情:完整对话、系统提示、每轮起止与工具耗时。
+	 * @param {object} s 会话
+	 * @return {Promise<object>} 补全详情的会话
+	 */
+	async function detail(s) {
+		const response = await fetch(`/api/sessions/${encodeURIComponent(s.sessionId)}`, { cache: "no-store" });
+		if (!response.ok) throw new Error(`HTTP ${response.status}`);
+		const d = await response.json();
+		s.systemPrompt = d.systemPrompt;
+		s.toolDurations = d.toolDurations || {};
+		s.transcript = d.transcript.flatMap((t) => {
+			if (t.kind === "prompt") return [{ type: "prompt", text: t.text }];
+			if (t.kind === "assistant")
+				return [
+					{
+						type: "assistant",
+						model: t.model,
+						text: t.text || (t.error ? `模型请求出错:${t.error}` : ""),
+						thinking: t.thinking || "",
+						usage: t.usage,
+						stopReason: safe(t.stopReason),
+						toolCalls: t.toolCalls.map((c) => ({ id: c.id, name: safe(c.name), args: c.args ?? {} })),
+					},
+				];
+			if (t.kind === "tool")
+				return [
+					{
+						type: "tool",
+						toolName: safe(t.toolName),
+						toolCallId: t.toolCallId,
+						result: t.result,
+						truncated: t.truncated,
+						isError: t.isError,
+					},
+				];
+			return [];
+		});
+		if (!s.transcript.some((t) => t.type === "prompt")) s.transcript.unshift({ type: "prompt", text: "" });
+		s.requests = (d.turns || []).map((t, j) => ({ status: "done", startedAt: t.startedAt, endedAt: t.endedAt, turn: j }));
+		if (d.summary) {
+			Object.assign(s, {
+				status: d.summary.status,
+				steps: d.summary.steps,
+				turnCount: d.summary.turnCount,
+				failure: d.summary.failure,
+				endedAt: ms(d.summary.endedAt) ?? null,
+			});
+		}
+		return s;
+	}
+
+	let timer = 0;
+	let busy = false;
+
+	/**
+	 * 防抖重取;正在看的会话还在运行时一并重取它的详情,然后通知页面重绘。
+	 * @param {number} wait 等待毫秒数
+	 * @return {void}
+	 */
+	function schedule(wait = 1500) {
+		clearTimeout(timer);
+		timer = setTimeout(async () => {
+			if (busy) return schedule(wait);
+			busy = true;
+			try {
+				const watched = data.watch;
+				await load();
+				const current = watched && sessions.find((s) => s.sessionId === watched);
+				if (current && !current.transcript) await detail(current).catch(() => undefined);
+				for (const fn of listeners) fn();
+			} catch (error) {
+				console.warn("刷新失败", error);
+			} finally {
+				busy = false;
+			}
+		}, wait);
+	}
+
+	/**
+	 * 首次加载;失败时在页面里给出重试入口。
+	 * @param {string[]} scripts 数据就绪后依次加载的页面脚本
+	 * @return {Promise<void>} 页面脚本加载完成
+	 */
+	async function boot(scripts) {
+		try {
+			await load();
+		} catch (error) {
+			document.getElementById("main").innerHTML =
+				`<div class="boot-error"><p>读取运行状态失败(${String(error.message || error)})。</p><a href="">重试</a></div>`;
+			throw error;
+		}
+		for (const src of scripts) {
+			await new Promise((resolve, reject) => {
+				const script = document.createElement("script");
+				script.src = src;
+				script.onload = resolve;
+				script.onerror = reject;
+				document.body.appendChild(script);
+			});
+		}
+		// 有新事件时重取;另外每 30 秒刷新一次,让「已等多久」之类的时长跟着走
+		const stream = new EventSource("/api/stream");
+		stream.onmessage = () => schedule();
+		setInterval(() => schedule(0), 30000);
+	}
+
+	data.ready = boot((document.currentScript.dataset.scripts || "").split(/\s+/).filter(Boolean));
+	return data;
+})();

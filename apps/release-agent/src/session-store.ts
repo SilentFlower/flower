@@ -51,7 +51,7 @@ export function sessionIdOf(project: string, iid: number, stage: string, at: Dat
 }
 
 /** 仓库路径的短哈希 */
-function projectHash(project: string): string {
+export function projectHash(project: string): string {
 	return createHash("sha1").update(project).digest("hex").slice(0, 8);
 }
 
@@ -145,6 +145,23 @@ export class FileSessionStore implements SessionStore {
 			if (file) files.push(file);
 		}
 		return files;
+	}
+
+	/**
+	 * 列出全部会话 ID,按开始时间倒序;不解析文件
+	 *
+	 * @returns 符合 sessionIdOf 格式的会话 ID
+	 */
+	async ids(): Promise<string[]> {
+		const names = await readdir(this.directory).catch((error: NodeJS.ErrnoException) => {
+			if (error.code === "ENOENT") return [] as string[];
+			throw error;
+		});
+		return names
+			.map((name) => (name.endsWith(".json") ? SESSION_NAME.exec(name.slice(0, -".json".length)) : null))
+			.filter((match): match is RegExpExecArray => match !== null)
+			.sort((a, b) => (b[4] as string).localeCompare(a[4] as string))
+			.map((match) => match[0]);
 	}
 
 	/**
