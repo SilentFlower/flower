@@ -1946,8 +1946,7 @@ dialog::backdrop {
 .facts dd,
 .found,
 .requests > div,
-.note,
-.demo-links {
+.note {
 	display: flex;
 	align-items: center;
 }
@@ -2044,13 +2043,6 @@ dialog::backdrop {
 }
 .about p + p {
 	margin-top: 12px;
-}
-.demo-links {
-	gap: 24px;
-	margin-top: 14px;
-}
-.demo-links a {
-	color: var(--brand-ink);
 }
 .modal-content textarea {
 	width: 100%;

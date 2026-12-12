@@ -1,4 +1,4 @@
-/* 两张页面共用的数据访问、时间口径、调用关联和代码着色逻辑。 */
+/* 值班台的数据访问、时间口径、调用关联和代码着色逻辑。 */
 // biome-ignore lint/correctness/noUnusedVariables: 页面脚本之间共享的全局对象,由后加载的脚本使用
 const view = (() => {
 	const { projects, releases, sessions } = demo;

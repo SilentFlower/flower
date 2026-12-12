@@ -329,7 +329,7 @@ overview(): Promise<Array<{ project; releases: ReleaseOverview[] }>>; deps.activ
 createStatusPage(sources): (req, res) => Promise<boolean>; createReleaseServer({ webhookSecret, target, statusPage? })
 ```
 
-HTTP(只读,内网域名,不加登录;A25 起页面在根路径,A26 起页面换成值班台与时间线,见下一节):`GET /`、`GET /api/overview`、`GET /api/sessions?project=&iid=&stage=&offset=&limit=`(`{ hasMore, sessions }`)、`GET /api/sessions/<id>`(`{ meta, systemPrompt, requests, transcript, toolDurations }`)、`GET /api/stream`(SSE);`/ui` 及其子路径 302 到 `/`。
+HTTP(只读,内网域名,不加登录;A25 起页面在根路径,A26 起页面换成值班台,见下一节):`GET /`、`GET /api/overview`、`GET /api/sessions?project=&iid=&stage=&offset=&limit=`(`{ hasMore, sessions }`)、`GET /api/sessions/<id>`(`{ meta, systemPrompt, requests, transcript, toolDurations }`)、`GET /api/stream`(SSE);`/ui` 及其子路径、`/timeline` 302 到 `/`。
 
 ```typescript
 // status-page.ts
@@ -347,7 +347,7 @@ redactMrDescriptions(prompt: string): string;
 - 脱敏(本人 2026-12-12 选定会话详情的展示边界):实时事件里 `release_*`(除 `release_ack_get`)结果原样截断到 2000 字,bash、读文件、`release_ack_get` 等打码后截断到 500 字;会话详情是 TUI 式完整对话:`systemPrompt` 原样,阶段提示经 `redactMrDescriptions` 从 MR 描述标题删到最后一个 `\n## 相关 spec`(描述里伪造的标题不生效,spec 索引随之隐藏),模型正文、推理(非空时)、工具参数经 `maskSensitive` 全量(正文上限 2 万字),工具结果打码后截断到 4000 字并标 `truncated`,每轮给模型名、`usage.input/output/cacheRead`、`stopReason`、`errorMessage`;概览不含 MR 描述和等待检查命令(只给原因与最晚时间);bash 展示目标为打码后的单行命令。
 - 接口:概览缓存 15 秒;会话列表每页 50 条(上限 200),多取一条判断 `hasMore`;SSE 先补发 `recent()`,再推新事件,每 25 秒发 `: ping` 心跳并带 `X-Accel-Buffering: no`;非 GET 返回 405,`/api` 下未知路径 404。页面与静态资源见「运行状态网页 G」。
 - 依赖:`@flower-ai/agent-runtime` 与工作区版本一致(当前 0.4.0,版本不一致时 npm 不会链接工作区包),另直接依赖 `@earendil-works/pi-agent-core` / `pi-ai` 1.6.0。
-- 部署:镜像加入 `packages/agent-runtime`;私有仓库 `deploy.sh` 用 `git archive HEAD` 导出 release-agent 与依赖包构建(共享包里其它会话的未提交改动不会进镜像),release-agent 自己的路径有未提交改动时拒绝发布;ingress 开放 `/`(精确)、`/timeline`(精确)、`/assets`(前缀)、`/api`(前缀)、`/ui`(前缀,跳转)与 `/hooks/gitlab`,`/healthz` 不对外。
+- 部署:镜像加入 `packages/agent-runtime`;私有仓库 `deploy.sh` 用 `git archive HEAD` 导出 release-agent 与依赖包构建(共享包里其它会话的未提交改动不会进镜像),release-agent 自己的路径有未提交改动时拒绝发布;ingress 开放 `/`(精确)、`/assets`(前缀)、`/api`(前缀)、`/ui`(前缀,跳转)、`/timeline`(旧地址跳转,可随 ingress 移除)与 `/hooks/gitlab`,`/healthz` 不对外。
 
 ### 4. Validation & Error Matrix
 
@@ -379,11 +379,11 @@ redactMrDescriptions(prompt: string): string;
 
 ---
 
-## Scenario: 运行状态网页 G(值班台与时间线)
+## Scenario: 运行状态网页 G(值班台)
 
 ### 1. Scope / Trigger
 
-- Trigger:A26(本人 2026-12-12 在多版设计稿中选定 Codex 的 G;G1 值班台、G2 时间线都做,设计用到的数据全补,字体打包 Noto Sans SC)。跨面板状态 schema、编排层、文件存储、HTTP 与前端。
+- Trigger:A26(本人 2026-12-12 选定 Codex 设计稿 G1 值班台,去除时间线页,设计用到的数据全补,字体打包 Noto Sans SC)。跨面板状态 schema、编排层、文件存储、HTTP 与前端。
 
 ### 2. Signatures
 
@@ -403,7 +403,7 @@ summarizeSession(meta, snapshot): SessionSummary; turnTimes(snapshot): Array<{ s
 StatusSources { …; store: Pick<FileSessionStore, "list" | "read" | "ids">; archive?; uiDir? }
 ```
 
-HTTP:`GET /` → `ui/index.html`(值班台),`GET /timeline` → `ui/timeline.html`,`GET /assets/<path>` → `ui/assets/<path>`,`GET /api/state`;会话详情加 `summary` 与 `turns`。
+HTTP:`GET /` → `ui/index.html`(值班台),`GET /timeline` / `GET /ui*` → 302 `/`,`GET /assets/<path>` → `ui/assets/<path>`,`GET /api/state`;会话详情加 `summary` 与 `turns`。
 
 ### 3. Contracts
 
@@ -413,7 +413,7 @@ HTTP:`GET /` → `ui/index.html`(值班台),`GET /timeline` → `ui/timeline.htm
 - 上线单快照:`<状态目录>/releases/<仓库短哈希>-<iid>.json` = `{ project, updatedAt, release }`,persist 写回后与概览时写入,内容与上次相同不重写,写失败只记日志;清理与会话同周期(30 天)。
 - 下一步说明 `next`:待确认「请<作者>在 GitLab MR 面板或钉钉卡片中确认分析结果。」;待审批「<审批人>可在 GitLab MR 面板或钉钉卡片中批准或驳回。」;已拦截提示推新提交或审批人勾「重新检查」;推迟写等待条件与最晚时间或重新检查时间;观察写观察结束时刻;其余按状态给一句。审批人名单取配置 `approvers` 对应的成员名。
 - 静态资源:扩展名只允许 `.js` `.css` `.svg` `.woff2` `.txt`,每段路径只能是 `[A-Za-z0-9_-][A-Za-z0-9._-]*`;页面 `Cache-Control: no-store`,资源 `no-cache` 加内容哈希 ETag,`If-None-Match` 命中回 304;文件在进程内缓存(运行期间不变);目录缺省为编译产物上一级的 `ui/`,镜像需带上 `apps/release-agent/ui`。
-- 前端:`data.js` 首次取到 `/api/state` 后才依次加载 `icons.js`、`view.js` 与页面脚本;会话详情点开时才取;订阅 `/api/stream` 防抖 1.5 秒重取,另外每 30 秒重取;正在看的会话一并重取详情;输入框有焦点、对话框打开或按轮播放时推迟重绘。CSP:`default-src 'self'`、`connect-src 'self'`,不允许内联脚本。字体为 Noto Sans SC(GB2312 子集,字重 400–700)与 Noto Sans Mono 子集,OFL 许可随附,子集外的字回退到系统字体。
+- 前端:`data.js` 首次取到 `/api/state` 后才依次加载 `icons.js`、`view.js` 与 `app.js`;会话详情点开时才取;订阅 `/api/stream` 防抖 1.5 秒重取,另外每 30 秒重取;正在看的会话一并重取详情;输入框有焦点或对话框打开时推迟重绘。CSP:`default-src 'self'`、`connect-src 'self'`,不允许内联脚本。字体为 Noto Sans SC(GB2312 子集,字重 400–700)与 Noto Sans Mono 子集,OFL 许可随附,子集外的字回退到系统字体。
 
 ### 4. Validation & Error Matrix
 
@@ -428,7 +428,7 @@ HTTP:`GET /` → `ui/index.html`(值班台),`GET /timeline` → `ui/timeline.htm
 
 ### 5. Scenarios and Examples
 
-- Normal:审批人在合并前检查时 `release_block`;值班台「需要处理」第一条是它,进度停在「合并」,「追查原因」打开那次会话并选中 `release_block` 调用;时间线显示各单的阶段色条与「查看拦截依据」。
+- Normal:审批人在合并前检查时 `release_block`;值班台「需要处理」第一条是它,进度停在「合并」,「追查原因」打开那次会话并选中 `release_block` 调用。
 - Base/boundary:三个仓库都没有进行中的单时,值班台显示最近上线结果(来自 30 天快照与观察会话)。
 - Incorrect use:页面脚本在数据到达前初始化——脚本里解构出的数组和当前时间都是空的,页面空白或报错。
 - Correct handling:`data.js` 先取数据再加载页面脚本;刷新时数组原地替换,当前时间、筛选结果按需重算。
@@ -437,10 +437,10 @@ HTTP:`GET /` → `ui/index.html`(值班台),`GET /timeline` → `ui/timeline.htm
 
 ### 6. Tests Required
 
-- `__tests__/status-page.test.ts`:两张页面的标题与 `no-store`;资源类型、ETag 与 304、白名单外与穿越路径不下发;`/api/state` 合并概览与快照(概览为准)、会话摘要字段、不含令牌、5 秒缓存;会话详情 `turns`;`summarizeSession` 的 running / failed、结果状态、耗时、参数摘要打码截断;`turnTimes` 两种结束取法。
+- `__tests__/status-page.test.ts`:值班台页面标题与 `no-store`、`/ui` 与 `/timeline` 旧地址 302 跳转到 `/`;资源类型、ETag 与 304、白名单外与穿越路径不下发;`/api/state` 合并概览与快照(概览为准)、会话摘要字段、不含令牌、5 秒缓存;会话详情 `turns`;`summarizeSession` 的 running / failed、结果状态、耗时、参数摘要打码截断;`turnTimes` 两种结束取法。
 - `__tests__/orchestrator.test.ts`:`since` 随状态变化、`mergedAt`、快照内容(审批人、下一步说明、分析结果)与不重复写;`release_block` 记下 `{ sessionId, toolCallId }`,概览带出依据与下一步说明,重新检查回到待确认后清掉;分析带拦截项时依据记在 `release_report_analysis` 上。
 - `__tests__/status-page.test.ts`(快照存储):同一 MR 覆盖写、保留期过滤与倒序、坏文件跳过、过期清理、目录不存在时为空。
-- 前端:本地用样例数据起服务,经 Chrome 调试协议截图核对值班台、会话回放、会话历史、空闲页、时间线、逐轮回放、失败回放、手机尺寸,并触发一次刷新确认重绘不报错。上线后:打开根域名与 `/timeline`,下一张 MR 分析时页面自动出现新会话。
+- 前端:本地用样例数据起服务,经 Chrome 调试协议截图核对值班台、会话回放、会话历史、空闲页、手机尺寸,并触发一次刷新确认重绘不报错。上线后:打开根域名,下一张 MR 分析时页面自动出现新会话。
 
 ---
 

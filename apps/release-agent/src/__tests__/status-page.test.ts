@@ -3,7 +3,7 @@
  *
  * 覆盖:存储往返与原子写、未登记拒绝、按 MR 筛选与时间倒序、非法 ID、保留期清理;
  * 工具结果摘要(自家工具原样、外部查询打码截断)与展示目标;事件汇总丢流式正文、容量、订阅;
- * 网页路由:值班台与时间线页面、静态资源(类型白名单、ETag、拒绝穿越)、/ui 跳转、不接管 Webhook 与健康检查、
+ * 网页路由:值班台页面、静态资源(类型白名单、ETag、拒绝穿越)、/ui 与 /timeline 旧路径跳转、不接管 Webhook 与健康检查、
  * 概览缓存、/api/state(上线单合并快照、会话摘要、缓存)、会话列表分页与阶段筛选、
  * TUI 式会话详情(去掉 MR 描述原文、参数与结果打码、结果截断到 4000 字、用量、每轮起止)、404 / 405、SSE 补发与推送;
  * 会话摘要(轮次、结果状态、耗时、参数摘要打码)与每轮起止推算;
@@ -318,15 +318,16 @@ describe("运行状态网页", () => {
 		rmSync(dir, { recursive: true, force: true });
 	});
 
-	it("值班台在根路径、时间线在 /timeline,/ui 跳转到根路径;Webhook 与健康检查交回其它路由;概览 15 秒内复用缓存", async () => {
+	it("值班台在根路径,/ui 与 /timeline 旧地址跳转到根路径;Webhook 与健康检查交回其它路由;概览 15 秒内复用缓存", async () => {
 		const page = await fetch(`${base}/`);
 		expect(page.headers.get("content-type")).toContain("text/html");
 		expect(page.headers.get("cache-control")).toBe("no-store");
 		expect(await page.text()).toContain("上线助手 · 值班台");
-		expect(await (await fetch(`${base}/timeline`)).text()).toContain("上线助手 · 运行现场");
-		const legacy = await fetch(`${base}/ui/api/overview`, { redirect: "manual" });
-		expect(legacy.status).toBe(302);
-		expect(legacy.headers.get("location")).toBe("/");
+		for (const path of ["/ui/api/overview", "/timeline"]) {
+			const legacy = await fetch(`${base}${path}`, { redirect: "manual" });
+			expect(legacy.status, path).toBe(302);
+			expect(legacy.headers.get("location"), path).toBe("/");
+		}
 		for (const path of ["/healthz", "/hooks/gitlab"]) expect((await fetch(`${base}${path}`)).status).toBe(418);
 		expect(await (await fetch(`${base}/api/overview`)).json()).toMatchObject({ queue: { release: 1 } });
 		clock += 14_000;

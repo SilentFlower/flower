@@ -2,9 +2,9 @@
  * 运行状态网页(A19 / A25 / A26)
  *
  * 只读页面与接口,经内网域名访问、不加登录(本人决定;域名只解析到内网地址):
- * - `GET /` 值班台、`GET /timeline` 时间线(设计稿 G,源码在 `ui/`),`GET /assets/*` 为两页的脚本、样式、图标与字体;
- *   `/ui` 及其子路径跳转到 `/`(早期地址);
- * - `GET /api/state`:两页启动与刷新时取的全量数据(上线单与 30 天会话摘要,5 秒缓存);
+ * - `GET /` 值班台(设计稿 G1,源码在 `ui/`),`GET /assets/*` 为页面的脚本、样式、图标与字体;
+ *   `/ui` 及其子路径、`/timeline` 等旧地址跳转到 `/`;
+ * - `GET /api/state`:页面启动与刷新时取的全量数据(上线单与 30 天会话摘要,5 秒缓存);
  * - `GET /api/overview`:各仓库上线概览(15 秒缓存,避免每次刷新都打 GitLab);
  * - `GET /api/sessions?project=&iid=&stage=&offset=&limit=`:会话列表;`GET /api/sessions/<id>`:会话详情与 TUI 式完整对话;
  * - `GET /api/stream`:SSE 实时事件(先补发最近的,再推新的)。
@@ -102,8 +102,8 @@ const STATE_TTL_MS = 5_000;
 const HINT_CHARS = 120;
 /** 页面源码目录:编译后在 dist/,源码在 src/,上一级都是应用目录 */
 const DEFAULT_UI_DIR = fileURLToPath(new URL("../ui/", import.meta.url));
-/** 两张页面 */
-const PAGES: Record<string, string> = { "/": "index.html", "/timeline": "timeline.html" };
+/** 首页路由 */
+const PAGES: Record<string, string> = { "/": "index.html" };
 /** 允许下发的资源类型 */
 const ASSET_TYPES: Record<string, string> = {
 	".js": "text/javascript; charset=utf-8",
@@ -237,7 +237,7 @@ export function createStatusPage(
 		const url = new URL(req.url ?? "/", "http://localhost");
 		const path = url.pathname;
 		const page = PAGES[path];
-		const isLegacy = path === "/ui" || path.startsWith("/ui/");
+		const isLegacy = path === "/ui" || path.startsWith("/ui/") || path === "/timeline";
 		const isAsset = path.startsWith("/assets/");
 		const isApi = path.startsWith("/api/");
 		if (!page && !isLegacy && !isAsset && !isApi) return false;

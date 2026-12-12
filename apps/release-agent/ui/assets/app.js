@@ -99,7 +99,6 @@
       <nav aria-label="工作区">
         <a href="#desk" ${past ? "" : 'aria-current="page"'}>${i("grid", 17)}值班台</a>
         <a href="#history" ${past ? 'aria-current="page"' : ""}>${i("history", 18)}会话历史</a>
-        <a href="/timeline">${i("pulse", 17)}时间线</a>
       </nav>
       <div class="bar-right">
         <button data-modal="find" class="search-launch" aria-label="搜索">${i("search", 17)}<span>搜索 MR、作者或会话</span><kbd>/</kbd></button>
@@ -732,7 +731,6 @@
         <p>作者确认与审批人批准在 GitLab MR 面板或钉钉卡片中完成。工具结果已打码，单次最多展示 4000 字。</p>
         <h4>键盘操作</h4><p><kbd>/</kbd> 快速查找　<kbd>←</kbd> <kbd>→</kbd> 切换工具　<kbd>Esc</kbd> 返回</p>
         <h4>刷新</h4><p>有新事件时自动刷新，另外每 30 秒同步一次。会话保留 30 天。</p>
-        <div class="demo-links"><a class="textbtn" href="/timeline">切换到时间线${i("arrow", 16)}</a></div>
         </div>`,
 			],
 		};

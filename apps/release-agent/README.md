@@ -90,8 +90,7 @@ docker build -f apps/release-agent/Dockerfile -t flower-release-agent:local .
 主服务提供只读页面（不加登录，部署时只经内网域名暴露）：
 
 - `/` 值班台：左侧当前上线分「需要处理 / 自动执行」，右侧选中单据的进度（带各环节时间）、拦截或待办说明与「追查原因」、各阶段会话；会话回放左侧按轮显示模型输出、思考与用量，右侧固定显示所选工具调用的参数和结果（打码，最多 4000 字）；会话历史有 30 天柱状图、筛选与分页；没有进行中的上线时显示最近上线结果。
-- `/timeline` 时间线：各单按同一条时间轴排开，当前阶段为斜纹色块；逐轮回放可按轮播放；历史按 MR 归组配日历。
-- 两页的源码在 `ui/`（原生 HTML / CSS / JS，打包 Noto Sans SC 子集字体），数据来自 `/api/state`，有新事件时经 `/api/stream` 自动刷新；`/ui` 为旧地址，会跳转到 `/`。
+- 页面源码在 `ui/`（原生 HTML / CSS / JS，打包 Noto Sans SC 子集字体），数据来自 `/api/state`，有新事件时经 `/api/stream` 自动刷新；`/ui`、`/timeline` 为旧地址，会跳转到 `/`。
 
 会话快照与上线单快照写在状态目录的 `sessions/`、`releases/` 下，保留 30 天。
 
@@ -108,8 +107,8 @@ docker build -f apps/release-agent/Dockerfile -t flower-release-agent:local .
 | `src/gitlab.ts` | 应用内的 GitLab 写客户端 |
 | `src/agent/` | 阶段提示词、release_* 工具（`AgentTool`）、基于 `@flower-ai/agent-runtime` 的阶段会话执行器 |
 | `src/session-store.ts` / `src/release-archive.ts` | 会话快照与上线单快照的文件存储（`<状态目录>/sessions`、`releases`，保留 30 天） |
-| `src/activity.ts` / `src/status-page.ts` | 实时事件与脱敏、运行状态网页的路由与接口（`/`、`/timeline`、`/assets`、`/api`） |
-| `ui/` | 值班台与时间线页面源码、字体 |
+| `src/activity.ts` / `src/status-page.ts` | 实时事件与脱敏、运行状态网页的路由与接口（`/`、`/assets`、`/api`） |
+| `ui/` | 值班台页面源码、字体 |
 | `src/sandbox/` | 沙箱服务与转发客户端 |
 | `src/specs.ts` | spec 解析、发现与提交 |
 | `src/notify.ts` / `src/dingtalk-app.ts` | 群通知（应用机器人优先，退回自定义机器人）、钉钉卡片与 Stream 回调 |
