@@ -294,6 +294,18 @@ aliyun-ops 脚本和说明文档放进沙箱镜像的固定路径。沙箱镜像
 - **网页**：现有 HTTP 服务加 `GET /ui`（单页，原生 JS）、`/ui/api/overview`（各仓库进行中的上线：状态、结果行、推迟 / 等待条件、批次、自动删 Pod 记录）、`/ui/api/sessions?project=&iid=`（会话列表：阶段、起止、状态、步骤数）、`/ui/api/sessions/<id>`（请求记录：工具步骤、结果摘要、结论正文）、`/ui/api/stream`（SSE：运行时事件 + 面板结果行变化）。ingress 增加 `/ui` 前缀路径，只在内网域名、不加登录。
 - **脱敏**：不展示 MR 描述原文、令牌、Webhook 正文；`release_*` 工具结果原样展示；bash 与 `release_ack_get` 的结果只展示经 `maskSensitive` 打码、截断到 500 字符的摘要。
 
+### 6.5 运行状态网页 G（A26）
+
+本人 2026-12-12 选定 Codex 设计稿 G（G1 值班台 + G2 时间线），设计用到的数据全补，字体打包 Noto Sans SC。
+
+- **前端**：设计稿源码（原生 HTML / CSS / JS）放 `apps/release-agent/ui/`，随镜像发布；`sample.js` 换成 `data.js`：启动时取 `/api/state` 组装成设计稿使用的数据结构，会话详情点开时再取 `/api/sessions/<id>`，订阅 `/api/stream` 后防抖重取（运行中的会话同时重取详情）；输入框有焦点或对话框打开时推迟重绘。设计稿里样例专用的写法（固定关键词着色、「生产配置缺项」文案、演示入口）改为通用写法。
+- **路由**：`/` → `ui/index.html`，`/timeline` → `ui/timeline.html`，`/assets/*` → `ui/assets/`（只允许已知扩展名、禁止 `..`），`/ui*` 仍 302 到 `/`；`/api/overview`、`/api/sessions`、`/api/stream` 保留。ingress 增加 `/timeline` 精确、`/assets` 前缀。
+- **`/api/state`**（5 秒缓存）：`{ now, projects: [{ path, name }], releases, sessions }`。`releases` = 概览里的单（`active` 为未结束）+ 30 天快照里不在概览的单（`active=false`）；`sessions` = 30 天内会话摘要 `{ sessionId, project, iid, stage, startedAt, endedAt, status: running|done|failed, failure, model, turnCount, steps, calls: [{ id, name, turn, index, isError, done, ms, hint }] }`，已结束会话的摘要按会话 ID 缓存。时间一律毫秒。
+- **补的数据**：面板状态新增 `since`（状态变化时由 persist 写当前时间）、`mergedAt`（守卫合并成功时写）、`evidence`（`{ sessionId, toolCallId }`）。evidence 用 `AsyncLocalStorage`：`runAgentStage` 把 `release_report_analysis` / `release_merge` / `release_play_jobs` / `release_block` / `release_fail` / `release_report_result` / `release_defer*` / `release_wait_until`(执行期间可能写出拦截、失败、推迟的工具)的执行包在 `{ sessionId, toolCallId }` 上下文里（会话 ID 由执行器 `onBegin` 回传），persist 在该上下文里写面板时记下；分析阶段会话结束后才写回，改用 `runAgentStage` 返回的最后一次调用（拦截项来自 agent 上报时才记）；状态离开拦截 / 失败 / 推迟时清掉。审批人名单取配置 `approvers` 对应的成员名。`next`（下一步说明）由服务按状态生成。
+- **30 天快照**：`<状态目录>/releases/<仓库短哈希>-<iid>.json`，persist 和概览时写，与会话一起每天清理超过 30 天的。
+- **每轮时间**：会话详情增加 `turns: [{ startedAt, endedAt }]`：开始取该轮模型消息的时间戳，结束取该轮第一个工具开始（工具结果时间减耗时），没有工具的轮次取下一条消息或请求结束时间。
+- **字体**：Noto Sans SC 可变字体按 GB2312 字表加 ASCII 与常用标点子集化成 woff2，Noto Sans Mono 子集化 ASCII；随附 OFL 许可。
+
 ## 7. 配置与凭据
 
 ConfigMap 里的 `release-agent.json`，只挂到主容器：
