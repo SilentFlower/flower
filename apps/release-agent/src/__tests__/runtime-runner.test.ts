@@ -12,7 +12,7 @@ import { join } from "node:path";
 import type { Api, AssistantMessage, JsonObject, Model } from "@earendil-works/pi-ai";
 import { createAssistantMessageEventStream } from "@earendil-works/pi-ai";
 import type { RuntimeModelStream } from "@flower-ai/agent-runtime";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ActivityHub } from "../activity.js";
 import { createRuntimeStageRunner } from "../agent/session.js";
 import { createReleaseTools, type ResultReport } from "../agent/tools.js";
@@ -190,5 +190,22 @@ describe("共享运行时阶段会话", () => {
 		await expect(runner({ prompt: "分析", tools: [], timeoutMs: 50, session })).rejects.toThrow("已取消");
 		const [file] = await store.list();
 		expect(file?.snapshot.requests[0]?.status).toBe("cancelled");
+	});
+
+	it("运行期落盘故障不再发 terminal 时,超时取消抛错并释放等待而不永久挂死", async () => {
+		const origSave = store.save.bind(store);
+		let saves = 0;
+		vi.spyOn(store, "save").mockImplementation(async (scope, snapshot) => {
+			saves += 1;
+			if (saves >= 2) throw new Error("ENOSPC: disk full");
+			return origSave(scope, snapshot);
+		});
+		const runner = createRuntimeStageRunner({
+			sandbox,
+			workspaceDir: "/workspace",
+			store,
+			llm: { model: MODEL, streamFn: scriptedStream({ hang: true }) },
+		});
+		await expect(runner({ prompt: "分析", tools: [], timeoutMs: 50, session })).rejects.toThrow("会话执行状态未能提交");
 	});
 });

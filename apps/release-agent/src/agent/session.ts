@@ -148,8 +148,10 @@ export function createRuntimeStageRunner(options: {
 
 		type Terminal = Extract<RuntimeEvent, { type: "terminal" }>;
 		let resolveTerminal!: (event: Terminal) => void;
-		const terminal = new Promise<Terminal>((resolve) => {
+		let rejectTerminal!: (error: unknown) => void;
+		const terminal = new Promise<Terminal>((resolve, reject) => {
 			resolveTerminal = resolve;
+			rejectTerminal = reject;
 		});
 		let runId: string | undefined;
 		const runtime = createAgentRuntime({
@@ -176,12 +178,20 @@ export function createRuntimeStageRunner(options: {
 		let timedOut = false;
 		const timer = setTimeout(() => {
 			timedOut = true;
-			const cancel = runId
-				? client.cancelRunning(meta.sessionId, runId)
-				: client.cancelQueued(meta.sessionId, request.requestId);
-			void cancel.catch((error: unknown) =>
-				console.warn("[release-agent] 取消超时会话失败:", error instanceof Error ? error.message : error),
-			);
+			const cancel = (async () => {
+				if (runId) return client.cancelRunning(meta.sessionId, runId);
+				const current = await client.cancelQueued(meta.sessionId, request.requestId);
+				// 超时撞在刚进入 running 的瞬间时补调 cancelRunning,避免取消落空
+				if (current.status === "running" && current.runId) {
+					return client.cancelRunning(meta.sessionId, current.runId);
+				}
+				return current;
+			})();
+			void cancel.catch((error: unknown) => {
+				console.warn("[release-agent] 取消超时会话失败:", error instanceof Error ? error.message : error);
+				// 运行时已故障(如磁盘满写快照失败)时不会再发 terminal,拒绝等待避免永久锁死队列
+				rejectTerminal(error);
+			});
 		}, run.timeoutMs);
 		timer.unref?.();
 		try {
