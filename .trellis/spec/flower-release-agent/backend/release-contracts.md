@@ -584,7 +584,7 @@ shutdown(graceMs?: number): Promise<void>;
 ### 3. Contracts
 
 - **常驻单例与子代理边界**：
-  - 进程内单一 `createAgentRuntime`（`sessionCache: { maxIdleSessions: 64, idleTtlMs: 30min }`），主会话开启 `compaction: { auto: true, threshold: 0.75 }`，同一 `sessionId` 在运行时入口按序串行；
+  - 进程内单一 `createAgentRuntime`（`sessionCache: { maxIdleSessions: 64, idleTtlMs: 30min }`），主会话与子代理统一开启 `compaction: { auto: true, threshold: 0.5 }`，同一 `sessionId` 在运行时入口按序串行；
   - 主会话沙箱仅保留只读 `bash` 与 `read`（彻底移除 `write` / `edit`）；
   - 主会话开放 3 个只读子代理角色（`code_inspector`、`ops_inspector`、`log_analyst`），沿用主模型（不新增子模型配置），仅开放 `foreground` / `async` 模式且 `fork: false`；子会话按角色授最小权限（`code_inspector` 仅 `bash`/`read`，`ops_inspector`/`log_analyst` 额外开放 `release_ack_get`），**严禁授予任何状态写工具**且不能再派子代理；
   - 子会话快照落盘在 `<sessionsDir>/subagents/<childId>.json`，`readSubagent(parentId, childId)` 强校验 `meta.parent.sessionId === parentId`；`prune()` 同步清理超 30 天的子会话文件。

@@ -273,7 +273,7 @@ export function createReleaseRuntime(options: {
 				tools: [...sandboxTools, ...extraTools],
 				systemPrompt: SUBAGENT_PROMPTS[role],
 				describeTool: describeToolCall,
-				compaction: { auto: true, threshold: 0.8 },
+				compaction: { auto: true, threshold: 0.5 },
 			};
 		}
 
@@ -286,7 +286,7 @@ export function createReleaseRuntime(options: {
 				tools: [...sandboxTools, ...turn.tools],
 				systemPrompt: SYSTEM_PROMPT,
 				describeTool: describeToolCall,
-				compaction: { auto: true, threshold: 0.75 },
+				compaction: { auto: true, threshold: 0.5 },
 				...(turn.enableSubagents ? { subagents: SUBAGENT_POLICY } : {}),
 			};
 		}
@@ -302,7 +302,7 @@ export function createReleaseRuntime(options: {
 			tools: [...sandboxTools],
 			systemPrompt: SYSTEM_PROMPT,
 			describeTool: describeToolCall,
-			compaction: { auto: true, threshold: 0.75 },
+			compaction: { auto: true, threshold: 0.5 },
 		};
 	};
 
