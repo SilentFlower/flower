@@ -1,0 +1,43 @@
+{
+  "id": "desktop-slash-instant",
+  "name": "desktop-slash-instant",
+  "title": "「/」菜单即时弹出与技能缓存",
+  "description": "",
+  "status": "completed",
+  "dev_type": null,
+  "scope": null,
+  "package": "flower-desktop",
+  "priority": "P1",
+  "creator": "silentflower",
+  "assignee": "silentflower",
+  "createdAt": "2026-12-13",
+  "completedAt": "2026-12-13",
+  "closeout": {
+    "status": "closed",
+    "closedAt": "2026-12-13T16:33:24Z",
+    "blockers": []
+  },
+  "branch": null,
+  "base_branch": "main",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [],
+  "parent": "12-13-desktop-wsl-dingtalk",
+  "relatedFiles": [],
+  "notes": "",
+  "meta": {},
+  "progress": {
+    "updatedAt": "2026-12-14T00:33:24+08:00",
+    "completedSteps": [
+      "「/」命令即时弹出与按工作区技能缓存",
+      "CHK-001、CHK-002 修复重检",
+      "Windows 验收与 skills-plus 回归（si-candidate-3）",
+      "规格更新：workbench-contracts「/」菜单、windows-verification WSL 验收约定"
+    ],
+    "partialStep": null,
+    "nextStep": "规划钉钉推送子任务，与本任务一起发 0.1.13",
+    "notes": ""
+  }
+}
