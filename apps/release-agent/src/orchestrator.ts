@@ -50,7 +50,7 @@ import {
 	parseNoteEvent,
 } from "./events.js";
 import { GitlabHttpError, type Job, type MergeRequest, type ReleaseGitlab } from "./gitlab.js";
-import { buildBatchMessage, buildMessage, type Notifier } from "./notify.js";
+import { buildBatchMessage, buildMessage, mrStatusUrl, type Notifier } from "./notify.js";
 import {
 	type CheckItem,
 	extractPanel,
@@ -1754,7 +1754,14 @@ export class Orchestrator {
 			.send(
 				buildMessage(
 					"rollout",
-					{ project: project.path, iid: mr.iid, title: mr.title, webUrl: mr.webUrl, authorName: mr.authorName },
+					{
+						project: project.path,
+						iid: mr.iid,
+						title: mr.title,
+						webUrl: mr.webUrl,
+						authorName: mr.authorName,
+						statusUrl: mrStatusUrl(config.statusUrl, project.path, mr.iid),
+					},
 					[`${entry.namespace}/${entry.deployment}:${text}`, "继续等部署校验;新 Pod Running 前不会再删第二个"],
 					approvers,
 				),
@@ -2272,7 +2279,14 @@ export class Orchestrator {
 		const dingtalk = (id: number) => config.members[String(id)]?.dingtalkUserId;
 		const approvers = config.approvers.map(dingtalk).filter((id): id is string => !!id);
 		const author = dingtalk(mr.authorId);
-		const context = { project: project.path, iid: mr.iid, title: mr.title, webUrl: mr.webUrl, authorName: mr.authorName };
+		const context = {
+			project: project.path,
+			iid: mr.iid,
+			title: mr.title,
+			webUrl: mr.webUrl,
+			authorName: mr.authorName,
+			statusUrl: mrStatusUrl(config.statusUrl, project.path, mr.iid),
+		};
 		const lines = [`job:${state.jobs.selected.join("、") || "未选择"}`, ...detail];
 		switch (kind) {
 			case "approval":
@@ -2318,6 +2332,7 @@ export class Orchestrator {
 			title: mr.title,
 			webUrl: mr.webUrl,
 			authorName: mr.authorName,
+			statusUrl: mrStatusUrl(config.statusUrl, project.path, mr.iid),
 		}));
 		const lines = [`job:${batchJobs((members.at(-1) as BatchMember).state).join("、")}`, ...detail];
 		if (kind === "failed") return buildBatchMessage("failed", project.path, contexts, lines, approvers);
@@ -2647,6 +2662,7 @@ export class Orchestrator {
 									title: freshMr.title,
 									webUrl: freshMr.webUrl,
 									authorName: freshMr.authorName,
+									statusUrl: mrStatusUrl(config.statusUrl, project.path, freshMr.iid),
 								},
 								[`${specInput.path}:${specInput.reason}`, `提交 ${commit.slice(0, 8)}`],
 								approvers,
@@ -2948,7 +2964,14 @@ export class Orchestrator {
 					.send(
 						buildMessage(
 							"spec",
-							{ project: context.project.path, iid: mr.iid, title: mr.title, webUrl: mr.webUrl, authorName: mr.authorName },
+							{
+								project: context.project.path,
+								iid: mr.iid,
+								title: mr.title,
+								webUrl: mr.webUrl,
+								authorName: mr.authorName,
+								statusUrl: mrStatusUrl(config.statusUrl, context.project.path, mr.iid),
+							},
 							[`${input.path}:${input.reason}`, `提交 ${commit.slice(0, 8)}`],
 							approvers,
 						),

@@ -10,7 +10,14 @@ import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { ConfigStore, parseConfig } from "../config.js";
 import { extractCommandMention, parseMergeRequestEvent, parseMrReference, parseNoteEvent } from "../events.js";
-import { buildBatchMessage, buildMessage, createRobotNotifier, robotSign, selectNotifier } from "../notify.js";
+import {
+	buildBatchMessage,
+	buildMessage,
+	createRobotNotifier,
+	mrStatusUrl,
+	robotSign,
+	selectNotifier,
+} from "../notify.js";
 import { createReleaseServer } from "../server.js";
 import { extractWorkorderIids } from "../workorders.js";
 import { baseConfig } from "./fixtures.js";
@@ -26,7 +33,11 @@ describe("配置", () => {
 			deployJobPattern: "^(fc-)?deploy-submit-",
 		});
 		expect(config.observeMinutes).toBe(10);
+		expect(config.statusUrl).toBeUndefined();
 		expect(config.labels.done).toBe("✅ 上线-已完成");
+		expect(parseConfig({ ...baseConfig, statusUrl: "https://ra.example.com///" }).statusUrl).toBe(
+			"https://ra.example.com",
+		);
 	});
 
 	it("缺审批人时报错", () => {
@@ -106,6 +117,68 @@ describe("钉钉机器人", () => {
 		}
 		expect(buildBatchMessage("failed", "g/sprite", [context], [], []).actionable).toBe(true);
 		expect(buildBatchMessage("done", "g/sprite", [context], [], []).actionable).toBe(false);
+	});
+
+	it("配置 statusUrl 时单 MR 与合批消息均附带对应 MR 值班台直达链接", () => {
+		const url = mrStatusUrl("https://ra.example.com/", "digital-ai-projects/xhgj-ai-sprite", 1605);
+		expect(url).toBe("https://ra.example.com/#mr/xhgj-ai-sprite_1605");
+		expect(mrStatusUrl(undefined, "g/sprite", 1)).toBeUndefined();
+
+		const single = buildMessage(
+			"done",
+			{
+				project: "digital-ai-projects/xhgj-ai-sprite",
+				iid: 1605,
+				title: "T",
+				webUrl: "https://gitlab.example.com/mr/1605",
+				authorName: "作者",
+				statusUrl: url,
+			},
+			["job:deploy-submit-admin"],
+			[],
+		);
+		expect(single.text).toContain(
+			"[打开 MR](https://gitlab.example.com/mr/1605) · [查看值班台](https://ra.example.com/#mr/xhgj-ai-sprite_1605)",
+		);
+
+		const plain = buildMessage(
+			"done",
+			{ project: "g/sprite", iid: 1, title: "T", webUrl: "https://gitlab.example.com/mr/1", authorName: "作者" },
+			[],
+			[],
+		);
+		expect(plain.text).not.toContain("查看值班台");
+
+		const batch = buildBatchMessage(
+			"done",
+			"digital-ai-projects/xhgj-ai-sprite",
+			[
+				{
+					project: "digital-ai-projects/xhgj-ai-sprite",
+					iid: 1605,
+					title: "T1",
+					webUrl: "https://gitlab.example.com/mr/1605",
+					authorName: "甲",
+					statusUrl: url,
+				},
+				{
+					project: "digital-ai-projects/xhgj-ai-sprite",
+					iid: 1606,
+					title: "T2",
+					webUrl: "https://gitlab.example.com/mr/1606",
+					authorName: "乙",
+					statusUrl: mrStatusUrl("https://ra.example.com", "digital-ai-projects/xhgj-ai-sprite", 1606),
+				},
+			],
+			["job:deploy-submit-admin"],
+			[],
+		);
+		expect(batch.text).toContain(
+			"- [!1605 T1](https://gitlab.example.com/mr/1605) · [值班台](https://ra.example.com/#mr/xhgj-ai-sprite_1605) · 提单人:甲",
+		);
+		expect(batch.text).toContain(
+			"- [!1606 T2](https://gitlab.example.com/mr/1606) · [值班台](https://ra.example.com/#mr/xhgj-ai-sprite_1606) · 提单人:乙",
+		);
 	});
 
 	it("配置了钉钉应用时用应用机器人,没有应用时退回 Webhook,两者都没有时启动报错", async () => {

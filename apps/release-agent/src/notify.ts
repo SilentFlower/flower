@@ -102,6 +102,25 @@ export interface MessageContext {
 	title: string;
 	webUrl: string;
 	authorName: string;
+	/** 对应 MR 在值班台上的直达链接;未配置 statusUrl 时缺省 */
+	statusUrl?: string | undefined;
+}
+
+/**
+ * 拼出指定 MR 在运行状态网页上的直达地址
+ *
+ * 与前端 `ui/assets/data.js` 的 `#mr/<短仓库名>_<iid>` 键保持一致;未配置状态页地址时返回 undefined。
+ *
+ * @param statusUrl 状态页根地址
+ * @param project 仓库路径,如 `group/repo`
+ * @param iid MR 编号
+ * @returns 直达链接;未配置时为 undefined
+ */
+export function mrStatusUrl(statusUrl: string | undefined, project: string, iid: number): string | undefined {
+	const base = statusUrl?.replace(/\/+$/, "");
+	if (!base) return undefined;
+	const short = project.split("/").pop() || project;
+	return `${base}/#mr/${short}_${iid}`;
 }
 
 /**
@@ -131,12 +150,15 @@ export function buildMessage(
 		rollout: "🔁 发布卡住已自动处理",
 	};
 	const mention = at.map((id) => `@${id}`).join(" ");
+	const links = context.statusUrl
+		? `[打开 MR](${context.webUrl}) · [查看值班台](${context.statusUrl})`
+		: `[打开 MR](${context.webUrl})`;
 	const lines = [
 		`### ${heading[kind]}`,
 		`**${context.project}!${context.iid}** ${context.title}`,
 		`提单人:${context.authorName}`,
 		...detail.map((line) => `- ${line}`),
-		`[打开 MR](${context.webUrl})`,
+		links,
 	];
 	if (mention) lines.push(mention);
 	return {
@@ -171,7 +193,10 @@ export function buildBatchMessage(
 	const lines = [
 		`### ${heading}(同批 ${mrs.length} 个 MR)`,
 		`**${project}**`,
-		...mrs.map((mr) => `- [!${mr.iid} ${mr.title}](${mr.webUrl}) · 提单人:${mr.authorName}`),
+		...mrs.map(
+			(mr) =>
+				`- [!${mr.iid} ${mr.title}](${mr.webUrl})${mr.statusUrl ? ` · [值班台](${mr.statusUrl})` : ""} · 提单人:${mr.authorName}`,
+		),
 		...detail.map((line) => `- ${line}`),
 	];
 	if (mention) lines.push(mention);
