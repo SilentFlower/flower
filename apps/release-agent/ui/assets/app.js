@@ -359,15 +359,15 @@
 
 	/**
 	 * 把待人工处理的任务放在自动执行的任务之前。
-	 * @param {boolean} narrowFocus 手机端是否展开详情
+	 * @param {object|undefined} target 地址指定的上线单，结束后仍可查看详情
 	 * @return {string} 值班台标记
 	 */
-	function desk(narrowFocus) {
+	function desk(target) {
 		const list = work().filter((r) => !ui.project || ui.project === r.project);
-		const r = list.find((r) => r.key === ui.key) || list[0];
+		const r = target || list.find((r) => r.key === ui.key) || list[0];
 		if (!r) return quiet();
 		ui.key = r.key;
-		return `<div class="desk ${narrowFocus ? "narrow-focus" : ""}">
+		return `<div class="desk ${ui.page === "mr" ? "narrow-focus" : ""}">
       <aside class="inbox">
         <div class="inbox-head"><h2>当前上线${count(list.length)}</h2>${picker("project", "全部仓库", repos(), ui.project, "sliders")}</div>
         <div class="inbox-list">${taskGroup(list.filter(needsHelp), true)}${taskGroup(
@@ -1078,10 +1078,11 @@
 		const prev = ui.page;
 		ui.page = page || "desk";
 		ui.subagent = null;
-		if (ui.page === "mr" && getRelease(key)?.active) {
+		const release = ui.page === "mr" ? getRelease(key) : undefined;
+		if (release) {
 			if (ui.key !== key) ui.tab = "log";
 			ui.key = key;
-			if (ui.project && getRelease(key).project !== ui.project) ui.project = "";
+			if (ui.project && release.project !== ui.project) ui.project = "";
 		}
 		if (ui.page === "trace") {
 			if (prev !== "trace")
@@ -1147,7 +1148,7 @@
 		$("#top").innerHTML = header(ui.page);
 		document.title = `上线助手 · ${({ history: "会话历史", trace: ui.subagent ? "子代理回放" : "会话回放", quiet: "值班台" })[page] || "值班台"}`;
 		const routes = { trace: () => trace(activeSession()), history: archive, quiet };
-		main.innerHTML = Object.hasOwn(routes, ui.page) ? routes[ui.page]() : desk(ui.page === "mr");
+		main.innerHTML = Object.hasOwn(routes, ui.page) ? routes[ui.page]() : desk(release);
 		if ($(".inbox-list")) $(".inbox-list").scrollTop = ui.lastListScroll;
 		if (prev !== ui.page) window.scrollTo(0, 0);
 	}

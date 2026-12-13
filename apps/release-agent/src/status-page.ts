@@ -196,6 +196,10 @@ export function createStatusPage(
 		if (item.kind === "runtime") {
 			finished.delete(item.session.sessionId);
 			state = undefined;
+		} else if (item.kind === "panel") {
+			// 状态页也复用概览，只有面板变化才需要提前重新查询 GitLab。
+			cached = undefined;
+			state = undefined;
 		}
 	});
 

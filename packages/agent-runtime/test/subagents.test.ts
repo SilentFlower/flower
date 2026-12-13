@@ -19,7 +19,7 @@ import {
 	SUBAGENT_TOOL_NAME,
 	type SubagentPolicy,
 } from "@flower-ai/agent-runtime";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 const model: Model<Api> = {
 	id: "controlled",
@@ -348,6 +348,69 @@ describe("运行时子代理", () => {
 		expect(await host.client.listSubagents(session)).toMatchObject([
 			{ mode: "async", status: "succeeded", delivered: true, result: "完成：后台调查" },
 		]);
+	});
+
+	it("子会话已成功落盘、终态通知前触发超时，父会话仍收到完整结论", async () => {
+		vi.useFakeTimers();
+		try {
+			const store = memory();
+			const save = store.save;
+			store.save = async (scope, snapshot) => {
+				await save(scope, snapshot);
+				// 终态落盘后才通知协调器，在这段窗口内让超时定时器到期。
+				if (scope.parent && snapshot.requests.at(-1)?.status === "succeeded") vi.advanceTimersByTime(60_000);
+			};
+			const host = fixture({
+				store,
+				policy: { roles, limits: { timeoutSeconds: 60 } },
+				parent: ({ context }) =>
+					last(context)?.role === "toolResult"
+						? text("已汇总")
+						: toolCall("call-race", SUBAGENT_TOOL_NAME, { agent: "scout", task: "核查代码" }),
+				child: childEcho,
+			});
+			await host.submit("查代码");
+			expect(await host.client.listSubagents(session)).toMatchObject([{ status: "succeeded", result: "完成：核查代码" }]);
+			expect(toolResultText(host.parentCalls().at(-1)?.context as TranscriptContext)).toContain("完成：核查代码");
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it.each([
+		{ status: "cancelled", delivered: true, turns: 2 },
+		{ status: "timed_out", delivered: false, turns: 3 },
+	])("请求内异步子代理 $status 时，只有超时回执触发跟进", async ({ status, delivered, turns }) => {
+		vi.useFakeTimers();
+		try {
+			const started = deferred();
+			const host = fixture({
+				policy: { roles, limits: { timeoutSeconds: 60 } },
+				parent: ({ context }) =>
+					body(context).length === 1
+						? toolCall("call-async", SUBAGENT_TOOL_NAME, { agent: "scout", task: "查日志", mode: "async" })
+						: text("结束"),
+				child: async ({ signal }) => {
+					started.resolve();
+					await blocked(new Promise(() => undefined), signal);
+					return text("不会到达");
+				},
+			});
+			const saves = vi.spyOn(host.store, "save");
+			const done = host.submit("派出异步调查");
+			await started.promise;
+			if (status === "cancelled") await host.client.controlSubagent(session, { action: "stop" });
+			else vi.advanceTimersByTime(60_000);
+			expect(await done).toMatchObject({ status: "succeeded" });
+			// 检查首次写回终态的快照，父请求成功后正常回送的超时结果也会被标记为已送达。
+			const first = saves.mock.calls.map(([, snapshot]) => snapshot.subagents?.[0]).find((r) => r?.status === status);
+			expect(first).toMatchObject({ delivered });
+			expect(host.parentCalls()).toHaveLength(turns);
+			const snapshot = await host.client.getSession(session);
+			expect(snapshot.messages.some(({ role }) => role === "flowerSubagentResult")).toBe(!delivered);
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 
 	it("父会话最后一轮因输出上限截断时仍收回请求内异步结果", async () => {

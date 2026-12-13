@@ -10,7 +10,7 @@ import { mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Api, AssistantMessage, JsonObject, Model } from "@earendil-works/pi-ai";
-import { createAssistantMessageEventStream } from "@earendil-works/pi-ai";
+import { createAssistantMessageEventStream, getCurrentTools } from "@earendil-works/pi-ai";
 import type { RuntimeModelStream } from "@flower-ai/agent-runtime";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ActivityHub } from "../activity.js";
@@ -32,8 +32,18 @@ const MODEL: Model<Api> = {
 	maxTokens: 8_000,
 } as Model<Api>;
 
-/** 按已有工具结果数决定这一轮:0 → bash;1 → release_report_result;2 → 结论正文 */
-function scriptedStream(options: { fail?: boolean; hang?: boolean } = {}): RuntimeModelStream {
+/**
+ * 主会话先执行 bash 或派出异步子代理，再调用指定工具并给出结论。
+ * @param options 模型失败、挂起或异步派发脚本
+ * @returns 供运行时调用的模型流
+ */
+function scriptedStream(
+	options: {
+		fail?: boolean;
+		hang?: boolean;
+		asyncTask?: { tool: string; args: JsonObject; result: Promise<void> };
+	} = {},
+): RuntimeModelStream {
 	return (model, context, streamOptions) => {
 		const stream = createAssistantMessageEventStream();
 		const base = {
@@ -66,11 +76,15 @@ function scriptedStream(options: { fail?: boolean; hang?: boolean } = {}): Runti
 			stream.end();
 		};
 		queueMicrotask(() => {
-			if (options.hang) {
-				// 不结束,直到被取消
+			const task = options.asyncTask;
+			// 子代理没有派发工具，等测试放行后才交回日志结论，期间可以被主会话取消。
+			if (options.hang || (task && !getCurrentTools(context.messages).some((tool) => tool.name === "subagent"))) {
 				streamOptions?.signal?.addEventListener("abort", () => {
 					stream.push({ type: "error", reason: "aborted", error: { ...base, stopReason: "aborted" } });
 					stream.end();
+				});
+				void task?.result.then(() => {
+					if (!streamOptions?.signal?.aborted) finish({ ...base, content: [{ type: "text", text: "日志正常" }] });
 				});
 				return;
 			}
@@ -86,7 +100,10 @@ function scriptedStream(options: { fail?: boolean; hang?: boolean } = {}): Runti
 					content: [{ type: "toolCall", id: `call-${results}`, name, arguments: args }],
 					stopReason: "toolUse",
 				});
-			if (results === 0) call("bash", { command: 'curl -H "PRIVATE-TOKEN: glpat-literal" $GITLAB_URL/api/v4/version' });
+			if (task && results === 0) call("subagent", { agent: "log_analyst", task: "检查日志", mode: "async" });
+			else if (task && results === 1) call(task.tool, task.args);
+			else if (results === 0)
+				call("bash", { command: 'curl -H "PRIVATE-TOKEN: glpat-literal" $GITLAB_URL/api/v4/version' });
 			else if (results === 1) call("release_report_result", { ok: true, summary: "Pod 全部 Ready" });
 			else finish({ ...base, content: [{ type: "text", text: "已上报:上线成功" }] });
 		});
@@ -164,6 +181,67 @@ describe("共享运行时阶段会话", () => {
 		expect(events.some((event) => (event.type as string) === "text_delta")).toBe(false);
 		const started = events.find((event) => event.type === "tool_started" && event.toolName === "bash");
 		expect(started && "target" in started ? started.target : "").not.toContain("glpat-literal");
+	});
+
+	const report = { tool: "release_report_result", args: { ok: true, summary: "Pod 全部 Ready" } };
+	it.each<{ stage: string; tool: string; args: JsonObject; isError: boolean; stop?: boolean }>([
+		{ stage: "observe", ...report, isError: false, stop: true },
+		{ stage: "observe", ...report, isError: true },
+		{ stage: "chat", tool: "release_defer", args: { minutes: 5, reason: "稍后执行" }, isError: false },
+		{ stage: "retro", ...report, isError: false },
+		{ stage: "observe", tool: "release_ack_get", args: { namespace: "xhgj-ai", resource: "pods" }, isError: false },
+		{ stage: "observe", tool: "release_reply", args: { message: "还在检查" }, isError: false },
+	])("仅成功的自动阶段结论停止异步子代理（$stage，$tool，isError=$isError）", async ({
+		stage,
+		tool,
+		args,
+		isError,
+		stop = false,
+	}) => {
+		let finishChild!: () => void;
+		const result = new Promise<void>((resolve) => {
+			finishChild = resolve;
+		});
+		const runner = createRuntimeStageRunner({
+			sandbox,
+			workspaceDir: "/workspace",
+			store,
+			activity,
+			llm: { model: MODEL, streamFn: scriptedStream({ asyncTask: { tool, args, result } }) },
+		});
+		const tools = createReleaseTools({
+			reportResult: async () => {
+				if (isError) throw new Error("上报失败");
+				return "结果已记录";
+			},
+			defer: async () => "已推迟",
+			ackGet: async () => "Pod 全部 Ready",
+			reply: async () => "已回复",
+		});
+		const running = runner({
+			prompt: "核查上线结果",
+			tools,
+			timeoutMs: 2_000,
+			session: { ...session, stage, sessionStage: "release" },
+		});
+		if (!stop) {
+			// 让子代理跨过主会话工具回执，验证这些场景仍能正常收回结论。
+			await vi.waitFor(() => {
+				expect(activity.recent()).toContainEqual(
+					expect.objectContaining({ event: expect.objectContaining({ type: "tool_result", toolName: tool, isError }) }),
+				);
+			});
+			finishChild();
+		}
+		await running;
+		const [file] = await store.list();
+		const snapshot = file?.snapshot;
+		expect(snapshot?.requests[0]?.toolResults.at(-1)).toMatchObject({ toolName: tool, isError });
+		expect(snapshot?.subagents).toMatchObject([
+			{ mode: "async", status: stop ? "cancelled" : "succeeded", delivered: true },
+		]);
+		expect(snapshot?.messages.filter(({ role }) => role === "flowerSubagentResult")).toHaveLength(stop ? 0 : 1);
+		expect(snapshot?.messages.filter(({ role }) => role === "assistant")).toHaveLength(stop ? 3 : 4);
 	});
 
 	it("模型失败时抛出带状态的错误,快照记失败", async () => {

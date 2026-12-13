@@ -144,6 +144,19 @@ export const SUBAGENT_POLICY: SubagentPolicy = {
 	},
 };
 
+/** 自动阶段成功执行这些工具后，主会话已有结论，可以停止剩余的只读调查。 */
+const STAGE_CONCLUSION_TOOLS = new Set([
+	"release_report_analysis",
+	"release_report_result",
+	"release_merge",
+	"release_play_jobs",
+	"release_block",
+	"release_fail",
+	"release_defer",
+	"release_defer_until",
+	"release_wait_until",
+]);
+
 type TerminalEvent = Extract<RuntimeEvent, { type: "terminal" }>;
 
 /** 单轮在途主会话上下文 */
@@ -345,6 +358,16 @@ export function createReleaseRuntime(options: {
 		} else if (event.type === "tool_started") {
 			if (turn.currentSegment.trim()) turn.lastSegment = turn.currentSegment;
 			turn.currentSegment = "";
+		} else if (
+			event.type === "tool_result" &&
+			!event.isError &&
+			turn.enableSubagents &&
+			turn.requestMeta.stage !== "chat" &&
+			turn.requestMeta.stage !== "retro" &&
+			STAGE_CONCLUSION_TOOLS.has(event.toolName)
+		) {
+			// 持久会话跨阶段复用，按本轮阶段判断。异步发出停止请求，避免在事件回调里等待子会话收尾。
+			void client.controlSubagent(event.sessionId, { action: "stop" }).catch(() => {});
 		} else if (event.type === "terminal") {
 			turn.resolveTerminal(event);
 		}

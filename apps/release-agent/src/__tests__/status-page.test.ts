@@ -10,12 +10,14 @@
  * redactMrDescriptions 对真实阶段提示(含同批 MR、描述里自带代码块)去掉描述原文。
  */
 
+import { EventEmitter } from "node:events";
 import { mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { runInNewContext } from "node:vm";
 import type { SessionSnapshot } from "@flower-ai/agent-runtime";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ActivityHub, describeToolCall, summarizeToolResult } from "../activity.js";
@@ -193,6 +195,7 @@ describe("运行状态网页", () => {
 	let store: FileSessionStore;
 	let server: Server;
 	let base: string;
+	let currentRelease: ReleaseOverview;
 	let overviewCalls: number;
 	let archiveCalls: number;
 	/** 网页看到的当前时间,测试里手动推进 */
@@ -278,6 +281,7 @@ describe("运行状态网页", () => {
 			});
 			await store.save({ host: "h", subject: { kind: "service", id: "s" }, sessionId: id }, snapshot());
 		}
+		currentRelease = release(8, "pending_approval");
 		overviewCalls = 0;
 		archiveCalls = 0;
 		hub = new ActivityHub();
@@ -286,7 +290,7 @@ describe("运行状态网页", () => {
 		const page = createStatusPage({
 			overview: async () => {
 				overviewCalls++;
-				return [{ project: "g/sprite", releases: [release(8, "pending_approval")] }];
+				return [{ project: "g/sprite", releases: [currentRelease] }];
 			},
 			queue: () => ({ analysis: 0, release: 1 }),
 			store,
@@ -337,6 +341,103 @@ describe("运行状态网页", () => {
 		clock += 2_000;
 		await fetch(`${base}/api/overview`);
 		expect(overviewCalls).toBe(2);
+	});
+
+	it("面板变化立即刷新状态和概览，运行事件只刷新状态", async () => {
+		currentRelease = { ...release(8, "observing"), active: true, result: "观察中" };
+		expect(await (await fetch(`${base}/api/state`)).json()).toMatchObject({
+			releases: expect.arrayContaining([expect.objectContaining(currentRelease)]),
+		});
+		hub.publishRuntime(
+			{ sessionId, project: "g/sprite", iid: 7, stage: "pre-merge", startedAt: AT.toISOString() },
+			{ sessionId, requestId: "r1", type: "started", sequence: 1, at: clock },
+		);
+		await fetch(`${base}/api/state`);
+		expect(archiveCalls).toBe(2);
+		expect(overviewCalls).toBe(1);
+
+		// 保持时钟不动，两层缓存都在有效期内。
+		currentRelease = release(8, "done");
+		hub.publishPanel({ project: "g/sprite", iid: 8, title: "T8", status: "done", result: currentRelease.result });
+		expect(await (await fetch(`${base}/api/state`)).json()).toMatchObject({
+			releases: expect.arrayContaining([expect.objectContaining(currentRelease)]),
+		});
+		expect(await (await fetch(`${base}/api/overview`)).json()).toMatchObject({
+			projects: [{ project: "g/sprite", releases: [currentRelease] }],
+		});
+		expect(overviewCalls).toBe(2);
+	});
+
+	it("指定 MR 结束后仍展示该单的详情、标签和弹窗，值班台和无效地址按活跃列表回退", async () => {
+		const blocked = {
+			...release(1449, "blocked"),
+			project: "sprite",
+			key: "sprite_1449",
+			active: true,
+			stateSince: clock,
+		};
+		const target = {
+			...release(1605, "observing"),
+			project: "sprite",
+			key: "sprite_1605",
+			active: true,
+			stateSince: clock,
+			jobs: ["deploy-1605"],
+		};
+		const releases = [blocked, target];
+		const location = { hash: "#mr/sprite_1605" };
+		const events = new EventEmitter();
+		const addEventListener = events.on.bind(events);
+		const main = { innerHTML: "" };
+		const tabs = { innerHTML: "", scrollIntoView: vi.fn() };
+		const dialog = { innerHTML: "", addEventListener, showModal: vi.fn() };
+		const nodes = { "#top": {}, "#main": main, "#dialog": dialog, ".focus-tabs": tabs };
+		// 只替代浏览器事件与挂载点，直接运行值班台的筛选、路由和渲染逻辑。
+		const scripts = await Promise.all(
+			["icons", "view", "app"].map(async (name) => (await fetch(`${base}/assets/${name}.js`)).text()),
+		);
+		runInNewContext(scripts.join("\n"), {
+			location,
+			window: { addEventListener, scrollTo: vi.fn() },
+			document: { addEventListener, querySelector: (key: keyof typeof nodes) => nodes[key] },
+			demo: {
+				now: clock,
+				projects: ["sprite"],
+				releases,
+				sessions: [],
+				labels: { observing: "观察中", done: "已上线", blocked: "已拦截" },
+				onUpdate: (refresh: () => void) => events.on("update", refresh),
+			},
+		});
+		expect(main.innerHTML).toContain("<h1>T1605</h1>");
+		target.active = false;
+		target.status = "done";
+		events.emit("update");
+		expect(main.innerHTML).toContain('href="#mr/sprite_1449"');
+		expect(main.innerHTML).not.toContain('href="#mr/sprite_1605"');
+		expect(main.innerHTML).toContain("<h1>T1605</h1>");
+
+		location.hash = "#desk";
+		events.emit("hashchange");
+		expect(main.innerHTML).toContain("<h1>T1449</h1>");
+		location.hash = "#mr/sprite_1605";
+		events.emit("hashchange");
+		expect(main.innerHTML).toContain("<h1>T1605</h1>");
+		events.emit("click", { target: { closest: () => ({ dataset: { tab: "jobs" }, closest: vi.fn() }) } });
+		expect(tabs.innerHTML).toContain("deploy-1605");
+		events.emit("click", { target: { closest: () => ({ dataset: { modal: "release" } }) } });
+		expect(dialog.innerHTML).toContain("<h3>T1605</h3>");
+
+		location.hash = "#mr/missing";
+		events.emit("hashchange");
+		expect(main.innerHTML).toContain("<h1>T1449</h1>");
+		releases.shift();
+		location.hash = "#mr/sprite_1605";
+		events.emit("hashchange");
+		expect(main.innerHTML).toContain("<h1>T1605</h1>");
+		location.hash = "#desk";
+		events.emit("hashchange");
+		expect(main.innerHTML).toContain("当前没有待处理的上线");
 	});
 
 	it("静态资源按类型白名单下发,带 ETag,未变化时回 304;不在白名单或不存在的路径 404,不会读到 ui 目录外", async () => {

@@ -222,6 +222,8 @@ function finalText(messages: readonly AgentMessage[]): string {
 }
 
 function recordStatus(status: TerminalStatus, live: LiveChild): SubagentStatus {
+	// 成功落盘到终态通知之间也可能触发定时器，已完成的结论应以子会话为准。
+	if (status === "succeeded") return "succeeded";
 	if (live.timedOut) return "timed_out";
 	if (status === "denied") return "failed";
 	return status;
@@ -851,6 +853,8 @@ export class SubagentCoordinator {
 				const record = snapshot.subagents?.find((entry) => entry.link.childId === live.link.childId);
 				if (!record) return;
 				record.status = status;
+				// 显式停止的回执无需再唤起父会话，真实超时仍按原流程回送。
+				if (live.stopped && !live.timedOut && status === "cancelled") record.delivered = true;
 				record.endedAt = Date.now();
 				if (result) record.result = truncate(result, live.limits.maxResultChars, "\n…（已截断）");
 				else delete record.result;
