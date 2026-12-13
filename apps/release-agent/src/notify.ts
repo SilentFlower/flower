@@ -104,6 +104,8 @@ export interface MessageContext {
 	authorName: string;
 	/** 对应 MR 在值班台上的直达链接;未配置 statusUrl 时缺省 */
 	statusUrl?: string | undefined;
+	/** 当前该谁处理或无需处理的说明;给出时紧跟在 MR 信息下方突出展示 */
+	owner?: string | undefined;
 }
 
 /**
@@ -153,10 +155,12 @@ export function buildMessage(
 	const links = context.statusUrl
 		? `[打开 MR](${context.webUrl}) · [查看值班台](${context.statusUrl})`
 		: `[打开 MR](${context.webUrl})`;
+	const ownerLabel = kind === "done" || kind === "spec" ? "处理说明" : "待处理";
 	const lines = [
 		`### ${heading[kind]}`,
 		`**${context.project}!${context.iid}** ${context.title}`,
 		`提单人:${context.authorName}`,
+		...(context.owner ? [`**${ownerLabel}**:${context.owner}`] : []),
 		...detail.map((line) => `- ${line}`),
 		links,
 	];
@@ -179,6 +183,7 @@ export function buildMessage(
  * @param mrs 批内 MR,按合并顺序
  * @param detail 附加内容(job、诊断、发布后动作等,每项一行)
  * @param at 要 @ 的钉钉 userId
+ * @param owner 当前该谁处理或无需处理的说明
  * @returns 群消息
  */
 export function buildBatchMessage(
@@ -187,12 +192,15 @@ export function buildBatchMessage(
 	mrs: MessageContext[],
 	detail: string[],
 	at: string[],
+	owner?: string,
 ): RobotMessage {
 	const heading = { done: "✅ 已上线", failed: "❌ 上线失败", deferred: "⏸️ 上线已推迟" }[kind];
 	const mention = at.map((id) => `@${id}`).join(" ");
+	const ownerLabel = kind === "done" ? "处理说明" : "待处理";
 	const lines = [
 		`### ${heading}(同批 ${mrs.length} 个 MR)`,
 		`**${project}**`,
+		...(owner ? [`**${ownerLabel}**:${owner}`] : []),
 		...mrs.map(
 			(mr) =>
 				`- [!${mr.iid} ${mr.title}](${mr.webUrl})${mr.statusUrl ? ` · [值班台](${mr.statusUrl})` : ""} · 提单人:${mr.authorName}`,

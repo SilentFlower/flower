@@ -1162,19 +1162,62 @@ describe("编排", () => {
 				robotCode: "robot",
 				atUserIds: { "ding-author": "作者" },
 				cardParamMap: {
-					type: "待确认",
+					lastMessage: "请 作者 确认上线 !1",
+					type: "待 作者 确认",
 					amount: "deploy-submit-a",
 					mrUrl: "https://gitlab.example.com/g/sprite/-/merge_requests/1",
 					status: "",
 				},
 			});
 			// 提示写明谁来点;说明以摘要开头,不再贴 MR 网址(整张卡片点击打开 MR)
-			expect(deliveries[0]?.cardParamMap.hint).toContain("请 作者 点「同意」确认上线");
+			expect(deliveries[0]?.cardParamMap.hint).toContain("请提单人 作者 点「同意」确认上线");
 			expect(deliveries[0]?.cardParamMap.reason?.split("\n")[0]).toBe("只改了 a");
 			expect(deliveries[0]?.cardParamMap.reason).not.toContain("http");
 			expect(deliveries[0]?.cardParamMap.createTime).toMatch(/^提单人 作者 · \d{2}-\d{2} \d{2}:\d{2}$/);
 			expect(state(1)?.card).toEqual({ outTrackId: deliveries[0]?.outTrackId, kind: "confirm" });
 			expect(sent).toEqual([]);
+		});
+
+		it("首次分析期间收到二次 MR 事件或定时对账,只跑一次分析且只发一张待确认卡片", async () => {
+			let started!: () => void;
+			let release!: () => void;
+			const firstStarted = new Promise<void>((resolve) => {
+				started = resolve;
+			});
+			const allowFinish = new Promise<void>((resolve) => {
+				release = resolve;
+			});
+			let analyzeCalls = 0;
+			const orch = orchestrator(fakeSandbox(), undefined, {
+				cards,
+				runStage: async (run) => {
+					if (run.session.stage === "analyze") {
+						analyzeCalls++;
+						if (analyzeCalls === 1) {
+							started();
+							await allowFinish;
+						}
+						const report = run.tools.find((t) => t.name === "release_report_analysis");
+						await report?.execute("c-analyze", {
+							summary: "只改了 a",
+							jobs: [{ name: "deploy-submit-a", recommended: true, reason: "改动在 a" }],
+							checks: [],
+							risks: [],
+							postActions: ["验证"],
+						});
+					}
+				},
+			});
+			const first = orch.onMergeRequestEvent(mrPayload(1, AUTHOR, { action: "open" }), "evt-open-dup");
+			await firstStarted;
+			// 首次分析尚未写回面板时,模拟 GitLab 二次事件与定时对账重入
+			await orch.onMergeRequestEvent(mrPayload(1, AUTHOR, { action: "update" }), "evt-update-dup");
+			await orch.reconcile();
+			release();
+			await first;
+			await orch.idle();
+			expect(analyzeCalls).toBe(1);
+			expect(deliveries).toHaveLength(1);
 		});
 
 		it("提单人点同意:面板变待审批,待确认卡片显示已确认,审批人收到待审批卡片", async () => {
@@ -1187,6 +1230,11 @@ describe("编排", () => {
 				params: { status: "agree", type: "已确认", hint: "等待审批人批准" },
 			});
 			expect(deliveries[1]?.atUserIds).toEqual({ "ding-approver": "审批人" });
+			expect(deliveries[1]?.cardParamMap).toMatchObject({
+				lastMessage: "请 审批人 审批上线 !1",
+				type: "待 审批人 审批",
+			});
+			expect(deliveries[1]?.cardParamMap.hint).toContain("请审批人 审批人 点「同意」批准上线");
 			expect(state(1)?.card).toEqual({ outTrackId: deliveries[1]?.outTrackId, kind: "approval" });
 		});
 
@@ -1218,6 +1266,44 @@ describe("编排", () => {
 			await openAndAnalyze(orch);
 			gitlab.mr(1).sha = "sha2";
 			await orch.onMergeRequestEvent(mrPayload(1, AUTHOR, { oldrev: "sha1" }), "evt-push");
+			await orch.idle();
+			expect(updates[0]?.outTrackId).toBe(deliveries[0]?.outTrackId);
+			expect(updates[0]?.params).toMatchObject({ status: "reject", type: "已作废" });
+			expect(deliveries).toHaveLength(2);
+			expect(state(1)?.card?.outTrackId).toBe(deliveries[1]?.outTrackId);
+		});
+
+		it("同提交显式重查后,旧的待确认卡片也先标为作废再发新卡片", async () => {
+			const orch = orchestrator(fakeSandbox(), undefined, {
+				cards,
+				runStage: async (run) => {
+					if (run.session.stage === "analyze") {
+						const report = run.tools.find((t) => t.name === "release_report_analysis");
+						await report?.execute("c-analyze", {
+							summary: "只改了 a",
+							jobs: [{ name: "deploy-submit-a", recommended: true, reason: "改动在 a" }],
+							checks: [],
+							risks: [],
+							postActions: ["验证"],
+						});
+					} else if (run.session.stage === "chat") {
+						const recheck = run.tools.find((t) => t.name === "release_recheck");
+						await recheck?.execute("c-recheck", { reason: "补充描述后复查" });
+					}
+				},
+			});
+			await openAndAnalyze(orch);
+			expect(deliveries).toHaveLength(1);
+			await orch.onNoteEvent(
+				{
+					object_kind: "note",
+					user: { id: AUTHOR, name: "作者" },
+					project: { path_with_namespace: "g/sprite" },
+					merge_request: { iid: 1, target_branch: "prod" },
+					object_attributes: { id: 9001, noteable_type: "MergeRequest", note: "/ra 请重新分析", system: false },
+				},
+				"note-recheck-same-sha",
+			);
 			await orch.idle();
 			expect(updates[0]?.outTrackId).toBe(deliveries[0]?.outTrackId);
 			expect(updates[0]?.params).toMatchObject({ status: "reject", type: "已作废" });

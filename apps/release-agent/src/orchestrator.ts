@@ -296,6 +296,8 @@ export class Orchestrator {
 	private readonly archived = new Map<string, string>();
 	private readonly seenEvents: string[] = [];
 	private readonly pendingAnalysis = new Set<string>();
+	/** 显式要求同提交重跑分析(含作者/审批人重查)、还没执行分析的 MR */
+	private readonly forceAnalysis = new Set<string>();
 	/** 审批人要求重新检查、还没执行分析的 MR */
 	private readonly recheckRequested = new Set<string>();
 	/** 已排队、尚未开始的上线任务,键为仓库路径 */
@@ -644,7 +646,7 @@ export class Orchestrator {
 		if (decision.kind === "analyze") {
 			if (decision.result)
 				await this.persist(project, mr, { ...state, sequence: state.sequence + 1, result: decision.result });
-			this.enqueueAnalysis(project, mr.iid, decision.recheck === true);
+			this.enqueueAnalysis(project, mr.iid, decision.recheck ? { force: true, recheck: true } : {});
 			return;
 		}
 		await this.persist(project, mr, decision.state, decision.notify);
@@ -659,11 +661,16 @@ export class Orchestrator {
 	/**
 	 * 排一次分析(按仓库分线,不同仓库互不阻塞)
 	 *
-	 * @param recheck 审批人要求重新检查:即使已有一次未执行的分析在排队,也要带上这个标记
+	 * @param options force: 显式重查(同提交也要重跑); recheck: 审批人重查(允许覆盖同提交已驳回状态)
 	 */
-	private enqueueAnalysis(project: ProjectConfig, iid: number, recheck = false): void {
+	private enqueueAnalysis(
+		project: ProjectConfig,
+		iid: number,
+		options: { force?: boolean; recheck?: boolean } = {},
+	): void {
 		const key = this.keyOf(project.path, iid);
-		if (recheck) this.recheckRequested.add(key);
+		if (options.recheck) this.recheckRequested.add(key);
+		if (options.force || options.recheck) this.forceAnalysis.add(key);
 		if (this.pendingAnalysis.has(key)) return;
 		this.pendingAnalysis.add(key);
 		void this.analysisLaneOf(project.path).push(async () => {
@@ -673,11 +680,16 @@ export class Orchestrator {
 	}
 
 	private async analyze(project: ProjectConfig, iid: number): Promise<void> {
-		const recheck = this.recheckRequested.delete(this.keyOf(project.path, iid));
+		const key = this.keyOf(project.path, iid);
+		const recheck = this.recheckRequested.delete(key);
+		const force = this.forceAnalysis.delete(key) || recheck;
 		const mr = await this.deps.gitlab.getMergeRequest(project.path, iid);
 		if (mr.state !== "opened" || mr.targetBranch !== project.targetBranch) return;
 		// 草稿还没准备好上线,不写面板;转为正式 MR 后由定时对账补做分析
 		if (mr.draft) return;
+		const existing = this.latestState(project.path, mr);
+		// 同一提交已分析过且不是显式重查时直接跳过,避免首次分析期间二次事件或定时对账重复跑分析并重发卡片
+		if (!force && existing && existing.analyzedSha === mr.sha) return;
 		const ref = this.repoRef(project);
 		await prepareRepo(this.deps.sandbox, ref, iid);
 
@@ -692,8 +704,7 @@ export class Orchestrator {
 
 		const allJobs = await this.availableJobs(project);
 		const paths = await this.changedPaths(ref, iid);
-		const existing = this.latestState(project.path, mr);
-		const hadSession = Boolean(existing?.sessionId ?? this.mrSessions.get(this.keyOf(project.path, iid)));
+		const hadSession = Boolean(existing?.sessionId ?? this.mrSessions.get(key));
 		const targetSessionId = this.sessionIdFor(project.path, iid, existing);
 		let report: AnalysisReport | undefined;
 		const stageResult = await this.runAgentStage(
@@ -1761,6 +1772,7 @@ export class Orchestrator {
 						webUrl: mr.webUrl,
 						authorName: mr.authorName,
 						statusUrl: mrStatusUrl(config.statusUrl, project.path, mr.iid),
+						owner: `审批人 ${this.approverNames(config)}（已自动删旧 Pod，请关注部署进度）`,
 					},
 					[`${entry.namespace}/${entry.deployment}:${text}`, "继续等部署校验;新 Pod Running 前不会再删第二个"],
 					approvers,
@@ -2137,8 +2149,8 @@ export class Orchestrator {
 	 */
 	private async syncCard(project: ProjectConfig, mr: MergeRequest, next: PanelState): Promise<PanelState> {
 		const previous = this.latestState(project.path, mr);
-		// 重新分析会生成不带卡片的新状态,这时要关掉上一版状态里的卡片
-		const open = next.card ?? (previous?.card && previous.analyzedSha !== next.analyzedSha ? previous.card : undefined);
+		// 重新分析或重查会生成不带卡片的新状态,无论 SHA 是否变化都先关掉上一版卡片,避免群里并排留着多张可点卡片
+		const open = next.card ?? previous?.card;
 		if (!open || (next.card && next.status === CARD_STAGE[open.kind])) return next;
 		const outcome = cardOutcome(open.kind, next.status);
 		await this.deps.cards
@@ -2147,6 +2159,16 @@ export class Orchestrator {
 				console.warn("[release-agent] 钉钉卡片状态同步失败:", error instanceof Error ? error.message : error),
 			);
 		return { ...next, card: undefined };
+	}
+
+	/** 返回已配置审批人的中文姓名串联串;未配成员表时退回"审批人" */
+	private approverNames(config: ReleaseConfig): string {
+		return (
+			config.approvers
+				.map((id) => config.members[String(id)]?.name)
+				.filter((name): name is string => Boolean(name))
+				.join("、") || "审批人"
+		);
 	}
 
 	/**
@@ -2162,6 +2184,7 @@ export class Orchestrator {
 		app: NonNullable<ReleaseConfig["dingtalkApp"]>,
 	): Promise<string> {
 		const config = this.deps.config();
+		const approvers = this.approverNames(config);
 		const atUserIds: Record<string, string> = {};
 		for (const id of kind === "confirm" ? [mr.authorId] : config.approvers) {
 			const member = config.members[String(id)];
@@ -2175,13 +2198,13 @@ export class Orchestrator {
 			robotCode: app.robotCode,
 			atUserIds,
 			cardParamMap: {
-				lastMessage: `${kind === "confirm" ? "上线待确认" : "上线待审批"} !${mr.iid}`,
+				lastMessage: kind === "confirm" ? `请 ${mr.authorName} 确认上线 !${mr.iid}` : `请 ${approvers} 审批上线 !${mr.iid}`,
 				title: `${project.path.split("/").at(-1)}!${mr.iid} ${mr.title}`,
-				type: kind === "confirm" ? "待确认" : "待审批",
+				type: kind === "confirm" ? `待 ${mr.authorName} 确认` : `待 ${approvers} 审批`,
 				hint:
 					kind === "confirm"
-						? `请 ${mr.authorName} 点「同意」确认上线;审批人点「同意」直接批准。调整 job 请到 MR 面板`
-						: "点「同意」批准上线,点「拒绝」驳回(理由写在 MR 评论里)",
+						? `请提单人 ${mr.authorName} 点「同意」确认上线（审批人 ${approvers} 点「同意」可直接批准）；调整 job 请到 MR 面板`
+						: `请审批人 ${approvers} 点「同意」批准上线，点「拒绝」驳回（理由写在 MR 评论里）`,
 				amount: state.jobs.selected.join(" → ") || "未选择 job",
 				reason: cardReason(state, kind),
 				createTime: `提单人 ${mr.authorName} · ${shortTime(this.now().toISOString())}`,
@@ -2278,7 +2301,20 @@ export class Orchestrator {
 		const config = this.deps.config();
 		const dingtalk = (id: number) => config.members[String(id)]?.dingtalkUserId;
 		const approvers = config.approvers.map(dingtalk).filter((id): id is string => !!id);
+		const approverNames = this.approverNames(config);
 		const author = dingtalk(mr.authorId);
+		const owner = {
+			confirm: `提单人 ${mr.authorName}（请确认上线）`,
+			approval: `审批人 ${approverNames}（请审批或驳回）`,
+			blocked: `提单人 ${mr.authorName}（请修复后推新提交，或由审批人重新检查）`,
+			deferred: `提单人 ${mr.authorName}（请处理推迟原因，或等待到点重试）`,
+			rejected: `提单人 ${mr.authorName}（已被驳回，如需上线请修改后推新提交）`,
+			failed: `审批人 ${approverNames}（上线失败，请查看诊断并人工介入）`,
+			done:
+				state.analysis.postActions.length > 0
+					? `已上线，无需审批；请提单人 ${mr.authorName} 按下方发布后动作核验`
+					: "已上线，无需处理（仅知会）",
+		}[kind];
 		const context = {
 			project: project.path,
 			iid: mr.iid,
@@ -2286,6 +2322,7 @@ export class Orchestrator {
 			webUrl: mr.webUrl,
 			authorName: mr.authorName,
 			statusUrl: mrStatusUrl(config.statusUrl, project.path, mr.iid),
+			owner,
 		};
 		const lines = [`job:${state.jobs.selected.join("、") || "未选择"}`, ...detail];
 		switch (kind) {
@@ -2326,6 +2363,8 @@ export class Orchestrator {
 		const config = this.deps.config();
 		const dingtalk = (id: number) => config.members[String(id)]?.dingtalkUserId;
 		const approvers = config.approvers.map(dingtalk).filter((id): id is string => !!id);
+		const approverNames = this.approverNames(config);
+		const authorNames = [...new Set(members.map(({ mr }) => mr.authorName))].join("、");
 		const contexts = members.map(({ mr }) => ({
 			project: project.path,
 			iid: mr.iid,
@@ -2335,9 +2374,27 @@ export class Orchestrator {
 			statusUrl: mrStatusUrl(config.statusUrl, project.path, mr.iid),
 		}));
 		const lines = [`job:${batchJobs((members.at(-1) as BatchMember).state).join("、")}`, ...detail];
-		if (kind === "failed") return buildBatchMessage("failed", project.path, contexts, lines, approvers);
+		if (kind === "failed") {
+			return buildBatchMessage(
+				"failed",
+				project.path,
+				contexts,
+				lines,
+				approvers,
+				`审批人 ${approverNames}（整批上线失败，请查看诊断并人工介入）`,
+			);
+		}
 		const authors = members.map(({ mr }) => dingtalk(mr.authorId)).filter((id): id is string => !!id);
-		if (kind === "deferred") return buildBatchMessage("deferred", project.path, contexts, lines, [...new Set(authors)]);
+		if (kind === "deferred") {
+			return buildBatchMessage(
+				"deferred",
+				project.path,
+				contexts,
+				lines,
+				[...new Set(authors)],
+				`提单人 ${authorNames}（请处理推迟原因，或等待到点重试）`,
+			);
+		}
 		const actions = members.flatMap(({ mr, state }) =>
 			state.analysis.postActions.map((action) => `!${mr.iid} 发布后动作:${action}`),
 		);
@@ -2347,6 +2404,7 @@ export class Orchestrator {
 			contexts,
 			[...lines, ...actions],
 			[...new Set([...authors, ...approvers])],
+			actions.length > 0 ? `已上线，无需审批；请提单人 ${authorNames} 按下方发布后动作核验` : "已上线，无需处理（仅知会）",
 		);
 	}
 
@@ -2627,7 +2685,7 @@ export class Orchestrator {
 							`当前提交处于${latest.status === "blocked" ? "已拦截" : "已驳回"}状态,只有推新提交或由审批人操作才能重新检查或解除`,
 						);
 					}
-					this.enqueueAnalysis(project, freshMr.iid, actorRole === "approver");
+					this.enqueueAnalysis(project, freshMr.iid, { force: true, recheck: actorRole === "approver" });
 					return `已安排重新分析(${reason})`;
 				};
 			}
@@ -2663,6 +2721,7 @@ export class Orchestrator {
 									webUrl: freshMr.webUrl,
 									authorName: freshMr.authorName,
 									statusUrl: mrStatusUrl(config.statusUrl, project.path, freshMr.iid),
+									owner: `审批人 ${this.approverNames(config)}（上线经验已自动更新，请知悉）`,
 								},
 								[`${specInput.path}:${specInput.reason}`, `提交 ${commit.slice(0, 8)}`],
 								approvers,
@@ -2971,6 +3030,7 @@ export class Orchestrator {
 								webUrl: mr.webUrl,
 								authorName: mr.authorName,
 								statusUrl: mrStatusUrl(config.statusUrl, context.project.path, mr.iid),
+								owner: `审批人 ${this.approverNames(config)}（上线经验已自动更新，请知悉）`,
 							},
 							[`${input.path}:${input.reason}`, `提交 ${commit.slice(0, 8)}`],
 							approvers,

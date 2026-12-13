@@ -133,13 +133,30 @@ describe("钉钉机器人", () => {
 				webUrl: "https://gitlab.example.com/mr/1605",
 				authorName: "作者",
 				statusUrl: url,
+				owner: "已上线，无需处理（仅知会）",
 			},
 			["job:deploy-submit-admin"],
 			[],
 		);
+		expect(single.text).toContain("**处理说明**:已上线，无需处理（仅知会）");
 		expect(single.text).toContain(
 			"[打开 MR](https://gitlab.example.com/mr/1605) · [查看值班台](https://ra.example.com/#mr/xhgj-ai-sprite_1605)",
 		);
+
+		const blocked = buildMessage(
+			"blocked",
+			{
+				project: "g/sprite",
+				iid: 1,
+				title: "T",
+				webUrl: "https://gitlab.example.com/mr/1",
+				authorName: "作者",
+				owner: "提单人 作者（请修复后推新提交）",
+			},
+			[],
+			["ding-author"],
+		);
+		expect(blocked.text).toContain("**待处理**:提单人 作者（请修复后推新提交）");
 
 		const plain = buildMessage(
 			"done",
@@ -172,7 +189,9 @@ describe("钉钉机器人", () => {
 			],
 			["job:deploy-submit-admin"],
 			[],
+			"已上线，无需审批；请提单人 甲、乙 按下方发布后动作核验",
 		);
+		expect(batch.text).toContain("**处理说明**:已上线，无需审批；请提单人 甲、乙 按下方发布后动作核验");
 		expect(batch.text).toContain(
 			"- [!1605 T1](https://gitlab.example.com/mr/1605) · [值班台](https://ra.example.com/#mr/xhgj-ai-sprite_1605) · 提单人:甲",
 		);
