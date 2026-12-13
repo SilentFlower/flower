@@ -99,9 +99,13 @@ test("「/」查询只在输入框开头识别，光标仍在第一个词里", (
 	assert.equal(at("/usr/bin"), undefined);
 });
 
-test("补全列表刚打开时连续输入，合并后的查询仍标记为打开后的第一次", async () => {
-	// 最小的 DOM 替身：补全器只用到这些属性与方法。
-	const node = () => ({
+/**
+ * 补全器的最小 DOM 替身与输入模拟：补全器只用到这些属性与方法。
+ * @returns {object} agentUI、输入框与列表替身，以及输入、按键、读取候选与高亮项的工具
+ */
+function pickerHarness() {
+	const node = (text) => ({
+		text,
 		children: [],
 		attributes: {},
 		hidden: true,
@@ -121,7 +125,7 @@ test("补全列表刚打开时连续输入，合并后的查询仍标记为打�
 		addEventListener() {},
 	});
 	const window = {
-		flowerUI: { element: () => node(), icon() {}, button() {}, mark() {}, softScroll() {} },
+		flowerUI: { element: (_tag, _className, text) => node(text), icon() {}, button() {}, mark() {}, softScroll() {} },
 	};
 	runInNewContext(readFileSync(new URL("../workbench/ui/agent.js", import.meta.url), "utf8"), {
 		window,
@@ -139,8 +143,61 @@ test("补全列表刚打开时连续输入，合并后的查询仍标记为打�
 		},
 	};
 	const list = node();
+	const optionNames = (children) =>
+		children.filter((child) => child.attributes.role === "option").map((option) => option.children[0].text);
+	// 每次渲染列表时的候选名称，用来断言某一项（如占位行）从未出现。
+	const rendered = [];
+	const replace = list.replaceChildren;
+	list.replaceChildren = function (...items) {
+		replace.apply(this, items);
+		rendered.push(optionNames(items));
+	};
+	return {
+		agentUI: window.agentUI,
+		input,
+		list,
+		rendered,
+		type(value) {
+			input.value = value;
+			input.selectionStart = input.selectionEnd = value.length;
+			listeners.input();
+		},
+		press(key) {
+			listeners.keydown({ key, keyCode: 0, preventDefault() {}, stopImmediatePropagation() {} });
+		},
+		// 候选名称，不含分组标题；列表收起时为空。
+		names: () => (list.hidden ? [] : optionNames(list.children)),
+		highlighted: () =>
+			list.children.find((option) => option.id === input.attributes["aria-activedescendant"])?.children[0].text,
+	};
+}
+
+const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+// 「/」菜单首屏：120 ms 合并输入，没有缓存时再等读取最多 150 ms。
+const settle = 350;
+
+/** 可以从外部决定结果的读取，记录调用次数。 */
+function deferredLoads() {
+	const pending = [];
+	return {
+		pending,
+		load: () =>
+			new Promise((resolve, reject) => {
+				pending.push({ resolve, reject });
+			}),
+	};
+}
+
+// /compact 停用，与首页草稿一致：方向键可以停在停用项上，补入技能时高亮也要保持在它上面。
+const slashCommands = [
+	{ name: "new", label: "新会话", blocked: () => "" },
+	{ name: "compact", label: "压缩上下文", blocked: () => "发送第一条消息后可用" },
+];
+const qaSkill = { id: "qa-report", name: "qa-report", description: "整理测试日报" };
+
+test("补全列表刚打开时连续输入，合并后的查询仍标记为打开后的第一次", async () => {
+	const { agentUI, input, list, type } = pickerHarness();
 	const calls = [];
-	const { agentUI } = window;
 	agentUI.completionPicker(input, list, [
 		{
 			detect: agentUI.slashQuery,
@@ -153,12 +210,6 @@ test("补全列表刚打开时连续输入，合并后的查询仍标记为打�
 			pick() {},
 		},
 	]);
-	const type = (value) => {
-		input.value = value;
-		input.selectionStart = input.selectionEnd = value.length;
-		listeners.input();
-	};
-	const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 	type("/");
 	await pause(40);
 	type("/q");
@@ -173,4 +224,135 @@ test("补全列表刚打开时连续输入，合并后的查询仍标记为打�
 	type("/");
 	await pause(200);
 	assert.deepEqual(calls.at(-1), ["", true]);
+});
+
+test("「/」先列出命令，技能读完后补入仍开着的菜单，高亮保持在原命令上（含停用命令）", async () => {
+	const { agentUI, input, list, type, press, names, highlighted } = pickerHarness();
+	const skills = deferredLoads();
+	let picker;
+	const source = agentUI.slashSource({
+		commands: slashCommands,
+		workspace: () => "甲",
+		loadSkills: skills.load,
+		onSkills: () => picker.update(),
+		pick() {},
+	});
+	picker = agentUI.completionPicker(input, list, [source]);
+	type("/");
+	await pause(settle);
+	assert.deepEqual(names(), ["/new", "/compact", "正在读取技能…"]);
+	assert.equal(highlighted(), "/new");
+	press("ArrowDown");
+	assert.equal(highlighted(), "/compact");
+	skills.pending[0].resolve([qaSkill]);
+	await pause(settle);
+	assert.deepEqual(names(), ["/new", "/compact", "/qa-report"]);
+	assert.equal(highlighted(), "/compact");
+	assert.equal(skills.pending.length, 1);
+});
+
+test("「/」读取中关闭后读完不重新打开；再次打开先用缓存并后台重读，失败保留旧列表", async () => {
+	const { agentUI, input, list, type, press, names } = pickerHarness();
+	const skills = deferredLoads();
+	let picker;
+	const source = agentUI.slashSource({
+		commands: slashCommands,
+		workspace: () => "甲",
+		loadSkills: skills.load,
+		onSkills: () => picker.update(),
+		pick() {},
+	});
+	picker = agentUI.completionPicker(input, list, [source]);
+	type("/");
+	await pause(settle);
+	press("Escape");
+	assert.equal(list.hidden, true);
+	skills.pending[0].resolve([qaSkill]);
+	await pause(settle);
+	assert.equal(list.hidden, true);
+	assert.equal(input.value, "/");
+	// 再次打开：缓存立即显示，同时发起第二次读取；读取失败时仍是旧列表。
+	type("/");
+	await pause(settle);
+	assert.deepEqual(names(), ["/new", "/compact", "/qa-report"]);
+	assert.equal(skills.pending.length, 2);
+	skills.pending[1].reject(new Error("工作区已切换"));
+	await pause(settle);
+	assert.deepEqual(names(), ["/new", "/compact", "/qa-report"]);
+});
+
+test("「/」只匹配技能时读取中显示占位、读完无匹配即收起；同一工作区不重复读取，清空后重读，没有工作区时不读", async () => {
+	const { agentUI, input, list, type, names } = pickerHarness();
+	const skills = deferredLoads();
+	let space = "甲";
+	let picker;
+	const source = agentUI.slashSource({
+		commands: slashCommands,
+		workspace: () => space,
+		loadSkills: skills.load,
+		onSkills: () => picker.update(),
+		pick() {},
+	});
+	picker = agentUI.completionPicker(input, list, [source]);
+	type("/zz");
+	await pause(settle);
+	assert.deepEqual(names(), ["正在读取技能…"]);
+	type("/zzz");
+	await pause(settle);
+	assert.equal(skills.pending.length, 1);
+	skills.pending[0].resolve([qaSkill]);
+	await pause(settle);
+	assert.equal(list.hidden, true);
+	// 清空缓存后重新读取，命令照常列出。
+	source.clear();
+	type("请看");
+	type("/");
+	await pause(settle);
+	assert.deepEqual(names(), ["/new", "/compact", "正在读取技能…"]);
+	assert.equal(skills.pending.length, 2);
+	// 没有工作区：只有命令，不读取技能。
+	space = undefined;
+	type("请看");
+	type("/");
+	await pause(settle);
+	assert.deepEqual(names(), ["/new", "/compact"]);
+	assert.equal(skills.pending.length, 2);
+});
+
+test("「/」打开时读取在等待窗口内完成：首屏直接带技能，不出现占位行", async () => {
+	const { agentUI, input, list, type, names, rendered } = pickerHarness();
+	let picker;
+	const source = agentUI.slashSource({
+		commands: slashCommands,
+		workspace: () => "甲",
+		loadSkills: () => pause(40).then(() => [qaSkill]),
+		onSkills: () => picker.update(),
+		pick() {},
+	});
+	picker = agentUI.completionPicker(input, list, [source]);
+	type("/");
+	await pause(settle);
+	assert.deepEqual(names(), ["/new", "/compact", "/qa-report"]);
+	assert(!rendered.some((shown) => shown.includes("正在读取技能…")), "本地读取很快时不应闪出占位行");
+});
+
+test("「/」技能读完后立即补入，不再等输入合并", async () => {
+	const { agentUI, input, list, type, names } = pickerHarness();
+	const skills = deferredLoads();
+	let picker;
+	const source = agentUI.slashSource({
+		commands: slashCommands,
+		workspace: () => "甲",
+		loadSkills: skills.load,
+		onSkills: () => picker.update(),
+		pick() {},
+	});
+	picker = agentUI.completionPicker(input, list, [source]);
+	type("/");
+	await pause(settle);
+	assert.deepEqual(names(), ["/new", "/compact", "正在读取技能…"]);
+	skills.pending[0].resolve([qaSkill]);
+	// 输入合并是 120 ms；数据到达后的重查不经过它。
+	await pause(40);
+	assert.deepEqual(names(), ["/new", "/compact", "/qa-report"]);
 });

@@ -2082,9 +2082,14 @@ slashQuery(value, caret) / mentionSource(actions)
   - 导入时 Main 重新扫描，只接受 `sourceKey` 匹配的行；已同步（`origin.path` 相同）的覆盖，其余装为个人技能并记 `origin`。
 - 「/」菜单：
   - `slashQuery` 只在值以「/」开头、光标前没有空白或第二个「/」时命中。
-  - 命令 `new`、`compact`、`model`、`permission`、`side`、`rename` 按英文前缀或中文名包含匹配；技能按 `id`、名称、说明包含匹配；都不匹配时不弹出。
+  - 命令 `new`、`compact`、`model`、`permission`、`plan`、`side`、`rename` 按英文前缀或中文名包含匹配；技能按 `id`、名称、说明包含匹配；都不匹配时不弹出。
   - 停用命令 `aria-disabled="true"` 并在说明行写原因。
-  - `completionPicker` 的 `fresh` 是「列表打开后的第一次实际查询」，连续按键合并查询时保留到执行的那次。技能列表按会话保存读取中的 Promise。
+  - `completionPicker` 的 `fresh` 是「列表打开后的第一次实际查询」，连续按键合并查询时保留到执行的那次。
+  - 来源是 `agentUI.slashSource({ commands, workspace, loadSkills, onSkills, pick })`（`ui/agent.js`）：命令不等技能读取，立即返回。WSL 工作区读一次技能要 1～3 秒，0.1.12 曾因先等技能而在 1.5 秒内不弹菜单。
+  - 技能按 `workspaceId`（`currentOwner()` 的草稿或会话）缓存 `{ list, loading }`：`fresh` 或没有条目时后台读取，同一工作区不并发；成功替换 `list`，失败保留旧 `list`。`fresh` 且没有 `list` 时先 `Promise.race` 等读取最多 `skillGrace`（150 ms）：本地工作区几十毫秒读完，首屏直接带技能、不闪占位项（不等时本地首次比 0.1.12 晚约 120 ms）。仍在读取且没有缓存、或缓存中没有任何匹配时，末尾追加停用的占位项「正在读取技能…」（分组「技能」）。
+  - 读取结束调用 `completionPicker` 返回的 `update()`：列表开着就立即按当前输入重新查询（`refresh(keep, 0)`，不经 120 ms 输入合并），并按 `describe(item).name` 找回原高亮项（含停用项，方向键可以停在停用项上）；列表已关闭不重新打开。
+  - `#workbench` 的 `managementchange`（进出任一管理页）调用 `slashSource.clear()`，技能页改动后不显示旧列表。
+  - Windows 验收：`verify-slash-instant-windows.mjs` 用 WSL 工作区断言首次「/」500 ms 内列出命令与占位项；`verify-skills-plus-windows.mjs` 的 `slash()` 等占位项消失后再核对候选。
 
 ### 4. Validation & Error Matrix
 

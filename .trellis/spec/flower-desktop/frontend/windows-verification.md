@@ -40,6 +40,7 @@ cmd.exe /c "python D:\…\flower-ui-private-desktop.py D:\…\run.log cmd /c D:\
 - Playwright 的 `app.evaluate(fn, arg)` 在主进程里以 `fn(electron, arg)` 调用：第一个参数是 Electron 模块，传入的值在第二个参数。写成 `app.evaluate((count) => …, value)` 时 `count` 拿到的是模块，读不到值也不报错（`verify-multi-root-windows.mjs` 曾因此一直等不到右键菜单记录）；不用 Electron 时写 `(_electron, value) => …`。`page.evaluate(fn, arg)` 没有这个前置参数。
 - 收尾顺序：`catch` 中先 `console.error` 失败原因并设 `process.exitCode`；`finally` 中关闭应用时先把关窗确认答案设为「仍然关闭」，`app.close()` 加超时，超时后 `app.process().kill()`；看门狗在收尾完成后才清除。
 - `timeout` 命令在 WSL 侧只能结束 `cmd.exe` 互操作进程，Windows 上的 node 与 Electron 会继续运行；清理时按命令行确认属于本次证据目录后，只按根进程 PID `taskkill /T /F`，不要按进程名或时间范围批量结束（用户自己的 Flower Desktop 也在运行）。
+- 改动涉及读取或扫描工作区文件的界面（技能与「/」菜单、全文搜索、@ 补全、文件树）时，另在 WSL 工作区验收，并且只在本地目录上测过不算覆盖。Windows 侧经 `\\wsl.localhost\…` 每次文件访问约 1 ms：遍历 2691 项约 3.1 秒、读 24 个技能约 1 秒（同样操作经 `wsl.exe` 在 WSL 内约 0.16 秒）。0.1.12 的「/」菜单就是因为只在本地目录验收，漏掉了 WSL 上 1.5 秒内不弹出的问题。WSL 测试工作区放在 `/tmp` 下，运行前在 WSL 内重建，例如 `cp -r <仓库>/.claude/skills /tmp/si-wsl-ws/.claude/skills`（见 `verify-slash-instant-windows.mjs` 头注释）。需要计时的断言，用键盘输入后轮询菜单，从按键算起，留出 120 ms 输入合并与渲染的余量。
 
 ### 4. Validation & Error Matrix
 
@@ -74,6 +75,8 @@ cmd.exe /c "python D:\…\flower-ui-private-desktop.py D:\…\run.log cmd /c D:\
 | 发消息后立即断言模型调用或文件，读到空的 `fixture.observations.tools` | 只等「会话不忙」：点发送后请求还没开始，`sessions[].busy` 仍为假，等待立即返回 | 先等 `#timeline .task` 数量增加，再等最后一轮的 `data-status` 进入 `succeeded`/`failed`/`cancelled`，最后等会话不忙 |
 | 重启（`app.close()` 后再 `boot()`）后操作报 `Target page, context or browser has been closed` | 定位器绑定在创建它的页面上，重启前取的 `page.locator(…)` 仍指向旧页面 | 重启后按新页面重新取定位器；只在重启前用的变量不要跨过 `boot()` |
 | `verify-skills-plus-windows.mjs`「阶段 1：升级迁移」断言 `'个人技能' !== '工作区技能'` | 第四个参数应是技能体系升级前的候选包，传了更新的候选包（已是新存储格式），没有可迁移的旧技能 | 传 `D:\FlowerSidebar-QA\ap-candidate-2\Flower Desktop.exe`（`12-10-desktop-skills-plus` 的改动前基线） |
+| `verify-skills-plus-windows.mjs`「阶段 4：「/」菜单」断言分组为 `["命令"]`，实际多一个「技能」 | 2026-12-13 起「/」先列命令，没有缓存（如刚离开技能页）且读取超过 150 ms 时，技能分组先显示占位行「正在读取技能…」 | 脚本的 `slash()` 等 `getByText("正在读取技能…")` 变为 `detached` 再核对候选（已改）；新脚本断言首屏时把占位行算进期望 |
+| 想在同一工作区建第二个草稿，`chooseWorkspace()` 却返回当前草稿标识 | Main 的 `choose-workspace` 在当前草稿已是同一工作区时直接返回它（`main.mjs` `drafts.get(workbench.selected)?.workspace.id === workspace.id`） | 先让对话框返回另一个目录选一次，再选回原目录，得到同一 `workspaceId` 的新草稿（`verify-slash-instant-windows.mjs` 的 `chooseFolder`） |
 | 批处理循环里某脚本 `-exit=1`，日志为 `EEXIST: file already exists, mkdir '<证据目录>'` | 前缀与早先的运行重复，脚本拒绝覆盖已有证据目录，没有执行任何步骤 | 运行前 `ls -d <前缀>*` 确认前缀未用过，换新前缀重跑；已有证据不会被覆盖，但运行器日志 `<前缀>.log` 会被替换 |
 | 管理页开关点击后断言 `aria-checked` 时有时失败 | 即改即存的开关先在本地翻转，保存后整行或详情重绘，失败时再翻回 | 等可观察的结果：主操作停用或恢复、状态标签变化或「已保存，…」提示，不要只读开关自身的 `aria-checked` |
 | 脚本在早期断言失败，后续步骤全部未执行 | 产品文案或默认值变化后脚本断言过期；也可能是改动前就存在的漂移 | 逐处修正后重跑直到退出码为 0；判断是否为既有漂移时，用 `git show HEAD:<脚本>` 的旧版本对改动前的候选包跑一次基线，同样失败即为既有漂移 |

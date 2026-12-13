@@ -828,49 +828,27 @@ const slashCommands = [
 	{ name: "side", label: "侧边追问", run: () => void sideChat.open(), blocked: afterFirstMessage },
 	{ name: "rename", label: "用 AI 重命名", run: () => renameWithAI(session), blocked: afterFirstMessage },
 ];
-// 「/」菜单打开时按当前会话读一次可选技能，同一次打开期间继续输入只在本地过滤。
-// 保存读取中的 Promise：读取尚未返回时继续输入，后续查询等待同一次读取；换了会话则重新读取。
-let slashSkills;
-agentUI.completionPicker(by("prompt"), by("mention-list"), [
+// 「/」菜单：命令立即列出，技能按工作区缓存、打开时后台重读，读完刷新仍开着的菜单。
+const slashMenu = agentUI.slashSource({
+	commands: slashCommands,
+	workspace: () => currentOwner()?.workspaceId,
+	loadSkills: () => ui.composerSkills(session),
+	onSkills: () => composerPicker.update(),
+	pick({ command, skill }) {
+		if (skill) chooseSkill({ id: skill.id, name: skill.name });
+		else command.run();
+	},
+});
+const composerPicker = agentUI.completionPicker(by("prompt"), by("mention-list"), [
 	agentUI.mentionSource({
 		search: (query) => (session ? ui.workspaceFiles(session, query) : Promise.resolve(undefined)),
 		pick: (path) => action(() => ui.referenceFile(session, path))(),
 		label: (path) => flowerUI.rootLabel(path, currentRoots()),
 	}),
-	{
-		detect: agentUI.slashQuery,
-		async search(query, fresh) {
-			if (fresh || slashSkills?.session !== session)
-				slashSkills = {
-					session,
-					list: session ? ui.composerSkills(session).catch(() => []) : Promise.resolve([]),
-				};
-			const skills = await slashSkills.list;
-			const needle = query.toLocaleLowerCase();
-			const items = [
-				...slashCommands
-					.filter(({ name, label }) => name.startsWith(needle) || label.includes(query))
-					.map((command) => ({ command })),
-				...skills
-					.filter((skill) =>
-						[skill.id, skill.name, skill.description].some((text) => text.toLocaleLowerCase().includes(needle)),
-					)
-					.map((skill) => ({ skill })),
-			];
-			// 没有匹配时不弹出，以「/」开头的普通文字照常发送。
-			return items.length ? items : undefined;
-		},
-		describe({ command, skill }) {
-			if (skill) return { name: `/${skill.name}`, detail: skill.description, group: "技能", title: skill.description };
-			const reason = command.blocked();
-			return { name: `/${command.name}`, detail: reason || command.label, group: "命令", disabled: Boolean(reason) };
-		},
-		pick({ command, skill }) {
-			if (skill) chooseSkill({ id: skill.id, name: skill.name });
-			else command.run();
-		},
-	},
+	slashMenu,
 ]);
+// 技能页的增删、启停、导入与同步都在管理页完成：进出管理页时丢掉缓存，免得「/」还列出刚停用或删除的技能。
+workbench.addEventListener("managementchange", () => slashMenu.clear());
 
 function action(fn) {
 	return async () => {
@@ -1200,8 +1178,17 @@ function openFilters(open) {
  * @returns {{id: string, label: string, path: string}[]} 附加目录
  */
 function currentRoots(next = state) {
-	const owner = next?.draft ?? next?.sessions?.find(({ id }) => id === session);
+	const owner = currentOwner(next);
 	return next?.workspaces?.find(({ workspaceId }) => workspaceId === owner?.workspaceId)?.folders ?? [];
+}
+
+/**
+ * 当前选中的草稿或会话记录。
+ * @param {object} [next] 状态，缺省为最近一次推送
+ * @returns {object | undefined} 带 workspaceId 的草稿或会话，没有选中时为空
+ */
+function currentOwner(next = state) {
+	return next?.draft ?? next?.sessions?.find(({ id }) => id === session);
 }
 
 function workspaceBusy(next, space) {

@@ -891,6 +891,76 @@ window.agentUI = (() => {
 		};
 	}
 
+	// 没有技能缓存时等读取的上限（毫秒）：超过后先列出命令与占位行，读完再补入。
+	const skillGrace = 150;
+
+	/**
+	 * 「/」菜单的来源：内置命令立即列出，技能按工作区缓存，每次打开菜单都在后台重读。
+	 * 技能读取在 WSL 工作区要好几秒，不能挡住命令；读完由 onSkills 通知补全器按当前输入重新筛选。
+	 * @param {object} actions
+	 * @param {{name: string, label: string, blocked(): string}[]} actions.commands 内置命令，blocked 返回停用原因
+	 * @param {() => string | undefined} actions.workspace 当前工作区标识，没有工作区时为空
+	 * @param {() => Promise<{id: string, name: string, description: string}[]>} actions.loadSkills 读取当前工作区的可选技能
+	 * @param {() => void} actions.onSkills 一次技能读取结束（成功或失败）后调用
+	 * @param {(item: {command?: object, skill?: object}) => void} actions.pick 选中命令或技能
+	 * @returns {object} completionPicker 的来源，另有 clear() 清空全部缓存
+	 */
+	function slashSource(actions) {
+		// 按工作区保存 { list, loading }：list 是上一次读到的技能，loading 是进行中的读取。
+		const cache = new Map();
+		function load(key) {
+			const entry = cache.get(key) ?? {};
+			cache.set(key, entry);
+			if (entry.loading) return;
+			// 失败时保留旧列表；clear() 之后迟到的结果写在已移出缓存的旧条目上，不会再被读到。
+			entry.loading = Promise.resolve()
+				.then(actions.loadSkills)
+				.then(
+					(list) => {
+						entry.list = list;
+					},
+					() => {},
+				)
+				.finally(() => {
+					entry.loading = undefined;
+					actions.onSkills();
+				});
+		}
+		return {
+			detect: slashQuery,
+			async search(query, fresh) {
+				const key = actions.workspace();
+				if (key && (fresh || !cache.has(key))) load(key);
+				const entry = key ? cache.get(key) : undefined;
+				// 打开菜单时还没有缓存，先等读取一小会儿：本地工作区几十毫秒就读完，首屏直接带技能、不闪占位行；
+				// WSL 等慢的读取到点就先列出命令。菜单已显示后继续输入不再等待。
+				if (fresh && entry?.loading && !entry.list)
+					await Promise.race([entry.loading, new Promise((resolve) => setTimeout(resolve, skillGrace))]);
+				const needle = query.toLocaleLowerCase();
+				const items = actions.commands
+					.filter(({ name, label }) => name.startsWith(needle) || label.includes(query))
+					.map((command) => ({ command }));
+				for (const skill of entry?.list ?? [])
+					if ([skill.id, skill.name, skill.description].some((text) => text.toLocaleLowerCase().includes(needle)))
+						items.push({ skill });
+				// 还没读到技能，或已读到的都不匹配时，用一行占位说明技能还在读；读完再按结果补入或收起。
+				if (entry?.loading && (!entry.list || !items.length)) items.push({ loading: true });
+				// 没有匹配时不弹出，以「/」开头的普通文字照常发送。
+				return items.length ? items : undefined;
+			},
+			describe({ command, skill, loading }) {
+				if (loading) return { name: "正在读取技能…", detail: "", group: "技能", disabled: true };
+				if (skill) return { name: `/${skill.name}`, detail: skill.description, group: "技能", title: skill.description };
+				const reason = command.blocked();
+				return { name: `/${command.name}`, detail: reason || command.label, group: "命令", disabled: Boolean(reason) };
+			},
+			pick: actions.pick,
+			clear() {
+				cache.clear();
+			},
+		};
+	}
+
 	/**
 	 * 输入框补全：按光标前的文字找到第一个匹配的来源（如 @ 文件、「/」命令与技能），列出候选。
 	 * 列表打开时方向键、Enter、Tab 与 Esc 由补全处理，不触发历史召回与发送；输入法组合中不触发。
@@ -899,7 +969,7 @@ window.agentUI = (() => {
 	 * @param {HTMLTextAreaElement} input 输入框
 	 * @param {HTMLElement} list 候选列表
 	 * @param {object[]} sources 补全来源，按顺序匹配
-	 * @returns {{close(): void}} 关闭列表
+	 * @returns {{close(): void, update(): void}} 关闭列表；来源数据到达后刷新已打开的列表
 	 */
 	function completionPicker(input, list, sources) {
 		let composing = false;
@@ -936,7 +1006,7 @@ window.agentUI = (() => {
 			input.setAttribute("aria-activedescendant", node.id);
 			node.scrollIntoView({ block: "nearest" });
 		}
-		function show(items, source) {
+		function show(items, source, keep) {
 			if (!items) return close();
 			options = items;
 			list.hidden = false;
@@ -962,10 +1032,17 @@ window.agentUI = (() => {
 				return option;
 			});
 			list.replaceChildren(...(items.length ? children : [element("div", "mention-empty", source.empty)]));
-			const first = items.findIndex((item) => !source.describe(item).disabled);
-			highlight(first);
+			// 方向键可以停在停用项上，保持高亮时按名称找回，不论它是否可选。
+			const kept = keep === undefined ? -1 : items.findIndex((item) => source.describe(item).name === keep);
+			highlight(kept >= 0 ? kept : items.findIndex((item) => !source.describe(item).disabled));
 		}
-		function refresh() {
+		/**
+		 * 按光标前的文字重新匹配来源并查询。
+		 * @param {string} [keep] 结果中仍有同名候选时保持高亮在它上面，缺省高亮第一个可选项
+		 * @param {number} [wait] 查询前等待的毫秒数：输入时合并连续按键，来源数据到达时立即重查
+		 * @returns {void}
+		 */
+		function refresh(keep, wait = 120) {
 			if (composing) return;
 			const caret = input.selectionStart;
 			let next;
@@ -987,8 +1064,17 @@ window.agentUI = (() => {
 				} catch {
 					items = [];
 				}
-				if (ticket === stamp) show(items, source);
-			}, 120);
+				if (ticket === stamp) show(items, source, keep);
+			}, wait);
+		}
+		/**
+		 * 来源的数据到达后（如技能读完），按当前输入重新查询并保持原高亮项。
+		 * 列表已关闭（Esc、发送、光标移走）时不重新打开。
+		 * @returns {void}
+		 */
+		function update() {
+			if (list.hidden || !current) return;
+			refresh(options[active] && current.source.describe(options[active]).name, 0);
 		}
 		function choose(index) {
 			const item = options[index];
@@ -1000,7 +1086,7 @@ window.agentUI = (() => {
 			input.dispatchEvent(new Event("input", { bubbles: true }));
 			source.pick(item);
 		}
-		input.addEventListener("input", refresh);
+		input.addEventListener("input", () => refresh());
 		input.addEventListener("compositionstart", () => {
 			composing = true;
 			close();
@@ -1035,7 +1121,7 @@ window.agentUI = (() => {
 			const option = event.target.closest(".mention-option");
 			if (option) choose(nodes.indexOf(option));
 		});
-		return { close };
+		return { close, update };
 	}
 
 	/** 将毫秒耗时格式化为中文时长。@param {number} ms 毫秒 @returns {string} 如「2 分 13 秒」 */
@@ -1961,6 +2047,7 @@ window.agentUI = (() => {
 		mentionQuery,
 		slashQuery,
 		mentionSource,
+		slashSource,
 		completionPicker,
 		retryLabel,
 	};

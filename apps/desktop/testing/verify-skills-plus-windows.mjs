@@ -205,6 +205,8 @@ async function send(session, text, approvalShot) {
 async function slash(text) {
 	await by("prompt").fill(text);
 	await by("mention-list").locator(".mention-option").first().waitFor();
+	// 「/」先列出命令，技能读完前技能分组只有占位行；等它读完再核对候选。
+	await by("mention-list").getByText("正在读取技能…").waitFor({ state: "detached" });
 }
 async function noOverflow(label, id = "management-page") {
 	const [scroll, client] = await evaluate((node) => {
