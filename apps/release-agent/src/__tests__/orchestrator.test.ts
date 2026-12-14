@@ -20,6 +20,7 @@ import { join } from "node:path";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { AckReader, PodDeletion, PodSummary } from "../ack.js";
+import { SUBAGENT_PROMPTS, SYSTEM_PROMPT } from "../agent/prompts.js";
 import type { StageRun } from "../agent/session.js";
 import { parseConfig, type ReleaseConfig } from "../config.js";
 import type { CardAction, CardApi, CardDelivery } from "../dingtalk-app.js";
@@ -338,6 +339,7 @@ describe("编排", () => {
 		const queries: unknown[] = [];
 		const agent = scriptedAgent(calls);
 		const seen: string[][] = [];
+		let description: string | undefined;
 		const ack: AckReader = {
 			async get(query: unknown) {
 				queries.push(query);
@@ -353,6 +355,7 @@ describe("编排", () => {
 		const runStage = async (run: StageRun) => {
 			seen.push(run.tools.map((tool) => tool.name));
 			const tool = run.tools.find((item) => item.name === "release_ack_get");
+			description = tool?.description;
 			await (tool?.execute as unknown as (id: string, params: unknown) => Promise<unknown>)?.("call-ack", {
 				namespace: "xhgj-sprite",
 				resource: "deployments",
@@ -371,7 +374,17 @@ describe("编排", () => {
 		await second.onMergeRequestEvent(mrPayload(1, AUTHOR, { action: "open" }), "evt-open-2");
 		await second.idle();
 		expect(seen[0]).toContain("release_ack_get");
+		expect(description).toContain("ingresses");
 		expect(queries).toEqual([{ namespace: "xhgj-sprite", resource: "deployments", name: "chat" }]);
+	});
+
+	it("主协调和能查 ACK 的角色统一以线上 Ingress 核实入口，代码检查只提供线索", () => {
+		for (const prompt of [SYSTEM_PROMPT, SUBAGENT_PROMPTS.ops_inspector, SUBAGENT_PROMPTS.log_analyst]) {
+			expect(prompt).toContain("ingresses");
+			expect(prompt).toContain("目标 Service");
+			expect(prompt).toContain("入口未核实");
+		}
+		expect(SUBAGENT_PROMPTS.code_inspector).toContain("仓库域名只作线索");
 	});
 
 	describe("审批人重新检查", () => {
@@ -1595,12 +1608,83 @@ describe("编排", () => {
 			await orch.idle();
 
 			const preMerge = prompts.find((prompt) => prompt.includes("## 阶段:pre-merge") && prompt.includes("MR:!2 "));
+			expect(preMerge).toContain("!2 签名审批:源提交 sha-2 已确认并批准");
+			expect(preMerge).toContain("普通人工验收");
 			expect(preMerge).toContain(`!2 分析检查:⚠️ ${ddl.text}`);
 			const preDeploy = prompts.find((prompt) => prompt.includes("## 阶段:pre-deploy"));
+			expect(preDeploy).toContain("!2 签名审批:源提交 sha-2 已确认并批准");
+			expect(preDeploy).toContain("!3 签名审批:源提交 sha-3 已确认并批准");
 			expect(preDeploy).toContain(`!2 分析检查:⚠️ ${ddl.text}`);
 			expect(preDeploy).toContain("!3 风险:缺列会影响普通聊天");
 			expect(preDeploy).toContain("### !2 MR 2");
 			expect(preDeploy).toContain("两者都确认不了时调用 release_defer");
+		});
+
+		it("推迟到期后按本次签名复查，旧的人工验收警告保留为风险", async () => {
+			const at = "2026-12-11T02:00:00.000Z";
+			const warning = "请用含修复的版本完成人工验收，核实 PDF 正文和翻页";
+			const analysis = { ...sampleState().analysis, checks: [{ level: "warn" as const, text: warning }] };
+			const mr = approvedMr(2, at, { analysis }, "待测试环境人工验收，验收后由负责人决定是否上线。");
+			gitlab.mrs.set(
+				2,
+				mergedMr(mr, {
+					status: "deferred",
+					deferUntil: at,
+					batch: { id: "2@x", members: [2], jobs: [A] },
+					result: "推迟 20 分钟，等待验收记录",
+					sessionId: "previous-release",
+				}),
+			);
+			gitlab.addPipeline("merge-2");
+			const agent = scriptedAgent(calls);
+			const stages: StageRun[] = [];
+			const orch = orchestrator(fakeSandbox(), undefined, {
+				now: () => new Date(at),
+				runStage: async (run) => {
+					stages.push(run);
+					await agent(run);
+				},
+			});
+			await orch.reconcile();
+			await orch.idle();
+			const deploy = stages.find((run) => run.prompt.includes("## 阶段:pre-deploy"));
+			expect(deploy?.prompt).toContain("!2 签名审批:源提交 sha-2 已确认并批准");
+			expect(deploy?.prompt).toContain(warning);
+			expect(deploy?.prompt).toContain("普通人工验收");
+			expect(deploy?.prompt).toContain("不得仅因此推迟");
+			expect(deploy?.prompt).toContain("生产 DDL");
+			expect(deploy?.prompt).toContain("审批人明确要求");
+			expect(gitlab.merges).toEqual([]);
+			expect(gitlab.plays).toEqual([A]);
+			expect(state(2)?.status).toBe("done");
+		});
+
+		it("合批中普通验收风险和必需的生产 DDL 并存时，仍能因缺列推迟整批", async () => {
+			const at = "2026-12-11T02:00:00.000Z";
+			const base = sampleState().analysis;
+			const prerequisite = "生产 DDL 尚未执行，新版查询必需的列不存在";
+			gitlab.mrs.set(2, approvedMr(2, at, { analysis: { ...base, risks: ["待浏览器人工验收"] } }));
+			gitlab.mrs.set(3, approvedMr(3, at, { analysis: { ...base, checks: [{ level: "warn", text: prerequisite }] } }));
+			const agent = scriptedAgent(calls);
+			let prompt = "";
+			const orch = orchestrator(fakeSandbox(), undefined, {
+				runStage: async (run) => {
+					if (run.session.stage !== "pre-deploy") return agent(run);
+					prompt = run.prompt;
+					const defer = run.tools.find((tool) => tool.name === "release_defer");
+					await defer?.execute("wait-for-ddl", { minutes: 10, reason: prerequisite });
+				},
+			});
+			await orch.reconcile();
+			await orch.idle();
+			expect(prompt).toContain("!2 风险:待浏览器人工验收");
+			expect(prompt).toContain(`!3 分析检查:⚠️ ${prerequisite}`);
+			expect(prompt).toContain("批准不能代替生产依赖的核实");
+			for (const iid of [2, 3]) {
+				expect(state(iid)?.status).toBe("deferred");
+				expect(state(iid)?.result).toContain(prerequisite);
+			}
+			expect(gitlab.plays).toEqual([]);
 		});
 
 		it("整批失败:成员都标失败,只发一条失败通知、只复盘一次,后续 job 不再点击", async () => {
@@ -2299,6 +2383,39 @@ describe("编排", () => {
 				system: false,
 				note,
 			},
+		});
+
+		it.each([
+			"head",
+			"analyzed",
+			"confirmed",
+			"approved",
+		])("签名审批不覆盖本次提交时，保留警告但不声称已批准（%s）", async (mismatch) => {
+			const at = "2026-12-11T02:00:00.000Z";
+			const sha = (stage: string) => (stage === mismatch ? "old" : "sha1");
+			const mr = gitlab.mr(1);
+			mr.sha = sha("head");
+			mr.description = renderPanel(
+				sampleState({
+					status: "deferred",
+					analyzedSha: sha("analyzed"),
+					confirmed: { userId: AUTHOR, at, sha: sha("confirmed") },
+					approved: { userId: APPROVER, at, sha: sha("approved"), eventUuid: "e-1" },
+				}),
+				{ authorName: mr.authorName, executeEnabled: true },
+				KEY,
+			);
+			let prompt = "";
+			const orch = orchestrator(fakeSandbox(), undefined, {
+				runStage: async (run) => {
+					prompt = run.prompt;
+					await run.tools.find((tool) => tool.name === "release_reply")?.execute("chat", { message: "已核实" });
+				},
+			});
+			await orch.onNoteEvent(notePayload(1, AUTHOR, "/ra 当前进度"), "chat-stale");
+			await orch.idle();
+			expect(prompt).toContain("!1 风险:注意配置");
+			expect(prompt).not.toContain("!1 签名审批:");
 		});
 
 		it("单 MR 跨阶段(analyze → pre-merge → pre-deploy → observe)复用同一个 PanelState.sessionId", async () => {

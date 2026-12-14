@@ -12,7 +12,7 @@ import { execFile } from "node:child_process";
 import type { AckConfig } from "./config.js";
 
 /** agent 可以读取的资源类型;不含 secrets */
-export const ACK_RESOURCES = ["pods", "deployments", "replicasets", "configmaps", "services"] as const;
+export const ACK_RESOURCES = ["pods", "deployments", "replicasets", "configmaps", "services", "ingresses"] as const;
 
 /** 资源类型 */
 export type AckResource = (typeof ACK_RESOURCES)[number];
@@ -151,15 +151,19 @@ export function createAckReader(config: () => AckConfig | undefined, run: Comman
 			if (name !== undefined) checkName(name);
 			const resource = query.resource as AckResource;
 			const body = await fetch(ack, query.namespace, resource, name);
-			// 列表只给摘要:整个命名空间的完整 Pod 清单动辄几万字符,截断后是不完整的 JSON,模型读不出结论
-			const value = name
-				? body
-				: {
-						namespace: query.namespace,
-						resource: query.resource,
-						note: "列表只给摘要,要看完整资源请带上 name",
-						items: listItems(body).map((item) => summarize(resource, item)),
-					};
+			let value = body;
+			if (!name) {
+				// 整个命名空间的完整 Pod 清单动辄几万字符，列表给摘要以免截断 JSON。
+				value = {
+					namespace: query.namespace,
+					resource,
+					note: resource === "ingresses" ? "只列出有明确域名和后端 Service 的路由" : "列表只给摘要,要看完整资源请带上 name",
+					items: listItems(body).map((item) => summarize(resource, item)),
+				};
+			} else if (resource === "ingresses") {
+				// 注解可能带旧清单或鉴权配置。点查也只交付当前规则，避免把历史域名当成线上入口。
+				value = summarize(resource, body);
+			}
 			const text = JSON.stringify(maskSensitive(value));
 			return text.length > MAX_OUTPUT ? `${text.slice(0, MAX_OUTPUT)}\n…(输出过长已截断)` : text;
 		},
@@ -259,7 +263,7 @@ export function summarizePod(item: unknown): PodSummary {
 	};
 }
 
-/** 列表查询里每类资源的摘要 */
+/** 列表查询里每类资源的摘要，Ingress 点查也使用相同的路由摘要 */
 function summarize(resource: AckResource, item: unknown): unknown {
 	const value = asObject(item);
 	const metadata = asObject(value.metadata);
@@ -305,6 +309,31 @@ function summarize(resource: AckResource, item: unknown): unknown {
 					.map(asObject)
 					.map((port) => `${String(port.port)}/${String(port.protocol ?? "TCP")}->${String(port.targetPort ?? port.port)}`),
 			};
+		case "ingresses": {
+			// 同一个域名下不同路径可能交给不同服务。逐条保留映射，不能把所有域名和后端分别拼成两个列表。
+			const routes = asArray(spec.rules).flatMap((rule) => {
+				const { host, http } = asObject(rule);
+				// 通配或缺省 host 无法确定用户实际访问的域名。
+				if (typeof host !== "string" || !NAME_PATTERN.test(host)) return [];
+				return asArray(asObject(http).paths).flatMap((entry) => {
+					const { path, pathType, backend } = asObject(entry);
+					const service = asObject(asObject(backend).service);
+					if (typeof service.name !== "string" || !service.name) return [];
+					const port = asObject(service.port);
+					const servicePort = port.name ?? port.number;
+					return [
+						{
+							host,
+							path: typeof path === "string" ? path : undefined,
+							pathType: typeof pathType === "string" ? pathType : undefined,
+							service: service.name,
+							port: typeof servicePort === "string" || typeof servicePort === "number" ? servicePort : undefined,
+						},
+					];
+				});
+			});
+			return { name, routes };
+		}
 	}
 }
 

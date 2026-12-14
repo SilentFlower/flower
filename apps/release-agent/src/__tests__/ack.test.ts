@@ -76,12 +76,75 @@ describe("ACK 只读查询", () => {
 
 	it.each([
 		[{ namespace: "kube-system", resource: "pods" }, "不在允许范围内"],
+		[{ namespace: "kube-system", resource: "ingresses" }, "不在允许范围内"],
+		[{ namespace: "xhgj-ai", resource: "ingresses", name: "../other" }, "资源名不合法"],
 		[{ namespace: "xhgj-ai", resource: "secrets" }, "不支持的资源类型"],
 		[{ namespace: "xhgj-ai", resource: "pods", name: "a; rm -rf /" }, "资源名不合法"],
 	])("越出白名单的查询直接拒绝,不执行命令:%o", async (query, message) => {
 		const { calls, run } = fakeRun("{}");
 		await expect(createAckReader(() => ack, run).get(query)).rejects.toThrow(message);
 		expect(calls).toHaveLength(0);
+	});
+
+	it("按名称和列表查 Ingress 都只给实际路由，保留域名、路径与后端的对应关系", async () => {
+		const ingress = {
+			metadata: { name: "portal", annotations: { "last-applied": "old.example.com", snippet: "x".repeat(70_000) } },
+			spec: {
+				tls: [{ hosts: ["tls-only.example.com"], secretName: "portal-tls" }],
+				rules: [
+					{
+						host: "live.example.com",
+						http: {
+							paths: [
+								{ path: "/api", pathType: "Prefix", backend: { service: { name: "gateway", port: { number: 80 } } } },
+								{ path: "/", pathType: "Prefix", backend: { service: { name: "web", port: { name: "http" } } } },
+							],
+						},
+					},
+					{
+						host: "admin.example.com",
+						http: {
+							paths: [{ path: "/", pathType: "Exact", backend: { service: { name: "admin", port: { number: 8080 } } } }],
+						},
+					},
+				],
+			},
+		};
+		const summary = {
+			name: "portal",
+			routes: [
+				{ host: "live.example.com", path: "/api", pathType: "Prefix", service: "gateway", port: 80 },
+				{ host: "live.example.com", path: "/", pathType: "Prefix", service: "web", port: "http" },
+				{ host: "admin.example.com", path: "/", pathType: "Exact", service: "admin", port: 8080 },
+			],
+		};
+		const query = { namespace: "xhgj-sprite", resource: "ingresses" };
+		const { run, calls } = fakeRun(JSON.stringify(ingress));
+		const result = await createAckReader(() => ack, run).get({ ...query, name: "portal" });
+		expect(JSON.parse(result)).toEqual(summary);
+		expect(calls[0]?.args).toEqual(expect.arrayContaining(["get", "--resource", "ingresses", "--name", "portal"]));
+		for (const body of [[ingress], { items: [ingress] }]) {
+			const list = JSON.parse(await createAckReader(() => ack, fakeRun(JSON.stringify(body)).run).get(query));
+			expect(list.items).toEqual([summary]);
+			expect(list.note).not.toContain("完整资源");
+		}
+	});
+
+	it("缺少确定域名或 Service 的 Ingress 不构造探测地址", async () => {
+		const http = { paths: [{ path: "/", pathType: "Prefix", backend: { service: { name: "web" } } }] };
+		const rules = [
+			{ http },
+			{ host: "*.example.com", http },
+			{ host: "https://old.example.com", http },
+			{ host: "static.example.com", http: { paths: [{ path: "/", backend: { resource: { name: "bucket" } } }] } },
+		];
+		const { run } = fakeRun(JSON.stringify({ metadata: { name: "portal" }, spec: { rules } }));
+		const result = await createAckReader(() => ack, run).get({
+			namespace: "xhgj-ai",
+			resource: "ingresses",
+			name: "portal",
+		});
+		expect(JSON.parse(result)).toEqual({ name: "portal", routes: [] });
 	});
 
 	it("未配置 ack 时拒绝", async () => {

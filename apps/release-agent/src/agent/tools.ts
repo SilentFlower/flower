@@ -9,6 +9,7 @@
 
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import * as Type from "typebox";
+import { ACK_RESOURCES } from "../ack.js";
 import type { CheckItem } from "../panel.js";
 
 /** 分析阶段的上报内容 */
@@ -76,6 +77,12 @@ const checkSchema = Type.Object({
 	text: Type.String(),
 });
 
+/** 三种等待方式共用同一决策标准，避免把普通验收建议换成定时等待。 */
+const waitReason = Type.String({
+	description:
+		"写明未满足的生产依赖、强制规则或经核验的审批人等待要求，以及恢复条件。已批准的普通验收建议不构成推迟理由。",
+});
+
 /**
  * 按处理函数创建工具
  *
@@ -112,8 +119,9 @@ export function createReleaseTools(handlers: StageHandlers): AgentTool[] {
 				description: [
 					"只读查询生产 ACK 集群里的资源,返回 JSON(含 status;看起来像密码、令牌的值已打码)。",
 					"沙箱访问不到生产 APIServer,也没有 Workbench,不要在 bash 里用 ack.py,查 ACK 一律用本工具。",
-					"resource 可选 pods、deployments、replicasets、configmaps、services;namespace 只能是配置允许的命名空间。",
-					"name 不传时列出命名空间内同类资源的摘要(Pod 给阶段、就绪、重启、镜像和未就绪原因;Deployment 给副本与条件;ConfigMap 只给键名),要看完整资源再带 name 查。",
+					`resource 可选 ${ACK_RESOURCES.join("、")}。namespace 只能是配置允许的命名空间。`,
+					"核对生产域名时查 ingresses，按目标 Service 和请求路径匹配 routes。列表和点查都只给明确域名、路径、路径类型、后端服务和端口。",
+					"其它资源省略 name 时列出摘要(Pod 给阶段、就绪、重启、镜像和未就绪原因，Deployment 给副本与条件，ConfigMap 只给键名)，带 name 才给完整资源。",
 					"查询在服务端依次执行,不要并发发起多个查询。",
 				].join("\n"),
 				parameters: Type.Object({
@@ -136,7 +144,7 @@ export function createReleaseTools(handlers: StageHandlers): AgentTool[] {
 					"上报本 MR 的上线分析,写入 MR 面板。分析阶段必须且只能调用一次,作为本阶段的结论。",
 					"jobs 必须覆盖提示里给出的全部可选 job,recommended 表示是否建议本次发布,reason 写一句依据。",
 					"checks 只写你根据 spec 和代码判断出的检查项;level=block 会拦截 MR,只用于系统提示里拦截标准所列的严重问题,其余写 warn。",
-					"risks 写上线风险,postActions 写发布后需要提单人做的事,没有就传空数组。",
+					"risks 写上线风险，postActions 写发布后需要提单人做的事，没有就传空数组。普通人工验收和测试覆盖建议写入这两项，和必须先满足的生产依赖分开。",
 				].join("\n"),
 				parameters: Type.Object({
 					summary: Type.String({ description: "一两句话的总体结论" }),
@@ -184,10 +192,10 @@ export function createReleaseTools(handlers: StageHandlers): AgentTool[] {
 			tool({
 				name: "release_defer",
 				label: "推迟上线",
-				description: "按 spec 判断现在不宜执行(如有长任务在跑)时调用,服务会在指定分钟后重新执行当前步骤。",
+				description: "有具体上线前置条件未满足或审批人明确要求等待时调用，服务会在指定分钟后重查。",
 				parameters: Type.Object({
 					minutes: Type.Number({ description: "推迟分钟数,1 到 240" }),
-					reason: Type.String(),
+					reason: waitReason,
 				}),
 				async execute(_id, params) {
 					return text(await defer(params.minutes, params.reason));
@@ -202,7 +210,7 @@ export function createReleaseTools(handlers: StageHandlers): AgentTool[] {
 				label: "推迟到指定时间",
 				description:
 					"要等到某个时间点再执行时调用(如「今晚 20:00 后再上」),服务到点后重新执行当前步骤。at 用带时区的 ISO 8601,如 2026-12-11T20:00:00+08:00;必须晚于现在,最多 72 小时以后。",
-				parameters: Type.Object({ at: Type.String(), reason: Type.String() }),
+				parameters: Type.Object({ at: Type.String(), reason: waitReason }),
 				async execute(_id, params) {
 					return text(await deferUntil(params));
 				},
@@ -224,7 +232,7 @@ export function createReleaseTools(handlers: StageHandlers): AgentTool[] {
 					command: Type.String(),
 					intervalMinutes: Type.Number(),
 					timeoutMinutes: Type.Number(),
-					reason: Type.String(),
+					reason: waitReason,
 				}),
 				async execute(_id, params) {
 					return text(await waitUntil(params));

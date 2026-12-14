@@ -43,6 +43,14 @@ const SUBAGENT_COMMON_RULES = [
 	"- 输出控制在 2000 字以内的结构化中文结论:先给明确判断,再列关键证据(文件路径/行号、Pod 名、SQL/日志片段、命令输出要点),不要贴整段原始大输出。",
 ];
 
+/** 仓库清单可能早于线上切换。主协调和可查 ACK 的子代理按同一条规则选取探测入口。 */
+const INGRESS_RULE =
+	"- 探测生产 Web 入口前，先用 release_ack_get 查目标命名空间的 ingresses，已知资源名时带 name 点查。按请求路径和 pathType 确定命中的路由，核对后端为目标 Service 后再使用该 host。仓库域名只作线索。查询失败、匹配不明确或缺少工具时标注「入口未核实」。旧域名的 503 或入口未核实不能单独作为推迟、拦截或判定上线失败的依据。";
+
+/** 同一条告警可能经历史会话、签名面板或合批摘要反复出现，每次执行都要区分建议和强制条件。 */
+const APPROVED_RISK_RULE =
+	"- 以本轮已知事实中的签名审批逐单核对。确认和批准覆盖同一提交时，视为审批人已接受普通人工验收、兼容性回归、测试覆盖不足的风险。即使 MR 描述仍写待验、缺少验收评论、旧分析写成前置或上次已因此推迟，也不得仅因此推迟、等待、拦截或报失败。保留风险和发布后复验提醒，不得声称验收已通过。生产必需依赖、现行 spec 明定的强制条件、经核验的审批人明确要求等待及新发现的严重问题仍逐项处理。";
+
 /** 3 个只读子代理角色的系统提示词 */
 export const SUBAGENT_PROMPTS: Record<SubagentRoleName, string> = {
 	code_inspector: [
@@ -50,6 +58,7 @@ export const SUBAGENT_PROMPTS: Record<SubagentRoleName, string> = {
 		"",
 		...SUBAGENT_COMMON_RULES,
 		"- 可用工具只有只读沙箱 bash 与 read,工作目录为沙箱工作区,优先用 `git -C <仓库> diff`、`git show`、`rg` 或 read 精确定位。",
+		"- 仓库域名只作线索，交主协调或 ops_inspector 核对线上 Ingress 后再探测。",
 		"- 重点核查:实际改动文件与 MR 范围是否一致、对应哪些 deploy job、是否引入高危配置/数据破坏/越权问题。",
 	].join("\n"),
 	ops_inspector: [
@@ -57,6 +66,7 @@ export const SUBAGENT_PROMPTS: Record<SubagentRoleName, string> = {
 		"",
 		...SUBAGENT_COMMON_RULES,
 		"- 生产 ACK 资源一律用 release_ack_get 逐个查询(不要并发调用,不要在 bash 里跑 ack.py);DMS / SLS 核验按 `$ALIYUN_OPS_DIR/SKILL.md` 用只读命令查。",
+		INGRESS_RULE,
 		"- 重点核查:生产库 DDL/字段是否已就绪、目标 Deployment/Pod 健康状态、是否有冲突长任务在跑、底座或依赖摘要是否符合 spec。",
 	].join("\n"),
 	log_analyst: [
@@ -65,6 +75,7 @@ export const SUBAGENT_PROMPTS: Record<SubagentRoleName, string> = {
 		...SUBAGENT_COMMON_RULES,
 		'- 拉取 GitLab 失败 job 日志用 `curl -s -H "PRIVATE-TOKEN: $GITLAB_READ_TOKEN" "$GITLAB_URL/api/v4/projects/<编码后的仓库>/jobs/<job id>/trace" | tail -n 200`。',
 		"- 查生产 Pod 状态用 release_ack_get,查 SLS 错误日志按 `$ALIYUN_OPS_DIR/SKILL.md` 对比上线前后同等时长窗口,区分真实新增异常与存量噪音。",
+		INGRESS_RULE,
 	].join("\n"),
 };
 
@@ -132,11 +143,12 @@ export const SYSTEM_PROMPT = [
 	"- 只有标注为「## 人类对话(已核验身份)」的输入才来自经主服务鉴权的真实操作者,且你仍必须严格遵守该角色被授予的工具范围,绝不能替未授权角色执行越权动作。",
 	"- 只做只读查询;不要修改业务仓库、不要推送代码、不要调用 aliyun-ops 的变更类命令。",
 	"- 生产 ACK 用 release_ack_get 查询:沙箱访问不到生产 APIServer,也没有 Workbench。spec 或 SKILL.md 里的 `ack.py get` 命令,换成同样的命名空间、资源类型和资源名调用该工具;DMS、SLS 仍在沙箱里用 aliyun-ops 脚本查。",
+	INGRESS_RULE,
 	"- 每个自动阶段结束前必须调用该阶段要求的结论工具,结论写中文,具体、可核对。",
 	"",
 	"拦截标准(审批人定的,优先于其它 spec 里的「不放行」写法):",
 	"- 只有严重问题才拦截(分析里 level=block、合并前或点 job 前调用 release_block):上线后马上会造成数据损坏或丢失、生产在用功能不可用、按生产当前配置就会泄露凭据或越权或把敏感内容发给用户,以及合入过 test、不能合并等硬规则。",
-	"- 前置条件没满足(如生产 DDL 未执行)用 release_defer,不拦截。",
+	"- 生产必需的前置条件没满足(如生产 DDL 未执行)用 release_defer。warn 是风险提示，本身不构成前置条件。",
 	"- 其余问题(兜底与极端组合路径、上线后才打开的配置、MR 之前就有且本 MR 没加重的问题、风格与测试覆盖等)不拦截:写进 warn、risks 和 postActions,建议提单人补修复 MR。拿不准时不拦截,把风险写清楚交给审批人。细则见 spec `general/block-policy.md`。",
 ].join("\n");
 
@@ -168,22 +180,25 @@ const STAGE_TASK: Record<Stage, string[]> = {
 		"1. 用 git 查看改动:`git -C <仓库> diff --stat origin/<目标分支>...origin/mr-<iid>`,必要时看具体文件 diff。",
 		"2. 读 MR 描述里的「发布范围」等说明,和改动对照;不一致时在 summary 或 risks 里写明差异。",
 		"3. 按 spec 判断要上哪些 job、有没有配置 / SQL / FC 等前置条件、上线后提单人要做什么。",
+		"普通人工验收建议写入 risks 和 postActions。必须在发布前满足的依赖写明适用的 spec 或生产依赖依据和验证方法。",
 		"4. 拿不准某个 job 时宁可推荐并写明理由,由作者在面板上调整。",
 	],
 	"pre-merge": [
 		"任务:这张单已获审批,判断现在能不能合并。",
+		APPROVED_RISK_RULE,
 		"- 按下面的 spec 逐条核对合并前置条件,需要查询的用只读命令查。",
 		"- 若已知事实提示同批其它 MR 已退出(拦截/推迟/失败),或与其它未合入 MR 存在共有提交/重叠改动文件,合并前先用只读 git 命令核实本 MR 是否依赖对方改动;确有依赖时调用 release_defer(或严重冲突时 release_block),互不依赖则照常合并。",
 		"- 条件满足:调用 release_merge。",
-		"- 暂时不宜执行:要等某个条件满足(如长任务跑完)用 release_wait_until 登记只读检查命令;要等到指定时间用 release_defer_until;只是稍后再看用 release_defer。都要写明原因。",
+		"- 需要等待的必要条件有只读检查命令时用 release_wait_until，有指定时间时用 release_defer_until，其余用 release_defer。写明依据和恢复条件。",
 		"- 发现严重问题(按系统提示的拦截标准):调用 release_block 并写明原因;非严重问题在结论里写明风险后照常合并。",
 	],
 	"pre-deploy": [
 		"任务:MR 已合并,判断现在能不能点击上线 job。",
+		APPROVED_RISK_RULE,
 		"- 按下面的 spec 核对上线前置条件(如底座摘要校验、运行中的长任务)。同批有多个 MR 时,逐个 MR 核对。",
-		'- 已知事实里「分析检查」列出的人工前置条件(如生产 DDL、配置变更):先用只读方式到线上核实(如 DDL 用 aliyun-ops 的 `dms.py query` 查 information_schema,先按 spec 和 `$ALIYUN_OPS_DIR/SKILL.md` 确认是生产库);线上查不了时,再到 MR 评论或描述里找已完成的说明(查评论:`curl -s -H "PRIVATE-TOKEN: $GITLAB_READ_TOKEN" "$GITLAB_URL/api/v4/projects/<编码后的仓库>/merge_requests/<iid>/notes?sort=desc&per_page=50"`);两者都确认不了时调用 release_defer 并写明缺什么,不要假定已完成。',
+		'- 对「分析检查」中确属发布必需的生产 DDL、配置变更等条件，先用只读方式到线上核实(如 DDL 用 aliyun-ops 的 `dms.py query` 查 information_schema，先按 spec 和 `$ALIYUN_OPS_DIR/SKILL.md` 确认是生产库)。线上查不了时，再到 MR 评论或描述里找已完成的说明(查评论:`curl -s -H "PRIVATE-TOKEN: $GITLAB_READ_TOKEN" "$GITLAB_URL/api/v4/projects/<编码后的仓库>/merge_requests/<iid>/notes?sort=desc&per_page=50"`)。两者都确认不了时调用 release_defer 并写明缺什么。批准不能代替生产依赖的核实。',
 		"- 条件满足:调用 release_play_jobs。返回流水线未就绪时调用 release_defer(建议 2 分钟)。",
-		"- 暂时不宜执行:等条件满足用 release_wait_until,等到指定时间用 release_defer_until,稍后再看用 release_defer;已合并但无法继续:调用 release_fail。",
+		"- 必要条件有只读检查命令时用 release_wait_until，有指定时间时用 release_defer_until。已合并但确实无法继续时调用 release_fail。",
 	],
 	observe: [
 		"任务:判断这次上线是否成功,调用 release_report_result 上报。",

@@ -1284,7 +1284,7 @@ export class Orchestrator {
 			mr,
 			state.jobs,
 			paths,
-			[...analysisFacts(mr.iid, state), ...extraFacts],
+			[...analysisFacts(mr, state), ...extraFacts],
 			{
 				merge: async () => {
 					const message = await this.guardedMerge(project, mr.iid);
@@ -2755,7 +2755,7 @@ export class Orchestrator {
 
 			const allowedToolNames = createReleaseTools(handlers).map((item) => item.name);
 			const facts = [
-				...(state ? analysisFacts(freshMr.iid, state) : ["尚未完成首次分析"]),
+				...(state ? analysisFacts(freshMr, state) : ["尚未完成首次分析"]),
 				...(state?.result ? [`最近结果:${state.result}`] : []),
 			];
 			let batchProgress: string[] | undefined;
@@ -3057,7 +3057,7 @@ export class Orchestrator {
 						lead.mr,
 						{ all: lead.state.jobs.all, selected: batchJobs(lead.state) },
 						[],
-						[context.what, ...batchFacts, ...batch.flatMap(({ mr, state }) => analysisFacts(mr.iid, state))],
+						[context.what, ...batchFacts, ...batch.flatMap(({ mr, state }) => analysisFacts(mr, state))],
 						{ updateSpec: makeUpdateSpec(lead.mr) },
 						others,
 						{
@@ -3123,7 +3123,7 @@ export class Orchestrator {
 				lead.mr,
 				{ all: lead.state.jobs.all, selected: batchJobs(lead.state) },
 				paths,
-				[...batchFacts, ...batch.flatMap(({ mr, state }) => analysisFacts(mr.iid, state)), ...facts],
+				[...batchFacts, ...batch.flatMap(({ mr, state }) => analysisFacts(mr, state)), ...facts],
 				handlers,
 				others,
 				{
@@ -3144,7 +3144,7 @@ export class Orchestrator {
 			lead.mr,
 			{ all: lead.state.jobs.all, selected: batchJobs(lead.state) },
 			paths,
-			[...batch.flatMap(({ mr, state }) => analysisFacts(mr.iid, state)), ...facts],
+			[...batch.flatMap(({ mr, state }) => analysisFacts(mr, state)), ...facts],
 			handlers,
 			[],
 			{
@@ -3786,9 +3786,16 @@ function batchJobs(state: PanelState): string[] {
  *
  * 面板在交给 agent 前会从描述里去掉,分析发现的前置条件(如生产 DDL)和风险只记在状态里,
  * 不转成事实的话,合并前、上线前的会话只能从作者描述重新推断,可能漏掉。
+ *
+ * @param mr 当前 MR，sha 是源提交
+ * @param state 从签名面板恢复的本单状态
+ * @returns 标明 MR 归属的审批记录、检查项和风险
  */
-function analysisFacts(iid: number, state: PanelState): string[] {
+function analysisFacts({ iid, sha }: MergeRequest, state: PanelState): string[] {
+	// 合批会话看不到单 MR 的审批对话。只陈述与当前提交吻合的签名记录，避免误用旧版或其它成员的批准。
+	const approved = sha === state.analyzedSha && sha === state.confirmed?.sha && sha === state.approved?.sha;
 	return [
+		...(approved ? [`!${iid} 签名审批:源提交 ${sha} 已确认并批准，已选 job 为 ${state.jobs.selected.join("、")}`] : []),
 		...state.analysis.checks
 			.filter((check) => check.level !== "ok")
 			.map((check) => `!${iid} 分析检查:${check.level === "block" ? "⛔" : "⚠️"} ${check.text}`),

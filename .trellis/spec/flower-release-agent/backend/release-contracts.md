@@ -75,6 +75,7 @@ batch?: { id: string; members: number[]; jobs?: string[] };
 // src/orchestrator.ts
 runProject(project): Promise<void>;                 // 每个仓库一条 SerialQueue,按批串行
 runBatch(project, members: number[]): Promise<void>; // 逐个合并 → 整批 stepDeploy / stepObserve
+analysisFacts(mr: MergeRequest, state: PanelState): string[]; // 按单提供签名审批与检查事实
 export function mergeJobOrder(lists: string[][]): string[];
 
 // src/notify.ts
@@ -90,6 +91,8 @@ buildBatchMessage(kind: "done" | "failed", project, mrs: MessageContext[], detai
 - 全部合并后 `batch.jobs = mergeJobOrder(各成员 jobs.selected)`;`pipelineId`、`played`、`observeSince`、`deferUntil`、`status`、`result` 通过 `updateBatch` 写到每个成员。
 - `done` / `failed` 多成员时只发一条 `buildBatchMessage`:成功 @全部提单人 + 审批人并附各成员发布后动作,失败只 @审批人;通知键写进每个成员 `notified`。失败只复盘一次。
 - pre-merge 事实包含本单分析结论;批次阶段(pre-deploy、observe、诊断)事实包含全批每个成员的非 ok 检查项、风险、发布后动作,并附其它成员描述(`PromptInput.others`)。
+- `analysisFacts` 逐单比对 `mr.sha`、`state.analyzedSha`、`state.confirmed?.sha` 和 `state.approved?.sha`。四者一致才附上该 MR 的签名审批、源提交与已选 job。实际合并和点 job 仍由原有守卫控制。
+- 普通人工验收与兼容回归建议写入 `risks` 和 `postActions`。合并前和上线前提示将同一提交已获批准的普通风险视为已接受，保留复验提醒。批准不等于验收通过。三种等待工具的 `reason` 均要求说明依据和恢复条件。
 - spec 仓库的 `sync` / `load` / `commitSpec` 经 `specLane` 串行,多条上线线并发时不会同时操作同一个 clone。
 
 ### 4. Validation & Error Matrix
@@ -97,6 +100,8 @@ buildBatchMessage(kind: "done" | "failed", project, mrs: MessageContext[], detai
 | 条件 | 结果 |
 |------|------|
 | 批内某成员批准后 HEAD 变化 | 该成员退回 `pending_confirm` 并退出本批,其余成员照常 |
+| 已批准的提交只有待验描述、旧验收警告或缺少评论 | 复查时保留提示，禁止仅据此推迟、等待、拦截或报失败 |
+| 生产必需的 DDL、配置、强制规则或经核验的审批人暂停要求仍待满足 | 逐单核实，必要时推迟。签名审批不豁免这些条件 |
 | 批次开始执行后才批准的 MR | 不进入本批,本批结束后按窗口进入下一批 |
 | 合并阶段中途重启 | 按 `batch.members` 恢复:已合并的不重复合并,仍 `queued` 的继续合并 |
 | 点 job 阶段中途重启 | 已在 `played` 的 job 不重复点,继续点下一个 |
@@ -110,11 +115,13 @@ buildBatchMessage(kind: "done" | "failed", project, mrs: MessageContext[], detai
 - Base/boundary:`batchWindowMinutes=0` 时批准即成批;单成员批与改造前的一单流程等价,面板不显示同批行。
 - Incorrect use:每个 MR 各自走完整流程(同一组件重复打包、重复发布),或只用最后一个成员的合并提交判断流水线是否可点。
 - Correct handling:按仓库成批,job 取并集只点一次;流水线逐个核对全批合并提交。
+- 旧检查中同时有 PDF 真机验收建议和必需的生产 DDL 时，把两个 `warn` 都当成等待条件会卡住复查。正确做法是保留 PDF 复验提醒，并单独核实生产表结构。
 
 ### 6. Tests Required
 
 - `__tests__/orchestrator.test.ts`「同仓合批(AC12)」:同批合并顺序与 `plays` 只含并集各一次、汇总通知一条、工单分别打标;HEAD 变化成员退出;下一批;窗口 `sleeps[0]` 等于剩余时间;两个仓库并行(一个卡在合并闸门时另一个 `done`);两阶段重启不重复合并 / 点击;整批失败只一条通知一次复盘;pre-merge 与 pre-deploy 提示含各成员 `分析检查` / `风险`。
 - `mergeJobOrder`:保持先后关系、冲突以先批准为准、空列表。
+- `__tests__/orchestrator.test.ts` 验证推迟到期、单 MR 和多 MR 的审批事实、四处 SHA 任一变化时省略签名审批，以及验收建议与必需 DDL 并存时容许因缺列推迟整批。
 - `__tests__/panel.test.ts`:多成员显示同批行且 `batch` 往返签名不变,单成员不显示。
 - `__tests__/misc.test.ts`:`batchWindowMinutes` 默认 3、允许 0、负数报错。
 
@@ -255,7 +262,7 @@ runCommand: CommandRunner; // 默认执行器:execFile + killSignal SIGINT
 ### 3. Contracts
 
 - `release_ack_get` 在所有阶段注册,条件是 `deps.ack` 与 `config.ack` 同时存在;配置热重读后白名单立即生效。
-- 资源类型只允许 `pods`、`deployments`、`replicasets`、`configmaps`、`services`,不含 `secrets`;命名空间必须在 `config.ack.namespaces`;资源名必须是 DNS 子域名。
+- 工具说明与读取器共用 `ACK_RESOURCES`，仅允许 `pods`、`deployments`、`replicasets`、`configmaps`、`services`、`ingresses`。命名空间必须在 `config.ack.namespaces`，资源名必须是 DNS 子域名。
 - 子进程环境只传 `PATH`、`HOME`、`LANG`、`LC_ALL`、`TZ` 和 `ALIYUN_*`,不带 GitLab、钉钉等其它凭据。
 - 输出先经 `maskSensitive`,凭据词为 pass / pwd / secret / token / credential / private / access_key / api_key / signature(不区分大小写):
   - env 项 `{name, value}` 中 name 含凭据词时 value 打码;以键名为键的字符串值(如 ConfigMap `data`)同样按键名打码;
@@ -263,7 +270,8 @@ runCommand: CommandRunner; // 默认执行器:execFile + killSignal SIGINT
   - 以 `{` / `[` 开头且能解析的字符串(如 `kubectl.kubernetes.io/last-applied-configuration` 注解,ack.py 不会去掉它)解析后递归打码;
   - 键只从词首匹配(`(?<![\w.-])`),证书、base64 等长串保持线性耗时;`valueFrom` 引用原样保留。
 - 串行:同一个读取器同一时间只跑一个 ack.py(Promise 链,前一个失败不影响后一个)。每次查询都要经 Workbench 在同一台 Worker 上上传 KubeConfig、执行、清理,agent 一轮里并发发起多个查询时会排队超过 90 秒。
-- 带 `name` 返回完整资源;不带 `name` 的列表返回 `{namespace, resource, note, items}` 摘要:pods 用 `summarizePod`(未就绪原因取 status=False 的条件与容器 waiting/terminated 原因,每条 300 字);deployments 为 `{name, replicas, ready, updated, available, images, conditions: ["类型=状态(原因)"]}`;replicasets 为 `{name, replicas, ready, owner, revision, images}`;configmaps 只给 `{name, keys}`;services 为 `{name, type, ports: ["端口/协议->目标端口"]}`。镜像去掉仓库地址只留 `名字:tag`。ack.py 列表输出是数组,也兼容 `{items: []}`。
+- 除 Ingress 外，带 `name` 返回完整资源。不带 `name` 的列表返回 `{namespace, resource, note, items}` 摘要:pods 用 `summarizePod`(未就绪原因取 status=False 的条件与容器 waiting/terminated 原因,每条 300 字);deployments 为 `{name, replicas, ready, updated, available, images, conditions: ["类型=状态(原因)"]}`;replicasets 为 `{name, replicas, ready, owner, revision, images}`;configmaps 只给 `{name, keys}`;services 为 `{name, type, ports: ["端口/协议->目标端口"]}`。镜像去掉仓库地址只留 `名字:tag`。ack.py 列表输出是数组,也兼容 `{items: []}`。
+- `release_ack_get({namespace: "prod", resource: "ingresses", name: "portal"})` 与列表中的每项均只返回 `{name, routes: [{host, path?, pathType?, service, port?}]}`。从 `spec.rules[].http.paths[]` 逐条关联规则域名与 `backend.service`，端口取名字或数字。注解、TLS 配置和证书引用一律排除。主协调及能查 ACK 的子代理先按请求路径与匹配类型核对目标 Service，再使用对应域名探测。
 - 打码后文本超过 60000 字符截断并标注「已截断」(列表已是摘要,实际只会发生在单个大资源上)。
 - 超时用 `SIGINT`:Python 抛 KeyboardInterrupt 并执行 finally,ack.py 才会删掉上传到 Worker 和留在本地的临时 KubeConfig(带客户端私钥,30 分钟有效);默认 SIGTERM 会直接退出、跳过清理。execFile 超时后先关掉子进程输出管道,清理阶段的输出收不到。
 - 私有部署:主容器镜像 = 基础镜像 + aliyun-ops + Workbench 二进制 + CredentialsCmd 脚本(从 `ALIYUN_ACCESS_KEY_ID/SECRET` 环境变量输出 AK);入口脚本每次启动把 profile 模板复制到 `$HOME/.workbench/config.json`。沙箱镜像不含 Workbench。
@@ -279,6 +287,7 @@ runCommand: CommandRunner; // 默认执行器:execFile + killSignal SIGINT
 | 资源类型不在允许列表(如 `secrets`) | 抛错,不执行命令 |
 | 资源名含空格、分号等 | 抛 `资源名不合法`,不执行命令 |
 | 资源名为空字符串或全空白 | 按没传处理,返回命名空间列表摘要(模型列命名空间时常这样传) |
+| Ingress 缺失域名、使用通配域名或没有后端 Service | 略过该路由。查不到唯一适用的入口时注明「入口未核实」 |
 | ack.py 非零退出 | 抛 `ACK 查询失败:<stderr/stdout 末尾 800 字>` |
 | 超过 240 秒 | 发 SIGINT 等 ack.py 清理后退出,抛 `ACK 查询失败:超过 240 秒,已中断;…` |
 | 输出不是 JSON | 抛 `ACK 查询没有返回合法 JSON` |
@@ -287,6 +296,7 @@ runCommand: CommandRunner; // 默认执行器:execFile + killSignal SIGINT
 ### 5. Scenarios and Examples
 
 - Normal:pre-merge 核实 chat 超时配置,agent 调 `release_ack_get {namespace: "xhgj-sprite", resource: "configmaps", name: "xiaoxian-runtime-env"}`,拿到打码后的 ConfigMap。
+- 仓库清单的旧域名返回 503 时，先查线上 Ingress。旧域名的响应或入口未核实均不足以单独判定故障、推迟或拦截。
 - Incorrect use:把 Workbench 装进沙箱镜像让 agent 在 bash 里跑 `ack.py --via-workbench`——agent 可以直接 `workbench exec` 在生产节点上执行任意命令。
 - Incorrect use:沙箱里直接跑 `ack.py get`(不带 Workbench)——连内网 APIServer 超时,agent 只能推迟(2026-12-11 !1595 实际出现过)。
 - Incorrect use:只按键名打码——挂成文件的配置和 last-applied 注解里的密码会原样进入模型上下文。
@@ -298,6 +308,7 @@ runCommand: CommandRunner; // 默认执行器:execFile + killSignal SIGINT
 
 - `__tests__/ack.test.ts`:参数拼装与子进程环境裁剪(不含 `GITLAB_BOT_TOKEN`);越出白名单的命名空间 / 资源类型 / 资源名直接拒绝且不执行命令;未配置拒绝;空字符串资源名按列表处理;非 JSON 报错;单个资源超长截断;三个并发查询峰值为 1 且第一个失败不影响后两个;Pod 列表摘要(Pending 的调度原因、删除中、属主、镜像 tag)、Deployment 摘要(副本与条件)、ConfigMap 只给键名且值不出现;env 与 ConfigMap 打码且保留 `valueFrom`;挂成文件的配置(YAML、properties、JDBC、`-D`)逐处打码、普通行保留;last-applied 注解里的 JSON 递归打码;30 万字符长串 2 秒内完成;`runCommand` 超时后子进程收到 SIGINT 并完成清理(用标记文件断言);配置解析与缺 `ack.namespaces` 报错。
 - `__tests__/orchestrator.test.ts`:未配置 `ack` 时不注册 `release_ack_get`;配置后注册且查询交给注入的读取器。
+- `__tests__/ack.test.ts` 覆盖 Ingress 点查、两种列表形态、多域名与多后端、无确定入口、超长注解排除和白名单校验。`__tests__/orchestrator.test.ts` 核对各角色的入口查验提示和工具说明。
 - 部署后:主容器里 `release_ack_get` 能查到 `xhgj-sprite` 的 Deployment;沙箱容器里没有 `workbench` 命令。
 
 ---
