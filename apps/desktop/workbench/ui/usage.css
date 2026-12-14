@@ -210,3 +210,34 @@
 	color: var(--muted);
 	font-size: var(--text-s);
 }
+
+/* 回复正文下方的服务商自带联网搜索：次数，展开看搜索词与来源。 */
+.turn-search {
+	margin-top: 6px;
+	color: var(--muted);
+	font-size: var(--text-s);
+}
+.turn-search[hidden] {
+	display: none;
+}
+.turn-search > summary {
+	width: fit-content;
+	cursor: pointer;
+}
+.turn-search-body {
+	display: grid;
+	gap: 4px;
+	padding: 6px 0 2px 14px;
+}
+.turn-search-queries {
+	margin: 0;
+	overflow-wrap: anywhere;
+}
+.turn-search ol {
+	margin: 0;
+	padding-inline-start: 18px;
+}
+.turn-search a {
+	color: var(--accent);
+	overflow-wrap: anywhere;
+}

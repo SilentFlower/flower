@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { createPermissionRules, normalizeRule } from "../workbench/permission-rules.mjs";
+import { createPermissionRules, normalizeRule, webHost } from "../workbench/permission-rules.mjs";
 
 const workspace = "a".repeat(64);
 const other = "b".repeat(64);
@@ -102,4 +102,24 @@ test("规则校验与损坏文件", async () => {
 	await assert.rejects(rules.list(workspace), /权限规则文件无法读取/);
 	await writeFile(join(directory, "permission-rules.json"), JSON.stringify({ schemaVersion: 2, workspaces: {} }));
 	await assert.rejects(rules.list(workspace), /格式无效/);
+});
+
+test("网站规则：主机名按 URL 规范化，允许与拒绝都可保存", async () => {
+	assert.deepEqual(normalizeRule({ category: "web", match: { host: "Docs.Example.com" }, decision: "deny" }), {
+		category: "web",
+		match: { host: "docs.example.com" },
+		decision: "deny",
+	});
+	assert.equal(webHost("example.com:80"), "example.com");
+	assert.equal(webHost("example.com:8080"), "example.com:8080");
+	assert.equal(webHost("中文.cn"), "xn--fiq228c.cn");
+	assert.equal(webHost("[::1]:3000"), "[::1]:3000");
+	for (const host of ["", "a b", "x/y", "user@x.com", "x:99999", 7])
+		assert.throws(() => normalizeRule({ category: "web", match: { host }, decision: "allow" }), /无效的权限规则/);
+	const { rules } = await store();
+	await rules.add(workspace, { category: "web", match: { host: "example.com" }, decision: "allow" });
+	assert.deepEqual(
+		(await rules.list(workspace)).map(({ category, match, decision }) => ({ category, match, decision })),
+		[{ category: "web", match: { host: "example.com" }, decision: "allow" }],
+	);
 });

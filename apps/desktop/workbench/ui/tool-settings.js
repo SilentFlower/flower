@@ -32,7 +32,6 @@
 		const detailMenu = by("mcp-detail-menu");
 		detailMenu.addEventListener("keydown", menus.menuNavigation);
 		const redraw = {
-			preset: window.flowerSelect.mirror(by("mcp-preset"), "服务"),
 			workspace: window.flowerSelect.mirror(by("permission-workspace"), "工作区"),
 			category: window.flowerSelect.mirror(by("permission-category"), "类别"),
 		};
@@ -48,6 +47,7 @@
 		// 徽标配色沿用管理页：已连接为启用色，失败为错误色，停用为暂停色。
 		const badgeStates = { connected: "enabled", failed: "failed", disabled: "paused" };
 		const sourceText = (source = "") =>
+			// 早期版本的联网搜索模板添加的服务仍标注来源；新的联网搜索在设置 › 联网。
 			source.startsWith("preset:")
 				? "联网搜索预设"
 				: source.startsWith("import:")
@@ -377,7 +377,6 @@
 				by("mcp-keep").checked = true;
 			}
 			setMode(server ? server.transport : "json");
-			redraw.preset();
 			feedback(by("mcp-form-status"), "");
 			showOnly(form);
 			formSnapshot = formFields();
@@ -396,9 +395,6 @@
 						by("mcp-status"),
 						[added.length ? `已添加：${added.join("、")}` : "", ...errors].filter(Boolean).join("\n"),
 					);
-				} else if (mode === "preset") {
-					const saved = await host.addMcpPreset(by("mcp-preset").value, by("mcp-preset-key").value);
-					feedback(by("mcp-status"), `已添加：${saved.name}`);
 				} else {
 					const keep = Boolean(editing) && by("mcp-keep").checked;
 					const input = {
@@ -519,17 +515,6 @@
 				const data = await host.listMcpServers();
 				servers = data.servers;
 				renderedRevision = state?.mcpRevision;
-				const presets = by("mcp-preset");
-				if (!presets.options.length) {
-					presets.replaceChildren(
-						...data.presets.map((preset) => {
-							const option = element("option", "", `${preset.title}（${preset.key}）`);
-							option.value = preset.id;
-							return option;
-						}),
-					);
-					redraw.preset();
-				}
 				drawList();
 				if (detailId && !detail.hidden) openDetail(detailId, false);
 				await renderWorkspace();
@@ -594,7 +579,7 @@
 					? rule.category === "read"
 						? "读取位置"
 						: "写入位置"
-					: { command: "命令前缀", mcp: "MCP 工具", write: "工作区内写入" }[rule.category];
+					: { command: "命令前缀", mcp: "MCP 工具", write: "工作区内写入", web: "网站" }[rule.category];
 		const matchText = (rule) =>
 			rule.match.command !== undefined
 				? rule.match.command
@@ -604,7 +589,9 @@
 						? rule.match.prefix.join(" ")
 						: rule.category === "mcp"
 							? `${rule.match.server} · ${rule.match.tool}`
-							: "此工作区内的文件";
+							: rule.category === "web"
+								? rule.match.host
+								: "此工作区内的文件";
 		// 多行命令只显示首行，悬停看全文。
 		const shortText = (text) => {
 			const [first, ...rest] = text.split(/\r?\n/);
@@ -695,8 +682,9 @@
 		function syncRuleField() {
 			const category = by("permission-category").value;
 			by("permission-match-field").hidden = category === "write";
-			by("permission-match-field").firstChild.textContent = category === "mcp" ? "服务 · 工具" : "命令前缀";
-			by("permission-match").placeholder = category === "mcp" ? "例如 search · query" : "例如 git push";
+			by("permission-match-field").firstChild.textContent = { mcp: "服务 · 工具", web: "网站" }[category] ?? "命令前缀";
+			by("permission-match").placeholder =
+				{ mcp: "例如 search · query", web: "例如 example.com" }[category] ?? "例如 git push";
 		}
 
 		by("permission-add").onclick = () => {
@@ -738,6 +726,9 @@
 			else if (category === "mcp") {
 				const [server, tool] = value.split(/\s*[·:/]\s*/);
 				match = { server: server ?? "", tool: tool ?? "" };
+			} else if (category === "web") {
+				// 粘贴完整网址时只取网站部分。
+				match = { host: URL.parse(value)?.host || value };
 			} else match = { scope: "workspace" };
 			try {
 				await host.addPermissionRule(by("permission-workspace").value, { category, match, decision: "deny" });

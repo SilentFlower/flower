@@ -473,3 +473,46 @@ test("侧边追问的回答带上已记账的用量并收到推送；分叉出�
 	await access(join(data, "sessions", "usage", `${fork}.json`));
 	assert.deepEqual(await api.usageStats("today"), afterSide);
 });
+
+test("账本：服务商自带搜索并入本轮，次数累加，搜索词与来源去重，重读后仍在", async (t) => {
+	const root = await mkdtemp(join(tmpdir(), "flower-usage-search-"));
+	t.after(() => rm(root, { recursive: true, force: true }));
+	const sessionsDirectory = join(root, "sessions");
+	const usage = { input: 1, cacheRead: 0, cacheWrite: 0, output: 1, reasoning: 0, cost: { total: 0 } };
+	const owner = { session: "s-search", requestId: "r-1" };
+	let ledger = createUsageLedger({ directory: root, sessionsDirectory });
+	await ledger.add({ owner, service: "Claude", model: "c", usage });
+	assert.equal((await ledger.requests("s-search"))["r-1"].search, undefined);
+	await ledger.add({
+		owner,
+		service: "Claude",
+		model: "c",
+		usage,
+		search: { count: 2, queries: ["Flower"], sources: [{ title: "A", url: "https://a.example/" }] },
+	});
+	const turn = await ledger.add({
+		owner,
+		service: "Claude",
+		model: "c",
+		usage,
+		search: {
+			count: 1,
+			queries: ["Flower", "发布"],
+			sources: [
+				{ title: "A", url: "https://a.example/" },
+				{ title: "B", url: "https://b.example/" },
+			],
+		},
+	});
+	assert.deepEqual(turn.search, {
+		count: 3,
+		queries: ["Flower", "发布"],
+		sources: [
+			{ title: "A", url: "https://a.example/" },
+			{ title: "B", url: "https://b.example/" },
+		],
+	});
+	await ledger.flush();
+	ledger = createUsageLedger({ directory: root, sessionsDirectory });
+	assert.deepEqual((await ledger.requests("s-search"))["r-1"].search, turn.search);
+});

@@ -9,7 +9,7 @@ const protocol = 1;
 /** 管理本机工作台的专用运行时子进程和模型调用 IPC。
  * @param options Electron 启动器、分区、模型代理、个人全局指令、自动压缩设置 compaction（{ auto, threshold 百分比 }）、WSL 助手程序 wsl（{ amd64, arm64 }，仅 Windows）和事件回调；onRetry 接收带会话与请求归属的自动重试通知，
  * onUsage 接收每次模型调用的用量（带会话、请求与所属轮次 owner，子代理的 owner 是派出它的父轮次），
- * onLog 接收工作进程退出、失去响应与异常的运行日志条目
+ * onLog 接收工作进程退出、失去响应与异常的运行日志条目；webCall 处理读网页与联网搜索（帧的 op 区分操作）
  * @returns 启动、请求与关闭操作
  */
 export function createRuntimeHost({
@@ -30,6 +30,7 @@ export function createRuntimeHost({
 	requestQuestion,
 	mcpTools,
 	callMcp,
+	webCall,
 	runShell,
 	shellJob,
 }) {
@@ -261,6 +262,9 @@ export function createRuntimeHost({
 				break;
 			case "mcp-call":
 				if (typeof frame.id === "string") void hostRequest(frame, "mcp-call-result", callMcp);
+				break;
+			case "web":
+				if (typeof frame.id === "string") void hostRequest(frame, "web-result", webCall);
 				break;
 			case "shell":
 				if (typeof frame.id === "string") void hostRequest(frame, "shell-result", runShell);

@@ -1,0 +1,33 @@
+/* 设置「联网」：搜索服务与 Key。 */
+.web-search-form {
+	display: grid;
+	gap: 12px;
+	max-width: 640px;
+	padding: 4px 0 12px;
+}
+
+#web-search-key {
+	font-family: var(--mono);
+}
+
+.web-search-actions {
+	justify-content: flex-end;
+}
+
+.web-search-actions .button[hidden],
+.web-search-form .automation-line[hidden] {
+	display: none;
+}
+
+.web-note {
+	margin: 0;
+	color: var(--muted);
+	font-size: var(--text-s);
+}
+
+/* 用模型自带搜索：服务商与模型并排，窄时上下排。 */
+.web-search-model:not([hidden]) {
+	display: grid;
+	grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+	gap: 12px;
+}

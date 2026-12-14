@@ -6,15 +6,16 @@
 /** 会话权限档：只读、请求批准、自动编辑、完全访问。 */
 export const permissionModes = Object.freeze(["read", "ask", "auto", "full"]);
 
-/** 工具类别。读取不经档位限制，其余按档位默认值裁决。 */
-export const toolCategories = Object.freeze(["read", "write", "command", "mcp"]);
+/** 工具类别。读取不经档位限制，其余按档位默认值裁决；web 为读取网页，按网站审批。 */
+export const toolCategories = Object.freeze(["read", "write", "command", "mcp", "web"]);
 
 // 「自动编辑」只放行工作区内写入；命令与 MCP 可能造成工作区外的副作用，仍然询问。
+// 读取网页不改本机，只读档也可以读；但网址本身能把数据带出去，除完全访问外每个网站都先询问。
 const defaults = {
-	read: { write: "read", command: "read", mcp: "read" },
-	ask: { write: "ask", command: "ask", mcp: "ask" },
-	auto: { write: "allow", command: "ask", mcp: "ask" },
-	full: { write: "allow", command: "allow", mcp: "allow" },
+	read: { write: "read", command: "read", mcp: "read", web: "ask" },
+	ask: { write: "ask", command: "ask", mcp: "ask", web: "ask" },
+	auto: { write: "allow", command: "ask", mcp: "ask", web: "ask" },
+	full: { write: "allow", command: "allow", mcp: "allow", web: "allow" },
 };
 
 const credentialFolders = /(?:^|\/)\.(?:ssh|aws|gnupg|azure|kube)(?:\/|$)/;
@@ -141,6 +142,7 @@ export function matchesRule(rule, request) {
 		const paths = Array.isArray(request.paths) ? request.paths : [];
 		return paths.length > 0 && paths.every((path) => normalized(path) === normalized(rule.match.path));
 	}
+	if (request.category === "web") return typeof rule.match.host === "string" && rule.match.host === request.host;
 	if (request.category === "mcp") return rule.match.server === request.server && rule.match.tool === request.mcpTool;
 	if (request.category === "write") return rule.match.scope === "workspace";
 	if (request.category !== "command" || typeof request.command !== "string") return false;
@@ -171,7 +173,7 @@ export function evaluatePermission({ mode, request, rules = [], sessionAllows = 
 		return { decision: "deny", reason: "credential" };
 	if (rules.some((rule) => rule.decision === "deny" && matchesRule(rule, request)))
 		return { decision: "deny", reason: "rule" };
-	if (category !== "read" && level === "read") return { decision: "read", reason: "read-only" };
+	if (category !== "read" && category !== "web" && level === "read") return { decision: "read", reason: "read-only" };
 	const allowed = (rule) => rule.decision === "allow" && matchesRule(rule, request);
 	// 允许规则只放宽询问，不能越过工作区边界，所以工作区外先于允许规则判断；只有逐个记住的固定位置能放行。
 	if (level !== "full" && paths.some((path) => !inside(path))) {

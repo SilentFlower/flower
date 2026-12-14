@@ -34,27 +34,6 @@ const retryAfter = 30_000;
 const signInTimeout = 5 * 60_000;
 const clientName = "Flower Desktop";
 
-/** 联网搜索预设：只需填写 Key。包版本固定，避免每次拉起时取到未审阅的新版本。 */
-export const mcpPresets = Object.freeze([
-	{ id: "exa", name: "exa", title: "Exa", command: "npx", args: ["-y", "exa-mcp-server@3.5.1"], key: "EXA_API_KEY" },
-	{
-		id: "tavily",
-		name: "tavily",
-		title: "Tavily",
-		command: "npx",
-		args: ["-y", "tavily-mcp@0.2.22"],
-		key: "TAVILY_API_KEY",
-	},
-	{
-		id: "brave",
-		name: "brave-search",
-		title: "Brave Search",
-		command: "npx",
-		args: ["-y", "@brave/brave-search-mcp-server@2.2.0", "--transport", "stdio"],
-		key: "BRAVE_API_KEY",
-	},
-]);
-
 const sha256 = (value) => createHash("sha256").update(value).digest("hex");
 
 // 配置值里的 ${VAR} 在连接时从 Main 环境展开，保存时保持原样。
@@ -446,8 +425,6 @@ export function createMcpManager({
 	}
 
 	return {
-		presets: mcpPresets,
-
 		/** 全局服务列表，含连接状态与工具。 */
 		async list() {
 			return (await readServers()).map(publicServer);

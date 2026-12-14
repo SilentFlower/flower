@@ -16,6 +16,7 @@
 		mcp: by("mcp-settings"),
 		permissions: by("permission-settings"),
 		notify: by("notify-settings"),
+		web: by("web-settings"),
 		update: by("desktop-update"),
 		diagnostics: by("diagnostics-settings"),
 		shortcuts: by("shortcut-settings"),

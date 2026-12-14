@@ -394,3 +394,15 @@
 		color: Highlight;
 	}
 }
+
+/* 服务商的联网搜索：说明与「检测」同一行，窄时按钮换到下一行。 */
+.service-web-search-line {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 8px;
+}
+.service-web-search-line .model-help {
+	flex: 1 1 260px;
+	margin: 0;
+}

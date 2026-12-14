@@ -37,6 +37,15 @@ export function describeToolCall(toolName, args, attachmentName, labelPath = (pa
 		return args.background === true ? `后台：${shown}` : shown;
 	}
 	if (toolName === "command_job") return describeCommandJob(args, field);
+	if (toolName === "read_web_page") {
+		const url = URL.parse(field(args.url) ?? "");
+		const shown = url ? `${url.host}${url.pathname === "/" ? "" : url.pathname}` : field(args.url);
+		return shown && (Array.from(shown).length > 80 ? `${Array.from(shown).slice(0, 79).join("")}…` : shown);
+	}
+	if (toolName === "web_search") {
+		const query = field(args.query);
+		return query && Array.from(query).slice(0, 80).join("");
+	}
 	if (toolName === "search_files" || toolName === "find_files") {
 		const pattern = field(args.pattern);
 		const scope = [field(args.path), field(args.glob)].filter(Boolean).map(display).join(" · ");

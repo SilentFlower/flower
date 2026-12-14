@@ -18,6 +18,7 @@ import {
 	parseModelId,
 	parsePrice,
 } from "./model-settings.mjs";
+import { nativeSearch, webSearchModes } from "./native-search.mjs";
 import { readJson, storageKey, writeJson } from "./storage.mjs";
 
 const levels = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
@@ -131,6 +132,7 @@ function restoreService(input, safeStorage) {
 		name: serviceName(input.name, baseUrl),
 		baseUrl,
 		api: parseModelApi(input.api),
+		webSearch: webSearchModes.includes(input.webSearch) ? input.webSearch : "auto",
 		modelId,
 		models,
 		encryptedKey: input.encryptedKey,
@@ -169,10 +171,12 @@ export function writeModelLibrary(path, library) {
 	return writeJson(path, {
 		version: 2,
 		activeId: library.activeId,
-		// 接口为缺省的 Chat Completions 时不写，旧版本读取新文件不受影响。
-		services: library.services.map(({ apiKey, keyUnavailable, api, ...service }) =>
-			api === modelApis[0] ? service : { ...service, api },
-		),
+		// 接口为缺省的 Chat Completions、联网搜索为缺省的 auto 时不写，旧版本读取新文件不受影响。
+		services: library.services.map(({ apiKey, keyUnavailable, api, webSearch, ...service }) => ({
+			...service,
+			...(api !== modelApis[0] && { api }),
+			...(webSearch && webSearch !== "auto" && { webSearch }),
+		})),
 	});
 }
 
@@ -266,7 +270,7 @@ function selection(service, catalog) {
 /** 生成可发送给渲染器的设置摘要。@param {object} service 主进程服务 @param {Map} catalog 服务声明 @returns {object|undefined} 去除凭据的摘要 */
 export function publicService(service, catalog) {
 	if (!service) return;
-	const { id, name, baseUrl, api, modelId, models, encryptedKey, keyUnavailable } = service;
+	const { id, name, baseUrl, api, webSearch, modelId, models, encryptedKey, keyUnavailable } = service;
 	const { available, effort } = selection(service, catalog);
 	const context = modelId
 		? describeContextWindow(modelId, models.find((entry) => entry.id === modelId)?.contextWindow)
@@ -276,6 +280,9 @@ export function publicService(service, catalog) {
 		name,
 		baseUrl,
 		api: parseModelApi(api),
+		// 联网搜索的设置值与实际是否开启（auto 按官方地址判断）。
+		webSearch: webSearch ?? "auto",
+		nativeSearch: nativeSearch(service),
 		modelId,
 		// context、output 与 pricing 只用于展示，不写入 model.json。
 		models: models.map((entry) => ({
@@ -327,6 +334,8 @@ export function updateService(library, input, safeStorage) {
 		name: serviceName(input.name ?? previous?.name, baseUrl),
 		baseUrl,
 		api,
+		// 表单没有给出时沿用原设置。
+		webSearch: webSearchModes.includes(input.webSearch) ? input.webSearch : (previous?.webSearch ?? "auto"),
 		modelId: input.keepSelectedModel === true && current ? previous.modelId : modelId,
 		models,
 		encryptedKey,

@@ -5,7 +5,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { convertServer, createMcpManager, mcpPresets, serverMap } from "../workbench/mcp.mjs";
+import { convertServer, createMcpManager, serverMap } from "../workbench/mcp.mjs";
 
 const server = fileURLToPath(new URL("./fixtures/mcp-echo-server.mjs", import.meta.url));
 
@@ -243,8 +243,4 @@ test("配置转换、服务表识别与预设", () => {
 	assert.deepEqual(http.server.oauthConfig, { clientId: "id" });
 	assert.equal(http.secret.clientSecret, "s");
 	assert.match(convertServer("太长".repeat(20), { command: "x" }).error, /名称只能包含/);
-	for (const preset of mcpPresets) {
-		assert.match(preset.args.join(" "), /@\d+\.\d+\.\d+/);
-		assert.match(preset.key, /_API_KEY$/);
-	}
 });

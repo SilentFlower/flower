@@ -47,6 +47,8 @@ window.agentUI = (() => {
 		write_file: ["正在写入", "已写入", "写入", "个文件"],
 		run_command: ["正在运行", "已运行", "运行", "条命令"],
 		skill: ["正在读取技能", "已读取技能", "读取", "次技能"],
+		read_web_page: ["正在读取网页", "已读取网页", "读取", "个网页"],
+		web_search: ["正在联网搜索", "已联网搜索", "联网搜索", "次"],
 		// 命令管理的目标已写明动作，如「读取命令输出 1a2b3c4d」。
 		command_job: ["", "", "操作", "次命令"],
 		ask_user_question: ["提出问题", "已询问", "询问", "组问题"],
@@ -1165,7 +1167,15 @@ window.agentUI = (() => {
 	}
 
 	// 目标不是文件路径的工具，展示时不按 / 截取最后一级。
-	const plainTargets = new Set(["run_command", "search_files", "find_files", "command_job", "subagent"]);
+	const plainTargets = new Set([
+		"run_command",
+		"search_files",
+		"find_files",
+		"command_job",
+		"subagent",
+		"read_web_page",
+		"web_search",
+	]);
 	/** 展示用目标只保留最后一级，完整路径放在悬停提示。@param {object} step 工具步骤 @returns {string} 目标名 */
 	const targetName = ({ toolName, target }) =>
 		plainTargets.has(toolName) ? (target ?? "") : (target?.split("/").at(-1) ?? "");
@@ -1541,8 +1551,23 @@ window.agentUI = (() => {
 				...actions.plans,
 				markdown: (target) => window.flowerMarkdown.view(target, actions.openLink, actions.paths),
 			});
+		// 服务商自带的联网搜索不经工具步骤，在正文下方显示次数，展开看搜索词与来源。
+		const searchRow = element("details", "turn-search");
+		const searchSummary = element("summary");
+		const searchBody = element("div", "turn-search-body");
+		searchRow.append(searchSummary, searchBody);
+		searchRow.hidden = true;
+		let searchKey = "";
 		// 插话后的回复段插在上一段之后，思考始终留在最后一段正文下方。
-		reply.append(firstReply, thought.node, ...(plans ? [plans.node] : []), failure, compactRow, deliveries.node);
+		reply.append(
+			firstReply,
+			thought.node,
+			...(plans ? [plans.node] : []),
+			failure,
+			compactRow,
+			searchRow,
+			deliveries.node,
+		);
 		const changes = actions.turnChanges && window.flowerTurnChanges.card(actions.turnChanges);
 		if (changes) reply.append(changes.node);
 		// 最近一次压缩落在本轮之前或之后时显示分隔，注明自动还是手动；早期检查点不区分。
@@ -1572,6 +1597,37 @@ window.agentUI = (() => {
 			for (const [name, value] of details(used, legacy)) list.append(element("dt", "", name), element("dd", "", value));
 			usageCard.replaceChildren(element("strong", "", "本轮用量"), list);
 			if (legacy) usageCard.append(element("p", "", "升级前的回答只记录了 tokens。"));
+		}
+		/**
+		 * 刷新联网搜索行；记录不变时不重建节点，保留展开状态。
+		 * @param {{count: number, queries: string[], sources: {title: string, url: string}[]} | undefined} search 本轮自带搜索
+		 */
+		function showSearch(search) {
+			const key = search ? JSON.stringify(search) : "";
+			if (key === searchKey) return;
+			searchKey = key;
+			searchRow.hidden = !search;
+			if (!search) return;
+			searchSummary.textContent = `联网搜索 ${search.count} 次${search.sources.length ? ` · ${search.sources.length} 个来源` : ""}`;
+			const parts = [];
+			if (search.queries.length) parts.push(element("p", "turn-search-queries", `搜索：${search.queries.join("、")}`));
+			if (search.sources.length) {
+				const list = element("ol");
+				for (const source of search.sources) {
+					const link = element("a", "", source.title);
+					link.href = source.url;
+					link.title = source.url;
+					link.addEventListener("click", (event) => {
+						event.preventDefault();
+						if (event.isTrusted) actions.openLink(source.url);
+					});
+					const item = element("li");
+					item.append(link);
+					list.append(item);
+				}
+				parts.push(list);
+			} else parts.push(element("p", "turn-search-queries", "服务商没有返回来源链接。"));
+			searchBody.replaceChildren(...parts);
 		}
 		return {
 			node,
@@ -1610,6 +1666,7 @@ window.agentUI = (() => {
 				// 重试等待用提醒色显示倒计时，不叠加首包前的扫光。
 				status.toggleAttribute("data-thinking", waiting && !retrying);
 				showUsage(record.usage ?? record.archivedUsage, !record.usage);
+				showSearch(record.usage?.search);
 				const reasoning = record.status === "running" && !awaitingAnswer ? (record.reasoning ?? "") : "";
 				thought.update(reasoning, record.thinking);
 				cancel.hidden = awaitingAnswer || !["queued", "running"].includes(record.status);

@@ -27,6 +27,28 @@ function emptyTotals() {
 }
 
 /**
+ * 把一次请求的自带联网搜索并入本轮：次数累加，搜索词与来源去重后各保留前 10、20 条。
+ * @param {object} turn 本轮累计用量
+ * @param {{count: number, queries: string[], sources: {title: string, url: string}[]} | undefined} search 本次搜索
+ * @returns {void}
+ */
+function mergeSearch(turn, search) {
+	if (!search || !(count(search.count) > 0)) return;
+	turn.search ??= { count: 0, queries: [], sources: [] };
+	turn.search.count += count(search.count);
+	for (const query of Array.isArray(search.queries) ? search.queries : [])
+		if (typeof query === "string" && !turn.search.queries.includes(query) && turn.search.queries.length < 10)
+			turn.search.queries.push(query);
+	for (const source of Array.isArray(search.sources) ? search.sources : [])
+		if (
+			typeof source?.url === "string" &&
+			!turn.search.sources.some(({ url }) => url === source.url) &&
+			turn.search.sources.length < 20
+		)
+			turn.search.sources.push({ title: String(source.title ?? source.url), url: source.url });
+}
+
+/**
  * 模型用量账本：按天汇总的统计与按会话保存的每轮用量。
  * 统计写在 `<资料目录>/usage.json`，删除会话不影响；每轮用量写在 `sessions/usage/<会话>.json`，随会话删除。
  * 每次记账后立即写盘，同一文件串行写入；文件损坏时按空账本处理并调用 onError。
@@ -87,11 +109,11 @@ export function createUsageLedger({ directory, sessionsDirectory, now = Date.now
 		/**
 		 * 记一次模型调用。
 		 * @param {{owner?: {session: string, requestId: string}, subagent?: boolean, service: string, model: string,
-		 * currency?: string, usage: object, outputMs?: number}} entry 归属轮次、是否来自子代理、服务名称、模型、
-		 * 单价币种（没有单价时缺省）、pi 用量与输出用时
+		 * currency?: string, usage: object, outputMs?: number, search?: object}} entry 归属轮次、是否来自子代理、服务名称、模型、
+		 * 单价币种（没有单价时缺省）、pi 用量、输出用时与服务商自带搜索（次数、搜索词与来源）
 		 * @returns {Promise<object|undefined>} 归属轮次累计后的用量，没有归属时为空
 		 */
-		async add({ owner, subagent, service, model, currency, usage, outputMs }) {
+		async add({ owner, subagent, service, model, currency, usage, outputMs, search }) {
 			const amounts = Object.fromEntries(fields.map((field) => [field, count(usage?.[field])]));
 			// 没有单价时 pi 算出的费用为 0，不归入任何币种。
 			const cost = currency ? count(usage?.cost?.total) : 0;
@@ -124,6 +146,7 @@ export function createUsageLedger({ directory, sessionsDirectory, now = Date.now
 			turn.outputMs += count(outputMs);
 			if (model && !turn.models.includes(model)) turn.models.push(model);
 			if (currency) turn.costs[currency] = (turn.costs[currency] ?? 0) + cost;
+			mergeSearch(turn, search);
 			save(sessionPath(owner.session), record);
 			return structuredClone(turn);
 		},

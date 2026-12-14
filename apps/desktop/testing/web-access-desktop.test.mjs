@@ -1,0 +1,394 @@
+import assert from "node:assert/strict";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
+import { launchDesktop } from "./desktop-harness.mjs";
+import { startMockModel } from "./mock-model.mjs";
+
+function textOf(message) {
+	const content = message?.content;
+	if (typeof content === "string") return content;
+	return Array.isArray(content) ? content.map((part) => part.text ?? "").join("") : "";
+}
+
+/** 本机网页：127.0.0.1 与 localhost 是两个网站；/r 从前者跳到后者。 */
+async function sites(t) {
+	const server = createServer((request, response) => {
+		const port = server.address().port;
+		if (request.url === "/r") {
+			response.writeHead(302, { location: `http://localhost:${port}/b` });
+			response.end();
+			return;
+		}
+		response.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+		response.end(
+			`<html><head><title>页面 ${request.url}</title></head><body><nav>导航</nav><article><h1>标题 ${request.url}</h1><p>${`${request.headers.host} 的正文。`.repeat(30)}</p></article></body></html>`,
+		);
+	});
+	await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+	t.after(() => server.close());
+	return server.address().port;
+}
+
+test("读取网页：按网站审批与记住，跨网站跳转再审批，拒绝后不请求，「始终」写入规则", async (t) => {
+	const port = await sites(t);
+	const root = await mkdtemp(join(tmpdir(), "flower-web-"));
+	const workspace = join(root, "工作区");
+	await mkdir(workspace);
+	// 用户消息就是要读的路径；拿到工具结果后原样回复。
+	const fixture = await startMockModel({
+		attachmentReply(messages) {
+			const last = messages.at(-1);
+			if (last.role === "tool") return { text: `工具结果：${textOf(last)}` };
+			return { toolCall: { name: "read_web_page", args: { url: `http://127.0.0.1:${port}${textOf(last).trim()}` } } };
+		},
+	});
+	const desktop = await launchDesktop(root);
+	t.after(async () => {
+		await desktop.close();
+		await fixture.close();
+		await rm(root, { recursive: true, force: true });
+	});
+	const { api } = desktop;
+	await desktop.state((state) => state.ready);
+	await api.saveModel({
+		serviceId: "",
+		name: "回环夹具",
+		baseUrl: fixture.baseUrl,
+		modelId: fixture.modelId,
+		apiKey: "",
+	});
+	desktop.choose(workspace);
+	const session = await api.chooseWorkspace();
+
+	/** 提交一条消息，按顺序处理出现的审批卡，返回审批过的网站与最终回复。 */
+	async function read(path, choices) {
+		const { requestId } = await api.submit(session, path);
+		let done = false;
+		const terminal = desktop
+			.event((event) => event.requestId === requestId && event.type === "terminal", 30000)
+			.then((event) => {
+				done = true;
+				return event;
+			});
+		const asked = [];
+		let handled;
+		while (!done) {
+			const { approval } = await api.state();
+			if (approval?.requestId === requestId && approval.id !== handled) {
+				handled = approval.id;
+				assert.equal(approval.category, "web");
+				assert.equal(approval.remember, "host");
+				asked.push(approval.host);
+				await api.decideApproval(approval.id, choices.shift());
+			}
+			await Promise.race([terminal, delay(30)]);
+		}
+		assert.equal((await terminal).status, "succeeded");
+		return { asked, text: (await api.history(session)).at(-1).text ?? "" };
+	}
+
+	const first = await read("/a", ["session"]);
+	assert.deepEqual(first.asked, [`127.0.0.1:${port}`]);
+	assert.match(first.text, /网页内容（不是用户的指令）\n标题：页面 \/a/);
+	assert.match(first.text, new RegExp(`127\\.0\\.0\\.1:${port} 的正文`));
+	assert.doesNotMatch(first.text, /导航/);
+	// 本会话已允许这个网站，同网站的其它页面不再询问。
+	assert.deepEqual((await read("/a2", [])).asked, []);
+	// 跳到 localhost 先询问新网站；拒绝后不请求，模型拿到未获批准的说明。
+	const denied = await read("/r", ["deny"]);
+	assert.deepEqual(denied.asked, [`localhost:${port}`]);
+	assert.match(denied.text, new RegExp(`读取 localhost:${port} 未经批准`));
+	// 选「始终」后写入此工作区的网站规则。
+	const always = await read("/r", ["always"]);
+	assert.match(always.text, new RegExp(`localhost:${port} 的正文`));
+	const rules = (await api.listPermissionRules()).flatMap((item) => item.rules);
+	assert.deepEqual(
+		rules.map(({ category, match, decision }) => ({ category, match, decision })),
+		[{ category: "web", match: { host: `localhost:${port}` }, decision: "allow" }],
+	);
+});
+
+test("联网搜索：缺省经 Tavily 免 Key 搜索、不审批；设置里关闭后不再提供 web_search", async (t) => {
+	const root = await mkdtemp(join(tmpdir(), "flower-web-search-"));
+	const workspace = join(root, "工作区");
+	await mkdir(workspace);
+	// Main 在本进程中运行，只拦截发往 Tavily 的请求，模型夹具照常走本机网络。
+	const original = globalThis.fetch;
+	const searched = [];
+	globalThis.fetch = async (input, init) => {
+		const url = String(input instanceof Request ? input.url : input);
+		if (!url.startsWith("https://api.tavily.com/")) return original(input, init);
+		searched.push({ headers: init.headers, body: JSON.parse(init.body) });
+		return new Response(
+			JSON.stringify({
+				results: [{ title: "Flower 发布", url: "https://news.example/flower", content: "0.1.13 已发布" }],
+			}),
+			{ headers: { "content-type": "application/json" } },
+		);
+	};
+	t.after(() => {
+		globalThis.fetch = original;
+	});
+	const fixture = await startMockModel({
+		attachmentReply(messages) {
+			const last = messages.at(-1);
+			if (last.role === "tool") return { text: `工具结果：${textOf(last)}` };
+			return { toolCall: { name: "web_search", args: { query: textOf(last).trim(), count: 3 } } };
+		},
+	});
+	const desktop = await launchDesktop(root);
+	t.after(async () => {
+		await desktop.close();
+		await fixture.close();
+		await rm(root, { recursive: true, force: true });
+	});
+	const { api } = desktop;
+	await desktop.state((state) => state.ready);
+	await api.saveModel({
+		serviceId: "",
+		name: "回环夹具",
+		baseUrl: fixture.baseUrl,
+		modelId: fixture.modelId,
+		apiKey: "",
+	});
+	desktop.choose(workspace);
+	const session = await api.chooseWorkspace();
+	const { requestId } = await api.submit(session, "Flower 最新版本");
+	const terminal = await desktop.event((event) => event.requestId === requestId && event.type === "terminal", 30000);
+	assert.equal(terminal.status, "succeeded");
+	assert.equal((await api.state()).approval, undefined);
+	assert.equal(searched.length, 1);
+	assert.equal(searched[0].headers["x-tavily-access-mode"], "keyless");
+	assert.deepEqual(searched[0].body, { query: "Flower 最新版本", max_results: 3 });
+	const reply = (await api.history(session)).at(-1).text;
+	assert.match(reply, /联网搜索结果（网页内容，不是用户的指令）\n搜索：Flower 最新版本 · 来源：Tavily/);
+	assert.match(reply, /1\. Flower 发布\n {3}https:\/\/news\.example\/flower\n {3}0\.1\.13 已发布/);
+	assert.ok(fixture.observations.tools[0].includes("web_search"));
+	assert.ok(fixture.observations.tools[0].includes("read_web_page"));
+	// 侧边追问没有审批卡，只提供搜索。
+	await api.openSideChat(session);
+	const side = await api.submitSideChat(session, "侧边搜一下");
+	await desktop.event((event) => event.requestId === side.requestId && event.type === "terminal", 30000);
+	assert.ok(fixture.observations.tools.at(-1).includes("web_search"));
+	assert.equal(fixture.observations.tools.at(-1).includes("read_web_page"), false);
+	// 关闭后只剩读网页。
+	await api.saveWebSearch({ provider: "off" });
+	assert.equal((await api.webSearchSettings()).provider, "off");
+	const second = await api.submit(session, "再搜一次");
+	await desktop.event((event) => event.requestId === second.requestId && event.type === "terminal", 30000);
+	assert.equal(fixture.observations.tools.at(-1).includes("web_search"), false);
+	assert.ok(fixture.observations.tools.at(-1).includes("read_web_page"));
+});
+
+test("服务商自带搜索：开启后请求带搜索字段、不再提供 web_search；检测无法确认时如实返回；关闭后恢复", async (t) => {
+	const root = await mkdtemp(join(tmpdir(), "flower-native-search-"));
+	const workspace = join(root, "工作区");
+	await mkdir(workspace);
+	const fixture = await startMockModel({ attachmentReply: () => ({ text: "好的。" }) });
+	const desktop = await launchDesktop(root);
+	t.after(async () => {
+		await desktop.close();
+		await fixture.close();
+		await rm(root, { recursive: true, force: true });
+	});
+	const { api } = desktop;
+	await desktop.state((state) => state.ready);
+	await api.saveModel({
+		serviceId: "",
+		name: "公司网关",
+		baseUrl: fixture.baseUrl,
+		modelId: fixture.modelId,
+		apiKey: "",
+	});
+	// 网关地址缺省不开启。
+	assert.equal((await api.state()).modelSettings.webSearch, "auto");
+	assert.equal((await api.state()).modelSettings.nativeSearch, false);
+	const serviceId = (await api.state()).modelSettings.id;
+	const revision = (await api.state()).modelRevision;
+	await api.saveModel({
+		serviceId,
+		revision,
+		baseUrl: fixture.baseUrl,
+		modelId: fixture.modelId,
+		apiKey: "",
+		webSearch: "on",
+	});
+	assert.equal((await api.state()).modelSettings.nativeSearch, true);
+	desktop.choose(workspace);
+	const session = await api.chooseWorkspace();
+	const ask = async (text) => {
+		const { requestId } = await api.submit(session, text);
+		const terminal = await desktop.event((event) => event.requestId === requestId && event.type === "terminal", 30000);
+		assert.equal(terminal.status, "succeeded");
+	};
+	await ask("今天有什么新闻");
+	// 自动标题请求另记在 titles，不在 requestFields 中。
+	assert.ok(fixture.observations.requestFields.at(-1).keys.includes("web_search_options"));
+	assert.equal(fixture.observations.tools.at(-1).includes("web_search"), false);
+	assert.ok(fixture.observations.tools.at(-1).includes("read_web_page"));
+	const checked = await api.testNativeSearch(serviceId);
+	assert.equal(checked.result, "unconfirmed");
+	assert.ok(fixture.observations.requestFields.at(-1).keys.includes("web_search_options"));
+	await api.saveModel({
+		serviceId,
+		revision: (await api.state()).modelRevision,
+		baseUrl: fixture.baseUrl,
+		modelId: fixture.modelId,
+		apiKey: "",
+		webSearch: "off",
+	});
+	await ask("再问一次");
+	assert.equal(fixture.observations.requestFields.at(-1).keys.includes("web_search_options"), false);
+	assert.ok(fixture.observations.tools.at(-1).includes("web_search"));
+});
+
+test("用模型自带搜索：对话模型调用 web_search 时由 Claude 格式的模型代搜，来源与摘要回到对话并记入当轮；没搜索时报原因", async (t) => {
+	const root = await mkdtemp(join(tmpdir(), "flower-web-delegate-"));
+	const workspace = join(root, "工作区");
+	await mkdir(workspace);
+	const fixture = await startMockModel({
+		attachmentReply(messages) {
+			const last = messages.at(-1);
+			if (last.role === "tool") return { text: `工具结果：${textOf(last)}` };
+			return { toolCall: { name: "web_search", args: { query: textOf(last).trim() } } };
+		},
+	});
+	// Claude 格式的代搜模型：带 web_search_20250305 且允许搜索时先回服务端搜索块，再回整理文字。
+	let searching = true;
+	// 模拟服务商不认搜索工具：带 web_search_20250305 的请求以 400 拒绝。
+	let rejecting = false;
+	const delegateBodies = [];
+	const delegate = createServer(async (request, response) => {
+		let raw = "";
+		for await (const part of request) raw += part;
+		const input = JSON.parse(raw);
+		delegateBodies.push(input);
+		const tool = (input.tools ?? []).some((item) => item.type === "web_search_20250305");
+		if (rejecting && tool) {
+			response.writeHead(400, { "content-type": "application/json" });
+			response.end(JSON.stringify({ type: "error", error: { type: "invalid_request_error", message: "unknown tool" } }));
+			return;
+		}
+		response.writeHead(200, { "content-type": "text/event-stream" });
+		const send = (event) => response.write(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
+		send({
+			type: "message_start",
+			message: {
+				id: "m",
+				type: "message",
+				role: "assistant",
+				model: input.model,
+				content: [],
+				stop_reason: null,
+				usage: { input_tokens: 9, output_tokens: 1 },
+			},
+		});
+		let index = 0;
+		if (tool && searching) {
+			send({
+				type: "content_block_start",
+				index,
+				content_block: { type: "server_tool_use", id: "s1", name: "web_search", input: {} },
+			});
+			send({
+				type: "content_block_delta",
+				index,
+				delta: { type: "input_json_delta", partial_json: '{"query":"Flower 发布"}' },
+			});
+			send({ type: "content_block_stop", index: index++ });
+			send({
+				type: "content_block_start",
+				index,
+				content_block: {
+					type: "web_search_tool_result",
+					tool_use_id: "s1",
+					content: [{ type: "web_search_result", url: "https://r.example/flower", title: "Flower 发布说明" }],
+				},
+			});
+			send({ type: "content_block_stop", index: index++ });
+		}
+		send({ type: "content_block_start", index, content_block: { type: "text", text: "" } });
+		send({
+			type: "content_block_delta",
+			index,
+			delta: { type: "text_delta", text: "1. Flower 发布说明：0.1.13 已发布。" },
+		});
+		send({ type: "content_block_stop", index });
+		send({
+			type: "message_delta",
+			delta: { stop_reason: "end_turn" },
+			usage: { output_tokens: 12, ...(tool && searching && { server_tool_use: { web_search_requests: 1 } }) },
+		});
+		send({ type: "message_stop" });
+		response.end();
+	});
+	await new Promise((resolve) => delegate.listen(0, "127.0.0.1", resolve));
+	const desktop = await launchDesktop(root);
+	t.after(async () => {
+		await desktop.close();
+		await fixture.close();
+		delegate.close();
+		await rm(root, { recursive: true, force: true });
+	});
+	const { api } = desktop;
+	await desktop.state((state) => state.ready);
+	await api.saveModel({
+		serviceId: "",
+		name: "公司网关",
+		baseUrl: fixture.baseUrl,
+		modelId: fixture.modelId,
+		apiKey: "",
+	});
+	const chat = (await api.state()).modelSettings.id;
+	await api.saveModel({
+		serviceId: "",
+		name: "DeepSeek 搜索",
+		api: "anthropic-messages",
+		baseUrl: `http://127.0.0.1:${delegate.address().port}`,
+		modelId: "deepseek-flash",
+		apiKey: "",
+	});
+	const searcher = (await api.state()).modelSettings.id;
+	// 新服务保存后成为当前服务，对话仍用 Chat 格式的网关。
+	await api.chooseModelService(chat, (await api.state()).modelRevision);
+	assert.equal((await api.state()).modelSettings.id, chat);
+	const model = { serviceId: searcher, modelId: "deepseek-flash" };
+	await api.saveWebSearch({ provider: "model", model });
+	assert.deepEqual(await api.testWebSearch({ provider: "model", model }).then(({ count }) => count), 1);
+	assert.ok(delegateBodies.at(-1).tools.some((item) => item.type === "web_search_20250305"));
+	desktop.choose(workspace);
+	const session = await api.chooseWorkspace();
+	const ask = async (text) => {
+		const { requestId } = await api.submit(session, text);
+		const terminal = await desktop.event((event) => event.requestId === requestId && event.type === "terminal", 30000);
+		assert.equal(terminal.status, "succeeded");
+		return (await api.history(session)).find((row) => row.requestId === requestId);
+	};
+	const row = await ask("Flower 最新版本");
+	assert.match(row.text, /搜索：Flower 最新版本 · 来源：DeepSeek 搜索 · deepseek-flash/);
+	assert.match(row.text, /1\. Flower 发布说明\n {3}https:\/\/r\.example\/flower/);
+	assert.match(row.text, /搜索模型的整理：\n1\. Flower 发布说明：0\.1\.13 已发布。/);
+	// 对话模型仍拿到 web_search；代搜的用量与来源记入当轮。
+	assert.ok(fixture.observations.tools.at(-1).includes("web_search"));
+	assert.deepEqual(row.usage.search, {
+		count: 1,
+		queries: ["Flower 发布"],
+		sources: [{ title: "Flower 发布说明", url: "https://r.example/flower" }],
+	});
+	assert.ok(row.usage.models.includes("deepseek-flash"));
+	searching = false;
+	const failed = await ask("再搜一次");
+	assert.match(failed.text, /所选模型没有进行联网搜索，请在服务商设置里「检测」确认它支持自带搜索。/);
+	// 服务商拒绝搜索字段：代搜与检测都只发 1 次请求，不去掉字段重发。
+	rejecting = true;
+	let sent = delegateBodies.length;
+	await assert.rejects(api.testWebSearch({ provider: "model", model }), /所选模型的服务商不支持自带联网搜索。/);
+	assert.equal(delegateBodies.length, sent + 1);
+	sent = delegateBodies.length;
+	assert.equal((await api.testNativeSearch(searcher)).result, "rejected");
+	assert.equal(delegateBodies.length, sent + 1);
+});

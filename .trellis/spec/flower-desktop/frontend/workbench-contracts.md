@@ -727,7 +727,7 @@ thoughts?: { after: number /* 其前已有的工具调用次数 */, text: string
 // 会话权限档：writeModes = read | ask | auto（界面名「自动编辑」）| full；未设置为 auto，未知值回落 read
 evaluatePermission({ mode, request, rules, sessionAllows, inside, home }) // → { decision: "allow"|"ask"|"deny"|"read", reason }
 // worker → Host → Main
-{ kind: "approval", id, session, workspaceId, requestId, runId, category: "read"|"write"|"command"|"mcp", ...request, subagent? } // read 与文件写入字段见「工作区编辑与命令工具」
+{ kind: "approval", id, session, workspaceId, requestId, runId, category: "read"|"write"|"command"|"mcp"|"web", ...request, subagent? } // read 与文件写入字段见「工作区编辑与命令工具」，web 见「联网」
 { kind: "cancel-approval", id }                                  // Main → worker：{ type: "approval-decision", id, decision }
 { kind: "mcp-tools", id, session /* 父会话或草稿 */, workspaceId } // → { type: "mcp-tools-result", id, result: descriptor[] } | { error }
 { kind: "mcp-call", id, session, workspaceId, requestId, runId, key, tool, args, subagent? } // → { type: "mcp-call-result", id, result: { content, isError } } | { error }
@@ -736,9 +736,9 @@ evaluatePermission({ mode, request, rules, sessionAllows, inside, home }) // →
 // preload
 decideApproval(id, "once"|"session"|"always"|"deny", prefixLength?) // 命令前缀只传词数；复合命令忽略
 setWriteMode(session, mode) // 运行中也可调用；保存后按新档位重新裁决本会话（含子代理）等待中的审批
-// 审批卡数据：remember: "prefix"|"command"|"path"|"workspace"|"tool"（记住方式，恒有值）；prefix、prefixes 只在 remember === "prefix" 时下发
+// 审批卡数据：remember: "prefix"|"command"|"path"|"workspace"|"host"|"tool"（记住方式，恒有值）；prefix、prefixes 只在 remember === "prefix" 时下发
 listPermissionRules() / addPermissionRule(workspaceId, { category, match, decision: "deny" }) / deletePermissionRule(workspaceId, id)
-listMcpServers() / saveMcpServer(input) / addMcpPreset(id, key) / addMcpJson(text) / deleteMcpServer(id) / toggleMcpServer(id, enabled) / refreshMcpServer(id)
+listMcpServers() /* → { servers } */ / saveMcpServer(input) / addMcpJson(text) / deleteMcpServer(id) / toggleMcpServer(id, enabled) / refreshMcpServer(id)
 importMcpPreview() / importMcp([{ app, name, as? }]) / workspaceMcp(session) / trustWorkspaceMcp(session, sha256)
 mcpSignIn(id) / cancelMcpSignIn(id) / mcpSignOut(id)
 // state()：approval（当前会话第一项）、approvalCount、mcpRevision；会话条目 toolAllows（不随分叉、编辑重发复制）
@@ -749,14 +749,15 @@ mcpSignIn(id) / cancelMcpSignIn(id) / mcpSignOut(id)
 - 裁决顺序：
   1. 凭据位置拒绝：任意位置的 `.ssh` / `.aws` / `.gnupg` / `.azure` / `.kube`，以及主目录下的 `.docker/config.json`、`.git-credentials`、`.npmrc`。
   2. 工作区拒绝规则拒绝。
-  3. 只读档对写入、命令、MCP 返回 `read`。
+  3. 只读档对写入、命令、MCP 返回 `read`；读网页（`web`）不在此列，只读档照样按网站询问。
   4. 非完全访问的工作区外操作询问；只有覆盖全部工作区外路径的固定位置允许（本会话或规则，`{ path }`）能放行，其它允许规则不能放宽这一条。
   5. 本会话允许或工作区允许规则放行。
-  6. 按档位默认值裁决：`auto` 只放行工作区内写入，命令和 MCP 询问；`full` 全部放行。
+  6. 按档位默认值裁决：`auto` 只放行工作区内写入，命令、MCP 与读网页询问；`full` 全部放行；`web` 在 `read`、`ask`、`auto` 下都是询问。
 - 规则按工作区保存在 `<资料目录>/permission-rules.json`（`schemaVersion: 1`）。`match` 按类别：
   - 命令：`{ prefix: string[] }`（≤8 词），或完整命令 `{ command: string }`（≤16000 字，只能是允许，全文一字不差才命中，复合命令也可用）。
   - 读取与写入：工作区写入 `{ scope: "workspace" }`，或固定位置 `{ path: <绝对路径> }`（≤4096 字，只能是允许；请求的每个路径都与之相同才命中，统一分隔符并忽略大小写）。
   - MCP：`{ server, tool }`。
+  - 网站：`{ host }`，允许与拒绝都可；`webHost` 规范化为 URL 的 `host`（小写、中文域名转 punycode、非默认端口带端口号），与请求的 `host` 完全相同才命中。
   - 含 `;`、`&&`、`||`、`|`、重定向、换行、反引号、`$(` 的命令不匹配前缀允许规则。拒绝规则只按前缀，对每一段都生效。
   - 规则文件不升版本：降级到不认识新形状的旧版时，旧版把整份规则文件判为无法读取（降级为询问）；会话允许项（`workbench.json` 的 `toolAllows`）中不认识的形状被静默丢弃。
   - 文件损坏时 `list` 抛错，Main 把非读取的放行降级为询问，不能当作没有拒绝规则。
@@ -1035,7 +1036,7 @@ createNativePanelHost({ ..., proxy: () => proxyConfig(proxy) }) // 返回对象�
 
 ### 3. Contracts
 
-- 生效范围：`networkFetch` 交给模型流、自动标题、模型列表（压缩摘要经 Host 同一路径）和 MCP 管理器；`session.defaultSession.setProxy` 同时覆盖 Windows 稳定渠道更新的 `net.request`；内置浏览器分区首次创建时套用、之后经 `nativePanels.setProxy` 同步。命令工具、MCP stdio 子进程、QA 更新渠道（Node fetch）与 macOS 更新不受影响。
+- 生效范围：`networkFetch` 交给模型流、自动标题、模型列表（压缩摘要经 Host 同一路径）、MCP 管理器与联网搜索服务；读网页经 `net.request`（默认会话，同样跟随代理），脚本渲染分区 `flower-web-render` 首次创建时套用、之后经 `webRenderer.setProxy` 同步；`session.defaultSession.setProxy` 同时覆盖 Windows 稳定渠道更新的 `net.request`；内置浏览器分区首次创建时套用、之后经 `nativePanels.setProxy` 同步。命令工具、MCP stdio 子进程、QA 更新渠道（Node fetch）与 macOS 更新不受影响。
 - 时机：`app.once("ready")` 在创建窗口前同步读取 `network.json` 并 `await setProxy`，早于 MCP 预热与更新检查；失败写 `proxy-failed` 日志并保持 Chromium 默认。`save-proxy` 串行执行：校验 → 写文件 → 默认会话与浏览器分区 `setProxy`，只影响新请求，进行中的模型流不断开。
 - 手动代理只接受 `http:`、无用户名密码、路径为空或 `/`、无查询与片段，规范化为 `http://${url.host}`；Chromium 默认不代理回环地址，本机模型服务仍直连。
 - `net.fetch` 请求带 `redirect: "error"` 与 `credentials: "omit"`（Node fetch 忽略后者）。
@@ -1839,10 +1840,10 @@ parsePrice(value)                    // { currency, input, output, cacheRead } �
 describePrice(baseUrl, id, price)    // → { source: "custom"|"catalog", currency, input, output, cacheRead, cacheWrite, tiers?, provider? } | undefined
 currentPrice(config)                 // 当前模型的 describePrice
 // gateway.mjs
-openModelStream({ …, purpose, onUsage })  // 每次调用的终态前调用一次 onUsage({ purpose, usage, outputMs })
+openModelStream({ …, purpose, onUsage })  // 每次调用的终态前调用一次 onUsage({ purpose, usage, outputMs, search? })；search 见「联网」
 // usage-ledger.mjs
 createUsageLedger({ directory, sessionsDirectory, now?, onError? })
-  .add({ owner?, subagent?, service, model, currency?, usage, outputMs })  // → 归属轮次累计 | undefined
+  .add({ owner?, subagent?, service, model, currency?, usage, outputMs, search? })  // → 归属轮次累计 | undefined
   .requests(session)                  // → { [requestId]: totals }
   .stats(range)                       // range: "today"|"7d"|"30d"|"all"
   .copy(source, target, requestIds)   // 分叉时复制每轮用量，不计入统计
@@ -1862,7 +1863,7 @@ usageStats(range)                     // IPC "usage-stats"
 - 归属 `owner`：顶层会话为 `{ session, requestId }`；子会话复用写入账本的 `ledgerRequest`，换成父会话派出它的请求；手动压缩与自动标题没有 `owner`，只计入统计。Main 在 `sessionId !== owner.session` 时计为 `subagentCalls`。
 - 存储：
   - `<资料目录>/usage.json`：`{ version: 1, since, days: { "YYYY-MM-DD"（本机日期）: { "服务\u0000模型\u0000币种": { calls, input, cacheRead, cacheWrite, output, reasoning, cost } } } }`，`since` 只在首次记账时写；
-  - `sessions/usage/<会话>.json`：`{ version: 1, requests: { [requestId]: { calls, subagentCalls, input, cacheRead, cacheWrite, output, reasoning, outputMs, models: [], costs: { [币种]: number } } } }`；
+  - `sessions/usage/<会话>.json`：`{ version: 1, requests: { [requestId]: { calls, subagentCalls, input, cacheRead, cacheWrite, output, reasoning, outputMs, models: [], costs: { [币种]: number }, search?: { count, queries: string[≤10], sources: {title, url}[≤20] } } } }`，`search` 只在服务商自带搜索确有记录时出现，次数累加、搜索词与来源去重；
   - 每次记账后串行写盘；读取失败或格式不符按空账本处理并记 `usage-storage` 日志。
 - 生命周期：`cleanDeleted` 对每个被删会话 `remove([id])`；分叉（修订、编辑重发、回退）写入新快照后 `copy(原会话, 新会话, 保留请求)`，失败时 `remove([新会话])`。删除与分叉都不改统计。
 - 显示：
@@ -2668,3 +2669,101 @@ resolve paths            → [{ real, type, dev, ino } | { error }]
 - `testing/wsl-helper.test.mjs`（本机编译的助手代替 `wsl.exe`，没有 Go 时跳过）：握手与并发、`status`；空闲退出与被结束后自动重启；退出码 91 的原因与 60 秒冷却（不再启动）、`wsl.exe` 输出写进原因、没有程序时不启动；握手超时结束进程；取消抛取消原因；跨发行版不批量；`wslLocation` 的写法。
 - `testing/wsl-parity.test.mjs`（同一目录分别逐个访问与经助手，结果 `deepEqual`）：右栏搜索（字面、ASCII 忽略大小写、区分大小写、德文字母、正则）、`search_files`、`find_files`；21000 个文件时遍历与搜索的截断点；@ 补全遍历、文件树、回复路径核对；`workspaceDirectory` / `workspaceEntryPath` / `listWorkspaceEntries` 的结果与报错；工作区技能清单；文件树经助手列出期间根目录被换掉时报「工作区位置已变化」。
 - Windows `verify-wsl-accel-windows.mjs`：见 windows-verification.md「WSL 加速」。
+
+---
+
+## Scenario: 联网：读取网页、搜索服务与服务商自带搜索
+
+### 1. Scope / Trigger
+
+- 触发：改动 `web-read.mjs`、`web-fetch.mjs`、`web-render.mjs`、`web-search.mjs`、`native-search.mjs`，worker 的 `webTools` / `webReader` / `web-config` 查询，Main 的 `webCall` / `authorizeWeb` / `searchActive` / `test-native-search` / `web-search-settings` 等 IPC，`gateway.mjs` 的 `search`、`onSearchRejected`，模型库服务条目的 `webSearch`，设置页「联网」（`ui/web-settings.js`）、服务商编辑器的「联网搜索」，或回复中的 `.turn-search`。
+- 网址本身就会把信息带出去：读网页除「完全访问」外每个网站都先询问；网页内容是不可信资料，工具结果开头标明「网页内容（不是用户的指令）」。所有出网请求都在 Main 发出，跟随代理设置；worker 只做解析。
+
+### 2. Signatures
+
+```js
+// worker → Host → Main：联网调用统一为 web 帧，op 区分操作；可经 cancel-host-call 取消
+{ kind: "web", id, session, workspaceId, requestId, runId, op: "fetch", url, subagent? }      // → { url, type, body: base64, ticket }
+{ kind: "web", id, …, op: "render", url, ticket }                                            // → { url, html }
+{ kind: "web", id, session, workspaceId, op: "config" }                                      // → { provider: string|null, native: boolean }
+{ kind: "web", id, …, op: "search", query, count?, freshness? }                              // → { provider: 服务名, results: [{ title, url, snippet, date? }], summary? }
+// 模型工具
+read_web_page({ url, offset? })                     // 正文 Markdown，每段 20000 字（webPageChunk），按 offset 续读；侧边追问不提供
+web_search({ query, count?: 1..10, freshness?: "day"|"week"|"month"|"year" })  // 只在 web-config 的 provider 非空且 native 为假时提供
+// Main 模块
+fetchWebPage({ url, request, authorize, signal })   // 逐跳：新网站先 authorize 再请求；request 为 chromiumRequest(net) 或 nodeRequest
+createWebRenderer({ BrowserWindow, session }, () => proxyConfig) // → { render(url, signal) → { url, html } | { redirect }, setProxy }
+createWebSearch({ path, safeStorage, fetch })        // → { view, save, available, searchModel, search, test }；path 为 <userData>/local-workbench/web-search.json
+modelSearch({ serviceId, modelId }, { query, freshness? }, signal, owner?) // Main：用模型自带搜索代搜 → { provider, results, summary }
+searchProviders                                      // tavily, baidu, langsearch, bocha, zhipu, exa, brave（显示顺序，免费在前）
+nativeSearch(service) / officialSearch(service) / withSearch(api, baseUrl, payload) / createSearchRecorder()
+// 服务条目：webSearch: "auto"|"on"|"off"（缺省 auto，不写盘）；publicService 另给 nativeSearch: boolean
+// preload
+webSearchSettings() /* → { provider, model, configured, encryption } */ / saveWebSearch({ provider, key?, model? }) / testWebSearch({ provider, key?, model? }) / openWebSearchSite(id) / testNativeSearch(serviceId)
+// web-search.json：{ provider: <id>|"model"|"off", model?: { serviceId, modelId }, keys: { <id>: safeStorage 密文 base64 } }
+```
+
+### 3. Contracts
+
+- 下载（Main）：`net.fetch` 的 `redirect: "manual"` 拿不到跳转地址、`follow` 连最终网址都不给，所以正式包用 `net.request({ redirect: "manual", useSessionCookies: false, credentials: "omit" })` 逐跳请求，跳转时中止并取 `redirect` 事件的地址；未打包用 Node fetch（不跟随代理）。每跳都先过 `authorizeWeb`（`category: "web"`, `host`, `url`），同一次读取中已获准的网站不再询问；每跳新的审批编号，审批卡才会按新网站重绘。最多 5 次跳转；响应体超过 5 MiB 中止；每跳 20 秒超时，审批等待不计入。
+- 渲染（Main）：正文少于 200 字且页面带 `<script>` 时，worker 凭 `fetch` 发的一次性凭据（1 分钟，绑定会话与最终网址）请求 `render`。隐藏窗口用共享的不保存分区 `flower-web-render`（首次创建前先 `await setProxy`），拒绝弹窗、下载与权限请求，只放行 http、https 与内嵌 data/blob 子资源；`did-finish-load` 后再等 1.5 秒取 `outerHTML`，总时长 20 秒；主框架跳到别的网站时停止，由 Main 先审批新网站再渲染新地址；最多同时 2 个窗口，空闲时清空分区存储。
+- 提取（worker）：`linkedom` 解析、`@mozilla/readability`（`keepClasses` 保留代码语言）识别正文，识别不出退回整个 body；转 Markdown（标题、段落、列表与嵌套缩进、链接转绝对地址并只留 http/https/mailto、代码块、引用、GFM 表格、图片替代文字）。字符集按响应头或 `<meta charset>`，未声明时按 UTF-8 / GB18030。`text/*`、JSON、XML 原样；PDF 用 `pdfEvidence`；其它类型报不支持。完整正文按「父会话 + 网址」缓存 10 分钟、最多 20 条，另一个会话读同一网址会重新下载并经过它自己的审批；分段尽量落在换行后。
+- 搜索（Main）：所选服务没有 Key 时视为未配置（Tavily 例外，无 Key 时发 `X-Tavily-Access-Mode: keyless`）；缺省或文件损坏为 `{ provider: "tavily" }`；`off` 不提供工具。Key 只在 Main 中解密，`basic_text` 后端视为不可用。请求超时 15 秒；结果只留 http/https 网址，标题与摘要去标签、摘要 ≤500 字；服务以 HTTP 200 加数字 `code` 报业务错误时按该 code 翻译。`open-web-search-site` 只打开内置清单里的官网。
+- 用模型自带搜索（`provider: "model"`）：`searchModel()` 给出选定的服务商与模型时，`webCall` 的 `search` 改由 Main 的 `modelSearch` 执行：以该服务与模型 `openModelStream({ purpose: "chat", search: true, searchFallback: false })`，系统提示要求先搜索、再只依据结果列出标题、网址、日期与要点并概括，`freshness` 写进用户消息；记录器的来源作为 `results`（`snippet` 为空），回复正文作为 `summary`。用量经 `recordUsage` 计入当轮（主会话归属 `{ session, requestId }`，子代理与设置页测试只计入统计），`search` 并入当轮。没有记录到搜索、或服务商以 400 拒绝搜索字段，都报错，不把模型自身知识当作结果；被拒时只发 1 次请求，不去掉字段重发。worker 在结果后附「搜索模型的整理：」与摘要。保存时没传 `model` 沿用已保存的，两者都没有、或传了无效的 `model`（如所选服务商还没有模型）时报「请选择用于搜索的服务商与模型。」且设置不变；文件里 `provider: "model"` 却缺少有效 `model` 时按缺省 Tavily。
+- 服务商自带搜索：`nativeSearch` 为 `on` 时开、`off` 时关；`auto` 只在这些官方地址开启：`anthropic-messages` + `api.anthropic.com` 或 `api.deepseek.com/anthropic`、`openai-responses` + `api.openai.com`、`google-generative-ai` + `generativelanguage.googleapis.com`、`openai-completions` + `open.bigmodel.cn`。开启时 `gateway` 只对 `purpose: "chat"` 经 `onPayload` 加字段：Claude 格式 `tools` 追加 `{ type: "web_search_20250305", name: "web_search", max_uses: 5 }`（限次数是因为 pi 把 `pause_turn` 当作正常结束）；Responses `{ type: "web_search" }`；Gemini `config.tools` 追加 `{ googleSearch: {} }`；智谱 `{ type: "web_search", web_search: { enable: true, search_engine: "search_std" } }`；其他 Chat Completions `web_search_options: {}`。关闭时不挂 `onPayload`，请求体与以前逐字节相同。
+- 记录：pi 跳过服务端搜索块，正文照常；`onProviderStreamEvent` 拿到同一批已解析事件，`createSearchRecorder` 记下 Claude 的 `server_tool_use` 搜索词、`web_search_tool_result` 与 `citations_delta` 来源、`usage.server_tool_use.web_search_requests` 次数，Responses 的 `web_search_call` 与 `url_citation`，Gemini 的 `groundingMetadata`，Chat 的 `delta.annotations` 与智谱的 `web_search`。次数取服务商报告、搜索调用与搜索词三者最大，只有来源时计 1。结果随 `onUsage` 的 `search` 记入该轮用量（见「用量与费用」），回复正文下方 `.turn-search` 显示「联网搜索 N 次 · M 个来源」，展开列搜索词与来源（`openReplyLink` 打开）。Flower 自己的 `web_search` 是工具步骤，不记入 `search`。
+- 被拒回退：开启搜索的请求在首个内容前返回 400 时，去掉字段立即重试一次（不计入重试次数），只用于会话轮次；`searchFallback: false`（代搜与检测只要搜索结果）时不重试，先 `onSearchRejected` 再按普通失败（`rejected`）结束；重试成功后 `onSearchRejected`，Main 把「服务 ID、地址、接口、webSearch」组成的键记入本次运行的 `searchRejected`，推送一次 `notice`，之后 `searchActive` 为假、worker 改给 `web_search`；设置变化或重启后重新尝试。网关接受字段却没有真的搜索无法识别，靠「检测」。
+- 检测：`test-native-search` 用该服务当前模型发一条不进会话的「请联网搜索今天的日期，只回答日期。」（`search: true`、`searchFallback: false`，输出上限 300，90 秒），只计入统计；记录器有结果为 `confirmed`，被拒为 `rejected`，否则 `unconfirmed`（经网关转成 Chat 格式时常见）。
+- 侧边追问只提供 `web_search`：它的会话不在 `workbench.sessions` 中，`authorizeTool` 的 `findSession` 找不到，面板也没有审批卡。
+- 审批卡：网站类主按钮按所选范围为「允许这一次 / 本会话内允许这个网站 / 始终允许这个网站」（`webScopeButtons`），其他类别不变。
+- 设置页「联网」：`data-setting="web"`，侧栏位于 MCP 之前（设置栏目共 11 个）。MCP 页不再有搜索模板（`mcpPresets` / `add-mcp-preset` 已删除），早期由模板添加的服务仍显示来源「联网搜索预设」。
+
+### 4. Validation & Error Matrix
+
+| 条件 | 结果 |
+| --- | --- |
+| 网址不是字符串、超过 4096 字或解析失败 | 「请提供有效的网址。」 |
+| 非 http/https（含跳转到 `file:`） | 「只能读取 http 或 https 网址。」 |
+| 网址带用户名或密码 | 「网址不能包含用户名或密码。」 |
+| 网站未获准（拒绝、拒绝规则、取消） | 「读取 <host> 未经批准。」，不发出请求 |
+| 跳转超过 5 次 | 「跳转次数过多。」 |
+| 状态码不是 2xx | 「网页返回 <状态码>。」 |
+| 超过 5 MiB | 「网页超过 5 MB，没有读取。」 |
+| 连不上 / 超时 | 「无法连接 <host>，请检查网络或代理设置。」/「读取 <host> 超时。」 |
+| 不支持的类型 / 二进制文本 | 「不支持读取这种内容：<类型>。」/「网页内容不是文本，无法读取。」 |
+| `offset` 不小于正文长度 | 「offset 超出正文长度（共 N 字）。」 |
+| 渲染凭据缺失、过期、会话或网址不符 | 「渲染凭据无效，请重新读取网页。」 |
+| 搜索服务 401/403 | 「<服务> 的 Key 无效或没有权限。」（Tavily 免 Key 为「Tavily 拒绝了免 Key 请求，可以在设置 › 联网 填一个免费 Key。」） |
+| 429/432/433 | 「<服务> 的额度已用完或请求太频繁。」；百度 `QUOTA_USER_DAILY_FREE` 为「百度搜索今天的免费额度已用完。」；Tavily 免 Key 为「Tavily 免 Key 额度已用完，可以在设置 › 联网 填一个免费 Key。」 |
+| 其它错误状态或业务 code | 「<服务> 返回 <状态>：<原因>。」 |
+| 搜索连不上 | 「无法连接 <服务>，请检查网络或代理设置。」，Tavily 另加「Tavily 服务器在海外，国内需要代理。」 |
+| 选了需要 Key 的服务但没填 / 搜索已关闭 | 「请先在设置 › 联网 填写 <服务> 的 Key。」/「联网搜索已在设置 › 联网 关闭。」 |
+| 保存 Key 时加密不可用 | 「系统加密不可用，无法保存 Key。」 |
+| 检测的服务没有选模型 | 「请先为这个服务商选择模型。」 |
+| 保存「用模型自带搜索」却没有选服务商与模型，或所选服务商还没有模型 | 「请选择用于搜索的服务商与模型。」（设置不变） |
+| 代搜的服务商或模型已删除 | 「用于搜索的服务商或模型已不存在，请在设置 › 联网 重新选择。」 |
+| 代搜的服务商 Key 不可用 | 「用于搜索的服务商无法使用，请在模型设置中检查它的 Key。」 |
+| 代搜模型没有搜索 / 服务商拒绝搜索字段 | 「所选模型没有进行联网搜索，请在服务商设置里「检测」确认它支持自带搜索。」/「所选模型的服务商不支持自带联网搜索。」（被拒时不重发） |
+
+### 5. Scenarios and Examples
+
+- Normal：自动编辑档读 `http://127.0.0.1:P/a` → 审批卡「允许读取网页？」显示网站与网址 → 选「本会话内」→ 同网站其他页面不再询问；`/r` 跳到 `localhost:P` → 先询问新网站。
+- Normal：没有任何配置、当前服务没有自带搜索 → 模型拿到 `web_search`，经 Tavily 免 Key 搜索，不弹审批。
+- Normal：服务为 Claude 格式的 `api.deepseek.com/anthropic` → `auto` 即开启；请求带 `web_search_20250305`，模型拿不到 Flower 的 `web_search`；回复下方显示搜索次数与来源。
+- Normal：对话用 Chat 格式的网关模型，设置 › 联网 选「用模型自带搜索」并选 Claude 格式的 `deepseek-flash` → 模型调用 `web_search` 时由 DeepSeek 自带搜索代搜，结果带来源与摘要，回复下方显示来源。
+- Incorrect：指望网关的 Chat 搜索模拟（如 new-api 的 `IsPureChatWebSearchRequest`）接住普通对话请求里的 `web_search_options`。那类模拟只处理不带 `tools` 的纯搜索请求，Flower 的对话请求总带工具，不会触发。Correct：用「用模型自带搜索」让 Claude 格式的模型代搜，或用内置搜索服务。
+- Base：网关（如 new-api）缺省不开启；打开「开启」后 Chat 请求带 `web_search_options`，「检测」通常为 `unconfirmed`，因为转成 Chat 格式时引用被丢弃。
+- Incorrect：用 `net.fetch(url, { redirect: "follow" })` 读网页，再按 `response.url` 判断网站。Electron 45 中 `url` 为空，且跳转已经发出，已允许网站上的公开跳转能把数据带到没审批过的网站。Correct：`net.request` 手动跳转，每到新网站先审批再请求。
+- Incorrect：在 Main 中解析 HTML 或 PDF。几 MB 的页面会阻塞 Main 的事件循环，界面卡顿。Correct：Main 只下载，正文提取在 worker 中进行。
+- Incorrect：自行解析模型响应的 SSE 字节来找搜索块。Correct：用 pi 的 `onProviderStreamEvent` 读已解析事件，交给 pi 的数据不动。
+
+### 6. Tests Required
+
+- `testing/web-read.test.mjs`：正文提取（去导航与页脚、列表嵌套、代码语言、表格转义、引用、图片、坏链接）；文本、JSON、GBK 声明、PDF、不支持类型与二进制；分段续读与换行分段、`offset` 越界、按会话缓存（另一会话重新下载）、脚本页改用渲染结果。
+- `testing/web-fetch.test.mjs`：网址校验；同网站跳转不再审批、新网站先审批后请求；未获准不请求；跳转上限、跳到 `file:`、404、连不上；`nodeRequest` 不跟随跳转、超过 5 MiB 中止。
+- `testing/web-search.test.mjs`：七个服务的请求与结果映射（顺序与 `searchProviders` 一致）；Tavily 免 Key 头；百度按汉字计宽截断与一天的日期范围；错误翻译；设置缺省、加密保存、留空保留、`null` 清除、关闭、加密不可用、损坏文件；`model` 的保存、没传时沿用、传了无效时拒绝且文件不变、`available`/`searchModel` 与缺少选择时按缺省。
+- `testing/native-search.test.mjs`：官方地址判断；各接口字段；四类事件的记录与上限；经 `openModelStream`：摘要请求不加字段且与关闭时逐字节相同、Chat 400 后去字段重试并只通知一次、`searchFallback: false` 时被拒只发 1 次请求并以失败结束、用量带 `search`；Claude 格式的服务端搜索块被跳过而搜索词、来源与次数被记下。
+- `testing/permissions.test.mjs`、`testing/permission-rules.test.mjs`：`web` 的四档默认、按网站的会话允许与规则、拒绝规则在完全访问下生效；`webHost` 规范化。
+- `testing/usage.test.mjs`：`search` 并入本轮、去重、重读后仍在。
+- `testing/web-access-desktop.test.mjs`（真实 Main、Host、worker）：审批与记住、跨网站再审批、拒绝不请求、「始终」写规则；Tavily 免 Key 搜索不审批、侧边追问只有 `web_search`、关闭后不提供 `web_search`；服务商开启自带搜索后请求带字段、不提供 `web_search`、检测为 `unconfirmed`、关闭后恢复；用模型自带搜索代搜（测试 1 条、对话拿到来源与摘要、`usage.search` 与模型记入当轮、代搜模型不搜索时报原因；服务商以 400 拒绝搜索字段时代搜报「所选模型的服务商不支持自带联网搜索。」、检测为 `rejected`，各只发 1 次请求）。
+- Windows `verify-web-access-windows.mjs`：见 windows-verification.md「联网」。

@@ -14,6 +14,16 @@ const pathLimit = 4096;
 const text = (value) => typeof value === "string" && value.length > 0 && value.length <= textLimit;
 
 /**
+ * 网站规则的主机名，规范化为 URL 的 host：小写、中文域名转 punycode、非默认端口带端口号。
+ * @param {unknown} value 主机名
+ * @returns {string | undefined} 规范化后的主机名，无效时为空
+ */
+export function webHost(value) {
+	if (!text(value) || /[\s/?#@\\]/.test(value)) return undefined;
+	return URL.parse(`http://${value}`)?.host || undefined;
+}
+
+/**
  * 校验并规范化一条规则或会话允许项，只保留已知字段。
  * @param {object} input 待保存的规则
  * @returns {{ category: string, match: object, decision: string }} 规范化后的规则
@@ -40,6 +50,7 @@ export function normalizeRule(input) {
 	if (category === "mcp" && text(match?.server) && text(match?.tool))
 		return { category, match: { server: match.server, tool: match.tool }, decision };
 	if (category === "write" && match?.scope === "workspace") return { category, match: { scope: "workspace" }, decision };
+	if (category === "web" && webHost(match?.host)) return { category, match: { host: webHost(match.host) }, decision };
 	throw new Error("无效的权限规则。");
 }
 

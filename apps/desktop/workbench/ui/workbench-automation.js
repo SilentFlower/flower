@@ -90,7 +90,7 @@
 				{
 					title: "资讯简报",
 					icon: "globe",
-					description: "每天 08:30 汇总关注主题的新消息；需要已接入搜索类 MCP（如 Exa、Tavily），并把任务里的主题改成你的",
+					description: "每天 08:30 汇总关注主题的新消息；联网搜索在设置 › 联网 中配置，把任务里的主题改成你的",
 					frequency: "daily",
 					time: "08:30",
 					writeMode: "read",

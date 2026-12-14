@@ -3,7 +3,7 @@ import { mkdirSync } from "node:fs";
 import { lstat, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { PI_AI_VERSION } from "@earendil-works/pi-ai";
+import { normalizeContext, PI_AI_VERSION } from "@earendil-works/pi-ai";
 import {
 	app,
 	BrowserWindow,
@@ -70,6 +70,7 @@ import {
 } from "./model-library.mjs";
 import { currentPrice, parseModelApi } from "./model-settings.mjs";
 import { createNativePanelHost } from "./native-panels.mjs";
+import { nativeSearch } from "./native-search.mjs";
 import { normalizeProxy, proxyConfig, readProxySetting } from "./network-settings.mjs";
 import { detectEditors, editorLaunch, launchEditor, runnable, runsOnOpen } from "./open-with.mjs";
 import { createPermissionRules, normalizeRule } from "./permission-rules.mjs";
@@ -89,6 +90,9 @@ import { createSkills, readSkillSource } from "./skills.mjs";
 import { readJson, writeJson } from "./storage.mjs";
 import { discardTurnChanges, listTurnChanges, recoveryRoot, turnArtifacts, undoTurnChanges } from "./turn-changes.mjs";
 import { createUsageLedger } from "./usage-ledger.mjs";
+import { chromiumRequest, fetchWebPage, nodeRequest } from "./web-fetch.mjs";
+import { createWebRenderer } from "./web-render.mjs";
+import { createWebSearch, searchProviders } from "./web-search.mjs";
 import { containsBounds, expandedBounds, restoredBounds, roundingCorrection } from "./window-fit.mjs";
 import { readWindowState, restorableBounds, savedBounds, writeWindowState } from "./window-state.mjs";
 import {
@@ -319,6 +323,12 @@ export function launchWorkbench() {
 		safeStorage,
 		fetch: networkFetch ?? fetch,
 	});
+	// 模型的 web_search 工具所用的搜索服务，Key 加密保存。
+	const webSearch = createWebSearch({
+		path: join(directory, "web-search.json"),
+		safeStorage,
+		fetch: networkFetch ?? fetch,
+	});
 	// 自动化执行记录变化后的会话清理已排队、尚未开始时为真，多次变化只排一次。
 	let pruneQueued = false;
 	// 状态变化时递增，渲染层据此刷新 MCP 页。
@@ -346,6 +356,16 @@ export function launchWorkbench() {
 		send,
 		proxy: () => proxyConfig(proxy),
 	});
+	// 本次运行内服务商以 400 拒绝过自带搜索字段的服务；地址、接口或联网搜索设置变化后重新尝试，重启后也重新尝试。
+	const searchRejected = new Set();
+	const searchKey = (service) => JSON.stringify([service?.id, service?.baseUrl, service?.api, service?.webSearch]);
+	const searchActive = (service) => nativeSearch(service) && !searchRejected.has(searchKey(service));
+	// 读网页：正式包经 Chromium 网络栈逐跳请求（跟随代理、不带 Cookie），开发与测试环境用 Node fetch；
+	// 正文要靠脚本生成的页面在隐藏窗口中渲染。
+	const webRequest = app.isPackaged ? chromiumRequest(net) : nodeRequest;
+	const webRenderer = createWebRenderer({ BrowserWindow, session: electronSession }, () => proxyConfig(proxy));
+	// 渲染凭下载时发出的凭据进行，同一次读取不再重复审批；凭据一分钟内有效、只能用一次。
+	const renderTickets = new Map();
 	// 正在手动压缩的会话：视为忙碌，新消息排队，结束后派发。
 	const compacting = new Set();
 	// 删除时停止等待内未结束的子代理：父会话 ID → 子会话 ID，终态写盘后再清理一次。
@@ -433,11 +453,11 @@ export function launchWorkbench() {
 	 * @param {object} entry gateway 的用量（purpose、usage、outputMs）加上来源；sessionId 为发起调用的会话，owner 为计入的轮次
 	 * @returns {void}
 	 */
-	function recordUsage({ sessionId, owner, purpose, usage: used, outputMs, service, model: modelId, currency }) {
+	function recordUsage({ sessionId, owner, purpose, usage: used, outputMs, search, service, model: modelId, currency }) {
 		// 子会话的调用计入父会话的轮次，同时计为子代理调用次数。
 		const subagent = Boolean(owner && sessionId && sessionId !== owner.session);
 		void usage
-			.add({ owner, subagent, service, model: modelId, currency, usage: used, outputMs })
+			.add({ owner, subagent, service, model: modelId, currency, usage: used, outputMs, search })
 			.then((totals) => {
 				// 已删除的会话不推送；侧边追问不在会话列表中，按侧边追问列表核对。
 				const listed = (entries) => entries.some(({ id }) => id === owner.session);
@@ -1096,6 +1116,12 @@ export function launchWorkbench() {
 	 * @returns {object | undefined} 审批请求
 	 */
 	function approvalRequest(frame, workspace) {
+		if (frame.category === "web") {
+			const { host, url } = frame;
+			if (typeof host !== "string" || !host || host.length > 300 || typeof url !== "string" || url.length > 4096)
+				return undefined;
+			return { category: "web", host, url };
+		}
 		if (frame.category === "mcp") {
 			const server = mcp.label(frame.key);
 			// 工作区服务的连接键带工作区 ID，不能借别的工作区已信任的服务调用。
@@ -1196,6 +1222,8 @@ export function launchWorkbench() {
 				match: { server: request.server, tool: request.mcpTool },
 				decision: "allow",
 			});
+		if (request.category === "web")
+			return normalizeRule({ category: "web", match: { host: request.host }, decision: "allow" });
 		const outside = request.paths?.find((path) => !workspaceRootOf(workspace, path));
 		if (outside) return normalizeRule({ category: request.category, match: { path: outside }, decision: "allow" });
 		return normalizeRule({ category: "write", match: { scope: "workspace" }, decision: "allow" });
@@ -1204,12 +1232,28 @@ export function launchWorkbench() {
 	/**
 	 * 审批卡说明记住方式用的类别。
 	 * @param {object} rule rememberedRule 给出的规则
-	 * @returns {"prefix" | "command" | "path" | "workspace" | "tool"} 记住方式
+	 * @returns {"prefix" | "command" | "path" | "workspace" | "host" | "tool"} 记住方式
 	 */
 	const rememberKind = ({ match }) =>
-		match.prefix ? "prefix" : match.command ? "command" : match.path ? "path" : match.scope ? "workspace" : "tool";
+		match.prefix
+			? "prefix"
+			: match.command
+				? "command"
+				: match.path
+					? "path"
+					: match.scope
+						? "workspace"
+						: match.host
+							? "host"
+							: "tool";
 
-	const approvalActions = { read: "读取工作区外的文件", write: "写入", command: "运行命令", mcp: "调用工具" };
+	const approvalActions = {
+		read: "读取工作区外的文件",
+		write: "写入",
+		command: "运行命令",
+		mcp: "调用工具",
+		web: "读取网页",
+	};
 
 	/**
 	 * 为一次请求准备 MCP 工具。只读档不提供；只取已连接的工具，未连接的在后台继续连接。
@@ -1241,6 +1285,146 @@ export function launchWorkbench() {
 		if (decision === "read") throw new Error("当前会话为只读，不能调用 MCP 工具。");
 		if (decision !== "allow") throw new Error("本次 MCP 工具调用未经批准。");
 		return mcp.call(frame.key, frame.tool, frame.args ?? {}, signal);
+	}
+
+	/**
+	 * 读网页前按网站审批。每一跳用新的审批编号，审批卡才会按新网站重新显示。
+	 * @param {object} frame worker 帧
+	 * @param {URL} target 将要请求的网址
+	 * @param {boolean} first 是否为本次读取的第一个网站
+	 * @param {AbortSignal} signal 取消信号
+	 * @returns {Promise<void>} 获准时完成，否则抛错
+	 */
+	async function authorizeWeb(frame, target, first, signal) {
+		const decision = await authorizeTool(
+			{ ...frame, id: first ? frame.id : randomUUID(), category: "web", host: target.host, url: target.href },
+			signal,
+		);
+		if (decision !== "allow") throw new Error(`读取 ${target.host} 未经批准。`);
+	}
+
+	/**
+	 * worker 的联网调用。fetch 逐跳审批后下载网页，并发一张渲染凭据；render 凭凭据在隐藏窗口中执行脚本后取 HTML，
+	 * 跳到别的网站时同样先审批。
+	 * @param {object} frame worker 帧，op 为操作
+	 * @param {AbortSignal} signal 取消信号
+	 * @returns {Promise<object>} 操作结果
+	 */
+	async function webCall(frame, signal) {
+		if (frame.op === "fetch") {
+			let hops = 0;
+			const started = Date.now();
+			const page = await fetchWebPage({
+				url: frame.url,
+				request: webRequest,
+				authorize: (target) => authorizeWeb(frame, target, hops++ === 0, signal),
+				signal,
+			});
+			const now = Date.now();
+			for (const [key, entry] of renderTickets) if (entry.expires < now) renderTickets.delete(key);
+			const ticket = randomUUID();
+			renderTickets.set(ticket, { url: page.url, session: frame.session, expires: now + 60_000 });
+			log({ category: "web-read", host: new URL(page.url).host, bytes: page.body.length, ms: now - started });
+			return { url: page.url, type: page.type, body: page.body.toString("base64"), ticket };
+		}
+		if (frame.op === "render") {
+			const entry = renderTickets.get(frame.ticket);
+			renderTickets.delete(frame.ticket);
+			if (!entry || entry.expires < Date.now() || entry.session !== frame.session || entry.url !== frame.url)
+				throw new Error("渲染凭据无效，请重新读取网页。");
+			let url = entry.url;
+			const started = Date.now();
+			for (let hop = 0; hop <= 5; hop++) {
+				const result = await webRenderer.render(url, signal);
+				if (!result.redirect) {
+					log({ category: "web-render", host: new URL(url).host, ms: Date.now() - started });
+					return result;
+				}
+				const target = new URL(result.redirect);
+				await authorizeWeb(frame, target, false, signal);
+				url = target.href;
+			}
+			throw new Error("跳转次数过多。");
+		}
+		// 每次授权时查询：没有可用的搜索服务时不提供 web_search。
+		if (frame.op === "config") return { provider: await webSearch.available(), native: searchActive(settings) };
+		if (frame.op === "search") {
+			const started = Date.now();
+			const delegate = await webSearch.searchModel();
+			// 代搜的模型调用计入发起搜索的轮次；子代理的轮次不在父会话账本中，只计入统计。
+			const owner = frame.subagent ? undefined : { session: frame.session, requestId: frame.requestId };
+			const found = delegate
+				? await modelSearch(delegate, { query: frame.query, freshness: frame.freshness }, signal, owner)
+				: await webSearch.search({ query: frame.query, count: frame.count, freshness: frame.freshness }, signal);
+			log({ category: "web-search", provider: found.provider, count: found.results.length, ms: Date.now() - started });
+			return found;
+		}
+		throw new Error("当前应用不支持该操作。");
+	}
+
+	/**
+	 * 「用模型自带搜索」：用设置里选定的服务商与模型带上自带搜索字段搜一次，返回来源与它整理的摘要。
+	 * 只有服务商事件里确有搜索记录才算搜到，不把模型自身知识当作搜索结果。
+	 * @param {{serviceId: string, modelId: string}} choice 选定的服务商与模型
+	 * @param {{query: string, freshness?: string}} input 搜索输入
+	 * @param {AbortSignal} signal 取消信号
+	 * @param {{session: string, requestId: string}} [owner] 计入的轮次；设置页测试与子代理为空，只计入统计
+	 * @returns {Promise<{provider: string, results: object[], summary: string}>} 服务名、来源与摘要
+	 */
+	async function modelSearch(choice, { query, freshness }, signal, owner) {
+		const saved = choice?.serviceId ? findService(library, choice.serviceId) : undefined;
+		if (!saved?.models.some(({ id }) => id === choice.modelId))
+			throw new Error("用于搜索的服务商或模型已不存在，请在设置 › 联网 重新选择。");
+		if (typeof query !== "string" || !query.trim()) throw new Error("请提供搜索内容。");
+		const service = { ...saved, modelId: choice.modelId };
+		const { model: selected } = runtimeSelection(service, catalogFor(service));
+		if (!selected) throw new Error("用于搜索的服务商无法使用，请在模型设置中检查它的 Key。");
+		const recency = { day: "最近一天", week: "最近一周", month: "最近一个月", year: "最近一年" }[freshness];
+		const text = query.trim().slice(0, 400);
+		const source = { service: saved.name, model: choice.modelId, currency: currentPrice(service)?.currency };
+		let searched;
+		let rejected = false;
+		let message;
+		const stream = openModelStream({
+			settings: service,
+			model: selected,
+			context: normalizeContext({
+				systemPrompt:
+					"你是联网搜索助手。先用 web_search 搜索用户给出的内容，再只依据搜索结果作答：列出最相关的几条结果（标题、网址、发布日期、一两句要点），最后用两三句话概括。不要编造搜索结果里没有的内容。",
+				messages: [{ role: "user", content: recency ? `${text}（只要${recency}内的结果）` : text, timestamp: Date.now() }],
+			}),
+			signal,
+			maxTokens: 1500,
+			fetcher: networkFetch,
+			purpose: "chat",
+			search: true,
+			searchFallback: false,
+			onSearchRejected: () => {
+				rejected = true;
+			},
+			onUsage: (info) => {
+				searched = info.search;
+				recordUsage({ ...info, ...source, ...(owner && { owner, sessionId: owner.session }) });
+			},
+			log,
+		});
+		for await (const event of stream) {
+			if (event.type === "error")
+				throw new Error(
+					rejected ? "所选模型的服务商不支持自带联网搜索。" : event.error?.errorMessage || "搜索模型请求失败。",
+				);
+			if (event.type === "done") message = event.message;
+		}
+		if (!searched) throw new Error("所选模型没有进行联网搜索，请在服务商设置里「检测」确认它支持自带搜索。");
+		const summary = (message?.content ?? [])
+			.flatMap((part) => (part.type === "text" ? [part.text] : []))
+			.join("\n")
+			.trim();
+		return {
+			provider: `${saved.name} · ${choice.modelId}`,
+			results: searched.sources.map(({ title, url }) => ({ title, url, snippet: "" })),
+			summary,
+		};
 	}
 
 	/**
@@ -1588,6 +1772,7 @@ export function launchWorkbench() {
 			},
 			gateway({ context, maxTokens, reasoningOff, signal, purpose, onRetry, onUsage }) {
 				const source = usageSource();
+				const service = settings;
 				return openModelStream({
 					settings,
 					model,
@@ -1597,6 +1782,16 @@ export function launchWorkbench() {
 					maxTokens,
 					fetcher: networkFetch,
 					purpose,
+					search: searchActive(service),
+					onSearchRejected: () => {
+						if (searchRejected.has(searchKey(service))) return;
+						searchRejected.add(searchKey(service));
+						send({
+							kind: "notice",
+							tone: "neutral",
+							text: `「${service.name}」不支持自带联网搜索，本次运行改用设置 › 联网 中的搜索服务。`,
+						});
+					},
 					onRetry,
 					onUsage: onUsage && ((info) => onUsage({ ...info, ...source })),
 					log,
@@ -1605,6 +1800,7 @@ export function launchWorkbench() {
 			authorizeTool,
 			mcpTools,
 			callMcp,
+			webCall,
 			runShell,
 			shellJob,
 			requestQuestion: (frame, signal) => (window && !window.isDestroyed() ? questions.request(frame, signal) : undefined),
@@ -1945,6 +2141,7 @@ export function launchWorkbench() {
 				// 只影响新发起的请求；进行中的模型流不中断。
 				await electronSession.defaultSession.setProxy(config);
 				await nativePanels.setProxy(config);
+				await webRenderer.setProxy(config);
 			} catch (error) {
 				log({ category: "proxy-failed", mode: next.mode, message: String(error?.message ?? error) });
 				throw new Error("代理设置已保存，但未能生效，请重启应用。");
@@ -2120,23 +2317,8 @@ export function launchWorkbench() {
 		};
 	}
 	const mcpOwner = (session) => drafts.get(session) ?? findSession(session);
-	handle("list-mcp-servers", async () => ({
-		servers: await mcp.list(),
-		presets: mcp.presets.map(({ id, title, key }) => ({ id, title, key })),
-	}));
+	handle("list-mcp-servers", async () => ({ servers: await mcp.list() }));
 	handle("save-mcp-server", (input) => mcp.save(input));
-	handle("add-mcp-preset", (id, key) => {
-		const preset = mcp.presets.find((item) => item.id === id);
-		if (!preset || typeof key !== "string" || !key.trim() || key.length > 512) throw new Error("请填写有效的 Key。");
-		return mcp.save({
-			name: preset.name,
-			transport: "stdio",
-			command: preset.command,
-			args: preset.args,
-			env: { [preset.key]: key.trim() },
-			source: `preset:${preset.id}`,
-		});
-	});
 	handle("add-mcp-json", (text) => mcp.addFromJson(text));
 	handle("delete-mcp-server", (id) => mcp.remove(id));
 	handle("toggle-mcp-server", (id, enabled) => mcp.toggle(id, enabled));
@@ -2927,6 +3109,61 @@ export function launchWorkbench() {
 		return notify.remove(id);
 	});
 	handle("test-notify-channel", (id, input) => notify.test(id ?? undefined, input ?? undefined));
+	handle("web-search-settings", () => webSearch.view());
+	// 服务商编辑器的「检测」：用该服务当前模型带上搜索字段发一条不进会话的请求，看能否从响应确认真的搜索了。
+	handle("test-native-search", async (id) => {
+		const service = findService(library, id);
+		if (!service?.modelId) throw new Error("请先为这个服务商选择模型。");
+		const { model: selected } = runtimeSelection(service, catalogFor(service));
+		const started = Date.now();
+		let searched;
+		let rejected = false;
+		const stream = openModelStream({
+			settings: service,
+			model: selected,
+			context: normalizeContext({
+				messages: [{ role: "user", content: "请联网搜索今天的日期，只回答日期。", timestamp: Date.now() }],
+			}),
+			signal: AbortSignal.timeout(90_000),
+			maxTokens: 300,
+			fetcher: networkFetch,
+			purpose: "chat",
+			search: true,
+			// 被拒即可下结论，不再去掉字段重发。
+			searchFallback: false,
+			onSearchRejected: () => {
+				rejected = true;
+			},
+			// 检测请求不属于任何轮次，只计入统计。
+			onUsage: (info) => {
+				searched = info.search;
+				recordUsage({ ...info, service: service.name, model: service.modelId, currency: currentPrice(service)?.currency });
+			},
+			log,
+		});
+		for await (const event of stream) {
+			if (event.type === "error" && !rejected) throw new Error(event.error?.errorMessage || "检测请求失败。");
+		}
+		return { result: rejected ? "rejected" : searched ? "confirmed" : "unconfirmed", ms: Date.now() - started };
+	});
+	handle("save-web-search", (input) => {
+		requireWritableWorkbench();
+		return webSearch.save(input);
+	});
+	handle("test-web-search", async (input) => {
+		if (input?.provider !== "model") return webSearch.test(input);
+		// 代搜用表单里的服务商与模型，没选时用已保存的。
+		const started = Date.now();
+		const choice = input.model ?? (await webSearch.view()).model;
+		const { results } = await modelSearch(choice, { query: "Flower" }, AbortSignal.timeout(120_000));
+		return { count: results.length, ms: Date.now() - started };
+	});
+	// 只打开内置清单里的官网，界面不能传入任意地址。
+	handle("open-web-search-site", (id) => {
+		const provider = searchProviders.find((item) => item.id === id);
+		if (!provider) throw new Error("请选择搜索服务。");
+		return shell.openExternal(provider.site);
+	});
 	handle("list-local-extensions", (id) =>
 		readSelectedWorkspace(id, async (workspace) => {
 			await checkRoot(workspace);

@@ -26,6 +26,7 @@
 	<link rel="stylesheet" href="./ui/tool-settings.css">
 	<link rel="stylesheet" href="./ui/usage.css">
 	<link rel="stylesheet" href="./ui/notify-settings.css">
+	<link rel="stylesheet" href="./ui/web-settings.css">
 	<link rel="stylesheet" href="./ui/skill-editor.css">
 	<script src="./ui/foundation.js" defer></script>
 	<script src="./ui/toast.js" defer></script>
@@ -48,6 +49,7 @@
 	<script src="./ui/usage-format.js" defer></script>
 	<script src="./ui/usage.js" defer></script>
 	<script src="./ui/notify-settings.js" defer></script>
+	<script src="./ui/web-settings.js" defer></script>
 	<script src="./ui/file-search.js" defer></script>
 	<script src="./ui/workspace-panel.js" defer></script>
 	<script src="./ui/image-viewer.js" defer></script>
@@ -206,6 +208,7 @@
 				<button type="button" class="button" title="用量" data-setting="usage" id="settings-usage" aria-controls="usage-settings"><svg class="icon" aria-hidden="true"><use href="#icon-chart"/></svg><span>用量</span></button>
 				<button type="button" class="button" title="外观" data-setting="appearance" id="settings-appearance" aria-controls="appearance-page"><svg class="icon" aria-hidden="true"><use href="#icon-settings"/></svg><span>外观</span></button>
 				<button type="button" class="button" title="全局指令" data-setting="instructions" id="settings-instructions" aria-controls="instructions-dialog"><svg class="icon" aria-hidden="true"><use href="#icon-checklist"/></svg><span>全局指令</span></button>
+				<button type="button" class="button" title="联网" data-setting="web" id="settings-web" aria-controls="web-settings"><svg class="icon" aria-hidden="true"><use href="#icon-globe"/></svg><span>联网</span></button>
 				<button type="button" class="button" title="MCP" data-setting="mcp" id="settings-mcp" aria-controls="mcp-settings"><svg class="icon" aria-hidden="true"><use href="#icon-tool"/></svg><span>MCP</span></button>
 				<button type="button" class="button" title="权限规则" data-setting="permissions" id="settings-permissions" aria-controls="permission-settings"><svg class="icon" aria-hidden="true"><use href="#icon-shield"/></svg><span>权限规则</span></button>
 				<button type="button" class="button" title="推送渠道" data-setting="notify" id="settings-notify" aria-controls="notify-settings"><svg class="icon" aria-hidden="true"><use href="#icon-send"/></svg><span>推送渠道</span></button>
@@ -483,6 +486,18 @@
 													<option value="google-generative-ai">Google Gemini</option>
 												</select>
 											</label>
+											<label class="settings-field" for="service-web-search">联网搜索
+												<select id="service-web-search">
+													<option value="auto">自动（官方地址开启）</option>
+													<option value="on">开启</option>
+													<option value="off">关闭</option>
+												</select>
+											</label>
+											<div class="service-web-search-line">
+												<p class="model-help" id="service-web-search-note"></p>
+												<button class="button secondary" id="service-web-search-test" type="button">检测</button>
+											</div>
+											<p class="feedback" id="service-web-search-status" role="status"></p>
 											<label class="settings-field" for="base-url">Base URL
 												<input id="base-url" name="baseUrl" type="url" placeholder="http://127.0.0.1:11434/v1" maxlength="2048">
 											</label>
@@ -601,7 +616,6 @@
 											<label><input type="radio" name="mcp-mode" value="json" checked><span>粘贴 JSON</span></label>
 											<label><input type="radio" name="mcp-mode" value="stdio"><span>本机命令</span></label>
 											<label><input type="radio" name="mcp-mode" value="http"><span>远程网址</span></label>
-											<label><input type="radio" name="mcp-mode" value="preset"><span>联网搜索</span></label>
 										</div>
 									</div>
 									<label class="settings-field" for="mcp-json" data-mcp-mode="json">mcpServers 配置<textarea id="mcp-json" rows="7" spellcheck="false" placeholder='{"mcpServers": {"filesystem": {"command": "npx", "args": ["-y", "@modelcontextprotocol/server-filesystem", "."]}}}'></textarea></label>
@@ -612,9 +626,7 @@
 									<label class="settings-field" for="mcp-url" data-mcp-mode="http">网址<input id="mcp-url" type="url" autocomplete="off" placeholder="https://example.com/mcp"></label>
 									<label class="settings-field" for="mcp-headers" data-mcp-mode="http">请求头<textarea id="mcp-headers" rows="3" spellcheck="false" placeholder="Authorization: Bearer …，每行一个"></textarea></label>
 									<label class="tool-settings-check" data-mcp-mode="stdio http" id="mcp-keep-field" hidden><input type="checkbox" id="mcp-keep" checked>保留已保存的环境变量和请求头</label>
-									<label class="settings-field" for="mcp-preset" data-mcp-mode="preset">服务<select id="mcp-preset"></select></label>
-									<label class="settings-field" for="mcp-preset-key" data-mcp-mode="preset">Key<input id="mcp-preset-key" type="password" autocomplete="off"></label>
-									<p class="model-help">环境变量、请求头和 Key 加密保存在本机，之后只显示名称。</p>
+									<p class="model-help">环境变量和请求头加密保存在本机，之后只显示名称。联网搜索在设置 › 联网 中配置。</p>
 									<p class="feedback" id="mcp-form-status" role="status"></p>
 									<div class="settings-actions"><button class="button secondary" id="mcp-form-cancel" type="button">取消</button><button class="button primary" type="submit">保存</button></div>
 								</form>
@@ -635,12 +647,43 @@
 								<p class="feedback" id="permission-status" role="status"></p>
 								<form class="permission-form" id="permission-form" hidden aria-label="添加拒绝规则">
 									<label class="settings-field" for="permission-workspace">工作区<select id="permission-workspace"></select></label>
-									<label class="settings-field" for="permission-category">类别<select id="permission-category"><option value="command">命令前缀</option><option value="mcp">MCP 工具</option><option value="write">工作区内写入</option></select></label>
+									<label class="settings-field" for="permission-category">类别<select id="permission-category"><option value="command">命令前缀</option><option value="mcp">MCP 工具</option><option value="write">工作区内写入</option><option value="web">网站</option></select></label>
 									<label class="settings-field" for="permission-match" id="permission-match-field">命令前缀<input id="permission-match" autocomplete="off" placeholder="例如 git push"></label>
 									<div class="permission-form-actions"><button class="button secondary" id="permission-form-cancel" type="button">取消</button><button class="button primary" type="submit">保存</button></div>
 									<p class="feedback" id="permission-form-status" role="status"></p>
 								</form>
 								<div id="permission-list"></div>
+							</div>
+						</section>
+						<section class="management-pane" id="web-settings" hidden aria-labelledby="web-title">
+							<header class="management-heading">
+								<div><h2 id="web-title" tabindex="-1">联网</h2><p>服务商自带联网搜索时优先使用，在「模型与服务商」的服务商设置中开关；否则模型用这里的搜索服务。</p></div>
+							</header>
+							<div class="settings-scroll">
+								<form class="web-search-form" id="web-search-form" aria-labelledby="web-search-title">
+									<div class="settings-group-head"><h3 id="web-search-title">联网搜索</h3></div>
+									<label class="settings-field" for="web-search-provider">搜索服务<select id="web-search-provider"></select></label>
+									<p class="web-note" id="web-search-note"></p>
+									<div class="web-search-model" id="web-search-model-line" hidden>
+										<label class="settings-field" for="web-search-service">服务商<select id="web-search-service"></select></label>
+										<label class="settings-field" for="web-search-model">模型<select id="web-search-model"></select></label>
+									</div>
+									<div class="automation-line" id="web-search-key-line">
+										<label class="settings-field" for="web-search-key"><span id="web-search-key-label">API Key</span><input id="web-search-key" type="password" autocomplete="off" spellcheck="false" maxlength="512"></label>
+										<button type="button" id="web-search-key-show" class="button secondary" aria-pressed="false">显示</button>
+									</div>
+									<div class="automation-actions web-search-actions">
+										<button type="button" class="button secondary" id="web-search-clear" hidden>清除 Key</button>
+										<button type="button" class="button secondary" id="web-search-site">打开官网</button>
+										<button type="button" class="button secondary" id="web-search-test">测试</button>
+										<button type="submit" class="button primary" id="web-search-save">保存</button>
+									</div>
+									<p class="feedback" id="web-search-status" role="status"></p>
+								</form>
+								<section class="settings-group" aria-labelledby="web-read-title">
+									<div class="settings-group-head"><h3 id="web-read-title">读取网页</h3></div>
+									<p class="web-note">每个网站第一次读取时询问（「完全访问」除外），已允许或拒绝的网站在「权限规则」中管理。网页经本机网络与代理设置获取，不带浏览器的登录状态，需要登录才能看的页面读不到。</p>
+								</section>
 							</div>
 						</section>
 						<section class="management-pane" id="notify-settings" hidden aria-labelledby="notify-title">
@@ -749,7 +792,7 @@
 								<div class="settings-group-head"><h3 id="proxy-title">网络代理</h3></div>
 								<div class="settings-rows">
 									<div class="settings-row">
-										<div class="settings-row-label"><span class="settings-row-name" id="proxy-mode-title">连接方式</span><span class="settings-row-hint">作用于模型请求、MCP、内置浏览器与更新检查；命令工具与 MCP 本机命令不受影响。</span></div>
+										<div class="settings-row-label"><span class="settings-row-name" id="proxy-mode-title">连接方式</span><span class="settings-row-hint">作用于模型请求、联网搜索与读取网页、MCP、内置浏览器与更新检查；命令工具与 MCP 本机命令不受影响。</span></div>
 										<div class="settings-row-control">
 											<div class="settings-segmented" id="proxy-mode" role="radiogroup" aria-labelledby="proxy-mode-title">
 												<label><input type="radio" name="proxy-mode" value="system" checked><span>跟随系统</span></label>

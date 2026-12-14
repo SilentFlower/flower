@@ -181,3 +181,20 @@ test("命令分词与默认前缀", () => {
 	assert.deepEqual(commandPrefix("Get-ChildItem -Recurse", 1), ["Get-ChildItem"]);
 	assert.deepEqual(commandPrefix("npm run build", 0), ["npm"]);
 });
+
+test("网站：除完全访问外都按网站询问，只读档也可以读；按网站记住与拒绝", () => {
+	const page = { category: "web", host: "docs.example.com", url: "https://docs.example.com/a?q=1" };
+	assert.deepEqual(
+		["read", "ask", "auto", "full"].map((mode) => decide(mode, page)),
+		["ask", "ask", "ask", "allow"],
+	);
+	const allowSite = { category: "web", match: { host: "docs.example.com" }, decision: "allow" };
+	assert.equal(decide("auto", page, { sessionAllows: [allowSite] }), "allow");
+	assert.equal(decide("read", page, { rules: [allowSite] }), "allow");
+	// 另一个网站、同名不同端口都不命中。
+	assert.equal(decide("auto", { ...page, host: "example.com" }, { sessionAllows: [allowSite] }), "ask");
+	assert.equal(decide("auto", { ...page, host: "docs.example.com:8080" }, { sessionAllows: [allowSite] }), "ask");
+	// 拒绝规则在完全访问下也生效。
+	assert.equal(decide("full", page, { rules: [{ ...allowSite, decision: "deny" }] }), "deny");
+	assert.equal(matchesRule({ category: "mcp", match: { host: "docs.example.com" }, decision: "allow" }, page), false);
+});

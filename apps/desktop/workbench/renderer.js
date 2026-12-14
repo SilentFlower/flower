@@ -353,6 +353,7 @@ const toolSettings = window.createToolSettings(ui, { confirm: confirmAction, men
 window.createDiagnostics(ui);
 window.createUsagePage(ui);
 window.createNotifySettings(ui, { confirm: confirmAction, showMenu, menuNavigation });
+window.createWebSettings(ui);
 by("composer-skill-remove").onclick = () => {
 	draftSkills.delete(session);
 	renderDraftSkill();
@@ -1854,11 +1855,31 @@ function syncWriteControls(next) {
 		: "";
 }
 
-const approvalTitles = { read: "读取工作区外的文件", write: "生成文件", command: "运行命令", mcp: "调用 MCP 工具" };
+const approvalTitles = {
+	read: "读取工作区外的文件",
+	write: "生成文件",
+	command: "运行命令",
+	mcp: "调用 MCP 工具",
+	web: "读取网页",
+};
 const operationTitles = { edit: "编辑文件", create: "新建文件", overwrite: "覆盖文件" };
-const approvalGlyphs = { read: "#icon-eye", write: "#icon-pencil", command: "#icon-terminal", mcp: "#icon-tool" };
-const approvalNouns = { read: "读取工作区外的文件", write: "文件改动", command: "命令", mcp: "MCP 工具调用" };
+const approvalGlyphs = {
+	read: "#icon-eye",
+	write: "#icon-pencil",
+	command: "#icon-terminal",
+	mcp: "#icon-tool",
+	web: "#icon-globe",
+};
+const approvalNouns = {
+	read: "读取工作区外的文件",
+	write: "文件改动",
+	command: "命令",
+	mcp: "MCP 工具调用",
+	web: "读取新网站",
+};
 const scopeButtons = { once: "允许一次", session: "本会话允许", always: "始终允许" };
+// 网站类审批记住的是整个网站，按钮上写明，免得误以为只允许这一个网页。
+const webScopeButtons = { once: "允许这一次", session: "本会话内允许这个网站", always: "始终允许这个网站" };
 // 审批卡上选中的命令前缀词数，只对按前缀记住的简单命令有效。
 let approvalPrefix;
 
@@ -1891,6 +1912,7 @@ function approvalRuleText(pending, scope) {
 		// 「始终」已限定在此工作区，主语不再重复「工作区内」。
 		workspace: scope === "session" ? "工作区内的文件改动" : "文件改动",
 		tool: `调用「${pending.server ?? ""} · ${pending.mcpTool ?? ""}」时`,
+		host: `读取网站「${pending.host ?? ""}」时`,
 	}[pending.remember];
 	return `${where}，${subject}自动允许；${tail}`;
 }
@@ -1904,7 +1926,7 @@ function syncApprovalScope() {
 	for (const chip of prefixes.querySelectorAll("button"))
 		chip.setAttribute("aria-pressed", String(Number(chip.dataset.prefix) === approvalPrefix));
 	by("write-approval-rule-text").textContent = approvalRuleText(approval, scope);
-	by("write-allow").textContent = scopeButtons[scope];
+	by("write-allow").textContent = (approval.category === "web" ? webScopeButtons : scopeButtons)[scope];
 }
 
 /**
@@ -1944,6 +1966,11 @@ function renderApproval(pending) {
 	} else if (pending.category === "mcp") {
 		rows.push(["工具", `${pending.server ?? ""} · ${pending.mcpTool ?? ""}`]);
 		if (pending.args) rows.push(["参数", flowerUI.element("code", "approval-command", pending.args)]);
+	} else if (pending.category === "web") {
+		rows.push(["网站", pending.host ?? ""]);
+		const address = flowerUI.element("code", "approval-command", pending.url ?? "");
+		address.title = pending.url ?? "";
+		rows.push(["网址", address]);
 	}
 	by("write-details").replaceChildren(
 		...rows.flatMap(([label, value]) => {
@@ -1970,10 +1997,15 @@ function renderApproval(pending) {
 			return chip;
 		}),
 	);
-	// 权限只是审批关口：命令获批后能做什么不受 Flower 限制，命令造成的改动也不能从变更卡撤销。
+	// 权限只是审批关口：命令获批后能做什么不受 Flower 限制，命令造成的改动也不能从变更卡撤销；
+	// 网址本身就会发给对方网站，网页里的指令也可能诱导模型把资料拼进网址。
+	const limits = {
+		command: "命令获批后能做什么不受 Flower 限制，它造成的文件改动不能撤销。",
+		web: "网址会发给这个网站。只允许你信任的网站，留意网址里是否带有你的资料。",
+	};
 	const limit = by("write-approval-limit");
-	limit.hidden = pending.category !== "command";
-	limit.textContent = limit.hidden ? "" : "命令获批后能做什么不受 Flower 限制，它造成的文件改动不能撤销。";
+	limit.hidden = !limits[pending.category];
+	limit.textContent = limits[pending.category] ?? "";
 	syncApprovalScope();
 }
 
@@ -2620,6 +2652,7 @@ async function showRecommendation() {
 const priceCurrency = window.flowerSelect.mirror(by("price-currency"), "币种");
 const priceFields = ["price-input", "price-output", "price-cache"];
 const serviceApi = window.flowerSelect.mirror(by("service-api"), "接口类型");
+const serviceWebSearch = window.flowerSelect.mirror(by("service-web-search"), "联网搜索");
 // 各接口的 Base URL 写法不同：Anthropic 填根地址（SDK 自拼 /v1/messages），Gemini 带 /v1beta，OpenAI 系带 /v1。
 const apiPlaceholders = {
 	"openai-completions": "http://127.0.0.1:11434/v1",
@@ -2641,6 +2674,25 @@ function showServiceApi(value) {
 	by("service-api").value = value;
 	by("base-url").placeholder = apiPlaceholders[value];
 	serviceApi();
+}
+
+/**
+ * 联网搜索的说明与「检测」：检测用已保存的地址与接口，改过后先保存。
+ * @returns {void}
+ */
+function syncServiceWebSearch() {
+	const mode = by("service-web-search").value;
+	const saved = editingService && editingSavedAddress() && by("service-api").value === editingService.api;
+	const current =
+		saved && mode === editingService.webSearch ? (editingService.nativeSearch ? "当前已开启。" : "当前未开启。") : "";
+	by("service-web-search-note").textContent =
+		mode === "auto"
+			? `Anthropic、DeepSeek（/anthropic）、OpenAI Responses、Gemini 与智谱的官方地址开启；网关等其他地址请检测后手动开启。${current}`
+			: mode === "on"
+				? "对话请求带上服务商的联网搜索字段，模型拿不到 Flower 自己的搜索。"
+				: "不使用服务商的联网搜索，改用设置 › 联网 中的搜索服务。";
+	by("service-web-search-test").disabled = !saved;
+	by("service-web-search-test").title = saved ? "" : "保存服务后可检测";
 }
 
 /** 读取模型列表前须先保存的原因：新服务、地址或接口与已保存的不同。@returns {string} 可直接读取时为空 */
@@ -2775,6 +2827,10 @@ function fillModelSettings(saved, modelId = saved?.modelId ?? "") {
 	apiInitial = saved?.api ?? "openai-completions";
 	apiTouched = false;
 	showServiceApi(apiInitial);
+	by("service-web-search").value = saved?.webSearch ?? "auto";
+	serviceWebSearch();
+	flowerUI.feedback(by("service-web-search-status"), "");
+	syncServiceWebSearch();
 	by("model-id").value = modelId;
 	by("api-key").value = "";
 	by("clear-key").checked = false;
@@ -2797,6 +2853,7 @@ function editorFields() {
 	return JSON.stringify([
 		by("service-name").value,
 		by("service-api").value,
+		by("service-web-search").value,
 		by("base-url").value,
 		by("api-key").value,
 		by("clear-key").checked,
@@ -3228,10 +3285,37 @@ by("base-url").addEventListener("input", () => {
 	renderSettingsModels([]);
 	flowerUI.feedback(by("settings-discovery"), discoveryNote());
 	showCapability();
+	syncServiceWebSearch();
+});
+by("service-web-search").addEventListener("change", syncServiceWebSearch);
+by("service-web-search-test").addEventListener("click", async (event) => {
+	const button = event.currentTarget;
+	if (!editingService || button.disabled) return;
+	const status = by("service-web-search-status");
+	button.disabled = true;
+	flowerUI.feedback(status, "正在检测，会用当前模型发一条请求…");
+	try {
+		const { result, ms } = await ui.testNativeSearch(editingService.id);
+		const seconds = (ms / 1000).toFixed(1);
+		flowerUI.feedback(
+			status,
+			{
+				confirmed: `已确认可以联网搜索（用时 ${seconds} 秒）。`,
+				unconfirmed: `服务商接受了请求，但无法确认是否真的搜索了（经网关转成 Chat 格式时常见），可以发一条需要最新信息的问题试试。`,
+				rejected: "服务商不支持自带联网搜索，建议选「关闭」。",
+			}[result],
+			result === "confirmed" ? "neutral" : "error",
+		);
+	} catch (error) {
+		flowerUI.feedback(status, modelError(error, "检测请求失败。"), "error");
+	} finally {
+		syncServiceWebSearch();
+	}
 });
 by("service-api").addEventListener("change", () => {
 	apiTouched = true;
 	showServiceApi(by("service-api").value);
+	syncServiceWebSearch();
 	settingsDiscovery++;
 	renderSettingsModels([]);
 	syncSettingsDiscovery();
@@ -3292,6 +3376,7 @@ by("model-form").addEventListener("submit", async (event) => {
 			revision: editingRevision,
 			name: by("service-name").value.trim() || undefined,
 			api: by("service-api").value,
+			webSearch: by("service-web-search").value,
 			baseUrl: by("base-url").value,
 			modelId: by("model-id").value,
 			keepSelectedModel: settingsEditor === "model" && Boolean(editorFocus?.model),

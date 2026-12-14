@@ -3,6 +3,7 @@ import { getSupportedThinkingLevels } from "@earendil-works/pi-ai/models";
 import { classify, errorCode, failureText, networkCode, retryAfter, retryPolicy, waitFor } from "./model-failure.mjs";
 import { parseEffortLevels } from "./model-library.mjs";
 import { normalizeBaseUrl, parseModelApi, parseModelId, sdkBaseUrl } from "./model-settings.mjs";
+import { createSearchRecorder, withSearch } from "./native-search.mjs";
 
 // 首个实质内容事件之前的占位事件：先缓存，确认本次尝试已开始输出后再转发，失败时可无痕重试。
 const bufferable = new Set(["start", "text_start", "thinking_start", "toolcall_start"]);
@@ -175,8 +176,11 @@ export async function listAvailableModels(
  * 最终失败的说明改写为分类文案，原文不离开本模块；上下文超长改写为运行时识别的标记。
  * 本次调用产出终态（完成、失败或取消）时调用一次 onUsage({ purpose, usage, outputMs })：usage 为 pi 按模型单价算好费用的用量，
  * outputMs 为本次尝试从首个实质内容到结束的用时，没有输出时为 0；被放弃并重试的尝试不计。
+ * search 为真时对话请求（purpose 为 chat）带上服务商自带联网搜索的字段，用量回调另带 search（次数、搜索词与来源）；
+ * 服务商以 400 拒绝时去掉字段重试一次，重试成功后调用 onSearchRejected；searchFallback 为假时不重试，调用 onSearchRejected 后以失败结束。
  * @param options 私有模型设置、运行上下文、取消信号、可替换的 HTTP 调用、用途（chat、summary、title，写入日志）、
- * 重试通知 onRetry、用量回调 onUsage、运行日志回调 log，以及仅供测试缩短等待的 policy
+ * 自带搜索开关 search、被拒时是否去掉字段重试 searchFallback 与被拒回调 onSearchRejected、重试通知 onRetry、用量回调 onUsage、
+ * 运行日志回调 log，以及仅供测试缩短等待的 policy
  * @returns 可转发给运行时的 pi 模型事件
  */
 export function openModelStream({
@@ -188,6 +192,9 @@ export function openModelStream({
 	maxTokens,
 	fetcher = fetch,
 	purpose = "chat",
+	search = false,
+	searchFallback = true,
+	onSearchRejected,
 	onRetry,
 	onUsage,
 	log,
@@ -224,17 +231,30 @@ export function openModelStream({
 		api === "google-generative-ai" && !reasoning && model.reasoning ? getSupportedThinkingLevels(model) : [];
 	const effort = levels.length && !levels.includes("off") ? levels[0] : reasoning;
 	const outgoing = createAssistantMessageEventStream();
+	// 本次尝试的自带搜索记录；每次重试重新开始。
+	let recorder;
 	// 先记账再转发终态，Main 在运行时提交终态、界面重读历史之前已有本轮用量。
 	const report = (message, outputAt) => {
 		if (!onUsage || !message?.usage) return;
+		const searched = recorder?.result();
 		try {
-			onUsage({ purpose, usage: message.usage, outputMs: outputAt ? Date.now() - outputAt : 0 });
+			onUsage({
+				purpose,
+				usage: message.usage,
+				outputMs: outputAt ? Date.now() - outputAt : 0,
+				...(searched && { search: searched }),
+			});
 		} catch {
 			log?.({ category: "usage-failed", purpose });
 		}
 	};
-	const attemptOnce = (streamSimple, probe, idle, attemptSignal) =>
+	const attemptOnce = (streamSimple, probe, idle, attemptSignal, searching) =>
 		streamSimple(model, context, {
+			// 自带搜索：发送前加字段，搜索块由 pi 跳过，这里旁路记下搜索词与来源。
+			...(searching && {
+				onPayload: (payload) => withSearch(api, settings.baseUrl, payload),
+				onProviderStreamEvent: (event) => recorder?.event(event),
+			}),
 			// pi 要求构造客户端时给出非空值。无 Key 时显式省略线上授权头，fetch 包装里再统一清理。
 			apiKey: settings.apiKey ?? "unused",
 			headers: settings.apiKey || !api.startsWith("openai") ? undefined : { authorization: null },
@@ -263,7 +283,12 @@ export function openModelStream({
 		});
 	void (async () => {
 		const { streamSimple } = await adapters[api]();
+		// 服务商拒绝搜索字段后，本次请求余下的尝试都不再带；去掉后成功才通知调用方。
+		let stripped = false;
+		let rejected = false;
 		for (let attempt = 0; ; attempt++) {
+			const searching = search && purpose === "chat" && !stripped;
+			recorder = searching ? createSearchRecorder() : undefined;
 			const probe = {};
 			const started = Date.now();
 			const attemptAbort = new AbortController();
@@ -274,7 +299,7 @@ export function openModelStream({
 			let outputAt;
 			let pending = [];
 			try {
-				for await (const event of attemptOnce(streamSimple, probe, idle, attemptSignal)) {
+				for await (const event of attemptOnce(streamSimple, probe, idle, attemptSignal, searching)) {
 					if (event.type === "error") {
 						failure = event;
 						break;
@@ -290,6 +315,10 @@ export function openModelStream({
 					outputAt ??= Date.now();
 					if (event.type === "done") report(event.message, outputAt);
 					outgoing.push(event);
+					if (event.type === "done" && rejected) {
+						rejected = false;
+						onSearchRejected?.();
+					}
 					if (event.type === "done") {
 						log?.({
 							category: "model-attempt",
@@ -321,6 +350,18 @@ export function openModelStream({
 				report(failure.error, outputAt);
 				outgoing.push(rewrite(failure, "exceeds the context window"));
 				return;
+			}
+			// 服务商不认搜索字段时以 400 拒绝：去掉字段立即重试一次，不计入重试次数。
+			// 代搜与检测只要搜索结果，不回退：通知调用方后按普通失败结束，不白发一次不带搜索的请求。
+			if (searching && !published && probe.status === 400) {
+				log?.({ category: "web-search-rejected", ...entry });
+				if (searchFallback) {
+					stripped = true;
+					rejected = true;
+					attempt--;
+					continue;
+				}
+				onSearchRejected?.();
 			}
 			const verdict = classify(probe, message, idle.fired);
 			const delayMs = published ? undefined : waitFor(verdict, attempt, policy, probe.retryAfterMs);

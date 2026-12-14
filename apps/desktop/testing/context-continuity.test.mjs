@@ -44,6 +44,9 @@ function messageText(message) {
 		: (message.content ?? []).map((part) => part.text ?? "").join("\n");
 }
 
+// 小窗口夹具：放得下系统工具与首轮附件，追加记录后触发自动压缩。
+const contextWindow = 6656;
+
 test("Desktop 子进程经真实 pi、回环网关和附件，摘要后重启续接报价与预算出处", { timeout: 25000 }, async (t) => {
 	const root = await mkdtemp(join(tmpdir(), "flower-context-continuity-"));
 	const directory = join(root, "profile");
@@ -94,14 +97,14 @@ test("Desktop 子进程经真实 pi、回环网关和附件，摘要后重启续
 			name: "回环夹具",
 			baseUrl: fixture.baseUrl,
 			modelId: "local-test",
-			// 工具定义计入系统消息（通用文件与命令工具约 1800 token），窗口留出能触发自动压缩的余量。
-			capability: { contextWindow: 6144 },
+			// 工具定义计入系统消息（通用文件、命令与读网页工具约 2000 token），窗口留出能触发自动压缩的余量。
+			capability: { contextWindow },
 		},
 		{},
 	);
 	const settings = library.services[0];
 	const { model } = runtimeSelection(settings);
-	assert.equal(model.contextWindow, 6144);
+	assert.equal(model.contextWindow, contextWindow);
 	const bootstrap = join(root, "utility-shim.mjs");
 	await writeFile(
 		bootstrap,
@@ -173,7 +176,9 @@ test("Desktop 子进程经真实 pi、回环网关和附件，摘要后重启续
 	for (let index = 0; index < 6; index++) await first.submit(`补充记录 ${index}：${"仓储交付记录".repeat(130)}`);
 	assert(trace.some(({ compacting }) => compacting));
 	// 摘要请求的输出预算小于普通请求（窗口的五分之一）。
-	assert(caps.some(({ budget, first }) => budget < 6144 / 5 && String(first).includes("生成 Flower 会话检查点")));
+	assert(
+		caps.some(({ budget, first }) => budget < contextWindow / 5 && String(first).includes("生成 Flower 会话检查点")),
+	);
 	assert.equal(approvals.length, 1);
 	const reports = await readdir(workspaceDirectory);
 	assert.equal(reports.length, 1);
@@ -186,7 +191,7 @@ test("Desktop 子进程经真实 pi、回环网关和附件，摘要后重启续
 	const previousCalls = trace.length;
 	assert.deepEqual(await restart.host.call("context-usage", { session }), {
 		tokens: (await restart.host.call("context-usage", { session })).tokens,
-		limit: 6144,
+		limit: contextWindow,
 		estimated: true,
 		// 未设置全局指令、工作区没有 FLOWER.md。
 		instructions: { personal: false },
