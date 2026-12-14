@@ -646,7 +646,7 @@
 						<section class="management-pane" id="notify-settings" hidden aria-labelledby="notify-title">
 							<nav class="management-crumbs" id="notify-crumbs" aria-label="位置" hidden></nav>
 							<header class="management-heading">
-								<div><h2 id="notify-title" tabindex="-1">推送渠道</h2><p id="notify-intro">自动化计划结束后，把结果发到企业微信或飞书群。地址加密保存在本机。</p></div>
+								<div><h2 id="notify-title" tabindex="-1">推送渠道</h2><p id="notify-intro">自动化计划结束后，把结果发到企业微信、飞书或钉钉群。地址加密保存在本机。</p></div>
 								<div class="management-actions" id="notify-actions"><button class="button primary" id="notify-add" type="button"><svg class="icon" aria-hidden="true"><use href="#icon-plus"/></svg>添加渠道</button></div>
 							</header>
 							<div class="settings-scroll">
@@ -661,6 +661,7 @@
 												<div class="settings-segmented" id="notify-type" role="radiogroup" aria-labelledby="notify-type-title">
 													<label><input type="radio" name="notify-type" value="wecom" checked><span>企业微信</span></label>
 													<label><input type="radio" name="notify-type" value="feishu"><span>飞书</span></label>
+													<label><input type="radio" name="notify-type" value="dingtalk"><span>钉钉</span></label>
 												</div>
 											</div>
 										</div>
@@ -669,7 +670,8 @@
 										<label class="settings-field" for="notify-url">Webhook 地址<input id="notify-url" type="password" autocomplete="off" spellcheck="false"></label>
 										<button type="button" id="notify-url-show" class="button secondary" aria-pressed="false">显示</button>
 									</div>
-									<label class="settings-field" for="notify-secret" id="notify-secret-field">签名密钥（可选）<input id="notify-secret" type="password" autocomplete="off" spellcheck="false"></label>
+									<label class="settings-field" for="notify-secret" id="notify-secret-field"><span id="notify-secret-label">签名密钥（可选）</span><input id="notify-secret" type="password" autocomplete="off" spellcheck="false"></label>
+									<p class="notify-keep" id="notify-dingtalk-hint" hidden>用「自定义关键词」时把关键词设为 Flower。</p>
 									<p class="notify-keep" id="notify-keep" hidden>地址与密钥留空表示保留原值。</p>
 									<p class="feedback" id="notify-form-status" role="status"></p>
 									<div class="automation-actions notify-form-actions">
@@ -846,7 +848,7 @@
 									<div class="settings-row-control"><label class="settings-field" for="automation-permission"><select id="automation-permission"><option value="read">只读</option><option value="ask">请求批准</option><option value="auto">自动编辑</option><option value="full">完全访问</option></select></label></div>
 								</div>
 								<div class="settings-row">
-									<div class="settings-row-label"><span class="settings-row-name">推送</span><span class="settings-row-hint" id="automation-notify-empty" hidden>在 设置 › 推送渠道 中添加企业微信或飞书机器人。</span></div>
+									<div class="settings-row-label"><span class="settings-row-name">推送</span><span class="settings-row-hint" id="automation-notify-empty" hidden>在 设置 › 推送渠道 中添加企业微信、飞书或钉钉机器人。</span></div>
 									<div class="settings-row-control automation-notify-pick">
 										<label class="settings-field" for="automation-notify"><span class="sr-only">推送渠道</span><select id="automation-notify"><option value="">不推送</option></select></label>
 										<div class="settings-segmented" id="automation-notify-when" role="radiogroup" aria-label="推送时机" hidden>

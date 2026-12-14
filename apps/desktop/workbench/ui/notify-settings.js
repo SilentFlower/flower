@@ -1,6 +1,6 @@
 (() => {
 	/**
-	 * 设置中的「推送渠道」：企业微信与飞书群机器人的添加、编辑、删除与发送测试（R6）。
+	 * 设置中的「推送渠道」：企业微信、飞书与钉钉群机器人的添加、编辑、删除与发送测试（R6）。
 	 * 地址与签名密钥只在 Main 中加密保存和解密，这里只显示打码后的地址。
 	 * @param host 工作台受限接口
 	 * @param actions 确认对话框与弹出菜单
@@ -17,13 +17,21 @@
 		const status = by("notify-status");
 		const formStatus = by("notify-form-status");
 		const url = by("notify-url");
-		const types = { wecom: "企业微信", feishu: "飞书" };
+		const types = { wecom: "企业微信", feishu: "飞书", dingtalk: "钉钉" };
 		// 官方 Webhook 主机名，粘贴地址时自动选中类型；与 Main 的 channelType 相同。
-		const hosts = { "qyapi.weixin.qq.com": "wecom", "open.feishu.cn": "feishu", "open.larksuite.com": "feishu" };
+		const hosts = {
+			"qyapi.weixin.qq.com": "wecom",
+			"open.feishu.cn": "feishu",
+			"open.larksuite.com": "feishu",
+			"oapi.dingtalk.com": "dingtalk",
+		};
 		const samples = {
 			wecom: "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=…",
 			feishu: "https://open.feishu.cn/open-apis/bot/v2/hook/…",
+			dingtalk: "https://oapi.dingtalk.com/robot/send?access_token=…",
 		};
+		// 签名密钥字段的名称，企业微信没有这个字段。
+		const secretLabels = { feishu: "签名密钥（可选）", dingtalk: "加签密钥（可选）" };
 		const errorMessage = (error) =>
 			String(error?.message ?? error).replace(/^Error invoking remote method '[^']+': (?:Error: )?/, "");
 		// 正在编辑的渠道，新建时为 undefined。
@@ -42,9 +50,12 @@
 			secret: by("notify-secret").value,
 		});
 
-		/** 签名密钥只有飞书有；编辑时地址留空表示保留，占位写出已保存地址的打码。 */
+		/** 签名密钥只有飞书、钉钉有，钉钉另提示关键词；编辑时地址留空表示保留，占位写出已保存地址的打码。 */
 		function syncType() {
-			by("notify-secret-field").hidden = typeValue() !== "feishu";
+			const label = secretLabels[typeValue()];
+			by("notify-secret-field").hidden = !label;
+			if (label) by("notify-secret-label").textContent = label;
+			by("notify-dingtalk-hint").hidden = typeValue() !== "dingtalk";
 			url.placeholder = editing ? `留空保留 ${editing.hint}` : samples[typeValue()];
 		}
 
@@ -178,7 +189,7 @@
 					empty.append(
 						mark,
 						element("h3", "", "还没有推送渠道"),
-						element("p", "", "添加企业微信或飞书群机器人后，可以在自动化计划里选择推送。"),
+						element("p", "", "添加企业微信、飞书或钉钉群机器人后，可以在自动化计划里选择推送。"),
 					);
 					list.replaceChildren(empty);
 					return;

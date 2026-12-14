@@ -1,12 +1,15 @@
 import { createHmac, randomUUID } from "node:crypto";
 import { readJson, writeJson } from "./storage.mjs";
 
-const platforms = { wecom: "企业微信", feishu: "飞书" };
+const platforms = { wecom: "企业微信", feishu: "飞书", dingtalk: "钉钉" };
 const statusNames = { succeeded: "已完成", failed: "失败", denied: "已拒绝", interrupted: "已中断", test: "测试" };
-// 企业微信 markdown 正文上限按 UTF-8 字节计；飞书按整个请求体计。
+// 企业微信 markdown 正文上限按 UTF-8 字节计；飞书、钉钉按整个请求体计。
 const wecomLimit = 4096;
 const feishuLimit = 20000;
+const dingtalkLimit = 20000;
 const truncated = "\n\n……内容过长，完整内容请在 Flower 中查看。";
+// 钉钉消息固定落款：机器人用「自定义关键词」时，把关键词设为 Flower 就能收到。
+const dingtalkFooter = "\n\n——来自 Flower 自动化";
 const loopback = new Set(["127.0.0.1", "localhost", "[::1]"]);
 const platformErrors = {
 	wecom: {
@@ -19,17 +22,34 @@ const platformErrors = {
 		19024: "消息不含机器人设置的关键词。",
 		11232: "发送太频繁，请稍后再试。",
 	},
+	dingtalk: {
+		300001: "Webhook 地址无效，或机器人已被删除、重置；外部群不支持自定义机器人。",
+		300005: "Webhook 地址无效，或机器人已被删除、重置；外部群不支持自定义机器人。",
+		400102: "机器人已停用，请群管理员在钉钉里启用。",
+		400106: "机器人不存在，请确认它还在群里。",
+		410100: "发送太频繁：钉钉每个机器人每分钟最多 20 条，超出后限流 10 分钟。",
+		130101: "发送太频繁：钉钉每个机器人每分钟最多 20 条，超出后限流 10 分钟。",
+		460101: "消息太长，钉钉拒收。",
+		430101: "消息含钉钉认为不安全的链接。",
+	},
 };
+// 钉钉的加签、关键词、IP 白名单校验未通过都返回 310000，只能按 errmsg 区分；errmsg 有中文和英文两种写法。
+const dingtalkGuards = [
+	[/签名|sign/i, "加签校验失败，请检查加签密钥；密钥无误时检查本机时间是否准确。"],
+	[/关键词|keyword/i, "消息不含机器人的关键词：请在钉钉机器人的安全设置里把关键词设为 Flower。"],
+	[/白名单|whitelist/i, "本机 IP 不在机器人的 IP 白名单内。"],
+];
 
 /**
  * 从官方 Webhook 主机名识别平台。
  * @param {string} url Webhook 地址
- * @returns {"wecom" | "feishu" | ""} 无法识别时为空
+ * @returns {"wecom" | "feishu" | "dingtalk" | ""} 无法识别时为空
  */
 export function channelType(url) {
 	const host = URL.parse(String(url ?? "").trim())?.hostname;
 	if (host === "qyapi.weixin.qq.com") return "wecom";
 	if (host === "open.feishu.cn" || host === "open.larksuite.com") return "feishu";
+	if (host === "oapi.dingtalk.com") return "dingtalk";
 	return "";
 }
 
@@ -42,11 +62,10 @@ function webhookAddress(text) {
 	return url;
 }
 
-/** 列表显示的打码地址：主机名加 Key 末 4 位（企业微信取 key 参数，飞书取路径最后一段）。 */
+/** 列表显示的打码地址：主机名加 Key 末 4 位（企业微信取 key 参数，钉钉取 access_token 参数，飞书取路径最后一段）。 */
 function addressHint(type, url) {
-	const tail =
-		(type === "wecom" ? url.searchParams.get("key") : type === "feishu" ? url.pathname.split("/").at(-1) : "") ||
-		url.href;
+	const key = { wecom: "key", dingtalk: "access_token" }[type];
+	const tail = (key ? url.searchParams.get(key) : url.pathname.split("/").at(-1)) || url.href;
 	return `${url.hostname} · ••••${tail.slice(-4)}`;
 }
 
@@ -78,8 +97,8 @@ function fitText(text, size, limit) {
 }
 
 /**
- * 组装推送请求体。
- * @param {"wecom" | "feishu"} type 平台
+ * 组装推送请求体。钉钉的签名放在地址上（见 dingtalkAddress），不在请求体里。
+ * @param {"wecom" | "feishu" | "dingtalk"} type 平台
  * @param {{title: string, status: string, workspace: string, at: number, text?: string}} notice 计划名、状态、工作区、开始时刻与回复
  * @param {{secret?: string, now: number}} options 飞书签名密钥与当前时刻
  * @returns {object} 请求体
@@ -92,6 +111,13 @@ export function noticeBody(type, notice, { secret, now }) {
 		const head = `**${notice.title}** · <font color="${color}">${status}</font>\n> 工作区：${notice.workspace}\n> 开始：${startText(notice.at)}\n\n`;
 		const body = fitText(text, (part) => Buffer.byteLength(head + part), wecomLimit);
 		return { msgtype: "markdown", markdown: { content: head + body } };
+	}
+	if (type === "dingtalk") {
+		const title = `${notice.title} · ${status}`;
+		// 钉钉 Markdown 对单个换行的处理不稳定，段落之间一律空一行；截断提示在落款之前，落款始终保留。
+		const head = `#### ${title}\n\n> 工作区：${notice.workspace}\n\n> 开始：${startText(notice.at)}\n\n`;
+		const build = (body) => ({ msgtype: "markdown", markdown: { title, text: head + body + dingtalkFooter } });
+		return build(fitText(text, (part) => Buffer.byteLength(JSON.stringify(build(part))), dingtalkLimit));
 	}
 	const template = notice.status === "succeeded" ? "green" : notice.status === "test" ? "grey" : "red";
 	const signature = {};
@@ -117,12 +143,28 @@ export function noticeBody(type, notice, { secret, now }) {
 }
 
 /**
- * 推送渠道：企业微信与飞书群机器人。地址与签名密钥用 safeStorage 加密保存，只在 Main 中解密。
+ * 钉钉加签：以密钥为 HMAC-SHA256 的密钥，对「毫秒时间戳\n密钥」签名后 base64，与时间戳一起放在地址参数里。
+ * @param {URL} url Webhook 地址
+ * @param {string} secret 加签密钥（SEC 开头）
+ * @param {number} now 当前时刻（毫秒）
+ * @returns {URL} 带 timestamp 与 sign 的新地址
+ */
+function dingtalkAddress(url, secret, now) {
+	const signed = new URL(url);
+	const timestamp = String(now);
+	signed.searchParams.set("timestamp", timestamp);
+	// 由 searchParams 做 URL 编码，base64 里的 +、/、= 才不会被钉钉误读。
+	signed.searchParams.set("sign", createHmac("sha256", secret).update(`${timestamp}\n${secret}`).digest("base64"));
+	return signed;
+}
+
+/**
+ * 推送渠道：企业微信、飞书与钉钉群机器人。地址与签名密钥用 safeStorage 加密保存，只在 Main 中解密。
  * @param {object} options
  * @param {string} options.path 保存文件
  * @param {object} options.safeStorage Electron safeStorage
  * @param {typeof fetch} options.fetch 出站请求（正式应用为 Electron net.fetch，跟随代理设置）
- * @param {() => number} [options.clock] 当前时刻，用于飞书签名
+ * @param {() => number} [options.clock] 当前时刻，用于飞书、钉钉签名
  * @param {number} [options.timeout] 单次推送超时（毫秒）
  * @returns 渠道的列表、保存、删除、测试与发送
  */
@@ -172,40 +214,50 @@ export function createNotifyChannels({ path, safeStorage, fetch, clock = Date.no
 	/** 表单值与已保存值合并：地址、密钥留空表示沿用。@returns {{type: string, url: URL, secret: string}} */
 	function target(input, prior) {
 		const type = input?.type;
-		if (!Object.hasOwn(platforms, type)) throw new Error("请选择企业微信或飞书。");
+		if (!Object.hasOwn(platforms, type)) throw new Error("请选择企业微信、飞书或钉钉。");
 		const url = typeof input.url === "string" ? input.url.trim() : "";
 		const secret = typeof input.secret === "string" ? input.secret.trim() : "";
 		if (url.length > 2048 || secret.length > 256) throw new Error("地址或密钥太长。");
 		const saved = (url && (secret || type === "wecom")) || !prior ? {} : open(prior);
 		const address = url || saved.url;
 		if (!address) throw new Error("请填写 Webhook 地址。");
-		return { type, url: webhookAddress(address), secret: type === "feishu" ? secret || saved.secret || "" : "" };
+		return { type, url: webhookAddress(address), secret: type === "wecom" ? "" : secret || saved.secret || "" };
 	}
 
 	async function deliver({ type, url, secret }, notice) {
 		const platform = platforms[type];
 		const host = url.hostname;
+		const now = clock();
+		const address = type === "dingtalk" && secret ? dingtalkAddress(url, secret, now) : url;
 		let response;
 		try {
-			response = await fetch(url.href, {
+			response = await fetch(address.href, {
 				method: "POST",
 				headers: { "content-type": "application/json" },
-				body: JSON.stringify(noticeBody(type, notice, { secret, now: clock() })),
+				body: JSON.stringify(noticeBody(type, notice, { secret, now })),
 				signal: AbortSignal.timeout(timeout),
 				redirect: "error",
 			});
 		} catch (error) {
 			if (error?.name === "TimeoutError") throw new Error(`推送超时：${Math.ceil(timeout / 1000)} 秒内没有响应。`);
-			// 错误原文可能带完整地址，换成主机名，不把 Key 带进界面和日志。
-			const reason = String(error?.cause?.message || error?.message || error).replaceAll(url.href, host);
+			// 错误原文可能带完整地址（钉钉还带签名），换成主机名，不把 Key 带进界面和日志。
+			const reason = String(error?.cause?.message || error?.message || error)
+				.replaceAll(address.href, host)
+				.replaceAll(url.href, host);
 			throw new Error(`无法连接 ${host}：${reason.slice(0, 120)}`);
 		}
 		if (!response.ok) throw new Error(`${platform}返回 HTTP ${response.status}。`);
 		const reply = await response.json().catch(() => undefined);
-		const code = type === "wecom" ? reply?.errcode : (reply?.code ?? reply?.StatusCode);
+		// 飞书用 code/msg（旧格式 StatusCode/StatusMessage），企业微信与钉钉用 errcode/errmsg。
+		const feishu = type === "feishu";
+		const code = feishu ? (reply?.code ?? reply?.StatusCode) : reply?.errcode;
 		if (code === 0) return;
 		if (code === undefined) throw new Error(`${platform}返回了无法识别的响应。`);
-		const message = String(type === "wecom" ? reply.errmsg : (reply.msg ?? reply.StatusMessage ?? ""));
+		const message = String(feishu ? (reply.msg ?? reply.StatusMessage ?? "") : (reply.errmsg ?? ""));
+		if (type === "dingtalk" && code === 310000) {
+			const guard = dingtalkGuards.find(([pattern]) => pattern.test(message));
+			if (guard) throw new Error(guard[1]);
+		}
 		throw new Error(platformErrors[type][code] ?? `${platform}返回错误 ${code}：${message.slice(0, 120)}`);
 	}
 

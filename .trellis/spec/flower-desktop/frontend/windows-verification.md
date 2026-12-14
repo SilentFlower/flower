@@ -41,6 +41,11 @@ cmd.exe /c "python D:\…\flower-ui-private-desktop.py D:\…\run.log cmd /c D:\
 - 收尾顺序：`catch` 中先 `console.error` 失败原因并设 `process.exitCode`；`finally` 中关闭应用时先把关窗确认答案设为「仍然关闭」，`app.close()` 加超时，超时后 `app.process().kill()`；看门狗在收尾完成后才清除。
 - `timeout` 命令在 WSL 侧只能结束 `cmd.exe` 互操作进程，Windows 上的 node 与 Electron 会继续运行；清理时按命令行确认属于本次证据目录后，只按根进程 PID `taskkill /T /F`，不要按进程名或时间范围批量结束（用户自己的 Flower Desktop 也在运行）。
 - 改动涉及读取或扫描工作区文件的界面（技能与「/」菜单、全文搜索、@ 补全、文件树）时，另在 WSL 工作区验收，并且只在本地目录上测过不算覆盖。Windows 侧经 `\\wsl.localhost\…` 每次文件访问约 1 ms：遍历 2691 项约 3.1 秒、读 24 个技能约 1 秒（同样操作经 `wsl.exe` 在 WSL 内约 0.16 秒）。0.1.12 的「/」菜单就是因为只在本地目录验收，漏掉了 WSL 上 1.5 秒内不弹出的问题。WSL 测试工作区放在 `/tmp` 下，运行前在 WSL 内重建，例如 `cp -r <仓库>/.claude/skills /tmp/si-wsl-ws/.claude/skills`（见 `verify-slash-instant-windows.mjs` 头注释）。需要计时的断言，用键盘输入后轮询菜单，从按键算起，留出 120 ms 输入合并与渲染的余量。
+- 需要真实外部服务凭据的验收（如钉钉群机器人，`verify-dingtalk-notify-windows.mjs`）：
+  - 凭据由用户提供，放在仓库外的 JSON 文件（`D:\FlowerSidebar-QA\dingtalk-robot.json`，`{ url, secret }`），作为脚本参数传入，不写进任务文件、规范和提交。
+  - 截图前断言地址与密钥输入框为 `password`；结论只写打码后的末 4 位。
+  - 关闭应用后逐个读取证据目录（含 `local-profile`）的全部文件，断言不含凭据原文。
+  - 每次运行会真实发消息，控制请求次数（钉钉每个机器人每分钟 20 条），在脚本头注释写明会发几条；显示效果请用户在群里确认。
 
 ### 4. Validation & Error Matrix
 
