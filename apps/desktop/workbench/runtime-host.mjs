@@ -7,7 +7,7 @@ import { isFailureText } from "./model-failure.mjs";
 const protocol = 1;
 
 /** 管理本机工作台的专用运行时子进程和模型调用 IPC。
- * @param options Electron 启动器、分区、模型代理、个人全局指令、自动压缩设置 compaction（{ auto, threshold 百分比 }）、WSL 助手程序 wsl（{ amd64, arm64 }，仅 Windows）和事件回调；onRetry 接收带会话与请求归属的自动重试通知，
+ * @param options Electron 启动器、分区、模型代理、模型库描述 models（[{ serviceId, modelId, model }]，子代理角色按所选模型取用）、个人全局指令、自动压缩设置 compaction（{ auto, threshold 百分比 }）、WSL 助手程序 wsl（{ amd64, arm64 }，仅 Windows）和事件回调；onRetry 接收带会话与请求归属的自动重试通知，
  * onUsage 接收每次模型调用的用量（带会话、请求与所属轮次 owner，子代理的 owner 是派出它的父轮次），
  * onLog 接收工作进程退出、失去响应与异常的运行日志条目；webCall 处理读网页与联网搜索（帧的 op 区分操作）；
  * goalCall 处理目标模式的清单与结束标记
@@ -17,6 +17,7 @@ export function createRuntimeHost({
 	fork,
 	directory,
 	model,
+	models = [],
 	instructions = "",
 	compaction,
 	wsl,
@@ -157,7 +158,7 @@ export function createRuntimeHost({
 	}
 
 	async function modelRequest(frame) {
-		const { id, context, maxTokens, reasoningOff, session, requestId, owner } = frame;
+		const { id, context, maxTokens, reasoningOff, session, requestId, owner, modelRef, offline } = frame;
 		if (streams.has(id)) return;
 		const controller = new AbortController();
 		streams.set(id, controller);
@@ -168,10 +169,17 @@ export function createRuntimeHost({
 				? { session: owner.session, requestId: owner.requestId }
 				: undefined;
 		try {
+			// 子代理角色选了别的模型时带上服务商与模型，Main 按它另开模型流；关掉联网的角色不带自带搜索。
+			const ref =
+				typeof modelRef?.serviceId === "string" && typeof modelRef.modelId === "string"
+					? { serviceId: modelRef.serviceId, modelId: modelRef.modelId }
+					: undefined;
 			const events = await gateway({
 				context,
 				maxTokens,
 				reasoningOff,
+				...(ref && { modelRef: ref }),
+				...(offline === true && { offline: true }),
 				signal: controller.signal,
 				purpose: reasoningOff ? "summary" : "chat",
 				onRetry: owned ? (info) => onRetry?.({ sessionId: session, requestId, ...info }) : undefined,
@@ -295,6 +303,6 @@ export function createRuntimeHost({
 	return {
 		call,
 		close,
-		ready: call("init", { directory: join(directory, "sessions"), model, instructions, compaction, wsl }),
+		ready: call("init", { directory: join(directory, "sessions"), model, models, instructions, compaction, wsl }),
 	};
 }

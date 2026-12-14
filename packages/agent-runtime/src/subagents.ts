@@ -14,12 +14,15 @@ import type {
 	SubagentMode,
 	SubagentPolicy,
 	SubagentRecord,
+	SubagentReport,
 	SubagentStatus,
 	TerminalStatus,
 } from "./types.js";
 
 /** 面向模型的子代理工具名。 */
 export const SUBAGENT_TOOL_NAME = "subagent";
+/** 子会话向父会话汇报的工具名，宿主声明 report 时提供。 */
+export const SUBAGENT_REPORT_TOOL_NAME = "report_to_parent";
 
 const defaults: SubagentLimits = {
 	maxTasks: 8,
@@ -38,6 +41,12 @@ const maxTitleChars = 120;
 /** 停止后等待子会话收尾的上限，避免不响应取消的工具拖住宿主删除会话。 */
 const stopSettleMs = 30_000;
 const truncatedMark = "\n…（结果已截断，可用 action:get 指定 childId 查看）";
+const maxReportChars = 4000;
+/** 每个子代理每轮最多汇报的次数，避免模型反复汇报刷屏父会话。 */
+const maxReportsPerRun = 20;
+/** 父快照里每个子代理保留的汇报条数。 */
+const keptReports = 50;
+const stepPattern = /^[A-Za-z0-9_-]{1,32}$/;
 const modeText: Record<SubagentMode, string> = {
 	foreground: "前台",
 	async: "请求内异步",
@@ -87,6 +96,12 @@ export interface SubagentParent {
 	child(link: SubagentLink): ChildSession;
 	/** 子代理彻底结束并完成父快照写回后的通知，供父会话触发空闲检查。 */
 	settled?(): void;
+	/**
+	 * 把只给模型看的消息排入父会话当前运行。
+	 * @param message 消息
+	 * @returns 已排入时为 true；父会话没有运行或执行体不支持时为 false
+	 */
+	inject?(message: AgentMessage): boolean;
 }
 
 /** 一次子代理工具调用可用的父会话运行信息。 */
@@ -107,6 +122,18 @@ interface TaskInput {
 	readonly task: string;
 	readonly title?: string;
 	readonly model?: string;
+	readonly id?: string;
+	readonly after?: readonly string[];
+}
+
+/** 子会话一轮的附加设定。 */
+interface StartOptions {
+	/** 本轮超时秒数，缺省取上限里的单批超时。 */
+	readonly timeoutSeconds?: number;
+	/** 是否提供汇报工具。 */
+	readonly report?: boolean;
+	/** 须先成功的子代理；全部成功后才开始，并把它们的结果附在任务后。 */
+	readonly after?: readonly string[];
 }
 
 /** 子会话当前一轮在内存中的运行状态。 */
@@ -124,6 +151,10 @@ interface LiveChild {
 	timer?: ReturnType<typeof setTimeout>;
 	idle: Promise<void>;
 	settle: () => void;
+	/** 本轮是否提供汇报工具。 */
+	report: boolean;
+	/** 本轮已汇报的次数。 */
+	reported: number;
 }
 
 /** 同一父会话的子会话并发闸门。 */
@@ -280,9 +311,13 @@ export function forkSnapshot(
 		.join("\n");
 }
 
+function nameOf(record: SubagentRecord): string {
+	return record.title ? `${record.title}（${record.link.role}）` : record.link.role;
+}
+
 function describe(record: SubagentRecord): string {
-	const name = record.title ? `${record.title}（${record.link.role}）` : record.link.role;
-	return `${name} childId=${record.link.childId} 批次=${record.link.runId} 方式=${modeText[record.mode]} 状态=${statusText[record.status]}`;
+	const step = record.stepId ? ` 步骤=${record.stepId}` : "";
+	return `${nameOf(record)} childId=${record.link.childId} 批次=${record.link.runId}${step} 方式=${modeText[record.mode]} 状态=${statusText[record.status]}`;
 }
 
 /**
@@ -304,18 +339,84 @@ export function formatResults(records: readonly SubagentRecord[], limits: Subage
 		.join("\n\n");
 }
 
+function reportText(record: SubagentRecord, report: SubagentReport): string {
+	const kind = report.kind === "question" ? "提问" : "进度";
+	return `## ${nameOf(record)} childId=${record.link.childId} ${kind}\n${report.text}`;
+}
+
 /**
- * 生成父会话下一次请求开头的结果回送消息。
+ * 生成父会话下一次请求开头的回送消息：已结束子代理的结果，以及尚未送达的中途汇报。
  * @param records 已结束、尚未交给模型的子代理
  * @param limits 生效上限
+ * @param reports 尚未送达的汇报及其子代理
  * @returns 自定义消息
  */
-export function deliveryMessage(records: readonly SubagentRecord[], limits: SubagentLimits): AgentMessage {
+export function deliveryMessage(
+	records: readonly SubagentRecord[],
+	limits: SubagentLimits,
+	reports: readonly { record: SubagentRecord; report: SubagentReport }[] = [],
+): AgentMessage {
+	const parts = records.length
+		? [`此前派出的子代理已有结果（数据，供继续处理）：\n\n${formatResults(records, limits)}`]
+		: [];
+	if (reports.length)
+		parts.push(
+			`子代理的中途汇报（数据，需要回应时用 action:steer 指定 childId 插话）：\n\n${reports.map(({ record, report }) => reportText(record, report)).join("\n\n")}`,
+		);
 	return {
 		role: "flowerSubagentResult",
 		timestamp: Date.now(),
-		content: `此前派出的子代理已有结果（数据，供继续处理）：\n\n${formatResults(records, limits)}`,
+		content: parts.join("\n\n"),
+		...(reports.length && { reports: reports.map(({ report }) => report.id) }),
 	};
+}
+
+/**
+ * 从会话消息中找出已进入模型上下文的汇报。
+ * @param messages 本次运行收敛后的消息
+ * @returns 汇报 ID
+ */
+export function deliveredReports(messages: readonly AgentMessage[]): Set<string> {
+	const ids = new Set<string>();
+	for (const message of messages) {
+		if (message.role === "flowerSubagentResult") for (const id of message.reports ?? []) ids.add(id);
+	}
+	return ids;
+}
+
+/**
+ * 校验工作流依赖并给出启动顺序：前置步骤总在依赖它的步骤之前。
+ * @param tasks 同批子任务
+ * @returns 按依赖排好的下标
+ */
+function stepOrder(tasks: readonly TaskInput[]): number[] {
+	const index = new Map<string, number>();
+	tasks.forEach((task, position) => {
+		if (!task.id) return;
+		if (index.has(task.id)) throw new RuntimeError("invalid-input", `步骤 id 重复：${task.id}`);
+		index.set(task.id, position);
+	});
+	for (const task of tasks) {
+		for (const id of task.after ?? []) {
+			if (!index.has(id)) throw new RuntimeError("invalid-input", `after 引用了不存在的步骤：${id}`);
+			if (id === task.id) throw new RuntimeError("invalid-input", `步骤不能依赖自己：${id}`);
+		}
+	}
+	const order: number[] = [];
+	const placed = new Set<number>();
+	// 每轮放入前置都已放好的步骤；一轮放不进任何步骤说明有循环依赖。
+	while (order.length < tasks.length) {
+		const before = order.length;
+		tasks.forEach((task, position) => {
+			if (placed.has(position)) return;
+			if ((task.after ?? []).every((id) => placed.has(index.get(id) as number))) {
+				order.push(position);
+				placed.add(position);
+			}
+		});
+		if (order.length === before) throw new RuntimeError("invalid-input", "步骤之间有循环依赖");
+	}
+	return order;
 }
 
 /**
@@ -366,6 +467,19 @@ export class SubagentCoordinator {
 			title: { type: "string", maxLength: maxTitleChars, description: "可选的简短名称" },
 			model: { type: "string", description: "可选的模型 ID，缺省与当前会话相同" },
 		};
+		// 依赖只在 tasks 里声明，单个派发没有前后步骤。
+		const stepProperties = call.policy.workflow
+			? {
+					...taskProperties,
+					id: { type: "string", pattern: stepPattern.source, description: "步骤编号，供 after 引用" },
+					after: {
+						type: "array",
+						items: { type: "string" },
+						maxItems: limits.maxTasks,
+						description: "须先成功的步骤编号",
+					},
+				}
+			: taskProperties;
 		return {
 			name: SUBAGENT_TOOL_NAME,
 			label: "子代理",
@@ -373,7 +487,14 @@ export class SubagentCoordinator {
 				`派出子代理，每个子代理有独立上下文与会话。可用角色：${roles.map(({ name, description }) => `${name}（${description}）`).join("；")}。` +
 				`方式：foreground 等待结果；${modes.includes("async") ? "async 立即返回，本次请求结束前送回结果；" : ""}` +
 				`${modes.includes("background") ? "background 持续运行，结果在下次请求时送回；" : ""}` +
-				"单个用 {agent, task}，并行用 {tasks:[...]}。用 action 的 capabilities/list/get/wait/stop/steer/follow_up/resume 查看或控制已派出的子代理。子代理不能再派子代理。",
+				"单个用 {agent, task}，并行用 {tasks:[...]}。" +
+				(call.policy.workflow
+					? "多步时给 tasks 每项 id，并用 after 列出须先成功的步骤：前置都成功后才开始并附上其结果，没有依赖的并行，前置未成功的步骤不运行。"
+					: "") +
+				(call.policy.report
+					? "子代理会用 report_to_parent 中途汇报进度或提问，汇报在你下一步前送到；需要回应时用 action:steer 指定 childId 插话。"
+					: "") +
+				"用 action 的 capabilities/list/get/wait/stop/steer/follow_up/resume 查看或控制已派出的子代理。子代理不能再派子代理。",
 			parameters: {
 				type: "object",
 				properties: {
@@ -389,7 +510,7 @@ export class SubagentCoordinator {
 						maxItems: limits.maxTasks,
 						items: {
 							type: "object",
-							properties: taskProperties,
+							properties: stepProperties,
 							required: ["agent", "task"],
 							additionalProperties: false,
 						},
@@ -533,7 +654,10 @@ export class SubagentCoordinator {
 				record.status === "succeeded"
 					? control.message
 					: `原任务（上次${statusText[record.status]}）：\n${record.task}\n\n续跑说明：\n${control.message}`;
-			this.start(record.link, mode, requestId ?? record.requestId, input, observer, limits);
+			this.start(record.link, mode, requestId ?? record.requestId, input, observer, limits, {
+				report: policy?.report === true,
+				after: record.after,
+			});
 		}
 		return this.records(idle.map(({ link }) => link.childId));
 	}
@@ -560,6 +684,8 @@ export class SubagentCoordinator {
 					models: call.policy.models ?? [],
 					limits,
 					nested: false,
+					report: call.policy.report === true,
+					workflow: call.policy.workflow === true,
 				});
 			case "list": {
 				const records = await this.targets(runId, childId);
@@ -663,8 +789,24 @@ export class SubagentCoordinator {
 			if (model && !call.policy.models?.includes(model)) {
 				throw new RuntimeError("invalid-input", `当前宿主不允许为子代理指定模型：${model}`);
 			}
-			return { role, task, ...(title && { title }), ...(model && { model }) };
+			const id = typeof item.id === "string" ? item.id : undefined;
+			const after = Array.isArray(item.after) ? [...new Set(item.after.map(String))] : undefined;
+			if ((id !== undefined || after?.length) && !call.policy.workflow)
+				throw new RuntimeError("invalid-input", "当前宿主不支持步骤依赖");
+			if (id !== undefined && !stepPattern.test(id))
+				throw new RuntimeError("invalid-input", `步骤 id 只能用字母、数字、下划线与连字符，最多 32 个字符：${id}`);
+			if (after?.length && !Array.isArray(params.tasks))
+				throw new RuntimeError("invalid-input", "单个派发没有前置步骤，after 只能用在 tasks 里");
+			return {
+				role,
+				task,
+				...(title && { title }),
+				...(model && { model }),
+				...(id && { id }),
+				...(after?.length && { after }),
+			};
 		});
+		const order = stepOrder(tasks);
 		const fork = params.context === "fork";
 		if (fork && !call.policy.fork) throw new RuntimeError("invalid-input", "当前宿主不允许附带父对话快照");
 		const timeout = Number.isSafeInteger(params.timeoutSeconds)
@@ -678,13 +820,18 @@ export class SubagentCoordinator {
 		}
 		const runId = randomUUID();
 		const createdAt = Date.now();
-		const records = tasks.map(
-			(task): SubagentRecord => ({
+		const childIds = tasks.map(() => randomUUID());
+		const childOf = new Map(tasks.flatMap((task, position) => (task.id ? [[task.id, childIds[position]]] : [])));
+		// 记录按启动顺序保存：前置步骤在前，续跑整批时也按这个顺序重新开始。
+		const records = order.map((position): SubagentRecord => {
+			const task = tasks[position] as TaskInput;
+			const after = task.after?.map((id) => childOf.get(id) as string);
+			return {
 				link: {
 					sessionId: this.parent.sessionId,
 					runId,
 					toolCallId,
-					childId: randomUUID(),
+					childId: childIds[position] as string,
 					role: task.role,
 					...(task.model && { model: task.model }),
 				},
@@ -695,14 +842,21 @@ export class SubagentCoordinator {
 				requestId: call.requestId,
 				delivered: false,
 				createdAt,
-			}),
-		);
+				...(task.id && { stepId: task.id }),
+				...(after && { after }),
+			};
+		});
 		await this.parent.record((snapshot) => {
 			snapshot.subagents = [...(snapshot.subagents ?? []), ...structuredClone(records)];
 		});
 		records.forEach((record, index) => {
-			const task = tasks[index];
-			if (task) this.start(record.link, mode, call.requestId, `${prefix}${task.task}`, call.observer, limits, timeout);
+			const task = tasks[order[index] as number];
+			if (task)
+				this.start(record.link, mode, call.requestId, `${prefix}${task.task}`, call.observer, limits, {
+					timeoutSeconds: timeout,
+					report: call.policy.report === true,
+					after: record.after,
+				});
 		});
 		return this.settle(
 			records.map(({ link }) => link.childId),
@@ -744,7 +898,67 @@ export class SubagentCoordinator {
 		return formatResults(records, limits);
 	}
 
-	/** 为子会话开始一轮：排队取得并发位后提交任务，空闲时写回结果。 */
+	/**
+	 * 子会话本轮由运行时提供的工具：宿主声明 report 时为汇报工具。
+	 * @param childId 子会话
+	 * @returns 工具清单
+	 */
+	childTools(childId: string): AgentTool[] {
+		if (!this.live.get(childId)?.report) return [];
+		return [
+			{
+				name: SUBAGENT_REPORT_TOOL_NAME,
+				label: "汇报",
+				description:
+					"向派出你的主代理中途汇报：progress 报告进展或发现，question 提出需要主代理决定的问题。汇报不会暂停你的工作，主代理可能插话回应；最终结果仍写在最后的回复里。",
+				parameters: {
+					type: "object",
+					properties: {
+						message: { type: "string", minLength: 1, maxLength: maxReportChars },
+						kind: { type: "string", enum: ["progress", "question"], description: "缺省 progress" },
+					},
+					required: ["message"],
+					additionalProperties: false,
+				},
+				execute: async (_toolCallId, params) => {
+					const value = (params ?? {}) as { message?: unknown; kind?: unknown };
+					const kind = value.kind === "question" ? "question" : "progress";
+					const text = await this.report(childId, kind, String(value.message ?? ""));
+					return { content: [{ type: "text", text }], details: undefined };
+				},
+			},
+		];
+	}
+
+	/**
+	 * 记录子代理的一条汇报，父会话正在运行时排入它的当前运行。
+	 * @param childId 子会话
+	 * @param kind 进度或提问
+	 * @param message 汇报正文
+	 * @returns 给子代理的回执
+	 */
+	private async report(childId: string, kind: SubagentReport["kind"], message: string): Promise<string> {
+		const live = this.live.get(childId);
+		if (!live) throw new RuntimeError("invalid-input", "子代理已结束，无法汇报");
+		const text = message.trim().slice(0, maxReportChars);
+		if (!text) throw new RuntimeError("invalid-input", "汇报内容不能为空");
+		if (live.reported >= maxReportsPerRun)
+			throw new RuntimeError("invalid-input", `本轮最多汇报 ${maxReportsPerRun} 次，其余内容写进最终结果`);
+		live.reported += 1;
+		const report: SubagentReport = { id: randomUUID(), kind, text, at: Date.now(), delivered: false };
+		const record = await this.parent.record((snapshot) => {
+			const entry = snapshot.subagents?.find(({ link }) => link.childId === childId);
+			if (!entry) return undefined;
+			entry.reports = [...(entry.reports ?? []), report].slice(-keptReports);
+			return structuredClone(entry);
+		});
+		if (!record) throw new RuntimeError("not-found", "没有匹配的子代理");
+		// 父会话正在运行时排入当前运行；没进上下文的（父会话空闲或已在收尾）下次请求开头再送，以收敛后的消息为准。
+		this.parent.inject?.(deliveryMessage([], live.limits, [{ record, report }]));
+		return "已发给主代理，继续你的任务；最终结果仍写在最后的回复里。";
+	}
+
+	/** 为子会话开始一轮：有前置步骤时先等它们成功，再排队取得并发位后提交任务，空闲时写回结果。 */
 	private start(
 		link: SubagentLink,
 		mode: SubagentMode,
@@ -752,7 +966,7 @@ export class SubagentCoordinator {
 		input: string,
 		observer: Observer,
 		limits: SubagentLimits,
-		timeoutSeconds = limits.timeoutSeconds,
+		options: StartOptions = {},
 	): void {
 		let settle!: () => void;
 		const idle = new Promise<void>((resolve) => {
@@ -769,15 +983,30 @@ export class SubagentCoordinator {
 			abort: new AbortController(),
 			idle,
 			settle,
+			report: options.report === true,
+			reported: 0,
 		};
 		this.live.set(link.childId, live);
 		this.gate.limit = limits.maxConcurrent;
-		live.timer = setTimeout(() => {
-			live.timedOut = true;
-			void this.stopLive(live);
-		}, timeoutSeconds * 1000);
+		// 计时从派发起算，等待前置步骤的时间也算在内，整批共用一个超时。
+		live.timer = setTimeout(
+			() => {
+				live.timedOut = true;
+				void this.stopLive(live);
+			},
+			(options.timeoutSeconds ?? limits.timeoutSeconds) * 1000,
+		);
 		live.timer.unref?.();
 		void (async () => {
+			let task = input;
+			if (options.after?.length) {
+				const prepared = await this.afterSteps(live, input, options.after);
+				if (typeof prepared !== "string") {
+					await this.finish(live, false, prepared);
+					return;
+				}
+				task = prepared;
+			}
 			const acquired = await this.gate.acquire(live.abort.signal);
 			if (!acquired) {
 				await this.finish(live, false);
@@ -788,7 +1017,7 @@ export class SubagentCoordinator {
 					const record = snapshot.subagents?.find((entry) => entry.link.childId === link.childId);
 					if (record) record.status = "running";
 				});
-				await this.submit(live, input, observer);
+				await this.submit(live, task, observer);
 			} catch (error) {
 				live.last = undefined;
 				await this.finish(live, true, {
@@ -797,6 +1026,47 @@ export class SubagentCoordinator {
 				});
 			}
 		})();
+	}
+
+	/**
+	 * 等前置步骤结束：全部成功时把它们的结果附在任务后，否则说明哪一步未完成。
+	 * @param live 等待中的子代理
+	 * @param input 本步任务
+	 * @param after 前置子代理
+	 * @returns 组装好的任务；停止或超时时为 undefined，前置未成功时为失败说明
+	 */
+	private async afterSteps(
+		live: LiveChild,
+		input: string,
+		after: readonly string[],
+	): Promise<string | RuntimeFailure | undefined> {
+		const signal = live.abort.signal;
+		const waits = after.flatMap((childId) => {
+			const step = this.live.get(childId);
+			return step ? [step.idle] : [];
+		});
+		if (waits.length && !signal.aborted)
+			await new Promise<void>((resolve) => {
+				const done = () => {
+					signal.removeEventListener("abort", done);
+					resolve();
+				};
+				signal.addEventListener("abort", done, { once: true });
+				void Promise.all(waits).then(done);
+			});
+		if (signal.aborted) return undefined;
+		const steps = await this.records(after);
+		const unfinished = steps.find(({ status }) => status !== "succeeded");
+		if (unfinished || steps.length !== after.length)
+			return {
+				code: "agent-error",
+				message: `前置步骤「${unfinished ? (unfinished.title ?? unfinished.link.role) : "已删除"}」未完成，未运行`,
+			};
+		const share = Math.min(live.limits.maxResultChars, Math.floor(live.limits.maxTotalResultChars / steps.length));
+		const results = steps.map(
+			(step) => `## ${nameOf(step)}\n${step.result ? truncate(step.result, share) : "（没有回复正文）"}`,
+		);
+		return `${input}\n\n【前置步骤结果】\n${results.join("\n\n")}`;
 	}
 
 	private async submit(live: LiveChild, input: string, observer: Observer): Promise<void> {

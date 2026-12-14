@@ -75,10 +75,26 @@ export interface SubagentPolicy {
 	/** 允许显式指定的模型 ID；缺省只能沿用父会话模型。 */
 	readonly models?: readonly string[];
 	readonly limits?: Partial<SubagentLimits>;
+	/** 是否给子会话提供 report_to_parent，让子代理中途向父会话汇报进度或提问。缺省不提供。 */
+	readonly report?: boolean;
+	/** 是否允许一批子任务以 id 与 after 声明依赖，按依赖调度并把前置结果交给后一步。缺省不允许。 */
+	readonly workflow?: boolean;
 }
 
 /** 子代理当前一轮的状态。 */
 export type SubagentStatus = "queued" | "running" | "succeeded" | "failed" | "cancelled" | "interrupted" | "timed_out";
+
+/** 子代理中途交给父会话的一条汇报。 */
+export interface SubagentReport {
+	readonly id: string;
+	/** progress 为进度，question 为需要父会话回应的问题。 */
+	readonly kind: "progress" | "question";
+	readonly text: string;
+	/** 汇报时刻，毫秒时间戳。 */
+	readonly at: number;
+	/** 是否已进入父会话模型的上下文。 */
+	delivered: boolean;
+}
 
 /** 父会话快照中的子代理记录。 */
 export interface SubagentRecord {
@@ -99,6 +115,12 @@ export interface SubagentRecord {
 	/** 子会话最后一条回复正文，按单个结果上限截断。 */
 	result?: string;
 	failure?: RuntimeFailure;
+	/** 工作流中模型给这一步的编号；不是工作流时缺省。 */
+	stepId?: string;
+	/** 须先成功的同批子代理（childId），缺省表示没有前置步骤。 */
+	after?: string[];
+	/** 中途汇报，按时间顺序，最多保留最近 50 条。 */
+	reports?: SubagentReport[];
 }
 
 /** 宿主与模型共用的子代理控制。不指定批次与子任务时作用于该父会话的全部子代理。 */
@@ -204,6 +226,12 @@ export interface RuntimeExecution {
 	 * @returns 消息已送入且运行开始后兑现
 	 */
 	followUp?(message: AgentMessage): Promise<void>;
+	/**
+	 * 把一条只给模型看的消息排入当前运行，在当前一步结束后送入。运行已在收尾时可能不再送入，
+	 * 运行时按收敛后的消息判定是否送达。宿主不支持时缺省，消息改在下次请求开头送入。
+	 * @param message 排入的消息
+	 */
+	inject?(message: AgentMessage): void;
 	/** 释放本轮 SDK 生命周期资源。 */
 	dispose?(): void | Promise<void>;
 }
@@ -292,6 +320,8 @@ interface SubagentResultMessage {
 	role: "flowerSubagentResult";
 	timestamp: number;
 	content: string;
+	/** 本条消息带入的中途汇报 ID，运行时据此标记已送达。 */
+	reports?: readonly string[];
 }
 
 declare module "@earendil-works/pi-agent-core" {

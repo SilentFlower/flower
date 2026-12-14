@@ -200,6 +200,7 @@
 
 .subagent-mode[hidden],
 .subagent-detail[hidden],
+.subagent-reports[hidden],
 .subagent-card[hidden],
 .subagent-delivered[hidden],
 .subagent-stop.button[hidden],
@@ -238,6 +239,38 @@
 	-webkit-line-clamp: 2;
 	overflow: hidden;
 	color: var(--ink);
+}
+
+/* 中途汇报：每条一行，提问用强调色标出，正文过长截成一行。 */
+.subagent-reports {
+	display: grid;
+	gap: 2px;
+	margin: 4px 0 0 22px;
+	padding: 0;
+	list-style: none;
+	font-size: 12px;
+}
+
+.subagent-report {
+	display: flex;
+	gap: 6px;
+	min-width: 0;
+	color: var(--muted);
+}
+
+.subagent-report strong {
+	flex: none;
+	font-weight: 600;
+}
+
+.subagent-report span {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.subagent-report.question strong {
+	color: var(--accent);
 }
 
 .subagent-row[data-status="running"] .subagent-detail,

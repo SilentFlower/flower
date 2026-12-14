@@ -18,7 +18,7 @@ const evidence = resolve(evidenceArg);
 const profile = join(evidence, "local-profile");
 const local = join(evidence, "本地工作区");
 const { _electron: electron } = createRequire(join(resolve(toolingArg), "package.json"))("playwright");
-const commands = ["/new", "/compact", "/model", "/permission", "/plan", "/side", "/rename"];
+const commands = ["/new", "/compact", "/model", "/permission", "/plan", "/goal", "/side", "/rename"];
 const loading = "正在读取技能…";
 // 打「/」到菜单出现的上限：补全器合并查询 120 毫秒，其余是渲染与 Playwright 往返。
 const instant = 500;
@@ -136,7 +136,7 @@ try {
 		assert(ms <= instant, `未选工作区时「/」用了 ${ms} ms`);
 		assert.deepEqual(names, commands);
 		await closeMenu();
-		results.push(`首页未选工作区：${ms} ms 列出 7 个命令，没有技能分组`);
+		results.push(`首页未选工作区：${ms} ms 列出 ${commands.length} 个命令，没有技能分组`);
 	}
 
 	step("阶段 2：WSL 工作区首次打开");
@@ -157,7 +157,7 @@ try {
 		assert.deepEqual(filled.slice(0, commands.length), commands);
 		await shot("02-WSL首次-技能补入");
 		results.push(
-			`WSL 工作区首次「/」：${ms} ms 列出 7 个命令与「${loading}」；不再输入，${Date.now() - started} ms 后自动补入 ${skills.length} 个技能`,
+			`WSL 工作区首次「/」：${ms} ms 列出 ${commands.length} 个命令与「${loading}」；不再输入，${Date.now() - started} ms 后自动补入 ${skills.length} 个技能`,
 		);
 		await closeMenu();
 	}

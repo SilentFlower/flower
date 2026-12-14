@@ -44,6 +44,7 @@
 	<script src="./ui/native-panels.js" defer></script>
 	<script src="./ui/background-tasks.js" defer></script>
 	<script src="./ui/skill-editor.js" defer></script>
+	<script src="./ui/agent-editor.js" defer></script>
 	<script src="./ui/workbench-automation.js" defer></script>
 	<script src="./ui/tool-settings.js" defer></script>
 	<script src="./ui/diagnostics.js" defer></script>
@@ -330,6 +331,7 @@
 						<div id="mention-list" class="mention-list" role="listbox" aria-label="工作区文件" hidden></div>
 						<div id="attachment" class="file-chips" role="group" aria-label="本次消息的附件" hidden></div>
 						<div id="composer-skill" class="composer-skill" hidden><span id="composer-skill-name"></span><button type="button" id="composer-skill-remove" class="button quiet" aria-label="移除本次技能">×</button></div>
+						<div id="composer-agent" class="composer-skill" hidden><span id="composer-agent-name"></span><button type="button" id="composer-agent-remove" class="button quiet" aria-label="移除点名的子代理">×</button></div>
 						<label class="sr-only" for="prompt">任务</label>
 						<textarea id="prompt" data-theme-prompt rows="1" maxlength="16000" placeholder="描述你想完成的工作…" aria-describedby="input-hint"></textarea>
 						<div class="composer-toolbar">
@@ -931,7 +933,7 @@
 					<header class="management-heading">
 						<div>
 							<h2 id="extension-heading" tabindex="-1">技能与扩展</h2>
-							<p id="extension-intro">个人技能在所有工作区可用，工作区 .claude/skills 里的技能自动生效；JSON 扩展按工作区安装。</p>
+							<p id="extension-intro">个人技能与子代理在所有工作区可用，工作区 .claude/skills、.claude/agents 里的自动生效；JSON 扩展按工作区安装。</p>
 							<p id="extension-description" hidden></p>
 						</div>
 						<div class="management-actions" id="extension-toolbar">
@@ -950,9 +952,28 @@
 								<button type="button" class="button" data-package-filter="all" aria-pressed="true">全部<small></small></button>
 								<button type="button" class="button" data-package-filter="skill" aria-pressed="false">技能<small></small></button>
 								<button type="button" class="button" data-package-filter="extension" aria-pressed="false">扩展<small></small></button>
+								<button type="button" class="button" data-package-filter="agent" aria-pressed="false">子代理<small></small></button>
 							</div>
 							<p id="extension-scope-note" class="skill-note" hidden>选择工作区后可看到工作区技能与扩展。</p>
 							<div id="extension-list" class="automation-list management-surface" aria-label="已安装的技能与扩展"></div>
+							<section id="agent-runtime" class="settings-group agent-runtime" hidden aria-labelledby="agent-runtime-title">
+								<div class="settings-group-head"><h3 id="agent-runtime-title">运行策略</h3></div>
+								<div class="settings-rows management-surface">
+									<div class="settings-row">
+										<div class="settings-row-label"><label class="settings-row-name" for="agent-concurrent">同时运行</label><span class="settings-row-hint">一个会话里同时运行的子代理，多出的排队等待。</span></div>
+										<div class="settings-row-control"><select id="agent-concurrent"><option value="1">1 个</option><option value="2">2 个</option><option value="3">3 个</option><option value="4">4 个</option></select></div>
+									</div>
+									<div class="settings-row">
+										<div class="settings-row-label"><label class="settings-row-name" for="agent-timeout">单批超时</label><span class="settings-row-hint">一次派出的子代理（含按步骤编排的整批）超过这个时长即停止。</span></div>
+										<div class="settings-row-control"><select id="agent-timeout"><option value="10">10 分钟</option><option value="30">30 分钟</option><option value="60">60 分钟</option><option value="120">120 分钟</option></select></div>
+									</div>
+									<div class="settings-row">
+										<div class="settings-row-label"><span class="settings-row-name" id="agent-background-label">允许后台运行</span><span class="settings-row-hint">关闭后子代理只在当前这轮里运行，这轮结束前收回结果。</span></div>
+										<div class="settings-row-control" id="agent-background-slot"></div>
+									</div>
+								</div>
+								<p class="feedback" id="agent-runtime-status" role="status"></p>
+							</section>
 						</div>
 						<section id="extension-detail" hidden aria-labelledby="extension-heading">
 							<div id="extension-detail-body">
@@ -997,6 +1018,52 @@
 								<button type="submit" class="button primary">保存</button>
 							</div>
 						</form>
+						<form id="agent-form" class="skill-form agent-form" hidden aria-labelledby="extension-heading">
+							<div id="agent-identity">
+								<label class="settings-field" for="agent-name">名称<input id="agent-name" maxlength="64" autocomplete="off" spellcheck="false" required placeholder="例如 code-reviewer" aria-describedby="agent-name-hint"></label>
+								<p class="skill-hint" id="agent-name-hint">小写英文、数字和连字符，与 Claude Code 的 agent 名称相同，也是「@」里显示的名字。</p>
+								<label class="settings-field" for="agent-description">说明<textarea id="agent-description" rows="2" maxlength="1024" required placeholder="擅长什么、什么时候派它。主代理凭这段说明决定派谁。"></textarea></label>
+							</div>
+							<div class="settings-rows">
+								<div class="settings-row" id="agent-place-row">
+									<div class="settings-row-label"><span class="settings-row-name" id="agent-place-title">保存到</span><span class="settings-row-hint" id="agent-place-desc">个人子代理在所有工作区可用。</span></div>
+									<div class="settings-row-control">
+										<div class="settings-segmented" role="radiogroup" aria-labelledby="agent-place-title" aria-describedby="agent-place-desc">
+											<label><input type="radio" name="agent-place" value="personal" checked><span>个人</span></label>
+											<label><input type="radio" name="agent-place" value="workspace"><span>当前工作区</span></label>
+										</div>
+									</div>
+								</div>
+								<div class="settings-row" id="agent-write-row">
+									<div class="settings-row-label"><span class="settings-row-name" id="agent-write-title">工具范围</span><span class="settings-row-hint" id="agent-write-desc">可写的子代理改文件、运行命令时，按会话的权限档审批。</span></div>
+									<div class="settings-row-control">
+										<div class="settings-segmented" role="radiogroup" aria-labelledby="agent-write-title" aria-describedby="agent-write-desc">
+											<label><input type="radio" name="agent-write" value="read" checked><span>只读</span></label>
+											<label><input type="radio" name="agent-write" value="write"><span>可写</span></label>
+										</div>
+									</div>
+								</div>
+								<div class="settings-row" id="agent-web-row">
+									<div class="settings-row-label"><span class="settings-row-name">联网</span><span class="settings-row-hint">读网页与联网搜索。</span></div>
+									<div class="settings-row-control" id="agent-web-slot"></div>
+								</div>
+								<div class="settings-row" id="agent-mcp-row">
+									<div class="settings-row-label"><span class="settings-row-name">MCP 工具</span><span class="settings-row-hint">只读子代理只能用标为只读的 MCP 工具。</span></div>
+									<div class="settings-row-control" id="agent-mcp-slot"></div>
+								</div>
+								<div class="settings-row">
+									<div class="settings-row-label"><label class="settings-row-name" for="agent-model">模型</label><span class="settings-row-hint">跟随主会话时，与派出它的会话用同一个模型。</span></div>
+									<div class="settings-row-control"><select id="agent-model"></select></div>
+								</div>
+							</div>
+							<label class="settings-field" for="agent-prompt">提示词<textarea id="agent-prompt" rows="12" required spellcheck="false" placeholder="这个子代理的职责、工作方式与交付要求。"></textarea></label>
+							<p class="feedback" id="agent-form-status" role="status"></p>
+							<div class="automation-actions">
+								<button type="button" class="button secondary" id="agent-reset" hidden>恢复默认提示词</button>
+								<button type="button" class="button secondary" id="agent-cancel">取消</button>
+								<button type="submit" class="button primary">保存</button>
+							</div>
+						</form>
 					</div>
 				</section>
 			</div>
@@ -1032,6 +1099,7 @@
 	<div id="extension-import-menu" class="tier3-menu" role="menu" popover="auto" aria-label="导入方式">
 		<button type="button" class="button quiet" role="menuitem" id="skill-new">新建技能…</button>
 		<button type="button" class="button quiet" role="menuitem" id="skill-write-ai">让 AI 帮我写…</button>
+		<button type="button" class="button quiet" role="menuitem" id="agent-new">新建子代理…</button>
 		<hr>
 		<button type="button" class="button quiet" role="menuitem" id="skill-import-folder">从文件夹导入技能…</button>
 		<button type="button" class="button quiet" role="menuitem" id="extension-import-file">选择文件导入…</button>
@@ -1075,8 +1143,8 @@ description: 汇总本周进展与下周计划。用户要写周报时使用。
 	</dialog>
 	<dialog id="skill-sync-dialog" class="flower-settings tier3-dialog" aria-labelledby="skill-sync-title">
 		<form method="dialog" id="skill-sync-form">
-			<header class="tier3-heading"><h2 id="skill-sync-title">从 Claude Code 同步</h2><p>勾选的技能复制为个人技能。之后在 Claude Code 里改了，再同步一次即可覆盖。</p></header>
-			<div class="tier3-scroll skill-sync-list" id="skill-sync-list" role="group" aria-label="可同步的技能"></div>
+			<header class="tier3-heading"><h2 id="skill-sync-title">从 Claude Code 同步</h2><p>勾选的技能与子代理复制为个人技能、个人子代理。之后在 Claude Code 里改了，再同步一次即可覆盖。</p></header>
+			<div class="tier3-scroll skill-sync-list" id="skill-sync-list" role="group" aria-label="可同步的技能与子代理"></div>
 			<p class="feedback" id="skill-sync-status" role="status"></p>
 			<footer class="settings-actions">
 				<button type="submit" class="button secondary" value="close">取消</button>

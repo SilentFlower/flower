@@ -149,14 +149,14 @@
 	];
 
 	/**
-	 * 在主区管理本机计划、技能与扩展。
+	 * 在主区管理本机计划、技能、扩展与子代理。
 	 * @param host 工作台受限接口
-	 * @param actions 打开任务、确认、菜单与技能选用操作
+	 * @param actions 打开任务、确认、菜单、技能选用与子代理点名操作
 	 * @returns 工作台状态同步入口
 	 */
 	function createAutomationSettings(
 		host,
-		{ showTasks, openSession, confirm, selectSkill, writeSkill, showMenu, menuNavigation, pickWorkspace },
+		{ showTasks, openSession, confirm, selectSkill, selectAgent, writeSkill, showMenu, menuNavigation, pickWorkspace },
 	) {
 		const { element, button, feedback, icon, toggle } = window.flowerUI;
 		const by = (id) => document.getElementById(id);
@@ -198,7 +198,12 @@
 				if (message) feedback(extStatus, message);
 			},
 		});
-		management.guard("extensions", () => editor.dirty());
+		const agentEditor = window.createAgentEditor(host, {
+			selected,
+			services: () => state?.modelServices ?? [],
+			done: (saved) => void leaveSkillForm(saved),
+		});
+		management.guard("extensions", () => editor.dirty() || agentEditor.dirty());
 		let state;
 		let planId;
 		let extJob;
@@ -726,11 +731,30 @@
 		const packageKey = (item) => item.ref ?? item.id;
 
 		function packageType(item) {
-			return item.kind === "skill" ? "skill" : "extension";
+			return item.kind === "skill" || item.kind === "agent" ? item.kind : "extension";
 		}
 
 		function typeLabel(item) {
+			if (item.kind === "agent") return `${placeNames[item.place] ?? ""}子代理`;
 			return item.kind === "skill" ? `${placeNames[item.place] ?? ""}技能` : "扩展";
+		}
+
+		/** 子代理能做什么、用哪个模型，详情页与列表共用。@param {object} item 子代理 @returns {string} 如「只读 · 联网 · 跟随主会话」 */
+		function agentReach(item) {
+			const scope = item.scope ?? {};
+			const model = item.model
+				? item.model.missing
+					? `${item.model.modelId}（已不存在，改用当前模型）`
+					: item.model.modelId
+				: "跟随主会话";
+			return [scope.write ? "可写" : "只读", scope.web && "联网", scope.mcp && "MCP", model].filter(Boolean).join(" · ");
+		}
+
+		/** 子代理行的说明：无法读取、被同名覆盖时写原因，其余写能力与说明。@param {object} item 子代理 @returns {string} 说明 */
+		function agentCaption(item) {
+			if (item.error) return `无法读取：${item.error}`;
+			if (item.shadowedBy) return `被同名的${item.shadowedBy === "personal" ? "个人" : "工作区"}子代理覆盖`;
+			return `${agentReach(item)} · ${item.origin ? `${item.origin.source} · ` : ""}${item.description}`;
 		}
 
 		/** 技能行的说明：无法读取、被同名技能覆盖时写原因，同步来的写来源。@param {object} item 技能 @returns {string} 说明 */
@@ -776,6 +800,7 @@
 			detailRevision++;
 			packageDetail.hidden = true;
 			by("skill-form").hidden = true;
+			by("agent-form").hidden = true;
 			packageCatalog.hidden = false;
 			by("extension-toolbar").hidden = false;
 			by("extension-detail-actions").hidden = true;
@@ -809,6 +834,29 @@
 		 * .claude/skills 与内置技能不能在 Flower 里删除，只能停用。删除类放在末尾并用危险色（K3、S6）。
 		 */
 		function packageActions(extension, current, trigger) {
+			if (extension.kind === "agent")
+				return [
+					!extension.error && ["编辑", () => showAgentForm(extension)],
+					extension.place === "project" &&
+						!extension.error && [
+							"复制为个人子代理",
+							() =>
+								invoke(trigger, extStatus, async () => {
+									const copied = await host.copyAgentToPersonal(current?.id, extension.ref);
+									if (extensions.hidden) return;
+									await renderExtensions();
+									feedback(extStatus, `已复制为个人子代理「${copied.name}」，所有工作区可用。`);
+								}),
+						],
+					extension.place === "personal" && [
+						"删除",
+						() =>
+							removePackage(extension, current, trigger, "删除", "子代理文件一并移除，删除后不能恢复。", () =>
+								host.removeAgent(current?.id, extension.ref),
+							),
+						true,
+					],
+				].filter(Boolean);
 			if (extension.kind !== "skill")
 				return [
 					[
@@ -879,10 +927,12 @@
 
 		/** 打开详情：技能先向 Main 读取正文、位置与附带文件。@param {object} item 列表条目 @param {object} [current] 当前会话 @param {boolean} [focus] 是否聚焦标题 */
 		async function openPackage(item, current, focus = true) {
-			if (item.kind !== "skill") return showPackage(item, current, focus);
+			if (item.kind !== "skill" && item.kind !== "agent") return showPackage(item, current, focus);
 			const stamp = ++detailRevision;
 			try {
-				const detail = await host.skillDetail(current?.id, item.ref);
+				const detail = await (item.kind === "agent"
+					? host.agentDetail(current?.id, item.ref)
+					: host.skillDetail(current?.id, item.ref));
 				if (stamp !== detailRevision || extensions.hidden || selected()?.id !== current?.id) return;
 				showPackage(detail, current, focus);
 			} catch (error) {
@@ -891,27 +941,47 @@
 		}
 
 		function showPackage(extension, current, focus = true) {
+			const agent = extension.kind === "agent";
 			const skill = extension.kind === "skill";
 			detailId = packageKey(extension);
 			packageCatalog.hidden = true;
 			by("skill-form").hidden = true;
+			by("agent-form").hidden = true;
 			by("extension-toolbar").hidden = true;
 			by("extension-workspace").hidden = true;
 			by("extension-intro").hidden = true;
 			packageDetail.hidden = false;
-			management.crumbs(by("extension-crumbs"), [
-				{ text: "技能与扩展", go: leavePackageDetail },
-				{ text: extension.name },
-			]);
-			by("extension-heading").replaceChildren(
-				extension.name,
-				badge(typeLabel(extension), "", "management-badge package-type"),
-			);
+			// 内置子代理显示中文名（调研、核对、执行），其余显示名称。
+			const title = agent ? extension.label : extension.name;
+			management.crumbs(by("extension-crumbs"), [{ text: "技能与扩展", go: leavePackageDetail }, { text: title }]);
+			by("extension-heading").replaceChildren(title, badge(typeLabel(extension), "", "management-badge package-type"));
 			by("extension-description").textContent = extension.description;
 			by("extension-description").hidden = !extension.description;
 			const identity = by("extension-identity");
 			identity.replaceChildren();
-			if (!skill)
+			if (agent) {
+				identity.append(element("span", "extension-ability", agentReach(extension)));
+				if (extension.error) identity.append(element("span", "skill-note", `无法读取：${extension.error}`));
+				if (extension.shadowedBy)
+					identity.append(
+						element(
+							"span",
+							"skill-note",
+							`被同名的${extension.shadowedBy === "personal" ? "个人" : "工作区"}子代理覆盖，主代理和「@」使用那一份。`,
+						),
+					);
+				if (extension.promptOverridden)
+					identity.append(element("span", "skill-note", "提示词已改过，可在编辑里恢复默认。"));
+				if (extension.origin)
+					identity.append(
+						element(
+							"span",
+							"skill-note",
+							`同步自 ${extension.origin.source}。在 Claude Code 里改了以后，再从「导入 › 从 Claude Code 同步」覆盖。`,
+						),
+					);
+				identity.append(element("span", "skill-note", `位置：${extension.location}`));
+			} else if (!skill)
 				identity.append(
 					element("span", "extension-ability", extension.action === "count-lines" ? "统计匹配行" : "提取匹配行"),
 				);
@@ -937,12 +1007,16 @@
 				by("skill-file-list").replaceChildren(...extension.files.map((file) => element("li", "", file)));
 			}
 			by("skill-files").hidden = !skill;
-			skillReader.update(skill ? extension.body : "");
+			skillReader.update(skill ? extension.body : agent ? extension.prompt : "");
 			const run = button(
-				skill ? "用于本次对话" : "试运行",
+				skill || agent ? "用于本次对话" : "试运行",
 				() => {
 					if (selected()?.id !== current?.id) return;
-					if (skill) {
+					if (agent) {
+						selectAgent({ name: extension.name, label: extension.label, write: extension.scope.write });
+						management.leave(false);
+						by("prompt").focus();
+					} else if (skill) {
 						selectSkill({ id: extension.id, name: extension.name });
 						management.leave(false);
 						by("prompt").focus();
@@ -958,10 +1032,11 @@
 				},
 				"primary",
 			);
-			// 被覆盖或无法读取的技能不能选用；还没有会话时先选工作区。
-			run.disabled = !extension.enabled || (skill && (Boolean(extension.shadowedBy || extension.error) || !current));
-			if (skill && !current) run.title = "先选择工作区";
-			if (!skill) {
+			// 被覆盖或无法读取的技能与子代理不能选用；还没有会话时先选工作区。
+			run.disabled =
+				!extension.enabled || ((skill || agent) && (Boolean(extension.shadowedBy || extension.error) || !current));
+			if ((skill || agent) && !current) run.title = "先选择工作区";
+			if (!skill && !agent) {
 				run.id = "extension-run-toggle";
 				run.setAttribute("aria-controls", extForm.id);
 				updateRunToggle(run);
@@ -973,9 +1048,11 @@
 				"change",
 				() =>
 					void invoke(enable, extStatus, async () => {
-						await (skill
-							? host.enableSkill(current?.id, extension.ref, !extension.enabled)
-							: host.enableLocalExtension(current.id, extension.id, !extension.enabled));
+						await (agent
+							? host.enableAgent(current?.id, extension.ref, !extension.enabled)
+							: skill
+								? host.enableSkill(current?.id, extension.ref, !extension.enabled)
+								: host.enableLocalExtension(current.id, extension.id, !extension.enabled));
 						resetExtensionRun();
 						await renderExtensions();
 						feedback(extStatus, `已保存，「${extension.name}」已${extension.enabled ? "停用" : "启用"}。`);
@@ -1004,6 +1081,33 @@
 				by("management-page").scrollTop = 0;
 				by("extension-heading").focus();
 			}
+		}
+
+		/** 新建或编辑子代理：与技能表单相同的子视图。@param {object} [agent] 编辑时的子代理详情 @returns {void} */
+		function showAgentForm(agent) {
+			formOrigin = agent && packageKey(agent);
+			detailId = undefined;
+			detailRevision++;
+			packageCatalog.hidden = true;
+			packageDetail.hidden = true;
+			for (const id of [
+				"extension-toolbar",
+				"extension-detail-actions",
+				"extension-workspace",
+				"extension-intro",
+				"extension-description",
+			])
+				by(id).hidden = true;
+			const title = agent ? "编辑子代理" : "新建子代理";
+			by("extension-heading").textContent = title;
+			management.crumbs(by("extension-crumbs"), [
+				{ text: "技能与扩展", go: () => void leaveSkillForm(undefined, true) },
+				...(agent ? [{ text: agent.label, go: () => void leaveSkillForm() }] : []),
+				{ text: title },
+			]);
+			feedback(extStatus, "");
+			by("management-page").scrollTop = 0;
+			agentEditor.edit(agent);
 		}
 
 		/** 新建或编辑技能：技能页内的子视图，面包屑返回列表或原详情。@param {object} [skill] 编辑时的技能详情 @returns {void} */
@@ -1061,6 +1165,8 @@
 			}
 			const current = selected();
 			const items = libraryItems.filter((item) => activeFilter === "all" || packageType(item) === activeFilter);
+			// 运行策略只在「子代理」筛选下显示，作用于所有会话。
+			by("agent-runtime").hidden = activeFilter !== "agent";
 			packageList.replaceChildren();
 			if (!items.length) {
 				const filtered = activeFilter !== "all" && libraryItems.length > 0;
@@ -1079,9 +1185,9 @@
 			for (const item of items) {
 				const kind = packageType(item);
 				const row = directoryRow(
-					item.name,
-					kind === "skill" ? skillCaption(item) : item.description,
-					kind === "skill" ? "document" : "sparkle",
+					kind === "agent" ? item.label : item.name,
+					kind === "skill" ? skillCaption(item) : kind === "agent" ? agentCaption(item) : item.description,
+					kind === "skill" ? "document" : kind === "agent" ? "side-chat" : "sparkle",
 					() => void openPackage(item, current),
 				);
 				row.dataset.extension = packageKey(item);
@@ -1105,12 +1211,14 @@
 			// 个人与内置技能不需要工作区，导入常驻；JSON 扩展仍按工作区安装。
 			by("extension-scope-note").hidden = Boolean(current);
 			try {
-				const [{ skills: found, notice }, modules] = await Promise.all([
+				const [{ skills: found, notice }, modules, { agents: roles, runtime }] = await Promise.all([
 					host.listSkills(current?.id),
 					current ? host.listLocalExtensions(current.id) : [],
+					host.listAgents(current?.id),
 				]);
 				if (extensions.hidden || revision !== extensionRevision) return;
-				libraryItems = [...found, ...modules];
+				libraryItems = [...found, ...modules, ...roles];
+				agentEditor.showRuntime(runtime);
 				drawLibrary();
 				if (notice) feedback(extStatus, notice, "error");
 				const detail = libraryItems.find((item) => packageKey(item) === detailId);
@@ -1176,7 +1284,7 @@
 		extensions.addEventListener("keydown", (event) => {
 			if (event.key !== "Escape" || event.isComposing) return;
 			if (document.querySelector("dialog[open], :popover-open")) return;
-			if (!by("skill-form").hidden) {
+			if (!by("skill-form").hidden || !by("agent-form").hidden) {
 				// Esc 与面包屑相同：有未保存的修改先确认。
 				event.preventDefault();
 				void management.back(() => void leaveSkillForm());
@@ -1199,6 +1307,7 @@
 			perform();
 		};
 		by("skill-new").onclick = fromImportMenu(() => showSkillForm());
+		by("agent-new").onclick = fromImportMenu(() => showAgentForm());
 		by("skill-write-ai").onclick = fromImportMenu(() => writeSkill());
 		by("skill-sync-open").onclick = fromImportMenu(() => void editor.sync());
 		by("skill-import-folder").onclick = fromImportMenu(

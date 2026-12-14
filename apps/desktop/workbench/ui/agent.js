@@ -60,6 +60,8 @@ window.agentUI = (() => {
 		update_goal: ["正在更新目标", "已更新目标", "更新", "次目标"],
 		// 子代理步骤的目标已写明动作，如「派出 2 个子代理」「等待子代理」。
 		subagent: ["", "", "调用", "次子代理"],
+		// 子代理向主代理的中途汇报，目标写明进度或提问，如「提问 · A 表缺列」。
+		report_to_parent: ["正在汇报", "已汇报", "汇报", "次汇报"],
 	};
 	const otherAction = ["正在调用工具", "已调用工具", "调用工具"];
 	const endings = {
@@ -698,9 +700,13 @@ window.agentUI = (() => {
 					entry.files.hidden = !item.attachments.length;
 					entry.files.title = item.attachments.map(({ name }) => name).join("、");
 					entry.steering.hidden = !item.steering;
-					entry.mode.textContent = item.approve ? "批准计划" : item.plan ? "计划" : "";
-					entry.mode.hidden = !item.approve && !item.plan;
-					entry.steer.hidden = item.steering || !view.steerable || Boolean(item.skill || item.plan || item.approve);
+					// 点名子代理的消息写上所点角色，与计划、批准一样单独成一轮。
+					entry.mode.textContent = item.approve
+						? "批准计划"
+						: [item.plan && "计划", item.agent && `@${item.agent}`].filter(Boolean).join(" · ");
+					entry.mode.hidden = !item.approve && !item.plan && !item.agent;
+					entry.steer.hidden =
+						item.steering || !view.steerable || Boolean(item.skill || item.plan || item.approve || item.agent);
 					// 批准消息的原话固定，计划全文在发出时附上，不能编辑。
 					entry.edit.hidden = Boolean(item.approve);
 					for (const control of [entry.edit, entry.remove, entry.more]) control.disabled = item.steering;
@@ -878,28 +884,105 @@ window.agentUI = (() => {
 		return { start: 0, query: match[1] };
 	}
 
+	// 没有缓存时等读取的上限（毫秒）：超过后先列出已有的候选，读完再补入。
+	const skillGrace = 150;
+
 	/**
-	 * @ 补全的来源：工作区文件，按文件名与所在目录两行显示。
-	 * @param {{search(query: string): Promise<string[] | undefined>, pick(path: string): void, label?(path: string): string}} actions
-	 *   查询与选中；label 把附加目录里的路径换成「目录名/相对路径」
-	 * @returns {object} completionPicker 的来源
+	 * 按工作区缓存补全用的列表（技能、子代理）：每次打开菜单在后台重读，读取不挡住其他候选。
+	 * 失败时保留旧列表；clear() 之后迟到的结果写在已移出缓存的旧条目上，不会再被读到。
+	 * @param {() => Promise<object[]>} loadList 读取当前工作区的列表
+	 * @param {() => void} onLoaded 一次读取结束（成功或失败）后调用
+	 * @returns {{get(key: string | undefined, fresh: boolean): Promise<{list?: object[], loading?: Promise<void>} | undefined>, clear(): void}}
+	 *   取缓存条目（fresh 或没有条目时先在后台读取）与清空
 	 */
-	function mentionSource(actions) {
+	function listCache(loadList, onLoaded) {
+		const cache = new Map();
+		function load(key) {
+			const entry = cache.get(key) ?? {};
+			cache.set(key, entry);
+			if (entry.loading) return;
+			entry.loading = Promise.resolve()
+				.then(loadList)
+				.then(
+					(list) => {
+						entry.list = list;
+					},
+					() => {},
+				)
+				.finally(() => {
+					entry.loading = undefined;
+					onLoaded();
+				});
+		}
 		return {
-			detect: mentionQuery,
-			search: (query) => actions.search(query),
-			describe(path) {
-				const shown = actions.label ? actions.label(path) : path;
-				const slash = shown.lastIndexOf("/");
-				return { name: shown.slice(slash + 1), detail: slash > 0 ? shown.slice(0, slash) : "", title: shown };
+			async get(key, fresh) {
+				if (key && (fresh || !cache.has(key))) load(key);
+				const entry = key ? cache.get(key) : undefined;
+				// 打开菜单时还没有缓存，先等读取一小会儿：本地工作区几十毫秒就读完，首屏直接带上、不闪占位行；
+				// WSL 等慢的读取到点就先列出其他候选。菜单已显示后继续输入不再等待。
+				if (fresh && entry?.loading && !entry.list)
+					await Promise.race([entry.loading, new Promise((resolve) => setTimeout(resolve, skillGrace))]);
+				return entry;
 			},
-			empty: "没有匹配的文件",
-			pick: actions.pick,
+			clear() {
+				cache.clear();
+			},
 		};
 	}
 
-	// 没有技能缓存时等读取的上限（毫秒）：超过后先列出命令与占位行，读完再补入。
-	const skillGrace = 150;
+	/**
+	 * @ 补全的来源：可点名的子代理在前（给出 agents 时），工作区文件在后，文件按文件名与所在目录两行显示。
+	 * @param {object} actions
+	 * @param {(query: string) => Promise<string[] | undefined>} actions.search 查询工作区文件
+	 * @param {(path: string) => void} actions.pick 选中文件
+	 * @param {(path: string) => string} [actions.label] 把附加目录里的路径换成「目录名/相对路径」
+	 * @param {object} [actions.agents] 子代理候选：workspace() 当前工作区标识，load() 读取可点名的角色，
+	 *   onLoad() 读完时调用，allowed(agent) 当前能否点名（计划模式只能点只读角色），pick(agent) 选中
+	 * @returns {object} completionPicker 的来源，另有 clear() 清空子代理缓存
+	 */
+	function mentionSource(actions) {
+		const agents = actions.agents && listCache(actions.agents.load, actions.agents.onLoad);
+		// 本次候选里有没有子代理：有时文件也写分组标题，两组才分得清。
+		let grouped = false;
+		return {
+			detect: mentionQuery,
+			async search(query, fresh) {
+				const [entry, files] = await Promise.all([agents?.get(actions.agents.workspace(), fresh), actions.search(query)]);
+				const needle = query.toLocaleLowerCase();
+				const roles = (entry?.list ?? [])
+					.filter((agent) => actions.agents.allowed(agent))
+					.filter((agent) =>
+						[agent.name, agent.label, agent.description].some((text) => text.toLocaleLowerCase().includes(needle)),
+					)
+					.map((agent) => ({ agent }));
+				grouped = roles.length > 0;
+				if (!files && !roles.length) return undefined;
+				return [...roles, ...(files ?? [])];
+			},
+			describe(item) {
+				if (item.agent)
+					return {
+						name: `@${item.agent.label}`,
+						detail: item.agent.description,
+						title: item.agent.description,
+						group: "子代理",
+					};
+				const shown = actions.label ? actions.label(item) : item;
+				const slash = shown.lastIndexOf("/");
+				return {
+					name: shown.slice(slash + 1),
+					detail: slash > 0 ? shown.slice(0, slash) : "",
+					title: shown,
+					...(grouped && { group: "文件" }),
+				};
+			},
+			empty: "没有匹配的文件",
+			pick: (item) => (item.agent ? actions.agents.pick(item.agent) : actions.pick(item)),
+			clear() {
+				agents?.clear();
+			},
+		};
+	}
 
 	/**
 	 * 「/」菜单的来源：内置命令立即列出，技能按工作区缓存，每次打开菜单都在后台重读。
@@ -914,35 +997,11 @@ window.agentUI = (() => {
 	 */
 	function slashSource(actions) {
 		// 按工作区保存 { list, loading }：list 是上一次读到的技能，loading 是进行中的读取。
-		const cache = new Map();
-		function load(key) {
-			const entry = cache.get(key) ?? {};
-			cache.set(key, entry);
-			if (entry.loading) return;
-			// 失败时保留旧列表；clear() 之后迟到的结果写在已移出缓存的旧条目上，不会再被读到。
-			entry.loading = Promise.resolve()
-				.then(actions.loadSkills)
-				.then(
-					(list) => {
-						entry.list = list;
-					},
-					() => {},
-				)
-				.finally(() => {
-					entry.loading = undefined;
-					actions.onSkills();
-				});
-		}
+		const skills = listCache(actions.loadSkills, actions.onSkills);
 		return {
 			detect: slashQuery,
 			async search(query, fresh) {
-				const key = actions.workspace();
-				if (key && (fresh || !cache.has(key))) load(key);
-				const entry = key ? cache.get(key) : undefined;
-				// 打开菜单时还没有缓存，先等读取一小会儿：本地工作区几十毫秒就读完，首屏直接带技能、不闪占位行；
-				// WSL 等慢的读取到点就先列出命令。菜单已显示后继续输入不再等待。
-				if (fresh && entry?.loading && !entry.list)
-					await Promise.race([entry.loading, new Promise((resolve) => setTimeout(resolve, skillGrace))]);
+				const entry = await skills.get(actions.workspace(), fresh);
 				const needle = query.toLocaleLowerCase();
 				const items = actions.commands
 					.filter(({ name, label }) => name.startsWith(needle) || label.includes(query))
@@ -963,7 +1022,7 @@ window.agentUI = (() => {
 			},
 			pick: actions.pick,
 			clear() {
-				cache.clear();
+				skills.clear();
 			},
 		};
 	}
@@ -1434,8 +1493,10 @@ window.agentUI = (() => {
 		const node = element("article", "task");
 		node.dataset.request = id;
 		const prompt = element("div", "user-message");
-		// 计划模式下发出的消息标「计划」，与普通消息区分。
+		// 计划模式下发出的消息标「计划」，点名子代理的标所点角色，与普通消息区分。
 		const planTag = element("span", "user-message-mode", "计划");
+		// 另用一个类：计划标签的「.user-message-mode」在验收脚本里按唯一元素定位。
+		const agentTag = element("span", "user-message-agent");
 		// 目标自动续出的一轮不显示成用户气泡，只留一行分隔写明轮次。
 		const goalDivider = element("p", "compaction-divider goal-divider");
 		goalDivider.setAttribute("role", "separator");
@@ -1450,7 +1511,7 @@ window.agentUI = (() => {
 		copyInput.append(icon("copy"));
 		const selectInput = shareCheckbox("user", 0, "选择提问");
 		prompt.classList.add("tier3-share-piece");
-		prompt.append(planTag, input, file, copyInput, selectInput);
+		prompt.append(planTag, agentTag, input, file, copyInput, selectInput);
 		const reply = element("section", "assistant-message");
 		const head = element("header", "assistant-head");
 		const status = element("span", "status");
@@ -1664,6 +1725,8 @@ window.agentUI = (() => {
 				}
 				prompt.hidden = !record.input || continued;
 				planTag.hidden = !record.plan;
+				agentTag.hidden = !record.agent;
+				if (record.agent) agentTag.textContent = `@${record.agent.label}`;
 				if (input.textContent !== (record.input ?? "")) input.textContent = record.input ?? "";
 				showFiles(record.attachments ?? (record.file ? [{ id: `file:${record.file}`, name: record.file }] : []));
 				const state = states[record.status] ?? record.status;

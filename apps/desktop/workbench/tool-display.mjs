@@ -71,6 +71,11 @@ export function describeToolCall(toolName, args, attachmentName, labelPath = (pa
 		return items.length ? `${items.filter((item) => item?.status === "done").length}/${items.length} 已完成` : undefined;
 	}
 	if (toolName === "update_goal") return { complete: "标记已完成", blocked: "标记卡住" }[args.status];
+	// 子代理的中途汇报：写明是提问还是进度，正文截短。
+	if (toolName === "report_to_parent") {
+		const text = field(args.message);
+		return text && `${args.kind === "question" ? "提问" : "进度"} · ${Array.from(text).slice(0, 40).join("")}`;
+	}
 	if (toolName === "skill")
 		return [field(args.skill), display(field(args.path))].filter(Boolean).join(" · ") || undefined;
 	const target = display(field(args.path));

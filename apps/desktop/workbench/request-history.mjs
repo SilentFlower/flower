@@ -21,6 +21,7 @@ export function createRequestHistory(directory) {
 					input: message.input,
 					file: message.file,
 					...(message.skill?.id && { skill: message.skill.id }),
+					...(message.agent && { agent: message.agent }),
 					...(message.plan === true && { plan: true }),
 					...(message.approve && { approve: message.approve }),
 					...(message.goal && { goal: message.goal }),

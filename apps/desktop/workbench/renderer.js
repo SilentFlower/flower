@@ -330,10 +330,21 @@ workbench.addEventListener("managementchange", ({ detail }) => {
 	renderSessions();
 });
 const draftSkills = new Map();
+// 输入框里点名的子代理，按会话保存；发出后清除。
+const draftAgents = new Map();
 function renderDraftSkill() {
 	const skill = draftSkills.get(session);
 	by("composer-skill").hidden = !skill;
 	by("composer-skill-name").textContent = skill ? `技能 · ${skill.name}` : "";
+	let agent = draftAgents.get(session);
+	// 计划消息只能点名只读角色：打开计划开关时移除可写角色的标签，免得发送时才被拒。
+	if (agent?.write && state?.planMode) {
+		draftAgents.delete(session);
+		toast(`计划模式下只能点名只读的子代理，已移除「@${agent.label}」。`);
+		agent = undefined;
+	}
+	by("composer-agent").hidden = !agent;
+	by("composer-agent-name").textContent = agent ? `子代理 · @${agent.label}` : "";
 }
 const automationSettings = window.createAutomationSettings(ui, {
 	showTasks: workspacePanel.showTasks,
@@ -343,6 +354,7 @@ const automationSettings = window.createAutomationSettings(ui, {
 	showMenu,
 	menuNavigation,
 	selectSkill: chooseSkill,
+	selectAgent: chooseAgent,
 	// 「让 AI 帮我写」：在当前工作区新开会话并选用内置的「创建技能」；没有会话时先选工作区。
 	writeSkill: action(async () => {
 		let id;
@@ -370,6 +382,11 @@ window.createNotifySettings(ui, { confirm: confirmAction, showMenu, menuNavigati
 window.createWebSettings(ui, { confirm: confirmAction });
 by("composer-skill-remove").onclick = () => {
 	draftSkills.delete(session);
+	renderDraftSkill();
+	by("prompt").focus();
+};
+by("composer-agent-remove").onclick = () => {
+	draftAgents.delete(session);
 	renderDraftSkill();
 	by("prompt").focus();
 };
@@ -813,6 +830,17 @@ function chooseSkill(skill) {
 	renderDraftSkill();
 }
 
+/**
+ * 点名子代理：这条消息指定由它来做，输入框上方显示角色标签，一条消息只点一个。
+ * @param {{name: string, label: string, write: boolean}} agent 角色
+ * @returns {void}
+ */
+function chooseAgent(agent) {
+	if (!session) return;
+	draftAgents.set(session, { name: agent.name, label: agent.label, write: agent.write });
+	renderDraftSkill();
+}
+
 // 「/」菜单的内置命令：都是界面上已有的操作，当前不能用时停用并写明原因。
 const afterFirstMessage = () => (!session || state?.draft?.id === session ? "发送第一条消息后可用" : "");
 const slashCommands = [
@@ -866,16 +894,25 @@ const slashMenu = agentUI.slashSource({
 		else command.run();
 	},
 });
-const composerPicker = agentUI.completionPicker(by("prompt"), by("mention-list"), [
-	agentUI.mentionSource({
-		search: (query) => (session ? ui.workspaceFiles(session, query) : Promise.resolve(undefined)),
-		pick: (path) => action(() => ui.referenceFile(session, path))(),
-		label: (path) => flowerUI.rootLabel(path, currentRoots()),
-	}),
-	slashMenu,
-]);
-// 技能页的增删、启停、导入与同步都在管理页完成：进出管理页时丢掉缓存，免得「/」还列出刚停用或删除的技能。
-workbench.addEventListener("managementchange", () => slashMenu.clear());
+// 「@」：可点名的子代理在前（按工作区缓存、打开时后台重读），工作区文件在后；计划模式只能点只读角色。
+const mentionMenu = agentUI.mentionSource({
+	search: (query) => (session ? ui.workspaceFiles(session, query) : Promise.resolve(undefined)),
+	pick: (path) => action(() => ui.referenceFile(session, path))(),
+	label: (path) => flowerUI.rootLabel(path, currentRoots()),
+	agents: {
+		workspace: () => currentOwner()?.workspaceId,
+		load: () => ui.composerAgents(session),
+		onLoad: () => composerPicker.update(),
+		allowed: (agent) => !state?.planMode || !agent.write,
+		pick: chooseAgent,
+	},
+});
+const composerPicker = agentUI.completionPicker(by("prompt"), by("mention-list"), [mentionMenu, slashMenu]);
+// 技能与子代理的增删、启停、导入与同步都在管理页完成：进出管理页时丢掉缓存，免得「/」「@」还列出刚停用或删除的条目。
+workbench.addEventListener("managementchange", () => {
+	slashMenu.clear();
+	mentionMenu.clear();
+});
 
 function action(fn) {
 	return async () => {
@@ -2280,6 +2317,8 @@ function receiveSubagent(event) {
 	if (settled) subagentSteps.get(child).reasoning = "";
 	workspacePanel.receiveSubagent(event, applyEvent);
 	if (parent !== session) return;
+	// 中途汇报记在父会话的子代理记录里，汇报完成时重新读取列表，卡片才显示新汇报。
+	if (type === "tool_result" && event.toolName === "report_to_parent") scheduleSubagents(parent);
 	if (type === "tool_started" || type === "tool_result" || settled) renderRequests();
 	else if (type !== "text_delta") scheduleSubagents(parent);
 }
@@ -3701,12 +3740,12 @@ by("send").addEventListener(
 		const timeline = timelineFor(selected);
 		timeline.submitting++;
 		const skill = draftSkills.get(selected);
+		const agent = draftAgents.get(selected);
 		try {
-			const record = await ui.submit(selected, text, first, skill?.id);
-			if (draftSkills.get(selected) === skill) {
-				draftSkills.delete(selected);
-				if (selected === session) renderDraftSkill();
-			}
+			const record = await ui.submit(selected, text, first, skill?.id, agent ? { agent: agent.name } : undefined);
+			if (draftSkills.get(selected) === skill) draftSkills.delete(selected);
+			if (draftAgents.get(selected) === agent) draftAgents.delete(selected);
+			if (selected === session) renderDraftSkill();
 			if (first) {
 				if (session === selected && prompt.value === text) prompt.value = "";
 				else if (session !== selected && drafts.get(selected) === text) drafts.delete(selected);

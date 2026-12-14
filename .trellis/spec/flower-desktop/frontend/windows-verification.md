@@ -65,6 +65,13 @@ cmd.exe /c "python D:\…\flower-ui-private-desktop.py D:\…\run.log cmd /c D:\
   - 系统通知：私有桌面里窗口总在前台，Main 不发通知；在主进程把 `BrowserWindow.prototype.isFocused` 换成可切换的替身（`goalQA.background`），`Notification.prototype.show` 只记正文，核对整个目标只有一次「目标已完成」（模拟后台）。
   - 续轮的原话「继续目标」仍在节点里、只是不显示成气泡：断言用 `checkVisibility()` 过滤，不要按 `.user-message-text` 计数。
   - 7 项：开关与「/goal」、与计划互斥、待发上限调整；三轮做到完成，分隔行、依据与清单、只提醒一次；请求批准档等审批、上限 2 收尾、「再做 2 轮」、等回复时两个开关停用、回复后恢复；暂停与停止；一轮进行中关闭应用后重启为已暂停、清单保留；计划卡「批准并持续执行」；深色 660 宽目标条与会话区不溢出。
+- 子代理可配置（`verify-subagent-config-windows.mjs <EXE> <证据> <Playwright> [\\wsl.localhost\…\WSL 工作区]`）：
+  - 两个回环模型：主服务答主会话与没选模型的子代理（`hold` 让某一步等放行，用来看「等待前置步骤」）；快速服务（`fast-model`）只给选了它的角色，先 `report_to_parent` 提问再交结果。先存快速服务再存主服务，新存的成为当前服务商。
+  - 「从 Claude Code 同步」只读假主目录：在主进程把 `app.getPath("home")` 换成证据目录下的 `claude-home`，不碰本机真实的 `~/.claude`。WSL 发行版仍会被扫描，只按名字核对假主目录里的 agent。
+  - 发消息用脚本里的 `send`：先等主服务收到这轮请求，再等至少一个会话且全部空闲；草稿首条消息被接受前 `state().sessions` 为空，`every` 直接为真。
+  - WSL 工作区在 WSL 内准备：`mkdir -p /tmp/sc-wsl-ws/.claude && cp -r <仓库>/.claude/agents <仓库>/.claude/skills /tmp/sc-wsl-ws/.claude/`；断言再次「@」列出 `@trellis-…` 不超过 800 ms，首次耗时写进结果。
+  - WSL 点开会话的耗时另用 `verify-wsl-session-open-windows.mjs <EXE> <证据> <Playwright> <WSL 工作区>`：只调用新旧版本都有的 `history`、`subagents`，各预热一次再连测 10 次取中位数，在改动前的候选包上跑同一脚本作对照（2026-12-15：57→91 ms、60→91 ms）。
+  - 8 项：子代理筛选与工作区角色、表单新建只读关联网选快速服务；同步 agent 并换算范围；内置停用与改提示词后恢复默认；派出后走快速服务、工具收窄、提问显示在卡片、用量记在 fast-model；「@」分组、标签、气泡、点名说明、点名可写角色后打开计划开关标签被移除、计划模式只列只读；运行策略即改即存、工作流等待前置步骤、同时运行 1 个、关后台；WSL「@」耗时；深色 660 宽列表与表单不溢出。
 - 首页选工作区的两个入口都会因装了 WSL 先弹菜单，脚本统一用 `testing/workspace-chip.mjs`：
   - 点 `#workspace` 用 `chooseFolder(page)`：弹出菜单就点「选择其他文件夹…」（有没有工作区都一样）。
   - 点发送用 `clickSend(page)`：只在菜单里只有「选择其他文件夹…」与 WSL 项（没有工作区）时接着点「选择其他文件夹…」；列出已有工作区的菜单留给脚本自己断言（如 `verify-sidebar-home-windows.mjs` 的「选好工作区后接着发送这条消息」）。

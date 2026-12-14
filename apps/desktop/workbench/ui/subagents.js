@@ -82,10 +82,12 @@ window.flowerSubagents = (() => {
 		stop.append(icon("stop"));
 		head.append(mark, open, mode, meta, stop);
 		const detail = element("p", "subagent-detail");
+		// 中途汇报：最近几条进度与提问，提问另行标出。
+		const reports = element("ul", "subagent-reports");
 		const pending = element("p", "subagent-pending", "结果将在下次发消息时交给 Flower");
 		const note = element("p", "feedback subagent-note");
 		note.setAttribute("role", "status");
-		node.append(head, detail, pending, note);
+		node.append(head, detail, reports, pending, note);
 		let row;
 		let busy = false;
 		async function halt() {
@@ -115,7 +117,7 @@ window.flowerSubagents = (() => {
 				stop.setAttribute("aria-label", `停止${label}`);
 				stop.hidden = !live.has(row.status);
 				mode.hidden = row.mode !== "background";
-				const state = states[row.status] ?? row.status;
+				const state = row.waiting ? "等待前置步骤" : (states[row.status] ?? row.status);
 				// 结束的子代理可能续跑过，创建到结束的间隔不等于运行时长，只有运行中才计时。
 				if (row.status === "running") {
 					const from = startedAt ?? row.createdAt;
@@ -129,6 +131,14 @@ window.flowerSubagents = (() => {
 				const text = live.has(row.status) ? (progress ?? "") : row.failure || row.result;
 				detail.textContent = text ?? "";
 				detail.hidden = !text;
+				reports.replaceChildren(
+					...(row.reports ?? []).map(({ kind, text: said }) => {
+						const item = element("li", `subagent-report${kind === "question" ? " question" : ""}`);
+						item.append(element("strong", "", kind === "question" ? "提问" : "汇报"), element("span", "", said));
+						return item;
+					}),
+				);
+				reports.hidden = !row.reports?.length;
 				pending.hidden = row.mode !== "background" || row.delivered || !outcomes.has(row.status);
 			},
 		};

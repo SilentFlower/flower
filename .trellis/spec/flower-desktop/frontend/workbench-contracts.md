@@ -257,7 +257,7 @@ export function rankWorkspaceFiles(files, query, limit = 50)
 - 清单与回复路径核对共用 `workspaceFiles`；Main 按工作区缓存 30 秒，避免逐字查询都调用 Git 或遍历。
 - Git 清单（`trackedFiles`）用 `repository(..., { filters: false })`，不先读过滤器配置：`ls-files` 不读文件内容、不会调用过滤器，WSL 工作区每条 Git 命令都要启动一次 `wsl.exe`（约 0.2 秒）。遍历在 WSL 工作区经助手逐层列目录，见「WSL 助手」。
 - 只返回 `canAttachWorkspaceFile` 为真的文件；排序依次为文件名前缀、文件名包含、路径包含，同级按路径长度再按 `zh-CN`。
-- 渲染层：`@` 位于行首或空白后才触发，查询不含空白与 `@`；输入法组合中不触发；列表打开时在捕获阶段截获 ↑/↓/Enter/Tab/Esc 并 `stopImmediatePropagation`，不触发历史召回与发送；确认后删除 `@查询` 再调用 `referenceFile`。
+- 渲染层：`@` 位于行首或空白后才触发，查询不含空白与 `@`；输入法组合中不触发；列表打开时在捕获阶段截获 ↑/↓/Enter/Tab/Esc 并 `stopImmediatePropagation`，不触发历史召回与发送；确认后删除 `@查询` 再调用 `referenceFile`。可点名的子代理排在文件前（分组「子代理」「文件」），选中走点名，见「子代理可配置」。
 
 ### 4. Validation & Error Matrix
 
@@ -613,7 +613,7 @@ crumbs(nav, [{ text, go? }])                          // 最后一项为当前�
 ```js
 // Main → worker
 { type: "register", session, workspace, readOnly?, subagents?: "full" | "inline" } // 普通会话 full，自动化 inline，侧边追问不传
-{ type: "subagents", session }                    // → 行：{ childId, runId, toolCallId, role, title, task（完整原文，运行时已限长）, mode, status, requestId, delivered, createdAt, endedAt?, result(≤240), failure? }
+{ type: "subagents", session }                    // → 行：{ childId, runId, toolCallId, role, title, task（完整原文，运行时已限长）, mode, status, requestId, delivered, createdAt, endedAt?, result(≤240), failure?, waiting?: true（排队且有未结束的前置步骤）, reports?: 最近 3 条 { kind, text(≤240), at } }
 { type: "subagent-history", session, child }      // → 与 history 同形的行
 { type: "subagent-control", session, control }    // control: { action: "stop", childId? } | { action: "steer", childId, steerId, message } | { action: "resume", childId, message }
 // worker → Main 审批帧（子会话），字段见「工具权限与 MCP」
@@ -628,7 +628,7 @@ subagentResults?: string[]
 
 ### 3. Contracts
 
-- 授权：`owner = scope.parent?.sessionId ?? scope.sessionId`，工作区、只读、附件（先父请求本轮引用，再父会话已成功请求）与 `resolveStoredSource` 都按 owner。scout、reviewer 写入回调固定 `"read"` 并去掉 `write_report`；worker 角色走 `approveWrite`。子会话不加提问工具、不声明 `subagents`，模型同父会话。未知角色返回 `undefined`。
+- 授权：`owner = scope.parent?.sessionId ?? scope.sessionId`，工作区、只读、附件（先父请求本轮引用，再父会话已成功请求）与 `resolveStoredSource` 都按 owner。角色按 `agents.effective(workspace)` 当场查找（见「子代理可配置」）：只读角色写入回调固定 `"read"` 并去掉 `write_report`、`edit_file`、`write_file` 与运行命令，可写角色走 `approveWrite`；角色关掉联网或 MCP 时不给对应工具。子会话不加提问工具、不声明 `subagents`，模型按角色所选，缺省同父会话。不在生效目录里的角色返回 `undefined`。
 - 存储：子会话请求由运行时追加，`store.save` 对带 `parent` 的快照跳过「请求数增加必有桌面原话」的关联，否则派发即以存储错误失败。
 - 事件：Main 对带 `parent` 的事件只登记 `activeRequests`（带 `parent`）、收回审批、在父会话空闲且状态非取消时标未读并提醒「子代理已完成 / 未完成：原因」，并转发界面；不进入队列、草稿、侧边追问、自动化与 `noticeTerminal`。渲染层 `receive` 遇到 `parent` 交给 `receiveSubagent`，不建会话时间线。
 - 审批：`authorizeTool` 以 `subagent.parent` 取 owner 的权限档与规则，并要求该子请求的 `activeRequests.parent === owner.id`；`isCurrentRun` 用 `child ?? session` 核对运行。审批的「取消任务」对子代理改为 `controlSubagent` 停止。回执记入 owner 账本、`SubagentRecord.requestId` 那一轮。
@@ -642,7 +642,7 @@ subagentResults?: string[]
 
 | 条件 | 结果 |
 | --- | --- |
-| 子会话角色不在 scout / reviewer / worker | 授权为空，子会话按无权限失败 |
+| 子会话角色不在生效的角色目录里（未知、已停用、被删除） | 授权为空，子会话按无权限失败 |
 | 控制的 `childId` 或 `steerId` 不是 UUID、说明为空或超 16000 字 | `RuntimeError("invalid-input")`「无效的子代理。」/「请填写不超过 16000 字的说明。」 |
 | 非当前选中会话调用 `controlSubagent` | 「会话已切换，请在当前会话操作。」 |
 | 子代理运行中修订、改写入权限 | 「请先停止或等待此会话的子代理结束。」 |
@@ -2944,3 +2944,87 @@ clearBrowserData()   // IPC clear-browser-data
 - `testing/browser-agent-desktop.test.mjs`（真实 Main、Host、worker，harness 的假 `WebContentsView` 记录 CDP 命令）：打开按网站审批并推送 `reveal`；自动编辑下输入不询问；询问档按网站询问、「始终」写 `browser` 规则后不再问；只读档点击被拒、快照照常；截图图片送到模型；子代理与侧边追问没有 `browser`；不支持图片的模型（`deepseek-v4-pro`）请求截图时参数校验不通过；切到另一会话后原会话的操作在后台网页上完成、网页不显示也不关闭；计划消息里的输入被拒。
 - `testing/permissions.test.mjs`、`testing/permission-rules.test.mjs`：见「工具权限」。
 - Windows `verify-browser-agent-windows.mjs`：见 windows-verification.md「内置浏览器」。
+
+## Scenario: 子代理可配置：角色目录、模型、点名、汇报与工作流
+
+### 1. Scope / Trigger
+
+- 触发：改动 `workbench/agents.mjs`、`skill-sources.mjs` 的 agent 扫描与 `agentPreview`，worker 的 `subagentPolicy`/`roleDeclaration`/`modelChoices`/`agentNote`/授权中的角色与 `route`，Main 的 `modelFor`/`modelChoices`/`gateway` 的 `modelRef`、角色 IPC 与提交的 `agent`，`session-queue.mjs` 的 `agent`，或渲染层 `ui/agent-editor.js`、技能页「子代理」筛选、`mentionSource` 的 `agents`、`#composer-agent`、子代理卡片的汇报与等待。
+- 原因：角色从写死的三个变成跨 Main、worker、渲染层与运行时的可配置目录，模型请求可按角色另选服务商；运行时侧的汇报与工作流契约见 `.trellis/spec/agent-runtime/backend/subagents.md`。
+
+### 2. Signatures
+
+```js
+// agents.mjs：createAgents({ directory /* <资料>/local-workbench */ })，Main 与 worker 各一份
+list(workspace?) → { agents: PublicAgent[], runtime }   detail(workspace?, ref) → PublicAgent & { prompt, defaultPrompt?, location }
+effective(workspace?, { readOnly? }) → [{ name, label, description, prompt, scope, model?, place }]   // 生效且启用，最多 30 个
+create(target /* "personal" | workspace */, input) / update(workspace?, ref, input) / setEnabled(workspace?, ref, enabled)
+current(workspace?) → { roles /* 同 effective */, runtime }   // 一次读 index.json，worker 每次授权用
+remove(workspace?, ref) / copyToPersonal(workspace, ref) / syncFrom(path, source) / syncState() / setRuntime(input)
+parseAgent(markdown) / toolScope(tools, disallowed?) / toolsText(scope) / agentRuntime(value)
+builtinAgents /* scout 调研、reviewer 核对、worker 执行 */   defaultAgentRuntime = { maxConcurrent: 4, timeoutMinutes: 30, background: true }
+// input：{ name, description, prompt, scope: { write, web, mcp }, model: { serviceId, modelId } | null }；内置角色只收 prompt 与 model
+// PublicAgent：{ kind: "agent", ref: "<place>:<file 或 name>", name, label, description, place: "builtin"|"personal"|"project",
+//   enabled, scope, model?: { serviceId, modelId, missing?: true /* Main 补 */ }, promptOverridden?, shadowedBy?, origin?: { source }, error? }
+// skill-sources.mjs：claudeSkillSources 的行另有 { source, plugin?, file }（agent 文件）；agentPreview(rows, state) → 预览行带 kind: "agent"
+// preload
+listAgents(id?) / agentDetail(id?, ref) / composerAgents(id) → [{ name, label, description, write }]
+createAgent(id?, "personal" | "workspace", input) / updateAgent(id?, ref, input) / enableAgent(id?, ref, enabled)
+removeAgent(id?, ref) / copyAgentToPersonal(id, ref) / setAgentRuntime({ maxConcurrent, timeoutMinutes, background })
+submit(session, input, first, skill, { plan?, agent?: name })   // claudeSkillPreview / importClaudeSkills 同时处理技能与 agent
+// Main ↔ worker
+init / configure 帧另带 models: [{ serviceId, modelId, model /* pi 描述，不含 Key */ }]
+worker → Main "model" 帧另带 modelRef?: { serviceId, modelId }、offline?: true；runtime-host 透传给 gateway
+submit 帧另带 agent?: name；请求记录与 history 行带 agent: { name, label }；排队项带 agent: name
+```
+
+### 3. Contracts
+
+- 存储：`<资料>/local-workbench/agents/index.json` 为 `{ version: 1, personal: [{ file: "<UUID>.md", origin? }], settings: { [key]: { enabled?: false, model?, prompt? } }, runtime? }`；key 为 `builtin:<name>`、`personal:<file>`、`project:<workspaceId>:<file>`。个人角色文件与 Claude Code 格式相同，模型、启停与内置提示词覆盖只记在 `settings`，不写进文件。
+- 解析：YAML 头取 `name`（`^[a-z0-9]+(?:-[a-z0-9]+)*$`，≤64）、`description`（折叠空白，≤1024）、`tools`、`disallowedTools`（逗号分隔或列表），正文去首尾空白为提示词（≤16000）；其余字段不认、原样保留。`toolScope`：没写 `tools` 为全部；`Edit`/`Write`/`MultiEdit`/`NotebookEdit`/`Bash` 任一为可写，`WebFetch`/`WebSearch` 为联网，`mcp__` 前缀为 MCP；`disallowedTools` 列了某类中的任一工具则整类关闭。
+- 写回：新建按 `toolsText` 写 `Read, Grep, Glob [, Edit, Write, Bash] [, WebFetch, WebSearch] [, mcp__*]`；编辑保留其他字段，范围未变不动 `tools`，变了则重写 `tools` 并删去 `disallowedTools`。工作区新建写 `.claude/agents/<name>.md`（`wx`，已存在报错），先 `checkRoot`、建目录后 `workspaceDirectory` 核对；编辑先写临时文件再 `replaceFile`。
+- 工作区扫描：`.claude/agents/*.md`（普通文件、不以「.」开头、按名排序最多 50 个），WSL 工作区经助手一次 `list` 取名称与 `[修改时间, 大小]`、一次 `read`，签名 `[目录, 文件名, 各文件戳]` 不变时复用。WSL 对拍测试保证助手与逐个访问结果一致。
+- 合并：工作区 → 个人 → 内置，同名先到先得；停用、无法读取的不参与；被覆盖的带 `shadowedBy: "workspace" | "personal"`。`effective` 只取前 30 个；`readOnly` 只留 `scope.write` 为假的。
+- 授权（worker）：每次授权（含读历史、读子代理列表、读上下文用量）用 `agents.current(workspace)` 一次读出角色与运行策略，读失败按没有角色、缺省策略处理。顶层会话的 `subagents` 为 `{ roles: roles.map(roleDeclaration), modes, fork: true, limits: { maxConcurrent, timeoutSeconds: timeoutMinutes*60 }, report: true, workflow: true }`；`modes` 在 full 且允许后台时含 `background`，自动化 inline 只有前台与请求内异步；计划消息只给只读角色。`roleDeclaration`：内置说明原样，其余截 300 字并附「（只读，不修改文件、不运行命令）」或「（可以修改文件、运行命令，经用户审批）」。缺省运行策略与此前运行时缺省相同，没有自定义角色时模型看到的角色与工具不变。
+- 模型：Main 的 `modelChoices()` 为模型库每个服务商的每个模型调 `modelFor` 得到描述，Key 无法解密等不可用的不列出，`configure`、`init` 时下发。子会话授权按角色 `model` 在 `models` 里找，找到则 `grant.model` 用它并在 `model` 帧带 `modelRef`，否则用当前模型（管理页标「已不存在，改用当前模型」）。`gateway` 有 `modelRef` 时 `modelFor` 取服务与模型，`usageSource(service, model)` 按实际记账；`offline`（角色关掉联网）时不带服务商自带搜索。主会话不带 `modelRef`，路径不变。
+- 点名：Main 的 `submit` 只收 `options.agent`（≤64 的字符串），按当前工作区 `effective` 找到才接受，计划消息点可写角色报错；队列与重试、继续中断、重新回答沿用。worker 发出时再核对一次，记 `agent: { name, label }`，并在本条消息后附 `agentNote`（「【用户指定子代理】本条消息请派「label」子代理（角色 name）完成：…【指定结束】」，经 `note` 只交给模型）。带点名的排队项不能插话。
+- 汇报：子会话的 `report_to_parent` 由运行时提供；渲染层 `receiveSubagent` 在它的 `tool_result` 时 `scheduleSubagents(parent)`，卡片按 `reports` 显示「汇报」「提问」行，排队且有未结束前置的显示「等待前置步骤」。
+- 计划模式与标签：点名标签是可写角色时，`renderDraftSkill` 在计划开关打开后移除它并提示「计划模式下只能点名只读的子代理，已移除「@…」。」；Main 与 worker 的拒绝保留作兜底。
+- 界面：「技能与扩展」页类型筛选加「子代理」（内置显示中文名），该筛选下显示运行策略（同时运行 1–4、单批超时 10/30/60/120 分钟、允许后台，即改即存）；「新建子代理…」在导入菜单；详情可停用、「用于本次对话」（点名）、编辑，工作区角色可复制为个人，个人角色可删除；内置角色的表单只显示提示词与模型，「恢复默认提示词」把缺省填回表单，保存时与缺省相同即删除覆盖。「@」的子代理列表经 `listCache` 按工作区缓存，进出管理页清空。
+
+### 4. Validation & Error Matrix
+
+| 条件 | 结果 |
+| --- | --- |
+| 文件无 YAML 头 / 头部无效 / name 或 description 不是文字 | 「子代理文件须以 YAML 头部声明 name 和 description，并包含提示词正文。」/「子代理文件的 YAML 头部无效。」/「子代理文件须声明文字类型的 name 和 description。」，条目带 `error`，不交给模型 |
+| 名称不规范 / 说明为空或超长 / 正文为空 / 正文超 16000 | 「子代理名称只能用小写英文、数字和连字符，最多 64 个字符。」等；表单为「名称只能用小写英文…」「请填写说明…」「请填写提示词。」「提示词最多 16000 个字符。」 |
+| `tools` 不是文字或文字列表 | 「子代理文件的 tools 须为逗号分隔的文字或文字列表。」 |
+| 与个人角色同名 / 工作区已有同名 / 目标文件已存在 | 「已有同名的个人子代理「x」。」/「工作区已有同名子代理「x」。」/「「x.md」已存在，请换个名称。」 |
+| 删除工作区或内置角色 | 「工作区 .claude/agents 与内置子代理不能在 Flower 里删除，可以停用。」 |
+| 运行策略越界 | 「同时运行的子代理须为 1 到 4 个。」/「单批超时只能选 10、30、60 或 120 分钟。」/「请选择是否允许后台运行。」 |
+| 点名的角色不存在或已停用 | Main：「所点名的子代理未启用或已失效，请重新选择。」；worker 发出时同句 |
+| 计划消息点名可写角色 | 「计划模式下只能点名只读的子代理。」 |
+| 重新回答时原点名角色已停用 | 「这一轮点名的子代理已停用或删除，无法按原样重新回答。」，不移除原轮 |
+| 子代理所选模型在 Main 里已不存在 | `gateway` 抛「子代理所选的模型已不存在，请在子代理设置中重新选择。」（worker 侧已回退时不会走到） |
+
+### 5. Scenarios and Examples
+
+- Normal：新建只读、关联网、选「快速服务 · fast-model」的 `code-reviewer`，主代理派出它；子请求发到快速服务，系统提示含角色提示词，工具没有写入、命令与联网；它的提问在主代理下一步前送到，卡片显示「提问 …」，用量页按 fast-model 记账。
+- Base：没有任何自定义、没改设置时，策略的角色、方式、上限与此前一致（既有子代理与计划、目标测试不改即通过）。
+- Base：工作区 `.claude/agents/doc-writer.md` 不经导入即列为「工作区子代理」；同名时覆盖个人角色。
+- Incorrect use：在 `formFields` 校验失败前就同步抛错（`create(target, input) { const fields = formFields(input) … }`），IPC 与测试拿到的不是被拒绝的 Promise。
+- Correct handling：`async create(...)`、`async setEnabled(...)`、`async setRuntime(...)`。
+- Incorrect use：`validIndex` 用单行文字的 `boundedText`（拒绝 `\p{Cc}`）校验 `settings.prompt`，而表单允许多行；保存多行的内置提示词覆盖后整份 `index.json` 被判无效，管理页与「@」报错，worker 授权退成没有角色（Check-All CHK-001）。
+- Correct handling：表单保存与读取记录共用 `validPrompt`（多行，去首尾空白后非空，≤16000，不含 `\0`）；`agents.test.mjs` 写入并读回多行覆盖。
+- Incorrect use：气泡上的角色标签复用 `.user-message-mode`，`verify-plan-mode-windows.mjs` 按该类定位唯一的「计划」标签，匹配到两个而失败。
+- Correct handling：角色标签用独立的 `.user-message-agent`，样式并入同一条规则。
+- Incorrect use：验收脚本在草稿首条消息后用「会话全部空闲」判断结束，会话列表为空时 `every` 直接为真，断言在请求开始前就执行。
+- Correct handling：先等模型夹具收到这轮请求，再等至少一个会话且全部空闲（`verify-subagent-config-windows.mjs` 的 `send`）。
+
+### 6. Tests Required
+
+- `testing/agents.test.mjs`：解析与 `toolScope`/`toolsText` 往返、校验报错；合并与覆盖、停用、`effective` 的 `readOnly`、没有工作区；内置角色改提示词与模型、恢复默认；编辑保留未知字段、范围变化才重写 `tools`、签名变化后重读；新建到工作区、复制为个人；运行策略校验；Claude Code agent 扫描、`agentPreview` 状态、`syncFrom` 新装与覆盖。
+- `testing/wsl-parity.test.mjs`：工作区子代理清单经助手与逐个访问相同（隐藏、链接、非 .md、无效文件）。
+- `testing/composer.test.mjs`：「@」子代理排在文件前并分组、计划模式只列只读、选中走点名、没有角色时文件不加分组。
+- `testing/subagent-config-desktop.test.mjs`（真实 Main、worker 与两个回环模型）：角色走所选模型与工具范围、汇报送达与卡片行、用量按模型；点名说明与 history 的 `agent`、计划模式与不存在角色的报错；工作流前置结果；同时运行 1 个与关后台。
+- Windows `verify-subagent-config-windows.mjs`：见 `windows-verification.md`。

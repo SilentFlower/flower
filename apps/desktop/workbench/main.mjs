@@ -24,6 +24,7 @@ import {
 	utilityProcess,
 	WebContentsView,
 } from "electron";
+import { createAgents } from "./agents.mjs";
 import { createQuestionBroker } from "./ask-user.mjs";
 import {
 	importAttachmentFile,
@@ -88,7 +89,7 @@ import { interruptedTurns, searchableTurns, searchSnippets } from "./session-sea
 import { reconcileTimes, requestSpan } from "./session-times.mjs";
 import { conversationContext, firstMessageContext, generateTitle, placeholderTitle } from "./session-title.mjs";
 import { commandTimeouts, createShellRunner } from "./shell-runner.mjs";
-import { claudeSkillSources, sourceKey, sourceLabel, syncPreview } from "./skill-sources.mjs";
+import { agentPreview, claudeSkillSources, sourceKey, sourceLabel, syncPreview } from "./skill-sources.mjs";
 import { createSkills, readSkillSource } from "./skills.mjs";
 import { readJson, writeJson } from "./storage.mjs";
 import { discardTurnChanges, listTurnChanges, recoveryRoot, turnArtifacts, undoTurnChanges } from "./turn-changes.mjs";
@@ -316,6 +317,7 @@ export function launchWorkbench() {
 	});
 	const extensions = createLocalExtensions(directory);
 	const skills = createSkills({ directory });
+	const agents = createAgents({ directory });
 	// 旧技能迁移失败的原因，技能页显示；下次启动重试。
 	let skillNotice;
 	const permissionRules = createPermissionRules(directory);
@@ -466,9 +468,45 @@ export function launchWorkbench() {
 		if (window && !window.isDestroyed()) window.webContents.send("flower:update", message);
 	}
 
-	/** 打开模型流时记下的用量来源：服务名称、模型与单价币种。运行中修改单价从下一次调用起生效。@returns {object} 记账字段 */
-	function usageSource() {
-		return { service: settings?.name ?? "", model: model?.id ?? "", currency: currentPrice(settings)?.currency };
+	/**
+	 * 打开模型流时记下的用量来源：服务名称、模型与单价币种。运行中修改单价从下一次调用起生效。
+	 * @param {object} [service] 发请求用的服务设置，缺省为当前服务
+	 * @param {object} [described] 发请求用的模型描述，缺省为当前模型
+	 * @returns {object} 记账字段
+	 */
+	function usageSource(service = settings, described = model) {
+		return { service: service?.name ?? "", model: described?.id ?? "", currency: currentPrice(service)?.currency };
+	}
+
+	/**
+	 * 按服务商与模型取得发请求所需的设置，做法与「用模型自带搜索」选模型相同。子代理角色选了别的模型时使用。
+	 * @param {{serviceId: string, modelId: string}} ref 服务商与模型
+	 * @returns {{settings: object, model: object, reasoning?: string}} 私有服务设置、pi 模型描述与推理档位
+	 */
+	function modelFor(ref) {
+		const saved = findService(library, ref.serviceId);
+		if (!saved?.models.some(({ id }) => id === ref.modelId))
+			throw new Error("子代理所选的模型已不存在，请在子代理设置中重新选择。");
+		const service = { ...saved, modelId: ref.modelId };
+		const selection = runtimeSelection(service, catalogFor(service));
+		if (!selection.model) throw new Error("子代理所选的服务商无法使用，请在模型设置中检查它的 Key。");
+		return { settings: service, ...selection };
+	}
+
+	/**
+	 * 交给 worker 的模型库：各服务商每个模型的 pi 描述，不含 Key。无法使用的服务商（如 Key 无法解密）不列出，选了它的角色改用当前模型。
+	 * @returns {{serviceId: string, modelId: string, model: object}[]} 模型库描述
+	 */
+	function modelChoices() {
+		return library.services.flatMap((service) =>
+			service.models.flatMap(({ id }) => {
+				try {
+					return [{ serviceId: service.id, modelId: id, model: modelFor({ serviceId: service.id, modelId: id }).model }];
+				} catch {
+					return [];
+				}
+			}),
+		);
 	}
 
 	/**
@@ -1761,6 +1799,7 @@ export function launchWorkbench() {
 			fork: utilityProcess.fork,
 			directory,
 			model,
+			models: modelChoices(),
 			instructions: workbench.instructions,
 			compaction: workbench.compaction,
 			wsl: wslHelper,
@@ -1870,19 +1909,21 @@ export function launchWorkbench() {
 				gatewayError = "工作进程已关闭，请重新发起任务。";
 				announce();
 			},
-			gateway({ context, maxTokens, reasoningOff, signal, purpose, onRetry, onUsage }) {
-				const source = usageSource();
-				const service = settings;
+			gateway({ context, maxTokens, reasoningOff, signal, purpose, onRetry, onUsage, modelRef, offline }) {
+				// 子代理角色选了别的模型时按它发请求、按它记账；其余请求仍用当前模型。
+				const target = modelRef ? modelFor(modelRef) : { settings, model, reasoning };
+				const service = target.settings;
+				const source = usageSource(service, target.model);
 				return openModelStream({
-					settings,
-					model,
-					reasoning: reasoningOff ? undefined : reasoning,
+					settings: service,
+					model: target.model,
+					reasoning: reasoningOff ? undefined : target.reasoning,
 					context,
 					signal,
 					maxTokens,
 					fetcher: networkFetch,
 					purpose,
-					search: searchActive(service),
+					search: !offline && searchActive(service),
 					onSearchRejected: () => {
 						if (searchRejected.has(searchKey(service))) return;
 						searchRejected.add(searchKey(service));
@@ -1934,7 +1975,7 @@ export function launchWorkbench() {
 	async function syncRuntimeModel() {
 		try {
 			const runtime = await ready;
-			if (runtime) await runtime.call("configure", { model });
+			if (runtime) await runtime.call("configure", { model, models: modelChoices() });
 		} catch {
 			host?.close();
 			host = undefined;
@@ -3447,20 +3488,101 @@ export function launchWorkbench() {
 		requireWritableWorkbench();
 		return (await skills.resync(ref)).skill;
 	});
+	/**
+	 * 角色列表补上所选模型是否还在模型库里，管理页据此标出「所选模型已不存在，改用当前模型」。
+	 * @param {object} agent 角色目录的公开条目
+	 * @param {object[]} choices 当前模型库描述
+	 * @returns {object} 公开条目
+	 */
+	function agentView(agent, choices) {
+		if (!agent.model) return agent;
+		const found = choices.some(
+			({ serviceId, modelId }) => serviceId === agent.model.serviceId && modelId === agent.model.modelId,
+		);
+		return found ? agent : { ...agent, model: { ...agent.model, missing: true } };
+	}
+	handle("list-agents", (id) =>
+		skillScope(id, async (workspace) => {
+			const { agents: rows, runtime } = await agents.list(workspace);
+			const choices = modelChoices();
+			return { agents: rows.map((agent) => agentView(agent, choices)), runtime };
+		}),
+	);
+	handle("agent-detail", (id, ref) =>
+		skillScope(id, async (workspace) => agentView(await agents.detail(workspace, ref), modelChoices())),
+	);
+	// 「@」点名：生效且启用的角色；计划消息只能点只读角色，由渲染层按 write 筛选，worker 发出时再核对。
+	handle("composer-agents", (id) =>
+		skillScope(id, async (workspace) =>
+			(await agents.effective(workspace)).map(({ name, label, description, scope }) => ({
+				name,
+				label,
+				description,
+				write: scope.write,
+			})),
+		),
+	);
+	handle("create-agent", (id, target, input) =>
+		skillScope(id, async (workspace) => {
+			requireWritableWorkbench();
+			if (target !== "personal" && target !== "workspace") throw new Error("请选择子代理的范围。");
+			if (target === "workspace" && !workspace) throw new Error("请先选择工作区。");
+			return agents.create(target === "workspace" ? workspace : "personal", input);
+		}),
+	);
+	handle("update-agent", (id, ref, input) =>
+		skillScope(id, (workspace) => {
+			requireWritableWorkbench();
+			return agents.update(workspace, ref, input);
+		}),
+	);
+	handle("enable-agent", (id, ref, enabled) =>
+		skillScope(id, (workspace) => {
+			requireWritableWorkbench();
+			return agents.setEnabled(workspace, ref, enabled);
+		}),
+	);
+	handle("remove-agent", (id, ref) =>
+		skillScope(id, (workspace) => {
+			requireWritableWorkbench();
+			return agents.remove(workspace, ref);
+		}),
+	);
+	handle("copy-agent-to-personal", (id, ref) =>
+		skillScope(id, (workspace) => {
+			requireWritableWorkbench();
+			if (!workspace) throw new Error("请先选择工作区。");
+			return agents.copyToPersonal(workspace, ref);
+		}),
+	);
+	handle("set-agent-runtime", (input) => {
+		requireWritableWorkbench();
+		return agents.setRuntime(input);
+	});
 	handle("open-skill-folder", (id, ref) =>
 		skillScope(id, async (workspace) => {
 			if (await shell.openPath(await skills.folder(workspace, ref))) throw new Error("无法打开技能文件夹。");
 		}),
 	);
-	// Claude Code 的技能位置只在 Main 中扫描；导入时重新扫描并按编号匹配，渲染层不能传入路径。
+	// Claude Code 的技能与子代理位置只在 Main 中扫描；导入时重新扫描并按编号匹配，渲染层不能传入路径。
+	// 两类共用一次扫描：Windows 上读各 WSL 发行版要调用 wsl.exe，分开扫描会多等一遍。
 	const claudeSources = () => claudeSkillSources({ home: app.getPath("home") });
-	handle("claude-skill-preview", async () => syncPreview(await claudeSources(), await skills.syncState()));
+	handle("claude-skill-preview", async () => {
+		const rows = await claudeSources();
+		return [
+			...(await syncPreview(rows, await skills.syncState())),
+			...(await agentPreview(rows, await agents.syncState())),
+		];
+	});
 	handle("import-claude-skills", async (keys) => {
 		requireWritableWorkbench();
 		if (!Array.isArray(keys) || !keys.length || keys.length > 200 || keys.some((key) => typeof key !== "string"))
-			throw new Error("请选择要同步的技能。");
+			throw new Error("请选择要同步的技能或子代理。");
 		const rows = new Map(
-			(await claudeSources()).filter(({ directory }) => directory).map((row) => [sourceKey(row.directory), row]),
+			(await claudeSources()).flatMap((row) => {
+				const path = row.directory ?? row.file;
+				return path ? [[sourceKey(path), row]] : [];
+			}),
 		);
 		const result = { added: [], updated: [], errors: [] };
 		for (const key of new Set(keys)) {
@@ -3470,8 +3592,13 @@ export function launchWorkbench() {
 				continue;
 			}
 			try {
-				const { skill, updated } = await skills.syncFrom(row.directory, sourceLabel(row));
-				(updated ? result.updated : result.added).push(skill.name);
+				if (row.file) {
+					const { agent, updated } = await agents.syncFrom(row.file, sourceLabel(row));
+					(updated ? result.updated : result.added).push(agent.name);
+				} else {
+					const { skill, updated } = await skills.syncFrom(row.directory, sourceLabel(row));
+					(updated ? result.updated : result.added).push(skill.name);
+				}
 			} catch (error) {
 				result.errors.push(`${sourceLabel(row)}：${error.message}`);
 			}
@@ -4253,6 +4380,7 @@ export function launchWorkbench() {
 			// 计划消息重答仍按计划模式；批准消息重答前这一轮已移除，计划回到待批准，再次附上计划全文。
 			const plan = original?.plan === true;
 			const approve = original?.approve;
+			const agent = original?.agent?.name;
 			const refs = record.attachments ?? (typeof original?.file === "string" ? [fileReference(original.file)] : []);
 			if (skill) {
 				try {
@@ -4261,6 +4389,8 @@ export function launchWorkbench() {
 					throw new Error("这一轮使用的技能已停用或卸载，无法按原技能重新回答。");
 				}
 			}
+			if (agent && !(await agents.effective(owner.workspace, { readOnly: plan })).some(({ name }) => name === agent))
+				throw new Error("这一轮点名的子代理已停用或删除，无法按原样重新回答。");
 			requireImageSupport(refs);
 			const artifacts = turnArtifacts(record);
 			const files = await listTurnChanges(sessionsDirectory, withFolders(owner.workspace), id, requestId, artifacts);
@@ -4323,7 +4453,7 @@ export function launchWorkbench() {
 			try {
 				return {
 					removed: requestId,
-					record: await submitRequest(id, { input, attachments: refs, skill, plan, approve }),
+					record: await submitRequest(id, { input, attachments: refs, skill, plan, approve, agent }),
 					undone,
 					unresolved,
 				};
@@ -4526,11 +4656,11 @@ export function launchWorkbench() {
 	/**
 	 * 把一条消息直接提交给运行时。会话有目标时附上目标标记与只交给模型的进度说明，提交后登记为目标的一轮。
 	 * @param {string} id 会话 ID
-	 * @param {{input: string, attachments?: object[], skill?: string, plan?: true, approve?: object, continued?: true}} item
-	 * 消息原文、附件、可选技能、计划或批准标记，以及是否为目标自动续出的一轮
+	 * @param {{input: string, attachments?: object[], skill?: string, plan?: true, approve?: object, agent?: string, continued?: true}} item
+	 * 消息原文、附件、可选技能、计划或批准标记、点名的子代理，以及是否为目标自动续出的一轮
 	 * @returns {Promise<object>} 运行时请求记录
 	 */
-	async function submitRequest(id, { input, attachments = [], skill, plan, approve, continued }) {
+	async function submitRequest(id, { input, attachments = [], skill, plan, approve, agent, continued }) {
 		requireWritableWorkbench();
 		if (!model) throw new Error("请先配置模型。");
 		requireImageSupport(attachments);
@@ -4547,6 +4677,7 @@ export function launchWorkbench() {
 			...(skill && { skill }),
 			...(plan && { plan: true }),
 			...(approve && { approve }),
+			...(agent && { agent }),
 			...(goal && { goal: goal.frame }),
 			...(goal?.note && { goalNote: goal.note }),
 		});
@@ -4554,7 +4685,7 @@ export function launchWorkbench() {
 		return accepted;
 	}
 
-	async function submitFirst(owner, input, attachments, skill, plan) {
+	async function submitFirst(owner, input, attachments, skill, plan, agent) {
 		const { id, workspace } = owner;
 		const current = await approveWorkspace(workspace.root).catch(() => undefined);
 		if (current?.id !== workspace.id) throw new Error("工作区位置已变化，请重新选择目录。");
@@ -4571,6 +4702,7 @@ export function launchWorkbench() {
 				first: true,
 				...(skill && { skill }),
 				...(plan && { plan: true }),
+				...(agent && { agent }),
 				...(goal && { goal: goal.frame }),
 				...(goal?.note && { goalNote: goal.note }),
 			});
@@ -4604,8 +4736,9 @@ export function launchWorkbench() {
 			options !== undefined &&
 			(options === null ||
 				typeof options !== "object" ||
-				Object.keys(options).some((key) => key !== "plan") ||
-				(options.plan !== undefined && options.plan !== true))
+				Object.keys(options).some((key) => key !== "plan" && key !== "agent") ||
+				(options.plan !== undefined && options.plan !== true) ||
+				(options.agent !== undefined && (typeof options.agent !== "string" || !options.agent || options.agent.length > 64)))
 		)
 			throw new Error("无效的提交选项。");
 		if (draft) firstSends.set(id, { owner: draft, input: text });
@@ -4621,6 +4754,13 @@ export function launchWorkbench() {
 			// 卡片上的修改意见按计划消息发出，开关已关时重新打开；其余消息随开关。
 			if (options?.plan && !owner.planMode) await changePlanMode(owner, true);
 			const plan = owner.planMode === true;
+			// 点名的角色先在这里核对，排队消息发出时 worker 再核对一次；计划消息只能点只读角色。
+			const agent = options?.agent;
+			if (agent) {
+				const found = (await agents.effective(owner.workspace)).find(({ name }) => name === agent);
+				if (!found) throw new Error("所点名的子代理未启用或已失效，请重新选择。");
+				if (plan && found.scope.write) throw new Error("计划模式下只能点名只读的子代理。");
+			}
 			// 目标开关打开时这条消息就是目标；提交或入队失败时恢复开关，不留下没有第一轮的目标。
 			const drafted = owner.goalDraft;
 			const previousGoal = owner.goal;
@@ -4633,7 +4773,7 @@ export function launchWorkbench() {
 			};
 			if (draft) {
 				try {
-					return await submitFirst(owner, text, refs, skill, plan);
+					return await submitFirst(owner, text, refs, skill, plan, agent);
 				} catch (error) {
 					restoreGoal();
 					throw error;
@@ -4644,7 +4784,7 @@ export function launchWorkbench() {
 			let record;
 			try {
 				interrupted.delete(id);
-				record = await queue.accept(owner, text, refs, skill, { plan });
+				record = await queue.accept(owner, text, refs, skill, { plan, agent });
 			} catch (error) {
 				restoreGoal();
 				if (refs.length) await writeDraft(owner, refs);
@@ -4741,6 +4881,7 @@ export function launchWorkbench() {
 			return queue.accept(findSession(id), record.input, refs, record.skill, {
 				plan: record.plan,
 				approve: record.approve,
+				agent: record.agent?.name,
 			});
 		}),
 	);
@@ -4778,6 +4919,7 @@ export function launchWorkbench() {
 							...(record.skill && { skill: record.skill }),
 							...(record.plan && { plan: true }),
 							...(record.approve && { approve: record.approve }),
+							...(record.agent && { agent: record.agent.name }),
 							createdAt: Date.now(),
 						});
 						await queue.resume(id);
@@ -4785,6 +4927,7 @@ export function launchWorkbench() {
 						await queue.accept(owner, record.input, refs, record.skill, {
 							plan: record.plan,
 							approve: record.approve,
+							agent: record.agent?.name,
 						});
 					interrupted.delete(id);
 				} catch {

@@ -16,6 +16,7 @@ import {
 	type SessionScope,
 	type SessionSnapshot,
 	type SessionStore,
+	SUBAGENT_REPORT_TOOL_NAME,
 	SUBAGENT_TOOL_NAME,
 	type SubagentPolicy,
 } from "@flower-ai/agent-runtime";
@@ -793,5 +794,203 @@ describe("运行时子代理", () => {
 		await host.until((event) => event.type === "terminal" && event.requestId === requestId);
 		expect(seen[0]?.map(({ name }) => name)).toEqual([SUBAGENT_TOOL_NAME]);
 		expect(seen[1]).toBeUndefined();
+	});
+
+	it("中途汇报：父会话运行中排入当前运行，父模型下一步看到；子会话有汇报工具", async () => {
+		const reported = deferred();
+		const probe: AgentTool = {
+			name: "probe",
+			label: "probe",
+			description: "其他工作",
+			parameters: { type: "object", properties: {}, additionalProperties: false },
+			execute: async () => {
+				await reported.promise;
+				return { content: [{ type: "text", text: "其他工作完成" }], details: undefined };
+			},
+		};
+		const host = fixture({
+			policy: { roles, report: true },
+			tools: (scope) => (scope.parent ? [] : [probe]),
+			parent: ({ context }) => {
+				const all = allText(context);
+				if (all.includes("此前派出的子代理已有结果")) return text("结果已汇总");
+				if (all.includes("发现 A 表缺列")) return text("看到提问");
+				if (toolResultText(context).includes("已派出")) return toolCall("call-probe", "probe", {});
+				return toolCall("call-async", SUBAGENT_TOOL_NAME, { agent: "scout", task: "调研", mode: "async" });
+			},
+			child: ({ context }) => {
+				if (last(context)?.role === "toolResult") {
+					reported.resolve();
+					return text(`完成：${toolResultText(context)}`);
+				}
+				return toolCall("r-1", SUBAGENT_REPORT_TOOL_NAME, { message: "发现 A 表缺列", kind: "question" });
+			},
+		});
+		expect(await host.submit("边派边做")).toMatchObject({ status: "succeeded" });
+		const seen = host.parentCalls().find(({ context }) => allText(context).includes("发现 A 表缺列"));
+		expect(seen && allText(seen.context)).toContain("提问");
+		expect(getCurrentTools(host.childCalls()[0]?.context.messages ?? []).map(({ name }) => name)).toContain(
+			SUBAGENT_REPORT_TOOL_NAME,
+		);
+		const [record] = await host.client.listSubagents(session);
+		expect(record).toMatchObject({
+			status: "succeeded",
+			result: "完成：已发给主代理，继续你的任务；最终结果仍写在最后的回复里。",
+			reports: [{ kind: "question", text: "发现 A 表缺列", delivered: true }],
+		});
+		// 汇报已进上下文，下次请求不再重复带入。
+		expect(await host.submit("再问")).toMatchObject({ status: "succeeded" });
+		const next = host.parentCalls().at(-1)?.context as TranscriptContext;
+		expect(body(next).filter((message) => plain(message).includes("发现 A 表缺列"))).toHaveLength(1);
+	});
+
+	it("中途汇报：父会话空闲时记下，下次请求开头带入；未声明时子会话没有汇报工具", async () => {
+		const idle = deferred();
+		const host = fixture({
+			policy: { roles, modes: ["foreground", "background"], report: true },
+			parent: ({ context }) => {
+				if (last(context)?.role === "user" && allText(context).includes("子代理的中途汇报")) return text("看到汇报");
+				return last(context)?.role === "toolResult"
+					? text("已派出")
+					: toolCall("call-bg", SUBAGENT_TOOL_NAME, { agent: "scout", task: "长任务", mode: "background" });
+			},
+			child: async ({ context }) => {
+				if (last(context)?.role === "toolResult") return text("完成");
+				// 父请求结束后才汇报，父会话没有运行可排入。
+				await idle.promise;
+				return toolCall("r-1", SUBAGENT_REPORT_TOOL_NAME, { message: "进度过半" });
+			},
+		});
+		expect(await host.submit("派个后台")).toMatchObject({ status: "succeeded" });
+		idle.resolve();
+		const [record] = await host.settledRecords(1);
+		expect(record).toMatchObject({
+			result: "完成",
+			reports: [{ kind: "progress", text: "进度过半", delivered: false }],
+		});
+		expect(await host.submit("下一句")).toMatchObject({ status: "succeeded" });
+		const messages = body(host.parentCalls().at(-1)?.context as TranscriptContext);
+		const delivery = messages.findIndex((message) => plain(message).includes("子代理的中途汇报"));
+		expect(plain(messages[delivery])).toContain("进度过半");
+		expect(plain(messages[delivery])).toContain("此前派出的子代理已有结果");
+		expect(plain(messages[delivery + 1])).toBe("下一句");
+		expect(await host.client.listSubagents(session)).toMatchObject([{ delivered: true, reports: [{ delivered: true }] }]);
+
+		const plainHost = fixture({
+			policy: { roles },
+			parent: ({ context }) =>
+				last(context)?.role === "toolResult"
+					? text("好")
+					: toolCall("c", SUBAGENT_TOOL_NAME, { agent: "scout", task: "看" }),
+			child: childEcho,
+		});
+		expect(await plainHost.submit("不开汇报")).toMatchObject({ status: "succeeded" });
+		const tools = getCurrentTools(plainHost.childCalls()[0]?.context.messages ?? []).map(({ name }) => name);
+		expect(tools).not.toContain(SUBAGENT_REPORT_TOOL_NAME);
+	});
+
+	it("工作流：前置成功后才开始并带上其结果，无依赖的并行，记录按启动顺序保存", async () => {
+		const started: string[] = [];
+		const finished: string[] = [];
+		const host = fixture({
+			policy: { roles, workflow: true },
+			parent: ({ context }) =>
+				last(context)?.role === "toolResult"
+					? text("已汇总")
+					: toolCall("call-wf", SUBAGENT_TOOL_NAME, {
+							tasks: [
+								{ id: "review", agent: "scout", task: "审查", after: ["build"] },
+								{ id: "build", agent: "worker", task: "实现", title: "实现", after: ["scan"] },
+								{ id: "scan", agent: "scout", task: "调研", title: "调研" },
+								{ agent: "scout", task: "旁支" },
+							],
+						}),
+			child: async ({ context }) => {
+				const task = plain(body(context).find(({ role }) => role === "user")).split("\n")[0] ?? "";
+				started.push(task);
+				await new Promise((resolve) => setTimeout(resolve, 10));
+				finished.push(task);
+				return text(`产出：${task}`);
+			},
+		});
+		expect(await host.submit("按步骤做")).toMatchObject({ status: "succeeded" });
+		// 调研与旁支同时开始；实现在调研结束后，审查在实现结束后。
+		expect(started.slice(0, 2).sort()).toEqual(["旁支", "调研"]);
+		expect(started.indexOf("实现")).toBeGreaterThan(-1);
+		expect(finished.indexOf("调研")).toBeLessThan(started.indexOf("实现"));
+		expect(finished.indexOf("实现")).toBeLessThan(started.indexOf("审查"));
+		const build = host.childCalls().find(({ context }) => plain(body(context)[0]).startsWith("实现"));
+		const input = plain(body(build?.context as TranscriptContext)[0]);
+		expect(input).toContain("【前置步骤结果】");
+		expect(input).toContain("产出：调研");
+		const records = await host.client.listSubagents(session);
+		expect(records.map(({ task }) => task)).toEqual(["调研", "旁支", "实现", "审查"]);
+		const scan = records[0]?.link.childId;
+		expect(records[2]).toMatchObject({ stepId: "build", after: [scan], status: "succeeded" });
+		expect(records.every(({ status }) => status === "succeeded")).toBe(true);
+	});
+
+	it("工作流：前置未成功的步骤不运行；重复编号、未知引用、循环与未开放时整批拒绝", async () => {
+		const attempts: Record<string, unknown>[] = [
+			{
+				tasks: [
+					{ id: "a", agent: "scout", task: "会失败", title: "第一步" },
+					{ id: "b", agent: "scout", task: "依赖失败", after: ["a"] },
+				],
+			},
+			{
+				tasks: [
+					{ id: "a", agent: "scout", task: "一" },
+					{ id: "a", agent: "scout", task: "二" },
+				],
+			},
+			{ tasks: [{ id: "a", agent: "scout", task: "一", after: ["x"] }] },
+			{
+				tasks: [
+					{ id: "a", agent: "scout", task: "一", after: ["b"] },
+					{ id: "b", agent: "scout", task: "二", after: ["a"] },
+				],
+			},
+			{ agent: "scout", task: "单个", after: ["a"] },
+		];
+		const host = fixture({
+			policy: { roles, workflow: true },
+			parent: ({ context }) => {
+				const index = body(context).filter(({ role }) => role === "toolResult").length;
+				const args = attempts[index];
+				return args ? toolCall(`call-${index}`, SUBAGENT_TOOL_NAME, args) : text("结束");
+			},
+			child: ({ context }) => {
+				if (plain(body(context)[0]) === "会失败") throw new Error("模型失败");
+				return childEcho({ context } as Turn);
+			},
+		});
+		expect(await host.submit("试工作流")).toMatchObject({ status: "succeeded" });
+		const results = body(host.parentCalls().at(-1)?.context as TranscriptContext).filter(
+			(message) => message.role === "toolResult",
+		);
+		expect(results).toHaveLength(5);
+		expect(plain(results[0])).toContain("前置步骤「第一步」未完成，未运行");
+		expect(results.slice(1).every((message) => message.role === "toolResult" && message.isError)).toBe(true);
+		expect(plain(results[1])).toContain("步骤 id 重复");
+		expect(plain(results[2])).toContain("不存在的步骤");
+		expect(plain(results[3])).toContain("循环依赖");
+		expect(host.childCalls().map(({ context }) => plain(body(context)[0]))).toEqual(["会失败"]);
+		const records = await host.client.listSubagents(session);
+		expect(records).toHaveLength(2);
+		expect(records[1]).toMatchObject({ status: "failed", failure: { message: "前置步骤「第一步」未完成，未运行" } });
+
+		const closed = fixture({
+			policy: { roles },
+			parent: ({ context }) =>
+				last(context)?.role === "toolResult"
+					? text("结束")
+					: toolCall("c", SUBAGENT_TOOL_NAME, { tasks: [{ id: "a", agent: "scout", task: "一" }] }),
+			child: childEcho,
+		});
+		expect(await closed.submit("未开放")).toMatchObject({ status: "succeeded" });
+		const rejected = body(closed.parentCalls().at(-1)?.context as TranscriptContext).at(-1);
+		expect(rejected?.role === "toolResult" && rejected.isError).toBe(true);
+		expect(closed.childCalls()).toHaveLength(0);
 	});
 });

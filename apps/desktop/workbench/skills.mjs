@@ -107,18 +107,19 @@ async function readSkillText(file) {
 }
 
 /**
- * 核对 WSL 助手读回的 SKILL.md，规则与 readSkillText 相同：不存在时为空，空文件、超限、链接与非 UTF-8 一律拒绝。
+ * 核对 WSL 助手读回的文本文件，规则与 readBoundedText 相同：不存在时为空，空文件、超限、链接与非 UTF-8 一律拒绝。
  * @param {{ data?: string, error?: string }} content 助手 read 的单项结果
+ * @param {string} [message] 不符合要求时的说明，缺省为技能文件的说明
  * @returns {string | undefined} 文件全文
  */
-function skillText(content) {
+export function helperText(content, message = readMessage) {
 	if (content.error === "ENOENT") return undefined;
 	const bytes = content.data && Buffer.from(content.data, "base64");
-	if (!bytes?.length) throw new Error(readMessage);
+	if (!bytes?.length) throw new Error(message);
 	try {
 		return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
 	} catch {
-		throw new Error(readMessage);
+		throw new Error(message);
 	}
 }
 
@@ -383,7 +384,7 @@ export function createSkills({ directory, builtin = defaultBuiltin }) {
 			const token = createHash("sha256").update(`project:${workspace.id}:${key}`).digest("hex").slice(0, 32);
 			const entry = { place: "project", key, id: key, name: key, description: "", directory: folder, token };
 			try {
-				const text = contents ? skillText(contents[index]) : await readSkillText(files[index]);
+				const text = contents ? helperText(contents[index]) : await readSkillText(files[index]);
 				if (text === undefined) continue;
 				found.push({ ...entry, ...parseSkill(text) });
 			} catch (error) {

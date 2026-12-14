@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { after, before } from "node:test";
 import { fileURLToPath } from "node:url";
+import { createAgents } from "../workbench/agents.mjs";
 import { fileTools } from "../workbench/file-tools.mjs";
 import { createSkills } from "../workbench/skills.mjs";
 import {
@@ -305,6 +306,36 @@ test("工作区技能清单相同：隐藏、链接、缺 SKILL.md 与无效文�
 			["project:broken", true],
 			["project:lint", false],
 			["project:review", false],
+		],
+	);
+});
+
+test("工作区子代理清单相同：隐藏、链接、非 .md 与无效文件的处理一致", async (t) => {
+	if (goMissing) return t.skip(goMissing);
+	const root = join(scratch, "agents-workspace");
+	const agent = (name) => `---\nname: ${name}\ndescription: ${name} 的说明\ntools: Read, Grep\n---\n按说明处理。\n`;
+	await write(root, {
+		".claude/agents/lint.md": agent("lint"),
+		".claude/agents/review.md": agent("review"),
+		".claude/agents/broken.md": "没有头部\n",
+		".claude/agents/.hidden.md": agent("hidden"),
+		".claude/agents/notes.txt": "不是子代理\n",
+	});
+	await symlink(join(root, ".claude", "agents", "lint.md"), join(root, ".claude", "agents", "linked.md"));
+	const workspace = await approveWorkspace(root);
+	const { direct, helper, operations } = await both(async () =>
+		(await createAgents({ directory: join(scratch, "agents-profile") }).list(workspace)).agents
+			.filter(({ place }) => place === "project")
+			.map(({ ref, name, scope, error }) => ({ ref, name, scope, error })),
+	);
+	assert.deepEqual(helper, direct);
+	assert.ok(operations.includes("read"));
+	assert.deepEqual(
+		direct.map(({ ref, error }) => [ref, Boolean(error)]),
+		[
+			["project:broken.md", true],
+			["project:lint.md", false],
+			["project:review.md", false],
 		],
 	);
 });

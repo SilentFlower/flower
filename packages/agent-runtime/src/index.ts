@@ -16,6 +16,7 @@ import {
 } from "./context-window.js";
 import { RuntimeError } from "./errors.js";
 import {
+	deliveredReports,
 	deliveryMessage,
 	describeSubagentCall,
 	isSettled,
@@ -51,7 +52,7 @@ import type {
 
 export { CONTEXT_FULL_MESSAGE } from "./context-window.js";
 export { RuntimeError } from "./errors.js";
-export { SUBAGENT_TOOL_NAME } from "./subagents.js";
+export { SUBAGENT_REPORT_TOOL_NAME, SUBAGENT_TOOL_NAME } from "./subagents.js";
 export type {
 	AgentRuntime,
 	CompactionPolicy,
@@ -82,6 +83,7 @@ export type {
 	SubagentMode,
 	SubagentPolicy,
 	SubagentRecord,
+	SubagentReport,
 	SubagentRole,
 	SubagentStatus,
 	SubjectRuntime,
@@ -292,6 +294,8 @@ class SessionRunner {
 	private pending = 0;
 	/** 最近一次进入完全空闲状态的时刻（毫秒时间戳）。 */
 	private idleSince?: number;
+	/** 子会话本轮由父会话协调器提供的工具（如汇报），父会话每次取得子会话时设置。 */
+	parentTools?: () => readonly AgentTool[];
 
 	/**
 	 * @param scope 会话分区；子会话带父子关联
@@ -553,7 +557,11 @@ class SessionRunner {
 				if (checkpoint) snapshot.contextCheckpoint = checkpoint;
 				else delete snapshot.contextCheckpoint;
 				// 本轮派出或续跑的子代理已随本轮移出上下文，结果不再作为未送达结果带入之后的请求；记录保留供宿主回收子会话。
-				for (const entry of snapshot.subagents ?? []) if (entry.requestId === requestId) entry.delivered = true;
+				for (const entry of snapshot.subagents ?? []) {
+					if (entry.requestId !== requestId) continue;
+					entry.delivered = true;
+					for (const report of entry.reports ?? []) report.delivered = true;
+				}
 				await this.commit(snapshot, []);
 				return structuredClone(record);
 			});
@@ -631,6 +639,12 @@ class SessionRunner {
 				}),
 			child: (link) => this.child(link),
 			settled: () => this.checkIdle(),
+			inject: (message) => {
+				const active = this.active;
+				if (!active?.execution?.inject || active.controller.signal.aborted) return false;
+				active.execution.inject(message);
+				return true;
+			},
 		});
 		return this.coordinator;
 	}
@@ -638,10 +652,13 @@ class SessionRunner {
 	private child(link: SubagentLink): SessionRunner {
 		const workspace = this.snapshot?.workspaceId;
 		if (!workspace) throw new RuntimeError("not-found", "当前会话没有子代理");
-		return this.resolve(
+		const runner = this.resolve(
 			{ host: this.scope.host, subject: this.scope.subject, sessionId: link.childId, parent: link },
 			workspace,
 		);
+		// 子会话执行器可能被驱逐后重建，每次取得时重新挂上，汇报工具按子代理本轮的设定给出。
+		runner.parentTools = () => this.coordinator?.childTools(link.childId) ?? [];
+		return runner;
 	}
 
 	private async withLease<T>(operation: () => Promise<T>): Promise<T> {
@@ -813,11 +830,15 @@ class SessionRunner {
 				await this.commit(snapshot, [[request, { type: "started" }], ...positions(snapshot)]);
 				const controller = new AbortController();
 				this.active = { controller, runId, steering: [], steerTail: Promise.resolve(), prompted: false };
-				// 已结束、尚未交给模型的子代理结果放在本次输入之前；请求成功提交后才算送达，失败时下次重送。
+				// 已结束、尚未交给模型的子代理结果与中途汇报放在本次输入之前；请求成功提交后才算送达，失败时下次重送。
 				const pending = (snapshot.subagents ?? []).filter(({ status, delivered }) => isSettled(status) && !delivered);
-				const messages = pending.length
-					? [...snapshot.messages, deliveryMessage(pending, resolveLimits(grant.subagents))]
-					: snapshot.messages;
+				const reports = (snapshot.subagents ?? []).flatMap((record) =>
+					(record.reports ?? []).filter(({ delivered }) => !delivered).map((report) => ({ record, report })),
+				);
+				const messages =
+					pending.length || reports.length
+						? [...snapshot.messages, deliveryMessage(pending, resolveLimits(grant.subagents), reports)]
+						: snapshot.messages;
 				this.background(
 					this.run(
 						grant,
@@ -831,6 +852,7 @@ class SessionRunner {
 						},
 						snapshot.contextCheckpoint,
 						pending.map(({ link }) => link.childId),
+						messages !== snapshot.messages,
 					),
 				);
 			}),
@@ -844,6 +866,7 @@ class SessionRunner {
 		context: RuntimeExecutionContext,
 		checkpoint: ContextCheckpoint | undefined,
 		preDelivered: readonly string[],
+		prepended: boolean,
 	): Promise<void> {
 		let execution: RuntimeExecution | undefined;
 		let unsubscribe: (() => void) | undefined;
@@ -872,7 +895,7 @@ class SessionRunner {
 							}),
 						}),
 					]
-				: [];
+				: [...(this.parentTools?.() ?? [])];
 		const describe = (toolName: string, args: unknown) =>
 			grant.describeTool?.(toolName, args) ?? (toolName === SUBAGENT_TOOL_NAME ? describeSubagentCall(args) : undefined);
 		const abort = () => {
@@ -949,10 +972,13 @@ class SessionRunner {
 					record.failure = { code: failure?.code ?? "agent-error", message: failure?.message ?? "模型运行失败" };
 				if (record.status === "succeeded") {
 					// 重新注入当前授权的系统提示与工具，避免从旧轮次恢复其工具定义。
-					// 开头送入的子代理结果位于本次用户消息之前。
-					const firstNew = snapshot.messages.length + (preDelivered.length ? 1 : 0);
+					// 开头送入的子代理结果与汇报位于本次用户消息之前。
+					const firstNew = snapshot.messages.length + (prepended ? 1 : 0);
+					// 运行中排入的汇报可能在收尾时没进上下文，只按收敛后的消息标记，没进的下次请求再送。
+					const reported = deliveredReports(messages);
 					for (const entry of snapshot.subagents ?? []) {
 						if (delivered.has(entry.link.childId)) entry.delivered = true;
+						for (const report of entry.reports ?? []) if (reported.has(report.id)) report.delivered = true;
 					}
 					snapshot.messages = structuredClone(messages.filter((message) => message.role !== "system"));
 					if (projection) {
@@ -1132,6 +1158,7 @@ function createNativeExecution(
 			agent.steer({ role: "user", content, timestamp: Date.now() });
 		},
 		followUp: (message) => agent.prompt(message),
+		inject: (message) => agent.steer(message),
 		subscribe: (listener) => agent.subscribe(listener),
 		abort: () => agent.abort(),
 		waitForIdle: () => agent.waitForIdle(),

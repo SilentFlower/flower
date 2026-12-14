@@ -131,6 +131,7 @@ function pickerHarness() {
 		window,
 		setTimeout,
 		clearTimeout,
+		Event,
 	});
 	const listeners = {};
 	const input = {
@@ -355,4 +356,53 @@ test("「/」技能读完后立即补入，不再等输入合并", async () => {
 	// 输入合并是 120 ms；数据到达后的重查不经过它。
 	await pause(40);
 	assert.deepEqual(names(), ["/new", "/compact", "/qa-report"]);
+});
+
+test("「@」子代理排在文件前并分组，计划模式只列只读角色，选中走点名；没有角色时文件不加分组", async () => {
+	const { agentUI, input, list, type, press, names } = pickerHarness();
+	// 选中候选时补全器删去查询文字并通知输入框；替身只需记下光标。
+	input.setSelectionRange = (start, end) => {
+		input.selectionStart = start;
+		input.selectionEnd = end;
+	};
+	input.dispatchEvent = () => true;
+	const roles = [
+		{ name: "code-reviewer", label: "code-reviewer", description: "审查改动", write: false },
+		{ name: "worker", label: "执行", description: "执行子代理", write: true },
+	];
+	let plan = false;
+	const picked = [];
+	let picker;
+	const source = agentUI.mentionSource({
+		search: async (query) => ["src/review.md", "docs/a.md"].filter((path) => path.includes(query)),
+		pick: (path) => picked.push(["file", path]),
+		agents: {
+			workspace: () => "甲",
+			load: async () => roles,
+			onLoad: () => picker.update(),
+			allowed: (agent) => !plan || !agent.write,
+			pick: (agent) => picked.push(["agent", agent.name]),
+		},
+	});
+	picker = agentUI.completionPicker(input, list, [source]);
+	type("请 @");
+	await pause(settle);
+	assert.deepEqual(names(), ["@code-reviewer", "@执行", "review.md", "a.md"]);
+	const groups = list.children.filter((child) => child.attributes.role === "presentation").map(({ text }) => text);
+	assert.deepEqual(groups, ["子代理", "文件"]);
+	type("请 @rev");
+	await pause(settle);
+	assert.deepEqual(names(), ["@code-reviewer", "review.md"]);
+	press("Enter");
+	assert.deepEqual(picked, [["agent", "code-reviewer"]]);
+	assert.equal(input.value, "请 ");
+
+	plan = true;
+	type("请 @");
+	await pause(settle);
+	assert.deepEqual(names(), ["@code-reviewer", "review.md", "a.md"]);
+	type("请 @docs");
+	await pause(settle);
+	assert.deepEqual(names(), ["a.md"]);
+	assert.equal(list.children.filter((child) => child.attributes.role === "presentation").length, 0);
 });

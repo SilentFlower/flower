@@ -28,6 +28,7 @@ export function storedQueue(owner) {
 			(item.skill === undefined || typeof item.skill === "string") &&
 			(item.plan === undefined || item.plan === true) &&
 			(item.approve === undefined || validApprove(item.approve)) &&
+			(item.agent === undefined || typeof item.agent === "string") &&
 			(item.attachments === undefined || Array.isArray(item.attachments)),
 	);
 }
@@ -111,13 +112,18 @@ export function createSessionQueue({ find, list, persist, submit, steer, running
 		 * @param {string} input 消息原文
 		 * @param {object[]} attachments 附件引用
 		 * @param {string} [skill] 本次技能
-		 * @param {{plan?: true, approve?: {requestId: string, toolCallId: string}}} [marks] 计划消息或批准消息的标记，发出时确定
+		 * @param {{plan?: true, approve?: {requestId: string, toolCallId: string}, agent?: string}} [marks]
+		 *   计划消息或批准消息的标记与点名的子代理，发出时确定
 		 * @returns {Promise<object>} 运行时请求记录，或 {queued: 排队消息 ID}
 		 */
-		async accept(record, input, attachments = [], skill, { plan, approve } = {}) {
+		async accept(record, input, attachments = [], skill, { plan, approve, agent } = {}) {
 			validInput(input);
 			const queue = storedQueue(record);
-			const marks = { ...(plan === true && { plan: true }), ...(approve && { approve }) };
+			const marks = {
+				...(plan === true && { plan: true }),
+				...(approve && { approve }),
+				...(typeof agent === "string" && agent && { agent }),
+			};
 			if (!busy(record.id) && !queue.length && !record.queuePaused)
 				return submit(record.id, { input, attachments, skill, ...marks });
 			if (queue.length >= queueLimit) throw new Error(`排队消息最多 ${queueLimit} 条，请等待当前任务结束。`);
@@ -257,6 +263,7 @@ export function createSessionQueue({ find, list, persist, submit, steer, running
 			// 插话会并进正在进行的另一种运行：计划消息可能被直接执行，批准消息拿不到计划全文。
 			if (current.plan) throw new Error("计划模式的消息会单独运行，无法作为插话发送。");
 			if (current.approve) throw new Error("批准计划的消息会单独运行，无法作为插话发送。");
+			if (current.agent) throw new Error("点名子代理的消息会单独运行，无法作为插话发送。");
 			const run = running(id);
 			if (!run) throw new Error("当前没有运行中的任务，无法插话。");
 			steering.set(itemId, { session: id, runId: run.runId });
@@ -326,13 +333,14 @@ export function createSessionQueue({ find, list, persist, submit, steer, running
 		view(id) {
 			const record = find(id);
 			return {
-				items: storedQueue(record).map(({ id: key, input, attachments, skill, plan, approve }) => ({
+				items: storedQueue(record).map(({ id: key, input, attachments, skill, plan, approve, agent }) => ({
 					id: key,
 					input,
 					attachments: attachments ?? [],
 					...(skill && { skill }),
 					...(plan && { plan: true }),
 					...(approve && { approve: true }),
+					...(agent && { agent }),
 					steering: steering.has(key),
 				})),
 				paused: Boolean(record?.queuePaused),

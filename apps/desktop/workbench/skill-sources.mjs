@@ -2,6 +2,8 @@ import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readdir, readFile } from "node:fs/promises";
 import { basename, join, win32 } from "node:path";
+import { parseAgent } from "./agents.mjs";
+import { readBoundedText } from "./local-extensions.mjs";
 import { readSkillSource } from "./skills.mjs";
 
 const folderLimit = 200;
@@ -32,8 +34,18 @@ async function folders(directory) {
 		.slice(0, folderLimit);
 }
 
+async function agentFiles(directory) {
+	const items = await readdir(directory, { withFileTypes: true }).catch(() => []);
+	return items
+		.filter((item) => item.isFile() && item.name.endsWith(".md") && !item.name.startsWith("."))
+		.map(({ name }) => join(directory, name))
+		.sort()
+		.slice(0, folderLimit);
+}
+
 /**
- * 读取一个 Claude Code 主目录下的技能：用户技能 ~/.claude/skills，以及已装插件安装目录下的 skills。
+ * 读取一个 Claude Code 主目录下的技能与子代理：用户级 ~/.claude/skills、~/.claude/agents，以及已装插件安装目录下的 skills、agents。
+ * 技能行带 directory，子代理行带 file。
  * @param {string} home 主目录（本机路径或 WSL 共享路径）
  * @param {string} source 来源展示名
  * @param {(path: string) => string} [mapPath] 把插件记录里的路径换成本机可读的路径
@@ -41,6 +53,7 @@ async function folders(directory) {
  */
 async function scanHome(home, source, mapPath = (path) => path) {
 	const rows = (await folders(join(home, ".claude", "skills"))).map((directory) => ({ source, directory }));
+	rows.push(...(await agentFiles(join(home, ".claude", "agents"))).map((file) => ({ source, file })));
 	let installed;
 	try {
 		installed = JSON.parse(await readFile(join(home, ".claude", "plugins", "installed_plugins.json"), "utf8"));
@@ -54,6 +67,8 @@ async function scanHome(home, source, mapPath = (path) => path) {
 			const plugin = key.split("@")[0];
 			for (const directory of await folders(join(mapPath(record.installPath), "skills")))
 				rows.push({ source, plugin, directory });
+			for (const file of await agentFiles(join(mapPath(record.installPath), "agents")))
+				rows.push({ source, plugin, file });
 		}
 	}
 	return rows;
@@ -70,7 +85,7 @@ function decodeList(bytes) {
 }
 
 /**
- * 列出本机 Claude Code 的技能文件夹。Windows 上另外读取各 WSL 发行版主目录；某个发行版失败或超时只跳过它。
+ * 列出本机 Claude Code 的技能文件夹与子代理文件。Windows 上另外读取各 WSL 发行版主目录；某个发行版失败或超时只跳过它。
  * @param {object} options 依赖
  * @param {string} options.home 用户主目录
  * @param {string} [options.platform] 平台
@@ -111,11 +126,11 @@ export async function claudeSkillSources({
 
 /**
  * 来源行的稳定编号：导入时 Main 重新扫描并按编号匹配，渲染层不能传入任意路径。
- * @param {string} directory 来源文件夹
+ * @param {string} path 来源技能文件夹或子代理文件
  * @returns {string} 编号
  */
-export function sourceKey(directory) {
-	return createHash("sha256").update(directory).digest("hex").slice(0, 32);
+export function sourceKey(path) {
+	return createHash("sha256").update(path).digest("hex").slice(0, 32);
 }
 
 /**
@@ -136,6 +151,7 @@ export function sourceLabel({ source, plugin }) {
 export async function syncPreview(rows, { origins, personal }) {
 	const items = [];
 	for (const row of rows) {
+		if (row.file) continue;
 		if (row.error) {
 			items.push({ source: row.source, status: "unavailable", error: row.error });
 			continue;
@@ -147,6 +163,29 @@ export async function syncPreview(rows, { origins, personal }) {
 			items.push({ ...base, name, description, status });
 		} catch (error) {
 			items.push({ ...base, name: basename(row.directory), description: "", status: "invalid", error: error.message });
+		}
+	}
+	return items;
+}
+
+/**
+ * 子代理的同步预览：读每个 agent 文件，标出新角色、已同步、与个人角色同名或无法导入。来源不可用的行已在技能预览里列出，这里跳过。
+ * @param {object[]} rows claudeSkillSources 的结果
+ * @param {{ origins: Map<string, string>, personal: Set<string> }} state 角色目录的同步状态
+ * @returns {Promise<object[]>} 预览行，带 kind: "agent"
+ */
+export async function agentPreview(rows, { origins, personal }) {
+	const items = [];
+	for (const row of rows) {
+		if (!row.file) continue;
+		const base = { kind: "agent", key: sourceKey(row.file), source: sourceLabel(row) };
+		try {
+			const text = await readBoundedText(row.file, 256 * 1024, "子代理文件须为不超过 256 KiB 的普通 UTF-8 文本。");
+			const { name, description } = parseAgent(text);
+			const status = origins.has(row.file) ? "synced" : personal.has(name) ? "conflict" : "new";
+			items.push({ ...base, name, description, status });
+		} catch (error) {
+			items.push({ ...base, name: basename(row.file, ".md"), description: "", status: "invalid", error: error.message });
 		}
 	}
 	return items;
