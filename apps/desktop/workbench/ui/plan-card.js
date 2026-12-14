@@ -7,6 +7,8 @@ window.flowerPlans = (() => {
 	 * 卡片只发起批准或修改，结果以重新读取的历史为准。
 	 * @param {object} actions 卡片操作
 	 * @param {(requestId: string, toolCallId: string) => Promise<boolean>} actions.approve 批准并执行，成功返回 true
+	 * @param {(requestId: string, toolCallId: string) => Promise<boolean>} actions.approveGoal 批准并以计划为目标持续执行，成功返回 true
+	 * @param {() => string} actions.goalBlocked 不能转为目标的原因，可以时为空
 	 * @param {(text: string) => Promise<boolean>} actions.revise 以计划消息发出修改意见，成功返回 true
 	 * @param {(text: string) => void} actions.copy 复制计划原文
 	 * @param {() => {label: string, read: boolean}} actions.mode 会话当前权限档
@@ -43,10 +45,20 @@ window.flowerPlans = (() => {
 				},
 				"primary",
 			);
+			// 把计划当目标，一轮接一轮做到完成；会话已有目标时停用并写明原因。
+			const approveGoal = button(
+				"批准并持续执行",
+				async () => {
+					if (!(await submit(() => actions.approveGoal(requestId, current.toolCallId)))) return;
+					approved = true;
+					sync();
+				},
+				"secondary",
+			);
 			const reviseOpen = button("提修改意见", () => openRevise(), "secondary");
 			const copy = button("复制", () => actions.copy(`# ${current.title}\n\n${current.body}`), "secondary");
 			const buttons = element("div", "plan-card-actions");
-			buttons.append(approve, reviseOpen, copy);
+			buttons.append(approve, approveGoal, reviseOpen, copy);
 			const form = element("form", "plan-card-revise");
 			form.hidden = true;
 			const field = element("textarea");
@@ -132,9 +144,13 @@ window.flowerPlans = (() => {
 				mode.hidden = !pending;
 				warning.hidden = !pending || !read;
 				approve.hidden = !pending;
+				approveGoal.hidden = !pending;
 				reviseOpen.hidden = !pending || !form.hidden;
 				if (!pending) form.hidden = true;
 				for (const control of [approve, reviseOpen, send, change]) control.disabled = waiting;
+				const blocked = actions.goalBlocked();
+				approveGoal.disabled = waiting || Boolean(blocked);
+				approveGoal.title = blocked || "批准后把计划当目标，一轮接一轮做到完成";
 				// 状态变化时按新状态决定展开：待批准展开，已批准或被取代收起。
 				if (shown !== state) {
 					shown = state;

@@ -55,6 +55,9 @@ window.agentUI = (() => {
 		command_job: ["", "", "操作", "次命令"],
 		ask_user_question: ["提出问题", "已询问", "询问", "组问题"],
 		submit_plan: ["正在提交计划", "已提交计划", "提交", "份计划"],
+		// 目标模式的清单与结束标记，目标写明进度或标记，如「3/7 已完成」「标记已完成」。
+		update_todos: ["正在更新清单", "已更新清单", "更新", "次清单"],
+		update_goal: ["正在更新目标", "已更新目标", "更新", "次目标"],
 		// 子代理步骤的目标已写明动作，如「派出 2 个子代理」「等待子代理」。
 		subagent: ["", "", "调用", "次子代理"],
 	};
@@ -1433,6 +1436,11 @@ window.agentUI = (() => {
 		const prompt = element("div", "user-message");
 		// 计划模式下发出的消息标「计划」，与普通消息区分。
 		const planTag = element("span", "user-message-mode", "计划");
+		// 目标自动续出的一轮不显示成用户气泡，只留一行分隔写明轮次。
+		const goalDivider = element("p", "compaction-divider goal-divider");
+		goalDivider.setAttribute("role", "separator");
+		goalDivider.append(element("span", "compaction-label"));
+		goalDivider.hidden = true;
 		const input = element("p", "user-message-text");
 		const file = element("div", "message-file file-chips");
 		const showFiles = window.flowerAttachments.view(file, undefined, id, actions.previewAttachment);
@@ -1581,7 +1589,7 @@ window.agentUI = (() => {
 			divider.hidden = true;
 			return divider;
 		});
-		node.append(compactedBefore, prompt, reply, compactedAfter);
+		node.append(compactedBefore, goalDivider, prompt, reply, compactedAfter);
 		/**
 		 * 刷新标题行的用量与明细浮层；用量不变时不重建节点。
 		 * @param {object|undefined} used 本轮累计用量，或升级前回答的归档 tokens
@@ -1648,7 +1656,13 @@ window.agentUI = (() => {
 				const how = { auto: "自动", manual: "手动" }[record.compactedBy] ?? "";
 				for (const divider of [compactedBefore, compactedAfter])
 					divider.firstChild.textContent = `以上对话已${how}压缩为摘要`;
-				prompt.hidden = !record.input;
+				const continued = Boolean(record.goal?.continued);
+				goalDivider.hidden = !continued;
+				if (continued) {
+					const label = `继续目标 · 第 ${record.goal.round}/${record.goal.limit} 轮`;
+					if (goalDivider.firstChild.textContent !== label) goalDivider.firstChild.textContent = label;
+				}
+				prompt.hidden = !record.input || continued;
 				planTag.hidden = !record.plan;
 				if (input.textContent !== (record.input ?? "")) input.textContent = record.input ?? "";
 				showFiles(record.attachments ?? (record.file ? [{ id: `file:${record.file}`, name: record.file }] : []));

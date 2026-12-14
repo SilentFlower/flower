@@ -288,6 +288,20 @@ const updateQueue = agentUI.queueBar(by("queue"), {
 	},
 	menu: openQueueMenu,
 });
+/** 会话有进行中或已暂停的目标。@param {object} [view] 界面状态 @returns {boolean} 是否 */
+function liveGoal(view) {
+	return ["active", "paused"].includes(view?.goal?.goal?.status);
+}
+/** 目标锁住计划与目标开关时的说明。@param {object} [view] 界面状态 @returns {string} 说明，没锁住时为空 */
+function goalLock(view) {
+	return liveGoal(view) ? "目标进行中：先在目标条上结束当前目标" : "";
+}
+const updateGoal = window.flowerGoals.bar(by("goal-bar"), {
+	control: (operation, value) => ui.controlGoal(session, operation, value),
+	draft: (limit) => ui.setGoalMode(session, true, limit),
+	confirm: confirmAction,
+	markdown: (target) => window.flowerMarkdown.view(target, (url) => action(() => ui.openReplyLink(url))()),
+});
 by("sidebar-cancel").onclick = () => sidebarDialog.close();
 sidebarDialog.addEventListener("close", () => {
 	const trigger = sidebarEdit?.trigger;
@@ -525,6 +539,12 @@ const thread = agentUI.thread(
 				showAccepted(selected, await ui.approvePlan(selected, requestId, toolCallId));
 				return true;
 			},
+			approveGoal: async (requestId, toolCallId) => {
+				const selected = session;
+				showAccepted(selected, await ui.approvePlan(selected, requestId, toolCallId, { goal: true }));
+				return true;
+			},
+			goalBlocked: () => (liveGoal(state) ? "会话已有目标，请先结束当前目标" : ""),
 			revise: async (text) => {
 				const selected = session;
 				showAccepted(selected, await ui.submit(selected, text, false, undefined, { plan: true }));
@@ -824,7 +844,13 @@ const slashCommands = [
 		name: "plan",
 		label: "计划模式",
 		run: () => pressShortcut(by("plan-mode")),
-		blocked: () => (by("plan-mode").disabled ? "选择工作区后可用" : ""),
+		blocked: () => (by("plan-mode").disabled ? goalLock(state) || "选择工作区后可用" : ""),
+	},
+	{
+		name: "goal",
+		label: "目标模式",
+		run: () => pressShortcut(by("goal-mode")),
+		blocked: () => (by("goal-mode").disabled ? goalLock(state) || "选择工作区后可用" : ""),
 	},
 	{ name: "side", label: "侧边追问", run: () => void sideChat.open(), blocked: afterFirstMessage },
 	{ name: "rename", label: "用 AI 重命名", run: () => renameWithAI(session), blocked: afterFirstMessage },
@@ -1695,9 +1721,17 @@ function update(next) {
 	);
 	for (const id of ["workspace", "composer-add", "new-session", "model-picker-open", "write-mode-open"])
 		by(id).disabled = !next.ready;
-	// 计划开关按会话保存，没有选中会话或草稿时停用。
-	by("plan-mode").disabled = !next.ready || !next.selected;
-	by("plan-mode").setAttribute("aria-pressed", String(Boolean(next.planMode)));
+	// 计划与目标开关按会话保存，没有选中会话或草稿时停用；目标进行中或已暂停时两个开关都停用。
+	const lock = goalLock(next);
+	for (const [id, pressed, title] of [
+		["plan-mode", next.planMode, "计划模式：先只读调研并给出计划，批准后再动手"],
+		["goal-mode", next.goal?.draft, "目标模式：给一个目标，Agent 一轮接一轮做到完成"],
+	]) {
+		by(id).disabled = !next.ready || !next.selected || Boolean(lock);
+		by(id).setAttribute("aria-pressed", String(Boolean(pressed)));
+		by(id).title = lock || title;
+	}
+	updateGoal(next.goal);
 	syncWriteControls(next);
 	showQuestion(next.question);
 	const modelName = next.modelSettings?.modelId;
@@ -1785,7 +1819,9 @@ function update(next) {
 	) {
 		void refreshContextUsage(true);
 	}
-	if (accepted || old !== session || runtimeExited || (!wasReady && next.ready)) {
+	// 目标自动续出的一轮由 Main 提交，界面没有原话；轮数变化时重读历史，续轮分隔随即出现。
+	const goalRound = old === session && (next.goal?.goal?.rounds ?? 0) > (previous?.goal?.goal?.rounds ?? 0);
+	if (accepted || old !== session || runtimeExited || (!wasReady && next.ready) || goalRound) {
 		pruneTimelines();
 		void reloadHistory(session);
 	}
@@ -3615,6 +3651,10 @@ by("context-compact").addEventListener("click", compactCurrentContext);
 by("plan-mode").addEventListener(
 	"click",
 	action(() => ui.setPlanMode(session, !state?.planMode)),
+);
+by("goal-mode").addEventListener(
+	"click",
+	action(() => ui.setGoalMode(session, !state?.goal?.draft)),
 );
 by("prompt").addEventListener("input", syncSend);
 

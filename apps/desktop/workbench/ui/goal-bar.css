@@ -1,0 +1,275 @@
+/* 目标条：贴在排队栏与输入框上方，与输入框等宽；状态、进度与操作一行，原因、依据与清单在下方。 */
+.goal-bar:not([hidden]) {
+	display: grid;
+	gap: 4px;
+	min-width: 0;
+	margin-bottom: 6px;
+	padding: 6px 8px;
+	border: 1px solid var(--line);
+	border-radius: var(--radius-l);
+	background: var(--surface);
+	font-size: 13px;
+}
+
+.goal-bar[data-status="active"] {
+	border-color: var(--accent);
+}
+
+.goal-head {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 4px 8px;
+	min-width: 0;
+	min-height: 28px;
+}
+
+.goal-label {
+	display: flex;
+	flex: none;
+	align-items: center;
+	gap: 5px;
+	color: var(--ink);
+	font-weight: 600;
+}
+
+.goal-label .icon {
+	width: 14px;
+	height: 14px;
+	color: var(--accent);
+}
+
+.goal-state {
+	flex: none;
+	padding: 1px 8px;
+	border-radius: 999px;
+	background: var(--wash);
+	color: var(--muted);
+	font-size: var(--text-xs);
+}
+
+.goal-state[hidden] {
+	display: none;
+}
+
+.goal-bar[data-status="active"] .goal-state {
+	background: var(--accent-tint);
+	color: var(--accent);
+}
+
+.goal-bar[data-status="complete"] .goal-state {
+	background: var(--good-tint);
+	color: var(--good);
+}
+
+.goal-bar:is([data-status="paused"], [data-status="limited"]) .goal-state {
+	background: var(--warn-tint);
+	color: var(--warn);
+}
+
+.goal-bar[data-status="blocked"] .goal-state {
+	background: var(--danger-tint);
+	color: var(--danger);
+}
+
+.goal-meta {
+	flex: 1 1 160px;
+	min-width: 0;
+	overflow: hidden;
+	color: var(--muted);
+	font-size: 12px;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+}
+
+.goal-actions {
+	display: flex;
+	flex: none;
+	gap: 2px;
+	margin-inline-start: auto;
+}
+
+.goal-actions .button {
+	min-height: 26px;
+	padding-block: 2px;
+	font-size: 12px;
+}
+
+.goal-actions .button[hidden] {
+	display: none;
+}
+
+.goal-actions .goal-resume {
+	color: var(--accent);
+}
+
+.goal-objective-row {
+	display: flex;
+	align-items: flex-start;
+	gap: 6px;
+	min-width: 0;
+}
+
+.goal-objective-row[hidden] {
+	display: none;
+}
+
+.goal-objective {
+	flex: 1;
+	min-width: 0;
+	margin: 0;
+	overflow: hidden;
+	color: var(--ink);
+	overflow-wrap: anywhere;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+}
+
+.goal-objective[data-expanded="true"] {
+	max-height: 240px;
+	overflow: auto;
+	white-space: pre-wrap;
+}
+
+.goal-objective-row .goal-expand {
+	flex: none;
+	min-height: 22px;
+	padding: 0 6px;
+	color: var(--accent);
+	font-size: 12px;
+}
+
+.goal-objective-row .goal-expand[hidden] {
+	display: none;
+}
+
+.goal-reason {
+	margin: 0;
+	color: var(--warn);
+	font-size: 12px;
+}
+
+.goal-reason[hidden] {
+	display: none;
+}
+
+.goal-summary,
+.goal-todos {
+	min-width: 0;
+	font-size: 12px;
+}
+
+.goal-summary[hidden],
+.goal-todos[hidden] {
+	display: none;
+}
+
+.goal-summary > summary,
+.goal-todos > summary {
+	width: fit-content;
+	color: var(--muted);
+	cursor: pointer;
+}
+
+.goal-summary > summary:focus-visible,
+.goal-todos > summary:focus-visible {
+	outline: 2px solid var(--focus);
+	outline-offset: 2px;
+}
+
+.goal-summary-body {
+	max-height: 200px;
+	margin-top: 4px;
+	overflow: auto;
+	font-size: var(--text-s);
+}
+
+.goal-todo-list {
+	display: grid;
+	gap: 2px;
+	max-height: 168px;
+	margin: 4px 0 0;
+	padding: 0;
+	overflow: auto;
+	list-style: none;
+}
+
+.goal-todo {
+	display: flex;
+	gap: 6px;
+	min-width: 0;
+	overflow-wrap: anywhere;
+}
+
+.goal-todo-mark {
+	flex: none;
+	width: 1em;
+	color: var(--muted);
+	text-align: center;
+}
+
+.goal-todo[data-status="active"] .goal-todo-mark {
+	color: var(--accent);
+}
+
+.goal-todo[data-status="done"] {
+	color: var(--muted);
+}
+
+.goal-todo[data-status="done"] .goal-todo-mark {
+	color: var(--good);
+}
+
+.goal-limit:not([hidden]) {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 6px 10px;
+	padding-block: 4px 2px;
+	font-size: 12px;
+}
+
+.goal-limit-field {
+	display: flex;
+	align-items: center;
+	gap: 4px;
+	color: var(--muted);
+}
+
+.goal-limit-field input {
+	width: 72px;
+	min-height: 26px;
+	padding: 2px 6px;
+	border: 1px solid var(--line);
+	border-radius: var(--radius-s);
+	background: var(--canvas);
+	color: var(--ink);
+	font: inherit;
+}
+
+.goal-limit-hint {
+	flex: 1 1 140px;
+	color: var(--muted);
+}
+
+.goal-limit .button {
+	min-height: 26px;
+	padding-block: 2px;
+	font-size: 12px;
+}
+
+.goal-note:empty {
+	display: none;
+}
+
+.goal-note {
+	margin: 0;
+	font-size: 12px;
+}
+
+/* 自动续出的一轮：只留一行分隔，标签不加底色，比压缩分隔更轻。 */
+.goal-divider .compaction-label {
+	border-color: transparent;
+	background: none;
+	color: var(--muted);
+}

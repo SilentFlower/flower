@@ -19,6 +19,7 @@
 	<link rel="stylesheet" href="./ui/native-panels.css">
 	<link rel="stylesheet" href="./ui/turn-changes.css">
 	<link rel="stylesheet" href="./ui/plan-card.css">
+	<link rel="stylesheet" href="./ui/goal-bar.css">
 	<link rel="stylesheet" href="./ui/subagents.css">
 	<link rel="stylesheet" href="./ui/conversation-actions.css">
 	<link rel="stylesheet" href="./ui/ask-user.css">
@@ -60,6 +61,7 @@
 	<script src="./ui/ask-user.js" defer></script>
 	<script src="./ui/turn-changes.js" defer></script>
 	<script src="./ui/plan-card.js" defer></script>
+	<script src="./ui/goal-bar.js" defer></script>
 	<script src="./ui/subagents.js" defer></script>
 	<script src="./ui/conversation-actions.js" defer></script>
 	<script src="./ui/shortcuts.js" defer></script>
@@ -126,6 +128,7 @@
 		<symbol id="icon-locate" viewBox="0 0 24 24"><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3"/></symbol>
 		<symbol id="icon-session-list" viewBox="0 0 24 24"><path d="M9 6h11M9 12h11M9 18h11M4 6h1m-1 6h1m-1 6h1"/></symbol>
 		<symbol id="icon-checklist" viewBox="0 0 24 24"><path d="m4 7 2 2 3-4m-5 9 2 2 3-4m3-5h8m-8 7h8m-8 5h8"/></symbol>
+		<symbol id="icon-target" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="4"/><path d="M12 12h.01"/></symbol>
 		<symbol id="icon-table" viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="14" rx="2"/><path d="M4 10h16m-16 5h16m-10-10v14"/></symbol>
 		<symbol id="icon-tool" viewBox="0 0 24 24"><rect x="3" y="7" width="18" height="13" rx="2"/><path d="M8 7V5a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2M3 12h18m-11 0v2h4v-2"/></symbol>
 		<symbol id="icon-report" viewBox="0 0 24 24"><path d="M6 3h8l4 4v14H6zM14 3v5h4M9 12h6m-6 4h6"/></symbol>
@@ -321,6 +324,7 @@
 						</form>
 					</section>
 					<p class="sr-only" id="ask-user-live" role="status"></p>
+					<section id="goal-bar" class="goal-bar" aria-label="目标" hidden></section>
 					<section id="queue" class="composer-queue" aria-label="排队消息" hidden></section>
 					<div id="composer" class="composer">
 						<div id="mention-list" class="mention-list" role="listbox" aria-label="工作区文件" hidden></div>
@@ -334,6 +338,7 @@
 								<button class="button workspace-chip" id="workspace" type="button" aria-haspopup="menu" aria-controls="workspace-menu" disabled hidden><svg class="icon" aria-hidden="true"><use href="#icon-folder"/></svg><span id="workspace-label">选择工作区</span><svg class="icon workspace-chip-chevron" aria-hidden="true"><use href="#icon-chevron"/></svg></button>
 								<button class="button write-mode-choice" id="write-mode-open" type="button" popovertarget="write-mode-picker" aria-haspopup="dialog" aria-label="权限：自动编辑" disabled><svg class="icon" aria-hidden="true"><use href="#icon-pencil"/></svg><span id="write-mode-name">自动编辑</span><svg class="icon" aria-hidden="true"><use href="#icon-chevron"/></svg></button>
 								<button class="button plan-mode-toggle" id="plan-mode" type="button" aria-pressed="false" title="计划模式：先只读调研并给出计划，批准后再动手" disabled><svg class="icon" aria-hidden="true"><use href="#icon-checklist"/></svg><span>计划</span></button>
+								<button class="button plan-mode-toggle" id="goal-mode" type="button" aria-pressed="false" title="目标模式：给一个目标，Agent 一轮接一轮做到完成" disabled><svg class="icon" aria-hidden="true"><use href="#icon-target"/></svg><span>目标</span></button>
 							</div>
 							<div class="composer-end">
 								<div class="context-meter" id="context-meter" hidden>

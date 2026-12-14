@@ -60,6 +60,11 @@ cmd.exe /c "python D:\…\flower-ui-private-desktop.py D:\…\run.log cmd /c D:\
   - Chat 格式的工具结果不能带图片，截图随后作为带 `image_url` 的用户消息送到模型：回环模型要把它当作工具结果，否则会反复截图直到触发压缩。
   - 后台会话：提交只能发给当前会话，先 `faults.push({ hangMs })` 让模型晚回，提交后立即 `chooseWorkspace()` 新建会话，原会话的操作就发生在后台。
   - 8 项：打开网站按网站审批，第一次操作时右栏切到浏览器并显示提示条；自动编辑下输入与点击不询问、密码框输入在步骤中隐藏、Cookie 写入持久分区；询问档按网站询问网页操作（主按钮「本会话内允许操作这个网站 / 始终允许操作这个网站」）、规则页「网页操作 · 网站」、新窗口链接在同一网页打开；只读档只能看；截图为 JPEG；后台会话照常完成、各会话各有网页、最多 4 个；重启后仍登录、「清除浏览数据」后需重新登录；浏览器经手动代理（`page.flower.test`）。
+- 目标模式（`verify-goal-mode-windows.mjs <EXE> <证据> <Playwright>`）：
+  - 回环模型按系统提示里的目标原文决定每轮做什么；`hold` 让下一次模型调用等放行，用来在一轮进行中点「暂停」、点「取消任务」或关闭应用。
+  - 系统通知：私有桌面里窗口总在前台，Main 不发通知；在主进程把 `BrowserWindow.prototype.isFocused` 换成可切换的替身（`goalQA.background`），`Notification.prototype.show` 只记正文，核对整个目标只有一次「目标已完成」（模拟后台）。
+  - 续轮的原话「继续目标」仍在节点里、只是不显示成气泡：断言用 `checkVisibility()` 过滤，不要按 `.user-message-text` 计数。
+  - 7 项：开关与「/goal」、与计划互斥、待发上限调整；三轮做到完成，分隔行、依据与清单、只提醒一次；请求批准档等审批、上限 2 收尾、「再做 2 轮」、等回复时两个开关停用、回复后恢复；暂停与停止；一轮进行中关闭应用后重启为已暂停、清单保留；计划卡「批准并持续执行」；深色 660 宽目标条与会话区不溢出。
 - 首页选工作区的两个入口都会因装了 WSL 先弹菜单，脚本统一用 `testing/workspace-chip.mjs`：
   - 点 `#workspace` 用 `chooseFolder(page)`：弹出菜单就点「选择其他文件夹…」（有没有工作区都一样）。
   - 点发送用 `clickSend(page)`：只在菜单里只有「选择其他文件夹…」与 WSL 项（没有工作区）时接着点「选择其他文件夹…」；列出已有工作区的菜单留给脚本自己断言（如 `verify-sidebar-home-windows.mjs` 的「选好工作区后接着发送这条消息」）。
@@ -110,6 +115,7 @@ cmd.exe /c "python D:\…\flower-ui-private-desktop.py D:\…\run.log cmd /c D:\
 | 想在同一工作区建第二个草稿，`chooseWorkspace()` 却返回当前草稿标识 | Main 的 `choose-workspace` 在当前草稿已是同一工作区时直接返回它（`main.mjs` `drafts.get(workbench.selected)?.workspace.id === workspace.id`） | 先让对话框返回另一个目录选一次，再选回原目录，得到同一 `workspaceId` 的新草稿（`verify-slash-instant-windows.mjs` 的 `chooseFolder`） |
 | 批处理循环里某脚本 `-exit=1`，日志为 `EEXIST: file already exists, mkdir '<证据目录>'` | 前缀与早先的运行重复，脚本拒绝覆盖已有证据目录，没有执行任何步骤 | 运行前 `ls -d <前缀>*` 确认前缀未用过，换新前缀重跑；已有证据不会被覆盖，但运行器日志 `<前缀>.log` 会被替换 |
 | 管理页开关点击后断言 `aria-checked` 时有时失败 | 即改即存的开关先在本地翻转，保存后整行或详情重绘，失败时再翻回 | 等可观察的结果：主操作停用或恢复、状态标签变化或「已保存，…」提示，不要只读开关自身的 `aria-checked` |
+| `verify-windows.mjs:458` 等「directoryPicks === 1」超时；`verify-management-pages-windows.mjs` 等 `#extension-scope-note` 隐藏超时 | 装了 WSL 时没有工作区就点发送或选工作区，先弹工作区菜单而不是目录对话框，这两个脚本仍按直接弹对话框写（WSL 提速任务遗留）；2026-12-14 在改动前的 `web-candidate-4`、`browser-candidate-4` 上同样失败 | 判为既有漂移，在验收记录中注明基线结果；修脚本时改用 `testing/workspace-chip.mjs` 的 `clickSend`/`chooseFolder` |
 | 脚本在早期断言失败，后续步骤全部未执行 | 产品文案或默认值变化后脚本断言过期；也可能是改动前就存在的漂移 | 逐处修正后重跑直到退出码为 0；判断是否为既有漂移时，用 `git show HEAD:<脚本>` 的旧版本对改动前的候选包跑一次基线，同样失败即为既有漂移 |
 
 ### 5. Good / Base / Bad Cases

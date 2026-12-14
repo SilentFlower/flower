@@ -18,7 +18,10 @@ contextBridge.exposeInMainWorld("flower", {
 	addModels: (serviceId, ids, revision) => invoke("add-models", serviceId, ids, revision),
 	setWriteMode: (session, mode) => invoke("set-write-mode", session, mode),
 	setPlanMode: (session, on) => invoke("set-plan-mode", session, on),
-	approvePlan: (session, requestId, toolCallId) => invoke("approve-plan", session, requestId, toolCallId),
+	approvePlan: (session, requestId, toolCallId, options) =>
+		invoke("approve-plan", session, requestId, toolCallId, options),
+	setGoalMode: (session, on, limit) => invoke("set-goal-mode", session, on, limit),
+	controlGoal: (session, action, value) => invoke("control-goal", session, action, value),
 	saveInstructions: (text) => invoke("save-instructions", text),
 	saveCompaction: (auto, threshold) => invoke("save-compaction", auto, threshold),
 	saveProxy: (mode, url) => invoke("save-proxy", mode, url),

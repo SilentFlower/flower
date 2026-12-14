@@ -23,6 +23,7 @@ export function createRequestHistory(directory) {
 					...(message.skill?.id && { skill: message.skill.id }),
 					...(message.plan === true && { plan: true }),
 					...(message.approve && { approve: message.approve }),
+					...(message.goal && { goal: message.goal }),
 				}
 			: record;
 	}

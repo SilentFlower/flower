@@ -8,6 +8,7 @@ import { createQuestionTool } from "./ask-user.mjs";
 import { readStoredEvidence, resolveStoredSource } from "./attachment-assets.mjs";
 import { browserActions, browserKeys, browserOperations } from "./browser-agent.mjs";
 import { fileTools, toolPath } from "./file-tools.mjs";
+import { createGoalTools, goalApprovedNote, goalPrompt } from "./goal-tools.mjs";
 import { createLocalExtensions } from "./local-extensions.mjs";
 import { isFailureText } from "./model-failure.mjs";
 import {
@@ -52,6 +53,8 @@ const sessions = new Map();
 const readOnlySessions = new Set();
 // 顶层会话最近提交的消息是否为计划消息，供下一次授权决定工具与提示（见 authorize）。
 const nextPlans = new Map();
+// 顶层会话最近提交的消息带的目标（原文与是否来自计划卡），同理供下一次授权给出目标说明与工具。
+const nextGoals = new Map();
 // 可派发子代理的会话：普通会话为 full，自动化计划为 inline（不含后台，结果须在本次执行内收回）。
 const subagentScopes = new Map();
 const basePrompt = [
@@ -163,9 +166,10 @@ const browserPrompt =
  * @param {string} [shell] 可运行命令时的命令环境名称
  * @param {string[]} [folders] 附加目录段
  * @param {boolean} [plan] 是否为计划消息，追加计划说明，位于口径偏好之前，冲突时以它为准
+ * @param {string} [objective] 目标模式的目标原文，追加目标说明，位置同计划说明
  * @returns {string} 系统提示
  */
-function composePrompt(readOnly, notes, role, shell, folders = [], plan = false) {
+function composePrompt(readOnly, notes, role, shell, folders = [], plan = false, objective = undefined) {
 	const sections = [basePrompt, webPrompt];
 	if (shell) sections.push(`命令环境：${shell}。`);
 	if (folders.length) sections.push(folders.join("\n"));
@@ -174,6 +178,7 @@ function composePrompt(readOnly, notes, role, shell, folders = [], plan = false)
 	else
 		sections.push(browserPrompt, "仅在确实需要用户作决定时使用 ask_user_question。提交问题后等待选项结果，用户可跳过。");
 	if (plan) sections.push(planPrompt);
+	if (objective) sections.push(goalPrompt(objective));
 	if (personalInstructions || notes) {
 		sections.push("以下是用户设定的口径偏好，作为回答与分析时的默认约定；与上文的安全、数据与工具规则冲突时以上文为准。");
 		if (personalInstructions) sections.push(`【个人全局指令】\n${personalInstructions}`);
@@ -638,6 +643,36 @@ function streamModel(model, context, options, session, owner) {
  * @param {object} scope 运行时授权范围
  * @returns {Promise<boolean>} 是否按计划消息只读
  */
+/**
+ * 校验 Main 随提交帧给出的目标标记：目标原文、是否来自计划卡，进行中的目标另有轮次、上限与是否为续轮。
+ * @param {unknown} value 提交帧的 goal
+ * @returns {{objective: string, planned?: true, round?: number, limit?: number, continued?: true} | undefined} 标记，没有目标时为空
+ */
+function submittedGoal(value) {
+	if (typeof value?.objective !== "string" || !value.objective.trim()) return undefined;
+	const counted = Number.isInteger(value.round) && value.round > 0 && Number.isInteger(value.limit);
+	return {
+		objective: value.objective,
+		...(value.planned === true && { planned: true }),
+		...(counted && { round: value.round, limit: value.limit }),
+		...(counted && value.continued === true && { continued: true }),
+	};
+}
+
+/**
+ * 把目标工具的调用交给 Main，附上当前运行的请求，Main 据此核对归属。
+ * @param {string} session 主会话
+ * @param {"todos" | "finish"} op 操作
+ * @param {object} fields 已校验的参数
+ * @param {AbortSignal} [signal] 取消信号
+ * @returns {Promise<unknown>} Main 的处理结果
+ */
+function goalCall(session, op, fields, signal) {
+	const run = running.get(session);
+	if (!run) return Promise.reject(new Error("当前运行已结束。"));
+	return hostCall("goal", { session, requestId: run.requestId, runId: run.runId, op, ...fields }, signal);
+}
+
 async function planRun(scope) {
 	if (!scope.parent) {
 		const run = running.get(scope.sessionId);
@@ -845,6 +880,8 @@ function init(frame) {
 			// 授权在请求开始前取得。Main 只在会话空闲时把消息交给运行时，正要开始的就是最近提交的那条，
 			// 所以按提交时记下的方式给出计划消息的工具与提示；普通请求的授权与没有计划模式时完全相同。
 			const planGrant = !scope.parent && !side && nextPlans.get(owner) === true;
+			// 目标同理：只有主会话的目标轮有目标说明与两个工具，其余请求的授权与没有目标时完全相同。
+			const goalGrant = !scope.parent && !side ? nextGoals.get(owner) : undefined;
 			// 侧边追问不发起审批；只读角色与计划消息（含它派出的子代理）只能为工作区外的读取请求批准，修改类请求一律按只读处理。
 			const approve = side
 				? async () => "read"
@@ -953,6 +990,7 @@ function init(frame) {
 							? []
 							: createQuestionTool((questions, signal) => askQuestion(scope.sessionId, questions, signal)),
 						planGrant ? createPlanTool(planned) : [],
+						goalGrant ? createGoalTools((op, fields, signal) => goalCall(scope.sessionId, op, fields, signal)) : [],
 						webTools(scope.sessionId, workspace.id, scope.parent, {
 							read: !side,
 							search: Boolean(web?.provider) && !web?.native,
@@ -978,6 +1016,7 @@ function init(frame) {
 					readOnly || planGrant ? undefined : shellName(workspace.root),
 					folderNotes(workspace, readOnly || planGrant),
 					planGrant,
+					goalGrant?.objective,
 				),
 				// 子会话的声明会被运行时忽略，这里也只给登记了开放范围的父会话。
 				...(scopeName && { subagents: subagentPolicy(scopeName, planGrant) }),
@@ -1137,10 +1176,8 @@ async function historyRows(session, snapshot) {
 		const thoughts = thoughtsOf(record);
 		const archivedUsage = usageOf(record);
 		const artifacts = turnArtifacts(record);
-		const { input, file, attachments, requestId, runId, status, text, skill, plan, approve } = requestHistory.display(
-			session,
-			record,
-		);
+		const { input, file, attachments, requestId, runId, status, text, skill, plan, approve, goal } =
+			requestHistory.display(session, record);
 		const plans = plansOf.get(requestId);
 		const subagentResults = children.size ? deliveredSubagents(snapshot, record, children) : [];
 		rememberAttachments(session, record.attachments);
@@ -1151,6 +1188,7 @@ async function historyRows(session, snapshot) {
 			...(skill && { skill }),
 			...(plan && { plan }),
 			...(approve && { approve }),
+			...(goal && { goal }),
 			...(plans && { plans }),
 			attachments,
 			requestId,
@@ -1249,7 +1287,11 @@ port.on("message", async ({ data: frame }) => {
 		approvals.get(frame.id)?.(frame.decision);
 		return;
 	}
-	if (["mcp-tools-result", "mcp-call-result", "web-result", "shell-result", "shell-job-result"].includes(frame.type)) {
+	if (
+		["mcp-tools-result", "mcp-call-result", "web-result", "shell-result", "shell-job-result", "goal-result"].includes(
+			frame.type,
+		)
+	) {
 		hostCalls.get(frame.id)?.(frame);
 		return;
 	}
@@ -1321,7 +1363,17 @@ port.on("message", async ({ data: frame }) => {
 					}
 					// 批准消息附上计划全文交给模型，对话里只显示原话；排队期间的变化以发出时为准，这里再核对一次。
 					const approval = frame.approve === undefined ? undefined : await approvalTarget(frame.session, frame.approve);
+					const goal = submittedGoal(frame.goal);
 					nextPlans.set(frame.session, frame.plan === true);
+					if (goal) nextGoals.set(frame.session, goal);
+					else nextGoals.delete(frame.session);
+					// 计划卡转来的目标已在系统提示里带计划全文，批准消息只附一句。
+					const note = [
+						approval && (goal?.planned ? goalApprovedNote : approvedNote(approval.plan)),
+						goal && typeof frame.goalNote === "string" ? frame.goalNote : undefined,
+					]
+						.filter(Boolean)
+						.join("\n\n");
 					value = await requestHistory.submit(
 						frame.session,
 						{
@@ -1329,7 +1381,11 @@ port.on("message", async ({ data: frame }) => {
 							file: frame.file,
 							...(skill && { skill }),
 							...(frame.plan === true && { plan: true }),
-							...(approval && { approve: approval.target, note: approvedNote(approval.plan) }),
+							...(approval && { approve: approval.target }),
+							...(goal?.round && {
+								goal: { round: goal.round, limit: goal.limit, ...(goal.continued && { continued: true }) },
+							}),
+							...(note && { note }),
 						},
 						(prompt) => runtime.submit(frame.session, prompt, frame.attachments),
 					);

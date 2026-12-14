@@ -65,6 +65,12 @@ export function describeToolCall(toolName, args, attachmentName, labelPath = (pa
 		const title = field(args.title);
 		return title && Array.from(title).slice(0, 60).join("");
 	}
+	// 目标模式：清单写进度，结束标记写完成或卡住；依据在目标条里展示。
+	if (toolName === "update_todos") {
+		const items = Array.isArray(args.items) ? args.items : [];
+		return items.length ? `${items.filter((item) => item?.status === "done").length}/${items.length} 已完成` : undefined;
+	}
+	if (toolName === "update_goal") return { complete: "标记已完成", blocked: "标记卡住" }[args.status];
 	if (toolName === "skill")
 		return [field(args.skill), display(field(args.path))].filter(Boolean).join(" · ") || undefined;
 	const target = display(field(args.path));

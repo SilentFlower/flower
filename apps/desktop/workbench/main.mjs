@@ -53,6 +53,7 @@ import { bundledMacUpdateChannel, createMacDesktopUpdater } from "./desktop-upda
 import { diagnosticBundle, diagnosticText } from "./diagnostics.mjs";
 import { acceptedFirst, finishFirstIntent, recoverFirstSessions, saveFirstIntent } from "./first-session.mjs";
 import { listAvailableModels, openModelStream } from "./gateway.mjs";
+import { createGoalDriver, restoredGoal, storedGoalDraft } from "./goal-mode.mjs";
 import { createLocalExtensions, readLocalExtensionPackage } from "./local-extensions.mjs";
 import { createMcpManager } from "./mcp.mjs";
 import {
@@ -436,6 +437,20 @@ export function launchWorkbench() {
 		notify: (id, text) => send({ kind: "notice", session: id, tone: "error", text }),
 		serialize: serializeTaskChange,
 	});
+	// 目标模式：目标随会话保存，会话空闲时由驱动提交下一轮。
+	const goals = createGoalDriver({
+		find: (id) => drafts.get(id) ?? workbench.sessions.find((entry) => entry.id === id),
+		list: () => workbench.sessions,
+		persist: record,
+		submit: submitRequest,
+		// 待批准与提问都在运行中的请求里，会话忙即在等；排队消息先发，续轮排在它们之后。
+		idle(id) {
+			const owner = workbench.sessions.find((entry) => entry.id === id);
+			return Boolean(owner) && !sessionBusy(id) && !subagentsBusy(id) && !storedQueue(owner).length && !owner.queuePaused;
+		},
+		notify: (id, status, text) => noticeTerminal(id, { status }, { status, text }),
+		announce,
+	});
 
 	function catalogFor(service) {
 		const saved = modelCatalogs.get(service?.id);
@@ -467,6 +482,7 @@ export function launchWorkbench() {
 		void usage
 			.add({ owner, subagent, service, model: modelId, currency, usage: used, outputMs, search })
 			.then((totals) => {
+				if (totals) goals.usage(owner.session, owner.requestId, totals);
 				// 已删除的会话不推送；侧边追问不在会话列表中，按侧边追问列表核对。
 				const listed = (entries) => entries.some(({ id }) => id === owner.session);
 				if (totals && (listed(workbench.sessions) || listed(workbench.sideChats)))
@@ -568,6 +584,7 @@ export function launchWorkbench() {
 			planMode: Boolean(
 				(drafts.get(workbench.selected) ?? workbench.sessions.find(({ id }) => id === workbench.selected))?.planMode,
 			),
+			goal: goals.view(drafts.get(workbench.selected) ?? workbench.sessions.find(({ id }) => id === workbench.selected)),
 			writeModeBusy: sessionBusy(workbench.selected) || subagentsBusy(workbench.selected),
 			approval: waiting.find(({ session }) => session === workbench.selected),
 			approvalCount: waiting.filter(({ session }) => session === workbench.selected).length,
@@ -666,10 +683,14 @@ export function launchWorkbench() {
 				// 上次运行已结束，留下的排队消息等用户确认后再发送。
 				sessions: sessions.map((entry) => {
 					const items = storedQueue(entry);
+					const goal = restoredGoal(entry.goal);
 					return {
 						...entry,
 						writeMode: storedWriteMode(entry.writeMode),
 						planMode: entry.planMode === true || undefined,
+						// 目标与待发上限按已知字段读取，进行中的目标转为已暂停；有未结束的目标时开关不会打开。
+						goal,
+						goalDraft: goal?.status === "paused" ? undefined : storedGoalDraft(entry.goalDraft),
 						toolAllows: storedAllows(entry.toolAllows),
 						queue: items.length ? items : undefined,
 						queuePaused: items.length ? true : undefined,
@@ -1376,6 +1397,20 @@ export function launchWorkbench() {
 	}
 
 	/**
+	 * 目标工具的调用：只认主会话当前运行发来的调用，交给目标驱动更新清单或标完成、卡住。
+	 * @param {object} frame worker 帧：session、requestId、runId、op 与工具参数
+	 * @returns {Promise<true>} 已处理
+	 */
+	async function goalCall(frame) {
+		const owner = workbench.sessions.find(({ id }) => id === frame.session);
+		if (!owner) throw new Error("只有主会话可以使用目标工具。");
+		if (!isCurrentRun(frame)) throw new Error("当前运行已结束。");
+		const args = frame.op === "todos" ? { items: frame.items } : { status: frame.status, summary: frame.summary };
+		goals.tool(owner, frame.requestId, frame.op, args);
+		return true;
+	}
+
+	/**
 	 * Agent 操作右栏网页。只受理主会话的当前运行：打开网站按读网页的网站审批，点击、输入等按「网页操作」审批。
 	 * @param {object} frame worker 帧：session、requestId、runId、id 与 browser 工具的参数
 	 * @param {AbortSignal} signal 取消信号
@@ -1615,28 +1650,44 @@ export function launchWorkbench() {
 
 	/**
 	 * 任务进入终态后标记未读并提醒。用户主动取消或拒绝授权的任务不提醒；免打扰会话只标记未读。
+	 * 目标的中间各轮不提醒，目标停下时按目标的说法提醒一次。
 	 * @param {string} session 会话 ID
 	 * @param {object} event 终态事件
+	 * @param {{quiet: true} | {status: string, text: string}} [goal] 目标驱动给出的提醒方式
 	 * @returns {void}
 	 */
-	function noticeTerminal(session, event) {
+	function noticeTerminal(session, event, goal) {
+		if (goal?.quiet) return;
 		const viewing = session === workbench.selected && Boolean(window?.isFocused());
-		const mark = attention.terminal(session, event.status, viewing);
+		const mark = attention.terminal(session, goal?.status ?? event.status, viewing);
 		// 免打扰只静音完成与失败提醒，侧栏未读照常标记。
 		if (!mark || muted(session)) return;
+		if (goal) return remind(session, goal.text);
 		const reason = event.failure?.message?.split(/(?<=[。！？])/)[0];
 		remind(session, mark === "done" ? "任务已完成" : `任务未完成${reason ? `：${reason}` : ""}`);
 	}
 
 	/**
+	 * 会话可能空闲时（一轮结束、子代理结束、压缩结束）检查目标是否该续轮，与其他会话变更同序执行。
+	 * @param {string} id 会话 ID
+	 * @returns {void}
+	 */
+	function settleGoal(id) {
+		void serializeTaskChange(() => goals.settle(id)).catch(() => {});
+	}
+
+	/**
 	 * 子代理在父会话空闲时结束：父会话标未读并提醒，结果在下次发消息时交给 Flower。
-	 * 父会话仍在运行时由其本轮收回结果，不另提醒；用户主动停止的不提醒；父会话免打扰时只标记未读。
+	 * 父会话仍在运行或目标进行中时由其本轮或下一轮续轮收回结果，不另提醒；用户主动停止的不提醒；父会话免打扰时只标记未读。
 	 * @param {string} parent 父会话 ID
 	 * @param {object} event 子会话终态事件
 	 * @returns {void}
 	 */
 	function noticeSubagent(parent, event) {
-		if (!workbench.sessions.some(({ id }) => id === parent)) return;
+		const owner = workbench.sessions.find(({ id }) => id === parent);
+		if (!owner) return;
+		// 目标进行中由下一轮续轮收回结果，目标停下时再提醒一次，中间不提醒。
+		if (owner.goal?.status === "active") return;
 		if ([...activeRequests.values()].some(({ session }) => session === parent)) return;
 		const viewing = parent === workbench.selected && Boolean(window?.isFocused());
 		const mark = attention.terminal(parent, event.status, viewing);
@@ -1741,9 +1792,12 @@ export function launchWorkbench() {
 				}
 				// 插话送达时附上原文，界面无须等待历史重读即可显示；终态后派发下一条排队消息。
 				const steered = parent ? undefined : queue.receive(event);
+				const goal = parent ? undefined : goals.event(event);
 				const visible = event.type === "tool_result" ? { ...event, text: [] } : steered ? { ...event, ...steered } : event;
 				send({ kind: "event", event: visible });
 				if (type === "terminal" && parent) noticeSubagent(parent, event);
+				// 排队消息先派发（queue.receive 已排入串行区），续轮排在它之后再核对是否空闲。
+				if (type === "terminal") settleGoal(parent ?? session);
 				if (type === "terminal" && parent && retiredSubagents.has(parent) && !subagentsBusy(parent))
 					retireSubagents(instance, parent);
 				// 新请求被接受与进入终态计为主会话的最近活动；侧边追问不在会话列表中，由 touchSession 跳过。
@@ -1756,7 +1810,7 @@ export function launchWorkbench() {
 					workbench.sessions.some(({ id }) => id === session) &&
 					!archiveAutomation(session, event)
 				)
-					noticeTerminal(session, event);
+					noticeTerminal(session, event, goal);
 				if (type === "terminal" && workbench.sessions.some(({ id, automation }) => id === session && automation)) {
 					bodyIndex.delete(session);
 					void indexedSession(session)
@@ -1811,6 +1865,7 @@ export function launchWorkbench() {
 				}
 				questions.dismiss();
 				queue.pauseAll();
+				goals.pauseAll("工作进程已关闭");
 				runtimeRevision++;
 				gatewayError = "工作进程已关闭，请重新发起任务。";
 				announce();
@@ -1846,6 +1901,7 @@ export function launchWorkbench() {
 			mcpTools,
 			callMcp,
 			webCall,
+			goalCall,
 			runShell,
 			shellJob,
 			requestQuestion: (frame, signal) => (window && !window.isDestroyed() ? questions.request(frame, signal) : undefined),
@@ -2258,22 +2314,57 @@ export function launchWorkbench() {
 		}),
 	);
 
+	handle("set-goal-mode", (session, on, limit) =>
+		serializeTaskChange(async () => {
+			requireWritableWorkbench();
+			if (!session || session !== workbench.selected || typeof on !== "boolean") throw new Error("无效的目标模式选择。");
+			const owner = drafts.get(session) ?? findSession(session);
+			const previous = { goalDraft: owner.goalDraft, planMode: owner.planMode };
+			// 与计划开关互斥；已有进行中或已暂停的目标时不能打开。
+			goals.draft(owner, on, limit);
+			if (drafts.has(owner.id)) return announce();
+			try {
+				await record();
+			} catch (error) {
+				Object.assign(owner, previous);
+				if (!previous.goalDraft) delete owner.goalDraft;
+				if (!previous.planMode) delete owner.planMode;
+				announce();
+				throw error;
+			}
+		}),
+	);
+	handle("control-goal", (session, action, value) =>
+		serializeTaskChange(async () => {
+			requireWritableWorkbench();
+			if (!session || session !== workbench.selected) throw new Error("会话已切换，请在当前会话操作。");
+			goals.control(findSession(session), action, value);
+			// 继续或改上限后，会话空闲就接着做下一轮。
+			await goals.settle(session);
+		}),
+	);
+
 	/**
-	 * 打开或关闭会话的计划开关并保存；草稿只在内存中，发出第一条后随会话保存。
+	 * 打开或关闭会话的计划开关并保存；草稿只在内存中，发出第一条后随会话保存。与目标开关互斥，目标进行中不能打开。
 	 * @param {object} owner 会话或草稿
 	 * @param {boolean} on 是否打开
 	 * @returns {Promise<void>} 保存完成
 	 */
 	async function changePlanMode(owner, on) {
+		if (on && goals.live(owner)) throw new Error("目标进行中不能打开计划模式，请先结束目标。");
 		const previous = owner.planMode;
-		if (on) owner.planMode = true;
-		else delete owner.planMode;
+		const drafted = owner.goalDraft;
+		if (on) {
+			owner.planMode = true;
+			delete owner.goalDraft;
+		} else delete owner.planMode;
 		if (drafts.has(owner.id)) return announce();
 		try {
 			await record();
 		} catch (error) {
 			if (previous) owner.planMode = previous;
 			else delete owner.planMode;
+			if (drafted) owner.goalDraft = drafted;
 			announce();
 			throw error;
 		}
@@ -3903,6 +3994,7 @@ export function launchWorkbench() {
 			compacting.delete(id);
 			announce();
 			queue.schedule(id);
+			settleGoal(id);
 		}
 	});
 	handle("cancel-compact", (id) => {
@@ -4432,24 +4524,34 @@ export function launchWorkbench() {
 	}
 
 	/**
-	 * 把一条消息直接提交给运行时。
+	 * 把一条消息直接提交给运行时。会话有目标时附上目标标记与只交给模型的进度说明，提交后登记为目标的一轮。
 	 * @param {string} id 会话 ID
-	 * @param {{input: string, attachments?: object[], skill?: string, plan?: true, approve?: object}} item 消息原文、附件、可选技能与计划或批准标记
+	 * @param {{input: string, attachments?: object[], skill?: string, plan?: true, approve?: object, continued?: true}} item
+	 * 消息原文、附件、可选技能、计划或批准标记，以及是否为目标自动续出的一轮
 	 * @returns {Promise<object>} 运行时请求记录
 	 */
-	async function submitRequest(id, { input, attachments = [], skill, plan, approve }) {
+	async function submitRequest(id, { input, attachments = [], skill, plan, approve, continued }) {
 		requireWritableWorkbench();
 		if (!model) throw new Error("请先配置模型。");
 		requireImageSupport(attachments);
+		const owner = workbench.sessions.find((entry) => entry.id === id);
+		// 计划消息只读并以提交计划结束，夹在目标中间会被下一轮续轮直接执行，绕过审阅。
+		if (plan && goals.live(owner)) throw new Error("目标进行中不能发送计划消息，请先结束目标。");
+		const goal = goals.marker(owner, continued === true);
+		if (continued && !goal?.commit) throw new Error("目标已不在进行中。");
 		const runtime = await getSessionRuntime(id);
-		return runtime.call("submit", {
+		const accepted = await runtime.call("submit", {
 			session: id,
 			input,
 			...(attachments.length && { attachments }),
 			...(skill && { skill }),
 			...(plan && { plan: true }),
 			...(approve && { approve }),
+			...(goal && { goal: goal.frame }),
+			...(goal?.note && { goalNote: goal.note }),
 		});
+		goal?.commit?.(accepted.requestId);
+		return accepted;
 	}
 
 	async function submitFirst(owner, input, attachments, skill, plan) {
@@ -4459,6 +4561,7 @@ export function launchWorkbench() {
 		await saveFirstIntent(sessionsDirectory, owner);
 		const runtime = await prepare();
 		await runtime.call("register", { session: id, workspace: withFolders(workspace), subagents: "full" });
+		const goal = goals.marker(owner);
 		let first;
 		try {
 			first = await runtime.call("submit", {
@@ -4468,6 +4571,8 @@ export function launchWorkbench() {
 				first: true,
 				...(skill && { skill }),
 				...(plan && { plan: true }),
+				...(goal && { goal: goal.frame }),
+				...(goal?.note && { goalNote: goal.note }),
 			});
 		} catch (error) {
 			// IPC 可能在原子落盘后中断。以本机快照为准，避免把已接收的任务再次发送。
@@ -4478,6 +4583,7 @@ export function launchWorkbench() {
 				interrupted.add(id);
 			}
 		}
+		goal?.commit?.(first.requestId);
 		promoteDraft(owner, first.input);
 		try {
 			await record();
@@ -4515,7 +4621,24 @@ export function launchWorkbench() {
 			// 卡片上的修改意见按计划消息发出，开关已关时重新打开；其余消息随开关。
 			if (options?.plan && !owner.planMode) await changePlanMode(owner, true);
 			const plan = owner.planMode === true;
-			if (draft) return submitFirst(owner, text, refs, skill, plan);
+			// 目标开关打开时这条消息就是目标；提交或入队失败时恢复开关，不留下没有第一轮的目标。
+			const drafted = owner.goalDraft;
+			const previousGoal = owner.goal;
+			if (drafted) goals.start(owner, text);
+			const restoreGoal = () => {
+				if (!drafted) return;
+				owner.goalDraft = drafted;
+				if (previousGoal) owner.goal = previousGoal;
+				else delete owner.goal;
+			};
+			if (draft) {
+				try {
+					return await submitFirst(owner, text, refs, skill, plan);
+				} catch (error) {
+					restoreGoal();
+					throw error;
+				}
+			}
 			// 附件随消息离开草稿；提交或入队失败时放回。
 			if (refs.length) await writeDraft(owner, []);
 			let record;
@@ -4523,6 +4646,7 @@ export function launchWorkbench() {
 				interrupted.delete(id);
 				record = await queue.accept(owner, text, refs, skill, { plan });
 			} catch (error) {
+				restoreGoal();
 				if (refs.length) await writeDraft(owner, refs);
 				throw error;
 			}
@@ -4530,7 +4654,7 @@ export function launchWorkbench() {
 			return record;
 		}).finally(() => firstSends.delete(id));
 	});
-	handle("approve-plan", (id, requestId, toolCallId) =>
+	handle("approve-plan", (id, requestId, toolCallId, options) =>
 		serializeTaskChange(async () => {
 			requireWritableWorkbench();
 			if (workbench.selected !== id) throw new Error("会话已切换，请在当前会话操作。");
@@ -4543,18 +4667,35 @@ export function launchWorkbench() {
 				toolCallId.length > 256
 			)
 				throw new Error("无效的计划。");
+			if (
+				options !== undefined &&
+				(options === null ||
+					typeof options !== "object" ||
+					Object.keys(options).some((key) => key !== "goal") ||
+					options.goal !== true)
+			)
+				throw new Error("无效的批准选项。");
 			if (!model) throw new Error("请先配置模型。");
+			// 「批准并持续执行」把计划当目标：会话已有进行中或已暂停的目标时不能再开。
+			if (options?.goal && goals.live(owner)) throw new Error("请先结束当前目标。");
 			// 已在本机排队、尚未交给运行时的批准在历史里还看不到，先在队列里查重。
 			if (storedQueue(owner).some(({ approve }) => approve?.toolCallId === toolCallId))
 				throw new Error("这份计划已批准。");
 			const runtime = await getSessionRuntime(id);
-			await runtime.call("plan", { session: id, requestId, toolCallId });
+			const plan = await runtime.call("plan", { session: id, requestId, toolCallId });
 			const planned = owner.planMode === true;
 			await changePlanMode(owner, false);
+			const previousGoal = owner.goal;
+			// 目标原文带计划全文，压缩后每轮仍在系统提示里；批准消息随之只附一句。
+			if (options?.goal) goals.start(owner, `执行已批准的计划「${plan.title}」：\n\n${plan.body}`, { planned: true });
 			try {
 				interrupted.delete(id);
 				return await queue.accept(owner, approvedInput, [], undefined, { approve: { requestId, toolCallId } });
 			} catch (error) {
+				if (options?.goal) {
+					if (previousGoal) owner.goal = previousGoal;
+					else delete owner.goal;
+				}
 				if (planned) await changePlanMode(owner, true).catch(() => {});
 				throw error;
 			}
