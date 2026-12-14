@@ -1,0 +1,44 @@
+{
+  "id": "desktop-web-access",
+  "name": "desktop-web-access",
+  "title": "Desktop：联网（读取网页与联网搜索）",
+  "description": "",
+  "status": "completed",
+  "dev_type": null,
+  "scope": null,
+  "package": "flower-code-reviewer",
+  "priority": "P2",
+  "creator": "silentflower",
+  "assignee": "silentflower",
+  "createdAt": "2026-12-14",
+  "completedAt": "2026-12-14",
+  "closeout": {
+    "status": "closed",
+    "closedAt": "2026-12-14T08:30:46Z",
+    "blockers": []
+  },
+  "branch": null,
+  "base_branch": "main",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [],
+  "parent": null,
+  "relatedFiles": [],
+  "notes": "",
+  "meta": {},
+  "progress": {
+    "updatedAt": "2026-12-14T08:30:46+00:00",
+    "completedSteps": [
+      "实现联网（读网页、搜索服务、服务商自带搜索、用模型自带搜索）",
+      "Check-All 修复重检",
+      "Windows 验收与真实网关实测",
+      "Update-Spec",
+      "Push"
+    ],
+    "partialStep": null,
+    "nextStep": "规划「Agent 操作右栏浏览器」；0.1.14 发版另行确认",
+    "notes": ""
+  }
+}
