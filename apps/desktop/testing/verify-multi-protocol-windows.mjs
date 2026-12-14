@@ -5,6 +5,7 @@ import { join, resolve } from "node:path";
 import { setTimeout } from "node:timers/promises";
 import { startMockModel } from "./mock-model.mjs";
 import { startMockProtocols } from "./mock-protocols.mjs";
+import { clickSend } from "./workspace-chip.mjs";
 
 // 多协议服务商的 Windows 实机验收：升级后旧服务商仍为 Chat Completions、按地址自动识别接口、
 // Anthropic / Gemini / Responses 三种服务商的对话与工具审批、同一会话换服务商、改接口与离开确认、输出上限、深色与窄窗。
@@ -134,7 +135,7 @@ async function send(session, text, approvalShot) {
 	const history = () => evaluate((id) => window.flower.history(id).catch(() => []), session);
 	const before = (await history()).length;
 	await by("prompt").fill(text);
-	await by("send").click();
+	await clickSend(page);
 	let approvals = 0;
 	const record = await until(
 		async () => {

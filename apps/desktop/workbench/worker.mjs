@@ -40,6 +40,7 @@ import {
 	workspaceLabel,
 	workspaceTools,
 } from "./workspace.mjs";
+import { configureWslHelpers } from "./wsl-helper.mjs";
 
 const port = process.parentPort;
 const protocol = 1;
@@ -654,6 +655,9 @@ function init(frame) {
 	personalInstructions = typeof frame.instructions === "string" ? frame.instructions.slice(0, 4000) : "";
 	compactionPolicy = compactionFrom(frame.compaction);
 	sessionsDirectory = frame.directory;
+	// Main 带来助手程序路径时，worker 的搜索、查找与技能扫描用自己的助手实例。
+	if (typeof frame.wsl?.amd64 === "string" && typeof frame.wsl.arm64 === "string")
+		configureWslHelpers({ binaries: { amd64: frame.wsl.amd64, arm64: frame.wsl.arm64 } });
 	extensions = createLocalExtensions(dirname(sessionsDirectory));
 	skills = createSkills({ directory: dirname(sessionsDirectory) });
 	requestHistory = createRequestHistory(frame.directory);

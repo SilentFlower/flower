@@ -5,6 +5,7 @@ import { join, resolve } from "node:path";
 import { setTimeout } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { startMockModel } from "./mock-model.mjs";
+import { clickSend } from "./workspace-chip.mjs";
 
 // 设置与管理页（第 4 批）验收：设置侧栏、页头与面包屑、服务商与模型、外观、全局指令、MCP、权限规则、
 // 自动化、技能与扩展、诊断、应用更新、快捷键与厂商图标。用本机假模型，在私有桌面运行。
@@ -188,7 +189,7 @@ try {
 	await boot();
 	await page.evaluate(() => window.flower.chooseWorkspace());
 	await by("prompt").fill("整理本周资料");
-	await by("send").click();
+	await clickSend(page);
 	await page.getByText("好的，已完成。", { exact: true }).first().waitFor({ timeout: 30000 });
 	const session = (await state()).selected;
 
@@ -397,7 +398,7 @@ try {
 	await shot("09-MCP-详情");
 	await by("settings-close-dialog").click();
 	await by("prompt").fill("调用 echo");
-	await by("send").click();
+	await clickSend(page);
 	await by("write-approval").waitFor({ timeout: 30000 });
 	await page.locator('input[name="approval-scope"][value="always"]').check();
 	await by("write-allow").click();

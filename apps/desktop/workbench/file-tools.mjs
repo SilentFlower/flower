@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { chmod, mkdir, open, opendir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, mkdir, open, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, join, relative, resolve, sep, win32 } from "node:path";
 import { Worker } from "node:worker_threads";
 import { isCredentialPath } from "./permissions.mjs";
@@ -13,6 +13,7 @@ import {
 	workspaceRootOf,
 	workspaceRoots,
 } from "./workspace.mjs";
+import { listDirectories, wslBatch } from "./wsl-helper.mjs";
 
 /** 读取、编辑时整份载入的文件上限。 */
 export const textFileLimit = 16 * 1024 * 1024;
@@ -27,6 +28,9 @@ const resultLimit = 200;
 const previewLimit = 4000;
 const wslRoot = /^\\\\(?:wsl\.localhost|wsl\$)\\[^\\]+/i;
 // 遍历时跳过的目录：版本库内部、依赖目录与撤销文件时生成的恢复目录。
+// 助手按字节筛掉必然不含关键字的文件，只在不会漏掉命中时使用：忽略大小写时 JS 正则（非 u 模式）只让 ASCII 字母互相匹配，
+// 关键字只含可见 ASCII 与没有大小写的中日韩文字时，按字节比较（只折叠 ASCII）与正则的结果一致。
+const caseless = /^[ -~\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\u3000-\u303f]*$/u;
 const skippedNames = /^(?:\.git|node_modules|\.flower-撤销-[a-f\d-]{36})$/i;
 // 匹配线程的源码：以字符串启动，不依赖文件路径，打包进 asar 后也能加载。
 // 需要命中范围时（右栏搜索高亮），每个命中行另给最多 20 段 [起, 止)，空匹配前进一格以免死循环。
@@ -398,30 +402,34 @@ function lineMatcher(pattern, flags, deadline, signal, ranges = false) {
  * @returns {AsyncGenerator<{path: string, relative: string}>} 文件绝对路径与相对起点的路径
  */
 async function* walkFiles({ start, rules, prefix, home, budget, signal }) {
-	const queue = [[start, ""]];
-	while (queue.length) {
-		const [directory, base] = queue.shift();
-		let entries;
-		try {
-			entries = await opendir(directory);
-		} catch {
-			continue;
-		}
-		for await (const item of entries) {
-			signal?.throwIfAborted();
-			if (++budget.scanned > scanLimit || Date.now() > budget.deadline) {
-				budget.truncated = true;
-				return;
+	// 逐层列目录：WSL 工作区一层一次请求助手；层内仍按原队列顺序处理，截断点与逐个访问相同。
+	let level = [[start, ""]];
+	while (level.length) {
+		const next = [];
+		let index = 0;
+		for await (const entries of listDirectories(
+			level.map(([directory]) => directory),
+			signal,
+		)) {
+			const [directory, base] = level[index++];
+			if (!entries) continue;
+			for await (const item of entries) {
+				signal?.throwIfAborted();
+				if (++budget.scanned > scanLimit || Date.now() > budget.deadline) {
+					budget.truncated = true;
+					return;
+				}
+				if (item.isSymbolicLink() || skippedNames.test(item.name)) continue;
+				const path = join(directory, item.name);
+				const relativePath = base ? `${base}/${item.name}` : item.name;
+				const rooted = prefix === undefined ? undefined : prefix ? `${prefix}/${relativePath}` : relativePath;
+				if (rooted !== undefined && ignored(rules, rooted, item.isDirectory())) continue;
+				if (item.isDirectory()) {
+					if (!isCredentialPath(`${path}/`, home)) next.push([path, relativePath]);
+				} else if (item.isFile() && !isCredentialPath(path, home)) yield { path, relative: relativePath };
 			}
-			if (item.isSymbolicLink() || skippedNames.test(item.name)) continue;
-			const path = join(directory, item.name);
-			const relativePath = base ? `${base}/${item.name}` : item.name;
-			const rooted = prefix === undefined ? undefined : prefix ? `${prefix}/${relativePath}` : relativePath;
-			if (rooted !== undefined && ignored(rules, rooted, item.isDirectory())) continue;
-			if (item.isDirectory()) {
-				if (!isCredentialPath(`${path}/`, home)) queue.push([path, relativePath]);
-			} else if (item.isFile() && !isCredentialPath(path, home)) yield { path, relative: relativePath };
 		}
+		level = next;
 	}
 }
 
@@ -456,20 +464,46 @@ export async function searchScope(workspace, found) {
  * @param {{scanned: number, deadline: number, truncated: boolean}} options.budget 扫描预算
  * @param {AbortSignal} [options.signal] 取消信号
  * @param {boolean} [options.ranges] 是否给出命中范围
+ * @param {string} [options.literal] 按字面搜索时的关键字（pattern 为其转义），WSL 助手据此先筛掉必然不含它的文件
  * @returns {AsyncGenerator<{path: string, relative: string, lines: string[], hits: number[], ranges?: number[][][]}>} 命中的文件
  */
-export async function* matchFiles({ scope, pattern, flags, glob, home, budget, signal, ranges = false }) {
+export async function* matchFiles({ scope, pattern, flags, glob, home, budget, signal, ranges = false, literal }) {
 	const filter = glob && globRegex(glob, scope.fold);
 	const nested = glob?.includes("/");
 	const matcher = lineMatcher(pattern, flags, budget.deadline, signal, ranges);
-	const search = async (file) => {
-		const info = await stat(file.path).catch(() => undefined);
-		if (!info || info.size > searchFileLimit) return;
-		const decoded = decodeText(await readFile(file.path).catch(() => Buffer.alloc(0)));
+	// content 为 WSL 助手读回的结果：超限、不是普通文件或读取失败时没有 data，与逐个读取时一样跳过。
+	const search = async (file, content) => {
+		let bytes;
+		if (content) {
+			if (!content.data) return;
+			bytes = Buffer.from(content.data, "base64");
+		} else {
+			const info = await stat(file.path).catch(() => undefined);
+			if (!info || info.size > searchFileLimit) return;
+			bytes = await readFile(file.path).catch(() => Buffer.alloc(0));
+		}
+		const decoded = decodeText(bytes);
 		if (!decoded?.text) return;
 		const lines = decoded.text.replace(/\r?\n$/, "").split(/\r?\n/);
 		const found = await matcher.match(lines);
 		return found.hits.length ? { ...file, lines, ...found } : undefined;
+	};
+	// 每批 16 个：WSL 工作区一批一次请求助手读回，其余逐个读取。助手不传回二进制文件与必然不含关键字的文件，
+	// 它们在 decodeText 或逐行匹配时本来也会被跳过。
+	const fold = flags.includes("i");
+	const filters = {
+		limit: searchFileLimit,
+		text: true,
+		...(literal && (!fold || caseless.test(literal)) && { contains: literal, fold }),
+	};
+	const searchBatch = async (batch) => {
+		const contents = await wslBatch(
+			"read",
+			batch.map(({ path }) => path),
+			filters,
+			signal,
+		);
+		return Promise.all(batch.map((file, index) => search(file, contents?.[index])));
 	};
 	try {
 		let batch = [];
@@ -477,10 +511,10 @@ export async function* matchFiles({ scope, pattern, flags, glob, home, budget, s
 			if (filter && !filter.test(nested ? file.relative : basename(file.relative))) continue;
 			batch.push(file);
 			if (batch.length < 16) continue;
-			for (const result of await Promise.all(batch.map(search))) if (result) yield result;
+			for (const result of await searchBatch(batch)) if (result) yield result;
 			batch = [];
 		}
-		for (const result of await Promise.all(batch.map(search))) if (result) yield result;
+		for (const result of await searchBatch(batch)) if (result) yield result;
 	} finally {
 		matcher.close();
 	}

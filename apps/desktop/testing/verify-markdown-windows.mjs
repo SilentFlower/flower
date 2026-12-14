@@ -5,6 +5,7 @@ import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
 import { setTimeout } from "node:timers/promises";
+import { chooseFolder, clickSend } from "./workspace-chip.mjs";
 
 const [exeArg, evidenceArg, toolingArg] = process.argv.slice(2);
 assert(process.platform === "win32" && toolingArg, "用法：verify-markdown-windows.mjs <EXE> <新证据目录> <Playwright>");
@@ -261,11 +262,11 @@ try {
 	await by("save-settings").click();
 	await by("model-overview").waitFor();
 	await by("settings-close-dialog").click();
-	await by("workspace").click();
+	await chooseFolder(page);
 	await page.waitForFunction(() => window.flower.state().then(({ selected }) => Boolean(selected)));
 	const session = (await page.evaluate(() => window.flower.state())).selected;
 	await by("prompt").fill(firstPrompt);
-	await by("send").click();
+	await clickSend(page);
 	const reply = assistant();
 	await reply.getByText("**查看", { exact: true }).waitFor();
 	assert.equal(await reply.locator("strong").count(), 0);
@@ -315,7 +316,7 @@ try {
 	assert.deepEqual((await readEvidence()).copied, [raw]);
 
 	await by("prompt").fill(errorPrompt);
-	await by("send").click();
+	await clickSend(page);
 	const failed = page.locator('.task[data-status="failed"]').last();
 	await failed.waitFor();
 	assert.equal(await failed.locator(".user-message-text").textContent(), errorPrompt);
@@ -353,7 +354,7 @@ try {
 	// 第二轮：代码与公式。
 	await writeFile(join(workspace, "公式.md"), previewMarkdown, "utf8");
 	await by("prompt").fill(richPrompt);
-	await by("send").click();
+	await clickSend(page);
 	const richTask = page.locator(".task").filter({ hasText: richPrompt }).last();
 	const rich = richTask.locator(".markdown-reply").first();
 	const blocks = rich.locator(".code-block");

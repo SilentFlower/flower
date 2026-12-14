@@ -207,6 +207,10 @@ export async function searchWorkspace(workspace, input, { home, signal, names, s
 	} catch (error) {
 		throw new Error(`正则表达式无效：${error.message}`);
 	}
+	// 正则不按文件名匹配；关键字过长时 @ 补全的排序不接受，也不列文件名。
+	// 文件清单（WSL 工作区要经 wsl.exe 调用 Git，几百毫秒）与正文搜索同时进行；正文搜索先失败时不留未处理的拒绝。
+	const listing = regex || query.length > 200 ? undefined : names();
+	listing?.catch(() => {});
 	const scopes = [];
 	for (const folder of workspaceRoots(workspace)) {
 		// 主目录失效时照常报错；附加目录失效（移动、删除）时跳过，其余目录照常搜索。
@@ -229,6 +233,7 @@ export async function searchWorkspace(workspace, input, { home, signal, names, s
 				budget,
 				signal,
 				ranges: true,
+				literal: regex ? undefined : query,
 			})) {
 				const entry = { path: joinWorkspacePath(workspace, folder, result.relative), matches: [] };
 				for (const [order, line] of result.hits.entries()) {
@@ -253,10 +258,6 @@ export async function searchWorkspace(workspace, input, { home, signal, names, s
 		timedOut = true;
 	}
 	signal?.throwIfAborted();
-	// 正则不按文件名匹配；关键字过长时 @ 补全的排序不接受，也不列文件名。
-	const named =
-		regex || query.length > 200
-			? []
-			: rankPaths(await names(), query, nameLimit, (path) => workspacePathLabel(workspace, path));
+	const named = listing ? rankPaths(await listing, query, nameLimit, (path) => workspacePathLabel(workspace, path)) : [];
 	return { names: named, files, matches, truncated: full || budget.truncated, timedOut };
 }

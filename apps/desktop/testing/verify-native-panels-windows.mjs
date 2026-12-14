@@ -4,6 +4,7 @@ import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { chooseFolder } from "./workspace-chip.mjs";
 
 const [binary, output, tooling] = process.argv.slice(2);
 assert(
@@ -131,7 +132,7 @@ try {
 	}, first.id);
 	await writeFile(join(evidence, "browser-native.png"), Buffer.from(siteImage));
 	await by("workspace-panel-close").click();
-	await by("workspace").click();
+	await chooseFolder(page);
 	await until(async () => Boolean((await page.evaluate(() => window.flower.state())).draft), "已选工作区");
 	await panel("browser");
 	const second = await navigate("/two");

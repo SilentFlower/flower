@@ -4,6 +4,7 @@ import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
 import { setTimeout } from "node:timers/promises";
 import { startMockModel } from "./mock-model.mjs";
+import { clickSend } from "./workspace-chip.mjs";
 
 const [productArg, evidenceArg, toolingArg] = process.argv.slice(2);
 assert(
@@ -71,7 +72,7 @@ const state = () =>
 const task = (input) => page.locator(".task").filter({ hasText: input }).last();
 async function send(input) {
 	await page.locator("#prompt").fill(input);
-	await page.locator("#send").click();
+	await clickSend(page);
 }
 /** 关闭应用；若仍有任务，确认框选择「仍然关闭」，超时则直接结束进程。 */
 async function shutdown() {
@@ -118,7 +119,7 @@ try {
 	await boot();
 	// 首次提交选择工作区并配置模型。
 	await page.locator("#prompt").fill("慢：核对二月预算");
-	await page.locator("#send").click();
+	await clickSend(page);
 	await until(async () => (await state()).selected);
 	await page.locator("#model-dialog").waitFor();
 	await page.locator("#base-url").fill(fixture.baseUrl);
@@ -127,7 +128,7 @@ try {
 	await page.locator("#model-form").waitFor({ state: "hidden" });
 	if (await page.locator("#model-dialog").isVisible()) await page.locator("#settings-close-dialog").click();
 	await page.waitForFunction((id) => document.querySelector("#model").textContent === id, fixture.modelId);
-	if (!(await page.locator(".task").count())) await page.locator("#send").click();
+	if (!(await page.locator(".task").count())) await clickSend(page);
 
 	step("排队与插话");
 	await task("慢：核对二月预算").locator('.status[data-state="running"]').waitFor();

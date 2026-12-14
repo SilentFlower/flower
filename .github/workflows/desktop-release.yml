@@ -65,6 +65,11 @@ jobs:
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: '3.12'
+      # package-windows.mjs 编译 WSL 助手（linux/amd64、arm64 静态程序）放进 resources/wsl。
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: apps/desktop/wsl-helper/go.mod
+          cache: false
       - name: 构建共享核心并检查更新契约
         shell: bash
         run: |
@@ -119,6 +124,10 @@ jobs:
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: '3.12'
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: apps/desktop/wsl-helper/go.mod
+          cache: false
       - name: 构建共享核心并下载 Electron
         shell: pwsh
         env:

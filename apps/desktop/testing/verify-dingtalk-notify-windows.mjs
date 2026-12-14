@@ -4,6 +4,7 @@ import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
 import { setTimeout } from "node:timers/promises";
 import { startMockModel } from "./mock-model.mjs";
+import { chooseFolder } from "./workspace-chip.mjs";
 
 // 钉钉推送的 Windows 实机验收：用真实的钉钉测试群机器人（加签）添加渠道、发送测试、改错密钥、计划执行后推送。
 // 机器人凭据只从仓库外的 JSON 文件读取（{ url, secret }），日志、截图、结论与证据目录中都不得出现地址与密钥。
@@ -123,7 +124,7 @@ try {
 		(baseUrl) => window.flower.saveModel({ serviceId: "", name: "本机回环", baseUrl, modelId: "local-test", apiKey: "" }),
 		fixture.baseUrl,
 	);
-	await by("workspace").click();
+	await chooseFolder(page);
 	await until(async () => (await state()).draft, "选择工作区");
 
 	step("阶段 1：添加钉钉渠道并发送测试");

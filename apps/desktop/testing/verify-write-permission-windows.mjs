@@ -4,6 +4,7 @@ import { copyFile, mkdir, readdir, readFile, writeFile } from "node:fs/promises"
 import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
 import { startMockModel } from "./mock-model.mjs";
+import { clickSend } from "./workspace-chip.mjs";
 
 const [exeArg, evidenceArg, toolingArg, bookArg] = process.argv.slice(2);
 assert(
@@ -97,7 +98,7 @@ async function setMode(mode) {
 
 async function submit(label) {
 	await page.locator("#prompt").fill(`权限验收${label}`);
-	await page.locator("#send").click();
+	await clickSend(page);
 	return page.locator(".task").filter({ has: page.locator(".user-message-text", { hasText: `权限验收${label}` }) });
 }
 

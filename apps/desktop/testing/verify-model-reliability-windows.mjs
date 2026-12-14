@@ -11,6 +11,7 @@ import { parseArgs } from "node:util";
 import { startHttpProxy } from "./fixtures/http-proxy.mjs";
 import { startOAuthMcpServer } from "./fixtures/mcp-oauth-server.mjs";
 import { startMockModel } from "./mock-model.mjs";
+import { clickSend } from "./workspace-chip.mjs";
 
 // 模型请求可靠性的 Windows 实机验收：net.fetch 流式、自动重试与失败说明、空闲超时、网络代理与 MCP 经代理。
 // 代理阶段需要 *.flower.test 的自签证书（只用于本验收，主进程替身信任它），可用下面的命令生成到任意目录：
@@ -81,7 +82,7 @@ const failureOf = (input) => limit(task(input).locator(".message-error").textCon
 const evaluate = (fn, arg) => limit(page.evaluate(fn, arg), "页面调用");
 async function send(input) {
 	await by("prompt").fill(input);
-	await by("send").click();
+	await clickSend(page);
 }
 /** 读取全部运行日志行（含已归档文件）。 */
 async function logLines() {
@@ -224,7 +225,7 @@ try {
 	await boot();
 	// 首次提交选择工作区并配置模型。
 	await by("prompt").fill("准备可靠性验收");
-	await by("send").click();
+	await clickSend(page);
 	await until(async () => (await evaluate(() => window.flower.state())).selected);
 	// 没有模型时，选定目录后直接进入模型设置，不要再按发送（首发流程见 windows-verification.md）。
 	await by("model-dialog").waitFor();
@@ -234,7 +235,7 @@ try {
 	await by("model-form").waitFor({ state: "hidden" });
 	if (await by("model-dialog").isVisible()) await closeSettings();
 	await page.waitForFunction((id) => document.querySelector("#model").textContent === id, fixture.modelId);
-	if (!(await page.locator(".task").count())) await by("send").click();
+	if (!(await page.locator(".task").count())) await clickSend(page);
 	await task("准备可靠性验收").locator('.status[data-state="succeeded"]').waitFor({ timeout: 30000 });
 
 	step("阶段 1a：net.fetch 承载的流式回复逐块到达");

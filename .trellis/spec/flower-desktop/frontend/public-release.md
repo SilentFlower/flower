@@ -16,7 +16,7 @@
 
 ## 构建与签名
 
-Windows x64 在 `windows-2022` 构建，Mac arm64 和 x64 分别在 `macos-15` 和 `macos-15-intel` 原生构建。三个作业从根锁文件安装依赖，构建共享运行时，并使用 Desktop 的 `config.electronVersion` 打包。
+Windows x64 在 `windows-2022` 构建，Mac arm64 和 x64 分别在 `macos-15` 和 `macos-15-intel` 原生构建。三个作业从根锁文件安装依赖，构建共享运行时，并使用 Desktop 的 `config.electronVersion` 打包。Windows 的两个作业（正式包与更新实测 QA 包）另用 `actions/setup-go`（`go-version-file: apps/desktop/wsl-helper/go.mod`，`cache: false`）：`package-windows.mjs` 编译 WSL 助手的 linux/amd64、arm64 静态程序放进 `resources/wsl/`，找不到 Go 时打包失败；`release-windows.mjs` 要求载荷含这两个程序，便携 ZIP、更新包与安装器都随目录带上。Mac 包不带助手。
 
 Mac 预演使用独立的 `.preview` 应用身份，客户端更新功能关闭。正式标签构建设置 `FLOWER_MAC_REQUIRE_SIGNING=1`，使用 Developer ID Application 签名并完成 Apple 公证。证书来自 `MAC_CERTIFICATE_P12` 和 `MAC_CERTIFICATE_PASSWORD`，团队和公证账号来自 `APPLE_TEAM_ID`、`APPLE_ID`、`APPLE_APP_SPECIFIC_PASSWORD`。签名升级演练使用独立的 `.qa` 身份和回环地址。正式客户端使用 `com.silentflower.flower-desktop`。[签名策略](../../../../apps/desktop/scripts/macos-signing.mjs)
 

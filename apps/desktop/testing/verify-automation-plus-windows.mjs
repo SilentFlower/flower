@@ -6,6 +6,7 @@ import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
 import { setTimeout } from "node:timers/promises";
 import { startMockModel } from "./mock-model.mjs";
+import { chooseFolder } from "./workspace-chip.mjs";
 
 // 自动化增强的 Windows 实机验收：模板库、间隔与 Cron、推送渠道、成功后自动归档与推送。
 // 企业微信与飞书由脚本在本机起的 HTTP 服务模拟，飞书签名按算法独立校验。
@@ -142,7 +143,7 @@ try {
 		(baseUrl) => window.flower.saveModel({ serviceId: "", name: "本机回环", baseUrl, modelId: "local-test", apiKey: "" }),
 		fixture.baseUrl,
 	);
-	await by("workspace").click();
+	await chooseFolder(page);
 	await until(async () => (await state()).draft, "选择工作区");
 
 	step("阶段 1：模板库");

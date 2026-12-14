@@ -5,6 +5,7 @@ import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { startMockModel } from "./mock-model.mjs";
+import { clickSend } from "./workspace-chip.mjs";
 
 // Windows 实机验收：MCP 接入与工具权限规则。用隔离资料目录、回环模型和本地 stdio MCP 服务，在私有桌面运行。
 const [exeArg, evidenceArg, toolingArg] = process.argv.slice(2);
@@ -134,7 +135,7 @@ async function send(text, choose) {
 	// 第一条消息发出前会话还是草稿，没有历史。
 	const before = (await page.evaluate((id) => window.flower.history(id).catch(() => []), session)).length;
 	await page.locator("#prompt").fill(text);
-	await page.locator("#send").click();
+	await clickSend(page);
 	let asked = false;
 	const finished = await until(
 		async () => {

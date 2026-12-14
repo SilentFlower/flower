@@ -3,6 +3,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
 import { startMockModel } from "./mock-model.mjs";
+import { clickSend } from "./workspace-chip.mjs";
 
 const [exeArg, evidenceArg, toolingArg] = process.argv.slice(2);
 assert(
@@ -123,7 +124,7 @@ async function send(model, effort, label, thinking) {
 	const before = remote.observations.requestFields.length;
 	const prompt = `延续刚才的会话，验证配置 ${label}`;
 	await by("prompt").fill(prompt);
-	await by("send").click();
+	await clickSend(page);
 	await page.locator('.task[data-status="succeeded"]').filter({ hasText: prompt }).waitFor();
 	const [wire, ...extra] = remote.observations.requestFields.slice(before);
 	assert(wire && !extra.length);
@@ -319,7 +320,7 @@ try {
 
 	await page.evaluate(() => window.flower.chooseWorkspace());
 	await by("prompt").fill("取消用例：模型卡禁用态");
-	await by("send").click();
+	await clickSend(page);
 	const busy = page.locator(".task").filter({ hasText: "取消用例：模型卡禁用态" });
 	await busy.getByText("准备处理").waitFor();
 	await openOverview();

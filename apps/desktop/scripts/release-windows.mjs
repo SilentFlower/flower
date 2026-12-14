@@ -46,7 +46,12 @@ assert(
 		(channel === "stable" || channel === "qa"),
 	"版本载荷的产品、平台、版本号或频道标记无效",
 );
-for (const file of [`${product}.exe`, "resources/app.asar"]) {
+for (const file of [
+	`${product}.exe`,
+	"resources/app.asar",
+	"resources/wsl/flower-wsl-amd64",
+	"resources/wsl/flower-wsl-arm64",
+]) {
 	const metadata = await lstat(join(payload, file));
 	assert(metadata.isFile() && metadata.size > 0, `版本载荷缺少完整文件 ${file}`);
 }

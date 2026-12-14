@@ -4,6 +4,7 @@ import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { startMockModel } from "./mock-model.mjs";
+import { clickSend } from "./workspace-chip.mjs";
 
 const [entry, output, tooling] = process.argv.slice(2).map((part) => resolve(part));
 assert(process.platform === "win32" && tooling, "需要 Windows 应用、独立证据目录和 Playwright 路径。");
@@ -135,7 +136,7 @@ async function openRecord(title) {
 }
 async function send(text) {
 	await by("prompt").fill(text);
-	await by("send").click();
+	await clickSend(page);
 	await task(text).waitFor();
 }
 

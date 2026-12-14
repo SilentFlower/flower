@@ -46,7 +46,7 @@ const branchLimit = 2000;
  * @param repo 工作区内的相对目录，"" 为工作区自身；经 workspaceDirectory 拒绝越界、链接与非目录
  * @param options network 为真时允许 https、http、ssh、git 协议，超时放宽到 5 分钟
  */
-async function repository(workspace, signal, repo = "", { network = false } = {}) {
+async function repository(workspace, signal, repo = "", { network = false, filters = true } = {}) {
 	const protocols = network ? networkProtocols : "";
 	if (typeof repo !== "string" || repo.length > 1024) throw new Error("无效的仓库位置。");
 	const root = repo ? await workspaceDirectory(workspace, repo) : await checkRoot(workspace);
@@ -124,14 +124,11 @@ async function repository(workspace, signal, repo = "", { network = false } = {}
 		}
 	}
 	// 暂存也会读取仓库配置的外部过滤器。工作台操作只处理本机文件，避免隐式运行仓库脚本。
-	const filters = await run([
-		"config",
-		"--null",
-		"--name-only",
-		"--get-regexp",
-		"^filter\\..*\\.(clean|smudge|process|required)$",
-	]);
-	for (const key of new Set((filters || "").split("\0").filter(Boolean)))
+	// 只列文件名的命令不读文件内容、不会调用过滤器，可以省去这次读取（WSL 工作区每条 Git 命令都要启动一次 wsl.exe）。
+	const configured = filters
+		? await run(["config", "--null", "--name-only", "--get-regexp", "^filter\\..*\\.(clean|smudge|process|required)$"])
+		: "";
+	for (const key of new Set((configured || "").split("\0").filter(Boolean)))
 		filterOverrides.push("-c", `${key}=${key.endsWith(".required") ? "false" : ""}`);
 	return {
 		run,
@@ -145,7 +142,7 @@ async function repository(workspace, signal, repo = "", { network = false } = {}
  * @param workspace 工作区身份 @param signal 取消读取信号 @returns 以 / 分隔的相对路径，不在 Git 仓库中时为 null
  */
 export async function trackedFiles(workspace, signal) {
-	const { run } = await repository(workspace, signal);
+	const { run } = await repository(workspace, signal, "", { filters: false });
 	const output = await run(["ls-files", "--cached", "--others", "--exclude-standard", "-z"]);
 	return output === null ? null : output.split("\0").filter(Boolean);
 }

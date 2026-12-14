@@ -4,6 +4,7 @@ import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { startMockModel } from "./mock-model.mjs";
+import { chooseFolder } from "./workspace-chip.mjs";
 
 const [entry, output, playwright] = process.argv.slice(2).map((part) => resolve(part));
 const { _electron } = createRequire(join(playwright, "package.json"))("playwright");
@@ -45,7 +46,7 @@ try {
 	await mkdir(workspace, { recursive: true });
 	await writeFile(join(store, "model.json"), JSON.stringify({ modelId: fixture.modelId, baseUrl: fixture.baseUrl }));
 	const page = await open();
-	await page.locator("#workspace").click();
+	await chooseFolder(page);
 	await page.locator("#sidebar-automation").click();
 	await page.locator("#automation-new").click();
 	const due = new Date(Date.now() + 65000);

@@ -6,6 +6,7 @@ import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { setTimeout } from "node:timers/promises";
+import { clickSend } from "./workspace-chip.mjs";
 
 const [exeArg, evidenceArg, toolingArg, gitArg] = process.argv.slice(2);
 assert(
@@ -311,7 +312,7 @@ try {
 	await by("settings-close-dialog").click();
 	await pickFolder(project);
 	await by("prompt").fill("整理本周项目资料");
-	await by("send").click();
+	await clickSend(page);
 	await until(async () => (await state()).sessions.some((item) => item.title === "整理本周项目资料"), "首条会话");
 	await by("workspace-panel-toggle").click();
 	await by("workspace-panel").waitFor();
@@ -634,7 +635,7 @@ try {
 
 	step("九、任务：进行中与已结束分组、状态位、悬停停止");
 	await by("prompt").fill("长任务：汇总三家报价");
-	await by("send").click();
+	await clickSend(page);
 	await tab("panel-tasks");
 	const running = page.locator('.background-row:has(.background-indicator[data-indicator="running"])').first();
 	await running.waitFor();
@@ -681,7 +682,7 @@ try {
 	await by("workspace-menu").getByRole("menuitem", { name: "选择其他文件夹…", exact: true }).click();
 	await until(async () => (await state()).draft?.path.toLowerCase() === multiple.toLowerCase(), "换到多个仓库");
 	await by("prompt").fill("看看这几个仓库");
-	await by("send").click();
+	await clickSend(page);
 	await until(async () => (await state()).sessions.some((item) => item.title === "看看这几个仓库"), "第二个会话");
 	await tab("panel-git");
 	await until(async () => (await page.locator("#git-repo strong").innerText()) === "甲", "非仓库工作区自动选第一个仓库");

@@ -5,6 +5,7 @@ import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
 import { setTimeout } from "node:timers/promises";
+import { chooseFolder, clickSend } from "./workspace-chip.mjs";
 
 const [exeArg, evidenceArg, toolingArg] = process.argv.slice(2);
 assert(
@@ -125,7 +126,7 @@ async function answerDialog(response) {
 async function send(text) {
 	const before = await page.locator('#timeline .task[data-status="succeeded"]').count();
 	await by("prompt").fill(text);
-	await by("send").click();
+	await clickSend(page);
 	return before;
 }
 
@@ -172,7 +173,7 @@ try {
 	await by("save-settings").click();
 	await by("model-overview").waitFor();
 	await by("settings-close-dialog").click();
-	await by("workspace").click();
+	await chooseFolder(page);
 	await page.waitForFunction(() => window.flower.state().then(({ selected }) => Boolean(selected)));
 	const session = (await state()).selected;
 

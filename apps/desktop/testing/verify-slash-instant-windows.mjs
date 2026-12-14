@@ -4,8 +4,9 @@ import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
 import { setTimeout } from "node:timers/promises";
 
-// 「/」菜单即时弹出的 Windows 实机验收：WSL 工作区里技能读取要好几秒，命令仍须立即列出，
+// 「/」菜单即时弹出的 Windows 实机验收：技能读取慢时（WSL 助手不可用、发行版冷启动，逐个访问要好几秒），命令仍须立即列出，
 // 技能读完自动补入；同一工作区再次打开直接用缓存；读取中关闭不再弹出；进出管理页后不显示旧技能。
+// WSL 助手可用时读一次只要一百多毫秒，脚本在主进程给 composer-skills 加 2 秒延迟，稳定复现慢读取。
 // 运行前在 WSL 内准备工作区（技能数量按实际断言，见 PRD）：
 //   mkdir -p /tmp/si-wsl-ws/.claude && cp -r <仓库>/.claude/skills /tmp/si-wsl-ws/.claude/skills
 const [productArg, evidenceArg, toolingArg, workspaceArg] = process.argv.slice(2);
@@ -114,12 +115,17 @@ try {
 	});
 	page = await app.firstWindow();
 	page.setDefaultTimeout(20_000);
-	await host(({ BrowserWindow, dialog }, folder) => {
+	await host(({ BrowserWindow, dialog, ipcMain }, folder) => {
 		BrowserWindow.getAllWindows()[0].setContentSize(1282, 801);
 		// 文件对话框返回 slashQA.folder，换工作区时改它。
 		globalThis.slashQA = { folder };
 		dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [globalThis.slashQA.folder] });
 		dialog.showMessageBox = async () => ({ response: 0 });
+		const read = ipcMain._invokeHandlers.get("flower:composer-skills");
+		ipcMain._invokeHandlers.set("flower:composer-skills", async (...args) => {
+			await new Promise((resolve) => setTimeout(resolve, 2000));
+			return read(...args);
+		});
 	}, workspaceArg);
 	await page.waitForFunction(() => window.flower && document.querySelector("#prompt"));
 	await page.locator("#new-session:not(:disabled)").waitFor();

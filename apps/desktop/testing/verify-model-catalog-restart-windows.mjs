@@ -3,6 +3,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
 import { startMockModel } from "./mock-model.mjs";
+import { chooseFolder, clickSend } from "./workspace-chip.mjs";
 
 const [exeArg, evidenceArg, toolingArg, mode] = process.argv.slice(2);
 assert(
@@ -86,7 +87,7 @@ async function send(label, remote, reasoning, hasAuthorization) {
 	const prompt = `延续刚才的会话：${label}`;
 	const before = remote.observations.attempts.length;
 	await by("prompt").fill(prompt);
-	await by("send").click();
+	await clickSend(page);
 	await page.locator('.task[data-status="succeeded"]').filter({ hasText: prompt }).waitFor();
 	await page.waitForFunction(() => window.flower.state().then(({ modelBusy }) => !modelBusy));
 	const requests = remote.observations.attempts.slice(before);
@@ -99,7 +100,7 @@ try {
 	await save({ baseUrl: origin.baseUrl, apiKey: initialKey });
 	serviceId = (await state()).modelSettings.id;
 	assert.deepEqual((await state()).modelSettings.available, []);
-	await by("workspace").click();
+	await chooseFolder(page);
 	await page.waitForFunction(() => window.flower.state().then(({ selected }) => Boolean(selected)));
 	await discover();
 	assert.deepEqual((await state()).modelSettings.available, ["low", "high"]);

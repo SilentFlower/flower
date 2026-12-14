@@ -255,6 +255,7 @@ export function rankWorkspaceFiles(files, query, limit = 50)
 ### 3. Contracts
 
 - 清单与回复路径核对共用 `workspaceFiles`；Main 按工作区缓存 30 秒，避免逐字查询都调用 Git 或遍历。
+- Git 清单（`trackedFiles`）用 `repository(..., { filters: false })`，不先读过滤器配置：`ls-files` 不读文件内容、不会调用过滤器，WSL 工作区每条 Git 命令都要启动一次 `wsl.exe`（约 0.2 秒）。遍历在 WSL 工作区经助手逐层列目录，见「WSL 助手」。
 - 只返回 `canAttachWorkspaceFile` 为真的文件；排序依次为文件名前缀、文件名包含、路径包含，同级按路径长度再按 `zh-CN`。
 - 渲染层：`@` 位于行首或空白后才触发，查询不含空白与 `@`；输入法组合中不触发；列表打开时在捕获阶段截获 ↑/↓/Enter/Tab/Esc 并 `stopImmediatePropagation`，不触发历史召回与发送；确认后删除 `@查询` 再调用 `referenceFile`。
 
@@ -1092,6 +1093,7 @@ diagnosticText(info, home) / diagnosticBundle(text, logs)
 
 - 位置：`launchWorkbench` 设定 userData 后 `app.setAppLogsPath()`，Windows/Linux 为 `<userData>/logs`，macOS 为 `~/Library/Logs/<应用名>`。当前文件 `flower-desktop.log`；写入后会超过上限时改名为 `flower-desktop-YYYYMMDD-HHmmss-SSS.log`。创建时与每次轮转后删除修改时间早于 7 天的 `flower-desktop*.log`。写入串行，任何文件错误静默。
 - 内容：只记元数据。字符串经 `redact`（网址只留协议与主机，止于全角标点；`Bearer`、`sk-`、JWT、`api_key`/`token`/`password` 等键值与 32 位以上长串换成 `[redacted]`；主目录换成 `~`）并截断到 300 字符。模型错误只记 gateway 提取的错误码与连接错误码；MCP 连接失败不含 stdio 的 stderr。
+- 诊断页另有「WSL 加速」一组（`wsl-acceleration`），见「WSL 助手」。
 - 诊断信息：版本与平台、代理、压缩设置、模型服务（名称、主机、模型、上下文窗口、Key 是否设置）、MCP 服务（名称、HTTP 主机或命令文件名、状态），整体再经 `redact`。不含会话、Key、请求头、环境变量值与命令参数。
 - 导出：保存对话框（默认「Flower 诊断 YYYY-MM-DD.txt」）→ `flush` → 诊断信息 + 各日志文件原文（按时间先后，以文件名为段落标题），`flag: "wx"`。
 
@@ -1377,7 +1379,7 @@ desktop.focus(boolean); desktop.notices; desktop.flashes
 ### 1. Scope / Trigger
 
 - 触发：改动 `index.html` 侧栏（`#session-search-region`、`#session-filters`、`.sidebar-view`、`#theme-open`）、首页工作区标签 `#workspace` / `#workspace-menu`、顶栏 `#title-workspace`；`ui/agent.js` 的 `sessionList` 选项、`showGroup`、`workspaceLocation`；`renderer.js` 的 `renderSessionFilter`、`focusSearch`、`clearSearch`、`openFilters`、`syncWorkspaceChip`、`openWorkspaceMenu`、`switchWorkspace`、`carryPrompt` 与发送处理器。
-- Main 与 preload 不变：工作区标签复用 `manageSidebar("workspace", id, "create")` 与 `chooseWorkspace()`。
+- 工作区标签复用 `manageSidebar("workspace", id, "create")` 与 `chooseWorkspace()`；「选择 WSL 文件夹…」另用 `wslDistros()` 与 `chooseWorkspace({ wsl })`（Main 的 `wsl-distros`、`choose-workspace`）。
 
 ### 2. Signatures
 
@@ -1393,8 +1395,11 @@ workspaceLocation(entry, entries) // → "" | "…\\项目甲"：只有同名工
 localStorage["flower.desktop.sidebar.folded"] = JSON.stringify(string[]) // 写入前过滤已不存在的工作区
 localStorage["flower.desktop.sidebar.view"] = "session" | "workspace"   // 沿用
 // renderer.js
-openWorkspaceMenu(sendAfter: boolean) // 没有工作区时直接 chooseWorkspace()
-switchWorkspace(workspaceId?: string, sendAfter: boolean) // 无 ID 时打开文件夹对话框
+openWorkspaceMenu(sendAfter: boolean) // 没有工作区且没有 WSL 发行版时直接 chooseWorkspace()
+switchWorkspace(workspaceId?: string, sendAfter: boolean, wsl?: string) // 无 ID 时打开文件夹对话框，wsl 为起始发行版
+// preload → Main
+chooseWorkspace(options?: { wsl?: string }) → 草稿 ID | undefined // wsl 须在 wslDistros() 中，对话框起点为 wslHome(wsl)
+wslDistros() → string[]                                           // 不是 Windows、没装 WSL 时为空
 ```
 
 ### 3. Contracts
@@ -1436,6 +1441,9 @@ switchWorkspace(workspaceId?: string, sendAfter: boolean) // 无 ID 时打开文
   - 没有草稿时带 `data-empty`，文字为「选择工作区」；
   - 菜单置顶在前，路径从开头省略（`direction: rtl` 加 `bdi`），与标签左对齐；
   - 当前草稿带附件时提示「附件不会带到新工作区」。
+  - 「选择其他文件夹…」之后，装了 WSL 时再列 WSL 项：只有一个发行版为「选择 WSL 文件夹…」，多个时每个一项「选择 WSL 文件夹（<名称>）…」。对话框从该发行版默认用户的主目录打开（`printenv HOME`，查不到时为发行版根目录）：Windows 文件夹对话框的左栏只展开起始位置所在的分支，从本地目录打开时几乎找不到 WSL。
+  - 发行版在状态首次就绪时读一次（Main 初始化完成前读不到），之后每次打开菜单在后台重读，有变化且菜单还开着时重绘。
+  - 没有工作区时：装了 WSL 也先弹菜单（只有「选择其他文件夹…」与 WSL 项，没有分隔线）；没装 WSL 时直接打开对话框。
 - 文字转移：
   - `switchWorkspace` 只在首页或未发送草稿时置 `carryPrompt`；
   - `update()` 在切到新建草稿时，`(old === "" || carryPrompt) && created` 才把输入框文字搬过去，用后清除；
@@ -1453,11 +1461,14 @@ switchWorkspace(workspaceId?: string, sendAfter: boolean) // 无 ID 时打开文
 | 状态未就绪时触发 `onFold` | 原样保存，不按未列出的工作区过滤 |
 | 对话框取消，或 `ui.state().selected` 不是新草稿 | 不发送，`carryPrompt` 在 `finally` 中清除 |
 | 选的是当前草稿的工作区 | 不新建草稿；`sendAfter` 时直接发送 |
+| `chooseWorkspace({ wsl })` 的发行版不在 `wslDistros()` 中 | 「找不到这个 WSL 发行版，请确认它已安装。」 |
 
 ### 5. Scenarios and Examples
 
 - Normal：首页写好文字，标签选「合同」，文字仍在、侧栏不新增会话；发送后会话归入「合同」。
-- Base：首次启动没有任何工作区，按发送直接打开文件夹对话框；选定后这条消息直接发出。
+- Base：首次启动没有任何工作区、没装 WSL，按发送直接打开文件夹对话框；选定后这条消息直接发出。装了 WSL 时先弹菜单，选「选择 WSL 文件夹…」，对话框从 `\\wsl.localhost\ubuntu\root` 打开。
+- Incorrect use：渲染层加载时就调用 `wslDistros()`。Main 还在初始化，调用失败，第一次打开菜单没有 WSL 项。
+- Correct handling：状态首次就绪时读，打开菜单时后台重读并在有变化时重绘。
 - Incorrect use：筛选行在 `pointerdown` 时就收起。列表随之上移，Windows 在抬起时才判定点击和右键菜单，结果落到另一行（`verify-sidebar-sessions-windows.mjs` 右键会话不出菜单）。
 - Correct handling：侧栏内的指针操作先保留筛选行，点到侧栏以外或键盘离开时再收起。
 - Incorrect use：组头悬停状态用 `:focus-within` 隐藏。鼠标点折叠后焦点留在组头，会话数一直被「+」「⋯」遮住。
@@ -1478,6 +1489,8 @@ switchWorkspace(workspaceId?: string, sendAfter: boolean) // 无 ID 时打开文
   - 工作区标签切换带文字；
   - 无工作区发送；
   - 建议卡片与字标；
+- Windows 脚本点 `#workspace` 选文件夹时用 `testing/workspace-chip.mjs` 的 `chooseFolder(page)`：弹出菜单时接着点「选择其他文件夹…」。装了 WSL 的机器上，没有工作区也会弹菜单。
+- Windows `verify-wsl-accel-windows.mjs` 阶段 6：新资料目录弹出菜单、两项文字、WSL 项的对话框起点与选回后进入草稿。
   - 深浅截图。
 
 ## Scenario: 右栏的仓库参数、打开方式与 Monaco 查看
@@ -2071,6 +2084,7 @@ slashQuery(value, caret) / mentionSource(actions)
 - 存储：`<资料>/skills/index.json` 为 `{ version: 1, skills: [{ id, scope: "personal" | <工作区 64 位>, folder: UUID, enabled, token: UUID, origin?: { source, path } }], disabled: { [workspaceId | "builtin"]: string[] } }`。文件在 `skills/<folder>/`；`name`、`description` 每次从 `SKILL.md` 读。
 - 范围与 `ref`：
   - `place` 为 `personal`、`stored`（升级前按工作区导入）、`project`（工作区 `.claude/skills/<dir>`，实时扫描，最多 100 个文件夹，停用记在 `disabled[workspaceId]`，不改文件）、`builtin`。
+  - `project` 的解析结果按 `workspace.id` 缓存在各自的 `createSkills` 实例里（Main 与 worker 各一份）：签名为 `JSON.stringify([技能目录, 文件夹名（排序后前 100 个）, 各 SKILL.md 的 [修改时间, 大小]])`（WSL 经助手时为 `[类型, 修改时间, 大小]`），每次读取先算签名，相同就复用，启用状态每次按 `disabled` 重新标出。签名在扫描之前取，扫描期间文件变化会在下一次读取时重扫。技能文件夹按列目录的结果（链接不算目录）直接拼路径，不再逐个 `workspaceDirectory`。点开会话、发消息时运行时都会重新组装工具，WSL 工作区每次重扫 24 个技能要 2.5 秒，这是 0.1.12 点开会话要 6～10 秒的主因。
   - `ref` 为 `<place>:<folder 或 dir>`。界面与 IPC 按 `ref` 指定条目，选用与模型工具按 `id` 取生效条目。
 - 同名优先级：`stored` → `project` → `personal` → `builtin`，先到先得；停用与无法读取的条目不参与。被覆盖的条目带 `shadowedBy: "workspace" | "personal"`，不进 `available`、`tools` 与「/」菜单。
 - `PublicSkill`：`{ kind: "skill", ref, id, name, description, place, enabled, shadowedBy?, origin?: { source }, error? }`；`detail` 另有 `body`、`files`（相对路径，最多 200 条）、`location`。
@@ -2104,7 +2118,7 @@ slashQuery(value, caret) / mentionSource(actions)
   - 技能按 `workspaceId`（`currentOwner()` 的草稿或会话）缓存 `{ list, loading }`：`fresh` 或没有条目时后台读取，同一工作区不并发；成功替换 `list`，失败保留旧 `list`。`fresh` 且没有 `list` 时先 `Promise.race` 等读取最多 `skillGrace`（150 ms）：本地工作区几十毫秒读完，首屏直接带技能、不闪占位项（不等时本地首次比 0.1.12 晚约 120 ms）。仍在读取且没有缓存、或缓存中没有任何匹配时，末尾追加停用的占位项「正在读取技能…」（分组「技能」）。
   - 读取结束调用 `completionPicker` 返回的 `update()`：列表开着就立即按当前输入重新查询（`refresh(keep, 0)`，不经 120 ms 输入合并），并按 `describe(item).name` 找回原高亮项（含停用项，方向键可以停在停用项上）；列表已关闭不重新打开。
   - `#workbench` 的 `managementchange`（进出任一管理页）调用 `slashSource.clear()`，技能页改动后不显示旧列表。
-  - Windows 验收：`verify-slash-instant-windows.mjs` 用 WSL 工作区断言首次「/」500 ms 内列出命令与占位项；`verify-skills-plus-windows.mjs` 的 `slash()` 等占位项消失后再核对候选。
+  - Windows 验收：`verify-slash-instant-windows.mjs` 用 WSL 工作区，并在主进程给 `composer-skills` 加 2 秒延迟复现慢读取，断言首次「/」500 ms 内列出命令与占位项；`verify-skills-plus-windows.mjs` 的 `slash()` 等占位项消失后再核对候选。
 
 ### 4. Validation & Error Matrix
 
@@ -2152,6 +2166,7 @@ slashQuery(value, caret) / mentionSource(actions)
   - 个人技能跨工作区；`skill` 工具读正文、附带文件，越界、二进制、缺文件、链接逃逸拒绝。
   - `.claude/skills` 实时生效、覆盖、停用不改文件、不能删除；表单校验与同名。
   - 编辑保留其他 YAML 头字段、改名换 `id`；内置技能不能编辑、可停用。
+  - 工作区技能缓存：内容改了但修改时间与大小不变时沿用（证明没有重读），另一个实例读到现状；修改时间变化、启停、增删文件夹、改坏再修好、删除技能目录都在下一次读取时反映。
   - 迁移可重入与令牌保持；重新同步覆盖与来源缺失；`commandPath`；100 个以上工作区技能时新建仍正常返回。
 - `testing/skill-sources.test.mjs`：
   - 用户目录与插件；UTF-16LE 发行版列表、`docker-desktop` 跳过、超时只跳过该发行版、没装 WSL。
@@ -2292,7 +2307,8 @@ readEditable / saveEditable / createEntry / renameEntry / trashEntry(workspace, 
 - 右键菜单：`edit === true` 时在「复制路径」之后加分隔线与「新建文件」「新建文件夹」（文件行由渲染层换成所在目录），非 `.` 另有「重命名」「删除」；`edit` 缺省时与改动前相同，会话区路径链接的菜单不带这些项。
 - 搜索：
   - 内容匹配共用 `searchScope` + `matchFiles`（规则见「工作区编辑与命令工具」）；最多 500 处，片段截到 300 字，命中范围随之截断；非正则按字面转义。
-  - 文件名匹配：非正则且关键字不超过 200 字时，用 `rankPaths` 对 `cachedFiles` 取前 20 个（不限附件格式）。
+  - 文件名匹配：非正则且关键字不超过 200 字时，用 `rankPaths` 对 `cachedFiles` 取前 20 个（不限附件格式）。取清单（WSL 工作区要经 `wsl.exe` 调用 Git）与正文搜索同时进行，正文搜索先失败时吞掉清单的拒绝。
+  - 正文：非正则时把关键字作为 `literal` 交给 `matchFiles`，WSL 工作区的助手据此先筛掉必然不含它的文件，见「WSL 助手」。
   - Main 新搜索先中止上一个，与会话切换信号合并；渲染层忽略「操作已取消」。开始搜索时清空结果区，进度、结果与错误都紧接在搜索栏下。
   - 搜索栏有两个文本输入且没有提交按钮，浏览器不做隐式提交：回车在两个输入框的 `keydown` 上处理。
 
@@ -2548,3 +2564,107 @@ submit_plan({ title: string(1..60 字), plan: string(1..20000) })
   - 修改意见与被取代；重启后批准；
   - 请求批准档的排队批准（标「批准计划」、无插话与编辑按钮）与审批；
   - 开关关闭时授权不变；卡内报错没有 IPC 前缀；深色 660 宽。
+
+## Scenario: WSL 助手：WSL 工作区的批量读取与诊断
+
+### 1. Scope / Trigger
+
+- 触发：改动 `wsl-helper/`（Go）、`workbench/wsl-helper.mjs`，或 `file-tools.mjs` 的 `walkFiles` / `matchFiles`、`workspace.mjs` 的 `walkFiles` / `locatePath` / `listWorkspaceEntries` / `resolveMentionedPaths`、`skills.mjs` 的工作区技能扫描、Main 的 `wsl-acceleration` 与助手配置、worker 的 `init` 帧，或打包脚本中的 `resources/wsl`。
+- 原因：Windows 侧经 `\\wsl.localhost\…`（9P）逐个访问 WSL 文件，每次 3～23 ms；扫描类操作一次要上千次。助手在发行版内一次做完一批，只返回目录列表与文件内容，判断逻辑仍在 Windows 侧，结果须与逐个访问逐项相同。
+
+### 2. Signatures
+
+```js
+// workbench/wsl-helper.mjs（Main 与 worker 共用，不导入 workspace.mjs）
+wslExe() / wslDistros() → string[] / wslHome(distro) → "\\\\wsl.localhost\\<发行版>\\<HOME>"
+wslLocation(path) → { distro, linux } | undefined      // 只认 Windows 上的 \\wsl.localhost\ 与 \\wsl$\
+wslBinaries(directory) → { amd64, arm64 }              // <目录>/flower-wsl-amd64、flower-wsl-arm64
+createWslHelpers({ binaries, spawn?, start = 15000, location = wslLocation })
+	→ { location, request(distro, op, args, signal?), batch(op, paths, extra?, signal?), status(), close() }
+configureWslHelpers(options?) / wslHelpers() / wslBatch(op, paths, extra?, signal?) → results | undefined
+listDirectories(directories, signal?) // AsyncGenerator：同一发行版一次 list，否则逐个 opendir（用到时才打开）
+wslEntries(listing) // → 带 isFile / isDirectory / isSymbolicLink 的条目，供现有遍历代码复用
+class WslUnavailable extends Error
+// file-tools.mjs
+matchFiles({ ..., literal? }) // 字面搜索时的关键字，助手据此先筛
+// Main / preload
+wslAcceleration() → [{ distro, state: "ready" | "starting" | "idle" | "failed", version?, arch?, reason? }]
+// runtime-host.mjs：createRuntimeHost({ ..., wsl }) → init 帧带 { wsl: { amd64, arm64 } }
+```
+
+```text
+# Go 助手协议：标准输入每行 { id, op, paths?, limit?, text?, contains?, fold? }，标准输出每行 { id, result } 或 { id, error }
+hello                    → { version, arch }
+list    paths            → [{ entries: [{ name, type, size, mtimeMs }], skipped?, dev, ino } | { error }]
+read    paths, limit     → [{ size, mtimeMs, data(base64) } | { error }]，可选 text / contains / fold
+resolve paths            → [{ real, type, dev, ino } | { error }]
+# type：file | directory | symlink | other（lstat，不跟随链接）；dev、ino 为十进制文字
+# error：ENOENT ENOTDIR EACCES EPERM ELOOP EISDIR、not-absolute、not-file、too-large、binary、no-match，或系统错误原文
+# 整个请求的 error：bad-request（JSON 无效或 read 缺 limit）、unknown-op
+```
+
+### 3. Contracts
+
+- 进程：
+  - `wsl.exe --distribution <发行版> --exec /bin/sh -c <脚本> sh <amd64 的 Windows 路径> <arm64 的 Windows 路径>`，脚本按 `uname -m` 选程序、`wslpath -u` 换成 Linux 路径后 `exec`；环境带 `WSL_UTF8=1`。
+  - 启动前 `access` 两个程序；15 秒内 `hello` 不回即结束进程。
+  - 启动失败记原因，60 秒内同一发行版直接抛 `WslUnavailable`，不反复拉起；之后的请求重新尝试。
+  - 运行中退出（空闲退出、被结束）时，进行中的请求以 `WslUnavailable` 失败，`request` 重新启动并重试一次。
+  - 助手空闲（没有进行中的请求）5 分钟或标准输入关闭即退出；Main 与 worker 各一个实例，进程退出时随之退出。
+- 程序位置：安装包 `resources/wsl/`（`process.resourcesPath`）；开发环境 `wsl-helper/bin/`（`npm run build:wsl-helper -w @flower-ai/flower-desktop`，gitignore）。只在 Windows 上 `configureWslHelpers`。
+- `batch` 只在全部路径属于同一发行版时请求；助手不可用或出任何错误时返回 `undefined`（取消信号已触发时抛出取消原因），调用方照原样逐个访问。
+- 接入点（WSL 工作区且助手可用时）：
+
+| 位置 | 做法 | 与逐个访问保持一致的规则 |
+| --- | --- | --- |
+| `file-tools.mjs` / `workspace.mjs` 的 `walkFiles` | 逐层 `listDirectories`：一层一次 `list` | 层内按原队列顺序处理，预算、跳过规则与截断点不变 |
+| `matchFiles` | 每 16 个文件一次 `read`（`limit` 2 MiB、`text: true`） | 没有 `data` 的项（超限、非普通文件、`binary`、`no-match`、读取失败）跳过，与 `decodeText` / 逐行匹配跳过的相同 |
+| 右栏全文搜索 | `literal` 为关键字（正则模式为空） | 区分大小写时一律先筛；忽略大小写时只在关键字全为可见 ASCII 与汉字、假名、谚文、CJK 标点时先筛（JS 非 u 模式的 `i` 只让 ASCII 字母互相匹配） |
+| `locatePath`（`workspaceDirectory`、`workspaceEntryPath`） | `checkRoot`（UNC）后一次 `resolve` | `real` 须与请求的 Linux 路径完全相同、类型相符；`ENOENT` / `ENOTDIR` 报「文件不存在或已被移动」；其余不符照常 `locate`，错误相同 |
+| `listWorkspaceEntries` | `checkRoot` + `resolve` + `list` + `checkRoot` | `list` 的 `dev`、`ino` 须与 `resolve` 相同（中途没被换掉）；列出后再核对一次根目录身份，被换掉时报「工作区位置已变化，请重新选择」，与逐个访问列出后再 `locate` 一致；其余不符照常两次 `locate` 加 `opendir` |
+| `resolveMentionedPaths` | 候选路径一次 `resolve` | 同 `locatePath` 的文件规则，按原顺序取前 20 个 |
+| `skills.mjs` 工作区技能 | 技能目录与各技能文件夹各一次 `list` 作签名，变化时一次 `read`（256 KiB） | `SKILL.md`：`ENOENT` 跳过，空文件、超限、链接、非 UTF-8 报「技能文件须为不超过 256 KiB 的普通 UTF-8 文本。」 |
+
+- 助手的 `binary` 与 `decodeText` 相同：没有 `EF BB BF` / `FF FE` 开头且前 8000 字节有 NUL。`no-match` 只对合法 UTF-8 下结论（`FF FE` 开头不是合法 UTF-8），`fold` 只折叠 ASCII。
+- 写入类操作（编辑、保存、新建、改名、删除、工具写文件）、单个文件的预览与读取、Git 都不走助手。
+- 诊断：Main 的 `wsl-acceleration` 用 `wslDistros()` 加 Main 助手的 `status()`，不主动启动发行版。设置 › 诊断「WSL 加速」（`#diagnostics-wsl`，没装 WSL 时隐藏）每个发行版一行：
+  - `ready` 或带版本的 `idle`：「已启用」，提示「助手 <版本> · <架构>」；后者另写「空闲时已退出，下次使用时自动启动」；
+  - `starting`：「正在启动」；
+  - 没有版本的 `idle`：「尚未使用」；
+  - `failed`：「不可用」，提示为原因加「现已退回逐个读取，结果相同但较慢。」。
+  - 进入页面时先显示上次的行，读到新状态再替换。
+- 打包：`package-windows.mjs` 调 `buildWslHelper(<resources>/wsl, version)`（`CGO_ENABLED=0 GOOS=linux`，`-trimpath -buildvcs=false -ldflags "-s -w -X main.version=<版本>"`）；`release-windows.mjs` 要求载荷含两个程序；发版流水线两个 Windows 作业装 Go（`actions/setup-go`，`go-version-file: apps/desktop/wsl-helper/go.mod`）。macOS 不带。
+
+### 4. Validation & Error Matrix
+
+| 条件 | 结果 |
+| --- | --- |
+| 找不到 Go 或低于 1.22 | 打包报「编译 WSL 助手需要 Go 1.22 以上…」，不生成载荷 |
+| 载荷缺 `resources/wsl/flower-wsl-*` | `release-windows.mjs` 报「版本载荷缺少完整文件 …」 |
+| 安装目录里没有程序 | `failed`：「没有找到 WSL 助手程序，安装包可能不完整，请重新安装 Flower。」 |
+| 架构不是 x86_64 / arm64（退出码 90） | 「这个发行版的处理器架构不受支持…」 |
+| `wslpath` 失败（91）/ 看不到安装目录（92） | 指向 `/etc/wsl.conf` 的 `[automount]`，改后 `wsl --shutdown` |
+| 程序不能执行（126） | 「Windows 盘以 noexec 挂载…」 |
+| 其他退出 | 「发行版无法启动 WSL 助手：<wsl.exe 或 sh 的输出>」或带退出码 |
+| 15 秒没有握手 | 「WSL 助手 15 秒内没有响应，发行版可能启动过慢或卡住。」 |
+| 上述任一 | 60 秒内直接视为不可用；所有接入点退回逐个访问 |
+
+### 5. Scenarios and Examples
+
+- Normal：用户的 flower 工作区（2108 个可搜索文件）在 Windows 上：点开会话 0.26～0.34 秒（原 6～10 秒），首次「/」技能 0.38 秒，文件树一层 30～40 ms，右栏全文搜索 0.34 秒（原 4.8 秒以上；逐个访问现已用满 15 秒上限）。
+- Base：助手不可用时功能照常，结果与经助手相同，只是慢；诊断页写明原因。
+- Incorrect use：忽略大小写时对任意关键字按字节先筛。「äöü」在 JS 的 `i` 下匹配「ÄÖÜ」，按字节比较漏掉，搜索结果少了文件。
+- Correct handling：只在关键字全为可见 ASCII 或没有大小写的文字时按字节比较，只折叠 ASCII；GBK、UTF-16 等非 UTF-8 文件一律传回。
+- Incorrect use：拿助手的 `dev`、`ino` 与 Windows 侧 `stat` 的结果比，判断目录有没有被换掉。两边编号不同，永远不等。
+- Correct handling：根目录身份经 UNC `checkRoot`；目录前后是否同一个，用助手 `resolve` 与 `list` 各自的 `dev`、`ino` 比。
+- Incorrect use：文件树快路径只在列目录之前 `checkRoot`。根目录在列出期间被换成同一路径下的另一个真实目录时，助手前后结果一致，照常返回别的目录的条目。
+- Correct handling：列出之后再 `checkRoot` 一次（UNC 约 27 ms，文件树一层仍在 60～80 ms）。
+- Incorrect use：把逐个访问换成整层 `readdir` 并行。WSL 以外的工作区多读不需要的目录，遍历到上限时也比原来慢。
+- Correct handling：`listDirectories` 只在 WSL 时整层请求，其余仍逐个 `opendir`。
+
+### 6. Tests Required
+
+- `wsl-helper/main_test.go`（`go vet`、`go test -race`）：`hello`；`list` 的类型（链接、管道为 `other`）、非 UTF-8 名称计数、错误代号；`read` 拒绝链接、管道（不阻塞）、目录与超限，`binary` / `no-match` 的判定与 BOM、GBK、UTF-16；`resolve` 与 `list` 的 `dev`、`ino` 一致；坏请求、未知操作、50 个并发请求、空闲退出、输入关闭退出。
+- `testing/wsl-helper.test.mjs`（本机编译的助手代替 `wsl.exe`，没有 Go 时跳过）：握手与并发、`status`；空闲退出与被结束后自动重启；退出码 91 的原因与 60 秒冷却（不再启动）、`wsl.exe` 输出写进原因、没有程序时不启动；握手超时结束进程；取消抛取消原因；跨发行版不批量；`wslLocation` 的写法。
+- `testing/wsl-parity.test.mjs`（同一目录分别逐个访问与经助手，结果 `deepEqual`）：右栏搜索（字面、ASCII 忽略大小写、区分大小写、德文字母、正则）、`search_files`、`find_files`；21000 个文件时遍历与搜索的截断点；@ 补全遍历、文件树、回复路径核对；`workspaceDirectory` / `workspaceEntryPath` / `listWorkspaceEntries` 的结果与报错；工作区技能清单；文件树经助手列出期间根目录被换掉时报「工作区位置已变化」。
+- Windows `verify-wsl-accel-windows.mjs`：见 windows-verification.md「WSL 加速」。

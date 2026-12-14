@@ -4,6 +4,7 @@ import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
 import { setTimeout } from "node:timers/promises";
 import { startMockModel } from "./mock-model.mjs";
+import { clickSend } from "./workspace-chip.mjs";
 
 // 计划模式的 Windows 实机验收：输入框开关与「/plan」、完全访问下的只读计划、计划审阅卡（执行档位、只读提示、
 // 修改意见与被取代）、重启后批准并执行、请求批准档的排队批准与逐项审批、深色窄窗，以及开关关闭时授权不变。
@@ -101,7 +102,7 @@ async function settled() {
 async function send(input) {
 	const before = await tasks().count();
 	await by("prompt").fill(input);
-	await by("send").click();
+	await clickSend(page);
 	await until(async () => (await tasks().count()) > before, "消息出现在会话区");
 	await settled();
 }
@@ -262,7 +263,7 @@ try {
 	let release;
 	gate = { promise: new Promise((resolve) => (release = resolve)), resolve: () => release() };
 	await by("prompt").fill("慢一点");
-	await by("send").click();
+	await clickSend(page);
 	await until(async () => (await state()).sessions.some(({ busy }) => busy), "会话忙");
 	await second.getByRole("button", { name: "批准并执行", exact: true }).click();
 	const queued = page.locator("#queue .queue-item", { hasText: "已批准计划，开始执行" });
@@ -300,7 +301,7 @@ try {
 	await evaluate((id) => window.flower.setWriteMode(id, "auto"), session);
 	gate = { promise: new Promise((resolve) => (release = resolve)), resolve: () => release() };
 	await by("prompt").fill("慢一点");
-	await by("send").click();
+	await clickSend(page);
 	await until(async () => (await state()).sessions.some(({ busy }) => busy), "会话忙");
 	// 经接口先批准一次（排进队列），卡片本身仍是待批准，再点卡上的批准。
 	const pending = (await evaluate((id) => window.flower.history(id), session))

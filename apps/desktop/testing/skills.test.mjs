@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -331,4 +331,50 @@ test("工作区已有 100 个以上技能文件夹时，新建到工作区仍返
 	const { skill } = await skills.create(workspace, { name: "zz-last", description: "排在最后。", body: "# 最后\n" });
 	assert.deepEqual([skill.ref, skill.id, skill.place, skill.enabled], ["project:zz-last", "zz-last", "project", true]);
 	assert.match(await readFile(join(base, "zz-last", "SKILL.md"), "utf8"), /排在最后/);
+});
+
+test("工作区技能按签名缓存：文件夹与 SKILL.md 未变时不重读，改动、增删与启停立即生效，各实例缓存独立", async (t) => {
+	const { profile, project, workspace } = await setup(t);
+	const base = join(project, ".claude", "skills");
+	const file = join(base, "lint", "SKILL.md");
+	const stamp = new Date("2026-01-01T00:00:00Z");
+	await skillFolder(join(base, "lint"), "lint", {}, "第一版");
+	await utimes(file, stamp, stamp);
+	const main = createSkills({ directory: profile });
+	const worker = createSkills({ directory: profile });
+	const projectRows = async (skills) =>
+		(await skills.list(workspace))
+			.filter(({ place }) => place === "project")
+			.map(({ id, description, enabled, error }) => [id, error ?? description, enabled]);
+	assert.deepEqual(await projectRows(main), [["lint", "第一版", true]]);
+
+	// 内容改了，但修改时间与大小都没变：签名相同，沿用缓存，说明没有重读 SKILL.md。
+	await writeFile(file, markdown("lint", "第二版"));
+	await utimes(file, stamp, stamp);
+	assert.deepEqual(await projectRows(main), [["lint", "第一版", true]]);
+	// 另一个实例（Main 与 worker 各一个）有自己的缓存，读到文件现状。
+	assert.deepEqual(await projectRows(worker), [["lint", "第二版", true]]);
+
+	// 修改时间变化后重读；启停只改记录，从缓存条目重新标出。
+	await utimes(file, stamp, new Date("2026-01-01T00:00:01Z"));
+	assert.deepEqual(await projectRows(main), [["lint", "第二版", true]]);
+	await main.setEnabled(workspace, "project:lint", false);
+	assert.deepEqual(await projectRows(main), [["lint", "第二版", false]]);
+	assert.deepEqual(await projectRows(worker), [["lint", "第二版", false]]);
+	await main.setEnabled(workspace, "project:lint", true);
+
+	// 增删技能文件夹、SKILL.md 改坏再修好，下一次读取都反映出来。
+	await skillFolder(join(base, "review"), "review");
+	assert.deepEqual(await projectRows(main), [
+		["lint", "第二版", true],
+		["review", "review 的说明", true],
+	]);
+	await writeFile(join(base, "review", "SKILL.md"), "没有头部");
+	assert.match((await projectRows(main))[1][1], /YAML 头部/);
+	await writeFile(join(base, "review", "SKILL.md"), markdown("review", "修好了"));
+	assert.deepEqual((await projectRows(main))[1], ["review", "修好了", true]);
+	await rm(join(base, "lint"), { recursive: true });
+	assert.deepEqual(await projectRows(main), [["review", "修好了", true]]);
+	await rm(base, { recursive: true });
+	assert.deepEqual(await projectRows(main), []);
 });

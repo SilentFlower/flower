@@ -4,6 +4,7 @@ import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
 import { setTimeout } from "node:timers/promises";
 import { startMockModel } from "./mock-model.mjs";
+import { clickSend } from "./workspace-chip.mjs";
 
 const [exeArg, evidenceArg, toolingArg] = process.argv.slice(2);
 assert(
@@ -142,7 +143,7 @@ async function openPicker() {
 
 async function send(prompt) {
 	await by("prompt").fill(prompt);
-	await by("send").click();
+	await clickSend(page);
 }
 
 async function run(prompt) {

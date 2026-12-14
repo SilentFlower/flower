@@ -9,6 +9,7 @@
 	},
 	"main": "workbench/entry.mjs",
 	"scripts": {
+		"build:wsl-helper": "node scripts/build-wsl-helper.mjs",
 		"package:windows": "node scripts/package-windows.mjs",
 		"release:windows": "node scripts/release-windows.mjs",
 		"release:macos": "node scripts/release-macos.mjs",

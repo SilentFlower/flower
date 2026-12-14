@@ -1,6 +1,6 @@
 (() => {
 	/**
-	 * 设置中的「诊断」：版本信息、网络代理与运行日志三组设置行（D1）。进入栏目时向 Main 读取最新信息。
+	 * 设置中的「诊断」：版本信息、WSL 加速（装了 WSL 时）、网络代理与运行日志几组设置行（D1）。进入栏目时向 Main 读取最新信息。
 	 * 代理选「跟随系统」「不使用代理」时即改即存；选「手动」时出现地址行，点「保存」前不改变当前生效的设置，
 	 * 此时离开栏目先确认（S5）。
 	 * @param host 工作台受限接口
@@ -65,9 +65,45 @@
 			pick(savedMode);
 		}
 
+		/**
+		 * WSL 加速的一行：已启用（助手版本与架构）、尚未使用、正在启动或不可用（原因与改法）。
+		 * @param {{ distro: string, state: string, version?: string, arch?: string, reason?: string }} item 发行版状态
+		 * @returns {HTMLElement} 设置行
+		 */
+		function wslRow({ distro, state, version, arch, reason }) {
+			const helper = version && `助手 ${version} · ${arch}`;
+			const [badge, text, hint] =
+				state === "failed"
+					? ["failed", "不可用", `${reason}现已退回逐个读取，结果相同但较慢。`]
+					: state === "ready"
+						? ["enabled", "已启用", helper]
+						: state === "starting"
+							? ["", "正在启动", "发行版首次启动可能需要几秒。"]
+							: version
+								? ["enabled", "已启用", `空闲时已退出，下次使用时自动启动（${helper}）。`]
+								: ["", "尚未使用", "打开这个发行版里的工作区时自动启用。"];
+			const label = element("div", "settings-row-label");
+			label.append(element("span", "settings-row-name", distro), element("span", "settings-row-hint", hint));
+			const tag = element("span", "management-badge", text);
+			if (badge) tag.dataset.state = badge;
+			const control = element("div", "settings-row-control");
+			control.append(tag);
+			const row = element("div", "settings-row");
+			row.append(label, control);
+			return row;
+		}
+
+		// 读取发行版要调用 wsl.exe，不挡住其他信息；没装 WSL 时整组隐藏。
+		async function renderWsl() {
+			const rows = await host.wslAcceleration().catch(() => []);
+			by("diagnostics-wsl").hidden = !rows.length;
+			by("diagnostics-wsl-rows").replaceChildren(...rows.map(wslRow));
+		}
+
 		pane.addEventListener("managemententer", async () => {
 			feedback(proxyStatus, "");
 			feedback(status, "");
+			void renderWsl();
 			try {
 				render(await host.diagnostics());
 			} catch (error) {

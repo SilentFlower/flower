@@ -7,6 +7,7 @@ import { previewDelimitedTable, previewDocx } from "./document-preview.mjs";
 import { isCredentialPath } from "./permissions.mjs";
 import { storageKey } from "./storage.mjs";
 import { decodeText } from "./text-codec.mjs";
+import { listDirectories, wslBatch, wslEntries, wslHelpers } from "./wsl-helper.mjs";
 
 const xlsxLimit = 16 * 1024 * 1024;
 const binaryPreviewLimit = 16 * 1024 * 1024;
@@ -364,34 +365,135 @@ async function locate(workspace, path, directory = false) {
 	return { actual, info };
 }
 
+/**
+ * 解析工作区内现有条目的本机路径，规则与 locate 相同。WSL 工作区经助手解析：根目录身份仍经 UNC 核对，
+ * 其余一次请求，解析结果须与请求路径完全相同（不经链接）且类型相符；助手不可用或结果不符时照常 locate，错误与原来相同。
+ * @param workspace 已批准工作区
+ * @param path 相对路径
+ * @param directory true 只接受目录，false 只接受文件，"any" 两者皆可
+ * @param signal 取消信号
+ * @returns 实际路径
+ */
+async function locatePath(workspace, path, directory, signal) {
+	const helpers = wslHelpers();
+	if (helpers?.location(workspace.root)) {
+		const root = await checkRoot(workspace);
+		let chosen;
+		try {
+			chosen = path === "." && directory === true ? root : resolve(root, ...relativeParts(path));
+		} catch {
+			chosen = undefined;
+		}
+		const [found] = (chosen && (await wslBatch("resolve", [chosen], {}, signal))) || [];
+		if (found?.error === "ENOENT" || found?.error === "ENOTDIR") throw new Error("文件不存在或已被移动");
+		const types = directory === "any" ? ["file", "directory"] : [directory ? "directory" : "file"];
+		if (types.includes(found?.type) && found.real === helpers.location(chosen).linux) return chosen;
+	}
+	return (await locate(workspace, path, directory)).actual;
+}
+
+/**
+ * WSL 工作区经助手列目录：目录经 locatePath 的规则解析，列出的目录与解析时的设备号、inode 相同（中途没被换掉），
+ * 列出之后再经 UNC 核对一次工作区根目录身份（与逐个访问时列出后再 locate 一致）。
+ * 任何一步不符合时为空，调用方照常逐个访问，错误与原来相同。
+ * @param workspace 已批准工作区
+ * @param directory 工作区相对目录，根目录为点号
+ * @param signal 取消信号
+ * @returns 条目，或空
+ */
+async function helperEntries(workspace, directory, signal) {
+	const helpers = wslHelpers();
+	if (!helpers?.location(workspace.root)) return;
+	const root = await checkRoot(workspace);
+	let chosen;
+	try {
+		chosen = directory === "." ? root : resolve(root, ...relativeParts(directory));
+	} catch {
+		return;
+	}
+	const [found] = (await wslBatch("resolve", [chosen], {}, signal)) ?? [];
+	if (found?.type !== "directory" || found.real !== helpers.location(chosen).linux) return;
+	const [listed] = (await wslBatch("list", [chosen], {}, signal)) ?? [];
+	if (!listed?.entries || listed.dev !== found.dev || listed.ino !== found.ino) return;
+	// 根目录在列出期间被换成同一路径下的另一个目录时，助手前后结果一致，只有身份核对能发现。
+	await checkRoot(workspace);
+	return wslEntries(listed);
+}
+
 const isFile = (workspace, path) =>
 	locate(workspace, path).then(
 		() => true,
 		() => false,
 	);
 
+/**
+ * 按顺序找出工作区内的普通文件，规则与 locate 相同：不经链接、不越出根目录。
+ * WSL 工作区一次请求助手解析全部路径（解析结果须与请求路径完全相同），其余逐个 locate。
+ * @param workspace 已批准工作区
+ * @param names 工作区相对路径
+ * @param limit 最多找出几个
+ * @param signal 取消信号
+ * @returns 是文件的相对路径，保持原顺序
+ */
+async function existingFiles(workspace, names, limit = names.length, signal) {
+	const helpers = wslHelpers();
+	if (names.length && helpers?.location(workspace.root)) {
+		const root = await checkRoot(workspace);
+		const chosen = names.map((name) => {
+			try {
+				return resolve(root, ...relativeParts(name));
+			} catch {
+				return undefined;
+			}
+		});
+		const targets = chosen.filter(Boolean);
+		const resolved = await wslBatch("resolve", targets, {}, signal);
+		if (resolved) {
+			const answers = new Map(targets.map((target, index) => [target, resolved[index]]));
+			return names
+				.filter((_name, index) => {
+					const answer = chosen[index] && answers.get(chosen[index]);
+					return answer?.type === "file" && answer.real === helpers.location(chosen[index]).linux;
+				})
+				.slice(0, limit);
+		}
+	}
+	const found = [];
+	for (const name of names) {
+		if (found.length >= limit) break;
+		signal?.throwIfAborted();
+		if (await isFile(workspace, name)) found.push(name);
+	}
+	return found;
+}
+
 async function walkFiles(workspace, signal) {
 	const root = await checkRoot(workspace);
 	const files = [];
-	const queue = [[root, ""]];
+	let level = [[root, ""]];
 	let seen = 0;
 	// 广度优先，先列出靠近根目录的文件；与文件面板一样跳过隐藏与链接条目，并限制总量和深度。
-	while (queue.length && seen < walkLimit) {
-		const [directory, prefix] = queue.shift();
-		let entries;
-		try {
-			entries = await opendir(directory);
-		} catch {
-			continue;
+	// 逐层列目录：WSL 工作区一层一次请求助手，层内按原队列顺序处理，截断点与逐个访问相同。
+	while (level.length && seen < walkLimit) {
+		const next = [];
+		let index = 0;
+		for await (const entries of listDirectories(
+			level.map(([directory]) => directory),
+			signal,
+		)) {
+			const [directory, prefix] = level[index++];
+			if (!entries) continue;
+			for await (const item of entries) {
+				signal?.throwIfAborted();
+				if (++seen > walkLimit) break;
+				if (!visibleEntry(item) || item.name === "node_modules") continue;
+				const path = prefix ? `${prefix}/${item.name}` : item.name;
+				if (item.isFile()) files.push(path);
+				else if (path.split("/").length < walkDepth) next.push([join(directory, item.name), path]);
+			}
+			if (seen >= walkLimit) break;
 		}
-		for await (const item of entries) {
-			signal?.throwIfAborted();
-			if (++seen > walkLimit) break;
-			if (!visibleEntry(item) || item.name === "node_modules") continue;
-			const path = prefix ? `${prefix}/${item.name}` : item.name;
-			if (item.isFile()) files.push(path);
-			else if (path.split("/").length < walkDepth) queue.push([join(directory, item.name), path]);
-		}
+		level = next;
 	}
 	return files;
 }
@@ -469,17 +571,21 @@ export async function resolveMentionedPaths(workspace, paths, signal, listFiles)
 	const key = (value) => (fold ? value.toLowerCase() : value);
 	let files;
 	const results = [];
-	for (const path of paths) {
-		signal?.throwIfAborted();
-		let parts;
+	const names = paths.map((path) => {
 		try {
-			parts = relativeParts(path);
+			return relativeParts(path).join("/");
 		} catch {
+			return undefined;
+		}
+	});
+	const direct = new Set(await existingFiles(workspace, names.filter(Boolean), undefined, signal));
+	for (const name of names) {
+		signal?.throwIfAborted();
+		if (name === undefined) {
 			results.push({});
 			continue;
 		}
-		const name = parts.join("/");
-		if (await isFile(workspace, name)) {
+		if (direct.has(name)) {
 			results.push({ path: name });
 			continue;
 		}
@@ -488,11 +594,7 @@ export async function resolveMentionedPaths(workspace, paths, signal, listFiles)
 		const matches = files
 			.filter((file) => key(`/${file}`).endsWith(suffix))
 			.sort((left, right) => left.length - right.length || left.localeCompare(right, "zh-CN"));
-		const found = [];
-		for (const file of matches) {
-			if (found.length >= candidateLimit) break;
-			if (await isFile(workspace, file)) found.push(file);
-		}
+		const found = await existingFiles(workspace, matches, candidateLimit, signal);
 		results.push(found.length === 1 ? { path: found[0] } : found.length ? { candidates: found } : {});
 	}
 	return results;
@@ -504,7 +606,7 @@ export async function resolveMentionedPaths(workspace, paths, signal, listFiles)
  * @returns 本机绝对路径
  */
 export async function workspaceEntryPath(workspace, path) {
-	return (await locate(workspace, path, "any")).actual;
+	return locatePath(workspace, path, "any");
 }
 
 /** 工作区内目录的本机路径，"." 为工作区本身；拒绝越界、链接与非目录。
@@ -513,7 +615,7 @@ export async function workspaceEntryPath(workspace, path) {
  * @returns 实际目录路径
  */
 export async function workspaceDirectory(workspace, path) {
-	return (await locate(workspace, path, true)).actual;
+	return locatePath(workspace, path, true);
 }
 
 /** 将原生文件选择转成被批准的相对路径。
@@ -638,15 +740,21 @@ function visibleEntry(item) {
 export async function listWorkspaceEntries(workspace, directory, offset = 0, signal) {
 	if (!Number.isSafeInteger(offset) || offset < 0) throw new Error("目录分页偏移必须是非负安全整数。");
 	signal?.throwIfAborted();
-	const { actual, info } = await locate(workspace, directory, true);
 	const entries = [];
-	for await (const item of await opendir(actual)) {
-		signal?.throwIfAborted();
-		if (!visibleEntry(item)) continue;
-		entries.push({ name: item.name, kind: item.isDirectory() ? "directory" : "file" });
+	const visible = (item) => {
+		if (visibleEntry(item)) entries.push({ name: item.name, kind: item.isDirectory() ? "directory" : "file" });
+	};
+	const listed = await helperEntries(workspace, directory, signal);
+	if (listed) listed.forEach(visible);
+	else {
+		const { actual, info } = await locate(workspace, directory, true);
+		for await (const item of await opendir(actual)) {
+			signal?.throwIfAborted();
+			visible(item);
+		}
+		const current = await locate(workspace, directory, true);
+		if (current.info.dev !== info.dev || current.info.ino !== info.ino) throw new Error("目录位置已变化");
 	}
-	const current = await locate(workspace, directory, true);
-	if (current.info.dev !== info.dev || current.info.ino !== info.ino) throw new Error("目录位置已变化");
 	signal?.throwIfAborted();
 	if (offset >= entries.length) return { entries: [], truncated: false };
 	// 切页前统一排序，目录枚举次序及排序等价的名称都不会改变分页边界。

@@ -141,6 +141,7 @@ import {
 	trackedFiles,
 	updateGitStage,
 } from "./workspace-git.mjs";
+import { configureWslHelpers, wslBinaries, wslDistros, wslHelpers, wslHome } from "./wsl-helper.mjs";
 
 const page = new URL("./index.html", import.meta.url);
 const uid = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/;
@@ -220,6 +221,16 @@ export function launchWorkbench() {
 	}
 	// Windows 通知按应用标识归属，标识不得含空格。
 	if (process.platform === "win32") app.setAppUserModelId(windowsAppId);
+	// WSL 助手：Main 与 worker 各用一个。安装包里在 resources/wsl，开发环境由 npm run build:wsl-helper 编译到 wsl-helper/bin。
+	const wslHelper =
+		process.platform === "win32"
+			? wslBinaries(
+					app.isPackaged
+						? join(process.resourcesPath, "wsl")
+						: fileURLToPath(new URL("../wsl-helper/bin/", import.meta.url)),
+				)
+			: undefined;
+	if (wslHelper) configureWslHelpers({ binaries: wslHelper });
 	if (!app.requestSingleInstanceLock()) {
 		app.quit();
 		return;
@@ -1472,6 +1483,7 @@ export function launchWorkbench() {
 			model,
 			instructions: workbench.instructions,
 			compaction: workbench.compaction,
+			wsl: wslHelper,
 			onEvent(event) {
 				if (host !== instance) return;
 				const { type, sessionId: session, requestId, runId } = event;
@@ -2162,14 +2174,37 @@ export function launchWorkbench() {
 	});
 	handle("mcp-sign-out", (id) => mcp.signOut(id));
 	handle("answer-question", (id, selection) => questions.answer(id, selection));
-	handle("choose-workspace", async () => {
+	handle("wsl-distros", () => wslDistros());
+	// 设置 › 诊断的「WSL 加速」：每个已安装的发行版一行，只读 Main 助手的状态，不主动启动发行版。
+	handle("wsl-acceleration", async () => {
+		const helpers = wslHelpers()?.status() ?? [];
+		return (await wslDistros()).map((distro) => ({
+			state: "idle",
+			...helpers.find((item) => item.distro.toLowerCase() === distro.toLowerCase()),
+			distro,
+		}));
+	});
+	/**
+	 * 用文件夹对话框选择工作区，选定后进入该工作区的草稿。
+	 * 传 { wsl } 时对话框从该 WSL 发行版的主目录打开；Windows 对话框的左栏不会主动展开「Linux」，从本地目录很难找到 WSL。
+	 * @param {{wsl?: string}} [options] 起始位置
+	 * @returns {Promise<string | undefined>} 草稿 ID，取消时为空
+	 */
+	handle("choose-workspace", async (options) => {
 		requireWritableWorkbench();
 		const { signal } = workspaceSelection;
 		const draft = drafts.get(workbench.selected);
 		const current = draft ?? workbench.sessions.find(({ id }) => id === workbench.selected) ?? workbench.sessions[0];
+		let defaultPath = current?.workspace.root;
+		if (options?.wsl !== undefined) {
+			// 只接受本机现有的发行版名称，不把任意文字交给 wsl.exe。
+			if (typeof options.wsl !== "string" || !(await wslDistros()).includes(options.wsl))
+				throw new Error("找不到这个 WSL 发行版，请确认它已安装。");
+			defaultPath = await wslHome(options.wsl);
+		}
 		const selection = await dialog.showOpenDialog(window, {
 			title: "选择 Flower 工作区",
-			defaultPath: current?.workspace.root,
+			defaultPath,
 			properties: ["openDirectory"],
 		});
 		if (selection.canceled || !selection.filePaths[0]) return;

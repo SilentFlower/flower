@@ -4,6 +4,7 @@ import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
 import { setTimeout } from "node:timers/promises";
 import { startMockModel } from "./mock-model.mjs";
+import { clickSend } from "./workspace-chip.mjs";
 
 // 用量与费用的 Windows 实机验收：每轮用量与明细浮层、三种单价来源、失败轮次、统计页、删除会话、重启与升级前的回答。
 const [productArg, evidenceArg, toolingArg] = process.argv.slice(2);
@@ -70,7 +71,7 @@ const evaluate = (fn, arg) => limit(page.evaluate(fn, arg), "页面调用");
 const qa = (fn, arg) => limit(app.evaluate(fn, arg), "主进程调用");
 async function send(input) {
 	await by("prompt").fill(input);
-	await by("send").click();
+	await clickSend(page);
 }
 async function settled(input) {
 	await until(
@@ -154,7 +155,7 @@ try {
 	step("阶段 1：没有单价的模型——标题行只显示 tokens，浮层列出三次调用之和");
 	const first = "读取并核对行动项（未识别单价）";
 	await by("prompt").fill(first);
-	await by("send").click();
+	await clickSend(page);
 	await until(async () => (await evaluate(() => window.flower.state())).selected);
 	await by("model-dialog").waitFor();
 	await by("base-url").fill(fixture.baseUrl);
@@ -163,7 +164,7 @@ try {
 	await by("model-form").waitFor({ state: "hidden" });
 	await leaveSettings();
 	await page.waitForFunction((id) => document.querySelector("#model").textContent === id, fixture.modelId);
-	if (!(await page.locator(".task").count())) await by("send").click();
+	if (!(await page.locator(".task").count())) await clickSend(page);
 	assert.equal(await settled(first), "succeeded");
 	const plain = await until(async () => {
 		const value = await usageOf(first);

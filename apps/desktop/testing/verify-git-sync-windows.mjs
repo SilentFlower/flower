@@ -6,6 +6,7 @@ import { createServer } from "node:net";
 import { dirname, join, resolve } from "node:path";
 import { setTimeout } from "node:timers/promises";
 import { startMockModel } from "./mock-model.mjs";
+import { chooseFolder, clickSend } from "./workspace-chip.mjs";
 
 // Git 拉取、推送与分支切换的 Windows 实机验收。远程由本机 git-daemon.exe 提供，不需要真实账号。
 const [productArg, evidenceArg, toolingArg, gitArg] = process.argv.slice(2);
@@ -190,7 +191,7 @@ try {
 		(baseUrl) => window.flower.saveModel({ serviceId: "", name: "本机回环", baseUrl, modelId: "local-test", apiKey: "" }),
 		fixture.baseUrl,
 	);
-	await by("workspace").click();
+	await chooseFolder(page);
 	await until(() => evaluate(() => window.flower.state().then(({ draft }) => draft)), "选择工作区");
 	await by("workspace-panel-toggle").click();
 	await by("panel-git").click();
@@ -358,7 +359,7 @@ try {
 
 	step("阶段 4：Agent 运行时停用拉取与切换分支，结束后自动恢复");
 	await by("prompt").fill("长任务：整理资料");
-	await by("send").click();
+	await clickSend(page);
 	await until(async () => (await text("git-sync-note")) === busyText, "运行中停用说明");
 	assert(await by("git-pull").isDisabled());
 	assert(await by("git-push").isEnabled());

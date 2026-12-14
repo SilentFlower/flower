@@ -4,6 +4,7 @@ import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { startMockModel } from "./mock-model.mjs";
+import { clickSend } from "./workspace-chip.mjs";
 
 const [binary, output, tooling] = process.argv.slice(2);
 assert(process.platform === "win32" && tooling, "需要 Windows 应用、独立证据目录和 Playwright 路径。");
@@ -70,7 +71,7 @@ try {
 	await page.waitForFunction(() => document.activeElement.id === "prompt");
 	assert.equal((await state()).sessions.length, 0);
 	await by("prompt").fill("核对首发材料的内容");
-	await by("send").click();
+	await clickSend(page);
 	await page.waitForFunction(() => window.flower.state().then(({ draft }) => Boolean(draft)));
 	const first = (await state()).draft.id;
 	// 选定工作区后接着发送，还没有模型时进入模型设置；先关掉，加附件后再发。
@@ -79,7 +80,7 @@ try {
 	await by("model-dialog").waitFor({ state: "hidden" });
 	assert.equal(await by("prompt").inputValue(), "核对首发材料的内容");
 	await attach();
-	await by("send").click();
+	await clickSend(page);
 	await by("model-dialog").waitFor();
 	assert.equal((await state()).sessions.length, 0);
 	assert.equal(await by("prompt").inputValue(), "核对首发材料的内容");

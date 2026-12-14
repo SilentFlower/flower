@@ -41,6 +41,19 @@ cmd.exe /c "python D:\…\flower-ui-private-desktop.py D:\…\run.log cmd /c D:\
 - 收尾顺序：`catch` 中先 `console.error` 失败原因并设 `process.exitCode`；`finally` 中关闭应用时先把关窗确认答案设为「仍然关闭」，`app.close()` 加超时，超时后 `app.process().kill()`；看门狗在收尾完成后才清除。
 - `timeout` 命令在 WSL 侧只能结束 `cmd.exe` 互操作进程，Windows 上的 node 与 Electron 会继续运行；清理时按命令行确认属于本次证据目录后，只按根进程 PID `taskkill /T /F`，不要按进程名或时间范围批量结束（用户自己的 Flower Desktop 也在运行）。
 - 改动涉及读取或扫描工作区文件的界面（技能与「/」菜单、全文搜索、@ 补全、文件树）时，另在 WSL 工作区验收，并且只在本地目录上测过不算覆盖。Windows 侧经 `\\wsl.localhost\…` 每次文件访问约 1 ms：遍历 2691 项约 3.1 秒、读 24 个技能约 1 秒（同样操作经 `wsl.exe` 在 WSL 内约 0.16 秒）。0.1.12 的「/」菜单就是因为只在本地目录验收，漏掉了 WSL 上 1.5 秒内不弹出的问题。WSL 测试工作区放在 `/tmp` 下，运行前在 WSL 内重建，例如 `cp -r <仓库>/.claude/skills /tmp/si-wsl-ws/.claude/skills`（见 `verify-slash-instant-windows.mjs` 头注释）。需要计时的断言，用键盘输入后轮询菜单，从按键算起，留出 120 ms 输入合并与渲染的余量。
+- WSL 加速（`verify-wsl-accel-windows.mjs <EXE> <证据> <Playwright> <用户资料副本> <WSL 工作区> <对拍夹具>`）：
+  - 只读、不发消息。脚本先把资料副本复制进证据目录（跳过 `LOCK`），复制前确认副本里没有自动化计划与推送渠道；用户正在用的资料目录只读，不直接传入。
+  - 计时都在主进程包装 `ipcMain._invokeHandlers` 记录，点开会话以「点击到 `history` 与 `context-usage` 都完成」计；「/」从按键算到菜单出现第一个技能。阈值：会话、「/」、全文搜索 500 ms，文件树一层 100 ms。启动后第一次点开会话含两个助手的启动，单独记录，不计入阈值。
+  - 对拍夹具 `/tmp/wa-wsl-ws` 每次在 WSL 内重建：`.gitignore`（`dist/`、`*.log`、`/build`）、隐藏目录、`node_modules`、大于 2 MiB 的文件、GBK 与 UTF-16（带 BOM）文件、指向工作区内外的文件与目录链接、`.claude/skills` 里两个有效与一个无效技能。
+  - 模拟助手不可用：运行中的助手占着程序，Windows 不允许改名 `resources\wsl`；结束与改名之间又可能有请求把它重新启动。循环「WSL 内 `pkill -f <程序的 Linux 路径>`，再改名」直到改名成功，之后无法再启动。恢复时改回，等 61 秒冷却过去再测。
+  - 逐个访问的大仓库搜索可能用满 15 秒上限、只返回部分结果（`timedOut`），与经助手的结果不能逐项比；逐项对拍放在对拍夹具上。
+  - 诊断页进入时先显示上次的行，读到新状态才替换：断言要等到徽标变成期望值，不能读到第一行就比。
+  - 读工作区的接口只认当前会话：对拍夹具会切到自己的草稿，回到原会话（`selectSession`）后再搜索。
+- 首页选工作区的两个入口都会因装了 WSL 先弹菜单，脚本统一用 `testing/workspace-chip.mjs`：
+  - 点 `#workspace` 用 `chooseFolder(page)`：弹出菜单就点「选择其他文件夹…」（有没有工作区都一样）。
+  - 点发送用 `clickSend(page)`：只在菜单里只有「选择其他文件夹…」与 WSL 项（没有工作区）时接着点「选择其他文件夹…」；列出已有工作区的菜单留给脚本自己断言（如 `verify-sidebar-home-windows.mjs` 的「选好工作区后接着发送这条消息」）。
+  - 0.1.13 初版只改了点 `#workspace` 的脚本，`verify-right-panel-windows.mjs` 等没有工作区就点发送的脚本卡在菜单上，「等待超时：首条会话」。
+- 覆盖技能慢读取的界面行为（占位行、读取中按 Esc、读完补入）时，在主进程给 `flower:composer-skills` 的处理器加固定延迟（`verify-slash-instant-windows.mjs` 为 2 秒）：WSL 助手可用后，WSL 工作区读技能只要一百多毫秒，不再触发这些分支。
 - 需要真实外部服务凭据的验收（如钉钉群机器人，`verify-dingtalk-notify-windows.mjs`）：
   - 凭据由用户提供，放在仓库外的 JSON 文件（`D:\FlowerSidebar-QA\dingtalk-robot.json`，`{ url, secret }`），作为脚本参数传入，不写进任务文件、规范和提交。
   - 截图前断言地址与密钥输入框为 `password`；结论只写打码后的末 4 位。

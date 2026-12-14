@@ -5,6 +5,7 @@ import { createRequire } from "node:module";
 import { basename, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { startMockModel } from "./mock-model.mjs";
+import { chooseFolder, clickSend } from "./workspace-chip.mjs";
 
 const [binary, output, tooling] = process.argv.slice(2);
 assert(
@@ -155,7 +156,7 @@ async function close() {
 }
 async function send(prompt) {
 	await by("prompt").fill(prompt);
-	await by("send").click();
+	await clickSend(page);
 	await task(prompt).waitFor();
 }
 async function share(operation) {
@@ -196,7 +197,7 @@ try {
 		),
 		"配置回环模型",
 	);
-	await by("workspace").click();
+	await chooseFolder(page);
 	await until(async () => Boolean((await state()).draft), "临时会话选定工作区");
 	await send(firstPrompt);
 	await task(firstPrompt).locator(".status").filter({ hasText: "已完成" }).waitFor();

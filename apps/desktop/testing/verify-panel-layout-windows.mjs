@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import { mkdir, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
+import { chooseFolder } from "./workspace-chip.mjs";
 
 const [binary, output, tooling] = process.argv.slice(2);
 assert(
@@ -174,7 +175,7 @@ async function headerDragPoint(page) {
 let session = await open();
 try {
 	const { app, page, by, native, snapshot, place, moveTo, toggle } = session;
-	await by("workspace").click();
+	await chooseFolder(page);
 	await page.waitForFunction(() => window.flower.state().then(({ draft }) => Boolean(draft)));
 	assert.equal(await page.locator(".session-row").count(), 0);
 	await by("prompt").fill("整理布局验证");
@@ -500,7 +501,7 @@ try {
 	const { page, by, snapshot, place, toggle } = session;
 	assert.equal(await by("workbench").getAttribute("data-panel-side"), "left");
 	// 只有面板首选项需要重启恢复，离线的临时草稿关联通过正常目录入口重新选择。
-	await by("workspace").click();
+	await chooseFolder(page);
 	await page.waitForFunction(() => window.flower.state().then(({ draft }) => Boolean(draft)));
 	const { workArea } = await session.native();
 	await place({

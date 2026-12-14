@@ -3,6 +3,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
 import { startMockModel } from "./mock-model.mjs";
+import { chooseFolder, clickSend } from "./workspace-chip.mjs";
 
 const [binary, evidence, tooling, unc] = process.argv.slice(2);
 assert(process.platform === "win32" && unc, "用法：<EXE> <新验证目录> <Playwright> <WSL测试目录UNC>");
@@ -41,7 +42,7 @@ try {
 		};
 		globalThis.pickerPath = path;
 	}, unc);
-	await page.locator("#workspace").click();
+	await chooseFolder(page);
 	const state = await until(
 		() => page.evaluate(() => window.flower.state().then((value) => value.draft && value)),
 		"选择 WSL 工作区后没有草稿",
@@ -66,7 +67,7 @@ try {
 		assert.equal(pushed.ok, true, pushed.message);
 		assert.equal((await page.evaluate((id) => window.flower.gitSync(id), selected)).ahead, 0);
 	}
-	await page.locator("#workspace").click();
+	await chooseFolder(page);
 	await page.waitForFunction(() => document.getElementById("workspace-label").textContent.length > 0);
 	assert.equal((await app.evaluate(() => globalThis.pickerRoot)).toLowerCase(), unc.toLowerCase());
 	await page.evaluate(
@@ -74,7 +75,7 @@ try {
 		fixture.baseUrl,
 	);
 	await page.locator("#prompt").fill("继续使用 WSL 工作区");
-	await page.locator("#send").click();
+	await clickSend(page);
 	await page.locator('.task[data-status="succeeded"]').waitFor();
 	assert.equal((await page.evaluate(() => window.flower.state())).selected, selected);
 	assert.equal((await page.evaluate((id) => window.flower.history(id), selected)).length, 1);

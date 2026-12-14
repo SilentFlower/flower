@@ -4,6 +4,7 @@ import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
 import { setTimeout } from "node:timers/promises";
 import { startMockModel } from "./mock-model.mjs";
+import { clickSend } from "./workspace-chip.mjs";
 
 // 技能体系升级的 Windows 实机验收：升级迁移、文件夹技能与脚本、工作区 .claude/skills 与同名覆盖、「/」菜单、
 // 新建与编辑、让 AI 帮我写、从 Claude Code 同步、深色与窄窗。
@@ -182,7 +183,7 @@ async function send(session, text, approvalShot) {
 	const history = () => evaluate((id) => window.flower.history(id).catch(() => []), session);
 	const before = (await history()).length;
 	await by("prompt").fill(text);
-	await by("send").click();
+	await clickSend(page);
 	const approvals = [];
 	const record = await until(
 		async () => {

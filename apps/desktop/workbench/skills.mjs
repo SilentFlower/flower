@@ -7,6 +7,7 @@ import { parseDocument, stringify } from "yaml";
 import { readBoundedText } from "./local-extensions.mjs";
 import { replaceFile, writeJson } from "./storage.mjs";
 import { checkRoot, workspaceDirectory } from "./workspace.mjs";
+import { wslBatch, wslEntries } from "./wsl-helper.mjs";
 
 const skillFile = "SKILL.md";
 const textLimit = 256 * 1024;
@@ -103,6 +104,22 @@ function formFields(input, current) {
 
 async function readSkillText(file) {
 	return readBoundedText(file, textLimit, readMessage, true);
+}
+
+/**
+ * 核对 WSL 助手读回的 SKILL.md，规则与 readSkillText 相同：不存在时为空，空文件、超限、链接与非 UTF-8 一律拒绝。
+ * @param {{ data?: string, error?: string }} content 助手 read 的单项结果
+ * @returns {string | undefined} 文件全文
+ */
+function skillText(content) {
+	if (content.error === "ENOENT") return undefined;
+	const bytes = content.data && Buffer.from(content.data, "base64");
+	if (!bytes?.length) throw new Error(readMessage);
+	try {
+		return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+	} catch {
+		throw new Error(readMessage);
+	}
 }
 
 /**
@@ -355,31 +372,18 @@ export function createSkills({ directory, builtin = defaultBuiltin }) {
 		}
 	}
 
-	async function projectSkills(workspace, disabled) {
-		let base;
-		try {
-			base = await workspaceDirectory(workspace, ".claude/skills");
-		} catch {
-			return [];
-		}
-		const names = (await readdir(base, { withFileTypes: true }))
-			.filter((item) => item.isDirectory() && !item.name.startsWith("."))
-			.map(({ name }) => name)
-			.sort()
-			.slice(0, projectLimit);
+	// names 来自 base 的列目录且是目录（Dirent 与助手都按 lstat 判断，链接不算目录），base 已核对在工作区内。
+	async function scanProject(workspace, base, names) {
+		const files = names.map((key) => join(base, key, skillFile));
+		// WSL 工作区一次请求助手读回全部 SKILL.md，其余逐个读取。
+		const contents = await wslBatch("read", files, { limit: textLimit });
 		const found = [];
-		for (const key of names) {
-			let folder;
-			try {
-				folder = await workspaceDirectory(workspace, `.claude/skills/${key}`);
-			} catch {
-				continue;
-			}
+		for (const [index, key] of names.entries()) {
+			const folder = join(base, key);
 			const token = createHash("sha256").update(`project:${workspace.id}:${key}`).digest("hex").slice(0, 32);
 			const entry = { place: "project", key, id: key, name: key, description: "", directory: folder, token };
-			entry.enabled = !disabled.includes(key);
 			try {
-				const text = await readSkillText(join(folder, skillFile));
+				const text = contents ? skillText(contents[index]) : await readSkillText(files[index]);
 				if (text === undefined) continue;
 				found.push({ ...entry, ...parseSkill(text) });
 			} catch (error) {
@@ -387,6 +391,50 @@ export function createSkills({ directory, builtin = defaultBuiltin }) {
 			}
 		}
 		return found;
+	}
+
+	// 工作区 .claude/skills 的解析结果按工作区缓存。WSL 工作区重扫一次要 1～3 秒，而点开会话、发消息、
+	// 「/」菜单都会读技能；签名（文件夹名与各 SKILL.md 的修改时间、大小）不变时复用，启用状态每次按记录标出。
+	const projectCache = new Map();
+
+	async function projectSkills(workspace, disabled) {
+		let base;
+		try {
+			base = await workspaceDirectory(workspace, ".claude/skills");
+		} catch {
+			projectCache.delete(workspace.id);
+			return [];
+		}
+		// WSL 工作区经助手列目录：技能目录一次、各技能文件夹一次；助手不可用时逐个访问。
+		const [top] = (await wslBatch("list", [base])) ?? [];
+		const names = (top?.entries ? wslEntries(top) : await readdir(base, { withFileTypes: true }))
+			.filter((item) => item.isDirectory() && !item.name.startsWith("."))
+			.map(({ name }) => name)
+			.sort()
+			.slice(0, projectLimit);
+		const folders = names.map((key) => join(base, key));
+		const listed = await wslBatch("list", folders);
+		const stamps = listed
+			? listed.map((listing) => {
+					const file = listing.entries?.find(({ name }) => name === skillFile);
+					return file ? [file.type, file.mtimeMs, file.size] : null;
+				})
+			: await Promise.all(
+					folders.map((folder) =>
+						lstat(join(folder, skillFile)).then(
+							({ mtimeMs, size }) => [mtimeMs, size],
+							() => null,
+						),
+					),
+				);
+		// 先取签名再扫描：扫描期间文件又变了，下次读取时签名不同，会再扫一次。
+		const signature = JSON.stringify([base, names, stamps]);
+		let cached = projectCache.get(workspace.id);
+		if (cached?.signature !== signature) {
+			cached = { signature, entries: await scanProject(workspace, base, names) };
+			projectCache.set(workspace.id, cached);
+		}
+		return cached.entries.map((entry) => ({ ...entry, enabled: !disabled.includes(entry.key) }));
 	}
 
 	async function builtinSkills(disabled) {

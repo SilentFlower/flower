@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import { copyFile, mkdir, rename, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
+import { chooseFolder } from "./workspace-chip.mjs";
 
 const [binary, output, tooling, sampleBook] = process.argv.slice(2);
 assert(
@@ -254,7 +255,7 @@ try {
 		BrowserWindow.getAllWindows()[0].setContentSize(1282, 800);
 	}, alternate);
 	await by("workspace-panel-toggle").click();
-	await by("workspace").click();
+	await chooseFolder(page);
 	await row("预览文件：访谈记录.txt").waitFor();
 	assert.equal(await by("panel-content").getByText("项目周报").count(), 0);
 	const rejected = await page.evaluate(async (old) => {

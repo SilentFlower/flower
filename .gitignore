@@ -25,6 +25,9 @@ coverage/
 .tmp/
 tmp/
 
+# Desktop 开发环境编译的 WSL 助手（打包时另行编译进 resources/wsl）
+apps/desktop/wsl-helper/bin/
+
 # Playwright MCP 临时 snapshot / console log(本地验证用)
 .playwright-mcp/
 

@@ -1685,6 +1685,8 @@ function update(next) {
 		for (const id of timelines.keys()) if (!live.has(id)) timelines.delete(id);
 	}
 	if (next.ready) rememberVisit();
+	// 首次就绪时读一次 WSL 发行版：没有工作区时，装了 WSL 也要先弹出工作区菜单。
+	if (!wasReady && next.ready) void refreshWslDistros();
 	by("desktop-version").textContent = next.version ?? "";
 	by("theme-open").setAttribute(
 		"aria-label",
@@ -3346,14 +3348,17 @@ function syncWorkspaceChip(next) {
  * 换到所选工作区的新草稿，未指定时打开文件夹对话框；输入框文字随之带过去，需要时接着发送。
  * @param {string | undefined} workspaceId 已有工作区 ID
  * @param {boolean} sendAfter 选定后是否发送输入框里的消息
+ * @param {string} [wsl] 打开对话框时从这个 WSL 发行版的主目录开始
  * @returns {Promise<void>} 切换完成
  */
-async function switchWorkspace(workspaceId, sendAfter) {
+async function switchWorkspace(workspaceId, sendAfter, wsl) {
 	if (!workspaceId || workspaceId !== state?.draft?.workspaceId) {
 		// 只有首页与未发送的草稿带走文字；从已有会话（「+」菜单）换工作区时，原会话的草稿留在原处。
 		carryPrompt = !session || state?.draft?.id === session;
 		try {
-			const id = await (workspaceId ? ui.manageSidebar("workspace", workspaceId, "create") : ui.chooseWorkspace());
+			const id = await (workspaceId
+				? ui.manageSidebar("workspace", workspaceId, "create")
+				: ui.chooseWorkspace(wsl === undefined ? undefined : { wsl }));
 			// 取消对话框时留在原处，文字不动。
 			if (!id) return;
 			// 状态推送可能晚于调用返回，先补一次同步，保证接着发送时已在新草稿里。
@@ -3368,17 +3373,36 @@ async function switchWorkspace(workspaceId, sendAfter) {
 	}
 	if (sendAfter) by("send").click();
 }
+// 本机已安装的 WSL 发行版：状态首次就绪时读一次，之后每次打开工作区菜单在后台重读（Main 初始化完成前无法读取，不在加载时读）。
+let wslDistros = [];
+/** 重读 WSL 发行版。@returns {Promise<boolean>} 列表是否有变化，读取失败视为没有变化 */
+const refreshWslDistros = () =>
+	ui.wslDistros().then(
+		(list) => {
+			const changed = list.join("\n") !== wslDistros.join("\n");
+			wslDistros = list;
+			return changed;
+		},
+		() => false,
+	);
 /**
- * 工作区菜单项：置顶的在前，最后是「选择其他文件夹…」。首页工作区标签与技能页共用。
+ * 工作区菜单项：置顶的在前，最后是「选择其他文件夹…」，装了 WSL 时再加「选择 WSL 文件夹…」。首页工作区标签与技能页共用。
  * @param {string | undefined} current 当前工作区 ID，打勾
- * @param {(workspaceId: string | undefined) => void} pick 选择回调，「选择其他文件夹…」传 undefined
+ * @param {(workspaceId: string | undefined, wsl?: string) => void} pick 选择回调，「选择其他文件夹…」传 undefined，WSL 项另传发行版
  * @returns {HTMLElement[]} 菜单项
  */
 function workspaceMenuItems(current, pick) {
 	const spaces = [...(state?.workspaces ?? [])].sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)));
-	const other = flowerUI.button("", () => pick(undefined), "workspace-menu-item");
-	other.setAttribute("role", "menuitem");
-	other.append(flowerUI.icon("plus"), flowerUI.element("span", "workspace-menu-name", "选择其他文件夹…"));
+	const folder = (label, wsl) => {
+		const control = flowerUI.button("", () => pick(undefined, wsl), "workspace-menu-item");
+		control.setAttribute("role", "menuitem");
+		control.append(flowerUI.icon("plus"), flowerUI.element("span", "workspace-menu-name", label));
+		return control;
+	};
+	// 只有一个发行版时不写名称；多个时每个发行版一项。
+	const wsl = wslDistros.map((distro) =>
+		folder(wslDistros.length > 1 ? `选择 WSL 文件夹（${distro}）…` : "选择 WSL 文件夹…", distro),
+	);
 	return [
 		...spaces.map(({ workspaceId, workspace, path, pinned }) => {
 			const control = flowerUI.button("", () => pick(workspaceId), "workspace-menu-item");
@@ -3396,8 +3420,9 @@ function workspaceMenuItems(current, pick) {
 			if (workspaceId === current) control.append(flowerUI.icon("check"));
 			return control;
 		}),
-		flowerUI.element("hr", "workspace-menu-separator"),
-		other,
+		...(spaces.length ? [flowerUI.element("hr", "workspace-menu-separator")] : []),
+		folder("选择其他文件夹…"),
+		...wsl,
 	];
 }
 /**
@@ -3407,22 +3432,29 @@ function workspaceMenuItems(current, pick) {
  * @returns {void}
  */
 function openWorkspaceMenu(sendAfter, trigger = workspaceChip) {
-	const pick = (workspaceId) => {
+	const pick = (workspaceId, wsl) => {
 		workspaceMenu.hidePopover();
 		trigger.focus({ preventScroll: true });
-		void action(() => switchWorkspace(workspaceId, sendAfter))();
+		void action(() => switchWorkspace(workspaceId, sendAfter, wsl))();
 	};
-	if (!state?.workspaces?.length) return pick(undefined);
+	// 一个工作区都没有时直接打开对话框；装了 WSL 时仍弹菜单，让用户能从 WSL 主目录开始选。
+	if (!state?.workspaces?.length && !wslDistros.length) return pick(undefined);
 	const owner = state.draft ?? state.sessions.find(({ id }) => id === session);
 	const notes = [
 		sendAfter && "选好工作区后接着发送这条消息",
 		trigger === workspaceChip && state?.draft?.attachments?.length && "附件不会带到新工作区",
 	].filter(Boolean);
-	workspaceMenu.replaceChildren(
-		...notes.map((text) => flowerUI.element("p", "workspace-menu-note", text)),
-		...workspaceMenuItems(trigger === workspaceChip ? state.draft?.workspaceId : owner?.workspaceId, pick),
-	);
+	const fill = () =>
+		workspaceMenu.replaceChildren(
+			...notes.map((text) => flowerUI.element("p", "workspace-menu-note", text)),
+			...workspaceMenuItems(trigger === workspaceChip ? state.draft?.workspaceId : owner?.workspaceId, pick),
+		);
+	fill();
 	showMenu(workspaceMenu, trigger);
+	// 第一次打开时发行版还没读到，读完菜单仍开着就补上 WSL 项。
+	void refreshWslDistros().then((changed) => {
+		if (changed && workspaceMenu.matches(":popover-open")) fill();
+	});
 	// 与标签左对齐，菜单不伸进侧栏。
 	const left = trigger.getBoundingClientRect().left;
 	workspaceMenu.style.left = `${Math.max(6, Math.min(innerWidth - workspaceMenu.offsetWidth - 6, left))}px`;

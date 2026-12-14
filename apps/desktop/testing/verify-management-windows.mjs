@@ -4,6 +4,7 @@ import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
 import { startMockModel } from "./mock-model.mjs";
+import { clickSend } from "./workspace-chip.mjs";
 
 const [binary, output, tooling, linuxRepo] = process.argv.slice(2);
 assert(process.platform === "win32" && linuxRepo, "需要 Windows 程序、验收目录、Playwright 及独立 WSL 仓库。");
@@ -46,7 +47,7 @@ async function choose(path) {
 async function keepDraft(title) {
 	await page.waitForFunction(() => window.flower.state().then(({ draft }) => Boolean(draft)));
 	await by("prompt").fill(title);
-	await by("send").click();
+	await clickSend(page);
 	await page.locator('.task[data-status="succeeded"]').waitFor();
 	await exact(`会话操作：${title}`).waitFor();
 }

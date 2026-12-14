@@ -34,6 +34,7 @@ await writeFile(
 	join(workspace, "server.mjs"),
 	`import { writeFileSync } from "node:fs";
 import { createServer } from "node:http";
+import { clickSend } from "./workspace-chip.mjs";
 const server = createServer((_request, response) => response.end("pong"));
 server.listen(0, "127.0.0.1", () => {
 	writeFileSync(process.argv[2], String(process.pid));
@@ -189,7 +190,7 @@ async function setMode(mode) {
 async function send(text, decide = async () => page.locator("#write-allow").click()) {
 	const before = (await page.evaluate((id) => window.flower.history(id).catch(() => []), session)).length;
 	await page.locator("#prompt").fill(text);
-	await page.locator("#send").click();
+	await clickSend(page);
 	const seen = [];
 	const row = await until(
 		async () => {
@@ -311,7 +312,7 @@ try {
 	const held = await pidOf("hold.pid");
 	await until(() => !alive(held), "超时后进程结束", 15_000);
 	await page.locator("#prompt").fill("取消命令");
-	await page.locator("#send").click();
+	await clickSend(page);
 	const cancelled = await pidOf("cancel.pid");
 	await page.locator(".cancel-task").last().click();
 	await until(() => !alive(cancelled), "取消后进程结束", 15_000);
@@ -398,7 +399,7 @@ try {
 	await until(async () => (await state()).ready, "重新加载后就绪");
 	assert.equal(await page.evaluate(() => document.documentElement.dataset.scheme), "dark");
 	await page.locator("#prompt").fill("编辑说明");
-	await page.locator("#send").click();
+	await clickSend(page);
 	const pending = await until(async () => (await state()).approval, "深色审批卡");
 	await page.locator("#write-approval").waitFor();
 	await page.screenshot({ path: join(evidence, "编辑审批-660-深色.png") });

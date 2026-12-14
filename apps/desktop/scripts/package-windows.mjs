@@ -8,6 +8,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { Data, NtExecutable, NtExecutableResource, Resource } from "resedit";
+import { buildWslHelper } from "./build-wsl-helper.mjs";
 import { monacoResources, pruneMonaco } from "./monaco-runtime.mjs";
 import { buildMarker, packChannel, platform, product, releaseVersion } from "./windows-release-contract.mjs";
 
@@ -206,6 +207,8 @@ try {
 	else run("unzip", ["-q", zip, "-d", native], scratch);
 	assert.equal((await readFile(join(native, "version"), "utf8")).trim(), electronVersion);
 	await rm(join(native, "resources", "default_app.asar"), { force: true });
+	// WSL 工作区的读取加速；找不到 Go 时直接失败，不发出缺少助手的版本。
+	await buildWslHelper(join(native, "resources", "wsl"), version);
 	runNpm(
 		[
 			"exec",

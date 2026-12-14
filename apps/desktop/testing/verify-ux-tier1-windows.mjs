@@ -4,6 +4,7 @@ import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
 import { setTimeout } from "node:timers/promises";
 import { startMockModel } from "./mock-model.mjs";
+import { clickSend } from "./workspace-chip.mjs";
 
 const [productArg, evidenceArg, toolingArg, bookArg] = process.argv.slice(2);
 assert(
@@ -143,14 +144,14 @@ const state = () =>
 const task = (text) => page.locator(".task").filter({ hasText: text }).last();
 async function send(text) {
 	await page.locator("#prompt").fill(text);
-	await page.locator("#send").click();
+	await clickSend(page);
 }
 
 try {
 	await boot();
 	// 首次提交依次选择工作区、配置模型。
 	await page.locator("#prompt").fill("读取说明");
-	await page.locator("#send").click();
+	await clickSend(page);
 	await until(async () => (await state()).selected);
 	await page.locator("#model-dialog").waitFor();
 	await page.locator("#base-url").fill(fixture.baseUrl);
@@ -159,7 +160,7 @@ try {
 	await page.locator("#model-form").waitFor({ state: "hidden" });
 	if (await page.locator("#model-dialog").isVisible()) await page.locator("#settings-close-dialog").click();
 	await page.waitForFunction((id) => document.querySelector("#model").textContent === id, fixture.modelId);
-	if (!(await page.locator(".task").count())) await page.locator("#send").click();
+	if (!(await page.locator(".task").count())) await clickSend(page);
 	const first = task("读取说明");
 	await first.locator(".reasoning-preview").filter({ hasText: "先读取说明文件，确认行动项。" }).waitFor();
 	await page.screenshot({ path: join(evidence, "运行中推理.png") });

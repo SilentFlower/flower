@@ -4,6 +4,7 @@ import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { startMockModel } from "./mock-model.mjs";
+import { clickSend } from "./workspace-chip.mjs";
 
 // Windows 实机验收：墨刻底座与会话区（代码块、审批卡与记住规则、运行中切换权限、卡片内撤销与恢复位置、
 // 已归档入口、输入法吞掉按下时的 Ctrl+,）。用隔离资料目录、回环模型和合成工作区，在私有桌面运行。
@@ -143,7 +144,7 @@ async function boot() {
 async function send(text, decide) {
 	const before = (await page.evaluate((id) => window.flower.history(id).catch(() => []), session)).length;
 	await page.locator("#prompt").fill(text);
-	await page.locator("#send").click();
+	await clickSend(page);
 	const seen = [];
 	const row = await until(
 		async () => {
@@ -167,7 +168,7 @@ async function send(text, decide) {
 /** 提交后等到审批卡出现，不处理它。 */
 async function pending(text) {
 	await page.locator("#prompt").fill(text);
-	await page.locator("#send").click();
+	await clickSend(page);
 	return until(async () => (await state()).approval, `审批卡：${text}`);
 }
 

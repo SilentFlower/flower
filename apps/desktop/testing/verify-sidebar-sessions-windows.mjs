@@ -5,6 +5,7 @@ import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
 import { setTimeout } from "node:timers/promises";
+import { chooseFolder, clickSend } from "./workspace-chip.mjs";
 
 const [exeArg, evidenceArg, toolingArg] = process.argv.slice(2);
 assert(
@@ -175,7 +176,7 @@ async function send(text) {
 	// 草稿还没有历史。
 	const before = (await page.evaluate((session) => window.flower.history(session).catch(() => []), id)).length;
 	await by("prompt").fill(text);
-	await by("send").click();
+	await clickSend(page);
 	return before;
 }
 
@@ -206,7 +207,7 @@ try {
 	await by("save-settings").click();
 	await by("model-overview").waitFor();
 	await by("settings-close-dialog").click();
-	await by("workspace").click();
+	await chooseFolder(page);
 	await page.waitForFunction(() => window.flower.state().then(({ selected }) => Boolean(selected)));
 	for (const [index, title] of titles.entries()) {
 		if (index) {

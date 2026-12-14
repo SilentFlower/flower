@@ -3,6 +3,7 @@ import { copyFile, mkdir, readFile, unlink, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
 import { startMockModel } from "./mock-model.mjs";
+import { chooseFolder, clickSend } from "./workspace-chip.mjs";
 
 const [exe, evidence, tooling, workspace] = process.argv.slice(2);
 assert(
@@ -119,7 +120,7 @@ try {
 		}
 	});
 	await writeFile(source, Buffer.from(pdf, "base64"));
-	await by("workspace").click();
+	await chooseFolder(page);
 	// 在独立 Window Station 覆盖空剪贴板，以及系统中实际可读的 PNG。
 	await app.evaluate(({ clipboard }) => clipboard.clear());
 	await by("composer-add").press("ArrowDown");
@@ -158,7 +159,7 @@ try {
 	await page.evaluate((session) => window.flower.selectSession(session), id);
 	await chip(quote).waitFor();
 	await page.evaluate((session) => window.flower.setWriteMode(session, "ask"), id);
-	await by("send").click();
+	await clickSend(page);
 	await by("write-allow")
 		.waitFor({ timeout: 30000 })
 		.catch(async (error) => {
@@ -345,7 +346,7 @@ try {
 		),
 	);
 	await page.screenshot({ scale: "css", path: join(evidence, "窄窗深色.png") });
-	await by("send").click();
+	await clickSend(page);
 	await by("timeline").getByText("已收到正文和截图。", { exact: true }).waitFor();
 	await app.close();
 	app = undefined;
@@ -367,7 +368,7 @@ try {
 	await by("workspace-panel-close").click();
 	assert(await by("attachment").isHidden());
 	await by("prompt").fill("汇总之前的预算表");
-	await by("send").click();
+	await clickSend(page);
 	await by("timeline").getByText("预算实算合计 320 元。", { exact: true }).waitFor();
 	await writeFile(
 		join(evidence, "result.json"),

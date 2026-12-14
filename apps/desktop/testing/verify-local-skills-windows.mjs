@@ -4,6 +4,7 @@ import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { startMockModel } from "./mock-model.mjs";
+import { chooseFolder, clickSend } from "./workspace-chip.mjs";
 
 const [entry, output, playwright] = process.argv.slice(2).map((part) => resolve(part));
 const { _electron } = createRequire(join(playwright, "package.json"))("playwright");
@@ -63,7 +64,7 @@ try {
 		"---\nname: 周报核对\ndescription: 核对本周进展和风险\n---\n\n# 周报核对\n\n根据工作区资料汇总。内部校验标记 WEEKLY-731。\n",
 	);
 	let page = await open();
-	await page.locator("#workspace").click();
+	await chooseFolder(page);
 	await showSkills(page);
 	await page.locator("#extension-install").click();
 	let row = page.locator("[data-extension]").filter({ hasText: "周报核对" });
@@ -74,7 +75,7 @@ try {
 	await page.locator("#extension-detail-actions").getByRole("button", { name: "用于本次对话" }).click();
 	await page.locator("#composer-skill").getByText("周报核对", { exact: false }).waitFor();
 	await page.locator("#prompt").fill("汇总本周进展。");
-	await page.locator("#send").click();
+	await clickSend(page);
 	await page.getByText("已读取周报技能 WEEKLY-731。").waitFor();
 	const primary = await page.evaluate(async () => (await window.flower.state()).selected);
 	const history = await page.evaluate((id) => window.flower.history(id), primary);

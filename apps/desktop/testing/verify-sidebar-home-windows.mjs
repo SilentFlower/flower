@@ -5,6 +5,7 @@ import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
 import { setTimeout } from "node:timers/promises";
+import { clickSend } from "./workspace-chip.mjs";
 
 const [exeArg, evidenceArg, toolingArg] = process.argv.slice(2);
 assert(
@@ -303,12 +304,12 @@ try {
 
 	// 三、还没有任何工作区时发送：直接打开目录对话框；取消保留文字，选定后这条消息直接发出。
 	await by("prompt").fill("整理第三季度报表");
-	await by("send").click();
+	await clickSend(page);
 	await until(async () => (await qa()).picks === 1, "首次发送打开目录对话框");
 	assert.equal(await by("prompt").inputValue(), "整理第三季度报表");
 	assert.equal((await state()).sessions.length, 0);
 	await pickFolder(ws.orders);
-	await by("send").click();
+	await clickSend(page);
 	await settled("整理第三季度报表", 1);
 	assert.equal((await qa()).picks, 2);
 	assert.equal((await state()).sessions.length, 1);
@@ -340,7 +341,7 @@ try {
 	assert.equal(await by("prompt").inputValue(), "合同条款比对");
 	assert.equal(await by("workspace-label").textContent(), "合同");
 	assert.equal((await state()).sessions.length, 1);
-	await by("send").click();
+	await clickSend(page);
 	await settled("合同条款比对", 1);
 	results.push("草稿里换工作区后文字保留、标签更新、侧栏不新增会话，发送后归入新工作区");
 
@@ -353,7 +354,7 @@ try {
 		await newDraft();
 		await by("prompt").fill(title);
 		await switchFolder(path);
-		await by("send").click();
+		await clickSend(page);
 		await settled(title, 1);
 	}
 	await rowOf("合同条款比对").locator(".session-row").click();
@@ -362,12 +363,12 @@ try {
 	const draftId = (await state()).selected;
 	await page.evaluate((id) => window.flower.setWriteMode(id, "ask"), draftId);
 	await by("prompt").fill("编辑文件 notes");
-	await by("send").click();
+	await clickSend(page);
 	await until(async () => (await state()).sessions.some(({ awaitingWrite }) => awaitingWrite), "等待批准");
 	await rowOf("整理第三季度报表").locator(".session-row").click();
 	await newDraft();
 	await by("prompt").fill("长任务：订单数据清洗");
-	await by("send").click();
+	await clickSend(page);
 	await until(
 		async () => (await state()).sessions.some(({ title, busy }) => title.startsWith("长任务") && busy),
 		"长任务运行",
@@ -517,7 +518,7 @@ try {
 	const before = (await state()).sessions.length;
 	const picks = (await qa()).picks;
 	await by("prompt").fill("汇总回款数据");
-	await by("send").click();
+	await clickSend(page);
 	await by("workspace-menu").waitFor();
 	assert.equal(await by("workspace-menu").locator(".workspace-menu-note").textContent(), "选好工作区后接着发送这条消息");
 	await shot("发送时选工作区");
@@ -525,7 +526,7 @@ try {
 	await by("workspace-menu").waitFor({ state: "hidden" });
 	assert.equal(await by("prompt").inputValue(), "汇总回款数据");
 	assert.equal((await state()).sessions.length, before);
-	await by("send").click();
+	await clickSend(page);
 	await by("workspace-menu")
 		.locator(".workspace-menu-item")
 		.filter({ has: page.locator(".workspace-menu-name", { hasText: "订单分析" }) })

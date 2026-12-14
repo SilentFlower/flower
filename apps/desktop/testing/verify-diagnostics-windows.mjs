@@ -6,6 +6,7 @@ import { createServer } from "node:net";
 import { join, resolve } from "node:path";
 import { setTimeout } from "node:timers/promises";
 import { startMockModel } from "./mock-model.mjs";
+import { clickSend } from "./workspace-chip.mjs";
 
 // 运行日志、设置中的「诊断」与自动压缩设置的 Windows 实机验收，模型为本机回环夹具。
 const [productArg, evidenceArg, toolingArg] = process.argv.slice(2);
@@ -79,7 +80,7 @@ const evaluate = (fn, arg) => limit(page.evaluate(fn, arg), "页面调用");
 const qa = (fn, arg) => limit(app.evaluate(fn, arg), "主进程调用");
 async function send(input) {
 	await by("prompt").fill(input);
-	await by("send").click();
+	await clickSend(page);
 }
 async function settled(input) {
 	await until(
@@ -139,7 +140,7 @@ try {
 	step("阶段 1：日志位置、旧文件清理与轮转");
 	await until(async () => !(await logFiles()).includes("flower-desktop-20200101-000000-000.log"), "8 天前的日志未清理");
 	await by("prompt").fill(`准备 ${feature}`);
-	await by("send").click();
+	await clickSend(page);
 	await until(async () => (await evaluate(() => window.flower.state())).selected);
 	// 没有模型时，选定目录后直接进入模型设置，不要再按发送（首发流程见 windows-verification.md）。
 	await by("model-dialog").waitFor();
@@ -150,7 +151,7 @@ try {
 	await by("model-form").waitFor({ state: "hidden" });
 	if (await by("model-dialog").isVisible()) await by("settings-close-dialog").click();
 	await page.waitForFunction((id) => document.querySelector("#model").textContent === id, fixture.modelId);
-	if (!(await page.locator(".task").count())) await by("send").click();
+	if (!(await page.locator(".task").count())) await clickSend(page);
 	assert.equal(await settled(`准备 ${feature}`), "succeeded");
 	// 连接失败的 MCP 服务写一条 mcp-failed，核对地址中的令牌与请求头不进日志。
 	const closed = createServer();

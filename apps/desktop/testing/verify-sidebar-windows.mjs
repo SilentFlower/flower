@@ -3,6 +3,7 @@ import { copyFile, mkdir, readdir, readFile, realpath, writeFile } from "node:fs
 import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
 import { startMockModel } from "./mock-model.mjs";
+import { clickSend } from "./workspace-chip.mjs";
 
 const [exeArg, evidenceArg, toolingArg, bookArg] = process.argv.slice(2);
 assert(
@@ -100,7 +101,7 @@ async function setMode(mode) {
 
 async function submitted(text) {
 	await draft().fill(text);
-	await page.locator("#send").click();
+	await clickSend(page);
 	const request = page.locator(".task").filter({ hasText: text });
 	await request.waitFor();
 	return request;
@@ -228,7 +229,7 @@ try {
 	await page.locator("#write-approval").waitFor();
 	const queuedText = "权限验收读取文本排队";
 	await draft().fill(queuedText);
-	await page.locator("#send").click();
+	await clickSend(page);
 	const queued = page.locator("#queue .queue-item").filter({ hasText: queuedText });
 	await queued.waitFor();
 	await draft().fill("切换期间一直保留的草稿");
