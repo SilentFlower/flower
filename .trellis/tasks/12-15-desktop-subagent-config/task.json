@@ -1,0 +1,44 @@
+{
+  "id": "desktop-subagent-config",
+  "name": "desktop-subagent-config",
+  "title": "Desktop：子代理可配置",
+  "description": "",
+  "status": "completed",
+  "dev_type": null,
+  "scope": null,
+  "package": "flower-code-reviewer",
+  "priority": "P2",
+  "creator": "silentflower",
+  "assignee": "silentflower",
+  "createdAt": "2026-12-15",
+  "completedAt": "2026-12-14",
+  "closeout": {
+    "status": "closed",
+    "closedAt": "2026-12-14T18:45:11Z",
+    "blockers": []
+  },
+  "branch": null,
+  "base_branch": "main",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [],
+  "parent": "12-10-desktop-roadmap-s3",
+  "relatedFiles": [],
+  "notes": "",
+  "meta": {},
+  "progress": {
+    "updatedAt": "2026-12-14T18:45:11Z",
+    "completedSteps": [
+      "规划与确认",
+      "实现与 Windows 验收",
+      "Check-All 修复重检",
+      "Update-Spec",
+      "提交推送"
+    ],
+    "partialStep": null,
+    "nextStep": "无（任务完成）",
+    "notes": ""
+  }
+}
