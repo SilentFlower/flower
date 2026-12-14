@@ -1938,6 +1938,8 @@ export class Orchestrator {
 			(current) => ({
 				...current,
 				status: "blocked",
+				// 拦截结束本次批准，保留作者确认供豁免时按当前提交复核。
+				approved: undefined,
 				batch: undefined,
 				result: resultLine(this.now().toISOString(), "⛔", reason),
 			}),
@@ -2972,6 +2974,9 @@ export class Orchestrator {
 			const next: PanelState = {
 				...state,
 				status: targetStatus,
+				// 旧版面板可能保留过期勾选。只沿用有效确认，保证回到待确认或待审批后能重新勾选。
+				confirmed: keepConfirmed ? state.confirmed : undefined,
+				approved: undefined,
 				evidence: undefined,
 				analysis: { ...state.analysis, checks },
 				notified: state.notified.filter((key) => key !== notifyKey),
@@ -3792,10 +3797,17 @@ function batchJobs(state: PanelState): string[] {
  * @returns 标明 MR 归属的审批记录、检查项和风险
  */
 function analysisFacts({ iid, sha }: MergeRequest, state: PanelState): string[] {
-	// 合批会话看不到单 MR 的审批对话。只陈述与当前提交吻合的签名记录，避免误用旧版或其它成员的批准。
-	const approved = sha === state.analyzedSha && sha === state.confirmed?.sha && sha === state.approved?.sha;
+	// 旧面板可能在拦截或等待重新审批时仍带同一提交的批准记录，单靠 SHA 相等会误报。
+	const approved =
+		Boolean(sha) &&
+		PAST_APPROVAL.has(state.status) &&
+		sha === state.analyzedSha &&
+		sha === state.confirmed?.sha &&
+		sha === state.approved?.sha;
 	return [
-		...(approved ? [`!${iid} 签名审批:源提交 ${sha} 已确认并批准，已选 job 为 ${state.jobs.selected.join("、")}`] : []),
+		...(approved
+			? [`!${iid} 签名审批:源提交 ${sha} 已确认并批准，已选 job 为 ${state.jobs.selected.join("、") || "无"}`]
+			: []),
 		...state.analysis.checks
 			.filter((check) => check.level !== "ok")
 			.map((check) => `!${iid} 分析检查:${check.level === "block" ? "⛔" : "⚠️"} ${check.text}`),

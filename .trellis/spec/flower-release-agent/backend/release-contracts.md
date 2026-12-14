@@ -91,7 +91,7 @@ buildBatchMessage(kind: "done" | "failed", project, mrs: MessageContext[], detai
 - 全部合并后 `batch.jobs = mergeJobOrder(各成员 jobs.selected)`;`pipelineId`、`played`、`observeSince`、`deferUntil`、`status`、`result` 通过 `updateBatch` 写到每个成员。
 - `done` / `failed` 多成员时只发一条 `buildBatchMessage`:成功 @全部提单人 + 审批人并附各成员发布后动作,失败只 @审批人;通知键写进每个成员 `notified`。失败只复盘一次。
 - pre-merge 事实包含本单分析结论;批次阶段(pre-deploy、observe、诊断)事实包含全批每个成员的非 ok 检查项、风险、发布后动作,并附其它成员描述(`PromptInput.others`)。
-- `analysisFacts` 逐单比对 `mr.sha`、`state.analyzedSha`、`state.confirmed?.sha` 和 `state.approved?.sha`。四者一致才附上该 MR 的签名审批、源提交与已选 job。实际合并和点 job 仍由原有守卫控制。
+- `analysisFacts` 仅在 `PAST_APPROVAL.has(state.status)`（`queued`、`merging`、`deploying`、`observing`、`deferred`、`done`、`failed`）且 `mr.sha` 非空、与 `state.analyzedSha`、`state.confirmed?.sha` 和 `state.approved?.sha` 全部一致时输出签名审批事实。已选 job 为空时显示「无」。实际合并和点 job 仍由原有守卫控制。
 - 普通人工验收与兼容回归建议写入 `risks` 和 `postActions`。合并前和上线前提示将同一提交已获批准的普通风险视为已接受，保留复验提醒。批准不等于验收通过。三种等待工具的 `reason` 均要求说明依据和恢复条件。
 - spec 仓库的 `sync` / `load` / `commitSpec` 经 `specLane` 串行,多条上线线并发时不会同时操作同一个 clone。
 
@@ -100,6 +100,7 @@ buildBatchMessage(kind: "done" | "failed", project, mrs: MessageContext[], detai
 | 条件 | 结果 |
 |------|------|
 | 批内某成员批准后 HEAD 变化 | 该成员退回 `pending_confirm` 并退出本批,其余成员照常 |
+| 旧版面板在待确认、待审批、已拦截或已驳回时仍带 `approved` | 对话保留检查和风险，省略签名审批事实 |
 | 已批准的提交只有待验描述、旧验收警告或缺少评论 | 复查时保留提示，禁止仅据此推迟、等待、拦截或报失败 |
 | 生产必需的 DDL、配置、强制规则或经核验的审批人暂停要求仍待满足 | 逐单核实，必要时推迟。签名审批不豁免这些条件 |
 | 批次开始执行后才批准的 MR | 不进入本批,本批结束后按窗口进入下一批 |
@@ -121,7 +122,7 @@ buildBatchMessage(kind: "done" | "failed", project, mrs: MessageContext[], detai
 
 - `__tests__/orchestrator.test.ts`「同仓合批(AC12)」:同批合并顺序与 `plays` 只含并集各一次、汇总通知一条、工单分别打标;HEAD 变化成员退出;下一批;窗口 `sleeps[0]` 等于剩余时间;两个仓库并行(一个卡在合并闸门时另一个 `done`);两阶段重启不重复合并 / 点击;整批失败只一条通知一次复盘;pre-merge 与 pre-deploy 提示含各成员 `分析检查` / `风险`。
 - `mergeJobOrder`:保持先后关系、冲突以先批准为准、空列表。
-- `__tests__/orchestrator.test.ts` 验证推迟到期、单 MR 和多 MR 的审批事实、四处 SHA 任一变化时省略签名审批，以及验收建议与必需 DDL 并存时容许因缺列推迟整批。
+- `__tests__/orchestrator.test.ts` 验证推迟到期、单 MR 和多 MR 的审批事实、空 job 列表、空 SHA、四处 SHA 失配与旧面板残留批准。验收建议与必需 DDL 并存时仍可因缺列推迟整批。
 - `__tests__/panel.test.ts`:多成员显示同批行且 `batch` 往返签名不变,单成员不显示。
 - `__tests__/misc.test.ts`:`batchWindowMinutes` 默认 3、允许 0、负数报错。
 
@@ -149,6 +150,7 @@ decide(state: PanelState | undefined, event: PanelEvent, context: DecideContext)
 - 重新检查:`RECHECK_STATUSES = {blocked, rejected}` 且没有 `mergeCommitSha` 时才渲染 `ra:recheck`,并且总是渲染为未勾选(一次性动作);`decide` 对审批人的勾选返回 `{kind: "analyze", result, recheck: true}`,编排层把 `recheck` 记进 `recheckRequested` 后排分析。`analyze` 写回时,同一 `analyzedSha` 的 `rejected` 只有带 `recheck` 才被新分析覆盖(`blocked` 本来就会被覆盖)。推迟不在内:到点会自动重新检查,手动重查会与它并发。
 - 勾选差异以本服务最近写入的状态为基准(缓存 → 改动前描述里的有效标记 → 当前描述),不以事件前描述为基准。
 - 授权:确认 / 改 job 只认 `event.actorId === mr.authorId` 或 `config.confirmers` 里的人;批准 / 驳回 / 重新检查只认 `config.approvers`;机器人自身事件(`config.gitlab.botUserId`)直接丢弃;`X-Gitlab-Event-UUID` 去重。
+- 合并前 `block()` 清除 `approved` 和批次信息。`guardedClearBlock()` 豁免时也清除旧面板残留的 `approved`。确认对应当前 SHA 且已选 job 时保留 `confirmed` 并转到 `pending_approval`，否则清除确认并转到 `pending_confirm`。豁免后须重新批准。
 - 签名密钥 `RELEASE_STATE_KEY` 只在主容器。
 - `persist` 写回前重新读取 MR 描述与标签,只替换面板部分。
 
@@ -173,6 +175,7 @@ decide(state: PanelState | undefined, event: PanelEvent, context: DecideContext)
 
 - Normal:作者勾 confirm → `pending_approval` 并 @审批人;审批人勾 approve → `queued`,记录 `approved.sha = mr.sha`。
 - Base/boundary:作者与审批人是同一人时,两步都允许;`confirmers`(默认空)里的人可以替作者调整 job 和确认,批准仍只认审批人。
+- 已批准的 MR 在合并前被拦截时，单 MR 复盘只接收拦截原因。合批复盘和人类对话通过 `analysisFacts` 按当前状态取审批事实。保留旧批准会让面板上的「批准上线」仍被勾选，导致再次勾选无法产生新事件。
 - Boundary:合并前被 agent 拦截、而审批人认为应放行(如 spec 规则已更新)时,审批人勾重新检查 → 重新分析 → 直接批准,合并前检查按最新 spec 重新判断,不需要提单人推空提交。
 - Incorrect use:读取描述里的 `approved` 字段就入队上线。
 - Correct handling:只有真实批准事件产生 `enqueueRelease`;恢复时只信签名有效的标记。
@@ -180,6 +183,7 @@ decide(state: PanelState | undefined, event: PanelEvent, context: DecideContext)
 ### 6. Tests Required
 
 - `__tests__/panel.test.ts`:伪造标记解码为 undefined;作者内容往返不变;只读试运行无操作勾选框。
+- `__tests__/orchestrator.test.ts` 覆盖 `queued → blocked → release_clear_block → pending_approval`，断言复盘和对话省略签名审批、批准框复位、重新批准产生新事件且仅合并和部署一次。旧确认失效时作者可重新确认。
 - `__tests__/transition.test.ts`:重新检查只在 `blocked` / `rejected` 且未合并时渲染,审批人勾选返回带 `recheck` 的 analyze,非审批人和排队中的伪造勾选被拒;既不是作者也不在白名单的确认和改 job 被拒、审批人不在白名单时代确认被拒、白名单审批人替作者确认且 `notify` 为空、白名单成员可改 job、非审批人批准被拒、多项操作拒绝、确认后改 job 回退、HEAD 变化不批准。
 - `__tests__/orchestrator.test.ts`:用错误密钥伪造 `queued` 后 `merges` 为空;通知期间作者补充的描述被保留;「审批人重新检查」已拦截时非审批人被拒、审批人重查后回到 `pending_confirm` 且面板不再有重新检查,已驳回时同一提交的新分析覆盖驳回。
 
@@ -271,7 +275,9 @@ runCommand: CommandRunner; // 默认执行器:execFile + killSignal SIGINT
   - 键只从词首匹配(`(?<![\w.-])`),证书、base64 等长串保持线性耗时;`valueFrom` 引用原样保留。
 - 串行:同一个读取器同一时间只跑一个 ack.py(Promise 链,前一个失败不影响后一个)。每次查询都要经 Workbench 在同一台 Worker 上上传 KubeConfig、执行、清理,agent 一轮里并发发起多个查询时会排队超过 90 秒。
 - 除 Ingress 外，带 `name` 返回完整资源。不带 `name` 的列表返回 `{namespace, resource, note, items}` 摘要:pods 用 `summarizePod`(未就绪原因取 status=False 的条件与容器 waiting/terminated 原因,每条 300 字);deployments 为 `{name, replicas, ready, updated, available, images, conditions: ["类型=状态(原因)"]}`;replicasets 为 `{name, replicas, ready, owner, revision, images}`;configmaps 只给 `{name, keys}`;services 为 `{name, type, ports: ["端口/协议->目标端口"]}`。镜像去掉仓库地址只留 `名字:tag`。ack.py 列表输出是数组,也兼容 `{items: []}`。
-- `release_ack_get({namespace: "prod", resource: "ingresses", name: "portal"})` 与列表中的每项均只返回 `{name, routes: [{host, path?, pathType?, service, port?}]}`。从 `spec.rules[].http.paths[]` 逐条关联规则域名与 `backend.service`，端口取名字或数字。注解、TLS 配置和证书引用一律排除。主协调及能查 ACK 的子代理先按请求路径与匹配类型核对目标 Service，再使用对应域名探测。
+- `release_ack_get({namespace: "prod", resource: "ingresses", name: "portal"})` 与列表每项均返回 `{name, ingressClassName?, hasLoadBalancerAddress, routes: [{host, path?, pathType?, service, port?}]}`。从 `spec.rules[].http.paths[]` 逐条关联规则域名与 `backend.service`。端口优先取去除首尾空白后的非空 `port.name`，其次取数字 `port.number`，两者都无效时省略。
+- 类名取非空的 `spec.ingressClassName`。仅当 `status.loadBalancer.ingress[]` 有非空 `ip` 或 `hostname` 时，`hasLoadBalancerAddress` 为真。摘要排除实际负载均衡地址、注解、TLS 配置和证书引用。按请求路径和匹配类型核对目标 Service，多入口时用类名及地址报告情况辅助区分。这两个字段不能单独判定公网可达或入口废弃。
+- **发版前**核实私有仓库随镜像分发的 `ack.py get --help` 支持 `--resource ingresses`。使用主容器实际运行身份和 ACK 临时 KubeConfig，在目标命名空间分别核验 RBAC 对 `ingresses.networking.k8s.io` 的 `get` 与 `list` 权限。用已知 Ingress 点查和列表比对摘要，验证 `--keep-status` 生效。
 - 打码后文本超过 60000 字符截断并标注「已截断」(列表已是摘要,实际只会发生在单个大资源上)。
 - 超时用 `SIGINT`:Python 抛 KeyboardInterrupt 并执行 finally,ack.py 才会删掉上传到 Worker 和留在本地的临时 KubeConfig(带客户端私钥,30 分钟有效);默认 SIGTERM 会直接退出、跳过清理。execFile 超时后先关掉子进程输出管道,清理阶段的输出收不到。
 - 私有部署:主容器镜像 = 基础镜像 + aliyun-ops + Workbench 二进制 + CredentialsCmd 脚本(从 `ALIYUN_ACCESS_KEY_ID/SECRET` 环境变量输出 AK);入口脚本每次启动把 profile 模板复制到 `$HOME/.workbench/config.json`。沙箱镜像不含 Workbench。
@@ -288,6 +294,7 @@ runCommand: CommandRunner; // 默认执行器:execFile + killSignal SIGINT
 | 资源名含空格、分号等 | 抛 `资源名不合法`,不执行命令 |
 | 资源名为空字符串或全空白 | 按没传处理,返回命名空间列表摘要(模型列命名空间时常这样传) |
 | Ingress 缺失域名、使用通配域名或没有后端 Service | 略过该路由。查不到唯一适用的入口时注明「入口未核实」 |
+| `port: {name: "", number: 80}` 且未报告地址 | 摘要为 `port: 80`、`hasLoadBalancerAddress: false`，保留路由 |
 | ack.py 非零退出 | 抛 `ACK 查询失败:<stderr/stdout 末尾 800 字>` |
 | 超过 240 秒 | 发 SIGINT 等 ack.py 清理后退出,抛 `ACK 查询失败:超过 240 秒,已中断;…` |
 | 输出不是 JSON | 抛 `ACK 查询没有返回合法 JSON` |
@@ -308,7 +315,7 @@ runCommand: CommandRunner; // 默认执行器:execFile + killSignal SIGINT
 
 - `__tests__/ack.test.ts`:参数拼装与子进程环境裁剪(不含 `GITLAB_BOT_TOKEN`);越出白名单的命名空间 / 资源类型 / 资源名直接拒绝且不执行命令;未配置拒绝;空字符串资源名按列表处理;非 JSON 报错;单个资源超长截断;三个并发查询峰值为 1 且第一个失败不影响后两个;Pod 列表摘要(Pending 的调度原因、删除中、属主、镜像 tag)、Deployment 摘要(副本与条件)、ConfigMap 只给键名且值不出现;env 与 ConfigMap 打码且保留 `valueFrom`;挂成文件的配置(YAML、properties、JDBC、`-D`)逐处打码、普通行保留;last-applied 注解里的 JSON 递归打码;30 万字符长串 2 秒内完成;`runCommand` 超时后子进程收到 SIGINT 并完成清理(用标记文件断言);配置解析与缺 `ack.namespaces` 报错。
 - `__tests__/orchestrator.test.ts`:未配置 `ack` 时不注册 `release_ack_get`;配置后注册且查询交给注入的读取器。
-- `__tests__/ack.test.ts` 覆盖 Ingress 点查、两种列表形态、多域名与多后端、无确定入口、超长注解排除和白名单校验。`__tests__/orchestrator.test.ts` 核对各角色的入口查验提示和工具说明。
+- `__tests__/ack.test.ts` 覆盖 Ingress 点查、两种列表形态、多域名与多后端、无确定入口、空白端口名、类名与地址报告标志、地址和超长注解排除及白名单校验。`__tests__/orchestrator.test.ts` 核对各角色的入口查验提示和工具说明。
 - 部署后:主容器里 `release_ack_get` 能查到 `xhgj-sprite` 的 Deployment;沙箱容器里没有 `workbench` 命令。
 
 ---
@@ -464,7 +471,8 @@ HTTP:`GET /` → `ui/index.html`(值班台),`GET /timeline` / `GET /ui*` → 302
 ### 2. Signatures
 
 ```typescript
-// agent/tools.ts:StageHandlers,只在 pre-merge 与 pre-deploy 注册
+// agent/tools.ts 的 StageHandlers，在 pre-merge、pre-deploy 和有权限的审批人对话中注册
+defer?(minutes: number, reason: string): Promise<string>; // 工具 release_defer
 deferUntil?(input: { at: string; reason: string }): Promise<string>;                 // 工具 release_defer_until
 waitUntil?(input: { command: string; intervalMinutes: number; timeoutMinutes: number; reason: string }): Promise<string>; // 工具 release_wait_until
 // panel.ts
@@ -476,6 +484,7 @@ shortTime(at: string): string; // 北京时间 MM-DD HH:mm,resultLine 复用
 ### 3. Contracts
 
 - 不新增状态:沿用 `deferred`,有 `wait` 时面板状态显示「⏳ 等待条件」;标签、对账恢复、合批语义(合并前只影响该 MR,合并后整批)与推迟一致,登记时发 `deferred` 通知。
+- `pre-merge` 和 `pre-deploy` 共用 `WAIT_RULE`。必要条件有只读检查命令时用 `release_wait_until`，有指定时间时用 `release_defer_until`，其余用 `release_defer` 并写明依据和恢复条件。已合并且确实无法继续时才用 `release_fail`。
 - `release_wait_until`:`command` trim 后非空、≤2000 字符;`intervalMinutes` 取整夹到 1~60;`timeoutMinutes` 取整夹到 [interval, 1440];`deferUntil = now + interval`(登记时刚确认过不满足),`deadline = now + timeout`。
 - 到点(`dueAt`)后在沙箱 `exec(command, workspaceDir, 120)`;退出码 0 → 恢复为 `queued` / `deploying`,清 `wait`、`deferUntil` 与 `deferred` 通知键,结果行「▶️ 等待条件已满足」;非 0 且未过 `deadline` → 下次检查时间 `now + interval` 只记在内存 `nextWaitCheck`(不改 MR 描述,GitLab 每次改描述都会记一条系统备注);过了 `deadline` → `fail`,原因含退出码(超时写「超时」)和输出末尾 300 字。
 - `dueAt = max(deferUntil, nextWaitCheck)`(有 `wait` 时);重启后内存丢失 → 按 `deferUntil` 立即检查一次。合并后的整批推迟按 `batch.members` 只检查、恢复一次。

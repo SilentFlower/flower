@@ -120,7 +120,7 @@ export function createReleaseTools(handlers: StageHandlers): AgentTool[] {
 					"只读查询生产 ACK 集群里的资源,返回 JSON(含 status;看起来像密码、令牌的值已打码)。",
 					"沙箱访问不到生产 APIServer,也没有 Workbench,不要在 bash 里用 ack.py,查 ACK 一律用本工具。",
 					`resource 可选 ${ACK_RESOURCES.join("、")}。namespace 只能是配置允许的命名空间。`,
-					"核对生产域名时查 ingresses，按目标 Service 和请求路径匹配 routes。列表和点查都只给明确域名、路径、路径类型、后端服务和端口。",
+					"核对生产域名时查 ingresses，按目标 Service 和请求路径匹配 routes。点查和列表均给出路由、可选的 ingressClassName 和是否报告负载均衡地址的标记 hasLoadBalancerAddress。",
 					"其它资源省略 name 时列出摘要(Pod 给阶段、就绪、重启、镜像和未就绪原因，Deployment 给副本与条件，ConfigMap 只给键名)，带 name 才给完整资源。",
 					"查询在服务端依次执行,不要并发发起多个查询。",
 				].join("\n"),

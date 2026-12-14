@@ -90,13 +90,14 @@ describe("ACK 只读查询", () => {
 		const ingress = {
 			metadata: { name: "portal", annotations: { "last-applied": "old.example.com", snippet: "x".repeat(70_000) } },
 			spec: {
+				ingressClassName: "public",
 				tls: [{ hosts: ["tls-only.example.com"], secretName: "portal-tls" }],
 				rules: [
 					{
 						host: "live.example.com",
 						http: {
 							paths: [
-								{ path: "/api", pathType: "Prefix", backend: { service: { name: "gateway", port: { number: 80 } } } },
+								{ path: "/api", pathType: "Prefix", backend: { service: { name: "gateway", port: { name: "", number: 80 } } } },
 								{ path: "/", pathType: "Prefix", backend: { service: { name: "web", port: { name: "http" } } } },
 							],
 						},
@@ -109,9 +110,12 @@ describe("ACK 只读查询", () => {
 					},
 				],
 			},
+			status: { loadBalancer: { ingress: [{ hostname: "lb.example.com" }] } },
 		};
 		const summary = {
 			name: "portal",
+			ingressClassName: "public",
+			hasLoadBalancerAddress: true,
 			routes: [
 				{ host: "live.example.com", path: "/api", pathType: "Prefix", service: "gateway", port: 80 },
 				{ host: "live.example.com", path: "/", pathType: "Prefix", service: "web", port: "http" },
@@ -130,6 +134,37 @@ describe("ACK 只读查询", () => {
 		}
 	});
 
+	it("同一服务的多个入口只保留类名和地址报告标志，端口按非空名称、数字顺序选取", async () => {
+		const ingress = (name: string, addresses: unknown[], port: object) => ({
+			metadata: { name },
+			spec: {
+				ingressClassName: name,
+				rules: [{ host: "web.example.com", http: { paths: [{ path: "/", backend: { service: { name: "web", port } } }] } }],
+			},
+			status: { loadBalancer: { ingress: addresses } },
+		});
+		const items = [
+			ingress("internal", [{ ip: "192.0.2.1" }], { name: "http", number: 80 }),
+			ingress("public", [{}, { hostname: "lb.example.com" }], { name: "   ", number: 443 }),
+			ingress("former", [], { name: "", number: 80 }),
+			ingress("pending", [{ ip: " ", hostname: "" }], { name: "" }),
+		];
+		const { run } = fakeRun(JSON.stringify(items));
+		const result = await createAckReader(() => ack, run).get({ namespace: "xhgj-ai", resource: "ingresses" });
+		const route = { host: "web.example.com", path: "/", service: "web" };
+		expect(JSON.parse(result).items).toEqual([
+			{
+				name: "internal",
+				ingressClassName: "internal",
+				hasLoadBalancerAddress: true,
+				routes: [{ ...route, port: "http" }],
+			},
+			{ name: "public", ingressClassName: "public", hasLoadBalancerAddress: true, routes: [{ ...route, port: 443 }] },
+			{ name: "former", ingressClassName: "former", hasLoadBalancerAddress: false, routes: [{ ...route, port: 80 }] },
+			{ name: "pending", ingressClassName: "pending", hasLoadBalancerAddress: false, routes: [route] },
+		]);
+	});
+
 	it("缺少确定域名或 Service 的 Ingress 不构造探测地址", async () => {
 		const http = { paths: [{ path: "/", pathType: "Prefix", backend: { service: { name: "web" } } }] };
 		const rules = [
@@ -144,7 +179,7 @@ describe("ACK 只读查询", () => {
 			resource: "ingresses",
 			name: "portal",
 		});
-		expect(JSON.parse(result)).toEqual({ name: "portal", routes: [] });
+		expect(JSON.parse(result)).toEqual({ name: "portal", hasLoadBalancerAddress: false, routes: [] });
 	});
 
 	it("未配置 ack 时拒绝", async () => {

@@ -310,6 +310,12 @@ function summarize(resource: AckResource, item: unknown): unknown {
 					.map((port) => `${String(port.port)}/${String(port.protocol ?? "TCP")}->${String(port.targetPort ?? port.port)}`),
 			};
 		case "ingresses": {
+			// 同一服务可能同时挂在多个入口。只标记控制器是否报过地址，避免把实际地址交给模型探测。
+			const ingressClassName = typeof spec.ingressClassName === "string" ? spec.ingressClassName.trim() : "";
+			const hasLoadBalancerAddress = asArray(asObject(status.loadBalancer).ingress).some((entry) => {
+				const { ip, hostname } = asObject(entry);
+				return [ip, hostname].some((address) => typeof address === "string" && address.trim() !== "");
+			});
 			// 同一个域名下不同路径可能交给不同服务。逐条保留映射，不能把所有域名和后端分别拼成两个列表。
 			const routes = asArray(spec.rules).flatMap((rule) => {
 				const { host, http } = asObject(rule);
@@ -320,19 +326,19 @@ function summarize(resource: AckResource, item: unknown): unknown {
 					const service = asObject(asObject(backend).service);
 					if (typeof service.name !== "string" || !service.name) return [];
 					const port = asObject(service.port);
-					const servicePort = port.name ?? port.number;
+					const portName = typeof port.name === "string" ? port.name.trim() : "";
 					return [
 						{
 							host,
 							path: typeof path === "string" ? path : undefined,
 							pathType: typeof pathType === "string" ? pathType : undefined,
 							service: service.name,
-							port: typeof servicePort === "string" || typeof servicePort === "number" ? servicePort : undefined,
+							port: portName || (typeof port.number === "number" ? port.number : undefined),
 						},
 					];
 				});
 			});
-			return { name, routes };
+			return { name, ingressClassName: ingressClassName || undefined, hasLoadBalancerAddress, routes };
 		}
 	}
 }

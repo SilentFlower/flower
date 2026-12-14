@@ -37,7 +37,7 @@ import {
 	reconcileBatchMembers,
 	type SpecSource,
 } from "../orchestrator.js";
-import { type PanelState, readState, renderPanel, replacePanel } from "../panel.js";
+import { type PanelState, parseTicks, readState, renderPanel, replacePanel } from "../panel.js";
 import type { Sandbox } from "../sandbox/client.js";
 import { FileSessionStore } from "../session-store.js";
 import { baseConfig, sampleState, tick } from "./fixtures.js";
@@ -375,12 +375,15 @@ describe("编排", () => {
 		await second.idle();
 		expect(seen[0]).toContain("release_ack_get");
 		expect(description).toContain("ingresses");
+		expect(description).toContain("hasLoadBalancerAddress");
 		expect(queries).toEqual([{ namespace: "xhgj-sprite", resource: "deployments", name: "chat" }]);
 	});
 
 	it("主协调和能查 ACK 的角色统一以线上 Ingress 核实入口，代码检查只提供线索", () => {
 		for (const prompt of [SYSTEM_PROMPT, SUBAGENT_PROMPTS.ops_inspector, SUBAGENT_PROMPTS.log_analyst]) {
 			expect(prompt).toContain("ingresses");
+			expect(prompt).toContain("ingressClassName");
+			expect(prompt).toContain("hasLoadBalancerAddress");
 			expect(prompt).toContain("目标 Service");
 			expect(prompt).toContain("入口未核实");
 		}
@@ -2385,19 +2388,114 @@ describe("编排", () => {
 			},
 		});
 
-		it.each([
-			"head",
-			"analyzed",
-			"confirmed",
-			"approved",
-		])("签名审批不覆盖本次提交时，保留警告但不声称已批准（%s）", async (mismatch) => {
+		it("合并前拦截撤销批准，复盘和对话不再显示签名审批，豁免后可重新批准", async () => {
+			const agent = scriptedAgent(calls);
+			const attempts: PanelState[] = [];
+			const chats: string[] = [];
+			let retro = "";
+			const orch = orchestrator(fakeSandbox(), undefined, {
+				runStage: async (run) => {
+					const tool = (name: string) => run.tools.find((item) => item.name === name);
+					if (run.session.stage === "pre-merge") {
+						const queued = state(1);
+						if (queued) attempts.push(queued);
+						if (attempts.length === 1) {
+							await tool("release_block")?.execute("block", { reason: "配置需复核" });
+							return;
+						}
+					}
+					if (run.session.stage === "retro") retro = run.prompt;
+					if (run.session.stage === "chat") {
+						chats.push(run.prompt);
+						if (run.session.role === "approver") {
+							await tool("release_clear_block")?.execute("clear", { reason: "配置已核实" });
+						}
+						await tool("release_reply")?.execute("reply", { message: "已核实" });
+						return;
+					}
+					await agent(run);
+				},
+			});
+			await openAndAnalyze(orch);
+			await tickAs(orch, 1, AUTHOR, "confirm", true);
+			await tickAs(orch, 1, APPROVER, "approve", true);
+			expect(attempts[0]).toMatchObject({ status: "queued", approved: { userId: APPROVER, sha: "sha1" } });
+			expect(state(1)?.status).toBe("blocked");
+			expect(state(1)?.approved).toBeUndefined();
+			expect(parseTicks(gitlab.mr(1).description)).toMatchObject({ confirm: true, approve: false });
+			expect(retro).toContain("上线被拦截:配置需复核");
+			expect(retro).not.toContain("!1 签名审批:");
+
+			await orch.onNoteEvent(notePayload(1, APPROVER, "/ra 豁免非硬拦截"), "clear");
+			await orch.idle();
+			expect(chats[0]).toContain("上线状态:blocked");
+			expect(chats[0]).not.toContain("!1 签名审批:");
+			expect(state(1)?.status).toBe("pending_approval");
+			expect(state(1)?.confirmed).toEqual(attempts[0]?.confirmed);
+			expect(state(1)?.approved).toBeUndefined();
+			expect(parseTicks(gitlab.mr(1).description)).toMatchObject({ confirm: true, approve: false });
+			await orch.onNoteEvent(notePayload(1, AUTHOR, "/ra 当前进度"), "pending");
+			await orch.idle();
+			expect(chats[1]).toContain("上线状态:pending_approval");
+			expect(chats[1]).not.toContain("!1 签名审批:");
+			expect(gitlab.merges).toEqual([]);
+			expect(gitlab.plays).toEqual([]);
+
+			await tickAs(orch, 1, APPROVER, "approve", true);
+			expect(attempts[1]).toMatchObject({ status: "queued", approved: { userId: APPROVER, sha: "sha1" } });
+			expect(attempts[1]?.approved?.eventUuid).not.toBe(attempts[0]?.approved?.eventUuid);
+			expect(gitlab.merges).toEqual([{ iid: 1, sha: "sha1" }]);
+			expect(gitlab.plays).toEqual(["deploy-submit-a"]);
+			expect(state(1)?.status).toBe("done");
+		});
+
+		it.each(["sha1", "old"])("豁免旧版拦截面板时清掉残留批准，只保留有效确认（%s）", async (confirmedSha) => {
 			const at = "2026-12-11T02:00:00.000Z";
-			const sha = (stage: string) => (stage === mismatch ? "old" : "sha1");
+			const legacy = sampleState({
+				status: "blocked",
+				confirmed: { userId: AUTHOR, at, sha: confirmedSha },
+				approved: { userId: APPROVER, at, sha: "sha1", eventUuid: "old" },
+			});
+			gitlab.mr(1).description = renderPanel(legacy, { authorName: "作者", executeEnabled: true }, KEY);
+			let prompt = "";
+			const orch = orchestrator(fakeSandbox(), undefined, {
+				runStage: async (run) => {
+					prompt = run.prompt;
+					await run.tools.find((tool) => tool.name === "release_clear_block")?.execute("clear", { reason: "已核实" });
+					await run.tools.find((tool) => tool.name === "release_reply")?.execute("reply", { message: "已豁免" });
+				},
+			});
+			await orch.onNoteEvent(notePayload(1, APPROVER, "/ra 解除拦截"), "legacy");
+			await orch.idle();
+			const valid = confirmedSha === gitlab.mr(1).sha;
+			expect(state(1)?.status).toBe(valid ? "pending_approval" : "pending_confirm");
+			expect(state(1)?.approved).toBeUndefined();
+			expect(parseTicks(gitlab.mr(1).description)).toMatchObject({ confirm: valid, approve: false });
+			expect(prompt).not.toContain("!1 签名审批:");
+			if (!valid) {
+				await tickAs(orch, 1, AUTHOR, "confirm", true);
+				expect(state(1)?.status).toBe("pending_approval");
+				expect(state(1)?.confirmed?.sha).toBe("sha1");
+			}
+		});
+
+		/**
+		 * 从持久化面板恢复对话，核对旧记录是否仍适用于当前 MR。
+		 * @param status 面板状态
+		 * @param mismatch 指定失配的提交字段，empty 表示所有提交均为空
+		 * @param jobs 本单的任务列表
+		 * @returns 本轮对话提示
+		 */
+		const chatFacts = async (status: PanelState["status"], mismatch?: string, jobs = sampleState().jobs) => {
+			const at = "2026-12-11T02:00:00.000Z";
+			const currentSha = mismatch === "empty" ? "" : "sha1";
+			const sha = (stage: string) => (stage === mismatch ? "old" : currentSha);
 			const mr = gitlab.mr(1);
 			mr.sha = sha("head");
 			mr.description = renderPanel(
 				sampleState({
-					status: "deferred",
+					status,
+					jobs,
 					analyzedSha: sha("analyzed"),
 					confirmed: { userId: AUTHOR, at, sha: sha("confirmed") },
 					approved: { userId: APPROVER, at, sha: sha("approved"), eventUuid: "e-1" },
@@ -2415,7 +2513,49 @@ describe("编排", () => {
 			await orch.onNoteEvent(notePayload(1, AUTHOR, "/ra 当前进度"), "chat-stale");
 			await orch.idle();
 			expect(prompt).toContain("!1 风险:注意配置");
-			expect(prompt).not.toContain("!1 签名审批:");
+			return prompt;
+		};
+
+		it.each([
+			"head",
+			"analyzed",
+			"confirmed",
+			"approved",
+			"empty",
+		])("提交不一致或为空时保留警告并省略签名审批（%s）", async (mismatch) => {
+			expect(await chatFacts("deferred", mismatch)).not.toContain("!1 签名审批:");
+		});
+
+		it.each([
+			"pending_confirm",
+			"pending_approval",
+			"blocked",
+			"rejected",
+		] as const)("旧版 %s 面板残留批准也不输出签名审批", async (status) => {
+			expect(await chatFacts(status)).not.toContain("!1 签名审批:");
+		});
+
+		it("审批有效时，空 job 列表明确显示为无", async () => {
+			const prompt = await chatFacts("deferred", undefined, { all: [], selected: [] });
+			expect(prompt).toContain("!1 签名审批:源提交 sha1 已确认并批准，已选 job 为 无");
+		});
+
+		it("分析建议归入第 3 步，合并前和部署前都允许说明依据后普通推迟", async () => {
+			const prompts = new Map<string, string>();
+			const agent = scriptedAgent(calls);
+			const orch = orchestrator(fakeSandbox(), undefined, {
+				runStage: async (run) => {
+					prompts.set(run.session.stage, run.prompt);
+					await agent(run);
+				},
+			});
+			await openAndAnalyze(orch);
+			await tickAs(orch, 1, APPROVER, "approve", true);
+			expect(prompts.get("analyze")).toMatch(/\n3\. .*普通人工验收.*\n4\. /);
+			for (const stage of ["pre-merge", "pre-deploy"]) {
+				expect(prompts.get(stage)).toContain("其余用 release_defer。写明依据和恢复条件。");
+			}
+			expect(prompts.get("pre-deploy")).toContain("确实无法继续时调用 release_fail");
 		});
 
 		it("单 MR 跨阶段(analyze → pre-merge → pre-deploy → observe)复用同一个 PanelState.sessionId", async () => {

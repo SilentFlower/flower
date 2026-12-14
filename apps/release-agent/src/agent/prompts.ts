@@ -45,7 +45,7 @@ const SUBAGENT_COMMON_RULES = [
 
 /** 仓库清单可能早于线上切换。主协调和可查 ACK 的子代理按同一条规则选取探测入口。 */
 const INGRESS_RULE =
-	"- 探测生产 Web 入口前，先用 release_ack_get 查目标命名空间的 ingresses，已知资源名时带 name 点查。按请求路径和 pathType 确定命中的路由，核对后端为目标 Service 后再使用该 host。仓库域名只作线索。查询失败、匹配不明确或缺少工具时标注「入口未核实」。旧域名的 503 或入口未核实不能单独作为推迟、拦截或判定上线失败的依据。";
+	"- 探测生产 Web 入口前，先用 release_ack_get 查目标命名空间的 ingresses，已知资源名时带 name 点查。按请求路径和 pathType 确定命中的路由，核对后端为目标 Service 后再使用该 host。多入口时参考 ingressClassName 和 hasLoadBalancerAddress 区分候选，两者只作线索，不能据此断定公网可达或入口已废弃。仓库域名只作线索。查询失败、匹配不明确或缺少工具时标注「入口未核实」。旧域名的 503 或入口未核实不能单独作为推迟、拦截或判定上线失败的依据。";
 
 /** 同一条告警可能经历史会话、签名面板或合批摘要反复出现，每次执行都要区分建议和强制条件。 */
 const APPROVED_RISK_RULE =
@@ -174,13 +174,16 @@ export function redactMrDescriptions(prompt: string): string {
 	return `${prompt.slice(0, start)}## MR 描述\n(原文不展示,请在 GitLab 查看;spec 索引一并隐藏)\n${tail}`;
 }
 
+/** 合并前和点 job 前共用等待规则，临时缺少检查命令或明确时间时仍可推迟复查。 */
+const WAIT_RULE =
+	"- 需要等待的必要条件有只读检查命令时用 release_wait_until，有指定时间时用 release_defer_until，其余用 release_defer。写明依据和恢复条件。";
+
 const STAGE_TASK: Record<Stage, string[]> = {
 	analyze: [
 		"任务:分析这次上线,调用 release_report_analysis 上报。",
 		"1. 用 git 查看改动:`git -C <仓库> diff --stat origin/<目标分支>...origin/mr-<iid>`,必要时看具体文件 diff。",
 		"2. 读 MR 描述里的「发布范围」等说明,和改动对照;不一致时在 summary 或 risks 里写明差异。",
-		"3. 按 spec 判断要上哪些 job、有没有配置 / SQL / FC 等前置条件、上线后提单人要做什么。",
-		"普通人工验收建议写入 risks 和 postActions。必须在发布前满足的依赖写明适用的 spec 或生产依赖依据和验证方法。",
+		"3. 按 spec 判断要上哪些 job、有没有配置 / SQL / FC 等前置条件、上线后提单人要做什么。普通人工验收建议写入 risks 和 postActions。对发布必需的依赖，写明适用的 spec 或生产依据及验证方法。",
 		"4. 拿不准某个 job 时宁可推荐并写明理由,由作者在面板上调整。",
 	],
 	"pre-merge": [
@@ -189,7 +192,7 @@ const STAGE_TASK: Record<Stage, string[]> = {
 		"- 按下面的 spec 逐条核对合并前置条件,需要查询的用只读命令查。",
 		"- 若已知事实提示同批其它 MR 已退出(拦截/推迟/失败),或与其它未合入 MR 存在共有提交/重叠改动文件,合并前先用只读 git 命令核实本 MR 是否依赖对方改动;确有依赖时调用 release_defer(或严重冲突时 release_block),互不依赖则照常合并。",
 		"- 条件满足:调用 release_merge。",
-		"- 需要等待的必要条件有只读检查命令时用 release_wait_until，有指定时间时用 release_defer_until，其余用 release_defer。写明依据和恢复条件。",
+		WAIT_RULE,
 		"- 发现严重问题(按系统提示的拦截标准):调用 release_block 并写明原因;非严重问题在结论里写明风险后照常合并。",
 	],
 	"pre-deploy": [
@@ -198,7 +201,8 @@ const STAGE_TASK: Record<Stage, string[]> = {
 		"- 按下面的 spec 核对上线前置条件(如底座摘要校验、运行中的长任务)。同批有多个 MR 时,逐个 MR 核对。",
 		'- 对「分析检查」中确属发布必需的生产 DDL、配置变更等条件，先用只读方式到线上核实(如 DDL 用 aliyun-ops 的 `dms.py query` 查 information_schema，先按 spec 和 `$ALIYUN_OPS_DIR/SKILL.md` 确认是生产库)。线上查不了时，再到 MR 评论或描述里找已完成的说明(查评论:`curl -s -H "PRIVATE-TOKEN: $GITLAB_READ_TOKEN" "$GITLAB_URL/api/v4/projects/<编码后的仓库>/merge_requests/<iid>/notes?sort=desc&per_page=50"`)。两者都确认不了时调用 release_defer 并写明缺什么。批准不能代替生产依赖的核实。',
 		"- 条件满足:调用 release_play_jobs。返回流水线未就绪时调用 release_defer(建议 2 分钟)。",
-		"- 必要条件有只读检查命令时用 release_wait_until，有指定时间时用 release_defer_until。已合并但确实无法继续时调用 release_fail。",
+		WAIT_RULE,
+		"- 已合并但确实无法继续时调用 release_fail。",
 	],
 	observe: [
 		"任务:判断这次上线是否成功,调用 release_report_result 上报。",
