@@ -98,6 +98,8 @@ async function boot() {
 				canceled: false,
 				filePaths: opt.properties.includes("openDirectory") ? [input.workspace] : input.files,
 			});
+			// 有未完成任务时关窗先确认；本脚本一律按「仍然关闭」处理，断言失败时才能退出而不是停在确认框。
+			dialog.showMessageBox = async () => ({ response: 0 });
 		},
 		{ profile, workspace, files: [source, externalBudget] },
 	);
@@ -105,6 +107,8 @@ async function boot() {
 }
 const by = (id) => page.locator(`#${id}`);
 const button = (name) => page.getByRole("button", { name, exact: true });
+// 文件页缺省为树形，文件行是 treeitem；按相对路径定位，树形与逐级浏览都适用。
+const fileRow = (path) => by("panel-content").locator(`.panel-file-row[data-path="${path}"]`);
 const chip = (name) => by("attachment").locator(".chip-name").getByText(name, { exact: true });
 try {
 	await boot();
@@ -146,7 +150,7 @@ try {
 	await chip(quote).waitFor({ state: "hidden" });
 	await by("composer-add").click();
 	await by("reference-workspace").click();
-	await button(`预览文件：${quote}`).click();
+	await fileRow(quote).click();
 	await by("panel-reference").click();
 	await chip(quote).waitFor();
 	assert.equal(await by("panel-reference").getAttribute("aria-disabled"), "true");
@@ -165,7 +169,7 @@ try {
 		.catch(async (error) => {
 			throw new Error(`未看到报告审批：${await by("timeline").innerText()}`, { cause: error });
 		});
-	assert((await by("write-files").textContent()).includes("核对报告.md"));
+	assert((await by("write-details").textContent()).includes("核对报告.md"));
 	await by("write-allow").click();
 	await button("预览核对报告").click();
 	await by("panel-content").getByRole("heading", { name: "采购核对报告" }).waitFor();
@@ -359,7 +363,7 @@ try {
 	await page.screenshot({ scale: "css", path: join(evidence, "历史图片.png") });
 	await by("workspace-panel-toggle").click();
 	await by("panel-up").click();
-	await button(`预览文件：${photo}`).click();
+	await fileRow(photo).click();
 	await button(`查看大图：${photo}`).and(by("panel-content").locator("button")).click();
 	await page.waitForFunction(
 		() => document.getElementById("image-full").naturalWidth === 1200 && !document.getElementById("image-full").hidden,

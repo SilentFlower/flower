@@ -122,7 +122,8 @@ try {
 		assert.equal((await state()).modelSettings.effort, "default");
 		await send("更换 Key 后直接发送", origin, null, true);
 		await discover();
-		assert.equal((await state()).modelSettings.effort, "default");
+		// 换 Key 时档位已被重置，重新读取后未选档位落到最左档（不能关闭思考时为最低档）。
+		assert.equal((await state()).modelSettings.effort, "low");
 		await selectHigh();
 
 		await save({ serviceId, baseUrl: other.baseUrl });
