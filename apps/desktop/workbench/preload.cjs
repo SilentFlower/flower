@@ -72,6 +72,7 @@ contextBridge.exposeInMainWorld("flower", {
 	browserNavigate: (session, url) => invoke("browser-navigate", session, url),
 	browserAction: (session, action) => invoke("browser-action", session, action),
 	browserBounds: (session, bounds) => invoke("browser-bounds", session, bounds),
+	clearBrowserData: () => invoke("clear-browser-data"),
 	backgroundTasks: () => invoke("background-tasks"),
 	cancelBackgroundTask: (session, id) => invoke("cancel-background-task", session, id),
 	stopShellJob: (session, id) => invoke("stop-shell-job", session, id),

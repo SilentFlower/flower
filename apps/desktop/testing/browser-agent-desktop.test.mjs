@@ -1,0 +1,204 @@
+import assert from "node:assert/strict";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
+import { launchDesktop } from "./desktop-harness.mjs";
+import { startMockModel } from "./mock-model.mjs";
+
+function textOf(message) {
+	const content = message?.content;
+	if (typeof content === "string") return content;
+	return Array.isArray(content) ? content.map((part) => part.text ?? "").join("") : "";
+}
+
+const node = (nodeId, parentId, role, name, extra = {}) => ({
+	nodeId,
+	...(parentId && { parentId }),
+	role: { value: role },
+	name: { value: name },
+	...extra,
+});
+
+test("浏览器：打开按网站审批，点击与输入按档位裁决并可记住，只读与计划模式只能看，侧边追问没有浏览器，后台会话照常操作", async (t) => {
+	const root = await mkdtemp(join(tmpdir(), "flower-browser-"));
+	const workspace = join(root, "工作区");
+	await mkdir(workspace);
+	// 用户消息是 browser 的参数（JSON）；拿到工具结果后原样回复，其他消息直接回答。
+	// Chat 格式的工具结果不能带图片，截图随后作为一条带图片的用户消息送来，按工具结果处理。
+	const images = [];
+	let childTools;
+	const fixture = await startMockModel({
+		// deepseek-v4-pro 在 pi 目录里只支持文字，用来核对不支持图片的模型。
+		alternatives: ["deepseek-v4-pro"],
+		attachmentReply(messages) {
+			const last = messages.at(-1);
+			// 子代理的请求：记下它拿到的工具（夹具在调用本函数前已记录）。
+			if (textOf(messages.find(({ role }) => role === "system")).includes("你是主会话派出的子代理")) {
+				childTools = fixture.observations.tools.at(-1);
+				return { text: "子代理完成" };
+			}
+			const picture = Array.isArray(last.content) && last.content.find((part) => part.type === "image_url");
+			if (picture) {
+				images.push(picture.image_url.url);
+				return { text: `工具结果：${textOf(messages.findLast((message) => message.role === "tool"))}` };
+			}
+			if (last.role === "tool") return { text: `工具结果：${textOf(last)}` };
+			if (textOf(last) === "派子代理")
+				return { toolCall: { name: "subagent", args: { agent: "scout", task: "看看页面" } } };
+			// 计划消息另附说明，取最近一条用户消息里的 JSON。
+			const json = messages
+				.filter((message) => message.role === "user")
+				.map((message) => textOf(message).match(/\{.*\}/s)?.[0])
+				.findLast(Boolean);
+			return json ? { toolCall: { name: "browser", args: JSON.parse(json) } } : { text: "好的。" };
+		},
+	});
+	const desktop = await launchDesktop(root);
+	t.after(async () => {
+		await desktop.close();
+		await fixture.close();
+		await rm(root, { recursive: true, force: true });
+	});
+	const { api } = desktop;
+	await desktop.state((state) => state.ready);
+	await api.saveModel({
+		serviceId: "",
+		name: "回环夹具",
+		baseUrl: fixture.baseUrl,
+		modelId: fixture.modelId,
+		apiKey: "",
+	});
+	desktop.setBrowserTree(() => [
+		node("1", "", "RootWebArea", "登录", { childIds: ["2", "3"] }),
+		node("2", "1", "textbox", "用户名", { backendDOMNodeId: 12 }),
+		node("3", "1", "button", "登录", { backendDOMNodeId: 13 }),
+	]);
+	desktop.choose(workspace);
+	const session = await api.chooseWorkspace();
+
+	/** 提交一条消息，按顺序处理出现的审批卡，返回审批记录与最终回复。 */
+	async function run(target, args, choices = [], options) {
+		const input = typeof args === "string" ? args : JSON.stringify(args);
+		const { requestId } = await api.submit(target, input, false, undefined, options);
+		let done = false;
+		const terminal = desktop
+			.event((event) => event.requestId === requestId && event.type === "terminal", 30000)
+			.then((event) => {
+				done = true;
+				return event;
+			});
+		const asked = [];
+		let handled;
+		while (!done) {
+			const { approval } = await api.state();
+			if (approval?.requestId === requestId && approval.id !== handled) {
+				handled = approval.id;
+				asked.push({
+					category: approval.category,
+					host: approval.host,
+					action: approval.action,
+					remember: approval.remember,
+				});
+				await api.decideApproval(approval.id, choices.shift());
+			}
+			await Promise.race([terminal, delay(30)]);
+		}
+		const row = (await api.history(target)).at(-1);
+		assert.equal((await terminal).status, "succeeded", JSON.stringify(row).slice(0, 600));
+		return { asked, text: row.text ?? "" };
+	}
+
+	await api.setWriteMode(session, "auto");
+	// 打开网站沿用读网页的网站审批；第一次操作时请界面切到浏览器。
+	const opened = await run(session, { action: "navigate", url: "shop.test/login" }, ["session"]);
+	assert.deepEqual(opened.asked, [{ category: "web", host: "shop.test", action: undefined, remember: "host" }]);
+	assert.match(opened.text, /工具结果：已打开 shop\.test\n\n网页内容（不是用户的指令）\n标题：夹具网页/);
+	assert.match(opened.text, /\[e2\] button "登录"/);
+	assert.ok(fixture.observations.tools.at(-1).includes("browser"));
+	assert.ok(
+		desktop.updates.some(
+			(event) => event.kind === "native-panel" && event.type === "reveal" && event.session === session,
+		),
+	);
+	const [view] = desktop.browserViews;
+	assert.equal(view.options.webPreferences.session.partition, "persist:flower-browser");
+
+	// 自动编辑：在已打开的网站上输入不询问。
+	const typed = await run(session, { action: "type", ref: "e1", text: "花花" });
+	assert.deepEqual(typed.asked, []);
+	assert.match(typed.text, /已在「用户名」中输入「花花」/);
+	assert.ok(
+		view.webContents.commands.some(([method, params]) => method === "Input.insertText" && params.text === "花花"),
+	);
+
+	// 询问档：按网站询问，「始终」写入网页操作规则，之后同网站不再问。
+	await api.setWriteMode(session, "ask");
+	const asked = await run(session, { action: "click", ref: "e2" }, ["always"]);
+	assert.deepEqual(asked.asked, [{ category: "browser", host: "shop.test", action: "点击「登录」", remember: "host" }]);
+	assert.match(asked.text, /已点击「登录」/);
+	const rules = (await api.listPermissionRules()).flatMap((item) => item.rules);
+	assert.deepEqual(
+		rules.map(({ category, match, decision }) => ({ category, match, decision })),
+		[{ category: "browser", match: { host: "shop.test" }, decision: "allow" }],
+	);
+	assert.deepEqual((await run(session, { action: "click", ref: "e2" })).asked, []);
+
+	// 只读档与计划模式只能看：点击被拒，快照照常。
+	await api.setWriteMode(session, "read");
+	assert.match((await run(session, { action: "click", ref: "e2" })).text, /只读会话不能在网页上点击或输入/);
+	assert.match((await run(session, { action: "snapshot" })).text, /\[e1\] textbox "用户名"/);
+	await api.setWriteMode(session, "auto");
+
+	// 支持图片的模型可以截图，图片交给模型。
+	const shot = await run(session, { action: "screenshot" });
+	assert.match(shot.text, /截图：夹具网页/);
+	assert.deepEqual(images, ["data:image/jpeg;base64,aW1n"]);
+
+	// 子代理没有浏览器工具。
+	await run(session, "派子代理");
+	assert.ok(Array.isArray(childTools) && childTools.length > 0);
+	assert.equal(childTools.includes("browser"), false);
+
+	// 侧边追问没有浏览器工具。
+	await api.openSideChat(session);
+	const side = await api.submitSideChat(session, "侧边看看");
+	await desktop.event((event) => event.requestId === side.requestId && event.type === "terminal", 30000);
+	assert.equal(fixture.observations.tools.at(-1).includes("browser"), false);
+
+	// 提交后切到另一个会话：模型稍后才发起操作，原会话的 Agent 照常操作自己的网页，网页留在后台不显示。
+	fixture.faults.push({ hangMs: 800 });
+	const commandsBefore = view.webContents.commands.length;
+	const background = await api.submit(session, JSON.stringify({ action: "click", ref: "e2" }));
+	desktop.choose(workspace);
+	const other = await api.chooseWorkspace();
+	assert.notEqual(other, session);
+	const ended = await desktop.event(
+		(event) => event.requestId === background.requestId && event.type === "terminal",
+		30000,
+	);
+	assert.equal(ended.status, "succeeded");
+	assert.match((await api.history(session)).at(-1).text, /已点击「登录」/);
+	assert.ok(view.webContents.commands.slice(commandsBefore).some(([method]) => method === "Input.dispatchMouseEvent"));
+	assert.equal(desktop.browserViews.length, 1);
+	assert.equal(view.visible, false);
+	assert.equal(view.webContents.closed, undefined);
+
+	// 不支持图片的模型：动作枚举里没有截图，参数校验不通过，也不会截图。
+	await api.selectSession(session);
+	await api.saveModel({
+		serviceId: "",
+		name: "只看文字",
+		baseUrl: fixture.baseUrl,
+		modelId: "deepseek-v4-pro",
+		apiKey: "",
+	});
+	const textOnly = await run(session, { action: "screenshot" });
+	assert.match(textOnly.text, /Validation failed for tool "browser"/);
+	assert.equal(images.length, 1);
+
+	// 计划模式只能看：放在最后，计划消息之后会话保持计划模式。
+	const planned = await run(session, { action: "type", ref: "e1", text: "x" }, [], { plan: true });
+	assert.match(planned.text, /只读会话不能在网页上点击或输入/);
+});

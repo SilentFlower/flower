@@ -353,7 +353,7 @@ const toolSettings = window.createToolSettings(ui, { confirm: confirmAction, men
 window.createDiagnostics(ui);
 window.createUsagePage(ui);
 window.createNotifySettings(ui, { confirm: confirmAction, showMenu, menuNavigation });
-window.createWebSettings(ui);
+window.createWebSettings(ui, { confirm: confirmAction });
 by("composer-skill-remove").onclick = () => {
 	draftSkills.delete(session);
 	renderDraftSkill();
@@ -1861,6 +1861,7 @@ const approvalTitles = {
 	command: "运行命令",
 	mcp: "调用 MCP 工具",
 	web: "读取网页",
+	browser: "在网页上操作",
 };
 const operationTitles = { edit: "编辑文件", create: "新建文件", overwrite: "覆盖文件" };
 const approvalGlyphs = {
@@ -1869,6 +1870,7 @@ const approvalGlyphs = {
 	command: "#icon-terminal",
 	mcp: "#icon-tool",
 	web: "#icon-globe",
+	browser: "#icon-globe",
 };
 const approvalNouns = {
 	read: "读取工作区外的文件",
@@ -1876,10 +1878,12 @@ const approvalNouns = {
 	command: "命令",
 	mcp: "MCP 工具调用",
 	web: "读取新网站",
+	browser: "在网页上点击和输入",
 };
 const scopeButtons = { once: "允许一次", session: "本会话允许", always: "始终允许" };
 // 网站类审批记住的是整个网站，按钮上写明，免得误以为只允许这一个网页。
 const webScopeButtons = { once: "允许这一次", session: "本会话内允许这个网站", always: "始终允许这个网站" };
+const browserScopeButtons = { once: "允许这一次", session: "本会话内允许操作这个网站", always: "始终允许操作这个网站" };
 // 审批卡上选中的命令前缀词数，只对按前缀记住的简单命令有效。
 let approvalPrefix;
 
@@ -1912,7 +1916,7 @@ function approvalRuleText(pending, scope) {
 		// 「始终」已限定在此工作区，主语不再重复「工作区内」。
 		workspace: scope === "session" ? "工作区内的文件改动" : "文件改动",
 		tool: `调用「${pending.server ?? ""} · ${pending.mcpTool ?? ""}」时`,
-		host: `读取网站「${pending.host ?? ""}」时`,
+		host: `${pending.category === "browser" ? "在网站上点击和输入" : "读取网站"}「${pending.host ?? ""}」时`,
 	}[pending.remember];
 	return `${where}，${subject}自动允许；${tail}`;
 }
@@ -1926,7 +1930,8 @@ function syncApprovalScope() {
 	for (const chip of prefixes.querySelectorAll("button"))
 		chip.setAttribute("aria-pressed", String(Number(chip.dataset.prefix) === approvalPrefix));
 	by("write-approval-rule-text").textContent = approvalRuleText(approval, scope);
-	by("write-allow").textContent = (approval.category === "web" ? webScopeButtons : scopeButtons)[scope];
+	by("write-allow").textContent = ({ web: webScopeButtons, browser: browserScopeButtons }[approval.category] ??
+		scopeButtons)[scope];
 }
 
 /**
@@ -1966,8 +1971,9 @@ function renderApproval(pending) {
 	} else if (pending.category === "mcp") {
 		rows.push(["工具", `${pending.server ?? ""} · ${pending.mcpTool ?? ""}`]);
 		if (pending.args) rows.push(["参数", flowerUI.element("code", "approval-command", pending.args)]);
-	} else if (pending.category === "web") {
+	} else if (pending.category === "web" || pending.category === "browser") {
 		rows.push(["网站", pending.host ?? ""]);
+		if (pending.category === "browser") rows.push(["操作", pending.action ?? ""]);
 		const address = flowerUI.element("code", "approval-command", pending.url ?? "");
 		address.title = pending.url ?? "";
 		rows.push(["网址", address]);

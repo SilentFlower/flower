@@ -647,7 +647,7 @@
 								<p class="feedback" id="permission-status" role="status"></p>
 								<form class="permission-form" id="permission-form" hidden aria-label="添加拒绝规则">
 									<label class="settings-field" for="permission-workspace">工作区<select id="permission-workspace"></select></label>
-									<label class="settings-field" for="permission-category">类别<select id="permission-category"><option value="command">命令前缀</option><option value="mcp">MCP 工具</option><option value="write">工作区内写入</option><option value="web">网站</option></select></label>
+									<label class="settings-field" for="permission-category">类别<select id="permission-category"><option value="command">命令前缀</option><option value="mcp">MCP 工具</option><option value="write">工作区内写入</option><option value="web">网站</option><option value="browser">网页操作</option></select></label>
 									<label class="settings-field" for="permission-match" id="permission-match-field">命令前缀<input id="permission-match" autocomplete="off" placeholder="例如 git push"></label>
 									<div class="permission-form-actions"><button class="button secondary" id="permission-form-cancel" type="button">取消</button><button class="button primary" type="submit">保存</button></div>
 									<p class="feedback" id="permission-form-status" role="status"></p>
@@ -683,6 +683,12 @@
 								<section class="settings-group" aria-labelledby="web-read-title">
 									<div class="settings-group-head"><h3 id="web-read-title">读取网页</h3></div>
 									<p class="web-note">每个网站第一次读取时询问（「完全访问」除外），已允许或拒绝的网站在「权限规则」中管理。网页经本机网络与代理设置获取，不带浏览器的登录状态，需要登录才能看的页面读不到。</p>
+								</section>
+								<section class="settings-group" aria-labelledby="web-browser-title">
+									<div class="settings-group-head"><h3 id="web-browser-title">内置浏览器</h3></div>
+									<p class="web-note">右栏浏览器的登录与浏览数据保存在本机，所有会话共用。Agent 用它打开网站时按网站询问；点击和输入属于「网页操作」，「自动编辑」下不再询问。需要登录的网页由 Agent 请你在右栏自己登录。</p>
+									<div class="automation-actions"><button type="button" class="button secondary" id="web-browser-clear">清除浏览数据</button></div>
+									<p class="feedback" id="web-browser-status" role="status"></p>
 								</section>
 							</div>
 						</section>

@@ -45,7 +45,7 @@ function messageText(message) {
 }
 
 // 小窗口夹具：放得下系统工具与首轮附件，追加记录后触发自动压缩。
-const contextWindow = 6656;
+const contextWindow = 7168;
 
 test("Desktop 子进程经真实 pi、回环网关和附件，摘要后重启续接报价与预算出处", { timeout: 25000 }, async (t) => {
 	const root = await mkdtemp(join(tmpdir(), "flower-context-continuity-"));

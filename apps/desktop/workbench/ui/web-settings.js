@@ -1,11 +1,12 @@
 (() => {
 	/**
-	 * 设置中的「联网」：选择模型 web_search 所用的搜索服务、填写 Key 与测试；也可选一个服务商与模型代为搜索。
-	 * Key 只在 Main 中加密保存和解密，这里只知道各服务是否已填写。
+	 * 设置中的「联网」：选择模型 web_search 所用的搜索服务、填写 Key 与测试；也可选一个服务商与模型代为搜索；
+	 * 清除内置浏览器的登录与浏览数据。Key 只在 Main 中加密保存和解密，这里只知道各服务是否已填写。
 	 * @param host 工作台受限接口
+	 * @param {{confirm: (title: string, detail: string, apply: string, danger?: boolean) => Promise<boolean>}} options 确认框
 	 * @returns {void}
 	 */
-	function createWebSettings(host) {
+	function createWebSettings(host, { confirm }) {
 		const { feedback } = window.flowerUI;
 		const management = window.flowerManagement;
 		const by = (id) => document.getElementById(id);
@@ -168,8 +169,31 @@
 				(select.value === "model" &&
 					(serviceSelect.value !== saved.model?.serviceId || modelSelect.value !== saved.model?.modelId)),
 		);
+		by("web-browser-clear").addEventListener("click", async (event) => {
+			const button = event.currentTarget;
+			const browserStatus = by("web-browser-status");
+			if (
+				!(await confirm(
+					"清除浏览数据？",
+					"右栏浏览器的登录、Cookie 与缓存都会删除，所有网页随之关闭，各网站需要重新登录。",
+					"清除",
+					true,
+				))
+			)
+				return;
+			button.disabled = true;
+			try {
+				await host.clearBrowserData();
+				feedback(browserStatus, "已清除浏览数据。");
+			} catch (error) {
+				feedback(browserStatus, errorMessage(error), "error");
+			} finally {
+				button.disabled = false;
+			}
+		});
 		pane.addEventListener("managemententer", () => {
 			feedback(status, "");
+			feedback(by("web-browser-status"), "");
 			void render();
 		});
 	}

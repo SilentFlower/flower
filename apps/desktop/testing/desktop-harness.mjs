@@ -43,6 +43,9 @@ export async function launchDesktop(root, { version = "test", safeStorage = {} }
 	// 窗口失焦时 Main 发出的系统通知与任务栏闪烁。窗口缺省聚焦，此时 Main 不提醒。
 	const notices = [];
 	const flashes = [];
+	// 右栏浏览器的假网页：记录 CDP 命令；无障碍树由测试按网址给出（setBrowserTree）。
+	const browserViews = [];
+	let browserTree = () => [];
 	let focused = true;
 	let sender;
 	let mainWindow;
@@ -82,6 +85,8 @@ export async function launchDesktop(root, { version = "test", safeStorage = {} }
 			});
 			isDestroyed = () => false;
 			isFocused = () => focused;
+			contentView = { addChildView() {}, removeChildView() {} };
+			getContentSize = () => [1282, 801];
 			flashFrame(value) {
 				flashes.push(value);
 			}
@@ -163,6 +168,79 @@ export async function launchDesktop(root, { version = "test", safeStorage = {} }
 					proxies.push(config);
 				},
 			},
+			fromPartition: (partition) =>
+				Object.assign(new EventEmitter(), {
+					partition,
+					setPermissionCheckHandler() {},
+					setPermissionRequestHandler() {},
+					setDisplayMediaRequestHandler() {},
+					webRequest: { onBeforeRequest() {} },
+					async setProxy() {},
+					async closeAllConnections() {},
+					async clearStorageData() {},
+					async clearAuthCache() {},
+					async clearCache() {},
+				}),
+		},
+		WebContentsView: class extends EventEmitter {
+			constructor(options) {
+				super();
+				this.options = options;
+				const contents = new EventEmitter();
+				const history = [];
+				const commands = [];
+				let attached = false;
+				const reply = (method) =>
+					({
+						"Accessibility.getFullAXTree": () => ({ nodes: browserTree(history.at(-1) ?? "") }),
+						"DOM.getContentQuads": () => ({ quads: [[0, 0, 20, 0, 20, 10, 0, 10]] }),
+						"DOM.describeNode": () => ({ node: { attributes: [] } }),
+						"Page.getLayoutMetrics": () => ({
+							cssVisualViewport: { pageX: 0, pageY: 0, clientWidth: 800, clientHeight: 600 },
+							cssContentSize: { height: 600 },
+						}),
+						"Page.captureScreenshot": () => ({ data: "aW1n" }),
+					})[method]?.() ?? {};
+				this.webContents = Object.assign(contents, {
+					commands,
+					debugger: {
+						isAttached: () => attached,
+						attach() {
+							attached = true;
+						},
+						detach() {
+							attached = false;
+						},
+						async sendCommand(method, params) {
+							commands.push([method, params]);
+							return reply(method);
+						},
+					},
+					isDestroyed: () => Boolean(contents.closed),
+					close() {
+						contents.closed = true;
+						contents.emit("destroyed");
+					},
+					setWindowOpenHandler() {},
+					navigationHistory: { canGoBack: () => history.length > 1, canGoForward: () => false, goBack() {}, goForward() {} },
+					getURL: () => history.at(-1) ?? "",
+					getTitle: () => "夹具网页",
+					isLoadingMainFrame: () => false,
+					isFocused: () => false,
+					async loadURL(url) {
+						history.push(url);
+						contents.emit("did-navigate");
+					},
+					reload() {},
+				});
+				browserViews.push(this);
+			}
+			setBounds(bounds) {
+				this.bounds = bounds;
+			}
+			setVisible(visible) {
+				this.visible = visible;
+			}
 		},
 		utilityProcess: {
 			fork(entry) {
@@ -192,7 +270,7 @@ export async function launchDesktop(root, { version = "test", safeStorage = {} }
 	const key = randomUUID();
 	const fixture = Symbol.for(`flower.desktop-harness.electron.${key}`);
 	const moduleURL = `data:text/javascript,${encodeURIComponent(
-		`export const {app, BrowserWindow, clipboard, ClipboardItem, dialog, ipcMain, Menu, Notification, nativeImage, nativeTheme, net, safeStorage, screen, session, shell, Tray, utilityProcess} = globalThis[Symbol.for(${JSON.stringify(Symbol.keyFor(fixture))})];`,
+		`export const {app, BrowserWindow, clipboard, ClipboardItem, dialog, ipcMain, Menu, Notification, nativeImage, nativeTheme, net, safeStorage, screen, session, shell, Tray, utilityProcess, WebContentsView} = globalThis[Symbol.for(${JSON.stringify(Symbol.keyFor(fixture))})];`,
 	)}`;
 	globalThis[fixture] = electron;
 	const hooks = registerHooks({
@@ -242,6 +320,11 @@ export async function launchDesktop(root, { version = "test", safeStorage = {} }
 		prompts,
 		notices,
 		flashes,
+		browserViews,
+		/** 设置假网页的无障碍树。@param {(url: string) => object[]} tree 按网址返回节点 */
+		setBrowserTree(tree) {
+			browserTree = tree;
+		},
 		/**
 		 * 设置窗口是否在前台。失焦后 Main 的提醒会闪烁任务栏并发出系统通知，分别记入 flashes 与 notices。
 		 * @param {boolean} value 是否聚焦

@@ -6,16 +6,17 @@
 /** 会话权限档：只读、请求批准、自动编辑、完全访问。 */
 export const permissionModes = Object.freeze(["read", "ask", "auto", "full"]);
 
-/** 工具类别。读取不经档位限制，其余按档位默认值裁决；web 为读取网页，按网站审批。 */
-export const toolCategories = Object.freeze(["read", "write", "command", "mcp", "web"]);
+/** 工具类别。读取不经档位限制，其余按档位默认值裁决；web 为读取网页，browser 为在右栏网页上点击与输入，两者都按网站记住。 */
+export const toolCategories = Object.freeze(["read", "write", "command", "mcp", "web", "browser"]);
 
 // 「自动编辑」只放行工作区内写入；命令与 MCP 可能造成工作区外的副作用，仍然询问。
 // 读取网页不改本机，只读档也可以读；但网址本身能把数据带出去，除完全访问外每个网站都先询问。
+// 网页操作与写入同档：打开网站已按 web 审批，自动编辑下在网页上点击、输入直接放行。
 const defaults = {
-	read: { write: "read", command: "read", mcp: "read", web: "ask" },
-	ask: { write: "ask", command: "ask", mcp: "ask", web: "ask" },
-	auto: { write: "allow", command: "ask", mcp: "ask", web: "ask" },
-	full: { write: "allow", command: "allow", mcp: "allow", web: "allow" },
+	read: { write: "read", command: "read", mcp: "read", web: "ask", browser: "read" },
+	ask: { write: "ask", command: "ask", mcp: "ask", web: "ask", browser: "ask" },
+	auto: { write: "allow", command: "ask", mcp: "ask", web: "ask", browser: "allow" },
+	full: { write: "allow", command: "allow", mcp: "allow", web: "allow", browser: "allow" },
 };
 
 const credentialFolders = /(?:^|\/)\.(?:ssh|aws|gnupg|azure|kube)(?:\/|$)/;
@@ -142,7 +143,8 @@ export function matchesRule(rule, request) {
 		const paths = Array.isArray(request.paths) ? request.paths : [];
 		return paths.length > 0 && paths.every((path) => normalized(path) === normalized(rule.match.path));
 	}
-	if (request.category === "web") return typeof rule.match.host === "string" && rule.match.host === request.host;
+	if (request.category === "web" || request.category === "browser")
+		return typeof rule.match.host === "string" && rule.match.host === request.host;
 	if (request.category === "mcp") return rule.match.server === request.server && rule.match.tool === request.mcpTool;
 	if (request.category === "write") return rule.match.scope === "workspace";
 	if (request.category !== "command" || typeof request.command !== "string") return false;

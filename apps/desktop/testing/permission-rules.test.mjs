@@ -116,10 +116,20 @@ test("网站规则：主机名按 URL 规范化，允许与拒绝都可保存", 
 	assert.equal(webHost("[::1]:3000"), "[::1]:3000");
 	for (const host of ["", "a b", "x/y", "user@x.com", "x:99999", 7])
 		assert.throws(() => normalizeRule({ category: "web", match: { host }, decision: "allow" }), /无效的权限规则/);
+	assert.deepEqual(normalizeRule({ category: "browser", match: { host: "Shop.Example:443" }, decision: "allow" }), {
+		category: "browser",
+		match: { host: "shop.example:443" },
+		decision: "allow",
+	});
+	assert.throws(() => normalizeRule({ category: "browser", match: { scope: "workspace" }, decision: "allow" }), /无效/);
 	const { rules } = await store();
 	await rules.add(workspace, { category: "web", match: { host: "example.com" }, decision: "allow" });
+	await rules.add(workspace, { category: "browser", match: { host: "example.com" }, decision: "deny" });
 	assert.deepEqual(
 		(await rules.list(workspace)).map(({ category, match, decision }) => ({ category, match, decision })),
-		[{ category: "web", match: { host: "example.com" }, decision: "allow" }],
+		[
+			{ category: "web", match: { host: "example.com" }, decision: "allow" },
+			{ category: "browser", match: { host: "example.com" }, decision: "deny" },
+		],
 	);
 });

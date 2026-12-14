@@ -4,9 +4,10 @@
 
 	/** 建立终端和网页面板，保持原工作台布局与主进程边界。
 	 * @param {object} host 受限桌面接口
+	 * @param {{reveal?: (session: string) => void}} [options] Agent 第一次操作某会话的网页时调用，由右栏切到浏览器
 	 * @returns {object} 显示、收起、事件入口
 	 */
-	function createNativePanels(host) {
+	function createNativePanels(host, { reveal } = {}) {
 		const { element, button, icon, feedback } = window.flowerUI;
 		const surface = document.getElementById("native-panel-view");
 		const terminalView = element("section", "native-panel-body");
@@ -72,6 +73,11 @@
 		const browserStatus = element("p", "native-panel-status");
 		browserStatus.id = "native-browser-status";
 		browserStatus.setAttribute("role", "status");
+		// Agent 操作期间显示；用户仍可在网页上点击和输入。
+		const agentNote = element("p", "native-browser-agent", "Agent 正在操作这个网页");
+		agentNote.id = "native-browser-agent";
+		agentNote.setAttribute("role", "status");
+		agentNote.hidden = true;
 		const viewport = element("div", "native-browser-viewport");
 		viewport.id = "native-browser-viewport";
 		// 还没有网页时，说明居中显示在网页区域里；打不开的地址也显示在这里。
@@ -80,7 +86,7 @@
 		const emptyDetail = element("span");
 		empty.append(icon("globe"), emptyTitle, emptyDetail);
 		viewport.append(empty);
-		browserView.append(browserToolbar, progress, browserStatus, viewport);
+		browserView.append(browserToolbar, progress, agentNote, browserStatus, viewport);
 		surface.append(terminalView, browserView);
 
 		let mode;
@@ -95,6 +101,8 @@
 		let terminalInputTail = Promise.resolve();
 		let browserOwner;
 		let browserState;
+		// 每个会话一个网页，切换会话时网页留在后台；切回时用最近收到的状态显示。
+		const browserStates = new Map();
 		let addressEdited = false;
 		let previousBounds;
 		let frame;
@@ -296,6 +304,7 @@
 			back.disabled = !next?.canGoBack;
 			forward.disabled = !next?.canGoForward;
 			reload.disabled = !next?.url;
+			agentNote.hidden = !next?.agent;
 			viewport.dataset.page = String(Boolean(next?.url));
 			progress.dataset.loading = String(Boolean(next?.loading));
 			// 已有网页时错误显示在工具条下；还没有网页时说明居中显示在网页区域。
@@ -426,7 +435,7 @@
 						browserAddress.value = "";
 						addressEdited = false;
 						previousBounds = undefined;
-						showBrowserState(undefined);
+						showBrowserState(browserStates.get(owner));
 					} else showBrowserState(browserState);
 					refreshLayout();
 				}
@@ -439,7 +448,11 @@
 			refreshVisibility: visibility,
 			/** 接收当前面板的事件。@param {object} event Host 事件 @returns {void} */
 			receive(event) {
-				if (event.panel === "browser" && event.session === browserOwner) showBrowserState(event);
+				if (event.panel === "browser" && event.type === "reveal") reveal?.(event.session);
+				else if (event.panel === "browser") {
+					browserStates.set(event.session, event);
+					if (event.session === browserOwner) showBrowserState(event);
+				}
 				// 终端隐藏期间的输出照常写入，回到终端页时内容连续。
 				if (event.panel !== "terminal" || event.session !== terminalOwner) return;
 				if (event.id === terminalId) processTerminal(event);

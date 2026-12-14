@@ -54,6 +54,12 @@ cmd.exe /c "python D:\…\flower-ui-private-desktop.py D:\…\run.log cmd /c D:\
   - 设置页的下拉是主题下拉，原生 `select` 隐藏：点 `#<id>-choice`，再在 `#<id>-choice-options` 里按选项名称点 `option`，不要用 `selectOption`。
   - 代理：Chromium 不代理回环地址，读 `127.0.0.1` 证明不了走了代理；用 `fixtures/http-proxy.mjs`，读 `http://page.flower.test:<端口>/…`，只有经过代理才能连通，再核对代理的 `observed`。测完把代理改回「跟随系统」。
   - 9 项：按网站审批与「本会话内」（每次核对主按钮「允许这一次 / 本会话内允许这个网站 / 始终允许这个网站」）；脚本页经隐藏窗口渲染；PDF 与长页分段；跨网站先审批、拒绝不请求、「始终」写入规则页；设置 › 联网 换百度千帆测试与保存、Key 不落明文；Tavily 免 Key 搜索不审批；读网页经手动代理；Claude 格式自带搜索的次数与来源、重启后仍在；用模型自带搜索（设置页选服务商与模型并测试，Chat 格式对话的 `web_search` 由 Claude 格式模拟服务代搜）。
+- 内置浏览器（`verify-browser-agent-windows.mjs <EXE> <证据> <Playwright>`）：
+  - 不访问外网：本机网站 `/login` 提交后写一天有效的 Cookie，`/home` 按 Cookie 显示是否登录，`/slow` 两秒半才应答（用来看到「Agent 正在操作这个网页」），`/links` 有 `target=_blank` 链接与下拉框；回环模型按「浏览 {JSON}」调用 `browser`。
+  - 网页是原生 `WebContentsView`，页面截图里看不到它：网页内容以工具结果（快照）核对，网页个数用 `BrowserWindow.getAllWindows()[0].contentView.children.length`，登录用 `session.fromPartition("persist:flower-browser").cookies.get`。
+  - Chat 格式的工具结果不能带图片，截图随后作为带 `image_url` 的用户消息送到模型：回环模型要把它当作工具结果，否则会反复截图直到触发压缩。
+  - 后台会话：提交只能发给当前会话，先 `faults.push({ hangMs })` 让模型晚回，提交后立即 `chooseWorkspace()` 新建会话，原会话的操作就发生在后台。
+  - 8 项：打开网站按网站审批，第一次操作时右栏切到浏览器并显示提示条；自动编辑下输入与点击不询问、密码框输入在步骤中隐藏、Cookie 写入持久分区；询问档按网站询问网页操作（主按钮「本会话内允许操作这个网站 / 始终允许操作这个网站」）、规则页「网页操作 · 网站」、新窗口链接在同一网页打开；只读档只能看；截图为 JPEG；后台会话照常完成、各会话各有网页、最多 4 个；重启后仍登录、「清除浏览数据」后需重新登录；浏览器经手动代理（`page.flower.test`）。
 - 首页选工作区的两个入口都会因装了 WSL 先弹菜单，脚本统一用 `testing/workspace-chip.mjs`：
   - 点 `#workspace` 用 `chooseFolder(page)`：弹出菜单就点「选择其他文件夹…」（有没有工作区都一样）。
   - 点发送用 `clickSend(page)`：只在菜单里只有「选择其他文件夹…」与 WSL 项（没有工作区）时接着点「选择其他文件夹…」；列出已有工作区的菜单留给脚本自己断言（如 `verify-sidebar-home-windows.mjs` 的「选好工作区后接着发送这条消息」）。

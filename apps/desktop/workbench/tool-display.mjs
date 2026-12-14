@@ -42,6 +42,7 @@ export function describeToolCall(toolName, args, attachmentName, labelPath = (pa
 		const shown = url ? `${url.host}${url.pathname === "/" ? "" : url.pathname}` : field(args.url);
 		return shown && (Array.from(shown).length > 80 ? `${Array.from(shown).slice(0, 79).join("")}…` : shown);
 	}
+	if (toolName === "browser") return describeBrowser(args, field);
 	if (toolName === "web_search") {
 		const query = field(args.query);
 		return query && Array.from(query).slice(0, 80).join("");
@@ -69,6 +70,27 @@ export function describeToolCall(toolName, args, attachmentName, labelPath = (pa
 	const target = display(field(args.path));
 	const sheet = toolName === "analyze_excel" ? field(args.sheet) : undefined;
 	return target && sheet ? `${target} · ${sheet}` : target;
+}
+
+/**
+ * 浏览器工具的展示目标：打开的网站或操作的元素编号。输入的文字不在这里显示，结果首行说明里密码框已隐藏。
+ * @param {object} args 模型给出的参数
+ * @param {(value: unknown) => string | undefined} field 读取非空字符串
+ * @returns {string | undefined} 展示目标
+ */
+function describeBrowser(args, field) {
+	const ref = field(args.ref);
+	if (args.action === "navigate") {
+		const url = URL.parse(field(args.url) ?? "");
+		const shown = url ? `${url.host}${url.pathname === "/" ? "" : url.pathname}` : field(args.url);
+		return shown && `打开 ${Array.from(shown).length > 80 ? `${Array.from(shown).slice(0, 79).join("")}…` : shown}`;
+	}
+	if (args.action === "click") return ref && `点击 ${ref}`;
+	if (args.action === "type") return ref && `输入到 ${ref}`;
+	if (args.action === "select") return ref && `选择 ${ref}`;
+	if (args.action === "press") return field(args.key) && `按 ${field(args.key)}`;
+	if (args.action === "scroll") return args.direction === "up" ? "向上滚动" : "向下滚动";
+	return { snapshot: "查看页面", back: "后退", screenshot: "截图" }[args.action];
 }
 
 /**

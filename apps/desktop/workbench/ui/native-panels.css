@@ -128,6 +128,20 @@
 	}
 }
 
+/* Agent 操作网页期间的提示条：网页不锁定，只说明正在发生什么。 */
+.native-browser-agent {
+	flex: none;
+	margin: 0;
+	padding: 5px 11px;
+	color: var(--accent);
+	font-size: var(--text-xs);
+	border-bottom: 1px solid var(--line);
+}
+
+.native-browser-agent[hidden] {
+	display: none;
+}
+
 .native-panel-status {
 	margin: 0;
 	padding: 7px 11px;

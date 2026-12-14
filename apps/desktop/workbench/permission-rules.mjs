@@ -50,7 +50,8 @@ export function normalizeRule(input) {
 	if (category === "mcp" && text(match?.server) && text(match?.tool))
 		return { category, match: { server: match.server, tool: match.tool }, decision };
 	if (category === "write" && match?.scope === "workspace") return { category, match: { scope: "workspace" }, decision };
-	if (category === "web" && webHost(match?.host)) return { category, match: { host: webHost(match.host) }, decision };
+	if ((category === "web" || category === "browser") && webHost(match?.host))
+		return { category, match: { host: webHost(match.host) }, decision };
 	throw new Error("无效的权限规则。");
 }
 

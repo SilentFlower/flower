@@ -49,6 +49,8 @@ window.agentUI = (() => {
 		skill: ["正在读取技能", "已读取技能", "读取", "次技能"],
 		read_web_page: ["正在读取网页", "已读取网页", "读取", "个网页"],
 		web_search: ["正在联网搜索", "已联网搜索", "联网搜索", "次"],
+		// 浏览器步骤的目标已写明动作，如「打开 example.com」「点击 e12」。
+		browser: ["", "", "操作浏览器", "次"],
 		// 命令管理的目标已写明动作，如「读取命令输出 1a2b3c4d」。
 		command_job: ["", "", "操作", "次命令"],
 		ask_user_question: ["提出问题", "已询问", "询问", "组问题"],
@@ -1175,6 +1177,7 @@ window.agentUI = (() => {
 		"subagent",
 		"read_web_page",
 		"web_search",
+		"browser",
 	]);
 	/** 展示用目标只保留最后一级，完整路径放在悬停提示。@param {object} step 工具步骤 @returns {string} 目标名 */
 	const targetName = ({ toolName, target }) =>

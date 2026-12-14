@@ -4,6 +4,12 @@ import { checkRoot } from "./workspace.mjs";
 
 const terminalOutputLimit = 256 * 1024;
 const windowChange = "工作区已切换，请重新打开工具。";
+const browserPartition = "persist:flower-browser";
+// 从未显示过的后台网页按这个尺寸排版。
+const defaultPageSize = { width: 1280, height: 800 };
+
+/** 右栏浏览器同时保留的网页数：每个会话一个，超出时关闭最久没用的。 */
+export const browserPageLimit = 4;
 
 function terminalSize(cols, rows) {
 	if (!Number.isInteger(cols) || !Number.isInteger(rows) || cols < 2 || cols > 300 || rows < 1 || rows > 200)
@@ -48,7 +54,13 @@ async function openPty(workspace, size) {
 	});
 }
 
-function webAddress(value, explicit = false) {
+/**
+ * 规范化网页地址：只接受不带账号密码的 HTTP、HTTPS；没写协议时按 HTTPS。
+ * @param {unknown} value 用户或网页给出的地址
+ * @param {boolean} [explicit] 是否必须自带协议
+ * @returns {string | undefined} 规范化后的地址，不可用时为空
+ */
+export function webAddress(value, explicit = false) {
 	if (typeof value !== "string" || value.length > 4096 || /[\\\p{Cc}]/u.test(value)) return undefined;
 	const text = value.trim();
 	if (!text.length) return undefined;
@@ -70,9 +82,9 @@ function layoutBounds(host, value) {
 	return right > left && bottom > top ? { x: left, y: top, width: right - left, height: bottom - top } : null;
 }
 
-/** 管理本窗口独立的终端和网页视图，受选中会话和工作区生命周期约束。
+/** 管理本窗口的终端和网页视图。终端只属于当前会话；网页每个会话一个，共用持久登录，切换会话时留在后台。
  * @param {object} options 主窗口、当前选择、工作区复核、事件通道、当前代理配置 proxy 与测试替身
- * @returns {object} 原生面板动作、代理变更与关闭入口
+ * @returns {object} 原生面板动作、Agent 取用网页、代理变更、清除数据与关闭入口
  */
 export function createNativePanelHost({
 	window: getWindow,
@@ -86,11 +98,14 @@ export function createNativePanelHost({
 	let epoch = 0;
 	let openingTerminal = 0;
 	let terminal;
-	let browser;
-	let browserOpening;
+	// 每个会话一个网页，键为会话 ID（未选工作区的首页为空字符串）。
+	const pages = new Map();
+	const opening = new Map();
 	let network;
-	let browserCleaning = Promise.resolve();
+	let cleaning = Promise.resolve();
+	// 当前会话网页在右栏中的位置；后台网页沿用最近一次的尺寸排版。
 	let bounds;
+	let lastSize = defaultPageSize;
 
 	function requireCurrent(id) {
 		if (typeof id !== "string" || !current(id)) throw new Error(windowChange);
@@ -145,7 +160,7 @@ export function createNativePanelHost({
 	}
 
 	function browserState(record) {
-		if (browser !== record || !current(record.session) || record.contents.isDestroyed()) return;
+		if (pages.get(record.session) !== record || record.contents.isDestroyed()) return;
 		const contents = record.contents;
 		send({
 			kind: "native-panel",
@@ -157,18 +172,27 @@ export function createNativePanelHost({
 			canGoBack: contents.navigationHistory.canGoBack(),
 			canGoForward: contents.navigationHistory.canGoForward(),
 			error: record.error,
+			agent: record.busy > 0,
 		});
 	}
 
 	function applyBrowserBounds(record) {
 		const rect = bounds?.session === record.session ? bounds.rect : null;
-		if (rect) record.view.setBounds(rect);
+		if (rect) {
+			lastSize = { width: rect.width, height: rect.height };
+			record.size = lastSize;
+			record.view.setBounds(rect);
+		} else {
+			// 隐藏的网页仍按显示过的尺寸排版，Agent 在后台取到的页面与截图和显示时一致。
+			record.view.setBounds({ x: 0, y: 0, ...(record.size ?? lastSize) });
+		}
 		record.view.setVisible(Boolean(rect));
 		if (!rect && record.win.isFocused() && record.contents.isFocused()) record.win.webContents.focus();
 	}
 
 	function initializeNetwork(session) {
-		const network = session.fromPartition(`flower-panel-${randomUUID()}`, { cache: false });
+		// 全应用共用一份持久分区：登录跨会话、跨重启保存，由设置里的「清除浏览数据」清空。
+		const network = session.fromPartition(browserPartition);
 		network.setPermissionCheckHandler(() => false);
 		network.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
 		network.setDisplayMediaRequestHandler((_request, callback) => callback({}));
@@ -186,61 +210,97 @@ export function createNativePanelHost({
 		return network;
 	}
 
-	async function cleanNetwork() {
-		await network.closeAllConnections();
-		await Promise.all([network.clearStorageData(), network.clearAuthCache(), network.clearCache()]);
+	async function networkFor() {
+		const { session } = await electron();
+		if (!network) {
+			network = initializeNetwork(session);
+			// 分区与模型请求使用同一代理设置，首次创建时套用，之后的变更经 setProxy 同步。
+			try {
+				await network.setProxy(proxy());
+			} catch {
+				// 保持 Chromium 默认，即跟随系统。
+			}
+		}
+		return network;
 	}
 
-	function destroyBrowser() {
-		browserOpening = undefined;
-		if (!browser) return;
-		const old = browser;
-		browser = undefined;
-		old.view.setVisible(false);
-		if (!old.win.isDestroyed()) old.win.contentView.removeChildView(old.view);
-		const destroyed = old.contents.isDestroyed()
-			? Promise.resolve()
-			: new Promise((resolve) => old.contents.once("destroyed", resolve));
-		if (!old.contents.isDestroyed()) old.contents.close({ waitForBeforeUnload: false });
-		// 先确认网页进程已解除绑定，再清除网络和授权状态。后续会话只能在清理完成后复用分区。
-		browserCleaning = destroyed.then(() => cleanNetwork());
-		void browserCleaning.catch(() => {});
+	/** 关闭一个网页，返回网页进程解除绑定后完成的 Promise。@param {object} record 网页 @returns {Promise<void>} */
+	function closePage(record) {
+		if (pages.get(record.session) === record) pages.delete(record.session);
+		record.view.setVisible(false);
+		if (!record.win.isDestroyed()) record.win.contentView.removeChildView(record.view);
+		if (record.contents.isDestroyed()) return Promise.resolve();
+		const destroyed = new Promise((resolve) => record.contents.once("destroyed", resolve));
+		try {
+			if (record.contents.debugger?.isAttached()) record.contents.debugger.detach();
+		} catch {
+			// 网页进程可能已经结束。
+		}
+		record.contents.close({ waitForBeforeUnload: false });
+		return destroyed;
 	}
 
-	async function browserFor(id) {
-		requireCurrent(id);
-		if (browser?.session === id && !browser.contents.isDestroyed()) return browser;
-		if (browserOpening?.session === id) return browserOpening.task;
-		destroyBrowser();
+	/** 告诉界面这个会话已经没有网页，error 为原因。@param {string} session 会话 ID @param {string} [error] 说明 */
+	function blankState(session, error = "") {
+		send({
+			kind: "native-panel",
+			panel: "browser",
+			type: "state",
+			session,
+			url: "",
+			loading: false,
+			canGoBack: false,
+			canGoForward: false,
+			error,
+			agent: false,
+		});
+	}
+
+	/** 新建网页前按上限关闭最久没用的网页；正在显示的、有进行中 Agent 操作的不关。 */
+	function makeRoom() {
+		while (pages.size >= browserPageLimit) {
+			const idle = [...pages.values()].filter((record) => record.busy === 0 && bounds?.session !== record.session);
+			if (!idle.length) return;
+			const oldest = idle.reduce((left, right) => (right.lastUsed < left.lastUsed ? right : left));
+			void closePage(oldest);
+			blankState(oldest.session, `网页已关闭：同时最多保留 ${browserPageLimit} 个网页。`);
+		}
+	}
+
+	/** 打开地址，失败原因记在网页上。@param {object} record 网页 @param {string} url 已校验的地址 @returns {Promise<void>} */
+	async function loadPage(record, url) {
+		record.requested = url;
+		record.error = "";
+		const turn = ++record.navigation;
+		try {
+			await record.contents.loadURL(url);
+		} catch {
+			if (turn === record.navigation && pages.get(record.session) === record)
+				record.error ||= "网页未能加载，请检查网址和连接。";
+		}
+		browserState(record);
+	}
+
+	/** 取得会话的网页，没有时新建。@param {string} id 会话 ID @returns {Promise<object>} 网页 */
+	async function pageFor(id) {
+		const existing = pages.get(id);
+		if (existing && !existing.contents.isDestroyed()) {
+			existing.lastUsed = Date.now();
+			return existing;
+		}
+		if (opening.has(id)) return opening.get(id);
 		const stamp = epoch;
 		const task = (async () => {
-			const { session, WebContentsView } = await electron();
+			const { WebContentsView } = await electron();
 			try {
-				await browserCleaning;
+				await cleaning;
 			} catch {
-				// 未完全清理的分区不可交给另一个会话。重试清理失败时保持关闭。
-				requireCurrent(id);
-				if (stamp !== epoch) throw new Error(windowChange);
-				browserCleaning = cleanNetwork();
-				try {
-					await browserCleaning;
-				} catch {
-					throw new Error("无法清理上一个网页会话，请稍后重试。");
-				}
+				// 清除失败不影响新网页使用同一分区。
 			}
-			// 一个窗口只保留一个独立内存分区，切换会话时回收 WebContents 并清空分区状态。
-			// 分区与模型请求使用同一代理设置，首次创建时套用，之后的变更经 setProxy 同步。
-			if (!network) {
-				network = initializeNetwork(session);
-				try {
-					await network.setProxy(proxy());
-				} catch {
-					// 保持 Chromium 默认，即跟随系统。
-				}
-			}
-			requireCurrent(id);
+			const network = await networkFor();
 			if (stamp !== epoch) throw new Error(windowChange);
 			const win = desktopWindow();
+			makeRoom();
 			const view = new WebContentsView({
 				webPreferences: {
 					session: network,
@@ -254,11 +314,23 @@ export function createNativePanelHost({
 					disableDialogs: true,
 					disableHtmlFullscreenWindowResize: true,
 					focusOnNavigation: false,
+					// 后台会话的 Agent 操作不被降速。
+					backgroundThrottling: false,
 				},
 			});
 			const contents = view.webContents;
-			const record = { session: id, win, view, contents, error: "", requested: "", navigation: 0 };
-			browser = record;
+			const record = {
+				session: id,
+				win,
+				view,
+				contents,
+				error: "",
+				requested: "",
+				navigation: 0,
+				lastUsed: Date.now(),
+				busy: 0,
+			};
+			pages.set(id, record);
 			view.setVisible(false);
 			win.contentView.addChildView(view);
 			applyBrowserBounds(record);
@@ -275,7 +347,12 @@ export function createNativePanelHost({
 			contents.on("will-attach-webview", (event) => event.preventDefault());
 			contents.on("content-bounds-updated", (event) => event.preventDefault());
 			contents.on("will-prevent-unload", (event) => event.preventDefault());
-			contents.setWindowOpenHandler(() => ({ action: "deny" }));
+			// 只有一个标签页：新窗口的网页地址改在当前网页打开。
+			contents.setWindowOpenHandler(({ url }) => {
+				const target = webAddress(url, true);
+				if (target) void loadPage(record, target);
+				return { action: "deny" };
+			});
 			for (const event of ["did-start-loading", "did-stop-loading", "did-navigate", "did-navigate-in-page"])
 				contents.on(event, () => browserState(record));
 			contents.on("did-start-navigation", (event) => {
@@ -296,12 +373,17 @@ export function createNativePanelHost({
 			});
 			return record;
 		})();
-		browserOpening = { session: id, task };
+		opening.set(id, task);
 		try {
 			return await task;
 		} finally {
-			if (browserOpening?.task === task) browserOpening = undefined;
+			if (opening.get(id) === task) opening.delete(id);
 		}
+	}
+
+	function closePages() {
+		opening.clear();
+		return Promise.all([...pages.values()].map(closePage));
 	}
 
 	return {
@@ -374,27 +456,22 @@ export function createNativePanelHost({
 			if (record) finishTerminal();
 		},
 		async browserNavigate(session, raw) {
+			requireCurrent(session);
 			const url = webAddress(raw);
 			if (!url) throw new Error("请输入 HTTP 或 HTTPS 网页地址。");
-			const record = await browserFor(session);
+			const record = await pageFor(session);
 			requireCurrent(session);
-			if (record !== browser) throw new Error(windowChange);
-			record.requested = url;
-			record.error = "";
-			const turn = ++record.navigation;
-			try {
-				await record.contents.loadURL(url);
-			} catch {
-				if (turn === record.navigation && browser === record) record.error ||= "网页未能加载，请检查网址和连接。";
-			}
-			browserState(record);
+			if (pages.get(session) !== record) throw new Error(windowChange);
+			await loadPage(record, url);
 		},
 		browserAction(session, action) {
 			requireCurrent(session);
 			if (!["back", "forward", "reload"].includes(action)) throw new Error("浏览器动作无效。");
-			if (browser?.session !== session || browser.contents.isDestroyed()) return;
-			const { contents } = browser;
-			browser.error = "";
+			const record = pages.get(session);
+			if (!record || record.contents.isDestroyed()) return;
+			const { contents } = record;
+			record.error = "";
+			record.lastUsed = Date.now();
 			if (action === "reload") contents.reload();
 			if (action === "back" && contents.navigationHistory.canGoBack()) contents.navigationHistory.goBack();
 			if (action === "forward" && contents.navigationHistory.canGoForward()) contents.navigationHistory.goForward();
@@ -403,13 +480,67 @@ export function createNativePanelHost({
 			requireCurrent(session);
 			const rect = layoutBounds(desktopWindow(), value);
 			bounds = { session, rect };
-			if (browser?.session === session) applyBrowserBounds(browser);
+			for (const record of pages.values()) applyBrowserBounds(record);
 		},
+		/**
+		 * Agent 用：取得会话的网页，没有时新建；不要求是当前选中的会话。
+		 * @param {string} session 会话 ID
+		 * @returns {Promise<object>} 网页（contents、view 与状态）
+		 */
+		agentPage(session) {
+			if (typeof session !== "string" || !session) throw new Error("只有会话可以操作浏览器。");
+			return pageFor(session);
+		},
+		/**
+		 * Agent 用：标记一次操作开始或结束。第一次操作时请界面把右栏切到浏览器。
+		 * @param {object} record agentPage 给出的网页
+		 * @param {boolean} busy 开始为真，结束为假
+		 * @returns {void}
+		 */
+		agentBusy(record, busy) {
+			record.busy = Math.max(0, record.busy + (busy ? 1 : -1));
+			record.lastUsed = Date.now();
+			if (busy && !record.revealed) {
+				record.revealed = true;
+				send({ kind: "native-panel", panel: "browser", type: "reveal", session: record.session });
+			}
+			browserState(record);
+		},
+		/** Agent 用：打开已审批的地址。@param {object} record 网页 @param {string} url 地址 @returns {Promise<void>} */
+		agentLoad(record, url) {
+			const target = webAddress(url, true);
+			if (!target) throw new Error("请提供 HTTP 或 HTTPS 网页地址。");
+			return loadPage(record, target);
+		},
+		/** 切换会话：结束终端，网页保留在后台。@returns {void} */
+		switchSession() {
+			finishTerminal();
+			bounds = undefined;
+			for (const record of pages.values()) applyBrowserBounds(record);
+		},
+		/** 会话删除后关闭它的网页。@param {string} session 会话 ID @returns {void} */
+		closeSession(session) {
+			const record = pages.get(session);
+			if (record) void closePage(record);
+		},
+		/** 关闭全部网页后清空登录、存储、授权与缓存。@returns {Promise<void>} */
+		async clearBrowserData() {
+			const sessions = [...pages.keys()];
+			const closing = closePages();
+			for (const session of sessions) blankState(session);
+			cleaning = closing.then(async () => {
+				const target = await networkFor();
+				await target.closeAllConnections();
+				await Promise.all([target.clearStorageData(), target.clearAuthCache(), target.clearCache()]);
+			});
+			await cleaning;
+		},
+		/** 窗口关闭或页面进程结束：结束终端并关闭全部网页。@returns {void} */
 		close() {
 			epoch++;
 			bounds = undefined;
 			finishTerminal();
-			destroyBrowser();
+			void closePages();
 		},
 	};
 }

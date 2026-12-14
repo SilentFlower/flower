@@ -19,7 +19,7 @@
 		const content = by("panel-content");
 		const location = by("panel-location");
 		const view = by("workspace-panel-view");
-		const native = window.createNativePanels(host);
+		const native = window.createNativePanels(host, { reveal: (id) => revealBrowser(id) });
 		const nativeView = by("native-panel-view");
 		const tasksView = by("background-tasks");
 		const tasks = window.createBackgroundTasks(host, tasksView, (session, childId, trigger) =>
@@ -2168,7 +2168,8 @@
 				});
 		}
 
-		function display(open) {
+		/** 打开或收起右栏。@param {boolean} open 是否打开 @param {boolean} [focus] 打开后是否把焦点移到右栏 */
+		function display(open, focus = true) {
 			changeLayout(() => {
 				panel.hidden = !open;
 				if (!open && panel.dataset.maximized === "true") maximize(false);
@@ -2179,8 +2180,21 @@
 			toggle.setAttribute("aria-label", toggle.title);
 			overlay();
 			void load();
-			if (open) by("workspace-panel-close").focus({ preventScroll: true });
-			else (opener?.isConnected ? opener : toggle).focus({ preventScroll: true });
+			if (open) {
+				if (focus) by("workspace-panel-close").focus({ preventScroll: true });
+			} else (opener?.isConnected ? opener : toggle).focus({ preventScroll: true });
+		}
+
+		/**
+		 * Agent 第一次操作当前会话的网页时把右栏切到浏览器。看的是别的会话、正在编辑文件或在管理页时不打扰，也不移动焦点。
+		 * @param {string} id 网页所属会话
+		 * @returns {void}
+		 */
+		function revealBrowser(id) {
+			if (id !== (selected?.id ?? "") || editing || suspended) return;
+			setMode("browser");
+			if (panel.hidden) display(true, false);
+			else void load();
 		}
 
 		toggle.addEventListener("click", () => {

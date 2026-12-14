@@ -22,6 +22,7 @@ import {
 	shell,
 	Tray,
 	utilityProcess,
+	WebContentsView,
 } from "electron";
 import { createQuestionBroker } from "./ask-user.mjs";
 import {
@@ -44,6 +45,7 @@ import {
 	summarizeBackground,
 	summarizeSubagents,
 } from "./background-tasks.mjs";
+import { browserActions, createBrowserAgent } from "./browser-agent.mjs";
 import { contextMenuItems, replyMenuItems, revealLabel } from "./context-menu.mjs";
 import { conversationHtml, conversationMarkdown, exportSelectedSegments, exportTurns } from "./conversation-export.mjs";
 import { bundledUpdateChannel, createDesktopUpdater, electronReleaseFetch } from "./desktop-update.mjs";
@@ -355,6 +357,12 @@ export function launchWorkbench() {
 		associate: (session) => readSelectedWorkspace(session, (workspace) => workspace),
 		send,
 		proxy: () => proxyConfig(proxy),
+		electron: async () => ({ session: electronSession, WebContentsView }),
+	});
+	const browserAgent = createBrowserAgent({
+		page: (session) => nativePanels.agentPage(session),
+		busy: (record, busy) => nativePanels.agentBusy(record, busy),
+		load: (record, url) => nativePanels.agentLoad(record, url),
 	});
 	// 本次运行内服务商以 400 拒绝过自带搜索字段的服务；地址、接口或联网搜索设置变化后重新尝试，重启后也重新尝试。
 	const searchRejected = new Set();
@@ -934,7 +942,8 @@ export function launchWorkbench() {
 		if (workbench.selected === id) return;
 		// 行内编辑只发生在当前会话，切走后不再暂缓其队列。
 		if (workbench.selected) queue.release(workbench.selected);
-		nativePanels.close();
+		// 终端随会话结束；网页留在后台，Agent 照常操作，切回时继续显示。
+		nativePanels.switchSession();
 		workspaceSelection.abort(new Error("会话已切换，请重新读取工作区。"));
 		workspaceSelection = new AbortController();
 		workbench.selected = id;
@@ -1116,11 +1125,13 @@ export function launchWorkbench() {
 	 * @returns {object | undefined} 审批请求
 	 */
 	function approvalRequest(frame, workspace) {
-		if (frame.category === "web") {
+		if (frame.category === "web" || frame.category === "browser") {
 			const { host, url } = frame;
 			if (typeof host !== "string" || !host || host.length > 300 || typeof url !== "string" || url.length > 4096)
 				return undefined;
-			return { category: "web", host, url };
+			if (frame.category === "web") return { category: "web", host, url };
+			if (typeof frame.action !== "string" || !frame.action || frame.action.length > 300) return undefined;
+			return { category: "browser", host, url, action: frame.action };
 		}
 		if (frame.category === "mcp") {
 			const server = mcp.label(frame.key);
@@ -1222,8 +1233,8 @@ export function launchWorkbench() {
 				match: { server: request.server, tool: request.mcpTool },
 				decision: "allow",
 			});
-		if (request.category === "web")
-			return normalizeRule({ category: "web", match: { host: request.host }, decision: "allow" });
+		if (request.category === "web" || request.category === "browser")
+			return normalizeRule({ category: request.category, match: { host: request.host }, decision: "allow" });
 		const outside = request.paths?.find((path) => !workspaceRootOf(workspace, path));
 		if (outside) return normalizeRule({ category: request.category, match: { path: outside }, decision: "allow" });
 		return normalizeRule({ category: "write", match: { scope: "workspace" }, decision: "allow" });
@@ -1253,6 +1264,7 @@ export function launchWorkbench() {
 		command: "运行命令",
 		mcp: "调用工具",
 		web: "读取网页",
+		browser: "在网页上操作",
 	};
 
 	/**
@@ -1348,6 +1360,7 @@ export function launchWorkbench() {
 		}
 		// 每次授权时查询：没有可用的搜索服务时不提供 web_search。
 		if (frame.op === "config") return { provider: await webSearch.available(), native: searchActive(settings) };
+		if (frame.op === "browser") return browserCall(frame, signal);
 		if (frame.op === "search") {
 			const started = Date.now();
 			const delegate = await webSearch.searchModel();
@@ -1360,6 +1373,38 @@ export function launchWorkbench() {
 			return found;
 		}
 		throw new Error("当前应用不支持该操作。");
+	}
+
+	/**
+	 * Agent 操作右栏网页。只受理主会话的当前运行：打开网站按读网页的网站审批，点击、输入等按「网页操作」审批。
+	 * @param {object} frame worker 帧：session、requestId、runId、id 与 browser 工具的参数
+	 * @param {AbortSignal} signal 取消信号
+	 * @returns {Promise<{text: string, image?: string}>} 交给模型的结果
+	 */
+	async function browserCall(frame, signal) {
+		if (frame.subagent || !workbench.sessions.some(({ id }) => id === frame.session))
+			throw new Error("只有主会话可以操作浏览器。");
+		if (!isCurrentRun(frame)) throw new Error("当前运行已结束。");
+		if (!browserActions.includes(frame.action)) throw new Error("浏览器动作无效。");
+		const input = Object.fromEntries(
+			["action", "url", "ref", "text", "submit", "key", "value", "direction"].map((key) => [key, frame[key]]),
+		);
+		return browserAgent.run(
+			frame.session,
+			input,
+			{
+				open: (url) => authorizeWeb(frame, url, true, signal),
+				operate: async (url, action) => {
+					const decision = await authorizeTool(
+						{ ...frame, category: "browser", host: url.host, url: url.href, action },
+						signal,
+					);
+					if (decision === "read") throw new Error("只读会话不能在网页上点击或输入。");
+					if (decision !== "allow") throw new Error(`在 ${url.host} 上的操作未经批准。`);
+				},
+			},
+			signal,
+		);
 	}
 
 	/**
@@ -2590,6 +2635,7 @@ export function launchWorkbench() {
 		for (const key of deleted) {
 			bodyIndex.delete(key);
 			interrupted.delete(key);
+			nativePanels.closeSession(key);
 		}
 		workbench.deletions.push(...deleted, ...children);
 		return children;
@@ -3035,6 +3081,11 @@ export function launchWorkbench() {
 		["browser-bounds", "browserBounds"],
 	])
 		handle(channel, (...args) => nativePanels[method](...args));
+	// 清空右栏浏览器的登录、存储与缓存，所有网页随之关闭。
+	handle("clear-browser-data", () => {
+		requireWritableWorkbench();
+		return nativePanels.clearBrowserData();
+	});
 	handle("background-tasks", backgroundRows);
 	handle("cancel-background-task", (session, requestId) => {
 		requireWritableWorkbench();

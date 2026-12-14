@@ -87,7 +87,10 @@ try {
 	async function browserInfo() {
 		return app.evaluate(async ({ BrowserWindow }, prefix) => {
 			const window = BrowserWindow.getAllWindows()[0];
-			const view = window.contentView.children.find((item) => item.webContents?.getURL().startsWith(prefix));
+			// 每个会话一个网页，切走的会话的网页隐藏在后台：只看正在显示的那个。
+			const view = window.contentView.children.find(
+				(item) => item.getVisible() && item.webContents?.getURL().startsWith(prefix),
+			);
 			if (!view) return undefined;
 			const { webContents } = view;
 			const guest = await webContents.executeJavaScript(
@@ -137,8 +140,18 @@ try {
 	await panel("browser");
 	const second = await navigate("/two");
 	assert.notEqual(second.id, first.id);
-	assert.equal(http.filter(({ path }) => path === "/two").at(-1).cookie, "");
-	assert(http.some(({ path, cookie }) => path === "/two" && cookie.includes("terminal-panel-probe=first")));
+	// 首页的网页留在后台没有关闭；登录状态全应用共用，新会话的请求带着同一个 Cookie。
+	const views = await app.evaluate(({ BrowserWindow }) =>
+		BrowserWindow.getAllWindows()[0].contentView.children.map((item) => ({
+			id: item.webContents.id,
+			visible: item.getVisible(),
+		})),
+	);
+	assert.deepEqual(
+		views.find(({ id }) => id === first.id),
+		{ id: first.id, visible: false },
+	);
+	assert.match(http.filter(({ path }) => path === "/two").at(-1).cookie, /terminal-panel-probe=first/);
 	await writeFile(join(evidence, "browser-result.json"), JSON.stringify({ first, second, http }, null, 2));
 
 	await panel("terminal");

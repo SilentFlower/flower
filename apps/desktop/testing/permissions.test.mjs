@@ -198,3 +198,22 @@ test("网站：除完全访问外都按网站询问，只读档也可以读；�
 	assert.equal(decide("full", page, { rules: [{ ...allowSite, decision: "deny" }] }), "deny");
 	assert.equal(matchesRule({ category: "mcp", match: { host: "docs.example.com" }, decision: "allow" }, page), false);
 });
+
+test("网页操作：与写入同档，只读档只能看；按网站记住，网站规则与网页操作规则互不通用", () => {
+	const click = { category: "browser", host: "shop.example", url: "https://shop.example/cart", action: "点击「结算」" };
+	assert.deepEqual(
+		["read", "ask", "auto", "full"].map((mode) => decide(mode, click)),
+		["read", "ask", "allow", "allow"],
+	);
+	const operate = { category: "browser", match: { host: "shop.example" }, decision: "allow" };
+	assert.equal(decide("ask", click, { sessionAllows: [operate] }), "allow");
+	assert.equal(decide("ask", click, { rules: [operate] }), "allow");
+	assert.equal(decide("ask", { ...click, host: "other.example" }, { rules: [operate] }), "ask");
+	// 允许读取这个网站不等于允许在上面操作，反之亦然。
+	const read = { category: "web", match: { host: "shop.example" }, decision: "allow" };
+	assert.equal(decide("ask", click, { rules: [read] }), "ask");
+	assert.equal(decide("ask", { category: "web", host: "shop.example", url: click.url }, { rules: [operate] }), "ask");
+	// 拒绝规则在完全访问下也生效；只读档不因允许规则放行。
+	assert.equal(decide("full", click, { rules: [{ ...operate, decision: "deny" }] }), "deny");
+	assert.equal(decide("read", click, { rules: [operate] }), "read");
+});

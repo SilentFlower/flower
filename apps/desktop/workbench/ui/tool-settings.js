@@ -579,7 +579,9 @@
 					? rule.category === "read"
 						? "读取位置"
 						: "写入位置"
-					: { command: "命令前缀", mcp: "MCP 工具", write: "工作区内写入", web: "网站" }[rule.category];
+					: { command: "命令前缀", mcp: "MCP 工具", write: "工作区内写入", web: "网站", browser: "网页操作 · 网站" }[
+							rule.category
+						];
 		const matchText = (rule) =>
 			rule.match.command !== undefined
 				? rule.match.command
@@ -589,7 +591,7 @@
 						? rule.match.prefix.join(" ")
 						: rule.category === "mcp"
 							? `${rule.match.server} · ${rule.match.tool}`
-							: rule.category === "web"
+							: rule.category === "web" || rule.category === "browser"
 								? rule.match.host
 								: "此工作区内的文件";
 		// 多行命令只显示首行，悬停看全文。
@@ -682,9 +684,10 @@
 		function syncRuleField() {
 			const category = by("permission-category").value;
 			by("permission-match-field").hidden = category === "write";
-			by("permission-match-field").firstChild.textContent = { mcp: "服务 · 工具", web: "网站" }[category] ?? "命令前缀";
+			by("permission-match-field").firstChild.textContent =
+				{ mcp: "服务 · 工具", web: "网站", browser: "网站" }[category] ?? "命令前缀";
 			by("permission-match").placeholder =
-				{ mcp: "例如 search · query", web: "例如 example.com" }[category] ?? "例如 git push";
+				{ mcp: "例如 search · query", web: "例如 example.com", browser: "例如 example.com" }[category] ?? "例如 git push";
 		}
 
 		by("permission-add").onclick = () => {
@@ -726,7 +729,7 @@
 			else if (category === "mcp") {
 				const [server, tool] = value.split(/\s*[·:/]\s*/);
 				match = { server: server ?? "", tool: tool ?? "" };
-			} else if (category === "web") {
+			} else if (category === "web" || category === "browser") {
 				// 粘贴完整网址时只取网站部分。
 				match = { host: URL.parse(value)?.host || value };
 			} else match = { scope: "workspace" };
