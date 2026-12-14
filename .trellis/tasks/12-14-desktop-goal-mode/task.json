@@ -1,0 +1,44 @@
+{
+  "id": "desktop-goal-mode",
+  "name": "desktop-goal-mode",
+  "title": "Desktop：Goal 目标模式",
+  "description": "给 Agent 一个目标，按轮数或预算持续执行，可暂停和恢复；计划模式留下的执行进度清单归入本项（路线图第三节第三组）",
+  "status": "completed",
+  "dev_type": null,
+  "scope": null,
+  "package": "flower-desktop",
+  "priority": "P2",
+  "creator": "silentflower",
+  "assignee": "silentflower",
+  "createdAt": "2026-12-14",
+  "completedAt": "2026-12-14",
+  "closeout": {
+    "status": "closed",
+    "closedAt": "2026-12-14T15:54:04Z",
+    "blockers": []
+  },
+  "branch": null,
+  "base_branch": "main",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [],
+  "parent": "12-10-desktop-roadmap-s3",
+  "relatedFiles": [],
+  "notes": "",
+  "meta": {},
+  "progress": {
+    "updatedAt": "2026-12-14T15:54:04+00:00",
+    "completedSteps": [
+      "实现 Goal 目标模式",
+      "Windows 验收与回归",
+      "Check-All",
+      "Update-Spec",
+      "Push"
+    ],
+    "partialStep": null,
+    "nextStep": "路线图第三节剩余：记忆、子代理可配置；0.1.14 发版另行确认",
+    "notes": ""
+  }
+}
