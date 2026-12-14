@@ -1,0 +1,44 @@
+{
+  "id": "desktop-browser-agent",
+  "name": "desktop-browser-agent",
+  "title": "Desktop：Agent 操作右栏浏览器",
+  "description": "右栏内置浏览器保存登录，Agent 可打开、点击、输入、截图（用户 2026-12-14 选定，排在 Goal 目标模式之前）",
+  "status": "completed",
+  "dev_type": null,
+  "scope": null,
+  "package": "flower-code-reviewer",
+  "priority": "P2",
+  "creator": "silentflower",
+  "assignee": "silentflower",
+  "createdAt": "2026-12-14",
+  "completedAt": "2026-12-14",
+  "closeout": {
+    "status": "closed",
+    "closedAt": "2026-12-14T10:14:27Z",
+    "blockers": []
+  },
+  "branch": null,
+  "base_branch": "main",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [],
+  "parent": null,
+  "relatedFiles": [],
+  "notes": "",
+  "meta": {},
+  "progress": {
+    "updatedAt": "2026-12-14T10:14:27+00:00",
+    "completedSteps": [
+      "实现 Agent 操作右栏浏览器",
+      "Windows 探针与验收",
+      "Check-All",
+      "Update-Spec",
+      "Push"
+    ],
+    "partialStep": null,
+    "nextStep": "规划 Goal 目标模式；0.1.14 发版另行确认",
+    "notes": ""
+  }
+}
