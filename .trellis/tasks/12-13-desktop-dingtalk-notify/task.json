@@ -1,0 +1,43 @@
+{
+  "id": "desktop-dingtalk-notify",
+  "name": "desktop-dingtalk-notify",
+  "title": "自动化推送支持钉钉",
+  "description": "",
+  "status": "completed",
+  "dev_type": null,
+  "scope": null,
+  "package": "flower-desktop",
+  "priority": "P1",
+  "creator": "silentflower",
+  "assignee": "silentflower",
+  "createdAt": "2026-12-13",
+  "completedAt": "2026-12-14",
+  "closeout": {
+    "status": "closed",
+    "closedAt": "2026-12-14T00:58:32Z",
+    "blockers": []
+  },
+  "branch": null,
+  "base_branch": "main",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [],
+  "parent": "12-13-desktop-wsl-dingtalk",
+  "relatedFiles": [],
+  "notes": "",
+  "meta": {},
+  "progress": {
+    "updatedAt": "2026-12-14T00:58:32Z",
+    "completedSteps": [
+      "钉钉渠道类型、加签、落款与错误翻译",
+      "设置表单与文案",
+      "单元测试与推送契约",
+      "Windows 真实钉钉群验收与 automation-plus 回归"
+    ],
+    "partialStep": null,
+    "nextStep": "0.1.13 发版前在 WSL 工作区做「/」菜单与钉钉推送的 Windows 回归，然后发版",
+    "notes": ""
+  }
+}
