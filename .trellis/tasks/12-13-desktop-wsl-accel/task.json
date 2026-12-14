@@ -1,0 +1,49 @@
+{
+  "id": "desktop-wsl-accel",
+  "name": "desktop-wsl-accel",
+  "title": "WSL 工作区提速与选择",
+  "description": "",
+  "status": "completed",
+  "dev_type": null,
+  "scope": null,
+  "package": "flower-desktop",
+  "priority": "P1",
+  "creator": "silentflower",
+  "assignee": "silentflower",
+  "createdAt": "2026-12-13",
+  "completedAt": "2026-12-14",
+  "closeout": {
+    "status": "closed",
+    "closedAt": "2026-12-14T03:50:51Z",
+    "blockers": []
+  },
+  "branch": null,
+  "base_branch": "main",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [],
+  "parent": "12-13-desktop-wsl-dingtalk",
+  "relatedFiles": [],
+  "notes": "",
+  "meta": {},
+  "progress": {
+    "updatedAt": "2026-12-14T03:50:51+00:00",
+    "completedSteps": [
+      "技能目录缓存",
+      "Go WSL 助手",
+      "Windows 侧客户端",
+      "接入点与对拍测试",
+      "选择 WSL 文件夹收尾与脚本兼容",
+      "诊断页 WSL 加速",
+      "打包与发版流水线",
+      "规格",
+      "Windows 验收与回归",
+      "Check-All（FBK-001 已修复）"
+    ],
+    "partialStep": null,
+    "nextStep": "0.1.13 发版：写 release-notes/0.1.13.txt，经确认后打 flower-desktop-v0.1.13 标签",
+    "notes": "verify-model-catalog-restart 与 verify-attachments 在改动前的候选包上同样失败，属既有问题，需另起任务"
+  }
+}
