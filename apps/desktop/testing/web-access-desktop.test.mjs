@@ -156,15 +156,15 @@ test("联网方式：缺省模型自带，对话模型不支持时没有 web_sea
 		modelId: fixture.modelId,
 		apiKey: "",
 	});
-	// 缺省为模型自带搜索；回环夹具不支持自带搜索，所以不联网搜索，也不自动改用搜索服务。
-	assert.deepEqual((await api.state()).webSearch, { mode: "native", service: "Tavily", ready: true, native: false });
+	// 缺省为模型自带搜索：不按地址判断，网关服务商的对话请求也带上搜索字段；不提供 Flower 的 web_search。
+	assert.deepEqual((await api.state()).webSearch, { mode: "native", service: "Tavily", ready: true, native: true });
 	desktop.choose(workspace);
 	const session = await api.chooseWorkspace();
 	const quiet = await api.submit(session, "先不搜，只回答");
 	await desktop.event((event) => event.requestId === quiet.requestId && event.type === "terminal", 30000);
 	assert.equal(fixture.observations.tools.at(-1).includes("web_search"), false);
 	assert.ok(fixture.observations.tools.at(-1).includes("read_web_page"));
-	assert.equal(fixture.observations.requestFields.at(-1).keys.includes("web_search_options"), false);
+	assert.ok(fixture.observations.requestFields.at(-1).keys.includes("web_search_options"));
 	assert.equal(searched.length, 0);
 	// 切到搜索服务：全局生效，下一轮起提供 web_search。
 	assert.equal((await api.setWebMode("service")).mode, "service");
@@ -200,7 +200,7 @@ test("联网方式：缺省模型自带，对话模型不支持时没有 web_sea
 	assert.equal((await api.webSearchSettings()).mode, "off");
 });
 
-test("服务商自带搜索：开启后请求带搜索字段、不再提供 web_search；检测无法确认时如实返回；关闭后不自动改用 web_search，切到搜索服务才提供", async (t) => {
+test("服务商自带搜索：缺省就带搜索字段、不提供 web_search；检测无法确认时如实返回；服务商关闭后不带也不自动改用 web_search，切到搜索服务才提供", async (t) => {
 	const root = await mkdtemp(join(tmpdir(), "flower-native-search-"));
 	const workspace = join(root, "工作区");
 	await mkdir(workspace);
@@ -220,14 +220,13 @@ test("服务商自带搜索：开启后请求带搜索字段、不再提供 web_
 		modelId: fixture.modelId,
 		apiKey: "",
 	});
-	// 网关地址缺省不开启。
+	// 缺省（auto）即开启，不按地址判断；旧版的 on 同样是开启。
 	assert.equal((await api.state()).modelSettings.webSearch, "auto");
-	assert.equal((await api.state()).modelSettings.nativeSearch, false);
+	assert.equal((await api.state()).modelSettings.nativeSearch, true);
 	const serviceId = (await api.state()).modelSettings.id;
-	const revision = (await api.state()).modelRevision;
 	await api.saveModel({
 		serviceId,
-		revision,
+		revision: (await api.state()).modelRevision,
 		baseUrl: fixture.baseUrl,
 		modelId: fixture.modelId,
 		apiKey: "",
@@ -259,19 +258,21 @@ test("服务商自带搜索：开启后请求带搜索字段、不再提供 web_
 	});
 	await ask("再问一次");
 	assert.equal(fixture.observations.requestFields.at(-1).keys.includes("web_search_options"), false);
-	// 联网方式仍是模型自带：对话模型不支持时不自动改用 web_search。
+	// 联网方式仍是模型自带：服务商关闭后不自动改用 web_search，并写明原因。
 	assert.equal(fixture.observations.tools.at(-1).includes("web_search"), false);
 	assert.equal((await api.state()).webSearch.native, false);
-	// 服务商支持自带搜索、联网方式为搜索服务时，请求不带搜索字段，改给 web_search。
+	assert.equal((await api.state()).webSearch.nativeReason, "off");
+	// 服务商开启自带搜索、联网方式为搜索服务时，请求不带搜索字段，改给 web_search。
 	await api.saveModel({
 		serviceId,
 		revision: (await api.state()).modelRevision,
 		baseUrl: fixture.baseUrl,
 		modelId: fixture.modelId,
 		apiKey: "",
-		webSearch: "on",
+		webSearch: "auto",
 	});
 	assert.equal((await api.state()).webSearch.native, true);
+	assert.equal((await api.state()).webSearch.nativeReason, undefined);
 	await api.setWebMode("service");
 	await ask("第三次");
 	assert.equal(fixture.observations.requestFields.at(-1).keys.includes("web_search_options"), false);
@@ -320,6 +321,7 @@ test("服务商拒绝自带搜索字段：本轮去掉字段照常回答并提�
 	);
 	assert.equal(notice.text, "「公司网关」不支持自带联网搜索，本轮没有联网搜索。需要时可在输入框「联网」切到搜索服务。");
 	assert.equal((await api.state()).webSearch.native, false);
+	assert.equal((await api.state()).webSearch.nativeReason, "rejected");
 	// 同一运行内之后的轮次不带字段，也不提供 web_search。
 	await ask("再问一次");
 	assert.equal(fixture.observations.requestFields.at(-1).keys.includes("web_search_options"), false);
@@ -473,4 +475,22 @@ test("指定模型代搜：对话模型调用 web_search 时由 Claude 格式的
 	sent = delegateBodies.length;
 	assert.equal((await api.testNativeSearch(searcher)).result, "rejected");
 	assert.equal(delegateBodies.length, sent + 1);
+	// 代搜的服务商关闭联网搜索后搜索服务搜不了：写明原因，模型拿不到 web_search。
+	await api.saveModel({
+		serviceId: searcher,
+		revision: (await api.state()).modelRevision,
+		name: "DeepSeek 搜索",
+		api: "anthropic-messages",
+		baseUrl: `http://127.0.0.1:${delegate.address().port}`,
+		modelId: "deepseek-flash",
+		apiKey: "",
+		webSearch: "off",
+	});
+	if ((await api.state()).modelSettings.id !== chat)
+		await api.chooseModelService(chat, (await api.state()).modelRevision);
+	assert.equal((await api.state()).webSearch.ready, false);
+	assert.equal((await api.state()).webSearch.serviceReason, "disabled");
+	const blocked = await api.submit(session, "关闭后再搜");
+	await desktop.event((event) => event.requestId === blocked.requestId && event.type === "terminal", 30000);
+	assert.equal(fixture.observations.tools.at(-1).includes("web_search"), false);
 });

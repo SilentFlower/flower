@@ -3,29 +3,20 @@ import { createServer } from "node:http";
 import test from "node:test";
 import { openModelStream } from "../workbench/gateway.mjs";
 import { describeModel } from "../workbench/model-settings.mjs";
-import { createSearchRecorder, nativeSearch, officialSearch, withSearch } from "../workbench/native-search.mjs";
+import { createSearchRecorder, nativeSearch, withSearch } from "../workbench/native-search.mjs";
 
-test("自动开启只认官方地址与对应接口；开启、关闭按用户设置", () => {
-	const cases = [
-		[{ api: "anthropic-messages", baseUrl: "https://api.anthropic.com" }, true],
-		[{ api: "anthropic-messages", baseUrl: "https://api.deepseek.com/anthropic" }, true],
-		[{ baseUrl: "https://api.deepseek.com/v1" }, false],
-		[{ api: "openai-responses", baseUrl: "https://api.openai.com/v1" }, true],
-		[{ baseUrl: "https://api.openai.com/v1" }, false],
-		[{ api: "google-generative-ai", baseUrl: "https://generativelanguage.googleapis.com/v1beta" }, true],
-		[{ baseUrl: "https://open.bigmodel.cn/api/paas/v4" }, true],
-		[{ baseUrl: "https://ai.flower-cli.com/v1" }, false],
-		[{ api: "anthropic-messages", baseUrl: "https://ai.flower-cli.com" }, false],
-	];
-	for (const [service, expected] of cases) {
-		assert.equal(officialSearch(service), expected, JSON.stringify(service));
-		assert.equal(nativeSearch({ ...service, webSearch: "auto" }), expected);
+test("服务商没有关闭联网搜索就算开启：自动与开启相同，不按地址判断", () => {
+	for (const service of [
+		{ api: "anthropic-messages", baseUrl: "https://api.anthropic.com" },
+		{ baseUrl: "https://api.deepseek.com/v1" },
+		{ baseUrl: "https://ai.flower-cli.com/v1" },
+		{ api: "anthropic-messages", baseUrl: "https://ai.flower-cli.com" },
+	]) {
+		assert.equal(nativeSearch(service), true, JSON.stringify(service));
+		assert.equal(nativeSearch({ ...service, webSearch: "auto" }), true);
+		assert.equal(nativeSearch({ ...service, webSearch: "on" }), true);
+		assert.equal(nativeSearch({ ...service, webSearch: "off" }), false);
 	}
-	assert.equal(nativeSearch({ baseUrl: "https://ai.flower-cli.com/v1", webSearch: "on" }), true);
-	assert.equal(
-		nativeSearch({ api: "anthropic-messages", baseUrl: "https://api.anthropic.com", webSearch: "off" }),
-		false,
-	);
 	assert.equal(nativeSearch(undefined), false);
 });
 

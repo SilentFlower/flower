@@ -1,42 +1,21 @@
 // 服务商自带的联网搜索：按接口往对话请求里加搜索字段，并从服务商事件中记下搜索次数、搜索词与来源。
 // pi 只把搜索后的正文交给运行时，服务端搜索块被跳过，这里旁路读取同一批已解析事件，不改动交给 pi 的数据。
-import { parseModelApi } from "./model-settings.mjs";
 
-/** 服务条目的 webSearch：auto 按官方地址判断，on、off 为用户指定。 */
+/**
+ * 服务条目的 webSearch：auto（缺省）与 on 都是开启，off 为关闭。
+ * 开启时不判断服务商是否支持：联网方式为「模型自带搜索」时对话请求总带上搜索字段，服务商以 400 拒绝的由 gateway 去掉字段重试。
+ */
 export const webSearchModes = Object.freeze(["auto", "on", "off"]);
-
-// auto 时开启的官方地址：这些服务商在对应接口上确认支持自带搜索。网关等其他地址需要用户检测后手动开启。
-const officialHosts = [
-	["anthropic-messages", (url) => url.host === "api.anthropic.com"],
-	["anthropic-messages", (url) => url.host === "api.deepseek.com" && /^\/anthropic(?:\/|$)/.test(url.pathname)],
-	["openai-responses", (url) => url.host === "api.openai.com"],
-	["google-generative-ai", (url) => url.host === "generativelanguage.googleapis.com"],
-	["openai-completions", (url) => url.host === "open.bigmodel.cn"],
-];
 const queryLimit = 10;
 const sourceLimit = 20;
 
 /**
- * 服务的 webSearch 为 auto 时是否为确认支持自带搜索的官方地址。
- * @param {{api?: string, baseUrl?: string}} service 服务
- * @returns {boolean} 是否为官方地址
- */
-export function officialSearch(service) {
-	const url = URL.parse(service?.baseUrl ?? "");
-	const api = parseModelApi(service?.api);
-	return Boolean(url) && officialHosts.some(([kind, test]) => kind === api && test(url));
-}
-
-/**
- * 服务是否开启自带联网搜索。
- * @param {{api?: string, baseUrl?: string, webSearch?: string}} [service] 服务
+ * 服务是否开启自带联网搜索：没有在服务商设置中关闭就算开启。
+ * @param {{webSearch?: string}} [service] 服务
  * @returns {boolean} 是否开启
  */
 export function nativeSearch(service) {
-	if (!service) return false;
-	if (service.webSearch === "on") return true;
-	if (service.webSearch === "off") return false;
-	return officialSearch(service);
+	return Boolean(service) && service.webSearch !== "off";
 }
 
 /**

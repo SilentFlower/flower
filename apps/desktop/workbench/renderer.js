@@ -2772,14 +2772,10 @@ function showServiceApi(value) {
 function syncServiceWebSearch() {
 	const mode = by("service-web-search").value;
 	const saved = editingService && editingSavedAddress() && by("service-api").value === editingService.api;
-	const current =
-		saved && mode === editingService.webSearch ? (editingService.nativeSearch ? "当前已开启。" : "当前未开启。") : "";
 	by("service-web-search-note").textContent =
-		mode === "auto"
-			? `Anthropic、DeepSeek（/anthropic）、OpenAI Responses、Gemini 与智谱的官方地址开启；网关等其他地址请检测后手动开启。${current}`
-			: mode === "on"
-				? "对话请求带上服务商的联网搜索字段，模型拿不到 Flower 自己的搜索。"
-				: "不使用服务商的联网搜索，改用设置 › 联网 中的搜索服务。";
+		mode === "off"
+			? "对话请求不带这个服务商的搜索工具。需要联网时，在输入框「联网」切到搜索服务。"
+			: "联网方式为「模型自带搜索」时，对话请求带上这个服务商的搜索工具，由服务商去搜。服务商不支持时会拒绝或忽略，可用「检测」确认是否真的搜了。";
 	by("service-web-search-test").disabled = !saved;
 	by("service-web-search-test").title = saved ? "" : "保存服务后可检测";
 }
@@ -2916,7 +2912,8 @@ function fillModelSettings(saved, modelId = saved?.modelId ?? "") {
 	apiInitial = saved?.api ?? "openai-completions";
 	apiTouched = false;
 	showServiceApi(apiInitial);
-	by("service-web-search").value = saved?.webSearch ?? "auto";
+	// 旧版的「开启」（on）与缺省同义，显示为「开启」。
+	by("service-web-search").value = saved?.webSearch === "off" ? "off" : "auto";
 	serviceWebSearch();
 	flowerUI.feedback(by("service-web-search-status"), "");
 	syncServiceWebSearch();

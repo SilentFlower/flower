@@ -620,16 +620,39 @@ export function launchWorkbench() {
 	}
 
 	/**
+	 * 搜索服务能否使用：未配置时为 unconfigured；代搜还要求所选服务商存在且没有关闭联网搜索，否则为 deleted 或 disabled。
+	 * @returns {"unconfigured" | "deleted" | "disabled" | undefined} 不能使用的原因，能用时为空
+	 */
+	function searchBlocked() {
+		if (!webView.ready) return "unconfigured";
+		if (webView.provider !== "model") return undefined;
+		const service = findService(library, webView.model?.serviceId);
+		if (!service) return "deleted";
+		return nativeSearch(service) ? undefined : "disabled";
+	}
+
+	/**
 	 * 输入框「联网」的显示数据。
-	 * @returns {{mode: string, service: string, ready: boolean, native: boolean}} 联网方式、所选服务名、服务是否可用，
-	 *   以及当前对话模型此刻能否自带搜索（含本次运行被服务商拒绝的情况）
+	 * @returns {{mode: string, service: string, ready: boolean, native: boolean, nativeReason?: string, serviceReason?: string}}
+	 *   联网方式、所选服务名、搜索服务是否可用、当前对话模型此刻是否带搜索字段（含本次运行被服务商拒绝的情况），
+	 *   以及两种方式各自不能用的原因：nativeReason 为 off（服务商设置中关闭）或 rejected（本次运行被拒）
 	 */
 	function webSearchState() {
 		const delegate = webView.provider === "model" && webView.model;
 		const service = delegate
 			? `${findService(library, delegate.serviceId)?.name ?? "已删除的服务商"} · ${delegate.modelId}`
 			: (searchProviders.find(({ id }) => id === webView.provider)?.title ?? webView.provider);
-		return { mode: webView.mode, service, ready: webView.ready, native: Boolean(settings) && searchActive(settings) };
+		const native = Boolean(settings) && searchActive(settings);
+		const nativeReason = settings && !native ? (nativeSearch(settings) ? "rejected" : "off") : undefined;
+		const serviceReason = searchBlocked();
+		return {
+			mode: webView.mode,
+			service,
+			ready: !serviceReason,
+			native,
+			...(nativeReason && { nativeReason }),
+			...(serviceReason && { serviceReason }),
+		};
 	}
 
 	function state() {
@@ -1453,7 +1476,7 @@ export function launchWorkbench() {
 		// 每次授权时查询：联网方式不是搜索服务、或所选服务不可用时不提供 web_search。
 		if (frame.op === "config")
 			return {
-				provider: webView.mode === "service" ? await webSearch.available() : null,
+				provider: webView.mode === "service" && !searchBlocked() ? await webSearch.available() : null,
 				native: nativeOn(settings),
 			};
 		if (frame.op === "browser") return browserCall(frame, signal);

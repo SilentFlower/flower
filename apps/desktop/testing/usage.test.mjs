@@ -293,6 +293,8 @@ async function setup(t, prefix, reply, capability) {
 		modelId: fixture.modelId,
 		apiKey: "",
 		capability: { mode: "none", contextWindow: "65536", levels: [], ...capability },
+		// 自带搜索缺省开启：注入的 400 会触发去掉搜索字段的重试，改变失败轮次与调用次数；这里只核对用量。
+		webSearch: "off",
 	});
 	desktop.choose(workspace);
 	const session = await desktop.api.chooseWorkspace();

@@ -2791,11 +2791,12 @@ createWebSearch({ path, safeStorage, fetch })        // → { view, save, availa
 webModes                                             // ["native", "service", "off"]：模型自带搜索（缺省）、搜索服务、关闭
 modelSearch({ serviceId, modelId }, { query, freshness? }, signal, owner?) // Main：指定模型代搜 → { provider, results, summary }
 searchProviders                                      // baidu, langsearch, bocha, zhipu, tavily, exa, brave（显示顺序：国内与免费额度在前，Tavily 靠后）
-nativeSearch(service) / officialSearch(service) / withSearch(api, baseUrl, payload) / createSearchRecorder()
-// 服务条目：webSearch: "auto"|"on"|"off"（缺省 auto，不写盘）；publicService 另给 nativeSearch: boolean
+nativeSearch(service) /* 未在服务商设置中关闭（webSearch !== "off"）即为真，不按地址判断 */ / withSearch(api, baseUrl, payload) / createSearchRecorder()
+// 服务条目：webSearch: "auto"|"on"|"off"（缺省 auto，不写盘；auto 与 on 都是开启，服务商编辑器只显示「开启（缺省）」「关闭」，on 显示为开启）；publicService 另给 nativeSearch: boolean
 // preload
 webSearchSettings() /* → view() */ / setWebMode(mode) /* → view() */ / saveWebSearch({ provider, key?, model? }) /* → view()，Main 丢弃 mode */ / testWebSearch({ provider, key?, model? }) / openWebSearchSite(id) / testNativeSearch(serviceId)
-// state().webSearch：{ mode, service: 所选服务显示名（代搜为「服务商 · 模型」）, ready: 服务可用, native: 当前对话模型此刻能否自带搜索（含本次运行被拒） }
+// state().webSearch：{ mode, service: 所选服务显示名（代搜为「服务商 · 模型」）, ready: 搜索服务可用, native: 当前对话请求是否带搜索字段（含本次运行被拒）,
+//   nativeReason?: "off"（服务商设置中关闭）|"rejected"（本次运行被拒）, serviceReason?: "unconfigured"|"deleted"|"disabled"（代搜服务商已删除或关闭联网搜索） }
 // web-search.json：{ mode: "native"|"service"|"off", provider: <id>|"model", model?: { serviceId, modelId }, keys: { <id>: safeStorage 密文 base64 } }
 ```
 
@@ -2808,7 +2809,7 @@ webSearchSettings() /* → view() */ / setWebMode(mode) /* → view() */ / saveW
   - `native`（缺省）：对话模型的服务商支持自带搜索（`searchActive`）时请求带搜索字段；不支持或本次运行被拒时不联网搜索，也不提供 `web_search`。不会自动换别的模型代搜或改用搜索服务。
   - `service`：只提供 `web_search`，走所选服务；对话请求不带自带搜索字段。
   - `off`：都不提供；读网页与右栏浏览器不受影响。
-  - Main 缓存 `webView`（`loadLocal` 读一次，`set-web-mode`、`save-web-search` 后更新并 `announce()`），因为 `gateway` 要同步决定 `search: !offline && nativeOn(service)`，`nativeOn = mode === "native" && searchActive`。`config` 返回 `{ provider: mode === "service" ? available() : null, native: nativeOn(settings) }`。worker 每次请求开始授权时查询一次，一轮之内工具清单不变：切换从下一轮起生效。`search()` 不看联网方式，一轮中途切换不影响这一轮已拿到的 `web_search`，与代搜一致。
+  - Main 缓存 `webView`（`loadLocal` 读一次，`set-web-mode`、`save-web-search` 后更新并 `announce()`），因为 `gateway` 要同步决定 `search: !offline && nativeOn(service)`，`nativeOn = mode === "native" && searchActive`。`config` 返回 `{ provider: mode === "service" && !searchBlocked() ? available() : null, native: nativeOn(settings) }`；`searchBlocked()` 在服务未配置、代搜服务商已删除或已关闭联网搜索时给出原因，此时不提供 `web_search`。worker 每次请求开始授权时查询一次，一轮之内工具清单不变：切换从下一轮起生效。`search()` 不看联网方式，一轮中途切换不影响这一轮已拿到的 `web_search`，与代搜一致。
   - 读取与迁移（`load`）：
     - 有合法 `mode` 时原样使用。
     - 没有文件或文件损坏时为 `{ mode: "native", provider: "tavily" }`，不写盘。
@@ -2817,14 +2818,14 @@ webSearchSettings() /* → view() */ / setWebMode(mode) /* → view() */ / saveW
   - 旧版本读到带 `mode` 的文件会忽略该字段，回滚不需要迁移。
 - 搜索（Main）：所选服务没有 Key 时视为未配置（Tavily 例外，无 Key 时发 `X-Tavily-Access-Mode: keyless`）；搜索服务没选过时为 Tavily（唯一不填 Key 就能用的服务），但显示顺序排在其他服务之后。Key 只在 Main 中解密，`basic_text` 后端视为不可用。请求超时 15 秒；结果只留 http/https 网址，标题与摘要去标签、摘要 ≤500 字；服务以 HTTP 200 加数字 `code` 报业务错误时按该 code 翻译。`open-web-search-site` 只打开内置清单里的官网。
 - 指定模型代搜（`provider: "model"`，原名「用模型自带搜索」）：`searchModel()` 给出选定的服务商与模型时，`webCall` 的 `search` 改由 Main 的 `modelSearch` 执行：以该服务与模型 `openModelStream({ purpose: "chat", search: true, searchFallback: false })`，系统提示要求先搜索、再只依据结果列出标题、网址、日期与要点并概括，`freshness` 写进用户消息；记录器的来源作为 `results`（`snippet` 为空），回复正文作为 `summary`。用量经 `recordUsage` 计入当轮（主会话归属 `{ session, requestId }`，子代理与设置页测试只计入统计），`search` 并入当轮。没有记录到搜索、或服务商以 400 拒绝搜索字段，都报错，不把模型自身知识当作结果；被拒时只发 1 次请求，不去掉字段重发。worker 在结果后附「搜索模型的整理：」与摘要。保存时没传 `model` 沿用已保存的，两者都没有、或传了无效的 `model`（如所选服务商还没有模型）时报「请选择用于搜索的服务商与模型。」且设置不变；文件里 `provider: "model"` 却缺少有效 `model` 时服务按 Tavily。
-- 服务商自带搜索：`nativeSearch` 为 `on` 时开、`off` 时关；`auto` 只在这些官方地址开启：`anthropic-messages` + `api.anthropic.com` 或 `api.deepseek.com/anthropic`、`openai-responses` + `api.openai.com`、`google-generative-ai` + `generativelanguage.googleapis.com`、`openai-completions` + `open.bigmodel.cn`。开启时 `gateway` 只对 `purpose: "chat"` 经 `onPayload` 加字段：Claude 格式 `tools` 追加 `{ type: "web_search_20250305", name: "web_search", max_uses: 5 }`（限次数是因为 pi 把 `pause_turn` 当作正常结束）；Responses `{ type: "web_search" }`；Gemini `config.tools` 追加 `{ googleSearch: {} }`；智谱 `{ type: "web_search", web_search: { enable: true, search_engine: "search_std" } }`；其他 Chat Completions `web_search_options: {}`。关闭时不挂 `onPayload`，请求体与以前逐字节相同。
+- 服务商自带搜索：`nativeSearch` 只看服务商设置，`off` 为关，其余（缺省 `auto`、旧值 `on`）都开，不按地址判断服务商是否支持——联网方式为「模型自带搜索」时总是带上搜索工具，交给服务商去搜（2026-12-15 用户决定，`12-15-desktop-native-search-always`）。不支持的服务商以 400 拒绝时走下方「被拒回退」；接受却不搜时模型只是没有搜索，回复下方没有 `.turn-search`；以其他状态码拒绝时这一轮按普通失败结束，需要在服务商设置中关闭联网搜索。开启时 `gateway` 只对 `purpose: "chat"` 经 `onPayload` 加字段：Claude 格式 `tools` 追加 `{ type: "web_search_20250305", name: "web_search", max_uses: 5 }`（限次数是因为 pi 把 `pause_turn` 当作正常结束）；Responses `{ type: "web_search" }`；Gemini `config.tools` 追加 `{ googleSearch: {} }`；智谱 `{ type: "web_search", web_search: { enable: true, search_engine: "search_std" } }`；其他 Chat Completions `web_search_options: {}`。关闭时不挂 `onPayload`，请求体与以前逐字节相同。
 - 记录：pi 跳过服务端搜索块，正文照常；`onProviderStreamEvent` 拿到同一批已解析事件，`createSearchRecorder` 记下 Claude 的 `server_tool_use` 搜索词、`web_search_tool_result` 与 `citations_delta` 来源、`usage.server_tool_use.web_search_requests` 次数，Responses 的 `web_search_call` 与 `url_citation`，Gemini 的 `groundingMetadata`，Chat 的 `delta.annotations` 与智谱的 `web_search`。次数取服务商报告、搜索调用与搜索词三者最大，只有来源时计 1。结果随 `onUsage` 的 `search` 记入该轮用量（见「用量与费用」），回复正文下方 `.turn-search` 显示「联网搜索 N 次 · M 个来源」，展开列搜索词与来源（`openReplyLink` 打开）。Flower 自己的 `web_search` 是工具步骤，不记入 `search`。
 - 被拒回退：开启搜索的请求在首个内容前返回 400 时，去掉字段立即重试一次（不计入重试次数），只用于会话轮次；`searchFallback: false`（代搜与检测只要搜索结果）时不重试，先 `onSearchRejected` 再按普通失败（`rejected`）结束；重试成功后 `onSearchRejected`，Main 把「服务 ID、地址、接口、webSearch」组成的键记入本次运行的 `searchRejected`，推送一次 `notice`「「<服务>」不支持自带联网搜索，本轮没有联网搜索。需要时可在输入框「联网」切到搜索服务。」并 `announce()`；之后 `searchActive` 为假、请求不带字段，也不改给 `web_search`（不自动切换）；设置变化或重启后重新尝试。网关接受字段却没有真的搜索无法识别，靠「检测」。
 - 检测：`test-native-search` 用该服务当前模型发一条不进会话的「请联网搜索今天的日期，只回答日期。」（`search: true`、`searchFallback: false`，输出上限 300，90 秒），只计入统计；记录器有结果为 `confirmed`，被拒为 `rejected`，否则 `unconfirmed`（经网关转成 Chat 格式时常见）。
 - 侧边追问只提供 `web_search`：它的会话不在 `workbench.sessions` 中，`authorizeTool` 的 `findSession` 找不到，面板也没有审批卡。
 - 审批卡：网站类主按钮按所选范围为「允许这一次 / 本会话内允许这个网站 / 始终允许这个网站」（`webScopeButtons`），其他类别不变。
 - 输入框「联网」：工具栏「目标」之后的 `#web-mode-open`（`popovertarget="web-mode-picker"`），弹层复用 `write-mode-picker` 结构，三项 `[data-web-mode]`。按 `state().webSearch` 刷新：
-  - `native` 且 `native` 为假时按钮带 `data-unsupported` 警示点，`title` 写「当前模型不支持，不会联网搜索」；
+  - 当前方式搜不了时按钮带 `data-unsupported` 警示点：`native` 下 `native` 为假，或 `service` 下 `ready` 为假；`title` 与两项说明按 `nativeReason`（「当前服务商已在服务商设置中关闭联网搜索……」「当前服务商拒绝了搜索工具，本次运行不会搜索……」）与 `serviceReason`（未填 Key、代搜服务商已删除、已关闭联网搜索）写明原因，能用时分别为「对话时带上当前服务商的搜索工具，由服务商去搜」「模型需要时调用「<服务>」搜索」；
   - `off` 为虚线框；
   - 搜索服务 `ready` 为假时该项停用（已选中时保持可点）；
   - 底部「联网设置…」经 `flowerManagement.show("web", chip)` 打开设置页；选择失败时原因写在弹层内。
@@ -2832,7 +2833,7 @@ webSearchSettings() /* → view() */ / setWebMode(mode) /* → view() */ / saveW
 - 设置页「联网」：`data-setting="web"`，侧栏位于 MCP 之前（设置栏目共 12 个，见「记忆」）。
   - 页内先是「联网方式」分段选择（`input[name="web-mode"]`，即改即存，经 `setWebMode`，不计入离开前确认），再是「搜索服务」表单。
   - 搜索服务不再有「关闭」项；联网方式不是 `service` 时注明「当前联网方式不是「搜索服务」，这里的设置暂不生效。」。
-  - 「指定模型代搜」的服务商只列 `nativeSearch` 为真的服务商，以及已保存的代搜服务商（标「未开启自带搜索」）。MCP 页不再有搜索模板（`mcpPresets` / `add-mcp-preset` 已删除），早期由模板添加的服务仍显示来源「联网搜索预设」。
+  - 「指定模型代搜」的服务商列出没有关闭联网搜索的服务商（`nativeSearch` 为真），以及已保存的代搜服务商（已关闭时标「已关闭联网搜索」）。MCP 页不再有搜索模板（`mcpPresets` / `add-mcp-preset` 已删除），早期由模板添加的服务仍显示来源「联网搜索预设」。
 
 ### 4. Validation & Error Matrix
 
@@ -2872,7 +2873,8 @@ webSearchSettings() /* → view() */ / setWebMode(mode) /* → view() */ / saveW
 - Incorrect：指望网关的 Chat 搜索模拟（如 new-api 的 `IsPureChatWebSearchRequest`）或 new-api 社区插件「Web Search」（独立的 `POST /v1/search`）接住普通对话请求里的 `web_search_options`。前者只处理不带 `tools` 的纯搜索请求；后者 README 写明对话接口里的联网搜索不在范围内；new-api 对 DeepSeek 渠道的 Chat 请求原样转发 `web_search_options`，DeepSeek Chat 接口不认它。Correct：把 new-api 上 DeepSeek 服务的接口改为 Anthropic Messages（地址仍填 `…/v1`，Flower 去掉 `/v1` 后由 SDK 拼 `/v1/messages`），联网搜索设为「开启」并「检测」；或用「指定模型代搜」、内置搜索服务。
 - Incorrect：对话模型不支持自带搜索或被服务商拒绝时，悄悄改给 `web_search` 走 Tavily。用户以为在用模型搜索，实际走了额度很少的免 Key 服务，报错时还看不出原因。Correct：`native` 下不搜索、在输入框写明「当前模型不支持」，由用户切到「搜索服务」。
 - Incorrect：在 `webSearch.search()` 里再按联网方式拒绝。一轮已拿到 `web_search` 后中途切换，这一轮后面的搜索报错，而代搜照常，前后不一致。Correct：是否提供工具只在授权时决定，执行时不再判断。
-- Base：网关（如 new-api）缺省不开启；打开「开启」后 Chat 请求带 `web_search_options`，「检测」通常为 `unconfirmed`，因为转成 Chat 格式时引用被丢弃。
+- Base：网关（如 new-api）缺省就带搜索字段，Chat 请求带 `web_search_options`；「检测」通常为 `unconfirmed`，因为转成 Chat 格式时引用被丢弃。
+- Incorrect：按服务商地址判断是否支持自带搜索，只对官方地址带搜索字段。用户在网关上配好了搜索，Flower 却不带字段，又按「不自动切换」不给 `web_search`，模型回答「没有搜索工具」。Correct：模型自带搜索下总是带上搜索工具，由服务商决定搜不搜；不想带的服务商在服务商设置中关闭。
 - Incorrect：用 `net.fetch(url, { redirect: "follow" })` 读网页，再按 `response.url` 判断网站。Electron 45 中 `url` 为空，且跳转已经发出，已允许网站上的公开跳转能把数据带到没审批过的网站。Correct：`net.request` 手动跳转，每到新网站先审批再请求。
 - Incorrect：在 Main 中解析 HTML 或 PDF。几 MB 的页面会阻塞 Main 的事件循环，界面卡顿。Correct：Main 只下载，正文提取在 worker 中进行。
 - Incorrect：自行解析模型响应的 SSE 字节来找搜索块。Correct：用 pi 的 `onProviderStreamEvent` 读已解析事件，交给 pi 的数据不动。
@@ -2887,13 +2889,13 @@ webSearchSettings() /* → view() */ / setWebMode(mode) /* → view() */ / saveW
   - 设置缺省 `{ mode: "native", provider: "tavily", ready: true }`、`search()` 不看联网方式、加密保存、留空保留、`null` 清除后 `ready` 为假、加密不可用、损坏文件为缺省；`save` 的三种拒绝；
   - 联网方式迁移（旧服务、旧代搜、代搜缺选择、旧「关闭」、空文件、已有 `mode`）；没有文件时不写盘；只改方式时服务与已加密的 Key 不变；
   - `model` 的保存、没传时沿用、传了无效时拒绝且文件不变、`available`/`searchModel` 与缺少选择时服务按 Tavily。
-- `testing/native-search.test.mjs`：官方地址判断；各接口字段；四类事件的记录与上限；经 `openModelStream`：摘要请求不加字段且与关闭时逐字节相同、Chat 400 后去字段重试并只通知一次、`searchFallback: false` 时被拒只发 1 次请求并以失败结束、用量带 `search`；Claude 格式的服务端搜索块被跳过而搜索词、来源与次数被记下。
+- `testing/native-search.test.mjs`：不按地址判断，缺省、`auto`、`on` 为开启，`off` 为关闭；各接口字段；四类事件的记录与上限；经 `openModelStream`：摘要请求不加字段且与关闭时逐字节相同、Chat 400 后去字段重试并只通知一次、`searchFallback: false` 时被拒只发 1 次请求并以失败结束、用量带 `search`；Claude 格式的服务端搜索块被跳过而搜索词、来源与次数被记下。
 - `testing/permissions.test.mjs`、`testing/permission-rules.test.mjs`：`web` 的四档默认、按网站的会话允许与规则、拒绝规则在完全访问下生效；`webHost` 规范化；`browser` 的四档默认（`read`、`ask`、`allow`、`allow`）、与 `web` 规则互不通用、`{ host }` 规则可存。
 - `testing/usage.test.mjs`：`search` 并入本轮、去重、重读后仍在。
 - `testing/web-access-desktop.test.mjs`（真实 Main、Host、worker）：
   - 审批与记住、跨网站再审批、拒绝不请求、「始终」写规则；
-  - 缺省 `state().webSearch` 为 `{ mode: "native", service: "Tavily", ready: true, native: false }`，不支持时没有 `web_search`、请求不带字段、不请求 Tavily；`setWebMode("service")` 后 Tavily 免 Key 搜索不审批、侧边追问只有 `web_search`；`off` 后只剩读网页；`setWebMode("auto")`、`saveWebSearch({ provider: "off" })` 被拒；重启后联网方式保持；
-  - 服务商开启自带搜索后请求带字段、不提供 `web_search`、检测为 `unconfirmed`；关闭服务商自带搜索后不自动改给 `web_search`；支持自带搜索但联网方式为 `service` 时请求不带字段、改给 `web_search`；
+  - 缺省 `state().webSearch` 为 `{ mode: "native", service: "Tavily", ready: true, native: true }`，回环网关的对话请求带 `web_search_options`、没有 `web_search`、不请求 Tavily；`setWebMode("service")` 后 Tavily 免 Key 搜索不审批、侧边追问只有 `web_search`；`off` 后只剩读网页；`setWebMode("auto")`、`saveWebSearch({ provider: "off" })` 被拒；重启后联网方式保持；
+  - 服务商缺省（与旧值 `on`）带字段、不提供 `web_search`、检测为 `unconfirmed`；服务商设为 `off` 后不带字段、不自动改给 `web_search`、`nativeReason: "off"`；联网方式为 `service` 时请求不带字段、改给 `web_search`；被拒时 `nativeReason: "rejected"`；代搜服务商设为 `off` 后 `ready: false`、`serviceReason: "disabled"`、不提供 `web_search`；
   - 服务商以 400 拒绝搜索字段：第一次带字段、重试不带，本轮成功；`notice` 为新文案；`native` 变为假；之后不带字段也不提供 `web_search`；
   - 指定模型代搜（测试 1 条、对话拿到来源与摘要、`usage.search` 与模型记入当轮、代搜模型不搜索时报原因；服务商以 400 拒绝搜索字段时代搜报「所选模型的服务商不支持自带联网搜索。」、检测为 `rejected`，各只发 1 次请求）。
 - Windows `verify-web-access-windows.mjs`：见 windows-verification.md「联网」。`verify-markdown-windows.mjs` 的第三轮另核对窄窗下输入框工具栏左右不重叠。

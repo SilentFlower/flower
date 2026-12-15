@@ -1,6 +1,16 @@
 window.flowerWebMode = (() => {
 	const { feedback } = window.flowerUI;
 	const names = { native: "模型自带搜索", service: "搜索服务", off: "关闭" };
+	// 两种方式搜不了的原因，与 Main 的 state.webSearch.nativeReason、serviceReason 对应。
+	const nativeNotes = {
+		off: "当前服务商已在服务商设置中关闭联网搜索，这一轮不会搜索",
+		rejected: "当前服务商拒绝了搜索工具，本次运行不会搜索；可切到搜索服务",
+	};
+	const serviceNotes = {
+		unconfigured: (name) => `「${name}」还没填 Key，先在联网设置中填写`,
+		deleted: () => "代搜的服务商已删除，去联网设置重新选择",
+		disabled: (name) => `「${name}」的服务商已关闭联网搜索，搜不了`,
+	};
 	const errorMessage = (error) =>
 		String(error?.message ?? error).replace(/^Error invoking remote method '[^']+': (?:Error: )?/, "");
 
@@ -41,25 +51,19 @@ window.flowerWebMode = (() => {
 			const view = next.webSearch;
 			chip.disabled = !next.ready || !view;
 			if (!view) return;
-			// 选了模型自带而当前模型不支持时，这一轮不会联网搜索，也不会自动换用搜索服务：按钮带提示点并写明原因。
-			const unsupported = view.mode === "native" && !view.native;
+			// 当前方式搜不了时按钮带提示点并写明原因；不会自动换用其他方式。
+			const blocked = view.mode === "native" ? !view.native : view.mode === "service" && !view.ready;
 			chip.dataset.mode = view.mode;
-			chip.toggleAttribute("data-unsupported", unsupported);
-			const detail = unsupported
-				? "（当前模型不支持，不会联网搜索）"
-				: view.mode === "service"
-					? ` · ${view.service}`
-					: "";
-			chip.title = `联网：${names[view.mode]}${detail}`;
+			chip.toggleAttribute("data-unsupported", blocked);
+			const nativeNote = nativeNotes[view.nativeReason] ?? "对话时带上当前服务商的搜索工具，由服务商去搜";
+			const serviceNote = serviceNotes[view.serviceReason]?.(view.service) ?? `模型需要时调用「${view.service}」搜索`;
+			const detail = view.mode === "native" ? nativeNote : view.mode === "service" ? serviceNote : "";
+			chip.title = `联网：${names[view.mode]}${detail ? `（${detail}）` : ""}`;
 			chip.setAttribute("aria-label", chip.title);
-			by("web-mode-native-note").textContent = view.native
-				? "用当前模型的服务商自带的联网搜索"
-				: "当前模型不支持，不会联网搜索；可切到搜索服务";
-			by("web-mode-service-note").textContent = view.ready
-				? `由模型调用「${view.service}」搜索`
-				: `「${view.service}」未配置，先在联网设置中填写`;
+			by("web-mode-native-note").textContent = nativeNote;
+			by("web-mode-service-note").textContent = serviceNote;
 			for (const option of options) option.setAttribute("aria-pressed", String(option.dataset.webMode === view.mode));
-			// 未配置的搜索服务不能切换过去；已经选中时保持可点，便于看到原因。
+			// 搜不了的搜索服务不能切换过去；已经选中时保持可点，便于看到原因。
 			serviceOption.disabled = !view.ready && view.mode !== "service";
 		};
 	}

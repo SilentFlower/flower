@@ -25,7 +25,7 @@
 				id: "model",
 				label: "指定模型代搜（如 Claude 格式的 DeepSeek）",
 				note:
-					"由选定的模型用它的服务商自带的联网搜索代为搜索，对话模型不变。每次搜索多一次模型调用，产生 token 与搜索费用。只列出已开启自带联网搜索的服务商；网关接入的服务商先在服务商设置里「检测」并开启。Claude 格式接入的 DeepSeek（接口类型选 Anthropic Messages）可以。",
+					"由选定的模型用它的服务商自带的联网搜索代为搜索，对话模型不变。每次搜索多一次模型调用，产生 token 与搜索费用。列出没有关闭联网搜索的服务商；所选服务商要真的支持自带搜索才搜得到，可在服务商设置里「检测」。Claude 格式接入的 DeepSeek（接口类型选 Anthropic Messages）可以。",
 			},
 			{
 				id: "tavily",
@@ -38,8 +38,8 @@
 			{ id: "brave", label: "Brave", note: "海外服务，需要绑卡，每月有 5 美元额度。" },
 		];
 		const modeNotes = {
-			native: "对话模型的服务商自带联网搜索时直接在对话中搜索；不支持时不联网搜索，可切到搜索服务。",
-			service: "模型调用下面所选的搜索服务；对话请求不带服务商自带的搜索。",
+			native: "对话时带上服务商自带的搜索工具，由服务商去搜；服务商不支持时这一轮不搜，可切到搜索服务。",
+			service: "模型需要时调用下面所选的搜索服务；对话请求不带服务商自带的搜索工具。",
 			off: "不联网搜索；读取网页与右栏浏览器不受影响。",
 		};
 		const modeInputs = [...document.querySelectorAll('input[name="web-mode"]')];
@@ -85,7 +85,7 @@
 			const delegate = provider.id === "model";
 			const configured = Boolean(saved.configured?.[provider.id]);
 			by("web-search-note").textContent =
-				delegate && !services.length ? `${provider.note}现在没有已开启自带联网搜索的服务商。` : provider.note;
+				delegate && !services.length ? `${provider.note}现在所有服务商都关闭了联网搜索。` : provider.note;
 			by("web-search-key-line").hidden = delegate;
 			by("web-search-model-line").hidden = !delegate;
 			by("web-search-key-label").textContent = provider.key ?? "API Key";
@@ -100,12 +100,12 @@
 		async function render() {
 			try {
 				saved = await host.webSearchSettings();
-				// 代搜只列已开启自带联网搜索的服务商；已保存的代搜服务商即使未开启也保留，免得选择被悄悄换掉。
+				// 代搜只列没有关闭联网搜索的服务商；已保存的代搜服务商即使已关闭也保留，免得选择被悄悄换掉。
 				services = ((await host.state()).modelServices ?? []).filter(
 					({ id, nativeSearch }) => nativeSearch || id === saved.model?.serviceId,
 				);
 				serviceSelect.replaceChildren(
-					...services.map(({ id, name, nativeSearch }) => option(id, nativeSearch ? name : `${name}（未开启自带搜索）`)),
+					...services.map(({ id, name, nativeSearch }) => option(id, nativeSearch ? name : `${name}（已关闭联网搜索）`)),
 				);
 				serviceSelect.value = saved.model?.serviceId ?? services[0]?.id ?? "";
 				redrawService();

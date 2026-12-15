@@ -344,7 +344,7 @@ try {
 	await page.locator("#web-title").waitFor();
 	await until(async () => (await page.locator("#web-search-provider").inputValue()) === "tavily", "缺省 Tavily");
 	assert.equal(await page.locator('input[name="web-mode"]:checked').inputValue(), "native");
-	assert.match(await page.locator("#web-mode-note").innerText(), /不支持时不联网搜索/);
+	assert.match(await page.locator("#web-mode-note").innerText(), /由服务商去搜；服务商不支持时这一轮不搜/);
 	assert(await page.locator("#web-search-inactive").isVisible(), "非搜索服务时注明设置暂不生效");
 	assert.match(await page.locator("#web-search-note").innerText(), /免 Key 模式/);
 	const order = await page
@@ -369,27 +369,49 @@ try {
 	await page.locator("#management-page").waitFor({ state: "hidden" });
 	record("设置 › 联网：缺省模型自带搜索，服务顺序 Tavily 靠后；换百度千帆、测试与保存，Key 不落明文");
 
-	// 5b 输入框「联网」：回环模型不支持自带搜索，按钮带提示、不提供 web_search，也不自动改用搜索服务。
+	// 5b 输入框「联网」：缺省「模型自带搜索」不按地址判断，回环网关的对话请求也带上搜索字段，不提供 web_search。
+	//    服务商设置中把联网搜索关闭后，按钮带提示并写明原因，仍不自动改用搜索服务。
 	const chip = page.locator("#web-mode-open");
-	await until(async () => (await chip.getAttribute("data-unsupported")) !== null, "联网按钮提示不支持");
-	assert.match(await chip.getAttribute("title"), /当前模型不支持，不会联网搜索/);
-	const toolsBefore = fixture.observations.tools.length;
+	await until(async () => (await state()).webSearch?.native === true, "缺省带搜索字段");
+	assert.equal(await chip.getAttribute("data-unsupported"), null);
+	assert.deepEqual(
+		await page.locator("#service-web-search option").evaluateAll((options) => options.map((option) => option.value)),
+		["auto", "off"],
+	);
+	const fieldsBefore = fixture.observations.requestFields.length;
 	await send("这一轮不搜");
+	assert.ok(
+		fixture.observations.requestFields.slice(fieldsBefore).some(({ keys }) => keys.includes("web_search_options")),
+	);
+	const loopback = (await state()).modelSettings;
+	await page.evaluate(
+		([serviceId, revision, baseUrl, modelId]) =>
+			window.flower.saveModel({ serviceId, revision, baseUrl, modelId, apiKey: "", webSearch: "off" }),
+		[loopback.id, (await state()).modelRevision, fixture.baseUrl, fixture.modelId],
+	);
+	await until(async () => (await state()).webSearch.nativeReason === "off", "服务商关闭联网搜索");
+	await until(async () => (await chip.getAttribute("data-unsupported")) !== null, "联网按钮提示");
+	assert.match(await chip.getAttribute("title"), /已在服务商设置中关闭联网搜索/);
+	const toolsBefore = fixture.observations.tools.length;
+	await send("关闭后不搜");
 	assert.equal(fixture.observations.tools.slice(toolsBefore).flat().includes("web_search"), false);
+	assert.equal(fixture.observations.requestFields.at(-1).keys.includes("web_search_options"), false);
 	assert.equal(
 		(await app.evaluate(() => globalThis.flowerSearchCalls)).filter(({ url }) => url.includes("tavily")).length,
 		0,
 	);
 	await chip.click();
 	await page.locator("#web-mode-picker").waitFor();
-	assert.match(await page.locator("#web-mode-native-note").innerText(), /当前模型不支持/);
-	assert.match(await page.locator("#web-mode-service-note").innerText(), /由模型调用「Tavily」搜索/);
+	assert.match(await page.locator("#web-mode-native-note").innerText(), /已在服务商设置中关闭联网搜索/);
+	assert.match(await page.locator("#web-mode-service-note").innerText(), /模型需要时调用「Tavily」搜索/);
 	await page.screenshot({ scale: "css", path: join(evidence, "联网切换.png") });
 	await page.locator('#web-mode-picker [data-web-mode="service"]').click();
 	await page.locator("#web-mode-picker").waitFor({ state: "hidden" });
 	await until(async () => (await state()).webSearch.mode === "service", "切到搜索服务");
 	assert.equal(await chip.getAttribute("data-unsupported"), null);
-	record("输入框「联网」：缺省模型自带、当前模型不支持时提示且不搜索，切到搜索服务即时保存");
+	record(
+		"输入框「联网」：缺省模型自带、网关请求也带搜索字段；服务商关闭后提示原因且不搜，切到搜索服务即时保存；服务商联网搜索只有开启与关闭",
+	);
 
 	// 6 联网搜索：切到搜索服务后经 Tavily 免 Key、不审批。
 	const searched = await send("搜 Flower 最新版本");
@@ -428,7 +450,7 @@ try {
 	// 切回模型自带搜索：Claude 格式服务支持，按钮不再提示。
 	await page.locator("#web-mode-open").click();
 	await page.locator("#web-mode-picker").waitFor();
-	assert.match(await page.locator("#web-mode-native-note").innerText(), /服务商自带的联网搜索/);
+	assert.match(await page.locator("#web-mode-native-note").innerText(), /由服务商去搜/);
 	await page.locator('#web-mode-picker [data-web-mode="native"]').click();
 	await until(async () => (await state()).webSearch.mode === "native", "切回模型自带搜索");
 	assert.equal(await page.locator("#web-mode-open").getAttribute("data-unsupported"), null);
@@ -471,7 +493,7 @@ try {
 	await chooseProvider("指定模型代搜（如 Claude 格式的 DeepSeek）");
 	await page.locator("#web-search-model-line").waitFor();
 	assert(await page.locator("#web-search-key-line").isHidden());
-	// 只列出已开启自带联网搜索的服务商：回环模型不在其中。
+	// 列出没有关闭联网搜索的服务商：回环模型在第 5b 步已关闭，不在其中。
 	assert.deepEqual(
 		await page
 			.locator("#web-search-service option")
@@ -505,7 +527,7 @@ try {
 	);
 	await page.screenshot({ scale: "css", path: join(evidence, "代搜回复.png") });
 	record(
-		"指定模型代搜：只列出已开启自带搜索的服务商；Chat 格式对话的 web_search 由 Claude 格式模型代搜，回复带来源与摘要",
+		"指定模型代搜：只列出没有关闭联网搜索的服务商；Chat 格式对话的 web_search 由 Claude 格式模型代搜，回复带来源与摘要",
 	);
 
 	await writeFile(join(evidence, "result.json"), JSON.stringify({ results, port }, null, 2));
