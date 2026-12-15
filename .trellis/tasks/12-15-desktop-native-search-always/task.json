@@ -1,0 +1,193 @@
+{
+  "id": "desktop-native-search-always",
+  "name": "desktop-native-search-always",
+  "title": "Desktop：模型自带搜索总是带上搜索工具",
+  "description": "",
+  "status": "completed",
+  "dev_type": null,
+  "scope": null,
+  "package": "flower-desktop",
+  "priority": "P2",
+  "creator": "silentflower",
+  "assignee": "silentflower",
+  "createdAt": "2026-12-15",
+  "completedAt": "2026-12-15",
+  "closeout": {
+    "status": "closed",
+    "closedAt": "2026-12-15T05:54:53Z",
+    "blockers": []
+  },
+  "branch": null,
+  "base_branch": "main",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [],
+  "parent": null,
+  "relatedFiles": [],
+  "notes": "",
+  "meta": {
+    "intentRouting": {
+      "autoCreated": true,
+      "createdAt": "2026-12-15T05:23:27Z",
+      "contextKey": "claude_0961763c-a631-4e65-871c-8141347a873f",
+      "implementationStarted": false,
+      "baseline": {
+        "head": "8a26bdfbb6841bd3ec2774157ee8ddae64a7cdca",
+        "status": [
+          {
+            "status": "??",
+            "path": ".trellis/tasks/12-15-desktop-goal-budget/check.jsonl"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/12-15-desktop-goal-budget/implement.jsonl"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/12-15-desktop-goal-budget/prd.md"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/12-15-desktop-goal-budget/research/goal-limits.md"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/12-15-desktop-goal-budget/task.json"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/12-15-desktop-partner-group-chat/check.jsonl"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/12-15-desktop-partner-group-chat/implement.jsonl"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/12-15-desktop-partner-group-chat/prd.md"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/12-15-desktop-partner-group-chat/research/cindy-qone-multi-agent.md"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/12-15-desktop-partner-group-chat/task.json"
+          }
+        ],
+        "repositories": [
+          {
+            "root": ".",
+            "head": "8a26bdfbb6841bd3ec2774157ee8ddae64a7cdca",
+            "status": [
+              {
+                "status": "??",
+                "path": ".trellis/tasks/12-15-desktop-goal-budget/check.jsonl"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/12-15-desktop-goal-budget/implement.jsonl"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/12-15-desktop-goal-budget/prd.md"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/12-15-desktop-goal-budget/research/goal-limits.md"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/12-15-desktop-goal-budget/task.json"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/12-15-desktop-partner-group-chat/check.jsonl"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/12-15-desktop-partner-group-chat/implement.jsonl"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/12-15-desktop-partner-group-chat/prd.md"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/12-15-desktop-partner-group-chat/research/cindy-qone-multi-agent.md"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/12-15-desktop-partner-group-chat/task.json"
+              }
+            ],
+            "worktreeDiffSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "indexDiffSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "untracked": [
+              {
+                "path": ".trellis/tasks/12-15-desktop-goal-budget/check.jsonl",
+                "sha256": "40dabff4b3e0949c79f6dbbbec55ba4d8eb31ab989ba5c77786bf2c951c88b92"
+              },
+              {
+                "path": ".trellis/tasks/12-15-desktop-goal-budget/implement.jsonl",
+                "sha256": "40dabff4b3e0949c79f6dbbbec55ba4d8eb31ab989ba5c77786bf2c951c88b92"
+              },
+              {
+                "path": ".trellis/tasks/12-15-desktop-goal-budget/prd.md",
+                "sha256": "74307ac0fa5bb21065128edbdb64fd0bb489c5cae9f4eac88fa7b4778e80182b"
+              },
+              {
+                "path": ".trellis/tasks/12-15-desktop-goal-budget/research/goal-limits.md",
+                "sha256": "ba0beee490f539ed71b89a574ca8dfb224e4b8bb84f381a491dd3a1ed4e92c75"
+              },
+              {
+                "path": ".trellis/tasks/12-15-desktop-goal-budget/task.json",
+                "sha256": "060dc753bdb2f0a928d262bb6e2219949663708def8e520caa75acc87ab92a97"
+              },
+              {
+                "path": ".trellis/tasks/12-15-desktop-partner-group-chat/check.jsonl",
+                "sha256": "40dabff4b3e0949c79f6dbbbec55ba4d8eb31ab989ba5c77786bf2c951c88b92"
+              },
+              {
+                "path": ".trellis/tasks/12-15-desktop-partner-group-chat/implement.jsonl",
+                "sha256": "40dabff4b3e0949c79f6dbbbec55ba4d8eb31ab989ba5c77786bf2c951c88b92"
+              },
+              {
+                "path": ".trellis/tasks/12-15-desktop-partner-group-chat/prd.md",
+                "sha256": "e0a3994adb014b118a8986771f5d3798794b623495065a70e92dd97bc86cf5a4"
+              },
+              {
+                "path": ".trellis/tasks/12-15-desktop-partner-group-chat/research/cindy-qone-multi-agent.md",
+                "sha256": "9a903c9fcdaeb78999b69feab50632dd7818885846c524bdcead03ea5278f8db"
+              },
+              {
+                "path": ".trellis/tasks/12-15-desktop-partner-group-chat/task.json",
+                "sha256": "93d9bd2fd9b381761e270ca5ab08a4c77940cfe10db43c449f4287102177f3a8"
+              }
+            ],
+            "conflicts": [],
+            "integration": [],
+            "fingerprint": "ed30213dd456c5c182358d35aeac578f275a6e911ed0717f01f2ef0197f44375"
+          }
+        ],
+        "fingerprint": "9395afc5bf3b810802b624f2d40581f7c446386068a08f8f3f9ce8280723b756"
+      }
+    }
+  },
+  "progress": {
+    "completedSteps": [
+      "模型自带搜索不按地址判断",
+      "搜索服务可用性与原因",
+      "服务商设置与说明文案",
+      "测试与 Windows 验收（search-candidate-4）",
+      "Check-All",
+      "规范更新"
+    ],
+    "partialStep": null,
+    "nextStep": "随 0.1.14 发版前回归",
+    "notes": "只对 400 去字段重试，以其他状态码拒绝的服务商需在服务商设置关闭联网搜索",
+    "updatedAt": "2026-12-15T05:54:53Z"
+  }
+}
