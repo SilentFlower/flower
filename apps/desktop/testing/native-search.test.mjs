@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import test from "node:test";
+import { normalizeContext } from "@earendil-works/pi-ai";
 import { openModelStream } from "../workbench/gateway.mjs";
 import { describeModel } from "../workbench/model-settings.mjs";
 import { createSearchRecorder, nativeSearch, withSearch } from "../workbench/native-search.mjs";
@@ -43,6 +44,109 @@ test("各接口的搜索字段：追加在原有工具之后，不改动其他�
 	assert.deepEqual(withSearch("openai-completions", "https://ai.flower-cli.com/v1", { tools }), {
 		tools,
 		web_search_options: {},
+	});
+});
+
+test("DeepSeek：按模型名追加它自己的搜索工具并写明已开启，不带 web_search_options，不改原请求体", () => {
+	const hint = "本轮已开启服务商自带的联网搜索：需要最新信息时直接用它搜索，不要说没有搜索工具。";
+	const tools = [{ type: "function", function: { name: "read_text_file" } }];
+	const messages = [
+		{ role: "system", content: "基础提示" },
+		{ role: "user", content: "杭州天气" },
+	];
+	const payload = { model: "deepseek-flash", messages, tools };
+	const viaGateway = withSearch("openai-completions", "https://ai.flower-cli.com/v1", payload);
+	assert.deepEqual(viaGateway, {
+		model: "deepseek-flash",
+		messages: [{ role: "system", content: `基础提示\n\n${hint}` }, messages[1]],
+		tools: [...tools, { type: "deepseek_web_search" }],
+	});
+	assert.equal("web_search_options" in viaGateway, false);
+	assert.deepEqual(payload, { model: "deepseek-flash", messages, tools });
+	assert.equal(messages[0].content, "基础提示");
+	// 不分大小写、不看地址；没有工具时只带搜索工具。
+	assert.deepEqual(
+		withSearch("openai-completions", "https://api.deepseek.com/v1", {
+			model: "DeepSeek-V4-Flash",
+			messages: [{ role: "developer", content: "开发者提示" }],
+		}),
+		{
+			model: "DeepSeek-V4-Flash",
+			messages: [{ role: "developer", content: `开发者提示\n\n${hint}` }],
+			tools: [{ type: "deepseek_web_search" }],
+		},
+	);
+	// 没有系统消息时在最前面插入一条。
+	assert.deepEqual(
+		withSearch("openai-completions", "https://ai.flower-cli.com/v1", { model: "deepseek-flash", messages: [messages[1]] })
+			.messages,
+		[{ role: "system", content: hint }, messages[1]],
+	);
+	// 智谱地址优先；其他接口与非 DeepSeek 模型不变。
+	assert.equal(
+		withSearch("openai-completions", "https://open.bigmodel.cn/api/paas/v4", { model: "deepseek-x", messages }).tools[0]
+			.type,
+		"web_search",
+	);
+	assert.deepEqual(
+		withSearch("anthropic-messages", "https://api.deepseek.com/anthropic", { model: "deepseek-flash", messages }),
+		{ model: "deepseek-flash", messages, tools: [{ type: "web_search_20250305", name: "web_search", max_uses: 5 }] },
+	);
+	assert.deepEqual(withSearch("openai-completions", "https://ai.flower-cli.com/v1", { model: "glm-5", messages }), {
+		model: "glm-5",
+		messages,
+		web_search_options: {},
+	});
+});
+
+test("DeepSeek：从 server_tool_calls 与 usage.server_tool_use 记下搜索，读网页不计", () => {
+	const recorder = createSearchRecorder();
+	recorder.event({ choices: [{ index: 0, delta: { content: "杭州" }, server_tool_event: { type: "call_started" } }] });
+	recorder.event({
+		choices: [
+			{
+				index: 0,
+				delta: {
+					server_tool_calls: [
+						{
+							index: 0,
+							calls: [
+								{
+									type: "deepseek_web_search",
+									kind: "deep_search",
+									action: { type: "search", queries: ["杭州 天气", "杭州 今日 天气"] },
+									status: "completed",
+									sources: [{ type: "url", url: "https://w.example/hz", title: "杭州天气" }],
+								},
+							],
+						},
+						{
+							index: 1,
+							calls: [
+								{
+									type: "deepseek_web_search",
+									kind: "deep_search",
+									action: { type: "open_page", url: "https://p.example/" },
+									status: "completed",
+									page: {},
+								},
+							],
+						},
+					],
+					annotations: [{ type: "url_citation", url_citation: { url: "https://p.example/", title: "预报" } }],
+				},
+				finish_reason: "stop",
+			},
+		],
+	});
+	recorder.event({ choices: [], usage: { server_tool_use: { tool_search: 2, tool_fetch: 1, tool_image_search: 0 } } });
+	assert.deepEqual(recorder.result(), {
+		count: 2,
+		queries: ["杭州 天气", "杭州 今日 天气"],
+		sources: [
+			{ url: "https://p.example/", title: "预报" },
+			{ url: "https://w.example/hz", title: "杭州天气" },
+		],
 	});
 });
 
@@ -227,6 +331,100 @@ test("网关：只在对话请求加字段，关闭时请求体不变；网关�
 	assert.equal(failed.at(-1).type, "error");
 	assert.equal(rejected, 2);
 	assert.equal(bodies.length, strict + 1);
+});
+
+test("网关：DeepSeek 模型带上搜索工具与提示，正文不受影响并记下搜索；被拒时工具与提示一起去掉", async (t) => {
+	const { bodies, baseUrl } = await server(t, (input, res) => {
+		const searching = input.tools?.some((tool) => tool.type === "deepseek_web_search");
+		if (searching && input.messages.at(-1).content.includes("拒绝")) {
+			res.writeHead(400, { "content-type": "application/json" });
+			res.end(JSON.stringify({ error: { message: "unknown tool type deepseek_web_search" } }));
+			return;
+		}
+		res.writeHead(200, { "content-type": "text/event-stream" });
+		const send = (data) =>
+			res.write(
+				`data: ${JSON.stringify({ id: "d", object: "chat.completion.chunk", created: 1, model: input.model, ...data })}\n\n`,
+			);
+		send({ choices: [{ index: 0, delta: { role: "assistant", content: "杭州今天小雨。" }, finish_reason: null }] });
+		send({
+			choices: [
+				{
+					index: 0,
+					delta: searching
+						? {
+								server_tool_calls: [
+									{
+										index: 0,
+										calls: [
+											{
+												type: "deepseek_web_search",
+												action: { type: "search", queries: ["杭州 天气"] },
+												status: "completed",
+												sources: [{ type: "url", url: "https://w.example/hz", title: "杭州天气" }],
+											},
+										],
+									},
+								],
+							}
+						: {},
+					finish_reason: "stop",
+				},
+			],
+		});
+		send({
+			choices: [],
+			usage: {
+				prompt_tokens: 10,
+				completion_tokens: 5,
+				total_tokens: 15,
+				...(searching && { server_tool_use: { tool_search: 1, tool_fetch: 0, tool_image_search: 0 } }),
+			},
+		});
+		res.end("data: [DONE]\n\n");
+	});
+	const settings = { baseUrl, modelId: "deepseek-flash" };
+	const model = describeModel(settings);
+	const usages = [];
+	const context = (content) =>
+		normalizeContext({ systemPrompt: "基础提示", messages: [{ role: "user", content, timestamp: Date.now() }] });
+	const events = await drain({
+		settings,
+		model,
+		search: true,
+		context: context("杭州天气"),
+		onUsage: (info) => usages.push(info),
+	});
+	const done = events.at(-1);
+	assert.equal(done.type, "done");
+	assert.deepEqual(
+		done.message.content.filter((part) => part.type === "text").map((part) => part.text),
+		["杭州今天小雨。"],
+	);
+	const sent = JSON.parse(bodies[0]);
+	assert.deepEqual(sent.tools, [{ type: "deepseek_web_search" }]);
+	assert.equal("web_search_options" in sent, false);
+	assert.match(sent.messages[0].content, /^基础提示\n\n本轮已开启服务商自带的联网搜索/);
+	assert.deepEqual(usages[0].search, {
+		count: 1,
+		queries: ["杭州 天气"],
+		sources: [{ url: "https://w.example/hz", title: "杭州天气" }],
+	});
+	let rejected = 0;
+	const before = bodies.length;
+	const retried = await drain({
+		settings,
+		model,
+		search: true,
+		context: context("拒绝搜索工具"),
+		onSearchRejected: () => rejected++,
+	});
+	assert.equal(retried.at(-1).type, "done");
+	assert.equal(rejected, 1);
+	const [first, second] = bodies.slice(before).map((body) => JSON.parse(body));
+	assert.deepEqual(first.tools, [{ type: "deepseek_web_search" }]);
+	assert.equal(second.tools, undefined);
+	assert.equal(second.messages[0].content, "基础提示");
 });
 
 test("网关：Claude 格式带上服务端搜索工具，搜索块被跳过但记下搜索词、来源与次数", async (t) => {

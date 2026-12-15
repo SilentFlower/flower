@@ -8,6 +8,20 @@
 export const webSearchModes = Object.freeze(["auto", "on", "off"]);
 const queryLimit = 10;
 const sourceLimit = 20;
+// DeepSeek 的搜索工具与函数工具并存时，模型常以为自己只有函数工具；实测写明已开启后才稳定去搜。
+const searchHint = "本轮已开启服务商自带的联网搜索：需要最新信息时直接用它搜索，不要说没有搜索工具。";
+
+/**
+ * 在首条系统消息末尾接上已开启搜索的提示；没有系统消息时在最前面插入一条。
+ * @param {object[]} [messages] pi 组好的 Chat Completions 消息
+ * @returns {object[]} 新的消息数组
+ */
+function withSearchHint(messages = []) {
+	const [first, ...rest] = messages;
+	if ((first?.role === "system" || first?.role === "developer") && typeof first.content === "string")
+		return [{ ...first, content: `${first.content}\n\n${searchHint}` }, ...rest];
+	return [{ role: "system", content: searchHint }, ...messages];
+}
 
 /**
  * 服务是否开启自带联网搜索：没有在服务商设置中关闭就算开启。
@@ -20,6 +34,7 @@ export function nativeSearch(service) {
 
 /**
  * 按接口往请求体加入搜索字段，返回新的请求体。
+ * Chat Completions 下智谱按地址识别；DeepSeek 按模型名识别，经网关接入的也算，追加它自己的搜索工具并在系统提示里写明已开启。
  * @param {string} api 接口
  * @param {string} baseUrl 服务地址
  * @param {object} payload pi 组好的请求体
@@ -39,6 +54,13 @@ export function withSearch(api, baseUrl, payload) {
 		return {
 			...payload,
 			tools: [...(payload.tools ?? []), { type: "web_search", web_search: { enable: true, search_engine: "search_std" } }],
+		};
+	// DeepSeek Chat 忽略 web_search_options，与搜索工具同时出现还会 400；new-api 原样转发这个工具。
+	if (/deepseek/i.test(payload.model ?? ""))
+		return {
+			...payload,
+			messages: withSearchHint(payload.messages),
+			tools: [...(payload.tools ?? []), { type: "deepseek_web_search" }],
 		};
 	// 其他 Chat Completions 服务用 OpenAI 的标准字段；new-api 等网关据此转成各家的搜索。
 	return { ...payload, web_search_options: {} };
@@ -116,9 +138,20 @@ export function createSearchRecorder() {
 				for (const chunk of grounding.groundingChunks ?? []) addSource(chunk.web?.uri, chunk.web?.title);
 			}
 			// Chat Completions：OpenAI 的 url_citation 注解；智谱在 web_search 字段给出搜索结果。
-			for (const note of data.choices?.[0]?.delta?.annotations ?? [])
+			const delta = data.choices?.[0]?.delta;
+			for (const note of delta?.annotations ?? [])
 				if (note?.type === "url_citation") addSource(note.url_citation?.url, note.url_citation?.title);
 			for (const item of Array.isArray(data.web_search) ? data.web_search : []) addSource(item?.link, item?.title);
+			// DeepSeek 在最后一块给出全部步骤；读网页（open_page）不算搜索，引用会出现在 annotations 里。
+			for (const step of Array.isArray(delta?.server_tool_calls) ? delta.server_tool_calls : [])
+				for (const call of Array.isArray(step?.calls) ? step.calls : []) {
+					if (call?.action?.type !== "search") continue;
+					calls++;
+					for (const query of Array.isArray(call.action.queries) ? call.action.queries : []) addQuery(query);
+					for (const item of Array.isArray(call.sources) ? call.sources : []) addSource(item?.url, item?.title);
+				}
+			const used = data.usage?.server_tool_use?.tool_search;
+			if (Number.isSafeInteger(used)) count = Math.max(count, used);
 		},
 		result() {
 			// 服务商报告的次数优先；没报告时按看到的搜索调用或搜索词计，只看到来源时至少一次。

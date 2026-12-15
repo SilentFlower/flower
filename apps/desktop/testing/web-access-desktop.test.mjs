@@ -328,6 +328,126 @@ test("服务商拒绝自带搜索字段：本轮去掉字段照常回答并提�
 	assert.equal(fixture.observations.tools.at(-1).includes("web_search"), false);
 });
 
+test("模型自带搜索：DeepSeek 模型带上它自己的搜索工具与提示，回复下方记下搜索，检测为已确认；被拒后不再带", async (t) => {
+	const root = await mkdtemp(join(tmpdir(), "flower-web-deepseek-"));
+	const workspace = join(root, "工作区");
+	await mkdir(workspace);
+	const hint = "本轮已开启服务商自带的联网搜索：需要最新信息时直接用它搜索，不要说没有搜索工具。";
+	// 经网关接入的 DeepSeek：带 deepseek_web_search 时在最后一块给出搜索步骤，与实测的返回形状一致。
+	const bodies = [];
+	let rejecting = false;
+	const gateway = createServer(async (request, response) => {
+		let raw = "";
+		for await (const part of request) raw += part;
+		if (request.method !== "POST") {
+			response.writeHead(404).end();
+			return;
+		}
+		const input = JSON.parse(raw);
+		bodies.push(input);
+		const tool = (input.tools ?? []).some((item) => item.type === "deepseek_web_search");
+		if (rejecting && tool) {
+			response.writeHead(400, { "content-type": "application/json" });
+			response.end(JSON.stringify({ error: { message: "unknown tool type: deepseek_web_search" } }));
+			return;
+		}
+		response.writeHead(200, { "content-type": "text/event-stream" });
+		const send = (delta, finish = null) =>
+			response.write(
+				`data: ${JSON.stringify({ id: "d", object: "chat.completion.chunk", created: 1, model: input.model, choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`,
+			);
+		send({ role: "assistant", content: "杭州今天小雨。" });
+		send(
+			tool
+				? {
+						server_tool_calls: [
+							{
+								index: 0,
+								calls: [
+									{
+										type: "deepseek_web_search",
+										kind: "search",
+										action: { type: "search", queries: ["杭州 天气"] },
+										status: "completed",
+										sources: [{ type: "url", url: "https://w.example/hz", title: "杭州天气" }],
+									},
+								],
+							},
+						],
+					}
+				: {},
+			"stop",
+		);
+		response.end("data: [DONE]\n\n");
+	});
+	await new Promise((resolve) => gateway.listen(0, "127.0.0.1", resolve));
+	const desktop = await launchDesktop(root);
+	t.after(async () => {
+		await desktop.close();
+		gateway.close();
+		await rm(root, { recursive: true, force: true });
+	});
+	const { api } = desktop;
+	await desktop.state((state) => state.ready);
+	await api.saveModel({
+		serviceId: "",
+		name: "公司网关",
+		baseUrl: `http://127.0.0.1:${gateway.address().port}/v1`,
+		modelId: "deepseek-flash",
+		apiKey: "",
+	});
+	const service = (await api.state()).modelSettings.id;
+	assert.equal((await api.state()).webSearch.native, true);
+	desktop.choose(workspace);
+	const session = await api.chooseWorkspace();
+	const ask = async (text) => {
+		const sent = bodies.length;
+		const { requestId } = await api.submit(session, text);
+		const terminal = await desktop.event((event) => event.requestId === requestId && event.type === "terminal", 30000);
+		assert.equal(terminal.status, "succeeded");
+		// 对话请求带 Flower 的函数工具；标题请求不带工具。
+		const chats = bodies.slice(sent).filter((body) => body.tools?.some((item) => item.type === "function"));
+		return { row: (await api.history(session)).find((row) => row.requestId === requestId), chats };
+	};
+	const { row, chats } = await ask("杭州天气");
+	assert.equal(chats.length, 1);
+	assert.deepEqual(chats[0].tools.at(-1), { type: "deepseek_web_search" });
+	assert.equal("web_search_options" in chats[0], false);
+	assert.ok(chats[0].messages[0].content.startsWith("你是 Flower 桌面 Agent"));
+	assert.ok(chats[0].messages[0].content.endsWith(`\n\n${hint}`));
+	// 自带搜索下不提供 Flower 的 web_search；标题等非对话请求不带工具也不带提示。
+	assert.equal(
+		chats[0].tools.some((item) => item.function?.name === "web_search"),
+		false,
+	);
+	for (const body of bodies.filter((item) => !item.tools)) assert.equal(JSON.stringify(body).includes(hint), false);
+	assert.match(row.text, /杭州今天小雨。/);
+	assert.deepEqual(row.usage.search, {
+		count: 1,
+		queries: ["杭州 天气"],
+		sources: [{ url: "https://w.example/hz", title: "杭州天气" }],
+	});
+	assert.equal((await api.testNativeSearch(service)).result, "confirmed");
+	// 服务商拒绝这个工具：去掉工具与提示重发一次，本轮照常回答；之后不再带。
+	rejecting = true;
+	const { chats: attempts } = await ask("再问一次");
+	assert.equal(attempts.length, 2);
+	const [rejected, retried] = attempts;
+	assert.deepEqual(rejected.tools.at(-1), { type: "deepseek_web_search" });
+	assert.equal(
+		retried.tools.some((item) => item.type === "deepseek_web_search"),
+		false,
+	);
+	assert.equal(retried.messages[0].content.includes(hint), false);
+	assert.equal((await api.state()).webSearch.nativeReason, "rejected");
+	const { chats: later } = await ask("第三次");
+	assert.equal(later.length, 1);
+	assert.equal(
+		later[0].tools.some((item) => item.type === "deepseek_web_search"),
+		false,
+	);
+});
+
 test("指定模型代搜：对话模型调用 web_search 时由 Claude 格式的模型代搜，来源与摘要回到对话并记入当轮；没搜索时报原因", async (t) => {
 	const root = await mkdtemp(join(tmpdir(), "flower-web-delegate-"));
 	const workspace = join(root, "工作区");
