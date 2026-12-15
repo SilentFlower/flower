@@ -2745,6 +2745,8 @@ describe("编排", () => {
 			await openAndAnalyze(orch);
 			await tickAs(orch, 1, APPROVER, "approve", true);
 			expect(prompts.get("analyze")).toMatch(/\n3\. .*普通人工验收.*\n4\. /);
+			expect(prompts.get("analyze")).toContain("summary 30~70 字一句话写清改动与放行结论");
+			expect(toolSchemas.get("release_report_analysis")?.summary?.description).toContain("结论前置");
 			for (const stage of ["pre-merge", "pre-deploy"]) {
 				expect(prompts.get(stage)).toContain(
 					"reason 只写一句话核心卡点（结论前置、20~60 字），具体待办或放行条件填在可选 recovery",
@@ -3471,28 +3473,52 @@ describe("滚动发布卡 Pending 判定", () => {
 });
 
 describe("卡片说明", () => {
-	it("一句摘要加最多 4 条要点,每条压成一行;多出的只写条数;待确认卡片不列风险", () => {
+	it("剥离 Markdown 标记、摘要与要点空行分层、按 ⛔→⚠️→💡 排序且最多 3 条,不腰斩英文标识,待确认不列风险", () => {
 		const state = sampleState({
 			analysis: {
-				summary: "只改了 chat 与 web",
+				summary: "仅在 `chat.deployment.yaml` 补齐 **ASR 三项限值**，详见 [工单 624](https://example.com/624)",
 				reasons: {},
 				checks: [
 					{ level: "ok", text: "可以合并" },
-					{ level: "warn", text: `先执行 70 号 SQL\n${"很长的说明".repeat(30)}` },
-					{ level: "block", text: "合入过 test" },
-					{ level: "warn", text: "第三条" },
-					{ level: "warn", text: "第四条" },
+					{
+						level: "warn",
+						text: "点 job 前核对最新流水线清单已包含三项生产配置环境变量 SPRITE_CHAT_ASR_TIMEOUT_AND_LIMITS_CHECK_EXTRA",
+					},
+					{ level: "block", text: "合入过 `test` 分支" },
+					{ level: "warn", text: `先执行 70 号 SQL\n${"很长的说明".repeat(20)}` },
 				],
 				risks: ["开关打开后才会触发", "需要补回归"],
 				postActions: [],
 			},
 		});
-		const approval = cardReason(state, "approval").split("\n");
-		expect(approval[0]).toBe("只改了 chat 与 web");
-		expect(approval[1]).toMatch(/^⚠️ 先执行 70 号 SQL 很长的说明.*…$/);
-		expect(approval[2]).toBe("⛔ 合入过 test");
-		expect(approval).toHaveLength(6);
-		expect(approval[5]).toBe("…另有 2 条,点卡片在 MR 面板查看");
-		expect(cardReason(state, "confirm")).not.toContain("💡");
+		const approvalText = cardReason(state, "approval");
+		expect(approvalText).not.toContain("`");
+		expect(approvalText).not.toContain("**");
+		expect(approvalText).not.toContain("https://");
+		const [summary, body] = approvalText.split("\n\n");
+		expect(summary).toBe("仅在 chat.deployment.yaml 补齐 ASR 三项限值，详见 工单 624");
+		const lines = (body ?? "").split("\n");
+		// ⛔ 排在最前,其次 ⚠️,最多 3 条要点 + 1 行省略提示
+		expect(lines).toHaveLength(4);
+		expect(lines[0]).toBe("⛔ 合入过 test 分支");
+		// 截断时不能把末尾英文变量名腰斩成 SPRITE…
+		expect(lines[1]).toMatch(/^⚠️ 点 job 前核对最新流水线清单已包含三项生产配置环境变量…$/);
+		expect(lines[2]).toMatch(/^⚠️ 先执行 70 号 SQL 很长的说明.*…$/);
+		expect(lines[3]).toBe("…另有 2 条，点卡片看详情");
+
+		const confirmText = cardReason(state, "confirm");
+		expect(confirmText).not.toContain("💡");
+		expect(confirmText).not.toContain("…另有");
+
+		const cleanOnly = sampleState({
+			analysis: {
+				summary: "纯文案修改，无前置依赖",
+				reasons: {},
+				checks: [{ level: "ok", text: "ok" }],
+				risks: [],
+				postActions: [],
+			},
+		});
+		expect(cardReason(cleanOnly, "confirm")).toBe("纯文案修改，无前置依赖");
 	});
 });

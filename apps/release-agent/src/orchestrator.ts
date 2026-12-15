@@ -3789,7 +3789,11 @@ function cardOutcome(kind: "confirm" | "approval", status: PanelState["status"])
 }
 
 /** 卡片说明里最多列几条要点 */
-const CARD_NOTES = 4;
+const CARD_NOTES = 3;
+/** 卡片摘要上限(约 3 行,避免长段文字墙) */
+const CARD_SUMMARY_CHARS = 100;
+/** 卡片单条要点上限(约 2 行) */
+const CARD_NOTE_CHARS = 60;
 
 /**
  * 网页上的下一步说明:由谁、在哪里、做什么
@@ -3879,30 +3883,81 @@ function isTransientStageError(error: unknown): boolean {
 }
 
 /**
- * 卡片说明:一句摘要 + 最多 4 条要点(需注意的检查项,审批卡片再加风险)
+ * 清理钉钉纯文本卡片里的 Markdown 标记与多余空白
  *
- * 卡片只做提醒,完整分析在 MR 面板:每条截断到一行左右,多出的只写条数,点卡片去 MR 看。
+ * 钉钉确认/审批卡片的 reason 是纯文本控件,反引号、加粗与链接标记会原样露出造成杂乱。
  *
- * @returns 说明正文,每条一行
+ * @param text 原始说明文本
+ * @returns 适合卡片单行阅读的纯文本
+ */
+function cleanCardText(text: string): string {
+	return text
+		.replace(/\[([^\]\n]+)\]\([^)\n]+\)/g, "$1")
+		.replace(/`([^`\n]+)`/g, "$1")
+		.replace(/\*\*([^*\n]+)\*\*/g, "$1")
+		.replace(/__([^_\n]+)__/g, "$1")
+		.replace(/\s*\n\s*/g, " ")
+		.replace(/\s{2,}/g, " ")
+		.trim();
+}
+
+/**
+ * 按上限裁剪卡片文本,优先在句末标点或词边界收口,避免把英文标识从中间截断
+ *
+ * @param text 原始说明文本
+ * @param limit 字符上限
+ * @returns 裁剪后的单行文本
+ */
+function clipCardText(text: string, limit: number): string {
+	const line = cleanCardText(text);
+	if (line.length <= limit) return line;
+	const slice = line.slice(0, limit);
+	const minBreak = Math.floor(limit * 0.6);
+	const punct = Math.max(
+		slice.lastIndexOf("。"),
+		slice.lastIndexOf("；"),
+		slice.lastIndexOf("，"),
+		slice.lastIndexOf(";"),
+		slice.lastIndexOf(","),
+	);
+	if (punct >= minBreak) {
+		const head = slice.slice(0, punct).trim();
+		if (head) return `${head}…`;
+	}
+	// 下一个字符仍在同一 ASCII 标识/路径内时退回词首(阈值略宽以容纳 30 字左右的长环境变量名/路径),避免出现 `SPRITE…` 残片
+	if (/[A-Za-z0-9_.:/-]/.test(line[limit] ?? "")) {
+		const asciiTail = /[A-Za-z0-9_.:/-]+$/.exec(slice);
+		if (asciiTail && asciiTail.index >= Math.floor(limit * 0.4)) {
+			const head = slice.slice(0, asciiTail.index).trimEnd();
+			if (head) return `${head}…`;
+		}
+	}
+	return `${slice.trimEnd()}…`;
+}
+
+/**
+ * 卡片说明:一句精炼摘要 + 最多 3 条高优要点(⛔ 拦截 → ⚠️ 提醒 → 审批卡再加 💡 风险)
+ *
+ * 卡片面向快速确认/审批,剥离 Markdown 标记、摘要与要点间空行分隔、按自然断点裁剪,完整分析在 MR 面板查看。
+ *
+ * @returns 纯文本说明正文
  */
 export function cardReason(state: PanelState, kind: "confirm" | "approval"): string {
-	const clip = (text: string, limit: number) => {
-		const line = text.replace(/\s*\n\s*/g, " ").trim();
-		return line.length > limit ? `${line.slice(0, limit)}…` : line;
-	};
-	const notes = [
-		...state.analysis.checks
-			.filter((check) => check.level !== "ok")
-			.map((check) => `${check.level === "block" ? "⛔" : "⚠️"} ${clip(check.text, 80)}`),
-		...(kind === "approval" ? state.analysis.risks.map((risk) => `💡 ${clip(risk, 80)}`) : []),
-	];
+	const blocks = state.analysis.checks
+		.filter((check) => check.level === "block")
+		.map((check) => `⛔ ${clipCardText(check.text, CARD_NOTE_CHARS)}`);
+	const warns = state.analysis.checks
+		.filter((check) => check.level === "warn")
+		.map((check) => `⚠️ ${clipCardText(check.text, CARD_NOTE_CHARS)}`);
+	const risks =
+		kind === "approval" ? state.analysis.risks.map((risk) => `💡 ${clipCardText(risk, CARD_NOTE_CHARS)}`) : [];
+	const notes = [...blocks, ...warns, ...risks];
 	const shown = notes.slice(0, CARD_NOTES);
 	const more = notes.length - shown.length;
-	return [
-		clip(state.analysis.summary || "分析未给出摘要", 160),
-		...shown,
-		...(more > 0 ? [`…另有 ${more} 条,点卡片在 MR 面板查看`] : []),
-	].join("\n");
+	const summary = clipCardText(state.analysis.summary || "分析未给出摘要", CARD_SUMMARY_CHARS);
+	if (shown.length === 0) return summary;
+	const lines = [...shown, ...(more > 0 ? [`…另有 ${more} 条，点卡片看详情`] : [])];
+	return `${summary}\n\n${lines.join("\n")}`;
 }
 
 /** 仓库路径的短哈希:放进卡片 outTrackId,配置里仓库顺序变化也能找回 */

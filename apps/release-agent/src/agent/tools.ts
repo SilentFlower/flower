@@ -75,7 +75,10 @@ export function tool<TParameters extends object>(definition: AgentTool<TParamete
 
 const checkSchema = Type.Object({
 	level: Type.Union([Type.Literal("ok"), Type.Literal("warn"), Type.Literal("block")]),
-	text: Type.String(),
+	text: Type.String({
+		description:
+			"一句话检查结论（结论前置，建议 20~60 字）：直接写查到了什么、缺什么或需确认什么；不要以 spec 路径、文件路径、代码行号或完整环境变量名开头，也不要堆反引号，详细排查留在会话回复里。",
+	}),
 });
 
 /** 三种等待方式共用同一结论口径：展示在值班台单行卡片、面板结果行和通知首行，必须结论前置且精炼。 */
@@ -150,17 +153,29 @@ export function createReleaseTools(handlers: StageHandlers): AgentTool[] {
 				name: "release_report_analysis",
 				label: "上报上线分析",
 				description: [
-					"上报本 MR 的上线分析,写入 MR 面板。分析阶段必须且只能调用一次,作为本阶段的结论。",
-					"jobs 必须覆盖提示里给出的全部可选 job,recommended 表示是否建议本次发布,reason 写一句依据。",
+					"上报本 MR 的上线分析,写入 MR 面板与钉钉确认/审批卡片。分析阶段必须且只能调用一次,作为本阶段的结论。",
+					"jobs 必须覆盖提示里给出的全部可选 job,recommended 表示是否建议本次发布,reason 写一句简短依据。",
 					"checks 只写你根据 spec 和代码判断出的检查项;level=block 会拦截 MR,只用于系统提示里拦截标准所列的严重问题,其余写 warn。",
 					"risks 写上线风险，postActions 写发布后需要提单人做的事，没有就传空数组。普通人工验收和测试覆盖建议写入这两项，和必须先满足的生产依赖分开。",
+					"所有上报字段面向提单人与审批人快速决策：务必结论前置、用短句人话写清重点，不要重复 MR 号、SHA、已在 jobs 列出的完整 job 名，也不要堆反引号、spec 路径或代码行号；完整排查过程与行号证据留在会话正文。",
 				].join("\n"),
 				parameters: Type.Object({
-					summary: Type.String({ description: "一两句话的总体结论" }),
-					jobs: Type.Array(Type.Object({ name: Type.String(), recommended: Type.Boolean(), reason: Type.String() })),
+					summary: Type.String({
+						description:
+							"一句话总体结论（结论前置，建议 30~70 字）：写清改了什么、能否直接上线或核心前置；不要重复 MR 号、SHA、diff 命令或完整 job 名，不要用反引号。",
+					}),
+					jobs: Type.Array(
+						Type.Object({
+							name: Type.String(),
+							recommended: Type.Boolean(),
+							reason: Type.String({ description: "一句简短依据（建议 30 字以内）" }),
+						}),
+					),
 					checks: Type.Array(checkSchema),
-					risks: Type.Array(Type.String()),
-					postActions: Type.Array(Type.String()),
+					risks: Type.Array(
+						Type.String({ description: "一句核心风险与影响（结论前置，建议 50 字以内，不以文件名或行号开头）" }),
+					),
+					postActions: Type.Array(Type.String({ description: "一句发布后需谁验证或观察什么（建议 60 字以内）" })),
 				}),
 				async execute(_id, params) {
 					return text(await reportAnalysis(params));
