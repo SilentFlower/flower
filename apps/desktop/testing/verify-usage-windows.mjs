@@ -152,6 +152,8 @@ async function noOverflow(selector, label) {
 
 try {
 	await boot();
+	// 记忆摘要在重启后补做，用量计入所用模型，会让阶段 5 的统计不确定；摘要用量由 verify-memory-windows.mjs 核对。
+	await evaluate(() => window.flower.setMemoryEnabled(false));
 	step("阶段 1：没有单价的模型——标题行只显示 tokens，浮层列出三次调用之和");
 	const first = "读取并核对行动项（未识别单价）";
 	await by("prompt").fill(first);

@@ -1,0 +1,108 @@
+/* 设置「记忆」：开关与整理模型、个人资料、按范围分组的偏好与会话摘要。 */
+#memory-settings .settings-group,
+.memory-form {
+	display: grid;
+	gap: 10px;
+	max-width: 720px;
+}
+
+.memory-note {
+	margin: 0;
+	color: var(--muted);
+	font-size: var(--text-s);
+}
+
+.memory-profile-line {
+	display: grid;
+	grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+	gap: 10px;
+}
+
+.memory-actions {
+	justify-content: flex-end;
+}
+
+.memory-form {
+	padding: 12px;
+	border: 1px solid var(--line);
+	border-radius: var(--radius-l);
+}
+
+.memory-form[hidden] {
+	display: none;
+}
+
+.memory-group + .memory-group {
+	margin-top: 22px;
+}
+
+.memory-group .settings-group-head h3 {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.memory-list {
+	display: grid;
+	gap: 0;
+	margin: 0;
+	padding: 2px 6px;
+	list-style: none;
+	font-size: 13px;
+}
+
+.memory-list li {
+	display: grid;
+	grid-template-columns: max-content minmax(0, 1fr) max-content;
+	align-items: center;
+	gap: 10px;
+	min-height: 38px;
+	padding: 2px 6px;
+	border-radius: var(--radius);
+}
+
+.memory-list li:hover {
+	background: var(--hover);
+}
+
+.memory-list li:has(> .memory-summary) {
+	grid-template-columns: minmax(0, 1fr) max-content;
+}
+
+.memory-text {
+	min-width: 0;
+	overflow-wrap: anywhere;
+}
+
+.memory-row-actions {
+	display: flex;
+	gap: 4px;
+}
+
+.memory-list .button {
+	min-height: 28px;
+	padding: 2px 9px;
+}
+
+.memory-summary summary {
+	display: flex;
+	gap: 10px;
+	align-items: baseline;
+	padding: 6px 0;
+	cursor: pointer;
+}
+
+.memory-date {
+	margin-inline-start: auto;
+	color: var(--muted);
+	font-size: var(--text-xs);
+	white-space: nowrap;
+}
+
+.memory-summary-body {
+	margin: 0 0 8px;
+	color: var(--ink);
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}

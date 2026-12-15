@@ -28,6 +28,7 @@
 	<link rel="stylesheet" href="./ui/usage.css">
 	<link rel="stylesheet" href="./ui/notify-settings.css">
 	<link rel="stylesheet" href="./ui/web-settings.css">
+	<link rel="stylesheet" href="./ui/memory-settings.css">
 	<link rel="stylesheet" href="./ui/skill-editor.css">
 	<script src="./ui/foundation.js" defer></script>
 	<script src="./ui/toast.js" defer></script>
@@ -52,6 +53,7 @@
 	<script src="./ui/usage.js" defer></script>
 	<script src="./ui/notify-settings.js" defer></script>
 	<script src="./ui/web-settings.js" defer></script>
+	<script src="./ui/memory-settings.js" defer></script>
 	<script src="./ui/file-search.js" defer></script>
 	<script src="./ui/workspace-panel.js" defer></script>
 	<script src="./ui/image-viewer.js" defer></script>
@@ -212,6 +214,7 @@
 				<button type="button" class="button" title="用量" data-setting="usage" id="settings-usage" aria-controls="usage-settings"><svg class="icon" aria-hidden="true"><use href="#icon-chart"/></svg><span>用量</span></button>
 				<button type="button" class="button" title="外观" data-setting="appearance" id="settings-appearance" aria-controls="appearance-page"><svg class="icon" aria-hidden="true"><use href="#icon-settings"/></svg><span>外观</span></button>
 				<button type="button" class="button" title="全局指令" data-setting="instructions" id="settings-instructions" aria-controls="instructions-dialog"><svg class="icon" aria-hidden="true"><use href="#icon-checklist"/></svg><span>全局指令</span></button>
+				<button type="button" class="button" title="记忆" data-setting="memory" id="settings-memory" aria-controls="memory-settings"><svg class="icon" aria-hidden="true"><use href="#icon-archive"/></svg><span>记忆</span></button>
 				<button type="button" class="button" title="联网" data-setting="web" id="settings-web" aria-controls="web-settings"><svg class="icon" aria-hidden="true"><use href="#icon-globe"/></svg><span>联网</span></button>
 				<button type="button" class="button" title="MCP" data-setting="mcp" id="settings-mcp" aria-controls="mcp-settings"><svg class="icon" aria-hidden="true"><use href="#icon-tool"/></svg><span>MCP</span></button>
 				<button type="button" class="button" title="权限规则" data-setting="permissions" id="settings-permissions" aria-controls="permission-settings"><svg class="icon" aria-hidden="true"><use href="#icon-shield"/></svg><span>权限规则</span></button>
@@ -660,6 +663,41 @@
 									<p class="feedback" id="permission-form-status" role="status"></p>
 								</form>
 								<div id="permission-list"></div>
+							</div>
+						</section>
+						<section class="management-pane" id="memory-settings" hidden aria-labelledby="memory-title">
+							<header class="management-heading">
+								<div><h2 id="memory-title" tabindex="-1">记忆</h2><p>个人资料和你要求记住的偏好每轮带入；会话空闲 5 分钟后在后台整理成摘要，回答时按需查找。都只保存在本机。</p></div>
+								<div class="management-actions"><button class="button secondary" id="memory-clear-all" type="button">全部清空</button></div>
+							</header>
+							<div class="settings-scroll">
+								<p class="feedback" id="memory-status" role="status"></p>
+								<section class="settings-group" aria-labelledby="memory-use-title">
+									<div class="settings-group-head"><h3 id="memory-use-title">使用记忆</h3><span id="memory-toggle-slot"></span></div>
+									<p class="memory-note">关闭后不带入记忆、模型不能查找或修改记忆，也不再整理摘要；已保存的内容保留。在对话里说「记住…」「忘记…」可以让模型改偏好。</p>
+									<label class="settings-field" for="memory-model">整理摘要用的模型<select id="memory-model"></select></label>
+									<p class="memory-note" id="memory-stats"></p>
+								</section>
+								<form class="settings-group memory-profile" id="memory-profile" aria-labelledby="memory-profile-title">
+									<div class="settings-group-head"><h3 id="memory-profile-title">个人资料</h3></div>
+									<div class="memory-profile-line">
+										<label class="settings-field" for="memory-name">称呼<input id="memory-name" maxlength="20" autocomplete="off"></label>
+										<label class="settings-field" for="memory-role">岗位<input id="memory-role" maxlength="40" autocomplete="off"></label>
+									</div>
+									<label class="settings-field" for="memory-about">补充说明<textarea id="memory-about" rows="3" maxlength="500" placeholder="例如：负责华东区采购对账，常用 Excel 与金蝶。"></textarea></label>
+									<div class="automation-actions memory-actions"><button type="submit" class="button primary">保存资料</button></div>
+									<p class="feedback" id="memory-profile-status" role="status"></p>
+								</form>
+								<section class="settings-group" aria-labelledby="memory-entries-title">
+									<div class="settings-group-head"><h3 id="memory-entries-title">偏好与会话摘要</h3><button class="button secondary" id="memory-add" type="button"><svg class="icon" aria-hidden="true"><use href="#icon-plus"/></svg>添加偏好</button></div>
+									<form class="memory-form" id="memory-form" hidden aria-label="编辑偏好">
+										<label class="settings-field" for="memory-scope">范围<select id="memory-scope"></select></label>
+										<label class="settings-field" for="memory-text">内容<textarea id="memory-text" rows="2" maxlength="200" placeholder="例如：金额用万元，保留两位小数。"></textarea></label>
+										<div class="automation-actions memory-actions"><button class="button secondary" id="memory-form-cancel" type="button">取消</button><button class="button primary" type="submit">保存</button></div>
+										<p class="feedback" id="memory-form-status" role="status"></p>
+									</form>
+									<div id="memory-groups"></div>
+								</section>
 							</div>
 						</section>
 						<section class="management-pane" id="web-settings" hidden aria-labelledby="web-title">

@@ -54,6 +54,11 @@ cmd.exe /c "python D:\…\flower-ui-private-desktop.py D:\…\run.log cmd /c D:\
   - 设置页的下拉是主题下拉，原生 `select` 隐藏：点 `#<id>-choice`，再在 `#<id>-choice-options` 里按选项名称点 `option`，不要用 `selectOption`。
   - 代理：Chromium 不代理回环地址，读 `127.0.0.1` 证明不了走了代理；用 `fixtures/http-proxy.mjs`，读 `http://page.flower.test:<端口>/…`，只有经过代理才能连通，再核对代理的 `observed`。测完把代理改回「跟随系统」。
   - 9 项：按网站审批与「本会话内」（每次核对主按钮「允许这一次 / 本会话内允许这个网站 / 始终允许这个网站」）；脚本页经隐藏窗口渲染；PDF 与长页分段；跨网站先审批、拒绝不请求、「始终」写入规则页；设置 › 联网 换百度千帆测试与保存、Key 不落明文；Tavily 免 Key 搜索不审批；读网页经手动代理；Claude 格式自带搜索的次数与来源、重启后仍在；用模型自带搜索（设置页选服务商与模型并测试，Chat 格式对话的 `web_search` 由 Claude 格式模拟服务代搜）。
+- 记忆（`verify-memory-windows.mjs <EXE> <证据> <Playwright>`）：
+  - 回环模型按队列给出 `memory` 工具调用，`memoryReply` 应答摘要请求（记在 `observations.memory`）。
+  - 摘要靠「`app.close()` 后再 `boot()`」触发：重启时补做，不等 5 分钟空闲计时。
+  - 设置页的下拉同样点 `#memory-scope-choice` 再选 `option`；偏好行用 `li[data-entry]`、摘要行用 `li[data-session]` 定位，删除按钮悬停才出现，先 `hover()`。
+  - 中途重启且断言用量统计的脚本（`verify-usage-windows.mjs`）开头关闭记忆，否则重启后补做的摘要会多计一次调用与 tokens。
 - 内置浏览器（`verify-browser-agent-windows.mjs <EXE> <证据> <Playwright>`）：
   - 不访问外网：本机网站 `/login` 提交后写一天有效的 Cookie，`/home` 按 Cookie 显示是否登录，`/slow` 两秒半才应答（用来看到「Agent 正在操作这个网页」），`/links` 有 `target=_blank` 链接与下拉框；回环模型按「浏览 {JSON}」调用 `browser`。
   - 网页是原生 `WebContentsView`，页面截图里看不到它：网页内容以工具结果（快照）核对，网页个数用 `BrowserWindow.getAllWindows()[0].contentView.children.length`，登录用 `session.fromPartition("persist:flower-browser").cookies.get`。
@@ -110,7 +115,7 @@ cmd.exe /c "python D:\…\flower-ui-private-desktop.py D:\…\run.log cmd /c D:\
 | 脚本向本机 `git-daemon.exe` 推送时卡住，`receive-pack` 与 `pack-objects` 进程都在等待，看门狗也不触发 | Git for Windows 经 `git://` 推送时边带通道死锁；同步的 `execFileSync` 挡住了事件循环 | 测试仓库设 `sendpack.sideband=false`；脚本里的每条 Git 命令设 `timeout`；只为测试远程这样设，产品不改。卡住时按根 node 进程 PID `taskkill /T /F`，`git-daemon.exe` 与其子进程随之结束 |
 | `verify-model-catalog-restart-windows.mjs:124` 换 Key 后重新读取模型列表，档位为 `low` 而不是 `default` | 已修复（2026-12-14）。第 4 批起未选档位落到最左档（`model-library.mjs` 的 `selection`），脚本断言没有更新；2026-12-10 改动前的 `vu-candidate-1` 上同样失败（`uc0base-model-catalog-restart`） | 重新读取后断言最左档 `low`（模拟服务声明 `["low", "high"]`，不能关闭思考） |
 | 在服务商编辑页点「读取模型列表」（`#settings-discover`）超时 | 该按钮在 `#model-editor` 里，服务商编辑页隐藏整个模型编辑器（`kind === "service"`） | 先点当前服务商模型区的「添加模型」（`#settings-add-model`）再读取；「添加服务商」表单里服务未保存时按钮停用，先保存 |
-| `verify-settings-pages-windows.mjs` 断言设置栏目数（`[data-setting]`）不符 | 设置侧栏新增了栏目（2026-12-10 加「用量」后为 9 个，之后加「推送渠道」为 10 个，2026-12-14 加「联网」为 11 个） | 增删栏目时同步改这两处计数断言，并把新栏目加进「页头标题与栏目同名」的清单 |
+| `verify-settings-pages-windows.mjs` 断言设置栏目数（`[data-setting]`）不符 | 设置侧栏新增了栏目（2026-12-10 加「用量」后为 9 个，之后加「推送渠道」为 10 个，2026-12-14 加「联网」为 11 个，2026-12-15 加「记忆」为 12 个） | 增删栏目时同步改这两处计数断言，并把新栏目加进「页头标题与栏目同名」的清单 |
 | 本机没有官方 Electron zip，`package:windows` 无法运行 | 打包脚本要校验官方 zip 的 SHA-256 | 验收时可按打包脚本的同一步骤组装（`npm ci --os=win32`、组装 `workbench` 与 `agent-runtime`、`@electron/asar` 打包），Electron 运行时复制自已验收候选包并核对 `version` 为 45.3.2；在 `verification.md` 写明来源与 ASAR 哈希。正式发版仍用 `package:windows` |
 | `verify-model-presets-windows.mjs:53` 等待 `innerWidth === 1282 && innerHeight === 801` 超时；不带 `--force-device-scale-factor=1` 的脚本截图是 CSS 尺寸的 1.5 倍（如 1923×1203） | 私有桌面的显示缩放不是 100%（2026-12-10 为 150%）：801 CSS 像素换不成整数物理像素，`setContentSize(1282, 801)` 后窗口内高度落在 802 | 先看截图像素尺寸判断缩放；在改动前的候选包上跑同一脚本，同样失败就是环境问题，在验收记录中注明（2026-12-10 `b4-candidate-4` 上的 `vu1base-model-presets`）；只为截图核对的临时脚本启动时加 `--force-device-scale-factor=1`（同 `verify-workbench-visual-windows.mjs`）；要让脚本本身通过，先把私有桌面的显示缩放调回 100% |
 | 脚本报 `TypeError: Promise.withResolvers is not a function` | Windows 上运行验收脚本的 Node 比 WSL 里的旧，没有 `Promise.withResolvers`（`verify-plan-mode-windows.mjs` 曾因此在第七步失败） | 脚本里用 `let release; const gate = { promise: new Promise((resolve) => (release = resolve)), resolve: () => release() }`；Linux 的 `node --test` 不受影响 |

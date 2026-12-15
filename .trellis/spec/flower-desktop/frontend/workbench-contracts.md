@@ -394,7 +394,7 @@ instructions: { personal: boolean, workspace?: { truncated: boolean } }
 
 ### 3. Contracts
 
-- 系统提示依次为：基础提示、侧边追问说明（仅侧边追问）、口径说明「…与上文的安全、数据与工具规则冲突时以上文为准」、【个人全局指令】、【工作区约定（FLOWER.md）】。两者都为空时不追加口径段落。
+- 系统提示依次为：基础提示、侧边追问说明（仅侧边追问）、口径说明「…与上文的安全、数据与工具规则冲突时以上文为准」、【个人全局指令】、【工作区约定（FLOWER.md）】、记忆段（【个人资料】【记住的偏好】，见「记忆」场景）。三者都为空时不追加口径段落。
 - worker 的 `authorize` 为异步：每次授权按工作区读取根下 `FLOWER.md`（`workspaceEntryPath` 定位，`previewWorkspaceFile` 读取），按修改时间与大小缓存；最多 8000 字，超出或文件超过预览上限时标记 `truncated` 并在提示中注明。文件不存在、不是文件或读取失败时视为没有。
 - 下一轮生效：授权在每次排队与启动前重新计算，保存后无需重启工作进程。
 
@@ -554,7 +554,7 @@ crumbs(nav, [{ text, go? }])                          // 最后一项为当前�
   - `updateService` 编辑非当前服务商时保留 `activeId`；新建服务商成为当前。
 - 离开确认：
   - `show`、`leave`、`back` 在当前页没有未保存修改时同步切换，调用者紧接着移焦点仍按原顺序生效；有修改时先调用注入的确认框：「放弃未保存的修改？」「「<栏目>」里的修改还没有保存。」，按钮「放弃」。
-  - 登记了 `guard` 的表单：全局指令、模型编辑、MCP 添加与编辑、计划表单、代理「手动」地址（选了手动且与已保存值不同）、添加拒绝规则（与打开表单时不同）。表单里的「取消」是明确放弃，不再询问。
+  - 登记了 `guard` 的表单：全局指令、模型编辑、MCP 添加与编辑、计划表单、代理「手动」地址（选了手动且与已保存值不同）、添加拒绝规则（与打开表单时不同）、记忆页的个人资料与偏好表单。表单里的「取消」是明确放弃，不再询问。
   - 跨多步的切换（先选会话再离开管理页、导航前进后退）用 `release(step)` 包住整次切换：确认后执行 `step`，期间的 `leave`、`show` 不再重复询问；结束或失败都在 `finally` 复位，失败留在原页时下次离开重新确认。
 - 即改即存：开关、分段、色卡、滑杆保存成功后在本页状态行原位提示，文字以「已保存」开头（如「已保存，「每日待办」已暂停。」「已保存外观。」）；失败时控件回到实际生效的值并显示原因。
 - 设置栏目：`workbench.dataset.managementKind` 为 `settings` 时 `#sidebar-settings` 取代 `.sidebar-main` 与 `.sidebar-footer`（搜索框随之隐藏），Ctrl+K 先 `leave(false)`，离开后再聚焦 `#session-search`；自动化、技能与扩展为 `page`，仍是会话侧栏。返回按钮只有一个 `#settings-close-dialog` 节点，随模式移到 `#sidebar-settings` 或 `.management-top`。
@@ -3028,3 +3028,110 @@ submit 帧另带 agent?: name；请求记录与 history 行带 agent: { name, la
 - `testing/composer.test.mjs`：「@」子代理排在文件前并分组、计划模式只列只读、选中走点名、没有角色时文件不加分组。
 - `testing/subagent-config-desktop.test.mjs`（真实 Main、worker 与两个回环模型）：角色走所选模型与工具范围、汇报送达与卡片行、用量按模型；点名说明与 history 的 `agent`、计划模式与不存在角色的报错；工作流前置结果；同时运行 1 个与关后台。
 - Windows `verify-subagent-config-windows.mjs`：见 `windows-verification.md`。
+
+---
+
+## Scenario: 记忆：资料与偏好、memory 工具与会话摘要
+
+### 1. Scope / Trigger
+
+- 触发：改动 `memory.mjs`（存储）、`memory-tools.mjs`（worker 的提示段与工具）、`memory-summary.mjs`（摘要请求与队列）、Main 的 `memoryCall`/`summarizeSession`/`memory-*` 处理器、`init`/`memory` 帧，或设置 › 记忆 页。
+- 跨 Main、宿主、worker、渲染层，并新增持久化文件，属于 code-spec 深度。
+
+### 2. Signatures
+
+```js
+// Main：<userData>/local-workbench 下
+createMemory(directory, { now, log })            // load/close/settings/view/applied/state/setEnabled/setModel/saveProfile/
+                                                  // savePreference/deletePreference/clear/recordCall/summary/summaries/putSummary/deleteSummary/removeSessions
+memory.json                                       // { schemaVersion: 1, enabled, since, model?, profile, global: { next, entries }, workspaces: { [id]: { next, entries, clearedAt? } }, stats }
+memory-summaries/<workspaceId>.json               // { schemaVersion: 1, summaries: { [sessionId]: { title, content, through: { requestId, endedAt }, updatedAt } } }
+createRuntimeHost({ ..., memory, memoryCall })    // init 帧带 memory 视图；case "memory" → hostRequest(frame, "memory-result", memoryCall)
+{ type: "memory", view }                          // 每次变更后推给已启动的 worker
+// worker → Main（hostCall，字段不能叫 id）
+{ kind: "memory", session, requestId, runId, op: "save"|"update"|"forget"|"search"|"read", scope?, entry?, text?, query?, conversation? }
+// preload → Main
+memoryState() / setMemoryEnabled(on) / setMemoryModel(ref | null) / saveMemoryProfile({ name, role, about })
+saveMemoryPreference({ scope, workspaceId?, entry?, text }) / deleteMemoryPreference({ scope, workspaceId?, entry })
+deleteMemorySummary(workspaceId, session) / clearMemory({ workspaceId } | { all: true })   // 都返回最新的记忆页数据
+send({ kind: "memory-changed" })                  // 对话写入、摘要生成后；渲染层重读记忆页并刷新上下文详情
+// context-usage 结果（Main 补，不改 worker 返回）
+memory?: { profile: boolean, preferences: number }
+```
+
+### 3. Contracts
+
+- 存储：
+  - 首次加载（文件不存在）缺省开启，并把 `since` 落盘；之后重启 `since` 不变。只整理最后一轮结束晚于 `max(since, clearedAt, 已有摘要的 through.endedAt)` 的会话（不回溯升级前）。
+  - 重新打开开关、全部清空时 `since = now`；按工作区清空时记 `clearedAt`。逐条删除的摘要留墓碑（`content: ""`，保留 `through`），该会话有新消息前不重新生成。
+  - 编号：`g`/`w` 加本范围自增 `next`，删除后不复用。条目删光的工作区也持久化 `next`，全部清空保留各工作区的 `next`。
+  - 上限：每条偏好 200 字；全局、每个工作区各合计 1200 字；资料：称呼 20、岗位 40、补充 500；按码点计。同范围同内容（折叠空白、忽略大小写）视为重复：工具保存返回已有条目并带 `existing: true`，界面编辑报错。
+  - 凭据形态（`sk-`/`ghp_`/`glpat-` 等前缀、`AKIA…`、`Bearer …`、JWT、「密码/密钥/token… = 值」）拒绝存为偏好或资料；摘要输入与输出用 `redact` 打码。
+  - 每个工作区最多 200 条有内容的摘要，超出时最旧的转成墓碑；删除会话时在 `cleanDeleted` 里连墓碑一起删。
+- 提示词（worker）：
+  - `memoryPrompt(view, workspaceId)` 先【个人资料】，再【记住的偏好】：本工作区条目在前、全局在后，带编号，顺序稳定、不带时间（不无谓破坏提示缓存）。
+  - 子代理与侧边追问同样带记忆段，与全局指令一致。
+  - 授予 `memory` 工具时（开关开启且不是子代理）在主会话说明后加固定一行 `memoryGuide`。
+- 工具写入：
+  - save/update/forget 先在 worker 判定：本轮原话（`requestHistory.spokenInput`，目标续轮与批准计划的合成原话为空）或已送达插话（`record.steers`）含「记住、记下、记一下、别忘了、忘记、忘掉、不用记、remember、forget」之一，且 `evidence` 是该段原文的子串。
+  - 侧边追问、自动化（`subagentScopes` 为 `inline`）只能 search/read。
+  - Main 再核对：会话在 `workbench.sessions`（侧边追问按 `sideChats`）、`isCurrentRun`、写入时会话不是 `automation`。
+  - 写入不弹审批卡，结果把编号、范围与剩余字数回给模型（本轮系统提示不变）。
+- 回忆：
+  - search 先按摘要（标题与正文须含全部关键词）、再按原文（`indexedTurns` 取最长关键词），合计最多 5 条。
+  - read 有摘要给摘要（≤2000 字），否则给最近几轮原文（≤3000 字）。
+  - 都限本工作区、不含当前会话（侧边追问不含所属主会话）。
+- 摘要：
+  - 主会话一轮 `terminal`（无 `parent`、不是 `automation`）后 `touch` 计时 5 分钟。到时复核 `sessionBusy`、`subagentsBusy`、排队、`goal.status !== "active"`，不空闲就跳过，等下一次终态。
+  - 启动扫描对 `span.last` 晚于下限的会话直接入队；`summarizeSession` 读正文前先用缓存的 `indexedSession(id).span.last` 短路。
+  - 增量：能找到 `through.requestId` 时只带旧摘要与之后的轮次（尾 10000 字）；否则全文取头 6000、尾 10000 字。系统提示含固定标记「生成会话记忆摘要」。
+  - 用 `memory.model` 指定的模型（`modelFor` 失败时回落当前模型，记忆页 `modelMissing`）、关推理、`maxTokens` 1200，只接受 `stopReason === "stop"`。
+  - 用量不带 owner（只计按天统计），并累加 `stats`。
+  - 队列一次一个、60 秒超时，不计入 `pendingWork()`。
+  - 写回核对：开始时间早于 `since`/`clearedAt` 或该会话摘要的 `updatedAt` 时丢弃；会话已删除时丢弃。
+- 退出：`will-quit` 先 `summaries.close()`、再 `memory.close()`。之后排队的读写跳过，退出时取消的整理不记账、不写回。harness 退出时 Main 仍在测试进程里运行，不这样做会在测试删除资料目录时写盘（`ENOTEMPTY`）。
+- 读取失败：
+  - `memory.json` 不存在才写缺省值。内容损坏（`SyntaxError`）先改名为 `memory.json.broken-<时间>`，再按空记忆开始。
+  - 读不出或格式未知时，本次按关闭处理且不写盘：修改与摘要写回都拒绝，记忆页显示原因。
+  - 摘要文件读不出时抛错，不按空缓存（否则写回会覆盖其余摘要）；记忆页跳过该工作区，`removeSessions` 跳过它，不阻塞会话清理。
+
+### 4. Validation & Error Matrix
+
+| 条件 | 结果 |
+| --- | --- |
+| 偏好为空 / 超过 200 字 | 「偏好不能为空。」/「每条偏好最多 200 字。」 |
+| 范围合计超过 1200 字 | 「全局偏好合计最多 1200 字，请合并或删除旧条目。」（工作区为「本工作区偏好…」） |
+| 像密码、密钥或令牌 | 「内容像是密码、密钥或令牌，不能保存到记忆。」 |
+| 编辑成同范围已有内容 / 条目不存在 | 「已有相同的偏好。」/「这条偏好已不存在。」 |
+| 新增工作区偏好但工作区未授权 | 「请选择已授权的工作区。」 |
+| 整理模型不在模型库 | 「请选择模型库里的模型。」 |
+| 本轮没有记住类字眼或证据不是原话 | 工具报错「未修改记忆：用户本轮没有明确要求记住或忘记，或 evidence 不是用户本轮原话。」 |
+| 侧边追问 / 自动化运行写入 | 「未修改记忆：侧边追问只能查看记忆。」/「…自动化运行只能查看记忆。」 |
+| read 其他工作区或当前会话 | 「本工作区没有这个会话，请用 search 结果里的 conversation。」 |
+| memory.json 读不出或格式未知 | 本次关闭；修改报「记忆文件暂时无法读取，为免覆盖已保存的内容，本次不带入记忆，也不能修改；重启 Flower 后再试。」 |
+| 摘要文件读不出 | search/read/删除摘要报「会话摘要暂时无法读取，请稍后再试。」 |
+
+### 5. Scenarios and Examples
+
+- Normal：用户说「记住以后日期写全」，模型 `memory({ action: "save", text: "日期写全", evidence: "记住以后日期写全" })` → 结果「已保存为 w2（本工作区）…」，步骤「记住 · 日期写全」，`memory-changed` 推送，下一轮系统提示含 `- w2（本工作区）日期写全`。
+- Base：记忆开启但没有内容时，口径段不变，只多 `memory` 工具与 `memoryGuide` 一行；关闭后两者都没有。
+- Incorrect use（测试）：依赖统计调用次数、且中途重启的测试不关记忆。重启后补做的摘要异步计入用量，计数时多时少：
+
+  ```js
+  await desktop.restart();
+  assert.deepEqual(await api.usageStats(range), expected);   // 偶尔多 1 次调用
+  ```
+
+- Correct handling：这类测试在 `setup` 里 `await api.setMemoryEnabled(false)`（`usage.test.mjs`、`verify-usage-windows.mjs`），摘要用量由 `memory-desktop.test.mjs` 核对。回环模型按「生成会话记忆摘要」标记把摘要请求记到 `observations.memory`，不计入对话请求。
+
+### 6. Tests Required
+
+- `testing/memory.test.mjs`：
+  - 缺省开启与起点；重新打开改起点；编号与重复；编辑冲突；上限与凭据；资料限长；整理模型引用。
+  - 写回丢弃条件；打码、截断与 200 条淘汰；全部清空与删除会话；损坏备份；读不出或格式未知不写盘；删光后重启与全部清空后编号不复用；摘要文件读不出。
+- `testing/memory-tools.test.mjs`：视图规范化、提示段格式与顺序、明确要求判定、参数校验、写入先判定再请求 Main。
+- `testing/memory-desktop.test.mjs`（真实 Main 与回环模型）：
+  - 提示段与编号；写入、拒绝与删除；同工作区搜索与读取、跨工作区隔离；侧边追问只读；关闭后无段无工具。
+  - 重启补做与增量；删除、重新打开、删除会话后不整理；整理模型发往所选服务商、删除后回落。
+- `testing/tool-display.test.mjs`：记忆步骤标题（`记住 · …`、`搜索记忆 · …`）。
+- Windows `verify-memory-windows.mjs`：记忆页、对话写入、重启补做与回忆、删除与清空、关闭、深色窄窗。

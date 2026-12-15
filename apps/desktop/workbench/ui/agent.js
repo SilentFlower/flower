@@ -62,6 +62,8 @@ window.agentUI = (() => {
 		subagent: ["", "", "调用", "次子代理"],
 		// 子代理向主代理的中途汇报，目标写明进度或提问，如「提问 · A 表缺列」。
 		report_to_parent: ["正在汇报", "已汇报", "汇报", "次汇报"],
+		// 记忆的目标已写明操作，如「记住 · 金额用万元」「搜索记忆 · 预算表」。
+		memory: ["", "", "使用", "次记忆"],
 	};
 	const otherAction = ["正在调用工具", "已调用工具", "调用工具"];
 	const endings = {
@@ -1240,6 +1242,7 @@ window.agentUI = (() => {
 		"read_web_page",
 		"web_search",
 		"browser",
+		"memory",
 	]);
 	/** 展示用目标只保留最后一级，完整路径放在悬停提示。@param {object} step 工具步骤 @returns {string} 目标名 */
 	const targetName = ({ toolName, target }) =>

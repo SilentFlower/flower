@@ -57,3 +57,19 @@ test("长路径保留末尾文件名", () => {
 	assert.ok(short.endsWith("/结果.md"));
 	assert.equal(shortPath("a/b.md"), "a/b.md");
 });
+
+test("记忆工具写明操作，内容截到 40 字", () => {
+	const names = () => undefined;
+	assert.equal(describeToolCall("memory", { action: "save", text: "金额/日期用全称" }, names), "记住 · 金额/日期用全称");
+	assert.equal(
+		describeToolCall("memory", { action: "save", text: "字".repeat(50) }, names),
+		`记住 · ${"字".repeat(40)}`,
+	);
+	assert.equal(
+		describeToolCall("memory", { action: "update", entry: "w2", text: "日期写全" }, names),
+		"更新记忆 w2 · 日期写全",
+	);
+	assert.equal(describeToolCall("memory", { action: "forget", entry: "g1" }, names), "忘记 g1");
+	assert.equal(describeToolCall("memory", { action: "search", query: "预算表" }, names), "搜索记忆 · 预算表");
+	assert.equal(describeToolCall("memory", { action: "read", conversation: "x" }, names), "读取以前的会话");
+});

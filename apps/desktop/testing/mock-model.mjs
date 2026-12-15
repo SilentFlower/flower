@@ -16,8 +16,9 @@ const token = () => randomBytes(32).toString("hex");
  * - `{ slow: { chunks, gapMs } }`：分多片、按间隔输出正文；
  * - `{ redirect: 307 }`：以该状态跳转到同一服务的另一地址，`observations.redirected` 记录跳转目标是否被请求。
  * 传入 `tls`（{ key, cert }）时以 HTTPS 提供服务，供需要非回环主机名的代理验收使用。
- * 传入 `usage` 时，正常结束的对话与标题请求在 `[DONE]` 前追加一个用量分片：可为固定的 OpenAI 用量对象，
- * 或 `({ kind: "chat" | "title", model, messages }) => 用量对象 | undefined`。
+ * 传入 `usage` 时，正常结束的对话、标题与记忆摘要请求在 `[DONE]` 前追加一个用量分片：可为固定的 OpenAI 用量对象，
+ * 或 `({ kind: "chat" | "title" | "memory", model, messages }) => 用量对象 | undefined`。
+ * 记忆摘要请求（系统提示含「生成会话记忆摘要」）记在 `observations.memory`，由 `memoryReply(body, model)` 应答，缺省回一段固定摘要。
  * @param options 测试模型、发现清单、可选 Key、工具调用控制、故障脚本、用量与 TLS 证书
  * @returns 地址、调用记录、可继续追加的故障脚本和关闭操作
  */
@@ -30,6 +31,7 @@ export async function startMockModel({
 	attachmentReply,
 	effortByModel = new Map(),
 	titleReply,
+	memoryReply,
 	faults = [],
 	usage,
 	tls,
@@ -43,6 +45,7 @@ export async function startMockModel({
 		tools: [],
 		interrupted: 0,
 		titles: [],
+		memory: [],
 		// 对话请求的到达时间（毫秒），用于核对重试间隔与请求次数。
 		arrivals: [],
 		redirected: 0,
@@ -95,6 +98,26 @@ export async function startMockModel({
 			const input = JSON.parse(Buffer.concat(chunks));
 			// 会话标题请求单独记录与应答，不计入对话请求的观察记录，避免影响既有断言。
 			const system = input.messages?.find(({ role }) => role === "system" || role === "developer")?.content;
+			// 记忆摘要请求同样单独记录，后台整理不改变对话请求的次数。
+			if (typeof system === "string" && system.includes("生成会话记忆摘要")) {
+				const content = input.messages.findLast(({ role }) => role === "user")?.content ?? "";
+				const body = typeof content === "string" ? content : JSON.stringify(content);
+				observations.memory.push({ body, model: input.model, reasoning: input.reasoning_effort ?? null });
+				const reply = memoryReply ? await memoryReply(body, input.model) : { text: "目标：核对。做了什么：已核对。" };
+				if (reply.status) {
+					res.writeHead(reply.status).end();
+					return;
+				}
+				res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
+				const chunk = (delta, finish_reason = null) =>
+					res.write(
+						`data: ${JSON.stringify({ id: "chatcmpl-memory", object: "chat.completion.chunk", created: 1790000000, model: input.model, choices: [{ index: 0, delta, finish_reason }] })}\n\n`,
+					);
+				chunk({ role: "assistant", content: reply.text });
+				chunk({}, "stop");
+				finish(res, "memory", input);
+				return;
+			}
 			if (typeof system === "string" && system.includes("生成会话标题")) {
 				const content = input.messages.findLast(({ role }) => role === "user")?.content ?? "";
 				const body = typeof content === "string" ? content : JSON.stringify(content);

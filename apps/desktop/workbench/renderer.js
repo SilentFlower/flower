@@ -380,6 +380,7 @@ window.createDiagnostics(ui);
 window.createUsagePage(ui);
 window.createNotifySettings(ui, { confirm: confirmAction, showMenu, menuNavigation });
 window.createWebSettings(ui, { confirm: confirmAction });
+const memorySettings = window.createMemorySettings(ui, { confirm: confirmAction });
 by("composer-skill-remove").onclick = () => {
 	draftSkills.delete(session);
 	renderDraftSkill();
@@ -1686,11 +1687,15 @@ function showContextUsage(usage) {
 	]
 		.filter(Boolean)
 		.join(" · ");
-	// 本会话实际附加的口径：个人全局指令与工作区 FLOWER.md。
+	// 本会话实际附加的口径：个人全局指令、工作区 FLOWER.md 与记忆（个人资料与偏好）。
 	const applied = usage?.instructions;
+	const memory = usage?.memory;
 	const notes = [
 		applied?.personal ? "已应用全局指令" : "",
 		applied?.workspace ? `已读取 FLOWER.md${applied.workspace.truncated ? "（只读取前 8000 字）" : ""}` : "",
+		memory
+			? `已带入记忆（${[memory.profile ? "个人资料" : "", memory.preferences ? `${memory.preferences} 条偏好` : ""].filter(Boolean).join("、")}）`
+			: "",
 	].filter(Boolean);
 	by("context-instructions").textContent = notes.join(" · ");
 	by("context-instructions").hidden = !notes.length;
@@ -3780,6 +3785,9 @@ const unsubscribe = ui.subscribe((message) => {
 	else if (message.kind === "automation-changed") {
 		workspacePanel.refreshTasks();
 		automationSettings.refresh();
+	} else if (message.kind === "memory-changed") {
+		memorySettings.changed();
+		void refreshContextUsage();
 	} else if (message.kind === "event") receive(message.event);
 	else if (message.kind === "reasoning") receiveReasoning(message);
 	else if (message.kind === "model-retry") receiveRetry(message);

@@ -284,6 +284,8 @@ async function setup(t, prefix, reply, capability) {
 		await rm(root, { recursive: true, force: true });
 	});
 	await desktop.state((state) => state.ready);
+	// 记忆摘要在重启后异步整理，会让统计的调用次数不确定；它的用量由 memory-desktop.test.mjs 核对。
+	await desktop.api.setMemoryEnabled(false);
 	await desktop.api.saveModel({
 		serviceId: "",
 		name: "回环夹具",

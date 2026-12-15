@@ -100,6 +100,17 @@ export function createRequestHistory(directory) {
 		planned(sessionId, requestId) {
 			return saved.get(sessionId)?.messages[requestId]?.plan === true;
 		},
+		/**
+		 * 此次请求里用户亲口输入的原话。目标续轮与批准计划的原话由程序合成，不算用户说的，返回空。
+		 * @param {string} sessionId 当前会话
+		 * @param {string} requestId 本次请求
+		 * @returns {string | undefined} 原话
+		 */
+		spokenInput(sessionId, requestId) {
+			const message = saved.get(sessionId)?.messages[requestId];
+			if (typeof message?.input !== "string" || message.approve || message.goal?.continued) return undefined;
+			return message.input;
+		},
 	};
 }
 

@@ -76,6 +76,17 @@ export function describeToolCall(toolName, args, attachmentName, labelPath = (pa
 		const text = field(args.message);
 		return text && `${args.kind === "question" ? "提问" : "进度"} · ${Array.from(text).slice(0, 40).join("")}`;
 	}
+	// 记忆：目标写明操作，如「记住 · 金额用万元」「搜索记忆 · 预算表」。
+	if (toolName === "memory") {
+		const brief = (value) => field(value) && Array.from(field(value)).slice(0, 40).join("");
+		if (args.action === "save") return brief(args.text) && `记住 · ${brief(args.text)}`;
+		if (args.action === "update")
+			return `更新记忆 ${field(args.entry) ?? ""}${brief(args.text) ? ` · ${brief(args.text)}` : ""}`;
+		if (args.action === "forget") return `忘记 ${field(args.entry) ?? ""}`.trim();
+		if (args.action === "search") return brief(args.query) && `搜索记忆 · ${brief(args.query)}`;
+		if (args.action === "read") return "读取以前的会话";
+		return undefined;
+	}
 	if (toolName === "skill")
 		return [field(args.skill), display(field(args.path))].filter(Boolean).join(" · ") || undefined;
 	const target = display(field(args.path));

@@ -1,0 +1,574 @@
+import { readdir, rename, rm } from "node:fs/promises";
+import { join } from "node:path";
+import { readJson, writeJson } from "./storage.mjs";
+
+const workspacePattern = /^[a-f\d]{64}$/;
+const entryPattern = /^[gw][1-9]\d{0,5}$/;
+// 每轮都带入的内容按合计字数封顶，条数上限管不住总长（PRD D4）。
+const entryLimit = 200;
+const scopeLimit = 1200;
+const profileLimits = { name: 20, role: 40, about: 500 };
+const profileLabels = { name: "称呼", role: "岗位", about: "补充说明" };
+export const summaryLimit = 2000;
+const summariesPerWorkspace = 200;
+
+// 只认已知的凭据形态与「密码/密钥 = 值」写法，挡住误存，不能识别所有秘密。
+const sensitivePattern =
+	/(\b(?:sk|ghp|gho|github_pat|glpat|xox[abp])[-_][A-Za-z0-9_-]{8,}|\bAKIA[A-Z0-9]{16}\b|\bBearer\s+\S{8,}|\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]+|(?:api[_ -]?key|secret|password|passwd|access[_ -]?token|token|cookie|密码|密钥|口令|令牌|验证码)\s*[:：=]\s*\S+)/gi;
+
+const chars = (value) => [...value].length;
+const fold = (value) => value.replace(/\s+/g, " ").trim().toLocaleLowerCase();
+
+/**
+ * 判断文字是否像密码、密钥或令牌。
+ * @param {string} value 待检查的文字
+ * @returns {boolean} 命中凭据形态时为真
+ */
+export function looksSensitive(value) {
+	return new RegExp(sensitivePattern.source, "i").test(value);
+}
+
+/**
+ * 把凭据形态的片段替换为「[已打码]」，用于摘要的输入与输出。
+ * @param {string} value 原文
+ * @returns {string} 打码后的文字
+ */
+export function redact(value) {
+	return value.replace(sensitivePattern, "[已打码]");
+}
+
+function requireWorkspaceId(value) {
+	if (typeof value !== "string" || !workspacePattern.test(value)) throw new Error("请选择已授权的工作区。");
+}
+
+/**
+ * 校验一条偏好的文字：去首尾空白，非空、不超过 200 字、不像凭据。
+ * @param {unknown} value 偏好文字
+ * @returns {string} 规范化后的文字
+ */
+export function preferenceText(value) {
+	const text = typeof value === "string" ? value.trim() : "";
+	if (!text) throw new Error("偏好不能为空。");
+	if (chars(text) > entryLimit) throw new Error(`每条偏好最多 ${entryLimit} 字。`);
+	if (looksSensitive(text)) throw new Error("内容像是密码、密钥或令牌，不能保存到记忆。");
+	return text;
+}
+
+/**
+ * 校验个人资料：三个字段都是字符串，按字段限长，不像凭据。
+ * @param {unknown} input { name, role, about }
+ * @returns {{name: string, role: string, about: string}} 规范化后的资料
+ */
+export function profileFrom(input) {
+	const profile = {};
+	for (const [key, limit] of Object.entries(profileLimits)) {
+		const value = input?.[key] ?? "";
+		if (typeof value !== "string") throw new Error("无效的个人资料。");
+		const text = value.trim();
+		if (chars(text) > limit) throw new Error(`${profileLabels[key]}最多 ${limit} 字。`);
+		if (looksSensitive(text)) throw new Error("内容像是密码、密钥或令牌，不能保存到记忆。");
+		profile[key] = text;
+	}
+	return profile;
+}
+
+/**
+ * 校验整理用模型的引用；空值表示跟随当前模型。
+ * @param {unknown} value { serviceId, modelId } 或 null
+ * @returns {{serviceId: string, modelId: string} | undefined} 规范化后的引用
+ */
+export function modelRef(value) {
+	if (value === null || value === undefined) return undefined;
+	const valid = (text) => typeof text === "string" && text.length > 0 && text.length <= 200;
+	if (!valid(value.serviceId) || !valid(value.modelId)) throw new Error("请选择模型库里的模型。");
+	return { serviceId: value.serviceId, modelId: value.modelId };
+}
+
+const emptyScope = () => ({ next: 1, entries: [] });
+const emptyProfile = () => ({ name: "", role: "", about: "" });
+
+/** 读取时逐项校验，坏条目丢弃，不让一处损坏拖垮整份记忆。 */
+function scopeFrom(value, prefix) {
+	const scope = emptyScope();
+	if (!value || typeof value !== "object") return scope;
+	const seen = new Set();
+	for (const item of Array.isArray(value.entries) ? value.entries : []) {
+		if (!entryPattern.test(item?.entry) || !item.entry.startsWith(prefix) || seen.has(item.entry)) continue;
+		if (typeof item.text !== "string" || !item.text.trim() || chars(item.text) > entryLimit) continue;
+		seen.add(item.entry);
+		scope.entries.push({
+			entry: item.entry,
+			text: item.text,
+			updatedAt: Number.isFinite(item.updatedAt) ? item.updatedAt : 0,
+		});
+	}
+	const used = Math.max(0, ...scope.entries.map(({ entry }) => Number(entry.slice(1))));
+	scope.next = Number.isInteger(value.next) && value.next > used ? value.next : used + 1;
+	if (Number.isFinite(value.clearedAt)) scope.clearedAt = value.clearedAt;
+	return scope;
+}
+
+function summaryFrom(value) {
+	if (!value || typeof value !== "object" || typeof value.content !== "string" || !Number.isFinite(value.updatedAt))
+		return undefined;
+	const through = value.through;
+	if (!through || typeof through.requestId !== "string" || !Number.isFinite(through.endedAt)) return undefined;
+	return {
+		title: typeof value.title === "string" ? value.title.slice(0, 200) : "",
+		content: value.content.slice(0, summaryLimit),
+		through: { requestId: through.requestId, endedAt: through.endedAt },
+		updatedAt: value.updatedAt,
+	};
+}
+
+const total = (entries) => entries.reduce((sum, { text }) => sum + chars(text), 0);
+
+/**
+ * 记忆存储：开关、起点、整理模型、个人资料、偏好与累计放在 memory.json，会话摘要按工作区分文件。
+ * 只有 Main 写入；读写都经同一条串行链，原子替换。
+ * @param {string} directory 资料目录（local-workbench）
+ * @param {{now?: () => number, log?: (entry: object) => void}} [options] 时钟与日志
+ * @returns 记忆读写接口
+ */
+export function createMemory(directory, { now = Date.now, log = () => {} } = {}) {
+	const location = join(directory, "memory.json");
+	const summaryDirectory = join(directory, "memory-summaries");
+	const summaryPath = (workspaceId) => join(summaryDirectory, `${workspaceId}.json`);
+	let data;
+	const summaryCache = new Map();
+	let writes = Promise.resolve();
+	// 退出后排队中的读写一律跳过：资料目录可能正被清理（测试）或进程即将结束。
+	let closed = false;
+	// memory.json 读不出（如 Windows 上被短暂占用）或格式未知时为真：本次按关闭处理且不写盘，免得缺省值覆盖已保存的内容。
+	let unavailable = false;
+	const unavailableText = "记忆文件暂时无法读取，为免覆盖已保存的内容，本次不带入记忆，也不能修改；重启 Flower 后再试。";
+
+	/**
+	 * 读取记忆文件：不存在时为空；内容损坏时改名备份后按空处理；其余读取错误抛出，调用方不得写回。
+	 * @param {string} path 文件路径
+	 * @param {string} file 日志里的文件类别
+	 * @returns {Promise<unknown>} 已保存的 JSON
+	 */
+	async function readStored(path, file) {
+		try {
+			return await readJson(path);
+		} catch (error) {
+			if (!(error instanceof SyntaxError)) throw error;
+			// 损坏的原文件保留备查，之后按空记忆继续；不改名就会在下次写入时被覆盖。
+			const backup = `${path}.broken-${now()}`;
+			await rename(path, backup);
+			log({ category: "memory-file-broken", file, backup });
+			return undefined;
+		}
+	}
+
+	const scopeOf = (scope, workspaceId) => {
+		if (scope === "global") return data.global;
+		requireWorkspaceId(workspaceId);
+		data.workspaces[workspaceId] ??= emptyScope();
+		return data.workspaces[workspaceId];
+	};
+
+	async function persist() {
+		const workspaces = {};
+		// 条目删光的工作区也保留编号计数，删除过的编号重启后不复用。
+		for (const [id, scope] of Object.entries(data.workspaces))
+			if (scope.entries.length || scope.clearedAt || scope.next > 1) workspaces[id] = scope;
+		await writeJson(location, { schemaVersion: 1, ...data, workspaces });
+	}
+
+	const settings = () => ({ enabled: data.enabled, since: data.since, model: data.model, stats: { ...data.stats } });
+
+	function serial(apply) {
+		const next = writes.then(() => {
+			if (closed) throw new Error("记忆已关闭。");
+			return apply();
+		});
+		writes = next.catch(() => {});
+		return next;
+	}
+
+	function modify(apply) {
+		return serial(async () => {
+			if (unavailable) throw new Error(unavailableText);
+			const before = structuredClone(data);
+			try {
+				const result = await apply();
+				await persist();
+				return result;
+			} catch (error) {
+				data = before;
+				throw error;
+			}
+		});
+	}
+
+	async function readSummaries(workspaceId) {
+		if (summaryCache.has(workspaceId)) return summaryCache.get(workspaceId);
+		const summaries = {};
+		let stored;
+		try {
+			stored = await readStored(summaryPath(workspaceId), "summaries");
+		} catch (error) {
+			// 读不出时不缓存空结果并抛出：按空处理再写入会覆盖其余摘要。
+			log({ category: "memory-read-failed", file: "summaries", message: error.message });
+			throw new Error("会话摘要暂时无法读取，请稍后再试。");
+		}
+		if (stored?.schemaVersion === 1 && stored.summaries && typeof stored.summaries === "object")
+			for (const [session, value] of Object.entries(stored.summaries)) {
+				const summary = summaryFrom(value);
+				if (summary) summaries[session] = summary;
+			}
+		summaryCache.set(workspaceId, summaries);
+		return summaries;
+	}
+
+	async function writeSummaries(workspaceId, summaries) {
+		summaryCache.set(workspaceId, summaries);
+		if (Object.keys(summaries).length) await writeJson(summaryPath(workspaceId), { schemaVersion: 1, summaries });
+		else await rm(summaryPath(workspaceId), { force: true });
+	}
+
+	async function summaryWorkspaces() {
+		try {
+			return (await readdir(summaryDirectory))
+				.filter((name) => name.endsWith(".json"))
+				.map((name) => name.slice(0, -5))
+				.filter((id) => workspacePattern.test(id));
+		} catch (error) {
+			if (error.code === "ENOENT") return [];
+			throw error;
+		}
+	}
+
+	return {
+		/** 退出时调用：之后排队的读写不再执行。 */
+		close() {
+			closed = true;
+		},
+		/**
+		 * 读取 memory.json：不存在时按缺省开启并记下起点；内容损坏时备份原文件后按空记忆开始；
+		 * 读不出或格式未知（如更新版本写的）时本次按关闭处理且不写盘。
+		 * @returns {Promise<void>}
+		 */
+		load() {
+			return serial(async () => {
+				let stored;
+				unavailable = false;
+				try {
+					stored = await readStored(location, "memory");
+				} catch (error) {
+					unavailable = true;
+					log({ category: "memory-read-failed", file: "memory", message: error.message });
+				}
+				const valid = stored?.schemaVersion === 1;
+				if (stored !== undefined && !valid) {
+					unavailable = true;
+					log({ category: "memory-read-failed", file: "memory", message: "未知的文件格式" });
+				}
+				const workspaces = {};
+				if (valid && stored.workspaces && typeof stored.workspaces === "object")
+					for (const [id, scope] of Object.entries(stored.workspaces))
+						if (workspacePattern.test(id)) workspaces[id] = scopeFrom(scope, "w");
+				let profile = emptyProfile();
+				try {
+					profile = profileFrom(stored?.profile);
+				} catch {}
+				let model;
+				try {
+					model = modelRef(stored?.model);
+				} catch {}
+				data = {
+					enabled: unavailable ? false : valid ? stored.enabled !== false : true,
+					since: valid && Number.isFinite(stored.since) ? stored.since : now(),
+					...(model && { model }),
+					profile,
+					global: scopeFrom(stored?.global, "g"),
+					workspaces,
+					stats: {
+						calls: Number.isInteger(stored?.stats?.calls) ? stored.stats.calls : 0,
+						tokens: Number.isFinite(stored?.stats?.tokens) ? stored.stats.tokens : 0,
+					},
+				};
+				// 首次加载就落盘，起点从升级这一刻算，之后重启不会前移（D2：不回溯旧会话）。
+				if (stored === undefined && !unavailable) await persist();
+			});
+		},
+		/**
+		 * 当前设置：开关、起点、整理模型与累计。
+		 * @returns {{enabled: boolean, since: number, model?: object, stats: {calls: number, tokens: number}}}
+		 */
+		settings,
+		/**
+		 * 某个工作区的清空时间；没有清空过时为 0。
+		 * @param {string} workspaceId 工作区编号
+		 * @returns {number} 清空时间
+		 */
+		clearedAt(workspaceId) {
+			return data.workspaces[workspaceId]?.clearedAt ?? 0;
+		},
+		/**
+		 * 交给 worker 的视图：关闭时只有开关；开启时含资料与全部偏好（只有编号与文字）。
+		 * @returns {object} 提示词视图
+		 */
+		view() {
+			if (!data.enabled) return { enabled: false };
+			const entries = (scope) => scope.entries.map(({ entry, text }) => ({ entry, text }));
+			const workspaces = {};
+			for (const [id, scope] of Object.entries(data.workspaces)) if (scope.entries.length) workspaces[id] = entries(scope);
+			return { enabled: true, profile: { ...data.profile }, global: entries(data.global), workspaces };
+		},
+		/**
+		 * 某个工作区会带入的偏好条数与是否有个人资料，供上下文详情显示。
+		 * @param {string} workspaceId 工作区编号
+		 * @returns {{profile: boolean, preferences: number} | undefined} 关闭或没有可带入的内容时为空
+		 */
+		applied(workspaceId) {
+			if (!data.enabled) return undefined;
+			const profile = Object.values(data.profile).some(Boolean);
+			const preferences = data.global.entries.length + (data.workspaces[workspaceId]?.entries.length ?? 0);
+			return profile || preferences ? { profile, preferences } : undefined;
+		},
+		/**
+		 * 记忆页的完整状态：设置、资料、各范围偏好与各工作区的摘要（不含墓碑）。
+		 * @returns {Promise<object>} 状态
+		 */
+		state() {
+			return serial(async () => {
+				const summaries = {};
+				for (const workspaceId of await summaryWorkspaces()) {
+					// 某个工作区的摘要读不出时只跳过它，不影响记忆页其余内容。
+					const stored = await readSummaries(workspaceId).catch(() => undefined);
+					if (!stored) continue;
+					const list = Object.entries(stored)
+						.filter(([, summary]) => summary.content)
+						.map(([session, { title, content, updatedAt }]) => ({ session, title, content, updatedAt }))
+						.sort((left, right) => right.updatedAt - left.updatedAt);
+					if (list.length) summaries[workspaceId] = list;
+				}
+				const workspaces = {};
+				for (const [id, scope] of Object.entries(data.workspaces))
+					if (scope.entries.length) workspaces[id] = structuredClone(scope.entries);
+				return {
+					...settings(),
+					profile: { ...data.profile },
+					global: structuredClone(data.global.entries),
+					workspaces,
+					summaries,
+					limits: { entry: entryLimit, scope: scopeLimit, profile: { ...profileLimits } },
+					...(unavailable && { unavailable: unavailableText }),
+				};
+			});
+		},
+		/**
+		 * 打开或关闭记忆；重新打开时起点改为现在，关掉期间的对话不整理。
+		 * @param {boolean} enabled 是否开启
+		 * @returns {Promise<void>}
+		 */
+		async setEnabled(enabled) {
+			if (typeof enabled !== "boolean") throw new Error("无效的记忆开关。");
+			return modify(() => {
+				if (enabled && !data.enabled) data.since = now();
+				data.enabled = enabled;
+			});
+		},
+		/**
+		 * 设置整理用模型；null 为跟随当前模型。
+		 * @param {{serviceId: string, modelId: string} | null} value 模型引用
+		 * @returns {Promise<void>}
+		 */
+		async setModel(value) {
+			const model = modelRef(value);
+			return modify(() => {
+				if (model) data.model = model;
+				else delete data.model;
+			});
+		},
+		/**
+		 * 保存个人资料。
+		 * @param {{name?: string, role?: string, about?: string}} input 资料
+		 * @returns {Promise<object>} 保存后的资料
+		 */
+		async saveProfile(input) {
+			const profile = profileFrom(input);
+			return modify(() => {
+				data.profile = profile;
+				return { ...profile };
+			});
+		},
+		/**
+		 * 新增或编辑一条偏好。同范围内容相同时：新增返回已有条目并标 existing，编辑报错。
+		 * @param {{scope: "global" | "workspace", workspaceId?: string, entry?: string, text: string}} input 偏好
+		 * @returns {Promise<{entry: string, scope: string, text: string, existing?: true, left: number}>} 保存结果与本范围剩余字数
+		 */
+		async savePreference({ scope, workspaceId, entry, text }) {
+			if (scope !== "global" && scope !== "workspace") throw new Error("无效的偏好范围。");
+			const value = preferenceText(text);
+			return modify(() => {
+				const target = scopeOf(scope, workspaceId);
+				const old = entry === undefined ? undefined : target.entries.find((item) => item.entry === entry);
+				if (entry !== undefined && !old) throw new Error("这条偏好已不存在。");
+				const duplicate = target.entries.find((item) => item !== old && fold(item.text) === fold(value));
+				const left = () => scopeLimit - total(target.entries);
+				if (duplicate) {
+					if (old) throw new Error("已有相同的偏好。");
+					return { entry: duplicate.entry, scope, text: duplicate.text, existing: true, left: left() };
+				}
+				const others = target.entries.filter((item) => item !== old);
+				if (total(others) + chars(value) > scopeLimit)
+					throw new Error(`${scope === "global" ? "全局" : "本工作区"}偏好合计最多 ${scopeLimit} 字，请合并或删除旧条目。`);
+				const saved = {
+					entry: old?.entry ?? `${scope === "global" ? "g" : "w"}${target.next++}`,
+					text: value,
+					updatedAt: now(),
+				};
+				if (old) target.entries[target.entries.indexOf(old)] = saved;
+				else target.entries.push(saved);
+				return { entry: saved.entry, scope, text: value, left: left() };
+			});
+		},
+		/**
+		 * 删除一条偏好；编号删除后不复用。
+		 * @param {{scope: "global" | "workspace", workspaceId?: string, entry: string}} input 条目
+		 * @returns {Promise<{entry: string, text: string}>} 被删除的条目
+		 */
+		async deletePreference({ scope, workspaceId, entry }) {
+			if (scope !== "global" && scope !== "workspace") throw new Error("无效的偏好范围。");
+			return modify(() => {
+				const target = scopeOf(scope, workspaceId);
+				const index = target.entries.findIndex((item) => item.entry === entry);
+				if (index < 0) throw new Error("这条偏好已不存在。");
+				const [removed] = target.entries.splice(index, 1);
+				return { entry: removed.entry, text: removed.text };
+			});
+		},
+		/**
+		 * 清空：按工作区删偏好与摘要并记下清空时间；全部清空还删资料并把起点改为现在。
+		 * @param {{workspaceId?: string, all?: boolean}} input 范围
+		 * @returns {Promise<void>}
+		 */
+		async clear({ workspaceId, all } = {}) {
+			if (!all) requireWorkspaceId(workspaceId);
+			return modify(async () => {
+				if (all) {
+					const at = now();
+					data.profile = emptyProfile();
+					data.global = { ...emptyScope(), next: data.global.next };
+					// 保留各工作区的编号计数，清空前用过的编号不复用。
+					data.workspaces = Object.fromEntries(
+						Object.entries(data.workspaces).map(([id, scope]) => [id, { next: scope.next, entries: [] }]),
+					);
+					data.since = at;
+					for (const id of await summaryWorkspaces()) await writeSummaries(id, {});
+					summaryCache.clear();
+					return;
+				}
+				const target = scopeOf("workspace", workspaceId);
+				data.workspaces[workspaceId] = { next: target.next, entries: [], clearedAt: now() };
+				await writeSummaries(workspaceId, {});
+			});
+		},
+		/**
+		 * 累加一次整理的调用与 tokens。
+		 * @param {number} tokens 本次用量
+		 * @returns {Promise<void>}
+		 */
+		recordCall(tokens) {
+			return modify(() => {
+				data.stats.calls += 1;
+				data.stats.tokens += Number.isFinite(tokens) && tokens > 0 ? tokens : 0;
+			});
+		},
+		/**
+		 * 读取某个会话的摘要记录（含墓碑）。
+		 * @param {string} workspaceId 工作区编号
+		 * @param {string} session 会话编号
+		 * @returns {Promise<object | undefined>} 摘要记录
+		 */
+		async summary(workspaceId, session) {
+			requireWorkspaceId(workspaceId);
+			return serial(async () => structuredClone((await readSummaries(workspaceId))[session]));
+		},
+		/**
+		 * 某个工作区全部有内容的摘要，按更新时间从新到旧。
+		 * @param {string} workspaceId 工作区编号
+		 * @returns {Promise<{session: string, title: string, content: string, updatedAt: number}[]>} 摘要
+		 */
+		async summaries(workspaceId) {
+			requireWorkspaceId(workspaceId);
+			return serial(async () =>
+				Object.entries(await readSummaries(workspaceId))
+					.filter(([, summary]) => summary.content)
+					.map(([session, { title, content, updatedAt }]) => ({ session, title, content, updatedAt }))
+					.sort((left, right) => right.updatedAt - left.updatedAt),
+			);
+		},
+		/**
+		 * 写回一条摘要。生成期间被关闭、清空，或该会话的摘要在开始后被删除、更新时丢弃结果。
+		 * 超过每个工作区 200 条时，把最旧的转成只记位置的墓碑。
+		 * @param {string} workspaceId 工作区编号
+		 * @param {string} session 会话编号
+		 * @param {{title: string, content: string, through: {requestId: string, endedAt: number}}} record 摘要
+		 * @param {number} startedAt 本次整理开始的时间
+		 * @returns {Promise<boolean>} 是否写入
+		 */
+		async putSummary(workspaceId, session, record, startedAt) {
+			requireWorkspaceId(workspaceId);
+			return serial(async () => {
+				if (
+					unavailable ||
+					!data.enabled ||
+					data.since > startedAt ||
+					(data.workspaces[workspaceId]?.clearedAt ?? 0) > startedAt
+				)
+					return false;
+				const summaries = { ...(await readSummaries(workspaceId)) };
+				if ((summaries[session]?.updatedAt ?? 0) > startedAt) return false;
+				const saved = summaryFrom({ ...record, content: redact(record.content), updatedAt: now() });
+				if (!saved) return false;
+				summaries[session] = saved;
+				const live = Object.entries(summaries)
+					.filter(([, item]) => item.content)
+					.sort(([, left], [, right]) => left.updatedAt - right.updatedAt);
+				for (const [id, item] of live.slice(0, Math.max(0, live.length - summariesPerWorkspace)))
+					summaries[id] = { ...item, title: "", content: "" };
+				await writeSummaries(workspaceId, summaries);
+				return true;
+			});
+		},
+		/**
+		 * 删除一条摘要，留下只记位置的墓碑：该会话有新消息前不会重新生成。
+		 * @param {string} workspaceId 工作区编号
+		 * @param {string} session 会话编号
+		 * @returns {Promise<boolean>} 是否删除了摘要
+		 */
+		async deleteSummary(workspaceId, session) {
+			requireWorkspaceId(workspaceId);
+			return serial(async () => {
+				const summaries = { ...(await readSummaries(workspaceId)) };
+				const old = summaries[session];
+				if (!old?.content) return false;
+				summaries[session] = { ...old, title: "", content: "", updatedAt: Math.max(now(), old.updatedAt + 1) };
+				await writeSummaries(workspaceId, summaries);
+				return true;
+			});
+		},
+		/**
+		 * 会话删除后，连墓碑一起删掉它们的摘要。
+		 * @param {string[]} sessions 会话编号
+		 * @returns {Promise<void>}
+		 */
+		removeSessions(sessions) {
+			const ids = new Set(sessions);
+			if (!ids.size) return Promise.resolve();
+			return serial(async () => {
+				for (const workspaceId of await summaryWorkspaces()) {
+					// 读不出的摘要文件跳过，不阻塞会话文件的清理；残留的摘要在会话不存在时不会被搜到。
+					const summaries = await readSummaries(workspaceId).catch(() => undefined);
+					if (!summaries || !Object.keys(summaries).some((id) => ids.has(id))) continue;
+					await writeSummaries(workspaceId, Object.fromEntries(Object.entries(summaries).filter(([id]) => !ids.has(id))));
+				}
+			});
+		},
+	};
+}

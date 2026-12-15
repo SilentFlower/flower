@@ -13,6 +13,7 @@
 		usage: by("usage-settings"),
 		appearance: by("appearance-page"),
 		instructions: by("instructions-dialog"),
+		memory: by("memory-settings"),
 		mcp: by("mcp-settings"),
 		permissions: by("permission-settings"),
 		notify: by("notify-settings"),

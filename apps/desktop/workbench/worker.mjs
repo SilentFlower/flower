@@ -11,6 +11,7 @@ import { browserActions, browserKeys, browserOperations } from "./browser-agent.
 import { fileTools, toolPath } from "./file-tools.mjs";
 import { createGoalTools, goalApprovedNote, goalPrompt } from "./goal-tools.mjs";
 import { createLocalExtensions } from "./local-extensions.mjs";
+import { createMemoryTools, memoryFrom, memoryGuide, memoryPrompt } from "./memory-tools.mjs";
 import { isFailureText } from "./model-failure.mjs";
 import {
 	approvedNote,
@@ -80,6 +81,8 @@ const workspaceNoteLimit = 8000;
 const thoughtLimit = 4000;
 // 用户在设置中保存的个人全局指令，由 Host 随初始化与保存下发。
 let personalInstructions = "";
+// 记忆视图（开关、个人资料与各范围偏好），由 Host 随初始化与每次变更下发。
+let memoryView = { enabled: false };
 // 自动压缩设置；Main 未下发时为 undefined，沿用运行时原有的触发线。
 let compactionPolicy;
 
@@ -135,7 +138,7 @@ const browserPrompt =
 	"需要登录或交互的网页用 browser，先 snapshot 再按编号操作；登录、验证码、支付请用户在右栏自己完成，不索要密码。";
 
 /**
- * 拼装系统提示：基础提示、联网说明、命令环境、侧边追问或子代理说明，再附个人全局指令与工作区约定。口径偏好不覆盖安全与工具规则。
+ * 拼装系统提示：基础提示、联网说明、命令环境、侧边追问或子代理说明，再附个人全局指令、工作区约定与记忆。口径偏好不覆盖安全与工具规则。
  * @param {boolean} readOnly 是否侧边追问
  * @param {{text: string, truncated: boolean} | undefined} notes FLOWER.md 内容
  * @param {{prompt: string} | undefined} role 子代理角色，主会话与侧边追问为空
@@ -143,9 +146,19 @@ const browserPrompt =
  * @param {string[]} [folders] 附加目录段
  * @param {boolean} [plan] 是否为计划消息，追加计划说明，位于口径偏好之前，冲突时以它为准
  * @param {string} [objective] 目标模式的目标原文，追加目标说明，位置同计划说明
+ * @param {{notes: string, tool: boolean}} [memory] 记忆段（个人资料与偏好，排在 FLOWER.md 之后）与是否授予 memory 工具
  * @returns {string} 系统提示
  */
-function composePrompt(readOnly, notes, role, shell, folders = [], plan = false, objective = undefined) {
+function composePrompt(
+	readOnly,
+	notes,
+	role,
+	shell,
+	folders = [],
+	plan = false,
+	objective = undefined,
+	memory = { notes: "", tool: false },
+) {
 	const sections = [basePrompt, webPrompt];
 	if (shell) sections.push(`命令环境：${shell}。`);
 	if (folders.length) sections.push(folders.join("\n"));
@@ -153,15 +166,17 @@ function composePrompt(readOnly, notes, role, shell, folders = [], plan = false,
 	else if (readOnly) sections.push(sidePrompt);
 	else
 		sections.push(browserPrompt, "仅在确实需要用户作决定时使用 ask_user_question。提交问题后等待选项结果，用户可跳过。");
+	if (memory.tool) sections.push(memoryGuide);
 	if (plan) sections.push(planPrompt);
 	if (objective) sections.push(goalPrompt(objective));
-	if (personalInstructions || notes) {
+	if (personalInstructions || notes || memory.notes) {
 		sections.push("以下是用户设定的口径偏好，作为回答与分析时的默认约定；与上文的安全、数据与工具规则冲突时以上文为准。");
 		if (personalInstructions) sections.push(`【个人全局指令】\n${personalInstructions}`);
 		if (notes)
 			sections.push(
 				`【工作区约定（FLOWER.md）】\n${notes.text}${notes.truncated ? "\n（超过 8000 字的部分未读取）" : ""}`,
 			);
+		if (memory.notes) sections.push(memory.notes);
 	}
 	return sections.join("\n\n");
 }
@@ -693,6 +708,39 @@ function goalCall(session, op, fields, signal) {
 	return hostCall("goal", { session, requestId: run.requestId, runId: run.runId, op, ...fields }, signal);
 }
 
+/**
+ * 交给 Main 处理一次记忆操作（保存、更新、删除偏好，搜索与读取过往会话）。
+ * @param {string} session 发起的会话
+ * @param {string} op 操作
+ * @param {object} fields 已校验的参数；目标会话用 conversation，不用 id（id 是帧编号）
+ * @param {AbortSignal} [signal] 取消信号
+ * @returns {Promise<unknown>} Main 的处理结果
+ */
+function memoryCall(session, op, fields, signal) {
+	const run = running.get(session);
+	if (!run) return Promise.reject(new Error("当前运行已结束。"));
+	return hostCall("memory", { session, requestId: run.requestId, runId: run.runId, op, ...fields }, signal);
+}
+
+/**
+ * 本轮用户亲口说的话（原话与已送达的插话），供 memory 工具判定写入；侧边追问、自动化运行与合成的原话不允许写入。
+ * @param {string} session 发起的会话
+ * @param {boolean} side 是否侧边追问
+ * @returns {Promise<{texts: string[]} | {reason: string}>} 原话或不允许写入的原因
+ */
+async function spokenTexts(session, side) {
+	if (side) return { reason: "侧边追问只能查看记忆。" };
+	if (subagentScopes.get(session) === "inline") return { reason: "自动化运行只能查看记忆。" };
+	const run = running.get(session);
+	if (!run) return { reason: "当前运行已结束。" };
+	const record = (await runtime.getSession(session)).requests.find(({ requestId }) => requestId === run.requestId);
+	const texts = [
+		requestHistory.spokenInput(session, run.requestId),
+		...(record?.steers ?? []).map(({ input }) => input),
+	].filter((text) => typeof text === "string" && text.trim());
+	return texts.length ? { texts } : { reason: "这一轮不是用户亲自发的消息。" };
+}
+
 async function planRun(scope) {
 	if (!scope.parent) {
 		const run = running.get(scope.sessionId);
@@ -860,6 +908,7 @@ function init(frame) {
 	model = frame.model;
 	models = modelChoices(frame.models);
 	personalInstructions = typeof frame.instructions === "string" ? frame.instructions.slice(0, 4000) : "";
+	memoryView = memoryFrom(frame.memory);
 	compactionPolicy = compactionFrom(frame.compaction);
 	sessionsDirectory = frame.directory;
 	// Main 带来助手程序路径时，worker 的搜索、查找与技能扫描用自己的助手实例。
@@ -917,6 +966,8 @@ function init(frame) {
 			const planGrant = !scope.parent && !side && nextPlans.get(owner) === true;
 			// 目标同理：只有主会话的目标轮有目标说明与两个工具，其余请求的授权与没有目标时完全相同。
 			const goalGrant = !scope.parent && !side ? nextGoals.get(owner) : undefined;
+			// 子代理和全局指令一样带资料与偏好，但不给 memory 工具；写入限制在工具执行时判定。
+			const memoryTool = memoryView.enabled && !scope.parent;
 			// 侧边追问不发起审批；只读角色与计划消息（含它派出的子代理）只能为工作区外的读取请求批准，修改类请求一律按只读处理。
 			const approve = side
 				? async () => "read"
@@ -1026,6 +1077,12 @@ function init(frame) {
 							: createQuestionTool((questions, signal) => askQuestion(scope.sessionId, questions, signal)),
 						planGrant ? createPlanTool(planned) : [],
 						goalGrant ? createGoalTools((op, fields, signal) => goalCall(scope.sessionId, op, fields, signal)) : [],
+						memoryTool
+							? createMemoryTools(
+									(op, fields, signal) => memoryCall(scope.sessionId, op, fields, signal),
+									() => spokenTexts(scope.sessionId, side),
+								)
+							: [],
 						// 关掉联网的角色既不读网页也不搜索，服务商自带搜索也不带（见 route.offline）。
 						role?.scope.web === false
 							? []
@@ -1055,6 +1112,7 @@ function init(frame) {
 					folderNotes(workspace, readOnly || planGrant),
 					planGrant,
 					goalGrant?.objective,
+					{ notes: memoryPrompt(memoryView, workspace.id), tool: memoryTool },
 				),
 				// 子会话的声明会被运行时忽略，这里也只给登记了开放范围的父会话。
 				...(scopeName && {
@@ -1348,9 +1406,15 @@ port.on("message", async ({ data: frame }) => {
 		return;
 	}
 	if (
-		["mcp-tools-result", "mcp-call-result", "web-result", "shell-result", "shell-job-result", "goal-result"].includes(
-			frame.type,
-		)
+		[
+			"mcp-tools-result",
+			"mcp-call-result",
+			"web-result",
+			"shell-result",
+			"shell-job-result",
+			"goal-result",
+			"memory-result",
+		].includes(frame.type)
 	) {
 		hostCalls.get(frame.id)?.(frame);
 		return;
@@ -1368,6 +1432,7 @@ port.on("message", async ({ data: frame }) => {
 		} else if (frame.type === "instructions" && runtime)
 			personalInstructions = typeof frame.text === "string" ? frame.text.slice(0, 4000) : "";
 		else if (frame.type === "compaction" && runtime) compactionPolicy = compactionFrom(frame);
+		else if (frame.type === "memory" && runtime) memoryView = memoryFrom(frame.view);
 		else {
 			if (!runtime || typeof frame.session !== "string" || !/^[a-f\d-]{36}$/.test(frame.session))
 				throw new Error("无效会话");
