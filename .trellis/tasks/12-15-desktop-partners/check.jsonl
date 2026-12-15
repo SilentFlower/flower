@@ -1,0 +1,7 @@
+{"file": ".trellis/tasks/12-15-desktop-partner-group-chat/prd.md", "reason": "父任务：来源、决定、子任务分工与整体验收"}
+{"file": ".trellis/tasks/12-15-desktop-partner-group-chat/research/cindy-qone-multi-agent.md", "reason": "Cindy 伙伴、群聊、分工的参照"}
+{"file": ".trellis/tasks/12-15-desktop-partners/research/private-chat-shape.md", "reason": "私聊形态的调研与结论"}
+{"file": ".trellis/tasks/12-15-desktop-partner-group-chat/research/orca-bots.md", "reason": "Orca Bots 与编排的参照"}
+{"file": ".trellis/tasks/12-15-desktop-partners/research/memory-current.md", "reason": "现有记忆系统的存储、工具、摘要与搜索"}
+{"file": ".trellis/tasks/12-15-desktop-partners/research/ui-patterns-and-subagent-editor.md", "reason": "伙伴页可复用的界面模式与子代理编辑器改动点"}
+{"file": ".trellis/tasks/12-15-desktop-partners/research/session-model-permission.md", "reason": "会话、模型、权限与提示词链路"}

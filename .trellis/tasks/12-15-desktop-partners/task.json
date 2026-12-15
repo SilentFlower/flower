@@ -1,0 +1,47 @@
+{
+  "id": "desktop-partners",
+  "name": "desktop-partners",
+  "title": "Desktop：伙伴（新建、私聊、记忆）",
+  "description": "",
+  "status": "completed",
+  "dev_type": null,
+  "scope": null,
+  "package": "flower-desktop",
+  "priority": "P2",
+  "creator": "silentflower",
+  "assignee": "silentflower",
+  "createdAt": "2026-12-15",
+  "completedAt": "2026-12-15",
+  "closeout": {
+    "status": "closed",
+    "closedAt": "2026-12-15T14:40:27Z",
+    "blockers": []
+  },
+  "branch": null,
+  "base_branch": "main",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [],
+  "parent": "12-15-desktop-partner-group-chat",
+  "relatedFiles": [],
+  "notes": "",
+  "meta": {},
+  "progress": {
+    "completedSteps": [
+      "子代理编辑器简化",
+      "伙伴目录与头像",
+      "伙伴笔记、跨工作区搜索与每天整理",
+      "会话带伙伴、伙伴模型与身份段",
+      "伙伴页、会话行与回复署名",
+      "测试与 Windows 验收（partners-candidate-3、-5）",
+      "Check-All（CHK-001、CHK-002 已修复，重检通过）",
+      "规范更新"
+    ],
+    "partialStep": null,
+    "nextStep": "规划子任务 2「伙伴群聊讨论」（12-15-desktop-group-chat），做完后与本子任务一起发版",
+    "notes": "",
+    "updatedAt": "2026-12-15T14:40:27Z"
+  }
+}
