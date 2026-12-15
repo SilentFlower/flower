@@ -2083,7 +2083,7 @@ window.agentUI = (() => {
 	 * 更新同一会话的消息，保留工具折叠、键盘焦点与阅读位置；切换会话时记住并恢复各自的位置。
 	 * @param {HTMLElement} root 消息列表
 	 * @param {HTMLElement} scroll 滚动区域
-	 * @param {object} actions 取消与打开交付物
+	 * @param {object} actions 取消与打开交付物；可选的 view(id) 返回自定义的消息视图 { node, update(record, last), dispose() }（群聊用），缺省为回复块
 	 * @param {HTMLButtonElement} bottom 回到底部按钮
 	 * @param {HTMLElement} [navigator] 会话导航条，未传时不显示导航
 	 * @returns {object} 消息更新与重置接口
@@ -2153,7 +2153,8 @@ window.agentUI = (() => {
 				let cursor = root.firstElementChild;
 				const list = [...records];
 				for (const [index, record] of list.entries()) {
-					if (!views.has(record.requestId)) views.set(record.requestId, message(record.requestId, actions));
+					if (!views.has(record.requestId))
+						views.set(record.requestId, actions.view?.(record.requestId) ?? message(record.requestId, actions));
 					const view = views.get(record.requestId);
 					view.update(record, index === list.length - 1);
 					if (view.node !== cursor) root.insertBefore(view.node, cursor);

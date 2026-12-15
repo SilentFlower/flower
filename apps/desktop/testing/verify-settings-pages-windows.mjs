@@ -615,6 +615,8 @@ try {
 	await by("settings-close-dialog").click();
 	for (const id of ["sidebar-automation", "sidebar-extensions", "partner-add"]) {
 		await by(id).click();
+		// 侧栏「伙伴」的「＋」是菜单，选「新建伙伴」进入伙伴页。
+		if (id === "partner-add") await page.getByRole("menuitem", { name: "新建伙伴", exact: true }).click();
 		assert(await by("management-page").evaluate((node) => node.scrollWidth <= node.clientWidth));
 		await shot(`15-660深色-${id}`);
 	}

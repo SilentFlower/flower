@@ -24,6 +24,7 @@
 		automation: by("automation-settings"),
 		extensions: by("extension-settings"),
 		partners: by("partner-settings"),
+		groups: by("group-settings"),
 	};
 	const settingsTabs = [...sidebarSettings.querySelectorAll("[data-setting]")];
 	const primaryNav = {
@@ -35,6 +36,7 @@
 		automation: "自动化",
 		extensions: "技能与扩展",
 		partners: "伙伴",
+		groups: "群聊",
 	};
 	// 各页面登记的「有未保存修改」判断；离开前任一为真则先确认。
 	const guards = new Map();

@@ -59,7 +59,8 @@ const nextPlans = new Map();
 const nextGoals = new Map();
 // 可派发子代理的会话：普通会话为 full，自动化计划为 inline（不含后台，结果须在本次执行内收回）。
 const subagentScopes = new Map();
-// 伙伴对话：伙伴身份 { id, name, intro, persona } 与固定的模型 { serviceId, modelId }。Main 每次注册时覆盖，改资料下一轮生效。
+// 伙伴对话：伙伴身份 { id, name, intro, persona }、固定的模型 { serviceId, modelId } 与群聊成员会话的群 { name, members }。
+// Main 每次注册时覆盖，改资料下一轮生效。
 const sessionProfiles = new Map();
 const basePrompt = [
 	"你是 Flower 桌面 Agent，在用户选定的工作区里完成任务：查找和阅读资料、分析数据、修改文件、运行命令。",
@@ -78,6 +79,17 @@ const sidePrompt =
 	"当前是侧边追问：基于此前主会话的记录回答用户的追问，只读取、搜索和分析，不修改文件、不运行命令，也不生成报告或工作簿。";
 const subagentPrompt =
 	"你是主会话派出的子代理，只完成下面交给你的任务。你无法向用户提问；遇到缺失或不确定的信息，在结果中写明，由主会话决定。结果要自成一体：结论、依据（文件、行号、页码、表名）和未完成项。";
+/**
+ * 群聊成员会话的说明：群名、成员与回复规则。每次只交给它上次发言后的群消息，它的回复原样贴进群里。
+ * @param {{name: string, members: {name: string, intro: string}[]}} group 所在的群
+ * @returns {string} 说明
+ */
+const groupPrompt = ({ name, members }) =>
+	[
+		`【群聊】这条对话是你在群「${name}」里的视角。群里有用户和这些伙伴：`,
+		...members.map((member) => `- ${member.name}${member.intro ? `：${member.intro}` : ""}`),
+		"每次会把你上次发言之后的群消息按「名字：内容」发给你，最后一行说明这次你为什么被问。你的回复会原样贴到群里：直接说你要说的，简短，不复述别人说过的；需要某位伙伴接手时在回复里写「@名字」。没有被点名、也没有要补充、纠正或回应的，只回复 NO_REPLY。",
+	].join("\n");
 const workspaceNoteLimit = 8000;
 // 历史里每段思考最多带的字数，避免长会话打开时随历史传输过多推理原文。
 const thoughtLimit = 4000;
@@ -150,6 +162,7 @@ const browserPrompt =
  * @param {string} [objective] 目标模式的目标原文，追加目标说明，位置同计划说明
  * @param {{notes: string, tool: boolean}} [memory] 记忆段（个人资料、偏好与伙伴笔记，排在 FLOWER.md 之后）与是否授予 memory 工具
  * @param {{name: string, intro: string, persona: string}} [partner] 伙伴对话所属的伙伴，子代理与侧边追问为空
+ * @param {{name: string, members: {name: string, intro: string}[]}} [group] 群聊成员会话所在的群，其余会话为空
  * @returns {string} 系统提示
  */
 function composePrompt(
@@ -162,6 +175,7 @@ function composePrompt(
 	objective = undefined,
 	memory = { notes: "", tool: false },
 	partner = undefined,
+	group = undefined,
 ) {
 	const sections = [basePrompt, webPrompt];
 	if (shell) sections.push(`命令环境：${shell}。`);
@@ -169,7 +183,11 @@ function composePrompt(
 	if (role) sections.push(subagentPrompt, role.prompt);
 	else if (readOnly) sections.push(sidePrompt);
 	else
-		sections.push(browserPrompt, "仅在确实需要用户作决定时使用 ask_user_question。提交问题后等待选项结果，用户可跳过。");
+		sections.push(
+			// 群聊成员不操作右栏浏览器（浏览器只跟着当前会话），也就不给浏览器说明。
+			...(group ? [] : [browserPrompt]),
+			"仅在确实需要用户作决定时使用 ask_user_question。提交问题后等待选项结果，用户可跳过。",
+		);
 	// 身份放在固定前缀之后、计划与目标说明之前：同一位伙伴的对话前缀不变，人设管说话与做事方式，不改安全与工具规则。
 	if (partner)
 		sections.push(
@@ -180,6 +198,7 @@ function composePrompt(
 				.filter(Boolean)
 				.join("\n"),
 		);
+	if (partner && group) sections.push(groupPrompt(group));
 	if (memory.tool) sections.push(partner ? partnerMemoryGuide : memoryGuide);
 	if (plan) sections.push(planPrompt);
 	if (objective) sections.push(goalPrompt(objective));
@@ -750,7 +769,18 @@ function partnerProfile(frame) {
 	const ref = frame.modelRef;
 	const modelRef = typeof ref?.serviceId === "string" &&
 		typeof ref.modelId === "string" && { serviceId: ref.serviceId, modelId: ref.modelId };
-	return partner || modelRef ? { ...(partner && { partner }), ...(modelRef && { modelRef }) } : undefined;
+	// 群只跟着伙伴身份生效：成员会话一定带伙伴。
+	const group = partner &&
+		typeof frame.group?.name === "string" &&
+		Array.isArray(frame.group.members) && {
+			name: frame.group.name,
+			members: frame.group.members
+				.filter((member) => typeof member?.name === "string")
+				.map((member) => ({ name: member.name, intro: typeof member.intro === "string" ? member.intro : "" })),
+		};
+	return partner || modelRef
+		? { ...(partner && { partner }), ...(modelRef && { modelRef }), ...(group && { group }) }
+		: undefined;
 }
 
 /**
@@ -1123,8 +1153,8 @@ function init(frame) {
 									read: !side,
 									search: Boolean(web?.provider) && !web?.native,
 								}),
-						// 一个会话一个网页：子代理并行操作会互相打乱页面，侧边追问没有审批卡，都不提供。
-						scope.parent || side
+						// 一个会话一个网页：子代理并行操作会互相打乱页面，侧边追问没有审批卡，群聊成员不在当前会话里，都不提供。
+						scope.parent || side || profile?.group
 							? []
 							: browserTool(scope.sessionId, workspace.id, {
 									screenshot: (choice?.model ?? model).input?.includes("image") ?? false,
@@ -1150,6 +1180,7 @@ function init(frame) {
 						tool: memoryTool,
 					},
 					scope.parent ? undefined : profile?.partner,
+					scope.parent ? undefined : profile?.group,
 				),
 				// 子会话的声明会被运行时忽略，这里也只给登记了开放范围的父会话。
 				...(scopeName && {
@@ -1570,6 +1601,10 @@ port.on("message", async ({ data: frame }) => {
 							...(frame.plan === true && { plan: true }),
 							...(approval && { approve: approval.target }),
 							...(goal?.round && { goal: { round: goal.round, ...(goal.continued && { continued: true }) } }),
+							// 群聊成员的原文由 Main 拼了别人的发言，只有 spoken 是用户在群里亲口说的，记忆判定按它。
+							...(sessionProfiles.get(frame.session)?.group && {
+								group: typeof frame.group?.spoken === "string" ? { spoken: frame.group.spoken } : {},
+							}),
 							...(note && { note }),
 						},
 						(prompt) => runtime.submit(frame.session, prompt, frame.attachments),

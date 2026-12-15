@@ -54,7 +54,8 @@ test("真实 Main：旧服务仍为 Chat Completions；Anthropic 读取列表、
 	const desktop = await launchDesktop(root, { safeStorage });
 	t.after(async () => {
 		await desktop.close();
-		await rm(root, { recursive: true, force: true });
+		// 收尾时会话摘要可能还在写入目录，删除遇到 ENOTEMPTY 时重试。
+		await rm(root, { recursive: true, force: true, maxRetries: 3 });
 	});
 	const { api } = desktop;
 	const terminal = (requestId) => desktop.event((event) => event.requestId === requestId && event.type === "terminal");

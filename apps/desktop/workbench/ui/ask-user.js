@@ -95,16 +95,24 @@ window.flowerQuestion = (root, handlers) => {
 		current = prompt;
 		error.textContent = "";
 		root.hidden = !prompt;
-		live.textContent = prompt ? `当前会话有 ${prompt.questions.length} 个问题待回答。` : "";
+		// 群聊成员的提问写明是哪位伙伴。
+		const who = prompt?.member ? `「${prompt.member.name}」问你：` : "";
+		live.textContent = prompt
+			? prompt.member
+				? `${who}${prompt.questions.length} 个问题待回答。`
+				: `当前会话有 ${prompt.questions.length} 个问题待回答。`
+			: "";
 		body.scrollTop = 0;
 		const questions = prompt?.questions ?? [];
 		quick = questions.length === 1 && !questions[0].multiple;
 		root.toggleAttribute("data-quick", quick);
-		hint.textContent = quick
-			? "点选或按数字键即回答，Esc 跳过"
-			: questions.length > 1
-				? `共 ${questions.length} 题，选好后提交，Esc 跳过`
-				: "可多选，选好后提交，Esc 跳过";
+		hint.textContent = `${who}${
+			quick
+				? "点选或按数字键即回答，Esc 跳过"
+				: questions.length > 1
+					? `共 ${questions.length} 题，选好后提交，Esc 跳过`
+					: "可多选，选好后提交，Esc 跳过"
+		}`;
 		fieldsets = questions.map(({ question, options, multiple }, index) => {
 			const fieldset = element("fieldset", "ask-user-question");
 			const legend = element("legend", "", question);

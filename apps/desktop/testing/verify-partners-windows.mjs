@@ -227,8 +227,10 @@ try {
 	assert.equal(await by("partner-heading").textContent(), "编辑「代码审查」");
 	await partnerRow("代码审查").waitFor();
 	assert.equal(await avatarOf(partnerRow("代码审查")), "a01");
-	// 空白新建：缺省头像是第一张没被用过的通用头像 a05；同名被拒；取消回模板库。
+	// 空白新建：缺省头像是第一张没被用过的通用头像 a05；同名被拒；取消回模板库。「＋」是菜单：新建伙伴、新建群聊。
 	await by("partner-add").click();
+	assert.deepEqual(await page.locator("#partner-row-menu [role=menuitem]").allTextContents(), ["新建伙伴", "新建群聊"]);
+	await page.getByRole("menuitem", { name: "新建伙伴", exact: true }).click();
 	await by("partner-library").waitFor();
 	await page.locator('#partner-library [data-template="blank"]').click();
 	await by("partner-form").waitFor();
@@ -452,6 +454,7 @@ try {
 	);
 	await noOverflow("窄窗侧栏分组", ["sidebar-partner-group"]);
 	await by("partner-add").click();
+	await page.getByRole("menuitem", { name: "新建伙伴", exact: true }).click();
 	await by("partner-library").waitFor();
 	await noOverflow("窄窗模板库", ["partner-scroll", "partner-library"]);
 	await shot("08-深色窄窗模板库");

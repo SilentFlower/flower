@@ -145,6 +145,8 @@ function openSidebarMenu(type, key, trigger) {
 	// 移除工作区会一并删除其中已归档的会话，成员数与 Main 的核对口径都包含它们。
 	const members = state.sessions.filter((entry) => entry.workspaceId === key);
 	const archived = members.filter((entry) => entry.archived).length;
+	// 工作区里的群聊随工作区一起删除。
+	const groupCount = space ? (state.groups ?? []).filter((entry) => entry.workspaceId === key).length : 0;
 	const noun = space ? "工作区" : "会话";
 	const options = [
 		...(space ? [["create", "plus", "新建会话"]] : []),
@@ -187,7 +189,7 @@ function openSidebarMenu(type, key, trigger) {
 					by("sidebar-detail").textContent = rename
 						? ""
 						: space
-							? `从 Flower 移除「${label}」及其 ${members.length} 条会话${archived ? `（含 ${archived} 条已归档）` : ""}。磁盘上的工作区文件会保留。`
+							? `从 Flower 移除「${label}」及其 ${members.length} 条会话${archived ? `（含 ${archived} 条已归档）` : ""}${groupCount ? `、${groupCount} 个群聊` : ""}。磁盘上的工作区文件会保留。`
 							: `将删除「${label}」的聊天记录和附件副本，删除后无法恢复。`;
 					const field = by("sidebar-name");
 					field.hidden = field.disabled = !rename;
@@ -398,6 +400,13 @@ const partnerSettings = window.createPartnerSettings(ui, {
 			}),
 		)(),
 	run: (perform) => action(perform)(),
+	groups: {
+		open: (id) => action(() => goToConversation(() => ui.selectGroup(id)))(),
+		create: (trigger, partner) => groupSettings.create(trigger, partner),
+		edit: (id, trigger) => groupSettings.edit(id, trigger),
+		clear: (group) => action(() => groupSettings.clear(group))(),
+		remove: (group) => action(() => groupSettings.remove(group))(),
+	},
 });
 by("composer-skill-remove").onclick = () => {
 	draftSkills.delete(session);
@@ -797,6 +806,13 @@ const sideChat = window.createSideChat(ui, {
 	apply: applyEvent,
 	errorText: modelError,
 });
+const groupSettings = window.createGroupSettings(ui, { confirm: confirmAction, open: (id) => ui.selectGroup(id) });
+const groupPane = window.createGroupChat(ui, {
+	apply: applyEvent,
+	toast,
+	errorText: modelError,
+	settings: (id, trigger) => groupSettings.edit(id, trigger),
+});
 /** 把回复中的选中文字以引用块插入输入框。@param {string} text 选中文字 @returns {void} */
 function quoteIntoPrompt(text) {
 	const prompt = by("prompt");
@@ -982,7 +998,7 @@ function renderRequests(follow = false) {
 	const homeChanged = workbench.dataset.home !== String(home);
 	workbench.dataset.home = String(home);
 	by("empty").hidden = !home;
-	by("title").hidden = !session;
+	by("title").hidden = !session && !state?.group;
 	by("home-suggestions").hidden = !home;
 	by("thread-scroll").hidden = home;
 	by("history-status").hidden = home || timeline?.loaded || timeline?.failed || Boolean(timeline?.requests.size);
@@ -1290,7 +1306,8 @@ function workspaceBusy(next, space) {
 		next.sessions.some((item) => item.workspaceId === space && running(item)) ||
 		next.sideChats.some(
 			({ parent, busy }) => busy && next.sessions.find(({ id }) => id === parent)?.workspaceId === space,
-		)
+		) ||
+		(next.groups ?? []).some((item) => item.workspaceId === space && item.busy)
 	);
 }
 
@@ -1753,7 +1770,8 @@ function update(next) {
 	state = next;
 	conversationActions.syncUpdate(next.desktopUpdate);
 	model = next.model;
-	session = next.selected;
+	// 选中群时会话区按没有选中会话处理，群聊面板盖在会话区上。
+	session = next.group ? "" : next.selected;
 	const transientIds = next.draftIds ?? [];
 	const accepted = previous?.draft?.id === session && !next.draft && next.sessions.some(({ id }) => id === session);
 	window.flowerImages.setSession(session);
@@ -1853,15 +1871,32 @@ function update(next) {
 	}
 	titlePartner.hidden = !selected?.partner;
 	partnerSettings.sync(next, selected);
+	groupSettings.sync(next);
+	groupPane.sync(next);
+	// 群聊的标题栏：群名、工作区与成员头像，旁边是「群设置」。
+	const titleGroup = by("title-group");
+	const groupKey = JSON.stringify(next.group?.members.map(({ id, avatar }) => [id, avatar]) ?? null);
+	if (titleGroup.dataset.key !== groupKey) {
+		titleGroup.dataset.key = groupKey;
+		by("title-group-members").replaceChildren(
+			...(next.group ? [window.flowerPartnerAvatar.stack(next.group.members, "partner-stack-title")] : []),
+		);
+	}
+	titleGroup.hidden = !next.group;
 	// 伙伴对话的输入框提示写出伙伴名字；其余用外观设置里的提示语。
 	const themePrompt = window.flowerTheme?.saved?.prompt;
 	if (selected?.partner) by("prompt").placeholder = `给 ${selected.partner.name} 发消息…`;
 	else if (themePrompt) by("prompt").placeholder = themePrompt;
 	// 顶栏在标题前标出所属工作区，标题本身的文字保持只有会话名。
 	const titleWorkspace = by("title-workspace");
-	titleWorkspace.textContent = selected?.workspace ?? "";
-	titleWorkspace.title = selected?.path ?? "";
-	titleWorkspace.hidden = !selected?.workspace;
+	titleWorkspace.textContent = next.group?.workspace ?? selected?.workspace ?? "";
+	titleWorkspace.title = next.group?.path ?? selected?.path ?? "";
+	titleWorkspace.hidden = !titleWorkspace.textContent;
+	if (next.group) {
+		by("title").textContent = next.group.name;
+		by("title").title = `${next.group.name} · ${next.group.path}`;
+		by("title").hidden = false;
+	}
 	syncWorkspaceChip(next);
 	showDraftFiles(selected?.attachments, session);
 	showInterrupted(next.interrupted ?? []);
@@ -1973,7 +2008,11 @@ function syncWriteControls(next) {
 	const more = pending ? Math.max(0, (next.approvalCount ?? 1) - 1) : 0;
 	by("write-approval-queue").hidden = !more;
 	by("write-approval-queue").textContent = more ? `还有 ${more} 项待批准` : "";
-	if (pending) by("write-approval-mode").textContent = approvalModeText(pending, mode);
+	// 群聊成员的审批按它自己的档说明，不用输入框上的档位。
+	const pendingMode = pending?.member
+		? modeOptions.find((button) => button.dataset.writeMode === pending.member.writeMode)
+		: mode;
+	if (pending) by("write-approval-mode").textContent = approvalModeText(pending, pendingMode);
 	if (pending?.id === approval?.id) return;
 	approval = pending;
 	writePanel.hidden = !pending;
@@ -2071,7 +2110,9 @@ function renderApproval(pending) {
 	// 子代理的操作按父会话权限审批，标明来源；取消改为停止该子代理。
 	const role = pending.subagent && flowerSubagents.roleName(pending.subagent.role);
 	const action = operationTitles[pending.operation] ?? approvalTitles[pending.category] ?? "继续";
-	by("write-approval-title").textContent = role ? `允许${role}子代理${action}？` : `允许${action}？`;
+	// 群聊成员的审批写明是哪位伙伴。
+	const who = pending.member ? `「${pending.member.name}」` : "";
+	by("write-approval-title").textContent = role ? `允许${who}${role}子代理${action}？` : `允许${who}${action}？`;
 	by("write-approval-glyph").setAttribute("href", approvalGlyphs[pending.category] ?? "#icon-shield");
 	by("write-cancel-task").textContent = role ? "停止子代理" : "取消任务";
 	// 工作区外的位置用警示底色标出，审批卡只在文件类请求上显示涉及位置，不从命令里猜路径。
@@ -2380,7 +2421,7 @@ function receiveSubagent(event) {
 }
 
 function receive(event) {
-	if (!event?.sessionId || sideChat.receive(event)) return;
+	if (!event?.sessionId || sideChat.receive(event) || groupPane.receive(event)) return;
 	if (event.parent) return receiveSubagent(event);
 	const { sessionId, requestId, type } = event;
 	if (type === "terminal" && !timelines.has(sessionId)) return;
@@ -3721,9 +3762,15 @@ by("new-session").addEventListener(
 		const blank = state?.draft && !state.draft.partner && !by("prompt").value && !state.draft.attachments?.length;
 		if (creatingSession) return;
 		creatingSession = true;
+		// 选中群时会话区按没有选中会话处理：「新建会话」离开群聊回到首页的新对话。
+		const leaving = Boolean(state?.group);
 		try {
-			await goToConversation(() => (session && !blank ? ui.newSession(session) : undefined));
-			if (!session || blank) by("prompt").focus();
+			await goToConversation(() =>
+				leaving ? ui.selectSession("") : session && !blank ? ui.newSession(session) : undefined,
+			);
+			// 离开群聊时首页在状态推送后才显示，下一帧再聚焦输入框。
+			if (leaving) requestAnimationFrame(() => by("prompt").focus());
+			else if (!session || blank) by("prompt").focus();
 		} finally {
 			creatingSession = false;
 		}
@@ -3857,7 +3904,13 @@ const unsubscribe = ui.subscribe((message) => {
 	}
 	// 点击系统通知后回到对应会话，与侧栏点击走同一路径。
 	else if (message.kind === "focus-session") {
-		if (management.current() || message.id !== session)
+		// 群聊的提醒点开回到这个群。
+		if (state?.groups?.some(({ id }) => id === message.id)) {
+			if (management.current() || state.group?.id !== message.id)
+				void action(() =>
+					goToConversation(() => (state.group?.id === message.id ? undefined : ui.selectGroup(message.id))),
+				)();
+		} else if (management.current() || message.id !== session)
 			void action(() => goToConversation(() => (message.id === session ? undefined : ui.selectSession(message.id))))();
 	}
 });

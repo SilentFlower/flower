@@ -30,6 +30,7 @@
 	<link rel="stylesheet" href="./ui/web-settings.css">
 	<link rel="stylesheet" href="./ui/memory-settings.css">
 	<link rel="stylesheet" href="./ui/partner-settings.css">
+	<link rel="stylesheet" href="./ui/group-chat.css">
 	<link rel="stylesheet" href="./ui/skill-editor.css">
 	<script src="./ui/foundation.js" defer></script>
 	<script src="./ui/toast.js" defer></script>
@@ -56,12 +57,14 @@
 	<script src="./ui/web-settings.js" defer></script>
 	<script src="./ui/memory-settings.js" defer></script>
 	<script src="./ui/partner-settings.js" defer></script>
+	<script src="./ui/group-settings.js" defer></script>
 	<script src="./ui/file-search.js" defer></script>
 	<script src="./ui/workspace-panel.js" defer></script>
 	<script src="./ui/image-viewer.js" defer></script>
 	<script src="./ui/attachments.js" defer></script>
 	<script src="./ui/agent.js" defer></script>
 	<script src="./ui/side-chat.js" defer></script>
+	<script src="./ui/group-chat.js" defer></script>
 	<script src="./ui/select.js" defer></script>
 	<script src="./ui/ask-user.js" defer></script>
 	<script src="./ui/turn-changes.js" defer></script>
@@ -194,10 +197,12 @@
 					<section class="sidebar-partners" id="sidebar-partner-group" aria-labelledby="partner-group-toggle">
 						<div class="sidebar-partners-head">
 							<button class="button quiet" type="button" id="partner-group-toggle" aria-expanded="true" aria-controls="sidebar-partner-list"><span>伙伴</span><svg class="icon" aria-hidden="true"><use href="#icon-chevron"/></svg></button>
-							<button class="button quiet icon-button" type="button" id="partner-add" aria-label="新建伙伴" title="新建伙伴"><svg class="icon" aria-hidden="true"><use href="#icon-plus"/></svg></button>
+							<button class="button quiet icon-button" type="button" id="partner-add" aria-label="新建伙伴或群聊" title="新建伙伴或群聊" aria-haspopup="menu"><svg class="icon" aria-hidden="true"><use href="#icon-plus"/></svg></button>
 						</div>
 						<div class="sidebar-partner-list" id="sidebar-partner-list" role="list"></div>
 						<div class="sidebar-partner-extra" id="sidebar-partner-extra"></div>
+						<p class="sidebar-group-label" id="sidebar-group-label" hidden>群聊</p>
+						<div class="sidebar-partner-list sidebar-group-list" id="sidebar-group-list" role="list" aria-labelledby="sidebar-group-label"></div>
 					</section>
 
 					<nav class="session-list" aria-label="会话列表">
@@ -256,6 +261,7 @@
 		<header class="desktop-chrome">
 			<div class="chrome-content">
 				<span class="title-partner" id="title-partner" hidden></span>
+				<span class="title-group" id="title-group" hidden><span id="title-group-members"></span><button type="button" class="button quiet icon-button" id="group-settings-open" aria-label="群设置" title="群设置"><svg class="icon" aria-hidden="true"><use href="#icon-settings"/></svg></button></span>
 				<span class="title-workspace" id="title-workspace" hidden></span>
 				<h1 class="wordmark" id="title" hidden>Flower Desktop</h1>
 				<button type="button" class="button quiet" id="desktop-update-ready" aria-controls="desktop-update" hidden>
@@ -388,6 +394,30 @@
 					</div>
 				</div>
 			</div>
+			<section class="group-chat" id="group-chat" aria-label="群聊" hidden>
+				<div id="group-scroll" class="thread-scroll group-scroll">
+					<p class="history-status" id="group-status" role="status" hidden>正在读取群聊…</p>
+					<div id="group-timeline" class="timeline group-timeline" aria-label="群聊记录"></div>
+				</div>
+				<div class="composition group-composition" id="group-composition">
+					<button type="button" class="button icon-button back-to-bottom" id="group-bottom" aria-label="回到底部" title="回到底部" hidden><svg class="icon" aria-hidden="true"><use href="#icon-up"/></svg><span class="back-to-bottom-label">新消息</span></button>
+					<p class="group-turns" id="group-turns" role="status" hidden></p>
+					<div class="composer group-composer">
+						<label class="sr-only" for="group-prompt">群聊消息</label>
+						<textarea id="group-prompt" rows="1" maxlength="16000" placeholder="在群里说点什么，@ 点名某位伙伴…" aria-describedby="input-hint"></textarea>
+						<div class="composer-toolbar">
+							<div class="composer-start">
+								<button class="button icon-button group-mention-open" id="group-mention-open" type="button" aria-label="点名伙伴" title="点名伙伴">@</button>
+								<span class="group-blocked" id="group-blocked" hidden></span>
+							</div>
+							<div class="composer-end">
+								<button class="button secondary group-stop" id="group-stop" type="button" hidden><svg class="icon" aria-hidden="true"><use href="#icon-stop"/></svg><span>停止</span></button>
+								<button class="button icon-button send" id="group-send" type="button" aria-label="发送" title="发送" disabled><svg class="icon" aria-hidden="true"><use href="#icon-up"/></svg></button>
+							</div>
+						</div>
+					</div>
+				</div>
+			</section>
 		</section>
 		<button id="workspace-panel-scrim" type="button" tabindex="-1" aria-label="收起右侧栏" hidden></button>
 		<aside id="workspace-panel" aria-label="工作区面板" hidden>
@@ -1147,6 +1177,36 @@
 						</section>
 					</div>
 				</section>
+				<section id="group-settings" hidden class="management-pane" aria-labelledby="group-heading">
+					<header class="management-heading">
+						<div><h2 id="group-heading" tabindex="-1">新建群聊</h2><p>拉几位伙伴进群，@ 点名或直接说话，伙伴们一位一位接话，后说的能看到前面的回答。每位伙伴按自己的人设、笔记、模型和权限干活。</p></div>
+					</header>
+					<div class="tier3-scroll group-settings-scroll">
+						<form id="group-form" class="partner-form group-form" aria-labelledby="group-heading">
+							<label class="settings-field" for="group-name">群名<input id="group-name" maxlength="20" autocomplete="off"></label>
+							<div class="settings-rows">
+								<div class="settings-row">
+									<div class="settings-row-label"><span class="settings-row-name">工作区</span><span class="settings-row-hint">群里的伙伴在这个工作区读写文件、运行命令。建好后不能换，要换就另建一个群。</span></div>
+									<div class="settings-row-control"><label class="settings-field" for="group-workspace"><select id="group-workspace"></select></label></div>
+								</div>
+							</div>
+							<fieldset class="group-members-field">
+								<legend class="settings-row-name">成员</legend>
+								<div class="group-members" id="group-members"></div>
+								<p class="skill-hint" id="group-members-hint"></p>
+							</fieldset>
+							<p class="feedback" id="group-form-status" role="status"></p>
+							<div class="automation-actions">
+								<button type="button" class="button secondary" id="group-cancel">取消</button>
+								<button type="submit" class="button primary">保存</button>
+							</div>
+							<div class="automation-actions group-danger" id="group-danger" hidden>
+								<button type="button" class="button quiet danger-item" id="group-clear">清空记录</button>
+								<button type="button" class="button quiet danger-item" id="group-remove">删除群</button>
+							</div>
+						</form>
+					</div>
+				</section>
 			</div>
 		</div>
 	</main>
@@ -1178,6 +1238,7 @@
 	<div id="workspace-menu" role="menu" popover="auto" aria-label="选择工作区"></div>
 	<div id="extension-package-menu" class="tier3-menu" role="menu" popover="auto" aria-label="技能与扩展操作"></div>
 	<div id="partner-row-menu" class="tier3-menu" role="menu" popover="auto" aria-label="伙伴操作"></div>
+	<div id="group-mention-menu" class="tier3-menu group-mention-menu" role="listbox" popover="manual" aria-label="点名伙伴"></div>
 	<div id="extension-import-menu" class="tier3-menu" role="menu" popover="auto" aria-label="导入方式">
 		<button type="button" class="button quiet" role="menuitem" id="skill-new">新建技能…</button>
 		<button type="button" class="button quiet" role="menuitem" id="skill-write-ai">让 AI 帮我写…</button>

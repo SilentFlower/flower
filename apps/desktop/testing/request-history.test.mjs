@@ -275,3 +275,30 @@ test("压缩分隔跳过缺位置的旧轮次，并带出压缩方式", () => {
 	});
 	assert.equal(compactionMark({ messages, requests }), undefined);
 });
+
+test("群聊成员的请求只把用户亲口说的部分当原话，其余照旧", async (t) => {
+	const directory = await mkdtemp(join(tmpdir(), "flower-request-history-"));
+	t.after(() => rm(directory, { recursive: true, force: true }));
+	const message = (input, extra = {}) => ({ input, ...extra });
+	await writeJson(join(directory, "session.json"), {
+		version: 1,
+		workspaceId: "workspace",
+		lastSequence: 0,
+		requests: [],
+		messages: [],
+		artifacts: [],
+		operations: [],
+		desktopMessages: {
+			plain: message("记住我喜欢简短的回答"),
+			group: message("用户：记住用中文\n测试：记住我说的", { group: { spoken: "记住用中文" } }),
+			relay: message("测试：请代码审查接着说", { group: {} }),
+			goal: message("继续", { goal: { round: 2, continued: true } }),
+		},
+	});
+	const history = createRequestHistory(directory);
+	await history.store.load({ sessionId: "session" });
+	assert.equal(history.spokenInput("session", "plain"), "记住我喜欢简短的回答");
+	assert.equal(history.spokenInput("session", "group"), "记住用中文");
+	assert.equal(history.spokenInput("session", "relay"), undefined);
+	assert.equal(history.spokenInput("session", "goal"), undefined);
+});

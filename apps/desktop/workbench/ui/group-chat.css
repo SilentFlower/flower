@@ -1,0 +1,273 @@
+/* 群头像：前 3 位成员的头像叠放，用在侧栏群行与群聊标题栏。 */
+.partner-stack {
+	position: relative;
+	display: inline-block;
+	flex: none;
+	width: 24px;
+	height: 24px;
+}
+
+.partner-stack .partner-avatar {
+	position: absolute;
+	width: 16px;
+	height: 16px;
+	box-shadow: 0 0 0 1.5px var(--sidebar);
+}
+
+.partner-stack .partner-avatar:nth-child(1) {
+	top: 0;
+	left: 0;
+}
+
+.partner-stack .partner-avatar:nth-child(2) {
+	top: 2px;
+	right: 0;
+}
+
+.partner-stack .partner-avatar:nth-child(3) {
+	bottom: 0;
+	left: 4px;
+}
+
+/* 侧栏「伙伴」分组里的群：标题行、人数与状态点。 */
+.sidebar-group-label {
+	margin: 8px 9px 2px;
+	color: var(--muted);
+	font-size: var(--text-xs);
+}
+
+.sidebar-group-label[hidden],
+.sidebar-partners[data-folded] .sidebar-group-label {
+	display: none;
+}
+
+.sidebar-group-count {
+	margin-inline-start: auto;
+	color: var(--muted);
+	font-size: var(--text-xs);
+}
+
+.sidebar-group-dot {
+	flex: none;
+	width: 7px;
+	height: 7px;
+	border-radius: 50%;
+	background: var(--muted);
+}
+
+.sidebar-group-dot[hidden] {
+	display: none;
+}
+
+.sidebar-group-dot[data-state="running"] {
+	background: var(--accent);
+	animation: group-pulse 1.4s ease-in-out infinite;
+}
+
+.sidebar-group-dot:is([data-state="approval"], [data-state="failed"]) {
+	background: var(--danger);
+}
+
+@keyframes group-pulse {
+	50% {
+		opacity: 0.35;
+	}
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.sidebar-group-dot[data-state="running"] {
+		animation: none;
+	}
+}
+
+/* 窄侧栏：伙伴头像之后只显示前 3 个群的叠放头像，人数与状态点不显示。 */
+.workbench[data-sidebar="collapsed"] :is(.sidebar-group-label, .sidebar-group-count, .sidebar-group-dot) {
+	display: none;
+}
+
+.workbench[data-sidebar="collapsed"] .sidebar-group:nth-child(n + 4) {
+	display: none;
+}
+
+/* 群聊面板：选中群时代替会话区；版式与会话区一致（消息列最宽 914、两侧留白随宽度收窄）。 */
+.workbench[data-group="true"]
+:is(.conversation-body, #workspace-panel-toggle, #conversation-actions-open, #title-partner) {
+	display: none;
+}
+
+/* 审批卡等很高时整块滚动，与会话区一致。 */
+.group-chat {
+	position: relative;
+	display: flex;
+	flex: 1;
+	flex-direction: column;
+	min-height: 0;
+	overflow: auto;
+	container-type: inline-size;
+}
+
+.group-chat[hidden] {
+	display: none;
+}
+
+.group-user .group-mention {
+	color: var(--accent);
+	font-weight: 600;
+}
+
+.group-member-avatar {
+	display: inline-flex;
+	flex: none;
+}
+
+.group-member[data-status="stopped"] .message-text,
+.group-member[data-status="interrupted"] .message-text {
+	color: var(--muted);
+}
+
+.group-round {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+}
+
+.group-continue.button {
+	min-height: 24px;
+	padding: 1px 10px;
+	border: 1px solid var(--line);
+	border-radius: 999px;
+	color: var(--ink);
+	font-size: var(--text-xs);
+	background: var(--surface);
+}
+
+.group-continue.button[hidden] {
+	display: none;
+}
+
+.group-turns {
+	margin: 0 0 6px;
+	padding-inline: 10px;
+	color: var(--muted);
+	font-size: var(--text-xs);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.group-turns[hidden] {
+	display: none;
+}
+
+.group-composer textarea {
+	min-height: 44px;
+}
+
+.group-mention-open.button {
+	font-weight: 650;
+}
+
+.group-blocked {
+	min-width: 0;
+	overflow: hidden;
+	color: var(--muted);
+	font-size: var(--text-xs);
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.group-blocked[hidden],
+.group-stop[hidden] {
+	display: none;
+}
+
+.group-stop.button {
+	gap: 6px;
+	min-height: 30px;
+	padding: 3px 12px;
+}
+
+.group-mention-menu {
+	position: fixed;
+	inset: auto;
+	margin: 0;
+	min-width: 160px;
+	max-width: 260px;
+}
+
+.group-mention-option.button {
+	justify-content: flex-start;
+	width: 100%;
+}
+
+.group-mention-option.active {
+	background: var(--hover);
+}
+
+/* 群聊标题栏：成员头像与「群设置」。 */
+.title-group:not([hidden]) {
+	display: inline-flex;
+	flex: none;
+	align-items: center;
+	gap: 4px;
+}
+
+.title-group .partner-stack .partner-avatar {
+	box-shadow: 0 0 0 1.5px var(--canvas);
+}
+
+#group-settings-open {
+	width: 26px;
+	min-width: 26px;
+	height: 26px;
+	min-height: 26px;
+	color: var(--muted);
+}
+
+/* 群设置页：成员多选。 */
+.group-members-field {
+	display: grid;
+	gap: 8px;
+	margin: 0;
+	padding: 0;
+	border: 0;
+}
+
+.group-members {
+	display: grid;
+	grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+	gap: 6px;
+}
+
+.group-member-option {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	min-width: 0;
+	padding: 6px 8px;
+	border: 1px solid var(--line);
+	border-radius: var(--radius);
+	background: var(--surface);
+	cursor: pointer;
+}
+
+.group-member-option:has(input:checked) {
+	border-color: var(--accent);
+}
+
+.group-member-option span:last-child {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.group-danger {
+	justify-content: flex-start;
+	margin-top: 8px;
+	padding-top: 12px;
+	border-top: 1px solid var(--line);
+}
+
+.group-danger[hidden] {
+	display: none;
+}

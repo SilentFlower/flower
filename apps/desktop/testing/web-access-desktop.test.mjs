@@ -145,7 +145,8 @@ test("联网方式：缺省模型自带，对话模型不支持时没有 web_sea
 	t.after(async () => {
 		await desktop.close();
 		await fixture.close();
-		await rm(root, { recursive: true, force: true });
+		// 收尾时会话摘要可能还在写入目录，删除遇到 ENOTEMPTY 时重试。
+		await rm(root, { recursive: true, force: true, maxRetries: 3 });
 	});
 	const { api } = desktop;
 	await desktop.state((state) => state.ready);

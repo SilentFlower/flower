@@ -1923,7 +1923,8 @@ body:has(#web-mode-picker:popover-open) .web-mode-choice {
 		background: Highlight;
 	}
 }
-.workbench[data-home="true"] .composition {
+/* 首页版式只作用于会话区的输入区，群聊面板的输入区不受影响。 */
+.workbench[data-home="true"] .conversation-body .composition {
 	--gutter: clamp(20px, calc(3.51 * var(--layout-vw, 1vw)), 46px);
 	max-width: calc(1080px + 2 * var(--gutter));
 	padding-block: clamp(64px, 32vh, 257px) 26px;
@@ -2322,7 +2323,7 @@ body:has(#workspace-menu:popover-open) .workspace-chip:not([data-empty]) {
 	.sidebar-scroll {
 		margin-inline-end: -9px;
 	}
-	.workbench[data-home="true"] .composition {
+	.workbench[data-home="true"] .conversation-body .composition {
 		--gutter: 16px;
 		padding-block-start: clamp(26px, 16vh, 102px);
 	}

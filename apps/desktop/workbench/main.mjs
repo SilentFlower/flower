@@ -55,6 +55,7 @@ import { diagnosticBundle, diagnosticText } from "./diagnostics.mjs";
 import { acceptedFirst, finishFirstIntent, recoverFirstSessions, saveFirstIntent } from "./first-session.mjs";
 import { listAvailableModels, openModelStream } from "./gateway.mjs";
 import { createGoalDriver, restoredGoal, storedGoalDraft } from "./goal-mode.mjs";
+import { createGroupChat } from "./group-chat.mjs";
 import { createLocalExtensions, readLocalExtensionPackage } from "./local-extensions.mjs";
 import { createMcpManager } from "./mcp.mjs";
 import { createMemory, redact } from "./memory.mjs";
@@ -275,6 +276,7 @@ export function launchWorkbench() {
 		deletions: [],
 		sessions: [],
 		sideChats: [],
+		groups: [],
 		selected: "",
 		draftWriteMode: "auto",
 		instructions: "",
@@ -406,6 +408,29 @@ export function launchWorkbench() {
 	// 删除时停止等待内未结束的子代理：父会话 ID → 子会话 ID，终态写盘后再清理一次。
 	const retiredSubagents = new Map();
 	const attention = createAttention();
+	// 伙伴群聊：群列表随 workbench.json 保存，群聊记录另存；每位成员在每个群一条不进会话列表的隐藏会话（lane）。
+	const groupChat = createGroupChat({
+		directory,
+		workbench: () => workbench,
+		partners,
+		badge: partnerBadge,
+		async submit(lane, { input, spoken, ...frame }) {
+			const runtime = await prepare();
+			await runtime.call("register", laneRegistration(lane, frame));
+			return runtime.call("submit", { session: lane, input, group: spoken ? { spoken } : {} });
+		},
+		snapshot: (lane) => readJson(join(sessionsDirectory, `${lane}.json`)),
+		cancel: cancelSession,
+		retire: retireLanes,
+		persist: record,
+		changed: announce,
+		finished(group, end) {
+			const viewing = group.id === workbench.selected && Boolean(window?.isFocused());
+			if (attention.terminal(group.id, "succeeded", viewing))
+				remind(group.id, end === "limit" ? "已到这一轮的上限" : end === "stopped" ? "这一轮已停止" : "伙伴们说完了");
+		},
+		log,
+	});
 	// 系统通知在被点击前需要保持引用，否则可能被回收而丢失点击回调。
 	const notices = new Set();
 	let notifiedUpdateVersion;
@@ -430,11 +455,13 @@ export function launchWorkbench() {
 	const approvals = new Map();
 	const questions = createQuestionBroker({
 		selected: () => workbench.selected,
+		// 选中群时，群里成员的提问也在当前界面显示与回答。
+		owner: (session) => groupChat.groupOfLane(session) ?? session,
 		isCurrent: isCurrentRun,
 		changed: announce,
 		notify: (session) => remind(session, "有问题待回答"),
 	});
-	// 已关闭但仍有运行收尾的侧边追问，终态写盘后再清理一次记录文件。
+	// 已关闭但仍有运行收尾的侧边追问与群聊成员会话，终态写盘后再清理一次记录文件。
 	const retiredSideChats = new Set();
 	// 正文索引：会话 ID → 记录文件的修改时间、大小与可搜索轮次。搜索与启动时的中断识别共用，文件未变时复用。
 	const bodyIndex = new Map();
@@ -632,6 +659,14 @@ export function launchWorkbench() {
 	}
 
 	/**
+	 * @param {string} workspaceId 工作区 ID
+	 * @returns {string | undefined} 工作区在侧栏的名字
+	 */
+	function workspaceTitle(workspaceId) {
+		return workbench.workspaces.find((item) => item.workspace.id === workspaceId)?.title;
+	}
+
+	/**
 	 * 会话所属的伙伴；没有伙伴或伙伴已删除时为空，之后按普通会话处理。
 	 * @param {object} [owner] 会话或草稿
 	 * @returns {object | undefined} 伙伴
@@ -658,14 +693,12 @@ export function launchWorkbench() {
 		const latest = new Map();
 		for (const { partner, activeAt = 0 } of workbench.sessions)
 			if (partner) latest.set(partner, Math.max(latest.get(partner) ?? 0, activeAt));
+		// 时间相同（同一毫秒）时后建的排在上面，保证新建的伙伴在最上。
 		return partners
 			.list()
-			.map((partner) => ({
-				...partnerBadge(partner),
-				intro: partner.intro,
-				activeAt: Math.max(partner.createdAt, latest.get(partner.id) ?? 0),
-			}))
-			.sort((left, right) => right.activeAt - left.activeAt);
+			.map((partner) => ({ partner, activeAt: Math.max(partner.createdAt, latest.get(partner.id) ?? 0) }))
+			.sort((left, right) => right.activeAt - left.activeAt || right.partner.createdAt - left.partner.createdAt)
+			.map(({ partner, activeAt }) => ({ ...partnerBadge(partner), intro: partner.intro, activeAt }));
 	}
 
 	/**
@@ -694,6 +727,22 @@ export function launchWorkbench() {
 		return {
 			partner: { id: partner.id, name: partner.name, intro: partner.intro, persona: partner.persona },
 			...(target && { modelRef: target.ref }),
+		};
+	}
+
+	/**
+	 * 群聊成员会话的 register 帧：群的工作区、可派子代理、伙伴身份与模型，加群名与成员名单。
+	 * @param {string} lane 成员的隐藏会话
+	 * @param {{workspace: object, partner: string, group: object}} frame 群的工作区、伙伴 ID 与群说明
+	 * @returns {object} register 帧
+	 */
+	function laneRegistration(lane, { workspace, partner, group }) {
+		return {
+			session: lane,
+			workspace: withFolders(workspace),
+			subagents: "full",
+			...partnerFrame({ partner }),
+			group,
 		};
 	}
 
@@ -740,6 +789,11 @@ export function launchWorkbench() {
 		const waiting = [...approvals.values()].map(({ prompt }) => prompt);
 		const waitingSessions = new Set(waiting.map(({ session }) => session));
 		const questionSessions = questions.sessions();
+		// 群聊成员的审批与提问归到群：选中群时显示，群行据此标「待批准 / 待回答」。
+		const shownIn = ({ session, group }) => group ?? session;
+		const question = questions.current();
+		const questionMember = question && groupChat.laneOwner(question.session);
+		const group = groupChat.view(workbench.selected, workspaceTitle);
 		const draft = drafts.get(workbench.selected);
 		const fixed = partnerTarget(partnerOf(draft ?? workbench.sessions.find(({ id }) => id === workbench.selected)));
 		return {
@@ -756,16 +810,27 @@ export function launchWorkbench() {
 			),
 			goal: goals.view(drafts.get(workbench.selected) ?? workbench.sessions.find(({ id }) => id === workbench.selected)),
 			writeModeBusy: sessionBusy(workbench.selected) || subagentsBusy(workbench.selected),
-			approval: waiting.find(({ session }) => session === workbench.selected),
-			approvalCount: waiting.filter(({ session }) => session === workbench.selected).length,
+			approval: waiting.find((prompt) => shownIn(prompt) === workbench.selected),
+			approvalCount: waiting.filter((prompt) => shownIn(prompt) === workbench.selected).length,
 			mcpRevision,
-			question: questions.current(),
+			question: questionMember ? { ...question, member: { name: questionMember.name } } : question,
 			modelSettings: publicService(settings, catalogFor(settings)),
 			...(fixed && {
 				partnerModel: { label: `${fixed.settings.name} · ${fixed.ref.modelId}`, modelId: fixed.ref.modelId },
 			}),
 			modelServices: library.services.map((service) => publicService(service, catalogFor(service))),
 			partners: sidebarPartners(),
+			groups: groupChat.summaries().map((group) => {
+				const awaitingWrite = waiting.some((prompt) => prompt.group === group.id);
+				const awaitingAnswer = [...questionSessions].some((session) => groupChat.groupOfLane(session) === group.id);
+				return {
+					...group,
+					awaitingWrite,
+					awaitingAnswer,
+					indicator: attention.indicator(group.id, awaitingWrite, group.busy),
+				};
+			}),
+			...(group && { group }),
 			// 伙伴资料读不出时列表为空，侧栏据此写明原因，不当作还没有伙伴。
 			...(partners.unavailable() && { partnersUnavailable: partners.unavailable() }),
 			webSearch: webSearchState(),
@@ -850,9 +915,11 @@ export function launchWorkbench() {
 					sideChats.push({ id: side.id, parent: side.parent, workspace: side.workspace, turns: Number(side.turns) || 0 });
 				else orphans.push(side.id);
 			}
+			const groups = groupChat.restore(stored?.groups);
 			workbench = {
 				workspaces: [...spaces.values()],
 				sideChats,
+				groups,
 				deletions: [
 					...(stored?.deletions ?? []).filter((id) => uid.test(id) && !sessions.some((entry) => entry.id === id)),
 					...orphans,
@@ -875,7 +942,7 @@ export function launchWorkbench() {
 						queuePaused: items.length ? true : undefined,
 					};
 				}),
-				selected: sessions.some(({ id }) => id === stored?.selected) ? stored.selected : "",
+				selected: [...sessions, ...groups].some(({ id }) => id === stored?.selected) ? stored.selected : "",
 				draftWriteMode: storedWriteMode(stored?.draftWriteMode),
 				instructions: typeof stored?.instructions === "string" ? stored.instructions.slice(0, 4000) : "",
 				compaction: storedCompaction(stored?.compaction),
@@ -894,11 +961,14 @@ export function launchWorkbench() {
 		await memory.load().catch((error) => log({ category: "memory-load-failed", reason: error.message }));
 		await partners.load().catch((error) => log({ category: "partners-load-failed", reason: error.message }));
 		webView = await webSearch.view().catch(() => webView);
+		// 伙伴目录读入后才能判断成员是否还在：已删除伙伴的成员移出，工作区已移除的群删除，它们的 lane 一并清理。
+		if (!workbenchError) workbench.deletions.push(...groupChat.prune());
 		if (workbench.deletions.length) await cleanDeleted().catch(() => {});
 		if (!workbenchError) {
 			const known = new Set([
 				...workbench.sessions.map(({ id }) => id),
 				...workbench.sideChats.map(({ id }) => id),
+				...groupChat.lanes(),
 				...workbench.deletions,
 			]);
 			const recovered = await recoverFirstSessions(sessionsDirectory, known).catch(() => []);
@@ -1105,6 +1175,19 @@ export function launchWorkbench() {
 		return session;
 	}
 
+	/**
+	 * 工具调用的归属：会话，或群聊成员的隐藏会话（权限按伙伴当前的档，「本会话允许」记在成员上）。
+	 * @param {string} id 会话 ID
+	 * @returns {object} 会话或 lane 的归属
+	 */
+	function findOwner(id) {
+		if (typeof id === "string" && uid.test(id)) {
+			const lane = groupChat.laneOwner(id);
+			if (lane && !workbench.sessions.some((item) => item.id === id)) return lane;
+		}
+		return findSession(id);
+	}
+
 	function automationWorkspace(workspaceId) {
 		const found = workbench.workspaces.find(({ workspace }) => workspace.id === workspaceId);
 		if (!found) throw new Error("这项自动化的工作区已移除，请重新选择。");
@@ -1301,9 +1384,45 @@ export function launchWorkbench() {
 	 * @returns {boolean} 是否有未结束的任务
 	 */
 	function workspaceBusy(workspaceId) {
-		return [...workbench.sessions, ...workbench.sideChats].some(
+		return [...workbench.sessions, ...workbench.sideChats, ...laneEntries()].some(
 			(owner) => owner.workspace.id === workspaceId && (sessionBusy(owner.id) || subagentsBusy(owner.id)),
 		);
+	}
+
+	/** @returns {{id: string, workspace: object}[]} 群聊成员的隐藏会话及其工作区，工作区忙碌判断用 */
+	function laneEntries() {
+		return workbench.groups.flatMap(({ workspace, members }) => members.map(({ lane }) => ({ id: lane, workspace })));
+	}
+
+	/**
+	 * 停止一个会话正在进行或排队的请求（群聊成员停下、移出时用）。
+	 * @param {string} session 会话 ID
+	 * @returns {void}
+	 */
+	function cancelSession(session) {
+		for (const [requestId, active] of activeRequests) {
+			if (active.session !== session) continue;
+			if (active.runId) void cancelRun(session, requestId, active.runId).catch(() => {});
+			else void host?.call("cancel-queued", { session, requestId }).catch(() => {});
+		}
+	}
+
+	/**
+	 * 登记删除群聊成员的隐藏会话（含它派出的子代理记录）；仍在运行的先停止，终态写盘后再清理一次。
+	 * @param {string[]} lanes 隐藏会话 ID
+	 * @returns {Promise<void>}
+	 */
+	async function retireLanes(lanes) {
+		const children = await subagentIds(lanes.map((id) => ({ id })));
+		for (const lane of lanes) {
+			bodyIndex.delete(lane);
+			if (sessionBusy(lane)) {
+				retiredSideChats.add(lane);
+				cancelSession(lane);
+			} else workbench.deletions.push(lane);
+		}
+		workbench.deletions.push(...children);
+		await cleanDeleted().catch(() => {});
 	}
 
 	function isCurrentRun({ session, child, requestId, runId }) {
@@ -1483,7 +1602,7 @@ export function launchWorkbench() {
 	 */
 	async function mcpTools(frame) {
 		// 第一条消息被接受前，会话仍是草稿。
-		const owner = drafts.get(frame.session) ?? findSession(frame.session);
+		const owner = drafts.get(frame.session) ?? findOwner(frame.session);
 		if (owner.workspace.id !== frame.workspaceId || owner.writeMode === "read") return [];
 		return mcp.tools(owner.workspace, { wait: false });
 	}
@@ -1725,7 +1844,8 @@ export function launchWorkbench() {
 	 * @returns {Promise<object>} 交给工具结果的数据
 	 */
 	async function memoryCall(frame) {
-		const owner = workbench.sessions.find(({ id }) => id === frame.session);
+		// 群聊成员按伙伴对话处理：写自己的笔记，搜、读的范围同伙伴对话（群聊内容不在其中）。
+		const owner = workbench.sessions.find(({ id }) => id === frame.session) ?? groupChat.laneOwner(frame.session);
 		const side = !owner && workbench.sideChats.find(({ id }) => id === frame.session);
 		if (frame.subagent || (!owner && !side)) throw new Error("只有主会话可以使用记忆。");
 		if (!isCurrentRun(frame)) throw new Error("当前运行已结束。");
@@ -1992,7 +2112,7 @@ export function launchWorkbench() {
 		const decision = await authorizeTool({ ...frame, category: "command" }, signal);
 		if (decision === "read") throw new Error("当前会话为只读，不能运行命令。");
 		if (decision !== "allow") throw new Error("本次命令未经批准，没有运行。");
-		const owner = findSession(frame.subagent ? frame.subagent.parent : frame.session);
+		const owner = findOwner(frame.subagent ? frame.subagent.parent : frame.session);
 		const toolCallId = typeof frame.toolCallId === "string" ? frame.toolCallId.slice(0, 200) : undefined;
 		const timeout = Number.isInteger(frame.timeout)
 			? Math.min(Math.max(frame.timeout, 1), commandTimeouts.max)
@@ -2018,7 +2138,7 @@ export function launchWorkbench() {
 	 * @returns {Promise<string>} 交给模型的结果
 	 */
 	async function shellJob(frame) {
-		const owner = findSession(frame.subagent ? frame.subagent.parent : frame.session);
+		const owner = findOwner(frame.subagent ? frame.subagent.parent : frame.session);
 		if (!isCurrentRun(frame) || (frame.subagent && activeRequests.get(frame.requestId)?.parent !== owner.id))
 			throw new Error("当前运行已结束。");
 		if (!["list", "read", "stop"].includes(frame.action)) throw new Error("无效的动作。");
@@ -2033,7 +2153,7 @@ export function launchWorkbench() {
 		if (signal.aborted || !uid.test(id) || !uid.test(runId) || !isCurrentRun(frame)) return "deny";
 		// 子代理以自身运行发起，按派发它的父会话的权限档裁决，审批显示在父会话。
 		const { subagent } = frame;
-		const owner = findSession(subagent ? subagent.parent : session);
+		const owner = findOwner(subagent ? subagent.parent : session);
 		if (subagent && activeRequests.get(requestId)?.parent !== owner.id) return "deny";
 		if (owner.workspace.id !== workspaceId) return "deny";
 		// 审批卡把附加目录里的路径显示为「目录名/相对路径」，记住方式也把附加目录当作工作区内。
@@ -2051,6 +2171,8 @@ export function launchWorkbench() {
 			id,
 			session: owner.id,
 			...(subagent && { child: session, subagent: { childId: session, role: subagent.role } }),
+			// 群聊成员的审批在群里显示，卡片写明是哪位伙伴。
+			...(owner.group && { group: owner.group, member: { name: owner.name, writeMode: owner.writeMode } }),
 			requestId,
 			runId,
 			workspace: workspace.root,
@@ -2098,8 +2220,13 @@ export function launchWorkbench() {
 		if (!window || window.isDestroyed() || window.isFocused()) return;
 		window.flashFrame(true);
 		if (!Notification.isSupported()) return;
-		const title = workbench.sessions.find(({ id }) => id === session)?.title || "Flower Desktop";
-		showNotice(title, body, () => send({ kind: "focus-session", id: session }));
+		// 群聊成员的提醒以群为标题，点开回到这个群。
+		const target = groupChat.groupOfLane(session) ?? session;
+		const title =
+			[...workbench.sessions, ...workbench.groups.map(({ id, name }) => ({ id, title: name }))].find(
+				({ id }) => id === target,
+			)?.title || "Flower Desktop";
+		showNotice(title, body, () => send({ kind: "focus-session", id: target }));
 	}
 
 	/**
@@ -2273,6 +2400,8 @@ export function launchWorkbench() {
 				const visible = event.type === "tool_result" ? { ...event, text: [] } : steered ? { ...event, ...steered } : event;
 				send({ kind: "event", event: visible });
 				if (type === "terminal" && parent) noticeSubagent(parent, event);
+				if (type === "terminal" && !parent && groupChat.groupOfLane(session))
+					void groupChat.settleLane(event).catch((error) => log({ category: "group-turn-failed", reason: error.message }));
 				// 排队消息先派发（queue.receive 已排入串行区），续轮排在它之后再核对是否空闲。
 				if (type === "terminal") settleGoal(parent ?? session);
 				if (type === "terminal" && parent && retiredSubagents.has(parent) && !subagentsBusy(parent))
@@ -2350,6 +2479,7 @@ export function launchWorkbench() {
 				questions.dismiss();
 				queue.pauseAll();
 				goals.pauseAll("工作进程已关闭");
+				void groupChat.interrupt();
 				runtimeRevision++;
 				gatewayError = "工作进程已关闭，请重新发起任务。";
 				announce();
@@ -2967,14 +3097,14 @@ export function launchWorkbench() {
 			entry.finish("deny");
 			return false;
 		}
-		if (entry.prompt.session !== workbench.selected) return false;
+		if ((entry.prompt.group ?? entry.prompt.session) !== workbench.selected) return false;
 		if (!["once", "session", "always", "deny"].includes(choice)) throw new Error("无效的审批选择。");
 		if (choice === "deny") {
 			entry.finish("deny");
 			return true;
 		}
 		if (choice !== "once") {
-			const owner = findSession(entry.prompt.session);
+			const owner = findOwner(entry.prompt.session);
 			const rule = rememberedRule(entry.request, entry.workspace, prefixLength);
 			if (choice === "always") await permissionRules.add(owner.workspace.id, rule);
 			else {
@@ -3405,6 +3535,7 @@ export function launchWorkbench() {
 			}
 			const previous = structuredClone(workbench);
 			const removedDrafts = [];
+			const removedGroups = [];
 			// 停止等待后仍有子代理运行的父会话，删除保存成功后才登记回收，保存失败回滚时不误删。
 			const lingering = new Map();
 			if (operation === "pin" && typeof value === "boolean") item.pinned = value;
@@ -3446,12 +3577,19 @@ export function launchWorkbench() {
 				for (const entry of members.filter(({ id: key }) => subagentsBusy(key)))
 					await host?.call("subagent-control", { session: entry.id, control: { action: "stop" } }, 40000).catch(() => {});
 				const lingered = members.filter(({ id: key }) => subagentsBusy(key));
+				// 工作区里的群一起删除：有成员正在说时先让用户停下，免得删掉正在写文件的会话。
+				if (space && workbench.groups.some((group) => group.workspace.id === id && groupChat.busy(group.id)))
+					throw new Error("请先停止此工作区里正在进行的群聊。");
 				const children = await forgetSessions(members);
 				for (const entry of lingered) lingering.set(entry.id, children);
 				const deleted = new Set(members.map((entry) => entry.id));
 				if (space) {
 					workbench.workspaces = workbench.workspaces.filter((entry) => entry !== item);
 					for (const draft of drafts.values()) if (draft.workspace.id === id) removedDrafts.push(draft.id);
+					const gone = groupChat.removeWorkspace(id);
+					removedGroups.push(...gone.ids);
+					workbench.deletions.push(...gone.lanes, ...(await subagentIds(gone.lanes.map((lane) => ({ id: lane })))));
+					for (const key of gone.ids) deleted.add(key);
 				}
 				if (deleted.has(workbench.selected) || removedDrafts.includes(workbench.selected))
 					selectWorkspaceSession(
@@ -3476,12 +3614,121 @@ export function launchWorkbench() {
 				}
 				announce();
 			}
+			if (removedGroups.length) await groupChat.forget(removedGroups).catch(() => {});
 			if (operation === "delete" && workbench.deletions.length)
 				await cleanDeleted().catch(() => {
 					throw new Error("已从侧栏移除。部分本机记录将在下次启动时清理。");
 				});
 		}),
 	);
+
+	/**
+	 * 校验群聊操作针对当前选中的群。
+	 * @param {string} id 群 ID
+	 * @returns {void}
+	 */
+	function requireSelectedGroup(id) {
+		if (!workbench.groups.some((group) => group.id === id)) throw new Error("这个群聊已删除。");
+		if (id !== workbench.selected) throw new Error("群聊已切换，请在当前群聊操作。");
+	}
+	/**
+	 * 把工作区登记进侧栏（已登记时不变），群聊建在还没有会话的工作区时用。
+	 * @param {object} workspace 已核对的工作区
+	 * @returns {void}
+	 */
+	function registerWorkspace(workspace) {
+		if (!workbench.workspaces.some((item) => item.workspace.id === workspace.id))
+			workbench.workspaces.unshift({ workspace, title: workspace.name });
+	}
+	handle("pick-group-workspace", async () => {
+		requireWritableWorkbench();
+		const selection = await dialog.showOpenDialog(window, { title: "选择群聊的工作区", properties: ["openDirectory"] });
+		if (selection.canceled || !selection.filePaths[0]) return;
+		const workspace = await approveWorkspace(selection.filePaths[0]).catch(directoryError);
+		return serializeTaskChange(async () => {
+			const previous = structuredClone(workbench);
+			registerWorkspace(workspace);
+			await persistChange(previous);
+			return workspace.id;
+		});
+	});
+	handle("save-group", (input) =>
+		serializeTaskChange(async () => {
+			requireWritableWorkbench();
+			// 工作区只在新建时选，之后不能换（换工作区要另建群）；当前草稿的工作区还没登记时一并登记。
+			let workspace;
+			if (input?.id === undefined) {
+				workspace =
+					workbench.workspaces.find((item) => item.workspace.id === input?.workspaceId)?.workspace ??
+					[...drafts.values()].find((draft) => draft.workspace.id === input?.workspaceId)?.workspace;
+				if (workspace) registerWorkspace(workspace);
+			}
+			return groupChat.save({ id: input?.id, name: input?.name, members: input?.members, workspace });
+		}),
+	);
+	handle("remove-group", (id) =>
+		serializeTaskChange(async () => {
+			requireWritableWorkbench();
+			const selected = id === workbench.selected;
+			await groupChat.remove(id);
+			attention.clear(id);
+			if (selected) {
+				selectWorkspaceSession(workbench.sessions[0]?.id ?? "");
+				await record();
+			}
+		}),
+	);
+	handle("clear-group", (id) =>
+		serializeTaskChange(async () => {
+			requireWritableWorkbench();
+			await groupChat.clear(id);
+		}),
+	);
+	handle("select-group", (id) =>
+		serializeTaskChange(async () => {
+			requireWritableWorkbench();
+			if (!workbench.groups.some((group) => group.id === id)) throw new Error("这个群聊已删除。");
+			const previous = structuredClone(workbench);
+			selectWorkspaceSession(id);
+			attention.clear(id);
+			await persistChange(previous);
+		}),
+	);
+	handle("group-history", async (id) => {
+		requireSelectedGroup(id);
+		const messages = await groupChat.history(id);
+		// 成员发言合并它 lane 里那一轮的步骤、正文与状态；成员已移出（lane 已删除）的只有记录里的正文。
+		const lanes = new Set(groupChat.lanes());
+		const rows = new Map();
+		for (const lane of new Set(messages.filter(({ kind }) => kind === "member").map(({ lane }) => lane))) {
+			const frame = groupChat.laneFrame(lane);
+			if (!lanes.has(lane) || !frame) continue;
+			const runtime = await prepare();
+			await runtime.call("register", laneRegistration(lane, frame));
+			for (const row of await runtime.call("history", { session: lane }).catch(() => [])) rows.set(row.requestId, row);
+		}
+		return messages.map((message) =>
+			message.kind === "member" && rows.has(message.requestId)
+				? { ...message, record: rows.get(message.requestId) }
+				: message,
+		);
+	});
+	handle("send-group", async (id, text) => {
+		requireWritableWorkbench();
+		requireSelectedGroup(id);
+		if (!model) throw new Error("请先配置模型。");
+		await groupChat.send(id, text);
+	});
+	handle("stop-group", (id) => {
+		requireSelectedGroup(id);
+		groupChat.stop(id);
+	});
+	handle("continue-group", (id) => {
+		requireWritableWorkbench();
+		requireSelectedGroup(id);
+		if (!model) throw new Error("请先配置模型。");
+		groupChat.resume(id);
+	});
 	/** 当前主会话的侧边追问。@param {string} parent 主会话 ID @returns {object} 侧边追问记录 */
 	function sideChatOf(parent) {
 		findSession(parent);
@@ -4214,6 +4461,9 @@ export function launchWorkbench() {
 	handle("remove-partner", async (id) => {
 		requireWritableWorkbench();
 		await partners.remove(id);
+		// 从所在的群移出，以前的发言保留署名；它在群里的隐藏会话一并清理。
+		const lanes = groupChat.removePartner(id);
+		if (lanes.length) await retireLanes(lanes);
 		await memory
 			.removePartner(id)
 			.catch((error) => log({ category: "partner-notes-remove-failed", reason: error.message }));
@@ -4875,7 +5125,7 @@ export function launchWorkbench() {
 	}
 
 	function workspaceHasRunning(workspace) {
-		return [...workbench.sessions, ...workbench.sideChats].some(
+		return [...workbench.sessions, ...workbench.sideChats, ...laneEntries()].some(
 			({ id, workspace: space }) => space.id === workspace && (sessionBusy(id) || subagentsBusy(id)),
 		);
 	}
@@ -5738,6 +5988,9 @@ export function launchWorkbench() {
 		) {
 			throw new Error("无效请求标识");
 		}
+		// 群聊成员的审批卡、提问卡上的「取消任务」停下这一轮。
+		const group = groupChat.groupOfLane(id);
+		if (group) return groupChat.stop(group);
 		findSession(id);
 		if (!host) throw new Error("工作进程已关闭");
 		// 用户主动停止后队列暂停，避免下一条消息立即开始。

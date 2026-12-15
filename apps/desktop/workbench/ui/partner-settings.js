@@ -45,10 +45,26 @@
 		return node;
 	}
 
-	window.flowerPartnerAvatar = { node: avatarNode };
+	/**
+	 * 群头像：前 3 位成员的头像叠放。
+	 * @param {object[]} badges 成员的伙伴摘要
+	 * @param {string} [className] 额外的类名（尺寸）
+	 * @returns {HTMLElement} 叠放的头像
+	 */
+	function stackNode(badges, className = "") {
+		const node = document.createElement("span");
+		node.className = `partner-stack ${className}`.trim();
+		node.setAttribute("aria-hidden", "true");
+		node.append(...badges.slice(0, 3).map((badge) => avatarNode(badge)));
+		return node;
+	}
+
+	window.flowerPartnerAvatar = { node: avatarNode, stack: stackNode };
 
 	// 侧栏分组默认只列最近的这几位，其余收进「全部 N 位」。
 	const sidebarLimit = 5;
+	// 群行状态点的读屏文字，与会话行一致。
+	const groupStates = { running: "运行中", done: "已完成，未查看", failed: "失败，未查看" };
 	const foldPreference = "flower.desktop.sidebar.partners-folded";
 	// 模板只预填名字、头像、简介、人设与新对话的权限；建好就是用户自己的伙伴（D5）。
 	const templates = [
@@ -104,10 +120,16 @@
 	 * @param {() => object[]} actions.services 模型库里的服务商（含各自模型）
 	 * @param {(id: string, fresh: boolean) => Promise<void>} actions.openChat 打开与伙伴最近的对话，或开新对话
 	 * @param {(perform: () => Promise<void>) => Promise<void>} actions.run 执行侧栏操作，出错时提示
+	 * @param {object} actions.groups 群聊入口
+	 * @param {(id: string) => void} actions.groups.open 打开群聊
+	 * @param {(trigger?: HTMLElement, partner?: string) => void} actions.groups.create 新建群聊，partner 为预选的伙伴
+	 * @param {(id: string, trigger?: HTMLElement) => void} actions.groups.edit 打开群设置
+	 * @param {(group: object) => Promise<void>} actions.groups.clear 清空群聊记录（先确认）
+	 * @param {(group: object) => Promise<void>} actions.groups.remove 删除群（先确认）
 	 * @returns {{changed(): void, sync(next: object, selected?: object): void, create(trigger?: HTMLElement): void, edit(id: string, trigger?: HTMLElement): void}}
 	 *   changed：伙伴或笔记在别处变化后刷新伙伴页；sync：按状态重画侧栏分组与新对话页标识；create、edit：打开伙伴页
 	 */
-	function createPartnerSettings(host, { confirm, showMenu, menuNavigation, services, openChat, run }) {
+	function createPartnerSettings(host, { confirm, showMenu, menuNavigation, services, openChat, run, groups }) {
 		const { element, button, feedback, icon } = window.flowerUI;
 		const management = window.flowerManagement;
 		const by = (id) => document.getElementById(id);
@@ -140,6 +162,8 @@
 		// 侧栏用的伙伴摘要（state.partners），已按最近活动排序；unavailable 为伙伴资料读不出的原因。
 		let sidebarPartners = [];
 		let unavailable;
+		// 侧栏的群（state.groups），已按最近活动排序。
+		let sidebarGroups = [];
 		// 正在编辑的伙伴，新建时为 undefined；template 为从哪个模板开始。
 		let editing;
 		let template;
@@ -353,12 +377,20 @@
 		}
 
 		function openMenu(partner, trigger) {
+			showItems(
+				[
+					["新对话", () => openChat(partner.id, true)],
+					["发起群聊", () => groups.create(trigger, partner.id)],
+					["编辑", () => edit(partner.id, trigger)],
+					["删除", () => removePartner(partner), true],
+				],
+				trigger,
+			);
+		}
+
+		/** 在伙伴菜单里列出操作；危险操作标红。 */
+		function showItems(items, trigger) {
 			menuTrigger = trigger;
-			const items = [
-				["新对话", () => openChat(partner.id, true)],
-				["编辑", () => edit(partner.id, trigger)],
-				["删除", () => removePartner(partner), true],
-			];
 			menu.replaceChildren(
 				...items.map(([title, perform, danger]) => {
 					const item = button(
@@ -396,7 +428,46 @@
 			return row;
 		}
 
-		/** 侧栏分组：伙伴行放在列表里，「全部 N 位」、空状态与读不出的原因放在列表之后。 */
+		/** 侧栏的群行：叠放的成员头像、群名、人数与状态点，点了打开群聊，「⋯」有群设置、清空记录、删除群。 */
+		function groupRow(item, current) {
+			const row = element("div", "sidebar-partner sidebar-group");
+			row.setAttribute("role", "listitem");
+			row.dataset.group = item.id;
+			if (item.id === current) row.setAttribute("aria-current", "true");
+			const label = item.awaitingWrite ? "待批准" : item.awaitingAnswer ? "待回答" : groupStates[item.indicator];
+			const chat = button("", () => groups.open(item.id), "quiet sidebar-partner-open");
+			chat.title = `${item.name} · ${item.members.map(({ name }) => name).join("、")}`;
+			chat.setAttribute("aria-label", `打开群聊 ${item.name}${label ? `，${label}` : ""}`);
+			const dot = element("span", "sidebar-group-dot");
+			dot.dataset.state = item.awaitingWrite || item.awaitingAnswer ? "approval" : (item.indicator ?? "");
+			dot.hidden = !dot.dataset.state;
+			chat.append(
+				window.flowerPartnerAvatar.stack(item.members),
+				element("span", "sidebar-partner-name", item.name),
+				dot,
+				element("span", "sidebar-group-count", String(item.count)),
+			);
+			const more = button(
+				"",
+				() =>
+					showItems(
+						[
+							["群设置", () => groups.edit(item.id, more)],
+							["清空记录", () => groups.clear(item), true],
+							["删除群", () => groups.remove(item), true],
+						],
+						more,
+					),
+				"quiet icon-button sidebar-partner-more",
+			);
+			more.setAttribute("aria-label", `更多群聊操作 ${item.name}`);
+			more.setAttribute("aria-haspopup", "menu");
+			more.append(icon("more"));
+			row.append(chat, more);
+			return row;
+		}
+
+		/** 侧栏分组：伙伴行放在列表里，「全部 N 位」、空状态与读不出的原因放在列表之后，群列在最后。 */
 		function paintSidebar(current) {
 			const list = by("sidebar-partner-list");
 			const extra = by("sidebar-partner-extra");
@@ -407,6 +478,8 @@
 			if (expanded) group.dataset.expanded = "";
 			else delete group.dataset.expanded;
 			list.replaceChildren(...sidebarPartners.map((partner, index) => sidebarRow(partner, index, current)));
+			by("sidebar-group-label").hidden = !sidebarGroups.length;
+			by("sidebar-group-list").replaceChildren(...sidebarGroups.map((item) => groupRow(item, current)));
 			if (!sidebarPartners.length && unavailable) {
 				// 资料读不出时写明原因，不引导新建：新建同样会被拒绝，也免得误以为伙伴已丢失。
 				const note = element("p", "sidebar-partner-note", unavailable);
@@ -578,7 +651,16 @@
 			menu.hidePopover();
 			menuTrigger?.focus();
 		});
-		by("partner-add").onclick = (event) => create(event.currentTarget);
+		by("partner-add").onclick = (event) => {
+			const trigger = event.currentTarget;
+			showItems(
+				[
+					["新建伙伴", () => create(trigger)],
+					["新建群聊", () => groups.create(trigger)],
+				],
+				trigger,
+			);
+		};
 		by("partner-group-toggle").onclick = () => {
 			folded = !folded;
 			window.localStorage.setItem(foldPreference, String(folded));
@@ -657,9 +739,11 @@
 			sync(next, selected) {
 				sidebarPartners = next?.partners ?? [];
 				unavailable = next?.partnersUnavailable;
-				const current = selected?.partner?.id ?? "";
+				sidebarGroups = next?.groups ?? [];
+				// 选中群时高亮群行，否则高亮当前对话所属的伙伴。
+				const current = next?.group?.id ?? selected?.partner?.id ?? "";
 				group.dataset.current = current;
-				const key = JSON.stringify([sidebarPartners, unavailable, current, folded, expanded]);
+				const key = JSON.stringify([sidebarPartners, unavailable, sidebarGroups, current, folded, expanded]);
 				if (key !== sidebarKey) {
 					sidebarKey = key;
 					paintSidebar(current);

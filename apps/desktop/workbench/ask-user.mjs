@@ -101,10 +101,10 @@ export function createQuestionTool(ask) {
 }
 
 /** 主进程的临时提问登记处，仅向当前会话发布题目，并在裁定时重新校验运行归属。
- * @param {object} options 当前会话、运行及状态变更回调
+ * @param {object} options 当前会话、运行及状态变更回调；owner 把提问的会话换成它显示所在的界面（群聊成员换成群），缺省为本身
  * @returns {object} 收取、读取、回答和清理本次运行的提问
  */
-export function createQuestionBroker({ selected, isCurrent, changed, notify }) {
+export function createQuestionBroker({ selected, isCurrent, changed, notify, owner = (session) => session }) {
 	const entries = new Map();
 	return {
 		request({ id, session, requestId, runId, questions }, signal) {
@@ -132,14 +132,14 @@ export function createQuestionBroker({ selected, isCurrent, changed, notify }) {
 			});
 		},
 		current() {
-			return Array.from(entries.values()).find(({ prompt }) => prompt.session === selected())?.prompt;
+			return Array.from(entries.values()).find(({ prompt }) => owner(prompt.session) === selected())?.prompt;
 		},
 		sessions() {
 			return new Set(Array.from(entries.values(), ({ prompt }) => prompt.session));
 		},
 		answer(id, selection) {
 			const entry = entries.get(id);
-			if (!entry || entry.prompt.session !== selected()) return false;
+			if (!entry || owner(entry.prompt.session) !== selected()) return false;
 			if (!isCurrent(entry.prompt)) {
 				entry.finish();
 				return false;
