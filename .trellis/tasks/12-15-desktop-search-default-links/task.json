@@ -1,0 +1,70 @@
+{
+  "id": "desktop-search-default-links",
+  "name": "desktop-search-default-links",
+  "title": "Desktop：网址链接识别修复与联网搜索默认用模型自带",
+  "description": "",
+  "status": "completed",
+  "dev_type": null,
+  "scope": null,
+  "package": "flower-desktop",
+  "priority": "P2",
+  "creator": "silentflower",
+  "assignee": "silentflower",
+  "createdAt": "2026-12-15",
+  "completedAt": "2026-12-15",
+  "closeout": {
+    "status": "closed",
+    "closedAt": "2026-12-15T04:44:15Z",
+    "blockers": []
+  },
+  "branch": null,
+  "base_branch": "main",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [],
+  "parent": null,
+  "relatedFiles": [],
+  "notes": "",
+  "meta": {
+    "intentRouting": {
+      "autoCreated": true,
+      "createdAt": "2026-12-15T03:24:58Z",
+      "contextKey": "claude_0961763c-a631-4e65-871c-8141347a873f",
+      "implementationStarted": false,
+      "baseline": {
+        "head": "a43ef7a6adac2574803b5583cadd9dfa5a634f42",
+        "status": [],
+        "repositories": [
+          {
+            "root": ".",
+            "head": "a43ef7a6adac2574803b5583cadd9dfa5a634f42",
+            "status": [],
+            "worktreeDiffSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "indexDiffSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "untracked": [],
+            "conflicts": [],
+            "integration": [],
+            "fingerprint": "32e6748173026883fbef0eb7770086fc88cda7f913caaa650089f1db0fd60d52"
+          }
+        ],
+        "fingerprint": "b75148b8177bb762f9d0abe542f59708d21d29fa197796743c246995de47b1ee"
+      }
+    }
+  },
+  "progress": {
+    "completedSteps": [
+      "网址链接与表格外框",
+      "联网方式与输入框切换",
+      "设置页、服务顺序与旧设置迁移",
+      "测试与 Windows 验收（search-candidate-3）",
+      "Check-All 与 CHK-001 修复重检",
+      "规范更新"
+    ],
+    "partialStep": null,
+    "nextStep": "随 0.1.14 发版前回归",
+    "notes": "new-api 联网插件不需改代码，见 research/new-api-web-search.md",
+    "updatedAt": "2026-12-15T04:44:15Z"
+  }
+}
