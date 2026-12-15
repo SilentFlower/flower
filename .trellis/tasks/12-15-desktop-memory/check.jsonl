@@ -1,0 +1,4 @@
+{"file": ".trellis/spec/flower-desktop/frontend/workbench-contracts.md", "reason": "核对新增记忆场景与既有契约（系统提示顺序、设置保存提示、删除清理）一致"}
+{"file": ".trellis/spec/flower-desktop/frontend/windows-verification.md", "reason": "Windows 候选包验收与错误矩阵（设置栏目计数等）"}
+{"file": ".trellis/spec/flower-desktop/frontend/index.md", "reason": "Desktop 前端规范与检查清单"}
+{"file": ".trellis/tasks/12-15-desktop-memory/research/ui-and-tests.md", "reason": "既有测试计数与 context-usage 整体比对等风险点"}

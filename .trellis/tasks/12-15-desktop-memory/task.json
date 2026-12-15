@@ -1,0 +1,44 @@
+{
+  "id": "desktop-memory",
+  "name": "desktop-memory",
+  "title": "Desktop：记忆",
+  "description": "",
+  "status": "completed",
+  "dev_type": null,
+  "scope": null,
+  "package": "flower-desktop",
+  "priority": "P2",
+  "creator": "silentflower",
+  "assignee": "silentflower",
+  "createdAt": "2026-12-15",
+  "completedAt": "2026-12-15",
+  "closeout": {
+    "status": "closed",
+    "closedAt": "2026-12-15T02:18:33Z",
+    "blockers": []
+  },
+  "branch": null,
+  "base_branch": "main",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [],
+  "parent": "12-10-desktop-roadmap-s3",
+  "relatedFiles": [],
+  "notes": "",
+  "meta": {},
+  "progress": {
+    "updatedAt": "2026-12-15T02:18:33Z",
+    "completedSteps": [
+      "规划与确认",
+      "实现与 Windows 验收",
+      "Check-All 修复重检",
+      "Update-Spec",
+      "提交推送"
+    ],
+    "partialStep": null,
+    "nextStep": "无（任务完成）",
+    "notes": ""
+  }
+}

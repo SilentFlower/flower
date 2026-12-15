@@ -1,0 +1,5 @@
+{"file": ".trellis/spec/flower-desktop/frontend/index.md", "reason": "Desktop 前端规范索引与开发前检查清单（flowerSelect、guard、测试命令）"}
+{"file": ".trellis/spec/flower-desktop/frontend/workbench-contracts.md", "reason": "全局指令与 FLOWER.md、自动标题、设置与离开确认、会话搜索、删除会话、子代理模型、目标模式等跨层契约"}
+{"file": ".trellis/tasks/12-15-desktop-memory/research/main-integration.md", "reason": "Main 侧存储、会话生命周期、后台调模型、启动退出钩子、搜索复用的接入点"}
+{"file": ".trellis/tasks/12-15-desktop-memory/research/worker-integration.md", "reason": "worker 侧系统提示拼装、工具授予、本轮原话、帧协议的接入点"}
+{"file": ".trellis/tasks/12-15-desktop-memory/research/ui-and-tests.md", "reason": "设置页套路、模型下拉、上下文弹层、工具步骤显示、测试与 Windows 验收要点"}
