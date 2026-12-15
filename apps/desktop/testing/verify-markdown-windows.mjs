@@ -80,6 +80,10 @@ const richTail = "const after = 1;\n```\n\n代码与公式到此结束。";
 const previewMarkdown = ["# 公式预览", "```ts\nconst preview = true;\n```", "$$\\sum_{i=1}^{n} i$$", "行内 $y^2$"].join(
 	"\n\n",
 );
+// 第三轮：网址后紧跟全角标点时只链接网址本身；窄表格的外框贴合表格。
+const linkPrompt = "链接与窄表格验收";
+const homeLink = "https://example.test/home";
+const linkReply = `已打开首页（${homeLink}），搜索框已经获得焦点。\n\n| 日期 | 天气 |\n| --- | --- |\n| 16 日 | 小雨 |`;
 function deferred() {
 	let resolve;
 	const promise = new Promise((done) => {
@@ -118,6 +122,12 @@ const server = createServer(async (req, res) => {
 					choices: [{ index: 0, delta, finish_reason }],
 				})}\n\n`,
 			);
+		if (prompt.startsWith(linkPrompt)) {
+			emit({ role: "assistant", content: linkReply });
+			emit({}, "stop");
+			res.end("data: [DONE]\n\n");
+			return;
+		}
 		if (prompt.startsWith(richPrompt)) {
 			// 先停在未闭合的长代码块，验收流式更新时的横向位置，再补完代码块。
 			emit({ role: "assistant", content: richHead });
@@ -543,6 +553,34 @@ try {
 		pane.scrollTop += code.getBoundingClientRect().top - pane.getBoundingClientRect().top - 85;
 	});
 	await screenshot("深色窄窗-代码和表格");
+	await by("prompt").fill(linkPrompt);
+	await clickSend(page);
+	await page.locator('.task[data-status="succeeded"]').filter({ hasText: linkPrompt }).waitFor();
+	const linkTask = page.locator(".task").filter({ hasText: linkPrompt }).last();
+	const home = linkTask.getByRole("link", { name: homeLink, exact: true });
+	assert.equal(await home.getAttribute("data-markdown-url"), homeLink);
+	assert.match(await linkTask.locator(".markdown-reply p").first().innerText(), /），搜索框已经获得焦点。$/);
+	await home.click();
+	// 中途重启过应用，boot() 已清空打开记录。
+	await expectOpened([homeLink]);
+	const narrowTable = await linkTask.locator(".markdown-table-scroll").evaluate((node) => ({
+		box: node.getBoundingClientRect().width,
+		table: node.querySelector("table").getBoundingClientRect().width,
+		reply: node.closest(".markdown-reply").getBoundingClientRect().width,
+	}));
+	assert(narrowTable.box - narrowTable.table <= 2, "窄表格外框贴合表格");
+	assert(narrowTable.box < narrowTable.reply - 40, "窄表格不撑满回复宽度");
+	// 窄窗下计划、目标与联网只留图标，工具栏左侧不压到模型选择上。
+	const toolbar = await page.locator(".composer-toolbar").evaluateAll((nodes) => {
+		const node = nodes.find((item) => item.offsetParent);
+		const edges = (selector, pick) =>
+			[...node.querySelector(selector).children]
+				.filter((child) => child.offsetParent)
+				.map((child) => child.getBoundingClientRect()[pick]);
+		return { start: Math.max(...edges(".composer-start", "right")), end: Math.min(...edges(".composer-end", "left")) };
+	});
+	assert(toolbar.start <= toolbar.end, `窄窗下工具栏左右不重叠：${JSON.stringify(toolbar)}`);
+	await screenshot("深色窄窗-链接与窄表格");
 	const images = [
 		"流式-半个标记",
 		"用户截图-中文粗体和列表",
@@ -553,6 +591,7 @@ try {
 		"深色-代码高亮",
 		"深色-公式",
 		"深色窄窗-代码和表格",
+		"深色窄窗-链接与窄表格",
 	];
 	await writeFile(
 		join(evidence, "evidence.json"),
@@ -571,7 +610,10 @@ try {
 					openedByKeyboard: linkEvidence.opened[1],
 					dialogs: linkEvidence.dialogs,
 					rejectedAddresses,
+					bareLink: homeLink,
 				},
+				narrowTable,
+				toolbar,
 				raw,
 				images,
 			},

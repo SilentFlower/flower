@@ -216,3 +216,12 @@ test("导出 HTML 的代码按语言高亮并内嵌配色，公式为 MathML，�
 	assert.match(html, /\.hljs-keyword,[^}]*\{\s*color: light-dark\(#cf222e, #ff7b72\);/);
 	assert.doesNotMatch(html, /<script|<link|@font-face|katex\.min\.css/i);
 });
+
+test("导出 HTML 的裸网址遇到全角标点即截断，与会话中显示一致", () => {
+	const text = "已打开谷歌首页（https://www.google.com），搜索框已经获得焦点。";
+	const html = conversationHtml("链接", [{ requestId: "r1", input: "问题", text, names: [], steers: [] }]);
+	assert.match(
+		html,
+		/首页（<a href="https:\/\/www\.google\.com\/" rel="noopener noreferrer">https:\/\/www\.google\.com<\/a>），搜索框/,
+	);
+});

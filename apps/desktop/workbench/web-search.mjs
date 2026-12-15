@@ -6,16 +6,25 @@ const timeout = 15_000;
 const keyLimit = 512;
 const snippetLimit = 500;
 
-/** 搜索服务，按设置页显示顺序：免费的在前。keyOptional 表示不填 Key 也能用。 */
+/**
+ * 搜索服务，按设置页显示顺序：国内与免费额度的在前。keyOptional 表示不填 Key 也能用。
+ * Tavily 免 Key 额度少、服务器在海外，排在其他服务之后；只因不填 Key 就能用，仍是没选过服务时的缺省。
+ */
 export const searchProviders = Object.freeze([
-	{ id: "tavily", title: "Tavily", site: "https://app.tavily.com", keyOptional: true },
 	{ id: "baidu", title: "百度千帆", site: "https://cloud.baidu.com/doc/qianfan-api/s/Wmbq4z7e5" },
 	{ id: "langsearch", title: "LangSearch", site: "https://langsearch.com" },
 	{ id: "bocha", title: "博查", site: "https://open.bochaai.com" },
 	{ id: "zhipu", title: "智谱", site: "https://open.bigmodel.cn" },
+	{ id: "tavily", title: "Tavily", site: "https://app.tavily.com", keyOptional: true },
 	{ id: "exa", title: "Exa", site: "https://dashboard.exa.ai" },
 	{ id: "brave", title: "Brave", site: "https://api-dashboard.search.brave.com" },
 ]);
+
+/**
+ * 联网方式：native 用对话模型自带的搜索（缺省），service 由模型调用 web_search 走所选搜索服务，off 不联网搜索。
+ * 不在三者之间自动切换：对话模型不支持自带搜索时就不搜索，由用户在输入框或设置页改为搜索服务。
+ */
+export const webModes = Object.freeze(["native", "service", "off"]);
 const providers = new Map(searchProviders.map((provider) => [provider.id, provider]));
 // 「用模型自带搜索」选定的服务商与模型；由 Main 用该模型的服务商自带搜索代搜，不经这里的 HTTP 服务。
 const modelChoice = (value) =>
@@ -260,8 +269,8 @@ export async function webSearch({ provider: id, key, query, count = 5, freshness
 }
 
 /**
- * 搜索服务的设置与调用。设置保存在 web-search.json：{ provider, model?, keys: { <id>: 密文 } }；
- * 缺失或损坏时为 Tavily 免 Key，`provider: "off"` 表示不提供搜索，`provider: "model"` 表示用 model 指定的服务商与模型代搜。
+ * 联网方式与搜索服务的设置与调用。设置保存在 web-search.json：{ mode, provider, model?, keys: { <id>: 密文 } }；
+ * 缺失或损坏时为模型自带搜索、搜索服务为 Tavily 免 Key；`provider: "model"` 表示用 model 指定的服务商与模型代搜。
  * @param {object} options 选项
  * @param {string} options.path 设置文件
  * @param {object} options.safeStorage Electron safeStorage
@@ -285,13 +294,15 @@ export function createWebSearch({ path, safeStorage, fetch }) {
 		}
 		const model = modelChoice(stored?.model);
 		const provider =
-			stored?.provider === "off" || providers.has(stored?.provider) || (stored?.provider === "model" && model)
-				? stored.provider
-				: "tavily";
+			providers.has(stored?.provider) || (stored?.provider === "model" && model) ? stored.provider : "tavily";
+		// 旧版文件没有 mode：存过搜索服务（含代搜）的继续用搜索服务；存的是「关闭」或没有文件时用模型自带搜索，
+		// 旧版「关闭」本来就不影响服务商自带搜索，行为不变。
+		const legacy = stored?.provider === undefined || stored.provider === "off" ? "native" : "service";
+		const mode = webModes.includes(stored?.mode) ? stored.mode : legacy;
 		const keys = Object.fromEntries(
 			Object.entries(stored?.keys ?? {}).filter(([id, sealed]) => providers.has(id) && typeof sealed === "string"),
 		);
-		settings = { provider, keys, ...(model && { model }) };
+		settings = { mode, provider, keys, ...(model && { model }) };
 		return settings;
 	}
 
@@ -306,38 +317,51 @@ export function createWebSearch({ path, safeStorage, fetch }) {
 		}
 	}
 
+	// 所选搜索服务能否使用：需要 Key 却没填时为 null；代搜为 "model"。与联网方式无关，界面据此提示是否已配置。
+	const usable = (current) => {
+		if (current.provider === "model") return current.model ? "model" : null;
+		const provider = providers.get(current.provider);
+		return provider && (provider.keyOptional || current.keys[provider.id]) ? provider.id : null;
+	};
+
 	const view = (current) => ({
+		mode: current.mode,
 		provider: current.provider,
 		model: current.model ?? null,
+		ready: usable(current) !== null,
 		configured: Object.fromEntries(searchProviders.map(({ id }) => [id, Boolean(current.keys[id])])),
 		encryption: sealable(),
 	});
 
 	return {
-		/** 设置页数据：所选服务、代搜的服务商与模型，以及各服务是否已填写 Key。 */
+		/** 设置页与输入框数据：联网方式、所选服务及其是否可用、代搜的服务商与模型，以及各服务是否已填写 Key。 */
 		async view() {
 			return view(await load());
 		},
 
 		/**
-		 * 保存所选服务与 Key。key 为 undefined 或空字符串时保留已保存的 Key，null 表示清除；
-		 * 选「用模型自带搜索」时 model 为 { serviceId, modelId }，没给时沿用已保存的。
-		 * @param {{provider: string, key?: string | null, model?: {serviceId: string, modelId: string}}} input 设置
-		 * @returns {Promise<object>} 新的设置页数据
+		 * 保存联网方式，或所选服务与 Key；两者可分开保存，没给的一项保持不变。
+		 * key 为 undefined 或空字符串时保留已保存的 Key，null 表示清除；
+		 * 选「指定模型代搜」时 model 为 { serviceId, modelId }，没给时沿用已保存的。
+		 * @param {{mode?: string, provider?: string, key?: string | null, model?: {serviceId: string, modelId: string}}} input 设置
+		 * @returns {Promise<object>} 新的设置数据
 		 */
-		save({ provider, key, model } = {}) {
+		save({ mode, provider, key, model } = {}) {
 			const operation = pending.then(async () => {
-				if (provider !== "off" && provider !== "model" && !providers.has(provider)) throw new Error("请选择搜索服务。");
+				if (mode === undefined && provider === undefined) throw new Error("请选择联网方式或搜索服务。");
+				if (mode !== undefined && !webModes.includes(mode)) throw new Error("请选择联网方式。");
+				if (provider !== undefined && provider !== "model" && !providers.has(provider)) throw new Error("请选择搜索服务。");
 				const next = structuredClone(await load());
+				if (mode !== undefined) next.mode = mode;
 				if (provider === "model") {
 					// 只在没传时沿用已保存的；传了却无效（如所选服务商还没有模型）时拒绝，免得界面与实际不一致。
 					const chosen = model === undefined ? next.model : modelChoice(model);
 					if (!chosen) throw new Error("请选择用于搜索的服务商与模型。");
 					next.model = chosen;
 				}
-				next.provider = provider;
+				if (provider !== undefined) next.provider = provider;
 				if (key === null && providers.has(provider)) delete next.keys[provider];
-				else if (typeof key === "string" && key.trim()) {
+				else if (typeof key === "string" && key.trim() && providers.has(provider)) {
 					if (key.trim().length > keyLimit) throw new Error("Key 太长。");
 					if (!sealable()) throw new Error("系统加密不可用，无法保存 Key。");
 					next.keys[provider] = safeStorage.encryptString(key.trim()).toString("base64");
@@ -351,14 +375,11 @@ export function createWebSearch({ path, safeStorage, fetch }) {
 		},
 
 		/**
-		 * 当前可用的搜索服务：关闭、或需要 Key 却没填时为 null；代搜为 "model"。
+		 * 所选搜索服务能否使用：需要 Key 却没填时为 null；代搜为 "model"。不看联网方式，由调用方判断。
 		 * @returns {Promise<string | null>} 服务 ID
 		 */
 		async available() {
-			const current = await load();
-			if (current.provider === "model") return current.model ? "model" : null;
-			const provider = providers.get(current.provider);
-			return provider && (provider.keyOptional || current.keys[provider.id]) ? provider.id : null;
+			return usable(await load());
 		},
 
 		/**
@@ -372,13 +393,13 @@ export function createWebSearch({ path, safeStorage, fetch }) {
 
 		/**
 		 * 用当前设置搜索（代搜由 Main 先经 searchModel 判断并处理）。
+		 * 不看联网方式：是否提供 web_search 已在每轮授权时按联网方式决定，一轮中途切换方式不影响这一轮已有的搜索。
 		 * @param {{query: string, count?: number, freshness?: string}} input 搜索输入
 		 * @param {AbortSignal} [signal] 取消信号
 		 * @returns {Promise<{provider: string, results: object[]}>} 服务名与结果
 		 */
 		async search(input, signal) {
 			const current = await load();
-			if (current.provider === "off") throw new Error("联网搜索已在设置 › 联网 关闭。");
 			const results = await webSearch({
 				...input,
 				provider: current.provider,

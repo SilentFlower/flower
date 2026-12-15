@@ -1,7 +1,7 @@
 (() => {
 	/**
-	 * 设置中的「联网」：选择模型 web_search 所用的搜索服务、填写 Key 与测试；也可选一个服务商与模型代为搜索；
-	 * 清除内置浏览器的登录与浏览数据。Key 只在 Main 中加密保存和解密，这里只知道各服务是否已填写。
+	 * 设置中的「联网」：切换联网方式（与输入框「联网」同一个值）；选择模型 web_search 所用的搜索服务、填写 Key 与测试，
+	 * 也可指定一个服务商与模型代为搜索；清除内置浏览器的登录与浏览数据。Key 只在 Main 中加密保存和解密，这里只知道各服务是否已填写。
 	 * @param host 工作台受限接口
 	 * @param {{confirm: (title: string, detail: string, apply: string, danger?: boolean) => Promise<boolean>}} options 确认框
 	 * @returns {void}
@@ -15,32 +15,37 @@
 		const select = by("web-search-provider");
 		const key = by("web-search-key");
 		const status = by("web-search-status");
-		// 免费的在前，与 Main 的 searchProviders 顺序一致；「关闭」只停用 Flower 的搜索。
+		// 与 Main 的 searchProviders 顺序一致：国内与免费额度的在前，Tavily 免 Key 额度少、服务器在海外，排在后面。
 		const providers = [
-			{
-				id: "tavily",
-				label: "Tavily（免费，可不填 Key）",
-				note:
-					"不填 Key 时使用免 Key 模式，有限速；填免费 Key 每月 1000 次。服务器在海外，国内需要代理（设置 › 诊断 › 网络代理）。搜索词会发给 Tavily。",
-				key: "API Key（可选，留空使用免 Key 模式）",
-			},
 			{ id: "baidu", label: "百度千帆（每月免费 1500 次）", note: "国内直连。在百度智能云千帆控制台创建 API Key。" },
 			{ id: "langsearch", label: "LangSearch（免费）", note: "按天给免费额度，北京时间 8 点重置。" },
-			{
-				id: "model",
-				label: "用模型自带搜索（如 Claude 格式的 DeepSeek）",
-				note:
-					"由选定的模型用它的服务商自带的联网搜索代为搜索，对话模型不变。每次搜索多一次模型调用，产生 token 与搜索费用；先在服务商设置里「检测」确认它能联网搜索。Claude 格式接入的 DeepSeek（接口类型选 Anthropic Messages）可以。",
-			},
 			{ id: "bocha", label: "博查", note: "国内直连，中文结果好；注册送免费次数，之后按次付费。" },
 			{ id: "zhipu", label: "智谱", note: "国内直连，使用智谱开放平台的 API Key，每次约 0.01 元。" },
+			{
+				id: "model",
+				label: "指定模型代搜（如 Claude 格式的 DeepSeek）",
+				note:
+					"由选定的模型用它的服务商自带的联网搜索代为搜索，对话模型不变。每次搜索多一次模型调用，产生 token 与搜索费用。只列出已开启自带联网搜索的服务商；网关接入的服务商先在服务商设置里「检测」并开启。Claude 格式接入的 DeepSeek（接口类型选 Anthropic Messages）可以。",
+			},
+			{
+				id: "tavily",
+				label: "Tavily（可不填 Key）",
+				note:
+					"不填 Key 时使用免 Key 模式，额度很少；填免费 Key 每月 1000 次。服务器在海外，国内需要代理（设置 › 诊断 › 网络代理）。搜索词会发给 Tavily。",
+				key: "API Key（可选，留空使用免 Key 模式）",
+			},
 			{ id: "exa", label: "Exa", note: "海外服务，按次付费。" },
 			{ id: "brave", label: "Brave", note: "海外服务，需要绑卡，每月有 5 美元额度。" },
-			{ id: "off", label: "关闭", note: "模型不使用 Flower 的联网搜索；服务商自带的联网搜索不受影响。" },
 		];
+		const modeNotes = {
+			native: "对话模型的服务商自带联网搜索时直接在对话中搜索；不支持时不联网搜索，可切到搜索服务。",
+			service: "模型调用下面所选的搜索服务；对话请求不带服务商自带的搜索。",
+			off: "不联网搜索；读取网页与右栏浏览器不受影响。",
+		};
+		const modeInputs = [...document.querySelectorAll('input[name="web-mode"]')];
 		const errorMessage = (error) =>
 			String(error?.message ?? error).replace(/^Error invoking remote method '[^']+': (?:Error: )?/, "");
-		let saved = { provider: "tavily", configured: {} };
+		let saved = { mode: "native", provider: "tavily", configured: {} };
 		// 模型库中的服务商，用于「用模型自带搜索」的选择。
 		let services = [];
 		const serviceSelect = by("web-search-service");
@@ -77,24 +82,31 @@
 		/** 按所选服务刷新说明、Key 字段与按钮。 */
 		function sync() {
 			const provider = providers.find(({ id }) => id === select.value) ?? providers[0];
-			const off = provider.id === "off";
 			const delegate = provider.id === "model";
 			const configured = Boolean(saved.configured?.[provider.id]);
-			by("web-search-note").textContent = provider.note;
-			by("web-search-key-line").hidden = off || delegate;
+			by("web-search-note").textContent =
+				delegate && !services.length ? `${provider.note}现在没有已开启自带联网搜索的服务商。` : provider.note;
+			by("web-search-key-line").hidden = delegate;
 			by("web-search-model-line").hidden = !delegate;
 			by("web-search-key-label").textContent = provider.key ?? "API Key";
 			key.placeholder = configured ? "已保存，留空保留原 Key" : "";
-			by("web-search-clear").hidden = off || delegate || !configured;
-			by("web-search-site").hidden = off || delegate;
-			by("web-search-test").hidden = off;
+			by("web-search-clear").hidden = delegate || !configured;
+			by("web-search-site").hidden = delegate;
+			for (const input of modeInputs) input.checked = input.value === saved.mode;
+			by("web-mode-note").textContent = modeNotes[saved.mode] ?? "";
+			by("web-search-inactive").hidden = saved.mode === "service";
 		}
 
 		async function render() {
 			try {
 				saved = await host.webSearchSettings();
-				services = (await host.state()).modelServices ?? [];
-				serviceSelect.replaceChildren(...services.map(({ id, name }) => option(id, name)));
+				// 代搜只列已开启自带联网搜索的服务商；已保存的代搜服务商即使未开启也保留，免得选择被悄悄换掉。
+				services = ((await host.state()).modelServices ?? []).filter(
+					({ id, nativeSearch }) => nativeSearch || id === saved.model?.serviceId,
+				);
+				serviceSelect.replaceChildren(
+					...services.map(({ id, name, nativeSearch }) => option(id, nativeSearch ? name : `${name}（未开启自带搜索）`)),
+				);
 				serviceSelect.value = saved.model?.serviceId ?? services[0]?.id ?? "";
 				redrawService();
 				fillModels(saved.model?.modelId);
@@ -124,6 +136,19 @@
 			feedback(status, "");
 			sync();
 		});
+		// 联网方式即改即存，不计入离开前的未保存确认。
+		for (const input of modeInputs)
+			input.addEventListener("change", async () => {
+				const modeStatus = by("web-mode-feedback");
+				try {
+					saved = { ...saved, ...(await host.setWebMode(input.value)) };
+					sync();
+					feedback(modeStatus, "已保存，从下一轮起生效。");
+				} catch (error) {
+					sync();
+					feedback(modeStatus, errorMessage(error), "error");
+				}
+			});
 		serviceSelect.addEventListener("change", () => fillModels());
 		by("web-search-key-show").addEventListener("click", (event) => {
 			const shown = key.type === "password";
@@ -193,6 +218,7 @@
 		});
 		pane.addEventListener("managemententer", () => {
 			feedback(status, "");
+			feedback(by("web-mode-feedback"), "");
 			feedback(by("web-browser-status"), "");
 			void render();
 		});

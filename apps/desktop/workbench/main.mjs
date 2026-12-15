@@ -338,12 +338,14 @@ export function launchWorkbench() {
 		safeStorage,
 		fetch: networkFetch ?? fetch,
 	});
-	// 模型的 web_search 工具所用的搜索服务，Key 加密保存。
+	// 联网方式与模型的 web_search 工具所用的搜索服务，Key 加密保存。
 	const webSearch = createWebSearch({
 		path: join(directory, "web-search.json"),
 		safeStorage,
 		fetch: networkFetch ?? fetch,
 	});
+	// 联网方式与所选服务的缓存：gateway 要同步决定请求是否带搜索字段，state() 也是同步的。启动时读取，保存后更新。
+	let webView = { mode: "native", provider: "tavily", model: null, ready: true };
 	// 自动化执行记录变化后的会话清理已排队、尚未开始时为真，多次变化只排一次。
 	let pruneQueued = false;
 	// 状态变化时递增，渲染层据此刷新 MCP 页。
@@ -381,6 +383,8 @@ export function launchWorkbench() {
 	const searchRejected = new Set();
 	const searchKey = (service) => JSON.stringify([service?.id, service?.baseUrl, service?.api, service?.webSearch]);
 	const searchActive = (service) => nativeSearch(service) && !searchRejected.has(searchKey(service));
+	// 只有联网方式为「模型自带搜索」时对话请求才带搜索字段；不支持时不搜索，也不自动改用搜索服务。
+	const nativeOn = (service) => webView.mode === "native" && searchActive(service);
 	// 读网页：正式包经 Chromium 网络栈逐跳请求（跟随代理、不带 Cookie），开发与测试环境用 Node fetch；
 	// 正文要靠脚本生成的页面在隐藏窗口中渲染。
 	const webRequest = app.isPackaged ? chromiumRequest(net) : nodeRequest;
@@ -615,6 +619,19 @@ export function launchWorkbench() {
 		};
 	}
 
+	/**
+	 * 输入框「联网」的显示数据。
+	 * @returns {{mode: string, service: string, ready: boolean, native: boolean}} 联网方式、所选服务名、服务是否可用，
+	 *   以及当前对话模型此刻能否自带搜索（含本次运行被服务商拒绝的情况）
+	 */
+	function webSearchState() {
+		const delegate = webView.provider === "model" && webView.model;
+		const service = delegate
+			? `${findService(library, delegate.serviceId)?.name ?? "已删除的服务商"} · ${delegate.modelId}`
+			: (searchProviders.find(({ id }) => id === webView.provider)?.title ?? webView.provider);
+		return { mode: webView.mode, service, ready: webView.ready, native: Boolean(settings) && searchActive(settings) };
+	}
+
 	function state() {
 		const waiting = [...approvals.values()].map(({ prompt }) => prompt);
 		const waitingSessions = new Set(waiting.map(({ session }) => session));
@@ -640,6 +657,7 @@ export function launchWorkbench() {
 			question: questions.current(),
 			modelSettings: publicService(settings, catalogFor(settings)),
 			modelServices: library.services.map((service) => publicService(service, catalogFor(service))),
+			webSearch: webSearchState(),
 			queue: workbench.selected && !draft ? queue.view(workbench.selected) : undefined,
 			compacting: compacting.has(workbench.selected),
 			instructions: workbench.instructions ?? "",
@@ -761,6 +779,7 @@ export function launchWorkbench() {
 			gatewayError = "无法读取本机模型设置，请重新配置。";
 		}
 		await memory.load().catch((error) => log({ category: "memory-load-failed", reason: error.message }));
+		webView = await webSearch.view().catch(() => webView);
 		if (workbench.deletions.length) await cleanDeleted().catch(() => {});
 		if (!workbenchError) {
 			const known = new Set([
@@ -1431,8 +1450,12 @@ export function launchWorkbench() {
 			}
 			throw new Error("跳转次数过多。");
 		}
-		// 每次授权时查询：没有可用的搜索服务时不提供 web_search。
-		if (frame.op === "config") return { provider: await webSearch.available(), native: searchActive(settings) };
+		// 每次授权时查询：联网方式不是搜索服务、或所选服务不可用时不提供 web_search。
+		if (frame.op === "config")
+			return {
+				provider: webView.mode === "service" ? await webSearch.available() : null,
+				native: nativeOn(settings),
+			};
 		if (frame.op === "browser") return browserCall(frame, signal);
 		if (frame.op === "search") {
 			const started = Date.now();
@@ -2154,15 +2177,17 @@ export function launchWorkbench() {
 					maxTokens,
 					fetcher: networkFetch,
 					purpose,
-					search: !offline && searchActive(service),
+					search: !offline && nativeOn(service),
 					onSearchRejected: () => {
 						if (searchRejected.has(searchKey(service))) return;
 						searchRejected.add(searchKey(service));
 						send({
 							kind: "notice",
 							tone: "neutral",
-							text: `「${service.name}」不支持自带联网搜索，本次运行改用设置 › 联网 中的搜索服务。`,
+							text: `「${service.name}」不支持自带联网搜索，本轮没有联网搜索。需要时可在输入框「联网」切到搜索服务。`,
 						});
+						// 输入框的「联网」随即显示当前模型不支持。
+						announce();
 					},
 					onRetry,
 					onUsage: onUsage && ((info) => onUsage({ ...info, ...source })),
@@ -3613,6 +3638,13 @@ export function launchWorkbench() {
 	});
 	handle("test-notify-channel", (id, input) => notify.test(id ?? undefined, input ?? undefined));
 	handle("web-search-settings", () => webSearch.view());
+	// 输入框与设置页的「联网方式」：全局一个，下一次授权起生效。
+	handle("set-web-mode", async (mode) => {
+		requireWritableWorkbench();
+		webView = await webSearch.save({ mode });
+		announce();
+		return webView;
+	});
 	// 服务商编辑器的「检测」：用该服务当前模型带上搜索字段发一条不进会话的请求，看能否从响应确认真的搜索了。
 	handle("test-native-search", async (id) => {
 		const service = findService(library, id);
@@ -3649,9 +3681,12 @@ export function launchWorkbench() {
 		}
 		return { result: rejected ? "rejected" : searched ? "confirmed" : "unconfirmed", ms: Date.now() - started };
 	});
-	handle("save-web-search", (input) => {
+	// 只保存搜索服务、Key 与代搜选择；联网方式经 set-web-mode 修改。
+	handle("save-web-search", async (input) => {
 		requireWritableWorkbench();
-		return webSearch.save(input);
+		webView = await webSearch.save({ provider: input?.provider, key: input?.key, model: input?.model });
+		announce();
+		return webView;
 	});
 	handle("test-web-search", async (input) => {
 		if (input?.provider !== "model") return webSearch.test(input);

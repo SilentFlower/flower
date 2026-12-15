@@ -79,6 +79,26 @@ test("HTML、图片和非网页地址以字面显示，网页地址只能通过�
 	assert.match(html, /href="#" data-markdown-url="https:\/\/example\.test\/docs\?x=1&amp;y=2"/);
 });
 
+test("裸网址遇到全角标点即截断，中文路径、半角结尾、www 与显式链接不变", () => {
+	const links = (text) =>
+		[...render(text).matchAll(/data-markdown-url="([^"]*)"[^>]*>([^<]*)<\/a>/g)].map((m) => m.slice(1));
+	assert.deepEqual(links("已在右侧浏览器中打开谷歌首页（https://www.google.com），搜索框已经获得焦点。"), [
+		["https://www.google.com/", "https://www.google.com"],
+	]);
+	assert.deepEqual(links("见 https://example.com/a?b=1。然后继续"), [
+		["https://example.com/a?b=1", "https://example.com/a?b=1"],
+	]);
+	assert.deepEqual(links("引用“https://a.example/x”结束"), [["https://a.example/x", "https://a.example/x"]]);
+	assert.deepEqual(links("百科 https://zh.wikipedia.org/wiki/杭州 。"), [
+		["https://zh.wikipedia.org/wiki/%E6%9D%AD%E5%B7%9E", "https://zh.wikipedia.org/wiki/杭州"],
+	]);
+	assert.deepEqual(links("结尾 https://example.com/a. 下一句"), [["https://example.com/a", "https://example.com/a"]]);
+	assert.deepEqual(links("见 www.example.com，然后"), [["http://www.example.com/", "www.example.com"]]);
+	assert.deepEqual(links("[谷歌](https://www.google.com)，后面"), [["https://www.google.com/", "谷歌"]]);
+	// 截出的前缀不成网址时按普通文字显示，不把后文链接出去。
+	assert.deepEqual(links("（https://（坏）"), []);
+});
+
 test("回复中的路径只解析为当前工作区内常见文件", () => {
 	const windows = "C:\\Users\\demo\\财务资料";
 	assert.equal(workspacePath(windows, "资料\\报价.pdf"), "资料/报价.pdf");

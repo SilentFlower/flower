@@ -53,7 +53,14 @@ cmd.exe /c "python D:\…\flower-ui-private-desktop.py D:\…\run.log cmd /c D:\
   - 不访问外网：网页由脚本内的本机服务提供（`127.0.0.1` 与 `localhost` 是两个网站，`/r` 从前者跳到后者，`/app` 的正文只由脚本生成，`/doc.pdf` 由 Electron `printToPDF` 生成）；搜索服务在主进程替换 `net.fetch`，只拦截 `api.tavily.com` 与 `qianfan.baidubce.com` 并记下请求头；Claude 格式的服务端搜索由脚本内的 SSE 模拟服务给出（请求带 `web_search_20250305` 时先回 `server_tool_use` 与 `web_search_tool_result`）。
   - 设置页的下拉是主题下拉，原生 `select` 隐藏：点 `#<id>-choice`，再在 `#<id>-choice-options` 里按选项名称点 `option`，不要用 `selectOption`。
   - 代理：Chromium 不代理回环地址，读 `127.0.0.1` 证明不了走了代理；用 `fixtures/http-proxy.mjs`，读 `http://page.flower.test:<端口>/…`，只有经过代理才能连通，再核对代理的 `observed`。测完把代理改回「跟随系统」。
-  - 9 项：按网站审批与「本会话内」（每次核对主按钮「允许这一次 / 本会话内允许这个网站 / 始终允许这个网站」）；脚本页经隐藏窗口渲染；PDF 与长页分段；跨网站先审批、拒绝不请求、「始终」写入规则页；设置 › 联网 换百度千帆测试与保存、Key 不落明文；Tavily 免 Key 搜索不审批；读网页经手动代理；Claude 格式自带搜索的次数与来源、重启后仍在；用模型自带搜索（设置页选服务商与模型并测试，Chat 格式对话的 `web_search` 由 Claude 格式模拟服务代搜）。
+  - 10 项：
+    - 按网站审批与「本会话内」（每次核对主按钮「允许这一次 / 本会话内允许这个网站 / 始终允许这个网站」）；脚本页经隐藏窗口渲染；PDF 与长页分段；跨网站先审批、拒绝不请求、「始终」写入规则页；
+    - 设置 › 联网：缺省联网方式为「模型自带搜索」，服务顺序 Tavily 靠后；换百度千帆测试与保存、Key 不落明文，保存服务不改联网方式；
+    - 输入框「联网」：回环模型不支持自带搜索，按钮带 `data-unsupported`，这一轮工具里没有 `web_search`、不请求 Tavily；切到「搜索服务」即时保存；
+    - 切到搜索服务后 Tavily 免 Key 搜索不审批；读网页经手动代理；
+    - 自带搜索步骤前经输入框切回「模型自带搜索」，Claude 格式自带搜索的次数与来源、重启后仍在；
+    - 指定模型代搜：在设置页切到「搜索服务」，代搜列表只有已开启自带搜索的服务商，Chat 格式对话的 `web_search` 由 Claude 格式模拟服务代搜。
+  - 联网方式是全局设置，会跨步骤保留：需要自带搜索的步骤前先切回「模型自带搜索」，需要 `web_search` 的步骤前切到「搜索服务」。
 - 记忆（`verify-memory-windows.mjs <EXE> <证据> <Playwright>`）：
   - 回环模型按队列给出 `memory` 工具调用，`memoryReply` 应答摘要请求（记在 `observations.memory`）。
   - 摘要靠「`app.close()` 后再 `boot()`」触发：重启时补做，不等 5 分钟空闲计时。

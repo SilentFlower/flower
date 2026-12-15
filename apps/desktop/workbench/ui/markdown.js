@@ -190,7 +190,12 @@ window.flowerMarkdown = (() => {
 				return `<div class="markdown-table-scroll soft-scroll" tabindex="0" role="region" aria-label="表格">${table}</div>\n`;
 			},
 		};
-		return new marked.Marked({ gfm: true, renderer, extensions: syntax.mathExtensions(mathHtml) });
+		return new marked.Marked({
+			gfm: true,
+			renderer,
+			tokenizer: syntax.urlTokenizer(marked.Tokenizer),
+			extensions: syntax.mathExtensions(mathHtml),
+		});
 	}
 
 	let parser = window.marked && createParser(window.marked);

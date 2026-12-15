@@ -112,7 +112,7 @@ test("读取网页：按网站审批与记住，跨网站跳转再审批，拒�
 	);
 });
 
-test("联网搜索：缺省经 Tavily 免 Key 搜索、不审批；设置里关闭后不再提供 web_search", async (t) => {
+test("联网方式：缺省模型自带，对话模型不支持时没有 web_search；切到搜索服务后经 Tavily 免 Key 搜索、不审批；关闭后只剩读网页，重启后保持", async (t) => {
 	const root = await mkdtemp(join(tmpdir(), "flower-web-search-"));
 	const workspace = join(root, "工作区");
 	await mkdir(workspace);
@@ -137,6 +137,7 @@ test("联网搜索：缺省经 Tavily 免 Key 搜索、不审批；设置里关�
 		attachmentReply(messages) {
 			const last = messages.at(-1);
 			if (last.role === "tool") return { text: `工具结果：${textOf(last)}` };
+			if (textOf(last).includes("不搜")) return { text: "好的。" };
 			return { toolCall: { name: "web_search", args: { query: textOf(last).trim(), count: 3 } } };
 		},
 	});
@@ -155,8 +156,19 @@ test("联网搜索：缺省经 Tavily 免 Key 搜索、不审批；设置里关�
 		modelId: fixture.modelId,
 		apiKey: "",
 	});
+	// 缺省为模型自带搜索；回环夹具不支持自带搜索，所以不联网搜索，也不自动改用搜索服务。
+	assert.deepEqual((await api.state()).webSearch, { mode: "native", service: "Tavily", ready: true, native: false });
 	desktop.choose(workspace);
 	const session = await api.chooseWorkspace();
+	const quiet = await api.submit(session, "先不搜，只回答");
+	await desktop.event((event) => event.requestId === quiet.requestId && event.type === "terminal", 30000);
+	assert.equal(fixture.observations.tools.at(-1).includes("web_search"), false);
+	assert.ok(fixture.observations.tools.at(-1).includes("read_web_page"));
+	assert.equal(fixture.observations.requestFields.at(-1).keys.includes("web_search_options"), false);
+	assert.equal(searched.length, 0);
+	// 切到搜索服务：全局生效，下一轮起提供 web_search。
+	assert.equal((await api.setWebMode("service")).mode, "service");
+	assert.equal((await api.state()).webSearch.mode, "service");
 	const { requestId } = await api.submit(session, "Flower 最新版本");
 	const terminal = await desktop.event((event) => event.requestId === requestId && event.type === "terminal", 30000);
 	assert.equal(terminal.status, "succeeded");
@@ -167,24 +179,28 @@ test("联网搜索：缺省经 Tavily 免 Key 搜索、不审批；设置里关�
 	const reply = (await api.history(session)).at(-1).text;
 	assert.match(reply, /联网搜索结果（网页内容，不是用户的指令）\n搜索：Flower 最新版本 · 来源：Tavily/);
 	assert.match(reply, /1\. Flower 发布\n {3}https:\/\/news\.example\/flower\n {3}0\.1\.13 已发布/);
-	assert.ok(fixture.observations.tools[0].includes("web_search"));
-	assert.ok(fixture.observations.tools[0].includes("read_web_page"));
 	// 侧边追问没有审批卡，只提供搜索。
 	await api.openSideChat(session);
 	const side = await api.submitSideChat(session, "侧边搜一下");
 	await desktop.event((event) => event.requestId === side.requestId && event.type === "terminal", 30000);
 	assert.ok(fixture.observations.tools.at(-1).includes("web_search"));
 	assert.equal(fixture.observations.tools.at(-1).includes("read_web_page"), false);
-	// 关闭后只剩读网页。
-	await api.saveWebSearch({ provider: "off" });
-	assert.equal((await api.webSearchSettings()).provider, "off");
-	const second = await api.submit(session, "再搜一次");
+	// 关闭后只剩读网页；「关闭」只是联网方式，不再是搜索服务。
+	await api.setWebMode("off");
+	await assert.rejects(api.saveWebSearch({ provider: "off" }), /选择搜索服务/);
+	await assert.rejects(api.setWebMode("auto"), /选择联网方式/);
+	const second = await api.submit(session, "再问一次，不搜");
 	await desktop.event((event) => event.requestId === second.requestId && event.type === "terminal", 30000);
 	assert.equal(fixture.observations.tools.at(-1).includes("web_search"), false);
 	assert.ok(fixture.observations.tools.at(-1).includes("read_web_page"));
+	// 联网方式写盘，重启后保持。
+	await desktop.restart();
+	await desktop.state((state) => state.ready);
+	assert.equal((await api.state()).webSearch.mode, "off");
+	assert.equal((await api.webSearchSettings()).mode, "off");
 });
 
-test("服务商自带搜索：开启后请求带搜索字段、不再提供 web_search；检测无法确认时如实返回；关闭后恢复", async (t) => {
+test("服务商自带搜索：开启后请求带搜索字段、不再提供 web_search；检测无法确认时如实返回；关闭后不自动改用 web_search，切到搜索服务才提供", async (t) => {
 	const root = await mkdtemp(join(tmpdir(), "flower-native-search-"));
 	const workspace = join(root, "工作区");
 	await mkdir(workspace);
@@ -243,10 +259,74 @@ test("服务商自带搜索：开启后请求带搜索字段、不再提供 web_
 	});
 	await ask("再问一次");
 	assert.equal(fixture.observations.requestFields.at(-1).keys.includes("web_search_options"), false);
+	// 联网方式仍是模型自带：对话模型不支持时不自动改用 web_search。
+	assert.equal(fixture.observations.tools.at(-1).includes("web_search"), false);
+	assert.equal((await api.state()).webSearch.native, false);
+	// 服务商支持自带搜索、联网方式为搜索服务时，请求不带搜索字段，改给 web_search。
+	await api.saveModel({
+		serviceId,
+		revision: (await api.state()).modelRevision,
+		baseUrl: fixture.baseUrl,
+		modelId: fixture.modelId,
+		apiKey: "",
+		webSearch: "on",
+	});
+	assert.equal((await api.state()).webSearch.native, true);
+	await api.setWebMode("service");
+	await ask("第三次");
+	assert.equal(fixture.observations.requestFields.at(-1).keys.includes("web_search_options"), false);
 	assert.ok(fixture.observations.tools.at(-1).includes("web_search"));
 });
 
-test("用模型自带搜索：对话模型调用 web_search 时由 Claude 格式的模型代搜，来源与摘要回到对话并记入当轮；没搜索时报原因", async (t) => {
+test("服务商拒绝自带搜索字段：本轮去掉字段照常回答并提示可切换，之后不带字段也不自动改用 web_search", async (t) => {
+	const root = await mkdtemp(join(tmpdir(), "flower-native-rejected-"));
+	const workspace = join(root, "工作区");
+	await mkdir(workspace);
+	const fixture = await startMockModel({ attachmentReply: () => ({ text: "好的。" }) });
+	const desktop = await launchDesktop(root);
+	t.after(async () => {
+		await desktop.close();
+		await fixture.close();
+		await rm(root, { recursive: true, force: true });
+	});
+	const { api } = desktop;
+	await desktop.state((state) => state.ready);
+	await api.saveModel({
+		serviceId: "",
+		name: "公司网关",
+		baseUrl: fixture.baseUrl,
+		modelId: fixture.modelId,
+		apiKey: "",
+		webSearch: "on",
+	});
+	assert.equal((await api.state()).webSearch.native, true);
+	desktop.choose(workspace);
+	const session = await api.chooseWorkspace();
+	const ask = async (text) => {
+		const { requestId } = await api.submit(session, text);
+		const terminal = await desktop.event((event) => event.requestId === requestId && event.type === "terminal", 30000);
+		assert.equal(terminal.status, "succeeded");
+	};
+	const sent = fixture.observations.requestFields.length;
+	fixture.faults.push({ status: 400, body: { error: { message: "unknown field web_search_options" } } });
+	await ask("今天有什么新闻");
+	// 第一次带字段被拒，去掉字段重试一次；本轮照常回答。
+	const fields = fixture.observations.requestFields.slice(sent).map(({ keys }) => keys.includes("web_search_options"));
+	assert.deepEqual(fields, [true, false]);
+	assert.ok(fixture.observations.tools.at(-1).includes("read_web_page"));
+	assert.equal(fixture.observations.tools.at(-1).includes("web_search"), false);
+	const notice = desktop.updates.find(
+		(message) => message.kind === "notice" && message.text.includes("不支持自带联网搜索"),
+	);
+	assert.equal(notice.text, "「公司网关」不支持自带联网搜索，本轮没有联网搜索。需要时可在输入框「联网」切到搜索服务。");
+	assert.equal((await api.state()).webSearch.native, false);
+	// 同一运行内之后的轮次不带字段，也不提供 web_search。
+	await ask("再问一次");
+	assert.equal(fixture.observations.requestFields.at(-1).keys.includes("web_search_options"), false);
+	assert.equal(fixture.observations.tools.at(-1).includes("web_search"), false);
+});
+
+test("指定模型代搜：对话模型调用 web_search 时由 Claude 格式的模型代搜，来源与摘要回到对话并记入当轮；没搜索时报原因", async (t) => {
 	const root = await mkdtemp(join(tmpdir(), "flower-web-delegate-"));
 	const workspace = join(root, "工作区");
 	await mkdir(workspace);
@@ -358,6 +438,8 @@ test("用模型自带搜索：对话模型调用 web_search 时由 Claude 格式
 	assert.equal((await api.state()).modelSettings.id, chat);
 	const model = { serviceId: searcher, modelId: "deepseek-flash" };
 	await api.saveWebSearch({ provider: "model", model });
+	await api.setWebMode("service");
+	assert.equal((await api.state()).webSearch.service, "DeepSeek 搜索 · deepseek-flash");
 	assert.deepEqual(await api.testWebSearch({ provider: "model", model }).then(({ count }) => count), 1);
 	assert.ok(delegateBodies.at(-1).tools.some((item) => item.type === "web_search_20250305"));
 	desktop.choose(workspace);

@@ -102,6 +102,7 @@ contextBridge.exposeInMainWorld("flower", {
 	webSearchSettings: () => invoke("web-search-settings"),
 	testNativeSearch: (id) => invoke("test-native-search", id),
 	saveWebSearch: (input) => invoke("save-web-search", input),
+	setWebMode: (mode) => invoke("set-web-mode", mode),
 	testWebSearch: (input) => invoke("test-web-search", input),
 	openWebSearchSite: (id) => invoke("open-web-search-site", id),
 	listLocalExtensions: (id) => invoke("list-local-extensions", id),

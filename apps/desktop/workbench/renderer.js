@@ -296,6 +296,8 @@ function liveGoal(view) {
 function goalLock(view) {
 	return liveGoal(view) ? "目标进行中：先在目标条上结束当前目标" : "";
 }
+// 输入框「联网」：全局联网方式，与设置 › 联网同一个值。
+const updateWebMode = window.flowerWebMode.mount(ui);
 const updateGoal = window.flowerGoals.bar(by("goal-bar"), {
 	control: (operation, value) => ui.controlGoal(session, operation, value),
 	draft: (limit) => ui.setGoalMode(session, true, limit),
@@ -1774,6 +1776,7 @@ function update(next) {
 		by(id).title = lock || title;
 	}
 	updateGoal(next.goal);
+	updateWebMode(next);
 	syncWriteControls(next);
 	showQuestion(next.question);
 	const modelName = next.modelSettings?.modelId;

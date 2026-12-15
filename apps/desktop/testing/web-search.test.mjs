@@ -90,9 +90,11 @@ test("各服务的请求与结果映射：统一为标题、网址、摘要与�
 			},
 		],
 	};
+	// 每个服务都有样例；显示顺序为国内与免费额度的在前，Tavily 排在其他服务之后。
+	assert.deepEqual(Object.keys(cases).toSorted(), searchProviders.map(({ id }) => id).toSorted());
 	assert.deepEqual(
-		Object.keys(cases),
 		searchProviders.map(({ id }) => id),
+		["baidu", "langsearch", "bocha", "zhipu", "tavily", "exa", "brave"],
 	);
 	for (const [provider, [body, check]] of Object.entries(cases)) {
 		const { calls, fetch } = recorder(json(body));
@@ -148,7 +150,7 @@ test("错误翻译：Key 无效、额度、业务错误码与连不上", async (
 	);
 });
 
-test("设置：缺省为 Tavily 免 Key，Key 加密保存，留空保留、null 清除，加密不可用时拒绝保存", async (t) => {
+test("设置：缺省为模型自带搜索、服务为 Tavily 免 Key，Key 加密保存，留空保留、null 清除，加密不可用时拒绝保存", async (t) => {
 	const directory = await mkdtemp(join(tmpdir(), "flower-web-search-"));
 	t.after(() => rm(directory, { recursive: true, force: true }));
 	const path = join(directory, "web-search.json");
@@ -157,8 +159,16 @@ test("设置：缺省为 Tavily 免 Key，Key 加密保存，留空保留、null
 		json({ references: [{ title: "B", url: "https://b.example/", content: "x" }] }),
 	);
 	const search = createWebSearch({ path, safeStorage: sealed, fetch });
-	assert.equal((await search.view()).provider, "tavily");
+	assert.deepEqual(await search.view().then(({ mode, provider, ready }) => ({ mode, provider, ready })), {
+		mode: "native",
+		provider: "tavily",
+		ready: true,
+	});
 	assert.equal(await search.available(), "tavily");
+	// 搜索不看联网方式：是否提供 web_search 在授权时决定，一轮中途切换方式不影响这一轮已有的搜索。
+	assert.equal((await search.search({ query: "flower" })).provider, "Tavily");
+	assert.equal(calls.length, 1);
+	await search.save({ mode: "service" });
 	await search.save({ provider: "baidu", key: "" });
 	// 选了需要 Key 的服务却没填 Key，视为没有可用的搜索。
 	assert.equal(await search.available(), null);
@@ -172,10 +182,13 @@ test("设置：缺省为 Tavily 免 Key，Key 加密保存，留空保留、null
 	assert.deepEqual(await search.test({ provider: "baidu" }).then(({ count }) => count), 1);
 	await search.save({ provider: "baidu", key: null });
 	assert.equal((await search.view()).configured.baidu, false);
-	await search.save({ provider: "off" });
-	assert.equal(await search.available(), null);
-	await assert.rejects(search.search({ query: "q" }), /已在设置 › 联网 关闭/);
+	assert.equal((await search.view()).ready, false);
+	await search.save({ mode: "off" });
+	// 「关闭」只是联网方式，不再是搜索服务。
+	await assert.rejects(search.save({ provider: "off" }), /选择搜索服务/);
 	await assert.rejects(search.save({ provider: "unknown" }), /选择搜索服务/);
+	await assert.rejects(search.save({ mode: "auto" }), /选择联网方式/);
+	await assert.rejects(search.save({}), /选择联网方式或搜索服务/);
 	const plain = createWebSearch({
 		path: join(directory, "plain.json"),
 		safeStorage: { ...sealed, getSelectedStorageBackend: () => "basic_text" },
@@ -183,10 +196,56 @@ test("设置：缺省为 Tavily 免 Key，Key 加密保存，留空保留、null
 	});
 	await assert.rejects(plain.save({ provider: "exa", key: "k" }), /系统加密不可用/);
 	await writeFile(join(directory, "broken.json"), "{");
-	assert.equal(
-		(await createWebSearch({ path: join(directory, "broken.json"), safeStorage: sealed, fetch }).view()).provider,
-		"tavily",
+	assert.deepEqual(
+		await createWebSearch({ path: join(directory, "broken.json"), safeStorage: sealed, fetch })
+			.view()
+			.then(({ mode, provider }) => ({ mode, provider })),
+		{ mode: "native", provider: "tavily" },
 	);
+});
+
+test("联网方式：旧文件按所存服务迁移，只改方式时服务与 Key 不变，没有文件时不写盘", async (t) => {
+	const directory = await mkdtemp(join(tmpdir(), "flower-web-mode-"));
+	t.after(() => rm(directory, { recursive: true, force: true }));
+	const fetch = async () => json({});
+	const open = async (name, stored) => {
+		const path = join(directory, name);
+		if (stored) await writeFile(path, JSON.stringify(stored));
+		const search = createWebSearch({ path, safeStorage: sealed, fetch });
+		const { mode, provider } = await search.view();
+		return { search, path, mode, provider };
+	};
+	// 存过服务（含代搜，代搜缺少选择时服务回落 Tavily）的继续用搜索服务；旧「关闭」不影响自带搜索，改为模型自带。
+	assert.deepEqual(
+		await open("baidu.json", { provider: "baidu", keys: {} }).then(({ mode, provider }) => [mode, provider]),
+		["service", "baidu"],
+	);
+	const delegate = { provider: "model", model: { serviceId: "s-1", modelId: "m" }, keys: {} };
+	assert.deepEqual(await open("model.json", delegate).then(({ mode, provider }) => [mode, provider]), [
+		"service",
+		"model",
+	]);
+	assert.deepEqual(
+		await open("bad-model.json", { provider: "model", keys: {} }).then(({ mode, provider }) => [mode, provider]),
+		["service", "tavily"],
+	);
+	assert.deepEqual(
+		await open("off.json", { provider: "off", keys: {} }).then(({ mode, provider }) => [mode, provider]),
+		["native", "tavily"],
+	);
+	assert.deepEqual(await open("empty.json", {}).then(({ mode }) => mode), "native");
+	assert.deepEqual(
+		await open("kept.json", { mode: "off", provider: "exa", keys: {} }).then(({ mode, provider }) => [mode, provider]),
+		["off", "exa"],
+	);
+	// 没有文件时按缺省读取、不写盘；只改方式时所选服务与已存的 Key 原样保留。
+	const fresh = await open("fresh.json");
+	await assert.rejects(readFile(fresh.path, "utf8"), { code: "ENOENT" });
+	await fresh.search.save({ provider: "exa", key: "exa-key" });
+	const sealedKey = JSON.parse(await readFile(fresh.path, "utf8")).keys.exa;
+	const view = await fresh.search.save({ mode: "service" });
+	assert.deepEqual([view.mode, view.provider, view.configured.exa, view.ready], ["service", "exa", true, true]);
+	assert.equal(JSON.parse(await readFile(fresh.path, "utf8")).keys.exa, sealedKey);
 });
 
 test("用模型自带搜索：保存服务商与模型，缺少选择时拒绝，可用性与代搜选择随设置变化", async (t) => {

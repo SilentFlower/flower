@@ -280,6 +280,10 @@
 :where(#panel-content) .markdown-table-scroll table {
 	width: 100%;
 }
+/* 右栏预览的表格保持整宽，不随回复的外框收窄。 */
+:where(#panel-content) .markdown-reply .markdown-table-scroll {
+	width: auto;
+}
 
 .button.panel-more {
 	margin: 7px 0;

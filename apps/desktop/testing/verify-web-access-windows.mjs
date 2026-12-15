@@ -338,11 +338,19 @@ try {
 	await page.screenshot({ scale: "css", path: join(evidence, "权限规则网站.png") });
 	record("跨网站跳转先审批新网站；拒绝不请求；「始终」写入规则页");
 
-	// 5 设置 › 联网：缺省为 Tavily；换百度千帆填 Key 并测试、保存，资料目录中没有明文 Key。
+	// 5 设置 › 联网：缺省联网方式为模型自带搜索；搜索服务缺省 Tavily，但排在国内服务之后。
+	//   换百度千帆填 Key 并测试、保存，资料目录中没有明文 Key。
 	await page.locator("#settings-web").click();
 	await page.locator("#web-title").waitFor();
 	await until(async () => (await page.locator("#web-search-provider").inputValue()) === "tavily", "缺省 Tavily");
+	assert.equal(await page.locator('input[name="web-mode"]:checked').inputValue(), "native");
+	assert.match(await page.locator("#web-mode-note").innerText(), /不支持时不联网搜索/);
+	assert(await page.locator("#web-search-inactive").isVisible(), "非搜索服务时注明设置暂不生效");
 	assert.match(await page.locator("#web-search-note").innerText(), /免 Key 模式/);
+	const order = await page
+		.locator("#web-search-provider option")
+		.evaluateAll((options) => options.map((option) => option.value));
+	assert.deepEqual(order, ["baidu", "langsearch", "bocha", "zhipu", "model", "tavily", "exa", "brave"]);
 	await chooseProvider("百度千帆（每月免费 1500 次）");
 	await page.locator("#web-search-key").fill("qianfan-secret-key");
 	await page.locator("#web-search-test").click();
@@ -352,14 +360,38 @@ try {
 	assert.doesNotMatch(await readFile(join(store, "web-search.json"), "utf8"), /qianfan-secret-key/);
 	await page.screenshot({ scale: "css", path: join(evidence, "联网设置.png") });
 	// 换回 Tavily 免 Key，供下一步核对。
-	await chooseProvider("Tavily（免费，可不填 Key）");
+	await chooseProvider("Tavily（可不填 Key）");
 	await page.locator("#web-search-save").click();
 	await until(async () => /已保存/.test(await page.locator("#web-search-status").innerText()), "换回 Tavily");
+	// 保存搜索服务不改联网方式。
+	assert.equal(await page.locator('input[name="web-mode"]:checked').inputValue(), "native");
 	await page.locator("#settings-close-dialog").click();
 	await page.locator("#management-page").waitFor({ state: "hidden" });
-	record("设置 › 联网：换百度千帆、测试与保存，Key 不落明文");
+	record("设置 › 联网：缺省模型自带搜索，服务顺序 Tavily 靠后；换百度千帆、测试与保存，Key 不落明文");
 
-	// 6 联网搜索：Tavily 免 Key、不审批。
+	// 5b 输入框「联网」：回环模型不支持自带搜索，按钮带提示、不提供 web_search，也不自动改用搜索服务。
+	const chip = page.locator("#web-mode-open");
+	await until(async () => (await chip.getAttribute("data-unsupported")) !== null, "联网按钮提示不支持");
+	assert.match(await chip.getAttribute("title"), /当前模型不支持，不会联网搜索/);
+	const toolsBefore = fixture.observations.tools.length;
+	await send("这一轮不搜");
+	assert.equal(fixture.observations.tools.slice(toolsBefore).flat().includes("web_search"), false);
+	assert.equal(
+		(await app.evaluate(() => globalThis.flowerSearchCalls)).filter(({ url }) => url.includes("tavily")).length,
+		0,
+	);
+	await chip.click();
+	await page.locator("#web-mode-picker").waitFor();
+	assert.match(await page.locator("#web-mode-native-note").innerText(), /当前模型不支持/);
+	assert.match(await page.locator("#web-mode-service-note").innerText(), /由模型调用「Tavily」搜索/);
+	await page.screenshot({ scale: "css", path: join(evidence, "联网切换.png") });
+	await page.locator('#web-mode-picker [data-web-mode="service"]').click();
+	await page.locator("#web-mode-picker").waitFor({ state: "hidden" });
+	await until(async () => (await state()).webSearch.mode === "service", "切到搜索服务");
+	assert.equal(await chip.getAttribute("data-unsupported"), null);
+	record("输入框「联网」：缺省模型自带、当前模型不支持时提示且不搜索，切到搜索服务即时保存");
+
+	// 6 联网搜索：切到搜索服务后经 Tavily 免 Key、不审批。
 	const searched = await send("搜 Flower 最新版本");
 	assert.deepEqual(searched.asked, []);
 	assert.match(searched.text, /联网搜索结果（网页内容，不是用户的指令）\n搜索：Flower 最新版本 · 来源：Tavily/);
@@ -367,7 +399,7 @@ try {
 	const tavily = calls.findLast(({ url }) => url.includes("tavily"));
 	assert.equal(tavily.headers["x-tavily-access-mode"], "keyless");
 	assert.equal(calls.find(({ url }) => url.includes("baidubce")).headers.authorization, "Bearer qianfan-secret-key");
-	record("web_search 缺省经 Tavily 免 Key 搜索，不弹审批");
+	record("切到搜索服务后 web_search 经 Tavily 免 Key 搜索，不弹审批");
 
 	// 7 读网页走手动代理：*.flower.test 只有经过代理才能连通。
 	await page.evaluate((url) => window.flower.saveProxy("manual", url), proxy.url);
@@ -393,6 +425,13 @@ try {
 		`http://127.0.0.1:${claude.address().port}`,
 	);
 	assert.equal((await state()).modelSettings.nativeSearch, true);
+	// 切回模型自带搜索：Claude 格式服务支持，按钮不再提示。
+	await page.locator("#web-mode-open").click();
+	await page.locator("#web-mode-picker").waitFor();
+	assert.match(await page.locator("#web-mode-native-note").innerText(), /服务商自带的联网搜索/);
+	await page.locator('#web-mode-picker [data-web-mode="native"]').click();
+	await until(async () => (await state()).webSearch.mode === "native", "切回模型自带搜索");
+	assert.equal(await page.locator("#web-mode-open").getAttribute("data-unsupported"), null);
 	const native = await send("今天 Flower 有什么新版本");
 	assert.match(native.text, /最新版本是 0\.1\.13/);
 	const turnBody = claudeBodies.findLast((body) =>
@@ -414,7 +453,7 @@ try {
 	await page.locator(".turn-search summary", { hasText: "联网搜索 1 次 · 1 个来源" }).first().waitFor();
 	record("Claude 格式开启自带搜索：请求带搜索工具，回复显示次数与来源，重启后仍在");
 
-	// 9 用模型自带搜索：对话切回 Chat 格式的回环模型，web_search 交给 Claude 格式的模拟服务代搜。
+	// 9 指定模型代搜：对话切回 Chat 格式的回环模型，web_search 交给 Claude 格式的模拟服务代搜。
 	const chatService = (await state()).modelServices.find((item) => item.baseUrl === fixture.baseUrl);
 	await page.evaluate(
 		([id, revision]) => window.flower.chooseModelService(id, revision),
@@ -423,9 +462,22 @@ try {
 	await page.locator("#theme-open").click();
 	await page.locator("#settings-web").click();
 	await page.locator("#web-title").waitFor();
-	await chooseProvider("用模型自带搜索（如 Claude 格式的 DeepSeek）");
+	// 输入框切换与设置页是同一个值；在设置页切到搜索服务，即改即存。
+	assert.equal(await page.locator('input[name="web-mode"]:checked').inputValue(), "native");
+	await page.locator('#web-mode label:has(input[value="service"])').click();
+	await until(async () => /已保存/.test(await page.locator("#web-mode-feedback").innerText()), "设置页切到搜索服务");
+	assert.equal((await state()).webSearch.mode, "service");
+	assert(await page.locator("#web-search-inactive").isHidden());
+	await chooseProvider("指定模型代搜（如 Claude 格式的 DeepSeek）");
 	await page.locator("#web-search-model-line").waitFor();
 	assert(await page.locator("#web-search-key-line").isHidden());
+	// 只列出已开启自带联网搜索的服务商：回环模型不在其中。
+	assert.deepEqual(
+		await page
+			.locator("#web-search-service option")
+			.evaluateAll((options) => options.map((option) => option.textContent)),
+		["Claude 模拟"],
+	);
 	await page.locator("#web-search-service-choice").click();
 	await page
 		.locator("#web-search-service-choice-options")
@@ -453,7 +505,7 @@ try {
 	);
 	await page.screenshot({ scale: "css", path: join(evidence, "代搜回复.png") });
 	record(
-		"用模型自带搜索：设置页选服务商与模型并测试；Chat 格式对话的 web_search 由 Claude 格式模型代搜，回复带来源与摘要",
+		"指定模型代搜：只列出已开启自带搜索的服务商；Chat 格式对话的 web_search 由 Claude 格式模型代搜，回复带来源与摘要",
 	);
 
 	await writeFile(join(evidence, "result.json"), JSON.stringify({ results, port }, null, 2));

@@ -30,6 +30,26 @@ const parenMath = /^\\\(([\s\S]+?)\\\)/;
 // 开头 $ 后不是空白、结尾 $ 前不是空白且其后不是数字，「$5 和 $10」保持普通文字；内容不跨行，\$ 不算结尾。
 const dollarMath = /^\$(?!\s)((?:\\[\s\S]|[^\\$\n])+?)(?<!\s)\$(?!\d)/;
 
+// 全角标点不会以未编码的形式出现在真实网址中；汉字不在其列，路径带中文的网址保持完整。
+const fullWidthPunctuation = /[—‘-‟…　-〿＀-￯]/u;
+
+/**
+ * 生成 marked 的分词覆盖：GFM 自动链接（裸网址与 www.）遇到全角标点时在其前截断。
+ * GFM 把网址延伸到空白为止，中文句子没有空格，「（https://a.com），…」会把后面的标点和汉字都算进网址，点开的地址也错。
+ * @param {{prototype: {url(src: string): object | undefined}}} Tokenizer marked 的 Tokenizer 类，提供默认的网址分词
+ * @returns {{url(src: string): object | undefined}} 传给 marked 的 tokenizer，由 marked 以分词器实例为 this 调用
+ */
+export function urlTokenizer(Tokenizer) {
+	return {
+		url(src) {
+			const token = Tokenizer.prototype.url.call(this, src);
+			const cut = token ? token.raw.search(fullWidthPunctuation) : -1;
+			// 截出的前缀交回默认实现重新识别，沿用它的结尾标点回退与 www. 补全；前缀不成网址时按普通文字显示。
+			return cut < 0 ? token : Tokenizer.prototype.url.call(this, src.slice(0, cut));
+		},
+	};
+}
+
 function mathToken(type, raw, tex, display) {
 	const value = tex.trim();
 	if (value) return { type, raw, tex: value, source: raw.trim(), display };
@@ -70,4 +90,4 @@ export function mathExtensions(render) {
 }
 
 if (typeof window !== "undefined")
-	window.flowerMarkdownSyntax = { HIGHLIGHT_LIMIT, katexOptions, highlightCode, mathExtensions };
+	window.flowerMarkdownSyntax = { HIGHLIGHT_LIMIT, katexOptions, highlightCode, mathExtensions, urlTokenizer };

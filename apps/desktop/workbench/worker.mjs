@@ -957,7 +957,7 @@ function init(frame) {
 					? []
 					: (await mcpCatalog(owner, workspace.id)).filter((tool) => !readOnly || tool.readOnly);
 			const mcpLabels = new Map(mcp.map((tool) => [tool.toolName, `${tool.server} · ${tool.tool}`]));
-			// 每次授权查询一次：服务商自带搜索开启、设置里关闭或没填 Key 时不提供 web_search，查询失败按没有搜索处理。
+			// 每次授权查询一次：联网方式不是「搜索服务」、或所选服务没填 Key 时不提供 web_search，查询失败按没有搜索处理。
 			const web = await hostCall("web", { op: "config", session: owner, workspaceId: workspace.id }).catch(() => ({}));
 			const side = readOnlySessions.has(owner);
 			const planned = () => planRun(scope);

@@ -152,6 +152,62 @@ body:has(#write-mode-picker:popover-open) .write-mode-choice[data-mode="full"] {
 	background: var(--accent-tint);
 	color: var(--accent);
 }
+/* 联网切换与计划开关同形。能联网搜索时用正文色；选了模型自带而当前模型不支持时带警示点；关闭时虚线框。 */
+.web-mode-choice {
+	position: relative;
+	display: flex;
+	flex: none;
+	align-items: center;
+	gap: 5px;
+	min-height: 32px;
+	padding: 3px 9px;
+	border-color: var(--line);
+	border-radius: 999px;
+	color: var(--ink);
+	font-size: 12px;
+	white-space: nowrap;
+	anchor-name: --composer-web-mode;
+}
+.web-mode-choice .icon {
+	width: 13px;
+	height: 13px;
+}
+.web-mode-choice:is([data-unsupported], [data-mode="off"]) {
+	color: var(--muted);
+}
+.web-mode-choice[data-mode="off"] {
+	border-style: dashed;
+}
+.web-mode-choice[data-unsupported]::after {
+	position: absolute;
+	top: 3px;
+	right: 3px;
+	width: 6px;
+	height: 6px;
+	border-radius: 50%;
+	background: var(--warn);
+	content: "";
+}
+body:has(#web-mode-picker:popover-open) .web-mode-choice {
+	border-color: var(--accent);
+	color: var(--accent);
+}
+@container (max-width: 699px) {
+	/* 窄窗下计划、目标与联网只留图标，免得工具栏左侧挤到模型选择上；文字按 .sr-only 隐藏，仍是按钮名称。 */
+	:is(.plan-mode-toggle, .web-mode-choice) {
+		position: relative;
+		padding-inline: 8px;
+	}
+	:is(.plan-mode-toggle, .web-mode-choice) span {
+		position: absolute;
+		width: 1px;
+		height: 1px;
+		padding: 0;
+		clip-path: inset(50%);
+		overflow: hidden;
+		white-space: nowrap;
+	}
+}
 #model {
 	overflow: hidden;
 	white-space: nowrap;
@@ -507,6 +563,27 @@ body:has(#write-mode-picker:popover-open) .write-mode-choice[data-mode="full"] {
 	width: min(340px, calc(100vw - 24px));
 	max-height: min(480px, 70vh);
 	padding: 6px;
+}
+.write-mode-picker.web-mode-picker {
+	position-anchor: --composer-web-mode;
+}
+.web-mode-picker .feedback:empty {
+	display: none;
+}
+.web-mode-picker .feedback {
+	margin: 4px 8px 0;
+}
+.button.web-mode-settings {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	width: 100%;
+	margin-top: 4px;
+	padding: 7px 8px;
+	border-top: 1px solid var(--line);
+	border-radius: 0 0 var(--radius) var(--radius);
+	color: var(--muted);
+	font-size: var(--text-s);
 }
 .model-picker h2 {
 	padding: 2px 5px 6px;

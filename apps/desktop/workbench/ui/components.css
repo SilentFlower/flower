@@ -212,12 +212,19 @@
 	align-items: center;
 	gap: 5px;
 }
+/* 主输入框：左侧按钮保持完整宽度，空间不够时由右侧的模型名省略显示，免得左侧压到模型选择与上下文圆环上。 */
+.composer-toolbar:has(> .composer-start) {
+	grid-template-columns: auto minmax(0, 1fr);
+}
 .composer-start,
 .composer-end {
 	display: flex;
 	min-width: 0;
 	align-items: center;
 	gap: 4px;
+}
+.composer-end {
+	justify-content: flex-end;
 }
 .button.icon-button {
 	display: grid;
@@ -617,6 +624,10 @@
 	max-width: 100%;
 	border: 1px solid var(--line);
 	border-radius: var(--radius);
+}
+/* 外框贴合表格：窄表格不留右侧空框，宽表格受 max-width 限制在框内横向滚动。 */
+.markdown-reply .markdown-table-scroll {
+	width: fit-content;
 }
 .markdown-reply :is(pre, .markdown-table-scroll) {
 	overflow: auto;

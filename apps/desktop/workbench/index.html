@@ -65,6 +65,7 @@
 	<script src="./ui/turn-changes.js" defer></script>
 	<script src="./ui/plan-card.js" defer></script>
 	<script src="./ui/goal-bar.js" defer></script>
+	<script src="./ui/web-mode.js" defer></script>
 	<script src="./ui/subagents.js" defer></script>
 	<script src="./ui/conversation-actions.js" defer></script>
 	<script src="./ui/shortcuts.js" defer></script>
@@ -344,6 +345,7 @@
 								<button class="button write-mode-choice" id="write-mode-open" type="button" popovertarget="write-mode-picker" aria-haspopup="dialog" aria-label="权限：自动编辑" disabled><svg class="icon" aria-hidden="true"><use href="#icon-pencil"/></svg><span id="write-mode-name">自动编辑</span><svg class="icon" aria-hidden="true"><use href="#icon-chevron"/></svg></button>
 								<button class="button plan-mode-toggle" id="plan-mode" type="button" aria-pressed="false" title="计划模式：先只读调研并给出计划，批准后再动手" disabled><svg class="icon" aria-hidden="true"><use href="#icon-checklist"/></svg><span>计划</span></button>
 								<button class="button plan-mode-toggle" id="goal-mode" type="button" aria-pressed="false" title="目标模式：给一个目标，Agent 一轮接一轮做到完成" disabled><svg class="icon" aria-hidden="true"><use href="#icon-target"/></svg><span>目标</span></button>
+								<button class="button web-mode-choice" id="web-mode-open" type="button" popovertarget="web-mode-picker" aria-haspopup="dialog" aria-label="联网" title="联网" disabled><svg class="icon" aria-hidden="true"><use href="#icon-globe"/></svg><span>联网</span></button>
 							</div>
 							<div class="composer-end">
 								<div class="context-meter" id="context-meter" hidden>
@@ -702,11 +704,22 @@
 						</section>
 						<section class="management-pane" id="web-settings" hidden aria-labelledby="web-title">
 							<header class="management-heading">
-								<div><h2 id="web-title" tabindex="-1">联网</h2><p>服务商自带联网搜索时优先使用，在「模型与服务商」的服务商设置中开关；否则模型用这里的搜索服务。</p></div>
+								<div><h2 id="web-title" tabindex="-1">联网</h2><p>联网方式在这里或输入框「联网」中切换，缺省用对话模型自带的搜索，不会自动换用其他方式。服务商是否自带搜索在「模型与服务商」中开关。</p></div>
 							</header>
 							<div class="settings-scroll">
+								<section class="web-search-form" aria-labelledby="web-mode-heading">
+									<div class="settings-group-head"><h3 id="web-mode-heading">联网方式</h3></div>
+									<div class="settings-segmented" id="web-mode" role="radiogroup" aria-labelledby="web-mode-heading">
+										<label><input type="radio" name="web-mode" value="native"><span>模型自带搜索</span></label>
+										<label><input type="radio" name="web-mode" value="service"><span>搜索服务</span></label>
+										<label><input type="radio" name="web-mode" value="off"><span>关闭</span></label>
+									</div>
+									<p class="web-note" id="web-mode-note"></p>
+									<p class="feedback" id="web-mode-feedback" role="status"></p>
+								</section>
 								<form class="web-search-form" id="web-search-form" aria-labelledby="web-search-title">
-									<div class="settings-group-head"><h3 id="web-search-title">联网搜索</h3></div>
+									<div class="settings-group-head"><h3 id="web-search-title">搜索服务</h3></div>
+									<p class="web-note" id="web-search-inactive" hidden>当前联网方式不是「搜索服务」，这里的设置暂不生效。</p>
 									<label class="settings-field" for="web-search-provider">搜索服务<select id="web-search-provider"></select></label>
 									<p class="web-note" id="web-search-note"></p>
 									<div class="web-search-model" id="web-search-model-line" hidden>
@@ -1232,6 +1245,19 @@ description: 汇总本周进展与下周计划。用户要写周报时使用。
 		<hr>
 		<button class="button" id="composer-workspace" type="button" role="menuitem"><svg class="icon" aria-hidden="true"><use href="#icon-forward"/></svg><span>选择工作区…</span></button>
 	</div>
+	<section id="web-mode-picker" class="write-mode-picker web-mode-picker" popover role="dialog" aria-labelledby="web-mode-title" aria-describedby="web-mode-scope">
+		<div class="write-mode-head">
+			<h2 id="web-mode-title">联网搜索</h2>
+			<p id="web-mode-scope">对所有会话生效，从下一轮起使用；不会自动换用其他方式。</p>
+		</div>
+		<div class="write-mode-options">
+			<button class="button" type="button" data-web-mode="native"><svg class="icon mode-glyph" aria-hidden="true"><use href="#icon-sparkle"/></svg><span class="mode-text"><span class="mode-label">模型自带搜索</span><small id="web-mode-native-note"></small></span><svg class="icon mode-check" aria-hidden="true"><use href="#icon-check"/></svg></button>
+			<button class="button" type="button" data-web-mode="service"><svg class="icon mode-glyph" aria-hidden="true"><use href="#icon-search"/></svg><span class="mode-text"><span class="mode-label">搜索服务</span><small id="web-mode-service-note"></small></span><svg class="icon mode-check" aria-hidden="true"><use href="#icon-check"/></svg></button>
+			<button class="button" type="button" data-web-mode="off"><svg class="icon mode-glyph" aria-hidden="true"><use href="#icon-minus"/></svg><span class="mode-text"><span class="mode-label">关闭</span><small>不联网搜索；读取网页与右栏浏览器不受影响</small></span><svg class="icon mode-check" aria-hidden="true"><use href="#icon-check"/></svg></button>
+		</div>
+		<p class="feedback" id="web-mode-status" role="status"></p>
+		<button class="button quiet web-mode-settings" type="button" id="web-mode-settings"><svg class="icon" aria-hidden="true"><use href="#icon-settings"/></svg><span>联网设置…</span></button>
+	</section>
 	<section id="write-mode-picker" class="write-mode-picker" popover role="dialog" aria-labelledby="write-mode-title" aria-describedby="write-mode-scope">
 		<div class="write-mode-head">
 			<h2 id="write-mode-title">本会话权限</h2>

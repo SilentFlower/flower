@@ -3,8 +3,8 @@ import dos from "@highlightjs/cdn-assets/es/languages/dos.min.js";
 import powershell from "@highlightjs/cdn-assets/es/languages/powershell.min.js";
 import hljs from "@highlightjs/cdn-assets/highlight.min.js";
 import katex from "katex/dist/katex.min.js";
-import { Marked } from "marked";
-import { highlightCode, katexOptions, mathExtensions } from "./ui/markdown-syntax.mjs";
+import { Marked, Tokenizer } from "marked";
+import { highlightCode, katexOptions, mathExtensions, urlTokenizer } from "./ui/markdown-syntax.mjs";
 
 const maximum = 2_000_000;
 const entities = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
@@ -27,6 +27,7 @@ function exportMath({ tex, source, display, block }) {
 
 const markdown = new Marked({
 	gfm: true,
+	tokenizer: urlTokenizer(Tokenizer),
 	extensions: mathExtensions(exportMath),
 	renderer: {
 		html({ raw, block }) {
