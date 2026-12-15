@@ -159,6 +159,12 @@ describe("工具结果摘要与实时事件", () => {
 			"curl -H 'PRIVATE-TOKEN: ***' url",
 		);
 		expect(describeToolCall("release_ack_get", { namespace: "xhgj-ai", resource: "pods" })).toBe("xhgj-ai/pods");
+		expect(describeToolCall("release_defer", { minutes: 10, reason: "缺 Chat ASR 生产配置" })).toBe(
+			"缺 Chat ASR 生产配置",
+		);
+		expect(describeToolCall("release_defer_until", { at: "2026-12-15T12:00:00+08:00", reason: "等窗口" })).toBe("等窗口");
+		expect(describeToolCall("release_block", { reason: "合入过 test" })).toBe("合入过 test");
+		expect(describeToolCall("release_fail", { reason: "部署校验超时" })).toBe("部署校验超时");
 		expect(describeToolCall("read", { path: "a.ts" })).toBe("a.ts");
 		expect(describeToolCall("release_merge", {})).toBeUndefined();
 	});

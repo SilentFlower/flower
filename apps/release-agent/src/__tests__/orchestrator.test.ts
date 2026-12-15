@@ -994,6 +994,60 @@ describe("编排", () => {
 			expect(gitlab.merges.map((merge) => merge.iid)).toEqual([2]);
 			expect(state(2)?.status).toBe("done");
 		});
+
+		it("推迟带可选 recovery 时拆分展示在面板、概览与钉钉通知,压平换行并去重,恢复后自动清空", async () => {
+			const runStage = firstSession("release_merge", async (tools) => {
+				const defer = tools.get("release_defer") as AgentTool;
+				await execute(defer, {
+					minutes: 10,
+					reason: "缺 Chat ASR 生产配置\n且平台 !1112 未部署",
+					recovery: "将生产配置改为 300000ms/7400000B/75s\n并等平台 !1112 生效",
+				});
+			});
+			const orch = orchestrator(sandbox, undefined, { now: () => new Date(clock), runStage });
+			await round(orch);
+
+			expect(state(2)).toMatchObject({
+				status: "deferred",
+				recovery: "将生产配置改为 300000ms/7400000B/75s 并等平台 !1112 生效",
+			});
+			expect(state(2)?.result).toContain("推迟 10 分钟:缺 Chat ASR 生产配置 且平台 !1112 未部署");
+			expect(gitlab.mr(2).description).toContain("> 恢复条件:将生产配置改为 300000ms/7400000B/75s 并等平台 !1112 生效");
+			const deferredNotice = sent.find((message) => message.title.includes("已推迟"))?.text ?? "";
+			expect(deferredNotice).toContain("- 推迟 10 分钟:缺 Chat ASR 生产配置 且平台 !1112 未部署");
+			expect(deferredNotice).toContain("- 恢复条件:将生产配置改为 300000ms/7400000B/75s 并等平台 !1112 生效");
+
+			const [sprite] = await orch.overview();
+			expect(sprite?.releases[0]).toMatchObject({
+				iid: 2,
+				status: "deferred",
+				recovery: "将生产配置改为 300000ms/7400000B/75s 并等平台 !1112 生效",
+			});
+
+			// 推迟到点恢复并上线后,recovery 必须清空
+			clock = START + 10 * 60_000;
+			await round(orch);
+			expect(state(2)?.status).toBe("done");
+			expect(state(2)?.recovery).toBeUndefined();
+			expect(gitlab.mr(2).description).not.toContain("> 恢复条件:");
+		});
+
+		it("recovery 与 reason 完全重复时自动省略,不重复展示", async () => {
+			const runStage = firstSession("release_merge", async (tools) => {
+				const deferUntil = tools.get("release_defer_until") as AgentTool;
+				await execute(deferUntil, {
+					at: "2026-12-11T12:00:00+08:00",
+					reason: "等平台 !1112 部署生效",
+					recovery: "等平台 !1112 部署生效",
+				});
+			});
+			const orch = orchestrator(sandbox, undefined, { now: () => new Date(clock), runStage });
+			await round(orch);
+
+			expect(state(2)?.status).toBe("deferred");
+			expect(state(2)?.recovery).toBeUndefined();
+			expect(gitlab.mr(2).description).not.toContain("> 恢复条件:");
+		});
 	});
 
 	describe("滚动发布卡 Pending 自动处理(R18)", () => {
@@ -2557,12 +2611,17 @@ describe("编排", () => {
 			expect(prompt).toContain("!1 签名审批:源提交 sha1 已确认并批准，已选 job 为 无");
 		});
 
-		it("分析建议归入第 3 步，合并前和部署前都允许说明依据后普通推迟", async () => {
+		it("分析建议归入第 3 步，合并前和部署前都要求推迟结论前置并将恢复条件拆到可选 recovery", async () => {
 			const prompts = new Map<string, string>();
+			const toolSchemas = new Map<string, Record<string, { description?: string }>>();
 			const agent = scriptedAgent(calls);
 			const orch = orchestrator(fakeSandbox(), undefined, {
 				runStage: async (run) => {
 					prompts.set(run.session.stage, run.prompt);
+					for (const item of run.tools) {
+						const props = (item.parameters as { properties?: Record<string, { description?: string }> }).properties;
+						if (props) toolSchemas.set(item.name, props);
+					}
 					await agent(run);
 				},
 			});
@@ -2570,9 +2629,18 @@ describe("编排", () => {
 			await tickAs(orch, 1, APPROVER, "approve", true);
 			expect(prompts.get("analyze")).toMatch(/\n3\. .*普通人工验收.*\n4\. /);
 			for (const stage of ["pre-merge", "pre-deploy"]) {
-				expect(prompts.get(stage)).toContain("其余用 release_defer。写明依据和恢复条件。");
+				expect(prompts.get(stage)).toContain(
+					"reason 只写一句话核心卡点（结论前置、20~60 字），具体待办或放行条件填在可选 recovery",
+				);
 			}
 			expect(prompts.get("pre-deploy")).toContain("确实无法继续时调用 release_fail");
+			for (const name of ["release_defer", "release_defer_until", "release_wait_until"]) {
+				expect(toolSchemas.get(name)?.reason?.description).toContain("结论前置");
+				expect(toolSchemas.get(name)?.recovery?.description).toContain("恢复条件");
+			}
+			expect(toolSchemas.get("release_block")?.reason?.description).toContain("结论前置");
+			expect(toolSchemas.get("release_fail")?.reason?.description).toContain("结论前置");
+			expect(toolSchemas.get("release_report_result")?.summary?.description).toContain("结论前置");
 		});
 
 		it("单 MR 跨阶段(analyze → pre-merge → pre-deploy → observe)复用同一个 PanelState.sessionId", async () => {

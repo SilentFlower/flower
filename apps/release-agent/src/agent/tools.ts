@@ -33,15 +33,16 @@ export interface StageHandlers {
 	reportAnalysis?(report: AnalysisReport): Promise<string>;
 	merge?(): Promise<string>;
 	playJobs?(): Promise<string>;
-	defer?(minutes: number, reason: string): Promise<string>;
+	defer?(minutes: number, reason: string, recovery?: string): Promise<string>;
 	/** 推迟到指定时间 */
-	deferUntil?(input: { at: string; reason: string }): Promise<string>;
+	deferUntil?(input: { at: string; reason: string; recovery?: string | undefined }): Promise<string>;
 	/** 登记等待条件,满足后自动继续 */
 	waitUntil?(input: {
 		command: string;
 		intervalMinutes: number;
 		timeoutMinutes: number;
 		reason: string;
+		recovery?: string | undefined;
 	}): Promise<string>;
 	block?(reason: string): Promise<string>;
 	fail?(reason: string): Promise<string>;
@@ -77,11 +78,19 @@ const checkSchema = Type.Object({
 	text: Type.String(),
 });
 
-/** 三种等待方式共用同一决策标准，避免把普通验收建议换成定时等待。 */
+/** 三种等待方式共用同一结论口径：展示在值班台单行卡片、面板结果行和通知首行，必须结论前置且精炼。 */
 const waitReason = Type.String({
 	description:
-		"写明未满足的生产依赖、强制规则或经核验的审批人等待要求，以及恢复条件。已批准的普通验收建议不构成推迟理由。",
+		"一句话核心推迟原因（结论前置，建议 20~60 字）：直接写卡在哪个生产依赖、强制规则或经核验的审批人要求（如「缺 Chat ASR 生产配置，且平台 !1112 尚未部署」）。不要以 MR 号、提交 SHA、流水线号、已通过的检查项、spec 路径或「不以人工验收为由」开头；已批准的普通验收建议不构成推迟理由。",
 });
+
+/** 推迟/等待的可选恢复条件或需处理事项：给需要介入的人看，与简短结论分离。 */
+const waitRecovery = Type.Optional(
+	Type.String({
+		description:
+			"可选，1~2 句具体的恢复条件或需处理动作（如要改的配置项与数值、等待部署的目标服务，建议 80 字以内）。只写待办与放行条件，不要重复已通过项或写排查过程，详细证据留在会话回复里。",
+	}),
+);
 
 /**
  * 按处理函数创建工具
@@ -196,9 +205,10 @@ export function createReleaseTools(handlers: StageHandlers): AgentTool[] {
 				parameters: Type.Object({
 					minutes: Type.Number({ description: "推迟分钟数,1 到 240" }),
 					reason: waitReason,
+					recovery: waitRecovery,
 				}),
 				async execute(_id, params) {
-					return text(await defer(params.minutes, params.reason));
+					return text(await defer(params.minutes, params.reason, params.recovery));
 				},
 			}),
 		);
@@ -210,7 +220,7 @@ export function createReleaseTools(handlers: StageHandlers): AgentTool[] {
 				label: "推迟到指定时间",
 				description:
 					"要等到某个时间点再执行时调用(如「今晚 20:00 后再上」),服务到点后重新执行当前步骤。at 用带时区的 ISO 8601,如 2026-12-11T20:00:00+08:00;必须晚于现在,最多 72 小时以后。",
-				parameters: Type.Object({ at: Type.String(), reason: waitReason }),
+				parameters: Type.Object({ at: Type.String(), reason: waitReason, recovery: waitRecovery }),
 				async execute(_id, params) {
 					return text(await deferUntil(params));
 				},
@@ -233,6 +243,7 @@ export function createReleaseTools(handlers: StageHandlers): AgentTool[] {
 					intervalMinutes: Type.Number(),
 					timeoutMinutes: Type.Number(),
 					reason: waitReason,
+					recovery: waitRecovery,
 				}),
 				async execute(_id, params) {
 					return text(await waitUntil(params));
@@ -246,7 +257,11 @@ export function createReleaseTools(handlers: StageHandlers): AgentTool[] {
 				name: "release_block",
 				label: "拦截上线",
 				description: "发现严重问题(见系统提示的拦截标准)时调用,MR 会被标为已拦截并通知提单人修复;非严重问题不要调用。",
-				parameters: Type.Object({ reason: Type.String() }),
+				parameters: Type.Object({
+					reason: Type.String({
+						description: "一句话拦截原因（结论前置，建议 60 字以内，只写严重问题和修复方向；详细证据留在会话回复里）",
+					}),
+				}),
 				async execute(_id, params) {
 					return text(await block(params.reason));
 				},
@@ -259,7 +274,11 @@ export function createReleaseTools(handlers: StageHandlers): AgentTool[] {
 				name: "release_fail",
 				label: "终止上线",
 				description: "已合并但无法继续上线时调用,上线标为失败并通知审批人,reason 写清原因。",
-				parameters: Type.Object({ reason: Type.String() }),
+				parameters: Type.Object({
+					reason: Type.String({
+						description: "一句话失败原因（结论前置，建议 80 字以内，写明失败环节和核心报错；详细排查留在会话回复里）",
+					}),
+				}),
 				async execute(_id, params) {
 					return text(await fail(params.reason));
 				},
@@ -275,7 +294,9 @@ export function createReleaseTools(handlers: StageHandlers): AgentTool[] {
 					"观察结束后上报结论,本阶段必须且只能调用一次。ok=true 表示服务可用且正常;ok=false 只用于拿到了服务异常的证据,diagnosis 写清失败环节、证据和建议。查询失败、证据不全不算失败,写进 summary。",
 				parameters: Type.Object({
 					ok: Type.Boolean(),
-					summary: Type.String(),
+					summary: Type.String({
+						description: "一两句话的上线结论（结论前置，建议 80 字以内；未核实项或提醒简短附在句尾，详细指标留在会话回复里）",
+					}),
 					diagnosis: Type.Optional(Type.String()),
 				}),
 				async execute(_id, params) {

@@ -841,6 +841,16 @@ kbd {
 	line-height: 1.7;
 	color: var(--body);
 }
+.reason p.recovery {
+	color: var(--ink);
+	overflow-wrap: anywhere;
+}
+.reason p.recovery b {
+	font-weight: 600;
+}
+.reason p.recovery code {
+	font-size: 12.5px;
+}
 .cta {
 	background: var(--brand);
 	color: white;

@@ -217,20 +217,23 @@
 	function diagnosis(r) {
 		const [tone, symbol] = statusStyle[r.status];
 		const alert = ["blocked", "failed"].includes(r.status);
+		const hasEvidence = alert || (r.status === "deferred" && Boolean(r.evidence));
 		const review = r.status.startsWith("pending");
 		const title = prose(review ? taskNote(r) : r.result);
+		const recovery =
+			r.status === "deferred" && r.recovery ? `<p class="recovery"><b>恢复条件：</b>${prose(r.recovery)}</p>` : "";
 		const latest = allFor(r)[0];
 		return `<div class="diagnosis ${tone}">
       <span class="diagnosis-sign">${i(symbol, 21)}</span>
       <div class="reason"><strong>${title}</strong>
-      <p>${esc(r.next)}</p></div>
+      ${recovery}<p>${esc(r.next)}</p></div>
       ${
 							review
 								? r.analysis
 									? `<button class="cta" data-tab="analysis">查看分析${i("arrow", 16)}</button>`
 									: ""
 								: latest
-									? `<a class="cta" href="${alert ? evidence(r) : detailLink(latest, Math.max(0, latest.steps - 1))}">${alert ? "追查原因" : "查看会话"}${i("arrow", 16)}</a>`
+									? `<a class="cta" href="${hasEvidence ? evidence(r) : detailLink(latest, Math.max(0, latest.steps - 1))}">${alert ? "追查原因" : hasEvidence ? "查看依据" : "查看会话"}${i("arrow", 16)}</a>`
 									: ""
 						}
     </div>`;
@@ -889,6 +892,7 @@
       ${fact("合并请求", `!${r.iid}${copyButton(`${r.project} !${r.iid}`, "复制 MR 标识")}`)}
       ${fact("作者", esc(r.author))}${r.approvers ? fact("审批人", esc(r.approvers.join("、"))) : ""}
       ${fact("目标分支", "prod")}${fact("当前状态", badge(r.status))}${fact("最近结果", esc(r.result))}
+      ${r.status === "deferred" && r.recovery ? fact("恢复条件", prose(r.recovery)) : ""}
       ${r.confirmed ? fact("作者确认", time(r.confirmed.at, true)) : ""}
       ${r.approved ? fact("审批通过", time(r.approved.at, true)) : ""}
       ${r.mergedAt ? fact("合并完成", time(r.mergedAt, true)) : ""}

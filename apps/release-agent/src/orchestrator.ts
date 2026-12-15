@@ -196,6 +196,8 @@ export interface ReleaseOverview {
 	jobs: string[];
 	deferUntil?: string | undefined;
 	wait?: { reason: string; deadline: string } | undefined;
+	/** 推迟期间的恢复条件或需处理事项 */
+	recovery?: string | undefined;
 	batch?: number[] | undefined;
 	/** 所属合批 ID(多 MR 合批时用于值班台精确关联独立 batch 会话) */
 	batchId?: string | undefined;
@@ -568,6 +570,7 @@ export class Orchestrator {
 			jobs: state.jobs.selected,
 			deferUntil: state.deferUntil,
 			wait: state.wait && { reason: state.wait.reason, deadline: state.wait.deadline },
+			recovery: state.status === "deferred" ? state.recovery : undefined,
 			batch: state.batch?.members,
 			batchId: state.batch?.id,
 			rollout: state.rollout?.deleted,
@@ -1291,12 +1294,12 @@ export class Orchestrator {
 					outcome = true;
 					return message;
 				},
-				defer: async (minutes, reason) => {
+				defer: async (minutes, reason, recovery) => {
 					outcome = true;
-					return this.defer(project, [mr.iid], minutes, reason);
+					return this.defer(project, [mr.iid], minutes, reason, recovery);
 				},
 				deferUntil: async (input) => {
-					const message = await this.deferUntil(project, [mr.iid], input.at, input.reason);
+					const message = await this.deferUntil(project, [mr.iid], input.at, input.reason, input.recovery);
 					outcome = true;
 					return message;
 				},
@@ -1407,8 +1410,8 @@ export class Orchestrator {
 				[`合并提交:${shas.join("、")}`],
 				{
 					playJobs: () => this.guardedPlay(project, iids),
-					defer: (minutes, reason) => this.defer(project, iids, minutes, reason),
-					deferUntil: (input) => this.deferUntil(project, iids, input.at, input.reason),
+					defer: (minutes, reason, recovery) => this.defer(project, iids, minutes, reason, recovery),
+					deferUntil: (input) => this.deferUntil(project, iids, input.at, input.reason, input.recovery),
 					waitUntil: (input) => this.waitUntil(project, iids, input),
 					fail: async (reason) => {
 						await this.fail(project, iids, reason);
@@ -1799,10 +1802,18 @@ export class Orchestrator {
 	/**
 	 * 推迟若干分钟:合并前只推迟该 MR(它退出本批),合并后推迟整批
 	 */
-	private async defer(project: ProjectConfig, iids: number[], minutes: number, reason: string): Promise<string> {
+	private async defer(
+		project: ProjectConfig,
+		iids: number[],
+		minutes: number,
+		reason: string,
+		recovery?: string,
+	): Promise<string> {
 		const clamped = Math.min(240, Math.max(1, Math.round(minutes)));
 		const until = new Date(this.now().getTime() + clamped * 60_000);
-		await this.postpone(project, iids, until, `推迟 ${clamped} 分钟:${reason}`);
+		const cleanReason = compactText(reason);
+		const cleanRecovery = normalizeRecovery(recovery, cleanReason);
+		await this.postpone(project, iids, until, `推迟 ${clamped} 分钟:${cleanReason}`, undefined, cleanRecovery);
 		return `已推迟到 ${until.toISOString()}`;
 	}
 
@@ -1811,14 +1822,29 @@ export class Orchestrator {
 	 *
 	 * @throws 时间不合法、不晚于现在或超过 MAX_DEFER_HOURS 时抛错,交给模型修正
 	 */
-	private async deferUntil(project: ProjectConfig, iids: number[], at: string, reason: string): Promise<string> {
+	private async deferUntil(
+		project: ProjectConfig,
+		iids: number[],
+		at: string,
+		reason: string,
+		recovery?: string,
+	): Promise<string> {
 		const until = Date.parse(at);
 		if (Number.isNaN(until)) throw new Error("at 不是合法时间,请用带时区的 ISO 8601,如 2026-12-11T20:00:00+08:00");
 		const now = this.now().getTime();
 		if (until <= now) throw new Error("at 必须晚于当前时间");
 		if (until - now > MAX_DEFER_HOURS * 3_600_000) throw new Error(`最多推迟到 ${MAX_DEFER_HOURS} 小时以后`);
 		const iso = new Date(until).toISOString();
-		await this.postpone(project, iids, new Date(until), `推迟到 ${shortTime(iso)}:${reason}`);
+		const cleanReason = compactText(reason);
+		const cleanRecovery = normalizeRecovery(recovery, cleanReason);
+		await this.postpone(
+			project,
+			iids,
+			new Date(until),
+			`推迟到 ${shortTime(iso)}:${cleanReason}`,
+			undefined,
+			cleanRecovery,
+		);
 		return `已推迟到 ${iso}`;
 	}
 
@@ -1830,7 +1856,13 @@ export class Orchestrator {
 	private async waitUntil(
 		project: ProjectConfig,
 		iids: number[],
-		input: { command: string; intervalMinutes: number; timeoutMinutes: number; reason: string },
+		input: {
+			command: string;
+			intervalMinutes: number;
+			timeoutMinutes: number;
+			reason: string;
+			recovery?: string | undefined;
+		},
 	): Promise<string> {
 		const command = input.command.trim();
 		if (!command) throw new Error("command 不能为空");
@@ -1838,18 +1870,21 @@ export class Orchestrator {
 		const interval = Math.min(60, Math.max(1, Math.round(input.intervalMinutes)));
 		const timeout = Math.min(24 * 60, Math.max(interval, Math.round(input.timeoutMinutes)));
 		const now = this.now().getTime();
+		const cleanReason = compactText(input.reason);
+		const cleanRecovery = normalizeRecovery(input.recovery, cleanReason);
 		const wait: WaitCondition = {
 			command,
 			intervalMinutes: interval,
 			deadline: new Date(now + timeout * 60_000).toISOString(),
-			reason: input.reason,
+			reason: cleanReason,
 		};
 		await this.postpone(
 			project,
 			iids,
 			new Date(now + interval * 60_000),
-			`等待条件:${input.reason}(每 ${interval} 分钟检查一次,最晚到 ${shortTime(wait.deadline)})`,
+			`等待条件:${cleanReason}(每 ${interval} 分钟检查一次,最晚到 ${shortTime(wait.deadline)})`,
 			wait,
+			cleanRecovery,
 		);
 		return `已登记等待条件,服务每 ${interval} 分钟检查一次,满足后自动继续,最晚到 ${wait.deadline}`;
 	}
@@ -1861,8 +1896,10 @@ export class Orchestrator {
 		until: Date,
 		text: string,
 		wait?: WaitCondition,
+		recovery?: string,
 	): Promise<void> {
 		for (const iid of iids) this.nextWaitCheck.delete(this.keyOf(project.path, iid));
+		const detail = recovery ? [text, `恢复条件:${recovery}`] : [text];
 		await this.updateBatch(
 			project,
 			iids,
@@ -1871,12 +1908,13 @@ export class Orchestrator {
 				status: "deferred",
 				deferUntil: until.toISOString(),
 				wait,
+				recovery,
 				// 合并前推迟即退出当前批次,合并后推迟保留原批次信息
 				...(!current.mergeCommitSha ? { batch: undefined } : {}),
 				result: resultLine(this.now().toISOString(), wait ? "⏳" : "⏸️", text),
 			}),
 			"deferred",
-			[text],
+			detail,
 		);
 	}
 
@@ -1919,6 +1957,7 @@ export class Orchestrator {
 			status: current.mergeCommitSha ? "deploying" : "queued",
 			deferUntil: undefined,
 			wait: undefined,
+			recovery: undefined,
 			// 恢复后清掉推迟通知键,下次推迟还能再提醒
 			notified: current.notified.filter((key) => key !== "deferred"),
 			...(wait ? { result: resultLine(new Date(now).toISOString(), "▶️", `等待条件已满足:${wait.reason},继续上线`) } : {}),
@@ -2139,10 +2178,12 @@ export class Orchestrator {
 	private stamp(previous: PanelState | undefined, next: PanelState): PanelState {
 		const at = this.now().toISOString();
 		const since = previous?.status === next.status ? (next.since ?? previous.since ?? at) : at;
-		const { evidence, ...rest } = next;
-		if (!EVIDENCE_STATUS.has(next.status)) return { ...rest, since };
+		const { evidence, recovery, ...rest } = next;
+		const cleanedRecovery = next.status === "deferred" && recovery ? compactText(recovery) : "";
+		const base = cleanedRecovery ? { ...rest, recovery: cleanedRecovery } : rest;
+		if (!EVIDENCE_STATUS.has(next.status)) return { ...base, since };
 		const current = evidenceContext.getStore() ?? evidence;
-		return current ? { ...rest, since, evidence: current } : { ...rest, since };
+		return current ? { ...base, since, evidence: current } : { ...base, since };
 	}
 
 	/**
@@ -2709,8 +2750,8 @@ export class Orchestrator {
 				}
 				if (state && ["queued", "deploying", "deferred"].includes(state.status) && state.approved) {
 					const group = state.mergeCommitSha && state.batch ? state.batch.members : [freshMr.iid];
-					handlers.defer = (minutes, reason) => this.defer(project, group, minutes, reason);
-					handlers.deferUntil = (params) => this.deferUntil(project, group, params.at, params.reason);
+					handlers.defer = (minutes, reason, recovery) => this.defer(project, group, minutes, reason, recovery);
+					handlers.deferUntil = (params) => this.deferUntil(project, group, params.at, params.reason, params.recovery);
 					handlers.waitUntil = (params) => this.waitUntil(project, group, params);
 				}
 				handlers.updateSpec = async (specInput) => {
@@ -2766,6 +2807,7 @@ export class Orchestrator {
 			const facts = [
 				...(state ? analysisFacts(freshMr, state) : ["尚未完成首次分析"]),
 				...(state?.result ? [`最近结果:${state.result}`] : []),
+				...(state?.status === "deferred" && state.recovery ? [`恢复条件:${state.recovery}`] : []),
 			];
 			let batchProgress: string[] | undefined;
 			if (state?.batch && state.batch.members.length > 1) {
@@ -2803,6 +2845,9 @@ export class Orchestrator {
 					lines.push(`当前等待条件:${state.wait.reason}(最晚 ${shortTime(state.wait.deadline)})`);
 				} else if (state.deferUntil) {
 					lines.push(`当前推迟至:${shortTime(state.deferUntil)}`);
+				}
+				if (state.status === "deferred" && state.recovery) {
+					lines.push(`恢复条件:${state.recovery}`);
 				}
 				batchProgress = lines;
 			}
@@ -3014,6 +3059,7 @@ export class Orchestrator {
 			status: current.mergeCommitSha ? "deploying" : "queued",
 			deferUntil: undefined,
 			wait: undefined,
+			recovery: undefined,
 			notified: current.notified.filter((key) => key !== "deferred"),
 			result: resultLine(now, "▶️", `审批人 ${actorName} 提前恢复上线:${reason}`),
 		}));
@@ -3771,6 +3817,21 @@ export function parseCardTrackId(
 	const project = projects.find((item) => projectHash(item.path) === match[1]);
 	if (!project) return undefined;
 	return { project, iid: Number(match[2]), kind: match[3] as "confirm" | "approval" };
+}
+
+/** 压平换行与多余空白,避免工具入参打断面板引用行或单行摘要 */
+function compactText(text: string): string {
+	return text
+		.replace(/\s*\n\s*/g, " ")
+		.replace(/\s{2,}/g, " ")
+		.trim();
+}
+
+/** 规范化可选恢复条件;为空或与核心原因完全重复时省略 */
+function normalizeRecovery(recovery: string | undefined, reason: string): string | undefined {
+	if (!recovery) return undefined;
+	const clean = compactText(recovery);
+	return clean && clean !== reason ? clean : undefined;
 }
 
 /** 已开始合并的批:合并中、已合并待点 job、观察中,或合并后整批推迟 */

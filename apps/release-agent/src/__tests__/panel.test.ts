@@ -123,3 +123,32 @@ describe("合批", () => {
 		expect(single).not.toContain("同批上线");
 	});
 });
+
+describe("推迟恢复条件", () => {
+	it("推迟状态带 recovery 时在面板结果行下方单行展示,非推迟状态不展示", () => {
+		const deferred = renderPanel(
+			sampleState({
+				status: "deferred",
+				result: "⏸️ 12-15 11:31 · 推迟 10 分钟:缺 Chat ASR 生产配置",
+				recovery: "将 xiaoxian-chat-config 改为 300s\n并等平台 !1112 生效",
+			}),
+			{ authorName: "甲", executeEnabled: true },
+			KEY,
+		);
+		expect(deferred).toContain(
+			"> ⏸️ 12-15 11:31 · 推迟 10 分钟:缺 Chat ASR 生产配置\n> 恢复条件:将 xiaoxian-chat-config 改为 300s 并等平台 !1112 生效",
+		);
+		expect(readState(deferred, KEY)?.recovery).toBe("将 xiaoxian-chat-config 改为 300s\n并等平台 !1112 生效");
+
+		const deploying = renderPanel(
+			sampleState({
+				status: "deploying",
+				result: "🚀 12-15 11:41 · 已点击 job",
+				recovery: "不应展示的旧恢复条件",
+			}),
+			{ authorName: "甲", executeEnabled: true },
+			KEY,
+		);
+		expect(deploying).not.toContain("恢复条件:");
+	});
+});

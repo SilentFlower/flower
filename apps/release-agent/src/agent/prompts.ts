@@ -176,7 +176,7 @@ export function redactMrDescriptions(prompt: string): string {
 
 /** 合并前和点 job 前共用等待规则，临时缺少检查命令或明确时间时仍可推迟复查。 */
 const WAIT_RULE =
-	"- 需要等待的必要条件有只读检查命令时用 release_wait_until，有指定时间时用 release_defer_until，其余用 release_defer。写明依据和恢复条件。";
+	"- 需要等待的必要条件有只读检查命令时用 release_wait_until，有指定时间时用 release_defer_until，其余用 release_defer。reason 只写一句话核心卡点（结论前置、20~60 字），具体待办或放行条件填在可选 recovery；不要把 MR 号、SHA、流水线号、已通过检查、spec 路径或「不以人工验收为由」塞进工具参数，详细排查写在会话回复里。";
 
 const STAGE_TASK: Record<Stage, string[]> = {
 	analyze: [

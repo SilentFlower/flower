@@ -97,6 +97,8 @@ export interface PanelState {
 	deferUntil?: string;
 	/** 推迟期间的等待条件;没有时到 deferUntil 直接恢复 */
 	wait?: WaitCondition;
+	/** 推迟期间的恢复条件或需处理事项(可选,离开 deferred 状态时清空) */
+	recovery?: string;
 	/** 滚动发布卡 Pending 时服务自动删除的旧 Pod(PRD R18);重启后据此续判,保证不重复删 */
 	rollout?: RolloutRecord;
 	/** 当前还能点的钉钉卡片;状态离开卡片对应阶段时由服务更新卡片并清空 */
@@ -333,7 +335,8 @@ export function renderPanel(state: PanelState, context: RenderContext, key: stri
 	const status = state.status === "deferred" && state.wait ? "⏳ 等待条件" : STATUS_TEXT[state.status];
 	const statusLink = context.statusUrl ? ` · [查看值班台](${context.statusUrl})` : "";
 	lines.push(`> **上线状态:${status}** · 提单人:${context.authorName}${statusLink}`);
-	if (state.result) lines.push(`> ${state.result}`);
+	if (state.result) lines.push(`> ${oneLine(state.result)}`);
+	if (state.status === "deferred" && state.recovery) lines.push(`> 恢复条件:${oneLine(state.recovery)}`);
 	// 结果行很快会被后续进度覆盖,自动删 Pod 的记录单独常驻
 	for (const item of state.rollout?.deleted ?? []) {
 		lines.push(`> 🔁 ${shortTime(item.at)} 新 Pod ${item.pending} 一直 Pending,已自动删除旧 Pod ${item.pod}`);

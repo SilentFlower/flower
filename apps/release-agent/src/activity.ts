@@ -66,7 +66,11 @@ export function describeToolCall(toolName: string, args: unknown): string | unde
 			return text("path");
 		case "release_ack_get":
 			return [text("namespace"), text("resource"), text("name")].filter(Boolean).join("/") || undefined;
+		case "release_defer":
+		case "release_defer_until":
 		case "release_wait_until":
+		case "release_block":
+		case "release_fail":
 		case "release_clear_block":
 		case "release_recheck":
 		case "release_resume":

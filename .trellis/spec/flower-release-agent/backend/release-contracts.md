@@ -92,7 +92,7 @@ buildBatchMessage(kind: "done" | "failed", project, mrs: MessageContext[], detai
 - `done` / `failed` 多成员时只发一条 `buildBatchMessage`:成功 @全部提单人 + 审批人并附各成员发布后动作,失败只 @审批人;通知键写进每个成员 `notified`。失败只复盘一次。
 - pre-merge 事实包含本单分析结论;批次阶段(pre-deploy、observe、诊断)事实包含全批每个成员的非 ok 检查项、风险、发布后动作,并附其它成员描述(`PromptInput.others`)。
 - `analysisFacts` 仅在 `PAST_APPROVAL.has(state.status)`（`queued`、`merging`、`deploying`、`observing`、`deferred`、`done`、`failed`）且 `mr.sha` 非空、与 `state.analyzedSha`、`state.confirmed?.sha` 和 `state.approved?.sha` 全部一致时输出签名审批事实。已选 job 为空时显示「无」。实际合并和点 job 仍由原有守卫控制。
-- 普通人工验收与兼容回归建议写入 `risks` 和 `postActions`。合并前和上线前提示将同一提交已获批准的普通风险视为已接受，保留复验提醒。批准不等于验收通过。三种等待工具的 `reason` 均要求说明依据和恢复条件。
+- 普通人工验收与兼容回归建议写入 `risks` 和 `postActions`。合并前和上线前提示将同一提交已获批准的普通风险视为已接受，保留复验提醒。批准不等于验收通过。三种等待工具的 `reason` 均要求结论前置、一句话写清核心卡点（不塞已通过项、SHA、流水线号或免责声明），具体待办与放行条件放可选 `recovery`。
 - spec 仓库的 `sync` / `load` / `commitSpec` 经 `specLane` 串行,多条上线线并发时不会同时操作同一个 clone。
 
 ### 4. Validation & Error Matrix
@@ -472,19 +472,20 @@ HTTP:`GET /` → `ui/index.html`(值班台),`GET /timeline` / `GET /ui*` → 302
 
 ```typescript
 // agent/tools.ts 的 StageHandlers，在 pre-merge、pre-deploy 和有权限的审批人对话中注册
-defer?(minutes: number, reason: string): Promise<string>; // 工具 release_defer
-deferUntil?(input: { at: string; reason: string }): Promise<string>;                 // 工具 release_defer_until
-waitUntil?(input: { command: string; intervalMinutes: number; timeoutMinutes: number; reason: string }): Promise<string>; // 工具 release_wait_until
+defer?(minutes: number, reason: string, recovery?: string): Promise<string>; // 工具 release_defer
+deferUntil?(input: { at: string; reason: string; recovery?: string | undefined }): Promise<string>; // 工具 release_defer_until
+waitUntil?(input: { command: string; intervalMinutes: number; timeoutMinutes: number; reason: string; recovery?: string | undefined }): Promise<string>; // 工具 release_wait_until
 // panel.ts
 interface WaitCondition { command: string; intervalMinutes: number; deadline: string; reason: string }
 PanelState.wait?: WaitCondition;
+PanelState.recovery?: string; // 推迟期间的可选恢复条件/待办,离开 deferred 状态时清空
 shortTime(at: string): string; // 北京时间 MM-DD HH:mm,resultLine 复用
 ```
 
 ### 3. Contracts
 
 - 不新增状态:沿用 `deferred`,有 `wait` 时面板状态显示「⏳ 等待条件」;标签、对账恢复、合批语义(合并前只影响该 MR,合并后整批)与推迟一致,登记时发 `deferred` 通知。
-- `pre-merge` 和 `pre-deploy` 共用 `WAIT_RULE`。必要条件有只读检查命令时用 `release_wait_until`，有指定时间时用 `release_defer_until`，其余用 `release_defer` 并写明依据和恢复条件。已合并且确实无法继续时才用 `release_fail`。
+- `pre-merge` 和 `pre-deploy` 共用 `WAIT_RULE`。必要条件有只读检查命令时用 `release_wait_until`，有指定时间时用 `release_defer_until`，其余用 `release_defer`。`reason` 只写一句话核心卡点（结论前置、20~60 字），具体待办或放行条件填在可选 `recovery`（压平换行、与 `reason` 重复时省略）；面板渲染为结果行下方单独一行 `> 恢复条件:...`，钉钉通知拆成两条要点，值班台诊断框分层展示并在存在 `evidence` 时直达推迟工具调用，离开 `deferred` 状态时由 `stamp` 自动清空。已合并且确实无法继续时才用 `release_fail`。
 - `release_wait_until`:`command` trim 后非空、≤2000 字符;`intervalMinutes` 取整夹到 1~60;`timeoutMinutes` 取整夹到 [interval, 1440];`deferUntil = now + interval`(登记时刚确认过不满足),`deadline = now + timeout`。
 - 到点(`dueAt`)后在沙箱 `exec(command, workspaceDir, 120)`;退出码 0 → 恢复为 `queued` / `deploying`,清 `wait`、`deferUntil` 与 `deferred` 通知键,结果行「▶️ 等待条件已满足」;非 0 且未过 `deadline` → 下次检查时间 `now + interval` 只记在内存 `nextWaitCheck`(不改 MR 描述,GitLab 每次改描述都会记一条系统备注);过了 `deadline` → `fail`,原因含退出码(超时写「超时」)和输出末尾 300 字。
 - `dueAt = max(deferUntil, nextWaitCheck)`(有 `wait` 时);重启后内存丢失 → 按 `deferUntil` 立即检查一次。合并后的整批推迟按 `batch.members` 只检查、恢复一次。

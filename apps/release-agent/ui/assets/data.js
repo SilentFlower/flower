@@ -109,6 +109,7 @@ const demo = (() => {
 			mergedAt: ms(r.mergedAt),
 			observeSince: ms(r.observeSince),
 			wait: r.wait ? { reason: r.wait.reason, deadline: ms(r.wait.deadline) } : undefined,
+			recovery: r.recovery || "",
 			deferUntil: ms(r.deferUntil),
 			rollout: (r.rollout || []).map((x) => ({ pod: x.pod, pending: x.pending, at: ms(x.at) })),
 			approvers: r.approvers || [],
