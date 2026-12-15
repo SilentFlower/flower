@@ -1,0 +1,122 @@
+{
+  "id": "desktop-wsl-dingtalk",
+  "name": "desktop-wsl-dingtalk",
+  "title": "Desktop：WSL 工作区提速与钉钉推送",
+  "description": "「/」菜单不等慢操作、WSL 工作区文件操作在 WSL 内执行、自动化推送支持钉钉",
+  "status": "completed",
+  "dev_type": null,
+  "scope": null,
+  "package": "flower-desktop",
+  "priority": "P1",
+  "creator": "silentflower",
+  "assignee": "silentflower",
+  "createdAt": "2026-12-13",
+  "completedAt": "2026-12-15",
+  "closeout": {
+    "status": "closed",
+    "closedAt": "2026-12-15T02:37:30Z",
+    "blockers": []
+  },
+  "branch": null,
+  "base_branch": "main",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [
+    "12-13-desktop-slash-instant",
+    "12-13-desktop-dingtalk-notify",
+    "12-13-desktop-wsl-accel"
+  ],
+  "parent": null,
+  "relatedFiles": [],
+  "notes": "",
+  "meta": {
+    "intentRouting": {
+      "autoCreated": true,
+      "createdAt": "2026-12-13T15:29:55Z",
+      "contextKey": "claude_980ae0a4-1ed8-4772-ad50-358fc00b61ee",
+      "implementationStarted": false,
+      "baseline": {
+        "head": "4bc17defc4cd0d508826db638ee4432872897d4c",
+        "status": [
+          {
+            "status": "??",
+            "path": ".trellis/tasks/12-10-desktop-roadmap-s3/check.jsonl"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/12-10-desktop-roadmap-s3/implement.jsonl"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/12-10-desktop-roadmap-s3/prd.md"
+          },
+          {
+            "status": "??",
+            "path": ".trellis/tasks/12-10-desktop-roadmap-s3/task.json"
+          }
+        ],
+        "repositories": [
+          {
+            "root": ".",
+            "head": "4bc17defc4cd0d508826db638ee4432872897d4c",
+            "status": [
+              {
+                "status": "??",
+                "path": ".trellis/tasks/12-10-desktop-roadmap-s3/check.jsonl"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/12-10-desktop-roadmap-s3/implement.jsonl"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/12-10-desktop-roadmap-s3/prd.md"
+              },
+              {
+                "status": "??",
+                "path": ".trellis/tasks/12-10-desktop-roadmap-s3/task.json"
+              }
+            ],
+            "worktreeDiffSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "indexDiffSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "untracked": [
+              {
+                "path": ".trellis/tasks/12-10-desktop-roadmap-s3/check.jsonl",
+                "sha256": "40dabff4b3e0949c79f6dbbbec55ba4d8eb31ab989ba5c77786bf2c951c88b92"
+              },
+              {
+                "path": ".trellis/tasks/12-10-desktop-roadmap-s3/implement.jsonl",
+                "sha256": "40dabff4b3e0949c79f6dbbbec55ba4d8eb31ab989ba5c77786bf2c951c88b92"
+              },
+              {
+                "path": ".trellis/tasks/12-10-desktop-roadmap-s3/prd.md",
+                "sha256": "566f6bb922cb913db42a2aec88a87ca2c9dfe0a26aa3ee408b3ca50d2f9e1d43"
+              },
+              {
+                "path": ".trellis/tasks/12-10-desktop-roadmap-s3/task.json",
+                "sha256": "78362e2cbc3dcd017b2b348370fb898d4ef57c7818a025f3e83438b12eb4524f"
+              }
+            ],
+            "conflicts": [],
+            "integration": [],
+            "fingerprint": "a8340916a54deddac07e76bc7aa10300d9ad89e0e20c85c7d46f489cf388b46e"
+          }
+        ],
+        "fingerprint": "bb5753c6a88dd9fdefff7e407f04a01d9bd0d4fe60b81da62ea949bd7243a04b"
+      }
+    }
+  },
+  "progress": {
+    "completedSteps": [
+      "三个子任务完成并推送",
+      "跨子任务验收",
+      "0.1.13 发版"
+    ],
+    "partialStep": null,
+    "nextStep": "WSL 工作区提速与钉钉推送已随 0.1.13 发布，父任务已收尾",
+    "notes": "子任务：12-13-desktop-slash-instant（9e5dc5c2）、12-13-desktop-dingtalk-notify（8f7ad304）、12-13-desktop-wsl-accel（3e723ba6）；发版标签 flower-desktop-v0.1.13",
+    "updatedAt": "2026-12-15T02:37:30Z"
+  }
+}
