@@ -865,7 +865,7 @@ export class Orchestrator {
 				this.scheduleRelease(project, Math.min(...deferred.map(({ mr, state }) => this.dueAt(project, mr.iid, state))));
 			}
 
-			// 已经开始合并的批必须先跑完;若批内全部成员都是推迟中则等到点前不开新批,若状态分裂(含同批已有成员进入终态)立即进入 runBatch 收敛或报冲突
+			// 已经开始合并的批必须先跑完;若批内全部成员都是推迟中且尚未点任何 job,允许吸收同仓新批准 MR 并入该批解死锁;其余推迟中到点前不开新批
 			const inflightList = releases.filter(({ state }) => isInflight(state));
 			if (inflightList.length > 0) {
 				const activeInflight = inflightList.find(({ state }) => state.status !== "deferred");
@@ -878,6 +878,22 @@ export class Orchestrator {
 					await this.runBatch(project, splitGroup);
 					continue;
 				}
+				const queuedWhileDeferred = releases.filter(({ state }) => state.status === "queued");
+				const absorbable = queuedWhileDeferred.length > 0 ? findAbsorbableDeferredBatch(inflightList) : undefined;
+				if (!absorbable) return;
+				const lastApproval = Math.max(...queuedWhileDeferred.map(({ state }) => Date.parse(state.approved?.at ?? "") || 0));
+				const remaining = lastApproval + config.batchWindowMinutes * 60_000 - now;
+				if (remaining > 0) {
+					await this.sleep(remaining);
+					continue;
+				}
+				const baseSet = new Set(absorbable.memberIids);
+				const candidateIids = queuedWhileDeferred.map(({ mr }) => mr.iid).filter((id) => !baseSet.has(id));
+				if (candidateIids.length === 0) return;
+				const absorbed = await this.runBatch(project, [...absorbable.memberIids, ...candidateIids], {
+					absorbDeferred: absorbable,
+				});
+				if (absorbed) continue;
 				return;
 			}
 
@@ -903,10 +919,19 @@ export class Orchestrator {
 	 *
 	 * 合并阶段每个成员单独做检查和 HEAD 守卫;拦截、退回、推迟或失败的成员退出本批,其余照常继续。
 	 * 最终已合并成员为 0 时直接退出;为 1 时沿用该 MR 自身持久会话;≥2 时启用独立 batch 会话。
+	 * 若传入 `options.absorbDeferred`,则在至少有一个新单成功合并后才将原推迟成员唤醒并并入同一批次;若无新单合并则原推迟成员保持不动。
 	 *
 	 * @param members 成员 iid,按批准顺序
+	 * @param options 可选的推迟批次吸收上下文
+	 * @returns 是否完成了实质推进(用于吸收模式判断是否继续外层循环)
 	 */
-	private async runBatch(project: ProjectConfig, members: number[]): Promise<void> {
+	private async runBatch(
+		project: ProjectConfig,
+		members: number[],
+		options?: { absorbDeferred?: { batchId: string | undefined; memberIids: number[] } },
+	): Promise<boolean> {
+		const absorbBaseIids = options?.absorbDeferred?.memberIids ?? [];
+		const absorbBaseSet = new Set(absorbBaseIids);
 		// 1. 先对全部 merging 成员做合并恢复收敛,再锁定最终合批成员与批次身份,避免重启中途裂成两个批次
 		for (const iid of members) {
 			const { mr, state } = await this.load(project, iid);
@@ -979,6 +1004,11 @@ export class Orchestrator {
 			}
 
 			const extraFacts: string[] = [];
+			if (absorbBaseIids.length > 0 && !absorbBaseSet.has(iid)) {
+				extraFacts.push(
+					`同仓存在已合并但尚未点 job 的推迟批次(${absorbBaseIids.map((id) => `!${id}`).join("、")}),本单合并后将并入该批并立即重新触发部署前检查`,
+				);
+			}
 			if (info && info.reviewHints.length > 0) {
 				for (const hint of info.reviewHints) {
 					const other = await this.load(project, hint.otherIid);
@@ -1002,6 +1032,54 @@ export class Orchestrator {
 			}
 		}
 
+		// 3.5 吸收模式:仅当有新单实际合入时才将原已合并推迟成员唤醒并并入同一批次;无新单合入则不打扰原推迟批
+		if (options?.absorbDeferred) {
+			const candidateIids = members.filter((id) => !absorbBaseSet.has(id));
+			const candidates = await this.loadMembers(project, candidateIids);
+			const newlyMerged = candidates.filter(({ state }) => !!state.mergeCommitSha && state.status === "deploying");
+			if (newlyMerged.length === 0) {
+				for (const { mr, state } of candidates) {
+					if (state.batch) {
+						await this.update(project, mr.iid, (current) => ({ ...current, batch: undefined }));
+					}
+				}
+				return false;
+			}
+			const baseMembers = await this.loadMembers(project, absorbBaseIids);
+			const canStillAbsorb =
+				baseMembers.length === absorbBaseIids.length &&
+				baseMembers.every(
+					({ state }) =>
+						state.status === "deferred" &&
+						!!state.mergeCommitSha &&
+						Object.keys(state.played ?? {}).length === 0 &&
+						state.pipelineId === undefined,
+				);
+			if (canStillAbsorb) {
+				const newIids = newlyMerged.map(({ mr }) => mr.iid);
+				const finalIids = [...absorbBaseIids, ...newIids];
+				const absorbedBatchId = options.absorbDeferred.batchId ?? `${finalIids[0]}@${this.now().toISOString()}`;
+				const absorbedJobs = mergeJobOrder([...baseMembers, ...newlyMerged].map(({ state }) => state.jobs.selected));
+				const absorbedAt = this.now().toISOString();
+				const joined = newIids.map((id) => `!${id}`).join("、");
+				for (const id of absorbBaseIids) this.nextWaitCheck.delete(this.keyOf(project.path, id));
+				await this.updateBatch(project, absorbBaseIids, (current) => ({
+					...current,
+					status: "deploying",
+					deferUntil: undefined,
+					wait: undefined,
+					recovery: undefined,
+					batch: { id: absorbedBatchId, members: finalIids, jobs: absorbedJobs },
+					notified: current.notified.filter((key) => key !== "deferred"),
+					result: resultLine(absorbedAt, "🔀", `同仓新单 ${joined} 已合入并并入本批,重新检查上线`),
+				}));
+				await this.updateBatch(project, newIids, (current) => ({
+					...current,
+					batch: { id: absorbedBatchId, members: finalIids, jobs: absorbedJobs },
+				}));
+			}
+		}
+
 		// 4. 收敛最终已合并成员,清除退出成员的 batch 标记;对账批内成员状态并核验 GitLab 已点 job
 		const loaded = await this.loadMembers(project, members);
 		const existingBatchId = loaded.find(({ state }) => isInflight(state) && state.batch?.id)?.state.batch?.id;
@@ -1018,10 +1096,11 @@ export class Orchestrator {
 			}
 		}
 		const lead = merged.at(-1);
-		if (!lead) return;
+		if (!lead) return false;
 		const iids = merged.map(({ mr }) => mr.iid);
+		const hasPlayed = merged.some(({ state }) => Object.keys(state.played ?? {}).length > 0);
 		const jobs =
-			merged.find(({ state }) => state.batch?.jobs)?.state.batch?.jobs ??
+			(hasPlayed ? merged.find(({ state }) => state.batch?.jobs)?.state.batch?.jobs : undefined) ??
 			mergeJobOrder(merged.map(({ state }) => state.jobs.selected));
 		const batchId =
 			merged.find(({ state }) => state.batch?.id)?.state.batch?.id ?? `${iids[0]}@${this.now().toISOString()}`;
@@ -1029,7 +1108,7 @@ export class Orchestrator {
 		const reconciled = reconcileBatchMembers(merged, jobs);
 		if (!reconciled.ok) {
 			await this.fail(project, iids, `批内状态对账冲突,已暂停点 job 请审批人核查:${reconciled.conflict}`, batchId);
-			return;
+			return true;
 		}
 		const gitlabConflict = await this.verifyPlayedJobsOnGitlab(
 			project,
@@ -1044,7 +1123,7 @@ export class Orchestrator {
 				`批内已点 job 与 GitLab 流水线核验不一致,已暂停点 job 请审批人核查:${gitlabConflict}`,
 				batchId,
 			);
-			return;
+			return true;
 		}
 		if (reconciled.status === "done" || reconciled.status === "failed") {
 			if (reconciled.needsHeal || merged.some(({ state }) => !sameBatch(state, iids, jobs, batchId))) {
@@ -1064,7 +1143,7 @@ export class Orchestrator {
 				}));
 				if (reconciled.status === "done") await this.labelWorkorders(merged);
 			}
-			return;
+			return true;
 		}
 		if (reconciled.needsHeal || merged.some(({ state }) => !sameBatch(state, iids, jobs, batchId))) {
 			await this.updateBatch(project, iids, (current) => ({
@@ -1084,8 +1163,9 @@ export class Orchestrator {
 			const status = batch.at(-1)?.state.status;
 			if (status === "deploying") await this.stepDeploy(project, batch);
 			else if (status === "observing") await this.stepObserve(project, batch);
-			else return;
+			else return true;
 		}
+		return true;
 	}
 
 	/**
@@ -1998,12 +2078,16 @@ export class Orchestrator {
 		batchId?: string,
 		evidence?: PanelState["evidence"],
 	): Promise<void> {
+		for (const iid of iids) this.nextWaitCheck.delete(this.keyOf(project.path, iid));
 		await this.updateBatch(
 			project,
 			iids,
 			(current) => ({
 				...current,
 				status: "failed",
+				deferUntil: undefined,
+				wait: undefined,
+				recovery: undefined,
 				...(evidence ? { evidence } : {}),
 				result: resultLine(this.now().toISOString(), "❌", reason),
 			}),
@@ -2753,6 +2837,7 @@ export class Orchestrator {
 					handlers.defer = (minutes, reason, recovery) => this.defer(project, group, minutes, reason, recovery);
 					handlers.deferUntil = (params) => this.deferUntil(project, group, params.at, params.reason, params.recovery);
 					handlers.waitUntil = (params) => this.waitUntil(project, group, params);
+					handlers.fail = (reason) => this.manualAbort(project, freshMr.iid, actorName, reason);
 				}
 				handlers.updateSpec = async (specInput) => {
 					const commit = await this.specLane.push(() => this.deps.specs.commitSpec(specInput));
@@ -3065,6 +3150,37 @@ export class Orchestrator {
 		}));
 		this.enqueueRelease(project);
 		return `已恢复上线(${group.map((id) => `!${id}`).join("、")}),已重新排入上线队列`;
+	}
+
+	/** 审批人手动终止自动上线(人工逃生阀),清理推迟状态并立即释放同仓队列 */
+	private async manualAbort(project: ProjectConfig, iid: number, actorName: string, reason: string): Promise<string> {
+		const loaded = await this.load(project, iid);
+		const state = loaded.state;
+		if (!state || !["queued", "deploying", "deferred"].includes(state.status) || !state.approved) {
+			throw new Error("当前状态无法终止自动上线");
+		}
+		const group = state.mergeCommitSha && state.batch ? state.batch.members : [iid];
+		for (const member of group) this.nextWaitCheck.delete(this.keyOf(project.path, member));
+		const cleanReason = compactText(reason) || "审批人人工接管";
+		const text = `审批人 ${actorName} 终止自动上线:${cleanReason}`;
+		const now = this.now().toISOString();
+		await this.updateBatch(
+			project,
+			group,
+			(current) => ({
+				...current,
+				status: "failed",
+				deferUntil: undefined,
+				wait: undefined,
+				recovery: undefined,
+				...(!current.mergeCommitSha ? { approved: undefined, batch: undefined } : {}),
+				result: resultLine(now, "🛑", text),
+			}),
+			"failed",
+			[text],
+		);
+		this.enqueueRelease(project);
+		return `已终止自动上线(${group.map((id) => `!${id}`).join("、")}),已释放同仓上线队列`;
 	}
 
 	// ---------- 复盘 ----------
@@ -3832,6 +3948,42 @@ function normalizeRecovery(recovery: string | undefined, reason: string): string
 	if (!recovery) return undefined;
 	const clean = compactText(recovery);
 	return clean && clean !== reason ? clean : undefined;
+}
+
+/**
+ * 判断在途的已合并推迟单是否可安全吸收同仓新批准的 queued MR
+ *
+ * 仅当全部在途成员同属单一批次、均处于合并后 deferred 状态且尚未点击过任何 job(`played` 为空、无 `pipelineId`)时返回该批信息;
+ * 一旦已开始点 job 或出现多批歧义即拒绝吸收,保证滚动中途的流水线一致性。
+ */
+function findAbsorbableDeferredBatch(
+	inflightList: BatchMember[],
+): { batchId: string | undefined; memberIids: number[] } | undefined {
+	if (inflightList.length === 0) return undefined;
+	if (
+		inflightList.some(
+			({ state }) =>
+				state.status !== "deferred" ||
+				!state.mergeCommitSha ||
+				Object.keys(state.played ?? {}).length > 0 ||
+				state.pipelineId !== undefined,
+		)
+	) {
+		return undefined;
+	}
+	const batchIds = new Set(inflightList.map(({ state }) => state.batch?.id).filter((id): id is string => !!id));
+	if (batchIds.size > 1) return undefined;
+	const batchId = [...batchIds][0];
+	const firstBatch = inflightList.find(({ state }) => state.batch?.members)?.state.batch;
+	if (firstBatch) {
+		const present = new Set(inflightList.map(({ mr }) => mr.iid));
+		if (firstBatch.members.length !== present.size || !firstBatch.members.every((id) => present.has(id))) {
+			return undefined;
+		}
+		return { batchId, memberIids: [...firstBatch.members] };
+	}
+	if (inflightList.length !== 1) return undefined;
+	return { batchId: undefined, memberIids: [(inflightList[0] as BatchMember).mr.iid] };
 }
 
 /** 已开始合并的批:合并中、已合并待点 job、观察中,或合并后整批推迟 */

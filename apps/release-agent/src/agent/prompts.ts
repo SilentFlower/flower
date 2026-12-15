@@ -200,6 +200,7 @@ const STAGE_TASK: Record<Stage, string[]> = {
 		APPROVED_RISK_RULE,
 		"- 按下面的 spec 核对上线前置条件(如底座摘要校验、运行中的长任务)。同批有多个 MR 时,逐个 MR 核对。",
 		'- 对「分析检查」中确属发布必需的生产 DDL、配置变更等条件，先用只读方式到线上核实(如 DDL 用 aliyun-ops 的 `dms.py query` 查 information_schema，先按 spec 和 `$ALIYUN_OPS_DIR/SKILL.md` 确认是生产库)。线上查不了时，再到 MR 评论或描述里找已完成的说明(查评论:`curl -s -H "PRIVATE-TOKEN: $GITLAB_READ_TOKEN" "$GITLAB_URL/api/v4/projects/<编码后的仓库>/merge_requests/<iid>/notes?sort=desc&per_page=50"`)。两者都确认不了时调用 release_defer 并写明缺什么。批准不能代替生产依赖的核实。',
+		"- 区分配置下发方式：不会随本次发布 job 自动 apply 的外部资源（如独立 ConfigMap、生产 DDL）必须在点 job 前到线上确认已生效；而随本次发布 job 一并 apply 的 Deployment 清单改动（如合并提交中已补齐的 env 环境变量），只需核实最新合并提交与目标流水线已包含该改动即可放行点 job，发布后再通过 ACK 复核新副本生效。",
 		"- 条件满足:调用 release_play_jobs。返回流水线未就绪时调用 release_defer(建议 2 分钟)。",
 		WAIT_RULE,
 		"- 已合并但确实无法继续时调用 release_fail。",
@@ -290,7 +291,7 @@ export function buildStagePrompt(input: PromptInput): string {
 
 const ROLE_TEXT: Record<HumanActorRole, string> = {
 	approver:
-		"审批人(可追问、补充背景、触发复查、豁免非硬规则拦截、调整推迟/恢复或更新 spec;真实合并与点 job 仍需走面板/卡片审批签字)",
+		"审批人(可追问、补充背景、触发复查、豁免非硬规则拦截、调整推迟/恢复、终止卡住的自动上线或更新 spec;真实合并与点 job 仍需走面板/卡片审批签字)",
 	author: "MR 作者(可补充背景、追问诊断、要求复查与更新非拦截分析;不能自行豁免已拦截状态或批准上线)",
 	confirmer: "白名单确认人(可补充背景、追问诊断、要求复查与更新非拦截分析;不能自行豁免已拦截状态或批准上线)",
 	member: "团队成员(仅限只读追问与诊断排查,不能修改任何上线状态)",

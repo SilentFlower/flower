@@ -273,7 +273,8 @@ export function createReleaseTools(handlers: StageHandlers): AgentTool[] {
 			tool({
 				name: "release_fail",
 				label: "终止上线",
-				description: "已合并但无法继续上线时调用,上线标为失败并通知审批人,reason 写清原因。",
+				description:
+					"已合并但无法继续上线，或审批人明确要求终止自动跟进时调用，将上线单(或整批)标为已终止并释放同仓队列，reason 写清原因。",
 				parameters: Type.Object({
 					reason: Type.String({
 						description: "一句话失败原因（结论前置，建议 80 字以内，写明失败环节和核心报错；详细排查留在会话回复里）",

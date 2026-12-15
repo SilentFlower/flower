@@ -85,7 +85,9 @@ buildBatchMessage(kind: "done" | "failed", project, mrs: MessageContext[], detai
 ### 3. Contracts
 
 - 成批:仓库内 `queued` 成员中最晚的 `approved.at + batchWindowMinutes` 到点后成批,成员按 `approved.at` 排序;未到点在本仓库上线线里 `sleep` 剩余时间后重新判断。
-- 进行中的批(成员处于 `merging` / `deploying` / `observing`,或带 `mergeCommitSha` 的 `deferred`)优先跑完,期间不开新批;整批推迟到点前也不开新批。
+- 进行中的批(成员处于 `merging` / `deploying` / `observing`,或带 `mergeCommitSha` 的 `deferred`)优先跑完,期间不开新批;例外(核心解死锁):当全部在途成员同属单一批次、均处于合并后 `deferred` 且尚未点任何 job(`played` 为空、`pipelineId` 为空)时,允许吸收同仓新批准的 `queued` MR 合并并并入该批(`batch.members` 追加、`jobs` 重算并集并立即唤醒 `pre-deploy` 跑最新流水线),若无新单成功合并则原推迟批保持不动;已点过任一 job 时严守不吸收。
+- `pre-deploy` 提示词区分两类配置下发方式:不随本次发布 job 自动 apply 的外部资源(如独立 ConfigMap、生产 DDL)必须在点 job 前到线上核实已生效;随发布 job 一并 apply 的 Deployment 清单改动(如合并提交已补齐的 `env`)只需核对最新合并提交与目标流水线已包含即可放行点 job,发布后再经 ACK 复核新副本生效。
+- 人工逃生阀:审批人对话(`actorRole === "approver"`)在 `queued` / `deploying` / `deferred` 且已批准状态下额外注册 `release_fail`(经 `manualAbort` 执行),可手动终止当前单/整批自动上线、清掉 `deferUntil`/`wait`/`recovery` 并立即唤醒同仓上线线释放队列(非审批人不可调用)。
 - 拦截标准写在 `SYSTEM_PROMPT`(优先于 spec 里的「不放行」写法):只有数据损坏或丢失、生产在用功能不可用、按生产当前配置会泄露或越权、合入过 test 或不能合并才 `release_block` / `level=block`;前置条件缺失用 `release_defer`;其余写 warn、risks、postActions。私有 spec `general/block-policy.md` 给细则。
 - 合并阶段对每个 `queued` 成员单独走原 `stepMerge`(test 检查、HEAD 守卫、pre-merge 阶段);拦截、退回、推迟、失败的成员清掉 `batch` 并从其余成员的 `batch.members` 移除。
 - 全部合并后 `batch.jobs = mergeJobOrder(各成员 jobs.selected)`;`pipelineId`、`played`、`observeSince`、`deferUntil`、`status`、`result` 通过 `updateBatch` 写到每个成员。

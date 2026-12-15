@@ -2438,6 +2438,123 @@ describe("编排", () => {
 			expect(state(2)?.status).toBe("done");
 			expect(state(3)?.status).toBe("done");
 		});
+
+		it("核心解死锁:已合并但未点任何 job 的推迟批次,允许吸收同仓新批准修复 MR 并入同一批次重新检查上线", async () => {
+			// !2 已合并进 prod 但因缺配置停在 deferred(未到点、未点过任何 job),!3 是同仓新批准的补 Deployment 配置修复 MR
+			const batch = { id: "2@deferred-base", members: [2], jobs: [A] };
+			gitlab.mrs.set(
+				2,
+				mergedMr(approvedMr(2, "2026-12-11T02:00:00.000Z", { jobs: { all: [A, B], selected: [A] } }), {
+					status: "deferred",
+					deferUntil: "2026-12-11T05:00:00.000Z",
+					recovery: "在 k8s/prod/chat.deployment.yaml 补齐 ASR 环境变量",
+					batch,
+					result: "⏸️ 12-11 10:00 · 推迟 10 分钟:Chat ASR 生产配置仍为旧值",
+				}),
+			);
+			gitlab.mrs.set(3, approvedMr(3, "2026-12-11T02:05:00.000Z", { jobs: { all: [A, B], selected: [A, B] } }));
+			// 新流水线建在 merge-3 上,且假定沙箱 git merge-base --is-ancestor 判定 merge-2 是 merge-3 的祖先
+			const seenStages: Array<{ stage: string; prompt: string }> = [];
+			const baseAgent = scriptedAgent(calls);
+			const orch = orchestrator(fakeSandbox(), undefined, {
+				now: () => new Date("2026-12-11T02:10:00.000Z"),
+				runStage: async (run) => {
+					seenStages.push({ stage: run.session.stage, prompt: run.prompt });
+					await baseAgent(run);
+				},
+			});
+			await orch.reconcile();
+			await orch.idle();
+
+			// !3 成功合并并并入 !2 所在批次,job 取并集 [A, B],最终整批在最新流水线一次性上线完成
+			expect(gitlab.merges).toEqual([{ iid: 3, sha: "sha-3" }]);
+			expect(gitlab.plays).toEqual([A, B]);
+			expect(state(2)?.status).toBe("done");
+			expect(state(3)?.status).toBe("done");
+			expect(state(2)?.recovery).toBeUndefined();
+			expect(state(2)?.deferUntil).toBeUndefined();
+			expect(state(2)?.batch).toEqual({ id: "2@deferred-base", members: [2, 3], jobs: [A, B] });
+			expect(state(3)?.batch).toEqual({ id: "2@deferred-base", members: [2, 3], jobs: [A, B] });
+			const preMerge = seenStages.find((s) => s.prompt.includes("## 阶段:pre-merge"))?.prompt ?? "";
+			expect(preMerge).toContain("同仓存在已合并但尚未点 job 的推迟批次(!2)");
+			const preDeploy = seenStages.find((s) => s.prompt.includes("## 阶段:pre-deploy"))?.prompt ?? "";
+			expect(preDeploy).toContain("合并提交:merge-2、merge-3");
+			expect(preDeploy).toContain("随本次发布 job 一并 apply 的 Deployment 清单改动");
+		});
+
+		it("已合并推迟批次若已点过 job(played 非空),严守不吸收同仓新批准 MR", async () => {
+			const pipe1 = gitlab.addPipeline("merge-2");
+			const jobs1 = gitlab.jobs.get(gitlab.children.get(pipe1.id) as number) as Job[];
+			const submitA = jobs1.find((j) => j.name === A) as Job;
+			submitA.status = "success";
+			(jobs1.find((j) => j.name === "deploy-verify-a") as Job).status = "success";
+
+			gitlab.mrs.set(
+				2,
+				mergedMr(approvedMr(2, "2026-12-11T02:00:00.000Z", { jobs: both }), {
+					status: "deferred",
+					deferUntil: "2026-12-11T05:00:00.000Z",
+					batch: { id: "2@partial-played", members: [2], jobs: [A, B] },
+					pipelineId: pipe1.id,
+					played: { [A]: submitA.id },
+					playedPipelines: { [A]: pipe1.id },
+				}),
+			);
+			gitlab.mrs.set(3, approvedMr(3, "2026-12-11T02:05:00.000Z", { jobs: { all: [A, B], selected: [B] } }));
+
+			const orch = orchestrator(fakeSandbox(), undefined, { now: () => new Date("2026-12-11T02:10:00.000Z") });
+			await orch.reconcile();
+			await orch.idle();
+
+			// 已点过 A,不能中途吸收 !3
+			expect(gitlab.merges).toEqual([]);
+			expect(gitlab.plays).toEqual([]);
+			expect(state(2)?.status).toBe("deferred");
+			expect(state(3)?.status).toBe("queued");
+		});
+
+		it("吸收尝试中若新单在 pre-merge 被拦截未合并,原推迟批保持原状态与推迟时间不变", async () => {
+			const originalDeferUntil = "2026-12-11T05:00:00.000Z";
+			const originalRecovery = "补齐 Chat ASR 生产配置";
+			gitlab.mrs.set(
+				2,
+				mergedMr(approvedMr(2, "2026-12-11T02:00:00.000Z", { jobs: { all: [A, B], selected: [A] } }), {
+					status: "deferred",
+					deferUntil: originalDeferUntil,
+					recovery: originalRecovery,
+					batch: { id: "2@untouched", members: [2], jobs: [A] },
+					result: "⏸️ 12-11 10:00 · 推迟 10 分钟:缺配置",
+				}),
+			);
+			gitlab.mrs.set(3, approvedMr(3, "2026-12-11T02:05:00.000Z", { jobs: { all: [A, B], selected: [A] } }));
+
+			const stages: string[] = [];
+			const orch = orchestrator(fakeSandbox(), undefined, {
+				now: () => new Date("2026-12-11T02:10:00.000Z"),
+				runStage: async (run) => {
+					stages.push(run.session.stage);
+					const block = run.tools.find((tool) => tool.name === "release_block");
+					if (block) {
+						await (block.execute as unknown as (id: string, params: unknown) => Promise<unknown>)("call-b", {
+							reason: "配置格式有误",
+						});
+					}
+				},
+			});
+			await orch.reconcile();
+			await orch.idle();
+
+			expect(gitlab.merges).toEqual([]);
+			expect(stages).toContain("pre-merge");
+			expect(stages).not.toContain("pre-deploy");
+			expect(state(3)?.status).toBe("blocked");
+			expect(state(2)).toMatchObject({
+				status: "deferred",
+				deferUntil: originalDeferUntil,
+				recovery: originalRecovery,
+				result: "⏸️ 12-11 10:00 · 推迟 10 分钟:缺配置",
+			});
+		});
 	});
 
 	describe("主协调持久会话、按仓并发与双入口分级对话纠偏", () => {
@@ -3039,6 +3156,104 @@ describe("编排", () => {
 			await Promise.all([approvePromise, chatDuringMerge]);
 			await orch.idle();
 			expect(gitlab.notes.at(-1)?.body).toBe("排队后的独立对话答复");
+		});
+
+		it("人工逃生阀:审批人通过对话终止已合并推迟单并立即释放同仓队列,非审批人无权调用 release_fail", async () => {
+			// !1 已合并且已点过 deploy-submit-a 后卡在 deferred(无法吸收 !2),!2 在 queued 被挡住
+			const pipe1 = gitlab.addPipeline("merge-1");
+			const jobs1 = gitlab.jobs.get(gitlab.children.get(pipe1.id) as number) as Job[];
+			const submitA = jobs1.find((j) => j.name === "deploy-submit-a") as Job;
+			submitA.status = "success";
+			(jobs1.find((j) => j.name === "deploy-verify-a") as Job).status = "success";
+
+			const mr1Base = gitlab.mr(1);
+			const state1 = sampleState({
+				status: "deferred",
+				analyzedSha: "sha1",
+				confirmed: { userId: AUTHOR, at: "2026-12-11T02:00:00.000Z", sha: "sha1" },
+				approved: { userId: APPROVER, at: "2026-12-11T02:00:00.000Z", sha: "sha1", eventUuid: "u1" },
+				mergeCommitSha: "merge-1",
+				batch: { id: "1@stuck", members: [1], jobs: ["deploy-submit-a", "deploy-submit-b"] },
+				pipelineId: pipe1.id,
+				played: { "deploy-submit-a": submitA.id },
+				playedPipelines: { "deploy-submit-a": pipe1.id },
+				deferUntil: "2026-12-11T05:00:00.000Z",
+				recovery: "手工核查后继续",
+				result: "⏸️ 12-11 10:00 · 推迟 30 分钟:等待人工处理",
+			});
+			gitlab.mrs.set(1, {
+				...mr1Base,
+				state: "merged",
+				mergeCommitSha: "merge-1",
+				description: replacePanel("发布 a", renderPanel(state1, { authorName: "作者", executeEnabled: true }, KEY)),
+			});
+
+			const state2 = sampleState({
+				status: "queued",
+				analyzedSha: "sha2",
+				confirmed: { userId: AUTHOR, at: "2026-12-11T02:01:00.000Z", sha: "sha2" },
+				approved: { userId: APPROVER, at: "2026-12-11T02:01:00.000Z", sha: "sha2", eventUuid: "u2" },
+				jobs: { all: ["deploy-submit-a", "deploy-submit-b"], selected: ["deploy-submit-a"] },
+			});
+			gitlab.mrs.set(2, {
+				...mr1Base,
+				iid: 2,
+				title: "后续单 !2",
+				sha: "sha2",
+				state: "opened",
+				webUrl: "https://gitlab.example.com/g/sprite/-/merge_requests/2",
+				description: replacePanel("发布 a", renderPanel(state2, { authorName: "作者", executeEnabled: true }, KEY)),
+			});
+
+			const seenToolsByRole: Record<string, string[]> = {};
+			const baseAgent = scriptedAgent(calls);
+			const orch = orchestrator(fakeSandbox(), undefined, {
+				now: () => new Date("2026-12-11T02:10:00.000Z"),
+				runStage: async (run) => {
+					if (run.session.stage === "chat") {
+						const names = run.tools.map((tool) => tool.name);
+						if (run.prompt.includes("发言人:作者")) {
+							seenToolsByRole.author = names;
+							const reply = run.tools.find((t) => t.name === "release_reply");
+							await (reply?.execute as unknown as (id: string, params: unknown) => Promise<unknown>)("c-r1", {
+								message: "非审批人无法终止",
+							});
+							return;
+						}
+						seenToolsByRole.approver = names;
+						const fail = run.tools.find((t) => t.name === "release_fail");
+						expect(fail).toBeDefined();
+						const result = await (fail?.execute as unknown as (id: string, params: unknown) => Promise<unknown>)("c-abort", {
+							reason: "人工接管,释放队列",
+						});
+						expect(JSON.stringify(result)).toContain("已释放同仓上线队列");
+						const reply = run.tools.find((t) => t.name === "release_reply");
+						await (reply?.execute as unknown as (id: string, params: unknown) => Promise<unknown>)("c-r2", {
+							message: "已终止 !1 并释放队列",
+						});
+						return;
+					}
+					await baseAgent(run);
+				},
+			});
+
+			// 1. 非审批人(作者)对话不能看到 release_fail
+			await orch.onNoteEvent(notePayload(1, AUTHOR, "/ra 帮我终止 !1", { noteId: 7001 }), "u-abort-author");
+			await orch.idle();
+			expect(seenToolsByRole.author).not.toContain("release_fail");
+			expect(state(1)?.status).toBe("deferred");
+			expect(state(2)?.status).toBe("queued");
+
+			// 2. 审批人对话调用 release_fail 终止 !1,!1 清掉推迟字段退出 inflight,!2 立刻自动合并并上线完成
+			await orch.onNoteEvent(notePayload(1, APPROVER, "/ra 终止 !1 我自己接管", { noteId: 7002 }), "u-abort-approver");
+			await orch.idle();
+			expect(seenToolsByRole.approver).toContain("release_fail");
+			expect(state(1)?.status).toBe("failed");
+			expect(state(1)?.deferUntil).toBeUndefined();
+			expect(state(1)?.recovery).toBeUndefined();
+			expect(state(1)?.result).toContain("终止自动上线:人工接管,释放队列");
+			expect(gitlab.merges).toEqual([{ iid: 2, sha: "sha2" }]);
+			expect(state(2)?.status).toBe("done");
 		});
 	});
 });
