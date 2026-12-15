@@ -613,7 +613,7 @@ try {
 		await shot(`15-660深色-${tab}`);
 	}
 	await by("settings-close-dialog").click();
-	for (const id of ["sidebar-automation", "sidebar-extensions", "sidebar-partners"]) {
+	for (const id of ["sidebar-automation", "sidebar-extensions", "partner-add"]) {
 		await by(id).click();
 		assert(await by("management-page").evaluate((node) => node.scrollWidth <= node.clientWidth));
 		await shot(`15-660深色-${id}`);

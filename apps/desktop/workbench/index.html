@@ -92,7 +92,6 @@
 		<symbol id="icon-terminal" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m7 9 3 3-3 3m6 0h4"/></symbol>
 		<symbol id="icon-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><ellipse cx="12" cy="12" rx="3.4" ry="8"/><path d="M4 12h16"/></symbol>
 		<symbol id="icon-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 7.5V12l3.5 2"/></symbol>
-		<symbol id="icon-people" viewBox="0 0 24 24"><circle cx="9" cy="8.5" r="3.5"/><path d="M3 19.5a6 6 0 0 1 12 0M15.5 5.2a3.5 3.5 0 0 1 0 6.6M17.5 14.2a6 6 0 0 1 3.5 5.3"/></symbol>
 		<symbol id="icon-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
 		<symbol id="icon-folder" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z"/></symbol>
 		<symbol id="icon-up" viewBox="0 0 24 24"><path d="M12 19V5m-6 6 6-6 6 6"/></symbol>
@@ -191,8 +190,15 @@
 					<nav class="sidebar-workflows" aria-label="工作台工具">
 						<button class="button" type="button" id="sidebar-automation" aria-label="自动化" title="自动化" aria-controls="automation-settings"><svg class="icon" aria-hidden="true"><use href="#icon-clock"/></svg><span>自动化</span></button>
 						<button class="button" type="button" id="sidebar-extensions" aria-label="技能与扩展" title="技能与扩展" aria-controls="extension-settings"><svg class="icon" aria-hidden="true"><use href="#icon-sparkle"/></svg><span>技能与扩展</span></button>
-						<button class="button" type="button" id="sidebar-partners" aria-label="伙伴" title="伙伴" aria-controls="partner-settings"><svg class="icon" aria-hidden="true"><use href="#icon-people"/></svg><span>伙伴</span></button>
 					</nav>
+					<section class="sidebar-partners" id="sidebar-partner-group" aria-labelledby="partner-group-toggle">
+						<div class="sidebar-partners-head">
+							<button class="button quiet" type="button" id="partner-group-toggle" aria-expanded="true" aria-controls="sidebar-partner-list"><span>伙伴</span><svg class="icon" aria-hidden="true"><use href="#icon-chevron"/></svg></button>
+							<button class="button quiet icon-button" type="button" id="partner-add" aria-label="新建伙伴" title="新建伙伴"><svg class="icon" aria-hidden="true"><use href="#icon-plus"/></svg></button>
+						</div>
+						<div class="sidebar-partner-list" id="sidebar-partner-list" role="list"></div>
+						<div class="sidebar-partner-extra" id="sidebar-partner-extra"></div>
+					</section>
 
 					<nav class="session-list" aria-label="会话列表">
 						<div class="session-list-head">
@@ -282,6 +288,10 @@
 						<div class="home-identity">
 							<img src="./ui/flower-avatar.webp" class="home-avatar" width="46" height="46" alt="">
 							<h1 class="home-wordmark" id="home-wordmark" aria-label="Flower">FLOWER</h1>
+						</div>
+						<div class="home-partner" id="home-partner" hidden>
+							<span class="home-partner-avatar" id="home-partner-avatar"></span>
+							<div class="home-partner-copy"><h1 id="home-partner-name"></h1><p id="home-partner-intro"></p></div>
 						</div>
 						<h2 class="home-custom-title" id="empty-title" data-theme-home-title hidden>你想完成什么？</h2>
 					</section>
@@ -1094,27 +1104,22 @@
 				<section id="partner-settings" hidden class="management-pane" aria-labelledby="partner-heading">
 					<nav class="management-crumbs" id="partner-crumbs" aria-label="位置" hidden></nav>
 					<header class="management-heading">
-						<div><h2 id="partner-heading" tabindex="-1">伙伴</h2><p id="partner-intro">伙伴有自己的名字、人设和笔记，可以在不同工作区各开几条对话，对话之间靠它的笔记接上。和伙伴的对话出现在会话列表里。</p></div>
-						<div class="management-actions" id="partner-toolbar">
-							<button type="button" id="partner-templates" class="button secondary">从模板新建</button>
-							<button type="button" id="partner-new" class="button primary"><svg class="icon" aria-hidden="true"><use href="#icon-plus"/></svg>新建伙伴</button>
-						</div>
+						<div><h2 id="partner-heading" tabindex="-1">新建伙伴</h2><p id="partner-intro">伙伴有自己的名字、人设和笔记，可以在不同工作区各开几条对话，对话之间靠它的笔记接上。从模板开始，或新建一位空白伙伴。</p></div>
 					</header>
 					<div class="tier3-scroll partner-scroll" id="partner-scroll">
 						<p id="partner-status" class="feedback" role="status"></p>
-						<section id="partner-list" aria-label="伙伴"></section>
 						<section id="partner-library" hidden aria-label="模板库"></section>
 						<form id="partner-form" class="partner-form" hidden aria-labelledby="partner-heading">
 							<div class="partner-identity">
 								<span class="partner-avatar partner-avatar-large" id="partner-avatar-preview" aria-hidden="true"></span>
 								<div class="partner-avatar-controls">
-									<label class="settings-field" for="partner-emoji">头像<input id="partner-emoji" maxlength="16" autocomplete="off" spellcheck="false" aria-describedby="partner-emoji-hint"></label>
-									<p class="skill-hint" id="partner-emoji-hint">一个表情或一个字，配一种颜色；也可以上传图片。</p>
-									<div class="partner-colors" id="partner-colors" role="radiogroup" aria-label="头像颜色"></div>
-									<div class="automation-actions partner-image-actions"><button type="button" class="button secondary" id="partner-image">上传图片…</button><button type="button" class="button quiet" id="partner-image-clear" hidden>改用表情</button></div>
+									<span class="settings-row-name" id="partner-avatar-label">头像</span>
+									<div class="partner-presets" id="partner-presets" role="radiogroup" aria-labelledby="partner-avatar-label" aria-describedby="partner-avatar-hint"></div>
+									<div class="automation-actions partner-image-actions"><button type="button" class="button secondary" id="partner-image">上传图片…</button></div>
+									<p class="skill-hint" id="partner-avatar-hint">选一张内置头像，或上传 PNG、JPEG、WebP 图片（不超过 5 MB）。</p>
 								</div>
 							</div>
-							<label class="settings-field" for="partner-name">名字<input id="partner-name" maxlength="20" autocomplete="off" required placeholder="例如 小审"></label>
+							<label class="settings-field" for="partner-name">名字<input id="partner-name" maxlength="20" autocomplete="off" required placeholder="例如 代码审查"></label>
 							<label class="settings-field" for="partner-intro-field">简介<input id="partner-intro-field" maxlength="80" autocomplete="off" placeholder="一句话说明它擅长什么"></label>
 							<label class="settings-field" for="partner-persona">人设<textarea id="partner-persona" rows="8" maxlength="4000" placeholder="性格、说话方式、做事习惯。伙伴在每条对话里都按这段人设工作。"></textarea></label>
 							<p class="skill-hint" id="partner-persona-count"></p>

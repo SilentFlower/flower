@@ -1,20 +1,29 @@
 (() => {
 	const avatarCache = new Map();
+	// 内置头像的编号，与 partners.mjs 的 avatarPresets 一致；a01–a04 给四个模板。
+	const presets = Array.from({ length: 12 }, (_, index) => `a${String(index + 1).padStart(2, "0")}`);
+
+	/** @param {string} preset 内置头像编号 @returns {HTMLImageElement} 头像图片 */
+	function presetImage(preset) {
+		const image = document.createElement("img");
+		image.alt = "";
+		image.src = `./ui/partner-avatars/${preset}.webp`;
+		return image;
+	}
 
 	/**
-	 * 伙伴头像：圆形色块上的表情，或上传的图片。图片字节经 partnerAvatar 读取后转成 blob 地址（CSP 不允许 data:），
+	 * 伙伴头像：内置插画，或上传的图片。上传的图片字节经 partnerAvatar 读取后转成 blob 地址（CSP 不允许 data:），
 	 * 按伙伴 ID 与文件名缓存，换图后文件名变化即重新读取。
-	 * @param {{id: string, name: string, avatar: {emoji?: string, color: string, image?: true, stamp?: string}}} badge 伙伴摘要
+	 * @param {{id: string, avatar: {preset?: string, image?: true, stamp?: string}}} badge 伙伴摘要
 	 * @param {string} [className] 额外的类名（尺寸）
 	 * @returns {HTMLElement} 头像
 	 */
 	function avatarNode(badge, className = "") {
 		const node = document.createElement("span");
 		node.className = `partner-avatar ${className}`.trim();
-		node.style.setProperty("--partner-color", badge.avatar.color);
 		node.setAttribute("aria-hidden", "true");
 		if (!badge.avatar.image) {
-			node.textContent = badge.avatar.emoji;
+			node.append(presetImage(badge.avatar.preset));
 			return node;
 		}
 		const key = `${badge.id}:${badge.avatar.stamp}`;
@@ -38,16 +47,16 @@
 
 	window.flowerPartnerAvatar = { node: avatarNode };
 
-	const writeModeNames = { read: "只读", ask: "请求批准", auto: "自动编辑", full: "完全访问" };
-	const colors = ["#4f7cac", "#2e8b57", "#b8860b", "#8a5cf5", "#c0504d", "#2f9e9e", "#d9822b", "#6b7280"];
+	// 侧栏分组默认只列最近的这几位，其余收进「全部 N 位」。
+	const sidebarLimit = 5;
+	const foldPreference = "flower.desktop.sidebar.partners-folded";
 	// 模板只预填名字、头像、简介、人设与新对话的权限；建好就是用户自己的伙伴（D5）。
 	const templates = [
 		{
 			template: "review",
-			title: "代码审查",
+			name: "代码审查",
 			description: "看改动、找问题，只读不改代码",
-			name: "小审",
-			avatar: { emoji: "🔍", color: "#4f7cac" },
+			avatar: { preset: "a01" },
 			intro: "审查改动，指出问题与风险",
 			writeMode: "read",
 			persona:
@@ -55,10 +64,9 @@
 		},
 		{
 			template: "test",
-			title: "测试",
+			name: "测试",
 			description: "补测试、跑测试、定位失败",
-			name: "小测",
-			avatar: { emoji: "🧪", color: "#2e8b57" },
+			avatar: { preset: "a02" },
 			intro: "写测试、跑测试、定位失败",
 			writeMode: "auto",
 			persona:
@@ -66,10 +74,9 @@
 		},
 		{
 			template: "docs",
-			title: "文档",
+			name: "文档",
 			description: "写说明、使用文档与更新记录",
-			name: "小文",
-			avatar: { emoji: "📝", color: "#b8860b" },
+			avatar: { preset: "a03" },
 			intro: "写文档、说明与更新记录",
 			writeMode: "auto",
 			persona:
@@ -77,10 +84,9 @@
 		},
 		{
 			template: "research",
-			title: "调研",
+			name: "调研",
 			description: "查资料、读代码，整理事实与来源",
-			name: "小研",
-			avatar: { emoji: "📚", color: "#8a5cf5" },
+			avatar: { preset: "a04" },
 			intro: "查资料、读代码，整理事实与来源",
 			writeMode: "read",
 			persona:
@@ -89,7 +95,7 @@
 	];
 
 	/**
-	 * 「伙伴」页：伙伴列表、模板库、编辑表单（名字、头像、简介、人设、新对话的权限与模型）与它的笔记。
+	 * 伙伴的界面：侧栏「伙伴」分组、伙伴新对话页的标识，以及伙伴页（模板库、编辑表单与它的笔记）。
 	 * @param host 工作台受限接口
 	 * @param {object} actions 页面回调
 	 * @param {(title: string, detail: string, verb: string, danger?: boolean) => Promise<boolean>} actions.confirm 确认对话框
@@ -97,14 +103,15 @@
 	 * @param {(event: KeyboardEvent) => void} actions.menuNavigation 菜单方向键
 	 * @param {() => object[]} actions.services 模型库里的服务商（含各自模型）
 	 * @param {(id: string, fresh: boolean) => Promise<void>} actions.openChat 打开与伙伴最近的对话，或开新对话
-	 * @returns {{changed(): void}} 伙伴或笔记在别处变化后刷新
+	 * @param {(perform: () => Promise<void>) => Promise<void>} actions.run 执行侧栏操作，出错时提示
+	 * @returns {{changed(): void, sync(next: object, selected?: object): void, create(trigger?: HTMLElement): void, edit(id: string, trigger?: HTMLElement): void}}
+	 *   changed：伙伴或笔记在别处变化后刷新伙伴页；sync：按状态重画侧栏分组与新对话页标识；create、edit：打开伙伴页
 	 */
-	function createPartnerSettings(host, { confirm, showMenu, menuNavigation, services, openChat }) {
+	function createPartnerSettings(host, { confirm, showMenu, menuNavigation, services, openChat, run }) {
 		const { element, button, feedback, icon } = window.flowerUI;
 		const management = window.flowerManagement;
 		const by = (id) => document.getElementById(id);
 		const pane = by("partner-settings");
-		const list = by("partner-list");
 		const library = by("partner-library");
 		const form = by("partner-form");
 		const notes = by("partner-notes");
@@ -112,12 +119,12 @@
 		const status = by("partner-status");
 		const formStatus = by("partner-form-status");
 		const notesStatus = by("partner-notes-status");
-		const emoji = by("partner-emoji");
 		const name = by("partner-name");
 		const intro = by("partner-intro-field");
 		const persona = by("partner-persona");
 		const writeMode = by("partner-write-mode");
 		const model = by("partner-model");
+		const group = by("sidebar-partner-group");
 		const errorMessage = (error) =>
 			String(error?.message ?? error).replace(/^Error invoking remote method '[^']+': (?:Error: )?/, "");
 		const mirror = (field, label) => {
@@ -130,15 +137,24 @@
 		const redrawModel = mirror(model, "模型");
 		const modelValue = (ref) => (ref ? JSON.stringify([ref.serviceId, ref.modelId]) : "");
 		let page = { partners: [], memory: { enabled: true } };
+		// 侧栏用的伙伴摘要（state.partners），已按最近活动排序；unavailable 为伙伴资料读不出的原因。
+		let sidebarPartners = [];
+		let unavailable;
 		// 正在编辑的伙伴，新建时为 undefined；template 为从哪个模板开始。
 		let editing;
 		let template;
-		// 表单里的头像：表情加颜色；png 为本次上传、尚未保存的图片；image 为沿用已保存的图片。
-		let avatar = { emoji: "🙂", color: colors[0] };
+		// 表单里的头像：preset 为内置头像；png 为本次上传、尚未保存的图片；image 为沿用已保存的图片。
+		let avatar = { preset: presets[0] };
 		let snapshot = "";
 		let menuTrigger;
-		let revision = 0;
-		// 未保存图片的预览地址，换图或改用表情时释放。
+		// 进入伙伴页后要显示的视图，由 create / edit 指定。
+		let pending;
+		// 侧栏分组：整组收起（跨重启保留）与展开「全部」（只在本次运行内）。
+		let folded = window.localStorage.getItem(foldPreference) === "true";
+		let expanded = false;
+		let sidebarKey = "";
+		let homeKey = "";
+		// 未保存图片的预览地址，换图或改用内置头像时释放。
 		let previewUrl;
 
 		const fields = () =>
@@ -148,50 +164,39 @@
 				persona.value,
 				writeMode.value,
 				model.value,
-				avatar.emoji,
-				avatar.color,
+				avatar.preset,
 				Boolean(avatar.png),
 				Boolean(avatar.image),
 			]);
 
-		function setHeading(heading) {
-			by("partner-heading").textContent = heading || "伙伴";
-			by("partner-intro").hidden = Boolean(heading);
-			by("partner-toolbar").hidden = Boolean(heading);
-			management.crumbs(
-				by("partner-crumbs"),
-				heading ? [{ text: "伙伴", go: () => backToList() }, { text: heading }] : [],
-			);
+		/**
+		 * 空白新建的头像：按通用的 a05–a12、再模板的 a01–a04 的顺序，取第一张还没被其他伙伴用的；都用过时取 a05。
+		 * @returns {string} 内置头像编号
+		 */
+		function defaultPreset() {
+			const used = new Set(sidebarPartners.map((partner) => partner.avatar.preset));
+			const order = [...presets.slice(4), ...presets.slice(0, 4)];
+			return order.find((preset) => !used.has(preset)) ?? order[0];
+		}
+
+		function setHeading(heading, crumbs = []) {
+			by("partner-heading").textContent = heading;
+			by("partner-intro").hidden = !form.hidden;
+			management.crumbs(by("partner-crumbs"), crumbs);
 		}
 
 		function showView(view) {
-			list.hidden = view !== "list";
 			library.hidden = view !== "library";
 			form.hidden = view !== "form";
 			notes.hidden = view !== "form" || !editing;
 		}
 
-		function showList() {
-			editing = undefined;
-			template = undefined;
-			showView("list");
-			setHeading("");
-			feedback(formStatus, "");
-			snapshot = fields();
-		}
-
-		function backToList() {
-			showList();
-			void render();
-			by("partner-new").focus();
-		}
-
-		/** 头像预览与上传、改用表情两个按钮的显隐。 */
+		/** 头像预览与内置头像的选中状态。 */
 		function paintAvatar() {
-			const shown = avatar.png
-				? { id: "preview", avatar: { color: avatar.color } }
-				: { id: editing?.id ?? "preview", avatar: avatar.image ? { ...avatar.image, color: avatar.color } : avatar };
-			const node = avatarNode(shown, "partner-avatar-large");
+			const node = avatarNode(
+				{ id: editing?.id ?? "preview", avatar: avatar.image ?? { preset: avatar.preset ?? presets[0] } },
+				"partner-avatar-large",
+			);
 			if (previewUrl) URL.revokeObjectURL(previewUrl);
 			previewUrl = avatar.png && URL.createObjectURL(new Blob([avatar.png], { type: "image/png" }));
 			if (previewUrl) {
@@ -202,9 +207,8 @@
 			}
 			node.id = "partner-avatar-preview";
 			by("partner-avatar-preview").replaceWith(node);
-			by("partner-image-clear").hidden = !avatar.png && !avatar.image;
-			for (const swatch of by("partner-colors").children)
-				swatch.setAttribute("aria-checked", String(swatch.dataset.color === avatar.color));
+			for (const option of by("partner-presets").children)
+				option.setAttribute("aria-checked", String(option.dataset.preset === avatar.preset));
 		}
 
 		function fillModels(current) {
@@ -228,6 +232,15 @@
 					: "新开和它的对话按这一档，对话里仍可临时切换。";
 		}
 
+		/** 表单标题：编辑时为「编辑「名字」」；新建时面包屑可回到模板库。 */
+		function formHeading() {
+			if (editing) setHeading(`编辑「${editing.name}」`);
+			else {
+				const title = templates.find((item) => item.template === template)?.name ?? "空白伙伴";
+				setHeading(title, [{ text: "新建伙伴", go: showLibrary }, { text: title }]);
+			}
+		}
+
 		/**
 		 * 打开编辑表单：编辑时带出原内容，从模板或空白新建时按预填。
 		 * @param {object} [partner] 伙伴页条目
@@ -246,55 +259,85 @@
 			redrawWriteMode();
 			fillModels(partner?.model);
 			const saved = partner?.avatar;
-			avatar = saved?.image
-				? { emoji: "🙂", color: saved.color, image: { image: true, stamp: saved.stamp } }
-				: { ...(source?.avatar ?? saved ?? { emoji: "🙂", color: colors[0] }) };
-			emoji.value = avatar.emoji;
+			avatar = saved?.image ? { image: saved } : { preset: saved?.preset ?? source?.avatar.preset ?? defaultPreset() };
 			paintAvatar();
 			syncCount();
 			feedback(formStatus, "");
 			feedback(status, "");
 			showView("form");
-			setHeading(partner ? `编辑「${partner.name}」` : "新建伙伴");
+			formHeading();
 			if (partner) void renderNotes();
 			snapshot = fields();
 			by("management-page").scrollTop = 0;
 			name.focus();
 		}
 
+		/** 模板库：四个模板加「空白伙伴」。 */
 		function showLibrary() {
+			editing = undefined;
+			template = undefined;
 			showView("library");
-			setHeading("模板库");
-			library.replaceChildren(templateNodes());
+			setHeading("新建伙伴");
+			const grid = element("div", "automation-examples");
+			for (const item of [...templates, undefined]) {
+				const row = button("", () => showForm(undefined, item), "directory-row");
+				row.dataset.template = item?.template ?? "blank";
+				const copy = element("span", "directory-copy");
+				copy.append(
+					element("strong", "", item?.name ?? "空白伙伴"),
+					element("span", "", item?.description ?? "自己写名字和人设，挑一张头像"),
+				);
+				row.append(
+					avatarNode({ id: row.dataset.template, avatar: item?.avatar ?? { preset: defaultPreset() } }),
+					copy,
+					icon("forward"),
+				);
+				grid.append(row);
+			}
+			library.replaceChildren(grid);
+			snapshot = fields();
 			library.querySelector("button")?.focus();
 		}
 
-		function templateNodes() {
-			const grid = element("div", "automation-examples");
-			for (const item of templates) {
-				const row = button("", () => showForm(undefined, item), "directory-row");
-				row.dataset.template = item.template;
-				const copy = element("span", "directory-copy");
-				copy.append(element("strong", "", item.title), element("span", "", item.description));
-				row.append(avatarNode({ id: item.template, avatar: item.avatar }), copy, icon("forward"));
-				grid.append(row);
-			}
-			return grid;
+		async function load() {
+			page = await host.listPartners();
+			if (page.unavailable) feedback(status, page.unavailable, "error");
 		}
 
-		function caption(partner) {
-			const modelText = partner.model
-				? partner.model.missing
-					? `${partner.model.modelId}（已不存在，改用当前模型）`
-					: partner.model.modelId
-				: "跟随当前模型";
-			return [
-				writeModeNames[partner.writeMode],
-				modelText,
-				`笔记 ${partner.notes.count} 条`,
-				`${partner.chats.count} 条对话`,
-			].join(" · ");
+		/**
+		 * 打开伙伴页并显示指定视图；已在伙伴页时先过未保存修改的确认。
+		 * @param {() => Promise<void>} apply 显示视图
+		 * @param {HTMLElement} [trigger] 入口，离开伙伴页时焦点回到这里
+		 * @returns {void}
+		 */
+		function open(apply, trigger) {
+			if (management.current() === "partners") {
+				void management.back(() => void apply().catch((error) => feedback(status, errorMessage(error), "error")));
+				return;
+			}
+			pending = apply;
+			void management.show("partners", trigger);
 		}
+
+		async function libraryView() {
+			feedback(status, "");
+			await load();
+			showLibrary();
+		}
+
+		const create = (trigger) => open(libraryView, trigger);
+
+		const edit = (id, trigger) =>
+			open(async () => {
+				feedback(status, "");
+				await load();
+				const partner = page.partners.find((item) => item.id === id);
+				if (partner) showForm(partner);
+				else {
+					showLibrary();
+					feedback(status, "这位伙伴已删除。", "error");
+				}
+			}, trigger);
 
 		async function removePartner(partner) {
 			const accepted = await confirm(
@@ -304,20 +347,16 @@
 				true,
 			);
 			if (!accepted) return;
-			try {
+			await run(async () => {
 				page = await host.removePartner(partner.id);
-				paintList();
-				feedback(status, `已删除「${partner.name}」。`);
-				by("partner-new").focus();
-			} catch (error) {
-				feedback(status, errorMessage(error), "error");
-			}
+			});
 		}
 
 		function openMenu(partner, trigger) {
 			menuTrigger = trigger;
 			const items = [
-				["编辑", () => showForm(partner)],
+				["新对话", () => openChat(partner.id, true)],
+				["编辑", () => edit(partner.id, trigger)],
 				["删除", () => removePartner(partner), true],
 			];
 			menu.replaceChildren(
@@ -338,59 +377,82 @@
 			showMenu(menu, trigger);
 		}
 
-		/** 伙伴行：头像、名字、简介与权限、模型、笔记、对话数，行尾是「对话」「新对话」与「⋯」。 */
-		function row(partner) {
-			const item = element("div", "partner-row");
-			item.dataset.partner = partner.id;
-			const copy = element("div", "partner-copy");
-			copy.append(element("strong", "", partner.name));
-			if (partner.intro) copy.append(element("span", "partner-intro", partner.intro));
-			copy.append(element("span", "partner-caption", caption(partner)));
-			const chat = button(partner.chats.latest ? "对话" : "开始对话", () => void openChat(partner.id, false), "secondary");
+		/** 侧栏的伙伴行：点头像与名字打开和它最近的对话，「⋯」有新对话、编辑、删除。 */
+		function sidebarRow(partner, index, current) {
+			const row = element("div", "sidebar-partner");
+			row.setAttribute("role", "listitem");
+			row.dataset.partner = partner.id;
+			if (index >= sidebarLimit) row.dataset.extra = "";
+			if (partner.id === current) row.setAttribute("aria-current", "true");
+			const chat = button("", () => void openChat(partner.id, false), "quiet sidebar-partner-open");
+			chat.title = partner.intro ? `${partner.name} · ${partner.intro}` : partner.name;
 			chat.setAttribute("aria-label", `和 ${partner.name} 对话`);
-			const fresh = button("新对话", () => void openChat(partner.id, true), "quiet");
-			fresh.setAttribute("aria-label", `和 ${partner.name} 开新对话`);
-			fresh.hidden = !partner.chats.latest;
-			const more = button("", () => openMenu(partner, more), "quiet icon-button partner-more");
+			chat.append(avatarNode(partner), element("span", "sidebar-partner-name", partner.name));
+			const more = button("", () => openMenu(partner, more), "quiet icon-button sidebar-partner-more");
 			more.setAttribute("aria-label", `更多伙伴操作 ${partner.name}`);
 			more.setAttribute("aria-haspopup", "menu");
 			more.append(icon("more"));
-			const actions = element("div", "automation-actions");
-			actions.append(chat, fresh, more);
-			item.append(avatarNode(partner), copy, actions);
-			return item;
+			row.append(chat, more);
+			return row;
 		}
 
-		function paintList() {
-			if (page.unavailable) feedback(status, page.unavailable, "error");
-			if (!page.partners.length) {
-				const empty = element("div", "management-empty");
-				const mark = element("span", "management-empty-mark");
-				mark.append(icon("people"));
-				empty.append(
-					mark,
-					element("h3", "", "还没有伙伴"),
-					element("p", "", "伙伴有自己的名字、人设和笔记，可以单独和它在工作区里干活。从模板开始："),
-					templateNodes(),
+		/** 侧栏分组：伙伴行放在列表里，「全部 N 位」、空状态与读不出的原因放在列表之后。 */
+		function paintSidebar(current) {
+			const list = by("sidebar-partner-list");
+			const extra = by("sidebar-partner-extra");
+			const toggle = by("partner-group-toggle");
+			toggle.setAttribute("aria-expanded", String(!folded));
+			if (folded) group.dataset.folded = "";
+			else delete group.dataset.folded;
+			if (expanded) group.dataset.expanded = "";
+			else delete group.dataset.expanded;
+			list.replaceChildren(...sidebarPartners.map((partner, index) => sidebarRow(partner, index, current)));
+			if (!sidebarPartners.length && unavailable) {
+				// 资料读不出时写明原因，不引导新建：新建同样会被拒绝，也免得误以为伙伴已丢失。
+				const note = element("p", "sidebar-partner-note", unavailable);
+				note.id = "partner-group-unavailable";
+				extra.replaceChildren(note);
+			} else if (!sidebarPartners.length) {
+				const empty = button("从模板新建一位伙伴", (event) => create(event.currentTarget), "quiet sidebar-partner-empty");
+				empty.id = "partner-group-empty";
+				extra.replaceChildren(empty);
+			} else if (sidebarPartners.length > sidebarLimit) {
+				const more = button(
+					expanded ? "收起" : `全部 ${sidebarPartners.length} 位`,
+					() => {
+						expanded = !expanded;
+						sidebarKey = "";
+						paintSidebar(current);
+						by("partner-group-more")?.focus();
+					},
+					"quiet sidebar-partner-all",
 				);
-				list.replaceChildren(empty);
+				more.id = "partner-group-more";
+				more.setAttribute("aria-expanded", String(expanded));
+				extra.replaceChildren(more);
+			} else extra.replaceChildren();
+		}
+
+		/** 伙伴草稿的新对话页：换成伙伴的头像、名字与简介，不显示 Flower 标识。 */
+		function paintHome(partner) {
+			const shown = partner && (sidebarPartners.find((item) => item.id === partner.id) ?? partner);
+			// 状态在流式输出时频繁刷新，内容没变就不重建头像节点。
+			const key = JSON.stringify(shown ? [shown.id, shown.name, shown.intro, shown.avatar] : null);
+			if (key === homeKey) return;
+			homeKey = key;
+			const empty = by("empty");
+			by("home-partner").hidden = !shown;
+			if (!shown) {
+				delete empty.dataset.partner;
+				empty.setAttribute("aria-labelledby", "home-wordmark");
 				return;
 			}
-			const rows = element("div", "management-surface partner-rows");
-			rows.append(...page.partners.map(row));
-			list.replaceChildren(rows);
-		}
-
-		async function render() {
-			const stamp = ++revision;
-			try {
-				const next = await host.listPartners();
-				if (stamp !== revision || pane.hidden) return;
-				page = next;
-				if (!list.hidden) paintList();
-			} catch (error) {
-				if (stamp === revision) feedback(status, errorMessage(error), "error");
-			}
+			empty.dataset.partner = shown.id;
+			empty.setAttribute("aria-labelledby", "home-partner-name");
+			by("home-partner-avatar").replaceChildren(avatarNode(shown, "partner-avatar-home"));
+			by("home-partner-name").textContent = shown.name;
+			by("home-partner-intro").textContent = shown.intro ?? "";
+			by("home-partner-intro").hidden = !shown.intro;
 		}
 
 		/** 笔记行：编号、文字，悬停或聚焦时出现「编辑」「删除」；编辑在原处换成输入框。 */
@@ -478,42 +540,31 @@
 			}
 		}
 
-		for (const color of colors) {
-			const swatch = button(
+		presets.forEach((preset, index) => {
+			const option = button(
 				"",
 				() => {
-					avatar.color = color;
+					avatar = { preset };
 					paintAvatar();
 				},
-				"quiet partner-swatch",
+				"quiet partner-preset",
 			);
-			swatch.dataset.color = color;
-			swatch.style.setProperty("--partner-color", color);
-			// 颜色画在内层圆点上，按钮自身的悬停与聚焦底色不会盖住它（与外观页色块相同）。
-			swatch.append(element("i"));
-			swatch.setAttribute("role", "radio");
-			swatch.setAttribute("aria-label", `颜色 ${color}`);
-			by("partner-colors").append(swatch);
-		}
-		emoji.addEventListener("input", () => {
-			avatar.emoji = emoji.value.trim();
-			if (!avatar.png && !avatar.image) paintAvatar();
+			option.dataset.preset = preset;
+			option.setAttribute("role", "radio");
+			option.setAttribute("aria-label", `头像 ${index + 1}`);
+			option.append(presetImage(preset));
+			by("partner-presets").append(option);
 		});
 		by("partner-image").onclick = async () => {
 			feedback(formStatus, "");
 			try {
 				const picked = await host.pickPartnerAvatar();
 				if (!picked) return;
-				avatar = { emoji: avatar.emoji, color: avatar.color, png: picked.png };
+				avatar = { png: picked.png };
 				paintAvatar();
 			} catch (error) {
 				feedback(formStatus, errorMessage(error), "error");
 			}
-		};
-		by("partner-image-clear").onclick = () => {
-			avatar = { emoji: emoji.value.trim() || "🙂", color: avatar.color };
-			paintAvatar();
-			emoji.focus();
 		};
 		persona.addEventListener("input", syncCount);
 		writeMode.addEventListener("change", syncCount);
@@ -527,9 +578,15 @@
 			menu.hidePopover();
 			menuTrigger?.focus();
 		});
-		by("partner-new").onclick = () => showForm();
-		by("partner-templates").onclick = showLibrary;
-		by("partner-cancel").onclick = () => void management.back(backToList);
+		by("partner-add").onclick = (event) => create(event.currentTarget);
+		by("partner-group-toggle").onclick = () => {
+			folded = !folded;
+			window.localStorage.setItem(foldPreference, String(folded));
+			sidebarKey = "";
+			paintSidebar(group.dataset.current);
+		};
+		// 取消：新建时回模板库，编辑时回工作台；有未保存的修改先确认。
+		by("partner-cancel").onclick = () => void (editing ? management.leave() : management.back(showLibrary));
 		form.addEventListener("submit", async (event) => {
 			event.preventDefault();
 			const submit = form.querySelector("[type=submit]");
@@ -546,17 +603,22 @@
 					writeMode: writeMode.value,
 					model: serviceId ? { serviceId, modelId } : null,
 					...(template && { template }),
-					avatar: avatar.png
-						? { png: avatar.png, color: avatar.color }
-						: avatar.image
-							? { keep: true }
-							: { emoji: avatar.emoji, color: avatar.color },
+					avatar: avatar.png ? { png: avatar.png } : avatar.image ? { keep: true } : { preset: avatar.preset },
 				});
+				// 保存后留在表单，转为编辑这位伙伴：显示它的笔记，侧栏随状态出现它。
+				const created = !editing;
+				editing = saved;
+				template = undefined;
+				avatar = saved.avatar.image ? { image: saved.avatar } : { preset: saved.avatar.preset };
+				paintAvatar();
+				showView("form");
+				formHeading();
+				void renderNotes();
 				snapshot = fields();
-				showList();
-				await render();
-				feedback(status, `已保存「${saved.name}」。`);
-				list.querySelector(`[data-partner="${saved.id}"] .partner-more`)?.focus();
+				feedback(
+					formStatus,
+					created ? `已保存「${saved.name}」。在左侧「伙伴」里点它开始对话。` : `已保存「${saved.name}」。`,
+				);
 			} catch (error) {
 				feedback(formStatus, errorMessage(error), "error");
 			} finally {
@@ -564,24 +626,48 @@
 			}
 		});
 		pane.addEventListener("keydown", (event) => {
-			if (event.key !== "Escape" || event.isComposing || !list.hidden || document.querySelector(":popover-open")) return;
+			// 新建表单里 Esc 与面包屑相同，回模板库；其余交给管理页返回工作台。
+			if (event.key !== "Escape" || event.isComposing || form.hidden || editing) return;
+			if (document.querySelector(":popover-open")) return;
 			event.preventDefault();
-			// Esc 与面包屑相同：有未保存的修改先确认。
-			void management.back(backToList);
+			void management.back(showLibrary);
 		});
 		management.guard("partners", () => !form.hidden && fields() !== snapshot);
 		pane.addEventListener("managemententer", () => {
-			showList();
-			feedback(status, "");
-			void render();
+			showView("");
+			const apply = pending ?? libraryView;
+			pending = undefined;
+			void apply().catch((error) => feedback(status, errorMessage(error), "error"));
 		});
 
 		return {
 			changed() {
 				if (pane.hidden) return;
-				void render();
-				if (!form.hidden && editing) void renderNotes();
+				void load()
+					.then(() => {
+						// 正在编辑的伙伴在别处被删除：回到工作台。
+						if (editing && !page.partners.some((item) => item.id === editing.id)) {
+							editing = undefined;
+							snapshot = fields();
+							void management.leave();
+						} else if (!form.hidden && editing) void renderNotes();
+					})
+					.catch((error) => feedback(status, errorMessage(error), "error"));
 			},
+			sync(next, selected) {
+				sidebarPartners = next?.partners ?? [];
+				unavailable = next?.partnersUnavailable;
+				const current = selected?.partner?.id ?? "";
+				group.dataset.current = current;
+				const key = JSON.stringify([sidebarPartners, unavailable, current, folded, expanded]);
+				if (key !== sidebarKey) {
+					sidebarKey = key;
+					paintSidebar(current);
+				}
+				paintHome(selected?.partner);
+			},
+			create,
+			edit,
 		};
 	}
 

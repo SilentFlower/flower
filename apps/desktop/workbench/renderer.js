@@ -388,15 +388,16 @@ const partnerSettings = window.createPartnerSettings(ui, {
 	showMenu,
 	menuNavigation,
 	services: () => state?.modelServices ?? [],
-	// 「对话」打开和伙伴最近的那条，「新对话」另开一条；Main 先选中会话或草稿，没有可用的工作区时先选文件夹。
+	// 侧栏点伙伴打开和它最近的那条，「新对话」另开一条；没有可用的工作区时先选文件夹。
+	// 经 goToConversation 先确认右栏与管理页未保存的编辑，确认后才让 Main 选中会话或草稿。
 	openChat: (id, fresh) =>
-		action(async () => {
-			// 与 goToConversation 相同，先确认右栏未保存的编辑；Main 选中会话之后再确认就晚了。
-			if (workspacePanel.dirty() && !(await workspacePanel.release())) return;
-			const opened = await ui.openPartnerChat(id, { fresh });
-			if (opened.needWorkspace && !(await ui.chooseWorkspace({ partner: id }))) return;
-			await goToConversation(() => undefined);
-		})(),
+		action(() =>
+			goToConversation(async () => {
+				const opened = await ui.openPartnerChat(id, { fresh });
+				if (opened.needWorkspace) await ui.chooseWorkspace({ partner: id });
+			}),
+		)(),
+	run: (perform) => action(perform)(),
 });
 by("composer-skill-remove").onclick = () => {
 	draftSkills.delete(session);
@@ -1851,6 +1852,7 @@ function update(next) {
 		);
 	}
 	titlePartner.hidden = !selected?.partner;
+	partnerSettings.sync(next, selected);
 	// 伙伴对话的输入框提示写出伙伴名字；其余用外观设置里的提示语。
 	const themePrompt = window.flowerTheme?.saved?.prompt;
 	if (selected?.partner) by("prompt").placeholder = `给 ${selected.partner.name} 发消息…`;

@@ -216,7 +216,7 @@ try {
 			"session-search",
 			"sidebar-automation",
 			"sidebar-extensions",
-			"sidebar-partners",
+			"partner-group-toggle",
 			"view-sessions",
 			"theme-open",
 		].map((id) => document.getElementById(id).getBoundingClientRect().top),

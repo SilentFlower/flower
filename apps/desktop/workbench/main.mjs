@@ -651,6 +651,24 @@ export function launchWorkbench() {
 	}
 
 	/**
+	 * 侧栏「伙伴」分组：按创建时间与它最近一条对话的 activeAt 中较晚的降序，新建的和刚聊过的排在上面。
+	 * @returns {object[]} 伙伴摘要加简介与 activeAt
+	 */
+	function sidebarPartners() {
+		const latest = new Map();
+		for (const { partner, activeAt = 0 } of workbench.sessions)
+			if (partner) latest.set(partner, Math.max(latest.get(partner) ?? 0, activeAt));
+		return partners
+			.list()
+			.map((partner) => ({
+				...partnerBadge(partner),
+				intro: partner.intro,
+				activeAt: Math.max(partner.createdAt, latest.get(partner.id) ?? 0),
+			}))
+			.sort((left, right) => right.activeAt - left.activeAt);
+	}
+
+	/**
 	 * 伙伴固定的模型；没选，或模型库里已没有（改用当前模型）时为空。
 	 * @param {object} [partner] 伙伴
 	 * @returns {{ref: object, settings: object, model: object, reasoning?: string} | undefined} 发请求所需的设置
@@ -747,6 +765,9 @@ export function launchWorkbench() {
 				partnerModel: { label: `${fixed.settings.name} · ${fixed.ref.modelId}`, modelId: fixed.ref.modelId },
 			}),
 			modelServices: library.services.map((service) => publicService(service, catalogFor(service))),
+			partners: sidebarPartners(),
+			// 伙伴资料读不出时列表为空，侧栏据此写明原因，不当作还没有伙伴。
+			...(partners.unavailable() && { partnersUnavailable: partners.unavailable() }),
 			webSearch: webSearchState(),
 			queue: workbench.selected && !draft ? queue.view(workbench.selected) : undefined,
 			compacting: compacting.has(workbench.selected),

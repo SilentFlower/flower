@@ -40,8 +40,35 @@ const reviewer = {
 	persona: "说话简洁，先列问题再给建议。",
 	writeMode: "read",
 	template: "review",
-	avatar: { emoji: "🔍", color: "#4f7cac" },
+	avatar: { preset: "a01" },
 };
+
+test("伙伴资料读不出时，状态带原因、侧栏列表为空", async (t) => {
+	const root = await mkdtemp(join(tmpdir(), "flower-partners-unavailable-"));
+	const directory = join(root, "profile", "local-workbench", "partners");
+	await mkdir(directory, { recursive: true });
+	// 更新的版本写下的资料：本版本读不出，也不覆盖。
+	await writeFile(join(directory, "index.json"), JSON.stringify({ version: 2, partners: [] }));
+	const desktop = await launchDesktop(root);
+	t.after(async () => {
+		await desktop.close();
+		await rm(root, { recursive: true, force: true });
+	});
+	const state = await desktop.state((current) => current.ready);
+	assert.deepEqual(state.partners, []);
+	assert.equal(state.partnersUnavailable, "伙伴资料暂时无法读取，为免覆盖，本次不能修改；重启 Flower 后再试。");
+	await assert.rejects(
+		desktop.api.savePartner({
+			name: "测试",
+			intro: "",
+			persona: "",
+			writeMode: "auto",
+			model: null,
+			avatar: { preset: "a02" },
+		}),
+		/伙伴资料暂时无法读取/,
+	);
+});
 
 test("伙伴：从模板建伙伴，开对话带权限档与身份，走伙伴的模型，自主记笔记，跨工作区搜索，整理与删除", async (t) => {
 	const root = await mkdtemp(join(tmpdir(), "flower-partners-desktop-"));
@@ -123,6 +150,11 @@ test("伙伴：从模板建伙伴，开对话带权限档与身份，走伙伴�
 	const session = await api.chooseWorkspace({ partner: partner.id });
 	let state = await api.state();
 	assert.deepEqual([state.selected, state.writeMode, state.draft.partner.name], [session, "read", "小审"]);
+	// 侧栏分组的数据：摘要、简介与内置头像。
+	assert.deepEqual(
+		state.partners.map(({ name, intro, avatar }) => [name, intro, avatar]),
+		[["小审", "审查改动", { preset: "a01" }]],
+	);
 	assert.equal(state.partnerModel.label, "快速服务 · fast-model");
 
 	// 三、首条：请求发往快速服务，系统提示带伙伴身份与人设；伙伴派的子代理沿用伙伴的模型。
@@ -210,8 +242,13 @@ test("伙伴：从模板建伙伴，开对话带权限档与身份，走伙伴�
 		intro: "",
 		persona: "",
 		writeMode: "auto",
-		avatar: { emoji: "🧪", color: "#2e8b57" },
+		avatar: { preset: "a02" },
 	});
+	// 新建的伙伴排在侧栏最上面。
+	assert.deepEqual(
+		(await api.state()).partners.map(({ name }) => name),
+		["小测", "小审"],
+	);
 	desktop.choose(workspace);
 	const helperChat = (await api.openPartnerChat(helper.id)).session;
 	mainReply = () => ({ text: "好的。" });
@@ -250,6 +287,11 @@ test("伙伴：从模板建伙伴，开对话带权限档与身份，走伙伴�
 	await api.selectSession(session);
 	await finish(session, await api.submit(session, "在吗"));
 	assert.doesNotMatch(fast.at(-1).system, /你的笔记|memory 工具/);
+	// 刚和小审聊过，它回到侧栏最上面。
+	assert.deepEqual(
+		(await api.state()).partners.map(({ name }) => name),
+		["小审", "小测"],
+	);
 	await api.setMemoryEnabled(true);
 
 	// 八、删除伙伴：笔记删除，对话保留并按普通会话提交（没有伙伴身份，回到当前模型）。
@@ -258,6 +300,10 @@ test("伙伴：从模板建伙伴，开对话带权限档与身份，走伙伴�
 	state = await api.state();
 	assert.equal(state.sessions.find(({ id }) => id === session).partner, undefined);
 	assert.equal(state.partnerModel, undefined);
+	assert.deepEqual(
+		state.partners.map(({ name }) => name),
+		["小测"],
+	);
 	const before = main.length;
 	await finish(session, await api.submit(session, "还在吗"));
 	assert.equal(main.length, before + 1);

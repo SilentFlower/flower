@@ -512,7 +512,7 @@ titleSystemPrompt                      // 含「生成会话标题」，回环�
 
 ## Scenario: 主区工具与统一技能扩展目录
 
-- 「自动化」「技能与扩展」「伙伴」平铺在搜索框下（`.sidebar-workflows`），不再有「工具」折叠组，旧偏好 `flower.desktop.tools-expanded` 不再读取；窄侧栏只显示三者图标。设置常驻。管理页通过 `flowerManagement` 出入，侧栏历史继续按实际访问的页面和会话记录。
+- 「自动化」「技能与扩展」平铺在搜索框下（`.sidebar-workflows`），不再有「工具」折叠组，旧偏好 `flower.desktop.tools-expanded` 不再读取；窄侧栏只显示两者图标。伙伴不是导航入口，在其下单独的「伙伴」分组（见「伙伴」）。设置常驻。管理页通过 `flowerManagement` 出入，侧栏历史继续按实际访问的页面和会话记录。
 - 统一目录合并 `listSkills(sessionId?)` 的技能与 `listLocalExtensions(sessionId)` 的 JSON 扩展（后者只在有会话时请求，不再返回技能）；条目按 `ref ?? id` 区分（见「技能：目录型技能、范围、同步与「/」菜单」）。没有会话时只列个人与内置技能并显示 `#extension-scope-note`。详情返回保留类型筛选，切换工作区重置。输入框「使用技能」只临时把目录定位到技能。筛选不写入安装数据。
 - 统一导入调用 `installLocalExtension(sessionId?)`，Host 的同一个文件选择器接受 `.md`、`.markdown` 与 `.json`：Markdown 走技能导入确认框，JSON 仍要工作区，读取、格式校验、确认沿用原有处理。导入成功后列表可见新条目；如果当前筛选隐藏该类型，则返回「全部」。详情阅读 Markdown 复用安全渲染器。扩展试运行保留原来的工作区相对路径限制，结果由路径、匹配数和有界正文组成。展开后只保留「运行扩展」为主按钮。收起后，同一详情保留路径并丢弃旧结果及迟到响应，切走详情后清除这次输入。
 - 自动化计划行提供 ▶ 图标按钮（`aria-label`「立即执行 <标题>」，运行中为「取消执行 <标题>」）与启停开关（`启用 <标题>`，即改即存），「更多计划操作」为编辑、复制与删除计划。模板库的模板填写相同表单，提交前保持计划数量（见「自动化：间隔与 Cron、模板库、自动归档与推送」）。验收用 `testing/verify-management-pages-windows.mjs` 覆盖默认、重启、键盘、混合目录、权限、试运行和实际计划，保留 `verify-local-skills-windows.mjs` 的技能选用和模型请求核对。
@@ -1416,7 +1416,8 @@ wslDistros() → string[]                                           // 不是 Wi
   - 折叠与后退、前进；
   - `#new-session`；
   - 搜索（平时与其他行同形）与筛选行；
-  - `#sidebar-automation`、`#sidebar-extensions`、`#sidebar-partners`；
+  - `#sidebar-automation`、`#sidebar-extensions`；
+  - 「伙伴」分组 `#sidebar-partner-group`（见「伙伴：目录、伙伴对话、模型与笔记」）；
   - 列表标题（`#view-sessions` / `#view-workspaces` 文字页签，`aria-pressed`，选中项 600 字重加 `::after` 强调色短线，`.sidebar-view` 无底色；排序、定位、全部折叠）；
   - 列表、`#archived-entry`；
   - `#theme-open`（头像、「设置」、只写版本号的 `#desktop-version`；齿轮只在窄侧栏显示）。
@@ -3198,7 +3199,7 @@ memory?: { profile: boolean, preferences: number }
 
 ### 1. Scope / Trigger
 
-- 触发：改动 `partners.mjs`、`memory.mjs` 的伙伴笔记、`memory-tools.mjs` 的 `partner` 范围与 `partnerMemoryGuide`、`memory-summary.mjs` 的 `tidyNotes`、`first-session.mjs` 的 `partner`，Main 的 `partnerOf`/`partnerBadge`/`partnerTarget`/`partnerFrame`/`tidyPartner`/`scheduleTidies`、伙伴 IPC、`register` 帧，worker 的 `sessionProfiles`/`partnerProfile`/`composePrompt` 的伙伴段，或渲染层 `ui/partner-settings.js`、会话行与回复署名、`#title-partner`、模型标签。
+- 触发：改动 `partners.mjs`（含 `avatarPresets` 与 `ui/partner-avatars/`）、`memory.mjs` 的伙伴笔记、`memory-tools.mjs` 的 `partner` 范围与 `partnerMemoryGuide`、`memory-summary.mjs` 的 `tidyNotes`、`first-session.mjs` 的 `partner`，Main 的 `partnerOf`/`partnerBadge`/`partnerTarget`/`partnerFrame`/`tidyPartner`/`scheduleTidies`、伙伴 IPC、`register` 帧，worker 的 `sessionProfiles`/`partnerProfile`/`composePrompt` 的伙伴段，或渲染层 `ui/partner-settings.js`（侧栏分组、伙伴新对话页 `#home-partner`、伙伴页）、Main 的 `sidebarPartners`、会话行与回复署名、`#title-partner`、模型标签。
 - 跨 Main、worker、渲染层，新增两份持久化文件，并改变顶层会话的模型选择与记忆写入规则，属于 code-spec 深度。父任务与决定见 `.trellis/tasks/12-15-desktop-partner-group-chat/`、`12-15-desktop-partners/`。
 
 ### 2. Signatures
@@ -3207,9 +3208,10 @@ memory?: { profile: boolean, preferences: number }
 // partners.mjs（只在 Main）
 createPartners(directory, { now, log }) → { load, unavailable, list, get, save, remove, avatar, close }
 partnerFields(input) → { name, intro, persona, writeMode, model?, template? }
+avatarPresets            // ["a01", …, "a12"]：内置头像 ui/partner-avatars/<编号>.webp（256×256，与 Flower 头像同风格）；a01–a04 依次给模板 review/test/docs/research
 partners/index.json      // { version: 1, partners: [Partner] }，最多 30 位
 Partner = { id, name /* 1–20，fold 唯一 */, intro /* ≤80 单行 */, persona /* ≤4000 多行 */,
-  avatar: { emoji /* 一个字素 */, color /* #rrggbb */ } | { image: "<id>-<时间>.png", color },
+  avatar: { preset: "a01"…"a12" } | { image: "<id>-<时间>.png" },
   writeMode: "read"|"ask"|"auto"|"full", model?: { serviceId, modelId }, template?: "review"|"test"|"docs"|"research", createdAt, updatedAt }
 partners/avatars/<id>-<时间>.png   // Main 用 nativeImage 居中裁正方形、缩到 256 以内的 PNG
 // memory.mjs 的伙伴笔记
@@ -3219,13 +3221,15 @@ saveNote({ partner, entry?, text }) → { entry, text, existing?, left } / delet
 replaceNotes(partner, texts, startedAt) → { replaced, reason?: "unavailable"|"changed"|"invalid"|"duplicate"|"grew" } / removePartner(partner)
 // 会话与 state
 session.partner?: <伙伴 ID>                      // 草稿、会话、修订分叉与重发、首发意图都带
-sessionView(owner).partner?: { id, name, avatar: { emoji, color } | { image: true, stamp, color } }
+sessionView(owner).partner?: { id, name, avatar: { preset } | { image: true, stamp } }
+state.partners: [{ id, name, avatar, intro, activeAt }]      // sidebarPartners()：activeAt = max(createdAt, 它的对话 activeAt 最大值)，降序
+state.partnersUnavailable?: string                            // 伙伴资料读不出时的原因（partners.unavailable()），此时 state.partners 为空
 state.partnerModel?: { label: "<服务> · <模型>", modelId }   // 当前会话是固定模型的伙伴对话时
 // Main → worker
 register 帧 += { partner?: { id, name, intro, persona }, modelRef?: { serviceId, modelId } }
 // preload → Main
 listPartners() → { partners: PublicPartner[], memory: { enabled }, unavailable? }
-savePartner({ id?, name, intro, persona, writeMode, model: ref | null, template?, avatar: { emoji, color } | { png, color } | { keep: true } }) → PublicPartner
+savePartner({ id?, name, intro, persona, writeMode, model: ref | null, template?, avatar: { preset } | { png } | { keep: true } }) → PublicPartner
 removePartner(id) → 同 listPartners / pickPartnerAvatar() → { png } | undefined / partnerAvatar(id) → Uint8Array | undefined
 openPartnerChat(id, { fresh?, workspaceId? }) → { session } | { needWorkspace: true }
 chooseWorkspace({ partner }) → 草稿 ID   // 「对话」没有可用工作区时；{ carry: true } 为伙伴草稿换工作区
@@ -3244,7 +3248,15 @@ send({ kind: "partners-changed" })        // 伙伴增删改、笔记变化；�
 - 笔记：伙伴对话的 `memory` 工具 `scope` 为 `partner|workspace|global`（缺省 `partner`），`entry` 认 `p`；写 `partner` 范围或 `p` 编号不看本轮原话、不要 `evidence`，偏好仍按原规则。Main 只在 `owner.partner` 对应的伙伴存在时接受（不是自动化、侧边追问、子代理），结果带 `scope: "partner"`，推 `memory-changed` 与 `partners-changed`。每条 200 字、每位伙伴合计 2000 字、凭据拒存、同伙伴 `fold` 重复返回已有条目。全部清空连笔记一起清（保留 `next`）；按工作区清空不动笔记；记忆关闭时视图没有笔记、不授予工具、不整理。`memory-partners.json` 读不出只停用笔记。
 - 搜索与读取：伙伴对话的 `searchMemory`/`readMemory` 范围是本工作区的会话加同一伙伴在其他工作区的对话（`memoryReach`），摘要按会话所在工作区读取，说明写「本工作区和你在其他工作区」。
 - 整理：`tidies = createSummaryQueue({ run: tidyPartner })`；启动扫描后与每小时 `scheduleTidies`：笔记 ≥ 2 条、它的对话最新 `activeAt` 晚于 `tidiedAt`、`tidiedAt` 不在本地今天，则入队。`tidyNotes` 用记忆模型（`openMemoryStream(…, 1500)`），系统提示含「整理伙伴笔记」，只收 `{"notes": [...]}`（容忍 ```json 围栏）。`replaceNotes` 先记 `tidiedAt`，`changedAt ≥ startedAt`、不是字符串数组、有空/超长/凭据、重复、条数或字数变多时丢弃并写日志 `partner-tidy-discarded`；原文相同（fold）的条目保留编号。退出时 `clearInterval(tidyTimer)`、`tidies.close()`。
-- 界面：侧栏 `#sidebar-partners`（`#icon-people`）在 `#sidebar-extensions` 之后，打开 `#partner-settings`（`ui/partner-settings.js`）：列表行 `.partner-row[data-partner]`（头像、名字、简介、`.partner-caption`「权限 · 模型 · 笔记 N 条 · M 条对话」、「对话」/「开始对话」、「新对话」、「⋯」编辑删除；打开对话前与 `goToConversation` 一样先确认右栏未保存的编辑，确认后才调 `openPartnerChat`）；没有伙伴时内嵌四个模板（`[data-template]`）；「从模板新建」打开模板库；表单有头像（表情输入、`#partner-colors` 色块、「上传图片…」「改用表情」）、名字、简介、人设（字数）、新对话的权限（完全访问另有提示）、模型（「跟随当前模型」）；编辑时下方 `#partner-notes` 列出笔记，可原处编辑（Enter 保存、Esc 取消）、删除、清空。`window.flowerPartnerAvatar.node(badge)` 生成头像，图片经 `partnerAvatar` 取字节转 blob 地址（CSP 不允许 `data:`），按 `id:stamp` 缓存。会话行在 `.session-indicator` 后放 `.session-partner`，读屏名「伙伴名 · 标题」；回复头像与 `h2` 署名伙伴；`#title-partner` 在工作区名前；输入框提示「给 名字 发消息…」；复制 Markdown、导出 HTML、分享图片署名伙伴（回复按 `kind === "reply"` 判断，不再比较「Flower」）。
+- 头像：保存只收 `{ preset }`（须在 `avatarPresets` 内）、`{ png }` 或编辑时 `{ keep: true }`；换成内置头像或删除时删掉上传的图片。读盘时 `{ image, color }` 去掉颜色；开发期的 `{ emoji, color }` 换成 `avatarPresets[parseInt(id 前 8 位, 16) % 12]`（同一 ID 恒定），不写盘、下次保存落成新格式，不让整份目录 `unavailable`。`window.flowerPartnerAvatar.node(badge)`：`preset` 为 `<img src="./ui/partner-avatars/<编号>.webp">`；上传的图片经 `partnerAvatar` 取字节转 blob 地址（CSP 不允许 `data:`），按 `id:stamp` 缓存。尺寸三档：18（`.session-partner`、`#title-partner`）、24（侧栏、回复头部，`.partner-avatar` 缺省）、56（`.partner-avatar-home`、`.partner-avatar-large`），内置头像网格 44。
+- 侧栏分组 `#sidebar-partner-group`（`.sidebar-workflows` 之后、`.session-list` 之前，`partnerSettings.sync(next, selected)` 每次状态刷新调用，内容不变不重画）：
+  - 标题行 `#partner-group-toggle`（「伙伴」，`aria-expanded`）整组收起，存 `localStorage["flower.desktop.sidebar.partners-folded"] = "true"|"false"`，重启保持；`#partner-add`（「新建伙伴」）打开模板库。
+  - 行 `.sidebar-partner[data-partner]`：`.sidebar-partner-open`（头像、名字，`aria-label`「和 名字 对话」，`title` 为「名字 · 简介」）点了调 `openChat(id, false)`；`.sidebar-partner-more`（「⋯」，悬停、聚焦或当前时显示）弹 `#partner-row-menu`：新对话（`openChat(id, true)`）、编辑（`partnerSettings.edit(id)`）、删除（原确认文案，经 `action` 提示错误）。当前会话或草稿属于它时 `aria-current="true"`（同会话行选中样式）。
+  - `#sidebar-partner-list`（`role="list"`）只放伙伴行（`role="listitem"`），按 `state.partners` 顺序，第 6 位起 `data-extra`，未展开时隐藏。列表之后的 `#sidebar-partner-extra` 只放一项：超过 5 位时 `#partner-group-more`「全部 N 位」/「收起」（只在本次运行内）；没有伙伴时 `#partner-group-empty`「从模板新建一位伙伴」；有 `state.partnersUnavailable` 时改为灰字 `#partner-group-unavailable`（原因原文），不显示新建入口。整组收起时两者都隐藏。
+  - 窄侧栏：隐藏标题行、名字、「⋯」与 `#sidebar-partner-extra`，只显示前 5 位头像（无视整组收起）。
+  - `openChat` 经 `goToConversation(select)`：先确认右栏与管理页未保存的编辑，再 `openPartnerChat`，`needWorkspace` 时 `chooseWorkspace({ partner })`。
+- 伙伴新对话页：选中的会话或草稿带伙伴时 `#empty[data-partner]` 隐藏 `.home-identity` 与 `.home-custom-title`，显示 `#home-partner`（56 头像、`#home-partner-name`、有简介时 `#home-partner-intro`），`aria-labelledby` 换成 `home-partner-name`；权限与模型不重复显示。
+- 伙伴页 `#partner-settings`（管理页，不在 `primaryNav`）：`partnerSettings.create(trigger)` → 模板库 `#partner-library`（`[data-template]` 为 review/test/docs/research/blank，名字「代码审查」「测试」「文档」「调研」「空白伙伴」）；`edit(id, trigger)` → 表单。已在伙伴页时经 `management.back` 过离开确认。表单有头像（`#partner-presets` 12 个 `role="radio"`、`aria-checked`，「上传图片…」）、名字、简介、人设（字数）、新对话的权限（完全访问另有提示）、模型（「跟随当前模型」）。空白新建的缺省头像按 a05…a12、a01…a04 取第一张不在 `state.partners` 里的，都用过取 a05。新建时面包屑「新建伙伴 › 模板名或空白伙伴」，取消与 Esc 回模板库；编辑时标题「编辑「名字」」，取消回工作台。保存后留在表单转为编辑（显示笔记，新建时提示到左侧点它开始对话）。编辑时下方 `#partner-notes` 列出笔记，可原处编辑（Enter 保存、Esc 取消）、删除、清空。正在编辑的伙伴在别处被删除时回工作台。会话行在 `.session-indicator` 后放 `.session-partner`，读屏名「伙伴名 · 标题」；回复头像与 `h2` 署名伙伴；`#title-partner` 在工作区名前；输入框提示「给 名字 发消息…」；复制 Markdown、导出 HTML、分享图片署名伙伴（回复按 `kind === "reply"` 判断，不再比较「Flower」）。
 
 ### 4. Validation & Error Matrix
 
@@ -3252,19 +3264,19 @@ send({ kind: "partners-changed" })        // 伙伴增删改、笔记变化；�
 | --- | --- |
 | 名字为空、超 20、含控制字符 / 与已有伙伴 fold 相同 | 「请填写伙伴的名字（最多 20 个字）。」/「已有叫「x」的伙伴，请换个名字。」 |
 | 简介超 80 / 人设超 4000 / 权限档无效 / 模板无效 | 「简介最多 80 个字。」/「人设最多 4000 个字。」/「请选择新对话的权限。」/「无效的伙伴模板。」 |
-| 表情不是一个字素 / 颜色不是 #rrggbb | 「请选择一个表情。」/「请选择头像颜色。」 |
+| 头像不是 `avatarPresets` 里的 `preset`、也不是 `png`；新建时传 `keep` | 「请选择头像。」 |
 | 已有 30 位时新建 | 「最多 30 位伙伴，请先删除不用的。」 |
 | 头像超 5 MB、解码失败、不是 PNG 字节 | 「请选择不超过 5 MB 的 PNG、JPEG 或 WebP 图片。」 |
 | 保存时换选的模型不在模型库（原样保留的缺失模型除外） | 「请选择模型库里的模型。」 |
 | 伙伴不存在（打开对话、改笔记、`chooseWorkspace({ partner })`） | 「这位伙伴已删除。」 |
-| `partners/index.json` 版本未知或条目不合规 | 「伙伴资料暂时无法读取，为免覆盖，本次不能修改；重启 Flower 后再试。」 |
+| `partners/index.json` 版本未知或条目不合规 | 「伙伴资料暂时无法读取，为免覆盖，本次不能修改；重启 Flower 后再试。」；状态带 `partnersUnavailable`，侧栏显示同一原因、不显示「从模板新建一位伙伴」 |
 | 笔记为空 / 超 200 / 合计超 2000 / 像凭据 / 编辑成已有内容 / 条目不存在 | 「笔记不能为空。」/「每条笔记最多 200 字。」/「这位伙伴的笔记合计最多 2000 字，请合并或删除旧笔记。」/「内容像是密码、密钥或令牌，不能保存到记忆。」/「已有相同的笔记。」/「这条笔记已不存在。」 |
 | 非伙伴对话写 `partner` 范围或 `p` 编号 | 普通会话的工具参数结构不含 `partner`，pi 拒绝；Main 兜底「未修改记忆：只有伙伴对话可以写笔记。」 |
 | `memory-partners.json` 读不出 | 「伙伴笔记暂时无法读取，本次不能修改；重启 Flower 后再试。」，偏好照常 |
 
 ### 5. Scenarios and Examples
 
-- Normal：从「代码审查」模板建「小审」（只读、选快速服务），「对话」先选文件夹后开草稿（权限只读、模型按钮停用显示 fast-model）；首条发往快速服务，系统提示含「【伙伴身份】…「小审」」，它派的「调研」子代理也发往快速服务；模型调 `memory save` 不说「记住」即记为 p1，下一轮提示含「【你的笔记】… - p1 …」。
+- Normal：从「代码审查」模板建伙伴（a01 头像、只读、选快速服务），侧栏分组最上面出现它；点它先选文件夹后开草稿（新对话页显示它的头像、名字与简介，权限只读、模型按钮停用显示 fast-model）；首条发往快速服务，系统提示含「【伙伴身份】…「代码审查」」，它派的「调研」子代理也发往快速服务；模型调 `memory save` 不说「记住」即记为 p1，下一轮提示含「【你的笔记】… - p1 …」。
 - Base：伙伴在工作区乙的对话 `search` 能找到自己在甲的对话，找不到甲里的普通会话。
 - Base：删除伙伴后它的对话照常提交，发往全局模型、提示里没有伙伴身份，回复署名 Flower。
 - Incorrect use：在 `view()` 里总是返回 `partners: {}`，没有伙伴笔记的视图也多一个键，`memory.test.mjs` 对视图的逐字比较失败，普通会话的视图与之前不同。
@@ -3273,12 +3285,18 @@ send({ kind: "partners-changed" })        // 伙伴增删改、笔记变化；�
 - Correct handling：命名为 `nativeService`。
 - Incorrect use：表单预览把节点缓存在常量里 `preview.replaceWith(node)`，第一次替换后常量指向已脱离文档的旧节点，之后换颜色、换图不再更新。
 - Correct handling：每次按 ID 取 `by("partner-avatar-preview").replaceWith(node)`。
+- Incorrect use：侧栏伙伴「⋯ → 新对话」先 `openPartnerChat` 再 `goToConversation(() => undefined)`：伙伴页表单有未保存修改时，Main 已经换了选中的会话才弹离开确认，选「取消」也回不去。
+- Correct handling：把 `openPartnerChat` 与 `chooseWorkspace({ partner })` 放进 `goToConversation(select)` 的 `select`，确认之后才选中。
+- Incorrect use：`sync` 每次状态刷新都重建侧栏行与新对话页头像，流式输出时上传的头像反复闪烁、「⋯」菜单的触发按钮被替换。
+- Correct handling：按 `[partners, partnersUnavailable, 当前伙伴, 收起, 展开]` 与 `[id, name, intro, avatar]` 比较，没变就不重画。
+- Incorrect use：把「全部 N 位」与空状态按钮放进 `role="list"` 的 `#sidebar-partner-list`，读屏把按钮当列表内容、项数也报错；资料读不出时 `state.partners` 为空，侧栏照常显示「从模板新建一位伙伴」，看起来像伙伴全丢了。
+- Correct handling：按钮与原因放进列表之后的 `#sidebar-partner-extra`；状态带 `partnersUnavailable`，有它时只显示原因。
 
 ### 6. Tests Required
 
-- `testing/partners.test.mjs`：字段校验与错误；新建、改名查重（不和自己比）、表情与颜色、单字头像；上传与换图删旧图、保留头像；重启读回；删除删头像、删后操作报错；30 位上限；损坏改名备份、版本未知与条目不合规不写盘。
+- `testing/partners.test.mjs`：字段校验与错误；新建、改名查重（不和自己比）、`avatarPresets` 与「请选择头像。」（越界编号、表情、空、新建传 `keep`）；上传与换图删旧图、保留头像、换回内置头像删图；开发期表情头像读盘换成同一张内置头像、不写盘、保存后落新格式，图片头像去掉颜色；重启读回；删除删头像、删后操作报错；30 位上限；损坏改名备份、版本未知与条目不合规不写盘。
 - `testing/memory.test.mjs`：笔记 `p` 编号、重复、每条与合计上限、凭据、另存文件、删除不复用、清空与删伙伴、关闭与全部清空；`replaceNotes` 写回与保留编号、变多/重复/不合规/中途被改丢弃并记 `tidiedAt`；笔记文件读不出只停用笔记。
 - `testing/memory-tools.test.mjs`：提示段的笔记只给所属伙伴；`partnerMemoryGuide` 与原说明不同；伙伴参数缺省 `partner`、写笔记不要 `evidence`、写偏好仍要；普通会话不认 `partner`；伙伴工具写笔记不调 `spoken`、写偏好仍判定。
 - `testing/first-session.test.mjs`：首发恢复带回 `partner` 与完全访问档，伙伴编号不合规按普通会话恢复。
-- `testing/partners-desktop.test.mjs`（真实 Main、worker 与两个回环模型）：建伙伴与拒绝；`needWorkspace` 与 `chooseWorkspace({ partner })`；伙伴模型、身份段、子代理沿用模型、用量；自主笔记与普通会话写笔记被拒；`new-session` 得到普通草稿；跨工作区搜索；重启后整理写回与丢弃、当天不重复；关闭记忆后无笔记段与工具；删除伙伴后按普通会话。
+- `testing/partners-desktop.test.mjs`（真实 Main、worker 与两个回环模型）：建伙伴与拒绝；`needWorkspace` 与 `chooseWorkspace({ partner })`；伙伴模型、身份段、子代理沿用模型、用量；自主笔记与普通会话写笔记被拒；`new-session` 得到普通草稿；跨工作区搜索；重启后整理写回与丢弃、当天不重复；关闭记忆后无笔记段与工具；删除伙伴后按普通会话；`state.partners` 的摘要、简介与头像，新建的排最上、发消息后回到最上、删除后不再列出。另一项：版本 2 的 `index.json` 启动后 `state.partners` 为空、`partnersUnavailable` 为原因原文、新建被拒。
 - Windows `verify-partners-windows.mjs`：见 `windows-verification.md`。

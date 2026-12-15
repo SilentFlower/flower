@@ -14,10 +14,13 @@ const writeModes = new Set(["read", "ask", "auto", "full"]);
 const templates = new Set(["review", "test", "docs", "research"]);
 const idPattern = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/;
 const imagePattern = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}-\d{1,16}\.png$/;
-const colorPattern = /^#[\da-f]{6}$/i;
 const pngSignature = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const unavailableText = "伙伴资料暂时无法读取，为免覆盖，本次不能修改；重启 Flower 后再试。";
-const graphemes = new Intl.Segmenter("zh", { granularity: "grapheme" });
+
+/** 内置头像的编号，图片在 `ui/partner-avatars/<编号>.webp`；a01–a04 给四个模板，其余供新建时挑选。 */
+export const avatarPresets = Object.freeze(
+	Array.from({ length: 12 }, (_, index) => `a${String(index + 1).padStart(2, "0")}`),
+);
 
 const chars = (value) => [...value].length;
 // 名字按折叠空白、忽略大小写比较：子任务 2 的群聊按名字 @，看起来一样的名字不能并存。
@@ -51,20 +54,28 @@ export function partnerFields(input) {
 }
 
 /**
- * 校验表情头像：一个字素（表情或单字），加一种颜色。
- * @param {unknown} avatar { emoji, color }
- * @returns {{ emoji: string, color: string }} 规范化后的头像
+ * 校验内置头像。
+ * @param {unknown} avatar { preset }
+ * @returns {{ preset: string }} 规范化后的头像
  */
-function emojiAvatar(avatar) {
-	const emoji = typeof avatar?.emoji === "string" ? avatar.emoji.trim() : "";
-	if (!emoji || emoji.length > 16 || [...graphemes.segment(emoji)].length !== 1 || !singleLine(emoji))
-		throw new Error("请选择一个表情。");
-	return { emoji, color: avatarColor(avatar.color) };
+function presetAvatar(avatar) {
+	if (!avatarPresets.includes(avatar?.preset)) throw new Error("请选择头像。");
+	return { preset: avatar.preset };
 }
 
-function avatarColor(color) {
-	if (typeof color !== "string" || !colorPattern.test(color)) throw new Error("请选择头像颜色。");
-	return color.toLowerCase();
+/**
+ * 读盘时的头像：上传的图片、内置头像，或开发期的表情头像。
+ * 表情头像按伙伴 ID 稳定地换成一张内置头像，不写盘，下次保存时落成新格式；颜色已不再使用，读到时忽略。
+ * @param {string} id 伙伴 ID
+ * @param {unknown} avatar 读到的头像
+ * @returns {{ preset: string } | { image: string } | undefined} 头像，不合规时为空
+ */
+function storedAvatar(id, avatar) {
+	if (typeof avatar?.image === "string")
+		return imagePattern.test(avatar.image) && avatar.image.startsWith(id) ? { image: avatar.image } : undefined;
+	if (typeof avatar?.emoji === "string")
+		return { preset: avatarPresets[Number.parseInt(id.slice(0, 8), 16) % avatarPresets.length] };
+	return presetAvatar(avatar);
 }
 
 /** 读盘时逐项核对；有一项不合规就整份按无法读取处理，不丢掉任何伙伴。 */
@@ -73,12 +84,7 @@ function storedPartner(value) {
 		if (!idPattern.test(value?.id) || !Number.isSafeInteger(value.createdAt) || !Number.isSafeInteger(value.updatedAt))
 			return undefined;
 		const fields = partnerFields(value);
-		const avatar =
-			typeof value.avatar?.image === "string"
-				? imagePattern.test(value.avatar.image) && value.avatar.image.startsWith(value.id)
-					? { image: value.avatar.image, color: avatarColor(value.avatar.color) }
-					: undefined
-				: emojiAvatar(value.avatar);
+		const avatar = storedAvatar(value.id, value.avatar);
 		if (!avatar) return undefined;
 		return { id: value.id, ...fields, avatar, createdAt: value.createdAt, updatedAt: value.updatedAt };
 	} catch {
@@ -190,7 +196,7 @@ export function createPartners(directory, { now = Date.now, log = () => {} } = {
 			return partner && structuredClone(partner);
 		},
 		/**
-		 * 新建或修改伙伴。头像为 { emoji, color }、{ png, color }（png 为 Main 规范后的 PNG 字节）或 { keep: true }（修改时沿用原头像）。
+		 * 新建或修改伙伴。头像为 { preset }（内置头像）、{ png }（Main 规范后的 PNG 字节）或 { keep: true }（修改时沿用原头像）。
 		 * @param {object} input 资料字段，带 id 时修改
 		 * @returns {Promise<object>} 保存后的伙伴
 		 */
@@ -206,9 +212,8 @@ export function createPartners(directory, { now = Date.now, log = () => {} } = {
 				const source = input.avatar;
 				let avatar;
 				if (source?.keep === true && existing) avatar = existing.avatar;
-				else if (source?.png !== undefined)
-					avatar = { image: await writeAvatar(id, source.png), color: avatarColor(source.color) };
-				else avatar = emojiAvatar(source);
+				else if (source?.png !== undefined) avatar = { image: await writeAvatar(id, source.png) };
+				else avatar = presetAvatar(source);
 				const stamp = now();
 				const partner = {
 					id,
@@ -243,7 +248,7 @@ export function createPartners(directory, { now = Date.now, log = () => {} } = {
 		/**
 		 * 读取伙伴的头像图片。
 		 * @param {string} id 伙伴 ID
-		 * @returns {Promise<Buffer | undefined>} PNG 字节；用表情头像或已删除时为空
+		 * @returns {Promise<Buffer | undefined>} PNG 字节；用内置头像或已删除时为空
 		 */
 		async avatar(id) {
 			const image = partners.find((item) => item.id === id)?.avatar.image;

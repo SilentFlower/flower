@@ -6,10 +6,11 @@ import { setTimeout } from "node:timers/promises";
 import { startMockModel } from "./mock-model.mjs";
 import { clickSend } from "./workspace-chip.mjs";
 
-// 伙伴的 Windows 实机验收：侧栏「伙伴」页、从模板新建与改表情颜色、上传图片头像、选模型；
-// 「开始对话」先选文件夹再开伙伴草稿（标题栏、输入框提示、只读档、固定模型）；首条走伙伴的模型并带伙伴身份，
-// 会话行带头像、回复以伙伴署名；伙伴自己记笔记，伙伴页编辑与删除笔记；「新对话」与普通「新建会话」；
-// 「/」菜单「选择模型」写明伙伴固定模型；右栏有未保存的编辑时从伙伴页开对话先确认；
+// 伙伴的 Windows 实机验收：侧栏「伙伴」分组（空状态、「＋」与模板库、内置插画头像、上传图片、选模型）；
+// 点侧栏伙伴先选文件夹再开伙伴草稿（新对话页的伙伴标识、标题栏、输入框提示、只读档、固定模型）；首条走伙伴的模型并带伙伴身份，
+// 会话行带头像、回复以伙伴署名；伙伴自己记笔记，编辑表单里改与删笔记；「⋯ → 新对话」与普通「新建会话」；
+// 「/」菜单「选择模型」写明伙伴固定模型；右栏有未保存的编辑时从侧栏开对话先确认；
+// 分组排序、超过 5 位的「全部 N 位」、整组收起重启后保持、窄侧栏只显示头像；
 // 删除伙伴后对话保留并回到 Flower 署名；深色 660 窄窗不溢出。
 const [productArg, evidenceArg, toolingArg] = process.argv.slice(2);
 assert(
@@ -87,7 +88,14 @@ const by = (id) => page.locator(`#${id}`);
 const evaluate = (fn, arg) => limit(page.evaluate(fn, arg), "页面调用");
 const state = () => evaluate(() => window.flower.state());
 const shot = (name) => page.screenshot({ path: join(evidence, `${name}.png`) });
-const partnerRow = (name) => page.locator("#partner-list .partner-row", { hasText: name });
+const partnerRow = (name) => page.locator("#sidebar-partner-list .sidebar-partner", { hasText: name });
+/** 侧栏分组里看得见的伙伴名字，自上而下。 */
+const sidebarNames = () =>
+	evaluate(() =>
+		[...document.querySelectorAll("#sidebar-partner-list .sidebar-partner")]
+			.filter((row) => row.checkVisibility())
+			.map((row) => row.querySelector(".sidebar-partner-name").textContent),
+	);
 const idle = () =>
 	until(async () => {
 		const { sessions } = await state();
@@ -118,10 +126,18 @@ const editor = () =>
 		}),
 		"读取编辑器",
 	);
-async function openPartners() {
-	await by("sidebar-partners").click();
-	await by("partner-settings").waitFor();
+/** 侧栏伙伴行的「⋯」菜单。 */
+async function partnerMenu(name, item) {
+	await partnerRow(name).hover();
+	await partnerRow(name).locator(".sidebar-partner-more").click();
+	await page.getByRole("menuitem", { name: item, exact: true }).click();
 }
+/** 内置头像在预览或头像节点里的编号，上传的图片返回 "blob"。 */
+const avatarOf = (locator) =>
+	locator
+		.locator("img")
+		.getAttribute("src")
+		.then((src) => (src.startsWith("blob:") ? "blob" : src.match(/(a\d\d)\.webp$/)?.[1]));
 async function noOverflow(label, ids) {
 	const sizes = await evaluate(
 		(names) =>
@@ -172,61 +188,100 @@ try {
 		primary.baseUrl,
 	);
 
-	step("一、侧栏「伙伴」：没有伙伴时列出模板；从「代码审查」模板新建，改表情与颜色；重名被拒");
-	await openPartners();
-	await page.locator("#partner-list .management-empty", { hasText: "还没有伙伴" }).waitFor();
-	await page.locator('#partner-list [data-template="review"]').click();
+	step("一、侧栏「伙伴」分组：在「技能与扩展」之后；没有伙伴时只有「从模板新建一位伙伴」；从「代码审查」模板新建");
+	assert.equal(await page.locator("#sidebar-partners").count(), 0, "原「伙伴」导航入口已去掉");
+	assert(
+		await evaluate(() => {
+			const group = document.getElementById("sidebar-partner-group");
+			return (
+				group.previousElementSibling.classList.contains("sidebar-workflows") &&
+				group.nextElementSibling.classList.contains("session-list")
+			);
+		}),
+		"分组在「技能与扩展」与会话列表之间",
+	);
+	await by("partner-group-empty").click();
+	await by("partner-library").waitFor();
+	assert.deepEqual(
+		await page.locator("#partner-library [data-template]").evaluateAll((rows) => rows.map((row) => row.dataset.template)),
+		["review", "test", "docs", "research", "blank"],
+	);
+	assert.deepEqual(await page.locator("#partner-library [data-template] strong").allTextContents(), [
+		"代码审查",
+		"测试",
+		"文档",
+		"调研",
+		"空白伙伴",
+	]);
+	await page.locator('#partner-library [data-template="review"]').click();
 	await by("partner-form").waitFor();
-	assert.equal(await by("partner-name").inputValue(), "小审");
+	assert.equal(await by("partner-name").inputValue(), "代码审查");
 	assert.match(await by("partner-persona").inputValue(), /你擅长代码审查/);
 	assert.equal(await by("partner-write-mode-choice").textContent(), "只读");
-	await by("partner-emoji").fill("🦉");
-	await page.locator('#partner-colors [data-color="#2e8b57"]').click();
-	assert.equal(await by("partner-avatar-preview").textContent(), "🦉");
+	assert.equal(await avatarOf(by("partner-avatar-preview")), "a01");
+	assert.equal(await page.locator('#partner-presets [aria-checked="true"]').getAttribute("data-preset"), "a01");
+	assert.equal(await page.locator("#partner-presets .partner-preset").count(), 12);
 	await shot("01-模板表单");
 	await page.locator("#partner-form [type=submit]").click();
-	await partnerRow("小审").waitFor();
-	assert.match(
-		await partnerRow("小审").locator(".partner-caption").textContent(),
-		/^只读 · 跟随当前模型 · 笔记 0 条 · 0 条对话$/,
-	);
-	await by("partner-new").click();
-	await by("partner-name").fill("小审");
+	await page.locator("#partner-form-status", { hasText: "已保存「代码审查」" }).waitFor();
+	assert.equal(await by("partner-heading").textContent(), "编辑「代码审查」");
+	await partnerRow("代码审查").waitFor();
+	assert.equal(await avatarOf(partnerRow("代码审查")), "a01");
+	// 空白新建：缺省头像是第一张没被用过的通用头像 a05；同名被拒；取消回模板库。
+	await by("partner-add").click();
+	await by("partner-library").waitFor();
+	await page.locator('#partner-library [data-template="blank"]').click();
+	await by("partner-form").waitFor();
+	assert.equal(await avatarOf(by("partner-avatar-preview")), "a05");
+	await page.locator('#partner-presets [data-preset="a08"]').click();
+	assert.equal(await avatarOf(by("partner-avatar-preview")), "a08");
+	await by("partner-name").fill("代码审查");
 	await page.locator("#partner-form [type=submit]").click();
-	await page.locator("#partner-form-status", { hasText: "已有叫「小审」的伙伴" }).waitFor();
+	await page.locator("#partner-form-status", { hasText: "已有叫「代码审查」的伙伴" }).waitFor();
 	await by("partner-cancel").click();
 	await page.locator("#confirm-dialog").waitFor();
 	await by("confirm-apply").click();
-	await partnerRow("小审").waitFor();
+	await by("partner-library").waitFor();
+	await page.keyboard.press("Escape");
+	await by("partner-settings").waitFor({ state: "hidden" });
 	results.push(
-		"伙伴页没有伙伴时列出四个模板；从「代码审查」新建预填小审、只读与人设，改成 🦉 与绿色后保存；同名新建写明原因",
+		"侧栏「伙伴」分组在「技能与扩展」之后、原导航入口已去掉；空状态打开模板库（代码审查、测试、文档、调研、空白伙伴）；从「代码审查」新建预填名字、人设、只读与 a01 插画头像，12 张内置头像可选；保存后留在表单并出现在侧栏；空白新建缺省 a05、可换，同名写明原因，取消回模板库",
 	);
 
-	step("二、编辑：上传图片头像、选快速服务的模型");
+	step("二、「⋯ → 编辑」：上传图片头像、选快速服务的模型");
 	await limit(
 		app.evaluate((_electron, file) => {
 			globalThis.partnerQA.files.push(file);
 		}, avatarFile),
 		"准备头像文件",
 	);
-	await partnerRow("小审").locator(".partner-more").click();
-	await page.getByRole("menuitem", { name: "编辑", exact: true }).click();
+	await partnerMenu("代码审查", "编辑");
 	await by("partner-form").waitFor();
+	assert.equal(await by("partner-heading").textContent(), "编辑「代码审查」");
 	await by("partner-image").click();
-	await page.locator("#partner-avatar-preview img").waitFor();
-	assert(await by("partner-image-clear").isVisible());
+	await page.locator("#partner-avatar-preview img[src^='blob:']").waitFor();
+	assert.equal(await page.locator('#partner-presets [aria-checked="true"]').count(), 0);
 	await chooseTheme("partner-model-choice", "快速服务 · fast-model");
 	await page.locator("#partner-form [type=submit]").click();
-	await partnerRow("小审").locator(".partner-avatar img").waitFor();
-	assert.match(await partnerRow("小审").locator(".partner-caption").textContent(), /^只读 · fast-model · /);
+	await page.locator("#partner-form-status", { hasText: "已保存「代码审查」" }).waitFor();
+	await partnerRow("代码审查").locator(".partner-avatar img[src^='blob:']").waitFor();
 	await shot("02-图片头像");
-	results.push("上传的图片裁成正方形保存，伙伴页与预览都显示图片；选了快速服务的 fast-model");
+	await by("partner-cancel").click();
+	await by("partner-settings").waitFor({ state: "hidden" });
+	results.push(
+		"上传的图片裁成正方形保存，预览与侧栏都显示图片，内置头像不再选中；选了快速服务的 fast-model；编辑时「取消」回工作台",
+	);
 
-	step("三、「开始对话」：先选文件夹，打开伙伴草稿：标题栏、输入框提示、只读档与固定模型");
-	await partnerRow("小审").getByRole("button", { name: "和 小审 对话" }).click();
+	step("三、点侧栏伙伴：先选文件夹，打开伙伴草稿：新对话页的伙伴标识、标题栏、输入框提示、只读档与固定模型");
+	await partnerRow("代码审查").getByRole("button", { name: "和 代码审查 对话" }).click();
 	await by("prompt").waitFor();
-	await page.locator("#title-partner", { hasText: "小审" }).waitFor();
-	assert.equal(await by("prompt").getAttribute("placeholder"), "给 小审 发消息…");
+	await page.locator("#title-partner", { hasText: "代码审查" }).waitFor();
+	await by("home-partner").waitFor();
+	assert.equal(await by("home-partner-name").textContent(), "代码审查");
+	assert.equal(await by("home-partner-intro").textContent(), "审查改动，指出问题与风险");
+	assert(await page.locator("#empty .home-identity").isHidden(), "伙伴草稿不显示 Flower 标识");
+	assert.equal(await partnerRow("代码审查").getAttribute("aria-current"), "true");
+	assert.equal(await by("prompt").getAttribute("placeholder"), "给 代码审查 发消息…");
 	assert.equal(await by("write-mode-name").textContent(), "只读");
 	assert.equal(await by("model").textContent(), "fast-model");
 	assert(await by("model-picker-open").isDisabled());
@@ -240,7 +295,7 @@ try {
 	await by("prompt").fill("");
 	await shot("03-伙伴草稿");
 	results.push(
-		"没有可用工作区时「开始对话」先选文件夹；伙伴草稿标题栏带头像与名字，输入框提示「给 小审 发消息…」，权限为只读，模型按钮显示 fast-model 且不能切换，「/model」写明伙伴固定了模型",
+		"没有可用工作区时点侧栏伙伴先选文件夹；伙伴草稿的新对话页显示伙伴头像、名字与简介，不显示 FLOWER；侧栏该行高亮；标题栏带头像与名字，输入框提示「给 代码审查 发消息…」，权限为只读，模型按钮显示 fast-model 且不能切换，「/model」写明伙伴固定了模型",
 	);
 
 	step("四、首条：走伙伴的模型并带伙伴身份；会话行带头像，回复以伙伴署名；伙伴自己记笔记");
@@ -249,23 +304,20 @@ try {
 			? { text: "已记下这个约定。" }
 			: { toolCall: { name: "memory", args: { action: "save", text: "库存清单每周一核对" } } };
 	await send("库存清单每周一要核对", fast);
-	assert.match(fast[0].system, /【伙伴身份】在这条对话里，你是用户的伙伴「小审」/);
+	assert.match(fast[0].system, /【伙伴身份】在这条对话里，你是用户的伙伴「代码审查」/);
 	assert.equal(main.length, 0);
 	await page.locator(".session-row .session-partner .partner-avatar img").first().waitFor();
-	await page.locator(".assistant-head h2", { hasText: "小审" }).last().waitFor();
+	await page.locator(".assistant-head h2", { hasText: "代码审查" }).last().waitFor();
 	fastReply = () => ({ text: "收到。" });
 	await send("继续", fast);
 	assert.match(fast.at(-1).system, /【你的笔记】[\s\S]*- p1 库存清单每周一核对/);
 	await shot("04-伙伴对话");
 	results.push(
-		"首条发往快速服务，系统提示带伙伴身份；会话行带图片头像，回复署名「小审」；伙伴没等用户说「记住」就记下 p1，下一轮提示带上",
+		"首条发往快速服务，系统提示带伙伴身份；会话行带图片头像，回复署名「代码审查」；伙伴没等用户说「记住」就记下 p1，下一轮提示带上",
 	);
 
-	step("五、伙伴页的笔记：编辑与删除");
-	await openPartners();
-	assert.match(await partnerRow("小审").locator(".partner-caption").textContent(), /笔记 1 条 · 1 条对话$/);
-	await partnerRow("小审").locator(".partner-more").click();
-	await page.getByRole("menuitem", { name: "编辑", exact: true }).click();
+	step("五、编辑表单里的笔记：编辑与删除");
+	await partnerMenu("代码审查", "编辑");
 	await page.locator('#partner-notes-list [data-entry="p1"]').waitFor();
 	await page.getByRole("button", { name: "编辑笔记 p1" }).click();
 	await page.getByRole("textbox", { name: "笔记 p1" }).fill("库存清单每周一上午核对");
@@ -275,20 +327,23 @@ try {
 	await page.getByRole("button", { name: "删除笔记 p1" }).click();
 	await page.locator("#partner-notes-list .partner-notes-empty").waitFor();
 	await by("partner-cancel").click();
-	await partnerRow("小审").waitFor();
-	results.push("伙伴页显示 1 条笔记与 1 条对话；笔记可在原处编辑、删除");
+	await by("partner-settings").waitFor({ state: "hidden" });
+	results.push("编辑表单下方列出笔记，可在原处编辑、删除");
 
-	step("六、「新对话」开出新草稿；从伙伴对话「新建会话」得到普通草稿");
-	await partnerRow("小审").getByRole("button", { name: "和 小审 开新对话" }).click();
-	await by("prompt").waitFor();
-	await until(async () => (await state()).draft?.partner?.name === "小审", "伙伴新草稿");
+	step("六、「⋯ → 新对话」开出新草稿；从伙伴对话「新建会话」得到普通草稿，新对话页回到 Flower");
+	await partnerMenu("代码审查", "新对话");
+	await until(async () => (await state()).draft?.partner?.name === "代码审查", "伙伴新草稿");
 	await by("new-session").click();
 	await until(async () => (await state()).draft && !(await state()).draft.partner, "普通草稿");
 	assert(await by("title-partner").isHidden());
 	assert(await by("model-picker-open").isEnabled());
-	results.push("「新对话」开出这位伙伴的新草稿；「新建会话」得到普通草稿，没有伙伴标识，模型可以切换");
+	assert(await by("home-partner").isHidden());
+	assert(await page.locator("#empty .home-identity").isVisible());
+	results.push(
+		"「⋯ → 新对话」开出这位伙伴的新草稿；「新建会话」得到普通草稿，没有伙伴标识，模型可以切换，新对话页回到 FLOWER",
+	);
 
-	step("六（续）、右栏有未保存的编辑时，从伙伴页开对话先确认：取消留在伙伴页，保存后再打开");
+	step("六（续）、右栏有未保存的编辑时，从侧栏开伙伴对话先确认：取消后会话不变，保存后再打开");
 	if (!(await by("workspace-panel").isVisible())) await by("workspace-panel-toggle").click();
 	const noteRow = page.locator('#panel-content .panel-file-row[data-path="notes.txt"]');
 	await noteRow.click();
@@ -304,59 +359,123 @@ try {
 	);
 	await until(async () => (await by("panel-location").getAttribute("data-dirty")) === "true", "未保存圆点");
 	const draftBefore = (await state()).selected;
-	await openPartners();
-	await partnerRow("小审").getByRole("button", { name: "和 小审 开新对话" }).click();
+	await partnerMenu("代码审查", "新对话");
 	await by("confirm-dialog").waitFor();
 	await by("confirm-dialog").getByRole("button", { name: "取消", exact: true }).click();
 	await by("confirm-dialog").waitFor({ state: "hidden" });
-	assert(await by("partner-settings").isVisible(), "取消后留在伙伴页");
 	assert.equal((await state()).selected, draftBefore, "取消后会话不变");
-	await partnerRow("小审").getByRole("button", { name: "和 小审 开新对话" }).click();
+	await partnerMenu("代码审查", "新对话");
 	await by("confirm-dialog").waitFor();
 	await by("confirm-dialog").getByRole("button", { name: "保存", exact: true }).click();
-	await by("prompt").waitFor();
-	await until(async () => (await state()).draft?.partner?.name === "小审", "保存后打开伙伴新草稿");
+	await until(async () => (await state()).draft?.partner?.name === "代码审查", "保存后打开伙伴新草稿");
 	if (await by("workspace-panel").isVisible()) await by("workspace-panel-toggle").click();
+	results.push("右栏有未保存的编辑时，从侧栏「⋯ → 新对话」先弹出离开确认：取消后会话不变，保存后再打开伙伴的新草稿");
+
+	step("七、排序、超过 5 位的「全部 N 位」、整组收起重启后保持、窄侧栏只显示头像");
+	for (const [index, name] of ["一号", "二号", "三号", "四号", "五号"].entries())
+		await evaluate(
+			({ name, preset }) =>
+				window.flower.savePartner({ name, intro: "", persona: "", writeMode: "auto", model: null, avatar: { preset } }),
+			{ name, preset: `a${String(index + 5).padStart(2, "0")}` },
+		);
+	await until(async () => (await sidebarNames())[0] === "五号", "新建的排在最上");
+	assert.deepEqual(await sidebarNames(), ["五号", "四号", "三号", "二号", "一号"]);
+	await by("partner-group-more").waitFor();
+	assert.equal(await by("partner-group-more").textContent(), "全部 6 位");
+	// 列表里只有伙伴行，「全部 N 位」在列表之外。
+	assert(
+		await evaluate(() =>
+			[...document.getElementById("sidebar-partner-list").children].every(
+				(row) => row.getAttribute("role") === "listitem",
+			),
+		),
+		"伙伴列表只含列表项",
+	);
+	await by("partner-group-more").click();
+	assert.deepEqual(await sidebarNames(), ["五号", "四号", "三号", "二号", "一号", "代码审查"]);
+	assert.equal(await by("partner-group-more").textContent(), "收起");
+	// 点「代码审查」打开它最近的那条对话；发一条消息后它回到最上面。
+	await partnerRow("代码审查").getByRole("button", { name: "和 代码审查 对话" }).click();
+	await until(async () => {
+		const current = await state();
+		return current.sessions.find(({ id }) => id === current.selected)?.partner?.name === "代码审查";
+	}, "打开代码审查最近的对话");
+	await send("今天的清单", fast);
+	await until(async () => (await sidebarNames())[0] === "代码审查", "刚聊过的排到最上");
+	await by("partner-group-more").click();
+	assert.equal((await sidebarNames()).length, 5);
+	await shot("06-侧栏分组");
+	// 整组收起，重启后仍收起；再展开。
+	await by("partner-group-toggle").click();
+	assert.equal(await by("partner-group-toggle").getAttribute("aria-expanded"), "false");
+	assert.deepEqual(await sidebarNames(), []);
+	await limit(app.close(), "关闭应用");
+	await boot();
+	await by("partner-group-toggle").waitFor();
+	assert.equal(await by("partner-group-toggle").getAttribute("aria-expanded"), "false");
+	assert.deepEqual(await sidebarNames(), []);
+	await by("partner-group-toggle").click();
+	await until(async () => (await sidebarNames()).length === 5, "展开后列出 5 位");
+	// 窄侧栏：只显示前 5 位的头像，名字在悬停提示里。
+	await by("sidebar-toggle").click();
+	await until(() => evaluate(() => document.querySelector(".workbench").dataset.sidebar === "collapsed"), "窄侧栏");
+	assert.equal((await sidebarNames()).length, 5);
+	assert(await partnerRow("代码审查").locator(".sidebar-partner-name").isHidden());
+	assert(await by("partner-group-toggle").isHidden());
+	assert.match(await partnerRow("代码审查").locator(".sidebar-partner-open").getAttribute("title"), /^代码审查/);
+	await shot("07-窄侧栏");
+	await by("sidebar-toggle").click();
 	results.push(
-		"右栏有未保存的编辑时，从伙伴页点「新对话」先弹出离开确认：取消后留在伙伴页、会话不变，保存后再打开伙伴的新草稿",
+		"新建的伙伴排在最上，和某位伙伴发消息后它回到最上；超过 5 位时只列 5 位，「全部 6 位」展开、「收起」收回；点分组标题整组收起，重启后仍收起；窄侧栏只显示前 5 位头像，名字在悬停提示里",
 	);
 
-	step("七、删除伙伴：对话保留，之后回到 Flower 署名");
-	await openPartners();
-	await partnerRow("小审").locator(".partner-more").click();
-	await page.getByRole("menuitem", { name: "删除", exact: true }).click();
+	step("八、删除伙伴：对话保留，之后回到 Flower 署名");
+	await partnerMenu("代码审查", "删除");
 	await by("confirm-dialog").waitFor();
 	await by("confirm-apply").click();
-	await page.locator("#partner-list .management-empty").waitFor();
-	await evaluate(() => window.flowerManagement.leave(false));
+	await until(async () => !(await sidebarNames()).includes("代码审查"), "侧栏不再列出代码审查");
 	await page.locator(".session-row", { hasText: "库存清单" }).first().click();
-	await until(async () => !(await state()).sessions.some(({ partner }) => partner), "会话不再带伙伴");
+	await until(
+		async () => !(await state()).sessions.some(({ partner }) => partner?.name === "代码审查"),
+		"会话不再带伙伴",
+	);
 	await send("还在吗", main);
 	await page.locator(".assistant-head h2", { hasText: "Flower" }).last().waitFor();
-	assert.equal(await page.locator(".session-row .session-partner .partner-avatar").count(), 0);
-	results.push("删除伙伴后列表回到模板；它的对话还在，没有头像，新回复由主服务给出并署名 Flower");
+	results.push("从侧栏删除伙伴后它不再列出；它的对话还在，没有头像，新回复由主服务给出并署名 Flower");
 
-	step("八、深色与 660 像素窄窗：伙伴页列表与表单不溢出");
+	step("九、深色与 660 像素窄窗：侧栏分组、模板库与表单不溢出");
 	await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(660, 760));
 	await evaluate(() => window.flowerTheme.apply({ ...window.flowerTheme.saved, mode: "dark" }));
 	await until(
 		() => evaluate(() => innerWidth === 660 && document.documentElement.dataset.scheme === "dark"),
 		"切换深色窄窗",
 	);
-	await openPartners();
-	await page.locator('#partner-list [data-template="test"]').click();
-	await by("partner-form").waitFor();
-	await page.locator("#partner-form [type=submit]").click();
-	await partnerRow("小测").waitFor();
-	await noOverflow("窄窗伙伴列表", ["partner-scroll", "partner-list"]);
-	await shot("06-深色窄窗列表");
-	await partnerRow("小测").locator(".partner-more").click();
-	await page.getByRole("menuitem", { name: "编辑", exact: true }).click();
+	await noOverflow("窄窗侧栏分组", ["sidebar-partner-group"]);
+	await by("partner-add").click();
+	await by("partner-library").waitFor();
+	await noOverflow("窄窗模板库", ["partner-scroll", "partner-library"]);
+	await shot("08-深色窄窗模板库");
+	await page.locator('#partner-library [data-template="blank"]').click();
 	await by("partner-form").waitFor();
 	await noOverflow("窄窗伙伴表单", ["partner-scroll", "partner-form"]);
-	await shot("07-深色窄窗表单");
-	await by("partner-cancel").click();
-	results.push("深色主题、660 像素窄窗下伙伴列表与表单没有横向溢出");
+	await shot("09-深色窄窗表单");
+	await page.keyboard.press("Escape");
+	await by("partner-library").waitFor();
+	results.push("深色主题、660 像素窄窗下侧栏分组、模板库与表单没有横向溢出");
+
+	step("十、伙伴资料读不出时：侧栏写明原因，不显示「从模板新建一位伙伴」");
+	await limit(app.close(), "关闭应用");
+	await writeFile(
+		join(profile, "local-workbench", "partners", "index.json"),
+		JSON.stringify({ version: 2, partners: [] }),
+	);
+	await boot();
+	await by("partner-group-unavailable").waitFor();
+	assert.match(await by("partner-group-unavailable").textContent(), /伙伴资料暂时无法读取/);
+	assert.equal(await page.locator("#partner-group-empty").count(), 0);
+	assert.equal(await page.locator("#sidebar-partner-list .sidebar-partner").count(), 0);
+	await shot("10-资料读不出");
+	results.push("伙伴资料读不出（版本 2）时侧栏写明原因，列表为空，不显示「从模板新建一位伙伴」");
 
 	await writeFile(join(evidence, "伙伴验收.json"), `${JSON.stringify({ results }, null, "\t")}\n`);
 	console.log(results.join("\n"));

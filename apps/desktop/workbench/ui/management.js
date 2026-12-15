@@ -29,7 +29,6 @@
 	const primaryNav = {
 		automation: by("sidebar-automation"),
 		extensions: by("sidebar-extensions"),
-		partners: by("sidebar-partners"),
 	};
 	const names = {
 		...Object.fromEntries(settingsTabs.map((tab) => [tab.dataset.setting, tab.textContent.trim()])),

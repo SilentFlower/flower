@@ -462,19 +462,16 @@ try {
 	await by("prompt").waitFor();
 	assert.equal(await by("prompt").inputValue(), "原会话未发送的草稿");
 	await by("sidebar-toggle").press("Enter");
-	// 窄侧栏只显示三个工具图标，按 Tab 顺序访问。
+	// 窄侧栏只显示两个工具图标，按 Tab 顺序访问；伙伴分组的标题行不显示（没有伙伴时整组为空）。
 	assert(await by("sidebar-automation").isVisible());
-	assert(await by("sidebar-partners").isVisible());
+	assert(await by("partner-group-toggle").isHidden());
 	assert(await by("theme-open").isVisible());
 	await by("sidebar-toggle").focus();
 	await page.keyboard.press("Tab");
 	assert.equal(await page.evaluate(() => document.activeElement.id), "sidebar-automation");
 	await page.keyboard.press("Tab");
 	assert.equal(await page.evaluate(() => document.activeElement.id), "sidebar-extensions");
-	await page.keyboard.press("Tab");
-	assert.equal(await page.evaluate(() => document.activeElement.id), "sidebar-partners");
 	await route("extension-settings", "extensions", "sidebar-extensions");
-	await route("partner-settings", "partners", "sidebar-partners");
 	await shot("工具-折叠侧栏");
 	await by("sidebar-toggle").press("Enter");
 	await app.close();

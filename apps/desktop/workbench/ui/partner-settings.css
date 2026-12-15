@@ -1,17 +1,14 @@
-/* 伙伴头像：圆形色块上的表情或单字，或上传的图片。颜色由 --partner-color 给出。 */
+/* 伙伴头像：内置插画或上传的图片，圆形裁切。尺寸三档：18（会话行、标题栏）、24（侧栏、回复头部，缺省）、56（新对话页、表单预览）。 */
 .partner-avatar {
 	display: inline-grid;
 	flex: none;
 	place-items: center;
-	width: 32px;
-	height: 32px;
+	width: 24px;
+	height: 24px;
 	overflow: hidden;
 	border-radius: 50%;
-	background: color-mix(in srgb, var(--partner-color, var(--accent)) 22%, var(--surface));
-	box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--partner-color, var(--accent)) 45%, transparent);
-	color: var(--ink);
-	font-size: 17px;
-	line-height: 1;
+	/* 上传的图片读出来之前先显示浅底圆。 */
+	background: var(--hover);
 	user-select: none;
 }
 
@@ -21,66 +18,212 @@
 	object-fit: cover;
 }
 
-.partner-avatar-large {
-	width: 64px;
-	height: 64px;
-	font-size: 32px;
+.partner-avatar-large,
+.partner-avatar-home {
+	width: 56px;
+	height: 56px;
 }
 
-.partner-rows .partner-row {
+#partner-library .directory-row .partner-avatar {
+	width: 32px;
+	height: 32px;
+}
+
+/* 侧栏「伙伴」分组：在「技能与扩展」与会话列表之间，标题行可整组收起，右侧「＋」新建。 */
+.sidebar-partners {
 	display: grid;
-	grid-template-columns: auto minmax(0, 1fr) auto;
+	gap: 1px;
+	margin: 0 0 12px;
+}
+
+.sidebar-partners-head {
+	display: flex;
 	align-items: center;
-	gap: 12px;
-	min-height: 64px;
-	padding: 8px 0;
-	border-top: 1px solid var(--line);
+	justify-content: space-between;
+	margin: 0 3px 2px 0;
 }
 
-.partner-rows .partner-row:first-child {
-	border-top: 0;
+#partner-group-toggle {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	min-height: 26px;
+	padding: 2px 5px 2px 9px;
+	color: var(--muted);
+	font-size: var(--text-xs);
 }
 
-.partner-copy {
+#partner-group-toggle .icon {
+	width: 12px;
+	height: 12px;
+	transition: transform 120ms ease;
+}
+
+#partner-group-toggle[aria-expanded="false"] .icon {
+	transform: rotate(-90deg);
+}
+
+#partner-add {
+	width: 26px;
+	min-width: 26px;
+	height: 26px;
+	min-height: 26px;
+	color: var(--muted);
+}
+
+#partner-add .icon {
+	width: 14px;
+	height: 14px;
+}
+
+.sidebar-partner-list {
 	display: grid;
-	gap: 2px;
+	gap: 1px;
+}
+
+.sidebar-partners[data-folded] :is(.sidebar-partner-list, .sidebar-partner-extra) {
+	display: none;
+}
+
+.sidebar-partner {
+	display: flex;
+	align-items: center;
 	min-width: 0;
+	border-radius: var(--radius);
 }
 
-.partner-copy strong {
+.sidebar-partner:hover,
+.sidebar-partner:focus-within {
+	background: var(--hover);
+}
+
+/* 当前会话是和这位伙伴的：与会话行的选中样式相同。 */
+.sidebar-partner[aria-current="true"] {
+	background: var(--surface);
+	box-shadow: inset 2px 0 0 var(--accent);
+}
+
+/* 默认只列前 5 位，展开「全部」后再显示其余。 */
+.sidebar-partners:not([data-expanded]) .sidebar-partner[data-extra] {
+	display: none;
+}
+
+.sidebar-partner-open.button {
+	display: flex;
+	flex: 1;
+	align-items: center;
+	gap: 9px;
+	min-width: 0;
+	min-height: 32px;
+	padding: 4px 8px;
 	color: var(--ink);
-	font-weight: 650;
-	overflow-wrap: anywhere;
+	font-size: 13px;
+	text-align: start;
+	background: transparent;
 }
 
-.partner-intro {
-	color: var(--body);
-	font-size: var(--text-s);
-	overflow-wrap: anywhere;
+/* 悬停底色由整行给出，左半边按钮自身不再另加底色，避免一行分成两截。 */
+.sidebar-partner-open.button:hover {
+	background: transparent;
 }
 
-.partner-caption {
+.sidebar-partner-name {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.sidebar-partner-more.button {
+	flex: none;
+	width: 26px;
+	min-width: 26px;
+	height: 26px;
+	min-height: 26px;
+	margin-inline-end: 3px;
+	color: var(--muted);
+}
+
+/* 「⋯」在悬停、聚焦或当前伙伴时出现，菜单打开时保持显示。 */
+.sidebar-partner:not(:hover, :focus-within, [aria-current="true"]) .sidebar-partner-more:not([aria-expanded="true"]) {
+	opacity: 0;
+}
+
+body:has(#partner-row-menu:popover-open) .sidebar-partner-more:focus {
+	opacity: 1;
+}
+
+:is(.sidebar-partner-all, .sidebar-partner-empty).button {
+	justify-content: flex-start;
+	min-height: 28px;
+	padding: 3px 9px;
+	color: var(--muted);
+	font-size: var(--text-xs);
+	text-align: start;
+}
+
+.sidebar-partner-note {
+	margin: 0;
+	padding: 3px 9px;
 	color: var(--muted);
 	font-size: var(--text-xs);
 	overflow-wrap: anywhere;
 }
 
-.partner-row .automation-actions {
-	flex-wrap: wrap;
-	justify-content: flex-end;
+/* 窄侧栏：只显示前 5 位的头像，名字在悬停提示里；「全部」、空状态与读不出的原因都不显示。 */
+.workbench[data-sidebar="collapsed"]
+:is(.sidebar-partners-head, .sidebar-partner-name, .sidebar-partner-more, .sidebar-partner-extra) {
+	display: none;
 }
 
-.partner-row .automation-actions .button {
-	min-height: 28px;
-	padding: 0 8px;
+.workbench[data-sidebar="collapsed"] .sidebar-partners[data-folded] .sidebar-partner-list {
+	display: grid;
+}
+
+.workbench[data-sidebar="collapsed"] .sidebar-partner[data-extra] {
+	display: none;
+}
+
+.workbench[data-sidebar="collapsed"] .sidebar-partner-open.button {
+	justify-content: center;
+	width: 34px;
+	min-height: 34px;
+	padding: 0;
+}
+
+/* 伙伴的新对话页：换成伙伴的头像、名字与简介，不显示 Flower 标识。 */
+#empty[data-partner] :is(.home-identity, .home-custom-title) {
+	display: none;
+}
+
+.home-partner:not([hidden]) {
+	display: flex;
+	align-items: center;
+	gap: 14px;
+}
+
+.home-partner[hidden] {
+	display: none;
+}
+
+.home-partner-copy {
+	display: grid;
+	gap: 2px;
+	min-width: 0;
+}
+
+.home-partner-copy h1 {
+	margin: 0;
+	color: var(--ink);
+	font-size: var(--text-2xl);
+	font-weight: 700;
+	overflow-wrap: anywhere;
+}
+
+.home-partner-copy p {
+	margin: 0;
+	color: var(--muted);
 	font-size: var(--text-s);
-}
-
-#partner-library .directory-row .partner-avatar,
-.management-empty .directory-row .partner-avatar {
-	width: 28px;
-	height: 28px;
-	font-size: 15px;
+	overflow-wrap: anywhere;
 }
 
 .partner-form:not([hidden]) {
@@ -103,40 +246,34 @@
 	flex: 1;
 }
 
-.partner-avatar-controls #partner-emoji {
-	max-width: 120px;
-}
-
-.partner-colors {
-	display: flex;
-	flex-wrap: wrap;
-	gap: 6px;
-}
-
-.partner-swatch.button {
+.partner-presets {
 	display: grid;
-	place-items: center;
-	width: 28px;
-	min-width: 28px;
-	height: 28px;
-	min-height: 28px;
+	grid-template-columns: repeat(6, 44px);
+	gap: 8px;
+}
+
+.partner-preset.button {
+	display: block;
+	width: 44px;
+	min-width: 44px;
+	height: 44px;
+	min-height: 44px;
 	padding: 0;
+	overflow: hidden;
+	border: 2px solid transparent;
 	border-radius: 50%;
 }
 
-.partner-swatch i {
-	width: 20px;
-	height: 20px;
+.partner-preset img {
+	width: 100%;
+	height: 100%;
 	border-radius: 50%;
-	background: var(--partner-color);
 }
 
-.partner-swatch[aria-checked="true"] {
-	border-color: var(--ink);
+.partner-preset[aria-checked="true"] {
+	border-color: var(--accent);
 }
 
-.partner-image-actions .button[hidden],
-.partner-row .automation-actions .button[hidden],
 #partner-notes-clear[hidden] {
 	display: none;
 }
@@ -221,10 +358,10 @@
 	display: none;
 }
 
-.session-partner .partner-avatar {
+.session-partner .partner-avatar,
+.title-partner .partner-avatar {
 	width: 18px;
 	height: 18px;
-	font-size: 11px;
 }
 
 /* 标题栏：伙伴排在工作区之前，「工作区 / 标题」之间的分隔符不受影响。 */
@@ -242,18 +379,6 @@
 
 .title-partner[hidden] {
 	display: none;
-}
-
-.title-partner .partner-avatar {
-	width: 20px;
-	height: 20px;
-	font-size: 12px;
-}
-
-.assistant-head > .partner-avatar {
-	width: 24px;
-	height: 24px;
-	font-size: 14px;
 }
 
 @container (max-width: 699px) {
