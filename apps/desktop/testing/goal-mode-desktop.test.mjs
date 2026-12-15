@@ -13,7 +13,7 @@ function textOf(message) {
 	return Array.isArray(content) ? content.map((part) => part.text ?? "").join("") : "";
 }
 
-test("目标模式：开关发出目标后自动续轮到标完成，上限与继续、等回复、请求批准档、计划卡转目标、侧边追问与重启", async (t) => {
+test("目标模式：开关发出目标后自动续轮到标完成，tokens 预算与继续、等回复、请求批准档、计划卡转目标、侧边追问与重启", async (t) => {
 	const root = await mkdtemp(join(tmpdir(), "flower-goal-"));
 	const workspace = join(root, "工作区");
 	await mkdir(workspace);
@@ -30,8 +30,11 @@ test("目标模式：开关发出目标后自动续轮到标完成，上限与�
 			prompts.push({ system, user, last: last.role, tools: fixture.observations.tools.at(-1) });
 			if (system.includes("你是主会话派出的子代理") && childDelay) await delay(childDelay);
 			if (!system.includes("当前是目标模式") && !system.includes("当前是计划模式")) return { text: "好的。" };
-			return reply({ system, user, last, round: Number(user.match(/第 (\d+)\/\d+ 轮/)?.[1] ?? 0) });
+			return reply({ system, user, last, round: Number(user.match(/第 (\d+) 轮/)?.[1] ?? 0) });
 		},
+		// 每次对话请求计 5000 tokens（输入 4000、输出 1000），用来走到 tokens 预算。
+		usage: ({ kind }) =>
+			kind === "chat" ? { prompt_tokens: 4000, completion_tokens: 1000, total_tokens: 5000 } : undefined,
 	});
 	const desktop = await launchDesktop(root);
 	t.after(async () => {
@@ -57,7 +60,7 @@ test("目标模式：开关发出目标后自动续轮到标完成，上限与�
 	const session = await api.chooseWorkspace();
 	await api.setWriteMode(session, "auto");
 	await api.setGoalMode(session, true);
-	assert.deepEqual((await api.state()).goal, { draft: { rounds: 20 } });
+	assert.deepEqual((await api.state()).goal, { draft: {} });
 	await api.setPlanMode(session, true);
 	assert.equal((await api.state()).goal, undefined);
 	await api.setGoalMode(session, true);
@@ -93,18 +96,18 @@ test("目标模式：开关发出目标后自动续轮到标完成，上限与�
 	assert.equal(await readFile(join(workspace, "核对.md"), "utf8"), "差异：无");
 	const goalPrompts = prompts.filter(({ system }) => system.includes("当前是目标模式"));
 	assert.match(goalPrompts[0].system, /当前是目标模式，目标：\n核对两张报价表\n\n一轮接一轮推进/);
-	assert.match(goalPrompts[0].user, /^核对两张报价表\n\n目标进度：第 1\/20 轮，已用 0 tokens。$/);
+	assert.match(goalPrompts[0].user, /^核对两张报价表\n\n目标进度：第 1 轮，已用 0 tokens。$/);
 	assert.ok(goalPrompts[0].tools.includes("update_todos") && goalPrompts[0].tools.includes("update_goal"));
 	const second = goalPrompts.find(({ user }) => user.startsWith("继续目标"));
-	assert.match(second.user, /^继续目标\n\n继续推进目标。\n目标进度：第 2\/20 轮/);
+	assert.match(second.user, /^继续目标\n\n继续推进目标。\n目标进度：第 2 轮，已用 \d+ tokens。\n/);
 	assert.match(second.user, /当前清单：\n- \[x\] 读 A 表\n- \[~\] 读 B 表/);
 	const rows = await api.history(session);
 	assert.deepEqual(
 		rows.map(({ input, goal }) => [input, goal]),
 		[
-			["核对两张报价表", { round: 1, limit: 20 }],
-			["继续目标", { round: 2, limit: 20, continued: true }],
-			["继续目标", { round: 3, limit: 20, continued: true }],
+			["核对两张报价表", { round: 1 }],
+			["继续目标", { round: 2, continued: true }],
+			["继续目标", { round: 3, continued: true }],
 		],
 	);
 	// 中间各轮不提醒，目标停下时提醒一次。
@@ -116,7 +119,7 @@ test("目标模式：开关发出目标后自动续轮到标完成，上限与�
 	desktop.focus(true);
 	// 不点「关闭」直接打开开关：界面显示待发上限，关上后回到已完成的目标。
 	await api.setGoalMode(session, true);
-	assert.deepEqual((await api.state()).goal, { draft: { rounds: 20 } });
+	assert.deepEqual((await api.state()).goal, { draft: {} });
 	await api.setGoalMode(session, false);
 	assert.equal((await api.state()).goal.goal.status, "complete");
 
@@ -128,15 +131,16 @@ test("目标模式：开关发出目标后自动续轮到标完成，上限与�
 	await api.controlGoal(session, "end");
 	assert.equal((await api.state()).goal, undefined);
 
-	// 二、请求批准档：等审批时不续轮；轮数上限 2，最后一轮收尾后为已到上限；继续再给 2 轮，
-	// 没调用工具的一轮暂停等回复，开关都被锁住，用户回复后恢复，第 4 轮收尾。
+	// 二、请求批准档：等审批时不续轮；tokens 预算 1 万：第 1 轮两次请求用满预算，第 2 轮收尾后为预算用完；
+	// 再给 1 万，没调用工具的第 3 轮暂停等回复，开关都被锁住，用户回复后恢复，第 4 轮又到预算而收尾。
 	desktop.choose(workspace);
 	const other = await api.chooseWorkspace();
 	await api.setWriteMode(other, "ask");
-	await api.setGoalMode(other, true, { rounds: 2 });
+	await assert.rejects(api.setGoalMode(other, true, { rounds: 2 }), /无效的目标上限/);
+	await api.setGoalMode(other, true, { tokens: 10_000 });
 	reply = ({ last, user, round }) => {
 		if (last.role === "tool") return { text: "写好了。" };
-		if (user.includes("这是最后一轮")) return { text: "总结：笔记已写好，还差复核。" };
+		if (user.includes("tokens 预算已用完，这是最后一轮")) return { text: "总结：笔记已写好，还差复核。" };
 		if (round === 1) return { toolCall: { name: "write_file", args: { path: "笔记.md", content: "一" } } };
 		return { text: "需要你决定用 A 还是 B。" };
 	};
@@ -148,19 +152,19 @@ test("目标模式：开关发出目标后自动续轮到标完成，上限与�
 	const limited = await goalOf((goal) => goal?.status === "limited");
 	await idle(other);
 	assert.equal(limited.rounds, 2);
-	assert.match(prompts.at(-1).user, /目标进度：第 2\/2 轮[\s\S]*这是最后一轮/);
+	assert.match(prompts.at(-1).user, /目标进度：第 2 轮，已用 10000 tokens（预算 10000）。[\s\S]*这是最后一轮/);
 	await api.controlGoal(other, "resume");
 	const waiting = await goalOf((goal) => goal?.status === "paused" && goal.waiting);
 	await idle(other);
-	assert.deepEqual(waiting.limit, { rounds: 4 });
+	assert.deepEqual(waiting.limit, { tokens: 20_000 });
 	assert.equal(waiting.reason, "这一轮没有调用工具，可能在等你回复");
 	await assert.rejects(api.setPlanMode(other, true), /目标进行中不能打开计划模式/);
 	await assert.rejects(api.setGoalMode(other, true), /请先结束当前目标/);
 	await api.submit(other, "用 A", false);
 	const again = await goalOf((goal) => goal?.status === "limited" && goal.rounds === 4);
 	await idle(other);
-	assert.equal(again.limit.rounds, 4);
-	assert.match(prompts.at(-1).user, /^用 A\n\n目标进度：第 4\/4 轮/);
+	assert.deepEqual(again.limit, { tokens: 20_000 });
+	assert.match(prompts.at(-1).user, /^用 A\n\n目标进度：第 4 轮，已用 20000 tokens（预算 20000）。/);
 	await api.controlGoal(other, "end");
 
 	// 三、计划卡「批准并持续执行」：目标原文带计划全文，批准消息只附一句。

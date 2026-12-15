@@ -679,17 +679,17 @@ function streamModel(model, context, options, session, owner, route = {}) {
  * @returns {Promise<boolean>} 是否按计划消息只读
  */
 /**
- * 校验 Main 随提交帧给出的目标标记：目标原文、是否来自计划卡，进行中的目标另有轮次、上限与是否为续轮。
+ * 校验 Main 随提交帧给出的目标标记：目标原文、是否来自计划卡，进行中的目标另有第几轮与是否为续轮。
  * @param {unknown} value 提交帧的 goal
- * @returns {{objective: string, planned?: true, round?: number, limit?: number, continued?: true} | undefined} 标记，没有目标时为空
+ * @returns {{objective: string, planned?: true, round?: number, continued?: true} | undefined} 标记，没有目标时为空
  */
 function submittedGoal(value) {
 	if (typeof value?.objective !== "string" || !value.objective.trim()) return undefined;
-	const counted = Number.isInteger(value.round) && value.round > 0 && Number.isInteger(value.limit);
+	const counted = Number.isInteger(value.round) && value.round > 0;
 	return {
 		objective: value.objective,
 		...(value.planned === true && { planned: true }),
-		...(counted && { round: value.round, limit: value.limit }),
+		...(counted && { round: value.round }),
 		...(counted && value.continued === true && { continued: true }),
 	};
 }
@@ -1527,9 +1527,7 @@ port.on("message", async ({ data: frame }) => {
 							...(agent && { agent }),
 							...(frame.plan === true && { plan: true }),
 							...(approval && { approve: approval.target }),
-							...(goal?.round && {
-								goal: { round: goal.round, limit: goal.limit, ...(goal.continued && { continued: true }) },
-							}),
+							...(goal?.round && { goal: { round: goal.round, ...(goal.continued && { continued: true }) } }),
 							...(note && { note }),
 						},
 						(prompt) => runtime.submit(frame.session, prompt, frame.attachments),

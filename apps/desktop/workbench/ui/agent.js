@@ -1723,7 +1723,8 @@ window.agentUI = (() => {
 				const continued = Boolean(record.goal?.continued);
 				goalDivider.hidden = !continued;
 				if (continued) {
-					const label = `继续目标 · 第 ${record.goal.round}/${record.goal.limit} 轮`;
+					// 旧版历史行另带轮数上限，现在只标第几轮。
+					const label = `继续目标 · 第 ${record.goal.round} 轮`;
 					if (goalDivider.firstChild.textContent !== label) goalDivider.firstChild.textContent = label;
 				}
 				prompt.hidden = !record.input || continued;

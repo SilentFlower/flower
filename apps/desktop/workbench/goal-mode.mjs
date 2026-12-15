@@ -3,13 +3,12 @@ import { checkedFinish, checkedTodos, todoStatuses } from "./goal-tools.mjs";
 
 /** 自动续出的一轮在对话里的原话。 */
 export const goalInput = "继续目标";
-/** 开关打开时的缺省上限：最多 20 轮，不限 tokens。 */
-export const defaultGoalLimit = Object.freeze({ rounds: 20 });
+/** 开关打开时的缺省上限：不限 tokens。轮数不设上限，与 Codex 相同。 */
+export const defaultGoalLimit = Object.freeze({});
 
 const statuses = ["active", "paused", "complete", "blocked", "limited"];
 // 计划卡转来的目标带计划全文（正文最多 20000 字符）。
 const objectiveLimit = 24000;
-const roundRange = [1, 200];
 const tokenRange = [10_000, 100_000_000];
 const todoMarks = { pending: "[ ]", active: "[~]", done: "[x]" };
 
@@ -18,27 +17,28 @@ function count(value) {
 }
 
 /**
- * 校验上限：轮数 1–200，tokens 可缺省（不限）或 1 万–1 亿。
- * @param {unknown} value { rounds, tokens? }
- * @returns {{rounds: number, tokens?: number}} 上限
+ * 校验上限：只有 tokens 预算，可缺省（不限）或 1 万–1 亿。
+ * @param {unknown} value { tokens? }
+ * @returns {{tokens?: number}} 上限
  */
 export function goalLimit(value) {
-	const keys = value && typeof value === "object" ? Object.keys(value) : [];
-	const { rounds, tokens } = value ?? {};
+	const plain = value && typeof value === "object" && !Array.isArray(value);
+	const tokens = plain ? value.tokens : undefined;
 	if (
-		keys.some((key) => key !== "rounds" && key !== "tokens") ||
-		!Number.isInteger(rounds) ||
-		rounds < roundRange[0] ||
-		rounds > roundRange[1] ||
+		!plain ||
+		Object.keys(value).some((key) => key !== "tokens") ||
 		(tokens !== undefined && (!Number.isInteger(tokens) || tokens < tokenRange[0] || tokens > tokenRange[1]))
 	)
 		throw new Error("无效的目标上限。");
-	return tokens === undefined ? { rounds } : { rounds, tokens };
+	return tokens === undefined ? {} : { tokens };
 }
 
 function storedLimit(value) {
+	// 0.1.14 之前的上限以轮数为主：读盘时去掉轮数，tokens 预算保留。
+	const plain = value && typeof value === "object" && !Array.isArray(value);
+	const { rounds: _rounds, ...rest } = plain ? value : {};
 	try {
-		return goalLimit(value);
+		return goalLimit(plain ? rest : value);
 	} catch {
 		return undefined;
 	}
@@ -113,20 +113,17 @@ export function goalTokens(goal) {
 }
 
 /**
- * 目标轮附在消息后、只交给模型的进度说明：轮次、用量、上限与当前清单；收尾轮另附收尾要求。
+ * 目标轮附在消息后、只交给模型的进度说明：第几轮、用量、预算与当前清单；收尾轮另附收尾要求。
  * @param {object} goal 目标
  * @param {{round: number, tokens: number, wrapUp: boolean, continued: boolean}} turn 本轮
  * @returns {string} 说明
  */
 export function goalNote(goal, { round, tokens, wrapUp, continued }) {
-	const cap = goal.limit.tokens === undefined ? "" : `（上限 ${goal.limit.tokens}）`;
-	const lines = [
-		...(continued ? ["继续推进目标。"] : []),
-		`目标进度：第 ${round}/${goal.limit.rounds} 轮，已用 ${tokens} tokens${cap}。`,
-	];
+	const cap = goal.limit.tokens === undefined ? "" : `（预算 ${goal.limit.tokens}）`;
+	const lines = [...(continued ? ["继续推进目标。"] : []), `目标进度：第 ${round} 轮，已用 ${tokens} tokens${cap}。`];
 	if (goal.todos.length)
 		lines.push("当前清单：", ...goal.todos.map(({ text, status }) => `- ${todoMarks[status]} ${text}`));
-	if (wrapUp) lines.push("这是最后一轮：不要开始新的工作，总结已完成的、还差的和建议的下一步。");
+	if (wrapUp) lines.push("tokens 预算已用完，这是最后一轮：不要开始新的工作，总结已完成的、还差的和建议的下一步。");
 	return lines.join("\n");
 }
 
@@ -179,7 +176,7 @@ export function createGoalDriver({ find, list, persist, submit, idle, notify, an
 	}
 
 	/**
-	 * 一轮进入终态时决定目标去向：标了完成或卡住的不再续，收尾轮为已到上限，没调用工具的暂停等回复，
+	 * 一轮进入终态时决定目标去向：标了完成或卡住的不再续，收尾轮为预算用完，没调用工具的暂停等回复，
 	 * 停止、失败与中断暂停并写明原因，其余仍进行中、等会话空闲续轮。
 	 * @param {object} entry 登记的一轮
 	 * @param {object} event 终态事件
@@ -197,7 +194,7 @@ export function createGoalDriver({ find, list, persist, submit, idle, notify, an
 		else if (goal.status !== "active") outcome = undefined;
 		else if (event.status === "succeeded" && entry.wrapUp) {
 			goal.status = "limited";
-			outcome = { status: "succeeded", text: "目标已到上限" };
+			outcome = { status: "succeeded", text: "目标预算已用完" };
 		} else if (event.status === "succeeded" && !entry.tools) {
 			pause(goal, "这一轮没有调用工具，可能在等你回复", true);
 			outcome = { status: "succeeded", text: "目标已暂停：等你回复" };
@@ -278,13 +275,12 @@ export function createGoalDriver({ find, list, persist, submit, idle, notify, an
 			if (goal.status !== "active") return { frame };
 			const round = goal.rounds + 1;
 			const tokens = goalTokens(goal);
-			// 用到最后一轮、或 tokens 已到上限时，这一轮只收尾。上限是软上限：一轮之内不打断。
-			const wrapUp = round >= goal.limit.rounds || (goal.limit.tokens !== undefined && tokens >= goal.limit.tokens);
+			// 只有 tokens 已到预算时这一轮只收尾。预算是软上限：一轮之内不打断。
+			const wrapUp = goal.limit.tokens !== undefined && tokens >= goal.limit.tokens;
 			return {
 				frame: {
 					...frame,
 					round,
-					limit: goal.limit.rounds,
 					...(wrapUp && { wrapUp: true }),
 					...(continued && { continued: true }),
 				},
@@ -313,7 +309,7 @@ export function createGoalDriver({ find, list, persist, submit, idle, notify, an
 		},
 
 		/**
-		 * 用户操作目标：暂停只停止续轮（当前轮做完为止）；继续从下一轮接着做，已到上限时各加一份原上限；
+		 * 用户操作目标：暂停只停止续轮（当前轮做完为止）；继续从下一轮接着做，预算用完时再加一份原预算；
 		 * 结束清除目标；改上限即时生效。调用方随后调用 settle。
 		 * @param {object} owner 会话
 		 * @param {"pause" | "resume" | "end" | "limit"} action 操作
@@ -330,14 +326,12 @@ export function createGoalDriver({ find, list, persist, submit, idle, notify, an
 				pause(goal, "你暂停了目标");
 			} else if (action === "resume") {
 				if (goal.status !== "paused" && goal.status !== "limited") throw new Error("目标已结束，不能继续。");
-				if (goal.status === "limited") {
-					goal.limit = {
-						rounds: Math.min(roundRange[1], goal.limit.rounds + goal.base.rounds),
-						...(goal.base.tokens !== undefined && {
-							tokens: Math.min(tokenRange[1], (goal.limit.tokens ?? 0) + goal.base.tokens),
-						}),
-					};
-				}
+				// 升级前按轮数用完的目标没有原预算，继续后不再设限。
+				if (goal.status === "limited")
+					goal.limit =
+						goal.base.tokens === undefined
+							? {}
+							: { tokens: Math.min(tokenRange[1], (goal.limit.tokens ?? 0) + goal.base.tokens) };
 				goal.status = "active";
 				delete goal.reason;
 				delete goal.waiting;
@@ -450,7 +444,7 @@ export function createGoalDriver({ find, list, persist, submit, idle, notify, an
 		},
 
 		/**
-		 * 界面状态：待发上限（开关打开时），或目标（含已用 tokens 与进行中一轮的开始时间）。
+		 * 界面状态：待发上限（开关打开时），或目标（含已做轮数、已用 tokens 与进行中一轮的开始时间）。
 		 * @param {object | undefined} owner 当前会话或草稿
 		 * @returns {{draft?: object, goal?: object} | undefined} 目标状态
 		 */

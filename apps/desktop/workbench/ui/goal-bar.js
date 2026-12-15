@@ -1,6 +1,6 @@
 window.flowerGoals = (() => {
 	const { button, element, feedback, icon, softScroll } = window.flowerUI;
-	const statusNames = { active: "进行中", paused: "已暂停", complete: "已完成", blocked: "卡住", limited: "已到上限" };
+	const statusNames = { active: "进行中", paused: "已暂停", complete: "已完成", blocked: "卡住", limited: "预算用完" };
 	const todoMarks = { pending: ["○", "待办"], active: ["▸", "进行中"], done: ["✓", "已完成"] };
 
 	/** 用时：不到 1 分写秒，不到 1 小时写分，再长写小时与分。@param {number} ms 毫秒 @returns {string} 如「6 分」 */
@@ -11,9 +11,9 @@ window.flowerGoals = (() => {
 		return `${Math.floor(minutes / 60)} 小时${minutes % 60 ? ` ${minutes % 60} 分` : ""}`;
 	}
 
-	/** 上限的一句话。@param {{rounds: number, tokens?: number}} limit 上限 @returns {string} 如「最多 20 轮 · 不限 tokens」 */
-	function limitText({ rounds, tokens }) {
-		return `最多 ${rounds} 轮 · ${tokens ? `tokens 上限 ${window.flowerUsage.tokens(tokens)}` : "不限 tokens"}`;
+	/** 预算的一句话。@param {{tokens?: number}} limit 上限 @returns {string} 如「不限 tokens」「tokens 预算 50 万」 */
+	function limitText({ tokens }) {
+		return tokens ? `tokens 预算 ${window.flowerUsage.tokens(tokens)}` : "不限 tokens";
 	}
 
 	/**
@@ -21,8 +21,8 @@ window.flowerGoals = (() => {
 	 * 状态全部来自 Main，操作结果以下一次推送的状态为准。
 	 * @param {HTMLElement} node 容器
 	 * @param {object} actions 目标操作
-	 * @param {(action: "pause" | "resume" | "end" | "limit", value?: object) => Promise<unknown>} actions.control 暂停、继续、结束或改上限
-	 * @param {(limit: {rounds: number, tokens?: number}) => Promise<unknown>} actions.draft 调整待发上限
+	 * @param {(action: "pause" | "resume" | "end" | "limit", value?: object) => Promise<unknown>} actions.control 暂停、继续、结束或改预算
+	 * @param {(limit: {tokens?: number}) => Promise<unknown>} actions.draft 调整待发预算
 	 * @param {(title: string, detail: string, apply: string, danger?: boolean) => Promise<boolean>} actions.confirm 确认框
 	 * @param {(node: HTMLElement) => {update(text: string): void}} actions.markdown 在节点中渲染 Markdown
 	 * @returns {(view: {draft?: object, goal?: object} | undefined) => void} 按 state.goal 刷新
@@ -37,7 +37,7 @@ window.flowerGoals = (() => {
 		const controls = element("div", "goal-actions");
 		const pause = button("暂停", () => run(() => actions.control("pause")));
 		const resume = button("继续", () => run(() => actions.control("resume")), "quiet goal-resume");
-		const adjust = button("调整上限", () => openLimit());
+		const adjust = button("调整预算", () => openLimit());
 		const end = button("结束", () => finish());
 		const close = button("关闭", () => run(() => actions.control("end")));
 		controls.append(pause, resume, adjust, end, close);
@@ -58,31 +58,21 @@ window.flowerGoals = (() => {
 		todos.append(todoSummary, todoList);
 		const form = element("form", "goal-limit");
 		form.hidden = true;
-		const rounds = element("input");
-		rounds.type = "number";
-		rounds.min = "1";
-		rounds.max = "200";
-		rounds.step = "1";
-		rounds.required = true;
-		rounds.setAttribute("aria-label", "最多轮数");
 		const tokens = element("input");
 		tokens.type = "number";
 		tokens.min = "1";
 		tokens.max = "10000";
 		tokens.step = "1";
 		tokens.placeholder = "不限";
-		tokens.setAttribute("aria-label", "tokens 上限（万）");
-		const roundsField = element("label", "goal-limit-field");
-		roundsField.append("最多 ", rounds, " 轮");
+		tokens.setAttribute("aria-label", "tokens 预算（万）");
 		const tokensField = element("label", "goal-limit-field");
-		tokensField.append("tokens 上限 ", tokens, " 万");
+		tokensField.append("tokens 预算 ", tokens, " 万");
 		const save = button("保存", () => {}, "primary");
 		save.type = "submit";
 		const cancel = button("取消", () => closeLimit(), "secondary");
 		form.append(
-			roundsField,
 			tokensField,
-			element("span", "goal-limit-hint", "与用量统计同口径；一轮之内不打断"),
+			element("span", "goal-limit-hint", "留空为不限；与用量统计同口径，一轮之内不打断"),
 			cancel,
 			save,
 		);
@@ -131,11 +121,10 @@ window.flowerGoals = (() => {
 		function openLimit() {
 			const limit = current?.goal?.limit ?? current?.draft;
 			if (!limit) return;
-			rounds.value = String(limit.rounds);
 			tokens.value = limit.tokens ? String(Math.round(limit.tokens / 10_000)) : "";
 			form.hidden = false;
 			sync();
-			rounds.focus();
+			tokens.focus();
 		}
 		function closeLimit() {
 			form.hidden = true;
@@ -144,10 +133,7 @@ window.flowerGoals = (() => {
 		}
 		form.addEventListener("submit", async (event) => {
 			event.preventDefault();
-			const limit = {
-				rounds: Number(rounds.value),
-				...(tokens.value && { tokens: Number(tokens.value) * 10_000 }),
-			};
+			const limit = tokens.value ? { tokens: Number(tokens.value) * 10_000 } : {};
 			const saved = await run(() => (current?.goal ? actions.control("limit", limit) : actions.draft(limit)));
 			if (saved) closeLimit();
 		});
@@ -157,13 +143,13 @@ window.flowerGoals = (() => {
 			closeLimit();
 		});
 
-		/** 进度一行：轮数、tokens 与用时；进行中的一轮计入用时。@returns {string} 进度 */
+		/** 进度一行：已用 tokens（有预算时带预算）与用时；进行中的一轮计入用时。@returns {string} 进度 */
 		function progress() {
 			const goal = current.goal;
 			const used = window.flowerUsage.tokens(goal.tokens);
 			const cap = goal.limit.tokens ? ` / ${window.flowerUsage.tokens(goal.limit.tokens)}` : "";
 			const elapsed = goal.activeMs + (goal.runningSince ? Math.max(0, Date.now() - goal.runningSince) : 0);
-			return `第 ${goal.rounds}/${goal.limit.rounds} 轮 · ${used}${cap} tokens · ${duration(elapsed)}`;
+			return `${used}${cap} tokens · ${duration(elapsed)}`;
 		}
 
 		/** 按状态刷新文字、按钮与各区块。@returns {void} */
@@ -182,9 +168,11 @@ window.flowerGoals = (() => {
 			const live = status === "active" || status === "paused";
 			pause.hidden = status !== "active";
 			resume.hidden = status !== "paused" && status !== "limited";
-			resume.textContent = status === "limited" ? `再做 ${goal.base?.rounds ?? goal.limit.rounds} 轮` : "继续";
+			// 升级前按轮数用完的目标没有原预算，只能直接继续。
+			resume.textContent =
+				status === "limited" && goal.base?.tokens ? `再给 ${window.flowerUsage.tokens(goal.base.tokens)} tokens` : "继续";
 			adjust.hidden = !form.hidden || !(live || !goal);
-			// 已到上限还能接着做，与进行中、已暂停一样用「结束」；已完成与卡住只剩「关闭」。
+			// 预算用完还能接着做，与进行中、已暂停一样用「结束」；已完成与卡住只剩「关闭」。
 			end.hidden = !live && status !== "limited";
 			close.hidden = status !== "complete" && status !== "blocked";
 			for (const control of [pause, resume, adjust, end, close, save, cancel]) control.disabled = waiting;
@@ -200,7 +188,7 @@ window.flowerGoals = (() => {
 			}
 			const reasonText =
 				status === "limited"
-					? "最后一轮已总结做到哪、还差什么；可以再给几轮接着做。"
+					? "最后一轮已总结做到哪、还差什么；可以再给一份预算接着做。"
 					: status === "paused"
 						? (goal.reason ?? "")
 						: "";

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createGoalDriver, goalLimit, goalNote, restoredGoal } from "../workbench/goal-mode.mjs";
+import { createGoalDriver, goalLimit, goalNote, restoredGoal, storedGoalDraft } from "../workbench/goal-mode.mjs";
 
 /** 用内存会话与假提交搭起驱动；提交时按 Main 的做法取标记并登记。 */
 function setup({ idle = () => true, submitError } = {}) {
@@ -41,16 +41,20 @@ function setup({ idle = () => true, submitError } = {}) {
 	return { owner, driver, submitted, notices, send, finish };
 }
 
-test("上限与读取：校验范围，不合法的目标按没有处理，进行中的目标重启后为已暂停", () => {
-	assert.deepEqual(goalLimit({ rounds: 20 }), { rounds: 20 });
-	assert.deepEqual(goalLimit({ rounds: 5, tokens: 200_000 }), { rounds: 5, tokens: 200_000 });
+test("上限与读取：只有 tokens 预算，不合法的目标按没有处理，进行中的目标重启后为已暂停", () => {
+	assert.deepEqual(goalLimit({}), {});
+	assert.deepEqual(goalLimit({ tokens: 200_000 }), { tokens: 200_000 });
+	// 轮数上限已去掉：接口传入轮数一律拒绝。
 	for (const bad of [
-		{ rounds: 0 },
-		{ rounds: 201 },
-		{ rounds: 2.5 },
-		{ rounds: 3, tokens: 9999 },
-		{ rounds: 3, x: 1 },
+		{ rounds: 20 },
+		{ rounds: 5, tokens: 200_000 },
+		{ tokens: 9999 },
+		{ tokens: 100_000_001 },
+		{ tokens: 2.5 },
+		{ x: 1 },
+		[],
 		null,
+		undefined,
 	])
 		assert.throws(() => goalLimit(bad), /无效的目标上限/);
 	assert.equal(restoredGoal({ objective: "x" }), undefined);
@@ -58,8 +62,8 @@ test("上限与读取：校验范围，不合法的目标按没有处理，进�
 		id: "g1",
 		objective: "整理报价",
 		status: "active",
-		limit: { rounds: 20 },
-		base: { rounds: 20 },
+		limit: {},
+		base: {},
 		rounds: 3,
 		todos: [
 			{ text: "读表", status: "done" },
@@ -75,22 +79,51 @@ test("上限与读取：校验范围，不合法的目标按没有处理，进�
 	assert.deepEqual(restored.todos, [{ text: "读表", status: "done" }]);
 	assert.deepEqual(restored.requests, { r1: 100, r2: 0 });
 	assert.equal(restoredGoal({ ...stored, status: "complete", summary: "已完成" }).status, "complete");
+	assert.equal(restoredGoal({ ...stored, limit: { tokens: 1 } }), undefined);
+});
+
+test("升级：旧记录的轮数上限去掉，tokens 预算保留；按轮数用完的目标继续后不再设限", () => {
+	const old = {
+		id: "g1",
+		objective: "整理报价",
+		status: "limited",
+		limit: { rounds: 20 },
+		base: { rounds: 20 },
+		rounds: 20,
+		todos: [],
+		requests: {},
+		activeMs: 0,
+		createdAt: 1,
+	};
+	const restored = restoredGoal(old);
+	assert.deepEqual([restored.limit, restored.base, restored.status], [{}, {}, "limited"]);
+	const budget = restoredGoal({ ...old, limit: { rounds: 4, tokens: 40_000 }, base: { rounds: 2, tokens: 20_000 } });
+	assert.deepEqual([budget.limit, budget.base], [{ tokens: 40_000 }, { tokens: 20_000 }]);
+	assert.equal(restoredGoal({ ...old, limit: { rounds: 20, tokens: 1 } }), undefined);
+	assert.deepEqual(storedGoalDraft({ rounds: 20 }), {});
+	assert.deepEqual(storedGoalDraft({ rounds: 3, tokens: 50_000 }), { tokens: 50_000 });
+	assert.equal(storedGoalDraft(undefined), undefined);
+	const { owner, driver } = setup();
+	owner.goal = restored;
+	driver.control(owner, "resume");
+	assert.deepEqual([owner.goal.status, owner.goal.limit], ["active", {}]);
 });
 
 test("开关与开始：与计划开关互斥，发出的第一条为第 1 轮并带进度说明", () => {
 	const { owner, driver, send } = setup();
 	driver.draft(owner, true);
-	assert.deepEqual(owner.goalDraft, { rounds: 20 });
+	assert.deepEqual(owner.goalDraft, {});
 	assert.equal(owner.planMode, undefined);
-	driver.draft(owner, true, { rounds: 3, tokens: 50_000 });
+	assert.throws(() => driver.draft(owner, true, { rounds: 3 }), /无效的目标上限/);
+	driver.draft(owner, true, { tokens: 50_000 });
 	driver.start(owner, "把报价表核对完");
 	assert.equal(owner.goalDraft, undefined);
-	assert.deepEqual(owner.goal.limit, { rounds: 3, tokens: 50_000 });
+	assert.deepEqual(owner.goal.limit, { tokens: 50_000 });
 	assert.throws(() => driver.draft(owner, true), /请先结束当前目标/);
 	assert.throws(() => driver.start(owner, "另一个"), /请先结束当前目标/);
 	const marker = driver.marker(owner);
-	assert.deepEqual(marker.frame, { objective: "把报价表核对完", round: 1, limit: 3 });
-	assert.equal(marker.note, "目标进度：第 1/3 轮，已用 0 tokens（上限 50000）。");
+	assert.deepEqual(marker.frame, { objective: "把报价表核对完", round: 1 });
+	assert.equal(marker.note, "目标进度：第 1 轮，已用 0 tokens（预算 50000）。");
 	send("把报价表核对完");
 	assert.equal(owner.goal.rounds, 1);
 	assert.deepEqual(owner.goal.requests, { r1: 0 });
@@ -108,41 +141,49 @@ test("续轮：一轮调用过工具且会话空闲时提交「继续目标」�
 	await driver.settle("s1");
 	assert.equal(submitted.length, 2);
 	assert.equal(submitted[1].input, "继续目标");
-	assert.deepEqual(submitted[1].marker.frame, { objective: "目标", round: 2, limit: 20, continued: true });
-	assert.match(submitted[1].marker.note, /^继续推进目标。\n目标进度：第 2\/20 轮/);
+	assert.deepEqual(submitted[1].marker.frame, { objective: "目标", round: 2, continued: true });
+	assert.equal(submitted[1].marker.note, "继续推进目标。\n目标进度：第 2 轮，已用 0 tokens。");
 	assert.equal(owner.goal.activeMs, 60_000);
 });
 
-test("上限：轮数用完时最后一轮带收尾说明，结束为已到上限；继续各加一份原值", async () => {
+test("不限轮数：不设预算时超过 20 轮也一直续，不收尾", async () => {
 	const { owner, driver, submitted, finish, send } = setup();
-	driver.start(owner, "目标", { limit: { rounds: 2, tokens: 20_000 } });
+	driver.start(owner, "目标");
 	send("目标");
-	finish("r1");
-	await driver.settle("s1");
-	const last = submitted[1].marker;
-	assert.equal(last.frame.wrapUp, true);
-	assert.match(last.note, /这是最后一轮：不要开始新的工作/);
-	assert.deepEqual(finish("r2"), { status: "succeeded", text: "目标已到上限" });
-	assert.equal(owner.goal.status, "limited");
-	await driver.settle("s1");
-	assert.equal(submitted.length, 2);
-	driver.control(owner, "resume");
-	assert.deepEqual(owner.goal.limit, { rounds: 4, tokens: 40_000 });
-	await driver.settle("s1");
-	assert.equal(submitted[2].marker.frame.round, 3);
-	assert.equal(submitted[2].marker.frame.wrapUp, undefined);
+	for (let round = 1; round < 25; round++) {
+		assert.deepEqual(finish(`r${round}`), { quiet: true });
+		await driver.settle("s1");
+	}
+	assert.equal(submitted.length, 25);
+	assert.equal(submitted.at(-1).marker.frame.round, 25);
+	assert.equal(
+		submitted.some(({ marker }) => marker.frame.wrapUp),
+		false,
+	);
+	assert.equal(owner.goal.status, "active");
 });
 
-test("tokens 上限：累计超过后下一轮只收尾", async () => {
+test("tokens 预算：累计到预算后下一轮只收尾，结束为预算用完；继续再加一份原预算", async () => {
 	const { owner, driver, submitted, finish, send } = setup();
-	driver.start(owner, "目标", { limit: { rounds: 20, tokens: 10_000 } });
+	driver.start(owner, "目标", { limit: { tokens: 10_000 } });
 	send("目标");
 	driver.usage("s1", "r1", { input: 6000, cacheRead: 3000, cacheWrite: 500, output: 1000, reasoning: 99 });
 	assert.equal(owner.goal.requests.r1, 10_500);
 	finish("r1");
 	await driver.settle("s1");
-	assert.equal(submitted[1].marker.frame.wrapUp, true);
-	assert.match(submitted[1].marker.note, /已用 10500 tokens（上限 10000）/);
+	const last = submitted[1].marker;
+	assert.equal(last.frame.wrapUp, true);
+	assert.match(last.note, /已用 10500 tokens（预算 10000）/);
+	assert.match(last.note, /tokens 预算已用完，这是最后一轮：不要开始新的工作/);
+	assert.deepEqual(finish("r2"), { status: "succeeded", text: "目标预算已用完" });
+	assert.equal(owner.goal.status, "limited");
+	await driver.settle("s1");
+	assert.equal(submitted.length, 2);
+	driver.control(owner, "resume");
+	assert.deepEqual(owner.goal.limit, { tokens: 20_000 });
+	await driver.settle("s1");
+	assert.equal(submitted[2].marker.frame.round, 3);
+	assert.equal(submitted[2].marker.frame.wrapUp, undefined);
 });
 
 test("暂停：没有调用工具时等回复，用户回复即恢复；停止、失败与用户暂停各自的去向", async () => {
@@ -201,7 +242,7 @@ test("结束标记：标完成或卡住后不再续轮并按目标提醒；清�
 	assert.equal(submitted.length, 1);
 	// 已完成的目标不挡开关：打开后界面显示待发上限，关上后回到已完成的目标。
 	driver.draft(owner, true);
-	assert.deepEqual(driver.view(owner), { draft: { rounds: 20 } });
+	assert.deepEqual(driver.view(owner), { draft: {} });
 	driver.draft(owner, false);
 	assert.equal(driver.view(owner).goal.status, "complete");
 	assert.throws(
@@ -236,11 +277,11 @@ test("结束与替换：结束后迟到的终态按普通消息处理；续轮�
 	// 进行中的轮次已作废，之后不会再改目标。
 	assert.equal(finish("r2"), undefined);
 	assert.equal(owner.goal.status, "paused");
-	assert.throws(() => driver.control(owner, "limit", { rounds: 0 }), /无效的目标上限/);
-	driver.control(owner, "limit", { rounds: 9 });
-	assert.deepEqual(owner.goal.base, { rounds: 9 });
+	assert.throws(() => driver.control(owner, "limit", { rounds: 9 }), /无效的目标上限/);
+	driver.control(owner, "limit", { tokens: 90_000 });
+	assert.deepEqual([owner.goal.limit, owner.goal.base], [{ tokens: 90_000 }, { tokens: 90_000 }]);
 	assert.equal(driver.view(owner).goal.rounds, 1);
-	assert.deepEqual(driver.view({ goalDraft: { rounds: 4 } }), { draft: { rounds: 4 } });
+	assert.deepEqual(driver.view({ goalDraft: { tokens: 40_000 } }), { draft: { tokens: 40_000 } });
 });
 
 test("回执晚于运行事件：先到的开始、工具调用与终态在登记时并入", () => {

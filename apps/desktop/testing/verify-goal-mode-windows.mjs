@@ -6,8 +6,8 @@ import { setTimeout } from "node:timers/promises";
 import { startMockModel } from "./mock-model.mjs";
 import { clickSend } from "./workspace-chip.mjs";
 
-// 目标模式的 Windows 实机验收：开关与「/goal」、待发上限、自动续轮与分隔行、清单与依据、只提醒一次、
-// 请求批准档等审批、上限与「再做 N 轮」、等回复与回复后恢复、暂停与停止、重启后已暂停、计划卡转目标、深色窄窗。
+// 目标模式的 Windows 实机验收：开关与「/goal」、待发预算、自动续轮与分隔行、清单与依据、只提醒一次、
+// 请求批准档等审批、tokens 预算与「再给 N tokens」、等回复与回复后恢复、暂停与停止、重启后已暂停、计划卡转目标、深色窄窗。
 const [productArg, evidenceArg, toolingArg] = process.argv.slice(2);
 assert(
 	process.platform === "win32" && toolingArg,
@@ -53,7 +53,7 @@ async function reply(messages) {
 		return { toolCall: { name: "submit_plan", args: { title: "整理笔记", plan: "## 步骤\n\n1. 读笔记\n2. 改格式" } } };
 	if (!system.includes("当前是目标模式")) return { text: "收到。" };
 	const objective = system.match(/当前是目标模式，目标：\n(.*)/)?.[1] ?? "";
-	const round = Number(user.match(/第 (\d+)\/\d+ 轮/)?.[1] ?? 0);
+	const round = Number(user.match(/第 (\d+) 轮/)?.[1] ?? 0);
 	const result = last.role === "tool" ? text(last) : "";
 	if (objective.startsWith("核对两张报价表")) {
 		if (result.includes("3/3 已完成"))
@@ -80,11 +80,16 @@ async function reply(messages) {
 	}
 	if (objective.startsWith("执行已批准的计划"))
 		return last.role === "tool" ? { text: "好了。" } : finish("complete", "笔记已按计划整理。");
-	// 慢任务：每轮更新一次清单，一直做到上限，用于暂停、停止与重启。
+	// 慢任务：每轮更新一次清单，不设预算时一直做下去，用于暂停、停止与重启。
 	if (last.role === "tool") return { text: "这一轮做完了。" };
 	return todos([[`第 ${round} 步`, "active"]]);
 }
-const fixture = await startMockModel({ attachmentReply: reply });
+// 每次对话请求计 5000 tokens（输入 4000、输出 1000），用来走到 tokens 预算。
+const fixture = await startMockModel({
+	attachmentReply: reply,
+	usage: ({ kind }) =>
+		kind === "chat" ? { prompt_tokens: 4000, completion_tokens: 1000, total_tokens: 5000 } : undefined,
+});
 
 const results = [];
 let app;
@@ -183,13 +188,13 @@ try {
 	);
 	const session = await newSession();
 
-	step("一、开关：工具栏「目标」与「/goal」切换同一开关，与「计划」互斥；目标条显示待发上限，可调整");
+	step("一、开关：工具栏「目标」与「/goal」切换同一开关，与「计划」互斥；目标条显示待发预算，可调整");
 	const toggle = by("goal-mode");
 	assert.equal(await toggle.getAttribute("aria-pressed"), "false");
 	assert(await bar().isHidden());
 	await toggle.click();
 	await until(async () => (await toggle.getAttribute("aria-pressed")) === "true", "打开目标开关");
-	await bar().locator(".goal-meta", { hasText: "发出的下一条消息就是目标 · 最多 20 轮 · 不限 tokens" }).waitFor();
+	await bar().locator(".goal-meta", { hasText: "发出的下一条消息就是目标 · 不限 tokens" }).waitFor();
 	await by("plan-mode").click();
 	await until(async () => (await by("plan-mode").getAttribute("aria-pressed")) === "true", "打开计划开关");
 	assert.equal(await toggle.getAttribute("aria-pressed"), "false");
@@ -199,20 +204,21 @@ try {
 	await by("prompt").press("Enter");
 	await until(async () => (await toggle.getAttribute("aria-pressed")) === "true", "「/goal」打开开关");
 	assert.equal(await by("plan-mode").getAttribute("aria-pressed"), "false");
-	await barButton("调整上限").click();
-	await bar().locator(".goal-limit input").first().fill("30");
-	await bar().locator(".goal-limit input").nth(1).fill("500");
+	await barButton("调整预算").click();
+	// 只剩 tokens 预算一栏，没有轮数。
+	assert.equal(await bar().locator(".goal-limit input").count(), 1);
+	await bar().locator(".goal-limit input").fill("500");
 	await barButton("保存").click();
-	await bar().locator(".goal-meta", { hasText: "最多 30 轮 · tokens 上限 500 万" }).waitFor();
-	assert.deepEqual((await state()).goal.draft, { rounds: 30, tokens: 5_000_000 });
-	await barButton("调整上限").click();
-	await bar().locator(".goal-limit input").first().fill("20");
-	await bar().locator(".goal-limit input").nth(1).fill("");
+	await bar().locator(".goal-meta", { hasText: "tokens 预算 500 万" }).waitFor();
+	assert.deepEqual((await state()).goal.draft, { tokens: 5_000_000 });
+	await barButton("调整预算").click();
+	await bar().locator(".goal-limit input").fill("");
 	await barButton("保存").click();
-	await bar().locator(".goal-meta", { hasText: "最多 20 轮 · 不限 tokens" }).waitFor();
+	await bar().locator(".goal-meta", { hasText: "发出的下一条消息就是目标 · 不限 tokens" }).waitFor();
+	assert.deepEqual((await state()).goal.draft, {});
 	await shot("01-待发");
 	results.push(
-		"工具栏「目标」与「/goal」切换同一开关，与「计划」互斥；目标条写明待发上限，「调整上限」改轮数与 tokens 后即存",
+		"工具栏「目标」与「/goal」切换同一开关，与「计划」互斥；目标条写明待发预算（缺省不限 tokens），「调整预算」只有 tokens 一栏，留空为不限，改后即存",
 	);
 
 	step("二、自动续轮：模型连做三轮，续轮显示为分隔行，标完成后显示依据与清单，只提醒一次");
@@ -228,8 +234,8 @@ try {
 	await idle();
 	assert.equal(done.rounds, 3);
 	assert.equal(await readFile(join(workspace, "核对.md"), "utf8"), "差异：无\n");
-	await page.locator("#timeline .goal-divider", { hasText: "继续目标 · 第 2/20 轮" }).waitFor();
-	await page.locator("#timeline .goal-divider", { hasText: "继续目标 · 第 3/20 轮" }).waitFor();
+	await page.locator("#timeline .goal-divider", { hasText: "继续目标 · 第 2 轮" }).waitFor();
+	await page.locator("#timeline .goal-divider", { hasText: "继续目标 · 第 3 轮" }).waitFor();
 	// 续轮的原话在节点里，只是不显示成气泡。
 	const bubbles = await evaluate(
 		() =>
@@ -238,7 +244,8 @@ try {
 			).length,
 	);
 	assert.equal(bubbles, 0);
-	assert.match(await bar().locator(".goal-meta").innerText(), /第 3\/20 轮 · 0 tokens · \d+ 秒/);
+	// 三轮各两次请求，共 3 万 tokens；进度只写 tokens 与用时，不写轮数。
+	assert.match(await bar().locator(".goal-meta").innerText(), /^3 万 tokens · \d+ 秒$/);
 	assert((await goal()).activeMs > 0, "用时计入各轮");
 	await bar().locator(".goal-state", { hasText: "已完成" }).waitFor();
 	await bar().locator(".goal-summary-body code", { hasText: "核对.md" }).waitFor();
@@ -268,17 +275,19 @@ try {
 	await barButton("关闭").click();
 	await until(async () => (await state()).goal === undefined, "关闭目标条");
 	results.push(
-		"发出目标后模型不需用户发消息连做三轮，续轮在对话里是「继续目标 · 第 k/20 轮」分隔行；标完成后目标条显示已完成、Markdown 依据与清单 3/3，系统通知只有一次「目标已完成」",
+		"发出目标后模型不需用户发消息连做三轮，续轮在对话里是「继续目标 · 第 k 轮」分隔行，目标条进度为「3 万 tokens · N 秒」；标完成后显示已完成、Markdown 依据与清单 3/3，系统通知只有一次「目标已完成」",
 	);
 
-	step("三、请求批准档等审批；上限 2 轮收尾为已到上限；「再做 2 轮」后没调用工具的一轮暂停等回复，开关锁住，回复后恢复");
+	step(
+		"三、请求批准档等审批；tokens 预算 1 万用完后收尾为预算用完；「再给 1 万 tokens」后没调用工具的一轮暂停等回复，开关锁住，回复后恢复",
+	);
 	const second = await newSession();
 	await evaluate((id) => window.flower.setWriteMode(id, "ask"), second);
 	await by("goal-mode").click();
-	await barButton("调整上限").click();
-	await bar().locator(".goal-limit input").first().fill("2");
+	await barButton("调整预算").click();
+	await bar().locator(".goal-limit input").fill("1");
 	await barButton("保存").click();
-	await bar().locator(".goal-meta", { hasText: "最多 2 轮" }).waitFor();
+	await bar().locator(".goal-meta", { hasText: "tokens 预算 1 万" }).waitFor();
 	await sendText("写笔记");
 	await by("write-approval").waitFor();
 	await setTimeout(500);
@@ -286,17 +295,25 @@ try {
 	await bar().locator(".goal-state", { hasText: "进行中" }).waitFor();
 	await shot("03-进行中待审批");
 	await by("write-allow").click();
-	const limited = await goalIs("limited", "已到上限");
+	// 第 1 轮写文件加回复两次请求用满 1 万，第 2 轮只收尾。
+	const limited = await goalIs("limited", "预算用完");
 	await idle();
 	assert.equal(limited.rounds, 2);
-	assert.match(calls.findLast(({ user }) => user.includes("第 2/2 轮")).user, /这是最后一轮/);
-	await barButton("再做 2 轮").click();
+	assert.match(
+		calls.findLast(({ user }) => user.includes("第 2 轮")).user,
+		/已用 10000 tokens（预算 10000）。[\s\S]*tokens 预算已用完，这是最后一轮/,
+	);
+	// 收尾的第 2 轮又用了 5000：预算是软上限，一轮之内不打断。
+	await bar().locator(".goal-state", { hasText: "预算用完" }).waitFor();
+	await bar().locator(".goal-meta", { hasText: "1.5 万 / 1 万 tokens" }).waitFor();
+	await shot("03b-预算用完");
+	await barButton("再给 1 万 tokens").click();
 	const waiting = await until(async () => {
 		const current = await goal();
 		return current?.status === "paused" && current.waiting && current;
 	}, "等回复");
 	await idle();
-	assert.deepEqual(waiting.limit, { rounds: 4 });
+	assert.deepEqual(waiting.limit, { tokens: 20_000 });
 	await bar().locator(".goal-reason", { hasText: "这一轮没有调用工具，可能在等你回复" }).waitFor();
 	for (const id of ["goal-mode", "plan-mode"]) {
 		assert(await by(id).isDisabled());
@@ -309,20 +326,20 @@ try {
 		return current?.status === "limited" && current.rounds === 4 && current;
 	}, "回复后恢复并收尾");
 	await idle();
-	assert.equal(again.limit.rounds, 4);
+	assert.deepEqual(again.limit, { tokens: 20_000 });
 	assert.equal(await readFile(join(workspace, "笔记.md"), "utf8"), "一\n");
 	await barButton("结束").click();
 	await by("confirm-apply").click();
 	await until(async () => (await state()).goal === undefined, "结束目标");
 	results.push(
-		"请求批准档下待审批时停在第 1 轮，允许后接着做；最多 2 轮时第 2 轮收尾后为「已到上限」，「再做 2 轮」后没调用工具的一轮暂停并写明在等回复，「目标」「计划」开关停用并说明；回复后恢复续轮，第 4 轮收尾",
+		"请求批准档下待审批时停在第 1 轮，允许后接着做；tokens 预算 1 万用满后第 2 轮收尾，状态为「预算用完」、进度「1.5 万 / 1 万 tokens」；「再给 1 万 tokens」后没调用工具的一轮暂停并写明在等回复，「目标」「计划」开关停用并说明；回复后恢复续轮，第 4 轮再到预算而收尾",
 	);
 
 	step("四、暂停与停止：暂停在当前轮结束后不再续；停止按钮结束本轮并暂停");
 	const third = await newSession();
 	await evaluate((id) => window.flower.setWriteMode(id, "auto"), third);
 	await by("goal-mode").click();
-	await barButton("调整上限").waitFor();
+	await barButton("调整预算").waitFor();
 	const pausing = holdNext();
 	await sendText("慢慢整理资料");
 	await until(async () => (await goal())?.status === "active", "目标开始");
