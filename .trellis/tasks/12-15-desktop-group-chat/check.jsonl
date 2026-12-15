@@ -1,0 +1,5 @@
+{"file": ".trellis/tasks/12-15-desktop-partner-group-chat/prd.md", "reason": "父任务：来源、决定、子任务分工与整体验收"}
+{"file": ".trellis/tasks/12-15-desktop-partner-group-chat/research/cindy-qone-multi-agent.md", "reason": "Cindy 伙伴、群聊、分工的参照"}
+{"file": ".trellis/tasks/12-15-desktop-partner-group-chat/research/orca-bots.md", "reason": "Orca Group rooms 与编排的参照"}
+{"file": ".trellis/tasks/12-15-desktop-group-chat/research/runtime-reuse.md", "reason": "核对 lane 入口是否改全"}
+{"file": ".trellis/spec/flower-desktop/frontend/workbench-contracts.md", "reason": "伙伴、侧边追问、工具权限、记忆等现有契约"}

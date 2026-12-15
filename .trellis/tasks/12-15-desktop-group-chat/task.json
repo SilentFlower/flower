@@ -1,0 +1,47 @@
+{
+  "id": "desktop-group-chat",
+  "name": "desktop-group-chat",
+  "title": "Desktop：伙伴群聊讨论",
+  "description": "",
+  "status": "completed",
+  "dev_type": null,
+  "scope": null,
+  "package": "flower-desktop",
+  "priority": "P2",
+  "creator": "silentflower",
+  "assignee": "silentflower",
+  "createdAt": "2026-12-15",
+  "completedAt": "2026-12-15",
+  "closeout": {
+    "status": "closed",
+    "closedAt": "2026-12-15T19:04:00Z",
+    "blockers": []
+  },
+  "branch": null,
+  "base_branch": "main",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [],
+  "parent": "12-15-desktop-partner-group-chat",
+  "relatedFiles": [],
+  "notes": "",
+  "meta": {},
+  "progress": {
+    "completedSteps": [
+      "发言调度与回复切取（group-turns.mjs）",
+      "群存储与群聊记录（groups.mjs）",
+      "worker 的群聊提示段与群请求原话",
+      "Main 的群调度与 lane 入口（审批、命令、MCP、记忆、工作区忙碌、提醒）",
+      "侧栏群行、「＋」菜单、群设置页与群聊面板",
+      "测试与 Windows 验收（gc-candidate-1～5）",
+      "Check-All（CHK-001～004、FBK-001～002 已修复，重检通过）",
+      "规范更新"
+    ],
+    "partialStep": null,
+    "nextStep": "伙伴与群聊一起发版（父任务 D4），或规划子任务 3「群聊负责人分工」（12-15-desktop-group-division）",
+    "notes": "",
+    "updatedAt": "2026-12-15T19:04:00Z"
+  }
+}
