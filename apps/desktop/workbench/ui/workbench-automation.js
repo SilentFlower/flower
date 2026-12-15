@@ -836,18 +836,8 @@
 		function packageActions(extension, current, trigger) {
 			if (extension.kind === "agent")
 				return [
-					!extension.error && ["编辑", () => showAgentForm(extension)],
-					extension.place === "project" &&
-						!extension.error && [
-							"复制为个人子代理",
-							() =>
-								invoke(trigger, extStatus, async () => {
-									const copied = await host.copyAgentToPersonal(current?.id, extension.ref);
-									if (extensions.hidden) return;
-									await renderExtensions();
-									feedback(extStatus, `已复制为个人子代理「${copied.name}」，所有工作区可用。`);
-								}),
-						],
+					// 只有内置角色能在 Flower 里改模型；个人与工作区角色只能停用，个人角色还能删除。
+					extension.place === "builtin" && !extension.error && ["编辑", () => showAgentForm(extension)],
 					extension.place === "personal" && [
 						"删除",
 						() =>
@@ -972,14 +962,7 @@
 					);
 				if (extension.promptOverridden)
 					identity.append(element("span", "skill-note", "提示词已改过，可在编辑里恢复默认。"));
-				if (extension.origin)
-					identity.append(
-						element(
-							"span",
-							"skill-note",
-							`同步自 ${extension.origin.source}。在 Claude Code 里改了以后，再从「导入 › 从 Claude Code 同步」覆盖。`,
-						),
-					);
+				if (extension.origin) identity.append(element("span", "skill-note", `同步自 ${extension.origin.source}。`));
 				identity.append(element("span", "skill-note", `位置：${extension.location}`));
 			} else if (!skill)
 				identity.append(
@@ -1083,9 +1066,9 @@
 			}
 		}
 
-		/** 新建或编辑子代理：与技能表单相同的子视图。@param {object} [agent] 编辑时的子代理详情 @returns {void} */
+		/** 编辑内置子代理的模型：与技能表单相同的子视图。@param {object} agent 内置子代理详情 @returns {void} */
 		function showAgentForm(agent) {
-			formOrigin = agent && packageKey(agent);
+			formOrigin = packageKey(agent);
 			detailId = undefined;
 			detailRevision++;
 			packageCatalog.hidden = true;
@@ -1098,12 +1081,11 @@
 				"extension-description",
 			])
 				by(id).hidden = true;
-			const title = agent ? "编辑子代理" : "新建子代理";
-			by("extension-heading").textContent = title;
+			by("extension-heading").textContent = "编辑子代理";
 			management.crumbs(by("extension-crumbs"), [
 				{ text: "技能与扩展", go: () => void leaveSkillForm(undefined, true) },
-				...(agent ? [{ text: agent.label, go: () => void leaveSkillForm() }] : []),
-				{ text: title },
+				{ text: agent.label, go: () => void leaveSkillForm() },
+				{ text: "编辑子代理" },
 			]);
 			feedback(extStatus, "");
 			by("management-page").scrollTop = 0;
@@ -1307,7 +1289,6 @@
 			perform();
 		};
 		by("skill-new").onclick = fromImportMenu(() => showSkillForm());
-		by("agent-new").onclick = fromImportMenu(() => showAgentForm());
 		by("skill-write-ai").onclick = fromImportMenu(() => writeSkill());
 		by("skill-sync-open").onclick = fromImportMenu(() => void editor.sync());
 		by("skill-import-folder").onclick = fromImportMenu(

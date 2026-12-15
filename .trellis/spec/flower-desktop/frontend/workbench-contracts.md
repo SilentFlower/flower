@@ -512,7 +512,7 @@ titleSystemPrompt                      // 含「生成会话标题」，回环�
 
 ## Scenario: 主区工具与统一技能扩展目录
 
-- 「自动化」「技能与扩展」平铺在搜索框下（`.sidebar-workflows`），不再有「工具」折叠组，旧偏好 `flower.desktop.tools-expanded` 不再读取；窄侧栏只显示两者图标。设置常驻。管理页通过 `flowerManagement` 出入，侧栏历史继续按实际访问的页面和会话记录。
+- 「自动化」「技能与扩展」「伙伴」平铺在搜索框下（`.sidebar-workflows`），不再有「工具」折叠组，旧偏好 `flower.desktop.tools-expanded` 不再读取；窄侧栏只显示三者图标。设置常驻。管理页通过 `flowerManagement` 出入，侧栏历史继续按实际访问的页面和会话记录。
 - 统一目录合并 `listSkills(sessionId?)` 的技能与 `listLocalExtensions(sessionId)` 的 JSON 扩展（后者只在有会话时请求，不再返回技能）；条目按 `ref ?? id` 区分（见「技能：目录型技能、范围、同步与「/」菜单」）。没有会话时只列个人与内置技能并显示 `#extension-scope-note`。详情返回保留类型筛选，切换工作区重置。输入框「使用技能」只临时把目录定位到技能。筛选不写入安装数据。
 - 统一导入调用 `installLocalExtension(sessionId?)`，Host 的同一个文件选择器接受 `.md`、`.markdown` 与 `.json`：Markdown 走技能导入确认框，JSON 仍要工作区，读取、格式校验、确认沿用原有处理。导入成功后列表可见新条目；如果当前筛选隐藏该类型，则返回「全部」。详情阅读 Markdown 复用安全渲染器。扩展试运行保留原来的工作区相对路径限制，结果由路径、匹配数和有界正文组成。展开后只保留「运行扩展」为主按钮。收起后，同一详情保留路径并丢弃旧结果及迟到响应，切走详情后清除这次输入。
 - 自动化计划行提供 ▶ 图标按钮（`aria-label`「立即执行 <标题>」，运行中为「取消执行 <标题>」）与启停开关（`启用 <标题>`，即改即存），「更多计划操作」为编辑、复制与删除计划。模板库的模板填写相同表单，提交前保持计划数量（见「自动化：间隔与 Cron、模板库、自动归档与推送」）。验收用 `testing/verify-management-pages-windows.mjs` 覆盖默认、重启、键盘、混合目录、权限、试运行和实际计划，保留 `verify-local-skills-windows.mjs` 的技能选用和模型请求核对。
@@ -554,10 +554,10 @@ crumbs(nav, [{ text, go? }])                          // 最后一项为当前�
   - `updateService` 编辑非当前服务商时保留 `activeId`；新建服务商成为当前。
 - 离开确认：
   - `show`、`leave`、`back` 在当前页没有未保存修改时同步切换，调用者紧接着移焦点仍按原顺序生效；有修改时先调用注入的确认框：「放弃未保存的修改？」「「<栏目>」里的修改还没有保存。」，按钮「放弃」。
-  - 登记了 `guard` 的表单：全局指令、模型编辑、MCP 添加与编辑、计划表单、代理「手动」地址（选了手动且与已保存值不同）、添加拒绝规则（与打开表单时不同）、记忆页的个人资料与偏好表单。表单里的「取消」是明确放弃，不再询问。
+  - 登记了 `guard` 的表单：全局指令、模型编辑、MCP 添加与编辑、计划表单、代理「手动」地址（选了手动且与已保存值不同）、添加拒绝规则（与打开表单时不同）、记忆页的个人资料与偏好表单、伙伴编辑表单（`guard("partners", …)`）。表单里的「取消」是明确放弃，不再询问。
   - 跨多步的切换（先选会话再离开管理页、导航前进后退）用 `release(step)` 包住整次切换：确认后执行 `step`，期间的 `leave`、`show` 不再重复询问；结束或失败都在 `finally` 复位，失败留在原页时下次离开重新确认。
 - 即改即存：开关、分段、色卡、滑杆保存成功后在本页状态行原位提示，文字以「已保存」开头（如「已保存，「每日待办」已暂停。」「已保存外观。」）；失败时控件回到实际生效的值并显示原因。
-- 设置栏目：`workbench.dataset.managementKind` 为 `settings` 时 `#sidebar-settings` 取代 `.sidebar-main` 与 `.sidebar-footer`（搜索框随之隐藏），Ctrl+K 先 `leave(false)`，离开后再聚焦 `#session-search`；自动化、技能与扩展为 `page`，仍是会话侧栏。返回按钮只有一个 `#settings-close-dialog` 节点，随模式移到 `#sidebar-settings` 或 `.management-top`。
+- 设置栏目：`workbench.dataset.managementKind` 为 `settings` 时 `#sidebar-settings` 取代 `.sidebar-main` 与 `.sidebar-footer`（搜索框随之隐藏），Ctrl+K 先 `leave(false)`，离开后再聚焦 `#session-search`；自动化、技能与扩展、伙伴为 `page`，仍是会话侧栏。返回按钮只有一个 `#settings-close-dialog` 节点，随模式移到 `#sidebar-settings` 或 `.management-top`。
 
 ### 4. Validation & Error Matrix
 
@@ -1416,7 +1416,7 @@ wslDistros() → string[]                                           // 不是 Wi
   - 折叠与后退、前进；
   - `#new-session`；
   - 搜索（平时与其他行同形）与筛选行；
-  - `#sidebar-automation`、`#sidebar-extensions`；
+  - `#sidebar-automation`、`#sidebar-extensions`、`#sidebar-partners`；
   - 列表标题（`#view-sessions` / `#view-workspaces` 文字页签，`aria-pressed`，选中项 600 字重加 `::after` 强调色短线，`.sidebar-view` 无底色；排序、定位、全部折叠）；
   - 列表、`#archived-entry`；
   - `#theme-open`（头像、「设置」、只写版本号的 `#desktop-version`；齿轮只在窄侧栏显示）。
@@ -3001,8 +3001,9 @@ clearBrowserData()   // IPC clear-browser-data
 
 ### 1. Scope / Trigger
 
-- 触发：改动 `workbench/agents.mjs`、`skill-sources.mjs` 的 agent 扫描与 `agentPreview`，worker 的 `subagentPolicy`/`roleDeclaration`/`modelChoices`/`agentNote`/授权中的角色与 `route`，Main 的 `modelFor`/`modelChoices`/`gateway` 的 `modelRef`、角色 IPC 与提交的 `agent`，`session-queue.mjs` 的 `agent`，或渲染层 `ui/agent-editor.js`、技能页「子代理」筛选、`mentionSource` 的 `agents`、`#composer-agent`、子代理卡片的汇报与等待。
+- 触发：改动 `workbench/agents.mjs`，worker 的 `subagentPolicy`/`roleDeclaration`/`modelChoices`/`agentNote`/授权中的角色与 `route`，Main 的 `modelFor`/`modelChoices`/`gateway` 的 `modelRef`、角色 IPC 与提交的 `agent`，`session-queue.mjs` 的 `agent`，或渲染层 `ui/agent-editor.js`、技能页「子代理」筛选、`mentionSource` 的 `agents`、`#composer-agent`、子代理卡片的汇报与等待。
 - 原因：角色从写死的三个变成跨 Main、worker、渲染层与运行时的可配置目录，模型请求可按角色另选服务商；运行时侧的汇报与工作流契约见 `.trellis/spec/agent-runtime/backend/subagents.md`。
+- 2026-12-15 起（伙伴任务，父任务 D5）Flower 里不再新建、编辑个人与工作区角色，也不从 Claude Code 导入 agent：常驻、可配置的「人」放在伙伴里（见「伙伴」）。内置三个角色只能改模型，提示词只读；0.1.14 留下的个人角色与内置提示词覆盖照常生效，个人角色可停用、删除，覆盖可恢复默认。
 
 ### 2. Signatures
 
@@ -3010,20 +3011,19 @@ clearBrowserData()   // IPC clear-browser-data
 // agents.mjs：createAgents({ directory /* <资料>/local-workbench */ })，Main 与 worker 各一份
 list(workspace?) → { agents: PublicAgent[], runtime }   detail(workspace?, ref) → PublicAgent & { prompt, defaultPrompt?, location }
 effective(workspace?, { readOnly? }) → [{ name, label, description, prompt, scope, model?, place }]   // 生效且启用，最多 30 个
-create(target /* "personal" | workspace */, input) / update(workspace?, ref, input) / setEnabled(workspace?, ref, enabled)
+update(workspace?, ref, { model: { serviceId, modelId } | null, resetPrompt?: boolean })   // 只收内置角色
+setEnabled(workspace?, ref, enabled) / remove(workspace?, ref /* 只限个人角色 */) / setRuntime(input)
 current(workspace?) → { roles /* 同 effective */, runtime }   // 一次读 index.json，worker 每次授权用
-remove(workspace?, ref) / copyToPersonal(workspace, ref) / syncFrom(path, source) / syncState() / setRuntime(input)
-parseAgent(markdown) / toolScope(tools, disallowed?) / toolsText(scope) / agentRuntime(value)
+parseAgent(markdown) / toolScope(tools, disallowed?) / agentRuntime(value)
 builtinAgents /* scout 调研、reviewer 核对、worker 执行 */   defaultAgentRuntime = { maxConcurrent: 4, timeoutMinutes: 30, background: true }
-// input：{ name, description, prompt, scope: { write, web, mcp }, model: { serviceId, modelId } | null }；内置角色只收 prompt 与 model
+// 已删除：create、copyToPersonal、syncFrom、syncState、toolsText；skill-sources.mjs 的 agentPreview 与 agent 文件扫描
 // PublicAgent：{ kind: "agent", ref: "<place>:<file 或 name>", name, label, description, place: "builtin"|"personal"|"project",
 //   enabled, scope, model?: { serviceId, modelId, missing?: true /* Main 补 */ }, promptOverridden?, shadowedBy?, origin?: { source }, error? }
-// skill-sources.mjs：claudeSkillSources 的行另有 { source, plugin?, file }（agent 文件）；agentPreview(rows, state) → 预览行带 kind: "agent"
 // preload
 listAgents(id?) / agentDetail(id?, ref) / composerAgents(id) → [{ name, label, description, write }]
-createAgent(id?, "personal" | "workspace", input) / updateAgent(id?, ref, input) / enableAgent(id?, ref, enabled)
-removeAgent(id?, ref) / copyAgentToPersonal(id, ref) / setAgentRuntime({ maxConcurrent, timeoutMinutes, background })
-submit(session, input, first, skill, { plan?, agent?: name })   // claudeSkillPreview / importClaudeSkills 同时处理技能与 agent
+updateAgent(id?, ref, { model, resetPrompt? }) / enableAgent(id?, ref, enabled)
+removeAgent(id?, ref) / setAgentRuntime({ maxConcurrent, timeoutMinutes, background })
+submit(session, input, first, skill, { plan?, agent?: name })   // claudeSkillPreview / importClaudeSkills 只处理技能
 // Main ↔ worker
 init / configure 帧另带 models: [{ serviceId, modelId, model /* pi 描述，不含 Key */ }]
 worker → Main "model" 帧另带 modelRef?: { serviceId, modelId }、offline?: true；runtime-host 透传给 gateway
@@ -3034,7 +3034,7 @@ submit 帧另带 agent?: name；请求记录与 history 行带 agent: { name, la
 
 - 存储：`<资料>/local-workbench/agents/index.json` 为 `{ version: 1, personal: [{ file: "<UUID>.md", origin? }], settings: { [key]: { enabled?: false, model?, prompt? } }, runtime? }`；key 为 `builtin:<name>`、`personal:<file>`、`project:<workspaceId>:<file>`。个人角色文件与 Claude Code 格式相同，模型、启停与内置提示词覆盖只记在 `settings`，不写进文件。
 - 解析：YAML 头取 `name`（`^[a-z0-9]+(?:-[a-z0-9]+)*$`，≤64）、`description`（折叠空白，≤1024）、`tools`、`disallowedTools`（逗号分隔或列表），正文去首尾空白为提示词（≤16000）；其余字段不认、原样保留。`toolScope`：没写 `tools` 为全部；`Edit`/`Write`/`MultiEdit`/`NotebookEdit`/`Bash` 任一为可写，`WebFetch`/`WebSearch` 为联网，`mcp__` 前缀为 MCP；`disallowedTools` 列了某类中的任一工具则整类关闭。
-- 写回：新建按 `toolsText` 写 `Read, Grep, Glob [, Edit, Write, Bash] [, WebFetch, WebSearch] [, mcp__*]`；编辑保留其他字段，范围未变不动 `tools`，变了则重写 `tools` 并删去 `disallowedTools`。工作区新建写 `.claude/agents/<name>.md`（`wx`，已存在报错），先 `checkRoot`、建目录后 `workspaceDirectory` 核对；编辑先写临时文件再 `replaceFile`。
+- 编辑：Flower 不写任何角色文件。`update` 只收内置角色，`{ model }` 改 `settings[builtin:<name>].model`（`null` 删掉），`resetPrompt: true` 删掉提示词覆盖；多传的 `prompt` 等字段忽略。个人角色可 `setEnabled`、`remove`（删文件与设置），工作区角色只能 `setEnabled`。`validIndex` 仍接受 `origin`，0.1.14 同步来的个人角色照常加载并显示「同步自 …」。
 - 工作区扫描：`.claude/agents/*.md`（普通文件、不以「.」开头、按名排序最多 50 个），WSL 工作区经助手一次 `list` 取名称与 `[修改时间, 大小]`、一次 `read`，签名 `[目录, 文件名, 各文件戳]` 不变时复用。WSL 对拍测试保证助手与逐个访问结果一致。
 - 合并：工作区 → 个人 → 内置，同名先到先得；停用、无法读取的不参与；被覆盖的带 `shadowedBy: "workspace" | "personal"`。`effective` 只取前 30 个；`readOnly` 只留 `scope.write` 为假的。
 - 授权（worker）：每次授权（含读历史、读子代理列表、读上下文用量）用 `agents.current(workspace)` 一次读出角色与运行策略，读失败按没有角色、缺省策略处理。顶层会话的 `subagents` 为 `{ roles: roles.map(roleDeclaration), modes, fork: true, limits: { maxConcurrent, timeoutSeconds: timeoutMinutes*60 }, report: true, workflow: true }`；`modes` 在 full 且允许后台时含 `background`，自动化 inline 只有前台与请求内异步；计划消息只给只读角色。`roleDeclaration`：内置说明原样，其余截 300 字并附「（只读，不修改文件、不运行命令）」或「（可以修改文件、运行命令，经用户审批）」。缺省运行策略与此前运行时缺省相同，没有自定义角色时模型看到的角色与工具不变。
@@ -3042,16 +3042,17 @@ submit 帧另带 agent?: name；请求记录与 history 行带 agent: { name, la
 - 点名：Main 的 `submit` 只收 `options.agent`（≤64 的字符串），按当前工作区 `effective` 找到才接受，计划消息点可写角色报错；队列与重试、继续中断、重新回答沿用。worker 发出时再核对一次，记 `agent: { name, label }`，并在本条消息后附 `agentNote`（「【用户指定子代理】本条消息请派「label」子代理（角色 name）完成：…【指定结束】」，经 `note` 只交给模型）。带点名的排队项不能插话。
 - 汇报：子会话的 `report_to_parent` 由运行时提供；渲染层 `receiveSubagent` 在它的 `tool_result` 时 `scheduleSubagents(parent)`，卡片按 `reports` 显示「汇报」「提问」行，排队且有未结束前置的显示「等待前置步骤」。
 - 计划模式与标签：点名标签是可写角色时，`renderDraftSkill` 在计划开关打开后移除它并提示「计划模式下只能点名只读的子代理，已移除「@…」。」；Main 与 worker 的拒绝保留作兜底。
-- 界面：「技能与扩展」页类型筛选加「子代理」（内置显示中文名），该筛选下显示运行策略（同时运行 1–4、单批超时 10/30/60/120 分钟、允许后台，即改即存）；「新建子代理…」在导入菜单；详情可停用、「用于本次对话」（点名）、编辑，工作区角色可复制为个人，个人角色可删除；内置角色的表单只显示提示词与模型，「恢复默认提示词」把缺省填回表单，保存时与缺省相同即删除覆盖。「@」的子代理列表经 `listCache` 按工作区缓存，进出管理页清空。
+- 界面：「技能与扩展」页类型筛选加「子代理」（内置显示中文名），该筛选下显示运行策略（同时运行 1–4、单批超时 10/30/60/120 分钟、允许后台，即改即存）；导入菜单没有「新建子代理…」，「从 Claude Code 同步」只列技能（`claudeSkillSources` 不扫 `~/.claude/agents`）。详情可停用、「用于本次对话」（点名）；「⋯」菜单内置角色有「编辑」，个人角色只有「删除」，工作区角色没有菜单。内置角色的表单只有模型下拉与只读的提示词（`#agent-prompt` `readonly`，说明在 `#agent-prompt-hint`）；有覆盖时显示「恢复默认提示词」，点后提示词换成缺省、说明为「保存后改回默认提示词，从下一条消息起生效。」，保存时带 `resetPrompt: true`。「@」的子代理列表经 `listCache` 按工作区缓存，进出管理页清空。
 
 ### 4. Validation & Error Matrix
 
 | 条件 | 结果 |
 | --- | --- |
 | 文件无 YAML 头 / 头部无效 / name 或 description 不是文字 | 「子代理文件须以 YAML 头部声明 name 和 description，并包含提示词正文。」/「子代理文件的 YAML 头部无效。」/「子代理文件须声明文字类型的 name 和 description。」，条目带 `error`，不交给模型 |
-| 名称不规范 / 说明为空或超长 / 正文为空 / 正文超 16000 | 「子代理名称只能用小写英文、数字和连字符，最多 64 个字符。」等；表单为「名称只能用小写英文…」「请填写说明…」「请填写提示词。」「提示词最多 16000 个字符。」 |
+| 名称不规范 / 说明为空或超长 / 正文为空 / 正文超 16000 | 「子代理名称只能用小写英文、数字和连字符，最多 64 个字符。」等，条目带 `error` |
 | `tools` 不是文字或文字列表 | 「子代理文件的 tools 须为逗号分隔的文字或文字列表。」 |
-| 与个人角色同名 / 工作区已有同名 / 目标文件已存在 | 「已有同名的个人子代理「x」。」/「工作区已有同名子代理「x」。」/「「x.md」已存在，请换个名称。」 |
+| `update` 个人或工作区角色 | 「个人与工作区子代理不能在 Flower 里编辑，可以停用或删除。」 |
+| `update` 的模型无效 / `resetPrompt` 不是布尔 | 「请选择有效的模型。」/「请选择是否恢复默认提示词。」 |
 | 删除工作区或内置角色 | 「工作区 .claude/agents 与内置子代理不能在 Flower 里删除，可以停用。」 |
 | 运行策略越界 | 「同时运行的子代理须为 1 到 4 个。」/「单批超时只能选 10、30、60 或 120 分钟。」/「请选择是否允许后台运行。」 |
 | 点名的角色不存在或已停用 | Main：「所点名的子代理未启用或已失效，请重新选择。」；worker 发出时同句 |
@@ -3061,11 +3062,12 @@ submit 帧另带 agent?: name；请求记录与 history 行带 agent: { name, la
 
 ### 5. Scenarios and Examples
 
-- Normal：新建只读、关联网、选「快速服务 · fast-model」的 `code-reviewer`，主代理派出它；子请求发到快速服务，系统提示含角色提示词，工具没有写入、命令与联网；它的提问在主代理下一步前送到，卡片显示「提问 …」，用量页按 fast-model 记账。
+- Normal：内置「核对」改用「快速服务 · fast-model」，主代理派出它；子请求发到快速服务，系统提示含角色提示词；它的提问在主代理下一步前送到，卡片显示「提问 …」，用量页按 fast-model 记账。工作区 `.claude/agents/code-reviewer.md`（`tools: Read, Grep, Glob`）派出时工具没有写入、命令与联网。
+- Base：0.1.14 用「新建子代理」建的个人角色与「执行」的提示词覆盖，升级后照常生效；个人角色只能停用、删除，「执行」可恢复默认提示词。
 - Base：没有任何自定义、没改设置时，策略的角色、方式、上限与此前一致（既有子代理与计划、目标测试不改即通过）。
 - Base：工作区 `.claude/agents/doc-writer.md` 不经导入即列为「工作区子代理」；同名时覆盖个人角色。
-- Incorrect use：在 `formFields` 校验失败前就同步抛错（`create(target, input) { const fields = formFields(input) … }`），IPC 与测试拿到的不是被拒绝的 Promise。
-- Correct handling：`async create(...)`、`async setEnabled(...)`、`async setRuntime(...)`。
+- Incorrect use：在 `formFields` 校验失败前就同步抛错（`update(workspace, ref, input) { const fields = formFields(input) … }` 写在 `modify` 外），IPC 与测试拿到的不是被拒绝的 Promise。
+- Correct handling：校验放进 `modify` 的回调里，或方法写成 `async`（`async setEnabled(...)`、`async setRuntime(...)`）。
 - Incorrect use：`validIndex` 用单行文字的 `boundedText`（拒绝 `\p{Cc}`）校验 `settings.prompt`，而表单允许多行；保存多行的内置提示词覆盖后整份 `index.json` 被判无效，管理页与「@」报错，worker 授权退成没有角色（Check-All CHK-001）。
 - Correct handling：表单保存与读取记录共用 `validPrompt`（多行，去首尾空白后非空，≤16000，不含 `\0`）；`agents.test.mjs` 写入并读回多行覆盖。
 - Incorrect use：气泡上的角色标签复用 `.user-message-mode`，`verify-plan-mode-windows.mjs` 按该类定位唯一的「计划」标签，匹配到两个而失败。
@@ -3075,10 +3077,10 @@ submit 帧另带 agent?: name；请求记录与 history 行带 agent: { name, la
 
 ### 6. Tests Required
 
-- `testing/agents.test.mjs`：解析与 `toolScope`/`toolsText` 往返、校验报错；合并与覆盖、停用、`effective` 的 `readOnly`、没有工作区；内置角色改提示词与模型、恢复默认；编辑保留未知字段、范围变化才重写 `tools`、签名变化后重读；新建到工作区、复制为个人；运行策略校验；Claude Code agent 扫描、`agentPreview` 状态、`syncFrom` 新装与覆盖。
+- `testing/agents.test.mjs`：解析与 `toolScope`、校验报错；按 0.1.14 格式写入的个人角色（含 `origin`）与模型照常加载；合并与覆盖、停用、`effective` 的 `readOnly`、没有工作区；内置角色改模型、已有提示词覆盖保留、`resetPrompt` 恢复默认、多传 `prompt` 不改写；个人与工作区角色 `update` 被拒；工作区文件签名变化后重读、Flower 不改写文件；运行策略校验；`claudeSkillSources` 不列 `~/.claude/agents`。
 - `testing/wsl-parity.test.mjs`：工作区子代理清单经助手与逐个访问相同（隐藏、链接、非 .md、无效文件）。
 - `testing/composer.test.mjs`：「@」子代理排在文件前并分组、计划模式只列只读、选中走点名、没有角色时文件不加分组。
-- `testing/subagent-config-desktop.test.mjs`（真实 Main、worker 与两个回环模型）：角色走所选模型与工具范围、汇报送达与卡片行、用量按模型；点名说明与 history 的 `agent`、计划模式与不存在角色的报错；工作流前置结果；同时运行 1 个与关后台。
+- `testing/subagent-config-desktop.test.mjs`（真实 Main、worker 与两个回环模型）：工作区角色的工具范围与汇报送达、卡片行，`update` 工作区角色被拒；内置角色改模型后走所选模型、用量按模型；点名说明与 history 的 `agent`、计划模式与不存在角色的报错；工作流前置结果；同时运行 1 个与关后台。
 - Windows `verify-subagent-config-windows.mjs`：见 `windows-verification.md`。
 
 ---
@@ -3096,8 +3098,10 @@ submit 帧另带 agent?: name；请求记录与 history 行带 agent: { name, la
 // Main：<userData>/local-workbench 下
 createMemory(directory, { now, log })            // load/close/settings/view/applied/state/setEnabled/setModel/saveProfile/
                                                   // savePreference/deletePreference/clear/recordCall/summary/summaries/putSummary/deleteSummary/removeSessions
+                                                  // 伙伴笔记：notes/saveNote/deleteNote/clearNotes/replaceNotes/removePartner（见「伙伴」）
 memory.json                                       // { schemaVersion: 1, enabled, since, model?, profile, global: { next, entries }, workspaces: { [id]: { next, entries, clearedAt? } }, stats }
 memory-summaries/<workspaceId>.json               // { schemaVersion: 1, summaries: { [sessionId]: { title, content, through: { requestId, endedAt }, updatedAt } } }
+memory-partners.json                              // 伙伴笔记，另存一份（见「伙伴」）；view() 有笔记时多 partners: { [partnerId]: [{ entry, text }] }
 createRuntimeHost({ ..., memory, memoryCall })    // init 帧带 memory 视图；case "memory" → hostRequest(frame, "memory-result", memoryCall)
 { type: "memory", view }                          // 每次变更后推给已启动的 worker
 // worker → Main（hostCall，字段不能叫 id）
@@ -3116,14 +3120,14 @@ memory?: { profile: boolean, preferences: number }
 - 存储：
   - 首次加载（文件不存在）缺省开启，并把 `since` 落盘；之后重启 `since` 不变。只整理最后一轮结束晚于 `max(since, clearedAt, 已有摘要的 through.endedAt)` 的会话（不回溯升级前）。
   - 重新打开开关、全部清空时 `since = now`；按工作区清空时记 `clearedAt`。逐条删除的摘要留墓碑（`content: ""`，保留 `through`），该会话有新消息前不重新生成。
-  - 编号：`g`/`w` 加本范围自增 `next`，删除后不复用。条目删光的工作区也持久化 `next`，全部清空保留各工作区的 `next`。
+  - 编号：`g`/`w` 加本范围自增 `next`，删除后不复用（伙伴笔记为 `p`，见「伙伴」）。条目删光的工作区也持久化 `next`，全部清空保留各工作区的 `next`。
   - 上限：每条偏好 200 字；全局、每个工作区各合计 1200 字；资料：称呼 20、岗位 40、补充 500；按码点计。同范围同内容（折叠空白、忽略大小写）视为重复：工具保存返回已有条目并带 `existing: true`，界面编辑报错。
   - 凭据形态（`sk-`/`ghp_`/`glpat-` 等前缀、`AKIA…`、`Bearer …`、JWT、「密码/密钥/token… = 值」）拒绝存为偏好或资料；摘要输入与输出用 `redact` 打码。
   - 每个工作区最多 200 条有内容的摘要，超出时最旧的转成墓碑；删除会话时在 `cleanDeleted` 里连墓碑一起删。
 - 提示词（worker）：
   - `memoryPrompt(view, workspaceId)` 先【个人资料】，再【记住的偏好】：本工作区条目在前、全局在后，带编号，顺序稳定、不带时间（不无谓破坏提示缓存）。
   - 子代理与侧边追问同样带记忆段，与全局指令一致。
-  - 授予 `memory` 工具时（开关开启且不是子代理）在主会话说明后加固定一行 `memoryGuide`。
+  - 授予 `memory` 工具时（开关开启且不是子代理）在主会话说明后加固定一行 `memoryGuide`；伙伴对话换成 `partnerMemoryGuide`、工具多 `partner` 范围，规则见「伙伴」。没有伙伴的会话，视图、提示段与工具定义逐字不变。
 - 工具写入：
   - save/update/forget 先在 worker 判定：本轮原话（`requestHistory.spokenInput`，目标续轮与批准计划的合成原话为空）或已送达插话（`record.steers`）含「记住、记下、记一下、别忘了、忘记、忘掉、不用记、remember、forget」之一，且 `evidence` 是该段原文的子串。
   - 侧边追问、自动化（`subagentScopes` 为 `inline`）只能 search/read。
@@ -3187,3 +3191,94 @@ memory?: { profile: boolean, preferences: number }
   - 重启补做与增量；删除、重新打开、删除会话后不整理；整理模型发往所选服务商、删除后回落。
 - `testing/tool-display.test.mjs`：记忆步骤标题（`记住 · …`、`搜索记忆 · …`）。
 - Windows `verify-memory-windows.mjs`：记忆页、对话写入、重启补做与回忆、删除与清空、关闭、深色窄窗。
+
+---
+
+## Scenario: 伙伴：目录、伙伴对话、模型与笔记
+
+### 1. Scope / Trigger
+
+- 触发：改动 `partners.mjs`、`memory.mjs` 的伙伴笔记、`memory-tools.mjs` 的 `partner` 范围与 `partnerMemoryGuide`、`memory-summary.mjs` 的 `tidyNotes`、`first-session.mjs` 的 `partner`，Main 的 `partnerOf`/`partnerBadge`/`partnerTarget`/`partnerFrame`/`tidyPartner`/`scheduleTidies`、伙伴 IPC、`register` 帧，worker 的 `sessionProfiles`/`partnerProfile`/`composePrompt` 的伙伴段，或渲染层 `ui/partner-settings.js`、会话行与回复署名、`#title-partner`、模型标签。
+- 跨 Main、worker、渲染层，新增两份持久化文件，并改变顶层会话的模型选择与记忆写入规则，属于 code-spec 深度。父任务与决定见 `.trellis/tasks/12-15-desktop-partner-group-chat/`、`12-15-desktop-partners/`。
+
+### 2. Signatures
+
+```js
+// partners.mjs（只在 Main）
+createPartners(directory, { now, log }) → { load, unavailable, list, get, save, remove, avatar, close }
+partnerFields(input) → { name, intro, persona, writeMode, model?, template? }
+partners/index.json      // { version: 1, partners: [Partner] }，最多 30 位
+Partner = { id, name /* 1–20，fold 唯一 */, intro /* ≤80 单行 */, persona /* ≤4000 多行 */,
+  avatar: { emoji /* 一个字素 */, color /* #rrggbb */ } | { image: "<id>-<时间>.png", color },
+  writeMode: "read"|"ask"|"auto"|"full", model?: { serviceId, modelId }, template?: "review"|"test"|"docs"|"research", createdAt, updatedAt }
+partners/avatars/<id>-<时间>.png   // Main 用 nativeImage 居中裁正方形、缩到 256 以内的 PNG
+// memory.mjs 的伙伴笔记
+memory-partners.json     // { schemaVersion: 1, partners: { [partnerId]: { next, entries: [{ entry: "p<n>", text, updatedAt }], tidiedAt?, changedAt?, clearedAt? } } }
+notes(partner) → { entries, chars, limit: 2000, tidiedAt?, unavailable? }
+saveNote({ partner, entry?, text }) → { entry, text, existing?, left } / deleteNote({ partner, entry }) / clearNotes(partner)
+replaceNotes(partner, texts, startedAt) → { replaced, reason?: "unavailable"|"changed"|"invalid"|"duplicate"|"grew" } / removePartner(partner)
+// 会话与 state
+session.partner?: <伙伴 ID>                      // 草稿、会话、修订分叉与重发、首发意图都带
+sessionView(owner).partner?: { id, name, avatar: { emoji, color } | { image: true, stamp, color } }
+state.partnerModel?: { label: "<服务> · <模型>", modelId }   // 当前会话是固定模型的伙伴对话时
+// Main → worker
+register 帧 += { partner?: { id, name, intro, persona }, modelRef?: { serviceId, modelId } }
+// preload → Main
+listPartners() → { partners: PublicPartner[], memory: { enabled }, unavailable? }
+savePartner({ id?, name, intro, persona, writeMode, model: ref | null, template?, avatar: { emoji, color } | { png, color } | { keep: true } }) → PublicPartner
+removePartner(id) → 同 listPartners / pickPartnerAvatar() → { png } | undefined / partnerAvatar(id) → Uint8Array | undefined
+openPartnerChat(id, { fresh?, workspaceId? }) → { session } | { needWorkspace: true }
+chooseWorkspace({ partner }) → 草稿 ID   // 「对话」没有可用工作区时；{ carry: true } 为伙伴草稿换工作区
+manageSidebar("workspace", id, "create", "carry")                       // 首页工作区标签换工作区时保留伙伴
+partnerNotes(id) / savePartnerNote(id, { entry?, text }) / deletePartnerNote(id, entry) / clearPartnerNotes(id) → notes(id)
+send({ kind: "partners-changed" })        // 伙伴增删改、笔记变化；伙伴页重读
+// PublicPartner = partnerBadge + { intro, persona, writeMode, model?: { …, missing?: true }, template?, notes: { count, chars }, chats: { count, latest? }, createdAt, updatedAt }
+```
+
+### 3. Contracts
+
+- 目录：串行写、失败回滚；`index.json` 损坏改名 `.broken-<时间>` 后按空；版本未知或任一条不合规时 `unavailable`，伙伴页显示原因、不写盘，伙伴对话按普通会话继续。换图在记录落盘后删旧图；删伙伴删头像、`memory.removePartner`，和它的对话保留 `partner` 字段，`partnerOf` 取不到时按普通会话处理（无头像、无身份、全局模型）。
+- 打开对话：`open-partner-chat` 不带 `fresh` 时选中它 `activeAt` 最新、未归档的对话；否则或没有时在 `workspaceId` → 它最近一条对话的工作区 → 当前会话或草稿的工作区里 `enterDraft(workspace, partner.writeMode, partner.id)`，都没有返回 `needWorkspace`。`new-session` 从伙伴对话得到普通草稿（`draftWriteMode`），渲染层「新建会话」不把空白的伙伴草稿当作空白草稿（否则只聚焦输入框、得不到普通草稿）；工作区组「+」取组内第一条非伙伴会话的档。会话读盘时 `partner` 不是 UUID 就去掉。
+- 模型：`partnerTarget` 用 `modelFor(partner.model)`，模型库里没有时为空（改用全局模型，伙伴页标 `missing`）；`register` 带 `modelRef`，worker `authorize` 的 `choice` 取 `role?.model ?? sessionProfiles.get(owner)?.modelRef`，伙伴派的子代理没选模型时沿用；`gateway`、`usageSource` 不变。`requireImageSupport(refs, id)`、`webSearchState().native` 按伙伴模型判断；输入框固定模型时 `#model-picker-open` 停用、名字为伙伴模型，「/」菜单的「选择模型」停用说明为「这位伙伴固定用「<服务> · <模型>」，可在伙伴页修改」（不是「工作台尚未就绪」）。侧边追问不带伙伴。
+- 提示词：主会话分支后加「【伙伴身份】在这条对话里，你是用户的伙伴「name」：intro。\npersona」；口径段在偏好后加「【你的笔记】…\n- pN 文字」（有笔记时）。子代理、侧边追问没有这两段。没有伙伴的会话 `register` 帧、提示词、工具定义与之前逐字相同。
+- 笔记：伙伴对话的 `memory` 工具 `scope` 为 `partner|workspace|global`（缺省 `partner`），`entry` 认 `p`；写 `partner` 范围或 `p` 编号不看本轮原话、不要 `evidence`，偏好仍按原规则。Main 只在 `owner.partner` 对应的伙伴存在时接受（不是自动化、侧边追问、子代理），结果带 `scope: "partner"`，推 `memory-changed` 与 `partners-changed`。每条 200 字、每位伙伴合计 2000 字、凭据拒存、同伙伴 `fold` 重复返回已有条目。全部清空连笔记一起清（保留 `next`）；按工作区清空不动笔记；记忆关闭时视图没有笔记、不授予工具、不整理。`memory-partners.json` 读不出只停用笔记。
+- 搜索与读取：伙伴对话的 `searchMemory`/`readMemory` 范围是本工作区的会话加同一伙伴在其他工作区的对话（`memoryReach`），摘要按会话所在工作区读取，说明写「本工作区和你在其他工作区」。
+- 整理：`tidies = createSummaryQueue({ run: tidyPartner })`；启动扫描后与每小时 `scheduleTidies`：笔记 ≥ 2 条、它的对话最新 `activeAt` 晚于 `tidiedAt`、`tidiedAt` 不在本地今天，则入队。`tidyNotes` 用记忆模型（`openMemoryStream(…, 1500)`），系统提示含「整理伙伴笔记」，只收 `{"notes": [...]}`（容忍 ```json 围栏）。`replaceNotes` 先记 `tidiedAt`，`changedAt ≥ startedAt`、不是字符串数组、有空/超长/凭据、重复、条数或字数变多时丢弃并写日志 `partner-tidy-discarded`；原文相同（fold）的条目保留编号。退出时 `clearInterval(tidyTimer)`、`tidies.close()`。
+- 界面：侧栏 `#sidebar-partners`（`#icon-people`）在 `#sidebar-extensions` 之后，打开 `#partner-settings`（`ui/partner-settings.js`）：列表行 `.partner-row[data-partner]`（头像、名字、简介、`.partner-caption`「权限 · 模型 · 笔记 N 条 · M 条对话」、「对话」/「开始对话」、「新对话」、「⋯」编辑删除；打开对话前与 `goToConversation` 一样先确认右栏未保存的编辑，确认后才调 `openPartnerChat`）；没有伙伴时内嵌四个模板（`[data-template]`）；「从模板新建」打开模板库；表单有头像（表情输入、`#partner-colors` 色块、「上传图片…」「改用表情」）、名字、简介、人设（字数）、新对话的权限（完全访问另有提示）、模型（「跟随当前模型」）；编辑时下方 `#partner-notes` 列出笔记，可原处编辑（Enter 保存、Esc 取消）、删除、清空。`window.flowerPartnerAvatar.node(badge)` 生成头像，图片经 `partnerAvatar` 取字节转 blob 地址（CSP 不允许 `data:`），按 `id:stamp` 缓存。会话行在 `.session-indicator` 后放 `.session-partner`，读屏名「伙伴名 · 标题」；回复头像与 `h2` 署名伙伴；`#title-partner` 在工作区名前；输入框提示「给 名字 发消息…」；复制 Markdown、导出 HTML、分享图片署名伙伴（回复按 `kind === "reply"` 判断，不再比较「Flower」）。
+
+### 4. Validation & Error Matrix
+
+| 条件 | 结果 |
+| --- | --- |
+| 名字为空、超 20、含控制字符 / 与已有伙伴 fold 相同 | 「请填写伙伴的名字（最多 20 个字）。」/「已有叫「x」的伙伴，请换个名字。」 |
+| 简介超 80 / 人设超 4000 / 权限档无效 / 模板无效 | 「简介最多 80 个字。」/「人设最多 4000 个字。」/「请选择新对话的权限。」/「无效的伙伴模板。」 |
+| 表情不是一个字素 / 颜色不是 #rrggbb | 「请选择一个表情。」/「请选择头像颜色。」 |
+| 已有 30 位时新建 | 「最多 30 位伙伴，请先删除不用的。」 |
+| 头像超 5 MB、解码失败、不是 PNG 字节 | 「请选择不超过 5 MB 的 PNG、JPEG 或 WebP 图片。」 |
+| 保存时换选的模型不在模型库（原样保留的缺失模型除外） | 「请选择模型库里的模型。」 |
+| 伙伴不存在（打开对话、改笔记、`chooseWorkspace({ partner })`） | 「这位伙伴已删除。」 |
+| `partners/index.json` 版本未知或条目不合规 | 「伙伴资料暂时无法读取，为免覆盖，本次不能修改；重启 Flower 后再试。」 |
+| 笔记为空 / 超 200 / 合计超 2000 / 像凭据 / 编辑成已有内容 / 条目不存在 | 「笔记不能为空。」/「每条笔记最多 200 字。」/「这位伙伴的笔记合计最多 2000 字，请合并或删除旧笔记。」/「内容像是密码、密钥或令牌，不能保存到记忆。」/「已有相同的笔记。」/「这条笔记已不存在。」 |
+| 非伙伴对话写 `partner` 范围或 `p` 编号 | 普通会话的工具参数结构不含 `partner`，pi 拒绝；Main 兜底「未修改记忆：只有伙伴对话可以写笔记。」 |
+| `memory-partners.json` 读不出 | 「伙伴笔记暂时无法读取，本次不能修改；重启 Flower 后再试。」，偏好照常 |
+
+### 5. Scenarios and Examples
+
+- Normal：从「代码审查」模板建「小审」（只读、选快速服务），「对话」先选文件夹后开草稿（权限只读、模型按钮停用显示 fast-model）；首条发往快速服务，系统提示含「【伙伴身份】…「小审」」，它派的「调研」子代理也发往快速服务；模型调 `memory save` 不说「记住」即记为 p1，下一轮提示含「【你的笔记】… - p1 …」。
+- Base：伙伴在工作区乙的对话 `search` 能找到自己在甲的对话，找不到甲里的普通会话。
+- Base：删除伙伴后它的对话照常提交，发往全局模型、提示里没有伙伴身份，回复署名 Flower。
+- Incorrect use：在 `view()` 里总是返回 `partners: {}`，没有伙伴笔记的视图也多一个键，`memory.test.mjs` 对视图的逐字比较失败，普通会话的视图与之前不同。
+- Correct handling：只在有笔记时带 `partners`（`...(Object.keys(partners).length && { partners })`）。
+- Incorrect use：`webSearchState` 里另声明 `const service` 表示伙伴模型的服务商，与已有的服务名称变量重名，Main 加载即报语法错误。
+- Correct handling：命名为 `nativeService`。
+- Incorrect use：表单预览把节点缓存在常量里 `preview.replaceWith(node)`，第一次替换后常量指向已脱离文档的旧节点，之后换颜色、换图不再更新。
+- Correct handling：每次按 ID 取 `by("partner-avatar-preview").replaceWith(node)`。
+
+### 6. Tests Required
+
+- `testing/partners.test.mjs`：字段校验与错误；新建、改名查重（不和自己比）、表情与颜色、单字头像；上传与换图删旧图、保留头像；重启读回；删除删头像、删后操作报错；30 位上限；损坏改名备份、版本未知与条目不合规不写盘。
+- `testing/memory.test.mjs`：笔记 `p` 编号、重复、每条与合计上限、凭据、另存文件、删除不复用、清空与删伙伴、关闭与全部清空；`replaceNotes` 写回与保留编号、变多/重复/不合规/中途被改丢弃并记 `tidiedAt`；笔记文件读不出只停用笔记。
+- `testing/memory-tools.test.mjs`：提示段的笔记只给所属伙伴；`partnerMemoryGuide` 与原说明不同；伙伴参数缺省 `partner`、写笔记不要 `evidence`、写偏好仍要；普通会话不认 `partner`；伙伴工具写笔记不调 `spoken`、写偏好仍判定。
+- `testing/first-session.test.mjs`：首发恢复带回 `partner` 与完全访问档，伙伴编号不合规按普通会话恢复。
+- `testing/partners-desktop.test.mjs`（真实 Main、worker 与两个回环模型）：建伙伴与拒绝；`needWorkspace` 与 `chooseWorkspace({ partner })`；伙伴模型、身份段、子代理沿用模型、用量；自主笔记与普通会话写笔记被拒；`new-session` 得到普通草稿；跨工作区搜索；重启后整理写回与丢弃、当天不重复；关闭记忆后无笔记段与工具；删除伙伴后按普通会话。
+- Windows `verify-partners-windows.mjs`：见 `windows-verification.md`。

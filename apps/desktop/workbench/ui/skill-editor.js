@@ -93,7 +93,7 @@
 			invalid: "无法导入",
 		};
 
-		/** 预览行：子代理另标「子代理」，同名冲突写成个人子代理。@param {object} item 预览行 @returns {HTMLElement} 行 */
+		/** 预览行：勾选框、名称与说明，按状态加标签。@param {object} item 预览行 @returns {HTMLElement} 行 */
 		function syncRow(item) {
 			const row = element("label", "skill-sync-row");
 			const box = element("input");
@@ -103,9 +103,7 @@
 			const copy = element("span", "skill-sync-copy");
 			copy.append(element("strong", "", item.name), element("span", "", item.error ?? item.description));
 			row.append(box, copy);
-			const agent = item.kind === "agent";
-			if (agent) row.append(element("span", "management-badge package-type", "子代理"));
-			const note = agent && item.status === "conflict" ? "已有同名个人子代理" : statusText[item.status];
+			const note = statusText[item.status];
 			if (note) row.append(element("span", `management-badge skill-sync-state-${item.status}`, note));
 			return row;
 		}
@@ -116,10 +114,10 @@
 			apply.textContent = count ? `同步 ${count} 项` : "同步";
 		}
 
-		/** 打开同步预览：按来源分组列出 Claude Code 里的技能与子代理。@returns {Promise<void>} */
+		/** 打开同步预览：按来源分组列出 Claude Code 里的技能。@returns {Promise<void>} */
 		async function sync() {
 			const stamp = ++previewRevision;
-			syncList.replaceChildren(element("p", "skill-sync-empty", "正在查找 Claude Code 里的技能与子代理…"));
+			syncList.replaceChildren(element("p", "skill-sync-empty", "正在查找 Claude Code 里的技能…"));
 			feedback(syncStatus, "");
 			countChecked();
 			dialog.showModal();
@@ -136,7 +134,7 @@
 					element(
 						"p",
 						"skill-sync-empty",
-						"没有找到 Claude Code 的技能或子代理。技能在 ~/.claude/skills，子代理在 ~/.claude/agents，或在已安装插件的 skills、agents 文件夹里。",
+						"没有找到 Claude Code 的技能。技能在 ~/.claude/skills，或在已安装插件的 skills 文件夹里。",
 					),
 				);
 			} else {

@@ -87,7 +87,7 @@ export function exportTurns(snapshot, ids) {
 	});
 }
 
-function ordered(turn) {
+function ordered(turn, author) {
 	const out = turn.input ? [{ kind: "user", index: 0, role: "你", text: turn.input, names: turn.names }] : [];
 	let start = 0;
 	for (const [index, { input, names, textOffset }] of turn.steers.entries()) {
@@ -95,21 +95,22 @@ function ordered(turn) {
 			turn.text.length,
 			Math.max(start, Number.isSafeInteger(textOffset) ? textOffset : turn.text.length),
 		);
-		if (cut > start) out.push({ kind: "reply", index, role: "Flower", text: turn.text.slice(start, cut), names: [] });
+		if (cut > start) out.push({ kind: "reply", index, role: author, text: turn.text.slice(start, cut), names: [] });
 		if (input) out.push({ kind: "steer", index, role: "插话", text: input, names });
 		start = cut;
 	}
 	if (start < turn.text.length)
-		out.push({ kind: "reply", index: turn.steers.length, role: "Flower", text: turn.text.slice(start), names: [] });
+		out.push({ kind: "reply", index: turn.steers.length, role: author, text: turn.text.slice(start), names: [] });
 	return out.map((segment) => ({ requestId: turn.requestId, ...segment }));
 }
 
 /** 将会话拆成有序的提问、插话与回复，可用于复制图片。
  * @param turns 已校验的会话轮次
+ * @param author 回复的署名，伙伴对话为伙伴名字
  * @returns 有角色、原文和附件名的片段
  */
-export function exportSegments(turns) {
-	return turns.flatMap(ordered);
+export function exportSegments(turns, author = "Flower") {
+	return turns.flatMap((turn) => ordered(turn, author));
 }
 
 const segmentKey = ({ requestId, kind, index }) => JSON.stringify([requestId, kind, index]);
@@ -117,27 +118,29 @@ const segmentKey = ({ requestId, kind, index }) => JSON.stringify([requestId, ki
 /** 精确校验图片所选的可见消息，并按原会话顺序读出文本与附件显示名。
  * @param snapshot 当前会话快照
  * @param selection 已检查结构的消息标识
- * @returns 仅包含所选消息的分享数据
+ * @param author 回复的署名，伙伴对话为伙伴名字
+ * @returns 仅包含所选消息的分享数据；reply 标出回复
  */
-export function exportSelectedSegments(snapshot, selection) {
+export function exportSelectedSegments(snapshot, selection, author = "Flower") {
 	const requested = new Set(selection.map(segmentKey));
 	if (requested.size !== selection.length) throw new Error("消息选择重复，请重新选择。");
 	const turns = exportTurns(
 		snapshot,
 		selection.map(({ requestId }) => requestId),
 	);
-	const segments = exportSegments(turns).filter((segment) => requested.has(segmentKey(segment)));
+	const segments = exportSegments(turns, author).filter((segment) => requested.has(segmentKey(segment)));
 	if (segments.length !== requested.size) throw new Error("部分所选消息已变化，请重新选择。");
-	return segments.map(({ role, text, names }) => ({ role, text, names }));
+	return segments.map(({ kind, role, text, names }) => ({ role, text, names, reply: kind === "reply" }));
 }
 
 /** 生成可粘贴的 Markdown 会话。
  * @param title 会话名称
  * @param turns 已校验的会话轮次
+ * @param author 回复的署名，伙伴对话为伙伴名字
  * @returns 保留消息原文的 Markdown
  */
-export function conversationMarkdown(title, turns) {
-	const paragraphs = exportSegments(turns).map(({ role, text, names }) =>
+export function conversationMarkdown(title, turns, author = "Flower") {
+	const paragraphs = exportSegments(turns, author).map(({ role, text, names }) =>
 		[`## ${role}`, text, ...(names.length ? [`附件：${names.join("、")}`] : [])].join("\n\n"),
 	);
 	return [`# ${title.replace(/[\r\n]/g, " ")}`, ...paragraphs].join("\n\n");
@@ -146,12 +149,13 @@ export function conversationMarkdown(title, turns) {
 /** 生成离线、安全的 HTML 会话文档。
  * @param title 会话名称
  * @param turns 已校验的会话轮次
+ * @param author 回复的署名，伙伴对话为伙伴名字
  * @returns 可保存为 UTF-8 的 HTML
  */
-export function conversationHtml(title, turns) {
-	const sections = exportSegments(turns).map(({ role, text, names }) => {
-		const body = role === "Flower" ? markdown.parse(text) : `<p class="question">${escapeHtml(text)}</p>`;
-		return `<article class="${role === "Flower" ? "reply" : "user"}"><h2>${role}</h2>${body}${names.length ? `<p class="files">附件：${names.map(escapeHtml).join("、")}</p>` : ""}</article>`;
+export function conversationHtml(title, turns, author = "Flower") {
+	const sections = exportSegments(turns, author).map(({ kind, role, text, names }) => {
+		const body = kind === "reply" ? markdown.parse(text) : `<p class="question">${escapeHtml(text)}</p>`;
+		return `<article class="${kind === "reply" ? "reply" : "user"}"><h2>${escapeHtml(role)}</h2>${body}${names.length ? `<p class="files">附件：${names.map(escapeHtml).join("、")}</p>` : ""}</article>`;
 	});
 	return `<!doctype html>
 <html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">

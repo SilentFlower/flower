@@ -59,7 +59,9 @@ test("子代理可配置：自定义角色走所选模型与工具范围，中�
 	const main = [];
 	const fast = [];
 	let scene = () => ({ text: "好的。" });
-	let fastReply = () => ({ text: "审查完成：没有问题。" });
+	const fastReply = () => ({ text: "审查完成：没有问题。" });
+	// 主服务上子代理的回复，缺省回「完成：任务首行」。
+	let childReply;
 	// 主服务上同时在跑的子代理请求数，用来核对同时运行上限。
 	let childDelay = 0;
 	let active = 0;
@@ -73,7 +75,7 @@ test("子代理可配置：自定义角色走所选模型与工具范围，中�
 			peak = Math.max(peak, active);
 			try {
 				if (childDelay) await delay(childDelay);
-				return { text: `完成：${call.user.split("\n")[0]}` };
+				return childReply?.(call) ?? { text: `完成：${call.user.split("\n")[0]}` };
 			} finally {
 				active -= 1;
 			}
@@ -115,18 +117,13 @@ test("子代理可配置：自定义角色走所选模型与工具范围，中�
 	};
 	const mainCalls = () => main.filter(({ system }) => !system.includes(childMarker));
 
-	// 一、个人角色：只读、关掉联网与 MCP、选快速服务的模型。主代理派出它，子代理按角色提示词在快速服务上运行，
-	// 工具收窄到只读且没有联网；中途提问在主代理下一步前送到，卡片读得到汇报，用量记在快速服务的模型上。
-	const reviewer = await api.createAgent(session, "personal", {
-		name: "code-reviewer",
-		description: "审查改动，列出问题",
-		prompt: "逐项审查，只列问题。",
-		scope: { write: false, web: false, mcp: false },
-		model: { serviceId: fastService.id, modelId: "fast-model" },
-	});
-	assert.deepEqual(reviewer.model, { serviceId: fastService.id, modelId: "fast-model" });
-	const listed = (await api.listAgents(session)).agents.find(({ name }) => name === "code-reviewer");
-	assert.equal(listed.model.missing, undefined);
+	// 一、工作区角色：.claude/agents 里只读、不联网、不用 MCP 的 code-reviewer 不经导入即生效。主代理派出它，
+	// 子代理按角色提示词运行，工具收窄到只读且没有联网；中途提问在主代理下一步前送到，卡片读得到汇报。
+	await mkdir(join(workspace, ".claude", "agents"), { recursive: true });
+	await writeFile(
+		join(workspace, ".claude", "agents", "code-reviewer.md"),
+		"---\nname: code-reviewer\ndescription: 审查改动，列出问题\ntools: Read, Grep, Glob\n---\n逐项审查，只列问题。\n",
+	);
 	assert.deepEqual(
 		(await api.composerAgents(session)).map(({ name, write }) => [name, write]),
 		[
@@ -140,15 +137,15 @@ test("子代理可配置：自定义角色走所选模型与工具范围，中�
 		{ toolCall: { name: "subagent", args: { agent: "code-reviewer", task: "审查 notes.txt" } } },
 		{ text: "已汇总审查结果。" },
 	]);
-	fastReply = ({ last }) =>
+	childReply = ({ last }) =>
 		last.role === "tool"
 			? { text: "审查完成：没有问题。" }
 			: { toolCall: { name: "report_to_parent", args: { message: "notes.txt 缺少日期", kind: "question" } } };
 	await finish(await api.submit(session, "请审查", true));
-	assert.equal(fast.length, 2);
-	assert.match(fast[0].system, new RegExp(childMarker));
-	assert.match(fast[0].system, /逐项审查，只列问题。/);
-	const childTools = secondary.observations.tools[0];
+	childReply = undefined;
+	const childAt = main.findIndex(({ system }) => system.includes(childMarker));
+	assert.match(main[childAt].system, /逐项审查，只列问题。/);
+	const childTools = primary.observations.tools[childAt];
 	assert.ok(childTools.includes("report_to_parent") && childTools.includes("read_text_file"));
 	for (const name of ["write_file", "edit_file", "run_command", "read_web_page", "web_search", "subagent"])
 		assert.ok(!childTools.includes(name), name);
@@ -160,11 +157,28 @@ test("子代理可配置：自定义角色走所选模型与工具范围，中�
 		child.reports.map(({ kind, text }) => [kind, text]),
 		[["question", "notes.txt 缺少日期"]],
 	);
+	// 工作区角色不能在 Flower 里编辑，只能停用。
+	await assert.rejects(api.updateAgent(session, "project:code-reviewer.md", { model: null }), /不能在 Flower 里编辑/);
+
+	// 一（续）、内置角色改用快速服务的模型：子代理请求发到快速服务，用量记在快速服务的模型上。
+	const fastModel = { serviceId: fastService.id, modelId: "fast-model" };
+	const reviewer = await api.updateAgent(session, "builtin:reviewer", { model: fastModel });
+	assert.deepEqual(reviewer.model, fastModel);
+	const listed = (await api.listAgents(session)).agents.find(({ ref }) => ref === "builtin:reviewer");
+	assert.equal(listed.model.missing, undefined);
+	scene = sequence([
+		{ toolCall: { name: "subagent", args: { agent: "reviewer", task: "核对 notes.txt" } } },
+		{ text: "已核对。" },
+	]);
+	await finish(await api.submit(session, "请核对"));
+	assert.equal(fast.length, 1);
+	assert.match(fast[0].system, new RegExp(childMarker));
+	assert.match(fast[0].system, /你的角色是核对/);
 	const stats = await until(async () => {
 		const value = await api.usageStats("today");
 		return value.models.find(({ service, model }) => service === "快速服务" && model === "fast-model");
 	});
-	assert.equal(stats.calls, 2);
+	assert.equal(stats.calls, 1);
 
 	// 二、点名：这条消息只交给模型一段「由该角色完成」的说明，记录带所点角色；计划模式下不能点名可写角色。
 	scene = () => ({ text: "收到。" });

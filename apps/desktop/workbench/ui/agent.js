@@ -299,45 +299,64 @@ window.agentUI = (() => {
 				parts.delete(id);
 			}
 			for (const id of hitNodes.keys()) if (!live.has(id) || !snippets?.has(id)) hits(id);
-			const rows = items.map(({ id, title, awaitingWrite, awaitingAnswer, pinned, indicator, archived, muted }) => {
-				if (!nodes.has(id)) {
-					const control = button("", () => select(id), "session-row");
-					const quiet = icon("mute");
-					quiet.classList.add("sidebar-muted");
-					const part = {
-						name: element("span", "session-name"),
-						tag: element("span", "session-archived"),
-						dot: element("span", "session-indicator"),
-						badge: element("span", "session-approval", "待批准"),
-					};
-					// 状态位在行首，空闲时由样式保留占位，标题始终左对齐。
-					control.append(part.dot, part.name, part.tag, quiet, part.badge);
-					nodes.set(id, managedRow(control, "session", id));
-					parts.set(id, part);
-				}
-				const row = nodes.get(id);
-				const { name, tag, dot, badge } = parts.get(id);
-				row.dataset.pinned = String(Boolean(pinned));
-				row.dataset.muted = String(Boolean(muted));
-				row.lastElementChild.setAttribute("aria-label", `会话操作：${title}`);
-				const control = row.firstElementChild;
-				name.textContent = title;
-				// 标记只在已归档时带文字，避免隐藏的文字混进行内容。
-				tag.hidden = !archived;
-				tag.textContent = archived ? "已归档" : "";
-				const label = awaitingWrite ? "approval" : awaitingAnswer ? "answer" : indicator;
-				badge.hidden = !needsUser(label);
-				badge.textContent = needsUser(label) ? indicators[label] : "";
-				showIndicator(dot, label, true);
-				control.title = title;
-				control.setAttribute("aria-current", String(id === active));
-				control.setAttribute(
-					"aria-label",
-					[title, label && indicators[label], muted && "免打扰", archived && "已归档"].filter(Boolean).join("，"),
-				);
-				const hit = hits(id, snippets?.get(id));
-				return hit ? [row, hit] : [row];
-			});
+			const rows = items.map(
+				({ id, title, awaitingWrite, awaitingAnswer, pinned, indicator, archived, muted, partner }) => {
+					if (!nodes.has(id)) {
+						const control = button("", () => select(id), "session-row");
+						const quiet = icon("mute");
+						quiet.classList.add("sidebar-muted");
+						const part = {
+							name: element("span", "session-name"),
+							tag: element("span", "session-archived"),
+							dot: element("span", "session-indicator"),
+							// 伙伴对话在状态位之后带伙伴头像；状态位仍是行首第一个元素。
+							avatar: element("span", "session-partner"),
+							badge: element("span", "session-approval", "待批准"),
+						};
+						// 状态位在行首，空闲时由样式保留占位，标题始终左对齐。
+						control.append(part.dot, part.avatar, part.name, part.tag, quiet, part.badge);
+						nodes.set(id, managedRow(control, "session", id));
+						parts.set(id, part);
+					}
+					const row = nodes.get(id);
+					const part = parts.get(id);
+					const { name, tag, dot, badge } = part;
+					// 头像只在伙伴、表情、颜色或图片变化时重建，刷新列表不重复读图。
+					const avatarKey = partner ? JSON.stringify(partner) : "";
+					if (part.avatarKey !== avatarKey) {
+						part.avatarKey = avatarKey;
+						part.avatar.replaceChildren(...(partner ? [window.flowerPartnerAvatar.node(partner)] : []));
+						part.avatar.hidden = !partner;
+					}
+					row.dataset.pinned = String(Boolean(pinned));
+					row.dataset.muted = String(Boolean(muted));
+					row.lastElementChild.setAttribute("aria-label", `会话操作：${title}`);
+					const control = row.firstElementChild;
+					name.textContent = title;
+					// 标记只在已归档时带文字，避免隐藏的文字混进行内容。
+					tag.hidden = !archived;
+					tag.textContent = archived ? "已归档" : "";
+					const label = awaitingWrite ? "approval" : awaitingAnswer ? "answer" : indicator;
+					badge.hidden = !needsUser(label);
+					badge.textContent = needsUser(label) ? indicators[label] : "";
+					showIndicator(dot, label, true);
+					control.title = title;
+					control.setAttribute("aria-current", String(id === active));
+					control.setAttribute(
+						"aria-label",
+						[
+							partner ? `${partner.name} · ${title}` : title,
+							label && indicators[label],
+							muted && "免打扰",
+							archived && "已归档",
+						]
+							.filter(Boolean)
+							.join("，"),
+					);
+					const hit = hits(id, snippets?.get(id));
+					return hit ? [row, hit] : [row];
+				},
+			);
 			if (!grouped) {
 				// 日期标题插在每组第一行之前；分组名随会话传入，与行一同排列。
 				const children = [];
@@ -1549,7 +1568,20 @@ window.agentUI = (() => {
 		// 未完成请求的回复正文不进入模型上下文（只保留工具回执），可以原样重试，或放回输入框修改后再发。
 		const retry = button("重试", () => actions.retry(id), "quiet retry-task");
 		const edit = button("编辑", () => actions.edit(id), "quiet retry-task");
-		head.append(mark("small"), element("h2", "", "Flower"), status, usage, cancel, retry, edit, regenerate, revise, copy);
+		// 伙伴对话的回复以伙伴的头像和名字署名。
+		const author = actions.author?.();
+		head.append(
+			author ? window.flowerPartnerAvatar.node(author) : mark("small"),
+			element("h2", "", author?.name ?? "Flower"),
+			status,
+			usage,
+			cancel,
+			retry,
+			edit,
+			regenerate,
+			revise,
+			copy,
+		);
 		// 推理只是运行中的瞬时提示，放在回复末尾当前进展的位置，单独成行避免挤压状态与操作按钮。
 		const thought = thinking();
 		const text = element("div", "message-text markdown-reply");

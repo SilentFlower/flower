@@ -6,8 +6,9 @@ import { setTimeout } from "node:timers/promises";
 import { startMockModel } from "./mock-model.mjs";
 import { clickSend } from "./workspace-chip.mjs";
 
-// 子代理可配置的 Windows 实机验收：「技能与扩展 › 子代理」新建角色并选另一个模型、工作区 .claude/agents 直接生效、
-// 从 Claude Code 同步、内置角色停用与改提示词再恢复、派出后按所选模型与工具范围运行、中途汇报显示在卡片、
+// 子代理可配置的 Windows 实机验收：「技能与扩展 › 子代理」只能改内置角色的模型（没有新建、个人与工作区角色不能编辑）、
+// 工作区 .claude/agents 直接生效、0.1.14 留下的个人角色照常生效并可停用删除、从 Claude Code 只同步技能、
+// 内置角色已改过的提示词可恢复默认、派出后按所选模型与工具范围运行、中途汇报显示在卡片、
 // 输入框「@」点名、运行策略（同时运行 1 个、关后台）、工作流等待前置步骤、WSL 工作区「@」耗时、深色 660 窄窗。
 // 可选第 4 个参数为 WSL 工作区（\\wsl.localhost\…），运行前在 WSL 内准备：
 //   mkdir -p /tmp/sc-wsl-ws/.claude && cp -r <仓库>/.claude/agents <仓库>/.claude/skills /tmp/sc-wsl-ws/.claude/
@@ -28,6 +29,25 @@ await writeFile(join(workspace, "notes.txt"), "行动项：核对库存清单。
 await writeFile(
 	join(workspace, ".claude", "agents", "doc-writer.md"),
 	"---\nname: doc-writer\ndescription: 整理文档\ntools: Read, Grep\n---\n只整理 docs 目录。\n",
+);
+await writeFile(
+	join(workspace, ".claude", "agents", "code-reviewer.md"),
+	"---\nname: code-reviewer\ndescription: 审查改动，列出问题\ntools: Read, Grep, Glob\n---\n逐项审查，只列问题。\n",
+);
+// 按 0.1.14 的格式预置：从 Claude Code 同步来的个人角色 legacy-helper，以及「执行」改过的提示词。
+const legacy = "5b2f8c1e-7a3d-4e6f-9b0a-1c2d3e4f5a6b.md";
+await mkdir(join(profile, "local-workbench", "agents"), { recursive: true });
+await writeFile(
+	join(profile, "local-workbench", "agents", legacy),
+	"---\nname: legacy-helper\ndescription: 旧版同步来的助手\ntools: Read\n---\n按要求回答。\n",
+);
+await writeFile(
+	join(profile, "local-workbench", "agents", "index.json"),
+	JSON.stringify({
+		version: 1,
+		personal: [{ file: legacy, origin: { source: "Windows", path: "C:\\Users\\qa\\.claude\\agents\\legacy-helper.md" } }],
+		settings: { "builtin:worker": { prompt: "只改测试文件。" } },
+	}),
 );
 await mkdir(join(home, ".claude", "agents"), { recursive: true });
 await writeFile(
@@ -72,7 +92,7 @@ const primary = await startMockModel({
 		}
 	},
 });
-// 快速服务：只给选了它的角色用，先提一个问题再交结果。
+// 快速服务：只给选了它的内置角色用，先提一个问题再交结果。
 const fast = [];
 const secondary = await startMockModel({
 	model: "fast-model",
@@ -199,88 +219,119 @@ try {
 	await until(async () => (await state()).selected === session, "选中工作区草稿");
 	await evaluate((id) => window.flower.setWriteMode(id, "auto"), session);
 
-	step("一、技能与扩展 › 子代理：内置三个、工作区 doc-writer 直接生效；新建只读、关联网、选快速服务的 code-reviewer");
+	step(
+		"一、技能与扩展 › 子代理：内置三个、工作区角色直接生效、旧个人角色照常列出；没有「新建子代理…」，只有内置角色能编辑",
+	);
 	await openAgents();
-	for (const label of ["调研", "核对", "执行", "doc-writer"]) await row(label).waitFor();
+	for (const label of ["调研", "核对", "执行", "doc-writer", "code-reviewer", "legacy-helper"])
+		await row(label).waitFor();
 	await row("doc-writer").locator(".package-type", { hasText: "工作区子代理" }).waitFor();
 	await by("extension-import-more").click();
-	await by("agent-new").click();
+	await by("skill-new").waitFor();
+	assert.equal(await page.locator("#agent-new").count(), 0);
+	await page.keyboard.press("Escape");
+	// 工作区角色没有「⋯」菜单；个人角色只有「删除」。
+	await row("code-reviewer").click();
+	await by("extension-heading").filter({ hasText: "code-reviewer" }).waitFor();
+	assert(await page.locator("#extension-detail-actions .row-more").isHidden());
+	await page.locator("#extension-crumbs").getByRole("button", { name: "技能与扩展" }).click();
+	await row("legacy-helper").click();
+	await page.locator("#extension-identity .skill-note", { hasText: "同步自 Windows。" }).waitFor();
+	await page.locator("#extension-detail-actions .row-more").click();
+	assert.equal(await page.getByRole("menuitem", { name: "编辑", exact: true }).count(), 0);
+	await page.getByRole("menuitem", { name: "删除", exact: true }).waitFor();
+	await page.keyboard.press("Escape");
+	// 内置「核对」：编辑只有模型，提示词只读、没有恢复默认；改用快速服务的模型。
+	await page.locator("#extension-crumbs").getByRole("button", { name: "技能与扩展" }).click();
+	await row("核对").click();
+	await page.locator("#extension-detail-actions .row-more").click();
+	await page.getByRole("menuitem", { name: "编辑", exact: true }).click();
 	await by("agent-form").waitFor();
-	await by("agent-name").fill("code-reviewer");
-	await by("agent-description").fill("审查改动，列出问题");
-	await by("agent-prompt").fill("逐项审查，只列问题。");
-	await page.locator("#agent-web-slot .switch").click();
+	assert(await by("agent-prompt").evaluate((node) => node.readOnly));
+	assert(await by("agent-reset").isHidden());
 	await chooseTheme("agent-model-choice", "快速服务 · fast-model");
 	await page.locator("#agent-form [type=submit]").click();
-	await by("extension-heading").filter({ hasText: "code-reviewer" }).waitFor();
-	await page.locator("#extension-identity .extension-ability", { hasText: "只读 · MCP · fast-model" }).waitFor();
-	await shot("01-新建子代理");
-	results.push("子代理筛选列出内置三个与工作区 .claude/agents 的角色；表单新建只读、关联网、选快速服务模型的个人角色");
+	await by("extension-heading").filter({ hasText: "核对" }).waitFor();
+	await page.locator("#extension-identity .extension-ability", { hasText: "只读 · 联网 · MCP · fast-model" }).waitFor();
+	await shot("01-内置角色选模型");
+	results.push(
+		"子代理筛选列出内置三个、工作区 .claude/agents 与 0.1.14 留下的个人角色；导入菜单没有「新建子代理…」，工作区角色没有「⋯」、个人角色只能删除；内置「核对」的表单只有模型（提示词只读），改用快速服务的模型",
+	);
 
-	step("二、从 Claude Code 同步 agent 文件");
+	step("二、从 Claude Code 同步只列技能，~/.claude/agents 不再出现");
 	await page.locator("#extension-crumbs").getByRole("button", { name: "技能与扩展" }).click();
 	await by("extension-import-more").click();
 	await by("skill-sync-open").click();
-	const sync = page.locator("#skill-sync-list .skill-sync-row", { hasText: "researcher" });
-	await sync.locator(".package-type", { hasText: "子代理" }).waitFor();
-	await sync.locator("input").check();
-	await by("skill-sync-apply").click();
+	// 装了 WSL 的机器还会列出各发行版里的技能，这里只等查找结束，再核对没有 agent 文件。
+	await page.locator("#skill-sync-list .skill-sync-empty", { hasText: "正在查找" }).waitFor({ state: "detached" });
+	assert.equal(await page.locator("#skill-sync-list .skill-sync-row", { hasText: "researcher" }).count(), 0);
+	assert.equal(await page.locator("#skill-sync-list .package-type", { hasText: "子代理" }).count(), 0);
+	await page.locator("#skill-sync-form [value=close]").click();
 	await by("skill-sync-dialog").waitFor({ state: "hidden" });
-	await row("researcher").waitFor();
-	const researcher = (await evaluate((id) => window.flower.listAgents(id), session)).agents.find(
-		({ name }) => name === "researcher",
-	);
-	assert.deepEqual(researcher.scope, { write: false, web: true, mcp: false });
-	assert.equal(researcher.origin.source, "Windows");
-	results.push("从 Claude Code 同步列出 ~/.claude/agents 的角色并装为个人子代理，tools 换算为只读、联网");
+	results.push("从 Claude Code 同步只找技能，~/.claude/agents 里的 researcher 不再列出");
 
-	step("三、内置角色：停用「核对」；改「执行」的提示词后恢复默认");
-	await row("核对").click();
+	step("三、旧个人角色停用后不能点名、再删除；「执行」改过的提示词恢复默认");
+	await row("legacy-helper").click();
 	await by("extension-detail-toggle").click();
 	await until(
 		async () =>
-			!(await evaluate((id) => window.flower.composerAgents(id), session)).some(({ name }) => name === "reviewer"),
-		"停用核对",
+			!(await evaluate((id) => window.flower.composerAgents(id), session)).some(({ name }) => name === "legacy-helper"),
+		"停用 legacy-helper",
 	);
-	await page.locator("#extension-crumbs").getByRole("button", { name: "技能与扩展" }).click();
-	await row("执行").click();
 	await page.locator("#extension-detail-actions .row-more").click();
-	await page.getByRole("menuitem", { name: "编辑", exact: true }).click();
-	assert(await by("agent-identity").isHidden());
-	await by("agent-prompt").fill("只改测试文件。");
-	await page.locator("#agent-form [type=submit]").click();
+	await page.getByRole("menuitem", { name: "删除", exact: true }).click();
+	await by("confirm-dialog").waitFor();
+	await by("confirm-apply").click();
+	await until(
+		async () =>
+			!(await evaluate((id) => window.flower.listAgents(id), session)).agents.some(({ name }) => name === "legacy-helper"),
+		"删除 legacy-helper",
+	);
+	await row("执行").click();
 	await page.locator("#extension-identity .skill-note", { hasText: "提示词已改过" }).waitFor();
 	await page.locator("#extension-detail-actions .row-more").click();
 	await page.getByRole("menuitem", { name: "编辑", exact: true }).click();
+	assert.equal(await by("agent-prompt").inputValue(), "只改测试文件。");
 	await by("agent-reset").click();
 	assert.match(await by("agent-prompt").inputValue(), /^你的角色是执行/);
+	await page.locator("#agent-prompt-hint", { hasText: "保存后改回默认提示词" }).waitFor();
 	await page.locator("#agent-form [type=submit]").click();
 	await by("extension-heading").filter({ hasText: "执行" }).waitFor();
 	assert.equal(await page.locator("#extension-identity .skill-note", { hasText: "提示词已改过" }).count(), 0);
-	results.push("内置「核对」停用后不再可点名；「执行」改提示词后标明已改，「恢复默认提示词」保存后还原");
+	results.push(
+		"旧个人角色停用后「@」不再列出，删除后从列表消失；「执行」标明提示词已改过，「恢复默认提示词」保存后还原",
+	);
 
-	step("四、派出 code-reviewer：子代理走快速服务、按角色提示词与只读范围运行，中途提问显示在卡片");
+	step("四、派出「核对」走快速服务并在卡片显示提问；派出工作区 code-reviewer 按角色提示词与只读范围运行");
 	await leaveManagement();
 	scene = sequence([
-		{ toolCall: { name: "subagent", args: { agent: "code-reviewer", task: "审查 notes.txt" } } },
-		{ text: "已汇总审查结果。" },
+		{ toolCall: { name: "subagent", args: { agent: "reviewer", task: "核对 notes.txt" } } },
+		{ text: "已汇总核对结果。" },
 	]);
-	await send("请审查");
+	await send("请核对");
 	assert.equal(fast.length, 2);
-	assert.match(fast[0].system, /逐项审查，只列问题。/);
-	const childTools = secondary.observations.tools[0];
-	assert(childTools.includes("report_to_parent"));
-	for (const name of ["write_file", "run_command", "read_web_page"]) assert(!childTools.includes(name), name);
+	assert.match(fast[0].system, /你的角色是核对/);
+	assert(secondary.observations.tools[0].includes("report_to_parent"));
+	for (const name of ["write_file", "run_command"]) assert(!secondary.observations.tools[0].includes(name), name);
 	assert(mainCalls().some(({ messages }) => messages.some((message) => text(message).includes("notes.txt 缺少日期"))));
-	const card = page.locator(".subagent-card .subagent-row", { hasText: "code-reviewer" });
+	const card = page.locator(".subagent-card .subagent-row", { hasText: "核对" });
 	await card.locator(".subagent-report.question", { hasText: "notes.txt 缺少日期" }).waitFor();
 	const usage = await until(async () =>
 		(await evaluate(() => window.flower.usageStats("today"))).models.find(({ model }) => model === "fast-model"),
 	);
 	assert.equal(usage.service, "快速服务");
 	await shot("02-派出与汇报");
+	scene = sequence([
+		{ toolCall: { name: "subagent", args: { agent: "code-reviewer", task: "审查 notes.txt" } } },
+		{ text: "已汇总审查结果。" },
+	]);
+	await send("请审查");
+	const reviewAt = main.findIndex(({ system, user }) => system.includes(childMarker) && user.startsWith("审查"));
+	assert.match(main[reviewAt].system, /逐项审查，只列问题。/);
+	const reviewTools = primary.observations.tools[reviewAt];
+	for (const name of ["write_file", "run_command", "read_web_page"]) assert(!reviewTools.includes(name), name);
 	results.push(
-		"主代理派出 code-reviewer，子代理在快速服务上按角色提示词运行，没有写入、命令与联网工具；提问送到主代理并显示在卡片，用量记在 fast-model",
+		"主代理派出「核对」，子代理在快速服务上运行，提问送到主代理并显示在卡片，用量记在 fast-model；工作区 code-reviewer 按角色提示词运行，没有写入、命令与联网工具",
 	);
 
 	step("五、输入框「@」点名：子代理排在文件前，选中后显示标签，发出后带所点角色；计划模式不列可写角色");
@@ -415,8 +466,9 @@ try {
 	await openAgents();
 	await noOverflow("窄窗子代理列表", ["extension-scroll", "extension-list", "agent-runtime"]);
 	await shot("06-深色窄窗列表");
-	await by("extension-import-more").click();
-	await by("agent-new").click();
+	await row("执行").click();
+	await page.locator("#extension-detail-actions .row-more").click();
+	await page.getByRole("menuitem", { name: "编辑", exact: true }).click();
 	await by("agent-form").waitFor();
 	await noOverflow("窄窗子代理表单", ["extension-scroll", "agent-form"]);
 	await shot("07-深色窄窗表单");

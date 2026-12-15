@@ -211,9 +211,15 @@ try {
 	for (const id of ["assistant-home", "sidebar-tools", "sidebar-view", "session-search-toggle"])
 		assert.equal(await by(id).count(), 0, `${id} 应已移除`);
 	const order = await page.evaluate(() =>
-		["new-session", "session-search", "sidebar-automation", "sidebar-extensions", "view-sessions", "theme-open"].map(
-			(id) => document.getElementById(id).getBoundingClientRect().top,
-		),
+		[
+			"new-session",
+			"session-search",
+			"sidebar-automation",
+			"sidebar-extensions",
+			"sidebar-partners",
+			"view-sessions",
+			"theme-open",
+		].map((id) => document.getElementById(id).getBoundingClientRect().top),
 	);
 	assert(
 		order.every((top, index) => !index || top > order[index - 1]),

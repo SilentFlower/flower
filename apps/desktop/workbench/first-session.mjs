@@ -4,7 +4,7 @@ import { placeholderTitle } from "./session-title.mjs";
 import { readJson, writeJson } from "./storage.mjs";
 
 const idPattern = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/;
-const writeModes = new Set(["read", "ask", "auto"]);
+const writeModes = new Set(["read", "ask", "auto", "full"]);
 const intentDirectory = (directory) => join(directory, ".first-send");
 
 function markerPath(directory, id) {
@@ -23,12 +23,12 @@ async function directoryInfo(path) {
 /** 登记临时附件归属或首发意图，供两次原子写入之间的恢复使用。
  * @param {string} directory 本机会话目录
  * @param {object} owner 草稿的本机归属
- * @returns {Promise<void>} 只落盘目录与权限信息
+ * @returns {Promise<void>} 只落盘目录、权限与所属伙伴
  */
-export async function saveFirstIntent(directory, { id, workspace, writeMode }) {
+export async function saveFirstIntent(directory, { id, workspace, writeMode, partner }) {
 	await directoryInfo(directory);
 	await directoryInfo(intentDirectory(directory));
-	await writeJson(markerPath(directory, id), { id, workspace, writeMode });
+	await writeJson(markerPath(directory, id), { id, workspace, writeMode, ...(partner && { partner }) });
 }
 
 /** 从实际落盘快照核对首条请求是否已被运行时接受。
@@ -99,7 +99,14 @@ export async function recoverFirstSessions(directory, known) {
 			)
 				continue;
 			const first = await acceptedFirst(directory, marker);
-			if (first) recovered.push({ ...marker, title: placeholderTitle(first.input) || "新会话" });
+			// 伙伴编号不合规时按普通会话恢复，不丢掉已被接受的首条。
+			const { partner, ...owner } = marker;
+			if (first)
+				recovered.push({
+					...owner,
+					...(idPattern.test(partner) && { partner }),
+					title: placeholderTitle(first.input) || "新会话",
+				});
 			else await finishFirstIntent(directory, id, true);
 		} catch {
 			// 保留暂不可读的意图与附件，下次打开时仍可恢复。

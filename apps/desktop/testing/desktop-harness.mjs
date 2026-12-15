@@ -150,7 +150,17 @@ export async function launchDesktop(root, { version = "test", safeStorage = {} }
 			}
 		},
 		nativeImage: {
-			createFromBuffer: (buffer) => ({ isEmpty: () => !buffer.length, toPNG: () => Buffer.from(buffer) }),
+			// 不解码：尺寸记为 1×1，裁剪与缩放原样返回，toPNG 给回原字节。
+			createFromBuffer: (buffer) => {
+				const image = {
+					isEmpty: () => !buffer.length,
+					getSize: () => ({ width: 1, height: 1 }),
+					toPNG: () => Buffer.from(buffer),
+				};
+				image.crop = () => image;
+				image.resize = () => image;
+				return image;
+			},
 		},
 		nativeTheme: { shouldUseDarkColors: false },
 		// 未打包时模型请求与 MCP 走 Node fetch，调用到这里说明分支判断有误。

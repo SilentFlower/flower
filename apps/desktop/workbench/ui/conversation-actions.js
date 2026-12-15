@@ -35,8 +35,8 @@ window.flowerConversationActions = (() => {
 		return row;
 	}
 
-	function imageText({ role, text }) {
-		if (role !== "Flower") return text;
+	function imageText({ reply, text }) {
+		if (!reply) return text;
 		const box = element("div");
 		window.flowerMarkdown.view(box, () => {}).update(text);
 		if (!box.children.length) return box.textContent;
@@ -102,7 +102,7 @@ window.flowerConversationActions = (() => {
 		const cards = segments.map((row) => {
 			const contents = [imageText(row), ...(row.names.length ? [`附件：${row.names.join("、")}`] : [])].join("\n");
 			const rows = lines(context, contents, 820);
-			return { role: row.role, rows, height: 52 + 32 * rows.length };
+			return { role: row.role, reply: row.reply, rows, height: 52 + 32 * rows.length };
 		});
 		const height = 112 + headings.length * 46 + cards.reduce((sum, row) => sum + row.height + 14, 0);
 		if (height > 12000) throw new Error("复制图片的长度超出上限，请减少选择。");
@@ -119,11 +119,11 @@ window.flowerConversationActions = (() => {
 		for (const [index, line] of headings.entries()) context.fillText(line, 42, 68 + 46 * index);
 		let top = 94 + headings.length * 46;
 		for (const card of cards) {
-			context.fillStyle = color(card.role === "Flower" ? "--surface" : "--wash");
+			context.fillStyle = color(card.reply ? "--surface" : "--wash");
 			context.beginPath();
 			context.roundRect(42, top, 876, card.height, 14);
 			context.fill();
-			context.fillStyle = color(card.role === "Flower" ? "--accent" : "--muted");
+			context.fillStyle = color(card.reply ? "--accent" : "--muted");
 			font(16, 680);
 			context.fillText(card.role, 63, top + 14);
 			context.fillStyle = color("--ink");

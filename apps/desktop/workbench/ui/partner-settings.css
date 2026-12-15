@@ -1,0 +1,263 @@
+/* 伙伴头像：圆形色块上的表情或单字，或上传的图片。颜色由 --partner-color 给出。 */
+.partner-avatar {
+	display: inline-grid;
+	flex: none;
+	place-items: center;
+	width: 32px;
+	height: 32px;
+	overflow: hidden;
+	border-radius: 50%;
+	background: color-mix(in srgb, var(--partner-color, var(--accent)) 22%, var(--surface));
+	box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--partner-color, var(--accent)) 45%, transparent);
+	color: var(--ink);
+	font-size: 17px;
+	line-height: 1;
+	user-select: none;
+}
+
+.partner-avatar img {
+	width: 100%;
+	height: 100%;
+	object-fit: cover;
+}
+
+.partner-avatar-large {
+	width: 64px;
+	height: 64px;
+	font-size: 32px;
+}
+
+.partner-rows .partner-row {
+	display: grid;
+	grid-template-columns: auto minmax(0, 1fr) auto;
+	align-items: center;
+	gap: 12px;
+	min-height: 64px;
+	padding: 8px 0;
+	border-top: 1px solid var(--line);
+}
+
+.partner-rows .partner-row:first-child {
+	border-top: 0;
+}
+
+.partner-copy {
+	display: grid;
+	gap: 2px;
+	min-width: 0;
+}
+
+.partner-copy strong {
+	color: var(--ink);
+	font-weight: 650;
+	overflow-wrap: anywhere;
+}
+
+.partner-intro {
+	color: var(--body);
+	font-size: var(--text-s);
+	overflow-wrap: anywhere;
+}
+
+.partner-caption {
+	color: var(--muted);
+	font-size: var(--text-xs);
+	overflow-wrap: anywhere;
+}
+
+.partner-row .automation-actions {
+	flex-wrap: wrap;
+	justify-content: flex-end;
+}
+
+.partner-row .automation-actions .button {
+	min-height: 28px;
+	padding: 0 8px;
+	font-size: var(--text-s);
+}
+
+#partner-library .directory-row .partner-avatar,
+.management-empty .directory-row .partner-avatar {
+	width: 28px;
+	height: 28px;
+	font-size: 15px;
+}
+
+.partner-form:not([hidden]) {
+	display: grid;
+	gap: 12px;
+	max-width: 640px;
+	padding: 4px 0 12px;
+}
+
+.partner-identity {
+	display: flex;
+	gap: 16px;
+	align-items: flex-start;
+}
+
+.partner-avatar-controls {
+	display: grid;
+	gap: 8px;
+	min-width: 0;
+	flex: 1;
+}
+
+.partner-avatar-controls #partner-emoji {
+	max-width: 120px;
+}
+
+.partner-colors {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px;
+}
+
+.partner-swatch.button {
+	display: grid;
+	place-items: center;
+	width: 28px;
+	min-width: 28px;
+	height: 28px;
+	min-height: 28px;
+	padding: 0;
+	border-radius: 50%;
+}
+
+.partner-swatch i {
+	width: 20px;
+	height: 20px;
+	border-radius: 50%;
+	background: var(--partner-color);
+}
+
+.partner-swatch[aria-checked="true"] {
+	border-color: var(--ink);
+}
+
+.partner-image-actions .button[hidden],
+.partner-row .automation-actions .button[hidden],
+#partner-notes-clear[hidden] {
+	display: none;
+}
+
+.partner-form #partner-persona {
+	min-height: 160px;
+	resize: vertical;
+}
+
+.partner-notes:not([hidden]) {
+	display: grid;
+	gap: 8px;
+	max-width: 640px;
+	padding: 12px 0;
+	border-top: 1px solid var(--line);
+}
+
+.partner-notes-head {
+	display: flex;
+	align-items: baseline;
+	gap: 10px;
+}
+
+.partner-notes-head h3 {
+	margin: 0;
+	font-size: var(--text-m);
+}
+
+#partner-notes-meta {
+	flex: 1;
+	color: var(--muted);
+	font-size: var(--text-xs);
+}
+
+.partner-note {
+	display: grid;
+	grid-template-columns: auto minmax(0, 1fr) auto;
+	align-items: center;
+	gap: 10px;
+	min-height: 36px;
+	padding: 4px 0;
+	border-top: 1px solid var(--line);
+}
+
+.partner-note-id {
+	color: var(--muted);
+	font-family: var(--mono);
+	font-size: var(--text-xs);
+}
+
+.partner-note-text {
+	overflow-wrap: anywhere;
+}
+
+.partner-note input {
+	min-width: 0;
+}
+
+.partner-note-actions {
+	display: flex;
+	gap: 4px;
+}
+
+/* 编辑、删除在悬停或聚焦时出现，与记忆页的偏好行相同。 */
+.partner-note:not(:hover, :focus-within) .partner-note-actions .button:not(.secondary) {
+	opacity: 0;
+}
+
+.partner-notes-empty {
+	color: var(--muted);
+	font-size: var(--text-s);
+}
+
+/* 会话列表、标题栏与回复里的伙伴头像。 */
+.session-row > .session-partner {
+	display: inline-flex;
+	flex: none;
+	overflow: visible;
+}
+
+.session-row > .session-partner[hidden] {
+	display: none;
+}
+
+.session-partner .partner-avatar {
+	width: 18px;
+	height: 18px;
+	font-size: 11px;
+}
+
+/* 标题栏：伙伴排在工作区之前，「工作区 / 标题」之间的分隔符不受影响。 */
+.title-partner {
+	display: inline-flex;
+	flex: none;
+	align-items: center;
+	gap: 6px;
+	max-width: 24%;
+	overflow: hidden;
+	white-space: nowrap;
+	color: var(--ink);
+	font: 600 14px / 1.35 var(--body);
+}
+
+.title-partner[hidden] {
+	display: none;
+}
+
+.title-partner .partner-avatar {
+	width: 20px;
+	height: 20px;
+	font-size: 12px;
+}
+
+.assistant-head > .partner-avatar {
+	width: 24px;
+	height: 24px;
+	font-size: 14px;
+}
+
+@container (max-width: 699px) {
+	.partner-identity {
+		flex-direction: column;
+	}
+}

@@ -23,16 +23,19 @@
 		shortcuts: by("shortcut-settings"),
 		automation: by("automation-settings"),
 		extensions: by("extension-settings"),
+		partners: by("partner-settings"),
 	};
 	const settingsTabs = [...sidebarSettings.querySelectorAll("[data-setting]")];
 	const primaryNav = {
 		automation: by("sidebar-automation"),
 		extensions: by("sidebar-extensions"),
+		partners: by("sidebar-partners"),
 	};
 	const names = {
 		...Object.fromEntries(settingsTabs.map((tab) => [tab.dataset.setting, tab.textContent.trim()])),
 		automation: "自动化",
 		extensions: "技能与扩展",
+		partners: "伙伴",
 	};
 	// 各页面登记的「有未保存修改」判断；离开前任一为真则先确认。
 	const guards = new Map();

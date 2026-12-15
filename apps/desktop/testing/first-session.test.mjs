@@ -3,7 +3,7 @@ import { access, mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { saveFirstIntent } from "../workbench/first-session.mjs";
+import { recoverFirstSessions, saveFirstIntent } from "../workbench/first-session.mjs";
 import { launchDesktop } from "./desktop-harness.mjs";
 import { startMockModel } from "./mock-model.mjs";
 
@@ -119,4 +119,35 @@ test("临时草稿首发接受后才创建会话，失败和并发保留归属�
 	assert.equal((await api.history(id))[0].requestId, requestId);
 	assert.equal(fixture.observations.model.length, modelsBeforeRestart);
 	assert.equal(fixture.observations.titles.length, 1);
+});
+
+test("首发恢复带回伙伴与完全访问档；伙伴编号不合规时按普通会话恢复", async (t) => {
+	const sessions = await mkdtemp(join(tmpdir(), "flower-first-intent-"));
+	t.after(() => rm(sessions, { recursive: true, force: true }));
+	await mkdir(join(sessions, ".first-send"));
+	const workspace = { id: "w".repeat(64), root: "/tmp/工作区", name: "工作区" };
+	const accept = (id, input) =>
+		writeFile(
+			join(sessions, `${id}.json`),
+			JSON.stringify({
+				version: 1,
+				workspaceId: workspace.id,
+				requests: [{ workspaceId: workspace.id, requestId: "9f8e7d6c-5b4a-4c3d-8e2f-1a0b9c8d7e6f", input }],
+			}),
+		);
+	const partner = "0f3a6b1e-2c4d-4e5f-8a9b-0c1d2e3f4a5b";
+	const first = "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d";
+	const second = "2b3c4d5e-6f7a-4b8c-9d0e-1f2a3b4c5d6e";
+	await saveFirstIntent(sessions, { id: first, workspace, writeMode: "full", partner });
+	await accept(first, "伙伴的首条");
+	await saveFirstIntent(sessions, { id: second, workspace, writeMode: "auto", partner: "坏编号" });
+	await accept(second, "编号坏了");
+	const recovered = await recoverFirstSessions(sessions, new Set());
+	const byId = new Map(recovered.map((owner) => [owner.id, owner]));
+	assert.deepEqual(
+		[byId.get(first).writeMode, byId.get(first).partner, byId.get(first).title],
+		["full", partner, "伙伴的首条"],
+	);
+	assert.equal(byId.get(second).partner, undefined);
+	assert.equal(byId.get(second).title, "编号坏了");
 });

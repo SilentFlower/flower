@@ -300,7 +300,7 @@
 		by("memory-clear-all").onclick = async () => {
 			const accepted = await confirm(
 				"清空全部记忆？",
-				"删除个人资料、全部偏好与会话摘要，之前的对话也不再整理。",
+				"删除个人资料、全部偏好、会话摘要与伙伴的笔记，之前的对话也不再整理。",
 				"全部清空",
 				true,
 			);

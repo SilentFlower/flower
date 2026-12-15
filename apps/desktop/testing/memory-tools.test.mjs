@@ -4,8 +4,10 @@ import {
 	checkedMemory,
 	createMemoryTools,
 	memoryFrom,
+	memoryGuide,
 	memoryIntent,
 	memoryPrompt,
+	partnerMemoryGuide,
 } from "../workbench/memory-tools.mjs";
 
 const workspace = "a".repeat(64);
@@ -91,4 +93,79 @@ test("工具：写入先判定本轮要求，不满足时不请求 Main；查询
 		sent.map(([op]) => op),
 		["save", "search"],
 	);
+});
+
+const partner = "0f3a6b1e-2c4d-4e5f-8a9b-0c1d2e3f4a5b";
+
+test("伙伴对话：提示段带它的笔记，只认 p 编号；别的伙伴与普通会话看不到", () => {
+	const view = memoryFrom({
+		enabled: true,
+		profile: {},
+		global: [],
+		workspaces: {},
+		partners: {
+			[partner]: [
+				{ entry: "p2", text: "先跑测试" },
+				{ entry: "w1", text: "坏" },
+			],
+			other: [{ entry: "p1", text: "别人的" }],
+		},
+	});
+	assert.deepEqual(view.partners[partner], [{ entry: "p2", text: "先跑测试" }]);
+	const prompt = memoryPrompt(view, workspace, partner);
+	assert.match(prompt, /^【你的笔记】你在以前的协作里自己记下的/);
+	assert.match(prompt, /- p2 先跑测试$/);
+	assert.equal(memoryPrompt(view, workspace), "");
+	assert.equal(memoryPrompt(view, workspace, "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d"), "");
+	assert.notEqual(partnerMemoryGuide, memoryGuide);
+	assert.match(partnerMemoryGuide, /不用等用户说「记住」/);
+});
+
+test("伙伴对话的参数：save 缺省记到笔记，写笔记不需要 evidence；写偏好仍要；普通会话不认 partner", () => {
+	assert.deepEqual(checkedMemory({ action: "save", text: "先跑测试" }, true), {
+		action: "save",
+		scope: "partner",
+		text: "先跑测试",
+	});
+	assert.deepEqual(checkedMemory({ action: "update", entry: "p3", text: "改" }, true), {
+		action: "update",
+		entry: "p3",
+		text: "改",
+	});
+	assert.deepEqual(checkedMemory({ action: "forget", entry: "p3" }, true), { action: "forget", entry: "p3" });
+	assert.throws(() => checkedMemory({ action: "save", scope: "workspace", text: "偏好" }, true), /evidence/);
+	assert.throws(() => checkedMemory({ action: "forget", entry: "w2" }, true), /evidence/);
+	assert.throws(
+		() => checkedMemory({ action: "save", scope: "partner", text: "x", evidence: "y" }),
+		/workspace 或 global/,
+	);
+	assert.throws(() => checkedMemory({ action: "forget", entry: "p3", evidence: "y" }), /偏好编号/);
+});
+
+test("伙伴对话的工具：写笔记不看本轮原话直接交给 Main；写偏好仍先判定；说明与参数范围不同", async () => {
+	const calls = [];
+	const call = async (action, fields) => {
+		calls.push([action, fields]);
+		return action === "forget"
+			? { entry: fields.entry, text: "旧笔记", scope: "partner" }
+			: { entry: "p1", text: fields.text, scope: fields.scope ?? "partner", left: 1990 };
+	};
+	const spoken = async () => ({ texts: ["帮我看看"] });
+	const [tool] = createMemoryTools(call, spoken, { partner: true });
+	const [plain] = createMemoryTools(call, spoken);
+	assert.deepEqual(tool.parameters.properties.scope.enum, ["partner", "workspace", "global"]);
+	assert.deepEqual(plain.parameters.properties.scope.enum, ["workspace", "global"]);
+	assert.match(tool.description, /默认作用于你的笔记/);
+	const saved = await tool.execute("1", { action: "save", text: "先跑测试" });
+	assert.match(saved.content[0].text, /^已记到你的笔记 p1：先跑测试。从下一轮起自动带入；笔记还可写 1990 字。$/);
+	const forgot = await tool.execute("2", { action: "forget", entry: "p4" });
+	assert.equal(forgot.content[0].text, "已删除笔记 p4：旧笔记。");
+	await assert.rejects(
+		tool.execute("3", { action: "save", scope: "global", text: "偏好", evidence: "帮我看看" }),
+		/用户本轮没有明确要求记住或忘记/,
+	);
+	assert.deepEqual(calls, [
+		["save", { scope: "partner", text: "先跑测试" }],
+		["forget", { entry: "p4" }],
+	]);
 });

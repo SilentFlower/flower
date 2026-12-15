@@ -1,10 +1,9 @@
-import { randomUUID } from "node:crypto";
-import { lstat, mkdir, readdir, rm, writeFile } from "node:fs/promises";
+import { lstat, readdir, rm } from "node:fs/promises";
 import { join } from "node:path";
-import { parseDocument, stringify } from "yaml";
+import { parseDocument } from "yaml";
 import { readBoundedText } from "./local-extensions.mjs";
 import { helperText } from "./skills.mjs";
-import { replaceFile, writeJson } from "./storage.mjs";
+import { writeJson } from "./storage.mjs";
 import { checkRoot, workspaceDirectory } from "./workspace.mjs";
 import { wslBatch, wslEntries } from "./wsl-helper.mjs";
 
@@ -118,22 +117,6 @@ export function toolScope(tools, disallowed = []) {
 }
 
 /**
- * 工具范围写回文件时的 tools：读取类总有，按范围加上写入、联网与 MCP。
- * @param {{ write: boolean, web: boolean, mcp: boolean }} scope 工具范围
- * @returns {string} 逗号分隔的 Claude Code 工具名
- */
-export function toolsText(scope) {
-	return [
-		"Read",
-		"Grep",
-		"Glob",
-		...(scope.write ? ["Edit", "Write", "Bash"] : []),
-		...(scope.web ? webTools : []),
-		...(scope.mcp ? ["mcp__*"] : []),
-	].join(", ");
-}
-
-/**
  * 解析 Claude Code 格式的子代理文件：YAML 头取 name、description、tools、disallowedTools，正文为提示词；其余字段不认，原样留在文件里。
  * @param {string} markdown 文件全文
  * @returns {{ name: string, description: string, prompt: string, scope: object }} 角色内容
@@ -210,53 +193,23 @@ function validIndex(value) {
 }
 
 /**
- * 校验表单字段。内置角色只收提示词与模型；其余还要名称、说明与工具范围。
+ * 校验内置角色的表单字段：模型与是否恢复缺省提示词。个人与工作区角色不在 Flower 里编辑。
  * @param {object} input 表单字段
- * @param {boolean} builtin 是否为内置角色
- * @returns {object} 规范化后的字段；model 为 null 表示跟随主会话
+ * @returns {{ model: { serviceId: string, modelId: string } | null, resetPrompt: boolean }} model 为 null 表示跟随主会话
  */
-function formFields(input, builtin) {
-	const prompt = typeof input?.prompt === "string" ? input.prompt.replace(/\r\n?/g, "\n").trim() : "";
-	if (prompt.length > promptLimit) throw new Error(`提示词最多 ${promptLimit} 个字符。`);
-	if (!validPrompt(prompt)) throw new Error("请填写提示词。");
+function formFields(input) {
 	const model = input?.model ?? null;
 	if (model !== null && !validModel(model)) throw new Error("请选择有效的模型。");
-	const fields = { prompt, model: model && { serviceId: model.serviceId, modelId: model.modelId } };
-	if (builtin) return fields;
-	const name = typeof input?.name === "string" ? input.name.trim() : "";
-	const description = typeof input?.description === "string" ? collapse(input.description) : "";
-	if (!(name.length <= 64 && namePattern.test(name)))
-		throw new Error("名称只能用小写英文、数字和连字符，最多 64 个字符。");
-	if (!boundedText(description, 1024)) throw new Error("请填写说明，最多 1024 个字符。");
-	const scope = input?.scope;
-	if (typeof scope?.write !== "boolean" || typeof scope.web !== "boolean" || typeof scope.mcp !== "boolean")
-		throw new Error("请选择工具范围。");
-	return { ...fields, name, description, scope: { write: scope.write, web: scope.web, mcp: scope.mcp } };
-}
-
-function compose({ name, description, scope, prompt }) {
-	return `---\n${stringify({ name, description, tools: toolsText(scope) }, { lineWidth: 0 })}---\n${prompt}\n`;
-}
-
-function sameScope(left, right) {
-	return left.write === right.write && left.web === right.web && left.mcp === right.mcp;
+	if (input?.resetPrompt !== undefined && typeof input.resetPrompt !== "boolean")
+		throw new Error("请选择是否恢复默认提示词。");
+	return {
+		model: model && { serviceId: model.serviceId, modelId: model.modelId },
+		resetPrompt: input?.resetPrompt === true,
+	};
 }
 
 async function readAgentText(file) {
 	return readBoundedText(file, textLimit, readMessage, true);
-}
-
-/** 先写临时文件再替换，替换失败时原文件不变。 */
-async function writeAgentFile(file, markdown) {
-	if (Buffer.byteLength(markdown) > textLimit) throw new Error("子代理文件不能超过 256 KiB。");
-	const temporary = `${file}.${randomUUID()}.tmp`;
-	try {
-		await writeFile(temporary, markdown, { flag: "wx" });
-		await replaceFile(temporary, file);
-	} catch (error) {
-		await rm(temporary, { force: true });
-		throw error;
-	}
 }
 
 function parseRef(ref) {
@@ -439,28 +392,12 @@ export function createAgents({ directory }) {
 		return entry;
 	}
 
-	function personalConflict(entries, name, except) {
-		if (entries.some((entry) => entry.place === "personal" && entry.key !== except && entry.name === name))
-			throw new Error(`已有同名的个人子代理「${name}」。`);
-	}
-
 	function setSetting(index, key, change) {
 		const next = { ...index.settings[key] };
 		change(next);
 		for (const field of Object.keys(next)) if (next[field] === undefined) delete next[field];
 		if (Object.keys(next).length) index.settings[key] = next;
 		else delete index.settings[key];
-	}
-
-	async function installPersonal(index, markdown, origin) {
-		const parsed = parseAgent(markdown);
-		personalConflict(await Promise.all(index.personal.map(loadPersonal)), parsed.name);
-		if (index.personal.length >= personalLimit) throw new Error("已达到个人子代理数量上限。");
-		const file = `${randomUUID()}.md`;
-		await mkdir(root, { recursive: true });
-		await writeAgentFile(join(root, file), markdown);
-		index.personal.push({ file, ...(origin && { origin }) });
-		return file;
 	}
 
 	async function refreshed(workspace, index, place, key) {
@@ -522,83 +459,22 @@ export function createAgents({ directory }) {
 			};
 		},
 		/**
-		 * 用表单字段新建角色。
-		 * @param {"personal" | object} target 个人或已批准的工作区
-		 * @param {object} input 名称、说明、提示词、工具范围与模型
-		 * @returns {Promise<object>} 新角色的公开条目
-		 */
-		async create(target, input) {
-			const fields = formFields(input, false);
-			const markdown = compose(fields);
-			return modify(async (index) => {
-				let place;
-				let key;
-				if (target === "personal") {
-					place = "personal";
-					key = await installPersonal(index, markdown);
-				} else {
-					const rootPath = await checkRoot(target);
-					if ((await projectAgents(target)).some((entry) => entry.name === fields.name))
-						throw new Error(`工作区已有同名子代理「${fields.name}」。`);
-					const parent = join(rootPath, ".claude", "agents");
-					await mkdir(parent, { recursive: true });
-					// 建好目录后再按工作区规则核对一次，拒绝指向工作区外的链接。
-					const base = await workspaceDirectory(target, ".claude/agents");
-					place = "project";
-					key = `${fields.name}.md`;
-					await writeFile(join(base, key), markdown, { flag: "wx" }).catch((error) => {
-						if (error.code === "EEXIST") throw new Error(`「${key}」已存在，请换个名称。`);
-						throw error;
-					});
-				}
-				const entry = { place, key };
-				if (fields.model) setSetting(index, settingKey(entry, target), (setting) => (setting.model = fields.model));
-				return refreshed(target === "personal" ? undefined : target, index, place, key);
-			});
-		},
-		/**
-		 * 编辑角色。内置角色只改提示词覆盖与模型；其余改名称、说明、提示词、工具范围与模型，YAML 头里的其他字段保留。
-		 * 工具范围有变化时按范围重写 tools 并去掉 disallowedTools，以 Flower 里选的范围为准。
+		 * 编辑内置角色：改模型，或把提示词恢复为缺省（已有的提示词覆盖照常生效，只能恢复、不能改写）。
+		 * 个人与工作区角色不在 Flower 里编辑，可以停用；个人角色还可以删除。
 		 * @param {object} [workspace] 当前工作区
 		 * @param {string} ref 角色引用
-		 * @param {object} input 表单字段
+		 * @param {{ model: { serviceId: string, modelId: string } | null, resetPrompt?: boolean }} input 模型与是否恢复缺省提示词
 		 * @returns {Promise<object>} 更新后的公开条目
 		 */
 		update(workspace, ref, input) {
 			return modify(async (index) => {
 				const entry = await find(workspace, ref, index);
-				const fields = formFields(input, entry.place === "builtin");
-				const key = settingKey(entry, workspace);
-				if (entry.place === "builtin") {
-					const original = builtinAgents.find(({ name }) => name === entry.key)?.prompt;
-					setSetting(index, key, (setting) => {
-						setting.prompt = fields.prompt === original ? undefined : fields.prompt;
-						setting.model = fields.model ?? undefined;
-					});
-					return refreshed(workspace, index, entry.place, entry.key);
-				}
-				const text = await readAgentText(entry.path);
-				if (text === undefined) throw new Error("子代理文件已不存在。");
-				if (entry.place === "personal")
-					personalConflict(await Promise.all(index.personal.map(loadPersonal)), fields.name, entry.key);
-				else if ((await projectAgents(workspace)).some((item) => item.key !== entry.key && item.name === fields.name))
-					throw new Error(`工作区已有同名子代理「${fields.name}」。`);
-				let markdown;
-				try {
-					const { document } = splitAgent(text);
-					document.set("name", fields.name);
-					document.set("description", fields.description);
-					if (!entry.scope || entry.error || !sameScope(entry.scope, fields.scope)) {
-						document.set("tools", toolsText(fields.scope));
-						document.delete("disallowedTools");
-					}
-					markdown = `---\n${document.toString({ lineWidth: 0 })}---\n${fields.prompt}\n`;
-				} catch {
-					// 原文件头部无法解析时按表单内容重写。
-					markdown = compose(fields);
-				}
-				await writeAgentFile(entry.path, markdown);
-				setSetting(index, key, (setting) => (setting.model = fields.model ?? undefined));
+				if (entry.place !== "builtin") throw new Error("个人与工作区子代理不能在 Flower 里编辑，可以停用或删除。");
+				const fields = formFields(input);
+				setSetting(index, settingKey(entry, workspace), (setting) => {
+					if (fields.resetPrompt) setting.prompt = undefined;
+					setting.model = fields.model ?? undefined;
+				});
 				return refreshed(workspace, index, entry.place, entry.key);
 			});
 		},
@@ -632,56 +508,6 @@ export function createAgents({ directory }) {
 				delete index.settings[settingKey(entry)];
 				await rm(entry.path, { force: true });
 			});
-		},
-		/**
-		 * 把工作区角色复制为个人角色。
-		 * @param {object} workspace 当前工作区
-		 * @param {string} ref 角色引用
-		 * @returns {Promise<object>} 新个人角色的公开条目
-		 */
-		copyToPersonal(workspace, ref) {
-			return modify(async (index) => {
-				const entry = await find(workspace, ref, index);
-				if (entry.place !== "project") throw new Error("只能复制工作区子代理。");
-				if (entry.error) throw new Error(entry.error);
-				const text = await readAgentText(entry.path);
-				if (text === undefined) throw new Error("子代理文件已不存在。");
-				const file = await installPersonal(index, text);
-				return refreshed(undefined, index, "personal", file);
-			});
-		},
-		/**
-		 * 从 Claude Code 同步一个 agent 文件：同一来源已同步过则覆盖，否则装为新的个人角色。
-		 * @param {string} path 来源文件
-		 * @param {string} source 来源展示名
-		 * @returns {Promise<{ agent: object, updated: boolean }>} 同步结果
-		 */
-		syncFrom(path, source) {
-			return modify(async (index) => {
-				const text = await readAgentText(path);
-				if (text === undefined) throw new Error(`来源已不存在：${path}`);
-				const parsed = parseAgent(text);
-				const previous = index.personal.find(({ origin }) => origin?.path === path);
-				if (previous) {
-					personalConflict(await Promise.all(index.personal.map(loadPersonal)), parsed.name, previous.file);
-					await writeAgentFile(join(root, previous.file), text);
-					return { agent: await refreshed(undefined, index, "personal", previous.file), updated: true };
-				}
-				const file = await installPersonal(index, text, { source, path });
-				return { agent: await refreshed(undefined, index, "personal", file), updated: false };
-			});
-		},
-		/**
-		 * 已同步的来源与个人角色名，供同步预览判断状态。
-		 * @returns {Promise<{ origins: Map<string, string>, personal: Set<string> }>} 来源路径到名称、个人角色名
-		 */
-		async syncState() {
-			const index = await readIndex();
-			const personal = await Promise.all(index.personal.map(loadPersonal));
-			return {
-				origins: new Map(personal.filter(({ origin }) => origin).map(({ origin, name }) => [origin.path, name])),
-				personal: new Set(personal.filter(({ error }) => !error).map(({ name }) => name)),
-			};
 		},
 		/**
 		 * 保存运行策略，从下一次请求起生效。

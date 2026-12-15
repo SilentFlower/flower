@@ -20,20 +20,12 @@
 	resize: vertical;
 }
 
-/* 子代理表单沿用技能表单；名称与说明包在一组里，内置角色整组隐藏。 */
-.agent-form #agent-identity:not([hidden]) {
-	display: grid;
-	gap: 12px;
-}
-
-.agent-form #agent-identity[hidden],
-.agent-form .settings-row[hidden],
+/* 内置子代理的表单沿用技能表单：只改模型，提示词只读。 */
 .agent-form #agent-reset[hidden],
 .agent-runtime[hidden] {
 	display: none;
 }
 
-.agent-form #agent-name,
 .agent-form #agent-prompt {
 	font-family: var(--mono);
 }

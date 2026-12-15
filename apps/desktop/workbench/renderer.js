@@ -383,6 +383,21 @@ window.createUsagePage(ui);
 window.createNotifySettings(ui, { confirm: confirmAction, showMenu, menuNavigation });
 window.createWebSettings(ui, { confirm: confirmAction });
 const memorySettings = window.createMemorySettings(ui, { confirm: confirmAction });
+const partnerSettings = window.createPartnerSettings(ui, {
+	confirm: confirmAction,
+	showMenu,
+	menuNavigation,
+	services: () => state?.modelServices ?? [],
+	// 「对话」打开和伙伴最近的那条，「新对话」另开一条；Main 先选中会话或草稿，没有可用的工作区时先选文件夹。
+	openChat: (id, fresh) =>
+		action(async () => {
+			// 与 goToConversation 相同，先确认右栏未保存的编辑；Main 选中会话之后再确认就晚了。
+			if (workspacePanel.dirty() && !(await workspacePanel.release())) return;
+			const opened = await ui.openPartnerChat(id, { fresh });
+			if (opened.needWorkspace && !(await ui.chooseWorkspace({ partner: id }))) return;
+			await goToConversation(() => undefined);
+		})(),
+});
 by("composer-skill-remove").onclick = () => {
 	draftSkills.delete(session);
 	renderDraftSkill();
@@ -551,6 +566,9 @@ const thread = agentUI.thread(
 		artifactInfo: (path) => ui.artifactInfo(session, path).catch(() => undefined),
 		previewAttachment: workspacePanel.previewAttachment,
 		preview: (path, trigger) => workspacePanel.preview(path, trigger),
+		// 伙伴对话的回复以伙伴署名；伙伴已删除的对话回到「Flower」。
+		author: () =>
+			(state?.draft?.id === session ? state.draft : state?.sessions.find(({ id }) => id === session))?.partner,
 		revise: conversationActions.openRevision,
 		compact: { run: () => compactCurrentContext(), view: compactView },
 		plans: {
@@ -863,7 +881,13 @@ const slashCommands = [
 		name: "model",
 		label: "选择模型",
 		run: () => pressShortcut(by("model-picker-open")),
-		blocked: () => (by("model-picker-open").disabled ? "工作台尚未就绪" : ""),
+		// 固定了模型的伙伴对话写明原因，与模型按钮的提示相同。
+		blocked: () =>
+			state?.partnerModel
+				? `这位伙伴固定用「${state.partnerModel.label}」，可在伙伴页修改`
+				: by("model-picker-open").disabled
+					? "工作台尚未就绪"
+					: "",
 	},
 	{
 		name: "permission",
@@ -1765,6 +1789,8 @@ function update(next) {
 	);
 	for (const id of ["workspace", "composer-add", "new-session", "model-picker-open", "write-mode-open"])
 		by(id).disabled = !next.ready;
+	// 固定了模型的伙伴对话不能在输入框换模型，要去伙伴页改。
+	if (next.partnerModel) by("model-picker-open").disabled = true;
 	// 计划与目标开关按会话保存，没有选中会话或草稿时停用；目标进行中或已暂停时两个开关都停用。
 	const lock = goalLock(next);
 	for (const [id, pressed, title] of [
@@ -1779,10 +1805,15 @@ function update(next) {
 	updateWebMode(next);
 	syncWriteControls(next);
 	showQuestion(next.question);
-	const modelName = next.modelSettings?.modelId;
+	const modelName = next.partnerModel?.modelId ?? next.modelSettings?.modelId;
 	by("model").textContent = modelName || "选择模型";
-	const effort = next.modelSettings?.available.length ? effortNames[next.modelSettings.effort] : "";
-	const modelLabel = modelName ? `选择模型：${modelName}${effort ? `，推理强度：${effort}` : ""}` : "选择模型";
+	const effort =
+		!next.partnerModel && next.modelSettings?.available.length ? effortNames[next.modelSettings.effort] : "";
+	const modelLabel = next.partnerModel
+		? `这位伙伴固定用「${next.partnerModel.label}」，可在伙伴页修改`
+		: modelName
+			? `选择模型：${modelName}${effort ? `，推理强度：${effort}` : ""}`
+			: "选择模型";
 	// 关闭思考时按钮只显示模型名，档位文字只在开启思考时出现。
 	const effortText = next.modelSettings?.effort === "off" ? "" : effort;
 	by("model-picker-open").title = modelLabel;
@@ -1809,6 +1840,21 @@ function update(next) {
 	renderDraftSkill();
 	by("title").textContent = selected?.title ?? "Flower Desktop";
 	by("title").title = selected ? `${selected.title} · ${selected.path}` : by("title").textContent;
+	// 伙伴对话在标题前标出伙伴的头像和名字。
+	const titlePartner = by("title-partner");
+	if (titlePartner.dataset.key !== JSON.stringify(selected?.partner ?? null)) {
+		titlePartner.dataset.key = JSON.stringify(selected?.partner ?? null);
+		titlePartner.replaceChildren(
+			...(selected?.partner
+				? [window.flowerPartnerAvatar.node(selected.partner), document.createTextNode(selected.partner.name)]
+				: []),
+		);
+	}
+	titlePartner.hidden = !selected?.partner;
+	// 伙伴对话的输入框提示写出伙伴名字；其余用外观设置里的提示语。
+	const themePrompt = window.flowerTheme?.saved?.prompt;
+	if (selected?.partner) by("prompt").placeholder = `给 ${selected.partner.name} 发消息…`;
+	else if (themePrompt) by("prompt").placeholder = themePrompt;
 	// 顶栏在标题前标出所属工作区，标题本身的文字保持只有会话名。
 	const titleWorkspace = by("title-workspace");
 	titleWorkspace.textContent = selected?.workspace ?? "";
@@ -3527,9 +3573,11 @@ async function switchWorkspace(workspaceId, sendAfter, wsl) {
 		// 只有首页与未发送的草稿带走文字；从已有会话（「+」菜单）换工作区时，原会话的草稿留在原处。
 		carryPrompt = !session || state?.draft?.id === session;
 		try {
+			// 伙伴草稿换工作区时仍是这位伙伴。
+			const carry = state?.draft?.id === session && Boolean(state.draft.partner);
 			const id = await (workspaceId
-				? ui.manageSidebar("workspace", workspaceId, "create")
-				: ui.chooseWorkspace(wsl === undefined ? undefined : { wsl }));
+				? ui.manageSidebar("workspace", workspaceId, "create", carry ? "carry" : undefined)
+				: ui.chooseWorkspace({ ...(wsl !== undefined && { wsl }), ...(carry && { carry: true }) }));
 			// 取消对话框时留在原处，文字不动。
 			if (!id) return;
 			// 状态推送可能晚于调用返回，先补一次同步，保证接着发送时已在新草稿里。
@@ -3667,7 +3715,8 @@ let creatingSession = false;
 by("new-session").addEventListener(
 	"click",
 	action(async () => {
-		const blank = state?.draft && !by("prompt").value && !state.draft.attachments?.length;
+		// 空白草稿不另开新草稿；伙伴草稿除外，「新建会话」要得到普通草稿。
+		const blank = state?.draft && !state.draft.partner && !by("prompt").value && !state.draft.attachments?.length;
 		if (creatingSession) return;
 		creatingSession = true;
 		try {
@@ -3788,6 +3837,8 @@ const unsubscribe = ui.subscribe((message) => {
 	} else if (message.kind === "memory-changed") {
 		memorySettings.changed();
 		void refreshContextUsage();
+	} else if (message.kind === "partners-changed") {
+		partnerSettings.changed();
 	} else if (message.kind === "event") receive(message.event);
 	else if (message.kind === "reasoning") receiveReasoning(message);
 	else if (message.kind === "model-retry") receiveRetry(message);

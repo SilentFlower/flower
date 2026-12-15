@@ -3,12 +3,16 @@ import { join } from "node:path";
 import { readJson, writeJson } from "./storage.mjs";
 
 const workspacePattern = /^[a-f\d]{64}$/;
-const entryPattern = /^[gw][1-9]\d{0,5}$/;
+// g 全局偏好、w 工作区偏好、p 伙伴的笔记。
+const entryPattern = /^[gwp][1-9]\d{0,5}$/;
+const partnerPattern = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/;
 // 每轮都带入的内容按合计字数封顶，条数上限管不住总长（PRD D4）。
 const entryLimit = 200;
 const scopeLimit = 1200;
 const profileLimits = { name: 20, role: 40, about: 500 };
 const profileLabels = { name: "称呼", role: "岗位", about: "补充说明" };
+// 伙伴自己记笔记，条数会比偏好多，按合计字数封顶。
+export const notesLimit = 2000;
 export const summaryLimit = 2000;
 const summariesPerWorkspace = 200;
 
@@ -35,6 +39,23 @@ export function looksSensitive(value) {
  */
 export function redact(value) {
 	return value.replace(sensitivePattern, "[已打码]");
+}
+
+function requirePartnerId(value) {
+	if (typeof value !== "string" || !partnerPattern.test(value)) throw new Error("这位伙伴已删除。");
+}
+
+/**
+ * 校验一条伙伴笔记：去首尾空白，非空、不超过 200 字、不像凭据。
+ * @param {unknown} value 笔记文字
+ * @returns {string} 规范化后的文字
+ */
+export function noteText(value) {
+	const text = typeof value === "string" ? value.trim() : "";
+	if (!text) throw new Error("笔记不能为空。");
+	if (chars(text) > entryLimit) throw new Error(`每条笔记最多 ${entryLimit} 字。`);
+	if (looksSensitive(text)) throw new Error("内容像是密码、密钥或令牌，不能保存到记忆。");
+	return text;
 }
 
 function requireWorkspaceId(value) {
@@ -123,8 +144,22 @@ function summaryFrom(value) {
 
 const total = (entries) => entries.reduce((sum, { text }) => sum + chars(text), 0);
 
+/** 读盘时逐位伙伴校验笔记，坏条目丢弃；另记整理与改动的时间。 */
+function notesFrom(value) {
+	const notes = {};
+	if (!value || typeof value !== "object") return notes;
+	for (const [id, stored] of Object.entries(value)) {
+		if (!partnerPattern.test(id)) continue;
+		const scope = scopeFrom(stored, "p");
+		if (Number.isFinite(stored?.tidiedAt)) scope.tidiedAt = stored.tidiedAt;
+		if (Number.isFinite(stored?.changedAt)) scope.changedAt = stored.changedAt;
+		notes[id] = scope;
+	}
+	return notes;
+}
+
 /**
- * 记忆存储：开关、起点、整理模型、个人资料、偏好与累计放在 memory.json，会话摘要按工作区分文件。
+ * 记忆存储：开关、起点、整理模型、个人资料、偏好与累计放在 memory.json，伙伴笔记放在 memory-partners.json，会话摘要按工作区分文件。
  * 只有 Main 写入；读写都经同一条串行链，原子替换。
  * @param {string} directory 资料目录（local-workbench）
  * @param {{now?: () => number, log?: (entry: object) => void}} [options] 时钟与日志
@@ -134,7 +169,11 @@ export function createMemory(directory, { now = Date.now, log = () => {} } = {})
 	const location = join(directory, "memory.json");
 	const summaryDirectory = join(directory, "memory-summaries");
 	const summaryPath = (workspaceId) => join(summaryDirectory, `${workspaceId}.json`);
+	// 伙伴笔记另存一份：memory.json 由已知键重建，旧版读到新键会在下次写盘时丢掉。
+	const notesLocation = join(directory, "memory-partners.json");
 	let data;
+	// 各位伙伴的笔记 { next, entries, tidiedAt?, changedAt?, clearedAt? }。
+	let notes = {};
 	const summaryCache = new Map();
 	let writes = Promise.resolve();
 	// 退出后排队中的读写一律跳过：资料目录可能正被清理（测试）或进程即将结束。
@@ -142,6 +181,9 @@ export function createMemory(directory, { now = Date.now, log = () => {} } = {})
 	// memory.json 读不出（如 Windows 上被短暂占用）或格式未知时为真：本次按关闭处理且不写盘，免得缺省值覆盖已保存的内容。
 	let unavailable = false;
 	const unavailableText = "记忆文件暂时无法读取，为免覆盖已保存的内容，本次不带入记忆，也不能修改；重启 Flower 后再试。";
+	// memory-partners.json 读不出或格式未知时为真：只停用伙伴笔记，偏好与摘要照常。
+	let notesUnavailable = false;
+	const notesUnavailableText = "伙伴笔记暂时无法读取，本次不能修改；重启 Flower 后再试。";
 
 	/**
 	 * 读取记忆文件：不存在时为空；内容损坏时改名备份后按空处理；其余读取错误抛出，调用方不得写回。
@@ -202,6 +244,28 @@ export function createMemory(directory, { now = Date.now, log = () => {} } = {})
 			}
 		});
 	}
+
+	/** 串行修改伙伴笔记并落盘，失败时回到修改前。 */
+	function modifyNotes(apply) {
+		return serial(async () => {
+			if (notesUnavailable) throw new Error(notesUnavailableText);
+			const before = structuredClone(notes);
+			try {
+				const result = await apply();
+				await writeJson(notesLocation, { schemaVersion: 1, partners: notes });
+				return result;
+			} catch (error) {
+				notes = before;
+				throw error;
+			}
+		});
+	}
+
+	const noteScope = (partner) => {
+		requirePartnerId(partner);
+		notes[partner] ??= emptyScope();
+		return notes[partner];
+	};
 
 	async function readSummaries(workspaceId) {
 		if (summaryCache.has(workspaceId)) return summaryCache.get(workspaceId);
@@ -292,6 +356,19 @@ export function createMemory(directory, { now = Date.now, log = () => {} } = {})
 				};
 				// 首次加载就落盘，起点从升级这一刻算，之后重启不会前移（D2：不回溯旧会话）。
 				if (stored === undefined && !unavailable) await persist();
+				notesUnavailable = false;
+				let storedNotes;
+				try {
+					storedNotes = await readStored(notesLocation, "partners");
+				} catch (error) {
+					notesUnavailable = true;
+					log({ category: "memory-read-failed", file: "partners", message: error.message });
+				}
+				if (storedNotes !== undefined && storedNotes?.schemaVersion !== 1) {
+					notesUnavailable = true;
+					log({ category: "memory-read-failed", file: "partners", message: "未知的文件格式" });
+				}
+				notes = notesUnavailable ? {} : notesFrom(storedNotes?.partners);
 			});
 		},
 		/**
@@ -308,7 +385,7 @@ export function createMemory(directory, { now = Date.now, log = () => {} } = {})
 			return data.workspaces[workspaceId]?.clearedAt ?? 0;
 		},
 		/**
-		 * 交给 worker 的视图：关闭时只有开关；开启时含资料与全部偏好（只有编号与文字）。
+		 * 交给 worker 的视图：关闭时只有开关；开启时含资料、全部偏好与有内容的伙伴笔记（只有编号与文字）。
 		 * @returns {object} 提示词视图
 		 */
 		view() {
@@ -316,7 +393,16 @@ export function createMemory(directory, { now = Date.now, log = () => {} } = {})
 			const entries = (scope) => scope.entries.map(({ entry, text }) => ({ entry, text }));
 			const workspaces = {};
 			for (const [id, scope] of Object.entries(data.workspaces)) if (scope.entries.length) workspaces[id] = entries(scope);
-			return { enabled: true, profile: { ...data.profile }, global: entries(data.global), workspaces };
+			const partners = {};
+			for (const [id, scope] of Object.entries(notes)) if (scope.entries.length) partners[id] = entries(scope);
+			// 没有伙伴笔记时不带这个键，视图与之前相同。
+			return {
+				enabled: true,
+				profile: { ...data.profile },
+				global: entries(data.global),
+				workspaces,
+				...(Object.keys(partners).length && { partners }),
+			};
 		},
 		/**
 		 * 某个工作区会带入的偏好条数与是否有个人资料，供上下文详情显示。
@@ -461,11 +547,134 @@ export function createMemory(directory, { now = Date.now, log = () => {} } = {})
 					data.since = at;
 					for (const id of await summaryWorkspaces()) await writeSummaries(id, {});
 					summaryCache.clear();
+					// 伙伴笔记一并清空，保留编号计数；笔记文件读不出时无法改写，留给重启后再清。
+					if (!notesUnavailable && Object.keys(notes).length) {
+						notes = Object.fromEntries(
+							Object.entries(notes).map(([id, scope]) => [
+								id,
+								{ next: scope.next, entries: [], clearedAt: at, changedAt: at },
+							]),
+						);
+						await writeJson(notesLocation, { schemaVersion: 1, partners: notes });
+					}
 					return;
 				}
 				const target = scopeOf("workspace", workspaceId);
 				data.workspaces[workspaceId] = { next: target.next, entries: [], clearedAt: now() };
 				await writeSummaries(workspaceId, {});
+			});
+		},
+		/**
+		 * 某位伙伴的笔记，供伙伴页与整理使用。
+		 * @param {string} partner 伙伴 ID
+		 * @returns {{entries: {entry: string, text: string, updatedAt: number}[], chars: number, limit: number, tidiedAt?: number, unavailable?: string}} 笔记
+		 */
+		notes(partner) {
+			requirePartnerId(partner);
+			const scope = notes[partner];
+			return {
+				entries: structuredClone(scope?.entries ?? []),
+				chars: total(scope?.entries ?? []),
+				limit: notesLimit,
+				...(scope?.tidiedAt && { tidiedAt: scope.tidiedAt }),
+				...(notesUnavailable && { unavailable: notesUnavailableText }),
+			};
+		},
+		/**
+		 * 新增或编辑一条伙伴笔记。内容相同时：新增返回已有条目并标 existing，编辑报错。
+		 * @param {{partner: string, entry?: string, text: string}} input 笔记
+		 * @returns {Promise<{entry: string, text: string, existing?: true, left: number}>} 保存结果与剩余字数
+		 */
+		async saveNote({ partner, entry, text }) {
+			const value = noteText(text);
+			return modifyNotes(() => {
+				const target = noteScope(partner);
+				const old = entry === undefined ? undefined : target.entries.find((item) => item.entry === entry);
+				if (entry !== undefined && !old) throw new Error("这条笔记已不存在。");
+				const duplicate = target.entries.find((item) => item !== old && fold(item.text) === fold(value));
+				const left = () => notesLimit - total(target.entries);
+				if (duplicate) {
+					if (old) throw new Error("已有相同的笔记。");
+					return { entry: duplicate.entry, text: duplicate.text, existing: true, left: left() };
+				}
+				if (total(target.entries.filter((item) => item !== old)) + chars(value) > notesLimit)
+					throw new Error(`这位伙伴的笔记合计最多 ${notesLimit} 字，请合并或删除旧笔记。`);
+				const saved = { entry: old?.entry ?? `p${target.next++}`, text: value, updatedAt: now() };
+				if (old) target.entries[target.entries.indexOf(old)] = saved;
+				else target.entries.push(saved);
+				target.changedAt = saved.updatedAt;
+				return { entry: saved.entry, text: value, left: left() };
+			});
+		},
+		/**
+		 * 删除一条伙伴笔记；编号删除后不复用。
+		 * @param {{partner: string, entry: string}} input 条目
+		 * @returns {Promise<{entry: string, text: string}>} 被删除的条目
+		 */
+		async deleteNote({ partner, entry }) {
+			return modifyNotes(() => {
+				const target = noteScope(partner);
+				const index = target.entries.findIndex((item) => item.entry === entry);
+				if (index < 0) throw new Error("这条笔记已不存在。");
+				const [removed] = target.entries.splice(index, 1);
+				target.changedAt = now();
+				return { entry: removed.entry, text: removed.text };
+			});
+		},
+		/**
+		 * 清空某位伙伴的笔记，保留编号计数。
+		 * @param {string} partner 伙伴 ID
+		 * @returns {Promise<void>}
+		 */
+		async clearNotes(partner) {
+			return modifyNotes(() => {
+				const target = noteScope(partner);
+				const at = now();
+				notes[partner] = { next: target.next, entries: [], clearedAt: at, changedAt: at };
+			});
+		},
+		/**
+		 * 写回整理结果：只合并、删去，不新增。整理开始后笔记被改过、结果条数或字数变多、有不合规的条目时丢弃结果；
+		 * 无论是否写回都记下整理时间，当天不再重试。原文不变的条目保留编号，其余用新编号。
+		 * @param {string} partner 伙伴 ID
+		 * @param {unknown} texts 整理后的笔记文字
+		 * @param {number} startedAt 本次整理开始的时间
+		 * @returns {Promise<{replaced: boolean, reason?: string}>} 是否写回与丢弃原因
+		 */
+		async replaceNotes(partner, texts, startedAt) {
+			return modifyNotes(() => {
+				const target = notes[partner];
+				if (!target || !data.enabled || unavailable) return { replaced: false, reason: "unavailable" };
+				target.tidiedAt = now();
+				if ((target.changedAt ?? 0) >= startedAt) return { replaced: false, reason: "changed" };
+				let next;
+				try {
+					if (!Array.isArray(texts)) throw new Error();
+					next = texts.map(noteText);
+				} catch {
+					return { replaced: false, reason: "invalid" };
+				}
+				if (new Set(next.map(fold)).size !== next.length) return { replaced: false, reason: "duplicate" };
+				const length = next.reduce((sum, text) => sum + chars(text), 0);
+				if (next.length > target.entries.length || length > total(target.entries) || length > notesLimit)
+					return { replaced: false, reason: "grew" };
+				const kept = new Map(target.entries.map((item) => [fold(item.text), item]));
+				target.entries = next.map(
+					(text) => kept.get(fold(text)) ?? { entry: `p${target.next++}`, text, updatedAt: target.tidiedAt },
+				);
+				return { replaced: true };
+			});
+		},
+		/**
+		 * 删除伙伴时删掉它的笔记。
+		 * @param {string} partner 伙伴 ID
+		 * @returns {Promise<void>}
+		 */
+		async removePartner(partner) {
+			requirePartnerId(partner);
+			if (!notes[partner]) return;
+			return modifyNotes(() => {
+				delete notes[partner];
 			});
 		},
 		/**

@@ -11,7 +11,7 @@ import { browserActions, browserKeys, browserOperations } from "./browser-agent.
 import { fileTools, toolPath } from "./file-tools.mjs";
 import { createGoalTools, goalApprovedNote, goalPrompt } from "./goal-tools.mjs";
 import { createLocalExtensions } from "./local-extensions.mjs";
-import { createMemoryTools, memoryFrom, memoryGuide, memoryPrompt } from "./memory-tools.mjs";
+import { createMemoryTools, memoryFrom, memoryGuide, memoryPrompt, partnerMemoryGuide } from "./memory-tools.mjs";
 import { isFailureText } from "./model-failure.mjs";
 import {
 	approvedNote,
@@ -59,6 +59,8 @@ const nextPlans = new Map();
 const nextGoals = new Map();
 // 可派发子代理的会话：普通会话为 full，自动化计划为 inline（不含后台，结果须在本次执行内收回）。
 const subagentScopes = new Map();
+// 伙伴对话：伙伴身份 { id, name, intro, persona } 与固定的模型 { serviceId, modelId }。Main 每次注册时覆盖，改资料下一轮生效。
+const sessionProfiles = new Map();
 const basePrompt = [
 	"你是 Flower 桌面 Agent，在用户选定的工作区里完成任务：查找和阅读资料、分析数据、修改文件、运行命令。",
 	"工作区文件用相对路径，工作区外的读写需要用户批准。先用 find_files、search_files 定位，再用 read_text_file 阅读；改已有文件用 edit_file，新建或整体重写用 write_file。命令不要等待交互输入，开发服务器等长期运行的命令放到后台。",
@@ -146,7 +148,8 @@ const browserPrompt =
  * @param {string[]} [folders] 附加目录段
  * @param {boolean} [plan] 是否为计划消息，追加计划说明，位于口径偏好之前，冲突时以它为准
  * @param {string} [objective] 目标模式的目标原文，追加目标说明，位置同计划说明
- * @param {{notes: string, tool: boolean}} [memory] 记忆段（个人资料与偏好，排在 FLOWER.md 之后）与是否授予 memory 工具
+ * @param {{notes: string, tool: boolean}} [memory] 记忆段（个人资料、偏好与伙伴笔记，排在 FLOWER.md 之后）与是否授予 memory 工具
+ * @param {{name: string, intro: string, persona: string}} [partner] 伙伴对话所属的伙伴，子代理与侧边追问为空
  * @returns {string} 系统提示
  */
 function composePrompt(
@@ -158,6 +161,7 @@ function composePrompt(
 	plan = false,
 	objective = undefined,
 	memory = { notes: "", tool: false },
+	partner = undefined,
 ) {
 	const sections = [basePrompt, webPrompt];
 	if (shell) sections.push(`命令环境：${shell}。`);
@@ -166,7 +170,17 @@ function composePrompt(
 	else if (readOnly) sections.push(sidePrompt);
 	else
 		sections.push(browserPrompt, "仅在确实需要用户作决定时使用 ask_user_question。提交问题后等待选项结果，用户可跳过。");
-	if (memory.tool) sections.push(memoryGuide);
+	// 身份放在固定前缀之后、计划与目标说明之前：同一位伙伴的对话前缀不变，人设管说话与做事方式，不改安全与工具规则。
+	if (partner)
+		sections.push(
+			[
+				`【伙伴身份】在这条对话里，你是用户的伙伴「${partner.name}」${partner.intro ? `：${partner.intro}` : ""}。`,
+				partner.persona,
+			]
+				.filter(Boolean)
+				.join("\n"),
+		);
+	if (memory.tool) sections.push(partner ? partnerMemoryGuide : memoryGuide);
 	if (plan) sections.push(planPrompt);
 	if (objective) sections.push(goalPrompt(objective));
 	if (personalInstructions || notes || memory.notes) {
@@ -723,6 +737,23 @@ function memoryCall(session, op, fields, signal) {
 }
 
 /**
+ * 注册帧里的伙伴身份与模型：格式不对的字段丢弃，侧边追问不带。都没有时为空，会话按普通会话处理。
+ * @param {object} frame register 帧
+ * @returns {{partner?: object, modelRef?: object} | undefined} 伙伴对话的资料
+ */
+function partnerProfile(frame) {
+	if (frame.readOnly === true) return undefined;
+	const value = frame.partner;
+	const text = (field) => (typeof value?.[field] === "string" ? value[field] : "");
+	const partner = typeof value?.id === "string" &&
+		text("name") && { id: value.id, name: text("name"), intro: text("intro"), persona: text("persona") };
+	const ref = frame.modelRef;
+	const modelRef = typeof ref?.serviceId === "string" &&
+		typeof ref.modelId === "string" && { serviceId: ref.serviceId, modelId: ref.modelId };
+	return partner || modelRef ? { ...(partner && { partner }), ...(modelRef && { modelRef }) } : undefined;
+}
+
+/**
  * 本轮用户亲口说的话（原话与已送达的插话），供 memory 工具判定写入；侧边追问、自动化运行与合成的原话不允许写入。
  * @param {string} session 发起的会话
  * @param {boolean} side 是否侧边追问
@@ -933,10 +964,11 @@ function init(frame) {
 			const role = scope.parent && roles.find(({ name }) => name === scope.parent.role);
 			if (scope.parent && !role) return undefined;
 			const readOnly = readOnlySessions.has(owner) || (scope.parent !== undefined && !role.scope.write);
-			// 角色选的模型不在模型库里（被删除或 Key 失效）时改用当前模型。
+			// 伙伴对话用伙伴固定的模型，它派出的子代理没选模型时也沿用；角色或伙伴选的模型不在模型库里（被删除或 Key 失效）时改用当前模型。
+			const profile = sessionProfiles.get(owner);
+			const wanted = role?.model ?? profile?.modelRef;
 			const choice =
-				role?.model &&
-				models.find(({ serviceId, modelId }) => serviceId === role.model.serviceId && modelId === role.model.modelId);
+				wanted && models.find(({ serviceId, modelId }) => serviceId === wanted.serviceId && modelId === wanted.modelId);
 			const route = {
 				...(choice && { ref: { serviceId: choice.serviceId, modelId: choice.modelId } }),
 				...(role?.scope.web === false && { offline: true }),
@@ -1081,6 +1113,7 @@ function init(frame) {
 							? createMemoryTools(
 									(op, fields, signal) => memoryCall(scope.sessionId, op, fields, signal),
 									() => spokenTexts(scope.sessionId, side),
+									{ partner: Boolean(profile?.partner) },
 								)
 							: [],
 						// 关掉联网的角色既不读网页也不搜索，服务商自带搜索也不带（见 route.offline）。
@@ -1094,7 +1127,7 @@ function init(frame) {
 						scope.parent || side
 							? []
 							: browserTool(scope.sessionId, workspace.id, {
-									screenshot: model.input?.includes("image") ?? false,
+									screenshot: (choice?.model ?? model).input?.includes("image") ?? false,
 									locked: planned,
 								}),
 						// 扩展注册不可读时仍保留工作区的内置工具。每次授权重新读取启用状态。
@@ -1112,7 +1145,11 @@ function init(frame) {
 					folderNotes(workspace, readOnly || planGrant),
 					planGrant,
 					goalGrant?.objective,
-					{ notes: memoryPrompt(memoryView, workspace.id), tool: memoryTool },
+					{
+						notes: memoryPrompt(memoryView, workspace.id, scope.parent ? undefined : profile?.partner?.id),
+						tool: memoryTool,
+					},
+					scope.parent ? undefined : profile?.partner,
 				),
 				// 子会话的声明会被运行时忽略，这里也只给登记了开放范围的父会话。
 				...(scopeName && {
@@ -1443,6 +1480,11 @@ port.on("message", async ({ data: frame }) => {
 					sessions.set(frame.session, frame.workspace);
 					if (frame.readOnly === true) readOnlySessions.add(frame.session);
 					if (frame.subagents === "full" || frame.subagents === "inline") subagentScopes.set(frame.session, frame.subagents);
+					{
+						const profile = partnerProfile(frame);
+						if (profile) sessionProfiles.set(frame.session, profile);
+						else sessionProfiles.delete(frame.session);
+					}
 					break;
 				case "history":
 					value = await history(frame.session);

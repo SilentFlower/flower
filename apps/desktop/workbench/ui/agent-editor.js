@@ -1,28 +1,23 @@
 (() => {
 	/**
-	 * 「技能与扩展」页的子代理表单（新建与编辑）和运行策略。视图切换、面包屑与返回位置由技能页负责。
-	 * 内置角色只能改提示词与模型；其余还能改名称、说明、工具范围，新建时选保存到个人或当前工作区。
+	 * 「技能与扩展」页内置子代理的模型表单和运行策略。视图切换、面包屑与返回位置由技能页负责。
+	 * 内置角色只能改模型；提示词只读，改过的可以恢复默认。个人与工作区角色不在 Flower 里编辑。
 	 * @param host 工作台受限接口
 	 * @param {object} actions 技能页回调
 	 * @param {() => object | undefined} actions.selected 当前会话或草稿，没有时为 undefined
 	 * @param {() => object[]} actions.services 模型库里的服务商（含各自模型）
 	 * @param {(saved?: object) => void} actions.done 表单保存（带结果）或放弃后返回
-	 * @returns {{edit(agent?: object): void, dirty(): boolean, showRuntime(runtime?: object): void}} 表单与运行策略入口
+	 * @returns {{edit(agent: object): void, dirty(): boolean, showRuntime(runtime?: object): void}} 表单与运行策略入口
 	 */
 	function createAgentEditor(host, { selected, services, done }) {
 		const { feedback, toggle } = window.flowerUI;
 		const by = (id) => document.getElementById(id);
 		const form = by("agent-form");
-		const name = by("agent-name");
-		const description = by("agent-description");
 		const prompt = by("agent-prompt");
+		const promptHint = by("agent-prompt-hint");
 		const model = by("agent-model");
 		const status = by("agent-form-status");
 		const reset = by("agent-reset");
-		const web = toggle("联网", true);
-		const mcp = toggle("MCP 工具", true);
-		by("agent-web-slot").append(web);
-		by("agent-mcp-slot").append(mcp);
 		const errorMessage = (error) =>
 			String(error?.message ?? error).replace(/^Error invoking remote method '[^']+': (?:Error: )?/, "");
 		/**
@@ -38,32 +33,16 @@
 			return redraw;
 		};
 		const redrawModel = mirror(model, "模型");
-		// 正在编辑的角色详情，新建时为 undefined。
+		// 正在编辑的内置角色详情。
 		let editing;
+		// 点了「恢复默认提示词」、尚未保存。
+		let resetting = false;
 		// 打开表单时的字段，与当前不同且未保存时离开前先确认。
 		let snapshot = "";
 
-		const checked = (group) => form.querySelector(`input[name="${group}"]:checked`)?.value;
 		const on = (node) => node.getAttribute("aria-checked") === "true";
-		const fields = () =>
-			JSON.stringify([
-				name.value,
-				description.value,
-				prompt.value,
-				model.value,
-				checked("agent-place"),
-				checked("agent-write"),
-				on(web),
-				on(mcp),
-			]);
+		const fields = () => JSON.stringify([model.value, resetting]);
 		const modelValue = (ref) => (ref ? JSON.stringify([ref.serviceId, ref.modelId]) : "");
-
-		function syncPlace() {
-			by("agent-place-desc").textContent =
-				checked("agent-place") === "workspace"
-					? "写入当前工作区的 .claude/agents 文件夹，只在这个工作区可用，也能给 Claude Code 用。"
-					: "个人子代理在所有工作区可用。";
-		}
 
 		/** 模型下拉：跟随主会话，再按服务商列出模型；已删除的所选模型仍列出并标明，保存时原样保留。@param {object} [current] 所选模型 */
 		function fillModels(current) {
@@ -79,47 +58,38 @@
 			redrawModel();
 		}
 
+		/** 提示词说明：改过的提示词标明可以恢复默认，点了恢复后标明保存才生效。 */
+		function showPrompt() {
+			prompt.value = resetting ? (editing.defaultPrompt ?? "") : (editing.prompt ?? "");
+			promptHint.textContent = resetting
+				? "保存后改回默认提示词，从下一条消息起生效。"
+				: editing.promptOverridden
+					? "提示词改过，内置子代理的提示词不能再修改，可以恢复默认。"
+					: "内置子代理的提示词不能修改。";
+			reset.hidden = !editing.promptOverridden || resetting;
+		}
+
 		/**
-		 * 填写表单：编辑时带出原内容，新建时为空、只读、跟随主会话并默认存为个人子代理。
-		 * @param {object} [agent] 角色详情
+		 * 填写内置角色的模型与提示词。
+		 * @param {object} agent 内置角色详情
 		 * @returns {void}
 		 */
 		function edit(agent) {
 			editing = agent;
+			resetting = false;
 			form.reset();
-			const builtin = agent?.place === "builtin";
-			name.value = agent?.name ?? "";
-			description.value = agent?.description ?? "";
-			prompt.value = agent?.prompt ?? "";
-			const scope = agent?.scope ?? { write: false, web: true, mcp: true };
-			form.querySelector(`input[name="agent-write"][value="${scope.write ? "write" : "read"}"]`).checked = true;
-			web.setAttribute("aria-checked", String(scope.web));
-			mcp.setAttribute("aria-checked", String(scope.mcp));
-			fillModels(agent?.model);
-			// 内置角色的名称、说明与工具范围固定；范围只在新建时选择，没有工作区时只能存为个人子代理。
-			by("agent-identity").hidden = builtin;
-			for (const id of ["agent-write-row", "agent-web-row", "agent-mcp-row"]) by(id).hidden = builtin;
-			by("agent-place-row").hidden = Boolean(agent);
-			name.required = !builtin;
-			description.required = !builtin;
-			const workspace = form.querySelector('input[name="agent-place"][value="workspace"]');
-			workspace.disabled = !selected();
-			workspace.closest("label").title = selected() ? "" : "先选择工作区";
-			syncPlace();
-			reset.hidden = !builtin;
+			fillModels(agent.model);
+			showPrompt();
 			feedback(status, "");
 			form.hidden = false;
 			snapshot = fields();
-			(builtin ? prompt : name).focus();
+			model.focus();
 		}
 
-		form.addEventListener("change", (event) => {
-			if (event.target.name === "agent-place") syncPlace();
-		});
 		reset.onclick = () => {
-			// 填回缺省提示词，保存后才生效；与缺省相同时不再记为覆盖。
-			if (editing?.defaultPrompt) prompt.value = editing.defaultPrompt;
-			prompt.focus();
+			resetting = true;
+			showPrompt();
+			model.focus();
 		};
 		by("agent-cancel").onclick = () => void window.flowerManagement.back(() => done());
 		form.addEventListener("submit", async (event) => {
@@ -129,17 +99,11 @@
 			submit.disabled = true;
 			feedback(status, "");
 			const [serviceId, modelId] = model.value ? JSON.parse(model.value) : [];
-			const input = {
-				name: name.value,
-				description: description.value,
-				prompt: prompt.value,
-				scope: { write: checked("agent-write") === "write", web: on(web), mcp: on(mcp) },
-				model: serviceId ? { serviceId, modelId } : null,
-			};
 			try {
-				const saved = editing
-					? await host.updateAgent(selected()?.id, editing.ref, input)
-					: await host.createAgent(selected()?.id, checked("agent-place"), input);
+				const saved = await host.updateAgent(selected()?.id, editing.ref, {
+					model: serviceId ? { serviceId, modelId } : null,
+					...(resetting && { resetPrompt: true }),
+				});
 				snapshot = fields();
 				done(saved);
 			} catch (error) {

@@ -284,3 +284,110 @@ test("累计整理次数与 tokens；凭据检测与打码", async () => {
 	assert.equal(looksSensitive("报表按月汇总"), false);
 	assert.equal(redact("api_key=xyz 继续"), "[已打码] 继续");
 });
+
+const partner = "0f3a6b1e-2c4d-4e5f-8a9b-0c1d2e3f4a5b";
+const another = "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d";
+
+test("伙伴笔记：p 编号、重复不新增、每条 200 字与合计 2000 字、凭据被拒，另存一份文件", async () => {
+	const { directory, memory, reopen } = await store();
+	assert.deepEqual(await memory.saveNote({ partner, text: "提交前先跑 npm test" }), {
+		entry: "p1",
+		text: "提交前先跑 npm test",
+		left: 2000 - 14,
+	});
+	assert.equal((await memory.saveNote({ partner, text: " 提交前先跑  NPM test " })).existing, true);
+	await memory.saveNote({ partner, text: "用户要中文注释" });
+	await assert.rejects(memory.saveNote({ partner, text: "" }), /笔记不能为空/);
+	await assert.rejects(memory.saveNote({ partner, text: "长".repeat(201) }), /每条笔记最多 200 字/);
+	await assert.rejects(memory.saveNote({ partner, text: "token: sk-abcdefghijklmn" }), /像是密码、密钥或令牌/);
+	await assert.rejects(memory.saveNote({ partner: "x", text: "坏" }), /这位伙伴已删除/);
+	await assert.rejects(memory.saveNote({ partner, entry: "p1", text: "用户要中文注释" }), /已有相同的笔记/);
+	await assert.rejects(memory.saveNote({ partner, entry: "p9", text: "新" }), /这条笔记已不存在/);
+	for (let index = 0; index < 10; index++)
+		await memory.saveNote({ partner: another, text: `${index}${"满".repeat(199)}` });
+	await assert.rejects(memory.saveNote({ partner: another, text: "再多一条超过两千字" }), /合计最多 2000 字/);
+
+	// 视图只带有笔记的伙伴；偏好与笔记互不影响；memory.json 里没有笔记。
+	const view = memory.view();
+	assert.deepEqual(view.partners[partner], [
+		{ entry: "p1", text: "提交前先跑 npm test" },
+		{ entry: "p2", text: "用户要中文注释" },
+	]);
+	assert.equal(JSON.parse(await readFile(join(directory, "memory.json"), "utf8")).partners, undefined);
+	const reopened = reopen();
+	await reopened.load();
+	assert.deepEqual(reopened.notes(partner).entries, memory.notes(partner).entries);
+
+	// 删除后编号不复用；清空保留计数；删伙伴整条删掉。
+	await memory.deleteNote({ partner, entry: "p2" });
+	assert.equal((await memory.saveNote({ partner, text: "新的笔记" })).entry, "p3");
+	await memory.clearNotes(partner);
+	assert.deepEqual(memory.notes(partner).entries, []);
+	assert.equal((await memory.saveNote({ partner, text: "清空后" })).entry, "p4");
+	await memory.removePartner(another);
+	assert.equal(memory.view().partners[another], undefined);
+	// 关掉后视图没有笔记；全部清空连笔记一起清。
+	await memory.setEnabled(false);
+	assert.deepEqual(memory.view(), { enabled: false });
+	await memory.setEnabled(true);
+	await memory.clear({ all: true });
+	assert.equal(memory.view().partners, undefined);
+	assert.equal((await memory.saveNote({ partner, text: "全部清空后" })).entry, "p5");
+});
+
+test("整理写回：只合并与删去，原文不变的保留编号；被改过、变多、重复或不合规时丢弃，都记下整理时间", async () => {
+	const { memory, tick } = await store();
+	for (const text of ["先跑测试", "提交前先跑测试", "用中文注释", "旧约定：用 2 空格缩进"]) {
+		await memory.saveNote({ partner, text });
+		tick();
+	}
+	const startedAt = tick();
+	tick();
+	assert.deepEqual(await memory.replaceNotes(partner, ["提交前先跑测试", "用中文注释", "缩进用 tab"], startedAt), {
+		replaced: true,
+	});
+	assert.deepEqual(
+		memory.notes(partner).entries.map(({ entry, text }) => [entry, text]),
+		[
+			["p2", "提交前先跑测试"],
+			["p3", "用中文注释"],
+			["p5", "缩进用 tab"],
+		],
+	);
+	assert.equal(memory.notes(partner).tidiedAt, startedAt + 1);
+
+	const before = memory.notes(partner).entries;
+	const discard = async (texts, reason) => {
+		const at = tick();
+		tick();
+		assert.deepEqual(await memory.replaceNotes(partner, texts, at), { replaced: false, reason });
+		assert.deepEqual(memory.notes(partner).entries, before);
+		assert.equal(memory.notes(partner).tidiedAt, at + 1);
+	};
+	await discard(["一", "二", "三", "四"], "grew");
+	await discard(["提交前先跑测试，用中文注释，缩进用 tab，再加一句很长的话"], "grew");
+	await discard(["一", "一"], "duplicate");
+	await discard(["", "二"], "invalid");
+	await discard("不是数组", "invalid");
+	await discard(["password: hunter2hunter2"], "invalid");
+	// 整理期间用户改过笔记：结果丢弃，保留用户的改动。
+	const at = tick();
+	await memory.saveNote({ partner, entry: "p5", text: "缩进用两个 tab" });
+	assert.deepEqual(await memory.replaceNotes(partner, ["提交前先跑测试"], at), { replaced: false, reason: "changed" });
+	assert.equal(memory.notes(partner).entries.at(-1).text, "缩进用两个 tab");
+});
+
+test("伙伴笔记文件读不出时只停用笔记：视图没有笔记、写入报错，偏好照常", async () => {
+	const { directory, memory, reopen } = await store();
+	await memory.saveNote({ partner, text: "保留的笔记" });
+	const location = join(directory, "memory-partners.json");
+	const future = JSON.stringify({ schemaVersion: 2, partners: {} });
+	await writeFile(location, future);
+	const reopened = reopen();
+	await reopened.load();
+	assert.equal(reopened.view().partners, undefined);
+	assert.match(reopened.notes(partner).unavailable, /伙伴笔记暂时无法读取/);
+	await assert.rejects(reopened.saveNote({ partner, text: "新" }), /伙伴笔记暂时无法读取/);
+	assert.equal((await reopened.savePreference({ scope: "global", text: "偏好照常" })).entry, "g1");
+	assert.equal(await readFile(location, "utf8"), future);
+});

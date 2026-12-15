@@ -19,6 +19,7 @@ const token = () => randomBytes(32).toString("hex");
  * 传入 `usage` 时，正常结束的对话、标题与记忆摘要请求在 `[DONE]` 前追加一个用量分片：可为固定的 OpenAI 用量对象，
  * 或 `({ kind: "chat" | "title" | "memory", model, messages }) => 用量对象 | undefined`。
  * 记忆摘要请求（系统提示含「生成会话记忆摘要」）记在 `observations.memory`，由 `memoryReply(body, model)` 应答，缺省回一段固定摘要。
+ * 伙伴笔记整理请求（系统提示含「整理伙伴笔记」）记在 `observations.tidy`，由 `tidyReply(body, model)` 应答，缺省原样交回各条笔记。
  * @param options 测试模型、发现清单、可选 Key、工具调用控制、故障脚本、用量与 TLS 证书
  * @returns 地址、调用记录、可继续追加的故障脚本和关闭操作
  */
@@ -32,6 +33,7 @@ export async function startMockModel({
 	effortByModel = new Map(),
 	titleReply,
 	memoryReply,
+	tidyReply,
 	faults = [],
 	usage,
 	tls,
@@ -46,6 +48,7 @@ export async function startMockModel({
 		interrupted: 0,
 		titles: [],
 		memory: [],
+		tidy: [],
 		// 对话请求的到达时间（毫秒），用于核对重试间隔与请求次数。
 		arrivals: [],
 		redirected: 0,
@@ -98,12 +101,32 @@ export async function startMockModel({
 			const input = JSON.parse(Buffer.concat(chunks));
 			// 会话标题请求单独记录与应答，不计入对话请求的观察记录，避免影响既有断言。
 			const system = input.messages?.find(({ role }) => role === "system" || role === "developer")?.content;
-			// 记忆摘要请求同样单独记录，后台整理不改变对话请求的次数。
-			if (typeof system === "string" && system.includes("生成会话记忆摘要")) {
+			// 记忆摘要与伙伴笔记整理请求同样单独记录，后台整理不改变对话请求的次数。
+			const tidy = typeof system === "string" && system.includes("整理伙伴笔记");
+			if (typeof system === "string" && (tidy || system.includes("生成会话记忆摘要"))) {
 				const content = input.messages.findLast(({ role }) => role === "user")?.content ?? "";
 				const body = typeof content === "string" ? content : JSON.stringify(content);
-				observations.memory.push({ body, model: input.model, reasoning: input.reasoning_effort ?? null });
-				const reply = memoryReply ? await memoryReply(body, input.model) : { text: "目标：核对。做了什么：已核对。" };
+				(tidy ? observations.tidy : observations.memory).push({
+					body,
+					model: input.model,
+					reasoning: input.reasoning_effort ?? null,
+				});
+				// 整理缺省把 <notes> 里的各条（去掉编号）原样交回，不改动笔记。
+				const echo = () => ({
+					text: JSON.stringify({
+						notes: body
+							.split("\n")
+							.filter((line) => /^p\d+ /.test(line))
+							.map((line) => line.replace(/^p\d+ /, "")),
+					}),
+				});
+				const reply = tidy
+					? tidyReply
+						? await tidyReply(body, input.model)
+						: echo()
+					: memoryReply
+						? await memoryReply(body, input.model)
+						: { text: "目标：核对。做了什么：已核对。" };
 				if (reply.status) {
 					res.writeHead(reply.status).end();
 					return;
