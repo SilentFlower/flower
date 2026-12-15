@@ -1,0 +1,54 @@
+{
+  "id": "desktop-roadmap-s3",
+  "name": "desktop-roadmap-s3",
+  "title": "Desktop 路线图第三节：中等改动",
+  "description": "",
+  "status": "completed",
+  "dev_type": null,
+  "scope": null,
+  "package": "flower-code-reviewer",
+  "priority": "P2",
+  "creator": "silentflower",
+  "assignee": "silentflower",
+  "createdAt": "2026-12-10",
+  "completedAt": "2026-12-15",
+  "closeout": {
+    "status": "closed",
+    "closedAt": "2026-12-15T02:57:59Z",
+    "blockers": []
+  },
+  "branch": null,
+  "base_branch": "main",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [
+    "12-10-desktop-usage-cost",
+    "12-10-desktop-git-sync",
+    "12-10-desktop-automation-plus",
+    "12-10-desktop-skills-plus",
+    "12-11-desktop-multi-protocol",
+    "12-11-desktop-file-panel-plus",
+    "12-11-desktop-multi-root",
+    "12-11-desktop-plan-mode",
+    "12-14-desktop-goal-mode",
+    "12-15-desktop-subagent-config",
+    "12-15-desktop-memory"
+  ],
+  "parent": null,
+  "relatedFiles": [],
+  "notes": "",
+  "meta": {},
+  "progress": {
+    "completedSteps": [
+      "11 个子任务完成并推送",
+      "交付标注",
+      "跨子任务验收"
+    ],
+    "partialStep": null,
+    "nextStep": "路线图第三节已收尾；0.1.14 发版另行处理，文件面板、多目录工作区、计划模式的 macOS 人工验收留待发版前",
+    "notes": "漂移脚本：verify-wsl-workspace 与 verify-ux-tier3 已修复，verify-panel-layout 判为运行环境问题（调整）",
+    "updatedAt": "2026-12-15T02:57:59Z"
+  }
+}
