@@ -1,0 +1,46 @@
+{
+  "id": "desktop-partner-sidebar",
+  "name": "desktop-partner-sidebar",
+  "title": "Desktop：伙伴进侧栏、同风格头像与模板改名",
+  "description": "",
+  "status": "completed",
+  "dev_type": null,
+  "scope": null,
+  "package": "flower-desktop",
+  "priority": "P2",
+  "creator": "silentflower",
+  "assignee": "silentflower",
+  "createdAt": "2026-12-15",
+  "completedAt": "2026-12-15",
+  "closeout": {
+    "status": "closed",
+    "closedAt": "2026-12-15T16:35:58Z",
+    "blockers": []
+  },
+  "branch": null,
+  "base_branch": "main",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [],
+  "parent": "12-15-desktop-partner-group-chat",
+  "relatedFiles": [],
+  "notes": "",
+  "meta": {},
+  "progress": {
+    "completedSteps": [
+      "头像素材（12 张内置插画转 WebP）",
+      "伙伴目录的头像格式与开发期表情头像兼容",
+      "状态里的侧栏伙伴列表与读不出原因",
+      "侧栏伙伴分组、伙伴页模板库与表单、新对话页标识",
+      "测试与 Windows 验收（ps-candidate-1、-2、-3）",
+      "Check-All（CHK-001、FBK-001 已修复，重检通过）",
+      "规范更新"
+    ],
+    "partialStep": null,
+    "nextStep": "规划子任务 2「伙伴群聊讨论」（12-15-desktop-group-chat），做完后与伙伴一起发版",
+    "notes": "",
+    "updatedAt": "2026-12-15T16:35:58Z"
+  }
+}
