@@ -1,0 +1,44 @@
+{
+  "id": "desktop-deepseek-native-search",
+  "name": "desktop-deepseek-native-search",
+  "title": "Desktop：DeepSeek 模型自带搜索改用它自己的搜索工具",
+  "description": "DeepSeek 模型在 Chat Completions 下选「模型自带搜索」时，改为在 tools 里带 deepseek_web_search 并提示模型已开启搜索，读取它返回的搜索记录",
+  "status": "completed",
+  "dev_type": null,
+  "scope": null,
+  "package": "flower-desktop",
+  "priority": "P2",
+  "creator": "silentflower",
+  "assignee": "silentflower",
+  "createdAt": "2026-12-15",
+  "completedAt": "2026-12-15",
+  "closeout": {
+    "status": "closed",
+    "closedAt": "2026-12-15T08:01:40Z",
+    "blockers": []
+  },
+  "branch": null,
+  "base_branch": "main",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [],
+  "parent": null,
+  "relatedFiles": [],
+  "notes": "",
+  "meta": {},
+  "progress": {
+    "updatedAt": "2026-12-15T08:01:40+00:00",
+    "completedSteps": [
+      "DeepSeek 搜索工具与提示",
+      "搜索记录",
+      "测试与 Windows 验收（search-candidate-5 与真实 newapi 实测）",
+      "Check-All",
+      "规范更新"
+    ],
+    "partialStep": null,
+    "nextStep": "随 0.1.14 发版前回归",
+    "notes": "模型名含 deepseek 但上游不是 DeepSeek 官方接口时可能被拒或忽略；不回传 server_tool_calls"
+  }
+}
