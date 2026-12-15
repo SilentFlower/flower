@@ -1,0 +1,45 @@
+{
+  "id": "desktop-goal-budget",
+  "name": "desktop-goal-budget",
+  "title": "Desktop：目标模式改按 token 预算，缺省不限轮数",
+  "description": "目标模式去掉轮数上限，只保留可选的 tokens 预算（缺省不限）；目标条按 tokens 与用时显示进度，旧记录去掉轮数",
+  "status": "completed",
+  "dev_type": null,
+  "scope": null,
+  "package": "flower-desktop",
+  "priority": "P2",
+  "creator": "silentflower",
+  "assignee": "silentflower",
+  "createdAt": "2026-12-15",
+  "completedAt": "2026-12-15",
+  "closeout": {
+    "status": "closed",
+    "closedAt": "2026-12-15T09:14:57Z",
+    "blockers": []
+  },
+  "branch": null,
+  "base_branch": "main",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [],
+  "parent": null,
+  "relatedFiles": [],
+  "notes": "",
+  "meta": {},
+  "progress": {
+    "updatedAt": "2026-12-15T09:14:57+00:00",
+    "completedSteps": [
+      "去掉轮数上限与读盘迁移",
+      "tokens 预算收尾与继续",
+      "目标条与分隔行文案",
+      "测试与 Windows 验收（goal-candidate-5）",
+      "Check-All",
+      "规范更新"
+    ],
+    "partialStep": null,
+    "nextStep": "随 0.1.14 发布",
+    "notes": "新版写下的不限上限退回 0.1.13 时按没有目标处理"
+  }
+}
