@@ -58,6 +58,23 @@ describe("面板与作者内容", () => {
 		const panel = renderPanel(sampleState(), { authorName: "甲", executeEnabled: true }, KEY);
 		expect(replacePanel("", panel)).toBe(panel);
 	});
+
+	it("传入 statusUrl 时面板首行附带值班台链接,未传入时不显示", () => {
+		const withLink = renderPanel(
+			sampleState(),
+			{ authorName: "甲", executeEnabled: true, statusUrl: "https://ra.example.com/#mr/sprite_1" },
+			KEY,
+		);
+		expect(withLink).toContain(
+			"> **上线状态:🟡 待确认** · 提单人:甲 · [查看值班台](https://ra.example.com/#mr/sprite_1)",
+		);
+		expect(extractPanel(replacePanel(author, withLink)).rest).toBe(author);
+		expect(readState(withLink, KEY)?.status).toBe("pending_confirm");
+
+		const withoutLink = renderPanel(sampleState(), { authorName: "甲", executeEnabled: true }, KEY);
+		expect(withoutLink).toContain("> **上线状态:🟡 待确认** · 提单人:甲\n");
+		expect(withoutLink).not.toContain("查看值班台");
+	});
 });
 
 describe("勾选框", () => {

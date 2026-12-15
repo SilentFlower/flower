@@ -1182,6 +1182,7 @@ describe("编排", () => {
 					type: "待 作者 确认",
 					amount: "deploy-submit-a",
 					mrUrl: "https://gitlab.example.com/g/sprite/-/merge_requests/1",
+					statusUrl: "",
 					status: "",
 				},
 			});
@@ -1190,8 +1191,24 @@ describe("编排", () => {
 			expect(deliveries[0]?.cardParamMap.reason?.split("\n")[0]).toBe("只改了 a");
 			expect(deliveries[0]?.cardParamMap.reason).not.toContain("http");
 			expect(deliveries[0]?.cardParamMap.createTime).toMatch(/^提单人 作者 · \d{2}-\d{2} \d{2}:\d{2}$/);
+			expect(gitlab.mr(1).description).not.toContain("查看值班台");
 			expect(state(1)?.card).toEqual({ outTrackId: deliveries[0]?.outTrackId, kind: "confirm" });
 			expect(sent).toEqual([]);
+		});
+
+		it("配置 statusUrl 时待确认卡片、待审批卡片与 MR 面板均附带对应 MR 值班台直达链接", async () => {
+			config = parseConfig({ ...config, statusUrl: "https://ra.example.com/" });
+			const orch = orchestrator(fakeSandbox(), undefined, { cards });
+			await openAndAnalyze(orch);
+
+			expect(deliveries[0]?.cardParamMap.statusUrl).toBe("https://ra.example.com/#mr/sprite_1");
+			expect(deliveries[0]?.cardParamMap.reason).not.toContain("http");
+			expect(gitlab.mr(1).description).toContain("· [查看值班台](https://ra.example.com/#mr/sprite_1)");
+
+			expect(await click(orch, deliveries[0], "ding-author", "agree")).toEqual({ status: "agree" });
+			expect(deliveries[1]?.cardParamMap.statusUrl).toBe("https://ra.example.com/#mr/sprite_1");
+			expect(deliveries[1]?.cardParamMap.reason).not.toContain("http");
+			expect(gitlab.mr(1).description).toContain("· [查看值班台](https://ra.example.com/#mr/sprite_1)");
 		});
 
 		it("首次分析期间收到二次 MR 事件或定时对账,只跑一次分析且只发一张待确认卡片", async () => {

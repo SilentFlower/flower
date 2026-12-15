@@ -152,7 +152,7 @@ decide(state: PanelState | undefined, event: PanelEvent, context: DecideContext)
 - 授权:确认 / 改 job 只认 `event.actorId === mr.authorId` 或 `config.confirmers` 里的人;批准 / 驳回 / 重新检查只认 `config.approvers`;机器人自身事件(`config.gitlab.botUserId`)直接丢弃;`X-Gitlab-Event-UUID` 去重。
 - 合并前 `block()` 清除 `approved` 和批次信息。`guardedClearBlock()` 豁免时也清除旧面板残留的 `approved`。确认对应当前 SHA 且已选 job 时保留 `confirmed` 并转到 `pending_approval`，否则清除确认并转到 `pending_confirm`。豁免后须重新批准。
 - 签名密钥 `RELEASE_STATE_KEY` 只在主容器。
-- `persist` 写回前重新读取 MR 描述与标签,只替换面板部分。
+- `persist` 写回前重新读取 MR 描述与标签,只替换面板部分;配置了 `statusUrl` 时,面板首行附带 `· [查看值班台](<statusUrl>/#mr/<短仓库名>_<iid>)`,未配置时不附带。
 
 ### 4. Validation & Error Matrix
 
@@ -788,7 +788,7 @@ DINGTALK_APP_CLIENT_ID / DINGTALK_APP_CLIENT_SECRET                       // 主
 ### 3. Contracts
 
 - 发卡:`callbackType = "STREAM"`、`openSpaceId = dtv1.card//IM_GROUP.<openConversationId>`、`imGroupOpenDeliverModel = { robotCode, atUserIds }`、`cardParamMap` 值全是字符串。只有 createAndDeliver 投放的 STREAM 卡片才会把点击推到 Stream 连接。
-- 模板:由钉钉官方「审批模板」改成的「上线助手」模板(v2:标题栏为「上线助手」+ 阶段标签,去掉审批图标,整张卡片点击打开 `mrUrl`,最下方始终显示「查看 MR」按钮),变量 `lastMessage` / `title`(`<仓库短名>!<iid> <标题>`)/ `type`(阶段标签:待确认、待审批、已确认、已批准、已驳回、已作废)/ `hint`(操作提示)/ `amount`(发布 job,` → ` 连接)/ `reason`(`cardReason`:摘要 160 字一行 + 最多 4 条要点,检查项 ⚠️ / ⛔,审批卡片再加 💡 风险,每条压成一行 80 字,多出的写「…另有 N 条」,不贴 MR 网址)/ `createTime`(`提单人 <名字> · MM-DD HH:mm`)/ `mrUrl` / `status`;按钮回传 `cardPrivateData.params.action = agree | reject`;`status` 置 `agree` / `reject` 后按钮置灰。模板 ID 写在 `config.dingtalkApp.cardTemplateId`,必须是卡片平台里已发布的那个(2026-12-12 曾因配置指向另一个模板而整张卡片空白)。
+- 模板:由钉钉官方「审批模板」改成的「上线助手」模板(v2 起标题栏为「上线助手」+ 阶段标签,去掉审批图标,整张卡片点击打开 `mrUrl`,最下方始终显示「查看 MR」按钮;v3 配合 `statusUrl` 并在底部加「查看值班台」按钮,未配置 `statusUrl` 时传空串供模板按非空条件隐藏),变量 `lastMessage` / `title`(`<仓库短名>!<iid> <标题>`)/ `type`(阶段标签:待确认、待审批、已确认、已批准、已驳回、已作废)/ `hint`(操作提示)/ `amount`(发布 job,` → ` 连接)/ `reason`(`cardReason`:摘要 160 字一行 + 最多 4 条要点,检查项 ⚠️ / ⛔,审批卡片再加 💡 风险,每条压成一行 80 字,多出的写「…另有 N 条」,不贴 MR 网址)/ `createTime`(`提单人 <名字> · MM-DD HH:mm`)/ `mrUrl` / `statusUrl` / `status`;按钮回传 `cardPrivateData.params.action = agree | reject`;`status` 置 `agree` / `reject` 后按钮置灰。模板 ID 写在 `config.dingtalkApp.cardTemplateId`,必须是卡片平台里已发布的那个(2026-12-12 曾因配置指向另一个模板而整张卡片空白)。
 - 何时发卡:`confirm`(分析完成进入 `pending_confirm`,@提单人)和 `approval`(确认后,@审批人)在配置了 `cards` + `config.dingtalkApp` 时发卡片,否则发群机器人消息;投放失败退回群机器人消息。发卡后 `state.card = { outTrackId, kind }`。
 - 点击鉴权:`userId` 按 `config.members[*].dingtalkUserId` 反查 GitLab 用户,查不到拒绝;待确认卡片的「同意」对审批人映射为 `approve`(直接批准),对其他人映射为 `confirm`;`state.card.outTrackId` 不等于点击的卡片(已同步结束或被新卡片取代)按失效拒绝;其余在当前描述上 `setTick(confirm | approve | reject)` 后走 `handleEvent` → `decide`,权限、HEAD 校验、通知、入队与勾面板一致。被拒绝时卡片不变,用群机器人 @点击人说明原因。
 - 去重:`card-<Stream messageId>` 进 `seenEvents`;回调必须回执(处理失败也回 `{ response: {} }`),否则钉钉约 60 秒后重推。
@@ -826,4 +826,4 @@ DINGTALK_APP_CLIENT_ID / DINGTALK_APP_CLIENT_SECRET                       // 主
 - `__tests__/misc.test.ts`:`selectNotifier` 有应用时用应用、没有时退回 Webhook、都没有时抛 `群通知未配置`;四类消息标 actionable,其余不标。
 - `__tests__/dingtalk-app.test.ts`:actionable 通知发 StandardCard(请求体、atUserListJson、去掉重复标题行、不发文字);卡片失败退回文字;非 actionable / 无 @ 发文字。
 - `__tests__/orchestrator.test.ts`「卡片说明」:摘要一行、最多 4 条要点且压成一行、多出写条数、待确认卡片不列风险。
-- `__tests__/orchestrator.test.ts`「钉钉卡片(AC13、AC14)」:分析后发确认卡(`type` 待确认、`hint` 写明谁来点、`reason` 以摘要开头且不含网址、`mrUrl`、`createTime` 为提单人与时间)且不发群消息;提单人点同意进入待审批、确认卡同步、发审批卡;无权限 / 非成员点击状态不变并 @点击人;GitLab 面板确认后卡片同步且旧卡失效;新提交使旧卡作废并发新卡;重推只处理一次;审批卡同意上线完成、拒绝驳回;审批人点确认卡同意直接上线且不再发审批卡;推迟 @提单人。
+- `__tests__/orchestrator.test.ts`「钉钉卡片(AC13、AC14)」:分析后发确认卡(`type` 待确认、`hint` 写明谁来点、`reason` 以摘要开头且不含网址、`mrUrl`、`statusUrl` 未配为空串、`createTime` 为提单人与时间)且不发群消息;配置 `statusUrl` 时待确认卡片、待审批卡片与 MR 面板均附带对应 MR 值班台直达链接;提单人点同意进入待审批、确认卡同步、发审批卡;无权限 / 非成员点击状态不变并 @点击人;GitLab 面板确认后卡片同步且旧卡失效;新提交使旧卡作废并发新卡;重推只处理一次;审批卡同意上线完成、拒绝驳回;审批人点确认卡同意直接上线且不再发审批卡;推迟 @提单人。

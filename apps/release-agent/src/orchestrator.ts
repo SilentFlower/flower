@@ -2097,7 +2097,11 @@ export class Orchestrator {
 		}
 		const panel = renderPanel(
 			next,
-			{ authorName: mr.authorName, executeEnabled: config.features.execute },
+			{
+				authorName: mr.authorName,
+				executeEnabled: config.features.execute,
+				statusUrl: mrStatusUrl(config.statusUrl, project.path, mr.iid),
+			},
 			this.deps.stateKey,
 		);
 		const label = config.labels[labelKeyOf(next.status)];
@@ -2193,6 +2197,8 @@ export class Orchestrator {
 			if (member) atUserIds[member.dingtalkUserId] = member.name;
 		}
 		const outTrackId = cardTrackId(project.path, mr.iid, kind, state.sequence);
+		// 未配置 statusUrl 时显式传空串,供卡片模板按非空条件隐藏「查看值班台」按钮,避免渲染出未替换占位符
+		const statusUrl = mrStatusUrl(config.statusUrl, project.path, mr.iid) ?? "";
 		await this.deps.cards?.deliver({
 			outTrackId,
 			cardTemplateId: app.cardTemplateId,
@@ -2210,8 +2216,9 @@ export class Orchestrator {
 				amount: state.jobs.selected.join(" → ") || "未选择 job",
 				reason: cardReason(state, kind),
 				createTime: `提单人 ${mr.authorName} · ${shortTime(this.now().toISOString())}`,
-				// 整张卡片点击打开 MR,正文里不再贴网址
+				// 整张卡片点击打开 MR,正文里不再贴网址;底部按钮按需跳 MR 或值班台
 				mrUrl: mr.webUrl,
+				statusUrl,
 				status: "",
 			},
 		});

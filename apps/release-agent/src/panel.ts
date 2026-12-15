@@ -138,6 +138,8 @@ export const RECHECK_STATUSES: ReadonlySet<ReleaseStatus> = new Set(["blocked", 
 export interface RenderContext {
 	authorName: string;
 	executeEnabled: boolean;
+	/** 对应 MR 在值班台上的直达链接;未配置 statusUrl 时缺省 */
+	statusUrl?: string | undefined;
 }
 
 const STATUS_TEXT: Record<ReleaseStatus, string> = {
@@ -322,14 +324,15 @@ export function setTick(description: string, key: string, checked: boolean): str
  * 勾选框的勾选状态完全由 state 决定:非法勾选重绘后自然复位。
  *
  * @param state 面板状态
- * @param context 提单人、是否开放执行
+ * @param context 提单人、是否开放执行与可选值班台链接
  * @param key 签名密钥
  * @returns 面板块
  */
 export function renderPanel(state: PanelState, context: RenderContext, key: string): string {
 	const lines: string[] = [PANEL_START];
 	const status = state.status === "deferred" && state.wait ? "⏳ 等待条件" : STATUS_TEXT[state.status];
-	lines.push(`> **上线状态:${status}** · 提单人:${context.authorName}`);
+	const statusLink = context.statusUrl ? ` · [查看值班台](${context.statusUrl})` : "";
+	lines.push(`> **上线状态:${status}** · 提单人:${context.authorName}${statusLink}`);
 	if (state.result) lines.push(`> ${state.result}`);
 	// 结果行很快会被后续进度覆盖,自动删 Pod 的记录单独常驻
 	for (const item of state.rollout?.deleted ?? []) {

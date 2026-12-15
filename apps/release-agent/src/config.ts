@@ -66,7 +66,7 @@ export interface ReleaseConfig {
 	ack: AckConfig | undefined;
 	/** 滚动发布卡 Pending 自动删旧 Pod 的登记项;默认为空,不做任何处理 */
 	rolloutRecovery: RolloutRecoveryConfig[];
-	/** 运行状态网页根地址(群通知附带对应 MR 值班台链接);未配置时不附带 */
+	/** 运行状态网页根地址(MR 面板、确认/批准卡片与群通知附带对应 MR 值班台直达链接);未配置时不附带 */
 	statusUrl?: string | undefined;
 	labels: Record<LabelKey, string>;
 }
