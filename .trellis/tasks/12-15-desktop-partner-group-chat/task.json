@@ -1,0 +1,49 @@
+{
+  "id": "desktop-partner-group-chat",
+  "name": "desktop-partner-group-chat",
+  "title": "Desktop：伙伴群聊（多代理协作）",
+  "description": "",
+  "status": "completed",
+  "dev_type": null,
+  "scope": null,
+  "package": "flower-desktop",
+  "priority": "P2",
+  "creator": "silentflower",
+  "assignee": "silentflower",
+  "createdAt": "2026-12-15",
+  "completedAt": "2026-12-16",
+  "closeout": {
+    "status": "closed",
+    "closedAt": "2026-12-16T02:23:33Z",
+    "blockers": []
+  },
+  "branch": null,
+  "base_branch": "main",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [
+    "12-15-desktop-partners",
+    "12-15-desktop-group-chat",
+    "12-15-desktop-group-division",
+    "12-15-desktop-partner-sidebar"
+  ],
+  "parent": null,
+  "relatedFiles": [],
+  "notes": "",
+  "meta": {},
+  "progress": {
+    "completedSteps": [
+      "子任务 1、1b、2、3 完成并关闭",
+      "跨子任务集成测试（记忆隔离、分工产物、重启）与反证",
+      "Windows 回归（pa-candidate-1 上 9 个脚本）",
+      "修复空群一直显示「正在读取群聊…」（pa-candidate-2 复验）",
+      "Check-All 通过、规范更新"
+    ],
+    "partialStep": null,
+    "nextStep": "伙伴与群聊发版（由你决定）",
+    "notes": "",
+    "updatedAt": "2026-12-16T02:23:33.683696+00:00"
+  }
+}
