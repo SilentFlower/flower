@@ -1345,8 +1345,9 @@ manageSidebar("session", id, "mute", boolean)
 requestSpan(snapshot)       // → { first?, last? }：最早请求开始、最晚请求结束（无结束取开始）
 reconcileTimes(owner, span) // → boolean：原地回填与校正，有改动时为 true
 // ui/agent.js → window.agentUI
-arrangeSessions(items, "activity" | "created", now) // → [{ item, section: "置顶"|"今天"|"昨天"|"近 7 天"|"更早" }]
-sessionList(...)(items, { …, sections })           // items 带 section；sections 为真时平铺视图插入 h3.session-section
+arrangeSessions(items, "activity" | "created", now) // → [{ item, section: "置顶"|"今天"|"昨天"|"近 7 天"|"更早", at: number }]，at 为所按的时间（缺失为 0）
+relativeTime(moment, now)                          // → { short: "now"|"6m"|"3h"|"1d"|"2mo"|"1y", spoken: "刚刚"|"6 分钟前"|… }
+sessionList(...)(items, { …, sections })           // items 带 section 与 at；sections 为真时平铺视图插入 h3.session-section
 // 渲染层偏好
 localStorage["flower.desktop.sidebar.sort"] = "activity" | "created" // 缺省 activity
 // testing/desktop-harness.mjs
@@ -1363,6 +1364,7 @@ desktop.focus(boolean); desktop.notices; desktop.flashes
   - 时间取 `sort === "created" ? createdAt : activeAt ?? createdAt`。置顶在前；其余从新到旧；时间缺失排最后；时间相同或缺失时保持 Main 下发顺序。
   - 分组用同一时间，按本机年月日换算的日序号相减：≤0 今天（含时钟偏差的未来时刻）、1 昨天、2–6 近 7 天、其余与无时间为更早；置顶为「置顶」。空组不出标题。
   - 工作区视图不插标题，工作区组顺序不变。`scheduleDayChange` 在本机零点后 1 秒重绘。
+  - 行尾时间（两种视图都有）：会话行按钮最后一个子元素 `time.session-time`，取 `at`（与排序、分组同一时间），`relativeTime` 向下取整：不到 1 分钟（含未来时刻）`now`，之后 `Nm`、`Nh`、30 天内 `Nd`、一年内 `Nmo`、再往后 `Ny`；读屏文字追加在行的 `aria-label` 末尾。置顶行（行尾是图钉）、待批准与待回答行（行尾是徽标）和无时间的行不显示，`row.dataset.time` 为 `"false"`；显示时 `"true"`，按钮右内边距从给「⋯」预留的 29px 收为 8px，悬停或聚焦时时间 `visibility: hidden` 让位给「⋯」；触屏（`hover: none`）不显示。`sessionList` 每 60 秒只重写行尾文字与 `aria-label`，不重排。
 - 归档：
   - 已归档会话仍在 `workbench.sessions` 与 `state.sessions` 中（`archived: true`）：删除、移除工作区计数（渲染层成员数与 Main `members.length` 都包含它们）、`select-session`、`search-sessions`、自动化回写都不变，渲染层「列表变短视为删除」的缓存回收不会触发。
   - Main 只排除两处：`state().interrupted`（`interrupted` 集合保留，取消归档后横幅恢复）与 `backgroundRows` 的会话行、自动化运行行、后台命令行。
@@ -1393,19 +1395,21 @@ desktop.focus(boolean); desktop.notices; desktop.flashes
 - Correct handling：保留在 `state.sessions` 中带 `archived`，由渲染层 `matchingSessions` 过滤；Main 只排除中断提示与后台任务。
 - Incorrect use：测试或验收只改 `workbench.json` 的 `activeAt` 来构造跨天会话。启动扫描按记录文件把它校正回真实的请求时刻。
 - Correct handling：同时改写 `sessions/<id>.json` 的 `requests[].startedAt` / `endedAt`（`verify-sidebar-sessions-windows.mjs` 第二步）。
+- Normal：平铺与工作区视图里，今天的会话行尾 `now` 或 `6m`，昨天的 `20h` 或 `1d`，30 天前的 `29d` 或 `1mo`；切到按创建时间，行尾随之改按创建时间。
+- Incorrect use：行尾时间一律取 `activeAt`。按创建时间排序时，行尾时间与分组、顺序对不上（「更早」组里出现 `1m`）。Correct handling：用 `arrangeSessions` 带出的 `at`。
 - Incorrect use：在 `remind` 中按 `muted` 一律返回，待批准与待回答也被静音。
 - Correct handling：只在 `noticeTerminal`、`noticeSubagent` 中判断。
 
 ### 6. Tests Required
 
 - `testing/session-times.test.mjs`：`requestSpan` 的空记录、排队请求、中断无 `endedAt`、无效时间；`reconcileTimes` 回填、保留已有创建时间、修订会话不倒退、无时间不写。
-- `testing/session-list.test.mjs`（`ui/agent.js` 以 `navigator.test.mjs` 的 `load()` 方式加载）：四组划分与组内顺序、置顶成组、按创建时间时分组随之变化、无时间排最后且保持原顺序、未来时刻归今天、零点前后分属两天；改动日历计算时另在 `TZ=America/New_York` 下运行。
+- `testing/session-list.test.mjs`（`ui/agent.js` 以 `navigator.test.mjs` 的 `load()` 方式加载）：四组划分与组内顺序、置顶成组、按创建时间时分组随之变化、无时间排最后且保持原顺序、未来时刻归今天、零点前后分属两天；改动日历计算时另在 `TZ=America/New_York` 下运行；`relativeTime` 各档边界（59 秒与未来为 now、1m、59m、1h、23h、1d、7d、29d、1mo、12mo、1y、2y）及读屏文字，`at` 按最近活动取 `activeAt`（缺失回落 `createdAt`）、按创建时间取 `createdAt`、无时间为 0。
 - `testing/sidebar-sessions.test.mjs`（harness）：
   - 新会话带时间，发消息后 `activeAt` 更新；删去时间并改写请求时间后重启回填；
   - 运行中归档被拒、工作区类型无效；归档后 `interrupted` 与 `backgroundTasks()` 不含它、`searchSessions` 仍命中、选中改选、持久化；取消归档后中断恢复；发消息后 `archived` 消失；
   - 移除工作区计数包含已归档会话；
   - `desktop.focus(false)` 下免打扰完成时 `notices`、`flashes` 为空且 `indicator` 为 `done`，待批准仍有通知，取消后恢复。
-- Windows `verify-sidebar-sessions-windows.mjs`：分组与排序、偏好重启保留、升级回填、归档全流程（含中断横幅与后台任务）、移除工作区计数、免打扰（替换 `isFocused` 模拟后台）。
+- Windows `verify-sidebar-sessions-windows.mjs`：分组与排序、行尾相对时间（平铺与工作区视图、置顶不显示、悬停让位给「⋯」、按创建时间时改用创建时间）、偏好重启保留、升级回填、归档全流程（含中断横幅与后台任务）、移除工作区计数、免打扰（替换 `isFocused` 模拟后台）。
 - Windows `verify-ink-session-windows.mjs`：归档 Toast 的「撤销」恢复会话；「已归档（1）」进入已归档视图并可返回。
 
 ## Scenario: 侧栏入口、工作区分组与首页工作区标签
@@ -3276,7 +3280,7 @@ send({ kind: "partners-changed" })        // 伙伴增删改、笔记变化；�
 - 整理：`tidies = createSummaryQueue({ run: tidyPartner })`；启动扫描后与每小时 `scheduleTidies`：笔记 ≥ 2 条、它的对话最新 `activeAt` 晚于 `tidiedAt`、`tidiedAt` 不在本地今天，则入队。`tidyNotes` 用记忆模型（`openMemoryStream(…, 1500)`），系统提示含「整理伙伴笔记」，只收 `{"notes": [...]}`（容忍 ```json 围栏）。`replaceNotes` 先记 `tidiedAt`，`changedAt ≥ startedAt`、不是字符串数组、有空/超长/凭据、重复、条数或字数变多时丢弃并写日志 `partner-tidy-discarded`；原文相同（fold）的条目保留编号。退出时 `clearInterval(tidyTimer)`、`tidies.close()`。
 - 头像：保存只收 `{ preset }`（须在 `avatarPresets` 内）、`{ png }` 或编辑时 `{ keep: true }`；换成内置头像或删除时删掉上传的图片。读盘时 `{ image, color }` 去掉颜色；开发期的 `{ emoji, color }` 换成 `avatarPresets[parseInt(id 前 8 位, 16) % 12]`（同一 ID 恒定），不写盘、下次保存落成新格式，不让整份目录 `unavailable`。`window.flowerPartnerAvatar.node(badge)`：`preset` 为 `<img src="./ui/partner-avatars/<编号>.webp">`；上传的图片经 `partnerAvatar` 取字节转 blob 地址（CSP 不允许 `data:`），按 `id:stamp` 缓存。尺寸三档：18（`.session-partner`、`#title-partner`）、24（侧栏、回复头部，`.partner-avatar` 缺省）、56（`.partner-avatar-home`、`.partner-avatar-large`），内置头像网格 44。
 - 侧栏分组 `#sidebar-partner-group`（`.sidebar-workflows` 之后、`.session-list` 之前，`partnerSettings.sync(next, selected)` 每次状态刷新调用，内容不变不重画）：
-  - 标题行 `#partner-group-toggle`（「伙伴」，`aria-expanded`）整组收起，存 `localStorage["flower.desktop.sidebar.partners-folded"] = "true"|"false"`，重启保持；`#partner-add`（「新建伙伴」）打开模板库。
+  - 标题行 `#partner-group-toggle`（「伙伴」，`aria-expanded`）整组收起，存 `localStorage["flower.desktop.sidebar.partners-folded"] = "true"|"false"`，重启保持；`#partner-add` 弹 `#partner-row-menu`：新建伙伴（打开模板库或空白新建，`partner-settings.js` 的 `create`）、新建群聊（与群聊一节同一口径）。
   - 行 `.sidebar-partner[data-partner]`：`.sidebar-partner-open`（头像、名字，`aria-label`「和 名字 对话」，`title` 为「名字 · 简介」）点了调 `openChat(id, false)`；`.sidebar-partner-more`（「⋯」，悬停、聚焦或当前时显示）弹 `#partner-row-menu`：新对话（`openChat(id, true)`）、编辑（`partnerSettings.edit(id)`）、删除（原确认文案，经 `action` 提示错误）。当前会话或草稿属于它时 `aria-current="true"`（同会话行选中样式）。
   - `#sidebar-partner-list`（`role="list"`）只放伙伴行（`role="listitem"`），按 `state.partners` 顺序，第 6 位起 `data-extra`，未展开时隐藏。列表之后的 `#sidebar-partner-extra` 只放一项：超过 5 位时 `#partner-group-more`「全部 N 位」/「收起」（只在本次运行内）；没有伙伴时 `#partner-group-empty`「从模板新建一位伙伴」；有 `state.partnersUnavailable` 时改为灰字 `#partner-group-unavailable`（原因原文），不显示新建入口。整组收起时两者都隐藏。
   - 窄侧栏：隐藏标题行、名字、「⋯」与 `#sidebar-partner-extra`，只显示前 5 位头像（无视整组收起）。

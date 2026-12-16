@@ -131,6 +131,32 @@
 	font-weight: 400;
 	line-height: 17px;
 }
+/* 行尾时间（now、6m、1d）：按排序所用的时间，右对齐；悬停或聚焦时让位给「⋯」。
+   带时间的行收起给「⋯」预留的右内边距，时间宽度足以盖住「⋯」的位置，标题不会钻到「⋯」下面。 */
+.session-time {
+	flex: none;
+	min-width: 24px;
+	color: var(--muted);
+	font-size: var(--text-xs);
+	font-weight: 400;
+	font-variant-numeric: tabular-nums;
+	text-align: end;
+}
+.managed-row[data-time="true"] > .button:first-child {
+	padding-inline-end: 8px;
+}
+.managed-row[data-time="true"]:is(:hover, :focus-within) .session-time {
+	visibility: hidden;
+}
+/* 触屏上「⋯」常显，不显示时间。 */
+@media (hover: none) {
+	.managed-row[data-time="true"] > .button:first-child {
+		padding-inline-end: 29px;
+	}
+	.session-time {
+		display: none;
+	}
+}
 /* 状态点：运行中为转动的圆环，完成未读为强调色，失败为红色，待批准、待回答为琥珀色（会话行首，组头折叠时由文字表示）。 */
 .session-indicator {
 	flex: none;

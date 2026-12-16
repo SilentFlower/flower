@@ -127,7 +127,7 @@ window.agentUI = (() => {
 	 * @param {object[]} items 会话（含 pinned、createdAt、activeAt）
 	 * @param {"activity" | "created"} sort 排序方式
 	 * @param {number} now 当前时刻
-	 * @returns {{item: object, section: string}[]} 排好序的会话及其分组名
+	 * @returns {{item: object, section: string, at: number}[]} 排好序的会话、分组名与所按的时间（缺失为 0）
 	 */
 	function arrangeSessions(items, sort, now) {
 		const time = (item) => (sort === "created" ? item.createdAt : (item.activeAt ?? item.createdAt)) ?? 0;
@@ -146,18 +146,62 @@ window.agentUI = (() => {
 			return ago <= 0 ? "今天" : ago === 1 ? "昨天" : ago < 7 ? "近 7 天" : "更早";
 		};
 		return items
-			.map((item) => ({ item, section: section(item) }))
+			.map((item) => ({ item, section: section(item), at: time(item) }))
 			.sort((a, b) => Number(Boolean(b.item.pinned)) - Number(Boolean(a.item.pinned)) || time(b.item) - time(a.item));
+	}
+
+	// 相对时间的单位：分钟数达到 limit 前按 size 折算，short 用于行尾，spoken 用于读屏。
+	const timeUnits = [
+		{ limit: 60, size: 1, short: "m", spoken: "分钟" },
+		{ limit: 60 * 24, size: 60, short: "h", spoken: "小时" },
+		{ limit: 60 * 24 * 30, size: 60 * 24, short: "d", spoken: "天" },
+		{ limit: 60 * 24 * 365, size: 60 * 24 * 30, short: "mo", spoken: "个月" },
+		{ limit: Number.POSITIVE_INFINITY, size: 60 * 24 * 365, short: "y", spoken: "年" },
+	];
+
+	/**
+	 * 会话行尾的相对时间：不到 1 分钟为 now，之后依次是分钟、小时、天（30 天内）、月、年，向下取整。
+	 * 时钟回拨导致的未来时刻也算 now。
+	 * @param {number} moment 时刻
+	 * @param {number} now 当前时刻
+	 * @returns {{short: string, spoken: string}} 行尾文字（6m、1d）与读屏文字（6 分钟前、1 天前）
+	 */
+	function relativeTime(moment, now) {
+		const minutes = Math.floor((now - moment) / 60000);
+		if (minutes < 1) return { short: "now", spoken: "刚刚" };
+		const unit = timeUnits.find(({ limit }) => minutes < limit);
+		const count = Math.floor(minutes / unit.size);
+		return { short: `${count}${unit.short}`, spoken: `${count} ${unit.spoken}前` };
 	}
 
 	function sessionList(root, select, openMenu, openHit, options = {}) {
 		const nodes = new Map();
-		// 会话行内需要更新的元素：标题、「已归档」标记、状态点与待处理徽标。
+		// 会话行内需要更新的元素：标题、「已归档」标记、状态点、待处理徽标与行尾时间。
 		const parts = new Map();
 		// 平铺视图的日期分组标题，按分组名复用。
 		const headings = new Map();
 		// 正文搜索的命中片段，显示在会话行下方。
 		const hitNodes = new Map();
+
+		/**
+		 * 写行尾时间与读屏文字；没有时间时隐藏。
+		 * @param {object} part 行内元素
+		 * @param {HTMLElement} control 会话行按钮
+		 * @param {number} now 当前时刻
+		 * @returns {void}
+		 */
+		function paintTime(part, control, now) {
+			const time = part.at ? relativeTime(part.at, now) : undefined;
+			part.time.hidden = !time;
+			part.time.textContent = time?.short ?? "";
+			if (time) part.time.dateTime = new Date(part.at).toISOString();
+			control.setAttribute("aria-label", [...part.description, time?.spoken].filter(Boolean).join("，"));
+		}
+		// 列表没有变化时时间也要往前走：每分钟只改行尾文字与读屏文字。
+		setInterval(() => {
+			const now = Date.now();
+			for (const [id, part] of parts) if (part.at) paintTime(part, nodes.get(id).firstElementChild, now);
+		}, 60000);
 
 		function hits(id, list) {
 			if (!list?.length) {
@@ -299,8 +343,9 @@ window.agentUI = (() => {
 				parts.delete(id);
 			}
 			for (const id of hitNodes.keys()) if (!live.has(id) || !snippets?.has(id)) hits(id);
+			const now = Date.now();
 			const rows = items.map(
-				({ id, title, awaitingWrite, awaitingAnswer, pinned, indicator, archived, muted, partner }) => {
+				({ id, title, awaitingWrite, awaitingAnswer, pinned, indicator, archived, muted, partner, at }) => {
 					if (!nodes.has(id)) {
 						const control = button("", () => select(id), "session-row");
 						const quiet = icon("mute");
@@ -312,9 +357,10 @@ window.agentUI = (() => {
 							// 伙伴对话在状态位之后带伙伴头像；状态位仍是行首第一个元素。
 							avatar: element("span", "session-partner"),
 							badge: element("span", "session-approval", "待批准"),
+							time: element("time", "session-time"),
 						};
-						// 状态位在行首，空闲时由样式保留占位，标题始终左对齐。
-						control.append(part.dot, part.avatar, part.name, part.tag, quiet, part.badge);
+						// 状态位在行首，空闲时由样式保留占位，标题始终左对齐；时间在最右。
+						control.append(part.dot, part.avatar, part.name, part.tag, quiet, part.badge, part.time);
 						nodes.set(id, managedRow(control, "session", id));
 						parts.set(id, part);
 					}
@@ -342,17 +388,16 @@ window.agentUI = (() => {
 					showIndicator(dot, label, true);
 					control.title = title;
 					control.setAttribute("aria-current", String(id === active));
-					control.setAttribute(
-						"aria-label",
-						[
-							partner ? `${partner.name} · ${title}` : title,
-							label && indicators[label],
-							muted && "免打扰",
-							archived && "已归档",
-						]
-							.filter(Boolean)
-							.join("，"),
-					);
+					part.description = [
+						partner ? `${partner.name} · ${title}` : title,
+						label && indicators[label],
+						muted && "免打扰",
+						archived && "已归档",
+					].filter(Boolean);
+					// 置顶行尾是图钉，待批准、待回答行尾是徽标，这两种不显示时间。
+					part.at = at && !pinned && !needsUser(label) ? at : undefined;
+					row.dataset.time = String(Boolean(part.at));
+					paintTime(part, control, now);
 					const hit = hits(id, snippets?.get(id));
 					return hit ? [row, hit] : [row];
 				},
@@ -2203,6 +2248,7 @@ window.agentUI = (() => {
 
 	return {
 		arrangeSessions,
+		relativeTime,
 		sessionList,
 		workspaceLocation,
 		bindComposer,

@@ -95,3 +95,45 @@ test("工作区组头只给同名工作区补区分路径，逐级补到能区�
 	assert.equal(workspaceLocation(posix[0], posix), "…/a");
 	assert.equal(workspaceLocation(posix[1], posix), "…/srv");
 });
+
+test("会话行尾的相对时间：now、分钟、小时、30 天内按天，再按月、年；排序结果带出所按的时间", () => {
+	const { relativeTime, arrangeSessions } = load();
+	const minute = 60000;
+	const day = 24 * 60 * minute;
+	const cases = [
+		[0, "now", "刚刚"],
+		[59 * 1000, "now", "刚刚"],
+		[-5 * minute, "now", "刚刚"],
+		[minute, "1m", "1 分钟前"],
+		[6 * minute, "6m", "6 分钟前"],
+		[59 * minute, "59m", "59 分钟前"],
+		[60 * minute, "1h", "1 小时前"],
+		[23 * 60 * minute + 59 * minute, "23h", "23 小时前"],
+		[day, "1d", "1 天前"],
+		[7 * day, "7d", "7 天前"],
+		[29 * day, "29d", "29 天前"],
+		[30 * day, "1mo", "1 个月前"],
+		[364 * day, "12mo", "12 个月前"],
+		[365 * day, "1y", "1 年前"],
+		[800 * day, "2y", "2 年前"],
+	];
+	for (const [ago, short, spoken] of cases)
+		assert.deepEqual({ ...relativeTime(now - ago, now) }, { short, spoken }, `${ago} 毫秒前`);
+	// 行尾时间与分组用同一个时间：按最近活动时取 activeAt（缺失回落 createdAt），按创建时间时取 createdAt。
+	const items = [
+		{ id: "活动", createdAt: at(2026, 12, 1), activeAt: at(2026, 12, 8, 14) },
+		{ id: "只有创建", createdAt: at(2026, 12, 2) },
+		{ id: "无时间" },
+	];
+	const times = (sort) => arrangeSessions(items, sort, now).map(({ item, at: moment }) => [item.id, moment]);
+	assert.deepEqual(times("activity"), [
+		["活动", at(2026, 12, 8, 14)],
+		["只有创建", at(2026, 12, 2)],
+		["无时间", 0],
+	]);
+	assert.deepEqual(times("created"), [
+		["只有创建", at(2026, 12, 2)],
+		["活动", at(2026, 12, 1)],
+		["无时间", 0],
+	]);
+});

@@ -1158,7 +1158,7 @@ function renderSessions() {
 	const hits = query && bodyQuery.toLocaleLowerCase() === query ? bodyHits : undefined;
 	const items = agentUI
 		.arrangeSessions(matchingSessions(query, hits), sessionSort, Date.now())
-		.map(({ item, section }) => ({ ...item, section }));
+		.map(({ item, section, at }) => ({ ...item, section, at }));
 	const matches = new Set(items.map((item) => item.workspaceId));
 	const spaces = (state?.workspaces ?? [])
 		.filter(

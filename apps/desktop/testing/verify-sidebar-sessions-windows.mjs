@@ -277,6 +277,33 @@ try {
 	await page.screenshot({ path: join(evidence, "日期分组.png") });
 	results.push("平铺视图按置顶、今天、昨天、近 7 天、更早分组，组内按最近活动；升级前会话按请求时间回填");
 
+	// 行尾相对时间：与排序同一个时间；置顶行显示图钉不显示时间；悬停时让位给「⋯」。
+	const timeOf = (title) => rowOf(title).first().locator(".session-time");
+	const expectTimes = async (expected) => {
+		for (const [title, pattern] of Object.entries(expected)) {
+			const time = timeOf(title);
+			if (!pattern) assert.equal(await time.isVisible(), false, `${title} 不显示时间`);
+			else assert.match(await time.textContent(), pattern, title);
+		}
+	};
+	const activityTimes = {
+		今天会话: /^(?:now|[1-9]m)$/,
+		昨天会话: /^(?:1[2-9]h|2[0-3]h|1d)$/,
+		旧版会话: /^[23]d$/,
+		五天前会话: /^[45]d$/,
+		三十天前会话: /^(?:29d|1mo)$/,
+		置顶会话: undefined,
+	};
+	await expectTimes(activityTimes);
+	await rowOf("五天前会话").first().hover();
+	assert.equal(await timeOf("五天前会话").evaluate((node) => getComputedStyle(node).visibility), "hidden");
+	await page.mouse.move(1, 1);
+	assert.equal(await timeOf("五天前会话").evaluate((node) => getComputedStyle(node).visibility), "visible");
+	await page.locator("aside.sidebar").screenshot({ path: join(evidence, "行尾时间.png") });
+	results.push(
+		"会话行尾显示相对时间（今天的 now 或几分钟、昨天的几小时或 1d、5 天前 4d/5d、30 天前 29d/1mo），置顶行不显示，悬停时让位给「⋯」",
+	);
+
 	// 工作区视图：没有日期标题，组内同样排序、置顶在前。
 	await by("view-workspaces").click();
 	await until(
@@ -286,9 +313,11 @@ try {
 		"工作区视图组内排序",
 	);
 	assert.equal(await page.locator("#sessions .session-section").count(), 0);
+	await expectTimes(activityTimes);
+	await page.locator("aside.sidebar").screenshot({ path: join(evidence, "工作区视图行尾时间.png") });
 	await by("view-sessions").click();
 	await page.locator("#sessions .session-section").first().waitFor();
-	results.push("工作区视图无日期标题，组内按所选方式排序且置顶在前");
+	results.push("工作区视图无日期标题，组内按所选方式排序且置顶在前，行尾同样显示相对时间");
 
 	// 按创建时间：「今天会话」创建于 40 天前，移到「更早」末尾。
 	await by("sessions-sort").click();
@@ -314,7 +343,9 @@ try {
 	];
 	await until(async () => JSON.stringify(await listing()) === JSON.stringify(byCreation), "按创建时间分组");
 	assert.equal(await by("sessions-sort").getAttribute("title"), "排序：创建时间");
-	results.push("切换为按创建时间后分组与顺序随之变化");
+	// 「今天会话」创建于 40 天前：按创建时间排序时行尾随之显示 1mo。
+	await until(async () => (await timeOf("今天会话").textContent()) === "1mo", "按创建时间的行尾时间");
+	results.push("切换为按创建时间后分组与顺序随之变化，行尾时间改按创建时间");
 
 	// 运行中不可归档；运行中关闭应用，下次启动列入中断提示。
 	await rowOf("五天前会话").first().click();
