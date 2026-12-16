@@ -20,7 +20,7 @@
 - 在 `PanelState` 中新增可选字段：
   - `dependsOn?: DepSpec[]`：声明的跨仓前置 MR 列表（`project`、`iid`、`until: "deployed" | "done"`、`reason`）。
   - `waitDeps?: DepSpec[]`：当前 `deferred` 状态下正在等待的前置 MR 列表。
-  - `resumed.waivedDeps?: Array<{ project: string; iid: number }>`：审批人通过 `release_resume` 提前豁免的前置单列表，防止合并前代码守卫立即重复推迟。
+  - `resumed.waivedDeps?: string[]`：审批人通过 `release_resume` 提前豁免的前置单键列表（`project#iid`），防止合并前代码守卫立即重复推迟。
 - **默认放行节点为 `deployed`**（上游 MR 状态为 `observing` 或 `done` 即满足，不必多等 10 分钟观察期）；高风险联动场景允许显式指定 `done`（必须上游观察期通过、状态为 `done` 才满足）。
 - 全部新增字段可选，旧版已签名面板状态向后兼容解析，无跨仓依赖的 MR 面板与流程完全不变。
 

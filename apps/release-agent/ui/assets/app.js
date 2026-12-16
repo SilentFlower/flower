@@ -1028,6 +1028,7 @@
       ${r.observeSince ? fact("开始观察", time(r.observeSince, true)) : ""}
       ${fact("上线任务", r.jobs.map(esc).join(" → ") || "—")}
       ${r.dependsOn?.length ? fact("前置依赖", r.dependsOn.map((d) => `${esc((d.project || "").split("/").pop() || d.project)}!${d.iid}(${d.until === "done" ? "观察完成" : "部署通过"})`).join("、")) : ""}
+      ${r.status === "deferred" && r.waitDeps?.length ? fact("当前等待前置单", r.waitDeps.map((d) => `${esc((d.project || "").split("/").pop() || d.project)}!${d.iid}(${d.until === "done" ? "观察完成" : "部署通过"})`).join("、")) : ""}
       ${r.workorders?.length ? fact("关联工单", r.workorders.map((id) => `#${id}`).join("、")) : ""}
       ${r.batch?.length > 1 ? fact("所属合批", `${esc(r.batch.map((id) => `!${id}`).join("、"))}${r.batchId ? ` · <code>${esc(r.batchId)}</code>` : ""}`) : ""}
       ${r.webUrl ? fact("GitLab", `<a href="${esc(r.webUrl)}" target="_blank" rel="noopener">打开 MR</a>`) : ""}

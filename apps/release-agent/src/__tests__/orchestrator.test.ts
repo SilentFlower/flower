@@ -4129,6 +4129,360 @@ describe("编排", () => {
 				expect(state(20)?.dependsOn).toBeUndefined();
 				expect(state(20)?.status).toBe("done");
 			});
+
+			it("P0-1 回归:旧依赖复检查询上游期间审批人执行 release_fail,复检返回后绝不覆盖 failed 或点击发布 job", async () => {
+				makeMr(PROJECT, 101, "上游单101", "上游");
+				makeMr(PLATFORM, 201, "下游已合并待上游", "下游");
+				const s101 = sampleState({ status: "done", mergeCommitSha: "m101", analyzedSha: "sha-101" });
+				gitlab.mr(101).state = "merged";
+				gitlab.mr(101).description = replacePanel(
+					"上游",
+					renderPanel(s101, { authorName: "作者", executeEnabled: true }, KEY),
+				);
+				const s201 = sampleState({
+					status: "deferred",
+					analyzedSha: "sha-201",
+					mergeCommitSha: "m201",
+					confirmed: { userId: AUTHOR, at: "2026-12-16T08:00:00Z", sha: "sha-201" },
+					approved: { userId: APPROVER, at: "2026-12-16T08:00:00Z", sha: "sha-201", eventUuid: "u-201" },
+					dependsOn: [{ project: PROJECT, iid: 101, until: "deployed", reason: "等 101" }],
+					waitDeps: [{ project: PROJECT, iid: 101, until: "deployed", reason: "等 101" }],
+					deferUntil: "2026-12-16T08:10:00Z",
+				});
+				gitlab.mr(201).state = "merged";
+				gitlab.mr(201).mergeCommitSha = "m201";
+				gitlab.mr(201).labels = [config.labels.in_progress];
+				gitlab.mr(201).description = replacePanel(
+					"下游",
+					renderPanel(s201, { authorName: "作者", executeEnabled: true }, KEY),
+				);
+				let upstreamReadStarted!: () => void;
+				const upstreamReadHit = new Promise<void>((resolve) => {
+					upstreamReadStarted = resolve;
+				});
+				let releaseUpstreamRead!: () => void;
+				const upstreamReadGate = new Promise<void>((resolve) => {
+					releaseUpstreamRead = resolve;
+				});
+				const origGetMr = gitlab.getMergeRequest.bind(gitlab);
+				let interceptOnce = true;
+				gitlab.getMergeRequest = async (projectPath, iid) => {
+					if (interceptOnce && projectPath === PROJECT && iid === 101) {
+						interceptOnce = false;
+						upstreamReadStarted();
+						await upstreamReadGate;
+					}
+					return origGetMr(projectPath, iid);
+				};
+				const baseAgent = scriptedAgent(calls);
+				let failDoneResolve!: () => void;
+				const failDone = new Promise<void>((resolve) => {
+					failDoneResolve = resolve;
+				});
+				const orch = orchestrator(fakeSandbox(), undefined, {
+					now: () => new Date("2026-12-16T08:05:00Z"),
+					runStage: async (run) => {
+						if (run.session.stage === "chat" && run.prompt.includes("终止201")) {
+							const failTool = run.tools.find((t) => t.name === "release_fail");
+							await (failTool?.execute as unknown as (id: string, p: unknown) => Promise<unknown>)("c-fail-201", {
+								reason: "人工止损终止",
+							});
+							failDoneResolve();
+							return;
+						}
+						await baseAgent(run);
+					},
+				});
+				const recPromise = orch.reconcile();
+				await upstreamReadHit;
+				await orch.onNoteEvent(noteForProject(PLATFORM, 201, APPROVER, "/ra 终止201", 9301), "n-9301");
+				await failDone;
+				releaseUpstreamRead();
+				await recPromise;
+				await orch.idle();
+				gitlab.getMergeRequest = origGetMr;
+				expect(state(201)?.status).toBe("failed");
+				expect(gitlab.plays).toHaveLength(0);
+			});
+
+			it("P0-3 回归:同仓新批准 MR 绝不吸收带有跨仓 waitDeps 的已合并推迟批次", async () => {
+				makeMr(PROJECT, 102, "上游未完成102", "上游");
+				makeMr(PLATFORM, 202, "已合并等跨仓上游", "下游202");
+				makeMr(PLATFORM, 203, "同仓新批准单", "下游203");
+				const s102 = sampleState({ status: "pending_confirm", analyzedSha: "sha-102" });
+				gitlab.mr(102).description = replacePanel(
+					"上游",
+					renderPanel(s102, { authorName: "作者", executeEnabled: true }, KEY),
+				);
+				const s202 = sampleState({
+					status: "deferred",
+					analyzedSha: "sha-202",
+					mergeCommitSha: "m202",
+					confirmed: { userId: AUTHOR, at: "2026-12-16T08:00:00Z", sha: "sha-202" },
+					approved: { userId: APPROVER, at: "2026-12-16T08:00:00Z", sha: "sha-202", eventUuid: "u-202" },
+					waitDeps: [{ project: PROJECT, iid: 102, until: "done", reason: "等 102 观察完" }],
+					deferUntil: "2026-12-16T08:15:00Z",
+				});
+				gitlab.mr(202).state = "merged";
+				gitlab.mr(202).mergeCommitSha = "m202";
+				gitlab.mr(202).labels = [config.labels.in_progress];
+				gitlab.mr(202).description = replacePanel(
+					"下游202",
+					renderPanel(s202, { authorName: "作者", executeEnabled: true }, KEY),
+				);
+				const orchAbsorb = orchestrator(fakeSandbox(), undefined, {
+					now: () => new Date("2026-12-16T08:05:00Z"),
+				});
+				await orchAbsorb.onMergeRequestEvent(projectEvent(PLATFORM, 203, AUTHOR, { action: "open" }), "o-203");
+				await orchAbsorb.idle();
+				await tickProject(orchAbsorb, PLATFORM, 203, APPROVER, "approve", true);
+				expect(state(202)?.status).toBe("deferred");
+				expect(state(202)?.waitDeps?.[0]?.iid).toBe(102);
+				expect(gitlab.plays).toHaveLength(0);
+			});
+
+			it("P0-2/P1-4 回归:stepMerge 期间审批人补绑未上线依赖由 guardedMerge 拦下不合并,且已批准单对话不暴露 release_report_analysis", async () => {
+				makeMr(PROJECT, 103, "未上线前置103", "上游");
+				makeMr(PLATFORM, 204, "合并期间被补绑依赖", "下游204");
+				let stepMergeEntered!: () => void;
+				const stepMergeHit = new Promise<void>((resolve) => {
+					stepMergeEntered = resolve;
+				});
+				let releaseStepMerge!: () => void;
+				const stepMergeGate = new Promise<void>((resolve) => {
+					releaseStepMerge = resolve;
+				});
+				let setDepsDoneResolve!: () => void;
+				const setDepsDone = new Promise<void>((resolve) => {
+					setDepsDoneResolve = resolve;
+				});
+				let authorHadReportToolOnApproved = false;
+				const baseAgent = scriptedAgent(calls);
+				const orchGuard = orchestrator(fakeSandbox(), undefined, {
+					now: () => new Date("2026-12-16T08:05:00Z"),
+					runStage: async (run) => {
+						if (run.session.stage === "chat" && run.prompt.includes("补绑103")) {
+							const setTool = run.tools.find((t) => t.name === "release_set_deps");
+							await (setTool?.execute as unknown as (id: string, p: unknown) => Promise<unknown>)("c-set-204", {
+								deps: [{ project: PROJECT, iid: 103, until: "deployed", reason: "刚补绑的前置单" }],
+								reason: "紧急补绑",
+							});
+							setDepsDoneResolve();
+							return;
+						}
+						if (run.session.stage === "chat" && run.prompt.includes("作者补充分析")) {
+							authorHadReportToolOnApproved = run.tools.some((t) => t.name === "release_report_analysis");
+							return;
+						}
+						await baseAgent(run);
+					},
+				});
+				await orchGuard.onMergeRequestEvent(projectEvent(PROJECT, 103, AUTHOR, { action: "open" }), "o-103");
+				await orchGuard.onMergeRequestEvent(projectEvent(PLATFORM, 204, AUTHOR, { action: "open" }), "o-204");
+				await orchGuard.idle();
+				// 在 stepMerge 调用 crossRepoActiveFacts(拉取 PROJECT 活跃单)时暂停,模拟模型合并前对话补绑依赖的真实并发窗口
+				const origListMrs = gitlab.listMergeRequests.bind(gitlab);
+				let pauseCrossFactsOnce = true;
+				gitlab.listMergeRequests = async (projectPath, query) => {
+					if (pauseCrossFactsOnce && projectPath === PROJECT && query.state === "opened") {
+						pauseCrossFactsOnce = false;
+						stepMergeEntered();
+						await stepMergeGate;
+					}
+					return origListMrs(projectPath, query);
+				};
+				const approve204 = tickProject(orchGuard, PLATFORM, 204, APPROVER, "approve", true);
+				await stepMergeHit;
+				await orchGuard.onNoteEvent(noteForProject(PLATFORM, 204, APPROVER, "/ra 补绑103", 9302), "n-9302");
+				await setDepsDone;
+				gitlab.listMergeRequests = origListMrs;
+				releaseStepMerge();
+				await approve204;
+				await orchGuard.idle();
+				expect(gitlab.merges.some((m) => m.iid === 204)).toBe(false);
+				expect(state(204)?.status).toBe("deferred");
+				expect(state(204)?.waitDeps?.[0]?.iid).toBe(103);
+				await orchGuard.onNoteEvent(noteForProject(PLATFORM, 204, AUTHOR, "/ra 作者补充分析", 9303), "n-9303");
+				await orchGuard.idle();
+				expect(authorHadReportToolOnApproved).toBe(false);
+			});
+
+			it("冷启动未来 deferUntil 立即唤醒、告警失败重试与单条去重、503 不丢合法依赖、重设依赖清旧豁免", async () => {
+				// 1) 冷启动时 deferUntil 仍在未来 10 分钟,但停机期间上游已 done → reconcile 立即唤醒完成
+				makeMr(PROJECT, 110, "停机期间完成", "上游");
+				makeMr(PLATFORM, 210, "冷启动待唤醒", "下游");
+				const s110 = sampleState({ status: "done", mergeCommitSha: "m110", analyzedSha: "sha-110" });
+				gitlab.mr(110).state = "merged";
+				gitlab.mr(110).description = replacePanel(
+					"上游",
+					renderPanel(s110, { authorName: "作者", executeEnabled: true }, KEY),
+				);
+				const s210 = sampleState({
+					status: "deferred",
+					analyzedSha: "sha-210",
+					confirmed: { userId: AUTHOR, at: "2026-12-16T08:00:00Z", sha: "sha-210" },
+					approved: { userId: APPROVER, at: "2026-12-16T08:00:00Z", sha: "sha-210", eventUuid: "u-210" },
+					dependsOn: [{ project: PROJECT, iid: 110, until: "deployed", reason: "等 110" }],
+					waitDeps: [{ project: PROJECT, iid: 110, until: "deployed", reason: "等 110" }],
+					deferUntil: "2026-12-16T08:15:00Z",
+				});
+				gitlab.mr(210).description = replacePanel(
+					"下游",
+					renderPanel(s210, { authorName: "作者", executeEnabled: true }, KEY),
+				);
+				const orchCold = orchestrator(fakeSandbox(), undefined, {
+					now: () => new Date("2026-12-16T08:05:00Z"),
+				});
+				await orchCold.reconcile();
+				await orchCold.idle();
+				expect(state(210)?.status).toBe("done");
+
+				// 2) 异常告警发送失败后下次复检自动重试;单条去重不会在另一上游恢复时重发 A 的告警
+				makeMr(PROJECT, 111, "上游A", "上游A");
+				makeMr(PROJECT, 112, "上游B", "上游B");
+				makeMr(PLATFORM, 211, "等AB下游", "下游211");
+				const setMrState = (iid: number, st: PanelState) => {
+					gitlab.mr(iid).description = replacePanel(
+						`mr-${iid}`,
+						renderPanel(st, { authorName: "作者", executeEnabled: true }, KEY),
+					);
+				};
+				setMrState(111, sampleState({ status: "blocked", analyzedSha: "sha-111" }));
+				setMrState(112, sampleState({ status: "pending_confirm", analyzedSha: "sha-112" }));
+				setMrState(
+					211,
+					sampleState({
+						status: "deferred",
+						analyzedSha: "sha-211",
+						confirmed: { userId: AUTHOR, at: "2026-12-16T08:00:00Z", sha: "sha-211" },
+						approved: { userId: APPROVER, at: "2026-12-16T08:00:00Z", sha: "sha-211", eventUuid: "u-211" },
+						dependsOn: [
+							{ project: PROJECT, iid: 111, until: "deployed", reason: "等A" },
+							{ project: PROJECT, iid: 112, until: "deployed", reason: "等B" },
+						],
+						waitDeps: [
+							{ project: PROJECT, iid: 111, until: "deployed", reason: "等A" },
+							{ project: PROJECT, iid: 112, until: "deployed", reason: "等B" },
+						],
+						deferUntil: "2026-12-16T08:04:00Z",
+					}),
+				);
+				let clockMs = Date.parse("2026-12-16T08:05:00Z");
+				let failNextNotify = true;
+				const alertMsgs: RobotMessage[] = [];
+				const orchAlert = orchestrator(fakeSandbox(), undefined, {
+					now: () => new Date(clockMs),
+					notifier: {
+						send: async (msg) => {
+							if (failNextNotify) {
+								failNextNotify = false;
+								throw new Error("钉钉临时超时");
+							}
+							alertMsgs.push(msg);
+						},
+					},
+				});
+				// 首次告警发送失败 → 不记去重
+				await orchAlert.reconcile();
+				await orchAlert.idle();
+				expect(alertMsgs).toHaveLength(0);
+				// 推进 11 分钟复检 → 自动重试发送 A 异常告警成功
+				clockMs += 11 * 60_000;
+				await orchAlert.reconcile();
+				await orchAlert.idle();
+				expect(alertMsgs).toHaveLength(1);
+				// B 也进入 blocked → 仅就新增异常 B 告警 1 次
+				setMrState(112, sampleState({ status: "blocked", analyzedSha: "sha-112", sequence: 2 }));
+				clockMs += 11 * 60_000;
+				await orchAlert.reconcile();
+				await orchAlert.idle();
+				expect(alertMsgs).toHaveLength(2);
+				// B 恢复为 pending_confirm,A 仍 blocked → 不应重复给 A 刷第 3 条告警
+				setMrState(112, sampleState({ status: "pending_confirm", analyzedSha: "sha-112", sequence: 3 }));
+				clockMs += 11 * 60_000;
+				await orchAlert.reconcile();
+				await orchAlert.idle();
+				expect(alertMsgs).toHaveLength(2);
+
+				// 3) GitLab 临时 503 时分析上报保留合法依赖并给出 warn,不静默丢弃
+				makeMr(PROJECT, 113, "上游503", "上游");
+				makeMr(PLATFORM, 213, "分析期遇503", "下游");
+				const origGet = gitlab.getMergeRequest.bind(gitlab);
+				let throw503Once = true;
+				gitlab.getMergeRequest = async (projectPath, iid) => {
+					if (throw503Once && projectPath === PROJECT && iid === 113) {
+						throw503Once = false;
+						throw new GitlabHttpError(503, "Service Unavailable");
+					}
+					return origGet(projectPath, iid);
+				};
+				const baseAgent = scriptedAgent(calls);
+				const orch503 = orchestrator(fakeSandbox(), undefined, {
+					runStage: async (run) => {
+						if (run.session.stage === "analyze" && run.session.iid === 213) {
+							const reportTool = run.tools.find((t) => t.name === "release_report_analysis");
+							await (reportTool?.execute as unknown as (id: string, p: unknown) => Promise<unknown>)("c-an-213", {
+								summary: "依赖 113",
+								jobs: [{ name: "deploy-submit-a", recommended: true, reason: "需要" }],
+								checks: [],
+								risks: [],
+								postActions: [],
+								dependsOn: [{ project: PROJECT, iid: 113, until: "deployed", reason: "前端先上" }],
+							});
+							return;
+						}
+						await baseAgent(run);
+					},
+				});
+				await orch503.onMergeRequestEvent(projectEvent(PLATFORM, 213, AUTHOR, { action: "open" }), "o-213");
+				await orch503.idle();
+				gitlab.getMergeRequest = origGet;
+				expect(state(213)?.dependsOn).toEqual([{ project: PROJECT, iid: 113, until: "deployed", reason: "前端先上" }]);
+				expect(state(213)?.analysis.checks.some((c) => c.level === "warn" && c.text.includes("暂未核实前置依赖"))).toBe(
+					true,
+				);
+
+				// 4) 审批人豁免后又用 release_set_deps 升级里程碑(deployed → done) → 必须清掉旧豁免,不会跳过新依赖
+				makeMr(PROJECT, 114, "上游未完成114", "上游");
+				makeMr(PLATFORM, 214, "升级依赖里程碑", "下游");
+				setMrState(114, sampleState({ status: "pending_confirm", analyzedSha: "sha-114" }));
+				setMrState(
+					214,
+					sampleState({
+						status: "queued",
+						analyzedSha: "sha-214",
+						confirmed: { userId: AUTHOR, at: "2026-12-16T08:00:00Z", sha: "sha-214" },
+						approved: { userId: APPROVER, at: "2026-12-16T08:00:00Z", sha: "sha-214", eventUuid: "u-214" },
+						dependsOn: [{ project: PROJECT, iid: 114, until: "deployed", reason: "原 deployed" }],
+						resumed: {
+							actorName: "审批人",
+							at: "2026-12-16T08:01:00Z",
+							reason: "原豁免",
+							waivedDeps: [`${PROJECT}#114`],
+						},
+					}),
+				);
+				const orchWaive = orchestrator(fakeSandbox(), undefined, {
+					runStage: async (run) => {
+						if (run.session.stage === "chat" && run.prompt.includes("升级114")) {
+							const setTool = run.tools.find((t) => t.name === "release_set_deps");
+							await (setTool?.execute as unknown as (id: string, p: unknown) => Promise<unknown>)("c-up-214", {
+								deps: [{ project: PROJECT, iid: 114, until: "done", reason: "升级为必须观察完成" }],
+								reason: "改为严控",
+							});
+							return;
+						}
+						await baseAgent(run);
+					},
+				});
+				await orchWaive.onNoteEvent(noteForProject(PLATFORM, 214, APPROVER, "/ra 升级114", 9310), "n-9310");
+				await orchWaive.idle();
+				expect(state(214)?.resumed?.waivedDeps).toBeUndefined();
+				await orchWaive.reconcile();
+				await orchWaive.idle();
+				expect(gitlab.merges.some((m) => m.iid === 214)).toBe(false);
+				expect(state(214)?.status).toBe("deferred");
+			});
 		});
 	});
 });

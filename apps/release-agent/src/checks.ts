@@ -102,7 +102,7 @@ export function intersectCommits(source: string[], testFirstParent: string[]): s
  * @param sandbox 沙箱
  * @param ref 仓库信息
  * @param sha 源分支 HEAD
- * @returns 命中的提交(`短 sha 标题`),最多 10 条;空数组表示没有合入 test
+ * @returns 命中的提交(`短 sha 标题`),最多 10 条;空数组表示源分支未混入 test 提交
  */
 export async function findTestMerges(sandbox: Sandbox, ref: RepoRef, sha: string): Promise<string[]> {
 	const dir = shellQuote(repoDir(ref));

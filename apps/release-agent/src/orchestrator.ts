@@ -154,6 +154,8 @@ const EVIDENCE_TOOLS = new Set([
 const DEP_FALLBACK_POLL_MINUTES = 10;
 /** 会触发跨仓下游唤醒或异常联动告警的上游终态/关键里程碑 */
 const DEP_WAKE_STATUSES: ReadonlySet<ReleaseStatus> = new Set(["observing", "done", "failed", "blocked", "rejected"]);
+/** 会触发下游异常联动告警的上游异常状态 */
+const DEP_ABNORMAL_STATUSES: ReadonlySet<ReleaseStatus> = new Set(["failed", "blocked", "rejected"]);
 /** release_defer_until 最远能推迟到多少小时以后 */
 const MAX_DEFER_HOURS = 72;
 
@@ -334,8 +336,10 @@ export class Orchestrator {
 	private readonly nextWaitCheck = new Map<string, number>();
 	/** 上游跨仓事件触发后待立即复核前置单的下游 MR 键集合(`keyOf`) */
 	private readonly depWakePending = new Set<string>();
-	/** 已对下游发送过上游异常联动告警的指纹(`keyOf` → `depKey=status|...`),避免同状态重复刷群消息 */
-	private readonly depAlerted = new Map<string, string>();
+	/** 已对下游发送过上游异常联动告警的单条状态表(`keyOf` → (`depKey` → `abnormalStatus`)),按单条依赖精准去重 */
+	private readonly depAlerted = new Map<string, Map<string, string>>();
+	/** 最近收到关闭事件的 MR 键(`keyOf`),用于关闭 postponeForDeps 写回间隙的丢唤醒窗口 */
+	private readonly closedMrs = new Set<string>();
 	private readonly timings: Timings;
 	private readonly now: () => Date;
 	private readonly sleep: (ms: number) => Promise<void>;
@@ -533,6 +537,10 @@ export class Orchestrator {
 						continue;
 					}
 					this.states.set(this.keyOf(project.path, mr.iid), state);
+					// 重启/冷启动后立即复核等待跨仓上游的单子,避免停机期间上游已达标却白等 10 分钟兜底轮询
+					if (state.status === "deferred" && state.waitDeps?.length) {
+						this.depWakePending.add(this.keyOf(project.path, mr.iid));
+					}
 					if (this.isActiveRelease(state)) active = true;
 				}
 				if (active) activeProjects.push(project);
@@ -668,8 +676,11 @@ export class Orchestrator {
 		const config = this.deps.config();
 		const mr = await this.deps.gitlab.getMergeRequest(project.path, event.iid);
 		if (mr.state === "closed") {
+			this.closedMrs.add(this.keyOf(project.path, mr.iid));
 			// 上游 MR 被关闭时立刻触发跨仓下游异常联动告警,避免下游一直空等
 			this.wakeDependents(project.path, mr.iid);
+		} else if (mr.state === "opened") {
+			this.closedMrs.delete(this.keyOf(project.path, mr.iid));
 		}
 		if (mr.state !== "opened" && !event.changedDescription) return;
 		const key = this.keyOf(project.path, mr.iid);
@@ -801,7 +812,7 @@ export class Orchestrator {
 		const { deps: dependsOn, warnings: depWarnings } = await this.sanitizeReportedDeps(project, iid, report?.dependsOn);
 		checks.push(...(report?.checks ?? []), ...depWarnings.map((text): CheckItem => ({ level: "warn", text })));
 		const blocked = checks.some((check) => check.level === "block");
-		// 拦截项来自 agent 上报时,依据就是那次上报;合入过 test 等硬检查的拦截没有会话依据
+		// 拦截项来自 agent 上报时,依据就是那次上报;源分支混入 test 提交等硬检查的拦截没有会话依据
 		const evidence = report?.checks.some((check) => check.level === "block") ? reported : undefined;
 		const now = this.now().toISOString();
 
@@ -820,6 +831,13 @@ export class Orchestrator {
 			) {
 				return;
 			}
+			// 同一提交重分析时若模型未显式重报 dependsOn,保留当前已设置的跨仓前置依赖,避免人工补绑的依赖意外丢失
+			const finalDependsOn =
+				report?.dependsOn !== undefined
+					? dependsOn
+					: previous?.analyzedSha === mr.sha && previous.dependsOn?.length
+						? previous.dependsOn
+						: dependsOn;
 			const state: PanelState = {
 				v: 1,
 				status: blocked ? "blocked" : "pending_confirm",
@@ -827,7 +845,7 @@ export class Orchestrator {
 				sessionId,
 				analyzedSha: mr.sha,
 				jobs: { all: allJobs, selected },
-				...(dependsOn.length > 0 ? { dependsOn } : {}),
+				...(finalDependsOn.length > 0 ? { dependsOn: finalDependsOn } : {}),
 				analysis: {
 					summary: report?.summary ?? "agent 未给出分析,请作者和审批人人工判断要上的 job。",
 					reasons,
@@ -899,7 +917,8 @@ export class Orchestrator {
 			const due = releases.filter(
 				({ mr, state }) =>
 					state.status === "deferred" &&
-					(this.depWakePending.has(this.keyOf(project.path, mr.iid)) || this.dueAt(project, mr.iid, state) <= now),
+					((Boolean(state.waitDeps?.length) && this.depWakePending.has(this.keyOf(project.path, mr.iid))) ||
+						this.dueAt(project, mr.iid, state) <= now),
 			);
 			if (due.length > 0) {
 				const handled = new Set<number>();
@@ -1025,6 +1044,9 @@ export class Orchestrator {
 			if (state?.status !== "queued") continue;
 			if (mr.state === "merged" && mr.mergeCommitSha) {
 				await this.stepMerge(project, mr, state);
+				// 已手工合并但因跨仓前置未达标挂起部署时,停止继续合并同批其它单,避免 prod 上代码纠缠提前发布
+				const afterManual = await this.load(project, iid);
+				if (afterManual.state?.status === "deferred" && afterManual.state.waitDeps?.length) break;
 				continue;
 			}
 			const info = preflight.get(iid);
@@ -1066,14 +1088,13 @@ export class Orchestrator {
 			}
 
 			// 跨仓前置依赖代码守卫:审批人未豁免的前置单未达标前不合入 prod,挂起为 deferred 且不阻塞同仓其它无关单
-			const waived = new Set(state.resumed?.waivedDeps ?? []);
-			const declaredDeps = (state.dependsOn ?? []).filter((dep) => !waived.has(depKey(dep.project, dep.iid)));
+			const declaredDeps = this.activeDeclaredDeps(state);
 			if (declaredDeps.length > 0) {
 				const depEval = await this.evaluateDependencies(declaredDeps);
-				const unmet = [...depEval.abnormal.map((item) => item.dep), ...depEval.pending.map((item) => item.dep)];
-				if (unmet.length > 0) {
+				if (depEval.abnormal.length > 0 || depEval.pending.length > 0) {
 					const summary = formatDepWaitSummary(depEval);
-					await this.postponeForDeps(project, [iid], unmet, depEval);
+					// waitDeps 保存完整的有效前置单集合,防止已观察中的上游后续失败时被漏检
+					await this.postponeForDeps(project, [iid], declaredDeps, depEval);
 					dropped.push({ iid, status: "deferred", reason: summary });
 					continue;
 				}
@@ -1128,6 +1149,7 @@ export class Orchestrator {
 					({ state }) =>
 						state.status === "deferred" &&
 						!!state.mergeCommitSha &&
+						!(state.waitDeps && state.waitDeps.length > 0) &&
 						Object.keys(state.played ?? {}).length === 0 &&
 						state.pipelineId === undefined,
 				);
@@ -1410,6 +1432,20 @@ export class Orchestrator {
 	): Promise<void> {
 		const now = this.now().toISOString();
 		if (mr.state === "merged" && mr.mergeCommitSha) {
+			// 若已手工合并但仍有未豁免的前置依赖未达标,保留合并记录并挂起部署,避免抢先上线
+			const declaredDeps = this.activeDeclaredDeps(state);
+			if (declaredDeps.length > 0) {
+				const depEval = await this.evaluateDependencies(declaredDeps);
+				if (depEval.abnormal.length > 0 || depEval.pending.length > 0) {
+					await this.update(project, mr.iid, (current) => ({
+						...current,
+						mergeCommitSha: mr.mergeCommitSha,
+						mergedAt: current.mergedAt ?? now,
+					}));
+					await this.postponeForDeps(project, [mr.iid], declaredDeps, depEval);
+					return;
+				}
+			}
 			// 审批人已手工合并:直接进入上线
 			await this.update(project, mr.iid, (current) => ({
 				...current,
@@ -1511,8 +1547,48 @@ export class Orchestrator {
 			await this.resetToConfirm(project, iid, "批准后有新提交,请作者重新确认");
 			throw new Error("源分支 HEAD 与批准时不一致,已退回待确认");
 		}
+		// 合并前再次核验跨仓前置依赖,关闭 stepMerge 执行期间新增依赖或上游转异常的 TOCTOU 窗口
+		let checkedDeps = this.activeDeclaredDeps(state);
+		if (checkedDeps.length > 0) {
+			const depEval = await this.evaluateDependencies(checkedDeps);
+			if (depEval.abnormal.length > 0 || depEval.pending.length > 0) {
+				await this.postponeForDeps(project, [iid], checkedDeps, depEval);
+				return `前置依赖尚未达标(${formatDepWaitSummary(depEval)}),已挂起等待,未执行合并`;
+			}
+		}
 		const sha = state.approved.sha;
-		await this.update(project, iid, (current) => ({ ...current, status: "merging" }));
+		const tryLockMerging = () =>
+			this.lock.push(async () => {
+				const freshMr = await this.deps.gitlab.getMergeRequest(project.path, iid);
+				const current = this.latestState(project.path, freshMr);
+				if (!current || current.status !== "queued" || !current.approved) {
+					throw new Error("当前状态已变化,不允许合并");
+				}
+				if (freshMr.state !== "opened" || freshMr.sha !== current.approved.sha) {
+					throw new Error("MR 状态或提交已变化,不能合并");
+				}
+				const latestDeps = this.activeDeclaredDeps(current);
+				if (!sameDepList(latestDeps, checkedDeps)) {
+					return { changedDeps: latestDeps } as const;
+				}
+				await this.persist(project, freshMr, { ...current, status: "merging", sequence: current.sequence + 1 });
+				return { changedDeps: undefined } as const;
+			});
+		const firstLock = await tryLockMerging();
+		if (firstLock.changedDeps !== undefined) {
+			checkedDeps = firstLock.changedDeps;
+			if (checkedDeps.length > 0) {
+				const depEval = await this.evaluateDependencies(checkedDeps);
+				if (depEval.abnormal.length > 0 || depEval.pending.length > 0) {
+					await this.postponeForDeps(project, [iid], checkedDeps, depEval);
+					return `前置依赖已更新且尚未达标(${formatDepWaitSummary(depEval)}),已挂起等待,未执行合并`;
+				}
+			}
+			const secondLock = await tryLockMerging();
+			if (secondLock.changedDeps !== undefined) {
+				throw new Error("前置依赖正在变更,本次取消合并并稍后重试");
+			}
+		}
 		let mergeCommitSha: string;
 		try {
 			mergeCommitSha = await this.deps.gitlab.mergeMergeRequest(project.path, iid, sha);
@@ -1619,6 +1695,11 @@ export class Orchestrator {
 				await this.diagnoseAndFail(project, await this.loadMembers(project, iids), facts);
 				return;
 			}
+			// verify 耗时较长,期间审批人可能已人工终止或推迟;重新核验状态后再推进下一个 job 或进入观察
+			const refreshed = (await this.loadMembers(project, iids)).at(-1)?.state;
+			if (refreshed?.status !== "deploying") return;
+			state = refreshed;
+			jobs = batchJobs(state);
 			const next = jobs.find((job) => !played.includes(job));
 			if (!next) break;
 			const ready = await this.waitForPackage(project, shas, [next]);
@@ -2143,28 +2224,38 @@ export class Orchestrator {
 		iids: number[],
 		input: { deps: DepInput[]; reason: string; recovery?: string | undefined },
 	): Promise<string> {
-		const leadIid = iids[0] as number;
-		const validated = await this.validateDeps(project, leadIid, input.deps);
-		if (validated.length === 0) throw new Error("deps 至少需要指定一项受管仓库前置 MR");
-		// 多 MR 合批在 pre-deploy 登记时,禁止依赖本批任意成员自身
-		for (const memberIid of iids) {
-			if (validated.some((dep) => dep.project === project.path && dep.iid === memberIid)) {
-				throw new Error(`不能依赖本批成员自身(${formatDepShort({ project: project.path, iid: memberIid })})`);
+		// 先核对当前批/单仍在已批准且未开始点 job 的可执行态,避免驳回后或部署中途登记等待造成状态错乱
+		const currentMembers = await this.loadMembers(project, iids);
+		if (currentMembers.length === 0) throw new Error("找不到可登记前置单等待的 MR 状态");
+		for (const { mr, state } of currentMembers) {
+			if (!["queued", "deploying", "deferred"].includes(state.status) || !state.approved) {
+				throw new Error(`MR !${mr.iid} 当前状态(${state.status})不允许登记前置单等待`);
+			}
+			if (Object.keys(state.played ?? {}).length > 0) {
+				throw new Error(`MR !${mr.iid} 已开始执行发布 job,不能登记前置单等待`);
 			}
 		}
+		const validated = await this.validateDeps(project, iids, input.deps);
+		if (validated.length === 0) throw new Error("deps 至少需要指定一项受管仓库前置 MR");
 		const evalResult = await this.evaluateDependencies(validated);
 		const unmet = [...evalResult.abnormal.map((item) => item.dep), ...evalResult.pending.map((item) => item.dep)];
 		if (unmet.length === 0) {
 			throw new Error("所选前置单已全部满足目标节点,无需等待,请直接继续合并或上线");
 		}
-		await this.postponeForDeps(project, iids, unmet, evalResult, input.reason, input.recovery, {
+		// 完整保存 validated 依赖集合(不只保存当前 unmet),防止已观察中的上游后续失败时被漏检
+		const saved = await this.postponeForDeps(project, iids, validated, evalResult, input.reason, input.recovery, {
 			syncDependsOn: iids.length === 1,
 		});
-		return `已登记前置单等待(${unmet.map((dep) => `${formatDepShort(dep)}(${depMilestoneLabel(dep.until)})`).join("、")}),上游达标后自动唤醒`;
+		if (!saved) {
+			throw new Error("MR 状态已变化(可能已驳回、终止或开始点击 job),未登记前置单等待");
+		}
+		return `已登记前置单等待(${validated.map((dep) => `${formatDepShort(dep)}(${depMilestoneLabel(dep.until)})`).join("、")}),上游达标后自动唤醒`;
 	}
 
 	/**
 	 * 因跨仓前置单未达标挂起当前 MR(或合并后整批),并在上游异常时立即告警审批人与提单人
+	 *
+	 * @returns 是否成功写入至少一张 MR 的等待状态
 	 */
 	private async postponeForDeps(
 		project: ProjectConfig,
@@ -2174,14 +2265,9 @@ export class Orchestrator {
 		customReason?: string,
 		customRecovery?: string,
 		options?: { syncDependsOn?: boolean },
-	): Promise<void> {
+	): Promise<boolean> {
 		const nowMs = this.now().getTime();
 		const until = new Date(nowMs + DEP_FALLBACK_POLL_MINUTES * 60_000);
-		for (const iid of iids) {
-			const key = this.keyOf(project.path, iid);
-			this.nextWaitCheck.delete(key);
-			this.depWakePending.delete(key);
-		}
 		const hasAbnormal = evalResult.abnormal.length > 0;
 		const summary = customReason ? compactText(customReason) : formatDepWaitSummary(evalResult);
 		const depsDesc = waitDeps.map((dep) => `${formatDepShort(dep)}(${depMilestoneLabel(dep.until)})`).join("、");
@@ -2193,45 +2279,110 @@ export class Orchestrator {
 			: `前置单 ${depsDesc} 达标后自动唤醒继续上线,也可由审批人 @上线助手 提前放行`;
 		const cleanRecovery = normalizeRecovery(customRecovery ?? defaultRecovery, text);
 		const detail = cleanRecovery ? [text, `恢复条件:${cleanRecovery}`] : [text];
-		const abnormalFp = hasAbnormal ? abnormalFingerprint(evalResult.abnormal) : "";
-		await this.updateBatch(
-			project,
-			iids,
-			(current) => ({
-				...current,
-				status: "deferred",
-				deferUntil: until.toISOString(),
-				wait: undefined,
-				waitDeps,
-				...(options?.syncDependsOn && !current.mergeCommitSha
-					? { dependsOn: mergeDepSpecs(current.dependsOn ?? [], waitDeps) }
-					: {}),
-				recovery: cleanRecovery,
-				...(!current.mergeCommitSha ? { batch: undefined } : {}),
-				result: resultLine(this.now().toISOString(), hasAbnormal ? "⚠️" : "⏳", text),
-			}),
-			hasAbnormal ? undefined : "deferred",
-			detail,
-		);
+		const persistedIids: number[] = [];
+		await this.lock.push(async () => {
+			const config = this.deps.config();
+			const members: BatchMember[] = [];
+			for (const iid of iids) {
+				const mr = await this.deps.gitlab.getMergeRequest(project.path, iid);
+				const current = this.latestState(project.path, mr);
+				// 只在仍处于已批准未点 job 的状态时落盘等待,防止并发覆盖已驳回、已终止或已开始部署的单子
+				if (
+					!current ||
+					!["queued", "deploying", "deferred"].includes(current.status) ||
+					!current.approved ||
+					Object.keys(current.played ?? {}).length > 0
+				) {
+					return;
+				}
+				const key = this.keyOf(project.path, iid);
+				this.nextWaitCheck.delete(key);
+				this.depWakePending.delete(key);
+				members.push({
+					mr,
+					state: {
+						...current,
+						status: "deferred",
+						deferUntil: until.toISOString(),
+						wait: undefined,
+						waitDeps,
+						...(options?.syncDependsOn && !current.mergeCommitSha
+							? { dependsOn: mergeDepSpecs(current.dependsOn ?? [], waitDeps) }
+							: {}),
+						recovery: cleanRecovery,
+						...(!current.mergeCommitSha ? { batch: undefined } : {}),
+						result: resultLine(this.now().toISOString(), hasAbnormal ? "⚠️" : "⏳", text),
+						sequence: current.sequence + 1,
+					},
+				});
+			}
+			if (members.length === 0) return;
+			if (!hasAbnormal && config.features.execute) {
+				if (members.length === 1) {
+					const only = members[0] as BatchMember;
+					await this.persist(project, only.mr, only.state, "deferred", detail);
+					persistedIids.push(only.mr.iid);
+				} else {
+					let sent = false;
+					let note = "";
+					if (members.some(({ state }) => !state.notified.includes("deferred"))) {
+						try {
+							await this.deps.notifier.send(this.batchMessage("deferred", project, members, detail));
+							sent = true;
+						} catch (error) {
+							console.warn("[release-agent] 群通知发送失败:", error instanceof Error ? error.message : error);
+							note = "(群通知发送失败,请直接查看 MR)";
+						}
+					}
+					for (const { mr, state } of members) {
+						let next = state;
+						if (note) next = { ...next, result: `${next.result}${note}` };
+						if (sent && !next.notified.includes("deferred")) next = { ...next, notified: [...next.notified, "deferred"] };
+						await this.persist(project, mr, next);
+						persistedIids.push(mr.iid);
+					}
+				}
+			} else {
+				for (const { mr, state } of members) {
+					await this.persist(project, mr, state);
+					persistedIids.push(mr.iid);
+				}
+			}
+		});
+		if (persistedIids.length === 0) return false;
 		if (hasAbnormal) {
-			for (const iid of iids) this.depAlerted.set(this.keyOf(project.path, iid), abnormalFp);
-			await this.sendDepAbnormalAlert(project, iids, text, cleanRecovery);
+			const leadKey = this.keyOf(project.path, persistedIids[0] as number);
+			const freshAbnormals = this.collectNewAbnormalAlerts(leadKey, evalResult.abnormal);
+			if (freshAbnormals.length > 0) {
+				const sent = await this.sendDepAbnormalAlert(project, persistedIids, text, cleanRecovery);
+				if (sent) this.markAbnormalAlerted(project.path, persistedIids, evalResult.abnormal);
+			}
 		} else {
-			for (const iid of iids) this.depAlerted.delete(this.keyOf(project.path, iid));
+			for (const iid of persistedIids) this.depAlerted.delete(this.keyOf(project.path, iid));
 		}
+		// 关闭丢唤醒窗口:若评估后到落盘 deferred 间隙上游已跃迁到终态或被关闭,立刻补发一次唤醒
+		if (this.hasUpstreamProgressed(waitDeps, evalResult)) {
+			for (const iid of persistedIids) this.depWakePending.add(this.keyOf(project.path, iid));
+			this.enqueueRelease(project);
+		}
+		return true;
 	}
 
-	/** 发送跨仓前置单异常联动告警(同时 @审批人 与提单人,不标失败、保留审批) */
+	/**
+	 * 发送跨仓前置单异常联动告警(同时 @审批人 与提单人,不标失败、保留审批)
+	 *
+	 * @returns 是否成功送达通知(失败时返回 false,供调用方保留重试机会)
+	 */
 	private async sendDepAbnormalAlert(
 		project: ProjectConfig,
 		iids: number[],
 		text: string,
 		recovery?: string,
-	): Promise<void> {
+	): Promise<boolean> {
 		const config = this.deps.config();
-		if (!config.features.execute) return;
+		if (!config.features.execute) return false;
 		const members = await this.loadMembers(project, iids);
-		if (members.length === 0) return;
+		if (members.length === 0) return false;
 		const dingtalk = (id: number) => config.members[String(id)]?.dingtalkUserId;
 		const approvers = config.approvers.map(dingtalk).filter((id): id is string => !!id);
 		const authors = members.map(({ mr }) => dingtalk(mr.authorId)).filter((id): id is string => !!id);
@@ -2276,8 +2427,10 @@ export class Orchestrator {
 				);
 				await this.deps.notifier.send(msg);
 			}
+			return true;
 		} catch (error) {
 			console.warn("[release-agent] 前置单异常联动通知发送失败:", error instanceof Error ? error.message : error);
+			return false;
 		}
 	}
 
@@ -2290,27 +2443,30 @@ export class Orchestrator {
 		wait?: WaitCondition,
 		recovery?: string,
 	): Promise<void> {
-		for (const iid of iids) {
-			const k = this.keyOf(project.path, iid);
-			this.nextWaitCheck.delete(k);
-			this.depAlerted.delete(k);
-			this.depWakePending.delete(k);
-		}
 		const detail = recovery ? [text, `恢复条件:${recovery}`] : [text];
 		await this.updateBatch(
 			project,
 			iids,
-			(current) => ({
-				...current,
-				status: "deferred",
-				deferUntil: until.toISOString(),
-				wait,
-				waitDeps: undefined,
-				recovery,
-				// 合并前推迟即退出当前批次,合并后推迟保留原批次信息
-				...(!current.mergeCommitSha ? { batch: undefined } : {}),
-				result: resultLine(this.now().toISOString(), wait ? "⏳" : "⏸️", text),
-			}),
+			(current) => {
+				// 在状态锁内清理旧的跨仓唤醒与检查标记,避免上游并发事件残留旧标记提前放行新定时推迟
+				for (const iid of iids) {
+					const k = this.keyOf(project.path, iid);
+					this.nextWaitCheck.delete(k);
+					this.depAlerted.delete(k);
+					this.depWakePending.delete(k);
+				}
+				return {
+					...current,
+					status: "deferred",
+					deferUntil: until.toISOString(),
+					wait,
+					waitDeps: undefined,
+					recovery,
+					// 合并前推迟即退出当前批次,合并后推迟保留原批次信息
+					...(!current.mergeCommitSha ? { batch: undefined } : {}),
+					result: resultLine(this.now().toISOString(), wait ? "⏳" : "⏸️", text),
+				};
+			},
 			"deferred",
 			detail,
 		);
@@ -2329,49 +2485,77 @@ export class Orchestrator {
 		if (waitDeps && waitDeps.length > 0) {
 			const evalResult = await this.evaluateDependencies(waitDeps);
 			const leadKey = this.keyOf(project.path, group[0] as number);
-			if (evalResult.abnormal.length > 0) {
-				const fp = abnormalFingerprint(evalResult.abnormal);
-				for (const iid of group)
-					this.nextWaitCheck.set(this.keyOf(project.path, iid), now + DEP_FALLBACK_POLL_MINUTES * 60_000);
-				if (this.depAlerted.get(leadKey) !== fp) {
-					for (const iid of group) this.depAlerted.set(this.keyOf(project.path, iid), fp);
-					const text = `前置单异常(${formatDepAbnormalList(evalResult.abnormal)}),当前单继续暂停并保留审批`;
-					const recovery = `请处理异常前置单 ${formatDepAbnormalList(evalResult.abnormal)},修复上线后自动继续;或由审批人 @上线助手 放行/终止`;
-					await this.updateBatch(project, group, (current) => ({
-						...current,
-						deferUntil: new Date(now + DEP_FALLBACK_POLL_MINUTES * 60_000).toISOString(),
-						recovery,
-						result: resultLine(new Date(now).toISOString(), "⚠️", text),
-					}));
-					await this.sendDepAbnormalAlert(project, group, text, recovery);
-				}
-				return;
-			}
-			if (evalResult.pending.length > 0) {
-				// 上游仍在正常流转:只在内存更新兜底检查时间,不反复改写 MR 描述刷系统备注
+			let abnormalAlert: { iids: number[]; text: string; recovery: string } | undefined;
+			await this.lock.push(async () => {
+				const members: BatchMember[] = [];
 				for (const iid of group) {
-					const k = this.keyOf(project.path, iid);
-					this.depAlerted.delete(k);
-					this.nextWaitCheck.set(k, now + DEP_FALLBACK_POLL_MINUTES * 60_000);
+					const mr = await this.deps.gitlab.getMergeRequest(project.path, iid);
+					const current = this.latestState(project.path, mr);
+					// 版本一致校验:若查询上游期间该单已被人工终止、提前恢复、改推迟或改依赖,丢弃本次过期复检
+					if (!current || !isSameDeferredSnapshot(current, state)) return;
+					members.push({ mr, state: current });
 				}
-				return;
+				if (members.length === 0) return;
+				if (evalResult.abnormal.length > 0) {
+					const nextPoll = now + DEP_FALLBACK_POLL_MINUTES * 60_000;
+					for (const { mr } of members) this.nextWaitCheck.set(this.keyOf(project.path, mr.iid), nextPoll);
+					const freshAbnormals = this.collectNewAbnormalAlerts(leadKey, evalResult.abnormal);
+					if (freshAbnormals.length > 0) {
+						const panelText = `前置单异常(${formatDepAbnormalList(evalResult.abnormal)}),当前单继续暂停并保留审批`;
+						const alertItems = freshAbnormals.length < evalResult.abnormal.length ? freshAbnormals : evalResult.abnormal;
+						const alertText = `前置单异常(${formatDepAbnormalList(alertItems)}),当前单继续暂停并保留审批`;
+						const recovery = `请处理异常前置单 ${formatDepAbnormalList(evalResult.abnormal)},修复上线后自动继续;或由审批人 @上线助手 放行/终止`;
+						for (const { mr, state: current } of members) {
+							await this.persist(project, mr, {
+								...current,
+								deferUntil: new Date(nextPoll).toISOString(),
+								recovery,
+								result: resultLine(new Date(now).toISOString(), "⚠️", panelText),
+								sequence: current.sequence + 1,
+							});
+						}
+						abnormalAlert = { iids: members.map(({ mr }) => mr.iid), text: alertText, recovery };
+					}
+					return;
+				}
+				if (evalResult.pending.length > 0) {
+					// 上游仍在正常流转:只在内存更新兜底检查时间并清掉已恢复的异常记录,不反复改写 MR 描述刷系统备注
+					for (const { mr } of members) {
+						const k = this.keyOf(project.path, mr.iid);
+						this.depAlerted.delete(k);
+						this.nextWaitCheck.set(k, now + DEP_FALLBACK_POLL_MINUTES * 60_000);
+					}
+					return;
+				}
+				for (const { mr } of members) {
+					const k = this.keyOf(project.path, mr.iid);
+					this.nextWaitCheck.delete(k);
+					this.depAlerted.delete(k);
+				}
+				const readyLabel = waitDeps.map((dep) => formatDepShort(dep)).join("、");
+				for (const { mr, state: current } of members) {
+					await this.persist(project, mr, {
+						...current,
+						status: current.mergeCommitSha ? "deploying" : "queued",
+						deferUntil: undefined,
+						wait: undefined,
+						waitDeps: undefined,
+						recovery: undefined,
+						notified: current.notified.filter((key) => key !== "deferred"),
+						result: resultLine(new Date(now).toISOString(), "▶️", `前置单已就绪(${readyLabel}),继续上线`),
+						sequence: current.sequence + 1,
+					});
+				}
+			});
+			if (abnormalAlert) {
+				const sent = await this.sendDepAbnormalAlert(
+					project,
+					abnormalAlert.iids,
+					abnormalAlert.text,
+					abnormalAlert.recovery,
+				);
+				if (sent) this.markAbnormalAlerted(project.path, abnormalAlert.iids, evalResult.abnormal);
 			}
-			for (const iid of group) {
-				const k = this.keyOf(project.path, iid);
-				this.nextWaitCheck.delete(k);
-				this.depAlerted.delete(k);
-			}
-			const readyLabel = waitDeps.map((dep) => formatDepShort(dep)).join("、");
-			await this.updateBatch(project, group, (current) => ({
-				...current,
-				status: current.mergeCommitSha ? "deploying" : "queued",
-				deferUntil: undefined,
-				wait: undefined,
-				waitDeps: undefined,
-				recovery: undefined,
-				notified: current.notified.filter((key) => key !== "deferred"),
-				result: resultLine(new Date(now).toISOString(), "▶️", `前置单已就绪(${readyLabel}),继续上线`),
-			}));
 			return;
 		}
 		const wait = state.wait;
@@ -2385,6 +2569,11 @@ export class Orchestrator {
 				}));
 			if (result.exitCode !== 0) {
 				if (now >= Date.parse(wait.deadline)) {
+					// 仅当等待状态未被人工修改时才标超时失败
+					const stillSame = (await this.loadMembers(project, group)).every(({ state: current }) =>
+						isSameDeferredSnapshot(current, state),
+					);
+					if (!stillSame) return;
 					for (const iid of group) this.nextWaitCheck.delete(this.keyOf(project.path, iid));
 					const tail = result.output.trim().slice(-300);
 					await this.fail(
@@ -2399,18 +2588,33 @@ export class Orchestrator {
 				return;
 			}
 		}
-		for (const iid of group) this.nextWaitCheck.delete(this.keyOf(project.path, iid));
-		await this.updateBatch(project, group, (current) => ({
-			...current,
-			status: current.mergeCommitSha ? "deploying" : "queued",
-			deferUntil: undefined,
-			wait: undefined,
-			waitDeps: undefined,
-			recovery: undefined,
-			// 恢复后清掉推迟通知键,下次推迟还能再提醒
-			notified: current.notified.filter((key) => key !== "deferred"),
-			...(wait ? { result: resultLine(new Date(now).toISOString(), "▶️", `等待条件已满足:${wait.reason},继续上线`) } : {}),
-		}));
+		await this.lock.push(async () => {
+			const members: BatchMember[] = [];
+			for (const iid of group) {
+				const mr = await this.deps.gitlab.getMergeRequest(project.path, iid);
+				const current = this.latestState(project.path, mr);
+				if (!current || !isSameDeferredSnapshot(current, state)) return;
+				members.push({ mr, state: current });
+			}
+			if (members.length === 0) return;
+			for (const { mr } of members) this.nextWaitCheck.delete(this.keyOf(project.path, mr.iid));
+			for (const { mr, state: current } of members) {
+				await this.persist(project, mr, {
+					...current,
+					status: current.mergeCommitSha ? "deploying" : "queued",
+					deferUntil: undefined,
+					wait: undefined,
+					waitDeps: undefined,
+					recovery: undefined,
+					// 恢复后清掉推迟通知键,下次推迟还能再提醒
+					notified: current.notified.filter((key) => key !== "deferred"),
+					...(wait
+						? { result: resultLine(new Date(now).toISOString(), "▶️", `等待条件已满足:${wait.reason},继续上线`) }
+						: {}),
+					sequence: current.sequence + 1,
+				});
+			}
+		});
 	}
 
 	/** 推迟单子下次该处理的时间:有等待条件或前置单等待时取登记时间与内存里下次检查时间的较晚者 */
@@ -2506,16 +2710,94 @@ export class Orchestrator {
 		throw new Error(`目标仓库 "${raw}" 不在受管仓库配置中(可选:${config.projects.map((item) => item.path).join("、")})`);
 	}
 
-	/** 严格校验前置依赖:受管仓库、正整数 iid、非自身、目标 MR 存在且面向目标分支、DFS 防环 */
-	private async validateDeps(selfProject: ProjectConfig, selfIid: number, rawDeps: DepInput[]): Promise<DepSpec[]> {
+	/** 计算当前未豁免的已声明前置依赖 */
+	private activeDeclaredDeps(state: PanelState): DepSpec[] {
+		const waived = new Set(state.resumed?.waivedDeps ?? []);
+		return (state.dependsOn ?? []).filter((dep) => !waived.has(depKey(dep.project, dep.iid)));
+	}
+
+	/**
+	 * 过滤出尚未按当前异常状态告警过的前置单,同时清理已从异常恢复的旧记录
+	 *
+	 * 只在真正送达通知后再写入新状态,保证发送失败时下次复检会自动重试。
+	 */
+	private collectNewAbnormalAlerts(
+		downstreamKey: string,
+		abnormal: Array<{ dep: DepSpec; status: string }>,
+	): Array<{ dep: DepSpec; status: string }> {
+		const recorded = this.depAlerted.get(downstreamKey);
+		const currentKeys = new Set(abnormal.map(({ dep }) => depKey(dep.project, dep.iid)));
+		if (recorded) {
+			for (const oldKey of [...recorded.keys()]) {
+				if (!currentKeys.has(oldKey)) recorded.delete(oldKey);
+			}
+			if (recorded.size === 0) this.depAlerted.delete(downstreamKey);
+		}
+		return abnormal.filter(({ dep, status }) => recorded?.get(depKey(dep.project, dep.iid)) !== status);
+	}
+
+	/** 通知成功送达后记录每条异常依赖的状态,按单条依赖精准去重 */
+	private markAbnormalAlerted(
+		projectPath: string,
+		iids: number[],
+		abnormal: Array<{ dep: DepSpec; status: string }>,
+	): void {
+		for (const iid of iids) {
+			const downstreamKey = this.keyOf(projectPath, iid);
+			const nextMap = new Map<string, string>();
+			for (const { dep, status } of abnormal) nextMap.set(depKey(dep.project, dep.iid), status);
+			if (nextMap.size > 0) this.depAlerted.set(downstreamKey, nextMap);
+			else this.depAlerted.delete(downstreamKey);
+		}
+	}
+
+	/** 上游从异常态恢复回普通进行态时清除对应告警去重记录,保证后续若再次异常能够重新告警 */
+	private clearDepAlertForUpstream(upstreamProject: string, upstreamIid: number): void {
+		const target = depKey(upstreamProject, upstreamIid);
+		for (const [downstreamKey, map] of this.depAlerted.entries()) {
+			if (map.delete(target) && map.size === 0) this.depAlerted.delete(downstreamKey);
+		}
+	}
+
+	/** 检查评估完成到落盘 deferred 间隙,内存缓存里是否有上游已达标、转异常或被关闭 */
+	private hasUpstreamProgressed(waitDeps: DepSpec[], evalResult: DepEvalResult): boolean {
+		const pendingKeys = new Set(evalResult.pending.map(({ dep }) => depKey(dep.project, dep.iid)));
+		for (const dep of waitDeps) {
+			const dk = depKey(dep.project, dep.iid);
+			if (!pendingKeys.has(dk)) continue;
+			const memKey = this.keyOf(dep.project, dep.iid);
+			if (this.closedMrs.has(memKey)) return true;
+			const cached = this.states.get(memKey);
+			if (!cached) continue;
+			if (
+				cached.status === "done" ||
+				(dep.until === "deployed" && cached.status === "observing") ||
+				DEP_ABNORMAL_STATUSES.has(cached.status)
+			) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/** 严格校验前置依赖:受管仓库、正整数 iid、非自身/本批成员、目标 MR 存在且面向目标分支、DFS 防环 */
+	private async validateDeps(
+		selfProject: ProjectConfig,
+		selfIid: number | number[],
+		rawDeps: DepInput[],
+	): Promise<DepSpec[]> {
+		const selfIids = Array.isArray(selfIid) ? selfIid : [selfIid];
+		const selfSet = new Set(selfIids);
 		const byKey = new Map<string, DepSpec>();
 		for (const item of rawDeps) {
 			const depProject = this.resolveManagedProject(item.project);
 			if (!Number.isInteger(item.iid) || item.iid <= 0) {
 				throw new Error(`前置依赖 MR 编号非法:${String(item.iid)}`);
 			}
-			if (depProject.path === selfProject.path && item.iid === selfIid) {
-				throw new Error(`不能将当前 MR 自身设为前置依赖(${formatDepShort({ project: depProject.path, iid: item.iid })})`);
+			if (depProject.path === selfProject.path && selfSet.has(item.iid)) {
+				throw new Error(
+					`不能将当前 MR${selfIids.length > 1 ? "/本批成员" : ""}自身设为前置依赖(${formatDepShort({ project: depProject.path, iid: item.iid })})`,
+				);
 			}
 			const until: DepMilestone = item.until === "done" ? "done" : "deployed";
 			const reason = compactText(item.reason || "").slice(0, 80) || "需前置单先上线";
@@ -2526,9 +2808,16 @@ export class Orchestrator {
 				if (until === "done") existing.until = "done";
 				continue;
 			}
-			const targetMr = await this.deps.gitlab.getMergeRequest(depProject.path, item.iid).catch(() => undefined);
-			if (!targetMr) {
-				throw new Error(`找不到前置 MR ${depProject.path}!${item.iid}`);
+			let targetMr: MergeRequest;
+			try {
+				targetMr = await this.deps.gitlab.getMergeRequest(depProject.path, item.iid);
+			} catch (error) {
+				if (error instanceof GitlabHttpError && error.status === 404) {
+					throw new Error(`找不到前置 MR ${depProject.path}!${item.iid}`);
+				}
+				throw new Error(
+					`核验前置 MR ${depProject.path}!${item.iid} 失败:${error instanceof Error ? error.message : String(error)}`,
+				);
 			}
 			if (targetMr.targetBranch !== depProject.targetBranch) {
 				throw new Error(
@@ -2538,54 +2827,115 @@ export class Orchestrator {
 			byKey.set(key, { project: depProject.path, iid: item.iid, until, reason });
 		}
 		const normalized = [...byKey.values()];
-		await this.assertNoDepCycle(selfProject.path, selfIid, normalized);
+		await this.assertNoDepCycle(selfProject.path, selfIids, normalized);
 		return normalized;
 	}
 
-	/** 分析上报时的容错校验:过滤非法或成环的前置依赖并转为 warn 提示,不中断分析落盘 */
+	/**
+	 * 分析上报时的容错校验:单趟校验每条依赖,过滤明确非法或成环项并转为 warn 提示;
+	 * 遇到 GitLab 临时故障(非 404)时保留规范化后的依赖并在合并前守卫再次核验,避免抖动丢失合法前置关系。
+	 */
 	private async sanitizeReportedDeps(
 		selfProject: ProjectConfig,
 		selfIid: number,
 		rawDeps: DepInput[] | undefined,
 	): Promise<{ deps: DepSpec[]; warnings: string[] }> {
 		if (!rawDeps || rawDeps.length === 0) return { deps: [], warnings: [] };
-		const deps: DepSpec[] = [];
+		const byKey = new Map<string, DepSpec>();
 		const warnings: string[] = [];
+		const stateCache = new Map<string, PanelState | undefined>();
 		for (const item of rawDeps) {
 			try {
-				const valid = await this.validateDeps(selfProject, selfIid, [...deps, item]);
-				deps.length = 0;
-				deps.push(...valid);
+				const depProject = this.resolveManagedProject(item.project);
+				if (!Number.isInteger(item.iid) || item.iid <= 0) {
+					throw new Error(`前置依赖 MR 编号非法:${String(item.iid)}`);
+				}
+				if (depProject.path === selfProject.path && item.iid === selfIid) {
+					throw new Error(`不能将当前 MR 自身设为前置依赖(${formatDepShort({ project: depProject.path, iid: item.iid })})`);
+				}
+				const until: DepMilestone = item.until === "done" ? "done" : "deployed";
+				const reason = compactText(item.reason || "").slice(0, 80) || "需前置单先上线";
+				const key = depKey(depProject.path, item.iid);
+				const existing = byKey.get(key);
+				if (existing) {
+					if (until === "done") existing.until = "done";
+					continue;
+				}
+				let targetMr: MergeRequest | undefined;
+				try {
+					targetMr = await this.deps.gitlab.getMergeRequest(depProject.path, item.iid);
+				} catch (error) {
+					if (error instanceof GitlabHttpError && error.status === 404) {
+						throw new Error(`找不到前置 MR ${depProject.path}!${item.iid}`);
+					}
+					// GitLab 临时故障(如 503/超时):保留该依赖并写告警提示,避免合法前置关系被静默丢弃
+					warnings.push(
+						`暂未核实前置依赖(${depProject.path}!${item.iid}):${error instanceof Error ? error.message : String(error)},已保留并将在合并前复核`,
+					);
+				}
+				if (targetMr) {
+					if (targetMr.targetBranch !== depProject.targetBranch) {
+						throw new Error(
+							`前置 MR ${depProject.path}!${item.iid} 目标分支为 ${targetMr.targetBranch},不是受管上线分支 ${depProject.targetBranch}`,
+						);
+					}
+					stateCache.set(this.keyOf(depProject.path, item.iid), this.latestState(depProject.path, targetMr));
+				}
+				const candidate: DepSpec = { project: depProject.path, iid: item.iid, until, reason };
+				try {
+					await this.assertNoDepCycle(selfProject.path, [selfIid], [candidate], stateCache);
+				} catch (error) {
+					if (error instanceof Error && error.message.startsWith("存在循环依赖:")) throw error;
+					warnings.push(
+						`暂未完成前置依赖(${depProject.path}!${item.iid})环检测:${error instanceof Error ? error.message : String(error)},已保留`,
+					);
+				}
+				byKey.set(key, candidate);
 			} catch (error) {
 				warnings.push(
 					`已忽略无效前置依赖(${item.project}!${item.iid}):${error instanceof Error ? error.message : String(error)}`,
 				);
 			}
 		}
-		return { deps, warnings };
+		return { deps: [...byKey.values()], warnings };
 	}
 
-	/** DFS 检测跨仓前置依赖环(包含 dependsOn 与 waitDeps) */
-	private async assertNoDepCycle(selfProject: string, selfIid: number, nextDeps: DepSpec[]): Promise<void> {
-		const selfKey = depKey(selfProject, selfIid);
+	/** DFS 检测跨仓前置依赖环(包含 dependsOn 与 waitDeps,多成员批次覆盖全部成员) */
+	private async assertNoDepCycle(
+		selfProject: string,
+		selfIids: number[],
+		nextDeps: DepSpec[],
+		stateCache = new Map<string, PanelState | undefined>(),
+	): Promise<void> {
+		const selfKeys = new Set(selfIids.map((id) => depKey(selfProject, id)));
 		const config = this.deps.config();
 		const visited = new Set<string>();
-		const stack: string[] = [formatDepShort({ project: selfProject, iid: selfIid })];
+		const stack: string[] = [selfIids.map((id) => formatDepShort({ project: selfProject, iid: id })).join("/")];
 		const dfs = async (projectPath: string, iid: number): Promise<void> => {
 			const nodeKey = depKey(projectPath, iid);
 			const nodeShort = formatDepShort({ project: projectPath, iid });
-			if (nodeKey === selfKey) {
+			if (selfKeys.has(nodeKey)) {
 				throw new Error(`存在循环依赖:${[...stack, nodeShort].join(" → ")}`);
 			}
 			if (visited.has(nodeKey)) return;
 			visited.add(nodeKey);
 			stack.push(nodeShort);
-			let nodeState = this.states.get(this.keyOf(projectPath, iid));
-			if (!nodeState) {
+			const memKey = this.keyOf(projectPath, iid);
+			let nodeState = stateCache.has(memKey) ? stateCache.get(memKey) : this.states.get(memKey);
+			if (nodeState === undefined && !stateCache.has(memKey)) {
 				const proj = config.projects.find((item) => item.path === projectPath);
 				if (proj) {
-					const loaded = await this.load(proj, iid).catch(() => undefined);
-					nodeState = loaded?.state;
+					try {
+						const loaded = await this.load(proj, iid);
+						nodeState = loaded.state;
+					} catch (error) {
+						if (!(error instanceof GitlabHttpError && error.status === 404)) {
+							throw new Error(
+								`环检测读取 ${projectPath}!${iid} 失败:${error instanceof Error ? error.message : String(error)}`,
+							);
+						}
+					}
+					stateCache.set(memKey, nodeState);
 				}
 			}
 			const edges = mergeDepSpecs(nodeState?.dependsOn ?? [], nodeState?.waitDeps ?? []);
@@ -2614,15 +2964,19 @@ export class Orchestrator {
 			let loaded: { mr: MergeRequest; state: PanelState | undefined };
 			try {
 				loaded = await this.load(depProject, dep.iid);
-			} catch {
-				pending.push({ dep, status: "读取状态失败,稍后重试" });
+			} catch (error) {
+				if (error instanceof GitlabHttpError && (error.status === 404 || error.status === 403)) {
+					abnormal.push({ dep, status: "前置 MR 不存在或无权限访问" });
+				} else {
+					pending.push({ dep, status: "读取状态失败,稍后重试" });
+				}
 				continue;
 			}
 			const { mr, state } = loaded;
-			if (state?.status === "done" || (dep.until === "deployed" && state?.status === "observing")) {
-				satisfied.push(dep);
-			} else if (mr.state === "closed") {
+			if (mr.state === "closed") {
 				abnormal.push({ dep, status: "MR 已关闭" });
+			} else if (state?.status === "done" || (dep.until === "deployed" && state?.status === "observing")) {
+				satisfied.push(dep);
 			} else if (state?.status === "failed" || state?.status === "blocked" || state?.status === "rejected") {
 				abnormal.push({ dep, status: depStatusLabel(state.status) });
 			} else if (mr.state === "merged" && !state) {
@@ -2835,6 +3189,10 @@ export class Orchestrator {
 				status: next.status,
 				result: next.result,
 			});
+		}
+		// 上游从异常态恢复回非异常态时清除下游告警去重记录,确保后续若再次异常能够重新告警
+		if (previous && DEP_ABNORMAL_STATUSES.has(previous.status) && !DEP_ABNORMAL_STATUSES.has(next.status)) {
+			this.clearDepAlertForUpstream(project.path, mr.iid);
 		}
 		// 上游进入关键里程碑或异常态时事件驱动秒级唤醒等待它的跨仓下游单
 		if (previous?.status !== next.status && DEP_WAKE_STATUSES.has(next.status)) {
@@ -3417,8 +3775,11 @@ export class Orchestrator {
 					freshMr.state === "opened" &&
 					!state?.mergeCommitSha
 				) {
-					handlers.reportAnalysis = async (value) =>
-						this.applyChatAnalysis(project, freshMr, allJobs, targetSessionId, actorRole, actorName, value);
+					// 仅在未批准前允许补充上报分析,避免已批准排队/等待中的单子被误覆写回待确认
+					if (!state || ["pending_confirm", "pending_approval", "blocked", "rejected"].includes(state.status)) {
+						handlers.reportAnalysis = async (value) =>
+							this.applyChatAnalysis(project, freshMr, allJobs, targetSessionId, actorRole, actorName, value);
+					}
 					handlers.recheck = async (reason) => {
 						const latest = (await this.load(project, freshMr.iid)).state;
 						if (latest && latest.status === "rejected" && latest.analyzedSha === freshMr.sha && actorRole !== "approver") {
@@ -3642,7 +4003,16 @@ export class Orchestrator {
 				throw new Error("MR 状态或提交已变化,本次分析结果未写入");
 			}
 			const previous = this.latestState(project.path, fresh);
-			const nextDeps = reportedDeps !== undefined ? reportedDeps : previous?.dependsOn;
+			if (previous && !["pending_confirm", "pending_approval", "blocked", "rejected"].includes(previous.status)) {
+				throw new Error("当前 MR 已批准进入上线流程,不能通过重新上报分析覆盖状态;调整前置依赖请使用 release_set_deps");
+			}
+			// 若本次上报了非空 dependsOn 但全部被判定无效,保留原有合法依赖而不是静默清空
+			const allReportedInvalid =
+				report.dependsOn !== undefined &&
+				report.dependsOn.length > 0 &&
+				(reportedDeps?.length ?? 0) === 0 &&
+				depWarnings.length > 0;
+			const nextDeps = reportedDeps !== undefined && !allReportedInvalid ? reportedDeps : previous?.dependsOn;
 			// 代码守卫:同一提交处于已拦截状态时,作者/白名单不能借重新上报绕过拦截
 			if (previous?.status === "blocked" && previous.analyzedSha === fresh.sha && actorRole !== "approver") {
 				const existingBlocks = previous.analysis.checks.filter((check) => check.level === "block");
@@ -3766,6 +4136,7 @@ export class Orchestrator {
 		const validated = input.deps.length > 0 ? await this.validateDeps(project, iid, input.deps) : [];
 		const cleanReason = compactText(input.reason) || "更新前置依赖";
 		let shouldEnqueue = false;
+		let abnormalAlert: { text: string; recovery?: string; abnormal: Array<{ dep: DepSpec; status: string }> } | undefined;
 		const message = await this.lock.push(async () => {
 			const mr = await this.deps.gitlab.getMergeRequest(project.path, iid);
 			const state = this.latestState(project.path, mr);
@@ -3783,12 +4154,17 @@ export class Orchestrator {
 					? validated.map((dep) => `${formatDepShort(dep)}(${depMilestoneLabel(dep.until)})`).join("、")
 					: "无";
 			const nextDependsOn = validated.length > 0 ? validated : undefined;
+			// 审批人重新设定前置依赖时清除旧豁免列表,避免升级里程碑或改绑后仍被旧豁免跳过
+			const nextResumed = state.resumed
+				? { actorName: state.resumed.actorName, at: state.resumed.at, reason: state.resumed.reason }
+				: undefined;
 			if (state.status === "pending_approval") {
 				await this.persist(project, mr, {
 					...state,
 					status: "pending_confirm",
 					confirmed: undefined,
 					dependsOn: nextDependsOn,
+					resumed: nextResumed,
 					notified: state.notified.filter((key) => key !== "approval"),
 					result: resultLine(now, "✏️", `${actorName}调整了前置依赖(${label}):${cleanReason},请重新确认`),
 					sequence: state.sequence + 1,
@@ -3809,6 +4185,7 @@ export class Orchestrator {
 						...state,
 						status: "queued",
 						dependsOn: nextDependsOn,
+						resumed: nextResumed,
 						waitDeps: undefined,
 						deferUntil: undefined,
 						recovery: undefined,
@@ -3819,100 +4196,161 @@ export class Orchestrator {
 					shouldEnqueue = true;
 					return `已更新前置依赖(${label}),当前已满足条件并重新排入上线队列`;
 				}
+				const hasAbnormal = Boolean(evalResult && evalResult.abnormal.length > 0);
+				const text =
+					hasAbnormal && evalResult
+						? `前置单异常(${formatDepAbnormalList(evalResult.abnormal)}),当前单继续暂停并保留审批`
+						: `${actorName}更新前置依赖(${label}):${cleanReason}`;
+				const recovery =
+					hasAbnormal && evalResult
+						? `请处理异常前置单 ${formatDepAbnormalList(evalResult.abnormal)},修复上线后自动继续;或由审批人 @上线助手 放行/终止`
+						: `前置单 ${label} 达标后自动唤醒继续上线,也可由审批人 @上线助手 提前放行`;
 				await this.persist(project, mr, {
 					...state,
 					dependsOn: nextDependsOn,
-					waitDeps: unmet,
+					resumed: nextResumed,
+					waitDeps: validated,
 					deferUntil: new Date(this.now().getTime() + DEP_FALLBACK_POLL_MINUTES * 60_000).toISOString(),
-					result: resultLine(now, "⏳", `${actorName}更新前置依赖(${label}):${cleanReason}`),
+					recovery,
+					result: resultLine(now, hasAbnormal ? "⚠️" : "⏳", text),
 					sequence: state.sequence + 1,
 				});
+				if (hasAbnormal && evalResult) {
+					abnormalAlert = { text, recovery, abnormal: evalResult.abnormal };
+				}
 				return `已更新前置依赖(${label}),继续等待未达标前置单`;
 			}
 			await this.persist(project, mr, {
 				...state,
 				dependsOn: nextDependsOn,
+				resumed: nextResumed,
 				result: resultLine(now, "✏️", `${actorName}更新了前置依赖(${label}):${cleanReason}`),
 				sequence: state.sequence + 1,
 			});
 			return `已更新前置依赖(${label})`;
 		});
+		if (abnormalAlert) {
+			const sent = await this.sendDepAbnormalAlert(project, [iid], abnormalAlert.text, abnormalAlert.recovery);
+			if (sent) this.markAbnormalAlerted(project.path, [iid], abnormalAlert.abnormal);
+		}
 		if (shouldEnqueue) this.enqueueRelease(project);
 		return message;
 	}
 
 	/** 审批人手动提前恢复推迟/等待中的上线单 */
 	private async manualResume(project: ProjectConfig, iid: number, actorName: string, reason: string): Promise<string> {
-		const loaded = await this.load(project, iid);
-		const state = loaded.state;
-		if (!state || state.status !== "deferred" || !state.approved) {
-			throw new Error("当前不在已批准的推迟/等待状态,无法恢复");
-		}
-		const group = state.mergeCommitSha && state.batch ? state.batch.members : [iid];
-		for (const member of group) {
-			const k = this.keyOf(project.path, member);
-			this.nextWaitCheck.delete(k);
-			this.depAlerted.delete(k);
-			this.depWakePending.delete(k);
-		}
-		const waivedDeps = (state.waitDeps ?? []).map((dep) => depKey(dep.project, dep.iid));
 		const now = this.now().toISOString();
 		const cleanReason = compactText(reason) || "审批人提前恢复上线";
-		await this.updateBatch(project, group, (current) => ({
-			...current,
-			status: current.mergeCommitSha ? "deploying" : "queued",
-			deferUntil: undefined,
-			wait: undefined,
-			waitDeps: undefined,
-			recovery: undefined,
-			resumed: {
-				actorName,
-				at: now,
-				reason: cleanReason,
-				...(waivedDeps.length > 0 ? { waivedDeps } : {}),
-			},
-			notified: current.notified.filter((key) => key !== "deferred"),
-			result: resultLine(now, "▶️", `审批人 ${actorName} 提前恢复上线:${cleanReason}`),
-		}));
+		const resumedIids = await this.lock.push(async () => {
+			const mr = await this.deps.gitlab.getMergeRequest(project.path, iid);
+			const state = this.latestState(project.path, mr);
+			if (!state || state.status !== "deferred" || !state.approved) {
+				throw new Error("当前不在已批准的推迟/等待状态,无法恢复");
+			}
+			const group = state.mergeCommitSha && state.batch ? state.batch.members : [iid];
+			const waivedDeps = (state.waitDeps ?? []).map((dep) => depKey(dep.project, dep.iid));
+			const members: BatchMember[] = [];
+			for (const memberIid of group) {
+				const memberMr = memberIid === iid ? mr : await this.deps.gitlab.getMergeRequest(project.path, memberIid);
+				const current = this.latestState(project.path, memberMr);
+				if (!current || current.status !== "deferred" || !current.approved) continue;
+				const k = this.keyOf(project.path, memberIid);
+				this.nextWaitCheck.delete(k);
+				this.depAlerted.delete(k);
+				this.depWakePending.delete(k);
+				members.push({
+					mr: memberMr,
+					state: {
+						...current,
+						status: current.mergeCommitSha ? "deploying" : "queued",
+						deferUntil: undefined,
+						wait: undefined,
+						waitDeps: undefined,
+						recovery: undefined,
+						resumed: {
+							actorName,
+							at: now,
+							reason: cleanReason,
+							...(waivedDeps.length > 0 ? { waivedDeps } : {}),
+						},
+						notified: current.notified.filter((key) => key !== "deferred"),
+						result: resultLine(now, "▶️", `审批人 ${actorName} 提前恢复上线:${cleanReason}`),
+						sequence: current.sequence + 1,
+					},
+				});
+			}
+			for (const member of members) {
+				await this.persist(project, member.mr, member.state);
+			}
+			return members.map(({ mr: memberMr }) => memberMr.iid);
+		});
 		this.enqueueRelease(project);
-		return `已恢复上线(${group.map((id) => `!${id}`).join("、")}),已重新排入上线队列`;
+		return `已恢复上线(${resumedIids.map((id) => `!${id}`).join("、")}),已重新排入上线队列`;
 	}
 
 	/** 审批人手动终止自动上线(人工逃生阀),清理推迟状态并立即释放同仓队列 */
 	private async manualAbort(project: ProjectConfig, iid: number, actorName: string, reason: string): Promise<string> {
-		const loaded = await this.load(project, iid);
-		const state = loaded.state;
-		if (!state || !["queued", "deploying", "deferred"].includes(state.status) || !state.approved) {
-			throw new Error("当前状态无法终止自动上线");
-		}
-		const group = state.mergeCommitSha && state.batch ? state.batch.members : [iid];
-		for (const member of group) {
-			const k = this.keyOf(project.path, member);
-			this.nextWaitCheck.delete(k);
-			this.depAlerted.delete(k);
-			this.depWakePending.delete(k);
-		}
 		const cleanReason = compactText(reason) || "审批人人工接管";
 		const text = `审批人 ${actorName} 终止自动上线:${cleanReason}`;
 		const now = this.now().toISOString();
-		await this.updateBatch(
-			project,
-			group,
-			(current) => ({
-				...current,
-				status: "failed",
-				deferUntil: undefined,
-				wait: undefined,
-				waitDeps: undefined,
-				recovery: undefined,
-				...(!current.mergeCommitSha ? { approved: undefined, batch: undefined } : {}),
-				result: resultLine(now, "🛑", text),
-			}),
-			"failed",
-			[text],
-		);
+		const abortedIids = await this.lock.push(async () => {
+			const config = this.deps.config();
+			const mr = await this.deps.gitlab.getMergeRequest(project.path, iid);
+			const state = this.latestState(project.path, mr);
+			if (!state || !["queued", "deploying", "deferred"].includes(state.status) || !state.approved) {
+				throw new Error("当前状态无法终止自动上线");
+			}
+			const group = state.mergeCommitSha && state.batch ? state.batch.members : [iid];
+			const members: BatchMember[] = [];
+			for (const memberIid of group) {
+				const memberMr = memberIid === iid ? mr : await this.deps.gitlab.getMergeRequest(project.path, memberIid);
+				const current = this.latestState(project.path, memberMr);
+				if (!current) continue;
+				const k = this.keyOf(project.path, memberIid);
+				this.nextWaitCheck.delete(k);
+				this.depAlerted.delete(k);
+				this.depWakePending.delete(k);
+				members.push({
+					mr: memberMr,
+					state: {
+						...current,
+						status: "failed",
+						deferUntil: undefined,
+						wait: undefined,
+						waitDeps: undefined,
+						recovery: undefined,
+						...(!current.mergeCommitSha ? { approved: undefined, batch: undefined } : {}),
+						result: resultLine(now, "🛑", text),
+						sequence: current.sequence + 1,
+					},
+				});
+			}
+			if (members.length === 1) {
+				const only = members[0] as BatchMember;
+				await this.persist(project, only.mr, only.state, "failed", [text]);
+			} else if (members.length > 1) {
+				let sent = false;
+				let note = "";
+				if (config.features.execute && members.some(({ state: s }) => !s.notified.includes("failed"))) {
+					try {
+						await this.deps.notifier.send(this.batchMessage("failed", project, members, [text]));
+						sent = true;
+					} catch (error) {
+						console.warn("[release-agent] 群通知发送失败:", error instanceof Error ? error.message : error);
+						note = "(群通知发送失败,请直接查看 MR)";
+					}
+				}
+				for (const { mr: memberMr, state: nextState } of members) {
+					let next = nextState;
+					if (note) next = { ...next, result: `${next.result}${note}` };
+					if (sent && !next.notified.includes("failed")) next = { ...next, notified: [...next.notified, "failed"] };
+					await this.persist(project, memberMr, next);
+				}
+			}
+			return members.map(({ mr: memberMr }) => memberMr.iid);
+		});
 		this.enqueueRelease(project);
-		return `已终止自动上线(${group.map((id) => `!${id}`).join("、")}),已释放同仓上线队列`;
+		return `已终止自动上线(${abortedIids.map((id) => `!${id}`).join("、")}),已释放同仓上线队列`;
 	}
 
 	// ---------- 复盘 ----------
@@ -4770,6 +5208,7 @@ function findAbsorbableDeferredBatch(
 			({ state }) =>
 				state.status !== "deferred" ||
 				!state.mergeCommitSha ||
+				(state.waitDeps?.length ?? 0) > 0 ||
 				Object.keys(state.played ?? {}).length > 0 ||
 				state.pipelineId !== undefined,
 		)
@@ -4909,12 +5348,28 @@ function formatDepWaitSummary(result: DepEvalResult): string {
 	return parts.join("；") || "等待前置单达标";
 }
 
-/** 计算异常前置单状态指纹(用于去重通知,仅当异常集合或状态变化时重新告警) */
-function abnormalFingerprint(items: Array<{ dep: DepSpec; status: string }>): string {
-	return items
-		.map(({ dep, status }) => `${depKey(dep.project, dep.iid)}=${status}`)
-		.sort()
-		.join("|");
+/** 比较两组前置依赖是否包含完全相同的目标与里程碑(忽略顺序) */
+function sameDepList(a: DepSpec[] | undefined, b: DepSpec[] | undefined): boolean {
+	const left = a ?? [];
+	const right = b ?? [];
+	if (left.length !== right.length) return false;
+	const norm = (items: DepSpec[]) => items.map((dep) => `${depKey(dep.project, dep.iid)}@${dep.until}`).sort();
+	const l = norm(left);
+	const r = norm(right);
+	return l.every((item, idx) => item === r[idx]);
+}
+
+/** 校验当前最新状态是否仍与进入 resumeDue 时一致,防止旧复检结果覆盖人工终止、恢复或改推迟 */
+function isSameDeferredSnapshot(current: PanelState, snapshot: PanelState): boolean {
+	return (
+		current.status === "deferred" &&
+		current.deferUntil === snapshot.deferUntil &&
+		Boolean(current.approved) === Boolean(snapshot.approved) &&
+		Boolean(current.mergeCommitSha) === Boolean(snapshot.mergeCommitSha) &&
+		sameDepList(current.waitDeps, snapshot.waitDeps) &&
+		(current.wait?.command ?? "") === (snapshot.wait?.command ?? "") &&
+		(current.wait?.deadline ?? "") === (snapshot.wait?.deadline ?? "")
+	);
 }
 
 /** 合并两组前置依赖,按 project#iid 去重保序(重复项保留更严格的 done 里程碑) */

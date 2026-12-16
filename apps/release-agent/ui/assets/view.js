@@ -423,7 +423,8 @@ const view = (() => {
 		const waitSet = new Set((r.waitDeps || []).map((d) => `${d.project}#${d.iid}`));
 		const seenUp = new Set();
 		const upstream = [];
-		for (const dep of [...(r.dependsOn || []), ...(r.waitDeps || [])]) {
+		// 优先读取当前正在等待的 waitDeps,确保当 waitDeps 里程碑严于 dependsOn(如 done vs deployed)时展示真实等待节点
+		for (const dep of [...(r.waitDeps || []), ...(r.dependsOn || [])]) {
 			const id = `${dep.project}#${dep.iid}`;
 			if (seenUp.has(id)) continue;
 			seenUp.add(id);
@@ -444,7 +445,7 @@ const view = (() => {
 		const downstream = [];
 		for (const other of releases) {
 			if (other.key === r.key) continue;
-			const refs = [...(other.dependsOn || []), ...(other.waitDeps || [])];
+			const refs = [...(other.waitDeps || []), ...(other.dependsOn || [])];
 			const hit = refs.find((d) => (d.project === r.path || shortOf(d.project) === r.project) && d.iid === r.iid);
 			if (!hit || seenDown.has(other.key)) continue;
 			seenDown.add(other.key);

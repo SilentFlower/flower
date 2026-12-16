@@ -3437,6 +3437,9 @@ dialog::backdrop {
 	display: inline-flex;
 	align-items: center;
 	gap: 4px;
+	max-width: 100%;
+	overflow: hidden;
+	text-overflow: ellipsis;
 	padding: 2px 7px;
 	border-radius: 999px;
 	font-size: 11px;

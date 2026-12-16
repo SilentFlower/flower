@@ -108,6 +108,7 @@ export function decide(state: PanelState | undefined, event: PanelEvent, context
 	// 调整 job 和确认:作者,或配置白名单里的人(可替作者操作);批准仍只有审批人能做
 	const canPrepare = isAuthor || context.confirmers.includes(event.actorId);
 	const who = isAuthor ? "作者" : "白名单成员";
+	const wasPendingApproval = state.status === "pending_approval";
 	let next: PanelState = { ...state, jobs: { ...state.jobs }, sequence: state.sequence + 1 };
 
 	if (jobChanged) {
@@ -120,9 +121,14 @@ export function decide(state: PanelState | undefined, event: PanelEvent, context
 		next.jobs.selected = nextSelected;
 		const changeLabel = onlyReordered ? "调整了 job 顺序" : "调整了 job";
 		next.result = resultLine(event.now, "✏️", `${who}${changeLabel}`);
-		if (next.status === "pending_approval") {
-			// 审批人看到的必须是最终选择与顺序,确认后再改 job 或顺序都要重新确认
-			next = { ...next, status: "pending_confirm", confirmed: undefined };
+		if (wasPendingApproval) {
+			// 审批人看到的必须是最终选择与顺序,确认后再改 job 或顺序都要退回待确认并清掉旧审批通知键
+			next = {
+				...next,
+				status: "pending_confirm",
+				confirmed: undefined,
+				notified: next.notified.filter((key) => key !== "approval"),
+			};
 			next.result = resultLine(event.now, "✏️", `${who}${changeLabel},请重新确认`);
 		}
 	}
@@ -134,8 +140,8 @@ export function decide(state: PanelState | undefined, event: PanelEvent, context
 		}
 		next.dependsOn = nextDeps.length > 0 ? nextDeps : undefined;
 		const depActor = isAuthor ? "作者" : isApprover ? "审批人" : "白名单成员";
-		if (next.status === "pending_approval") {
-			// 确认后改动前置依赖须退回待确认并清掉旧审批通知键,确保确认人与审批人核对最终依赖
+		if (wasPendingApproval) {
+			// 确认后改动前置依赖(含与 job 同次编辑)须退回待确认并清掉旧审批通知键,确保重新确认后重发审批提醒
 			next = {
 				...next,
 				status: "pending_confirm",

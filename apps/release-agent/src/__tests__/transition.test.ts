@@ -552,5 +552,23 @@ describe("job 发布顺序保留与调整", () => {
 		);
 		const d5 = decide(pending, event({ actorId: AUTHOR, changedDescription: forged }), context);
 		expect(d5.kind).toBe("ignore");
+
+		// 待审批下作者同次编辑同时调整 job 并移除前置依赖 → 退回待确认且必须清掉 approval 通知键,再次确认才会重发审批提醒
+		const approvalBoth = sampleState({
+			status: "pending_approval",
+			confirmed: { userId: AUTHOR, at: "x", sha: "sha1" },
+			notified: ["confirm", "approval"],
+			jobs: { all: ["deploy-submit-a", "deploy-submit-b"], selected: ["deploy-submit-a"] },
+			dependsOn: [dep1],
+		});
+		const editedBoth = tick(tick(render(approvalBoth), "job:deploy-submit-b", true), "dep:g/sprite#1657", false);
+		const d6 = decide(approvalBoth, event({ actorId: AUTHOR, changedDescription: editedBoth }), context);
+		expect(d6.kind).toBe("update");
+		if (d6.kind !== "update") return;
+		expect(d6.state.status).toBe("pending_confirm");
+		expect(d6.state.confirmed).toBeUndefined();
+		expect(d6.state.dependsOn).toBeUndefined();
+		expect(d6.state.jobs.selected).toEqual(["deploy-submit-a", "deploy-submit-b"]);
+		expect(d6.state.notified).not.toContain("approval");
 	});
 });
