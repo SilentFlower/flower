@@ -587,7 +587,7 @@ try {
 	// 工具栏窄于 680 时计划只留图标，会话页窄于 480、首页窄于 520 时权限也只留图标。
 	const toolbars = { session: [], home: [] };
 	const toolbarImages = [];
-	async function checkToolbar(kind, modeLimit) {
+	async function checkToolbar(kind, modeLimit, note = "") {
 		const shape = await by("composer").evaluate((composer) => {
 			const box = (node) => node.getBoundingClientRect();
 			const shown = (selector) =>
@@ -613,7 +613,7 @@ try {
 		assert.equal(shape.plan, shape.width >= 680, `计划文字按宽度收起：${at}`);
 		assert.equal(shape.mode, shape.width >= modeLimit, `权限文字按宽度收起：${at}`);
 		toolbars[kind].push(shape);
-		const name = `工具栏-${kind === "home" ? "首页" : "会话"}-${shape.width}`;
+		const name = `工具栏-${kind === "home" ? "首页" : "会话"}-${shape.width}${note}`;
 		await by("composer").screenshot({ path: join(evidence, `${name}.png`) });
 		toolbarImages.push(name);
 	}
@@ -651,6 +651,25 @@ try {
 		await page.waitForFunction((size) => innerWidth === size, width);
 		await checkToolbar("home", 520);
 	}
+	// 工作区名特别长时首页第一级（工具栏 520–679）也不换行：工作区标签按剩下的宽度先省略（fitComposerToolbar 的 --composer-start-rest）。
+	// 首页内边距随窗口变化，窗口宽与工具栏宽不成比例，所以连试几档，只对落在第一级的档断言。
+	const longName = [];
+	for (const width of [880, 840, 800, 780]) {
+		await app.evaluate(({ BrowserWindow }, size) => BrowserWindow.getAllWindows()[0].setContentSize(size, 710), width);
+		await page.waitForFunction((size) => innerWidth === size, width);
+		await by("workspace-label").evaluate((label) => {
+			label.textContent = "一个名字特别长的工作区文件夹-backend-service-archive";
+		});
+		await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+		await checkToolbar("home", 520, "-长工作区名");
+		const shape = toolbars.home.at(-1);
+		if (shape.width >= 520 && shape.width < 680) longName.push(shape);
+	}
+	assert(longName.length > 0, "长工作区名覆盖首页第一级");
+	assert(
+		longName.every((shape) => !shape.wrapped),
+		`长工作区名首页第一级不换行：${JSON.stringify(longName)}`,
+	);
 	assert(
 		toolbars.session.some((shape) => shape.width >= 680),
 		"会话页覆盖完整文字",

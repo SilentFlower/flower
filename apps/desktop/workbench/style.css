@@ -195,8 +195,8 @@ body:has(#web-mode-picker:popover-open) .web-mode-choice {
 /*
  * 主输入框工具栏按自身宽度逐级收起，首页与会话页、侧栏与右栏开合都按实际宽度算：
  * 先收计划、目标与联网的文字，再收工作区与权限的文字；右侧余下的宽度给模型名，不够时省略。
- * 右侧最少要占的宽度由 renderer.js 的 fitComposerEnd 按实际内容算出（模型名留 3 个字左右），
- * 收到最窄仍放不下时右侧整组换到下一行靠右，不会盖住左侧按钮，模型名也不会只剩一两个字母。
+ * 右侧最少要占的宽度（--composer-end-min）与左侧除工作区标签外的宽度（--composer-start-rest）由 renderer.js 的 fitComposerToolbar 按实际内容算出，
+ * 工作区标签按剩下的宽度先省略；收到最窄仍放不下时右侧整组换到下一行靠右，不会盖住左侧按钮，模型名也不会只剩一两个字母。
  */
 #composer > .composer-toolbar {
 	container: composer-tools / inline-size;
@@ -2067,8 +2067,8 @@ body:has(#web-mode-picker:popover-open) .web-mode-choice {
 	align-items: center;
 	gap: 5px;
 	min-width: 0;
-	/* 按工具栏宽度（composer-tools 容器）限宽，工作区名太长时先省略，给左侧其余按钮与右侧模型留位置。 */
-	max-width: min(220px, 25cqi);
+	/* 按工具栏宽度（composer-tools 容器）限宽：最多占四分之一，给模型名留位置；也不超过减去右侧最少宽度与左侧其余按钮后剩下的宽度，不会把右侧挤到下一行。 */
+	max-width: min(220px, 25cqi, calc(100cqi - var(--composer-end-min, 0px) - var(--composer-start-rest, 0px)));
 	min-height: 32px;
 	padding: 3px 9px;
 	border-color: var(--line);
