@@ -39,7 +39,14 @@ export interface DecideContext {
 /** 状态流转结果 */
 export type Decision =
 	| { kind: "ignore" }
-	| { kind: "analyze"; result: string /** 审批人要求重新检查:同一提交的已驳回单子也要用新分析覆盖 */; recheck?: boolean }
+	| {
+			kind: "analyze";
+			result: string;
+			/** 同一提交强制重新分析(用于已拦截时作者/白名单重查,不覆盖同提交已驳回状态) */
+			force?: boolean;
+			/** 审批人要求重新检查:同一提交的已驳回单子也要用新分析覆盖 */
+			recheck?: boolean;
+	  }
 	| { kind: "update"; state: PanelState; notify?: NotifyKey; enqueueRelease?: boolean };
 
 /** 合并前的状态:这些状态下推新提交需要重新分析 */
@@ -65,7 +72,7 @@ export function decide(state: PanelState | undefined, event: PanelEvent, context
 
 	if (event.newCommits) {
 		if (PRE_MERGE.has(state.status) && !state.mergeCommitSha) {
-			return { kind: "analyze", result: resultLine(event.now, "🔄", "检测到新提交,已重新分析,需要作者重新确认") };
+			return { kind: "analyze", result: resultLine(event.now, "🔄", "检测到新提交,正在重新分析") };
 		}
 		return { kind: "ignore" };
 	}
@@ -179,14 +186,33 @@ export function decide(state: PanelState | undefined, event: PanelEvent, context
 
 		case "recheck":
 			// 面板上的「重新检查」总是渲染为未勾选,有变化只可能是勾上
-			if (!isApprover) return reject(state, event, "只有审批人可以重新检查");
 			if (!RECHECK_STATUSES.has(state.status) || state.mergeCommitSha) {
 				return reject(state, event, "当前状态不能重新检查");
 			}
+			// 已驳回属于审批人人工决定,同提交原地重审只限审批人;已拦截允许作者/白名单/审批人触发完整重新分析
+			if (state.status === "rejected") {
+				if (!isApprover) return reject(state, event, "已驳回状态只有审批人可以重新检查");
+				return {
+					kind: "analyze",
+					result: resultLine(event.now, "🔁", "审批人要求重新检查,正在按当前提交重新分析"),
+					recheck: true,
+				};
+			}
+			if (!isApprover && !canPrepare) {
+				return reject(state, event, "只有 MR 作者、白名单成员或审批人可以重新检查");
+			}
+			if (isApprover) {
+				return {
+					kind: "analyze",
+					result: resultLine(event.now, "🔁", "审批人要求重新检查,正在按当前提交重新分析"),
+					recheck: true,
+				};
+			}
+			// 非审批人仅传 force 而不传 recheck:防止分析排队期间审批人已驳回时被覆盖
 			return {
 				kind: "analyze",
-				result: resultLine(event.now, "🔁", "审批人要求重新检查,正在按当前提交重新分析"),
-				recheck: true,
+				result: resultLine(event.now, "🔁", `${who}要求重新检查,正在按当前提交重新分析`),
+				force: true,
 			};
 	}
 }

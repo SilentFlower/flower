@@ -215,18 +215,49 @@
 	 * @return {string} 提示区
 	 */
 	function diagnosis(r) {
+		const latest = allFor(r)[0];
+		const runningAnalyze = Boolean(
+			latest && latest.status === "running" && (latest.latestStage || latest.stage) === "analyze",
+		);
+		// 新提交或点击重新检查刚入队时面板会先写「正在…重新分析」;若最近会话已明确失败则不再视为进行中
+		const queuedReanalyze = /正在(?:按当前提交)?重新分析/.test(r.result || "") && latest?.status !== "failed";
+		const reanalyzing =
+			!["done", "merging", "deploying", "observing"].includes(r.status) && (runningAnalyze || queuedReanalyze);
+		if (reanalyzing) {
+			const [runTone, runSymbol] = statusStyle.running;
+			const runTitle = prose(queuedReanalyze ? r.result : "正在重新分析变更");
+			const runNote =
+				r.status === "blocked"
+					? "上一轮处于已拦截状态，本轮分析完成后将自动更新结论。"
+					: r.status === "rejected"
+						? "上一轮处于已驳回状态，本轮分析完成后将自动更新结论。"
+						: "本轮分析完成后将自动更新面板状态。";
+			return `<div class="diagnosis ${runTone}">
+      <span class="diagnosis-sign">${i(runSymbol, 21)}</span>
+      <div class="reason"><strong>${runTitle}</strong>
+      <p>${esc(runNote)}</p></div>
+      ${latest ? `<a class="cta" href="${detailLink(latest, Math.max(0, latest.steps - 1))}">查看会话${i("arrow", 16)}</a>` : ""}
+    </div>`;
+		}
 		const [tone, symbol] = statusStyle[r.status];
 		const alert = ["blocked", "failed"].includes(r.status);
 		const hasEvidence = alert || (r.status === "deferred" && Boolean(r.evidence));
 		const review = r.status.startsWith("pending");
 		const title = prose(review ? taskNote(r) : r.result);
+		const blocks =
+			r.status === "blocked" && r.analysis?.checks
+				? r.analysis.checks.filter(([level]) => level === "block").map(([, text]) => text)
+				: [];
+		const blockDetail =
+			blocks.length && !blocks.every((text) => (r.result || "").includes(text))
+				? `<p class="recovery"><b>拦截原因：</b>${blocks.map(prose).join("；")}</p>`
+				: "";
 		const recovery =
 			r.status === "deferred" && r.recovery ? `<p class="recovery"><b>恢复条件：</b>${prose(r.recovery)}</p>` : "";
-		const latest = allFor(r)[0];
 		return `<div class="diagnosis ${tone}">
       <span class="diagnosis-sign">${i(symbol, 21)}</span>
       <div class="reason"><strong>${title}</strong>
-      ${recovery}<p>${esc(r.next)}</p></div>
+      ${blockDetail}${recovery}<p>${esc(r.next)}</p></div>
       ${
 							review
 								? r.analysis

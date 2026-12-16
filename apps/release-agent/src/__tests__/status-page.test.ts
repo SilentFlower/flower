@@ -446,6 +446,83 @@ describe("运行状态网页", () => {
 		expect(main.innerHTML).toContain("当前没有待处理的上线");
 	});
 
+	it("已拦截单据在新提交或重查分析中显示蓝色进行中提示,非重查时直接展示拦截原因", async () => {
+		const blocked = {
+			...release(1645, "blocked"),
+			project: "sprite",
+			path: "g/sprite",
+			key: "sprite_1645",
+			active: true,
+			stateSince: clock,
+			result: "检测到新提交,正在重新分析",
+			next: "请作者处理后推新提交,会重新分析;作者、白名单成员或审批人也可以在面板勾「重新检查」。",
+			analysis: {
+				summary: "摘要",
+				checks: [
+					["ok", "未合入 test 分支"],
+					["block", "接口缺少必填校验"],
+				],
+				risks: [],
+				postActions: [],
+			},
+		};
+		const runningSession = {
+			sessionId: "sess-1645",
+			project: "sprite",
+			path: "g/sprite",
+			iid: 1645,
+			stage: "release",
+			latestStage: "analyze",
+			status: "running",
+			startedAt: clock,
+			endedAt: null,
+			steps: 2,
+			requestCount: 2,
+			requestSlices: [],
+			summaryCalls: [],
+			release: blocked,
+		};
+		const location = { hash: "#mr/sprite_1645" };
+		const events = new EventEmitter();
+		const addEventListener = events.on.bind(events);
+		const main = { innerHTML: "" };
+		const tabs = { innerHTML: "", scrollIntoView: vi.fn() };
+		const dialog = { innerHTML: "", addEventListener, showModal: vi.fn() };
+		const nodes = { "#top": {}, "#main": main, "#dialog": dialog, ".focus-tabs": tabs };
+		const scripts = await Promise.all(
+			["icons", "view", "app"].map(async (name) => (await fetch(`${base}/assets/${name}.js`)).text()),
+		);
+		runInNewContext(scripts.join("\n"), {
+			location,
+			window: { addEventListener, scrollTo: vi.fn() },
+			document: { addEventListener, querySelector: (key: keyof typeof nodes) => nodes[key] },
+			demo: {
+				now: clock,
+				projects: ["sprite"],
+				releases: [blocked],
+				sessions: [runningSession],
+				stages: { release: "主协调", analyze: "变更分析" },
+				labels: { blocked: "已拦截" },
+				sessionLabels: { running: "运行中", done: "已完成", failed: "失败" },
+				onUpdate: (refresh: () => void) => events.on("update", refresh),
+			},
+		});
+		// 正在按新提交重新分析时:展示蓝色进行中提示,不再把「检测到新提交」放进红色拦截框
+		expect(main.innerHTML).toContain('class="diagnosis blue"');
+		expect(main.innerHTML).toContain("检测到新提交,正在重新分析");
+		expect(main.innerHTML).toContain("上一轮处于已拦截状态，本轮分析完成后将自动更新结论。");
+		expect(main.innerHTML).toContain("查看会话");
+		expect(main.innerHTML).not.toContain('class="diagnosis red"');
+
+		// 分析完成且仍拦截时:恢复红色拦截框并直接展示拦截原因
+		runningSession.status = "done";
+		blocked.result = "上线前检查未通过,修复后推新提交会重新分析,也可在面板勾「重新检查」";
+		events.emit("update");
+		expect(main.innerHTML).toContain('class="diagnosis red"');
+		expect(main.innerHTML).toContain("<b>拦截原因：</b>接口缺少必填校验");
+		expect(main.innerHTML).toContain("追查原因");
+	});
+
 	it("静态资源按类型白名单下发,带 ETag,未变化时回 304;不在白名单或不存在的路径 404,不会读到 ui 目录外", async () => {
 		const script = await fetch(`${base}/assets/data.js`);
 		expect(script.status).toBe(200);

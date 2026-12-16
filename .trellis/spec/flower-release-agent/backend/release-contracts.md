@@ -88,7 +88,7 @@ buildBatchMessage(kind: "done" | "failed", project, mrs: MessageContext[], detai
 - 进行中的批(成员处于 `merging` / `deploying` / `observing`,或带 `mergeCommitSha` 的 `deferred`)优先跑完,期间不开新批;例外(核心解死锁):当全部在途成员同属单一批次、均处于合并后 `deferred` 且尚未点任何 job(`played` 为空、`pipelineId` 为空)时,允许吸收同仓新批准的 `queued` MR 合并并并入该批(`batch.members` 追加、`jobs` 重算并集并立即唤醒 `pre-deploy` 跑最新流水线),若无新单成功合并则原推迟批保持不动;已点过任一 job 时严守不吸收。
 - `pre-deploy` 提示词区分两类配置下发方式:不随本次发布 job 自动 apply 的外部资源(如独立 ConfigMap、生产 DDL)必须在点 job 前到线上核实已生效;随发布 job 一并 apply 的 Deployment 清单改动(如合并提交已补齐的 `env`)只需核对最新合并提交与目标流水线已包含即可放行点 job,发布后再经 ACK 复核新副本生效。
 - 人工逃生阀:审批人对话(`actorRole === "approver"`)在 `queued` / `deploying` / `deferred` 且已批准状态下额外注册 `release_fail`(经 `manualAbort` 执行),可手动终止当前单/整批自动上线、清掉 `deferUntil`/`wait`/`recovery` 并立即唤醒同仓上线线释放队列(非审批人不可调用)。
-- 拦截标准写在 `SYSTEM_PROMPT`(优先于 spec 里的「不放行」写法):只有数据损坏或丢失、生产在用功能不可用、按生产当前配置会泄露或越权、合入过 test 或不能合并才 `release_block` / `level=block`;前置条件缺失用 `release_defer`;其余写 warn、risks、postActions。私有 spec `general/block-policy.md` 给细则。
+- 拦截标准写在 `SYSTEM_PROMPT`(优先于 spec 里的「不放行」写法):只有数据损坏或丢失、生产在用功能不可用、因本 MR 改动直接引入或放宽校验导致按生产当前配置会泄露或越权、合入过 test 或不能合并才 `release_block` / `level=block`;存量全站鉴权/网络/配置现状(如全局模拟登录开关、NodePort 边界、既有网关信任头等)只要本 MR 按现网统一鉴权与边界规范接入,不得仅因新增了可调接口就判为加重并拦截,记入 `warn` / `risks` / `postActions` 建议另提安全或运维单治理;前置条件缺失用 `release_defer`;其余写 warn、risks、postActions。私有 spec `general/block-policy.md` 给细则。
 - 合并阶段对每个 `queued` 成员单独走原 `stepMerge`(test 检查、HEAD 守卫、pre-merge 阶段);拦截、退回、推迟、失败的成员清掉 `batch` 并从其余成员的 `batch.members` 移除。
 - 全部合并后 `batch.jobs = mergeJobOrder(各成员 jobs.selected)`;`pipelineId`、`played`、`observeSince`、`deferUntil`、`status`、`result` 通过 `updateBatch` 写到每个成员。
 - `done` / `failed` 多成员时只发一条 `buildBatchMessage`:成功 @全部提单人 + 审批人并附各成员发布后动作,失败只 @审批人;通知键写进每个成员 `notified`。失败只复盘一次。
@@ -149,9 +149,9 @@ decide(state: PanelState | undefined, event: PanelEvent, context: DecideContext)
 
 - 标记:`<!-- release-agent:state:v1:<token> -->`,位于 `<!-- release-agent:panel:start:v1 -->` 与 `...:end:v1 -->` 之间;面板外的作者内容按原样保留(`extractPanel` / `replacePanel` 往返不变)。
 - 勾选框行尾键:`<!-- ra:confirm -->`、`<!-- ra:approve -->`、`<!-- ra:reject -->`、`<!-- ra:recheck -->`、`<!-- ra:job:<name> -->`;只认键,不认可见文字。
-- 重新检查:`RECHECK_STATUSES = {blocked, rejected}` 且没有 `mergeCommitSha` 时才渲染 `ra:recheck`,并且总是渲染为未勾选(一次性动作);`decide` 对审批人的勾选返回 `{kind: "analyze", result, recheck: true}`,编排层把 `recheck` 记进 `recheckRequested` 后排分析。`analyze` 写回时,同一 `analyzedSha` 的 `rejected` 只有带 `recheck` 才被新分析覆盖(`blocked` 本来就会被覆盖)。推迟不在内:到点会自动重新检查,手动重查会与它并发。
+- 重新检查:`RECHECK_STATUSES = {blocked, rejected}` 且没有 `mergeCommitSha` 时才渲染 `ra:recheck`,并且总是渲染为未勾选(一次性动作);`blocked` 时允许 MR 作者、白名单成员与审批人勾选,`rejected` 时仅允许审批人勾选。`decide` 对审批人的勾选返回 `{kind: "analyze", result, recheck: true}`,对 `blocked` 状态作者/白名单的勾选返回 `{kind: "analyze", result, force: true}`(不带 `recheck`,避免分析期间审批人驳回时被覆盖);编排层把 `force` / `recheck` 分别记进 `forceAnalysis` / `recheckRequested` 后排分析。`analyze` 写回时,同一 `analyzedSha` 的 `rejected` 只有带 `recheck` 才被新分析覆盖(`blocked` 本来就会被覆盖)。推迟不在内:到点会自动重新检查,手动重查会与它并发。
 - 勾选差异以本服务最近写入的状态为基准(缓存 → 改动前描述里的有效标记 → 当前描述),不以事件前描述为基准。
-- 授权:确认 / 改 job 只认 `event.actorId === mr.authorId` 或 `config.confirmers` 里的人;批准 / 驳回 / 重新检查只认 `config.approvers`;机器人自身事件(`config.gitlab.botUserId`)直接丢弃;`X-Gitlab-Event-UUID` 去重。
+- 授权:确认 / 改 job 只认 `event.actorId === mr.authorId` 或 `config.confirmers` 里的人;批准 / 驳回 / `rejected` 状态重新检查只认 `config.approvers`;`blocked` 状态重新检查认 MR 作者、`config.confirmers` 与 `config.approvers`;机器人自身事件(`config.gitlab.botUserId`)直接丢弃;`X-Gitlab-Event-UUID` 去重。
 - 合并前 `block()` 清除 `approved` 和批次信息。`guardedClearBlock()` 豁免时也清除旧面板残留的 `approved`。确认对应当前 SHA 且已选 job 时保留 `confirmed` 并转到 `pending_approval`，否则清除确认并转到 `pending_confirm`。豁免后须重新批准。
 - 签名密钥 `RELEASE_STATE_KEY` 只在主容器。
 - `persist` 写回前重新读取 MR 描述与标签,只替换面板部分;配置了 `statusUrl` 时,面板首行附带 `· [查看值班台](<statusUrl>/#mr/<短仓库名>_<iid>)`,未配置时不附带。
@@ -164,9 +164,10 @@ decide(state: PanelState | undefined, event: PanelEvent, context: DecideContext)
 | 白名单成员替作者确认 | `pending_approval`,`confirmed.userId` 记该成员;该成员同时是审批人时不发 `approval` 通知 |
 | 审批人在 `pending_confirm` 直接勾批准 | 至少一个 job 且 `analyzedSha === headSha` 时直接 `queued`,`confirmed` 与 `approved` 都记审批人;`analyzedSha` 不等于 HEAD 时拒绝,等重新分析 |
 | 非审批人批准 / 驳回 | 复位,结果行写原因 |
-| 非审批人勾重新检查 | 复位,结果行写「只有审批人可以重新检查」 |
+| `blocked` 时无关成员勾重新检查 | 复位,结果行写「只有 MR 作者、白名单成员或审批人可以重新检查」 |
+| `rejected` 时非审批人勾重新检查 | 复位,结果行写「已驳回状态只有审批人可以重新检查」 |
 | 不在 `blocked` / `rejected` 或已合并时伪造重新检查勾选 | 复位,结果行写「当前状态不能重新检查」 |
-| 审批人在 `blocked` / `rejected` 勾重新检查 | 结果行写「🔁 审批人要求重新检查」,按当前提交重新分析;无拦截项时回到 `pending_confirm`(确认、批准清空) |
+| 作者 / 白名单在 `blocked`、或审批人在 `blocked` / `rejected` 勾重新检查 | 结果行写「🔁 <角色>要求重新检查,正在按当前提交重新分析」,按当前提交重新分析;无拦截项时回到 `pending_confirm`(确认、批准清空) |
 | 一次事件改了多项操作 | 整体拒绝 |
 | 确认后改 job | 回到 `pending_confirm` |
 | 状态标记被改动(签名失败) | 用基准状态重绘;重启后无有效标记时重新分析 |
@@ -178,7 +179,7 @@ decide(state: PanelState | undefined, event: PanelEvent, context: DecideContext)
 - Normal:作者勾 confirm → `pending_approval` 并 @审批人;审批人勾 approve → `queued`,记录 `approved.sha = mr.sha`。
 - Base/boundary:作者与审批人是同一人时,两步都允许;`confirmers`(默认空)里的人可以替作者调整 job 和确认,批准仍只认审批人。
 - 已批准的 MR 在合并前被拦截时，单 MR 复盘只接收拦截原因。合批复盘和人类对话通过 `analysisFacts` 按当前状态取审批事实。保留旧批准会让面板上的「批准上线」仍被勾选，导致再次勾选无法产生新事件。
-- Boundary:合并前被 agent 拦截、而审批人认为应放行(如 spec 规则已更新)时,审批人勾重新检查 → 重新分析 → 直接批准,合并前检查按最新 spec 重新判断,不需要提单人推空提交。
+- Boundary:合并前被 agent 拦截、外部条件或 spec 规则已更新时,作者、白名单成员或审批人勾重新检查 → 重新分析 → 无拦截项时回到待确认(审批人也可直接批准),不需要提单人推空提交;已驳回时仍仅审批人可原地重新检查。
 - Incorrect use:读取描述里的 `approved` 字段就入队上线。
 - Correct handling:只有真实批准事件产生 `enqueueRelease`;恢复时只信签名有效的标记。
 
@@ -186,8 +187,8 @@ decide(state: PanelState | undefined, event: PanelEvent, context: DecideContext)
 
 - `__tests__/panel.test.ts`:伪造标记解码为 undefined;作者内容往返不变;只读试运行无操作勾选框。
 - `__tests__/orchestrator.test.ts` 覆盖 `queued → blocked → release_clear_block → pending_approval`，断言复盘和对话省略签名审批、批准框复位、重新批准产生新事件且仅合并和部署一次。旧确认失效时作者可重新确认。
-- `__tests__/transition.test.ts`:重新检查只在 `blocked` / `rejected` 且未合并时渲染,审批人勾选返回带 `recheck` 的 analyze,非审批人和排队中的伪造勾选被拒;既不是作者也不在白名单的确认和改 job 被拒、审批人不在白名单时代确认被拒、白名单审批人替作者确认且 `notify` 为空、白名单成员可改 job、非审批人批准被拒、多项操作拒绝、确认后改 job 回退、HEAD 变化不批准。
-- `__tests__/orchestrator.test.ts`:用错误密钥伪造 `queued` 后 `merges` 为空;通知期间作者补充的描述被保留;「审批人重新检查」已拦截时非审批人被拒、审批人重查后回到 `pending_confirm` 且面板不再有重新检查,已驳回时同一提交的新分析覆盖驳回。
+- `__tests__/transition.test.ts`:重新检查只在 `blocked` / `rejected` 且未合并时渲染且文案区分角色,审批人勾选返回带 `recheck` 的 analyze,`blocked` 时作者与白名单勾选返回带 `force` 的 analyze(无关成员被拒),`rejected` 时非审批人被拒,排队中的伪造勾选被拒;新提交返回「检测到新提交,正在重新分析」;既不是作者也不在白名单的确认和改 job 被拒、审批人不在白名单时代确认被拒、白名单审批人替作者确认且 `notify` 为空、白名单成员可改 job、非审批人批准被拒、多项操作拒绝、确认后改 job 回退、HEAD 变化不批准。
+- `__tests__/orchestrator.test.ts`:用错误密钥伪造 `queued` 后 `merges` 为空;通知期间作者补充的描述被保留;「重新检查」已拦截时无关成员被拒、作者与审批人重查后回到 `pending_confirm` 且面板不再有重新检查,已驳回时作者被拒、审批人重查后同一提交的新分析覆盖驳回;对话 `release_recheck` 在 `blocked` 放行作者重跑、在 `rejected` 拒绝作者;提示词包含存量全局问题不转嫁拦截规则。
 
 ---
 
@@ -431,7 +432,7 @@ HTTP:`GET /` → `ui/index.html`(值班台),`GET /timeline` / `GET /ui*` → 302
 - 每轮时间 `turns`:开始取模型消息时间戳;结束取该轮工具里最早的 `step.startedAt`,没有工具取下一条消息时间戳或请求结束时间,不早于开始。
 - `since`:persist 写回时,状态与写回前不同就记当前时间,相同则沿用。`evidence`:`runAgentStage` 把 `release_report_analysis` / `release_merge` / `release_play_jobs` / `release_block` / `release_fail` / `release_report_result` / `release_defer` / `release_defer_until` / `release_wait_until`(执行期间可能写出拦截、失败、推迟的工具)的执行包在 `AsyncLocalStorage` 的 `{ sessionId, toolCallId }` 里(会话 ID 来自执行器 `onBegin`),persist 写出 blocked / failed / deferred 时取该上下文(没有时沿用旧值);状态是其它值时清掉。分析阶段在会话结束后才组装状态写回,`runAgentStage` 返回最后一次上述调用,拦截项来自 agent 上报时用它作依据(合入过 test 等硬检查的拦截不带依据)。
 - 上线单快照:`<状态目录>/releases/<仓库短哈希>-<iid>.json` = `{ project, updatedAt, release }`,persist 写回后与概览时写入,内容与上次相同不重写,写失败只记日志;清理与会话同周期(30 天)。
-- 下一步说明 `next`:待确认「请<作者>在 GitLab MR 面板或钉钉卡片中确认分析结果。」;待审批「<审批人>可在 GitLab MR 面板或钉钉卡片中批准或驳回。」;已拦截提示推新提交或审批人勾「重新检查」;推迟写等待条件与最晚时间或重新检查时间;观察写观察结束时刻;其余按状态给一句。审批人名单取配置 `approvers` 对应的成员名。
+- 下一步说明 `next`:待确认「请<作者>在 GitLab MR 面板或钉钉卡片中确认分析结果。」;待审批「<审批人>可在 GitLab MR 面板或钉钉卡片中批准或驳回。」;已拦截提示推新提交或由作者、白名单成员、审批人在面板勾「重新检查」;推迟写等待条件与最晚时间或重新检查时间;观察写观察结束时刻;其余按状态给一句。审批人名单取配置 `approvers` 对应的成员名。值班台在单据处于重新分析中(会话运行在 `analyze` 阶段或面板结果行提示「正在…重新分析」且最近会话未失败)时以蓝色进行中样式展示,不再把进行中文案放进红色拦截框;确属已拦截且非重查中时直接展示 `block` 拦截原因。
 - 静态资源:扩展名只允许 `.js` `.css` `.svg` `.woff2` `.txt`,每段路径只能是 `[A-Za-z0-9_-][A-Za-z0-9._-]*`;页面 `Cache-Control: no-store`,资源 `no-cache` 加内容哈希 ETag,`If-None-Match` 命中回 304;文件在进程内缓存(运行期间不变);目录缺省为编译产物上一级的 `ui/`,镜像需带上 `apps/release-agent/ui`。
 - 前端:`data.js` 首次取到 `/api/state` 后才依次加载 `icons.js`、`view.js` 与 `app.js`;会话详情点开时才取;订阅 `/api/stream` 防抖 1.5 秒重取,另外每 30 秒重取;正在看的会话一并重取详情;输入框有焦点或对话框打开时推迟重绘。CSP:`default-src 'self'`、`connect-src 'self'`,不允许内联脚本。字体为 Noto Sans SC(GB2312 子集,字重 400–700)与 Noto Sans Mono 子集,OFL 许可随附,子集外的字回退到系统字体。
 
@@ -629,7 +630,7 @@ shutdown(graceMs?: number): Promise<void>;
 - **双入口分级对话纠偏**：
   - 身份仅信任 GitLab Webhook `user.id` 与钉钉 Stream `senderStaffId`（经 `config.members` 映射）；钉钉群消息先立刻回执 200 OK 再异步处理，群聊只放行 `config.dingtalkApp.openConversationId`；
   - GitLab 仅响应非系统 MR 评论且显式包含 `/ra`、`/release-agent`、`@上线助手`、`@release-agent` 或 `@<botUsername>`，忽略机器人自身；
-  - 分级工具边界：`member` 仅 `release_reply`；`author`/`confirmer` 仅只读追问、补充分析与新提交复查（**代码守卫禁止在同一 SHA 上借 `release_report_analysis` 解除 `blocked` 状态**）；`approver` 额外可调用 `release_clear_block`（豁免非硬拦截）、`release_recheck`、`release_resume`、`release_defer*`、`release_wait_until`、`release_update_spec`；**任何角色在对话轮次均绝不注入 `release_merge` 与 `release_play_jobs`**；
+  - 分级工具边界：`member` 仅 `release_reply`；`author`/`confirmer` 仅只读追问、补充分析、`blocked` 状态触发完整重跑（`release_recheck`，同提交 `rejected` 仍由代码守卫拒绝）与新提交复查（**代码守卫仍禁止在同一 SHA 上借 `release_report_analysis` 直接解除 `blocked` 状态**）；`approver` 额外可调用 `release_clear_block`（豁免非硬拦截）、`rejected` 状态 `release_recheck`、`release_resume`、`release_defer*`、`release_wait_until`、`release_update_spec`；**任何角色在对话轮次均绝不注入 `release_merge` 与 `release_play_jobs`**；
   - `guardedClearBlock` 硬守卫：复核 MR 为 `opened`、非草稿、`mr.sha === state.analyzedSha`、未合入 `test` 分支、无合并冲突，任一硬规则失败即拒；通过后把原 `block` 项降级为带 `[审批人 <姓名> 已豁免]` 的 `warn` 并流转到 `pending_confirm` / `pending_approval`；
   - 运行中 `steer` 插话：仅允许向 `analyze`/`observe`/`retro`（作者/白名单/审批人）或同级/低级 `chat` 轮次插话，**绝不向 `pre-merge` / `pre-deploy` 轮次插话**。
 - **值班台可观测**：

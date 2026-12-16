@@ -390,7 +390,14 @@ describe("编排", () => {
 		expect(SUBAGENT_PROMPTS.code_inspector).toContain("仓库域名只作线索");
 	});
 
-	describe("审批人重新检查", () => {
+	it("主协调和代码核查明确区分本 MR 增量缺陷与全站存量配置现状,不将存量全局问题转嫁为拦截", () => {
+		expect(SYSTEM_PROMPT).toContain("存量全局问题不转嫁给业务 MR");
+		expect(SYSTEM_PROMPT).toContain("全局模拟登录开关");
+		expect(SYSTEM_PROMPT).toContain("不得仅因「新增了接口使存量问题多了一个可调目标」就判为加重并拦截");
+		expect(SUBAGENT_PROMPTS.code_inspector).toContain("明确区分本 MR 新引入的缺陷与全站既有存量配置/网络现状");
+	});
+
+	describe("重新检查", () => {
 		/** 第一次分析报一条拦截检查,之后按正常脚本分析 */
 		const blockFirstAnalysis = () => {
 			let blockOnce = true;
@@ -412,31 +419,105 @@ describe("编排", () => {
 			};
 		};
 
-		it("已拦截时审批人勾重新检查:按当前提交重新分析,不再拦截则回到待确认;非审批人被拒绝", async () => {
+		it("已拦截时作者和审批人都可勾重新检查按当前提交重跑;无关成员被拒绝", async () => {
 			const orch = orchestrator(fakeSandbox(), undefined, { runStage: blockFirstAnalysis() });
 			await openAndAnalyze(orch);
 			expect(state(1)?.status).toBe("blocked");
 			expect(gitlab.mr(1).description).toContain("<!-- ra:recheck -->");
 
-			await tickAs(orch, 1, AUTHOR, "recheck", true);
+			await tickAs(orch, 1, 8, "recheck", true);
 			expect(state(1)?.status).toBe("blocked");
-			expect(state(1)?.result).toContain("只有审批人可以重新检查");
+			expect(state(1)?.result).toContain("只有 MR 作者、白名单成员或审批人可以重新检查");
 
-			await tickAs(orch, 1, APPROVER, "recheck", true);
+			await tickAs(orch, 1, AUTHOR, "recheck", true);
 			expect(state(1)?.status).toBe("pending_confirm");
 			expect(state(1)?.analyzedSha).toBe("sha1");
 			expect(gitlab.mr(1).description).not.toContain("<!-- ra:recheck -->");
 		});
 
-		it("已驳回时审批人勾重新检查:同一提交的新分析覆盖驳回,回到待确认", async () => {
+		it("已驳回时只有审批人可勾重新检查;作者勾重新检查被拒绝,审批人重查后覆盖驳回回到待确认", async () => {
 			const orch = orchestrator();
 			await openAndAnalyze(orch);
 			await tickAs(orch, 1, APPROVER, "reject", true);
 			expect(state(1)?.status).toBe("rejected");
 
+			await tickAs(orch, 1, AUTHOR, "recheck", true);
+			expect(state(1)?.status).toBe("rejected");
+			expect(state(1)?.result).toContain("已驳回状态只有审批人可以重新检查");
+
 			await tickAs(orch, 1, APPROVER, "recheck", true);
 			expect(state(1)?.status).toBe("pending_confirm");
 			expect(state(1)?.confirmed).toBeUndefined();
+		});
+
+		it("对话通道 release_recheck:已拦截时作者可触发完整重跑,已驳回时作者仍被代码守卫拒绝", async () => {
+			let blockOnce = true;
+			let rejectError: unknown;
+			const orch = orchestrator(fakeSandbox(), undefined, {
+				runStage: async (run) => {
+					if (run.session.stage === "analyze") {
+						const report = run.tools.find((t) => t.name === "release_report_analysis");
+						await (report?.execute as unknown as (id: string, params: unknown) => Promise<unknown>)("c-an", {
+							summary: blockOnce ? "首次拦截" : "重查通过",
+							jobs: [{ name: "deploy-submit-a", recommended: true, reason: "改动在 a" }],
+							checks: blockOnce ? [{ level: "block", text: "首次拦截" }] : [{ level: "ok", text: "检查通过" }],
+							risks: [],
+							postActions: [],
+						});
+						blockOnce = false;
+						return;
+					}
+					if (run.session.stage === "chat") {
+						const recheck = run.tools.find((t) => t.name === "release_recheck");
+						const reply = run.tools.find((t) => t.name === "release_reply");
+						try {
+							await (recheck?.execute as unknown as (id: string, params: unknown) => Promise<unknown>)("c-re", {
+								reason: "环境已处理请重查",
+							});
+						} catch (error) {
+							rejectError = error;
+						}
+						await (reply?.execute as unknown as (id: string, params: unknown) => Promise<unknown>)("c-rep", {
+							message: "已处理",
+						});
+					}
+				},
+			});
+
+			await openAndAnalyze(orch);
+			expect(state(1)?.status).toBe("blocked");
+
+			// 已拦截时作者经对话调用 release_recheck 触发完整重查,通过后回到待确认
+			await orch.onNoteEvent(
+				{
+					object_kind: "note",
+					user: { id: AUTHOR, name: "作者" },
+					project: { path_with_namespace: PROJECT },
+					merge_request: { iid: 1, target_branch: "prod" },
+					object_attributes: { id: 9101, noteable_type: "MergeRequest", note: "/ra 请重新检查", system: false },
+				},
+				"u-chat-recheck-blocked",
+			);
+			await orch.idle();
+			expect(rejectError).toBeUndefined();
+			expect(state(1)?.status).toBe("pending_confirm");
+
+			// 已驳回时作者经对话调用 release_recheck 仍被代码守卫拒绝
+			await tickAs(orch, 1, APPROVER, "reject", true);
+			expect(state(1)?.status).toBe("rejected");
+			await orch.onNoteEvent(
+				{
+					object_kind: "note",
+					user: { id: AUTHOR, name: "作者" },
+					project: { path_with_namespace: PROJECT },
+					merge_request: { iid: 1, target_branch: "prod" },
+					object_attributes: { id: 9102, noteable_type: "MergeRequest", note: "/ra 请重新检查", system: false },
+				},
+				"u-chat-recheck-rejected",
+			);
+			await orch.idle();
+			expect(String(rejectError)).toContain("当前提交处于已驳回状态");
+			expect(state(1)?.status).toBe("rejected");
 		});
 	});
 
@@ -524,7 +605,7 @@ describe("编排", () => {
 		expect(group?.releases[0]).toMatchObject({
 			status: "blocked",
 			evidence: { sessionId: "sess-2", toolCallId: "call-9" },
-			next: "请作者处理后推新提交,会重新分析;审批人也可以在面板勾「重新检查」。",
+			next: "请作者处理后推新提交,会重新分析;作者、白名单成员或审批人也可以在面板勾「重新检查」。",
 		});
 
 		await tickAs(orch, 1, APPROVER, "recheck", true);

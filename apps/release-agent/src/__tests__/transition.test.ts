@@ -239,15 +239,19 @@ describe("审批", () => {
 	});
 });
 
-describe("审批人重新检查", () => {
+describe("重新检查", () => {
 	const approvals = {
 		confirmed: { userId: AUTHOR, at: "x", sha: "sha1" },
 		approved: { userId: APPROVER, at: "x", sha: "sha1", eventUuid: "e" },
 	};
 
-	it("已拦截、已驳回时面板上有「重新检查」,其它状态和已合并时没有", () => {
-		expect(render(sampleState({ status: "blocked" }))).toContain("<!-- ra:recheck -->");
-		expect(render(sampleState({ status: "rejected" }))).toContain("<!-- ra:recheck -->");
+	it("已拦截、已驳回时面板上有「重新检查」且文案区分角色,其它状态和已合并时没有", () => {
+		const blockedPanel = render(sampleState({ status: "blocked" }));
+		const rejectedPanel = render(sampleState({ status: "rejected" }));
+		expect(blockedPanel).toContain("<!-- ra:recheck -->");
+		expect(blockedPanel).toContain("MR 作者、白名单成员或审批人");
+		expect(rejectedPanel).toContain("<!-- ra:recheck -->");
+		expect(rejectedPanel).toContain("(审批人,按当前提交重新分析)");
 		expect(render(sampleState({ status: "deferred" }))).not.toContain("<!-- ra:recheck -->");
 		expect(render(sampleState({ status: "pending_confirm" }))).not.toContain("<!-- ra:recheck -->");
 		expect(render(sampleState({ status: "blocked", mergeCommitSha: "m1" }))).not.toContain("<!-- ra:recheck -->");
@@ -267,11 +271,49 @@ describe("审批人重新检查", () => {
 		});
 	});
 
-	it("非审批人勾重新检查被拒绝,状态不变", () => {
+	it("已拦截时作者和白名单成员勾重新检查:强制按当前提交重新分析且不带覆写驳回标记", () => {
 		const state = sampleState({ status: "blocked" });
-		const decision = decide(state, event({ changedDescription: tick(render(state), "recheck", true) }), context);
-		expect(decision.kind === "update" && decision.state.status).toBe("blocked");
-		expect(decision.kind === "update" && decision.state.result).toContain("只有审批人可以重新检查");
+		const byAuthor = decide(state, event({ changedDescription: tick(render(state), "recheck", true) }), context);
+		expect(byAuthor).toEqual({
+			kind: "analyze",
+			result: "🔁 12-11 10:00 · 作者要求重新检查,正在按当前提交重新分析",
+			force: true,
+		});
+
+		const byConfirmer = decide(
+			state,
+			event({ actorId: OTHER, changedDescription: tick(render(state), "recheck", true) }),
+			{ ...context, confirmers: [APPROVER, OTHER] },
+		);
+		expect(byConfirmer).toEqual({
+			kind: "analyze",
+			result: "🔁 12-11 10:00 · 白名单成员要求重新检查,正在按当前提交重新分析",
+			force: true,
+		});
+	});
+
+	it("已拦截时无关成员勾重新检查被拒绝,已驳回时非审批人(含作者和白名单)勾重新检查被拒绝", () => {
+		const blocked = sampleState({ status: "blocked" });
+		const outsider = decide(
+			blocked,
+			event({ actorId: OTHER, changedDescription: tick(render(blocked), "recheck", true) }),
+			context,
+		);
+		expect(outsider.kind === "update" && outsider.state.status).toBe("blocked");
+		expect(outsider.kind === "update" && outsider.state.result).toContain("只有 MR 作者、白名单成员或审批人可以重新检查");
+
+		const rejected = sampleState({ status: "rejected" });
+		const byAuthor = decide(rejected, event({ changedDescription: tick(render(rejected), "recheck", true) }), context);
+		expect(byAuthor.kind === "update" && byAuthor.state.status).toBe("rejected");
+		expect(byAuthor.kind === "update" && byAuthor.state.result).toContain("已驳回状态只有审批人可以重新检查");
+
+		const byConfirmer = decide(
+			rejected,
+			event({ actorId: OTHER, changedDescription: tick(render(rejected), "recheck", true) }),
+			{ ...context, confirmers: [APPROVER, OTHER] },
+		);
+		expect(byConfirmer.kind === "update" && byConfirmer.state.status).toBe("rejected");
+		expect(byConfirmer.kind === "update" && byConfirmer.state.result).toContain("已驳回状态只有审批人可以重新检查");
 	});
 
 	it("排队中的单子伪造「重新检查」勾选被拒绝", () => {
@@ -289,9 +331,14 @@ describe("其它事件", () => {
 		expect(decide(undefined, event({}), context).kind).toBe("analyze");
 	});
 
-	it("合并前推新提交需要重新分析", () => {
+	it("合并前推新提交需要重新分析,提示为正在重新分析", () => {
 		const state = sampleState({ status: "queued", approved: { userId: APPROVER, at: "x", sha: "sha1", eventUuid: "e" } });
-		expect(decide(state, event({ newCommits: true }), context).kind).toBe("analyze");
+		const decision = decide(state, event({ newCommits: true }), context);
+		expect(decision.kind).toBe("analyze");
+		if (decision.kind === "analyze") {
+			expect(decision.result).toContain("检测到新提交,正在重新分析");
+			expect(decision.result).not.toContain("已重新分析");
+		}
 	});
 
 	it("只读试运行期间勾选被拒绝", () => {

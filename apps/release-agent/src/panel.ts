@@ -130,8 +130,9 @@ export interface PanelTicks {
 }
 
 /**
- * 审批人可以要求「重新检查」的状态:合并前被拦截或已驳回
+ * 可以要求「重新检查」的状态:合并前被拦截或已驳回
  *
+ * 已拦截允许作者、白名单成员和审批人重查;已驳回仅允许审批人重查。
  * 推迟不在内:推迟到点后服务会自动重新检查,手动重查会和它并发。
  */
 export const RECHECK_STATUSES: ReadonlySet<ReleaseStatus> = new Set(["blocked", "rejected"]);
@@ -376,7 +377,9 @@ export function renderPanel(state: PanelState, context: RenderContext, key: stri
 		lines.push(`- [${state.status === "rejected" ? "x" : " "}] ⛔ 驳回(审批人,理由写在评论里) <!-- ra:reject -->`);
 		// 重新检查是一次性动作,勾选后服务重绘时总是复位为未勾选
 		if (RECHECK_STATUSES.has(state.status) && !state.mergeCommitSha) {
-			lines.push("- [ ] 🔁 重新检查(审批人,按当前提交重新分析) <!-- ra:recheck -->");
+			const recheckHint =
+				state.status === "blocked" ? "MR 作者、白名单成员或审批人,按当前提交重新分析" : "审批人,按当前提交重新分析";
+			lines.push(`- [ ] 🔁 重新检查(${recheckHint}) <!-- ra:recheck -->`);
 		}
 	} else {
 		lines.push("> 当前为只读试运行:面板只提供分析,请按原流程找审批人上线。");

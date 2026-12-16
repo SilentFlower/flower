@@ -649,7 +649,11 @@ export class Orchestrator {
 		if (decision.kind === "analyze") {
 			if (decision.result)
 				await this.persist(project, mr, { ...state, sequence: state.sequence + 1, result: decision.result });
-			this.enqueueAnalysis(project, mr.iid, decision.recheck ? { force: true, recheck: true } : {});
+			this.enqueueAnalysis(
+				project,
+				mr.iid,
+				decision.recheck ? { force: true, recheck: true } : decision.force ? { force: true } : {},
+			);
 			return;
 		}
 		await this.persist(project, mr, decision.state, decision.notify);
@@ -779,7 +783,7 @@ export class Orchestrator {
 				result: resultLine(
 					now,
 					blocked ? "⛔" : "🔍",
-					blocked ? "上线前检查未通过,修复后推新提交会重新分析" : "已完成分析,请作者确认",
+					blocked ? "上线前检查未通过,修复后推新提交会重新分析,也可在面板勾「重新检查」" : "已完成分析,请作者确认",
 				),
 				sequence: (previous?.sequence ?? 0) + 1,
 			};
@@ -2440,7 +2444,7 @@ export class Orchestrator {
 		const owner = {
 			confirm: `提单人 ${mr.authorName}（请确认上线）`,
 			approval: `审批人 ${approverNames}（请审批或驳回）`,
-			blocked: `提单人 ${mr.authorName}（请修复后推新提交，或由审批人重新检查）`,
+			blocked: `提单人 ${mr.authorName}（请修复后推新提交，或在面板勾「重新检查」）`,
 			deferred: `提单人 ${mr.authorName}（请处理推迟原因，或等待到点重试）`,
 			rejected: `提单人 ${mr.authorName}（已被驳回，如需上线请修改后推新提交）`,
 			failed: `审批人 ${approverNames}（上线失败，请查看诊断并人工介入）`,
@@ -2799,7 +2803,7 @@ export class Orchestrator {
 				},
 			};
 
-			// 作者/白名单/审批人:未合并的打开 MR 可补充分析或触发重查(非审批人不能解除同一提交的已拦截状态)
+			// 作者/白名单/审批人:未合并的打开 MR 可补充分析或触发重查(已驳回状态同提交仅审批人可重查;非审批人不可直接借 reportAnalysis 解除拦截)
 			if (
 				(actorRole === "author" || actorRole === "confirmer" || actorRole === "approver") &&
 				freshMr.state === "opened" &&
@@ -2809,15 +2813,8 @@ export class Orchestrator {
 					this.applyChatAnalysis(project, freshMr, allJobs, targetSessionId, actorRole, actorName, value);
 				handlers.recheck = async (reason) => {
 					const latest = (await this.load(project, freshMr.iid)).state;
-					if (
-						latest &&
-						(latest.status === "blocked" || latest.status === "rejected") &&
-						latest.analyzedSha === freshMr.sha &&
-						actorRole !== "approver"
-					) {
-						throw new Error(
-							`当前提交处于${latest.status === "blocked" ? "已拦截" : "已驳回"}状态,只有推新提交或由审批人操作才能重新检查或解除`,
-						);
+					if (latest && latest.status === "rejected" && latest.analyzedSha === freshMr.sha && actorRole !== "approver") {
+						throw new Error("当前提交处于已驳回状态,只有推新提交或由审批人操作才能重新检查或解除");
 					}
 					this.enqueueAnalysis(project, freshMr.iid, { force: true, recheck: actorRole === "approver" });
 					return `已安排重新分析(${reason})`;
@@ -3828,7 +3825,7 @@ export function nextStep(
 			if (state.wait) return `等待条件满足后自动继续:${state.wait.reason}(最晚 ${shortTime(state.wait.deadline)})。`;
 			return state.deferUntil ? `${shortTime(state.deferUntil)} 自动重新检查。` : "到点后自动重新检查。";
 		case "blocked":
-			return `请${context.author}处理后推新提交,会重新分析;${approvers}也可以在面板勾「重新检查」。`;
+			return `请${context.author}处理后推新提交,会重新分析;${context.author}、白名单成员或${approvers}也可以在面板勾「重新检查」。`;
 		case "rejected":
 			return "需要上线时推新提交,会重新分析。";
 		case "failed":
