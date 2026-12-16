@@ -47,6 +47,14 @@ const posixPrograms = {
 	md5sum: {},
 	sha1sum: {},
 	sha256sum: {},
+	cksum: {},
+	// macOS 的 base64 用 -o 写文件。
+	base64: { short: "o", long: ["--output"] },
+	tac: {},
+	df: {},
+	test: {},
+	false: {},
+	type: {},
 	whoami: {},
 	id: {},
 	uname: {},
@@ -54,12 +62,18 @@ const posixPrograms = {
 	date: { short: "s", long: ["--set"] },
 };
 
-// git 的查看子命令。--output 写文件，-O 用分页程序打开结果。
+// sed 的选项白名单：-n、-E、-r、-z 可连写，以及它们的长写法与 --posix。
+const sedOptions = ["--quiet", "--silent", "--regexp-extended", "--zero-terminated", "--posix"];
+// 一条按行打印：p、30p、30,32p、30,$p、$p。
+const sedPrint = /^(?:\$|\d+(?:,(?:\d+|\$))?)?p$/;
+
+// git 的查看子命令。log、diff、show、blame、shortlog、reflog 都认 --output 写文件，所以对所有子命令一律禁止；
+// grep 的 -O 用指定程序打开结果。
 const gitSubcommands = {
 	status: {},
-	diff: { long: ["--output"] },
-	log: { long: ["--output"] },
-	show: { long: ["--output"] },
+	diff: {},
+	log: {},
+	show: {},
 	blame: {},
 	"rev-parse": {},
 	"ls-files": {},
@@ -160,6 +174,8 @@ export function readOnlyCommand(command, { shell, cwd, roots }) {
 		if (!args.every((token) => pathsInside(token, current, paths, shell))) return false;
 		if (name === "git") {
 			if (!gitReadOnly(args)) return false;
+		} else if (shell !== "powershell" && name === "sed") {
+			if (!sedReadOnly(args)) return false;
 		} else if (shell === "powershell") {
 			const rule = powershellCommands[name];
 			if (!rule) return false;
@@ -187,11 +203,57 @@ function optionsAllowed(args, { short = "", long = [], exact = [], operands }) {
 			count++;
 			continue;
 		}
-		if (exact.includes(token)) return false;
-		if (long.some((name) => token === name || token.startsWith(`${name}=`))) return false;
+		if (exact.includes(token) || abbreviates(token, long)) return false;
 		if (!token.startsWith("--") && [...short].some((letter) => token.slice(1).includes(letter))) return false;
 	}
 	return operands === undefined || count <= operands;
+}
+
+/**
+ * sed 只认两种写法：带 -n 的按行打印（可用分号连写，可带文件），或不带文件、从管道读入的单条 s 替换。
+ * -i 改文件、w 写文件、e 执行命令、r 读别的文件、-e/-f 与多行脚本都不在其中，照旧询问。
+ */
+function sedReadOnly(args) {
+	const options = [];
+	const operands = [];
+	let ended = false;
+	for (const token of args) {
+		if (!ended && token === "--") ended = true;
+		else if (!ended && token.startsWith("-") && token !== "-") options.push(token);
+		else operands.push(token);
+	}
+	if (!options.every((option) => /^-[nErz]+$/.test(option) || sedOptions.includes(option))) return false;
+	const [script, ...files] = operands;
+	if (script === undefined || /[\r\n]/.test(script)) return false;
+	const quiet = options.some((option) => option === "--quiet" || option === "--silent" || /^-[nErz]*n/.test(option));
+	if (quiet && script.split(";").every((part) => sedPrint.test(part.trim()))) return true;
+	return !files.length && sedSubstitution(script);
+}
+
+/**
+ * 单条 s 替换：分隔符任意（不能是反斜杠），标记只能是 g p i I m M 与至多一个 1–9 的数字（w 写文件、e 执行都不行）。
+ * 分隔符可能是字母、与标记重叠，所以找到两个未转义的分隔符就停，剩下的全部当作标记核对。
+ */
+function sedSubstitution(script) {
+	const delimiter = script[1];
+	if (script[0] !== "s" || !delimiter || delimiter === "\\") return false;
+	const ends = [];
+	for (let index = 2; index < script.length && ends.length < 2; index++) {
+		if (script[index] === "\\") index++;
+		else if (script[index] === delimiter) ends.push(index);
+	}
+	return ends.length === 2 && /^[gpimIM]*[1-9]?[gpimIM]*$/.test(script.slice(ends[1] + 1));
+}
+
+/**
+ * 长选项是否是某个禁止全名或它的缩写：GNU 工具与 git 都接受唯一前缀（--compress-prog 即 --compress-program）。
+ * @param {string} token 词
+ * @param {string[]} names 禁止的长选项全名
+ * @returns {boolean} 是否命中
+ */
+function abbreviates(token, names) {
+	const flag = token.split("=")[0];
+	return flag.startsWith("--") && flag.length > 2 && names.some((name) => name.startsWith(flag));
 }
 
 /** git 只认查看子命令；全局选项只允许 --no-pager（-c、-C、--git-dir 等都能改变 git 读哪份配置或执行什么）。 */
@@ -200,7 +262,7 @@ function gitReadOnly(args) {
 	while (args[index] === "--no-pager") index++;
 	const sub = args[index];
 	const rest = args.slice(index + 1);
-	if (!sub || sub.startsWith("-")) return false;
+	if (!sub || sub.startsWith("-") || rest.some((token) => abbreviates(token, ["--output"]))) return false;
 	if (gitSubcommands[sub]) return optionsAllowed(rest, gitSubcommands[sub]);
 	if (sub === "branch" || sub === "tag") {
 		const listing = rest.some((token) => token === "-l" || token === "--list");
@@ -218,7 +280,7 @@ function gitReadOnly(args) {
 	if (sub === "config")
 		return (
 			rest.some((token) => configReads.includes(token)) &&
-			!rest.some((token) => configWrites.includes(token) || configWrites.some((name) => token.startsWith(`${name}=`)))
+			!rest.some((token) => configWrites.includes(token) || abbreviates(token, configWrites))
 		);
 	return false;
 }
@@ -285,6 +347,11 @@ function windowsPaths(roots) {
  * 按 posix shell 语法切成各段的词。分隔只认 &&、||、;、| 与换行；重定向只认丢到 /dev/null 与 2>&1。
  * 出现命令替换、变量、子 shell、大括号、后台、输入重定向、注释，或以通配符、减号开头的通配词时返回空：
  * 前者会执行或展开出别的内容，后者可能展开成以「-」开头的文件名，被当成选项。
+ * zsh 也按登录 shell 运行：^（扩展通配的取反）算通配符，词首「=命令名」会换成命令路径、# 是扩展通配，都返回空
+ * （echo === 这类分隔线不受影响：zsh 找不到名为 == 的命令只会报错）。
+ * 例外：git 段里不以「-」开头的词中间、不带逗号与 .. 的大括号（v1^{commit}、HEAD@{1}）bash 不展开，按字面处理
+ * （zsh 的 BRACE_CCL 会把它拆成单个字符，限在 git 修订号里、不拼选项才无害）；
+ * 「--名字=值」的值里带通配时，展开结果只能是同名选项换了值，不会变成别的选项。
  * @returns {string[][] | undefined} 各段的词
  */
 function posixSegments(command) {
@@ -295,7 +362,7 @@ function posixSegments(command) {
 	let glob = false;
 	const push = () => {
 		if (started) {
-			if (glob && (/^[*?[-]/.test(current) || dotGlob(current, /\//))) return false;
+			if (glob && ((/^[*?[^-]/.test(current) && !/^--\w[\w-]*=/.test(current)) || dotGlob(current, /\//))) return false;
 			tokens.push(current);
 		}
 		current = "";
@@ -357,10 +424,15 @@ function posixSegments(command) {
 			const target = redirectTarget(command, next === ">" ? index + 2 : index + 1);
 			if (!target || !["/dev/null", "&1", "&2"].includes(target.value)) return undefined;
 			index = target.end - 1;
-		} else if ("$`(){}<".includes(character) || (character === "#" && !started)) {
+		} else if (character === "{" && started && tokens[0] === "git" && !current.startsWith("-")) {
+			const literal = /^\{[\w-]*\}/.exec(command.slice(index))?.[0];
+			if (!literal) return undefined;
+			current += literal;
+			index += literal.length - 1;
+		} else if ("$`(){}<#".includes(character) || (character === "=" && !started && /^[\w./+-]/.test(next ?? ""))) {
 			return undefined;
 		} else {
-			if ("*?[".includes(character)) glob = true;
+			if ("*?[^".includes(character)) glob = true;
 			current += character;
 			started = true;
 		}
@@ -376,7 +448,7 @@ function posixSegments(command) {
  * @returns {boolean} 是否有这样的段
  */
 function dotGlob(token, separator) {
-	return token.split(separator).some((segment) => segment.startsWith(".") && /[*?[]/.test(segment));
+	return token.split(separator).some((segment) => segment.startsWith(".") && /[*?[^]/.test(segment));
 }
 
 /** 重定向的目标：跳过空白后取 &1、&2 或一个不含引号与特殊字符的词。 */

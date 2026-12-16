@@ -8,7 +8,7 @@ import { startMockModel } from "./mock-model.mjs";
 
 // 只读命令与群内共享审批的 Windows 实机验收：本机工作区（PowerShell）的查看命令与 git status 不出审批卡；
 // 删除命令出卡；写 .git 内的文件出卡并标「Git 内部文件」；群里「本群内」批准后另一位伙伴同一命令不再询问；
-// 可选的 WSL 工作区里带 cd 的复合查看命令不出卡。
+// 可选的 WSL 工作区里带 cd 与 sed 按行打印的复合查看命令不出卡。
 const [productArg, evidenceArg, toolingArg, gitArg, wslArg] = process.argv.slice(2);
 assert(
 	process.platform === "win32" && toolingArg,
@@ -209,19 +209,21 @@ try {
 	);
 
 	if (wslArg) {
-		step("五、WSL 工作区：带 cd 的复合查看命令不出审批卡");
+		step("五、WSL 工作区：带 cd 与 sed 按行打印的复合查看命令不出审批卡");
 		await mkdir(wslArg, { recursive: true });
 		await writeFile(join(wslArg, "a.txt"), "第一行\n第二行\n");
 		const linux = `/${wslArg.replace(/^\\\\wsl(?:\$|\.localhost)\\[^\\]+\\/i, "").replaceAll("\\", "/")}`;
 		await pickFolder(wslArg);
 		const wsl = await evaluate(() => window.flower.chooseWorkspace());
 		await evaluate((id) => window.flower.selectSession(id), wsl);
-		script("main", run(`cd ${linux} && head -1 a.txt && echo "===" && wc -l a.txt`));
+		script("main", run(`cd ${linux} && head -1 a.txt && echo "===" && sed -n '2p' a.txt && wc -l a.txt`));
 		row = await ask(wsl, "看一下 WSL 里的文件", true);
 		assert.equal(row.status, "succeeded");
-		assert.match(row.text, /第一行[\s\S]*===[\s\S]*2 a\.txt/);
+		assert.match(row.text, /第一行[\s\S]*===[\s\S]*第二行[\s\S]*2 a\.txt/);
 		assert.equal((await state()).approval, undefined);
-		results.push(`WSL 工作区里 \`cd ${linux} && head -1 a.txt && echo "===" && wc -l a.txt\` 不出审批卡，结果直接返回`);
+		results.push(
+			`WSL 工作区里 \`cd ${linux} && head -1 a.txt && echo "===" && sed -n '2p' a.txt && wc -l a.txt\` 不出审批卡，结果直接返回`,
+		);
 	}
 
 	await writeFile(join(evidence, "只读命令验收.json"), `${JSON.stringify({ results }, null, "\t")}\n`);

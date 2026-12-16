@@ -75,10 +75,11 @@ test("自动编辑：只读命令直接运行，其余命令与 .git 写入询�
 		return history.at(-1);
 	};
 
-	// 一、只读的复合命令、git status 不出审批卡，直接运行。
-	script("main", run(`cd ${workspace} && head -1 a.txt && wc -l a.txt && git status --short`));
+	// 一、只读的复合命令（含 sed 按行打印）、git status 不出审批卡，直接运行。
+	script("main", run(`cd ${workspace} && head -1 a.txt && sed -n '2p' a.txt && wc -l a.txt && git status --short`));
 	let reply = await ask("看一下文件", true);
 	assert.match(reply.text, /第一行/);
+	assert.match(reply.text, /第二行/);
 	assert.match(reply.text, /2 a\.txt/);
 	assert.equal((await api.state()).approval, undefined);
 
