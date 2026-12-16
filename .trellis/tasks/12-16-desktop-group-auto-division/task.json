@@ -1,0 +1,48 @@
+{
+  "id": "desktop-group-auto-division",
+  "name": "desktop-group-auto-division",
+  "title": "Desktop：群聊自动判断要不要分工",
+  "description": "",
+  "status": "completed",
+  "dev_type": null,
+  "scope": null,
+  "package": "flower-desktop",
+  "priority": "P2",
+  "creator": "silentflower",
+  "assignee": "silentflower",
+  "createdAt": "2026-12-16",
+  "completedAt": "2026-12-16",
+  "closeout": {
+    "status": "closed",
+    "closedAt": "2026-12-16T12:14:37Z",
+    "blockers": []
+  },
+  "branch": null,
+  "base_branch": "main",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [],
+  "parent": null,
+  "relatedFiles": [],
+  "notes": "",
+  "meta": {},
+  "progress": {
+    "updatedAt": "2026-12-16T12:14:37+00:00",
+    "completedSteps": [
+      "判断提示词与解析",
+      "群开关字段",
+      "judging 轮次与改为讨论",
+      "Main 判断调用与 IPC",
+      "界面与群设置",
+      "单测与集成测试",
+      "Windows 验收",
+      "规范与文档",
+      "CHK-001 修复"
+    ],
+    "partialStep": null,
+    "nextStep": "随 0.1.16 发版；路线图下一项为记忆",
+    "notes": ""
+  }
+}
