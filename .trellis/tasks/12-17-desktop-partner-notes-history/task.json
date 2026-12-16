@@ -1,0 +1,43 @@
+{
+  "id": "desktop-partner-notes-history",
+  "name": "desktop-partner-notes-history",
+  "title": "Desktop：伙伴笔记版本历史与撤销整理",
+  "description": "",
+  "status": "completed",
+  "dev_type": null,
+  "scope": null,
+  "package": "flower-code-reviewer",
+  "priority": "P2",
+  "creator": "silentflower",
+  "assignee": "silentflower",
+  "createdAt": "2026-12-17",
+  "completedAt": "2026-12-16",
+  "closeout": {
+    "status": "closed",
+    "closedAt": "2026-12-16T18:27:39Z",
+    "blockers": []
+  },
+  "branch": null,
+  "base_branch": "main",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [],
+  "parent": "12-17-desktop-partner-capabilities",
+  "relatedFiles": [],
+  "notes": "",
+  "meta": {},
+  "progress": {
+    "completedSteps": [
+      "memory.mjs：版本历史另存 memory-partner-history.json，改笔记前留版本（编辑、删除、清空、整理、恢复），恢复与撤销整理，历史读不出时暂停会丢内容的改动",
+      "Main 两个 IPC 与 preload；伙伴页「版本历史」「撤销整理」与清空文案，记忆页全部清空文案",
+      "Check-All 修复：CHK-001 同步设计文案，FBK-001 历史读不出时删伙伴与全部清空记日志、读回补删，CHK-002 测试文件格式",
+      "单测、集成测试与 Windows 验收（verify-partners 新增版本历史与撤销整理两段、verify-memory 回归）；说明文档与规范更新"
+    ],
+    "partialStep": null,
+    "nextStep": "父任务 12-17-desktop-partner-capabilities 的下一个子任务：专属技能与资料（12-17-desktop-partner-skills-knowledge）规划",
+    "notes": "父任务与其余三个子任务的规划文件尚未提交，随后续子任务一起提交",
+    "updatedAt": "2026-12-16T18:27:39Z"
+  }
+}
