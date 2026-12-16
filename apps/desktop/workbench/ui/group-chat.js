@@ -3,7 +3,8 @@
 	const memberStates = { stopped: "已停止", failed: "未完成", interrupted: "已中断" };
 	const roundEnds = {
 		quiet: "伙伴们说完了",
-		limit: "已到这一轮的上限（3 圈或 10 条）",
+		// 到上限与一圈没人说话一样收尾（同 Cindy），上限写在群设置的说明里。
+		limit: "伙伴们说完了",
 		stopped: "这一轮已停止",
 		"plan-done": "分工完成",
 	};

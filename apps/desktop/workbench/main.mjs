@@ -438,7 +438,6 @@ export function launchWorkbench() {
 		finished(group, end) {
 			const viewing = group.id === workbench.selected && Boolean(window?.isFocused());
 			const notices = {
-				limit: "已到这一轮的上限",
 				stopped: "这一轮已停止",
 				"plan-ready": "分工计划已拟好",
 				"plan-paused": "分工有一步失败",
