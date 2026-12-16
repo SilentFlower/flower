@@ -1,0 +1,166 @@
+{
+  "id": "desktop-readonly-commands-sed",
+  "name": "desktop-readonly-commands-sed",
+  "title": "Desktop：只读命令补充 sed 打印与替换、git 大括号修订号、选项值通配",
+  "description": "",
+  "status": "completed",
+  "dev_type": null,
+  "scope": null,
+  "package": "flower-code-reviewer",
+  "priority": "P2",
+  "creator": "silentflower",
+  "assignee": "silentflower",
+  "createdAt": "2026-12-16",
+  "completedAt": "2026-12-16",
+  "closeout": {
+    "status": "closed",
+    "closedAt": "2026-12-16T05:19:41Z",
+    "blockers": []
+  },
+  "branch": null,
+  "base_branch": "main",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [],
+  "parent": null,
+  "relatedFiles": [],
+  "notes": "",
+  "meta": {
+    "intentRouting": {
+      "autoCreated": true,
+      "createdAt": "2026-12-16T04:08:59Z",
+      "contextKey": "claude_0961763c-a631-4e65-871c-8141347a873f",
+      "implementationStarted": false,
+      "baseline": {
+        "head": "d3f8ae598682dad78fbc3b8f6769fa6f96dee418",
+        "status": [
+          {
+            "status": " M",
+            "path": ".trellis/spec/flower-release-agent/backend/release-contracts.md"
+          },
+          {
+            "status": " M",
+            "path": "apps/desktop/README.Windows.txt"
+          },
+          {
+            "status": " M",
+            "path": "apps/desktop/workbench/ui/README.md"
+          },
+          {
+            "status": " M",
+            "path": "apps/release-agent/src/__tests__/orchestrator.test.ts"
+          },
+          {
+            "status": " M",
+            "path": "apps/release-agent/src/__tests__/panel.test.ts"
+          },
+          {
+            "status": " M",
+            "path": "apps/release-agent/src/__tests__/transition.test.ts"
+          },
+          {
+            "status": " M",
+            "path": "apps/release-agent/src/agent/prompts.ts"
+          },
+          {
+            "status": " M",
+            "path": "apps/release-agent/src/agent/tools.ts"
+          },
+          {
+            "status": " M",
+            "path": "apps/release-agent/src/orchestrator.ts"
+          },
+          {
+            "status": " M",
+            "path": "apps/release-agent/src/panel.ts"
+          },
+          {
+            "status": " M",
+            "path": "apps/release-agent/src/transition.ts"
+          },
+          {
+            "status": " M",
+            "path": "apps/release-agent/ui/assets/app.js"
+          }
+        ],
+        "repositories": [
+          {
+            "root": ".",
+            "head": "d3f8ae598682dad78fbc3b8f6769fa6f96dee418",
+            "status": [
+              {
+                "status": " M",
+                "path": ".trellis/spec/flower-release-agent/backend/release-contracts.md"
+              },
+              {
+                "status": " M",
+                "path": "apps/desktop/README.Windows.txt"
+              },
+              {
+                "status": " M",
+                "path": "apps/desktop/workbench/ui/README.md"
+              },
+              {
+                "status": " M",
+                "path": "apps/release-agent/src/__tests__/orchestrator.test.ts"
+              },
+              {
+                "status": " M",
+                "path": "apps/release-agent/src/__tests__/panel.test.ts"
+              },
+              {
+                "status": " M",
+                "path": "apps/release-agent/src/__tests__/transition.test.ts"
+              },
+              {
+                "status": " M",
+                "path": "apps/release-agent/src/agent/prompts.ts"
+              },
+              {
+                "status": " M",
+                "path": "apps/release-agent/src/agent/tools.ts"
+              },
+              {
+                "status": " M",
+                "path": "apps/release-agent/src/orchestrator.ts"
+              },
+              {
+                "status": " M",
+                "path": "apps/release-agent/src/panel.ts"
+              },
+              {
+                "status": " M",
+                "path": "apps/release-agent/src/transition.ts"
+              },
+              {
+                "status": " M",
+                "path": "apps/release-agent/ui/assets/app.js"
+              }
+            ],
+            "worktreeDiffSha256": "2e3158171c5a41be024185e9b19aa9a9e4bc5f285cbe40ce8cf159b513c4ed07",
+            "indexDiffSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "untracked": [],
+            "conflicts": [],
+            "integration": [],
+            "fingerprint": "11548bf1732a8288cb7eb0de584bfb02f102e84a3fa99253f8aae57c63ab90b9"
+          }
+        ],
+        "fingerprint": "93d0cedfb06aaf224c662e96fce422e1214d689aab32b870b2438183971ca222"
+      }
+    }
+  },
+  "progress": {
+    "updatedAt": "2026-12-16T05:19:41+00:00",
+    "completedSteps": [
+      "只读判定补 sed 按行打印与管道替换、git 字面大括号、选项值通配与查看命令",
+      "Check-All 修复：长选项缩写、git --output、zsh 扩展语法",
+      "单测、集成测试与 Windows 验收（ro-sed-candidate-1、2）",
+      "规范更新"
+    ],
+    "partialStep": null,
+    "nextStep": "伙伴与群聊发版（0.1.15）由你决定；awk、for 循环、node -e 等仍询问，想再少弹可另开 AI 自动审批任务",
+    "notes": ""
+  }
+}
