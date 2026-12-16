@@ -382,7 +382,7 @@ export function createReleaseTools(handlers: StageHandlers): AgentTool[] {
 				label: "豁免非硬拦截",
 				description: [
 					"审批人专属:豁免当前 MR 的非硬规则拦截项,把拦截项降级为告警并把状态放行到待确认(或已同 SHA 确认时放行到待审批)。",
-					"服务会先在代码层复核全部硬规则(MR 处于打开状态、非草稿、HEAD SHA 未变化、未合入 test 分支、无合并冲突),任一硬规则不满足会拒绝豁免。",
+					"服务会先在代码层复核全部硬规则(MR 处于打开状态、非草稿、HEAD SHA 未变化、未混入 test 分支提交、无合并冲突),任一硬规则不满足会拒绝豁免。",
 					"本工具只放行到确认/审批环节,不会直接批准、合并或点 job。",
 				].join("\n"),
 				parameters: Type.Object({ reason: Type.String({ description: "审批人豁免理由与核实依据" }) }),

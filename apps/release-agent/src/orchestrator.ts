@@ -717,8 +717,8 @@ export class Orchestrator {
 		const testMerges = await findTestMerges(this.deps.sandbox, ref, mr.sha);
 		checks.push(
 			testMerges.length > 0
-				? { level: "block", text: `源分支合入过 ${project.testBranch} 分支:${testMerges.join(";")}` }
-				: { level: "ok", text: `未合入 ${project.testBranch} 分支` },
+				? { level: "block", text: `源分支混入 ${project.testBranch} 分支提交:${testMerges.join(";")}` }
+				: { level: "ok", text: `未混入 ${project.testBranch} 分支提交` },
 		);
 		checks.push(...mergeabilityChecks(mr));
 
@@ -1373,7 +1373,7 @@ export class Orchestrator {
 		await prepareRepo(this.deps.sandbox, ref, mr.iid);
 		const testMerges = await findTestMerges(this.deps.sandbox, ref, mr.sha);
 		const hardBlock = [
-			...(testMerges.length > 0 ? [`源分支合入过 ${project.testBranch} 分支:${testMerges.join(";")}`] : []),
+			...(testMerges.length > 0 ? [`源分支混入 ${project.testBranch} 分支提交:${testMerges.join(";")}`] : []),
 			...mergeabilityChecks(mr)
 				.filter((check) => check.level === "block")
 				.map((check) => check.text),
@@ -3105,8 +3105,8 @@ export class Orchestrator {
 		const testMerges = await findTestMerges(this.deps.sandbox, ref, mr.sha);
 		const hardChecks: CheckItem[] = [
 			testMerges.length > 0
-				? { level: "block", text: `源分支合入过 ${project.testBranch} 分支:${testMerges.join(";")}` }
-				: { level: "ok", text: `未合入 ${project.testBranch} 分支` },
+				? { level: "block", text: `源分支混入 ${project.testBranch} 分支提交:${testMerges.join(";")}` }
+				: { level: "ok", text: `未混入 ${project.testBranch} 分支提交` },
 			...mergeabilityChecks(mr),
 		];
 		const reasons: Record<string, string> = {};
@@ -3175,7 +3175,7 @@ export class Orchestrator {
 	/**
 	 * 审批人受守卫豁免非硬规则拦截
 	 *
-	 * 硬守卫:MR 必须打开、非草稿、HEAD 未变、未合入 test 分支、无合并冲突;
+	 * 硬守卫:MR 必须打开、非草稿、HEAD 未变、未混入 test 分支提交、无合并冲突;
 	 * 任一硬规则失败直接抛错拒绝。通过后仅放行到待确认/待审批,不直接批准或合并。
 	 */
 	private async guardedClearBlock(
@@ -3198,7 +3198,7 @@ export class Orchestrator {
 			}
 			const testMerges = await findTestMerges(this.deps.sandbox, ref, mr.sha);
 			const hardBlocks = [
-				...(testMerges.length > 0 ? [`源分支合入过 ${project.testBranch} 分支:${testMerges.join(";")}`] : []),
+				...(testMerges.length > 0 ? [`源分支混入 ${project.testBranch} 分支提交:${testMerges.join(";")}`] : []),
 				...mergeabilityChecks(mr)
 					.filter((check) => check.level === "block")
 					.map((check) => check.text),

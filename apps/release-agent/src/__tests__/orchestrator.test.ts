@@ -397,6 +397,12 @@ describe("编排", () => {
 		expect(SUBAGENT_PROMPTS.code_inspector).toContain("明确区分本 MR 新引入的缺陷与全站既有存量配置/网络现状");
 	});
 
+	it("主协调系统提示明确区分「源分支混入 test 提交」与「功能分支向 test 提测合入」,禁止反向误拦", () => {
+		expect(SYSTEM_PROMPT).toContain("源分支混入 test 提交(从 test 拉出或反向 merge 了 test)");
+		expect(SYSTEM_PROMPT).toContain("是否混入 test 提交以系统确定性硬检查为准");
+		expect(SYSTEM_PROMPT).toContain("不得因源分支曾合并到 test 而拦截");
+	});
+
 	describe("重新检查", () => {
 		/** 第一次分析报一条拦截检查,之后按正常脚本分析 */
 		const blockFirstAnalysis = () => {
@@ -662,7 +668,7 @@ describe("编排", () => {
 		const orch = orchestrator(fakeSandbox({ testCommits: "c1\n" }));
 		await openAndAnalyze(orch);
 		expect(state(1)?.status).toBe("blocked");
-		expect(state(1)?.analysis.checks.find((check) => check.level === "block")?.text).toContain("合入过 test");
+		expect(state(1)?.analysis.checks.find((check) => check.level === "block")?.text).toContain("混入 test 分支提交");
 		expect(sent.at(-1)?.atUserIds).toEqual(["ding-author"]);
 		await tickAs(orch, 1, AUTHOR, "confirm", true);
 		expect(state(1)?.status).toBe("blocked");
