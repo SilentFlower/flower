@@ -6,7 +6,15 @@
  * 任何非法勾选都整体拒绝:返回原状态并附原因,重绘面板后勾选自然复位。
  */
 
-import { type PanelState, type PanelTicks, parseTicks, RECHECK_STATUSES, shortTime } from "./panel.js";
+import {
+	type DepSpec,
+	depKey,
+	type PanelState,
+	type PanelTicks,
+	parseTicks,
+	RECHECK_STATUSES,
+	shortTime,
+} from "./panel.js";
 
 /** 通知键(用于去重) */
 export type NotifyKey = "confirm" | "approval" | "rejected" | "done" | "failed" | "blocked" | "deferred";
@@ -85,8 +93,11 @@ export function decide(state: PanelState | undefined, event: PanelEvent, context
 	const jobChanged =
 		nextSelected.length !== state.jobs.selected.length ||
 		nextSelected.some((job, index) => job !== state.jobs.selected[index]);
+	const prevDeps = state.dependsOn ?? [];
+	const nextDeps = resolveSelectedDeps(prevDeps, ticks);
+	const depChanged = nextDeps.length !== prevDeps.length;
 	const actions = changedActions(state, ticks);
-	if (!jobChanged && actions.length === 0) {
+	if (!jobChanged && !depChanged && actions.length === 0) {
 		return event.stateIntact ? { kind: "ignore" } : restore(state, event, "状态标记被改动,已恢复");
 	}
 	if (!context.executeEnabled) return reject(state, event, "只读试运行期间面板不接受勾选");
@@ -113,6 +124,27 @@ export function decide(state: PanelState | undefined, event: PanelEvent, context
 			// 审批人看到的必须是最终选择与顺序,确认后再改 job 或顺序都要重新确认
 			next = { ...next, status: "pending_confirm", confirmed: undefined };
 			next.result = resultLine(event.now, "✏️", `${who}${changeLabel},请重新确认`);
+		}
+	}
+
+	if (depChanged) {
+		if (!canPrepare && !isApprover) return reject(state, event, "只有 MR 作者、白名单成员或审批人可以调整前置依赖");
+		if (next.status !== "pending_confirm" && next.status !== "pending_approval") {
+			return reject(state, event, "当前状态下前置依赖已锁定");
+		}
+		next.dependsOn = nextDeps.length > 0 ? nextDeps : undefined;
+		const depActor = isAuthor ? "作者" : isApprover ? "审批人" : "白名单成员";
+		if (next.status === "pending_approval") {
+			// 确认后改动前置依赖须退回待确认并清掉旧审批通知键,确保确认人与审批人核对最终依赖
+			next = {
+				...next,
+				status: "pending_confirm",
+				confirmed: undefined,
+				notified: next.notified.filter((key) => key !== "approval"),
+			};
+			next.result = resultLine(event.now, "✏️", `${depActor}移除了前置依赖,请重新确认`);
+		} else {
+			next.result = resultLine(event.now, "✏️", `${depActor}移除了前置依赖`);
 		}
 	}
 
@@ -260,6 +292,20 @@ function resolveSelectedJobs(jobs: PanelState["jobs"], ticks: PanelTicks): strin
 		if (isChecked(job) && !preserved.includes(job)) preserved.push(job);
 	}
 	return preserved;
+}
+
+/**
+ * 按面板勾选状态过滤已声明的前置依赖
+ *
+ * 只认状态中已有依赖的勾选值,组员在面板中手写未登记的 `ra:dep:` 行会被直接忽略;
+ * 若旧面板缺失某条依赖的勾选框(undefined),默认保留以免误删。
+ *
+ * @param deps 当前状态中已声明的前置依赖
+ * @param ticks 面板勾选解析结果
+ * @returns 保留后的前置依赖列表
+ */
+function resolveSelectedDeps(deps: DepSpec[], ticks: PanelTicks): DepSpec[] {
+	return deps.filter((dep) => ticks.deps.get(depKey(dep.project, dep.iid)) ?? true);
 }
 
 function changedActions(

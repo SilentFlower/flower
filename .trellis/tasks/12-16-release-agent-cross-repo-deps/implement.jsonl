@@ -1,0 +1,2 @@
+{"file": ".trellis/spec/flower-release-agent/backend/index.md", "reason": "flower-release-agent 后端开发清单、模块职责与质量门禁"}
+{"file": ".trellis/spec/flower-release-agent/backend/release-contracts.md", "reason": "面板签名、勾选鉴权、同仓合批、等待推迟与值班台可执行契约"}

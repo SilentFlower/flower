@@ -10,7 +10,15 @@
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import * as Type from "typebox";
 import { ACK_RESOURCES } from "../ack.js";
-import type { CheckItem } from "../panel.js";
+import type { CheckItem, DepMilestone } from "../panel.js";
+
+/** agent 上报或登记的单条跨仓前置依赖入参 */
+export interface DepInput {
+	project: string;
+	iid: number;
+	until?: DepMilestone | undefined;
+	reason: string;
+}
 
 /** 分析阶段的上报内容 */
 export interface AnalysisReport {
@@ -19,6 +27,8 @@ export interface AnalysisReport {
 	checks: CheckItem[];
 	risks: string[];
 	postActions: string[];
+	/** 可选:本 MR 依赖先上线的其它受管仓库 prod MR 列表 */
+	dependsOn?: DepInput[] | undefined;
 }
 
 /** 观察阶段的上报内容 */
@@ -46,6 +56,10 @@ export interface StageHandlers {
 		reason: string;
 		recovery?: string | undefined;
 	}): Promise<string>;
+	/** 登记跨仓前置 MR 等待,上游达标后事件驱动自动唤醒 */
+	waitMr?(input: { deps: DepInput[]; reason: string; recovery?: string | undefined }): Promise<string>;
+	/** 新增、调整或清空跨仓前置依赖列表 */
+	setDeps?(input: { deps: DepInput[]; reason: string }): Promise<string>;
 	block?(reason: string): Promise<string>;
 	fail?(reason: string): Promise<string>;
 	reportResult?(report: ResultReport): Promise<string>;
@@ -83,6 +97,20 @@ const checkSchema = Type.Object({
 	}),
 });
 
+/** 单条跨仓前置依赖参数结构(供分析上报、等待前置单和对话调整共用) */
+const depInputSchema = Type.Object({
+	project: Type.String({
+		description: "受管上游仓库路径或唯一短仓名(如 digital-ai-projects/xhgj-ai-sprite 或 xhgj-ai-sprite)",
+	}),
+	iid: Type.Number({ description: "上游 prod MR 编号(正整数)" }),
+	until: Type.Optional(
+		Type.Union([Type.Literal("deployed"), Type.Literal("done")], {
+			description: "放行节点:默认 deployed(上游部署校验全过进入 observing/done 即放行);高风险联动才填 done(须观察完成)",
+		}),
+	),
+	reason: Type.String({ description: "一句话说明为什么要等这张上游 MR 先上线(建议 40 字以内)" }),
+});
+
 /** 三种等待方式共用同一结论口径：展示在值班台单行卡片、面板结果行和通知首行，必须结论前置且精炼。 */
 const waitReason = Type.String({
 	description:
@@ -115,6 +143,8 @@ export function createReleaseTools(handlers: StageHandlers): AgentTool[] {
 		defer,
 		deferUntil,
 		waitUntil,
+		waitMr,
+		setDeps,
 		block,
 		fail,
 		reportResult,
@@ -183,6 +213,12 @@ export function createReleaseTools(handlers: StageHandlers): AgentTool[] {
 						Type.String({ description: "一句核心风险与影响（结论前置，建议 50 字以内，不以文件名或行号开头）" }),
 					),
 					postActions: Type.Array(Type.String({ description: "一句发布后需谁验证或观察什么（建议 60 字以内）" })),
+					dependsOn: Type.Optional(
+						Type.Array(depInputSchema, {
+							description:
+								"可选:本 MR 强依赖先上线的其它受管仓库 prod MR 列表(仅填已知事实中真实存在的上游 MR;上游尚未提 prod MR 时不填此字段,改写进 checks/risks)。",
+						}),
+					),
 				}),
 				async execute(_id, params) {
 					return text(await reportAnalysis(params));
@@ -291,6 +327,46 @@ export function createReleaseTools(handlers: StageHandlers): AgentTool[] {
 				}),
 				async execute(_id, params) {
 					return text(await waitUntil(params));
+				},
+			}),
+		);
+	}
+	if (waitMr) {
+		tools.push(
+			tool({
+				name: "release_wait_mr",
+				label: "等待前置单",
+				description: [
+					"依赖其它受管仓库的一张或多张 prod MR 先上线时调用(优先于 release_wait_until 轮询 ACK)。",
+					"服务会校验目标仓库受管、MR 存在且不成环,挂起当前单(合并前不合入 prod、不阻塞同仓其它无关单),并在上游达到目标节点(默认 deployed 即部署校验通过进入 observing/done)后事件驱动秒级唤醒。",
+					"若上游进入 failed/blocked/rejected 或关闭,服务保持当前单暂停并立刻通知审批人与提单人。",
+				].join("\n"),
+				parameters: Type.Object({
+					deps: Type.Array(depInputSchema, { minItems: 1, description: "至少一项受管仓库前置 MR" }),
+					reason: waitReason,
+					recovery: waitRecovery,
+				}),
+				async execute(_id, params) {
+					return text(await waitMr(params));
+				},
+			}),
+		);
+	}
+	if (setDeps) {
+		tools.push(
+			tool({
+				name: "release_set_deps",
+				label: "设置前置依赖",
+				description: [
+					"新增、替换或清空当前未合并 MR 的跨仓前置依赖列表(传空数组表示清空全部前置依赖)。",
+					"服务会校验角色权限、目标仓库受管、MR 存在且不成环;待审批状态下改动会退回待确认重新确认。",
+				].join("\n"),
+				parameters: Type.Object({
+					deps: Type.Array(depInputSchema, { description: "完整的新前置依赖列表;传空数组表示清空" }),
+					reason: Type.String({ description: "一句简短说明变更前置依赖的原因" }),
+				}),
+				async execute(_id, params) {
+					return text(await setDeps(params));
 				},
 			}),
 		);

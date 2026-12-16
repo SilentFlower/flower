@@ -155,6 +155,7 @@ const STAGE_CONCLUSION_TOOLS = new Set([
 	"release_defer",
 	"release_defer_until",
 	"release_wait_until",
+	"release_wait_mr",
 ]);
 
 type TerminalEvent = Extract<RuntimeEvent, { type: "terminal" }>;

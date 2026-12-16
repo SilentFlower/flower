@@ -1,0 +1,2 @@
+{"file": ".trellis/spec/flower-release-agent/backend/index.md", "reason": "校验构建、typecheck、biome 与 vitest 门禁要求"}
+{"file": ".trellis/spec/flower-release-agent/backend/release-contracts.md", "reason": "逐条核对面板签名、守卫不变式、等待机制与值班台契约回归"}

@@ -484,4 +484,73 @@ describe("job 发布顺序保留与调整", () => {
 		if (addJob.kind !== "update") return;
 		expect(addJob.state.jobs.selected).toEqual(["deploy-submit-b", "deploy-submit-a", "deploy-submit-c"]);
 	});
+
+	it("作者、白名单或审批人可在批准前取消勾选前置依赖,待审批下移除退回待确认;无关成员、锁定状态与手写伪造行均不生效", () => {
+		const dep1 = { project: "g/sprite", iid: 1657, until: "deployed" as const, reason: "前端先上" };
+		const dep2 = { project: "g/sprite", iid: 1658, until: "done" as const, reason: "观察完成" };
+		const pending = sampleState({ dependsOn: [dep1, dep2] });
+
+		// 作者在待确认下取消勾选第一条前置依赖
+		const d1 = decide(
+			pending,
+			event({ actorId: AUTHOR, changedDescription: tick(render(pending), "dep:g/sprite#1657", false) }),
+			context,
+		);
+		expect(d1.kind).toBe("update");
+		if (d1.kind !== "update") return;
+		expect(d1.state.dependsOn).toEqual([dep2]);
+		expect(d1.state.result).toContain("作者移除了前置依赖");
+
+		// 审批人(即使不在 confirmers 中)在待审批下移除前置依赖会清空确认并退回待确认
+		const approval = sampleState({
+			status: "pending_approval",
+			confirmed: { userId: AUTHOR, at: "x", sha: "sha1" },
+			notified: ["confirm", "approval"],
+			dependsOn: [dep1],
+		});
+		const d2 = decide(
+			approval,
+			event({ actorId: APPROVER, changedDescription: tick(render(approval), "dep:g/sprite#1657", false) }),
+			{ ...context, confirmers: [] },
+		);
+		expect(d2.kind).toBe("update");
+		if (d2.kind !== "update") return;
+		expect(d2.state.status).toBe("pending_confirm");
+		expect(d2.state.confirmed).toBeUndefined();
+		expect(d2.state.dependsOn).toBeUndefined();
+		expect(d2.state.notified).not.toContain("approval");
+		expect(d2.state.result).toContain("审批人移除了前置依赖,请重新确认");
+
+		// 无关成员取消勾选被拒绝并保持原依赖
+		const d3 = decide(
+			pending,
+			event({ actorId: OTHER, changedDescription: tick(render(pending), "dep:g/sprite#1657", false) }),
+			context,
+		);
+		expect(d3.kind === "update" && d3.state.dependsOn).toEqual([dep1, dep2]);
+		expect(d3.kind === "update" && d3.state.result).toContain("只有 MR 作者、白名单成员或审批人可以调整前置依赖");
+
+		// 已入队锁定状态不允许通过面板移除前置依赖
+		const queued = sampleState({
+			status: "queued",
+			confirmed: { userId: AUTHOR, at: "x", sha: "sha1" },
+			approved: { userId: APPROVER, at: "x", sha: "sha1", eventUuid: "u1" },
+			dependsOn: [dep1],
+		});
+		const d4 = decide(
+			queued,
+			event({ actorId: APPROVER, changedDescription: tick(render(queued), "dep:g/sprite#1657", false) }),
+			context,
+		);
+		expect(d4.kind === "update" && d4.state.dependsOn).toEqual([dep1]);
+		expect(d4.kind === "update" && d4.state.result).toContain("当前状态下前置依赖已锁定");
+
+		// 组员在面板中手写未登记的 ra:dep 行被直接忽略
+		const forged = render(pending).replace(
+			"<!-- ra:confirm -->",
+			"<!-- ra:confirm -->\n- [x] 伪造前置 <!-- ra:dep:g/fake#999 -->",
+		);
+		const d5 = decide(pending, event({ actorId: AUTHOR, changedDescription: forged }), context);
+		expect(d5.kind).toBe("ignore");
+	});
 });

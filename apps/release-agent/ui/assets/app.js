@@ -10,6 +10,7 @@
 		allFor,
 		getRelease,
 		getSession,
+		releaseChain,
 		stageIcon,
 		stageLabel,
 		toolIcon,
@@ -130,6 +131,35 @@
       </div></div>`;
 	}
 
+	/** 为存在跨仓依赖的任务卡片渲染紧凑依赖标签(保留原有左侧两栏分组) */
+	function taskDepTags(r) {
+		const chain = releaseChain(r);
+		const tags = [];
+		if (r.status === "deferred" && r.waitDeps?.length) {
+			const first = r.waitDeps[0];
+			const short =
+				String(first.project || "")
+					.split("/")
+					.pop() || first.project;
+			tags.push(
+				`<span class="dep-pill waiting">${i("clock", 12)}等 ${esc(short)}!${first.iid}${r.waitDeps.length > 1 ? ` 等${r.waitDeps.length}单` : ""}</span>`,
+			);
+		} else if (chain.upstream.length) {
+			const first = chain.upstream[0];
+			tags.push(
+				`<span class="dep-pill">${i("merge", 12)}前置 ${esc(first.project)}!${first.iid}${chain.upstream.length > 1 ? ` 等${chain.upstream.length}单` : ""}</span>`,
+			);
+		}
+		if (chain.downstream.length) {
+			const activeDown = chain.downstream.filter((x) => x.release?.active);
+			const target = activeDown[0] || chain.downstream[0];
+			tags.push(
+				`<span class="dep-pill downstream">${i("arrow", 12)}下游 ${esc(target.project)}!${target.iid}${chain.downstream.length > 1 ? ` 等${chain.downstream.length}单` : ""}</span>`,
+			);
+		}
+		return tags.length ? `<div class="task-deps">${tags.join("")}</div>` : "";
+	}
+
 	const taskGroup = (items, human) => {
 		const id = human ? "human" : "auto";
 		const folded = ui.folded.has(id);
@@ -144,6 +174,7 @@
         <a class="task ${ui.key === r.key ? "selected" : ""}" href="#mr/${r.key}" ${ui.key === r.key ? 'aria-current="true"' : ""}>
           <div class="task-title"><strong>${esc(r.title)}</strong>${badge(r.status)}</div>
           <div class="task-repo">${repoMark(r, 14)}<span>${r.project}</span><b class="mono">!${r.iid}</b></div>
+          ${taskDepTags(r)}
           <div class="task-detail"><span>${esc(taskNote(r))}</span><time title="${time(r.stateSince, true)} 进入当前状态">${r.status.startsWith("pending") ? "已等 " : ""}${elapsed(demo.now - r.stateSince)}${r.status === "blocked" ? "前" : ""}</time></div>
         </a>`,
 								)
@@ -352,11 +383,77 @@
     ${analysisTarget ? `<a class="textbtn" href="${detailLink(analysisTarget.session, analysisTarget.startCall)}">查看分析会话${i("arrow", 16)}</a>` : ""}
   </div>`;
 	};
-	const jobsPanel = (r) => `<div class="card job-panel">
+	const jobsPanel = (r) => {
+		const shortOf = (p) =>
+			String(p || "")
+				.split("/")
+				.pop() || String(p || "");
+		const depLine = (d) => {
+			const short = shortOf(d.project);
+			const key = `${short}_${d.iid}`;
+			const target = getRelease(key);
+			const milestone = d.until === "done" ? "观察完成" : "部署校验通过";
+			const ref = target
+				? `<a class="mono" href="#mr/${key}">${esc(short)}!${d.iid}</a>`
+				: `<span class="mono">${esc(short)}!${d.iid}</span>`;
+			return `<p>${i("merge", 16)}${ref}<small>${milestone}${d.reason ? ` · ${esc(d.reason)}` : ""}</small></p>`;
+		};
+		return `<div class="card job-panel">
     <h3>上线任务</h3>${r.jobs.map((job, n) => `<p>${i("cube", 17)}<span class="mono">${esc(job)}</span><small>顺序 ${n + 1}</small></p>`).join("")}
+    ${r.dependsOn?.length ? `<h3>前置依赖</h3>${r.dependsOn.map(depLine).join("")}` : ""}
+    ${r.status === "deferred" && r.waitDeps?.length ? `<h3>当前等待前置单</h3>${r.waitDeps.map(depLine).join("")}` : ""}
     ${r.wait ? `<h3>等待条件</h3><p>${esc(r.wait.reason)} · 截止 ${time(r.wait.deadline, true)}</p>` : ""}
     ${r.rollout?.length ? `<h3>自动删除的旧 Pod</h3>${r.rollout.map((x) => `<p>${esc(x.pod)}<small>${time(x.at, true)} · 新 Pod ${esc(x.pending)} 一直 Pending</small></p>`).join("")}` : ""}
   </div>`;
+	};
+
+	/** 渲染跨仓关联发布链卡片(上游前置单 → 当前单 → 下游等待单 + 跨仓同工单关联) */
+	function chainCard(r) {
+		const chain = releaseChain(r);
+		if (!chain.hasAny) return "";
+		const milestoneText = (until) => (until === "done" ? "观察完成" : "部署通过");
+		const renderNode = (node, role) => {
+			const rel = node.release;
+			const statusHtml = rel ? badge(rel.status) : `<span class="badge gray">未同步</span>`;
+			const tip = [`${node.project}!${node.iid}`, rel?.title || "", node.reason ? `依赖原因:${node.reason}` : ""]
+				.filter(Boolean)
+				.join(" · ");
+			const meta =
+				role === "current"
+					? `<span class="chain-role">当前单</span>`
+					: `<span class="chain-role">${role === "up" ? "前置" : "下游"} · ${milestoneText(node.until)}</span>`;
+			const inner = `<div class="chain-node-top">${repoMark({ project: node.project }, 14)}<b class="mono">${esc(node.project)}!${node.iid}</b>${statusHtml}</div>
+        <div class="chain-node-meta">${meta}${rel?.title ? `<span class="chain-node-title">${esc(rel.title)}</span>` : ""}</div>`;
+			if (role === "current") return `<div class="chain-node current" title="${esc(tip)}">${inner}</div>`;
+			if (rel)
+				return `<a class="chain-node ${node.waiting ? "waiting" : ""}" href="#mr/${node.key}" title="${esc(tip)}">${inner}</a>`;
+			return `<div class="chain-node stub ${node.waiting ? "waiting" : ""}" title="${esc(tip)}">${inner}</div>`;
+		};
+		const segments = [];
+		if (chain.upstream.length) {
+			segments.push(`<div class="chain-group">${chain.upstream.map((n) => renderNode(n, "up")).join("")}</div>`);
+		}
+		segments.push(
+			`<div class="chain-group">${renderNode({ project: r.project, iid: r.iid, key: r.key, release: r }, "current")}</div>`,
+		);
+		if (chain.downstream.length) {
+			segments.push(`<div class="chain-group">${chain.downstream.map((n) => renderNode(n, "down")).join("")}</div>`);
+		}
+		const woPills = (r.workorders || []).map((id) => `<span class="chain-wo-tag">工单 #${id}</span>`).join("");
+		const sameWoHtml = chain.sameWorkorder.length
+			? `<div class="chain-wo"><span>同工单跨仓关联：</span>${chain.sameWorkorder
+					.map(
+						({ release: other, shared }) =>
+							`<a class="chain-wo-link" href="#mr/${other.key}" title="${esc(other.title)}">${repoMark(other, 13)}<b class="mono">${esc(other.project)}!${other.iid}</b>${badge(other.status)}<small>#${shared.join("/#")}</small></a>`,
+					)
+					.join("")}</div>`
+			: "";
+		return `<article class="chain-card card">
+      <div class="chain-head"><h2>${i("merge", 16)}关联发布链</h2><div class="chain-head-tags">${woPills}</div></div>
+      ${chain.upstream.length || chain.downstream.length ? `<div class="chain-flow">${segments.join(i("arrow", 16, "chain-arrow"))}</div>` : ""}
+      ${sameWoHtml}
+    </article>`;
+	}
 	const focusTabs = (r) => {
 		const entries = [
 			["log", "助手会话", allFor(r).length],
@@ -387,6 +484,7 @@
         <div class="flow-heading"><h2>上线进度</h2><span>${i("clock", 15)}${r.status === "blocked" ? "拦截于" : r.status.startsWith("pending") ? "开始等待于" : "当前状态始于"} ${time(r.stateSince, true)}</span></div>
         ${flow(r)}${diagnosis(r)}
       </article>
+      ${chainCard(r)}
       <section class="focus-tabs">${focusTabs(r)}</section>
     </div>`;
 	}
@@ -929,6 +1027,8 @@
       ${r.mergedAt ? fact("合并完成", time(r.mergedAt, true)) : ""}
       ${r.observeSince ? fact("开始观察", time(r.observeSince, true)) : ""}
       ${fact("上线任务", r.jobs.map(esc).join(" → ") || "—")}
+      ${r.dependsOn?.length ? fact("前置依赖", r.dependsOn.map((d) => `${esc((d.project || "").split("/").pop() || d.project)}!${d.iid}(${d.until === "done" ? "观察完成" : "部署通过"})`).join("、")) : ""}
+      ${r.workorders?.length ? fact("关联工单", r.workorders.map((id) => `#${id}`).join("、")) : ""}
       ${r.batch?.length > 1 ? fact("所属合批", `${esc(r.batch.map((id) => `!${id}`).join("、"))}${r.batchId ? ` · <code>${esc(r.batchId)}</code>` : ""}`) : ""}
       ${r.webUrl ? fact("GitLab", `<a href="${esc(r.webUrl)}" target="_blank" rel="noopener">打开 MR</a>`) : ""}
     </dl><p class="note">${i("eye", 17)}确认和审批在 GitLab MR 面板或钉钉卡片中完成。</p>`;

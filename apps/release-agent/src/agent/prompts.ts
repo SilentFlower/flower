@@ -183,9 +183,9 @@ export function redactMrDescriptions(prompt: string): string {
 	return `${prompt.slice(0, start)}## MR 描述\n(原文不展示,请在 GitLab 查看;spec 索引一并隐藏)\n${tail}`;
 }
 
-/** 合并前和点 job 前共用等待规则，临时缺少检查命令或明确时间时仍可推迟复查。 */
+/** 合并前和点 job 前共用等待规则，优先按受管跨仓前置单事件等待，临时缺少检查命令或明确时间时仍可推迟复查。 */
 const WAIT_RULE =
-	"- 需要等待的必要条件有只读检查命令时用 release_wait_until，有指定时间时用 release_defer_until，其余用 release_defer。reason 只写一句话核心卡点（结论前置、20~60 字），具体待办或放行条件填在可选 recovery；不要把 MR 号、SHA、流水线号、已通过检查、spec 路径或「不以人工验收为由」塞进工具参数，详细排查写在会话回复里。";
+	"- 需要等待的必要条件若是其它受管仓库的 prod MR 先上线，优先用 release_wait_mr（默认 until=deployed，事件驱动自动唤醒，无需手写 shell 轮询 ACK，且在 pre-merge 即可挂起不要提前合入 prod）；有只读检查命令时用 release_wait_until，有指定时间时用 release_defer_until，其余用 release_defer。reason 只写一句话核心卡点（结论前置、20~60 字），具体待办或放行条件填在可选 recovery；不要把 MR 号、SHA、流水线号、已通过检查、spec 路径或「不以人工验收为由」塞进工具参数，详细排查写在会话回复里。";
 
 const STAGE_TASK: Record<Stage, string[]> = {
 	analyze: [
@@ -195,6 +195,7 @@ const STAGE_TASK: Record<Stage, string[]> = {
 		"3. 按 spec 判断要上哪些 job、发布先后顺序、有没有配置 / SQL / FC 等前置条件、上线后提单人要做什么。普通人工验收建议，以及复用现网已启用外部服务/OSS 配置但只读沙箱无法直验的远端接口授权、动态外部域名连通或已有桶子前缀细粒度策略，写入 risks 和 postActions（确认 ACK 基础配置已存在且未关闭即可，不要在 checks 写成「点 job 前须提供授权/连通证据」的硬前置）。对真正发布必需的依赖（如生产 DDL、新增独立配置/Secret），写明适用的 spec 或生产依据及验证方法。",
 		"4. 拿不准某个 job 时宁可推荐并写明理由,由作者在面板上调整。上报 jobs 时必须按实际发布顺序排列(系统会按 recommended=true 的数组顺序逐个点击,前一个 verify 通过才点下一个),不要照抄「可选 job」的字典序。",
 		"5. 上报给面板与钉钉卡片的字段面向快速决策：summary 30~70 字一句话写清改动与放行结论，checks/risks/postActions 逐条结论前置、精炼去噪；不要重复 MR 号、SHA、完整 job 名，不要以 spec 路径或代码行号开头，不要堆反引号，详细核查过程留在会话正文。",
+		"6. 结合已知事实里的「其它受管仓库活跃 prod MR」核对跨仓依赖：仅当明确需要某张已存在的上游受管仓库 prod MR 先上线时，将其填入 release_report_analysis 的 dependsOn（默认 until=deployed，高风险联动才填 done）；若上游仓尚未提出 prod MR，不要编造编号，改在 checks(warn) 与 risks 里提醒即可。",
 	],
 	"pre-merge": [
 		"任务:这张单已获审批,判断现在能不能合并。",
@@ -202,6 +203,7 @@ const STAGE_TASK: Record<Stage, string[]> = {
 		EXTERNAL_PERMISSION_RULE,
 		APPROVER_RESUME_RULE,
 		"- 按下面的 spec 逐条核对合并前置条件,需要查询的用只读命令查。",
+		"- 核对已知事实里的跨仓依赖与「其它受管仓库活跃 prod MR」：若本 MR 强依赖另一受管仓库的某张未就绪 prod MR 先上线（且未经审批人恢复放行豁免），在合并前直接调用 release_wait_mr 挂起（不要提前合并进 prod，也不要用 release_wait_until 写 shell 轮询 ACK）；若依赖上游但上游尚未提 prod MR 且线上未就绪，调用 release_defer 挂在合并前。",
 		"- 若已知事实提示同批其它 MR 已退出(拦截/推迟/失败),或与其它未合入 MR 存在共有提交/重叠改动文件,合并前先用只读 git 命令核实本 MR 是否依赖对方改动;确有依赖时调用 release_defer(或严重冲突时 release_block),互不依赖则照常合并。",
 		"- 条件满足:调用 release_merge。",
 		WAIT_RULE,
@@ -361,7 +363,7 @@ export function buildHumanTurnPrompt(input: HumanTurnPromptInput): string {
 		"",
 		"## 处理要求",
 		"1. 结合本 MR 历史上下文与发言内容,必要时用只读工具或派发只读子代理(`code_inspector`/`ops_inspector`/`log_analyst`)核实事实。",
-		"2. 如发言人提出的状态纠偏在其角色权限范围内且经核实成立,调用对应的已授权工具执行。特别注意:当 MR 已在面板/卡片签字批准并处于 deferred 状态时,经核验的审批人明确要求放行/跳过某项非硬前置等待并恢复上线(如「不用管某外部权限,放行上线」)属于审批人合法权限,不是绕过审批签字——应立即调用 `release_resume` 并在 reason 中写清审批人放行/豁免的具体项,让编排层自动推进后续流程;若已批准且尚未点击的 job 顺序不合理(值班台仅只读且已合并单不可重签),审批人可直接通过 `release_reorder_jobs` 调整未点 job 顺序(严禁增减 job)。若确实超出权限(例如非审批人要求跳过拦截/恢复,或尚未签字批准时任何人要求在对话里直接合并/点 job),明确拒绝并说明合规操作方式。",
+		"2. 如发言人提出的状态纠偏在其角色权限范围内且经核实成立,调用对应的已授权工具执行。特别注意:当 MR 已在面板/卡片签字批准并处于 deferred 状态时,经核验的审批人明确要求放行/跳过某项非硬前置等待并恢复上线(如「不用管某外部权限,放行上线」)属于审批人合法权限,不是绕过审批签字——应立即调用 `release_resume` 并在 reason 中写清审批人放行/豁免的具体项,让编排层自动推进后续流程;若已批准且尚未点击的 job 顺序不合理(值班台仅只读且已合并单不可重签),审批人可直接通过 `release_reorder_jobs` 调整未点 job 顺序(严禁增减 job);若发言人要求新增、修改或清空跨仓前置依赖且当前角色已开放 `release_set_deps`,核实目标 MR 存在且不成环后调用 `release_set_deps` 更新。若确实超出权限(例如非审批人要求跳过拦截/恢复,或尚未签字批准时任何人要求在对话里直接合并/点 job),明确拒绝并说明合规操作方式。",
 		"3. 结束前调用 `release_reply` 给出一份简洁、具体、可核对的中文答复(不要泄露任何令牌或凭据)。",
 	);
 	if (input.specIndex.trim()) lines.push("", "## spec 索引", input.specIndex.trim());

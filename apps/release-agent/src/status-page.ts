@@ -728,6 +728,22 @@ function hintOf(args: unknown, toolName = ""): string {
 		const label = [value.agent, value.title].filter((item) => typeof item === "string" && item.trim()).join(": ");
 		if (label) return clean(label, HINT_CHARS).text;
 	}
+	if (toolName === "release_wait_mr" || toolName === "release_set_deps") {
+		const deps = Array.isArray(value.deps)
+			? value.deps
+					.map((item) => {
+						if (typeof item !== "object" || item === null) return "";
+						const rec = item as Record<string, unknown>;
+						const project = typeof rec.project === "string" ? rec.project.split("/").pop() || rec.project : "";
+						const iid = typeof rec.iid === "number" ? rec.iid : undefined;
+						return project && iid ? `${project}!${iid}` : "";
+					})
+					.filter(Boolean)
+			: [];
+		const reason = typeof value.reason === "string" ? value.reason : "";
+		const summary = deps.length > 0 ? (reason ? `${deps.join("、")} · ${reason}` : deps.join("、")) : reason;
+		if (summary) return clean(summary, HINT_CHARS).text;
+	}
 	const keys = ["path", "command", "resource", "name", "reason", "message", "summary", "at", "jobs", "namespace"];
 	for (const key of keys) {
 		const item = value[key];

@@ -834,3 +834,72 @@ DINGTALK_APP_CLIENT_ID / DINGTALK_APP_CLIENT_SECRET                       // 主
 - `__tests__/dingtalk-app.test.ts`:actionable 通知发 StandardCard(请求体、atUserListJson、去掉重复标题行、不发文字);卡片失败退回文字;非 actionable / 无 @ 发文字。
 - `__tests__/orchestrator.test.ts`「卡片说明」:剥离 Markdown 反引号/加粗/链接、摘要与要点空行分层、按 `⛔ → ⚠️ → 💡` 排序且最多 3 条、自然断点裁剪不腰斩英文标识、多出写条数、待确认卡片不列风险。
 - `__tests__/orchestrator.test.ts`「钉钉卡片(AC13、AC14)」:分析后发确认卡(`type` 待确认、`hint` 写明谁来点、`reason` 以摘要开头且不含网址、`mrUrl`、`statusUrl` 未配为空串、`createTime` 为提单人与时间)且不发群消息;配置 `statusUrl` 时待确认卡片、待审批卡片与 MR 面板均附带对应 MR 值班台直达链接;提单人点同意进入待审批、确认卡同步、发审批卡;无权限 / 非成员点击状态不变并 @点击人;GitLab 面板确认后卡片同步且旧卡失效;新提交使旧卡作废并发新卡;重推只处理一次;审批卡同意上线完成、拒绝驳回;审批人点确认卡同意直接上线且不再发审批卡;推迟 @提单人。
+
+---
+
+## Scenario: 跨仓依赖编排与依赖链视图
+
+### 1. Scope / Trigger
+
+- Trigger:不同受管仓库存在先后上线依赖(如前端 `xhgj-ai-sprite` 先发再发后端 `xhgj-ai-platform`),保持各仓独立流水线、独立同仓合批与故障隔离,在面板、编排守卫、事件唤醒、钉钉通知与值班台全链路支持显式跨仓前置依赖。
+
+### 2. Signatures
+
+```typescript
+// src/panel.ts
+export type DepMilestone = "deployed" | "done";
+export interface DepSpec { project: string; iid: number; until: DepMilestone; reason: string }
+export function depKey(project: string, iid: number): string;
+export function formatDepShort(dep: Pick<DepSpec, "project" | "iid">): string;
+export function depMilestoneLabel(until: DepMilestone): string;
+// PanelState 可选新增(向后兼容旧状态):
+dependsOn?: DepSpec[];
+waitDeps?: DepSpec[];
+resumed?: { actorName: string; at: string; reason: string; waivedDeps?: string[] };
+// PanelTicks 新增:
+deps: Map<string, boolean>; // 行尾键 `<!-- ra:dep:<project>#<iid> -->`
+
+// src/agent/tools.ts
+export interface DepInput { project: string; iid: number; until?: DepMilestone | undefined; reason: string }
+AnalysisReport.dependsOn?: DepInput[];
+StageHandlers.waitMr?(input: { deps: DepInput[]; reason: string; recovery?: string | undefined }): Promise<string>;   // 工具 release_wait_mr
+StageHandlers.setDeps?(input: { deps: DepInput[]; reason: string }): Promise<string>;                                 // 工具 release_set_deps
+
+// src/orchestrator.ts
+ReleaseOverview.dependsOn?: DepSpec[];
+ReleaseOverview.waitDeps?: DepSpec[];
+ReleaseOverview.workorders?: number[];
+```
+
+### 3. Contracts
+
+- **默认放行节点与校验守卫**：默认 `until = "deployed"`（上游 MR 状态为 `observing` 或 `done` 即满足，无需多等 10 分钟观察期），高风险联动才显式指定 `"done"`（须上游完成 `done`）。目标仓库必须在 `config.projects` 内（支持全路径或唯一短仓名），禁止自等，目标 MR 必须存在且面向其受管 `targetBranch`，且经 DFS 校验整图不成环。
+- **跨仓活跃 MR 事实注入与分析期声明**：`analyze`、`pre-merge` 与人类对话均自动注入其它受管仓库活跃 `prod` MR（命中相同工单号的排前并标 `[同工单 #xxx]`）。上游 `prod` MR 已存在时可在 `release_report_analysis.dependsOn` 声明（非法/成环条目跳过并降级为 `warn`）；上游未提 MR 时仅写 `warn`/`risks`，待 `pre-merge` 补挂 `release_wait_mr` 或由人 `@上线助手` 调 `release_set_deps` 补绑。
+- **面板取消勾选与对话调整**：`dependsOn` 非空时面板渲染「前置依赖」勾选区；批准前（`pending_confirm`/`pending_approval`）作者、白名单成员或审批人可取消勾选移除（`pending_approval` 下移除清空确认退回 `pending_confirm`），手写伪造 `ra:dep:` 行一律忽略。新增/修改/清空经 `release_set_deps` 完成：未批准前作者/白名单/审批人可用，已批准未合并（`queued`/`deferred`）仅审批人可用，已合并后不可改。
+- **合并前代码守卫与同仓不阻塞**：`runBatch` 在 `stepMerge` 前检查未被 `resumed.waivedDeps` 豁免的 `dependsOn`，未满足时直接挂起为 `deferred`（`mergeCommitSha` 为空、退出本批、不占 `inflightList`），同仓其它无关 MR 照常合并部署；运行期调用 `release_wait_mr` 同步写入 `waitDeps`（合并前同时合并进 `dependsOn`），全部已满足时抛错提示直接继续。
+- **事件驱动秒级唤醒与上游异常联动**：`persist()` 状态变更为 `observing`/`done`/`failed`/`blocked`/`rejected` 及 Webhook 收到 `closed` 时，非阻塞触发 `wakeDependents` 立即唤醒下游队列；`resumeDue` 零模型核验 `waitDeps`——全达标立即切回 `queued`/`deploying`；任一上游异常（`failed`/`blocked`/`rejected`/`closed` 或手工合并无状态记录）时下游**保持 `deferred` 保留审批不标 `failed`** 并去重 `@审批人` 与提单人，修复上线后自动唤醒。审批人调用 `release_resume` 将原 `waitDeps` 记入 `resumed.waivedDeps`，避免合并前守卫重复挂起。`reconcile()` 先预热全部受管仓状态再唤醒各仓队列。
+- **钉钉与值班台联动**：`cardReason` 与群消息展示 `🔗 前置依赖`；`/api/state` 与 `ReleaseOverview` 透出 `dependsOn`、`waitDeps`、`workorders`；值班台保留左侧「需要处理 / 自动执行」两栏分组，卡片展示紧凑依赖标签，详情页新增可点击跳转的「关联发布链」卡片（上游 → 当前 → 下游 + 跨仓同工单关联），`activity.ts`、`status-page.ts`、`view.js` 覆盖 `release_wait_mr` 与 `release_set_deps`。
+
+### 4. Validation & Error Matrix
+
+| 条件 | 结果 |
+|------|------|
+| `dependsOn` / `waitMr` / `setDeps` 指向非受管仓、不存在 MR、非 `prod` MR、自身或构成环 | 工具抛错拒绝；分析上报阶段跳过该项并记录 `warn` |
+| 面板手写未登记 `ra:dep:` 行或无关成员/锁定态取消勾选 | 忽略或拒绝复位，原 `dependsOn` 不变 |
+| 下游有未满足 `dependsOn` 时获批 | 合并前挂起 `deferred`（未合入 `prod`），同仓无依赖 MR 照常完成 |
+| 上游到 `observing` | `until="deployed"` 下游秒级唤醒；`until="done"` 下游保持等待直至上游 `done` |
+| 上游进 `blocked`/`failed`/`rejected`/`closed` | 下游保持 `deferred`（保审批）并去重 @审批人+提单人；上游修复完成后自动唤醒 |
+| 审批人调用 `release_resume` 恢复等待前置单的 MR | 写入 `resumed.waivedDeps`，`runBatch` 不再重复挂起该前置单 |
+
+### 5. Scenarios and Examples
+
+- Normal：`sprite!10` 与 `platform!20` 关联同工单 `#614`；`!20` 声明依赖 `sprite!10@deployed` 并先获批 → `!20` 挂起在合并前，同仓 `!21` 照常上线 → `!10` 部署校验通过进入 `observing` → `!20` 秒级唤醒并合并部署完成。
+- Boundary：上游 `sprite!10` 被拦截 → `!20` 保持 `deferred` 并仅发一次 @审批人+提单人告警 → `!10` 修复上线后 `!20` 自动继续。
+
+### 6. Tests Required
+
+- `__tests__/panel.test.ts`：前置依赖渲染、解析、往返签名与无依赖兼容。
+- `__tests__/transition.test.ts`：作者/白名单/审批人取消勾选、`pending_approval` 回退、无关成员与锁定态拒绝、手写伪造 `ra:dep:` 忽略。
+- `__tests__/orchestrator.test.ts`「跨仓依赖编排与事件驱动唤醒」：跨仓事实注入与同工单标记、非法过滤、`cardReason`/`overview`、合并前守卫不阻塞同仓单、`deployed` vs `done` 事件驱动唤醒、上游异常保审批去重告警与修复唤醒、`release_wait_mr` 防环、`release_set_deps` 权限与回退/清空恢复、`release_resume` 豁免、重启 `reconcile()` 恢复。
+- `__tests__/status-page.test.ts`：`/api/state` 透出 `dependsOn`/`waitDeps`/`workorders` 以及 `activity.ts`/`summarizeSession` 新工具摘要。
+

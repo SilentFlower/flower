@@ -202,3 +202,42 @@ describe("发布顺序展示与解析", () => {
 		expect(parseTicks(legacy)?.jobOrderExplicit).toBe(false);
 	});
 });
+
+describe("跨仓前置依赖渲染与解析", () => {
+	it("声明 dependsOn 时在 job 下方渲染前置依赖勾选区并往返保留签名字段,无前置依赖时不渲染", () => {
+		const withoutDeps = renderPanel(sampleState(), { authorName: "甲", executeEnabled: true }, KEY);
+		expect(withoutDeps).not.toContain("**前置依赖**");
+		expect(parseTicks(withoutDeps)?.deps.size).toBe(0);
+
+		const state = sampleState({
+			status: "deferred",
+			dependsOn: [
+				{ project: "digital-ai-projects/xhgj-ai-sprite", iid: 1657, until: "deployed", reason: "前端先上" },
+				{ project: "digital-ai-projects/xhgj-ai-sprite", iid: 1658, until: "done", reason: "需观察通过" },
+			],
+			waitDeps: [{ project: "digital-ai-projects/xhgj-ai-sprite", iid: 1657, until: "deployed", reason: "前端先上" }],
+			resumed: {
+				actorName: "审批人",
+				at: "2026-12-16T09:00:00Z",
+				reason: "豁免等待",
+				waivedDeps: ["digital-ai-projects/xhgj-ai-sprite#1658"],
+			},
+		});
+		const description = renderPanel(state, { authorName: "甲", executeEnabled: true }, KEY);
+		expect(description).toContain("上线状态:⏳ 等待条件");
+		expect(description).toContain("**前置依赖**");
+		expect(description).toContain(
+			"- [x] `xhgj-ai-sprite!1657`(部署校验通过):前端先上 <!-- ra:dep:digital-ai-projects/xhgj-ai-sprite#1657 -->",
+		);
+		expect(description).toContain(
+			"- [x] `xhgj-ai-sprite!1658`(观察完成):需观察通过 <!-- ra:dep:digital-ai-projects/xhgj-ai-sprite#1658 -->",
+		);
+		const ticks = parseTicks(description);
+		expect(ticks?.deps.get("digital-ai-projects/xhgj-ai-sprite#1657")).toBe(true);
+		expect(ticks?.deps.get("digital-ai-projects/xhgj-ai-sprite#1658")).toBe(true);
+		const decoded = readState(description, KEY);
+		expect(decoded?.dependsOn).toEqual(state.dependsOn);
+		expect(decoded?.waitDeps).toEqual(state.waitDeps);
+		expect(decoded?.resumed?.waivedDeps).toEqual(["digital-ai-projects/xhgj-ai-sprite#1658"]);
+	});
+});

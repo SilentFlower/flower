@@ -90,6 +90,8 @@ const view = (() => {
 		release_reorder_jobs: "list",
 		release_play_jobs: "play",
 		release_wait_until: "clock",
+		release_wait_mr: "clock",
+		release_set_deps: "merge",
 		release_defer: "clock",
 		release_defer_until: "clock",
 		release_report_analysis: "list",
@@ -113,6 +115,8 @@ const view = (() => {
 		release_reorder_jobs: "调整发布顺序",
 		release_play_jobs: "执行上线任务",
 		release_wait_until: "登记等待条件",
+		release_wait_mr: "等待前置单",
+		release_set_deps: "设置前置依赖",
 		release_defer: "推迟",
 		release_defer_until: "推迟到指定时间",
 		release_report_analysis: "上报分析",
@@ -404,6 +408,79 @@ const view = (() => {
 		}
 	}
 
+	/**
+	 * 计算指定上线单的跨仓关联发布链(上游前置单、下游等待单与未显式建边的跨仓同工单 MR)。
+	 * @param {object} r 当前上线单
+	 * @return {{ upstream: object[], downstream: object[], sameWorkorder: object[], hasAny: boolean }} 发布链结构
+	 */
+	function releaseChain(r) {
+		if (!r) return { upstream: [], downstream: [], sameWorkorder: [], hasAny: false };
+		const shortOf = (project) =>
+			String(project || "")
+				.split("/")
+				.pop() || String(project || "");
+		const keyOf = (project, iid) => `${shortOf(project)}_${iid}`;
+		const waitSet = new Set((r.waitDeps || []).map((d) => `${d.project}#${d.iid}`));
+		const seenUp = new Set();
+		const upstream = [];
+		for (const dep of [...(r.dependsOn || []), ...(r.waitDeps || [])]) {
+			const id = `${dep.project}#${dep.iid}`;
+			if (seenUp.has(id)) continue;
+			seenUp.add(id);
+			const key = keyOf(dep.project, dep.iid);
+			const target = getRelease(key);
+			upstream.push({
+				project: shortOf(dep.project),
+				path: dep.project,
+				iid: dep.iid,
+				key,
+				until: dep.until || "deployed",
+				reason: dep.reason || "",
+				waiting: r.status === "deferred" && waitSet.has(id),
+				release: target,
+			});
+		}
+		const seenDown = new Set();
+		const downstream = [];
+		for (const other of releases) {
+			if (other.key === r.key) continue;
+			const refs = [...(other.dependsOn || []), ...(other.waitDeps || [])];
+			const hit = refs.find((d) => (d.project === r.path || shortOf(d.project) === r.project) && d.iid === r.iid);
+			if (!hit || seenDown.has(other.key)) continue;
+			seenDown.add(other.key);
+			const otherWaiting =
+				other.status === "deferred" &&
+				(other.waitDeps || []).some((d) => (d.project === r.path || shortOf(d.project) === r.project) && d.iid === r.iid);
+			downstream.push({
+				project: other.project,
+				path: other.path,
+				iid: other.iid,
+				key: other.key,
+				until: hit.until || "deployed",
+				reason: hit.reason || "",
+				waiting: otherWaiting,
+				release: other,
+			});
+		}
+		const explicitKeys = new Set([r.key, ...upstream.map((x) => x.key), ...downstream.map((x) => x.key)]);
+		const rWos = new Set(r.workorders || []);
+		const sameWorkorder = [];
+		if (rWos.size > 0) {
+			for (const other of releases) {
+				if (explicitKeys.has(other.key) || other.path === r.path) continue;
+				const shared = (other.workorders || []).filter((id) => rWos.has(id));
+				if (shared.length === 0) continue;
+				sameWorkorder.push({ release: other, shared });
+			}
+		}
+		return {
+			upstream,
+			downstream,
+			sameWorkorder,
+			hasAny: upstream.length > 0 || downstream.length > 0 || sameWorkorder.length > 0,
+		};
+	}
+
 	return Object.freeze({
 		main,
 		dialog,
@@ -414,6 +491,7 @@ const view = (() => {
 		allFor,
 		getRelease,
 		getSession,
+		releaseChain,
 		stageIcon,
 		stageLabel,
 		toolIcon,

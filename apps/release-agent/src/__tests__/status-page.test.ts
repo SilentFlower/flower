@@ -165,6 +165,13 @@ describe("工具结果摘要与实时事件", () => {
 		expect(describeToolCall("release_defer_until", { at: "2026-12-15T12:00:00+08:00", reason: "等窗口" })).toBe("等窗口");
 		expect(describeToolCall("release_block", { reason: "合入过 test" })).toBe("合入过 test");
 		expect(describeToolCall("release_fail", { reason: "部署校验超时" })).toBe("部署校验超时");
+		expect(
+			describeToolCall("release_wait_mr", {
+				deps: [{ project: "digital-ai-projects/xhgj-ai-sprite", iid: 1657, reason: "前端先上" }],
+				reason: "等待前端部署",
+			}),
+		).toBe("xhgj-ai-sprite!1657 · 等待前端部署");
+		expect(describeToolCall("release_set_deps", { deps: [], reason: "" })).toBe("清空前置依赖");
 		expect(describeToolCall("read", { path: "a.ts" })).toBe("a.ts");
 		expect(describeToolCall("release_merge", {})).toBeUndefined();
 	});
@@ -1058,6 +1065,84 @@ describe("运行状态网页", () => {
 		utimesSync(subPath, oldTime, oldTime);
 		expect(await store.prune(30 * 24 * 3_600_000, AT.getTime())).toBeGreaterThanOrEqual(1);
 		expect(await store.readSubagent(parentId, "child-ops-1")).toBeUndefined();
+	});
+
+	it("/api/state 透出跨仓 dependsOn、waitDeps 与 workorders,且 summarizeSession 格式化新工具摘要", async () => {
+		currentRelease = {
+			...release(7, "deferred"),
+			active: true,
+			dependsOn: [{ project: "g/sprite", iid: 1657, until: "deployed", reason: "前端先上" }],
+			waitDeps: [{ project: "g/sprite", iid: 1657, until: "deployed", reason: "前端先上" }],
+			workorders: [614],
+		};
+		clock += 10_000;
+		const body = (await (await fetch(`${base}/api/state`)).json()) as {
+			releases: Array<ReleaseOverview & { project: string }>;
+		};
+		const r7 = body.releases.find((item) => item.iid === 7);
+		expect(r7?.dependsOn).toEqual([{ project: "g/sprite", iid: 1657, until: "deployed", reason: "前端先上" }]);
+		expect(r7?.waitDeps).toEqual([{ project: "g/sprite", iid: 1657, until: "deployed", reason: "前端先上" }]);
+		expect(r7?.workorders).toEqual([614]);
+
+		const summary = summarizeSession(
+			{ sessionId: "s-dep", project: "g/platform", iid: 7, stage: "pre-merge", startedAt: AT.toISOString() },
+			{
+				version: 1,
+				workspaceId: "g/platform",
+				lastSequence: 2,
+				artifacts: [],
+				operations: [],
+				requests: [
+					{
+						requestId: "r-dep",
+						workspaceId: "g/platform",
+						input: "合并前检查",
+						status: "succeeded",
+						userMessageIndex: 0,
+						text: "已等待前置单",
+						startedAt: AT.getTime(),
+						endedAt: AT.getTime() + 1_000,
+						toolResults: [],
+						steps: [
+							{
+								toolCallId: "tc-1",
+								toolName: "release_wait_mr",
+								startedAt: AT.getTime() + 100,
+								endedAt: AT.getTime() + 200,
+							},
+						],
+					},
+				],
+				messages: [
+					{ role: "user", content: "合并前检查", timestamp: AT.getTime() },
+					{
+						role: "assistant",
+						model: "gpt-6.2-sol",
+						content: [
+							{
+								type: "toolCall",
+								id: "tc-1",
+								name: "release_wait_mr",
+								arguments: {
+									deps: [{ project: "g/sprite", iid: 1657, reason: "前端先上" }],
+									reason: "等前端部署",
+								},
+							},
+						],
+						timestamp: AT.getTime() + 50,
+					},
+					{
+						role: "toolResult",
+						toolCallId: "tc-1",
+						toolName: "release_wait_mr",
+						content: [{ type: "text", text: "ok" }],
+						isError: false,
+						timestamp: AT.getTime() + 200,
+					},
+				] as never,
+			},
+		);
+		expect(summary.calls[0]?.hint).toBe("sprite!1657 · 等前端部署");
 	});
 });
 

@@ -56,6 +56,53 @@ export interface BatchInfo {
 	jobs?: string[];
 }
 
+/** 前置单放行里程碑: deployed = 部署校验通过(observing/done); done = 观察期通过(done) */
+export type DepMilestone = "deployed" | "done";
+
+/** 一条跨仓前置依赖 */
+export interface DepSpec {
+	/** 受管仓库路径,如 `digital-ai-projects/xhgj-ai-sprite` */
+	project: string;
+	/** 上游 MR 编号 */
+	iid: number;
+	/** 放行节点 */
+	until: DepMilestone;
+	/** 一句话简短依赖原因 */
+	reason: string;
+}
+
+/**
+ * 拼出跨仓前置依赖的唯一键
+ *
+ * @param project 仓库路径
+ * @param iid MR 编号
+ * @returns 形如 `group/repo#123`
+ */
+export function depKey(project: string, iid: number): string {
+	return `${project}#${iid}`;
+}
+
+/**
+ * 格式化跨仓前置依赖的短标识(供面板、通知与值班台展示)
+ *
+ * @param dep 前置依赖项
+ * @returns 形如 `xhgj-ai-sprite!1657`
+ */
+export function formatDepShort(dep: Pick<DepSpec, "project" | "iid">): string {
+	const short = dep.project.split("/").pop() || dep.project;
+	return `${short}!${dep.iid}`;
+}
+
+/**
+ * 前置单放行里程碑的中文说明
+ *
+ * @param until 放行节点
+ * @returns 中文标签
+ */
+export function depMilestoneLabel(until: DepMilestone): string {
+	return until === "done" ? "观察完成" : "部署校验通过";
+}
+
 /**
  * agent 登记的等待条件:服务按间隔在沙箱执行检查命令,退出码 0 即满足
  *
@@ -96,13 +143,23 @@ export interface PanelState {
 	played?: Record<string, number>;
 	/** job 名 → 该 job 所属的父流水线 id(跨流水线逐 job 对账用;旧状态缺省时回退到 pipelineId) */
 	playedPipelines?: Record<string, number>;
+	/** 已声明的跨仓前置依赖(受管仓库 MR);空时省略 */
+	dependsOn?: DepSpec[];
 	deferUntil?: string;
 	/** 推迟期间的等待条件;没有时到 deferUntil 直接恢复 */
 	wait?: WaitCondition;
+	/** 推迟期间正在等待的跨仓前置 MR 列表;满足后由事件驱动唤醒恢复 */
+	waitDeps?: DepSpec[];
 	/** 推迟期间的恢复条件或需处理事项(可选,离开 deferred 状态时清空) */
 	recovery?: string;
 	/** 经核验的审批人提前恢复推迟时记录的放行/豁免说明(仅 queued/merging/deploying 期间保留,供下一轮复查遵守) */
-	resumed?: { actorName: string; at: string; reason: string };
+	resumed?: {
+		actorName: string;
+		at: string;
+		reason: string;
+		/** 审批人提前恢复时明确豁免的前置单键(`project#iid`),避免合并前守卫重复推迟 */
+		waivedDeps?: string[];
+	};
 	/** 滚动发布卡 Pending 时服务自动删除的旧 Pod(PRD R18);重启后据此续判,保证不重复删 */
 	rollout?: RolloutRecord;
 	/** 当前还能点的钉钉卡片;状态离开卡片对应阶段时由服务更新卡片并清空 */
@@ -131,6 +188,8 @@ export interface PanelTicks {
 	jobOrder: string[];
 	/** 面板是否带有按行序发布的标记(旧版字典序面板不含该标记,避免无关勾选误判为调序) */
 	jobOrderExplicit: boolean;
+	/** 前置依赖勾选状态(`project#iid` → checked) */
+	deps: Map<string, boolean>;
 	confirm: boolean | undefined;
 	approve: boolean | undefined;
 	reject: boolean | undefined;
@@ -294,12 +353,14 @@ export function parseTicks(description: string): PanelTicks | undefined {
 		jobs: new Map(),
 		jobOrder: [],
 		jobOrderExplicit: panel.includes(JOBS_ORDERED_MARKER),
+		deps: new Map(),
 		confirm: undefined,
 		approve: undefined,
 		reject: undefined,
 		recheck: undefined,
 	};
-	const pattern = /^\s*[-*] \[([ xX])\] .*<!-- ra:(confirm|approve|reject|recheck|job:([^\s]+)) -->\s*$/;
+	const pattern =
+		/^\s*[-*] \[([ xX])\] .*<!-- ra:(confirm|approve|reject|recheck|job:([^\s]+)|dep:([^\s#]+#\d+)) -->\s*$/;
 	for (const line of panel.split("\n")) {
 		const match = pattern.exec(line);
 		if (!match) continue;
@@ -309,6 +370,8 @@ export function parseTicks(description: string): PanelTicks | undefined {
 			const name = match[3];
 			if (!ticks.jobs.has(name)) ticks.jobOrder.push(name);
 			ticks.jobs.set(name, checked);
+		} else if (match[4]) {
+			ticks.deps.set(match[4], checked);
 		} else if (key === "confirm") ticks.confirm = checked;
 		else if (key === "approve") ticks.approve = checked;
 		else if (key === "reject") ticks.reject = checked;
@@ -346,7 +409,10 @@ export function setTick(description: string, key: string, checked: boolean): str
  */
 export function renderPanel(state: PanelState, context: RenderContext, key: string): string {
 	const lines: string[] = [PANEL_START];
-	const status = state.status === "deferred" && state.wait ? "⏳ 等待条件" : STATUS_TEXT[state.status];
+	const status =
+		state.status === "deferred" && (state.wait || (state.waitDeps && state.waitDeps.length > 0))
+			? "⏳ 等待条件"
+			: STATUS_TEXT[state.status];
 	const statusLink = context.statusUrl ? ` · [查看值班台](${context.statusUrl})` : "";
 	lines.push(`> **上线状态:${status}** · 提单人:${context.authorName}${statusLink}`);
 	if (state.result) lines.push(`> ${oneLine(state.result)}`);
@@ -372,6 +438,15 @@ export function renderPanel(state: PanelState, context: RenderContext, key: stri
 		const mark = selectedJobs.includes(job) ? "x" : " ";
 		const reason = state.analysis.reasons[job];
 		lines.push(`- [${mark}] \`${job}\`${reason ? `:${oneLine(reason)}` : ""} <!-- ra:job:${job} -->`);
+	}
+
+	if (state.dependsOn && state.dependsOn.length > 0) {
+		lines.push("", "**前置依赖**(批准前作者、白名单成员或审批人可取消勾选移除;新增或调整请通过评论/钉钉 @上线助手)");
+		for (const dep of state.dependsOn) {
+			const label = depMilestoneLabel(dep.until);
+			const reason = dep.reason ? `:${oneLine(dep.reason)}` : "";
+			lines.push(`- [x] \`${formatDepShort(dep)}\`(${label})${reason} <!-- ra:dep:${depKey(dep.project, dep.iid)} -->`);
+		}
 	}
 
 	if (state.analysis.checks.length > 0) {

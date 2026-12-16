@@ -3663,6 +3663,473 @@ describe("编排", () => {
 			expect(gitlab.plays).toEqual(["deploy-submit-b", "deploy-submit-a"]);
 			expect(state(1)?.status).toBe("done");
 		});
+
+		describe("跨仓依赖编排与事件驱动唤醒", () => {
+			const PLATFORM = "g/platform";
+			const makeMr = (projectPath: string, iid: number, title: string, description: string): MergeRequest => {
+				gitlab.mrProject.set(iid, projectPath);
+				const mr: MergeRequest = {
+					iid,
+					title,
+					description,
+					authorId: AUTHOR,
+					authorName: "作者",
+					sourceBranch: `feat/mr-${iid}`,
+					targetBranch: "prod",
+					sha: `sha-${iid}`,
+					state: "opened",
+					draft: false,
+					detailedMergeStatus: "mergeable",
+					labels: [],
+					webUrl: `https://gitlab.example.com/${projectPath}/-/merge_requests/${iid}`,
+					mergeCommitSha: undefined,
+				};
+				gitlab.mrs.set(iid, mr);
+				return mr;
+			};
+			const projectEvent = (
+				projectPath: string,
+				iid: number,
+				actorId: number,
+				extra: { action?: string; previous?: string; current?: string },
+			) => ({
+				object_kind: "merge_request",
+				user: { id: actorId },
+				project: { path_with_namespace: projectPath },
+				object_attributes: { iid, action: extra.action ?? "update", target_branch: "prod" },
+				...(extra.current !== undefined
+					? { changes: { description: { previous: extra.previous ?? "", current: extra.current } } }
+					: {}),
+			});
+			const tickProject = async (
+				orch: Orchestrator,
+				projectPath: string,
+				iid: number,
+				actorId: number,
+				key: string,
+				checked: boolean,
+			) => {
+				const mr = gitlab.mr(iid);
+				const previous = mr.description;
+				mr.description = tick(previous, key, checked);
+				await orch.onMergeRequestEvent(
+					projectEvent(projectPath, iid, actorId, { previous, current: mr.description }),
+					`evt-dep-${eventSeq++}`,
+				);
+				await orch.idle();
+			};
+			const noteForProject = (projectPath: string, iid: number, actorId: number, note: string, noteId: number) => ({
+				object_kind: "note",
+				user: { id: actorId, name: actorId === APPROVER ? "审批人" : "作者" },
+				project: { path_with_namespace: projectPath },
+				object_attributes: { id: noteId, noteable_type: "MergeRequest", note, system: false },
+				merge_request: { iid, target_branch: "prod" },
+			});
+
+			beforeEach(() => {
+				config = parseConfig({
+					...baseConfig,
+					projects: [{ path: PROJECT }, { path: PLATFORM }],
+					batchWindowMinutes: 0,
+				});
+			});
+
+			it("分析阶段注入跨仓活跃 MR(含同工单标记),合法 dependsOn 写入面板与钉钉卡片,非法项降级为 warn,overview 透出 workorders", async () => {
+				makeMr(
+					PROJECT,
+					10,
+					"前端支持半屏打开",
+					"关联 [工单 614](https://gitlab.example.com/g/workorders/-/work_items/614)",
+				);
+				makeMr(
+					PLATFORM,
+					20,
+					"后端生成半屏链接",
+					"关联 [工单 614](https://gitlab.example.com/g/workorders/-/work_items/614)",
+				);
+				const analyzePrompts: Record<number, string> = {};
+				const baseAgent = scriptedAgent(calls);
+				const orch = orchestrator(fakeSandbox(), undefined, {
+					runStage: async (run) => {
+						if (run.session.stage === "analyze") {
+							analyzePrompts[run.session.iid] = run.prompt;
+							if (run.session.iid === 20) {
+								const report = run.tools.find((t) => t.name === "release_report_analysis");
+								await (report?.execute as unknown as (id: string, p: unknown) => Promise<unknown>)("c-an-20", {
+									summary: "后端改为商城商品 ID 链接",
+									jobs: [{ name: "deploy-submit-a", recommended: true, reason: "改动在 a" }],
+									checks: [],
+									risks: [],
+									postActions: [],
+									dependsOn: [
+										{ project: "sprite", iid: 10, until: "deployed", reason: "前端需先支持半屏打开" },
+										{ project: "g/unknown", iid: 99, reason: "不存在的仓" },
+									],
+								});
+								return;
+							}
+						}
+						await baseAgent(run);
+					},
+				});
+
+				await orch.onMergeRequestEvent(projectEvent(PROJECT, 10, AUTHOR, { action: "open" }), "evt-open-10");
+				await orch.idle();
+				await orch.onMergeRequestEvent(projectEvent(PLATFORM, 20, AUTHOR, { action: "open" }), "evt-open-20");
+				await orch.idle();
+
+				expect(analyzePrompts[20]).toContain("[同工单 #614] g/sprite!10");
+				expect(state(20)?.dependsOn).toEqual([
+					{ project: PROJECT, iid: 10, until: "deployed", reason: "前端需先支持半屏打开" },
+				]);
+				expect(state(20)?.analysis.checks.some((c) => c.level === "warn" && c.text.includes("g/unknown!99"))).toBe(true);
+				expect(gitlab.mr(20).description).toContain("<!-- ra:dep:g/sprite#10 -->");
+				expect(cardReason(state(20) as PanelState, "approval")).toContain("🔗 前置依赖:sprite!10(部署校验通过)");
+
+				const ov = await orch.overview();
+				const plat20 = ov.find((p) => p.project === PLATFORM)?.releases.find((r) => r.iid === 20);
+				expect(plat20?.dependsOn).toHaveLength(1);
+				expect(plat20?.workorders).toEqual([614]);
+			});
+
+			it("合并前守卫不阻塞同仓无关 MR;上游进 observing 立即唤醒 deployed 依赖,done 依赖待上游完成才唤醒", async () => {
+				config = parseConfig({
+					...baseConfig,
+					projects: [{ path: PROJECT }, { path: PLATFORM }],
+					batchWindowMinutes: 0,
+					observeMinutes: 10,
+				});
+				makeMr(PROJECT, 10, "上游前端 Web", "先发 Web");
+				makeMr(PLATFORM, 20, "下游依赖 deployed", "等前端部署");
+				makeMr(PLATFORM, 21, "同仓无依赖单", "独立改动");
+				makeMr(PLATFORM, 22, "下游依赖 done", "等前端观察完成");
+
+				let releaseObserve!: () => void;
+				const observeGate = new Promise<void>((resolve) => {
+					releaseObserve = resolve;
+				});
+				let gated10 = false;
+				const baseAgent = scriptedAgent(calls);
+				const orch = orchestrator(fakeSandbox(), undefined, {
+					sleep: async (ms) => {
+						// 只拦截上游 !10 自己的 10 分钟观察等待,验证 !10 处于 observing 时 deployed(!20) 立即唤醒完成而 done(!22) 仍等待
+						if (!gated10 && ms >= 60_000 && state(10)?.status === "observing") {
+							gated10 = true;
+							await observeGate;
+						}
+					},
+					runStage: async (run) => {
+						if (run.session.stage === "analyze") {
+							const report = run.tools.find((t) => t.name === "release_report_analysis");
+							const deps =
+								run.session.iid === 20
+									? [{ project: PROJECT, iid: 10, until: "deployed", reason: "等前端部署" }]
+									: run.session.iid === 22
+										? [{ project: PROJECT, iid: 10, until: "done", reason: "等前端观察通过" }]
+										: undefined;
+							await (report?.execute as unknown as (id: string, p: unknown) => Promise<unknown>)("c-an", {
+								summary: `单 !${run.session.iid}`,
+								jobs: [{ name: "deploy-submit-a", recommended: true, reason: "a" }],
+								checks: [],
+								risks: [],
+								postActions: [],
+								...(deps ? { dependsOn: deps } : {}),
+							});
+							return;
+						}
+						await baseAgent(run);
+					},
+				});
+
+				for (const [proj, id] of [
+					[PROJECT, 10],
+					[PLATFORM, 20],
+					[PLATFORM, 21],
+					[PLATFORM, 22],
+				] as const) {
+					await orch.onMergeRequestEvent(projectEvent(proj, id, AUTHOR, { action: "open" }), `open-${id}`);
+				}
+				await orch.idle();
+
+				// 同时批准下游 !20、同仓独立单 !21 和 done 依赖单 !22
+				await tickProject(orch, PLATFORM, 20, APPROVER, "approve", true);
+				await tickProject(orch, PLATFORM, 22, APPROVER, "approve", true);
+				await tickProject(orch, PLATFORM, 21, APPROVER, "approve", true);
+
+				// !20 / !22 在合并前挂起(未合并进 prod),同仓无依赖 !21 照常合并部署完成
+				expect(state(20)?.status).toBe("deferred");
+				expect(state(20)?.mergeCommitSha).toBeUndefined();
+				expect(state(20)?.waitDeps?.[0]?.iid).toBe(10);
+				expect(state(22)?.status).toBe("deferred");
+				expect(state(21)?.status).toBe("done");
+				expect(gitlab.merges.map((m) => m.iid)).toEqual([21]);
+
+				// 批准上游 !10:它部署校验通过进入 observing 后被 observeGate 暂停
+				const mr10 = gitlab.mr(10);
+				const prev10 = mr10.description;
+				mr10.description = tick(prev10, "approve", true);
+				await orch.onMergeRequestEvent(
+					projectEvent(PROJECT, 10, APPROVER, { previous: prev10, current: mr10.description }),
+					"approve-10",
+				);
+
+				// 轮询等待 !20 被事件驱动唤醒并完成(此时 !10 仍停在 observing)
+				for (let k = 0; k < 40 && state(20)?.status !== "done"; k++) {
+					await new Promise((r) => setTimeout(r, 15));
+				}
+				expect(state(10)?.status).toBe("observing");
+				expect(state(20)?.status).toBe("done");
+				// !22 要求 until=done,此时必须仍停在 deferred
+				expect(state(22)?.status).toBe("deferred");
+
+				// 放开 !10 观察期进入 done → 事件驱动立刻唤醒 !22 并上线完成
+				releaseObserve();
+				await orch.idle();
+				expect(state(10)?.status).toBe("done");
+				expect(state(22)?.status).toBe("done");
+			});
+
+			it("上游进入 blocked/closed 时下游保持 deferred 保留审批并去重 @审批人+提单人,修复上线后自动唤醒", async () => {
+				makeMr(PROJECT, 10, "上游前端", "先发");
+				makeMr(PLATFORM, 20, "下游后端", "等前端");
+				let block10 = false;
+				const baseAgent = scriptedAgent(calls);
+				const orch = orchestrator(fakeSandbox(), undefined, {
+					runStage: async (run) => {
+						if (run.session.stage === "analyze") {
+							const report = run.tools.find((t) => t.name === "release_report_analysis");
+							await (report?.execute as unknown as (id: string, p: unknown) => Promise<unknown>)("c-an", {
+								summary: `单 !${run.session.iid}`,
+								jobs: [{ name: "deploy-submit-a", recommended: true, reason: "a" }],
+								checks: run.session.iid === 10 && block10 ? [{ level: "block", text: "上游发现严重问题" }] : [],
+								risks: [],
+								postActions: [],
+								...(run.session.iid === 20
+									? { dependsOn: [{ project: PROJECT, iid: 10, until: "deployed", reason: "等上游" }] }
+									: {}),
+							});
+							return;
+						}
+						await baseAgent(run);
+					},
+				});
+
+				await orch.onMergeRequestEvent(projectEvent(PROJECT, 10, AUTHOR, { action: "open" }), "o-10");
+				await orch.onMergeRequestEvent(projectEvent(PLATFORM, 20, AUTHOR, { action: "open" }), "o-20");
+				await orch.idle();
+				await tickProject(orch, PLATFORM, 20, APPROVER, "approve", true);
+				expect(state(20)?.status).toBe("deferred");
+				const beforeAlertCount = sent.length;
+
+				// 上游 !10 推新提交触发拦截 → 事件驱动唤醒 !20,保持 deferred 保留审批并同时 @审批人 与提单人
+				block10 = true;
+				gitlab.mr(10).sha = "sha-10-bad";
+				await orch.onMergeRequestEvent(
+					{
+						...projectEvent(PROJECT, 10, AUTHOR, { action: "update" }),
+						object_attributes: { iid: 10, action: "update", target_branch: "prod", oldrev: "sha-10" },
+					},
+					"push-10-bad",
+				);
+				await orch.idle();
+
+				expect(state(10)?.status).toBe("blocked");
+				expect(state(20)?.status).toBe("deferred");
+				expect(state(20)?.approved).toBeDefined();
+				const abnormalMsgs = sent.slice(beforeAlertCount).filter((m) => m.text.includes("前置单异常"));
+				expect(abnormalMsgs).toHaveLength(1);
+				expect(abnormalMsgs[0]?.atUserIds).toEqual(expect.arrayContaining(["ding-approver", "ding-author"]));
+
+				// 再次触发对账且上游仍为同一异常状态时,不重复发送相同异常群通知
+				await orch.reconcile();
+				await orch.idle();
+				expect(sent.slice(beforeAlertCount).filter((m) => m.text.includes("前置单异常"))).toHaveLength(1);
+
+				// 上游修复后重新上线完成 → 下游 !20 自动唤醒并完成
+				block10 = false;
+				gitlab.mr(10).sha = "sha-10-ok";
+				await orch.onMergeRequestEvent(
+					{
+						...projectEvent(PROJECT, 10, AUTHOR, { action: "update" }),
+						object_attributes: { iid: 10, action: "update", target_branch: "prod", oldrev: "sha-10-bad" },
+					},
+					"push-10-ok",
+				);
+				await orch.idle();
+				await tickProject(orch, PROJECT, 10, APPROVER, "approve", true);
+				expect(state(10)?.status).toBe("done");
+				expect(state(20)?.status).toBe("done");
+			});
+
+			it("release_wait_mr 防环拒绝、release_set_deps 角色守卫、release_resume 豁免不循环推迟及重启 reconcile 恢复", async () => {
+				makeMr(PROJECT, 10, "上游单", "上游");
+				makeMr(PLATFORM, 20, "下游单", "下游");
+				let cycleErr = "";
+				let setDepsNonApproverErr = "";
+				let waitMrCalled = false;
+				const baseAgent = scriptedAgent(calls);
+				const orch = orchestrator(fakeSandbox(), undefined, {
+					runStage: async (run) => {
+						if (run.session.stage === "analyze") {
+							const report = run.tools.find((t) => t.name === "release_report_analysis");
+							await (report?.execute as unknown as (id: string, p: unknown) => Promise<unknown>)("c-an", {
+								summary: `单 !${run.session.iid}`,
+								jobs: [{ name: "deploy-submit-a", recommended: true, reason: "a" }],
+								checks: [],
+								risks: [],
+								postActions: [],
+								// 让 !10 先依赖 !20,测试 !20 反向依赖 !10 时触发循环依赖拦截
+								...(run.session.iid === 10
+									? { dependsOn: [{ project: PLATFORM, iid: 20, until: "deployed", reason: "反向测试环" }] }
+									: {}),
+							});
+							return;
+						}
+						if (run.session.stage === "pre-merge" && run.session.iid === 20 && !waitMrCalled) {
+							const waitTool = run.tools.find((t) => t.name === "release_wait_mr");
+							try {
+								await (waitTool?.execute as unknown as (id: string, p: unknown) => Promise<unknown>)("c-cyc", {
+									deps: [{ project: PROJECT, iid: 10, until: "deployed", reason: "构成环" }],
+									reason: "测试防环",
+								});
+							} catch (error) {
+								cycleErr = error instanceof Error ? error.message : String(error);
+							}
+							// 解除 !10 的反向依赖(只发事件、不等待整机 idle 避免与当前 pre-merge 互锁),再调用 release_wait_mr 应成功挂起并同步 dependsOn
+							const mr10 = gitlab.mr(10);
+							const prev10 = mr10.description;
+							mr10.description = tick(prev10, "dep:g/platform#20", false);
+							await orch.onMergeRequestEvent(
+								projectEvent(PROJECT, 10, AUTHOR, { previous: prev10, current: mr10.description }),
+								`evt-dep-${eventSeq++}`,
+							);
+							waitMrCalled = true;
+							await (waitTool?.execute as unknown as (id: string, p: unknown) => Promise<unknown>)("c-wait", {
+								deps: [{ project: PROJECT, iid: 10, until: "deployed", reason: "等上游 10" }],
+								reason: "等上游 10 先部署",
+							});
+							return;
+						}
+						if (run.session.stage === "chat") {
+							if (run.prompt.includes("作者尝试改已批准依赖")) {
+								const setTool = run.tools.find((t) => t.name === "release_set_deps");
+								expect(setTool).toBeUndefined();
+								setDepsNonApproverErr = "author-denied";
+								return;
+							}
+							if (run.prompt.includes("审批人豁免放行")) {
+								const resumeTool = run.tools.find((t) => t.name === "release_resume");
+								await (resumeTool?.execute as unknown as (id: string, p: unknown) => Promise<unknown>)("c-res", {
+									reason: "前端已确认兼容,直接放行后端",
+								});
+								return;
+							}
+						}
+						await baseAgent(run);
+					},
+				});
+
+				await orch.onMergeRequestEvent(projectEvent(PLATFORM, 20, AUTHOR, { action: "open" }), "o-20");
+				await orch.onMergeRequestEvent(projectEvent(PROJECT, 10, AUTHOR, { action: "open" }), "o-10");
+				await orch.idle();
+				await tickProject(orch, PLATFORM, 20, APPROVER, "approve", true);
+
+				expect(cycleErr).toContain("存在循环依赖");
+				expect(state(20)?.status).toBe("deferred");
+				expect(state(20)?.dependsOn?.[0]?.iid).toBe(10);
+				expect(state(20)?.waitDeps?.[0]?.iid).toBe(10);
+
+				// 作者在已批准 deferred 状态下看不到 release_set_deps
+				await orch.onNoteEvent(noteForProject(PLATFORM, 20, AUTHOR, "/ra 作者尝试改已批准依赖", 9101), "n-9101");
+				await orch.idle();
+				expect(setDepsNonApproverErr).toBe("author-denied");
+
+				// 审批人调用 release_resume 豁免等待 → 记入 waivedDeps,runBatch 不再重复挂起,!20 顺利合并上线完成
+				await orch.onNoteEvent(noteForProject(PLATFORM, 20, APPROVER, "/ra 审批人豁免放行", 9102), "n-9102");
+				await orch.idle();
+				expect(state(20)?.status).toBe("done");
+
+				// 重启恢复:新 Orchestrator 对账时发现上游 !30 已 done、下游 !40 仍 deferred(waitDeps=[!30]) → 自动唤醒完成 !40
+				makeMr(PROJECT, 30, "上游已完成", "已完成");
+				makeMr(PLATFORM, 40, "下游重启待唤醒", "重启恢复");
+				const s30 = sampleState({ status: "done", mergeCommitSha: "m30", analyzedSha: "sha-30" });
+				gitlab.mr(30).state = "merged";
+				gitlab.mr(30).description = replacePanel(
+					"上游",
+					renderPanel(s30, { authorName: "作者", executeEnabled: true }, KEY),
+				);
+				const s40 = sampleState({
+					status: "deferred",
+					analyzedSha: "sha-40",
+					confirmed: { userId: AUTHOR, at: "2026-12-16T08:00:00Z", sha: "sha-40" },
+					approved: { userId: APPROVER, at: "2026-12-16T08:00:00Z", sha: "sha-40", eventUuid: "u-40" },
+					dependsOn: [{ project: PROJECT, iid: 30, until: "deployed", reason: "等 30" }],
+					waitDeps: [{ project: PROJECT, iid: 30, until: "deployed", reason: "等 30" }],
+					deferUntil: "2020-01-01T00:00:00Z",
+				});
+				gitlab.mr(40).description = replacePanel(
+					"下游",
+					renderPanel(s40, { authorName: "作者", executeEnabled: true }, KEY),
+				);
+
+				const restarted = orchestrator(fakeSandbox());
+				await restarted.reconcile();
+				await restarted.idle();
+				expect(state(40)?.status).toBe("done");
+			});
+
+			it("对话 release_set_deps:待审批下作者调整前置依赖退回待确认,已推迟等待前置单时审批人清空依赖立即恢复上线", async () => {
+				makeMr(PROJECT, 10, "上游单", "上游");
+				makeMr(PLATFORM, 20, "下游单", "下游");
+				const baseAgent = scriptedAgent(calls);
+				const orch = orchestrator(fakeSandbox(), undefined, {
+					runStage: async (run) => {
+						if (run.session.stage === "chat") {
+							const setTool = run.tools.find((t) => t.name === "release_set_deps");
+							if (run.prompt.includes("作者补充前置依赖")) {
+								await (setTool?.execute as unknown as (id: string, p: unknown) => Promise<unknown>)("c-set-1", {
+									deps: [{ project: PROJECT, iid: 10, until: "deployed", reason: "等上游 10" }],
+									reason: "补绑前端前置单",
+								});
+								return;
+							}
+							if (run.prompt.includes("审批人清空前置依赖")) {
+								await (setTool?.execute as unknown as (id: string, p: unknown) => Promise<unknown>)("c-set-2", {
+									deps: [],
+									reason: "不再依赖前端",
+								});
+								return;
+							}
+						}
+						await baseAgent(run);
+					},
+				});
+
+				await orch.onMergeRequestEvent(projectEvent(PROJECT, 10, AUTHOR, { action: "open" }), "s-o-10");
+				await orch.onMergeRequestEvent(projectEvent(PLATFORM, 20, AUTHOR, { action: "open" }), "s-o-20");
+				await orch.idle();
+				await tickProject(orch, PLATFORM, 20, AUTHOR, "confirm", true);
+				expect(state(20)?.status).toBe("pending_approval");
+
+				// 作者在 pending_approval 下通过对话补绑前置依赖 → 状态退回 pending_confirm 重新确认
+				await orch.onNoteEvent(noteForProject(PLATFORM, 20, AUTHOR, "/ra 作者补充前置依赖", 9201), "n-9201");
+				await orch.idle();
+				expect(state(20)?.status).toBe("pending_confirm");
+				expect(state(20)?.confirmed).toBeUndefined();
+				expect(state(20)?.dependsOn).toEqual([{ project: PROJECT, iid: 10, until: "deployed", reason: "等上游 10" }]);
+
+				// 审批人批准 → 合并前守卫挂起为 deferred
+				await tickProject(orch, PLATFORM, 20, APPROVER, "approve", true);
+				expect(state(20)?.status).toBe("deferred");
+				expect(state(20)?.waitDeps?.[0]?.iid).toBe(10);
+
+				// 审批人通过对话清空前置依赖 → 自动恢复排队并完成合并上线
+				await orch.onNoteEvent(noteForProject(PLATFORM, 20, APPROVER, "/ra 审批人清空前置依赖", 9202), "n-9202");
+				await orch.idle();
+				expect(state(20)?.dependsOn).toBeUndefined();
+				expect(state(20)?.status).toBe("done");
+			});
+		});
 	});
 });
 

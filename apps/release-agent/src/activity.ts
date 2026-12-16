@@ -75,6 +75,23 @@ export function describeToolCall(toolName: string, args: unknown): string | unde
 		case "release_recheck":
 		case "release_resume":
 			return text("reason");
+		case "release_wait_mr":
+		case "release_set_deps": {
+			const deps = Array.isArray(value.deps)
+				? value.deps
+						.map((item) => {
+							if (typeof item !== "object" || item === null) return "";
+							const rec = item as Record<string, unknown>;
+							const project = typeof rec.project === "string" ? rec.project.split("/").pop() || rec.project : "";
+							const iid = typeof rec.iid === "number" ? rec.iid : undefined;
+							return project && iid ? `${project}!${iid}` : "";
+						})
+						.filter(Boolean)
+				: [];
+			const reason = text("reason");
+			if (deps.length > 0) return reason ? `${deps.join("、")} · ${reason}` : deps.join("、");
+			return reason || (toolName === "release_set_deps" ? "清空前置依赖" : undefined);
+		}
 		case "release_reorder_jobs": {
 			const jobs = Array.isArray(value.jobs) ? value.jobs.filter((item): item is string => typeof item === "string") : [];
 			return jobs.length > 0 ? jobs.join(" → ") : text("reason");
