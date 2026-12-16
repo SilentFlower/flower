@@ -22,7 +22,14 @@ const through = (requestId, endedAt) => ({ requestId, endedAt });
 
 test("首次加载缺省开启并落盘起点，重启后起点不变", async () => {
 	const { directory, memory, tick, reopen } = await store(5000);
-	assert.deepEqual(memory.settings(), { enabled: true, since: 5000, model: undefined, stats: { calls: 0, tokens: 0 } });
+	assert.deepEqual(memory.settings(), {
+		enabled: true,
+		since: 5000,
+		model: undefined,
+		autoLearn: true,
+		clearedAt: 0,
+		stats: { calls: 0, tokens: 0 },
+	});
 	const saved = JSON.parse(await readFile(join(directory, "memory.json"), "utf8"));
 	assert.equal(saved.since, 5000);
 	tick(100);
@@ -181,6 +188,8 @@ test("全部清空删资料、偏好与摘要并把起点改为现在；删除�
 	await memory.clear({ all: true });
 	const state = await memory.state();
 	assert.equal(state.since, 1500);
+	// 全部清空的时间本版起单独记下，整理旧会话时不早于它。
+	assert.equal(state.clearedAt, 1500);
 	assert.deepEqual(state.profile, { name: "", role: "", about: "" });
 	assert.deepEqual([state.global, state.workspaces, state.summaries], [[], {}, {}]);
 	// 编号不复用。
@@ -213,7 +222,14 @@ test("内容损坏的文件改名备份后按空记忆开始，坏条目逐条�
 	const logs = [];
 	const broken = createMemory(directory, { now: () => 11, log: (entry) => logs.push(entry.category) });
 	await broken.load();
-	assert.deepEqual(broken.settings(), { enabled: true, since: 11, model: undefined, stats: { calls: 0, tokens: 0 } });
+	assert.deepEqual(broken.settings(), {
+		enabled: true,
+		since: 11,
+		model: undefined,
+		autoLearn: true,
+		clearedAt: 0,
+		stats: { calls: 0, tokens: 0 },
+	});
 	assert.deepEqual(logs, ["memory-file-broken"]);
 	assert.equal(await readFile(join(directory, "memory.json.broken-11"), "utf8"), "{oops");
 	assert.equal(JSON.parse(await readFile(join(directory, "memory.json"), "utf8")).since, 11);
@@ -390,4 +406,184 @@ test("伙伴笔记文件读不出时只停用笔记：视图没有笔记、写�
 	await assert.rejects(reopened.saveNote({ partner, text: "新" }), /伙伴笔记暂时无法读取/);
 	assert.equal((await reopened.savePreference({ scope: "global", text: "偏好照常" })).entry, "g1");
 	assert.equal(await readFile(location, "utf8"), future);
+});
+
+const session = "11111111-2222-4333-8444-555555555555";
+const said = ["以后金额都用万元，保留两位小数。另外这次先列表格。"];
+const learned = (text, quote, replaces) => ({ text, quote, ...(replaces && { replaces }) });
+
+test("自动归纳：引文出自原话才存，带来源、排在手动之后，不占手动额度", async () => {
+	const { memory, tick, reopen } = await store();
+	await memory.savePreference({ scope: "workspace", workspaceId: workspace, text: "结论写在开头" });
+	tick(10);
+	const result = await memory.learn({
+		workspaceId: workspace,
+		session,
+		inputs: said,
+		items: [
+			learned("金额用万元，保留两位小数", "以后金额都用万元，保留两位小数"),
+			learned("别用表格", "以后都别用表格"),
+			learned("调用时带上 Bearer abcdefghijkl", "保留两位小数"),
+			learned("每次都先列表格", "另外这次先列表格"),
+			learned("结论写在开头", "以后金额都用万元"),
+			learned("  ", "以后金额都用万元"),
+		],
+		startedAt: 1005,
+	});
+	assert.deepEqual(
+		result.added.map(({ entry, text, auto }) => ({ entry, text, auto })),
+		[
+			{
+				entry: "w2",
+				text: "金额用万元，保留两位小数",
+				auto: { quote: "以后金额都用万元，保留两位小数", session, at: 1010 },
+			},
+			{ entry: "w3", text: "每次都先列表格", auto: { quote: "另外这次先列表格", session, at: 1010 } },
+		],
+	);
+	assert.deepEqual(
+		result.dropped.map(({ reason }) => reason),
+		["quote", "invalid", "duplicate", "invalid"],
+	);
+	assert.deepEqual(memory.view().workspaces[workspace], [
+		{ entry: "w1", text: "结论写在开头" },
+		{ entry: "w2", text: "金额用万元，保留两位小数", auto: true },
+		{ entry: "w3", text: "每次都先列表格", auto: true },
+	]);
+	// 手动额度只算手动条目。
+	const manual = await memory.savePreference({ scope: "workspace", workspaceId: workspace, text: "日期写全" });
+	assert.equal(manual.left, 1200 - 6 - 4);
+	const reloaded = reopen();
+	await reloaded.load();
+	const state = await reloaded.state();
+	assert.equal(state.autoLearn, true);
+	assert.deepEqual(state.workspaces[workspace][1].auto, { quote: "以后金额都用万元，保留两位小数", session, at: 1010 });
+});
+
+test("自动归纳：已满 5 条替换最早的，replaces 原位替换且只能指自动归纳", async () => {
+	const { memory, tick } = await store();
+	const words = ["一", "二", "三", "四", "五", "六"].map((n) => `规矩${n}`);
+	for (const word of words.slice(0, 5)) {
+		tick(1);
+		await memory.learn({ workspaceId: workspace, session, inputs: words, items: [learned(word, word)], startedAt: 1000 });
+	}
+	await memory.savePreference({ scope: "workspace", workspaceId: workspace, text: "手动的一条" });
+	tick(1);
+	const sixth = await memory.learn({
+		workspaceId: workspace,
+		session,
+		inputs: words,
+		items: [learned("规矩六", "规矩六")],
+		startedAt: 1000,
+	});
+	assert.equal(sixth.added[0].entry, "w7");
+	const texts = () => memory.view().workspaces[workspace].map(({ entry, text }) => `${entry} ${text}`);
+	assert.deepEqual(texts(), ["w2 规矩二", "w3 规矩三", "w4 规矩四", "w5 规矩五", "w6 手动的一条", "w7 规矩六"]);
+	const replaced = await memory.learn({
+		workspaceId: workspace,
+		session,
+		inputs: ["规矩三改一改"],
+		items: [learned("规矩三（新）", "规矩三改一改", "w3"), learned("规矩七", "规矩三改一改", "w6")],
+		startedAt: 1000,
+	});
+	assert.deepEqual(
+		replaced.replaced.map(({ entry, text }) => `${entry} ${text}`),
+		["w3 规矩三（新）"],
+	);
+	assert.deepEqual(
+		replaced.dropped.map(({ reason }) => reason),
+		["replaces"],
+	);
+	assert.equal(texts()[1], "w3 规矩三（新）");
+});
+
+test("自动归纳：删掉后不再归纳回来；关闭开关、清空或关闭记忆后整批丢弃", async () => {
+	const { memory, tick, reopen } = await store();
+	const inputs = ["以后金额都用万元"];
+	const item = learned("金额用万元", "以后金额都用万元");
+	await memory.learn({ workspaceId: workspace, session, inputs, items: [item], startedAt: 1000 });
+	await memory.deletePreference({ scope: "workspace", workspaceId: workspace, entry: "w1" });
+	const again = await memory.learn({ workspaceId: workspace, session, inputs, items: [item], startedAt: 1000 });
+	assert.deepEqual(
+		again.dropped.map(({ reason }) => reason),
+		["dismissed"],
+	);
+	// 换个说法、同一句引文也算删过的。
+	const reworded = await memory.learn({
+		workspaceId: workspace,
+		session,
+		inputs,
+		items: [learned("金额统一万元", "以后金额都用万元")],
+		startedAt: 1000,
+	});
+	assert.deepEqual(
+		reworded.dropped.map(({ reason }) => reason),
+		["dismissed"],
+	);
+	const reloaded = reopen();
+	await reloaded.load();
+	assert.equal(
+		(await reloaded.learn({ workspaceId: workspace, session, inputs, items: [item], startedAt: 1000 })).dropped[0].reason,
+		"dismissed",
+	);
+	const other = learned("日期写全", "以后金额都用万元");
+	await memory.setAutoLearn(false);
+	assert.equal(memory.settings().autoLearn, false);
+	assert.equal(
+		(await memory.learn({ workspaceId: workspace, session, inputs, items: [other], startedAt: 1000 })).skipped,
+		"changed",
+	);
+	await memory.setAutoLearn(true);
+	tick(10);
+	await memory.clear({ workspaceId: workspace });
+	assert.equal(
+		(await memory.learn({ workspaceId: workspace, session, inputs, items: [other], startedAt: 1005 })).skipped,
+		"changed",
+	);
+	tick(10);
+	await memory.clear({ all: true });
+	assert.equal(
+		(await memory.learn({ workspaceId: workspace, session, inputs, items: [other], startedAt: 1015 })).skipped,
+		"changed",
+	);
+	await memory.setEnabled(false);
+	assert.equal(
+		(await memory.learn({ workspaceId: workspace, session, inputs, items: [other], startedAt: 2000 })).skipped,
+		"changed",
+	);
+});
+
+test("改一条自动归纳或转为手动后，它变成手动偏好并占手动额度", async () => {
+	const { memory } = await store();
+	for (let index = 0; index < 6; index++)
+		await memory.savePreference({ scope: "workspace", workspaceId: workspace, text: `${index}${"字".repeat(199)}` });
+	const inputs = ["以后金额都用万元", "以后日期写全"];
+	await memory.learn({
+		workspaceId: workspace,
+		session,
+		inputs,
+		items: [learned("金额用万元", "以后金额都用万元"), learned("日期写全", "以后日期写全")],
+		startedAt: 1000,
+	});
+	// 6 条手动已满 1200 字，再转一条就超额。
+	await assert.rejects(memory.keepPreference({ workspaceId: workspace, entry: "w7" }), /本工作区偏好合计最多 1200 字/);
+	await assert.rejects(
+		memory.savePreference({ scope: "workspace", workspaceId: workspace, entry: "w8", text: "日期写全了" }),
+		/本工作区偏好合计最多 1200 字/,
+	);
+	await memory.deletePreference({ scope: "workspace", workspaceId: workspace, entry: "w1" });
+	const kept = await memory.keepPreference({ workspaceId: workspace, entry: "w7" });
+	assert.deepEqual(kept, { entry: "w7", text: "金额用万元" });
+	const edited = await memory.savePreference({
+		scope: "workspace",
+		workspaceId: workspace,
+		entry: "w8",
+		text: "日期写全了",
+	});
+	assert.equal(edited.left, 1200 - 200 * 5 - 5 - 5);
+	assert.deepEqual(
+		memory.view().workspaces[workspace].filter(({ auto }) => auto),
+		[],
+	);
+	await assert.rejects(memory.keepPreference({ workspaceId: workspace, entry: "w99" }), /已不存在/);
 });

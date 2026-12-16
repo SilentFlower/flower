@@ -41,6 +41,37 @@ test("提示段：资料在前，本工作区偏好排在全局之前；都为�
 	assert.equal(memoryPrompt({ enabled: false }, workspace), "");
 });
 
+test("提示段：自动归纳排在全局之后并注明优先级更低；视图只认 auto 为真", () => {
+	const view = memoryFrom({
+		enabled: true,
+		global: [{ entry: "g1", text: "回答用中文" }],
+		workspaces: {
+			[workspace]: [
+				{ entry: "w3", text: "金额用万元", auto: true },
+				{ entry: "w4", text: "结论写在开头" },
+				{ entry: "w5", text: "日期写全", auto: "yes" },
+			],
+		},
+	});
+	assert.deepEqual(view.workspaces[workspace], [
+		{ entry: "w3", text: "金额用万元", auto: true },
+		{ entry: "w4", text: "结论写在开头" },
+		{ entry: "w5", text: "日期写全" },
+	]);
+	assert.equal(
+		memoryPrompt(view, workspace),
+		"【记住的偏好】用户明确要求记住的做法：本轮用户要求优先，本工作区条目优先于全局条目，偏好优先于上面的全局指令与 FLOWER.md；标「自动归纳」的是从用户以前的话里推断的，优先级低于其余条目。\n- w4（本工作区）结论写在开头\n- w5（本工作区）日期写全\n- g1（全局）回答用中文\n- w3（本工作区 · 自动归纳）金额用万元",
+	);
+});
+
+test("使用说明要求在回复末尾标注用到的编号", () => {
+	assert.match(
+		memoryGuide,
+		/另起一行写 <memory-used>用到的编号，空格分隔<\/memory-used>（如 <memory-used>w2 g1<\/memory-used>）/,
+	);
+	assert.match(partnerMemoryGuide, /记住的偏好或你的笔记做了调整.*<memory-used>p3 w2<\/memory-used>/);
+});
+
 test("明确要求：原话含记住类字眼且证据出自这段原话", () => {
 	assert.equal(memoryIntent(["记住以后金额用万元"], "金额用万元"), true);
 	assert.equal(memoryIntent(["Remember to cite sources"], "cite sources"), true);

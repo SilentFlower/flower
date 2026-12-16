@@ -1,6 +1,6 @@
 (() => {
 	/**
-	 * 设置中的「记忆」页：开关、整理摘要用的模型与累计、个人资料、偏好（全局与各工作区）和会话摘要。
+	 * 设置中的「记忆」页：开关与自动归纳、整理摘要用的模型与累计、整理以前的会话、个人资料、偏好（全局与各工作区）和会话摘要。
 	 * 存储与校验都在 Main，这里只展示并提交修改；每次修改后用 Main 返回的最新数据重绘。
 	 * @param host 工作台受限接口
 	 * @param actions 确认对话框
@@ -18,6 +18,8 @@
 			String(error?.message ?? error).replace(/^Error invoking remote method '[^']+': (?:Error: )?/, "");
 		const enabled = toggle("使用记忆", true);
 		by("memory-toggle-slot").append(enabled);
+		const autoLearn = toggle("自动归纳偏好", true);
+		by("memory-auto-slot").append(autoLearn);
 		/** 原生 select 换成主题下拉；行标签指向新的触发按钮。@param {HTMLSelectElement} field 原生 select @param {string} label 无障碍名称 @returns {() => void} 重绘 */
 		const mirror = (field, label) => {
 			const redraw = window.flowerSelect.mirror(field, label);
@@ -39,6 +41,8 @@
 			JSON.stringify([by("memory-name").value, by("memory-role").value, by("memory-about").value]);
 		const day = (at) => (at ? new Date(at).toLocaleDateString() : "");
 		const chars = (text) => [...text].length;
+		// 读入字数不到 1 万时按字写，否则按万字写。
+		const size = (count) => (count < 10_000 ? `${count.toLocaleString()} 字` : `${(count / 10_000).toFixed(1)} 万字`);
 
 		/** 整理模型下拉：跟随当前模型，再按服务商列出模型；所选模型已删除时仍列出并标明。@param {object[]} services 服务商 */
 		function fillModels(services) {
@@ -55,24 +59,50 @@
 			redrawModel();
 		}
 
-		/** 偏好行：编号、内容，悬停或聚焦时出现「编辑」「删除」。 */
+		/**
+		 * 偏好行：编号、内容，悬停或聚焦时出现「编辑」「删除」。自动归纳的另标「自动归纳」，内容下写引文与来源会话，
+		 * 多一个「转为手动」；编辑或转为手动后变成手动偏好。
+		 */
 		function entryRow(scope, workspaceId, item) {
 			const row = element("li");
 			row.dataset.entry = item.entry;
-			row.append(element("span", "directory-caption", item.entry), element("span", "memory-text", item.text));
+			const text = element("span", "memory-text", item.text);
+			if (item.auto) {
+				row.dataset.auto = "";
+				text.append(element("span", "memory-auto", "自动归纳"));
+				const from = item.auto.title ? `来自「${item.auto.title}」` : "来自已删除的会话";
+				text.append(element("span", "memory-source", `「${item.auto.quote}」· ${from}`));
+			}
+			row.append(element("span", "directory-caption", item.entry), text);
 			const actions = element("span", "memory-row-actions row-reveal");
-			const edit = button("编辑", () => openForm({ scope, workspaceId, entry: item.entry, text: item.text }));
+			const edit = button("编辑", () =>
+				openForm({ scope, workspaceId, entry: item.entry, text: item.text, auto: Boolean(item.auto) }),
+			);
 			edit.setAttribute("aria-label", `编辑偏好 ${item.entry}`);
+			actions.append(edit);
+			if (item.auto) {
+				const keep = button("转为手动", () =>
+					change(
+						() => host.keepMemoryPreference({ workspaceId, entry: item.entry }),
+						"已转为手动记的偏好，开始占本工作区偏好字数。",
+					),
+				);
+				keep.setAttribute("aria-label", `把偏好 ${item.entry} 转为手动`);
+				actions.append(keep);
+			}
 			const remove = button(
 				"删除",
 				async () => {
-					if (!(await confirm("删除这条偏好？", `「${item.text}」之后不再带入。`, "删除", true))) return;
+					const detail = item.auto
+						? `「${item.text}」之后不再带入，同样的话也不会再归纳回来。`
+						: `「${item.text}」之后不再带入。`;
+					if (!(await confirm("删除这条偏好？", detail, "删除", true))) return;
 					await change(() => host.deleteMemoryPreference({ scope, workspaceId, entry: item.entry }), "已删除偏好。");
 				},
 				"quiet danger-item",
 			);
 			remove.setAttribute("aria-label", `删除偏好 ${item.entry}`);
-			actions.append(edit, remove);
+			actions.append(remove);
 			row.append(actions);
 			return row;
 		}
@@ -115,7 +145,12 @@
 
 		function renderGroups() {
 			const target = by("memory-groups");
-			const used = (entries) => entries.reduce((sum, { text }) => sum + chars(text), 0);
+			// 偏好字数只算手动记的，自动归纳另按条数计。
+			const used = (entries) => entries.filter(({ auto }) => !auto).reduce((sum, { text }) => sum + chars(text), 0);
+			const learned = (entries) => {
+				const count = entries.filter(({ auto }) => auto).length;
+				return count ? ` · 自动归纳 ${count}/5 条` : "";
+			};
 			const global = element("section", "memory-group");
 			const globalHead = element("div", "settings-group-head");
 			globalHead.append(element("h3", "", "全局（所有工作区）"));
@@ -157,7 +192,7 @@
 				node.append(
 					head,
 					list(
-						`偏好 · 已用 ${used(group.entries)}/${page.limits.scope} 字`,
+						`偏好 · 已用 ${used(group.entries)}/${page.limits.scope} 字${learned(group.entries)}`,
 						group.entries.map((item) => entryRow("workspace", group.workspaceId, item)),
 						"还没有这个工作区的偏好。",
 					),
@@ -182,7 +217,7 @@
 			enabled.setAttribute("aria-checked", String(page.enabled));
 			fillModels(services);
 			by("memory-stats").textContent =
-				`已整理摘要 ${page.stats.calls} 次，共约 ${page.stats.tokens.toLocaleString()} tokens（也计入「用量」里所用模型的那一行）。` +
+				`后台整理 ${page.stats.calls} 次（摘要、归纳偏好与伙伴笔记），共约 ${page.stats.tokens.toLocaleString()} tokens（也计入「用量」里所用模型的那一行）。` +
 				(page.modelMissing ? "所选模型已不存在，正在用当前模型整理。" : "");
 			if (profileFields() === profileSnapshot) {
 				by("memory-name").value = page.profile.name;
@@ -190,8 +225,24 @@
 				by("memory-about").value = page.profile.about;
 				profileSnapshot = profileFields();
 			}
+			autoLearn.setAttribute("aria-checked", String(page.autoLearn));
+			renderBackfill();
 			renderGroups();
 			if (page.unavailable) feedback(status, page.unavailable, "error");
+		}
+
+		/** 「以前的会话」：待整理的数量与预计读入字数，整理中显示进度与「停止」。 */
+		function renderBackfill() {
+			const { pending, chars: total, running, done, total: count } = page.backfill;
+			const action = by("memory-backfill");
+			const note = by("memory-backfill-note");
+			action.hidden = !page.enabled || (!running && !pending);
+			action.textContent = running ? "停止" : "整理以前的会话";
+			if (!page.enabled) note.textContent = "打开记忆后才能整理。";
+			else if (running) note.textContent = `正在整理：${done} / ${count}。整理期间照常使用，一次一个会话。`;
+			else if (pending)
+				note.textContent = `有 ${pending} 个会话是在记忆开启前或关闭期间结束的，还没有摘要。整理一次约读入 ${size(total)}，用上面选的模型，不会从中归纳偏好。`;
+			else note.textContent = "以前的会话都已整理。";
 		}
 
 		async function load() {
@@ -223,7 +274,7 @@
 			}
 		}
 
-		/** 打开偏好表单：编辑时范围固定，新增时缺省选当前工作区。@param {object} [entry] 正在编辑的偏好 */
+		/** 打开偏好表单：编辑时范围固定，新增时缺省选当前工作区；编辑自动归纳时说明保存后转为手动。@param {object} [entry] 正在编辑的偏好 */
 		function openForm(entry) {
 			editing = entry;
 			const scope = by("memory-scope");
@@ -240,7 +291,7 @@
 			scope.disabled = Boolean(entry);
 			redrawScope();
 			by("memory-text").value = entry?.text ?? "";
-			feedback(by("memory-form-status"), "");
+			feedback(by("memory-form-status"), entry?.auto ? "保存后转为手动记的偏好，开始占本工作区偏好字数。" : "");
 			form.hidden = false;
 			formSnapshot = formFields();
 			by("memory-text").focus();
@@ -253,6 +304,17 @@
 				on ? "已保存，记忆已开启。" : "已保存，记忆已关闭，不再带入，也不再整理摘要。",
 			);
 		});
+		autoLearn.addEventListener("change", () => {
+			const on = autoLearn.getAttribute("aria-checked") === "true";
+			void change(
+				() => host.setMemoryAutoLearn(on),
+				on ? "已保存，之后整理摘要时会顺带归纳偏好。" : "已保存，不再自动归纳；已归纳的保留并照常带入。",
+			);
+		});
+		by("memory-backfill").onclick = () =>
+			page.backfill.running
+				? change(() => host.stopMemoryBackfill(), "已停止，正在整理的这个做完为止。")
+				: change(() => host.startMemoryBackfill(), "开始整理以前的会话。");
 		by("memory-model").addEventListener("change", () => {
 			const value = by("memory-model").value;
 			const [serviceId, modelId] = value ? JSON.parse(value) : [];

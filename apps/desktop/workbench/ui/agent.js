@@ -1744,6 +1744,13 @@ window.agentUI = (() => {
 		searchRow.append(searchSummary, searchBody);
 		searchRow.hidden = true;
 		let searchKey = "";
+		// 模型标注了用到的偏好或笔记、或读过以前的会话时，在正文下方列出，展开看内容；运行中不显示，结束后随历史出现。
+		const memoryRow = element("details", "turn-search turn-memory");
+		const memorySummary = element("summary");
+		const memoryBody = element("div", "turn-search-body");
+		memoryRow.append(memorySummary, memoryBody);
+		memoryRow.hidden = true;
+		let memoryKey = "";
 		// 插话后的回复段插在上一段之后，思考始终留在最后一段正文下方。
 		reply.append(
 			firstReply,
@@ -1752,6 +1759,7 @@ window.agentUI = (() => {
 			failure,
 			compactRow,
 			searchRow,
+			memoryRow,
 			deliveries.node,
 		);
 		const changes = actions.turnChanges && window.flowerTurnChanges.card(actions.turnChanges);
@@ -1783,6 +1791,43 @@ window.agentUI = (() => {
 			for (const [name, value] of details(used, legacy)) list.append(element("dt", "", name), element("dd", "", value));
 			usageCard.replaceChildren(element("strong", "", "本轮用量"), list);
 			if (legacy) usageCard.append(element("p", "", "升级前的回答只记录了 tokens。"));
+		}
+		/**
+		 * 刷新「本次用到的记忆」：偏好与笔记写编号和当时的内容，读过的会话可点开（已删除的停用）；记录不变时不重建节点，保留展开状态。
+		 * @param {{entries?: object[], conversations?: object[]} | undefined} used 本轮用到的条目与读过的会话
+		 */
+		function showMemory(used) {
+			const entries = (Array.isArray(used?.entries) ? used.entries : []).filter(
+				(item) => typeof item?.entry === "string" && typeof item.text === "string",
+			);
+			const conversations = (Array.isArray(used?.conversations) ? used.conversations : []).filter(
+				(item) => typeof item?.conversation === "string",
+			);
+			const key = JSON.stringify([entries, conversations]);
+			if (key === memoryKey) return;
+			memoryKey = key;
+			const count = entries.length + conversations.length;
+			memoryRow.hidden = !count;
+			if (!count) return;
+			memorySummary.textContent = `本次用到的记忆 · ${count}`;
+			const rows = entries.map(({ entry, text, auto }) => {
+				const line = element("p", "turn-memory-entry");
+				line.append(element("span", "turn-memory-id", entry), element("span", "turn-memory-text", text));
+				if (auto) line.append(element("span", "memory-auto", "自动归纳"));
+				return line;
+			});
+			for (const { conversation, title } of conversations) {
+				const exists = actions.sessionExists?.(conversation) ?? false;
+				const name = typeof title === "string" && title ? title : "未命名会话";
+				const open = button(
+					`以前的会话：${name}${exists ? "" : "（已删除）"}`,
+					() => actions.openSession?.(conversation),
+					"quiet turn-memory-session",
+				);
+				open.disabled = !exists || !actions.openSession;
+				rows.push(open);
+			}
+			memoryBody.replaceChildren(...rows);
 		}
 		/**
 		 * 刷新联网搜索行；记录不变时不重建节点，保留展开状态。
@@ -1873,6 +1918,7 @@ window.agentUI = (() => {
 				copyInput.hidden = !record.input;
 				const finished = Boolean(record.status) && !["queued", "running", "cancelling"].includes(record.status);
 				copy.hidden = !record.text || !finished;
+				showMemory(finished ? record.memoryUsed : undefined);
 				revise.hidden = !actions.revise || record.status !== "succeeded" || !record.input;
 				regenerate.hidden = !actions.regenerate || !last || record.status !== "succeeded" || !record.input;
 				if (!regenerate.hidden) {

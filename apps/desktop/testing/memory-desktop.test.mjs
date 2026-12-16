@@ -206,7 +206,13 @@ test("会话摘要：重启后补做与增量覆盖，删除、重新打开与�
 		summarized.map(({ session, content }) => [session, content]),
 		[[first, "摘要1"]],
 	);
-	assert.deepEqual((await api.memoryState()).stats, { calls: 1, tokens: 120 });
+	// 摘要写好后顺带发一次归纳请求（缺省不归纳），同样计入整理次数与 tokens。
+	await until(() => fixture.observations.learns.length === 1);
+	const stats = await until(async () => {
+		const value = (await api.memoryState()).stats;
+		return value.calls === 2 && value;
+	});
+	assert.deepEqual(stats, { calls: 2, tokens: 240 });
 
 	// 新会话按摘要找到并读取。
 	const second = await api.newSession(first);

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { readdir, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { readJson, writeJson } from "./storage.mjs";
@@ -15,6 +16,12 @@ const profileLabels = { name: "称呼", role: "岗位", about: "补充说明" };
 export const notesLimit = 2000;
 export const summaryLimit = 2000;
 const summariesPerWorkspace = 200;
+// 自动归纳的偏好不占手动额度，另按条数封顶；满了新的替换最早的一条（PRD D4）。
+export const autoLimit = 5;
+// 删掉的自动归纳只记指纹，用来不再归纳回来；先进先出。
+const dismissedLimit = 100;
+const sessionPattern = /^[a-f\d-]{36}$/;
+const fingerprintPattern = /^[a-f\d]{16}$/;
 
 // 只认已知的凭据形态与「密码/密钥 = 值」写法，挡住误存，不能识别所有秘密。
 const sensitivePattern =
@@ -22,6 +29,8 @@ const sensitivePattern =
 
 const chars = (value) => [...value].length;
 const fold = (value) => value.replace(/\s+/g, " ").trim().toLocaleLowerCase();
+const squash = (value) => value.replace(/\s+/g, " ").trim();
+const fingerprint = (value) => createHash("sha256").update(fold(value)).digest("hex").slice(0, 16);
 
 /**
  * 判断文字是否像密码、密钥或令牌。
@@ -117,16 +126,32 @@ function scopeFrom(value, prefix) {
 		if (!entryPattern.test(item?.entry) || !item.entry.startsWith(prefix) || seen.has(item.entry)) continue;
 		if (typeof item.text !== "string" || !item.text.trim() || chars(item.text) > entryLimit) continue;
 		seen.add(item.entry);
+		const auto = prefix === "w" ? autoFrom(item.auto) : undefined;
 		scope.entries.push({
 			entry: item.entry,
 			text: item.text,
 			updatedAt: Number.isFinite(item.updatedAt) ? item.updatedAt : 0,
+			...(auto && { auto }),
 		});
 	}
 	const used = Math.max(0, ...scope.entries.map(({ entry }) => Number(entry.slice(1))));
 	scope.next = Number.isInteger(value.next) && value.next > used ? value.next : used + 1;
 	if (Number.isFinite(value.clearedAt)) scope.clearedAt = value.clearedAt;
+	const dismissed =
+		prefix === "w" && Array.isArray(value.dismissed)
+			? value.dismissed.filter((item) => typeof item === "string" && fingerprintPattern.test(item)).slice(-dismissedLimit)
+			: [];
+	if (dismissed.length) scope.dismissed = dismissed;
 	return scope;
+}
+
+/** 自动归纳的来源：引文、来源会话与归纳时间；不合规时按手动偏好读。 */
+function autoFrom(value) {
+	if (!value || typeof value !== "object") return undefined;
+	const { quote, session, at } = value;
+	if (typeof quote !== "string" || !quote.trim() || chars(quote) > entryLimit) return undefined;
+	if (typeof session !== "string" || !sessionPattern.test(session) || !Number.isFinite(at)) return undefined;
+	return { quote, session, at };
 }
 
 function summaryFrom(value) {
@@ -143,6 +168,10 @@ function summaryFrom(value) {
 }
 
 const total = (entries) => entries.reduce((sum, { text }) => sum + chars(text), 0);
+// 手动偏好的合计额度只算手动记的条目，自动归纳另按条数封顶。
+const manual = (entries) => entries.filter((item) => !item.auto);
+const overLimit = (scope) =>
+	`${scope === "global" ? "全局" : "本工作区"}偏好合计最多 ${scopeLimit} 字，请合并或删除旧条目。`;
 
 /** 读盘时逐位伙伴校验笔记，坏条目丢弃；另记整理与改动的时间。 */
 function notesFrom(value) {
@@ -215,11 +244,18 @@ export function createMemory(directory, { now = Date.now, log = () => {} } = {})
 		const workspaces = {};
 		// 条目删光的工作区也保留编号计数，删除过的编号重启后不复用。
 		for (const [id, scope] of Object.entries(data.workspaces))
-			if (scope.entries.length || scope.clearedAt || scope.next > 1) workspaces[id] = scope;
+			if (scope.entries.length || scope.clearedAt || scope.next > 1 || scope.dismissed) workspaces[id] = scope;
 		await writeJson(location, { schemaVersion: 1, ...data, workspaces });
 	}
 
-	const settings = () => ({ enabled: data.enabled, since: data.since, model: data.model, stats: { ...data.stats } });
+	const settings = () => ({
+		enabled: data.enabled,
+		since: data.since,
+		model: data.model,
+		autoLearn: data.autoLearn !== false,
+		clearedAt: data.clearedAt ?? 0,
+		stats: { ...data.stats },
+	});
 
 	function serial(apply) {
 		const next = writes.then(() => {
@@ -346,6 +382,9 @@ export function createMemory(directory, { now = Date.now, log = () => {} } = {})
 					enabled: unavailable ? false : valid ? stored.enabled !== false : true,
 					since: valid && Number.isFinite(stored.since) ? stored.since : now(),
 					...(model && { model }),
+					// 只记关掉的；全部清空的时间本版起单独记，整理旧会话时不早于它。
+					...(valid && stored.autoLearn === false && { autoLearn: false }),
+					...(valid && Number.isFinite(stored.clearedAt) && { clearedAt: stored.clearedAt }),
 					profile,
 					global: scopeFrom(stored?.global, "g"),
 					workspaces,
@@ -372,8 +411,8 @@ export function createMemory(directory, { now = Date.now, log = () => {} } = {})
 			});
 		},
 		/**
-		 * 当前设置：开关、起点、整理模型与累计。
-		 * @returns {{enabled: boolean, since: number, model?: object, stats: {calls: number, tokens: number}}}
+		 * 当前设置：开关、起点、整理模型、自动归纳开关、全部清空的时间（没有时为 0）与累计。
+		 * @returns {{enabled: boolean, since: number, model?: object, autoLearn: boolean, clearedAt: number, stats: {calls: number, tokens: number}}}
 		 */
 		settings,
 		/**
@@ -385,12 +424,14 @@ export function createMemory(directory, { now = Date.now, log = () => {} } = {})
 			return data.workspaces[workspaceId]?.clearedAt ?? 0;
 		},
 		/**
-		 * 交给 worker 的视图：关闭时只有开关；开启时含资料、全部偏好与有内容的伙伴笔记（只有编号与文字）。
+		 * 交给 worker 的视图：关闭时只有开关；开启时含资料、全部偏好与有内容的伙伴笔记（只有编号与文字，自动归纳另标 auto）。
 		 * @returns {object} 提示词视图
 		 */
 		view() {
 			if (!data.enabled) return { enabled: false };
-			const entries = (scope) => scope.entries.map(({ entry, text }) => ({ entry, text }));
+			// 引文与来源会话只给记忆页，不进提示词。
+			const entries = (scope) =>
+				scope.entries.map(({ entry, text, auto }) => ({ entry, text, ...(auto && { auto: true }) }));
 			const workspaces = {};
 			for (const [id, scope] of Object.entries(data.workspaces)) if (scope.entries.length) workspaces[id] = entries(scope);
 			const partners = {};
@@ -484,8 +525,9 @@ export function createMemory(directory, { now = Date.now, log = () => {} } = {})
 		},
 		/**
 		 * 新增或编辑一条偏好。同范围内容相同时：新增返回已有条目并标 existing，编辑报错。
+		 * 编辑一条自动归纳后它变成手动偏好，按手动额度校验。
 		 * @param {{scope: "global" | "workspace", workspaceId?: string, entry?: string, text: string}} input 偏好
-		 * @returns {Promise<{entry: string, scope: string, text: string, existing?: true, left: number}>} 保存结果与本范围剩余字数
+		 * @returns {Promise<{entry: string, scope: string, text: string, existing?: true, left: number}>} 保存结果与本范围剩余的手动字数
 		 */
 		async savePreference({ scope, workspaceId, entry, text }) {
 			if (scope !== "global" && scope !== "workspace") throw new Error("无效的偏好范围。");
@@ -495,14 +537,13 @@ export function createMemory(directory, { now = Date.now, log = () => {} } = {})
 				const old = entry === undefined ? undefined : target.entries.find((item) => item.entry === entry);
 				if (entry !== undefined && !old) throw new Error("这条偏好已不存在。");
 				const duplicate = target.entries.find((item) => item !== old && fold(item.text) === fold(value));
-				const left = () => scopeLimit - total(target.entries);
+				const left = () => scopeLimit - total(manual(target.entries));
 				if (duplicate) {
 					if (old) throw new Error("已有相同的偏好。");
 					return { entry: duplicate.entry, scope, text: duplicate.text, existing: true, left: left() };
 				}
-				const others = target.entries.filter((item) => item !== old);
-				if (total(others) + chars(value) > scopeLimit)
-					throw new Error(`${scope === "global" ? "全局" : "本工作区"}偏好合计最多 ${scopeLimit} 字，请合并或删除旧条目。`);
+				const others = manual(target.entries).filter((item) => item !== old);
+				if (total(others) + chars(value) > scopeLimit) throw new Error(overLimit(scope));
 				const saved = {
 					entry: old?.entry ?? `${scope === "global" ? "g" : "w"}${target.next++}`,
 					text: value,
@@ -514,7 +555,7 @@ export function createMemory(directory, { now = Date.now, log = () => {} } = {})
 			});
 		},
 		/**
-		 * 删除一条偏好；编号删除后不复用。
+		 * 删除一条偏好；编号删除后不复用。删的是自动归纳时记下内容与引文的指纹，同样的话以后不再归纳回来。
 		 * @param {{scope: "global" | "workspace", workspaceId?: string, entry: string}} input 条目
 		 * @returns {Promise<{entry: string, text: string}>} 被删除的条目
 		 */
@@ -525,7 +566,107 @@ export function createMemory(directory, { now = Date.now, log = () => {} } = {})
 				const index = target.entries.findIndex((item) => item.entry === entry);
 				if (index < 0) throw new Error("这条偏好已不存在。");
 				const [removed] = target.entries.splice(index, 1);
+				if (removed.auto) {
+					const marks = [fingerprint(removed.text), fingerprint(removed.auto.quote)];
+					target.dismissed = [...(target.dismissed ?? []).filter((mark) => !marks.includes(mark)), ...marks].slice(
+						-dismissedLimit,
+					);
+				}
 				return { entry: removed.entry, text: removed.text };
+			});
+		},
+		/**
+		 * 把一条自动归纳转为手动偏好：去掉来源，开始占手动偏好的额度。
+		 * @param {{workspaceId: string, entry: string}} input 条目
+		 * @returns {Promise<{entry: string, text: string}>} 转换后的条目
+		 */
+		async keepPreference({ workspaceId, entry }) {
+			return modify(() => {
+				const target = scopeOf("workspace", workspaceId);
+				const item = target.entries.find((candidate) => candidate.entry === entry);
+				if (!item) throw new Error("这条偏好已不存在。");
+				if (!item.auto) return { entry: item.entry, text: item.text };
+				if (total(manual(target.entries)) + chars(item.text) > scopeLimit) throw new Error(overLimit("workspace"));
+				delete item.auto;
+				item.updatedAt = now();
+				return { entry: item.entry, text: item.text };
+			});
+		},
+		/**
+		 * 打开或关闭自动归纳偏好；关掉后已归纳的条目保留并照常带入。
+		 * @param {boolean} enabled 是否开启
+		 * @returns {Promise<void>}
+		 */
+		async setAutoLearn(enabled) {
+			if (typeof enabled !== "boolean") throw new Error("无效的自动归纳开关。");
+			return modify(() => {
+				if (enabled) delete data.autoLearn;
+				else data.autoLearn = false;
+			});
+		},
+		/**
+		 * 写入自动归纳的偏好，逐条核对：引文须出自这批用户原话，内容合规、不像凭据、不与已有偏好重复、不是用户删过的；
+		 * replaces 只能指本工作区的自动归纳（原位替换、编号不变）。已满 5 条时替换归纳最早的一条。
+		 * 整理期间关掉记忆或自动归纳、清空过时整批丢弃。
+		 * @param {{workspaceId: string, session: string, inputs: string[], items: {text: string, quote: string, replaces?: string}[], startedAt: number}} input
+		 *   工作区、来源会话、这次整理涉及的用户原话、模型归纳的条目与整理开始的时间
+		 * @returns {Promise<{added: object[], replaced: object[], dropped: {text: string, reason: string}[], skipped?: string}>} 写入结果
+		 */
+		async learn({ workspaceId, session, inputs, items, startedAt }) {
+			requireWorkspaceId(workspaceId);
+			return modify(() => {
+				const result = { added: [], replaced: [], dropped: [] };
+				const target = data.workspaces[workspaceId];
+				if (
+					!data.enabled ||
+					data.autoLearn === false ||
+					data.since > startedAt ||
+					(data.clearedAt ?? 0) > startedAt ||
+					(target?.clearedAt ?? 0) > startedAt
+				)
+					return { ...result, skipped: "changed" };
+				const scope = scopeOf("workspace", workspaceId);
+				const said = inputs.map(squash);
+				const at = now();
+				for (const item of items) {
+					const drop = (reason) => result.dropped.push({ text: String(item.text), reason });
+					let text;
+					try {
+						text = preferenceText(item.text);
+					} catch {
+						drop("invalid");
+						continue;
+					}
+					const quote = squash(String(item.quote ?? ""));
+					if (!quote || !said.some((input) => input.includes(quote))) drop("quote");
+					else if (looksSensitive(quote)) drop("sensitive");
+					else if ([...scope.entries, ...data.global.entries].some((entry) => fold(entry.text) === fold(text)))
+						drop("duplicate");
+					else if (scope.dismissed?.some((mark) => mark === fingerprint(text) || mark === fingerprint(quote)))
+						drop("dismissed");
+					else {
+						const old = item.replaces && scope.entries.find((entry) => entry.entry === item.replaces);
+						if (item.replaces && !old?.auto) {
+							drop("replaces");
+							continue;
+						}
+						const saved = { entry: old?.entry, text, updatedAt: at, auto: { quote, session, at } };
+						if (old) {
+							scope.entries[scope.entries.indexOf(old)] = saved;
+							result.replaced.push(saved);
+							continue;
+						}
+						const autos = scope.entries.filter((entry) => entry.auto);
+						if (autos.length >= autoLimit) {
+							const oldest = autos.reduce((first, entry) => (entry.auto.at < first.auto.at ? entry : first));
+							scope.entries.splice(scope.entries.indexOf(oldest), 1);
+						}
+						saved.entry = `w${scope.next++}`;
+						scope.entries.push(saved);
+						result.added.push(saved);
+					}
+				}
+				return result;
 			});
 		},
 		/**
@@ -545,6 +686,7 @@ export function createMemory(directory, { now = Date.now, log = () => {} } = {})
 						Object.entries(data.workspaces).map(([id, scope]) => [id, { next: scope.next, entries: [] }]),
 					);
 					data.since = at;
+					data.clearedAt = at;
 					for (const id of await summaryWorkspaces()) await writeSummaries(id, {});
 					summaryCache.clear();
 					// 伙伴笔记一并清空，保留编号计数；笔记文件读不出时无法改写，留给重启后再清。

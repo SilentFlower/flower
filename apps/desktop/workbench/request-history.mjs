@@ -2,6 +2,9 @@ import { join } from "node:path";
 import { readJson, writeJson } from "./storage.mjs";
 
 const attachmentHint = "\n\n已选择的工作区相对路径：";
+// 「本次用到的记忆」每次请求最多列 10 条偏好或笔记、5 个读过的会话。
+const usedEntryLimit = 10;
+const usedConversationLimit = 5;
 
 /** 为共享核心提供桌面会话存储，并在同一份快照中保留每条请求的展示信息。
  * @param directory 当前本机工作台的记录目录
@@ -25,6 +28,7 @@ export function createRequestHistory(directory) {
 					...(message.plan === true && { plan: true }),
 					...(message.approve && { approve: message.approve }),
 					...(message.goal && { goal: message.goal }),
+					...(message.memoryUsed && { memoryUsed: message.memoryUsed }),
 				}
 			: record;
 	}
@@ -99,6 +103,24 @@ export function createRequestHistory(directory) {
 		 */
 		planned(sessionId, requestId) {
 			return saved.get(sessionId)?.messages[requestId]?.plan === true;
+		},
+		/**
+		 * 把「本次用到的记忆」并入此次请求的展示信息：条目按编号、会话按 ID 去重并限量，随这次请求的下一次存盘落盘。
+		 * 直接改已保存的那条原话记录：存盘进行中替换整张表会被存盘结束时的旧表覆盖。
+		 * @param {string} sessionId 当前会话
+		 * @param {string} requestId 本次请求
+		 * @param {{entries?: {entry: string, text: string, auto?: true}[], conversations?: {conversation: string, title: string}[]}} used 用到的条目与读过的会话
+		 */
+		noteMemoryUsed(sessionId, requestId, { entries = [], conversations = [] }) {
+			const message = saved.get(sessionId)?.messages[requestId];
+			if (!message) return;
+			const old = message.memoryUsed ?? { entries: [], conversations: [] };
+			const unique = (list, key) =>
+				list.filter((item, index) => list.findIndex((other) => other[key] === item[key]) === index);
+			message.memoryUsed = {
+				entries: unique([...old.entries, ...entries], "entry").slice(0, usedEntryLimit),
+				conversations: unique([...old.conversations, ...conversations], "conversation").slice(0, usedConversationLimit),
+			};
 		},
 		/**
 		 * 此次请求里用户亲口输入的原话。目标续轮与批准计划的原话由程序合成，不算用户说的，返回空；

@@ -13,6 +13,7 @@ import { createGoalTools, goalApprovedNote, goalPrompt } from "./goal-tools.mjs"
 import { createDivisionTool, divisionPrompt } from "./group-turns.mjs";
 import { createLocalExtensions } from "./local-extensions.mjs";
 import { createMemoryTools, memoryFrom, memoryGuide, memoryPrompt, partnerMemoryGuide } from "./memory-tools.mjs";
+import { createTrailerFilter, usedEntries } from "./memory-used.mjs";
 import { isFailureText } from "./model-failure.mjs";
 import {
 	approvedNote,
@@ -674,9 +675,10 @@ function stepWithNote(step, results) {
  * @param {{session: string, requestId: string}} [owner] 用量计入的轮次：子代理为派出它的父请求，手动压缩等不属于请求时为空
  * @param {{ref?: {serviceId: string, modelId: string}, offline?: boolean}} [route] 子代理角色选的服务商与模型（缺省为当前模型），
  *   以及角色关闭联网时不带服务商自带搜索
+ * @param {{workspaceId: string, partnerId?: string}} [memory] 顶层会话的工作区与伙伴，用来把回复末尾标注的编号换成条目；子代理为空，只去掉标记不记录
  * @returns {object} pi 模型事件流
  */
-function streamModel(model, context, options, session, owner, route = {}) {
+function streamModel(model, context, options, session, owner, route = {}, memory = undefined) {
 	const id = randomUUID();
 	const stream = createAssistantMessageEventStream();
 	const signal = options?.signal;
@@ -686,7 +688,18 @@ function streamModel(model, context, options, session, owner, route = {}) {
 	};
 	// 摘要请求关闭推理，也不属于用户可见的任务进度。
 	const preview = options?.purpose === "summary" ? undefined : session;
-	streams.set(id, { stream, model, signal, abort, terminal: false, session: preview });
+	const requestId = running.get(session)?.requestId;
+	streams.set(id, {
+		stream,
+		model,
+		signal,
+		abort,
+		terminal: false,
+		session: preview,
+		// 每路流都去掉回复末尾的「本次用到的记忆」标记，顶层会话的请求另把编号记到展示信息。
+		filter: createTrailerFilter(),
+		...(memory && preview && requestId && { used: { ...memory, session, requestId } }),
+	});
 	if (signal?.aborted) abort();
 	else {
 		signal?.addEventListener("abort", abort, { once: true });
@@ -698,7 +711,7 @@ function streamModel(model, context, options, session, owner, route = {}) {
 			maxTokens: options?.maxTokens,
 			reasoningOff: options?.purpose === "summary",
 			session,
-			requestId: running.get(session)?.requestId,
+			requestId,
 			// 用量计入的轮次，子代理换成派出它的父请求；不属于请求时省略。
 			...(owner && { owner }),
 			...(route.ref && { modelRef: route.ref }),
@@ -753,10 +766,20 @@ function goalCall(session, op, fields, signal) {
  * @param {AbortSignal} [signal] 取消信号
  * @returns {Promise<unknown>} Main 的处理结果
  */
-function memoryCall(session, op, fields, signal) {
+async function memoryCall(session, op, fields, signal) {
 	const run = running.get(session);
-	if (!run) return Promise.reject(new Error("当前运行已结束。"));
-	return hostCall("memory", { session, requestId: run.requestId, runId: run.runId, op, ...fields }, signal);
+	if (!run) throw new Error("当前运行已结束。");
+	const result = await hostCall(
+		"memory",
+		{ session, requestId: run.requestId, runId: run.runId, op, ...fields },
+		signal,
+	);
+	// 读过的以前会话记到这次请求，回复下方「本次用到的记忆」列出，点了能打开。
+	if (op === "read" && typeof result?.conversation === "string")
+		requestHistory.noteMemoryUsed(session, run.requestId, {
+			conversations: [{ conversation: result.conversation, title: typeof result.title === "string" ? result.title : "" }],
+		});
+	return result;
 }
 
 /**
@@ -880,11 +903,33 @@ function finish(id) {
 	entry.stream.end();
 }
 
+/**
+ * 把一条模型事件经标记过滤后推给运行时；结束时把模型标注的编号换成当时的条目，记到这次请求的展示信息。
+ * 先记录再推结束事件：运行时收到结束事件后才存盘，展示信息随这次存盘落盘。
+ * @param {object} entry 流条目
+ * @param {object} event 模型事件
+ */
+function pushModelEvent(entry, event) {
+	const events = entry.filter.push(event);
+	if (entry.used && (event.type === "done" || event.type === "error")) {
+		const { session, requestId, workspaceId, partnerId } = entry.used;
+		const entries = usedEntries(memoryView, entry.filter.used(), workspaceId, partnerId);
+		if (entries.length) requestHistory.noteMemoryUsed(session, requestId, { entries });
+	}
+	for (const item of events) {
+		// 每段推理从头累积，界面展开看到的是正在进行的这一段，而不是上一轮工具调用前的旧思考。
+		if (entry.session && item.type === "thinking_start") reasoning.clear(entry.session);
+		if (entry.session && item.type === "thinking_delta") reasoning.push(entry.session, item.delta);
+		if (entry.session && item.type === "text_delta") reasoning.clear(entry.session);
+		entry.stream.push(item);
+	}
+}
+
 function fail(id, reason = "error", overflow = false) {
 	const entry = streams.get(id);
 	if (!entry) return;
 	if (!entry.terminal) {
-		entry.stream.push({
+		pushModelEvent(entry, {
 			type: "error",
 			reason,
 			error: {
@@ -1086,7 +1131,15 @@ function init(frame) {
 					const resolve = ledgerRequest();
 					const requestId = resolve && (await resolve());
 					const owned = requestId && { session: scope.parent ? owner : scope.sessionId, requestId };
-					return streamModel(current, projected, options, scope.sessionId, owned, route);
+					return streamModel(
+						current,
+						projected,
+						options,
+						scope.sessionId,
+						owned,
+						route,
+						scope.parent ? undefined : { workspaceId: workspace.id, partnerId: profile?.partner?.id },
+					);
 				},
 				describeTool: (toolName, args) =>
 					mcpLabels.get(toolName) ??
@@ -1359,7 +1412,7 @@ async function historyRows(session, snapshot) {
 		const thoughts = thoughtsOf(record);
 		const archivedUsage = usageOf(record);
 		const artifacts = turnArtifacts(record);
-		const { input, file, attachments, requestId, runId, status, text, skill, agent, plan, approve, goal } =
+		const { input, file, attachments, requestId, runId, status, text, skill, agent, plan, approve, goal, memoryUsed } =
 			requestHistory.display(session, record);
 		const plans = plansOf.get(requestId);
 		const subagentResults = children.size ? deliveredSubagents(snapshot, record, children) : [];
@@ -1398,6 +1451,7 @@ async function historyRows(session, snapshot) {
 			...(subagentResults.length && { subagentResults }),
 			...(thoughts.length && { thoughts }),
 			...(archivedUsage && { archivedUsage }),
+			...(memoryUsed && { memoryUsed }),
 		};
 	});
 }
@@ -1470,11 +1524,7 @@ port.on("message", async ({ data: frame }) => {
 		const entry = streams.get(frame.id);
 		if (entry) {
 			if (frame.event.type === "done" || frame.event.type === "error") entry.terminal = true;
-			// 每段推理从头累积，界面展开看到的是正在进行的这一段，而不是上一轮工具调用前的旧思考。
-			if (entry.session && frame.event.type === "thinking_start") reasoning.clear(entry.session);
-			if (entry.session && frame.event.type === "thinking_delta") reasoning.push(entry.session, frame.event.delta);
-			if (entry.session && frame.event.type === "text_delta") reasoning.clear(entry.session);
-			entry.stream.push(frame.event);
+			pushModelEvent(entry, frame.event);
 		}
 		return;
 	}

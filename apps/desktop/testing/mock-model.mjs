@@ -20,6 +20,8 @@ const token = () => randomBytes(32).toString("hex");
  * 或 `({ kind: "chat" | "title" | "memory", model, messages }) => 用量对象 | undefined`。
  * 记忆摘要请求（系统提示含「生成会话记忆摘要」）记在 `observations.memory`，由 `memoryReply(body, model)` 应答，缺省回一段固定摘要。
  * 伙伴笔记整理请求（系统提示含「整理伙伴笔记」）记在 `observations.tidy`，由 `tidyReply(body, model)` 应答，缺省原样交回各条笔记。
+ * 自动归纳偏好请求（系统提示含「归纳用户偏好」）记在 `observations.learns`，由 `learnReply(body, model)` 应答，
+ * 缺省回 `{"preferences": []}`，不归纳，既有记忆断言不受影响。
  * AI 自动审核请求（系统提示含「审核工具调用」）记在 `observations.reviews`，由 `reviewReply(body, model)` 应答，
  * 缺省回 `{"allow": false, "reason": "测试缺省不放行"}`，照旧出审批卡，既有审批断言不受影响。
  * 群聊自动判断要不要分工的请求（系统提示含「判断要不要分工」）记在 `observations.divides`，由 `divideReply(body, model)` 应答，
@@ -38,6 +40,7 @@ export async function startMockModel({
 	titleReply,
 	memoryReply,
 	tidyReply,
+	learnReply,
 	reviewReply,
 	divideReply,
 	faults = [],
@@ -55,6 +58,7 @@ export async function startMockModel({
 		titles: [],
 		memory: [],
 		tidy: [],
+		learns: [],
 		reviews: [],
 		divides: [],
 		// 对话请求的到达时间（毫秒），用于核对重试间隔与请求次数。
@@ -109,12 +113,13 @@ export async function startMockModel({
 			const input = JSON.parse(Buffer.concat(chunks));
 			// 会话标题请求单独记录与应答，不计入对话请求的观察记录，避免影响既有断言。
 			const system = input.messages?.find(({ role }) => role === "system" || role === "developer")?.content;
-			// 记忆摘要与伙伴笔记整理请求同样单独记录，后台整理不改变对话请求的次数。
+			// 记忆摘要、伙伴笔记整理与自动归纳请求同样单独记录，后台整理不改变对话请求的次数。
 			const tidy = typeof system === "string" && system.includes("整理伙伴笔记");
-			if (typeof system === "string" && (tidy || system.includes("生成会话记忆摘要"))) {
+			const learn = typeof system === "string" && system.includes("归纳用户偏好");
+			if (typeof system === "string" && (tidy || learn || system.includes("生成会话记忆摘要"))) {
 				const content = input.messages.findLast(({ role }) => role === "user")?.content ?? "";
 				const body = typeof content === "string" ? content : JSON.stringify(content);
-				(tidy ? observations.tidy : observations.memory).push({
+				(tidy ? observations.tidy : learn ? observations.learns : observations.memory).push({
 					body,
 					model: input.model,
 					reasoning: input.reasoning_effort ?? null,
@@ -132,9 +137,13 @@ export async function startMockModel({
 					? tidyReply
 						? await tidyReply(body, input.model)
 						: echo()
-					: memoryReply
-						? await memoryReply(body, input.model)
-						: { text: "目标：核对。做了什么：已核对。" };
+					: learn
+						? learnReply
+							? await learnReply(body, input.model)
+							: { text: JSON.stringify({ preferences: [] }) }
+						: memoryReply
+							? await memoryReply(body, input.model)
+							: { text: "目标：核对。做了什么：已核对。" };
 				if (reply.status) {
 					res.writeHead(reply.status).end();
 					return;
@@ -277,7 +286,12 @@ export async function startMockModel({
 				}
 				if (answer.toolCall) tool(answer.toolCall.name, answer.toolCall.args);
 				else if (answer.markdown) tool("write_report", { markdown: answer.markdown, input: answer.source });
-				else {
+				else if (answer.chunks) {
+					// 正文分多个分片输出，用于核对跨分片的处理（如回复末尾的隐藏标记）。
+					for (const [index, chunk] of answer.chunks.entries())
+						sse(index ? { content: chunk } : { role: "assistant", content: chunk });
+					sse({}, "stop");
+				} else {
 					sse({ role: "assistant", content: answer.text });
 					sse({}, "stop");
 				}

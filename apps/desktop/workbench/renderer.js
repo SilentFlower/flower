@@ -350,10 +350,14 @@ function renderDraftSkill() {
 	by("composer-agent").hidden = !agent;
 	by("composer-agent-name").textContent = agent ? `子代理 · @${agent.label}` : "";
 }
+/** 打开某个会话，与点击系统通知回到会话同一路径。@param {string} id 会话 @returns {void} */
+function openConversation(id) {
+	void action(() => goToConversation(() => (id === session ? undefined : ui.selectSession(id))))();
+}
 const automationSettings = window.createAutomationSettings(ui, {
 	showTasks: workspacePanel.showTasks,
-	// 打开自动归档的运行会话，与点击系统通知回到会话同一路径。
-	openSession: (id) => void action(() => goToConversation(() => (id === session ? undefined : ui.selectSession(id))))(),
+	// 打开自动归档的运行会话。
+	openSession: openConversation,
 	confirm: confirmAction,
 	showMenu,
 	menuNavigation,
@@ -645,6 +649,9 @@ const thread = agentUI.thread(
 			preview: (path, trigger) => workspacePanel.preview(path, trigger),
 		},
 		openLink: (url) => action(() => ui.openReplyLink(url))(),
+		// 「本次用到的记忆」里读过的以前会话。
+		openSession: openConversation,
+		sessionExists: (id) => Boolean(state?.sessions.some((entry) => entry.id === id)),
 		copy: (id) =>
 			action(async () => {
 				await ui.copyReply(session, id);
@@ -805,6 +812,8 @@ const sideChat = window.createSideChat(ui, {
 	confirm: confirmAction,
 	apply: applyEvent,
 	errorText: modelError,
+	openSession: openConversation,
+	sessionExists: (id) => Boolean(state?.sessions.some((entry) => entry.id === id)),
 });
 const groupSettings = window.createGroupSettings(ui, { confirm: confirmAction, open: (id) => ui.selectGroup(id) });
 const groupPane = window.createGroupChat(ui, {

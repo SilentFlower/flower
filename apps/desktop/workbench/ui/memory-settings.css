@@ -1,4 +1,4 @@
-/* 设置「记忆」：开关与整理模型、个人资料、按范围分组的偏好与会话摘要。 */
+/* 设置「记忆」：开关与整理模型、以前的会话、个人资料、按范围分组的偏好与会话摘要；回复下方「本次用到的记忆」的标签也用这里的样式。 */
 #memory-settings .settings-group,
 .memory-form {
 	display: grid;
@@ -105,4 +105,30 @@
 	color: var(--ink);
 	white-space: pre-wrap;
 	overflow-wrap: anywhere;
+}
+
+/* 自动归纳的标签：偏好行与回复下方「本次用到的记忆」共用。 */
+.memory-auto {
+	display: inline-block;
+	margin-inline-start: 6px;
+	padding: 0 6px;
+	border: 1px solid var(--line);
+	border-radius: 999px;
+	color: var(--muted);
+	font-size: var(--text-xs);
+	line-height: 18px;
+	white-space: nowrap;
+	vertical-align: 1px;
+}
+
+.memory-source {
+	display: block;
+	margin-top: 2px;
+	color: var(--muted);
+	font-size: var(--text-xs);
+	overflow-wrap: anywhere;
+}
+
+#memory-backfill[hidden] {
+	display: none;
 }

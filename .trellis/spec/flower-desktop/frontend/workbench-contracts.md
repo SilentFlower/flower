@@ -3156,11 +3156,11 @@ submit 帧另带 agent?: name；请求记录与 history 行带 agent: { name, la
 
 ---
 
-## Scenario: 记忆：资料与偏好、memory 工具与会话摘要
+## Scenario: 记忆：资料与偏好、memory 工具与会话摘要（含自动归纳、本次用到的记忆与整理以前的会话）
 
 ### 1. Scope / Trigger
 
-- 触发：改动 `memory.mjs`（存储）、`memory-tools.mjs`（worker 的提示段与工具）、`memory-summary.mjs`（摘要请求与队列）、Main 的 `memoryCall`/`summarizeSession`/`memory-*` 处理器、`init`/`memory` 帧，或设置 › 记忆 页。
+- 触发：改动 `memory.mjs`（存储）、`memory-tools.mjs`（worker 的提示段与工具）、`memory-summary.mjs`（摘要请求、归纳请求与队列）、`memory-used.mjs`（回复末尾标记的过滤）、Main 的 `memoryCall`/`summarizeSession`/`learnFrom`/`backfillCandidates`/`memory-*` 处理器、worker 的 `pushModelEvent` 与 `request-history.mjs` 的 `noteMemoryUsed`、`init`/`memory` 帧，或设置 › 记忆 页与回复下方的「本次用到的记忆」。
 - 跨 Main、宿主、worker、渲染层，并新增持久化文件，属于 code-spec 深度。
 
 ### 2. Signatures
@@ -3170,7 +3170,22 @@ submit 帧另带 agent?: name；请求记录与 history 行带 agent: { name, la
 createMemory(directory, { now, log })            // load/close/settings/view/applied/state/setEnabled/setModel/saveProfile/
                                                   // savePreference/deletePreference/clear/recordCall/summary/summaries/putSummary/deleteSummary/removeSessions
                                                   // 伙伴笔记：notes/saveNote/deleteNote/clearNotes/replaceNotes/removePartner（见「伙伴」）
-memory.json                                       // { schemaVersion: 1, enabled, since, model?, profile, global: { next, entries }, workspaces: { [id]: { next, entries, clearedAt? } }, stats }
+memory.json                                       // { schemaVersion: 1, enabled, since, model?, autoLearn?: false, clearedAt?, profile, global: { next, entries },
+                                                  //   workspaces: { [id]: { next, entries, clearedAt?, dismissed? } }, stats }
+// 工作区偏好条目 += auto?: { quote, session, at }（自动归纳的引文、来源会话、归纳时间）；dismissed 为删掉的自动归纳的指纹（各 16 位十六进制）
+memory.settings()                                 // { enabled, since, model?, autoLearn: boolean, clearedAt: number（没有时为 0）, stats }
+memory.learn({ workspaceId, session, inputs, items, startedAt })   // → { added, replaced, dropped: [{ text, reason }], skipped? }
+memory.keepPreference({ workspaceId, entry }) / memory.setAutoLearn(boolean)
+// memory-summary.mjs
+learnMarker = "归纳用户偏好"; learnRequest({ inputs, existing }) / parseLearned(text) / learnPreferences(open, input, signal)
+summaryRequest(...) → { context, through, incremental, inputs }   // inputs：这次整理涉及轮次的用户原话
+summaryChars(turns)                               // 估算读入字数：每轮原话与回复各截 2000 字，合计封顶 16000
+createSummaryQueue(...) → { touch, enqueue(id, options?), discard(match), wake, close }   // run(id, signal, options)
+// memory-used.mjs（worker）
+createTrailerFilter() → { push(event) → event[], used() → string[] }
+usedEntries(view, ids, workspaceId, partnerId?) → [{ entry, text, auto? }]   // 最多 10 条
+requestHistory.noteMemoryUsed(session, requestId, { entries?, conversations? })
+// 历史行 += memoryUsed?: { entries: [{ entry, text, auto? }], conversations: [{ conversation, title }] }
 memory-summaries/<workspaceId>.json               // { schemaVersion: 1, summaries: { [sessionId]: { title, content, through: { requestId, endedAt }, updatedAt } } }
 memory-partners.json                              // 伙伴笔记，另存一份（见「伙伴」）；view() 有笔记时多 partners: { [partnerId]: [{ entry, text }] }
 createRuntimeHost({ ..., memory, memoryCall })    // init 帧带 memory 视图；case "memory" → hostRequest(frame, "memory-result", memoryCall)
@@ -3181,6 +3196,10 @@ createRuntimeHost({ ..., memory, memoryCall })    // init 帧带 memory 视图�
 memoryState() / setMemoryEnabled(on) / setMemoryModel(ref | null) / saveMemoryProfile({ name, role, about })
 saveMemoryPreference({ scope, workspaceId?, entry?, text }) / deleteMemoryPreference({ scope, workspaceId?, entry })
 deleteMemorySummary(workspaceId, session) / clearMemory({ workspaceId } | { all: true })   // 都返回最新的记忆页数据
+setMemoryAutoLearn(on) / keepMemoryPreference({ workspaceId, entry })   // memory-set-auto-learn / memory-keep-preference
+startMemoryBackfill() / stopMemoryBackfill()      // memory-start-backfill / memory-stop-backfill，都返回最新的记忆页数据
+// 记忆页数据 += autoLearn、clearedAt；工作区条目的 auto 另带 title（来源会话已删除时没有）；
+//   backfill: { pending, chars, running?: true, done?, total? }
 send({ kind: "memory-changed" })                  // 对话写入、摘要生成后；渲染层重读记忆页并刷新上下文详情
 // context-usage 结果（Main 补，不改 worker 返回）
 memory?: { profile: boolean, preferences: number }
@@ -3216,6 +3235,23 @@ memory?: { profile: boolean, preferences: number }
   - 用量不带 owner（只计按天统计），并累加 `stats`。
   - 队列一次一个、60 秒超时，不计入 `pendingWork()`。
   - 写回核对：开始时间早于 `since`/`clearedAt` 或该会话摘要的 `updatedAt` 时丢弃；会话已删除时丢弃。
+- 自动归纳：
+  - 摘要写回成功后，`autoLearn` 开着、不是整理旧会话、`inputs` 非空时，Main 的 `learnFrom` 用同一个整理模型（关推理、`maxTokens` 600）发一次归纳请求，系统提示含标记「归纳用户偏好」；输入是 `<preferences>`（本工作区与全局偏好，带编号，自动归纳另注）与 `<user_words>`（原话每条截 2000 字、合计 8000 字留最近的、打码）。
+  - 回复只接受 `{"preferences": [{ text, quote, replaces? }]}`，`parseLearned` 取合法的前 3 条（`text`、`quote` 非空且不超过 200 字，`replaces` 形如 `w7`）；读不懂时记 `memory-learn-failed`。
+  - `memory.learn` 串行核对：整理期间关掉记忆或自动归纳、`since`/`clearedAt`/本工作区 `clearedAt` 晚于开始时间时整批 `skipped: "changed"`；逐条丢弃 `invalid`（内容不合规或像凭据）、`quote`（引文空白规整后不在任一条原话里）、`sensitive`、`duplicate`（与本工作区或全局任一条相同）、`dismissed`、`replaces`（不是本工作区的自动归纳）。
+  - 只记到本工作区；`replaces` 原位替换且编号不变，否则用新编号；已有 5 条自动归纳时先删 `auto.at` 最早的一条。
+  - 手动偏好的 1200 字与 `left` 只算 `!auto` 的条目。编辑一条自动归纳（记忆页或对话里 update）或 `keepPreference` 后去掉 `auto`，按手动额度校验。删除自动归纳时把内容与引文的指纹加进 `dismissed`（最多 100 个，先进先出）；清空时一并清掉。
+  - 口径段依次列本工作区手动、全局、本工作区自动归纳（`- w7（本工作区 · 自动归纳）…`），有自动归纳时说明末尾加「标『自动归纳』的是从用户以前的话里推断的，优先级低于其余条目」；没有自动归纳时口径段逐字不变。视图只下发 `auto: true`，不下发引文。
+  - 归纳失败（含与摘要共用的 60 秒超时、写入失败）记 `memory-learn-failed`（`reason`），只有退出时取消不记；结果记 `memory-learned`，压成白名单字段 `outcome`（如 `added 1 replaced 0 dropped quote,duplicate`），不写内容。
+- 本次用到的记忆：
+  - `memoryGuide`、`partnerMemoryGuide` 末尾各有固定一句，要求按下文记住的偏好（或你的笔记）做了调整时在最后一条回复末尾另起一行写 `<memory-used>编号，空格分隔</memory-used>`。说明里不写「【记住的偏好】」字样：没有偏好时系统提示不能出现这个小标题。
+  - worker 的每路模型流（含子代理、手动压缩）都经 `pushModelEvent` 套 `createTrailerFilter`，`model-event` 与 `fail()` 补发的 `error` 都先过滤再 `entry.stream.push`。过滤按内容块扣住可能是标记开头的尾巴（连同前面的空白；标记候选超过 120 字即放出），结束（`text_end`/`done`/`error`）时完整、合格、位于末尾的标记丢弃并记编号，否则补发一条 `text_delta`；`partial`、`text_end.content` 与最终消息的文本块都改为去掉标记的文字，保证各片段之和等于最终正文。
+  - 只有顶层会话的请求（`scope.parent` 为空、不是 `purpose: "summary"`）记录：结束事件推给运行时之前，编号经 `usedEntries` 按当时的视图换成条目（g 全局、w 本工作区、p 这位伙伴的笔记，对不上的丢弃）；memory read 成功后记 `{ conversation, title }`（最多 5 个）。`noteMemoryUsed` 直接改已保存的那条原话记录（存盘进行中替换整张表会被旧表覆盖），随终态存盘落盘。
+  - 回复下方的折叠行 `.turn-memory` 只在请求结束、`memoryUsed` 有内容时出现；会话行经渲染层 `openSession` 打开，`sessionExists` 为假时停用并写「（已删除）」。主会话、伙伴对话与侧边追问显示；群聊、自动化推送、子代理结果只去掉标记。
+- 整理以前的会话：
+  - 候选：`workbench.sessions` 里非自动化、`span.last` 晚于 `max(clearedAt, 本工作区 clearedAt)` 且不晚于 `max(since, 本工作区 clearedAt)`、`summaryChars > 0`、没有摘要也没有墓碑（摘要文件读不出按已有跳过）的会话，按 `span.last` 从新到旧。`clearedAt` 本版起由全部清空写入，旧的全部清空无从区分。
+  - `memory-start-backfill`（记忆关闭报「记忆已关闭。」、没有模型报「请先配置模型。」）建立只在内存的进度 `{ total, done, queued }`，逐个 `summaries.enqueue(id, { backfill: true })`；`summarizeSession` 收到 `backfill` 时下限改为 `max(clearedAt, 本工作区 clearedAt, 上次摘要到的位置)`，不归纳，`finally` 里进度加一。
+  - `memory-stop-backfill`、关掉记忆与清空都调用 `stopBackfill`：`discard` 移出排队中的旧会话项，`total` 改为 `done` 加进行中的那个，进行中的做完为止。同一会话再次入队时合并选项，整理旧会话的标记不被普通入队覆盖。退出后不续做。
 - 退出：`will-quit` 先 `summaries.close()`、再 `memory.close()`。之后排队的读写跳过，退出时取消的整理不记账、不写回。harness 退出时 Main 仍在测试进程里运行，不这样做会在测试删除资料目录时写盘（`ENOTEMPTY`）。
 - 读取失败：
   - `memory.json` 不存在才写缺省值。内容损坏（`SyntaxError`）先改名为 `memory.json.broken-<时间>`，再按空记忆开始。
@@ -3237,6 +3273,11 @@ memory?: { profile: boolean, preferences: number }
 | read 其他工作区或当前会话 | 「本工作区没有这个会话，请用 search 结果里的 conversation。」 |
 | memory.json 读不出或格式未知 | 本次关闭；修改报「记忆文件暂时无法读取，为免覆盖已保存的内容，本次不带入记忆，也不能修改；重启 Flower 后再试。」 |
 | 摘要文件读不出 | search/read/删除摘要报「会话摘要暂时无法读取，请稍后再试。」 |
+| 转为手动或编辑自动归纳后超过手动额度 | 「本工作区偏好合计最多 1200 字，请合并或删除旧条目。」 |
+| 归纳回复不是合法 JSON / 请求失败或超时 / 写入失败 | 不写入，日志 `memory-learn-failed`；摘要照常保留 |
+| 归纳期间关掉记忆或自动归纳、清空 | `learn` 返回 `skipped: "changed"`，整批丢弃 |
+| 开始整理以前的会话时记忆关闭 / 没有模型 | 「记忆已关闭。」/「请先配置模型。」 |
+| 标记不在末尾、内容不是编号、超过 120 字、只有开标签 | 原样保留在正文里，不记录 |
 
 ### 5. Scenarios and Examples
 
@@ -3250,18 +3291,33 @@ memory?: { profile: boolean, preferences: number }
   ```
 
 - Correct handling：这类测试在 `setup` 里 `await api.setMemoryEnabled(false)`（`usage.test.mjs`、`verify-usage-windows.mjs`），摘要用量由 `memory-desktop.test.mjs` 核对。回环模型按「生成会话记忆摘要」标记把摘要请求记到 `observations.memory`，不计入对话请求。
+- Normal（自动归纳）：不说「记住」只说「以后金额都用万元，保留两位小数」，重启补做摘要后回环模型的 `learnReply` 回 `{"preferences": [{"text": "金额用万元，保留两位小数", "quote": "以后金额都用万元，保留两位小数"}]}` → 本工作区多一条带 `auto` 的偏好，下一轮口径段在手动与全局之后带上 `- w1（本工作区 · 自动归纳）…`。
+- Normal（标记）：回复分片为「金额已按万元」「列出。\n<mem」「ory-used>w1 g1 w9</memory-used>」→ 界面收到的 `text_delta` 拼起来是「金额已按万元列出。」，历史行 `memoryUsed.entries` 为 w1、g1（w9 对不上丢弃），复制、导出、搜索、摘要输入与下一轮上下文都没有标记。
+- Incorrect use（记忆累计次数）：摘要写好后还有一次归纳请求，同样计入 `stats` 与按天用量：
+
+  ```js
+  await until(() => memoryCalls().length === 1);
+  assert.deepEqual((await api.memoryState()).stats, { calls: 1, tokens: 120 });   // 归纳请求到来后变成 2
+  ```
+
+- Correct handling：先等 `fixture.observations.learns.length === 1`，再轮询 `stats.calls === 2` 后断言 `{ calls: 2, tokens: 240 }`；回环模型把归纳请求记在 `observations.learns`（缺省回 `{"preferences": []}`），不计入对话请求与摘要请求。
+- Incorrect use（在运行时之后改正文）：只在 `store.save` 或界面里去掉标记，运行时已用 `text_delta` 拼出 `record.text`、用 `done.message` 存了会话消息，复制、搜索、下一轮上下文仍带标记。Correct handling：只在 worker 把事件推给运行时之前过滤（`pushModelEvent`），`fail()` 补发的 `error` 也走同一入口，扣住的尾巴才不会丢字。
 
 ### 6. Tests Required
 
 - `testing/memory.test.mjs`：
   - 缺省开启与起点；重新打开改起点；编号与重复；编辑冲突；上限与凭据；资料限长；整理模型引用。
   - 写回丢弃条件；打码、截断与 200 条淘汰；全部清空与删除会话；损坏备份；读不出或格式未知不写盘；删光后重启与全部清空后编号不复用；摘要文件读不出。
-- `testing/memory-tools.test.mjs`：视图规范化、提示段格式与顺序、明确要求判定、参数校验、写入先判定再请求 Main。
+- `testing/memory-tools.test.mjs`：视图规范化（只认 `auto === true`）、提示段格式与顺序（自动归纳在全局之后并注明优先级）、使用说明的标注要求、明确要求判定、参数校验、写入先判定再请求 Main。
+- `testing/memory.test.mjs` 另核对：自动归纳的引文与各类丢弃原因、`auto` 落盘与重启读回、手动额度只算手动条目、5 条满时替换最早的、`replaces` 原位替换与非自动归纳被拒、删除后按内容或引文都不再归纳（重启后仍有效）、关开关/清空/关记忆后 `skipped`、`keepPreference` 与编辑后占额度及超额报错、全部清空记 `clearedAt`。
+- `testing/memory-summary.test.mjs`：`summaryRequest` 的 `inputs`、`learnRequest` 的截断（每条 2000、合计 8000 留最近的）、打码与数据声明、`parseLearned` 的合法与非法输出、`summaryChars`、队列选项交给 `run` 并合并、`discard` 只移出排队中的。
+- `testing/memory-used.test.mjs`：逐字流、开标签跨分片与逗号分隔、无闭标签被截断、正文里的「<」与前缀只晚一个分片、不在末尾/非编号/超长/只有开标签的原样保留、随机切片下各片段之和等于最终正文与 `text_end.content`、`partial` 改写与取消时补发尾巴、`usedEntries` 的范围与 10 条上限。
+- `testing/memory-auto-desktop.test.mjs`（真实 Main 与回环模型）：自动归纳全流程（引文核对、口径段顺序、删除后不再归纳、关开关不请求、整理期间清空丢弃、转为手动）；归纳请求失败时日志有 `memory-learn-failed` 且摘要照常；标记在流式、历史、复制、导出、搜索、摘要、下一轮上下文里都去掉，`memoryUsed` 含条目与读过的会话、重启后仍在；群聊发言去掉标记；整理以前的会话的数量与字数、从新到旧、停止、不归纳，排除墓碑与清空前的会话。
 - `testing/memory-desktop.test.mjs`（真实 Main 与回环模型）：
   - 提示段与编号；写入、拒绝与删除；同工作区搜索与读取、跨工作区隔离；侧边追问只读；关闭后无段无工具。
   - 重启补做与增量；删除、重新打开、删除会话后不整理；整理模型发往所选服务商、删除后回落。
 - `testing/tool-display.test.mjs`：记忆步骤标题（`记住 · …`、`搜索记忆 · …`）。
-- Windows `verify-memory-windows.mjs`：记忆页、对话写入、重启补做与回忆、删除与清空、关闭、深色窄窗。
+- Windows `verify-memory-windows.mjs`：记忆页、对话写入、重启补做与回忆、删除与清空、关闭；自动归纳的行（标签、引文与来源）与转为手动、自动归纳开关；回复下方「本次用到的记忆」展开与点开会话；整理以前的会话的进度、停止与完成；深色 660 窄窗下记忆页与回复不溢出。
 
 ---
 

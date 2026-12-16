@@ -66,6 +66,10 @@ cmd.exe /c "python D:\…\flower-ui-private-desktop.py D:\…\run.log cmd /c D:\
   - 摘要靠「`app.close()` 后再 `boot()`」触发：重启时补做，不等 5 分钟空闲计时。
   - 设置页的下拉同样点 `#memory-scope-choice` 再选 `option`；偏好行用 `li[data-entry]`、摘要行用 `li[data-session]` 定位，删除按钮悬停才出现，先 `hover()`。
   - 中途重启且断言用量统计的脚本（`verify-usage-windows.mjs`）开头关闭记忆，否则重启后补做的摘要会多计一次调用与 tokens。
+  - 摘要写好后还会发一次归纳请求（`learnReply` 应答，记在 `observations.learns`），「后台整理 N 次」把它算在内：重启补做一次摘要后等 `learns` 到达再断言「后台整理 2 次」。
+  - 自动归纳：先新开会话再说「以后…」，重启后轮询 `memoryState()` 找到带 `auto` 的条目，偏好行带 `data-auto`；转为手动的按钮名为「把偏好 wN 转为手动」。
+  - 「本次用到的记忆」：`attachmentReply` 给 `{ chunks: [...] }` 让标记跨分片，断言 `#timeline` 文本没有 `memory-used`，`.turn-memory` 的 summary 为「本次用到的记忆 · N」，点 `.turn-memory-session` 后选中会话切换。
+  - 整理以前的会话：候选要在记忆关闭期间结束（关掉 → 发消息 → 打开）；`memoryReply` 先挂在一个 Promise 上，才能看到「正在整理：0 / 1」与「停止」，停止后放行，等到「以前的会话都已整理」。
 - 内置浏览器（`verify-browser-agent-windows.mjs <EXE> <证据> <Playwright>`）：
   - 不访问外网：本机网站 `/login` 提交后写一天有效的 Cookie，`/home` 按 Cookie 显示是否登录，`/slow` 两秒半才应答（用来看到「Agent 正在操作这个网页」），`/links` 有 `target=_blank` 链接与下拉框；回环模型按「浏览 {JSON}」调用 `browser`。
   - 网页是原生 `WebContentsView`，页面截图里看不到它：网页内容以工具结果（快照）核对，网页个数用 `BrowserWindow.getAllWindows()[0].contentView.children.length`，登录用 `session.fromPartition("persist:flower-browser").cookies.get`。

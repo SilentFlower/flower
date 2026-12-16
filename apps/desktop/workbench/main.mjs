@@ -61,7 +61,15 @@ import { judgeInput, judgePrompt, parseJudgement } from "./group-turns.mjs";
 import { createLocalExtensions, readLocalExtensionPackage } from "./local-extensions.mjs";
 import { createMcpManager } from "./mcp.mjs";
 import { createMemory, modelRef, redact } from "./memory.mjs";
-import { createSummaryQueue, finishedTurns, generateSummary, summaryRequest, tidyNotes } from "./memory-summary.mjs";
+import {
+	createSummaryQueue,
+	finishedTurns,
+	generateSummary,
+	learnPreferences,
+	summaryChars,
+	summaryRequest,
+	tidyNotes,
+} from "./memory-summary.mjs";
 import {
 	addModels,
 	describeEffortPreset,
@@ -367,6 +375,8 @@ export function launchWorkbench() {
 		run: summarizeSession,
 		log,
 	});
+	// 整理旧会话的进度 { total, done, queued }，只在内存：退出后不续做，下次打开记忆页按剩余的数量显示。
+	let backfill;
 	// 正式应用的模型请求与 MCP 经 Electron 网络栈访问远程服务，跟随代理设置（含 PAC 与集成认证）；开发与测试环境用 Node fetch。
 	const networkFetch = app.isPackaged ? (input, init) => net.fetch(input, init) : undefined;
 	const notify = createNotifyChannels({
@@ -1993,32 +2003,122 @@ export function launchWorkbench() {
 	/**
 	 * 整理一个会话的摘要。会话还在运行、排队、派子代理或目标进行中时跳过，下一次终态会重新计时。
 	 * 开始时间先于读取已有摘要：之后用户删除、清空或关闭记忆时，写回会被丢弃。
+	 * 摘要写好后，自动归纳开着就顺带从这次涉及的用户原话里归纳偏好；整理旧会话时下限改为清空时间，也不归纳，
+	 * 免得把很久以前的话当成现在的规矩。
 	 * @param {string} id 会话
+	 * @param {AbortSignal} signal 超时或取消信号
+	 * @param {{backfill?: boolean}} [options] backfill 为整理旧会话
+	 * @returns {Promise<void>}
+	 */
+	async function summarizeSession(id, signal, { backfill: old = false } = {}) {
+		try {
+			const startedAt = Date.now();
+			const owner = workbench.sessions.find((entry) => entry.id === id);
+			if (!owner || owner.automation || !memory.settings().enabled) return;
+			if (sessionBusy(id) || subagentsBusy(id) || storedQueue(owner).length || owner.goal?.status === "active") return;
+			const workspaceId = owner.workspace.id;
+			const previous = await memory.summary(workspaceId, id);
+			const { since, clearedAt } = memory.settings();
+			const floor = Math.max(old ? clearedAt : since, memory.clearedAt(workspaceId), previous?.through.endedAt ?? 0);
+			// 记录文件可能很大：先按带缓存的请求时间判断，最后的活动不晚于下限（已整理过或在起点之前）就不读正文。
+			if (!((await indexedSession(id)).span.last > floor)) return;
+			const snapshot = await readJson(join(sessionsDirectory, `${id}.json`)).catch(() => undefined);
+			const request = summaryRequest({ title: owner.title, turns: finishedTurns(snapshot), previous, floor });
+			if (!request) return;
+			const content = await generateSummary(openMemoryStream, request.context, signal);
+			if (exiting || !workbench.sessions.includes(owner)) return;
+			const saved = await memory.putSummary(
+				workspaceId,
+				id,
+				{ title: owner.title, content, through: request.through },
+				startedAt,
+			);
+			if (!saved) return;
+			send({ kind: "memory-changed" });
+			if (!old && memory.settings().autoLearn && request.inputs.length)
+				await learnFrom(owner, request.inputs, startedAt, signal);
+		} finally {
+			if (old) backfillSettled(id);
+		}
+	}
+
+	/**
+	 * 从一次整理涉及的用户原话里归纳偏好，经记忆模块逐条核对后写入本工作区。
+	 * 失败（含超时与写入失败）只记 `memory-learn-failed`，不影响已写好的摘要；退出时取消的不记。
+	 * @param {object} owner 会话
+	 * @param {string[]} inputs 用户原话
+	 * @param {number} startedAt 整理开始的时间，之后关掉或清空过时丢弃结果
 	 * @param {AbortSignal} signal 超时或取消信号
 	 * @returns {Promise<void>}
 	 */
-	async function summarizeSession(id, signal) {
-		const startedAt = Date.now();
-		const owner = workbench.sessions.find((entry) => entry.id === id);
-		if (!owner || owner.automation || !memory.settings().enabled) return;
-		if (sessionBusy(id) || subagentsBusy(id) || storedQueue(owner).length || owner.goal?.status === "active") return;
+	async function learnFrom(owner, inputs, startedAt, signal) {
 		const workspaceId = owner.workspace.id;
-		const previous = await memory.summary(workspaceId, id);
-		const floor = Math.max(memory.settings().since, memory.clearedAt(workspaceId), previous?.through.endedAt ?? 0);
-		// 记录文件可能很大：先按带缓存的请求时间判断，最后的活动不晚于下限（已整理过或在起点之前）就不读正文。
-		if (!((await indexedSession(id)).span.last > floor)) return;
-		const snapshot = await readJson(join(sessionsDirectory, `${id}.json`)).catch(() => undefined);
-		const request = summaryRequest({ title: owner.title, turns: finishedTurns(snapshot), previous, floor });
-		if (!request) return;
-		const content = await generateSummary(openMemoryStream, request.context, signal);
-		if (exiting || !workbench.sessions.includes(owner)) return;
-		const saved = await memory.putSummary(
-			workspaceId,
-			id,
-			{ title: owner.title, content, through: request.through },
-			startedAt,
-		);
-		if (saved) send({ kind: "memory-changed" });
+		const view = memory.view();
+		const existing = [...(view.workspaces?.[workspaceId] ?? []), ...(view.global ?? [])];
+		let result;
+		try {
+			const items = await learnPreferences(
+				(context, abort) => openMemoryStream(context, abort, 600),
+				{ inputs, existing },
+				signal,
+			);
+			if (!items) throw new Error("无法读懂归纳结果");
+			if (!items.length || exiting || !workbench.sessions.includes(owner)) return;
+			result = await memory.learn({ workspaceId, session: owner.id, inputs, items, startedAt });
+		} catch (error) {
+			// 归纳与摘要共用队列的 60 秒超时：摘要较慢时归纳会被中止，也要留下记录，免得自动归纳一直不生效却查不到原因。
+			if (!exiting) log({ category: "memory-learn-failed", session: owner.id, reason: error.message });
+			return;
+		}
+		const { added, replaced, dropped, skipped } = result;
+		// 运行日志只留白名单里的字符串与数字字段，结果压成一行 outcome；不写偏好内容。
+		log({
+			category: "memory-learned",
+			session: owner.id,
+			outcome: skipped
+				? `skipped ${skipped}`
+				: `added ${added.length} replaced ${replaced.length} dropped ${dropped.map(({ reason }) => reason).join(",") || "none"}`,
+		});
+		if (added.length || replaced.length) await memoryChanged();
+	}
+
+	/**
+	 * 记忆开启前或关闭期间结束、平时不会整理的会话：晚于清空时间，没有摘要也没有删除记录，至少有一轮结束，不是自动化会话。
+	 * 按最近活动从新到旧，带每个会话预计读入的字数。
+	 * @returns {Promise<{id: string, chars: number}[]>} 待整理的会话
+	 */
+	async function backfillCandidates() {
+		const { enabled, since, clearedAt } = memory.settings();
+		if (!enabled) return [];
+		const list = [];
+		for (const owner of workbench.sessions) {
+			if (owner.automation) continue;
+			const workspaceCleared = memory.clearedAt(owner.workspace.id);
+			const { turns, span } = await indexedSession(owner.id);
+			if (!(span.last > Math.max(clearedAt, workspaceCleared)) || span.last > Math.max(since, workspaceCleared)) continue;
+			const chars = summaryChars(turns);
+			if (!chars) continue;
+			// 摘要文件读不出时按已有摘要跳过，免得重复整理。
+			if (await memory.summary(owner.workspace.id, owner.id).catch(() => true)) continue;
+			list.push({ id: owner.id, chars, last: span.last });
+		}
+		return list.sort((left, right) => right.last - left.last).map(({ id, chars }) => ({ id, chars }));
+	}
+
+	/** 整理旧会话的一个会话结束（含跳过与失败）：进度加一，都做完时清掉进度。 */
+	function backfillSettled(id) {
+		if (!backfill?.queued.delete(id)) return;
+		backfill.done += 1;
+		if (!backfill.queued.size) backfill = undefined;
+		send({ kind: "memory-changed" });
+	}
+
+	/** 停止整理旧会话：移出排队中的，正在整理的那个做完为止。 */
+	function stopBackfill() {
+		if (!backfill) return;
+		for (const id of summaries.discard((options) => options.backfill === true)) backfill.queued.delete(id);
+		backfill.total = backfill.done + backfill.queued.size;
+		if (!backfill.queued.size) backfill = undefined;
 	}
 
 	/**
@@ -3176,14 +3276,27 @@ export function launchWorkbench() {
 				name: known.get(workspaceId) ?? "",
 				removed: !known.has(workspaceId),
 				current: workspaceId === current,
-				entries: state.workspaces[workspaceId] ?? [],
+				// 自动归纳另带来源会话的标题；会话已删除时没有标题。
+				entries: (state.workspaces[workspaceId] ?? []).map((item) =>
+					item.auto ? { ...item, auto: { ...item.auto, title: titles.get(item.auto.session) } } : item,
+				),
 				summaries: (state.summaries[workspaceId] ?? []).map((summary) => ({
 					...summary,
 					title: titles.get(summary.session) ?? summary.title,
 				})),
 			}))
 			.sort((left, right) => Number(right.current) - Number(left.current) || Number(left.removed) - Number(right.removed));
-		return { ...state, modelMissing, workspaces };
+		const candidates = await backfillCandidates();
+		return {
+			...state,
+			modelMissing,
+			workspaces,
+			backfill: {
+				pending: candidates.length,
+				chars: candidates.reduce((sum, { chars }) => sum + chars, 0),
+				...(backfill && { running: true, done: backfill.done, total: backfill.total }),
+			},
+		};
 	}
 
 	/**
@@ -3204,9 +3317,33 @@ export function launchWorkbench() {
 	};
 	handle("memory-state", memoryPage);
 	handle("memory-set-enabled", async (enabled) => {
-		const page = await changeMemory(() => memory.setEnabled(enabled));
+		const page = await changeMemory(async () => {
+			await memory.setEnabled(enabled);
+			if (enabled === false) stopBackfill();
+		});
 		summaries.wake();
 		return page;
+	});
+	handle("memory-set-auto-learn", (enabled) => changeMemory(() => memory.setAutoLearn(enabled)));
+	handle("memory-keep-preference", (input) =>
+		changeMemory(() => memory.keepPreference({ workspaceId: input?.workspaceId, entry: input?.entry })),
+	);
+	// 整理旧会话：按最近活动从新到旧排进摘要队列，一次一个，可停止。
+	handle("memory-start-backfill", async () => {
+		if (!memory.settings().enabled) throw new Error("记忆已关闭。");
+		if (!model) throw new Error("请先配置模型。");
+		if (!backfill) {
+			const list = await backfillCandidates();
+			if (list.length) backfill = { total: list.length, done: 0, queued: new Set(list.map(({ id }) => id)) };
+			for (const { id } of list) summaries.enqueue(id, { backfill: true });
+		}
+		send({ kind: "memory-changed" });
+		return memoryPage();
+	});
+	handle("memory-stop-backfill", async () => {
+		stopBackfill();
+		send({ kind: "memory-changed" });
+		return memoryPage();
 	});
 	handle("memory-set-model", (ref) =>
 		changeMemory(() => {
@@ -3239,7 +3376,10 @@ export function launchWorkbench() {
 		changeMemory(() => memory.deleteSummary(workspaceId, session)),
 	);
 	handle("memory-clear", (input) =>
-		changeMemory(() => memory.clear(input?.all === true ? { all: true } : { workspaceId: input?.workspaceId })),
+		changeMemory(async () => {
+			await memory.clear(input?.all === true ? { all: true } : { workspaceId: input?.workspaceId });
+			stopBackfill();
+		}),
 	);
 	handle("set-write-mode", (session, mode) =>
 		serializeTaskChange(async () => {

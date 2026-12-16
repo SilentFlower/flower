@@ -12,9 +12,11 @@
 	 * @param {(title: string, detail: string, apply: string) => Promise<boolean>} options.confirm 打开确认框
 	 * @param {(record: object, event: object) => void} options.apply 按运行事件更新请求记录
 	 * @param {(error: unknown, fallback: string) => string} options.errorText 取出宿主给出的错误说明
+	 * @param {(id: string) => void} options.openSession 打开「本次用到的记忆」里读过的以前会话
+	 * @param {(id: string) => boolean} options.sessionExists 会话是否还在
 	 * @returns {object} 侧边追问接口
 	 */
-	function createSideChat(host, { panel, menus, toast, confirm, apply, errorText }) {
+	function createSideChat(host, { panel, menus, toast, confirm, apply, errorText, openSession, sessionExists }) {
 		const by = (id) => document.getElementById(id);
 		const prompt = by("side-chat-prompt");
 		const send = by("side-chat-send");
@@ -58,6 +60,8 @@
 					prompt.focus();
 				},
 				openLink: (url) => void run(() => host.openReplyLink(url), "此回复链接无法打开。"),
+				openSession,
+				sessionExists,
 				open() {},
 				preview() {},
 				previewAttachment() {},

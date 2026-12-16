@@ -720,7 +720,7 @@
 						</section>
 						<section class="management-pane" id="memory-settings" hidden aria-labelledby="memory-title">
 							<header class="management-heading">
-								<div><h2 id="memory-title" tabindex="-1">记忆</h2><p>个人资料和你要求记住的偏好每轮带入；会话空闲 5 分钟后在后台整理成摘要，回答时按需查找。都只保存在本机。</p></div>
+								<div><h2 id="memory-title" tabindex="-1">记忆</h2><p>个人资料和偏好每轮带入；会话空闲 5 分钟后在后台整理成摘要，回答时按需查找，用到的记忆列在回复下方。都只保存在本机。</p></div>
 								<div class="management-actions"><button class="button secondary" id="memory-clear-all" type="button">全部清空</button></div>
 							</header>
 							<div class="settings-scroll">
@@ -728,8 +728,16 @@
 								<section class="settings-group" aria-labelledby="memory-use-title">
 									<div class="settings-group-head"><h3 id="memory-use-title">使用记忆</h3><span id="memory-toggle-slot"></span></div>
 									<p class="memory-note">关闭后不带入记忆、模型不能查找或修改记忆，也不再整理摘要；已保存的内容保留。在对话里说「记住…」「忘记…」可以让模型改偏好。</p>
+									<div class="settings-row">
+										<div class="settings-row-label"><span class="settings-row-name" id="memory-auto-label">自动归纳偏好</span><span class="settings-row-hint">整理摘要时顺带从你的原话里归纳长期做法（如「以后金额都用万元」），记到那个工作区并标「自动归纳」，排在你记的偏好之后。每个工作区最多 5 条，不占偏好字数；删掉的不会再归纳回来。</span></div>
+										<div class="settings-row-control" id="memory-auto-slot"></div>
+									</div>
 									<label class="settings-field" for="memory-model">整理摘要用的模型<select id="memory-model"></select></label>
 									<p class="memory-note" id="memory-stats"></p>
+								</section>
+								<section class="settings-group" aria-labelledby="memory-backfill-title">
+									<div class="settings-group-head"><h3 id="memory-backfill-title">以前的会话</h3><button class="button secondary" id="memory-backfill" type="button">整理以前的会话</button></div>
+									<p class="memory-note" id="memory-backfill-note"></p>
 								</section>
 								<form class="settings-group memory-profile" id="memory-profile" aria-labelledby="memory-profile-title">
 									<div class="settings-group-head"><h3 id="memory-profile-title">个人资料</h3></div>
