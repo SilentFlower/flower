@@ -1,0 +1,5 @@
+{"file": ".trellis/tasks/12-15-desktop-partner-group-chat/prd.md", "reason": "父任务：来源、决定、子任务分工与整体验收"}
+{"file": ".trellis/tasks/12-15-desktop-partner-group-chat/research/cindy-qone-multi-agent.md", "reason": "Cindy 伙伴、群聊、分工的参照"}
+{"file": ".trellis/tasks/12-15-desktop-partner-group-chat/research/orca-bots.md", "reason": "Orca 协调者、worker 与 worktree 的参照"}
+{"file": ".trellis/tasks/12-15-desktop-group-chat/design.md", "reason": "群聊调度、lane 与群聊记录的设计（分工在其上扩展）"}
+{"file": ".trellis/spec/flower-desktop/frontend/workbench-contracts.md", "reason": "「伙伴群聊」「计划模式」等现有契约"}

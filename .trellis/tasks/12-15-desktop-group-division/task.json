@@ -1,0 +1,47 @@
+{
+  "id": "desktop-group-division",
+  "name": "desktop-group-division",
+  "title": "Desktop：群聊负责人分工",
+  "description": "",
+  "status": "completed",
+  "dev_type": null,
+  "scope": null,
+  "package": "flower-desktop",
+  "priority": "P2",
+  "creator": "silentflower",
+  "assignee": "silentflower",
+  "createdAt": "2026-12-15",
+  "completedAt": "2026-12-16",
+  "closeout": {
+    "status": "closed",
+    "closedAt": "2026-12-16T01:41:57Z",
+    "blockers": []
+  },
+  "branch": null,
+  "base_branch": "main",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [],
+  "parent": "12-15-desktop-partner-group-chat",
+  "relatedFiles": [],
+  "notes": "",
+  "meta": {},
+  "progress": {
+    "completedSteps": [
+      "分工的提示与解析、「提交分工」工具（group-turns.mjs）",
+      "计划条目与读回停止、负责人字段（groups.mjs）",
+      "worker 的拟分工授权（nextDivisions、divisionGrant）",
+      "Main 的拟计划、调整、重拟、逐步执行、失败处理与分工 IPC",
+      "计划卡、安排分工按钮、交接标签与文件、群设置负责人",
+      "测试与 Windows 验收（gd-candidate-1～4）",
+      "Check-All（CHK-001、FBK-001 已修复，重检通过）",
+      "规范更新"
+    ],
+    "partialStep": null,
+    "nextStep": "伙伴、群聊讨论与分工可以一起发版（父任务 D4，等你决定）",
+    "notes": "",
+    "updatedAt": "2026-12-16T01:41:57.227278+00:00"
+  }
+}
