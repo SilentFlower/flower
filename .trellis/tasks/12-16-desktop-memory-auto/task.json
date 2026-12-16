@@ -1,0 +1,45 @@
+{
+  "id": "desktop-memory-auto",
+  "name": "desktop-memory-auto",
+  "title": "Desktop：记忆自动归纳、整理旧会话与本次用到的记忆",
+  "description": "",
+  "status": "completed",
+  "dev_type": null,
+  "scope": null,
+  "package": "flower-desktop",
+  "priority": "P2",
+  "creator": "silentflower",
+  "assignee": "silentflower",
+  "createdAt": "2026-12-16",
+  "completedAt": "2026-12-16",
+  "closeout": {
+    "status": "closed",
+    "closedAt": "2026-12-16T16:49:10Z",
+    "blockers": []
+  },
+  "branch": null,
+  "base_branch": "main",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [],
+  "parent": null,
+  "relatedFiles": [],
+  "notes": "",
+  "meta": {},
+  "progress": {
+    "updatedAt": "2026-12-16T16:49:10+00:00",
+    "completedSteps": [
+      "memory.mjs：自动归纳条目、删除指纹、自动归纳开关与全部清空时间，手动额度只算手动条目",
+      "归纳请求与解析、摘要队列的入队选项与移出、读入字数估算",
+      "口径段的自动归纳段与「本次用到的记忆」标注要求；工作进程过滤回复末尾标记并记到请求展示信息",
+      "Main：摘要后归纳、整理以前的会话与 4 个新 IPC；界面：回复下方「本次用到的记忆」、记忆页自动归纳行与「以前的会话」",
+      "Check-All 修复 FBK-001：归纳失败（含超时、写入失败）统一记 memory-learn-failed",
+      "单测、集成测试与 Windows 验收（记忆 8 段及设置页、右栏、伙伴、群聊）；使用说明与规范更新"
+    ],
+    "partialStep": null,
+    "nextStep": "按路线图做「伙伴」：笔记版本历史与撤销整理、专属技能与知识文档等；发 0.1.16 时更新说明写上记忆的三项新内容",
+    "notes": "全量测试一次出现 edit-command-desktop 与 gateway-retry 时序抖动，单独连跑两次与再跑全量均通过"
+  }
+}
