@@ -84,7 +84,7 @@ const checkSchema = Type.Object({
 /** 三种等待方式共用同一结论口径：展示在值班台单行卡片、面板结果行和通知首行，必须结论前置且精炼。 */
 const waitReason = Type.String({
 	description:
-		"一句话核心推迟原因（结论前置，建议 20~60 字）：直接写卡在哪个生产依赖、强制规则或经核验的审批人要求（如「缺 Chat ASR 生产配置，且平台 !1112 尚未部署」）。不要以 MR 号、提交 SHA、流水线号、已通过的检查项、spec 路径或「不以人工验收为由」开头；已批准的普通验收建议不构成推迟理由。",
+		"一句话核心推迟原因（结论前置，建议 20~60 字）：直接写卡在哪个可闭环的生产依赖缺失、强制规则或经核验的审批人要求（如「缺 Chat ASR 生产配置，且平台 !1112 尚未部署」）。不要以 MR 号、提交 SHA、流水线号、已通过的检查项、spec 路径或「不以人工验收为由」开头；已批准的普通验收建议，以及复用现网已启用配置但只读沙箱本就无法直验的外部接口授权、动态域名连通或已有 OSS 桶子前缀策略，均不构成推迟理由。",
 });
 
 /** 推迟/等待的可选恢复条件或需处理事项：给需要介入的人看，与简短结论分离。 */
@@ -170,6 +170,10 @@ export function createReleaseTools(handlers: StageHandlers): AgentTool[] {
 							recommended: Type.Boolean(),
 							reason: Type.String({ description: "一句简短依据（建议 30 字以内）" }),
 						}),
+						{
+							description:
+								"按实际发布顺序排列：服务会按 recommended=true 项在数组中的先后顺序逐个点击 job（前一个 verify 通过才点下一个）。存在跨组件依赖顺序时（如先网关、再后端、最后前端），必须把先发布的放前面，不要照抄「可选 job」的字典序。",
+						},
 					),
 					checks: Type.Array(checkSchema),
 					risks: Type.Array(
@@ -382,8 +386,11 @@ export function createReleaseTools(handlers: StageHandlers): AgentTool[] {
 			tool({
 				name: "release_resume",
 				label: "恢复推迟上线",
-				description: "审批人专属:提前结束当前 MR(或同批)的推迟/等待状态,立即恢复上线流程。",
-				parameters: Type.Object({ reason: Type.String({ description: "提前恢复的原因" }) }),
+				description:
+					"审批人专属:提前结束已批准 MR(或同批)的推迟/等待状态,立即恢复上线流程;reason 会签名写入状态并透传给下一轮 pre-merge/pre-deploy,使后续复查遵守审批人本次放行或豁免指令。",
+				parameters: Type.Object({
+					reason: Type.String({ description: "提前恢复的原因及审批人明确放行/豁免的非硬前置项（供下一轮复查遵守）" }),
+				}),
 				async execute(_id, params) {
 					return text(await resume(params.reason));
 				},

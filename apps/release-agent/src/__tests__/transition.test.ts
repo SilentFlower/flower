@@ -367,3 +367,121 @@ describe("其它事件", () => {
 		expect(decision.kind === "update" && decision.state.result).toContain("面板被删除");
 	});
 });
+
+describe("job 发布顺序保留与调整", () => {
+	const swapLines = (description: string, firstKey: string, secondKey: string): string => {
+		const lines = description.split("\n");
+		const first = lines.findIndex((line) => line.includes(`<!-- ra:${firstKey} -->`));
+		const second = lines.findIndex((line) => line.includes(`<!-- ra:${secondKey} -->`));
+		if (first === -1 || second === -1) throw new Error("未找到待调换的勾选行");
+		[lines[first], lines[second]] = [lines[second] as string, lines[first] as string];
+		return lines.join("\n");
+	};
+
+	it("作者增减 job 勾选时保留原执行顺序,不会洗回字典序", () => {
+		const state = sampleState({
+			jobs: {
+				all: ["deploy-submit-admin", "deploy-submit-gateway", "deploy-submit-web"],
+				selected: ["deploy-submit-gateway", "deploy-submit-admin"],
+			},
+		});
+		const decision = decide(
+			state,
+			event({ changedDescription: tick(render(state), "job:deploy-submit-web", true) }),
+			context,
+		);
+		expect(decision.kind).toBe("update");
+		if (decision.kind !== "update") return;
+		expect(decision.state.jobs.selected).toEqual(["deploy-submit-gateway", "deploy-submit-admin", "deploy-submit-web"]);
+	});
+
+	it("作者调整面板行序时更新发布顺序;待审批时调序会退回待确认", () => {
+		const pending = sampleState({
+			jobs: {
+				all: ["deploy-submit-admin", "deploy-submit-gateway", "deploy-submit-web"],
+				selected: ["deploy-submit-admin", "deploy-submit-gateway", "deploy-submit-web"],
+			},
+		});
+		const reordered = swapLines(render(pending), "job:deploy-submit-admin", "job:deploy-submit-gateway");
+		const d1 = decide(pending, event({ changedDescription: reordered }), context);
+		expect(d1.kind).toBe("update");
+		if (d1.kind !== "update") return;
+		expect(d1.state.jobs.selected).toEqual(["deploy-submit-gateway", "deploy-submit-admin", "deploy-submit-web"]);
+		expect(d1.state.result).toContain("调整了 job 顺序");
+
+		const approval = sampleState({
+			status: "pending_approval",
+			confirmed: { userId: AUTHOR, at: "x", sha: "sha1" },
+			jobs: pending.jobs,
+		});
+		const d2 = decide(
+			approval,
+			event({ changedDescription: swapLines(render(approval), "job:deploy-submit-admin", "job:deploy-submit-gateway") }),
+			context,
+		);
+		expect(d2.kind).toBe("update");
+		if (d2.kind !== "update") return;
+		expect(d2.state.status).toBe("pending_confirm");
+		expect(d2.state.confirmed).toBeUndefined();
+		expect(d2.state.jobs.selected).toEqual(["deploy-submit-gateway", "deploy-submit-admin", "deploy-submit-web"]);
+		expect(d2.state.result).toContain("调整了 job 顺序,请重新确认");
+	});
+
+	it("非授权成员或锁定状态调换 job 行序会被拒绝", () => {
+		const pending = sampleState({
+			jobs: {
+				all: ["deploy-submit-a", "deploy-submit-b"],
+				selected: ["deploy-submit-b", "deploy-submit-a"],
+			},
+		});
+		const swapped = swapLines(render(pending), "job:deploy-submit-b", "job:deploy-submit-a");
+		const d1 = decide(pending, event({ actorId: OTHER, changedDescription: swapped }), context);
+		expect(d1.kind === "update" && d1.state.jobs.selected).toEqual(["deploy-submit-b", "deploy-submit-a"]);
+		expect(d1.kind === "update" && d1.state.result).toContain("只有 MR 作者或白名单成员可以调整 job");
+
+		const queued = sampleState({
+			status: "queued",
+			confirmed: { userId: AUTHOR, at: "x", sha: "sha1" },
+			approved: { userId: APPROVER, at: "x", sha: "sha1", eventUuid: "u1" },
+			jobs: pending.jobs,
+		});
+		const d2 = decide(
+			queued,
+			event({ changedDescription: swapLines(render(queued), "job:deploy-submit-b", "job:deploy-submit-a") }),
+			context,
+		);
+		expect(d2.kind === "update" && d2.state.jobs.selected).toEqual(["deploy-submit-b", "deploy-submit-a"]);
+		expect(d2.kind === "update" && d2.state.result).toContain("当前状态下 job 选择已锁定");
+	});
+
+	it("兼容旧版字典序面板:仅勾批准不误报调序,补勾 job 时仍保留原 selected 顺序", () => {
+		const state = sampleState({
+			status: "pending_approval",
+			confirmed: { userId: AUTHOR, at: "x", sha: "sha1" },
+			jobs: {
+				all: ["deploy-submit-a", "deploy-submit-b", "deploy-submit-c"],
+				selected: ["deploy-submit-b", "deploy-submit-a"],
+			},
+		});
+		// 模拟旧版面板:无 ra:jobs:ordered 标记,且勾选行按 jobs.all 字典序排列
+		const legacyPanel = swapLines(
+			render(state).replace(" <!-- ra:jobs:ordered -->", ""),
+			"job:deploy-submit-b",
+			"job:deploy-submit-a",
+		);
+		const approveOnly = decide(
+			state,
+			event({ actorId: APPROVER, changedDescription: tick(legacyPanel, "approve", true) }),
+			{ ...context, confirmers: [] },
+		);
+		expect(approveOnly.kind).toBe("update");
+		if (approveOnly.kind !== "update") return;
+		expect(approveOnly.state.status).toBe("queued");
+		expect(approveOnly.state.jobs.selected).toEqual(["deploy-submit-b", "deploy-submit-a"]);
+
+		const addJob = decide(state, event({ changedDescription: tick(legacyPanel, "job:deploy-submit-c", true) }), context);
+		expect(addJob.kind).toBe("update");
+		if (addJob.kind !== "update") return;
+		expect(addJob.state.jobs.selected).toEqual(["deploy-submit-b", "deploy-submit-a", "deploy-submit-c"]);
+	});
+});

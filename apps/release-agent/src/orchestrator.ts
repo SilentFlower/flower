@@ -281,6 +281,8 @@ export class Orchestrator {
 	private readonly analysisLanes = new Map<string, SerialQueue>();
 	/** 人类对话纠偏线,按 MR 键串行,避免同 MR 并发状态改写又不阻塞其它 MR */
 	private readonly chatLanes = new Map<string, SerialQueue>();
+	/** 主会话串行线,按 sessionId 串行,避免同会话的阶段轮次与人类对话并发读到旧状态漏注册工具 */
+	private readonly sessionLanes = new Map<string, SerialQueue>();
 	/** 上线线,键为仓库路径 */
 	private readonly releaseLanes = new Map<string, SerialQueue>();
 	/** spec 仓库的 git 操作不能并发,多条处理线共用这一条 */
@@ -347,6 +349,7 @@ export class Orchestrator {
 				this.specLane,
 				...this.analysisLanes.values(),
 				...this.chatLanes.values(),
+				...this.sessionLanes.values(),
 				...this.releaseLanes.values(),
 			];
 			if (!lanes.some((lane) => lane.size > 0)) return;
@@ -388,6 +391,16 @@ export class Orchestrator {
 		if (!lane) {
 			lane = new SerialQueue();
 			this.chatLanes.set(key, lane);
+		}
+		return lane;
+	}
+
+	/** 取得指定主会话 ID 的串行线 */
+	private sessionLaneOf(sessionId: string): SerialQueue {
+		let lane = this.sessionLanes.get(sessionId);
+		if (!lane) {
+			lane = new SerialQueue();
+			this.sessionLanes.set(sessionId, lane);
 		}
 		return lane;
 	}
@@ -742,7 +755,7 @@ export class Orchestrator {
 		for (const job of report?.jobs ?? []) {
 			if (!allJobs.includes(job.name)) continue;
 			reasons[job.name] = job.reason;
-			if (job.recommended) selected.push(job.name);
+			if (job.recommended && !selected.includes(job.name)) selected.push(job.name);
 		}
 		checks.push(...(report?.checks ?? []));
 		const blocked = checks.some((check) => check.level === "block");
@@ -1634,7 +1647,7 @@ export class Orchestrator {
 			batch,
 			[],
 			[
-				`部署已通过 verify,已点 job:${batchJobs(state).join("、")}`,
+				`部署已通过 verify,已点 job:${batchJobs(state).join(" → ")}`,
 				`观察窗口:${state.observeSince ?? "未知"} 起 ${config.observeMinutes} 分钟`,
 			],
 			{
@@ -2266,9 +2279,18 @@ export class Orchestrator {
 	private stamp(previous: PanelState | undefined, next: PanelState): PanelState {
 		const at = this.now().toISOString();
 		const since = previous?.status === next.status ? (next.since ?? previous.since ?? at) : at;
-		const { evidence, recovery, ...rest } = next;
+		const { evidence, recovery, resumed, ...rest } = next;
 		const cleanedRecovery = next.status === "deferred" && recovery ? compactText(recovery) : "";
-		const base = cleanedRecovery ? { ...rest, recovery: cleanedRecovery } : rest;
+		// 审批人提前恢复指令只在 queued/merging/deploying 阶段保留,离开执行态即清空,避免旧豁免串到后续推迟或新周期
+		const keepResumed =
+			resumed && (next.status === "queued" || next.status === "merging" || next.status === "deploying")
+				? resumed
+				: undefined;
+		const base = {
+			...rest,
+			...(cleanedRecovery ? { recovery: cleanedRecovery } : {}),
+			...(keepResumed ? { resumed: keepResumed } : {}),
+		};
 		if (!EVIDENCE_STATUS.has(next.status)) return { ...base, since };
 		const current = evidenceContext.getStore() ?? evidence;
 		return current ? { ...base, since, evidence: current } : { ...base, since };
@@ -2462,7 +2484,7 @@ export class Orchestrator {
 			statusUrl: mrStatusUrl(config.statusUrl, project.path, mr.iid),
 			owner,
 		};
-		const lines = [`job:${state.jobs.selected.join("、") || "未选择"}`, ...detail];
+		const lines = [`job:${state.jobs.selected.join(" → ") || "未选择"}`, ...detail];
 		switch (kind) {
 			case "approval":
 				return buildMessage(
@@ -2511,7 +2533,7 @@ export class Orchestrator {
 			authorName: mr.authorName,
 			statusUrl: mrStatusUrl(config.statusUrl, project.path, mr.iid),
 		}));
-		const lines = [`job:${batchJobs((members.at(-1) as BatchMember).state).join("、")}`, ...detail];
+		const lines = [`job:${batchJobs((members.at(-1) as BatchMember).state).join(" → ")}`, ...detail];
 		if (kind === "failed") {
 			return buildBatchMessage(
 				"failed",
@@ -2782,203 +2804,208 @@ export class Orchestrator {
 		}
 
 		await this.chatLaneOf(key).push(async () => {
-			const loaded = await this.load(project, mr.iid);
-			const freshMr = loaded.mr;
-			const state = loaded.state;
-			const targetSessionId = this.sessionIdFor(project.path, freshMr.iid, state);
-			const ref = this.repoRef(project);
-			await prepareRepo(this.deps.sandbox, ref, freshMr.state === "opened" ? freshMr.iid : undefined).catch(
-				(error: unknown) =>
-					console.warn("[release-agent] 对话前同步仓库失败:", error instanceof Error ? error.message : error),
-			);
-			const allJobs = state?.jobs.all.length ? state.jobs.all : await this.availableJobs(project);
-			const paths = await this.changedPaths(ref, freshMr.iid, state?.mergeCommitSha);
-
-			let replied = false;
-			const handlers: StageHandlers = {
-				reply: async (text) => {
-					await replyFn(text);
-					replied = true;
-					return "已发送回复";
-				},
-			};
-
-			// 作者/白名单/审批人:未合并的打开 MR 可补充分析或触发重查(已驳回状态同提交仅审批人可重查;非审批人不可直接借 reportAnalysis 解除拦截)
-			if (
-				(actorRole === "author" || actorRole === "confirmer" || actorRole === "approver") &&
-				freshMr.state === "opened" &&
-				!state?.mergeCommitSha
-			) {
-				handlers.reportAnalysis = async (value) =>
-					this.applyChatAnalysis(project, freshMr, allJobs, targetSessionId, actorRole, actorName, value);
-				handlers.recheck = async (reason) => {
-					const latest = (await this.load(project, freshMr.iid)).state;
-					if (latest && latest.status === "rejected" && latest.analyzedSha === freshMr.sha && actorRole !== "approver") {
-						throw new Error("当前提交处于已驳回状态,只有推新提交或由审批人操作才能重新检查或解除");
-					}
-					this.enqueueAnalysis(project, freshMr.iid, { force: true, recheck: actorRole === "approver" });
-					return `已安排重新分析(${reason})`;
-				};
-			}
-
-			// 审批人专属纠偏能力:豁免非硬拦截、提前恢复推迟、推迟/等待与更新 spec(绝不开放 merge / playJobs)
-			if (actorRole === "approver") {
-				if (state?.status === "blocked" && !state.mergeCommitSha) {
-					handlers.clearBlock = async (reason) => this.guardedClearBlock(project, freshMr.iid, actorName, reason);
-				}
-				if (state?.status === "deferred" && state.approved) {
-					handlers.resume = async (reason) => this.manualResume(project, freshMr.iid, actorName, reason);
-				}
-				if (state && ["queued", "deploying", "deferred"].includes(state.status) && state.approved) {
-					const group = state.mergeCommitSha && state.batch ? state.batch.members : [freshMr.iid];
-					handlers.defer = (minutes, reason, recovery) => this.defer(project, group, minutes, reason, recovery);
-					handlers.deferUntil = (params) => this.deferUntil(project, group, params.at, params.reason, params.recovery);
-					handlers.waitUntil = (params) => this.waitUntil(project, group, params);
-					handlers.fail = (reason) => this.manualAbort(project, freshMr.iid, actorName, reason);
-				}
-				handlers.updateSpec = async (specInput) => {
-					const commit = await this.specLane.push(() => this.deps.specs.commitSpec(specInput));
-					const config = this.deps.config();
-					const approvers = config.approvers
-						.map((id) => config.members[String(id)]?.dingtalkUserId)
-						.filter((id): id is string => !!id);
-					await this.deps.notifier
-						.send(
-							buildMessage(
-								"spec",
-								{
-									project: project.path,
-									iid: freshMr.iid,
-									title: freshMr.title,
-									webUrl: freshMr.webUrl,
-									authorName: freshMr.authorName,
-									statusUrl: mrStatusUrl(config.statusUrl, project.path, freshMr.iid),
-									owner: `审批人 ${this.approverNames(config)}（上线经验已自动更新，请知悉）`,
-								},
-								[`${specInput.path}:${specInput.reason}`, `提交 ${commit.slice(0, 8)}`],
-								approvers,
-							),
-						)
-						.catch((error: unknown) =>
-							console.warn("[release-agent] spec 通知发送失败:", error instanceof Error ? error.message : error),
-						);
-					return `已提交 ${commit}`;
-				};
-			}
-
-			let index = "";
-			let specs: Spec[] = [];
-			try {
-				const specLoaded = await this.specLane.push(async () => {
-					await this.deps.specs.sync();
-					return this.deps.specs.load();
-				});
-				index = specLoaded.index;
-				specs = routeSpecs(specLoaded.specs, {
-					stage: "analyze",
-					project: project.path,
-					paths,
-					jobs: state?.jobs.selected.length ? state.jobs.selected : allJobs,
-					text: `${freshMr.title}\n${message}`,
-				});
-			} catch (error) {
-				console.warn("[release-agent] 对话读取 spec 失败:", error instanceof Error ? error.message : error);
-			}
-
-			const allowedToolNames = createReleaseTools(handlers).map((item) => item.name);
-			const facts = [
-				...(state ? analysisFacts(freshMr, state) : ["尚未完成首次分析"]),
-				...(state?.result ? [`最近结果:${state.result}`] : []),
-				...(state?.status === "deferred" && state.recovery ? [`恢复条件:${state.recovery}`] : []),
-			];
-			let batchProgress: string[] | undefined;
-			if (state?.batch && state.batch.members.length > 1) {
-				const batchMembers = await this.loadMembers(project, state.batch.members).catch(() => [] as BatchMember[]);
-				const jobs = batchJobs(state);
-				const lines: string[] = [
-					`批次 ID:${state.batch.id},成员:${state.batch.members.map((id) => `!${id}`).join("、")}`,
-					...(jobs.length > 0 ? [`合批 job 顺序:${jobs.join(" → ")}`] : []),
-				];
-				if (batchMembers.length > 0) {
-					lines.push(`成员状态:${batchMembers.map(({ mr: m, state: s }) => `!${m.iid}=${s.status}`).join("、")}`);
-					const rec = reconcileBatchMembers(batchMembers, jobs);
-					if (rec.ok) {
-						const playedEntries = Object.entries(rec.played);
-						if (playedEntries.length > 0) {
-							lines.push(
-								`已点 job:${playedEntries
-									.map(([name, jobId]) => {
-										const pid = rec.playedPipelines[name] ?? rec.pipelineId;
-										return `${name}(job #${jobId}${pid !== undefined ? `,pipeline #${pid}` : ""})`;
-									})
-									.join("、")}`,
-							);
-						}
-						if (rec.rollout?.deleted.length) {
-							lines.push(
-								`已自动删旧 Pod(${rec.rollout.deployment}):${rec.rollout.deleted.map((d) => `${d.pod}(${shortTime(d.at)})`).join("、")}`,
-							);
-						}
-					} else {
-						lines.push(`合批状态异常:${rec.conflict}`);
-					}
-				}
-				if (state.wait) {
-					lines.push(`当前等待条件:${state.wait.reason}(最晚 ${shortTime(state.wait.deadline)})`);
-				} else if (state.deferUntil) {
-					lines.push(`当前推迟至:${shortTime(state.deferUntil)}`);
-				}
-				if (state.status === "deferred" && state.recovery) {
-					lines.push(`恢复条件:${state.recovery}`);
-				}
-				batchProgress = lines;
-			}
-			const prompt = buildHumanTurnPrompt({
-				channel,
-				actorName,
-				actorRole,
-				message,
-				project: project.path,
-				mr: {
-					iid: freshMr.iid,
-					title: freshMr.title,
-					authorName: freshMr.authorName,
-					webUrl: freshMr.webUrl,
-					sha: freshMr.sha,
-					state: freshMr.state,
-				},
-				status: state?.status ?? "未分析",
-				analyzedSha: state?.analyzedSha,
-				jobs: state?.jobs ?? { all: allJobs, selected: [] },
-				repoDir: repoDir(ref),
-				targetBranch: project.targetBranch,
-				testBranch: project.testBranch,
-				facts,
-				batchProgress,
-				specIndex: index,
-				specs,
-				allowedTools: allowedToolNames,
-			});
-
-			const runOutcome = await this.executeStageRun({
-				stage: "chat",
-				project,
-				mr: freshMr,
-				prompt,
-				handlers,
-				sessionId: targetSessionId,
-				trigger: channel,
-				actor: actorName,
-				role: actorRole,
-			});
-
-			// 模型未显式调 release_reply 时,自动把最终答复发回原渠道,避免已读不回
-			if (!replied) {
-				const fallback = runOutcome.text?.trim() || "已完成核查,当前状态见 MR 上线面板。";
-				await replyFn(fallback).catch((error: unknown) =>
-					console.warn("[release-agent] 兜底回复发送失败:", error instanceof Error ? error.message : error),
+			// 先按同会话串行排队,等在途的 pre-merge/pre-deploy/analyze 写完最终状态后再读最新状态并注册工具,避免漏注册 release_resume 等纠偏工具
+			const laneSessionId = this.sessionIdFor(project.path, mr.iid, this.latestState(project.path, mr));
+			await this.sessionLaneOf(laneSessionId).push(async () => {
+				const loaded = await this.load(project, mr.iid);
+				const freshMr = loaded.mr;
+				const state = loaded.state;
+				const targetSessionId = this.sessionIdFor(project.path, freshMr.iid, state);
+				const ref = this.repoRef(project);
+				await prepareRepo(this.deps.sandbox, ref, freshMr.state === "opened" ? freshMr.iid : undefined).catch(
+					(error: unknown) =>
+						console.warn("[release-agent] 对话前同步仓库失败:", error instanceof Error ? error.message : error),
 				);
-			}
+				const allJobs = state?.jobs.all.length ? state.jobs.all : await this.availableJobs(project);
+				const paths = await this.changedPaths(ref, freshMr.iid, state?.mergeCommitSha);
+
+				let replied = false;
+				const handlers: StageHandlers = {
+					reply: async (text) => {
+						await replyFn(text);
+						replied = true;
+						return "已发送回复";
+					},
+				};
+
+				// 作者/白名单/审批人:未合并的打开 MR 可补充分析或触发重查(已驳回状态同提交仅审批人可重查;非审批人不可直接借 reportAnalysis 解除拦截)
+				if (
+					(actorRole === "author" || actorRole === "confirmer" || actorRole === "approver") &&
+					freshMr.state === "opened" &&
+					!state?.mergeCommitSha
+				) {
+					handlers.reportAnalysis = async (value) =>
+						this.applyChatAnalysis(project, freshMr, allJobs, targetSessionId, actorRole, actorName, value);
+					handlers.recheck = async (reason) => {
+						const latest = (await this.load(project, freshMr.iid)).state;
+						if (latest && latest.status === "rejected" && latest.analyzedSha === freshMr.sha && actorRole !== "approver") {
+							throw new Error("当前提交处于已驳回状态,只有推新提交或由审批人操作才能重新检查或解除");
+						}
+						this.enqueueAnalysis(project, freshMr.iid, { force: true, recheck: actorRole === "approver" });
+						return `已安排重新分析(${reason})`;
+					};
+				}
+
+				// 审批人专属纠偏能力:豁免非硬拦截、提前恢复推迟、推迟/等待与更新 spec(绝不开放 merge / playJobs)
+				if (actorRole === "approver") {
+					if (state?.status === "blocked" && !state.mergeCommitSha) {
+						handlers.clearBlock = async (reason) => this.guardedClearBlock(project, freshMr.iid, actorName, reason);
+					}
+					if (state?.status === "deferred" && state.approved) {
+						handlers.resume = async (reason) => this.manualResume(project, freshMr.iid, actorName, reason);
+					}
+					if (state && ["queued", "deploying", "deferred"].includes(state.status) && state.approved) {
+						const group = state.mergeCommitSha && state.batch ? state.batch.members : [freshMr.iid];
+						handlers.defer = (minutes, reason, recovery) => this.defer(project, group, minutes, reason, recovery);
+						handlers.deferUntil = (params) => this.deferUntil(project, group, params.at, params.reason, params.recovery);
+						handlers.waitUntil = (params) => this.waitUntil(project, group, params);
+						handlers.fail = (reason) => this.manualAbort(project, freshMr.iid, actorName, reason);
+					}
+					handlers.updateSpec = async (specInput) => {
+						const commit = await this.specLane.push(() => this.deps.specs.commitSpec(specInput));
+						const config = this.deps.config();
+						const approvers = config.approvers
+							.map((id) => config.members[String(id)]?.dingtalkUserId)
+							.filter((id): id is string => !!id);
+						await this.deps.notifier
+							.send(
+								buildMessage(
+									"spec",
+									{
+										project: project.path,
+										iid: freshMr.iid,
+										title: freshMr.title,
+										webUrl: freshMr.webUrl,
+										authorName: freshMr.authorName,
+										statusUrl: mrStatusUrl(config.statusUrl, project.path, freshMr.iid),
+										owner: `审批人 ${this.approverNames(config)}（上线经验已自动更新，请知悉）`,
+									},
+									[`${specInput.path}:${specInput.reason}`, `提交 ${commit.slice(0, 8)}`],
+									approvers,
+								),
+							)
+							.catch((error: unknown) =>
+								console.warn("[release-agent] spec 通知发送失败:", error instanceof Error ? error.message : error),
+							);
+						return `已提交 ${commit}`;
+					};
+				}
+
+				let index = "";
+				let specs: Spec[] = [];
+				try {
+					const specLoaded = await this.specLane.push(async () => {
+						await this.deps.specs.sync();
+						return this.deps.specs.load();
+					});
+					index = specLoaded.index;
+					specs = routeSpecs(specLoaded.specs, {
+						stage: "analyze",
+						project: project.path,
+						paths,
+						jobs: state?.jobs.selected.length ? state.jobs.selected : allJobs,
+						text: `${freshMr.title}\n${message}`,
+					});
+				} catch (error) {
+					console.warn("[release-agent] 对话读取 spec 失败:", error instanceof Error ? error.message : error);
+				}
+
+				const allowedToolNames = createReleaseTools(handlers).map((item) => item.name);
+				const facts = [
+					...(state ? analysisFacts(freshMr, state) : ["尚未完成首次分析"]),
+					...(state?.result ? [`最近结果:${state.result}`] : []),
+					...(state?.status === "deferred" && state.recovery ? [`恢复条件:${state.recovery}`] : []),
+				];
+				let batchProgress: string[] | undefined;
+				if (state?.batch && state.batch.members.length > 1) {
+					const batchMembers = await this.loadMembers(project, state.batch.members).catch(() => [] as BatchMember[]);
+					const jobs = batchJobs(state);
+					const lines: string[] = [
+						`批次 ID:${state.batch.id},成员:${state.batch.members.map((id) => `!${id}`).join("、")}`,
+						...(jobs.length > 0 ? [`合批 job 顺序:${jobs.join(" → ")}`] : []),
+					];
+					if (batchMembers.length > 0) {
+						lines.push(`成员状态:${batchMembers.map(({ mr: m, state: s }) => `!${m.iid}=${s.status}`).join("、")}`);
+						const rec = reconcileBatchMembers(batchMembers, jobs);
+						if (rec.ok) {
+							const playedEntries = Object.entries(rec.played);
+							if (playedEntries.length > 0) {
+								lines.push(
+									`已点 job:${playedEntries
+										.map(([name, jobId]) => {
+											const pid = rec.playedPipelines[name] ?? rec.pipelineId;
+											return `${name}(job #${jobId}${pid !== undefined ? `,pipeline #${pid}` : ""})`;
+										})
+										.join("、")}`,
+								);
+							}
+							if (rec.rollout?.deleted.length) {
+								lines.push(
+									`已自动删旧 Pod(${rec.rollout.deployment}):${rec.rollout.deleted.map((d) => `${d.pod}(${shortTime(d.at)})`).join("、")}`,
+								);
+							}
+						} else {
+							lines.push(`合批状态异常:${rec.conflict}`);
+						}
+					}
+					if (state.wait) {
+						lines.push(`当前等待条件:${state.wait.reason}(最晚 ${shortTime(state.wait.deadline)})`);
+					} else if (state.deferUntil) {
+						lines.push(`当前推迟至:${shortTime(state.deferUntil)}`);
+					}
+					if (state.status === "deferred" && state.recovery) {
+						lines.push(`恢复条件:${state.recovery}`);
+					}
+					batchProgress = lines;
+				}
+				const prompt = buildHumanTurnPrompt({
+					channel,
+					actorName,
+					actorRole,
+					message,
+					project: project.path,
+					mr: {
+						iid: freshMr.iid,
+						title: freshMr.title,
+						authorName: freshMr.authorName,
+						webUrl: freshMr.webUrl,
+						sha: freshMr.sha,
+						state: freshMr.state,
+					},
+					status: state?.status ?? "未分析",
+					analyzedSha: state?.analyzedSha,
+					jobs: state?.jobs ?? { all: allJobs, selected: [] },
+					repoDir: repoDir(ref),
+					targetBranch: project.targetBranch,
+					testBranch: project.testBranch,
+					facts,
+					batchProgress,
+					specIndex: index,
+					specs,
+					allowedTools: allowedToolNames,
+				});
+
+				const runOutcome = await this.executeStageRun({
+					stage: "chat",
+					project,
+					mr: freshMr,
+					prompt,
+					handlers,
+					sessionId: targetSessionId,
+					trigger: channel,
+					actor: actorName,
+					role: actorRole,
+					withinSessionLane: targetSessionId === laneSessionId,
+				});
+
+				// 模型未显式调 release_reply 时,自动把最终答复发回原渠道,避免已读不回
+				if (!replied) {
+					const fallback = runOutcome.text?.trim() || "已完成核查,当前状态见 MR 上线面板。";
+					await replyFn(fallback).catch((error: unknown) =>
+						console.warn("[release-agent] 兜底回复发送失败:", error instanceof Error ? error.message : error),
+					);
+				}
+			});
 		});
 	}
 
@@ -3005,7 +3032,7 @@ export class Orchestrator {
 		for (const job of report.jobs) {
 			if (!allJobs.includes(job.name)) continue;
 			reasons[job.name] = job.reason;
-			if (job.recommended) selected.push(job.name);
+			if (job.recommended && !selected.includes(job.name)) selected.push(job.name);
 		}
 		const checks = [...hardChecks, ...report.checks];
 		const now = this.now().toISOString();
@@ -3136,14 +3163,16 @@ export class Orchestrator {
 		const group = state.mergeCommitSha && state.batch ? state.batch.members : [iid];
 		for (const member of group) this.nextWaitCheck.delete(this.keyOf(project.path, member));
 		const now = this.now().toISOString();
+		const cleanReason = compactText(reason) || "审批人提前恢复上线";
 		await this.updateBatch(project, group, (current) => ({
 			...current,
 			status: current.mergeCommitSha ? "deploying" : "queued",
 			deferUntil: undefined,
 			wait: undefined,
 			recovery: undefined,
+			resumed: { actorName, at: now, reason: cleanReason },
 			notified: current.notified.filter((key) => key !== "deferred"),
-			result: resultLine(now, "▶️", `审批人 ${actorName} 提前恢复上线:${reason}`),
+			result: resultLine(now, "▶️", `审批人 ${actorName} 提前恢复上线:${cleanReason}`),
 		}));
 		this.enqueueRelease(project);
 		return `已恢复上线(${group.map((id) => `!${id}`).join("、")}),已重新排入上线队列`;
@@ -3418,111 +3447,116 @@ export class Orchestrator {
 		trigger: "stage" | HumanChannel;
 		actor?: string;
 		role?: HumanActorRole;
+		/** 调用方已持有同一 sessionId 的 sessionLane 时置 true,避免重复入队死锁 */
+		withinSessionLane?: boolean;
 	}): Promise<{ evidence?: { sessionId: string; toolCallId: string }; sessionId?: string; text?: string }> {
-		const config = this.deps.config();
-		const ack = this.deps.ack;
-		const ackGet =
-			ack && config.ack ? (query: { namespace: string; resource: string; name?: string }) => ack.get(query) : undefined;
-		let evidence: { sessionId: string; toolCallId: string } | undefined;
-		let activeSessionId: string | undefined;
-		let mutated = false;
-		let finalText: string | undefined;
+		const run = async () => {
+			const config = this.deps.config();
+			const ack = this.deps.ack;
+			const ackGet =
+				ack && config.ack ? (query: { namespace: string; resource: string; name?: string }) => ack.get(query) : undefined;
+			let evidence: { sessionId: string; toolCallId: string } | undefined;
+			let activeSessionId: string | undefined;
+			let mutated = false;
+			let finalText: string | undefined;
 
-		// 包装全部写/外呼处理函数以记录副作用:已发生副作用时绝不自动重试
-		const trackedHandlers: StageHandlers = {};
-		for (const [name, fn] of Object.entries(input.handlers) as Array<[keyof StageHandlers, unknown]>) {
-			if (typeof fn !== "function") continue;
-			if (name === "ackGet") {
-				trackedHandlers.ackGet = fn as StageHandlers["ackGet"];
-				continue;
+			// 包装全部写/外呼处理函数以记录副作用:已发生副作用时绝不自动重试
+			const trackedHandlers: StageHandlers = {};
+			for (const [name, fn] of Object.entries(input.handlers) as Array<[keyof StageHandlers, unknown]>) {
+				if (typeof fn !== "function") continue;
+				if (name === "ackGet") {
+					trackedHandlers.ackGet = fn as StageHandlers["ackGet"];
+					continue;
+				}
+				(trackedHandlers as Record<string, unknown>)[name] = (...args: unknown[]) => {
+					mutated = true;
+					return (fn as (...params: unknown[]) => Promise<string>)(...args);
+				};
 			}
-			(trackedHandlers as Record<string, unknown>)[name] = (...args: unknown[]) => {
-				mutated = true;
-				return (fn as (...params: unknown[]) => Promise<string>)(...args);
-			};
-		}
-		if (ackGet) trackedHandlers.ackGet = ackGet;
+			if (ackGet) trackedHandlers.ackGet = ackGet;
 
-		const tools = createReleaseTools(trackedHandlers).map(
-			(item): AgentTool =>
-				EVIDENCE_TOOLS.has(item.name)
-					? {
-							...item,
-							execute: (toolCallId, ...rest) => {
-								if (!activeSessionId) return item.execute(toolCallId, ...rest);
-								const current = { sessionId: activeSessionId, toolCallId };
-								evidence = current;
-								return evidenceContext.run(current, () => item.execute(toolCallId, ...rest));
+			const tools = createReleaseTools(trackedHandlers).map(
+				(item): AgentTool =>
+					EVIDENCE_TOOLS.has(item.name)
+						? {
+								...item,
+								execute: (toolCallId, ...rest) => {
+									if (!activeSessionId) return item.execute(toolCallId, ...rest);
+									const current = { sessionId: activeSessionId, toolCallId };
+									evidence = current;
+									return evidenceContext.run(current, () => item.execute(toolCallId, ...rest));
+								},
+							}
+						: item,
+			);
+
+			const trackId = input.sessionId;
+			if (trackId) this.activeTurns.set(trackId, { stage: input.stage, role: input.role });
+			try {
+				for (let attempt = 0; attempt < 2; attempt++) {
+					try {
+						const sessionStage = input.sessionStage ?? "release";
+						const sessionIid =
+							sessionStage === "batch" && input.batchIids && input.batchIids.length > 0
+								? (input.batchIids[0] as number)
+								: input.mr.iid;
+						const runResult = (await this.deps.runStage({
+							prompt: input.prompt,
+							tools,
+							timeoutMs: this.timings.stageTimeoutMs,
+							ackGet,
+							session: {
+								project: input.project.path,
+								iid: sessionIid,
+								stage: input.stage,
+								...(input.sessionId ? { sessionId: input.sessionId, sessionStage } : {}),
+								trigger: input.trigger,
+								...(input.actor ? { actor: input.actor } : {}),
+								...(input.role ? { role: input.role } : {}),
+								...(input.batchId ? { batchId: input.batchId } : {}),
+								...(input.batchIids ? { batchIids: input.batchIids } : {}),
 							},
+							onBegin: (id) => {
+								activeSessionId = id;
+							},
+						})) as StageRunResult | undefined;
+						if (runResult && typeof runResult === "object") {
+							activeSessionId ??= runResult.sessionId;
+							finalText = runResult.text;
 						}
-					: item,
-		);
-
-		const trackId = input.sessionId;
-		if (trackId) this.activeTurns.set(trackId, { stage: input.stage, role: input.role });
-		try {
-			for (let attempt = 0; attempt < 2; attempt++) {
-				try {
-					const sessionStage = input.sessionStage ?? "release";
-					const sessionIid =
-						sessionStage === "batch" && input.batchIids && input.batchIids.length > 0
-							? (input.batchIids[0] as number)
-							: input.mr.iid;
-					const runResult = (await this.deps.runStage({
-						prompt: input.prompt,
-						tools,
-						timeoutMs: this.timings.stageTimeoutMs,
-						ackGet,
-						session: {
-							project: input.project.path,
-							iid: sessionIid,
-							stage: input.stage,
-							...(input.sessionId ? { sessionId: input.sessionId, sessionStage } : {}),
-							trigger: input.trigger,
-							...(input.actor ? { actor: input.actor } : {}),
-							...(input.role ? { role: input.role } : {}),
-							...(input.batchId ? { batchId: input.batchId } : {}),
-							...(input.batchIids ? { batchIids: input.batchIids } : {}),
-						},
-						onBegin: (id) => {
-							activeSessionId = id;
-						},
-					})) as StageRunResult | undefined;
-					if (runResult && typeof runResult === "object") {
-						activeSessionId ??= runResult.sessionId;
-						finalText = runResult.text;
+						break;
+					} catch (error) {
+						if (attempt === 0 && !mutated && isTransientStageError(error)) {
+							console.warn(
+								`[release-agent] ${input.stage} 阶段遇瞬态异常且无副作用,退避后重试一次:`,
+								error instanceof Error ? error.message : error,
+							);
+							if (this.timings.stageRetryDelayMs > 0) await this.sleep(this.timings.stageRetryDelayMs);
+							continue;
+						}
+						// 会话异常按"agent 未给出结论"处理,由调用方决定后续状态
+						console.error(`[release-agent] ${input.stage} 阶段会话失败:`, error instanceof Error ? error.message : error);
+						break;
 					}
-					break;
-				} catch (error) {
-					if (attempt === 0 && !mutated && isTransientStageError(error)) {
-						console.warn(
-							`[release-agent] ${input.stage} 阶段遇瞬态异常且无副作用,退避后重试一次:`,
-							error instanceof Error ? error.message : error,
-						);
-						if (this.timings.stageRetryDelayMs > 0) await this.sleep(this.timings.stageRetryDelayMs);
-						continue;
-					}
-					// 会话异常按"agent 未给出结论"处理,由调用方决定后续状态
-					console.error(`[release-agent] ${input.stage} 阶段会话失败:`, error instanceof Error ? error.message : error);
-					break;
 				}
-			}
-		} finally {
-			if (trackId) {
-				this.activeTurns.delete(trackId);
-				const relays = this.steeredRelays.get(trackId);
-				if (relays?.length) {
-					this.steeredRelays.delete(trackId);
-					const summary = finalText?.trim() || `已完成本轮 ${input.stage} 处理,最新进展请查看 MR 面板。`;
-					for (const relay of relays) {
-						await relay(summary).catch((error: unknown) =>
-							console.warn("[release-agent] 回传插话处理结果失败:", error instanceof Error ? error.message : error),
-						);
+			} finally {
+				if (trackId) {
+					this.activeTurns.delete(trackId);
+					const relays = this.steeredRelays.get(trackId);
+					if (relays?.length) {
+						this.steeredRelays.delete(trackId);
+						const summary = finalText?.trim() || `已完成本轮 ${input.stage} 处理,最新进展请查看 MR 面板。`;
+						for (const relay of relays) {
+							await relay(summary).catch((error: unknown) =>
+								console.warn("[release-agent] 回传插话处理结果失败:", error instanceof Error ? error.message : error),
+							);
+						}
 					}
 				}
 			}
-		}
-		return { evidence, sessionId: activeSessionId ?? input.sessionId, text: finalText };
+			return { evidence, sessionId: activeSessionId ?? input.sessionId, text: finalText };
+		};
+		return input.sessionId && !input.withinSessionLane ? this.sessionLaneOf(input.sessionId).push(run) : run();
 	}
 
 	private async availableJobs(project: ProjectConfig): Promise<string[]> {
@@ -4078,8 +4112,9 @@ function analysisFacts({ iid, sha }: MergeRequest, state: PanelState): string[] 
 		sha === state.approved?.sha;
 	return [
 		...(approved
-			? [`!${iid} 签名审批:源提交 ${sha} 已确认并批准，已选 job 为 ${state.jobs.selected.join("、") || "无"}`]
+			? [`!${iid} 签名审批:源提交 ${sha} 已确认并批准，已选 job 为 ${state.jobs.selected.join(" → ") || "无"}`]
 			: []),
+		...(approved && state.resumed ? [`!${iid} 审批人恢复放行(${state.resumed.actorName}):${state.resumed.reason}`] : []),
 		...state.analysis.checks
 			.filter((check) => check.level !== "ok")
 			.map((check) => `!${iid} 分析检查:${check.level === "block" ? "⛔" : "⚠️"} ${check.text}`),

@@ -875,7 +875,7 @@
               <span><strong>${esc(r.title)}</strong><small>${r.project} <b class="mono">!${r.iid}</b></small></span>
             </span>
             <span class="hist-stage">${esc(r.author)}</span>
-            <span class="hist-job mono">${esc(r.jobs.join("、"))}</span>
+            <span class="hist-job mono">${esc(r.jobs.join(" → "))}</span>
             <span class="outcome">${badge(r.status)}</span>
             <span class="hist-duration">${allFor(r).length} 次会话</span>${i("next", 16)}
           </button>`;
@@ -928,7 +928,7 @@
       ${r.approved ? fact("审批通过", time(r.approved.at, true)) : ""}
       ${r.mergedAt ? fact("合并完成", time(r.mergedAt, true)) : ""}
       ${r.observeSince ? fact("开始观察", time(r.observeSince, true)) : ""}
-      ${fact("上线任务", r.jobs.map(esc).join("、") || "—")}
+      ${fact("上线任务", r.jobs.map(esc).join(" → ") || "—")}
       ${r.batch?.length > 1 ? fact("所属合批", `${esc(r.batch.map((id) => `!${id}`).join("、"))}${r.batchId ? ` · <code>${esc(r.batchId)}</code>` : ""}`) : ""}
       ${r.webUrl ? fact("GitLab", `<a href="${esc(r.webUrl)}" target="_blank" rel="noopener">打开 MR</a>`) : ""}
     </dl><p class="note">${i("eye", 17)}确认和审批在 GitLab MR 面板或钉钉卡片中完成。</p>`;

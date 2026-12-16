@@ -13,6 +13,8 @@ export const PANEL_START = "<!-- release-agent:panel:start:v1 -->";
 export const PANEL_END = "<!-- release-agent:panel:end:v1 -->";
 const STATE_PREFIX = "<!-- release-agent:state:v1:";
 const STATE_SUFFIX = " -->";
+/** 标记当前面板的 job 勾选列表已按执行顺序渲染,便于区分手动调序与旧版字典序面板 */
+const JOBS_ORDERED_MARKER = "<!-- ra:jobs:ordered -->";
 
 /** 上线状态 */
 export type ReleaseStatus =
@@ -99,6 +101,8 @@ export interface PanelState {
 	wait?: WaitCondition;
 	/** 推迟期间的恢复条件或需处理事项(可选,离开 deferred 状态时清空) */
 	recovery?: string;
+	/** 经核验的审批人提前恢复推迟时记录的放行/豁免说明(仅 queued/merging/deploying 期间保留,供下一轮复查遵守) */
+	resumed?: { actorName: string; at: string; reason: string };
 	/** 滚动发布卡 Pending 时服务自动删除的旧 Pod(PRD R18);重启后据此续判,保证不重复删 */
 	rollout?: RolloutRecord;
 	/** 当前还能点的钉钉卡片;状态离开卡片对应阶段时由服务更新卡片并清空 */
@@ -123,6 +127,10 @@ export interface PanelState {
 /** 面板上各勾选框的当前值;undefined 表示面板里没有这一项 */
 export interface PanelTicks {
 	jobs: Map<string, boolean>;
+	/** 面板中各 job 勾选框从上到下出现的顺序(去重保序,用于识别作者调整发布顺序) */
+	jobOrder: string[];
+	/** 面板是否带有按行序发布的标记(旧版字典序面板不含该标记,避免无关勾选误判为调序) */
+	jobOrderExplicit: boolean;
 	confirm: boolean | undefined;
 	approve: boolean | undefined;
 	reject: boolean | undefined;
@@ -284,6 +292,8 @@ export function parseTicks(description: string): PanelTicks | undefined {
 	if (!panel) return undefined;
 	const ticks: PanelTicks = {
 		jobs: new Map(),
+		jobOrder: [],
+		jobOrderExplicit: panel.includes(JOBS_ORDERED_MARKER),
 		confirm: undefined,
 		approve: undefined,
 		reject: undefined,
@@ -295,8 +305,11 @@ export function parseTicks(description: string): PanelTicks | undefined {
 		if (!match) continue;
 		const checked = match[1] !== " ";
 		const key = match[2];
-		if (match[3]) ticks.jobs.set(match[3], checked);
-		else if (key === "confirm") ticks.confirm = checked;
+		if (match[3]) {
+			const name = match[3];
+			if (!ticks.jobs.has(name)) ticks.jobOrder.push(name);
+			ticks.jobs.set(name, checked);
+		} else if (key === "confirm") ticks.confirm = checked;
 		else if (key === "approve") ticks.approve = checked;
 		else if (key === "reject") ticks.reject = checked;
 		else if (key === "recheck") ticks.recheck = checked;
@@ -349,10 +362,14 @@ export function renderPanel(state: PanelState, context: RenderContext, key: stri
 	lines.push("");
 	if (state.analysis.summary) lines.push(state.analysis.summary, "");
 
-	lines.push("**发布的 job**(批准前作者或白名单成员可增减)");
+	const selectedJobs = state.jobs.selected.filter((job) => state.jobs.all.includes(job));
+	const orderText = selectedJobs.length > 1 ? ` · 发布顺序:${selectedJobs.join(" → ")}` : "";
+	lines.push(`**发布的 job**(按行序依次发布,批准前作者或白名单成员可增减或调整行序)${orderText} ${JOBS_ORDERED_MARKER}`);
 	if (state.jobs.all.length === 0) lines.push("- 未获取到可上线的 job,请联系审批人");
-	for (const job of state.jobs.all) {
-		const mark = state.jobs.selected.includes(job) ? "x" : " ";
+	// 先按实际点击顺序渲染已选 job,再按原列表渲染未选 job,让面板行序与真实执行顺序一致
+	const orderedJobs = [...selectedJobs, ...state.jobs.all.filter((job) => !selectedJobs.includes(job))];
+	for (const job of orderedJobs) {
+		const mark = selectedJobs.includes(job) ? "x" : " ";
 		const reason = state.analysis.reasons[job];
 		lines.push(`- [${mark}] \`${job}\`${reason ? `:${oneLine(reason)}` : ""} <!-- ra:job:${job} -->`);
 	}

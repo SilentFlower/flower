@@ -81,12 +81,12 @@ export function decide(state: PanelState | undefined, event: PanelEvent, context
 	const ticks = parseTicks(event.changedDescription);
 	if (!ticks) return restore(state, event, "面板被删除,已按当前状态恢复");
 
-	const jobChanges = state.jobs.all.filter((job) => {
-		const checked = ticks.jobs.get(job);
-		return checked !== undefined && checked !== state.jobs.selected.includes(job);
-	});
+	const nextSelected = resolveSelectedJobs(state.jobs, ticks);
+	const jobChanged =
+		nextSelected.length !== state.jobs.selected.length ||
+		nextSelected.some((job, index) => job !== state.jobs.selected[index]);
 	const actions = changedActions(state, ticks);
-	if (jobChanges.length === 0 && actions.length === 0) {
+	if (!jobChanged && actions.length === 0) {
 		return event.stateIntact ? { kind: "ignore" } : restore(state, event, "状态标记被改动,已恢复");
 	}
 	if (!context.executeEnabled) return reject(state, event, "只读试运行期间面板不接受勾选");
@@ -99,17 +99,20 @@ export function decide(state: PanelState | undefined, event: PanelEvent, context
 	const who = isAuthor ? "作者" : "白名单成员";
 	let next: PanelState = { ...state, jobs: { ...state.jobs }, sequence: state.sequence + 1 };
 
-	if (jobChanges.length > 0) {
+	if (jobChanged) {
 		if (!canPrepare) return reject(state, event, "只有 MR 作者或白名单成员可以调整 job");
 		if (next.status !== "pending_confirm" && next.status !== "pending_approval") {
 			return reject(state, event, "当前状态下 job 选择已锁定");
 		}
-		next.jobs.selected = next.jobs.all.filter((job) => ticks.jobs.get(job) ?? state.jobs.selected.includes(job));
-		next.result = resultLine(event.now, "✏️", `${who}调整了 job`);
+		const onlyReordered =
+			nextSelected.length === state.jobs.selected.length && nextSelected.every((job) => state.jobs.selected.includes(job));
+		next.jobs.selected = nextSelected;
+		const changeLabel = onlyReordered ? "调整了 job 顺序" : "调整了 job";
+		next.result = resultLine(event.now, "✏️", `${who}${changeLabel}`);
 		if (next.status === "pending_approval") {
-			// 审批人看到的必须是最终选择,确认后再改 job 要重新确认
+			// 审批人看到的必须是最终选择与顺序,确认后再改 job 或顺序都要重新确认
 			next = { ...next, status: "pending_confirm", confirmed: undefined };
-			next.result = resultLine(event.now, "✏️", `${who}调整了 job,请重新确认`);
+			next.result = resultLine(event.now, "✏️", `${who}${changeLabel},请重新确认`);
 		}
 	}
 
@@ -227,6 +230,36 @@ export function decide(state: PanelState | undefined, event: PanelEvent, context
  */
 export function resultLine(now: string, icon: string, text: string): string {
 	return `${icon} ${shortTime(now)} · ${text}`;
+}
+
+/**
+ * 按面板勾选与行序计算新的已选 job 列表(保留执行顺序)
+ *
+ * 带 `jobOrderExplicit` 的新版面板直接以勾选框从上到下的行序为准,既保留原推荐顺序又支持作者手动调序;
+ * 旧版字典序面板不含该标记,仅保留已有 `selected` 顺序并将新勾选项追加到末尾,避免无关勾选误触发调序校验。
+ *
+ * @param jobs 当前状态里的可选与已选 job
+ * @param ticks 面板解析结果
+ * @returns 新的已选 job 列表(按执行顺序)
+ */
+function resolveSelectedJobs(jobs: PanelState["jobs"], ticks: PanelTicks): string[] {
+	const allowed = new Set(jobs.all);
+	const isChecked = (job: string) => ticks.jobs.get(job) ?? jobs.selected.includes(job);
+	if (ticks.jobOrderExplicit) {
+		const ordered = ticks.jobOrder.filter((job) => allowed.has(job) && isChecked(job));
+		for (const job of jobs.selected) {
+			if (allowed.has(job) && isChecked(job) && !ordered.includes(job)) ordered.push(job);
+		}
+		for (const job of jobs.all) {
+			if (isChecked(job) && !ordered.includes(job)) ordered.push(job);
+		}
+		return ordered;
+	}
+	const preserved = jobs.selected.filter((job) => allowed.has(job) && isChecked(job));
+	for (const job of jobs.all) {
+		if (isChecked(job) && !preserved.includes(job)) preserved.push(job);
+	}
+	return preserved;
 }
 
 function changedActions(

@@ -51,6 +51,14 @@ const INGRESS_RULE =
 const APPROVED_RISK_RULE =
 	"- 以本轮已知事实中的签名审批逐单核对。确认和批准覆盖同一提交时，视为审批人已接受普通人工验收、兼容性回归、测试覆盖不足的风险。即使 MR 描述仍写待验、缺少验收评论、旧分析写成前置或上次已因此推迟，也不得仅因此推迟、等待、拦截或报失败。保留风险和发布后复验提醒，不得声称验收已通过。生产必需依赖、现行 spec 明定的强制条件、经核验的审批人明确要求等待及新发现的严重问题仍逐项处理。";
 
+/** 沙箱不持生产业务密钥且不在生产 Pod 内，复用型外部权限/连通性无法直验，禁止为此陷入推迟死循环。 */
+const EXTERNAL_PERMISSION_RULE =
+	"- 区分可核实真前置与沙箱不可直验的复用型外部权限/连通性：生产库 DDL/表列、不会随本次发布 job 自动 apply 的新增或变更独立配置（如独立 ConfigMap/Nacos/新增 Secret/新桶/FC）、ACK 明确查到开关未启用、流水线未就绪、现行 spec 明定强制条件、或存在明确负面证据（如 403/无权限报错、MR 评论明确说明未开通）及经核验的审批人暂停要求，仍须逐项核实并在未就绪时推迟。若本单无缺失新增 DDL/独立配置，ACK 已确认复用的外部服务或存储基础配置在生产存在且未关闭（有条件时可查 DMS 已有业务记录或 SLS 历史日志侧面佐证），且无负面证据与审批人暂停要求，即使旧分析写成前置或上次已因此推迟，也不得仅因只读沙箱无法直接证明外部接口远端授权、外部域名/图片源连通性或已有 OSS 桶子前缀读写策略而推迟、等待、拦截或报失败；照常放行并保留未直验说明与发布后冒烟提醒，不得声称已验证通过。";
+
+/** 已签字批准的单子经审批人提前恢复并明确豁免某项非硬前置等待时，下一轮不得以同一理由反复推迟。 */
+const APPROVER_RESUME_RULE =
+	"- 若本轮「已知事实」包含「审批人恢复放行(...)」，代表经系统核验的审批人已明确要求恢复并豁免对应非硬前置等待：必须尊重该决定，不得再以审批人已明确放行的同一非硬前置理由重复推迟（流水线未就绪、合入过 test 等硬守卫及新发现的严重问题仍照常处理）。";
+
 /** 3 个只读子代理角色的系统提示词 */
 export const SUBAGENT_PROMPTS: Record<SubagentRoleName, string> = {
 	code_inspector: [
@@ -67,7 +75,7 @@ export const SUBAGENT_PROMPTS: Record<SubagentRoleName, string> = {
 		...SUBAGENT_COMMON_RULES,
 		"- 生产 ACK 资源一律用 release_ack_get 逐个查询(不要并发调用,不要在 bash 里跑 ack.py);DMS / SLS 核验按 `$ALIYUN_OPS_DIR/SKILL.md` 用只读命令查。",
 		INGRESS_RULE,
-		"- 重点核查:生产库 DDL/字段是否已就绪、目标 Deployment/Pod 健康状态、是否有冲突长任务在跑、底座或依赖摘要是否符合 spec。",
+		"- 重点核查:生产库 DDL/字段是否已就绪、目标 Deployment/Pod 健康状态、是否有冲突长任务在跑、底座或依赖摘要是否符合 spec。若本单复用现网已有的外部服务或存储配置且未新增独立配置项，重点核实 ACK 基础配置是否存在且未关闭（可查 DMS/SLS 历史使用记录侧面佐证），将只读沙箱无法直验的远端接口授权、动态外部域名连通或已有 OSS 桶子前缀策略记为未直验风险与发布后冒烟项，不要写成阻断发布的硬前置。",
 	].join("\n"),
 	log_analyst: [
 		"你是上线助手的只读日志与异常诊断子代理(log_analyst),负责排查部署失败与上线后异常。",
@@ -184,13 +192,15 @@ const STAGE_TASK: Record<Stage, string[]> = {
 		"任务:分析这次上线,调用 release_report_analysis 上报。",
 		"1. 用 git 查看改动:`git -C <仓库> diff --stat origin/<目标分支>...origin/mr-<iid>`,必要时看具体文件 diff。",
 		"2. 读 MR 描述里的「发布范围」等说明,和改动对照;不一致时在 summary 或 risks 里写明差异。",
-		"3. 按 spec 判断要上哪些 job、有没有配置 / SQL / FC 等前置条件、上线后提单人要做什么。普通人工验收建议写入 risks 和 postActions。对发布必需的依赖，写明适用的 spec 或生产依据及验证方法。",
-		"4. 拿不准某个 job 时宁可推荐并写明理由,由作者在面板上调整。",
+		"3. 按 spec 判断要上哪些 job、发布先后顺序、有没有配置 / SQL / FC 等前置条件、上线后提单人要做什么。普通人工验收建议，以及复用现网已启用外部服务/OSS 配置但只读沙箱无法直验的远端接口授权、动态外部域名连通或已有桶子前缀细粒度策略，写入 risks 和 postActions（确认 ACK 基础配置已存在且未关闭即可，不要在 checks 写成「点 job 前须提供授权/连通证据」的硬前置）。对真正发布必需的依赖（如生产 DDL、新增独立配置/Secret），写明适用的 spec 或生产依据及验证方法。",
+		"4. 拿不准某个 job 时宁可推荐并写明理由,由作者在面板上调整。上报 jobs 时必须按实际发布顺序排列(系统会按 recommended=true 的数组顺序逐个点击,前一个 verify 通过才点下一个),不要照抄「可选 job」的字典序。",
 		"5. 上报给面板与钉钉卡片的字段面向快速决策：summary 30~70 字一句话写清改动与放行结论，checks/risks/postActions 逐条结论前置、精炼去噪；不要重复 MR 号、SHA、完整 job 名，不要以 spec 路径或代码行号开头，不要堆反引号，详细核查过程留在会话正文。",
 	],
 	"pre-merge": [
 		"任务:这张单已获审批,判断现在能不能合并。",
 		APPROVED_RISK_RULE,
+		EXTERNAL_PERMISSION_RULE,
+		APPROVER_RESUME_RULE,
 		"- 按下面的 spec 逐条核对合并前置条件,需要查询的用只读命令查。",
 		"- 若已知事实提示同批其它 MR 已退出(拦截/推迟/失败),或与其它未合入 MR 存在共有提交/重叠改动文件,合并前先用只读 git 命令核实本 MR 是否依赖对方改动;确有依赖时调用 release_defer(或严重冲突时 release_block),互不依赖则照常合并。",
 		"- 条件满足:调用 release_merge。",
@@ -200,6 +210,8 @@ const STAGE_TASK: Record<Stage, string[]> = {
 	"pre-deploy": [
 		"任务:MR 已合并,判断现在能不能点击上线 job。",
 		APPROVED_RISK_RULE,
+		EXTERNAL_PERMISSION_RULE,
+		APPROVER_RESUME_RULE,
 		"- 按下面的 spec 核对上线前置条件(如底座摘要校验、运行中的长任务)。同批有多个 MR 时,逐个 MR 核对。",
 		'- 对「分析检查」中确属发布必需的生产 DDL、配置变更等条件，先用只读方式到线上核实(如 DDL 用 aliyun-ops 的 `dms.py query` 查 information_schema，先按 spec 和 `$ALIYUN_OPS_DIR/SKILL.md` 确认是生产库)。线上查不了时，再到 MR 评论或描述里找已完成的说明(查评论:`curl -s -H "PRIVATE-TOKEN: $GITLAB_READ_TOKEN" "$GITLAB_URL/api/v4/projects/<编码后的仓库>/merge_requests/<iid>/notes?sort=desc&per_page=50"`)。两者都确认不了时调用 release_defer 并写明缺什么。批准不能代替生产依赖的核实。',
 		"- 区分配置下发方式：不会随本次发布 job 自动 apply 的外部资源（如独立 ConfigMap、生产 DDL）必须在点 job 前到线上确认已生效；而随本次发布 job 一并 apply 的 Deployment 清单改动（如合并提交中已补齐的 env 环境变量），只需核实最新合并提交与目标流水线已包含该改动即可放行点 job，发布后再通过 ACK 复核新副本生效。",
@@ -240,7 +252,7 @@ export function buildStagePrompt(input: PromptInput): string {
 		`- 提单人:${input.mr.authorName}`,
 		`- 沙箱仓库目录:${input.repoDir}(远端引用:origin/${input.targetBranch}、origin/${input.testBranch}、origin/mr-${input.mr.iid})`,
 		`- 可选 job:${input.jobs.all.join("、") || "无"}`,
-		`- 已选 job:${input.jobs.selected.join("、") || "无"}`,
+		`- 已选 job(按点击顺序):${input.jobs.selected.join(" → ") || "无"}`,
 		`- 观察窗口:${input.observeMinutes} 分钟`,
 	];
 	if (input.batchContext && input.batchContext.members.length > 1) {
@@ -329,7 +341,7 @@ export function buildHumanTurnPrompt(input: HumanTurnPromptInput): string {
 		`- 上线状态:${input.status}${input.analyzedSha ? `(已分析 SHA:${input.analyzedSha})` : ""}`,
 		`- 沙箱仓库目录:${input.repoDir}(远端引用:origin/${input.targetBranch}、origin/${input.testBranch}、origin/mr-${input.mr.iid})`,
 		`- 可选 job:${input.jobs.all.join("、") || "无"}`,
-		`- 已选 job:${input.jobs.selected.join("、") || "无"}`,
+		`- 已选 job(按点击顺序):${input.jobs.selected.join(" → ") || "无"}`,
 	];
 	if (input.batchProgress && input.batchProgress.length > 0) {
 		lines.push("", "## 所属合批进度(只读)");
@@ -348,7 +360,7 @@ export function buildHumanTurnPrompt(input: HumanTurnPromptInput): string {
 		"",
 		"## 处理要求",
 		"1. 结合本 MR 历史上下文与发言内容,必要时用只读工具或派发只读子代理(`code_inspector`/`ops_inspector`/`log_analyst`)核实事实。",
-		"2. 如发言人提出的状态纠偏在其角色权限范围内且经核实成立,调用对应的已授权工具执行;若超出权限(例如非审批人要求跳过拦截、或任何人要求在对话里直接合并/点 job),明确拒绝并说明合规操作方式。",
+		"2. 如发言人提出的状态纠偏在其角色权限范围内且经核实成立,调用对应的已授权工具执行。特别注意:当 MR 已在面板/卡片签字批准并处于 deferred 状态时,经核验的审批人明确要求放行/跳过某项非硬前置等待并恢复上线(如「不用管某外部权限,放行上线」)属于审批人合法权限,不是绕过审批签字——应立即调用 `release_resume` 并在 reason 中写清审批人放行/豁免的具体项,让编排层自动推进后续流程。若确实超出权限(例如非审批人要求跳过拦截/恢复,或尚未签字批准时任何人要求在对话里直接合并/点 job),明确拒绝并说明合规操作方式。",
 		"3. 结束前调用 `release_reply` 给出一份简洁、具体、可核对的中文答复(不要泄露任何令牌或凭据)。",
 	);
 	if (input.specIndex.trim()) lines.push("", "## spec 索引", input.specIndex.trim());

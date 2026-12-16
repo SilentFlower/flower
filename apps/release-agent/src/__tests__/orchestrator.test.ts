@@ -2826,21 +2826,78 @@ describe("编排", () => {
 			await openAndAnalyze(orch);
 			await tickAs(orch, 1, APPROVER, "approve", true);
 			expect(prompts.get("analyze")).toMatch(/\n3\. .*普通人工验收.*\n4\. /);
+			expect(prompts.get("analyze")).toContain("复用现网已启用外部服务/OSS 配置");
+			expect(prompts.get("analyze")).toContain("按实际发布顺序排列");
 			expect(prompts.get("analyze")).toContain("summary 30~70 字一句话写清改动与放行结论");
 			expect(toolSchemas.get("release_report_analysis")?.summary?.description).toContain("结论前置");
+			expect(toolSchemas.get("release_report_analysis")?.jobs?.description).toContain("按实际发布顺序排列");
 			for (const stage of ["pre-merge", "pre-deploy"]) {
 				expect(prompts.get(stage)).toContain(
 					"reason 只写一句话核心卡点（结论前置、20~60 字），具体待办或放行条件填在可选 recovery",
 				);
+				expect(prompts.get(stage)).toContain("区分可核实真前置与沙箱不可直验的复用型外部权限/连通性");
+				expect(prompts.get(stage)).toContain("审批人恢复放行");
 			}
 			expect(prompts.get("pre-deploy")).toContain("确实无法继续时调用 release_fail");
 			for (const name of ["release_defer", "release_defer_until", "release_wait_until"]) {
 				expect(toolSchemas.get(name)?.reason?.description).toContain("结论前置");
+				expect(toolSchemas.get(name)?.reason?.description).toContain("外部接口授权");
 				expect(toolSchemas.get(name)?.recovery?.description).toContain("恢复条件");
 			}
 			expect(toolSchemas.get("release_block")?.reason?.description).toContain("结论前置");
 			expect(toolSchemas.get("release_fail")?.reason?.description).toContain("结论前置");
 			expect(toolSchemas.get("release_report_result")?.summary?.description).toContain("结论前置");
+		});
+
+		it("分析按发布顺序上报非字典序 job 时去重保序,面板、阶段提示、群通知与点击顺序全链路一致", async () => {
+			const prompts = new Map<string, string>();
+			const invoke = async (tools: AgentTool[], name: string, params: unknown = {}) => {
+				const tool = tools.find((item) => item.name === name);
+				if (!tool) throw new Error(`缺少工具 ${name}`);
+				await (tool.execute as unknown as (id: string, input: unknown) => Promise<unknown>)("call-1", params);
+			};
+			const orch = orchestrator(fakeSandbox(), undefined, {
+				runStage: async (run) => {
+					prompts.set(run.session.stage, run.prompt);
+					if (run.session.stage === "analyze") {
+						await invoke(run.tools, "release_report_analysis", {
+							summary: "先发 b 再发 a",
+							jobs: [
+								{ name: "deploy-submit-b", recommended: true, reason: "先发 b" },
+								{ name: "deploy-submit-a", recommended: true, reason: "b 就绪后再发 a" },
+								{ name: "deploy-submit-b", recommended: true, reason: "重复项应去重" },
+							],
+							checks: [],
+							risks: [],
+							postActions: [],
+						});
+						return;
+					}
+					if (run.session.stage === "pre-merge") {
+						await invoke(run.tools, "release_merge", {});
+						return;
+					}
+					if (run.session.stage === "pre-deploy") {
+						await invoke(run.tools, "release_play_jobs", {});
+						return;
+					}
+					if (run.session.stage === "observe") {
+						await invoke(run.tools, "release_report_result", { ok: true, summary: "正常" });
+					}
+				},
+			});
+			await openAndAnalyze(orch);
+			expect(state(1)?.jobs.selected).toEqual(["deploy-submit-b", "deploy-submit-a"]);
+			expect(gitlab.mr(1).description).toContain("发布顺序:deploy-submit-b → deploy-submit-a");
+
+			await tickAs(orch, 1, AUTHOR, "confirm", true);
+			await tickAs(orch, 1, APPROVER, "approve", true);
+
+			expect(prompts.get("pre-merge")).toContain("- 已选 job(按点击顺序):deploy-submit-b → deploy-submit-a");
+			expect(prompts.get("pre-deploy")).toContain("- 已选 job(按点击顺序):deploy-submit-b → deploy-submit-a");
+			expect(prompts.get("pre-deploy")).toContain("已选 job 为 deploy-submit-b → deploy-submit-a");
+			expect(gitlab.plays).toEqual(["deploy-submit-b", "deploy-submit-a"]);
+			expect(sent.some((item) => item.text.includes("job:deploy-submit-b → deploy-submit-a"))).toBe(true);
 		});
 
 		it("单 MR 跨阶段(analyze → pre-merge → pre-deploy → observe)复用同一个 PanelState.sessionId", async () => {
@@ -3337,6 +3394,91 @@ describe("编排", () => {
 			expect(state(1)?.result).toContain("终止自动上线:人工接管,释放队列");
 			expect(gitlab.merges).toEqual([{ iid: 2, sha: "sha2" }]);
 			expect(state(2)?.status).toBe("done");
+		});
+
+		it("pre-deploy 进行中审批人发消息纠偏:等推迟写盘后再读最新状态并注册 release_resume,恢复理由透传到下一轮 pre-deploy 且上线后清理", async () => {
+			let preDeployCount = 0;
+			let preDeployEntered!: () => void;
+			let releasePreDeploy!: () => void;
+			const entered = new Promise<void>((resolve) => {
+				preDeployEntered = resolve;
+			});
+			const gate = new Promise<void>((resolve) => {
+				releasePreDeploy = resolve;
+			});
+			let chatPrompt = "";
+			let chatTools: string[] = [];
+			let secondPreDeployPrompt = "";
+			const baseAgent = scriptedAgent(calls);
+			const invoke = async (tools: AgentTool[], name: string, params: unknown = {}) => {
+				const tool = tools.find((item) => item.name === name);
+				if (!tool) throw new Error(`缺少工具 ${name}`);
+				await (tool.execute as unknown as (id: string, input: unknown) => Promise<unknown>)("call-1", params);
+			};
+
+			const orch = orchestrator(fakeSandbox(), undefined, {
+				runStage: async (run) => {
+					if (run.session.stage === "pre-deploy") {
+						preDeployCount += 1;
+						if (preDeployCount === 1) {
+							preDeployEntered();
+							await gate;
+							await invoke(run.tools, "release_defer", {
+								minutes: 30,
+								reason: "外部接口权限未核实",
+								recovery: "负责人确认后恢复",
+							});
+							return;
+						}
+						secondPreDeployPrompt = run.prompt;
+						await invoke(run.tools, "release_play_jobs", {});
+						return;
+					}
+					if (run.session.stage === "chat") {
+						chatPrompt = run.prompt;
+						chatTools = run.tools.map((item) => item.name);
+						await invoke(run.tools, "release_resume", { reason: "审批人放行上线,不用管 H0 外部权限" });
+						await invoke(run.tools, "release_reply", { message: "已按审批人要求恢复上线" });
+						return;
+					}
+					await baseAgent(run);
+				},
+			});
+
+			await openAndAnalyze(orch);
+			await tickAs(orch, 1, AUTHOR, "confirm", true);
+			const approvePromise = tickAs(orch, 1, APPROVER, "approve", true);
+
+			// 1. 等第 1 轮 pre-deploy 进入运行(此时状态仍为 deploying)
+			await entered;
+			expect(state(1)?.status).toBe("deploying");
+
+			// 2. 在 pre-deploy 还未结束时,审批人在钉钉发消息要求放行上线
+			const chatPromise = orch.onBotMessage({
+				messageId: "msg-race-1",
+				senderStaffId: "ding-approver",
+				senderNick: "审批人",
+				conversationId: "conv-1",
+				conversationType: "2",
+				text: "!1 放行上线不用管H0",
+			});
+			// 给微任务一点时间确认 chat 已排在 sessionLane 上等待,没有抢跑读旧 deploying 状态
+			await new Promise((resolve) => setTimeout(resolve, 20));
+			expect(chatTools).toEqual([]);
+
+			// 3. 放行第 1 轮 pre-deploy 写入 deferred 后,chat 拿到最新 deferred 状态和 release_resume 工具并恢复上线
+			releasePreDeploy();
+			await Promise.all([approvePromise, chatPromise]);
+			await orch.idle();
+
+			expect(chatPrompt).toContain("- 上线状态:deferred");
+			expect(chatPrompt).toContain("处于 deferred 状态时,经核验的审批人明确要求放行");
+			expect(chatTools).toContain("release_resume");
+			expect(preDeployCount).toBe(2);
+			expect(secondPreDeployPrompt).toContain("!1 审批人恢复放行(审批人):审批人放行上线,不用管 H0 外部权限");
+			expect(gitlab.plays).toEqual(["deploy-submit-a"]);
+			expect(state(1)?.status).toBe("done");
+			expect(state(1)?.resumed).toBeUndefined();
 		});
 	});
 });

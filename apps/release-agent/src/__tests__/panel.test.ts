@@ -152,3 +152,53 @@ describe("推迟恢复条件", () => {
 		expect(deploying).not.toContain("恢复条件:");
 	});
 });
+
+describe("发布顺序展示与解析", () => {
+	it("按已选 job 执行顺序优先渲染,未选 job 排在后面,多 job 时展示发布顺序并记录解析行序", () => {
+		const description = renderPanel(
+			sampleState({
+				jobs: {
+					all: ["deploy-submit-admin", "deploy-submit-chat", "deploy-submit-gateway", "deploy-submit-web"],
+					selected: ["deploy-submit-gateway", "deploy-submit-admin", "deploy-submit-web"],
+				},
+				analysis: {
+					summary: "按网关、后端、前端顺序发布",
+					reasons: {
+						"deploy-submit-gateway": "先发网关",
+						"deploy-submit-admin": "再发后端",
+						"deploy-submit-web": "最后发前端",
+						"deploy-submit-chat": "无改动",
+					},
+					checks: [],
+					risks: [],
+					postActions: [],
+				},
+			}),
+			{ authorName: "甲", executeEnabled: true },
+			KEY,
+		);
+		expect(description).toContain("发布顺序:deploy-submit-gateway → deploy-submit-admin → deploy-submit-web");
+		const ticks = parseTicks(description);
+		expect(ticks?.jobOrderExplicit).toBe(true);
+		expect(ticks?.jobOrder).toEqual([
+			"deploy-submit-gateway",
+			"deploy-submit-admin",
+			"deploy-submit-web",
+			"deploy-submit-chat",
+		]);
+		expect(ticks?.jobs.get("deploy-submit-gateway")).toBe(true);
+		expect(ticks?.jobs.get("deploy-submit-chat")).toBe(false);
+
+		const single = renderPanel(sampleState(), { authorName: "甲", executeEnabled: true }, KEY);
+		expect(single).not.toContain("发布顺序:");
+		expect(parseTicks(single)?.jobOrder).toEqual(["deploy-submit-a", "deploy-submit-b"]);
+	});
+
+	it("旧版不含行序标记的面板解析时 jobOrderExplicit 为 false", () => {
+		const legacy = renderPanel(sampleState(), { authorName: "甲", executeEnabled: true }, KEY).replace(
+			" <!-- ra:jobs:ordered -->",
+			"",
+		);
+		expect(parseTicks(legacy)?.jobOrderExplicit).toBe(false);
+	});
+});
