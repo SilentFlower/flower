@@ -15,7 +15,12 @@ async function store(start = 1000) {
 	const now = () => clock;
 	const memory = createMemory(directory, { now });
 	await memory.load();
-	return { directory, memory, tick: (ms = 1) => (clock += ms), reopen: () => createMemory(directory, { now }) };
+	return {
+		directory,
+		memory,
+		tick: (ms = 1) => (clock += ms),
+		reopen: (options) => createMemory(directory, { now, ...options }),
+	};
 }
 
 const through = (requestId, endedAt) => ({ requestId, endedAt });
@@ -406,6 +411,217 @@ test("伙伴笔记文件读不出时只停用笔记：视图没有笔记、写�
 	await assert.rejects(reopened.saveNote({ partner, text: "新" }), /伙伴笔记暂时无法读取/);
 	assert.equal((await reopened.savePreference({ scope: "global", text: "偏好照常" })).entry, "g1");
 	assert.equal(await readFile(location, "utf8"), future);
+});
+
+test("笔记版本：编辑、删除、清空与恢复前各留一版，新增、没有笔记与内容相同时不留，最多 20 个", async () => {
+	const { directory, memory, tick, reopen } = await store();
+	const reasons = () =>
+		memory.noteVersions(partner).versions.map(({ reason, entry, entries }) => [reason, entry, entries.length]);
+	// 没有笔记时清空不留版本；新增不留；编辑成原样不留。
+	await memory.clearNotes(partner);
+	for (const text of ["先跑测试", "用中文注释", "旧约定"]) await memory.saveNote({ partner, text });
+	await memory.saveNote({ partner, entry: "p2", text: "用中文注释" });
+	assert.deepEqual(memory.noteVersions(partner), { versions: [] });
+	tick();
+	await memory.saveNote({ partner, entry: "p1", text: "提交前先跑测试" });
+	tick();
+	await memory.deleteNote({ partner, entry: "p3" });
+	assert.deepEqual(reasons(), [
+		["delete", "p3", 3],
+		["edit", "p1", 3],
+	]);
+	const edited = memory.noteVersions(partner).versions[1];
+	assert.deepEqual(edited.entries, [
+		{ entry: "p1", text: "先跑测试" },
+		{ entry: "p2", text: "用中文注释" },
+		{ entry: "p3", text: "旧约定" },
+	]);
+	assert.equal(edited.at, 1001);
+
+	// 恢复到「修改 p1 前」：编号沿用当时的，恢复前留一版；之后新增的编号不复用。
+	tick();
+	await memory.restoreNotes({ partner, version: edited.id });
+	assert.deepEqual(
+		memory.notes(partner).entries.map(({ entry, text }) => [entry, text]),
+		[
+			["p1", "先跑测试"],
+			["p2", "用中文注释"],
+			["p3", "旧约定"],
+		],
+	);
+	assert.deepEqual(reasons()[0], ["restore", undefined, 2]);
+	assert.equal((await memory.saveNote({ partner, text: "新的" })).entry, "p4");
+	await assert.rejects(
+		memory.restoreNotes({ partner, version: "00000000-0000-4000-8000-000000000000" }),
+		/这个版本已不存在/,
+	);
+	// 清空前留一版，可以恢复回来。
+	await memory.clearNotes(partner);
+	assert.deepEqual(reasons()[0], ["clear", undefined, 4]);
+	await memory.restoreNotes({ partner, version: memory.noteVersions(partner).versions[0].id });
+	assert.equal(memory.notes(partner).entries.length, 4);
+
+	// 版本另存一份，笔记文件只有原来的字段；重启后读回。
+	const saved = JSON.parse(await readFile(join(directory, "memory-partners.json"), "utf8"));
+	assert.deepEqual(Object.keys(saved.partners[partner]).sort(), ["changedAt", "clearedAt", "entries", "next"]);
+	const reopened = reopen();
+	await reopened.load();
+	assert.deepEqual(reopened.noteVersions(partner), memory.noteVersions(partner));
+
+	// 最多留 20 个，丢最早的。
+	for (let index = 0; index < 25; index++) await memory.saveNote({ partner, entry: "p4", text: `新的 ${index}` });
+	const versions = memory.noteVersions(partner).versions;
+	assert.equal(versions.length, 20);
+	assert.equal(versions[0].entries.at(-1).text, "新的 23");
+
+	// 删除伙伴连旧版本一起删；全部清空删掉所有伙伴的旧版本。
+	await memory.saveNote({ partner: another, text: "一" });
+	await memory.saveNote({ partner: another, entry: "p1", text: "二" });
+	await memory.removePartner(partner);
+	assert.deepEqual(memory.noteVersions(partner), { versions: [] });
+	assert.equal(memory.noteVersions(another).versions.length, 1);
+	await memory.clear({ all: true });
+	assert.deepEqual(memory.noteVersions(another), { versions: [] });
+	assert.deepEqual(JSON.parse(await readFile(join(directory, "memory-partner-history.json"), "utf8")), {
+		schemaVersion: 1,
+		partners: {},
+	});
+});
+
+test("撤销整理：整理前留一版，整理后没再改过时可撤销；改过后不再提示，结果没变时不留版本", async () => {
+	const { memory, tick } = await store();
+	for (const text of ["先跑测试", "提交前先跑测试", "用中文注释"]) {
+		await memory.saveNote({ partner, text });
+		tick();
+	}
+	let startedAt = tick();
+	tick();
+	await memory.replaceNotes(partner, ["提交前先跑测试", "用中文注释"], startedAt);
+	const { tidy } = memory.notes(partner);
+	assert.deepEqual([tidy.before, tidy.after], [3, 2]);
+	assert.equal(tidy.version, memory.noteVersions(partner).versions[0].id);
+	// 撤销整理就是恢复整理前那一版：编号不变，顶上多一版「恢复前」，不再提示撤销。
+	await memory.restoreNotes({ partner, version: tidy.version });
+	assert.deepEqual(
+		memory.notes(partner).entries.map(({ entry }) => entry),
+		["p1", "p2", "p3"],
+	);
+	assert.equal(memory.notes(partner).tidy, undefined);
+	assert.deepEqual(
+		memory.noteVersions(partner).versions.map(({ reason, entries }) => [reason, entries.length]),
+		[
+			["restore", 2],
+			["tidy", 3],
+		],
+	);
+
+	// 再整理后伙伴记了新笔记：不再提示撤销，版本历史里仍有整理前。
+	startedAt = tick();
+	tick();
+	await memory.replaceNotes(partner, ["提交前先跑测试", "用中文注释"], startedAt);
+	assert.ok(memory.notes(partner).tidy);
+	tick();
+	await memory.saveNote({ partner, text: "新记的" });
+	assert.equal(memory.notes(partner).tidy, undefined);
+	assert.equal(memory.noteVersions(partner).versions[0].reason, "tidy");
+
+	// 整理结果与原来相同：照常写回，不留版本。
+	const count = memory.noteVersions(partner).versions.length;
+	startedAt = tick();
+	tick();
+	const texts = memory.notes(partner).entries.map(({ text }) => text);
+	assert.deepEqual(await memory.replaceNotes(partner, texts, startedAt), { replaced: true });
+	assert.equal(memory.noteVersions(partner).versions.length, count);
+});
+
+test("版本历史文件损坏时备份后按空；读不出时会丢内容的改动与整理都暂停，新增照常、不覆盖历史文件", async () => {
+	const { directory, memory, tick, reopen } = await store();
+	await memory.saveNote({ partner, text: "一" });
+	await memory.saveNote({ partner, text: "二" });
+	await memory.saveNote({ partner, entry: "p1", text: "改过的一" });
+	assert.equal(memory.noteVersions(partner).versions.length, 1);
+	const location = join(directory, "memory-partner-history.json");
+	await writeFile(location, "{坏");
+	let reopened = reopen();
+	await reopened.load();
+	assert.deepEqual(reopened.noteVersions(partner), { versions: [] });
+	assert.ok((await readdir(directory)).some((name) => name.startsWith("memory-partner-history.json.broken-")));
+
+	const future = JSON.stringify({ schemaVersion: 2, partners: {} });
+	await writeFile(location, future);
+	reopened = reopen();
+	await reopened.load();
+	assert.match(reopened.noteVersions(partner).unavailable, /笔记的版本历史暂时无法读取/);
+	for (const change of [
+		() => reopened.saveNote({ partner, entry: "p1", text: "再改" }),
+		() => reopened.deleteNote({ partner, entry: "p2" }),
+		() => reopened.clearNotes(partner),
+		() => reopened.restoreNotes({ partner, version: "00000000-0000-4000-8000-000000000000" }),
+	])
+		await assert.rejects(change(), /为免改动后找不回/);
+	assert.equal((await reopened.saveNote({ partner, text: "新增照常" })).entry, "p3");
+	const startedAt = tick();
+	tick();
+	assert.deepEqual(await reopened.replaceNotes(partner, ["改过的一"], startedAt), {
+		replaced: false,
+		reason: "history",
+	});
+	// 放弃的整理也记下时间，当天不再重试。
+	assert.equal(reopened.notes(partner).tidiedAt, startedAt + 1);
+	assert.equal(reopened.notes(partner).entries.length, 3);
+	await reopened.removePartner(partner);
+	assert.equal(await readFile(location, "utf8"), future);
+});
+
+test("历史文件读不出时删伙伴与全部清空只记日志；读回时补删已删伙伴与全部清空之前的版本", async () => {
+	const { directory, memory, tick, reopen } = await store();
+	for (const id of [partner, another]) {
+		await memory.saveNote({ partner: id, text: "一" });
+		await memory.saveNote({ partner: id, entry: "p1", text: "二" });
+	}
+	const location = join(directory, "memory-partner-history.json");
+	const future = JSON.stringify({ schemaVersion: 2, partners: {} });
+	const logs = [];
+	const skipped = () => logs.filter(({ category }) => category === "memory-history-skipped");
+	const unreadable = async () => {
+		const saved = await readFile(location, "utf8");
+		await writeFile(location, future);
+		const opened = reopen({ log: (entry) => logs.push(entry) });
+		await opened.load();
+		return { opened, saved };
+	};
+
+	// 删伙伴时历史读不出：只记日志；历史恢复可读后，读回时丢掉它的版本并写回，另一位照常。
+	let { opened, saved } = await unreadable();
+	await opened.removePartner(partner);
+	assert.deepEqual(skipped(), [{ category: "memory-history-skipped", reason: "remove-partner" }]);
+	await writeFile(location, saved);
+	opened = reopen();
+	await opened.load();
+	assert.deepEqual(opened.noteVersions(partner), { versions: [] });
+	assert.equal(opened.noteVersions(another).versions.length, 1);
+	assert.deepEqual(Object.keys(JSON.parse(await readFile(location, "utf8")).partners), [another]);
+
+	// 笔记文件损坏时不按笔记记录筛：历史可能是找回笔记的唯一来源。
+	const notesLocation = join(directory, "memory-partners.json");
+	const notes = await readFile(notesLocation, "utf8");
+	await writeFile(notesLocation, "{坏");
+	opened = reopen();
+	await opened.load();
+	assert.equal(opened.noteVersions(another).versions.length, 1);
+	await writeFile(notesLocation, notes);
+
+	// 全部清空时历史读不出：只记日志；读回时丢掉全部清空之前的版本并写回。
+	logs.length = 0;
+	({ opened, saved } = await unreadable());
+	tick();
+	await opened.clear({ all: true });
+	assert.deepEqual(skipped(), [{ category: "memory-history-skipped", reason: "clear-all" }]);
+	await writeFile(location, saved);
+	opened = reopen();
+	await opened.load();
+	assert.deepEqual(opened.noteVersions(another), { versions: [] });
+	assert.deepEqual(JSON.parse(await readFile(location, "utf8")), { schemaVersion: 1, partners: {} });
 });
 
 const session = "11111111-2222-4333-8444-555555555555";

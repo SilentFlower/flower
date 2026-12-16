@@ -141,6 +141,8 @@
 		const status = by("partner-status");
 		const formStatus = by("partner-form-status");
 		const notesStatus = by("partner-notes-status");
+		const versions = by("partner-versions");
+		const historyToggle = by("partner-notes-history");
 		const name = by("partner-name");
 		const intro = by("partner-intro-field");
 		const persona = by("partner-persona");
@@ -170,6 +172,8 @@
 		// 表单里的头像：preset 为内置头像；png 为本次上传、尚未保存的图片；image 为沿用已保存的图片。
 		let avatar = { preset: presets[0] };
 		let snapshot = "";
+		// 笔记区最近一次画出的数据：恢复确认要写当前条数，撤销整理要用其中的 tidy。
+		let shownNotes;
 		let menuTrigger;
 		// 进入伙伴页后要显示的视图，由 create / edit 指定。
 		let pending;
@@ -290,6 +294,7 @@
 			feedback(status, "");
 			showView("form");
 			formHeading();
+			showVersions(false);
 			if (partner) void renderNotes();
 			snapshot = fields();
 			by("management-page").scrollTop = 0;
@@ -578,6 +583,7 @@
 		}
 
 		function paintNotes(data) {
+			shownNotes = data;
 			const used = `已用 ${data.chars}/${data.limit} 字`;
 			const tidied = data.tidiedAt ? ` · 上次整理 ${new Date(data.tidiedAt).toLocaleDateString("sv-SE")}` : "";
 			by("partner-notes-meta").textContent = `${data.entries.length} 条 · ${used}${tidied}`;
@@ -590,6 +596,66 @@
 			const rows = by("partner-notes-list");
 			if (!data.entries.length) rows.replaceChildren(element("p", "partner-notes-empty", "还没有笔记。"));
 			else rows.replaceChildren(...data.entries.map(noteRow));
+			// 整理后笔记没再改过时才能一键撤销；条数没变说明只是改写。
+			const { tidy } = data;
+			by("partner-notes-tidy").hidden = !tidy;
+			if (tidy)
+				by("partner-notes-tidy-text").textContent =
+					tidy.before > tidy.after ? `上次整理把 ${tidy.before} 条合并成了 ${tidy.after} 条。` : "上次整理改写了笔记。";
+			if (!versions.hidden) void renderVersions();
+		}
+
+		/** 版本历史的原因：编辑与删除带上被改的编号。 */
+		function versionLabel({ reason, entry }) {
+			if (reason === "edit" || reason === "delete") return `${reason === "edit" ? "修改" : "删除"} ${entry} 前`;
+			return { tidy: "整理前", clear: "清空前", restore: "恢复前" }[reason];
+		}
+
+		const versionTime = (at) => new Date(at).toLocaleString("sv-SE", { dateStyle: "short", timeStyle: "short" });
+
+		/** 一个旧版本：摘要行写时间、原因与条数，展开看全部条目并可恢复。 */
+		function versionRow(version) {
+			const item = element("details", "partner-version");
+			const when = versionTime(version.at);
+			item.append(element("summary", "", `${when} · ${versionLabel(version)} · ${version.entries.length} 条`));
+			const list = element("ol", "partner-version-entries");
+			for (const { entry, text } of version.entries) {
+				const row = element("li");
+				row.append(element("span", "partner-note-id", entry), element("span", "partner-note-text", text));
+				list.append(row);
+			}
+			const restore = button("恢复到这一版", () => void restoreVersion(version, when), "secondary");
+			restore.setAttribute("aria-label", `恢复到 ${when} 的版本`);
+			item.append(list, restore);
+			return item;
+		}
+
+		async function restoreVersion(version, when) {
+			const count = shownNotes?.entries.length ?? 0;
+			const detail = count ? `当前的 ${count} 条笔记会先存成一个版本，可以再恢复回来。` : "当前没有笔记。";
+			if (!editing || !(await confirm("恢复到这个版本？", detail, "恢复"))) return;
+			await changeNotes(() => host.restorePartnerNotes(editing.id, version.id), `已恢复到 ${when} 的版本。`);
+		}
+
+		function showVersions(open) {
+			versions.hidden = !open;
+			historyToggle.setAttribute("aria-expanded", String(open));
+			if (open) void renderVersions();
+		}
+
+		async function renderVersions() {
+			if (!editing) return;
+			const id = editing.id;
+			try {
+				const data = await host.partnerNoteVersions(id);
+				if (editing?.id !== id || versions.hidden) return;
+				const rows = by("partner-versions-list");
+				if (data.unavailable) rows.replaceChildren(element("p", "partner-notes-empty", data.unavailable));
+				else if (!data.versions.length) rows.replaceChildren(element("p", "partner-notes-empty", "还没有旧版本。"));
+				else rows.replaceChildren(...data.versions.map(versionRow));
+			} catch (error) {
+				feedback(notesStatus, errorMessage(error), "error");
+			}
 		}
 
 		async function renderNotes() {
@@ -642,8 +708,19 @@
 		persona.addEventListener("input", syncCount);
 		writeMode.addEventListener("change", syncCount);
 		by("partner-notes-clear").onclick = async () => {
-			if (!editing || !(await confirm(`清空「${editing.name}」的笔记？`, "清空后不能恢复。", "清空", true))) return;
+			const detail = "清空后可以在版本历史里恢复。";
+			if (!editing || !(await confirm(`清空「${editing.name}」的笔记？`, detail, "清空", true))) return;
 			await changeNotes(() => host.clearPartnerNotes(editing.id), "已清空笔记。");
+		};
+		historyToggle.onclick = () => showVersions(versions.hidden);
+		// 撤销整理就是恢复整理前那一版；恢复本身能从版本历史撤回，所以不再确认。
+		by("partner-notes-undo").onclick = () => {
+			const tidy = shownNotes?.tidy;
+			if (!editing || !tidy) return;
+			void changeNotes(
+				() => host.restorePartnerNotes(editing.id, tidy.version),
+				`已撤销整理，恢复到整理前的 ${tidy.before} 条。`,
+			);
 		};
 		menu.addEventListener("keydown", (event) => {
 			if (event.key !== "Escape") return menuNavigation(event);

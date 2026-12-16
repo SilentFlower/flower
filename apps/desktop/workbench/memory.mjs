@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { readdir, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { readJson, writeJson } from "./storage.mjs";
@@ -14,6 +14,9 @@ const profileLimits = { name: 20, role: 40, about: 500 };
 const profileLabels = { name: "称呼", role: "岗位", about: "补充说明" };
 // 伙伴自己记笔记，条数会比偏好多，按合计字数封顶。
 export const notesLimit = 2000;
+// 改动或删掉笔记前留的旧版本，每位伙伴最多留这么多，超出丢最早的。
+const versionLimit = 20;
+const versionReasons = new Set(["tidy", "clear", "edit", "delete", "restore"]);
 export const summaryLimit = 2000;
 const summariesPerWorkspace = 200;
 // 自动归纳的偏好不占手动额度，另按条数封顶；满了新的替换最早的一条（PRD D4）。
@@ -187,6 +190,27 @@ function notesFrom(value) {
 	return notes;
 }
 
+/** 读盘时逐位伙伴校验笔记的旧版本，坏版本丢弃，不让一处损坏拖垮整份历史。 */
+function historyFrom(value) {
+	const history = {};
+	if (!value || typeof value !== "object") return history;
+	for (const [id, stored] of Object.entries(value)) {
+		if (!partnerPattern.test(id) || !Array.isArray(stored)) continue;
+		const versions = [];
+		for (const item of stored) {
+			// 版本 ID 与伙伴 ID 一样是 UUID。
+			if (typeof item?.id !== "string" || !partnerPattern.test(item.id)) continue;
+			if (!Number.isFinite(item.at) || !versionReasons.has(item.reason)) continue;
+			const { entries } = scopeFrom(item, "p");
+			if (!entries.length) continue;
+			const entry = typeof item.entry === "string" && entryPattern.test(item.entry) && item.entry.startsWith("p");
+			versions.push({ id: item.id, at: item.at, reason: item.reason, ...(entry && { entry: item.entry }), entries });
+		}
+		if (versions.length) history[id] = versions.slice(0, versionLimit);
+	}
+	return history;
+}
+
 /**
  * 记忆存储：开关、起点、整理模型、个人资料、偏好与累计放在 memory.json，伙伴笔记放在 memory-partners.json，会话摘要按工作区分文件。
  * 只有 Main 写入；读写都经同一条串行链，原子替换。
@@ -213,6 +237,15 @@ export function createMemory(directory, { now = Date.now, log = () => {} } = {})
 	// memory-partners.json 读不出或格式未知时为真：只停用伙伴笔记，偏好与摘要照常。
 	let notesUnavailable = false;
 	const notesUnavailableText = "伙伴笔记暂时无法读取，本次不能修改；重启 Flower 后再试。";
+	// 笔记的旧版本也另存：笔记文件同样按已知字段重建，放进去会在回退旧版后被旧版写盘丢掉。
+	const historyLocation = join(directory, "memory-partner-history.json");
+	// 各位伙伴的旧版本 [{ id, at, reason, entry?, entries }]，最新的在前。
+	let history = {};
+	// 本次笔记修改是否新留了版本，决定要不要写历史文件。
+	let historyChanged = false;
+	// 历史文件读不出或格式未知时为真：会丢内容的改动（编辑、删除、清空、恢复、整理）一律暂停，新增照常。
+	let historyUnavailable = false;
+	const historyUnavailableText = "笔记的版本历史暂时无法读取，为免改动后找不回，本次不能修改；重启 Flower 后再试。";
 
 	/**
 	 * 读取记忆文件：不存在时为空；内容损坏时改名备份后按空处理；其余读取错误抛出，调用方不得写回。
@@ -281,20 +314,53 @@ export function createMemory(directory, { now = Date.now, log = () => {} } = {})
 		});
 	}
 
-	/** 串行修改伙伴笔记并落盘，失败时回到修改前。 */
+	const writeHistory = () => writeJson(historyLocation, { schemaVersion: 1, partners: history });
+
+	/**
+	 * 串行修改伙伴笔记并落盘，失败时笔记与版本历史都回到修改前。
+	 * 先写历史再写笔记：笔记写失败时多出的版本与当前内容相同，无害；反过来会丢掉改动前的版本。
+	 */
 	function modifyNotes(apply) {
 		return serial(async () => {
 			if (notesUnavailable) throw new Error(notesUnavailableText);
 			const before = structuredClone(notes);
+			// 历史只整体替换、不原地修改（见 remember），浅拷贝就能回滚。
+			const historyBefore = { ...history };
+			historyChanged = false;
 			try {
 				const result = await apply();
+				// 历史文件读不出时不写，免得覆盖已保存的版本。
+				if (historyChanged && !historyUnavailable) await writeHistory();
 				await writeJson(notesLocation, { schemaVersion: 1, partners: notes });
 				return result;
 			} catch (error) {
 				notes = before;
+				history = historyBefore;
 				throw error;
 			}
 		});
+	}
+
+	/**
+	 * 改动或删掉已有笔记之前，把这位伙伴当时的全部笔记存成一个旧版本。
+	 * 没有笔记时不存；与最近一版编号和文字都相同时不重复存（整理除外：「撤销整理」要靠最近一版是整理前）。
+	 * @param {string} partner 伙伴 ID
+	 * @param {"tidy"|"clear"|"edit"|"delete"|"restore"} reason 改动原因
+	 * @param {string} [entry] 编辑或删除的编号
+	 */
+	function remember(partner, reason, entry) {
+		const entries = notes[partner]?.entries ?? [];
+		if (!entries.length) return;
+		if (historyUnavailable) throw new Error(historyUnavailableText);
+		const versions = history[partner] ?? [];
+		const latest = versions[0]?.entries;
+		const same =
+			latest?.length === entries.length &&
+			latest.every((item, index) => item.entry === entries[index].entry && item.text === entries[index].text);
+		if (same && reason !== "tidy") return;
+		const version = { id: randomUUID(), at: now(), reason, ...(entry && { entry }), entries: structuredClone(entries) };
+		history = { ...history, [partner]: [version, ...versions].slice(0, versionLimit) };
+		historyChanged = true;
 	}
 
 	const noteScope = (partner) => {
@@ -408,6 +474,35 @@ export function createMemory(directory, { now = Date.now, log = () => {} } = {})
 					log({ category: "memory-read-failed", file: "partners", message: "未知的文件格式" });
 				}
 				notes = notesUnavailable ? {} : notesFrom(storedNotes?.partners);
+				historyUnavailable = false;
+				let storedHistory;
+				try {
+					storedHistory = await readStored(historyLocation, "history");
+				} catch (error) {
+					historyUnavailable = true;
+					log({ category: "memory-read-failed", file: "history", message: error.message });
+				}
+				if (storedHistory !== undefined && storedHistory?.schemaVersion !== 1) {
+					historyUnavailable = true;
+					log({ category: "memory-read-failed", file: "history", message: "未知的文件格式" });
+				}
+				history = historyUnavailable ? {} : historyFrom(storedHistory?.partners);
+				// 历史读不出时删伙伴、全部清空都改不到历史文件，读回时补删：全部清空之前的版本，以及笔记里已没有记录的伙伴
+				// （删伙伴连笔记记录一起删，全部清空保留笔记记录）。笔记文件缺失、损坏或读不出时不按笔记记录筛：历史可能是找回笔记的唯一来源。
+				const clearedAt = data.clearedAt ?? 0;
+				const notesKnown = storedNotes !== undefined && !notesUnavailable;
+				let pruned = false;
+				for (const [id, versions] of Object.entries(history)) {
+					const kept = versions.filter(({ at }) => at > clearedAt);
+					if (kept.length === versions.length && (!notesKnown || notes[id])) continue;
+					pruned = true;
+					if (kept.length && (!notesKnown || notes[id])) history[id] = kept;
+					else delete history[id];
+				}
+				if (pruned)
+					await writeHistory().catch((error) =>
+						log({ category: "memory-write-failed", file: "history", message: error.message }),
+					);
 			});
 		},
 		/**
@@ -699,6 +794,12 @@ export function createMemory(directory, { now = Date.now, log = () => {} } = {})
 						);
 						await writeJson(notesLocation, { schemaVersion: 1, partners: notes });
 					}
+					// 笔记的旧版本一并删掉；历史文件读不出时改不到，记一笔，读回时按全部清空的时间补删。
+					if (historyUnavailable) log({ category: "memory-history-skipped", reason: "clear-all" });
+					else if (Object.keys(history).length) {
+						history = {};
+						await writeHistory();
+					}
 					return;
 				}
 				const target = scopeOf("workspace", workspaceId);
@@ -708,19 +809,64 @@ export function createMemory(directory, { now = Date.now, log = () => {} } = {})
 		},
 		/**
 		 * 某位伙伴的笔记，供伙伴页与整理使用。
+		 * 最近一版是整理前、且整理后笔记没再改过时带 tidy：恢复那一版即撤销整理。
 		 * @param {string} partner 伙伴 ID
-		 * @returns {{entries: {entry: string, text: string, updatedAt: number}[], chars: number, limit: number, tidiedAt?: number, unavailable?: string}} 笔记
+		 * @returns {{entries: {entry: string, text: string, updatedAt: number}[], chars: number, limit: number, tidiedAt?: number, tidy?: {version: string, before: number, after: number}, unavailable?: string}} 笔记
 		 */
 		notes(partner) {
 			requirePartnerId(partner);
 			const scope = notes[partner];
+			const latest = history[partner]?.[0];
+			// 整理只记 tidiedAt、不改 changedAt；之后任何新增、编辑、删除、清空、恢复都会把 changedAt 推到整理之后。
+			const tidy =
+				latest?.reason === "tidy" && scope && (scope.changedAt ?? 0) < latest.at
+					? { version: latest.id, before: latest.entries.length, after: scope.entries.length }
+					: undefined;
 			return {
 				entries: structuredClone(scope?.entries ?? []),
 				chars: total(scope?.entries ?? []),
 				limit: notesLimit,
 				...(scope?.tidiedAt && { tidiedAt: scope.tidiedAt }),
+				...(tidy && { tidy }),
 				...(notesUnavailable && { unavailable: notesUnavailableText }),
 			};
+		},
+		/**
+		 * 某位伙伴笔记的旧版本，最新的在前，供伙伴页的版本历史使用。
+		 * @param {string} partner 伙伴 ID
+		 * @returns {{versions: {id: string, at: number, reason: string, entry?: string, entries: {entry: string, text: string}[]}[], unavailable?: string}} 旧版本
+		 */
+		noteVersions(partner) {
+			requirePartnerId(partner);
+			return {
+				versions: (history[partner] ?? []).map(({ id, at, reason, entry, entries }) => ({
+					id,
+					at,
+					reason,
+					...(entry && { entry }),
+					entries: entries.map((item) => ({ entry: item.entry, text: item.text })),
+				})),
+				...(historyUnavailable && { unavailable: historyUnavailableText }),
+			};
+		},
+		/**
+		 * 把伙伴的笔记恢复到某个旧版本，编号沿用当时的编号；恢复前的笔记先存成一个版本，恢复本身也能撤回。
+		 * @param {{partner: string, version: string}} input 伙伴与版本 ID
+		 * @returns {Promise<void>}
+		 */
+		async restoreNotes({ partner, version }) {
+			return modifyNotes(() => {
+				if (historyUnavailable) throw new Error(historyUnavailableText);
+				const target = noteScope(partner);
+				const saved = history[partner]?.find((item) => item.id === version);
+				if (!saved) throw new Error("这个版本已不存在。");
+				remember(partner, "restore");
+				target.entries = structuredClone(saved.entries);
+				// 编号只增不减，版本里的编号都小于 next；读坏的计数也不让它回退到已用过的编号。
+				const used = Math.max(...saved.entries.map(({ entry }) => Number(entry.slice(1))));
+				target.next = Math.max(target.next, used + 1);
+				target.changedAt = now();
+			});
 		},
 		/**
 		 * 新增或编辑一条伙伴笔记。内容相同时：新增返回已有条目并标 existing，编辑报错。
@@ -741,6 +887,8 @@ export function createMemory(directory, { now = Date.now, log = () => {} } = {})
 				}
 				if (total(target.entries.filter((item) => item !== old)) + chars(value) > notesLimit)
 					throw new Error(`这位伙伴的笔记合计最多 ${notesLimit} 字，请合并或删除旧笔记。`);
+				// 只有编辑会丢掉原文，新增不留版本。
+				if (old && old.text !== value) remember(partner, "edit", entry);
 				const saved = { entry: old?.entry ?? `p${target.next++}`, text: value, updatedAt: now() };
 				if (old) target.entries[target.entries.indexOf(old)] = saved;
 				else target.entries.push(saved);
@@ -758,6 +906,7 @@ export function createMemory(directory, { now = Date.now, log = () => {} } = {})
 				const target = noteScope(partner);
 				const index = target.entries.findIndex((item) => item.entry === entry);
 				if (index < 0) throw new Error("这条笔记已不存在。");
+				remember(partner, "delete", entry);
 				const [removed] = target.entries.splice(index, 1);
 				target.changedAt = now();
 				return { entry: removed.entry, text: removed.text };
@@ -771,6 +920,7 @@ export function createMemory(directory, { now = Date.now, log = () => {} } = {})
 		async clearNotes(partner) {
 			return modifyNotes(() => {
 				const target = noteScope(partner);
+				remember(partner, "clear");
 				const at = now();
 				notes[partner] = { next: target.next, entries: [], clearedAt: at, changedAt: at };
 			});
@@ -778,6 +928,7 @@ export function createMemory(directory, { now = Date.now, log = () => {} } = {})
 		/**
 		 * 写回整理结果：只合并、删去，不新增。整理开始后笔记被改过、结果条数或字数变多、有不合规的条目时丢弃结果；
 		 * 无论是否写回都记下整理时间，当天不再重试。原文不变的条目保留编号，其余用新编号。
+		 * 写回前把整理前的笔记存成一个版本，供「撤销整理」；版本历史读不出时丢弃结果（reason 为 history）；结果与原来相同时不留版本。
 		 * @param {string} partner 伙伴 ID
 		 * @param {unknown} texts 整理后的笔记文字
 		 * @param {number} startedAt 本次整理开始的时间
@@ -800,6 +951,11 @@ export function createMemory(directory, { now = Date.now, log = () => {} } = {})
 				const length = next.reduce((sum, text) => sum + chars(text), 0);
 				if (next.length > target.entries.length || length > total(target.entries) || length > notesLimit)
 					return { replaced: false, reason: "grew" };
+				// 留不下整理前的版本就不整理，免得合并坏了找不回。
+				if (historyUnavailable) return { replaced: false, reason: "history" };
+				const unchanged =
+					next.length === target.entries.length && next.every((text, index) => text === target.entries[index].text);
+				if (!unchanged) remember(partner, "tidy");
 				const kept = new Map(target.entries.map((item) => [fold(item.text), item]));
 				target.entries = next.map(
 					(text) => kept.get(fold(text)) ?? { entry: `p${target.next++}`, text, updatedAt: target.tidiedAt },
@@ -808,15 +964,21 @@ export function createMemory(directory, { now = Date.now, log = () => {} } = {})
 			});
 		},
 		/**
-		 * 删除伙伴时删掉它的笔记。
+		 * 删除伙伴时删掉它的笔记与旧版本。
 		 * @param {string} partner 伙伴 ID
 		 * @returns {Promise<void>}
 		 */
 		async removePartner(partner) {
 			requirePartnerId(partner);
-			if (!notes[partner]) return;
+			// 历史文件读不出时改不到，记一笔；读回时按笔记里已没有它的记录补删。
+			if (historyUnavailable) log({ category: "memory-history-skipped", reason: "remove-partner" });
+			if (!notes[partner] && !history[partner]) return;
 			return modifyNotes(() => {
 				delete notes[partner];
+				if (!history[partner]) return;
+				const { [partner]: _, ...rest } = history;
+				history = rest;
+				historyChanged = true;
 			});
 		},
 		/**

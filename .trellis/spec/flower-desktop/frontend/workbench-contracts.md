@@ -3325,7 +3325,7 @@ memory?: { profile: boolean, preferences: number }
 
 ### 1. Scope / Trigger
 
-- 触发：改动 `partners.mjs`（含 `avatarPresets` 与 `ui/partner-avatars/`）、`memory.mjs` 的伙伴笔记、`memory-tools.mjs` 的 `partner` 范围与 `partnerMemoryGuide`、`memory-summary.mjs` 的 `tidyNotes`、`first-session.mjs` 的 `partner`，Main 的 `partnerOf`/`partnerBadge`/`partnerTarget`/`partnerFrame`/`tidyPartner`/`scheduleTidies`、伙伴 IPC、`register` 帧，worker 的 `sessionProfiles`/`partnerProfile`/`composePrompt` 的伙伴段，或渲染层 `ui/partner-settings.js`（侧栏分组、伙伴新对话页 `#home-partner`、伙伴页）、Main 的 `sidebarPartners`、会话行与回复署名、`#title-partner`、模型标签。
+- 触发：改动 `partners.mjs`（含 `avatarPresets` 与 `ui/partner-avatars/`）、`memory.mjs` 的伙伴笔记与笔记版本（`memory-partner-history.json`）、`memory-tools.mjs` 的 `partner` 范围与 `partnerMemoryGuide`、`memory-summary.mjs` 的 `tidyNotes`、`first-session.mjs` 的 `partner`，Main 的 `partnerOf`/`partnerBadge`/`partnerTarget`/`partnerFrame`/`tidyPartner`/`scheduleTidies`、伙伴 IPC、`register` 帧，worker 的 `sessionProfiles`/`partnerProfile`/`composePrompt` 的伙伴段，或渲染层 `ui/partner-settings.js`（侧栏分组、伙伴新对话页 `#home-partner`、伙伴页）、Main 的 `sidebarPartners`、会话行与回复署名、`#title-partner`、模型标签。
 - 跨 Main、worker、渲染层，新增两份持久化文件，并改变顶层会话的模型选择与记忆写入规则，属于 code-spec 深度。父任务与决定见 `.trellis/tasks/12-15-desktop-partner-group-chat/`、`12-15-desktop-partners/`。
 
 ### 2. Signatures
@@ -3342,9 +3342,13 @@ Partner = { id, name /* 1–20，fold 唯一 */, intro /* ≤80 单行 */, perso
 partners/avatars/<id>-<时间>.png   // Main 用 nativeImage 居中裁正方形、缩到 256 以内的 PNG
 // memory.mjs 的伙伴笔记
 memory-partners.json     // { schemaVersion: 1, partners: { [partnerId]: { next, entries: [{ entry: "p<n>", text, updatedAt }], tidiedAt?, changedAt?, clearedAt? } } }
-notes(partner) → { entries, chars, limit: 2000, tidiedAt?, unavailable? }
+notes(partner) → { entries, chars, limit: 2000, tidiedAt?, tidy?: { version, before, after }, unavailable? }
 saveNote({ partner, entry?, text }) → { entry, text, existing?, left } / deleteNote({ partner, entry }) / clearNotes(partner)
-replaceNotes(partner, texts, startedAt) → { replaced, reason?: "unavailable"|"changed"|"invalid"|"duplicate"|"grew" } / removePartner(partner)
+replaceNotes(partner, texts, startedAt) → { replaced, reason?: "unavailable"|"changed"|"invalid"|"duplicate"|"grew"|"history" } / removePartner(partner)
+// 笔记的旧版本（2026-12-17）：另存，最新的在前，每位最多 20 个
+memory-partner-history.json  // { schemaVersion: 1, partners: { [partnerId]: [{ id: UUID, at, reason: "tidy"|"clear"|"edit"|"delete"|"restore", entry?: "pN", entries: [{ entry, text, updatedAt }] }] } }
+noteVersions(partner) → { versions: [{ id, at, reason, entry?, entries: [{ entry, text }] }], unavailable? }
+restoreNotes({ partner, version }) → void
 // 会话与 state
 session.partner?: <伙伴 ID>                      // 草稿、会话、修订分叉与重发、首发意图都带
 sessionView(owner).partner?: { id, name, avatar: { preset } | { image: true, stamp } }
@@ -3361,6 +3365,7 @@ openPartnerChat(id, { fresh?, workspaceId? }) → { session } | { needWorkspace:
 chooseWorkspace({ partner }) → 草稿 ID   // 「对话」没有可用工作区时；{ carry: true } 为伙伴草稿换工作区
 manageSidebar("workspace", id, "create", "carry")                       // 首页工作区标签换工作区时保留伙伴
 partnerNotes(id) / savePartnerNote(id, { entry?, text }) / deletePartnerNote(id, entry) / clearPartnerNotes(id) → notes(id)
+partnerNoteVersions(id) → noteVersions(id) / restorePartnerNotes(id, version) → notes(id)   // 撤销整理 = restorePartnerNotes(id, notes.tidy.version)
 send({ kind: "partners-changed" })        // 伙伴增删改、笔记变化；伙伴页重读
 // PublicPartner = partnerBadge + { intro, persona, writeMode, model?: { …, missing?: true }, template?, notes: { count, chars }, chats: { count, latest? }, createdAt, updatedAt }
 ```
@@ -3373,6 +3378,7 @@ send({ kind: "partners-changed" })        // 伙伴增删改、笔记变化；�
 - 提示词：主会话分支后加「【伙伴身份】在这条对话里，你是用户的伙伴「name」：intro。\npersona」；口径段在偏好后加「【你的笔记】…\n- pN 文字」（有笔记时）。子代理、侧边追问没有这两段。没有伙伴的会话 `register` 帧、提示词、工具定义与之前逐字相同。
 - 笔记：伙伴对话的 `memory` 工具 `scope` 为 `partner|workspace|global`（缺省 `partner`），`entry` 认 `p`；写 `partner` 范围或 `p` 编号不看本轮原话、不要 `evidence`，偏好仍按原规则。Main 只在 `owner.partner` 对应的伙伴存在时接受（不是自动化、侧边追问、子代理），结果带 `scope: "partner"`，推 `memory-changed` 与 `partners-changed`。每条 200 字、每位伙伴合计 2000 字、凭据拒存、同伙伴 `fold` 重复返回已有条目。全部清空连笔记一起清（保留 `next`）；按工作区清空不动笔记；记忆关闭时视图没有笔记、不授予工具、不整理。`memory-partners.json` 读不出只停用笔记。
 - 搜索与读取：伙伴对话的 `searchMemory`/`readMemory` 范围是本工作区的会话加同一伙伴在其他工作区的对话（`memoryReach`），摘要按会话所在工作区读取，说明写「本工作区和你在其他工作区」。
+- 笔记版本（`memory.mjs` 的 `remember`）：改动或删掉已有内容之前，把这位伙伴当时的全部笔记存成一版：`saveNote` 编辑已有条目且文字变了（`edit`，带编号）、`deleteNote`（`delete`）、`clearNotes`（`clear`）、`replaceNotes` 通过全部检查且结果与原来不同（`tidy`）、`restoreNotes`（`restore`）。新增、当时没有笔记、与最近一版编号和文字都相同（`tidy` 除外）时不存；`unshift` 后截到 20 个。只在 `modifyNotes` 里进行：历史只整体替换（新对象、新数组），失败时浅拷贝回滚；先写历史再写笔记。`restoreNotes` 把 `entries` 换成版本里的条目（编号沿用），`next = max(next, 版本最大编号 + 1)`，记 `changedAt`；版本不存在报错。`notes().tidy` 只在最近一版是 `tidy` 且 `(changedAt ?? 0) < version.at` 时给出（整理只记 `tidiedAt`，之后任何改动都把 `changedAt` 推到整理之后）。删伙伴删它的版本；记忆页全部清空把历史改为 `{ partners: {} }`。历史文件损坏改名 `.broken-<时间>` 后按空；读不出或版本未知时 `historyUnavailable`：`remember`（有笔记时）与 `restoreNotes` 报错、`replaceNotes` 返回 `history`（已记 `tidiedAt`），新增照常，任何情况下都不写历史文件；删伙伴与全部清空记日志 `memory-history-skipped`（`reason` 为 `remove-partner` / `clear-all`）。读盘补删：丢掉 `at ≤ memory.json 的 clearedAt` 的版本，以及笔记文件里已没有记录的伙伴的版本（笔记文件缺失、损坏或读不出时不按笔记记录筛），有丢弃时当场写回（失败记 `memory-write-failed`）；记忆关闭不影响查看与恢复（同伙伴页编辑笔记）。`memory-partners.json` 的格式不变，旧版忽略历史文件。
 - 整理：`tidies = createSummaryQueue({ run: tidyPartner })`；启动扫描后与每小时 `scheduleTidies`：笔记 ≥ 2 条、它的对话最新 `activeAt` 晚于 `tidiedAt`、`tidiedAt` 不在本地今天，则入队。`tidyNotes` 用记忆模型（`openMemoryStream(…, 1500)`），系统提示含「整理伙伴笔记」，只收 `{"notes": [...]}`（容忍 ```json 围栏）。`replaceNotes` 先记 `tidiedAt`，`changedAt ≥ startedAt`、不是字符串数组、有空/超长/凭据、重复、条数或字数变多时丢弃并写日志 `partner-tidy-discarded`；原文相同（fold）的条目保留编号。退出时 `clearInterval(tidyTimer)`、`tidies.close()`。
 - 头像：保存只收 `{ preset }`（须在 `avatarPresets` 内）、`{ png }` 或编辑时 `{ keep: true }`；换成内置头像或删除时删掉上传的图片。读盘时 `{ image, color }` 去掉颜色；开发期的 `{ emoji, color }` 换成 `avatarPresets[parseInt(id 前 8 位, 16) % 12]`（同一 ID 恒定），不写盘、下次保存落成新格式，不让整份目录 `unavailable`。`window.flowerPartnerAvatar.node(badge)`：`preset` 为 `<img src="./ui/partner-avatars/<编号>.webp">`；上传的图片经 `partnerAvatar` 取字节转 blob 地址（CSP 不允许 `data:`），按 `id:stamp` 缓存。尺寸三档：18（`.session-partner`、`#title-partner`）、24（侧栏、回复头部，`.partner-avatar` 缺省）、56（`.partner-avatar-home`、`.partner-avatar-large`），内置头像网格 44。
 - 侧栏分组 `#sidebar-partner-group`（`.sidebar-workflows` 之后、`.session-list` 之前，`partnerSettings.sync(next, selected)` 每次状态刷新调用，内容不变不重画）：
@@ -3382,7 +3388,7 @@ send({ kind: "partners-changed" })        // 伙伴增删改、笔记变化；�
   - 窄侧栏：隐藏标题行、名字、「⋯」与 `#sidebar-partner-extra`，只显示前 5 位头像（无视整组收起）。
   - `openChat` 经 `goToConversation(select)`：先确认右栏与管理页未保存的编辑，再 `openPartnerChat`，`needWorkspace` 时 `chooseWorkspace({ partner })`。
 - 伙伴新对话页：选中的会话或草稿带伙伴时 `#empty[data-partner]` 隐藏 `.home-identity` 与 `.home-custom-title`，显示 `#home-partner`（56 头像、`#home-partner-name`、有简介时 `#home-partner-intro`），`aria-labelledby` 换成 `home-partner-name`；权限与模型不重复显示。
-- 伙伴页 `#partner-settings`（管理页，不在 `primaryNav`）：`partnerSettings.create(trigger)` → 模板库 `#partner-library`（`[data-template]` 为 review/test/docs/research/blank，名字「代码审查」「测试」「文档」「调研」「空白伙伴」）；`edit(id, trigger)` → 表单。已在伙伴页时经 `management.back` 过离开确认。表单有头像（`#partner-presets` 12 个 `role="radio"`、`aria-checked`，「上传图片…」）、名字、简介、人设（字数）、新对话的权限（完全访问另有提示）、模型（「跟随当前模型」）。空白新建的缺省头像按 a05…a12、a01…a04 取第一张不在 `state.partners` 里的，都用过取 a05。新建时面包屑「新建伙伴 › 模板名或空白伙伴」，取消与 Esc 回模板库；编辑时标题「编辑「名字」」，取消回工作台。保存后留在表单转为编辑（显示笔记，新建时提示到左侧点它开始对话）。编辑时下方 `#partner-notes` 列出笔记，可原处编辑（Enter 保存、Esc 取消）、删除、清空。正在编辑的伙伴在别处被删除时回工作台。会话行在 `.session-indicator` 后放 `.session-partner`，读屏名「伙伴名 · 标题」；回复头像与 `h2` 署名伙伴；`#title-partner` 在工作区名前；输入框提示「给 名字 发消息…」；复制 Markdown、导出 HTML、分享图片署名伙伴（回复按 `kind === "reply"` 判断，不再比较「Flower」）。
+- 伙伴页 `#partner-settings`（管理页，不在 `primaryNav`）：`partnerSettings.create(trigger)` → 模板库 `#partner-library`（`[data-template]` 为 review/test/docs/research/blank，名字「代码审查」「测试」「文档」「调研」「空白伙伴」）；`edit(id, trigger)` → 表单。已在伙伴页时经 `management.back` 过离开确认。表单有头像（`#partner-presets` 12 个 `role="radio"`、`aria-checked`，「上传图片…」）、名字、简介、人设（字数）、新对话的权限（完全访问另有提示）、模型（「跟随当前模型」）。空白新建的缺省头像按 a05…a12、a01…a04 取第一张不在 `state.partners` 里的，都用过取 a05。新建时面包屑「新建伙伴 › 模板名或空白伙伴」，取消与 Esc 回模板库；编辑时标题「编辑「名字」」，取消回工作台。保存后留在表单转为编辑（显示笔记，新建时提示到左侧点它开始对话）。编辑时下方 `#partner-notes` 列出笔记，可原处编辑（Enter 保存、Esc 取消）、删除、清空（确认文案「清空后可以在版本历史里恢复。」）。有 `tidy` 时 `#partner-notes-tidy` 写「上次整理把 N 条合并成了 M 条。」（条数相同写「上次整理改写了笔记。」）与 `#partner-notes-undo`「撤销整理」（不确认，提示「已撤销整理，恢复到整理前的 N 条。」）。头部 `#partner-notes-history`「版本历史」（`aria-expanded`、`aria-controls`）展开 `#partner-versions`：每版一个 `details.partner-version`，摘要「YYYY-MM-DD HH:MM · 整理前|清空前|修改 pN 前|删除 pN 前|恢复前 · N 条」，展开是只读条目与「恢复到这一版」（`aria-label`「恢复到 <时间> 的版本」；确认「恢复到这个版本？」，说明为「当前的 N 条笔记会先存成一个版本，可以再恢复回来。」或「当前没有笔记。」）；没有版本写「还没有旧版本。」，读不出写原因。笔记每次重画时展开着就重读版本；换伙伴或重开表单时收起。正在编辑的伙伴在别处被删除时回工作台。会话行在 `.session-indicator` 后放 `.session-partner`，读屏名「伙伴名 · 标题」；回复头像与 `h2` 署名伙伴；`#title-partner` 在工作区名前；输入框提示「给 名字 发消息…」；复制 Markdown、导出 HTML、分享图片署名伙伴（回复按 `kind === "reply"` 判断，不再比较「Flower」）。
 
 ### 4. Validation & Error Matrix
 
@@ -3399,12 +3405,19 @@ send({ kind: "partners-changed" })        // 伙伴增删改、笔记变化；�
 | 笔记为空 / 超 200 / 合计超 2000 / 像凭据 / 编辑成已有内容 / 条目不存在 | 「笔记不能为空。」/「每条笔记最多 200 字。」/「这位伙伴的笔记合计最多 2000 字，请合并或删除旧笔记。」/「内容像是密码、密钥或令牌，不能保存到记忆。」/「已有相同的笔记。」/「这条笔记已不存在。」 |
 | 非伙伴对话写 `partner` 范围或 `p` 编号 | 普通会话的工具参数结构不含 `partner`，pi 拒绝；Main 兜底「未修改记忆：只有伙伴对话可以写笔记。」 |
 | `memory-partners.json` 读不出 | 「伙伴笔记暂时无法读取，本次不能修改；重启 Flower 后再试。」，偏好照常 |
+| `memory-partner-history.json` 读不出或版本未知时编辑、删除、清空（有笔记时）、恢复 | 「笔记的版本历史暂时无法读取，为免改动后找不回，本次不能修改；重启 Flower 后再试。」；新增照常；整理丢弃，日志 `partner-tidy-discarded` 的 `reason` 为 `history` |
+| 恢复的版本不存在（已被挤出 20 个或伙伴被删后重建） | 「这个版本已不存在。」 |
 
 ### 5. Scenarios and Examples
 
 - Normal：从「代码审查」模板建伙伴（a01 头像、只读、选快速服务），侧栏分组最上面出现它；点它先选文件夹后开草稿（新对话页显示它的头像、名字与简介，权限只读、模型按钮停用显示 fast-model）；首条发往快速服务，系统提示含「【伙伴身份】…「代码审查」」，它派的「调研」子代理也发往快速服务；模型调 `memory save` 不说「记住」即记为 p1，下一轮提示含「【你的笔记】… - p1 …」。
 - Base：伙伴在工作区乙的对话 `search` 能找到自己在甲的对话，找不到甲里的普通会话。
 - Base：删除伙伴后它的对话照常提交，发往全局模型、提示里没有伙伴身份，回复署名 Flower。
+- Normal：3 条笔记整理成 2 条后伙伴页写「上次整理把 3 条合并成了 2 条。」，点「撤销整理」回到 p1–p3，版本历史顶上「恢复前 · 2 条」「整理前 · 3 条」；整理后伙伴又记了一条，「撤销整理」消失，仍可从版本历史恢复「整理前」（整理后新记的一并撤掉）。
+- Incorrect use：`remember` 对 `tidy` 也按「与最近一版相同」去重：撤销整理后第二天再整理成同样结果时，最近一版仍是「恢复前」，`notes().tidy` 不出现，用户无法一键撤销。
+- Correct handling：`tidy` 不去重（只在结果与当前笔记相同时整体不留版本）。
+- Incorrect use：`modifyNotes` 只回滚 `notes`，或 `remember` 用 `history[partner].unshift(...)` 原地修改：笔记落盘失败后内存里多了一版，下次写历史时把这个不存在的改动写进去。
+- Correct handling：`history = { ...history, [partner]: [version, ...versions].slice(0, 20) }`，失败时用浅拷贝整体换回。
 - Incorrect use：在 `view()` 里总是返回 `partners: {}`，没有伙伴笔记的视图也多一个键，`memory.test.mjs` 对视图的逐字比较失败，普通会话的视图与之前不同。
 - Correct handling：只在有笔记时带 `partners`（`...(Object.keys(partners).length && { partners })`）。
 - Incorrect use：`webSearchState` 里另声明 `const service` 表示伙伴模型的服务商，与已有的服务名称变量重名，Main 加载即报语法错误。
@@ -3421,10 +3434,10 @@ send({ kind: "partners-changed" })        // 伙伴增删改、笔记变化；�
 ### 6. Tests Required
 
 - `testing/partners.test.mjs`：字段校验与错误；新建、改名查重（不和自己比）、`avatarPresets` 与「请选择头像。」（越界编号、表情、空、新建传 `keep`）；上传与换图删旧图、保留头像、换回内置头像删图；开发期表情头像读盘换成同一张内置头像、不写盘、保存后落新格式，图片头像去掉颜色；重启读回；删除删头像、删后操作报错；30 位上限；损坏改名备份、版本未知与条目不合规不写盘。
-- `testing/memory.test.mjs`：笔记 `p` 编号、重复、每条与合计上限、凭据、另存文件、删除不复用、清空与删伙伴、关闭与全部清空；`replaceNotes` 写回与保留编号、变多/重复/不合规/中途被改丢弃并记 `tidiedAt`；笔记文件读不出只停用笔记。
+- `testing/memory.test.mjs`：笔记 `p` 编号、重复、每条与合计上限、凭据、另存文件、删除不复用、清空与删伙伴、关闭与全部清空；`replaceNotes` 写回与保留编号、变多/重复/不合规/中途被改丢弃并记 `tidiedAt`；笔记文件读不出只停用笔记。笔记版本：编辑、删除、清空、恢复前各留一版，新增、空笔记、编辑成原样与相同内容不留，恢复沿用编号且之后新编号不复用，版本不存在报错，笔记文件只有原字段、重启读回，最多 20 个；`tidy` 出现、撤销后消失、整理后新增时消失、结果相同不留版本；全部清空与删伙伴；历史文件损坏备份、版本未知时编辑类报错、新增照常、整理 `history` 且记 `tidiedAt`、不覆盖历史文件；读不出时删伙伴与全部清空只记日志，恢复可读后读回补删并写回，笔记文件损坏时不按笔记记录筛。
 - `testing/memory-tools.test.mjs`：提示段的笔记只给所属伙伴；`partnerMemoryGuide` 与原说明不同；伙伴参数缺省 `partner`、写笔记不要 `evidence`、写偏好仍要；普通会话不认 `partner`；伙伴工具写笔记不调 `spoken`、写偏好仍判定。
 - `testing/first-session.test.mjs`：首发恢复带回 `partner` 与完全访问档，伙伴编号不合规按普通会话恢复。
-- `testing/partners-desktop.test.mjs`（真实 Main、worker 与两个回环模型）：建伙伴与拒绝；`needWorkspace` 与 `chooseWorkspace({ partner })`；伙伴模型、身份段、子代理沿用模型、用量；自主笔记与普通会话写笔记被拒；`new-session` 得到普通草稿；跨工作区搜索；重启后整理写回与丢弃、当天不重复；关闭记忆后无笔记段与工具；删除伙伴后按普通会话；`state.partners` 的摘要、简介与头像，新建的排最上、发消息后回到最上、删除后不再列出。另一项：版本 2 的 `index.json` 启动后 `state.partners` 为空、`partnersUnavailable` 为原因原文、新建被拒。
+- `testing/partners-desktop.test.mjs`（真实 Main、worker 与两个回环模型）：建伙伴与拒绝；`needWorkspace` 与 `chooseWorkspace({ partner })`；伙伴模型、身份段、子代理沿用模型、用量；自主笔记与普通会话写笔记被拒；`new-session` 得到普通草稿；跨工作区搜索；重启后整理写回与丢弃、当天不重复；`restorePartnerNotes` 撤销整理（版本为 restore、tidy，被丢弃的整理没有版本），模型 `memory update/forget` 留「修改」「删除」版本；关闭记忆后无笔记段与工具；删除伙伴后按普通会话；`state.partners` 的摘要、简介与头像，新建的排最上、发消息后回到最上、删除后不再列出。另一项：版本 2 的 `index.json` 启动后 `state.partners` 为空、`partnersUnavailable` 为原因原文、新建被拒。
 - Windows `verify-partners-windows.mjs`：见 `windows-verification.md`。
 
 ---

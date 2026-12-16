@@ -1185,9 +1185,15 @@
 							</div>
 						</form>
 						<section id="partner-notes" class="partner-notes" hidden aria-labelledby="partner-notes-title">
-							<header class="partner-notes-head"><h3 id="partner-notes-title">笔记</h3><span id="partner-notes-meta"></span><button type="button" class="button quiet danger-item" id="partner-notes-clear">清空笔记</button></header>
+							<header class="partner-notes-head"><h3 id="partner-notes-title">笔记</h3><span id="partner-notes-meta"></span><button type="button" class="button quiet" id="partner-notes-history" aria-expanded="false" aria-controls="partner-versions">版本历史</button><button type="button" class="button quiet danger-item" id="partner-notes-clear">清空笔记</button></header>
 							<p class="skill-hint" id="partner-notes-hint"></p>
+							<p class="partner-notes-tidy" id="partner-notes-tidy" hidden><span id="partner-notes-tidy-text"></span><button type="button" class="button secondary" id="partner-notes-undo">撤销整理</button></p>
 							<div id="partner-notes-list"></div>
+							<section id="partner-versions" class="partner-versions" hidden aria-labelledby="partner-versions-title">
+								<h4 id="partner-versions-title">版本历史</h4>
+								<p class="skill-hint">整理、修改、删除或清空笔记前会自动留一版，最多 20 个。</p>
+								<div id="partner-versions-list"></div>
+							</section>
 							<p class="feedback" id="partner-notes-status" role="status"></p>
 						</section>
 					</div>

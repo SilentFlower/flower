@@ -8,7 +8,8 @@ import { clickSend } from "./workspace-chip.mjs";
 
 // 伙伴的 Windows 实机验收：侧栏「伙伴」分组（空状态、「＋」与模板库、内置插画头像、上传图片、选模型）；
 // 点侧栏伙伴先选文件夹再开伙伴草稿（新对话页的伙伴标识、标题栏、输入框提示、只读档、固定模型）；首条走伙伴的模型并带伙伴身份，
-// 会话行带头像、回复以伙伴署名；伙伴自己记笔记，编辑表单里改与删笔记；「⋯ → 新对话」与普通「新建会话」；
+// 会话行带头像、回复以伙伴署名；伙伴自己记笔记，编辑表单里改与删笔记，版本历史里恢复；重启后整理合并重复笔记，「撤销整理」回到整理前；
+// 「⋯ → 新对话」与普通「新建会话」；
 // 「/」菜单「选择模型」写明伙伴固定模型；右栏有未保存的编辑时从侧栏开对话先确认；
 // 分组排序、超过 5 位的「全部 N 位」、整组收起重启后保持、窄侧栏只显示头像；
 // 删除伙伴后对话保留并回到 Flower 署名；深色 660 窄窗不溢出。
@@ -51,6 +52,14 @@ const primary = await startMockModel({
 	attachmentReply(messages) {
 		main.push(callOf(messages));
 		return { text: "Flower 已回答。" };
+	},
+	// 整理伙伴笔记走当前模型（主服务）：验收段准备的重复笔记合并掉，其余原样交回。
+	tidyReply(body) {
+		const notes = body
+			.split("\n")
+			.filter((line) => /^p\d+ /.test(line))
+			.map((line) => line.replace(/^p\d+ /, ""));
+		return { text: JSON.stringify({ notes: notes.filter((note) => note !== "每周一核对库存清单") }) };
 	},
 });
 const secondary = await startMockModel({
@@ -328,9 +337,30 @@ try {
 	await shot("05-笔记");
 	await page.getByRole("button", { name: "删除笔记 p1" }).click();
 	await page.locator("#partner-notes-list .partner-notes-empty").waitFor();
+	// 编辑与删除前各留一版：版本历史最新的在前，恢复「修改 p1 前」回到编辑前的文字。
+	await by("partner-notes-history").click();
+	assert.equal(await by("partner-notes-history").getAttribute("aria-expanded"), "true");
+	// 按当前页面取：重启后 page 换成新的窗口，旧定位器会指向已关闭的页面。
+	const versionRows = () => page.locator("#partner-versions-list .partner-version summary");
+	await until(async () => (await versionRows().count()) === 2, "版本历史列出 2 个版本");
+	const edits = await versionRows().allTextContents();
+	assert.match(edits[0], /^\d{4}-\d{2}-\d{2} \d{2}:\d{2} · 删除 p1 前 · 1 条$/);
+	assert.match(edits[1], / · 修改 p1 前 · 1 条$/);
+	const edited = page.locator("#partner-versions-list .partner-version", { hasText: "修改 p1 前" });
+	await edited.locator("summary").click();
+	await edited.locator(".partner-note-text", { hasText: "库存清单每周一核对" }).waitFor();
+	await edited.getByRole("button", { name: /^恢复到 .+ 的版本$/ }).click();
+	await by("confirm-dialog").waitFor();
+	assert.match(await by("confirm-dialog").textContent(), /恢复到这个版本？[\s\S]*当前没有笔记。/);
+	await by("confirm-apply").click();
+	await page.locator("#partner-notes-list .partner-note-text", { hasText: "库存清单每周一核对" }).waitFor();
+	await page.locator("#partner-notes-status", { hasText: /^已恢复到 .+ 的版本。$/ }).waitFor();
+	await shot("05a-版本历史");
 	await by("partner-cancel").click();
 	await by("partner-settings").waitFor({ state: "hidden" });
-	results.push("编辑表单下方列出笔记，可在原处编辑、删除");
+	results.push(
+		"编辑表单下方列出笔记，可在原处编辑、删除；编辑与删除前各留一版，「版本历史」按时间倒序写明「删除 p1 前」「修改 p1 前」与条数，展开看内容，恢复前确认（当前没有笔记），恢复后 p1 回到编辑前的文字",
+	);
 
 	step("六、「⋯ → 新对话」开出新草稿；从伙伴对话「新建会话」得到普通草稿，新对话页回到 Flower");
 	await partnerMenu("代码审查", "新对话");
@@ -429,6 +459,52 @@ try {
 	await by("sidebar-toggle").click();
 	results.push(
 		"新建的伙伴排在最上，和某位伙伴发消息后它回到最上；超过 5 位时只列 5 位，「全部 6 位」展开、「收起」收回；点分组标题整组收起，重启后仍收起；窄侧栏只显示前 5 位头像，名字在悬停提示里",
+	);
+
+	step("七（续）、重启后整理合并重复笔记，伙伴页「撤销整理」回到整理前，版本历史留下整理前与恢复前；深色窄窗不溢出");
+	const reviewer = (await state()).partners.find(({ name }) => name === "代码审查").id;
+	for (const note of ["每周一核对库存清单", "回答先列问题"])
+		await evaluate(({ id, text }) => window.flower.savePartnerNote(id, { text }), { id: reviewer, text: note });
+	await limit(app.close(), "关闭应用");
+	await boot();
+	await until(
+		() => evaluate((id) => window.flower.partnerNotes(id).then(({ tidy }) => Boolean(tidy)), reviewer),
+		"重启后整理代码审查的笔记",
+	);
+	assert.equal(primary.observations.tidy.length, 1);
+	await partnerMenu("代码审查", "编辑");
+	await by("partner-notes-tidy").waitFor();
+	assert.equal(await by("partner-notes-tidy-text").textContent(), "上次整理把 3 条合并成了 2 条。");
+	assert.deepEqual(await page.locator("#partner-notes-list .partner-note-id").allTextContents(), ["p1", "p3"]);
+	await by("partner-notes-tidy").scrollIntoViewIfNeeded();
+	await shot("05b-整理后");
+	await by("partner-notes-undo").click();
+	await page.locator("#partner-notes-status", { hasText: "已撤销整理，恢复到整理前的 3 条。" }).waitFor();
+	assert(await by("partner-notes-tidy").isHidden());
+	assert.deepEqual(await page.locator("#partner-notes-list .partner-note-id").allTextContents(), ["p1", "p2", "p3"]);
+	await by("partner-notes-history").click();
+	await until(async () => (await versionRows().count()) === 4, "版本历史列出 4 个版本");
+	const tidied = await versionRows().allTextContents();
+	assert.match(tidied[0], / · 恢复前 · 2 条$/);
+	assert.match(tidied[1], / · 整理前 · 3 条$/);
+	// 深色 660 窄窗：展开一个版本，笔记区不溢出；之后回到原尺寸与主题。
+	const theme = await evaluate(() => window.flowerTheme.saved);
+	await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(660, 760));
+	await evaluate(() => window.flowerTheme.apply({ ...window.flowerTheme.saved, mode: "dark" }));
+	await until(
+		() => evaluate(() => innerWidth === 660 && document.documentElement.dataset.scheme === "dark"),
+		"切换深色窄窗",
+	);
+	await versionRows().nth(1).click();
+	await noOverflow("窄窗笔记区", ["partner-scroll", "partner-notes"]);
+	await shot("05c-深色窄窗版本历史");
+	await evaluate((value) => window.flowerTheme.apply(value), theme);
+	await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1282, 801));
+	await until(() => evaluate(() => innerWidth === 1282), "恢复窗口尺寸");
+	await by("partner-cancel").click();
+	await by("partner-settings").waitFor({ state: "hidden" });
+	results.push(
+		"重启后整理把重复的 p2 合并掉，伙伴页写「上次整理把 3 条合并成了 2 条。」；「撤销整理」不需确认，回到 p1–p3 并不再显示；版本历史顶上是「恢复前 · 2 条」「整理前 · 3 条」；深色 660 窄窗下笔记区与版本历史不溢出",
 	);
 
 	step("八、删除伙伴：对话保留，之后回到 Flower 署名");

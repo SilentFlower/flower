@@ -50,7 +50,7 @@
 - 新增 preload 接口要在 `preload.cjs` 与 `main.mjs` 的 `handle` 两侧同时出现，处理器先校验会话为当前选中会话、路径经 `workspace.mjs` 的 `locate` 校验。
 - preload 读取的 Node 全局（现有 `process.platform`）要同时补进以 `runInNewContext` 加载真实 preload 的两个上下文：`testing/desktop-harness.mjs` 与 `testing/workspace-panel.test.mjs`，否则加载即抛 `ReferenceError`。需要让某次 Main→工作进程调用失败时，用 harness 的 `desktop.failNextWorkerCall(frame => 错误文字)`（一次性，帧不送达、Main 收到该错误响应）。
 - 核对系统通知与任务栏闪烁时，用 harness 的 `desktop.focus(false)` 让窗口失焦，假 `Notification` 随之可用，断言 `desktop.notices`、`desktop.flashes`；用完 `desktop.focus(true)` 恢复。窗口缺省聚焦、`Notification.isSupported()` 为假，Main 的 `remind` 直接返回。
-- 改动后运行 `cd apps/desktop && npm test`、`npx biome check apps/desktop`；涉及 Windows 行为时按 [Windows Verification](./windows-verification.md) 打包并实机验收。
+- 改动后运行 `cd apps/desktop && npm test`、`npx biome check apps/desktop`；涉及 Windows 行为时按 [Windows Verification](./windows-verification.md) 打包并实机验收。判定通过看每条命令自己的退出码（输出重定向到文件后 `echo "biome-exit=$?"`），不要接 `| tail`：管道的退出码是最后一个命令的，`npx biome check apps/desktop 2>&1 | tail -2 && git diff --check` 在 Biome 报格式错误时照样往下走（2026-12-17 伙伴笔记版本的检查曾因此把一处格式错误算成通过）。
 - 根目录 `npm run typecheck`（`tsc --build --noEmit`）要在根 `npm run build` 之后运行：被引用项目的产物过期时，`--noEmit` 无法重建它们，会报 `TS6310 Referenced project … may not disable emit`。
 - 改动运行中发送、关窗确认等交互后，复查依赖旧行为的 Windows 脚本：运行中再发消息返回本机队列项 `{ queued }`（没有 `requestId`），要用 `removeQueueItem` 移除；有未完成任务时 `app.close()` 会弹原生确认框，脚本须桩 `dialog.showMessageBox`，否则在私有桌面里无限等待。`verify-write-permission-windows.mjs` 曾因这两处在第二档后挂住。
 - `testing/desktop-harness.mjs` 的 `state(predicate)` 同步调用判断函数；传入异步函数时返回的 Promise 恒为真，等于不等待。需要等待异步条件时自行轮询。

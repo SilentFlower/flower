@@ -4971,6 +4971,19 @@ export function launchWorkbench() {
 		partnersChanged();
 		return partnerNotes(id);
 	});
+	handle("partner-note-versions", (id) => {
+		partnerNotes(id);
+		return memory.noteVersions(id);
+	});
+	// 撤销整理也走这里：恢复 notes.tidy.version 那一版。
+	handle("restore-partner-notes", async (id, version) => {
+		requireWritableWorkbench();
+		partnerNotes(id);
+		await memory.restoreNotes({ partner: id, version });
+		await memoryChanged();
+		partnersChanged();
+		return partnerNotes(id);
+	});
 	handle("open-skill-folder", (id, ref) =>
 		skillScope(id, async (workspace) => {
 			if (await shell.openPath(await skills.folder(workspace, ref))) throw new Error("无法打开技能文件夹。");

@@ -386,3 +386,55 @@ body:has(#partner-row-menu:popover-open) .sidebar-partner-more:focus {
 		flex-direction: column;
 	}
 }
+
+/* 撤销整理与版本历史：整理后笔记没再改过时出现「撤销整理」；版本历史逐个展开看条目。 */
+.partner-notes-tidy {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	margin: 0;
+	font-size: var(--text-s);
+}
+
+.partner-notes-tidy[hidden],
+#partner-versions[hidden] {
+	display: none;
+}
+
+.partner-versions {
+	display: grid;
+	gap: 6px;
+	padding-top: 8px;
+	border-top: 1px solid var(--line);
+}
+
+.partner-versions h4 {
+	margin: 0;
+	font-size: var(--text-s);
+}
+
+.partner-version summary {
+	padding: 6px 0;
+	color: var(--ink);
+	font-size: var(--text-s);
+	cursor: pointer;
+}
+
+.partner-version[open] {
+	padding-bottom: 8px;
+}
+
+.partner-version-entries {
+	display: grid;
+	gap: 4px;
+	margin: 0 0 8px;
+	padding: 0;
+	list-style: none;
+	font-size: var(--text-s);
+}
+
+.partner-version-entries li {
+	display: grid;
+	grid-template-columns: auto minmax(0, 1fr);
+	gap: 10px;
+}

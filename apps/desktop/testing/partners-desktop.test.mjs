@@ -282,6 +282,43 @@ test("伙伴：从模板建伙伴，开对话带权限档与身份，走伙伴�
 	await delay(300);
 	assert.equal(primary.observations.tidy.length, 2);
 
+	// 整理前留了一版：撤销整理后编号回到整理前，顶上多一版「恢复前」；被丢弃的整理不留版本。
+	const { tidy } = await api.partnerNotes(partner.id);
+	assert.deepEqual([tidy.before, tidy.after], [3, 2]);
+	const undone = await api.restorePartnerNotes(partner.id, tidy.version);
+	assert.deepEqual(
+		undone.entries.map(({ entry }) => entry),
+		["p1", "p2", "p3"],
+	);
+	assert.equal(undone.tidy, undefined);
+	assert.deepEqual(
+		(await api.partnerNoteVersions(partner.id)).versions.map(({ reason }) => reason),
+		["restore", "tidy"],
+	);
+	assert.deepEqual((await api.partnerNoteVersions(helper.id)).versions, []);
+	// 伙伴在对话里改、删笔记，同样留版本。
+	await api.selectSession(session);
+	fastReply = ({ last }) =>
+		last.role === "tool"
+			? { text: "改好了。" }
+			: { toolCall: { name: "memory", args: { action: "update", entry: "p2", text: "每周一上午核对库存清单" } } };
+	await finish(session, await api.submit(session, "p2 改成上午"));
+	fastReply = ({ last }) =>
+		last.role === "tool"
+			? { text: "删掉了。" }
+			: { toolCall: { name: "memory", args: { action: "forget", entry: "p3" } } };
+	await finish(session, await api.submit(session, "p3 不用记了"));
+	assert.deepEqual(
+		(await api.partnerNoteVersions(partner.id)).versions
+			.slice(0, 2)
+			.map(({ reason, entry, entries }) => [reason, entry, entries.length]),
+		[
+			["delete", "p3", 3],
+			["edit", "p2", 3],
+		],
+	);
+	fastReply = () => ({ text: "好的。" });
+
 	// 七、关掉记忆：伙伴对话没有笔记段与 memory 工具；重新打开后照常。
 	await api.setMemoryEnabled(false);
 	await api.selectSession(session);

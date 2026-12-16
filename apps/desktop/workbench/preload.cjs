@@ -145,6 +145,8 @@ contextBridge.exposeInMainWorld("flower", {
 	savePartnerNote: (id, input) => invoke("save-partner-note", id, input),
 	deletePartnerNote: (id, entry) => invoke("delete-partner-note", id, entry),
 	clearPartnerNotes: (id) => invoke("clear-partner-notes", id),
+	partnerNoteVersions: (id) => invoke("partner-note-versions", id),
+	restorePartnerNotes: (id, version) => invoke("restore-partner-notes", id, version),
 	pickGroupWorkspace: () => invoke("pick-group-workspace"),
 	saveGroup: (input) => invoke("save-group", input),
 	removeGroup: (id) => invoke("remove-group", id),
