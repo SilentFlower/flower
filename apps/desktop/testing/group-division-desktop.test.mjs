@@ -36,6 +36,8 @@ const propose = (summary, steps) => ({
 	toolCall: { name: "propose_division", args: { summary, steps: steps.map(([member, task]) => ({ member, task })) } },
 });
 const write = (path) => ({ toolCall: { name: "write_file", args: { path, content: path } } });
+// 「测试」是自动编辑：先跑一条命令出审批卡（回环模型的审核缺省不放行），批准后再写工作区里的文件。
+const check = { toolCall: { name: "run_command", args: { command: "node --version" } } };
 
 test("群聊分工：负责人、只读拟计划与计划卡、调整与重拟、取消、逐步交接、失败处理、停止与重启", async (t) => {
 	const root = await mkdtemp(join(tmpdir(), "flower-group-division-"));
@@ -75,7 +77,7 @@ test("群聊分工：负责人、只读拟计划与计划卡、调整与重拟�
 	await api.saveModel({ serviceId: "", name: "主服务", baseUrl: model.baseUrl, modelId: "local-test", apiKey: "" });
 	const reviewer = await api.savePartner(partner("审查", "read", "a01"));
 	const developer = await api.savePartner(partner("开发", "auto", "a02"));
-	const tester = await api.savePartner(partner("测试", "ask", "a03"));
+	const tester = await api.savePartner(partner("测试", "auto", "a03"));
 	desktop.choose(workspace);
 	const workspaceId = await api.pickGroupWorkspace();
 	const members = [reviewer.id, developer.id, tester.id];
@@ -271,7 +273,7 @@ test("群聊分工：负责人、只读拟计划与计划卡、调整与重拟�
 	plan = (await plans(3)).at(-1);
 	calls.length = 0;
 	script("开发", write("a.txt"), { text: "改好了 a.txt，下一位注意编码。" });
-	script("测试", write("b.txt"), { text: "b.txt 写好了。" });
+	script("测试", check, write("b.txt"), { text: "b.txt 写好了。" });
 	script("审查", { text: "审查通过。" });
 	await api.startGroupPlan(id, plan.id);
 	await assert.rejects(api.startGroupPlan(id, plan.id), /分工还在进行/);
@@ -377,7 +379,7 @@ test("群聊分工：负责人、只读拟计划与计划卡、调整与重拟�
 	);
 	await api.divideGroup(id, "写 c");
 	plan = (await plans(5)).at(-1);
-	script("测试", write("c.txt"));
+	script("测试", check, write("c.txt"));
 	await api.startGroupPlan(id, plan.id);
 	await desktop.state((current) => current.approval);
 	await api.stopGroup(id);
@@ -404,7 +406,7 @@ test("群聊分工：负责人、只读拟计划与计划卡、调整与重拟�
 	script("开发", propose("写 d", [["测试", "写 d.txt"]]));
 	await api.divideGroup(id, "写 d");
 	plan = (await plans(7)).at(-1);
-	script("测试", write("d.txt"));
+	script("测试", check, write("d.txt"));
 	await api.startGroupPlan(id, plan.id);
 	await desktop.state((current) => current.approval);
 	await desktop.restart();
@@ -423,7 +425,7 @@ test("群聊分工：负责人、只读拟计划与计划卡、调整与重拟�
 	script("审查", propose("写 e", [["测试", "写 e.txt"]]));
 	await api.divideGroup(id, "写 e");
 	plan = (await plans(8)).at(-1);
-	script("测试", write("e.txt"), { text: "e 写好了。" });
+	script("测试", check, write("e.txt"), { text: "e 写好了。" });
 	await api.startGroupPlan(id, plan.id);
 	state = await desktop.state((current) => current.approval);
 	const record = join(root, "profile", "local-workbench", "groups", `${id}.json`);

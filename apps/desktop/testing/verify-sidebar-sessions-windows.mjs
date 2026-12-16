@@ -14,6 +14,8 @@ assert(
 );
 const executablePath = resolve(exeArg);
 const evidence = resolve(evidenceArg);
+// 自动编辑下改工作区外的文件要批准，用它构造等待批准的会话。
+const outsideNotes = join(evidence, "外部-notes.txt");
 const profile = join(evidence, "profile");
 const store = join(profile, "local-workbench");
 const workspace = join(evidence, "侧栏会话验收");
@@ -69,7 +71,7 @@ const server = createServer(async (req, res) => {
 						type: "function",
 						function: {
 							name: "edit_file",
-							arguments: JSON.stringify({ path: "notes.txt", edits: [{ oldText: "旧", newText: `新${edits}` }] }),
+							arguments: JSON.stringify({ path: outsideNotes, edits: [{ oldText: "旧", newText: `新${edits}` }] }),
 						},
 					},
 				],
@@ -253,7 +255,7 @@ try {
 		await writeFile(recordPath, JSON.stringify(record));
 	}
 	await writeFile(workbenchPath, JSON.stringify(saved));
-	await writeFile(join(workspace, "notes.txt"), "旧");
+	await writeFile(outsideNotes, "旧");
 
 	// 三、按最近活动分组；升级前的会话按请求时间回填到「近 7 天」。
 	await boot();
@@ -436,7 +438,6 @@ try {
 	assert.equal((await qa()).notices.length, quiet.notices.length);
 	assert.equal((await qa()).flashes.length, quiet.flashes.length);
 	await page.screenshot({ path: join(evidence, "免打扰.png") });
-	await page.evaluate((id) => window.flower.setWriteMode(id, "ask"), ids.今天会话);
 	await send("编辑文件");
 	const { approval } = await until(async () => {
 		const current = await state();

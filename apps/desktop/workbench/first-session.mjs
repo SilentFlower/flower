@@ -1,10 +1,11 @@
 import { lstat, readdir, rm } from "node:fs/promises";
 import { join } from "node:path";
+import { migrateWriteMode, permissionModes } from "./permissions.mjs";
 import { placeholderTitle } from "./session-title.mjs";
 import { readJson, writeJson } from "./storage.mjs";
 
 const idPattern = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/;
-const writeModes = new Set(["read", "ask", "auto", "full"]);
+const writeModes = new Set(permissionModes);
 const intentDirectory = (directory) => join(directory, ".first-send");
 
 function markerPath(directory, id) {
@@ -91,6 +92,8 @@ export async function recoverFirstSessions(directory, known) {
 				continue;
 			}
 			const marker = await readJson(markerPath(directory, id));
+			// 已删除的「请求批准」读为自动编辑。
+			if (marker) marker.writeMode = migrateWriteMode(marker.writeMode);
 			if (
 				marker?.id !== id ||
 				typeof marker.workspace?.root !== "string" ||

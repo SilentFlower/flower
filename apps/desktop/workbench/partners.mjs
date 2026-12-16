@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { modelRef } from "./memory.mjs";
+import { migrateWriteMode, permissionModes } from "./permissions.mjs";
 import { readJson, replaceFile, writeJson } from "./storage.mjs";
 
 const partnerLimit = 30;
@@ -10,7 +11,7 @@ const introLimit = 80;
 const personaLimit = 4000;
 // 头像图片由 Main 解码后缩到 256×256 以内再交来，正常远小于这个上限。
 const avatarLimit = 1024 * 1024;
-const writeModes = new Set(["read", "ask", "auto", "full"]);
+const writeModes = new Set(permissionModes);
 const templates = new Set(["review", "test", "docs", "research"]);
 const idPattern = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/;
 const imagePattern = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}-\d{1,16}\.png$/;
@@ -83,7 +84,8 @@ function storedPartner(value) {
 	try {
 		if (!idPattern.test(value?.id) || !Number.isSafeInteger(value.createdAt) || !Number.isSafeInteger(value.updatedAt))
 			return undefined;
-		const fields = partnerFields(value);
+		// 已删除的「请求批准」读为自动编辑，下次保存时落盘。
+		const fields = partnerFields({ ...value, writeMode: migrateWriteMode(value.writeMode) });
 		const avatar = storedAvatar(value.id, value.avatar);
 		if (!avatar) return undefined;
 		return { id: value.id, ...fields, avatar, createdAt: value.createdAt, updatedAt: value.updatedAt };

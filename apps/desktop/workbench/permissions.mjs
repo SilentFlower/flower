@@ -3,8 +3,17 @@
  * 全部为纯函数，由 Main 结合会话档位、会话允许与工作区规则调用。
  */
 
-/** 会话权限档：只读、请求批准、自动编辑、完全访问。 */
-export const permissionModes = Object.freeze(["read", "ask", "auto", "full"]);
+/** 会话权限档：只读、自动编辑、完全访问。 */
+export const permissionModes = Object.freeze(["read", "auto", "full"]);
+
+/**
+ * 迁移已删除的「请求批准」档：旧资料里的 ask 读为 auto（2026-12-16 用户决定），其余原样返回，由调用方按自身规则校验。
+ * @param {unknown} mode 读盘得到的档位
+ * @returns {unknown} 迁移后的档位
+ */
+export function migrateWriteMode(mode) {
+	return mode === "ask" ? "auto" : mode;
+}
 
 /** 工具类别。读取不经档位限制，其余按档位默认值裁决；web 为读取网页，browser 为在右栏网页上点击与输入，两者都按网站记住。 */
 export const toolCategories = Object.freeze(["read", "write", "command", "mcp", "web", "browser"]);
@@ -14,7 +23,6 @@ export const toolCategories = Object.freeze(["read", "write", "command", "mcp", 
 // 网页操作与写入同档：打开网站已按 web 审批，自动编辑下在网页上点击、输入直接放行。
 const defaults = {
 	read: { write: "read", command: "read", mcp: "read", web: "ask", browser: "read" },
-	ask: { write: "ask", command: "ask", mcp: "ask", web: "ask", browser: "ask" },
 	auto: { write: "allow", command: "ask", mcp: "ask", web: "ask", browser: "allow" },
 	full: { write: "allow", command: "allow", mcp: "allow", web: "allow", browser: "allow" },
 };

@@ -168,15 +168,15 @@ try {
 	await assert.rejects(readFile(workspacePidFile), /ENOENT/);
 	record("工作区 .mcp.json 信任前只提示、不启动进程");
 
-	// 四档权限：只读 / 请求批准 / 自动编辑 / 完全访问。
+	// 三档权限：只读 / 自动编辑 / 完全访问。
 	await page.locator("#write-mode-open").click();
 	const picker = page.locator("#write-mode-picker");
 	await picker.waitFor();
-	assert.deepEqual(await picker.locator(".mode-label").allInnerTexts(), ["只读", "请求批准", "自动编辑", "完全访问"]);
+	assert.deepEqual(await picker.locator(".mode-label").allInnerTexts(), ["只读", "自动编辑", "完全访问"]);
 	await picker.locator('[data-write-mode="auto"]').press("Enter");
 	await picker.waitFor({ state: "hidden" });
 	assert.equal((await state()).writeMode, "auto");
-	record("权限选择器显示四档并可用键盘选择");
+	record("权限选择器显示三档并可用键盘选择");
 
 	// 设置 → MCP：用表单添加经 .cmd 启动的 stdio 服务，环境变量加密保存。
 	await openSettings("mcp");

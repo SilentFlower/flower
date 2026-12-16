@@ -6,7 +6,7 @@ import { setTimeout } from "node:timers/promises";
 import { startMockModel } from "./mock-model.mjs";
 
 // 伙伴群聊的 Windows 实机验收：「＋ → 新建群聊」选文件夹与成员、伙伴「⋯ → 发起群聊」预选；侧栏群行与标题栏；
-// 「@」补全与点名回答、没 @ 时轮流接话（没话说的不显示）与「伙伴们说完了 · 继续讨论」；请求批准的伙伴在群里出带名字的审批卡；
+// 「@」补全与点名回答、没 @ 时轮流接话（没话说的不显示）与「伙伴们说完了 · 继续讨论」；写工作区外文件的伙伴在群里出带名字的审批卡；
 // 停止与「这一轮已停止」；群设置改名移人；群里点「新建会话」回到首页；重启后群与记录都在；窄侧栏群头像；深色 660 不溢出；删除群。
 const [productArg, evidenceArg, toolingArg] = process.argv.slice(2);
 assert(
@@ -14,6 +14,8 @@ assert(
 	"用法：verify-group-chat-windows.mjs <正式 EXE> <新证据目录> <Playwright>",
 );
 const evidence = resolve(evidenceArg);
+// 自动编辑的测试写工作区外的文件要批准，用它构造群里的审批卡。
+const outside = (name) => join(evidence, "外部", name);
 const profile = join(evidence, "local-profile");
 const workspace = join(evidence, "群聊工作区");
 const { _electron: electron } = createRequire(join(resolve(toolingArg), "package.json"))("playwright");
@@ -117,7 +119,7 @@ async function boot() {
 }
 
 try {
-	step("准备：启动候选包，配置模型，建三位伙伴（审查只读、测试请求批准、文档自动编辑）");
+	step("准备：启动候选包，配置模型，建三位伙伴（审查只读、测试与文档自动编辑）");
 	await boot();
 	await evaluate(
 		(baseUrl) => window.flower.saveModel({ serviceId: "", name: "主服务", baseUrl, modelId: "local-test", apiKey: "" }),
@@ -125,7 +127,7 @@ try {
 	);
 	for (const [name, writeMode, preset] of [
 		["审查", "read", "a01"],
-		["测试", "ask", "a02"],
+		["测试", "auto", "a02"],
 		["文档", "auto", "a03"],
 	])
 		await evaluate((input) => window.flower.savePartner(input), {
@@ -219,8 +221,12 @@ try {
 		"不 @ 时三位按顺序被问，后问的看到前面的回答；测试、文档回 NO_REPLY 不显示；结束行「伙伴们说完了」带「继续讨论」",
 	);
 
-	step("四、请求批准的测试改文件：群里出带名字的审批卡，批准后写入");
-	script("测试", { toolCall: { name: "write_file", args: { path: "b.txt", content: "x" } } }, { text: "写好了。" });
+	step("四、测试写工作区外的文件：群里出带名字的审批卡，批准后写入");
+	script(
+		"测试",
+		{ toolCall: { name: "write_file", args: { path: outside("b.txt"), content: "x" } } },
+		{ text: "写好了。" },
+	);
 	await sendGroup("@测试 写个文件");
 	await by("write-approval").waitFor();
 	assert(
@@ -232,11 +238,11 @@ try {
 	await by("write-allow").click();
 	await roundEnd(3);
 	assert.equal((await memberLines()).at(-1), "测试：写好了。");
-	assert.equal(await readFile(join(workspace, "b.txt"), "utf8"), "x");
-	results.push("请求批准的测试改文件时，审批卡出现在群聊面板里并写明「测试」，批准后写入 b.txt 并回复");
+	assert.equal(await readFile(outside("b.txt"), "utf8"), "x");
+	results.push("测试写工作区外的文件时，审批卡出现在群聊面板里并写明「测试」，批准后写入 b.txt 并回复");
 
 	step("五、停止：测试等审批时点「停止」，它标「已停止」，结束行「这一轮已停止」");
-	script("测试", { toolCall: { name: "write_file", args: { path: "c.txt", content: "x" } } });
+	script("测试", { toolCall: { name: "write_file", args: { path: outside("c.txt"), content: "x" } } });
 	await sendGroup("@测试 再写一个");
 	await by("write-approval").waitFor();
 	assert(await by("group-stop").isVisible(), "回答中显示「停止」");
@@ -248,7 +254,7 @@ try {
 		await page.locator("#group-timeline .group-round").last().locator(".compaction-label").textContent(),
 		"这一轮已停止",
 	);
-	await assert.rejects(access(join(workspace, "c.txt")));
+	await assert.rejects(access(outside("c.txt")));
 	results.push(
 		"等审批时「停止」可见、上方写「正在说：测试」；点停止后测试标「已停止」，结束行「这一轮已停止」，c.txt 没有写入",
 	);

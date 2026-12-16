@@ -178,14 +178,17 @@ test("前台子代理沿父会话授权、按角色收窄工具，结果回到�
 	assert.ok(tools(sideIndex).includes("search_files"));
 });
 
-test("后台执行子代理按父会话方式审批写入并计入派发轮，空闲时提醒，下次请求带入结果", { timeout: 40000 }, async (t) => {
+test("后台执行子代理按父会话方式审批命令并计入派发轮，空闲时提醒，下次请求带入结果", { timeout: 40000 }, async (t) => {
 	const finish = deferred();
 	const { desktop, calls, session, workspace, tools } = await setup(
 		t,
 		"flower-subagent-back-",
 		async ({ system, last, messages }) => {
 			if (system.includes(childMarker)) {
-				if (last.role !== "tool")
+				// 先跑一条命令（自动编辑下要批准，审核缺省不放行），再写报告（工作区内直接放行）。
+				const results = messages.filter(({ role }) => role === "tool").length;
+				if (results === 0) return { toolCall: { name: "run_command", args: { command: "node --version" } } };
+				if (results === 1)
 					return { toolCall: { name: "write_report", args: { markdown: "# 子代理报告\n\n依据 notes.txt" } } };
 				await finish.promise;
 				return { text: "报告已生成。" };
@@ -203,7 +206,6 @@ test("后台执行子代理按父会话方式审批写入并计入派发轮，�
 		},
 	);
 	const { api } = desktop;
-	await api.setWriteMode(session, "ask");
 	const dispatch = await api.submit(session, "请在后台生成核对报告");
 	assert.equal(
 		(await desktop.event((event) => event.requestId === dispatch.requestId && event.type === "terminal")).status,
@@ -228,7 +230,7 @@ test("后台执行子代理按父会话方式审批写入并计入派发轮，�
 		"succeeded",
 	);
 	await assert.rejects(api.sessionRevisionPreview(session, dispatch.requestId, "fork"), /子代理/);
-	await api.setWriteMode(session, "ask");
+	await api.setWriteMode(session, "auto");
 	assert.equal((await api.turnChanges(session, dispatch.requestId)).canUndo, false);
 	const { workspaceId } = (await api.state()).sessions.find(({ id }) => id === session);
 	await assert.rejects(api.manageSidebar("workspace", workspaceId, "delete", 1), /子代理/);

@@ -160,12 +160,12 @@ try {
 	assert.equal(await by("automation-name").inputValue(), "测试巡检");
 	assert.equal(await by("automation-frequency").inputValue(), "interval");
 	assert.equal(await by("automation-every").inputValue(), "120");
-	assert.equal(await by("automation-permission").inputValue(), "ask");
+	assert.equal(await by("automation-permission").inputValue(), "auto");
 	await preview(/^接下来：/);
 	await by("automation-cancel-edit").click();
 	assert.equal((await ledger()).plans.length, 0);
 	results.push(
-		"没有计划时列表区显示 2 组 8 个模板；「从模板新建」进入模板库，选「测试巡检」预填间隔 2 小时、请求批准，取消后没有新计划",
+		"没有计划时列表区显示 2 组 8 个模板；「从模板新建」进入模板库，选「测试巡检」预填间隔 2 小时、自动编辑，取消后没有新计划",
 	);
 
 	step("阶段 2：间隔与 Cron");

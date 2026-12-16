@@ -45,7 +45,8 @@ const reply = [
 	"| index.ts | 12 |",
 ].join("\n");
 const compound = 'Write-Output "第一段"; Write-Output "第二段"';
-const multiline = 'Write-Output "甲"\nWrite-Output "乙"';
+// 第二行带方括号与圆括号，不算只读：自动编辑下要批准（两行 Write-Output 会被只读判定直接放行，测不到「始终」）。
+const multiline = 'Write-Output "甲"\n[Console]::Out.WriteLine("乙")';
 const fixture = await startMockModel({
 	attachmentReply(messages) {
 		const last = messages.at(-1);
@@ -65,8 +66,6 @@ const fixture = await startMockModel({
 		if (input.includes("代码块")) return { text: reply };
 		if (input.includes("多行命令")) return call("run_command", { command: multiline });
 		if (input.includes("复合命令")) return call("run_command", { command: compound });
-		if (input.includes("编辑一次"))
-			return call("edit_file", { path: "notes.txt", edits: [{ oldText: "旧内容", newText: "新内容" }] });
 		if (input.includes("查看版本")) return call("run_command", { command: "node --version" });
 		return { text: "好的" };
 	},
@@ -311,21 +310,13 @@ try {
 	assert.equal(await page.locator("#write-mode-open").getAttribute("data-mode"), "full");
 	record("运行中切到完全访问需菜单内确认，等待中的命令随即运行");
 
-	// 五、切到请求批准：工作区内编辑的规则说明随范围变化；再切只读，等待中的命令按只读拒绝。
+	// 五、切回自动编辑：命令照常要批准（回环模型的审核缺省不放行，卡上写明理由）；再切只读，等待中的命令按只读拒绝。
 	picker = await openModeMenu();
-	await picker.locator('[data-write-mode="ask"]').click();
+	await picker.locator('[data-write-mode="auto"]').click();
 	await picker.waitFor({ state: "hidden" });
-	approval = await pending("编辑一次");
-	assert.equal(approval.remember, "workspace");
-	const ruleText = () => page.locator("#write-approval-rule-text").textContent();
-	await page.locator('input[name="approval-scope"][value="session"]').check();
-	assert.equal(await ruleText(), "本会话内，工作区内的文件改动自动允许；关闭会话后失效。");
-	await page.locator('input[name="approval-scope"][value="always"]').check();
-	assert.equal(await ruleText(), "此工作区内，文件改动自动允许；保存到「设置 → 权限规则」，可随时删除。");
-	await page.locator("#write-deny").click();
-	await until(async () => (await lastReply()).status !== "running", "拒绝编辑后结束");
-	assert.equal(await readFile(join(workspace, "notes.txt"), "utf8"), original);
 	approval = await pending("查看版本");
+	assert.deepEqual(approval.review, { reason: "测试缺省不放行" });
+	assert.equal(await page.locator("#write-details .approval-review").textContent(), "没有放行：测试缺省不放行");
 	picker = await openModeMenu();
 	await picker.locator('[data-write-mode="read"]').click();
 	await picker.waitFor({ state: "hidden" });

@@ -330,7 +330,7 @@ test("改过的文件：成功的写入与编辑、报告产物，去重并按�
 
 test("拟计划的提示：群消息、任务、成员与只读标记；重拟时附旧计划与意见", () => {
 	const members = [
-		{ name: "代码审查", intro: "看代码", writeMode: "ask" },
+		{ name: "代码审查", intro: "看代码", writeMode: "auto" },
 		{ name: "测试", intro: "", writeMode: "read" },
 	];
 	const text = divisionInput({

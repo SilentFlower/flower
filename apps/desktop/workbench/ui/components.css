@@ -808,6 +808,17 @@
 	text-overflow: ellipsis;
 	white-space: nowrap;
 }
+/* AI 自动审核放行的步骤：紧跟在步骤名后的小标签，状态仍靠右。 */
+.step-list .tool-reviewed {
+	flex: none;
+	margin-inline-end: auto;
+	padding: 0 6px;
+	border-radius: var(--radius-s);
+	background: var(--wash);
+	color: var(--muted);
+	font-size: var(--text-xs);
+	line-height: 18px;
+}
 .step-list li[data-state="error"] .step-state {
 	color: var(--danger);
 }

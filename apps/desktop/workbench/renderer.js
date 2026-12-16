@@ -1998,6 +1998,11 @@ function syncWriteControls(next) {
 		chip.title = `权限：${label}`;
 		chip.setAttribute("aria-label", chip.title);
 	}
+	// 自动编辑的说明随「AI 自动审核」开关变化。
+	by("write-mode-auto-note").textContent =
+		next.autoReview?.enabled === false
+			? "工作区内的文件改动自动允许，命令先问你"
+			: "工作区内的文件改动自动允许，命令先由 AI 审核，拿不准再问你";
 	const waiting = next.approval ? (next.approvalCount ?? 1) : 0;
 	by("write-mode-scope").textContent = next.selected
 		? `任务运行中也能切换，从下一个操作起生效。${waiting ? `等你批准的 ${waiting} 个请求会按新权限重新判断。` : ""}`
@@ -2159,6 +2164,18 @@ function renderApproval(pending) {
 		address.title = pending.url ?? "";
 		rows.push(["网址", address]);
 	}
+	// 自动编辑下 AI 审核没有放行，或审核本身失败时，写明原因再交给你决定。
+	if (pending.review)
+		rows.push([
+			"AI 审核",
+			flowerUI.element(
+				"span",
+				"approval-review",
+				pending.review.failed
+					? `审核失败（${pending.review.failed}），需要你决定。`
+					: `没有放行：${pending.review.reason || "没有给出理由"}`,
+			),
+		]);
 	by("write-details").replaceChildren(
 		...rows.flatMap(([label, value]) => {
 			const cell = flowerUI.element("dd");
@@ -2478,6 +2495,16 @@ function receive(event) {
  * @param {{sessionId: string, toolCallId: string, tail: string}} message 实时输出
  * @returns {void}
  */
+/**
+ * 收到 AI 审核放行的通知：记进 agentUI 的审核表，当前会话的工具步骤随即标「AI 已审核」；群聊面板在下一次渲染时按编号查表。
+ * @param {{sessionId: string, toolCallId: string, reason: string}} message 审核通知
+ * @returns {void}
+ */
+function receiveToolReview(message) {
+	agentUI.markReviewed(message.toolCallId, message.reason);
+	if (message.sessionId === session) renderRequests();
+}
+
 function receiveToolOutput(message) {
 	for (const record of timelines.get(message.sessionId)?.requests.values() ?? []) {
 		const step = record.steps?.find(({ toolCallId, endedAt }) => toolCallId === message.toolCallId && !endedAt);
@@ -3939,6 +3966,7 @@ const unsubscribe = ui.subscribe((message) => {
 	else if (message.kind === "model-retry") receiveRetry(message);
 	else if (message.kind === "usage") receiveUsage(message);
 	else if (message.kind === "tool-output") receiveToolOutput(message);
+	else if (message.kind === "tool-review") receiveToolReview(message);
 	else if (message.kind === "reply-menu" && menuSelection) {
 		const text = menuSelection;
 		menuSelection = undefined;

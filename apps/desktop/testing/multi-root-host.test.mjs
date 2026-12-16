@@ -183,21 +183,6 @@ test("多目录工作区：真实 Main、preload 与 worker 下添加移除、�
 		[["数据/表.csv", `${prefix}/表.csv`, undefined]],
 	);
 
-	// 请求批准档：审批卡显示「目录名/相对路径」，记住方式为工作区。
-	await api.setWriteMode(session, "ask");
-	await writeFile(table, "待办,数据\n");
-	const asked = await api.submit(session, "改数据");
-	let approval = await approvalFor(api, asked.requestId);
-	assert.equal(approval.file, "数据/表.csv");
-	assert.equal(approval.remember, "workspace");
-	// 有任务在跑时不能移除附加目录。
-	await assert.rejects(
-		api.removeWorkspaceFolder(space(await api.state()).workspaceId, folder),
-		/请等待此工作区中的任务结束/,
-	);
-	await api.decideApproval(approval.id, "deny");
-	await desktop.event((event) => event.requestId === asked.requestId && event.type === "terminal", 30000);
-
 	// 同一工作区新开的会话同样把附加目录当作工作区内：自动编辑档下修改不询问。
 	const other = await api.manageSidebar("workspace", space(await api.state()).workspaceId, "create");
 	await api.setWriteMode(other, "auto");
@@ -243,7 +228,6 @@ test("多目录工作区：真实 Main、preload 与 worker 下添加移除、�
 	await rename(data, join(root, "数据-原"));
 	await mkdir(data);
 	await writeFile(table, "待办,数据\n");
-	await api.setWriteMode(session, "ask");
 	for (const [text, category] of [
 		["改数据", "write"],
 		["读数据", "read"],
@@ -251,6 +235,11 @@ test("多目录工作区：真实 Main、preload 与 worker 下添加移除、�
 		const pending = await api.submit(session, text);
 		const card = await approvalFor(api, pending.requestId);
 		assert.deepEqual([card.category, card.file, card.remember], [category, table, "path"]);
+		// 有任务在跑（等批准）时不能移除附加目录。
+		await assert.rejects(
+			api.removeWorkspaceFolder(space(await api.state()).workspaceId, folder),
+			/请等待此工作区中的任务结束/,
+		);
 		await api.decideApproval(card.id, "deny");
 		await desktop.event((event) => event.requestId === pending.requestId && event.type === "terminal", 30000);
 	}
@@ -277,7 +266,7 @@ test("多目录工作区：真实 Main、preload 与 worker 下添加移除、�
 	await api.setWriteMode(session, "auto");
 	await writeFile(table, "待办,数据\n");
 	const outside = await api.submit(session, "改数据");
-	approval = await approvalFor(api, outside.requestId);
+	const approval = await approvalFor(api, outside.requestId);
 	assert.equal(approval.file, table);
 	assert.equal(approval.remember, "path");
 	await api.decideApproval(approval.id, "deny");

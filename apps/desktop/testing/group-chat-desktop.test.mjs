@@ -68,7 +68,7 @@ test("伙伴群聊：建群、点名与轮流、接力、权限与审批、笔�
 	await desktop.state((state) => state.ready);
 	await api.saveModel({ serviceId: "", name: "主服务", baseUrl: model.baseUrl, modelId: "local-test", apiKey: "" });
 	const reviewer = await api.savePartner(partner("审查", "read", "a01"));
-	const tester = await api.savePartner(partner("测试", "ask", "a02"));
+	const tester = await api.savePartner(partner("测试", "auto", "a02"));
 	const writer = await api.savePartner(partner("文档", "auto", "a03"));
 
 	/** 本轮结束：群里写了第 count 条结束行，且没有进行中的轮次。 */
@@ -151,14 +151,15 @@ test("伙伴群聊：建群、点名与轮流、接力、权限与审批、笔�
 	assert.match(calls[4].user, /文档：@测试 你补一下用例。\n测试：补充：要加刷新后的用例。/);
 	assert.doesNotMatch(calls[4].user, /审查：我觉得要改成 Cookie。/);
 
-	// 四、权限：只读的审查改文件被拒；请求批准的测试在群里出带名字的审批卡，批准后写入。
+	// 四、权限：只读的审查改文件被拒；自动编辑的测试写工作区外时在群里出带名字的审批卡，批准后写入。
 	const write = (path) => ({ toolCall: { name: "write_file", args: { path, content: "x" } } });
+	const outside = (name) => join(root, "外部", name);
 	script("审查", write("a.txt"), ({ last }) => ({ text: `结果：${textOf(last)}` }));
 	await api.sendGroup(created.id, "@审查 改一下文件");
 	history = await rounds(created.id, 3);
 	assert.match(history.at(-2).text, /只读/);
 	await assert.rejects(access(join(workspace, "a.txt")));
-	script("测试", write("b.txt"), { text: "写好了。" });
+	script("测试", write(outside("b.txt")), { text: "写好了。" });
 	await api.sendGroup(created.id, "@测试 写个文件");
 	state = await desktop.state((current) => current.approval);
 	assert.deepEqual([state.approval.member.name, state.approval.group], ["测试", created.id]);
@@ -166,7 +167,7 @@ test("伙伴群聊：建群、点名与轮流、接力、权限与审批、笔�
 	assert.equal(await api.decideApproval(state.approval.id, "once"), true);
 	history = await rounds(created.id, 4);
 	assert.equal(history.at(-2).text, "写好了。");
-	assert.equal(await readFile(join(workspace, "b.txt"), "utf8"), "x");
+	assert.equal(await readFile(outside("b.txt"), "utf8"), "x");
 	// 伙伴页改了权限，下一次发言就按新档：审查改为自动编辑后直接写入。
 	await api.savePartner({ ...partner("审查", "auto", "a01"), id: reviewer.id, avatar: { keep: true } });
 	script("审查", write("a.txt"), { text: "改好了。" });
@@ -190,7 +191,7 @@ test("伙伴群聊：建群、点名与轮流、接力、权限与审批、笔�
 	// 六、插话：测试在等审批时用户 @ 文档，测试说完后这一轮剩下的不再说，按新消息只排文档。
 	// 成员的发言从开始回答时就占位，插话的消息排在它后面。
 	calls.length = 0;
-	script("测试", write("c.txt"), { text: "c 写好了。" });
+	script("测试", write(outside("c.txt")), { text: "c 写好了。" });
 	script("文档", { text: "我来接手。" });
 	await api.sendGroup(created.id, "@测试 @审查 写 c");
 	state = await desktop.state((current) => current.approval);
@@ -209,7 +210,7 @@ test("伙伴群聊：建群、点名与轮流、接力、权限与审批、笔�
 	);
 
 	// 七、停止：测试等审批时点停止，它标「已停止」，本轮以「已停止」结束；停止后立刻再发的消息在收尾后另开一轮。
-	script("测试", write("d.txt"));
+	script("测试", write(outside("d.txt")));
 	await api.sendGroup(created.id, "@测试 写 d");
 	await desktop.state((current) => current.approval);
 	// 成员在跑时同一工作区不能拉取（拉取会改写它正在用的文件）。
@@ -230,7 +231,7 @@ test("伙伴群聊：建群、点名与轮流、接力、权限与审批、笔�
 	assert.equal(history.at(-2).text, "重新来过。");
 	assert.equal(history.filter(({ status }) => status === "running").length, 0);
 	assert.match(calls.at(-1).user, /用户：@测试 改写 f\n——\n用户点名请你回答。$/);
-	await assert.rejects(access(join(workspace, "d.txt")));
+	await assert.rejects(access(outside("d.txt")));
 
 	// 八、继续讨论：开一轮没有点名的开放接话，提示写明用户请大家接着讨论。
 	calls.length = 0;
@@ -239,7 +240,7 @@ test("伙伴群聊：建群、点名与轮流、接力、权限与审批、笔�
 	assert.match(calls[0].user, /用户请大家接着讨论。/);
 
 	// 九、重启：等审批时关掉，重启后群与记录都在，那条发言标中断。
-	script("测试", write("e.txt"));
+	script("测试", write(outside("e.txt")));
 	await api.sendGroup(created.id, "@测试 写 e");
 	await desktop.state((current) => current.approval);
 	await desktop.restart();
@@ -295,7 +296,7 @@ test("伙伴群聊：伙伴资料读不出时，群聊写明原因、不能发�
 	await desktop.state((state) => state.ready);
 	await api.saveModel({ serviceId: "", name: "主服务", baseUrl: model.baseUrl, modelId: "local-test", apiKey: "" });
 	const first = await api.savePartner(partner("审查", "read", "a01"));
-	const second = await api.savePartner(partner("测试", "ask", "a02"));
+	const second = await api.savePartner(partner("测试", "auto", "a02"));
 	desktop.choose(workspace);
 	const workspaceId = await api.pickGroupWorkspace();
 	const group = await api.saveGroup({ name: "登录页改版", members: [first.id, second.id], workspaceId });

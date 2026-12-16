@@ -286,21 +286,8 @@ try {
 		"自动编辑档：模型以绝对路径改附加目录里的表格，不弹审批；系统提示列出附加目录，附加目录的 FLOWER.md 不生效；本轮改动显示「数据/表.csv」",
 	);
 
-	step("六、请求批准档：审批卡显示目录名");
-	await evaluate((id) => window.flower.setWriteMode(id, "ask"), session);
+	// 原「六、请求批准档：审批卡显示目录名」：「请求批准」档已删除，附加目录内的写入在自动编辑下不再出审批卡。
 	await writeFile(table, "名称,状态\n报价,待办\n");
-	const asked = await evaluate((id) => window.flower.submit(id, "改数据"), session);
-	const approval = await until(async () => {
-		const current = await state();
-		return current.approval?.requestId === asked.requestId && current.approval;
-	}, "审批卡");
-	assert.equal(approval.file, "数据/表.csv");
-	await until(async () => (await by("write-details").innerText()).includes("数据/表.csv"), "审批卡显示目录名");
-	await shot("05-审批卡");
-	await by("write-deny").click();
-	await finished(asked.requestId);
-	assert.equal(await readFile(table, "utf8"), "名称,状态\n报价,待办\n");
-	results.push("请求批准档：审批卡显示「数据/表.csv」，拒绝后文件不变");
 
 	step("七、Git 页：附加目录的仓库可切换");
 	await by("panel-git").click();

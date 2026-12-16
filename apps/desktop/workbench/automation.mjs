@@ -1,12 +1,13 @@
 import { randomUUID } from "node:crypto";
 import { latestScheduleSlot, nextRuns, scheduleFields } from "./automation-schedule.mjs";
+import { migrateWriteMode, permissionModes } from "./permissions.mjs";
 import { readJson, writeJson } from "./storage.mjs";
 
 export { latestScheduleSlot };
 
 const active = new Set(["queued", "starting", "running", "cancelling"]);
 const terminal = new Set(["succeeded", "failed", "denied", "cancelled", "interrupted", "missed"]);
-const permissions = new Set(["read", "ask", "auto", "full"]);
+const permissions = new Set(permissionModes);
 // 每个计划保留的已结束执行记录条数；高频计划不会挤掉其他计划的记录。
 const keepRuns = 50;
 
@@ -152,6 +153,12 @@ export function createAutomation({
 			if (!stored) return;
 			if (!Array.isArray(stored.plans) || !Array.isArray(stored.runs)) throw new Error("无法读取已保存的自动化计划。");
 			let dirty = false;
+			// 已删除的「请求批准」读为自动编辑：计划与排队中的执行都改写后落盘。
+			for (const entry of [...stored.plans, ...stored.runs])
+				if (entry?.writeMode === "ask") {
+					entry.writeMode = migrateWriteMode(entry.writeMode);
+					dirty = true;
+				}
 			for (const run of stored.runs) {
 				if (!active.has(run.status)) continue;
 				const history = await recover(run).catch(() => undefined);

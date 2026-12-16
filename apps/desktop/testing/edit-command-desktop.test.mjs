@@ -52,6 +52,14 @@ function reply(messages) {
 	const system = textOf(messages.find(({ role }) => role === "system"));
 	const prompt = textOf(messages.findLast(({ role }) => role === "user"));
 	if (system.includes(childMarker)) return { toolCall: { name: "run_command", args: { command: "npm test" } } };
+	const outsideEdit = /编辑工作区外 (\S+)/.exec(prompt);
+	if (outsideEdit)
+		return {
+			toolCall: {
+				name: "edit_file",
+				args: { path: outsideEdit[1], edits: [{ oldText: "旧内容", newText: "新内容\n追加一行" }] },
+			},
+		};
 	if (prompt.includes("编辑文件"))
 		return {
 			toolCall: {
@@ -130,21 +138,29 @@ async function run(desktop, session, input, decide = () => "once") {
 	return { requestId, approvals, row: rows.find((row) => row.requestId === requestId) };
 }
 
-test("请求批准档编辑：审批卡带改动摘要，变更卡逐字节撤销，之后手动修改的文件跳过", { timeout: 60000 }, async (t) => {
-	const { desktop, session, workspace } = await setup(t);
+test("编辑：工作区外的编辑审批卡带改动摘要；工作区内编辑不询问，变更卡逐字节撤销，之后手动修改的文件跳过", {
+	timeout: 60000,
+}, async (t) => {
+	const { desktop, session, workspace, root } = await setup(t);
 	const { api } = desktop;
-	await api.setWriteMode(session, "ask");
+	const outside = join(root, "外部", "notes.txt");
+	await mkdir(dirname(outside), { recursive: true });
+	await writeFile(outside, "标题\n旧内容\n");
+	const asked = await run(desktop, session, `编辑工作区外 ${outside}`);
+	assert.equal(asked.approvals.length, 1);
+	const [approval] = asked.approvals;
+	assert.deepEqual(
+		[approval.category, approval.operation, approval.added, approval.removed, approval.remember],
+		["write", "edit", 2, 1, "path"],
+	);
+	assert.equal(approval.preview, "@@ 第 2 行 @@\n- 旧内容\n+ 新内容\n+ 追加一行");
+	assert.equal(await readFile(outside, "utf8"), "标题\n新内容\n追加一行\n");
+
 	const path = join(workspace, "notes.txt");
 	const original = Buffer.from("﻿标题\r\n旧内容\r\n结尾\r\n");
 	await writeFile(path, original);
 	const first = await run(desktop, session, "编辑文件");
-	assert.equal(first.approvals.length, 1);
-	const [approval] = first.approvals;
-	assert.deepEqual(
-		[approval.category, approval.operation, approval.file, approval.added, approval.removed, approval.remember],
-		["write", "edit", "notes.txt", 2, 1, "workspace"],
-	);
-	assert.equal(approval.preview, "@@ 第 2 行 @@\n- 旧内容\n+ 新内容\n+ 追加一行");
+	assert.equal(first.approvals.length, 0);
 	assert.equal(await readFile(path, "utf8"), "﻿标题\r\n新内容\r\n追加一行\r\n结尾\r\n");
 	assert.equal(first.row.hasTurnChanges, true);
 	assert.deepEqual(
@@ -239,9 +255,8 @@ test("工作区外写入按固定位置记住：同一路径不再询问，其�
 });
 
 test("运行中切换权限：等待中的审批按新档位重新裁决", { timeout: 60000 }, async (t) => {
-	const { desktop, session, workspace } = await setup(t);
+	const { desktop, session, root } = await setup(t);
 	const { api } = desktop;
-	await api.setWriteMode(session, "ask");
 	/** 提交后等到审批卡出现，返回请求与审批。 */
 	const pending = async (input) => {
 		const { requestId } = await api.submit(session, input);
@@ -252,7 +267,7 @@ test("运行中切换权限：等待中的审批按新档位重新裁决", { tim
 		desktop.event((event) => event.requestId === requestId && event.type === "terminal", 30000);
 	const reply = async (requestId) => (await api.history(session)).find((row) => row.requestId === requestId).text;
 
-	// 命令等待中切到自动编辑：命令仍要批准；再切到完全访问：自动放行。
+	// 命令等待中再选一次自动编辑：命令仍要批准；切到完全访问：自动放行。
 	const command = await pending("运行测试");
 	await api.setWriteMode(session, "auto");
 	assert.equal((await api.state()).approval?.id, command.approval.id);
@@ -261,20 +276,20 @@ test("运行中切换权限：等待中的审批按新档位重新裁决", { tim
 	assert.match(await reply(command.requestId), /测试通过/);
 
 	// 切到只读：按只读拒绝，模型收到只读说明。
-	await api.setWriteMode(session, "ask");
+	await api.setWriteMode(session, "auto");
 	const denied = await pending("运行测试");
 	await api.setWriteMode(session, "read");
 	await finished(denied.requestId);
 	assert.match(await reply(denied.requestId), /只读/);
 
-	// 工作区内写入等待中切到自动编辑：自动编辑本就放行工作区内写入。
-	await api.setWriteMode(session, "ask");
-	await writeFile(join(workspace, "notes.txt"), "标题\n旧内容\n");
-	const edit = await pending("编辑文件");
-	assert.equal(edit.approval.category, "write");
+	// 工作区外写入等待中切到完全访问：放行写入。
 	await api.setWriteMode(session, "auto");
-	await finished(edit.requestId);
-	assert.equal(await readFile(join(workspace, "notes.txt"), "utf8"), "标题\n新内容\n追加一行\n");
+	const target = join(root, "外部", "切换.txt");
+	const write = await pending(`写到工作区外 ${target}`);
+	assert.equal(write.approval.category, "write");
+	await api.setWriteMode(session, "full");
+	await finished(write.requestId);
+	assert.equal(await readFile(target, "utf8"), "外部内容");
 	assert.equal((await api.state()).approval, undefined);
 });
 

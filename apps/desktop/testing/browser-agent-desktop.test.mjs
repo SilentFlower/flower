@@ -21,7 +21,7 @@ const node = (nodeId, parentId, role, name, extra = {}) => ({
 	...extra,
 });
 
-test("浏览器：打开按网站审批，点击与输入按档位裁决并可记住，只读与计划模式只能看，侧边追问没有浏览器，后台会话照常操作", async (t) => {
+test("浏览器：打开按网站审批，点击与输入在自动编辑下不询问，只读与计划模式只能看，侧边追问没有浏览器，后台会话照常操作", async (t) => {
 	const root = await mkdtemp(join(tmpdir(), "flower-browser-"));
 	const workspace = join(root, "工作区");
 	await mkdir(workspace);
@@ -133,17 +133,12 @@ test("浏览器：打开按网站审批，点击与输入按档位裁决并可�
 		view.webContents.commands.some(([method, params]) => method === "Input.insertText" && params.text === "花花"),
 	);
 
-	// 询问档：按网站询问，「始终」写入网页操作规则，之后同网站不再问。
-	await api.setWriteMode(session, "ask");
-	const asked = await run(session, { action: "click", ref: "e2" }, ["always"]);
-	assert.deepEqual(asked.asked, [{ category: "browser", host: "shop.test", action: "点击「登录」", remember: "host" }]);
-	assert.match(asked.text, /已点击「登录」/);
-	const rules = (await api.listPermissionRules()).flatMap((item) => item.rules);
-	assert.deepEqual(
-		rules.map(({ category, match, decision }) => ({ category, match, decision })),
-		[{ category: "browser", match: { host: "shop.test" }, decision: "allow" }],
-	);
-	assert.deepEqual((await run(session, { action: "click", ref: "e2" })).asked, []);
+	// 点击同样不询问（「请求批准」档已删除，网页操作只在只读档受限），也不交给 AI 审核。
+	const reviews = fixture.observations.reviews.length;
+	const clicked = await run(session, { action: "click", ref: "e2" });
+	assert.deepEqual(clicked.asked, []);
+	assert.match(clicked.text, /已点击「登录」/);
+	assert.equal(fixture.observations.reviews.length, reviews);
 
 	// 只读档与计划模式只能看：点击被拒，快照照常。
 	await api.setWriteMode(session, "read");

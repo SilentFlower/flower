@@ -9,6 +9,8 @@ import {
 	isGitInternal,
 	matchesRule,
 	mentionsCredentials,
+	migrateWriteMode,
+	permissionModes,
 } from "../workbench/permissions.mjs";
 
 const root = "/work/project";
@@ -16,13 +18,13 @@ const home = "/home/flower";
 const inside = (path) => path === root || path.startsWith(`${root}/`);
 const decide = (mode, request, extra = {}) => evaluatePermission({ mode, request, inside, home, ...extra }).decision;
 
-test("四档默认值：自动编辑只放行工作区内写入，命令与 MCP 仍询问", () => {
+test("三档默认值：自动编辑只放行工作区内写入，命令与 MCP 仍询问", () => {
 	const write = { category: "write", paths: [`${root}/报告.md`] };
 	const command = { category: "command", command: "npm test" };
 	const mcp = { category: "mcp", server: "search", mcpTool: "query" };
 	const read = { category: "read", paths: [`${root}/a.txt`] };
 	assert.deepEqual(
-		["read", "ask", "auto", "full"].map((mode) => [
+		["read", "auto", "full"].map((mode) => [
 			decide(mode, read),
 			decide(mode, write),
 			decide(mode, command),
@@ -30,7 +32,6 @@ test("四档默认值：自动编辑只放行工作区内写入，命令与 MCP 
 		]),
 		[
 			["allow", "read", "read", "read"],
-			["allow", "ask", "ask", "ask"],
 			["allow", "allow", "ask", "ask"],
 			["allow", "allow", "allow", "allow"],
 		],
@@ -38,6 +39,14 @@ test("四档默认值：自动编辑只放行工作区内写入，命令与 MCP 
 	// 未知或缺失的档位按只读处理，降级安装后「完全访问」不会被放大。
 	assert.equal(decide("unknown", write), "read");
 	assert.equal(decide("full", { category: "network" }), "deny");
+});
+
+test("「请求批准」已删除：旧值 ask 迁为自动编辑，未迁移时按只读处理，不会放大", () => {
+	assert.deepEqual(permissionModes, ["read", "auto", "full"]);
+	assert.equal(migrateWriteMode("ask"), "auto");
+	for (const mode of ["read", "auto", "full", undefined, "bogus"]) assert.equal(migrateWriteMode(mode), mode);
+	assert.equal(decide("ask", { category: "write", paths: [`${root}/a.txt`] }), "read");
+	assert.equal(decide(migrateWriteMode("ask"), { category: "write", paths: [`${root}/a.txt`] }), "allow");
 });
 
 test("凭据位置在任何档位都拒绝，项目内的 .npmrc 不受限", () => {
@@ -66,7 +75,7 @@ test("工作区外：除完全访问外都询问，允许规则不能放宽", ()
 	assert.equal(decide("read", { category: "read", paths: ["/etc/hosts"] }), "ask");
 	assert.equal(decide("full", outside), "allow");
 	// 工作区根本身属于工作区内。
-	assert.equal(decide("ask", { category: "read", paths: [root] }), "allow");
+	assert.equal(decide("auto", { category: "read", paths: [root] }), "allow");
 });
 
 test("拒绝规则优先于完全访问，允许规则与会话允许放宽询问", () => {
@@ -74,13 +83,13 @@ test("拒绝规则优先于完全访问，允许规则与会话允许放宽询�
 	const allow = { category: "command", match: { prefix: ["npm", "test"] }, decision: "allow" };
 	const deny = { category: "command", match: { prefix: ["npm", "test"] }, decision: "deny" };
 	assert.equal(decide("full", command, { rules: [deny] }), "deny");
-	assert.equal(decide("ask", command, { rules: [allow] }), "allow");
-	assert.equal(decide("ask", command, { sessionAllows: [allow] }), "allow");
+	assert.equal(decide("auto", command, { rules: [allow] }), "allow");
+	assert.equal(decide("auto", command, { sessionAllows: [allow] }), "allow");
 	assert.equal(
-		evaluatePermission({ mode: "ask", request: command, sessionAllows: [allow], inside, home }).reason,
+		evaluatePermission({ mode: "auto", request: command, sessionAllows: [allow], inside, home }).reason,
 		"session",
 	);
-	assert.equal(decide("ask", { category: "command", command: "npm install" }, { rules: [allow] }), "ask");
+	assert.equal(decide("auto", { category: "command", command: "npm install" }, { rules: [allow] }), "ask");
 	// 只读档不因允许规则开放命令。
 	assert.equal(decide("read", command, { rules: [allow] }), "read");
 	const tool = { category: "mcp", server: "search", mcpTool: "query" };
@@ -106,7 +115,7 @@ test("复合命令不匹配允许规则，拒绝规则对每一段都生效", ()
 		'npm test "$(id)"',
 		"npm test\nrm -rf .",
 	])
-		assert.equal(decide("ask", { category: "command", command }, { rules: [allow] }), "ask", command);
+		assert.equal(decide("auto", { category: "command", command }, { rules: [allow] }), "ask", command);
 	assert.equal(decide("full", { category: "command", command: "npm test && rm -rf build" }, { rules: [deny] }), "deny");
 	assert.equal(matchesRule(deny, { category: "command", command: "echo ok | rm x" }), true);
 	// 单引号内的符号按字面处理。
@@ -143,7 +152,7 @@ test("工作区外的读写只有固定位置的允许能放行", () => {
 		evaluatePermission({ mode: "auto", request: write, sessionAllows: [fixed], inside, home }).reason,
 		"session",
 	);
-	assert.equal(evaluatePermission({ mode: "ask", request: write, rules: [fixed], inside, home }).reason, "rule");
+	assert.equal(evaluatePermission({ mode: "auto", request: write, rules: [fixed], inside, home }).reason, "rule");
 	// 其他位置、其他类别仍询问；只读档仍不能写。
 	assert.equal(decide("auto", { category: "write", paths: ["/tmp/other.txt"] }, { rules: [fixed] }), "ask");
 	assert.equal(decide("auto", { category: "read", paths: ["/tmp/out.txt"] }, { rules: [fixed] }), "ask");
@@ -186,8 +195,8 @@ test("命令分词与默认前缀", () => {
 test("网站：除完全访问外都按网站询问，只读档也可以读；按网站记住与拒绝", () => {
 	const page = { category: "web", host: "docs.example.com", url: "https://docs.example.com/a?q=1" };
 	assert.deepEqual(
-		["read", "ask", "auto", "full"].map((mode) => decide(mode, page)),
-		["ask", "ask", "ask", "allow"],
+		["read", "auto", "full"].map((mode) => decide(mode, page)),
+		["ask", "ask", "allow"],
 	);
 	const allowSite = { category: "web", match: { host: "docs.example.com" }, decision: "allow" };
 	assert.equal(decide("auto", page, { sessionAllows: [allowSite] }), "allow");
@@ -203,17 +212,16 @@ test("网站：除完全访问外都按网站询问，只读档也可以读；�
 test("网页操作：与写入同档，只读档只能看；按网站记住，网站规则与网页操作规则互不通用", () => {
 	const click = { category: "browser", host: "shop.example", url: "https://shop.example/cart", action: "点击「结算」" };
 	assert.deepEqual(
-		["read", "ask", "auto", "full"].map((mode) => decide(mode, click)),
-		["read", "ask", "allow", "allow"],
+		["read", "auto", "full"].map((mode) => decide(mode, click)),
+		["read", "allow", "allow"],
 	);
 	const operate = { category: "browser", match: { host: "shop.example" }, decision: "allow" };
-	assert.equal(decide("ask", click, { sessionAllows: [operate] }), "allow");
-	assert.equal(decide("ask", click, { rules: [operate] }), "allow");
-	assert.equal(decide("ask", { ...click, host: "other.example" }, { rules: [operate] }), "ask");
+	assert.equal(matchesRule(operate, click), true);
+	assert.equal(matchesRule(operate, { ...click, host: "other.example" }), false);
 	// 允许读取这个网站不等于允许在上面操作，反之亦然。
 	const read = { category: "web", match: { host: "shop.example" }, decision: "allow" };
-	assert.equal(decide("ask", click, { rules: [read] }), "ask");
-	assert.equal(decide("ask", { category: "web", host: "shop.example", url: click.url }, { rules: [operate] }), "ask");
+	assert.equal(matchesRule(read, click), false);
+	assert.equal(decide("auto", { category: "web", host: "shop.example", url: click.url }, { rules: [operate] }), "ask");
 	// 拒绝规则在完全访问下也生效；只读档不因允许规则放行。
 	assert.equal(decide("full", click, { rules: [{ ...operate, decision: "deny" }] }), "deny");
 	assert.equal(decide("read", click, { rules: [operate] }), "read");
@@ -225,7 +233,6 @@ test("只读命令：只在自动编辑下放行，拒绝规则、凭据与只�
 		decision: "allow",
 		reason: "read-only-command",
 	});
-	assert.equal(decide("ask", look), "ask");
 	assert.equal(decide("read", look), "read");
 	assert.equal(decide("full", look), "allow");
 	assert.equal(decide("auto", { ...look, readOnly: false }), "ask");
@@ -237,7 +244,7 @@ test("只读命令：只在自动编辑下放行，拒绝规则、凭据与只�
 	assert.equal(decide("auto", { category: "mcp", server: "s", mcpTool: "t", readOnly: true }), "ask");
 });
 
-test(".git 内的写入：自动编辑与请求批准都询问，只有记住这个位置的允许能放行；完全访问不变", () => {
+test(".git 内的写入：自动编辑询问，只有记住这个位置的允许能放行；完全访问不变", () => {
 	const config = `${root}/.git/config`;
 	const write = { category: "write", paths: [config] };
 	assert.equal(isGitInternal(config), true);
@@ -245,12 +252,11 @@ test(".git 内的写入：自动编辑与请求批准都询问，只有记住这
 	assert.equal(isGitInternal(`${root}/.github/workflows/ci.yml`), false);
 	assert.equal(isGitInternal(`${root}/.gitignore`), false);
 	assert.equal(decide("auto", write), "ask");
-	assert.equal(decide("ask", write), "ask");
 	assert.equal(decide("read", write), "read");
 	assert.equal(decide("full", write), "allow");
 	// 「允许写入工作区」放不过 .git；记住这个位置的可以。
 	const workspace = { category: "write", match: { scope: "workspace" }, decision: "allow" };
-	assert.equal(decide("ask", write, { sessionAllows: [workspace] }), "ask");
+	assert.equal(decide("auto", write, { sessionAllows: [workspace] }), "ask");
 	const fixed = { category: "write", match: { path: config }, decision: "allow" };
 	assert.equal(decide("auto", write, { sessionAllows: [fixed] }), "allow");
 	// 读 .git 不受影响。

@@ -745,7 +745,68 @@
 		rulePane.addEventListener("managemententer", () => {
 			by("permission-form").hidden = true;
 			feedback(by("permission-status"), "");
+			feedback(by("auto-review-status"), "");
 			void renderRules();
+		});
+
+		// ---------- AI 自动审核：开关与审核用的模型，即改即存，不计入离开前确认 ----------
+
+		const reviewToggle = toggle("AI 自动审核", true);
+		by("auto-review-toggle-slot").append(reviewToggle);
+		const reviewModel = by("auto-review-model");
+		const redrawReviewModel = window.flowerSelect.mirror(reviewModel, "审核用的模型");
+		const modelValue = (ref) => (ref ? JSON.stringify([ref.serviceId, ref.modelId]) : "");
+
+		// 上次重绘依据的设置与模型库：工作台状态在任务运行时推送频繁，没有变化时不重建下拉，免得打开的菜单被打断。
+		let reviewDrawn = "";
+
+		/**
+		 * 按工作台状态重绘开关与模型下拉：跟随当前对话的模型，再按服务商列出模型；所选模型已删除时仍列出并标明。
+		 * @param {boolean} [force] 保存失败后按当前状态恢复，即使签名没变也重绘
+		 * @returns {void}
+		 */
+		function renderReview(force = false) {
+			const review = state?.autoReview;
+			if (!review) return;
+			const drawn = JSON.stringify([
+				review,
+				(state.modelServices ?? []).map((service) => [service.id, service.name, service.models?.map(({ id }) => id)]),
+			]);
+			if (!force && drawn === reviewDrawn) return;
+			reviewDrawn = drawn;
+			reviewToggle.setAttribute("aria-checked", String(review.enabled));
+			const options = [new Option("跟随当前对话的模型", "")];
+			for (const service of state.modelServices ?? [])
+				for (const { id } of service.models ?? [])
+					options.push(new Option(`${service.name} · ${id}`, modelValue({ serviceId: service.id, modelId: id })));
+			const value = modelValue(review.model);
+			if (value && !options.some((option) => option.value === value))
+				options.push(new Option(`${review.model.modelId}（已不存在，改用当前对话的模型）`, value));
+			reviewModel.replaceChildren(...options);
+			reviewModel.value = value;
+			redrawReviewModel();
+			by("auto-review-missing").hidden = !review.missing;
+		}
+
+		async function saveReview(input, done) {
+			try {
+				await host.setAutoReview(input);
+				feedback(by("auto-review-status"), done);
+			} catch (error) {
+				feedback(by("auto-review-status"), errorMessage(error), "error");
+				renderReview(true);
+			}
+		}
+		reviewToggle.addEventListener("change", () => {
+			const enabled = reviewToggle.getAttribute("aria-checked") === "true";
+			void saveReview(
+				{ enabled },
+				enabled ? "已保存，自动编辑下的命令先由 AI 审核。" : "已保存，自动编辑下的命令照旧先问你。",
+			);
+		});
+		reviewModel.addEventListener("change", () => {
+			const [serviceId, modelId] = reviewModel.value ? JSON.parse(reviewModel.value) : [];
+			void saveReview({ model: reviewModel.value ? { serviceId, modelId } : null }, "已保存，之后的审核用这个模型。");
 		});
 
 		// ---------- 会话中的 .mcp.json 提示 ----------
@@ -767,6 +828,7 @@
 		return {
 			sync(next) {
 				state = next;
+				renderReview();
 				if (!mcpPane.hidden && next.mcpRevision !== renderedRevision) void renderMcp();
 				void syncNotice();
 			},

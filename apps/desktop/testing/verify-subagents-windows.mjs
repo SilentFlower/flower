@@ -65,7 +65,10 @@ const model = await startMockModel({
 				return { text: "初步结果" };
 			}
 			if (system.includes("你的角色是执行")) {
-				if (last.role !== "tool") return { markdown: "# 三家报价核对\n\nB 公司第 4 项单价偏高。" };
+				// 先跑一条命令（自动编辑下要批准，审核缺省不放行），再写报告（工作区内直接放行）。
+				const done = messages.filter(({ role }) => role === "tool").length;
+				if (done === 0) return { toolCall: { name: "run_command", args: { command: "node --version" } } };
+				if (done === 1) return { markdown: "# 三家报价核对\n\nB 公司第 4 项单价偏高。" };
 				gate("报告").waiting = true;
 				await gate("报告").promise;
 				return { text: "已生成核对报告。" };
@@ -202,11 +205,11 @@ try {
 	assert.match(await row("汇总 A 公司报价").locator(".subagent-detail").innerText(), /128,400/);
 	await shot("02-前台子代理完成");
 
-	// AC2 后台执行子代理：父会话的写入审批注明子代理，批准后写入；空闲时提醒，下一轮带入结果。
-	await call((id) => window.flower.setWriteMode(id, "ask"), session);
+	// AC2 后台执行子代理：父会话的命令审批注明子代理，批准后运行并写报告；空闲时提醒，下一轮带入结果。
+	await call((id) => window.flower.setWriteMode(id, "auto"), session);
 	await send("在后台生成核对报告");
 	await by("write-approval").waitFor();
-	assert.equal(await by("write-approval-title").innerText(), "允许执行子代理生成文件？");
+	assert.equal(await by("write-approval-title").innerText(), "允许执行子代理运行命令？");
 	assert.equal(await by("write-cancel-task").innerText(), "停止子代理");
 	assert.equal((await state()).sessions.find(({ id }) => id === session).indicator, "approval");
 	await shot("03-子代理待批准");

@@ -107,16 +107,15 @@ async function expectTerminal(task, status = "succeeded") {
 	await page.waitForFunction(() => window.flower.state().then((value) => !value.writeModeBusy));
 }
 
+// 自动编辑下要批准的是命令：回环模型对「命令」类标签跑一条 node -e，审核缺省不放行，照旧出卡并写明理由。
 async function pendingApproval() {
 	await page.locator("#write-approval").waitFor();
 	const { approval } = await state();
 	assert(approval);
 	assert.equal(approval.workspace.toLowerCase(), workspace.toLowerCase());
-	assert.equal(approval.input, "orders.xlsx");
-	assert.deepEqual(
-		approval.files.map((name) => name.split("/").at(-1)),
-		["分析报告.md", "汇总.xlsx"],
-	);
+	assert.equal(approval.category, "command");
+	assert.match(approval.command, /^node -e "console\.log\('权限验收 \d'\)"$/);
+	assert.deepEqual(approval.review, { reason: "测试缺省不放行" });
 	return approval;
 }
 
@@ -142,9 +141,13 @@ try {
 	assert.equal(fixture.observations.model.length, 0);
 	const menu = await showModePicker();
 	assert.equal(await menu.locator("[aria-pressed=true]").getAttribute("data-write-mode"), "auto");
-	assert.equal(await menu.locator("[data-write-mode]").count(), 4);
-	// 四档：只读 / 请求批准 / 自动编辑 / 完全访问。
-	assert.deepEqual(await menu.locator(".mode-label").allInnerTexts(), ["只读", "请求批准", "自动编辑", "完全访问"]);
+	assert.equal(await menu.locator("[data-write-mode]").count(), 3);
+	// 三档：只读 / 自动编辑 / 完全访问；自动编辑的说明写明命令先由 AI 审核。
+	assert.deepEqual(await menu.locator(".mode-label").allInnerTexts(), ["只读", "自动编辑", "完全访问"]);
+	assert.equal(
+		await menu.locator('[data-write-mode="auto"] small').innerText(),
+		"工作区内的文件改动自动允许，命令先由 AI 审核，拿不准再问你",
+	);
 	assert.equal(await page.locator("#write-mode-open").getAttribute("aria-label"), "权限：自动编辑");
 	await page.screenshot({ path: join(evidence, "权限菜单-浅色.png") });
 	await page.keyboard.press("Escape");
@@ -170,18 +173,19 @@ try {
 	}
 	results.push("冷启动零请求，未选工作区权限继承到会话，目录、文本和只读汇总可用，强制写入被拒且零产物");
 
-	await setMode("ask");
-	const rejected = await submit("明确拒绝");
+	await setMode("auto");
+	const rejected = await submit("明确拒绝命令");
 	const rejectId = (await pendingApproval()).id;
 	assert(await page.locator("#prompt").isEnabled());
-	await page.screenshot({ path: join(evidence, "实际写入审批.png") });
+	assert.equal(await page.locator("#write-details .approval-review").innerText(), "没有放行：测试缺省不放行");
+	await page.screenshot({ path: join(evidence, "命令审批-AI 审核没有放行.png") });
 	await page.locator("#write-deny").click();
 	await expectTerminal(rejected);
 	assert((await rejected.textContent()).includes("未经批准"));
 	assert.equal(await page.evaluate((id) => window.flower.decideApproval(id, "once"), rejectId), false);
 	await verifyOutputs(0);
 
-	const doubled = await submit("双次写入");
+	const doubled = await submit("双次命令");
 	const first = await pendingApproval();
 	await page.locator("#write-allow").click();
 	await page.waitForFunction(
@@ -189,14 +193,16 @@ try {
 		first.id,
 	);
 	const second = await pendingApproval();
-	assert.notEqual(second.files[0], first.files[0]);
-	await verifyOutputs(1);
+	assert.notEqual(second.command, first.command);
 	await page.locator("#write-deny").click();
 	await expectTerminal(doubled);
-	await verifyOutputs(1);
-	results.push("审批显示实际使用的工作区、输入和两个输出路径。首次同意只创建一对文件，第二次仍须审批");
+	assert.match(await doubled.textContent(), /权限验收 1/);
+	await verifyOutputs(0);
+	results.push(
+		"自动编辑下命令先交 AI 审核，没放行时审批卡写明理由；同一轮第一条批准后第二条仍须审批，拒绝不影响已运行的",
+	);
 
-	const cancelling = await submit("取消待审批");
+	const cancelling = await submit("取消待审批命令");
 	const cancellingApproval = await pendingApproval();
 	const waiting = await page.evaluate((selected) => window.flower.submit(selected, "权限验收排队任务"), session);
 	// 运行中也能切换权限：切到同样需要询问的档位时，等待中的审批保持不变。
@@ -212,7 +218,7 @@ try {
 	await page.locator("#write-cancel-task").click();
 	await expectTerminal(cancelling, "cancelled");
 	assert.equal(await page.evaluate((id) => window.flower.decideApproval(id, "once"), cancellingApproval.id), false);
-	await verifyOutputs(1);
+	await verifyOutputs(0);
 	results.push("待审批运行和排队时可切换权限且审批保留，取消任务移除审批，迟到同意失效");
 
 	await page.locator("#new-session").click();
@@ -220,21 +226,24 @@ try {
 	const other = (await state()).selected;
 	assert.equal((await state()).draft.id, other);
 	assert.equal((await state()).sessions.length, 1);
-	assert.equal((await state()).writeMode, "ask");
+	assert.equal((await state()).writeMode, "auto");
+	await setMode("full");
 	await setMode("auto");
 	const automatic = await submit("自动生成");
 	await expectTerminal(automatic);
 	assert(await page.locator("#write-approval").isHidden());
-	await verifyOutputs(2);
+	await verifyOutputs(1);
 	const back = page.getByRole("button", { name: "后退", exact: true });
 	const forward = page.getByRole("button", { name: "前进", exact: true });
+	// 会话权限独立：另一个会话切到完全访问，原会话仍是自动编辑；之后切回自动编辑，两会话都要批准命令。
+	await setMode("full");
 	await back.press("Enter");
 	await page.waitForFunction((id) => window.flower.state().then((value) => value.selected === id), session);
-	assert.equal((await state()).writeMode, "ask");
+	assert.equal((await state()).writeMode, "auto");
 	await forward.press("Enter");
 	await page.waitForFunction((id) => window.flower.state().then((value) => value.selected === id), other);
-	assert.equal((await state()).writeMode, "auto");
-	await setMode("ask");
+	assert.equal((await state()).writeMode, "full");
+	await setMode("auto");
 	// 列表按最近活动排序，发消息的会话会移到最前，按标题定位行而不是按位置。
 	const titles = Object.fromEntries((await state()).sessions.map(({ id, title }) => [id, title]));
 	assert.notEqual(titles[session], titles[other]);
@@ -244,14 +253,14 @@ try {
 	const otherRow = rowFor(other);
 	await back.press("Enter");
 	await page.waitForFunction((id) => window.flower.state().then((value) => value.selected === id), session);
-	assert.equal((await state()).writeMode, "ask");
-	results.push("会话权限独立，「自动编辑」在当前工作区生成文件");
+	assert.equal((await state()).writeMode, "auto");
+	results.push("会话权限独立，「自动编辑」在当前工作区直接生成文件，不经审批");
 
 	await current.evaluate(() => {
 		const { mock } = process.getBuiltinModule("node:test");
 		mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.now() });
 	});
-	const switching = await submit("待审批时切换会话");
+	const switching = await submit("待审批时切换会话命令");
 	const originalApproval = await pendingApproval();
 	await assert.rejects(
 		page.evaluate((id) => window.flower.manageSidebar("session", id, "delete"), session),
@@ -282,7 +291,7 @@ try {
 	await originalRow.locator(".session-approval").waitFor();
 	assert.match(await originalRow.getAttribute("aria-label"), /待批准/);
 	assert.equal(await page.evaluate((id) => window.flower.decideApproval(id, "once"), originalApproval.id), false);
-	await submit("后台触发");
+	await submit("后台触发命令");
 	await back.press("Enter");
 	assert.equal((await pendingApproval()).id, originalApproval.id);
 	releaseBackgroundTool();
@@ -306,24 +315,24 @@ try {
 	await page.locator("#write-allow").click();
 	await expectTerminal(switching);
 	assert.equal(await page.evaluate((id) => window.flower.decideApproval(id, "once"), originalApproval.id), false);
-	await verifyOutputs(3);
+	await verifyOutputs(1);
 	await otherRow.click();
 	await page.locator("#write-approval").waitFor();
 	assert.equal((await pendingApproval()).id, otherApproval.id);
 	await page.locator("#write-deny").click();
-	await expectTerminal(page.locator(".task").filter({ hasText: "权限验收后台触发" }));
-	await verifyOutputs(3);
+	await expectTerminal(page.locator(".task").filter({ hasText: "权限验收后台触发命令" }));
+	await verifyOutputs(1);
 	await originalRow.click();
 	await page.waitForFunction((id) => window.flower.state().then(({ selected }) => selected === id), session);
 	results.push("虚拟时钟前进 61 秒后同一审批仍有效，两会话前后台触发均保留，审批决定只对本会话的当次调用生效");
 
-	await submit("进程退出");
+	await submit("进程退出命令");
 	const interrupted = await pendingApproval();
 	await current.evaluate(() => globalThis.permissionQAProcess.kill());
 	await page.locator("#write-approval").waitFor({ state: "hidden" });
-	await page.locator('.task[data-status="interrupted"]').filter({ hasText: "权限验收进程退出" }).waitFor();
+	await page.locator('.task[data-status="interrupted"]').filter({ hasText: "权限验收进程退出命令" }).waitFor();
 	assert.equal(await page.evaluate((id) => window.flower.decideApproval(id, "once"), interrupted.id), false);
-	await verifyOutputs(3);
+	await verifyOutputs(1);
 
 	await page.locator("#theme-open").click();
 	await page.locator("#settings-appearance").click();
@@ -345,28 +354,33 @@ try {
 	await page.screenshot({ path: join(evidence, "权限菜单-深色窄窗.png") });
 	await page.keyboard.press("Escape");
 
-	await submit("应用关闭");
+	await submit("应用关闭命令");
 	const closing = await pendingApproval();
 	await close();
-	await verifyOutputs(3);
+	await verifyOutputs(1);
+	// 旧资料：另一个会话缺权限字段，原会话与草稿缺省是旧版的「请求批准」，重启后都读为自动编辑。
 	const legacy = JSON.parse(await readFile(workbench, "utf8"));
 	delete legacy.sessions.find(({ id }) => id === other).writeMode;
+	legacy.sessions.find(({ id }) => id === session).writeMode = "ask";
+	legacy.draftWriteMode = "ask";
 	await writeFile(workbench, JSON.stringify(legacy));
 	await boot();
-	assert.equal((await state()).writeMode, "ask");
+	assert.equal((await state()).writeMode, "auto");
 	assert(await page.locator("#write-approval").isHidden());
 	assert.equal(await page.evaluate((id) => window.flower.decideApproval(id, "once"), closing.id), false);
 	assert.equal(await page.evaluate((id) => window.flower.decideApproval(id, "once"), originalApproval.id), false);
 	await page
 		.locator(".task")
-		.filter({ hasText: "权限验收应用关闭" })
+		.filter({ hasText: "权限验收应用关闭命令" })
 		.and(page.locator('[data-status="interrupted"]'))
 		.waitFor();
 	await page.evaluate((selected) => window.flower.selectSession(selected), other);
 	assert.equal((await state()).writeMode, "auto");
-	await verifyOutputs(3);
-	results.push("工作进程退出和应用关闭都撤销待批写入。重启恢复会话权限及中断记录，旧会话缺字段时采用「自动编辑」");
-	const report = { exe: resolve(exeArg), profile, sourceSha256, outputs: 3, waitedMs, results };
+	await verifyOutputs(1);
+	results.push(
+		"工作进程退出和应用关闭都撤销待批命令。重启恢复中断记录；旧会话缺字段或存为「请求批准」时都读为「自动编辑」",
+	);
+	const report = { exe: resolve(exeArg), profile, sourceSha256, outputs: 1, waitedMs, results };
 	await writeFile(join(evidence, "result.json"), JSON.stringify(report, null, 2));
 	console.log(JSON.stringify(report));
 } finally {

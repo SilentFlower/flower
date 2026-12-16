@@ -7,7 +7,7 @@ import { startMockModel } from "./mock-model.mjs";
 import { clickSend } from "./workspace-chip.mjs";
 
 // 计划模式的 Windows 实机验收：输入框开关与「/plan」、完全访问下的只读计划、计划审阅卡（执行档位、只读提示、
-// 修改意见与被取代）、重启后批准并执行、请求批准档的排队批准与逐项审批、深色窄窗，以及开关关闭时授权不变。
+// 修改意见与被取代）、重启后批准并执行、排队批准与执行中的审批、深色窄窗，以及开关关闭时授权不变。
 const [productArg, evidenceArg, toolingArg] = process.argv.slice(2);
 assert(
 	process.platform === "win32" && toolingArg,
@@ -36,10 +36,19 @@ const edit = (from, to) => ({
 async function reply(messages) {
 	const user = text(messages.findLast(({ role }) => role === "user"));
 	calls.push({ system: text(messages.find(({ role }) => role === "system" || role === "developer")), user });
+	// 执行第二份计划：自动编辑下先跑一条要批准的命令（审核缺省不放行），批准后再按计划改文件。
+	if (user.includes("【已批准的计划】") && user.includes("第二份计划")) {
+		const done = messages
+			.slice(messages.findLastIndex(({ role }) => role === "user") + 1)
+			.filter(({ role }) => role === "tool").length;
+		if (done === 0) return { toolCall: { name: "run_command", args: { command: "node --version" } } };
+		if (done === 1) return edit("已按计划修改", "再次修改");
+		return { text: "好了。" };
+	}
 	if (messages.at(-1).role === "tool") return { text: "好了。" };
 	if (user.includes("【已批准的计划】")) {
 		if (user.includes("第三份计划")) return edit("再次修改", "第三次修改");
-		return user.includes("第二份计划") ? edit("已按计划修改", "再次修改") : edit("原文", "已按计划修改");
+		return edit("原文", "已按计划修改");
 	}
 	if (user.includes("强行改")) return edit("原文", "不该出现");
 	if (user.includes("出计划三")) return plan("第三份计划", "1. 第三次修改说明.md");
@@ -252,13 +261,13 @@ try {
 		"重启后开关与待批准的卡片都在；点「批准并执行」后对话出现「已批准计划，开始执行」，开关关闭，模型拿到计划全文按自动编辑档改好文件，卡片标「已批准」",
 	);
 
-	step("七、请求批准档：会话忙时批准排队（标「批准计划」、不能插话），结束后逐项审批执行");
+	step("七、会话忙时批准排队（标「批准计划」、不能插话），结束后执行，要批准的命令照常审批");
 	await by("plan-mode").click();
 	await until(async () => (await state()).planMode === true, "打开开关");
 	await send("出计划二");
 	const second = card("第二份计划");
 	await second.waitFor();
-	await evaluate((id) => window.flower.setWriteMode(id, "ask"), session);
+	await evaluate((id) => window.flower.setWriteMode(id, "auto"), session);
 	// Windows 上的 Node 版本没有 Promise.withResolvers。
 	let release;
 	gate = { promise: new Promise((resolve) => (release = resolve)), resolve: () => release() };
@@ -280,7 +289,7 @@ try {
 	assert.equal(await readFile(note, "utf8"), "再次修改\n");
 	await until(async () => (await second.getAttribute("data-state")) === "approved", "第二份计划已批准");
 	results.push(
-		"会话忙时批准的消息进入排队栏，标「批准计划」，没有插话与编辑按钮；当前任务结束后执行，请求批准档弹出审批，允许后文件才改",
+		"会话忙时批准的消息进入排队栏，标「批准计划」，没有插话与编辑按钮；当前任务结束后执行，要批准的命令弹出审批，允许后才按计划改文件",
 	);
 
 	step("八、开关关闭时的授权与没有计划模式时相同");

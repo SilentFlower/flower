@@ -240,25 +240,15 @@ try {
 	assert.equal(await loginCookie(), encodeURIComponent("花花"));
 	record("自动编辑下输入与点击不询问；密码框输入在步骤中隐藏；登录 Cookie 写入持久分区");
 
-	// 3 询问档：网页操作按网站询问，「始终」写入权限规则；规则生效后新窗口链接在同一网页打开。
-	await page.evaluate((id) => window.flower.setWriteMode(id, "ask"), session);
+	// 3 自动编辑下选择与点击都不询问（「请求批准」档已删除）；新窗口链接在同一网页打开。
 	await browse({ action: "navigate", url: `${origin}/links` });
-	const picked = await browse({ action: "select", ref: "e2", value: "上海" }, ["always"]);
-	assert.deepEqual(picked.asked, [
-		{ category: "browser", host: `127.0.0.1:${port}`, action: "在「城市」中选择「上海」", title: "允许在网页上操作？" },
-	]);
+	const picked = await browse({ action: "select", ref: "e2", value: "上海" });
+	assert.deepEqual(picked.asked, []);
 	assert.match(picked.text, /已选 上海/);
 	const followed = await browse({ action: "click", ref: "e1" });
 	assert.deepEqual(followed.asked, []);
 	assert.match(followed.text, /新窗口目标页/);
-	await page.locator("#theme-open").click();
-	await page.locator("#settings-permissions").click();
-	await page.locator("#permission-title").waitFor();
-	await until(async () => /网页操作 · 网站/.test(await page.locator("#permission-list").innerText()), "规则页网页操作");
-	await page.screenshot({ scale: "css", path: join(evidence, "权限规则网页操作.png") });
-	await page.locator("#settings-close-dialog").click();
-	await page.locator("#management-page").waitFor({ state: "hidden" });
-	record("询问档按网站询问网页操作，「始终」写入规则页；新窗口链接在同一网页打开");
+	record("自动编辑下网页选择与点击不询问；新窗口链接在同一网页打开");
 
 	// 4 只读档只能看。
 	await page.evaluate((id) => window.flower.setWriteMode(id, "read"), session);

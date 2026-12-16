@@ -162,15 +162,14 @@ try {
 	await by("attachment").waitFor({ state: "hidden" });
 	await page.evaluate((session) => window.flower.selectSession(session), id);
 	await chip(quote).waitFor();
-	await page.evaluate((session) => window.flower.setWriteMode(session, "ask"), id);
+	// 自动编辑下工作区内写报告直接放行，不出审批卡。
 	await clickSend(page);
-	await by("write-allow")
+	await button("预览核对报告")
 		.waitFor({ timeout: 30000 })
 		.catch(async (error) => {
-			throw new Error(`未看到报告审批：${await by("timeline").innerText()}`, { cause: error });
+			throw new Error(`未看到核对报告：${await by("timeline").innerText()}`, { cause: error });
 		});
-	assert((await by("write-details").textContent()).includes("核对报告.md"));
-	await by("write-allow").click();
+	assert(await by("write-approval").isHidden());
 	await button("预览核对报告").click();
 	await by("panel-content").getByRole("heading", { name: "采购核对报告" }).waitFor();
 	assert.match(await by("panel-content").textContent(), /差额 55 元/);

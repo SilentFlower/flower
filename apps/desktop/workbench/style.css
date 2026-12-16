@@ -813,6 +813,10 @@ body:has(#web-mode-picker:popover-open) .web-mode-choice {
 	font-size: var(--text-xs);
 	line-height: 18px;
 }
+/* AI 审核没有放行的理由：与正文同字号，用次要色。 */
+.approval-review {
+	color: var(--muted);
+}
 /* 编辑审批的改动预览：「- 原内容 / + 新内容」，过长时在卡片内滚动。 */
 .approval-diff {
 	max-block-size: 220px;

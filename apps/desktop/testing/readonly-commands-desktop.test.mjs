@@ -106,13 +106,12 @@ test("自动编辑：只读命令直接运行，其余命令与 .git 写入询�
 	await ask("写 b.txt");
 	assert.equal(await readFile(join(workspace, "b.txt"), "utf8"), "x");
 
-	// 四、请求批准档：只读命令也询问。
-	await api.setWriteMode(session, "ask");
+	// 四、只读命令按静态规则放行，不调用审核模型（「请求批准」档已删除）。
+	const reviews = model.observations.reviews.length;
 	script("main", run("ls"));
-	await ask("列一下", false, async (approval) => {
-		assert.equal(approval.command, "ls");
-		await api.decideApproval(approval.id, "once");
-	});
+	await ask("列一下");
+	assert.equal(model.observations.reviews.length, reviews);
+	await assert.rejects(api.setWriteMode(session, "ask"), /无效的会话权限选择/);
 
 	// 五、群里：甲的命令选「本群内」后，乙同一命令不再问；清空记录后重新询问。
 	const first = await api.savePartner(partner("甲", "a01"));

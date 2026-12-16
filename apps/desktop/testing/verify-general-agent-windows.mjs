@@ -6,9 +6,10 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { startOAuthMcpServer } from "./fixtures/mcp-oauth-server.mjs";
 import { startMockModel } from "./mock-model.mjs";
+import { clickSend } from "./workspace-chip.mjs";
 
 // Windows 实机集成验收：通用 Agent 父任务的跨子任务验收。同一个工作区里依次走完 stdio 与 HTTP MCP、编辑撤销、
-// PowerShell 前台命令、后台服务和请求批准档的始终允许，最后退出应用核对没有残留进程。
+// PowerShell 前台命令、后台服务和自动编辑下命令的始终允许，最后退出应用核对没有残留进程。
 const [exeArg, evidenceArg, toolingArg] = process.argv.slice(2);
 assert(
 	process.platform === "win32" && toolingArg,
@@ -38,7 +39,6 @@ await writeFile(
 	join(workspace, "server.mjs"),
 	`import { writeFileSync } from "node:fs";
 import { createServer } from "node:http";
-import { clickSend } from "./workspace-chip.mjs";
 const server = createServer((_request, response) => response.end("pong"));
 server.listen(0, "127.0.0.1", () => {
 	writeFileSync(process.argv[2], String(process.pid));
@@ -216,7 +216,7 @@ try {
 		apiKey: "",
 	});
 	session = await openWorkspace(workspace);
-	await setMode("ask");
+	await setMode("auto");
 
 	// 接入一个 stdio MCP（经 .cmd 启动）和一个需要 OAuth 的 HTTP MCP。
 	const added = await call(
@@ -240,7 +240,7 @@ try {
 	assert.equal(remote.observed.codes, 1);
 	const echoPid = await pidOf(echoPidFile);
 
-	// 请求批准档：两个 MCP 工具调用都弹出审批卡，批准后模型拿到结果。
+	// 自动编辑：两个 MCP 工具调用先交 AI 审核（回环模型缺省不放行），都弹出审批卡，批准后模型拿到结果。
 	let result = await send("调用 echo", async (approval) => {
 		assert.deepEqual([approval.category, approval.server, approval.mcpTool], ["mcp", "echo", "echo"]);
 		await page.locator("#write-allow").click();
@@ -253,9 +253,9 @@ try {
 	assert.match(result.row.text, /令牌 at-1/);
 	record("同一工作区接入 stdio 与 HTTP（OAuth）两个 MCP 服务，模型经审批调用两者的工具", `echo node ${echoPid}`);
 
-	// 编辑已有文件，再从变更卡撤销，恢复原内容。
+	// 编辑已有文件（自动编辑下工作区内直接放行），再从变更卡撤销，恢复原内容。
 	result = await send("编辑说明");
-	assert.equal(result.approvals[0].operation, "edit");
+	assert.equal(result.approvals.length, 0);
 	assert.equal(await readFile(join(workspace, "notes.txt"), "utf8"), "标题\r\n新内容\r\n结尾\r\n");
 	const card = page.locator(".turn-changes").last();
 	await card.locator("summary").click();
@@ -291,7 +291,7 @@ try {
 	await page.locator("#workspace-panel-close").click();
 	record("后台启动本地 HTTP 服务，读取输出后从右栏停止", `端口 ${port}`);
 
-	// 请求批准档：对 npm test 选「此工作区始终允许」后不再询问，另一个工作区仍会询问。
+	// 自动编辑：对 npm test 选「此工作区始终允许」后不再询问，另一个工作区仍会询问。
 	result = await send("运行测试", async (approval) => {
 		assert.equal(approval.command, "npm test");
 		await page.locator('input[name="approval-scope"][value="always"]').check();
@@ -305,10 +305,10 @@ try {
 	assert.equal(result.approvals.length, 0);
 	const first = session;
 	session = await openWorkspace(other);
-	await setMode("ask");
+	await setMode("auto");
 	result = await send("运行测试");
 	assert.equal(result.approvals.length, 1);
-	record("请求批准档对 npm test 始终允许后同一工作区不再询问，另一工作区仍询问");
+	record("自动编辑下对 npm test 始终允许后同一工作区不再询问，另一工作区仍询问");
 
 	// 退出应用：后台命令与 MCP stdio 进程都不残留。
 	session = first;

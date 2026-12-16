@@ -86,6 +86,8 @@ test("MCP 工具经真实 Main 与 worker 调用：按档位审批，始终允�
 			if (approval?.requestId === requestId && !prompts.includes(approval.id)) {
 				prompts.push(approval.id);
 				assert.deepEqual([approval.category, approval.server, approval.mcpTool], ["mcp", "echo", "echo"]);
+				// 自动编辑下先交给 AI 审核，回环模型缺省不放行，卡上写明理由。
+				assert.deepEqual(approval.review, { reason: "测试缺省不放行" });
 				await api.decideApproval(approval.id, choice);
 			}
 			await Promise.race([terminal, delay(30)]);
@@ -93,8 +95,9 @@ test("MCP 工具经真实 Main 与 worker 调用：按档位审批，始终允�
 		return { asked: prompts.length > 0, text: (await api.history(session)).at(-1).text ?? "" };
 	}
 
-	await api.setWriteMode(session, "ask");
+	// 未设置的会话按自动编辑处理：MCP 调用先交给 AI 审核，审核请求写明服务与工具。
 	let result = await run("调用 echo", "deny");
+	assert.match(fixture.observations.reviews.at(-1).body, /类型：MCP 工具\n服务：echo\n工具：echo/);
 	assert.equal(result.asked, true);
 	assert.match(result.text, /未经批准/);
 	result = await run("调用 echo", "once");
@@ -102,8 +105,7 @@ test("MCP 工具经真实 Main 与 worker 调用：按档位审批，始终允�
 	const tools = fixture.observations.tools.at(-1);
 	assert.ok(tools.includes("mcp__echo__echo") && tools.includes("mcp__echo__write_note"));
 
-	// 自动编辑档对 MCP 仍然询问；选「始终允许」后同一工作区不再询问。
-	await api.setWriteMode(session, "auto");
+	// 选「始终允许」后同一工作区不再询问。
 	assert.equal((await run("调用 echo", "always")).asked, true);
 	assert.equal((await run("调用 echo", "once")).asked, false);
 	const [entry] = await api.listPermissionRules();

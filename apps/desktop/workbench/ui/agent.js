@@ -11,6 +11,30 @@ window.agentUI = (() => {
 		interrupted: "上次运行已中断",
 	};
 	const stepStates = { error: "出错", stopped: "已结束" };
+	// AI 自动审核放行的工具调用：toolCallId → 理由。只在本次运行中保留，主时间线、群聊面板与历史行都按编号查这一张表，
+	// 所以通知先于步骤到达、本轮结束后换成历史行、步骤合并成组时标记都在。
+	const toolReviews = new Map();
+
+	/**
+	 * 记下 AI 自动审核放行的工具调用，之后渲染的工具步骤据此标「AI 已审核」。最多保留 200 条。
+	 * @param {string} toolCallId 工具调用编号
+	 * @param {string} reason 审核理由
+	 * @returns {void}
+	 */
+	function markReviewed(toolCallId, reason) {
+		toolReviews.delete(toolCallId);
+		toolReviews.set(toolCallId, reason || "AI 审核放行。");
+		if (toolReviews.size > 200) toolReviews.delete(toolReviews.keys().next().value);
+	}
+
+	/** 「AI 已审核」标签，悬停看理由；没有审核记录时为空。@param {object} step 工具步骤 @returns {HTMLElement | undefined} 标签 */
+	function reviewedTag(step) {
+		const reason = toolReviews.get(step.toolCallId);
+		if (!reason) return undefined;
+		const tag = element("span", "tool-reviewed", "AI 已审核");
+		tag.title = reason;
+		return tag;
+	}
 	// 需要用户处理的状态显示文字徽标，其余状态以点提示。
 	const indicators = {
 		running: "运行中",
@@ -1388,7 +1412,8 @@ window.agentUI = (() => {
 							if (step.target) what.title = step.target;
 							// 命令步骤写明退出码与用时，运行中显示最后几行输出。
 							if (step.note) status.textContent = [status.textContent, step.note].filter(Boolean).join(" · ");
-							line.append(what, status);
+							// 自动编辑下由 AI 审核放行的命令与 MCP 调用，悬停看理由；只在本次运行中显示。
+							line.append(...[what, reviewedTag(step), status].filter(Boolean));
 							if (step.output && state === "running") line.append(element("pre", "step-output", step.output));
 							return line;
 						}
@@ -1397,11 +1422,20 @@ window.agentUI = (() => {
 						const head = verb ? `${verb} ${item.steps.length} ${unit}：${names}` : names;
 						const paths = element("ul");
 						paths.append(
-							...item.steps.map((step) =>
-								element("li", "", [step.target || targetName(step), step.note].filter(Boolean).join(" — ")),
-							),
+							...item.steps.map((step) => {
+								const row = element("li", "", [step.target || targetName(step), step.note].filter(Boolean).join(" — "));
+								const tag = reviewedTag(step);
+								if (tag) row.append(" ", tag);
+								return row;
+							}),
 						);
-						line.append(fold(index, [element("span", "step-what", head), status], paths));
+						// 组内有 AI 放行的步骤时，标题行也标一下，收起时也能看到。
+						const reviewed = item.steps.filter((step) => toolReviews.has(step.toolCallId)).length;
+						const groupTag =
+							reviewed &&
+							element("span", "tool-reviewed", reviewed === item.steps.length ? "AI 已审核" : `AI 已审核 ${reviewed} 条`);
+						if (groupTag) groupTag.title = "展开查看各条的审核理由";
+						line.append(fold(index, [element("span", "step-what", head), groupTag, status].filter(Boolean), paths));
 						return line;
 					}),
 				);
@@ -2254,6 +2288,7 @@ window.agentUI = (() => {
 		bindComposer,
 		thread,
 		toolSteps,
+		markReviewed,
 		thinking,
 		stepProgress,
 		duration,

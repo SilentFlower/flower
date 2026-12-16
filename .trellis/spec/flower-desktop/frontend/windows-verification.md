@@ -76,7 +76,7 @@ cmd.exe /c "python D:\…\flower-ui-private-desktop.py D:\…\run.log cmd /c D:\
   - 回环模型按系统提示里的目标原文决定每轮做什么；`hold` 让下一次模型调用等放行，用来在一轮进行中点「暂停」、点「取消任务」或关闭应用。
   - 系统通知：私有桌面里窗口总在前台，Main 不发通知；在主进程把 `BrowserWindow.prototype.isFocused` 换成可切换的替身（`goalQA.background`），`Notification.prototype.show` 只记正文，核对整个目标只有一次「目标已完成」（模拟后台）。
   - 续轮的原话「继续目标」仍在节点里、只是不显示成气泡：断言用 `checkVisibility()` 过滤，不要按 `.user-message-text` 计数。
-  - 7 项：开关与「/goal」、与计划互斥、待发上限调整；三轮做到完成，分隔行、依据与清单、只提醒一次；请求批准档等审批、上限 2 收尾、「再做 2 轮」、等回复时两个开关停用、回复后恢复；暂停与停止；一轮进行中关闭应用后重启为已暂停、清单保留；计划卡「批准并持续执行」；深色 660 宽目标条与会话区不溢出。
+  - 7 项：开关与「/goal」、与计划互斥、待发上限调整；三轮做到完成，分隔行、依据与清单、只提醒一次；等审批、上限 2 收尾、「再做 2 轮」、等回复时两个开关停用、回复后恢复；暂停与停止；一轮进行中关闭应用后重启为已暂停、清单保留；计划卡「批准并持续执行」；深色 660 宽目标条与会话区不溢出。
 - 子代理可配置（`verify-subagent-config-windows.mjs <EXE> <证据> <Playwright> [\\wsl.localhost\…\WSL 工作区]`）：
   - 两个回环模型：主服务答主会话与没选模型的子代理（`hold` 让某一步等放行，用来看「等待前置步骤」）；快速服务（`fast-model`）只给选了它的角色，先 `report_to_parent` 提问再交结果。先存快速服务再存主服务，新存的成为当前服务商。
   - 「从 Claude Code 同步」只读假主目录：在主进程把 `app.getPath("home")` 换成证据目录下的 `claude-home`，不碰本机真实的 `~/.claude`。WSL 发行版仍会被扫描、会列出发行版里的技能，所以只等「正在查找」消失，再核对没有假主目录里的 agent、没有「子代理」标签，不能断言列表为空。
@@ -92,13 +92,17 @@ cmd.exe /c "python D:\…\flower-ui-private-desktop.py D:\…\run.log cmd /c D:\
   - 第二轮发现：空白的伙伴草稿上点「新建会话」被当作空白草稿只聚焦输入框，「blank」判断要排除伙伴草稿。看截图发现选中色块被按钮聚焦底色盖白，色块改为内层 `<i>` 着色（同外观页）。
   - 首次实机发现：`renderer.js` 的 `action(fn)` 返回的函数不转发参数，`openChat: action(async (id, fresh) => …)` 拿到的 `id` 为空，Main 报「这位伙伴已删除。」，留在伙伴页。写成 `(id, fresh) => action(async () => …)()`。桌面测试直接调 preload，测不到这一层。
 - 伙伴群聊（`verify-group-chat-windows.mjs <EXE> <证据> <Playwright>`）：
-  - 一个回环模型，按系统提示里的「你是用户的伙伴「名字」」取各自的回复脚本，用完回 `NO_REPLY`；三位伙伴经 `savePartner` 建好（审查只读、测试请求批准、文档自动编辑）。主进程替身：`dialog.showOpenDialog` 一律给群聊工作区。
-  - 11 项（2026-12-16）：伙伴「⋯ → 发起群聊」预选这位；「＋ → 新建群聊」经「选择文件夹…」选工作区、按勾选先后选三位（群名占位为名字相连），保存后进入群聊，侧栏群行人数 3、选中，标题栏为群名、工作区与成员头像，`state.sessions` 为空，空群读完记录后 `#group-status` 隐藏；「@审」补全回车填入「@审查 」，只有审查回答、@ 高亮；不 @ 时三位按顺序被问、NO_REPLY 不显示、结束行「伙伴们说完了」带「继续讨论」；请求批准的测试改文件，审批卡在 `#group-chat` 里、标题写「测试」，批准后写入；等审批时「停止」可见、`#group-turns` 写「正在说：测试」，停止后标「已停止」、结束行「这一轮已停止」；「继续讨论」开放接话；群设置工作区不可改，改名移人后侧栏与标题栏更新；群里点「新建会话」离开群聊、显示首页（`state.selected` 为空），点群行回到群聊；重启后群与记录都在、移出成员的发言保留；窄侧栏只显示群的叠放头像；深色 660 下 `group-chat`、`group-scroll`、`group-composition` 不溢出；「⋯ → 删除群」确认后群行消失、伙伴仍在。
+  - 一个回环模型，按系统提示里的「你是用户的伙伴「名字」」取各自的回复脚本，用完回 `NO_REPLY`；三位伙伴经 `savePartner` 建好（审查只读、测试与文档自动编辑）。主进程替身：`dialog.showOpenDialog` 一律给群聊工作区。
+  - 11 项（2026-12-16）：伙伴「⋯ → 发起群聊」预选这位；「＋ → 新建群聊」经「选择文件夹…」选工作区、按勾选先后选三位（群名占位为名字相连），保存后进入群聊，侧栏群行人数 3、选中，标题栏为群名、工作区与成员头像，`state.sessions` 为空，空群读完记录后 `#group-status` 隐藏；「@审」补全回车填入「@审查 」，只有审查回答、@ 高亮；不 @ 时三位按顺序被问、NO_REPLY 不显示、结束行「伙伴们说完了」带「继续讨论」；测试写工作区外的文件，审批卡在 `#group-chat` 里、标题写「测试」，批准后写入；等审批时「停止」可见、`#group-turns` 写「正在说：测试」，停止后标「已停止」、结束行「这一轮已停止」；「继续讨论」开放接话；群设置工作区不可改，改名移人后侧栏与标题栏更新；群里点「新建会话」离开群聊、显示首页（`state.selected` 为空），点群行回到群聊；重启后群与记录都在、移出成员的发言保留；窄侧栏只显示群的叠放头像；深色 660 下 `group-chat`、`group-scroll`、`group-composition` 不溢出；「⋯ → 删除群」确认后群行消失、伙伴仍在。
   - 「＋」改为菜单后，`verify-partners` 与 `verify-settings-pages` 先点「＋」再点菜单项「新建伙伴」。
 - 只读命令与群内共享审批（`verify-readonly-commands-windows.mjs <EXE> <证据> <Playwright> [Git EXE] [WSL 工作区 UNC]`）：
   - 5 段（2026-12-16）：本机工作区（PowerShell）`Get-ChildItem | Measure-Object; Get-Content a.txt | Select-Object -First 1; git status --short` 不出审批卡（`.git` 在 Windows 上是隐藏目录，Count 为 1）；`Remove-Item` 出卡、拒绝后文件还在；写 `.git/description` 出卡，副标题写明 Git 内部文件、位置标「Git 内部文件」，写 b.txt 直接放行；群里甲的 `New-Item` 卡上「本群内 · 这个群的伙伴都不再询问」、主按钮「本群允许」，批准后乙同一命令不出卡；给了 WSL 工作区时，`cd <Linux 路径> && head -1 a.txt && echo "===" && sed -n '2p' a.txt && wc -l a.txt` 不出卡（2026-12-16 加入 sed 按行打印）。
+- AI 自动审核（`verify-auto-review-windows.mjs <EXE> <证据> <Playwright>`）：
+  - 回环模型按队列应答审核请求（用完不放行），对话按消息里「跑：」后的命令调用 `run_command`。
+  - 7 段（2026-12-16）：档位菜单只有「只读 / 自动编辑 / 完全访问」、自动编辑说明写「命令先由 AI 审核，拿不准再问你」；审核放行的 `node --version` 不出卡、审核请求写「环境：PowerShell（Windows）」、展开步骤后有「AI 已审核」且 `title` 为理由；「连跑：」两条命令都放行时步骤合并成组，组标题与两条各有一个 `.tool-reviewed`（`title` 依次为「展开查看各条的审核理由」与各自理由）；审核不放行的命令出卡、`.approval-review` 为「没有放行：…」，拒绝后没有运行；设置 › 权限规则的「AI 自动审核」开关关闭后档位说明变为「命令先问你」、命令出卡没有该行且不请求审核，另选审核用的模型后下拉显示所选；改写 `workbench.json` 里会话与草稿缺省为 `ask` 后重启读为自动编辑、档位芯片写「自动编辑」；深色 660 宽下审批卡不超出窗口。
+  - 删除「请求批准」后回跑改过档位的脚本：`verify-write-permission`（命令审批的生命周期）、`verify-mcp-permissions`、`verify-ink-session`、`verify-general-agent`、`verify-edit-command`、`verify-sidebar`、`verify-sidebar-sessions`、`verify-sidebar-home`、`verify-automation-plus`、`verify-browser-agent`、`verify-multi-root`、`verify-subagents`、`verify-goal-mode`、`verify-plan-mode`、`verify-group-chat`、`verify-group-division`。原先靠「请求批准」出卡的步骤改为自动编辑下的命令（回环模型审核缺省不放行）或工作区外写入。
 - 群聊分工（`verify-group-division-windows.mjs <EXE> <证据> <Playwright> [Git EXE]`）：
-  - 回环模型同群聊（按伙伴身份取脚本，函数脚本可在回复时往 `model.faults` 放故障，让下一次请求 401 失败）；三位伙伴审查只读、开发自动编辑、测试请求批准，经 API 建群；工作区先 `git init` 并放一个未跟踪文件（第 4 个参数传 Git 路径，缺省 `git`）。
+  - 回环模型同群聊（按伙伴身份取脚本，函数脚本可在回复时往 `model.faults` 放故障，让下一次请求 401 失败）；三位伙伴审查只读、开发与测试自动编辑（测试先跑要批准的命令），经 API 建群；工作区先 `git init` 并放一个未跟踪文件（第 4 个参数传 Git 路径，缺省 `git`）。
   - 9 段（2026-12-16）：群设置「负责人」缺省第一位、改为开发后 `#group-divide` 的标题写明负责人；「安排分工」出卡「开发 拟 · 4 步」、未提交改动提醒、只读成员标「只读」、任务消息标「安排分工」、有草稿时输入框提示修改意见且「安排分工」停用；成员名下拉换人、「删」「改」（Enter 保存）后为 3 步；发修改意见后旧卡收起「已重拟」、新卡代替、消息标「修改意见」；开始后等批准时 `#group-turns` 为「分工进行中：测试 正在做」、卡上「进行中 · 第 2 / 3 步」，补充「别动样式」，各步「第 N 步交接」与文件标签、「已完成 · 3 步」、结束行「分工完成」，第 3 步提示带修改意见与补充；第 1 步 401 时「暂停 · 第 1 步失败」、失败发言标「第 1 步」，重试后第 2 步失败、跳过后完成（已完成、已跳过、已完成）；执行中卡上「停止」后步骤与计划「已停止」、c.txt 未写；执行中关掉重启后卡「已停止」、那步「已中断」；深色 660 下 `group-chat`、`group-scroll`、`group-composition` 与计划卡不溢出、「开始」可用。
   - 回跑 `verify-group-chat`、`verify-partners`、`verify-sidebar-home`、`verify-management-pages`、`verify-settings-pages`。
 - 首页选工作区的两个入口都会因装了 WSL 先弹菜单，脚本统一用 `testing/workspace-chip.mjs`：

@@ -20,6 +20,8 @@ const token = () => randomBytes(32).toString("hex");
  * 或 `({ kind: "chat" | "title" | "memory", model, messages }) => 用量对象 | undefined`。
  * 记忆摘要请求（系统提示含「生成会话记忆摘要」）记在 `observations.memory`，由 `memoryReply(body, model)` 应答，缺省回一段固定摘要。
  * 伙伴笔记整理请求（系统提示含「整理伙伴笔记」）记在 `observations.tidy`，由 `tidyReply(body, model)` 应答，缺省原样交回各条笔记。
+ * AI 自动审核请求（系统提示含「审核工具调用」）记在 `observations.reviews`，由 `reviewReply(body, model)` 应答，
+ * 缺省回 `{"allow": false, "reason": "测试缺省不放行"}`，照旧出审批卡，既有审批断言不受影响。
  * @param options 测试模型、发现清单、可选 Key、工具调用控制、故障脚本、用量与 TLS 证书
  * @returns 地址、调用记录、可继续追加的故障脚本和关闭操作
  */
@@ -34,6 +36,7 @@ export async function startMockModel({
 	titleReply,
 	memoryReply,
 	tidyReply,
+	reviewReply,
 	faults = [],
 	usage,
 	tls,
@@ -49,6 +52,7 @@ export async function startMockModel({
 		titles: [],
 		memory: [],
 		tidy: [],
+		reviews: [],
 		// 对话请求的到达时间（毫秒），用于核对重试间隔与请求次数。
 		arrivals: [],
 		redirected: 0,
@@ -139,6 +143,28 @@ export async function startMockModel({
 				chunk({ role: "assistant", content: reply.text });
 				chunk({}, "stop");
 				finish(res, "memory", input);
+				return;
+			}
+			if (typeof system === "string" && system.includes("审核工具调用")) {
+				const content = input.messages.findLast(({ role }) => role === "user")?.content ?? "";
+				const body = typeof content === "string" ? content : JSON.stringify(content);
+				observations.reviews.push({ body, model: input.model, reasoning: input.reasoning_effort ?? null });
+				const reply = reviewReply
+					? await reviewReply(body, input.model)
+					: { text: JSON.stringify({ allow: false, reason: "测试缺省不放行" }) };
+				if (reply.status) {
+					res.writeHead(reply.status).end();
+					return;
+				}
+				if (reply.hangMs) await setTimeout(reply.hangMs);
+				res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
+				const chunk = (delta, finish_reason = null) =>
+					res.write(
+						`data: ${JSON.stringify({ id: "chatcmpl-review", object: "chat.completion.chunk", created: 1790000000, model: input.model, choices: [{ index: 0, delta, finish_reason }] })}\n\n`,
+					);
+				chunk({ role: "assistant", content: reply.text });
+				chunk({}, "stop");
+				finish(res, "review", input);
 				return;
 			}
 			if (typeof system === "string" && system.includes("生成会话标题")) {
@@ -249,9 +275,12 @@ export async function startMockModel({
 				const toolCount = messages
 					.slice(messages.findLastIndex(({ role }) => role === "user") + 1)
 					.filter(({ role }) => role === "tool").length;
-				if (last.role !== "tool" || (prompt.includes("双次写入") && toolCount === 1)) {
+				if (last.role !== "tool" || (prompt.includes("双次") && toolCount === 1)) {
 					if (beforePermissionTool) await beforePermissionTool(prompt);
 					if (prompt.includes("读取目录")) tool("list_workspace", { directory: "." });
+					// 自动编辑下要批准的操作：一条无害的命令（每次编号不同，不命中本会话允许与审核缓存）。
+					else if (prompt.includes("命令"))
+						tool("run_command", { command: `node -e "console.log('权限验收 ${toolCount + 1}')"` });
 					else if (prompt.includes("读取文本")) tool("read_text_file", { path: "notes.txt" });
 					else
 						tool("analyze_excel", {

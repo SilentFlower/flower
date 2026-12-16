@@ -13,7 +13,7 @@ function textOf(message) {
 	return Array.isArray(content) ? content.map((part) => part.text ?? "").join("") : "";
 }
 
-test("目标模式：开关发出目标后自动续轮到标完成，tokens 预算与继续、等回复、请求批准档、计划卡转目标、侧边追问与重启", async (t) => {
+test("目标模式：开关发出目标后自动续轮到标完成，tokens 预算与继续、等回复、等审批、计划卡转目标、侧边追问与重启", async (t) => {
 	const root = await mkdtemp(join(tmpdir(), "flower-goal-"));
 	const workspace = join(root, "工作区");
 	await mkdir(workspace);
@@ -131,17 +131,16 @@ test("目标模式：开关发出目标后自动续轮到标完成，tokens 预�
 	await api.controlGoal(session, "end");
 	assert.equal((await api.state()).goal, undefined);
 
-	// 二、请求批准档：等审批时不续轮；tokens 预算 1 万：第 1 轮两次请求用满预算，第 2 轮收尾后为预算用完；
+	// 二、等审批时不续轮（自动编辑下命令要批准，审核缺省不放行）；tokens 预算 1 万：第 1 轮两次请求用满预算，第 2 轮收尾后为预算用完；
 	// 再给 1 万，没调用工具的第 3 轮暂停等回复，开关都被锁住，用户回复后恢复，第 4 轮又到预算而收尾。
 	desktop.choose(workspace);
 	const other = await api.chooseWorkspace();
-	await api.setWriteMode(other, "ask");
 	await assert.rejects(api.setGoalMode(other, true, { rounds: 2 }), /无效的目标上限/);
 	await api.setGoalMode(other, true, { tokens: 10_000 });
 	reply = ({ last, user, round }) => {
 		if (last.role === "tool") return { text: "写好了。" };
 		if (user.includes("tokens 预算已用完，这是最后一轮")) return { text: "总结：笔记已写好，还差复核。" };
-		if (round === 1) return { toolCall: { name: "write_file", args: { path: "笔记.md", content: "一" } } };
+		if (round === 1) return { toolCall: { name: "run_command", args: { command: "node --version" } } };
 		return { text: "需要你决定用 A 还是 B。" };
 	};
 	await api.submit(other, "写笔记", true);

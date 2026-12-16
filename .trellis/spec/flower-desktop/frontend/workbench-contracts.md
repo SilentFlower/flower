@@ -507,7 +507,7 @@ titleSystemPrompt                      // 含「生成会话标题」，回环�
 
 - `testing/session-title.test.mjs`：临时标题截断与 emoji、上下文截断与分隔符、清洗规则、`generateTitle` 的错误事件、非 stop、空结果与取消。
 - `testing/session-title-flow.test.mjs`（真实 Main、worker 与回环模型）：首条命名与请求无推理字段、第二条不再命名、生成期间手动改名优先、失败保留截断后的临时标题、用 AI 重命名的内容与空会话/失败报错、旧会话不命名。
-- Windows `verify-title-windows.mjs`：侧栏与标题栏的首条命名、菜单「用 AI 重命名」、失败保留临时标题；`verify-write-permission-windows.mjs` 核对权限文案「只读 / 请求批准 / 帮我批准」。
+- Windows `verify-title-windows.mjs`：侧栏与标题栏的首条命名、菜单「用 AI 重命名」、失败保留临时标题；`verify-write-permission-windows.mjs` 核对权限文案「只读 / 自动编辑 / 完全访问」。
 - Windows `verify-first-session-windows.mjs`：首发前分别检查侧栏、Host 状态和磁盘会话列表，首发后核对唯一记录、附件预览、模型标题及重启回读。
 
 ## Scenario: 主区工具与统一技能扩展目录
@@ -652,7 +652,7 @@ subagentResults?: string[]
 
 ### 5. Scenarios and Examples
 
-- Normal：前台派出调研与核对，卡片显示「已读取 …」，父回复引用结果；后台执行子代理按「请求批准」在父会话审批，结束后父会话未读并通知，下一轮回复头「已带入 1 个子代理结果」，派发轮变更卡可撤销该报告。
+- Normal：前台派出调研与核对，卡片显示「已读取 …」，父回复引用结果；后台执行子代理跑命令时按父会话的自动编辑在父会话审批，结束后父会话未读并通知，下一轮回复头「已带入 1 个子代理结果」，派发轮变更卡可撤销该报告。
 - Base：重启后运行中的子代理为 `interrupted`，卡片不显示待交付提示，续跑后完成。
 - Incorrect use：卡片每次更新 `list.append(view.node)`，同一子代理的工具事件就让插话输入框失焦（Check-All CHK-002）。
 - Correct handling：`if (list.children[index] !== view.node) list.insertBefore(view.node, list.children[index] ?? null)`。
@@ -718,13 +718,22 @@ thoughts?: { after: number /* 其前已有的工具调用次数 */, text: string
 
 ### 1. Scope / Trigger
 
-- 触发：改动 `permissions.mjs`、`permission-rules.mjs`、`mcp.mjs`，Main 的 `authorizeTool` / `approvalRequest` / `permissionDecision` / `rememberedRule` / `reconsiderApprovals` / `set-write-mode` / `mcpTools` / `callMcp` / `warmMcp`，worker 的 `requestApproval` / `hostCall` / `mcpCatalog` / `mcpTool`，Host 的 `approval` / `mcp-*` 帧，审批卡（`renderer.js` 的 `renderApproval`），或 `ui/tool-settings.js`。
+- 触发：改动 `permissions.mjs`、`permission-rules.mjs`、`auto-review.mjs`、`mcp.mjs`，Main 的 `authorizeTool` / `approvalRequest` / `permissionDecision` / `reviewTool` / `reviewTarget` / `rememberedRule` / `reconsiderApprovals` / `set-write-mode` / `set-auto-review` / `mcpTools` / `callMcp` / `warmMcp`，worker 的 `requestApproval` / `hostCall` / `mcpCatalog` / `mcpTool`，Host 的 `approval` / `mcp-*` 帧，审批卡（`renderer.js` 的 `renderApproval`）、`tool-review` 帧，或 `ui/tool-settings.js`。
 - 权限只是审批关口，不是系统沙箱：命令或 MCP 工具获批后能做什么不受 Flower 限制。密钥与 OAuth 令牌只在 Main 中解密。
 
 ### 2. Signatures
 
 ```js
-// 会话权限档：writeModes = read | ask | auto（界面名「自动编辑」）| full；未设置为 auto，未知值回落 read
+// 会话权限档：writeModes = permissionModes = read | auto（界面名「自动编辑」）| full；未设置为 auto，未知值回落 read
+// 「请求批准」（ask）已删除（2026-12-16）：migrateWriteMode(mode) 把读盘得到的 "ask" 换成 "auto"，其余原样
+migrateWriteMode(mode) // 会话、草稿缺省（storedWriteMode）、伙伴（storedPartner）、自动化计划与执行（load 时改写落盘）、首个会话标记都先迁移；IPC 保存 ask 一律按无效值拒绝
+// AI 自动审核（auto-review.mjs，纯函数）与设置
+reviewContext({ request, shell, roots, userText }) // → { messages }：系统提示含「审核工具调用」；<user_request>/<tool_call> 中是数据
+parseReview(text) // → { allow: boolean, reason: string(≤120) } | undefined：纯 JSON 或 ```json 围栏
+runReview(open, context, signal) // → 结果；模型 error 事件抛出原文，读不懂抛「无法读懂审核结果」
+// workbench.json：autoReview: { enabled: boolean（缺省 true）, model?: { serviceId, modelId } }；state().autoReview = { enabled, model: ref|null, missing }
+setAutoReview({ enabled?, model?: ref|null }) // IPC set-auto-review；enabled 非布尔「无效的自动审核设置。」，模型不在模型库「请选择模型库里的模型。」
+// Main → 渲染层：{ kind: "tool-review", sessionId, toolCallId, reason }（AI 放行的命令）；审批卡数据另有 review: { reason } | { failed }
 evaluatePermission({ mode, request, rules, sessionAllows, inside, home }) // → { decision: "allow"|"ask"|"deny"|"read", reason }
 // worker → Host → Main
 { kind: "approval", id, session, workspaceId, requestId, runId, category: "read"|"write"|"command"|"mcp"|"web", ...request, subagent? } // read 与文件写入字段见「工作区编辑与命令工具」，web 见「联网」
@@ -758,7 +767,15 @@ isGitInternal(path) // 任一段为 .git（不分大小写）
   3. 只读档对写入、命令、MCP、网页操作（`browser`）返回 `read`；读网页（`web`）不在此列，只读档照样按网站询问。
   4. 非完全访问的工作区外操作，以及写入 `.git` 内的文件（`isGitInternal`），都询问；只有覆盖全部这类路径的固定位置允许（本会话或规则，`{ path }`）能放行，其它允许规则（含「允许写入工作区」）不能放宽这一条。
   5. 本会话允许或工作区允许规则放行；之后自动编辑下请求带 `readOnly: true` 的命令放行（`read-only-command`）。
-  6. 按档位默认值裁决：`auto` 放行工作区内写入与网页操作，命令、MCP 与读网页询问；`full` 全部放行；`web` 在 `read`、`ask`、`auto` 下都是询问；`browser` 与写入同档（`read` → `read`、`ask` → 询问）。
+  6. 按档位默认值裁决：`auto` 放行工作区内写入与网页操作，命令、MCP 与读网页询问；`full` 全部放行；`web` 在 `read`、`auto` 下都是询问；`browser` 与写入同档（`read` → `read`）。
+  7. AI 自动审核（Main `authorizeTool`，裁决之后、发审批卡之前）：只处理 `owner.writeMode === "auto"`、`autoReview.enabled`、类别为 `command`（含后台）或 `mcp`、`permissionDecision` 的原因为 `mode` 的询问。`outside`（工作区外、.git 内）、`rules-unavailable`（规则读不出）、网站、凭据（已拒绝）、规则与本会话允许、只读档与完全访问都不经过审核。
+     - 先查内存里的会话放行记录 `reviewedCalls`（键：命令全文，或 MCP 的服务/工具/参数 JSON），命中直接放行并发 `tool-review`（理由「本会话已审核放行过同一调用。」）。
+     - 否则 `reviewTool`：模型按「`autoReview.model`（在模型库中）→ 会话实际模型（`partnerTarget(partnerOf(owner))`，伙伴与群成员的固定模型）→ 当前模型」选；上下文带 `commandScope` 的环境与工作区根、`runtime.call("history", { session: owner.id })` 里最后一条有原话的 `input`；`openModelStream({ purpose: "review", reasoning: undefined, maxTokens: 300 })`，`AbortSignal.any([请求取消, 20 秒])`；用量按 `usageSource` 只计入按天统计。
+     - 放行（`allow: true`）：记入 `reviewedCalls`（每会话最多 200 条），有 `toolCallId` 时发 `tool-review`，返回 `allow`。不放行或失败：照常发审批卡，`prompt.review = { reason }` 或 `{ failed: "超时" | "模型出错" | "没有可用的模型" | "无法读懂审核结果" }`。AI 只能放行，不替用户拒绝；审核期间请求取消返回 `deny`。
+     - 日志只记 `{ category: "auto-review", kind, decision: "allow" | "ask", failure? }`，不记命令原文。
+     - 渲染层：`receiveToolReview` 调 `agentUI.markReviewed(toolCallId, reason)`，记进 `ui/agent.js` 的 `toolReviews`（最多 200 条，只在本次运行中）；`toolSteps` 渲染时按 `toolCallId` 查表：单步在步骤名后加 `.tool-reviewed`「AI 已审核」（`title` 为理由），合并成组时组标题加「AI 已审核」或「AI 已审核 N 条」、展开后每条各带标记。主时间线、群聊面板（`ui/group-chat.js` 同用 `toolSteps`）与读回的历史行共用这张表，不在步骤对象上存标记，所以通知先于步骤到达、本轮结束换成历史行时都不丢。
+     - 设置 › 权限规则的「AI 自动审核」组只在 `autoReview` 或模型库（服务 ID、名称、模型 ID）变化时重绘；工作台状态在任务运行时推送频繁，每次都重建会让打开的「审核用的模型」菜单选项被替换、焦点丢失。保存失败时强制按当前状态重绘以复原开关。
+     - `reconsiderApprovals` 重新裁决不调用审核。
 - 只读命令（自动编辑档的前台命令，Main `permissionDecision` 用 `commandScope(workspace.root, workspace.folders 的 root)` 算出 `readOnly`；后台命令、其它档位不算）：
   - posix：分隔只认 `&&`、`||`、`;`、`|`、换行；重定向只认丢到 `/dev/null` 与 `2>&1`；命令替换、任何 `$`（双引号内也算）、未加引号的 `{` `}` `(` `)`、单个 `&`、`<`、heredoc、任何未加引号的 `#`、词首 `=` 紧跟命令名（`=ls`；`echo ===` 不算）、以 `*` `?` `[` `^` `-` 开头的通配词（会展开成以「-」开头的文件名被当成选项）一律不算只读。macOS/Linux 用登录 shell（可能是 zsh）运行命令，所以按 zsh 也要成立：`^` 是扩展通配的取反（`^bar` 展开出除 bar 外的所有文件）、`x#` 是扩展通配、词首 `=ls` 换成命令路径（`===` 在 zsh 里找不到名为 `==` 的命令，只会报错）。两个例外：`git` 段里不以 `-` 开头的词中间、内容只含字母数字下划线连字符的大括号按字面（`v1^{commit}`、`HEAD@{1}`；bash 只在有逗号或 `..` 时展开，`{` 作为独立词才是复合命令；zsh 的 BRACE_CCL 会把它拆成单个字符，限在 git 修订号里、不拼选项才无害）；以 `--名字=` 开头的词值里可带通配（`--include=*.md`，展开后只能是同名选项换了值）。禁止的长选项按前缀比较（`abbreviates`）：`=` 前的部分是某个禁止全名的前缀（至少 `--` 加一个字母）就算命中，因为 GNU 工具与 git 都接受唯一前缀（`sort --compress-prog=` 即 `--compress-program=`）。每段首词在查看清单里（`cd` 只能进工作区内目录，`pwd` `echo` `printf` `true` `false` `test` `type` `ls` `cat` `tac` `head` `tail` `wc` `nl` `file` `stat` `du` `df` `tree` `find` `grep` `egrep` `fgrep` `rg` `sort` `uniq` `cut` `tr` `column` `diff` `cmp` `basename` `dirname` `realpath` `readlink` `which` `md5sum` `sha1sum` `sha256sum` `cksum` `base64` `whoami` `id` `uname` `date`、`sed`、`git`），且不带各自的禁止选项（`tail -f/-F/--follow`、`tree -o`、`find -exec/-execdir/-ok/-okdir/-delete/-fprint*/-fls`、`rg --pre`、`sort -o/--output/--compress-program`、`uniq` 第二个操作数、`base64 -o/--output`、`date -s/--set`）。
   - `sed`（`sedReadOnly`）：选项只认可连写的 `-n -E -r -z` 与 `--quiet` `--silent` `--regexp-extended` `--zero-terminated` `--posix`；第一个操作数是脚本，不能含换行。带 `-n`（或 `--quiet`/`--silent`）时脚本按 `;` 拆开每条匹配 `/^(?:\$|\d+(?:,(?:\d+|\$))?)?p$/` 即放行，可带文件；否则只在不带文件时认单条 `s` 替换（`sedSubstitution`）：分隔符任意（不能是 `\`），跳过转义找到两个分隔符即停，剩下的标记匹配 `/^[gpimIM]*[1-9]?[gpimIM]*$/`。`-i`、`-e`、`-f`、`w`/`e`/`r` 命令与标记、带地址的替换、替换带文件、正则地址都不算只读。`$` 只能写在单引号里（分词在其它位置遇到 `$` 一律判为非只读）。
@@ -775,7 +792,7 @@ isGitInternal(path) // 任一段为 .git（不分大小写）
   - 规则文件不升版本：降级到不认识新形状的旧版时，旧版把整份规则文件判为无法读取（降级为询问）；会话允许项（`workbench.json` 的 `toolAllows`）中不认识的形状被静默丢弃。
   - 文件损坏时 `list` 抛错，Main 把非读取的放行降级为询问，不能当作没有拒绝规则。
 - 审批卡：所有审批都提供「仅这一次 / 本会话内 / 始终」，记住方式由 `rememberedRule(request, workspace, prefixLength)` 决定：简单命令按卡片选的前缀（`prefix`），复合命令按完整命令（`command`），工作区外的读写按第一个工作区外路径（`path`），工作区内写入按 `workspace`，MCP 按服务与工具（`tool`）。界面无法传入词数以外的规则内容。允许规则只能来自审批卡，规则页只添加拒绝规则（显示「完整命令」时只显示首行，悬停看全文），且只列出已登记（收到过消息）的工作区。
-- 运行中切换权限：`set-write-mode` 不再因 `sessionBusy` / `subagentsBusy` 拒绝。每次工具调用都按父会话当时的 `writeMode` 裁决，所以改动从下一个操作起生效，运行中的命令不中断。保存成功后 `reconsiderApprovals(owner)` 对 `prompt.session === owner.id` 的每个等待项重跑 `permissionDecision`，结果不是 `ask` 就以该结果结束等待（完全访问放行、只读返回 `read`、命中拒绝规则 `deny`、从请求批准切到自动编辑时工作区内写入放行），裁决出错按继续等待处理。渲染层切到「完全访问」先在菜单内确认；`state().writeModeBusy` 仍保留，供「重新回答」说明禁用原因。
+- 运行中切换权限：`set-write-mode` 不再因 `sessionBusy` / `subagentsBusy` 拒绝。每次工具调用都按父会话当时的 `writeMode` 裁决，所以改动从下一个操作起生效，运行中的命令不中断。保存成功后 `reconsiderApprovals(owner)` 对 `prompt.session === owner.id` 的每个等待项重跑 `permissionDecision`，结果不是 `ask` 就以该结果结束等待（完全访问放行、只读返回 `read`、命中拒绝规则 `deny`），裁决出错按继续等待处理。渲染层切到「完全访问」先在菜单内确认；`state().writeModeBusy` 仍保留，供「重新回答」说明禁用原因。
 - MCP 在 Main 中运行：
   - 全局服务保存在 `mcp-servers.json`，`secret`（环境变量、请求头、clientSecret）与 `oauth` 用 `safeStorage` 加密，加密不可用时拒绝保存。
   - 工作区 `.mcp.json` 按 sha256 记在 `mcp-trust.json`，哈希不一致即视为未信任、不启动。信任后立即后台连接。
@@ -797,10 +814,13 @@ isGitInternal(path) // 任一段为 .git（不分大小写）
 | 命令前缀词数越界（前缀记住方式） | 「无效的命令前缀。」 |
 | 规则形状不符：完整命令为空、超过 16000 字或含 `\0`；固定位置不是绝对路径、超过 4096 字或含控制字符；完整命令或固定位置的 `decision` 不是 `allow` | 「无效的权限规则。」 |
 | 规则页添加允许规则，或工作区未登记 | 「规则页只能添加拒绝规则。」/「请选择已授权的工作区。」 |
-| 自动编辑下命令判断不了是否只读（语法、程序或选项不在清单、路径越界、后台命令） | 照旧询问 |
+| 自动编辑下命令判断不了是否只读（语法、程序或选项不在清单、路径越界、后台命令） | 审核开启时先交 AI 审核；不放行或关闭审核时照旧询问 |
+| AI 审核：模型回 `allow: false`、输出不是合格 JSON、HTTP 错误（401 等不重试的）、20 秒没回、没有可用模型 | 照旧出审批卡，`review` 为 `{ reason }` 或 `{ failed: "模型出错" \| "无法读懂审核结果" \| "超时" \| "没有可用的模型" }` |
+| `setWriteMode(session, "ask")`、伙伴或自动化保存 `writeMode: "ask"` | 「无效的会话权限选择。」/「请选择新对话的权限。」/ 表单校验错误 |
+| 读盘遇到旧值 `ask`（会话、草稿缺省、伙伴、自动化、首个会话标记） | 读为 `auto`；自动化文件读盘时改写落盘，其余在下次保存时落盘 |
 | sed 带 `-i`/`-e`/`-f`、脚本含 `w`/`e`/`r` 或换行、替换带文件或带 `w`/`e` 标记；`{a,b}`、`x{1..3}`、词首 `{`、git 以外或以 `-` 开头的词里的大括号；`--*`、短选项带通配；未加引号的 `^` 开头、`#`、词首 `=` 紧跟命令名 | 不算只读，照旧询问 |
 | 禁止的长选项写成缩写（`sort --out=`、`sort --compress-prog=`、`git grep --open-files=`、`date --se=`、`tail --fol`）；git 任一子命令带 `--output` 或其缩写 | 不算只读，照旧询问 |
-| 自动编辑或请求批准下写 `.git` 内的文件 | 询问，审批卡副标题「改 Git 内部文件（.git 目录）需要你确认…」、位置标「Git 内部文件」，记住只记这一个位置 |
+| 自动编辑下写 `.git` 内的文件 | 询问，审批卡副标题「改 Git 内部文件（.git 目录）需要你确认…」、位置标「Git 内部文件」，记住只记这一个位置 |
 | 某个服务的密钥无法解密 | 列表中只有该项为 `failed` 并带错误说明，其余照常；本轮不提供它的工具 |
 | 登录被取消 / 超过 5 分钟 | 「已取消登录。」/「登录超时，请重试。」 |
 
@@ -819,21 +839,29 @@ isGitInternal(path) // 任一段为 .git（不分大小写）
 - Incorrect use：按「程序名是 sed」放行，或替换只核对前两个分隔符之前的部分。`sed 's/a/b/w ~/.bashrc'` 会写文件，`sed '1e rm -rf .'` 会执行命令。Correct：只认带 `-n` 的按行打印与不带文件的单条替换，标记按白名单核对，其余照旧询问。
 - Incorrect use：放行 `git status` 却允许自动编辑直接写 `.git/config`，模型写入 `core.fsmonitor = ./x.sh` 后跑 `git status` 就执行了 x.sh。Correct：写入 `.git` 按固定位置询问。
 - Normal：命令等待批准时把档位切到「完全访问」并确认 → `reconsiderApprovals` 放行，命令随即运行；切到「只读」→ 工具收到「当前会话为只读，不能运行命令。」。
+- Normal：自动编辑、审核开启，模型运行 `npm test` → 审核回 `{"allow":true,"reason":"只运行测试"}` → 不出卡直接运行，工具步骤标「AI 已审核」（悬停为理由）；同一会话再跑 `npm test` 不再请求审核。
+- Base：审核回 `{"allow":false,"reason":"会改全局 npm 配置"}` → 审批卡多一行「AI 审核：没有放行：会改全局 npm 配置」；关闭审核后同一命令出卡、没有该行，也不请求审核模型。
+- Incorrect use：把工作区外写入或打开网站也交给 AI，或让 AI 的 `allow: false` 直接拒绝。前者让提示注入能越过工作区边界；后者让误判悄悄拦掉用户要做的事。Correct：只审核原因为 `mode` 的命令与 MCP，AI 只能放行，其余照旧询问。
+- Incorrect use：升级后把旧资料里的 `ask` 当作未知值回落只读。原来能改文件的会话、伙伴和自动化突然只读，日报等计划被拦。Correct：读盘先 `migrateWriteMode`（用户决定迁为自动编辑），只有其它未知值回落只读。
 
 ### 6. Tests Required
 
 - `testing/readonly-commands.test.mjs`：posix 与 PowerShell 的放行用例（含用户截图里的复合命令、git 各查看子命令、`2>/dev/null`、附加目录）与拒绝用例（写入、重定向、命令替换、变量、子 shell、后台、工作区外路径与 `..`、各禁止选项、`*` 开头的通配词、git 全局选项与写操作、PowerShell 的变量、脚本块、调用运算符、点源、provider 路径）；sed 的放行写法（截图那条、分号连写、`$p`、`10,$p`、`-nE`、`--quiet`、管道里 `s|…|…|`、`s#…#…#2`、`-n s///p`）与拒绝写法（`-i`、`-i.bak`、`--in-place`、`-ni`、`-e`、`-f`、`-s`、缺 `-n` 的打印、`1w`、`;w`、`1e`、`r`、正则地址、多行脚本、双引号或未加引号的 `$`、替换带文件或 `-`、`w`/`e`/`gw` 标记、两位数标记、带地址替换、缺分隔符或多一个分隔符、`y`、反斜杠分隔符）；字面大括号（`HEAD@{1}`、`stash@{0}`、`@{-1}` 放行，`{a,b}`、`a{b,c}`、`x{1..3}`、`{a}`、`x{a b}`、`HEAD@{2.days.ago}`、单独 `}`、git 以外的 `ls x{a}`、`uniq a{bc}`、`rg foo --{p}re=x`、`find . -{e}xec`、`git log -{-}output=x` 询问）；禁止长选项的缩写（`sort --out=`、`--outp`、`--compress-prog=`、`--co=`、`tail --fol`、`--re`、`date --se=`、`rg --pr=` 询问，`sort --reverse`、`tail --lines=5`、`rg --pretty` 放行）；git 写文件与调用程序的选项（`grep --open-files=`、`--open=`，`reflog`/`shortlog`/`blame`/`log` 带 `--output` 或 `--outp`，`status --o=`，`config --unset-a`、`--repl` 询问；`diff --ours`、`reflog -5`、`shortlog -sn`、`blame -L`、`config --get --global` 放行）；zsh 扩展语法（`rg foo ^bar`、`git log ^main HEAD`、`rg foo -^x`、`grep ^foo`、`rg foo x#--pre=y`、`echo a#b`、`cat =ls`、`cat =./x`、`cat .^x/secret` 询问，`echo ===`、`echo =`、`git show HEAD^`、`git diff HEAD~1`、`git rev-parse HEAD^^`、`grep '^foo'`、`grep 'a#b'` 放行）；选项值通配（`--glob=*.ts`、`--exclude=*.min.js` 放行，`--*`、`-*`、`--include=../*`、`--*=x` 询问）；新命令（`tac`、`cksum`、`base64`、`df`、`test`、`type` 放行，`base64 -o/--output` 询问）；awk 与 `for` 循环仍询问；`commandScope` 的 WSL、本机 Windows 与其它平台。
-- `testing/readonly-commands-desktop.test.mjs`（真实 Main、worker 与回环模型）：自动编辑下只读复合命令（含 `sed -n '2p'`，输出里有第二行）与 `git status` 不出审批卡；`rm` 出卡；写 `.git/description` 出卡（`git: true`、`remember: "path"`），「本会话内」后同一位置不再问，写其他文件直接放行；请求批准档的 `ls` 出卡；群里甲选「本群内」后乙同一命令不出卡，清空记录后重新询问。
+- `testing/readonly-commands-desktop.test.mjs`（真实 Main、worker 与回环模型）：自动编辑下只读复合命令（含 `sed -n '2p'`，输出里有第二行）与 `git status` 不出审批卡；`rm` 出卡；写 `.git/description` 出卡（`git: true`、`remember: "path"`），「本会话内」后同一位置不再问，写其他文件直接放行；`ls` 不请求审核模型、`setWriteMode("ask")` 被拒；群里甲选「本群内」后乙同一命令不出卡，清空记录后重新询问。
 - Windows `verify-readonly-commands-windows.mjs`：见 `windows-verification.md`。
-- `testing/permissions.test.mjs`：只读命令只在自动编辑放行、拒绝规则与凭据与只读档优先、对 MCP 无效；`.git` 写入各档位、「允许写入工作区」放不过、固定位置能放行、读取不受影响；四档默认表、凭据位置（含项目内 `.npmrc` 不受限）、工作区外、拒绝规则优先于完全访问、复合命令不匹配前缀允许规则、分词与前缀；完整命令多一个字不命中且不作拒绝用；固定位置只放行同一路径（分隔符与大小写不敏感），凭据位置不能借它放行。
+- `testing/permissions.test.mjs`：只读命令只在自动编辑放行、拒绝规则与凭据与只读档优先、对 MCP 无效；`.git` 写入各档位、「允许写入工作区」放不过、固定位置能放行、读取不受影响；三档默认表、`migrateWriteMode` 与未迁移的 `ask` 按只读、凭据位置（含项目内 `.npmrc` 不受限）、工作区外、拒绝规则优先于完全访问、复合命令不匹配前缀允许规则、分词与前缀；完整命令多一个字不命中且不作拒绝用；固定位置只放行同一路径（分隔符与大小写不敏感），凭据位置不能借它放行。
 - `testing/permission-rules.test.mjs`：按工作区持久化、去重、并发写入、损坏文件抛错；完整命令与固定位置的保存、读回、去重、删除，拒绝形式与相对路径被拒。
 - `testing/edit-command-desktop.test.mjs`：复合命令 `remember === "command"` 且无 `prefixes`，本会话内第二次不询问；工作区外写入「始终」得到 `{ path }` 规则，同一路径不询问、另一路径询问；运行中切换档位对等待项的四种结果。
-- `testing/permission-approval.test.mjs`（真实 Main、worker 与回环模型）：四档下 `write_report` 的行为；本会话允许只在本会话生效；始终允许作用于工作区，删除后恢复询问；拒绝规则在完全访问下生效；规则文件损坏时降级为询问。
+- `testing/permission-approval.test.mjs`（真实 Main、worker 与回环模型）：三档下 `write_report` 的行为与 `setWriteMode("ask")` 被拒；命令（`node --version`）的本会话允许只在本会话生效、始终允许作用于工作区、删除后恢复询问，首张卡 `review` 为 `{ reason: "测试缺省不放行" }`；拒绝规则在完全访问下生效；规则文件损坏时降级为询问。
+- `testing/auto-review.test.mjs`：`reviewContext` 的首条 system、环境、工作区、`<user_request>`、`<tool_call>`（命令与 MCP）与截断（命令 4000、用户消息 2000，超出加「…」），没有用户消息时注明；`parseReview` 的纯 JSON、围栏、理由折叠与 120 字、各种不合格输入；`runReview` 的结果、读不懂、error 事件与取消。
+- `testing/auto-review-desktop.test.mjs`（真实 Main、worker 与两个回环模型）：放行不出卡、命令运行、审核请求带命令与用户消息且关闭推理、`tool-review` 帧带理由；同命令第二次不再请求审核；不放行、读不懂、401、超时（约 20 秒）各出卡并带对应 `review`；工作区外写入出卡不审核；关闭审核出卡不审核；另选审核模型后请求发给它，删除服务商后 `missing` 为真并回落当前模型；设置校验与重启后保留；旧资料 `ask`（会话、草稿缺省、伙伴、自动化）重启后为 `auto`，自动化文件已改写。
+- 回环模型（`testing/mock-model.mjs`）按系统提示含「审核工具调用」识别审核请求，记在 `observations.reviews`，由 `reviewReply(body, model)` 应答，缺省 `{"allow": false, "reason": "测试缺省不放行"}`，既有审批断言因此照旧出卡。
 - `testing/mcp.test.mjs`：stdio 连接、关闭后进程退出、密钥不落明文、stderr 失败原因、`.mcp.json` 信任与文件变化、导入只认 `mcpServers`、改名导入、密钥无法解密只标记该项。
 - `testing/mcp-oauth.test.mjs`（`fixtures/mcp-oauth-server.mjs`）：需要登录 → 授权 → 调用 → 刷新 → 退出登录；注册、换令牌、调用都经过注入的 fetch；取消登录后不保存令牌；回调在 `openExternal` 返回之前送达时登录仍完成。
 - `testing/mcp-desktop.test.mjs`：审批与始终允许、调研子代理只拿只读工具、运行中停用服务报「未连接」、只读档不提供 MCP。
 - Windows `verify-mcp-permissions-windows.mjs`：`.cmd` 启动 stdio、DPAPI 无明文、键盘审批、规则删除、`.mcp.json` 信任、660 像素深色、退出后无残留进程。
-- Windows `verify-ink-session-windows.mjs`：复合命令「本会话内」后不再询问；多行命令「始终」后规则页显示「完整命令」与首行、删除后再次询问；运行中切到完全访问（菜单内确认）放行等待项、切到只读拒绝；工作区写入两种范围的规则说明全文。
+- Windows `verify-ink-session-windows.mjs`：复合命令「本会话内」后不再询问；多行命令「始终」后规则页显示「完整命令」与首行、删除后再次询问；运行中切到完全访问（菜单内确认）放行等待项；切回自动编辑后命令卡带「AI 审核」一行，切到只读拒绝。
+- Windows `verify-auto-review-windows.mjs`：见 windows-verification.md「AI 自动审核」。
 
 ## Scenario: 工作区编辑与命令工具
 
@@ -946,7 +974,7 @@ encodeText(text, bom) // → Buffer
 
 ### 5. Scenarios and Examples
 
-- Normal：请求批准档，`edit_file` 弹出「允许编辑文件？」，卡片显示「+2 −1 行」和预览；批准后变更卡显示「已修改 · 可撤销」，按单个文件撤销后内容逐字节一致。
+- Normal：自动编辑下 `edit_file` 改工作区外的文件，弹出「允许编辑文件？」，卡片显示「+2 −1 行」和预览；批准后变更卡显示「已修改 · 可撤销」，按单个文件撤销后内容逐字节一致。
 - Base：自动编辑档，工作区内编辑不询问；`npm test` 询问，选「始终」并按前缀「npm test」记住后不再询问。后台启动 `node server.mjs`，右栏显示「命令 · …」并可停止。
 - Incorrect use：`shell-job` 帧把命令编号放在 `id` 字段，覆盖了 `hostCall` 的帧 ID，回帧对不上，`command_job` 永远等待。
 - Correct handling：命令编号放在 `job` 字段，帧 `id` 只用于对应回帧。
@@ -2422,7 +2450,7 @@ approvals.set(id, { prompt, request, workspace, finish }) // decide-approval 用
   - WSL 主目录下，其他发行版与网络路径为空；
   - 其余情况与工具路径相同。
 - 模型工具：
-  - `read_text_file` 等文件工具经 `allowRead` 判断。附加目录内且 `checkRoot` 通过时不审批；失效时按工作区外请求批准。
+  - `read_text_file` 等文件工具经 `allowRead` 判断。附加目录内且 `checkRoot` 通过时不审批；失效时按工作区外询问。
   - 无 `path` 的 `search_files` / `find_files` 依次搜索主目录与有效附加目录，共用预算与上限，附加目录用自身的 `.gitignore`。
   - `inspect_excel` / `analyze_excel` / `write_report` / `list_workspace` 在 `workspaceTools` 内部用 `folderTarget` 换成所属目录。worker 的 `resolveInput` 只解析对话附件。
 - 右栏与 Git：
@@ -2453,7 +2481,7 @@ approvals.set(id, { prompt, request, workspace, finish }) // decide-approval 用
   - 「本轮改动」显示「数据/表.csv」，`open` 为 `:<id>/表.csv`。
 - Base：没有附加目录时，所有路径不带前缀，`withFolders` 给出空数组，系统提示没有「附加目录」段，文件树没有主目录行，行为与单目录相同。
 - Base：同一目录移除后再添加，ID 相同，历史里的 `file::<id>/…` 引用恢复可用。
-- Incorrect：在 worker 的 `resolveInput` 里把附加目录内的绝对路径换成所属目录。`read_text_file` 第一步就调用它，目录失效时会直接报「工作区位置已变化」，不再按工作区外请求批准。Correct：换算只放在 `workspaceTools` 内部（`folderTarget`），文件工具走 `allowRead`。
+- Incorrect：在 worker 的 `resolveInput` 里把附加目录内的绝对路径换成所属目录。`read_text_file` 第一步就调用它，目录失效时会直接报「工作区位置已变化」，不再按工作区外询问。Correct：换算只放在 `workspaceTools` 内部（`folderTarget`），文件工具走 `allowRead`。
 - Incorrect：审批卡与记住方式用 `withFolders`、裁决用 `liveFolders`。失效目录里的读取被询问后，卡片显示「数据/x.txt」，「始终」保存了工作区写入规则。Correct：三者共用 `authorizeTool` 算出的同一份 `liveFolders`，并随审批项保存。
 - Incorrect：把「目录名/相对路径」交给模型。模型再用它调用工具时按主目录解析，可能读到主目录里同名的文件。Correct：模型只看绝对路径，显示名只给用户。
 
@@ -2463,13 +2491,13 @@ approvals.set(id, { prompt, request, workspace, finish }) // decide-approval 用
   - 拆分与拼接、未知 ID、前缀路径交给主目录函数被拒（「只接受工作区内的相对路径」）；
   - 同名显示名；排序不匹配目录 ID；
   - `approveFolder` 的全部拒绝分支与上限；`commandPath` 各组合；
-  - 文件工具在附加目录内读取不审批、写入经审批；无起点搜索覆盖附加目录并用其 `.gitignore`，结果为绝对路径；目录换成另一个后读取请求批准；
+  - 文件工具在附加目录内读取不审批、写入经审批；无起点搜索覆盖附加目录并用其 `.gitignore`，结果为绝对路径；目录换成另一个后读取要批准；
   - 「本轮改动」的 `label`、`open` 与撤销副本在 `附加目录/<label>/` 下；
   - 右栏搜索跳过失效目录。
 - `testing/multi-root-host.test.mjs`（真实 Main、worker 与回环模型）：
   - 草稿添加并登记；面板各接口对 `:<id>` 路径可用；路径菜单有「从工作区移除」；
   - 附件说明为绝对路径；系统提示列出附加目录、附加目录的 `FLOWER.md` 不生效；
-  - 自动编辑不询问；请求批准的审批卡 `file` 为「数据/表.csv」、`remember === "workspace"`；
+  - 自动编辑不询问；附加目录被换成另一个后读写按工作区外询问，审批卡 `file` 为绝对路径、`remember === "path"`，等批准时不能移除附加目录；
   - `inspect_excel` 读附加目录的工作簿；同一工作区的新会话与自动化同样生效；
   - 目录被换成同名的另一个目录后，读写审批卡的 `file` 为绝对路径、`remember === "path"`；
   - 运行中移除被拒；重启后保持；移除后按工作区外询问。
@@ -2602,7 +2630,7 @@ submit_plan({ title: string(1..60 字), plan: string(1..20000) })
   - 开关与「/plan」；完全访问档下的只读；
   - 卡片的 Markdown、档位说明、只读提示、「更改」与「复制」；
   - 修改意见与被取代；重启后批准；
-  - 请求批准档的排队批准（标「批准计划」、无插话与编辑按钮）与审批；
+  - 排队批准（标「批准计划」、无插话与编辑按钮）与执行中命令的审批；
   - 开关关闭时授权不变；卡内报错没有 IPC 前缀；深色 660 宽。
 
 ## Scenario: 目标模式：开关、续轮、清单与目标条
@@ -2676,7 +2704,7 @@ update_goal({ status: "complete" | "blocked", summary: 1..2000 })               
 
 - Normal：打开开关发「核对两张报价表」，第 1 轮更新清单，空闲后自动续出第 2、3 轮（分隔行「继续目标 · 第 2 轮」，目标条「3 万 tokens · N 秒」），第 3 轮 `update_goal complete`，目标条显示已完成与依据，系统通知只有一次「目标已完成」。
 - Base：
-  - 请求批准档下第 1 轮待审批，期间 `rounds` 仍为 1，允许后接着做；
+  - 自动编辑下第 1 轮待审批（单测跑命令、Windows 写工作区外的文件），期间 `rounds` 仍为 1，允许后接着做；
   - tokens 预算 1 万：第 1 轮两次请求共 1 万，第 2 轮的说明带「已用 10000 tokens（预算 10000）」与「tokens 预算已用完，这是最后一轮」，结束为「预算用完」、进度「1.5 万 / 1 万 tokens」；「再给 1 万 tokens」后预算为 2 万；
   - 升级：0.1.13 留下的 `goalDraft: { rounds: 20 }` 读成 `{}`；按轮数停在 `limited` 的目标显示「继续」，继续后不限；
   - 某轮只回文字：暂停等回复，用户回复「用 A」即恢复并计为下一轮；
@@ -2690,8 +2718,8 @@ update_goal({ status: "complete" | "blocked", summary: 1..2000 })               
 
 - `testing/goal-mode.test.mjs`：上限校验与读取（`{}` 合法、`rounds` 与非法 tokens 被拒、`active` 转 `paused`）；升级（旧 `rounds` 去掉、tokens 保留、按轮数用完的目标继续后不限、`storedGoalDraft`）；开关与开始、第 1 轮标记与说明（不带 `limit`）；续轮只在空闲时提交、中间轮 `quiet`；不设预算时连续 25 轮不收尾；tokens 预算收尾、「目标预算已用完」、`resume` 加一份；等回复与回复后恢复、停止、失败、用户暂停；完成与卡住的提醒、清单替换；结束后迟到终态、续轮提交失败、`pauseAll`；早到的开始、工具调用与终态。
 - `testing/goal-tools.test.mjs`：参数校验、交给 Main 的字段、`update_goal` 的 `terminate`、取消、目标说明长度。
-- `testing/goal-mode-desktop.test.mjs`（真实 Main、Host、worker 与回环模型，每次对话请求报 5000 tokens）：开关与计划互斥、缺省待发 `{}`；三轮做到完成（系统提示、第 1 轮与续轮的说明、历史行的 `goal: { round, continued? }`、只提醒一次）；侧边追问与目标轮派出的子代理没有目标工具；请求批准档等审批、传 `rounds` 被拒、tokens 预算 1 万收尾、「继续」后预算 2 万、等回复、开关锁住、回复后恢复；计划卡转目标的提示与批准说明；重启后已暂停且清单保留。
-- Windows `verify-goal-mode-windows.mjs`：开关与「/goal」、「调整预算」只有一栏且留空为不限；自动续轮的分隔行「第 k 轮」、进度「3 万 tokens · N 秒」、依据与清单、只提醒一次；请求批准档等审批、tokens 预算 1 万用完为「预算用完」与「再给 1 万 tokens」、等回复与开关停用、回复后恢复；暂停与停止；重启后已暂停；计划卡转目标；深色 660 宽不溢出。
+- `testing/goal-mode-desktop.test.mjs`（真实 Main、Host、worker 与回环模型，每次对话请求报 5000 tokens）：开关与计划互斥、缺省待发 `{}`；三轮做到完成（系统提示、第 1 轮与续轮的说明、历史行的 `goal: { round, continued? }`、只提醒一次）；侧边追问与目标轮派出的子代理没有目标工具；等审批（自动编辑下的命令）、传 `rounds` 被拒、tokens 预算 1 万收尾、「继续」后预算 2 万、等回复、开关锁住、回复后恢复；计划卡转目标的提示与批准说明；重启后已暂停且清单保留。
+- Windows `verify-goal-mode-windows.mjs`：开关与「/goal」、「调整预算」只有一栏且留空为不限；自动续轮的分隔行「第 k 轮」、进度「3 万 tokens · N 秒」、依据与清单、只提醒一次；等审批（写工作区外的文件）、tokens 预算 1 万用完为「预算用完」与「再给 1 万 tokens」、等回复与开关停用、回复后恢复；暂停与停止；重启后已暂停；计划卡转目标；深色 660 宽不溢出。
 
 ## Scenario: WSL 助手：WSL 工作区的批量读取与诊断
 
@@ -2934,7 +2962,7 @@ webSearchSettings() /* → view() */ / setWebMode(mode) /* → view() */ / saveW
   - 联网方式迁移（旧服务、旧代搜、代搜缺选择、旧「关闭」、空文件、已有 `mode`）；没有文件时不写盘；只改方式时服务与已加密的 Key 不变；
   - `model` 的保存、没传时沿用、传了无效时拒绝且文件不变、`available`/`searchModel` 与缺少选择时服务按 Tavily。
 - `testing/native-search.test.mjs`：不按地址判断，缺省、`auto`、`on` 为开启，`off` 为关闭；各接口字段；四类事件的记录与上限；经 `openModelStream`：摘要请求不加字段且与关闭时逐字节相同、Chat 400 后去字段重试并只通知一次、`searchFallback: false` 时被拒只发 1 次请求并以失败结束、用量带 `search`；Claude 格式的服务端搜索块被跳过而搜索词、来源与次数被记下；DeepSeek：按模型名（大小写不限、不看地址）追加 `deepseek_web_search` 与提示、不带 `web_search_options`、`developer` 角色与无系统消息时的提示位置、不改原请求体、智谱地址优先、Claude 格式与非 DeepSeek 不变，记录器解析 `server_tool_calls`/`usage.server_tool_use` 且读网页不计，经 `openModelStream` 正文不受影响、被拒重发的请求既没有工具也没有提示。
-- `testing/permissions.test.mjs`、`testing/permission-rules.test.mjs`：`web` 的四档默认、按网站的会话允许与规则、拒绝规则在完全访问下生效；`webHost` 规范化；`browser` 的四档默认（`read`、`ask`、`allow`、`allow`）、与 `web` 规则互不通用、`{ host }` 规则可存。
+- `testing/permissions.test.mjs`、`testing/permission-rules.test.mjs`：`web` 的三档默认、按网站的会话允许与规则、拒绝规则在完全访问下生效；`webHost` 规范化；`browser` 的三档默认（`read`、`allow`、`allow`）、与 `web` 规则互不通用、`{ host }` 规则可存。
 - `testing/usage.test.mjs`：`search` 并入本轮、去重、重读后仍在。
 - `testing/web-access-desktop.test.mjs`（真实 Main、Host、worker）：
   - 审批与记住、跨网站再审批、拒绝不请求、「始终」写规则；
@@ -3254,7 +3282,7 @@ avatarPresets            // ["a01", …, "a12"]：内置头像 ui/partner-avatar
 partners/index.json      // { version: 1, partners: [Partner] }，最多 30 位
 Partner = { id, name /* 1–20，fold 唯一 */, intro /* ≤80 单行 */, persona /* ≤4000 多行 */,
   avatar: { preset: "a01"…"a12" } | { image: "<id>-<时间>.png" },
-  writeMode: "read"|"ask"|"auto"|"full", model?: { serviceId, modelId }, template?: "review"|"test"|"docs"|"research", createdAt, updatedAt }
+  writeMode: "read"|"auto"|"full"（旧值 "ask" 读为 "auto"）, model?: { serviceId, modelId }, template?: "review"|"test"|"docs"|"research", createdAt, updatedAt }
 partners/avatars/<id>-<时间>.png   // Main 用 nativeImage 居中裁正方形、缩到 256 以内的 PNG
 // memory.mjs 的伙伴笔记
 memory-partners.json     // { schemaVersion: 1, partners: { [partnerId]: { next, entries: [{ entry: "p<n>", text, updatedAt }], tidiedAt?, changedAt?, clearedAt? } } }
@@ -3419,7 +3447,7 @@ groupHistory(id) → messages（member 带 record：lane 那一轮的历史行�
 
 ### 5. Scenarios and Examples
 
-- Normal：三位伙伴（审查只读、测试请求批准、文档自动编辑）建群；发「@审查 看下登录页」只有审查被问，提示末行「用户点名请你回答。」，系统提示有【伙伴身份】与【群聊】段、没有浏览器说明；发「大家觉得呢」：审查发言，测试 NO_REPLY（不留痕），文档「@测试 你补一下」，测试被接力（「「文档」点名请你接着说。」）后发言；第二圈审查、文档都看到新内容被问，都不说，结束行「伙伴们说完了」。
+- Normal：三位伙伴（审查只读、测试与文档自动编辑）建群；发「@审查 看下登录页」只有审查被问，提示末行「用户点名请你回答。」，系统提示有【伙伴身份】与【群聊】段、没有浏览器说明；发「大家觉得呢」：审查发言，测试 NO_REPLY（不留痕），文档「@测试 你补一下」，测试被接力（「「文档」点名请你接着说。」）后发言；第二圈审查、文档都看到新内容被问，都不说，结束行「伙伴们说完了」。
 - Base：测试等审批时用户发「@文档 你来」：测试说完后这一轮剩下的不再问，另开一轮只问文档；成员的占位从开始回答时就在记录里，插话的用户消息排在它后面。
 - Base：重启时测试正在等审批：重启后那条为 `interrupted`，`state.group.running` 为 false，不自动继续。
 - Incorrect use：群聊面板的输入区沿用 `.composition`，选中群时会话区按首页处理，`.workbench[data-home="true"] .composition` 的上下留白套到群聊上，出审批卡时消息区被挤成 0 高、输入框底部被裁掉。
@@ -3438,7 +3466,7 @@ groupHistory(id) → messages（member 带 record：lane 那一轮的历史行�
 - `testing/group-turns.test.mjs`：@ 识别（最长名字、所有人、邮箱）；点名与 @所有人只走一遍；开放接话的多圈、轮到时跳过没有新内容的成员、3 圈上限；接力与 10 条上限；停止；`turnInput` 各原因、第一次、截断；`finalReply` 只取本轮最后一条；`silent`；`unseen`。
 - `testing/groups.test.mjs`：字段校验；追加、修改、清空、删除与重启读回；1000 条上限与 running 改 interrupted 并写回；损坏备份、版本未知不写盘、不合规条目丢弃。
 - `testing/request-history.test.mjs`：群请求的 `spokenInput` 只返回 `group.spoken`，接力请求为空。
-- `testing/group-chat-desktop.test.mjs`（真实 Main、worker 与回环模型）：建群与拒绝、群不进会话列表；点名与提示段；开放接话、NO_REPLY 不留痕、接力与第二圈；只读拒绝写入、请求批准的审批带 `member` 与 `group`、改伙伴权限下一次生效；lane 写笔记进伙伴笔记；插话重排与顺序；停止，以及停止后立刻再发（结束行之后另开一轮、没有残留的 running 占位）；成员在跑时 `git-pull` 被 `workspaceBusy` 拦下；继续讨论；重启后中断；删伙伴移出与不足 2 位；改名加人、清空、删群与 lane 文件清理。另一项：伙伴资料读不出（版本 2 的 `index.json`）时 `state.group.blocked` 为原因原文，发送与继续讨论报同样的原因。
+- `testing/group-chat-desktop.test.mjs`（真实 Main、worker 与回环模型）：建群与拒绝、群不进会话列表；点名与提示段；开放接话、NO_REPLY 不留痕、接力与第二圈；只读拒绝写入、写工作区外文件的审批带 `member` 与 `group`、改伙伴权限下一次生效；lane 写笔记进伙伴笔记；插话重排与顺序；停止，以及停止后立刻再发（结束行之后另开一轮、没有残留的 running 占位）；成员在跑时 `git-pull` 被 `workspaceBusy` 拦下；继续讨论；重启后中断；删伙伴移出与不足 2 位；改名加人、清空、删群与 lane 文件清理。另一项：伙伴资料读不出（版本 2 的 `index.json`）时 `state.group.blocked` 为原因原文，发送与继续讨论报同样的原因。
 - `testing/partner-group-journey-desktop.test.mjs`（父任务整体验收，一个资料目录走完全程）：伙伴私聊记的笔记在群里只进它自己的提示，群里记的只进它自己的笔记并回到它的私聊，负责人拟计划带自己的笔记，分工产物与交接留在群里，重启后都在；`memoryPrompt` 带上所有伙伴的笔记时这项失败。
 - Windows `verify-group-chat-windows.mjs`：见 `windows-verification.md`。
 
@@ -3518,7 +3546,7 @@ startGroupPlan(id, planId) / resolveGroupPlan(id, planId, "retry"|"skip"|"stop")
 
 ### 5. Scenarios and Examples
 
-- Normal：群「审查（只读）、开发（自动编辑）、测试（请求批准）」，负责人设为开发；「安排分工：把 a.txt 改成新版并补测试」→ 开发只读调研后提交 4 步，计划卡「开发 拟 · 4 步」，工作区有 1 个未提交改动时提醒，审查的两步标「只读」；第 2 步换成测试、删第 3 步、改第 4 步说明；发「测试那步也要跑一遍」→ 旧卡「已重拟」，新卡 3 步、`notes` 带这条意见；开始 → 开发写 a.txt 交接「改好了 a.txt」（文件 a.txt）→ 测试等批准时用户补充「别动样式」→ 测试交接（文件 b.txt）→ 审查的提示带前两步交接、文件与「- 测试那步也要跑一遍 / - 别动样式」→ 卡「已完成 · 3 步」，结束行「分工完成」。
+- Normal：群「审查（只读）、开发与测试（自动编辑，测试先跑要批准的命令）」，负责人设为开发；「安排分工：把 a.txt 改成新版并补测试」→ 开发只读调研后提交 4 步，计划卡「开发 拟 · 4 步」，工作区有 1 个未提交改动时提醒，审查的两步标「只读」；第 2 步换成测试、删第 3 步、改第 4 步说明；发「测试那步也要跑一遍」→ 旧卡「已重拟」，新卡 3 步、`notes` 带这条意见；开始 → 开发写 a.txt 交接「改好了 a.txt」（文件 a.txt）→ 测试等批准时用户补充「别动样式」→ 测试交接（文件 b.txt）→ 审查的提示带前两步交接、文件与「- 测试那步也要跑一遍 / - 别动样式」→ 卡「已完成 · 3 步」，结束行「分工完成」。
 - Base：第 1 步请求 401 → 卡「暂停 · 第 1 步失败」，侧栏不显示进行中；重试后第 1 步完成、第 2 步失败，跳过 → 第 3 步提示里第 2 步标「（已跳过）」→ 完成。
 - Base：执行中等批准时关掉 Flower → 重启后计划 `stopped`、那步 `interrupted`、交接发言 `interrupted`，不自动继续。
 - Incorrect use：计划卡标题按 `Math.max(进行中的下标, 第一个等待的下标)` 算当前第几步，有一步进行中、后面还有等待时显示成后一步。

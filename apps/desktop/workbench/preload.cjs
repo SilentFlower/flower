@@ -32,6 +32,7 @@ contextBridge.exposeInMainWorld("flower", {
 	deleteMemorySummary: (workspaceId, session) => invoke("memory-delete-summary", workspaceId, session),
 	clearMemory: (input) => invoke("memory-clear", input),
 	saveCompaction: (auto, threshold) => invoke("save-compaction", auto, threshold),
+	setAutoReview: (input) => invoke("set-auto-review", input),
 	saveProxy: (mode, url) => invoke("save-proxy", mode, url),
 	diagnostics: () => invoke("diagnostics"),
 	openLogFolder: () => invoke("open-log-folder"),

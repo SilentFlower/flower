@@ -14,6 +14,8 @@ assert(
 );
 const executablePath = resolve(exeArg);
 const evidence = resolve(evidenceArg);
+// 自动编辑下改工作区外的文件要批准，用它构造等待批准的会话。
+const outsideNotes = join(evidence, "外部-notes.txt");
 const profile = join(evidence, "profile");
 // 五个工作区：两个同名的「资料」检查区分路径，「市场调研」归档唯一会话后成为空组。
 const ws = {
@@ -73,7 +75,7 @@ const server = createServer(async (req, res) => {
 						type: "function",
 						function: {
 							name: "edit_file",
-							arguments: JSON.stringify({ path: "notes.txt", edits: [{ oldText: "旧", newText: "新" }] }),
+							arguments: JSON.stringify({ path: outsideNotes, edits: [{ oldText: "旧", newText: "新" }] }),
 						},
 					},
 				],
@@ -93,7 +95,7 @@ await once(server, "listening");
 const baseUrl = `http://127.0.0.1:${server.address().port}/v1`;
 await mkdir(evidence);
 for (const path of Object.values(ws)) await mkdir(path, { recursive: true });
-await writeFile(join(ws.contract, "notes.txt"), "旧");
+await writeFile(outsideNotes, "旧");
 let app;
 let page;
 const by = (id) => page.locator(`#${id}`);
@@ -366,8 +368,6 @@ try {
 	await rowOf("合同条款比对").locator(".session-row").click();
 	await until(async () => (await state()).selected === (await sessionId("合同条款比对")), "选中合同会话");
 	await newDraft();
-	const draftId = (await state()).selected;
-	await page.evaluate((id) => window.flower.setWriteMode(id, "ask"), draftId);
 	await by("prompt").fill("编辑文件 notes");
 	await clickSend(page);
 	await until(async () => (await state()).sessions.some(({ awaitingWrite }) => awaitingWrite), "等待批准");

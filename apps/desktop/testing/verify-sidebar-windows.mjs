@@ -145,7 +145,8 @@ try {
 		modelId: fixture.modelId,
 	});
 	const a = await chooseWorkspace(roots[0], "甲组验收");
-	await setMode("ask");
+	// 自动编辑下命令要批准（回环模型的审核缺省不放行），用它构造待审批的运行。
+	await setMode("auto");
 	await page.locator("#new-session").click();
 	await page.waitForFunction(() => window.flower.state().then(({ draft }) => Boolean(draft)));
 	const a2 = (await state()).draft.id;
@@ -221,11 +222,11 @@ try {
 	results.push("折叠、工作区路径搜索和标题搜索可组合，切换保留查询，退出搜索恢复折叠，Enter 打开实际结果");
 
 	await openSession(a);
-	assert.equal((await state()).writeMode, "ask");
+	assert.equal((await state()).writeMode, "auto");
 	await page.locator("#composer-add").click();
 	await page.locator("#file").click();
 	await page.waitForFunction(() => document.querySelector("#attachment")?.textContent === "orders.xlsx");
-	const waiting = await submitted("权限验收侧栏切换");
+	const waiting = await submitted("权限验收侧栏切换命令");
 	await page.locator("#write-approval").waitFor();
 	const queuedText = "权限验收读取文本排队";
 	await draft().fill(queuedText);
@@ -264,7 +265,7 @@ try {
 	assert.equal(await view().getAttribute("aria-pressed"), "true");
 	assert.equal(await groups().count(), 2);
 	assert.equal((await state()).selected, a);
-	assert.equal((await state()).writeMode, "ask");
+	assert.equal((await state()).writeMode, "auto");
 	assert.deepEqual(await nativePicks(), [0, 0]);
 	// 折叠状态保存在本机：重启前折叠的 A 组仍折叠，组头标出其中有当前会话。
 	assert.equal(await groupAt(roots[0]).locator(".workspace-group-toggle").getAttribute("aria-expanded"), "false");

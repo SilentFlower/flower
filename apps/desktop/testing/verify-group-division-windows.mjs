@@ -49,6 +49,8 @@ const propose = (summary, steps) => ({
 	toolCall: { name: "propose_division", args: { summary, steps: steps.map(([member, task]) => ({ member, task })) } },
 });
 const write = (path) => ({ toolCall: { name: "write_file", args: { path, content: path } } });
+// 「测试」是自动编辑：先跑一条命令出审批卡（回环模型的审核缺省不放行），批准后再写工作区里的文件。
+const check = { toolCall: { name: "run_command", args: { command: "node --version" } } };
 const fault = () => model.faults.push({ status: 401, body: { error: { message: "invalid key" } } });
 
 const results = [];
@@ -136,7 +138,7 @@ async function boot() {
 }
 
 try {
-	step("准备：启动候选包，配置模型，建三位伙伴（审查只读、开发自动编辑、测试请求批准）与群");
+	step("准备：启动候选包，配置模型，建三位伙伴（审查只读、开发与测试自动编辑）与群");
 	await boot();
 	await evaluate(
 		(baseUrl) => window.flower.saveModel({ serviceId: "", name: "主服务", baseUrl, modelId: "local-test", apiKey: "" }),
@@ -146,7 +148,7 @@ try {
 	for (const [name, writeMode, preset] of [
 		["审查", "read", "a01"],
 		["开发", "auto", "a02"],
-		["测试", "ask", "a03"],
+		["测试", "auto", "a03"],
 	])
 		ids[name] = (
 			await evaluate((input) => window.flower.savePartner(input), {
@@ -262,7 +264,7 @@ try {
 	step("五、开始：逐步交接，第 2 步等批准时补充一句，交接贴进群里（第 N 步交接、文件标签），全部完成");
 	calls.length = 0;
 	script("开发", write("a.txt"), { text: "改好了 a.txt，下一位注意编码。" });
-	script("测试", write("b.txt"), { text: "b.txt 写好了，测试已跑。" });
+	script("测试", check, write("b.txt"), { text: "b.txt 写好了，测试已跑。" });
 	script("审查", { text: "审查通过。" });
 	await lastCard().getByRole("button", { name: "开始", exact: true }).click();
 	await by("write-approval").waitFor();
@@ -363,7 +365,7 @@ try {
 	);
 	await divide("写 c");
 	plan = await planCard(4);
-	script("测试", write("c.txt"));
+	script("测试", check, write("c.txt"));
 	await lastCard().getByRole("button", { name: "开始", exact: true }).click();
 	await by("write-approval").waitFor();
 	await lastCard().getByRole("button", { name: "停止", exact: true }).click();
@@ -385,7 +387,7 @@ try {
 	script("开发", propose("写 d", [["测试", "写 d.txt"]]));
 	await divide("写 d");
 	plan = await planCard(5);
-	script("测试", write("d.txt"));
+	script("测试", check, write("d.txt"));
 	await lastCard().getByRole("button", { name: "开始", exact: true }).click();
 	await by("write-approval").waitFor();
 	await limit(app.close(), "关闭应用");

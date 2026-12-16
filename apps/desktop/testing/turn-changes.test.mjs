@@ -186,7 +186,7 @@ test("真实 worker 写后失败仍可从账本回读，Main 按所选会话、�
 	assert.equal((await current.turnChanges(session, requestId)).canUndo, false);
 	await assert.rejects(() => current.undoTurnChanges(session, requestId), /只读/);
 	assert.equal(desktop.prompts.length, 0);
-	await current.setWriteMode(session, "ask");
+	await current.setWriteMode(session, "auto");
 	assert.equal((await current.turnChanges(session, requestId)).canUndo, true);
 	assert.equal(await readFile(join(workspace.root, change.path), "utf8"), "# 正式产物\n\n来源依据");
 	// 确认在变更卡片内完成，Main 不再弹系统对话框。

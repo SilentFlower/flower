@@ -22,7 +22,7 @@ async function until(check, timeout = 10000) {
 }
 
 /**
- * 启动工作台与本机模型。提问含「慢：」时挂起到 release 放行；「编辑文件」调用编辑工具以产生写入审批。
+ * 启动工作台与本机模型。提问含「慢：」时挂起到 release 放行；「编辑文件」编辑工作区外的 notes.txt 以产生写入审批。
  * @returns {Promise<object>} 工作台、目录、放行函数与等待终态的辅助
  */
 async function setup(t) {
@@ -36,7 +36,12 @@ async function setup(t) {
 			if (last.role === "tool") return { text: "已改好。" };
 			const prompt = textOf(messages.findLast(({ role }) => role === "user"));
 			if (prompt.includes("编辑文件"))
-				return { toolCall: { name: "edit_file", args: { path: "notes.txt", edits: [{ oldText: "旧", newText: "新" }] } } };
+				return {
+					toolCall: {
+						name: "edit_file",
+						args: { path: join(root, "notes.txt"), edits: [{ oldText: "旧", newText: "新" }] },
+					},
+				};
 			if (prompt.startsWith("慢：")) await new Promise((resolve) => held.set(prompt, resolve));
 			return { text: `回答：${prompt}` };
 		},
@@ -206,9 +211,8 @@ test("免打扰：完成不发通知不闪烁但标未读，等待批准仍提�
 	assert.deepEqual(desktop.flashes, []);
 	assert.equal(sessionOf(await api.state(), first).indicator, "done");
 
-	// 等待批准照常提醒。
-	await writeFile(join(workspace, "notes.txt"), "旧");
-	await api.setWriteMode(first, "ask");
+	// 等待批准照常提醒（自动编辑下改工作区外的文件要批准）。
+	await writeFile(join(workspace, "..", "notes.txt"), "旧");
 	const edit = await api.submit(first, "编辑文件");
 	const { approval } = await desktop.state((state) => state.approval?.requestId === edit.requestId);
 	assert.equal(desktop.notices.length, 1);

@@ -7,7 +7,7 @@ import { startMockModel } from "./mock-model.mjs";
 import { clickSend } from "./workspace-chip.mjs";
 
 // 目标模式的 Windows 实机验收：开关与「/goal」、待发预算、自动续轮与分隔行、清单与依据、只提醒一次、
-// 请求批准档等审批、tokens 预算与「再给 N tokens」、等回复与回复后恢复、暂停与停止、重启后已暂停、计划卡转目标、深色窄窗。
+// 等审批、tokens 预算与「再给 N tokens」、等回复与回复后恢复、暂停与停止、重启后已暂停、计划卡转目标、深色窄窗。
 const [productArg, evidenceArg, toolingArg] = process.argv.slice(2);
 assert(
 	process.platform === "win32" && toolingArg,
@@ -39,6 +39,8 @@ const todos = (items) => ({
 });
 const finish = (status, summary) => ({ toolCall: { name: "update_goal", args: { status, summary } } });
 const write = (path, content) => ({ toolCall: { name: "write_file", args: { path, content } } });
+// 自动编辑下写工作区外的文件要批准，用它构造待审批的一轮。
+const outsideNote = join(evidence, "外部笔记.md");
 async function reply(messages) {
 	const system = text(messages.find(({ role }) => role === "system" || role === "developer"));
 	const user = text(messages.findLast(({ role }) => role === "user"));
@@ -75,7 +77,7 @@ async function reply(messages) {
 	if (objective.startsWith("写笔记")) {
 		if (last.role === "tool") return { text: "写好了。" };
 		if (user.includes("这是最后一轮")) return { text: "总结：笔记已写好，还差复核。" };
-		if (round === 1) return write("笔记.md", "一\n");
+		if (round === 1) return write(outsideNote, "一\n");
 		return { text: "要用 A 方案还是 B 方案？" };
 	}
 	if (objective.startsWith("执行已批准的计划"))
@@ -279,10 +281,10 @@ try {
 	);
 
 	step(
-		"三、请求批准档等审批；tokens 预算 1 万用完后收尾为预算用完；「再给 1 万 tokens」后没调用工具的一轮暂停等回复，开关锁住，回复后恢复",
+		"三、等审批（自动编辑下写工作区外的文件）；tokens 预算 1 万用完后收尾为预算用完；「再给 1 万 tokens」后没调用工具的一轮暂停等回复，开关锁住，回复后恢复",
 	);
 	const second = await newSession();
-	await evaluate((id) => window.flower.setWriteMode(id, "ask"), second);
+	await evaluate((id) => window.flower.setWriteMode(id, "auto"), second);
 	await by("goal-mode").click();
 	await barButton("调整预算").click();
 	await bar().locator(".goal-limit input").fill("1");
@@ -327,12 +329,12 @@ try {
 	}, "回复后恢复并收尾");
 	await idle();
 	assert.deepEqual(again.limit, { tokens: 20_000 });
-	assert.equal(await readFile(join(workspace, "笔记.md"), "utf8"), "一\n");
+	assert.equal(await readFile(outsideNote, "utf8"), "一\n");
 	await barButton("结束").click();
 	await by("confirm-apply").click();
 	await until(async () => (await state()).goal === undefined, "结束目标");
 	results.push(
-		"请求批准档下待审批时停在第 1 轮，允许后接着做；tokens 预算 1 万用满后第 2 轮收尾，状态为「预算用完」、进度「1.5 万 / 1 万 tokens」；「再给 1 万 tokens」后没调用工具的一轮暂停并写明在等回复，「目标」「计划」开关停用并说明；回复后恢复续轮，第 4 轮再到预算而收尾",
+		"自动编辑下写工作区外的文件待审批时停在第 1 轮，允许后接着做；tokens 预算 1 万用满后第 2 轮收尾，状态为「预算用完」、进度「1.5 万 / 1 万 tokens」；「再给 1 万 tokens」后没调用工具的一轮暂停并写明在等回复，「目标」「计划」开关停用并说明；回复后恢复续轮，第 4 轮再到预算而收尾",
 	);
 
 	step("四、暂停与停止：暂停在当前轮结束后不再续；停止按钮结束本轮并暂停");

@@ -181,6 +181,21 @@
 	font-family: var(--mono);
 	overflow-wrap: anywhere;
 }
+/* 权限规则页顶部的 AI 自动审核：开关、说明与审核用的模型。 */
+.auto-review {
+	display: grid;
+	gap: 10px;
+	max-width: 720px;
+}
+.auto-review-note {
+	margin: 0;
+	color: var(--muted);
+	font-size: var(--text-s);
+}
+.auto-review-note[hidden],
+.auto-review .feedback:empty {
+	display: none;
+}
 /* 权限规则：工作区分组，组内「允许」「拒绝」两个子列表（R1）。 */
 .permission-workspace + .permission-workspace {
 	margin-top: 22px;

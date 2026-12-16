@@ -22,6 +22,9 @@ await mkdir(evidence);
 await mkdir(workspace);
 const original = Buffer.from("﻿标题\r\n旧内容\r\n结尾\r\n");
 await writeFile(join(workspace, "notes.txt"), original);
+// 自动编辑下改工作区外的文件要批准：用它核对编辑审批卡上的改动摘要。
+const outsideNotes = join(evidence, "外部说明.txt");
+await writeFile(outsideNotes, "标题\n旧内容\n");
 await writeFile(
 	join(workspace, "package.json"),
 	JSON.stringify({ name: "fixture", private: true, scripts: { test: "node -e \"console.log('测试通过')\"" } }),
@@ -71,6 +74,8 @@ const fixture = await startMockModel({
 		}
 		if (last.role === "tool") return { text: `结果：${textOf(last)}` };
 		const call = (name, args) => ({ toolCall: { name, args } });
+		if (input.includes("编辑外部说明"))
+			return call("edit_file", { path: outsideNotes, edits: [{ oldText: "旧内容", newText: "新内容\n追加一行" }] });
 		if (input.includes("编辑说明"))
 			return call("edit_file", { path: "notes.txt", edits: [{ oldText: "旧内容", newText: "新内容\n追加一行" }] });
 		if (input.includes("运行测试")) return call("run_command", { command: "npm test" });
@@ -228,19 +233,23 @@ try {
 	});
 	session = await openWorkspace(workspace);
 
-	// 请求批准档：编辑审批卡带改动摘要，批准后修改；变更卡逐个撤销后逐字节一致。
-	await setMode("ask");
-	let result = await send("编辑说明", async (approval) => {
+	// 自动编辑：工作区外的编辑出审批卡并带改动摘要，批准后修改。
+	await setMode("auto");
+	let result = await send("编辑外部说明", async (approval) => {
 		assert.equal(await page.locator("#write-approval-title").innerText(), "允许编辑文件？");
 		assert.match(
 			await page.locator("#write-details").innerText(),
-			/notes\.txt[\s\S]*\+2 −1 行[\s\S]*- 旧内容[\s\S]*\+ 新内容/,
+			/外部说明\.txt[\s\S]*\+2 −1 行[\s\S]*- 旧内容[\s\S]*\+ 新内容/,
 		);
 		assert.equal(approval.operation, "edit");
 		await page.screenshot({ path: join(evidence, "编辑审批-浅色.png") });
 		await page.locator("#write-allow").click();
 	});
 	assert.equal(result.approvals.length, 1);
+	assert.equal(await readFile(outsideNotes, "utf8"), "标题\n新内容\n追加一行\n");
+	// 工作区内的编辑直接放行；变更卡逐个撤销后逐字节一致。
+	result = await send("编辑说明");
+	assert.equal(result.approvals.length, 0);
 	assert.equal(await readFile(join(workspace, "notes.txt"), "utf8"), "﻿标题\r\n新内容\r\n追加一行\r\n结尾\r\n");
 	const card = page.locator(".turn-changes").last();
 	await card.locator("summary").click();
@@ -253,7 +262,7 @@ try {
 	await card.locator(".turn-changes-confirm").getByRole("button", { name: "撤销变更", exact: true }).click();
 	await fileRow.locator(".turn-changes-state", { hasText: "已恢复原内容" }).waitFor();
 	assert.deepEqual(await readFile(join(workspace, "notes.txt")), original);
-	record("请求批准档编辑：审批卡显示改动摘要，变更卡撤销后逐字节一致");
+	record("自动编辑：工作区外编辑的审批卡显示改动摘要；工作区内编辑直接放行，变更卡撤销后逐字节一致");
 
 	// 再编辑一次后手动修改，撤销时保留手动修改。
 	result = await send("编辑说明");
@@ -370,15 +379,15 @@ try {
 	session = rewound.id;
 	record("回到此处恢复其后被编辑的文件");
 
-	// 子代理：执行角色编辑并跑测试，审批显示在父会话；调研角色没有编辑与命令工具。
-	await setMode("ask");
+	// 子代理：执行角色编辑并跑测试，编辑直接放行、命令的审批显示在父会话；调研角色没有编辑与命令工具。
+	await setMode("auto");
 	result = await send("派执行子代理", async (approval) => {
 		assert.equal(approval.subagent?.role, "worker");
 		await page.locator("#write-allow").click();
 	});
 	assert.deepEqual(
 		result.approvals.map(({ category }) => category),
-		["write", "command"],
+		["command"],
 	);
 	assert.match(await readFile(join(workspace, "notes.txt"), "utf8"), /子代理改过/);
 	const calls = fixture.observations.tools.length;
@@ -386,7 +395,7 @@ try {
 	const scoutTools = fixture.observations.tools.slice(calls).find((names) => !names.includes("subagent"));
 	assert.ok(scoutTools.includes("search_files"));
 	for (const name of ["edit_file", "write_file", "run_command"]) assert.ok(!scoutTools.includes(name), name);
-	record("执行子代理编辑并跑测试，审批在父会话；调研子代理没有编辑与命令工具");
+	record("执行子代理编辑直接放行、跑命令的审批在父会话；调研子代理没有编辑与命令工具");
 
 	// 660 像素深色。
 	await page.evaluate(() => localStorage.setItem("flower.desktop.appearance.v1", JSON.stringify({ mode: "dark" })));
@@ -398,7 +407,9 @@ try {
 	await page.reload();
 	await until(async () => (await state()).ready, "重新加载后就绪");
 	assert.equal(await page.evaluate(() => document.documentElement.dataset.scheme), "dark");
-	await page.locator("#prompt").fill("编辑说明");
+	// 自动编辑下改工作区外的文件出审批卡。
+	await writeFile(outsideNotes, "标题\n旧内容\n");
+	await page.locator("#prompt").fill("编辑外部说明");
 	await clickSend(page);
 	const pending = await until(async () => (await state()).approval, "深色审批卡");
 	await page.locator("#write-approval").waitFor();

@@ -37,6 +37,7 @@ import {
 import { draftAttachments, fileReference, mergeAttachments } from "./attachment-drafts.mjs";
 import { historyReference, sentImage } from "./attachment-history.mjs";
 import { createAttention } from "./attention.mjs";
+import { reviewContext, runReview } from "./auto-review.mjs";
 import { createAutomation } from "./automation.mjs";
 import { createNotifyChannels } from "./automation-notify.mjs";
 import {
@@ -58,7 +59,7 @@ import { createGoalDriver, restoredGoal, storedGoalDraft } from "./goal-mode.mjs
 import { createGroupChat } from "./group-chat.mjs";
 import { createLocalExtensions, readLocalExtensionPackage } from "./local-extensions.mjs";
 import { createMcpManager } from "./mcp.mjs";
-import { createMemory, redact } from "./memory.mjs";
+import { createMemory, modelRef, redact } from "./memory.mjs";
 import { createSummaryQueue, finishedTurns, generateSummary, summaryRequest, tidyNotes } from "./memory-summary.mjs";
 import {
 	addModels,
@@ -82,7 +83,15 @@ import { normalizeProxy, proxyConfig, readProxySetting } from "./network-setting
 import { detectEditors, editorLaunch, launchEditor, runnable, runsOnOpen } from "./open-with.mjs";
 import { createPartners } from "./partners.mjs";
 import { createPermissionRules, normalizeRule } from "./permission-rules.mjs";
-import { commandPrefix, commandTokens, evaluatePermission, isCompoundCommand, isGitInternal } from "./permissions.mjs";
+import {
+	commandPrefix,
+	commandTokens,
+	evaluatePermission,
+	isCompoundCommand,
+	isGitInternal,
+	migrateWriteMode,
+	permissionModes,
+} from "./permissions.mjs";
 import { approvedInput } from "./plan-tool.mjs";
 import { findPortableInstallation } from "./portable-update-install.mjs";
 import { readOnlyCommand } from "./readonly-commands.mjs";
@@ -167,8 +176,12 @@ function replyLink(value) {
 	if (!url?.hostname || url.username || url.password) throw new Error("此回复链接无法打开。");
 	return url;
 }
-const writeModes = new Set(["read", "ask", "auto", "full"]);
-const storedWriteMode = (mode) => (mode === undefined ? "auto" : writeModes.has(mode) ? mode : "read");
+const writeModes = new Set(permissionModes);
+// 已删除的「请求批准」读为自动编辑；未设置为自动编辑，其余未知值回落只读。
+const storedWriteMode = (mode) => {
+	const value = migrateWriteMode(mode);
+	return value === undefined ? "auto" : writeModes.has(value) ? value : "read";
+};
 /** 工作区的附加目录只保留字段完整、不重复的项，最多 folderLimit 个；旧数据没有此字段。 */
 const storedFolders = (items) => {
 	if (!Array.isArray(items)) return undefined;
@@ -185,6 +198,14 @@ const storedFolders = (items) => {
 		.slice(0, folderLimit)
 		.map(({ id, root, name, dev, ino }) => ({ id, root, name, dev, ino }));
 	return folders.length ? folders : undefined;
+};
+/** AI 自动审核设置：缺省开启、跟随当前对话的模型；model 为模型库引用，无效时按跟随处理。 */
+const storedAutoReview = (value) => {
+	let model;
+	try {
+		model = modelRef(value?.model);
+	} catch {}
+	return { enabled: value?.enabled !== false, ...(model && { model }) };
 };
 /** 自动压缩设置：缺省开启，阈值为占上下文窗口的百分比 50～90，缺省 80。 */
 const storedCompaction = (value) => ({
@@ -282,6 +303,7 @@ export function launchWorkbench() {
 		draftWriteMode: "auto",
 		instructions: "",
 		compaction: storedCompaction(),
+		autoReview: storedAutoReview(),
 	};
 	let persistedSelection = "";
 	const drafts = new Map();
@@ -775,6 +797,16 @@ export function launchWorkbench() {
 	}
 
 	/**
+	 * AI 自动审核的显示数据：所选审核用模型已不在模型库时 missing 为真，审核改用当前对话的模型。
+	 * @returns {{enabled: boolean, model: {serviceId: string, modelId: string} | null, missing: boolean}} 设置与回落状态
+	 */
+	function autoReviewState() {
+		const { enabled, model: ref } = workbench.autoReview;
+		const found = ref && findService(library, ref.serviceId)?.models.some(({ id }) => id === ref.modelId);
+		return { enabled, model: ref ?? null, missing: Boolean(ref && !found) };
+	}
+
+	/**
 	 * 输入框「联网」的显示数据。
 	 * @returns {{mode: string, service: string, ready: boolean, native: boolean, nativeReason?: string, serviceReason?: string}}
 	 *   联网方式、所选服务名、搜索服务是否可用、当前对话模型此刻是否带搜索字段（含本次运行被服务商拒绝的情况），
@@ -854,6 +886,7 @@ export function launchWorkbench() {
 			compacting: compacting.has(workbench.selected),
 			instructions: workbench.instructions ?? "",
 			compaction: workbench.compaction,
+			autoReview: autoReviewState(),
 			interrupted: interruptedDismissed
 				? []
 				: workbench.sessions
@@ -962,6 +995,7 @@ export function launchWorkbench() {
 				draftWriteMode: storedWriteMode(stored?.draftWriteMode),
 				instructions: typeof stored?.instructions === "string" ? stored.instructions.slice(0, 4000) : "",
 				compaction: storedCompaction(stored?.compaction),
+				autoReview: storedAutoReview(stored?.autoReview),
 			};
 			persistedSelection = workbench.selected;
 		} catch {
@@ -1536,7 +1570,7 @@ export function launchWorkbench() {
 	 * @param {object} owner 父会话（子代理按父会话裁决）
 	 * @param {object} request 审批请求
 	 * @param {object} [workspace] 已核对身份的工作区（liveFolders），缺省时现查；审批卡与裁决共用同一份
-	 * @returns {Promise<string>} allow、ask、deny 或 read
+	 * @returns {Promise<{decision: string, reason: string}>} allow、ask、deny 或 read，及 evaluatePermission 的原因
 	 */
 	async function permissionDecision(owner, request, workspace) {
 		workspace ??= await liveFolders(owner.workspace);
@@ -1553,7 +1587,7 @@ export function launchWorkbench() {
 					workspace.folders.map(({ root }) => root),
 				),
 			);
-		const { decision } = evaluatePermission({
+		const verdict = evaluatePermission({
 			mode: owner.writeMode,
 			request: readOnly ? { ...request, readOnly } : request,
 			rules: rules ?? [],
@@ -1561,9 +1595,92 @@ export function launchWorkbench() {
 			inside: (path) => Boolean(workspaceRootOf(workspace, path)),
 			home: app.getPath("home"),
 		});
-		// 规则文件无法读取时拒绝规则可能缺失，除读取外的放行一律改为询问。
-		if (!rules && decision === "allow" && request.category !== "read") return "ask";
-		return decision;
+		// 规则文件无法读取时拒绝规则可能缺失：除读取外的放行一律改为询问，询问也不交给 AI 审核。
+		if (!rules && request.category !== "read" && ["allow", "ask"].includes(verdict.decision))
+			return { decision: "ask", reason: "rules-unavailable" };
+		return verdict;
+	}
+
+	// AI 自动审核放行过的调用：会话（群里为成员的隐藏会话）ID → 调用键。只在内存中，重启后重新审核。
+	const reviewedCalls = new Map();
+	/** 同一会话内识别同一次调用：命令按全文，MCP 按服务、工具与参数。@param {object} request 审批请求 @returns {string} 调用键 */
+	const reviewKey = (request) =>
+		request.category === "command"
+			? `command:${request.command}`
+			: `mcp:${request.server}/${request.mcpTool}:${request.args}`;
+
+	/**
+	 * 审核用的模型：设置里另选的模型 → 会话实际用的模型（伙伴、群成员的固定模型）→ 当前模型。
+	 * @param {object} owner 父会话或群成员
+	 * @returns {{settings: object, model: object} | undefined} 发请求所需的设置，都没有时为空
+	 */
+	function reviewTarget(owner) {
+		const ref = workbench.autoReview.model;
+		if (ref) {
+			try {
+				return modelFor(ref);
+			} catch {}
+		}
+		return partnerTarget(partnerOf(owner)) ?? (model ? { settings, model } : undefined);
+	}
+
+	/**
+	 * 交给模型审核一次命令或 MCP 调用：带上运行环境、工作区与用户最近一条消息，关闭推理，20 秒超时，随请求取消。
+	 * 用量只计入按天统计（同自动标题）。
+	 * @param {object} owner 父会话或群成员
+	 * @param {object} request 审批请求
+	 * @param {object} workspace 已核对身份的工作区
+	 * @param {AbortSignal} signal 请求取消信号
+	 * @returns {Promise<{allow: boolean, reason: string} | {failed: string}>} 审核结果，或失败原因
+	 */
+	async function reviewTool(owner, request, workspace, signal) {
+		const target = reviewTarget(owner);
+		if (!target) return { failed: "没有可用的模型" };
+		const scope = commandScope(
+			workspace.root,
+			workspace.folders.map(({ root }) => root),
+		);
+		const shell =
+			scope.shell === "powershell"
+				? "PowerShell（Windows）"
+				: process.platform === "win32"
+					? "bash（WSL）"
+					: process.platform === "darwin"
+						? "登录 shell（macOS，zsh 或 bash）"
+						: "登录 shell（Linux，bash 或 sh）";
+		// 用户最近一条消息作为判断依据；子代理按父会话，群成员按它的隐藏会话。
+		const runtime = await ready?.catch(() => undefined);
+		const rows = runtime ? await runtime.call("history", { session: owner.id }).catch(() => []) : [];
+		const userText = rows.findLast((row) => typeof row.input === "string" && row.input.trim())?.input;
+		const timeout = AbortSignal.timeout(20000);
+		const source = usageSource(target.settings, target.model);
+		const open = (context, abort) =>
+			openModelStream({
+				settings: target.settings,
+				model: target.model,
+				reasoning: undefined,
+				context,
+				signal: abort,
+				maxTokens: 300,
+				fetcher: networkFetch,
+				purpose: "review",
+				onUsage: (info) => {
+					if (!exiting) recordUsage({ ...info, ...source });
+				},
+				log,
+			});
+		try {
+			return await runReview(
+				open,
+				reviewContext({ request, shell, roots: scope.roots, userText }),
+				AbortSignal.any([signal, timeout]),
+			);
+		} catch (error) {
+			if (signal.aborted) throw error;
+			return {
+				failed: timeout.aborted ? "超时" : error.message === "无法读懂审核结果" ? error.message : "模型出错",
+			};
+		}
 	}
 
 	/**
@@ -2192,8 +2309,46 @@ export function launchWorkbench() {
 		const workspace = await liveFolders(owner.workspace);
 		const request = approvalRequest(frame, workspace);
 		if (!request) return "deny";
-		const decision = await permissionDecision(owner, request, workspace);
+		const { decision, reason } = await permissionDecision(owner, request, workspace);
 		if (decision !== "ask") return decision;
+		// 自动编辑下看不出是否只读的命令与 MCP 调用先交给模型审核：放行就直接运行，否则照常出卡并写明原因。
+		// 工作区外与 .git（outside）、规则读不出、网站等其它询问不经过审核；AI 只能放行，不替用户拒绝。
+		let review;
+		if (
+			reason === "mode" &&
+			owner.writeMode === "auto" &&
+			workbench.autoReview.enabled &&
+			(request.category === "command" || request.category === "mcp")
+		) {
+			const key = reviewKey(request);
+			const reviewed = reviewedCalls.get(owner.id);
+			// 工具步骤标「AI 已审核」，悬停看理由；MCP 调用没有工具步骤编号时不发。
+			const mark = (reasonText) => {
+				if (typeof frame.toolCallId === "string")
+					send({
+						kind: "tool-review",
+						sessionId: frame.session,
+						toolCallId: frame.toolCallId.slice(0, 200),
+						reason: reasonText,
+					});
+				return "allow";
+			};
+			if (reviewed?.has(key)) return mark("本会话已审核放行过同一调用。");
+			review = await reviewTool(owner, request, workspace, signal).catch(() =>
+				signal.aborted ? undefined : { failed: "模型出错" },
+			);
+			if (!review || signal.aborted || !isCurrentRun(frame)) return "deny";
+			log({
+				category: "auto-review",
+				kind: request.category,
+				decision: review.allow ? "allow" : "ask",
+				...(review.failed && { failure: review.failed }),
+			});
+			if (review.allow) {
+				reviewedCalls.set(owner.id, new Set([...(reviewed ?? []), key].slice(-200)));
+				return mark(review.reason);
+			}
+		}
 		if (signal.aborted || !isCurrentRun(frame) || approvals.has(id) || !window || window.isDestroyed()) return "deny";
 		const { paths: _paths, ...shown } = request;
 		// 所有审批都能记住，记住方式按请求类型决定：简单命令按前缀，复合命令按全文，工作区外按位置。
@@ -2210,6 +2365,8 @@ export function launchWorkbench() {
 			...shown,
 			// 改 Git 内部文件（配置、钩子）在自动编辑下也要确认，卡片写明原因。
 			...(request.category === "write" && request.paths?.some(isGitInternal) && { git: true }),
+			// AI 审核没有放行时卡片写明理由或失败原因。
+			...(review && { review: review.failed ? { failed: review.failed } : { reason: review.reason } }),
 			...(remember === "prefix" && {
 				prefix: commandPrefix(request.command).length,
 				// 审批卡的前缀选项：前 1～4 个词，所选词数原样回传给 rememberedRule。
@@ -2920,6 +3077,26 @@ export function launchWorkbench() {
 			if (runtime) await runtime.call("compaction", { auto, threshold });
 		}),
 	);
+	handle("set-auto-review", (input) =>
+		serializeTaskChange(async () => {
+			requireWritableWorkbench();
+			const next = { ...workbench.autoReview };
+			if (input?.enabled !== undefined) {
+				if (typeof input.enabled !== "boolean") throw new Error("无效的自动审核设置。");
+				next.enabled = input.enabled;
+			}
+			if (input?.model !== undefined) {
+				const ref = modelRef(input.model);
+				if (ref && !findService(library, ref.serviceId)?.models.some(({ id }) => id === ref.modelId))
+					throw new Error("请选择模型库里的模型。");
+				if (ref) next.model = ref;
+				else delete next.model;
+			}
+			const previous = structuredClone(workbench);
+			workbench.autoReview = next;
+			await persistChange(previous);
+		}),
+	);
 	handle("save-instructions", (text) =>
 		serializeTaskChange(async () => {
 			requireWritableWorkbench();
@@ -3119,7 +3296,7 @@ export function launchWorkbench() {
 		for (const entry of [...approvals.values()]) {
 			if (entry.prompt.session !== owner.id) continue;
 			// 规则文件读取失败等异常按继续等待处理，交给用户手动决定。
-			const decision = await permissionDecision(owner, entry.request).catch(() => "ask");
+			const { decision } = await permissionDecision(owner, entry.request).catch(() => ({ decision: "ask" }));
 			if (decision !== "ask") entry.finish(decision);
 		}
 	}

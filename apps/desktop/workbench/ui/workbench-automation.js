@@ -116,31 +116,31 @@
 				{
 					title: "昨日提交日报",
 					icon: "git",
-					description: "工作日 09:00 汇总仓库前一天的提交；第一次运行时对 git log 选「始终允许」",
+					description: "工作日 09:00 汇总仓库前一天的提交",
 					frequency: "cron",
 					cron: "0 9 * * 1-5",
-					writeMode: "ask",
+					writeMode: "auto",
 					prompt:
 						"在工作区的 Git 仓库中运行 git log --since=yesterday.midnight --until=midnight --no-merges --stat，按作者和模块汇总前一天的提交：做了什么、改了哪些文件、有没有值得关注的大改动。没有提交时回复「昨天没有提交」。",
 				},
 				{
 					title: "依赖更新检查",
 					icon: "shield",
-					description: "每周一 10:00 检查过期依赖与安全公告；第一次运行时对检查命令选「始终允许」",
+					description: "每周一 10:00 检查过期依赖与安全公告",
 					frequency: "weekly",
 					weekday: 1,
 					time: "10:00",
-					writeMode: "ask",
+					writeMode: "auto",
 					prompt:
 						"识别工作区项目使用的包管理器，运行对应的只读检查命令（如 npm outdated、npm audit、pip list --outdated），列出有新版本的依赖和安全公告，按严重程度排序并给出升级建议。不要修改任何文件，也不要安装依赖。",
 				},
 				{
 					title: "测试巡检",
 					icon: "terminal",
-					description: "每 2 小时运行测试，只报告失败；第一次运行时对测试命令选「始终允许」",
+					description: "每 2 小时运行测试，只报告失败",
 					frequency: "interval",
 					every: 120,
-					writeMode: "ask",
+					writeMode: "auto",
 					prompt:
 						"运行工作区项目的测试命令（如 npm test、pytest），只报告失败的用例：用例名、错误摘要和可能原因。全部通过时只回复「测试全部通过」。不要修改任何文件。",
 				},
