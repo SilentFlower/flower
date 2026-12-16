@@ -57,6 +57,7 @@ import { acceptedFirst, finishFirstIntent, recoverFirstSessions, saveFirstIntent
 import { listAvailableModels, openModelStream } from "./gateway.mjs";
 import { createGoalDriver, restoredGoal, storedGoalDraft } from "./goal-mode.mjs";
 import { createGroupChat } from "./group-chat.mjs";
+import { judgeInput, judgePrompt, parseJudgement } from "./group-turns.mjs";
 import { createLocalExtensions, readLocalExtensionPackage } from "./local-extensions.mjs";
 import { createMcpManager } from "./mcp.mjs";
 import { createMemory, modelRef, redact } from "./memory.mjs";
@@ -457,6 +458,7 @@ export function launchWorkbench() {
 			gitChanges(withFolders(workspace), AbortSignal.timeout(10000)).then((result) =>
 				result.repository ? result.total : undefined,
 			),
+		judge: judgeDivision,
 		finished(group, end) {
 			const viewing = group.id === workbench.selected && Boolean(window?.isFocused());
 			const notices = {
@@ -1681,6 +1683,50 @@ export function launchWorkbench() {
 				failed: timeout.aborted ? "超时" : error.message === "无法读懂审核结果" ? error.message : "模型出错",
 			};
 		}
+	}
+
+	/**
+	 * 自动判断群里这条消息要不要分工：用负责人的模型（伙伴固定的模型，没有时用当前模型），关闭推理，10 秒超时，随轮次取消。
+	 * 用量只计入按天统计（同自动审核）。
+	 * @param {object} input judgeInput 的参数，另带 partner（负责人的伙伴 ID）
+	 * @param {AbortSignal} signal 轮次取消信号
+	 * @returns {Promise<boolean>} 要不要分工；没有可用的模型、模型出错、超时或读不懂时抛错
+	 */
+	async function judgeDivision({ partner, ...input }, signal) {
+		const target = partnerTarget(partners.get(partner)) ?? (model ? { settings, model } : undefined);
+		if (!target) throw new Error("没有可用的模型");
+		const timeout = AbortSignal.timeout(10000);
+		const source = usageSource(target.settings, target.model);
+		let message;
+		try {
+			for await (const event of openModelStream({
+				settings: target.settings,
+				model: target.model,
+				reasoning: undefined,
+				context: normalizeContext({
+					systemPrompt: judgePrompt,
+					messages: [{ role: "user", content: judgeInput(input), timestamp: Date.now() }],
+				}),
+				signal: AbortSignal.any([signal, timeout]),
+				maxTokens: 200,
+				fetcher: networkFetch,
+				purpose: "division",
+				onUsage: (info) => {
+					if (!exiting) recordUsage({ ...info, ...source });
+				},
+				log,
+			})) {
+				if (event.type === "error") throw new Error(event.error?.errorMessage || "模型出错");
+				if (event.type === "done") message = event.message;
+			}
+		} catch (error) {
+			throw timeout.aborted && !signal.aborted ? new Error("超时") : error;
+		}
+		const divide = parseJudgement(
+			message?.content?.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n"),
+		);
+		if (divide === undefined) throw new Error("无法读懂判断结果");
+		return divide;
 	}
 
 	/**
@@ -3878,6 +3924,7 @@ export function launchWorkbench() {
 				name: input?.name,
 				members: input?.members,
 				leader: input?.leader,
+				autoDivide: input?.autoDivide,
 				workspace,
 			});
 		}),
@@ -3960,6 +4007,12 @@ export function launchWorkbench() {
 		requireWritableWorkbench();
 		requireSelectedGroup(id);
 		await groupChat.cancelPlan(id, plan);
+	});
+	handle("discuss-group-plan", async (id, plan) => {
+		requireWritableWorkbench();
+		requireSelectedGroup(id);
+		if (!model) throw new Error("请先配置模型。");
+		await groupChat.discussPlan(id, plan);
 	});
 	handle("start-group-plan", async (id, plan) => {
 		requireWritableWorkbench();

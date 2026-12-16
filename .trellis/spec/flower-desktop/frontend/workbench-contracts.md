@@ -3476,6 +3476,7 @@ groupHistory(id) → messages（member 带 record：lane 那一轮的历史行�
 
 - 触发：改动 `group-turns.mjs` 的分工函数（`divisionInput`、`divisionPlan`、`stepInput`、`stepFiles`、`checkedDivision`、`createDivisionTool`、`divisionPrompt`），`groups.mjs` 的 `kind: "plan"` 条目与读回，`group-chat.mjs` 的 `leader`、`divide`、`editPlan`、`cancelPlan`、`startPlan`、`resolvePlan` 与 `rounds` 的 `division` / `plan` 两种轮次，worker 的 `nextDivisions` 与授权里的 `divisionGrant`，Main 的分工 IPC 与 lane 提交帧的 `plan` / `group.division`，或渲染层的计划卡、`#group-divide`、群设置页 `#group-leader`。
 - 在群聊之上新增一类只读的计划消息、一种持久化条目与 5 个 IPC，跨 Main、worker、渲染层，属于 code-spec 深度。决定见 `.trellis/tasks/12-15-desktop-group-division/prd.md`（D1–D3）。
+- 自动安排分工（`.trellis/tasks/12-16-desktop-group-auto-division/prd.md` D1–D4）：改动 `group-turns.mjs` 的 `judgePrompt`、`judgeInput`、`parseJudgement`，`group-chat.mjs` 的 `judging` 轮次、`judgeTurn`、`endDivision`、`discussPlan` 与群的 `autoDivide`，Main 的 `judgeDivision` 与 `discuss-group-plan`，或群设置 `#group-auto-divide-slot` 时同样适用。
 
 ### 2. Signatures
 
@@ -3487,27 +3488,37 @@ createDivisionTool(isPlanRun, names) → pi 工具                         // pa
 divisionPlan(snapshot, requestId) → { summary, steps } | undefined      // 本轮最后一次 isError 不为真的 propose_division，只按结构核对
 stepFiles(snapshot, requestId) → string[]                               // 成功的 write_file / edit_file 的 path，write_report / analyze_excel 回执的 artifacts，去重
 divisionInput({ group, messages, first?, request, members: [{ name, intro, writeMode }], revision?: { summary, steps: [{ name, task }], feedback } }) → string
+judgePrompt: string                                                      // 含识别标记「判断要不要分工」，只输出 {"divide": true|false}
+judgeInput({ group, leader, members: [{ name, intro }], messages: 群聊记录, request }) → string
+  // 成员简介截 280 字；messages 只取用户消息与说完的成员发言，最近 12 条、每条截 600 字；request 包在 <user_request> 里
+parseJudgement(text) → boolean | undefined                              // 纯 JSON 或 json 围栏，divide 须为布尔值
 stepInput({ group, request, summary, steps: [{ name, task, status }], index, handoffs: [{ index, name, text, files }], notes }) → string
 // groups.mjs
-groupFields({ name, members, leader? }, exists) → { name, members, leader? }   // leader 不是成员时不返回（即第一位）
+groupFields({ name, members, leader?, autoDivide? }, exists) → { name, members, leader?, autoDivide?: false }
+  // leader 不是成员时不返回（即第一位）；autoDivide 只在 false 时返回，不是布尔值时抛「无效的自动安排分工设置。」
 update(id, messageId, patch | (entry) => patch)                                  // 函数在串行写入里按当前内容计算，抛错则不改
 groups/<id>.json messages +=
   { id, kind: "plan", at, leader, request, summary, notes: string[], dirty?,
     steps: [{ partner, name, avatar, task, status: "pending"|"running"|"done"|"failed"|"skipped"|"stopped"|"interrupted", message?, failure? }],
     status: "draft"|"running"|"paused"|"done"|"stopped"|"revised"|"cancelled" }
+  plan 条目 += { auto?: true（自动安排的）, source?: 原消息 ID, discussed?: true（改为讨论，与 status: "cancelled" 同写） }
   member 条目 += { division?: true（负责人拟计划的占位）, step?: { plan, index }, files?: string[] }
-  user 条目 += { division?: "request"|"revision"|"note" }
+  user 条目 += { division?: "request"|"auto"|"revision"|"note" }
   round 条目 end += "plan-done"
 // workbench.json
-groups[] += { leader?: 伙伴 ID }
+groups[] += { leader?: 伙伴 ID, autoDivide?: false }   // 只记关掉的，缺省与旧群为开
 // Main → worker（负责人 lane）
 submit 帧 = { session: lane, input: divisionInput(...), plan: true, group: { spoken: 原话, division: true } }
 // state
-state.groups[] += { leader }；busy 不含失败暂停的计划
-state.group += { leader, mode?: "discussion"|"division"|"plan", paused? }   // next 只在讨论时有
+state.groups[] += { leader, autoDivide: boolean }；busy 不含失败暂停的计划
+state.group += { leader, mode?: "discussion"|"judging"|"division"|"plan", paused? }   // next 只在讨论时有
+// createGroupChat 依赖 += judge(input + { partner: 负责人伙伴 ID }, signal) → Promise<boolean>，出错、超时抛错
+// Main：judgeDivision 用负责人伙伴的固定模型（partnerTarget），没有时用当前模型；openModelStream({ purpose: "division",
+//   reasoning: undefined, maxTokens: 200, signal: AbortSignal.any([signal, timeout(10s)]) })，用量按 usageSource 记入按天统计
 // preload → Main
-saveGroup({ ..., leader? }) → { id, name, members, leader }
+saveGroup({ ..., leader?, autoDivide? }) → { id, name, members, leader, autoDivide }
 divideGroup(id, text) / editGroupPlan(id, planId, [{ partner, task }]) / cancelGroupPlan(id, planId)
+discussGroupPlan(id, planId)   // 改为讨论，要求已配置模型
 startGroupPlan(id, planId) / resolveGroupPlan(id, planId, "retry"|"skip"|"stop")
 ```
 
@@ -3523,6 +3534,14 @@ startGroupPlan(id, planId) / resolveGroupPlan(id, planId, "retry"|"skip"|"stop")
 - 停止：`stopGroup` 对拟计划与执行中都取消正在说的 lane（提交还没返回时由 `speak` 在返回后取消）；暂停中的计划直接 `closePlan(stopped)`。删伙伴正在说时按 `cancelled` 终态处理（`settleOn`）。
 - 后台出错：`proceed`、`propose`、`settleOn` 的分工分支、暂停时停止的 `closePlan` 出错（如群聊记录写盘失败）都交给 `abandon`：轮次仍是这一个时取消正在说的 lane 并尽量把占位标 `failed`，计划尽量 `closePlan(stopped)`、拟计划 `closeDivision`；收尾再出错也从 `rounds` 移除并 `changed()`，群不会一直显示进行中。`speak` 提交成功后写记录出错时先 `cancel` 这条 lane，不让没人跟踪的请求在后台接着跑。
 - 持久与恢复（R5）：`storedMessage` 按结构认 `plan` 条目（`steps` 至少一步，`notes` 补成数组）；第一次读到群时 `running` 与 `paused` 的计划改 `stopped`、其中 `running` 的步骤改 `interrupted` 并写回。工作进程退出时 `interrupt` 同样处理执行中的计划并写结束行 `stopped`；拟计划只把占位标 `interrupted`。
+- 自动安排分工（12-16 D1–D4）：
+  - 触发：`send` 在没有轮次、没有草稿、消息没有 @ 某位也没有 @所有人、`group.autoDivide !== false` 时，先读记录作为 `history`，再经 `claim` 占住 `{ kind: "judging", message, history, spoken: [原话], abort }`，追加不带标签的用户消息，后台 `judgeTurn`。其余分支（补充、修改意见、讨论中插话、继续讨论、安排分工）不判断。
+  - `judgeTurn`：以负责人、成员（名字与简介）、`history` 与原话调用 `judge`；出错记 `failure`（被中止的不算）。返回后轮次已不是它就丢弃；`stopped` 时 `finish(group, "stopped")`；判为要分工且期间没有新消息时先同步 `rounds.set({ kind: "division", request: 原话, notes: [], auto: true, source: 消息 ID })`，再把用户消息改为 `division: "auto"` 并 `propose`（出错交 `abandon`）；其余 `begin(group, pending, false, [...spoken, ...pendingSpoken])`。日志 `{ category: "group-auto-division", decision: "divide"|"discuss", failure?, superseded? }`，不提示用户。
+  - 判断期间：`send` 先同步把点名并入 `pending`、原话并入 `pendingSpoken` 并 `abort()`，再追加不带标签的用户消息（讨论读记录时等排队中的写入，第一位成员看得到它）；`halt` 标 `stopped` 并 `abort()`；`interrupt` 中止判断并写结束行 `stopped`；`busyOf` 报讨论中的文字；`view` 的 `mode` 为 `judging`。
+  - 出卡：自动安排的轮次在 `settleDivision` 追加计划时带 `auto`、`source`；有草稿时的修改意见沿用草稿的 `auto`、`source`。没出计划（直接回答、NO_REPLY、失败、停止、提交失败）时由 `endDivision` 追加结束行（`quiet` 或 `stopped`），因此有「继续讨论」；手动安排分工的仍没有结束行。
+  - `discussPlan`（串行）：`ready`；有轮次时报 `busyOf`；计划须为 `draft` 且 `auto`；标 `cancelled` + `discussed`；拟计划的负责人还在群里时把它的 `seen` 退回 `source` 的前一条（`source` 是第一条时删掉 `seen`），让它的提示带上原消息；没有轮次时 `begin(group, undefined, false, [plan.request])`（开放接话）。
+  - 群设置：`#group-auto-divide-slot` 放 `flowerUI.toggle("自动安排分工", true)`，按群的 `autoDivide` 显示，纳入 `fields()` 的离开前改动检测，随「保存」以布尔值提交。
+  - 界面：`#group-turns` 在 `judging` 时写「X 正在看要不要分工…」（X 为负责人）；`.group-user-tag` 的 `auto` 为「自动安排分工」；`auto` 草稿的卡底为「改为讨论」「取消」「开始」（「改为讨论」在群里有轮次或不能发言时停用）；`discussed` 的卡收起，meta 为「已改为讨论」。
 - 提醒：`finished` 的 `end` 另有 `plan-ready`「分工计划已拟好」、`plan-paused`「分工有一步失败」、`plan-done`「分工完成」。
 - 界面：`#group-divide`「安排分工」在 `#group-stop` 前，把输入框文字交给 `divideGroup`；群里有轮次、有草稿、没有文字或不能发言时停用，`title` 写原因，可用时写「交给负责人「X」拆成几步…」。有草稿时输入框提示「写修改意见，负责人会重拟计划…」，拟计划或执行中为「补充的话会带给分工里之后的每一步…」；`#group-turns` 写「X 正在拟计划…」「分工进行中：X 正在做」或「分工暂停：在计划卡上选择重试、跳过或停止」。用户消息上方 `.group-user-tag` 标「安排分工 / 修改意见 / 补充」。计划卡 `.group-plan-card[data-status]`：头部负责人头像、「分工计划」与 `.group-plan-meta`（「X 拟 · N 步」「进行中 · 第 i / N 步」「暂停 · 第 i 步失败」「已完成 · N 步」「已停止」「已重拟」「已取消」）；`dirty` 时 `.group-plan-warning`；每步序号、头像、成员名（草稿时为主题下拉 `#group-plan-<计划 ID>-<序号>`，即换人）、只读成员标 `.group-plan-readonly`、说明（草稿「改」原处编辑，Enter 保存、Esc 取消、失焦保存）、草稿的「改」「删」（只剩一步时停用）或状态；底部草稿为「取消」「开始」，执行中「停止」，暂停时「重试这一步」「跳过」「停止」；已重拟、已取消收起为一行。交接发言头部 `.group-handoff-tag` 为「第 N 步交接」（没做完的只写「第 N 步」），正文下 `.group-files` 列出文件名。群设置页 `#group-leader`（主题下拉）在成员下方，选项为已勾选的成员。
 
@@ -3540,6 +3559,9 @@ startGroupPlan(id, planId) / resolveGroupPlan(id, planId, "retry"|"skip"|"stop")
 | 处理的计划没有失败暂停 / 处理方式不是 retry、skip、stop | 「这份计划没有在等你处理。」/「请选择重试、跳过或停止。」 |
 | `propose_division` 的成员名不在群里 / 概述空或超 200 字 / 步数不在 1–6 / 说明空或超 300 字 | 运行时的参数校验或 `checkedDivision` 报错交回负责人，不出卡 |
 | 不是拟分工的请求调用 `propose_division` | 「只有群聊分工时可以提交分工计划。」 |
+| 改为讨论的计划不是草稿 / 不是自动安排的 | 「这份计划已经开始、已重拟或已取消。」/「只有自动安排的计划可以改为讨论。」 |
+| 保存群时 `autoDivide` 不是布尔值 | 「无效的自动安排分工设置。」 |
+| 自动判断不分工、读不懂、模型出错（如 401）、10 秒超时、没有可用的模型 | 照常讨论，不提示；日志 `group-auto-division` 的 `decision: "discuss"` 带 `failure` |
 | 负责人直接回答、没有调用工具 | 按普通发言贴进群里，不出卡 |
 | 某步模型请求失败（如 401） | 步骤 `failed`、计划 `paused`，交接发言写失败原因 |
 | 拟计划或执行中群聊记录写盘失败 | 记日志 `group-plan-failed` / `group-division-failed`，尽量停下计划，轮次交还，`state.group.running` 为 false |
@@ -3549,6 +3571,14 @@ startGroupPlan(id, planId) / resolveGroupPlan(id, planId, "retry"|"skip"|"stop")
 - Normal：群「审查（只读）、开发与测试（自动编辑，测试先跑要批准的命令）」，负责人设为开发；「安排分工：把 a.txt 改成新版并补测试」→ 开发只读调研后提交 4 步，计划卡「开发 拟 · 4 步」，工作区有 1 个未提交改动时提醒，审查的两步标「只读」；第 2 步换成测试、删第 3 步、改第 4 步说明；发「测试那步也要跑一遍」→ 旧卡「已重拟」，新卡 3 步、`notes` 带这条意见；开始 → 开发写 a.txt 交接「改好了 a.txt」（文件 a.txt）→ 测试等批准时用户补充「别动样式」→ 测试交接（文件 b.txt）→ 审查的提示带前两步交接、文件与「- 测试那步也要跑一遍 / - 别动样式」→ 卡「已完成 · 3 步」，结束行「分工完成」。
 - Base：第 1 步请求 401 → 卡「暂停 · 第 1 步失败」，侧栏不显示进行中；重试后第 1 步完成、第 2 步失败，跳过 → 第 3 步提示里第 2 步标「（已跳过）」→ 完成。
 - Base：执行中等批准时关掉 Flower → 重启后计划 `stopped`、那步 `interrupted`、交接发言 `interrupted`，不自动继续。
+- Normal（自动安排）：负责人为开发，没 @ 人发「把 a.txt 改成新版并补测试」→「开发 正在看要不要分工…」→ 判为要分工，消息标「自动安排分工」，开发只读调研后出卡（`auto`、`source`）→ 发「测试那步也要跑一遍」重拟，新卡仍是 `auto` → 点「改为讨论」，卡收起「已改为讨论」，审查、开发、测试按顺序被问，开发的提示里有原消息、修改意见与审查的回答。
+- Base（自动安排）：判断期间又发「@测试 再补一句」→ 判断作罢，只问测试，它看到两条；判断期间停止 → 结束行「这一轮已停止」，没人被问；判为要分工但开发直接回答 → 回答贴进群里（占位原处改为发言），再写「伙伴们说完了」，「继续讨论」后三位都被问。
+- Incorrect use：判为要分工后先 `await` 把用户消息改为 `auto`，再换轮次。
+- Correct handling：先同步换成拟计划的轮次，再写标签；否则写盘期间发来的消息会落到 `judging` 分支，把已经判完的判断当作被打断。
+- Incorrect use：判断期间的插话先 `await` 写记录，写完再并入 `pending` 并中止判断。
+- Correct handling：先同步改轮次再写盘；否则判断恰在写盘期间返回时，`judgeTurn` 看不到这条插话，判为要分工时负责人拟计划不带它，判为讨论时它的 @ 不生效。
+- Incorrect use：改为讨论只开一轮，不动负责人的 `seen`。
+- Correct handling：负责人拟计划时 `seen` 已记到原消息（或修改意见），不退回的话它在讨论里看不到原消息，只会回答「没有新消息」。
 - Incorrect use：计划卡标题按 `Math.max(进行中的下标, 第一个等待的下标)` 算当前第几步，有一步进行中、后面还有等待时显示成后一步。
 - Correct handling：有进行中的取它，没有（两步之间）才取第一个等待的。
 - Incorrect use：`run`、`propose` 的异常只写日志，写盘失败后轮次留在 `rounds`，群一直「分工进行中…」，停止也不起作用（没有正在说的成员，也没有暂停）。
@@ -3561,4 +3591,6 @@ startGroupPlan(id, planId) / resolveGroupPlan(id, planId, "retry"|"skip"|"stop")
 - `testing/group-turns.test.mjs`：`checkedDivision`（换原名、各上限与报错文案、不给名字只按结构）；`createDivisionTool`（enum、terminate、非拟分工拒绝）；`divisionPlan`（取最后一次成功、报错的与失败请求与普通回答为空）；`stepFiles`（成功的写入与编辑、报告产物、去重、被拒的不算）；`divisionInput`（群消息段、成员与只读标记、重拟附旧计划与意见）；`stepInput`（原始任务、整份计划与已跳过、交接与文件、补充截断、这一步）。
 - `testing/groups.test.mjs`：`leader` 校验；计划读回 `running`/`paused` → `stopped`、步骤 `running` → `interrupted` 并写回，`notes` 补成数组；函数式 `update` 与抛错不改；不合规计划丢弃、`plan-done` 结束行。
 - `testing/group-division-desktop.test.mjs`（真实 Main、worker 与回环模型）：负责人缺省、设定与移出后回落；拟计划时停止；直接回答不出卡；分工的工具集（有 `propose_division` 与读取，没有写入、命令、`submit_plan`、`browser`）、系统提示与成员只读标记、名字不在群里时报错后改对、计划卡字段与 `dirty`、有草稿时再安排分工报错；调整的各报错与换人改说明删步；修改意见重拟与 `revision` 提示；取消后恢复讨论；执行中补充、交接与文件、后一步提示、完成与结束行；失败暂停、重试、跳过与已跳过提示、暂停时不能继续讨论；执行中停止与暂停时停止；重启后 `stopped`/`interrupted`；删负责人后回到第一位；执行中把 `groups/<id>.json` 换成同名目录让写盘失败，断言群交还轮次（`running`、`busy` 为 false），删掉目录后还能安排分工。回归：`group-chat-desktop`、`plan-mode-host`、`plan-tool`。
+- `testing/group-turns.test.mjs`：`judgePrompt` 含标记、标准与数据声明；`judgeInput`（成员简介截 280 字、最近 12 条且只含用户与说完的发言、每条截 600 字、`<user_request>`、没有群消息时不写那一段）；`parseJudgement`（JSON、围栏、非布尔、乱码、空）。`testing/groups.test.mjs`：`groupFields` 的 `autoDivide`。
+- `testing/group-auto-division-desktop.test.mjs`（真实 Main、worker 与回环模型，`divideReply` 应答判断）：判断中 `mode: "judging"` 且「安排分工」报讨论中；判断请求的模型、关闭推理与正文；消息 `auto`、计划 `auto`/`source`/`leader`；修改意见不判断且新卡仍 `auto`；改为讨论的报错、`cancelled` + `discussed`、开放接话顺序、负责人提示含原消息；手动计划没有 `auto`、改为讨论报错。不分工、读不懂、401、超时（11 秒）都开放接话且只有用户消息与结束行；@ 某位、@所有人不判断；判断期间插话与停止；自动触发直接回答后的结束行与「继续讨论」；开关关掉不判断、`workbench.json` 记 `autoDivide: false`、重启保留、打开后字段去掉。回环模型的判断缺省答不分工，既有群聊测试不变。
 - Windows `verify-group-division-windows.mjs`：见 `windows-verification.md`。

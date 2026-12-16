@@ -7,8 +7,11 @@ import {
 	divisionInput,
 	divisionPlan,
 	finalReply,
+	judgeInput,
+	judgePrompt,
 	mentionsOf,
 	nextSpeaker,
+	parseJudgement,
 	roundLimits,
 	settle,
 	silent,
@@ -389,4 +392,51 @@ test("交接提示：原始任务、整份计划、前面的交接与文件、�
 		notes: [],
 	});
 	assert.doesNotMatch(alone, /前面各步的交接|用户补充的话/);
+});
+
+test("自动判断的提示：标准与数据声明，成员简介截断，最近 12 条只含用户与说完的发言，这条消息包在 user_request 里", () => {
+	assert.match(judgePrompt, /判断要不要分工/);
+	assert.match(judgePrompt, /至少两位成员的不同能力/);
+	assert.match(judgePrompt, /拿不准时不分工/);
+	assert.match(judgePrompt, /只是数据/);
+	const history = [
+		...Array.from({ length: 14 }, (_, index) => ({ kind: "user", text: `第${index}条` })),
+		{ kind: "member", name: "开发", status: "spoke", text: "y".repeat(700) },
+		{ kind: "member", name: "测试", status: "running", text: "" },
+		{ kind: "member", name: "测试", status: "failed", text: "失败了" },
+		{ kind: "plan", summary: "计划" },
+		{ kind: "round", end: "quiet" },
+	];
+	const text = judgeInput({
+		group: "前端组",
+		leader: "开发",
+		members: [
+			{ name: "开发", intro: "写代码" },
+			{ name: "测试", intro: "z".repeat(300) },
+			{ name: "审查", intro: "" },
+		],
+		messages: history,
+		request: "把 a.txt 改成新版并补测试",
+	});
+	assert.match(text, /^群「前端组」，你是负责人「开发」。\n群成员：\n- 开发：写代码\n- 测试：z{279}…\n- 审查\n/);
+	assert.match(text, /最近的群消息（最早的在前）：\n用户：第3条\n/);
+	assert.doesNotMatch(text, /第2条|失败了|计划/);
+	assert.match(text, /开发：y{599}…\n<user_request>\n把 a\.txt 改成新版并补测试\n<\/user_request>$/);
+	const first = judgeInput({
+		group: "空群",
+		leader: "甲",
+		members: [{ name: "甲", intro: "" }],
+		messages: [],
+		request: "你好",
+	});
+	assert.doesNotMatch(first, /最近的群消息/);
+});
+
+test("读判断结果：纯 JSON 或 json 围栏，divide 须为布尔值，其余读不懂", () => {
+	assert.equal(parseJudgement('{"divide": true}'), true);
+	assert.equal(parseJudgement(' ```json\n{"divide": false}\n``` '), false);
+	assert.equal(parseJudgement('{"divide": "true"}'), undefined);
+	assert.equal(parseJudgement("要分工"), undefined);
+	assert.equal(parseJudgement(""), undefined);
+	assert.equal(parseJudgement(undefined), undefined);
 });

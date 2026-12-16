@@ -54,6 +54,8 @@ function storedGroup(value) {
 		workspace: value.workspace,
 		members,
 		...(uid.test(value.leader) && { leader: value.leader }),
+		// 自动安排分工缺省为开，只记关掉的。
+		...(value.autoDivide === false && { autoDivide: false }),
 		...(allows.length && { toolAllows: allows.slice(-100) }),
 		createdAt: Number.isSafeInteger(value.createdAt) ? value.createdAt : 0,
 		activeAt: Number.isSafeInteger(value.activeAt) ? value.activeAt : 0,
@@ -78,6 +80,9 @@ function storedGroup(value) {
  * @param {(workspace: object) => Promise<number | undefined>} options.dirty 工作区未提交的改动数，不是 Git 项目时为空
  * @param {(group: object, end: string) => void} options.finished 一轮结束（提醒与未读）：end 为结束行的原因，
  *   或 plan-ready（计划拟好）、plan-paused（某步失败暂停）
+ * @param {(input: object, signal: AbortSignal) => Promise<boolean>} options.judge 自动判断这条消息要不要分工：
+ *   input 为 judgeInput 的参数（群名、负责人、成员、之前的群聊记录与这条消息）另带 partner（负责人的伙伴 ID，选模型用），
+ *   出错或超时时抛错
  * @param {() => number} [options.now] 当前时间
  * @param {(entry: object) => void} [options.log] 运行日志
  * @returns 群聊接口
@@ -95,6 +100,7 @@ export function createGroupChat({
 	changed,
 	dirty,
 	finished,
+	judge,
 	now = Date.now,
 	log = () => {},
 }) {
@@ -127,8 +133,9 @@ export function createGroupChat({
 		},
 	};
 	// 进行中的轮次：群 ID → 讨论 { kind: "discussion", round, spoken, asked, speaking?, stopped?, superseded?, pending? }、
-	// 拟计划 { kind: "division", request, notes, speaking?, stopped? } 或执行计划 { kind: "plan", plan, index?, speaking?, stopped?, paused? }。
-	// 三者互斥；只在内存，重启后不续。
+	// 自动判断要不要分工 { kind: "judging", message, history, spoken, abort, stopped?, pending?, pendingSpoken? }、
+	// 拟计划 { kind: "division", request, notes, auto?, source?, speaking?, stopped? } 或执行计划 { kind: "plan", plan, index?, speaking?, stopped?, paused? }。
+	// 四者互斥；只在内存，重启后不续。
 	const rounds = new Map();
 	// 每个群的用户操作（发言、拟计划、调整、开始、处理失败）串行：先读记录再决定走哪条路，两次操作不会看到同一份草稿。
 	const queues = new Map();
@@ -190,7 +197,16 @@ export function createGroupChat({
 		return persist().catch((error) => log({ category: "group-save-failed", reason: error.message }));
 	}
 
-	/** 追加用户消息；division 标明它在分工里的作用：request 交给负责人的任务、revision 修改意见、note 补充。 */
+	/** 把新消息的点名并入攒下的点名。 */
+	const merged = (pending, mentions) => ({
+		all: Boolean(pending?.all || mentions.all),
+		partners: [...new Set([...(pending?.partners ?? []), ...mentions.partners])],
+	});
+
+	/**
+	 * 追加用户消息；division 标明它在分工里的作用：request 交给负责人的任务、auto 自动判断为要分工的消息、
+	 * revision 修改意见、note 补充。
+	 */
 	async function appendUser(group, text, mentions, division) {
 		const message = await logs.append(group.id, {
 			kind: "user",
@@ -390,6 +406,52 @@ export function createGroupChat({
 	}
 
 	/**
+	 * 自动判断要不要分工：把这条消息交给负责人的模型判断。判为要分工就转入拟计划，其余（不分工、出错、超时、
+	 * 判断期间又发了消息）照常讨论；判断期间停止时写结束行。轮次已作废（删群、清空、工作进程退出）时什么都不做。
+	 */
+	async function judgeTurn(group, state) {
+		const entry = leaderOf(group);
+		let divide = false;
+		let failure;
+		try {
+			divide = await judge(
+				{
+					group: group.name,
+					partner: entry.partner.id,
+					leader: entry.partner.name,
+					members: roster(group).map(({ partner }) => ({ name: partner.name, intro: partner.intro })),
+					messages: state.history,
+					request: state.message.text,
+				},
+				state.abort.signal,
+			);
+		} catch (error) {
+			if (!state.abort.signal.aborted) failure = error.message;
+		}
+		if (rounds.get(group.id) !== state) return;
+		if (state.stopped) return finish(group, "stopped");
+		const decision = divide && !state.pending ? "divide" : "discuss";
+		log({
+			category: "group-auto-division",
+			decision,
+			...(failure && { failure }),
+			...(state.pending && { superseded: true }),
+		});
+		if (decision === "discuss")
+			return begin(group, state.pending, false, [...state.spoken, ...(state.pendingSpoken ?? [])]);
+		// 先同步换成拟计划的轮次，之后发来的消息按补充处理，不会再落到判断上。
+		const next = { kind: "division", request: state.message.text, notes: [], auto: true, source: state.message.id };
+		rounds.set(group.id, next);
+		changed();
+		try {
+			await logs.update(group.id, state.message.id, { division: "auto" });
+			await propose(group, next, { history: state.history, message: state.message });
+		} catch (error) {
+			await abandon(group, next, error);
+		}
+	}
+
+	/**
 	 * 交给负责人拟计划：追加它的占位，拼上它没看过的群消息、任务与成员提交到它的 lane（按计划消息只读运行）。
 	 * history 为追加任务之前的记录，message 为这次的任务或修改意见；revision 为重拟时的旧计划与修改意见。
 	 */
@@ -421,7 +483,7 @@ export function createGroupChat({
 				division: true,
 			},
 		);
-		if (status === "failed") closeDivision(group, state, "quiet");
+		if (status === "failed") await endDivision(group, state, "quiet");
 	}
 
 	/**
@@ -449,6 +511,7 @@ export function createGroupChat({
 					steps,
 					status: "draft",
 					notes: state.notes,
+					...(state.auto && { auto: true, source: state.source }),
 					...(changes > 0 && { dirty: changes }),
 				});
 				end = "plan-ready";
@@ -458,6 +521,16 @@ export function createGroupChat({
 				else await logs.update(group.id, speaking.message, { status: "spoke", text, requestId: event.requestId });
 			}
 		} else await unspoken(group, speaking, event);
+		await endDivision(group, state, end);
+	}
+
+	/**
+	 * 拟计划正常结束：自动安排的没出计划（负责人直接回答、没说话、失败或被停止）时补一行结束行，
+	 * 让其他伙伴可以「继续讨论」；手动安排分工的没有结束行。
+	 */
+	async function endDivision(group, state, end) {
+		if (state.auto && end !== "plan-ready" && rounds.get(group.id) === state)
+			await logs.append(group.id, { kind: "round", end });
 		closeDivision(group, state, end);
 	}
 
@@ -597,6 +670,8 @@ export function createGroupChat({
 			void closePlan(group, state, "stopped").catch((error) => abandon(group, state, error));
 			return;
 		}
+		// 判断中：中止判断，由 judgeTurn 写结束行。
+		if (state.kind === "judging") state.abort.abort();
 		if (state.kind === "discussion") {
 			// 停止也作废停止前插话攒下的新一轮；停止之后再发的消息另记，结束后照常开。
 			state.superseded = false;
@@ -640,8 +715,8 @@ export function createGroupChat({
 		}
 	}
 
-	/** 群里已有轮次时的说明：讨论中或分工中。 */
-	const busyOf = (id) => (rounds.get(id)?.kind === "discussion" ? busyText : planBusyText);
+	/** 群里已有轮次时的说明：讨论中（含判断要不要分工）或分工中。 */
+	const busyOf = (id) => (["discussion", "judging"].includes(rounds.get(id)?.kind) ? busyText : planBusyText);
 
 	/** 核对能交给伙伴：伙伴资料可读、群里至少 2 位。 */
 	function ready(group) {
@@ -754,7 +829,8 @@ export function createGroupChat({
 		busy: (id) => rounds.has(id),
 		/**
 		 * 侧栏摘要，按最近活动降序。
-		 * @returns {object[]} { id, name, workspaceId, members: 伙伴摘要, count, lanes: 成员隐藏会话, leader: 负责人, activeAt, busy }
+		 * @returns {object[]} { id, name, workspaceId, members: 伙伴摘要, count, lanes: 成员隐藏会话, leader: 负责人,
+		 *   autoDivide: 是否自动安排分工, activeAt, busy }
 		 */
 		summaries: () =>
 			groups()
@@ -768,6 +844,7 @@ export function createGroupChat({
 						count: members.length,
 						lanes: group.members.map(({ lane }) => lane),
 						leader: leaderOf(group)?.partner.id,
+						autoDivide: group.autoDivide !== false,
 						activeAt: group.activeAt,
 						// 计划失败暂停时在等用户，不算忙。
 						busy: rounds.has(group.id) && !rounds.get(group.id).paused,
@@ -819,8 +896,8 @@ export function createGroupChat({
 		},
 		/**
 		 * 新建或修改群。工作区只在新建时设定；成员有变化时进行中的轮次须先结束。
-		 * @param {{id?: string, name: string, members: string[], leader?: string, workspace?: object}} input
-		 *   群名、成员（伙伴 ID）、负责人（不是成员或缺省时为第一位）与新建时的工作区
+		 * @param {{id?: string, name: string, members: string[], leader?: string, autoDivide?: boolean, workspace?: object}} input
+		 *   群名、成员（伙伴 ID）、负责人（不是成员或缺省时为第一位）、是否自动安排分工（缺省为开）与新建时的工作区
 		 * @returns {Promise<object>} 群摘要
 		 */
 		async save(input) {
@@ -836,6 +913,8 @@ export function createGroupChat({
 				existing.name = fields.name;
 				if (fields.leader) existing.leader = fields.leader;
 				else delete existing.leader;
+				if (fields.autoDivide === false) existing.autoDivide = false;
+				else delete existing.autoDivide;
 				const kept = existing.members.filter(({ partner }) => fields.members.includes(partner));
 				retired = existing.members.filter((member) => !kept.includes(member)).map(({ lane }) => lane);
 				existing.members = fields.members.map(
@@ -851,6 +930,7 @@ export function createGroupChat({
 					workspace: input.workspace,
 					members: fields.members.map((partner) => ({ partner, lane: randomUUID(), joinedAt: at })),
 					...(fields.leader && { leader: fields.leader }),
+					...(fields.autoDivide === false && { autoDivide: false }),
 					createdAt: at,
 					activeAt: at,
 				});
@@ -869,6 +949,7 @@ export function createGroupChat({
 				name: group.name,
 				members: group.members.map(({ partner }) => partner),
 				leader: leaderOf(group)?.partner.id,
+				autoDivide: group.autoDivide !== false,
 			};
 		},
 		/**
@@ -922,6 +1003,7 @@ export function createGroupChat({
 		history: (id) => logs.read(find(id).id),
 		/**
 		 * 用户在群里发言：没有进行中的轮次就按点名开一轮；正在进行时不打断正在说的这位，它说完后按新消息重排（D4）。
+		 * 没 @ 人且群开着自动安排分工时，先交给负责人的模型判断要不要分工；判断期间又发的消息让判断作罢，一起照常讨论。
 		 * 有分工时另走：拟计划或执行中的消息只记下并带给之后的步骤；有计划草稿时当作修改意见，旧计划标已重拟，交给负责人重拟。
 		 * @param {string} id 群 ID
 		 * @param {string} text 消息
@@ -938,6 +1020,16 @@ export function createGroupChat({
 					members.map(({ partner }) => ({ partner: partner.id, name: partner.name })),
 				);
 				const state = rounds.get(id);
+				if (state?.kind === "judging") {
+					// 先同步记下并中止判断，再写记录：写盘期间判断回来也会按讨论开轮并带上这条；
+					// 讨论读记录时会等排队中的写入，第一位成员同样看得到它。
+					state.pending = merged(state.pending, mentions);
+					state.pendingSpoken = [...(state.pendingSpoken ?? []), body];
+					state.abort.abort();
+					const message = await appendUser(group, body, mentions);
+					void save();
+					return message;
+				}
 				if (state && state.kind !== "discussion") {
 					const message = await appendUser(group, body, mentions, "note");
 					if (state.kind === "division") state.notes.push(message.text);
@@ -948,29 +1040,51 @@ export function createGroupChat({
 				if (!state) {
 					const history = await logs.read(id);
 					const plan = draftOf(history);
-					if (plan)
-						return claim(group, { kind: "division", request: plan.request, notes: [...plan.notes] }, async () => {
-							const next = rounds.get(id);
+					if (plan) {
+						// 自动安排的草稿重拟后仍可改为讨论。
+						const revising = {
+							kind: "division",
+							request: plan.request,
+							notes: [...plan.notes],
+							...(plan.auto && { auto: true, source: plan.source }),
+						};
+						return claim(group, revising, async () => {
 							await logs.update(id, plan.id, { status: "revised" });
 							const message = await appendUser(group, body, mentions, "revision");
-							next.notes.push(message.text);
+							revising.notes.push(message.text);
 							void save();
-							void propose(group, next, {
+							void propose(group, revising, {
 								history,
 								message,
 								revision: { summary: plan.summary, steps: plan.steps, feedback: message.text },
-							}).catch((error) => abandon(group, next, error));
+							}).catch((error) => abandon(group, revising, error));
 							return message;
 						});
+					}
+					// 没 @ 人：先交给负责人的模型判断要不要分工（D1、D4）。
+					if (group.autoDivide !== false && !mentions.all && !mentions.partners.length) {
+						const judging = { kind: "judging", history, spoken: [], abort: new AbortController() };
+						return claim(group, judging, async () => {
+							const message = await appendUser(group, body, mentions);
+							judging.message = message;
+							judging.spoken.push(message.text);
+							void save();
+							void judgeTurn(group, judging).catch((error) => {
+								log({ category: "group-round-failed", reason: error.message });
+								if (rounds.get(id) === judging) {
+									rounds.delete(id);
+									changed();
+								}
+							});
+							return message;
+						});
+					}
 				}
 				const message = await appendUser(group, body, mentions);
 				const current = rounds.get(id);
 				if (current) {
 					// 这期间的新消息合起来记在 pending 上，本轮结束时按它们另开一轮（D4）。
-					current.pending = {
-						all: Boolean(current.pending?.all || mentions.all),
-						partners: [...new Set([...(current.pending?.partners ?? []), ...mentions.partners])],
-					};
+					current.pending = merged(current.pending, mentions);
 					current.pendingSpoken = [...(current.pendingSpoken ?? []), message.text];
 					// 还在进行的：剩下的不再排，正在说的这位说完（或 advance 取不到下一位）就换新话题。
 					// 已停止的：等被停下的那位真正结束、写完「这一轮已停止」再开，不与它的收尾交错。
@@ -1049,6 +1163,35 @@ export function createGroupChat({
 					return { status: "cancelled" };
 				});
 				if (!plan) throw new Error(planGoneText);
+			});
+		},
+		/**
+		 * 改为讨论：放弃自动安排的计划草稿，伙伴们按开放接话讨论原消息（D3）。
+		 * 拟这份计划的负责人已看过原消息，把它的已读位置退回原消息之前，讨论时它也能看到。
+		 * @param {string} id 群 ID
+		 * @param {string} planId 计划的记录 ID
+		 * @returns {Promise<void>}
+		 */
+		discussPlan(id, planId) {
+			return serial(id, async () => {
+				const group = find(id);
+				ready(group);
+				if (rounds.has(id)) throw new Error(busyOf(id));
+				const history = await logs.read(id);
+				const plan = await logs.update(id, planId, (entry) => {
+					if (entry.kind !== "plan" || entry.status !== "draft") throw new Error(planGoneText);
+					if (!entry.auto) throw new Error("只有自动安排的计划可以改为讨论。");
+					return { status: "cancelled", discussed: true };
+				});
+				if (!plan) throw new Error(planGoneText);
+				const leader = group.members.find(({ partner }) => partner === plan.leader);
+				const index = history.findIndex((message) => message.id === plan.source);
+				// 原消息已不在记录里时不动已读位置。
+				if (leader && index > 0) leader.seen = history[index - 1].id;
+				else if (leader && index === 0) delete leader.seen;
+				// 「继续讨论」不走串行，读写记录期间可能已经开了一轮。
+				if (!rounds.has(id)) begin(group, undefined, false, [plan.request]);
+				void save();
 			});
 		},
 		/**
@@ -1186,6 +1329,7 @@ export function createGroupChat({
 			for (const [id, state] of [...rounds]) {
 				const group = groups().find((item) => item.id === id);
 				rounds.delete(id);
+				if (state.kind === "judging") state.abort.abort();
 				if (!group) continue;
 				if (state.speaking) await logs.update(id, state.speaking.message, { status: "interrupted" }).catch(() => {});
 				if (state.kind === "plan")

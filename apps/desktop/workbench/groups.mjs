@@ -15,10 +15,12 @@ const unavailableText = "群聊记录暂时无法读取，为免覆盖，本次�
 const chars = (value) => [...value].length;
 
 /**
- * 校验群名、成员与负责人。
- * @param {object} input { name, members, leader? }，members 为伙伴 ID，顺序即发言顺序；leader 为负责人的伙伴 ID
+ * 校验群名、成员、负责人与自动安排分工的开关。
+ * @param {object} input { name, members, leader?, autoDivide? }，members 为伙伴 ID，顺序即发言顺序；leader 为负责人的伙伴 ID；
+ *   autoDivide 为是否自动判断要不要分工，缺省为开
  * @param {(id: string) => boolean} exists 伙伴是否存在
- * @returns {{name: string, members: string[], leader?: string}} 规范化后的群名、去重的成员与负责人（不在成员里时缺省，即第一位）
+ * @returns {{name: string, members: string[], leader?: string, autoDivide?: false}}
+ *   规范化后的群名、去重的成员与负责人（不在成员里时缺省，即第一位）；开关只在关掉时返回
  */
 export function groupFields(input, exists) {
 	const name = typeof input?.name === "string" ? input.name.replace(/\s+/g, " ").trim() : "";
@@ -28,7 +30,14 @@ export function groupFields(input, exists) {
 	if (members.length < groupLimits.minMembers || members.length > groupLimits.maxMembers)
 		throw new Error(`群聊需要 ${groupLimits.minMembers}–${groupLimits.maxMembers} 位伙伴。`);
 	if (members.some((id) => typeof id !== "string" || !exists(id))) throw new Error("这位伙伴已删除。");
-	return { name, members, ...(members.includes(input.leader) && { leader: input.leader }) };
+	if (input.autoDivide !== undefined && typeof input.autoDivide !== "boolean")
+		throw new Error("无效的自动安排分工设置。");
+	return {
+		name,
+		members,
+		...(members.includes(input.leader) && { leader: input.leader }),
+		...(input.autoDivide === false && { autoDivide: false }),
+	};
 }
 
 /** 读盘时逐条核对，不合规的条目丢掉，不影响其余记录。 */

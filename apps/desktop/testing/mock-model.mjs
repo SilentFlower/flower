@@ -22,6 +22,8 @@ const token = () => randomBytes(32).toString("hex");
  * 伙伴笔记整理请求（系统提示含「整理伙伴笔记」）记在 `observations.tidy`，由 `tidyReply(body, model)` 应答，缺省原样交回各条笔记。
  * AI 自动审核请求（系统提示含「审核工具调用」）记在 `observations.reviews`，由 `reviewReply(body, model)` 应答，
  * 缺省回 `{"allow": false, "reason": "测试缺省不放行"}`，照旧出审批卡，既有审批断言不受影响。
+ * 群聊自动判断要不要分工的请求（系统提示含「判断要不要分工」）记在 `observations.divides`，由 `divideReply(body, model)` 应答，
+ * 缺省回 `{"divide": false}`，没 @ 人的群消息照常讨论，既有群聊断言不受影响。
  * @param options 测试模型、发现清单、可选 Key、工具调用控制、故障脚本、用量与 TLS 证书
  * @returns 地址、调用记录、可继续追加的故障脚本和关闭操作
  */
@@ -37,6 +39,7 @@ export async function startMockModel({
 	memoryReply,
 	tidyReply,
 	reviewReply,
+	divideReply,
 	faults = [],
 	usage,
 	tls,
@@ -53,6 +56,7 @@ export async function startMockModel({
 		memory: [],
 		tidy: [],
 		reviews: [],
+		divides: [],
 		// 对话请求的到达时间（毫秒），用于核对重试间隔与请求次数。
 		arrivals: [],
 		redirected: 0,
@@ -165,6 +169,26 @@ export async function startMockModel({
 				chunk({ role: "assistant", content: reply.text });
 				chunk({}, "stop");
 				finish(res, "review", input);
+				return;
+			}
+			if (typeof system === "string" && system.includes("判断要不要分工")) {
+				const content = input.messages.findLast(({ role }) => role === "user")?.content ?? "";
+				const body = typeof content === "string" ? content : JSON.stringify(content);
+				observations.divides.push({ body, model: input.model, reasoning: input.reasoning_effort ?? null });
+				const reply = divideReply ? await divideReply(body, input.model) : { text: JSON.stringify({ divide: false }) };
+				if (reply.status) {
+					res.writeHead(reply.status).end();
+					return;
+				}
+				if (reply.hangMs) await setTimeout(reply.hangMs);
+				res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
+				const chunk = (delta, finish_reason = null) =>
+					res.write(
+						`data: ${JSON.stringify({ id: "chatcmpl-divide", object: "chat.completion.chunk", created: 1790000000, model: input.model, choices: [{ index: 0, delta, finish_reason }] })}\n\n`,
+					);
+				chunk({ role: "assistant", content: reply.text });
+				chunk({}, "stop");
+				finish(res, "divide", input);
 				return;
 			}
 			if (typeof system === "string" && system.includes("生成会话标题")) {

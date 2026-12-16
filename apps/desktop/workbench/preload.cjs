@@ -153,6 +153,7 @@ contextBridge.exposeInMainWorld("flower", {
 	divideGroup: (id, text) => invoke("divide-group", id, text),
 	editGroupPlan: (id, plan, steps) => invoke("edit-group-plan", id, plan, steps),
 	cancelGroupPlan: (id, plan) => invoke("cancel-group-plan", id, plan),
+	discussGroupPlan: (id, plan) => invoke("discuss-group-plan", id, plan),
 	startGroupPlan: (id, plan) => invoke("start-group-plan", id, plan),
 	resolveGroupPlan: (id, plan, action) => invoke("resolve-group-plan", id, plan, action),
 	manageSidebar: (type, id, operation, value) => invoke("manage-sidebar", type, id, operation, value),

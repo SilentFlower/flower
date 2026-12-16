@@ -9,7 +9,7 @@
 		"plan-done": "分工完成",
 	};
 	// 用户消息在分工里的作用。
-	const divisionTags = { request: "安排分工", revision: "修改意见", note: "补充" };
+	const divisionTags = { request: "安排分工", auto: "自动安排分工", revision: "修改意见", note: "补充" };
 	const stepStates = {
 		pending: "等待",
 		running: "进行中",
@@ -265,6 +265,7 @@
 				if (plan.status === "running") return `进行中 · 第 ${running + 1} / ${count} 步`;
 				if (plan.status === "paused") return `暂停 · 第 ${at("failed") + 1} 步失败`;
 				if (plan.status === "done") return `已完成 · ${count} 步`;
+				if (plan.discussed) return "已改为讨论";
 				return { stopped: "已停止", revised: "已重拟", cancelled: "已取消" }[plan.status] ?? "";
 			}
 
@@ -374,10 +375,19 @@
 					const reason = group?.blocked ?? (group?.running ? "群里还在进行，等结束后再开始。" : "");
 					start.disabled = Boolean(reason);
 					start.title = reason;
+					// 自动安排的计划可以改为讨论：判断错了时伙伴们直接讨论原消息，不用重发。
+					const discuss = plan.auto && action("改为讨论", () => host.discussGroupPlan(group.id, plan.id), "无法改为讨论。");
+					if (discuss) {
+						discuss.disabled = Boolean(reason);
+						discuss.title = reason || "不分工了，伙伴们照常讨论这条消息";
+					}
 					foot.append(
-						hint,
-						action("取消", () => host.cancelGroupPlan(group.id, plan.id), "无法取消这份计划。"),
-						start,
+						...[
+							hint,
+							discuss,
+							action("取消", () => host.cancelGroupPlan(group.id, plan.id), "无法取消这份计划。"),
+							start,
+						].filter(Boolean),
 					);
 				} else if (plan.status === "running") {
 					const done = plan.steps.findLastIndex((step) => step.status === "done");
@@ -545,15 +555,17 @@
 			const next = group?.next?.length ? names(group.next) : "";
 			const text = !group?.running
 				? ""
-				: group.mode === "division"
-					? `${speaking || leaderName()} 正在拟计划…`
-					: group.mode === "plan"
-						? group.paused
-							? "分工暂停：在计划卡上选择重试、跳过或停止"
-							: speaking
-								? `分工进行中：${speaking} 正在做`
-								: "分工进行中…"
-						: [speaking && `正在说：${speaking}`, next && `接下来：${next}`].filter(Boolean).join(" · ") || "正在安排发言…";
+				: group.mode === "judging"
+					? `${leaderName()} 正在看要不要分工…`
+					: group.mode === "division"
+						? `${speaking || leaderName()} 正在拟计划…`
+						: group.mode === "plan"
+							? group.paused
+								? "分工暂停：在计划卡上选择重试、跳过或停止"
+								: speaking
+									? `分工进行中：${speaking} 正在做`
+									: "分工进行中…"
+							: [speaking && `正在说：${speaking}`, next && `接下来：${next}`].filter(Boolean).join(" · ") || "正在安排发言…";
 			turns.hidden = !text;
 			if (turns.textContent !== text) turns.textContent = text;
 		}

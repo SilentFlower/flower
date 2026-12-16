@@ -104,6 +104,7 @@ cmd.exe /c "python D:\…\flower-ui-private-desktop.py D:\…\run.log cmd /c D:\
 - 群聊分工（`verify-group-division-windows.mjs <EXE> <证据> <Playwright> [Git EXE]`）：
   - 回环模型同群聊（按伙伴身份取脚本，函数脚本可在回复时往 `model.faults` 放故障，让下一次请求 401 失败）；三位伙伴审查只读、开发与测试自动编辑（测试先跑要批准的命令），经 API 建群；工作区先 `git init` 并放一个未跟踪文件（第 4 个参数传 Git 路径，缺省 `git`）。
   - 9 段（2026-12-16）：群设置「负责人」缺省第一位、改为开发后 `#group-divide` 的标题写明负责人；「安排分工」出卡「开发 拟 · 4 步」、未提交改动提醒、只读成员标「只读」、任务消息标「安排分工」、有草稿时输入框提示修改意见且「安排分工」停用；成员名下拉换人、「删」「改」（Enter 保存）后为 3 步；发修改意见后旧卡收起「已重拟」、新卡代替、消息标「修改意见」；开始后等批准时 `#group-turns` 为「分工进行中：测试 正在做」、卡上「进行中 · 第 2 / 3 步」，补充「别动样式」，各步「第 N 步交接」与文件标签、「已完成 · 3 步」、结束行「分工完成」，第 3 步提示带修改意见与补充；第 1 步 401 时「暂停 · 第 1 步失败」、失败发言标「第 1 步」，重试后第 2 步失败、跳过后完成（已完成、已跳过、已完成）；执行中卡上「停止」后步骤与计划「已停止」、c.txt 未写；执行中关掉重启后卡「已停止」、那步「已中断」；深色 660 下 `group-chat`、`group-scroll`、`group-composition` 与计划卡不溢出、「开始」可用。
+  - 第 10 段自动安排分工（2026-12-16，深色 660 窄窗下）：回环模型以 `divideReply` 按队列应答判断、用完答不分工（前 9 段没有会被判断的消息）；先取消上一段的草稿；群设置 `#group-auto-divide-slot [role=switch]` 缺省 `aria-checked="true"`；判断挂 1.5 秒时 `#group-turns` 为「开发 正在看要不要分工…」，判为要分工后用户消息标「自动安排分工」、出卡且计划 `auto`，卡底按钮依次为「改为讨论」「取消」「开始」，窄窗不溢出；点「改为讨论」后卡「已改为讨论」、审查接话、开发的提示含原消息；关掉开关保存后 `state.groups[].autoDivide` 为 false，再发消息照常讨论、判断请求数不变。
   - 回跑 `verify-group-chat`、`verify-partners`、`verify-sidebar-home`、`verify-management-pages`、`verify-settings-pages`。
 - 首页选工作区的两个入口都会因装了 WSL 先弹菜单，脚本统一用 `testing/workspace-chip.mjs`：
   - 点 `#workspace` 用 `chooseFolder(page)`：弹出菜单就点「选择其他文件夹…」（有没有工作区都一样）。

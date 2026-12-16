@@ -1204,8 +1204,12 @@
 							</fieldset>
 							<div class="settings-rows">
 								<div class="settings-row">
-									<div class="settings-row-label"><span class="settings-row-name">负责人</span><span class="settings-row-hint">点「安排分工」时由负责人拆步骤、分给各位伙伴。不选时是第一位成员。</span></div>
+									<div class="settings-row-label"><span class="settings-row-name">负责人</span><span class="settings-row-hint">点「安排分工」或自动安排分工时，由负责人拆步骤、分给各位伙伴。不选时是第一位成员。</span></div>
 									<div class="settings-row-control"><label class="settings-field" for="group-leader"><select id="group-leader"></select></label></div>
+								</div>
+								<div class="settings-row">
+									<div class="settings-row-label"><span class="settings-row-name" id="group-auto-divide-label">自动安排分工</span><span class="settings-row-hint">没 @ 人时，负责人先判断这件事要不要分工：要产出东西、需要几位伙伴配合时直接拟计划，其余照常讨论。每条消息会多一次模型调用；想直接聊就 @ 一下。</span></div>
+									<div class="settings-row-control" id="group-auto-divide-slot"></div>
 								</div>
 							</div>
 							<p class="feedback" id="group-form-status" role="status"></p>

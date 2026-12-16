@@ -32,6 +32,13 @@ test("群字段：群名必填且最多 20 字，成员 2–6 位且都存在，
 	// 负责人须是成员，不是成员或缺省时不记（即第一位）。
 	assert.equal(groupFields({ name: "g", members: [uuid(1), uuid(2)], leader: uuid(2) }, exists).leader, uuid(2));
 	assert.equal("leader" in groupFields({ name: "g", members: [uuid(1), uuid(2)], leader: uuid(3) }, exists), false);
+	// 自动安排分工：缺省为开、不写字段，只在关掉时返回 false；不是布尔值时报错。
+	assert.equal("autoDivide" in groupFields({ name: "g", members: [uuid(1), uuid(2)], autoDivide: true }, exists), false);
+	assert.equal(groupFields({ name: "g", members: [uuid(1), uuid(2)], autoDivide: false }, exists).autoDivide, false);
+	assert.throws(
+		() => groupFields({ name: "g", members: [uuid(1), uuid(2)], autoDivide: "off" }, exists),
+		/无效的自动安排分工设置。/,
+	);
 });
 
 test("群聊记录：追加、修改、清空、删除，重启读回", async (t) => {

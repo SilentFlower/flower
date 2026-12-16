@@ -8,7 +8,8 @@ import { startMockModel } from "./mock-model.mjs";
 
 // 群聊负责人分工的 Windows 实机验收：群设置选负责人；「安排分工」出计划卡（未提交改动提醒、只读标记）；
 // 卡上换人、删步、改说明；修改意见重拟（旧卡收起）；开始后逐步交接（第 N 步交接、文件标签、补充的话）与「分工完成」；
-// 某步失败时重试与跳过；执行中停止；执行中关掉重启后标已停止与中断；深色 660 窄窗计划卡不溢出。
+// 某步失败时重试与跳过；执行中停止；执行中关掉重启后标已停止与中断；深色 660 窄窗计划卡不溢出；
+// 自动安排分工（群设置开关、没 @ 人的消息判为要分工后出卡、「改为讨论」、关掉开关后不判断）。
 const [productArg, evidenceArg, toolingArg, gitArg] = process.argv.slice(2);
 assert(
 	process.platform === "win32" && toolingArg,
@@ -32,7 +33,10 @@ const text = (message) =>
 const calls = [];
 const scripts = new Map();
 const script = (name, ...replies) => scripts.set(name, [...(scripts.get(name) ?? []), ...replies]);
+// 自动判断要不要分工的应答队列，用完时不分工。
+const verdicts = [];
 const model = await startMockModel({
+	divideReply: () => verdicts.shift() ?? { text: JSON.stringify({ divide: false }) },
 	attachmentReply(messages) {
 		const system = text(messages.find(({ role }) => role === "system" || role === "developer"));
 		const call = {
@@ -424,6 +428,75 @@ try {
 	await lastCard().scrollIntoViewIfNeeded();
 	await shot("06-深色窄窗计划卡");
 	results.push("深色主题、660 像素窄窗下计划卡（长说明换行、操作换到说明下方）与群聊面板都不溢出");
+
+	step("十、自动安排分工（深色窄窗）：开关缺省开；没 @ 人的消息判为要分工后出卡，「改为讨论」后伙伴接话；关掉后不判断");
+	await lastCard().getByRole("button", { name: "取消", exact: true }).click();
+	await cardStatus("cancelled", "已取消");
+	await by("group-settings-open").click();
+	await by("group-form").waitFor();
+	const autoSwitch = page.locator("#group-auto-divide-slot [role=switch]");
+	assert.equal(await autoSwitch.getAttribute("aria-checked"), "true");
+	await by("group-cancel").click();
+	await by("group-chat").waitFor();
+	verdicts.push({ text: JSON.stringify({ divide: true }), hangMs: 1500 });
+	script(
+		"开发",
+		propose("先写再测", [
+			["开发", "写 e.txt"],
+			["测试", "测 e.txt"],
+		]),
+	);
+	await by("group-prompt").fill("把 e.txt 写好并补测试");
+	await by("group-send").click();
+	await until(async () => (await by("group-turns").textContent()) === "开发 正在看要不要分工…", "显示正在判断");
+	plan = await planCard(7);
+	assert.equal(model.observations.divides.length, 1);
+	assert.equal(plan.auto, true);
+	assert.equal(await page.locator("#group-timeline .group-user .group-user-tag").last().textContent(), "自动安排分工");
+	assert.deepEqual(await lastCard().locator(".group-plan-foot button").allTextContents(), ["改为讨论", "取消", "开始"]);
+	await noOverflow("窄窗自动安排的计划卡", ["group-chat", "group-scroll", "group-composition"]);
+	const autoWidths = await lastCard().evaluate((node) => [node.scrollWidth, node.clientWidth]);
+	assert(autoWidths[0] <= autoWidths[1], `自动安排的计划卡横向溢出 ${autoWidths[0]} > ${autoWidths[1]}`);
+	await lastCard().scrollIntoViewIfNeeded();
+	await shot("07-自动安排的计划卡");
+	script("审查", { text: "我先看看 e.txt。" });
+	const rounds = await page.locator("#group-timeline .group-round").count();
+	await lastCard().getByRole("button", { name: "改为讨论", exact: true }).click();
+	await until(async () => (await page.locator("#group-timeline .group-round").count()) > rounds, "改为讨论后的结束行");
+	await until(async () => (await state()).group?.running === false, "讨论结束");
+	assert.equal(await lastCard().getAttribute("data-status"), "cancelled");
+	assert.equal(await lastCard().locator(".group-plan-meta").textContent(), "已改为讨论");
+	assert.equal(
+		await page
+			.locator("#group-timeline .group-member .message-text")
+			.last()
+			.textContent()
+			.then((value) => value.trim()),
+		"我先看看 e.txt。",
+	);
+	assert.match(
+		calls.findLast(({ partner }) => partner === "开发").user,
+		/用户：把 e\.txt 写好并补测试\n审查：我先看看 e\.txt。/,
+	);
+	await shot("08-改为讨论");
+	await by("group-settings-open").click();
+	await by("group-form").waitFor();
+	await autoSwitch.click();
+	assert.equal(await autoSwitch.getAttribute("aria-checked"), "false");
+	await page.locator("#group-form [type=submit]").click();
+	await by("group-chat").waitFor();
+	await until(
+		async () => (await state()).groups.find((group) => group.id === groupId)?.autoDivide === false,
+		"开关关掉",
+	);
+	const roundsBefore = await page.locator("#group-timeline .group-round").count();
+	await by("group-prompt").fill("随便聊聊");
+	await by("group-send").click();
+	await until(async () => (await page.locator("#group-timeline .group-round").count()) > roundsBefore, "关掉后照常讨论");
+	assert.equal(model.observations.divides.length, 1);
+	results.push(
+		"群设置「自动安排分工」缺省开；没 @ 人发「把 e.txt 写好并补测试」，上方先写「开发 正在看要不要分工…」，判为要分工后消息标「自动安排分工」、负责人出卡，卡底为「改为讨论 / 取消 / 开始」，深色 660 窄窗不溢出；点「改为讨论」后卡收起为「已改为讨论」，伙伴们开放接话，负责人的提示里有原消息；关掉开关保存后发消息不再判断，照常讨论",
+	);
 
 	await writeFile(join(evidence, "分工验收.json"), `${JSON.stringify({ results }, null, "\t")}\n`);
 	console.log(results.join("\n"));

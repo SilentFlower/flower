@@ -2,8 +2,9 @@
 	const pickValue = "__pick__";
 
 	/**
-	 * 群设置页（管理页面板）：新建群聊或修改群名、成员与负责人；编辑时可清空记录、删除群。
-	 * 工作区只在新建时选（之后不能换，要换就另建群）；成员 2–6 位，按勾选的先后轮流发言；负责人在成员中选，缺省为第一位。
+	 * 群设置页（管理页面板）：新建群聊或修改群名、成员、负责人与自动安排分工；编辑时可清空记录、删除群。
+	 * 工作区只在新建时选（之后不能换，要换就另建群）；成员 2–6 位，按勾选的先后轮流发言；负责人在成员中选，缺省为第一位；
+	 * 自动安排分工缺省为开，随「保存」提交。
 	 * @param {object} host 桌面接口
 	 * @param {object} actions 页面回调
 	 * @param {(title: string, detail: string, verb: string, danger?: boolean) => Promise<boolean>} actions.confirm 确认对话框
@@ -12,7 +13,7 @@
 	 *   sync：记下最新状态；create、edit：打开群设置页；clear、remove：确认后清空记录或删除群
 	 */
 	function createGroupSettings(host, { confirm, open }) {
-		const { element, feedback } = window.flowerUI;
+		const { element, feedback, toggle } = window.flowerUI;
 		const management = window.flowerManagement;
 		const by = (id) => document.getElementById(id);
 		const pane = by("group-settings");
@@ -21,6 +22,8 @@
 		const workspace = by("group-workspace");
 		const members = by("group-members");
 		const leader = by("group-leader");
+		const autoDivide = toggle("自动安排分工", true);
+		by("group-auto-divide-slot").append(autoDivide);
 		const status = by("group-form-status");
 		const errorMessage = (error) =>
 			String(error?.message ?? error).replace(/^Error invoking remote method '[^']+': (?:Error: )?/, "");
@@ -34,7 +37,8 @@
 		let order = [];
 
 		const checked = () => order.slice();
-		const fields = () => JSON.stringify([name.value, workspace.value, checked(), leader.value]);
+		const dividing = () => autoDivide.getAttribute("aria-checked") === "true";
+		const fields = () => JSON.stringify([name.value, workspace.value, checked(), leader.value, dividing()]);
 
 		/** 群名留空时用成员名字相连，最多 20 字。 */
 		function defaultName() {
@@ -129,6 +133,7 @@
 			paintWorkspaces(group?.workspaceId ?? selected?.workspaceId ?? state?.workspaces[0]?.workspaceId);
 			paintMembers(group ? group.members.map(({ id }) => id) : preselect ? [preselect] : []);
 			paintLeader(group?.leader);
+			autoDivide.setAttribute("aria-checked", String(group?.autoDivide !== false));
 			syncHint();
 			snapshot = fields();
 			name.focus();
@@ -167,6 +172,7 @@
 					name: name.value.trim() || defaultName(),
 					members: checked(),
 					leader: leader.value,
+					autoDivide: dividing(),
 				});
 				snapshot = fields();
 				await management.leave(false);
@@ -243,6 +249,7 @@
 							view?.workspace ?? state.workspaces.find((item) => item.workspaceId === group.workspaceId)?.workspace ?? "",
 						members: group.members,
 						leader: group.leader,
+						autoDivide: group.autoDivide,
 					});
 				}, trigger);
 			},
