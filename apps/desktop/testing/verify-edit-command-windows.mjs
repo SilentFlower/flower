@@ -4,6 +4,7 @@ import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { startMockModel } from "./mock-model.mjs";
+import { clickSend } from "./workspace-chip.mjs";
 
 // Windows 实机验收：工作区编辑与命令工具。用隔离资料目录、回环模型和合成工作区，在私有桌面运行。
 const [exeArg, evidenceArg, toolingArg, wslArg] = process.argv.slice(2);
@@ -34,7 +35,6 @@ await writeFile(
 	join(workspace, "server.mjs"),
 	`import { writeFileSync } from "node:fs";
 import { createServer } from "node:http";
-import { clickSend } from "./workspace-chip.mjs";
 const server = createServer((_request, response) => response.end("pong"));
 server.listen(0, "127.0.0.1", () => {
 	writeFileSync(process.argv[2], String(process.pid));

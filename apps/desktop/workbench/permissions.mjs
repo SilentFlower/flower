@@ -9,7 +9,7 @@ export const permissionModes = Object.freeze(["read", "ask", "auto", "full"]);
 /** 工具类别。读取不经档位限制，其余按档位默认值裁决；web 为读取网页，browser 为在右栏网页上点击与输入，两者都按网站记住。 */
 export const toolCategories = Object.freeze(["read", "write", "command", "mcp", "web", "browser"]);
 
-// 「自动编辑」只放行工作区内写入；命令与 MCP 可能造成工作区外的副作用，仍然询问。
+// 「自动编辑」只放行工作区内写入；命令与 MCP 可能造成工作区外的副作用，仍然询问（只读命令除外，见 readonly-commands.mjs）。
 // 读取网页不改本机，只读档也可以读；但网址本身能把数据带出去，除完全访问外每个网站都先询问。
 // 网页操作与写入同档：打开网站已按 web 审批，自动编辑下在网页上点击、输入直接放行。
 const defaults = {
@@ -27,6 +27,16 @@ const credentialFileText = /(?:\.git-credentials|\.docker[\\/]config\.json)(?=[\
 const homeNpmrcText = /(?:~|\$HOME|\$env:USERPROFILE|%USERPROFILE%)[\\/]\.npmrc(?=[\s"'`;|&)<>]|$)/i;
 
 const normalized = (path) => path.replaceAll("\\", "/").toLowerCase();
+
+/**
+ * 判断路径是否在 Git 内部目录里（任一段为 .git，不分大小写）。改 Git 配置或钩子能让之后的 git 命令执行任意程序，
+ * 所以写入这里与写到工作区外同样处理：只有记住这一个位置的允许能放行。
+ * @param {string} path 绝对路径
+ * @returns {boolean} 是否在 .git 里
+ */
+export function isGitInternal(path) {
+	return typeof path === "string" && normalized(path).split("/").includes(".git");
+}
 
 /**
  * 判断路径是否指向凭据存放位置。任意位置的凭据目录都算；单文件类凭据只认用户主目录下的那份，项目内的 `.npmrc` 不受限。
@@ -156,10 +166,11 @@ export function matchesRule(rule, request) {
 }
 
 /**
- * 裁决一次工具调用。顺序：凭据位置、拒绝规则、只读档、工作区外（固定位置的允许可放行）、允许规则、档位默认值。
+ * 裁决一次工具调用。顺序：凭据位置、拒绝规则、只读档、工作区外与 .git 内的写入（固定位置的允许可放行）、允许规则、
+ * 自动编辑下的只读命令、档位默认值。
  * @param {object} input 裁决输入
  * @param {string} input.mode 会话权限档
- * @param {object} input.request 审批请求，含 category，以及 paths、command、server、mcpTool 等
+ * @param {object} input.request 审批请求，含 category，以及 paths、command、server、mcpTool 等；命令请求的 readOnly 由调用方按只读判定给出
  * @param {object[]} [input.rules] 当前工作区规则
  * @param {object[]} [input.sessionAllows] 本会话允许项
  * @param {(path: string) => boolean} input.inside 路径是否位于工作区内（含工作区根）
@@ -178,7 +189,8 @@ export function evaluatePermission({ mode, request, rules = [], sessionAllows = 
 	if (category !== "read" && category !== "web" && level === "read") return { decision: "read", reason: "read-only" };
 	const allowed = (rule) => rule.decision === "allow" && matchesRule(rule, request);
 	// 允许规则只放宽询问，不能越过工作区边界，所以工作区外先于允许规则判断；只有逐个记住的固定位置能放行。
-	if (level !== "full" && paths.some((path) => !inside(path))) {
+	// 写进 .git 同样只认固定位置：「允许写入工作区」不能放过 Git 配置与钩子。
+	if (level !== "full" && paths.some((path) => !inside(path) || (category === "write" && isGitInternal(path)))) {
 		const fixed = (rule) => typeof rule.match?.path === "string" && allowed(rule);
 		if (sessionAllows.some(fixed)) return { decision: "allow", reason: "session" };
 		if (rules.some(fixed)) return { decision: "allow", reason: "rule" };
@@ -187,5 +199,7 @@ export function evaluatePermission({ mode, request, rules = [], sessionAllows = 
 	if (category === "read") return { decision: "allow", reason: "read" };
 	if (sessionAllows.some(allowed)) return { decision: "allow", reason: "session" };
 	if (rules.some(allowed)) return { decision: "allow", reason: "rule" };
+	if (level === "auto" && category === "command" && request.readOnly === true)
+		return { decision: "allow", reason: "read-only-command" };
 	return { decision: defaults[level][category], reason: "mode" };
 }

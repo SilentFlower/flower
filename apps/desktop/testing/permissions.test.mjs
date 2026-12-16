@@ -6,6 +6,7 @@ import {
 	evaluatePermission,
 	isCompoundCommand,
 	isCredentialPath,
+	isGitInternal,
 	matchesRule,
 	mentionsCredentials,
 } from "../workbench/permissions.mjs";
@@ -216,4 +217,43 @@ test("网页操作：与写入同档，只读档只能看；按网站记住，�
 	// 拒绝规则在完全访问下也生效；只读档不因允许规则放行。
 	assert.equal(decide("full", click, { rules: [{ ...operate, decision: "deny" }] }), "deny");
 	assert.equal(decide("read", click, { rules: [operate] }), "read");
+});
+
+test("只读命令：只在自动编辑下放行，拒绝规则、凭据与只读档仍优先", () => {
+	const look = { category: "command", command: "git status", readOnly: true };
+	assert.deepEqual(evaluatePermission({ mode: "auto", request: look, inside, home }), {
+		decision: "allow",
+		reason: "read-only-command",
+	});
+	assert.equal(decide("ask", look), "ask");
+	assert.equal(decide("read", look), "read");
+	assert.equal(decide("full", look), "allow");
+	assert.equal(decide("auto", { ...look, readOnly: false }), "ask");
+	assert.equal(decide("auto", { category: "command", command: "git status" }), "ask");
+	const deny = { category: "command", match: { prefix: ["git"] }, decision: "deny" };
+	assert.equal(decide("auto", look, { rules: [deny] }), "deny");
+	assert.equal(decide("auto", { ...look, command: "cat .ssh/id_rsa" }), "deny");
+	// 只读标记只对命令生效，不能放行 MCP。
+	assert.equal(decide("auto", { category: "mcp", server: "s", mcpTool: "t", readOnly: true }), "ask");
+});
+
+test(".git 内的写入：自动编辑与请求批准都询问，只有记住这个位置的允许能放行；完全访问不变", () => {
+	const config = `${root}/.git/config`;
+	const write = { category: "write", paths: [config] };
+	assert.equal(isGitInternal(config), true);
+	assert.equal(isGitInternal("C:\\Work\\Proj\\.GIT\\hooks\\pre-commit"), true);
+	assert.equal(isGitInternal(`${root}/.github/workflows/ci.yml`), false);
+	assert.equal(isGitInternal(`${root}/.gitignore`), false);
+	assert.equal(decide("auto", write), "ask");
+	assert.equal(decide("ask", write), "ask");
+	assert.equal(decide("read", write), "read");
+	assert.equal(decide("full", write), "allow");
+	// 「允许写入工作区」放不过 .git；记住这个位置的可以。
+	const workspace = { category: "write", match: { scope: "workspace" }, decision: "allow" };
+	assert.equal(decide("ask", write, { sessionAllows: [workspace] }), "ask");
+	const fixed = { category: "write", match: { path: config }, decision: "allow" };
+	assert.equal(decide("auto", write, { sessionAllows: [fixed] }), "allow");
+	// 读 .git 不受影响。
+	assert.equal(decide("auto", { category: "read", paths: [config] }), "allow");
+	assert.equal(decide("auto", { category: "write", paths: [`${root}/src/a.js`] }), "allow");
 });

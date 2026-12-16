@@ -742,6 +742,12 @@ listMcpServers() /* → { servers } */ / saveMcpServer(input) / addMcpJson(text)
 importMcpPreview() / importMcp([{ app, name, as? }]) / workspaceMcp(session) / trustWorkspaceMcp(session, sha256)
 mcpSignIn(id) / cancelMcpSignIn(id) / mcpSignOut(id)
 // state()：approval（当前会话第一项）、approvalCount、mcpRevision；会话条目 toolAllows（不随分叉、编辑重发复制）
+// 只读命令（readonly-commands.mjs，纯函数）与命令环境范围（shell-runner.mjs）
+readOnlyCommand(command, { shell: "posix" | "powershell", cwd, roots }) // → boolean，判断不了一律 false
+commandScope(root, folders, platform) // → { shell, cwd, roots }：Windows 本机工作区为 powershell，其余 posix；WSL 换成 Linux 路径
+isGitInternal(path) // 任一段为 .git（不分大小写）
+// evaluatePermission 的命令请求可带 readOnly: true（Main 算出），放行时 reason 为 "read-only-command"
+// 审批卡数据：写入 .git 内的文件时 git: true，remember 为 "path"
 ```
 
 ### 3. Contracts
@@ -750,9 +756,15 @@ mcpSignIn(id) / cancelMcpSignIn(id) / mcpSignOut(id)
   1. 凭据位置拒绝：任意位置的 `.ssh` / `.aws` / `.gnupg` / `.azure` / `.kube`，以及主目录下的 `.docker/config.json`、`.git-credentials`、`.npmrc`。
   2. 工作区拒绝规则拒绝。
   3. 只读档对写入、命令、MCP、网页操作（`browser`）返回 `read`；读网页（`web`）不在此列，只读档照样按网站询问。
-  4. 非完全访问的工作区外操作询问；只有覆盖全部工作区外路径的固定位置允许（本会话或规则，`{ path }`）能放行，其它允许规则不能放宽这一条。
-  5. 本会话允许或工作区允许规则放行。
+  4. 非完全访问的工作区外操作，以及写入 `.git` 内的文件（`isGitInternal`），都询问；只有覆盖全部这类路径的固定位置允许（本会话或规则，`{ path }`）能放行，其它允许规则（含「允许写入工作区」）不能放宽这一条。
+  5. 本会话允许或工作区允许规则放行；之后自动编辑下请求带 `readOnly: true` 的命令放行（`read-only-command`）。
   6. 按档位默认值裁决：`auto` 放行工作区内写入与网页操作，命令、MCP 与读网页询问；`full` 全部放行；`web` 在 `read`、`ask`、`auto` 下都是询问；`browser` 与写入同档（`read` → `read`、`ask` → 询问）。
+- 只读命令（自动编辑档的前台命令，Main `permissionDecision` 用 `commandScope(workspace.root, workspace.folders 的 root)` 算出 `readOnly`；后台命令、其它档位不算）：
+  - posix：分隔只认 `&&`、`||`、`;`、`|`、换行；重定向只认丢到 `/dev/null` 与 `2>&1`；命令替换、任何 `$`（双引号内也算）、未加引号的 `{` `}` `(` `)`、单个 `&`、`<`、heredoc、词首 `#`、以 `*` `?` `[` `-` 开头的通配词（会展开成以「-」开头的文件名被当成选项）一律不算只读。每段首词在查看清单里（`cd` 只能进工作区内目录，`pwd` `echo` `printf` `true` `ls` `cat` `head` `tail` `wc` `nl` `file` `stat` `du` `tree` `find` `grep` `egrep` `fgrep` `rg` `sort` `uniq` `cut` `tr` `column` `diff` `cmp` `basename` `dirname` `realpath` `readlink` `which` `md5sum` `sha1sum` `sha256sum` `whoami` `id` `uname` `date`、`git`），且不带各自的禁止选项（`tail -f/-F/--follow`、`tree -o`、`find -exec/-execdir/-ok/-okdir/-delete/-fprint*/-fls`、`rg --pre`、`sort -o/--output/--compress-program`、`uniq` 第二个操作数、`date -s/--set`）。
+  - `git`：全局选项只允许 `--no-pager`；子命令 `status`、`diff`/`log`/`show`（不带 `--output`）、`blame`、`rev-parse`、`ls-files`、`describe`、`shortlog`、`cat-file`、`grep`（不带 `-O`）、`reflog`（无子命令或 `show`）、`branch`/`tag`（只列出）、`remote`（无参数或 `-v`）、`config`（只读取）、`stash list`。git 读的 `.git/config` 能执行程序（`core.fsmonitor` 等），所以写入 `.git` 一律询问（裁决第 4 条）。
+  - PowerShell：`$`、反引号、`(` `)` `{` `}` `[` `]`、`@`、`&`、`<`、`#`、点源、`&&`/`||` 不算只读；重定向只认 `2>&1`；清单为 `Get-ChildItem`、`Get-Content`（不带 `-Wait`，参数名按前缀判断）、`Get-Item`、`Get-Location`、`Set-Location`（只能进工作区内目录）、`Select-String`、`Measure-Object`、`Select-Object`、`Sort-Object`、`Test-Path`、`Resolve-Path`、`Get-FileHash`、`Write-Output`、`Format-Table`、`Format-List`、`Out-String`、`Get-Date` 及其常用别名，以及 `git`（同上）。
+  - 路径：以根、`~`、盘符、`\\` 开头，带 provider 前缀（`HKLM:`）或含 `..` 段的词，以及选项值（`--file=`、`-Path:`、`-f/…`）里的路径，解析后都要落在工作区或附加目录内；`~` 一律算工作区外。
+  - 凭据位置、拒绝规则、只读档仍在前，命中时只读命令也被拒绝或只读。
 - 规则按工作区保存在 `<资料目录>/permission-rules.json`（`schemaVersion: 1`）。`match` 按类别：
   - 命令：`{ prefix: string[] }`（≤8 词），或完整命令 `{ command: string }`（≤16000 字，只能是允许，全文一字不差才命中，复合命令也可用）。
   - 读取与写入：工作区写入 `{ scope: "workspace" }`，或固定位置 `{ path: <绝对路径> }`（≤4096 字，只能是允许；请求的每个路径都与之相同才命中，统一分隔符并忽略大小写）。
@@ -784,6 +796,8 @@ mcpSignIn(id) / cancelMcpSignIn(id) / mcpSignOut(id)
 | 命令前缀词数越界（前缀记住方式） | 「无效的命令前缀。」 |
 | 规则形状不符：完整命令为空、超过 16000 字或含 `\0`；固定位置不是绝对路径、超过 4096 字或含控制字符；完整命令或固定位置的 `decision` 不是 `allow` | 「无效的权限规则。」 |
 | 规则页添加允许规则，或工作区未登记 | 「规则页只能添加拒绝规则。」/「请选择已授权的工作区。」 |
+| 自动编辑下命令判断不了是否只读（语法、程序或选项不在清单、路径越界、后台命令） | 照旧询问 |
+| 自动编辑或请求批准下写 `.git` 内的文件 | 询问，审批卡副标题「改 Git 内部文件（.git 目录）需要你确认…」、位置标「Git 内部文件」，记住只记这一个位置 |
 | 某个服务的密钥无法解密 | 列表中只有该项为 `failed` 并带错误说明，其余照常；本轮不提供它的工具 |
 | 登录被取消 / 超过 5 分钟 | 「已取消登录。」/「登录超时，请重试。」 |
 
@@ -795,11 +809,17 @@ mcpSignIn(id) / cancelMcpSignIn(id) / mcpSignOut(id)
 - Correct：authorize 只取已连接的工具，打开会话时预热；权限档改变后，下一次 authorize 立即反映。
 - Incorrect：读取 Claude Desktop 配置时回退成「整份文件是服务表」，会把偏好设置当成几十个无效服务。Correct：导入用 `importMap`，只认 `mcpServers`。
 - Incorrect：给复合命令 `mkdir -p /tmp/a && printf x > /tmp/a/b` 记前缀 `mkdir -p`，之后 `mkdir -p x && rm -rf .` 也会被放行。Correct：复合命令只记 `{ command }` 全文，多一个字也重新询问。
+- Normal：自动编辑，WSL 工作区里模型运行 `cd /root/project/flower && head -60 apps/desktop/CHANGELOG.md && echo "===" && wc -l README.txt` → `readOnly` 为真，不出审批卡；`rm a.txt` → 询问。
+- Incorrect use：只读判定放行 `rg 关键词 *`。模型先在自动编辑下新建文件 `--pre=./x.sh`，通配展开后 rg 把它当成选项执行 x.sh。Correct：以 `*` `?` `[` `-` 开头的通配词不算只读（`src/*.ts`、`./*.md` 可以）。
+- Incorrect use：放行 `git status` 却允许自动编辑直接写 `.git/config`，模型写入 `core.fsmonitor = ./x.sh` 后跑 `git status` 就执行了 x.sh。Correct：写入 `.git` 按固定位置询问。
 - Normal：命令等待批准时把档位切到「完全访问」并确认 → `reconsiderApprovals` 放行，命令随即运行；切到「只读」→ 工具收到「当前会话为只读，不能运行命令。」。
 
 ### 6. Tests Required
 
-- `testing/permissions.test.mjs`：四档默认表、凭据位置（含项目内 `.npmrc` 不受限）、工作区外、拒绝规则优先于完全访问、复合命令不匹配前缀允许规则、分词与前缀；完整命令多一个字不命中且不作拒绝用；固定位置只放行同一路径（分隔符与大小写不敏感），凭据位置不能借它放行。
+- `testing/readonly-commands.test.mjs`：posix 与 PowerShell 的放行用例（含用户截图里的复合命令、git 各查看子命令、`2>/dev/null`、附加目录）与拒绝用例（写入、重定向、命令替换、变量、子 shell、后台、工作区外路径与 `..`、各禁止选项、`*` 开头的通配词、git 全局选项与写操作、PowerShell 的变量、脚本块、调用运算符、点源、provider 路径）；`commandScope` 的 WSL、本机 Windows 与其它平台。
+- `testing/readonly-commands-desktop.test.mjs`（真实 Main、worker 与回环模型）：自动编辑下只读复合命令与 `git status` 不出审批卡；`rm` 出卡；写 `.git/description` 出卡（`git: true`、`remember: "path"`），「本会话内」后同一位置不再问，写其他文件直接放行；请求批准档的 `ls` 出卡；群里甲选「本群内」后乙同一命令不出卡，清空记录后重新询问。
+- Windows `verify-readonly-commands-windows.mjs`：见 `windows-verification.md`。
+- `testing/permissions.test.mjs`：只读命令只在自动编辑放行、拒绝规则与凭据与只读档优先、对 MCP 无效；`.git` 写入各档位、「允许写入工作区」放不过、固定位置能放行、读取不受影响；四档默认表、凭据位置（含项目内 `.npmrc` 不受限）、工作区外、拒绝规则优先于完全访问、复合命令不匹配前缀允许规则、分词与前缀；完整命令多一个字不命中且不作拒绝用；固定位置只放行同一路径（分隔符与大小写不敏感），凭据位置不能借它放行。
 - `testing/permission-rules.test.mjs`：按工作区持久化、去重、并发写入、损坏文件抛错；完整命令与固定位置的保存、读回、去重、删除，拒绝形式与相对路径被拒。
 - `testing/edit-command-desktop.test.mjs`：复合命令 `remember === "command"` 且无 `prefixes`，本会话内第二次不询问；工作区外写入「始终」得到 `{ path }` 规则，同一路径不询问、另一路径询问；运行中切换档位对等待项的四种结果。
 - `testing/permission-approval.test.mjs`（真实 Main、worker 与回环模型）：四档下 `write_report` 的行为；本会话允许只在本会话生效；始终允许作用于工作区，删除后恢复询问；拒绝规则在完全访问下生效；规则文件损坏时降级为询问。
@@ -3350,7 +3370,7 @@ groupHistory(id) → messages（member 带 record：lane 那一轮的历史行�
 
 - 伙伴资料读不出（`partners.unavailable()`）时成员都取不到：`state.group.blocked` 与发送、继续讨论的报错都用这个原因，不写「不足 2 位」；`prune` 不动成员。
 - 群：常驻，`workbench.groups` 最多 10 个；工作区只在新建时设定（`save-group` 认已登记的工作区或当前草稿的工作区并顺带登记），之后不能换；成员顺序即发言顺序（群设置页按勾选先后）。读盘按结构核对；伙伴目录读入后 `prune`：伙伴已删除的成员移出、工作区已不在侧栏的群删除，它们的 lane 进 `deletions`；伙伴资料读不出时不动成员。`selected` 可以是群 ID，重启后恢复。
-- lane：每位成员在每个群一条 UUID 会话，不进 `workbench.sessions`，运行时文件由首次提交写出。`findOwner(id)` 先查会话再查 `groupChat.laneOwner(id)`（`{ id, workspace, writeMode: 伙伴当前档, toolAllows（读写成员上的字段）, partner, name, group }`），`authorizeTool`、`runShell`、`shellJob`、`mcpTools`、`decide-approval` 的「本会话允许」、`memoryCall` 都经它；伙伴页改权限从下一次工具调用生效（等待中的审批不重判）。`workspaceBusy`、`workspaceHasRunning` 计入 lane（渲染层 `workspaceBusy` 计入 `state.groups[].busy`）。worker 对带 `group` 的会话不给 `browser` 工具与浏览器说明；`onReasoning`、`onRetry` 不转发 lane。
+- lane：每位成员在每个群一条 UUID 会话，不进 `workbench.sessions`，运行时文件由首次提交写出。`findOwner(id)` 先查会话再查 `groupChat.laneOwner(id)`（`{ id, workspace, writeMode: 伙伴当前档, toolAllows（读写群上的字段：「本群内」全群成员共用，读盘时把旧版记在成员上的并入，清空记录时删除）, partner, name, group }`），`authorizeTool`、`runShell`、`shellJob`、`mcpTools`、`decide-approval` 的「本会话允许」、`memoryCall` 都经它；伙伴页改权限从下一次工具调用生效（等待中的审批不重判）。`workspaceBusy`、`workspaceHasRunning` 计入 lane（渲染层 `workspaceBusy` 计入 `state.groups[].busy`）。worker 对带 `group` 的会话不给 `browser` 工具与浏览器说明；`onReasoning`、`onRetry` 不转发 lane。
 - 原话：lane 的 `input` 拼了别人的发言，`spokenInput` 对带 `group` 的请求只返回 `group.spoken`（每位成员本轮第一次被问时为引发本轮的用户原话，之后几圈为空），记忆的「记住」判定只看用户亲口说的。
 - 调度（D3、D4）：一个群同一时刻一轮、一位在说。轮到某位：取它 `seen` 之后的消息（`unseen`），`seen` 记为当前最后一条，先追加 `status: "running"` 的占位，再登记并提交；终态读 lane 文件 `finalReply`：取不到或 `silent` 时 `discard` 占位（不留痕），否则写 `spoke` 与正文、按正文里 @ 的其他成员接力；`cancelled` 写 `stopped`，其余写 `failed`（`interrupted` 状态原样）。插话：追加用户消息，点名与原话合并记在本轮的 `pending` 上，标 `superseded` 并 `stopRound`，正在说的说完后按 `pending` 另开一轮（不写结束行）。停止：清掉停止前攒下的 `pending`，`stopRound` 并取消正在说的 lane（提交还没返回时由 `advance` 在返回后取消），结束行 `stopped`；停止之后、被停下的那位结束前发来的消息同样记在 `pending` 上，写完结束行再另开一轮，不与旧轮次交错。`finish` 写结束行期间轮次仍在 `rounds` 里，这期间的新消息也按 `pending` 处理。`advance` 每次 `await` 后核对 `rounds.get(id) === state`，群被清空或删除时撤下占位、不再提交，提交期间作废的 lane 交回 `retire`。继续讨论：开 `continued` 的开放轮。工作进程退出：正在说的标 `interrupted`、写结束行 `stopped`。
 - 删除：删群、清空记录、移出成员时 `retireLanes`（含 lane 派出的子代理记录；运行中的进 `retiredSideChats` 并取消，终态后清理）；清空记录换掉全部 lane、清空 `groups/<id>.json`；删伙伴时从所有群移出，正在说的直接记 `stopped` 并排下一位；移除工作区时连同其中的群删除（有群在进行时拒绝），确认文案写明群数。

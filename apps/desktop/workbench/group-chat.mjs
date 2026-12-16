@@ -42,14 +42,19 @@ function storedGroup(value) {
 			lane: member.lane,
 			joinedAt: Number.isSafeInteger(member.joinedAt) ? member.joinedAt : 0,
 			...(uid.test(member.seen) && { seen: member.seen }),
-			...(Array.isArray(member.toolAllows) && { toolAllows: member.toolAllows }),
 		}));
+	// 「本群内」的允许记在群上，全群成员共用；旧版记在成员上的读盘时并入群，去重后最多 100 条。
+	const allows = [
+		...(Array.isArray(value.toolAllows) ? value.toolAllows : []),
+		...value.members.flatMap((member) => (Array.isArray(member?.toolAllows) ? member.toolAllows : [])),
+	].filter((rule, index, all) => all.findIndex((other) => JSON.stringify(other) === JSON.stringify(rule)) === index);
 	return {
 		id: value.id,
 		name: value.name,
 		workspace: value.workspace,
 		members,
 		...(uid.test(value.leader) && { leader: value.leader }),
+		...(allows.length && { toolAllows: allows.slice(-100) }),
 		createdAt: Number.isSafeInteger(value.createdAt) ? value.createdAt : 0,
 		activeAt: Number.isSafeInteger(value.activeAt) ? value.activeAt : 0,
 	};
@@ -703,7 +708,7 @@ export function createGroupChat({
 		/** @returns {string[]} 全部 lane，启动恢复与工作区忙碌判断用 */
 		lanes: () => groups().flatMap(({ members }) => members.map(({ lane }) => lane)),
 		/**
-		 * lane 当作会话时的归属：权限按伙伴当前的档（D2），「本会话允许」记在成员上。
+		 * lane 当作会话时的归属：权限按伙伴当前的档（D2），「本群内」的允许记在群上，全群成员共用。
 		 * @param {string} id 会话 ID
 		 * @returns {object | undefined} { id, workspace, writeMode, toolAllows, partner, group, name }，不是 lane 或伙伴已删除时为空
 		 */
@@ -711,7 +716,7 @@ export function createGroupChat({
 			const owned = laneOf(id);
 			const partner = owned && partners.get(owned.member.partner);
 			if (!partner) return undefined;
-			const { group, member } = owned;
+			const { group } = owned;
 			return {
 				id,
 				workspace: group.workspace,
@@ -720,10 +725,10 @@ export function createGroupChat({
 				name: partner.name,
 				group: group.id,
 				get toolAllows() {
-					return member.toolAllows;
+					return group.toolAllows;
 				},
 				set toolAllows(value) {
-					member.toolAllows = value;
+					group.toolAllows = value;
 				},
 			};
 		},
@@ -897,6 +902,8 @@ export function createGroupChat({
 			const lanes = group.members.map(({ lane }) => lane);
 			rounds.delete(id);
 			group.members = group.members.map(({ partner, joinedAt }) => ({ partner, lane: randomUUID(), joinedAt }));
+			// 清空记录等于重新开始：「本群内」的允许一并失效。
+			delete group.toolAllows;
 			try {
 				await persist();
 			} catch (error) {

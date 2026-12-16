@@ -75,6 +75,23 @@ export function commandPath(root, folder, platform = process.platform) {
 }
 
 /**
+ * 命令环境里的工作区范围，供只读命令判定核对路径：Windows 本机工作区按 PowerShell 语法，其余按 posix shell；
+ * 起始目录与工作区、附加目录都换成命令里的写法（WSL 用 Linux 路径），命令环境里访问不到的附加目录不计入。
+ * @param {string} root 工作区根目录
+ * @param {string[]} [folders] 附加目录
+ * @param {string} [platform] 平台
+ * @returns {{shell: "posix" | "powershell", cwd: string, roots: string[]}} 命令语法、起始目录与范围
+ */
+export function commandScope(root, folders = [], platform = process.platform) {
+	const cwd = commandPath(root, root, platform);
+	return {
+		shell: platform === "win32" && !wslRoot.test(root) ? "powershell" : "posix",
+		cwd,
+		roots: [cwd, ...folders.map((folder) => commandPath(root, folder, platform))].filter(Boolean),
+	};
+}
+
+/**
  * 按工作区选择命令的启动方式：Windows 本机工作区用 PowerShell 5.1，WSL 工作区在对应发行版的 Linux 路径执行，
  * 其余平台用登录 shell（zsh、bash 读取各自的登录配置，取得 Homebrew 等加入的 PATH）。
  * @param {string} root 工作区实际根目录

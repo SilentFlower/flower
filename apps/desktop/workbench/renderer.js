@@ -2062,6 +2062,8 @@ let approvalPrefix;
  * @returns {string} 副标题
  */
 function approvalModeText(pending, mode) {
+	// 改 Git 内部文件在自动编辑下也要确认，写明原因，免得以为档位没生效。
+	if (pending.git) return "改 Git 内部文件（.git 目录）需要你确认：Git 配置与钩子能让之后的 git 命令执行别的程序";
 	const name = mode?.querySelector(".mode-label").textContent;
 	const noun = approvalNouns[pending.category] ?? "这次操作";
 	return name ? `当前权限「${name}」下，${noun}需要你确认` : `${noun}需要你确认`;
@@ -2075,8 +2077,15 @@ function approvalModeText(pending, mode) {
  */
 function approvalRuleText(pending, scope) {
 	if (scope === "once") return "只允许这一次，下次同样询问。";
-	const where = scope === "session" ? "本会话内" : "此工作区内";
-	const tail = scope === "session" ? "关闭会话后失效。" : "保存到「设置 → 权限规则」，可随时删除。";
+	// 群里的「本会话内」记在群上，全群伙伴共用。
+	const session = pending.group ? "本群内" : "本会话内";
+	const where = scope === "session" ? session : "此工作区内";
+	const tail =
+		scope === "session"
+			? pending.group
+				? "这个群的伙伴都适用，清空群聊记录后失效。"
+				: "关闭会话后失效。"
+			: "保存到「设置 → 权限规则」，可随时删除。";
 	const subject = {
 		prefix: `以「${pending.prefixes?.[(approvalPrefix ?? pending.prefix) - 1] ?? ""}」开头的命令`,
 		command: "这条命令一字不差时",
@@ -2098,8 +2107,10 @@ function syncApprovalScope() {
 	for (const chip of prefixes.querySelectorAll("button"))
 		chip.setAttribute("aria-pressed", String(Number(chip.dataset.prefix) === approvalPrefix));
 	by("write-approval-rule-text").textContent = approvalRuleText(approval, scope);
-	by("write-allow").textContent = ({ web: webScopeButtons, browser: browserScopeButtons }[approval.category] ??
-		scopeButtons)[scope];
+	by("write-allow").textContent =
+		approval.group && scope === "session"
+			? "本群允许"
+			: ({ web: webScopeButtons, browser: browserScopeButtons }[approval.category] ?? scopeButtons)[scope];
 }
 
 /**
@@ -2118,7 +2129,7 @@ function renderApproval(pending) {
 	// 工作区外的位置用警示底色标出，审批卡只在文件类请求上显示涉及位置，不从命令里猜路径。
 	const place = (file) => {
 		if (pending.remember !== "path") return file;
-		const chip = flowerUI.element("span", "approval-outside", "工作区外");
+		const chip = flowerUI.element("span", "approval-outside", pending.git ? "Git 内部文件" : "工作区外");
 		const cell = flowerUI.element("span", "approval-place");
 		cell.append(chip, flowerUI.element("span", "", file));
 		return cell;
@@ -2156,6 +2167,10 @@ function renderApproval(pending) {
 		}),
 	);
 	for (const input of by("approval-scope").querySelectorAll("input")) input.checked = input.value === "once";
+	// 群里批准一次全群生效：「本会话内」改为「本群内」。
+	const session = by("approval-scope").querySelector('input[value="session"]').closest("label");
+	session.querySelector("b").textContent = pending.group ? "本群内" : "本会话内";
+	session.querySelector("small").textContent = pending.group ? "这个群的伙伴都不再询问" : "关闭会话前不再询问";
 	approvalPrefix = pending.prefix;
 	const label = by("approval-prefixes-label");
 	by("approval-prefixes").replaceChildren(

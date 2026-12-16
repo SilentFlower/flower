@@ -1,0 +1,227 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { readOnlyCommand } from "../workbench/readonly-commands.mjs";
+import { commandScope } from "../workbench/shell-runner.mjs";
+
+const posix = { shell: "posix", cwd: "/root/project/flower", roots: ["/root/project/flower", "/data/shared"] };
+const windows = { shell: "powershell", cwd: "C:\\Users\\me\\proj", roots: ["C:\\Users\\me\\proj"] };
+const yes = (scope, ...commands) => {
+	for (const command of commands) assert.equal(readOnlyCommand(command, scope), true, command);
+};
+const no = (scope, ...commands) => {
+	for (const command of commands) assert.equal(readOnlyCommand(command, scope), false, command);
+};
+
+test("posix：查看、搜索与 git 查看命令放行，含用户截图里的复合命令", () => {
+	yes(
+		posix,
+		'cd /root/project/flower && head -60 apps/desktop/CHANGELOG.md && echo "=== Windows README ===" && wc -l apps/desktop/README.Windows.txt && head -80 apps/desktop/README.Windows.txt',
+		"ls -la",
+		"cat README.md",
+		"tail -n 20 log.txt",
+		"wc -l src/a.js src/b.js",
+		"grep -rn 'TODO' src",
+		"rg -n --glob '*.ts' pattern src | head -20",
+		"find . -name '*.md' -type f",
+		"sort data.txt | uniq -c",
+		"cut -d, -f1 a.csv | sort",
+		"ls src/*.js",
+		"cat ./*.md",
+		"diff a.txt b.txt",
+		"du -sh .",
+		"stat package.json",
+		"git status",
+		"git status --short",
+		"git diff",
+		"git diff HEAD~1 -- src",
+		"git log --oneline -5",
+		"git --no-pager log --format=%H:%s main..HEAD",
+		"git show HEAD:package.json",
+		"git blame src/a.js",
+		"git branch",
+		"git branch -a -v",
+		"git branch --list 'feat*'",
+		"git tag -l 'v*'",
+		"git remote -v",
+		"git config --get user.name",
+		"git config -l",
+		"git stash list",
+		"git rev-parse --abbrev-ref HEAD",
+		"git ls-files src",
+		"git reflog -5",
+		"git grep -n foo",
+		"ls 2>/dev/null",
+		"grep foo a.txt 2>&1 | head",
+		"ls /data/shared",
+		"cd src && cat ../package.json",
+		"ls\n",
+		"date +%s",
+		"head -5 a.txt; wc -l a.txt",
+	);
+});
+
+test("posix：会改动、会执行或判断不了的照旧询问", () => {
+	no(
+		posix,
+		"",
+		"rm a.txt",
+		"rm -rf /",
+		"npm test",
+		"node script.js",
+		"sed -i s/a/b/ a.txt",
+		"awk '{print}' a.txt",
+		"xargs rm < list.txt",
+		"echo hi > a.txt",
+		"echo hi >> a.txt",
+		"cat a.txt > /tmp/b",
+		"ls >/dev/null2",
+		"cat < a.txt",
+		"cat <<EOF\nx\nEOF",
+		"echo $(rm a.txt)",
+		"echo `rm a.txt`",
+		'echo "$(rm a.txt)"',
+		"echo $HOME",
+		'echo "$HOME"',
+		"(cd src && ls)",
+		"{ ls; }",
+		"ls & rm a.txt",
+		"ls |& cat",
+		"cat /etc/passwd",
+		"cat ~/.bashrc",
+		"ls ../../",
+		"cat src/../../secret",
+		"grep -f /etc/patterns a.txt",
+		"grep --file=/etc/patterns a.txt",
+		"cd /tmp && ls",
+		"cd",
+		"cd -",
+		"cd .. && ls",
+		"find . -name x -exec rm {} \\;",
+		"find . -delete",
+		"find . -fprint out.txt",
+		"find / -name x",
+		"rg --pre ./evil.sh pattern",
+		"rg --pre=./evil.sh pattern",
+		"sort -o out.txt data.txt",
+		"sort -ro out.txt data.txt",
+		"sort --compress-program=evil data.txt",
+		"uniq in.txt out.txt",
+		"tail -f log.txt",
+		"tail --follow log.txt",
+		"tree -o out.txt",
+		"date -s '2020-01-01'",
+		"cat *.md",
+		"ls *",
+		// 以点开头的通配段会展开出 ..，读到工作区外。
+		"ls .*",
+		"cat .*/x",
+		"cat src/.?/x",
+		"cd .*",
+		"wc -l -*",
+		"env",
+		"printenv",
+		"jq '$ENV' a.json",
+		"/bin/ls",
+		"FOO=1 ls",
+		"ls # rm a.txt",
+		"echo 'unterminated",
+		'echo "unterminated',
+		"git -c core.pager=evil log",
+		"git -C /tmp status",
+		"git --git-dir=/tmp/x status",
+		"git commit -m x",
+		"git push",
+		"git checkout main",
+		"git branch new-branch",
+		"git branch -d old",
+		"git tag v1",
+		"git tag -d v1",
+		"git config user.name x",
+		"git config --get x --add y",
+		"git diff --output=patch.txt",
+		"git log --output patch.txt",
+		"git grep -O foo",
+		"git grep --open-files-in-pager foo",
+		"git stash",
+		"git stash pop",
+		"git reflog expire --all",
+		"git remote add x y",
+		"git",
+	);
+});
+
+test("PowerShell：查看类命令放行，变量、脚本块、调用运算符与写入照旧询问", () => {
+	yes(
+		windows,
+		"Get-ChildItem",
+		"Get-ChildItem -Recurse -Filter *.js | Measure-Object",
+		"Get-Content README.md | Select-Object -First 5",
+		"gc .\\src\\a.js -TotalCount 20",
+		"Select-String -Pattern TODO -Path *.js",
+		"ls src; cat package.json",
+		"cd src; Get-Content ..\\package.json",
+		"Get-ChildItem -Path:C:\\Users\\me\\proj\\src",
+		"git status",
+		"git log --oneline -5",
+		"Get-FileHash a.zip",
+		"Write-Output 'done'",
+		"git status 2>&1",
+	);
+	no(
+		windows,
+		"Remove-Item a.txt",
+		"rm a.txt",
+		"Set-Content a.txt x",
+		"Get-Content a.txt > b.txt",
+		"Get-Content a.txt | Out-File b.txt",
+		"Get-ChildItem $env:USERPROFILE",
+		'Write-Output "$(Remove-Item a.txt)"',
+		"Get-ChildItem | Where-Object { $_.Length -gt 0 }",
+		"& .\\evil.ps1",
+		". .\\evil.ps1",
+		"[IO.File]::ReadAllText('a')",
+		"Get-Content @('a','b')",
+		"Get-Content -Wait log.txt",
+		"Get-Content -Wa log.txt",
+		"Get-Content C:\\Windows\\win.ini",
+		"Get-Content \\\\server\\share\\a.txt",
+		"Get-Content ~\\a.txt",
+		"Get-ChildItem HKLM:\\Software",
+		"Get-Content ..\\..\\secret.txt",
+		"cd ..",
+		"cd C:\\",
+		"git -c core.fsmonitor=evil status",
+		"git commit -m x",
+		"Invoke-Expression 'rm a'",
+		"Start-Process notepad",
+		"ls || rm a",
+		"ls `\n rm a",
+		"Get-Content a.txt # comment",
+		"Get-ChildItem .*",
+		"Get-Content src\\.*\\x",
+	);
+});
+
+test("命令环境范围：WSL 换成 Linux 路径，Windows 本机按 PowerShell，其它平台不变", () => {
+	assert.deepEqual(
+		commandScope(
+			"\\\\wsl.localhost\\Ubuntu\\root\\project",
+			["\\\\wsl.localhost\\Ubuntu\\data", "D:\\docs", "\\\\wsl$\\Other\\x"],
+			"win32",
+		),
+		{ shell: "posix", cwd: "/root/project", roots: ["/root/project", "/data", "/mnt/d/docs"] },
+	);
+	assert.deepEqual(commandScope("C:\\proj", ["D:\\docs"], "win32"), {
+		shell: "powershell",
+		cwd: "C:\\proj",
+		roots: ["C:\\proj", "D:\\docs"],
+	});
+	assert.deepEqual(commandScope("/Users/me/proj", [], "darwin"), {
+		shell: "posix",
+		cwd: "/Users/me/proj",
+		roots: ["/Users/me/proj"],
+	});
+	// 用户截图里的场景：WSL 工作区，命令里写的是 Linux 路径。
+	const scope = commandScope("\\\\wsl.localhost\\ubuntu\\root\\project\\flower", [], "win32");
+	assert.equal(readOnlyCommand("cd /root/project/flower && head -60 apps/desktop/CHANGELOG.md", scope), true);
+});

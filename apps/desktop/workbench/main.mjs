@@ -82,9 +82,10 @@ import { normalizeProxy, proxyConfig, readProxySetting } from "./network-setting
 import { detectEditors, editorLaunch, launchEditor, runnable, runsOnOpen } from "./open-with.mjs";
 import { createPartners } from "./partners.mjs";
 import { createPermissionRules, normalizeRule } from "./permission-rules.mjs";
-import { commandPrefix, commandTokens, evaluatePermission, isCompoundCommand } from "./permissions.mjs";
+import { commandPrefix, commandTokens, evaluatePermission, isCompoundCommand, isGitInternal } from "./permissions.mjs";
 import { approvedInput } from "./plan-tool.mjs";
 import { findPortableInstallation } from "./portable-update-install.mjs";
+import { readOnlyCommand } from "./readonly-commands.mjs";
 import { createRunLog } from "./run-log.mjs";
 import { createRuntimeHost } from "./runtime-host.mjs";
 import { createSessionQueue, storedQueue } from "./session-queue.mjs";
@@ -92,7 +93,7 @@ import { copySessionPrefix, planSessionRevision, revisionPaths } from "./session
 import { interruptedTurns, searchableTurns, searchSnippets } from "./session-search.mjs";
 import { reconcileTimes, requestSpan } from "./session-times.mjs";
 import { conversationContext, firstMessageContext, generateTitle, placeholderTitle } from "./session-title.mjs";
-import { commandTimeouts, createShellRunner } from "./shell-runner.mjs";
+import { commandScope, commandTimeouts, createShellRunner } from "./shell-runner.mjs";
 import { claudeSkillSources, sourceKey, sourceLabel, syncPreview } from "./skill-sources.mjs";
 import { createSkills, readSkillSource } from "./skills.mjs";
 import { readJson, writeJson } from "./storage.mjs";
@@ -1541,9 +1542,21 @@ export function launchWorkbench() {
 	async function permissionDecision(owner, request, workspace) {
 		workspace ??= await liveFolders(owner.workspace);
 		const rules = await permissionRules.list(workspace.id).catch(() => undefined);
+		// 自动编辑下的前台命令先看是否只读：只读的直接放行，不再逐条审批。后台命令照旧询问。
+		const readOnly =
+			owner.writeMode === "auto" &&
+			request.category === "command" &&
+			!request.background &&
+			readOnlyCommand(
+				request.command,
+				commandScope(
+					workspace.root,
+					workspace.folders.map(({ root }) => root),
+				),
+			);
 		const { decision } = evaluatePermission({
 			mode: owner.writeMode,
-			request,
+			request: readOnly ? { ...request, readOnly } : request,
 			rules: rules ?? [],
 			sessionAllows: owner.toolAllows ?? [],
 			inside: (path) => Boolean(workspaceRootOf(workspace, path)),
@@ -1579,7 +1592,10 @@ export function launchWorkbench() {
 			});
 		if (request.category === "web" || request.category === "browser")
 			return normalizeRule({ category: request.category, match: { host: request.host }, decision: "allow" });
-		const outside = request.paths?.find((path) => !workspaceRootOf(workspace, path));
+		// 工作区外与 .git 内的写入都只记住这一个位置，与 evaluatePermission 的放行条件一致。
+		const outside = request.paths?.find(
+			(path) => !workspaceRootOf(workspace, path) || (request.category === "write" && isGitInternal(path)),
+		);
 		if (outside) return normalizeRule({ category: request.category, match: { path: outside }, decision: "allow" });
 		return normalizeRule({ category: "write", match: { scope: "workspace" }, decision: "allow" });
 	}
@@ -2193,6 +2209,8 @@ export function launchWorkbench() {
 			runId,
 			workspace: workspace.root,
 			...shown,
+			// 改 Git 内部文件（配置、钩子）在自动编辑下也要确认，卡片写明原因。
+			...(request.category === "write" && request.paths?.some(isGitInternal) && { git: true }),
 			...(remember === "prefix" && {
 				prefix: commandPrefix(request.command).length,
 				// 审批卡的前缀选项：前 1～4 个词，所选词数原样回传给 rememberedRule。
