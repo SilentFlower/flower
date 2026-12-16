@@ -847,13 +847,13 @@
 											<span class="settings-row-name">更新状态</span>
 											<p class="feedback settings-row-hint" id="desktop-update-feedback" role="status"></p>
 											<div id="desktop-update-transfer" hidden><progress id="desktop-update-progress" max="100" aria-label="更新下载进度"></progress><span id="desktop-update-transfer-label" aria-hidden="true"></span></div>
-											<div id="desktop-update-candidate" class="update-candidate" hidden><strong id="desktop-update-release"></strong><p id="desktop-update-notes" hidden></p></div>
 											<p class="settings-row-hint" id="desktop-update-schedule-note" hidden></p>
 										</div>
 										<div class="settings-row-control">
 											<button type="button" class="button secondary" id="desktop-update-schedule" hidden>退出时更新</button>
 											<button type="button" class="button primary" id="desktop-update-restart" hidden>立即重启更新</button>
 										</div>
+										<div id="desktop-update-candidate" class="update-candidate" hidden><strong id="desktop-update-release"></strong><ul id="desktop-update-notes" class="update-notes" hidden></ul><button type="button" class="button quiet update-notes-toggle" id="desktop-update-notes-toggle" aria-controls="desktop-update-notes" aria-expanded="false" hidden>展开全部</button></div>
 									</div>
 								</div>
 							</section>

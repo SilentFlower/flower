@@ -335,6 +335,7 @@ window.flowerConversationActions = (() => {
 		const candidate = by("desktop-update-candidate");
 		const release = by("desktop-update-release");
 		const notes = by("desktop-update-notes");
+		const notesToggle = by("desktop-update-notes-toggle");
 		const transfer = by("desktop-update-transfer");
 		const progress = by("desktop-update-progress");
 		const scheduleNote = by("desktop-update-schedule-note");
@@ -359,6 +360,41 @@ window.flowerConversationActions = (() => {
 		const showText = (node, value) => {
 			if (node.textContent !== value) node.textContent = value;
 		};
+		// 更新说明按行分条，「伙伴：…」这样的行把冒号前的字作为加粗标题。超过 3 条时先收起，只露出前 3 条的第一行；
+		// 状态每次刷新都会重画，说明没变时不重建，保留用户展开的状态。
+		const foldedNotes = 3;
+		let shownNotes;
+		let notesOpen = false;
+		const foldNotes = () => {
+			notes.dataset.folded = String(!notesOpen && !notesToggle.hidden);
+			showText(notesToggle, notesOpen ? "收起" : "展开全部");
+			notesToggle.setAttribute("aria-expanded", String(notesOpen));
+		};
+		const showNotes = (text) => {
+			if (text === shownNotes) return;
+			shownNotes = text;
+			notesOpen = false;
+			const lines = text
+				.split(/\n+/)
+				.map((line) => line.trim())
+				.filter(Boolean);
+			notes.replaceChildren(
+				...lines.map((line) => {
+					const item = element("li");
+					const [, title, body] = /^([^：:]{1,8})[：:]\s*(.+)$/.exec(line) ?? [];
+					if (title) item.append(element("strong", "", title), element("span", "", body));
+					else item.append(element("span", "", line));
+					return item;
+				}),
+			);
+			notes.hidden = !lines.length;
+			notesToggle.hidden = lines.length <= foldedNotes;
+			foldNotes();
+		};
+		notesToggle.addEventListener("click", () => {
+			notesOpen = !notesOpen;
+			foldNotes();
+		});
 		// 侧栏底部的更新提醒：发现新版本时显示下载进度，下载中断可重试，就绪时提示重启；重启进入新版本后提示一次「已更新到」。
 		// 重启后更新服务不再保留当前版本的公告，就绪时先存一份。公告与关闭记录只是本机便利，读写失败时照常显示。
 		const reminder = by("update-reminder");
@@ -533,8 +569,7 @@ window.flowerConversationActions = (() => {
 			feedback(status, message, actionError || error || phase === "error" ? "error" : "neutral");
 			candidate.hidden = !version;
 			showText(release, version ? `新版本 ${version}` : "");
-			notes.hidden = !state?.notes;
-			showText(notes, state?.notes ?? "");
+			showNotes(state?.notes ?? "");
 			transfer.hidden = !downloading;
 			if (downloading)
 				showText(

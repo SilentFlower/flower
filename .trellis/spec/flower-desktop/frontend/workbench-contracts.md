@@ -598,7 +598,7 @@ crumbs(nav, [{ text, go? }])                          // 最后一项为当前�
 
 - `testing/model-library.test.mjs`：`removeModel`、`removeService`、`addModels` 的选择规则与拒绝条件；编辑非当前服务后 `activeId` 不变；`publicService` 的 `context`。
 - `testing/model-manage.test.mjs`：经真实 preload 与 Main 写盘；过期 `revision` 与运行中被拒。
-- Windows `verify-settings-pages-windows.mjs`：全局指令、拒绝规则、代理手动地址改过后切栏目弹出确认，选「取消」留在原页；MCP、计划、技能开关的「已保存，…」提示；在设置栏目按 Ctrl+K 后 `data-management` 为空、焦点在 `#session-search`；删除服务商与规则的确认文案。
+- Windows `verify-settings-pages-windows.mjs`：全局指令、拒绝规则、代理手动地址改过后切栏目弹出确认，选「取消」留在原页；MCP、计划、技能开关的「已保存，…」提示；在设置栏目按 Ctrl+K 后 `data-management` 为空、焦点在 `#session-search`；删除服务商与规则的确认文案。应用更新就绪：经 `app.evaluate` 向窗口发 `flower:update` `{ kind: "desktop-update", update: { phase: "ready", version, notes, canRestart: true, … } }` 模拟（不需要真实更新源，重启后消失），断言「退出时更新 / 立即重启更新」在 `#desktop-update-notes` 上方（按钮与「更新状态」对齐，说明 `grid-column: 1 / -1` 铺满整行），说明按行分为 `li`、冒号前的字为 `strong` 标题，6 条时只显示前 3 条、`#desktop-update-notes-toggle` 为「展开全部」，点开后 6 条都在、按钮为「收起」且 `aria-expanded="true"`；3 条及以下不显示该按钮。
 
 ---
 

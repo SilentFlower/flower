@@ -240,9 +240,52 @@
 	color: var(--muted);
 	user-select: text;
 }
-.update-candidate p {
-	white-space: pre-wrap;
+/* 更新说明：每条左边加粗标题、右边正文，各条共用标题列，正文左缘对齐；收起时只露出前 3 条，每条一行。 */
+.update-notes {
+	display: grid;
+	grid-template-columns: auto minmax(0, 1fr);
+	gap: 6px 12px;
+	margin: 4px 0 0;
+	padding: 0;
+	list-style: none;
+	line-height: 1.6;
+}
+.update-notes[hidden] {
+	display: none;
+}
+.update-notes li {
+	display: grid;
+	grid-column: 1 / -1;
+	grid-template-columns: subgrid;
+	min-width: 0;
+}
+.update-notes strong {
+	font-weight: 600;
+	white-space: nowrap;
+}
+.update-notes span {
 	color: var(--muted);
+}
+.update-notes li > span:only-child {
+	grid-column: 1 / -1;
+}
+.update-notes[data-folded="true"] li:nth-child(n + 4) {
+	display: none;
+}
+.update-notes[data-folded="true"] span {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.update-notes-toggle {
+	justify-self: end;
+	min-height: 26px;
+	padding: 2px 8px;
+	color: var(--muted);
+	font-size: var(--text-s);
+}
+.update-notes-toggle[hidden] {
+	display: none;
 }
 #desktop-update-ready {
 	display: inline-flex;
