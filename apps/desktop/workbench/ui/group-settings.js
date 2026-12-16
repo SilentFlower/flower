@@ -2,8 +2,8 @@
 	const pickValue = "__pick__";
 
 	/**
-	 * 群设置页（管理页面板）：新建群聊或修改群名与成员；编辑时可清空记录、删除群。
-	 * 工作区只在新建时选（之后不能换，要换就另建群）；成员 2–6 位，按勾选的先后轮流发言。
+	 * 群设置页（管理页面板）：新建群聊或修改群名、成员与负责人；编辑时可清空记录、删除群。
+	 * 工作区只在新建时选（之后不能换，要换就另建群）；成员 2–6 位，按勾选的先后轮流发言；负责人在成员中选，缺省为第一位。
 	 * @param {object} host 桌面接口
 	 * @param {object} actions 页面回调
 	 * @param {(title: string, detail: string, verb: string, danger?: boolean) => Promise<boolean>} actions.confirm 确认对话框
@@ -20,10 +20,12 @@
 		const name = by("group-name");
 		const workspace = by("group-workspace");
 		const members = by("group-members");
+		const leader = by("group-leader");
 		const status = by("group-form-status");
 		const errorMessage = (error) =>
 			String(error?.message ?? error).replace(/^Error invoking remote method '[^']+': (?:Error: )?/, "");
 		const redrawWorkspace = window.flowerSelect.mirror(workspace, "工作区");
+		const redrawLeader = window.flowerSelect.mirror(leader, "负责人");
 		let state;
 		let editing;
 		let pending;
@@ -32,7 +34,7 @@
 		let order = [];
 
 		const checked = () => order.slice();
-		const fields = () => JSON.stringify([name.value, workspace.value, checked()]);
+		const fields = () => JSON.stringify([name.value, workspace.value, checked(), leader.value]);
 
 		/** 群名留空时用成员名字相连，最多 20 字。 */
 		function defaultName() {
@@ -40,7 +42,25 @@
 			return [...names.filter(Boolean).join("、")].slice(0, 20).join("");
 		}
 
+		/** 负责人选项：已勾选的成员；原来的负责人不在其中时取第一位。 */
+		function paintLeader(current) {
+			const partners = state?.partners ?? [];
+			const options = checked()
+				.map((id) => partners.find((partner) => partner.id === id))
+				.filter(Boolean);
+			leader.replaceChildren(
+				...options.map((partner) => {
+					const option = element("option", "", partner.name);
+					option.value = partner.id;
+					return option;
+				}),
+			);
+			leader.value = options.some(({ id }) => id === current) ? current : (options[0]?.id ?? "");
+			redrawLeader();
+		}
+
 		function syncHint() {
+			paintLeader(leader.value);
 			name.placeholder = defaultName() || "例如 登录页改版";
 			const count = checked().length;
 			by("group-members-hint").textContent =
@@ -108,6 +128,7 @@
 			const selected = state?.draft ?? state?.sessions.find(({ id }) => id === state.selected);
 			paintWorkspaces(group?.workspaceId ?? selected?.workspaceId ?? state?.workspaces[0]?.workspaceId);
 			paintMembers(group ? group.members.map(({ id }) => id) : preselect ? [preselect] : []);
+			paintLeader(group?.leader);
 			syncHint();
 			snapshot = fields();
 			name.focus();
@@ -145,6 +166,7 @@
 					...(editing ? { id: editing.id } : { workspaceId: workspace.value }),
 					name: name.value.trim() || defaultName(),
 					members: checked(),
+					leader: leader.value,
 				});
 				snapshot = fields();
 				await management.leave(false);
@@ -220,6 +242,7 @@
 						workspace:
 							view?.workspace ?? state.workspaces.find((item) => item.workspaceId === group.workspaceId)?.workspace ?? "",
 						members: group.members,
+						leader: group.leader,
 					});
 				}, trigger);
 			},

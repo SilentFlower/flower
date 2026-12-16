@@ -411,6 +411,7 @@
 								<span class="group-blocked" id="group-blocked" hidden></span>
 							</div>
 							<div class="composer-end">
+								<button class="button secondary group-divide" id="group-divide" type="button" disabled><svg class="icon" aria-hidden="true"><use href="#icon-checklist"/></svg><span>安排分工</span></button>
 								<button class="button secondary group-stop" id="group-stop" type="button" hidden><svg class="icon" aria-hidden="true"><use href="#icon-stop"/></svg><span>停止</span></button>
 								<button class="button icon-button send" id="group-send" type="button" aria-label="发送" title="发送" disabled><svg class="icon" aria-hidden="true"><use href="#icon-up"/></svg></button>
 							</div>
@@ -1195,6 +1196,12 @@
 								<div class="group-members" id="group-members"></div>
 								<p class="skill-hint" id="group-members-hint"></p>
 							</fieldset>
+							<div class="settings-rows">
+								<div class="settings-row">
+									<div class="settings-row-label"><span class="settings-row-name">负责人</span><span class="settings-row-hint">点「安排分工」时由负责人拆步骤、分给各位伙伴。不选时是第一位成员。</span></div>
+									<div class="settings-row-control"><label class="settings-field" for="group-leader"><select id="group-leader"></select></label></div>
+								</div>
+							</div>
 							<p class="feedback" id="group-form-status" role="status"></p>
 							<div class="automation-actions">
 								<button type="button" class="button secondary" id="group-cancel">取消</button>

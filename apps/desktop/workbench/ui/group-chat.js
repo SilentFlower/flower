@@ -5,11 +5,23 @@
 		quiet: "伙伴们说完了",
 		limit: "已到这一轮的上限（3 圈或 10 条）",
 		stopped: "这一轮已停止",
+		"plan-done": "分工完成",
+	};
+	// 用户消息在分工里的作用。
+	const divisionTags = { request: "安排分工", revision: "修改意见", note: "补充" };
+	const stepStates = {
+		pending: "等待",
+		running: "进行中",
+		done: "已完成",
+		failed: "失败",
+		skipped: "已跳过",
+		stopped: "已停止",
+		interrupted: "已中断",
 	};
 	const everyone = "所有人";
 
 	/**
-	 * 群聊面板：选中群时代替会话区，显示群聊记录、谁在说与群里的输入框。
+	 * 群聊面板：选中群时代替会话区，显示群聊记录、谁在说与群里的输入框，以及负责人拟的分工计划卡。
 	 * 成员的发言由 Main 写进群聊记录；回答中的正文、步骤按成员隐藏会话（lane）的运行事件实时合并，终态后重读记录。
 	 * 审批卡与提问卡沿用会话区的同一份，选中群时移进本面板。
 	 * @param {object} host 桌面接口
@@ -29,6 +41,7 @@
 		const scroll = by("group-scroll");
 		const prompt = by("group-prompt");
 		const send = by("group-send");
+		const divide = by("group-divide");
 		const stop = by("group-stop");
 		const turns = by("group-turns");
 		const blocked = by("group-blocked");
@@ -68,15 +81,18 @@
 		function userView(id) {
 			const node = element("article", "task group-user");
 			node.dataset.request = id;
+			const tag = element("span", "group-user-tag");
 			const bubble = element("div", "user-message");
 			const text = element("p", "user-message-text");
 			bubble.append(text);
-			node.append(bubble);
+			node.append(tag, bubble);
 			let key;
 			return {
 				node,
 				dispose() {},
 				update({ message }) {
+					tag.textContent = divisionTags[message.division] ?? "";
+					tag.hidden = !tag.textContent;
 					if (key === message.text) return;
 					key = message.text;
 					const names = [everyone, ...(group?.members ?? []).map(({ name }) => name)].sort(
@@ -118,7 +134,10 @@
 			copy.title = "复制回复原文";
 			copy.setAttribute("aria-label", copy.title);
 			copy.append(icon("copy"));
-			head.append(avatar, name, status, copy);
+			// 分工里这一步的交接：头部标「第 N 步交接」，正文下列出改过的文件。
+			const handoff = element("span", "group-handoff-tag");
+			head.append(avatar, name, handoff, status, copy);
+			const files = element("p", "group-files");
 			const steps = window.agentUI.toolSteps();
 			const text = element("div", "message-text markdown-reply");
 			const markdown = window.flowerMarkdown.view(
@@ -126,7 +145,7 @@
 				(url) => void run(() => host.openReplyLink(url), "此回复链接无法打开。"),
 			);
 			const failure = element("p", "failure");
-			reply.append(head, steps.node, text, failure);
+			reply.append(head, steps.node, text, files, failure);
 			node.append(reply);
 			let badgeKey;
 			return {
@@ -139,6 +158,23 @@
 						avatar.replaceChildren(window.flowerPartnerAvatar.node({ id: message.partner, avatar: message.avatar }));
 					}
 					if (name.textContent !== message.name) name.textContent = message.name;
+					// 说完的才是交接；没做完的（失败、停止、中断）只标第几步。
+					const tag = message.step ? `第 ${message.step.index + 1} 步${message.status === "spoke" ? "交接" : ""}` : "";
+					handoff.textContent = tag;
+					handoff.hidden = !tag;
+					const changed = Array.isArray(message.files) ? message.files : [];
+					if (files.dataset.key !== changed.join("\n")) {
+						files.dataset.key = changed.join("\n");
+						files.replaceChildren(
+							...(changed.length ? [element("span", "group-files-label", "改过的文件")] : []),
+							...changed.map((path) => {
+								const chip = element("span", "group-file", path.split(/[\\/]/).at(-1));
+								chip.title = path;
+								return chip;
+							}),
+						);
+					}
+					files.hidden = !changed.length;
 					const running = message.status === "running";
 					const live = running && record && activeStatuses.has(record.status);
 					// 回答中显示实时正文与步骤；说完后以记录里的正文为准（lane 已删除时只有它）。
@@ -150,10 +186,15 @@
 					markdown.update(hidden ? "" : body);
 					steps.update(record?.steps ?? [], record ?? { status: message.status }, undefined);
 					steps.node.hidden = !record?.steps?.length;
+					// 负责人拟计划时显示「正在拟计划」，分工里的成员显示「正在做」。
 					const label = running
-						? live && (record.text || record.steps?.length)
-							? "正在说"
-							: "正在想"
+						? message.division
+							? "正在拟计划"
+							: message.step
+								? "正在做"
+								: live && (record.text || record.steps?.length)
+									? "正在说"
+									: "正在想"
 						: (memberStates[message.status] ?? "");
 					if (status.textContent !== label) status.textContent = label;
 					status.dataset.state = running ? "running" : message.status;
@@ -190,12 +231,225 @@
 			};
 		}
 
+		/**
+		 * 分工计划卡：负责人拟好后为草稿，可换人、改说明、删步、取消或开始；开始后显示每步状态与停止；
+		 * 某步失败暂停时给出重试、跳过、停止；已重拟、已取消的收起为一行。
+		 */
+		function planView(id) {
+			const node = element("article", "task group-plan");
+			node.dataset.request = id;
+			const card = element("section", "group-plan-card");
+			node.append(card);
+			let plan;
+			let key;
+			// 正在改说明的那一步：改完前不重绘，免得输入被冲掉。
+			let editing;
+			const memberOf = (partner) => group?.members.find((member) => member.id === partner);
+			const avatarOf = (partner, fallback) => {
+				const box = element("span", "group-plan-avatar");
+				const avatar = memberOf(partner)?.avatar ?? fallback;
+				if (avatar) box.append(window.flowerPartnerAvatar.node({ id: partner, avatar }));
+				return box;
+			};
+			const current = () => plan.steps.map(({ partner, task }) => ({ partner, task }));
+			const save = (steps) => run(() => host.editGroupPlan(group.id, plan.id, steps), "无法调整这份计划。");
+			const at = (status) => plan.steps.findIndex((step) => step.status === status);
+
+			function meta() {
+				const count = plan.steps.length;
+				// 进行中的那步；两步之间（上一步刚做完、下一步还没开始）取第一个等待的。
+				const running = at("running") === -1 ? at("pending") : at("running");
+				if (plan.status === "draft")
+					return `${memberOf(plan.leader)?.name ?? plan.steps.find(({ partner }) => partner === plan.leader)?.name ?? "负责人"} 拟 · ${count} 步`;
+				if (plan.status === "running") return `进行中 · 第 ${running + 1} / ${count} 步`;
+				if (plan.status === "paused") return `暂停 · 第 ${at("failed") + 1} 步失败`;
+				if (plan.status === "done") return `已完成 · ${count} 步`;
+				return { stopped: "已停止", revised: "已重拟", cancelled: "已取消" }[plan.status] ?? "";
+			}
+
+			/** 改说明：原处换成输入框，Enter 保存、Esc 取消，失焦时保存。 */
+			function taskEditor(step, index) {
+				const input = element("textarea", "group-plan-input");
+				input.value = step.task;
+				input.maxLength = 300;
+				input.rows = 2;
+				input.setAttribute("aria-label", `第 ${index + 1} 步的说明`);
+				const finish = (commit) => {
+					if (editing !== index) return;
+					editing = undefined;
+					key = undefined;
+					const task = input.value.trim();
+					if (commit && task && task !== step.task)
+						void save(current().map((item, position) => (position === index ? { ...item, task } : item)));
+					draw();
+				};
+				input.addEventListener("keydown", (event) => {
+					if (event.isComposing) return;
+					if (event.key === "Enter" && !event.shiftKey) {
+						event.preventDefault();
+						finish(true);
+					} else if (event.key === "Escape") {
+						event.preventDefault();
+						event.stopPropagation();
+						finish(false);
+					}
+				});
+				input.addEventListener("blur", () => finish(true));
+				requestAnimationFrame(() => {
+					input.focus();
+					input.select();
+				});
+				return input;
+			}
+
+			/** 草稿每步的成员名就是换人的下拉（主题下拉），在群成员中选。 */
+			function swapper(step, index) {
+				const swap = element("span", "group-plan-swap");
+				const picker = window.flowerSelect(
+					swap,
+					`group-plan-${plan.id}-${index}`,
+					`第 ${index + 1} 步换人`,
+					(partner) => void save(current().map((item, position) => (position === index ? { ...item, partner } : item))),
+				);
+				const options = (group?.members ?? []).map((member) => ({ value: member.id, label: member.name }));
+				if (!memberOf(step.partner)) options.unshift({ value: step.partner, label: `${step.name}（已不在群里）` });
+				picker.render(options, step.partner);
+				swap.title = "换人";
+				return swap;
+			}
+
+			/** 草稿每步的操作：改说明、删（至少留一步）。 */
+			function stepOps(index) {
+				const ops = element("div", "group-plan-ops");
+				const edit = button(
+					"改",
+					() => {
+						editing = index;
+						draw();
+					},
+					"quiet group-plan-op",
+				);
+				edit.title = "改这一步的说明";
+				const remove = button(
+					"删",
+					() => void save(current().filter((_, position) => position !== index)),
+					"quiet group-plan-op",
+				);
+				remove.disabled = plan.steps.length === 1;
+				remove.title = remove.disabled ? "至少留一步" : "删掉这一步";
+				ops.append(edit, remove);
+				return ops;
+			}
+
+			function stepRow(step, index) {
+				const row = element("li", "group-plan-step");
+				row.dataset.status = step.status;
+				const draft = plan.status === "draft";
+				const who = element("div", "group-plan-who");
+				who.append(
+					draft ? swapper(step, index) : element("span", "group-plan-name", memberOf(step.partner)?.name ?? step.name),
+				);
+				// 成员当前是只读权限时，分到要改文件的一步会失败，开始前提醒换人。
+				if (memberOf(step.partner)?.writeMode === "read") {
+					const tag = element("span", "group-plan-readonly", "只读");
+					tag.title = "这位伙伴现在是只读权限，不能改文件、不能运行命令";
+					who.append(tag);
+				}
+				const body = element("div", "group-plan-body");
+				body.append(who, editing === index ? taskEditor(step, index) : element("p", "group-plan-task", step.task));
+				if (step.status === "failed" && step.failure) body.append(element("p", "failure", step.failure));
+				const side = draft ? stepOps(index) : element("span", "group-plan-state", stepStates[step.status] ?? "");
+				row.append(element("span", "group-plan-num", String(index + 1)), avatarOf(step.partner, step.avatar), body, side);
+				return row;
+			}
+
+			function footer() {
+				const foot = element("footer", "group-plan-foot");
+				const hint = element("span", "group-plan-hint");
+				const action = (label, task, fallback, style = "secondary") => button(label, () => void run(task, fallback), style);
+				if (plan.status === "draft") {
+					hint.textContent = "在群的工作区里依次执行，每步做完交给下一位";
+					const start = action("开始", () => host.startGroupPlan(group.id, plan.id), "无法开始这份计划。", "primary");
+					const reason = group?.blocked ?? (group?.running ? "群里还在进行，等结束后再开始。" : "");
+					start.disabled = Boolean(reason);
+					start.title = reason;
+					foot.append(
+						hint,
+						action("取消", () => host.cancelGroupPlan(group.id, plan.id), "无法取消这份计划。"),
+						start,
+					);
+				} else if (plan.status === "running") {
+					const done = plan.steps.findLastIndex((step) => step.status === "done");
+					hint.textContent = done === -1 ? "每步做完把交接贴进群里" : `第 ${done + 1} 步交接已贴到群里`;
+					foot.append(
+						hint,
+						action("停止", () => host.stopGroup(group.id), "无法停止分工。"),
+					);
+				} else if (plan.status === "paused") {
+					hint.textContent = `第 ${at("failed") + 1} 步失败，看群里这一步的发言`;
+					const resolve = (label, choice, style) =>
+						action(label, () => host.resolveGroupPlan(group.id, plan.id, choice), "无法处理这一步。", style);
+					foot.append(
+						hint,
+						resolve("重试这一步", "retry", "primary"),
+						resolve("跳过", "skip", "secondary"),
+						resolve("停止", "stop", "secondary"),
+					);
+				} else return undefined;
+				return foot;
+			}
+
+			function draw() {
+				card.dataset.status = plan.status;
+				const head = element("header", "group-plan-head");
+				head.append(
+					avatarOf(plan.leader, plan.steps.find(({ partner }) => partner === plan.leader)?.avatar),
+					element("strong", "", "分工计划"),
+					element("span", "group-plan-meta", meta()),
+				);
+				if (plan.status === "revised" || plan.status === "cancelled") {
+					head.append(element("span", "group-plan-brief", plan.summary));
+					card.replaceChildren(head);
+					return;
+				}
+				const parts = [head, element("p", "group-plan-summary", plan.summary)];
+				if (plan.status === "draft" && plan.dirty)
+					parts.push(
+						element("p", "group-plan-warning", `工作区有 ${plan.dirty} 个未提交的改动，分工的改动会和它们混在一起。`),
+					);
+				const list = element("ol", "group-plan-steps");
+				list.append(...plan.steps.map(stepRow));
+				parts.push(list);
+				const foot = footer();
+				if (foot) parts.push(foot);
+				card.replaceChildren(...parts);
+			}
+
+			return {
+				node,
+				dispose() {},
+				update({ message }) {
+					plan = message;
+					const next = JSON.stringify([
+						message,
+						group?.running,
+						group?.blocked,
+						(group?.members ?? []).map(({ id: member, name, writeMode, avatar }) => [member, name, writeMode, avatar]),
+					]);
+					if (next === key || editing !== undefined) return;
+					key = next;
+					draw();
+				},
+			};
+		}
+
 		const thread = window.agentUI.thread(
 			by("group-timeline"),
 			scroll,
 			{
 				view(id) {
 					const message = messages.find((item) => item.id === id);
+					if (message?.kind === "plan") return planView(id);
 					return message?.kind === "user" ? userView(id) : message?.kind === "round" ? roundView(id) : memberView(id);
 				},
 			},
@@ -235,6 +489,8 @@
 				}
 				messages = next;
 				render();
+				// 有没有计划草稿决定输入框的提示与「安排分工」能否用。
+				syncComposer();
 			} catch (error) {
 				if (reading === ticket) toast(errorText(error, "无法读取群聊记录。"), { tone: "error" });
 			} finally {
@@ -242,13 +498,34 @@
 			}
 		}
 
+		/** 群聊记录里还没开始的计划：有它时输入框发的话是修改意见。 */
+		const draftPlan = () => messages.findLast((message) => message.kind === "plan" && message.status === "draft");
+
 		function syncComposer() {
 			const reason = group?.blocked ?? "";
 			blocked.hidden = !reason;
 			blocked.textContent = reason;
 			prompt.disabled = Boolean(reason);
-			send.disabled = !group || submitting || Boolean(reason) || !prompt.value.trim();
+			const empty = !prompt.value.trim();
+			send.disabled = !group || submitting || Boolean(reason) || empty;
 			stop.hidden = !group?.running;
+			const draft = draftPlan();
+			// 「安排分工」：没有进行中的轮次、没有草稿、输入框有字时可用，停用时写明原因。
+			const divideReason = group?.running
+				? "群里还在进行，等结束或停止后再安排分工。"
+				: draft
+					? "已有一份分工计划，请先开始或取消；在输入框写修改意见会让负责人重拟。"
+					: empty
+						? "先在输入框写要做的事，再交给负责人拆成几步。"
+						: "";
+			divide.disabled = !group || submitting || Boolean(reason) || Boolean(divideReason);
+			divide.title = reason || divideReason || `交给负责人「${leaderName()}」拆成几步，每步交给一位伙伴`;
+			prompt.placeholder =
+				group?.mode === "plan" || group?.mode === "division"
+					? "补充的话会带给分工里之后的每一步…"
+					: draft
+						? "写修改意见，负责人会重拟计划…"
+						: "在群里说点什么，@ 点名某位伙伴…";
 			const names = (ids) =>
 				ids
 					.map((id) => group.members.find((member) => member.id === id)?.name)
@@ -256,12 +533,22 @@
 					.join("、");
 			const speaking = group?.speaking ? names([group.speaking]) : "";
 			const next = group?.next?.length ? names(group.next) : "";
-			const text = group?.running
-				? [speaking && `正在说：${speaking}`, next && `接下来：${next}`].filter(Boolean).join(" · ") || "正在安排发言…"
-				: "";
+			const text = !group?.running
+				? ""
+				: group.mode === "division"
+					? `${speaking || leaderName()} 正在拟计划…`
+					: group.mode === "plan"
+						? group.paused
+							? "分工暂停：在计划卡上选择重试、跳过或停止"
+							: speaking
+								? `分工进行中：${speaking} 正在做`
+								: "分工进行中…"
+						: [speaking && `正在说：${speaking}`, next && `接下来：${next}`].filter(Boolean).join(" · ") || "正在安排发言…";
 			turns.hidden = !text;
 			if (turns.textContent !== text) turns.textContent = text;
 		}
+
+		const leaderName = () => group?.members.find((member) => member.id === group.leader)?.name ?? "负责人";
 
 		/** 「@」补全：输入框里光标前的 @ 片段匹配成员名字与「所有人」。 */
 		function mentionAt() {
@@ -344,25 +631,28 @@
 			prompt.focus();
 			prompt.dispatchEvent(new Event("input", { bubbles: true }));
 		};
-		send.onclick = async () => {
+		/** 发出输入框的文字：普通发言或安排分工，成功后清空输入框并滚到底。 */
+		async function submit(action, trigger, fallback) {
 			const text = prompt.value.trim();
-			if (!group || !text || send.disabled) return;
+			if (!group || !text || trigger.disabled) return;
 			submitting = true;
 			syncComposer();
 			const id = group.id;
 			try {
-				await host.sendGroup(id, text);
+				await action(id, text);
 				prompt.value = "";
 				drafts.delete(id);
 				await reload(id);
 				render(true);
 			} catch (error) {
-				toast(errorText(error, "消息没有发出。"), { tone: "error" });
+				toast(errorText(error, fallback), { tone: "error" });
 			} finally {
 				submitting = false;
 				syncComposer();
 			}
-		};
+		}
+		send.onclick = () => void submit(host.sendGroup, send, "消息没有发出。");
+		divide.onclick = () => void submit(host.divideGroup, divide, "没能交给负责人。");
 		stop.onclick = () => group && void run(() => host.stopGroup(group.id), "无法停止这一轮。");
 		by("group-settings-open").onclick = (event) => group && settings(group.id, event.currentTarget);
 

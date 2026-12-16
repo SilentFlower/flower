@@ -3396,3 +3396,96 @@ groupHistory(id) → messages（member 带 record：lane 那一轮的历史行�
 - `testing/request-history.test.mjs`：群请求的 `spokenInput` 只返回 `group.spoken`，接力请求为空。
 - `testing/group-chat-desktop.test.mjs`（真实 Main、worker 与回环模型）：建群与拒绝、群不进会话列表；点名与提示段；开放接话、NO_REPLY 不留痕、接力与第二圈；只读拒绝写入、请求批准的审批带 `member` 与 `group`、改伙伴权限下一次生效；lane 写笔记进伙伴笔记；插话重排与顺序；停止，以及停止后立刻再发（结束行之后另开一轮、没有残留的 running 占位）；成员在跑时 `git-pull` 被 `workspaceBusy` 拦下；继续讨论；重启后中断；删伙伴移出与不足 2 位；改名加人、清空、删群与 lane 文件清理。另一项：伙伴资料读不出（版本 2 的 `index.json`）时 `state.group.blocked` 为原因原文，发送与继续讨论报同样的原因。
 - Windows `verify-group-chat-windows.mjs`：见 `windows-verification.md`。
+
+## Scenario: 伙伴群聊分工：负责人、计划卡与逐步交接
+
+### 1. Scope / Trigger
+
+- 触发：改动 `group-turns.mjs` 的分工函数（`divisionInput`、`divisionPlan`、`stepInput`、`stepFiles`、`checkedDivision`、`createDivisionTool`、`divisionPrompt`），`groups.mjs` 的 `kind: "plan"` 条目与读回，`group-chat.mjs` 的 `leader`、`divide`、`editPlan`、`cancelPlan`、`startPlan`、`resolvePlan` 与 `rounds` 的 `division` / `plan` 两种轮次，worker 的 `nextDivisions` 与授权里的 `divisionGrant`，Main 的分工 IPC 与 lane 提交帧的 `plan` / `group.division`，或渲染层的计划卡、`#group-divide`、群设置页 `#group-leader`。
+- 在群聊之上新增一类只读的计划消息、一种持久化条目与 5 个 IPC，跨 Main、worker、渲染层，属于 code-spec 深度。决定见 `.trellis/tasks/12-15-desktop-group-division/prd.md`（D1–D3）。
+
+### 2. Signatures
+
+```js
+// group-turns.mjs（纯函数）
+divisionToolName = "propose_division"; divisionLimits = { steps: 6, summary: 200, task: 300 }; divisionPrompt: string
+checkedDivision(args, names?) → { summary, steps: [{ member, task }] }   // names 给出时 member 须为群成员名（不分大小写、可带 @，换成原名）
+createDivisionTool(isPlanRun, names) → pi 工具                         // parameters.steps.items.member 为 enum: names；执行后 terminate
+divisionPlan(snapshot, requestId) → { summary, steps } | undefined      // 本轮最后一次 isError 不为真的 propose_division，只按结构核对
+stepFiles(snapshot, requestId) → string[]                               // 成功的 write_file / edit_file 的 path，write_report / analyze_excel 回执的 artifacts，去重
+divisionInput({ group, messages, first?, request, members: [{ name, intro, writeMode }], revision?: { summary, steps: [{ name, task }], feedback } }) → string
+stepInput({ group, request, summary, steps: [{ name, task, status }], index, handoffs: [{ index, name, text, files }], notes }) → string
+// groups.mjs
+groupFields({ name, members, leader? }, exists) → { name, members, leader? }   // leader 不是成员时不返回（即第一位）
+update(id, messageId, patch | (entry) => patch)                                  // 函数在串行写入里按当前内容计算，抛错则不改
+groups/<id>.json messages +=
+  { id, kind: "plan", at, leader, request, summary, notes: string[], dirty?,
+    steps: [{ partner, name, avatar, task, status: "pending"|"running"|"done"|"failed"|"skipped"|"stopped"|"interrupted", message?, failure? }],
+    status: "draft"|"running"|"paused"|"done"|"stopped"|"revised"|"cancelled" }
+  member 条目 += { division?: true（负责人拟计划的占位）, step?: { plan, index }, files?: string[] }
+  user 条目 += { division?: "request"|"revision"|"note" }
+  round 条目 end += "plan-done"
+// workbench.json
+groups[] += { leader?: 伙伴 ID }
+// Main → worker（负责人 lane）
+submit 帧 = { session: lane, input: divisionInput(...), plan: true, group: { spoken: 原话, division: true } }
+// state
+state.groups[] += { leader }；busy 不含失败暂停的计划
+state.group += { leader, mode?: "discussion"|"division"|"plan", paused? }   // next 只在讨论时有
+// preload → Main
+saveGroup({ ..., leader? }) → { id, name, members, leader }
+divideGroup(id, text) / editGroupPlan(id, planId, [{ partner, task }]) / cancelGroupPlan(id, planId)
+startGroupPlan(id, planId) / resolveGroupPlan(id, planId, "retry"|"skip"|"stop")
+```
+
+### 3. Contracts
+
+- 负责人：`leaderOf(group)` 为设定且仍在群里的成员，否则第一位成员；`save` 时 `leader` 不在新成员里就删掉；删伙伴不改 `leader` 字段，取用时回到第一位。
+- 轮次互斥：`rounds` 里每个群至多一项，`kind` 为 `discussion`（原群聊轮次）、`division`（`{ request, notes, speaking?, stopped? }`）或 `plan`（`{ plan, index?, speaking?, stopped?, paused? }`）。`claim` 先同步占住轮次再做异步准备，失败交还；用户操作（`send`、`divide`、`editPlan`、`cancelPlan`、`startPlan`、`resolvePlan`）按群经 `serial` 串行。提交统一走 `speak`：追加成员占位（`marks` 带 `division` 或 `step`）、提交、每次 `await` 后核对轮次，返回 `{ status: "sent"|"void"|"failed", message }`。
+- 拟计划（D1）：`divide` 在没有轮次、没有草稿时追加 `division: "request"` 的用户消息，把负责人上次之后的群消息（`unseen`，不含这次任务）、任务、成员名单与权限（只读写明「只读：不能改文件、不能运行命令」）交给负责人的 lane，`seen` 记为这次任务。worker：`nextDivisions` 只在群 lane（`sessionProfiles` 有 `group`）的计划消息且 `group.division === true` 时为真；授权时 `divisionGrant` 把 `submit_plan` 换成 `createDivisionTool(planned, 成员名)`、`planPrompt` 换成 `divisionPrompt`，只读工具、`planRun` 兜底与只读子代理与计划消息完全相同；没有 `division` 的计划消息与普通群聊请求的工具和提示逐字不变。成员名由运行时按 enum 先校验，不对时错误交回模型改。终态：`divisionPlan` 取到且至少一步的成员名能对上当前成员时撤下占位、追加 `draft` 计划（`notes` 为拟计划期间的补充，Git 项目且 `gitChanges(withFolders(workspace)).total > 0` 时记 `dirty`），`finished(group, "plan-ready")`；取不到按普通发言（`finalReply`，`silent` 不留痕）；取消写 `stopped`，失败写 `failed`。拟计划没有结束行。
+- 修改意见（R3）：没有轮次且有草稿时 `send` 改走重拟：草稿标 `revised`，追加 `division: "revision"` 的用户消息，新轮次的 `request` 沿用原任务、`notes` 为旧 `notes` 加这条意见，`divisionInput` 带 `revision`。有草稿时 `divide` 报错，要另起任务先取消。
+- 调整（D2）：`editPlan` 只对 `draft`；`steps` 1 步起、不多于原步数，每步的伙伴须在群里、说明 1–300 字，名字与头像按当前成员重写，状态复位为 `pending`。`cancelPlan` 把 `draft` 标 `cancelled`。
+- 执行（D2、D3、R4）：`startPlan` 只对 `draft` 且各步伙伴都在群里，计划标 `running` 后 `proceed`：取第一个 `pending` 的步骤，标 `running`，前面 `done` 的步骤取其交接发言的正文与 `files`，`stepInput` 提交给这一步成员的 lane（普通请求，按伙伴当前权限，`seen` 记为当前最后一条）。终态：成功时发言写 `spoke`、正文为 `finalReply`（空时「（没有写交接）」，不按 `NO_REPLY` 撤下）、`files` 为 `stepFiles`，步骤标 `done` 并记 `message`，接着下一步；全部完成计划标 `done`，结束行 `plan-done`。取消时步骤 `stopped`、计划 `stopped`、结束行 `stopped`。失败或运行时中断时步骤 `failed`，计划 `paused`（轮次保留、`state.groups[].busy` 为 false），`finished(group, "plan-paused")`；这一步成员已不在群里时步骤 `failed` 并写 `failure`。`resolvePlan`：`retry` 把这步复位为 `pending` 再执行，`skip` 标 `skipped` 继续，`stop` 停下计划。
+- 补充：拟计划或执行（含暂停）中 `send` 只追加 `division: "note"` 的用户消息，并记进轮次或计划的 `notes`，不另开讨论；之后每一步的提示都带全部 `notes`（修改意见在前）。
+- 停止：`stopGroup` 对拟计划与执行中都取消正在说的 lane（提交还没返回时由 `speak` 在返回后取消）；暂停中的计划直接 `closePlan(stopped)`。删伙伴正在说时按 `cancelled` 终态处理（`settleOn`）。
+- 后台出错：`proceed`、`propose`、`settleOn` 的分工分支、暂停时停止的 `closePlan` 出错（如群聊记录写盘失败）都交给 `abandon`：轮次仍是这一个时取消正在说的 lane 并尽量把占位标 `failed`，计划尽量 `closePlan(stopped)`、拟计划 `closeDivision`；收尾再出错也从 `rounds` 移除并 `changed()`，群不会一直显示进行中。`speak` 提交成功后写记录出错时先 `cancel` 这条 lane，不让没人跟踪的请求在后台接着跑。
+- 持久与恢复（R5）：`storedMessage` 按结构认 `plan` 条目（`steps` 至少一步，`notes` 补成数组）；第一次读到群时 `running` 与 `paused` 的计划改 `stopped`、其中 `running` 的步骤改 `interrupted` 并写回。工作进程退出时 `interrupt` 同样处理执行中的计划并写结束行 `stopped`；拟计划只把占位标 `interrupted`。
+- 提醒：`finished` 的 `end` 另有 `plan-ready`「分工计划已拟好」、`plan-paused`「分工有一步失败」、`plan-done`「分工完成」。
+- 界面：`#group-divide`「安排分工」在 `#group-stop` 前，把输入框文字交给 `divideGroup`；群里有轮次、有草稿、没有文字或不能发言时停用，`title` 写原因，可用时写「交给负责人「X」拆成几步…」。有草稿时输入框提示「写修改意见，负责人会重拟计划…」，拟计划或执行中为「补充的话会带给分工里之后的每一步…」；`#group-turns` 写「X 正在拟计划…」「分工进行中：X 正在做」或「分工暂停：在计划卡上选择重试、跳过或停止」。用户消息上方 `.group-user-tag` 标「安排分工 / 修改意见 / 补充」。计划卡 `.group-plan-card[data-status]`：头部负责人头像、「分工计划」与 `.group-plan-meta`（「X 拟 · N 步」「进行中 · 第 i / N 步」「暂停 · 第 i 步失败」「已完成 · N 步」「已停止」「已重拟」「已取消」）；`dirty` 时 `.group-plan-warning`；每步序号、头像、成员名（草稿时为主题下拉 `#group-plan-<计划 ID>-<序号>`，即换人）、只读成员标 `.group-plan-readonly`、说明（草稿「改」原处编辑，Enter 保存、Esc 取消、失焦保存）、草稿的「改」「删」（只剩一步时停用）或状态；底部草稿为「取消」「开始」，执行中「停止」，暂停时「重试这一步」「跳过」「停止」；已重拟、已取消收起为一行。交接发言头部 `.group-handoff-tag` 为「第 N 步交接」（没做完的只写「第 N 步」），正文下 `.group-files` 列出文件名。群设置页 `#group-leader`（主题下拉）在成员下方，选项为已勾选的成员。
+
+### 4. Validation & Error Matrix
+
+| 条件 | 结果 |
+| --- | --- |
+| 群里有讨论轮次时安排分工、开始计划或改成员 | 「伙伴们还在说，请先停止或等待这一轮结束。」 |
+| 拟计划或执行中（含暂停）时安排分工、开始、继续讨论或改成员 | 「分工还在进行，请先停止或等它做完。」 |
+| 有草稿时安排分工 | 「已有一份分工计划，请先开始或取消它；在输入框写修改意见会让负责人重拟。」 |
+| 调整、取消或开始的计划不是草稿（已开始、已重拟、已取消或不存在） | 「这份计划已经开始、已重拟或已取消。」 |
+| 调整为 0 步 / 多于原步数 | 「至少留一步。」/「计划不能加步。」 |
+| 调整时某步的伙伴不在群里 / 说明为空或超 300 字 | 「第 N 步的伙伴不在群里，请换人。」/「第 N 步的说明不能为空，最多 300 字。」 |
+| 开始时某步的伙伴已不在群里 | 「第 N 步的伙伴已不在群里，请先换人。」 |
+| 处理的计划没有失败暂停 / 处理方式不是 retry、skip、stop | 「这份计划没有在等你处理。」/「请选择重试、跳过或停止。」 |
+| `propose_division` 的成员名不在群里 / 概述空或超 200 字 / 步数不在 1–6 / 说明空或超 300 字 | 运行时的参数校验或 `checkedDivision` 报错交回负责人，不出卡 |
+| 不是拟分工的请求调用 `propose_division` | 「只有群聊分工时可以提交分工计划。」 |
+| 负责人直接回答、没有调用工具 | 按普通发言贴进群里，不出卡 |
+| 某步模型请求失败（如 401） | 步骤 `failed`、计划 `paused`，交接发言写失败原因 |
+| 拟计划或执行中群聊记录写盘失败 | 记日志 `group-plan-failed` / `group-division-failed`，尽量停下计划，轮次交还，`state.group.running` 为 false |
+
+### 5. Scenarios and Examples
+
+- Normal：群「审查（只读）、开发（自动编辑）、测试（请求批准）」，负责人设为开发；「安排分工：把 a.txt 改成新版并补测试」→ 开发只读调研后提交 4 步，计划卡「开发 拟 · 4 步」，工作区有 1 个未提交改动时提醒，审查的两步标「只读」；第 2 步换成测试、删第 3 步、改第 4 步说明；发「测试那步也要跑一遍」→ 旧卡「已重拟」，新卡 3 步、`notes` 带这条意见；开始 → 开发写 a.txt 交接「改好了 a.txt」（文件 a.txt）→ 测试等批准时用户补充「别动样式」→ 测试交接（文件 b.txt）→ 审查的提示带前两步交接、文件与「- 测试那步也要跑一遍 / - 别动样式」→ 卡「已完成 · 3 步」，结束行「分工完成」。
+- Base：第 1 步请求 401 → 卡「暂停 · 第 1 步失败」，侧栏不显示进行中；重试后第 1 步完成、第 2 步失败，跳过 → 第 3 步提示里第 2 步标「（已跳过）」→ 完成。
+- Base：执行中等批准时关掉 Flower → 重启后计划 `stopped`、那步 `interrupted`、交接发言 `interrupted`，不自动继续。
+- Incorrect use：计划卡标题按 `Math.max(进行中的下标, 第一个等待的下标)` 算当前第几步，有一步进行中、后面还有等待时显示成后一步。
+- Correct handling：有进行中的取它，没有（两步之间）才取第一个等待的。
+- Incorrect use：`run`、`propose` 的异常只写日志，写盘失败后轮次留在 `rounds`，群一直「分工进行中…」，停止也不起作用（没有正在说的成员，也没有暂停）。
+- Correct handling：出错交给 `abandon` 收尾并交还轮次。
+- Incorrect use：给 `propose_division` 的 member 加了 enum 后，还指望 `checkedDivision` 宽容的「@名字」能通过工具调用。
+- Correct handling：工具调用由运行时按 enum 先校验，宽容写法只在 Main 读回（`divisionPlan` 不带 names）时起作用；测试与提示都用原名。
+
+### 6. Tests Required
+
+- `testing/group-turns.test.mjs`：`checkedDivision`（换原名、各上限与报错文案、不给名字只按结构）；`createDivisionTool`（enum、terminate、非拟分工拒绝）；`divisionPlan`（取最后一次成功、报错的与失败请求与普通回答为空）；`stepFiles`（成功的写入与编辑、报告产物、去重、被拒的不算）；`divisionInput`（群消息段、成员与只读标记、重拟附旧计划与意见）；`stepInput`（原始任务、整份计划与已跳过、交接与文件、补充截断、这一步）。
+- `testing/groups.test.mjs`：`leader` 校验；计划读回 `running`/`paused` → `stopped`、步骤 `running` → `interrupted` 并写回，`notes` 补成数组；函数式 `update` 与抛错不改；不合规计划丢弃、`plan-done` 结束行。
+- `testing/group-division-desktop.test.mjs`（真实 Main、worker 与回环模型）：负责人缺省、设定与移出后回落；拟计划时停止；直接回答不出卡；分工的工具集（有 `propose_division` 与读取，没有写入、命令、`submit_plan`、`browser`）、系统提示与成员只读标记、名字不在群里时报错后改对、计划卡字段与 `dirty`、有草稿时再安排分工报错；调整的各报错与换人改说明删步；修改意见重拟与 `revision` 提示；取消后恢复讨论；执行中补充、交接与文件、后一步提示、完成与结束行；失败暂停、重试、跳过与已跳过提示、暂停时不能继续讨论；执行中停止与暂停时停止；重启后 `stopped`/`interrupted`；删负责人后回到第一位；执行中把 `groups/<id>.json` 换成同名目录让写盘失败，断言群交还轮次（`running`、`busy` 为 false），删掉目录后还能安排分工。回归：`group-chat-desktop`、`plan-mode-host`、`plan-tool`。
+- Windows `verify-group-division-windows.mjs`：见 `windows-verification.md`。

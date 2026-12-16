@@ -414,20 +414,36 @@ export function launchWorkbench() {
 		workbench: () => workbench,
 		partners,
 		badge: partnerBadge,
-		async submit(lane, { input, spoken, ...frame }) {
+		async submit(lane, { input, spoken, division, ...frame }) {
 			const runtime = await prepare();
 			await runtime.call("register", laneRegistration(lane, frame));
-			return runtime.call("submit", { session: lane, input, group: spoken ? { spoken } : {} });
+			// 负责人拟分工按计划消息只读运行，worker 据 group.division 换用「提交分工」工具与分工说明。
+			return runtime.call("submit", {
+				session: lane,
+				input,
+				...(division && { plan: true }),
+				group: { ...(spoken && { spoken }), ...(division && { division: true }) },
+			});
 		},
 		snapshot: (lane) => readJson(join(sessionsDirectory, `${lane}.json`)),
 		cancel: cancelSession,
 		retire: retireLanes,
 		persist: record,
 		changed: announce,
+		dirty: (workspace) =>
+			gitChanges(withFolders(workspace), AbortSignal.timeout(10000)).then((result) =>
+				result.repository ? result.total : undefined,
+			),
 		finished(group, end) {
 			const viewing = group.id === workbench.selected && Boolean(window?.isFocused());
-			if (attention.terminal(group.id, "succeeded", viewing))
-				remind(group.id, end === "limit" ? "已到这一轮的上限" : end === "stopped" ? "这一轮已停止" : "伙伴们说完了");
+			const notices = {
+				limit: "已到这一轮的上限",
+				stopped: "这一轮已停止",
+				"plan-ready": "分工计划已拟好",
+				"plan-paused": "分工有一步失败",
+				"plan-done": "分工完成",
+			};
+			if (attention.terminal(group.id, "succeeded", viewing)) remind(group.id, notices[end] ?? "伙伴们说完了");
 		},
 		log,
 	});
@@ -3663,7 +3679,13 @@ export function launchWorkbench() {
 					[...drafts.values()].find((draft) => draft.workspace.id === input?.workspaceId)?.workspace;
 				if (workspace) registerWorkspace(workspace);
 			}
-			return groupChat.save({ id: input?.id, name: input?.name, members: input?.members, workspace });
+			return groupChat.save({
+				id: input?.id,
+				name: input?.name,
+				members: input?.members,
+				leader: input?.leader,
+				workspace,
+			});
 		}),
 	);
 	handle("remove-group", (id) =>
@@ -3728,6 +3750,34 @@ export function launchWorkbench() {
 		requireSelectedGroup(id);
 		if (!model) throw new Error("请先配置模型。");
 		groupChat.resume(id);
+	});
+	handle("divide-group", async (id, text) => {
+		requireWritableWorkbench();
+		requireSelectedGroup(id);
+		if (!model) throw new Error("请先配置模型。");
+		await groupChat.divide(id, text);
+	});
+	handle("edit-group-plan", async (id, plan, steps) => {
+		requireWritableWorkbench();
+		requireSelectedGroup(id);
+		await groupChat.editPlan(id, plan, steps);
+	});
+	handle("cancel-group-plan", async (id, plan) => {
+		requireWritableWorkbench();
+		requireSelectedGroup(id);
+		await groupChat.cancelPlan(id, plan);
+	});
+	handle("start-group-plan", async (id, plan) => {
+		requireWritableWorkbench();
+		requireSelectedGroup(id);
+		if (!model) throw new Error("请先配置模型。");
+		await groupChat.startPlan(id, plan);
+	});
+	handle("resolve-group-plan", async (id, plan, action) => {
+		requireWritableWorkbench();
+		requireSelectedGroup(id);
+		if (!model && action !== "stop") throw new Error("请先配置模型。");
+		await groupChat.resolvePlan(id, plan, action);
 	});
 	/** 当前主会话的侧边追问。@param {string} parent 主会话 ID @returns {object} 侧边追问记录 */
 	function sideChatOf(parent) {

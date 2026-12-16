@@ -10,6 +10,7 @@ import { readStoredEvidence, resolveStoredSource } from "./attachment-assets.mjs
 import { browserActions, browserKeys, browserOperations } from "./browser-agent.mjs";
 import { fileTools, toolPath } from "./file-tools.mjs";
 import { createGoalTools, goalApprovedNote, goalPrompt } from "./goal-tools.mjs";
+import { createDivisionTool, divisionPrompt } from "./group-turns.mjs";
 import { createLocalExtensions } from "./local-extensions.mjs";
 import { createMemoryTools, memoryFrom, memoryGuide, memoryPrompt, partnerMemoryGuide } from "./memory-tools.mjs";
 import { isFailureText } from "./model-failure.mjs";
@@ -55,6 +56,8 @@ const sessions = new Map();
 const readOnlySessions = new Set();
 // 顶层会话最近提交的消息是否为计划消息，供下一次授权决定工具与提示（见 authorize）。
 const nextPlans = new Map();
+// 群聊成员会话最近提交的计划消息是否为负责人拟分工：拟分工换用「提交分工」工具与分工说明，只读限制与计划消息相同。
+const nextDivisions = new Map();
 // 顶层会话最近提交的消息带的目标（原文与是否来自计划卡），同理供下一次授权给出目标说明与工具。
 const nextGoals = new Map();
 // 可派发子代理的会话：普通会话为 full，自动化计划为 inline（不含后台，结果须在本次执行内收回）。
@@ -158,7 +161,8 @@ const browserPrompt =
  * @param {{prompt: string} | undefined} role 子代理角色，主会话与侧边追问为空
  * @param {string} [shell] 可运行命令时的命令环境名称
  * @param {string[]} [folders] 附加目录段
- * @param {boolean} [plan] 是否为计划消息，追加计划说明，位于口径偏好之前，冲突时以它为准
+ * @param {boolean | "division"} [plan] 是否为计划消息，追加计划说明（负责人拟分工时为 "division"，追加分工说明），
+ *   位于口径偏好之前，冲突时以它为准
  * @param {string} [objective] 目标模式的目标原文，追加目标说明，位置同计划说明
  * @param {{notes: string, tool: boolean}} [memory] 记忆段（个人资料、偏好与伙伴笔记，排在 FLOWER.md 之后）与是否授予 memory 工具
  * @param {{name: string, intro: string, persona: string}} [partner] 伙伴对话所属的伙伴，子代理与侧边追问为空
@@ -200,7 +204,7 @@ function composePrompt(
 		);
 	if (partner && group) sections.push(groupPrompt(group));
 	if (memory.tool) sections.push(partner ? partnerMemoryGuide : memoryGuide);
-	if (plan) sections.push(planPrompt);
+	if (plan) sections.push(plan === "division" ? divisionPrompt : planPrompt);
 	if (objective) sections.push(goalPrompt(objective));
 	if (personalInstructions || notes || memory.notes) {
 		sections.push("以下是用户设定的口径偏好，作为回答与分析时的默认约定；与上文的安全、数据与工具规则冲突时以上文为准。");
@@ -1026,6 +1030,8 @@ function init(frame) {
 			// 授权在请求开始前取得。Main 只在会话空闲时把消息交给运行时，正要开始的就是最近提交的那条，
 			// 所以按提交时记下的方式给出计划消息的工具与提示；普通请求的授权与没有计划模式时完全相同。
 			const planGrant = !scope.parent && !side && nextPlans.get(owner) === true;
+			// 负责人拟分工也是计划消息，只是把「提交计划」换成按群成员核对名字的「提交分工」。
+			const divisionGrant = planGrant && Boolean(profile?.group) && nextDivisions.get(owner) === true;
 			// 目标同理：只有主会话的目标轮有目标说明与两个工具，其余请求的授权与没有目标时完全相同。
 			const goalGrant = !scope.parent && !side ? nextGoals.get(owner) : undefined;
 			// 子代理和全局指令一样带资料与偏好，但不给 memory 工具；写入限制在工具执行时判定。
@@ -1137,7 +1143,14 @@ function init(frame) {
 						readOnly || scope.parent
 							? []
 							: createQuestionTool((questions, signal) => askQuestion(scope.sessionId, questions, signal)),
-						planGrant ? createPlanTool(planned) : [],
+						divisionGrant
+							? createDivisionTool(
+									planned,
+									profile.group.members.map(({ name }) => name),
+								)
+							: planGrant
+								? createPlanTool(planned)
+								: [],
 						goalGrant ? createGoalTools((op, fields, signal) => goalCall(scope.sessionId, op, fields, signal)) : [],
 						memoryTool
 							? createMemoryTools(
@@ -1173,7 +1186,7 @@ function init(frame) {
 					role,
 					readOnly || planGrant ? undefined : shellName(workspace.root),
 					folderNotes(workspace, readOnly || planGrant),
-					planGrant,
+					divisionGrant ? "division" : planGrant,
 					goalGrant?.objective,
 					{
 						notes: memoryPrompt(memoryView, workspace.id, scope.parent ? undefined : profile?.partner?.id),
@@ -1581,6 +1594,11 @@ port.on("message", async ({ data: frame }) => {
 					const approval = frame.approve === undefined ? undefined : await approvalTarget(frame.session, frame.approve);
 					const goal = submittedGoal(frame.goal);
 					nextPlans.set(frame.session, frame.plan === true);
+					// 只有群聊成员会话的计划消息能拟分工，其余会话带了也按普通计划消息处理。
+					nextDivisions.set(
+						frame.session,
+						frame.plan === true && Boolean(sessionProfiles.get(frame.session)?.group) && frame.group?.division === true,
+					);
 					if (goal) nextGoals.set(frame.session, goal);
 					else nextGoals.delete(frame.session);
 					// 计划卡转来的目标已在系统提示里带计划全文，批准消息只附一句。

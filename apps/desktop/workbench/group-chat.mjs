@@ -1,11 +1,16 @@
 import { randomUUID } from "node:crypto";
 import {
 	createRound,
+	divisionInput,
+	divisionLimits,
+	divisionPlan,
 	finalReply,
 	mentionsOf,
 	nextSpeaker,
 	settle,
 	silent,
+	stepFiles,
+	stepInput,
 	stopRound,
 	turnInput,
 	unseen,
@@ -15,7 +20,12 @@ import { createGroupLogs, groupFields, groupLimits } from "./groups.mjs";
 const uid = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/;
 const inputLimit = 16000;
 const busyText = "伙伴们还在说，请先停止或等待这一轮结束。";
+const planBusyText = "分工还在进行，请先停止或等它做完。";
 const shortText = "群里至少要有 2 位伙伴，请先在群设置里加人。";
+const draftText = "已有一份分工计划，请先开始或取消它；在输入框写修改意见会让负责人重拟。";
+const planGoneText = "这份计划已经开始、已重拟或已取消。";
+const waitingText = "这份计划没有在等你处理。";
+const noMentions = { all: false, partners: [] };
 
 /**
  * 读盘时的群：只按结构核对，成员的伙伴是否还在由 prune 在伙伴目录读入后处理。
@@ -39,13 +49,14 @@ function storedGroup(value) {
 		name: value.name,
 		workspace: value.workspace,
 		members,
+		...(uid.test(value.leader) && { leader: value.leader }),
 		createdAt: Number.isSafeInteger(value.createdAt) ? value.createdAt : 0,
 		activeAt: Number.isSafeInteger(value.activeAt) ? value.activeAt : 0,
 	};
 }
 
 /**
- * 群聊：群的增删改、轮流发言的调度与成员隐藏会话（lane）的归属。
+ * 群聊：群的增删改、轮流发言的调度、负责人分工与成员隐藏会话（lane）的归属。
  * 群列表存在 workbench.groups（随 workbench.json 保存），群聊记录由 groups.mjs 另存；只在 Main 使用。
  * 每位成员在每个群有一条 lane：普通的运行时会话，带伙伴身份与群说明，在群的工作区干活，不进会话列表。
  * @param {object} options 依赖
@@ -59,7 +70,9 @@ function storedGroup(value) {
  * @param {(lanes: string[]) => Promise<void>} options.retire 登记删除 lane（运行中的先停止，终态后再清理）
  * @param {() => Promise<void>} options.persist 保存 workbench.json
  * @param {() => void} options.changed 推送状态
- * @param {(group: object, end: string) => void} options.finished 一轮结束（提醒与未读）
+ * @param {(workspace: object) => Promise<number | undefined>} options.dirty 工作区未提交的改动数，不是 Git 项目时为空
+ * @param {(group: object, end: string) => void} options.finished 一轮结束（提醒与未读）：end 为结束行的原因，
+ *   或 plan-ready（计划拟好）、plan-paused（某步失败暂停）
  * @param {() => number} [options.now] 当前时间
  * @param {(entry: object) => void} [options.log] 运行日志
  * @returns 群聊接口
@@ -75,6 +88,7 @@ export function createGroupChat({
 	retire,
 	persist,
 	changed,
+	dirty,
 	finished,
 	now = Date.now,
 	log = () => {},
@@ -107,8 +121,20 @@ export function createGroupChat({
 			touched(id);
 		},
 	};
-	// 进行中的轮次：群 ID → { round, spoken, asked, speaking?, stopped?, superseded?, pending? }。只在内存，重启后不续。
+	// 进行中的轮次：群 ID → 讨论 { kind: "discussion", round, spoken, asked, speaking?, stopped?, superseded?, pending? }、
+	// 拟计划 { kind: "division", request, notes, speaking?, stopped? } 或执行计划 { kind: "plan", plan, index?, speaking?, stopped?, paused? }。
+	// 三者互斥；只在内存，重启后不续。
 	const rounds = new Map();
+	// 每个群的用户操作（发言、拟计划、调整、开始、处理失败）串行：先读记录再决定走哪条路，两次操作不会看到同一份草稿。
+	const queues = new Map();
+	function serial(id, task) {
+		const next = (queues.get(id) ?? Promise.resolve()).then(task);
+		queues.set(
+			id,
+			next.catch(() => {}),
+		);
+		return next;
+	}
 
 	const groups = () => workbench().groups;
 
@@ -138,6 +164,15 @@ export function createGroupChat({
 		};
 	}
 
+	/** 负责人：设定的成员还在群里时是它，否则是第一位成员。 */
+	function leaderOf(group) {
+		const members = roster(group);
+		return members.find(({ partner }) => partner.id === group.leader) ?? members[0];
+	}
+
+	/** 群聊记录里还没开始的计划。 */
+	const draftOf = (history) => history.findLast((message) => message.kind === "plan" && message.status === "draft");
+
 	function laneOf(id) {
 		for (const group of groups()) {
 			const member = group.members.find((entry) => entry.lane === id);
@@ -150,13 +185,15 @@ export function createGroupChat({
 		return persist().catch((error) => log({ category: "group-save-failed", reason: error.message }));
 	}
 
-	async function appendUser(group, text, mentions) {
+	/** 追加用户消息；division 标明它在分工里的作用：request 交给负责人的任务、revision 修改意见、note 补充。 */
+	async function appendUser(group, text, mentions, division) {
 		const message = await logs.append(group.id, {
 			kind: "user",
 			text,
 			...((mentions.all || mentions.partners.length) && {
 				mentions: { ...(mentions.all && { all: true }), ...(mentions.partners.length && { partners: mentions.partners }) },
 			}),
+			...(division && { division }),
 		});
 		group.activeAt = now();
 		return message;
@@ -168,6 +205,7 @@ export function createGroupChat({
 	 */
 	function begin(group, mentions, continued, spoken = []) {
 		const state = {
+			kind: "discussion",
 			round: createRound({ members: roster(group).map(({ partner }) => partner.id), mentions, continued }),
 			spoken,
 			asked: new Set(),
@@ -197,55 +235,72 @@ export function createGroupChat({
 			const spoken = state.asked.has(partner.id) ? "" : state.spoken.join("\n\n");
 			state.asked.add(partner.id);
 			member.seen = history.at(-1)?.id;
-			const message = await logs.append(id, {
-				kind: "member",
-				partner: partner.id,
-				name: partner.name,
-				avatar: badge(partner).avatar,
-				lane: member.lane,
-				requestId: "",
-				status: "running",
+			const { status } = await speak(group, state, entry, undefined, {
+				input: turnInput({
+					group: group.name,
+					messages: news.messages,
+					reason: item.reason,
+					by,
+					continued: state.round.continued,
+					first: news.first,
+				}),
+				...(spoken && { spoken }),
 			});
+			if (status !== "failed") return;
+			settle(state.round, partner.id, { spoke: false });
+			if (state.stopped) return finish(group, "stopped");
+		}
+	}
+
+	/**
+	 * 把一段消息交给某位成员的 lane：先在群聊记录追加它的占位（marks 为拟计划、交接等标记），再提交。
+	 * 每次 await 后核对轮次仍有效：清空或删群时撤下占位、不再提交，提交期间作废的 lane 交回 retire。
+	 * @returns {Promise<{status: "sent" | "void" | "failed", message: string}>}
+	 *   已提交（终态由 settleLane 处理）、轮次已作废，或提交失败（占位已写失败），以及占位的记录 ID
+	 */
+	async function speak(group, state, { member, partner }, marks, frame) {
+		const id = group.id;
+		const message = await logs.append(id, {
+			kind: "member",
+			partner: partner.id,
+			name: partner.name,
+			avatar: badge(partner).avatar,
+			lane: member.lane,
+			requestId: "",
+			status: "running",
+			...marks,
+		});
+		if (rounds.get(id) !== state) {
+			if (groups().includes(group)) await logs.discard(id, message.id);
+			return { status: "void", message: message.id };
+		}
+		state.speaking = { partner: partner.id, lane: member.lane, message: message.id };
+		changed();
+		let submitted = false;
+		try {
+			const record = await submit(member.lane, { ...frameOf(group, partner), ...frame });
+			submitted = true;
+			// 提交期间群被清空或删除，lane 已作废：交回去登记删除（运行中的先停下，终态后清理），不留孤立的会话文件。
 			if (rounds.get(id) !== state) {
-				if (groups().includes(group)) await logs.discard(id, message.id);
-				return;
+				if (!laneOf(member.lane)) await retire([member.lane]);
+				return { status: "void", message: message.id };
 			}
-			state.speaking = { partner: partner.id, lane: member.lane, message: message.id };
+			// 终态可能先于响应到达：先到的终态已经结束了这一位，就不再改写。
+			if (state.speaking?.message === message.id) {
+				state.speaking.requestId ??= record.requestId;
+				await logs.update(id, message.id, { requestId: state.speaking.requestId });
+				if (state.stopped) cancel(member.lane);
+			}
+			void save();
 			changed();
-			try {
-				const record = await submit(member.lane, {
-					...frameOf(group, partner),
-					input: turnInput({
-						group: group.name,
-						messages: news.messages,
-						reason: item.reason,
-						by,
-						continued: state.round.continued,
-						first: news.first,
-					}),
-					...(spoken && { spoken }),
-				});
-				// 提交期间群被清空或删除，lane 已作废：交回去登记删除（运行中的先停下，终态后清理），不留孤立的会话文件。
-				if (rounds.get(id) !== state) {
-					if (!laneOf(member.lane)) await retire([member.lane]);
-					return;
-				}
-				// 终态可能先于响应到达：先到的终态已经结束了这一位，就不再改写。
-				if (state.speaking?.message === message.id) {
-					state.speaking.requestId ??= record.requestId;
-					await logs.update(id, message.id, { requestId: state.speaking.requestId });
-					if (state.stopped) cancel(member.lane);
-				}
-				void save();
-				changed();
-				return;
-			} catch (error) {
-				state.speaking = undefined;
-				if (rounds.get(id) !== state) return;
-				await logs.update(id, message.id, { status: "failed", failure: error.message });
-				settle(state.round, partner.id, { spoke: false });
-				if (state.stopped) return finish(group, "stopped");
-			}
+			return { status: "sent", message: message.id };
+		} catch (error) {
+			state.speaking = undefined;
+			// 已经交给运行时、之后记录写不进去：这一轮不再跟踪它，先停下，免得它在后台接着跑、改文件。
+			if (submitted) cancel(member.lane);
+			if (rounds.get(id) !== state) return { status: "void", message: message.id };
+			await logs.update(id, message.id, { status: "failed", failure: error.message });
+			return { status: "failed", message: message.id };
 		}
 	}
 
@@ -274,20 +329,29 @@ export function createGroupChat({
 	}
 
 	/**
-	 * lane 的一轮结束：取最后一条回复贴回群里（NO_REPLY 不留痕），记下结果后排下一位。
+	 * lane 的一轮结束：按群里进行中的是讨论、拟计划还是执行计划分别收尾。
 	 * @param {object} event 运行时 terminal 事件
 	 * @returns {Promise<void>}
 	 */
 	async function settleLane(event) {
 		const owned = laneOf(event.sessionId);
-		if (!owned) return;
-		const { group } = owned;
+		if (owned) await settleOn(owned.group, event);
+	}
+
+	/** 认领正在说的这位的终态；成员被移出时由 removePartner 按已停止直接调用。 */
+	async function settleOn(group, event) {
 		const state = rounds.get(group.id);
 		const speaking = state?.speaking;
 		if (!speaking || speaking.lane !== event.sessionId) return;
 		if (speaking.requestId && speaking.requestId !== event.requestId) return;
 		speaking.requestId = event.requestId;
 		state.speaking = undefined;
+		group.activeAt = now();
+		if (state.kind === "division")
+			return settleDivision(group, state, speaking, event).catch((error) => abandon(group, state, error));
+		if (state.kind === "plan")
+			return settleStep(group, state, speaking, event).catch((error) => abandon(group, state, error));
+		// 讨论：取最后一条回复贴回群里（NO_REPLY 不留痕），记下结果后排下一位。
 		let result = { spoke: false };
 		if (event.status === "succeeded") {
 			const text = finalReply(await snapshot(speaking.lane).catch(() => undefined), event.requestId);
@@ -299,19 +363,223 @@ export function createGroupChat({
 					.map(({ partner }) => ({ partner: partner.id, name: partner.name }));
 				result = { spoke: true, mentions: mentionsOf(text, others).partners };
 			}
-		} else if (event.status === "cancelled") {
-			await logs.update(group.id, speaking.message, { status: "stopped", requestId: event.requestId });
-		} else {
-			await logs.update(group.id, speaking.message, {
-				status: event.status === "interrupted" ? "interrupted" : "failed",
-				failure: event.failure?.message ?? "这位伙伴没能回答。",
-				requestId: event.requestId,
-			});
-		}
+		} else await unspoken(group, speaking, event);
 		settle(state.round, speaking.partner, result);
-		group.activeAt = now();
 		if (state.stopped || state.superseded) return finish(group, "stopped");
 		await advance(group.id);
+	}
+
+	/** 写下没说成的发言：取消为已停止，其余为失败或中断。 */
+	function unspoken(group, speaking, event) {
+		return logs.update(
+			group.id,
+			speaking.message,
+			event.status === "cancelled"
+				? { status: "stopped", requestId: event.requestId }
+				: {
+						status: event.status === "interrupted" ? "interrupted" : "failed",
+						failure: event.failure?.message ?? "这位伙伴没能回答。",
+						requestId: event.requestId,
+					},
+		);
+	}
+
+	/**
+	 * 交给负责人拟计划：追加它的占位，拼上它没看过的群消息、任务与成员提交到它的 lane（按计划消息只读运行）。
+	 * history 为追加任务之前的记录，message 为这次的任务或修改意见；revision 为重拟时的旧计划与修改意见。
+	 */
+	async function propose(group, state, { history, message, revision }) {
+		if (rounds.get(group.id) !== state) return;
+		const entry = leaderOf(group);
+		if (!entry) return closeDivision(group, state, "quiet");
+		const news = unseen(history, entry.member.seen, entry.partner.id);
+		entry.member.seen = message.id;
+		const { status } = await speak(
+			group,
+			state,
+			entry,
+			{ division: true },
+			{
+				input: divisionInput({
+					group: group.name,
+					messages: news.messages,
+					first: news.first,
+					request: state.request,
+					members: roster(group).map(({ partner }) => ({
+						name: partner.name,
+						intro: partner.intro,
+						writeMode: partner.writeMode,
+					})),
+					revision,
+				}),
+				spoken: message.text,
+				division: true,
+			},
+		);
+		if (status === "failed") closeDivision(group, state, "quiet");
+	}
+
+	/**
+	 * 负责人拟计划的一轮结束：提交了分工就撤下占位、追加计划卡（草稿）；直接回答的按普通发言（NO_REPLY 不留痕）。
+	 * 计划里的成员名字按当前成员换成伙伴 ID，已不在群里的那几步去掉。
+	 */
+	async function settleDivision(group, state, speaking, event) {
+		let end = event.status === "cancelled" ? "stopped" : "quiet";
+		if (event.status === "succeeded") {
+			const snap = await snapshot(speaking.lane).catch(() => undefined);
+			const proposal = divisionPlan(snap, event.requestId);
+			const members = roster(group);
+			const steps = (proposal?.steps ?? []).flatMap(({ member, task }) => {
+				const found = members.find(({ partner }) => partner.name === member);
+				return found ? [{ ...stepOf(found.partner), task, status: "pending" }] : [];
+			});
+			if (steps.length) {
+				await logs.discard(group.id, speaking.message);
+				const changes = await dirty(group.workspace).catch(() => undefined);
+				await logs.append(group.id, {
+					kind: "plan",
+					leader: speaking.partner,
+					request: state.request,
+					summary: proposal.summary,
+					steps,
+					status: "draft",
+					notes: state.notes,
+					...(changes > 0 && { dirty: changes }),
+				});
+				end = "plan-ready";
+			} else {
+				const text = finalReply(snap, event.requestId);
+				if (!text || silent(text)) await logs.discard(group.id, speaking.message);
+				else await logs.update(group.id, speaking.message, { status: "spoke", text, requestId: event.requestId });
+			}
+		} else await unspoken(group, speaking, event);
+		closeDivision(group, state, end);
+	}
+
+	/** 拟计划结束：交还群的轮次并提醒。 */
+	function closeDivision(group, state, end) {
+		if (rounds.get(group.id) === state) rounds.delete(group.id);
+		if (groups().includes(group)) {
+			void save();
+			finished(group, end);
+		}
+		changed();
+	}
+
+	/** 计划里一步的成员：伙伴 ID、名字与头像（成员被移出后计划卡仍能显示）。 */
+	const stepOf = (partner) => ({ partner: partner.id, name: partner.name, avatar: badge(partner).avatar });
+
+	/** 按当前内容改计划里的一步。 */
+	const setStep = (id, planId, index, patch) =>
+		logs.update(id, planId, (plan) => ({
+			steps: plan.steps.map((step, at) => (at === index ? { ...step, ...patch } : step)),
+		}));
+
+	/**
+	 * 执行下一步：取第一个等待中的步骤，拼原始任务、整份计划、前面的交接与文件、用户补充交给这一步的成员；没有了就完成。
+	 * 这一步的成员已不在群里时记失败并暂停，由用户重试（先换人不行，计划已开始）、跳过或停止。
+	 */
+	async function proceed(group, state) {
+		const id = group.id;
+		const history = await logs.read(id);
+		if (rounds.get(id) !== state) return;
+		const plan = history.find((message) => message.id === state.plan);
+		if (!plan || state.stopped) return closePlan(group, state, "stopped");
+		const index = plan.steps.findIndex((step) => step.status === "pending");
+		if (index === -1) return closePlan(group, state, "done");
+		state.index = index;
+		const step = plan.steps[index];
+		const entry = roster(group).find(({ partner }) => partner.id === step.partner);
+		if (!entry) {
+			await setStep(id, plan.id, index, { status: "failed", failure: "这位伙伴已不在群里。" });
+			return pausePlan(group, state);
+		}
+		await setStep(id, plan.id, index, { status: "running", failure: undefined });
+		if (rounds.get(id) !== state) return;
+		if (state.stopped) return closePlan(group, state, "stopped");
+		const handoffs = plan.steps.slice(0, index).flatMap((item, at) => {
+			if (item.status !== "done") return [];
+			const message = history.find((entry) => entry.id === item.message);
+			return [{ index: at, name: item.name, text: message?.text ?? "", files: message?.files ?? [] }];
+		});
+		entry.member.seen = history.at(-1)?.id;
+		const { status, message } = await speak(
+			group,
+			state,
+			entry,
+			{ step: { plan: plan.id, index } },
+			{
+				input: stepInput({
+					group: group.name,
+					request: plan.request,
+					summary: plan.summary,
+					steps: plan.steps,
+					index,
+					handoffs,
+					notes: plan.notes,
+				}),
+			},
+		);
+		if (status !== "failed") return;
+		await setStep(id, plan.id, index, { status: "failed", message });
+		await pausePlan(group, state);
+	}
+
+	/**
+	 * 计划里一步的成员说完：成功时最后一条回复作交接（不按 NO_REPLY 撤下）、记下改过的文件，接着下一步；
+	 * 取消时停下整份计划；失败时暂停，等用户重试、跳过或停止。
+	 */
+	async function settleStep(group, state, speaking, event) {
+		const id = group.id;
+		const index = state.index;
+		if (event.status === "succeeded") {
+			const snap = await snapshot(speaking.lane).catch(() => undefined);
+			const files = stepFiles(snap, event.requestId);
+			await logs.update(id, speaking.message, {
+				status: "spoke",
+				text: finalReply(snap, event.requestId) ?? "（没有写交接）",
+				requestId: event.requestId,
+				...(files.length && { files }),
+			});
+			await setStep(id, state.plan, index, { status: "done", message: speaking.message });
+			if (state.stopped) return closePlan(group, state, "stopped");
+			return proceed(group, state);
+		}
+		await unspoken(group, speaking, event);
+		const stopped = event.status === "cancelled" || state.stopped;
+		await setStep(id, state.plan, index, {
+			status: event.status === "cancelled" ? "stopped" : "failed",
+			message: speaking.message,
+		});
+		if (stopped) return closePlan(group, state, "stopped");
+		await pausePlan(group, state);
+	}
+
+	/** 某步失败：计划暂停，轮次留着（讨论与新的分工仍要等），由用户重试、跳过或停止。 */
+	async function pausePlan(group, state) {
+		if (rounds.get(group.id) !== state) return;
+		state.paused = true;
+		await logs.update(group.id, state.plan, { status: "paused" });
+		void save();
+		finished(group, "plan-paused");
+		changed();
+	}
+
+	/** 计划结束：done 全部做完，stopped 被停下（进行中或刚标为进行中的那步记已停止）；写一条结束行。 */
+	async function closePlan(group, state, outcome) {
+		const id = group.id;
+		if (groups().includes(group) && rounds.get(id) === state) {
+			await logs.update(id, state.plan, (plan) => ({
+				status: outcome,
+				steps: plan.steps.map((step) => (step.status === "running" ? { ...step, status: "stopped" } : step)),
+			}));
+			await logs.append(id, { kind: "round", end: outcome === "done" ? "plan-done" : "stopped" });
+			group.activeAt = now();
+			void save();
+			finished(group, outcome === "done" ? "plan-done" : "stopped");
+		}
+		if (rounds.get(id) === state) rounds.delete(id);
+		changed();
 	}
 
 	/** 停下一个群正在进行的轮次；正在说的那位停下后由终态结束本轮。 */
@@ -319,13 +587,85 @@ export function createGroupChat({
 		const state = rounds.get(group.id);
 		if (!state) return;
 		state.stopped = true;
-		// 停止也作废停止前插话攒下的新一轮；停止之后再发的消息另记，结束后照常开。
-		state.superseded = false;
-		state.pending = undefined;
-		state.pendingSpoken = undefined;
-		stopRound(state.round);
-		// 还没提交到运行时的，由 advance 在提交返回后停下；没有正在说的，advance 取不到下一位时结束本轮。
+		// 失败暂停的计划没有在跑的成员，直接停下。
+		if (state.paused) {
+			void closePlan(group, state, "stopped").catch((error) => abandon(group, state, error));
+			return;
+		}
+		if (state.kind === "discussion") {
+			// 停止也作废停止前插话攒下的新一轮；停止之后再发的消息另记，结束后照常开。
+			state.superseded = false;
+			state.pending = undefined;
+			state.pendingSpoken = undefined;
+			stopRound(state.round);
+		}
+		// 还没提交到运行时的，由 speak 在提交返回后停下；没有正在说的，advance、proceed 取下一位或下一步前结束。
 		if (state.speaking) cancel(state.speaking.lane);
+	}
+
+	/** 开始或继续执行计划：占用群的轮次后逐步执行。 */
+	function run(group, state) {
+		void proceed(group, state).catch((error) => abandon(group, state, error));
+	}
+
+	/**
+	 * 分工的后台步骤出错（如群聊记录写盘失败）时收尾：轮次仍是这一个就停下正在说的成员，
+	 * 执行中的计划尽量标已停止并写结束行，拟计划尽量把占位标失败；收尾再出错也交还轮次，
+	 * 免得群一直显示进行中、点停止也没有反应。
+	 */
+	async function abandon(group, state, error) {
+		log({ category: state.kind === "plan" ? "group-plan-failed" : "group-division-failed", reason: error.message });
+		if (rounds.get(group.id) !== state) return;
+		const speaking = state.speaking;
+		state.speaking = undefined;
+		try {
+			if (speaking) {
+				cancel(speaking.lane);
+				await logs.update(group.id, speaking.message, { status: "failed", failure: error.message });
+			}
+			if (state.kind === "plan") await closePlan(group, state, "stopped");
+			else closeDivision(group, state, "quiet");
+		} catch (failure) {
+			log({ category: "group-abandon-failed", reason: failure.message });
+		} finally {
+			if (rounds.get(group.id) === state) {
+				rounds.delete(group.id);
+				changed();
+			}
+		}
+	}
+
+	/** 群里已有轮次时的说明：讨论中或分工中。 */
+	const busyOf = (id) => (rounds.get(id)?.kind === "discussion" ? busyText : planBusyText);
+
+	/** 核对能交给伙伴：伙伴资料可读、群里至少 2 位。 */
+	function ready(group) {
+		if (partners.unavailable()) throw new Error(partners.unavailable());
+		if (roster(group).length < groupLimits.minMembers) throw new Error(shortText);
+	}
+
+	/** 核对消息正文。 */
+	function checkedText(text) {
+		if (typeof text !== "string" || !text.trim() || text.length > inputLimit)
+			throw new Error(`请输入有效的消息，最多 ${inputLimit} 字符。`);
+		return text.trim();
+	}
+
+	/**
+	 * 先占住群的轮次再做异步准备，期间别的入口（继续讨论、另一次操作）看到群已忙；准备失败时交还。
+	 * @returns {Promise<unknown>} task 的结果
+	 */
+	async function claim(group, state, task) {
+		if (rounds.has(group.id)) throw new Error(busyOf(group.id));
+		rounds.set(group.id, state);
+		changed();
+		try {
+			return await task();
+		} catch (error) {
+			if (rounds.get(group.id) === state) rounds.delete(group.id);
+			changed();
+			throw error;
+		}
 	}
 
 	return {
@@ -409,7 +749,7 @@ export function createGroupChat({
 		busy: (id) => rounds.has(id),
 		/**
 		 * 侧栏摘要，按最近活动降序。
-		 * @returns {object[]} { id, name, workspaceId, members: 伙伴摘要, count, lanes: 成员隐藏会话, activeAt, busy }
+		 * @returns {object[]} { id, name, workspaceId, members: 伙伴摘要, count, lanes: 成员隐藏会话, leader: 负责人, activeAt, busy }
 		 */
 		summaries: () =>
 			groups()
@@ -422,8 +762,10 @@ export function createGroupChat({
 						members,
 						count: members.length,
 						lanes: group.members.map(({ lane }) => lane),
+						leader: leaderOf(group)?.partner.id,
 						activeAt: group.activeAt,
-						busy: rounds.has(group.id),
+						// 计划失败暂停时在等用户，不算忙。
+						busy: rounds.has(group.id) && !rounds.get(group.id).paused,
 					};
 				})
 				.sort((left, right) => right.activeAt - left.activeAt),
@@ -431,7 +773,8 @@ export function createGroupChat({
 		 * 选中的群的视图。
 		 * @param {string} id 群 ID
 		 * @param {(workspaceId: string) => string} title 工作区在侧栏的名字
-		 * @returns {object | undefined} 群视图
+		 * @returns {object | undefined} 群视图：成员、负责人、进行中的轮次（mode 为 discussion、division 或 plan，
+		 *   paused 为计划失败暂停）、谁在说与接下来、记录版本与不能发言的原因
 		 */
 		view(id, title) {
 			const group = groups().find((item) => item.id === id);
@@ -439,7 +782,7 @@ export function createGroupChat({
 			const state = rounds.get(id);
 			const members = roster(group);
 			// 开放接话的后几圈，没有新内容的成员轮到时会跳过，不列在「接下来」里。
-			const queued = state
+			const queued = state?.round
 				? state.round.queue
 						.filter(({ partner, reason }) => reason !== "open" || state.round.circle === 1 || state.round.news.get(partner))
 						.map(({ partner }) => partner)
@@ -456,10 +799,13 @@ export function createGroupChat({
 					writeMode: partner.writeMode,
 					lane: member.lane,
 				})),
+				leader: leaderOf(group)?.partner.id,
 				running: Boolean(state),
+				...(state && { mode: state.kind }),
+				...(state?.paused && { paused: true }),
 				revision: revisions.get(id) ?? 0,
 				...(state?.speaking && { speaking: state.speaking.partner }),
-				...(state && { next: [...new Set(queued)].filter((partner) => partner !== state.speaking?.partner) }),
+				...(state?.round && { next: [...new Set(queued)].filter((partner) => partner !== state.speaking?.partner) }),
 				// 伙伴资料读不出时成员都取不到，写明真正的原因，不说「不足 2 位」。
 				...((partners.unavailable() || members.length < groupLimits.minMembers) && {
 					blocked: partners.unavailable() ?? shortText,
@@ -468,7 +814,8 @@ export function createGroupChat({
 		},
 		/**
 		 * 新建或修改群。工作区只在新建时设定；成员有变化时进行中的轮次须先结束。
-		 * @param {{id?: string, name: string, members: string[], workspace?: object}} input 群名、成员（伙伴 ID）与新建时的工作区
+		 * @param {{id?: string, name: string, members: string[], leader?: string, workspace?: object}} input
+		 *   群名、成员（伙伴 ID）、负责人（不是成员或缺省时为第一位）与新建时的工作区
 		 * @returns {Promise<object>} 群摘要
 		 */
 		async save(input) {
@@ -480,8 +827,10 @@ export function createGroupChat({
 			if (existing) {
 				const current = existing.members.map(({ partner }) => partner);
 				const same = current.length === fields.members.length && current.every((id, index) => id === fields.members[index]);
-				if (!same && rounds.has(existing.id)) throw new Error(busyText);
+				if (!same && rounds.has(existing.id)) throw new Error(busyOf(existing.id));
 				existing.name = fields.name;
+				if (fields.leader) existing.leader = fields.leader;
+				else delete existing.leader;
 				const kept = existing.members.filter(({ partner }) => fields.members.includes(partner));
 				retired = existing.members.filter((member) => !kept.includes(member)).map(({ lane }) => lane);
 				existing.members = fields.members.map(
@@ -496,6 +845,7 @@ export function createGroupChat({
 					name: fields.name,
 					workspace: input.workspace,
 					members: fields.members.map((partner) => ({ partner, lane: randomUUID(), joinedAt: at })),
+					...(fields.leader && { leader: fields.leader }),
 					createdAt: at,
 					activeAt: at,
 				});
@@ -509,7 +859,12 @@ export function createGroupChat({
 			if (retired.length) await retire(retired);
 			const group = existing ?? groups()[0];
 			changed();
-			return { id: group.id, name: group.name, members: group.members.map(({ partner }) => partner) };
+			return {
+				id: group.id,
+				name: group.name,
+				members: group.members.map(({ partner }) => partner),
+				leader: leaderOf(group)?.partner.id,
+			};
 		},
 		/**
 		 * 删除群：停下进行中的轮次，登记删除全部 lane 与群聊记录。不影响伙伴、笔记与私聊。
@@ -560,39 +915,184 @@ export function createGroupChat({
 		history: (id) => logs.read(find(id).id),
 		/**
 		 * 用户在群里发言：没有进行中的轮次就按点名开一轮；正在进行时不打断正在说的这位，它说完后按新消息重排（D4）。
+		 * 有分工时另走：拟计划或执行中的消息只记下并带给之后的步骤；有计划草稿时当作修改意见，旧计划标已重拟，交给负责人重拟。
 		 * @param {string} id 群 ID
 		 * @param {string} text 消息
 		 * @returns {Promise<object>} 写入的用户消息
 		 */
-		async send(id, text) {
-			const group = find(id);
-			if (typeof text !== "string" || !text.trim() || text.length > inputLimit)
-				throw new Error(`请输入有效的消息，最多 ${inputLimit} 字符。`);
-			if (partners.unavailable()) throw new Error(partners.unavailable());
-			const members = roster(group);
-			if (members.length < groupLimits.minMembers) throw new Error(shortText);
-			const mentions = mentionsOf(
-				text,
-				members.map(({ partner }) => ({ partner: partner.id, name: partner.name })),
-			);
-			const message = await appendUser(group, text.trim(), mentions);
-			const state = rounds.get(id);
-			if (state) {
-				// 这期间的新消息合起来记在 pending 上，本轮结束时按它们另开一轮（D4）。
-				state.pending = {
-					all: Boolean(state.pending?.all || mentions.all),
-					partners: [...new Set([...(state.pending?.partners ?? []), ...mentions.partners])],
-				};
-				state.pendingSpoken = [...(state.pendingSpoken ?? []), message.text];
-				// 还在进行的：剩下的不再排，正在说的这位说完（或 advance 取不到下一位）就换新话题。
-				// 已停止的：等被停下的那位真正结束、写完「这一轮已停止」再开，不与它的收尾交错。
-				if (!state.stopped) {
-					state.superseded = true;
-					stopRound(state.round);
+		send(id, text) {
+			return serial(id, async () => {
+				const group = find(id);
+				const body = checkedText(text);
+				ready(group);
+				const members = roster(group);
+				const mentions = mentionsOf(
+					body,
+					members.map(({ partner }) => ({ partner: partner.id, name: partner.name })),
+				);
+				const state = rounds.get(id);
+				if (state && state.kind !== "discussion") {
+					const message = await appendUser(group, body, mentions, "note");
+					if (state.kind === "division") state.notes.push(message.text);
+					else await logs.update(id, state.plan, (plan) => ({ notes: [...plan.notes, message.text] }));
+					void save();
+					return message;
 				}
-			} else begin(group, mentions, false, [message.text]);
-			void save();
-			return message;
+				if (!state) {
+					const history = await logs.read(id);
+					const plan = draftOf(history);
+					if (plan)
+						return claim(group, { kind: "division", request: plan.request, notes: [...plan.notes] }, async () => {
+							const next = rounds.get(id);
+							await logs.update(id, plan.id, { status: "revised" });
+							const message = await appendUser(group, body, mentions, "revision");
+							next.notes.push(message.text);
+							void save();
+							void propose(group, next, {
+								history,
+								message,
+								revision: { summary: plan.summary, steps: plan.steps, feedback: message.text },
+							}).catch((error) => abandon(group, next, error));
+							return message;
+						});
+				}
+				const message = await appendUser(group, body, mentions);
+				const current = rounds.get(id);
+				if (current) {
+					// 这期间的新消息合起来记在 pending 上，本轮结束时按它们另开一轮（D4）。
+					current.pending = {
+						all: Boolean(current.pending?.all || mentions.all),
+						partners: [...new Set([...(current.pending?.partners ?? []), ...mentions.partners])],
+					};
+					current.pendingSpoken = [...(current.pendingSpoken ?? []), message.text];
+					// 还在进行的：剩下的不再排，正在说的这位说完（或 advance 取不到下一位）就换新话题。
+					// 已停止的：等被停下的那位真正结束、写完「这一轮已停止」再开，不与它的收尾交错。
+					if (!current.stopped) {
+						current.superseded = true;
+						stopRound(current.round);
+					}
+				} else begin(group, mentions, false, [message.text]);
+				void save();
+				return message;
+			});
+		},
+		/**
+		 * 安排分工：把这条消息作为任务交给负责人拟计划（D1）。群里有进行中的轮次或计划草稿时不行。
+		 * @param {string} id 群 ID
+		 * @param {string} text 任务
+		 * @returns {Promise<object>} 写入的用户消息
+		 */
+		divide(id, text) {
+			return serial(id, async () => {
+				const group = find(id);
+				const body = checkedText(text);
+				ready(group);
+				const state = { kind: "division", request: body, notes: [] };
+				return claim(group, state, async () => {
+					const history = await logs.read(id);
+					if (draftOf(history)) throw new Error(draftText);
+					const message = await appendUser(group, body, noMentions, "request");
+					void save();
+					void propose(group, state, { history, message }).catch((error) => abandon(group, state, error));
+					return message;
+				});
+			});
+		},
+		/**
+		 * 开始前调整计划：换人、改说明、删步（D2）。不能加步；顺序由渲染层保持。
+		 * @param {string} id 群 ID
+		 * @param {string} planId 计划的记录 ID
+		 * @param {{partner: string, task: string}[]} steps 调整后的各步，至少一步
+		 * @returns {Promise<object>} 修改后的计划
+		 */
+		editPlan(id, planId, steps) {
+			return serial(id, async () => {
+				const group = find(id);
+				if (partners.unavailable()) throw new Error(partners.unavailable());
+				const members = roster(group);
+				if (!Array.isArray(steps) || !steps.length) throw new Error("至少留一步。");
+				const checked = steps.map((step, index) => {
+					const found = members.find(({ partner }) => partner.id === step?.partner);
+					if (!found) throw new Error(`第 ${index + 1} 步的伙伴不在群里，请换人。`);
+					const task = typeof step.task === "string" ? step.task.trim() : "";
+					if (!task || [...task].length > divisionLimits.task)
+						throw new Error(`第 ${index + 1} 步的说明不能为空，最多 ${divisionLimits.task} 字。`);
+					return { ...stepOf(found.partner), task, status: "pending" };
+				});
+				const plan = await logs.update(id, planId, (entry) => {
+					if (entry.kind !== "plan" || entry.status !== "draft") throw new Error(planGoneText);
+					if (checked.length > entry.steps.length) throw new Error("计划不能加步。");
+					return { steps: checked };
+				});
+				if (!plan) throw new Error(planGoneText);
+				return plan;
+			});
+		},
+		/**
+		 * 取消计划草稿；之后的消息恢复为普通群聊。
+		 * @param {string} id 群 ID
+		 * @param {string} planId 计划的记录 ID
+		 * @returns {Promise<void>}
+		 */
+		cancelPlan(id, planId) {
+			return serial(id, async () => {
+				find(id);
+				const plan = await logs.update(id, planId, (entry) => {
+					if (entry.kind !== "plan" || entry.status !== "draft") throw new Error(planGoneText);
+					return { status: "cancelled" };
+				});
+				if (!plan) throw new Error(planGoneText);
+			});
+		},
+		/**
+		 * 开始执行计划草稿：每步做完自动交给下一位（D2）。各步的伙伴须还在群里。
+		 * @param {string} id 群 ID
+		 * @param {string} planId 计划的记录 ID
+		 * @returns {Promise<void>}
+		 */
+		startPlan(id, planId) {
+			return serial(id, async () => {
+				const group = find(id);
+				ready(group);
+				const state = { kind: "plan", plan: planId };
+				await claim(group, state, async () => {
+					const members = roster(group);
+					const plan = await logs.update(id, planId, (entry) => {
+						if (entry.kind !== "plan" || entry.status !== "draft") throw new Error(planGoneText);
+						const gone = entry.steps.findIndex((step) => !members.some(({ partner }) => partner.id === step.partner));
+						if (gone !== -1) throw new Error(`第 ${gone + 1} 步的伙伴已不在群里，请先换人。`);
+						return { status: "running" };
+					});
+					if (!plan) throw new Error(planGoneText);
+				});
+				void save();
+				run(group, state);
+			});
+		},
+		/**
+		 * 处理失败暂停的计划：retry 重新做这一步，skip 跳过它接着下一步，stop 停下整份计划（D2）。
+		 * @param {string} id 群 ID
+		 * @param {string} planId 计划的记录 ID
+		 * @param {"retry" | "skip" | "stop"} action 处理方式
+		 * @returns {Promise<void>}
+		 */
+		resolvePlan(id, planId, action) {
+			return serial(id, async () => {
+				const group = find(id);
+				const state = rounds.get(id);
+				if (state?.kind !== "plan" || state.plan !== planId || !state.paused) throw new Error(waitingText);
+				if (!["retry", "skip", "stop"].includes(action)) throw new Error("请选择重试、跳过或停止。");
+				if (action === "stop") {
+					state.stopped = true;
+					return closePlan(group, state, "stopped").catch((error) => abandon(group, state, error));
+				}
+				ready(group);
+				await setStep(id, planId, state.index, { status: action === "retry" ? "pending" : "skipped" });
+				await logs.update(id, planId, { status: "running" });
+				state.paused = false;
+				changed();
+				run(group, state);
+			});
 		},
 		/**
 		 * 停止：停下正在说的这位并结束本轮（D4）。
@@ -609,9 +1109,8 @@ export function createGroupChat({
 		 */
 		resume(id) {
 			const group = find(id);
-			if (rounds.has(id)) throw new Error(busyText);
-			if (partners.unavailable()) throw new Error(partners.unavailable());
-			if (roster(group).length < groupLimits.minMembers) throw new Error(shortText);
+			if (rounds.has(id)) throw new Error(busyOf(id));
+			ready(group);
 			begin(group, undefined, true);
 		},
 		settleLane,
@@ -628,16 +1127,13 @@ export function createGroupChat({
 				const state = rounds.get(group.id);
 				group.members = group.members.filter((member) => !gone.includes(member));
 				lanes.push(...gone.map(({ lane }) => lane));
-				// 正在说的是它：lane 移出后收不到归属，这里直接记为已停止并排下一位。
+				// 正在说的是它：lane 移出后收不到归属，这里直接按已停止收尾（讨论排下一位，拟计划与执行计划停下）。
 				const speaking = state?.speaking;
 				if (speaking?.partner === partnerId) {
-					state.speaking = undefined;
 					cancel(speaking.lane);
-					settle(state.round, partnerId, { spoke: false });
-					void logs
-						.update(group.id, speaking.message, { status: "stopped" })
-						.then(() => (state.stopped || state.superseded ? finish(group, "stopped") : advance(group.id)))
-						.catch((error) => log({ category: "group-round-failed", reason: error.message }));
+					void settleOn(group, { sessionId: speaking.lane, requestId: speaking.requestId, status: "cancelled" }).catch(
+						(error) => log({ category: "group-round-failed", reason: error.message }),
+					);
 				}
 			}
 			return lanes;
@@ -676,7 +1172,7 @@ export function createGroupChat({
 			for (const id of ids) await logs.remove(id);
 		},
 		/**
-		 * 工作进程退出：进行中的轮次收不到终态，正在说的标中断后结束本轮。
+		 * 工作进程退出：进行中的轮次收不到终态，正在说的标中断后结束本轮；执行中的计划停下，进行中的那步标中断。
 		 * @returns {Promise<void>}
 		 */
 		async interrupt() {
@@ -685,7 +1181,15 @@ export function createGroupChat({
 				rounds.delete(id);
 				if (!group) continue;
 				if (state.speaking) await logs.update(id, state.speaking.message, { status: "interrupted" }).catch(() => {});
-				await logs.append(id, { kind: "round", end: "stopped" }).catch(() => {});
+				if (state.kind === "plan")
+					await logs
+						.update(id, state.plan, (plan) => ({
+							status: "stopped",
+							steps: plan.steps.map((step) => (step.status === "running" ? { ...step, status: "interrupted" } : step)),
+						}))
+						.catch(() => {});
+				// 拟计划没有结束行，负责人的占位标中断即可。
+				if (state.kind !== "division") await logs.append(id, { kind: "round", end: "stopped" }).catch(() => {});
 			}
 			changed();
 		},

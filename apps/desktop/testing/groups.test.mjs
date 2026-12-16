@@ -29,6 +29,9 @@ test("群字段：群名必填且最多 20 字，成员 2–6 位且都存在，
 	);
 	assert.throws(() => groupFields({ name: "g", members: [uuid(1), uuid(9)] }, exists), /这位伙伴已删除。/);
 	assert.equal(groupLimits.groups, 10);
+	// 负责人须是成员，不是成员或缺省时不记（即第一位）。
+	assert.equal(groupFields({ name: "g", members: [uuid(1), uuid(2)], leader: uuid(2) }, exists).leader, uuid(2));
+	assert.equal("leader" in groupFields({ name: "g", members: [uuid(1), uuid(2)], leader: uuid(3) }, exists), false);
 });
 
 test("群聊记录：追加、修改、清空、删除，重启读回", async (t) => {
@@ -130,5 +133,77 @@ test("群聊记录：损坏的改名备份后按空，版本未知的不写盘�
 	assert.deepEqual(
 		(await logs.read(uuid(3))).map(({ text, end }) => text ?? end),
 		["留下", "limit"],
+	);
+});
+
+test("分工计划：读回时执行中与暂停的改为已停止、进行中的一步改为中断，按当前内容修改", async (t) => {
+	const directory = await scratch(t);
+	const logs = createGroupLogs(directory);
+	const group = uuid(1);
+	const step = (n, status) => ({ partner: uuid(n), name: `伙伴${n}`, task: `第 ${n} 步`, status });
+	const base = { kind: "plan", leader: uuid(2), request: "改登录页", summary: "先改再测" };
+	const running = await logs.append(group, {
+		...base,
+		steps: [step(2, "done"), step(3, "running"), step(4, "pending")],
+		status: "running",
+	});
+	const paused = await logs.append(group, {
+		...base,
+		steps: [step(2, "failed")],
+		status: "paused",
+		notes: ["别动样式"],
+	});
+	const draft = await logs.append(group, { ...base, steps: [step(3, "pending")], status: "draft" });
+	await logs.append(group, {
+		kind: "member",
+		partner: uuid(3),
+		name: "伙伴3",
+		lane: uuid(5),
+		requestId: "",
+		status: "running",
+		step: { plan: running.id, index: 1 },
+	});
+	const added = await logs.update(group, paused.id, (entry) => ({ notes: [...entry.notes, "再加一条"] }));
+	assert.deepEqual(added.notes, ["别动样式", "再加一条"]);
+	await assert.rejects(
+		logs.update(group, draft.id, () => {
+			throw new Error("已经开始");
+		}),
+		/已经开始/,
+	);
+	const reopened = createGroupLogs(directory);
+	const [first, second, third, member] = await reopened.read(group);
+	assert.equal(first.status, "stopped");
+	assert.deepEqual(
+		first.steps.map(({ status }) => status),
+		["done", "interrupted", "pending"],
+	);
+	assert.deepEqual(first.notes, []);
+	assert.deepEqual(
+		[second.status, second.steps[0].status, second.notes],
+		["stopped", "failed", ["别动样式", "再加一条"]],
+	);
+	assert.equal(third.status, "draft");
+	assert.deepEqual([member.status, member.step], ["interrupted", { plan: running.id, index: 1 }]);
+	// 改写已落盘：再开一次不再变化。
+	const stored = JSON.parse(await readFile(join(directory, "groups", `${group}.json`), "utf8"));
+	assert.equal(stored.messages[0].status, "stopped");
+	// 结构不合规的计划丢掉。
+	await writeFile(
+		join(directory, "groups", `${uuid(7)}.json`),
+		JSON.stringify({
+			version: 1,
+			messages: [
+				{ id: uuid(20), at: 1, ...base, steps: [], status: "draft" },
+				{ id: uuid(21), at: 2, ...base, steps: [step(2, "pending")], status: "unknown" },
+				{ id: uuid(22), at: 3, ...base, steps: [{ ...step(2, "pending"), partner: "x" }], status: "draft" },
+				{ id: uuid(23), at: 4, ...base, steps: [step(2, "pending")], status: "draft" },
+				{ id: uuid(24), at: 5, kind: "round", end: "plan-done" },
+			],
+		}),
+	);
+	assert.deepEqual(
+		(await createGroupLogs(directory).read(uuid(7))).map(({ id }) => id),
+		[uuid(23), uuid(24)],
 	);
 });
