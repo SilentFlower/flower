@@ -238,7 +238,7 @@
 	align-items: center;
 	gap: 5px;
 }
-/* 主输入框：左侧按钮保持完整宽度，空间不够时由右侧的模型名省略显示，免得左侧压到模型选择与上下文圆环上。 */
+/* 带左侧分区的输入框（群聊）：左侧按钮保持完整宽度，空间不够时由右侧省略；主输入框另按宽度逐级收起，见 style.css。 */
 .composer-toolbar:has(> .composer-start) {
 	grid-template-columns: auto minmax(0, 1fr);
 }

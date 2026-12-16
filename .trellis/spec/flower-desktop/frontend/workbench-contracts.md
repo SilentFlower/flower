@@ -2863,7 +2863,14 @@ webSearchSettings() /* → view() */ / setWebMode(mode) /* → view() */ / saveW
   - `off` 为虚线框；
   - 搜索服务 `ready` 为假时该项停用（已选中时保持可点）；
   - 底部「联网设置…」经 `flowerManagement.show("web", chip)` 打开设置页；选择失败时原因写在弹层内。
-- 输入框工具栏布局：主输入框 `.composer-toolbar:has(> .composer-start)` 为 `auto minmax(0, 1fr)`，`.composer-end` 靠右，左侧按钮保持完整宽度，空间不够时右侧模型名省略。会话区 < 700 像素时，「计划」「目标」「联网」的文字按 `.sr-only` 写法隐藏、只留图标，按钮名称不变。侧边追问的工具栏没有左右分区，保持 `minmax(0, 1fr) auto`。
+- 输入框工具栏布局（主输入框 `#composer`，按工具栏自身宽度逐级收起；2026-12-16 用户选定，窄窗下「联网」与发送按钮不再重叠）：
+  - `#composer > .composer-toolbar` 为 `container: composer-tools / inline-size; display: flex; flex-wrap: wrap`；`.composer-start` 为 `flex: none`；`.composer-end` 为 `flex: 1 1 0; min-width: var(--composer-end-min, min-content)`，靠右。
+  - 分级只按 `@container composer-tools` 查询，不按 `.conversation-body` 或视口：工具栏 < 680 时「计划」「目标」「联网」文字按 `.sr-only` 写法隐藏、只留图标，按钮名称不变；首页（`#composer:has(#workspace:not([hidden]))`）< 520、会话页 < 480 时 `#workspace-label` 与 `#write-mode-name` 为 `display: none`，只留图标与箭头，名称由 `aria-label` 给出、悬停有 `title`。工作区标签限宽 `min(220px, 25cqi)`。
+  - `--composer-end-min` 由 `renderer.js` 的 `fitComposerEnd()` 写在 `.composer-end` 上：右侧可见子项宽度与 `column-gap` 之和，减去 `#model` 当前宽度，加上 `min(#model.scrollWidth, 3em)`。`ResizeObserver` 观察右侧各子项与 `#model`，回调用 `requestAnimationFrame` 合并到下一帧（免得在尺寸回调里改布局触发循环提示）。结果只取决于右侧内容，与右侧分到的宽度无关，所以不会来回切换。
+  - 结果：右侧放不下最小宽度时整组换到下一行靠右；发送按钮始终在工具栏内，同一行时左右不重叠；`#model` 仍为 `nowrap` 加省略号，至少留 3 个字左右（全名更短时按全名）。
+  - 错误做法：按 `.conversation-body` 宽度推算工具栏状态（首页内边距随视口变化，右栏并排时偏差大）；给右侧写死像素最小宽度（真实应用里上下文百分比、服务商图标与档位文字让右侧更宽，模型名被挤到只剩一两个字母）；用 `min-content` 兜底（Chromium 把 `nowrap` 的整段模型名算进最小内容宽度，右侧过早换行）。正确做法是上面的容器分级加按内容实测的 `--composer-end-min`。
+  - `container-type: inline-size` 在 Chromium 143 下不产生层叠上下文：工具栏内的上下文详情浮层（`z-index: 20`）仍盖住回到底部按钮，不要为此给工具栏加 `z-index`；锚点弹层（权限、联网、模型、添加）在容器内定位不变。
+  - 群聊输入框（同样匹配 `.composer-toolbar:has(> .composer-start)`）保持 grid `auto minmax(0, 1fr)`；侧边追问的工具栏没有左右分区，保持 `minmax(0, 1fr) auto`。
 - 设置页「联网」：`data-setting="web"`，侧栏位于 MCP 之前（设置栏目共 12 个，见「记忆」）。
   - 页内先是「联网方式」分段选择（`input[name="web-mode"]`，即改即存，经 `setWebMode`，不计入离开前确认），再是「搜索服务」表单。
   - 搜索服务不再有「关闭」项；联网方式不是 `service` 时注明「当前联网方式不是「搜索服务」，这里的设置暂不生效。」。
@@ -2935,7 +2942,10 @@ webSearchSettings() /* → view() */ / setWebMode(mode) /* → view() */ / saveW
   - 服务商以 400 拒绝搜索字段：第一次带字段、重试不带，本轮成功；`notice` 为新文案；`native` 变为假；之后不带字段也不提供 `web_search`；
   - 指定模型代搜（测试 1 条、对话拿到来源与摘要、`usage.search` 与模型记入当轮、代搜模型不搜索时报原因；服务商以 400 拒绝搜索字段时代搜报「所选模型的服务商不支持自带联网搜索。」、检测为 `rejected`，各只发 1 次请求）。
   - DeepSeek 自带搜索（内联 DeepSeek 格式网关、`deepseek-flash`）：对话请求带 `deepseek_web_search`、不带 `web_search_options`、系统提示以 Flower 基础提示开头并以提示结尾、不提供 `web_search`，标题请求不带提示；`usage.search` 正确，「检测」为 `confirmed`；被拒时同轮重发去掉工具与提示、`nativeReason: "rejected"`、下一轮不再带。
-- Windows `verify-web-access-windows.mjs`：见 windows-verification.md「联网」。`verify-markdown-windows.mjs` 的第三轮另核对窄窗下输入框工具栏左右不重叠。
+- Windows `verify-web-access-windows.mjs`：见 windows-verification.md「联网」。`verify-markdown-windows.mjs` 第三轮之后核对输入框工具栏逐级收起：
+  - 会话页打开右栏后按（窗口宽，会话区目标宽）`[1600,800]`、`[1600,620]`、`[1000,480]`、`[1000,440]`、`[1000,400]`、`[1000,330]` 设 `--panel-width` 挤窄会话区；再点 `#new-session` 回首页，按窗口宽 1100、860、760、640 核对。
+  - 每档断言：发送按钮在工具栏内；同一行时右侧左边界不小于左侧右边界；`#model` 宽 ≥ 30；「计划」文字显示当且仅当工具栏宽 ≥ 680；权限文字显示当且仅当宽 ≥ 480（会话页）或 ≥ 520（首页）。
+  - 覆盖断言：会话页出现完整文字、只留图标且未换行、右侧换行三种状态；首页出现完整文字与工作区、权限只留图标两种状态。每档截图「工具栏-会话|首页-<宽度>」，数据写入 `evidence.json` 的 `toolbars`。
 
 ## Scenario: 内置浏览器与 Agent 操作
 

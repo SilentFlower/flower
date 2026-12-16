@@ -3607,6 +3607,34 @@ by("model-form").addEventListener("submit", async (event) => {
 		syncPickerControls();
 	}
 });
+const composerEnd = document.querySelector("#composer .composer-end");
+let composerEndFrame = 0;
+/**
+ * 算出主输入框右侧最少要占的宽度，写入 --composer-end-min：右侧各项的当前宽度与间距相加，模型名只按 3 个字左右计（全名更短时按全名）。
+ * 工具栏据此决定右侧是否整组换到下一行（见 style.css），模型名在分到的宽度里省略显示，不会只剩一两个字母。
+ * 结果只取决于右侧内容，与右侧分到多宽无关，所以不会来回切换。
+ * @returns {void}
+ */
+function fitComposerEnd() {
+	composerEndFrame = 0;
+	const name = by("model");
+	const items = [...composerEnd.children].filter((child) => child.offsetParent);
+	const gap = Number.parseFloat(getComputedStyle(composerEnd).columnGap) || 0;
+	const used = items.reduce(
+		(sum, child) => sum + child.getBoundingClientRect().width,
+		gap * Math.max(0, items.length - 1),
+	);
+	const keep = Math.min(name.scrollWidth, 3 * Number.parseFloat(getComputedStyle(name).fontSize));
+	composerEnd.style.setProperty(
+		"--composer-end-min",
+		`${Math.ceil(used - name.getBoundingClientRect().width + keep)}px`,
+	);
+}
+// 右侧各项与模型名的尺寸变了（换模型、上下文百分比、档位、被挤窄）就重算；放到下一帧，免得在尺寸回调里改布局触发 ResizeObserver 循环提示。
+const composerEndObserver = new ResizeObserver(() => {
+	if (!composerEndFrame) composerEndFrame = requestAnimationFrame(fitComposerEnd);
+});
+for (const node of [...composerEnd.children, by("model")]) composerEndObserver.observe(node);
 const workspaceChip = by("workspace");
 const workspaceMenu = by("workspace-menu");
 workspaceMenu.addEventListener("keydown", menuNavigation);

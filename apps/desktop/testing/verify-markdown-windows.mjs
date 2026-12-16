@@ -581,6 +581,96 @@ try {
 	});
 	assert(toolbar.start <= toolbar.end, `窄窗下工具栏左右不重叠：${JSON.stringify(toolbar)}`);
 	await screenshot("深色窄窗-链接与窄表格");
+
+	// 输入框工具栏逐级收起：会话页打开右栏后加宽面板挤窄会话区，首页（带工作区标签）按窗口宽度核对。
+	// 各宽度下发送按钮都在工具栏内、左右不重叠（或右侧整组换到下一行），模型名至少留一个词；
+	// 工具栏窄于 680 时计划只留图标，会话页窄于 480、首页窄于 520 时权限也只留图标。
+	const toolbars = { session: [], home: [] };
+	const toolbarImages = [];
+	async function checkToolbar(kind, modeLimit) {
+		const shape = await by("composer").evaluate((composer) => {
+			const box = (node) => node.getBoundingClientRect();
+			const shown = (selector) =>
+				[...composer.querySelector(selector).children].filter((child) => child.offsetParent).map(box);
+			const bar = box(composer.querySelector(".composer-toolbar"));
+			const start = shown(".composer-start");
+			const end = shown(".composer-end");
+			const send = box(composer.querySelector("#send"));
+			return {
+				width: Math.round(bar.width),
+				wrapped: Math.min(...end.map((item) => item.top)) >= Math.max(...start.map((item) => item.bottom)) - 1,
+				gap: Math.min(...end.map((item) => item.left)) - Math.max(...start.map((item) => item.right)),
+				inside: send.left >= bar.left - 0.5 && send.right <= bar.right + 0.5,
+				plan: box(composer.querySelector("#plan-mode span")).width > 2,
+				mode: box(composer.querySelector("#write-mode-name")).width > 0,
+				model: box(composer.querySelector("#model")).width,
+			};
+		});
+		const at = `${kind} ${JSON.stringify(shape)}`;
+		assert(shape.inside, `发送按钮在工具栏内：${at}`);
+		assert(shape.wrapped || shape.gap >= 0, `工具栏左右不重叠：${at}`);
+		assert(shape.model >= 30, `模型名至少留一个词：${at}`);
+		assert.equal(shape.plan, shape.width >= 680, `计划文字按宽度收起：${at}`);
+		assert.equal(shape.mode, shape.width >= modeLimit, `权限文字按宽度收起：${at}`);
+		toolbars[kind].push(shape);
+		const name = `工具栏-${kind === "home" ? "首页" : "会话"}-${shape.width}`;
+		await by("composer").screenshot({ path: join(evidence, `${name}.png`) });
+		toolbarImages.push(name);
+	}
+	await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1200, 710));
+	await page.waitForFunction(() => innerWidth === 1200);
+	await by("workspace-panel-toggle").click();
+	await page.waitForFunction(
+		() => !document.getElementById("workspace-panel").hidden && !document.getElementById("workbench").dataset.windowFit,
+	);
+	// 面板宽度在 320 到 920 之间，且窗口宽于 980 才并排：宽档在大窗口里测，窄档把窗口收到 1000 再加宽面板。
+	for (const [width, chat] of [
+		[1600, 800],
+		[1600, 620],
+		[1000, 480],
+		[1000, 440],
+		[1000, 400],
+		[1000, 330],
+	]) {
+		await app.evaluate(({ BrowserWindow }, size) => BrowserWindow.getAllWindows()[0].setContentSize(size, 710), width);
+		await page.waitForFunction((size) => innerWidth === size, width);
+		await page.evaluate((target) => {
+			const sidebar = document.querySelector(".sidebar").getBoundingClientRect().width;
+			document.getElementById("workbench").style.setProperty("--panel-width", `${innerWidth - sidebar - target}px`);
+		}, chat);
+		await checkToolbar("session", 480);
+	}
+	await by("workspace-panel-close").click();
+	await page.waitForFunction(
+		() => document.getElementById("workspace-panel").hidden && !document.getElementById("workbench").dataset.windowFit,
+	);
+	await by("new-session").click();
+	await page.locator("#workspace:not([hidden])").waitFor();
+	for (const width of [1100, 860, 760, 640]) {
+		await app.evaluate(({ BrowserWindow }, size) => BrowserWindow.getAllWindows()[0].setContentSize(size, 710), width);
+		await page.waitForFunction((size) => innerWidth === size, width);
+		await checkToolbar("home", 520);
+	}
+	assert(
+		toolbars.session.some((shape) => shape.width >= 680),
+		"会话页覆盖完整文字",
+	);
+	assert(
+		toolbars.session.some((shape) => shape.width < 480 && !shape.wrapped),
+		"会话页覆盖权限只留图标",
+	);
+	assert(
+		toolbars.session.some((shape) => shape.wrapped),
+		"会话页覆盖右侧换行",
+	);
+	assert(
+		toolbars.home.some((shape) => shape.width >= 680),
+		"首页覆盖完整文字",
+	);
+	assert(
+		toolbars.home.some((shape) => shape.width < 520),
+		"首页覆盖工作区与权限只留图标",
+	);
 	const images = [
 		"流式-半个标记",
 		"用户截图-中文粗体和列表",
@@ -592,6 +682,7 @@ try {
 		"深色-公式",
 		"深色窄窗-代码和表格",
 		"深色窄窗-链接与窄表格",
+		...toolbarImages,
 	];
 	await writeFile(
 		join(evidence, "evidence.json"),
@@ -614,6 +705,7 @@ try {
 				},
 				narrowTable,
 				toolbar,
+				toolbars,
 				raw,
 				images,
 			},
