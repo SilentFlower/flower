@@ -3388,6 +3388,8 @@ groupHistory(id) → messages（member 带 record：lane 那一轮的历史行�
 - Correct handling：没有工作区时先放「请选择工作区」占位项。
 - Incorrect use：停止后马上再发，`send` 见到 `stopped` 直接 `begin`，覆盖了还在等终态的旧轮次；新一位的 `requestId` 还没写入时，旧请求的 cancelled 终态被当成新一位的，新占位误标「已停止」、新请求无人跟踪。
 - Correct handling：停止后的新消息记在旧轮次的 `pending` 上，`finish` 写完「这一轮已停止」后再开新一轮。
+- Incorrect use：`reload` 读完记录后先 `render()` 再在 `finally` 清掉 `reading`，`#group-status`（「正在读取群聊…」）按「读取中且没有记录」判断；空群（新建或清空过）读完后一直显示，直到别的状态变化触发重绘。
+- Correct handling：提示由 `syncStatus()` 统一计算，`render` 与读取结束（含读失败）的 `finally` 都调用。
 
 ### 6. Tests Required
 
@@ -3395,6 +3397,7 @@ groupHistory(id) → messages（member 带 record：lane 那一轮的历史行�
 - `testing/groups.test.mjs`：字段校验；追加、修改、清空、删除与重启读回；1000 条上限与 running 改 interrupted 并写回；损坏备份、版本未知不写盘、不合规条目丢弃。
 - `testing/request-history.test.mjs`：群请求的 `spokenInput` 只返回 `group.spoken`，接力请求为空。
 - `testing/group-chat-desktop.test.mjs`（真实 Main、worker 与回环模型）：建群与拒绝、群不进会话列表；点名与提示段；开放接话、NO_REPLY 不留痕、接力与第二圈；只读拒绝写入、请求批准的审批带 `member` 与 `group`、改伙伴权限下一次生效；lane 写笔记进伙伴笔记；插话重排与顺序；停止，以及停止后立刻再发（结束行之后另开一轮、没有残留的 running 占位）；成员在跑时 `git-pull` 被 `workspaceBusy` 拦下；继续讨论；重启后中断；删伙伴移出与不足 2 位；改名加人、清空、删群与 lane 文件清理。另一项：伙伴资料读不出（版本 2 的 `index.json`）时 `state.group.blocked` 为原因原文，发送与继续讨论报同样的原因。
+- `testing/partner-group-journey-desktop.test.mjs`（父任务整体验收，一个资料目录走完全程）：伙伴私聊记的笔记在群里只进它自己的提示，群里记的只进它自己的笔记并回到它的私聊，负责人拟计划带自己的笔记，分工产物与交接留在群里，重启后都在；`memoryPrompt` 带上所有伙伴的笔记时这项失败。
 - Windows `verify-group-chat-windows.mjs`：见 `windows-verification.md`。
 
 ## Scenario: 伙伴群聊分工：负责人、计划卡与逐步交接

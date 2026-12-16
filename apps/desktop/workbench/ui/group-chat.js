@@ -470,6 +470,11 @@
 				})),
 				follow,
 			);
+			syncStatus();
+		}
+
+		/** 读取中且还没有记录时显示「正在读取群聊…」。 */
+		function syncStatus() {
 			by("group-status").hidden = reading === undefined || messages.length > 0;
 		}
 
@@ -494,7 +499,11 @@
 			} catch (error) {
 				if (reading === ticket) toast(errorText(error, "无法读取群聊记录。"), { tone: "error" });
 			} finally {
-				if (reading === ticket) reading = undefined;
+				// 读完（含读失败）后收起「正在读取」：空群没有记录，render 时读取还没结束，要在这里再刷一次。
+				if (reading === ticket) {
+					reading = undefined;
+					syncStatus();
+				}
 			}
 		}
 
