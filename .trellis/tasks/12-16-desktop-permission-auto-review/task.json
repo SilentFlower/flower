@@ -1,0 +1,69 @@
+{
+  "id": "desktop-permission-auto-review",
+  "name": "desktop-permission-auto-review",
+  "title": "Desktop：去掉「请求批准」档，「自动编辑」加 AI 自动审核",
+  "description": "",
+  "status": "completed",
+  "dev_type": null,
+  "scope": null,
+  "package": "flower-code-reviewer",
+  "priority": "P2",
+  "creator": "silentflower",
+  "assignee": "silentflower",
+  "createdAt": "2026-12-16",
+  "completedAt": "2026-12-16",
+  "closeout": {
+    "status": "closed",
+    "closedAt": "2026-12-16T10:43:00Z",
+    "blockers": []
+  },
+  "branch": null,
+  "base_branch": "main",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [],
+  "parent": null,
+  "relatedFiles": [],
+  "notes": "",
+  "meta": {
+    "intentRouting": {
+      "autoCreated": true,
+      "createdAt": "2026-12-16T08:51:43Z",
+      "contextKey": "claude_0961763c-a631-4e65-871c-8141347a873f",
+      "implementationStarted": false,
+      "baseline": {
+        "head": "5e266378dceca180835397c407038ea1b311b546",
+        "status": [],
+        "repositories": [
+          {
+            "root": ".",
+            "head": "5e266378dceca180835397c407038ea1b311b546",
+            "status": [],
+            "worktreeDiffSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "indexDiffSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "untracked": [],
+            "conflicts": [],
+            "integration": [],
+            "fingerprint": "48701839162a93806f66ede7a512944de098c74a0d207fef6db08768ae516c77"
+          }
+        ],
+        "fingerprint": "a6f9c9e7dd67b059052c734a6fc833f1d5886c7c6aee6739afa5fef36678ae5a"
+      }
+    }
+  },
+  "progress": {
+    "completedSteps": [
+      "权限改为三档，读盘把「请求批准」迁为自动编辑，IPC 不再接受",
+      "自动编辑下命令与 MCP 的 AI 自动审核（审核模块、Main 流程、审核设置与界面标记）",
+      "Check-All 修复：步骤组与群聊显示「AI 已审核」、审核设置只在变化时重绘",
+      "单测、集成测试与 Windows 验收（新专项与改档位的 16 个脚本）",
+      "使用说明与规范更新"
+    ],
+    "partialStep": null,
+    "nextStep": "按路线图做群聊分工「自动判断要不要分工」；发 0.1.16 时更新说明写上三档与 AI 自动审核",
+    "notes": "verify-attachments-windows 缺夹具「采购预算.xlsx」未运行",
+    "updatedAt": "2026-12-16T18:43:00+08:00"
+  }
+}
