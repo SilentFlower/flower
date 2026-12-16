@@ -215,6 +215,7 @@ const STAGE_TASK: Record<Stage, string[]> = {
 		"- 按下面的 spec 核对上线前置条件(如底座摘要校验、运行中的长任务)。同批有多个 MR 时,逐个 MR 核对。",
 		'- 对「分析检查」中确属发布必需的生产 DDL、配置变更等条件，先用只读方式到线上核实(如 DDL 用 aliyun-ops 的 `dms.py query` 查 information_schema，先按 spec 和 `$ALIYUN_OPS_DIR/SKILL.md` 确认是生产库)。线上查不了时，再到 MR 评论或描述里找已完成的说明(查评论:`curl -s -H "PRIVATE-TOKEN: $GITLAB_READ_TOKEN" "$GITLAB_URL/api/v4/projects/<编码后的仓库>/merge_requests/<iid>/notes?sort=desc&per_page=50"`)。两者都确认不了时调用 release_defer 并写明缺什么。批准不能代替生产依赖的核实。',
 		"- 区分配置下发方式：不会随本次发布 job 自动 apply 的外部资源（如独立 ConfigMap、生产 DDL）必须在点 job 前到线上确认已生效；而随本次发布 job 一并 apply 的 Deployment 清单改动（如合并提交中已补齐的 env 环境变量），只需核实最新合并提交与目标流水线已包含该改动即可放行点 job，发布后再通过 ACK 复核新副本生效。",
+		"- 若当前「已选 job(按点击顺序)」不符合组件依赖顺序（如后端排在网关前、前端排在后端前），不要推迟、也不要建议去值班台重签（值班台仅只读且已合并单不可重签）；只要目标都在已批准 job 集合内，先调用 release_reorder_jobs 调整尚未点击 job 的顺序，再在同一轮直接调用 release_play_jobs 按新顺序发布。",
 		"- 条件满足:调用 release_play_jobs。返回流水线未就绪时调用 release_defer(建议 2 分钟)。",
 		WAIT_RULE,
 		"- 已合并但确实无法继续时调用 release_fail。",
@@ -360,7 +361,7 @@ export function buildHumanTurnPrompt(input: HumanTurnPromptInput): string {
 		"",
 		"## 处理要求",
 		"1. 结合本 MR 历史上下文与发言内容,必要时用只读工具或派发只读子代理(`code_inspector`/`ops_inspector`/`log_analyst`)核实事实。",
-		"2. 如发言人提出的状态纠偏在其角色权限范围内且经核实成立,调用对应的已授权工具执行。特别注意:当 MR 已在面板/卡片签字批准并处于 deferred 状态时,经核验的审批人明确要求放行/跳过某项非硬前置等待并恢复上线(如「不用管某外部权限,放行上线」)属于审批人合法权限,不是绕过审批签字——应立即调用 `release_resume` 并在 reason 中写清审批人放行/豁免的具体项,让编排层自动推进后续流程。若确实超出权限(例如非审批人要求跳过拦截/恢复,或尚未签字批准时任何人要求在对话里直接合并/点 job),明确拒绝并说明合规操作方式。",
+		"2. 如发言人提出的状态纠偏在其角色权限范围内且经核实成立,调用对应的已授权工具执行。特别注意:当 MR 已在面板/卡片签字批准并处于 deferred 状态时,经核验的审批人明确要求放行/跳过某项非硬前置等待并恢复上线(如「不用管某外部权限,放行上线」)属于审批人合法权限,不是绕过审批签字——应立即调用 `release_resume` 并在 reason 中写清审批人放行/豁免的具体项,让编排层自动推进后续流程;若已批准且尚未点击的 job 顺序不合理(值班台仅只读且已合并单不可重签),审批人可直接通过 `release_reorder_jobs` 调整未点 job 顺序(严禁增减 job)。若确实超出权限(例如非审批人要求跳过拦截/恢复,或尚未签字批准时任何人要求在对话里直接合并/点 job),明确拒绝并说明合规操作方式。",
 		"3. 结束前调用 `release_reply` 给出一份简洁、具体、可核对的中文答复(不要泄露任何令牌或凭据)。",
 	);
 	if (input.specIndex.trim()) lines.push("", "## spec 索引", input.specIndex.trim());

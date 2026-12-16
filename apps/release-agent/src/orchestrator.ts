@@ -1076,7 +1076,10 @@ export class Orchestrator {
 				const newIids = newlyMerged.map(({ mr }) => mr.iid);
 				const finalIids = [...absorbBaseIids, ...newIids];
 				const absorbedBatchId = options.absorbDeferred.batchId ?? `${finalIids[0]}@${this.now().toISOString()}`;
-				const absorbedJobs = mergeJobOrder([...baseMembers, ...newlyMerged].map(({ state }) => state.jobs.selected));
+				const absorbedJobs = mergeJobOrder([
+					...baseMembers.map(({ state }) => batchJobs(state)),
+					...newlyMerged.map(({ state }) => state.jobs.selected),
+				]);
 				const absorbedAt = this.now().toISOString();
 				const joined = newIids.map((id) => `!${id}`).join("、");
 				for (const id of absorbBaseIids) this.nextWaitCheck.delete(this.keyOf(project.path, id));
@@ -1116,9 +1119,14 @@ export class Orchestrator {
 		if (!lead) return false;
 		const iids = merged.map(({ mr }) => mr.iid);
 		const hasPlayed = merged.some(({ state }) => Object.keys(state.played ?? {}).length > 0);
-		const jobs =
-			(hasPlayed ? merged.find(({ state }) => state.batch?.jobs)?.state.batch?.jobs : undefined) ??
-			mergeJobOrder(merged.map(({ state }) => state.jobs.selected));
+		const unionJobs = mergeJobOrder(merged.map(({ state }) => state.jobs.selected));
+		const existingBatchJobs = merged.find(({ state }) => state.batch?.jobs)?.state.batch?.jobs;
+		// 保留已写入的 batch.jobs(包括未点 job 时经 release_reorder_jobs 自愈重排后的顺序),仅当缺失或新吸收成员改变并集时重算
+		const keepBatchJobs =
+			existingBatchJobs &&
+			existingBatchJobs.length === unionJobs.length &&
+			existingBatchJobs.every((job) => unionJobs.includes(job));
+		const jobs = (hasPlayed ? existingBatchJobs : keepBatchJobs ? existingBatchJobs : undefined) ?? unionJobs;
 		const batchId =
 			merged.find(({ state }) => state.batch?.id)?.state.batch?.id ?? `${iids[0]}@${this.now().toISOString()}`;
 
@@ -1488,7 +1496,7 @@ export class Orchestrator {
 		const ref = this.repoRef(project);
 		const iids = batch.map(({ mr }) => mr.iid);
 		const lead = batch.at(-1) as BatchMember;
-		const jobs = batchJobs(lead.state);
+		let jobs = batchJobs(lead.state);
 		const shas = mergeCommits(batch);
 		let state = lead.state;
 		if (!jobs.some((job) => state.played?.[job] !== undefined)) {
@@ -1506,6 +1514,7 @@ export class Orchestrator {
 				await this.batchChangedPaths(ref, batch),
 				[`合并提交:${shas.join("、")}`],
 				{
+					reorderJobs: (nextJobs, reason) => this.guardedReorderJobs(project, iids, nextJobs, reason, ["deploying"]),
 					playJobs: () => this.guardedPlay(project, iids),
 					defer: (minutes, reason, recovery) => this.defer(project, iids, minutes, reason, recovery),
 					deferUntil: (input) => this.deferUntil(project, iids, input.at, input.reason, input.recovery),
@@ -1519,6 +1528,8 @@ export class Orchestrator {
 			const after = (await this.loadMembers(project, iids)).at(-1)?.state;
 			// 推迟或终止时状态已离开 deploying,由上线线处理
 			if (after?.status !== "deploying") return;
+			// pre-deploy 可能通过 release_reorder_jobs 自愈重排了发布顺序,这里同步刷新后续逐个点击使用的 jobs
+			jobs = batchJobs(after);
 			if (!jobs.some((job) => after.played?.[job] !== undefined)) {
 				await this.fail(project, iids, "agent 未给出上线结论,MR 已合并,请审批人人工点 job");
 				return;
@@ -1565,6 +1576,75 @@ export class Orchestrator {
 			observeSince: this.now().toISOString(),
 			result: resultLine(this.now().toISOString(), "👀", "部署校验全部通过,观察中"),
 		}));
+	}
+
+	/**
+	 * 受守卫的调整发布顺序:只允许重排尚未点击的已批准 job,严禁增减 job 或改动已点击 job
+	 *
+	 * @param project 仓库配置
+	 * @param iids 批内成员 MR 编号
+	 * @param nextJobs 目标完整 job 顺序
+	 * @param reason 调整原因
+	 * @param allowedStatuses 允许调整的当前状态列表
+	 * @returns 给模型的结果说明
+	 */
+	private async guardedReorderJobs(
+		project: ProjectConfig,
+		iids: number[],
+		nextJobs: string[],
+		reason: string,
+		allowedStatuses: readonly ReleaseStatus[],
+	): Promise<string> {
+		const batch = await this.loadMembers(project, iids);
+		const lead = batch.at(-1);
+		if (
+			!lead ||
+			batch.length !== iids.length ||
+			batch.some(
+				({ state }) =>
+					!state.approved ||
+					!allowedStatuses.includes(state.status) ||
+					(state.status === "deploying" && !state.mergeCommitSha),
+			)
+		) {
+			throw new Error("当前状态不允许调整发布顺序");
+		}
+		const currentJobs = batchJobs(lead.state);
+		const approved = new Set(batch.flatMap(({ state }) => state.jobs.selected));
+		const deduped = [...new Set(nextJobs)];
+		if (deduped.length !== nextJobs.length) throw new Error("发布顺序包含重复 job");
+		if (
+			deduped.length === 0 ||
+			deduped.length !== currentJobs.length ||
+			deduped.some((name) => !currentJobs.includes(name) || !approved.has(name))
+		) {
+			throw new Error(`只能调整已批准 job 的先后顺序,不能增减任何 job(当前:${currentJobs.join(" → ")})`);
+		}
+
+		let played: Record<string, number> = {};
+		if (batch.every(({ state }) => !!state.mergeCommitSha)) {
+			const reconciled = reconcileBatchMembers(batch, currentJobs);
+			if (!reconciled.ok) throw new Error(`批内状态冲突:${reconciled.conflict}`);
+			played = reconciled.played;
+		}
+		const playedPrefix = currentJobs.filter((name) => played[name] !== undefined);
+		if (playedPrefix.some((name, index) => deduped[index] !== name)) {
+			throw new Error(`已点击过的 job(${playedPrefix.join(" → ")})顺序已锁定,只能重排尚未点击的 job`);
+		}
+		if (currentJobs.every((name, index) => deduped[index] === name)) {
+			return `发布顺序已是 ${deduped.join(" → ")},无需调整`;
+		}
+
+		const cleanReason = compactText(reason);
+		const now = this.now().toISOString();
+		await this.updateBatch(project, iids, (current) => ({
+			...current,
+			// 保持每个成员自己已批准的精确 job 子集,仅同步相对顺序,并更新批次总顺序
+			jobs: { ...current.jobs, selected: deduped.filter((name) => current.jobs.selected.includes(name)) },
+			...(current.batch ? { batch: { ...current.batch, jobs: deduped } } : {}),
+			result: resultLine(now, "🔀", `已调整发布顺序:${deduped.join(" → ")}${cleanReason ? `(${cleanReason})` : ""}`),
+		}));
+		return `已调整发布顺序为 ${deduped.join(" → ")};现在可直接调用 release_play_jobs 按新顺序发布`;
 	}
 
 	/**
@@ -2856,6 +2936,8 @@ export class Orchestrator {
 					}
 					if (state && ["queued", "deploying", "deferred"].includes(state.status) && state.approved) {
 						const group = state.mergeCommitSha && state.batch ? state.batch.members : [freshMr.iid];
+						handlers.reorderJobs = (nextJobs, reason) =>
+							this.guardedReorderJobs(project, group, nextJobs, reason, ["queued", "deploying", "deferred"]);
 						handlers.defer = (minutes, reason, recovery) => this.defer(project, group, minutes, reason, recovery);
 						handlers.deferUntil = (params) => this.deferUntil(project, group, params.at, params.reason, params.recovery);
 						handlers.waitUntil = (params) => this.waitUntil(project, group, params);

@@ -32,6 +32,8 @@ export interface ResultReport {
 export interface StageHandlers {
 	reportAnalysis?(report: AnalysisReport): Promise<string>;
 	merge?(): Promise<string>;
+	/** 调整尚未点击的已批准 job 点击顺序(严禁增减 job,已点过的 job 不可移动) */
+	reorderJobs?(jobs: string[], reason: string): Promise<string>;
 	playJobs?(): Promise<string>;
 	defer?(minutes: number, reason: string, recovery?: string): Promise<string>;
 	/** 推迟到指定时间 */
@@ -108,6 +110,7 @@ export function createReleaseTools(handlers: StageHandlers): AgentTool[] {
 	const {
 		reportAnalysis,
 		merge,
+		reorderJobs,
 		playJobs,
 		defer,
 		deferUntil,
@@ -197,6 +200,28 @@ export function createReleaseTools(handlers: StageHandlers): AgentTool[] {
 				parameters: Type.Object({}),
 				async execute() {
 					return text(await merge());
+				},
+			}),
+		);
+	}
+	if (reorderJobs) {
+		tools.push(
+			tool({
+				name: "release_reorder_jobs",
+				label: "调整发布顺序",
+				description:
+					"在不增减任何已批准 job、也不改动已点击 job 的前提下，调整尚未点击的已批准 job 执行顺序。用于修正签批时顺序不符合组件依赖（如后端排在网关前、前端排在后端前）实现自愈；调用后可在同一轮直接调用 release_play_jobs。",
+				parameters: Type.Object({
+					jobs: Type.Array(Type.String(), {
+						description:
+							"完整的已批准 job 列表，按目标点击顺序排列；必须与当前已批准 job 集合完全一致、不能增减或重复，且已点击过的 job 必须保持在最前原位置。",
+					}),
+					reason: Type.String({
+						description: "一句简短说明调整原因（如「先发新版网关提供鉴权保护再发后端」）",
+					}),
+				}),
+				async execute(_id, params) {
+					return text(await reorderJobs(params.jobs, params.reason));
 				},
 			}),
 		);

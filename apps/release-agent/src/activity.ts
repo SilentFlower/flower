@@ -75,6 +75,10 @@ export function describeToolCall(toolName: string, args: unknown): string | unde
 		case "release_recheck":
 		case "release_resume":
 			return text("reason");
+		case "release_reorder_jobs": {
+			const jobs = Array.isArray(value.jobs) ? value.jobs.filter((item): item is string => typeof item === "string") : [];
+			return jobs.length > 0 ? jobs.join(" → ") : text("reason");
+		}
 		case "release_reply": {
 			const message = text("message");
 			return message ? String(maskSensitive(message.replace(/\s+/g, " ").trim())) : undefined;

@@ -2838,6 +2838,7 @@ describe("编排", () => {
 				expect(prompts.get(stage)).toContain("区分可核实真前置与沙箱不可直验的复用型外部权限/连通性");
 				expect(prompts.get(stage)).toContain("审批人恢复放行");
 			}
+			expect(prompts.get("pre-deploy")).toContain("先调用 release_reorder_jobs 调整尚未点击 job 的顺序");
 			expect(prompts.get("pre-deploy")).toContain("确实无法继续时调用 release_fail");
 			for (const name of ["release_defer", "release_defer_until", "release_wait_until"]) {
 				expect(toolSchemas.get(name)?.reason?.description).toContain("结论前置");
@@ -3479,6 +3480,182 @@ describe("编排", () => {
 			expect(gitlab.plays).toEqual(["deploy-submit-a"]);
 			expect(state(1)?.status).toBe("done");
 			expect(state(1)?.resumed).toBeUndefined();
+		});
+
+		it("pre-deploy 顺序自愈:发现签批顺序不合理时先调 release_reorder_jobs 重排并当轮直接按新顺序上线,同时守死不能增减或移动已点 job", async () => {
+			const guardErrors: string[] = [];
+			const invoke = async (tools: AgentTool[], name: string, params: unknown = {}) => {
+				const tool = tools.find((item) => item.name === name);
+				if (!tool) throw new Error(`缺少工具 ${name}`);
+				return await (tool.execute as unknown as (id: string, input: unknown) => Promise<unknown>)("call-1", params);
+			};
+			const orch = orchestrator(fakeSandbox(), undefined, {
+				runStage: async (run) => {
+					if (run.session.stage === "analyze") {
+						await invoke(run.tools, "release_report_analysis", {
+							summary: "旧顺序先 a 后 b",
+							jobs: [
+								{ name: "deploy-submit-a", recommended: true, reason: "a" },
+								{ name: "deploy-submit-b", recommended: true, reason: "b" },
+							],
+							checks: [],
+							risks: [],
+							postActions: [],
+						});
+						return;
+					}
+					if (run.session.stage === "pre-merge") {
+						await invoke(run.tools, "release_merge", {});
+						return;
+					}
+					if (run.session.stage === "pre-deploy") {
+						// 硬守卫校验:不能增减或重复 job
+						for (const bad of [
+							["deploy-submit-a"],
+							["deploy-submit-a", "deploy-submit-b", "deploy-submit-c"],
+							["deploy-submit-a", "deploy-submit-a"],
+						]) {
+							try {
+								await invoke(run.tools, "release_reorder_jobs", { jobs: bad, reason: "非法改动集合" });
+							} catch (error) {
+								guardErrors.push(error instanceof Error ? error.message : String(error));
+							}
+						}
+						// 合法重排:同集合调换顺序 → 当轮直接点 job
+						await invoke(run.tools, "release_reorder_jobs", {
+							jobs: ["deploy-submit-b", "deploy-submit-a"],
+							reason: "需先发 b 提供保护再发 a",
+						});
+						await invoke(run.tools, "release_play_jobs", {});
+						return;
+					}
+					if (run.session.stage === "observe") {
+						await invoke(run.tools, "release_report_result", { ok: true, summary: "正常" });
+					}
+				},
+			});
+
+			await openAndAnalyze(orch);
+			expect(state(1)?.jobs.selected).toEqual(["deploy-submit-a", "deploy-submit-b"]);
+			await tickAs(orch, 1, AUTHOR, "confirm", true);
+			await tickAs(orch, 1, APPROVER, "approve", true);
+
+			expect(guardErrors).toHaveLength(3);
+			expect(guardErrors[0]).toContain("只能调整已批准 job 的先后顺序");
+			expect(guardErrors[1]).toContain("只能调整已批准 job 的先后顺序");
+			expect(guardErrors[2]).toContain("重复 job");
+			expect(gitlab.plays).toEqual(["deploy-submit-b", "deploy-submit-a"]);
+			expect(state(1)?.jobs.selected).toEqual(["deploy-submit-b", "deploy-submit-a"]);
+			expect(state(1)?.batch?.jobs).toEqual(["deploy-submit-b", "deploy-submit-a"]);
+			expect(state(1)?.status).toBe("done");
+		});
+
+		it("审批人对话可对已推迟单重排未点 job 并恢复上线,已点击 job 不可移动且非审批人不可见 release_reorder_jobs", async () => {
+			// 先建已点过 deploy-submit-a 的旧流水线 !2(校验已点 job 顺序不可移动),再建 !1 的最新 prod 流水线(a/b 均为 manual)
+			const pipe2 = gitlab.addPipeline("merge-2");
+			const jobs2 = gitlab.jobs.get(gitlab.children.get(pipe2.id) as number) as Job[];
+			const submitA2 = jobs2.find((j) => j.name === "deploy-submit-a") as Job;
+			submitA2.status = "success";
+			(jobs2.find((j) => j.name === "deploy-verify-a") as Job).status = "success";
+			const state2 = sampleState({
+				status: "deferred",
+				analyzedSha: "sha2",
+				confirmed: { userId: AUTHOR, at: "2026-12-11T02:00:00.000Z", sha: "sha2" },
+				approved: { userId: APPROVER, at: "2026-12-11T02:00:00.000Z", sha: "sha2", eventUuid: "u2" },
+				mergeCommitSha: "merge-2",
+				batch: { id: "2@played", members: [2], jobs: ["deploy-submit-a", "deploy-submit-b"] },
+				jobs: { all: ["deploy-submit-a", "deploy-submit-b"], selected: ["deploy-submit-a", "deploy-submit-b"] },
+				pipelineId: pipe2.id,
+				played: { "deploy-submit-a": submitA2.id },
+				playedPipelines: { "deploy-submit-a": pipe2.id },
+				deferUntil: "2026-12-11T05:00:00.000Z",
+				result: "⏸️ 12-11 10:00 · 推迟 30 分钟:等待",
+			});
+			gitlab.mrs.set(2, {
+				...gitlab.mr(1),
+				iid: 2,
+				sha: "sha2",
+				state: "merged",
+				mergeCommitSha: "merge-2",
+				description: replacePanel("发布 2", renderPanel(state2, { authorName: "作者", executeEnabled: true }, KEY)),
+			});
+			gitlab.addPipeline("merge-1");
+			const state1 = sampleState({
+				status: "deferred",
+				analyzedSha: "sha1",
+				confirmed: { userId: AUTHOR, at: "2026-12-11T02:00:00.000Z", sha: "sha1" },
+				approved: { userId: APPROVER, at: "2026-12-11T02:00:00.000Z", sha: "sha1", eventUuid: "u1" },
+				mergeCommitSha: "merge-1",
+				batch: { id: "1@defer", members: [1], jobs: ["deploy-submit-a", "deploy-submit-b"] },
+				jobs: { all: ["deploy-submit-a", "deploy-submit-b"], selected: ["deploy-submit-a", "deploy-submit-b"] },
+				deferUntil: "2026-12-11T05:00:00.000Z",
+				result: "⏸️ 12-11 10:00 · 推迟 30 分钟:顺序需调整",
+			});
+			gitlab.mrs.set(1, {
+				...gitlab.mr(1),
+				state: "merged",
+				mergeCommitSha: "merge-1",
+				description: replacePanel("发布 a 和 b", renderPanel(state1, { authorName: "作者", executeEnabled: true }, KEY)),
+			});
+
+			const seenByRole: Record<string, string[]> = {};
+			let playedGuardError = "";
+			const baseAgent = scriptedAgent(calls);
+			const invoke = async (tools: AgentTool[], name: string, params: unknown = {}) => {
+				const tool = tools.find((item) => item.name === name);
+				if (!tool) throw new Error(`缺少工具 ${name}`);
+				return await (tool.execute as unknown as (id: string, input: unknown) => Promise<unknown>)("call-1", params);
+			};
+
+			const orch = orchestrator(fakeSandbox(), undefined, {
+				runStage: async (run) => {
+					if (run.session.stage === "chat") {
+						const role = run.session.role ?? "unknown";
+						seenByRole[role] = run.tools.map((t) => t.name);
+						if (role === "approver" && run.session.iid === 2) {
+							try {
+								await invoke(run.tools, "release_reorder_jobs", {
+									jobs: ["deploy-submit-b", "deploy-submit-a"],
+									reason: "尝试移动已点过的 a",
+								});
+							} catch (error) {
+								playedGuardError = error instanceof Error ? error.message : String(error);
+							}
+							await invoke(run.tools, "release_reply", { message: "已确认已点 job 不能移动" });
+							return;
+						}
+						if (role === "approver" && run.session.iid === 1) {
+							await invoke(run.tools, "release_reorder_jobs", {
+								jobs: ["deploy-submit-b", "deploy-submit-a"],
+								reason: "先发 b 再发 a",
+							});
+							await invoke(run.tools, "release_resume", { reason: "顺序已调整,恢复上线" });
+							await invoke(run.tools, "release_reply", { message: "已重排并恢复" });
+							return;
+						}
+						await invoke(run.tools, "release_reply", { message: "ok" });
+						return;
+					}
+					await baseAgent(run);
+				},
+			});
+
+			// 1. 非审批人(作者)对话看不到 release_reorder_jobs
+			await orch.onNoteEvent(notePayload(1, AUTHOR, "/ra 改下顺序", { noteId: 8001 }), "u-reorder-author");
+			await orch.idle();
+			expect(seenByRole.author).not.toContain("release_reorder_jobs");
+
+			// 2. 已点过 deploy-submit-a 的 !2 拒绝移动已点 job
+			await orch.onNoteEvent(notePayload(2, APPROVER, "/ra 把 b 调到 a 前面", { noteId: 8002 }), "u-reorder-played");
+			await orch.idle();
+			expect(playedGuardError).toContain("已点击过的 job");
+
+			// 3. 审批人重排 !1 并恢复上线 → runBatch 保留新顺序并按 b → a 点击完成
+			await orch.onNoteEvent(notePayload(1, APPROVER, "/ra 先发 b 再发 a 并恢复", { noteId: 8003 }), "u-reorder-ok");
+			await orch.idle();
+			expect(seenByRole.approver).toContain("release_reorder_jobs");
+			expect(gitlab.plays).toEqual(["deploy-submit-b", "deploy-submit-a"]);
+			expect(state(1)?.status).toBe("done");
 		});
 	});
 });
