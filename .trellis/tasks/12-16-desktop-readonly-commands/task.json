@@ -1,0 +1,44 @@
+{
+  "id": "desktop-readonly-commands",
+  "name": "desktop-readonly-commands",
+  "title": "Desktop：自动编辑放行只读命令、群里批准一次全群生效",
+  "description": "",
+  "status": "completed",
+  "dev_type": null,
+  "scope": null,
+  "package": "flower-code-reviewer",
+  "priority": "P2",
+  "creator": "silentflower",
+  "assignee": "silentflower",
+  "createdAt": "2026-12-16",
+  "completedAt": "2026-12-16",
+  "closeout": {
+    "status": "closed",
+    "closedAt": "2026-12-16T03:27:56Z",
+    "blockers": []
+  },
+  "branch": null,
+  "base_branch": "main",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [],
+  "parent": null,
+  "relatedFiles": [],
+  "notes": "",
+  "meta": {},
+  "progress": {
+    "updatedAt": "2026-12-16T03:27:56+00:00",
+    "completedSteps": [
+      "只读命令判定（readonly-commands.mjs，bash/WSL/PowerShell）与单测",
+      "权限裁决：自动编辑放行只读命令、.git 写入按固定位置询问",
+      "Main 接入、群的「本群内」允许与审批卡文案",
+      "集成测试与 Windows 验收（ro-candidate-1、2）",
+      "Check-All 通过、规范更新"
+    ],
+    "partialStep": null,
+    "nextStep": "另行处理窄窗首页输入框发送按钮被「联网」盖住的既有问题；伙伴与群聊发版由你决定",
+    "notes": ""
+  }
+}
