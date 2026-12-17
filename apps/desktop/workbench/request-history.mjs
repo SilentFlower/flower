@@ -29,6 +29,7 @@ export function createRequestHistory(directory) {
 					...(message.approve && { approve: message.approve }),
 					...(message.goal && { goal: message.goal }),
 					...(message.memoryUsed && { memoryUsed: message.memoryUsed }),
+					...(message.delegated && { delegated: message.delegated }),
 				}
 			: record;
 	}
@@ -124,7 +125,7 @@ export function createRequestHistory(directory) {
 		},
 		/**
 		 * 此次请求里用户亲口输入的原话。目标续轮与批准计划的原话由程序合成，不算用户说的，返回空；
-		 * 群聊成员的原文拼了别人的发言，只取其中用户亲口说的部分。
+		 * 群聊成员的原文拼了别人的发言，只取其中用户亲口说的部分；往来记录交来的事是发起方写的，返回空。
 		 * @param {string} sessionId 当前会话
 		 * @param {string} requestId 本次请求
 		 * @returns {string | undefined} 原话
@@ -132,6 +133,7 @@ export function createRequestHistory(directory) {
 		spokenInput(sessionId, requestId) {
 			const message = saved.get(sessionId)?.messages[requestId];
 			if (message?.group) return typeof message.group.spoken === "string" ? message.group.spoken : undefined;
+			if (message?.delegated) return undefined;
 			if (typeof message?.input !== "string" || message.approve || message.goal?.continued) return undefined;
 			return message.input;
 		},

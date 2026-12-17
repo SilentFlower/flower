@@ -16,6 +16,7 @@ import { clickSend } from "./workspace-chip.mjs";
 // 伙伴私聊的「/」菜单与查阅参考资料；
 // 伙伴页「自动化」一节与由伙伴执行的自动化（新建预选执行者与权限、换执行者改权限与技能、计划行头像、运行走伙伴的模型与技能、
 // 会话行头像与署名、侧栏点伙伴不打开它）；
+// Flower 把事当场交给伙伴（往来卡片、等待说明、审批卡出现在发起对话并写明伙伴、查看过程、停止）；
 // 删除伙伴后对话保留并回到 Flower 署名，专属技能与参考资料一并删除，它执行的自动化暂停并标「执行者已删除」；深色 660 窄窗不溢出。
 // 参考资料夹具在 WSL 里用 `node testing/knowledge-fixtures.mjs <目录>` 生成（Windows 侧没有 jszip、ExcelJS）。
 const [productArg, evidenceArg, toolingArg, fixturesArg] = process.argv.slice(2);
@@ -58,15 +59,21 @@ const callOf = (messages) => ({
 	system: text(messages.find(({ role }) => role === "system" || role === "developer")),
 	user: text(messages.findLast(({ role }) => role === "user")),
 	last: messages.at(-1),
+	// 最近一条用户消息之后的工具结果，按它判断同一轮走到了第几步。
+	results: messages
+		.slice(messages.findLastIndex(({ role }) => role === "user") + 1)
+		.filter(({ role }) => role === "tool"),
 });
-// 主服务回答普通会话；快速服务只给选了它的伙伴用，按 fastReply 回复。
+// 主服务回答普通会话（按 mainReply）；快速服务只给选了它的伙伴用，按 fastReply 回复。
 const main = [];
 const fast = [];
+let mainReply = () => ({ text: "Flower 已回答。" });
 let fastReply = () => ({ text: "收到。" });
 const primary = await startMockModel({
-	attachmentReply(messages) {
-		main.push(callOf(messages));
-		return { text: "Flower 已回答。" };
+	attachmentReply(messages, tools) {
+		const call = { ...callOf(messages), tools: tools.map(({ function: spec }) => spec) };
+		main.push(call);
+		return mainReply(call);
 	},
 	// 整理伙伴笔记走当前模型（主服务）：验收段准备的重复笔记合并掉，其余原样交回。
 	tidyReply(body) {
@@ -770,6 +777,111 @@ try {
 	fastReply = () => ({ text: "收到。" });
 	results.push(
 		"伙伴页「自动化」一节：空状态，「新建自动化」打开的表单执行者是代码审查、权限是它的只读；换成 Flower 权限不动、技能里没有它的专属技能，换回后权限改为只读；保存后计划行是它的头像与「代码审查执行」；立即执行发往快速服务，带伙伴身份、选用的专属技能与查阅参考资料，成功后自动归档；取消归档后会话行带头像，侧栏点伙伴打开的不是这条，这条的回复署名代码审查；伙伴页列出它、「编辑」打开这个计划；深色 660 窄窗不溢出",
+	);
+
+	step("七（四续）、Flower 把事交给「一号」：往来卡片与等待说明，审批卡出现在发起对话并写明伙伴，查看过程，停止");
+	// 主服务同时回答 Flower 与一号（一号没选模型）：带【委派】说明的是一号这边。
+	const outside = join(evidence, "外部", "一号.txt");
+	const hold = { release: () => {} };
+	mainReply = (call) => {
+		if (call.system.includes("【委派】")) {
+			if (call.user === "慢慢整理") return new Promise((done) => (hold.release = () => done({ text: "迟到的回复。" })));
+			if (call.results.length === 0)
+				return { toolCall: { name: "write_file", args: { path: "交接.txt", content: "一号写的交接\n" } } };
+			if (call.results.length === 1)
+				return { toolCall: { name: "write_file", args: { path: outside, content: "外部\n" } } };
+			return { text: "交接与外部文件都写好了。" };
+		}
+		if (call.last.role === "tool") return { text: `一号那边：${text(call.last).split("\n").at(-1)}` };
+		if (call.user.includes("慢慢"))
+			return { toolCall: { name: "ask_partner", args: { partner: "一号", task: "慢慢整理" } } };
+		return { toolCall: { name: "ask_partner", args: { partner: "一号", task: "写交接，再写一份到工作区外" } } };
+	};
+	// 上一段停在自动化页：「新建会话」回到会话区，开出 Flower 的草稿。
+	await by("new-session").click();
+	await by("automation-settings").waitFor({ state: "hidden" });
+	await until(async () => {
+		const current = await state();
+		return current.draft && current.selected === current.draft.id && !current.draft.partner;
+	}, "Flower 的新草稿");
+	await by("prompt").fill("让一号写交接");
+	await clickSend(page);
+	// 一号写工作区外时，审批卡出现在这条 Flower 对话里，标题写明是一号。
+	await by("write-approval").waitFor();
+	assert.match(await by("write-approval-title").textContent(), /^允许「一号」/);
+	const flowerSession = (await state()).selected;
+	assert.equal((await state()).approval.via, flowerSession);
+	const pendingRow = page.locator(".delegation-row", { hasText: "一号" }).last();
+	await pendingRow.waitFor();
+	assert.match(await pendingRow.locator(".delegation-meta").textContent(), /^正在处理 · /);
+	await pendingRow.getByRole("button", { name: "停止「一号」这次处理" }).waitFor();
+	// 等待说明写在步骤标题里；这一轮除往来卡片外没有别的步骤，步骤列表不显示，只核对已经生成。
+	await page.getByText("等待「一号」回复").last().waitFor({ state: "attached" });
+	await shot("05k-委派审批卡");
+	await by("write-allow").click();
+	await idle();
+	await page.locator(".delegation-row .delegation-meta", { hasText: "已回复" }).last().waitFor();
+	assert.equal(await readFile(join(workspace, "交接.txt"), "utf8"), "一号写的交接\n");
+	assert.equal(await readFile(outside, "utf8"), "外部\n");
+	await page.locator(".assistant-message", { hasText: "一号那边：交接与外部文件都写好了。" }).last().waitFor();
+	// 一号的写入记在这一轮的变更卡里。
+	const firstTurn = (await evaluate((id) => window.flower.history(id), flowerSession)).at(-1);
+	const changed = await evaluate(({ id, requestId }) => window.flower.turnChanges(id, requestId), {
+		id: flowerSession,
+		requestId: firstTurn.requestId,
+	});
+	assert(
+		changed.files.some(({ path }) => path === "交接.txt"),
+		"变更卡列出交接.txt",
+	);
+	// 查看过程：右栏「伙伴往来」显示 Flower 交给一号的事、一号的步骤与回复。
+	await page.getByRole("button", { name: "查看「一号」的处理过程" }).last().click();
+	await by("delegation-view").waitFor();
+	assert.equal(await by("panel-title").textContent(), "伙伴往来");
+	await page.locator(".delegation-view-title", { hasText: "一号" }).waitFor();
+	await page.locator(".delegation-ask-label", { hasText: "Flower 交给一号" }).first().waitFor();
+	await page.locator("#delegation-view .markdown-reply", { hasText: "交接与外部文件都写好了。" }).waitFor();
+	await shot("05l-伙伴往来");
+	// 停止：一号处理中点卡片上的停止，Flower 收到「已停止」后接着回答。
+	await by("prompt").fill("再让一号慢慢整理");
+	await clickSend(page);
+	const slowRow = page.locator(".delegation-row", { hasText: "慢慢整理" });
+	await slowRow.getByRole("button", { name: "停止「一号」这次处理" }).click();
+	await idle();
+	hold.release();
+	await slowRow.locator(".delegation-meta", { hasText: "「一号」的处理已停止。" }).waitFor();
+	assert.equal(await slowRow.getByRole("button", { name: "停止「一号」这次处理" }).isHidden(), true);
+	await page.locator(".assistant-message", { hasText: "「一号」的处理已停止。" }).last().waitFor();
+	// 右栏开着时随往来追加：第二次往来写「已停止。」。
+	await page.locator("#delegation-view .message-error", { hasText: "已停止。" }).waitFor();
+	assert.equal(await page.locator(".delegation-view-meta").textContent(), "本对话里的 2 次往来");
+	if (await by("workspace-panel").isVisible()) await by("workspace-panel-close").click();
+	await by("workspace-panel").waitFor({ state: "hidden" });
+	// 深色 660 窄窗：往来卡片不溢出。
+	const themeSaved = await evaluate(() => window.flowerTheme.saved);
+	await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(660, 760));
+	await evaluate(() => window.flowerTheme.apply({ ...window.flowerTheme.saved, mode: "dark" }));
+	await until(
+		() => evaluate(() => innerWidth === 660 && document.documentElement.dataset.scheme === "dark"),
+		"切换深色窄窗",
+	);
+	await slowRow.scrollIntoViewIfNeeded();
+	assert(
+		await evaluate(() =>
+			[...document.querySelectorAll(".delegation-card")].every((node) => node.scrollWidth <= node.clientWidth),
+		),
+		"窄窗往来卡片不溢出",
+	);
+	await shot("05m-深色窄窗往来卡片");
+	await evaluate((value) => window.flowerTheme.apply(value), themeSaved);
+	await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1282, 801));
+	await until(() => evaluate(() => innerWidth === 1282), "恢复窗口尺寸");
+	mainReply = () => ({ text: "Flower 已回答。" });
+	// 回到自动化页：下一段要开着它删除伙伴，核对计划行马上改写。
+	await by("sidebar-automation").click();
+	await page.locator(".automation-plan", { hasText: "发版巡检" }).waitFor();
+	results.push(
+		"Flower 对话里交给一号：一号写工作区外时审批卡出现在这条 Flower 对话、标题写「允许「一号」…」，往来卡片写「正在处理」并可停止，回复头写「等待「一号」回复」；批准后卡片为「已回复」，交接.txt 进了这一轮的变更卡，Flower 接着回答；「查看过程」打开右栏「伙伴往来」，显示「Flower 交给一号」、一号的步骤与回复；再交一件事时点卡片上的停止，卡片写「「一号」的处理已停止。」，Flower 收到后接着回答，开着的右栏随之追加第二次往来（已停止）；深色 660 窄窗往来卡片不溢出",
 	);
 
 	step("八、删除伙伴：对话保留，之后回到 Flower 署名");

@@ -29,6 +29,9 @@
 			preview: (path, trigger) => preview(path, trigger),
 			openLink: (url) => void host.openReplyLink(url).catch(() => {}),
 		});
+		const delegationView = window.flowerDelegations.view(host, by("delegation-view"), {
+			openLink: (url) => void host.openReplyLink(url).catch(() => {}),
+		});
 		const repoMenu = by("git-repo-menu");
 		const branchMenu = by("git-branch-menu");
 		window.flowerUI.softScroll(view);
@@ -78,6 +81,7 @@
 		let targetTask;
 		// 右栏正在显示的子代理：{ session, childId }，切换到其他会话时回到文件页。
 		let subagentTarget;
+		let delegationTarget;
 		// 仓库清单（进入 Git 页、刷新与提交后重读）与各仓库未提交的说明草稿。
 		let repositories;
 		const commitDrafts = new Map();
@@ -132,7 +136,14 @@
 			tasks: "panel-tasks",
 			side: "panel-side",
 		};
-		const titles = { terminal: "终端", browser: "浏览器", tasks: "后台任务", subagent: "子代理记录", side: "侧边追问" };
+		const titles = {
+			terminal: "终端",
+			browser: "浏览器",
+			tasks: "后台任务",
+			subagent: "子代理记录",
+			delegate: "伙伴往来",
+			side: "侧边追问",
+		};
 
 		function status(text = "", error = false) {
 			const line = by("panel-status");
@@ -1340,7 +1351,8 @@
 
 		function setMode(next) {
 			mode = next;
-			const tab = mode === "subagent" ? "tasks" : mode;
+			// 子代理记录与伙伴往来都从后台任务一侧打开，页签停在「后台任务」。
+			const tab = mode === "subagent" || mode === "delegate" ? "tasks" : mode;
 			for (const [key, id] of Object.entries(tabs)) by(id).setAttribute("aria-pressed", String(key === tab));
 			by("panel-side").hidden = !sideVisible;
 			view.hidden = !["files", "git"].includes(mode);
@@ -1348,6 +1360,7 @@
 			nativeView.hidden = !["terminal", "browser"].includes(mode);
 			tasksView.hidden = mode !== "tasks";
 			by("subagent-view").hidden = mode !== "subagent";
+			by("delegation-view").hidden = mode !== "delegate";
 		}
 		for (const [key, id] of Object.entries(tabs))
 			by(id).onclick = () => {
@@ -1996,18 +2009,21 @@
 			if (panel.hidden || !["terminal", "browser"].includes(mode)) native.hide();
 			if (panel.hidden || mode !== "tasks") tasks.hide();
 			if (panel.hidden || mode !== "subagent") subagentView.hide();
+			if (panel.hidden || mode !== "delegate") delegationView.hide();
 			if (panel.hidden) return;
 			previewAdd.hidden = true;
 			editButton.hidden = true;
 			// 页面重读后没有编辑中的文件（离开前已确认或已存为草稿）。
 			editing = undefined;
 			syncEdit();
-			if (["terminal", "browser", "tasks", "subagent"].includes(mode)) {
+			if (["terminal", "browser", "tasks", "subagent", "delegate"].includes(mode)) {
 				by("panel-title").textContent = titles[mode];
 				if (mode === "tasks") {
 					tasks.show(targetTask);
 					targetTask = undefined;
 				} else if (mode === "subagent") subagentView.show(subagentTarget.session, subagentTarget.childId);
+				else if (mode === "delegate")
+					delegationView.show(delegationTarget.session, delegationTarget.toolCallId, delegationTarget.name);
 				else native.show(mode, selected);
 				return;
 			}
@@ -2363,7 +2379,7 @@
 			drag.zone.append(element("span"));
 			drag.ghost = element("div", "panel-drag-ghost");
 			// 拖动幻影取当前页签的图标与名称。
-			const current = by(tabs[mode === "subagent" ? "tasks" : mode]);
+			const current = by(tabs[mode === "subagent" || mode === "delegate" ? "tasks" : mode]);
 			drag.ghost.append(current.querySelector("svg").cloneNode(true), element("span", "", current.textContent));
 			for (const node of [drag.zone, drag.ghost]) node.setAttribute("aria-hidden", "true");
 			document.body.append(drag.zone, drag.ghost);
@@ -2456,6 +2472,24 @@
 		}
 
 		/**
+		 * 在右栏打开与一位伙伴的往来记录，定位到卡片对应的那一次。
+		 * @param {string} session 发起对话
+		 * @param {string} toolCallId 卡片对应的工具调用
+		 * @param {string} name 伙伴名字
+		 * @param {HTMLElement} [trigger] 收起时返回焦点的按钮
+		 * @returns {void}
+		 */
+		function showDelegation(session, toolCallId, name, trigger) {
+			leave(() => {
+				delegationTarget = { session, toolCallId, name };
+				setMode("delegate");
+				opener = trigger ?? toggle;
+				if (panel.hidden) display(true);
+				else void load();
+			});
+		}
+
+		/**
 		 * 从交付文件或回复中的路径进入预览；有多个同名候选时先列出候选。
 		 * @param {string} path 工作区相对路径
 		 * @param {HTMLElement} trigger 来源按钮
@@ -2477,6 +2511,14 @@
 
 		return {
 			showSubagent,
+			showDelegation,
+			/**
+			 * 往来记录的事件交给正在显示的「伙伴往来」。
+			 * @param {object} event 带 delegate 的运行事件
+			 * @param {(record: object, event: object) => void} apply 会话时间线的事件归并，用于原位追加
+			 * @returns {void}
+			 */
+			receiveDelegate: (event, apply) => delegationView.receive(event, apply),
 			/**
 			 * 子会话事件交给正在显示的子代理记录。
 			 * @param {object} event 带 parent 的运行事件
@@ -2560,6 +2602,7 @@
 				attachment = undefined;
 				choices = undefined;
 				if (mode === "subagent" && subagentTarget?.session !== next?.id) setMode("files");
+				if (mode === "delegate" && delegationTarget?.session !== next?.id) setMode("files");
 				selected = next;
 				ready = initialized;
 				folders = [];

@@ -57,7 +57,7 @@ import { acceptedFirst, finishFirstIntent, recoverFirstSessions, saveFirstIntent
 import { listAvailableModels, openModelStream } from "./gateway.mjs";
 import { createGoalDriver, restoredGoal, storedGoalDraft } from "./goal-mode.mjs";
 import { createGroupChat } from "./group-chat.mjs";
-import { judgeInput, judgePrompt, parseJudgement } from "./group-turns.mjs";
+import { finalReply, judgeInput, judgePrompt, parseJudgement } from "./group-turns.mjs";
 import { createLocalExtensions, readLocalExtensionPackage } from "./local-extensions.mjs";
 import { createMcpManager } from "./mcp.mjs";
 import { createMemory, modelRef, redact } from "./memory.mjs";
@@ -90,6 +90,7 @@ import { createNativePanelHost } from "./native-panels.mjs";
 import { nativeSearch } from "./native-search.mjs";
 import { normalizeProxy, proxyConfig, readProxySetting } from "./network-settings.mjs";
 import { detectEditors, editorLaunch, launchEditor, runnable, runsOnOpen } from "./open-with.mjs";
+import { delegationLimits, delegationReply } from "./partner-delegation.mjs";
 import { createKnowledge } from "./partner-knowledge.mjs";
 import { createPartners } from "./partners.mjs";
 import { createPermissionRules, normalizeRule } from "./permission-rules.mjs";
@@ -234,6 +235,19 @@ const storedAllows = (items) => {
 		}
 	});
 	return allows.length ? allows : undefined;
+};
+// 会话与每位伙伴的往来记录：编号不合规、伙伴重复的丢掉；没有时不写这个键。
+// 不截断：删掉的伙伴的项保留，同一对话交给过的伙伴可以超过同时存在的上限，截掉的往来会读不到、删对话时也清理不到。
+const storedDelegates = (items) => {
+	if (!Array.isArray(items)) return undefined;
+	const delegates = [];
+	for (const item of items) {
+		if (!uid.test(item?.partner) || !uid.test(item.session)) continue;
+		if (delegates.some(({ partner, session }) => partner === item.partner || session === item.session)) continue;
+		const toolAllows = storedAllows(item.toolAllows);
+		delegates.push({ partner: item.partner, session: item.session, ...(toolAllows && { toolAllows }) });
+	}
+	return delegates.length ? delegates : undefined;
 };
 const titlebarPalettes = {
 	light: { backgroundColor: "#f3f3f1", symbolColor: "#17181b" },
@@ -444,6 +458,13 @@ export function launchWorkbench() {
 	const compacting = new Set();
 	// 删除时停止等待内未结束的子代理：父会话 ID → 子会话 ID，终态写盘后再清理一次。
 	const retiredSubagents = new Map();
+	// 伙伴之间当场委派：进行中的往来（对方请求 ID → 发起会话、往来记录、工具调用编号与等待者），
+	// 对方请求在提交回帧前就结束时暂存的终态，以及发起请求已交出的次数。
+	const delegations = new Map();
+	const settledDelegations = new Map();
+	const delegationCounts = new Map();
+	// 往来记录最近一次登记的帧：读历史前照原样再登记，运行中不会改掉发起请求的归属。
+	const threadFrames = new Map();
 	const attention = createAttention();
 	// 伙伴群聊：群列表随 workbench.json 保存，群聊记录另存；每位成员在每个群一条不进会话列表的隐藏会话（lane）。
 	const groupChat = createGroupChat({
@@ -619,8 +640,8 @@ export function launchWorkbench() {
 	 * @returns {void}
 	 */
 	function recordUsage({ sessionId, owner, purpose, usage: used, outputMs, search, service, model: modelId, currency }) {
-		// 子会话的调用计入父会话的轮次，同时计为子代理调用次数。
-		const subagent = Boolean(owner && sessionId && sessionId !== owner.session);
+		// 子会话的调用计入父会话的轮次，同时计为子代理调用次数；往来记录的调用计入发起方这一轮，但不是子代理。
+		const subagent = Boolean(owner && sessionId && sessionId !== owner.session && !delegateOf(sessionId));
 		void usage
 			.add({ owner, subagent, service, model: modelId, currency, usage: used, outputMs, search })
 			.then((totals) => {
@@ -801,6 +822,86 @@ export function launchWorkbench() {
 	}
 
 	/**
+	 * 对话可以交给的伙伴名单，随 register 帧交给 worker：去掉对话所属的伙伴；自动化运行、伙伴资料读不出或名单为空时没有这个键，帧与之前相同。
+	 * @param {object} owner 会话或草稿
+	 * @returns {{delegates?: {name: string, intro: string, writeMode: string}[]}} 附加字段
+	 */
+	function delegateFrame(owner) {
+		if (owner.automation || partners.unavailable()) return {};
+		const self = partnerOf(owner)?.id;
+		const delegates = partners
+			.list()
+			.filter(({ id }) => id !== self)
+			.map(({ name, intro, writeMode }) => ({ name, intro, writeMode }));
+		return delegates.length ? { delegates } : {};
+	}
+
+	/**
+	 * 往来记录的 register 帧：发起对话的工作区、伙伴身份与模型，只开放前台与异步子代理（结果要在这次交回），
+	 * 加发起者名字与发起请求，worker 据此给【委派】说明、把写入与用量记在发起方这一轮。
+	 * @param {string} thread 往来记录的会话 ID
+	 * @param {object} owner 发起会话
+	 * @param {object} partner 被委派的伙伴
+	 * @param {string} requestId 发起请求
+	 * @returns {object} register 帧
+	 */
+	function delegateRegistration(thread, owner, partner, requestId) {
+		return {
+			session: thread,
+			workspace: withFolders(owner.workspace),
+			subagents: "inline",
+			...partnerFrame({ partner: partner.id }),
+			delegated: { by: partnerOf(owner)?.name ?? "Flower", session: owner.id, requestId },
+		};
+	}
+
+	/**
+	 * 按往来记录的会话 ID 找发起会话与那一项。
+	 * @param {string} id 会话 ID
+	 * @returns {{entry: object, delegate: object} | undefined} 不是往来记录时为空
+	 */
+	function delegateOf(id) {
+		for (const entry of workbench.sessions) {
+			const delegate = entry.delegates?.find(({ session }) => session === id);
+			if (delegate) return { entry, delegate };
+		}
+		return undefined;
+	}
+
+	/**
+	 * 往来记录的工具调用归属：发起对话的工作区，权限按伙伴当前的档（与群聊一致），「本会话允许」记在往来那一项上。
+	 * @param {string} id 往来记录的会话 ID
+	 * @returns {object | undefined} 归属；不是往来记录或伙伴已删除时为空
+	 */
+	function delegateOwner(id) {
+		const found = delegateOf(id);
+		const partner = found && partners.get(found.delegate.partner);
+		if (!partner) return undefined;
+		const { entry, delegate } = found;
+		return {
+			id,
+			workspace: entry.workspace,
+			writeMode: partner.writeMode,
+			partner: partner.id,
+			name: partner.name,
+			via: entry.id,
+			get toolAllows() {
+				return delegate.toolAllows;
+			},
+			set toolAllows(value) {
+				delegate.toolAllows = value;
+			},
+		};
+	}
+
+	/** @returns {{id: string, workspace: object}[]} 往来记录及发起对话的工作区，工作区忙碌判断用 */
+	function delegateEntries() {
+		return workbench.sessions.flatMap(({ workspace, delegates = [] }) =>
+			delegates.map(({ session }) => ({ id: session, workspace })),
+		);
+	}
+
+	/**
 	 * 搜索服务能否使用：未配置时为 unconfigured；代搜还要求所选服务商存在且没有关闭联网搜索，否则为 deleted 或 disabled。
 	 * @returns {"unconfigured" | "deleted" | "disabled" | undefined} 不能使用的原因，能用时为空
 	 */
@@ -851,10 +952,11 @@ export function launchWorkbench() {
 
 	function state() {
 		const waiting = [...approvals.values()].map(({ prompt }) => prompt);
-		const waitingSessions = new Set(waiting.map(({ session }) => session));
+		// 往来记录的审批归到发起对话：会话行据此标「待批准」。
+		const waitingSessions = new Set(waiting.map(({ session, via }) => via ?? session));
 		const questionSessions = questions.sessions();
 		// 群聊成员的审批与提问归到群：选中群时显示，群行据此标「待批准 / 待回答」。
-		const shownIn = ({ session, group }) => group ?? session;
+		const shownIn = ({ session, group, via }) => group ?? via ?? session;
 		const question = questions.current();
 		const questionMember = question && groupChat.laneOwner(question.session);
 		const group = groupChat.view(workbench.selected, workspaceTitle);
@@ -1003,6 +1105,7 @@ export function launchWorkbench() {
 						goal,
 						goalDraft: goal?.status === "paused" ? undefined : storedGoalDraft(entry.goalDraft),
 						toolAllows: storedAllows(entry.toolAllows),
+						delegates: storedDelegates(entry.delegates),
 						queue: items.length ? items : undefined,
 						queuePaused: items.length ? true : undefined,
 					};
@@ -1242,14 +1345,17 @@ export function launchWorkbench() {
 	}
 
 	/**
-	 * 工具调用的归属：会话，或群聊成员的隐藏会话（权限按伙伴当前的档，「本会话允许」记在成员上）。
+	 * 工具调用的归属：会话，群聊成员的隐藏会话（权限按伙伴当前的档，「本会话允许」记在群上），
+	 * 或伙伴之间的往来记录（同样按伙伴当前的档，「本会话允许」记在往来那一项上）。
 	 * @param {string} id 会话 ID
-	 * @returns {object} 会话或 lane 的归属
+	 * @returns {object} 会话、lane 或往来记录的归属
 	 */
 	function findOwner(id) {
 		if (typeof id === "string" && uid.test(id)) {
 			const lane = groupChat.laneOwner(id);
 			if (lane && !workbench.sessions.some((item) => item.id === id)) return lane;
+			const delegate = delegateOwner(id);
+			if (delegate) return delegate;
 		}
 		return findSession(id);
 	}
@@ -1474,7 +1580,7 @@ export function launchWorkbench() {
 	 * @returns {boolean} 是否有未结束的任务
 	 */
 	function workspaceBusy(workspaceId) {
-		return [...workbench.sessions, ...workbench.sideChats, ...laneEntries()].some(
+		return [...workbench.sessions, ...workbench.sideChats, ...laneEntries(), ...delegateEntries()].some(
 			(owner) => owner.workspace.id === workspaceId && (sessionBusy(owner.id) || subagentsBusy(owner.id)),
 		);
 	}
@@ -1513,6 +1619,117 @@ export function launchWorkbench() {
 		}
 		workbench.deletions.push(...children);
 		await cleanDeleted().catch(() => {});
+	}
+
+	/**
+	 * 发起会话把一件事交给另一位伙伴：取或建这条对话与这位伙伴的往来记录，以伙伴身份登记并提交，等对方这次做完。
+	 * 发起方这一轮取消时一并停止对方；对方没做完时抛出原因，作为工具错误交回发起方。
+	 * @param {{session: string, requestId: string, runId: string, toolCallId: string, partner: string, task: string}} frame worker 请求帧
+	 * @param {AbortSignal} signal 发起方取消
+	 * @returns {Promise<{name: string, reply: string}>} 对方的名字与交回的回复
+	 */
+	async function delegateCall(frame, signal) {
+		if (!isCurrentRun(frame)) throw new Error("当前运行已结束。");
+		const owner = workbench.sessions.find(({ id }) => id === frame.session);
+		if (!owner || owner.automation) throw new Error("只有对话里可以交给伙伴。");
+		const task = typeof frame.task === "string" ? frame.task.trim() : "";
+		if (!task || task.length > delegationLimits.task)
+			throw new Error(`交代的事不能为空，最多 ${delegationLimits.task} 字符。`);
+		if (partners.unavailable()) throw new Error(partners.unavailable());
+		const self = partnerOf(owner)?.id;
+		const others = partners.list().filter(({ id }) => id !== self);
+		const partner = others.find(({ name }) => name === frame.partner);
+		if (!partner)
+			throw new Error(
+				`没有可以交给的伙伴「${String(frame.partner ?? "")}」。可以交给：${others.map(({ name }) => name).join("、") || "（没有）"}。`,
+			);
+		const count = delegationCounts.get(frame.requestId) ?? 0;
+		if (count >= delegationLimits.perTurn)
+			throw new Error(`这一轮已经交给伙伴 ${delegationLimits.perTurn} 次，剩下的请自己完成，或请用户决定。`);
+		// 先占次数再提交：同一轮并行的几次调用不会一起越过上限；没交出去时退回。
+		delegationCounts.set(frame.requestId, count + 1);
+		let accepted;
+		let thread;
+		try {
+			requireWritableWorkbench();
+			thread = owner.delegates?.find((item) => item.partner === partner.id);
+			if (!thread) {
+				thread = { partner: partner.id, session: randomUUID() };
+				owner.delegates = [...(owner.delegates ?? []), thread];
+				await record();
+			}
+			const runtime = await prepare();
+			const registration = delegateRegistration(thread.session, owner, partner, frame.requestId);
+			threadFrames.set(thread.session, registration);
+			await runtime.call("register", registration);
+			signal.throwIfAborted();
+			accepted = await runtime.call("submit", {
+				session: thread.session,
+				input: task,
+				delegated: { toolCallId: frame.toolCallId },
+			});
+		} catch (error) {
+			delegationCounts.set(frame.requestId, Math.max(0, (delegationCounts.get(frame.requestId) ?? 1) - 1));
+			throw error;
+		}
+		const { requestId } = accepted;
+		const entry = { session: owner.id, thread: thread.session, toolCallId: frame.toolCallId, name: partner.name };
+		const event = await new Promise((resolve) => {
+			const early = settledDelegations.get(requestId);
+			if (early) {
+				settledDelegations.delete(requestId);
+				resolve(early);
+				return;
+			}
+			delegations.set(requestId, { ...entry, resolve });
+			// 发起方取消后 Main 不再回帧，等待者在对方终态时收尾；工作进程已关闭时取消失败无妨，退出时统一收尾。
+			const stop = () => void cancelDelegation(requestId).catch(() => {});
+			// 提交往返期间已经取消时监听不会再触发，这里直接停下，免得对方在用户停止之后照常干活。
+			if (signal.aborted) stop();
+			else signal.addEventListener("abort", stop, { once: true });
+		});
+		if (event.status === "succeeded") {
+			const snapshot = await readJson(join(sessionsDirectory, `${thread.session}.json`)).catch(() => undefined);
+			const text = snapshot ? finalReply(snapshot, requestId) : undefined;
+			return { name: partner.name, reply: delegationReply(text || "（没有回复正文。）") };
+		}
+		if (event.removed) throw new Error(`「${partner.name}」已删除，没有完成。`);
+		if (event.status === "cancelled") throw new Error(`「${partner.name}」的处理已停止。`);
+		if (event.status === "interrupted") throw new Error(`「${partner.name}」的处理已中断。`);
+		throw new Error(`「${partner.name}」没有完成：${event.failure?.message || "原因未知。"}`);
+	}
+
+	/**
+	 * 停止对方这一次处理：运行中的取消运行，排队中的撤出队列。发起请求不受影响，等待者在终态时收到「已停止」。
+	 * @param {string} requestId 对方的请求 ID
+	 * @returns {Promise<unknown>} 取消结果
+	 */
+	async function cancelDelegation(requestId) {
+		const active = activeRequests.get(requestId);
+		// 刚提交、排队事件还没到时按等待者记下的往来记录撤出队列。
+		const session = active?.session ?? delegations.get(requestId)?.thread;
+		if (!session) return undefined;
+		if (active?.runId) return cancelRun(session, requestId, active.runId);
+		const result = await host?.call("cancel-queued", { session, requestId });
+		return result?.status === "running" && result.runId ? cancelRun(session, requestId, result.runId) : result;
+	}
+
+	/**
+	 * 对方请求进入终态：交给等待者；提交回帧还没到时先暂存，由 delegateCall 取走。
+	 * @param {object} event terminal 事件
+	 * @param {boolean} thread 事件是否来自往来记录
+	 * @returns {void}
+	 */
+	function settleDelegation(event, thread) {
+		const waiting = delegations.get(event.requestId);
+		if (waiting) {
+			delegations.delete(event.requestId);
+			waiting.resolve({ ...event, ...(waiting.removed && { removed: true }) });
+		} else if (thread) {
+			settledDelegations.set(event.requestId, event);
+			// 提交回帧丢失时没有人来取，只留最近几条。
+			if (settledDelegations.size > 20) settledDelegations.delete(settledDelegations.keys().next().value);
+		}
 	}
 
 	function isCurrentRun({ session, child, requestId, runId }) {
@@ -2170,8 +2387,11 @@ export function launchWorkbench() {
 	 * @returns {Promise<object>} 交给工具结果的数据
 	 */
 	async function memoryCall(frame) {
-		// 群聊成员按伙伴对话处理：写自己的笔记，搜、读的范围同伙伴对话（群聊内容不在其中）。
-		const owner = workbench.sessions.find(({ id }) => id === frame.session) ?? groupChat.laneOwner(frame.session);
+		// 群聊成员与往来记录按伙伴对话处理：写自己的笔记，搜、读的范围同伙伴对话（群聊与往来内容不在其中）。
+		const owner =
+			workbench.sessions.find(({ id }) => id === frame.session) ??
+			groupChat.laneOwner(frame.session) ??
+			delegateOwner(frame.session);
 		const side = !owner && workbench.sideChats.find(({ id }) => id === frame.session);
 		if (frame.subagent || (!owner && !side)) throw new Error("只有主会话可以使用记忆。");
 		if (!isCurrentRun(frame)) throw new Error("当前运行已结束。");
@@ -2195,7 +2415,8 @@ export function launchWorkbench() {
 			partnersChanged();
 			return { ...result, scope: "partner" };
 		}
-		if (owner.automation) throw new Error("只有主会话可以修改记忆。");
+		// 往来记录交来的事不是用户亲口说的，偏好只能在用户亲自发起的对话里写（worker 已先拦下，这里兜底）。
+		if (owner.automation || owner.via) throw new Error("只有主会话可以修改记忆。");
 		const target =
 			frame.op === "save"
 				? { scope: frame.scope === "global" ? "global" : "workspace", workspaceId }
@@ -2537,8 +2758,9 @@ export function launchWorkbench() {
 			id,
 			session: owner.id,
 			...(subagent && { child: session, subagent: { childId: session, role: subagent.role } }),
-			// 群聊成员的审批在群里显示，卡片写明是哪位伙伴。
+			// 群聊成员的审批在群里显示，往来记录的审批在发起对话里显示，卡片写明是哪位伙伴。
 			...(owner.group && { group: owner.group, member: { name: owner.name, writeMode: owner.writeMode } }),
+			...(owner.via && { via: owner.via, member: { name: owner.name, writeMode: owner.writeMode } }),
 			requestId,
 			runId,
 			workspace: workspace.root,
@@ -2568,7 +2790,10 @@ export function launchWorkbench() {
 			approvals.set(id, { prompt, request, workspace, finish });
 			signal.addEventListener("abort", abort, { once: true });
 			announce();
-			remind(owner.id, `${subagent ? "子代理" : ""}需要你批准${approvalActions[request.category]}`);
+			remind(
+				owner.id,
+				`${subagent ? "子代理" : owner.via ? `「${owner.name}」` : ""}需要你批准${approvalActions[request.category]}`,
+			);
 		});
 	}
 
@@ -2590,8 +2815,8 @@ export function launchWorkbench() {
 		if (!window || window.isDestroyed() || window.isFocused()) return;
 		window.flashFrame(true);
 		if (!Notification.isSupported()) return;
-		// 群聊成员的提醒以群为标题，点开回到这个群。
-		const target = groupChat.groupOfLane(session) ?? session;
+		// 群聊成员的提醒以群为标题，点开回到这个群；往来记录的提醒回到发起对话。
+		const target = groupChat.groupOfLane(session) ?? delegateOf(session)?.entry.id ?? session;
 		const title =
 			[...workbench.sessions, ...workbench.groups.map(({ id, name }) => ({ id, title: name }))].find(
 				({ id }) => id === target,
@@ -2768,7 +2993,14 @@ export function launchWorkbench() {
 				const steered = parent ? undefined : queue.receive(event);
 				const goal = parent ? undefined : goals.event(event);
 				const visible = event.type === "tool_result" ? { ...event, text: [] } : steered ? { ...event, ...steered } : event;
-				send({ kind: "event", event: visible });
+				// 往来记录的事件带上发起对话，交给往来卡片与右栏，不进会话时间线；终态交回等待的发起方。
+				const via = parent ? undefined : delegateOf(session);
+				send({
+					kind: "event",
+					event: via ? { ...visible, delegate: { session: via.entry.id, partner: via.delegate.partner } } : visible,
+				});
+				if (type === "terminal" && !parent) settleDelegation(event, Boolean(via));
+				if (type === "terminal") delegationCounts.delete(requestId);
 				if (type === "terminal" && parent) noticeSubagent(parent, event);
 				if (type === "terminal" && !parent && groupChat.groupOfLane(session))
 					void groupChat.settleLane(event).catch((error) => log({ category: "group-turn-failed", reason: error.message }));
@@ -2811,11 +3043,17 @@ export function launchWorkbench() {
 			},
 			onReasoning(frame) {
 				if (host !== instance) return;
-				// 子会话不在侧栏，按活动子请求核对归属后带上父会话，交给父会话的子代理卡片与右栏记录。
+				// 子会话不在侧栏，按活动子请求核对归属后带上父会话，交给父会话的子代理卡片与右栏记录；往来记录带上发起对话。
 				const active = activeRequests.get(frame.requestId);
 				const parent = active?.session === frame.sessionId ? active.parent : undefined;
-				if (!parent && !workbench.sessions.some(({ id }) => id === frame.sessionId)) return;
-				send({ kind: "reasoning", ...frame, ...(parent && { parent: { sessionId: parent, childId: frame.sessionId } }) });
+				const via = !parent && delegateOf(frame.sessionId);
+				if (!parent && !via && !workbench.sessions.some(({ id }) => id === frame.sessionId)) return;
+				send({
+					kind: "reasoning",
+					...frame,
+					...(parent && { parent: { sessionId: parent, childId: frame.sessionId } }),
+					...(via && { delegate: { session: via.entry.id, partner: via.delegate.partner } }),
+				});
 			},
 			onLog: log,
 			// 工作进程已更换时仍记账：已发出的调用照常计费。
@@ -2840,6 +3078,12 @@ export function launchWorkbench() {
 				for (const { session } of activeRequests.values())
 					void automation.finish(session, "interrupted", "工作进程已关闭。").catch(() => {});
 				activeRequests.clear();
+				// 工作进程已退出，不会再有终态：等待中的往来按中断收尾，计数与暂存一并清空。
+				for (const [requestId, waiting] of delegations)
+					waiting.resolve({ requestId, status: "interrupted", ...(waiting.removed && { removed: true }) });
+				delegations.clear();
+				settledDelegations.clear();
+				delegationCounts.clear();
 				// 工作进程已退出，不会再有收尾提交，直接清理已删除父会话残留的子代理记录。
 				if (retiredSubagents.size) {
 					for (const [parent, children] of retiredSubagents) workbench.deletions.push(parent, ...children);
@@ -2891,6 +3135,7 @@ export function launchWorkbench() {
 			webCall,
 			goalCall,
 			memoryCall,
+			delegateCall,
 			runShell,
 			shellJob,
 			requestQuestion: (frame, signal) => (window && !window.isDestroyed() ? questions.request(frame, signal) : undefined),
@@ -2981,6 +3226,7 @@ export function launchWorkbench() {
 			workspace: withFolders(session.workspace),
 			subagents: session.automation ? "inline" : "full",
 			...partnerFrame(session),
+			...delegateFrame(session),
 		});
 		return runtime;
 	}
@@ -3527,7 +3773,7 @@ export function launchWorkbench() {
 			entry.finish("deny");
 			return false;
 		}
-		if ((entry.prompt.group ?? entry.prompt.session) !== workbench.selected) return false;
+		if ((entry.prompt.group ?? entry.prompt.via ?? entry.prompt.session) !== workbench.selected) return false;
 		if (!["once", "session", "always", "deny"].includes(choice)) throw new Error("无效的审批选择。");
 		if (choice === "deny") {
 			entry.finish("deny");
@@ -3865,13 +4111,22 @@ export function launchWorkbench() {
 	}
 
 	/**
-	 * 从侧栏移除会话并登记删除，连同它们的侧边追问、正文索引与中断记录；子会话记录文件随父会话清理。
-	 * 调用方负责先停止子代理、改选会话，之后保存并调用 cleanDeleted。
+	 * 从侧栏移除会话并登记删除，连同它们的侧边追问、往来记录、正文索引与中断记录；子会话记录文件随父会话清理。
+	 * 仍在处理的往来先停止，终态写盘后再清理一次。调用方负责先停止子代理、改选会话，之后保存并调用 cleanDeleted。
 	 * @param {readonly object[]} members 要删除的会话
 	 * @returns {Promise<string[]>} 子会话 ID
 	 */
 	async function forgetSessions(members) {
-		const children = await subagentIds(members);
+		const threads = members.flatMap(({ delegates = [] }) => delegates.map(({ session }) => session));
+		for (const thread of threads) {
+			bodyIndex.delete(thread);
+			threadFrames.delete(thread);
+			if (!sessionBusy(thread)) continue;
+			retiredSideChats.add(thread);
+			cancelSession(thread);
+		}
+		workbench.deletions.push(...threads.filter((thread) => !retiredSideChats.has(thread)));
+		const children = [...(await subagentIds(members)), ...(await subagentIds(threads.map((id) => ({ id }))))];
 		const deleted = new Set(members.map((entry) => entry.id));
 		workbench.sessions = workbench.sessions.filter((entry) => !deleted.has(entry.id));
 		for (const side of workbench.sideChats.filter((entry) => deleted.has(entry.parent))) dropSideChat(side);
@@ -4131,6 +4386,44 @@ export function launchWorkbench() {
 			await persistChange(previous);
 		}),
 	);
+	/**
+	 * 往来卡片的「查看过程」：在当前会话的往来记录里找到这次工具调用交出的那一轮，返回与这位伙伴在这条对话里的全部往来。
+	 * 读历史前按最近一次登记的帧再登记（运行中不改发起请求的归属）；工作进程换过时只登记工作区与身份。
+	 */
+	handle("delegation-history", async (id, toolCallId) => {
+		if (typeof toolCallId !== "string" || !toolCallId || toolCallId.length > 200) throw new Error("无效的往来。");
+		const owner = findSession(id);
+		if (id !== workbench.selected) throw new Error("会话已切换，请在当前会话操作。");
+		const runtime = await prepare();
+		for (const { partner, session } of owner.delegates ?? []) {
+			await runtime.call(
+				"register",
+				threadFrames.get(session) ?? {
+					session,
+					workspace: withFolders(owner.workspace),
+					subagents: "inline",
+					...partnerFrame({ partner }),
+				},
+			);
+			const rows = await runtime.call("history", { session });
+			const found = rows.find((row) => row.delegated?.toolCallId === toolCallId);
+			if (!found) continue;
+			const current = partners.get(partner);
+			return { session, ...(current && { partner: partnerBadge(current) }), rows, requestId: found.requestId };
+		}
+		throw new Error("这次往来的记录不在当前会话里。");
+	});
+	/** 往来卡片上的停止：只停对方这次处理；已经结束时返回 false。 */
+	handle("stop-delegation", async (id, toolCallId) => {
+		findSession(id);
+		if (id !== workbench.selected) throw new Error("会话已切换，请在当前会话操作。");
+		for (const [requestId, waiting] of delegations) {
+			if (waiting.session !== id || waiting.toolCallId !== toolCallId) continue;
+			await cancelDelegation(requestId);
+			return true;
+		}
+		return false;
+	});
 	handle("group-history", async (id) => {
 		requireSelectedGroup(id);
 		const messages = await groupChat.history(id);
@@ -4949,6 +5242,17 @@ export function launchWorkbench() {
 		// 从所在的群移出，以前的发言保留署名；它在群里的隐藏会话一并清理。
 		const lanes = groupChat.removePartner(id);
 		if (lanes.length) await retireLanes(lanes);
+		// 交给它、还没做完的往来停下，发起方收到「已删除」；往来记录保留，可以查看。
+		for (const [requestId, waiting] of delegations) {
+			if (
+				!workbench.sessions.some(({ delegates }) =>
+					delegates?.some((item) => item.session === waiting.thread && item.partner === id),
+				)
+			)
+				continue;
+			waiting.removed = true;
+			void cancelDelegation(requestId).catch(() => {});
+		}
 		await memory
 			.removePartner(id)
 			.catch((error) => log({ category: "partner-notes-remove-failed", reason: error.message }));
@@ -5739,7 +6043,7 @@ export function launchWorkbench() {
 	}
 
 	function workspaceHasRunning(workspace) {
-		return [...workbench.sessions, ...workbench.sideChats, ...laneEntries()].some(
+		return [...workbench.sessions, ...workbench.sideChats, ...laneEntries(), ...delegateEntries()].some(
 			({ id, workspace: space }) => space.id === workspace && (sessionBusy(id) || subagentsBusy(id)),
 		);
 	}
@@ -6289,6 +6593,7 @@ export function launchWorkbench() {
 			workspace: withFolders(workspace),
 			subagents: "full",
 			...partnerFrame(owner),
+			...delegateFrame(owner),
 		});
 		const goal = goals.marker(owner);
 		let first;
@@ -6606,6 +6911,8 @@ export function launchWorkbench() {
 		// 群聊成员的审批卡、提问卡上的「取消任务」停下这一轮。
 		const group = groupChat.groupOfLane(id);
 		if (group) return groupChat.stop(group);
+		// 往来记录审批卡上的「取消任务」只停对方这次处理，发起方收到「已停止」后接着做。
+		if (delegateOf(id)) return cancelDelegation(requestId);
 		findSession(id);
 		if (!host) throw new Error("工作进程已关闭");
 		// 用户主动停止后队列暂停，避免下一条消息立即开始。

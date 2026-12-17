@@ -15,6 +15,7 @@ import { createLocalExtensions } from "./local-extensions.mjs";
 import { createMemoryTools, memoryFrom, memoryGuide, memoryPrompt, partnerMemoryGuide } from "./memory-tools.mjs";
 import { createTrailerFilter, usedEntries } from "./memory-used.mjs";
 import { isFailureText } from "./model-failure.mjs";
+import { createDelegationTool, delegatedFrom, delegatedPrompt, delegatesFrom } from "./partner-delegation.mjs";
 import { createKnowledge } from "./partner-knowledge.mjs";
 import {
 	approvedNote,
@@ -169,6 +170,7 @@ const browserPrompt =
  * @param {{notes: string, tool: boolean}} [memory] 记忆段（个人资料、偏好与伙伴笔记，排在 FLOWER.md 之后）与是否授予 memory 工具
  * @param {{name: string, intro: string, persona: string}} [partner] 伙伴对话所属的伙伴，子代理与侧边追问为空
  * @param {{name: string, members: {name: string, intro: string}[]}} [group] 群聊成员会话所在的群，其余会话为空
+ * @param {string} [delegatedBy] 往来记录的发起者名字，其余会话为空
  * @returns {string} 系统提示
  */
 function composePrompt(
@@ -182,13 +184,14 @@ function composePrompt(
 	memory = { notes: "", tool: false },
 	partner = undefined,
 	group = undefined,
+	delegatedBy = undefined,
 ) {
 	const sections = [basePrompt, webPrompt];
 	if (shell) sections.push(`命令环境：${shell}。`);
 	if (folders.length) sections.push(folders.join("\n"));
 	if (role) sections.push(subagentPrompt, role.prompt);
 	else if (readOnly) sections.push(sidePrompt);
-	else
+	else if (!delegatedBy)
 		sections.push(
 			// 群聊成员不操作右栏浏览器（浏览器只跟着当前会话），也就不给浏览器说明。
 			...(group ? [] : [browserPrompt]),
@@ -205,6 +208,8 @@ function composePrompt(
 				.join("\n"),
 		);
 	if (partner && group) sections.push(groupPrompt(group));
+	// 往来记录不操作浏览器、不向用户提问，上面两段说明都不给，改由【委派】段写明。
+	if (partner && delegatedBy) sections.push(delegatedPrompt(delegatedBy));
 	if (memory.tool) sections.push(partner ? partnerMemoryGuide : memoryGuide);
 	if (plan) sections.push(plan === "division" ? divisionPrompt : planPrompt);
 	if (objective) sections.push(goalPrompt(objective));
@@ -657,14 +662,18 @@ function commandTools(session, workspace, link, readOnly, planned) {
 }
 
 /**
- * 命令与浏览器步骤在执行过程里显示的说明：取结果第一行，如「退出码 0 · 用时 1.2 秒 · 编号 1a2b3c4d」「已点击「登录」」。
+ * 命令与浏览器步骤在执行过程里显示的说明：取结果第一行，如「退出码 0 · 用时 1.2 秒 · 编号 1a2b3c4d」「已点击「登录」」；
+ * 交给伙伴只在没做完时取，作为往来卡片上的原因。
  * @param {object} step 工具步骤
  * @param {object[]} results 请求的工具结果
- * @returns {object} 步骤，命令与浏览器步骤带 note
+ * @returns {object} 步骤，命令、浏览器与没做完的交给伙伴步骤带 note
  */
 function stepWithNote(step, results) {
-	if (step.toolName !== "run_command" && step.toolName !== "browser") return step;
-	const first = results.find(({ toolCallId }) => toolCallId === step.toolCallId)?.text?.[0];
+	const result = results.find(({ toolCallId }) => toolCallId === step.toolCallId);
+	// 交给伙伴没做完时，往来卡片写明原因（如已停止、伙伴已删除）。
+	if (step.toolName === "ask_partner" && !result?.isError) return step;
+	if (!["run_command", "browser", "ask_partner"].includes(step.toolName)) return step;
+	const first = result?.text?.[0];
 	return typeof first === "string" ? { ...step, note: first.split("\n", 1)[0].slice(0, 80) } : step;
 }
 
@@ -761,6 +770,19 @@ function goalCall(session, op, fields, signal) {
 }
 
 /**
+ * 交给 Main 把一件事交给另一位伙伴，等对方做完返回它的回复。
+ * @param {string} session 发起的会话
+ * @param {{toolCallId: string, partner: string, task: string}} fields 已校验的参数与工具调用编号
+ * @param {AbortSignal} [signal] 取消信号：发起方这一轮取消时 Main 一并停止对方
+ * @returns {Promise<{name: string, reply: string}>} 对方的名字与交回的回复
+ */
+function delegateCall(session, fields, signal) {
+	const run = running.get(session);
+	if (!run) return Promise.reject(new Error("当前运行已结束。"));
+	return hostCall("delegate", { session, requestId: run.requestId, runId: run.runId, ...fields }, signal);
+}
+
+/**
  * 交给 Main 处理一次记忆操作（保存、更新、删除偏好，搜索与读取过往会话）。
  * @param {string} session 发起的会话
  * @param {string} op 操作
@@ -785,9 +807,10 @@ async function memoryCall(session, op, fields, signal) {
 }
 
 /**
- * 注册帧里的伙伴身份与模型：格式不对的字段丢弃，侧边追问不带。都没有时为空，会话按普通会话处理。
+ * 注册帧里的伙伴身份与模型、可以交给的伙伴名单与往来记录的发起者：格式不对的字段丢弃，侧边追问不带。
+ * 都没有时为空，会话按普通会话处理。
  * @param {object} frame register 帧
- * @returns {{partner?: object, modelRef?: object} | undefined} 伙伴对话的资料
+ * @returns {{partner?: object, modelRef?: object, group?: object, delegates?: object[], delegated?: object} | undefined} 会话的资料
  */
 function partnerProfile(frame) {
 	if (frame.readOnly === true) return undefined;
@@ -807,8 +830,17 @@ function partnerProfile(frame) {
 				.filter((member) => typeof member?.name === "string")
 				.map((member) => ({ name: member.name, intro: typeof member.intro === "string" ? member.intro : "" })),
 		};
-	return partner || modelRef
-		? { ...(partner && { partner }), ...(modelRef && { modelRef }), ...(group && { group }) }
+	const delegates = delegatesFrom(frame.delegates);
+	// 往来记录一定是伙伴身份的会话；群聊成员不会被委派。
+	const delegated = partner && !group ? delegatedFrom(frame.delegated) : undefined;
+	return partner || modelRef || delegates.length
+		? {
+				...(partner && { partner }),
+				...(modelRef && { modelRef }),
+				...(group && { group }),
+				...(delegates.length && { delegates }),
+				...(delegated && { delegated }),
+			}
 		: undefined;
 }
 
@@ -820,6 +852,8 @@ function partnerProfile(frame) {
  */
 async function spokenTexts(session, side) {
 	if (side) return { reason: "侧边追问只能查看记忆。" };
+	// 往来记录也只开放 inline 子代理，先于自动化判断，免得说成自动化运行。
+	if (sessionProfiles.get(session)?.delegated) return { reason: "这一轮不是用户亲自发的消息。" };
 	if (subagentScopes.get(session) === "inline") return { reason: "自动化运行只能查看记忆。" };
 	const run = running.get(session);
 	if (!run) return { reason: "当前运行已结束。" };
@@ -1094,9 +1128,21 @@ function init(frame) {
 							: requestApproval(scope.sessionId, workspace.id, request, signal, scope.parent);
 			// 进入写入工具时绑定账本归属，取消事件可能先于已经落盘的写入回执。
 			// 子代理的写入计入派发它（或由模型发起续跑）的父请求，变更卡、撤销与回到此处沿用父会话账本。
+			// 往来记录（含它派出的子代理）的写入与用量同理记在发起方这一轮，变更卡与撤销在发起对话里。
+			const delegated = profile?.delegated;
+			const ledgerOwner = delegated?.session ?? owner;
+			const delegateGrant =
+				!scope.parent &&
+				!side &&
+				!planGrant &&
+				!profile?.group &&
+				!delegated &&
+				scopeName === "full" &&
+				Boolean(profile?.delegates?.length);
 			const ledgerRequest = () => {
 				const run = running.get(scope.sessionId);
 				if (!run) return;
+				if (delegated) return async () => delegated.requestId;
 				if (!scope.parent) return async () => run.requestId;
 				const { childId } = scope.parent;
 				return async () => (await runtime.listSubagents(owner)).find(({ link }) => link.childId === childId)?.requestId;
@@ -1134,7 +1180,10 @@ function init(frame) {
 					// 与写入账本相同的归属：子代理计入派出它的父请求，手动压缩不在运行中，没有归属。
 					const resolve = ledgerRequest();
 					const requestId = resolve && (await resolve());
-					const owned = requestId && { session: scope.parent ? owner : scope.sessionId, requestId };
+					const owned = requestId && {
+						session: delegated?.session ?? (scope.parent ? owner : scope.sessionId),
+						requestId,
+					};
 					return streamModel(
 						current,
 						projected,
@@ -1167,7 +1216,7 @@ function init(frame) {
 								request &&
 								(async (receipt) => {
 									const id = await request();
-									if (id) await recordTurnChanges(sessionsDirectory, workspace, owner, id, receipt);
+									if (id) await recordTurnChanges(sessionsDirectory, workspace, ledgerOwner, id, receipt);
 								})
 							);
 						},
@@ -1184,7 +1233,7 @@ function init(frame) {
 									async prepare(change) {
 										const id = await request();
 										if (!id) throw new Error("无法登记本轮文件变更，文件未改动。");
-										return beginFileChange(sessionsDirectory, workspace, owner, id, change);
+										return beginFileChange(sessionsDirectory, workspace, ledgerOwner, id, change);
 									},
 									commit: finishFileChange,
 									discard: discardFileChange,
@@ -1197,7 +1246,8 @@ function init(frame) {
 					.filter(({ name }) => !readOnly || !["write_report", "edit_file", "write_file"].includes(name))
 					.filter(({ name }) => !planGrant || !planHiddenTools.includes(name))
 					.concat(
-						readOnly || scope.parent
+						// 往来记录不能向用户提问：缺信息写在回复里，由发起方转告。
+						readOnly || scope.parent || delegated
 							? []
 							: createQuestionTool((questions, signal) => askQuestion(scope.sessionId, questions, signal)),
 						divisionGrant
@@ -1209,6 +1259,10 @@ function init(frame) {
 								? createPlanTool(planned)
 								: [],
 						goalGrant ? createGoalTools((op, fields, signal) => goalCall(scope.sessionId, op, fields, signal)) : [],
+						// 只有对话的主会话能交给伙伴：计划消息、群聊成员、自动化运行（inline）与往来记录自己都不给，名单为空时也不给。
+						delegateGrant
+							? createDelegationTool(profile.delegates, (fields, signal) => delegateCall(scope.sessionId, fields, signal))
+							: [],
 						memoryTool
 							? createMemoryTools(
 									(op, fields, signal) => memoryCall(scope.sessionId, op, fields, signal),
@@ -1223,8 +1277,8 @@ function init(frame) {
 									read: !side,
 									search: Boolean(web?.provider) && !web?.native,
 								}),
-						// 一个会话一个网页：子代理并行操作会互相打乱页面，侧边追问没有审批卡，群聊成员不在当前会话里，都不提供。
-						scope.parent || side || profile?.group
+						// 一个会话一个网页：子代理并行操作会互相打乱页面，侧边追问没有审批卡，群聊成员与往来记录不在当前会话里，都不提供。
+						scope.parent || side || profile?.group || delegated
 							? []
 							: browserTool(scope.sessionId, workspace.id, {
 									screenshot: (choice?.model ?? model).input?.includes("image") ?? false,
@@ -1253,6 +1307,7 @@ function init(frame) {
 					},
 					scope.parent ? undefined : profile?.partner,
 					scope.parent ? undefined : profile?.group,
+					scope.parent ? undefined : delegated?.by,
 				),
 				// 子会话的声明会被运行时忽略，这里也只给登记了开放范围的父会话。
 				...(scopeName && {
@@ -1418,8 +1473,22 @@ async function historyRows(session, snapshot) {
 		const thoughts = thoughtsOf(record);
 		const archivedUsage = usageOf(record);
 		const artifacts = turnArtifacts(record);
-		const { input, file, attachments, requestId, runId, status, text, skill, agent, plan, approve, goal, memoryUsed } =
-			requestHistory.display(session, record);
+		const {
+			input,
+			file,
+			attachments,
+			requestId,
+			runId,
+			status,
+			text,
+			skill,
+			agent,
+			plan,
+			approve,
+			goal,
+			memoryUsed,
+			delegated,
+		} = requestHistory.display(session, record);
 		const plans = plansOf.get(requestId);
 		const subagentResults = children.size ? deliveredSubagents(snapshot, record, children) : [];
 		rememberAttachments(session, record.attachments);
@@ -1458,6 +1527,8 @@ async function historyRows(session, snapshot) {
 			...(thoughts.length && { thoughts }),
 			...(archivedUsage && { archivedUsage }),
 			...(memoryUsed && { memoryUsed }),
+			// 往来记录的一轮带发起者与发起方的工具调用编号，右栏据此定位。
+			...(delegated && { delegated }),
 		};
 	});
 }
@@ -1551,6 +1622,7 @@ port.on("message", async ({ data: frame }) => {
 			"shell-job-result",
 			"goal-result",
 			"memory-result",
+			"delegate-result",
 		].includes(frame.type)
 	) {
 		hostCalls.get(frame.id)?.(frame);
@@ -1684,6 +1756,15 @@ port.on("message", async ({ data: frame }) => {
 							// 群聊成员的原文由 Main 拼了别人的发言，只有 spoken 是用户在群里亲口说的，记忆判定按它。
 							...(sessionProfiles.get(frame.session)?.group && {
 								group: typeof frame.group?.spoken === "string" ? { spoken: frame.group.spoken } : {},
+							}),
+							// 往来记录交来的事不是用户亲口说的；记下发起方的工具调用编号，右栏按它定位这一轮。
+							...(sessionProfiles.get(frame.session)?.delegated && {
+								delegated: {
+									by: sessionProfiles.get(frame.session).delegated.by,
+									...(typeof frame.delegated?.toolCallId === "string" && {
+										toolCallId: frame.delegated.toolCallId.slice(0, 200),
+									}),
+								},
 							}),
 							...(note && { note }),
 						},

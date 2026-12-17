@@ -81,3 +81,13 @@ test("参考资料工具写明搜索的关键词，或读取的资料与位置",
 	assert.equal(describeToolCall("knowledge", { document: "手册.pdf", offset: 1200 }), "手册.pdf · 位置 1200");
 	assert.equal(describeToolCall("knowledge", {}), undefined);
 });
+
+test("交给伙伴写明伙伴的名字与交代的事首行", () => {
+	assert.equal(
+		describeToolCall("ask_partner", { partner: "执行", task: "把 a.txt 改成 B\n改完告诉我" }),
+		"执行：把 a.txt 改成 B",
+	);
+	assert.equal(describeToolCall("ask_partner", { partner: "执行", task: "字".repeat(70) }), `执行：${"字".repeat(60)}`);
+	assert.equal(describeToolCall("ask_partner", { partner: "执行" }), "执行");
+	assert.equal(describeToolCall("ask_partner", { task: "改" }), undefined);
+});

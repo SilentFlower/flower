@@ -21,6 +21,8 @@ export async function launchDesktop(root, { version = "test", safeStorage = {} }
 	const children = new Set();
 	// 一次性的工作进程调用故障：返回错误文字时该帧不送达，Main 收到同名错误响应。
 	let failWorkerCall;
+	// 一次性的工作进程调用暂扣：命中的帧等放行后才送达，用来构造「调用往返期间」的时序。
+	let holdWorkerCall;
 	const clipboardWrites = [];
 	let clipboardItems = [];
 	class FixtureClipboardItem {
@@ -260,6 +262,12 @@ export async function launchDesktop(root, { version = "test", safeStorage = {} }
 			fork(entry) {
 				const child = fork(bootstrap, [pathToFileURL(entry).href], { stdio: ["ignore", "ignore", "inherit", "ipc"] });
 				child.postMessage = (message) => {
+					if (holdWorkerCall?.match(message)) {
+						const hold = holdWorkerCall;
+						holdWorkerCall = undefined;
+						hold.capture(() => child.send(message));
+						return true;
+					}
 					const error = failWorkerCall?.(message);
 					if (!error) return child.send(message);
 					failWorkerCall = undefined;
@@ -400,6 +408,26 @@ export async function launchDesktop(root, { version = "test", safeStorage = {} }
 		 */
 		failNextWorkerCall(match) {
 			failWorkerCall = match;
+		},
+		/**
+		 * 扣住下一条匹配的 Main→工作进程调用，放行后才送达，用于构造调用往返期间的时序（如提交还没返回时发起方已停止）。
+		 * @param {(frame: object) => boolean} match 命中时扣住，只生效一次
+		 * @returns {{held: Promise<void>, release(): void}} 扣住时兑现的 held 与放行函数
+		 */
+		holdNextWorkerCall(match) {
+			let deliver;
+			let captured;
+			const held = new Promise((done) => {
+				captured = done;
+			});
+			holdWorkerCall = {
+				match,
+				capture(send) {
+					deliver = send;
+					captured();
+				},
+			};
+			return { held, release: () => deliver?.() };
 		},
 		/** 向 Main 注入一帧工作进程消息，用于构造真实运行难以触发的时序（如停止后仍未结束的子代理）。 */
 		injectWorkerMessage(frame) {

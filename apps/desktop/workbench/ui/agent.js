@@ -88,6 +88,8 @@ window.agentUI = (() => {
 		report_to_parent: ["正在汇报", "已汇报", "汇报", "次汇报"],
 		// 记忆的目标已写明操作，如「记住 · 金额用万元」「搜索记忆 · 预算表」。
 		memory: ["", "", "使用", "次记忆"],
+		// 交给伙伴的目标是「名字：交代的事」，如「交给 执行：把 a.txt 改成 B」。
+		ask_partner: ["正在交给", "已交给", "交给", "次伙伴"],
 	};
 	const otherAction = ["正在调用工具", "已调用工具", "调用工具"];
 	const endings = {
@@ -1331,6 +1333,7 @@ window.agentUI = (() => {
 		"web_search",
 		"browser",
 		"memory",
+		"ask_partner",
 	]);
 	/** 展示用目标只保留最后一级，完整路径放在悬停提示。@param {object} step 工具步骤 @returns {string} 目标名 */
 	const targetName = ({ toolName, target }) =>
@@ -1724,12 +1727,14 @@ window.agentUI = (() => {
 			actions.paths?.menu,
 			actions.artifactInfo,
 		);
-		// 子代理卡片紧随派发它的工具步骤；带入结果的标签在回复头下方。
+		// 子代理卡片紧随派发它的工具步骤；带入结果的标签在回复头下方。交给伙伴的往来卡片同样紧随工具步骤。
 		const subagents = actions.subagents && window.flowerSubagents.card(actions.subagents);
+		const delegations = actions.delegations && window.flowerDelegations.card(actions.delegations);
 		reply.append(head);
 		if (subagents) reply.append(subagents.delivered);
 		reply.append(steps.node);
 		if (subagents) reply.append(subagents.node);
+		if (delegations) reply.append(delegations.node);
 		// 计划审阅卡紧随正文；内容来自会话历史，运行中不显示。
 		const plans =
 			actions.plans &&
@@ -1940,16 +1945,23 @@ window.agentUI = (() => {
 				}
 				// 等待时只保留标题状态和可操作的问题。工具历史在真正收到结果后再显示。
 				// 已由子代理卡片展示的派发不再列为步骤，同一子代理只出现一次；模型的查看、停止等控制仍列出。
+				// 交给伙伴的调用都由往来卡片展示。
 				const dispatched = new Set(subagents ? actions.subagents.rows().map(({ toolCallId }) => toolCallId) : []);
-				const card = ({ toolName, toolCallId }) => toolName === "subagent" && dispatched.has(toolCallId);
+				const card = ({ toolName, toolCallId }) =>
+					(toolName === "subagent" && dispatched.has(toolCallId)) || (Boolean(delegations) && toolName === "ask_partner");
+				const awaiting =
+					delegations && window.flowerDelegations.waiting(record.steps ?? [], actions.delegations.partners());
 				steps.update(
 					(record.steps ?? []).filter((step) => !card(step) && (step.toolName !== "ask_user_question" || step.endedAt)),
 					record,
-					record.steps?.some((step) => card(step) && !step.endedAt) ? "等待子代理回报" : reasoning ? "正在思考" : undefined,
+					record.steps?.some((step) => step.toolName === "subagent" && card(step) && !step.endedAt)
+						? "等待子代理回报"
+						: (awaiting ?? (reasoning ? "正在思考" : undefined)),
 				);
 				deliveries.update(record.artifacts ?? []);
 				plans?.update(record);
 				subagents?.update(record);
+				delegations?.update(record);
 				changes?.update(record);
 			},
 		};

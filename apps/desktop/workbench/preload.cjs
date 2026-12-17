@@ -209,6 +209,8 @@ contextBridge.exposeInMainWorld("flower", {
 	subagents: (session) => invoke("subagents", session),
 	subagentHistory: (session, child) => invoke("subagent-history", session, child),
 	controlSubagent: (session, control) => invoke("subagent-control", session, control),
+	delegationHistory: (session, toolCallId) => invoke("delegation-history", session, toolCallId),
+	stopDelegation: (session, toolCallId) => invoke("stop-delegation", session, toolCallId),
 	contextUsage: (session) => invoke("context-usage", session),
 	searchSessions: (query) => invoke("search-sessions", query),
 	resumeInterrupted: (ids) => invoke("resume-interrupted", ids),

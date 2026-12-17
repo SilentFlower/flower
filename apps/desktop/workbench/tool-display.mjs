@@ -96,6 +96,12 @@ export function describeToolCall(toolName, args, attachmentName, labelPath = (pa
 		const name = field(args.document);
 		return name && (Number.isSafeInteger(args.offset) && args.offset > 0 ? `${name} · 位置 ${args.offset}` : name);
 	}
+	// 交给伙伴：「名字：交代的事首行」，往来卡片按开头的名字找头像。
+	if (toolName === "ask_partner") {
+		const name = field(args.partner);
+		const task = field(args.task)?.split("\n", 1)[0].trim();
+		return name && (task ? `${name}：${Array.from(task).slice(0, 60).join("")}` : name);
+	}
 	const target = display(field(args.path));
 	const sheet = toolName === "analyze_excel" ? field(args.sheet) : undefined;
 	return target && sheet ? `${target} · ${sheet}` : target;

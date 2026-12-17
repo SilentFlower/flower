@@ -1,0 +1,220 @@
+/* 发起方回复里的往来卡片：一次交给伙伴一行，头像、名字与交代的事、状态，右侧查看过程与停止。 */
+.delegation-card {
+	box-sizing: border-box;
+	inline-size: 100%;
+	/* 交代的事不换行，需显式允许收窄，否则窄窗出现横向滚动。 */
+	min-inline-size: 0;
+	max-inline-size: 620px;
+	margin-block: 6px;
+	border: 1px solid var(--line);
+	border-radius: var(--radius);
+	background: var(--surface);
+	font-size: 13px;
+}
+
+.delegation-rows {
+	margin: 0;
+	padding: 2px 12px;
+	list-style: none;
+}
+
+.delegation-row {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	min-width: 0;
+	padding: 8px 0;
+	border-top: 1px solid var(--line);
+}
+
+.delegation-row:first-child {
+	border-top: 0;
+}
+
+.delegation-face {
+	display: inline-flex;
+	flex: none;
+}
+
+.delegation-avatar.partner-avatar {
+	width: 28px;
+	height: 28px;
+}
+
+.delegation-initial {
+	color: var(--muted);
+	font-size: 13px;
+	font-weight: 600;
+}
+
+.delegation-body {
+	flex: 1;
+	min-width: 0;
+}
+
+.delegation-title {
+	display: flex;
+	gap: 6px;
+	min-width: 0;
+	margin: 0;
+	white-space: nowrap;
+}
+
+.delegation-name {
+	flex: none;
+	font-weight: 600;
+}
+
+.delegation-task {
+	min-width: 0;
+	overflow: hidden;
+	color: var(--muted);
+	text-overflow: ellipsis;
+}
+
+.delegation-meta {
+	margin: 2px 0 0;
+	overflow: hidden;
+	color: var(--muted);
+	font-size: 12px;
+	font-variant-numeric: tabular-nums;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.delegation-row[data-state="failed"] .delegation-meta,
+.delegation-row[data-state="stopped"] .delegation-meta {
+	color: var(--danger);
+}
+
+.delegation-note:empty {
+	display: none;
+}
+
+.delegation-open.button {
+	flex: none;
+	min-height: 26px;
+	padding: 0 8px;
+	font-size: 12px;
+}
+
+.delegation-stop.button {
+	display: grid;
+	flex: none;
+	place-items: center;
+	inline-size: 26px;
+	block-size: 26px;
+	min-height: 26px;
+	padding: 0;
+	border-radius: 50%;
+}
+
+.delegation-stop .icon {
+	width: 14px;
+	height: 14px;
+}
+
+.delegation-stop.button[hidden] {
+	display: none;
+}
+
+/* 右栏「伙伴往来」：头部头像与名字，下面逐轮显示交代的事与对方的处理，只能查看。 */
+#delegation-view:not([hidden]) {
+	display: grid;
+	grid-template-rows: minmax(0, 1fr);
+	min-height: 0;
+	height: 100%;
+	font-size: 13px;
+}
+
+.delegation-scroll {
+	min-height: 0;
+	overflow: auto;
+	padding: 12px 14px 16px;
+}
+
+.delegation-view-head {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	min-width: 0;
+}
+
+.delegation-view-heading {
+	min-width: 0;
+}
+
+.delegation-view-title {
+	margin: 0;
+	overflow-wrap: anywhere;
+	font-size: var(--text-l);
+}
+
+.delegation-view-meta,
+.delegation-view-note {
+	margin: 2px 0 0;
+	color: var(--muted);
+	font-size: 12px;
+}
+
+.delegation-view-note {
+	margin-top: 8px;
+}
+
+.delegation-view-status:empty {
+	display: none;
+}
+
+.delegation-round {
+	margin-top: 12px;
+}
+
+.delegation-round + .delegation-round {
+	padding-top: 12px;
+	border-top: 1px solid var(--line);
+}
+
+.delegation-ask {
+	padding: 8px 10px;
+	border-radius: var(--radius);
+	background: var(--wash);
+}
+
+.delegation-ask-label {
+	margin: 0 0 2px;
+	color: var(--muted);
+	font-size: 12px;
+}
+
+.delegation-ask-text {
+	margin: 0;
+	overflow-wrap: anywhere;
+	white-space: pre-wrap;
+}
+
+.delegation-round .step-list {
+	width: 100%;
+}
+
+.delegation-round .message-text {
+	margin-top: 8px;
+}
+
+.delegation-round .reasoning-preview {
+	margin: 6px 0 0;
+}
+
+/* 窄窗：「查看过程」与停止换到下一行，卡片内不出现横向滚动。 */
+@media (max-width: 660px) {
+	.delegation-row {
+		flex-wrap: wrap;
+	}
+
+	.delegation-body {
+		flex-basis: calc(100% - 36px);
+	}
+
+	.delegation-open.button {
+		margin-left: 36px;
+	}
+}

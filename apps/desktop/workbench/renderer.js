@@ -635,6 +635,11 @@ const thread = agentUI.thread(
 				return result;
 			},
 		},
+		delegations: {
+			partners: () => state?.partners ?? [],
+			open: (toolCallId, name, trigger) => workspacePanel.showDelegation(session, toolCallId, name, trigger),
+			stop: (toolCallId) => ui.stopDelegation(session, toolCallId),
+		},
 		turnChanges: {
 			inspect: (id) => ui.turnChanges(session, id),
 			undo: async (id, paths) => {
@@ -2465,6 +2470,8 @@ function receiveSubagent(event) {
 function receive(event) {
 	if (!event?.sessionId || sideChat.receive(event) || groupPane.receive(event)) return;
 	if (event.parent) return receiveSubagent(event);
+	// 往来记录的事件只更新右栏「伙伴往来」；发起方的往来卡片随发起这一轮自己的工具步骤更新。
+	if (event.delegate) return workspacePanel.receiveDelegate(event, applyEvent);
 	const { sessionId, requestId, type } = event;
 	if (type === "terminal" && !timelines.has(sessionId)) return;
 	const timeline = timelineFor(sessionId);
@@ -2527,6 +2534,12 @@ function receiveToolOutput(message) {
 
 function receiveReasoning(message) {
 	if (message.parent) return receiveSubagentReasoning(message);
+	if (message.delegate)
+		return workspacePanel.receiveDelegate({ ...message, type: "reasoning" }, (record) => {
+			if (record.status !== "running") return;
+			record.reasoning = message.text;
+			record.thinking = message.detail;
+		});
 	const { sessionId, requestId, text, detail } = message;
 	const record = timelines.get(sessionId)?.requests.get(requestId);
 	if (!record || record.status !== "running") return;
