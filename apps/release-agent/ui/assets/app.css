@@ -3451,7 +3451,7 @@ dialog::backdrop {
 	background: var(--blue-dim);
 	white-space: nowrap;
 }
-.dep-pill.waiting {
+.dep-pill.is-waiting {
 	color: var(--amber);
 	background: var(--amber-bg);
 }
@@ -3512,7 +3512,11 @@ dialog::backdrop {
 .chain-node {
 	display: flex;
 	flex-direction: column;
+	align-items: stretch;
 	gap: 4px;
+	width: 100%;
+	min-width: 0;
+	overflow: hidden;
 	padding: 10px 12px;
 	border-radius: 10px;
 	border: 1px solid var(--line);
@@ -3531,7 +3535,7 @@ a.chain-node:hover {
 	border-color: var(--brand);
 	background: var(--blue-dim);
 }
-.chain-node.waiting {
+.chain-node.is-waiting {
 	border-color: #e6b86a;
 	background: #fffaf0;
 }
@@ -3539,10 +3543,19 @@ a.chain-node:hover {
 	display: flex;
 	align-items: center;
 	gap: 6px;
+	width: 100%;
+	min-width: 0;
 	font-size: 12.5px;
+}
+.chain-node-top b {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
 }
 .chain-node-top .badge {
 	margin-left: auto;
+	flex-shrink: 0;
 	font-size: 11px;
 	padding: 1px 6px;
 }
@@ -3550,6 +3563,8 @@ a.chain-node:hover {
 	display: flex;
 	align-items: center;
 	gap: 6px;
+	width: 100%;
+	min-width: 0;
 	font-size: 11.5px;
 	color: var(--muted);
 	overflow: hidden;
@@ -3560,6 +3575,8 @@ a.chain-node:hover {
 	color: var(--body);
 }
 .chain-node-title {
+	flex: 1;
+	min-width: 0;
 	overflow: hidden;
 	text-overflow: ellipsis;
 	white-space: nowrap;

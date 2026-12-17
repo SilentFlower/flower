@@ -78,12 +78,84 @@ describe("ACK 只读查询", () => {
 		[{ namespace: "kube-system", resource: "pods" }, "不在允许范围内"],
 		[{ namespace: "kube-system", resource: "ingresses" }, "不在允许范围内"],
 		[{ namespace: "xhgj-ai", resource: "ingresses", name: "../other" }, "资源名不合法"],
-		[{ namespace: "xhgj-ai", resource: "secrets" }, "不支持的资源类型"],
+		[{ namespace: "xhgj-ai", resource: "nodes" }, "不支持的资源类型"],
 		[{ namespace: "xhgj-ai", resource: "pods", name: "a; rm -rf /" }, "资源名不合法"],
 	])("越出白名单的查询直接拒绝,不执行命令:%o", async (query, message) => {
 		const { calls, run } = fakeRun("{}");
 		await expect(createAckReader(() => ack, run).get(query)).rejects.toThrow(message);
 		expect(calls).toHaveLength(0);
+	});
+
+	it("查 secrets 列表只返回名称、类型与排序后的顶层键名，点查保留嵌套 JSON 键名且强制脱敏叶子与注解", async () => {
+		const listPayload = [
+			{
+				kind: "Secret",
+				type: "Opaque",
+				metadata: { name: "ai-xhgj-llm-gateway-workflow-credentials" },
+				data: { "service-token": "<REDACTED>", "credentials.json": { "customer-brand-mapping": "<REDACTED>" } },
+			},
+		];
+		const listOut = JSON.parse(
+			await createAckReader(() => ack, fakeRun(JSON.stringify(listPayload)).run).get({
+				namespace: "xhgj-ai",
+				resource: "secrets",
+			}),
+		);
+		expect(listOut.items).toEqual([
+			{
+				name: "ai-xhgj-llm-gateway-workflow-credentials",
+				type: "Opaque",
+				keys: ["credentials.json", "service-token"],
+			},
+		]);
+
+		const pointPayload = {
+			apiVersion: "v1",
+			kind: "Secret",
+			type: "Opaque",
+			metadata: {
+				name: "ai-xhgj-llm-gateway-workflow-credentials",
+				annotations: {
+					"kubectl.kubernetes.io/last-applied-configuration": '{"data":{"service-token":"raw-secret"}}',
+					owner: "platform",
+				},
+			},
+			data: {
+				"credentials.json": {
+					"customer-brand-mapping": "<REDACTED>",
+					"qualification-attachment-recognition": "leaked-if-unmasked",
+					"empty-slot": "<EMPTY>",
+				},
+				"service-token": "<REDACTED>",
+				"empty-token": "<EMPTY>",
+			},
+		};
+		const text = await createAckReader(() => ack, fakeRun(JSON.stringify(pointPayload)).run).get({
+			namespace: "xhgj-ai",
+			resource: "secrets",
+			name: "ai-xhgj-llm-gateway-workflow-credentials",
+		});
+		expect(text).not.toContain("raw-secret");
+		expect(text).not.toContain("leaked-if-unmasked");
+		expect(text).not.toContain("last-applied-configuration");
+		expect(JSON.parse(text)).toEqual({
+			apiVersion: "v1",
+			kind: "Secret",
+			type: "Opaque",
+			metadata: {
+				name: "ai-xhgj-llm-gateway-workflow-credentials",
+				annotations: { owner: "platform" },
+			},
+			data: {
+				"credentials.json": {
+					"customer-brand-mapping": "<REDACTED>",
+					"qualification-attachment-recognition": "<REDACTED>",
+					"empty-slot": "<EMPTY>",
+				},
+				"service-token": "<REDACTED>",
+				"empty-token": "<EMPTY>",
+			},
+		});
 	});
 
 	it("按名称和列表查 Ingress 都只给实际路由，保留域名、路径与后端的对应关系", async () => {

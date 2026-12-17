@@ -142,7 +142,7 @@
 					.split("/")
 					.pop() || first.project;
 			tags.push(
-				`<span class="dep-pill waiting">${i("clock", 12)}等 ${esc(short)}!${first.iid}${r.waitDeps.length > 1 ? ` 等${r.waitDeps.length}单` : ""}</span>`,
+				`<span class="dep-pill is-waiting">${i("clock", 12)}等 ${esc(short)}!${first.iid}${r.waitDeps.length > 1 ? ` 等${r.waitDeps.length}单` : ""}</span>`,
 			);
 		} else if (chain.upstream.length) {
 			const first = chain.upstream[0];
@@ -466,8 +466,8 @@
         <div class="chain-node-meta">${meta}${rel?.title ? `<span class="chain-node-title">${esc(rel.title)}</span>` : ""}</div>`;
 			if (role === "current") return `<div class="chain-node current" title="${esc(tip)}">${inner}</div>`;
 			if (rel)
-				return `<a class="chain-node ${node.waiting ? "waiting" : ""}" href="#mr/${node.key}" title="${esc(tip)}">${inner}</a>`;
-			return `<div class="chain-node stub ${node.waiting ? "waiting" : ""}" title="${esc(tip)}">${inner}</div>`;
+				return `<a class="chain-node ${node.waiting ? "is-waiting" : ""}" href="#mr/${node.key}" title="${esc(tip)}">${inner}</a>`;
+			return `<div class="chain-node stub ${node.waiting ? "is-waiting" : ""}" title="${esc(tip)}">${inner}</div>`;
 		};
 		const segments = [];
 		if (chain.upstream.length) {

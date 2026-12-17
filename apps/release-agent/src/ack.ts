@@ -11,8 +11,16 @@
 import { execFile } from "node:child_process";
 import type { AckConfig } from "./config.js";
 
-/** agent 可以读取的资源类型;不含 secrets */
-export const ACK_RESOURCES = ["pods", "deployments", "replicasets", "configmaps", "services", "ingresses"] as const;
+/** agent 可以读取的资源类型;secrets 只保留键结构与非空状态,明文值始终打码 */
+export const ACK_RESOURCES = [
+	"pods",
+	"deployments",
+	"replicasets",
+	"configmaps",
+	"secrets",
+	"services",
+	"ingresses",
+] as const;
 
 /** 资源类型 */
 export type AckResource = (typeof ACK_RESOURCES)[number];
@@ -163,6 +171,9 @@ export function createAckReader(config: () => AckConfig | undefined, run: Comman
 			} else if (resource === "ingresses") {
 				// 注解可能带旧清单或鉴权配置。点查也只交付当前规则，避免把历史域名当成线上入口。
 				value = summarize(resource, body);
+			} else if (resource === "secrets") {
+				// 纵深防御:即使上游脚本未脱敏,主容器仍强制清掉 last-applied 注解并把所有叶子值收口为脱敏占位符
+				value = sanitizeSecret(body);
 			}
 			const text = JSON.stringify(maskSensitive(value));
 			return text.length > MAX_OUTPUT ? `${text.slice(0, MAX_OUTPUT)}\n…(输出过长已截断)` : text;
@@ -301,6 +312,11 @@ function summarize(resource: AckResource, item: unknown): unknown {
 		case "configmaps":
 			// 只列键名,值可能很长或含配置细节,需要时按名字查单个 ConfigMap
 			return { name, keys: Object.keys(asObject(value.data)) };
+		case "secrets": {
+			// 列表只给名称、类型和顶层键名,查嵌套键结构(如 credentials.json)时按名字点查
+			const keys = [...new Set([...Object.keys(asObject(value.data)), ...Object.keys(asObject(value.stringData))])].sort();
+			return { name, type: typeof value.type === "string" ? value.type : undefined, keys };
+		}
 		case "services":
 			return {
 				name,
@@ -363,6 +379,48 @@ function asArray(value: unknown): unknown[] {
 }
 
 /**
+ * 对单个 Secret 做纵深防御脱敏:移除 last-applied 注解,保留顶层与嵌套 JSON 键名,所有叶子值只允许 <REDACTED>/<EMPTY>
+ *
+ * @param body ack.py 返回的 Secret 对象
+ * @returns 脱敏后的 Secret 副本
+ */
+function sanitizeSecret(body: unknown): unknown {
+	const value = asObject(body);
+	const cleaned: Record<string, unknown> = { ...value };
+	const metadata = { ...asObject(value.metadata) };
+	const annotations = asObject(metadata.annotations);
+	if ("kubectl.kubernetes.io/last-applied-configuration" in annotations) {
+		const nextAnnotations = { ...annotations };
+		delete nextAnnotations["kubectl.kubernetes.io/last-applied-configuration"];
+		if (Object.keys(nextAnnotations).length > 0) metadata.annotations = nextAnnotations;
+		else delete metadata.annotations;
+	}
+	if (Object.keys(metadata).length > 0) cleaned.metadata = metadata;
+	for (const field of ["data", "stringData"] as const) {
+		if (typeof value[field] === "object" && value[field] !== null && !Array.isArray(value[field])) {
+			cleaned[field] = Object.fromEntries(
+				Object.entries(value[field] as Record<string, unknown>).map(([k, v]) => [k, clampSecretLeaf(v)]),
+			);
+		}
+	}
+	return cleaned;
+}
+
+/** 将 Secret 结构中的所有叶子值收敛为 <REDACTED> 或 <EMPTY>,避免任何明文透出 */
+function clampSecretLeaf(value: unknown, depth = 0): unknown {
+	if (depth >= 6) return "<REDACTED>";
+	if (Array.isArray(value)) return value.map((item) => clampSecretLeaf(item, depth + 1));
+	if (typeof value === "object" && value !== null) {
+		return Object.fromEntries(
+			Object.entries(value as Record<string, unknown>).map(([k, v]) => [k, clampSecretLeaf(v, depth + 1)]),
+		);
+	}
+	if (value === "<EMPTY>" || value === null || value === undefined) return "<EMPTY>";
+	if (typeof value === "string" && value.trim() === "") return "<EMPTY>";
+	return "<REDACTED>";
+}
+
+/**
  * 打码看起来像凭据的值
  *
  * 覆盖四种形态:
@@ -370,7 +428,7 @@ function asArray(value: unknown): unknown[] {
  * - 以键名为键的字符串值(如 ConfigMap data 的 env 形态);
  * - 挂成文件的配置文本(YAML、properties 等),逐处打码 `键: 值` / `键=值`;
  * - 字符串里嵌着的 JSON(如 `kubectl.kubernetes.io/last-applied-configuration` 注解里的完整清单),解析后递归打码。
- * 来自 Secret 的 env 只是引用(valueFrom),本身不含值,原样保留。
+ * 来自 Secret 的 env 只是引用(valueFrom),本身不含值,原样保留;已脱敏占位符 `<REDACTED>` / `<EMPTY>` 原样保留。
  *
  * @param value 解析后的 JSON
  * @returns 打码后的副本
@@ -382,7 +440,9 @@ export function maskSensitive(value: unknown): unknown {
 	const record = value as Record<string, unknown>;
 	const masked: Record<string, unknown> = {};
 	for (const [key, item] of Object.entries(record)) {
-		if (key === "value" && typeof record.name === "string" && SENSITIVE_KEY.test(record.name)) {
+		if (item === "<REDACTED>" || item === "<EMPTY>") {
+			masked[key] = item;
+		} else if (key === "value" && typeof record.name === "string" && SENSITIVE_KEY.test(record.name)) {
 			masked[key] = "***";
 		} else if (typeof item === "string" && SENSITIVE_KEY.test(key)) {
 			masked[key] = "***";

@@ -168,6 +168,7 @@ export function createReleaseTools(handlers: StageHandlers): AgentTool[] {
 					"沙箱访问不到生产 APIServer,也没有 Workbench,不要在 bash 里用 ack.py,查 ACK 一律用本工具。",
 					`resource 可选 ${ACK_RESOURCES.join("、")}。namespace 只能是配置允许的命名空间。`,
 					"核对生产域名时查 ingresses，按目标 Service 和请求路径匹配 routes。点查和列表均给出路由、可选的 ingressClassName 和是否报告负载均衡地址的标记 hasLoadBalancerAddress。",
+					"核对生产 Secret 键或工作流账号凭据绑定时可查 secrets：列表返回名称、类型和顶层键名；带 name 点查返回脱敏后的键结构(普通键为 <REDACTED>/<EMPTY>，JSON 对象键如 credentials.json 保留嵌套键名、叶子值均为 <REDACTED>/<EMPTY>)，严禁在回复或日志中输出任何疑似凭据内容。",
 					"其它资源省略 name 时列出摘要(Pod 给阶段、就绪、重启、镜像和未就绪原因，Deployment 给副本与条件，ConfigMap 只给键名)，带 name 才给完整资源。",
 					"查询在服务端依次执行,不要并发发起多个查询。",
 				].join("\n"),

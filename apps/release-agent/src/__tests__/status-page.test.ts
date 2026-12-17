@@ -530,6 +530,12 @@ describe("运行状态网页", () => {
 		expect(main.innerHTML).toContain("追查原因");
 		const css = await (await fetch(`${base}/assets/app.css`)).text();
 		expect(css).toMatch(/\.check-row\.block\s+\.ic\s*\{\s*color:\s*var\(--red\);/);
+		expect(css).toContain(".chain-node.is-waiting");
+		expect(css).toContain(".dep-pill.is-waiting");
+		expect(css).toMatch(/\.chain-node\s*\{[\s\S]*?align-items:\s*stretch;[\s\S]*?overflow:\s*hidden;/);
+		const appJs = await (await fetch(`${base}/assets/app.js`)).text();
+		expect(appJs).toContain('class="dep-pill is-waiting"');
+		expect(appJs).toContain('node.waiting ? "is-waiting" : ""');
 	});
 
 	it("静态资源按类型白名单下发,带 ETag,未变化时回 304;不在白名单或不存在的路径 404,不会读到 ui 目录外", async () => {

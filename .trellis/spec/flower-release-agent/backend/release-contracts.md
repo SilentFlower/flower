@@ -272,15 +272,16 @@ runCommand: CommandRunner; // 默认执行器:execFile + killSignal SIGINT
 ### 3. Contracts
 
 - `release_ack_get` 在所有阶段注册,条件是 `deps.ack` 与 `config.ack` 同时存在;配置热重读后白名单立即生效。
-- 工具说明与读取器共用 `ACK_RESOURCES`，仅允许 `pods`、`deployments`、`replicasets`、`configmaps`、`services`、`ingresses`。命名空间必须在 `config.ack.namespaces`，资源名必须是 DNS 子域名。
+- 工具说明与读取器共用 `ACK_RESOURCES`，仅允许 `pods`、`deployments`、`replicasets`、`configmaps`、`secrets`、`services`、`ingresses`。命名空间必须在 `config.ack.namespaces`，资源名必须是 DNS 子域名。
 - 子进程环境只传 `PATH`、`HOME`、`LANG`、`LC_ALL`、`TZ` 和 `ALIYUN_*`,不带 GitLab、钉钉等其它凭据。
 - 输出先经 `maskSensitive`,凭据词为 pass / pwd / secret / token / credential / private / access_key / api_key / signature(不区分大小写):
   - env 项 `{name, value}` 中 name 含凭据词时 value 打码;以键名为键的字符串值(如 ConfigMap `data`)同样按键名打码;
   - 其它字符串值里的 `键: 值` / `键=值`(挂成文件的 YAML、properties、JDBC 参数、`-Dkey=value`)键含凭据词时值打码,值取引号内或到行尾、`,`、`;`、`&` 为止;
   - 以 `{` / `[` 开头且能解析的字符串(如 `kubectl.kubernetes.io/last-applied-configuration` 注解,ack.py 不会去掉它)解析后递归打码;
-  - 键只从词首匹配(`(?<![\w.-])`),证书、base64 等长串保持线性耗时;`valueFrom` 引用原样保留。
+  - 键只从词首匹配(`(?<![\w.-])`),证书、base64 等长串保持线性耗时;`valueFrom` 引用及已脱敏占位符 `<REDACTED>` / `<EMPTY>` 原样保留。
 - 串行:同一个读取器同一时间只跑一个 ack.py(Promise 链,前一个失败不影响后一个)。每次查询都要经 Workbench 在同一台 Worker 上上传 KubeConfig、执行、清理,agent 一轮里并发发起多个查询时会排队超过 90 秒。
-- 除 Ingress 外，带 `name` 返回完整资源。不带 `name` 的列表返回 `{namespace, resource, note, items}` 摘要:pods 用 `summarizePod`(未就绪原因取 status=False 的条件与容器 waiting/terminated 原因,每条 300 字);deployments 为 `{name, replicas, ready, updated, available, images, conditions: ["类型=状态(原因)"]}`;replicasets 为 `{name, replicas, ready, owner, revision, images}`;configmaps 只给 `{name, keys}`;services 为 `{name, type, ports: ["端口/协议->目标端口"]}`。镜像去掉仓库地址只留 `名字:tag`。ack.py 列表输出是数组,也兼容 `{items: []}`。
+- 除 Ingress 和 Secret 外，带 `name` 返回完整资源。不带 `name` 的列表返回 `{namespace, resource, note, items}` 摘要:pods 用 `summarizePod`(未就绪原因取 status=False 的条件与容器 waiting/terminated 原因,每条 300 字);deployments 为 `{name, replicas, ready, updated, available, images, conditions: ["类型=状态(原因)"]}`;replicasets 为 `{name, replicas, ready, owner, revision, images}`;configmaps 只给 `{name, keys}`;secrets 列表只给 `{name, type?, keys}`(排序后的顶层键名);services 为 `{name, type, ports: ["端口/协议->目标端口"]}`。镜像去掉仓库地址只留 `名字:tag`。ack.py 列表输出是数组,也兼容 `{items: []}`。
+- `secrets` 点查由 `ack.py` 与主容器 `sanitizeSecret` 双重脱敏:剔除 `kubectl.kubernetes.io/last-applied-configuration` 注解，普通键非空返回 `<REDACTED>`、空值返回 `<EMPTY>`，JSON 对象型键(如 `credentials.json`，排除 `.dockerconfigjson`/`tls.*`/`release` 等不透明键)在宿主进程内解码并保留嵌套键名，所有叶子值强制收口为 `<REDACTED>` 或 `<EMPTY>`，严禁任何明文密钥进入模型上下文、会话快照或无登录值班台。
 - `release_ack_get({namespace: "prod", resource: "ingresses", name: "portal"})` 与列表每项均返回 `{name, ingressClassName?, hasLoadBalancerAddress, routes: [{host, path?, pathType?, service, port?}]}`。从 `spec.rules[].http.paths[]` 逐条关联规则域名与 `backend.service`。端口优先取去除首尾空白后的非空 `port.name`，其次取数字 `port.number`，两者都无效时省略。
 - 类名取非空的 `spec.ingressClassName`。仅当 `status.loadBalancer.ingress[]` 有非空 `ip` 或 `hostname` 时，`hasLoadBalancerAddress` 为真。摘要排除实际负载均衡地址、注解、TLS 配置和证书引用。按请求路径和匹配类型核对目标 Service，多入口时用类名及地址报告情况辅助区分。这两个字段不能单独判定公网可达或入口废弃。
 - **发版前**核实私有仓库随镜像分发的 `ack.py get --help` 支持 `--resource ingresses`。使用主容器实际运行身份和 ACK 临时 KubeConfig，在目标命名空间分别核验 RBAC 对 `ingresses.networking.k8s.io` 的 `get` 与 `list` 权限。用已知 Ingress 点查和列表比对摘要，验证 `--keep-status` 生效。
@@ -296,7 +297,7 @@ runCommand: CommandRunner; // 默认执行器:execFile + killSignal SIGINT
 |------|------|
 | 未配置 `ack` | 不注册工具;直接调用读取器抛 `未配置生产 ACK 查询` |
 | 命名空间不在白名单 | 抛错并列出可查命名空间,不执行命令 |
-| 资源类型不在允许列表(如 `secrets`) | 抛错,不执行命令 |
+| 资源类型不在允许列表(如 `nodes`) | 抛错,不执行命令 |
 | 资源名含空格、分号等 | 抛 `资源名不合法`,不执行命令 |
 | 资源名为空字符串或全空白 | 按没传处理,返回命名空间列表摘要(模型列命名空间时常这样传) |
 | Ingress 缺失域名、使用通配域名或没有后端 Service | 略过该路由。查不到唯一适用的入口时注明「入口未核实」 |
@@ -319,7 +320,7 @@ runCommand: CommandRunner; // 默认执行器:execFile + killSignal SIGINT
 
 ### 6. Tests Required
 
-- `__tests__/ack.test.ts`:参数拼装与子进程环境裁剪(不含 `GITLAB_BOT_TOKEN`);越出白名单的命名空间 / 资源类型 / 资源名直接拒绝且不执行命令;未配置拒绝;空字符串资源名按列表处理;非 JSON 报错;单个资源超长截断;三个并发查询峰值为 1 且第一个失败不影响后两个;Pod 列表摘要(Pending 的调度原因、删除中、属主、镜像 tag)、Deployment 摘要(副本与条件)、ConfigMap 只给键名且值不出现;env 与 ConfigMap 打码且保留 `valueFrom`;挂成文件的配置(YAML、properties、JDBC、`-D`)逐处打码、普通行保留;last-applied 注解里的 JSON 递归打码;30 万字符长串 2 秒内完成;`runCommand` 超时后子进程收到 SIGINT 并完成清理(用标记文件断言);配置解析与缺 `ack.namespaces` 报错。
+- `__tests__/ack.test.ts`:参数拼装与子进程环境裁剪(不含 `GITLAB_BOT_TOKEN`);越出白名单的命名空间 / 资源类型 / 资源名直接拒绝且不执行命令;未配置拒绝;空字符串资源名按列表处理;非 JSON 报错;单个资源超长截断;三个并发查询峰值为 1 且第一个失败不影响后两个;Pod 列表摘要(Pending 的调度原因、删除中、属主、镜像 tag)、Deployment 摘要(副本与条件)、ConfigMap 只给键名且值不出现、Secret 列表只给名称/类型/顶层键名且点查保留嵌套 JSON 键名与 `<REDACTED>`/`<EMPTY>` 同时剔除 `last-applied-configuration` 注解并兜底打码任何未脱敏叶子值;env 与 ConfigMap 打码且保留 `valueFrom`;挂成文件的配置(YAML、properties、JDBC、`-D`)逐处打码、普通行保留;last-applied 注解里的 JSON 递归打码;30 万字符长串 2 秒内完成;`runCommand` 超时后子进程收到 SIGINT 并完成清理(用标记文件断言);配置解析与缺 `ack.namespaces` 报错。
 - `__tests__/orchestrator.test.ts`:未配置 `ack` 时不注册 `release_ack_get`;配置后注册且查询交给注入的读取器。
 - `__tests__/ack.test.ts` 覆盖 Ingress 点查、两种列表形态、多域名与多后端、无确定入口、空白端口名、类名与地址报告标志、地址和超长注解排除及白名单校验。`__tests__/orchestrator.test.ts` 核对各角色的入口查验提示和工具说明。
 - 部署后:主容器里 `release_ack_get` 能查到 `xhgj-sprite` 的 Deployment;沙箱容器里没有 `workbench` 命令。
