@@ -1,0 +1,68 @@
+{
+  "id": "release-agent-failure-recovery",
+  "name": "release-agent-failure-recovery",
+  "title": "release-agent 失败单可见性、打包自愈与重试上线",
+  "description": "1) 修复失败单在值班台与会话历史的可见性；2) 打包阶段偶发故障自动重试自愈；3) 为已合并的 failed 单据提供受鉴权重试上线入口。",
+  "status": "completed",
+  "dev_type": null,
+  "scope": null,
+  "package": "flower-code-reviewer",
+  "priority": "P1",
+  "creator": "silentflower",
+  "assignee": "silentflower",
+  "createdAt": "2026-12-17",
+  "completedAt": "2026-12-17",
+  "closeout": {
+    "status": "closed",
+    "closedAt": "2026-12-17T14:59:42Z",
+    "blockers": []
+  },
+  "branch": null,
+  "base_branch": "main",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [],
+  "parent": null,
+  "relatedFiles": [],
+  "notes": "",
+  "meta": {
+    "intentRouting": {
+      "autoCreated": true,
+      "createdAt": "2026-12-17T13:54:24Z",
+      "contextKey": "claude_913411ad-fee2-40c4-a041-3c02e9cc6be6",
+      "implementationStarted": false,
+      "baseline": {
+        "head": "11c546a1e647c54f7f9e8f5401beb564030143fa",
+        "status": [],
+        "repositories": [
+          {
+            "root": ".",
+            "head": "11c546a1e647c54f7f9e8f5401beb564030143fa",
+            "status": [],
+            "worktreeDiffSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "indexDiffSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "untracked": [],
+            "conflicts": [],
+            "integration": [],
+            "fingerprint": "95c3511b567ff200544f95e9be9bafd38e30f12f2a687295597c91c80cbf631f"
+          }
+        ],
+        "fingerprint": "2415d76f9576f8c5beca47f51be7aa21fa110bb1489e35d24d03589c29d228f3"
+      }
+    }
+  },
+  "progress": {
+    "updatedAt": "2026-12-17T14:59:42Z",
+    "completedSteps": [
+      "R1 失败单 7 天可见性与会话历史失败标红",
+      "R2 打包阶段瞬态错误自动重试（最多 2 次）",
+      "R3 已合并失败单受鉴权重试上线与审批人标记已人工处理闭环",
+      "Full Check-All 与规范同步"
+    ],
+    "partialStep": null,
+    "nextStep": "部署新镜像到生产值班台并完成上线后验证",
+    "notes": ""
+  }
+}
