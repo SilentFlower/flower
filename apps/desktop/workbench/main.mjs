@@ -236,7 +236,7 @@ const storedAllows = (items) => {
 	});
 	return allows.length ? allows : undefined;
 };
-// 会话与每位伙伴的往来记录：编号不合规、伙伴重复的丢掉；没有时不写这个键。
+// 会话与每位伙伴的往来记录：编号不合规、伙伴重复的丢掉；没有时不写这个键。activeAt 是往来最近的活动时间，供每天的笔记整理判断。
 // 不截断：删掉的伙伴的项保留，同一对话交给过的伙伴可以超过同时存在的上限，截掉的往来会读不到、删对话时也清理不到。
 const storedDelegates = (items) => {
 	if (!Array.isArray(items)) return undefined;
@@ -245,7 +245,13 @@ const storedDelegates = (items) => {
 		if (!uid.test(item?.partner) || !uid.test(item.session)) continue;
 		if (delegates.some(({ partner, session }) => partner === item.partner || session === item.session)) continue;
 		const toolAllows = storedAllows(item.toolAllows);
-		delegates.push({ partner: item.partner, session: item.session, ...(toolAllows && { toolAllows }) });
+		const activeAt = Number.isFinite(item.activeAt) && item.activeAt > 0 ? item.activeAt : undefined;
+		delegates.push({
+			partner: item.partner,
+			session: item.session,
+			...(toolAllows && { toolAllows }),
+			...(activeAt && { activeAt }),
+		});
 	}
 	return delegates.length ? delegates : undefined;
 };
@@ -2240,10 +2246,13 @@ export function launchWorkbench() {
 		const today = memoryDay(Date.now());
 		for (const partner of partners.list()) {
 			const { entries, tidiedAt = 0 } = memory.notes(partner.id);
-			// 含它执行的自动化：运行里可能写了笔记。
+			// 含它执行的自动化与别人交给它的往来：运行里可能写了笔记。
 			const active = Math.max(
 				0,
-				...workbench.sessions.filter((entry) => entry.partner === partner.id).map(({ activeAt }) => activeAt ?? 0),
+				...workbench.sessions.flatMap((entry) => [
+					...(entry.partner === partner.id ? [entry.activeAt ?? 0] : []),
+					...(entry.delegates ?? []).filter((item) => item.partner === partner.id).map(({ activeAt }) => activeAt ?? 0),
+				]),
 			);
 			if (entries.length >= 2 && active > tidiedAt && memoryDay(tidiedAt) !== today) tidies.enqueue(partner.id);
 		}
@@ -4041,7 +4050,7 @@ export function launchWorkbench() {
 	}
 
 	/**
-	 * 主会话的请求被运行时接受或进入终态时记下最近活动；新请求被接受时取消归档。
+	 * 主会话的请求被运行时接受或进入终态时记下最近活动；新请求被接受时取消归档。往来记录的活动记在发起对话的那一项上。
 	 * 与审批记住规则一样即时保存，不排进串行队列；未能保存的时间在下次启动时按记录文件补回。
 	 * @param {string} id 会话 ID
 	 * @param {boolean} accepted 是否为新接受的请求
@@ -4049,7 +4058,14 @@ export function launchWorkbench() {
 	 */
 	function touchSession(id, accepted) {
 		const owner = workbench.sessions.find((entry) => entry.id === id);
-		if (!owner) return;
+		if (!owner) {
+			// 往来记录不在会话列表里：时间记在发起对话的那一项上，供每天的笔记整理判断（往来里可能记了笔记）。
+			const found = delegateOf(id);
+			if (!found) return;
+			found.delegate.activeAt = Math.max(found.delegate.activeAt ?? 0, Date.now());
+			void record().catch(() => {});
+			return;
+		}
 		owner.activeAt = Math.max(owner.activeAt ?? 0, Date.now());
 		if (accepted) {
 			delete owner.archived;

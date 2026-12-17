@@ -876,13 +876,45 @@ try {
 	await evaluate((value) => window.flowerTheme.apply(value), themeSaved);
 	await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1282, 801));
 	await until(() => evaluate(() => innerWidth === 1282), "恢复窗口尺寸");
-	mainReply = () => ({ text: "Flower 已回答。" });
-	// 回到自动化页：下一段要开着它删除伙伴，核对计划行马上改写。
-	await by("sidebar-automation").click();
-	await page.locator(".automation-plan", { hasText: "发版巡检" }).waitFor();
 	results.push(
 		"Flower 对话里交给一号：一号写工作区外时审批卡出现在这条 Flower 对话、标题写「允许「一号」…」，往来卡片写「正在处理」并可停止，回复头写「等待「一号」回复」；批准后卡片为「已回复」，交接.txt 进了这一轮的变更卡，Flower 接着回答；「查看过程」打开右栏「伙伴往来」，显示「Flower 交给一号」、一号的步骤与回复；再交一件事时点卡片上的停止，卡片写「「一号」的处理已停止。」，Flower 收到后接着回答，开着的右栏随之追加第二次往来（已停止）；深色 660 窄窗往来卡片不溢出",
 	);
+
+	step(
+		"七（五续）、Flower 把查资料的事交给「代码审查」（有专属技能、参考资料并执行过自动化的那位）：它那边带着这些，回复交回",
+	);
+	// 代码审查选的是快速服务：它这边先查参考资料，再回复；Flower 收到后接着回答。
+	mainReply = (call) => {
+		if (call.last.role === "tool") return { text: `Flower 转述：${text(call.last).split("\n").at(-1)}` };
+		return { toolCall: { name: "ask_partner", args: { partner: "代码审查", task: "查参考资料里的退货暗号" } } };
+	};
+	fastReply = (call) =>
+		call.results.length === 0
+			? { toolCall: { name: "knowledge", args: { query: "seasalt" } } }
+			: { text: "退货暗号在产品手册第 28 页。" };
+	const lookupFrom = fast.length;
+	await by("prompt").fill("让代码审查查一下退货暗号");
+	await clickSend(page);
+	await idle();
+	const reviewRow = page.locator(".delegation-row", { hasText: "查参考资料里的退货暗号" });
+	await reviewRow.locator(".delegation-meta", { hasText: "已回复" }).waitFor();
+	await page.locator(".assistant-message", { hasText: "Flower 转述：退货暗号在产品手册第 28 页。" }).last().waitFor();
+	const [asked, looked] = fast.slice(lookupFrom);
+	assert.match(asked.system, /你是用户的伙伴「代码审查」/);
+	assert.match(asked.system, /【委派】这条对话里的消息是「Flower」在与用户的对话中交给你的事/);
+	assert.match(asked.tools.find(({ name }) => name === "skill").description, /- review-checklist：审查清单（第二版）/);
+	assert.match(asked.tools.find(({ name }) => name === "knowledge").description, /- 产品手册\.pdf（PDF，/);
+	assert.match(text(looked.results[0]), /《产品手册\.pdf》 offset=\d+（第 28 页）/);
+	await reviewRow.scrollIntoViewIfNeeded();
+	await shot("05n-交给代码审查");
+	results.push(
+		"同一条 Flower 对话里交给代码审查（有专属技能、参考资料并执行过发版巡检的那位）：请求发往快速服务，带它的身份、【委派】说明、专属技能 review-checklist 与查阅参考资料；它搜到产品手册第 28 页，往来卡片「已回复」，Flower 接着转述",
+	);
+	mainReply = () => ({ text: "Flower 已回答。" });
+	fastReply = () => ({ text: "收到。" });
+	// 回到自动化页：下一段要开着它删除伙伴，核对计划行马上改写。
+	await by("sidebar-automation").click();
+	await page.locator(".automation-plan", { hasText: "发版巡检" }).waitFor();
 
 	step("八、删除伙伴：对话保留，之后回到 Flower 署名");
 	await partnerMenu("代码审查", "删除");

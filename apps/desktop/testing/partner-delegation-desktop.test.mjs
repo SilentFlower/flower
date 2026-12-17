@@ -441,3 +441,35 @@ test("交给伙伴：删除伙伴停下它正在处理的往来、记录保留�
 	);
 	assert.equal(late.partner.name, "审查");
 });
+
+test("交给伙伴：只在往来里记过笔记的伙伴，重启后照常参与每天的笔记整理（与伙伴执行的自动化一致）", {
+	timeout: 90000,
+}, async (t) => {
+	const { desktop, api, profile, session } = await setup(t, "flower-delegation-tidy-", {
+		primary(call) {
+			// 审查没选模型，与 Flower 同走主服务：它把交来的事记成笔记。
+			if (call.system.includes(delegatedMarker))
+				return call.results.length === 0
+					? { toolCall: { name: "memory", args: { action: "save", text: call.user } } }
+					: { text: "记下了。" };
+			if (call.last.role === "tool") return { text: "好的。" };
+			return { toolCall: { name: "ask_partner", args: { partner: "审查", task: call.user } } };
+		},
+	});
+	const reviewer = await api.savePartner(partner({ name: "审查" }));
+	for (const text of ["先看边界条件", "再看命名"]) {
+		const { requestId } = await api.submit(session, text);
+		assert.equal((await finished(desktop, requestId)).status, "succeeded");
+	}
+	assert.equal((await api.partnerNotes(reviewer.id)).entries.length, 2);
+	// 它没有自己的对话：往来的活动时间记在发起对话的那一项上，并保存下来。
+	const delegate = await until(async () => {
+		const stored = JSON.parse(await readFile(join(profile, "workbench.json"), "utf8"));
+		const [item] = stored.sessions.find(({ id }) => id === session)?.delegates ?? [];
+		return item?.activeAt > 0 && item;
+	}, "往来的活动时间没有保存");
+	assert.equal(delegate.partner, reviewer.id);
+	await desktop.restart();
+	await desktop.state((state) => state.ready);
+	await until(async () => (await api.partnerNotes(reviewer.id)).tidiedAt, "往来里记的笔记没有整理");
+});
