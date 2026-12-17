@@ -9,7 +9,7 @@ const wordTextLimit = 64 * 1024;
 const tableRowLimit = 100;
 const tableColumnLimit = 32;
 
-async function readWordXml(bytes, signal) {
+async function readWordXml(bytes, signal, xmlLimit) {
 	const { default: yauzl } = await import("yauzl");
 	const archive = await new Promise((resolve, reject) => {
 		yauzl.fromBuffer(bytes, { lazyEntries: true, autoClose: false, strictFileNames: true }, (error, opened) =>
@@ -25,7 +25,7 @@ async function readWordXml(bytes, signal) {
 			archive.on("entry", (item) => {
 				if (signal?.aborted) return reject(signal.reason);
 				if (item.fileName === "word/document.xml") {
-					if (body || item.uncompressedSize > wordXmlLimit) {
+					if (body || item.uncompressedSize > xmlLimit) {
 						return reject(new Error("DOCX 正文超出安全解析范围或存在重复项。"));
 					}
 					body = item;
@@ -43,7 +43,7 @@ async function readWordXml(bytes, signal) {
 		for await (const chunk of stream) {
 			signal?.throwIfAborted();
 			length += chunk.length;
-			if (length > wordXmlLimit) throw new Error("DOCX 正文超过解压上限。");
+			if (length > xmlLimit) throw new Error("DOCX 正文超过解压上限。");
 			chunks.push(chunk);
 		}
 		return Buffer.concat(chunks, length);
@@ -52,7 +52,7 @@ async function readWordXml(bytes, signal) {
 	}
 }
 
-function wordParagraphs(xml, SaxesParser) {
+function wordParagraphs(xml, SaxesParser, limit, textLimit) {
 	const parser = new SaxesParser({ xmlns: true });
 	const paragraphs = [];
 	let namespace;
@@ -68,11 +68,11 @@ function wordParagraphs(xml, SaxesParser) {
 
 	function append(value) {
 		if (truncated) return;
-		if (paragraphs.length === paragraphLimit) {
+		if (paragraphs.length === limit) {
 			truncated = Boolean(value.trim());
 			return;
 		}
-		const remaining = wordTextLimit - length - paragraph.length;
+		const remaining = textLimit - length - paragraph.length;
 		if (value.length <= remaining) {
 			paragraph += value;
 			return;
@@ -138,12 +138,17 @@ function wordParagraphs(xml, SaxesParser) {
 /** 从 DOCX 的 Word 主文档提取有界正文。
  * @param bytes 已通过工作区授权和压缩大小校验的文档
  * @param signal 当前会话的取消信号
+ * @param limits 上限，缺省为预览样本：200 段、64 KiB 文字、正文 XML 解压后 4 MiB；伙伴参考资料放宽
  * @returns 正文段落和可选截断标记
  */
-export async function previewDocx(bytes, signal) {
-	const [xml, { SaxesParser }] = await Promise.all([readWordXml(bytes, signal), import("saxes")]);
+export async function previewDocx(
+	bytes,
+	signal,
+	{ paragraphs = paragraphLimit, chars = wordTextLimit, xml: xmlLimit = wordXmlLimit } = {},
+) {
+	const [xml, { SaxesParser }] = await Promise.all([readWordXml(bytes, signal, xmlLimit), import("saxes")]);
 	signal?.throwIfAborted();
-	return wordParagraphs(decodeDocumentText(xml, false, true), SaxesParser);
+	return wordParagraphs(decodeDocumentText(xml, false, true), SaxesParser, paragraphs, chars);
 }
 
 function decodeDocumentText(bytes, truncated, fatal = false) {

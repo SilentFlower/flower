@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, writeFile } from "node:fs/promises";
+import { cp, mkdir, readFile, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
 import { setTimeout } from "node:timers/promises";
@@ -12,20 +12,33 @@ import { clickSend } from "./workspace-chip.mjs";
 // 「⋯ → 新对话」与普通「新建会话」；
 // 「/」菜单「选择模型」写明伙伴固定模型；右栏有未保存的编辑时从侧栏开对话先确认；
 // 分组排序、超过 5 位的「全部 N 位」、整组收起重启后保持、窄侧栏只显示头像；
-// 删除伙伴后对话保留并回到 Flower 署名；深色 660 窄窗不溢出。
-const [productArg, evidenceArg, toolingArg] = process.argv.slice(2);
+// 伙伴页的专属技能（新建、编辑、导入、停用，未保存离开先确认）与参考资料（PDF、Word、Excel、Markdown，扫描件拒收，查看与重新读取），
+// 伙伴私聊的「/」菜单与查阅参考资料；
+// 删除伙伴后对话保留并回到 Flower 署名，专属技能与参考资料一并删除；深色 660 窄窗不溢出。
+// 参考资料夹具在 WSL 里用 `node testing/knowledge-fixtures.mjs <目录>` 生成（Windows 侧没有 jszip、ExcelJS）。
+const [productArg, evidenceArg, toolingArg, fixturesArg] = process.argv.slice(2);
 assert(
-	process.platform === "win32" && toolingArg,
-	"用法：verify-partners-windows.mjs <正式 EXE> <新证据目录> <Playwright>",
+	process.platform === "win32" && fixturesArg,
+	"用法：verify-partners-windows.mjs <正式 EXE> <新证据目录> <Playwright> <参考资料夹具目录>",
 );
 const evidence = resolve(evidenceArg);
 const profile = join(evidence, "local-profile");
 const workspace = join(evidence, "工作区");
 const avatarFile = join(evidence, "头像.png");
+// 夹具复制进证据目录：重新读取的验收要改其中的 Markdown，不动原夹具。
+const knowledgeFiles = join(evidence, "参考资料");
+const skillSource = join(evidence, "技能来源", "lint-rules");
 const { _electron: electron } = createRequire(join(resolve(toolingArg), "package.json"))("playwright");
 
 await mkdir(workspace, { recursive: true });
 await writeFile(join(workspace, "notes.txt"), "行动项：核对库存清单。\n");
+await cp(resolve(fixturesArg), knowledgeFiles, { recursive: true });
+await mkdir(join(skillSource, "scripts"), { recursive: true });
+await writeFile(
+	join(skillSource, "SKILL.md"),
+	"---\nname: lint-rules\ndescription: 按团队规则检查代码风格\n---\n# 检查\n\n运行 scripts/check.cmd。\n",
+);
+await writeFile(join(skillSource, "scripts", "check.cmd"), "@echo lint ok\r\n");
 // 4×4 的不透明 PNG，真实 Electron 会解码、裁成正方形后保存。
 await writeFile(
 	avatarFile,
@@ -64,8 +77,8 @@ const primary = await startMockModel({
 });
 const secondary = await startMockModel({
 	model: "fast-model",
-	attachmentReply(messages) {
-		const call = callOf(messages);
+	attachmentReply(messages, tools) {
+		const call = { ...callOf(messages), tools: tools.map(({ function: spec }) => spec) };
 		fast.push(call);
 		return fastReply(call);
 	},
@@ -171,11 +184,11 @@ async function boot() {
 	await app.evaluate(
 		({ BrowserWindow, dialog }, { folder }) => {
 			BrowserWindow.getAllWindows()[0].setContentSize(1282, 801);
-			// 打开文件对话框按队列应答：先给头像图片，其余给工作区目录。
+			// 打开文件对话框按队列应答：头像图片、技能文件夹或一组参考资料（数组），其余给工作区目录。
 			globalThis.partnerQA = { folder, files: [] };
 			dialog.showOpenDialog = async () => ({
 				canceled: false,
-				filePaths: [globalThis.partnerQA.files.shift() ?? globalThis.partnerQA.folder],
+				filePaths: [globalThis.partnerQA.files.shift() ?? globalThis.partnerQA.folder].flat(),
 			});
 			dialog.showMessageBox = async () => ({ response: 0 });
 		},
@@ -507,6 +520,150 @@ try {
 		"重启后整理把重复的 p2 合并掉，伙伴页写「上次整理把 3 条合并成了 2 条。」；「撤销整理」不需确认，回到 p1–p3 并不再显示；版本历史顶上是「恢复前 · 2 条」「整理前 · 3 条」；深色 660 窄窗下笔记区与版本历史不溢出",
 	);
 
+	step("七（再续）、伙伴页的专属技能与参考资料；私聊「/」菜单与查阅参考资料；深色窄窗不溢出");
+	await partnerMenu("代码审查", "编辑");
+	await by("partner-skills").waitFor();
+	await page.locator("#partner-skills-list .partner-notes-empty", { hasText: "还没有专属技能。" }).waitFor();
+	await page.locator("#partner-knowledge-list .partner-notes-empty", { hasText: "还没有参考资料。" }).waitFor();
+	// 新建：在本节内展开表单；未保存就离开伙伴页先确认。
+	await by("partner-skill-new").click();
+	await by("partner-skill-name").fill("draft-skill");
+	await by("partner-cancel").click();
+	await by("confirm-dialog").waitFor();
+	await by("confirm-apply").click();
+	await by("partner-settings").waitFor({ state: "hidden" });
+	await partnerMenu("代码审查", "编辑");
+	await by("partner-skills").waitFor();
+	assert(await by("partner-skill-form").isHidden(), "重新打开时技能表单收起");
+	await by("partner-skill-new").click();
+	await by("partner-skill-name").fill("Review Checklist");
+	await by("partner-skill-description").fill("审查清单");
+	await by("partner-skill-body").fill("# 审查清单\n\n先看测试，再看实现。");
+	await page.locator("#partner-skill-form [type=submit]").click();
+	await page.locator("#partner-skill-form-status", { hasText: "名称只能用小写英文" }).waitFor();
+	await by("partner-skill-name").fill("review-checklist");
+	await page.locator("#partner-skill-form [type=submit]").click();
+	await page.locator("#partner-skills-status", { hasText: "已保存「review-checklist」。" }).waitFor();
+	assert(await by("partner-skill-form").isHidden());
+	await page.getByRole("button", { name: "编辑技能 review-checklist" }).click();
+	assert.equal(await by("partner-skill-form-title").textContent(), "编辑「review-checklist」");
+	assert.equal(await by("partner-skill-body").inputValue(), "# 审查清单\n\n先看测试，再看实现。");
+	await by("partner-skill-description").fill("审查清单（第二版）");
+	await page.locator("#partner-skill-form [type=submit]").click();
+	await page.locator("#partner-skills-list .partner-resource-detail", { hasText: "审查清单（第二版）" }).waitFor();
+	// 从文件夹导入，确认框答「导入」；之后停用。
+	await limit(
+		app.evaluate((_electron, folder) => {
+			globalThis.partnerQA.files.push(folder);
+		}, skillSource),
+		"准备技能文件夹",
+	);
+	await by("partner-skill-import").click();
+	await page.locator("#partner-skills-status", { hasText: "已导入「lint-rules」。" }).waitFor();
+	await page.getByRole("button", { name: "停用技能 lint-rules" }).click();
+	await page
+		.locator("#partner-skills-list .partner-resource-row", { hasText: "lint-rules" })
+		.locator(".management-badge", { hasText: "已停用" })
+		.waitFor();
+	assert.equal(await by("partner-skills-meta").textContent(), "2 个");
+	// 参考资料：一次选 5 个文件，扫描件被拒收并写明原因，其余 4 份照常添加。
+	const picked = ["产品手册.pdf", "交付说明.docx", "预算.xlsx", "退货流程.md", "扫描件.pdf"].map((name) =>
+		join(knowledgeFiles, name),
+	);
+	await limit(
+		app.evaluate((_electron, files) => {
+			globalThis.partnerQA.files.push(files);
+		}, picked),
+		"准备参考资料",
+	);
+	const started = Date.now();
+	await by("partner-knowledge-add").click();
+	await page.locator("#partner-knowledge-status", { hasText: "已添加 4 份。" }).waitFor({ timeout: 90_000 });
+	const addMs = Date.now() - started;
+	assert.match(
+		await by("partner-knowledge-status").textContent(),
+		/没有添加：扫描件\.pdf（读不出文字（可能是扫描件或图片）。）/,
+	);
+	assert.deepEqual(await page.locator("#partner-knowledge-list .partner-resource-copy strong").allTextContents(), [
+		"产品手册.pdf",
+		"交付说明.docx",
+		"预算.xlsx",
+		"退货流程.md",
+	]);
+	assert.match(await by("partner-knowledge-meta").textContent(), /^4 份 · 已用 .+ \/ 100 万字$/);
+	await page.getByRole("button", { name: "查看参考资料 产品手册.pdf 的文字" }).click();
+	const manualText = page.locator("#partner-knowledge-list .partner-knowledge-text").first();
+	await manualText.waitFor();
+	assert.match(await manualText.textContent(), /第 28 页\nRefund policy: returns within 14 days, code SEASALT/);
+	await shot("05d-技能与参考资料");
+	// 原文件改了点「重新读取」。
+	await writeFile(join(knowledgeFiles, "退货流程.md"), "# 退货流程\n\n第二版：签收后 14 天内可退。\n");
+	await page.getByRole("button", { name: "重新读取参考资料 退货流程.md" }).click();
+	await page.locator("#partner-knowledge-status", { hasText: "已重新读取「退货流程.md」。" }).waitFor();
+	await page.getByRole("button", { name: "查看参考资料 退货流程.md 的文字" }).click();
+	await page
+		.locator("#partner-knowledge-list .partner-knowledge-text", { hasText: "第二版：签收后 14 天内可退。" })
+		.waitFor();
+	// 深色 660 窄窗：两节与展开的文字不溢出。
+	const savedTheme = await evaluate(() => window.flowerTheme.saved);
+	await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(660, 760));
+	await evaluate(() => window.flowerTheme.apply({ ...window.flowerTheme.saved, mode: "dark" }));
+	await until(
+		() => evaluate(() => innerWidth === 660 && document.documentElement.dataset.scheme === "dark"),
+		"切换深色窄窗",
+	);
+	await by("partner-knowledge").scrollIntoViewIfNeeded();
+	await noOverflow("窄窗技能与参考资料", ["partner-scroll", "partner-skills", "partner-knowledge"]);
+	await shot("05e-深色窄窗技能与参考资料");
+	await evaluate((value) => window.flowerTheme.apply(value), savedTheme);
+	await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1282, 801));
+	await until(() => evaluate(() => innerWidth === 1282), "恢复窗口尺寸");
+	await by("partner-cancel").click();
+	await by("partner-settings").waitFor({ state: "hidden" });
+	// 私聊：「/」菜单列出专属技能；伙伴用查阅参考资料搜到第 28 页；工具定义里有专属技能与资料，停用的不在。
+	await partnerRow("代码审查").getByRole("button", { name: "和 代码审查 对话" }).click();
+	await until(async () => {
+		const current = await state();
+		return current.sessions.find(({ id }) => id === current.selected)?.partner?.name === "代码审查";
+	}, "打开代码审查的对话");
+	await by("prompt").fill("/review");
+	await by("mention-list").locator(".mention-option", { hasText: "review-checklist" }).waitFor();
+	await by("prompt").press("Escape");
+	await by("prompt").fill("");
+	const receipts = [];
+	fastReply = ({ last }) => {
+		if (last.role === "tool") {
+			receipts.push(text(last));
+			return { text: "退货政策在第 28 页。" };
+		}
+		return { toolCall: { name: "knowledge", args: { query: "seasalt" } } };
+	};
+	await send("退货暗号是什么", fast);
+	assert.match(receipts[0], /《产品手册\.pdf》 offset=\d+（第 28 页）/);
+	const tools = fast.at(-1).tools;
+	const skillTool = tools.find(({ name }) => name === "skill");
+	assert.match(skillTool.description, /- review-checklist：审查清单（第二版）/);
+	assert.doesNotMatch(skillTool.description, /lint-rules/);
+	assert.match(tools.find(({ name }) => name === "knowledge").description, /- 产品手册\.pdf（PDF，/);
+	await page.locator(".assistant-message", { hasText: "退货政策在第 28 页。" }).last().waitFor();
+	await shot("05f-查阅参考资料");
+	fastReply = () => ({ text: "收到。" });
+	// 普通草稿的「/」技能里没有它。
+	await by("new-session").click();
+	await until(async () => (await state()).draft && !(await state()).draft.partner, "普通草稿");
+	assert(
+		!(
+			await evaluate(async () => {
+				const current = await window.flower.state();
+				return (await window.flower.composerSkills(current.selected)).map(({ id }) => id);
+			})
+		).includes("review-checklist"),
+		"普通会话没有专属技能",
+	);
+	results.push(
+		`伙伴页「技能」一节：新建（名称不规范写明原因）、编辑后说明更新、从文件夹导入 lint-rules 并停用标「已停用」；技能表单未保存就离开先确认；「参考资料」一次选 5 个文件，扫描件写明「读不出文字」，其余 PDF（30 页）、Word、Excel、Markdown 4 份添加（选完到列出共 ${addMs} 毫秒），查看文字有第 28 页内容，改了原文件「重新读取」拿到新内容；伙伴私聊「/review」列出专属技能，查阅参考资料搜到第 28 页，工具定义里有专属技能与资料、没有停用的；普通草稿没有；深色 660 窄窗两节不溢出`,
+	);
+
 	step("八、删除伙伴：对话保留，之后回到 Flower 署名");
 	await partnerMenu("代码审查", "删除");
 	await by("confirm-dialog").waitFor();
@@ -519,7 +676,12 @@ try {
 	);
 	await send("还在吗", main);
 	await page.locator(".assistant-head h2", { hasText: "Flower" }).last().waitFor();
-	results.push("从侧栏删除伙伴后它不再列出；它的对话还在，没有头像，新回复由主服务给出并署名 Flower");
+	const partnersFolder = join(profile, "local-workbench", "partners");
+	assert.deepEqual(JSON.parse(await readFile(join(partnersFolder, "skills.json"), "utf8")).skills, []);
+	assert.deepEqual(JSON.parse(await readFile(join(partnersFolder, "knowledge.json"), "utf8")).documents, []);
+	results.push(
+		"从侧栏删除伙伴后它不再列出；它的对话还在，没有头像，新回复由主服务给出并署名 Flower；它的专属技能与参考资料记录都清空",
+	);
 
 	step("九、深色与 660 像素窄窗：侧栏分组、模板库与表单不溢出");
 	await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(660, 760));

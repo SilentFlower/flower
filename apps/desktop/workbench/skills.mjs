@@ -19,6 +19,11 @@ const listedFiles = 200;
 const promptFiles = 50;
 const toolSkills = 60;
 const indexLimit = 2 * 1024 * 1024;
+// 伙伴专属技能：每位伙伴 30 个，最多 30 位伙伴。
+const partnerSkillLimit = 30;
+const partnerIndexLimit = 30 * partnerSkillLimit;
+const partnerUnreadable = "伙伴的专属技能记录无法读取。";
+const partnerInvalid = "伙伴的专属技能记录格式无效。";
 // 复制技能时跳过的缓存与版本库目录；链接一律跳过，避免把技能外的文件带进来。
 const ignoredNames = new Set(["__pycache__", ".git", "node_modules", ".DS_Store"]);
 const namePattern = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
@@ -26,7 +31,7 @@ const idPattern = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const uuidPattern = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/;
 const workspacePattern = /^[a-f\d]{64}$/;
 const wslRoot = /^\\\\(?:wsl\$|wsl\.localhost)\\/i;
-const places = new Set(["personal", "stored", "project", "builtin"]);
+const places = new Set(["personal", "stored", "project", "builtin", "partner"]);
 const readMessage = "技能文件须为不超过 256 KiB 的普通 UTF-8 文本。";
 const defaultBuiltin = fileURLToPath(new URL("./skills/", import.meta.url));
 
@@ -314,16 +319,40 @@ function validIndex(value) {
 }
 
 /**
+ * 伙伴专属技能的记录另存 partners/skills.json：skills/index.json 的 scope 只认个人与工作区，加进去旧版会整个读不出。
+ * @param {unknown} value 读到的记录
+ * @returns {boolean} 是否合规
+ */
+function validPartnerIndex(value) {
+	return (
+		value?.version === 1 &&
+		Array.isArray(value.skills) &&
+		value.skills.length <= partnerIndexLimit &&
+		value.skills.every(
+			(entry) =>
+				idPattern.test(entry?.id) &&
+				uuidPattern.test(entry.partner) &&
+				uuidPattern.test(entry.folder) &&
+				typeof entry.enabled === "boolean" &&
+				uuidPattern.test(entry.token),
+		)
+	);
+}
+
+/**
  * 管理技能：个人技能与升级前按工作区导入的技能存在 Flower 资料里，工作区 .claude/skills 每次实时读取，内置技能随应用分发。
- * 同名时依次为工作区（旧技能、.claude/skills）、个人、内置，停用的技能不参与覆盖。
+ * 同名时依次为工作区（旧技能、.claude/skills）、个人、内置，停用的技能不参与覆盖；伙伴对话里它的专属技能排在最前。
  * @param {object} options 依赖
  * @param {string} options.directory Flower 本机工作台资料目录
  * @param {string} [options.builtin] 内置技能目录，测试可替换
+ * @param {(entry: object) => void} [options.log] 运行日志，伙伴技能记录损坏改名备份时记录
  * @returns 技能目录、写入操作与模型工具
  */
-export function createSkills({ directory, builtin = defaultBuiltin }) {
+export function createSkills({ directory, builtin = defaultBuiltin, log = () => {} }) {
 	const root = join(directory, "skills");
 	const indexPath = join(root, "index.json");
+	const partnerRoot = join(directory, "partners", "skills");
+	const partnerIndexPath = join(directory, "partners", "skills.json");
 	let writes = Promise.resolve();
 
 	async function readIndex() {
@@ -350,10 +379,44 @@ export function createSkills({ directory, builtin = defaultBuiltin }) {
 		return next;
 	}
 
+	/**
+	 * 读取伙伴专属技能记录。内容损坏时只有伙伴页的管理操作（Main）改名备份后按空继续；
+	 * 对话里只读不改名，免得 Main 与工作进程同时改名同一个文件。
+	 * @param {boolean} [repair] 损坏时是否改名备份
+	 * @returns {Promise<object>} 记录
+	 */
+	async function readPartnerIndex(repair = false) {
+		const text = await readBoundedText(partnerIndexPath, indexLimit, partnerUnreadable, true);
+		if (text === undefined) return { version: 1, skills: [] };
+		let value;
+		try {
+			value = JSON.parse(text);
+		} catch {
+			if (!repair) throw new Error(partnerUnreadable);
+			const backup = `${partnerIndexPath}.broken-${Date.now()}`;
+			await rename(partnerIndexPath, backup);
+			log({ category: "partner-skills-file-broken", backup });
+			return { version: 1, skills: [] };
+		}
+		if (!validPartnerIndex(value)) throw new Error(partnerInvalid);
+		return value;
+	}
+
+	function modifyPartners(apply) {
+		const next = writes.then(async () => {
+			const index = await readPartnerIndex(true);
+			const result = await apply(index);
+			await writeJson(partnerIndexPath, index);
+			return result;
+		});
+		writes = next.catch(() => {});
+		return next;
+	}
+
 	async function loadStored(entry) {
-		const folder = join(root, entry.folder);
+		const folder = join(entry.partner ? partnerRoot : root, entry.folder);
 		const base = {
-			place: entry.scope === "personal" ? "personal" : "stored",
+			place: entry.partner ? "partner" : entry.scope === "personal" ? "personal" : "stored",
 			key: entry.folder,
 			id: entry.id,
 			name: entry.id,
@@ -453,18 +516,33 @@ export function createSkills({ directory, builtin = defaultBuiltin }) {
 	}
 
 	/**
+	 * 某位伙伴的专属技能（含停用与读不出的）。
+	 * @param {string} partner 伙伴 ID
+	 * @param {object} [index] 已读取的伙伴技能记录
+	 * @returns {Promise<object[]>} 内部条目，按添加先后
+	 */
+	async function partnerCatalog(partner, index) {
+		index ??= await readPartnerIndex();
+		return Promise.all(index.skills.filter((entry) => entry.partner === partner).map(loadStored));
+	}
+
+	/**
 	 * 列出某个工作区可见的全部技能，按优先级排序并标出被覆盖的条目。
 	 * @param {object} [workspace] 已批准的工作区，缺省时只有个人与内置技能
 	 * @param {object} [index] 已读取的技能记录
+	 * @param {string} [partner] 伙伴对话所属的伙伴：它的专属技能排在最前，同名时胜出
 	 * @returns {Promise<object[]>} 内部条目
 	 */
-	async function catalog(workspace, index) {
+	async function catalog(workspace, index, partner) {
 		index ??= await readIndex();
 		if (workspace) await checkRoot(workspace);
+		// 专属技能记录读不出时当作没有，本机技能照常。
+		const own = partner ? await partnerCatalog(partner).catch(() => []) : [];
 		const stored = await Promise.all(
 			index.skills.filter(({ scope }) => scope === workspace?.id || scope === "personal").map(loadStored),
 		);
 		const entries = [
+			...own,
 			...stored.filter(({ place }) => place === "stored"),
 			...(workspace ? await projectSkills(workspace, index.disabled[workspace.id] ?? []) : []),
 			...stored.filter(({ place }) => place === "personal"),
@@ -474,7 +552,8 @@ export function createSkills({ directory, builtin = defaultBuiltin }) {
 		for (const entry of entries) {
 			if (entry.error || !entry.enabled) continue;
 			const winner = winners.get(entry.id);
-			if (winner) entry.shadowedBy = winner.place === "personal" ? "personal" : "workspace";
+			if (winner)
+				entry.shadowedBy = winner.place === "personal" || winner.place === "partner" ? winner.place : "workspace";
 			else winners.set(entry.id, entry);
 		}
 		return entries;
@@ -490,9 +569,33 @@ export function createSkills({ directory, builtin = defaultBuiltin }) {
 		return entry;
 	}
 
-	async function resolveSkill(workspace, id, signal, token) {
+	/**
+	 * 伙伴页按引用找这位伙伴的专属技能；引用不是专属技能或属于别的伙伴时按不存在处理。
+	 * @param {string} partner 伙伴 ID
+	 * @param {string} ref 技能引用
+	 * @param {object} [index] 已读取的伙伴技能记录
+	 * @returns {Promise<object>} 内部条目
+	 */
+	async function findOwn(partner, ref, index) {
+		const { place, key } = parseRef(ref);
+		const entry = place === "partner" && (await partnerCatalog(partner, index)).find((item) => item.key === key);
+		if (!entry) throw new Error("技能不存在或已移除。");
+		return entry;
+	}
+
+	/** 技能详情：公开条目加正文、附带文件与本机位置。@param {object} entry 内部条目 @returns {Promise<object>} 详情 */
+	async function describe(entry) {
+		return {
+			...publicSkill(entry),
+			body: entry.body ?? "",
+			files: entry.directory && !entry.error ? await listFiles(entry.directory) : [],
+			location: entry.place === "builtin" ? "随 Flower 提供" : entry.directory,
+		};
+	}
+
+	async function resolveSkill(workspace, id, signal, token, partner) {
 		signal?.throwIfAborted();
-		const entry = effective(await catalog(workspace)).find((item) => item.id === id);
+		const entry = effective(await catalog(workspace, undefined, partner)).find((item) => item.id === id);
 		if (!entry || (token && entry.token !== token)) throw new Error("技能已停用或安装状态已变化。");
 		return entry;
 	}
@@ -515,6 +618,41 @@ export function createSkills({ directory, builtin = defaultBuiltin }) {
 	async function personalConflict(index, id, except) {
 		const owners = index.skills.filter((entry) => entry.scope === "personal" && entry.folder !== except);
 		for (const entry of owners) if (entry.id === id) throw new Error(`已有同名的个人技能「${id}」。`);
+	}
+
+	function partnerConflict(index, partner, id, except) {
+		if (index.skills.some((entry) => entry.partner === partner && entry.id === id && entry.folder !== except))
+			throw new Error(`这位伙伴已有同名技能「${id}」。`);
+	}
+
+	/**
+	 * 用表单字段改写技能的 SKILL.md：只改 name、description 与正文，YAML 头里的其他字段原样保留。
+	 * @param {object} entry 内部条目
+	 * @param {object} input 名称、说明、正文
+	 * @param {(id: string) => Promise<void> | void} check 新标识的同名检查，冲突时抛错
+	 * @returns {Promise<string>} 改写后的标识
+	 */
+	async function rewrite(entry, input, check) {
+		const file = join(entry.directory, skillFile);
+		const text = await readSkillText(file);
+		if (text === undefined) throw new Error("技能文件夹里没有 SKILL.md。");
+		const { document } = splitSkill(text);
+		const { name, description, body } = formFields(input, entry.error ? undefined : entry.name);
+		const id = skillId(name);
+		await check(id);
+		document.set("name", name);
+		document.set("description", description);
+		const markdown = `---\n${document.toString({ lineWidth: 0 })}---\n${body}`;
+		if (Buffer.byteLength(markdown) > textLimit) throw new Error("技能正文不能超过 256 KiB。");
+		const temporary = `${file}.${randomUUID()}.tmp`;
+		try {
+			await writeFile(temporary, markdown, { flag: "wx" });
+			await replaceFile(temporary, file);
+		} catch (error) {
+			await rm(temporary, { force: true });
+			throw error;
+		}
+		return id;
 	}
 
 	/**
@@ -556,6 +694,21 @@ export function createSkills({ directory, builtin = defaultBuiltin }) {
 				enabled: !(index.disabled[target.id] ?? []).includes(source.id),
 			};
 			return { skill: publicSkill(entry), skipped: source.skipped ?? 0 };
+		});
+	}
+
+	function installPartner(partner, source) {
+		return modifyPartners(async (index) => {
+			partnerConflict(index, partner, source.id);
+			const count = index.skills.filter((entry) => entry.partner === partner).length;
+			if (count >= partnerSkillLimit) throw new Error(`每位伙伴最多 ${partnerSkillLimit} 个专属技能。`);
+			if (index.skills.length >= partnerIndexLimit) throw new Error("已达到技能数量上限。");
+			const folder = randomUUID();
+			await mkdir(partnerRoot, { recursive: true });
+			await placeFolder(partnerRoot, folder, writer(source));
+			const entry = { id: source.id, partner, folder, enabled: true, token: randomUUID() };
+			index.skills.push(entry);
+			return { skill: publicSkill(await loadStored(entry)), skipped: source.skipped ?? 0 };
 		});
 	}
 
@@ -618,10 +771,11 @@ export function createSkills({ directory, builtin = defaultBuiltin }) {
 		/**
 		 * 生效且启用的技能，供「/」菜单与自动化计划选择。
 		 * @param {object} [workspace] 当前工作区
+		 * @param {string} [partner] 伙伴对话所属的伙伴，带上它的专属技能
 		 * @returns {Promise<{ id: string, name: string, description: string, place: string }[]>} 可选技能
 		 */
-		async available(workspace) {
-			return effective(await catalog(workspace)).map(({ id, name, description, place }) => ({
+		async available(workspace, partner) {
+			return effective(await catalog(workspace, undefined, partner)).map(({ id, name, description, place }) => ({
 				id,
 				name,
 				description,
@@ -635,13 +789,7 @@ export function createSkills({ directory, builtin = defaultBuiltin }) {
 		 * @returns {Promise<object>} 公开条目加 body、files、location
 		 */
 		async detail(workspace, ref) {
-			const entry = await find(workspace, ref);
-			return {
-				...publicSkill(entry),
-				body: entry.body ?? "",
-				files: entry.directory && !entry.error ? await listFiles(entry.directory) : [],
-				location: entry.place === "builtin" ? "随 Flower 提供" : entry.directory,
-			};
+			return describe(await find(workspace, ref));
 		},
 		/**
 		 * 技能所在的本机文件夹，供「打开文件夹」。
@@ -660,10 +808,11 @@ export function createSkills({ directory, builtin = defaultBuiltin }) {
 		 * @param {string} id 技能标识
 		 * @param {AbortSignal} [signal] 取消信号
 		 * @param {string} [token] 提交时绑定的令牌
+		 * @param {string} [partner] 伙伴对话所属的伙伴，它的专属技能也可选
 		 * @returns {Promise<object>} 名称、说明、正文、目录位置、附带文件与令牌
 		 */
-		async resolve(workspace, id, signal, token) {
-			const entry = await resolveSkill(workspace, id, signal, token);
+		async resolve(workspace, id, signal, token, partner) {
+			const entry = await resolveSkill(workspace, id, signal, token, partner);
 			const files = entry.directory ? (await listFiles(entry.directory)).slice(0, promptFiles) : [];
 			signal?.throwIfAborted();
 			return {
@@ -679,10 +828,11 @@ export function createSkills({ directory, builtin = defaultBuiltin }) {
 		/**
 		 * 给模型的「读取技能」工具：说明里列出生效技能，按需读取正文与附带文件。没有生效技能时不注册。
 		 * @param {object} workspace 当前会话授权的工作区
+		 * @param {string} [partner] 伙伴对话所属的伙伴：它的专属技能排在清单最前，同名时取专属的
 		 * @returns {Promise<object[]>} pi 工具，零或一个
 		 */
-		async tools(workspace) {
-			const active = effective(await catalog(workspace));
+		async tools(workspace, partner) {
+			const active = effective(await catalog(workspace, undefined, partner));
 			if (!active.length) return [];
 			const listed = active
 				.slice(0, toolSkills)
@@ -704,7 +854,7 @@ export function createSkills({ directory, builtin = defaultBuiltin }) {
 						additionalProperties: false,
 					},
 					async execute(_invocation, params, signal) {
-						const entry = await resolveSkill(workspace, params?.skill, signal);
+						const entry = await resolveSkill(workspace, params?.skill, signal, undefined, partner);
 						if (params?.path !== undefined) {
 							const text = await assetText(entry, params.path);
 							return { content: [{ type: "text", text }], details: { skill: entry.id, path: params.path } };
@@ -745,32 +895,16 @@ export function createSkills({ directory, builtin = defaultBuiltin }) {
 			return modify(async (index) => {
 				const entry = await find(workspace, ref, index);
 				if (entry.place === "builtin") throw new Error("内置技能不能编辑。");
-				const file = join(entry.directory, skillFile);
-				const text = await readSkillText(file);
-				if (text === undefined) throw new Error("技能文件夹里没有 SKILL.md。");
-				const { document } = splitSkill(text);
-				const { name, description, body } = formFields(input, entry.error ? undefined : entry.name);
-				const id = skillId(name);
-				if (entry.place === "project") {
-					const siblings = (await catalog(workspace, index)).filter(
-						(item) => (item.place === "project" || item.place === "stored") && item.key !== entry.key,
-					);
-					if (siblings.some((item) => item.id === id)) throw new Error(`工作区已有同名技能「${id}」。`);
-				} else if (entry.place === "personal") await personalConflict(index, id, entry.key);
-				else if (index.skills.some((item) => item.scope === workspace.id && item.id === id && item.folder !== entry.key))
-					throw new Error(`工作区已有同名技能「${id}」。`);
-				document.set("name", name);
-				document.set("description", description);
-				const markdown = `---\n${document.toString({ lineWidth: 0 })}---\n${body}`;
-				if (Buffer.byteLength(markdown) > textLimit) throw new Error("技能正文不能超过 256 KiB。");
-				const temporary = `${file}.${randomUUID()}.tmp`;
-				try {
-					await writeFile(temporary, markdown, { flag: "wx" });
-					await replaceFile(temporary, file);
-				} catch (error) {
-					await rm(temporary, { force: true });
-					throw error;
-				}
+				const id = await rewrite(entry, input, async (id) => {
+					if (entry.place === "project") {
+						const siblings = (await catalog(workspace, index)).filter(
+							(item) => (item.place === "project" || item.place === "stored") && item.key !== entry.key,
+						);
+						if (siblings.some((item) => item.id === id)) throw new Error(`工作区已有同名技能「${id}」。`);
+					} else if (entry.place === "personal") await personalConflict(index, id, entry.key);
+					else if (index.skills.some((item) => item.scope === workspace.id && item.id === id && item.folder !== entry.key))
+						throw new Error(`工作区已有同名技能「${id}」。`);
+				});
 				const stored = entry.place !== "project" && index.skills.find(({ folder }) => folder === entry.key);
 				if (stored) stored.id = id;
 				return publicSkill(
@@ -885,6 +1019,114 @@ export function createSkills({ directory, builtin = defaultBuiltin }) {
 			});
 			await extensions.dropSkills();
 			return migrated;
+		},
+		/**
+		 * 伙伴页列出这位伙伴的专属技能，含停用与读不出的条目；记录读不出时带原因。
+		 * @param {string} partner 伙伴 ID
+		 * @returns {Promise<{ skills: object[], unavailable?: string }>} 公开条目
+		 */
+		async partnerSkills(partner) {
+			try {
+				return { skills: (await partnerCatalog(partner, await readPartnerIndex(true))).map(publicSkill) };
+			} catch (error) {
+				return { skills: [], unavailable: error.message };
+			}
+		},
+		/**
+		 * 专属技能的详情：正文、附带文件与位置。
+		 * @param {string} partner 伙伴 ID
+		 * @param {string} ref 技能引用
+		 * @returns {Promise<object>} 公开条目加 body、files、location
+		 */
+		async partnerSkillDetail(partner, ref) {
+			return describe(await findOwn(partner, ref));
+		},
+		/**
+		 * 把技能来源装成伙伴的专属技能。同一伙伴内不能重名，与本机技能同名时对话里用专属的。
+		 * @param {string} partner 伙伴 ID
+		 * @param {object} source readSkillSource 的结果
+		 * @returns {Promise<{ skill: object, skipped: number }>} 安装结果
+		 */
+		installPartnerSkill: installPartner,
+		/**
+		 * 用表单字段新建专属技能。
+		 * @param {string} partner 伙伴 ID
+		 * @param {object} input 名称、说明、正文
+		 * @returns {Promise<object>} 公开条目
+		 */
+		async createPartnerSkill(partner, input) {
+			const { name, description, body } = formFields(input);
+			const source = { id: name, name, description, markdown: compose(name, description, body) };
+			return (await installPartner(partner, source)).skill;
+		},
+		/**
+		 * 编辑专属技能的名称、说明与正文，YAML 头里的其他字段保留。
+		 * @param {string} partner 伙伴 ID
+		 * @param {string} ref 技能引用
+		 * @param {object} input 名称、说明、正文
+		 * @returns {Promise<object>} 更新后的公开条目
+		 */
+		updatePartnerSkill(partner, ref, input) {
+			return modifyPartners(async (index) => {
+				const entry = await findOwn(partner, ref, index);
+				const id = await rewrite(entry, input, (next) => partnerConflict(index, partner, next, entry.key));
+				const stored = index.skills.find(({ folder }) => folder === entry.key);
+				stored.id = id;
+				return publicSkill(await loadStored(stored));
+			});
+		},
+		/**
+		 * 启用或停用专属技能；状态变化时更换令牌，选用它的旧请求随之失效。
+		 * @param {string} partner 伙伴 ID
+		 * @param {string} ref 技能引用
+		 * @param {boolean} enabled 目标状态
+		 * @returns {Promise<object>} 更新后的公开条目
+		 */
+		async setPartnerSkillEnabled(partner, ref, enabled) {
+			if (typeof enabled !== "boolean") throw new Error("无效的技能状态。");
+			return modifyPartners(async (index) => {
+				const entry = await findOwn(partner, ref, index);
+				const stored = index.skills.find(({ folder }) => folder === entry.key);
+				if (stored.enabled !== enabled) stored.token = randomUUID();
+				stored.enabled = enabled;
+				return publicSkill(await loadStored(stored));
+			});
+		},
+		/**
+		 * 删除专属技能及其文件夹。
+		 * @param {string} partner 伙伴 ID
+		 * @param {string} ref 技能引用
+		 * @returns {Promise<void>} 删除完成
+		 */
+		removePartnerSkill(partner, ref) {
+			return modifyPartners(async (index) => {
+				const entry = await findOwn(partner, ref, index);
+				index.skills = index.skills.filter(({ folder }) => folder !== entry.key);
+				await rm(entry.directory, { recursive: true, force: true });
+			});
+		},
+		/**
+		 * 专属技能所在的本机文件夹，供「打开文件夹」。
+		 * @param {string} partner 伙伴 ID
+		 * @param {string} ref 技能引用
+		 * @returns {Promise<string>} 本机绝对路径
+		 */
+		async partnerSkillFolder(partner, ref) {
+			return (await findOwn(partner, ref)).directory;
+		},
+		/**
+		 * 删除伙伴时删掉它的全部专属技能：先改记录再删文件夹。没有专属技能时不写记录文件。
+		 * @param {string} partner 伙伴 ID
+		 * @returns {Promise<void>} 删除完成
+		 */
+		async removePartner(partner) {
+			if (!(await readPartnerIndex(true)).skills.some((entry) => entry.partner === partner)) return;
+			const folders = await modifyPartners(async (index) => {
+				const own = index.skills.filter((entry) => entry.partner === partner);
+				index.skills = index.skills.filter((entry) => entry.partner !== partner);
+				return own.map(({ folder }) => folder);
+			});
+			for (const folder of folders) await rm(join(partnerRoot, folder), { recursive: true, force: true });
 		},
 	};
 }

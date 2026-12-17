@@ -56,6 +56,7 @@
 	<script src="./ui/notify-settings.js" defer></script>
 	<script src="./ui/web-settings.js" defer></script>
 	<script src="./ui/memory-settings.js" defer></script>
+	<script src="./ui/partner-resources.js" defer></script>
 	<script src="./ui/partner-settings.js" defer></script>
 	<script src="./ui/group-settings.js" defer></script>
 	<script src="./ui/file-search.js" defer></script>
@@ -1195,6 +1196,29 @@
 								<div id="partner-versions-list"></div>
 							</section>
 							<p class="feedback" id="partner-notes-status" role="status"></p>
+						</section>
+						<section id="partner-skills" class="partner-notes partner-resource" hidden aria-labelledby="partner-skills-title">
+							<header class="partner-notes-head"><h3 id="partner-skills-title">技能</h3><span class="partner-resource-meta" id="partner-skills-meta"></span><button type="button" class="button quiet" id="partner-skill-new">新建技能</button><button type="button" class="button quiet" id="partner-skill-import">从文件夹导入…</button></header>
+							<p class="skill-hint" id="partner-skills-hint">只有它能用，在它的私聊和群聊发言里生效；与本机技能同名时用它自己的。</p>
+							<form id="partner-skill-form" class="partner-skill-form" hidden aria-labelledby="partner-skill-form-title">
+								<h4 id="partner-skill-form-title">新建技能</h4>
+								<label class="settings-field" for="partner-skill-name">名称<input id="partner-skill-name" maxlength="64" autocomplete="off" spellcheck="false" placeholder="小写英文、数字和连字符，例如 review-checklist"></label>
+								<label class="settings-field" for="partner-skill-description">说明<input id="partner-skill-description" maxlength="1024" autocomplete="off" placeholder="什么时候用这个技能"></label>
+								<label class="settings-field" for="partner-skill-body">正文<textarea id="partner-skill-body" rows="8" placeholder="具体做法，Markdown 格式"></textarea></label>
+								<p class="feedback" id="partner-skill-form-status" role="status"></p>
+								<div class="automation-actions">
+									<button type="button" class="button secondary" id="partner-skill-cancel">取消</button>
+									<button type="submit" class="button primary">保存技能</button>
+								</div>
+							</form>
+							<div id="partner-skills-list"></div>
+							<p class="feedback" id="partner-skills-status" role="status"></p>
+						</section>
+						<section id="partner-knowledge" class="partner-notes partner-resource" hidden aria-labelledby="partner-knowledge-title">
+							<header class="partner-notes-head"><h3 id="partner-knowledge-title">参考资料</h3><span class="partner-resource-meta" id="partner-knowledge-meta"></span><button type="button" class="button quiet" id="partner-knowledge-add">添加文件…</button></header>
+							<p class="skill-hint" id="partner-knowledge-hint">Markdown、文本、CSV、PDF、Word、Excel。添加时提取文字另存一份，伙伴按需搜索和读取；原文件改了，点「重新读取」。</p>
+							<div id="partner-knowledge-list"></div>
+							<p class="feedback" id="partner-knowledge-status" role="status"></p>
 						</section>
 					</div>
 				</section>

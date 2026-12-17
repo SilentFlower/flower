@@ -73,3 +73,11 @@ test("记忆工具写明操作，内容截到 40 字", () => {
 	assert.equal(describeToolCall("memory", { action: "search", query: "预算表" }, names), "搜索记忆 · 预算表");
 	assert.equal(describeToolCall("memory", { action: "read", conversation: "x" }, names), "读取以前的会话");
 });
+
+test("参考资料工具写明搜索的关键词，或读取的资料与位置", () => {
+	assert.equal(describeToolCall("knowledge", { query: "退货 政策" }), "搜索资料 · 退货 政策");
+	assert.equal(describeToolCall("knowledge", { query: "字".repeat(50) }), `搜索资料 · ${"字".repeat(40)}`);
+	assert.equal(describeToolCall("knowledge", { document: "手册.pdf" }), "手册.pdf");
+	assert.equal(describeToolCall("knowledge", { document: "手册.pdf", offset: 1200 }), "手册.pdf · 位置 1200");
+	assert.equal(describeToolCall("knowledge", {}), undefined);
+});

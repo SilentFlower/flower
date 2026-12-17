@@ -36,36 +36,47 @@ export function clipAttachmentText(value, limit) {
 /** 按工作表和实际单元格地址生成工作簿证据。
  * @param book 已通过大小及 ZIP 校验的 ExcelJS 工作簿
  * @param signal 当前任务的取消信号
+ * @param limits 上限，缺省为附件样本：8 张表、每表 64 行、每行 24 格、每格 256 字、合计 24×1024 字；伙伴参考资料放宽
  * @returns 有界证据及截断标记
  */
-export function workbookEvidence(book, signal) {
+export function workbookEvidence(
+	book,
+	signal,
+	{
+		sheets = workbookSheetLimit,
+		rows = workbookRowsPerSheet,
+		cells = workbookCellsPerRow,
+		cellText = cellTextLimit,
+		chars = attachmentTextLimit,
+	} = {},
+) {
 	const lines = [];
 	let length = 0;
-	let truncated = book.worksheets.length > workbookSheetLimit;
+	let truncated = book.worksheets.length > sheets;
 	let full = false;
 	function append(line) {
-		if (length + line.length + 1 > attachmentTextLimit) {
+		if (length + line.length + 1 > chars) {
 			truncated = full = true;
 			return;
 		}
 		lines.push(line);
 		length += line.length + 1;
 	}
-	for (const sheet of book.worksheets.slice(0, workbookSheetLimit)) {
+	for (const sheet of book.worksheets.slice(0, sheets)) {
 		signal?.throwIfAborted();
 		if (full) break;
 		append(`工作表 ${JSON.stringify(sheet.name)}（${sheet.actualRowCount} 个有值行，最末行号 ${sheet.rowCount}）`);
 		let count = 0;
 		sheet.eachRow((row, number) => {
 			signal?.throwIfAborted();
-			if (full || count >= workbookRowsPerSheet) {
+			if (full || count >= rows) {
 				truncated = true;
 				return;
 			}
 			count += 1;
-			const cells = [];
+			const values = [];
 			row.eachCell((cell) => {
-				if (cells.length >= workbookCellsPerRow) {
+				if (values.length >= cells) {
 					truncated = true;
 					return;
 				}
@@ -78,11 +89,11 @@ export function workbookEvidence(book, signal) {
 						: formula
 							? String(cached?.error ?? cached ?? "（公式无缓存值）")
 							: cell.text;
-				const sample = clipAttachmentText(value, cellTextLimit);
+				const sample = clipAttachmentText(value, cellText);
 				if (sample.length < value.length) truncated = true;
-				cells.push(`${cell.address}=${JSON.stringify(sample)}`);
+				values.push(`${cell.address}=${JSON.stringify(sample)}`);
 			});
-			append(`行 ${number}｜${cells.join("，")}`);
+			append(`行 ${number}｜${values.join("，")}`);
 		});
 	}
 	return { text: lines.join("\n") || "工作簿没有可提取的工作表。", truncated };
@@ -91,9 +102,14 @@ export function workbookEvidence(book, signal) {
 /** 通过 PDF.js 的 Node 入口按实际页号提取 PDF 文字层。
  * @param bytes 已通过工作区授权和大小校验的 PDF 字节
  * @param signal 当前任务的取消信号
+ * @param limits 上限，缺省为附件样本：24 页、24×1024 字、12 秒；伙伴参考资料放宽
  * @returns 每页文字及是否还有内容未提取
  */
-export async function pdfEvidence(bytes, signal) {
+export async function pdfEvidence(
+	bytes,
+	signal,
+	{ pages: pageLimit = pdfPageLimit, chars = attachmentTextLimit, timeout = pdfTimeout } = {},
+) {
 	signal?.throwIfAborted();
 	const [{ getDocument, PDFWorker }, { WorkerMessageHandler }] = await Promise.all([
 		import("pdfjs-dist/legacy/build/pdf.mjs"),
@@ -102,7 +118,7 @@ export async function pdfEvidence(bytes, signal) {
 	signal?.throwIfAborted();
 	const root = new URL("./", import.meta.resolve("pdfjs-dist/package.json"));
 	const { port1, port2 } = new MessageChannel();
-	const deadline = AbortSignal.timeout(pdfTimeout);
+	const deadline = AbortSignal.timeout(timeout);
 	const active = signal ? AbortSignal.any([signal, deadline]) : deadline;
 	const cancelled = Promise.withResolvers();
 	const wait = (promise) => Promise.race([promise, cancelled.promise]);
@@ -139,9 +155,9 @@ export async function pdfEvidence(bytes, signal) {
 		active.addEventListener("abort", abort, { once: true });
 		const pdf = await wait(loading.promise);
 		active.throwIfAborted();
-		const pages = Math.min(pdfPageLimit, pdf.numPages);
+		const pages = Math.min(pageLimit, pdf.numPages);
 		const sections = [`PDF 共 ${pdf.numPages} 页。`];
-		let remaining = attachmentTextLimit - sections[0].length - 1;
+		let remaining = chars - sections[0].length - 1;
 		let truncated = pages < pdf.numPages;
 		for (let number = 1; number <= pages && remaining > 0; number += 1) {
 			active.throwIfAborted();

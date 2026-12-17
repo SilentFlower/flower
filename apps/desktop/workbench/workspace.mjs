@@ -715,15 +715,24 @@ async function checkZip(bytes, signal) {
 	});
 }
 
-async function workbook(workspace, path, signal) {
-	if (extname(path).toLowerCase() !== ".xlsx") throw new Error("请选择 .xlsx 工作簿");
-	const { bytes } = await readBounded(workspace, path, xlsxLimit, signal);
+/** 先按条目数与解压大小核对 ZIP，再用 ExcelJS 载入工作簿，防止压缩炸弹。
+ * @param bytes .xlsx 文件字节
+ * @param signal 取消信号
+ * @returns ExcelJS 工作簿
+ */
+export async function loadWorkbook(bytes, signal) {
 	await checkZip(bytes, signal);
 	const { default: Excel } = await import("exceljs");
 	const book = new Excel.Workbook();
 	await book.xlsx.load(bytes);
 	signal?.throwIfAborted();
 	return book;
+}
+
+async function workbook(workspace, path, signal) {
+	if (extname(path).toLowerCase() !== ".xlsx") throw new Error("请选择 .xlsx 工作簿");
+	const { bytes } = await readBounded(workspace, path, xlsxLimit, signal);
+	return loadWorkbook(bytes, signal);
 }
 
 function visibleEntry(item) {

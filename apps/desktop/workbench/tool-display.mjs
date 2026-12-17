@@ -89,6 +89,13 @@ export function describeToolCall(toolName, args, attachmentName, labelPath = (pa
 	}
 	if (toolName === "skill")
 		return [field(args.skill), display(field(args.path))].filter(Boolean).join(" · ") || undefined;
+	// 参考资料：搜索写关键词，读取写资料名与位置，如「搜索资料 · 退货政策」「退货手册.pdf · 位置 1200」。
+	if (toolName === "knowledge") {
+		const query = field(args.query);
+		if (query) return `搜索资料 · ${Array.from(query).slice(0, 40).join("")}`;
+		const name = field(args.document);
+		return name && (Number.isSafeInteger(args.offset) && args.offset > 0 ? `${name} · 位置 ${args.offset}` : name);
+	}
 	const target = display(field(args.path));
 	const sheet = toolName === "analyze_excel" ? field(args.sheet) : undefined;
 	return target && sheet ? `${target} · ${sheet}` : target;

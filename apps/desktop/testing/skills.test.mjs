@@ -378,3 +378,152 @@ test("工作区技能按签名缓存：文件夹与 SKILL.md 未变时不重读�
 	await rm(base, { recursive: true });
 	assert.deepEqual(await projectRows(main), []);
 });
+
+test("伙伴专属技能：只在传了这位伙伴时生效，同名胜过个人技能，停用后让回", async (t) => {
+	const { temporary, profile, workspace } = await setup(t);
+	const skills = createSkills({ directory: profile });
+	const alice = "11111111-1111-4111-8111-111111111111";
+	const bob = "22222222-2222-4222-8222-222222222222";
+	const personal = join(temporary, "personal-review");
+	await skillFolder(personal, "review", {}, "个人的审查");
+	await skills.install("personal", await readSkillSource(personal));
+	// 不传伙伴时与改动前逐字相同：记录文件也还没有。
+	const visible = async (...scope) =>
+		(await skills.tools(...scope)).map(({ name, description, parameters }) => ({ name, description, parameters }));
+	const before = await visible(workspace);
+	await assert.rejects(readFile(join(profile, "partners", "skills.json")), /ENOENT/);
+
+	const created = await skills.createPartnerSkill(alice, {
+		name: "review",
+		description: "伙伴的审查",
+		body: "# 审查清单\n",
+	});
+	assert.equal(created.place, "partner");
+	assert.match(created.ref, /^partner:/);
+	const source = join(temporary, "来源", "lint");
+	await skillFolder(source, "lint", { "scripts/run.sh": "echo lint\n", "__pycache__/x.pyc": "x" });
+	const { skill: imported, skipped } = await skills.installPartnerSkill(alice, await readSkillSource(source));
+	assert.equal(skipped, 1);
+
+	assert.deepEqual(
+		(await skills.partnerSkills(alice)).skills.map(({ id, place }) => [id, place]),
+		[
+			["review", "partner"],
+			["lint", "partner"],
+		],
+	);
+	assert.deepEqual(await skills.partnerSkills(bob), { skills: [] });
+	// 技能页、普通会话、另一位伙伴都看不到。
+	assert.ok(!(await skills.list(workspace)).some(({ place }) => place === "partner"));
+	assert.deepEqual(await visible(workspace), before);
+	assert.ok(!(await skills.available(workspace, bob)).some(({ id }) => id === "lint"));
+	await assert.rejects(skills.detail(workspace, imported.ref), /不存在/);
+	await assert.rejects(skills.partnerSkillDetail(bob, imported.ref), /不存在/);
+
+	// 伙伴对话：专属技能排最前，同名时用专属的。
+	const mine = await skills.available(workspace, alice);
+	assert.deepEqual(
+		mine.filter(({ id }) => id === "review" || id === "lint").map(({ id, place }) => [id, place]),
+		[
+			["review", "partner"],
+			["lint", "partner"],
+		],
+	);
+	const [tool] = await skills.tools(workspace, alice);
+	assert.match(tool.description, /可用技能：\n- review：伙伴的审查\n- lint：/);
+	assert.match((await tool.execute("call", { skill: "review" })).content[0].text, /审查清单/);
+	assert.equal((await tool.execute("call", { skill: "lint", path: "scripts/run.sh" })).content[0].text, "echo lint\n");
+	const resolved = await skills.resolve(workspace, "review", undefined, undefined, alice);
+	assert.match(resolved.body, /审查清单/);
+	await assert.rejects(skills.resolve(workspace, "lint"), /停用或安装状态已变化/);
+
+	// 停用：令牌换掉，旧令牌失效；个人技能接替同名。
+	await skills.setPartnerSkillEnabled(alice, created.ref, false);
+	await assert.rejects(skills.resolve(workspace, "review", undefined, resolved.token, alice), /停用或安装状态已变化/);
+	assert.equal((await skills.resolve(workspace, "review", undefined, undefined, alice)).description, "个人的审查");
+	assert.equal((await skills.partnerSkills(alice)).skills[0].enabled, false);
+	await skills.setPartnerSkillEnabled(alice, created.ref, true);
+	const renewed = await skills.resolve(workspace, "review", undefined, undefined, alice);
+	assert.notEqual(renewed.token, resolved.token);
+
+	// skills/index.json 里没有伙伴条目，格式不变。
+	const index = JSON.parse(await readFile(join(profile, "skills", "index.json"), "utf8"));
+	assert.deepEqual(
+		index.skills.map(({ scope }) => scope),
+		["personal"],
+	);
+});
+
+test("伙伴专属技能的管理：重名、上限、编辑保留头部、删除与删伙伴", async (t) => {
+	const { temporary, profile } = await setup(t);
+	const skills = createSkills({ directory: profile });
+	const alice = "11111111-1111-4111-8111-111111111111";
+	const bob = "22222222-2222-4222-8222-222222222222";
+	const input = (name) => ({ name, description: `${name} 的说明`, body: "# 正文\n" });
+	const first = await skills.createPartnerSkill(alice, input("checklist"));
+	await assert.rejects(skills.createPartnerSkill(alice, input("checklist")), /这位伙伴已有同名技能「checklist」/);
+	// 别的伙伴可以同名。
+	await skills.createPartnerSkill(bob, input("checklist"));
+	await assert.rejects(skills.createPartnerSkill(alice, input("Bad Name")), /小写英文/);
+
+	// 编辑：头部其他字段保留，改名后标识随之改变，与同伙伴的其他技能重名被拒。
+	const single = join(temporary, "notes.md");
+	await writeFile(single, markdown("notes", "记录", "# 记录\n", "allowed-tools: Bash\n"));
+	const { skill: notes } = await skills.installPartnerSkill(alice, await readSkillSource(single));
+	const updated = await skills.updatePartnerSkill(alice, notes.ref, {
+		name: "meeting-notes",
+		description: "会议记录",
+		body: "# 新正文\n",
+	});
+	assert.equal(updated.id, "meeting-notes");
+	const file = await readFile(join(await skills.partnerSkillFolder(alice, notes.ref), "SKILL.md"), "utf8");
+	assert.match(file, /allowed-tools: Bash/);
+	assert.match(file, /# 新正文/);
+	await assert.rejects(skills.updatePartnerSkill(alice, notes.ref, input("checklist")), /同名技能「checklist」/);
+	assert.match((await skills.partnerSkillDetail(alice, notes.ref)).body, /新正文/);
+
+	// 上限：每位伙伴 30 个。
+	for (let index = (await skills.partnerSkills(alice)).skills.length; index < 30; index++)
+		await skills.createPartnerSkill(alice, input(`skill-${index}`));
+	await assert.rejects(skills.createPartnerSkill(alice, input("one-more")), /每位伙伴最多 30 个专属技能/);
+
+	// 删除一个：文件夹随之删除；删伙伴：它的全部技能与文件夹都没有了，别的伙伴不受影响。
+	const folder = await skills.partnerSkillFolder(alice, first.ref);
+	await skills.removePartnerSkill(alice, first.ref);
+	await assert.rejects(readFile(join(folder, "SKILL.md")), /ENOENT/);
+	await assert.rejects(skills.partnerSkillDetail(alice, first.ref), /不存在/);
+	const kept = await skills.partnerSkillFolder(alice, notes.ref);
+	await skills.removePartner(alice);
+	assert.deepEqual(await skills.partnerSkills(alice), { skills: [] });
+	await assert.rejects(readFile(join(kept, "SKILL.md")), /ENOENT/);
+	assert.equal((await skills.partnerSkills(bob)).skills.length, 1);
+});
+
+test("伙伴专属技能记录损坏时管理端改名备份，格式无效时伙伴页报原因、对话里只少专属技能", async (t) => {
+	const { profile, workspace } = await setup(t);
+	const logs = [];
+	const main = createSkills({ directory: profile, log: (entry) => logs.push(entry) });
+	const worker = createSkills({ directory: profile });
+	const alice = "11111111-1111-4111-8111-111111111111";
+	await main.createPartnerSkill(alice, { name: "checklist", description: "清单", body: "# 正文\n" });
+	const location = join(profile, "partners", "skills.json");
+
+	await writeFile(location, "{ 坏了");
+	// 对话里只读：专属技能没有了，其他技能照常，文件不被改名。
+	const tools = await worker.tools(workspace, alice);
+	assert.deepEqual(tools[0].parameters.properties.skill.enum, ["skill-creator"]);
+	assert.equal(await readFile(location, "utf8"), "{ 坏了");
+	// 伙伴页：改名备份后按空继续。
+	assert.deepEqual(await main.partnerSkills(alice), { skills: [] });
+	assert.equal(logs[0].category, "partner-skills-file-broken");
+	assert.match(await readFile(logs[0].backup, "utf8"), /坏了/);
+
+	await writeFile(location, JSON.stringify({ version: 2, skills: [] }));
+	assert.deepEqual(await main.partnerSkills(alice), { skills: [], unavailable: "伙伴的专属技能记录格式无效。" });
+	await assert.rejects(main.createPartnerSkill(alice, { name: "x", description: "说明", body: "# 正文\n" }), /格式无效/);
+	assert.deepEqual(
+		(await worker.available(workspace, alice)).map(({ id }) => id),
+		["skill-creator"],
+	);
+	assert.equal(JSON.parse(await readFile(location, "utf8")).version, 2);
+});

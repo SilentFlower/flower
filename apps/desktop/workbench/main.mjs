@@ -90,6 +90,7 @@ import { createNativePanelHost } from "./native-panels.mjs";
 import { nativeSearch } from "./native-search.mjs";
 import { normalizeProxy, proxyConfig, readProxySetting } from "./network-settings.mjs";
 import { detectEditors, editorLaunch, launchEditor, runnable, runsOnOpen } from "./open-with.mjs";
+import { createKnowledge } from "./partner-knowledge.mjs";
 import { createPartners } from "./partners.mjs";
 import { createPermissionRules, normalizeRule } from "./permission-rules.mjs";
 import {
@@ -353,7 +354,8 @@ export function launchWorkbench() {
 		settled: (run) => void pushRun(run),
 	});
 	const extensions = createLocalExtensions(directory);
-	const skills = createSkills({ directory });
+	const skills = createSkills({ directory, log });
+	const knowledge = createKnowledge(directory, { log });
 	const agents = createAgents({ directory });
 	// 旧技能迁移失败的原因，技能页显示；下次启动重试。
 	let skillNotice;
@@ -4688,7 +4690,12 @@ export function launchWorkbench() {
 		})),
 	);
 	handle("skill-detail", (id, ref) => skillScope(id, (workspace) => skills.detail(workspace, ref)));
-	handle("composer-skills", (id) => skillScope(id, (workspace) => skills.available(workspace)));
+	// 伙伴对话的「/」菜单另有它的专属技能。
+	handle("composer-skills", (id) =>
+		skillScope(id, (workspace) =>
+			skills.available(workspace, id == null ? undefined : partnerOf(drafts.get(id) ?? findSession(id))?.id),
+		),
+	);
 	handle("import-skill-folder", (id) =>
 		skillScope(id, async (workspace, signal) => {
 			requireWritableWorkbench();
@@ -4904,6 +4911,12 @@ export function launchWorkbench() {
 		await memory
 			.removePartner(id)
 			.catch((error) => log({ category: "partner-notes-remove-failed", reason: error.message }));
+		await skills
+			.removePartner(id)
+			.catch((error) => log({ category: "partner-skills-remove-failed", reason: error.message }));
+		await knowledge
+			.removePartner(id)
+			.catch((error) => log({ category: "partner-knowledge-remove-failed", reason: error.message }));
 		await memoryChanged();
 		partnersChanged();
 		return partnersPage();
@@ -4983,6 +4996,113 @@ export function launchWorkbench() {
 		await memoryChanged();
 		partnersChanged();
 		return partnerNotes(id);
+	});
+
+	/**
+	 * 伙伴页操作专属技能与参考资料前核对伙伴仍在。
+	 * @param {string} id 伙伴 ID
+	 * @returns {object} 伙伴
+	 */
+	function partnerFor(id) {
+		const partner = partners.get(id);
+		if (!partner) throw new Error("这位伙伴已删除。");
+		return partner;
+	}
+	// 专属技能只在伙伴页管理；对话每轮现读，改动不用推送。
+	handle("partner-skills", (id) => {
+		partnerFor(id);
+		return skills.partnerSkills(id);
+	});
+	handle("partner-skill-detail", (id, ref) => {
+		partnerFor(id);
+		return skills.partnerSkillDetail(id, ref);
+	});
+	handle("create-partner-skill", (id, input) => {
+		requireWritableWorkbench();
+		partnerFor(id);
+		return skills.createPartnerSkill(id, input);
+	});
+	handle("import-partner-skill", async (id) => {
+		requireWritableWorkbench();
+		const partner = partnerFor(id);
+		const { canceled, filePaths } = await dialog.showOpenDialog(window, {
+			title: "选择技能文件夹（含 SKILL.md）",
+			properties: ["openDirectory"],
+		});
+		if (canceled || !filePaths[0]) return undefined;
+		const source = await readSkillSource(filePaths[0]);
+		const { response } = await dialog.showMessageBox(window, {
+			type: "question",
+			buttons: ["导入", "取消"],
+			defaultId: 0,
+			cancelId: 1,
+			noLink: true,
+			message: `给「${partner.name}」导入技能「${source.name}」`,
+			detail: [
+				source.description,
+				`共 ${source.fileCount} 个文件${source.skipped ? `，跳过 ${source.skipped} 项缓存、版本库或链接` : ""}。`,
+				"只有这位伙伴能用；与本机技能同名时，它的对话里用这一个。",
+			].join("\n\n"),
+		});
+		if (response !== 0) return undefined;
+		requireWritableWorkbench();
+		partnerFor(id);
+		const { skill, skipped } = await skills.installPartnerSkill(id, source);
+		return { ...skill, skipped };
+	});
+	handle("update-partner-skill", (id, ref, input) => {
+		requireWritableWorkbench();
+		partnerFor(id);
+		return skills.updatePartnerSkill(id, ref, input);
+	});
+	handle("enable-partner-skill", (id, ref, enabled) => {
+		requireWritableWorkbench();
+		partnerFor(id);
+		return skills.setPartnerSkillEnabled(id, ref, enabled);
+	});
+	handle("remove-partner-skill", (id, ref) => {
+		requireWritableWorkbench();
+		partnerFor(id);
+		return skills.removePartnerSkill(id, ref);
+	});
+	handle("open-partner-skill-folder", async (id, ref) => {
+		partnerFor(id);
+		if (await shell.openPath(await skills.partnerSkillFolder(id, ref))) throw new Error("无法打开技能文件夹。");
+	});
+	handle("partner-knowledge", (id) => {
+		partnerFor(id);
+		return knowledge.list(id);
+	});
+	handle("add-partner-knowledge", async (id) => {
+		requireWritableWorkbench();
+		partnerFor(id);
+		const { canceled, filePaths } = await dialog.showOpenDialog(window, {
+			title: "添加参考资料",
+			filters: [{ name: "参考资料", extensions: ["md", "markdown", "txt", "csv", "tsv", "pdf", "docx", "xlsx"] }],
+			properties: ["openFile", "multiSelections"],
+		});
+		if (canceled || !filePaths.length) return undefined;
+		const result = await knowledge.add(id, filePaths);
+		// 提取期间伙伴被删除：刚加的资料随之删掉，不留没有主人的记录。
+		if (!partners.get(id)) {
+			await knowledge.removePartner(id).catch(() => {});
+			throw new Error("这位伙伴已删除。");
+		}
+		return result;
+	});
+	handle("refresh-partner-knowledge", async (id, documentId) => {
+		requireWritableWorkbench();
+		partnerFor(id);
+		return knowledge.refresh(id, documentId);
+	});
+	handle("remove-partner-knowledge", (id, documentId) => {
+		requireWritableWorkbench();
+		partnerFor(id);
+		return knowledge.remove(id, documentId);
+	});
+	handle("partner-knowledge-text", (id, documentId) => {
+		partnerFor(id);
+		return knowledge.preview(id, documentId);
 	});
 	handle("open-skill-folder", (id, ref) =>
 		skillScope(id, async (workspace) => {
@@ -5804,7 +5924,7 @@ export function launchWorkbench() {
 			const refs = record.attachments ?? (typeof original?.file === "string" ? [fileReference(original.file)] : []);
 			if (skill) {
 				try {
-					await skills.resolve(owner.workspace, skill, signal);
+					await skills.resolve(owner.workspace, skill, signal, undefined, partnerOf(owner)?.id);
 				} catch {
 					throw new Error("这一轮使用的技能已停用或卸载，无法按原技能重新回答。");
 				}
@@ -6182,7 +6302,8 @@ export function launchWorkbench() {
 			}
 			if (!model) throw new Error("请先配置模型。");
 			const owner = draftOwner(id);
-			if (skill !== undefined) await skills.resolve(owner.workspace, skill, workspaceSelection.signal);
+			if (skill !== undefined)
+				await skills.resolve(owner.workspace, skill, workspaceSelection.signal, undefined, partnerOf(owner)?.id);
 			const refs = draftAttachments(owner);
 			requireImageSupport(refs, id);
 			// 卡片上的修改意见按计划消息发出，开关已关时重新打开；其余消息随开关。

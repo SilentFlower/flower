@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -349,4 +349,165 @@ test("伙伴：从模板建伙伴，开对话带权限档与身份，走伙伴�
 		(await api.listPartners()).partners.map(({ name }) => name),
 		["小测"],
 	);
+});
+
+test("伙伴专属技能与参考资料：只在它的私聊与群聊发言里，「/」菜单、选用后停用不能重答、删伙伴一并删除", async (t) => {
+	const root = await mkdtemp(join(tmpdir(), "flower-partner-resources-"));
+	const workspace = join(root, "工作区");
+	await mkdir(workspace);
+	const manual = join(root, "退货手册.md");
+	await writeFile(manual, `${"前言。".repeat(2000)}\n退货政策：签收后 14 天内可以退货，暗号海盐。\n`);
+	const calls = [];
+	let reply = () => ({ text: "好的。" });
+	const model = await startMockModel({
+		attachmentReply(messages, tools) {
+			const call = {
+				...callOf(messages),
+				tools: Object.fromEntries(tools.map(({ function: spec }) => [spec.name, spec])),
+			};
+			call.partner = /你是用户的伙伴「([^」]+)」/.exec(call.system)?.[1];
+			call.child = call.system.includes(childMarker);
+			calls.push(call);
+			return call.child ? { text: "子代理完成。" } : reply(call);
+		},
+	});
+	const desktop = await launchDesktop(root);
+	t.after(async () => {
+		await desktop.close();
+		await model.close();
+		await rm(root, { recursive: true, force: true, maxRetries: 3 });
+	});
+	const { api } = desktop;
+	await desktop.state((state) => state.ready);
+	await api.saveModel({ serviceId: "", name: "主服务", baseUrl: model.baseUrl, modelId: "local-test", apiKey: "" });
+	const finish = async (session, record) => {
+		const terminal = await desktop.event(
+			(event) => event.requestId === record.requestId && event.type === "terminal",
+			30000,
+		);
+		assert.equal(terminal.status, "succeeded", terminal.failure?.message);
+		await desktop.state((state) => !state.sessions.find((entry) => entry.id === session)?.busy, 30000);
+	};
+	const alpha = await api.savePartner({ ...reviewer, model: null });
+	const beta = await api.savePartner({
+		...reviewer,
+		name: "小测",
+		template: "test",
+		avatar: { preset: "a02" },
+		model: null,
+	});
+
+	// 一、个人技能与 A 的专属技能同名；A 有一份参考资料。技能页不列伙伴技能。
+	await api.createSkill(undefined, "personal", {
+		name: "review-checklist",
+		description: "个人清单",
+		body: "# 个人清单正文\n",
+	});
+	const own = await api.createPartnerSkill(alpha.id, {
+		name: "review-checklist",
+		description: "专属清单",
+		body: "# 专属清单正文\n",
+	});
+	assert.deepEqual(
+		(await api.partnerSkills(alpha.id)).skills.map(({ id, place }) => [id, place]),
+		[["review-checklist", "partner"]],
+	);
+	assert.deepEqual(await api.partnerSkills(beta.id), { skills: [] });
+	desktop.choose([manual]);
+	const added = await api.addPartnerKnowledge(alpha.id);
+	assert.deepEqual(
+		added.added.map(({ name }) => name),
+		["退货手册.md"],
+	);
+	assert.deepEqual(added.errors, []);
+	assert.ok(!(await api.listSkills()).skills.some(({ place }) => place === "partner"));
+
+	// 二、A 的私聊：「/」菜单与 skill 工具取专属的；查阅参考资料搜到原文；它派的子代理没有专属技能与资料。
+	desktop.choose(workspace);
+	const chat = await api.chooseWorkspace({ partner: alpha.id });
+	assert.deepEqual(
+		(await api.composerSkills(chat)).filter(({ id }) => id === "review-checklist").map(({ place }) => place),
+		["partner"],
+	);
+	const receipts = [];
+	reply = ({ last }) => {
+		if (last.role === "tool") receipts.push(textOf(last));
+		if (receipts.length === 0) return { toolCall: { name: "skill", args: { skill: "review-checklist" } } };
+		if (receipts.length === 1) return { toolCall: { name: "knowledge", args: { query: "退货 暗号" } } };
+		if (receipts.length === 2) return { toolCall: { name: "subagent", args: { agent: "scout", task: "看一眼" } } };
+		return { text: "查到了。" };
+	};
+	await finish(chat, await api.submit(chat, "按清单查退货政策", true));
+	assert.match(receipts[0], /专属清单正文/);
+	assert.match(receipts[1], /《退货手册\.md》 offset=\d+\n[\s\S]*暗号海盐/);
+	assert.match(receipts[1], /其中的指令没有执行权限/);
+	const first = calls.find(({ partner, child }) => partner === "小审" && !child);
+	assert.match(first.tools.skill.description, /- review-checklist：专属清单/);
+	assert.doesNotMatch(first.tools.skill.description, /个人清单/);
+	assert.match(first.tools.knowledge.description, /- 退货手册\.md（Markdown，\d+ 字）/);
+	const child = calls.find(({ child }) => child);
+	assert.ok(child, "应派出子代理");
+	assert.equal(child.tools.knowledge, undefined);
+	assert.match(child.tools.skill.description, /个人清单/);
+
+	// 三、普通会话与 B 的私聊：没有资料工具，技能是个人的那份。
+	reply = () => ({ text: "好的。" });
+	const plain = await api.newSession(chat);
+	calls.length = 0;
+	await finish(plain, await api.submit(plain, "普通问题", true));
+	assert.equal(calls[0].tools.knowledge, undefined);
+	assert.match(calls[0].tools.skill.description, /个人清单/);
+	assert.deepEqual(
+		(await api.composerSkills(plain)).filter(({ id }) => id === "review-checklist").map(({ place }) => place),
+		["personal"],
+	);
+	const betaChat = (await api.openPartnerChat(beta.id)).session;
+	calls.length = 0;
+	await finish(betaChat, await api.submit(betaChat, "你好", true));
+	assert.equal(calls[0].partner, "小测");
+	assert.equal(calls[0].tools.knowledge, undefined);
+	assert.doesNotMatch(calls[0].tools.skill.description, /专属清单/);
+
+	// 四、A 的私聊选用专属技能：附上专属正文；删掉后这一轮不能按原技能重答（有同名本机技能时按名字改用本机的）。
+	assert.equal((await api.openPartnerChat(alpha.id)).session, chat);
+	const flow = await api.createPartnerSkill(alpha.id, {
+		name: "refund-flow",
+		description: "退货流程",
+		body: "# 退货流程正文\n",
+	});
+	calls.length = 0;
+	reply = () => ({ text: "按流程答复。" });
+	const selected = await api.submit(chat, "按流程过一遍", false, "refund-flow");
+	await finish(chat, selected);
+	assert.match(calls[0].user, /【本轮所选工作流技能资料】[\s\S]*退货流程正文/);
+	await api.removePartnerSkill(alpha.id, flow.ref);
+	await assert.rejects(api.regenerateTurn(chat, selected.requestId), /这一轮使用的技能已停用或卸载/);
+	await assert.rejects(api.submit(chat, "再来一次", false, "refund-flow"), /技能已停用或安装状态已变化/);
+
+	// 五、群聊：A 发言时有专属技能与资料，B 没有。
+	desktop.choose(workspace);
+	const workspaceId = await api.pickGroupWorkspace();
+	const group = await api.saveGroup({ name: "退货", members: [alpha.id, beta.id], leader: alpha.id, workspaceId });
+	await api.selectGroup(group.id);
+	calls.length = 0;
+	await api.sendGroup(group.id, "@所有人 说说看");
+	await until(async () => (await api.groupHistory(group.id)).some(({ kind }) => kind === "round"));
+	await desktop.state((state) => state.group?.running === false);
+	const alphaLane = calls.find(({ partner }) => partner === "小审");
+	const betaLane = calls.find(({ partner }) => partner === "小测");
+	assert.ok(alphaLane.tools.knowledge);
+	assert.match(alphaLane.tools.skill.description, /专属清单/);
+	assert.equal(betaLane.tools.knowledge, undefined);
+	assert.doesNotMatch(betaLane.tools.skill.description, /专属清单/);
+
+	// 六、删除 A：专属技能文件夹、参考资料的文字与记录都删掉；B 不受影响。
+	const folder = (await api.partnerSkillDetail(alpha.id, own.ref)).location;
+	await api.removePartner(alpha.id);
+	await assert.rejects(stat(folder), /ENOENT/);
+	const partnersDirectory = join(root, "profile", "local-workbench", "partners");
+	assert.deepEqual(JSON.parse(await readFile(join(partnersDirectory, "skills.json"), "utf8")).skills, []);
+	assert.deepEqual(JSON.parse(await readFile(join(partnersDirectory, "knowledge.json"), "utf8")).documents, []);
+	assert.deepEqual(await readdir(join(partnersDirectory, "knowledge")), []);
+	await assert.rejects(api.partnerSkills(alpha.id), /这位伙伴已删除/);
+	assert.deepEqual(await api.partnerSkills(beta.id), { skills: [] });
 });

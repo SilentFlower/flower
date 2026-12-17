@@ -149,6 +149,8 @@
 		const writeMode = by("partner-write-mode");
 		const model = by("partner-model");
 		const group = by("sidebar-partner-group");
+		// 编辑已有伙伴时，笔记下面的「技能」与「参考资料」两节。
+		const resources = window.createPartnerResources(host, { confirm });
 		const errorMessage = (error) =>
 			String(error?.message ?? error).replace(/^Error invoking remote method '[^']+': (?:Error: )?/, "");
 		const mirror = (field, label) => {
@@ -217,6 +219,8 @@
 			library.hidden = view !== "library";
 			form.hidden = view !== "form";
 			notes.hidden = view !== "form" || !editing;
+			if (view === "form" && editing) resources.show(editing);
+			else resources.hide();
 		}
 
 		/** 头像预览与内置头像的选中状态。 */
@@ -371,7 +375,7 @@
 		async function removePartner(partner) {
 			const accepted = await confirm(
 				`删除「${partner.name}」？`,
-				"它的资料、头像和笔记会删除；和它的对话保留，之后按普通会话继续。",
+				"它的设置、头像、笔记、专属技能和参考资料会删除；和它的对话保留，之后按普通会话继续。",
 				"删除",
 				true,
 			);

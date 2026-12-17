@@ -128,7 +128,11 @@ export async function launchDesktop(root, { version = "test", safeStorage = {} }
 				prompts.push(options);
 				return { response: dialogAnswer };
 			},
-			showOpenDialog: async () => ({ canceled: !selectedPath, filePaths: selectedPath ? [selectedPath] : [] }),
+			// choose 可给一个路径，或给多个路径（多选对话框）。
+			showOpenDialog: async () => {
+				const filePaths = [selectedPath ?? []].flat().filter(Boolean);
+				return { canceled: !filePaths.length, filePaths };
+			},
 			showSaveDialog: async () => ({ canceled: !savePath, filePath: savePath }),
 		},
 		Menu: {

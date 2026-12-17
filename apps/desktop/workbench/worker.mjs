@@ -15,6 +15,7 @@ import { createLocalExtensions } from "./local-extensions.mjs";
 import { createMemoryTools, memoryFrom, memoryGuide, memoryPrompt, partnerMemoryGuide } from "./memory-tools.mjs";
 import { createTrailerFilter, usedEntries } from "./memory-used.mjs";
 import { isFailureText } from "./model-failure.mjs";
+import { createKnowledge } from "./partner-knowledge.mjs";
 import {
 	approvedNote,
 	createPlanTool,
@@ -317,6 +318,7 @@ let runtime;
 let requestHistory;
 let extensions;
 let skills;
+let knowledge;
 let agents;
 let model;
 // 模型库里各模型的描述，子代理角色按所选模型取用；为空时子代理都用当前模型。
@@ -846,7 +848,8 @@ async function withSelectedSkill(session, workspace, context, options) {
 	const run = running.get(session);
 	const selected = run && requestHistory.selectedSkill(session, run.requestId);
 	if (!selected) return context;
-	const skill = await skills.resolve(workspace, selected.id, options?.signal, selected.token);
+	const partner = sessionProfiles.get(session)?.partner?.id;
+	const skill = await skills.resolve(workspace, selected.id, options?.signal, selected.token, partner);
 	if (options?.purpose === "summary") return context;
 	// 固定在这一轮首条用户消息。工具循环和插话不能把技能挪到其他消息。
 	run.skillMessage ??= context.messages.findLast(({ role }) => role === "user");
@@ -1026,6 +1029,7 @@ function init(frame) {
 		configureWslHelpers({ binaries: { amd64: frame.wsl.amd64, arm64: frame.wsl.arm64 } });
 	extensions = createLocalExtensions(dirname(sessionsDirectory));
 	skills = createSkills({ directory: dirname(sessionsDirectory) });
+	knowledge = createKnowledge(dirname(sessionsDirectory));
 	agents = createAgents({ directory: dirname(sessionsDirectory) });
 	requestHistory = createRequestHistory(frame.directory);
 	const host = createAgentRuntime({
@@ -1228,7 +1232,9 @@ function init(frame) {
 								}),
 						// 扩展注册不可读时仍保留工作区的内置工具。每次授权重新读取启用状态。
 						await extensions.tools(workspace).catch(() => []),
-						await skills.tools(workspace).catch(() => []),
+						// 伙伴的专属技能与参考资料只给它自己的对话，子代理不带（与身份、笔记一致）。
+						await skills.tools(workspace, scope.parent ? undefined : profile?.partner?.id).catch(() => []),
+						await knowledge.tools(scope.parent ? undefined : profile?.partner?.id).catch(() => []),
 						mcp
 							.filter((tool) => !planGrant || tool.readOnly)
 							.map((tool) => mcpTool(tool, scope.sessionId, workspace.id, scope.parent, planned)),
@@ -1620,7 +1626,13 @@ port.on("message", async ({ data: frame }) => {
 					let skill;
 					if (frame.skill !== undefined && frame.skill !== "") {
 						try {
-							const selected = await skills.resolve(sessions.get(frame.session), frame.skill);
+							const selected = await skills.resolve(
+								sessions.get(frame.session),
+								frame.skill,
+								undefined,
+								undefined,
+								sessionProfiles.get(frame.session)?.partner?.id,
+							);
 							skill = { id: selected.id, token: selected.token };
 						} catch {
 							throw new RuntimeError("invalid-input", "所选技能未启用或已失效，请重新选择。");
