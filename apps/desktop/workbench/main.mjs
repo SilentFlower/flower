@@ -2240,19 +2240,23 @@ export function launchWorkbench() {
 		partnersChanged();
 	}
 
-	/** 排上需要整理的伙伴：笔记至少 2 条、上次整理后有新对话、今天还没整理过。 */
+	/** 排上需要整理的伙伴：笔记至少 2 条、上次整理后有新对话（含往来与群聊）、今天还没整理过。 */
 	function scheduleTidies() {
 		if (!memory.settings().enabled) return;
 		const today = memoryDay(Date.now());
 		for (const partner of partners.list()) {
 			const { entries, tidiedAt = 0 } = memory.notes(partner.id);
-			// 含它执行的自动化与别人交给它的往来：运行里可能写了笔记。
+			// 含它执行的自动化、别人交给它的往来与它所在的群：运行里可能写了笔记。
+			// 群只有整群的活动时间，别人在群里说话也会算上，至多让它当天多整理一次。
 			const active = Math.max(
 				0,
 				...workbench.sessions.flatMap((entry) => [
 					...(entry.partner === partner.id ? [entry.activeAt ?? 0] : []),
 					...(entry.delegates ?? []).filter((item) => item.partner === partner.id).map(({ activeAt }) => activeAt ?? 0),
 				]),
+				...workbench.groups
+					.filter((group) => group.members.some((member) => member.partner === partner.id))
+					.map(({ activeAt }) => activeAt),
 			);
 			if (entries.length >= 2 && active > tidiedAt && memoryDay(tidiedAt) !== today) tidies.enqueue(partner.id);
 		}

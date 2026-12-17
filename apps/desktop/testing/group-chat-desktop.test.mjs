@@ -314,3 +314,46 @@ test("伙伴群聊：伙伴资料读不出时，群聊写明原因、不能发�
 	await assert.rejects(api.sendGroup(group.id, "还在吗"), new RegExp(reason));
 	await assert.rejects(api.continueGroup(group.id), new RegExp(reason));
 });
+
+test("伙伴群聊：只在群里记过笔记的伙伴，重启后照常参与每天的笔记整理（与往来、自动化一致）", async (t) => {
+	const root = await mkdtemp(join(tmpdir(), "flower-group-tidy-"));
+	const workspace = join(root, "工作区");
+	await mkdir(workspace);
+	// 被点名的审查把每件事记成一条笔记；其他人不发言。
+	let saved = 0;
+	const model = await startMockModel({
+		attachmentReply(messages) {
+			const system = textOf(messages.find(({ role }) => role === "system" || role === "developer"));
+			if (!system.includes("你是用户的伙伴「审查」")) return { text: "NO_REPLY" };
+			if (messages.at(-1).role === "tool") return { text: "记下了。" };
+			saved += 1;
+			return { toolCall: { name: "memory", args: { action: "save", text: `群里记的第 ${saved} 条` } } };
+		},
+	});
+	const desktop = await launchDesktop(root);
+	t.after(async () => {
+		await desktop.close();
+		await model.close();
+		await rm(root, { recursive: true, force: true, maxRetries: 3 });
+	});
+	const { api } = desktop;
+	await desktop.state((state) => state.ready);
+	await api.saveModel({ serviceId: "", name: "主服务", baseUrl: model.baseUrl, modelId: "local-test", apiKey: "" });
+	const reviewer = await api.savePartner(partner("审查", "read", "a01"));
+	const tester = await api.savePartner(partner("测试", "auto", "a02"));
+	desktop.choose(workspace);
+	const workspaceId = await api.pickGroupWorkspace();
+	const group = await api.saveGroup({ name: "登录页改版", members: [reviewer.id, tester.id], workspaceId });
+	await api.selectGroup(group.id);
+	for (const [index, text] of ["@审查 先看边界条件", "@审查 再看命名"].entries()) {
+		await api.sendGroup(group.id, text);
+		await until(async () => (await api.groupHistory(group.id)).filter(({ kind }) => kind === "round").length > index);
+		await desktop.state((state) => state.group?.running === false);
+	}
+	// 它没有自己的对话：群的活动时间计入整理判断。
+	assert.equal((await api.partnerNotes(reviewer.id)).entries.length, 2);
+	await desktop.restart();
+	await desktop.state((state) => state.ready);
+	await until(async () => (await api.partnerNotes(reviewer.id)).tidiedAt);
+	assert.equal(model.observations.tidy.length, 1);
+});
