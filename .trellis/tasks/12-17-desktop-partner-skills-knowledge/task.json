@@ -1,0 +1,42 @@
+{
+  "id": "desktop-partner-skills-knowledge",
+  "name": "desktop-partner-skills-knowledge",
+  "title": "Desktop：伙伴专属技能与资料",
+  "description": "",
+  "status": "completed",
+  "dev_type": null,
+  "scope": null,
+  "package": "flower-code-reviewer",
+  "priority": "P2",
+  "creator": "silentflower",
+  "assignee": "silentflower",
+  "createdAt": "2026-12-17",
+  "completedAt": "2026-12-17",
+  "closeout": {
+    "status": "closed",
+    "closedAt": "2026-12-17T06:07:51Z",
+    "blockers": []
+  },
+  "branch": null,
+  "base_branch": "main",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [],
+  "parent": "12-17-desktop-partner-capabilities",
+  "relatedFiles": [],
+  "notes": "",
+  "meta": {},
+  "progress": {
+    "updatedAt": "2026-12-17T14:30:00+08:00",
+    "completedSteps": [
+      "专属技能与参考资料实现（存储、worker/Main 接入、伙伴页两节）",
+      "测试与 Windows 验收（verify-partners 新增段、技能回归）",
+      "Check-All（CHK-001 已修复重检）与规范同步"
+    ],
+    "partialStep": null,
+    "nextStep": "父任务下一个子任务 12-17-desktop-partner-automation 规划",
+    "notes": ""
+  }
+}

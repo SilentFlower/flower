@@ -1,0 +1,3 @@
+{"file": ".trellis/spec/flower-desktop/frontend/workbench-contracts.md", "reason": "核对技能与伙伴两节契约是否同步更新、没有伙伴的会话逐字不变"}
+{"file": ".trellis/spec/flower-desktop/frontend/windows-verification.md", "reason": "核对 verify-partners 新增段与回跑清单"}
+{"file": ".trellis/tasks/12-17-desktop-partner-capabilities/research/notes-and-skills.md", "reason": "兼容约束：skills/index.json 与 partners/index.json 不能加字段"}
