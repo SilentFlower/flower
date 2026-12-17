@@ -1,0 +1,3 @@
+{"file": ".trellis/spec/flower-desktop/frontend/workbench-contracts.md", "reason": "核对自动化与伙伴两节契约同步更新、Flower 执行的计划与没有伙伴的会话逐字不变"}
+{"file": ".trellis/spec/flower-desktop/frontend/windows-verification.md", "reason": "核对 verify-partners 新增段与自动化回归清单"}
+{"file": ".trellis/tasks/12-17-desktop-partner-capabilities/research/automation-and-messaging.md", "reason": "核对接入点表里的每一处（侧栏打开、排序、整理、记忆写入、删除伙伴）都有处理"}

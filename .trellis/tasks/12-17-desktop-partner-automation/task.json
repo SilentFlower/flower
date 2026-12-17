@@ -1,0 +1,46 @@
+{
+  "id": "desktop-partner-automation",
+  "name": "desktop-partner-automation",
+  "title": "Desktop：伙伴执行自动化",
+  "description": "",
+  "status": "completed",
+  "dev_type": null,
+  "scope": null,
+  "package": "flower-code-reviewer",
+  "priority": "P2",
+  "creator": "silentflower",
+  "assignee": "silentflower",
+  "createdAt": "2026-12-17",
+  "completedAt": "2026-12-17",
+  "closeout": {
+    "status": "closed",
+    "closedAt": "2026-12-17T06:58:16Z",
+    "blockers": []
+  },
+  "branch": null,
+  "base_branch": "main",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [],
+  "parent": "12-17-desktop-partner-capabilities",
+  "relatedFiles": [],
+  "notes": "",
+  "meta": {},
+  "progress": {
+    "updatedAt": "2026-12-17T06:58:16Z",
+    "completedSteps": [
+      "执行者字段与校验",
+      "Main 接入与删伙伴暂停",
+      "自动化页「执行」与计划行",
+      "伙伴页「自动化」",
+      "测试与 Windows 验收",
+      "规范与说明",
+      "Check-All 修复 CHK-001"
+    ],
+    "partialStep": null,
+    "nextStep": "父任务下一个子任务 12-17-desktop-partner-messaging 规划",
+    "notes": ""
+  }
+}

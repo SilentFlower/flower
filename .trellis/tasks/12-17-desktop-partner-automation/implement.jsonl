@@ -1,0 +1,3 @@
+{"file": ".trellis/spec/flower-desktop/frontend/workbench-contracts.md", "reason": "自动化（计划字段、账本、归档推送）与伙伴（目录、对话、笔记、专属技能与资料）两节的现行契约"}
+{"file": ".trellis/spec/flower-desktop/frontend/windows-verification.md", "reason": "verify-partners、verify-automation-plus 等 Windows 实机验收脚本的写法"}
+{"file": ".trellis/tasks/12-17-desktop-partner-capabilities/research/automation-and-messaging.md", "reason": "自动化建会话、模型权限、记忆限制与伙伴对话注入路径的现状（含接入点表）"}
