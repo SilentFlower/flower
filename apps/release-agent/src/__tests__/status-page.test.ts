@@ -528,6 +528,8 @@ describe("运行状态网页", () => {
 		expect(main.innerHTML).toContain('class="diagnosis red"');
 		expect(main.innerHTML).toContain("<b>拦截原因：</b>接口缺少必填校验");
 		expect(main.innerHTML).toContain("追查原因");
+		const css = await (await fetch(`${base}/assets/app.css`)).text();
+		expect(css).toMatch(/\.check-row\.block\s+\.ic\s*\{\s*color:\s*var\(--red\);/);
 	});
 
 	it("静态资源按类型白名单下发,带 ETag,未变化时回 304;不在白名单或不存在的路径 404,不会读到 ui 目录外", async () => {

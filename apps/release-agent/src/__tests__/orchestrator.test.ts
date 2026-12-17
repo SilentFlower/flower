@@ -397,6 +397,13 @@ describe("编排", () => {
 		expect(SUBAGENT_PROMPTS.code_inspector).toContain("明确区分本 MR 新引入的缺陷与全站既有存量配置/网络现状");
 	});
 
+	it("主协调和代码核查明确不将本 MR 未改动的存量公共链路回显/透传及调用方自传签名地址回显判为拦截", () => {
+		expect(SYSTEM_PROMPT).toContain("存量公共链路行为不转嫁给业务 MR");
+		expect(SYSTEM_PROMPT).toContain("泄露服务端密钥/内部令牌/他人凭据");
+		expect(SYSTEM_PROMPT).toContain("调用方自身传入的临时签名下载地址经既有入参字段原样回显");
+		expect(SUBAGENT_PROMPTS.code_inspector).toContain("本 MR 未改动的公共框架/上下游既有回显透传行为");
+	});
+
 	it("主协调系统提示明确区分「源分支混入 test 提交」与「功能分支向 test 提测合入」,禁止反向误拦", () => {
 		expect(SYSTEM_PROMPT).toContain("源分支混入 test 提交(从 test 拉出或反向 merge 了 test)");
 		expect(SYSTEM_PROMPT).toContain("是否混入 test 提交以系统确定性硬检查为准");
