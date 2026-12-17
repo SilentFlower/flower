@@ -1,0 +1,76 @@
+{
+  "id": "desktop-partner-capabilities",
+  "name": "desktop-partner-capabilities",
+  "title": "Desktop：伙伴专属技能、知识文档、自动化、互发消息与笔记版本",
+  "description": "",
+  "status": "completed",
+  "dev_type": null,
+  "scope": null,
+  "package": "flower-code-reviewer",
+  "priority": "P2",
+  "creator": "silentflower",
+  "assignee": "silentflower",
+  "createdAt": "2026-12-17",
+  "completedAt": "2026-12-17",
+  "closeout": {
+    "status": "closed",
+    "closedAt": "2026-12-17T11:40:37Z",
+    "blockers": []
+  },
+  "branch": null,
+  "base_branch": "main",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [
+    "12-17-desktop-partner-notes-history",
+    "12-17-desktop-partner-skills-knowledge",
+    "12-17-desktop-partner-automation",
+    "12-17-desktop-partner-messaging"
+  ],
+  "parent": null,
+  "relatedFiles": [],
+  "notes": "",
+  "meta": {
+    "intentRouting": {
+      "autoCreated": true,
+      "createdAt": "2026-12-16T17:01:59Z",
+      "contextKey": "claude_0961763c-a631-4e65-871c-8141347a873f",
+      "implementationStarted": false,
+      "baseline": {
+        "head": "0cb9196aa289b35b690e6ace16db7f2c8c2515aa",
+        "status": [],
+        "repositories": [
+          {
+            "root": ".",
+            "head": "0cb9196aa289b35b690e6ace16db7f2c8c2515aa",
+            "status": [],
+            "worktreeDiffSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "indexDiffSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "untracked": [],
+            "conflicts": [],
+            "integration": [],
+            "fingerprint": "9abc082d6c249e5c0ad7dedd21459ccbf230dec4d08710c733132439a1019024"
+          }
+        ],
+        "fingerprint": "d22166246fb3c2d36e54fb9ae4ca2e604f3a3634b3a255296ebca4b7ceab2dda"
+      }
+    }
+  },
+  "progress": {
+    "updatedAt": "2026-12-17T11:40:37+00:00",
+    "completedSteps": [
+      "跨子任务集成测试与反证",
+      "与改动前逐字对比",
+      "往来笔记整理缺口修复",
+      "Windows 候选包 9 个脚本",
+      "Check-All",
+      "Update-Spec",
+      "推送"
+    ],
+    "partialStep": null,
+    "nextStep": "发版由用户决定；只在群聊发言的伙伴不整理笔记另行规划",
+    "notes": ""
+  }
+}
