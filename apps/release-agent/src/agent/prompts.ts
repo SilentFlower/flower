@@ -99,6 +99,8 @@ export interface PromptInput {
 	targetBranch: string;
 	testBranch: string;
 	jobs: { all: string[]; selected: string[] };
+	/** 是否为仅合并不部署模式 */
+	mergeOnly?: boolean;
 	/** 本阶段的已知事实(检查结果、流水线信息、部署结果等),每项一行 */
 	facts: string[];
 	specIndex: string;
@@ -123,6 +125,8 @@ export interface HumanTurnPromptInput {
 	status: string;
 	analyzedSha?: string;
 	jobs: { all: string[]; selected: string[] };
+	/** 是否为仅合并不部署模式 */
+	mergeOnly?: boolean;
 	repoDir: string;
 	targetBranch: string;
 	testBranch: string;
@@ -193,7 +197,7 @@ const STAGE_TASK: Record<Stage, string[]> = {
 		"1. 用 git 查看改动:`git -C <仓库> diff --stat origin/<目标分支>...origin/mr-<iid>`,必要时看具体文件 diff。",
 		"2. 读 MR 描述里的「发布范围」等说明,和改动对照;不一致时在 summary 或 risks 里写明差异。",
 		"3. 按 spec 判断要上哪些 job、发布先后顺序、有没有配置 / SQL / FC 等前置条件、上线后提单人要做什么。普通人工验收建议，以及复用现网已启用外部服务/OSS 配置但只读沙箱无法直验的远端接口授权、动态外部域名连通或已有桶子前缀细粒度策略，写入 risks 和 postActions（确认 ACK 基础配置已存在且未关闭即可，不要在 checks 写成「点 job 前须提供授权/连通证据」的硬前置）。对真正发布必需的依赖（如生产 DDL、新增独立配置/Secret），写明适用的 spec 或生产依据及验证方法。",
-		"4. 拿不准某个 job 时宁可推荐并写明理由,由作者在面板上调整。上报 jobs 时必须按实际发布顺序排列(系统会按 recommended=true 的数组顺序逐个点击,前一个 verify 通过才点下一个),不要照抄「可选 job」的字典序。",
+		"4. 拿不准某个 job 时宁可推荐并写明理由,由作者在面板上调整。上报 jobs 时必须按实际发布顺序排列(系统会按 recommended=true 的数组顺序逐个点击,前一个 verify 通过才点下一个),不要照抄「可选 job」的字典序。若改动确属纯 SQL 维护脚本、文档或离线脚本且部署任何服务都不会使其生效,将全部 job 标为 recommended=false 并显式传 mergeOnly=true(需要运维单独执行 SQL 或人工核验的事项仍须写进 checks、risks 与 postActions)。",
 		"5. 上报给面板与钉钉卡片的字段面向快速决策：summary 30~70 字一句话写清改动与放行结论，checks/risks/postActions 逐条结论前置、精炼去噪；不要重复 MR 号、SHA、完整 job 名，不要以 spec 路径或代码行号开头，不要堆反引号，详细核查过程留在会话正文。",
 		"6. 结合已知事实里的「其它受管仓库活跃 prod MR」核对跨仓依赖：仅当明确需要某张已存在的上游受管仓库 prod MR 先上线时，将其填入 release_report_analysis 的 dependsOn（默认 until=deployed，高风险联动才填 done）；若上游仓尚未提出 prod MR，不要编造编号，改在 checks(warn) 与 risks 里提醒即可。",
 	],
@@ -255,7 +259,7 @@ export function buildStagePrompt(input: PromptInput): string {
 		`- 提单人:${input.mr.authorName}`,
 		`- 沙箱仓库目录:${input.repoDir}(远端引用:origin/${input.targetBranch}、origin/${input.testBranch}、origin/mr-${input.mr.iid})`,
 		`- 可选 job:${input.jobs.all.join("、") || "无"}`,
-		`- 已选 job(按点击顺序):${input.jobs.selected.join(" → ") || "无"}`,
+		`- 已选 job(按点击顺序):${input.mergeOnly ? "仅合并不部署(合并后跳过服务发布与线上观察)" : input.jobs.selected.join(" → ") || "无"}`,
 		`- 观察窗口:${input.observeMinutes} 分钟`,
 	];
 	if (input.batchContext && input.batchContext.members.length > 1) {
@@ -344,7 +348,7 @@ export function buildHumanTurnPrompt(input: HumanTurnPromptInput): string {
 		`- 上线状态:${input.status}${input.analyzedSha ? `(已分析 SHA:${input.analyzedSha})` : ""}`,
 		`- 沙箱仓库目录:${input.repoDir}(远端引用:origin/${input.targetBranch}、origin/${input.testBranch}、origin/mr-${input.mr.iid})`,
 		`- 可选 job:${input.jobs.all.join("、") || "无"}`,
-		`- 已选 job(按点击顺序):${input.jobs.selected.join(" → ") || "无"}`,
+		`- 已选 job(按点击顺序):${input.mergeOnly ? "仅合并不部署(合并后跳过服务发布与线上观察)" : input.jobs.selected.join(" → ") || "无"}`,
 	];
 	if (input.batchProgress && input.batchProgress.length > 0) {
 		lines.push("", "## 所属合批进度(只读)");

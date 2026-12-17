@@ -4485,6 +4485,269 @@ describe("编排", () => {
 			});
 		});
 	});
+
+	describe("仅合并不部署(mergeOnly)", () => {
+		const notePayload = (iid: number, actorId: number, note: string) => ({
+			object_kind: "note",
+			user: { id: actorId },
+			project: { path_with_namespace: PROJECT },
+			merge_request: { iid, target_branch: "prod" },
+			object_attributes: {
+				id: eventSeq++,
+				noteable_type: "MergeRequest",
+				system: false,
+				note,
+			},
+		});
+
+		it("analyze 校验冲突与静默空选,确认/审批卡片显示仅合并不部署,合并后跳过部署与观察并照常打标", async () => {
+			config = parseConfig({
+				...baseConfig,
+				dingtalkApp: { robotCode: "bot-1", cardTemplateId: "tpl-1", openConversationId: "conv-1" },
+			});
+			const deliveries: CardDelivery[] = [];
+			const cardApi: CardApi = {
+				async deliver(card) {
+					deliveries.push(card);
+				},
+				async update() {},
+				async sendGroupMarkdown() {},
+				async sendNoticeCard() {},
+			};
+			const stages: string[] = [];
+			let conflictError = "";
+			let silentEmptyError = "";
+			const orch = orchestrator(fakeSandbox(), undefined, {
+				cards: cardApi,
+				runStage: async (run) => {
+					stages.push(run.session.stage);
+					if (run.session.stage === "analyze") {
+						const reportTool = run.tools.find((t) => t.name === "release_report_analysis");
+						if (!reportTool) throw new Error("missing release_report_analysis");
+						const exec = reportTool.execute as unknown as (id: string, params: unknown) => Promise<unknown>;
+						try {
+							await exec("c-conflict", {
+								summary: "矛盾上报",
+								jobs: [{ name: "deploy-submit-a", recommended: true, reason: "a" }],
+								mergeOnly: true,
+								checks: [],
+								risks: [],
+								postActions: [],
+							});
+						} catch (error) {
+							conflictError = error instanceof Error ? error.message : String(error);
+						}
+						try {
+							await exec("c-empty", {
+								summary: "静默空选",
+								jobs: [
+									{ name: "deploy-submit-a", recommended: false, reason: "未改动" },
+									{ name: "deploy-submit-b", recommended: false, reason: "未改动" },
+								],
+								checks: [],
+								risks: [],
+								postActions: [],
+							});
+						} catch (error) {
+							silentEmptyError = error instanceof Error ? error.message : String(error);
+						}
+						await exec("c-ok", {
+							summary: "仅新增索引 SQL 脚本，无需部署服务",
+							jobs: [
+								{ name: "deploy-submit-a", recommended: false, reason: "未改动" },
+								{ name: "deploy-submit-b", recommended: false, reason: "未改动" },
+							],
+							mergeOnly: true,
+							checks: [{ level: "warn", text: "合并后由运维用 psql 单独执行索引脚本" }],
+							risks: [],
+							postActions: ["运维执行 SQL 后核对索引有效性"],
+						});
+						return;
+					}
+					if (run.session.stage === "pre-merge") {
+						expect(run.prompt).toContain("仅合并不部署");
+						const mergeTool = run.tools.find((t) => t.name === "release_merge");
+						await (mergeTool?.execute as unknown as (id: string, params: unknown) => Promise<unknown>)("c-merge", {});
+					}
+				},
+			});
+
+			await openAndAnalyze(orch);
+			expect(conflictError).toContain("mergeOnly=true 时不能同时将任何 job 设为 recommended=true");
+			expect(silentEmptyError).toContain("显式传 mergeOnly=true");
+			expect(state(1)?.status).toBe("pending_confirm");
+			expect(state(1)?.mergeOnly).toBe(true);
+			expect(state(1)?.jobs.selected).toEqual([]);
+			expect(deliveries[0]?.cardParamMap.amount).toBe("仅合并不部署");
+
+			// 提单人在钉钉待确认卡片点同意 → 正常进入待审批且审批卡片显示「仅合并不部署」
+			const confirmCard = deliveries[0] as CardDelivery;
+			const confirmRes = await orch.onCardAction({
+				messageId: "m-confirm-mo",
+				userId: "ding-author",
+				outTrackId: confirmCard.outTrackId,
+				action: "agree",
+			});
+			expect(confirmRes).toEqual({ status: "agree" });
+			expect(state(1)?.status).toBe("pending_approval");
+			expect(deliveries[1]?.cardParamMap.amount).toBe("仅合并不部署");
+
+			// 审批人点同意 → 合并后跳过 pre-deploy / playJob / observe 直接 done,照常给工单打标
+			const approveCard = deliveries[1] as CardDelivery;
+			const approveRes = await orch.onCardAction({
+				messageId: "m-approve-mo",
+				userId: "ding-approver",
+				outTrackId: approveCard.outTrackId,
+				action: "agree",
+			});
+			await orch.idle();
+			expect(approveRes).toEqual({ status: "agree" });
+			expect(stages).toEqual(["analyze", "pre-merge"]);
+			expect(gitlab.merges).toHaveLength(1);
+			expect(gitlab.plays).toEqual([]);
+			expect(state(1)?.status).toBe("done");
+			expect(state(1)?.result).toContain("仅合并不部署");
+			expect(gitlab.issueLabels).toEqual([{ project: "g/workorders", iid: 588, labels: ["₆🚀 已上线"] }]);
+			const doneMsg = sent.at(-1);
+			expect(doneMsg?.text).toContain("job:仅合并不部署");
+			expect(doneMsg?.text).toContain("已合并（仅合并不部署）");
+			expect(doneMsg?.text).toContain("发布后动作:运维执行 SQL 后核对索引有效性");
+		});
+
+		it("崩溃恢复:仅合并不部署单在已合并(deploying)中断后,重启对账幂等收口到 done 并补打工单标", async () => {
+			const mr1 = gitlab.mr(1);
+			mr1.state = "merged";
+			mr1.mergeCommitSha = "merge-mo-1";
+			mr1.labels = [config.labels.in_progress];
+			const crashed = sampleState({
+				status: "deploying",
+				analyzedSha: "sha1",
+				jobs: { all: ["deploy-submit-a"], selected: [] },
+				mergeOnly: true,
+				confirmed: { userId: AUTHOR, at: "2026-12-17T07:00:00Z", sha: "sha1" },
+				approved: { userId: APPROVER, at: "2026-12-17T07:01:00Z", sha: "sha1", eventUuid: "u-mo" },
+				mergeCommitSha: "merge-mo-1",
+				mergedAt: "2026-12-17T07:02:00Z",
+			});
+			mr1.description = replacePanel(
+				mr1.description,
+				renderPanel(crashed, { authorName: "作者", executeEnabled: true }, KEY),
+			);
+
+			const orch = orchestrator();
+			await orch.reconcile();
+			await orch.idle();
+			expect(gitlab.plays).toEqual([]);
+			expect(state(1)?.status).toBe("done");
+			expect(gitlab.issueLabels).toEqual([{ project: "g/workorders", iid: 588, labels: ["₆🚀 已上线"] }]);
+		});
+
+		it("合批隔离:队列里仅合并不部署单与普通部署单先后排队时分批执行,互不拖累", async () => {
+			config = parseConfig({ ...baseConfig, batchWindowMinutes: 1 });
+			gitlab.mrs.set(2, {
+				...gitlab.mr(1),
+				iid: 2,
+				title: "业务服务改动",
+				description: "改动 a",
+				sourceBranch: "fix/b-prod",
+				sha: "sha2",
+				webUrl: "https://gitlab.example.com/g/sprite/-/merge_requests/2",
+			});
+			const s1 = sampleState({
+				status: "queued",
+				analyzedSha: "sha1",
+				jobs: { all: ["deploy-submit-a"], selected: [] },
+				mergeOnly: true,
+				confirmed: { userId: AUTHOR, at: "2026-12-17T07:00:00Z", sha: "sha1" },
+				approved: { userId: APPROVER, at: "2026-12-17T07:00:10Z", sha: "sha1", eventUuid: "u-1" },
+			});
+			const s2 = sampleState({
+				status: "queued",
+				analyzedSha: "sha2",
+				jobs: { all: ["deploy-submit-a"], selected: ["deploy-submit-a"] },
+				confirmed: { userId: AUTHOR, at: "2026-12-17T07:00:20Z", sha: "sha2" },
+				approved: { userId: APPROVER, at: "2026-12-17T07:00:30Z", sha: "sha2", eventUuid: "u-2" },
+			});
+			gitlab.mr(1).description = replacePanel(
+				gitlab.mr(1).description,
+				renderPanel(s1, { authorName: "作者", executeEnabled: true }, KEY),
+			);
+			gitlab.mr(2).description = replacePanel(
+				gitlab.mr(2).description,
+				renderPanel(s2, { authorName: "作者", executeEnabled: true }, KEY),
+			);
+
+			const orch = orchestrator();
+			await orch.reconcile();
+			await orch.idle();
+			expect(state(1)?.status).toBe("done");
+			expect(state(2)?.status).toBe("done");
+			expect(state(1)?.batch?.members).toEqual([1]);
+			expect(state(2)?.batch?.members).toEqual([2]);
+			expect(gitlab.plays).toEqual(["deploy-submit-a"]);
+		});
+
+		it("对话重上报可从具体 job 切换为 mergeOnly(不回弹旧 job),且已确认 mergeOnly 被拦截豁免后保留确认", async () => {
+			const orch = orchestrator(fakeSandbox(), undefined, {
+				runStage: async (run) => {
+					if (run.session.stage === "chat") {
+						if (run.prompt.includes("改成仅合并")) {
+							const reportTool = run.tools.find((t) => t.name === "release_report_analysis");
+							await (reportTool?.execute as unknown as (id: string, p: unknown) => Promise<unknown>)("c-chat-mo", {
+								summary: "确认为纯 SQL，改仅合并不部署",
+								jobs: [
+									{ name: "deploy-submit-a", recommended: false, reason: "不涉及" },
+									{ name: "deploy-submit-b", recommended: false, reason: "不涉及" },
+								],
+								mergeOnly: true,
+								checks: [],
+								risks: [],
+								postActions: [],
+							});
+							return;
+						}
+						if (run.prompt.includes("豁免拦截")) {
+							const clearTool = run.tools.find((t) => t.name === "release_clear_block");
+							await (clearTool?.execute as unknown as (id: string, p: unknown) => Promise<unknown>)("c-clear", {
+								reason: "审批人确认可放行",
+							});
+							return;
+						}
+					}
+					if (run.session.stage === "pre-merge") {
+						const blockTool = run.tools.find((t) => t.name === "release_block");
+						await (blockTool?.execute as unknown as (id: string, p: unknown) => Promise<unknown>)("c-block", {
+							reason: "合并前人工复核项",
+						});
+						return;
+					}
+					await scriptedAgent(calls)(run);
+				},
+			});
+
+			await openAndAnalyze(orch);
+			expect(state(1)?.jobs.selected).toEqual(["deploy-submit-a"]);
+
+			// 作者对话纠偏切为仅合并不部署:必须清空旧 selected 而不是沿用 previous.jobs.selected
+			await orch.onNoteEvent(notePayload(1, AUTHOR, "@上线助手 改成仅合并"), "n-mo-1");
+			await orch.idle();
+			expect(state(1)?.mergeOnly).toBe(true);
+			expect(state(1)?.jobs.selected).toEqual([]);
+
+			// 已确认的仅合并不部署单在 pre-merge 被拦截后,审批人豁免应保留确认直接回到 pending_approval
+			await tickAs(orch, 1, AUTHOR, "confirm", true);
+			expect(state(1)?.status).toBe("pending_approval");
+			await tickAs(orch, 1, APPROVER, "approve", true);
+			expect(state(1)?.status).toBe("blocked");
+			expect(state(1)?.confirmed?.sha).toBe("sha1");
+
+			await orch.onNoteEvent(notePayload(1, APPROVER, "@上线助手 豁免拦截"), "n-mo-2");
+			await orch.idle();
+			expect(state(1)?.status).toBe("pending_approval");
+			expect(state(1)?.mergeOnly).toBe(true);
+			expect(state(1)?.confirmed?.sha).toBe("sha1");
+		});
+	});
 });
 
 describe("合并 job 顺序", () => {

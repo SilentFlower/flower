@@ -100,6 +100,7 @@ const demo = (() => {
 			result: plain(r.result),
 			next: r.next || "",
 			jobs: r.jobs || [],
+			mergeOnly: Boolean(r.mergeOnly),
 			batch: r.batch,
 			batchId: r.batchId,
 			// 改版前写的面板没有进入时间,取完会话后再用最近一次会话的时间补上
@@ -145,6 +146,7 @@ const demo = (() => {
 		result: "没有这张 MR 的上线记录",
 		next: "",
 		jobs: [],
+		mergeOnly: false,
 		dependsOn: [],
 		waitDeps: [],
 		workorders: [],

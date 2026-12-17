@@ -212,6 +212,8 @@ export interface ReleaseOverview {
 	active: boolean;
 	result: string;
 	jobs: string[];
+	/** 是否为仅合并不部署模式 */
+	mergeOnly?: boolean | undefined;
 	deferUntil?: string | undefined;
 	wait?: { reason: string; deadline: string } | undefined;
 	/** 已声明的跨仓前置依赖 */
@@ -622,6 +624,7 @@ export class Orchestrator {
 			active: this.isActiveRelease(state),
 			result: state.result,
 			jobs: state.jobs.selected,
+			...(state.mergeOnly ? { mergeOnly: true } : {}),
 			deferUntil: state.deferUntil,
 			wait: state.wait && { reason: state.wait.reason, deadline: state.wait.deadline },
 			...(state.dependsOn && state.dependsOn.length > 0 ? { dependsOn: state.dependsOn } : {}),
@@ -788,6 +791,7 @@ export class Orchestrator {
 			crossFacts,
 			{
 				reportAnalysis: async (value) => {
+					validateReportedJobs(value, allJobs, { allowEmpty: false });
 					report = value;
 					return "已记录分析结果";
 				},
@@ -802,13 +806,7 @@ export class Orchestrator {
 		const reported = stageResult.evidence;
 		const sessionId = stageResult.sessionId ?? targetSessionId;
 
-		const reasons: Record<string, string> = {};
-		const selected: string[] = [];
-		for (const job of report?.jobs ?? []) {
-			if (!allJobs.includes(job.name)) continue;
-			reasons[job.name] = job.reason;
-			if (job.recommended && !selected.includes(job.name)) selected.push(job.name);
-		}
+		const { reasons, selected, mergeOnly } = extractReportedJobs(report, allJobs);
 		const { deps: dependsOn, warnings: depWarnings } = await this.sanitizeReportedDeps(project, iid, report?.dependsOn);
 		checks.push(...(report?.checks ?? []), ...depWarnings.map((text): CheckItem => ({ level: "warn", text })));
 		const blocked = checks.some((check) => check.level === "block");
@@ -845,6 +843,7 @@ export class Orchestrator {
 				sessionId,
 				analyzedSha: mr.sha,
 				jobs: { all: allJobs, selected },
+				...(mergeOnly ? { mergeOnly: true } : {}),
 				...(finalDependsOn.length > 0 ? { dependsOn: finalDependsOn } : {}),
 				analysis: {
 					summary: report?.summary ?? "agent 未给出分析,请作者和审批人人工判断要上的 job。",
@@ -980,13 +979,20 @@ export class Orchestrator {
 
 			const queued = releases.filter(({ state }) => state.status === "queued");
 			if (queued.length === 0) return;
-			const lastApproval = Math.max(...queued.map(({ state }) => Date.parse(state.approved?.at ?? "") || 0));
+			// 仅合并不部署与需部署服务的 MR 不混成同一批,避免纯合并单被服务观察耗时或部署失败连坐;按批准顺序取同模式连续前缀
+			const firstMergeOnly = Boolean(queued[0]?.state.mergeOnly);
+			const batchQueued: BatchMember[] = [];
+			for (const item of queued) {
+				if (Boolean(item.state.mergeOnly) !== firstMergeOnly) break;
+				batchQueued.push(item);
+			}
+			const lastApproval = Math.max(...batchQueued.map(({ state }) => Date.parse(state.approved?.at ?? "") || 0));
 			const remaining = lastApproval + config.batchWindowMinutes * 60_000 - now;
 			if (remaining > 0) {
 				await this.sleep(remaining);
 				continue;
 			}
-			const members = queued.map(({ mr }) => mr.iid);
+			const members = batchQueued.map(({ mr }) => mr.iid);
 			const batch = { id: `${members[0]}@${new Date(now).toISOString()}`, members };
 			for (const iid of members) {
 				await this.update(project, iid, (current) => (current.status === "queued" ? { ...current, batch } : current));
@@ -1264,6 +1270,16 @@ export class Orchestrator {
 			}));
 		}
 
+		if (reconciled.status === "deploying" && jobs.length === 0) {
+			// 纵深防御:仅当已进入 deploying 且批内已合并成员全部显式签批了「仅合并不部署」才跳过打包、点 job 与线上观察直接收口
+			if (merged.every(({ state }) => Boolean(state.mergeOnly))) {
+				await this.finishMergeOnlyDone(project, await this.loadMembers(project, iids));
+				return true;
+			}
+			await this.fail(project, iids, "没有已批准的 job", batchId);
+			return true;
+		}
+
 		for (let step = 0; step < 20; step++) {
 			const batch = await this.loadMembers(project, iids);
 			const status = batch.at(-1)?.state.status;
@@ -1524,6 +1540,7 @@ export class Orchestrator {
 			{
 				sessionId: this.sessionIdFor(project.path, mr.iid, state),
 				continuingSession: hadSession,
+				mergeOnly: state.mergeOnly,
 			},
 		);
 		if (!outcome && (await this.load(project, mr.iid)).state?.status === "queued") {
@@ -1905,6 +1922,23 @@ export class Orchestrator {
 				...current,
 				status: "done",
 				result: resultLine(this.now().toISOString(), "✅", `已上线:${summary}`),
+			}),
+			"done",
+			[summary],
+		);
+		await this.labelWorkorders(batch);
+	}
+
+	/** 仅合并不部署批次合并完成后直接收口:跳过打包、点 job 与观察,通知结果并照常给关联工单打标 */
+	private async finishMergeOnlyDone(project: ProjectConfig, batch: BatchMember[]): Promise<void> {
+		const summary = `已合并到 ${project.targetBranch}(仅合并不部署,未触发服务发布与线上观察)`;
+		await this.updateBatch(
+			project,
+			batch.map(({ mr }) => mr.iid),
+			(current) => ({
+				...current,
+				status: "done",
+				result: resultLine(this.now().toISOString(), "✅", summary),
 			}),
 			"done",
 			[summary],
@@ -2403,13 +2437,14 @@ export class Orchestrator {
 						statusUrl: mrStatusUrl(config.statusUrl, project.path, mr.iid),
 						owner: `审批人 ${approverNames} 与提单人 ${mr.authorName}（前置单异常,当前单已暂停并保留审批）`,
 					},
-					[`job:${state.jobs.selected.join(" → ") || "未选择"}`, ...detail],
+					[`job:${formatJobsLabel(state.jobs.selected, state.mergeOnly, "未选择")}`, ...detail],
 					at,
 				);
 				await this.deps.notifier.send(msg);
 			} else {
 				const lead = members.at(-1) as BatchMember;
 				const jobs = batchJobs(lead.state);
+				const batchMergeOnly = jobs.length === 0 && members.every(({ state }) => Boolean(state.mergeOnly));
 				const msg = buildBatchMessage(
 					"deferred",
 					project.path,
@@ -2421,7 +2456,7 @@ export class Orchestrator {
 						authorName: mr.authorName,
 						statusUrl: mrStatusUrl(config.statusUrl, project.path, mr.iid),
 					})),
-					[`job:${jobs.join(" → ") || "未选择"}`, ...detail],
+					[`job:${formatJobsLabel(jobs, batchMergeOnly, "未选择")}`, ...detail],
 					at,
 					`审批人 ${approverNames}（前置单异常,本批已暂停并保留审批）`,
 				);
@@ -3301,7 +3336,7 @@ export class Orchestrator {
 					kind === "confirm"
 						? `请提单人 ${mr.authorName} 点「同意」确认上线（审批人 ${approvers} 点「同意」可直接批准）；调整 job 请到 MR 面板`
 						: `请审批人 ${approvers} 点「同意」批准上线，点「拒绝」驳回（理由写在 MR 评论里）`,
-				amount: state.jobs.selected.join(" → ") || "未选择 job",
+				amount: formatJobsLabel(state.jobs.selected, state.mergeOnly, "未选择 job"),
 				reason: cardReason(state, kind),
 				createTime: `提单人 ${mr.authorName} · ${shortTime(this.now().toISOString())}`,
 				// 整张卡片点击打开 MR,正文里不再贴网址;底部按钮按需跳 MR 或值班台
@@ -3407,8 +3442,11 @@ export class Orchestrator {
 			deferred: `提单人 ${mr.authorName}（请处理推迟原因，或等待到点重试）`,
 			rejected: `提单人 ${mr.authorName}（已被驳回，如需上线请修改后推新提交）`,
 			failed: `审批人 ${approverNames}（上线失败，请查看诊断并人工介入）`,
-			done:
-				state.analysis.postActions.length > 0
+			done: state.mergeOnly
+				? state.analysis.postActions.length > 0
+					? `已合并（仅合并不部署），无需审批；请提单人 ${mr.authorName} 按下方发布后动作处理`
+					: "已合并（仅合并不部署），无需处理（仅知会）"
+				: state.analysis.postActions.length > 0
 					? `已上线，无需审批；请提单人 ${mr.authorName} 按下方发布后动作核验`
 					: "已上线，无需处理（仅知会）",
 		}[kind];
@@ -3425,7 +3463,7 @@ export class Orchestrator {
 			state.dependsOn && state.dependsOn.length > 0 && (kind === "confirm" || kind === "approval")
 				? [`前置依赖:${state.dependsOn.map((dep) => `${formatDepShort(dep)}(${depMilestoneLabel(dep.until)})`).join("、")}`]
 				: [];
-		const lines = [`job:${state.jobs.selected.join(" → ") || "未选择"}`, ...depLine, ...detail];
+		const lines = [`job:${formatJobsLabel(state.jobs.selected, state.mergeOnly, "未选择")}`, ...depLine, ...detail];
 		switch (kind) {
 			case "approval":
 				return buildMessage(
@@ -3474,7 +3512,9 @@ export class Orchestrator {
 			authorName: mr.authorName,
 			statusUrl: mrStatusUrl(config.statusUrl, project.path, mr.iid),
 		}));
-		const lines = [`job:${batchJobs((members.at(-1) as BatchMember).state).join(" → ")}`, ...detail];
+		const jobs = batchJobs((members.at(-1) as BatchMember).state);
+		const batchMergeOnly = jobs.length === 0 && members.every(({ state }) => Boolean(state.mergeOnly));
+		const lines = [`job:${formatJobsLabel(jobs, batchMergeOnly, "未选择")}`, ...detail];
 		if (kind === "failed") {
 			return buildBatchMessage(
 				"failed",
@@ -3499,13 +3539,20 @@ export class Orchestrator {
 		const actions = members.flatMap(({ mr, state }) =>
 			state.analysis.postActions.map((action) => `!${mr.iid} 发布后动作:${action}`),
 		);
+		const doneOwner = batchMergeOnly
+			? actions.length > 0
+				? `已合并（仅合并不部署），无需审批；请提单人 ${authorNames} 按下方发布后动作处理`
+				: "已合并（仅合并不部署），无需处理（仅知会）"
+			: actions.length > 0
+				? `已上线，无需审批；请提单人 ${authorNames} 按下方发布后动作核验`
+				: "已上线，无需处理（仅知会）";
 		return buildBatchMessage(
 			"done",
 			project.path,
 			contexts,
 			[...lines, ...actions],
 			[...new Set([...authors, ...approvers])],
-			actions.length > 0 ? `已上线，无需审批；请提单人 ${authorNames} 按下方发布后动作核验` : "已上线，无需处理（仅知会）",
+			doneOwner,
 		);
 	}
 
@@ -3857,7 +3904,7 @@ export class Orchestrator {
 						stage: "analyze",
 						project: project.path,
 						paths,
-						jobs: state?.jobs.selected.length ? state.jobs.selected : allJobs,
+						jobs: state?.mergeOnly ? [] : state?.jobs.selected.length ? state.jobs.selected : allJobs,
 						text: `${freshMr.title}\n${message}`,
 					});
 				} catch (error) {
@@ -3931,6 +3978,7 @@ export class Orchestrator {
 					status: state?.status ?? "未分析",
 					analyzedSha: state?.analyzedSha,
 					jobs: state?.jobs ?? { all: allJobs, selected: [] },
+					mergeOnly: state?.mergeOnly,
 					repoDir: repoDir(ref),
 					targetBranch: project.targetBranch,
 					testBranch: project.testBranch,
@@ -3983,13 +4031,7 @@ export class Orchestrator {
 				: { level: "ok", text: `未混入 ${project.testBranch} 分支提交` },
 			...mergeabilityChecks(mr),
 		];
-		const reasons: Record<string, string> = {};
-		const selected: string[] = [];
-		for (const job of report.jobs) {
-			if (!allJobs.includes(job.name)) continue;
-			reasons[job.name] = job.reason;
-			if (job.recommended && !selected.includes(job.name)) selected.push(job.name);
-		}
+		const { reasons, selected, mergeOnly } = extractReportedJobs(report, allJobs);
 		const { deps: reportedDeps, warnings: depWarnings } =
 			report.dependsOn !== undefined
 				? await this.sanitizeReportedDeps(project, mr.iid, report.dependsOn)
@@ -4006,6 +4048,8 @@ export class Orchestrator {
 			if (previous && !["pending_confirm", "pending_approval", "blocked", "rejected"].includes(previous.status)) {
 				throw new Error("当前 MR 已批准进入上线流程,不能通过重新上报分析覆盖状态;调整前置依赖请使用 release_set_deps");
 			}
+			const hasPreviousPlan = Boolean(previous && (previous.jobs.selected.length > 0 || previous.mergeOnly));
+			validateReportedJobs(report, allJobs, { allowEmpty: hasPreviousPlan });
 			// 若本次上报了非空 dependsOn 但全部被判定无效,保留原有合法依赖而不是静默清空
 			const allReportedInvalid =
 				report.dependsOn !== undefined &&
@@ -4035,12 +4079,16 @@ export class Orchestrator {
 			}
 
 			const blocked = checks.some((check) => check.level === "block");
+			// 对话重上报显式传 mergeOnly=true 时清空已选 job 并切换模式,避免错误沿用旧的 previous.jobs.selected
+			const nextSelected = mergeOnly ? [] : selected.length > 0 ? selected : (previous?.jobs.selected ?? []);
+			const nextMergeOnly = mergeOnly ? true : nextSelected.length > 0 ? undefined : previous?.mergeOnly;
 			const nextState: PanelState = {
 				v: 1,
 				status: blocked ? "blocked" : "pending_confirm",
 				sessionId,
 				analyzedSha: fresh.sha,
-				jobs: { all: allJobs, selected: selected.length > 0 ? selected : (previous?.jobs.selected ?? []) },
+				jobs: { all: allJobs, selected: nextSelected },
+				...(nextMergeOnly ? { mergeOnly: true } : {}),
 				...(nextDeps && nextDeps.length > 0 ? { dependsOn: nextDeps } : {}),
 				analysis: {
 					summary: report.summary,
@@ -4101,7 +4149,9 @@ export class Orchestrator {
 			const checks: CheckItem[] = state.analysis.checks.map((check) =>
 				check.level === "block" ? { level: "warn", text: `${check.text} [审批人 ${actorName} 已豁免:${reason}]` } : check,
 			);
-			const keepConfirmed = Boolean(state.confirmed && state.confirmed.sha === mr.sha && state.jobs.selected.length > 0);
+			const keepConfirmed = Boolean(
+				state.confirmed && state.confirmed.sha === mr.sha && (state.jobs.selected.length > 0 || state.mergeOnly),
+			);
 			const targetStatus: ReleaseStatus = keepConfirmed ? "pending_approval" : "pending_confirm";
 			const notifyKey: NotifyKey = keepConfirmed ? "approval" : "confirm";
 			const next: PanelState = {
@@ -4515,6 +4565,7 @@ export class Orchestrator {
 			batchId?: string;
 			batchIids?: number[];
 			batchContext?: { batchId: string; members: number[] };
+			mergeOnly?: boolean;
 		} = {},
 	): Promise<{ evidence?: { sessionId: string; toolCallId: string }; sessionId?: string; text?: string }> {
 		const config = this.deps.config();
@@ -4530,7 +4581,7 @@ export class Orchestrator {
 				stage,
 				project: project.path,
 				paths,
-				jobs: jobs.selected.length > 0 ? jobs.selected : jobs.all,
+				jobs: options.mergeOnly && stage !== "analyze" ? [] : jobs.selected.length > 0 ? jobs.selected : jobs.all,
 				text: [mr, ...others].map((item) => `${item.title}\n${item.description}`).join("\n"),
 			});
 		} catch (error) {
@@ -4553,6 +4604,7 @@ export class Orchestrator {
 			targetBranch: project.targetBranch,
 			testBranch: project.testBranch,
 			jobs,
+			mergeOnly: options.mergeOnly,
 			facts,
 			specIndex: index,
 			specs,
@@ -4988,7 +5040,9 @@ export function nextStep(
 		case "pending_approval":
 			return `${approvers}可在 GitLab MR 面板或钉钉卡片中批准或驳回。`;
 		case "queued":
-			return "轮到这一单后,助手自动做合并前检查并合并。";
+			return state.mergeOnly
+				? "轮到这一单后,助手自动做合并前检查并合并(仅合并不部署)。"
+				: "轮到这一单后,助手自动做合并前检查并合并。";
 		case "merging":
 			return `正在合并到 ${context.project.targetBranch}。`;
 		case "deploying":
@@ -5013,7 +5067,7 @@ export function nextStep(
 		case "failed":
 			return `请${approvers}查看诊断,人工处理后续。`;
 		case "done":
-			return "上线完成。";
+			return state.mergeOnly ? `已合并到 ${context.project.targetBranch}(仅合并不部署)。` : "上线完成。";
 	}
 }
 
@@ -5251,6 +5305,66 @@ function batchJobs(state: PanelState): string[] {
 }
 
 /**
+ * 格式化展示在卡片与群通知里的发布 job 文案
+ *
+ * @param jobs 已选 job 列表
+ * @param mergeOnly 是否显式选择了仅合并不部署
+ * @param emptyLabel 未选择时的兜底文案
+ * @returns 展示文案
+ */
+function formatJobsLabel(jobs: string[], mergeOnly: boolean | undefined, emptyLabel: string): string {
+	if (jobs.length > 0) return jobs.join(" → ");
+	return mergeOnly ? "仅合并不部署" : emptyLabel;
+}
+
+/**
+ * 从分析上报中提取合法的 job 理由、推荐顺序与仅合并标记
+ *
+ * @param report agent 上报的分析结果
+ * @param allJobs 当前仓库可选的 deploy job 列表
+ * @returns 规范化后的理由映射、推荐顺序与仅合并标记
+ */
+function extractReportedJobs(
+	report: AnalysisReport | undefined,
+	allJobs: string[],
+): { reasons: Record<string, string>; selected: string[]; mergeOnly: boolean } {
+	const reasons: Record<string, string> = {};
+	const selected: string[] = [];
+	for (const job of report?.jobs ?? []) {
+		if (!allJobs.includes(job.name)) continue;
+		reasons[job.name] = job.reason;
+		if (job.recommended && !selected.includes(job.name)) selected.push(job.name);
+	}
+	const mergeOnly = Boolean(report?.mergeOnly) && selected.length === 0;
+	return { reasons, selected, mergeOnly };
+}
+
+/**
+ * 校验 agent 上报的发布范围是否存在自相矛盾或静默漏选
+ *
+ * 强制模型在工具调用轮次就显式区分「需部署具体服务」与「仅合并不部署」，避免纯 SQL 改动漏传 mergeOnly
+ * 或正常服务改动误全标 false 后留给提单人一张无法点同意的空卡片。
+ *
+ * @param report agent 上报的分析结果
+ * @param allJobs 当前仓库可选的 deploy job 列表
+ * @param options allowEmpty 为 true 时允许沿用既有选择（用于对话补充说明）
+ */
+function validateReportedJobs(report: AnalysisReport, allJobs: string[], options: { allowEmpty: boolean }): void {
+	const { selected } = extractReportedJobs(report, allJobs);
+	if (report.mergeOnly && selected.length > 0) {
+		throw new Error(
+			"mergeOnly=true 时不能同时将任何 job 设为 recommended=true,请二选一后重新调用 release_report_analysis",
+		);
+	}
+	const hasBlock = report.checks.some((check) => check.level === "block");
+	if (!report.mergeOnly && selected.length === 0 && !options.allowEmpty && allJobs.length > 0 && !hasBlock) {
+		throw new Error(
+			"当前未推荐任何 job;若本次改动确实无需部署任何服务、只需合并到目标分支(如纯 SQL/文档/脚本),请显式传 mergeOnly=true 后重新上报,否则请至少将一个受影响 job 设为 recommended=true",
+		);
+	}
+}
+
+/**
  * 把一单分析时的结论转成阶段事实
  *
  * 面板在交给 agent 前会从描述里去掉,分析发现的前置条件(如生产 DDL)和风险只记在状态里,
@@ -5282,7 +5396,11 @@ function analysisFacts({ iid, sha }: MergeRequest, state: PanelState): string[] 
 			: [];
 	return [
 		...(approved
-			? [`!${iid} 签名审批:源提交 ${sha} 已确认并批准，已选 job 为 ${state.jobs.selected.join(" → ") || "无"}`]
+			? [
+					state.mergeOnly
+						? `!${iid} 签名审批:源提交 ${sha} 已确认并批准，发布模式为仅合并不部署（合并后跳过服务发布 job 与线上观察）`
+						: `!${iid} 签名审批:源提交 ${sha} 已确认并批准，已选 job 为 ${state.jobs.selected.join(" → ") || "无"}`,
+				]
 			: []),
 		...resumedFact,
 		...depFacts,

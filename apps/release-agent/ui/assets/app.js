@@ -204,27 +204,60 @@
 		const list = allFor(r);
 		const analysis = stageSlice(list, "analyze");
 		const check = stageSlice(list, "pre-deploy");
-		const track = [
-			["变更分析", analysis?.endedAt],
-			["作者确认", r.confirmed?.at],
-			["审批", r.approved?.at],
-			[r.status === "queued" ? "排队合并" : "合并", r.mergedAt],
-			["上线前检查", check?.startedAt],
-			["执行上线", null],
-			["线上观察", r.observeSince],
-		];
+		const mergeOnly = Boolean(r.mergeOnly) && !r.jobs.length;
+		const track = mergeOnly
+			? [
+					["变更分析", analysis?.endedAt],
+					["作者确认", r.confirmed?.at],
+					["审批", r.approved?.at],
+					[r.status === "queued" ? "排队合并" : "合并", r.mergedAt],
+				]
+			: [
+					["变更分析", analysis?.endedAt],
+					["作者确认", r.confirmed?.at],
+					["审批", r.approved?.at],
+					[r.status === "queued" ? "排队合并" : "合并", r.mergedAt],
+					["上线前检查", check?.startedAt],
+					["执行上线", null],
+					["线上观察", r.observeSince],
+				];
+		const shortNames = mergeOnly
+			? ["分析", "确认", "审批", r.status === "queued" ? "排队" : "合并"]
+			: ["分析", "确认", "审批", r.status === "queued" ? "排队" : "合并", "检查", "上线", "观察"];
 		// 拦截与失败按实际走到的环节定位:没批准前在分析,合并前在合并,合并后在检查或上线;推迟、驳回同理
-		const reached = r.observeSince ? 6 : r.mergedAt ? 5 : r.approved ? 3 : r.confirmed ? 2 : 0;
-		const active =
-			{
-				pending_confirm: 1,
-				pending_approval: 2,
-				queued: 3,
-				merging: 3,
-				deploying: 5,
-				observing: 6,
-				done: 7,
-			}[r.status] ?? (r.status === "blocked" && r.mergedAt ? 4 : reached);
+		const reached = mergeOnly
+			? r.mergedAt || r.approved
+				? 3
+				: r.confirmed
+					? 2
+					: 0
+			: r.observeSince
+				? 6
+				: r.mergedAt
+					? 5
+					: r.approved
+						? 3
+						: r.confirmed
+							? 2
+							: 0;
+		const active = mergeOnly
+			? ({
+					pending_confirm: 1,
+					pending_approval: 2,
+					queued: 3,
+					merging: 3,
+					deploying: 3,
+					done: 4,
+				}[r.status] ?? reached)
+			: ({
+					pending_confirm: 1,
+					pending_approval: 2,
+					queued: 3,
+					merging: 3,
+					deploying: 5,
+					observing: 6,
+					done: 7,
+				}[r.status] ?? (r.status === "blocked" && r.mergedAt ? 4 : reached));
 		const [tone, symbol] = statusStyle[r.status];
 		return `<ol class="flow ${tone}" aria-label="上线进度">${track
 			.map(([label, at], n) => {
@@ -233,7 +266,7 @@
 				const title = current ? r.stateSince : at;
 				return `<li class="${current ? "current" : past ? "past" : "future"}" ${current ? 'aria-current="step"' : ""}>
         <span class="node">${past ? i("check", 14) : current ? i(symbol, 16) : ""}</span>
-        <span class="phase-name">${label}</span><span class="phase-name phase-short">${["分析", "确认", "审批", r.status === "queued" ? "排队" : "合并", "检查", "上线", "观察"][n]}</span>
+        <span class="phase-name">${label}</span><span class="phase-name phase-short">${shortNames[n]}</span>
         <time title="${title ? time(title, true) : ""}">${title ? time(title) : past ? "已完成" : "—"}</time>
       </li>`;
 			})
@@ -398,8 +431,15 @@
 				: `<span class="mono">${esc(short)}!${d.iid}</span>`;
 			return `<p>${i("merge", 16)}${ref}<small>${milestone}${d.reason ? ` · ${esc(d.reason)}` : ""}</small></p>`;
 		};
+		const jobsHtml = r.jobs.length
+			? r.jobs
+					.map((job, n) => `<p>${i("cube", 17)}<span class="mono">${esc(job)}</span><small>顺序 ${n + 1}</small></p>`)
+					.join("")
+			: r.mergeOnly
+				? `<p>${i("merge", 17)}<span>仅合并不部署</span><small>合并到目标分支后直接结束，不触发服务发布与线上观察</small></p>`
+				: `<p><small>未选择上线 job</small></p>`;
 		return `<div class="card job-panel">
-    <h3>上线任务</h3>${r.jobs.map((job, n) => `<p>${i("cube", 17)}<span class="mono">${esc(job)}</span><small>顺序 ${n + 1}</small></p>`).join("")}
+    <h3>上线任务</h3>${jobsHtml}
     ${r.dependsOn?.length ? `<h3>前置依赖</h3>${r.dependsOn.map(depLine).join("")}` : ""}
     ${r.status === "deferred" && r.waitDeps?.length ? `<h3>当前等待前置单</h3>${r.waitDeps.map(depLine).join("")}` : ""}
     ${r.wait ? `<h3>等待条件</h3><p>${esc(r.wait.reason)} · 截止 ${time(r.wait.deadline, true)}</p>` : ""}
@@ -477,7 +517,7 @@
         <button class="textbtn more-info" data-modal="release">${i("file", 16)}MR 信息${i("next", 14)}</button></div>
       <div class="headline"><h1>${esc(r.title)}</h1>${badge(r.status)}</div>
       <div class="byline"><span class="person"><span class="avatar">${esc((r.author || "?")[0])}</span>${esc(r.author)} 发起</span>
-        <span>${i("branch", 15)}prod</span>${r.jobs.length ? `<button data-tab="jobs" title="查看全部上线任务">${i("cube", 16)}${esc(r.jobs[0])}${r.jobs.length > 1 ? ` 等 ${r.jobs.length} 项` : ""}</button>` : ""}
+        <span>${i("branch", 15)}prod</span>${r.jobs.length ? `<button data-tab="jobs" title="查看全部上线任务">${i("cube", 16)}${esc(r.jobs[0])}${r.jobs.length > 1 ? ` 等 ${r.jobs.length} 项` : ""}</button>` : r.mergeOnly ? `<button data-tab="jobs" title="仅合并不部署">${i("merge", 16)}仅合并不部署</button>` : ""}
         ${r.webUrl ? `<a class="textbtn" href="${esc(r.webUrl)}" target="_blank" rel="noopener">${i("open", 15)}在 GitLab 打开</a>` : ""}
       </div>
       <article class="flow-card card">
@@ -973,7 +1013,7 @@
               <span><strong>${esc(r.title)}</strong><small>${r.project} <b class="mono">!${r.iid}</b></small></span>
             </span>
             <span class="hist-stage">${esc(r.author)}</span>
-            <span class="hist-job mono">${esc(r.jobs.join(" → "))}</span>
+            <span class="hist-job mono">${esc(r.jobs.length ? r.jobs.join(" → ") : r.mergeOnly ? "仅合并不部署" : "")}</span>
             <span class="outcome">${badge(r.status)}</span>
             <span class="hist-duration">${allFor(r).length} 次会话</span>${i("next", 16)}
           </button>`;
@@ -1026,7 +1066,7 @@
       ${r.approved ? fact("审批通过", time(r.approved.at, true)) : ""}
       ${r.mergedAt ? fact("合并完成", time(r.mergedAt, true)) : ""}
       ${r.observeSince ? fact("开始观察", time(r.observeSince, true)) : ""}
-      ${fact("上线任务", r.jobs.map(esc).join(" → ") || "—")}
+      ${fact("上线任务", r.jobs.length ? r.jobs.map(esc).join(" → ") : r.mergeOnly ? "仅合并不部署" : "—")}
       ${r.dependsOn?.length ? fact("前置依赖", r.dependsOn.map((d) => `${esc((d.project || "").split("/").pop() || d.project)}!${d.iid}(${d.until === "done" ? "观察完成" : "部署通过"})`).join("、")) : ""}
       ${r.status === "deferred" && r.waitDeps?.length ? fact("当前等待前置单", r.waitDeps.map((d) => `${esc((d.project || "").split("/").pop() || d.project)}!${d.iid}(${d.until === "done" ? "观察完成" : "部署通过"})`).join("、")) : ""}
       ${r.workorders?.length ? fact("关联工单", r.workorders.map((id) => `#${id}`).join("、")) : ""}

@@ -240,4 +240,28 @@ describe("跨仓前置依赖渲染与解析", () => {
 		expect(decoded?.waitDeps).toEqual(state.waitDeps);
 		expect(decoded?.resumed?.waivedDeps).toEqual(["digital-ai-projects/xhgj-ai-sprite#1658"]);
 	});
+
+	it("支持渲染、解析与签名往返仅合并不部署标记(含空 job 列表与同批横幅)", () => {
+		const normal = renderPanel(sampleState(), { authorName: "甲", executeEnabled: true }, KEY);
+		expect(normal).toContain("- [ ] `仅合并不部署`:");
+		expect(normal).toContain("<!-- ra:merge-only -->");
+		expect(parseTicks(normal)?.mergeOnly).toBe(false);
+
+		const mergeOnlyState = sampleState({
+			jobs: { all: ["deploy-submit-a", "deploy-submit-b"], selected: [] },
+			mergeOnly: true,
+			batch: { id: "1@t", members: [1, 2], jobs: [] },
+		});
+		const rendered = renderPanel(mergeOnlyState, { authorName: "甲", executeEnabled: true }, KEY);
+		expect(rendered).toContain("**发布的 job**(按行序依次发布,批准前作者或白名单成员可增减或调整行序) · 仅合并不部署");
+		expect(rendered).toContain("> 同批上线:!1、!2 · 仅合并不部署");
+		expect(rendered).toContain("- [x] `仅合并不部署`:");
+		expect(rendered).toContain("- [ ] `deploy-submit-a`");
+		expect(parseTicks(rendered)?.mergeOnly).toBe(true);
+		expect(readState(rendered, KEY)?.mergeOnly).toBe(true);
+
+		// 旧版面板不含 ra:merge-only 行时解析为 undefined
+		const legacy = rendered.replace(/^.*<!-- ra:merge-only -->\n?/m, "");
+		expect(parseTicks(legacy)?.mergeOnly).toBeUndefined();
+	});
 });

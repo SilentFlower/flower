@@ -93,11 +93,15 @@ export function decide(state: PanelState | undefined, event: PanelEvent, context
 	const jobChanged =
 		nextSelected.length !== state.jobs.selected.length ||
 		nextSelected.some((job, index) => job !== state.jobs.selected[index]);
+	const prevMergeOnly = Boolean(state.mergeOnly);
+	const tickMergeOnly = ticks.mergeOnly ?? prevMergeOnly;
+	const mergeOnlyChanged = tickMergeOnly !== prevMergeOnly;
+	const planChanged = jobChanged || mergeOnlyChanged;
 	const prevDeps = state.dependsOn ?? [];
 	const nextDeps = resolveSelectedDeps(prevDeps, ticks);
 	const depChanged = nextDeps.length !== prevDeps.length;
 	const actions = changedActions(state, ticks);
-	if (!jobChanged && !depChanged && actions.length === 0) {
+	if (!planChanged && !depChanged && actions.length === 0) {
 		return event.stateIntact ? { kind: "ignore" } : restore(state, event, "状态标记被改动,已恢复");
 	}
 	if (!context.executeEnabled) return reject(state, event, "只读试运行期间面板不接受勾选");
@@ -111,15 +115,37 @@ export function decide(state: PanelState | undefined, event: PanelEvent, context
 	const wasPendingApproval = state.status === "pending_approval";
 	let next: PanelState = { ...state, jobs: { ...state.jobs }, sequence: state.sequence + 1 };
 
-	if (jobChanged) {
+	if (planChanged) {
 		if (!canPrepare) return reject(state, event, "只有 MR 作者或白名单成员可以调整 job");
 		if (next.status !== "pending_confirm" && next.status !== "pending_approval") {
 			return reject(state, event, "当前状态下 job 选择已锁定");
 		}
-		const onlyReordered =
-			nextSelected.length === state.jobs.selected.length && nextSelected.every((job) => state.jobs.selected.includes(job));
-		next.jobs.selected = nextSelected;
-		const changeLabel = onlyReordered ? "调整了 job 顺序" : "调整了 job";
+		const addedJobs = nextSelected.filter((job) => !state.jobs.selected.includes(job));
+		let changeLabel: string;
+		// 仅合并不部署与具体发布 job 互斥:单向切换自动取消另一侧,同次同时新增两边则拒绝
+		if (!prevMergeOnly && tickMergeOnly && addedJobs.length > 0) {
+			return reject(state, event, "不能同时选择发布 job 和「仅合并不部署」");
+		}
+		if (!prevMergeOnly && tickMergeOnly) {
+			next.jobs.selected = [];
+			next.mergeOnly = true;
+			changeLabel = "切换为仅合并不部署";
+		} else if (prevMergeOnly && addedJobs.length > 0) {
+			next.jobs.selected = nextSelected;
+			next.mergeOnly = undefined;
+			changeLabel = "调整了 job";
+		} else if (prevMergeOnly && !tickMergeOnly) {
+			next.jobs.selected = nextSelected;
+			next.mergeOnly = undefined;
+			changeLabel = nextSelected.length > 0 ? "调整了 job" : "取消了仅合并不部署";
+		} else {
+			const onlyReordered =
+				nextSelected.length === state.jobs.selected.length &&
+				nextSelected.every((job) => state.jobs.selected.includes(job));
+			next.jobs.selected = nextSelected;
+			next.mergeOnly = undefined;
+			changeLabel = onlyReordered ? "调整了 job 顺序" : "调整了 job";
+		}
 		next.result = resultLine(event.now, "✏️", `${who}${changeLabel}`);
 		if (wasPendingApproval) {
 			// 审批人看到的必须是最终选择与顺序,确认后再改 job 或顺序都要退回待确认并清掉旧审批通知键
@@ -157,13 +183,14 @@ export function decide(state: PanelState | undefined, event: PanelEvent, context
 	const action = actions[0];
 	if (!action) return { kind: "update", state: next };
 
+	const hasReleaseTarget = next.jobs.selected.length > 0 || Boolean(next.mergeOnly);
 	switch (action.key) {
 		case "confirm":
 			if (!canPrepare) return reject(state, event, "只有 MR 作者或白名单成员可以确认上线");
 			if (action.checked) {
 				if (next.status === "blocked") return reject(state, event, "上线前检查未通过,不能确认");
 				if (next.status !== "pending_confirm") return reject(state, event, "当前状态不能确认");
-				if (next.jobs.selected.length === 0) return reject(state, event, "至少选择一个 job");
+				if (!hasReleaseTarget) return reject(state, event, "至少选择一个 job,或勾选「仅合并不部署」");
 				next = {
 					...next,
 					status: "pending_approval",
@@ -184,11 +211,13 @@ export function decide(state: PanelState | undefined, event: PanelEvent, context
 				// 审批人对上线负责:待确认时可以直接批准,同时记下确认和批准,作者不必再确认
 				const direct = next.status === "pending_confirm";
 				if (direct) {
-					if (next.jobs.selected.length === 0) return reject(state, event, "至少选择一个 job");
+					if (!hasReleaseTarget) return reject(state, event, "至少选择一个 job,或勾选「仅合并不部署」");
 					// 面板上的分析和 job 推荐对应 analyzedSha;之后又有提交时要等重新分析,避免批准看不到的改动
 					if (next.analyzedSha !== event.headSha) return reject(state, event, "分析后有新提交,等重新分析完成后再批准");
 				} else if (next.status !== "pending_approval" || !next.confirmed) {
 					return reject(state, event, "当前状态不能批准");
+				} else if (!hasReleaseTarget) {
+					return reject(state, event, "至少选择一个 job,或勾选「仅合并不部署」");
 				}
 				const confirmed = direct ? { userId: event.actorId, at: event.now, sha: event.headSha } : next.confirmed;
 				if (!confirmed || confirmed.sha !== event.headSha) {

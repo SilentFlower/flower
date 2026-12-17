@@ -571,4 +571,118 @@ describe("job 发布顺序保留与调整", () => {
 		expect(d6.state.jobs.selected).toEqual(["deploy-submit-a", "deploy-submit-b"]);
 		expect(d6.state.notified).not.toContain("approval");
 	});
+
+	it("支持仅合并不部署:与 job 互斥自动切换、同次冲突拒绝、允许确认与批准、未选且非仅合并仍拦截", () => {
+		// 1. 原本选了 job a,作者单勾选「仅合并不部署」→ 自动清空已选 job 并进入 mergeOnly
+		const withJob = sampleState({
+			jobs: { all: ["deploy-submit-a", "deploy-submit-b"], selected: ["deploy-submit-a"] },
+		});
+		const d1 = decide(
+			withJob,
+			event({ actorId: AUTHOR, changedDescription: tick(render(withJob), "merge-only", true) }),
+			context,
+		);
+		expect(d1.kind).toBe("update");
+		if (d1.kind !== "update") return;
+		expect(d1.state.mergeOnly).toBe(true);
+		expect(d1.state.jobs.selected).toEqual([]);
+		expect(d1.state.result).toContain("切换为仅合并不部署");
+
+		// 2. 处于 mergeOnly 时,作者确认与审批人批准均可正常放行
+		const d2 = decide(
+			d1.state,
+			event({ actorId: AUTHOR, changedDescription: tick(render(d1.state), "confirm", true) }),
+			context,
+		);
+		expect(d2.kind).toBe("update");
+		if (d2.kind !== "update") return;
+		expect(d2.state.status).toBe("pending_approval");
+		expect(d2.state.mergeOnly).toBe(true);
+		expect(d2.notify).toBe("approval");
+
+		const d3 = decide(
+			d2.state,
+			event({ actorId: APPROVER, changedDescription: tick(render(d2.state), "approve", true) }),
+			context,
+		);
+		expect(d3.kind).toBe("update");
+		if (d3.kind !== "update") return;
+		expect(d3.state.status).toBe("queued");
+		expect(d3.enqueueRelease).toBe(true);
+		expect(d3.state.mergeOnly).toBe(true);
+
+		// 审批人也可在待确认状态直接批准仅合并不部署单
+		const dDirect = decide(
+			d1.state,
+			event({ actorId: APPROVER, changedDescription: tick(render(d1.state), "approve", true) }),
+			context,
+		);
+		expect(dDirect.kind === "update" && dDirect.state.status).toBe("queued");
+		expect(dDirect.kind === "update" && dDirect.enqueueRelease).toBe(true);
+
+		// 3. 处于 mergeOnly 时,作者直接勾选具体 job(不必手动取消 mergeOnly)→ 自动退出 mergeOnly 并选中该 job
+		const d4 = decide(
+			d1.state,
+			event({ actorId: AUTHOR, changedDescription: tick(render(d1.state), "job:deploy-submit-b", true) }),
+			context,
+		);
+		expect(d4.kind).toBe("update");
+		if (d4.kind !== "update") return;
+		expect(d4.state.mergeOnly).toBeUndefined();
+		expect(d4.state.jobs.selected).toEqual(["deploy-submit-b"]);
+
+		// 4. 待审批下切换为仅合并不部署 → 退回待确认并清掉 approval 通知键
+		const approval = sampleState({
+			status: "pending_approval",
+			confirmed: { userId: AUTHOR, at: "x", sha: "sha1" },
+			notified: ["confirm", "approval"],
+			jobs: { all: ["deploy-submit-a", "deploy-submit-b"], selected: ["deploy-submit-a"] },
+		});
+		const d5 = decide(
+			approval,
+			event({ actorId: AUTHOR, changedDescription: tick(render(approval), "merge-only", true) }),
+			context,
+		);
+		expect(d5.kind).toBe("update");
+		if (d5.kind !== "update") return;
+		expect(d5.state.status).toBe("pending_confirm");
+		expect(d5.state.confirmed).toBeUndefined();
+		expect(d5.state.mergeOnly).toBe(true);
+		expect(d5.state.jobs.selected).toEqual([]);
+		expect(d5.state.notified).not.toContain("approval");
+
+		// 5. 同次编辑同时勾选「仅合并不部署」并新增具体 job → 拒绝并保持原状态
+		const empty = sampleState({ jobs: { all: ["deploy-submit-a", "deploy-submit-b"], selected: [] } });
+		const conflict = tick(tick(render(empty), "merge-only", true), "job:deploy-submit-a", true);
+		const d6 = decide(empty, event({ actorId: AUTHOR, changedDescription: conflict }), context);
+		expect(d6.kind === "update" && d6.state.result).toContain("不能同时选择发布 job 和「仅合并不部署」");
+		expect(d6.kind === "update" && d6.state.mergeOnly).toBeUndefined();
+		expect(d6.kind === "update" && d6.state.jobs.selected).toEqual([]);
+
+		// 6. 取消「仅合并不部署」后未选任何 job 再点确认 → 仍拦截
+		const d7 = decide(
+			d1.state,
+			event({ actorId: AUTHOR, changedDescription: tick(render(d1.state), "merge-only", false) }),
+			context,
+		);
+		expect(d7.kind).toBe("update");
+		if (d7.kind !== "update") return;
+		expect(d7.state.mergeOnly).toBeUndefined();
+		const d8 = decide(
+			d7.state,
+			event({ actorId: AUTHOR, changedDescription: tick(render(d7.state), "confirm", true) }),
+			context,
+		);
+		expect(d8.kind === "update" && d8.state.status).toBe("pending_confirm");
+		expect(d8.kind === "update" && d8.state.result).toContain("至少选择一个 job");
+
+		// 7. 无关成员勾选「仅合并不部署」被拒绝
+		const d9 = decide(
+			empty,
+			event({ actorId: OTHER, changedDescription: tick(render(empty), "merge-only", true) }),
+			context,
+		);
+		expect(d9.kind === "update" && d9.state.mergeOnly).toBeUndefined();
+		expect(d9.kind === "update" && d9.state.result).toContain("只有 MR 作者或白名单成员可以调整 job");
+	});
 });

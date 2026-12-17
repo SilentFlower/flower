@@ -131,6 +131,8 @@ export interface PanelState {
 	/** 分析时的源分支 HEAD */
 	analyzedSha: string;
 	jobs: { all: string[]; selected: string[] };
+	/** 是否显式选择「仅合并不部署」（与 jobs.selected 非空互斥；缺省表示否） */
+	mergeOnly?: boolean;
 	analysis: Analysis;
 	confirmed?: { userId: number; at: string; sha: string };
 	approved?: { userId: number; at: string; sha: string; eventUuid: string };
@@ -188,6 +190,8 @@ export interface PanelTicks {
 	jobOrder: string[];
 	/** 面板是否带有按行序发布的标记(旧版字典序面板不含该标记,避免无关勾选误判为调序) */
 	jobOrderExplicit: boolean;
+	/** 「仅合并不部署」勾选框状态;旧面板不含该项时为 undefined */
+	mergeOnly: boolean | undefined;
 	/** 前置依赖勾选状态(`project#iid` → checked) */
 	deps: Map<string, boolean>;
 	confirm: boolean | undefined;
@@ -353,6 +357,7 @@ export function parseTicks(description: string): PanelTicks | undefined {
 		jobs: new Map(),
 		jobOrder: [],
 		jobOrderExplicit: panel.includes(JOBS_ORDERED_MARKER),
+		mergeOnly: undefined,
 		deps: new Map(),
 		confirm: undefined,
 		approve: undefined,
@@ -360,7 +365,7 @@ export function parseTicks(description: string): PanelTicks | undefined {
 		recheck: undefined,
 	};
 	const pattern =
-		/^\s*[-*] \[([ xX])\] .*<!-- ra:(confirm|approve|reject|recheck|job:([^\s]+)|dep:([^\s#]+#\d+)) -->\s*$/;
+		/^\s*[-*] \[([ xX])\] .*<!-- ra:(confirm|approve|reject|recheck|merge-only|job:([^\s]+)|dep:([^\s#]+#\d+)) -->\s*$/;
 	for (const line of panel.split("\n")) {
 		const match = pattern.exec(line);
 		if (!match) continue;
@@ -372,7 +377,8 @@ export function parseTicks(description: string): PanelTicks | undefined {
 			ticks.jobs.set(name, checked);
 		} else if (match[4]) {
 			ticks.deps.set(match[4], checked);
-		} else if (key === "confirm") ticks.confirm = checked;
+		} else if (key === "merge-only") ticks.mergeOnly = checked;
+		else if (key === "confirm") ticks.confirm = checked;
 		else if (key === "approve") ticks.approve = checked;
 		else if (key === "reject") ticks.reject = checked;
 		else if (key === "recheck") ticks.recheck = checked;
@@ -422,14 +428,24 @@ export function renderPanel(state: PanelState, context: RenderContext, key: stri
 		lines.push(`> 🔁 ${shortTime(item.at)} 新 Pod ${item.pending} 一直 Pending,已自动删除旧 Pod ${item.pod}`);
 	}
 	if (state.batch && state.batch.members.length > 1) {
-		const order = state.batch.jobs ? ` · 发布顺序:${state.batch.jobs.join(" → ")}` : "";
+		const order =
+			state.batch.jobs && state.batch.jobs.length > 0
+				? ` · 发布顺序:${state.batch.jobs.join(" → ")}`
+				: state.batch.jobs && state.mergeOnly
+					? " · 仅合并不部署"
+					: "";
 		lines.push(`> 同批上线:${state.batch.members.map((iid) => `!${iid}`).join("、")}${order}`);
 	}
 	lines.push("");
 	if (state.analysis.summary) lines.push(state.analysis.summary, "");
 
 	const selectedJobs = state.jobs.selected.filter((job) => state.jobs.all.includes(job));
-	const orderText = selectedJobs.length > 1 ? ` · 发布顺序:${selectedJobs.join(" → ")}` : "";
+	const mergeOnly = Boolean(state.mergeOnly) && selectedJobs.length === 0;
+	const orderText = mergeOnly
+		? " · 仅合并不部署"
+		: selectedJobs.length > 1
+			? ` · 发布顺序:${selectedJobs.join(" → ")}`
+			: "";
 	lines.push(`**发布的 job**(按行序依次发布,批准前作者或白名单成员可增减或调整行序)${orderText} ${JOBS_ORDERED_MARKER}`);
 	if (state.jobs.all.length === 0) lines.push("- 未获取到可上线的 job,请联系审批人");
 	// 先按实际点击顺序渲染已选 job,再按原列表渲染未选 job,让面板行序与真实执行顺序一致
@@ -439,6 +455,10 @@ export function renderPanel(state: PanelState, context: RenderContext, key: stri
 		const reason = state.analysis.reasons[job];
 		lines.push(`- [${mark}] \`${job}\`${reason ? `:${oneLine(reason)}` : ""} <!-- ra:job:${job} -->`);
 	}
+	// 仅合并不部署与具体服务 job 互斥,放列表末尾避免影响 job 行序;纯 SQL/文档/脚本改动可显式勾选
+	lines.push(
+		`- [${mergeOnly ? "x" : " "}] \`仅合并不部署\`:仅合并到目标分支,不触发服务发布 job 与线上观察 <!-- ra:merge-only -->`,
+	);
 
 	if (state.dependsOn && state.dependsOn.length > 0) {
 		lines.push("", "**前置依赖**(批准前作者、白名单成员或审批人可取消勾选移除;新增或调整请通过评论/钉钉 @上线助手)");

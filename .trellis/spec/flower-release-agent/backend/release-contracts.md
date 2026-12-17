@@ -903,3 +903,41 @@ ReleaseOverview.workorders?: number[];
 - `__tests__/orchestrator.test.ts`「跨仓依赖编排与事件驱动唤醒」：跨仓事实注入与同工单标记、非法过滤、`cardReason`/`overview`、合并前守卫不阻塞同仓单、`deployed` vs `done` 事件驱动唤醒、上游异常保审批去重告警与修复唤醒、`release_wait_mr` 防环、`release_set_deps` 权限与回退/清空恢复、`release_resume` 豁免、重启 `reconcile()` 恢复。
 - `__tests__/status-page.test.ts`：`/api/state` 透出 `dependsOn`/`waitDeps`/`workorders` 以及 `activity.ts`/`summarizeSession` 新工具摘要。
 
+---
+
+## Scenario: 仅合并不部署（mergeOnly）
+
+### 1. Scope / Trigger
+
+- Trigger: 纯 SQL 维护脚本、文档、注释或离线工具等无需触发任何服务 deploy job 的 prod MR；不能把“无需部署”与“分析失败/误漏选 job”混为一谈，也不能让提单人或审批人因 `jobs.selected` 为空而卡死在确认/批准阶段。
+
+### 2. Signatures
+
+```typescript
+// src/panel.ts
+PanelState.mergeOnly?: boolean;          // 缺省表示否;与 jobs.selected.length > 0 互斥
+PanelTicks.mergeOnly: boolean | undefined; // 行尾键 `<!-- ra:merge-only -->`
+
+// src/agent/tools.ts
+AnalysisReport.mergeOnly?: boolean | undefined;
+
+// src/orchestrator.ts
+ReleaseOverview.mergeOnly?: boolean | undefined;
+```
+
+### 3. Contracts
+
+- **显式区分而非静默放行空列表**：仅当 `state.jobs.selected.length > 0 || Boolean(state.mergeOnly)` 时，确认上线（`confirm`）和批准上线（`approve`）才放行；分析失败或未勾选任何项仍按原规则拒绝。
+- **面板互斥切换**：`ra:merge-only` 权限与时机同调整 job（作者/白名单，`pending_confirm`/`pending_approval`，待审批阶段切换须退回待确认并清掉 `"approval"` 通知键）。从有 job 单勾选 `ra:merge-only` 自动清空已选 job；从 `mergeOnly` 直接勾选具体 job 自动退出 `mergeOnly`；同一次编辑既勾选 `ra:merge-only` 又新增具体 job 时整体拒绝。
+- **分析上报强校验**：`release_report_analysis` 中 `mergeOnly=true` 与任一 `job.recommended=true` 同时出现时抛错；非拦截且仓库有可选 job 时，若 `mergeOnly` 不为 `true` 且 `selected` 为空，抛错要求模型显式传 `mergeOnly=true` 或至少推荐一个 job。对话重上报切到 `mergeOnly=true` 时清空旧 `jobs.selected`，绝不静默沿用旧选择。
+- **合批隔离与合并后直达完成**：`runProject` 从 `queued` 按 `Boolean(state.mergeOnly)` 取连续前缀成批，避免仅合并不部署单与正常服务部署单混批。合并前仍走全部硬规则、祖先预检、跨仓前置依赖与 `pre-merge` 守卫（非 `analyze` 阶段对 `mergeOnly` 单向 `routeSpecs` 传空 `jobs` 避免注入无关部署 spec）。合并后在 `runBatch` 中仅当 `reconciled.status === "deploying" && jobs.length === 0 && merged.every(m => m.state.mergeOnly)` 时，跳过打包等待、`pre-deploy`、点 job、verify 与线上观察，直接进入 `done`、发通知（带 `postActions` 提醒）、**照常给关联工单打「已上线」标**，并唤醒跨仓下游单；崩溃重启后也能从 `deploying` 幂等收敛到 `done`。
+- **钉钉与值班台**：卡片 `amount` 与群通知 `job:` 行显示 `仅合并不部署`；值班台对 `mergeOnly` 单展示 4 步进度（分析 → 确认 → 审批 → 合并）并在详情/历史标出 `仅合并不部署`。
+
+### 4. Tests Required
+
+- `__tests__/panel.test.ts`：`ra:merge-only` 渲染/解析/签名往返、同批横幅与旧面板兼容。
+- `__tests__/transition.test.ts`：单向互斥切换、同次冲突拒绝、确认/批准/直接批准放行、取消后空选拦截、待审批回退与越权拒绝。
+- `__tests__/orchestrator.test.ts`「仅合并不部署(mergeOnly)」：分析冲突与静默空选校验、钉钉确认/审批卡片点同意端到端直达 `done` 且照常打标、崩溃重启幂等收敛、与普通部署单合批隔离、对话切 `mergeOnly` 不回弹旧 job 及 `guardedClearBlock` 保留确认。
+- `__tests__/status-page.test.ts`：`/api/state` 透出 `mergeOnly`。
+
+

@@ -1084,6 +1084,19 @@ describe("运行状态网页", () => {
 		expect(r7?.waitDeps).toEqual([{ project: "g/sprite", iid: 1657, until: "deployed", reason: "前端先上" }]);
 		expect(r7?.workorders).toEqual([614]);
 
+		currentRelease = {
+			...release(8, "done"),
+			jobs: [],
+			mergeOnly: true,
+		};
+		clock += 20_000;
+		const bodyMergeOnly = (await (await fetch(`${base}/api/state`)).json()) as {
+			releases: Array<ReleaseOverview & { project: string }>;
+		};
+		const r8 = bodyMergeOnly.releases.find((item) => item.iid === 8);
+		expect(r8?.mergeOnly).toBe(true);
+		expect(r8?.jobs).toEqual([]);
+
 		const summary = summarizeSession(
 			{ sessionId: "s-dep", project: "g/platform", iid: 7, stage: "pre-merge", startedAt: AT.toISOString() },
 			{

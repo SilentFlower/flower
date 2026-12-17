@@ -24,6 +24,8 @@ export interface DepInput {
 export interface AnalysisReport {
 	summary: string;
 	jobs: Array<{ name: string; recommended: boolean; reason: string }>;
+	/** 可选:明确判定本次改动只需合并到目标分支、无需触发任何服务发布 job(如纯 SQL/文档/脚本) */
+	mergeOnly?: boolean | undefined;
 	checks: CheckItem[];
 	risks: string[];
 	postActions: string[];
@@ -188,6 +190,7 @@ export function createReleaseTools(handlers: StageHandlers): AgentTool[] {
 				description: [
 					"上报本 MR 的上线分析,写入 MR 面板与钉钉确认/审批卡片。分析阶段必须且只能调用一次,作为本阶段的结论。",
 					"jobs 必须覆盖提示里给出的全部可选 job,recommended 表示是否建议本次发布,reason 写一句简短依据。",
+					"若本次改动确实无需部署任何服务、只需合并到目标分支(如纯 SQL 维护脚本、文档、离线脚本),所有 job 均设 recommended=false 并显式传 mergeOnly=true;反之需要部署任意服务时不要传 mergeOnly=true。",
 					"checks 只写你根据 spec 和代码判断出的检查项;level=block 会拦截 MR,只用于系统提示里拦截标准所列的严重问题,其余写 warn。",
 					"risks 写上线风险，postActions 写发布后需要提单人做的事，没有就传空数组。普通人工验收和测试覆盖建议写入这两项，和必须先满足的生产依赖分开。",
 					"所有上报字段面向提单人与审批人快速决策：务必结论前置、用短句人话写清重点，不要重复 MR 号、SHA、已在 jobs 列出的完整 job 名，也不要堆反引号、spec 路径或代码行号；完整排查过程与行号证据留在会话正文。",
@@ -207,6 +210,12 @@ export function createReleaseTools(handlers: StageHandlers): AgentTool[] {
 							description:
 								"按实际发布顺序排列：服务会按 recommended=true 项在数组中的先后顺序逐个点击 job（前一个 verify 通过才点下一个）。存在跨组件依赖顺序时（如先网关、再后端、最后前端），必须把先发布的放前面，不要照抄「可选 job」的字典序。",
 						},
+					),
+					mergeOnly: Type.Optional(
+						Type.Boolean({
+							description:
+								"可选:仅当本次改动明确无需触发任何服务发布 job、只需合并到目标分支(如纯 SQL 脚本、文档、注释或离线工具)时传 true(此时所有 job 的 recommended 必须为 false)。",
+						}),
 					),
 					checks: Type.Array(checkSchema),
 					risks: Type.Array(
