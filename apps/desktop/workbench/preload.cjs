@@ -93,7 +93,7 @@ contextBridge.exposeInMainWorld("flower", {
 	cancelBackgroundTask: (session, id) => invoke("cancel-background-task", session, id),
 	stopShellJob: (session, id) => invoke("stop-shell-job", session, id),
 	automationState: () => invoke("automation-state"),
-	automationSkills: (workspace) => invoke("automation-skills", workspace),
+	automationSkills: (workspace, partner) => invoke("automation-skills", workspace, partner),
 	saveAutomation: (id, input) => invoke("save-automation", id, input),
 	enableAutomation: (id, enabled) => invoke("enable-automation", id, enabled),
 	removeAutomation: (id) => invoke("remove-automation", id),

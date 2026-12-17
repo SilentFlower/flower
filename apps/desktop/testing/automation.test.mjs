@@ -314,6 +314,81 @@ test("运行结束、启动失败与取消排队各回调一次，启动补记�
 	reopened.automation.close();
 });
 
+test("执行者：计划与执行记录带伙伴，保存、立即执行与启用前核对，删伙伴只暂停它的计划", async (t) => {
+	const directory = await mkdtemp(join(tmpdir(), "flower-automation-partner-"));
+	t.after(() => rm(directory, { recursive: true, force: true }));
+	const partner = "11111111-2222-4333-8444-555555555555";
+	const other = "66666666-7777-4888-9999-aaaaaaaaaaaa";
+	const gone = new Set();
+	const checked = [];
+	const { automation, state } = ledger(directory, {
+		executor(id) {
+			checked.push(id);
+			if (gone.has(id)) throw new Error("执行这项自动化的伙伴已删除，请重新选择。");
+		},
+	});
+	for (const value of ["小审", 7, "", "11111111-2222-4333-8444-55555555555z"])
+		await assert.rejects(automation.savePlan(undefined, { ...plan, partner: value }), /请选择有效的执行者。/);
+	assert.deepEqual(checked, []);
+
+	// 没有执行者的计划与执行记录不带这个键，与之前逐字相同。
+	const flower = await automation.savePlan(undefined, plan);
+	const own = await automation.savePlan(undefined, { ...plan, title: "伙伴巡检", partner });
+	const another = await automation.savePlan(undefined, { ...plan, title: "另一位", partner: other });
+	assert.deepEqual(checked, [partner, other]);
+	const saved = JSON.parse(await readFile(join(directory, "automation.json"), "utf8"));
+	assert.equal(
+		Object.hasOwn(
+			saved.plans.find(({ id }) => id === flower),
+			"partner",
+		),
+		false,
+	);
+	assert.equal(saved.plans.find(({ id }) => id === own).partner, partner);
+
+	const ordinary = await automation.runNow(flower);
+	const run = await automation.runNow(own);
+	await until(async () => (await automation.view()).runs.every(({ status }) => status === "running"));
+	assert.equal(
+		Object.hasOwn(
+			state.launched.find(({ id }) => id === ordinary),
+			"partner",
+		),
+		false,
+	);
+	assert.equal(state.launched.find(({ id }) => id === run).partner, partner);
+	assert.deepEqual(checked, [partner, other, partner]);
+	await automation.finish(run, "succeeded", "完成", "request-2");
+
+	// 删伙伴：只暂停它执行且启用着的计划，执行者保留；之后启用与立即执行被拒，暂停照常。
+	gone.add(partner);
+	assert.equal(await automation.removePartner(partner), 1);
+	assert.equal(await automation.removePartner(partner), 0);
+	const plans = new Map((await automation.view()).plans.map((entry) => [entry.id, entry]));
+	assert.deepEqual(
+		[
+			plans.get(own).enabled,
+			plans.get(own).partner,
+			plans.get(own).next,
+			plans.get(another).enabled,
+			plans.get(flower).enabled,
+		],
+		[false, partner, null, true, true],
+	);
+	await assert.rejects(automation.enable(own, true), /伙伴已删除/);
+	await assert.rejects(automation.runNow(own), /伙伴已删除/);
+	await automation.enable(own, false);
+	assert.equal((await automation.view()).plans.find(({ id }) => id === own).enabled, false);
+	await assert.rejects(automation.savePlan(own, { ...plan, title: "伙伴巡检", partner }), /伙伴已删除/);
+
+	// 改选 Flower 保存后可以启用，执行者去掉。
+	await automation.savePlan(own, { ...plan, title: "伙伴巡检" });
+	await automation.enable(own, true);
+	const revived = (await automation.view()).plans.find(({ id }) => id === own);
+	assert.deepEqual([revived.enabled, Object.hasOwn(revived, "partner")], [true, false]);
+	automation.close();
+});
+
 test("任务摘要只显示同一授权工作区，未恢复的在途状态有明确结果", () => {
 	const snapshot = {
 		requests: [

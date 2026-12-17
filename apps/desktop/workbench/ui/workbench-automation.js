@@ -48,10 +48,23 @@
 				: `${date.getMonth() + 1} 月 ${date.getDate()} 日 ${days[date.getDay()]}`;
 	}
 
-	window.flowerSchedule = { whenText, dayLabel };
 	// 可选的间隔（分钟），与 Main 的 automation-schedule.mjs 相同，保存时由 Main 再校验。
 	const intervals = [5, 10, 15, 20, 30, 45, 60, 120, 180, 240, 360, 480, 720];
 	const everyText = (minutes) => (minutes < 60 ? `${minutes} 分钟` : `${minutes / 60} 小时`);
+
+	/**
+	 * 计划的频率写法：「每天 09:00」「每周五 09:00」「每 30 分钟」「Cron 0 9 * * 1-5」。
+	 * @param {object} plan 计划
+	 * @returns {string} 说明
+	 */
+	function timingText(plan) {
+		if (plan.frequency === "interval") return `每 ${everyText(plan.every)}`;
+		if (plan.frequency === "cron") return `Cron ${plan.cron}`;
+		return `${plan.frequency === "daily" ? "每天" : `每${days[plan.weekday]}`} ${plan.time}`;
+	}
+
+	// 伙伴页的「自动化」一节用同样的写法。
+	window.flowerSchedule = { whenText, dayLabel, timingText };
 	// 模板库（D5）：选中后预填计划表单，保存前可修改；需要命令或搜索工具的模板在说明里写明前提。
 	const templateGroups = [
 		{
@@ -181,6 +194,7 @@
 		const runStatus = by("extension-run-status");
 		const spaces = by("automation-workspace");
 		const skills = by("automation-skill");
+		const executors = by("automation-partner");
 		const frequency = by("automation-frequency");
 		const library = by("automation-library");
 		const everyField = by("automation-every");
@@ -210,6 +224,9 @@
 		let autoRevision = 0;
 		let extensionRevision = 0;
 		let skillRevision = 0;
+		let executorRevision = 0;
+		// 「执行」下拉最近一次读到的伙伴（含新对话的权限），换执行者时取它的档。
+		let partnerChoices = [];
 		let channelRevision = 0;
 		let previewRevision = 0;
 		let previewTimer;
@@ -227,6 +244,7 @@
 		const themeFields = new Map(
 			[
 				["automation-workspace", "工作区"],
+				["automation-partner", "执行"],
 				["automation-hour", "时"],
 				["automation-minute", "分"],
 				["automation-permission", "权限"],
@@ -296,12 +314,14 @@
 		async function syncSkills(desired = "") {
 			const stamp = ++skillRevision;
 			const workspace = spaces.value;
+			const partner = executors.value;
 			skills.replaceChildren(new Option("不选择", ""));
 			themeFields.get(skills.id)();
 			if (!workspace) return;
 			try {
-				const items = await host.automationSkills(workspace);
-				if (stamp !== skillRevision || workspace !== spaces.value) return;
+				// 由伙伴执行时同它私聊的「/」菜单，含它的专属技能。
+				const items = await host.automationSkills(workspace, partner || undefined);
+				if (stamp !== skillRevision || workspace !== spaces.value || partner !== executors.value) return;
 				for (const item of items) skills.append(new Option(item.name, item.id));
 				if (desired && !items.some(({ id }) => id === desired)) skills.append(new Option("原技能已停用或卸载", desired));
 				skills.value = desired;
@@ -309,6 +329,36 @@
 			} catch (error) {
 				if (stamp === skillRevision) feedback(editStatus, errorMessage(error), "error");
 			}
+		}
+
+		/**
+		 * 「执行」下拉：Flower 与各位伙伴；原执行者已删除时保留一项「已删除的伙伴」，与技能的写法相同，不改选就保存会被拒。
+		 * @param {string} [desired] 计划的执行者
+		 * @returns {Promise<void>}
+		 */
+		async function syncExecutors(desired = "") {
+			const stamp = ++executorRevision;
+			// 读到伙伴列表前先用侧栏的名字占住原值，免得一闪而过「已删除的伙伴」。
+			const known = state?.partners?.find(({ id }) => id === desired);
+			executors.replaceChildren(new Option("Flower", ""));
+			if (desired) executors.append(new Option(known?.name ?? "已删除的伙伴", desired));
+			executors.value = desired;
+			themeFields.get(executors.id)();
+			let page;
+			try {
+				page = await host.listPartners();
+			} catch (error) {
+				if (stamp === executorRevision) feedback(editStatus, errorMessage(error), "error");
+			}
+			if (stamp !== executorRevision) return;
+			partnerChoices = page?.partners ?? [];
+			executors.replaceChildren(new Option("Flower", ""));
+			for (const partner of partnerChoices) executors.append(new Option(partner.name, partner.id));
+			if (desired && !partnerChoices.some(({ id }) => id === desired))
+				executors.append(new Option("已删除的伙伴", desired));
+			executors.value = desired;
+			themeFields.get(executors.id)();
+			if (page?.unavailable) feedback(editStatus, page.unavailable, "error");
 		}
 
 		/**
@@ -441,6 +491,7 @@
 				by("automation-name").value,
 				by("automation-prompt").value,
 				spaces.value,
+				executors.value,
 				skills.value,
 				frequency.value,
 				by("automation-weekday").value,
@@ -469,7 +520,9 @@
 			fillTime(plan?.time || "09:00");
 			syncSchedule();
 			syncWorkspace(plan?.workspaceId ?? selected()?.workspaceId ?? "");
-			void Promise.all([syncSkills(plan?.skill), syncChannels(plan?.notify)]).then(() => {
+			// 技能按执行者列出，等「执行」下拉就绪再读。
+			const ready = syncExecutors(plan?.partner).then(() => syncSkills(plan?.skill));
+			void Promise.all([ready, syncChannels(plan?.notify)]).then(() => {
 				formSnapshot = formFields();
 			});
 			for (const update of themeFields.values()) update();
@@ -589,13 +642,6 @@
 			library.querySelector(".directory-row")?.focus();
 		}
 
-		// 计划的频率写法：「每天 09:00」「每周五 09:00」「每 30 分钟」「Cron 0 9 * * 1-5」。
-		function timingText(plan) {
-			if (plan.frequency === "interval") return `每 ${everyText(plan.every)}`;
-			if (plan.frequency === "cron") return `Cron ${plan.cron}`;
-			return `${plan.frequency === "daily" ? "每天" : `每${days[plan.weekday]}`} ${plan.time}`;
-		}
-
 		/**
 		 * 计划行：第二行写工作区、频率、下次与上次执行和推送渠道；行尾是 ▶ 执行（进行中时为取消）、启用开关与「⋯」（U1、U2）。
 		 * @param {Map<string, string>} channels 推送渠道 ID 到名称
@@ -606,7 +652,10 @@
 				state?.workspaces?.find(({ workspaceId }) => workspaceId === plan.workspaceId)?.workspace ?? "工作区已移除";
 			const last = runs.find((record) => record.plan === plan.id);
 			const upcoming = plan.next ? `下次 ${whenText(plan.next, now)}` : "不会再执行";
+			// 由伙伴执行时写执行者；删除伙伴后计划暂停，改选执行者才能再启用。
+			const executor = plan.partner && state?.partners?.find(({ id }) => id === plan.partner);
 			const parts = [name, timingText(plan), plan.enabled ? upcoming : "已暂停"];
+			if (plan.partner) parts.splice(1, 0, executor ? `${executor.name}执行` : "执行者已删除");
 			if (last) parts.push(`上次 ${whenText(last.at, now)} ${statuses[last.status] ?? last.status}`);
 			if (plan.notify)
 				parts.push(
@@ -616,7 +665,7 @@
 			row.classList.add("automation-plan");
 			row.dataset.plan = plan.id;
 			const mark = element("span", "package-mark");
-			mark.append(icon("clock"));
+			mark.append(executor ? window.flowerPartnerAvatar.node(executor) : icon("clock"));
 			row.prepend(mark);
 			const active = runs.find((record) => record.plan === plan.id && inFlight.has(record.status));
 			const run = active
@@ -1320,6 +1369,15 @@
 				}
 			});
 		spaces.onchange = () => void syncSkills();
+		executors.onchange = () => {
+			// 选了伙伴时权限改成它「新对话的权限」，之后仍可改；切回 Flower 不动权限。
+			const partner = partnerChoices.find(({ id }) => id === executors.value);
+			if (partner) {
+				by("automation-permission").value = partner.writeMode;
+				themeFields.get("automation-permission")();
+			}
+			void syncSkills();
+		};
 		by("automation-frequency-choice").addEventListener("change", (event) => {
 			frequency.value = event.target.value;
 			syncSchedule();
@@ -1356,6 +1414,7 @@
 					prompt: by("automation-prompt").value,
 					...scheduleInput(),
 					writeMode: by("automation-permission").value,
+					...(executors.value && { partner: executors.value }),
 					...(skills.value && { skill: skills.value }),
 					...(notifyField.value && { notify: { channel: notifyField.value, when: notifyWhen() } }),
 				});
@@ -1426,6 +1485,19 @@
 			},
 			refresh() {
 				if (!plans.hidden) void renderPlans();
+			},
+			/**
+			 * 从伙伴页打开自动化页的计划表单：编辑已有计划，或新建由这位伙伴执行的计划（权限取它的档）。
+			 * @param {{plan?: string, partner?: {id: string, writeMode: string}}} target 计划 ID，或新建时的执行者
+			 * @param {HTMLElement} trigger 入口
+			 * @returns {Promise<void>}
+			 */
+			async openPlan({ plan, partner }, trigger) {
+				if (!(await management.show("automation", trigger))) return;
+				if (!plan) return showPlan({ partner: partner.id, writeMode: partner.writeMode });
+				const found = (await host.automationState()).plans.find(({ id }) => id === plan);
+				if (found) showPlan(found);
+				else feedback(status, "这项自动化已删除。", "error");
 			},
 		};
 	}

@@ -126,10 +126,14 @@
 	 * @param {(id: string, trigger?: HTMLElement) => void} actions.groups.edit 打开群设置
 	 * @param {(group: object) => Promise<void>} actions.groups.clear 清空群聊记录（先确认）
 	 * @param {(group: object) => Promise<void>} actions.groups.remove 删除群（先确认）
+	 * @param {(target: {plan?: string, partner?: {id: string, writeMode: string}}, trigger: HTMLElement) => Promise<void>} actions.openPlan 打开自动化页的计划表单（伙伴页「自动化」一节）
 	 * @returns {{changed(): void, sync(next: object, selected?: object): void, create(trigger?: HTMLElement): void, edit(id: string, trigger?: HTMLElement): void}}
 	 *   changed：伙伴或笔记在别处变化后刷新伙伴页；sync：按状态重画侧栏分组与新对话页标识；create、edit：打开伙伴页
 	 */
-	function createPartnerSettings(host, { confirm, showMenu, menuNavigation, services, openChat, run, groups }) {
+	function createPartnerSettings(
+		host,
+		{ confirm, showMenu, menuNavigation, services, openChat, run, groups, openPlan },
+	) {
 		const { element, button, feedback, icon } = window.flowerUI;
 		const management = window.flowerManagement;
 		const by = (id) => document.getElementById(id);
@@ -149,8 +153,8 @@
 		const writeMode = by("partner-write-mode");
 		const model = by("partner-model");
 		const group = by("sidebar-partner-group");
-		// 编辑已有伙伴时，笔记下面的「技能」与「参考资料」两节。
-		const resources = window.createPartnerResources(host, { confirm });
+		// 编辑已有伙伴时，笔记下面的「技能」「参考资料」与「自动化」三节。
+		const resources = window.createPartnerResources(host, { confirm, openPlan });
 		const errorMessage = (error) =>
 			String(error?.message ?? error).replace(/^Error invoking remote method '[^']+': (?:Error: )?/, "");
 		const mirror = (field, label) => {
@@ -375,7 +379,7 @@
 		async function removePartner(partner) {
 			const accepted = await confirm(
 				`删除「${partner.name}」？`,
-				"它的设置、头像、笔记、专属技能和参考资料会删除；和它的对话保留，之后按普通会话继续。",
+				"它的设置、头像、笔记、专属技能和参考资料会删除，它执行的自动化会暂停；和它的对话保留，之后按普通会话继续。",
 				"删除",
 				true,
 			);

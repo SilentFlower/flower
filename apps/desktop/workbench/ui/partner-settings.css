@@ -439,7 +439,7 @@ body:has(#partner-row-menu:popover-open) .sidebar-partner-more:focus {
 	gap: 10px;
 }
 
-/* 伙伴页的「技能」与「参考资料」：沿用笔记区的版式，行里是名称加一行说明，操作在悬停或聚焦时出现。 */
+/* 伙伴页的「技能」「参考资料」与「自动化」：沿用笔记区的版式，行里是名称加一行说明，操作在悬停或聚焦时出现。 */
 #partner-skill-new[hidden],
 #partner-skill-import[hidden],
 #partner-knowledge-add[hidden],

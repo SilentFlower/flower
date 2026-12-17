@@ -14,7 +14,9 @@ import { clickSend } from "./workspace-chip.mjs";
 // 分组排序、超过 5 位的「全部 N 位」、整组收起重启后保持、窄侧栏只显示头像；
 // 伙伴页的专属技能（新建、编辑、导入、停用，未保存离开先确认）与参考资料（PDF、Word、Excel、Markdown，扫描件拒收，查看与重新读取），
 // 伙伴私聊的「/」菜单与查阅参考资料；
-// 删除伙伴后对话保留并回到 Flower 署名，专属技能与参考资料一并删除；深色 660 窄窗不溢出。
+// 伙伴页「自动化」一节与由伙伴执行的自动化（新建预选执行者与权限、换执行者改权限与技能、计划行头像、运行走伙伴的模型与技能、
+// 会话行头像与署名、侧栏点伙伴不打开它）；
+// 删除伙伴后对话保留并回到 Flower 署名，专属技能与参考资料一并删除，它执行的自动化暂停并标「执行者已删除」；深色 660 窄窗不溢出。
 // 参考资料夹具在 WSL 里用 `node testing/knowledge-fixtures.mjs <目录>` 生成（Windows 侧没有 jszip、ExcelJS）。
 const [productArg, evidenceArg, toolingArg, fixturesArg] = process.argv.slice(2);
 assert(
@@ -664,11 +666,122 @@ try {
 		`伙伴页「技能」一节：新建（名称不规范写明原因）、编辑后说明更新、从文件夹导入 lint-rules 并停用标「已停用」；技能表单未保存就离开先确认；「参考资料」一次选 5 个文件，扫描件写明「读不出文字」，其余 PDF（30 页）、Word、Excel、Markdown 4 份添加（选完到列出共 ${addMs} 毫秒），查看文字有第 28 页内容，改了原文件「重新读取」拿到新内容；伙伴私聊「/review」列出专属技能，查阅参考资料搜到第 28 页，工具定义里有专属技能与资料、没有停用的；普通草稿没有；深色 660 窄窗两节不溢出`,
 	);
 
+	step(
+		"七（三续）、伙伴页「自动化」：新建预选执行者与权限，换执行者改权限与技能；立即执行走伙伴的模型与技能；会话不算和它的对话",
+	);
+	await partnerMenu("代码审查", "编辑");
+	await by("partner-automations").waitFor();
+	await page
+		.locator("#partner-automations-list .partner-notes-empty", { hasText: "还没有由它执行的自动化。" })
+		.waitFor();
+	await by("partner-automation-new").click();
+	await by("automation-form").waitFor();
+	await until(async () => (await by("automation-partner").inputValue()) === reviewer, "新建表单预选执行者");
+	assert.equal(await by("automation-permission").inputValue(), "read", "权限取伙伴新对话的档（只读）");
+	await page.locator('#automation-skill option[value="review-checklist"]').waitFor({ state: "attached" });
+	// 换成 Flower：权限不动，技能里没有它的专属技能；换回它：权限改成它的档。
+	await chooseTheme("automation-permission-choice", "自动编辑");
+	await chooseTheme("automation-partner-choice", "Flower");
+	await until(
+		async () => (await page.locator('#automation-skill option[value="review-checklist"]').count()) === 0,
+		"Flower 执行时没有专属技能",
+	);
+	assert.equal(await by("automation-permission").inputValue(), "auto");
+	await chooseTheme("automation-partner-choice", "代码审查");
+	assert.equal(await by("automation-permission").inputValue(), "read");
+	await page.locator('#automation-skill option[value="review-checklist"]').waitFor({ state: "attached" });
+	await by("automation-name").fill("发版巡检");
+	await by("automation-prompt").fill("整理今天的改动");
+	await chooseTheme("automation-skill-choice", "review-checklist");
+	await page.locator("#automation-form [type=submit]").click();
+	await by("automation-form").waitFor({ state: "hidden" });
+	const planCard = page.locator(".automation-plan", { hasText: "发版巡检" });
+	await planCard.waitFor();
+	assert.match(await planCard.locator(".automation-copy p").textContent(), /代码审查执行/);
+	assert.equal(await planCard.locator(".package-mark img").count(), 1, "计划行是伙伴头像");
+	await shot("05g-由伙伴执行的计划");
+	// 立即执行：发往快速服务，带伙伴身份、专属技能与参考资料；成功后照常自动归档。
+	const runsBefore = fast.length;
+	fastReply = () => ({ text: "巡检完成。" });
+	await page.getByRole("button", { name: "立即执行 发版巡检" }).click();
+	await until(() => fast.length > runsBefore, "自动化请求发往伙伴的模型");
+	const automationCall = fast.at(-1);
+	assert.match(automationCall.system, /你是用户的伙伴「代码审查」/);
+	assert.match(automationCall.user, /【本轮所选工作流技能资料】\nreview-checklist/);
+	assert(
+		automationCall.tools.some(({ name }) => name === "knowledge"),
+		"自动化运行有查阅参考资料",
+	);
+	const run = await until(
+		() =>
+			evaluate(async () =>
+				(await window.flower.automationState()).runs.find(
+					(entry) => entry.title === "发版巡检" && entry.status === "succeeded",
+				),
+			),
+		"自动化运行完成",
+	);
+	assert.equal(run.partner, reviewer);
+	// 「立即执行」会打开右栏的任务列表；关掉它，否则窄窗下右栏成抽屉，侧栏不可点（第九步要点侧栏）。
+	if (await by("workspace-panel").isVisible()) await by("workspace-panel-close").click();
+	await by("workspace-panel").waitFor({ state: "hidden" });
+	await until(async () => (await state()).sessions.find(({ id }) => id === run.id)?.archived, "成功后自动归档");
+	// 取消归档后会话行带它的头像；侧栏点它打开的不是这条；打开这条时回复署名它。
+	await evaluate((id) => window.flower.manageSidebar("session", id, "archive", false), run.id);
+	const automationRow = page.locator(".session-row", { hasText: "发版巡检" }).first();
+	await automationRow.locator(".session-partner").waitFor();
+	await partnerRow("代码审查").getByRole("button", { name: "和 代码审查 对话" }).click();
+	await until(async () => {
+		const current = await state();
+		return current.selected && current.selected !== run.id
+			? (current.draft ?? current.sessions.find(({ id }) => id === current.selected))?.partner?.name === "代码审查"
+			: false;
+	}, "侧栏点伙伴打开和它的对话");
+	await automationRow.click();
+	await until(async () => (await state()).selected === run.id, "打开自动化会话");
+	await page.locator(".assistant-head h2", { hasText: "代码审查" }).last().waitFor();
+	await shot("05h-伙伴执行的自动化会话");
+	// 伙伴页「自动化」一节列出它，「编辑」打开自动化页的这个计划；深色 660 窄窗下两处都不溢出。
+	await partnerMenu("代码审查", "编辑");
+	const ownPlan = page.locator("#partner-automations-list .partner-resource-row", { hasText: "发版巡检" });
+	await ownPlan.waitFor();
+	assert.match(await ownPlan.locator(".partner-resource-detail").textContent(), /^每天 09:00 · 下次 /);
+	assert.equal(await by("partner-automations-meta").textContent(), "1 项");
+	const themeBefore = await evaluate(() => window.flowerTheme.saved);
+	await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(660, 760));
+	await evaluate(() => window.flowerTheme.apply({ ...window.flowerTheme.saved, mode: "dark" }));
+	await until(
+		() => evaluate(() => innerWidth === 660 && document.documentElement.dataset.scheme === "dark"),
+		"切换深色窄窗",
+	);
+	await by("partner-automations").scrollIntoViewIfNeeded();
+	await noOverflow("窄窗伙伴页自动化", ["partner-scroll", "partner-automations"]);
+	await page.getByRole("button", { name: "编辑自动化 发版巡检" }).click();
+	await by("automation-form").waitFor();
+	assert.equal(await by("automation-name").inputValue(), "发版巡检");
+	await until(async () => (await by("automation-partner").inputValue()) === reviewer, "编辑表单的执行者");
+	await noOverflow("窄窗计划表单", ["automation-scroll", "automation-form"]);
+	await shot("05i-深色窄窗计划表单");
+	await evaluate((value) => window.flowerTheme.apply(value), themeBefore);
+	await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1282, 801));
+	await until(() => evaluate(() => innerWidth === 1282), "恢复窗口尺寸");
+	await by("automation-cancel-edit").click();
+	await by("automation-form").waitFor({ state: "hidden" });
+	fastReply = () => ({ text: "收到。" });
+	results.push(
+		"伙伴页「自动化」一节：空状态，「新建自动化」打开的表单执行者是代码审查、权限是它的只读；换成 Flower 权限不动、技能里没有它的专属技能，换回后权限改为只读；保存后计划行是它的头像与「代码审查执行」；立即执行发往快速服务，带伙伴身份、选用的专属技能与查阅参考资料，成功后自动归档；取消归档后会话行带头像，侧栏点伙伴打开的不是这条，这条的回复署名代码审查；伙伴页列出它、「编辑」打开这个计划；深色 660 窄窗不溢出",
+	);
+
 	step("八、删除伙伴：对话保留，之后回到 Flower 署名");
 	await partnerMenu("代码审查", "删除");
 	await by("confirm-dialog").waitFor();
+	assert.match(await by("confirm-dialog").textContent(), /它执行的自动化会暂停/);
 	await by("confirm-apply").click();
 	await until(async () => !(await sidebarNames()).includes("代码审查"), "侧栏不再列出代码审查");
+	// 上一段停在自动化页：开着它删除伙伴，计划行马上改写「执行者已删除」，不再是它的头像。
+	const pausedRow = page.locator(".automation-plan", { hasText: "发版巡检" });
+	await pausedRow.locator(".automation-copy p", { hasText: "执行者已删除" }).waitFor();
+	assert.equal(await pausedRow.locator(".package-mark img").count(), 0, "执行者已删除后不再显示它的头像");
 	await page.locator(".session-row", { hasText: "库存清单" }).first().click();
 	await until(
 		async () => !(await state()).sessions.some(({ partner }) => partner?.name === "代码审查"),
@@ -679,8 +792,21 @@ try {
 	const partnersFolder = join(profile, "local-workbench", "partners");
 	assert.deepEqual(JSON.parse(await readFile(join(partnersFolder, "skills.json"), "utf8")).skills, []);
 	assert.deepEqual(JSON.parse(await readFile(join(partnersFolder, "knowledge.json"), "utf8")).documents, []);
+	// 它执行的自动化暂停并标「执行者已删除」，启用被拒。
+	await by("sidebar-automation").click();
+	const orphan = page.locator(".automation-plan", { hasText: "发版巡检" });
+	await orphan.waitFor();
+	assert.match(await orphan.locator(".automation-copy p").textContent(), /执行者已删除.*已暂停/);
+	assert.equal(await orphan.getByRole("switch").getAttribute("aria-checked"), "false");
+	await orphan.getByRole("switch").click();
+	await page.locator("#automation-status", { hasText: "执行这项自动化的伙伴已删除" }).waitFor();
+	assert.equal(await orphan.getByRole("switch").getAttribute("aria-checked"), "false");
+	await shot("05j-执行者已删除");
+	// 回到会话：窄窗下管理页盖住侧栏，第九步要点侧栏的「＋」。
+	await page.locator(".session-row", { hasText: "库存清单" }).first().click();
+	await by("automation-settings").waitFor({ state: "hidden" });
 	results.push(
-		"从侧栏删除伙伴后它不再列出；它的对话还在，没有头像，新回复由主服务给出并署名 Flower；它的专属技能与参考资料记录都清空",
+		"从侧栏删除伙伴后它不再列出（确认文案写明它执行的自动化会暂停）；它的对话还在，没有头像，新回复由主服务给出并署名 Flower；它的专属技能与参考资料记录都清空；它执行的计划暂停并标「执行者已删除」，启用被拒并写明原因",
 	);
 
 	step("九、深色与 660 像素窄窗：侧栏分组、模板库与表单不溢出");

@@ -411,6 +411,7 @@ const partnerSettings = window.createPartnerSettings(ui, {
 		clear: (group) => action(() => groupSettings.clear(group))(),
 		remove: (group) => action(() => groupSettings.remove(group))(),
 	},
+	openPlan: (target, trigger) => automationSettings.openPlan(target, trigger),
 });
 by("composer-skill-remove").onclick = () => {
 	draftSkills.delete(session);
@@ -3970,6 +3971,8 @@ const unsubscribe = ui.subscribe((message) => {
 		void refreshContextUsage();
 	} else if (message.kind === "partners-changed") {
 		partnerSettings.changed();
+		// 计划行写执行者的名字与头像：伙伴改名、删除后重画（紧随的状态推送先到，重画时已是新的伙伴列表）。
+		automationSettings.refresh();
 	} else if (message.kind === "event") receive(message.event);
 	else if (message.kind === "reasoning") receiveReasoning(message);
 	else if (message.kind === "model-retry") receiveRetry(message);

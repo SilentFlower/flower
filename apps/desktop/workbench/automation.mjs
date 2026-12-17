@@ -10,9 +10,10 @@ const terminal = new Set(["succeeded", "failed", "denied", "cancelled", "interru
 const permissions = new Set(permissionModes);
 // 每个计划保留的已结束执行记录条数；高频计划不会挤掉其他计划的记录。
 const keepRuns = 50;
+const uuid = /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i;
 
 function planInput(value, now) {
-	const { workspaceId, title, prompt, writeMode, skill, notify } = value ?? {};
+	const { workspaceId, title, prompt, writeMode, skill, notify, partner } = value ?? {};
 	if (
 		typeof workspaceId !== "string" ||
 		!workspaceId ||
@@ -34,6 +35,8 @@ function planInput(value, now) {
 			!["always", "failure"].includes(notify.when))
 	)
 		throw new Error("请选择有效的推送方式。");
+	if (partner !== undefined && (typeof partner !== "string" || !uuid.test(partner)))
+		throw new Error("请选择有效的执行者。");
 	return {
 		workspaceId,
 		title: title.trim(),
@@ -42,6 +45,7 @@ function planInput(value, now) {
 		writeMode,
 		...(skill && { skill }),
 		...(notify && { notify: { channel: notify.channel, when: notify.when } }),
+		...(partner && { partner }),
 	};
 }
 
@@ -57,6 +61,8 @@ function newRun(plan, at, trigger, status) {
 		...(plan.skill && { skill: plan.skill }),
 		// 推送按运行开始时的设置，运行中改计划不影响这一次。
 		...(plan.notify && { notify: plan.notify }),
+		// 由伙伴执行时记下执行者，启动时按这次运行的执行者建会话。
+		...(plan.partner && { partner: plan.partner }),
 		at,
 		trigger,
 		status,
@@ -65,7 +71,8 @@ function newRun(plan, at, trigger, status) {
 
 /**
  * 持久化自动化计划和运行账本，恢复记录，向现有运行时派发新任务。
- * @param options 保存文件和工作台的运行、取消、恢复回调；settled 在运行结束（含启动失败、取消排队）并保存后调用，启动时补记的结果不调用
+ * @param options 保存文件和工作台的运行、取消、恢复回调；settled 在运行结束（含启动失败、取消排队）并保存后调用，启动时补记的结果不调用；
+ *   executor(partner) 在保存、立即执行、启用由伙伴执行的计划前核对伙伴还在，不在时抛出中文原因
  * @returns 加载、调度和管理计划的入口
  */
 export function createAutomation({
@@ -77,6 +84,7 @@ export function createAutomation({
 	recover,
 	changed,
 	settled = () => {},
+	executor = () => {},
 	clock = Date.now,
 }) {
 	let data = { plans: [], runs: [] };
@@ -243,6 +251,7 @@ export function createAutomation({
 		async savePlan(id, input) {
 			const fields = planInput(input, clock());
 			workspace(fields.workspaceId);
+			if (fields.partner) executor(fields.partner);
 			const result = await mutate((next) => {
 				const prior = id ? requirePlan(next, id) : undefined;
 				const slot = latestScheduleSlot(fields, clock());
@@ -258,6 +267,8 @@ export function createAutomation({
 			await mutate((next) => {
 				const plan = requirePlan(next, id);
 				if (plan.enabled === enabled) return false;
+				// 执行者已删除的计划只能暂停，改选执行者保存后才能再启用。
+				if (enabled && plan.partner) executor(plan.partner);
 				plan.enabled = enabled;
 				plan.cursor = latestScheduleSlot(plan, clock()).at;
 			});
@@ -268,10 +279,30 @@ export function createAutomation({
 				next.plans = next.plans.filter((plan) => plan.id !== id);
 			});
 		},
+		/**
+		 * 删除伙伴后暂停它执行的计划；计划与执行者保留，界面据此写「执行者已删除」，改选执行者保存后才能再启用。
+		 * @param {string} partner 伙伴 ID
+		 * @returns {Promise<number>} 暂停的计划数
+		 */
+		async removePartner(partner) {
+			const paused = await mutate((next) => {
+				const now = clock();
+				let count = 0;
+				for (const plan of next.plans) {
+					if (plan.partner !== partner || !plan.enabled) continue;
+					plan.enabled = false;
+					plan.cursor = latestScheduleSlot(plan, now).at;
+					count++;
+				}
+				return count || false;
+			});
+			return paused || 0;
+		},
 		async runNow(id) {
 			const run = await mutate((next) => {
 				const plan = requirePlan(next, id);
 				workspace(plan.workspaceId);
+				if (plan.partner) executor(plan.partner);
 				if (next.runs.some((run) => run.plan === id && active.has(run.status)))
 					throw new Error("上一次任务仍在运行或等待。");
 				const run = newRun(plan, clock(), "manual", "queued");

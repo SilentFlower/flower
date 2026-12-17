@@ -352,6 +352,7 @@ export function launchWorkbench() {
 			schedulePrune();
 		},
 		settled: (run) => void pushRun(run),
+		executor: requireExecutor,
 	});
 	const extensions = createLocalExtensions(directory);
 	const skills = createSkills({ directory, log });
@@ -743,8 +744,9 @@ export function launchWorkbench() {
 	 */
 	function sidebarPartners() {
 		const latest = new Map();
-		for (const { partner, activeAt = 0 } of workbench.sessions)
-			if (partner) latest.set(partner, Math.max(latest.get(partner) ?? 0, activeAt));
+		// 它执行的自动化不算和它的对话，定时运行不让它跳到最上。
+		for (const { partner, activeAt = 0, automation: automatic } of workbench.sessions)
+			if (partner && !automatic) latest.set(partner, Math.max(latest.get(partner) ?? 0, activeAt));
 		// 时间相同（同一毫秒）时后建的排在上面，保证新建的伙伴在最上。
 		return partners
 			.list()
@@ -1258,16 +1260,40 @@ export function launchWorkbench() {
 		return found;
 	}
 
+	/**
+	 * 核对执行自动化的伙伴还在：保存、立即执行、启用与每次启动运行前调用。
+	 * 伙伴目录读不出时 partners.get 一律为空，另写原因，免得说成已删除。
+	 * @param {string} id 伙伴 ID
+	 * @returns {void}
+	 */
+	function requireExecutor(id) {
+		if (partners.get(id)) return;
+		throw new Error(
+			partners.unavailable()
+				? "伙伴资料暂时无法读取，不能由伙伴执行；重启 Flower 后再试。"
+				: "执行这项自动化的伙伴已删除，请重新选择。",
+		);
+	}
+
 	function launchAutomation(run, signal) {
 		return serializeTaskChange(async () => {
 			requireWritableWorkbench();
 			signal.throwIfAborted();
 			const { workspace } = automationWorkspace(run.workspaceId);
+			if (run.partner) requireExecutor(run.partner);
 			const verified = await approveWorkspace(workspace.root);
 			signal.throwIfAborted();
 			if (verified.id !== workspace.id) throw new Error("工作区位置已变化，请重新选择目录。");
 			const previous = structuredClone(workbench);
-			addAcceptedSession({ id: run.id, title: run.title, workspace, writeMode: run.writeMode, automation: true });
+			// 由伙伴执行时会话属于它：身份、模型、笔记、专属技能与资料随 register 帧按伙伴给出。
+			addAcceptedSession({
+				id: run.id,
+				title: run.title,
+				workspace,
+				writeMode: run.writeMode,
+				automation: true,
+				...(run.partner && { partner: run.partner }),
+			});
 			await persistChange(previous);
 			signal.throwIfAborted();
 			const accepted = await submitRequest(run.id, { input: run.prompt, skill: run.skill });
@@ -1997,7 +2023,11 @@ export function launchWorkbench() {
 		const today = memoryDay(Date.now());
 		for (const partner of partners.list()) {
 			const { entries, tidiedAt = 0 } = memory.notes(partner.id);
-			const active = Math.max(0, ...partnerChats(partner.id).map(({ activeAt }) => activeAt ?? 0));
+			// 含它执行的自动化：运行里可能写了笔记。
+			const active = Math.max(
+				0,
+				...workbench.sessions.filter((entry) => entry.partner === partner.id).map(({ activeAt }) => activeAt ?? 0),
+			);
 			if (entries.length >= 2 && active > tidiedAt && memoryDay(tidiedAt) !== today) tidies.enqueue(partner.id);
 		}
 	}
@@ -2134,7 +2164,7 @@ export function launchWorkbench() {
 	}
 
 	/**
-	 * memory 工具：受理主会话与侧边追问的当前运行。写入只给主会话且不是自动化会话（本轮明确要求已由工作进程判定）；
+	 * memory 工具：受理主会话与侧边追问的当前运行。写入只给主会话，自动化会话只能写伙伴笔记（本轮明确要求已由工作进程判定）；
 	 * 搜索与读取限本工作区，不含当前会话（侧边追问不含它所属的主会话）。
 	 * @param {object} frame worker 帧：session、requestId、runId、op 与已校验的参数
 	 * @returns {Promise<object>} 交给工具结果的数据
@@ -2153,7 +2183,8 @@ export function launchWorkbench() {
 		if (frame.op === "search") return searchMemory(workspaceId, current, frame.query, partner);
 		if (frame.op === "read") return readMemory(workspaceId, current, frame.conversation, partner);
 		if (!["save", "update", "forget"].includes(frame.op)) throw new Error("无效的记忆操作。");
-		if (!owner || owner.automation) throw new Error("只有主会话可以修改记忆。");
+		if (!owner) throw new Error("只有主会话可以修改记忆。");
+		// 伙伴执行的自动化可以写它自己的笔记；偏好仍只能在用户亲自发起的会话里写。
 		if (frame.scope === "partner" || String(frame.entry ?? "").startsWith("p")) {
 			if (!partner) throw new Error("未修改记忆：只有伙伴对话可以写笔记。");
 			const result =
@@ -2164,6 +2195,7 @@ export function launchWorkbench() {
 			partnersChanged();
 			return { ...result, scope: "partner" };
 		}
+		if (owner.automation) throw new Error("只有主会话可以修改记忆。");
 		const target =
 			frame.op === "save"
 				? { scope: frame.scope === "global" ? "global" : "workspace", workspaceId }
@@ -4477,11 +4509,12 @@ export function launchWorkbench() {
 		await shells.stop(session, id);
 	});
 	handle("automation-state", () => automation.view());
-	handle("automation-skills", async (workspaceId) => {
+	handle("automation-skills", async (workspaceId, partner) => {
 		const draft = drafts.get(workbench.selected);
 		const { workspace } = draft?.workspace.id === workspaceId ? draft : automationWorkspace(workspaceId);
 		await checkRoot(workspace);
-		return (await skills.available(workspace)).map(({ id, name }) => ({ id, name }));
+		// 由伙伴执行时同它私聊的「/」菜单：本机技能加它的专属技能；伙伴已删除时只列本机技能。
+		return (await skills.available(workspace, partners.get(partner)?.id)).map(({ id, name }) => ({ id, name }));
 	});
 	handle("save-automation", (id, input) => {
 		requireWritableWorkbench();
@@ -4497,7 +4530,15 @@ export function launchWorkbench() {
 				workbench.workspaces.unshift({ workspace, title: workspace.name });
 				await persistChange(previous);
 			}
-			if (input?.skill) await skills.resolve(automationWorkspace(input.workspaceId).workspace, input.skill);
+			if (input?.partner !== undefined) requireExecutor(input.partner);
+			if (input?.skill)
+				await skills.resolve(
+					automationWorkspace(input.workspaceId).workspace,
+					input.skill,
+					undefined,
+					undefined,
+					input?.partner,
+				);
 			const channel = input?.notify?.channel;
 			if (channel && !(await notify.list()).some((entry) => entry.id === channel))
 				throw new Error("推送渠道已删除，请重新选择。");
@@ -4826,13 +4867,13 @@ export function launchWorkbench() {
 	}
 
 	/**
-	 * 某位伙伴的对话，按最近活动从新到旧。
+	 * 某位伙伴的对话，按最近活动从新到旧；它执行的自动化不算，侧栏点它不会打开自动化会话。
 	 * @param {string} id 伙伴 ID
 	 * @returns {object[]} 会话
 	 */
 	function partnerChats(id) {
 		return workbench.sessions
-			.filter((entry) => entry.partner === id)
+			.filter((entry) => entry.partner === id && !entry.automation)
 			.sort((left, right) => (right.activeAt ?? 0) - (left.activeAt ?? 0));
 	}
 
@@ -4917,6 +4958,9 @@ export function launchWorkbench() {
 		await knowledge
 			.removePartner(id)
 			.catch((error) => log({ category: "partner-knowledge-remove-failed", reason: error.message }));
+		await automation
+			.removePartner(id)
+			.catch((error) => log({ category: "partner-automation-pause-failed", reason: error.message }));
 		await memoryChanged();
 		partnersChanged();
 		return partnersPage();

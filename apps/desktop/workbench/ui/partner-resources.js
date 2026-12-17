@@ -7,18 +7,21 @@
 	}
 
 	/**
-	 * 伙伴页的「技能」与「参考资料」两节：编辑已有伙伴时显示在笔记下面，新建伙伴时隐藏。
+	 * 伙伴页的「技能」「参考资料」与「自动化」三节：编辑已有伙伴时显示在笔记下面，新建伙伴时隐藏。
 	 * 专属技能只在这里管理（技能与扩展页不列）；新建与编辑在本节内展开表单，未保存时离开伙伴页先确认。
+	 * 「自动化」只列由它执行的计划，编辑与新建都到自动化页。
 	 * @param host 工作台受限接口
 	 * @param {object} actions 页面回调
 	 * @param {(title: string, detail: string, verb: string, danger?: boolean) => Promise<boolean>} actions.confirm 确认对话框
-	 * @returns {{show(partner: {id: string, name: string}): void, hide(): void}} show：显示并读取这位伙伴的两节；hide：收起并放弃未保存的技能表单
+	 * @param {(target: {plan?: string, partner?: {id: string, writeMode: string}}, trigger: HTMLElement) => Promise<void>} actions.openPlan 打开自动化页的计划表单
+	 * @returns {{show(partner: {id: string, name: string, writeMode: string}): void, hide(): void}} show：显示并读取这位伙伴的三节；hide：收起并放弃未保存的技能表单
 	 */
-	function createPartnerResources(host, { confirm }) {
+	function createPartnerResources(host, { confirm, openPlan }) {
 		const { element, button, feedback } = window.flowerUI;
 		const by = (id) => document.getElementById(id);
 		const skillSection = by("partner-skills");
 		const knowledgeSection = by("partner-knowledge");
+		const automationSection = by("partner-automations");
 		const skillForm = by("partner-skill-form");
 		const skillName = by("partner-skill-name");
 		const skillDescription = by("partner-skill-description");
@@ -26,6 +29,7 @@
 		const skillsStatus = by("partner-skills-status");
 		const skillFormStatus = by("partner-skill-form-status");
 		const knowledgeStatus = by("partner-knowledge-status");
+		const automationsStatus = by("partner-automations-status");
 		const addButton = by("partner-knowledge-add");
 		const errorMessage = (error) =>
 			String(error?.message ?? error).replace(/^Error invoking remote method '[^']+': (?:Error: )?/, "");
@@ -225,6 +229,57 @@
 			}
 		}
 
+		/**
+		 * 由它执行的计划：名称、频率与下次执行时间或「已暂停」；「编辑」打开自动化页的这个计划。
+		 * @param {object} plan 计划
+		 * @param {number} now 当前时刻
+		 * @returns {HTMLElement} 行
+		 */
+		function planRow(plan, now) {
+			const { timingText, whenText } = window.flowerSchedule;
+			const item = element("div", "partner-note partner-resource-row");
+			const copy = element("span", "partner-resource-copy");
+			const upcoming = plan.next ? `下次 ${whenText(plan.next, now)}` : "不会再执行";
+			copy.append(
+				element("strong", "", plan.title),
+				element("span", "partner-resource-detail", `${timingText(plan)} · ${plan.enabled ? upcoming : "已暂停"}`),
+			);
+			const edit = button("编辑", () => void goToPlan({ plan: plan.id }, edit));
+			edit.setAttribute("aria-label", `编辑自动化 ${plan.title}`);
+			const actions = element("div", "partner-note-actions");
+			actions.append(edit);
+			item.append(copy, actions);
+			return item;
+		}
+
+		async function goToPlan(target, trigger) {
+			feedback(automationsStatus, "");
+			try {
+				await openPlan(target, trigger);
+			} catch (error) {
+				feedback(automationsStatus, errorMessage(error), "error");
+			}
+		}
+
+		async function renderAutomations() {
+			const id = partner?.id;
+			if (!id) return;
+			try {
+				const data = await host.automationState();
+				if (partner?.id !== id) return;
+				const own = data.plans.filter((plan) => plan.partner === id);
+				by("partner-automations-meta").textContent = `${own.length} 项`;
+				const now = Date.now();
+				by("partner-automations-list").replaceChildren(
+					...(own.length
+						? own.map((plan) => planRow(plan, now))
+						: [element("p", "partner-notes-empty", "还没有由它执行的自动化。")]),
+				);
+			} catch (error) {
+				feedback(automationsStatus, errorMessage(error), "error");
+			}
+		}
+
 		by("partner-skill-new").onclick = () => {
 			feedback(skillsStatus, "");
 			openSkillForm(null);
@@ -290,6 +345,10 @@
 			}
 			await renderKnowledge();
 		};
+		by("partner-automation-new").onclick = (event) => {
+			// 新建表单里执行者是它、权限是它「新对话的权限」。
+			if (partner) void goToPlan({ partner: { id: partner.id, writeMode: partner.writeMode } }, event.currentTarget);
+		};
 		window.flowerManagement.guard("partners", () => !skillForm.hidden && skillFields() !== skillSnapshot);
 
 		return {
@@ -299,18 +358,21 @@
 					closeSkillForm();
 					feedback(skillsStatus, "");
 					feedback(knowledgeStatus, "");
+					feedback(automationsStatus, "");
 					by("partner-skills-list").replaceChildren();
 					by("partner-knowledge-list").replaceChildren();
+					by("partner-automations-list").replaceChildren();
 				}
-				partner = { id: next.id, name: next.name };
-				skillSection.hidden = knowledgeSection.hidden = false;
+				partner = { id: next.id, name: next.name, writeMode: next.writeMode };
+				skillSection.hidden = knowledgeSection.hidden = automationSection.hidden = false;
 				void renderSkills();
 				void renderKnowledge();
+				void renderAutomations();
 			},
 			hide() {
 				partner = undefined;
 				closeSkillForm();
-				skillSection.hidden = knowledgeSection.hidden = true;
+				skillSection.hidden = knowledgeSection.hidden = automationSection.hidden = true;
 			},
 		};
 	}

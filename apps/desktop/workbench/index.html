@@ -975,6 +975,7 @@
 								<label class="settings-field" for="automation-workspace">工作区<select id="automation-workspace" required></select></label>
 								<button type="button" id="automation-choose-workspace" class="button secondary">选择目录</button>
 							</div>
+							<label class="settings-field" for="automation-partner">执行<select id="automation-partner"><option value="">Flower</option></select></label>
 							<label class="settings-field" for="automation-prompt">任务<textarea id="automation-prompt" rows="3" maxlength="16000" required></textarea></label>
 							<label class="settings-field" for="automation-skill">技能<select id="automation-skill"><option value="">不选择</option></select></label>
 							<div class="settings-rows automation-schedule">
@@ -1219,6 +1220,12 @@
 							<p class="skill-hint" id="partner-knowledge-hint">Markdown、文本、CSV、PDF、Word、Excel。添加时提取文字另存一份，伙伴按需搜索和读取；原文件改了，点「重新读取」。</p>
 							<div id="partner-knowledge-list"></div>
 							<p class="feedback" id="partner-knowledge-status" role="status"></p>
+						</section>
+						<section id="partner-automations" class="partner-notes partner-resource" hidden aria-labelledby="partner-automations-title">
+							<header class="partner-notes-head"><h3 id="partner-automations-title">自动化</h3><span class="partner-resource-meta" id="partner-automations-meta"></span><button type="button" class="button quiet" id="partner-automation-new">新建自动化</button></header>
+							<p class="skill-hint" id="partner-automations-hint">由它执行时用它的身份、模型、笔记、专属技能和参考资料，运行中可以写它的笔记；启停、立即执行与执行记录在自动化页。</p>
+							<div id="partner-automations-list"></div>
+							<p class="feedback" id="partner-automations-status" role="status"></p>
 						</section>
 					</div>
 				</section>
