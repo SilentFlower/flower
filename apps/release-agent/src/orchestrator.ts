@@ -31,7 +31,9 @@ import {
 	findTestMerges,
 	intersectCommits,
 	isAncestor,
+	isTransientPackageError,
 	isUnmergedAncestor,
+	latestJobsByName,
 	listUniqueCommits,
 	mrRef,
 	packageState,
@@ -124,6 +126,8 @@ export interface Timings {
 	stageTimeoutMs: number;
 	/** 阶段无副作用瞬态异常的重试退避毫秒数 */
 	stageRetryDelayMs: number;
+	/** 已合并失败单在值班台「需要处理」中保持可见的时间窗口(毫秒) */
+	failedVisibleMs: number;
 }
 
 /** 等待条件检查命令的单次超时(秒),超过按未满足处理 */
@@ -158,6 +162,10 @@ const DEP_WAKE_STATUSES: ReadonlySet<ReleaseStatus> = new Set(["observing", "don
 const DEP_ABNORMAL_STATUSES: ReadonlySet<ReleaseStatus> = new Set(["failed", "blocked", "rejected"]);
 /** release_defer_until 最远能推迟到多少小时以后 */
 const MAX_DEFER_HOURS = 72;
+/** 单个打包 job 遇到瞬态基础设施错误时最多自动重试次数 */
+const MAX_TRANSIENT_PACKAGE_RETRIES = 2;
+/** 已合并失败单在值班台「需要处理」中的默认可见窗口(7 天) */
+const DEFAULT_FAILED_VISIBLE_MS = 7 * 24 * 60 * 60 * 1000;
 
 const DEFAULT_TIMINGS: Timings = {
 	pollMs: 30_000,
@@ -165,6 +173,7 @@ const DEFAULT_TIMINGS: Timings = {
 	deployTimeoutMs: 20 * 60_000,
 	stageTimeoutMs: 15 * 60_000,
 	stageRetryDelayMs: 3_000,
+	failedVisibleMs: DEFAULT_FAILED_VISIBLE_MS,
 };
 
 /** 串行任务队列 */
@@ -567,7 +576,7 @@ export class Orchestrator {
 	}
 
 	/**
-	 * 运行状态网页的上线概览:各仓库打开的、带面板的 MR 和已合并仍在上线中的 MR
+	 * 运行状态网页的上线概览:各仓库打开的、带面板的 MR,已合并仍在上线中的 MR,以及近 7 天内已合并的失败单
 	 *
 	 * 只给面板上已经公开的信息(状态、结果行、job、推迟 / 等待、批次、自动删 Pod 记录),不含 MR 描述;
 	 * 等待条件只给原因和最晚时间,不给检查命令。
@@ -576,6 +585,7 @@ export class Orchestrator {
 	 */
 	async overview(): Promise<Array<{ project: string; releases: ReleaseOverview[] }>> {
 		const config = this.deps.config();
+		const nowMs = this.now().getTime();
 		const result: Array<{ project: string; releases: ReleaseOverview[] }> = [];
 		for (const project of config.projects) {
 			const open = await this.deps.gitlab.listMergeRequests(project.path, {
@@ -587,13 +597,26 @@ export class Orchestrator {
 				targetBranch: project.targetBranch,
 				labels: config.labels.in_progress,
 			});
+			const failed = await this.deps.gitlab.listMergeRequests(project.path, {
+				state: "merged",
+				targetBranch: project.targetBranch,
+				labels: config.labels.failed,
+			});
 			const releases: ReleaseOverview[] = [];
-			for (const mr of [...open, ...merged]) {
+			const seen = new Set<number>();
+			for (const mr of [...open, ...merged, ...failed]) {
+				if (seen.has(mr.iid)) continue;
+				seen.add(mr.iid);
 				const state = this.latestState(project.path, mr);
 				if (!state) continue;
 				const release = this.describe(project, mr, state);
-				releases.push(release);
 				this.archive(project.path, release);
+				// 已合并失败单仅在 failedVisibleMs 窗口内纳入值班台「需要处理」,超时后仅留归档快照
+				if (mr.state === "merged" && state.status === "failed") {
+					const failedAt = state.since ? Date.parse(state.since) : Number.NaN;
+					if (!Number.isNaN(failedAt) && nowMs - failedAt > this.timings.failedVisibleMs) continue;
+				}
+				releases.push(release);
 			}
 			releases.sort((a, b) => Number(b.active) - Number(a.active) || b.iid - a.iid);
 			result.push({ project: project.path, releases });
@@ -721,6 +744,37 @@ export class Orchestrator {
 				mr.iid,
 				decision.recheck ? { force: true, recheck: true } : decision.force ? { force: true } : {},
 			);
+			return;
+		}
+		if (decision.kind === "retryDeploy") {
+			const memberName = config.members[String(event.actorId)]?.name;
+			const actor = memberName ? `${decision.actorLabel} ${memberName}` : decision.actorLabel;
+			try {
+				await this.retryDeployLocked(project, mr.iid, actor, "面板勾选重试上线");
+			} catch (error) {
+				// 校验或合批状态检查未通过时重绘面板复原勾选并提示原因
+				await this.persist(project, mr, {
+					...state,
+					sequence: state.sequence + 1,
+					result: resultLine(this.now().toISOString(), "⚠️", error instanceof Error ? error.message : String(error)),
+				});
+				return;
+			}
+			this.enqueueRelease(project);
+			return;
+		}
+		if (decision.kind === "resolveFailed") {
+			const memberName = config.members[String(event.actorId)]?.name;
+			const actor = memberName ? `${decision.actorLabel} ${memberName}` : decision.actorLabel;
+			try {
+				await this.resolveFailedLocked(project, mr.iid, actor, "面板勾选标记已人工处理");
+			} catch (error) {
+				await this.persist(project, mr, {
+					...state,
+					sequence: state.sequence + 1,
+					result: resultLine(this.now().toISOString(), "⚠️", error instanceof Error ? error.message : String(error)),
+				});
+			}
 			return;
 		}
 		await this.persist(project, mr, decision.state, decision.notify);
@@ -1657,10 +1711,14 @@ export class Orchestrator {
 		let jobs = batchJobs(lead.state);
 		const shas = mergeCommits(batch);
 		let state = lead.state;
+		let allowInitialManualRetry = Boolean(state.retryPackageOnDeploy);
 		if (!jobs.some((job) => state.played?.[job] !== undefined)) {
 			await prepareRepo(this.deps.sandbox, ref);
 			const first = jobs[0];
-			const ready = first ? await this.waitForPackage(project, shas, [first]) : "没有已批准的 job";
+			const ready = first
+				? await this.waitForPackage(project, shas, [first], { iids, allowInitialManualRetry })
+				: "没有已批准的 job";
+			allowInitialManualRetry = false;
 			if (ready !== true) {
 				await this.fail(project, iids, ready);
 				return;
@@ -1719,7 +1777,8 @@ export class Orchestrator {
 			jobs = batchJobs(state);
 			const next = jobs.find((job) => !played.includes(job));
 			if (!next) break;
-			const ready = await this.waitForPackage(project, shas, [next]);
+			const ready = await this.waitForPackage(project, shas, [next], { iids, allowInitialManualRetry });
+			allowInitialManualRetry = false;
 			if (ready !== true) {
 				await this.fail(project, iids, ready);
 				return;
@@ -1861,7 +1920,7 @@ export class Orchestrator {
 		const ready = packageState(jobs, [next]);
 		if (ready.kind === "waiting") throw new Error("最新流水线尚未打包完成,请调用 release_defer 稍后重试");
 		if (ready.kind === "failed") throw new Error(`流水线不可用:${ready.reason}`);
-		const job = jobs.find((item) => item.name === next) as Job;
+		const job = latestJobsByName(jobs).find((item) => item.name === next) as Job;
 		if (job.status === "manual") await this.deps.gitlab.playJob(project.path, job.id);
 		const position = `${selected.indexOf(next) + 1}/${selected.length}`;
 		const nextPlayed = { ...reconciled.played, [next]: job.id };
@@ -1871,6 +1930,7 @@ export class Orchestrator {
 			pipelineId: pipeline.id,
 			played: nextPlayed,
 			playedPipelines: nextPlayedPipelines,
+			retryPackageOnDeploy: undefined,
 			result: resultLine(this.now().toISOString(), "🚀", `已点击 ${next}(${position}),等待部署校验`),
 		}));
 		return `已点击 ${next}(流水线 ${pipeline.id},${position});后续 job 会在它部署校验通过后由服务依次点击`;
@@ -1986,24 +2046,106 @@ export class Orchestrator {
 	/**
 	 * 等最新且包含全批合并的 prod 流水线把指定 job 打包到可点状态
 	 *
-	 * 合并后要先等父流水线生成子流水线,期间子流水线 job 为空,按等待处理。
+	 * 合并后要先等父流水线生成子流水线,期间子流水线 job 为空,按等待处理;
+	 * 打包阶段遇到基础设施/网络瞬态故障时,对单个 job 名自动重试最多 MAX_TRANSIENT_PACKAGE_RETRIES 次;
+	 * 人工触发「重试上线」进入本轮等待时,额外允许对每个失败的打包 job 主动重跑一次。
 	 */
 	private async waitForPackage(
 		project: ProjectConfig,
 		mergeCommitShas: string[],
 		jobs: string[],
+		options?: { iids?: number[]; allowInitialManualRetry?: boolean },
 	): Promise<true | string> {
 		const deadline = this.now().getTime() + this.timings.packageTimeoutMs;
+		const manualRetriedNames = new Set<string>();
+		const transientRetries = new Map<string, number>();
+		const retriedJobIds = new Set<number>();
 		while (this.now().getTime() <= deadline) {
 			const pipeline = await this.latestPipelineContaining(project, mergeCommitShas);
 			if (pipeline) {
 				const ready = packageState(await this.childJobs(project, pipeline.id), jobs);
 				if (ready.kind === "ready") return true;
-				if (ready.kind === "failed") return `prod 流水线不可用:${ready.reason}`;
+				if (ready.kind === "failed") {
+					const failedJob = ready.failedJob;
+					if (failedJob && failedJob.status === "failed" && !retriedJobIds.has(failedJob.id)) {
+						// 路径 1: 人工触发「重试上线」时对当前失败的打包 job 主动重跑一次(不限日志错误特征)
+						if (options?.allowInitialManualRetry && !manualRetriedNames.has(failedJob.name)) {
+							try {
+								const retried = await this.deps.gitlab.retryJob(project.path, failedJob.id);
+								manualRetriedNames.add(failedJob.name);
+								retriedJobIds.add(failedJob.id);
+								const message = `已按重试上线指令重跑打包 job ${failedJob.name}(#${failedJob.id} → #${retried.id})`;
+								console.info(`[release-agent] ${project.path} ${message}`);
+								await this.updateDeployProgress(project, options.iids, message);
+								await this.sleep(this.timings.pollMs);
+								continue;
+							} catch (error) {
+								return `prod 流水线不可用:${ready.reason}(重跑打包 job 失败:${error instanceof Error ? error.message : String(error)})`;
+							}
+						}
+						// 路径 2: 常规部署遇到基础设施/网络瞬态故障时自动重试(单个 job 名上限 MAX_TRANSIENT_PACKAGE_RETRIES 次)
+						const attempts = transientRetries.get(failedJob.name) ?? 0;
+						if (attempts < MAX_TRANSIENT_PACKAGE_RETRIES) {
+							let trace = "";
+							try {
+								trace = await this.deps.gitlab.getJobTrace(project.path, failedJob.id);
+							} catch (error) {
+								console.warn(
+									`[release-agent] 读取打包 job ${failedJob.name}(#${failedJob.id}) 日志失败,跳过自动重试:`,
+									error instanceof Error ? error.message : error,
+								);
+							}
+							if (isTransientPackageError(trace)) {
+								const nextAttempt = attempts + 1;
+								try {
+									const retried = await this.deps.gitlab.retryJob(project.path, failedJob.id);
+									transientRetries.set(failedJob.name, nextAttempt);
+									retriedJobIds.add(failedJob.id);
+									const message = `打包 job ${failedJob.name}(#${failedJob.id}) 遇瞬态故障,已自动重试(第 ${nextAttempt}/${MAX_TRANSIENT_PACKAGE_RETRIES} 次,新 job #${retried.id})`;
+									console.info(`[release-agent] ${project.path} ${message}`);
+									await this.updateDeployProgress(project, options?.iids, message);
+									await this.sleep(this.timings.pollMs);
+									continue;
+								} catch (error) {
+									return `prod 流水线不可用:${ready.reason}(自动重试打包 job 失败:${error instanceof Error ? error.message : String(error)})`;
+								}
+							}
+						}
+					}
+					const retriedCount = failedJob ? (transientRetries.get(failedJob.name) ?? 0) : 0;
+					const suffix = retriedCount > 0 ? `(已自动重试 ${retriedCount} 次仍失败)` : "";
+					return `prod 流水线不可用:${ready.reason}${suffix}`;
+				}
 			}
 			await this.sleep(this.timings.pollMs);
 		}
 		return "等待 prod 流水线打包超时";
+	}
+
+	/** 尽力把打包重试进度同步到部署中的批次面板与值班台活动流,失败仅记日志不阻断主流程 */
+	private async updateDeployProgress(
+		project: ProjectConfig,
+		iids: number[] | undefined,
+		message: string,
+	): Promise<void> {
+		if (!iids || iids.length === 0) return;
+		try {
+			await this.lock.push(async () => {
+				const now = this.now().toISOString();
+				for (const iid of iids) {
+					const mr = await this.deps.gitlab.getMergeRequest(project.path, iid);
+					const state = this.latestState(project.path, mr);
+					if (!state || state.status !== "deploying") continue;
+					await this.persist(project, mr, {
+						...state,
+						result: resultLine(now, "🔁", message),
+						sequence: state.sequence + 1,
+					});
+				}
+			});
+		} catch (error) {
+			console.warn("[release-agent] 更新打包重试进度面板失败:", error instanceof Error ? error.message : error);
+		}
 	}
 
 	/**
@@ -2025,7 +2167,7 @@ export class Orchestrator {
 			const result = deployState(childJobs, jobs);
 			if (result.kind === "done") return { kind: "done" };
 			if (result.kind === "failed") {
-				return { kind: "failed", jobs: childJobs.filter((job) => result.jobs.includes(job.name)) };
+				return { kind: "failed", jobs: latestJobsByName(childJobs).filter((job) => result.jobs.includes(job.name)) };
 			}
 			if (rollout) await this.recoverRollout(project, rollout);
 			await this.sleep(this.timings.pollMs);
@@ -3249,7 +3391,7 @@ export class Orchestrator {
 	private stamp(previous: PanelState | undefined, next: PanelState): PanelState {
 		const at = this.now().toISOString();
 		const since = previous?.status === next.status ? (next.since ?? previous.since ?? at) : at;
-		const { evidence, recovery, resumed, waitDeps, ...rest } = next;
+		const { evidence, recovery, resumed, waitDeps, retryPackageOnDeploy, ...rest } = next;
 		const cleanedRecovery = next.status === "deferred" && recovery ? compactText(recovery) : "";
 		const keepWaitDeps = next.status === "deferred" && waitDeps && waitDeps.length > 0 ? waitDeps : undefined;
 		// 审批人提前恢复指令只在 queued/merging/deploying 阶段保留,离开执行态即清空,避免旧豁免串到后续推迟或新周期
@@ -3257,11 +3399,14 @@ export class Orchestrator {
 			resumed && (next.status === "queued" || next.status === "merging" || next.status === "deploying")
 				? resumed
 				: undefined;
+		// 打包重跑标记只在 deploying 期间有效,离开部署态自动清空,防止串到后续失败/恢复周期
+		const keepRetryPackage = retryPackageOnDeploy && next.status === "deploying" ? true : undefined;
 		const base = {
 			...rest,
 			...(keepWaitDeps ? { waitDeps: keepWaitDeps } : {}),
 			...(cleanedRecovery ? { recovery: cleanedRecovery } : {}),
 			...(keepResumed ? { resumed: keepResumed } : {}),
+			...(keepRetryPackage ? { retryPackageOnDeploy: true } : {}),
 		};
 		if (!EVIDENCE_STATUS.has(next.status)) return { ...base, since };
 		const current = evidenceContext.getStore() ?? evidence;
@@ -3715,7 +3860,8 @@ export class Orchestrator {
 			};
 		}
 
-		// 未写 MR 号:扫描所有仓库的当前活跃上线单,恰好唯一时自动命中
+		// 未写 MR 号:扫描所有仓库的当前活跃上线单及近 7 天内已合并失败单,恰好唯一时自动命中
+		const nowMs = this.now().getTime();
 		const active: Array<{ project: ProjectConfig; mr: MergeRequest; state: PanelState }> = [];
 		for (const project of config.projects) {
 			try {
@@ -3728,9 +3874,22 @@ export class Orchestrator {
 					targetBranch: project.targetBranch,
 					labels: config.labels.in_progress,
 				});
-				for (const mr of [...open, ...merged]) {
+				const failed = await this.deps.gitlab.listMergeRequests(project.path, {
+					state: "merged",
+					targetBranch: project.targetBranch,
+					labels: config.labels.failed,
+				});
+				const seen = new Set<number>();
+				for (const mr of [...open, ...merged, ...failed]) {
+					if (seen.has(mr.iid)) continue;
+					seen.add(mr.iid);
 					const state = this.latestState(project.path, mr);
-					if (state && !["done", "rejected"].includes(state.status)) active.push({ project, mr, state });
+					if (!state || ["done", "rejected"].includes(state.status)) continue;
+					if (mr.state === "merged" && state.status === "failed") {
+						const failedAt = state.since ? Date.parse(state.since) : Number.NaN;
+						if (!Number.isNaN(failedAt) && nowMs - failedAt > this.timings.failedVisibleMs) continue;
+					}
+					active.push({ project, mr, state });
 				}
 			} catch (error) {
 				console.warn(`[release-agent] 扫描 ${project.path} 活跃单失败:`, error instanceof Error ? error.message : error);
@@ -3844,13 +4003,30 @@ export class Orchestrator {
 					}
 				}
 
-				// 审批人专属纠偏能力:豁免非硬拦截、提前恢复推迟、推迟/等待与更新 spec(绝不开放 merge / playJobs)
+				// 已合并失败单恢复能力:作者/白名单/审批人可重试上线(非仅合并不部署);仅审批人可标记已人工处理收口
+				if (
+					state?.status === "failed" &&
+					state.mergeCommitSha &&
+					state.approved &&
+					!state.mergeOnly &&
+					(actorRole === "author" || actorRole === "confirmer" || actorRole === "approver")
+				) {
+					const roleLabel = actorRole === "approver" ? "审批人" : actorRole === "author" ? "作者" : "白名单成员";
+					handlers.retryDeploy = async (reason) =>
+						this.guardedRetryDeploy(project, freshMr.iid, `${roleLabel} ${actorName}`, reason);
+				}
+
+				// 审批人专属纠偏能力:豁免非硬拦截、提前恢复推迟、推迟/等待、标记失败单已人工处理与更新 spec(绝不开放 merge / playJobs)
 				if (actorRole === "approver") {
 					if (state?.status === "blocked" && !state.mergeCommitSha) {
 						handlers.clearBlock = async (reason) => this.guardedClearBlock(project, freshMr.iid, actorName, reason);
 					}
 					if (state?.status === "deferred" && state.approved) {
 						handlers.resume = async (reason) => this.manualResume(project, freshMr.iid, actorName, reason);
+					}
+					if (state?.status === "failed" && state.mergeCommitSha) {
+						handlers.resolveFailed = async (reason) =>
+							this.guardedResolveFailed(project, freshMr.iid, `审批人 ${actorName}`, reason);
 					}
 					if (state && ["queued", "deploying", "deferred"].includes(state.status) && state.approved) {
 						const group = state.mergeCommitSha && state.batch ? state.batch.members : [freshMr.iid];
@@ -4401,6 +4577,211 @@ export class Orchestrator {
 		});
 		this.enqueueRelease(project);
 		return `已终止自动上线(${abortedIids.map((id) => `!${id}`).join("、")}),已释放同仓上线队列`;
+	}
+
+	/**
+	 * 在状态锁内重试已合并失败单的部署流程(面板勾选与对话工具共用)
+	 *
+	 * 只允许对已合并、已批准、非「仅合并不部署」且处于 `failed` 的单/同批成员执行;
+	 * 核验并保留所有未明确失败的已点 job(严禁重复点击已成功的 deploy-submit),
+	 * 仅清理明确失败/取消的 submit 记录,同时标记 `retryPackageOnDeploy: true` 让本轮打包允许主动重跑一次。
+	 */
+	private async retryDeployLocked(
+		project: ProjectConfig,
+		iid: number,
+		actorLabel: string,
+		reason: string,
+	): Promise<number[]> {
+		const config = this.deps.config();
+		if (!config.features.execute) throw new Error("只读试运行期间不支持重试上线");
+		const mr = await this.deps.gitlab.getMergeRequest(project.path, iid);
+		const state = this.latestState(project.path, mr);
+		if (!state || state.status !== "failed" || !state.mergeCommitSha || !state.approved || state.mergeOnly) {
+			throw new Error("当前状态不支持重试上线");
+		}
+		const group = state.batch ? state.batch.members : [iid];
+		const loaded: BatchMember[] = [];
+		for (const memberIid of group) {
+			const memberMr = memberIid === iid ? mr : await this.deps.gitlab.getMergeRequest(project.path, memberIid);
+			const current = this.latestState(project.path, memberMr);
+			if (!current) throw new Error(`批内成员 !${memberIid} 缺少有效面板状态,无法重试上线`);
+			if (current.status !== "failed" || !current.mergeCommitSha || !current.approved || current.mergeOnly) {
+				throw new Error(`批内成员 !${memberIid} 当前状态(${current.status})不支持重试上线`);
+			}
+			loaded.push({ mr: memberMr, state: current });
+		}
+		const leadState = (loaded.at(-1) as BatchMember).state;
+		const jobs = batchJobs(leadState);
+		const reconciled = reconcileBatchMembers(loaded, jobs);
+		if (!reconciled.ok) throw new Error(`批内状态冲突,无法重试上线:${reconciled.conflict}`);
+
+		const keptPlayed: Record<string, number> = { ...reconciled.played };
+		const keptPipelines: Record<string, number> = { ...reconciled.playedPipelines };
+		let keptPipelineId = reconciled.pipelineId;
+		const playedEntries = Object.entries(reconciled.played);
+		if (playedEntries.length > 0) {
+			const jobsByPipeline = new Map<number, Job[]>();
+			for (const [jobName, jobId] of playedEntries) {
+				const pid = reconciled.playedPipelines[jobName] ?? (playedEntries.length === 1 ? reconciled.pipelineId : undefined);
+				if (pid === undefined) continue;
+				try {
+					let pipelineJobs = jobsByPipeline.get(pid);
+					if (!pipelineJobs) {
+						pipelineJobs = await this.childJobs(project, pid);
+						jobsByPipeline.set(pid, pipelineJobs);
+					}
+					// 只清理明确失败/取消的 submit job;已成功的 submit(含后续 verify 失败)与未明确失败的一律保留,严禁重复点击
+					const latest = latestJobsByName(pipelineJobs);
+					const submit = latest.find((item) => item.name === jobName) ?? pipelineJobs.find((item) => item.id === jobId);
+					if (submit && (submit.status === "failed" || submit.status === "canceled")) {
+						delete keptPlayed[jobName];
+						delete keptPipelines[jobName];
+					}
+				} catch (error) {
+					console.warn(
+						`[release-agent] 重试上线核验已点 job ${jobName} 失败,保守保留已点记录:`,
+						error instanceof Error ? error.message : error,
+					);
+				}
+			}
+			const remainingNames = Object.keys(keptPlayed);
+			if (remainingNames.length === 0) {
+				keptPipelineId = undefined;
+			} else {
+				const lastRemaining = [...jobs.filter((name) => keptPlayed[name] !== undefined), ...remainingNames].at(-1);
+				keptPipelineId = (lastRemaining ? keptPipelines[lastRemaining] : undefined) ?? reconciled.pipelineId;
+			}
+		}
+
+		const now = this.now().toISOString();
+		const cleanReason = compactText(reason) || "重试上线";
+		const hasPlayed = Object.keys(keptPlayed).length > 0;
+		const hasPipelines = Object.keys(keptPipelines).length > 0;
+		const text = `${actorLabel}触发重试上线:${cleanReason}`;
+		for (const member of loaded) {
+			const k = this.keyOf(project.path, member.mr.iid);
+			this.nextWaitCheck.delete(k);
+			this.depAlerted.delete(k);
+			this.depWakePending.delete(k);
+			const nextState: PanelState = {
+				...member.state,
+				status: "deploying",
+				pipelineId: keptPipelineId,
+				played: hasPlayed ? { ...keptPlayed } : undefined,
+				playedPipelines: hasPipelines ? { ...keptPipelines } : undefined,
+				retryPackageOnDeploy: true,
+				deferUntil: undefined,
+				wait: undefined,
+				waitDeps: undefined,
+				recovery: undefined,
+				evidence: undefined,
+				// 清掉旧的 failed 通知去重键,保证若本轮重试再次失败仍能正常发出告警
+				notified: member.state.notified.filter((key) => key !== "failed"),
+				result: resultLine(now, "🔁", text),
+				sequence: member.state.sequence + 1,
+			};
+			await this.persist(project, member.mr, nextState);
+		}
+		return loaded.map(({ mr: memberMr }) => memberMr.iid);
+	}
+
+	/** 对话入口触发重试已合并失败单:获取主状态锁执行后再推入上线队列 */
+	private async guardedRetryDeploy(
+		project: ProjectConfig,
+		iid: number,
+		actorLabel: string,
+		reason: string,
+	): Promise<string> {
+		const iids = await this.lock.push(() => this.retryDeployLocked(project, iid, actorLabel, reason));
+		this.enqueueRelease(project);
+		return `已重新进入部署流程(${iids.map((id) => `!${id}`).join("、")}),已排入上线队列`;
+	}
+
+	/**
+	 * 在状态锁内把已合并失败单收口为已上线(审批人人工处理完成后确认,面板勾选与对话工具共用)
+	 *
+	 * 同批失败成员统一转为 `done`,切换标签(`failed` → `done`),发收口通知并触发跨仓下游唤醒与工单打标。
+	 */
+	private async resolveFailedLocked(
+		project: ProjectConfig,
+		iid: number,
+		actorLabel: string,
+		reason: string,
+	): Promise<number[]> {
+		const config = this.deps.config();
+		if (!config.features.execute) throw new Error("只读试运行期间不支持标记已人工处理");
+		const mr = await this.deps.gitlab.getMergeRequest(project.path, iid);
+		const state = this.latestState(project.path, mr);
+		if (!state || state.status !== "failed" || !state.mergeCommitSha) {
+			throw new Error("当前状态不支持标记已人工处理");
+		}
+		const group = state.batch ? state.batch.members : [iid];
+		const now = this.now().toISOString();
+		const cleanReason = compactText(reason) || "已人工完成处理";
+		const text = `${actorLabel}标记已人工处理:${cleanReason}`;
+		const members: BatchMember[] = [];
+		for (const memberIid of group) {
+			const memberMr = memberIid === iid ? mr : await this.deps.gitlab.getMergeRequest(project.path, memberIid);
+			const current = this.latestState(project.path, memberMr);
+			if (!current) throw new Error(`批内成员 !${memberIid} 缺少有效面板状态,无法标记已人工处理`);
+			if (current.status !== "failed" || !current.mergeCommitSha) {
+				throw new Error(`批内成员 !${memberIid} 当前状态(${current.status})不支持标记已人工处理`);
+			}
+			const k = this.keyOf(project.path, memberIid);
+			this.nextWaitCheck.delete(k);
+			this.depAlerted.delete(k);
+			this.depWakePending.delete(k);
+			members.push({
+				mr: memberMr,
+				state: {
+					...current,
+					status: "done",
+					deferUntil: undefined,
+					wait: undefined,
+					waitDeps: undefined,
+					recovery: undefined,
+					retryPackageOnDeploy: undefined,
+					evidence: undefined,
+					result: resultLine(now, "✅", text),
+					sequence: current.sequence + 1,
+				},
+			});
+		}
+		if (members.length === 1) {
+			const only = members[0] as BatchMember;
+			await this.persist(project, only.mr, only.state, "done", [text]);
+		} else if (members.length > 1) {
+			let sent = false;
+			let note = "";
+			if (config.features.execute && members.some(({ state: s }) => !s.notified.includes("done"))) {
+				try {
+					await this.deps.notifier.send(this.batchMessage("done", project, members, [text]));
+					sent = true;
+				} catch (error) {
+					console.warn("[release-agent] 群通知发送失败:", error instanceof Error ? error.message : error);
+					note = "(群通知发送失败,请直接查看 MR)";
+				}
+			}
+			for (const { mr: memberMr, state: nextState } of members) {
+				let next = nextState;
+				if (note) next = { ...next, result: `${next.result}${note}` };
+				if (sent && !next.notified.includes("done")) next = { ...next, notified: [...next.notified, "done"] };
+				await this.persist(project, memberMr, next);
+			}
+		}
+		await this.labelWorkorders(members);
+		return members.map(({ mr: memberMr }) => memberMr.iid);
+	}
+
+	/** 对话入口由审批人标记已合并失败单为已人工处理 */
+	private async guardedResolveFailed(
+		project: ProjectConfig,
+		iid: number,
+		actorLabel: string,
+		reason: string,
+	): Promise<string> {
+		const iids = await this.lock.push(() => this.resolveFailedLocked(project, iid, actorLabel, reason));
+		return `已将 ${iids.map((id) => `!${id}`).join("、")} 标记为已人工处理(已上线)`;
 	}
 
 	// ---------- 复盘 ----------
@@ -5065,6 +5446,11 @@ export function nextStep(
 		case "rejected":
 			return "需要上线时推新提交,会重新分析。";
 		case "failed":
+			if (state.mergeCommitSha && state.approved) {
+				return state.mergeOnly
+					? `请${approvers}查看诊断;人工处理完成后可在面板勾「标记已人工处理」收口。`
+					: `请${approvers}查看诊断;排查后${context.author}、白名单成员或${approvers}可在面板勾「重试上线」,或由${approvers}勾「标记已人工处理」收口。`;
+			}
 			return `请${approvers}查看诊断,人工处理后续。`;
 		case "done":
 			return state.mergeOnly ? `已合并到 ${context.project.targetBranch}(仅合并不部署)。` : "上线完成。";

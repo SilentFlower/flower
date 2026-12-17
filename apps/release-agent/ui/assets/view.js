@@ -100,6 +100,8 @@ const view = (() => {
 		release_reply: "chat",
 		release_recheck: "history",
 		release_resume: "play",
+		release_retry_deploy: "play",
+		release_resolve_failed: "done",
 	};
 	const toolTitles = {
 		read: "读取文件",
@@ -125,6 +127,8 @@ const view = (() => {
 		release_reply: "回复对话消息",
 		release_recheck: "重新分析检查",
 		release_resume: "恢复推迟上线",
+		release_retry_deploy: "重试失败上线",
+		release_resolve_failed: "标记已人工处理",
 	};
 	// 未登记的工具用通用图标和工具名,避免页面出现空白
 	const toolIcon = new Proxy(toolIcons, { get: (map, name) => map[name] || "tool" });

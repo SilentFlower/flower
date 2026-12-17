@@ -74,6 +74,8 @@ export function describeToolCall(toolName: string, args: unknown): string | unde
 		case "release_clear_block":
 		case "release_recheck":
 		case "release_resume":
+		case "release_retry_deploy":
+		case "release_resolve_failed":
 			return text("reason");
 		case "release_wait_mr":
 		case "release_set_deps": {

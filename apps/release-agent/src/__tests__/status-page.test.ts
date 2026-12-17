@@ -1165,6 +1165,100 @@ describe("运行状态网页", () => {
 		);
 		expect(summary.calls[0]?.hint).toBe("sprite!1657 · 等前端部署");
 	});
+
+	it("值班台左侧需要处理展示失败单;会话历史在无 evidence 的确定性失败单下仍标红「上线失败」并计入失败统计", async () => {
+		const failedRelease = {
+			...release(1139, "failed"),
+			project: "app",
+			path: "g/app",
+			key: "app_1139",
+			active: true,
+			stateSince: clock,
+			result: "prod 流水线不可用:打包 job package-runtime 状态为 failed",
+			next: "请审批人查看诊断;排查后作者、白名单成员或审批人可在面板勾「重试上线」,或由审批人勾「标记已人工处理」收口。",
+			evidence: undefined,
+		};
+		const doneRelease = {
+			...release(1141, "done"),
+			project: "app",
+			path: "g/app",
+			key: "app_1141",
+			active: false,
+			stateSince: clock,
+		};
+		const failedSession = {
+			sessionId: "sess-1139",
+			project: "app",
+			path: "g/app",
+			iid: 1139,
+			stage: "release",
+			latestStage: "retro",
+			stages: ["analyze", "pre-merge", "retro"],
+			status: "done",
+			startedAt: clock - 60_000,
+			endedAt: clock - 10_000,
+			duration: 50_000,
+			steps: 12,
+			summaryCalls: [],
+			release: failedRelease,
+		};
+		const okSession = {
+			sessionId: "sess-1141",
+			project: "app",
+			path: "g/app",
+			iid: 1141,
+			stage: "release",
+			latestStage: "observe",
+			stages: ["analyze", "observe"],
+			status: "done",
+			startedAt: clock - 30_000,
+			endedAt: clock - 5_000,
+			duration: 25_000,
+			steps: 8,
+			summaryCalls: [],
+			release: doneRelease,
+		};
+
+		const location = { hash: "#desk" };
+		const events = new EventEmitter();
+		const addEventListener = events.on.bind(events);
+		const main = { innerHTML: "" };
+		const dialog = { innerHTML: "", addEventListener, showModal: vi.fn() };
+		const nodes = { "#top": {}, "#main": main, "#dialog": dialog };
+		const scripts = await Promise.all(
+			["icons", "view", "app"].map(async (name) => (await fetch(`${base}/assets/${name}.js`)).text()),
+		);
+		runInNewContext(scripts.join("\n"), {
+			location,
+			window: { addEventListener, scrollTo: vi.fn() },
+			document: { addEventListener, querySelector: (key: keyof typeof nodes) => nodes[key] },
+			demo: {
+				now: clock,
+				day: 86_400_000,
+				projects: ["app"],
+				releases: [failedRelease, doneRelease],
+				sessions: [okSession, failedSession],
+				stages: { release: "主协调", analyze: "变更分析", "pre-merge": "合并前检查", observe: "线上观察", retro: "复盘" },
+				labels: { failed: "上线失败", done: "已上线" },
+				sessionLabels: { running: "运行中", done: "已完成", failed: "失败" },
+				onUpdate: (refresh: () => void) => events.on("update", refresh),
+			},
+		});
+
+		// 1. 值班台左侧「需要处理」展示该失败单
+		expect(main.innerHTML).toContain("需要处理");
+		expect(main.innerHTML).toContain('href="#mr/app_1139"');
+		expect(main.innerHTML).toContain("上线失败");
+
+		// 2. 切到「会话历史」:即使 s.status === "done" 且无 evidence,仍显示红色「上线失败」徽标与标签,顶部失败统计为 1
+		location.hash = "#history";
+		events.emit("hashchange");
+		expect(main.innerHTML).toContain("失败 <b>1</b>");
+		expect(main.innerHTML).toContain("已完成 <b>1</b>");
+		expect(main.innerHTML).toContain('<span class="blocked-flag">上线失败</span>');
+		expect(main.innerHTML).toContain('<span class="session-state red">');
+		expect(main.innerHTML).toContain("上线失败</span>");
+	});
 });
 
 describe("阶段提示去掉 MR 描述", () => {

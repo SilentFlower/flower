@@ -16,6 +16,7 @@ import {
 	findTestMerges,
 	intersectCommits,
 	isAncestor,
+	isTransientPackageError,
 	isUnmergedAncestor,
 	listUniqueCommits,
 	packageState,
@@ -187,7 +188,7 @@ describe("纯函数规则", () => {
 		expect(packageState([job("deploy-submit-a", "manual")], ["deploy-submit-b"]).kind).toBe("failed");
 	});
 
-	it("deployState:submit 失败即失败,verify 成功才完成", () => {
+	it("deployState:submit 失败即失败,verify 成功才完成,同名重试 job 按最大 id 判定", () => {
 		expect(
 			deployState([job("deploy-submit-a", "failed"), job("deploy-verify-a", "skipped")], ["deploy-submit-a"]).kind,
 		).toBe("failed");
@@ -197,5 +198,75 @@ describe("纯函数规则", () => {
 		expect(
 			deployState([job("deploy-submit-a", "success"), job("deploy-verify-a", "success")], ["deploy-submit-a"]).kind,
 		).toBe("done");
+		expect(
+			deployState(
+				[
+					{ id: 10, name: "deploy-submit-a", stage: "deploy-submit", status: "success" },
+					{ id: 11, name: "deploy-verify-a", stage: "deploy-verify", status: "failed" },
+					{ id: 12, name: "deploy-verify-a", stage: "deploy-verify", status: "success" },
+				],
+				["deploy-submit-a"],
+			).kind,
+		).toBe("done");
+	});
+
+	it("packageState:同名重试按最大 id 去重、暴露 failedJob,打包重试运行中下游短暂 skipped 按 waiting 处理", () => {
+		const failedPkg = { id: 101, name: "package-runtime", stage: "package", status: "failed" };
+		const failedRes = packageState(
+			[failedPkg, { id: 102, name: "deploy-submit-a", stage: "deploy-submit", status: "skipped" }],
+			["deploy-submit-a"],
+		);
+		expect(failedRes).toEqual({
+			kind: "failed",
+			reason: "打包 job package-runtime 状态为 failed",
+			failedJob: failedPkg,
+		});
+
+		// 重试后出现更大 id 的运行中打包 job 时,旧失败记录不干扰判定,下游短暂 skipped 按 waiting 处理
+		const runningRes = packageState(
+			[
+				failedPkg,
+				{ id: 201, name: "package-runtime", stage: "package", status: "running" },
+				{ id: 102, name: "deploy-submit-a", stage: "deploy-submit", status: "skipped" },
+			],
+			["deploy-submit-a"],
+		);
+		expect(runningRes).toEqual({ kind: "waiting" });
+
+		// 新打包 job 成功且目标 job 进入 manual → ready
+		const readyRes = packageState(
+			[
+				failedPkg,
+				{ id: 201, name: "package-runtime", stage: "package", status: "success" },
+				{ id: 102, name: "deploy-submit-a", stage: "deploy-submit", status: "manual" },
+			],
+			["deploy-submit-a"],
+		);
+		expect(readyRes).toEqual({ kind: "ready" });
+	});
+
+	it("isTransientPackageError:命中瞬态基础设施/网络错误(含 ANSI 转义),不误判编译与业务失败", () => {
+		for (const trace of [
+			"error building image: dial tcp 10.0.0.1:443: connect: no route to host",
+			"\u001b[31;1mERROR: net/http: TLS handshake timeout\u001b[0m",
+			"Get https://registry.example.com/v2/: read tcp: connection reset by peer",
+			"error pulling image configuration: received unexpected HTTP status: 502 Bad Gateway",
+			"ERROR: Job failed (system failure): runner system failure",
+			"failed to copy: httpReadSeeker: failed open: HTTP 503 Service Unavailable",
+			"rpc error: code = DeadlineExceeded desc = context deadline exceeded",
+			"i/o timeout while pulling base layer",
+		]) {
+			expect(isTransientPackageError(trace), trace).toBe(true);
+		}
+		for (const trace of [
+			"",
+			"   \n\t ",
+			"src/index.ts(12,5): error TS2322: Type 'string' is not assignable to type 'number'.",
+			"[ERROR] COMPILATION ERROR : cannot find symbol",
+			"npm ERR! code E404 Not Found - GET https://registry.npmjs.org/nonexistent-pkg",
+			"FAIL src/app.test.ts - AssertionError: expected 1 to be 2",
+		]) {
+			expect(isTransientPackageError(trace), trace).toBe(false);
+		}
 	});
 });

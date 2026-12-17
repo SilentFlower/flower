@@ -55,6 +55,10 @@ class FakeGitlab implements ReleaseGitlab {
 	jobs = new Map<number, Job[]>();
 	merges: Array<{ iid: number; sha: string }> = [];
 	plays: string[] = [];
+	retries: Array<{ jobId: number; name: string; newJobId: number }> = [];
+	jobTraces = new Map<number, string>();
+	traceError: Error | undefined;
+	retryHandler: ((job: Job, jobs: Job[]) => Job) | undefined;
 	issueLabels: Array<{ project: string; iid: number; labels: string[] }> = [];
 	notes: Array<{ project: string; iid: number; body: string }> = [];
 	/** 合并后子流水线要再被查询几次才出现,模拟父流水线先跑 plan */
@@ -171,6 +175,30 @@ class FakeGitlab implements ReleaseGitlab {
 			return structuredClone(job);
 		}
 		throw new Error(`job ${jobId} 不存在`);
+	}
+	async retryJob(_project: string, jobId: number) {
+		for (const jobs of this.jobs.values()) {
+			const job = jobs.find((item) => item.id === jobId);
+			if (!job) continue;
+			let retried: Job;
+			if (this.retryHandler) {
+				retried = this.retryHandler(job, jobs);
+			} else {
+				retried = { id: this.nextId++, name: job.name, stage: job.stage, status: "success" };
+				jobs.push(retried);
+				for (const item of jobs) {
+					if (item.stage === "deploy-submit" && item.status === "skipped") item.status = "manual";
+				}
+			}
+			this.retries.push({ jobId, name: job.name, newJobId: retried.id });
+			return structuredClone(retried);
+		}
+		throw new Error(`job ${jobId} 不存在`);
+	}
+	async getJobTrace(_project: string, jobId: number, maxChars = 65_536) {
+		if (this.traceError) throw this.traceError;
+		const text = this.jobTraces.get(jobId) ?? "";
+		return text.length > maxChars ? text.slice(-maxChars) : text;
 	}
 	async ensureLabel() {}
 	async addIssueLabels(project: string, iid: number, labels: string[]) {
@@ -4753,6 +4781,369 @@ describe("编排", () => {
 			expect(state(1)?.status).toBe("pending_approval");
 			expect(state(1)?.mergeOnly).toBe(true);
 			expect(state(1)?.confirmed?.sha).toBe("sha1");
+		});
+	});
+
+	describe("失败单可见性、打包瞬态自愈与重试上线", () => {
+		const notePayload = (iid: number, actorId: number, note: string) => ({
+			object_kind: "note",
+			user: { id: actorId },
+			project: { path_with_namespace: PROJECT },
+			merge_request: { iid, target_branch: "prod" },
+			object_attributes: {
+				id: eventSeq++,
+				noteable_type: "MergeRequest",
+				system: false,
+				note,
+			},
+		});
+
+		it("overview 纳入近 7 天内已合并失败单,超过 7 天仅归档不进入当前值班台列表", async () => {
+			const now = new Date("2026-12-17T12:00:00Z");
+			const twoDaysAgo = new Date(now.getTime() - 2 * 24 * 60 * 60 * 1000).toISOString();
+			const eightDaysAgo = new Date(now.getTime() - 8 * 24 * 60 * 60 * 1000).toISOString();
+
+			const mr1 = gitlab.mr(1);
+			mr1.state = "merged";
+			mr1.mergeCommitSha = "merge-1";
+			mr1.labels = [config.labels.failed];
+			mr1.description = replacePanel(
+				mr1.description,
+				renderPanel(
+					sampleState({
+						status: "failed",
+						since: twoDaysAgo,
+						approved: { userId: APPROVER, at: twoDaysAgo, sha: "sha1", eventUuid: "u1" },
+						mergeCommitSha: "merge-1",
+						result: "❌ 12-15 12:00 · 打包失败",
+					}),
+					{ authorName: "作者", executeEnabled: true },
+					KEY,
+				),
+			);
+
+			gitlab.mrs.set(2, {
+				...gitlab.mr(1),
+				iid: 2,
+				title: "8 天前失败单",
+				state: "merged",
+				mergeCommitSha: "merge-2",
+				labels: [config.labels.failed],
+				description: renderPanel(
+					sampleState({
+						status: "failed",
+						since: eightDaysAgo,
+						approved: { userId: APPROVER, at: eightDaysAgo, sha: "sha2", eventUuid: "u2" },
+						mergeCommitSha: "merge-2",
+						result: "❌ 12-09 12:00 · 打包失败",
+					}),
+					{ authorName: "作者", executeEnabled: true },
+					KEY,
+				),
+			});
+
+			const archived: ReleaseOverview[] = [];
+			const orch = orchestrator(fakeSandbox(), undefined, {
+				now: () => now,
+				archive: {
+					async save(_project, release) {
+						archived.push(release);
+					},
+				},
+			});
+
+			const groups = await orch.overview();
+			const list = groups[0]?.releases ?? [];
+			expect(list.map((r) => r.iid)).toEqual([1]);
+			expect(list[0]?.status).toBe("failed");
+			expect(list[0]?.next).toContain("重试上线");
+			expect(list[0]?.next).toContain("标记已人工处理");
+			// 8 天前的失败单仍会写入归档快照,只是不出现在值班台当前列表
+			expect(archived.map((r) => r.iid).sort()).toEqual([1, 2]);
+		});
+
+		it("打包遇到瞬态网络故障自动重试(最多 2 次)成功后继续完成部署", async () => {
+			let attempt = 0;
+			gitlab.onMerged = () => {
+				const latest = gitlab.pipelines.at(-1);
+				if (!latest) return;
+				const child = gitlab.children.get(latest.id);
+				if (!child) return;
+				const jobs = gitlab.jobs.get(child) ?? [];
+				const pkg = jobs.find((j) => j.name === "package-java");
+				if (pkg) {
+					pkg.status = "failed";
+					gitlab.jobTraces.set(pkg.id, "dial tcp 10.0.0.2:443: connect: no route to host");
+				}
+				for (const item of jobs) {
+					if (item.stage === "deploy-submit") item.status = "skipped";
+				}
+			};
+			gitlab.retryHandler = (job, jobs) => {
+				attempt++;
+				const nextId = 900 + attempt;
+				if (attempt === 1) {
+					const failedAgain: Job = { id: nextId, name: job.name, stage: job.stage, status: "failed" };
+					gitlab.jobTraces.set(nextId, "ERROR: net/http: TLS handshake timeout");
+					jobs.push(failedAgain);
+					return failedAgain;
+				}
+				const ok: Job = { id: nextId, name: job.name, stage: job.stage, status: "success" };
+				jobs.push(ok);
+				for (const item of jobs) {
+					if (item.stage === "deploy-submit" && item.status === "skipped") item.status = "manual";
+				}
+				return ok;
+			};
+
+			const orch = orchestrator();
+			await openAndAnalyze(orch);
+			await tickAs(orch, 1, AUTHOR, "confirm", true);
+			await tickAs(orch, 1, APPROVER, "approve", true);
+
+			expect(gitlab.retries).toHaveLength(2);
+			expect(gitlab.plays).toEqual(["deploy-submit-a"]);
+			expect(state(1)?.status).toBe("done");
+		});
+
+		it("打包遇到非瞬态编译错误、读日志异常或取消时不自动重试;瞬态重试超过 2 次仍失败则明确报错", async () => {
+			// 场景 A: 编译错误不重试
+			gitlab.onMerged = () => {
+				const child = gitlab.children.get(gitlab.pipelines.at(-1)?.id ?? 0);
+				const jobs = child ? (gitlab.jobs.get(child) ?? []) : [];
+				const pkg = jobs.find((j) => j.name === "package-java");
+				if (pkg) {
+					pkg.status = "failed";
+					gitlab.jobTraces.set(pkg.id, "src/index.ts(10,3): error TS2322: Type mismatch");
+				}
+			};
+			const orch1 = orchestrator();
+			await openAndAnalyze(orch1);
+			await tickAs(orch1, 1, AUTHOR, "confirm", true);
+			await tickAs(orch1, 1, APPROVER, "approve", true);
+			expect(gitlab.retries).toHaveLength(0);
+			expect(state(1)?.status).toBe("failed");
+
+			// 场景 B: 读日志失败不盲目重试
+			gitlab.mrs.set(2, {
+				...gitlab.mr(1),
+				iid: 2,
+				state: "opened",
+				mergeCommitSha: undefined,
+				labels: [],
+				description: "b",
+			});
+			gitlab.traceError = new Error("500 trace unavailable");
+			const orch2 = orchestrator();
+			await orch2.onMergeRequestEvent(mrPayload(2, AUTHOR, { action: "open" }), `evt-${eventSeq++}`);
+			await orch2.idle();
+			await tickAs(orch2, 2, AUTHOR, "confirm", true);
+			await tickAs(orch2, 2, APPROVER, "approve", true);
+			expect(gitlab.retries).toHaveLength(0);
+			expect(state(2)?.status).toBe("failed");
+
+			// 场景 C: 瞬态错误连续 3 次(初始 + 2 次重试)后停止并写明重试次数
+			gitlab.traceError = undefined;
+			gitlab.mrs.set(3, {
+				...gitlab.mr(1),
+				iid: 3,
+				state: "opened",
+				mergeCommitSha: undefined,
+				labels: [],
+				description: "c",
+			});
+			let seq = 1000;
+			gitlab.onMerged = () => {
+				const child = gitlab.children.get(gitlab.pipelines.at(-1)?.id ?? 0);
+				const jobs = child ? (gitlab.jobs.get(child) ?? []) : [];
+				const pkg = jobs.find((j) => j.name === "package-java");
+				if (pkg) {
+					pkg.status = "failed";
+					gitlab.jobTraces.set(pkg.id, "runner system failure");
+				}
+			};
+			gitlab.retryHandler = (job, jobs) => {
+				const id = ++seq;
+				const failed: Job = { id, name: job.name, stage: job.stage, status: "failed" };
+				gitlab.jobTraces.set(id, "no route to host");
+				jobs.push(failed);
+				return failed;
+			};
+			const orch3 = orchestrator();
+			await orch3.onMergeRequestEvent(mrPayload(3, AUTHOR, { action: "open" }), `evt-${eventSeq++}`);
+			await orch3.idle();
+			await tickAs(orch3, 3, AUTHOR, "confirm", true);
+			await tickAs(orch3, 3, APPROVER, "approve", true);
+			expect(gitlab.retries).toHaveLength(2);
+			expect(state(3)?.status).toBe("failed");
+			expect(state(3)?.result).toContain("已自动重试 2 次仍失败");
+		});
+
+		it("已合并失败单面板勾选「重试上线」可主动重跑失败打包并完成部署,且多 job 重试不重复点击已成功 job", async () => {
+			// 1. 打包遇非瞬态失败进入 failed → 作者在面板勾选「重试上线」→ 主动重跑打包 job 并成功收口
+			gitlab.onMerged = () => {
+				const child = gitlab.children.get(gitlab.pipelines.at(-1)?.id ?? 0);
+				const jobs = child ? (gitlab.jobs.get(child) ?? []) : [];
+				const pkg = jobs.find((j) => j.name === "package-java");
+				if (pkg) {
+					pkg.status = "failed";
+					gitlab.jobTraces.set(pkg.id, "harbor auth failed");
+				}
+				for (const item of jobs) {
+					if (item.stage === "deploy-submit") item.status = "skipped";
+				}
+			};
+			const orch = orchestrator();
+			await openAndAnalyze(orch);
+			await tickAs(orch, 1, AUTHOR, "confirm", true);
+			await tickAs(orch, 1, APPROVER, "approve", true);
+			expect(state(1)?.status).toBe("failed");
+			expect(gitlab.mr(1).labels).toContain(config.labels.failed);
+			expect(gitlab.retries).toHaveLength(0);
+
+			// 作者在面板勾选「重试上线」
+			await tickAs(orch, 1, AUTHOR, "retry-deploy", true);
+			expect(gitlab.retries).toHaveLength(1);
+			expect(gitlab.plays).toEqual(["deploy-submit-a"]);
+			expect(state(1)?.status).toBe("done");
+			expect(state(1)?.retryPackageOnDeploy).toBeUndefined();
+			expect(gitlab.mr(1).labels).toContain(config.labels.done);
+			expect(gitlab.mr(1).labels).not.toContain(config.labels.failed);
+			expect(gitlab.issueLabels).toEqual([{ project: "g/workorders", iid: 588, labels: ["₆🚀 已上线"] }]);
+
+			// 2. 多 job 断点重试:deploy-submit-a 已成功,deploy-submit-b 失败后在新流水线重试,绝不重点 deploy-submit-a
+			const oldPipeline = gitlab.addPipeline("merge-2");
+			const oldChild = gitlab.children.get(oldPipeline.id) as number;
+			const oldJobs = gitlab.jobs.get(oldChild) ?? [];
+			const oldSubmitA = oldJobs.find((j) => j.name === "deploy-submit-a") as Job;
+			const oldVerifyA = oldJobs.find((j) => j.name === "deploy-verify-a") as Job;
+			const oldSubmitB = oldJobs.find((j) => j.name === "deploy-submit-b") as Job;
+			oldSubmitA.status = "success";
+			oldVerifyA.status = "success";
+			oldSubmitB.status = "failed";
+
+			// 新 prod 流水线出现,deploy-submit-b 处于可点 manual
+			gitlab.addPipeline("merge-2");
+
+			gitlab.mrs.set(2, {
+				...gitlab.mr(1),
+				iid: 2,
+				title: "多 job 断点重试",
+				state: "merged",
+				mergeCommitSha: "merge-2",
+				labels: [config.labels.failed],
+				description: renderPanel(
+					sampleState({
+						status: "failed",
+						jobs: { all: ["deploy-submit-a", "deploy-submit-b"], selected: ["deploy-submit-a", "deploy-submit-b"] },
+						confirmed: { userId: AUTHOR, at: "2026-12-17T08:00:00Z", sha: "sha2" },
+						approved: { userId: APPROVER, at: "2026-12-17T08:01:00Z", sha: "sha2", eventUuid: "u-2" },
+						mergeCommitSha: "merge-2",
+						pipelineId: oldPipeline.id,
+						played: { "deploy-submit-a": oldSubmitA.id, "deploy-submit-b": oldSubmitB.id },
+						playedPipelines: { "deploy-submit-a": oldPipeline.id, "deploy-submit-b": oldPipeline.id },
+					}),
+					{ authorName: "作者", executeEnabled: true },
+					KEY,
+				),
+			});
+
+			gitlab.plays = [];
+			await tickAs(orch, 2, APPROVER, "retry-deploy", true);
+			expect(gitlab.plays).toEqual(["deploy-submit-b"]);
+			expect(state(2)?.status).toBe("done");
+		});
+
+		it("审批人勾选「标记已人工处理」或对话调用 release_resolve_failed 可收口失败单、打工单标并唤醒下游;作者不可注册收口工具", async () => {
+			// 上游 !1 为已合并失败单,下游 !2 依赖 !1 达到 done 并处于 deferred
+			const mr1 = gitlab.mr(1);
+			mr1.state = "merged";
+			mr1.mergeCommitSha = "merge-1";
+			mr1.labels = [config.labels.failed];
+			mr1.description = replacePanel(
+				mr1.description,
+				renderPanel(
+					sampleState({
+						status: "failed",
+						confirmed: { userId: AUTHOR, at: "2026-12-17T08:00:00Z", sha: "sha1" },
+						approved: { userId: APPROVER, at: "2026-12-17T08:01:00Z", sha: "sha1", eventUuid: "u-1" },
+						mergeCommitSha: "merge-1",
+					}),
+					{ authorName: "作者", executeEnabled: true },
+					KEY,
+				),
+			);
+
+			gitlab.mrs.set(2, {
+				...gitlab.mr(1),
+				iid: 2,
+				title: "下游依赖单",
+				sha: "sha2",
+				state: "opened",
+				mergeCommitSha: undefined,
+				labels: [config.labels.in_progress],
+				description: renderPanel(
+					sampleState({
+						status: "deferred",
+						confirmed: { userId: AUTHOR, at: "2026-12-17T08:00:00Z", sha: "sha2" },
+						approved: { userId: APPROVER, at: "2026-12-17T08:02:00Z", sha: "sha2", eventUuid: "u-2" },
+						dependsOn: [{ project: PROJECT, iid: 1, until: "done", reason: "等 !1 完成" }],
+						waitDeps: [{ project: PROJECT, iid: 1, until: "done", reason: "等 !1 完成" }],
+						deferUntil: "2026-12-17T10:00:00Z",
+					}),
+					{ authorName: "作者", executeEnabled: true },
+					KEY,
+				),
+			});
+
+			const authorTools: string[] = [];
+			const approverTools: string[] = [];
+			const orch = orchestrator(fakeSandbox(), undefined, {
+				runStage: async (run) => {
+					if (run.session.stage === "chat") {
+						const names = run.tools.map((t) => t.name);
+						if (run.prompt.includes("作者查一下")) {
+							authorTools.push(...names);
+							const reply = run.tools.find((t) => t.name === "release_reply");
+							await (reply?.execute as unknown as (id: string, p: unknown) => Promise<unknown>)("c-r1", {
+								message: "作者只能重试上线,不能直接标记已人工处理",
+							});
+							return;
+						}
+						if (run.prompt.includes("我已手工处理完成")) {
+							approverTools.push(...names);
+							const resolveTool = run.tools.find((t) => t.name === "release_resolve_failed");
+							await (resolveTool?.execute as unknown as (id: string, p: unknown) => Promise<unknown>)("c-res", {
+								reason: "已在集群手工完成部署并验收",
+							});
+							return;
+						}
+					}
+					await scriptedAgent(calls)(run);
+				},
+			});
+
+			// 启动对账使下游进入状态缓存并监听上游事件唤醒
+			await orch.reconcile();
+			await orch.idle();
+
+			// 作者对话:开放 release_retry_deploy,绝不开放 release_resolve_failed
+			await orch.onNoteEvent(notePayload(1, AUTHOR, "@上线助手 作者查一下"), "n-fail-1");
+			await orch.idle();
+			expect(authorTools).toContain("release_retry_deploy");
+			expect(authorTools).not.toContain("release_resolve_failed");
+			expect(state(1)?.status).toBe("failed");
+
+			// 审批人对话调用 release_resolve_failed → !1 转 done、换标签、打工单标,并唤醒下游 !2 完成上线
+			await orch.onNoteEvent(notePayload(1, APPROVER, "@上线助手 我已手工处理完成"), "n-fail-2");
+			await orch.idle();
+			expect(approverTools).toContain("release_retry_deploy");
+			expect(approverTools).toContain("release_resolve_failed");
+			expect(state(1)?.status).toBe("done");
+			expect(gitlab.mr(1).labels).toContain(config.labels.done);
+			expect(gitlab.mr(1).labels).not.toContain(config.labels.failed);
+			expect(gitlab.issueLabels).toContainEqual({ project: "g/workorders", iid: 588, labels: ["₆🚀 已上线"] });
+			expect(state(2)?.status).toBe("done");
 		});
 	});
 });

@@ -674,8 +674,10 @@ shutdown(graceMs?: number): Promise<void>;
 ### 2. Signatures
 
 ```typescript
-packageState(jobs: Job[], selected: string[]): { kind: "waiting" } | { kind: "ready" } | { kind: "failed"; reason: string };
+packageState(jobs: Job[], selected: string[]): { kind: "waiting" } | { kind: "ready" } | { kind: "failed"; reason: string; failedJob?: Job | undefined };
 deployState(jobs: Job[], selected: string[]): { kind: "waiting" } | { kind: "done" } | { kind: "failed"; jobs: string[] };
+latestJobsByName(jobs: Job[]): Job[];
+isTransientPackageError(trace: string): boolean;
 verifyJobName(submitJob: string): string; // deploy-submit- → deploy-verify-,FC 同样适用
 findTestMerges(sandbox: Sandbox, ref: RepoRef, sha: string): Promise<string[]>;
 ```
@@ -683,7 +685,8 @@ findTestMerges(sandbox: Sandbox, ref: RepoRef, sha: string): Promise<string[]>;
 ### 3. Contracts
 
 - 合并后父流水线先跑 `plan-pipeline`,桥接 job 生成子流水线前 `getDownstreamPipelineId` 返回 undefined;子流水线 job 为空时 `packageState` 必须返回 `waiting`。
-- 子流水线已有 job 但缺少选中的 job → `failed`;package / build 阶段 failed/canceled → `failed`;submit `manual` / `running` / `success` → 就绪。
+- `packageState` 与 `deployState` 均先按 `latestJobsByName` 对同名 job 保留最大 `id`,避免 GitLab 返回历史 retried 失败 job 干扰最新状态判定。
+- 子流水线已有 job 但缺少选中的 job → `failed`;package / build 阶段 failed/canceled → `failed`(并透出 `failedJob`);打包/构建 job 正在运行或等待期间下游目标 job 短暂呈 `skipped` 按 `waiting` 处理;submit `manual` / `running` / `success` → 就绪。
 - `deployState`:submit 或 verify `failed`/`canceled` → failed;verify `success` 才算完成。
 - 合入过 test 的判定:`git rev-list origin/<target>..<sha>` 与 `git rev-list --first-parent origin/<test> ^origin/<target>` 有交集;依赖仓库 `merge_method=merge`。
 
@@ -760,6 +763,70 @@ resolveModelConfig(): { provider: string; modelId: string; thinkingLevel: ModelT
 
 - `__tests__/model-config.test.ts`:推理强度取 env;缺 `LLM_PROVIDER` / `LLM_BASE_URL` / `LLM_API_KEY` 时抛错。
 - 镜像冒烟:其它凭据齐全、缺 `LLM_PROVIDER` 时 `serve` 启动即退出。
+
+---
+
+## Scenario: 失败单可见性、打包瞬态自愈与受鉴权重试/人工收口
+
+### 1. Scope / Trigger
+
+- Trigger:已合并上线单在打包或部署阶段进入 `failed` 后,需在值班台与会话历史清晰可见、对打包基础设施瞬态抖动自动自愈,并提供受鉴权的「重试上线」与「标记已人工处理」闭环入口。
+
+### 2. Signatures
+
+```typescript
+// src/gitlab.ts
+retryJob(project: string, jobId: number): Promise<Job>;                       // POST /jobs/:id/retry(写请求不自动网络重试)
+getJobTrace(project: string, jobId: number, maxChars?: number): Promise<string>; // GET /jobs/:id/trace(读请求 5xx/网络重试 1 次,默认截取末尾 65536 字)
+
+// src/panel.ts
+PanelState.retryPackageOnDeploy?: boolean; // 仅 deploying 期间有效,stamp() 离开 deploying 自动清空
+PanelTicks.retryDeploy?: boolean;          // <!-- ra:retry-deploy -->
+PanelTicks.resolveFailed?: boolean;        // <!-- ra:resolve-failed -->
+
+// src/transition.ts
+Decision = ... | { kind: "retryDeploy"; actorLabel: string } | { kind: "resolveFailed"; actorLabel: string };
+
+// src/agent/tools.ts
+StageHandlers.retryDeploy?(reason: string): Promise<string>;   // 工具 release_retry_deploy
+StageHandlers.resolveFailed?(reason: string): Promise<string>; // 工具 release_resolve_failed
+
+// src/orchestrator.ts
+Timings.failedVisibleMs: number; // 默认 7 天(7 * 24 * 60 * 60 * 1000)
+```
+
+### 3. Contracts
+
+- **近 7 天已合并失败单可见性与会话历史归类**:
+  - `overview()` 与 `resolveDingtalkTarget()` 查询已合并 MR 时,除 `config.labels.in_progress` 外同时查询 `config.labels.failed`(按 `iid` 去重);全量写入 30 天快照(`archive`),仅 `state.since` 距今不超过 `timings.failedVisibleMs`(或历史无 `since`)的合并失败单留在 `overview()` 返回列表中(`current: true` → 值班台左侧「需要处理」);超过 7 天仅留归档快照,不长期占位;
+  - 前端 `ui/assets/app.js` 新增 `isPrimaryReleaseSession` / `isReleaseFailedSession` / `historyStatus`:关联上线单 `status === "failed"`(或 `"blocked"`)的代表会话即使 `r.evidence` 为空(确定性代码失败或硬规则拦截)也显示红色 `上线失败`(或 `MR 已拦截`)标签;上线单最终为 `failed` 且会话本身已结束(`s.status === "done"`)的代表会话在状态列展示红色 `上线失败` 徽标,并在 30 天统计柱状图和状态筛选中归入 `failed` 桶,不改动 `/api/state` 既有 `SessionSummary.status` 契约。
+- **打包阶段瞬态自愈**:
+  - `waitForPackage` 检测到 `package`/`build` 阶段 `failedJob.status === "failed"` 且 `!retriedJobIds.has(failedJob.id)` 时,读取 `getJobTrace` 并经 `isTransientPackageError`(末尾 8000 字去 ANSI 后匹配网络、镜像仓、502/503/504/429、Runner 系统故障等瞬态模式)判定;命中才调用 `retryJob`,单个 job 名每轮最多自动重试 `MAX_TRANSIENT_PACKAGE_RETRIES = 2` 次,并同步更新部署中批次面板进度;
+  - 编译/单测失败、`getJobTrace` 异常、`canceled` 状态、或超过 2 次仍失败时立即停止并收口 `failed`;绝不自动重试非幂等的 `deploy-submit-*` job。
+- **受鉴权的「重试上线」与「标记已人工处理」**:
+  - 值班台 `/` 保持无登录只读,不新增写端点;已合并且已批准的 `failed` 单在 MR 面板渲染 `ra:retry-deploy`(非 `mergeOnly` 时展示)与 `ra:resolve-failed`;
+  - `retryDeploy`(面板或 `release_retry_deploy`):仅允许 **MR 作者、白名单成员、审批人** 触发,严禁同次改选 `jobs.selected` / `mergeOnly` / `dependsOn`;同批失败成员统一切回 `deploying`、清掉 `"failed"` 通知去重键并标记 `retryPackageOnDeploy: true`;经 `childJobs` 核验后**严守保留所有未明确失败的 `played` / `playedPipelines` 记录**(绝不重复点击已成功的 `deploy-submit-*`),仅清理明确 `failed`/`canceled` 的 submit 记录;进入 `waitForPackage` 时 `allowInitialManualRetry` 允许对当前失败的每个打包 job 主动 `retryJob` 1 次(不限日志特征),随后回到常规瞬态保护;
+  - `resolveFailed`(面板或 `release_resolve_failed`):仅允许 **审批人** 触发;同批失败成员统一转为 `done`,切换标签(`failed` → `done`),发收口通知,执行 `labelWorkorders` 工单打标,并经 `persist` 触发 `wakeDependents` 唤醒等待它的跨仓下游单;
+  - 锁边界:面板 Webhook 入口 `handleEvent` 已在 `this.lock` 内,直接调用无锁内部方法 `retryDeployLocked` / `resolveFailedLocked`(校验失败时重绘面板复原勾选并提示原因),严禁重入 `this.lock` 导致死锁;对话工具入口经 `guardedRetryDeploy` / `guardedResolveFailed` 获取 `this.lock` 后复用同一内部逻辑。
+
+### 4. Validation & Error Matrix
+
+| 条件 | 结果 |
+|------|------|
+| 合并失败单超过 7 天(`now - since > failedVisibleMs`) | 仍写入归档快照,不进入 `overview()` 当前列表 |
+| 打包失败 trace 为编译/单测错、读 trace 失败或 job 为 `canceled` | 不自动重试,直接收口 `failed` |
+| 打包瞬态失败重试 2 次后仍失败 | 停止重试并收口 `failed`,结果注明「已自动重试 2 次仍失败」 |
+| 非授权成员勾 `ra:retry-deploy` 或非审批人勾 `ra:resolve-failed` | 拒绝并重绘复位面板,状态保持 `failed` |
+| `failed` 状态下勾选重试同时改动 job 选择 | 拒绝并提示「当前状态下 job 选择已锁定」 |
+| 对话通道作者询问已合并失败单 | 开放 `release_retry_deploy`,不注册 `release_resolve_failed` |
+
+### 5. Tests Required
+
+- `__tests__/misc.test.ts`:`createReleaseGitlab` 的 `retryJob`(`POST /jobs/:id/retry`)与 `getJobTrace`(5xx 重试 1 次及末尾截断)。
+- `__tests__/checks.test.ts`:`packageState` / `deployState` 同名 job 最大 id 去重、`failedJob` 透出、打包重试运行中下游 `skipped` 判 `waiting`,以及 `isTransientPackageError` 正反例(含 ANSI)。
+- `__tests__/panel.test.ts` & `__tests__/transition.test.ts`:`ra:retry-deploy` / `ra:resolve-failed` 渲染、解析、权限守卫、禁改 job 与 `mergeOnly` / 未合并隐藏。
+- `__tests__/orchestrator.test.ts`:7 天窗口 `overview()`、瞬态打包自动重试成功/达上限/非瞬态/读日志失败、面板重试主动拉起打包、多 job 重试不重点已成功 job、审批人人工收口换标/打工单标/唤醒下游与作者不可注册 `release_resolve_failed`。
+- `__tests__/status-page.test.ts`:值班台左侧「需要处理」展示失败单,会话历史在无 `evidence` 的失败单下仍显示红色 `上线失败` 并计入失败统计。
 
 ---
 

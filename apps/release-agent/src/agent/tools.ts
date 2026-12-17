@@ -76,6 +76,10 @@ export interface StageHandlers {
 	recheck?(reason: string): Promise<string>;
 	/** 审批人提前结束推迟/等待状态,恢复该单继续走上线流程 */
 	resume?(reason: string): Promise<string>;
+	/** 作者/白名单/审批人触发已合并失败单重试部署(沿原已批准 job 集合,不改选 job) */
+	retryDeploy?(reason: string): Promise<string>;
+	/** 审批人将已合并失败单标记为人工处理完成并移出值班台待处理 */
+	resolveFailed?(reason: string): Promise<string>;
 }
 
 /**
@@ -156,6 +160,8 @@ export function createReleaseTools(handlers: StageHandlers): AgentTool[] {
 		reply,
 		recheck,
 		resume,
+		retryDeploy,
+		resolveFailed,
 	} = handlers;
 
 	if (ackGet) {
@@ -504,6 +510,38 @@ export function createReleaseTools(handlers: StageHandlers): AgentTool[] {
 				}),
 				async execute(_id, params) {
 					return text(await resume(params.reason));
+				},
+			}),
+		);
+	}
+	if (retryDeploy) {
+		tools.push(
+			tool({
+				name: "release_retry_deploy",
+				label: "重试失败上线",
+				description:
+					"作者、白名单成员或审批人可用:对已合并且处于 failed 状态的上线单(及同批失败成员),严格沿用原已批准 job 集合与防重点击守卫重试部署;若最新流水线存在失败的打包 job,进入部署后会自动先重试一次打包。",
+				parameters: Type.Object({
+					reason: Type.String({ description: "重试上线的原因或已修复的前提" }),
+				}),
+				async execute(_id, params) {
+					return text(await retryDeploy(params.reason));
+				},
+			}),
+		);
+	}
+	if (resolveFailed) {
+		tools.push(
+			tool({
+				name: "release_resolve_failed",
+				label: "标记已人工处理",
+				description:
+					"审批人专属:将已合并且处于 failed 状态的上线单(及同批失败成员)标记为已人工处理完成(转 done、摘除 failed 标签并移出值班台待处理,照常给关联工单打标与唤醒跨仓下游单)。仅当审批人明确确认已人工部署完成或已随后续单上线时调用。",
+				parameters: Type.Object({
+					reason: Type.String({ description: "人工处理完成或随后续单上线的说明" }),
+				}),
+				async execute(_id, params) {
+					return text(await resolveFailed(params.reason));
 				},
 			}),
 		);

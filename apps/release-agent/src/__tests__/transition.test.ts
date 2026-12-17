@@ -685,4 +685,89 @@ describe("job 发布顺序保留与调整", () => {
 		expect(d9.kind === "update" && d9.state.mergeOnly).toBeUndefined();
 		expect(d9.kind === "update" && d9.state.result).toContain("只有 MR 作者或白名单成员可以调整 job");
 	});
+
+	it("已合并失败单:重试上线允许作者/白名单/审批人触发并禁止同时改选 job,标记已人工处理仅审批人可用", () => {
+		const failed = sampleState({
+			status: "failed",
+			confirmed: { userId: AUTHOR, at: "x", sha: "sha1" },
+			approved: { userId: APPROVER, at: "x", sha: "sha1", eventUuid: "u1" },
+			mergeCommitSha: "merge-1",
+		});
+
+		// 作者、白名单成员、审批人均可勾选「重试上线」
+		expect(
+			decide(failed, event({ actorId: AUTHOR, changedDescription: tick(render(failed), "retry-deploy", true) }), context),
+		).toEqual({ kind: "retryDeploy", actorLabel: "作者" });
+		expect(
+			decide(failed, event({ actorId: OTHER, changedDescription: tick(render(failed), "retry-deploy", true) }), {
+				...context,
+				confirmers: [APPROVER, OTHER],
+			}),
+		).toEqual({ kind: "retryDeploy", actorLabel: "白名单成员" });
+		expect(
+			decide(
+				failed,
+				event({ actorId: APPROVER, changedDescription: tick(render(failed), "retry-deploy", true) }),
+				context,
+			),
+		).toEqual({ kind: "retryDeploy", actorLabel: "审批人" });
+
+		// 无关成员勾选「重试上线」被拒绝
+		const outsiderRetry = decide(
+			failed,
+			event({ actorId: OTHER, changedDescription: tick(render(failed), "retry-deploy", true) }),
+			context,
+		);
+		expect(outsiderRetry.kind === "update" && outsiderRetry.state.status).toBe("failed");
+		expect(outsiderRetry.kind === "update" && outsiderRetry.state.result).toContain(
+			"只有 MR 作者、白名单成员或审批人可以重试上线",
+		);
+
+		// 重试上线时严禁同次改选 job
+		const editAndRetry = tick(tick(render(failed), "job:deploy-submit-b", true), "retry-deploy", true);
+		const rejectedEdit = decide(failed, event({ actorId: AUTHOR, changedDescription: editAndRetry }), context);
+		expect(rejectedEdit.kind === "update" && rejectedEdit.state.jobs.selected).toEqual(["deploy-submit-a"]);
+		expect(rejectedEdit.kind === "update" && rejectedEdit.state.result).toContain("当前状态下 job 选择已锁定");
+
+		// 标记已人工处理仅审批人可用;作者、白名单、无关成员一律拒绝
+		expect(
+			decide(
+				failed,
+				event({ actorId: APPROVER, changedDescription: tick(render(failed), "resolve-failed", true) }),
+				context,
+			),
+		).toEqual({ kind: "resolveFailed", actorLabel: "审批人" });
+		const authorResolve = decide(
+			failed,
+			event({ actorId: AUTHOR, changedDescription: tick(render(failed), "resolve-failed", true) }),
+			context,
+		);
+		expect(authorResolve.kind === "update" && authorResolve.state.status).toBe("failed");
+		expect(authorResolve.kind === "update" && authorResolve.state.result).toContain("只有审批人可以标记已人工处理");
+
+		// 同时勾选「重试上线」和「标记已人工处理」被拒绝
+		const both = tick(tick(render(failed), "retry-deploy", true), "resolve-failed", true);
+		const rejectedBoth = decide(failed, event({ actorId: APPROVER, changedDescription: both }), context);
+		expect(rejectedBoth.kind === "update" && rejectedBoth.state.result).toContain("一次只能勾选一项操作");
+
+		// 仅合并不部署单伪造勾选「重试上线」被拒绝
+		const mergeOnlyFailed = sampleState({
+			status: "failed",
+			jobs: { all: ["deploy-submit-a"], selected: [] },
+			mergeOnly: true,
+			confirmed: { userId: AUTHOR, at: "x", sha: "sha1" },
+			approved: { userId: APPROVER, at: "x", sha: "sha1", eventUuid: "u1" },
+			mergeCommitSha: "merge-1",
+		});
+		const forgedRetry = render(mergeOnlyFailed).replace(
+			"<!-- ra:resolve-failed -->",
+			"<!-- ra:resolve-failed -->\n- [x] 伪造重试 <!-- ra:retry-deploy -->",
+		);
+		const rejectedMergeOnly = decide(
+			mergeOnlyFailed,
+			event({ actorId: APPROVER, changedDescription: forgedRetry }),
+			context,
+		);
+		expect(rejectedMergeOnly.kind === "update" && rejectedMergeOnly.state.result).toContain("当前状态不能重试上线");
+	});
 });

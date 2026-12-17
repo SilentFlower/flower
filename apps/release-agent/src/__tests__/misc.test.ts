@@ -4,12 +4,14 @@
 
 import { createHmac } from "node:crypto";
 import { mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { ConfigStore, parseConfig } from "../config.js";
 import { extractCommandMention, parseMergeRequestEvent, parseMrReference, parseNoteEvent } from "../events.js";
+import { createReleaseGitlab } from "../gitlab.js";
 import {
 	buildBatchMessage,
 	buildMessage,
@@ -377,5 +379,53 @@ describe("HTTP 入口", () => {
 
 	it("健康检查返回队列长度", async () => {
 		expect(await (await fetch(`${baseUrl}/healthz`)).json()).toEqual({ ok: true, analysis: 0, release: 0 });
+	});
+});
+
+describe("GitLab 客户端 retryJob / getJobTrace", () => {
+	let traceCalls = 0;
+	let retryCalls = 0;
+	const server = createServer((req, res) => {
+		if (req.method === "POST" && req.url === "/api/v4/projects/g%2Fapp/jobs/101/retry") {
+			retryCalls++;
+			res.writeHead(201, { "Content-Type": "application/json" });
+			res.end(JSON.stringify({ id: 202, name: "package-app", stage: "package", status: "pending" }));
+			return;
+		}
+		if (req.method === "GET" && req.url === "/api/v4/projects/g%2Fapp/jobs/101/trace") {
+			traceCalls++;
+			if (traceCalls === 1) {
+				res.writeHead(502, { "Content-Type": "text/plain" });
+				res.end("Bad Gateway");
+				return;
+			}
+			res.writeHead(200, { "Content-Type": "text/plain; charset=utf-8" });
+			res.end(`${"x".repeat(100)}no route to host`);
+			return;
+		}
+		res.writeHead(404);
+		res.end();
+	});
+	let baseUrl: string;
+
+	beforeAll(async () => {
+		await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+		baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+	});
+
+	afterAll(() => {
+		server.close();
+	});
+
+	it("retryJob 调用 POST /jobs/:id/retry 返回新 job;getJobTrace 5xx 重试一次并按末尾截断", async () => {
+		const client = createReleaseGitlab(baseUrl, "tok-test");
+		const retried = await client.retryJob("g/app", 101);
+		expect(retryCalls).toBe(1);
+		expect(retried).toEqual({ id: 202, name: "package-app", stage: "package", status: "pending" });
+
+		const trace = await client.getJobTrace("g/app", 101, 20);
+		expect(traceCalls).toBe(2);
+		expect(trace).toBe("xxxxno route to host");
+		expect(trace.length).toBe(20);
 	});
 });

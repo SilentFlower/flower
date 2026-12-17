@@ -55,6 +55,8 @@ export type Decision =
 			/** 审批人要求重新检查:同一提交的已驳回单子也要用新分析覆盖 */
 			recheck?: boolean;
 	  }
+	| { kind: "retryDeploy"; actorLabel: string }
+	| { kind: "resolveFailed"; actorLabel: string }
 	| { kind: "update"; state: PanelState; notify?: NotifyKey; enqueueRelease?: boolean };
 
 /** 合并前的状态:这些状态下推新提交需要重新分析 */
@@ -284,6 +286,32 @@ export function decide(state: PanelState | undefined, event: PanelEvent, context
 				result: resultLine(event.now, "🔁", `${who}要求重新检查,正在按当前提交重新分析`),
 				force: true,
 			};
+
+		case "retryDeploy":
+			// 已合并失败单复用原已批准 job 重试部署:审批人、作者、白名单均可触发,严禁同次改选 job
+			if (state.status !== "failed" || !state.mergeCommitSha || !state.approved || state.mergeOnly) {
+				return reject(state, event, "当前状态不能重试上线");
+			}
+			if (!isApprover && !canPrepare) {
+				return reject(state, event, "只有 MR 作者、白名单成员或审批人可以重试上线");
+			}
+			return {
+				kind: "retryDeploy",
+				actorLabel: isApprover ? "审批人" : who,
+			};
+
+		case "resolveFailed":
+			// 标记已人工处理会把失败单收口为已上线并移出值班台待处理,仅限审批人操作
+			if (state.status !== "failed" || !state.mergeCommitSha) {
+				return reject(state, event, "当前状态不能标记已人工处理");
+			}
+			if (!isApprover) {
+				return reject(state, event, "只有审批人可以标记已人工处理");
+			}
+			return {
+				kind: "resolveFailed",
+				actorLabel: "审批人",
+			};
 	}
 }
 
@@ -343,18 +371,19 @@ function resolveSelectedDeps(deps: DepSpec[], ticks: PanelTicks): DepSpec[] {
 	return deps.filter((dep) => ticks.deps.get(depKey(dep.project, dep.iid)) ?? true);
 }
 
-function changedActions(
-	state: PanelState,
-	ticks: PanelTicks,
-): Array<{ key: "confirm" | "approve" | "reject" | "recheck"; checked: boolean }> {
-	const expected = {
+type ActionKey = "confirm" | "approve" | "reject" | "recheck" | "retryDeploy" | "resolveFailed";
+
+function changedActions(state: PanelState, ticks: PanelTicks): Array<{ key: ActionKey; checked: boolean }> {
+	const expected: Record<ActionKey, boolean> = {
 		confirm: !!state.confirmed,
 		approve: !!state.approved,
 		reject: state.status === "rejected",
 		recheck: false,
+		retryDeploy: false,
+		resolveFailed: false,
 	};
-	const changes: Array<{ key: "confirm" | "approve" | "reject" | "recheck"; checked: boolean }> = [];
-	for (const key of ["confirm", "approve", "reject", "recheck"] as const) {
+	const changes: Array<{ key: ActionKey; checked: boolean }> = [];
+	for (const key of ["confirm", "approve", "reject", "recheck", "retryDeploy", "resolveFailed"] as const) {
 		const value = ticks[key];
 		if (value !== undefined && value !== expected[key]) changes.push({ key, checked: value });
 	}

@@ -264,4 +264,54 @@ describe("跨仓前置依赖渲染与解析", () => {
 		const legacy = rendered.replace(/^.*<!-- ra:merge-only -->\n?/m, "");
 		expect(parseTicks(legacy)?.mergeOnly).toBeUndefined();
 	});
+
+	it("已合并失败单展示重试上线与标记已人工处理勾选框,仅合并不部署与未合并失败单按规则隐藏", () => {
+		const mergedFailed = sampleState({
+			status: "failed",
+			approved: { userId: 4, at: "2026-12-17T08:00:00Z", sha: "sha1", eventUuid: "u-1" },
+			mergeCommitSha: "m1",
+			retryPackageOnDeploy: true,
+		});
+		const panel = renderPanel(mergedFailed, { authorName: "甲", executeEnabled: true }, KEY);
+		expect(panel).toContain("<!-- ra:retry-deploy -->");
+		expect(panel).toContain("<!-- ra:resolve-failed -->");
+		const ticks = parseTicks(panel);
+		expect(ticks?.retryDeploy).toBe(false);
+		expect(ticks?.resolveFailed).toBe(false);
+		expect(readState(panel, KEY)?.retryPackageOnDeploy).toBe(true);
+
+		// 勾选后 parseTicks 能识别
+		const checkedRetry = panel.replace("- [ ] 🔁", "- [x] 🔁");
+		expect(parseTicks(checkedRetry)?.retryDeploy).toBe(true);
+		const checkedResolve = panel.replace("- [ ] ✅ 标记已人工处理", "- [x] ✅ 标记已人工处理");
+		expect(parseTicks(checkedResolve)?.resolveFailed).toBe(true);
+
+		// 仅合并不部署的已合并失败单不展示「重试上线」,但保留「标记已人工处理」
+		const mergeOnlyFailed = renderPanel(
+			sampleState({
+				status: "failed",
+				jobs: { all: ["deploy-submit-a"], selected: [] },
+				mergeOnly: true,
+				approved: { userId: 4, at: "2026-12-17T08:00:00Z", sha: "sha1", eventUuid: "u-1" },
+				mergeCommitSha: "m1",
+			}),
+			{ authorName: "甲", executeEnabled: true },
+			KEY,
+		);
+		expect(mergeOnlyFailed).not.toContain("<!-- ra:retry-deploy -->");
+		expect(mergeOnlyFailed).toContain("<!-- ra:resolve-failed -->");
+
+		// 未合并失败单、只读模式和非失败状态不展示这两个勾选框
+		const unmergedFailed = renderPanel(
+			sampleState({ status: "failed" }),
+			{ authorName: "甲", executeEnabled: true },
+			KEY,
+		);
+		expect(unmergedFailed).not.toContain("<!-- ra:retry-deploy -->");
+		expect(unmergedFailed).not.toContain("<!-- ra:resolve-failed -->");
+
+		const readOnly = renderPanel(mergedFailed, { authorName: "甲", executeEnabled: false }, KEY);
+		expect(readOnly).not.toContain("<!-- ra:retry-deploy -->");
+		expect(readOnly).not.toContain("<!-- ra:resolve-failed -->");
+	});
 });

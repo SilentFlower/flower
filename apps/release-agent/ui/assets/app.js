@@ -808,19 +808,36 @@
 	}
 
 	const pageSize = 7;
+	/**
+	 * 判断会话是否代表所属上线单的最新/证据会话，用于关联上线结果展示。
+	 * @param {object} s 会话
+	 * @return {boolean} 是否为该上线单最近或证据会话
+	 */
+	const isPrimaryReleaseSession = (s) => {
+		const r = s.release;
+		if (!r || r.status === "unknown") return false;
+		if (r.evidence?.sessionId === s.sessionId) return true;
+		return allFor(r)[0]?.sessionId === s.sessionId;
+	};
+	/** 上线单本身失败且本会话为代表会话（如复盘会话跑完后 s.status=done，但上线单仍为 failed） */
+	const isReleaseFailedSession = (s) =>
+		s.status === "done" && s.release?.status === "failed" && isPrimaryReleaseSession(s);
+	/** 会话历史筛选与 30 天柱状图使用的展示状态桶，避免上线失败单只计入绿色已完成 */
+	const historyStatus = (s) =>
+		s.status === "running" ? "running" : s.status === "failed" || isReleaseFailedSession(s) ? "failed" : "done";
 	const histMatches = () => {
 		const f = ui.filters;
 		return sessions.filter(
 			(s) =>
 				(!f.project || f.project === s.project) &&
 				(!f.stage || f.stage === s.stage || s.stages?.includes(f.stage)) &&
-				(!f.status || f.status === s.status) &&
+				(!f.status || f.status === historyStatus(s)) &&
 				(!f.q || matchSession(s, f.q)),
 		);
 	};
 	const segments = ["done", "failed", "running"];
 	const byState = (list) =>
-		Object.fromEntries(segments.map((key) => [key, list.filter((s) => s.status === key).length]));
+		Object.fromEntries(segments.map((key) => [key, list.filter((s) => historyStatus(s) === key).length]));
 
 	/**
 	 * 所有柱子与下方记录使用同一套条件。选中某天只缩小列表，保留相邻日期作比较。
@@ -886,17 +903,21 @@
 		const displayStage = s.latestStage || s.stage;
 		const isBatch = s.stage === "batch" && s.batchIids?.length > 1;
 		const mrRefs = isBatch ? s.batchIids.map((id) => `!${id}`).join("、") : `!${r.iid}`;
+		const primary = isPrimaryReleaseSession(s);
 		const evidenceFlag =
-			r.evidence?.sessionId === s.sessionId
+			primary && (r.status === "failed" || r.status === "blocked")
 				? `<span class="blocked-flag">${r.status === "failed" ? "上线失败" : "MR 已拦截"}</span>`
 				: "";
+		const stateBadge = isReleaseFailedSession(s)
+			? `<span class="session-state red">${i("fail", 15)}上线失败</span>`
+			: sessionBadge(s);
 		return `<a class="history-row" href="${target}">
       <span class="hist-time">${dt} <time>${time(s.startedAt, true)}</time></span>
       <span class="hist-mr">
         <span class="repo-tile ${repoIcon(r)}">${repoMark(r, 19)}</span>
         <span><strong>${esc(isBatch ? `合批上线 ${mrRefs}` : r.title)}${evidenceFlag}</strong><small>${r.project} <b class="mono">${esc(mrRefs)}</b></small></span>
       </span>
-      <span class="hist-stage">${i(stageIcon[isBatch ? "batch" : displayStage], 16)}${esc(isBatch ? `合批 · ${stageLabel(displayStage)}` : stageLabel(displayStage))}</span>${sessionBadge(s)}
+      <span class="hist-stage">${i(stageIcon[isBatch ? "batch" : displayStage], 16)}${esc(isBatch ? `合批 · ${stageLabel(displayStage)}` : stageLabel(displayStage))}</span>${stateBadge}
       <span class="hist-calls">${s.steps} 次</span><span class="hist-duration">${duration(s)}</span>${i("next", 16)}
     </a>`;
 	}

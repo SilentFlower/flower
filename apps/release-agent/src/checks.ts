@@ -221,7 +221,64 @@ export function verifyJobName(submitJob: string): string {
 const WAITING_STATUSES = new Set(["created", "pending", "waiting_for_resource", "preparing", "scheduled"]);
 
 /** 打包阶段判定结果 */
-export type PackageState = { kind: "waiting" } | { kind: "ready" } | { kind: "failed"; reason: string };
+export type PackageState =
+	| { kind: "waiting" }
+	| { kind: "ready" }
+	| { kind: "failed"; reason: string; failedJob?: Job | undefined };
+
+/** 瞬态基础设施/网络错误特征(命中才允许对打包 job 自动重试,避免对代码编译或单测失败盲目重试) */
+const TRANSIENT_PACKAGE_PATTERNS: readonly RegExp[] = [
+	/no route to host/i,
+	/i\/o timeout/i,
+	/connection reset by peer/i,
+	/connection refused/i,
+	/tls handshake timeout/i,
+	/unexpected eof/i,
+	/network is unreachable/i,
+	/temporary failure in name resolution/i,
+	/context deadline exceeded/i,
+	/dial tcp\b[^\n]*timeout/i,
+	/http(?:\/\d(?:\.\d)?)?\s+50[234]\b/i,
+	/status(?:=|:\s*)50[234]\b/i,
+	/received unexpected http status:\s*50[234]\b/i,
+	/\b429\b[^\n]*too many requests|too many requests/i,
+	/runner system failure/i,
+	/cannot connect to the docker daemon/i,
+	/error pulling image configuration/i,
+	/failed to copy:\s*httpreadseeker/i,
+];
+
+/** 去掉日志中的 ANSI 颜色转义序列 */
+const ANSI_ESCAPE = new RegExp(`${String.fromCharCode(0x1b)}\\[[0-9;?]*[A-Za-z]`, "g");
+
+/**
+ * 判断打包 job 日志末尾是否命中基础设施/网络瞬态错误特征
+ *
+ * 只截取末尾 8000 字去 ANSI 后匹配:编译错误、单测失败等确定性错误不命中,避免盲目空等。
+ *
+ * @param trace job 日志原文(或末尾片段)
+ * @returns 是否属于可安全自动重试的瞬态错误
+ */
+export function isTransientPackageError(trace: string): boolean {
+	if (!trace?.trim()) return false;
+	const tailText = trace.slice(-8000).replace(ANSI_ESCAPE, "");
+	return TRANSIENT_PACKAGE_PATTERNS.some((pattern) => pattern.test(tailText));
+}
+
+/**
+ * 同名 job 只保留 id 最大的最新一次执行,避免 GitLab 返回历史 retried 失败 job 干扰状态判定
+ *
+ * @param jobs 流水线 job 列表
+ * @returns 每个 job 名只保留最新一条后的列表
+ */
+export function latestJobsByName(jobs: Job[]): Job[] {
+	const map = new Map<string, Job>();
+	for (const job of jobs) {
+		const prev = map.get(job.name);
+		if (!prev || job.id > prev.id) map.set(job.name, job);
+	}
+	return [...map.values()];
+}
 
 /**
  * 判断选中的 job 是否已可点
@@ -237,14 +294,27 @@ export type PackageState = { kind: "waiting" } | { kind: "ready" } | { kind: "fa
  */
 export function packageState(jobs: Job[], selected: string[]): PackageState {
 	if (jobs.length === 0) return { kind: "waiting" };
-	const failedBuild = jobs.find(
+	const latest = latestJobsByName(jobs);
+	const failedBuild = latest.find(
 		(job) => (job.stage === "package" || job.stage === "build") && (job.status === "failed" || job.status === "canceled"),
 	);
-	if (failedBuild) return { kind: "failed", reason: `打包 job ${failedBuild.name} 状态为 ${failedBuild.status}` };
+	if (failedBuild) {
+		return {
+			kind: "failed",
+			reason: `打包 job ${failedBuild.name} 状态为 ${failedBuild.status}`,
+			failedJob: failedBuild,
+		};
+	}
+	const runningBuild = latest.find(
+		(job) =>
+			(job.stage === "package" || job.stage === "build") && (job.status === "running" || WAITING_STATUSES.has(job.status)),
+	);
 	for (const name of selected) {
-		const job = jobs.find((item) => item.name === name);
+		const job = latest.find((item) => item.name === name);
 		if (!job) return { kind: "failed", reason: `流水线里没有 job ${name}` };
 		if (WAITING_STATUSES.has(job.status)) return { kind: "waiting" };
+		// 打包 job 刚被重试并在运行中时,依赖它的下游 job 可能短暂仍显示 skipped,先按等待处理
+		if (job.status === "skipped" && runningBuild) return { kind: "waiting" };
 		if (job.status === "failed" || job.status === "canceled" || job.status === "skipped") {
 			return { kind: "failed", reason: `job ${name} 状态为 ${job.status}` };
 		}
@@ -265,11 +335,12 @@ export type DeployState = { kind: "waiting" } | { kind: "done" } | { kind: "fail
  * @returns 判定结果
  */
 export function deployState(jobs: Job[], selected: string[]): DeployState {
+	const latest = latestJobsByName(jobs);
 	const failed: string[] = [];
 	let waiting = false;
 	for (const name of selected) {
-		const submit = jobs.find((job) => job.name === name);
-		const verify = jobs.find((job) => job.name === verifyJobName(name));
+		const submit = latest.find((job) => job.name === name);
+		const verify = latest.find((job) => job.name === verifyJobName(name));
 		for (const job of [submit, verify]) {
 			if (!job) continue;
 			if (job.status === "failed" || job.status === "canceled") failed.push(job.name);

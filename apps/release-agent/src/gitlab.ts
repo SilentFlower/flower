@@ -81,6 +81,10 @@ export interface ReleaseGitlab {
 	getDownstreamPipelineId(project: string, pipelineId: number): Promise<number | undefined>;
 	listPipelineJobs(project: string, pipelineId: number): Promise<Job[]>;
 	playJob(project: string, jobId: number): Promise<Job>;
+	/** 重试单个失败 job(写请求,不自动网络重试) */
+	retryJob(project: string, jobId: number): Promise<Job>;
+	/** 读取 job 日志末尾文本(用于识别打包阶段瞬态基础设施错误) */
+	getJobTrace(project: string, jobId: number, maxChars?: number): Promise<string>;
 	/** 标签不存在时创建 */
 	ensureLabel(project: string, name: string, color: string): Promise<void>;
 	addIssueLabels(project: string, iid: number, labels: string[]): Promise<void>;
@@ -129,6 +133,27 @@ export function createReleaseGitlab(host: string, token: string, fetchImpl: Fetc
 		}
 		if (response.status === 204) return undefined;
 		return (await response.json()) as unknown;
+	}
+
+	async function requestText(path: string): Promise<string> {
+		const send = () =>
+			fetchImpl(`${base}${path}`, {
+				method: "GET",
+				headers: { "PRIVATE-TOKEN": token },
+				signal: AbortSignal.timeout(15_000),
+			});
+		let response: Response;
+		try {
+			response = await send();
+			if (response.status >= 500) response = await send();
+		} catch {
+			response = await send();
+		}
+		const text = await response.text();
+		if (!response.ok) {
+			throw new GitlabHttpError(response.status, `GitLab GET ${path} 失败:HTTP ${response.status} ${text.slice(0, 200)}`);
+		}
+		return text;
 	}
 
 	const projectPath = (project: string) => `/projects/${encodeURIComponent(project)}`;
@@ -190,6 +215,13 @@ export function createReleaseGitlab(host: string, token: string, fetchImpl: Fetc
 		},
 		async playJob(project, jobId) {
 			return toJob(await request("POST", `${projectPath(project)}/jobs/${jobId}/play`));
+		},
+		async retryJob(project, jobId) {
+			return toJob(await request("POST", `${projectPath(project)}/jobs/${jobId}/retry`));
+		},
+		async getJobTrace(project, jobId, maxChars = 65_536) {
+			const text = await requestText(`${projectPath(project)}/jobs/${jobId}/trace`);
+			return text.length > maxChars ? text.slice(-maxChars) : text;
 		},
 		async ensureLabel(project, name, color) {
 			try {

@@ -176,6 +176,8 @@ export interface PanelState {
 	evidence?: { sessionId: string; toolCallId: string };
 	/** 该 MR 绑定的主协调持久会话 ID;跨阶段续跑与人类对话纠偏共用同一会话 */
 	sessionId?: string;
+	/** 经人工触发「重试上线」进入 deploying 时为 true,首次遇最新流水线失败打包 job 主动 retryJob 一次(进入部署后清零) */
+	retryPackageOnDeploy?: boolean;
 	/** 已发送的通知键 */
 	notified: string[];
 	/** 最近一次操作结果行 */
@@ -198,6 +200,8 @@ export interface PanelTicks {
 	approve: boolean | undefined;
 	reject: boolean | undefined;
 	recheck: boolean | undefined;
+	retryDeploy: boolean | undefined;
+	resolveFailed: boolean | undefined;
 }
 
 /**
@@ -363,9 +367,11 @@ export function parseTicks(description: string): PanelTicks | undefined {
 		approve: undefined,
 		reject: undefined,
 		recheck: undefined,
+		retryDeploy: undefined,
+		resolveFailed: undefined,
 	};
 	const pattern =
-		/^\s*[-*] \[([ xX])\] .*<!-- ra:(confirm|approve|reject|recheck|merge-only|job:([^\s]+)|dep:([^\s#]+#\d+)) -->\s*$/;
+		/^\s*[-*] \[([ xX])\] .*<!-- ra:(confirm|approve|reject|recheck|retry-deploy|resolve-failed|merge-only|job:([^\s]+)|dep:([^\s#]+#\d+)) -->\s*$/;
 	for (const line of panel.split("\n")) {
 		const match = pattern.exec(line);
 		if (!match) continue;
@@ -382,6 +388,8 @@ export function parseTicks(description: string): PanelTicks | undefined {
 		else if (key === "approve") ticks.approve = checked;
 		else if (key === "reject") ticks.reject = checked;
 		else if (key === "recheck") ticks.recheck = checked;
+		else if (key === "retry-deploy") ticks.retryDeploy = checked;
+		else if (key === "resolve-failed") ticks.resolveFailed = checked;
 	}
 	return ticks;
 }
@@ -492,6 +500,13 @@ export function renderPanel(state: PanelState, context: RenderContext, key: stri
 			const recheckHint =
 				state.status === "blocked" ? "MR 作者、白名单成员或审批人,按当前提交重新分析" : "审批人,按当前提交重新分析";
 			lines.push(`- [ ] 🔁 重新检查(${recheckHint}) <!-- ra:recheck -->`);
+		}
+		// 已合并但上线失败的单据提供一次性恢复与人工收口动作,重绘后自动复位为未勾选
+		if (state.status === "failed" && state.mergeCommitSha && state.approved) {
+			if (!state.mergeOnly) {
+				lines.push("- [ ] 🔁 重试上线(MR 作者、白名单成员或审批人,沿原已批准 job 重试部署) <!-- ra:retry-deploy -->");
+			}
+			lines.push("- [ ] ✅ 标记已人工处理(审批人,收口失败状态并移出值班台待处理) <!-- ra:resolve-failed -->");
 		}
 	} else {
 		lines.push("> 当前为只读试运行:面板只提供分析,请按原流程找审批人上线。");
