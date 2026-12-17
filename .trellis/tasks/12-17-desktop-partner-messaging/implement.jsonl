@@ -1,0 +1,4 @@
+{"file": ".trellis/spec/flower-desktop/frontend/workbench-contracts.md", "reason": "伙伴（目录、对话、笔记、专属技能与资料）、伙伴群聊（lane、findOwner、审批归属）、子代理接入（账本与用量归属、右栏记录）、工具权限的现行契约"}
+{"file": ".trellis/spec/agent-runtime/backend/subagents.md", "reason": "子代理的写入账本、用量归属与事件区分，委派的 thread 照此把变更与用量记在发起方这一轮"}
+{"file": ".trellis/spec/flower-desktop/frontend/windows-verification.md", "reason": "verify-partners、verify-subagents、verify-group-chat 等 Windows 实机验收脚本的写法"}
+{"file": ".trellis/tasks/12-17-desktop-partner-capabilities/research/automation-and-messaging.md", "reason": "伙伴对话注入路径、伙伴间通信现状、hostCall 与工具注册、限流与安全的调研"}
