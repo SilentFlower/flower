@@ -1,7 +1,7 @@
 ---
-applies_to: [apps/release-agent/src/specs.ts, apps/release-agent/src/agent/tools.ts, apps/release-agent/src/orchestrator.ts]
+applies_to: [apps/release-agent/src/specs.ts, apps/release-agent/src/agent/tools.ts, apps/release-agent/src/orchestrator.ts, apps/release-agent/src/status-page.ts, apps/release-agent/ui/assets/app.js]
 kind: spec
-triggers: [spec 发现, spec 体检, spec 归档, spec 清理, release_find_spec, release_lint_specs, release_archive_spec]
+triggers: [spec 发现, spec 体检, spec 归档, spec 清理, release_find_spec, release_lint_specs, release_archive_spec, /api/specs, #specs]
 ---
 
 # 上线经验 Spec 生命周期（发现、体检、门禁更新与无损归档）
@@ -28,9 +28,13 @@ triggers: [spec 发现, spec 体检, spec 归档, spec 清理, release_find_spec
   - `release_lint_specs`：只读，`retro` 与审批人对话开放，不触发 `mutated`；
   - `release_update_spec`：写，`retro`（三态评估 + 原地覆盖）与审批人对话开放；
   - `release_archive_spec`：**仅审批人对话开放**（`git mv` 无损移至 `specs/archive/`，同名冲突加时间戳后缀，检出 `specs/index.md` 遗留链接提醒），绝不开放给无人值守的 `retro`。
+- **运行状态网页只读浏览（`#specs`）**：
+  - 严格只读（页面无登录，不开放任何写/删/归档入口；非 `GET` 统一 `405`）；`Orchestrator.specCatalog` / `specFile` 全部经 `specLane` 串行执行，同步远端遇瞬态故障时降级读本地副本并回传 `syncError`；
+  - `GET /api/specs`（30 秒 Promise 级缓存，支持 `?refresh=1`，收到 `release_update_spec` / `release_archive_spec` SSE 立即失效）与 `GET /api/specs/file?path=`（64 KB 展示上限）统一执行 `isValidSpecPath` 契约，不合规文件名从可点击目录排除并产出 `invalid-path` 诊断；`readFullSpec` 仅将 `ENOENT`/`ENOTDIR` 转为 `404`，其余文件系统异常上抛 `500`；
+  - 两个接口对标题、正文、原文、诊断与全部 frontmatter 结构化文本字段（含 `triggers`/`keywords`）统一走 `maskSensitive`；前端 `data.js` 以单调 `specDirtySeq` 防并发 SSE 丢刷新，`view.js` `renderMarkdown` 全量 HTML 转义并仅放行 `http(s)` 与站内合法 `specs/*.md` 相对跳转。
 
 ## 2. 回归测试锚点
 
-- `apps/release-agent/src/__tests__/specs.test.ts`：多信号路由、`triggers` 边界、`loadStrategy`、全部体检规则（含 400/401 行、行内代码、图片附件）及真实 git 裸仓写门禁、并发乐观锁、无损归档与推送失败即刻回滚；
-- `apps/release-agent/src/__tests__/orchestrator.test.ts`：各阶段与角色工具权限、局部读/跨版本续读拦截、单文件不存在体检防假成功与跨阶段对话命中；
-- `apps/release-agent/src/__tests__/status-page.test.ts`：新增 `release_*_spec` 工具展示摘要与 `RoutedSpec` 下 `redactMrDescriptions` 脱敏保护。
+- `apps/release-agent/src/__tests__/specs.test.ts`：多信号路由、`triggers` 边界、`loadStrategy`、全部体检规则（含 `invalid-path`、400/401 行、行内代码、图片附件）、`buildSpecCatalog`/`buildSpecFileContent` 及真实 git 裸仓写门禁、并发乐观锁、无损归档与推送失败即刻回滚；
+- `apps/release-agent/src/__tests__/orchestrator.test.ts`：各阶段与角色工具权限、局部读/跨版本续读拦截、单文件不存在体检防假成功、跨阶段对话命中及 `specCatalog`/`specFile` 串行降级；
+- `apps/release-agent/src/__tests__/status-page.test.ts`：新增 `release_*_spec` 工具展示摘要、`RoutedSpec` 下 `redactMrDescriptions` 脱敏、`/api/specs` 缓存/失效/元数据脱敏、`/api/specs/file` 路径校验、前端 `#specs` 渲染与防 XSS 及 `data.js` 并发 SSE `specsDirty` 竞态验证。

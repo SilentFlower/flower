@@ -13,7 +13,7 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join, posix, relative } from "node:path";
 import { promisify } from "node:util";
 
@@ -45,6 +45,8 @@ const MIN_BODY_ONLY_HITS = 3;
 const MIN_SECTION_BODY_HITS = 2;
 const DEFAULT_READ_LIMIT_LINES = 200;
 const MAX_READ_CHARS = 8_000;
+/** 运行状态网页只读全文展示上限(远高于 20 KB 单文件红线,防止异常超大文件撑爆页面) */
+const MAX_FULL_SPEC_BYTES = 64 * 1024;
 const DEFAULT_FIND_LIMIT = 5;
 const MAX_FIND_LIMIT = 20;
 
@@ -299,6 +301,7 @@ export type SpecLintSeverity = "error" | "warn";
 export type SpecLintRule =
 	| "frontmatter-error"
 	| "invalid-stage"
+	| "invalid-path"
 	| "dead-link"
 	| "size-budget"
 	| "ascii-tree"
@@ -371,6 +374,86 @@ export interface SpecArchiveResult {
 	commit: string;
 	archivedTo: string;
 	staleIndexLink: boolean;
+}
+
+/** 运行状态网页展示的活跃 spec 目录项(含 `specs/index.md`) */
+export interface SpecCatalogItem {
+	path: string;
+	/** 相对 `specs/` 的一级分组(`index` 为索引页,`root` 为根目录文件,其余为目录名) */
+	group: string;
+	title: string;
+	isIndex: boolean;
+	kind?: string | undefined;
+	priority?: string | undefined;
+	load?: string | undefined;
+	stages: string[];
+	projects: string[];
+	jobs: string[];
+	paths: string[];
+	keywords: string[];
+	triggers: string[];
+	lines: number;
+	bytes: number;
+	errors: number;
+	warnings: number;
+	revision: string;
+	parseError?: string | undefined;
+}
+
+/** 运行状态网页展示的历史归档 spec 目录项(`specs/archive/`) */
+export interface SpecArchivedItem {
+	path: string;
+	group: string;
+	title: string;
+	lines: number;
+	bytes: number;
+	revision: string;
+}
+
+/** `specs/` 目录总览与确定性健康度汇总 */
+export interface SpecCatalog {
+	updatedAt: number;
+	commit?: string | undefined;
+	syncError?: string | undefined;
+	summary: {
+		activeCount: number;
+		archivedCount: number;
+		totalBytes: number;
+		errors: number;
+		warnings: number;
+	};
+	items: SpecCatalogItem[];
+	archived: SpecArchivedItem[];
+	findings: SpecLintFinding[];
+}
+
+/** 单篇 spec 的只读全文详情 */
+export interface SpecFileContent {
+	path: string;
+	group: string;
+	title: string;
+	isIndex: boolean;
+	archived: boolean;
+	revision: string;
+	lines: number;
+	bytes: number;
+	truncated: boolean;
+	raw: string;
+	body: string;
+	frontmatter?:
+		| {
+				kind?: string | undefined;
+				priority?: string | undefined;
+				load?: string | undefined;
+				stages: string[];
+				projects: string[];
+				jobs: string[];
+				paths: string[];
+				keywords: string[];
+				triggers: string[];
+		  }
+		| undefined;
+	parseError?: string | undefined;
 }
 
 /** 内部 Markdown 章节解析结构 */
@@ -760,6 +843,15 @@ export function lintSpecs(files: readonly RawSpecFile[], context: SpecLintContex
 		const fileLines = splitTextLines(normalized).length;
 		totalBytes += fileBytes;
 		const fileFindings = lintSingleSpecContent(file.path, file.content, knownFiles, context);
+		if (!isValidSpecPath(file.path)) {
+			fileFindings.push({
+				file: file.path,
+				line: 1,
+				severity: "warn",
+				rule: "invalid-path",
+				message: "路径不符合 specs/ ASCII 命名规范(仅允许字母、数字、._-),只读网页与读取工具暂不支持打开,请重命名",
+			});
+		}
 
 		if (file.path !== "specs/index.md") {
 			// 检测重复标题(忽略大小写与多余空白)
@@ -1023,6 +1115,16 @@ export function summarizeSpecHealthBanner(report: SpecLintReport): string | unde
 const SPEC_PATH = /^specs\/(?:[A-Za-z0-9_-][A-Za-z0-9._-]*\/)*[A-Za-z0-9_-][A-Za-z0-9._-]*\.md$/;
 
 /**
+ * 校验相对路径是否符合 spec 仓库路径约束(仅允许 `specs/` 下的 `.md`,拒绝目录穿越与隐藏路径)
+ *
+ * @param specPath 待校验路径
+ * @returns 是否合法
+ */
+export function isValidSpecPath(specPath: string): boolean {
+	return SPEC_PATH.test(specPath);
+}
+
+/**
  * 判断路径是否位于 `specs/archive/` 归档目录内
  *
  * @param specPath 相对仓库路径
@@ -1030,6 +1132,227 @@ const SPEC_PATH = /^specs\/(?:[A-Za-z0-9_-][A-Za-z0-9._-]*\/)*[A-Za-z0-9_-][A-Za
  */
 export function isArchivedSpecPath(specPath: string): boolean {
 	return specPath.startsWith("specs/archive/");
+}
+
+/**
+ * 根据原始 spec 文件清单构建只读目录与健康度汇总
+ *
+ * @param files 仓库 `specs/` 下所有 Markdown 文件(含 `specs/index.md` 与 `specs/archive/`)
+ * @param context 可选运行配置上下文(用于未知 project/job 体检)
+ * @param meta 可选元信息(时间戳、短提交号、同步告警)
+ * @returns 目录总览
+ */
+export function buildSpecCatalog(
+	files: readonly RawSpecFile[],
+	context: SpecLintContext = {},
+	meta: { updatedAt?: number; commit?: string; syncError?: string } = {},
+): SpecCatalog {
+	const report = lintSpecs(files, context);
+	const countsByFile = new Map(report.files.map((item) => [item.file, item]));
+	const items: SpecCatalogItem[] = [];
+	const archived: SpecArchivedItem[] = [];
+	const findings: SpecLintFinding[] = [...report.findings];
+	let warnings = report.warnings;
+
+	for (const file of files) {
+		if (!isValidSpecPath(file.path)) {
+			// 活跃文件的 invalid-path 告警已由 lintSpecs 记录;归档文件在此补记诊断,避免前端出现点击 400 的死项
+			if (isArchivedSpecPath(file.path)) {
+				findings.push({
+					file: file.path,
+					line: 1,
+					severity: "warn",
+					rule: "invalid-path",
+					message: "归档路径不符合 specs/ ASCII 命名规范(仅允许字母、数字、._-),暂不支持在线打开",
+				});
+				warnings += 1;
+			}
+			continue;
+		}
+		const normalized = normalizeNewlines(file.content);
+		const lines = splitTextLines(normalized).length;
+		const bytes = Buffer.byteLength(normalized, "utf8");
+		const revision = computeSpecRevision(normalized);
+
+		if (isArchivedSpecPath(file.path)) {
+			archived.push({
+				path: file.path,
+				group: specGroupOf(file.path, true),
+				title: fallbackSpecTitle(file.path, normalized),
+				lines,
+				bytes,
+				revision,
+			});
+			continue;
+		}
+
+		const isIndex = file.path === "specs/index.md";
+		const summary = countsByFile.get(file.path);
+		if (isIndex) {
+			items.push({
+				path: file.path,
+				group: "index",
+				title: extractHeadingTitle(normalized) ?? "上线经验索引",
+				isIndex: true,
+				stages: [],
+				projects: [],
+				jobs: [],
+				paths: [],
+				keywords: [],
+				triggers: [],
+				lines,
+				bytes,
+				errors: summary?.errors ?? 0,
+				warnings: summary?.warnings ?? 0,
+				revision,
+			});
+			continue;
+		}
+
+		try {
+			const parsed = parseSpec(file.path, normalized);
+			items.push({
+				path: file.path,
+				group: specGroupOf(file.path, false),
+				title: parsed.title,
+				isIndex: false,
+				...(parsed.kind ? { kind: parsed.kind } : {}),
+				...(parsed.priority ? { priority: parsed.priority } : {}),
+				...(parsed.load ? { load: parsed.load } : {}),
+				stages: parsed.stages,
+				projects: parsed.projects,
+				jobs: parsed.jobs,
+				paths: parsed.paths,
+				keywords: parsed.keywords,
+				triggers: parsed.triggers ?? [],
+				lines,
+				bytes,
+				errors: summary?.errors ?? 0,
+				warnings: summary?.warnings ?? 0,
+				revision,
+			});
+		} catch (error) {
+			items.push({
+				path: file.path,
+				group: specGroupOf(file.path, false),
+				title: fallbackSpecTitle(file.path, normalized),
+				isIndex: false,
+				stages: [],
+				projects: [],
+				jobs: [],
+				paths: [],
+				keywords: [],
+				triggers: [],
+				lines,
+				bytes,
+				errors: summary?.errors ?? 0,
+				warnings: summary?.warnings ?? 0,
+				revision,
+				parseError: error instanceof Error ? error.message : String(error),
+			});
+		}
+	}
+
+	items.sort(
+		(a, b) =>
+			specGroupRank(a.group) - specGroupRank(b.group) || a.group.localeCompare(b.group) || a.path.localeCompare(b.path),
+	);
+	archived.sort((a, b) => a.group.localeCompare(b.group) || a.path.localeCompare(b.path));
+
+	return {
+		updatedAt: meta.updatedAt ?? Date.now(),
+		...(meta.commit ? { commit: meta.commit } : {}),
+		...(meta.syncError ? { syncError: meta.syncError } : {}),
+		summary: {
+			activeCount: items.length,
+			archivedCount: archived.length,
+			totalBytes: report.totalBytes,
+			errors: report.errors,
+			warnings,
+		},
+		items,
+		archived,
+		findings,
+	};
+}
+
+/**
+ * 构建单篇 spec 的只读全文与元数据(带 64 KB 展示上限保护)
+ *
+ * @param specPath 相对仓库路径
+ * @param rawContent 文件原文
+ * @returns 只读全文详情
+ */
+export function buildSpecFileContent(specPath: string, rawContent: string): SpecFileContent {
+	const normalized = normalizeNewlines(rawContent);
+	const archived = isArchivedSpecPath(specPath);
+	const isIndex = specPath === "specs/index.md";
+	const revision = computeSpecRevision(normalized);
+	const lines = splitTextLines(normalized).length;
+	const bytes = Buffer.byteLength(normalized, "utf8");
+	const rawSlice = truncateUtf8(normalized, MAX_FULL_SPEC_BYTES);
+
+	if (isIndex) {
+		return {
+			path: specPath,
+			group: "index",
+			title: extractHeadingTitle(normalized) ?? "上线经验索引",
+			isIndex: true,
+			archived: false,
+			revision,
+			lines,
+			bytes,
+			truncated: rawSlice.truncated,
+			raw: rawSlice.text,
+			body: rawSlice.text,
+		};
+	}
+
+	try {
+		const parsed = parseSpec(specPath, normalized);
+		const bodySlice = truncateUtf8(parsed.body, MAX_FULL_SPEC_BYTES);
+		return {
+			path: specPath,
+			group: specGroupOf(specPath, archived),
+			title: parsed.title,
+			isIndex: false,
+			archived,
+			revision,
+			lines,
+			bytes,
+			truncated: rawSlice.truncated || bodySlice.truncated,
+			raw: rawSlice.text,
+			body: bodySlice.text,
+			frontmatter: {
+				...(parsed.kind ? { kind: parsed.kind } : {}),
+				...(parsed.priority ? { priority: parsed.priority } : {}),
+				...(parsed.load ? { load: parsed.load } : {}),
+				stages: parsed.stages,
+				projects: parsed.projects,
+				jobs: parsed.jobs,
+				paths: parsed.paths,
+				keywords: parsed.keywords,
+				triggers: parsed.triggers ?? [],
+			},
+		};
+	} catch (error) {
+		const { body } = parseFrontMatter(normalized);
+		const bodySlice = truncateUtf8(body.trim(), MAX_FULL_SPEC_BYTES);
+		return {
+			path: specPath,
+			group: specGroupOf(specPath, archived),
+			title: fallbackSpecTitle(specPath, normalized),
+			isIndex: false,
+			archived,
+			revision,
+			lines,
+			bytes,
+			truncated: rawSlice.truncated || bodySlice.truncated,
+			raw: rawSlice.text,
+			body: bodySlice.text,
+			...(!archived ? { parseError: error instanceof Error ? error.message : String(error) } : {}),
+		};
+	}
 }
 
 /**
@@ -1179,6 +1502,45 @@ export class SpecRepo {
 		await this.ensureReadable();
 		const files = await this.readRawFiles();
 		return lintSpecs(files, context);
+	}
+
+	/**
+	 * 读取 `specs/` 全量目录与体检汇总(供运行状态网页只读展示,含 `specs/index.md` 与 `specs/archive/`)
+	 *
+	 * @param context 可选受管项目与 job 集合
+	 * @returns 目录总览
+	 */
+	async catalog(context: SpecLintContext = {}): Promise<SpecCatalog> {
+		await this.ensureReadable();
+		const files = await this.readRawFiles();
+		const commit = await this.git(["rev-parse", "--short", "HEAD"])
+			.then((out) => out.trim() || undefined)
+			.catch(() => undefined);
+		return buildSpecCatalog(files, context, { updatedAt: Date.now(), commit });
+	}
+
+	/**
+	 * 只读读取单篇 spec 完整内容与元数据(支持显式查阅 `specs/archive/`,带 64 KB 展示上限)
+	 *
+	 * @param specPath 相对仓库路径(须在 `specs/` 下且以 `.md` 结尾)
+	 * @returns 全文详情;文件不存在返回 undefined
+	 * @throws 路径非法时抛错
+	 */
+	async readFullSpec(specPath: string): Promise<SpecFileContent | undefined> {
+		if (!SPEC_PATH.test(specPath)) throw new Error(`spec 路径必须是 specs/ 下的 .md 文件:${specPath}`);
+		await this.ensureReadable();
+		const file = join(this.dir, specPath);
+		let info: Awaited<ReturnType<typeof lstat>>;
+		try {
+			info = await lstat(file);
+		} catch (error) {
+			const code = (error as NodeJS.ErrnoException | undefined)?.code;
+			if (code === "ENOENT" || code === "ENOTDIR") return undefined;
+			throw error;
+		}
+		if (!info.isFile()) return undefined;
+		const content = await readFile(file, "utf8");
+		return buildSpecFileContent(specPath, content);
 	}
 
 	/**
@@ -2002,4 +2364,49 @@ function unquote(value: string): string {
 		return trimmed.slice(1, -1);
 	}
 	return trimmed;
+}
+
+function specGroupOf(specPath: string, archived: boolean): string {
+	if (specPath === "specs/index.md") return "index";
+	const rel = archived ? specPath.slice("specs/archive/".length) : specPath.slice("specs/".length);
+	const slash = rel.indexOf("/");
+	if (slash === -1) return archived ? "archive" : "root";
+	return rel.slice(0, slash);
+}
+
+function specGroupRank(group: string): number {
+	if (group === "index") return 0;
+	if (group === "general") return 1;
+	if (group === "root") return 2;
+	return 3;
+}
+
+function extractHeadingTitle(normalized: string): string | undefined {
+	for (const line of normalized.split("\n")) {
+		const match = /^#\s+(.+?)\s*#*$/.exec(line.trim());
+		if (match?.[1]) return match[1].trim();
+	}
+	return undefined;
+}
+
+function fallbackSpecTitle(specPath: string, normalized: string): string {
+	const { data, body } = parseFrontMatter(normalized);
+	if (typeof data.title === "string" && data.title.trim()) return data.title.trim();
+	const heading = extractHeadingTitle(body);
+	if (heading) return heading;
+	const base = posix.basename(specPath, ".md");
+	return base || specPath;
+}
+
+function truncateUtf8(text: string, maxBytes: number): { text: string; truncated: boolean } {
+	if (Buffer.byteLength(text, "utf8") <= maxBytes) return { text, truncated: false };
+	let bytes = 0;
+	let end = 0;
+	for (const ch of text) {
+		const size = Buffer.byteLength(ch, "utf8");
+		if (bytes + size > maxBytes) break;
+		bytes += size;
+		end += ch.length;
+	}
+	return { text: text.slice(0, end), truncated: true };
 }

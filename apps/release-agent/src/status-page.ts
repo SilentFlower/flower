@@ -7,6 +7,7 @@
  * - `GET /api/state`:页面启动与刷新时取的全量数据(上线单与 30 天会话摘要,5 秒缓存);
  * - `GET /api/overview`:各仓库上线概览(15 秒缓存,避免每次刷新都打 GitLab);
  * - `GET /api/sessions?project=&iid=&stage=&offset=&limit=`:会话列表;`GET /api/sessions/<id>`:会话详情与 TUI 式完整对话;
+ * - `GET /api/specs`:`specs/` 上线经验目录与体检汇总(30 秒缓存,支持 `?refresh=1` 强制同步);`GET /api/specs/file?path=`:单篇 spec 只读全文(含 `specs/archive/`);
  * - `GET /api/stream`:SSE 实时事件(先补发最近的,再推新的)。
  * 展示边界(本人 2026-12-12 选定):阶段提示去掉 MR 描述原文;模型正文、工具参数全量;工具结果打码后最多 4000 字;
  * 一律经 maskSensitive 打码像密码、令牌的值。不展示令牌和 Webhook 正文。
@@ -25,6 +26,7 @@ import { redactMrDescriptions, SUBAGENT_PROMPTS, type SubagentRoleName, SYSTEM_P
 import type { ReleaseOverview } from "./orchestrator.js";
 import type { FileReleaseArchive } from "./release-archive.js";
 import type { FileSessionStore, SessionMeta } from "./session-store.js";
+import { isValidSpecPath, type SpecCatalog, type SpecFileContent } from "./specs.js";
 
 /** 运行状态网页的数据来源 */
 export interface StatusSources {
@@ -33,6 +35,11 @@ export interface StatusSources {
 	store: Pick<FileSessionStore, "list" | "read" | "ids"> & Partial<Pick<FileSessionStore, "readSubagent" | "stat">>;
 	/** 上线单 30 天快照;缺省时历史里只有概览里的单 */
 	archive?: Pick<FileReleaseArchive, "list">;
+	/** `specs/` 上线经验只读数据源;缺省时 `/api/specs*` 返回 404 */
+	specs?: {
+		catalog(options?: { refresh?: boolean }): Promise<SpecCatalog>;
+		file(specPath: string): Promise<SpecFileContent | undefined>;
+	};
 	activity: Pick<ActivityHub, "recent" | "subscribe">;
 	/** 页面源码目录;缺省为应用目录下的 `ui/` */
 	uiDir?: string;
@@ -169,6 +176,8 @@ const PAGE_SIZE = 50;
 const PAGE_MAX = 200;
 /** 概览缓存时长 */
 const OVERVIEW_TTL_MS = 15_000;
+/** spec 目录缓存时长(避免高频访问反复触发 git fetch) */
+const SPECS_TTL_MS = 30_000;
 /** SSE 心跳间隔:nginx 默认 60 秒没有数据就断开代理连接 */
 const HEARTBEAT_MS = 25_000;
 /** 工具结果在会话详情里的展示上限 */
@@ -189,6 +198,7 @@ export function createStatusPage(
 	const uiDir = sources.uiDir ?? DEFAULT_UI_DIR;
 	let cached: { at: number; value: unknown } | undefined;
 	let state: { at: number; value: Promise<unknown> } | undefined;
+	let specsCache: { at: number; value: Promise<SpecCatalog> } | undefined;
 	// 已结束会话摘要按文件 mtime 缓存;持久主会话追加新阶段或收到运行事件时立即失效重算
 	const finished = new Map<string, { mtimeMs?: number; summary: SessionSummary }>();
 	const assets = new Map<string, { body: Buffer; etag: string }>();
@@ -196,6 +206,12 @@ export function createStatusPage(
 		if (item.kind === "runtime") {
 			finished.delete(item.session.sessionId);
 			state = undefined;
+			if (
+				item.event.type === "tool_result" &&
+				(item.event.toolName === "release_update_spec" || item.event.toolName === "release_archive_spec")
+			) {
+				specsCache = undefined;
+			}
 		} else if (item.kind === "panel") {
 			// 状态页也复用概览，只有面板变化才需要提前重新查询 GitLab。
 			cached = undefined;
@@ -344,6 +360,43 @@ export function createStatusPage(
 		}
 		if (path === "/api/overview") {
 			json(res, 200, await overview());
+			return true;
+		}
+		if (path === "/api/specs") {
+			if (!sources.specs) {
+				json(res, 404, { error: "not_configured" });
+				return true;
+			}
+			const refresh = url.searchParams.get("refresh") === "1";
+			const at = now();
+			if (refresh || !specsCache || at - specsCache.at > SPECS_TTL_MS) {
+				const value = sources.specs.catalog({ refresh: true }).then(sanitizeSpecCatalog);
+				specsCache = { at, value };
+				// 出错时不缓存失败,下一次请求重新尝试
+				value.catch(() => {
+					if (specsCache?.value === value) specsCache = undefined;
+				});
+			}
+			const pending = specsCache.value;
+			json(res, 200, await pending);
+			return true;
+		}
+		if (path === "/api/specs/file") {
+			if (!sources.specs) {
+				json(res, 404, { error: "not_configured" });
+				return true;
+			}
+			const specPath = (url.searchParams.get("path") ?? "").trim();
+			if (!isValidSpecPath(specPath)) {
+				json(res, 400, { error: "invalid_path" });
+				return true;
+			}
+			const file = await sources.specs.file(specPath);
+			if (!file) {
+				json(res, 404, { error: "not_found" });
+				return true;
+			}
+			json(res, 200, sanitizeSpecFile(file));
 			return true;
 		}
 		if (path === "/api/sessions") {
@@ -877,6 +930,70 @@ function clean(text: string, limit: number): { text: string; truncated: boolean 
 	return masked.length > limit
 		? { text: `${masked.slice(0, limit)}…`, truncated: true }
 		: { text: masked, truncated: false };
+}
+
+/** 仅对字符串字段执行敏感赋值打码,保持 spec 结构字段不变 */
+function maskTextField(text: string): string {
+	return String(maskSensitive(text));
+}
+
+function maskStringArray(items: readonly string[]): string[] {
+	return items.map(maskTextField);
+}
+
+function sanitizeSpecCatalog(catalog: SpecCatalog): SpecCatalog {
+	return {
+		...catalog,
+		...(catalog.syncError ? { syncError: maskTextField(catalog.syncError) } : {}),
+		items: catalog.items.map((item) => ({
+			...item,
+			title: maskTextField(item.title),
+			...(item.kind ? { kind: maskTextField(item.kind) } : {}),
+			...(item.priority ? { priority: maskTextField(item.priority) } : {}),
+			...(item.load ? { load: maskTextField(item.load) } : {}),
+			stages: maskStringArray(item.stages),
+			projects: maskStringArray(item.projects),
+			jobs: maskStringArray(item.jobs),
+			paths: maskStringArray(item.paths),
+			keywords: maskStringArray(item.keywords),
+			triggers: maskStringArray(item.triggers),
+			...(item.parseError ? { parseError: maskTextField(item.parseError) } : {}),
+		})),
+		archived: catalog.archived.map((item) => ({
+			...item,
+			title: maskTextField(item.title),
+		})),
+		findings: catalog.findings.map((finding) => ({
+			...finding,
+			file: isValidSpecPath(finding.file) ? finding.file : maskTextField(finding.file),
+			message: maskTextField(finding.message),
+		})),
+	};
+}
+
+function sanitizeSpecFile(file: SpecFileContent): SpecFileContent {
+	return {
+		...file,
+		title: maskTextField(file.title),
+		raw: maskTextField(file.raw),
+		body: maskTextField(file.body),
+		...(file.frontmatter
+			? {
+					frontmatter: {
+						...(file.frontmatter.kind ? { kind: maskTextField(file.frontmatter.kind) } : {}),
+						...(file.frontmatter.priority ? { priority: maskTextField(file.frontmatter.priority) } : {}),
+						...(file.frontmatter.load ? { load: maskTextField(file.frontmatter.load) } : {}),
+						stages: maskStringArray(file.frontmatter.stages),
+						projects: maskStringArray(file.frontmatter.projects),
+						jobs: maskStringArray(file.frontmatter.jobs),
+						paths: maskStringArray(file.frontmatter.paths),
+						keywords: maskStringArray(file.frontmatter.keywords),
+						triggers: maskStringArray(file.frontmatter.triggers),
+					},
+				}
+			: {}),
+		...(file.parseError ? { parseError: maskTextField(file.parseError) } : {}),
+	};
 }
 
 /** 非负整数查询参数;不是时返回 undefined */

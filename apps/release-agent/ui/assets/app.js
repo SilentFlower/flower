@@ -38,6 +38,9 @@
 		tokenDisplay,
 		matchRelease,
 		matchSession,
+		formatBytes,
+		matchSpec,
+		renderMarkdown,
 		copy,
 	} = view;
 	const triggerLabels = { gitlab_note: "GitLab 评论", dingtalk_bot: "钉钉群 @" };
@@ -80,6 +83,12 @@
 		folded: new Set(),
 		lastListScroll: 0,
 		inspectorOpen: false,
+		specPath: "",
+		specQuery: "",
+		specMode: "rendered",
+		specArchiveOpen: false,
+		specError: "",
+		specFileError: "",
 	};
 	const count = (value) => `<span class="count">${value}</span>`;
 	const dot = (tone = "") => `<span class="dot ${tone}"></span>`;
@@ -108,7 +117,12 @@
 	/** 详情还没取到的会话:先显示加载中,取到后重绘 */
 	let loadingDetail = "";
 	let loadingSubagent = "";
+	let loadingSpecs = false;
+	let loadingSpecFile = "";
 	let pendingRender = false;
+	const specGroupLabels = { index: "索引目录", general: "通用基线", root: "根目录" };
+	const specGroupTitle = (group) => specGroupLabels[group] || group;
+	const specLink = (path) => `#specs/${encodeURIComponent(path)}`;
 
 	/**
 	 * 顶栏保留跨页入口和同步状态。
@@ -117,12 +131,15 @@
 	 */
 	function header(page) {
 		const past = page === "history" || (page === "trace" && ui.from === "#history");
+		const inSpecs = page === "specs" || (page === "trace" && ui.from === "#specs");
+		const inDesk = !past && !inSpecs;
 		return `<div class="bar">
       <a class="brand" href="#desk"><img width="34" height="34" alt="" src="/assets/mark.svg">上线助手</a>
       <span class="env">${i("branch", 14)}prod</span>
       <nav aria-label="工作区">
-        <a href="#desk" ${past ? "" : 'aria-current="page"'}>${i("grid", 17)}值班台</a>
+        <a href="#desk" ${inDesk ? 'aria-current="page"' : ""}>${i("grid", 17)}值班台</a>
         <a href="#history" ${past ? 'aria-current="page"' : ""}>${i("history", 18)}会话历史</a>
+        <a href="#specs" ${inSpecs ? 'aria-current="page"' : ""}>${i("book", 17)}上线经验</a>
       </nav>
       <div class="bar-right">
         <button data-modal="find" class="search-launch" aria-label="搜索">${i("search", 17)}<span>搜索 MR、作者或会话</span><kbd>/</kbd></button>
@@ -983,6 +1000,285 @@
 	}
 
 	/**
+	 * 渲染左侧上线经验目录树(索引置顶 + 目录分组 + 可折叠历史归档)。
+	 * @param {object} catalog 接口返回的 spec 目录总览
+	 * @return {string} 列表 HTML
+	 */
+	function specListHtml(catalog) {
+		const q = ui.specQuery.trim();
+		const active = (catalog.items || []).filter((item) => matchSpec(item, q));
+		const archived = (catalog.archived || []).filter((item) => matchSpec(item, q));
+		const indexItem = active.find((item) => item.isIndex);
+		const regular = active.filter((item) => !item.isIndex);
+
+		const isBaseline = (item) =>
+			!item.isIndex &&
+			!item.parseError &&
+			item.stages.length > 0 &&
+			item.jobs.length === 0 &&
+			item.paths.length === 0 &&
+			item.triggers.length === 0 &&
+			item.keywords.length === 0;
+
+		const renderActiveCard = (item) => {
+			const selected = ui.specPath === item.path;
+			const rel = item.path.replace(/^specs\//, "");
+			const healthBadge =
+				item.errors > 0 || item.parseError
+					? `<span class="spec-flag red">${item.errors || 1} 错误</span>`
+					: item.warnings > 0
+						? `<span class="spec-flag amber">${item.warnings} 提醒</span>`
+						: "";
+			const rolePill = item.isIndex
+				? '<span class="spec-pill blue">索引</span>'
+				: isBaseline(item)
+					? '<span class="spec-pill green">通用基线</span>'
+					: item.kind
+						? `<span class="spec-pill">${esc(item.kind)}</span>`
+						: "";
+			return `<a class="task spec-item ${selected ? "selected" : ""}" href="${specLink(item.path)}" ${selected ? 'aria-current="true"' : ""}>
+        <div class="task-title"><strong>${esc(item.title)}</strong>${healthBadge}</div>
+        <div class="spec-item-path mono">${i(item.isIndex ? "book" : "file", 13)}<span>${esc(rel)}</span></div>
+        <div class="task-detail spec-item-meta"><span>${rolePill}${item.stages?.length ? `<span class="spec-stage-count">${item.stages.length} 个阶段</span>` : ""}</span><span>${item.lines} 行 · ${formatBytes(item.bytes)}</span></div>
+      </a>`;
+		};
+
+		const groups = [];
+		const byGroup = new Map();
+		for (const item of regular) {
+			if (!byGroup.has(item.group)) {
+				byGroup.set(item.group, []);
+				groups.push(item.group);
+			}
+			byGroup.get(item.group).push(item);
+		}
+
+		const parts = [];
+		if (indexItem) {
+			parts.push(
+				`<section class="task-group spec-index-pin"><div class="tasks">${renderActiveCard(indexItem)}</div></section>`,
+			);
+		}
+		for (const group of groups) {
+			const list = byGroup.get(group);
+			const foldKey = `spec:${group}`;
+			const folded = !q && ui.folded.has(foldKey);
+			parts.push(`<section class="task-group">
+        <button class="group-title" data-fold="${esc(foldKey)}" aria-expanded="${!folded}">
+          ${i("list", 15)}${esc(specGroupTitle(group))}${count(list.length)}${i(folded ? "next" : "down", 16)}
+        </button>
+        <div class="tasks" ${folded ? "hidden" : ""}>${list.map(renderActiveCard).join("")}</div>
+      </section>`);
+		}
+
+		if (archived.length > 0) {
+			const open = ui.specArchiveOpen || Boolean(q);
+			parts.push(`<section class="task-group spec-archive-group">
+        <button class="group-title" data-action="toggle-spec-archive" aria-expanded="${open}">
+          ${i("history", 15)}历史归档 (archive)${count(archived.length)}${i(open ? "down" : "next", 16)}
+        </button>
+        <div class="tasks" ${open ? "" : "hidden"}>${archived
+									.map((item) => {
+										const selected = ui.specPath === item.path;
+										const rel = item.path.replace(/^specs\/archive\//, "");
+										return `<a class="task spec-item archived ${selected ? "selected" : ""}" href="${specLink(item.path)}" ${selected ? 'aria-current="true"' : ""}>
+              <div class="task-title"><strong>${esc(item.title)}</strong><span class="spec-pill gray">归档</span></div>
+              <div class="spec-item-path mono">${i("file", 13)}<span>${esc(rel)}</span></div>
+              <div class="task-detail spec-item-meta"><span>${esc(item.group)}</span><span>${item.lines} 行 · ${formatBytes(item.bytes)}</span></div>
+            </a>`;
+									})
+									.join("")}</div>
+      </section>`);
+		}
+
+		if (!parts.length) {
+			return `<div class="empty small"><strong>没有匹配的上线经验</strong>${q ? '<button class="textbtn" data-action="reset-spec-query">清除筛选</button>' : ""}</div>`;
+		}
+		return parts.join("");
+	}
+
+	/**
+	 * 渲染右侧单篇上线经验详情与只读正文。
+	 * @param {object} catalog 目录总览
+	 * @param {string} targetPath 选中的 spec 路径
+	 * @return {string} 右侧面板 HTML
+	 */
+	function specReaderHtml(catalog, targetPath) {
+		const back = `<a class="mobile-back" href="#specs">${i("back", 15)}返回目录</a>`;
+		if (!targetPath) {
+			return `<div class="focus-inner">${back}<div class="empty">${i("book", 22)}<strong>specs/ 目录下暂无文档</strong></div></div>`;
+		}
+		const known =
+			(catalog.items || []).some((item) => item.path === targetPath) ||
+			(catalog.archived || []).some((item) => item.path === targetPath);
+		if (!known) {
+			return `<div class="focus-inner">${back}<div class="empty">${i("info", 22)}<strong>未找到文档 <code>${esc(targetPath)}</code></strong><a class="textbtn" href="#specs">返回上线经验目录</a></div></div>`;
+		}
+		const file = demo.cachedSpecFile?.(targetPath);
+		if (!file) {
+			if (ui.specFileError === targetPath) {
+				return `<div class="focus-inner">${back}<div class="empty">${i("fail", 22)}<strong>读取文档失败</strong><button class="textbtn" data-action="reload-spec-file">重试</button></div></div>`;
+			}
+			return `<div class="focus-inner">${back}<div class="empty">${i("load", 22)}正在读取文档…</div></div>`;
+		}
+
+		const fm = file.frontmatter;
+		const isBaseline =
+			fm &&
+			fm.stages.length > 0 &&
+			fm.jobs.length === 0 &&
+			fm.paths.length === 0 &&
+			fm.triggers.length === 0 &&
+			fm.keywords.length === 0;
+		const headTags = [
+			file.archived ? '<span class="badge gray">已归档</span>' : "",
+			file.isIndex ? '<span class="badge blue">索引</span>' : "",
+			fm?.kind ? `<span class="spec-pill">${esc(fm.kind)}</span>` : "",
+			fm?.priority ? `<span class="spec-pill amber">priority: ${esc(fm.priority)}</span>` : "",
+			fm?.load ? `<span class="spec-pill blue">load: ${esc(fm.load)}</span>` : "",
+		]
+			.filter(Boolean)
+			.join("");
+
+		const metaRows = [];
+		if (fm) {
+			metaRows.push(
+				`<div><dt>生效阶段</dt><dd>${fm.stages.length ? fm.stages.map((s) => `<span class="spec-chip">${esc(stageLabel(s))}</span>`).join("") : "<span>—</span>"}</dd></div>`,
+			);
+			metaRows.push(
+				`<div><dt>适用仓库</dt><dd>${
+					fm.projects.length
+						? fm.projects
+								.map((p) => {
+									const short = p.split("/").pop() || p;
+									return `<span class="spec-chip mono" title="${esc(p)}">${esc(short)}</span>`;
+								})
+								.join("")
+						: '<span class="spec-muted">全部受管仓库</span>'
+				}</dd></div>`,
+			);
+			const triggerChips = [];
+			if (isBaseline) {
+				triggerChips.push('<span class="spec-pill green">阶段通用基线（无条件注入）</span>');
+			} else {
+				for (const job of fm.jobs) triggerChips.push(`<span class="spec-chip mono" title="job">job: ${esc(job)}</span>`);
+				for (const p of fm.paths)
+					triggerChips.push(`<span class="spec-chip mono" title="路径 glob">path: ${esc(p)}</span>`);
+				for (const t of fm.triggers)
+					triggerChips.push(`<span class="spec-chip blue" title="显式触发词">trigger: ${esc(t)}</span>`);
+				for (const k of fm.keywords) triggerChips.push(`<span class="spec-chip" title="关键词">kw: ${esc(k)}</span>`);
+			}
+			metaRows.push(
+				`<div><dt>路由触发</dt><dd>${triggerChips.length ? triggerChips.join("") : '<span class="spec-muted">按正文与标题按需检索</span>'}</dd></div>`,
+			);
+		}
+
+		const readablePaths = new Set([
+			...(catalog.items || []).map((item) => item.path),
+			...(catalog.archived || []).map((item) => item.path),
+		]);
+		const fileFindings = (catalog.findings || []).filter((item) => item.file === file.path);
+		const repoFindings = file.isIndex ? catalog.findings || [] : [];
+		const renderRepoFinding = (f) => {
+			const target = readablePaths.has(f.file)
+				? `<a class="spec-link mono" href="${specLink(f.file)}">${esc(f.file)}:${f.line}</a>`
+				: `<code class="mono">${esc(f.file)}:${f.line}</code>`;
+			return `<li><span class="spec-flag ${f.severity === "error" ? "red" : "amber"}">${f.severity}</span> ${target} ${esc(f.message)}</li>`;
+		};
+		const alertBox =
+			file.parseError || fileFindings.length > 0
+				? `<section class="spec-alert ${file.parseError || fileFindings.some((f) => f.severity === "error") ? "is-error" : "is-warn"}">
+            <strong>${i("alert", 16)}文档体检提示</strong>
+            <ul>
+              ${file.parseError ? `<li><span class="mono">parse</span> ${esc(file.parseError)}</li>` : ""}
+              ${fileFindings
+															.map(
+																(f) =>
+																	`<li><span class="spec-flag ${f.severity === "error" ? "red" : "amber"}">${f.severity}</span> <code class="mono">L${f.line} · ${esc(f.rule)}</code> ${esc(f.message)}</li>`,
+															)
+															.join("")}
+            </ul>
+          </section>`
+				: repoFindings.length > 0
+					? `<section class="spec-alert is-warn">
+              <strong>${i("alert", 16)}全仓体检提醒（${catalog.summary.errors} 错误 / ${catalog.summary.warnings} 提醒）</strong>
+              <ul>${repoFindings.slice(0, 12).map(renderRepoFinding).join("")}</ul>
+            </section>`
+					: "";
+
+		const truncatedBanner = file.truncated
+			? `<div class="spec-alert is-warn"><strong>${i("info", 15)}文档超出 64 KB 展示上限，已截断尾部内容。</strong></div>`
+			: "";
+
+		const contentHtml =
+			ui.specMode === "raw"
+				? `<pre class="codebox output spec-raw"><code>${markedCode(file.raw)}</code></pre>`
+				: `<article class="spec-md">${renderMarkdown(file.isIndex ? file.raw : file.body, file.path)}</article>`;
+
+		return `<div class="focus-inner spec-focus-inner">
+      ${back}
+      <section class="card spec-head">
+        <div class="spec-head-top">
+          <div class="spec-head-title">
+            <div class="spec-tags">${headTags}</div>
+            <h1>${esc(file.title)}</h1>
+          </div>
+          <div class="spec-actions">
+            <div class="spec-mode" role="group" aria-label="文档查看方式">
+              <button type="button" data-spec-mode="rendered" aria-pressed="${ui.specMode === "rendered"}">渲染视图</button>
+              <button type="button" data-spec-mode="raw" aria-pressed="${ui.specMode === "raw"}">原始 Markdown</button>
+            </div>
+            ${copyButton(file.raw, "复制全文")}
+          </div>
+        </div>
+        <div class="spec-path-bar">
+          <span class="spec-path-text mono">${i("file", 14)}<code>${esc(file.path)}</code>${copyButton(file.path, "复制路径")}</span>
+          <span class="spec-stats mono">rev ${esc(file.revision)} · ${file.lines} 行 · ${formatBytes(file.bytes)}</span>
+        </div>
+        ${metaRows.length ? `<dl class="spec-meta">${metaRows.join("")}</dl>` : ""}
+        <p class="spec-readonly-note">${i("eye", 14)}只读浏览；修改、精炼或归档请通过审批人对话、复盘阶段或 spec 仓库提交。</p>
+      </section>
+      ${alertBox}
+      ${truncatedBanner}
+      <section class="card spec-body">${contentHtml}</section>
+    </div>`;
+	}
+
+	/**
+	 * 上线经验(spec)只读浏览双栏视图。
+	 * @param {object} catalog 目录总览
+	 * @param {boolean} narrowFocus 窄屏下是否聚焦到文档阅读区
+	 * @return {string} 页面 HTML
+	 */
+	function specsView(catalog, narrowFocus) {
+		const sum = catalog.summary || { activeCount: 0, archivedCount: 0, totalBytes: 0, errors: 0, warnings: 0 };
+		const healthPill =
+			sum.errors > 0
+				? `<span class="spec-flag red">${sum.errors} 错误${sum.warnings > 0 ? ` · ${sum.warnings} 提醒` : ""}</span>`
+				: sum.warnings > 0
+					? `<span class="spec-flag amber">${sum.warnings} 提醒</span>`
+					: '<span class="spec-flag green">体检通过</span>';
+		return `<div class="desk ${narrowFocus ? "narrow-focus" : ""}">
+      <aside class="inbox spec-inbox">
+        <div class="inbox-head">
+          <h2>上线经验 ${count(sum.activeCount)}</h2>
+          <button type="button" class="textbtn spec-refresh-btn" data-action="refresh-specs" ${loadingSpecs ? "disabled" : ""} title="从远端同步最新 spec">${i("history", 15)}${loadingSpecs ? "同步中…" : "同步刷新"}</button>
+        </div>
+        <div class="spec-sidebar-tools">
+          <div class="spec-summary-bar">
+            ${healthPill}
+            <span class="spec-summary-meta">${formatBytes(sum.totalBytes)}${sum.archivedCount > 0 ? ` · 归档 ${sum.archivedCount}` : ""}${catalog.commit ? ` · <code class="mono">${esc(catalog.commit)}</code>` : ""}</span>
+          </div>
+          ${catalog.syncError || ui.specError ? `<p class="spec-sync-warn">${i("alert", 14)}同步远端失败，当前展示本地缓存</p>` : ""}
+          <label class="query spec-query">${i("search", 16)}<input id="spec-query" type="search" autocomplete="off" aria-label="筛选上线经验" placeholder="筛选标题、路径、job、触发词…" value="${esc(ui.specQuery)}"></label>
+        </div>
+        <div class="inbox-list" id="spec-list-items">${specListHtml(catalog)}</div>
+      </aside>
+      <section class="focus spec-focus">${specReaderHtml(catalog, ui.specPath)}</section>
+    </div>`;
+	}
+
+	/**
 	 * 清闲时以最近结束的真实记录填充值班台，继续保留回看入口。
 	 * @return {string} 另一个样例时刻的空闲画面
 	 */
@@ -1117,7 +1413,7 @@
 			],
 			about: [
 				"只读说明",
-				() => `<div class="about"><p>在这里查看上线状态、检查依据和最近 30 天的助手会话。</p>
+				() => `<div class="about"><p>在这里查看上线状态、检查依据、上线经验（spec）和最近 30 天的助手会话。</p>
         <p>作者确认与审批人批准在 GitLab MR 面板或钉钉卡片中完成。工具结果已打码，单次最多展示 4000 字。</p>
         <h4>键盘操作</h4><p><kbd>/</kbd> 快速查找　<kbd>←</kbd> <kbd>→</kbd> 切换工具　<kbd>Esc</kbd> 返回</p>
         <h4>刷新</h4><p>有新事件时自动刷新，另外每 30 秒同步一次。会话保留 30 天。</p>
@@ -1148,6 +1444,11 @@
 			ui.filters.q = el.value;
 			ui.filters.page = 1;
 			updateResults();
+		}
+		if (el.id === "spec-query" && demo.specCatalog) {
+			ui.specQuery = el.value;
+			const list = $("#spec-list-items");
+			if (list) list.innerHTML = specListHtml(demo.specCatalog);
 		}
 	});
 
@@ -1182,12 +1483,17 @@
 		if (!el || el.disabled) return;
 		if (el.tagName === "A") {
 			if (dialog.open) dialog.close();
-			if (el.hash === location.hash && el.hash.startsWith("#mr/")) {
-				$(".focus").scrollTop = 0;
+			if (el.hash === location.hash && (el.hash.startsWith("#mr/") || el.hash.startsWith("#specs/"))) {
+				const focus = $(".focus");
+				if (focus) focus.scrollTop = 0;
 			}
 			if (el.closest("nav") && el.hash === "#history") {
 				ui.filters = defaultFilters();
 				if (location.hash === "#history") render();
+			}
+			if (el.closest("nav") && el.hash === "#specs") {
+				ui.specQuery = "";
+				if (location.hash === "#specs") render();
 			}
 			return;
 		}
@@ -1239,6 +1545,40 @@
 			ui.filters = defaultFilters();
 			render();
 		}
+		if (d.action === "reset-spec-query") {
+			ui.specQuery = "";
+			render();
+		}
+		if (d.action === "toggle-spec-archive") {
+			ui.specArchiveOpen = !ui.specArchiveOpen;
+			const list = $("#spec-list-items");
+			if (list && demo.specCatalog) list.innerHTML = specListHtml(demo.specCatalog);
+		}
+		if (d.specMode) {
+			ui.specMode = d.specMode;
+			render();
+		}
+		if (d.action === "reload-spec-file") {
+			ui.specFileError = "";
+			render();
+		}
+		if (d.action === "refresh-specs" && typeof demo.specsCatalog === "function" && !loadingSpecs) {
+			loadingSpecs = true;
+			ui.specError = "";
+			ui.specFileError = "";
+			render();
+			demo
+				.specsCatalog(true)
+				.then(() => {
+					loadingSpecs = false;
+					if (ui.page === "specs") render();
+				})
+				.catch((error) => {
+					loadingSpecs = false;
+					ui.specError = String(error?.message || error);
+					if (ui.page === "specs") render();
+				});
+		}
 	});
 
 	document.addEventListener("keydown", (event) => {
@@ -1261,6 +1601,8 @@
 				else location.hash = ui.from;
 			}
 		} else if (event.key === "Escape" && ui.page === "mr") location.hash = "#desk";
+		else if (event.key === "Escape" && ui.page === "specs" && location.hash.startsWith("#specs/"))
+			location.hash = "#specs";
 	});
 
 	/**
@@ -1268,7 +1610,8 @@
 	 * @return {void}
 	 */
 	function render() {
-		const [page, key, seg3, seg4, seg5] = location.hash.slice(1).split("/");
+		const rawHash = location.hash.slice(1);
+		const [page, key, seg3, seg4, seg5] = rawHash.split("/");
 		const sx = $(".inbox-list")?.scrollTop;
 		if (sx != null) ui.lastListScroll = sx;
 		if (dialog.open) dialog.close();
@@ -1281,9 +1624,102 @@
 			ui.key = key;
 			if (ui.project && release.project !== ui.project) ui.project = "";
 		}
+		if (ui.page === "specs") {
+			demo.watch = null;
+			if (prev !== "specs") ui.specError = "";
+			$("#top").innerHTML = header(ui.page);
+			document.title = "上线助手 · 上线经验";
+			if (typeof demo.specsCatalog !== "function") {
+				main.innerHTML = `<div class="empty">${i("book", 22)}<strong>当前未启用上线经验目录</strong></div>`;
+				return;
+			}
+			const hasExplicitSpec = rawHash.startsWith("specs/") && rawHash.length > "specs/".length;
+			let requestedSpec = "";
+			if (hasExplicitSpec) {
+				const rawPath = rawHash.slice("specs/".length);
+				try {
+					requestedSpec = decodeURIComponent(rawPath);
+				} catch {
+					requestedSpec = rawPath;
+				}
+			}
+			if ((!demo.specCatalog || demo.specsDirty) && !loadingSpecs && !ui.specError) {
+				loadingSpecs = true;
+				demo
+					.specsCatalog(false)
+					.then(() => {
+						loadingSpecs = false;
+						if (ui.page === "specs") render();
+					})
+					.catch((error) => {
+						loadingSpecs = false;
+						ui.specError = String(error?.message || error);
+						if (ui.page === "specs") render();
+					});
+			}
+			if (!demo.specCatalog) {
+				main.innerHTML = ui.specError
+					? `<div class="empty">${i("fail", 22)}<strong>读取上线经验目录失败（${esc(ui.specError)}）</strong><button class="textbtn" data-action="refresh-specs">重试</button></div>`
+					: `<div class="empty">${i("load", 22)}正在读取上线经验目录…</div>`;
+				return;
+			}
+			const catalog = demo.specCatalog;
+			const allPaths = new Set([
+				...(catalog.items || []).map((item) => item.path),
+				...(catalog.archived || []).map((item) => item.path),
+			]);
+			let targetPath = requestedSpec;
+			if (!targetPath) {
+				targetPath =
+					(ui.specPath && allPaths.has(ui.specPath) ? ui.specPath : "") ||
+					(allPaths.has("specs/index.md") ? "specs/index.md" : "") ||
+					catalog.items?.[0]?.path ||
+					catalog.archived?.[0]?.path ||
+					"";
+			}
+			if (targetPath && (catalog.archived || []).some((item) => item.path === targetPath)) {
+				ui.specArchiveOpen = true;
+			}
+			if (ui.specPath !== targetPath) ui.specFileError = "";
+			ui.specPath = targetPath;
+			if (
+				targetPath &&
+				allPaths.has(targetPath) &&
+				!demo.cachedSpecFile?.(targetPath) &&
+				loadingSpecFile !== targetPath &&
+				ui.specFileError !== targetPath &&
+				typeof demo.specFile === "function"
+			) {
+				loadingSpecFile = targetPath;
+				demo
+					.specFile(targetPath)
+					.then(() => {
+						loadingSpecFile = "";
+						if (ui.page === "specs") render();
+					})
+					.catch(() => {
+						loadingSpecFile = "";
+						ui.specFileError = targetPath;
+						if (ui.page === "specs") render();
+					});
+			}
+			main.innerHTML = specsView(catalog, hasExplicitSpec);
+			if ($(".inbox-list")) $(".inbox-list").scrollTop = ui.lastListScroll;
+			if (prev !== ui.page) window.scrollTo(0, 0);
+			return;
+		}
 		if (ui.page === "trace") {
 			if (prev !== "trace")
-				ui.from = prev === "history" ? "#history" : prev === "quiet" ? "#quiet" : prev === "mr" ? `#mr/${ui.key}` : "#desk";
+				ui.from =
+					prev === "history"
+						? "#history"
+						: prev === "quiet"
+							? "#quiet"
+							: prev === "specs"
+								? "#specs"
+								: prev === "mr"
+									? `#mr/${ui.key}`
+									: "#desk";
 			ui.session = getSession(key) || demo.incident;
 			if (!ui.session) {
 				location.hash = "#desk";
@@ -1360,6 +1796,13 @@
 			return;
 		}
 		pendingRender = false;
+		// 上线经验页不因 30 秒 /api/state 心跳整页重绘,避免打断阅读滚动;仅更新时间或响应 spec 变更事件
+		if (ui.page === "specs") {
+			const syncTime = $(".sync time");
+			if (syncTime) syncTime.textContent = time(demo.now, true);
+			if (demo.specsDirty && !loadingSpecs) render();
+			return;
+		}
 		// 会话回放保留选中的调用,刷新只换内容
 		const current = activeSession();
 		if (ui.page === "trace" && current && location.hash.startsWith("#trace/"))

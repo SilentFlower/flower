@@ -1444,3 +1444,421 @@ describe("Spec 工具展示目标与值班台摘要", () => {
 		]);
 	});
 });
+
+describe("上线经验(spec)只读接口与前端 #specs 视图", () => {
+	let dir: string;
+	let server: Server;
+	let base: string;
+	let now: number;
+	let activity: ActivityHub;
+	let catalogCalls: number;
+	let catalogRefreshFlags: Array<boolean | undefined>;
+
+	const sampleCatalog = () => ({
+		updatedAt: now,
+		commit: "8a2160f",
+		summary: { activeCount: 2, archivedCount: 1, totalBytes: 2048, errors: 0, warnings: 1 },
+		items: [
+			{
+				path: "specs/index.md",
+				group: "index",
+				title: "上线经验 spec 索引",
+				isIndex: true,
+				stages: [] as Array<"analyze" | "pre-merge" | "pre-deploy" | "observe" | "retro">,
+				projects: [] as string[],
+				jobs: [] as string[],
+				paths: [] as string[],
+				keywords: [] as string[],
+				triggers: [] as string[],
+				lines: 20,
+				bytes: 600,
+				errors: 0,
+				warnings: 0,
+				revision: "rev-idx",
+			},
+			{
+				path: "specs/platform/workflow-pending.md",
+				group: "platform",
+				title: "Workflow 校验后核对新版副本",
+				isIndex: false,
+				kind: "sop",
+				priority: "high",
+				stages: ["observe", "retro"] as Array<"analyze" | "pre-merge" | "pre-deploy" | "observe" | "retro">,
+				projects: ["digital-ai-projects/xhgj-ai-platform"],
+				jobs: ["deploy-submit-workflow"],
+				paths: [] as string[],
+				keywords: ["API_TOKEN=metaSecret"] as string[],
+				triggers: ["Pending", "慢退出", "DB_PASSWORD=triggerSecret"],
+				lines: 42,
+				bytes: 1448,
+				errors: 0,
+				warnings: 1,
+				revision: "rev-wf",
+			},
+		],
+		archived: [
+			{
+				path: "specs/archive/sprite/chat-timeout-config.md",
+				group: "sprite",
+				title: "旧版流式超时配置",
+				lines: 18,
+				bytes: 512,
+				revision: "rev-arch",
+			},
+		],
+		findings: [
+			{
+				file: "specs/platform/workflow-pending.md",
+				line: 12,
+				severity: "warn" as const,
+				rule: "size-budget" as const,
+				message: "示例提醒信息",
+			},
+		],
+	});
+
+	const files: Record<
+		string,
+		{
+			path: string;
+			group: string;
+			title: string;
+			isIndex: boolean;
+			archived: boolean;
+			revision: string;
+			lines: number;
+			bytes: number;
+			truncated: boolean;
+			raw: string;
+			body: string;
+			frontmatter?: {
+				kind?: string;
+				priority?: string;
+				stages: Array<"analyze" | "pre-merge" | "pre-deploy" | "observe" | "retro">;
+				projects: string[];
+				jobs: string[];
+				paths: string[];
+				keywords: string[];
+				triggers: string[];
+			};
+		}
+	> = {
+		"specs/index.md": {
+			path: "specs/index.md",
+			group: "index",
+			title: "上线经验 spec 索引",
+			isIndex: true,
+			archived: false,
+			revision: "rev-idx",
+			lines: 20,
+			bytes: 600,
+			truncated: false,
+			raw: "# 上线经验 spec 索引\n\n| 文档 | 说明 |\n| --- | --- |\n| [workflow-pending.md](./platform/workflow-pending.md) | 核对新版副本 |\n",
+			body:
+				"# 上线经验 spec 索引\n\n| 文档 | 说明 |\n| --- | --- |\n| [workflow-pending.md](./platform/workflow-pending.md) | 核对新版副本 |\n",
+		},
+		"specs/platform/workflow-pending.md": {
+			path: "specs/platform/workflow-pending.md",
+			group: "platform",
+			title: "Workflow 校验后核对新版副本",
+			isIndex: false,
+			archived: false,
+			revision: "rev-wf",
+			lines: 42,
+			bytes: 1448,
+			truncated: false,
+			raw: "---\ntitle: Workflow 校验后核对新版副本\nstages: [observe, retro]\n---\n## 步骤\n- 核对 `ai-xhgj-workflow` 副本\n- 参考 [索引](../index.md)\n- DB_PASSWORD=supersecret\n- [恶意](javascript:alert(1)) <script>alert(1)</script>\n",
+			body:
+				"## 步骤\n- 核对 `ai-xhgj-workflow` 副本\n- 参考 [索引](../index.md)\n- DB_PASSWORD=supersecret\n- [恶意](javascript:alert(1)) <script>alert(1)</script>\n",
+			frontmatter: {
+				kind: "sop",
+				priority: "high",
+				stages: ["observe", "retro"],
+				projects: ["digital-ai-projects/xhgj-ai-platform"],
+				jobs: ["deploy-submit-workflow"],
+				paths: [],
+				keywords: ["API_TOKEN=metaSecret"],
+				triggers: ["Pending", "慢退出", "DB_PASSWORD=triggerSecret"],
+			},
+		},
+		"specs/archive/sprite/chat-timeout-config.md": {
+			path: "specs/archive/sprite/chat-timeout-config.md",
+			group: "sprite",
+			title: "旧版流式超时配置",
+			isIndex: false,
+			archived: true,
+			revision: "rev-arch",
+			lines: 18,
+			bytes: 512,
+			truncated: false,
+			raw: "---\ntitle: 旧版流式超时配置\n---\n已归档内容。\n",
+			body: "已归档内容。\n",
+		},
+	};
+
+	beforeEach(async () => {
+		dir = mkdtempSync(join(tmpdir(), "ra-specs-page-"));
+		now = AT.getTime();
+		activity = new ActivityHub();
+		catalogCalls = 0;
+		catalogRefreshFlags = [];
+		const store = new FileSessionStore(join(dir, "sessions"));
+		const handler = createStatusPage({
+			overview: async () => [{ project: "g/app", releases: [] }],
+			queue: () => ({}),
+			store,
+			activity,
+			now: () => now,
+			specs: {
+				catalog: async (opts) => {
+					catalogCalls += 1;
+					catalogRefreshFlags.push(opts?.refresh);
+					return sampleCatalog();
+				},
+				file: async (specPath) => files[specPath],
+			},
+		});
+		server = createServer(async (req, res) => {
+			if (await handler(req, res)) return;
+			res.writeHead(404).end();
+		});
+		await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+		base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+	});
+
+	afterEach(async () => {
+		await new Promise<void>((done) => server.close(() => done()));
+		rmSync(dir, { recursive: true, force: true });
+	});
+
+	it("GET /api/specs 支持 30 秒缓存、?refresh=1 强刷、SSE spec 写入失效与 405 拒绝写方法", async () => {
+		const res1 = await fetch(`${base}/api/specs`);
+		expect(res1.status).toBe(200);
+		const body1 = (await res1.json()) as {
+			commit: string;
+			items: Array<{ path: string; keywords: string[]; triggers: string[] }>;
+			archived: Array<{ path: string }>;
+		};
+		expect(body1.commit).toBe("8a2160f");
+		expect(body1.items).toHaveLength(2);
+		expect(body1.archived).toHaveLength(1);
+		// 结构化元数据(keywords / triggers)同样经 maskSensitive 脱敏
+		expect(JSON.stringify(body1)).not.toContain("metaSecret");
+		expect(JSON.stringify(body1)).not.toContain("triggerSecret");
+		expect(body1.items[1]?.keywords).toEqual(["API_TOKEN=***"]);
+		expect(body1.items[1]?.triggers).toContain("DB_PASSWORD=***");
+		expect(catalogCalls).toBe(1);
+		expect(catalogRefreshFlags).toEqual([true]);
+
+		// 30 秒内命中缓存
+		now += 10_000;
+		expect((await fetch(`${base}/api/specs`)).status).toBe(200);
+		expect(catalogCalls).toBe(1);
+
+		// ?refresh=1 绕过缓存
+		expect((await fetch(`${base}/api/specs?refresh=1`)).status).toBe(200);
+		expect(catalogCalls).toBe(2);
+
+		// 收到 release_update_spec 工具结果后自动失效缓存
+		activity.publishRuntime(
+			{ sessionId: "s-1", project: "g/app", iid: 1, stage: "retro", startedAt: AT.toISOString() },
+			{
+				type: "tool_result",
+				sessionId: "s-1",
+				sequence: 1,
+				at: now,
+				requestId: "r-1",
+				toolCallId: "tc-1",
+				toolName: "release_update_spec",
+				text: ["已提交"],
+				isError: false,
+			},
+		);
+		expect((await fetch(`${base}/api/specs`)).status).toBe(200);
+		expect(catalogCalls).toBe(3);
+
+		// 写方法一律拒绝
+		const postRes = await fetch(`${base}/api/specs`, { method: "POST" });
+		expect(postRes.status).toBe(405);
+	});
+
+	it("GET /api/specs/file 严格校验路径、脱敏敏感赋值、支持查阅归档文档并在未配置时返回 404", async () => {
+		const okRes = await fetch(`${base}/api/specs/file?path=${encodeURIComponent("specs/platform/workflow-pending.md")}`);
+		expect(okRes.status).toBe(200);
+		const wf = (await okRes.json()) as {
+			raw: string;
+			body: string;
+			archived: boolean;
+			frontmatter?: { keywords: string[]; triggers: string[] };
+		};
+		expect(wf.archived).toBe(false);
+		expect(wf.raw).not.toContain("supersecret");
+		expect(wf.body).toContain("DB_PASSWORD=***");
+		expect(JSON.stringify(wf.frontmatter)).not.toContain("metaSecret");
+		expect(JSON.stringify(wf.frontmatter)).not.toContain("triggerSecret");
+		expect(wf.frontmatter?.keywords).toEqual(["API_TOKEN=***"]);
+		expect(wf.frontmatter?.triggers).toContain("DB_PASSWORD=***");
+
+		const archRes = await fetch(
+			`${base}/api/specs/file?path=${encodeURIComponent("specs/archive/sprite/chat-timeout-config.md")}`,
+		);
+		expect(archRes.status).toBe(200);
+		expect(((await archRes.json()) as { archived: boolean }).archived).toBe(true);
+
+		// 非法/穿越/缺失路径返回 400
+		expect((await fetch(`${base}/api/specs/file`)).status).toBe(400);
+		expect((await fetch(`${base}/api/specs/file?path=${encodeURIComponent("../etc/passwd")}`)).status).toBe(400);
+		expect((await fetch(`${base}/api/specs/file?path=${encodeURIComponent("specs/a/../b.md")}`)).status).toBe(400);
+		expect((await fetch(`${base}/api/specs/file?path=${encodeURIComponent("README.md")}`)).status).toBe(400);
+
+		// 合法但不存在返回 404
+		expect((await fetch(`${base}/api/specs/file?path=${encodeURIComponent("specs/missing.md")}`)).status).toBe(404);
+
+		// 未配置 specs 数据源时返回 404 not_configured
+		const bareHandler = createStatusPage({
+			overview: async () => [],
+			queue: () => ({}),
+			store: new FileSessionStore(join(dir, "sessions-bare")),
+			activity: new ActivityHub(),
+		});
+		const bareServer = createServer(async (req, res) => {
+			await bareHandler(req, res);
+		});
+		await new Promise<void>((done) => bareServer.listen(0, "127.0.0.1", done));
+		try {
+			const bareBase = `http://127.0.0.1:${(bareServer.address() as AddressInfo).port}`;
+			const r = await fetch(`${bareBase}/api/specs`);
+			expect(r.status).toBe(404);
+			expect(await r.json()).toEqual({ error: "not_configured" });
+		} finally {
+			await new Promise<void>((done) => bareServer.close(() => done()));
+		}
+	});
+
+	it("前端 #specs 视图展示只读目录树、安全渲染 Markdown 表格与相对链接并中和 XSS 载荷", async () => {
+		const catalog = sampleCatalog();
+		const top = { innerHTML: "" };
+		const main = { innerHTML: "" };
+		const dialog = { innerHTML: "", open: false, addEventListener: vi.fn(), showModal: vi.fn(), close: vi.fn() };
+		const nodes: Record<string, unknown> = { "#top": top, "#main": main, "#dialog": dialog };
+		const events = new EventEmitter();
+		const addEventListener = events.on.bind(events);
+		const location = { hash: "#specs" };
+		const scripts = await Promise.all(
+			["icons", "view", "app"].map(async (name) => (await fetch(`${base}/assets/${name}.js`)).text()),
+		);
+
+		runInNewContext(scripts.join("\n"), {
+			location,
+			window: { addEventListener, scrollTo: vi.fn() },
+			document: {
+				title: "",
+				activeElement: null,
+				addEventListener,
+				querySelector: (key: string) => nodes[key] ?? null,
+			},
+			demo: {
+				now,
+				day: 86_400_000,
+				projects: ["app"],
+				releases: [],
+				sessions: [],
+				stages: { release: "主协调", analyze: "变更分析", observe: "线上观察", retro: "复盘" },
+				labels: { done: "已上线" },
+				sessionLabels: { running: "运行中", done: "已完成", failed: "失败" },
+				specCatalog: catalog,
+				specsDirty: false,
+				specsCatalog: async () => catalog,
+				specFile: async (p: string) => files[p],
+				cachedSpecFile: (p: string) => files[p] ?? null,
+				onUpdate: (refresh: () => void) => events.on("update", refresh),
+			},
+		});
+
+		// 1. 顶栏出现「上线经验」且处于激活态,默认打开 specs/index.md 并把表格内相对链接改写为站内 #specs/... 跳转
+		expect(top.innerHTML).toContain('href="#specs" aria-current="page"');
+		expect(top.innerHTML).toContain("上线经验");
+		expect(main.innerHTML).toContain("上线经验 spec 索引");
+		expect(main.innerHTML).toContain("历史归档 (archive)");
+		expect(main.innerHTML).toContain("<table>");
+		expect(main.innerHTML).toContain(`href="#specs/${encodeURIComponent("specs/platform/workflow-pending.md")}"`);
+
+		// 2. 切到具体 spec:展示元数据、体检提醒,渲染相对 ../index.md 链接,并彻底中和 javascript: 与 <script>
+		location.hash = `#specs/${encodeURIComponent("specs/platform/workflow-pending.md")}`;
+		events.emit("hashchange");
+		expect(main.innerHTML).toContain("deploy-submit-workflow");
+		expect(main.innerHTML).toContain("trigger: Pending");
+		expect(main.innerHTML).toContain("示例提醒信息");
+		expect(main.innerHTML).toContain(`href="#specs/${encodeURIComponent("specs/index.md")}"`);
+		expect(main.innerHTML).not.toContain("<script>");
+		expect(main.innerHTML).toContain("&lt;script&gt;alert(1)&lt;/script&gt;");
+		const articleMatch = /<article class="spec-md">([\s\S]*?)<\/article>/.exec(main.innerHTML);
+		expect(articleMatch?.[1]).toBeDefined();
+		expect(articleMatch?.[1]).not.toContain("javascript:");
+		expect(articleMatch?.[1]).not.toContain("<script>");
+		expect(main.innerHTML).not.toContain('href="javascript:');
+		expect(main.innerHTML).toContain("只读浏览");
+	});
+
+	it("data.js 并发刷新守卫:在途 /api/specs 响应晚于 SSE spec 变更到达时保留 specsDirty 不丢更新", async () => {
+		const dataScript = await (await fetch(`${base}/assets/data.js`)).text();
+		let resolveCatalog!: (value: { ok: boolean; status: number; json: () => Promise<unknown> }) => void;
+		let streamInstance: { onmessage?: (event: { data: string }) => void } | undefined;
+
+		class FakeEventSource {
+			onmessage?: (event: { data: string }) => void;
+			constructor() {
+				streamInstance = this;
+			}
+		}
+
+		const ctx = runInNewContext(`${dataScript}\n;demo;`, {
+			document: {
+				currentScript: { dataset: { scripts: "" } },
+				getElementById: () => ({ innerHTML: "" }),
+				createElement: () => ({}),
+				body: { appendChild: () => {} },
+			},
+			EventSource: FakeEventSource,
+			setInterval: () => 0,
+			setTimeout,
+			clearTimeout,
+			console,
+			fetch: (url: string) => {
+				if (url === "/api/state") {
+					return Promise.resolve({
+						ok: true,
+						status: 200,
+						json: async () => ({ now, projects: ["g/app"], queue: {}, releases: [], sessions: [] }),
+					});
+				}
+				if (url === "/api/specs") {
+					return new Promise((resolve) => {
+						resolveCatalog = resolve;
+					});
+				}
+				throw new Error(`unexpected fetch ${url}`);
+			},
+		}) as {
+			ready: Promise<void>;
+			specsDirty: boolean;
+			specsCatalog: (refresh?: boolean) => Promise<unknown>;
+		};
+
+		await ctx.ready;
+		const inflight = ctx.specsCatalog(false);
+		// 在 /api/specs 仍在途时收到 SSE spec 更新事件
+		streamInstance?.onmessage?.({
+			data: JSON.stringify({
+				kind: "runtime",
+				event: { type: "tool_result", toolName: "release_update_spec" },
+			}),
+		});
+		expect(ctx.specsDirty).toBe(true);
+
+		// 旧的在途响应随后返回,不得把 specsDirty 误清成 false
+		resolveCatalog({ ok: true, status: 200, json: async () => sampleCatalog() });
+		await inflight;
+		expect(ctx.specsDirty).toBe(true);
+	});
+});

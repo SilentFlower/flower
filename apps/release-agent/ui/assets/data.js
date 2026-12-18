@@ -65,9 +65,20 @@ const demo = (() => {
 		onUpdate: (fn) => listeners.add(fn),
 		detail,
 		subagentDetail,
+		specCatalog: null,
+		specsDirty: false,
+		specsCatalog,
+		specFile,
+		cachedSpecFile: (path) => specFiles.get(path) || null,
 		refresh: () => schedule(0),
 		watch: null,
 	};
+
+	let specCatalogPending = null;
+	let specDirtySeq = 0;
+	let specRevisionMap = new Map();
+	const specFiles = new Map();
+	const specFilePending = new Map();
 
 	const short = (path) => String(path).split("/").pop();
 	// 工具名与结束原因来自模型输出,只保留标识符字符,页面里可以直接拼接
@@ -398,6 +409,69 @@ const demo = (() => {
 		return child;
 	}
 
+	/**
+	 * 只读拉取 `specs/` 目录清单与体检汇总(支持手动强制同步远端)。
+	 * @param {boolean} refresh 是否强制绕过服务端 30 秒缓存同步远端
+	 * @return {Promise<object>} 目录总览
+	 */
+	function specsCatalog(refresh = false) {
+		if (!refresh && !data.specsDirty && data.specCatalog) return Promise.resolve(data.specCatalog);
+		if (refresh) {
+			specCatalogPending = null;
+			specFiles.clear();
+			specFilePending.clear();
+		}
+		if (specCatalogPending) return specCatalogPending;
+		const seqAtStart = specDirtySeq;
+		const url = refresh ? "/api/specs?refresh=1" : "/api/specs";
+		const pending = fetch(url, { cache: "no-store" })
+			.then(async (response) => {
+				if (!response.ok) throw new Error(`HTTP ${response.status}`);
+				const catalog = await response.json();
+				const nextRev = new Map();
+				for (const item of catalog.items || []) nextRev.set(item.path, item.revision);
+				for (const item of catalog.archived || []) nextRev.set(item.path, item.revision);
+				for (const [path, file] of specFiles.entries()) {
+					if (!nextRev.has(path) || nextRev.get(path) !== file.revision) specFiles.delete(path);
+				}
+				specRevisionMap = nextRev;
+				data.specCatalog = catalog;
+				// 若请求在途期间又收到新的 spec 变更 SSE,保留 specsDirty 让页面补拉最新目录
+				data.specsDirty = specDirtySeq !== seqAtStart;
+				return catalog;
+			})
+			.finally(() => {
+				if (specCatalogPending === pending) specCatalogPending = null;
+			});
+		specCatalogPending = pending;
+		return pending;
+	}
+
+	/**
+	 * 只读拉取单篇 spec 全文与元数据(按 revision 命中前端缓存)。
+	 * @param {string} path 相对仓库路径(如 `specs/platform/workflow-pending.md`)
+	 * @return {Promise<object>} 单篇文档详情
+	 */
+	function specFile(path) {
+		const cached = specFiles.get(path);
+		const expectedRev = specRevisionMap.get(path);
+		if (cached && (!expectedRev || cached.revision === expectedRev)) return Promise.resolve(cached);
+		const existing = specFilePending.get(path);
+		if (existing) return existing;
+		const pending = fetch(`/api/specs/file?path=${encodeURIComponent(path)}`, { cache: "no-store" })
+			.then(async (response) => {
+				if (!response.ok) throw new Error(`HTTP ${response.status}`);
+				const file = await response.json();
+				specFiles.set(path, file);
+				return file;
+			})
+			.finally(() => {
+				if (specFilePending.get(path) === pending) specFilePending.delete(path);
+			});
+		specFilePending.set(path, pending);
+		return pending;
+	}
+
 	let timer = 0;
 	let busy = false;
 
@@ -449,7 +523,22 @@ const demo = (() => {
 		}
 		// 有新事件时重取;另外每 30 秒刷新一次,让「已等多久」之类的时长跟着走
 		const stream = new EventSource("/api/stream");
-		stream.onmessage = () => schedule();
+		stream.onmessage = (event) => {
+			try {
+				const item = JSON.parse(event.data || "{}");
+				if (
+					item.kind === "runtime" &&
+					item.event?.type === "tool_result" &&
+					(item.event.toolName === "release_update_spec" || item.event.toolName === "release_archive_spec")
+				) {
+					specDirtySeq += 1;
+					data.specsDirty = true;
+				}
+			} catch {
+				// 忽略心跳或非 JSON 帧
+			}
+			schedule();
+		};
 		setInterval(() => schedule(0), 30000);
 	}
 

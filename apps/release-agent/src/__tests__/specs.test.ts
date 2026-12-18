@@ -17,12 +17,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
+	buildSpecCatalog,
+	buildSpecFileContent,
 	collectIndexDescriptions,
 	computeSpecRevision,
 	findSpecs,
 	formatSpecFindMarkdown,
 	formatSpecLintReport,
 	globToRegExp,
+	isValidSpecPath,
 	lintSpecs,
 	parseFrontMatter,
 	parseSpec,
@@ -515,6 +518,123 @@ describe("SpecRepo (真实 git 裸仓)", () => {
 			expect(await repo.readSpec("specs/archive/rollback-case.md")).toBeUndefined();
 		} finally {
 			rmSync(hookPath, { force: true });
+		}
+	});
+
+	it("catalog 与 readFullSpec 只读输出目录分组、归档清单、体检计数与全文(含 64 KB 截断与路径校验)", async () => {
+		expect(isValidSpecPath("specs/platform/workflow-pending.md")).toBe(true);
+		expect(isValidSpecPath("specs/archive/old.md")).toBe(true);
+		expect(isValidSpecPath("specs/../etc/passwd.md")).toBe(false);
+		expect(isValidSpecPath("README.md")).toBe(false);
+
+		const catalog = buildSpecCatalog(
+			[
+				{
+					path: "specs/index.md",
+					content: "# 上线经验索引\n- [基线](./general/base.md)\n- [工作流](./platform/wf.md)\n",
+				},
+				{
+					path: "specs/platform/wf.md",
+					content:
+						"---\ntitle: 工作流慢退出\nkind: sop\nstages: [observe]\njobs: [deploy-submit-wf]\ntriggers: [Pending]\n---\n## 步骤\n核对副本。\n",
+				},
+				{
+					path: "specs/general/base.md",
+					content: "---\ntitle: 通用基线\nstages: [analyze]\n---\n## 规则\n每次都加载。\n",
+				},
+				{
+					path: "specs/broken/bad.md",
+					content: "---\nstages: [unknown_stage]\n---\n缺标题。\n",
+				},
+				{
+					path: "specs/上线检查.md",
+					content: "---\ntitle: 中文文件名\nstages: [analyze]\n---\n不符合 ASCII 路径规范。\n",
+				},
+				{
+					path: "specs/archive/sprite/old-rule.md",
+					content: "---\ntitle: 旧规则\nstages: [analyze]\n---\n已归档正文。\n",
+				},
+			],
+			{ projects: ["digital-ai-projects/xhgj-ai-platform"] },
+			{ updatedAt: 1700000000000, commit: "abc1234" },
+		);
+
+		expect(catalog.commit).toBe("abc1234");
+		expect(catalog.summary.activeCount).toBe(4);
+		expect(catalog.summary.archivedCount).toBe(1);
+		expect(catalog.summary.errors).toBeGreaterThan(0);
+		// 不合规路径不进入可点击目录,但在 findings 明确产出 invalid-path 诊断
+		expect(catalog.items.some((item) => item.path === "specs/上线检查.md")).toBe(false);
+		expect(catalog.findings.some((f) => f.file === "specs/上线检查.md" && f.rule === "invalid-path")).toBe(true);
+		// 排序: index -> general -> 其它字母序
+		expect(catalog.items.map((item) => item.path)).toEqual([
+			"specs/index.md",
+			"specs/general/base.md",
+			"specs/broken/bad.md",
+			"specs/platform/wf.md",
+		]);
+		expect(catalog.items[0]?.isIndex).toBe(true);
+		expect(catalog.items[2]?.parseError).toContain("title");
+		expect(catalog.items[3]?.triggers).toEqual(["Pending"]);
+		expect(catalog.archived).toHaveLength(1);
+		expect(catalog.archived[0]).toMatchObject({
+			path: "specs/archive/sprite/old-rule.md",
+			group: "sprite",
+			title: "旧规则",
+		});
+
+		const huge = `---\ntitle: 超大文档\nstages: [analyze]\n---\n${"甲".repeat(30_000)}\n`;
+		const hugeFile = buildSpecFileContent("specs/huge.md", huge);
+		expect(hugeFile.truncated).toBe(true);
+		expect(Buffer.byteLength(hugeFile.raw, "utf8")).toBeLessThanOrEqual(64 * 1024);
+
+		// 独立裸仓自包含验证:不依赖前序用例状态,单独按名称运行也能通过
+		const isolatedRoot = mkdtempSync(join(tmpdir(), "ra-specs-catalog-"));
+		try {
+			const isolatedRemote = join(isolatedRoot, "remote.git");
+			execSync(`git init --bare -b main "${isolatedRemote}"`, { stdio: "ignore" });
+			const seed = join(isolatedRoot, "seed");
+			execSync(`git clone -q "${isolatedRemote}" "${seed}"`, { stdio: "ignore" });
+			execSync('git -c user.name=t -c user.email=t@t commit --allow-empty -q -m "init"', { cwd: seed });
+			execSync("git push -q origin HEAD:main", { cwd: seed });
+
+			const repo = new SpecRepo(join(isolatedRoot, "clone-catalog"), isolatedRemote, "main", "token");
+			await repo.sync();
+			const created = await repo.commitSpecWithReport({
+				path: "specs/sample.md",
+				content: "---\ntitle: 独立归档样例\nstages: [observe]\n---\n归档样例正文。\n",
+				reason: "新增样例",
+				expectedRevision: "none",
+			});
+			await repo.commitSpecWithReport({
+				path: "specs/index.md",
+				content: "# 独立索引\n- [规则](./sample.md)\n",
+				reason: "初始化索引",
+				expectedRevision: "none",
+			});
+			await repo.archiveSpec({
+				path: "specs/sample.md",
+				reason: "验证归档目录读取",
+				expectedRevision: created.revision,
+			});
+
+			const liveCatalog = await repo.catalog();
+			expect(liveCatalog.commit).toMatch(/^[0-9a-f]{7,}$/);
+			expect(liveCatalog.items.some((item) => item.path === "specs/index.md")).toBe(true);
+			expect(liveCatalog.archived.some((item) => item.path === "specs/archive/sample.md")).toBe(true);
+
+			const archivedFull = await repo.readFullSpec("specs/archive/sample.md");
+			expect(archivedFull).toMatchObject({
+				path: "specs/archive/sample.md",
+				archived: true,
+				isIndex: false,
+				truncated: false,
+			});
+			expect(archivedFull?.raw).toContain("归档样例正文");
+			expect(await repo.readFullSpec("specs/not-exists.md")).toBeUndefined();
+			await expect(repo.readFullSpec("../secrets.md")).rejects.toThrow("specs/");
+		} finally {
+			rmSync(isolatedRoot, { recursive: true, force: true });
 		}
 	});
 });

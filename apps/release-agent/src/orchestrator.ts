@@ -88,7 +88,9 @@ import {
 	routeSpecMatches,
 	type Spec,
 	type SpecArchiveResult,
+	type SpecCatalog,
 	type SpecCommitResult,
+	type SpecFileContent,
 	type SpecLintContext,
 	type SpecLintReport,
 	type SpecReadResult,
@@ -104,6 +106,8 @@ export interface SpecSource {
 	load(): Promise<{ index: string; specs: Spec[] }>;
 	readSpec(path: string, startLine?: number, endLine?: number): Promise<SpecReadResult | undefined>;
 	lint(context?: SpecLintContext): Promise<SpecLintReport>;
+	catalog(context?: SpecLintContext): Promise<SpecCatalog>;
+	readFullSpec(path: string): Promise<SpecFileContent | undefined>;
 	commitSpec(input: {
 		path: string;
 		content: string;
@@ -652,6 +656,49 @@ export class Orchestrator {
 			result.push({ project: project.path, releases });
 		}
 		return result;
+	}
+
+	/**
+	 * 运行状态网页只读浏览 `specs/` 目录与体检汇总(经 `specLane` 串行,避免与后台 git 操作冲突)
+	 *
+	 * @param options `refresh !== false` 时先同步远端(瞬态失败时降级读本地副本并附带 `syncError`)
+	 * @returns spec 目录总览
+	 */
+	async specCatalog(options: { refresh?: boolean } = {}): Promise<SpecCatalog> {
+		const config = this.deps.config();
+		const context = this.specLintContext(config);
+		return this.specLane.push(async () => {
+			let syncError: string | undefined;
+			if (options.refresh !== false) {
+				try {
+					await this.deps.specs.sync();
+				} catch (error) {
+					syncError = error instanceof Error ? error.message : String(error);
+					console.warn("[release-agent] 刷新 spec 仓库失败,尝试读取本地副本:", syncError);
+				}
+			}
+			try {
+				const catalog = await this.deps.specs.catalog(context);
+				return {
+					...catalog,
+					updatedAt: this.now().getTime(),
+					...(syncError ? { syncError } : {}),
+				};
+			} catch (error) {
+				if (syncError) throw new Error(`同步 spec 仓库失败:${syncError}`);
+				throw error;
+			}
+		});
+	}
+
+	/**
+	 * 运行状态网页只读查阅单篇 spec 原文与元数据(支持 `specs/archive/`,经 `specLane` 串行)
+	 *
+	 * @param specPath 相对仓库路径
+	 * @returns 文档全文与元数据;不存在返回 undefined
+	 */
+	async specFile(specPath: string): Promise<SpecFileContent | undefined> {
+		return this.specLane.push(() => this.deps.specs.readFullSpec(specPath));
 	}
 
 	/**

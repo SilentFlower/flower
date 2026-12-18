@@ -241,6 +241,18 @@ const noSpecs: SpecSource = {
 	async lint() {
 		return { ok: true, scannedFiles: 0, totalBytes: 0, errors: 0, warnings: 0, files: [], findings: [] };
 	},
+	async catalog() {
+		return {
+			updatedAt: 0,
+			summary: { activeCount: 0, archivedCount: 0, totalBytes: 0, errors: 0, warnings: 0 },
+			items: [],
+			archived: [],
+			findings: [],
+		};
+	},
+	async readFullSpec() {
+		return undefined;
+	},
 	async commitSpec() {
 		return "commit";
 	},
@@ -2023,6 +2035,81 @@ describe("编排", () => {
 			} finally {
 				rmSync(tmp, { recursive: true, force: true });
 			}
+		});
+
+		it("specCatalog 与 specFile 经 specLane 串行读取,同步瞬态失败时降级返回本地目录并附带 syncError", async () => {
+			let shouldFailSync = false;
+			let syncCount = 0;
+			const specs: SpecSource = {
+				...noSpecs,
+				async sync() {
+					syncCount += 1;
+					if (shouldFailSync) throw new Error("gitlab unreachable");
+				},
+				async catalog(context) {
+					expect(context?.projects).toContain(PROJECT);
+					return {
+						updatedAt: 1,
+						commit: "8a2160f",
+						summary: { activeCount: 1, archivedCount: 0, totalBytes: 120, errors: 0, warnings: 0 },
+						items: [
+							{
+								path: "specs/index.md",
+								group: "index",
+								title: "索引",
+								isIndex: true,
+								stages: [],
+								projects: [],
+								jobs: [],
+								paths: [],
+								keywords: [],
+								triggers: [],
+								lines: 5,
+								bytes: 120,
+								errors: 0,
+								warnings: 0,
+								revision: "rev-1",
+							},
+						],
+						archived: [],
+						findings: [],
+					};
+				},
+				async readFullSpec(path) {
+					if (path !== "specs/index.md") return undefined;
+					return {
+						path,
+						group: "index",
+						title: "索引",
+						isIndex: true,
+						archived: false,
+						revision: "rev-1",
+						lines: 5,
+						bytes: 120,
+						truncated: false,
+						raw: "# 索引\n",
+						body: "# 索引\n",
+					};
+				},
+			};
+			const fixedNow = new Date("2026-12-18T10:00:00Z");
+			const orch = orchestrator(fakeSandbox(), undefined, { specs, now: () => fixedNow });
+
+			const ok = await orch.specCatalog();
+			expect(syncCount).toBe(1);
+			expect(ok.updatedAt).toBe(fixedNow.getTime());
+			expect(ok.syncError).toBeUndefined();
+			expect(ok.items).toHaveLength(1);
+
+			shouldFailSync = true;
+			const degraded = await orch.specCatalog({ refresh: true });
+			expect(syncCount).toBe(2);
+			expect(degraded.syncError).toContain("gitlab unreachable");
+			expect(degraded.items).toHaveLength(1);
+
+			const file = await orch.specFile("specs/index.md");
+			expect(file?.raw).toBe("# 索引\n");
+			expect(await orch.specFile("specs/missing.md")).toBeUndefined();
 		});
 	});
 

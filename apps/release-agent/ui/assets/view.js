@@ -496,6 +496,340 @@ const view = (() => {
 		};
 	}
 
+	const formatBytes = (bytes) => {
+		const n = Number(bytes) || 0;
+		return n < 1024 ? `${n} B` : `${(n / 1024).toFixed(1)} KB`;
+	};
+
+	/**
+	 * 按目录、标题、路径、job、触发词等筛选 spec 项。
+	 * @param {object} item 目录项
+	 * @param {string} q 查询词
+	 * @return {boolean} 是否匹配
+	 */
+	const matchSpec = (item, q) => {
+		const nq = norm(q);
+		if (!nq) return true;
+		const bag = [
+			item.path,
+			item.group,
+			item.title,
+			item.kind || "",
+			...(item.stages || []),
+			...(item.projects || []),
+			...(item.jobs || []),
+			...(item.paths || []),
+			...(item.triggers || []),
+			...(item.keywords || []),
+		].join(" ");
+		return norm(bag).includes(nq);
+	};
+
+	/**
+	 * 将 Markdown 相对链接解析为合法的 `specs/.../*.md` 路径;越界或非 spec 链接返回 null。
+	 * @param {string} currentPath 当前 spec 路径
+	 * @param {string} href 链接目标
+	 * @return {string|null} 归一化路径
+	 */
+	function resolveSpecHref(currentPath, href) {
+		const cleaned = String(href || "")
+			.split("#")[0]
+			.split("?")[0]
+			.trim();
+		if (!cleaned || cleaned.startsWith("#") || /^[a-z][a-z0-9+.-]*:/i.test(cleaned) || cleaned.startsWith("//")) {
+			return null;
+		}
+		const baseParts = cleaned.startsWith("/")
+			? []
+			: String(currentPath || "specs/index.md")
+					.split("/")
+					.slice(0, -1);
+		const rawParts = (cleaned.startsWith("/") ? cleaned.slice(1) : cleaned).split("/");
+		const stack = [...baseParts];
+		for (const part of rawParts) {
+			if (!part || part === ".") continue;
+			if (part === "..") {
+				if (stack.length === 0) return null;
+				stack.pop();
+				continue;
+			}
+			stack.push(part);
+		}
+		const resolved = stack.join("/");
+		return /^specs\/(?:[A-Za-z0-9_-][A-Za-z0-9._-]*\/)*[A-Za-z0-9_-][A-Za-z0-9._-]*\.md$/.test(resolved)
+			? resolved
+			: null;
+	}
+
+	/**
+	 * 安全的行内 Markdown 渲染:严格转义 HTML,仅放行 http(s) 外链与站内 `specs/*.md` 相对链接。
+	 * @param {string} text 行内文本
+	 * @param {string} currentPath 当前文档路径
+	 * @param {boolean} inLink 是否已位于链接内部
+	 * @return {string} 安全 HTML
+	 */
+	function renderInlineMd(text, currentPath, inLink = false) {
+		const src = String(text || "");
+		let out = "";
+		let idx = 0;
+		while (idx < src.length) {
+			const ch = src[idx];
+			if (ch === "`") {
+				const end = src.indexOf("`", idx + 1);
+				if (end !== -1) {
+					out += `<code>${esc(src.slice(idx + 1, end))}</code>`;
+					idx = end + 1;
+					continue;
+				}
+			}
+			if (!inLink && ch === "[") {
+				const closeBracket = src.indexOf("]", idx + 1);
+				if (closeBracket !== -1 && src[closeBracket + 1] === "(") {
+					let depth = 1;
+					let closeParen = -1;
+					for (let j = closeBracket + 2; j < src.length; j += 1) {
+						if (src[j] === "(") depth += 1;
+						else if (src[j] === ")") {
+							depth -= 1;
+							if (depth === 0) {
+								closeParen = j;
+								break;
+							}
+						}
+					}
+					if (closeParen !== -1) {
+						const label = src.slice(idx + 1, closeBracket);
+						const rawHref =
+							src
+								.slice(closeBracket + 2, closeParen)
+								.trim()
+								.split(/\s+/)[0] || "";
+						const labelHtml = renderInlineMd(label, currentPath, true);
+						if (/^https?:\/\//i.test(rawHref)) {
+							out += `<a href="${esc(rawHref)}" target="_blank" rel="noopener noreferrer">${labelHtml}</a>`;
+						} else {
+							const specTarget = resolveSpecHref(currentPath, rawHref);
+							if (specTarget) {
+								out += `<a class="spec-link" href="#specs/${encodeURIComponent(specTarget)}">${labelHtml}</a>`;
+							} else {
+								out += labelHtml;
+							}
+						}
+						idx = closeParen + 1;
+						continue;
+					}
+				}
+			}
+			if (ch === "*" && src[idx + 1] === "*") {
+				const end = src.indexOf("**", idx + 2);
+				if (end !== -1 && end > idx + 2) {
+					out += `<strong>${renderInlineMd(src.slice(idx + 2, end), currentPath, inLink)}</strong>`;
+					idx = end + 2;
+					continue;
+				}
+			}
+			out += esc(ch);
+			idx += 1;
+		}
+		return out;
+	}
+
+	function splitTableCells(line) {
+		const trimmed = line.trim().replace(/^\|/, "").replace(/\|$/, "");
+		const cells = [];
+		let cur = "";
+		let inCode = false;
+		for (let idx = 0; idx < trimmed.length; idx += 1) {
+			const ch = trimmed[idx];
+			if (ch === "\\" && trimmed[idx + 1] === "|") {
+				cur += "|";
+				idx += 1;
+				continue;
+			}
+			if (ch === "`") inCode = !inCode;
+			if (ch === "|" && !inCode) {
+				cells.push(cur.trim());
+				cur = "";
+				continue;
+			}
+			cur += ch;
+		}
+		cells.push(cur.trim());
+		return cells;
+	}
+
+	/**
+	 * 轻量、无外部依赖且严格防 XSS 的 Markdown 块级渲染器(专用于只读浏览 `specs/` 文档)。
+	 * @param {string} markdown Markdown 原文
+	 * @param {string} currentPath 当前文档路径(用于解析相对 `.md` 跳转)
+	 * @return {string} 安全 HTML
+	 */
+	function renderMarkdown(markdown, currentPath = "specs/index.md") {
+		const lines = String(markdown || "")
+			.replace(/\r\n?/g, "\n")
+			.split("\n");
+		const blocks = [];
+		let idx = 0;
+
+		while (idx < lines.length) {
+			const line = lines[idx];
+			const trimmed = line.trim();
+			if (!trimmed) {
+				idx += 1;
+				continue;
+			}
+
+			const fenceMatch = /^(`{3,}|~{3,})\s*([A-Za-z0-9_+-]*)/.exec(trimmed);
+			if (fenceMatch) {
+				const fenceChar = fenceMatch[1][0];
+				const fenceLen = fenceMatch[1].length;
+				const lang = fenceMatch[2] || "";
+				idx += 1;
+				const codeLines = [];
+				while (idx < lines.length) {
+					const closeMatch = /^(`{3,}|~{3,})\s*$/.exec(lines[idx].trim());
+					if (closeMatch && closeMatch[1][0] === fenceChar && closeMatch[1].length >= fenceLen) {
+						idx += 1;
+						break;
+					}
+					codeLines.push(lines[idx]);
+					idx += 1;
+				}
+				const langTag = lang ? `<span class="spec-code-lang">${esc(lang)}</span>` : "";
+				blocks.push(
+					`<div class="spec-code-wrap">${langTag}<pre class="spec-code"><code>${esc(codeLines.join("\n"))}</code></pre></div>`,
+				);
+				continue;
+			}
+
+			const headingMatch = /^(#{1,4})\s+(.+?)\s*#*$/.exec(trimmed);
+			if (headingMatch) {
+				const level = headingMatch[1].length;
+				blocks.push(`<h${level}>${renderInlineMd(headingMatch[2], currentPath)}</h${level}>`);
+				idx += 1;
+				continue;
+			}
+
+			if (/^(?:-{3,}|\*{3,}|_{3,})$/.test(trimmed)) {
+				blocks.push("<hr>");
+				idx += 1;
+				continue;
+			}
+
+			if (
+				trimmed.includes("|") &&
+				idx + 1 < lines.length &&
+				/^\s*\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)+\|?\s*$/.test(lines[idx + 1])
+			) {
+				const headers = splitTableCells(line);
+				idx += 2;
+				const rows = [];
+				while (idx < lines.length && lines[idx].trim() && lines[idx].includes("|")) {
+					rows.push(splitTableCells(lines[idx]));
+					idx += 1;
+				}
+				blocks.push(
+					`<div class="spec-table-wrap"><table><thead><tr>${headers.map((cell) => `<th>${renderInlineMd(cell, currentPath)}</th>`).join("")}</tr></thead><tbody>${rows
+						.map(
+							(row) =>
+								`<tr>${headers.map((_, col) => `<td>${renderInlineMd(row[col] || "", currentPath)}</td>`).join("")}</tr>`,
+						)
+						.join("")}</tbody></table></div>`,
+				);
+				continue;
+			}
+
+			if (trimmed.startsWith(">")) {
+				const quoteLines = [];
+				while (idx < lines.length && lines[idx].trim().startsWith(">")) {
+					quoteLines.push(lines[idx].trim().replace(/^>\s?/, ""));
+					idx += 1;
+				}
+				blocks.push(
+					`<blockquote>${quoteLines.map((l) => `<p>${renderInlineMd(l, currentPath)}</p>`).join("")}</blockquote>`,
+				);
+				continue;
+			}
+
+			const listMatch = /^(\s*)(?:([-*+])|(\d+)\.)\s+(.*)$/.exec(line);
+			if (listMatch) {
+				const stack = [];
+				let html = "";
+				const closeTo = (targetIndent) => {
+					while (stack.length > 0 && stack[stack.length - 1].indent > targetIndent) {
+						const top = stack.pop();
+						html += `</li></${top.tag}>`;
+					}
+				};
+				while (idx < lines.length) {
+					const cur = lines[idx];
+					const m = /^(\s*)(?:([-*+])|(\d+)\.)\s+(.*)$/.exec(cur);
+					if (!m) {
+						if (cur.trim() && stack.length > 0 && /^\s{2,}/.test(cur) && !/^\s*(?:`{3,}|~{3,}|#{1,4}\s|>)/.test(cur)) {
+							html += `<br>${renderInlineMd(cur.trim(), currentPath)}`;
+							idx += 1;
+							continue;
+						}
+						break;
+					}
+					const indent = m[1].replace(/\t/g, "  ").length;
+					const tag = m[3] ? "ol" : "ul";
+					const content = m[4];
+					if (stack.length === 0) {
+						stack.push({ indent, tag });
+						html += `<${tag}><li>${renderInlineMd(content, currentPath)}`;
+					} else if (indent > stack[stack.length - 1].indent) {
+						stack.push({ indent, tag });
+						html += `<${tag}><li>${renderInlineMd(content, currentPath)}`;
+					} else {
+						closeTo(indent);
+						if (stack.length === 0 || stack[stack.length - 1].tag !== tag) {
+							if (stack.length > 0) {
+								const top = stack.pop();
+								html += `</li></${top.tag}>`;
+							}
+							stack.push({ indent, tag });
+							html += `<${tag}><li>${renderInlineMd(content, currentPath)}`;
+						} else {
+							html += `</li><li>${renderInlineMd(content, currentPath)}`;
+						}
+					}
+					idx += 1;
+				}
+				while (stack.length > 0) {
+					const top = stack.pop();
+					html += `</li></${top.tag}>`;
+				}
+				blocks.push(html);
+				continue;
+			}
+
+			const paraLines = [];
+			while (idx < lines.length) {
+				const cur = lines[idx];
+				const t = cur.trim();
+				if (
+					!t ||
+					/^(`{3,}|~{3,})/.test(t) ||
+					/^#{1,4}\s+/.test(t) ||
+					/^(?:-{3,}|\*{3,}|_{3,})$/.test(t) ||
+					t.startsWith(">") ||
+					/^(\s*)(?:[-*+]|\d+\.)\s+/.test(cur) ||
+					(t.includes("|") &&
+						idx + 1 < lines.length &&
+						/^\s*\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)+\|?\s*$/.test(lines[idx + 1]))
+				) {
+					break;
+				}
+				paraLines.push(t);
+				idx += 1;
+			}
+			blocks.push(`<p>${paraLines.map((l) => renderInlineMd(l, currentPath)).join("<br>")}</p>`);
+		}
+
+		return blocks.join("\n");
+	}
+
 	return Object.freeze({
 		main,
 		dialog,
@@ -534,6 +868,9 @@ const view = (() => {
 		tokenDisplay,
 		matchRelease,
 		matchSession,
+		formatBytes,
+		matchSpec,
+		renderMarkdown,
 		copy,
 	});
 })();

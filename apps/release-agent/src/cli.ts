@@ -73,6 +73,10 @@ async function serve(): Promise<void> {
 		queue: () => orchestrator.status(),
 		store: sessions,
 		archive,
+		specs: {
+			catalog: (options) => orchestrator.specCatalog(options),
+			file: (specPath) => orchestrator.specFile(specPath),
+		},
 		activity,
 	});
 	const server = createReleaseServer({ webhookSecret: secrets.webhookSecret, target: orchestrator, statusPage });
