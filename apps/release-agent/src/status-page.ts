@@ -750,7 +750,30 @@ function hintOf(args: unknown, toolName = ""): string {
 		const label = left && right ? `${left} vs ${right}` : (left ?? right ?? "");
 		if (label) return clean(label, HINT_CHARS).text;
 	}
-	const keys = ["path", "command", "resource", "name", "reason", "message", "summary", "at", "jobs", "namespace"];
+	if (toolName === "release_find_spec") {
+		const query = typeof value.query === "string" ? value.query.trim() : "";
+		const jobs = Array.isArray(value.jobs) ? value.jobs.filter((item): item is string => typeof item === "string") : [];
+		const stage = typeof value.stage === "string" ? value.stage.trim() : "";
+		const summary = [query, jobs.length > 0 ? jobs.join("、") : "", stage].filter(Boolean).join(" · ");
+		if (summary) return clean(summary, HINT_CHARS).text;
+	}
+	if (toolName === "release_lint_specs") {
+		const path = typeof value.path === "string" ? value.path.trim() : "";
+		return clean(path || "全仓体检", HINT_CHARS).text;
+	}
+	const keys = [
+		"path",
+		"query",
+		"command",
+		"resource",
+		"name",
+		"reason",
+		"message",
+		"summary",
+		"at",
+		"jobs",
+		"namespace",
+	];
 	for (const key of keys) {
 		const item = value[key];
 		if (item === undefined || item === null || item === "") continue;

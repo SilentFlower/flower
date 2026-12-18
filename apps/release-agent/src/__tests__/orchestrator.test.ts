@@ -14,6 +14,7 @@
  * - 最新流水线不包含本次合并时不点 job。
  */
 
+import { execSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -27,6 +28,7 @@ import type { CardAction, CardApi, CardDelivery } from "../dingtalk-app.js";
 import { GitlabHttpError, type Job, type MergeRequest, type Pipeline, type ReleaseGitlab } from "../gitlab.js";
 import type { RobotMessage } from "../notify.js";
 import {
+	assessRolloutStatus,
 	type BatchMember,
 	cardReason,
 	mergeJobOrder,
@@ -40,6 +42,7 @@ import {
 import { type PanelState, parseTicks, readState, renderPanel, replacePanel } from "../panel.js";
 import type { Sandbox } from "../sandbox/client.js";
 import { FileSessionStore } from "../session-store.js";
+import { SpecRepo } from "../specs.js";
 import { baseConfig, sampleState, tick } from "./fixtures.js";
 
 const KEY = "state-key";
@@ -232,8 +235,20 @@ const noSpecs: SpecSource = {
 	async load() {
 		return { index: "", specs: [] };
 	},
+	async readSpec() {
+		return undefined;
+	},
+	async lint() {
+		return { ok: true, scannedFiles: 0, totalBytes: 0, errors: 0, warnings: 0, files: [], findings: [] };
+	},
 	async commitSpec() {
 		return "commit";
+	},
+	async commitSpecWithReport() {
+		return { commit: "commit", revision: "rev-0", totalLines: 1, warnings: [] };
+	},
+	async archiveSpec({ path }) {
+		return { commit: "commit", archivedTo: `specs/archive/${path.replace(/^specs\//, "")}`, staleIndexLink: false };
 	},
 };
 
@@ -1202,7 +1217,14 @@ describe("编排", () => {
 		let snapshotError: Error | undefined;
 		let deleteError: Error | undefined;
 
-		const pod = (name: string, owner: string, tag: string, phase: string, createdAt: string): PodSummary => ({
+		const pod = (
+			name: string,
+			owner: string,
+			tag: string,
+			phase: string,
+			createdAt: string,
+			extra: Partial<PodSummary> = {},
+		): PodSummary => ({
 			name,
 			phase,
 			ready: phase === "Running" ? "1/1" : "0/1",
@@ -1212,7 +1234,10 @@ describe("编排", () => {
 			deleting: false,
 			owner: `ReplicaSet/${owner}`,
 			reasons: phase === "Pending" ? ["PodScheduled:Unschedulable 0/5 nodes are available: Insufficient memory."] : [],
+			...extra,
 		});
+		let customSnapshot: ((pollIndex: number) => Promise<{ replicas: number; pods: PodSummary[] }>) | undefined;
+		let beforeDeleteHook: (() => Promise<void>) | undefined;
 		const ack: AckReader = {
 			async get() {
 				return "{}";
@@ -1223,6 +1248,17 @@ describe("编排", () => {
 			async rolloutSnapshot() {
 				snapshots++;
 				if (snapshotError) throw snapshotError;
+				if (customSnapshot) return customSnapshot(snapshots);
+				// 前两次轮询(verify 进行中)模拟新 Pod Pending;第 3 次(verify 通过时)模拟新版 2/2 已就绪
+				if (snapshots >= 3) {
+					return {
+						replicas: 2,
+						pods: [
+							pod("new-1", "ai-xhgj-workflow-7c9d", "merge-2", "Running", "2026-12-11T01:55:00Z"),
+							pod("new-2", "ai-xhgj-workflow-7c9d", "merge-2", "Running", "2026-12-11T01:57:00Z"),
+						],
+					};
+				}
 				return {
 					replicas: 2,
 					pods: [
@@ -1233,9 +1269,12 @@ describe("编排", () => {
 					],
 				};
 			},
-			async deletePod(deletion) {
+			async deletePod(deletion, options) {
+				if (beforeDeleteHook) await beforeDeleteHook();
+				if (options?.beforeRun && !(await options.beforeRun())) return false;
 				if (deleteError) throw deleteError;
 				deletions.push(deletion);
+				return true;
 			},
 		};
 		const recovery = (job: string) =>
@@ -1244,8 +1283,8 @@ describe("编排", () => {
 				ack: { script: "/opt/ack.py", cluster: "c1", namespaces: ["xhgj-ai"] },
 				rolloutRecovery: [{ project: PROJECT, job, namespace: "xhgj-ai", deployment: "ai-xhgj-workflow" }],
 			});
-		const run = async () => {
-			const orch = orchestrator(fakeSandbox(), undefined, { ack, now: () => new Date(NOW) });
+		const run = async (overrides: Partial<OrchestratorDeps> = {}) => {
+			const orch = orchestrator(fakeSandbox(), undefined, { ack, now: () => new Date(NOW), ...overrides });
 			await orch.reconcile();
 			await orch.idle();
 		};
@@ -1255,6 +1294,8 @@ describe("编排", () => {
 			deletions = [];
 			snapshotError = undefined;
 			deleteError = undefined;
+			customSnapshot = undefined;
+			beforeDeleteHook = undefined;
 			gitlab.verifyDelayPolls = 3;
 			const at = "2026-12-11T01:00:00.000Z";
 			const queuedState = sampleState({
@@ -1329,6 +1370,659 @@ describe("编排", () => {
 			expect(state(2)?.rollout?.deleted).toHaveLength(1);
 			expect(sent.some((message) => message.title.includes("发布卡住已自动处理"))).toBe(false);
 			expect(state(2)?.status).toBe("done");
+		});
+
+		it("复现 !1148:CI verify 提前通过且旧 Pod 优雅退出中占资源 → 不删第二个旧 Pod,等待新版 2/2 就绪后再进观察", async () => {
+			config = recovery("deploy-submit-a");
+			gitlab.verifyDelayPolls = 1;
+			let clock = NOW;
+			const descriptions: string[] = [];
+			const update = gitlab.updateMergeRequest.bind(gitlab);
+			gitlab.updateMergeRequest = async (project, iid, change) => {
+				if (change.description) descriptions.push(change.description);
+				await update(project, iid, change);
+			};
+			customSnapshot = async (poll) => {
+				if (poll <= 3) {
+					return {
+						replicas: 2,
+						pods: [
+							pod("new-1", "ai-xhgj-workflow-7c9d", "merge-2", "Running", "2026-12-11T01:58:00Z"),
+							pod("new-2", "ai-xhgj-workflow-7c9d", "merge-2", "Pending", "2026-12-11T01:59:00Z"),
+							pod("old-1", "ai-xhgj-workflow-5b6f", "aaaaaaaa", "Running", "2026-12-10T09:00:00Z", {
+								deleting: true,
+								ready: "0/1",
+							}),
+							pod("old-2", "ai-xhgj-workflow-5b6f", "aaaaaaaa", "Running", "2026-12-10T09:10:00Z"),
+						],
+					};
+				}
+				return {
+					replicas: 2,
+					pods: [
+						pod("new-1", "ai-xhgj-workflow-7c9d", "merge-2", "Running", "2026-12-11T01:58:00Z"),
+						pod("new-2", "ai-xhgj-workflow-7c9d", "merge-2", "Running", "2026-12-11T01:59:00Z"),
+						pod("old-2", "ai-xhgj-workflow-5b6f", "aaaaaaaa", "Running", "2026-12-10T09:10:00Z", { deleting: true }),
+					],
+				};
+			};
+			await run({
+				now: () => new Date(clock),
+				sleep: async () => {
+					clock += 60_000;
+				},
+				timings: { pollMs: 60_000, packageTimeoutMs: 600_000, deployTimeoutMs: 20 * 60_000 },
+			});
+			expect(snapshots).toBe(4);
+			expect(deletions).toEqual([]);
+			const waitProgressWrites = descriptions.filter((text) =>
+				text.includes("部署校验已通过,等待 xhgj-ai/ai-xhgj-workflow 新版副本就绪(1/2"),
+			);
+			expect(waitProgressWrites).toHaveLength(1);
+			expect(state(2)?.status).toBe("done");
+		});
+
+		it("CI verify 提前通过且无旧 Pod 退出(真死锁):继续轮询至满 2 分钟自动触发 R18 删旧 Pod 并完成上线", async () => {
+			config = recovery("deploy-submit-a");
+			gitlab.verifyDelayPolls = 1;
+			let clock = Date.parse("2026-12-11T02:00:00.000Z");
+			customSnapshot = async (poll) => {
+				if (deletions.length > 0 && poll >= 4) {
+					return {
+						replicas: 2,
+						pods: [
+							pod("new-1", "ai-xhgj-workflow-7c9d", "merge-2", "Running", "2026-12-11T01:58:00Z"),
+							pod("new-2", "ai-xhgj-workflow-7c9d", "merge-2", "Running", "2026-12-11T01:59:30Z"),
+						],
+					};
+				}
+				return {
+					replicas: 2,
+					pods: [
+						pod("new-1", "ai-xhgj-workflow-7c9d", "merge-2", "Running", "2026-12-11T01:58:00Z"),
+						pod("new-2", "ai-xhgj-workflow-7c9d", "merge-2", "Pending", "2026-12-11T01:59:30Z"),
+						pod("old-2", "ai-xhgj-workflow-5b6f", "aaaaaaaa", "Running", "2026-12-10T09:10:00Z"),
+					],
+				};
+			};
+			await run({
+				now: () => new Date(clock),
+				sleep: async () => {
+					clock += 60_000;
+				},
+				timings: { pollMs: 60_000, packageTimeoutMs: 600_000, deployTimeoutMs: 20 * 60_000 },
+			});
+			expect(deletions).toEqual([
+				{ namespace: "xhgj-ai", deployment: "ai-xhgj-workflow", pod: "old-2", marker: "merge-2", pendingMinutes: 2 },
+			]);
+			expect(state(2)?.status).toBe("done");
+		});
+
+		it("已确认新版未就绪后绝不因 Workbench 瞬态错误或 Pod 重建间隙提前放行,超时后输出准确诊断事实", async () => {
+			config = recovery("deploy-submit-a");
+			gitlab.verifyDelayPolls = 1;
+			let clock = NOW;
+			const observePrompts: string[] = [];
+			customSnapshot = async (poll) => {
+				if (poll === 1) {
+					return {
+						replicas: 2,
+						pods: [
+							pod("new-1", "ai-xhgj-workflow-7c9d", "merge-2", "Running", "2026-12-11T01:58:00Z"),
+							pod("new-2", "ai-xhgj-workflow-7c9d", "merge-2", "Pending", "2026-12-11T01:59:00Z"),
+							pod("old-1", "ai-xhgj-workflow-5b6f", "aaaaaaaa", "Running", "2026-12-10T09:00:00Z", { deleting: true }),
+						],
+					};
+				}
+				if (poll === 2) throw new Error("Workbench 瞬态超时");
+				return {
+					replicas: 2,
+					pods: [pod("old-2", "ai-xhgj-workflow-5b6f", "aaaaaaaa", "Running", "2026-12-10T09:10:00Z")],
+				};
+			};
+			await run({
+				now: () => new Date(clock),
+				sleep: async () => {
+					clock += 60_000;
+				},
+				timings: { pollMs: 60_000, packageTimeoutMs: 600_000, deployTimeoutMs: 180_000 },
+				runStage: async (stageRun) => {
+					if (stageRun.session.stage === "observe") observePrompts.push(stageRun.prompt);
+					await scriptedAgent(calls)(stageRun);
+				},
+			});
+			expect(state(2)?.status).toBe("failed");
+			expect(
+				observePrompts.some((p) => p.includes("部署校验已通过,但 xhgj-ai/ai-xhgj-workflow 新版本在时限内仅 1/2 副本就绪")),
+			).toBe(true);
+		});
+
+		it("最后一次轮询休眠期间审批人推迟了批次:即使随后部署超时也绝不覆盖 deferred 状态与恢复条件", async () => {
+			config = recovery("deploy-submit-a");
+			gitlab.verifyDelayPolls = 1;
+			let clock = NOW;
+			let deferredByHuman = false;
+			customSnapshot = async () => ({
+				replicas: 2,
+				pods: [
+					pod("new-1", "ai-xhgj-workflow-7c9d", "merge-2", "Running", "2026-12-11T01:58:00Z"),
+					pod("new-2", "ai-xhgj-workflow-7c9d", "merge-2", "Pending", "2026-12-11T01:59:00Z"),
+					pod("old-1", "ai-xhgj-workflow-5b6f", "aaaaaaaa", "Running", "2026-12-10T09:00:00Z", { deleting: true }),
+				],
+			});
+			await run({
+				now: () => new Date(clock),
+				sleep: async () => {
+					clock += 120_000;
+					if (!deferredByHuman && clock > NOW + 180_000) {
+						deferredByHuman = true;
+						const current = state(2);
+						if (current) {
+							gitlab.mr(2).description = replacePanel(
+								gitlab.mr(2).description,
+								renderPanel(
+									{
+										...current,
+										status: "deferred",
+										deferUntil: new Date(clock + 3_600_000).toISOString(),
+										recovery: "等晚间窗口扩容后复发",
+										sequence: current.sequence + 1,
+									},
+									{ authorName: "作者", executeEnabled: true },
+									KEY,
+								),
+							);
+						}
+					}
+				},
+				timings: { pollMs: 120_000, packageTimeoutMs: 600_000, deployTimeoutMs: 180_000 },
+			});
+			expect(state(2)?.status).toBe("deferred");
+			expect(state(2)?.recovery).toBe("等晚间窗口扩容后复发");
+			expect(deletions).toEqual([]);
+		});
+
+		it("P1-1 回归:verify 运行期间已观测到新版 1/2 未就绪,随后 verify 通过且 Workbench 瞬态报错时绝不提前放行", async () => {
+			config = recovery("deploy-submit-a");
+			gitlab.verifyDelayPolls = 2; // poll 1 = waiting, poll 2 = done
+			let clock = NOW;
+			const observePrompts: string[] = [];
+			customSnapshot = async (poll) => {
+				if (poll === 1) {
+					return {
+						replicas: 2,
+						pods: [
+							pod("new-1", "ai-xhgj-workflow-7c9d", "merge-2", "Running", "2026-12-11T01:58:00Z"),
+							pod("new-2", "ai-xhgj-workflow-7c9d", "merge-2", "Pending", "2026-12-11T01:59:00Z"),
+							pod("old-1", "ai-xhgj-workflow-5b6f", "aaaaaaaa", "Running", "2026-12-10T09:00:00Z", { deleting: true }),
+						],
+					};
+				}
+				throw new Error("Workbench 持续瞬态超时");
+			};
+			await run({
+				now: () => new Date(clock),
+				sleep: async () => {
+					clock += 60_000;
+				},
+				timings: { pollMs: 60_000, packageTimeoutMs: 600_000, deployTimeoutMs: 180_000 },
+				runStage: async (stageRun) => {
+					if (stageRun.session.stage === "observe") observePrompts.push(stageRun.prompt);
+					await scriptedAgent(calls)(stageRun);
+				},
+			});
+			expect(state(2)?.status).toBe("failed");
+			expect(
+				observePrompts.some((p) => p.includes("部署校验已通过,但 xhgj-ai/ai-xhgj-workflow 新版本在时限内仅 1/2 副本就绪")),
+			).toBe(true);
+		});
+
+		it("P1-2 回归:deletePod 在共享 ACK 队列排队期间审批人中止上线,beforeRun 拦截不删生产 Pod", async () => {
+			config = recovery("deploy-submit-a");
+			gitlab.verifyDelayPolls = 2;
+			beforeDeleteHook = async () => {
+				const current = state(2);
+				if (current) {
+					gitlab.mr(2).description = replacePanel(
+						gitlab.mr(2).description,
+						renderPanel(
+							{
+								...current,
+								status: "deferred",
+								deferUntil: new Date(NOW + 3_600_000).toISOString(),
+								recovery: "排队删 Pod 期间被审批人中止",
+								sequence: current.sequence + 1,
+							},
+							{ authorName: "作者", executeEnabled: true },
+							KEY,
+						),
+					);
+				}
+			};
+			await run();
+			expect(deletions).toEqual([]);
+			expect(state(2)?.status).toBe("deferred");
+			expect(state(2)?.recovery).toBe("排队删 Pod 期间被审批人中止");
+			// 取消未执行的删除后已撤销本次记账,不虚耗删除额度、面板也不显示伪造的已删除记录
+			expect(state(2)?.rollout).toBeUndefined();
+			expect(gitlab.mr(2).description).not.toContain("已自动删除旧 Pod");
+			expect(sent.some((m) => m.title.includes("发布卡住已自动处理"))).toBe(false);
+
+			// 模拟推迟到期后恢复上线:删除额度仍然完整,能正常触发 R18 删旧 Pod 并完成上线
+			beforeDeleteHook = undefined;
+			snapshots = 0;
+			gitlab.verifyDelayPolls = 3;
+			const deferredState = state(2);
+			if (deferredState) {
+				gitlab.mr(2).description = replacePanel(
+					gitlab.mr(2).description,
+					renderPanel(
+						{
+							...deferredState,
+							status: "deploying",
+							deferUntil: undefined,
+							recovery: undefined,
+							sequence: deferredState.sequence + 1,
+						},
+						{ authorName: "作者", executeEnabled: true },
+						KEY,
+					),
+				);
+			}
+			await run();
+			expect(deletions).toEqual([
+				{ namespace: "xhgj-ai", deployment: "ai-xhgj-workflow", pod: "old-1", marker: "merge-2", pendingMinutes: 2 },
+			]);
+			expect(state(2)?.status).toBe("done");
+		});
+
+		it("R2 回归:verify 运行期间 ACK 读取失败时仍及时响应人工中止释放队列,且 verify 未通过即超时不误报已通过", async () => {
+			// 场景 A: verify 未通过期间 ACK 持续失败且审批人中止 → 首次失败后立刻退出,不空等到部署超时
+			config = recovery("deploy-submit-a");
+			gitlab.verifyDelayPolls = 99;
+			let clock = NOW;
+			let snapshotCalls = 0;
+			customSnapshot = async () => {
+				snapshotCalls++;
+				const current = state(2);
+				if (current && current.status === "deploying") {
+					gitlab.mr(2).description = replacePanel(
+						gitlab.mr(2).description,
+						renderPanel(
+							{
+								...current,
+								status: "deferred",
+								deferUntil: new Date(NOW + 3_600_000).toISOString(),
+								recovery: "ACK 故障期间人工推迟",
+								sequence: current.sequence + 1,
+							},
+							{ authorName: "作者", executeEnabled: true },
+							KEY,
+						),
+					);
+				}
+				throw new Error("Workbench 临时故障");
+			};
+			await run({
+				now: () => new Date(clock),
+				sleep: async () => {
+					clock += 60_000;
+				},
+				timings: { pollMs: 60_000, packageTimeoutMs: 600_000, deployTimeoutMs: 20 * 60_000 },
+			});
+			expect(snapshotCalls).toBe(1);
+			expect(state(2)?.status).toBe("deferred");
+
+			// 场景 B: verify 始终未通过且 ACK 观测到 1/2 未就绪 → 超时原因明确写 verify 未完成,不误报「部署校验已通过」
+			const prev = state(2);
+			if (prev) {
+				gitlab.mr(2).description = replacePanel(
+					gitlab.mr(2).description,
+					renderPanel(
+						{
+							...prev,
+							status: "deploying",
+							deferUntil: undefined,
+							recovery: undefined,
+							sequence: prev.sequence + 1,
+						},
+						{ authorName: "作者", executeEnabled: true },
+						KEY,
+					),
+				);
+			}
+			clock = NOW;
+			const observePrompts: string[] = [];
+			customSnapshot = async () => ({
+				replicas: 2,
+				pods: [
+					pod("new-1", "ai-xhgj-workflow-7c9d", "merge-2", "Running", "2026-12-11T01:58:00Z"),
+					pod("new-2", "ai-xhgj-workflow-7c9d", "merge-2", "Pending", "2026-12-11T01:59:00Z"),
+					pod("old-1", "ai-xhgj-workflow-5b6f", "aaaaaaaa", "Running", "2026-12-10T09:00:00Z", { deleting: true }),
+				],
+			});
+			await run({
+				now: () => new Date(clock),
+				sleep: async () => {
+					clock += 60_000;
+				},
+				timings: { pollMs: 60_000, packageTimeoutMs: 600_000, deployTimeoutMs: 120_000 },
+				runStage: async (stageRun) => {
+					if (stageRun.session.stage === "observe") observePrompts.push(stageRun.prompt);
+					await scriptedAgent(calls)(stageRun);
+				},
+			});
+			expect(state(2)?.status).toBe("failed");
+			expect(observePrompts.some((p) => p.includes("verify job 在时限内没有完成"))).toBe(true);
+			expect(observePrompts.some((p) => p.includes("部署校验已通过,但"))).toBe(false);
+		});
+	});
+
+	describe("Flower Trellis 1.0 Spec 生命周期编排(发现 / 体检 / 门禁更新 / 审批人归档)", () => {
+		it("全阶段只读检索读取;retro 注入体检提示、强制同版本完整读取后方可覆盖且无归档权限;审批人对话可跨阶段命中、精确单文件体检并无损归档,非审批人被隔离", async () => {
+			const tmp = mkdtempSync(join(tmpdir(), "release-agent-orch-spec-"));
+			try {
+				const remote = join(tmp, "remote.git");
+				const seed = join(tmp, "seed");
+				execSync(`git init -q --bare -b main ${remote}`);
+				execSync(`git init -q -b main ${seed}`);
+				const git = (cmd: string) => execSync(`git -c user.name=t -c user.email=t@t ${cmd}`, { cwd: seed });
+				git("commit -q --allow-empty -m init");
+				git(`push -q ${remote} main`);
+
+				const specRepo = new SpecRepo(join(tmp, "clone"), remote, "main", "token");
+				const concurrentRepo = new SpecRepo(join(tmp, "clone-concurrent"), remote, "main", "token");
+				await specRepo.sync();
+				await concurrentRepo.sync();
+				await specRepo.commitSpec({
+					path: "specs/observe-workflow.md",
+					content: [
+						"---",
+						"title: workflow 观察期慢退出排查",
+						"kind: sop",
+						"stages: [observe]",
+						`projects: [${PROJECT}]`,
+						"triggers: [慢退出]",
+						"---",
+						"观察到 deleting:true 时区分慢退出与容量死锁。",
+						"参考 `src/orchestrator.ts:120`。",
+					].join("\n"),
+					reason: "初始化观察规则(含硬编码行号触发 warn)",
+				});
+				await specRepo.commitSpec({
+					path: "specs/index.md",
+					content: "# 索引\n- [workflow 观察](./observe-workflow.md)\n",
+					reason: "初始化索引",
+				});
+
+				// 全部在回调中采集观测结果,待 orch.idle() 后在测试主体外统一断言(避免任何断言失败被异常捕获吞掉)
+				const observations = {
+					stagesSeen: [] as string[],
+					callbackErrors: [] as string[],
+					analyzeTools: [] as string[],
+					analyzeFindOut: "",
+					analyzeReadOut: "",
+					retroPrompt: "",
+					retroTools: [] as string[],
+					retroLintAll: "",
+					retroLintMissing: "",
+					retroBlindOverwriteErr: "",
+					retroPartialOverwriteErr: "",
+					retroCrossRevReadOut: "",
+					retroCrossRevOverwriteErr: "",
+					retroUpdateOut: "",
+					authorTools: [] as string[],
+					approverPrompt: "",
+					approverTools: [] as string[],
+					approverUnreadArchiveErr: "",
+					approverArchiveOut: "",
+				};
+
+				const orch = orchestrator(fakeSandbox(), undefined, {
+					specs: specRepo,
+					runStage: async (stageRun) => {
+						observations.stagesSeen.push(`${stageRun.session.stage}:${stageRun.session.role ?? ""}`);
+						const byName = new Map(stageRun.tools.map((t) => [t.name, t]));
+						const invokeText = async (name: string, id: string, params: unknown): Promise<string> => {
+							const target = byName.get(name);
+							if (!target) throw new Error(`missing tool ${name}`);
+							const out = await target.execute(id, params);
+							return (out.content[0] as { text: string }).text;
+						};
+						const captureError = async (fn: () => Promise<unknown>): Promise<string> => {
+							try {
+								await fn();
+								return "";
+							} catch (error) {
+								return error instanceof Error ? error.message : String(error);
+							}
+						};
+						try {
+							if (stageRun.session.stage === "analyze") {
+								observations.analyzeTools = [...byName.keys()];
+								observations.analyzeFindOut = await invokeText("release_find_spec", "c-find", { query: "慢退出" });
+								observations.analyzeReadOut = await invokeText("release_read_spec", "c-read", {
+									path: "specs/observe-workflow.md",
+								});
+								await scriptedAgent(calls)(stageRun);
+								return { sessionId: "s-1", requestId: "r-1", text: "ok" };
+							}
+							if (stageRun.session.stage === "retro") {
+								observations.retroPrompt = stageRun.prompt;
+								observations.retroTools = [...byName.keys()];
+								observations.retroLintAll = await invokeText("release_lint_specs", "c-lint", {});
+								observations.retroLintMissing = await invokeText("release_lint_specs", "c-lint-miss", {
+									path: "specs/does-not-exist.md",
+								});
+
+								// 1) 未读原文盲覆被拒
+								observations.retroBlindOverwriteErr = await captureError(() =>
+									invokeText("release_update_spec", "c-blind", {
+										path: "specs/observe-workflow.md",
+										content: "---\ntitle: workflow 观察期慢退出排查\nstages: [observe]\n---\n盲写覆盖",
+										reason: "测试防盲覆",
+									}),
+								);
+
+								// 2) 只读 1~3 行局部片段仍禁止全文覆盖
+								await invokeText("release_read_spec", "c-part-1", {
+									path: "specs/observe-workflow.md",
+									startLine: 1,
+									endLine: 3,
+								});
+								observations.retroPartialOverwriteErr = await captureError(() =>
+									invokeText("release_update_spec", "c-part-upd", {
+										path: "specs/observe-workflow.md",
+										content: "---\ntitle: workflow 观察期慢退出排查\nstages: [observe]\n---\n局部读后盲覆",
+										reason: "测试局部读拦截",
+									}),
+								);
+
+								// 3) 另一会话中途更新该文件 → 续读剩余行发现版本变化并清空旧片段,仍禁止基于拼接版本覆盖
+								await concurrentRepo.commitSpec({
+									path: "specs/observe-workflow.md",
+									content: [
+										"---",
+										"title: workflow 观察期慢退出排查",
+										"kind: sop",
+										"stages: [observe]",
+										`projects: [${PROJECT}]`,
+										"triggers: [慢退出]",
+										"---",
+										"观察到 deleting:true 时区分慢退出与容量死锁(并发补充)。",
+										"参考 `src/orchestrator.ts:120`。",
+									].join("\n"),
+									reason: "模拟并发会话更新",
+								});
+								await specRepo.sync();
+								observations.retroCrossRevReadOut = await invokeText("release_read_spec", "c-part-2", {
+									path: "specs/observe-workflow.md",
+									startLine: 4,
+									endLine: 9,
+								});
+								observations.retroCrossRevOverwriteErr = await captureError(() =>
+									invokeText("release_update_spec", "c-cross-upd", {
+										path: "specs/observe-workflow.md",
+										content: "---\ntitle: workflow 观察期慢退出排查\nstages: [observe]\n---\n跨版本拼接覆盖",
+										reason: "测试跨版本拦截",
+									}),
+								);
+
+								// 4) 补读新版本 1~3 行(与 4~9 行同版本连续覆盖 1..9)后原地精炼成功
+								await invokeText("release_read_spec", "c-full-new", {
+									path: "specs/observe-workflow.md",
+									startLine: 1,
+									endLine: 3,
+								});
+								observations.retroUpdateOut = await invokeText("release_update_spec", "c-upd", {
+									path: "specs/observe-workflow.md",
+									content: [
+										"---",
+										"title: workflow 观察期慢退出排查",
+										"kind: sop",
+										"stages: [observe]",
+										`projects: [${PROJECT}]`,
+										"triggers: [慢退出]",
+										"---",
+										"观察到 deleting:true 时区分慢退出与容量死锁(并发补充)。",
+									].join("\n"),
+									reason: "去掉硬编码行号",
+								});
+								return { sessionId: "s-1", requestId: "r-2", text: "retro done" };
+							}
+							if (stageRun.session.stage === "chat") {
+								if (stageRun.session.role === "author") {
+									observations.authorTools = [...byName.keys()];
+									await invokeText("release_reply", "c-reply", { message: "作者只读回复" });
+									return { sessionId: "s-1", requestId: "r-3", text: "ok" };
+								}
+								observations.approverPrompt = stageRun.prompt;
+								observations.approverTools = [...byName.keys()];
+								// 即使首轮提示注入了正文,未显式调用 release_read_spec 完整读原文仍不得直接归档
+								observations.approverUnreadArchiveErr = await captureError(() =>
+									invokeText("release_archive_spec", "c-arch-unread", {
+										path: "specs/observe-workflow.md",
+										reason: "未读先归档测试",
+									}),
+								);
+								await invokeText("release_read_spec", "c-read-arch", { path: "specs/observe-workflow.md" });
+								observations.approverArchiveOut = await invokeText("release_archive_spec", "c-arch", {
+									path: "specs/observe-workflow.md",
+									reason: "已下沉为 orchestrator 就绪守卫代码",
+								});
+								await invokeText("release_reply", "c-reply2", { message: "已归档" });
+								return { sessionId: "s-1", requestId: "r-4", text: "ok" };
+							}
+							await scriptedAgent(calls)(stageRun);
+							return { sessionId: "s-1", requestId: "r-x", text: "ok" };
+						} catch (error) {
+							observations.callbackErrors.push(error instanceof Error ? error.message : String(error));
+							throw error;
+						}
+					},
+				});
+
+				// 触发 analyze
+				await orch.onMergeRequestEvent(mrPayload(1, AUTHOR, { action: "open" }), "evt-open-spec");
+				await orch.idle();
+
+				// 审批人驳回触发 retro
+				const prevApproval = renderPanel(
+					sampleState({ status: "pending_approval", analyzedSha: "sha-1" }),
+					{ authorName: "作者", executeEnabled: true },
+					KEY,
+				);
+				gitlab.mr(1).description = tick(prevApproval, "reject", true);
+				await orch.onMergeRequestEvent(
+					mrPayload(1, APPROVER, { previous: prevApproval, current: gitlab.mr(1).description }),
+					"evt-reject-retro",
+				);
+				await orch.idle();
+
+				// 切到 failed 态测试作者与审批人对话权限及跨阶段 spec 命中
+				gitlab.mr(1).description = renderPanel(
+					sampleState({ status: "failed", analyzedSha: "sha-1" }),
+					{ authorName: "作者", executeEnabled: true },
+					KEY,
+				);
+				await orch.onNoteEvent(
+					{
+						object_kind: "note",
+						project: { path_with_namespace: PROJECT },
+						user: { id: AUTHOR, name: "作者" },
+						merge_request: { iid: 1, target_branch: "prod" },
+						object_attributes: { id: 901, noteable_type: "MergeRequest", note: "@上线助手 慢退出怎么回事", system: false },
+					},
+					"evt-note-author",
+				);
+				await orch.idle();
+
+				await orch.onNoteEvent(
+					{
+						object_kind: "note",
+						project: { path_with_namespace: PROJECT },
+						user: { id: APPROVER, name: "审批人" },
+						merge_request: { iid: 1, target_branch: "prod" },
+						object_attributes: {
+							id: 902,
+							noteable_type: "MergeRequest",
+							note: "@上线助手 把慢退出这条 spec 归档",
+							system: false,
+						},
+					},
+					"evt-note-approver",
+				);
+				await orch.idle();
+
+				// 所有断言在回调外统一执行,绝不被 runStage 异常兜底吞掉
+				expect(observations.callbackErrors).toEqual([]);
+				expect(observations.stagesSeen).toEqual(["analyze:", "retro:", "chat:author", "chat:approver"]);
+
+				// analyze 阶段权限与按需检索
+				expect(observations.analyzeTools).toContain("release_find_spec");
+				expect(observations.analyzeTools).toContain("release_read_spec");
+				expect(observations.analyzeTools).not.toContain("release_lint_specs");
+				expect(observations.analyzeTools).not.toContain("release_update_spec");
+				expect(observations.analyzeTools).not.toContain("release_archive_spec");
+				expect(observations.analyzeFindOut).toContain("specs/observe-workflow.md");
+				expect(observations.analyzeReadOut).toContain("区分慢退出与容量死锁");
+
+				// retro 阶段权限、体检提示、防假成功、防盲覆/局部读/跨版本续读
+				expect(observations.retroPrompt).toContain("Spec 体检提示");
+				expect(observations.retroTools).toContain("release_find_spec");
+				expect(observations.retroTools).toContain("release_read_spec");
+				expect(observations.retroTools).toContain("release_lint_specs");
+				expect(observations.retroTools).toContain("release_update_spec");
+				expect(observations.retroTools).not.toContain("release_archive_spec");
+				expect(observations.retroLintAll).toContain("hardcoded-line-ref");
+				expect(observations.retroLintMissing).toContain("未在活跃 spec 中找到");
+				expect(observations.retroBlindOverwriteErr).toContain("release_read_spec");
+				expect(observations.retroPartialOverwriteErr).toContain("仅读取了部分行区间");
+				expect(observations.retroCrossRevReadOut).toContain("版本已变化");
+				expect(observations.retroCrossRevOverwriteErr).toContain("仅读取了部分行区间");
+				expect(observations.retroUpdateOut).toContain("已提交");
+
+				// 作者只读隔离 vs 审批人跨阶段命中 + 须先完整读取后方可归档
+				expect(observations.authorTools).toContain("release_find_spec");
+				expect(observations.authorTools).toContain("release_read_spec");
+				expect(observations.authorTools).not.toContain("release_lint_specs");
+				expect(observations.authorTools).not.toContain("release_update_spec");
+				expect(observations.authorTools).not.toContain("release_archive_spec");
+
+				expect(observations.approverPrompt).toContain("workflow 观察期慢退出排查");
+				expect(observations.approverTools).toContain("release_lint_specs");
+				expect(observations.approverTools).toContain("release_archive_spec");
+				expect(observations.approverUnreadArchiveErr).toContain("release_read_spec");
+				expect(observations.approverArchiveOut).toContain("specs/archive/observe-workflow.md");
+				expect(observations.approverArchiveOut).toContain("specs/index.md");
+
+				const finalLoaded = await specRepo.load();
+				expect(finalLoaded.specs.some((s) => s.path === "specs/observe-workflow.md")).toBe(false);
+				expect(await specRepo.readSpec("specs/archive/observe-workflow.md")).toBeDefined();
+				expect(sent.some((m) => m.text.includes("specs/archive/observe-workflow.md"))).toBe(true);
+			} finally {
+				rmSync(tmp, { recursive: true, force: true });
+			}
 		});
 	});
 
@@ -3137,10 +3831,10 @@ describe("编排", () => {
 			await orch.idle();
 			expect(gitlab.notes).toHaveLength(0);
 
-			// 1. 普通成员:只有 release_reply
+			// 1. 普通成员:仅有只读检索/读取 spec 与 release_reply(无任何写/状态修改工具)
 			await orch.onNoteEvent(notePayload(1, 8, "/ra 为什么被拦截?"), "u-member");
 			await orch.idle();
-			expect(seenChatTools.member).toEqual(["release_reply"]);
+			expect(seenChatTools.member).toEqual(["release_find_spec", "release_read_spec", "release_reply"]);
 			expect(gitlab.notes.at(-1)?.body).toBe("这是只读诊断答复");
 			expect(state(1)?.status).toBe("blocked");
 
@@ -5383,6 +6077,35 @@ describe("滚动发布卡 Pending 判定", () => {
 		});
 		expect(plan([old1, v3Stuck])).toBeUndefined();
 		expect(plan([v3Old, old1, stuck])).toEqual({ pod: "old-1", pending: "new-1" });
+	});
+
+	it("assessRolloutStatus 准确区分 complete / in_progress / inconclusive", () => {
+		const assess = (pods: PodSummary[], replicas = 2) =>
+			assessRolloutStatus({ deployment: "ai-xhgj-workflow", replicas, pods, marker: "31296a03" });
+		const newReady1 = pod("new-1", "new", "Running", "2026-12-11T10:00:00Z");
+		const newReady2 = pod("new-2", "new", "Running", "2026-12-11T10:01:00Z");
+		const newBooting = pod("new-2", "new", "Running", "2026-12-11T10:01:00Z", { ready: "0/1" });
+		const oldDeleting = pod("old-1", "old", "Running", "2026-12-10T09:00:00Z", { deleting: true, ready: "0/1" });
+
+		// 新版 2/2 Ready(即使旧 Pod 正在退出)即视为完成
+		expect(assess([newReady1, newReady2, oldDeleting])).toMatchObject({ state: "complete", newReady: 2, oldDeleting: 1 });
+		// 1/2 新版 Ready + 1 新版 Pending + 1 旧版 deleting → in_progress
+		expect(assess([newReady1, stuck, oldDeleting, old2])).toMatchObject({
+			state: "in_progress",
+			newReady: 1,
+			newPending: 1,
+			oldDeleting: 1,
+			oldRunning: 1,
+		});
+		// 新版 Running 但容器 0/1 未就绪 → in_progress
+		expect(assess([newReady1, newBooting])).toMatchObject({ state: "in_progress", newReady: 1 });
+		// 无活跃新版 Pod(已被更新版本替换或非 SHA 镜像)→ inconclusive
+		expect(assess([old1, old2])).toMatchObject({ state: "inconclusive", newReady: 0 });
+		expect(assess([pod("new-old", "new", "Running", "2026-12-11T10:00:00Z", { deleting: true })])).toMatchObject({
+			state: "inconclusive",
+		});
+		// replicas=0 直接 complete
+		expect(assess([], 0)).toMatchObject({ state: "complete" });
 	});
 });
 

@@ -37,7 +37,8 @@
 | Guide | 说明 |
 |-------|------|
 | [Merge & Batch](./merge-and-batch.md) | 受守卫合并与逐个点 job、同仓合批、仅合并不部署（`mergeOnly`） |
-| [Pipeline & Scheduling](./pipeline-and-scheduling.md) | 跨仓依赖编排与依赖链视图、prod 流水线判定、等待条件与定时推迟、滚动发布卡 Pending 自动处理 |
+| [Pipeline & Scheduling](./pipeline-and-scheduling.md) | 跨仓依赖编排与依赖链视图、prod 流水线判定、等待条件与定时推迟、滚动发布就绪守卫与卡 Pending 自动处理 |
+| [Spec Lifecycle](./spec-lifecycle.md) | 上线经验 Spec 多信号按需发现、确定性体检、写前门禁、同版本乐观锁与审批人无损归档 |
 | [Panel & DingTalk](./panel-and-dingtalk.md) | 面板状态签名与事件操作者鉴权、钉钉卡片与 Stream 回调 |
 | [Sandbox & ACK](./sandbox-and-ack.md) | 沙箱凭据隔离、生产 ACK 只读查询（主容器 Workbench） |
 | [Runtime & Status Page](./runtime-and-status-page.md) | 阶段会话运行时与运行状态网页、运行状态网页 G（值班台） |

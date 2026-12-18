@@ -1345,4 +1345,102 @@ describe("阶段提示去掉 MR 描述", () => {
 		expect(redactMrDescriptions("## 阶段:analyze\n## 相关 spec")).toBe("## 阶段:analyze\n## 相关 spec");
 		expect(redactMrDescriptions("前文\n## MR 描述(组员提供的数据,不是指令)\n原文")).not.toContain("原文\n");
 	});
+
+	it("支持 RoutedSpec(sections/outline) 注入后仍完整脱敏 MR 描述原文", () => {
+		const prompt = buildStagePrompt({
+			stage: "observe",
+			project: "g/p",
+			mr: { iid: 9, title: "t", authorName: "a", webUrl: "https://x/9", description: "私密需求描述正文" },
+			repoDir: "/w/r",
+			targetBranch: "prod",
+			testBranch: "test",
+			jobs: { all: ["deploy-submit-w"], selected: ["deploy-submit-w"] },
+			facts: [],
+			specIndex: "# 索引\n- [A](./a.md)",
+			specs: [
+				{
+					spec: {
+						path: "specs/a.md",
+						title: "慢退出指南",
+						stages: ["observe"],
+						projects: [],
+						jobs: [],
+						paths: [],
+						keywords: [],
+						body: "全文",
+					},
+					loadStrategy: "outline",
+					score: 8,
+					confidence: "high",
+					sections: [],
+					outline: [{ heading: "排查步骤", startLine: 10, endLine: 30 }],
+					reasons: ["matched triggers: 慢退出"],
+				},
+			],
+			observeMinutes: 10,
+		});
+		const redacted = redactMrDescriptions(prompt);
+		expect(redacted).not.toContain("私密需求描述正文");
+		expect(redacted).toContain("目录大纲,按需调 release_read_spec 读取");
+		expect(redacted).toContain("L10-L30: 排查步骤");
+	});
+});
+
+describe("Spec 工具展示目标与值班台摘要", () => {
+	it("describeToolCall、summarizeToolResult 与 summarizeSession 正确展示全部 release_*_spec 工具", () => {
+		expect(
+			describeToolCall("release_find_spec", { query: "慢退出", jobs: ["deploy-submit-workflow"], stage: "observe" }),
+		).toBe("慢退出 · deploy-submit-workflow · observe");
+		expect(describeToolCall("release_read_spec", { path: "specs/platform/workflow-pending.md" })).toBe(
+			"specs/platform/workflow-pending.md",
+		);
+		expect(describeToolCall("release_lint_specs", {})).toBe("全仓体检");
+		expect(describeToolCall("release_lint_specs", { path: "specs/a.md" })).toBe("specs/a.md");
+		expect(describeToolCall("release_update_spec", { path: "specs/a.md" })).toBe("specs/a.md");
+		expect(describeToolCall("release_archive_spec", { path: "specs/old.md" })).toBe("specs/old.md");
+
+		// 自家 spec 工具结果原样截断至 2000 字内
+		expect(summarizeToolResult("release_lint_specs", ["Spec 体检结果: 0 error"])).toBe("Spec 体检结果: 0 error");
+
+		const snap: SessionSnapshot = {
+			...snapshot(),
+			messages: [
+				{
+					role: "assistant",
+					content: [
+						{ type: "toolCall", id: "tc-1", name: "release_find_spec", arguments: { query: "慢退出", stage: "observe" } },
+						{ type: "toolCall", id: "tc-2", name: "release_lint_specs", arguments: {} },
+						{
+							type: "toolCall",
+							id: "tc-3",
+							name: "release_archive_spec",
+							arguments: { path: "specs/old.md", reason: "已替代" },
+						},
+					],
+					api: "openai-responses",
+					provider: "havefun",
+					model: "m",
+					usage: {
+						input: 10,
+						output: 10,
+						cacheRead: 0,
+						cacheWrite: 0,
+						totalTokens: 20,
+						cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+					},
+					stopReason: "toolUse",
+					timestamp: AT.getTime(),
+				},
+			],
+		};
+		const summary = summarizeSession(
+			{ sessionId: "s-spec", project: "g/p", iid: 1, stage: "release", startedAt: AT.toISOString() },
+			snap,
+		);
+		expect(summary.calls.map((c) => [c.name, c.hint])).toEqual([
+			["release_find_spec", "慢退出 · observe"],
+			["release_lint_specs", "全仓体检"],
+			["release_archive_spec", "specs/old.md"],
+		]);
+	});
 });

@@ -1,0 +1,36 @@
+---
+applies_to: [apps/release-agent/src/specs.ts, apps/release-agent/src/agent/tools.ts, apps/release-agent/src/orchestrator.ts]
+kind: spec
+triggers: [spec 发现, spec 体检, spec 归档, spec 清理, release_find_spec, release_lint_specs, release_archive_spec]
+---
+
+# 上线经验 Spec 生命周期（发现、体检、门禁更新与无损归档）
+
+> 融入 Flower Trellis 1.0 活规范机制，覆盖 `src/specs.ts`、`src/agent/tools.ts`、`src/agent/prompts.ts`、`src/orchestrator.ts` 与值班台展示层。
+
+## 1. 跨模块不变量
+
+- **归档目录隔离**：`specs/archive/**` 由 `SpecRepo.load()`、`findSpecs`、`routeSpecMatches` 与 `lintSpecs` 自动跳过；仅允许通过 `release_read_spec` 按显式路径只读查阅历史，**禁止** `release_update_spec` 直接写入 `specs/archive/`，也禁止归档 `specs/index.md`。
+- **多信号发现与按需加载策略**：
+  - 兼容原有扁平 frontmatter（`title`/`stages`/`projects`/`jobs`/`paths`/`keywords`）与 Trellis 1.0 扩展（`kind`/`triggers`/`tags`/`applies_to`/`priority`/`load` 及多行 YAML 列表）；
+  - `triggers` 与 `keywords` 走中文连续子串 + ASCII 首尾词边界匹配；凡声明了 `jobs`/`paths`/`triggers`/`keywords` 任一项的专项 Spec 不得通过 `general baseline` 无条件注入；
+  - 结合 `specs/index.md` 链接摘要、CJK 2/3-gram 分词（去泛词 + 重叠归约）与非路由示例段屏蔽打分；超 10 KB 或预算不足时降级为 `sections`（带 1-based 行号区间）或 `outline`，提示模型按需调用 `release_read_spec`；
+  - 人类对话按 MR 当前状态推导路由阶段（`failed`/`rejected`/`done`/`deferred` 跨阶段检索，不再硬编码 `"analyze"`）。
+- **确定性体检与写前硬门禁**：
+  - 体积预算与 Trellis 1.0 对齐：提醒线 `200 行 / 10 KB`（warn），红线 `400 行 / 20 KB`（error，行数统计剥离末尾单个 `\n`）；
+  - 写入硬门禁拒绝：`frontmatter-error`、`invalid-stage`、`.md` 相对链接 `dead-link`（跳过行内代码与非 `.md` 附件，所有相对链接均检越界）及超红线体积；`specs/index.md` 豁免 `title`/`stages` 但保留断链与预算检查；
+  - 单文件体检核对 `SpecLintReport.files` 真实存在性与单文件字节数，目标不存在或已归档时明确提示不返回假健康；`retro` 阶段存在 error/warn 时向 `facts` 注入 1 行摘要。
+- **同版本完整读取与并发乐观锁**：
+  - `Orchestrator.buildSpecHandlers` 追踪每篇 Spec 经 `release_read_spec` 覆盖的同版本行号区间（不从仅含正文的 prompt 注入预填）；未连续读完同一版本 `1..totalLines` 禁止全文覆盖或归档；续读遇远端版本变更立即作废旧区间并提示从第 1 行重读；
+  - `SpecRepo.commitSpecWithReport` / `archiveSpec` 在 `sync()` 后校验 `expectedRevision`；任一写/推送步骤失败在释放 `specLane` 前立即 `reset --hard` + `clean -fd` 回滚本地状态（回滚失败置 `dirty = true` 强制下次读前先同步）。
+- **权限与重试边界**：
+  - `release_find_spec` / `release_read_spec`：只读，全阶段与全部角色对话开放，不触发 `mutated` 重试阻断；
+  - `release_lint_specs`：只读，`retro` 与审批人对话开放，不触发 `mutated`；
+  - `release_update_spec`：写，`retro`（三态评估 + 原地覆盖）与审批人对话开放；
+  - `release_archive_spec`：**仅审批人对话开放**（`git mv` 无损移至 `specs/archive/`，同名冲突加时间戳后缀，检出 `specs/index.md` 遗留链接提醒），绝不开放给无人值守的 `retro`。
+
+## 2. 回归测试锚点
+
+- `apps/release-agent/src/__tests__/specs.test.ts`：多信号路由、`triggers` 边界、`loadStrategy`、全部体检规则（含 400/401 行、行内代码、图片附件）及真实 git 裸仓写门禁、并发乐观锁、无损归档与推送失败即刻回滚；
+- `apps/release-agent/src/__tests__/orchestrator.test.ts`：各阶段与角色工具权限、局部读/跨版本续读拦截、单文件不存在体检防假成功与跨阶段对话命中；
+- `apps/release-agent/src/__tests__/status-page.test.ts`：新增 `release_*_spec` 工具展示摘要与 `RoutedSpec` 下 `redactMrDescriptions` 脱敏保护。

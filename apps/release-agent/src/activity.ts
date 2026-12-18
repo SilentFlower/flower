@@ -63,7 +63,18 @@ export function describeToolCall(toolName: string, args: unknown): string | unde
 		case "read":
 		case "write":
 		case "edit":
+		case "release_read_spec":
+		case "release_update_spec":
+		case "release_archive_spec":
 			return text("path");
+		case "release_find_spec": {
+			const query = text("query");
+			const jobs = Array.isArray(value.jobs) ? value.jobs.filter((item): item is string => typeof item === "string") : [];
+			const parts = [query, jobs.length > 0 ? jobs.join("、") : undefined, text("stage")].filter(Boolean);
+			return parts.length > 0 ? parts.join(" · ") : undefined;
+		}
+		case "release_lint_specs":
+			return text("path") ?? "全仓体检";
 		case "release_ack_get":
 			return [text("namespace"), text("resource"), text("name")].filter(Boolean).join("/") || undefined;
 		case "release_secret_check": {

@@ -654,6 +654,36 @@ describe("ACK 只读查询", () => {
 		]);
 		expect(peak).toBe(1);
 	});
+
+	it("deletePod 的 beforeRun 在串行队列排队结束后返回 false 时跳过 ack.py 执行", async () => {
+		const { calls, run } = fakeRun("{}");
+		let aborted = false;
+		const reader = createAckReader(
+			() => ack,
+			async (file, args, options) => {
+				if (args[1] === "get") {
+					await new Promise((done) => setTimeout(done, 15));
+					aborted = true;
+				}
+				return run(file, args, options);
+			},
+		);
+		const [_, deleted] = await Promise.all([
+			reader.get({ namespace: "xhgj-ai", resource: "pods" }),
+			reader.deletePod(
+				{
+					namespace: "xhgj-ai",
+					deployment: "ai-xhgj-workflow",
+					pod: "old-1",
+					marker: "e8031167",
+					pendingMinutes: 2,
+				},
+				{ beforeRun: async () => !aborted },
+			),
+		]);
+		expect(deleted).toBe(false);
+		expect(calls.some((call) => call.args.includes("delete-pod"))).toBe(false);
+	});
 });
 
 describe("凭据打码", () => {

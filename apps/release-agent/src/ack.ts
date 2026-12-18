@@ -134,8 +134,8 @@ export interface AckReader {
 	secretCheck(query: SecretCheckQuery): Promise<string>;
 	/** 读取 Deployment 副本数和命名空间 Pod 摘要(滚动发布卡住自动处理用) */
 	rolloutSnapshot(namespace: string, deployment: string): Promise<RolloutSnapshot>;
-	/** 删除一个旧版本 Pod(滚动发布卡住自动处理用) */
-	deletePod(deletion: PodDeletion): Promise<void>;
+	/** 删除一个旧版本 Pod(滚动发布卡住自动处理用);beforeRun 在真正启动 ack.py 前于串行队列内复核,返回 false 时跳过执行 */
+	deletePod(deletion: PodDeletion, options?: { beforeRun?: () => Promise<boolean> }): Promise<boolean>;
 }
 
 /** 输出上限:单个资源(如挂了大配置文件的 ConfigMap)可能很长,超出部分截断 */
@@ -369,7 +369,7 @@ export function createAckReader(config: () => AckConfig | undefined, run: Comman
 			return { replicas: typeof spec.replicas === "number" ? spec.replicas : 1, pods };
 		},
 
-		async deletePod(deletion) {
+		async deletePod(deletion, options) {
 			const ack = current();
 			checkNamespace(ack, deletion.namespace);
 			checkName(deletion.deployment);
@@ -393,7 +393,11 @@ export function createAckReader(config: () => AckConfig | undefined, run: Comman
 				"--workbench-timeout",
 				"90",
 			];
-			await serial(() => run("python3", args, { env: env(), timeoutMs: TIMEOUT_MS }));
+			return serial(async () => {
+				if (options?.beforeRun && !(await options.beforeRun())) return false;
+				await run("python3", args, { env: env(), timeoutMs: TIMEOUT_MS });
+				return true;
+			});
 		},
 	};
 }

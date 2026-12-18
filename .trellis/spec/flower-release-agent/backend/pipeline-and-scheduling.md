@@ -168,48 +168,42 @@ shortTime(at: string): string; // 北京时间 MM-DD HH:mm,resultLine 复用
 
 ---
 
-## Scenario: 滚动发布卡 Pending 自动处理
+## Scenario: 滚动发布就绪守卫与卡 Pending 自动处理
 
 ### 1. Scope / Trigger
 
-- Trigger:PRD R18 在主容器开放唯一的生产写操作(删 Pod),跨 flower 编排、ack.ts、私有仓库 ack.py 与部署清单。
+- Trigger:PRD R18 在主容器开放唯一生产写操作(删 Pod),并在 `waitForDeploy` 叠加 ACK 新版副本就绪守卫(防止 CI verify 仅看 Deployment 整体 Ready 提前放行导致慢退出误报失败或 R18 失效)。
 
 ### 2. Signatures
 
 ```typescript
-// config.ts(release-agent.json,缺省 [])
-interface RolloutRecoveryConfig { project: string; job: string; namespace: string; deployment: string; pendingMinutes: number /* 缺省 2,须为正整数 */ }
-// ack.ts
+// config.ts / ack.ts / panel.ts
+interface RolloutRecoveryConfig { project: string; job: string; namespace: string; deployment: string; pendingMinutes: number /* 缺省 2 */ }
 interface PodSummary { name; phase; ready: "就绪/总数"; restarts; images; createdAt; deleting; owner?: "ReplicaSet/<名>"; reasons }
 interface PodDeletion { namespace; deployment; pod; marker; pendingMinutes }
-// panel.ts
+// ack.ts: deletePod(deletion, options?: { beforeRun?: () => Promise<boolean> }): Promise<boolean>
 interface RolloutRecord { deployment: string; deleted: Array<{ pod: string; pending: string; at: string }> }
-PanelState.rollout?: RolloutRecord;
 // orchestrator.ts(纯函数)
+assessRolloutStatus(input: { deployment; replicas; pods: PodSummary[]; marker }): RolloutAssessment; // complete | in_progress | inconclusive
 planRolloutRecovery(input: { deployment; replicas; pods: PodSummary[]; marker; pendingMinutes; deleted; now }): { pod: string; pending: string } | undefined;
-```
-
-```bash
-# 私有仓库 aliyun-ops(只走 Workbench,默认预览,--yes 执行)
-ack.py delete-pod --cluster C --namespace NS --deployment D --pod P --new-image-marker <7~40 位十六进制> [--pending-minutes 2] [--yes] [--workbench-timeout 90]
 ```
 
 ### 3. Contracts
 
-- 触发:`waitForDeploy` 等的 job 命中 `config.rolloutRecovery`(同仓库、同 job)且配置了 `ack` 时,每次轮询在判定 verify 未结束后调用 `recoverRollout`。`marker` = 实际点 job 的流水线提交前 8 位(在 `listPipelines` 里按 `pipelineId` 找;找不到退回本批最后一个合并提交)。
-- `rolloutSnapshot`:经同一串行队列先 `get deployments <name>` 取 `spec.replicas`(缺省 1),再列命名空间 Pod 并 `summarizePod`;命名空间须在 `config.ack.namespaces`。
-- `planRolloutRecovery` 全部满足才返回:只看属主匹配 `^ReplicaSet/<deployment>-[a-z0-9]+$` 的 Pod(`xxx-v3` 不算);镜像含 `marker` 为新 Pod;有新 Pod `Pending` 且未删除、创建超过 `pendingMinutes`;有 `Running` 未删除的旧 Pod;没有正在删除的旧 Pod;`deleted.length < replicas - 1`(单副本从不删);上一条记录的 `pending` Pod 已是 `Running`。删创建最早的旧 Pod,`pending` 取创建最早的卡住新 Pod。
-- 先记账再删:`updateBatch` 写入 `rollout`(deployment 不同则从空开始)与结果行「🔁 新 Pod X Pending 超过 N 分钟,已自动删除旧 Pod Y」,再 `deletePod`(`ack.py delete-pod … --yes --workbench-timeout 90`);成功后以文字通知审批人(`buildMessage("rollout")`,不标 actionable)。面板常驻每条记录一行「> 🔁 MM-DD HH:mm 新 Pod X 一直 Pending,已自动删除旧 Pod Y」。
-- `ack.py delete-pod`:必须配置 `ALIYUN_ACK_WRITE_NAMESPACES` 且命名空间在内(其它写命令白名单为空时不限,删 Pod 不行);按 Deployment `matchLabels` 列 Pod 与 ReplicaSet,`plan_pod_deletion` 校验 Pod 沿 ReplicaSet 的 ownerReferences 属于该 Deployment、未在删除、镜像不含 marker、存在 Pending 超时的新 Pod;通过后 `kubectl delete pod --wait=false`。
-- 部署:主容器 `ALIYUN_ACK_WRITE_NAMESPACES=xhgj-ai`,沙箱为不存在的 `release-agent-no-write` 且没有 Workbench;agent 没有任何删除入口。
+- 统一轮询与新版就绪锁:`waitForDeploy` 对命中 `config.rolloutRecovery` 且配置了 `ack` 的 job,无论 CI `deployState` 处于 `waiting` 还是 `done`,均用同一次 `rolloutSnapshot` 评估 `assessRolloutStatus` 与 `recoverRollout`。`marker` = 实际点 job 的流水线提交前 8 位(找不到退回本批末个合并提交)。
+- 提前绿灯防护与降级边界:从未确认过 `in_progress` 且 CI 已 `done` 时,首次读取失败或 `inconclusive`(无活跃新版 Pod)保持 fail-open 放行;一旦任意轮次确认过 `in_progress`,锁定不再因瞬态读取失败或 Pod 重建间隙提前返回 `done`,持续等待至 `complete`(`newReady >= replicas`)、人工中止或 `deployTimeoutMs` 超时(超时文案严格按 `verifyDone` 区分「verify 未完成」与「校验已通过但新版未就绪」),期间去重同步一次面板等待进度。
+- `planRolloutRecovery` 守卫:仅看属主匹配 `^ReplicaSet/<deployment>-[a-z0-9]+$`(`xxx-v3` 不算);镜像含 `marker` 为新 Pod;全部满足才删最早旧 Pod:新 Pod Pending ≥ `pendingMinutes`、有 Running 未删旧 Pod、**无 `deleting: true` 旧 Pod**(旧 Pod 慢退出时不删第二个)、`deleted.length < replicas - 1`、上次记录的 `pending` Pod 已 Running。
+- 锁内记账、队列前复核与人工状态保护:写 `rollout` 记账与删失败结果行均在状态锁内断言 `status === "deploying"`;`ack.deletePod` 在共享串行队列真正启动 `ack.py delete-pod --yes --workbench-timeout 90` 前调用 `beforeRun` 二次核验状态,被取消(`false`)时精确撤销该条未执行记账(不虚耗额度、不覆盖审批人写入的 `status`/`recovery`);`stepDeploy` 在 `waitForDeploy` 全部分支前及 `diagnoseAndFail`/`observing` 写回时统一复核 `deploying`,且快照失败无论 `waiting`/`done` 均检查人工中止及时释放队列。
+- `ack.py delete-pod` 与隔离:主容器配置 `ALIYUN_ACK_WRITE_NAMESPACES=xhgj-ai`,执行四重校验后 `kubectl delete pod --wait=false`;沙箱与 agent 无删除入口。
 
 ### 4. Validation & Error Matrix
 
 | 条件 | 结果 |
 |------|------|
 | job 未登记 / 未配置 `ack` | 不读现场、不删 |
-| 读取现场失败 | 只记日志,继续等 verify(不改描述) |
-| 判定不满足 | 不做任何处理 |
-| `deletePod` 失败(含 ack.py 四重校验拒绝) | 保留记账、不再重试,结果行「⚠️ … 自动删除旧 Pod Y 失败:原因;继续等部署校验,超时按失败处理」,不发通知 |
+| 首次读取失败且未确认 `in_progress` | 仅记日志,verify 通过后 fail-open |
+| 已确认 `in_progress` 后遇读取失败 / 重建间隙 | 不提前放行,检查人工中止并继续等待至就绪或超时 |
+| `beforeRun` 取消排队删除 | 跳过 `ack.py`,精确撤销未执行记账,不发通知 |
+| `deletePod` 抛错(含 ack.py 拒绝) | 保留记账不再重试,写警告结果行(仅 `deploying` 时),不发通知 |
 
 ---

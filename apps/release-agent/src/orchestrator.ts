@@ -14,7 +14,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
-import type { AckReader, PodSummary, SecretCheckQuery } from "./ack.js";
+import type { AckReader, PodSummary, RolloutSnapshot, SecretCheckQuery } from "./ack.js";
 import type { ActivityHub } from "./activity.js";
 import { buildHumanTurnPrompt, buildStagePrompt, type HumanActorRole, type HumanChannel } from "./agent/prompts.js";
 import type { ReleaseRuntime, StageRunner, StageRunResult } from "./agent/session.js";
@@ -80,15 +80,45 @@ import {
 import type { FileReleaseArchive } from "./release-archive.js";
 import type { Sandbox } from "./sandbox/client.js";
 import { type FileSessionStore, sessionIdOf } from "./session-store.js";
-import { routeSpecs, type Spec, type Stage } from "./specs.js";
+import {
+	findSpecs,
+	formatSpecFindMarkdown,
+	formatSpecLintReport,
+	type RoutedSpec,
+	routeSpecMatches,
+	type Spec,
+	type SpecArchiveResult,
+	type SpecCommitResult,
+	type SpecLintContext,
+	type SpecLintReport,
+	type SpecReadResult,
+	type Stage,
+	summarizeSpecHealthBanner,
+} from "./specs.js";
 import { decide, type NotifyKey, resultLine } from "./transition.js";
 import { extractWorkorderIids } from "./workorders.js";
 
-/** spec 仓库能力(SpecRepo 的子集,便于测试替换) */
+/** spec 仓库能力(与 SpecRepo 统一契约,便于测试替换且消除生产层重复兜底分支) */
 export interface SpecSource {
 	sync(): Promise<void>;
 	load(): Promise<{ index: string; specs: Spec[] }>;
-	commitSpec(input: { path: string; content: string; reason: string }): Promise<string>;
+	readSpec(path: string, startLine?: number, endLine?: number): Promise<SpecReadResult | undefined>;
+	lint(context?: SpecLintContext): Promise<SpecLintReport>;
+	commitSpec(input: {
+		path: string;
+		content: string;
+		reason: string;
+		expectedRevision?: string | undefined;
+	}): Promise<string>;
+	commitSpecWithReport(
+		input: { path: string; content: string; reason: string; expectedRevision?: string | undefined },
+		context?: SpecLintContext,
+	): Promise<SpecCommitResult>;
+	archiveSpec(input: {
+		path: string;
+		reason: string;
+		expectedRevision?: string | undefined;
+	}): Promise<SpecArchiveResult>;
 }
 
 /** 编排依赖 */
@@ -1754,25 +1784,26 @@ export class Orchestrator {
 			state = after;
 		}
 
-		// 逐个上线:最近点的 job 校验通过后才点下一个;任一失败即停止,后续 job 不再点击(AC7)
+		// 逐个上线:最近点的 job 校验通过且新版副本就绪后才点下一个;任一失败即停止,后续 job 不再点击(AC7)
 		for (;;) {
 			const played = jobs.filter((job) => state.played?.[job] !== undefined);
 			const last = played.at(-1) as string;
 			const lastPipelineId = state.playedPipelines?.[last] ?? state.pipelineId;
 			const result = await this.waitForDeploy(project, lastPipelineId, [last], { iids, shas });
+			// 等待期间(含最后一次轮询、失败或超时前)审批人可能已人工终止或推迟;所有分支前统一复核状态,绝不覆盖人工状态
+			const refreshed = (await this.loadMembers(project, iids)).at(-1)?.state;
+			if (refreshed?.status !== "deploying") return;
 			if (result.kind !== "done") {
+				if (result.kind === "aborted") return;
 				const facts =
 					result.kind === "failed"
 						? [`部署失败的 job:${result.jobs.map((job) => `${job.name}(id ${job.id})`).join("、")}`]
-						: [`部署超时:${last} 的 verify job 在时限内没有完成`];
+						: [result.reason ?? `部署超时:${last} 的 verify job 在时限内没有完成`];
 				const skipped = jobs.filter((job) => !played.includes(job));
 				if (skipped.length > 0) facts.push(`未点击的 job:${skipped.join("、")}`);
-				await this.diagnoseAndFail(project, await this.loadMembers(project, iids), facts);
+				await this.diagnoseAndFail(project, await this.loadMembers(project, iids), facts, { onlyWhenDeploying: true });
 				return;
 			}
-			// verify 耗时较长,期间审批人可能已人工终止或推迟;重新核验状态后再推进下一个 job 或进入观察
-			const refreshed = (await this.loadMembers(project, iids)).at(-1)?.state;
-			if (refreshed?.status !== "deploying") return;
 			state = refreshed;
 			jobs = batchJobs(state);
 			const next = jobs.find((job) => !played.includes(job));
@@ -1780,25 +1811,41 @@ export class Orchestrator {
 			const ready = await this.waitForPackage(project, shas, [next], { iids, allowInitialManualRetry });
 			allowInitialManualRetry = false;
 			if (ready !== true) {
-				await this.fail(project, iids, ready);
+				await this.fail(project, iids, ready, undefined, undefined, { onlyWhenDeploying: true });
 				return;
 			}
 			try {
 				await this.guardedPlay(project, iids);
 			} catch (error) {
-				await this.fail(project, iids, `点击 ${next} 失败:${error instanceof Error ? error.message : String(error)}`);
+				await this.fail(
+					project,
+					iids,
+					`点击 ${next} 失败:${error instanceof Error ? error.message : String(error)}`,
+					undefined,
+					undefined,
+					{
+						onlyWhenDeploying: true,
+					},
+				);
 				return;
 			}
 			const after = (await this.loadMembers(project, iids)).at(-1)?.state;
 			if (after?.status !== "deploying") return;
 			state = after;
 		}
-		await this.updateBatch(project, iids, (current) => ({
-			...current,
-			status: "observing",
-			observeSince: this.now().toISOString(),
-			result: resultLine(this.now().toISOString(), "👀", "部署校验全部通过,观察中"),
-		}));
+		await this.updateBatch(
+			project,
+			iids,
+			(current) => ({
+				...current,
+				status: "observing",
+				observeSince: this.now().toISOString(),
+				result: resultLine(this.now().toISOString(), "👀", "部署校验全部通过,观察中"),
+			}),
+			undefined,
+			[],
+			(current) => current.status === "deploying",
+		);
 	}
 
 	/**
@@ -2025,7 +2072,12 @@ export class Orchestrator {
 		}
 	}
 
-	private async diagnoseAndFail(project: ProjectConfig, batch: BatchMember[], facts: string[]): Promise<void> {
+	private async diagnoseAndFail(
+		project: ProjectConfig,
+		batch: BatchMember[],
+		facts: string[],
+		options?: { onlyWhenDeploying?: boolean },
+	): Promise<void> {
 		let report: ResultReport | undefined;
 		const stageResult = await this.runBatchStage("observe", project, batch, [], facts, {
 			reportResult: async (value) => {
@@ -2040,6 +2092,7 @@ export class Orchestrator {
 			`${facts.join(";")}。诊断:${diagnosis}`,
 			undefined,
 			stageResult.evidence,
+			options,
 		);
 	}
 
@@ -2149,28 +2202,95 @@ export class Orchestrator {
 	}
 
 	/**
-	 * 等指定 job 的部署校验结果;登记了滚动发布自动处理的 job 每次轮询顺带检查是否卡在 Pending
+	 * 等指定 job 的部署校验结果;登记了滚动发布自动处理的 job 每次轮询顺带检查是否卡在 Pending,
+	 * 且在 CI verify 提前通过时继续核对 ACK 新版副本实际就绪数,防止旧 Pod 慢退出或死锁被误判已完成
 	 *
-	 * @param batch 批内成员与合并提交;给出时才做滚动发布自动处理
+	 * @param batch 批内成员与合并提交;给出时才做滚动发布自动处理与新版就绪核验
 	 */
 	private async waitForDeploy(
 		project: ProjectConfig,
 		pipelineId: number | undefined,
 		jobs: string[],
 		batch?: { iids: number[]; shas: string[] },
-	): Promise<{ kind: "done" } | { kind: "failed"; jobs: Job[] } | { kind: "timeout" }> {
+	): Promise<
+		{ kind: "done" } | { kind: "failed"; jobs: Job[] } | { kind: "timeout"; reason?: string } | { kind: "aborted" }
+	> {
 		if (pipelineId === undefined) return { kind: "failed", jobs: [] };
 		const rollout = batch ? await this.rolloutTarget(project, pipelineId, jobs, batch) : undefined;
 		const deadline = this.now().getTime() + this.timings.deployTimeoutMs;
+		let confirmedInProgress = false;
+		let verifyDone = false;
+		let lastAssessment: RolloutAssessment | undefined;
+		let lastProgressMessage: string | undefined;
+
 		while (this.now().getTime() <= deadline) {
 			const childJobs = await this.childJobs(project, pipelineId);
 			const result = deployState(childJobs, jobs);
-			if (result.kind === "done") return { kind: "done" };
 			if (result.kind === "failed") {
 				return { kind: "failed", jobs: latestJobsByName(childJobs).filter((job) => result.jobs.includes(job.name)) };
 			}
-			if (rollout) await this.recoverRollout(project, rollout);
+			if (result.kind === "done") verifyDone = true;
+			if (!rollout || !this.deps.ack) {
+				if (result.kind === "done") return { kind: "done" };
+				await this.sleep(this.timings.pollMs);
+				continue;
+			}
+
+			// waiting 与 done 分支统一走同一份 ACK 快照评估,避免 verify 期间已观测到的未就绪状态在 verify 通过后丢失
+			const { entry, marker, iids } = rollout;
+			let snapshot: RolloutSnapshot | undefined;
+			try {
+				snapshot = await this.deps.ack.rolloutSnapshot(entry.namespace, entry.deployment);
+			} catch (error) {
+				console.warn(
+					`[release-agent] 读取 ${entry.namespace}/${entry.deployment} 滚动发布现场失败:`,
+					error instanceof Error ? error.message : error,
+				);
+				// 从未确认过新版未就绪时保持既有降级策略,不因 Workbench 故障阻塞部署校验;
+				// 一旦已确认新版未全量就绪,绝不因后续瞬态读取失败提前放行进入观察期
+				if (result.kind === "done" && !confirmedInProgress) return { kind: "done" };
+			}
+
+			if (snapshot) {
+				const assessment = assessRolloutStatus({
+					deployment: entry.deployment,
+					replicas: snapshot.replicas,
+					pods: snapshot.pods,
+					marker,
+				});
+				if (result.kind === "done") {
+					if (assessment.state === "complete") return { kind: "done" };
+					if (assessment.state === "inconclusive" && !confirmedInProgress) return { kind: "done" };
+				}
+				if (assessment.state === "in_progress") {
+					confirmedInProgress = true;
+					lastAssessment = assessment;
+				}
+				const recoverOutcome = await this.recoverRollout(project, rollout, snapshot);
+				if (recoverOutcome === "aborted") return { kind: "aborted" };
+				if (result.kind === "done" && recoverOutcome === "noop" && lastAssessment) {
+					const progressMessage = formatRolloutWaitProgress(entry.namespace, entry.deployment, lastAssessment);
+					if (progressMessage !== lastProgressMessage) {
+						lastProgressMessage = progressMessage;
+						await this.updateDeployProgress(project, iids, progressMessage);
+					}
+				}
+			} else {
+				// 无论 waiting 还是 done,只要快照读取失败就复核批次是否已被人工中止/推迟,及时释放同仓串行队列
+				const members = await this.loadMembers(project, iids);
+				if (members.some((member) => member.state.status !== "deploying")) return { kind: "aborted" };
+			}
 			await this.sleep(this.timings.pollMs);
+		}
+		if (confirmedInProgress && rollout && lastAssessment) {
+			const { entry } = rollout;
+			const detail = `${entry.namespace}/${entry.deployment} 新版本当前 ${lastAssessment.newReady}/${lastAssessment.replicas} 副本就绪(${formatRolloutCounters(lastAssessment)})`;
+			return {
+				kind: "timeout",
+				reason: verifyDone
+					? `部署校验已通过,但 ${entry.namespace}/${entry.deployment} 新版本在时限内仅 ${lastAssessment.newReady}/${lastAssessment.replicas} 副本就绪(${formatRolloutCounters(lastAssessment)})`
+					: `部署超时:${jobs.join("、")} 的 verify job 在时限内没有完成(${detail})`,
+			};
 		}
 		return { kind: "timeout" };
 	}
@@ -2195,12 +2315,19 @@ export class Orchestrator {
 	 * 滚动发布卡 Pending 时删除一个旧 Pod(PRD R18)
 	 *
 	 * 判定见 planRolloutRecovery;ack.py 删除前还会再校验一遍。先把删除记进面板状态再删:
-	 * 进程在两步之间中断时宁可少删,不会因为漏记而多删一个。读取失败只记日志(避免每次轮询改一次 MR 描述),
-	 * 删除失败写结果行;两者都不影响部署校验,由原有超时兜底。
+	 * 进程在两步之间中断时宁可少删,不会因为漏记而多删一个。写记账与写失败结果行前均在状态锁内复核
+	 * `status === "deploying"`,防止并发覆盖审批人人工推迟或中止状态。
+	 *
+	 * @param preloadedSnapshot 可选:由 waitForDeploy 刚读取的 ACK 快照,复用以减少 Workbench 串行调用
+	 * @returns `"acted"` 已尝试删 Pod / `"aborted"` 批次已离开 deploying / `"noop"` 无需动作
 	 */
-	private async recoverRollout(project: ProjectConfig, target: RolloutTarget): Promise<void> {
+	private async recoverRollout(
+		project: ProjectConfig,
+		target: RolloutTarget,
+		preloadedSnapshot?: RolloutSnapshot,
+	): Promise<"acted" | "aborted" | "noop"> {
 		const ack = this.deps.ack;
-		if (!ack) return;
+		if (!ack) return "noop";
 		const { entry, marker, iids } = target;
 		let plan: { pod: string; pending: string } | undefined;
 		let lead: BatchMember | undefined;
@@ -2208,11 +2335,12 @@ export class Orchestrator {
 		try {
 			const loaded = await this.loadMembers(project, iids);
 			lead = loaded.at(-1);
-			if (!lead) return;
+			if (!lead) return "noop";
+			if (loaded.some((member) => member.state.status !== "deploying")) return "aborted";
 			const reconciled = reconcileBatchMembers(loaded, batchJobs(lead.state));
 			const rolloutState = reconciled.ok ? reconciled.rollout : lead.state.rollout;
 			previous = rolloutState?.deployment === entry.deployment ? rolloutState.deleted : [];
-			const snapshot = await ack.rolloutSnapshot(entry.namespace, entry.deployment);
+			const snapshot = preloadedSnapshot ?? (await ack.rolloutSnapshot(entry.namespace, entry.deployment));
 			plan = planRolloutRecovery({
 				deployment: entry.deployment,
 				replicas: snapshot.replicas,
@@ -2227,37 +2355,80 @@ export class Orchestrator {
 				`[release-agent] 读取 ${entry.namespace}/${entry.deployment} 滚动发布现场失败:`,
 				error instanceof Error ? error.message : error,
 			);
-			return;
+			return "noop";
 		}
-		if (!plan) return;
+		if (!plan) return "noop";
 		const at = this.now().toISOString();
 		const deleted = [...previous, { pod: plan.pod, pending: plan.pending, at }];
 		const text = `新 Pod ${plan.pending} Pending 超过 ${entry.pendingMinutes} 分钟,已自动删除旧 Pod ${plan.pod}`;
-		await this.updateBatch(project, iids, (current) => ({
-			...current,
-			rollout: { deployment: entry.deployment, deleted },
-			result: resultLine(at, "🔁", text),
-		}));
+		const recordedResult = resultLine(at, "🔁", text);
+		const recorded = await this.updateBatch(
+			project,
+			iids,
+			(current) => ({
+				...current,
+				rollout: { deployment: entry.deployment, deleted },
+				result: recordedResult,
+			}),
+			undefined,
+			[],
+			(current) => current.status === "deploying",
+		);
+		if (!recorded) return "aborted";
 		try {
-			await ack.deletePod({
-				namespace: entry.namespace,
-				deployment: entry.deployment,
-				pod: plan.pod,
-				marker,
-				pendingMinutes: entry.pendingMinutes,
-			});
+			const executed = await ack.deletePod(
+				{
+					namespace: entry.namespace,
+					deployment: entry.deployment,
+					pod: plan.pod,
+					marker,
+					pendingMinutes: entry.pendingMinutes,
+				},
+				{
+					// 在共享 ACK 串行队列真正启动 ack.py 前再次核验批次仍处于 deploying,覆盖排队等待窗口内的人工中止/推迟
+					beforeRun: async () => {
+						const currentMembers = await this.loadMembers(project, iids);
+						return currentMembers.length > 0 && currentMembers.every((member) => member.state.status === "deploying");
+					},
+				},
+			);
+			if (!executed) {
+				// 仅当 beforeRun 在启动 ack.py 之前明确取消执行时撤销本次未执行的删除记账,避免后续恢复上线额度被虚耗;
+				// 仅清理当前这条未执行记录(若结果行仍是本次预记文案一并更新,绝不覆盖审批人已写入的 status / result / recovery)
+				await this.updateBatch(project, iids, (current) => {
+					if (!current.rollout || current.rollout.deployment !== entry.deployment) return current;
+					const remaining = current.rollout.deleted.filter(
+						(item) => !(item.pod === plan.pod && item.pending === plan.pending && item.at === at),
+					);
+					return {
+						...current,
+						rollout: remaining.length > 0 ? { deployment: entry.deployment, deleted: remaining } : undefined,
+						...(current.result === recordedResult
+							? { result: resultLine(this.now().toISOString(), "⏸️", "上线状态已变更,已取消待执行的删 Pod 操作") }
+							: {}),
+					};
+				});
+				return "aborted";
+			}
 		} catch (error) {
 			const reason = error instanceof Error ? error.message : String(error);
 			console.warn(`[release-agent] 自动删除旧 Pod ${plan.pod} 失败:`, reason);
-			await this.updateBatch(project, iids, (current) => ({
-				...current,
-				result: resultLine(
-					this.now().toISOString(),
-					"⚠️",
-					`新 Pod ${plan.pending} 一直 Pending,自动删除旧 Pod ${plan.pod} 失败:${reason.slice(0, 300)};继续等部署校验,超时按失败处理`,
-				),
-			}));
-			return;
+			await this.updateBatch(
+				project,
+				iids,
+				(current) => ({
+					...current,
+					result: resultLine(
+						this.now().toISOString(),
+						"⚠️",
+						`新 Pod ${plan.pending} 一直 Pending,自动删除旧 Pod ${plan.pod} 失败:${reason.slice(0, 300)};继续等部署校验,超时按失败处理`,
+					),
+				}),
+				undefined,
+				[],
+				(current) => current.status === "deploying",
+			);
+			return "acted";
 		}
 		const config = this.deps.config();
 		const approvers = config.approvers
@@ -2284,6 +2455,7 @@ export class Orchestrator {
 			.catch((error: unknown) =>
 				console.warn("[release-agent] 自动删 Pod 通知发送失败:", error instanceof Error ? error.message : error),
 			);
+		return "acted";
 	}
 
 	// ---------- 状态变更 ----------
@@ -3192,14 +3364,9 @@ export class Orchestrator {
 		reason: string,
 		batchId?: string,
 		evidence?: PanelState["evidence"],
+		options?: { onlyWhenDeploying?: boolean },
 	): Promise<void> {
-		for (const iid of iids) {
-			const k = this.keyOf(project.path, iid);
-			this.nextWaitCheck.delete(k);
-			this.depAlerted.delete(k);
-			this.depWakePending.delete(k);
-		}
-		await this.updateBatch(
+		const updated = await this.updateBatch(
 			project,
 			iids,
 			(current) => ({
@@ -3214,7 +3381,15 @@ export class Orchestrator {
 			}),
 			"failed",
 			[reason],
+			options?.onlyWhenDeploying ? (current) => current.status === "deploying" : undefined,
 		);
+		if (!updated) return;
+		for (const iid of iids) {
+			const k = this.keyOf(project.path, iid);
+			this.nextWaitCheck.delete(k);
+			this.depAlerted.delete(k);
+			this.depWakePending.delete(k);
+		}
 		const lead = iids.at(-1) as number;
 		const resolvedBatchId =
 			batchId ?? (iids.length > 1 ? this.states.get(this.keyOf(project.path, lead))?.batch?.id : undefined);
@@ -3230,7 +3405,8 @@ export class Orchestrator {
 	/**
 	 * 在状态锁内读改写一单的状态
 	 *
-	 * @returns 写入后的状态;找不到有效状态时返回 undefined
+	 * @param guard 可选锁内前置状态断言,不满足时放弃写入返回 undefined
+	 * @returns 写入后的状态;找不到有效状态或未通过 guard 时返回 undefined
 	 */
 	private update(
 		project: ProjectConfig,
@@ -3238,11 +3414,13 @@ export class Orchestrator {
 		mutate: (state: PanelState) => PanelState,
 		notify?: NotifyKey,
 		detail: string[] = [],
+		guard?: (state: PanelState) => boolean,
 	): Promise<PanelState | undefined> {
 		return this.lock.push(async () => {
 			const mr = await this.deps.gitlab.getMergeRequest(project.path, iid);
 			const state = this.latestState(project.path, mr);
 			if (!state) return undefined;
+			if (guard && !guard(state)) return undefined;
 			const next = { ...mutate(state), sequence: state.sequence + 1 };
 			return this.persist(project, mr, next, notify, detail);
 		});
@@ -3252,8 +3430,10 @@ export class Orchestrator {
 	 * 在状态锁内把同一变更写到批内每个成员
 	 *
 	 * 单个成员时等同 update;多个成员时通知只发一条汇总,再把通知键记到每个成员。
+	 * 若传入 guard,所有成员均须满足后才发通知与写回,否则整批放弃并返回 false。
 	 *
 	 * @param iids 批内成员,按合并顺序
+	 * @returns 是否完成写入
 	 */
 	private updateBatch(
 		project: ProjectConfig,
@@ -3261,17 +3441,27 @@ export class Orchestrator {
 		mutate: (state: PanelState) => PanelState,
 		notify?: NotifyKey,
 		detail: string[] = [],
-	): Promise<void> {
+		guard?: (state: PanelState) => boolean,
+	): Promise<boolean> {
 		const [only] = iids;
-		if (iids.length === 1 && only !== undefined) return this.update(project, only, mutate, notify, detail).then(() => {});
+		if (iids.length === 1 && only !== undefined) {
+			return this.update(project, only, mutate, notify, detail, guard).then((saved) => saved !== undefined);
+		}
 		return this.lock.push(async () => {
 			const config = this.deps.config();
-			const members: BatchMember[] = [];
+			const rawMembers: BatchMember[] = [];
 			for (const iid of iids) {
 				const mr = await this.deps.gitlab.getMergeRequest(project.path, iid);
 				const state = this.latestState(project.path, mr);
-				if (state) members.push({ mr, state: { ...mutate(state), sequence: state.sequence + 1 } });
+				if (!state) continue;
+				if (guard && !guard(state)) return false;
+				rawMembers.push({ mr, state });
 			}
+			if (rawMembers.length === 0) return false;
+			const members = rawMembers.map(({ mr, state }) => ({
+				mr,
+				state: { ...mutate(state), sequence: state.sequence + 1 },
+			}));
 			let sent = false;
 			let note = "";
 			if (
@@ -3293,6 +3483,7 @@ export class Orchestrator {
 				if (sent && notify && !next.notified.includes(notify)) next = { ...next, notified: [...next.notified, notify] };
 				await this.persist(project, mr, next);
 			}
+			return true;
 		});
 	}
 
@@ -4038,54 +4229,41 @@ export class Orchestrator {
 						handlers.waitMr = (params) => this.waitMr(project, group, params);
 						handlers.fail = (reason) => this.manualAbort(project, freshMr.iid, actorName, reason);
 					}
-					handlers.updateSpec = async (specInput) => {
-						const commit = await this.specLane.push(() => this.deps.specs.commitSpec(specInput));
-						const config = this.deps.config();
-						const approvers = config.approvers
-							.map((id) => config.members[String(id)]?.dingtalkUserId)
-							.filter((id): id is string => !!id);
-						await this.deps.notifier
-							.send(
-								buildMessage(
-									"spec",
-									{
-										project: project.path,
-										iid: freshMr.iid,
-										title: freshMr.title,
-										webUrl: freshMr.webUrl,
-										authorName: freshMr.authorName,
-										statusUrl: mrStatusUrl(config.statusUrl, project.path, freshMr.iid),
-										owner: `审批人 ${this.approverNames(config)}（上线经验已自动更新，请知悉）`,
-									},
-									[`${specInput.path}:${specInput.reason}`, `提交 ${commit.slice(0, 8)}`],
-									approvers,
-								),
-							)
-							.catch((error: unknown) =>
-								console.warn("[release-agent] spec 通知发送失败:", error instanceof Error ? error.message : error),
-							);
-						return `已提交 ${commit}`;
-					};
 				}
 
 				let index = "";
-				let specs: Spec[] = [];
+				let specs: RoutedSpec[] = [];
 				try {
 					const specLoaded = await this.specLane.push(async () => {
 						await this.deps.specs.sync();
 						return this.deps.specs.load();
 					});
 					index = specLoaded.index;
-					specs = routeSpecs(specLoaded.specs, {
-						stage: "analyze",
-						project: project.path,
-						paths,
-						jobs: state?.mergeOnly ? [] : state?.jobs.selected.length ? state.jobs.selected : allJobs,
-						text: `${freshMr.title}\n${message}`,
-					});
+					specs = routeSpecMatches(
+						specLoaded.specs,
+						{
+							stage: humanTurnSpecStage(state?.status),
+							project: project.path,
+							paths,
+							jobs: state?.mergeOnly ? [] : state?.jobs.selected.length ? state.jobs.selected : allJobs,
+							text: `${freshMr.title}\n${message}`,
+						},
+						{ index },
+					);
 				} catch (error) {
 					console.warn("[release-agent] 对话读取 spec 失败:", error instanceof Error ? error.message : error);
 				}
+
+				Object.assign(
+					handlers,
+					this.buildSpecHandlers({
+						project,
+						mr: freshMr,
+						allowLint: actorRole === "approver",
+						allowWrite: actorRole === "approver",
+						allowArchive: actorRole === "approver",
+					}),
+				);
 
 				const allowedToolNames = createReleaseTools(handlers).map((item) => item.name);
 				const crossFacts = await this.crossRepoActiveFacts(project, freshMr);
@@ -4788,35 +4966,6 @@ export class Orchestrator {
 
 	private enqueueRetro(context: RetroContext): void {
 		void this.analysisLaneOf(context.project.path).push(async () => {
-			const makeUpdateSpec = (mr: MergeRequest) => async (input: { path: string; content: string; reason: string }) => {
-				const commit = await this.specLane.push(() => this.deps.specs.commitSpec(input));
-				const config = this.deps.config();
-				const approvers = config.approvers
-					.map((id) => config.members[String(id)]?.dingtalkUserId)
-					.filter((id): id is string => !!id);
-				await this.deps.notifier
-					.send(
-						buildMessage(
-							"spec",
-							{
-								project: context.project.path,
-								iid: mr.iid,
-								title: mr.title,
-								webUrl: mr.webUrl,
-								authorName: mr.authorName,
-								statusUrl: mrStatusUrl(config.statusUrl, context.project.path, mr.iid),
-								owner: `审批人 ${this.approverNames(config)}（上线经验已自动更新，请知悉）`,
-							},
-							[`${input.path}:${input.reason}`, `提交 ${commit.slice(0, 8)}`],
-							approvers,
-						),
-					)
-					.catch((error: unknown) =>
-						console.warn("[release-agent] spec 通知发送失败:", error instanceof Error ? error.message : error),
-					);
-				return `已提交 ${commit}`;
-			};
-
 			if (context.batchIids && context.batchIids.length > 1) {
 				const batch = await this.loadMembers(context.project, context.batchIids);
 				const lead = batch.at(-1);
@@ -4833,7 +4982,7 @@ export class Orchestrator {
 						{ all: lead.state.jobs.all, selected: batchJobs(lead.state) },
 						[],
 						[context.what, ...batchFacts, ...batch.flatMap(({ mr, state }) => analysisFacts(mr, state))],
-						{ updateSpec: makeUpdateSpec(lead.mr) },
+						{},
 						others,
 						{
 							sessionId,
@@ -4858,7 +5007,7 @@ export class Orchestrator {
 				state?.jobs ?? { all: [], selected: [] },
 				[],
 				[context.what],
-				{ updateSpec: makeUpdateSpec(mr) },
+				{},
 				[],
 				{
 					sessionId: this.sessionIdFor(context.project.path, mr.iid, state),
@@ -4951,24 +5100,41 @@ export class Orchestrator {
 	): Promise<{ evidence?: { sessionId: string; toolCallId: string }; sessionId?: string; text?: string }> {
 		const config = this.deps.config();
 		let index = "";
-		let specs: Spec[] = [];
+		let specs: RoutedSpec[] = [];
+		const stageFacts = [...facts];
 		try {
 			const loaded = await this.specLane.push(async () => {
 				await this.deps.specs.sync();
-				return this.deps.specs.load();
+				const data = await this.deps.specs.load();
+				const lintReport = stage === "retro" ? await this.deps.specs.lint(this.specLintContext(config)) : undefined;
+				return { ...data, lintReport };
 			});
 			index = loaded.index;
-			specs = routeSpecs(loaded.specs, {
-				stage,
-				project: project.path,
-				paths,
-				jobs: options.mergeOnly && stage !== "analyze" ? [] : jobs.selected.length > 0 ? jobs.selected : jobs.all,
-				text: [mr, ...others].map((item) => `${item.title}\n${item.description}`).join("\n"),
-			});
+			specs = routeSpecMatches(
+				loaded.specs,
+				{
+					stage,
+					project: project.path,
+					paths,
+					jobs: options.mergeOnly && stage !== "analyze" ? [] : jobs.selected.length > 0 ? jobs.selected : jobs.all,
+					text: [mr, ...others].map((item) => `${item.title}\n${item.description}`).join("\n"),
+				},
+				{ index },
+			);
+			const healthBanner = loaded.lintReport ? summarizeSpecHealthBanner(loaded.lintReport) : undefined;
+			if (healthBanner) stageFacts.push(healthBanner);
 		} catch (error) {
 			// spec 仓库不可用不阻断上线,agent 按通用判断处理
 			console.warn("[release-agent] 读取 spec 失败:", error instanceof Error ? error.message : error);
 		}
+		const specHandlers = this.buildSpecHandlers({
+			project,
+			mr,
+			allowLint: stage === "retro",
+			allowWrite: stage === "retro",
+			allowArchive: false,
+		});
+		const mergedHandlers: StageHandlers = { ...specHandlers, ...handlers };
 		const brief = (item: MergeRequest) => ({
 			iid: item.iid,
 			title: item.title,
@@ -4986,7 +5152,7 @@ export class Orchestrator {
 			testBranch: project.testBranch,
 			jobs,
 			mergeOnly: options.mergeOnly,
-			facts,
+			facts: stageFacts,
 			specIndex: index,
 			specs,
 			observeMinutes: config.observeMinutes,
@@ -4999,13 +5165,186 @@ export class Orchestrator {
 			project,
 			mr,
 			prompt,
-			handlers,
+			handlers: mergedHandlers,
 			sessionId: options.sessionId,
 			sessionStage: options.sessionStage,
 			batchId: options.batchId,
 			batchIids: options.batchIids,
 			trigger: "stage",
 		});
+	}
+
+	/** 构造 Spec 体检所需的受管项目上下文 */
+	private specLintContext(config: ReleaseConfig): SpecLintContext {
+		return { projects: config.projects.map((item) => item.path) };
+	}
+
+	/**
+	 * 统一装配单轮会话的 Spec 发现、读取、体检、门禁写入与无损归档处理器
+	 *
+	 * 本轮通过 `readCoverage` 严格追踪经 `release_read_spec` 读取的同一版本行号区间(不从仅含正文无 front matter 的首轮注入预填):
+	 * - 仅当同一版本完整覆盖 `1..totalLines` 后才允许全文覆盖或无损归档,防止部分片段盲覆或跨版本拼接覆盖;
+	 * - 分页续读发现远端版本变化时立即清空旧片段并提示从第 1 行重读;
+	 * - 写入/归档均透传 `expectedRevision` 在远端 `sync()` 后做乐观锁校验,杜绝多会话覆盖竞态。
+	 */
+	private buildSpecHandlers(input: {
+		project: ProjectConfig;
+		mr: MergeRequest;
+		allowLint: boolean;
+		allowWrite: boolean;
+		allowArchive: boolean;
+	}): Pick<StageHandlers, "findSpec" | "readSpec" | "lintSpecs" | "updateSpec" | "archiveSpec"> {
+		const readCoverage = new Map<string, { revision: string; totalLines: number; ranges: Array<[number, number]> }>();
+
+		const notifySpecChange = async (ownerNote: string, details: string[]) => {
+			const config = this.deps.config();
+			const approvers = config.approvers
+				.map((id) => config.members[String(id)]?.dingtalkUserId)
+				.filter((id): id is string => !!id);
+			await this.deps.notifier
+				.send(
+					buildMessage(
+						"spec",
+						{
+							project: input.project.path,
+							iid: input.mr.iid,
+							title: input.mr.title,
+							webUrl: input.mr.webUrl,
+							authorName: input.mr.authorName,
+							statusUrl: mrStatusUrl(config.statusUrl, input.project.path, input.mr.iid),
+							owner: `审批人 ${this.approverNames(config)}（${ownerNote}）`,
+						},
+						details,
+						approvers,
+					),
+				)
+				.catch((error: unknown) =>
+					console.warn("[release-agent] spec 通知发送失败:", error instanceof Error ? error.message : error),
+				);
+		};
+
+		const result: Pick<StageHandlers, "findSpec" | "readSpec" | "lintSpecs" | "updateSpec" | "archiveSpec"> = {
+			findSpec: async (query) => {
+				const loaded = await this.specLane.push(() => this.deps.specs.load());
+				const matches = findSpecs(
+					loaded.specs,
+					{
+						query: query.query,
+						stage: query.stage,
+						project: query.project,
+						jobs: query.jobs,
+						paths: query.paths,
+					},
+					{ index: loaded.index, limit: query.limit },
+				);
+				return formatSpecFindMarkdown(matches, query.query ?? "");
+			},
+			readSpec: async (params) => {
+				const readResult = await this.specLane.push(() =>
+					this.deps.specs.readSpec(params.path, params.startLine, params.endLine),
+				);
+				if (!readResult) return `未找到 spec 文件: ${params.path}`;
+				const prev = readCoverage.get(readResult.path);
+				let revisionChangedNote = "";
+				if (prev && prev.revision !== readResult.revision) {
+					readCoverage.set(readResult.path, {
+						revision: readResult.revision,
+						totalLines: readResult.totalLines,
+						ranges: [[readResult.startLine, readResult.endLine]],
+					});
+					revisionChangedNote = `\n注意:该 spec 版本已变化(原 rev=${prev.revision} → 当前 rev=${readResult.revision}),此前读取的片段已作废,如需全文覆盖或归档请从第 1 行完整读取当前版本。`;
+				} else {
+					const mergedRanges = mergeLineRanges(prev?.ranges ?? [], [readResult.startLine, readResult.endLine]);
+					readCoverage.set(readResult.path, {
+						revision: readResult.revision,
+						totalLines: readResult.totalLines,
+						ranges: mergedRanges,
+					});
+				}
+				const truncHint = readResult.truncated ? ", 已截断,可用 startLine/endLine 续读" : "";
+				return `${readResult.path} (rev=${readResult.revision}, lines ${readResult.startLine}-${readResult.endLine}/${readResult.totalLines}${truncHint})${revisionChangedNote}\n${readResult.content}`;
+			},
+		};
+
+		if (input.allowLint) {
+			result.lintSpecs = async (params) => {
+				const config = this.deps.config();
+				const report = await this.specLane.push(() => this.deps.specs.lint(this.specLintContext(config)));
+				if (params?.path) {
+					const fileSummary = report.files.find((item) => item.file === params.path);
+					if (!fileSummary) {
+						return `未在活跃 spec 中找到 ${params.path}(可能不存在或已归档至 specs/archive/)。`;
+					}
+					const filtered = report.findings.filter((item) => item.file === params.path);
+					const subReport: SpecLintReport = {
+						ok: fileSummary.errors === 0,
+						scannedFiles: 1,
+						totalBytes: fileSummary.bytes,
+						errors: fileSummary.errors,
+						warnings: fileSummary.warnings,
+						files: [fileSummary],
+						findings: filtered,
+					};
+					return formatSpecLintReport(subReport);
+				}
+				return formatSpecLintReport(report);
+			};
+		}
+
+		if (input.allowWrite) {
+			result.updateSpec = async (specInput) => {
+				const config = this.deps.config();
+				const coverage = readCoverage.get(specInput.path);
+				if (coverage && !isFullyCovered(coverage)) {
+					throw new Error(
+						`目标 spec ${specInput.path} 仅读取了部分行区间,全文覆盖前请先用 release_read_spec 读完同一版本(rev=${coverage.revision})的全部 1-${coverage.totalLines} 行`,
+					);
+				}
+				const expectedRevision = coverage ? coverage.revision : "none";
+				const committed = await this.specLane.push(() =>
+					this.deps.specs.commitSpecWithReport({ ...specInput, expectedRevision }, this.specLintContext(config)),
+				);
+				readCoverage.set(specInput.path, {
+					revision: committed.revision,
+					totalLines: committed.totalLines,
+					ranges: [[1, committed.totalLines]],
+				});
+				await notifySpecChange("上线经验已自动更新，请知悉", [
+					`${specInput.path}:${specInput.reason}`,
+					`提交 ${committed.commit.slice(0, 8)}`,
+				]);
+				if (committed.warnings.length > 0) {
+					const warnText = committed.warnings
+						.map((item) => `- [warn L${item.line} ${item.rule}] ${item.message}`)
+						.join("\n");
+					return `已提交 ${committed.commit}\n体检提醒(${committed.warnings.length} 处 warn,未阻断提交):\n${warnText}`;
+				}
+				return `已提交 ${committed.commit}`;
+			};
+		}
+
+		if (input.allowArchive) {
+			result.archiveSpec = async (archiveInput) => {
+				const coverage = readCoverage.get(archiveInput.path);
+				if (!coverage || !isFullyCovered(coverage)) {
+					throw new Error(`归档 ${archiveInput.path} 前请先调用 release_read_spec 完整读取原文以核实内容与可替代依据`);
+				}
+				const archived = await this.specLane.push(() =>
+					this.deps.specs.archiveSpec({ ...archiveInput, expectedRevision: coverage.revision }),
+				);
+				readCoverage.delete(archiveInput.path);
+				await notifySpecChange("过期上线经验已无损归档，请知悉", [
+					`${archiveInput.path} → ${archived.archivedTo}:${archiveInput.reason}`,
+					`提交 ${archived.commit.slice(0, 8)}`,
+				]);
+				const indexHint = archived.staleIndexLink
+					? "\n提示:specs/index.md 仍包含指向原路径的链接,请先 release_read_spec 读取 specs/index.md 再用 release_update_spec 清理断链。"
+					: "";
+				return `已无损归档 ${archiveInput.path} → ${archived.archivedTo} (提交 ${archived.commit.slice(0, 8)})${indexHint}`;
+			};
+		}
+
+		return result;
 	}
 
 	/**
@@ -5038,16 +5377,19 @@ export class Orchestrator {
 			let mutated = false;
 			let finalText: string | undefined;
 
-			// 包装全部写/外呼处理函数以记录副作用:已发生副作用时绝不自动重试
+			// 包装全部写/外呼处理函数以记录副作用:已发生副作用时绝不自动重试;只读查询工具不置 mutated
+			const readOnlyHandlers = new Set<keyof StageHandlers>([
+				"ackGet",
+				"ackSecretCheck",
+				"findSpec",
+				"readSpec",
+				"lintSpecs",
+			]);
 			const trackedHandlers: StageHandlers = {};
 			for (const [name, fn] of Object.entries(input.handlers) as Array<[keyof StageHandlers, unknown]>) {
 				if (typeof fn !== "function") continue;
-				if (name === "ackGet") {
-					trackedHandlers.ackGet = fn as StageHandlers["ackGet"];
-					continue;
-				}
-				if (name === "ackSecretCheck") {
-					trackedHandlers.ackSecretCheck = fn as StageHandlers["ackSecretCheck"];
+				if (readOnlyHandlers.has(name)) {
+					(trackedHandlers as Record<string, unknown>)[name] = fn;
 					continue;
 				}
 				(trackedHandlers as Record<string, unknown>)[name] = (...args: unknown[]) => {
@@ -5338,6 +5680,117 @@ export function mergeJobOrder(lists: string[][]): string[] {
 	return order;
 }
 
+/** 滚动发布就绪状态评估结果 */
+export interface RolloutAssessment {
+	/** `complete`: 新版全量 Ready; `in_progress`: 确认新版仍在滚动未就绪; `inconclusive`: 无活跃新版 Pod(如非 SHA tag 或已被新版替换) */
+	state: "complete" | "in_progress" | "inconclusive";
+	replicas: number;
+	newReady: number;
+	newPending: number;
+	oldDeleting: number;
+	oldRunning: number;
+}
+
+/** 构造属主为指定 Deployment ReplicaSet 的匹配正则(`<deployment>-<hash>`) */
+function deploymentOwnerPattern(deployment: string): RegExp {
+	return new RegExp(`^ReplicaSet/${deployment.replaceAll(".", "\\.")}-[a-z0-9]+$`);
+}
+
+/** 判断单个 Pod 是否为 Running、未删除且全部容器均已 Ready */
+function isPodReady(pod: PodSummary): boolean {
+	if (pod.phase !== "Running" || pod.deleting) return false;
+	const [readyPart, totalPart] = pod.ready.split("/");
+	const ready = Number(readyPart);
+	const total = Number(totalPart);
+	return Number.isInteger(ready) && Number.isInteger(total) && total > 0 && ready >= total;
+}
+
+/**
+ * 评估目标 Deployment 当前新版本滚动发布是否已全量就绪
+ *
+ * 与 `planRolloutRecovery` 共用相同的 ReplicaSet 属主与新版本镜像标记判定口径,
+ * 避免 CI verify 仅看 Deployment 整体 `readyReplicas` 提前放行导致观察窗过早开跑或 R18 失效。
+ *
+ * @param input Deployment 名称、期望副本数、命名空间 Pod 摘要与新版本提交标记
+ * @returns 滚动发布状态与新旧副本计数
+ */
+export function assessRolloutStatus(input: {
+	deployment: string;
+	replicas: number;
+	pods: PodSummary[];
+	marker: string;
+}): RolloutAssessment {
+	const owner = deploymentOwnerPattern(input.deployment);
+	const own = input.pods.filter((pod) => pod.owner !== undefined && owner.test(pod.owner));
+	const isNew = (pod: PodSummary) => pod.images.some((image) => image.includes(input.marker));
+	const newActive = own.filter((pod) => isNew(pod) && !pod.deleting);
+	const newReady = newActive.filter(isPodReady).length;
+	const newPending = newActive.filter((pod) => pod.phase === "Pending").length;
+	const oldDeleting = own.filter((pod) => !isNew(pod) && pod.deleting).length;
+	const oldRunning = own.filter((pod) => !isNew(pod) && pod.phase === "Running" && !pod.deleting).length;
+	if (input.replicas <= 0 || newReady >= input.replicas) {
+		return { state: "complete", replicas: input.replicas, newReady, newPending, oldDeleting, oldRunning };
+	}
+	if (newActive.length === 0) {
+		return { state: "inconclusive", replicas: input.replicas, newReady, newPending, oldDeleting, oldRunning };
+	}
+	return { state: "in_progress", replicas: input.replicas, newReady, newPending, oldDeleting, oldRunning };
+}
+
+function formatRolloutCounters(assessment: RolloutAssessment): string {
+	const parts: string[] = [];
+	if (assessment.oldDeleting > 0) parts.push(`旧 Pod 优雅退出中 ${assessment.oldDeleting} 个`);
+	if (assessment.newPending > 0) parts.push(`新 Pod Pending ${assessment.newPending} 个`);
+	if (parts.length === 0) parts.push("新 Pod 启动就绪中");
+	return parts.join("/");
+}
+
+function formatRolloutWaitProgress(namespace: string, deployment: string, assessment: RolloutAssessment): string {
+	return `部署校验已通过,等待 ${namespace}/${deployment} 新版副本就绪(${assessment.newReady}/${assessment.replicas},${formatRolloutCounters(assessment)})`;
+}
+
+/** 合并已读行号区间(闭区间,相邻即合并),用于校验同一版本是否完整覆盖 1..totalLines */
+function mergeLineRanges(existing: ReadonlyArray<[number, number]>, next: [number, number]): Array<[number, number]> {
+	const sorted = [...existing, next].sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+	const merged: Array<[number, number]> = [];
+	for (const [start, end] of sorted) {
+		const last = merged.at(-1);
+		if (!last || start > last[1] + 1) merged.push([start, end]);
+		else if (end > last[1]) last[1] = end;
+	}
+	return merged;
+}
+
+/** 判断同一版本的已读区间是否连续完整覆盖第 1 行至 totalLines */
+function isFullyCovered(entry: { totalLines: number; ranges: ReadonlyArray<[number, number]> }): boolean {
+	if (entry.ranges.length !== 1) return false;
+	const first = entry.ranges[0];
+	return first !== undefined && first[0] <= 1 && first[1] >= entry.totalLines;
+}
+
+/** 根据上线单当前状态推导人类对话默认检索阶段;失败/驳回/已上线/推迟跨阶段检索避免漏召回 */
+function humanTurnSpecStage(status: PanelState["status"] | undefined): Stage | undefined {
+	if (!status) return undefined;
+	switch (status) {
+		case "pending_confirm":
+		case "pending_approval":
+		case "blocked":
+			return "analyze";
+		case "queued":
+		case "merging":
+			return "pre-merge";
+		case "deploying":
+			return "pre-deploy";
+		case "observing":
+			return "observe";
+		case "failed":
+		case "rejected":
+		case "done":
+		case "deferred":
+			return undefined;
+	}
+}
+
 /**
  * 滚动发布卡 Pending 时要删哪个旧 Pod(PRD R18)
  *
@@ -5358,7 +5811,7 @@ export function planRolloutRecovery(input: {
 	deleted: Array<{ pod: string; pending: string }>;
 	now: number;
 }): { pod: string; pending: string } | undefined {
-	const owner = new RegExp(`^ReplicaSet/${input.deployment.replaceAll(".", "\\.")}-[a-z0-9]+$`);
+	const owner = deploymentOwnerPattern(input.deployment);
 	const own = input.pods.filter((pod) => pod.owner !== undefined && owner.test(pod.owner));
 	const isNew = (pod: PodSummary) => pod.images.some((image) => image.includes(input.marker));
 	const byCreated = (a: PodSummary, b: PodSummary) => a.createdAt.localeCompare(b.createdAt);

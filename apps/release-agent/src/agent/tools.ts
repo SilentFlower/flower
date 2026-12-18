@@ -11,6 +11,7 @@ import type { AgentTool } from "@earendil-works/pi-agent-core";
 import * as Type from "typebox";
 import { ACK_RESOURCES, type SecretCheckQuery } from "../ack.js";
 import type { CheckItem, DepMilestone } from "../panel.js";
+import type { Stage } from "../specs.js";
 
 /** agent 上报或登记的单条跨仓前置依赖入参 */
 export interface DepInput {
@@ -65,7 +66,22 @@ export interface StageHandlers {
 	block?(reason: string): Promise<string>;
 	fail?(reason: string): Promise<string>;
 	reportResult?(report: ResultReport): Promise<string>;
+	/** 只读按需检索活跃 spec(全阶段与人类对话可用) */
+	findSpec?(query: {
+		query?: string | undefined;
+		stage?: Stage | undefined;
+		project?: string | undefined;
+		jobs?: string[] | undefined;
+		paths?: string[] | undefined;
+		limit?: number | undefined;
+	}): Promise<string>;
+	/** 只读按路径与可选行号区间读取 spec 原文(全阶段与人类对话可用) */
+	readSpec?(input: { path: string; startLine?: number | undefined; endLine?: number | undefined }): Promise<string>;
+	/** 只读执行确定性 spec 健康体检(retro 与审批人对话可用) */
+	lintSpecs?(input?: { path?: string | undefined }): Promise<string>;
 	updateSpec?(input: { path: string; content: string; reason: string }): Promise<string>;
+	/** 审批人专属:将过时/被替代的活跃 spec 无损归档至 specs/archive/ */
+	archiveSpec?(input: { path: string; reason: string }): Promise<string>;
 	/** 生产 ACK 只读查询;配置了 ack 时各阶段都注册 */
 	ackGet?(query: { namespace: string; resource: string; name?: string | undefined }): Promise<string>;
 	/** 生产 Secret 零明文一致性/隔离性与格式校验;配置了 ack 时各阶段都注册 */
@@ -168,7 +184,11 @@ export function createReleaseTools(handlers: StageHandlers): AgentTool[] {
 		block,
 		fail,
 		reportResult,
+		findSpec,
+		readSpec,
+		lintSpecs,
 		updateSpec,
+		archiveSpec,
 		ackGet,
 		ackSecretCheck,
 		clearBlock,
@@ -479,27 +499,124 @@ export function createReleaseTools(handlers: StageHandlers): AgentTool[] {
 			}),
 		);
 	}
+	if (findSpec) {
+		tools.push(
+			tool({
+				name: "release_find_spec",
+				label: "检索上线经验",
+				description: [
+					"按关键词、阶段、仓库、job 或改动路径主动检索私有 spec 仓库中的活跃经验文档(自动跳过 specs/archive/)。",
+					"当排查中遇到日志错误特征、异常现象或 specs/index.md 中提到的主题未在首轮提示里展开时,先调用本工具定位候选文档及命中章节行号,再用 release_read_spec 按需读取。",
+				].join("\n"),
+				parameters: Type.Object({
+					query: Type.Optional(Type.String({ description: "检索关键词或错误/现象描述" })),
+					stage: Type.Optional(
+						Type.Union(
+							[
+								Type.Literal("analyze"),
+								Type.Literal("pre-merge"),
+								Type.Literal("pre-deploy"),
+								Type.Literal("observe"),
+								Type.Literal("retro"),
+							],
+							{ description: "可选:按运行阶段筛选" },
+						),
+					),
+					project: Type.Optional(
+						Type.String({ description: "可选:按仓库全路径筛选(如 digital-ai-projects/xhgj-ai-platform)" }),
+					),
+					jobs: Type.Optional(Type.Array(Type.String(), { description: "可选:按相关 job 名筛选" })),
+					paths: Type.Optional(Type.Array(Type.String(), { description: "可选:按改动文件路径匹配 paths/applies_to" })),
+					limit: Type.Optional(Type.Number({ description: "可选:最多返回条数(1~20,默认 5)" })),
+				}),
+				async execute(_id, params) {
+					return text(await findSpec(params));
+				},
+			}),
+		);
+	}
+	if (readSpec) {
+		tools.push(
+			tool({
+				name: "release_read_spec",
+				label: "读取上线经验",
+				description: [
+					"只读读取私有 spec 仓库中的单篇 Markdown 文档(返回 1-based 行号与当前内容版本 rev)。",
+					"path 必须是 specs/ 下的 .md(可按需只读查阅 specs/archive/ 下的历史归档)。单次最多返回 200 行/8000 字,可用 startLine/endLine 分页续读。",
+					"覆盖或归档已有 spec 前必须先经本工具完整读取同一版本的全部行(1~totalLines)。",
+				].join("\n"),
+				parameters: Type.Object({
+					path: Type.String({ description: "相对仓库路径,如 specs/platform/workflow-pending.md 或 specs/index.md" }),
+					startLine: Type.Optional(Type.Number({ description: "可选:起始 1-based 行号(默认 1)" })),
+					endLine: Type.Optional(Type.Number({ description: "可选:结束 1-based 行号(默认从 startLine 起最多 200 行)" })),
+				}),
+				async execute(_id, params) {
+					return text(await readSpec(params));
+				},
+			}),
+		);
+	}
+	if (lintSpecs) {
+		tools.push(
+			tool({
+				name: "release_lint_specs",
+				label: "体检上线经验",
+				description: [
+					"对私有 spec 仓库中的活跃文档执行确定性健康体检(自动跳过 specs/archive/)。",
+					"检查项包括:单文件体积预算(提醒 200 行/10 KB,红线 400 行/20 KB)、相对链接断链、缺失 title 或非法 stages、静态 ASCII 目录树、硬编码源码行号、未知受管项目、重复标题与未入 specs/index.md 的条目。",
+				].join("\n"),
+				parameters: Type.Object({
+					path: Type.Optional(Type.String({ description: "可选:只查看指定 spec 文件的体检结果,省略则扫描全仓" })),
+				}),
+				async execute(_id, params) {
+					return text(await lintSpecs(params));
+				},
+			}),
+		);
+	}
 	if (updateSpec) {
 		tools.push(
 			tool({
 				name: "release_update_spec",
 				label: "更新上线经验",
 				description: [
-					"新增或覆盖一条 spec,提交到私有 spec 仓库并通知审批人。path 必须是 specs/ 下的 .md。",
-					"content 是完整文件内容,开头必须有 front matter:",
+					"新增或原地覆盖一条活跃 spec,经写前门禁与并发版本校验后提交到私有 spec 仓库并通知审批人。",
+					"path 必须是 specs/ 下的活跃 .md(禁止直写 specs/archive/,归档请用 release_archive_spec);覆盖已有文件前须先经 release_read_spec 读取原文。",
+					"除 specs/index.md 外,content 开头必须有 front matter(兼容 Trellis 1.0 扩展字段):",
 					"---",
 					"title: 一句话标题",
-					"stages: [analyze, pre-merge, pre-deploy, observe]",
+					"kind: sop              # 可选: sop / spec / guide",
+					"stages: [analyze, pre-merge, pre-deploy, observe, retro]",
 					"projects: [group/repo]",
 					"jobs: [deploy-submit-xxx]",
-					"paths: [some/dir/**]",
-					"keywords: [关键词]",
+					"paths: [some/dir/**]   # 也兼容 applies_to",
+					"triggers: [高权触发词] # 可选: 命中即高置信度召回",
+					"keywords: [关键词]     # 也兼容 tags",
 					"---",
-					"除 title 外的字段按需填写,值里不要出现逗号。正文写清触发条件、应该怎么做和原因。",
+					"遵循原地覆盖禁尾部追加原则:单文件目标 ≤200 行/10 KB,超过 400 行/20 KB 红线、存在相对断链或非法 front matter 会被硬门禁拒绝;不要写静态 ASCII 目录树或源码行号。",
 				].join("\n"),
 				parameters: Type.Object({ path: Type.String(), content: Type.String(), reason: Type.String() }),
 				async execute(_id, params) {
 					return text(await updateSpec(params));
+				},
+			}),
+		);
+	}
+	if (archiveSpec) {
+		tools.push(
+			tool({
+				name: "release_archive_spec",
+				label: "归档过期经验",
+				description: [
+					"审批人专属:将已失效、已下线或被代码守卫/其它活 spec 等价替代的活跃 spec 无损归档至 specs/archive/(git mv 保留完整历史,自动退出日常路由与体检)。",
+					"归档前须先经 release_read_spec 完整读取原文以核实内容与可替代性;禁止归档 specs/index.md;必须在 reason 中写清失效或可替代依据(如已被哪项代码守卫或哪篇 spec 承接)。归档后若提示 specs/index.md 存在遗留链接,请顺手调用 release_update_spec 清理索引。",
+				].join("\n"),
+				parameters: Type.Object({
+					path: Type.String({ description: "待归档的活跃 spec 路径,如 specs/platform/old-rule.md" }),
+					reason: Type.String({ description: "归档原因与可替代依据(已下线 / 哪项代码守卫或哪篇 spec 已等价覆盖)" }),
+				}),
+				async execute(_id, params) {
+					return text(await archiveSpec(params));
 				},
 			}),
 		);
