@@ -1,0 +1,2 @@
+{"file": ".trellis/spec/flower-release-agent/backend/index.md", "reason": "release-agent 后端架构、模块职责、安全红线与质量检查命令"}
+{"file": ".trellis/spec/flower-release-agent/backend/release-contracts.md", "reason": "生产 ACK 只读查询、脱敏打码、Workbench 串行约束与测试契约"}

@@ -1,0 +1,2 @@
+{"file": ".trellis/spec/flower-release-agent/backend/index.md", "reason": "release-agent 后端架构、安全红线与质量门禁校验"}
+{"file": ".trellis/spec/flower-release-agent/backend/release-contracts.md", "reason": "校验 ACK 查询、Secret 零明文边界与测试覆盖完整性"}
