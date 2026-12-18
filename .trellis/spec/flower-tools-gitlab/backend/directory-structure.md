@@ -6,15 +6,12 @@
 
 ## 当前布局
 
-```
-src/
-├── index.ts             # 工具定义和注册
-├── client.ts            # GitlabClient 接口、单例入口和 REST 实现
-├── sanitize.ts          # GitLab 评论快捷指令转义
-├── safe-read.ts         # 文件读取行窗和大小上限
-├── workspace.ts         # 本地评审上下文
-└── harness-discovery.ts # 本地上下文来源发现
-```
+- `src/index.ts`：工具定义和注册
+- `src/client.ts`：`GitlabClient` 接口、单例入口和 REST 实现
+- `src/sanitize.ts`：GitLab 评论快捷指令转义
+- `src/safe-read.ts`：文件读取行窗和大小上限
+- `src/workspace.ts`：本地评审上下文
+- `src/harness-discovery.ts`：本地上下文来源发现
 
 ---
 

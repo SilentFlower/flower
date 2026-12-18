@@ -21,7 +21,7 @@
 
 ## 如果未来要加凭证管理
 
-新增 `src/credentials.ts`,优先级:
+在 `src/` 下新增 `credentials.ts`，优先级:
 
 1. 环境变量(当前)
 2. AWS Secrets Manager / 阿里云 KMS / Hashicorp Vault(可选)

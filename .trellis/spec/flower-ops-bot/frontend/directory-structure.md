@@ -6,24 +6,19 @@
 
 ## Directory Layout
 
-```
-apps/ops-bot/
-├── src/
-│   ├── server.ts             # HTTP 入口:监听端口、路由表、优雅关闭
-│   ├── dingtalk/
-│   │   ├── webhook.ts        # POST /dingtalk/webhook 处理(应答 + 后台跑)
-│   │   ├── push.ts           # 流式推回钉钉 sessionWebhook(500ms 节流)
-│   │   └── signature.ts      # 钉钉签名校验(HMAC-SHA256 + 防重放)
-│   ├── handler.ts            # 消息处理主流程(agent.prompt + 流式订阅)
-│   ├── agent-factory.ts      # 按 conversationId 构造 / 持久化 Agent
-│   ├── session-store.ts      # Redis 后端 + 内存降级
-│   └── prompts.ts            # OPS_SYSTEM_PROMPT(系统提示词)
-├── dist/
-├── Dockerfile                # 基础镜像 node:22,EXPOSE 3000
-├── package.json
-├── tsconfig.json
-└── README.md
-```
+包根位于 `apps/ops-bot/`，模块与容器配置分工如下：
+
+| 路径 | 职责 |
+|------|------|
+| `src/server.ts` | HTTP 入口：监听端口、路由表、优雅关闭 |
+| `src/dingtalk/webhook.ts` | `POST /dingtalk/webhook` 处理（立即应答 + 后台跑） |
+| `src/dingtalk/push.ts` | 流式推回钉钉 sessionWebhook（500ms 节流） |
+| `src/dingtalk/signature.ts` | 钉钉签名校验（HMAC-SHA256 + 防重放） |
+| `src/handler.ts` | 消息处理主流程（`agent.prompt` + 流式订阅） |
+| `src/agent-factory.ts` | 按 `conversationId` 构造 / 持久化 Agent |
+| `src/session-store.ts` | Redis 后端 + 内存降级 |
+| `src/prompts.ts` | `OPS_SYSTEM_PROMPT`（系统提示词） |
+| `Dockerfile` / `package.json` / `tsconfig.json` | 容器构建（`node:22`，`EXPOSE 3000`）与包配置，`dist/` 为构建产物 |
 
 ---
 
@@ -64,14 +59,14 @@ apps/ops-bot/
 
 ## Examples
 
-- 干净的路由分发样例:`src/server.ts:46-64`
-- 5 秒应答模式:`src/dingtalk/webhook.ts:65-89`(立即 `res.end()` 再 `queueMicrotask`)
-- 节流推送:`src/dingtalk/push.ts:21-32`
+- 干净的路由分发样例：`src/server.ts` 中的 `route`
+- 5 秒应答模式：`src/dingtalk/webhook.ts` 中的 `handleDingTalkWebhook`（立即 `res.end()` 再 `queueMicrotask`）
+- 节流推送：`src/dingtalk/push.ts` 中的 `pushToSession`
 
 ---
 
 ## 反模式
 
-- ❌ 在 `server.ts` 用 express / fastify(违反"故意只用 Node 内置 http"原则,见 `server.ts:6` 注释)
+- ❌ 在 `server.ts` 用 express / fastify（违反"故意只用 Node 内置 http"原则，见 `src/server.ts` 文件头注释）
 - ❌ 把消息处理逻辑写在 `webhook.ts`(应该在 `handler.ts`)
 - ❌ 把 Redis client 实例放在 `handler.ts` module-level(应该集中在 `session-store.ts`,惰性初始化)

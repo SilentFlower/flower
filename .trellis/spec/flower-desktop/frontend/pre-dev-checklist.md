@@ -1,0 +1,33 @@
+# Desktop 开发前踩坑检查清单
+
+> 从 [Frontend Development Guidelines](./index.md) 拆出，覆盖 Electron 45、DOM/CSS、preload、harness、Windows 验收脚本与滚动/布局高频踩坑约束。
+
+
+- 新增 Main 的 electron 具名导入（如 `Notification`）时，同步补到 `testing/workspace-panel.test.mjs` 与 `testing/desktop-harness.mjs` 的假 electron 模块导出列表，否则测试在导入阶段失败。现有导入含 `net`、`session`（Main 中别名 `electronSession`）、`WebContentsView`（Main 经 `electron` 选项交给原生面板，原生面板不在运行时 `import("electron")`：harness 只在加载 `main.mjs` 期间挂替换钩子）；两个假 `app` 都要有 `setAppLogsPath()`，假 `session.defaultSession.setProxy` 返回 Promise（harness 记录到 `desktop.proxies`）。
+- Main 新增 `app.getPath(name)` 的取值（现有 `userData`、`home`、`logs`）时，同步放宽 `testing/workspace-panel.test.mjs` 中假 `app.getPath` 的断言；harness 对 `logs` 返回 `<profile>/logs`。
+- Main 的 ready 处理先 `await` 代理设置再创建窗口：`desktop-harness.mjs` 的 `launch()` 与 `restart()` 会等到新窗口加载，直接调用 `desktop.launch()` 的测试必须 `await`；自建假 electron 的测试（如 `workspace-panel.test.mjs`）在 `app.emit("ready")` 后至少等一个事件循环再调用 preload。需要保存 API Key 的 harness 测试给 `launchDesktop(root, { safeStorage })` 传可用的加密替身，缺省为不可用。
+- 一个 `<form>` 里有两个以上文本输入、却没有提交按钮时，浏览器不做隐式提交，按回车不会触发 `submit`（右栏搜索栏曾因此回车无反应）：在输入框的 `keydown` 上处理 Enter（排除 `isComposing`），或加一个提交按钮。
+- 表单里的原生 `select` 用 `window.flowerSelect.mirror(field, label)` 换成主题下拉（原生弹出层不跟随应用深浅色）；改动选项后调用它返回的函数重绘。字段须有 `id` 且位于 `label` 内。`mirror` 会把父级 `label` 的 `for` 改为触发按钮的 ID，之后不要再按原 `id` 用 `label[for=…]` 取标签并直接赋值：取到的是空值，抛错会让整个渲染层初始化中断（工具栏按钮一直停用），需要时判空。
+- 样式走墨刻 token（`ui/tokens.css`，深色在 `ui/theme.css`），不写死颜色、阴影与代码字体：卡片与输入框 `--shadow: none`，只有悬浮在内容上的菜单、弹窗与提示用 `--shadow-float`；圆角用 `--radius-s/--radius/--radius-l`，字号用 `--text-xs`～`--text-2xl`；代码与命令文本用 `--mono`（内置 JetBrains Mono 无连字版 TTF，`=>`、`!=` 按原字符显示，中文回落 HarmonyOS Sans SC）。墨色代码区设 `color-scheme: dark` 并用 `--code-bg/--code-ink/--code-line`，`code-highlight.css` 的 `light-dark()` 随之取深色配色。不可撤回的确认按钮用 `.danger-action`。弹出操作菜单（各处「⋯」、打开方式、导入方式、导出和分享会话等）共用 `.tier3-menu`（`ui/conversation-actions.css`：`--radius-l`、`--shadow-float`），新菜单复用它；它目前用在 `index.html` 的 13 个 popover 上，改它的样式时用 `grep -n 'tier3-menu' workbench/index.html` 列出全部菜单逐个核对，不要只看其中一处。popover 打开时给触发按钮加状态用 `body:has(#<popover>:popover-open) <按钮>`，Chromium 不给 `popovertarget` 按钮写 `aria-expanded` 属性。
+- 新的滚动容器调用 `flowerUI.softScroll(node)` 使用自动隐藏细滚动条，不要再写 `scrollbar-width: thin`：Chromium 中标准属性 `scrollbar-width` 一旦设置，`::-webkit-scrollbar` 样式整体失效，Windows 上会回到带箭头的原生滚动条。
+- 窄到放不下 12 像素滑块的滚动容器（如 28 像素宽的会话导航刻度列表 `.navigator-ticks`）不调用 `softScroll`，用 `scrollbar-width: none` 完全隐藏滚动条，靠滚轮与 `scrollIntoView({ block: "nearest" })` 让当前项可见；Windows 经典滚动条占布局宽度，挂 `softScroll` 会挤占命中区。
+- Markdown 渲染出的滚动容器（代码块、`.markdown-table-scroll`、块级公式 `.math-block`）不要调用 `softScroll`：由 `ui/markdown.js` 在 HTML 中直接输出 `soft-scroll` 类，`style.css` 的 `:where(pre, .markdown-table-scroll).soft-scroll:hover` 显示滑块。脚本切换的 `data-scrolling` 会让流式更新时 `updateBlocks` 的 `isEqualNode` 不相等，反复替换节点并丢失横向滚动位置。表格单元格不要设 `white-space: nowrap`，用 `overflow-wrap: anywhere` 加 `min-width`（`border-box` 下 4.5em 约三个汉字）。
+- 悬停显示的浮层（如上下文详情卡、会话导航预览卡）不要设 `pointer-events: none`，与触发元素之间有空隙时用浮层的透明伪元素（`::after`/`::before`）桥接，否则指针移向浮层途中就失去 `:hover`。只有覆盖大片区域的透明定位容器（如 `.thread-navigator`）可设 `pointer-events: none`，其中的触发元素与浮层显式恢复 `auto`；脚本收起浮层时用容器的 `pointerleave` 与 `matches(":hover")`，点击浮层前用 `mousedown` 的 `preventDefault()` 保住触发元素的焦点。
+- `.conversation-body` 是 `position: relative` 且 `overflow: auto`：挂在其上的绝对定位浮层（导航条、预览卡）要把位置收在 `#thread-scroll` 的可视范围内（`offsetTop`/`clientHeight`），超出会让会话区本身出现滚动条。
+- `.conversation-body` 同时是尺寸查询容器（`container-type: inline-size`）。会话版式（消息列正文最宽 914、`.timeline`/`.composition` 的 `--gutter` 50，输入区内边距 `--gutter - 10`）按 `@container (max-width: 699px)` 收到 20，不要改用视口媒体查询：侧栏折叠与右栏并排时会话区宽度与窗口宽度不成比例。首页编辑卡由 `.workbench[data-home="true"] .composition` 覆盖 `--gutter`、`max-width` 与 `padding-inline`，改会话版式时保持首页尺寸不变。
+- 主输入框工具栏 `#composer > .composer-toolbar` 另是具名查询容器 `composer-tools`：工具栏内按钮的收起用 `@container composer-tools (…)`；工具栏内新增的未具名 `@container` 规则会落到这个容器上，而不是 `.conversation-body`。
+- 在会话区（`#timeline` 等）新增 `contextmenu` 监听时先判断 `event.defaultPrevented`：路径链接与交付卡片已在子元素上 `preventDefault` 并弹出自己的菜单，祖先再弹会出现两个菜单。回复选区菜单还要求右键目标与选区相交（`range.intersectsNode`）。
+- 给带 `display` 规则的元素（如 `.panel-tabs .button { display: flex }`）用 `hidden` 属性切换显隐时，同时补 `<选择器>[hidden] { display: none }`：作者样式的 `display` 盖过 `hidden` 的默认样式，元素仍然可见可点。测试与 Windows 验收用 `isVisible()` 断言，不要只读 `hidden` 属性。
+- 替换共用选择器的样式块时连同逗号前的选择器一起检查，例如 `.sidebar-heading, .session-list h2 { … }`，只替换后半段会把前一个选择器接到新规则上。
+- 新增 preload 接口要在 `preload.cjs` 与 `main.mjs` 的 `handle` 两侧同时出现，处理器先校验会话为当前选中会话、路径经 `workspace.mjs` 的 `locate` 校验。
+- preload 读取的 Node 全局（现有 `process.platform`）要同时补进以 `runInNewContext` 加载真实 preload 的两个上下文：`testing/desktop-harness.mjs` 与 `testing/workspace-panel.test.mjs`，否则加载即抛 `ReferenceError`。需要让某次 Main→工作进程调用失败时，用 harness 的 `desktop.failNextWorkerCall(frame => 错误文字)`（一次性，帧不送达、Main 收到该错误响应）。需要构造某次调用往返期间的时序时，用 `desktop.holdNextWorkerCall(frame => 布尔)`（一次性，命中的帧扣到 `release()` 才送达，`held` 在扣住时兑现）。
+- 核对系统通知与任务栏闪烁时，用 harness 的 `desktop.focus(false)` 让窗口失焦，假 `Notification` 随之可用，断言 `desktop.notices`、`desktop.flashes`；用完 `desktop.focus(true)` 恢复。窗口缺省聚焦、`Notification.isSupported()` 为假，Main 的 `remind` 直接返回。
+- 改动后运行 `cd apps/desktop && npm test`、`npx biome check apps/desktop`；涉及 Windows 行为时按 [Windows Verification](./windows-verification.md) 打包并实机验收。判定通过看每条命令自己的退出码（输出重定向到文件后 `echo "biome-exit=$?"`），不要接 `| tail`：管道的退出码是最后一个命令的，`npx biome check apps/desktop 2>&1 | tail -2 && git diff --check` 在 Biome 报格式错误时照样往下走（2026-12-17 伙伴笔记版本的检查曾因此把一处格式错误算成通过）。
+- 根目录 `npm run typecheck`（`tsc --build --noEmit`）要在根 `npm run build` 之后运行：被引用项目的产物过期时，`--noEmit` 无法重建它们，会报 `TS6310 Referenced project … may not disable emit`。
+- 改动运行中发送、关窗确认等交互后，复查依赖旧行为的 Windows 脚本：运行中再发消息返回本机队列项 `{ queued }`（没有 `requestId`），要用 `removeQueueItem` 移除；有未完成任务时 `app.close()` 会弹原生确认框，脚本须桩 `dialog.showMessageBox`，否则在私有桌面里无限等待。`verify-write-permission-windows.mjs` 曾因这两处在第二档后挂住。
+- `testing/desktop-harness.mjs` 的 `state(predicate)` 同步调用判断函数；传入异步函数时返回的 Promise 恒为真，等于不等待。需要等待异步条件时自行轮询。
+- 测试关窗确认用 `desktop.requestClose()`，先用 `desktop.confirm(1)` 选「取消」：替身窗口没有 `close()`，选「仍然关闭」会在 Main 中抛错。
+- 子代理的父会话记录（`status`、`result`）由运行时在子会话 `terminal` 事件之后才提交，并且不另发事件。测试读取 `api.subagents` 前，用 `until` 等它反映终态，否则在整套测试并发时偶发读到旧值。
+- 会话区等跟随输出的滚动容器，不跟随时不要每帧写回 `scrollTop`（即使值不变）：Chromium 中任何程序设置滚动位置都会打断正在进行的平滑滚动，流式输出时滚轮每格只动一帧。跟随由用户操作决定：`wheel` 向上或 `scroll` 位置变小即停止，回到最底部（离底 < 4 像素）才恢复；不要用「离底部 65 像素内」判断，刚开始往上滚时下一帧会被拉回底部。
+- 回复（`.assistant-message`）是网格布局。其中含不换行文字的子元素（思考预览、折叠的执行过程、子代理卡片，以及包住正文的分享选择包装 `.tier3-share-piece`）要设 `min-width: 0`：百分比宽度在求最小内容宽度时不生效，一行很长的英文推理或子代理标题会把会话区撑出横向滚动条。
+- 浏览器夹具或源码直接启动时，`marked`、highlight.js 与 KaTeX 从仓根异步加载，首屏贴底后回复由纯文本重排变高，滚动停在离底部数千像素处且「回到底部」不出现；核对贴底、当前轮次等依赖滚动位置的行为前先显式滚到底部。正式包从应用本地 `node_modules` 同步加载，不受影响，不要据此改动阅读位置逻辑。

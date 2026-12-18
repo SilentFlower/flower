@@ -57,7 +57,7 @@ console.warn("[audit] 上报失败:", err);
 
 ## 实例
 
-参考 `packages/flower-compliance/src/audit.ts:30-48`:
+参考已迁入 telemetry 的 `packages/flower-telemetry/src/sinks/siem.ts` 中的 `sendAudit`：
 
 ```typescript
 if (!url) {

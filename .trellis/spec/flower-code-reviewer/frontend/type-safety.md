@@ -37,7 +37,7 @@
 - **联合类型 / 元组 / 映射类型**:`type`
 - 默认偏 `interface`(允许后续扩展)
 
-参考:`src/args.ts:8-15`(`CliArgs` 用 `interface`)
+参考:`src/args.ts` 中的 `CliArgs`(用 `interface` 定义)
 
 ---
 
@@ -67,7 +67,7 @@ const parameters = Type.Object({
 
 pi 1.6.0 的 `defineTool` 通过 TypeBox 推导 `execute` 参数。实际调用由 pi-schema 校验。调用测试使用 `ExtensionToolContext`。
 
-参考:`packages/flower-tools-gitlab/src/index.ts:65-81`(`gitlabPostCommentTool`)
+参考:`packages/flower-tools-gitlab/src/index.ts` 中的 `gitlabPostCommentTool`
 
 ### CLI 参数:手写 parse + `Number.parseInt` 校验
 
@@ -76,7 +76,7 @@ const parsed = Number.parseInt(value, 10);
 if (Number.isNaN(parsed)) throw new Error(`--mr-iid 必须是整数: ${value}`);
 ```
 
-参考:`src/args.ts:30-32`
+参考:`src/args.ts` 中的 `parseArgs`
 
 ### 环境变量:就近校验,缺关键值直接抛
 
@@ -88,7 +88,7 @@ if (!projectId || !mrIidRaw) {
 }
 ```
 
-参考:`packages/flower-tools-gitlab/src/index.ts:135-148`
+参考:`packages/flower-tools-gitlab/src/index.ts` 中的 `readEnv`
 
 ---
 

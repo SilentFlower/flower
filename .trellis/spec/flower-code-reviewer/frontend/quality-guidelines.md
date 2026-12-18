@@ -94,7 +94,7 @@ main().catch((err) => {
 ### ✅ 公开 API 必有 JSDoc
 
 每个 `export function` / `export interface` 都要有中文 JSDoc(`@param` / `@returns`),
-参考 `src/args.ts:22-32`、`src/run.ts:26`。
+参考 `src/args.ts` 的 `parseArgs`、`src/run.ts` 的 `runReview`。
 
 ### ✅ Biome 风格
 

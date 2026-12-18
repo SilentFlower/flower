@@ -78,7 +78,7 @@ const url = "https://gitlab.com/api/v4/...";
 
 ### ✅ 工具命名:`get_*` 只读,`post_*` 写
 
-参考 `src/index.ts:1-9` 注释。新工具按此命名,易于检视职责。
+参考 `src/index.ts` 文件头注释。新工具按此命名，易于检视职责。
 
 ### ✅ `severity` 必带
 

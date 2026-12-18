@@ -6,28 +6,25 @@
 
 ## 当前布局
 
-```
-src/
-├── index.ts        # 纯 re-export(≤ 10 行)
-├── env.ts          # 环境变量校验与解析(唯一直接读 process.env 的文件)
-├── catalog.ts      # BUILTIN_MODELS + ProviderName + PROVIDER_TO_API 等常量
-├── register.ts     # registerHavefunProviders 实现
-└── runtime.ts      # getDefaultModel + buildHavefunModel 实现
-```
+`src/` 下共 5 个源文件 + `__tests__/` 单元测试目录：
 
-5 个源文件 + `__tests__/` 单元测试目录。
+- `src/index.ts`：纯 re-export（≤ 10 行）
+- `src/env.ts`：环境变量校验与解析（唯一直接读 `process.env` 的文件）
+- `src/catalog.ts`：`BUILTIN_MODELS` + `ProviderName` + `PROVIDER_TO_API` 等常量
+- `src/register.ts`：`registerHavefunProviders` 实现
+- `src/runtime.ts`：`getDefaultModel` + `buildHavefunModel` 实现
 
 ---
 
 ## 未来拆分的触发条件
 
-| 当出现 | 拆出 |
+| 当出现 | 拆出（位于 `src/` 下） |
 |--------|------|
-| `BUILTIN_MODELS` > 50 条 | `src/catalog/{claude,gemini,openai}.ts` 按家族分文件 |
-| 多套独立 LLM 网关(不只是 havefun) | `src/registries/<name>.ts` |
-| 模型选择策略复杂(基于 token / 时段 / 用户) | `src/selector.ts` |
-| 引入凭证管理(从 Vault 拉而非 env) | `src/credentials.ts` |
-| 增加 OAuth / 非标鉴权头 | `src/oauth.ts` |
+| `BUILTIN_MODELS` > 50 条 | `catalog/{claude,gemini,openai}.ts` 按家族分文件 |
+| 多套独立 LLM 网关（不只是 havefun） | `registries/<name>.ts` |
+| 模型选择策略复杂（基于 token / 时段 / 用户） | `selector.ts` |
+| 引入凭证管理（从 Vault 拉而非 env） | `credentials.ts` |
+| 增加 OAuth / 非标鉴权头 | `oauth.ts` |
 
 ---
 

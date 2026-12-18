@@ -24,14 +24,16 @@
 
 | Guide | 说明 |
 |-------|------|
-| [Event Persistence](./event-persistence.md) | 每个运行事件整份落盘；新增持久化字段随既有事件提交，瞬时展示信息走宿主旁路；事件与记录字段的兼容规则；手动压缩；宿主的自动压缩策略与失败说明钩子；移除最后一轮（`removeLastTurn`，检查点重验与子代理送达标记）；空闲会话内存驱逐与故障缓存清理（`sessionCache` / `evictSession`） |
+| [Event Persistence](./event-persistence.md) | 每个运行事件整份落盘；新增持久化字段随既有事件提交，瞬时展示信息走宿主旁路；运行中插话（`steer`） |
+| [Turn & Session Lifecycle](./turn-and-session-lifecycle.md) | 移除最后一轮（`removeLastTurn`，检查点重验与子代理送达标记）；空闲会话内存驱逐与故障缓存清理（`sessionCache` / `evictSession`） |
+| [Context Compaction](./context-compaction.md) | 手动压缩（`compact`）与宿主自动压缩策略、检查点重验及失败说明钩子 |
 | [Subagents](./subagents.md) | 宿主开启子代理的声明、上限、子会话授权、结果送达、生命周期与事件区分 |
 
 ---
 
 ## Pre-Development Checklist
 
-- 改 `RuntimeEvent` 或 `RequestRecord` 前读 [Event Persistence](./event-persistence.md)。
+- 改 `RuntimeEvent`、`RequestRecord` 或运行控制前读 [Event Persistence](./event-persistence.md)；改压缩策略前读 [Context Compaction](./context-compaction.md)。
 - 改子代理或宿主接入子代理前读 [Subagents](./subagents.md)。
 - 新增字段一律可选或由运行时自行填写，宿主不提供时行为不变；不新增事件种类，除非同步更新 `test/dual-host.test.ts` 的事件序列断言并确认两个宿主都能处理。
 - 改完运行 `npm run build -w @flower-ai/agent-runtime`、`npm test -w @flower-ai/agent-runtime`、`npm test -w @flower-ai/flower-code-reviewer`、`npm test -w @flower-ai/flower-release-agent` 与 Desktop 的 `npm test`。

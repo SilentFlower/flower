@@ -98,7 +98,7 @@ export interface LineCommentInput {
 }
 ```
 
-与工具 schema 的字段对齐,便于 LLM `params` 直接当 `input` 传(参考 `src/index.ts:97-98`)。
+与工具 schema 的字段对齐，便于 LLM `params` 直接当 `input` 传（参考 `src/index.ts` 中的 `gitlabPostLineCommentTool`）。
 
 ---
 

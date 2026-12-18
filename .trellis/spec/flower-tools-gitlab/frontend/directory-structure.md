@@ -6,16 +6,12 @@
 
 ## Directory Layout
 
-```
-packages/flower-tools-gitlab/
-├── src/
-│   ├── index.ts     # 工具定义、registerGitlabTools 和公开导出
-│   ├── client.ts    # GitLab REST 客户端
-│   └── sanitize.ts  # 包内评论快捷指令转义
-├── dist/
-├── package.json
-└── tsconfig.json
-```
+包根位于 `packages/flower-tools-gitlab/`，核心源码位于 `src/`：
+
+- `src/index.ts`：工具定义、`registerGitlabTools` 和公开导出
+- `src/client.ts`：GitLab REST 客户端
+- `src/sanitize.ts`：包内评论快捷指令转义
+- `src/safe-read.ts` / `src/workspace.ts` / `src/harness-discovery.ts`：见 `backend/directory-structure.md`
 
 ---
 
@@ -65,7 +61,7 @@ packages/flower-tools-gitlab/
 
 ## Examples
 
-- 工具命名约定:`src/index.ts:1-9`(get_xxx 只读 / post_xxx 写)
-- severity 联合:`src/index.ts:20-24`
-- 集中注册:`src/index.ts:154-160`
-- 客户端接口:`src/client.ts:31-42`
+- 工具命名约定：`src/index.ts` 文件头注释（`get_*` 只读 / `post_*` 写）
+- severity 联合：`src/index.ts` 中的 `severitySchema`
+- 集中注册：`src/index.ts` 中的 `registerGitlabTools`
+- 客户端接口：`src/client.ts` 中的 `GitlabClient` 与 `LineCommentInput`

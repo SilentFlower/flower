@@ -11,7 +11,7 @@
 - `src/index.ts`:注册 `ci-readonly` 合规拦截;CI 模式禁写工具,并按 bash 白名单控制命令;
   拦截事件经 `onBlock` 回调交产品层(接 flower-telemetry 的 `recordSecurityEvent`)
 
-> 历史说明:原 `src/audit.ts`(`sendAudit` → SIEM)已迁入 `@flower-ai/flower-telemetry`
+> 历史说明:原 audit 模块(`sendAudit` → SIEM)已迁入 `packages/flower-telemetry/src/sinks/siem.ts`
 > 的 `siemSink`(payload 兼容、`SIEM_INGEST_URL`/`DEBUG_AUDIT` 语义不变);本包不再发任何 HTTP。
 > 下文 error-handling / logging 指南中关于"审计上报"的模式描述对 telemetry 的 siemSink 实现仍然适用。
 

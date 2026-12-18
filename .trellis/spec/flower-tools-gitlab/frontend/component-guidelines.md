@@ -75,7 +75,7 @@ const severitySchema = Type.Union([
 
 ### `file` 路径
 
-- 相对仓库根(`packages/foo/src/bar.ts`),**不**绝对路径
+- 相对仓库根（如 `<pkg>/src/<file>.ts`），**不**用绝对路径
 - 不带 `/` 前缀
 - 描述里明确说明(LLM 会按描述传)
 

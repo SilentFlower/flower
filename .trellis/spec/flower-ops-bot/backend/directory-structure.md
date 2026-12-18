@@ -6,30 +6,19 @@
 
 ## 后端核心模块
 
-```
-src/
-├── handler.ts          # 消息处理主流程(input → agent.prompt + 持久化)
-├── agent-factory.ts    # Agent 构造 / pickModel / persistAgent
-├── session-store.ts    # Redis 后端 + 内存降级 + closeSessionStore
-├── prompts.ts          # OPS_SYSTEM_PROMPT
-└── dingtalk/
-    └── signature.ts    # HMAC-SHA256 + 防重放
-```
+- `src/handler.ts`：消息处理主流程（input → `agent.prompt` + 持久化）
+- `src/agent-factory.ts`：Agent 构造 / `pickModel` / `persistAgent`
+- `src/session-store.ts`：Redis 后端 + 内存降级 + `closeSessionStore`
+- `src/prompts.ts`：`OPS_SYSTEM_PROMPT`
+- `src/dingtalk/signature.ts`：HMAC-SHA256 + 防重放
 
 ---
 
 ## 模块依赖关系
 
-```
-server.ts
-   ▼
-dingtalk/webhook.ts ─── handler.ts ─── agent-factory.ts ─── session-store.ts
-          │                                    │
-          ▼                                    ▼
-   dingtalk/push.ts                  @flower-ai/flower-providers
-```
-
-**单向依赖**:webhook → handler → factory → store。**禁止反向 import**。
+- 单向主链：`src/server.ts` → `src/dingtalk/webhook.ts` → `src/handler.ts` → `src/agent-factory.ts` → `src/session-store.ts`
+- 横向依赖：`src/dingtalk/webhook.ts` 调用 `src/dingtalk/push.ts`；`src/agent-factory.ts` 依赖 `@flower-ai/flower-providers`
+- **禁止反向 import**。
 
 ---
 
@@ -53,5 +42,5 @@ dingtalk/webhook.ts ─── handler.ts ─── agent-factory.ts ─── se
 
 ## Examples
 
-- 典型工厂函数 + 惰性单例:`session-store.ts:38-43`
-- 典型订阅循环:`handler.ts:42-72`
+- 典型工厂函数 + 惰性单例：`src/session-store.ts` 中的 `getBackend`
+- 典型订阅循环：`src/handler.ts` 中的 `handleMessage`

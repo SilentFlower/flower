@@ -13,28 +13,20 @@
 
 ## Directory Layout
 
-```
-apps/code-reviewer/
-├── src/
-│   ├── cli.ts              # 可执行入口,只做参数解析 + 顶层 try/catch
-│   ├── args.ts             # CliArgs 类型 + parseArgs(argv)
-│   ├── run.ts              # 评审主流程、MR 上下文、prompt 和结果判定
-│   ├── review-execution.ts # 共享运行、SDK 会话和软超时
-│   ├── project-trust.ts    # SDK 资源预加载时的用户信任决定
-│   ├── extension.ts        # pi 扩展工厂:注册 provider/compliance/tools
-│   ├── prompts.ts          # 评审 prompt 模板(读 skill 文件后拼接)
-│   └── skill-selector.ts   # 按文件类型自动选 skill 的策略
-├── skills/                 # 评审清单(skill 文件,运行时 readFileSync)
-│   ├── general.md
-│   ├── backend.md
-│   ├── frontend.md
-│   └── security.md
-├── dist/                   # tsc 构建产物(git ignore)
-├── Dockerfile              # 容器构建,基础镜像 node:22
-├── package.json
-├── tsconfig.json
-└── README.md
-```
+包根位于 `apps/code-reviewer/`，核心源码与资产分工如下：
+
+| 路径 | 职责 |
+|------|------|
+| `src/cli.ts` | 可执行入口，只做参数解析 + 顶层 try/catch |
+| `src/args.ts` | `CliArgs` 类型 + `parseArgs(argv)` |
+| `src/run.ts` | 评审主流程、MR 上下文、prompt 和结果判定 |
+| `src/review-execution.ts` | 共享运行、SDK 会话和软超时 |
+| `src/project-trust.ts` | SDK 资源预加载时的用户信任决定 |
+| `src/extension.ts` | pi 扩展工厂：注册 provider / telemetry / compliance / tools |
+| `src/prompts.ts` | 评审 prompt 模板（读 skill 文件后拼接） |
+| `src/skill-selector.ts` | 按文件类型自动选 skill 的策略 |
+| `skills/` | 评审清单（`general.md` / `backend.md` / `frontend.md` / `security.md`，运行时 `readFileSync`） |
+| `Dockerfile` / `package.json` / `tsconfig.json` | 容器构建（`node:22`）与包配置，`dist/` 为 tsc 构建产物 |
 
 ---
 
@@ -74,9 +66,9 @@ apps/code-reviewer/
 
 ## Examples
 
-- 一个干净的入口分层样例:`src/cli.ts:14-24`(只做 parse + run + exit + 顶层 catch)
-- pi 扩展工厂的注册顺序:`src/extension.ts:19-24`
-- prompt 中"必须用工具"的硬约束:`src/prompts.ts:33-58`
+- 一个干净的入口分层样例:`src/cli.ts` 的 `main`（只做 parse + run + exit + 顶层 catch）
+- pi 扩展工厂的注册顺序:`src/extension.ts` 默认导出工厂函数
+- prompt 中"必须用工具"的硬约束:`src/prompts.ts` 的 `buildPrompt`
 
 ---
 

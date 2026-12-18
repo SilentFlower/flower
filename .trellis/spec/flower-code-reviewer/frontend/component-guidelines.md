@@ -105,7 +105,7 @@ function runReview(args) {
 
 CLI 的"可访问性"=**对人类操作员友好**:
 
-- `--help` 必须列出所有参数、环境变量、典型用法(参考 `src/args.ts:56-74`)
+- `--help` 必须列出所有参数、环境变量、典型用法(参考 `src/args.ts` 中的 `printHelp`)
 - 错误信息要给**原因 + 下一步**,例如:
   ```
   ❌ "未指定 MR IID,且 CI_MERGE_REQUEST_IID 环境变量也没有"

@@ -1,0 +1,52 @@
+# Windows 专项验收：WSL / 联网 / 记忆 / 浏览器 / 目标 / 子代理
+
+> 承接 [Windows Verification](./windows-verification.md) 的专项模块验收契约。
+
+- WSL 加速（`verify-wsl-accel-windows.mjs <EXE> <证据> <Playwright> <用户资料副本> <WSL 工作区> <对拍夹具>`）：
+  - 只读、不发消息。脚本先把资料副本复制进证据目录（跳过 `LOCK`），复制前确认副本里没有自动化计划与推送渠道；用户正在用的资料目录只读，不直接传入。
+  - 计时都在主进程包装 `ipcMain._invokeHandlers` 记录，点开会话以「点击到 `history` 与 `context-usage` 都完成」计；「/」从按键算到菜单出现第一个技能。阈值：会话、「/」、全文搜索 500 ms，文件树一层 100 ms。启动后第一次点开会话含两个助手的启动，单独记录，不计入阈值。
+  - 对拍夹具 `/tmp/wa-wsl-ws` 每次在 WSL 内重建：`.gitignore`（`dist/`、`*.log`、`/build`）、隐藏目录、`node_modules`、大于 2 MiB 的文件、GBK 与 UTF-16（带 BOM）文件、指向工作区内外的文件与目录链接、`.claude/skills` 里两个有效与一个无效技能。
+  - 模拟助手不可用：运行中的助手占着程序，Windows 不允许改名 `resources\wsl`；结束与改名之间又可能有请求把它重新启动。循环「WSL 内 `pkill -f <程序的 Linux 路径>`，再改名」直到改名成功，之后无法再启动。恢复时改回，等 61 秒冷却过去再测。
+  - 逐个访问的大仓库搜索可能用满 15 秒上限、只返回部分结果（`timedOut`），与经助手的结果不能逐项比；逐项对拍放在对拍夹具上。
+  - 诊断页进入时先显示上次的行，读到新状态才替换：断言要等到徽标变成期望值，不能读到第一行就比。
+  - 读工作区的接口只认当前会话：对拍夹具会切到自己的草稿，回到原会话（`selectSession`）后再搜索。
+- 联网（`verify-web-access-windows.mjs <EXE> <证据> <Playwright>`）：
+  - 不访问外网：网页由脚本内的本机服务提供（`127.0.0.1` 与 `localhost` 是两个网站，`/r` 从前者跳到后者，`/app` 的正文只由脚本生成，`/doc.pdf` 由 Electron `printToPDF` 生成）；搜索服务在主进程替换 `net.fetch`，只拦截 `api.tavily.com` 与 `qianfan.baidubce.com` 并记下请求头；Claude 格式的服务端搜索由脚本内的 SSE 模拟服务给出（请求带 `web_search_20250305` 时先回 `server_tool_use` 与 `web_search_tool_result`）。
+  - 设置页的下拉是主题下拉，原生 `select` 隐藏：点 `#<id>-choice`，再在 `#<id>-choice-options` 里按选项名称点 `option`，不要用 `selectOption`。
+  - 代理：Chromium 不代理回环地址，读 `127.0.0.1` 证明不了走了代理；用 `fixtures/http-proxy.mjs`，读 `http://page.flower.test:<端口>/…`，只有经过代理才能连通，再核对代理的 `observed`。测完把代理改回「跟随系统」。
+  - 10 项：
+    - 按网站审批与「本会话内」（每次核对主按钮「允许这一次 / 本会话内允许这个网站 / 始终允许这个网站」）；脚本页经隐藏窗口渲染；PDF 与长页分段；跨网站先审批、拒绝不请求、「始终」写入规则页；
+    - 设置 › 联网：缺省联网方式为「模型自带搜索」，服务顺序 Tavily 靠后；换百度千帆测试与保存、Key 不落明文，保存服务不改联网方式；
+    - 输入框「联网」：缺省时回环网关的请求带 `web_search_options`、按钮没有提示点，服务商编辑器只有 `auto`、`off` 两项；回环服务商设为「关闭」后按钮带 `data-unsupported` 并写明原因，这一轮请求不带字段、没有 `web_search`、不请求 Tavily；切到「搜索服务」即时保存；
+    - 切到搜索服务后 Tavily 免 Key 搜索不审批；读网页经手动代理；
+    - 自带搜索步骤前经输入框切回「模型自带搜索」，Claude 格式自带搜索的次数与来源、重启后仍在；
+    - 指定模型代搜：在设置页切到「搜索服务」，代搜列表只有已开启自带搜索的服务商，Chat 格式对话的 `web_search` 由 Claude 格式模拟服务代搜。
+  - 联网方式是全局设置，会跨步骤保留：需要自带搜索的步骤前先切回「模型自带搜索」，需要 `web_search` 的步骤前切到「搜索服务」。
+- 记忆（`verify-memory-windows.mjs <EXE> <证据> <Playwright>`）：
+  - 回环模型按队列给出 `memory` 工具调用，`memoryReply` 应答摘要请求（记在 `observations.memory`）。
+  - 摘要靠「`app.close()` 后再 `boot()`」触发：重启时补做，不等 5 分钟空闲计时。
+  - 设置页的下拉同样点 `#memory-scope-choice` 再选 `option`；偏好行用 `li[data-entry]`、摘要行用 `li[data-session]` 定位，删除按钮悬停才出现，先 `hover()`。
+  - 中途重启且断言用量统计的脚本（`verify-usage-windows.mjs`）开头关闭记忆，否则重启后补做的摘要会多计一次调用与 tokens。
+  - 摘要写好后还会发一次归纳请求（`learnReply` 应答，记在 `observations.learns`），「后台整理 N 次」把它算在内：重启补做一次摘要后等 `learns` 到达再断言「后台整理 2 次」。
+  - 自动归纳：先新开会话再说「以后…」，重启后轮询 `memoryState()` 找到带 `auto` 的条目，偏好行带 `data-auto`；转为手动的按钮名为「把偏好 wN 转为手动」。
+  - 「本次用到的记忆」：`attachmentReply` 给 `{ chunks: [...] }` 让标记跨分片，断言 `#timeline` 文本没有 `memory-used`，`.turn-memory` 的 summary 为「本次用到的记忆 · N」，点 `.turn-memory-session` 后选中会话切换。
+  - 整理以前的会话：候选要在记忆关闭期间结束（关掉 → 发消息 → 打开）；`memoryReply` 先挂在一个 Promise 上，才能看到「正在整理：0 / 1」与「停止」，停止后放行，等到「以前的会话都已整理」。
+- 内置浏览器（`verify-browser-agent-windows.mjs <EXE> <证据> <Playwright>`）：
+  - 不访问外网：本机网站 `/login` 提交后写一天有效的 Cookie，`/home` 按 Cookie 显示是否登录，`/slow` 两秒半才应答（用来看到「Agent 正在操作这个网页」），`/links` 有 `target=_blank` 链接与下拉框；回环模型按「浏览 {JSON}」调用 `browser`。
+  - 网页是原生 `WebContentsView`，页面截图里看不到它：网页内容以工具结果（快照）核对，网页个数用 `BrowserWindow.getAllWindows()[0].contentView.children.length`，登录用 `session.fromPartition("persist:flower-browser").cookies.get`。
+  - Chat 格式的工具结果不能带图片，截图随后作为带 `image_url` 的用户消息送到模型：回环模型要把它当作工具结果，否则会反复截图直到触发压缩。
+  - 后台会话：提交只能发给当前会话，先 `faults.push({ hangMs })` 让模型晚回，提交后立即 `chooseWorkspace()` 新建会话，原会话的操作就发生在后台。
+  - 8 项：打开网站按网站审批，第一次操作时右栏切到浏览器并显示提示条；自动编辑下输入与点击不询问、密码框输入在步骤中隐藏、Cookie 写入持久分区；询问档按网站询问网页操作（主按钮「本会话内允许操作这个网站 / 始终允许操作这个网站」）、规则页「网页操作 · 网站」、新窗口链接在同一网页打开；只读档只能看；截图为 JPEG；后台会话照常完成、各会话各有网页、最多 4 个；重启后仍登录、「清除浏览数据」后需重新登录；浏览器经手动代理（`page.flower.test`）。
+- 目标模式（`verify-goal-mode-windows.mjs <EXE> <证据> <Playwright>`）：
+  - 回环模型按系统提示里的目标原文决定每轮做什么；`hold` 让下一次模型调用等放行，用来在一轮进行中点「暂停」、点「取消任务」或关闭应用。
+  - 系统通知：私有桌面里窗口总在前台，Main 不发通知；在主进程把 `BrowserWindow.prototype.isFocused` 换成可切换的替身（`goalQA.background`），`Notification.prototype.show` 只记正文，核对整个目标只有一次「目标已完成」（模拟后台）。
+  - 续轮的原话「继续目标」仍在节点里、只是不显示成气泡：断言用 `checkVisibility()` 过滤，不要按 `.user-message-text` 计数。
+  - 7 项：开关与「/goal」、与计划互斥、待发上限调整；三轮做到完成，分隔行、依据与清单、只提醒一次；等审批、上限 2 收尾、「再做 2 轮」、等回复时两个开关停用、回复后恢复；暂停与停止；一轮进行中关闭应用后重启为已暂停、清单保留；计划卡「批准并持续执行」；深色 660 宽目标条与会话区不溢出。
+- 子代理可配置（`verify-subagent-config-windows.mjs <EXE> <证据> <Playwright> [\\wsl.localhost\…\WSL 工作区]`）：
+  - 两个回环模型：主服务答主会话与没选模型的子代理（`hold` 让某一步等放行，用来看「等待前置步骤」）；快速服务（`fast-model`）只给选了它的角色，先 `report_to_parent` 提问再交结果。先存快速服务再存主服务，新存的成为当前服务商。
+  - 「从 Claude Code 同步」只读假主目录：在主进程把 `app.getPath("home")` 换成证据目录下的 `claude-home`，不碰本机真实的 `~/.claude`。WSL 发行版仍会被扫描、会列出发行版里的技能，所以只等「正在查找」消失，再核对没有假主目录里的 agent、没有「子代理」标签，不能断言列表为空。
+  - 2026-12-15 起 Flower 不再新建、编辑个人与工作区角色：启动前在 `local-profile/local-workbench/agents/` 按 0.1.14 的格式预置个人角色 `legacy-helper`（带 `origin`）与「执行」的提示词覆盖，工作区放 `doc-writer.md`、`code-reviewer.md`；按模型选择核对的改用内置「核对」。
+  - 发消息用脚本里的 `send`：先等主服务收到这轮请求，再等至少一个会话且全部空闲；草稿首条消息被接受前 `state().sessions` 为空，`every` 直接为真。
+  - WSL 工作区在 WSL 内准备：`mkdir -p /tmp/sc-wsl-ws/.claude && cp -r <仓库>/.claude/agents <仓库>/.claude/skills /tmp/sc-wsl-ws/.claude/`；断言再次「@」列出 `@trellis-…` 不超过 800 ms，首次耗时写进结果。
+  - WSL 点开会话的耗时另用 `verify-wsl-session-open-windows.mjs <EXE> <证据> <Playwright> <WSL 工作区>`：只调用新旧版本都有的 `history`、`subagents`，各预热一次再连测 10 次取中位数，在改动前的候选包上跑同一脚本作对照（2026-12-15：57→91 ms、60→91 ms）。
+  - 8 项：子代理筛选列出内置、工作区与旧个人角色，没有「新建子代理…」，工作区角色没有「⋯」、个人角色只有删除，内置「核对」表单只有模型并选快速服务；同步只列技能；旧个人角色停用后不能点名、删除，「执行」改过的提示词恢复默认；「核对」走快速服务、提问显示在卡片、用量记在 fast-model，工作区 `code-reviewer` 工具收窄；「@」分组、标签、气泡、点名说明、点名可写角色后打开计划开关标签被移除、计划模式只列只读；运行策略即改即存、工作流等待前置步骤、同时运行 1 个、关后台；WSL「@」耗时；深色 660 宽列表与表单不溢出。

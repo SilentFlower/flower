@@ -1,80 +1,21 @@
-# Trellis Configuration
-# Project-level settings for the Trellis workflow system
-#
-# All values have sensible defaults. Only override what you need.
+# Flower Trellis 1.0 项目配置
+# 用户配置段（packages、default_package、red_team、channel、session_auto_commit）
+# 在 ftl update 升级时自动无损保留。
 
-#-------------------------------------------------------------------------------
-# Session Recording
-#-------------------------------------------------------------------------------
+session_auto_commit: false
 
-# Commit message used when auto-committing journal/index changes
-# after running add_session.py
-session_commit_message: "chore: record journal"
-
-# Maximum lines per journal file before rotating to a new one
-max_journal_lines: 2000
-
-#-------------------------------------------------------------------------------
-# Session Auto-Commit
-#-------------------------------------------------------------------------------
-
-# Auto-commit behavior for session journal + task archive operations.
-# - true (default): scripts auto-stage and auto-commit journal / task changes
-#   after add_session.py / task.py archive runs.
-# - false: scripts do not touch git. Files (journal-*.md, task archive moves)
-#   are still written to disk; you decide whether to git add / commit.
-#
-# Use `false` if your project's .gitignore intentionally excludes `.trellis/`
-# and you want session data kept local-only, or if you prefer to review
-# staged changes manually before each commit.
-#
-# Accepts: true / false / yes / no / 1 / 0 / on / off (case-insensitive).
-#
-# session_auto_commit: true
-
-#-------------------------------------------------------------------------------
-# Task Lifecycle Hooks
-#-------------------------------------------------------------------------------
-
-# Shell commands to run after task lifecycle events.
-# Each hook receives TASK_JSON_PATH environment variable pointing to task.json.
-# Hook failures print a warning but do not block the main operation.
-#
-# hooks:
-#   after_create:
-#     - "echo 'Task created'"
-#   after_start:
-#     - "echo 'Task started'"
-#   after_finish:
-#     - "echo 'Task finished'"
-#   after_close:
-#     - "echo 'Task closed'"
-
-#-------------------------------------------------------------------------------
-# Monorepo / Packages
-#-------------------------------------------------------------------------------
-
-# Declare packages for monorepo projects.
-# Trellis auto-detects workspaces during `trellis init`, but you can also
-# configure them manually here.
-#
-# packages:
-#   frontend:
-#     path: packages/frontend
-#   backend:
-#     path: packages/backend
-#   docs:
-#     path: docs-site
-#     type: submodule
-#   # For polyrepo / meta-repo layouts (independent .git in each subdir),
-#   # mark the package with `git: true`. The runtime treats it as an
-#   # independent repository for things like git-context display.
-#   webapp:
-#     path: ./webapp
-#     git: true
-
-# Default package used when --package is not specified.
-# default_package: frontend
+red_team:
+  # auto = 默认自动安装并使用 herdr-core (hc) 后台零弹窗跑原版只读 TUI（随时 ftl channel attach --last 实时围观，Ctrl+\ 退围观），
+  #        离线/未安装 hc 时自动平滑降级为 headless（-p / codex exec + stdin）；也可显式改为 hc 或 headless
+  transport: auto
+  max_rounds: 2
+  by_host:
+    claude:
+      primary: codex
+      fallback: claude
+    codex:
+      primary: claude
+      fallback: codex
 
 #-------------------------------------------------------------------------------
 # Channel worker OOM guard
@@ -107,64 +48,6 @@ channel:
   #   - /work/user/trellis_workspace
   # auto_trust_trellis_symlinks: false
 
-#-------------------------------------------------------------------------------
-# Codex (dispatch behavior)
-#-------------------------------------------------------------------------------
-# Codex-only capability switch; other platforms ignore it. Default ("auto")
-# keeps native SubagentStart context injection and task JSONL readiness available.
-# It does not choose inline or subagent execution for a task: trellis-route owns
-# that decision. Flower-managed projects normalize this value to "auto" so a
-# route-selected subagent never starts without prepared context. Use the private
-# trellis-route preference when work should always run inline.
-#
-# The upstream "inline" value and legacy "sub-agent" alias remain readable for
-# compatibility, but Flower does not emit them. Invalid explicit values use the
-# upstream inline fallback until Flower normalizes the managed project.
-#
-# Dispatched sub-agents inherit the main session's model unless an agent definition
-# pins model / model_reasoning_effort. Edit generated .codex/agents/trellis-*.toml
-# when a different model is required; config.yaml has no model-selection knob.
-#
-# codex:
-#   dispatch_mode: auto
-
-#-------------------------------------------------------------------------------
-# Sub-agent context injection limits
-#-------------------------------------------------------------------------------
-# Caps how much task context (implement.jsonl / check.jsonl referenced files,
-# plus prd.md / design.md / implement.md) gets inlined into a sub-agent's
-# first prompt. Oversized files are truncated with a notice; once the total
-# payload cap is reached, remaining files degrade to index lines (path +
-# reason + size) instead of being inlined.
-#
-# All values are byte counts. `0` disables the corresponding limit.
-#
-# context_injection:
-#   max_file_bytes: 32768        # per implement.jsonl / check.jsonl referenced file
-#   max_artifact_bytes: 65536    # per task artifact (prd.md / design.md / implement.md)
-#   max_total_bytes: 131072      # whole injected payload; overflow degrades to index lines
-
-#-------------------------------------------------------------------------------
-# Per-turn prompt injection
-#-------------------------------------------------------------------------------
-# Escape hatch for the per-turn <workflow-state> breadcrumb. When a user
-# prompt contains the skip keyword as a standalone word (case-insensitive,
-# word-boundary match — "no-trellisfoo" does NOT count), the breadcrumb is
-# skipped for that turn only. Does not affect SessionStart or sub-agent
-# context injection.
-#
-# Codex and Claude suppress unchanged workflow-state bodies. A short heartbeat
-# is emitted after the configured number of unchanged user prompts. The default
-# is 5; 0 disables heartbeats; invalid or negative values fall back to 5.
-# State changes and startup / clear / compact still emit the full state.
-#
-# prompt_injection:
-#   skip_keyword: "no-trellis"   # "" disables the escape hatch entirely
-#   heartbeat_turns: 5          # 0 disables unchanged-state heartbeats
-
-codex:
-  dispatch_mode: auto
-
 # Auto-detected monorepo packages
 packages:
   agent-runtime:
@@ -181,6 +64,8 @@ packages:
     path: apps/ops-bot
   flower-providers:
     path: packages/flower-providers
+  flower-release-agent:
+    path: apps/release-agent
   flower-telemetry:
     path: packages/flower-telemetry
   flower-tools-gitlab:

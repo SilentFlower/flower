@@ -39,7 +39,7 @@ export function registerHavefunProviders(
 3. **同步注册**:在 factory 里不要 `await`(注册行为本身是同步的;真要 async,放到 `pi.on` 回调里)
 4. **校验环境**:factory 内可以读 `process.env`,缺关键变量直接 `throw new Error("XXX 未配置")`,在 pi 启动前就 fail-fast
 
-参考实现:`packages/flower-providers/src/register.ts:registerHavefunProviders`(检查 `LLM_BASE_URL` / `LLM_API_KEY`,缺就抛错;一次性注册 4 个 provider)
+参考实现:`packages/flower-providers/src/register.ts` 中的 `registerHavefunProviders`(检查 `LLM_BASE_URL` / `LLM_API_KEY`,缺就抛错;一次性注册 4 个 provider)
 
 ### 顶层扩展(等价于"组合根 hook")
 
@@ -137,7 +137,7 @@ pi.on("tool_call", async (event) => {
 3. **审计类 handler 用 `void sendAudit(...)`**(fire-and-forget,不要 `await` 阻塞主流程)
 4. **不要在 handler 内抛错**(会污染主调用栈);失败就 `console.warn` 后继续
 
-参考实现:`packages/flower-compliance/src/index.ts:54-72`(`registerCiReadOnlyGuards` 拦截 write / edit / bash)
+参考实现:`packages/flower-compliance/src/index.ts` 中的 `registerCompliance`(CI 只读模式拦截 write / edit / bash)
 
 ---
 

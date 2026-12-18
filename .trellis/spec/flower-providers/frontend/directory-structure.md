@@ -6,21 +6,16 @@
 
 ## Directory Layout
 
-```
-packages/flower-providers/
-├── src/
-│   ├── index.ts        # 纯 re-export 出口(≤ 10 行)
-│   ├── env.ts          # 环境变量校验与解析(getLLMBaseUrl / getLLMProvider / ...)
-│   ├── catalog.ts      # BUILTIN_MODELS + ProviderName + PROVIDER_TO_API 等常量
-│   ├── register.ts     # registerHavefunProviders 实现(4 个 provider 一次性注册)
-│   ├── runtime.ts      # getDefaultModel + buildHavefunModel 实现
-│   └── __tests__/      # vitest 单元测试(env / catalog / runtime / register)
-├── dist/
-├── package.json
-└── tsconfig.json
-```
+包根位于 `packages/flower-providers/`，共 5 个源文件（不含测试）：
 
-**本包共 5 个源文件(不含测试)**。
+| 路径 | 职责 |
+|------|------|
+| `src/index.ts` | 纯 re-export 出口（≤ 10 行） |
+| `src/env.ts` | 环境变量校验与解析（`getLLMBaseUrl` / `getLLMProvider` / ...） |
+| `src/catalog.ts` | `BUILTIN_MODELS` + `ProviderName` + `PROVIDER_TO_API` 等常量 |
+| `src/register.ts` | `registerHavefunProviders` 实现（4 个 provider 一次性注册） |
+| `src/runtime.ts` | `getDefaultModel` + `buildHavefunModel` 实现 |
+| `src/__tests__/` | vitest 单元测试（env / catalog / runtime / register） |
 
 ---
 
@@ -49,20 +44,10 @@ export type { ProviderName } from "./catalog.js";
 
 ## 模块依赖关系
 
-```
-index.ts  ──re-export─►  register.ts
-                         ├── env.ts ──► catalog.ts
-                         └── catalog.ts
-
-index.ts  ──re-export─►  runtime.ts
-                         ├── env.ts ──► catalog.ts
-                         └── catalog.ts
-```
-
-- `catalog.ts` 是叶子(只 import `pi-ai` 类型),其他模块都依赖它
-- `env.ts` 依赖 `catalog.ts`(取合法值集做校验)
-- `register.ts` / `runtime.ts` 互不依赖(避免环依赖),都依赖 `env.ts` + `catalog.ts`
-- 只有 `env.ts` 直接读 `process.env`,其他模块通过 `env.ts` 间接读
+- `src/index.ts` 只做 re-export，分别导出 `src/register.ts` 与 `src/runtime.ts` 的公开入口及 `src/catalog.ts` 的 `ProviderName`。
+- `src/register.ts` 与 `src/runtime.ts` 互不依赖（避免环依赖），均依赖 `src/env.ts` 与 `src/catalog.ts`。
+- `src/env.ts` 依赖 `src/catalog.ts`（取合法值集做校验），且是唯一直接读 `process.env` 的文件，其他模块通过 `env.ts` 间接读。
+- `src/catalog.ts` 是叶子模块（只 import `pi-ai` 类型）。
 
 ---
 
@@ -89,4 +74,4 @@ index.ts  ──re-export─►  runtime.ts
 
 - 4 个 provider 集中注册:`src/register.ts`
 - env 校验矩阵:`src/env.ts` 的 fail-fast 函数族
-- 模型清单:`src/catalog.ts:BUILTIN_MODELS`
+- 模型清单:`src/catalog.ts` 中的 `BUILTIN_MODELS`

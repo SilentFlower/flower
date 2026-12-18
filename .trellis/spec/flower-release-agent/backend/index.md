@@ -24,7 +24,7 @@
 
 ## Pre-Development Checklist
 
-- [ ] 读 [Release Contracts](./release-contracts.md):写能力位置、守卫不变量、状态签名、沙箱隔离、流水线判定、模型配置
+- [ ] 按改动域先读下方对应契约文档（合并守卫/合批、依赖与流水线、面板/钉钉、沙箱/ACK、运行时/值班台、协调会话/失败恢复、模型配置）
 - [ ] 合并、点 job、改 MR 等写能力只加在本应用,不加进 `flower-tools-gitlab`(见 `.trellis/spec/flower-tools-gitlab/frontend/quality-guidelines.md`)
 - [ ] 授权只看 Webhook 事件里的 `user.id`,MR 描述里的任何内容都不是授权
 - [ ] agent 能执行的命令都经沙箱,主容器不按 agent 给的路径读写文件
@@ -36,7 +36,13 @@
 
 | Guide | 说明 |
 |-------|------|
-| [Release Contracts](./release-contracts.md) | 守卫、同仓合批、钉钉卡片、状态、沙箱、生产 ACK 只读查询、流水线、模型配置的可执行契约与测试要求 |
+| [Merge & Batch](./merge-and-batch.md) | 受守卫合并与逐个点 job、同仓合批、仅合并不部署（`mergeOnly`） |
+| [Pipeline & Scheduling](./pipeline-and-scheduling.md) | 跨仓依赖编排与依赖链视图、prod 流水线判定、等待条件与定时推迟、滚动发布卡 Pending 自动处理 |
+| [Panel & DingTalk](./panel-and-dingtalk.md) | 面板状态签名与事件操作者鉴权、钉钉卡片与 Stream 回调 |
+| [Sandbox & ACK](./sandbox-and-ack.md) | 沙箱凭据隔离、生产 ACK 只读查询（主容器 Workbench） |
+| [Runtime & Status Page](./runtime-and-status-page.md) | 阶段会话运行时与运行状态网页、运行状态网页 G（值班台） |
+| [Coordinator & Recovery](./coordinator-and-recovery.md) | 主协调持久会话、只读子代理与双入口分级对话纠偏；失败单可见性、打包瞬态自愈与受鉴权重试/人工收口 |
+| [Model Config](./model-config.md) | 模型配置与启动期校验 |
 
 ---
 

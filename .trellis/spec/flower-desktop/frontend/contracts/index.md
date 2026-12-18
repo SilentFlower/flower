@@ -1,0 +1,48 @@
+# 工作台跨层契约索引
+
+> `@flower-ai/flower-desktop` 原 `workbench-contracts.md`（42 个场景）已按功能域无损拆分为以下子文档；按改动模块按需读取。
+
+| 文档 | 覆盖范围 |
+|------|----------|
+| [自动化调度与推送（校验矩阵与测试）](./automation-verification.md) | 自动化执行、伙伴执行者与通知推送的错误矩阵、场景与测试清单 |
+| [自动化调度、模板库与推送（契约与签名）](./automation.md) | 间隔与 Cron 调度、模板库、自动归档与飞书/钉钉推送渠道契约 |
+| [内置浏览器与 Agent 操作](./builtin-browser.md) | 原生 `WebContentsView`、持久化 Cookie 分区与 Agent 浏览器操控 |
+| [Git 拉取、推送与分支切换](./git-sync-and-branches.md) | `gitSync` 阻断顺序、只快进、推送确认哈希与上游、联网互斥与分支切换 |
+| [目标模式续轮与清单](./goal-mode.md) | 目标模式开关、续轮、清单、目标条与计划模式互斥 |
+| [Markdown 代码高亮与公式渲染](./markdown-and-katex.md) | 渲染库打包裁剪、共享分词、裸网址截断、表格外框、KaTeX 与复制导出 |
+| [记忆、偏好与会话摘要（校验矩阵与测试）](./memory-verification.md) | 记忆工具、自动归纳与摘要整理的错误矩阵、场景与测试清单 |
+| [记忆、偏好与会话摘要（契约与签名）](./memory.md) | 资料与偏好、`memory` 工具、自动归纳、本次用到的记忆与整理以前会话契约 |
+| [模型请求重试、空闲超时与失败分类](./model-retry-and-errors.md) | 正文前重试、空闲超时、`model-retry` 帧与失败分类落盘 |
+| [多目录工作区与附加目录权限](./multi-dir-workspace.md) | 附加目录管理、工作区路径解析与跨目录权限边界 |
+| [多协议服务商接口与鉴权](./multi-protocol-providers.md) | 多协议接口、地址规范、鉴权方式与输出上限 |
+| [网络代理、运行日志与诊断导出](./network-proxy-and-diagnostics.md) | `network.json`/`net.fetch`/代理与运行日志脱敏、诊断导出 |
+| [伙伴之间当场委派](./partner-delegation.md) | 交给伙伴工具、往来记录、往来卡片与审批归属 |
+| [伙伴群聊与轮流发言](./partner-group-chat.md) | 群组、成员隐藏会话、轮流发言与群聊面板 |
+| [伙伴群聊分工（校验矩阵与测试）](./partner-group-division-verification.md) | 群聊分工错误矩阵、典型场景与桌面/Windows 测试清单 |
+| [伙伴群聊分工：负责人、计划卡与交接（契约与签名）](./partner-group-division.md) | 群负责人、自动/手动拟计划、逐步交接、暂停/恢复与界面状态契约 |
+| [伙伴：核心契约](./partners-contracts.md) | 伙伴目录、私聊隔离、模型回退、笔记版本、专属技能、参考资料、定时整理与管理页契约 |
+| [伙伴：范围与接口签名](./partners-signatures.md) | 伙伴目录、对话、模型、笔记、专属技能、参考资料与头像接口签名 |
+| [伙伴：校验矩阵与测试](./partners-verification.md) | 伙伴模块错误矩阵、典型场景与单元/桌面/Windows 测试要求 |
+| [计划模式开关与审阅卡](./plan-mode.md) | 计划模式开关、计划消息授权与审阅卡交互 |
+| [本机排队插话与侧边追问会话](./queue-steer-and-sidechat.md) | 运行中本机排队消息与插话（steer）、侧边追问会话 |
+| [推理档位与关闭思考请求字段](./reasoning-effort.md) | Anthropic / Gemini / Responses 推理档位与关闭思考请求字段映射 |
+| [重新回答与全局快捷键](./regenerate-and-shortcuts.md) | `regenerate-turn` 先移除再撤销、失败并入草稿、`flowerShortcuts` 与 inert 守卫 |
+| [回复路径核对、@ 补全与交付卡片](./reply-paths-and-mentions.md) | 回复路径核对 IPC、输入框 @ 文件补全清单、交付卡片元信息 |
+| [右栏文件编辑、目录操作与全文搜索](./right-panel-editor-and-search.md) | 右栏文件在线编辑保存、新建/改名/删除与全文搜索 |
+| [右栏仓库参数、打开方式与 Monaco 查看](./right-panel-monaco-and-openwith.md) | Git `repo` 参数、差异全文、`open-with`、1 MiB 文本预览、Monaco 内嵌页与终端 |
+| [正文索引、会话搜索与删除确认](./session-search-and-lifecycle.md) | 正文全文索引、会话搜索、中断恢复与删除会话先确认 |
+| [会话标题、全局指令与统一扩展目录](./session-titles-and-instructions.md) | 会话自动标题与 AI 重命名、全局指令与 FLOWER.md、主区工具与统一技能扩展目录 |
+| [设置与管理页交互](./settings-and-management.md) | 模型库增删、`flowerManagement` 离开确认、即改即存与 Ctrl+K |
+| [侧栏入口、工作区分组与首页标签](./sidebar-home-and-workspaces.md) | 常驻搜索筛选、`sessionList` 折叠、`carryPrompt` 与无工作区先选再发 |
+| [侧栏会话时间、归档与免打扰](./sidebar-time-archive-dnd.md) | `createdAt`/`activeAt` 日期分组、归档与撤销、免打扰提醒策略 |
+| [目录型技能、范围同步与「/」菜单](./skills-and-slash-menu.md) | 个人/工作区/伙伴目录型技能、覆盖优先级、导入导出与「/」菜单 |
+| [子代理可配置角色与工作流](./subagents-configurable.md) | 个人与工作区角色目录、模型覆写、点名、汇报与工作流 |
+| [子代理接入契约](./subagents-integration.md) | 子会话授权与存储、审批路由、删除回收、卡片复用与右栏归并 |
+| [推理预览与思考时间线](./thinking-preview.md) | 推理预览旁路、`detail`/`parent` 转发与历史 `thoughts` |
+| [工具权限与 MCP（校验矩阵与测试）](./tool-permissions-and-mcp-verification.md) | 工具权限、AI 自动审核与 MCP 错误矩阵、场景示例与测试清单 |
+| [工具权限、AI 自动审核与 MCP（契约与签名）](./tool-permissions-and-mcp.md) | 三档裁决、完整命令/固定位置规则、运行中切换权限、AI 自动审核与 MCP/OAuth 契约 |
+| [用量与费用统计](./usage-and-cost.md) | `price` 解析顺序、`onUsage` 归属、`usage.json` 与 `sessions/usage/` 账本 |
+| [联网：读取网页与搜索（校验矩阵与测试）](./web-access-verification.md) | 联网读取、代搜、自带搜索回退的错误矩阵、反模式与测试清单 |
+| [联网：读取网页与搜索（契约与签名）](./web-access.md) | `net.request` 下载、隐藏窗口渲染、Readability 提取、搜索服务与服务商自带搜索契约 |
+| [工作区编辑与命令工具](./workspace-edit-and-command.md) | 路径校验与审批、撤销账本（`turn-recovery`）、命令执行与收尾、搜索匹配 |
+| [WSL 助手：批量读取与诊断](./wsl-helper.md) | WSL 工作区 Go 助手协议、批量读取/搜索加速与降级诊断 |
