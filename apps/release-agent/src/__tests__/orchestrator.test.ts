@@ -363,15 +363,21 @@ describe("编排", () => {
 		await orch.idle();
 	};
 
-	it("配置了 ack 时各阶段都注册 release_ack_get,查询交给主容器的读取器", async () => {
+	it("配置了 ack 时各阶段都注册 release_ack_get 与 release_secret_check,查询交给主容器的读取器", async () => {
 		const queries: unknown[] = [];
+		const secretChecks: unknown[] = [];
 		const agent = scriptedAgent(calls);
 		const seen: string[][] = [];
 		let description: string | undefined;
+		let secretCheckDescription: string | undefined;
 		const ack: AckReader = {
 			async get(query: unknown) {
 				queries.push(query);
 				return '{"kind":"Deployment"}';
+			},
+			async secretCheck(query: unknown) {
+				secretChecks.push(query);
+				return '{"left":{"secretExists":true,"keyExists":true,"status":"ok","nonEmpty":true}}';
 			},
 			async rolloutSnapshot() {
 				throw new Error("本用例不读滚动发布现场");
@@ -389,10 +395,17 @@ describe("编排", () => {
 				resource: "deployments",
 				name: "chat",
 			});
+			const checkTool = run.tools.find((item) => item.name === "release_secret_check");
+			secretCheckDescription = checkTool?.description;
+			await (checkTool?.execute as unknown as (id: string, params: unknown) => Promise<unknown>)?.("call-secret-check", {
+				left: { namespace: "xhgj-sprite", name: "xiaoxian-knowledge-iqs", key: "hmac-secret" },
+				right: { namespace: "xhgj-sprite", name: "xiaoxian-knowledge-iqs", key: "esc-hmac-secret" },
+			});
 			await agent(run);
 		};
 		await openAndAnalyze(orchestrator(fakeSandbox(), undefined, { ack, runStage }));
 		expect(seen[0]).not.toContain("release_ack_get");
+		expect(seen[0]).not.toContain("release_secret_check");
 
 		config = parseConfig({ ...baseConfig, ack: { script: "/opt/ack.py", cluster: "c1", namespaces: ["xhgj-sprite"] } });
 		seen.length = 0;
@@ -402,20 +415,30 @@ describe("编排", () => {
 		await second.onMergeRequestEvent(mrPayload(1, AUTHOR, { action: "open" }), "evt-open-2");
 		await second.idle();
 		expect(seen[0]).toContain("release_ack_get");
+		expect(seen[0]).toContain("release_secret_check");
 		expect(description).toContain("ingresses");
 		expect(description).toContain("hasLoadBalancerAddress");
+		expect(secretCheckDescription).toContain("零明文");
 		expect(queries).toEqual([{ namespace: "xhgj-sprite", resource: "deployments", name: "chat" }]);
+		expect(secretChecks).toEqual([
+			{
+				left: { namespace: "xhgj-sprite", name: "xiaoxian-knowledge-iqs", key: "hmac-secret" },
+				right: { namespace: "xhgj-sprite", name: "xiaoxian-knowledge-iqs", key: "esc-hmac-secret" },
+			},
+		]);
 	});
 
-	it("主协调和能查 ACK 的角色统一以线上 Ingress 核实入口，代码检查只提供线索", () => {
+	it("主协调和能查 ACK 的角色统一以线上 Ingress 核实入口并具备零明文密钥校验提示，代码检查只提供线索", () => {
 		for (const prompt of [SYSTEM_PROMPT, SUBAGENT_PROMPTS.ops_inspector, SUBAGENT_PROMPTS.log_analyst]) {
 			expect(prompt).toContain("ingresses");
 			expect(prompt).toContain("ingressClassName");
 			expect(prompt).toContain("hasLoadBalancerAddress");
 			expect(prompt).toContain("目标 Service");
 			expect(prompt).toContain("入口未核实");
+			expect(prompt).toContain("release_secret_check");
 		}
 		expect(SUBAGENT_PROMPTS.code_inspector).toContain("仓库域名只作线索");
+		expect(SUBAGENT_PROMPTS.code_inspector).not.toContain("release_secret_check");
 	});
 
 	it("主协调和代码核查明确区分本 MR 增量缺陷与全站存量配置现状,不将存量全局问题转嫁为拦截", () => {
@@ -1192,6 +1215,9 @@ describe("编排", () => {
 		});
 		const ack: AckReader = {
 			async get() {
+				return "{}";
+			},
+			async secretCheck() {
 				return "{}";
 			},
 			async rolloutSnapshot() {

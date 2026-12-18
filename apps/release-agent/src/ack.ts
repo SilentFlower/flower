@@ -33,6 +33,76 @@ export interface AckQuery {
 	name?: string | undefined;
 }
 
+/** 单侧 Kubernetes Secret 键引用 */
+export interface SecretRef {
+	namespace: string;
+	/** Secret 资源名(用 name 而非 secret,避免在日志/值班台被 maskSensitive 按键名误打码) */
+	name: string;
+	key: string;
+	/** 可选:当 Secret 键为 JSON 对象时,按逐级对象键名提取目标字段(1~6 级) */
+	jsonPath?: string[] | undefined;
+}
+
+/** 零明文 Secret 校验查询 */
+export interface SecretCheckQuery {
+	left: SecretRef;
+	/** 可选:不传时仅核查 left 的存在性与格式;传入时同时比对一致性与去空白一致性 */
+	right?: SecretRef | undefined;
+}
+
+/** 单侧 Secret 校验状态(封闭枚举) */
+export type SecretSideStatus =
+	| "ok"
+	| "empty"
+	| "binary"
+	| "secret_not_found"
+	| "key_not_found"
+	| "invalid_base64"
+	| "invalid_json"
+	| "json_path_not_found"
+	| "non_string_leaf";
+
+/** 单侧 Secret 零明文元数据摘要 */
+export interface SecretSideSummary {
+	namespace: string;
+	name: string;
+	key: string;
+	jsonPath?: string[] | undefined;
+	secretExists: boolean;
+	keyExists: boolean;
+	pathExists?: boolean | undefined;
+	status: SecretSideStatus;
+	nonEmpty: boolean;
+	byteLength?: number | undefined;
+	isUtf8?: boolean | undefined;
+	hasEdgeWhitespace?: boolean | undefined;
+	hasNewline?: boolean | undefined;
+}
+
+/** 双侧无法比对时的原因(封闭枚举) */
+export type SecretComparisonReason =
+	| "left_unavailable"
+	| "right_unavailable"
+	| "both_unavailable"
+	| "left_empty"
+	| "right_empty"
+	| "both_empty";
+
+/** 双侧零明文比对结果 */
+export interface SecretComparison {
+	comparable: boolean;
+	equal: boolean | null;
+	trimmedEqual: boolean | null;
+	reason?: SecretComparisonReason | undefined;
+}
+
+/** 零明文 Secret 校验结果 */
+export interface SecretCheckResult {
+	left: SecretSideSummary;
+	right?: SecretSideSummary | undefined;
+	comparison?: SecretComparison | undefined;
+}
+
 /** 执行外部命令:返回标准输出,失败时抛错 */
 export type CommandRunner = (
 	file: string,
@@ -60,6 +130,8 @@ export interface PodDeletion {
 export interface AckReader {
 	/** agent 的只读查询,返回打码后的 JSON 文本 */
 	get(query: AckQuery): Promise<string>;
+	/** 零明文校验 Secret 键的格式元数据与双侧一致性/隔离性,返回仅含元数据的 JSON 文本 */
+	secretCheck(query: SecretCheckQuery): Promise<string>;
 	/** 读取 Deployment 副本数和命名空间 Pod 摘要(滚动发布卡住自动处理用) */
 	rolloutSnapshot(namespace: string, deployment: string): Promise<RolloutSnapshot>;
 	/** 删除一个旧版本 Pod(滚动发布卡住自动处理用) */
@@ -72,6 +144,35 @@ const MAX_OUTPUT = 60_000;
 const TIMEOUT_MS = 240_000;
 /** Kubernetes 资源名(DNS 子域名) */
 const NAME_PATTERN = /^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$/;
+/** Kubernetes Secret 键名 */
+const SECRET_KEY_PATTERN = /^[A-Za-z0-9._-]{1,253}$/;
+/** 禁止参与密钥内容比对的不透明凭据键(集群拉取凭据、Helm release、TLS 证书与私钥) */
+const OPAQUE_SECRET_KEYS = new Set([".dockerconfigjson", ".dockercfg", "release", "tls.key", "tls.crt", "ca.crt"]);
+/** Secret JSON 嵌套路径最大深度与单段上限 */
+const MAX_SECRET_JSON_DEPTH = 6;
+const MAX_SECRET_JSON_PATH_SEGMENT_LEN = 128;
+/** 允许透出的单侧状态与比对原因白名单(防止未知字段或原文经上游透传) */
+const SECRET_SIDE_STATUSES = new Set<SecretSideStatus>([
+	"ok",
+	"empty",
+	"binary",
+	"secret_not_found",
+	"key_not_found",
+	"invalid_base64",
+	"invalid_json",
+	"json_path_not_found",
+	"non_string_leaf",
+]);
+const SECRET_COMPARISON_REASONS = new Set<SecretComparisonReason>([
+	"left_unavailable",
+	"right_unavailable",
+	"both_unavailable",
+	"left_empty",
+	"right_empty",
+	"both_empty",
+]);
+/** 纯环境变量/属性占位符(不允许携带非空默认值,避免默认明文密钥被误放行) */
+const PURE_ENV_PLACEHOLDER = /^(?:\$\{[A-Za-z_][A-Za-z0-9_.-]*(?::-?)?\}|\$\([A-Za-z_][A-Za-z0-9_]*\))$/;
 /** 像凭据的键名 */
 const SENSITIVE_WORDS = "pass|pwd|secret|token|credential|private|access_?key|api_?key|signature";
 /** 键名像凭据的环境变量或 ConfigMap 键 */
@@ -119,6 +220,36 @@ export function createAckReader(config: () => AckConfig | undefined, run: Comman
 	};
 	const checkName = (name: string) => {
 		if (!NAME_PATTERN.test(name)) throw new Error(`资源名不合法:${name}`);
+	};
+	const checkSecretRef = (ack: AckConfig, ref: SecretRef, side: "left" | "right"): SecretRef => {
+		const namespace = ref.namespace?.trim() ?? "";
+		const name = ref.name?.trim() ?? "";
+		const key = ref.key?.trim() ?? "";
+		checkNamespace(ack, namespace);
+		checkName(name);
+		if (!SECRET_KEY_PATTERN.test(key)) throw new Error(`${side} Secret 键名不合法:${key}`);
+		if (OPAQUE_SECRET_KEYS.has(key)) throw new Error(`禁止校验不透明凭据键:${key}`);
+		let jsonPath: string[] | undefined;
+		if (ref.jsonPath !== undefined) {
+			if (!Array.isArray(ref.jsonPath) || ref.jsonPath.length === 0) {
+				throw new Error(`${side} jsonPath 必须为非空键名数组`);
+			}
+			if (ref.jsonPath.length > MAX_SECRET_JSON_DEPTH) {
+				throw new Error(`${side} jsonPath 深度不能超过 ${MAX_SECRET_JSON_DEPTH} 级`);
+			}
+			jsonPath = ref.jsonPath.map((segment) => {
+				if (
+					typeof segment !== "string" ||
+					segment.length === 0 ||
+					segment.length > MAX_SECRET_JSON_PATH_SEGMENT_LEN ||
+					/[\r\n\0]/.test(segment)
+				) {
+					throw new Error(`${side} jsonPath 包含非法键名`);
+				}
+				return segment;
+			});
+		}
+		return { namespace, name, key, ...(jsonPath ? { jsonPath } : {}) };
 	};
 	/** 经 ack.py get 读取并解析 JSON;调用方已校验参数 */
 	const fetch = async (ack: AckConfig, namespace: string, resource: AckResource, name?: string): Promise<unknown> => {
@@ -177,6 +308,46 @@ export function createAckReader(config: () => AckConfig | undefined, run: Comman
 			}
 			const text = JSON.stringify(maskSensitive(value));
 			return text.length > MAX_OUTPUT ? `${text.slice(0, MAX_OUTPUT)}\n…(输出过长已截断)` : text;
+		},
+
+		async secretCheck(query) {
+			const ack = current();
+			const left = checkSecretRef(ack, query.left, "left");
+			const right = query.right ? checkSecretRef(ack, query.right, "right") : undefined;
+			const args = [
+				ack.script,
+				"secret-check",
+				"--cluster",
+				ack.cluster,
+				"--left-namespace",
+				left.namespace,
+				"--left-secret",
+				left.name,
+				// key 与 jsonPath 允许连字符开头,用 --opt=val 形式避免 Python argparse 误判为选项
+				`--left-key=${left.key}`,
+				...(left.jsonPath ? left.jsonPath.map((segment) => `--left-json-path=${segment}`) : []),
+				...(right
+					? [
+							"--right-namespace",
+							right.namespace,
+							"--right-secret",
+							right.name,
+							`--right-key=${right.key}`,
+							...(right.jsonPath ? right.jsonPath.map((segment) => `--right-json-path=${segment}`) : []),
+						]
+					: []),
+				"--via-workbench",
+				"--workbench-timeout",
+				"90",
+			];
+			const stdout = await serial(() => run("python3", args, { env: env(), timeoutMs: TIMEOUT_MS }));
+			let parsed: unknown;
+			try {
+				parsed = JSON.parse(stdout) as unknown;
+			} catch {
+				throw new Error("ACK 密钥校验没有返回合法 JSON");
+			}
+			return JSON.stringify(sanitizeSecretCheckResult(parsed, left, right));
 		},
 
 		async rolloutSnapshot(namespace, deployment) {
@@ -421,12 +592,110 @@ function clampSecretLeaf(value: unknown, depth = 0): unknown {
 }
 
 /**
+ * 按严格字段白名单重建 ack.py secret-check 响应，彻底阻断未知字段或明文经上游透出
+ *
+ * @param body ack.py 返回的原始 JSON
+ * @param left 经主容器校验的左侧引用
+ * @param right 经主容器校验的右侧引用(可选)
+ * @returns 仅含受控元数据字段的校验结果
+ */
+function sanitizeSecretCheckResult(body: unknown, left: SecretRef, right?: SecretRef): SecretCheckResult {
+	const root = asObject(body);
+	const sanitized: SecretCheckResult = {
+		left: sanitizeSecretSide(root.left, left),
+	};
+	if (right) {
+		sanitized.right = sanitizeSecretSide(root.right, right);
+		sanitized.comparison = sanitizeSecretComparison(root.comparison);
+	}
+	return sanitized;
+}
+
+/** 按白名单字段重建单侧 Secret 元数据 */
+function sanitizeSecretSide(raw: unknown, ref: SecretRef): SecretSideSummary {
+	if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+		throw new Error("ACK 密钥校验返回格式异常");
+	}
+	const item = raw as Record<string, unknown>;
+	const status = item.status;
+	if (
+		typeof item.secretExists !== "boolean" ||
+		typeof item.keyExists !== "boolean" ||
+		typeof item.nonEmpty !== "boolean" ||
+		typeof status !== "string" ||
+		!SECRET_SIDE_STATUSES.has(status as SecretSideStatus)
+	) {
+		throw new Error("ACK 密钥校验返回格式异常");
+	}
+	const summary: SecretSideSummary = {
+		namespace: ref.namespace,
+		name: ref.name,
+		key: ref.key,
+		...(ref.jsonPath ? { jsonPath: [...ref.jsonPath] } : {}),
+		secretExists: item.secretExists,
+		keyExists: item.keyExists,
+		...(ref.jsonPath && typeof item.pathExists === "boolean" ? { pathExists: item.pathExists } : {}),
+		status: status as SecretSideStatus,
+		nonEmpty: item.nonEmpty,
+	};
+	if (typeof item.byteLength === "number" && Number.isInteger(item.byteLength) && item.byteLength >= 0) {
+		summary.byteLength = item.byteLength;
+	}
+	if (typeof item.isUtf8 === "boolean") summary.isUtf8 = item.isUtf8;
+	if (typeof item.hasEdgeWhitespace === "boolean") summary.hasEdgeWhitespace = item.hasEdgeWhitespace;
+	if (typeof item.hasNewline === "boolean") summary.hasNewline = item.hasNewline;
+	return summary;
+}
+
+/** 按白名单字段重建双侧比对结果 */
+function sanitizeSecretComparison(raw: unknown): SecretComparison {
+	if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+		throw new Error("ACK 密钥校验返回格式异常");
+	}
+	const item = raw as Record<string, unknown>;
+	if (
+		typeof item.comparable !== "boolean" ||
+		(item.equal !== null && typeof item.equal !== "boolean") ||
+		(item.trimmedEqual !== null && typeof item.trimmedEqual !== "boolean")
+	) {
+		throw new Error("ACK 密钥校验返回格式异常");
+	}
+	const comparison: SecretComparison = {
+		comparable: item.comparable,
+		equal: item.equal,
+		trimmedEqual: item.trimmedEqual,
+	};
+	if (typeof item.reason === "string" && SECRET_COMPARISON_REASONS.has(item.reason as SecretComparisonReason)) {
+		comparison.reason = item.reason as SecretComparisonReason;
+	}
+	return comparison;
+}
+
+/**
+ * 判断字符串值是否为不带非空默认值的纯环境变量/属性占位符
+ *
+ * 仅放行 `${VAR}`、`${VAR:}`、`${VAR:-}`、`$(VAR)` 及外层配对引号包裹形式；
+ * 带非空默认值(`${VAR:secret}`)、前后拼接或裸 `$VAR` 一律视为敏感值继续打码。
+ *
+ * @param raw 原始字符串值
+ * @returns 是否为安全可保留的纯占位符
+ */
+function isPureEnvPlaceholder(raw: string): boolean {
+	const trimmed = raw.trim();
+	if (trimmed.length < 4 || trimmed.length > 256) return false;
+	const first = trimmed[0];
+	const last = trimmed[trimmed.length - 1];
+	const unwrapped = (first === '"' && last === '"') || (first === "'" && last === "'") ? trimmed.slice(1, -1) : trimmed;
+	return PURE_ENV_PLACEHOLDER.test(unwrapped);
+}
+
+/**
  * 打码看起来像凭据的值
  *
  * 覆盖四种形态:
- * - 容器 env 的 `{name, value}`,name 像凭据时打码 value;
- * - 以键名为键的字符串值(如 ConfigMap data 的 env 形态);
- * - 挂成文件的配置文本(YAML、properties 等),逐处打码 `键: 值` / `键=值`;
+ * - 容器 env 的 `{name, value}`,name 像凭据时打码 value(纯环境变量占位符原样保留);
+ * - 以键名为键的字符串值(如 ConfigMap data 的 env 形态,纯环境变量占位符原样保留);
+ * - 挂成文件的配置文本(YAML、properties 等),逐处打码 `键: 值` / `键=值`(纯环境变量占位符原样保留);
  * - 字符串里嵌着的 JSON(如 `kubectl.kubernetes.io/last-applied-configuration` 注解里的完整清单),解析后递归打码。
  * 来自 Secret 的 env 只是引用(valueFrom),本身不含值,原样保留;已脱敏占位符 `<REDACTED>` / `<EMPTY>` 原样保留。
  *
@@ -443,9 +712,9 @@ export function maskSensitive(value: unknown): unknown {
 		if (item === "<REDACTED>" || item === "<EMPTY>") {
 			masked[key] = item;
 		} else if (key === "value" && typeof record.name === "string" && SENSITIVE_KEY.test(record.name)) {
-			masked[key] = "***";
+			masked[key] = typeof item === "string" && isPureEnvPlaceholder(item) ? item : "***";
 		} else if (typeof item === "string" && SENSITIVE_KEY.test(key)) {
-			masked[key] = "***";
+			masked[key] = isPureEnvPlaceholder(item) ? item : "***";
 		} else {
 			masked[key] = maskSensitive(item);
 		}
@@ -462,7 +731,9 @@ function maskText(text: string): string {
 			// 不是合法 JSON,按普通文本处理
 		}
 	}
-	return text.replace(SENSITIVE_ASSIGNMENT, "$1***");
+	return text.replace(SENSITIVE_ASSIGNMENT, (match, prefix: string, value: string) =>
+		isPureEnvPlaceholder(value) ? match : `${prefix}***`,
+	);
 }
 
 /**
@@ -485,8 +756,8 @@ export const runCommand: CommandRunner = (file, args, options) =>
 			},
 			(error, stdout, stderr) => {
 				if (error) {
-					// ack.py 的错误信息已脱敏 AK;只取末尾一段,避免把整段输出塞进模型上下文
-					const detail = `${stderr}\n${stdout}`.trim().slice(-800);
+					// ack.py 的错误信息已脱敏 AK;再经 maskText 兜底并只取末尾一段,避免凭据或长日志进入上下文
+					const detail = maskText(`${stderr}\n${stdout}`.trim().slice(-800));
 					const reason = error.killed ? `超过 ${Math.round(options.timeoutMs / 1000)} 秒,已中断` : "";
 					reject(new Error(`ACK 查询失败:${[reason, detail || error.message].filter(Boolean).join(";")}`));
 					return;

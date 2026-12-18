@@ -9,7 +9,7 @@
 
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import * as Type from "typebox";
-import { ACK_RESOURCES } from "../ack.js";
+import { ACK_RESOURCES, type SecretCheckQuery } from "../ack.js";
 import type { CheckItem, DepMilestone } from "../panel.js";
 
 /** agent 上报或登记的单条跨仓前置依赖入参 */
@@ -68,6 +68,8 @@ export interface StageHandlers {
 	updateSpec?(input: { path: string; content: string; reason: string }): Promise<string>;
 	/** 生产 ACK 只读查询;配置了 ack 时各阶段都注册 */
 	ackGet?(query: { namespace: string; resource: string; name?: string | undefined }): Promise<string>;
+	/** 生产 Secret 零明文一致性/隔离性与格式校验;配置了 ack 时各阶段都注册 */
+	ackSecretCheck?(query: SecretCheckQuery): Promise<string>;
 	/** 审批人豁免非硬规则拦截并放行到待确认/待审批;硬规则由编排层代码守卫拒绝 */
 	clearBlock?(reason: string): Promise<string>;
 	/** 向当前人类对话的原渠道(GitLab MR 评论或钉钉群)回复 */
@@ -131,6 +133,18 @@ const waitRecovery = Type.Optional(
 	}),
 );
 
+/** 单侧 Kubernetes Secret 键引用参数结构(仅接受集群内资源引用,禁止传入明文) */
+const secretRefSchema = Type.Object({
+	namespace: Type.String({ description: "Secret 所在命名空间(须在配置白名单内)" }),
+	name: Type.String({ description: "Secret 资源名" }),
+	key: Type.String({ description: "Secret 顶层键名(不支持 .dockerconfigjson、tls.*、release 等不透明键)" }),
+	jsonPath: Type.Optional(
+		Type.Array(Type.String(), {
+			description: "可选:当该键值为 JSON 对象(如 credentials.json)时,按逐级键名数组定位目标字段(1~6 级)",
+		}),
+	),
+});
+
 /**
  * 按处理函数创建工具
  *
@@ -156,6 +170,7 @@ export function createReleaseTools(handlers: StageHandlers): AgentTool[] {
 		reportResult,
 		updateSpec,
 		ackGet,
+		ackSecretCheck,
 		clearBlock,
 		reply,
 		recheck,
@@ -185,6 +200,28 @@ export function createReleaseTools(handlers: StageHandlers): AgentTool[] {
 				}),
 				async execute(_id, params) {
 					return text(await ackGet(params));
+				},
+			}),
+		);
+	}
+	if (ackSecretCheck) {
+		tools.push(
+			tool({
+				name: "release_secret_check",
+				label: "零明文校验生产 Secret",
+				description: [
+					"只读、零明文校验生产 ACK 集群内 Kubernetes Secret 键的格式元数据与双侧一致性/隔离性。",
+					"适用场景:核对两个服务共享密钥是否逐字节一致(含跨允许命名空间)、核对新旧调用方是否使用独立凭据(equal=false)、排查 Secret 键是否存在首尾空白或末尾换行符污染(hasEdgeWhitespace/hasNewline/trimmedEqual)。",
+					"只接受集群内 Secret 引用(left 必填,right 可选),绝不接受明文字面量,也绝不返回任何明文或哈希。",
+					"省略 right 时仅检查 left 的存在性、非空性、字节长度、首尾空白与换行;传入 right 时同时返回 comparison(任一侧缺失或为空时 comparable=false、equal=null,避免空值误判为已隔离)。",
+					"与 release_ack_get 共用串行通道,不要并发发起多个查询。",
+				].join("\n"),
+				parameters: Type.Object({
+					left: secretRefSchema,
+					right: Type.Optional(secretRefSchema),
+				}),
+				async execute(_id, params) {
+					return text(await ackSecretCheck(params));
 				},
 			}),
 		);

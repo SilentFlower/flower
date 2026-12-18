@@ -20,8 +20,8 @@ export type ActivityItem =
 	  }
 	| { kind: "panel"; at: number; project: string; iid: number; title: string; status: string; result: string };
 
-/** 自家 release_* 工具的结果是服务写的说明,原样展示;release_ack_get 例外,它返回生产资源 */
-const OWN_TOOL = /^release_(?!ack_get$)/;
+/** 自家 release_* 工具的结果是服务写的说明,原样展示;release_ack_get / release_secret_check 例外,涉及生产资源 */
+const OWN_TOOL = /^release_(?!(?:ack_get|secret_check)$)/;
 /** 外部查询结果(bash、读文件、ACK)只展示这么多字符 */
 const QUERY_SUMMARY_CHARS = 500;
 /** 自家工具结果的展示上限 */
@@ -66,6 +66,12 @@ export function describeToolCall(toolName: string, args: unknown): string | unde
 			return text("path");
 		case "release_ack_get":
 			return [text("namespace"), text("resource"), text("name")].filter(Boolean).join("/") || undefined;
+		case "release_secret_check": {
+			const left = formatSecretRef(value.left);
+			const right = formatSecretRef(value.right);
+			if (left && right) return `${left} vs ${right}`;
+			return left || right || undefined;
+		}
 		case "release_defer":
 		case "release_defer_until":
 		case "release_wait_until":
@@ -189,6 +195,27 @@ export class ActivityHub {
 			}
 		}
 	}
+}
+
+/**
+ * 将 release_secret_check 的单侧引用格式化为可读且不含明文的目标摘要
+ *
+ * @param raw 工具入参中的单侧 Secret 引用对象
+ * @returns 形如 `namespace/name:key[.path]` 的展示文本
+ */
+export function formatSecretRef(raw: unknown): string | undefined {
+	if (typeof raw !== "object" || raw === null) return undefined;
+	const rec = raw as Record<string, unknown>;
+	const namespace = typeof rec.namespace === "string" ? rec.namespace.trim() : "";
+	const name = typeof rec.name === "string" ? rec.name.trim() : "";
+	const key = typeof rec.key === "string" ? rec.key.trim() : "";
+	const base = [namespace, name].filter(Boolean).join("/");
+	if (!base && !key) return undefined;
+	const jsonPath = Array.isArray(rec.jsonPath)
+		? rec.jsonPath.filter((seg): seg is string => typeof seg === "string" && seg.length > 0)
+		: [];
+	const suffix = jsonPath.length > 0 ? `${key}.${jsonPath.join(".")}` : key;
+	return suffix ? `${base}:${suffix}` : base;
 }
 
 function truncate(text: string, limit: number): string {

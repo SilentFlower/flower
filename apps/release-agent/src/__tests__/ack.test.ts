@@ -407,6 +407,235 @@ describe("ACK 只读查询", () => {
 		expect(configBody.items).toEqual([{ name: "env", keys: ["DB_PASSWORD", "A"] }]);
 		expect(JSON.stringify(configBody)).not.toContain('"p"');
 	});
+
+	it("secretCheck 按白名单拼出 ack.py secret-check 参数,裁剪环境并按严格白名单重建输出", async () => {
+		const rawOut = {
+			left: {
+				namespace: "spoofed-ns",
+				name: "spoofed-secret",
+				key: "spoofed-key",
+				jsonPath: ["spoofed"],
+				secretExists: true,
+				keyExists: true,
+				pathExists: true,
+				status: "ok",
+				nonEmpty: true,
+				byteLength: 32,
+				isUtf8: true,
+				hasEdgeWhitespace: false,
+				hasNewline: false,
+				leakedPlaintext: "should-be-dropped",
+			},
+			right: {
+				namespace: "xhgj-ai",
+				name: "target-b",
+				key: "-token",
+				secretExists: true,
+				keyExists: true,
+				status: "ok",
+				nonEmpty: true,
+				byteLength: 33,
+				isUtf8: true,
+				hasEdgeWhitespace: true,
+				hasNewline: true,
+			},
+			comparison: {
+				comparable: true,
+				equal: false,
+				trimmedEqual: true,
+				debugRaw: "never-leak-me",
+			},
+			extraTopLevel: "drop-me",
+		};
+		const { calls, run } = fakeRun(JSON.stringify(rawOut));
+		process.env.ALIYUN_ACCESS_KEY_ID = "ak";
+		process.env.GITLAB_BOT_TOKEN = "glpat-secret";
+		let text = "";
+		try {
+			text = await createAckReader(() => ack, run).secretCheck({
+				left: {
+					namespace: "xhgj-sprite",
+					name: "xiaoxian-knowledge-iqs",
+					key: "-credentials.json",
+					jsonPath: ["v1.5.0", "-esc-key"],
+				},
+				right: {
+					namespace: "xhgj-ai",
+					name: "target-b",
+					key: "-token",
+				},
+			});
+		} finally {
+			delete process.env.ALIYUN_ACCESS_KEY_ID;
+			delete process.env.GITLAB_BOT_TOKEN;
+		}
+		expect(calls[0]?.file).toBe("python3");
+		expect(calls[0]?.args).toEqual([
+			"/opt/ack.py",
+			"secret-check",
+			"--cluster",
+			"c1",
+			"--left-namespace",
+			"xhgj-sprite",
+			"--left-secret",
+			"xiaoxian-knowledge-iqs",
+			"--left-key=-credentials.json",
+			"--left-json-path=v1.5.0",
+			"--left-json-path=-esc-key",
+			"--right-namespace",
+			"xhgj-ai",
+			"--right-secret",
+			"target-b",
+			"--right-key=-token",
+			"--via-workbench",
+			"--workbench-timeout",
+			"90",
+		]);
+		expect(calls[0]?.env.ALIYUN_ACCESS_KEY_ID).toBe("ak");
+		expect(calls[0]?.env.GITLAB_BOT_TOKEN).toBeUndefined();
+		expect(text).not.toContain("should-be-dropped");
+		expect(text).not.toContain("never-leak-me");
+		expect(text).not.toContain("drop-me");
+		expect(text).not.toContain("spoofed");
+		const parsed = JSON.parse(text);
+		expect(parsed).toEqual({
+			left: {
+				namespace: "xhgj-sprite",
+				name: "xiaoxian-knowledge-iqs",
+				key: "-credentials.json",
+				jsonPath: ["v1.5.0", "-esc-key"],
+				secretExists: true,
+				keyExists: true,
+				pathExists: true,
+				status: "ok",
+				nonEmpty: true,
+				byteLength: 32,
+				isUtf8: true,
+				hasEdgeWhitespace: false,
+				hasNewline: false,
+			},
+			right: {
+				namespace: "xhgj-ai",
+				name: "target-b",
+				key: "-token",
+				secretExists: true,
+				keyExists: true,
+				status: "ok",
+				nonEmpty: true,
+				byteLength: 33,
+				isUtf8: true,
+				hasEdgeWhitespace: true,
+				hasNewline: true,
+			},
+			comparison: {
+				comparable: true,
+				equal: false,
+				trimmedEqual: true,
+			},
+		});
+		// 经 maskSensitive 再次处理时不得把 Secret 资源名 name 误打码为 ***
+		expect(maskSensitive(parsed)).toEqual(parsed);
+	});
+
+	it("secretCheck 支持单侧检查,并在上游返回异常结构或非法枚举时拒绝", async () => {
+		const singlePayload = {
+			left: {
+				secretExists: true,
+				keyExists: true,
+				status: "ok",
+				nonEmpty: true,
+				byteLength: 16,
+				isUtf8: true,
+				hasEdgeWhitespace: false,
+				hasNewline: false,
+			},
+		};
+		const { calls, run } = fakeRun(JSON.stringify(singlePayload));
+		const out = JSON.parse(
+			await createAckReader(() => ack, run).secretCheck({
+				left: { namespace: "xhgj-sprite", name: "s1", key: "k1" },
+			}),
+		);
+		expect(calls[0]?.args).not.toContain("--right-namespace");
+		expect(out).toEqual({
+			left: {
+				namespace: "xhgj-sprite",
+				name: "s1",
+				key: "k1",
+				secretExists: true,
+				keyExists: true,
+				status: "ok",
+				nonEmpty: true,
+				byteLength: 16,
+				isUtf8: true,
+				hasEdgeWhitespace: false,
+				hasNewline: false,
+			},
+		});
+
+		await expect(
+			createAckReader(() => ack, fakeRun("not-json").run).secretCheck({
+				left: { namespace: "xhgj-sprite", name: "s1", key: "k1" },
+			}),
+		).rejects.toThrow("合法 JSON");
+
+		await expect(
+			createAckReader(
+				() => ack,
+				fakeRun(JSON.stringify({ left: { secretExists: true, keyExists: true, status: "raw-leak", nonEmpty: true } })).run,
+			).secretCheck({
+				left: { namespace: "xhgj-sprite", name: "s1", key: "k1" },
+			}),
+		).rejects.toThrow("返回格式异常");
+	});
+
+	it.each([
+		[{ left: { namespace: "kube-system", name: "s1", key: "k1" } }, "不在允许范围内"],
+		[
+			{
+				left: { namespace: "xhgj-sprite", name: "s1", key: "k1" },
+				right: { namespace: "kube-system", name: "s2", key: "k2" },
+			},
+			"不在允许范围内",
+		],
+		[{ left: { namespace: "xhgj-sprite", name: "../s1", key: "k1" } }, "资源名不合法"],
+		[{ left: { namespace: "xhgj-sprite", name: "s1", key: "a/b" } }, "键名不合法"],
+		[{ left: { namespace: "xhgj-sprite", name: "acr-secret", key: ".dockerconfigjson" } }, "禁止校验不透明凭据键"],
+		[{ left: { namespace: "xhgj-sprite", name: "tls-sec", key: "tls.key" } }, "禁止校验不透明凭据键"],
+		[{ left: { namespace: "xhgj-sprite", name: "s1", key: "k1", jsonPath: [] } }, "非空键名数组"],
+		[
+			{ left: { namespace: "xhgj-sprite", name: "s1", key: "k1", jsonPath: ["1", "2", "3", "4", "5", "6", "7"] } },
+			"深度不能超过 6",
+		],
+		[{ left: { namespace: "xhgj-sprite", name: "s1", key: "k1", jsonPath: ["bad\nkey"] } }, "非法键名"],
+	])("secretCheck 越界或非法参数直接拒绝,不执行命令:%o", async (query, message) => {
+		const { calls, run } = fakeRun("{}");
+		await expect(createAckReader(() => ack, run).secretCheck(query)).rejects.toThrow(message);
+		expect(calls).toHaveLength(0);
+	});
+
+	it("secretCheck 与 get 共用串行队列,并发峰值为 1", async () => {
+		let running = 0;
+		let peak = 0;
+		const run: CommandRunner = async (_file, args) => {
+			running++;
+			peak = Math.max(peak, running);
+			await new Promise((done) => setTimeout(done, 15));
+			running--;
+			if (args[1] === "secret-check") {
+				return JSON.stringify({
+					left: { secretExists: true, keyExists: true, status: "ok", nonEmpty: true, byteLength: 8, isUtf8: true },
+				});
+			}
+			return "[]";
+		};
+		const reader = createAckReader(() => ack, run);
+		await Promise.all([
+			reader.get({ namespace: "xhgj-ai", resource: "pods" }),
+			reader.secretCheck({ left: { namespace: "xhgj-sprite", name: "s1", key: "k1" } }),
+		]);
+		expect(peak).toBe(1);
+	});
 });
 
 describe("凭据打码", () => {
@@ -477,6 +706,100 @@ describe("凭据打码", () => {
 		const text = JSON.stringify(masked);
 		expect(text).not.toContain("in-annotation");
 		expect(text).toContain("DB_PASSWORD");
+	});
+
+	it("纯环境变量占位符免打码,带非空默认值/混合串/裸变量/硬编码明文继续打码", () => {
+		const ref = (expr: string) => `$${"{"}${expr}}`;
+		const masked = maskSensitive({
+			data: {
+				FLAT_SECRET_REF: ref("ESC_PROD_HMAC_SECRET"),
+				FLAT_SECRET_EMPTY_DEFAULT: ref("ESC_PROD_HMAC_SECRET:"),
+				FLAT_SECRET_LITERAL: "real-flat-secret",
+				FLAT_SECRET_WITH_DEFAULT: ref("ESC_PROD_HMAC_SECRET:fallback-secret"),
+				"application-prod.yml": [
+					"sprite:",
+					"  knowledge:",
+					"    iqs:",
+					`      secret: ${ref("IQS_PROD_HMAC_SECRET")}`,
+					`      client-secret: "${ref("IQS_PROD_H0_CLIENT_SECRET:")}"`,
+					`      esc-secret: '${ref("ESC_PROD_HMAC_SECRET:-")}'`,
+					`      dotted-secret: ${ref("sprite.knowledge.esc.secret")}`,
+					`      default-secret: ${ref("ESC_PROD_HMAC_SECRET:hardcoded-fallback")}`,
+					`      posix-default-secret: ${ref("ESC_PROD_HMAC_SECRET:-hardcoded-fallback")}`,
+					`      space-default-secret: ${ref("ESC_PROD_HMAC_SECRET: ")}`,
+					`      mixed-secret: pre-${ref("ESC_PROD_HMAC_SECRET")}`,
+					"      bare-secret: $ESC_PROD_HMAC_SECRET",
+					`      commented-secret: ${ref("ESC_PROD_HMAC_SECRET")} # inline`,
+					"      literal-secret: raw-yaml-secret",
+					`      jdbc-url: jdbc:postgresql://db:5432/app?user=u&password=${ref("PG_PASSWORD")}&useSSL=false`,
+				].join("\n"),
+			},
+			spec: {
+				containers: [
+					{
+						env: [
+							{ name: "ESC_HMAC_SECRET", value: "$(ESC_RAW_SECRET)" },
+							{ name: "IQS_HMAC_SECRET", value: ref("IQS_RAW_SECRET") },
+							{ name: "HARDCODED_SECRET", value: "env-literal-secret" },
+							{ name: "DEFAULTED_SECRET", value: ref("IQS_RAW_SECRET:oops") },
+						],
+					},
+				],
+			},
+		}) as {
+			data: Record<string, string>;
+			spec: { containers: Array<{ env: Array<{ name: string; value: string }> }> };
+		};
+		const text = JSON.stringify(masked);
+		for (const leaked of [
+			"real-flat-secret",
+			"fallback-secret",
+			"hardcoded-fallback",
+			"raw-yaml-secret",
+			"env-literal-secret",
+			"oops",
+		]) {
+			expect(text).not.toContain(leaked);
+		}
+		expect(masked.data.FLAT_SECRET_REF).toBe(ref("ESC_PROD_HMAC_SECRET"));
+		expect(masked.data.FLAT_SECRET_EMPTY_DEFAULT).toBe(ref("ESC_PROD_HMAC_SECRET:"));
+		expect(masked.data.FLAT_SECRET_LITERAL).toBe("***");
+		expect(masked.data.FLAT_SECRET_WITH_DEFAULT).toBe("***");
+		const yaml = masked.data["application-prod.yml"] ?? "";
+		expect(yaml).toContain(`secret: ${ref("IQS_PROD_HMAC_SECRET")}`);
+		expect(yaml).toContain(`client-secret: "${ref("IQS_PROD_H0_CLIENT_SECRET:")}"`);
+		expect(yaml).toContain(`esc-secret: '${ref("ESC_PROD_HMAC_SECRET:-")}'`);
+		expect(yaml).toContain(`dotted-secret: ${ref("sprite.knowledge.esc.secret")}`);
+		expect(yaml).toContain(`password=${ref("PG_PASSWORD")}&useSSL=false`);
+		expect(yaml).toContain("default-secret: ***");
+		expect(yaml).toContain("posix-default-secret: ***");
+		expect(yaml).toContain("space-default-secret: ***");
+		expect(yaml).toContain("mixed-secret: ***");
+		expect(yaml).toContain("bare-secret: ***");
+		expect(yaml).toContain("commented-secret: ***");
+		expect(yaml).toContain("literal-secret: ***");
+		expect(masked.spec.containers[0]?.env).toEqual([
+			{ name: "ESC_HMAC_SECRET", value: "$(ESC_RAW_SECRET)" },
+			{ name: "IQS_HMAC_SECRET", value: ref("IQS_RAW_SECRET") },
+			{ name: "HARDCODED_SECRET", value: "***" },
+			{ name: "DEFAULTED_SECRET", value: "***" },
+		]);
+	});
+
+	it("Secret 资源即使值形如占位符也仍强制脱敏为 <REDACTED>", async () => {
+		const secretPayload = {
+			kind: "Secret",
+			metadata: { name: "s1" },
+			data: { "hmac-secret": `$${"{"}LOOKS_LIKE_PLACEHOLDER}` },
+		};
+		const out = JSON.parse(
+			await createAckReader(() => ack, fakeRun(JSON.stringify(secretPayload)).run).get({
+				namespace: "xhgj-sprite",
+				resource: "secrets",
+				name: "s1",
+			}),
+		);
+		expect(out.data["hmac-secret"]).toBe("<REDACTED>");
 	});
 
 	it("长串连续字符(如证书、base64)打码耗时线性,不会卡住查询", () => {

@@ -152,6 +152,7 @@ describe("工具结果摘要与实时事件", () => {
 		expect(bash).not.toContain("hunter2");
 		expect(bash.length).toBeLessThanOrEqual(501);
 		expect(summarizeToolResult("release_ack_get", ['{"data":{"API_KEY":"k"}}'])).not.toContain('"k"');
+		expect(summarizeToolResult("release_secret_check", ['{"secret":"k"}'])).not.toContain('"k"');
 	});
 
 	it("展示目标:bash 命令打码、ACK 给资源路径、读写给路径", () => {
@@ -159,6 +160,22 @@ describe("工具结果摘要与实时事件", () => {
 			"curl -H 'PRIVATE-TOKEN: ***' url",
 		);
 		expect(describeToolCall("release_ack_get", { namespace: "xhgj-ai", resource: "pods" })).toBe("xhgj-ai/pods");
+		expect(
+			describeToolCall("release_secret_check", {
+				left: { namespace: "xhgj-sprite", name: "xiaoxian-knowledge-iqs", key: "hmac-secret" },
+				right: {
+					namespace: "xhgj-ai",
+					name: "wf-creds",
+					key: "credentials.json",
+					jsonPath: ["v1.5.0", "token"],
+				},
+			}),
+		).toBe("xhgj-sprite/xiaoxian-knowledge-iqs:hmac-secret vs xhgj-ai/wf-creds:credentials.json.v1.5.0.token");
+		expect(
+			describeToolCall("release_secret_check", {
+				left: { namespace: "xhgj-sprite", name: "xiaoxian-knowledge-iqs", key: "esc-hmac-secret" },
+			}),
+		).toBe("xhgj-sprite/xiaoxian-knowledge-iqs:esc-hmac-secret");
 		expect(describeToolCall("release_defer", { minutes: 10, reason: "缺 Chat ASR 生产配置" })).toBe(
 			"缺 Chat ASR 生产配置",
 		);
@@ -727,6 +744,68 @@ describe("运行状态网页", () => {
 		]);
 		const running = summarizeSession(meta, snapshot({ status: "running" }) as never);
 		expect(running.status).toBe("running");
+	});
+
+	it("值班台会话摘要与对话详情完整展示 release_secret_check 目标名且不被 maskSensitive 误打码", () => {
+		const meta = { sessionId: "s-sec", project: "g/sprite", iid: 1674, stage: "pre-merge", startedAt: AT.toISOString() };
+		const args = {
+			left: { namespace: "xhgj-sprite", name: "xiaoxian-knowledge-iqs", key: "hmac-secret" },
+			right: { namespace: "xhgj-sprite", name: "xiaoxian-knowledge-iqs", key: "esc-hmac-secret" },
+		};
+		const resultJson = JSON.stringify({
+			left: {
+				namespace: "xhgj-sprite",
+				name: "xiaoxian-knowledge-iqs",
+				key: "hmac-secret",
+				secretExists: true,
+				keyExists: true,
+				status: "ok",
+				nonEmpty: true,
+				byteLength: 64,
+				isUtf8: true,
+				hasEdgeWhitespace: false,
+				hasNewline: false,
+			},
+			right: {
+				namespace: "xhgj-sprite",
+				name: "xiaoxian-knowledge-iqs",
+				key: "esc-hmac-secret",
+				secretExists: true,
+				keyExists: false,
+				status: "key_not_found",
+				nonEmpty: false,
+			},
+			comparison: { comparable: false, equal: null, trimmedEqual: null, reason: "right_unavailable" },
+		});
+		const messages = [
+			{
+				role: "assistant",
+				model: "m",
+				content: [{ type: "toolCall", id: "sc-1", name: "release_secret_check", arguments: args }],
+				timestamp: 100,
+			},
+			{
+				role: "toolResult",
+				toolCallId: "sc-1",
+				toolName: "release_secret_check",
+				content: [{ type: "text", text: resultJson }],
+				isError: false,
+				timestamp: 200,
+			},
+		];
+		const base = snapshot({ status: "succeeded" } as never);
+		const summary = summarizeSession(meta, { ...base, messages } as never);
+		expect(summary.calls[0]?.hint).toBe(
+			"xhgj-sprite/xiaoxian-knowledge-iqs:hmac-secret vs xhgj-sprite/xiaoxian-knowledge-iqs:esc-hmac-secret",
+		);
+
+		const transcript = buildTranscript(messages as never);
+		const assistantEntry = transcript[0];
+		expect(assistantEntry?.kind === "assistant" && assistantEntry.toolCalls[0]?.args).toEqual(args);
+		const toolEntry = transcript[1];
+		expect(toolEntry?.kind === "tool" ? toolEntry.result : "").toContain('"name":"xiaoxian-knowledge-iqs"');
+		expect(toolEntry?.kind === "tool" ? toolEntry.result : "").not.toContain('"***"');
+		expect(summarizeToolResult("release_secret_check", [resultJson])).toContain('"name":"xiaoxian-knowledge-iqs"');
 	});
 
 	it("其它角色的消息与图片片段也能展示", () => {

@@ -439,6 +439,7 @@ describe("共享运行时阶段会话", () => {
 			ackQueries.push(query);
 			return '{"pods":[{"name":"web-1","phase":"Running"}]}';
 		};
+		const ackSecretCheck = async () => '{"left":{"secretExists":true,"keyExists":true,"status":"ok","nonEmpty":true}}';
 		const mergeTool = createReleaseTools({ merge: async () => "merged" });
 
 		// 1. 第一阶段:主会话派出 2 个并行只读子代理
@@ -447,6 +448,7 @@ describe("共享运行时阶段会话", () => {
 			tools: mergeTool,
 			timeoutMs: 10_000,
 			ackGet,
+			ackSecretCheck,
 			session: {
 				project: "g/sprite",
 				iid: 9,
@@ -460,7 +462,7 @@ describe("共享运行时阶段会话", () => {
 		expect(r1?.text).toBe("第一阶段汇总完成");
 		expect(ackQueries).toEqual([{ namespace: "xhgj-ai", resource: "pods" }]);
 
-		// 校验工具边界:主会话无 write/edit,有 subagent;code_inspector 仅 bash/read;ops_inspector 仅 bash/read/release_ack_get,绝无 merge/subagent;模型均沿用主模型
+		// 校验工具边界:主会话无 write/edit,有 subagent;code_inspector 仅 bash/read;ops_inspector 仅 bash/read/release_ack_get/release_secret_check,绝无 merge/subagent;模型均沿用主模型
 		const mainSeen = seenByRole.find((item) => item.systemPrompt.startsWith("你是团队的上线助手 agent(主协调)"));
 		const codeSeen = seenByRole.find((item) => item.systemPrompt.startsWith("你是上线助手的只读代码核查子代理"));
 		const opsSeen = seenByRole.find((item) => item.systemPrompt.startsWith("你是上线助手的只读线上前置核验子代理"));
@@ -470,7 +472,7 @@ describe("共享运行时阶段会话", () => {
 		expect(mainSeen?.toolNames).not.toContain("write");
 		expect(mainSeen?.toolNames).not.toContain("edit");
 		expect(codeSeen?.toolNames.sort()).toEqual(["bash", "read"]);
-		expect(opsSeen?.toolNames.sort()).toEqual(["bash", "read", "release_ack_get"]);
+		expect(opsSeen?.toolNames.sort()).toEqual(["bash", "read", "release_ack_get", "release_secret_check"]);
 		expect(codeSeen?.modelId).toBe(MODEL.id);
 		expect(opsSeen?.modelId).toBe(MODEL.id);
 

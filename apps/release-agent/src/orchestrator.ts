@@ -14,7 +14,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
-import type { AckReader, PodSummary } from "./ack.js";
+import type { AckReader, PodSummary, SecretCheckQuery } from "./ack.js";
 import type { ActivityHub } from "./activity.js";
 import { buildHumanTurnPrompt, buildStagePrompt, type HumanActorRole, type HumanChannel } from "./agent/prompts.js";
 import type { ReleaseRuntime, StageRunner, StageRunResult } from "./agent/session.js";
@@ -5032,6 +5032,7 @@ export class Orchestrator {
 			const ack = this.deps.ack;
 			const ackGet =
 				ack && config.ack ? (query: { namespace: string; resource: string; name?: string }) => ack.get(query) : undefined;
+			const ackSecretCheck = ack && config.ack ? (query: SecretCheckQuery) => ack.secretCheck(query) : undefined;
 			let evidence: { sessionId: string; toolCallId: string } | undefined;
 			let activeSessionId: string | undefined;
 			let mutated = false;
@@ -5045,12 +5046,17 @@ export class Orchestrator {
 					trackedHandlers.ackGet = fn as StageHandlers["ackGet"];
 					continue;
 				}
+				if (name === "ackSecretCheck") {
+					trackedHandlers.ackSecretCheck = fn as StageHandlers["ackSecretCheck"];
+					continue;
+				}
 				(trackedHandlers as Record<string, unknown>)[name] = (...args: unknown[]) => {
 					mutated = true;
 					return (fn as (...params: unknown[]) => Promise<string>)(...args);
 				};
 			}
 			if (ackGet) trackedHandlers.ackGet = ackGet;
+			if (ackSecretCheck) trackedHandlers.ackSecretCheck = ackSecretCheck;
 
 			const tools = createReleaseTools(trackedHandlers).map(
 				(item): AgentTool =>
@@ -5082,6 +5088,7 @@ export class Orchestrator {
 							tools,
 							timeoutMs: this.timings.stageTimeoutMs,
 							ackGet,
+							ackSecretCheck,
 							session: {
 								project: input.project.path,
 								iid: sessionIid,

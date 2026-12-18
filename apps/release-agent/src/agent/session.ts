@@ -31,6 +31,7 @@ import {
 	type ModelThinkingLevel,
 	type ProviderName,
 } from "@flower-ai/flower-providers";
+import type { SecretCheckQuery } from "../ack.js";
 import { type ActivityHub, describeToolCall } from "../activity.js";
 import { requireEnv } from "../config.js";
 import type { Sandbox } from "../sandbox/client.js";
@@ -67,6 +68,8 @@ export interface StageRun {
 	};
 	/** 生产 ACK 只读查询;用于给 ops_inspector / log_analyst 子代理装配 release_ack_get */
 	ackGet?: (query: { namespace: string; resource: string; name?: string | undefined }) => Promise<string>;
+	/** 生产 Secret 零明文校验;用于给 ops_inspector / log_analyst 子代理装配 release_secret_check */
+	ackSecretCheck?: (query: SecretCheckQuery) => Promise<string>;
 	/** 是否允许派发只读子代理;默认 true */
 	enableSubagents?: boolean;
 	/** 会话登记后回传会话 ID,编排层据此记录拦截、失败等的依据 */
@@ -166,6 +169,7 @@ interface ActiveTurn {
 	project: string;
 	tools: AgentTool[];
 	ackGet?: StageRun["ackGet"];
+	ackSecretCheck?: StageRun["ackSecretCheck"];
 	enableSubagents: boolean;
 	requestMeta: RequestMeta;
 	batchId?: string;
@@ -280,8 +284,11 @@ export function createReleaseRuntime(options: {
 			if (!workspaceId) return undefined;
 			// 只有 ops_inspector 与 log_analyst 需要查询生产 ACK;任何子代理都不给状态写工具
 			const extraTools =
-				(role === "ops_inspector" || role === "log_analyst") && parentTurn?.ackGet
-					? createReleaseTools({ ackGet: parentTurn.ackGet })
+				(role === "ops_inspector" || role === "log_analyst") && (parentTurn?.ackGet || parentTurn?.ackSecretCheck)
+					? createReleaseTools({
+							...(parentTurn.ackGet ? { ackGet: parentTurn.ackGet } : {}),
+							...(parentTurn.ackSecretCheck ? { ackSecretCheck: parentTurn.ackSecretCheck } : {}),
+						})
 					: [];
 			return {
 				workspaceId,
@@ -400,6 +407,7 @@ export function createReleaseRuntime(options: {
 			project: run.session.project,
 			tools: run.tools,
 			ackGet: run.ackGet,
+			ackSecretCheck: run.ackSecretCheck,
 			enableSubagents: run.enableSubagents ?? true,
 			requestMeta,
 			batchId: run.session.batchId,

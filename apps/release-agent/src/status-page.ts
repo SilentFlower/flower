@@ -20,7 +20,7 @@ import { fileURLToPath } from "node:url";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { StoredSessionSnapshot } from "@flower-ai/agent-runtime";
 import { maskSensitive } from "./ack.js";
-import type { ActivityHub } from "./activity.js";
+import { type ActivityHub, formatSecretRef } from "./activity.js";
 import { redactMrDescriptions, SUBAGENT_PROMPTS, type SubagentRoleName, SYSTEM_PROMPT } from "./agent/prompts.js";
 import type { ReleaseOverview } from "./orchestrator.js";
 import type { FileReleaseArchive } from "./release-archive.js";
@@ -743,6 +743,12 @@ function hintOf(args: unknown, toolName = ""): string {
 		const reason = typeof value.reason === "string" ? value.reason : "";
 		const summary = deps.length > 0 ? (reason ? `${deps.join("、")} · ${reason}` : deps.join("、")) : reason;
 		if (summary) return clean(summary, HINT_CHARS).text;
+	}
+	if (toolName === "release_secret_check") {
+		const left = formatSecretRef(value.left);
+		const right = formatSecretRef(value.right);
+		const label = left && right ? `${left} vs ${right}` : (left ?? right ?? "");
+		if (label) return clean(label, HINT_CHARS).text;
 	}
 	const keys = ["path", "command", "resource", "name", "reason", "message", "summary", "at", "jobs", "namespace"];
 	for (const key of keys) {
