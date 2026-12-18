@@ -573,6 +573,18 @@ describe("ACK 只读查询", () => {
 			},
 		});
 
+		// strict schema 模型常传 jsonPath: [] 或全空 right 对象，均按未传处理
+		const strictCompat = fakeRun(JSON.stringify(singlePayload));
+		const compatOut = JSON.parse(
+			await createAckReader(() => ack, strictCompat.run).secretCheck({
+				left: { namespace: "xhgj-sprite", name: "s1", key: "k1", jsonPath: [] },
+				right: { namespace: " ", name: "", key: "", jsonPath: [] },
+			}),
+		);
+		expect(strictCompat.calls[0]?.args.some((arg) => arg.startsWith("--left-json-path"))).toBe(false);
+		expect(strictCompat.calls[0]?.args).not.toContain("--right-namespace");
+		expect(compatOut).toEqual(out);
+
 		await expect(
 			createAckReader(() => ack, fakeRun("not-json").run).secretCheck({
 				left: { namespace: "xhgj-sprite", name: "s1", key: "k1" },
@@ -602,7 +614,13 @@ describe("ACK 只读查询", () => {
 		[{ left: { namespace: "xhgj-sprite", name: "s1", key: "a/b" } }, "键名不合法"],
 		[{ left: { namespace: "xhgj-sprite", name: "acr-secret", key: ".dockerconfigjson" } }, "禁止校验不透明凭据键"],
 		[{ left: { namespace: "xhgj-sprite", name: "tls-sec", key: "tls.key" } }, "禁止校验不透明凭据键"],
-		[{ left: { namespace: "xhgj-sprite", name: "s1", key: "k1", jsonPath: [] } }, "非空键名数组"],
+		[
+			{
+				left: { namespace: "xhgj-sprite", name: "s1", key: "k1" },
+				right: { namespace: "", name: "", key: "", jsonPath: ["a"] },
+			},
+			"不在允许范围内",
+		],
 		[
 			{ left: { namespace: "xhgj-sprite", name: "s1", key: "k1", jsonPath: ["1", "2", "3", "4", "5", "6", "7"] } },
 			"深度不能超过 6",

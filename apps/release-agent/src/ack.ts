@@ -221,6 +221,12 @@ export function createAckReader(config: () => AckConfig | undefined, run: Comman
 	const checkName = (name: string) => {
 		if (!NAME_PATTERN.test(name)) throw new Error(`资源名不合法:${name}`);
 	};
+	const isEmptySecretRef = (ref: SecretRef | null | undefined): boolean => {
+		if (!ref) return true;
+		const hasCore = Boolean(ref.namespace?.trim() || ref.name?.trim() || ref.key?.trim());
+		const hasPath = Array.isArray(ref.jsonPath) && ref.jsonPath.length > 0;
+		return !hasCore && !hasPath;
+	};
 	const checkSecretRef = (ack: AckConfig, ref: SecretRef, side: "left" | "right"): SecretRef => {
 		const namespace = ref.namespace?.trim() ?? "";
 		const name = ref.name?.trim() ?? "";
@@ -230,24 +236,27 @@ export function createAckReader(config: () => AckConfig | undefined, run: Comman
 		if (!SECRET_KEY_PATTERN.test(key)) throw new Error(`${side} Secret 键名不合法:${key}`);
 		if (OPAQUE_SECRET_KEYS.has(key)) throw new Error(`禁止校验不透明凭据键:${key}`);
 		let jsonPath: string[] | undefined;
-		if (ref.jsonPath !== undefined) {
-			if (!Array.isArray(ref.jsonPath) || ref.jsonPath.length === 0) {
-				throw new Error(`${side} jsonPath 必须为非空键名数组`);
+		if (ref.jsonPath !== undefined && ref.jsonPath !== null) {
+			if (!Array.isArray(ref.jsonPath)) {
+				throw new Error(`${side} jsonPath 必须为键名数组`);
 			}
-			if (ref.jsonPath.length > MAX_SECRET_JSON_DEPTH) {
-				throw new Error(`${side} jsonPath 深度不能超过 ${MAX_SECRET_JSON_DEPTH} 级`);
-			}
-			jsonPath = ref.jsonPath.map((segment) => {
-				if (
-					typeof segment !== "string" ||
-					segment.length === 0 ||
-					segment.length > MAX_SECRET_JSON_PATH_SEGMENT_LEN ||
-					/[\r\n\0]/.test(segment)
-				) {
-					throw new Error(`${side} jsonPath 包含非法键名`);
+			// OpenAI strict schema 调工具时常把可选数组传成空数组 [],按未传处理(与 release_ack_get 的空 name 同理)
+			if (ref.jsonPath.length > 0) {
+				if (ref.jsonPath.length > MAX_SECRET_JSON_DEPTH) {
+					throw new Error(`${side} jsonPath 深度不能超过 ${MAX_SECRET_JSON_DEPTH} 级`);
 				}
-				return segment;
-			});
+				jsonPath = ref.jsonPath.map((segment) => {
+					if (
+						typeof segment !== "string" ||
+						segment.length === 0 ||
+						segment.length > MAX_SECRET_JSON_PATH_SEGMENT_LEN ||
+						/[\r\n\0]/.test(segment)
+					) {
+						throw new Error(`${side} jsonPath 包含非法键名`);
+					}
+					return segment;
+				});
+			}
 		}
 		return { namespace, name, key, ...(jsonPath ? { jsonPath } : {}) };
 	};
@@ -313,7 +322,7 @@ export function createAckReader(config: () => AckConfig | undefined, run: Comman
 		async secretCheck(query) {
 			const ack = current();
 			const left = checkSecretRef(ack, query.left, "left");
-			const right = query.right ? checkSecretRef(ack, query.right, "right") : undefined;
+			const right = isEmptySecretRef(query.right) ? undefined : checkSecretRef(ack, query.right as SecretRef, "right");
 			const args = [
 				ack.script,
 				"secret-check",
