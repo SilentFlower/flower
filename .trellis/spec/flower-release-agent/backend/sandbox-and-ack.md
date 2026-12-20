@@ -64,8 +64,8 @@ createAckReader(config: () => AckConfig | undefined, run?: CommandRunner): AckRe
 interface AckReader {
   get(query: { namespace: string; resource: string; name?: string }): Promise<string>;
   secretCheck(query: SecretCheckQuery): Promise<string>;
-  rolloutSnapshot(namespace: string, deployment: string): Promise<{ replicas: number; pods: PodSummary[] }>; // 见「滚动发布卡 Pending 自动处理」
-  deletePod(deletion: PodDeletion): Promise<void>;
+  rolloutSnapshot(namespace: string, deployment: string): Promise<RolloutSnapshot>; // 含 replicas、strategy 与 pods,见「滚动发布就绪守卫与卡 Pending 策略自愈」
+  setStrategy(change: StrategyChange, options?: { beforeRun?: () => Promise<boolean> }): Promise<boolean>;
 }
 summarizePod(item: unknown): PodSummary; // { name, phase, ready: "就绪/总数", restarts, images, createdAt, deleting, owner, reasons }
 maskSensitive(value: unknown): unknown;
@@ -89,7 +89,7 @@ runCommand: CommandRunner; // 默认执行器:execFile + killSignal SIGINT
   - **纯环境变量占位符免打码**:在上述普通凭据赋值场景中,当值(去除外层空白与配对单/双引号后)严格匹配 `${NAME}`、`${NAME:}`、`${NAME:-}` 或 `$(NAME)` 且无非空默认值时原样保留,方便交叉核对 ConfigMap → Deployment `env` → `secretKeyRef` 引用链并区分硬编码字面量;带非空默认值(`${VAR:x}`)、混合拼接、裸 `$VAR` 或带尾注值一律继续打码为 `***`;Kubernetes `Secret` 先经 `sanitizeSecret` 收口为 `<REDACTED>` / `<EMPTY>`,绝不放行占位符;
   - 以 `{` / `[` 开头且能解析的字符串(如 `kubectl.kubernetes.io/last-applied-configuration` 注解,ack.py 不会去掉它)解析后递归打码;
   - 键只从词首匹配(`(?<![\w.-])`),证书、base64 等长串保持线性耗时;`valueFrom` 引用及已脱敏占位符 `<REDACTED>` / `<EMPTY>` 原样保留。
-- 串行:同一个读取器同一时间只跑一个 ack.py(`get`、`secretCheck`、`rolloutSnapshot`、`deletePod` 共用同一 Promise 链,前一个失败不影响后一个)。每次查询都要经 Workbench 在同一台 Worker 上上传 KubeConfig、执行、清理,agent 一轮里并发发起多个查询时会排队超过 90 秒。
+- 串行:同一个读取器同一时间只跑一个 ack.py(`get`、`secretCheck`、`rolloutSnapshot`、`setStrategy` 共用同一 Promise 链,前一个失败不影响后一个)。每次查询都要经 Workbench 在同一台 Worker 上上传 KubeConfig、执行、清理,agent 一轮里并发发起多个查询时会排队超过 90 秒。
 - 除 Ingress 和 Secret 外，带 `name` 返回完整资源。不带 `name` 的列表返回 `{namespace, resource, note, items}` 摘要:pods 用 `summarizePod`(未就绪原因取 status=False 的条件与容器 waiting/terminated 原因,每条 300 字);deployments 为 `{name, replicas, ready, updated, available, images, conditions: ["类型=状态(原因)"]}`;replicasets 为 `{name, replicas, ready, owner, revision, images}`;configmaps 只给 `{name, keys}`;secrets 列表只给 `{name, type?, keys}`(排序后的顶层键名);services 为 `{name, type, ports: ["端口/协议->目标端口"]}`。镜像去掉仓库地址只留 `名字:tag`。ack.py 列表输出是数组,也兼容 `{items: []}`。
 - `secrets` 点查由 `ack.py` 与主容器 `sanitizeSecret` 双重脱敏:剔除 `kubectl.kubernetes.io/last-applied-configuration` 注解，普通键非空返回 `<REDACTED>`、空值返回 `<EMPTY>`，JSON 对象型键(如 `credentials.json`，排除 `.dockerconfigjson`/`tls.*`/`release` 等不透明键)在宿主进程内解码并保留嵌套键名，所有叶子值强制收口为 `<REDACTED>` 或 `<EMPTY>`，严禁任何明文密钥进入模型上下文、会话快照或无登录值班台。
 - `release_secret_check({left, right?})` 仅接受白名单命名空间内非不透明 Secret 键引用(支持 1~6 级 `jsonPath` 数组定位 JSON 对象字段),绝不接受明文字面量参数:`ack.py secret-check` 在单次 Workbench/直连会话内去重拉取目标 Secret,在进程内存中完成解码、长度与空白/换行检测及常量时间 `hmac.compare_digest` 比对(`equal` 与去首尾空白 `trimmedEqual`,任一侧缺失或为空时 `comparable: false, equal: null` 以防空值误判隔离);主容器 `sanitizeSecretCheckResult` 仅按封闭白名单字段(布尔/非负整数/枚举 + 已校验引用)重建 JSON 输出,`activity.ts` 同时将 `release_secret_check` 纳入外部结果脱敏摘要边界。

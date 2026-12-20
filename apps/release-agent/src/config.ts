@@ -64,7 +64,7 @@ export interface ReleaseConfig {
 	dingtalkApp: { robotCode: string; cardTemplateId: string; openConversationId: string } | undefined;
 	/** 生产 ACK 只读查询;未配置时不注册 release_ack_get */
 	ack: AckConfig | undefined;
-	/** 滚动发布卡 Pending 自动删旧 Pod 的登记项;默认为空,不做任何处理 */
+	/** 滚动发布卡 Pending 自动切换滚动策略与恢复的登记项;默认为空,不做任何处理 */
 	rolloutRecovery: RolloutRecoveryConfig[];
 	/** 运行状态网页根地址(MR 面板、确认/批准卡片与群通知附带对应 MR 值班台直达链接);未配置时不附带 */
 	statusUrl?: string | undefined;

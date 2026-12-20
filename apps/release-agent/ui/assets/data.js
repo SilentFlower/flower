@@ -127,6 +127,17 @@ const demo = (() => {
 			recovery: r.recovery || "",
 			deferUntil: ms(r.deferUntil),
 			rollout: (r.rollout || []).map((x) => ({ pod: x.pod, pending: x.pending, at: ms(x.at) })),
+			rolloutStrategy: r.rolloutStrategy
+				? {
+						deployment: r.rolloutStrategy.deployment,
+						original: r.rolloutStrategy.original,
+						temporary: r.rolloutStrategy.temporary,
+						pending: r.rolloutStrategy.pending,
+						appliedAt: ms(r.rolloutStrategy.appliedAt),
+						restoredAt: ms(r.rolloutStrategy.restoredAt),
+						restoreSkippedReason: r.rolloutStrategy.restoreSkippedReason || "",
+					}
+				: undefined,
 			approvers: r.approvers || [],
 			analysis: r.analysis
 				? {

@@ -20,7 +20,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { AckReader, PodDeletion, PodSummary } from "../ack.js";
+import type { AckReader, DeploymentStrategy, PodSummary, RolloutSnapshot, StrategyChange } from "../ack.js";
 import { SUBAGENT_PROMPTS, SYSTEM_PROMPT } from "../agent/prompts.js";
 import type { StageRun } from "../agent/session.js";
 import { parseConfig, type ReleaseConfig } from "../config.js";
@@ -34,12 +34,20 @@ import {
 	mergeJobOrder,
 	Orchestrator,
 	type OrchestratorDeps,
-	planRolloutRecovery,
+	planRolloutStrategySwitch,
 	type ReleaseOverview,
 	reconcileBatchMembers,
 	type SpecSource,
+	sameRollingUpdateStrategy,
 } from "../orchestrator.js";
-import { type PanelState, parseTicks, readState, renderPanel, replacePanel } from "../panel.js";
+import {
+	type PanelState,
+	parseTicks,
+	type RolloutStrategyRecord,
+	readState,
+	renderPanel,
+	replacePanel,
+} from "../panel.js";
 import type { Sandbox } from "../sandbox/client.js";
 import { FileSessionStore } from "../session-store.js";
 import { SpecRepo } from "../specs.js";
@@ -409,8 +417,8 @@ describe("编排", () => {
 			async rolloutSnapshot() {
 				throw new Error("本用例不读滚动发布现场");
 			},
-			async deletePod() {
-				throw new Error("本用例不删 Pod");
+			async setStrategy() {
+				throw new Error("本用例不改滚动策略");
 			},
 		};
 		const runStage = async (run: StageRun) => {
@@ -1222,12 +1230,14 @@ describe("编排", () => {
 		});
 	});
 
-	describe("滚动发布卡 Pending 自动处理(R18)", () => {
+	describe("滚动发布卡 Pending 策略自愈与自动恢复(R18)", () => {
 		const NOW = Date.parse("2026-12-11T02:00:00.000Z");
 		let snapshots: number;
-		let deletions: PodDeletion[];
+		let strategyCalls: StrategyChange[];
+		let liveStrategy: DeploymentStrategy;
 		let snapshotError: Error | undefined;
-		let deleteError: Error | undefined;
+		let setStrategyError: Error | ((change: StrategyChange, attempt: number) => Error | undefined) | undefined;
+		let strategyAttempt: number;
 
 		const pod = (
 			name: string,
@@ -1245,11 +1255,11 @@ describe("编排", () => {
 			createdAt,
 			deleting: false,
 			owner: `ReplicaSet/${owner}`,
-			reasons: phase === "Pending" ? ["PodScheduled:Unschedulable 0/5 nodes are available: Insufficient memory."] : [],
+			reasons: phase === "Pending" ? ["PodScheduled:Unschedulable 0/13 nodes are available: 13 Insufficient memory."] : [],
 			...extra,
 		});
-		let customSnapshot: ((pollIndex: number) => Promise<{ replicas: number; pods: PodSummary[] }>) | undefined;
-		let beforeDeleteHook: (() => Promise<void>) | undefined;
+		let customSnapshot: ((pollIndex: number) => Promise<RolloutSnapshot>) | undefined;
+		let beforeSetStrategyHook: ((change: StrategyChange) => Promise<void>) | undefined;
 		const ack: AckReader = {
 			async get() {
 				return "{}";
@@ -1261,37 +1271,56 @@ describe("编排", () => {
 				snapshots++;
 				if (snapshotError) throw snapshotError;
 				if (customSnapshot) return customSnapshot(snapshots);
-				// 前两次轮询(verify 进行中)模拟新 Pod Pending;第 3 次(verify 通过时)模拟新版 2/2 已就绪
+				// 默认模拟完整两轮滚动:poll 1 切 0/1;poll 2 旧 #1 排流后新 #1 Ready + 新 #2 Pending;poll 3 新版 2/2 Ready
 				if (snapshots >= 3) {
 					return {
 						replicas: 2,
+						strategy: liveStrategy,
 						pods: [
 							pod("new-1", "ai-xhgj-workflow-7c9d", "merge-2", "Running", "2026-12-11T01:55:00Z"),
 							pod("new-2", "ai-xhgj-workflow-7c9d", "merge-2", "Running", "2026-12-11T01:57:00Z"),
 						],
 					};
 				}
+				if (snapshots === 2 && strategyCalls.length > 0) {
+					return {
+						replicas: 2,
+						strategy: liveStrategy,
+						pods: [
+							pod("new-1", "ai-xhgj-workflow-7c9d", "merge-2", "Running", "2026-12-11T01:55:00Z"),
+							pod("old-2", "ai-xhgj-workflow-5b6f", "aaaaaaaa", "Running", "2026-12-10T09:10:00Z", {
+								deleting: true,
+								ready: "0/1",
+							}),
+							pod("new-2", "ai-xhgj-workflow-7c9d", "merge-2", "Pending", "2026-12-11T01:58:00Z"),
+						],
+					};
+				}
 				return {
 					replicas: 2,
+					strategy: liveStrategy,
 					pods: [
 						pod("old-2", "ai-xhgj-workflow-5b6f", "aaaaaaaa", "Running", "2026-12-10T09:10:00Z"),
 						pod("old-1", "ai-xhgj-workflow-5b6f", "aaaaaaaa", "Running", "2026-12-10T09:00:00Z"),
-						// 合并提交 merge-2 的前 8 位就是 merge-2
 						pod("new-1", "ai-xhgj-workflow-7c9d", "merge-2", "Pending", "2026-12-11T01:55:00Z"),
 					],
 				};
 			},
-			async deletePod(deletion, options) {
-				if (beforeDeleteHook) await beforeDeleteHook();
+			async setStrategy(change, options) {
+				if (beforeSetStrategyHook) await beforeSetStrategyHook(change);
 				if (options?.beforeRun && !(await options.beforeRun())) return false;
-				if (deleteError) throw deleteError;
-				deletions.push(deletion);
+				strategyAttempt++;
+				const err = typeof setStrategyError === "function" ? setStrategyError(change, strategyAttempt) : setStrategyError;
+				if (err) throw err;
+				strategyCalls.push(change);
+				liveStrategy = { type: "RollingUpdate", maxSurge: change.maxSurge, maxUnavailable: change.maxUnavailable };
 				return true;
 			},
 		};
-		const recovery = (job: string) =>
+		const recovery = (job: string, execute = true) =>
 			parseConfig({
 				...baseConfig,
+				features: { execute },
 				ack: { script: "/opt/ack.py", cluster: "c1", namespaces: ["xhgj-ai"] },
 				rolloutRecovery: [{ project: PROJECT, job, namespace: "xhgj-ai", deployment: "ai-xhgj-workflow" }],
 			});
@@ -1299,16 +1328,19 @@ describe("编排", () => {
 			const orch = orchestrator(fakeSandbox(), undefined, { ack, now: () => new Date(NOW), ...overrides });
 			await orch.reconcile();
 			await orch.idle();
+			return orch;
 		};
 
 		beforeEach(() => {
 			snapshots = 0;
-			deletions = [];
+			strategyCalls = [];
+			liveStrategy = { type: "RollingUpdate", maxSurge: 1, maxUnavailable: 0 };
 			snapshotError = undefined;
-			deleteError = undefined;
+			setStrategyError = undefined;
+			strategyAttempt = 0;
 			customSnapshot = undefined;
-			beforeDeleteHook = undefined;
-			gitlab.verifyDelayPolls = 3;
+			beforeSetStrategyHook = undefined;
+			gitlab.verifyDelayPolls = 2;
 			const at = "2026-12-11T01:00:00.000Z";
 			const queuedState = sampleState({
 				status: "queued",
@@ -1326,65 +1358,58 @@ describe("编排", () => {
 			gitlab.mrs.delete(1);
 		});
 
-		it("登记的 job 等校验时新 Pod Pending 超时:删最早的旧 Pod,面板常驻记录并通知审批人;之后按记录不再删第二个", async () => {
+		it("集成回归 1(完整两轮滚动自愈):卡 Unschedulable 临时切 0/1 → CI 提前绿灯继续等 2/2 就绪 → 条件恢复 1/0 → 观察完成", async () => {
 			config = recovery("deploy-submit-a");
-			await run();
-			expect(deletions).toEqual([
-				{ namespace: "xhgj-ai", deployment: "ai-xhgj-workflow", pod: "old-1", marker: "merge-2", pendingMinutes: 2 },
-			]);
-			// 第二次轮询读到面板里的删除记录:副本数 2 只允许删 1 个
-			expect(snapshots).toBeGreaterThanOrEqual(2);
-			expect(state(2)?.rollout).toEqual({
-				deployment: "ai-xhgj-workflow",
-				deleted: [{ pod: "old-1", pending: "new-1", at: "2026-12-11T02:00:00.000Z" }],
+			let clock = NOW;
+			await run({
+				now: () => new Date(clock),
+				sleep: async () => {
+					clock += 60_000;
+				},
+				timings: { pollMs: 60_000, packageTimeoutMs: 600_000, deployTimeoutMs: 20 * 60_000 },
 			});
+			expect(strategyCalls).toEqual([
+				{ namespace: "xhgj-ai", deployment: "ai-xhgj-workflow", maxSurge: 0, maxUnavailable: 1 },
+				{ namespace: "xhgj-ai", deployment: "ai-xhgj-workflow", maxSurge: 1, maxUnavailable: 0 },
+			]);
+			expect(liveStrategy).toEqual({ type: "RollingUpdate", maxSurge: 1, maxUnavailable: 0 });
 			expect(state(2)?.status).toBe("done");
-			expect(gitlab.mr(2).description).toContain("新 Pod new-1 一直 Pending,已自动删除旧 Pod old-1");
+			expect(state(2)?.rollout?.strategy).toMatchObject({
+				original: { maxSurge: 1, maxUnavailable: 0 },
+				temporary: { maxSurge: 0, maxUnavailable: 1 },
+				pending: "new-1",
+				appliedAt: "2026-12-11T02:00:00.000Z",
+			});
+			expect(state(2)?.rollout?.strategy?.restoredAt).toBeDefined();
+			expect(gitlab.mr(2).description).toContain(
+				"已临时调整 ai-xhgj-workflow 滚动策略为 maxSurge=0/maxUnavailable=1,并于",
+			);
+			expect(gitlab.mr(2).description).toContain("恢复为 1/0");
 			const notice = sent.find((message) => message.title.includes("发布卡住已自动处理"));
 			expect(notice?.atUserIds).toEqual(["ding-approver"]);
 			expect(notice?.text).toContain("xhgj-ai/ai-xhgj-workflow");
 		});
 
-		it("没登记的 job 不读现场、不删 Pod", async () => {
+		it("没登记的 job 不读现场、不改策略", async () => {
 			config = recovery("deploy-submit-b");
 			await run();
 			expect(snapshots).toBe(0);
-			expect(deletions).toEqual([]);
+			expect(strategyCalls).toEqual([]);
 			expect(state(2)?.status).toBe("done");
 		});
 
-		it("读取现场失败只记日志,不影响部署校验", async () => {
+		it("常规首次部署读取现场失败保持既有 fail-open 降级,不影响部署校验", async () => {
 			config = recovery("deploy-submit-a");
 			snapshotError = new Error("Workbench 超时");
 			const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
 			await run();
 			warn.mockRestore();
-			expect(deletions).toEqual([]);
+			expect(strategyCalls).toEqual([]);
 			expect(state(2)?.rollout).toBeUndefined();
 			expect(state(2)?.status).toBe("done");
 		});
 
-		it("删除失败:保留记录不再重试,结果行写明失败,部署校验照常", async () => {
-			config = recovery("deploy-submit-a");
-			deleteError = new Error("ACK 查询失败:Pod 是新版本,拒绝删除");
-			const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-			const descriptions: string[] = [];
-			const orch = orchestrator(fakeSandbox(), () => {}, { ack, now: () => new Date(NOW) });
-			const update = gitlab.updateMergeRequest.bind(gitlab);
-			gitlab.updateMergeRequest = async (project, iid, change) => {
-				if (change.description) descriptions.push(change.description);
-				await update(project, iid, change);
-			};
-			await orch.reconcile();
-			await orch.idle();
-			warn.mockRestore();
-			expect(descriptions.some((text) => text.includes("自动删除旧 Pod old-1 失败"))).toBe(true);
-			expect(state(2)?.rollout?.deleted).toHaveLength(1);
-			expect(sent.some((message) => message.title.includes("发布卡住已自动处理"))).toBe(false);
-			expect(state(2)?.status).toBe("done");
-		});
-
-		it("复现 !1148:CI verify 提前通过且旧 Pod 优雅退出中占资源 → 不删第二个旧 Pod,等待新版 2/2 就绪后再进观察", async () => {
+		it("复现 !1148:CI verify 提前通过且旧 Pod 优雅退出中占资源 → 不切策略,等待新版 2/2 就绪后再进观察", async () => {
 			config = recovery("deploy-submit-a");
 			gitlab.verifyDelayPolls = 1;
 			let clock = NOW;
@@ -1398,6 +1423,7 @@ describe("编排", () => {
 				if (poll <= 3) {
 					return {
 						replicas: 2,
+						strategy: liveStrategy,
 						pods: [
 							pod("new-1", "ai-xhgj-workflow-7c9d", "merge-2", "Running", "2026-12-11T01:58:00Z"),
 							pod("new-2", "ai-xhgj-workflow-7c9d", "merge-2", "Pending", "2026-12-11T01:59:00Z"),
@@ -1411,6 +1437,7 @@ describe("编排", () => {
 				}
 				return {
 					replicas: 2,
+					strategy: liveStrategy,
 					pods: [
 						pod("new-1", "ai-xhgj-workflow-7c9d", "merge-2", "Running", "2026-12-11T01:58:00Z"),
 						pod("new-2", "ai-xhgj-workflow-7c9d", "merge-2", "Running", "2026-12-11T01:59:00Z"),
@@ -1426,7 +1453,7 @@ describe("编排", () => {
 				timings: { pollMs: 60_000, packageTimeoutMs: 600_000, deployTimeoutMs: 20 * 60_000 },
 			});
 			expect(snapshots).toBe(4);
-			expect(deletions).toEqual([]);
+			expect(strategyCalls).toEqual([]);
 			const waitProgressWrites = descriptions.filter((text) =>
 				text.includes("部署校验已通过,等待 xhgj-ai/ai-xhgj-workflow 新版副本就绪(1/2"),
 			);
@@ -1434,26 +1461,267 @@ describe("编排", () => {
 			expect(state(2)?.status).toBe("done");
 		});
 
-		it("CI verify 提前通过且无旧 Pod 退出(真死锁):继续轮询至满 2 分钟自动触发 R18 删旧 Pod 并完成上线", async () => {
+		it("集成回归 2(复现 !1155 重试上线自愈):带历史 rollout.deleted 的失败单重试时,首轮读失败/inconclusive 绝不提前放行,自动切 0/1 并恢复 1/0 完成上线", async () => {
 			config = recovery("deploy-submit-a");
-			gitlab.verifyDelayPolls = 1;
-			let clock = Date.parse("2026-12-11T02:00:00.000Z");
+			const pipeline = gitlab.addPipeline("merge-2", "success");
+			const childId = gitlab.children.get(pipeline.id) as number;
+			const childJobs = gitlab.jobs.get(childId) ?? [];
+			const submitJob = childJobs.find((j) => j.name === "deploy-submit-a") as Job;
+			const verifyJob = childJobs.find((j) => j.name === "deploy-verify-a") as Job;
+			submitJob.status = "success";
+			verifyJob.status = "success";
+
+			const failedState = sampleState({
+				status: "failed",
+				analyzedSha: "sha-2",
+				confirmed: { userId: AUTHOR, at: "2026-12-11T01:00:00.000Z", sha: "sha-2" },
+				approved: { userId: APPROVER, at: "2026-12-11T01:00:00.000Z", sha: "sha-2", eventUuid: "e-2" },
+				mergeCommitSha: "merge-2",
+				pipelineId: pipeline.id,
+				played: { "deploy-submit-a": submitJob.id },
+				playedPipelines: { "deploy-submit-a": pipeline.id },
+				rollout: {
+					deployment: "ai-xhgj-workflow",
+					deleted: [{ pod: "old-dw47q", pending: "new-w7694", at: "2026-12-11T01:55:00.000Z" }],
+				},
+				result: "❌ 超时仅 1/2 副本就绪",
+			});
+			const mr2 = gitlab.mr(2);
+			mr2.state = "merged";
+			mr2.mergeCommitSha = "merge-2";
+			mr2.labels = [config.labels.failed];
+			mr2.description = renderPanel(failedState, { authorName: "作者", executeEnabled: true }, KEY);
+
+			let clock = NOW;
 			customSnapshot = async (poll) => {
-				if (deletions.length > 0 && poll >= 4) {
+				// 首轮 Workbench 瞬态报错 + 次轮重建间隙 inconclusive:因重试单锁定了新版就绪守卫,绝不能提前放行
+				if (poll === 1) throw new Error("Workbench 首轮超时");
+				if (poll === 2) {
 					return {
 						replicas: 2,
+						strategy: liveStrategy,
+						pods: [pod("old-6d76q", "ai-xhgj-workflow-5b6f", "aaaaaaaa", "Running", "2026-12-10T09:10:00Z")],
+					};
+				}
+				// 第 3 轮看到 !1155 真实死锁态(1 新 Ready + 1 旧 Running + 1 新 Pending 满 2 分钟)→ 触发切 0/1
+				if (strategyCalls.length === 0) {
+					return {
+						replicas: 2,
+						strategy: liveStrategy,
 						pods: [
-							pod("new-1", "ai-xhgj-workflow-7c9d", "merge-2", "Running", "2026-12-11T01:58:00Z"),
-							pod("new-2", "ai-xhgj-workflow-7c9d", "merge-2", "Running", "2026-12-11T01:59:30Z"),
+							pod("new-w7694", "ai-xhgj-workflow-7c9d", "merge-2", "Running", "2026-12-11T01:54:00Z"),
+							pod("old-6d76q", "ai-xhgj-workflow-5b6f", "aaaaaaaa", "Running", "2026-12-10T09:10:00Z"),
+							pod("new-dnvbl", "ai-xhgj-workflow-7c9d", "merge-2", "Pending", "2026-12-11T01:56:00Z"),
+						],
+					};
+				}
+				// 切 0/1 后 K8s 排流 old-6d76q 并调度 new-dnvbl 就绪
+				return {
+					replicas: 2,
+					strategy: liveStrategy,
+					pods: [
+						pod("new-w7694", "ai-xhgj-workflow-7c9d", "merge-2", "Running", "2026-12-11T01:54:00Z"),
+						pod("new-dnvbl", "ai-xhgj-workflow-7c9d", "merge-2", "Running", "2026-12-11T01:56:00Z"),
+					],
+				};
+			};
+
+			const orch = orchestrator(fakeSandbox(), undefined, {
+				ack,
+				now: () => new Date(clock),
+				sleep: async () => {
+					clock += 60_000;
+				},
+				timings: { pollMs: 60_000, packageTimeoutMs: 600_000, deployTimeoutMs: 20 * 60_000 },
+			});
+			const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+			// 审批人在面板勾选「重试上线」
+			const prevDesc = mr2.description;
+			const checkedDesc = tick(prevDesc, "retry-deploy", true);
+			mr2.description = checkedDesc;
+			await orch.onMergeRequestEvent(
+				mrPayload(2, APPROVER, { action: "update", previous: prevDesc, current: checkedDesc }),
+				"evt-retry-1155",
+			);
+			await orch.idle();
+			warn.mockRestore();
+
+			expect(gitlab.plays).toEqual([]); // 不重复点击已成功的 submit job
+			expect(strategyCalls).toEqual([
+				{ namespace: "xhgj-ai", deployment: "ai-xhgj-workflow", maxSurge: 0, maxUnavailable: 1 },
+				{ namespace: "xhgj-ai", deployment: "ai-xhgj-workflow", maxSurge: 1, maxUnavailable: 0 },
+			]);
+			expect(liveStrategy).toEqual({ type: "RollingUpdate", maxSurge: 1, maxUnavailable: 0 });
+			expect(state(2)?.status).toBe("done");
+			// 历史 deleted 审计记录完整保留,同时补齐新的 strategy 切换与恢复记录
+			expect(state(2)?.rollout?.deleted).toEqual([
+				{ pod: "old-dw47q", pending: "new-w7694", at: "2026-12-11T01:55:00.000Z" },
+			]);
+			expect(state(2)?.rollout?.strategy?.pending).toBe("new-dnvbl");
+			expect(state(2)?.rollout?.strategy?.restoredAt).toBeDefined();
+			expect(state(2)?.retryPackageOnDeploy).toBeUndefined();
+		});
+
+		it("集成回归 3(恢复遇瞬态失败、持续失败超时告警、以及外部已改写策略不覆盖)", async () => {
+			// 3a: 2/2 就绪后首次恢复 1/0 抛错 → 留在轮询重试恢复成功后才进 observing → done
+			config = recovery("deploy-submit-a");
+			let clock = NOW;
+			let restoreFailsLeft = 1;
+			setStrategyError = (change) => {
+				if (change.maxSurge === 1 && change.maxUnavailable === 0 && restoreFailsLeft > 0) {
+					restoreFailsLeft--;
+					return new Error("Workbench 恢复瞬态超时");
+				}
+				return undefined;
+			};
+			const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+			await run({
+				now: () => new Date(clock),
+				sleep: async () => {
+					clock += 60_000;
+				},
+				timings: { pollMs: 60_000, packageTimeoutMs: 600_000, deployTimeoutMs: 20 * 60_000 },
+			});
+			expect(state(2)?.status).toBe("done");
+			expect(liveStrategy).toEqual({ type: "RollingUpdate", maxSurge: 1, maxUnavailable: 0 });
+			expect(state(2)?.rollout?.strategy?.restoredAt).toBeDefined();
+
+			// 3b: 恢复前现网策略已被运维人工改为 Recreate → 保留现网绝不覆盖,记 restoreSkippedReason 并正常完成
+			snapshots = 0;
+			strategyCalls = [];
+			strategyAttempt = 0;
+			setStrategyError = undefined;
+			liveStrategy = { type: "RollingUpdate", maxSurge: 1, maxUnavailable: 0 };
+			gitlab.verifyDelayPolls = 2;
+			const queuedState2 = sampleState({
+				status: "queued",
+				analyzedSha: "sha-2b",
+				confirmed: { userId: AUTHOR, at: "2026-12-11T01:00:00.000Z", sha: "sha-2b" },
+				approved: { userId: APPROVER, at: "2026-12-11T01:00:00.000Z", sha: "sha-2b", eventUuid: "e-2b" },
+			});
+			gitlab.mrs.set(2, {
+				...structuredClone(gitlab.mr(2)),
+				state: "opened",
+				sha: "sha-2b",
+				mergeCommitSha: undefined,
+				description: renderPanel(queuedState2, { authorName: "作者", executeEnabled: true }, KEY),
+				labels: [config.labels.in_progress],
+			});
+			customSnapshot = async (poll) => {
+				if (poll === 1) {
+					return {
+						replicas: 2,
+						strategy: liveStrategy,
+						pods: [
+							pod("old-1", "ai-xhgj-workflow-5b6f", "aaaaaaaa", "Running", "2026-12-10T09:00:00Z"),
+							pod("old-2", "ai-xhgj-workflow-5b6f", "aaaaaaaa", "Running", "2026-12-10T09:10:00Z"),
+							pod("new-1", "ai-xhgj-workflow-7c9d", "merge-2", "Pending", "2026-12-11T01:55:00Z"),
+						],
+					};
+				}
+				// 切 0/1 后模拟运维人工改成了 Recreate
+				liveStrategy = { type: "Recreate" };
+				return {
+					replicas: 2,
+					strategy: liveStrategy,
+					pods: [
+						pod("new-1", "ai-xhgj-workflow-7c9d", "merge-2", "Running", "2026-12-11T01:55:00Z"),
+						pod("new-2", "ai-xhgj-workflow-7c9d", "merge-2", "Running", "2026-12-11T01:57:00Z"),
+					],
+				};
+			};
+			clock = NOW;
+			await run({
+				now: () => new Date(clock),
+				sleep: async () => {
+					clock += 60_000;
+				},
+				timings: { pollMs: 60_000, packageTimeoutMs: 600_000, deployTimeoutMs: 20 * 60_000 },
+			});
+			expect(strategyCalls).toEqual([
+				{ namespace: "xhgj-ai", deployment: "ai-xhgj-workflow", maxSurge: 0, maxUnavailable: 1 },
+			]);
+			expect(liveStrategy).toEqual({ type: "Recreate" });
+			expect(state(2)?.status).toBe("done");
+			expect(state(2)?.rollout?.strategy?.restoreSkippedReason).toContain("Recreate");
+
+			// 3c: 2/2 就绪后持续恢复失败至 deadline → 超时失败并明确提示策略未恢复
+			snapshots = 0;
+			strategyCalls = [];
+			strategyAttempt = 0;
+			customSnapshot = undefined;
+			liveStrategy = { type: "RollingUpdate", maxSurge: 1, maxUnavailable: 0 };
+			setStrategyError = (change) =>
+				change.maxSurge === 1 && change.maxUnavailable === 0 ? new Error("Workbench 持久故障") : undefined;
+			gitlab.verifyDelayPolls = 1;
+			gitlab.mrs.set(2, {
+				...structuredClone(gitlab.mr(2)),
+				state: "opened",
+				sha: "sha-2c",
+				mergeCommitSha: undefined,
+				description: renderPanel(
+					sampleState({
+						status: "queued",
+						analyzedSha: "sha-2c",
+						confirmed: { userId: AUTHOR, at: "2026-12-11T01:00:00.000Z", sha: "sha-2c" },
+						approved: { userId: APPROVER, at: "2026-12-11T01:00:00.000Z", sha: "sha-2c", eventUuid: "e-2c" },
+					}),
+					{ authorName: "作者", executeEnabled: true },
+					KEY,
+				),
+				labels: [config.labels.in_progress],
+			});
+			const observePrompts: string[] = [];
+			clock = NOW;
+			await run({
+				now: () => new Date(clock),
+				sleep: async () => {
+					clock += 60_000;
+				},
+				timings: { pollMs: 60_000, packageTimeoutMs: 600_000, deployTimeoutMs: 180_000 },
+				runStage: async (stageRun) => {
+					if (stageRun.session.stage === "observe") observePrompts.push(stageRun.prompt);
+					await scriptedAgent(calls)(stageRun);
+				},
+			});
+			warn.mockRestore();
+			expect(state(2)?.status).toBe("failed");
+			expect(state(2)?.rollout?.strategy?.restoredAt).toBeUndefined();
+			expect(observePrompts.some((p) => p.includes("自动恢复 xhgj-ai/ai-xhgj-workflow 原滚动策略失败"))).toBe(true);
+		});
+
+		it("集成回归 4(切换瞬态失败、已落地不重切、以及 WAL 落盘后重启补切与恢复)", async () => {
+			config = recovery("deploy-submit-a");
+			const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+			// 4a: 首次切 0/1 抛错且现网仍 1/0 → 下轮复用原 WAL 重试成功并最终恢复 1/0
+			let failFirstSwitch = true;
+			setStrategyError = (change) => {
+				if (change.maxSurge === 0 && failFirstSwitch) {
+					failFirstSwitch = false;
+					return new Error("Workbench 上传超时");
+				}
+				return undefined;
+			};
+			let clock = NOW;
+			customSnapshot = async (poll) => {
+				if (poll <= 2) {
+					return {
+						replicas: 2,
+						strategy: liveStrategy,
+						pods: [
+							pod("old-1", "ai-xhgj-workflow-5b6f", "aaaaaaaa", "Running", "2026-12-10T09:00:00Z"),
+							pod("old-2", "ai-xhgj-workflow-5b6f", "aaaaaaaa", "Running", "2026-12-10T09:10:00Z"),
+							pod("new-1", "ai-xhgj-workflow-7c9d", "merge-2", "Pending", "2026-12-11T01:55:00Z"),
 						],
 					};
 				}
 				return {
 					replicas: 2,
+					strategy: liveStrategy,
 					pods: [
-						pod("new-1", "ai-xhgj-workflow-7c9d", "merge-2", "Running", "2026-12-11T01:58:00Z"),
-						pod("new-2", "ai-xhgj-workflow-7c9d", "merge-2", "Pending", "2026-12-11T01:59:30Z"),
-						pod("old-2", "ai-xhgj-workflow-5b6f", "aaaaaaaa", "Running", "2026-12-10T09:10:00Z"),
+						pod("new-1", "ai-xhgj-workflow-7c9d", "merge-2", "Running", "2026-12-11T01:55:00Z"),
+						pod("new-2", "ai-xhgj-workflow-7c9d", "merge-2", "Running", "2026-12-11T01:57:00Z"),
 					],
 				};
 			};
@@ -1464,135 +1732,145 @@ describe("编排", () => {
 				},
 				timings: { pollMs: 60_000, packageTimeoutMs: 600_000, deployTimeoutMs: 20 * 60_000 },
 			});
-			expect(deletions).toEqual([
-				{ namespace: "xhgj-ai", deployment: "ai-xhgj-workflow", pod: "old-2", marker: "merge-2", pendingMinutes: 2 },
+			expect(strategyCalls).toEqual([
+				{ namespace: "xhgj-ai", deployment: "ai-xhgj-workflow", maxSurge: 0, maxUnavailable: 1 },
+				{ namespace: "xhgj-ai", deployment: "ai-xhgj-workflow", maxSurge: 1, maxUnavailable: 0 },
 			]);
 			expect(state(2)?.status).toBe("done");
-		});
+			expect(state(2)?.rollout?.strategy?.restoredAt).toBeDefined();
 
-		it("已确认新版未就绪后绝不因 Workbench 瞬态错误或 Pod 重建间隙提前放行,超时后输出准确诊断事实", async () => {
-			config = recovery("deploy-submit-a");
-			gitlab.verifyDelayPolls = 1;
-			let clock = NOW;
-			const observePrompts: string[] = [];
+			// 4b: 首次切 0/1 抛错但实际 patch 已落地(现网变为 0/1)→ 下轮不重复切,就绪后恢复 1/0
+			snapshots = 0;
+			strategyCalls = [];
+			strategyAttempt = 0;
+			liveStrategy = { type: "RollingUpdate", maxSurge: 1, maxUnavailable: 0 };
+			setStrategyError = (change) => {
+				if (change.maxSurge === 0) {
+					// 模拟 kubectl patch 已生效但清理阶段抛错
+					liveStrategy = { type: "RollingUpdate", maxSurge: 0, maxUnavailable: 1 };
+					return new Error("写入已生效，但清理临时凭证失败");
+				}
+				return undefined;
+			};
+			gitlab.mrs.set(2, {
+				...structuredClone(gitlab.mr(2)),
+				state: "opened",
+				sha: "sha-4b",
+				mergeCommitSha: undefined,
+				description: renderPanel(
+					sampleState({
+						status: "queued",
+						analyzedSha: "sha-4b",
+						confirmed: { userId: AUTHOR, at: "2026-12-11T01:00:00.000Z", sha: "sha-4b" },
+						approved: { userId: APPROVER, at: "2026-12-11T01:00:00.000Z", sha: "sha-4b", eventUuid: "e-4b" },
+					}),
+					{ authorName: "作者", executeEnabled: true },
+					KEY,
+				),
+				labels: [config.labels.in_progress],
+			});
+			clock = NOW;
+			await run({
+				now: () => new Date(clock),
+				sleep: async () => {
+					clock += 60_000;
+				},
+				timings: { pollMs: 60_000, packageTimeoutMs: 600_000, deployTimeoutMs: 20 * 60_000 },
+			});
+			expect(strategyCalls).toEqual([
+				{ namespace: "xhgj-ai", deployment: "ai-xhgj-workflow", maxSurge: 1, maxUnavailable: 0 },
+			]);
+			expect(liveStrategy).toEqual({ type: "RollingUpdate", maxSurge: 1, maxUnavailable: 0 });
+			expect(state(2)?.status).toBe("done");
+			expect(state(2)?.rollout?.strategy?.restoredAt).toBeDefined();
+
+			// 4c: 写前记账 WAL 后、启动 ack.py 前进程重启(面板已有未恢复 WAL,但现网仍为 1/0)→ 重启后复用原 WAL 完成切 0/1 并恢复 1/0
+			snapshots = 0;
+			strategyCalls = [];
+			strategyAttempt = 0;
+			setStrategyError = undefined;
+			liveStrategy = { type: "RollingUpdate", maxSurge: 1, maxUnavailable: 0 };
+			const p4c = gitlab.addPipeline("merge-4c", "success");
+			const c4c = gitlab.children.get(p4c.id) as number;
+			const jobs4c = gitlab.jobs.get(c4c) ?? [];
+			const submit4c = jobs4c.find((j) => j.name === "deploy-submit-a") as Job;
+			const verify4c = jobs4c.find((j) => j.name === "deploy-verify-a") as Job;
+			submit4c.status = "success";
+			verify4c.status = "success";
+			gitlab.mrs.set(2, {
+				...structuredClone(gitlab.mr(2)),
+				state: "merged",
+				sha: "sha-4c",
+				mergeCommitSha: "merge-4c",
+				description: renderPanel(
+					sampleState({
+						status: "deploying",
+						analyzedSha: "sha-4c",
+						confirmed: { userId: AUTHOR, at: "2026-12-11T01:00:00.000Z", sha: "sha-4c" },
+						approved: { userId: APPROVER, at: "2026-12-11T01:00:00.000Z", sha: "sha-4c", eventUuid: "e-4c" },
+						mergeCommitSha: "merge-4c",
+						pipelineId: p4c.id,
+						played: { "deploy-submit-a": submit4c.id },
+						playedPipelines: { "deploy-submit-a": p4c.id },
+						rollout: {
+							deployment: "ai-xhgj-workflow",
+							strategy: {
+								original: { maxSurge: 1, maxUnavailable: 0 },
+								temporary: { maxSurge: 0, maxUnavailable: 1 },
+								pending: "new-1",
+								appliedAt: "2026-12-11T01:59:00.000Z",
+							},
+						},
+					}),
+					{ authorName: "作者", executeEnabled: true },
+					KEY,
+				),
+				labels: [config.labels.in_progress],
+			});
 			customSnapshot = async (poll) => {
 				if (poll === 1) {
 					return {
 						replicas: 2,
+						strategy: liveStrategy,
 						pods: [
-							pod("new-1", "ai-xhgj-workflow-7c9d", "merge-2", "Running", "2026-12-11T01:58:00Z"),
-							pod("new-2", "ai-xhgj-workflow-7c9d", "merge-2", "Pending", "2026-12-11T01:59:00Z"),
-							pod("old-1", "ai-xhgj-workflow-5b6f", "aaaaaaaa", "Running", "2026-12-10T09:00:00Z", { deleting: true }),
+							pod("old-1", "ai-xhgj-workflow-5b6f", "aaaaaaaa", "Running", "2026-12-10T09:00:00Z"),
+							pod("old-2", "ai-xhgj-workflow-5b6f", "aaaaaaaa", "Running", "2026-12-10T09:10:00Z"),
+							pod("new-1", "ai-xhgj-workflow-7c9d", "merge-4c", "Pending", "2026-12-11T01:55:00Z"),
 						],
 					};
 				}
-				if (poll === 2) throw new Error("Workbench 瞬态超时");
 				return {
 					replicas: 2,
-					pods: [pod("old-2", "ai-xhgj-workflow-5b6f", "aaaaaaaa", "Running", "2026-12-10T09:10:00Z")],
+					strategy: liveStrategy,
+					pods: [
+						pod("new-1", "ai-xhgj-workflow-7c9d", "merge-4c", "Running", "2026-12-11T01:55:00Z"),
+						pod("new-2", "ai-xhgj-workflow-7c9d", "merge-4c", "Running", "2026-12-11T01:57:00Z"),
+					],
 				};
 			};
+			clock = NOW;
 			await run({
 				now: () => new Date(clock),
 				sleep: async () => {
 					clock += 60_000;
 				},
-				timings: { pollMs: 60_000, packageTimeoutMs: 600_000, deployTimeoutMs: 180_000 },
-				runStage: async (stageRun) => {
-					if (stageRun.session.stage === "observe") observePrompts.push(stageRun.prompt);
-					await scriptedAgent(calls)(stageRun);
-				},
+				timings: { pollMs: 60_000, packageTimeoutMs: 600_000, deployTimeoutMs: 20 * 60_000 },
 			});
-			expect(state(2)?.status).toBe("failed");
-			expect(
-				observePrompts.some((p) => p.includes("部署校验已通过,但 xhgj-ai/ai-xhgj-workflow 新版本在时限内仅 1/2 副本就绪")),
-			).toBe(true);
+			warn.mockRestore();
+			expect(strategyCalls).toEqual([
+				{ namespace: "xhgj-ai", deployment: "ai-xhgj-workflow", maxSurge: 0, maxUnavailable: 1 },
+				{ namespace: "xhgj-ai", deployment: "ai-xhgj-workflow", maxSurge: 1, maxUnavailable: 0 },
+			]);
+			expect(state(2)?.status).toBe("done");
+			expect(state(2)?.rollout?.strategy?.appliedAt).toBe("2026-12-11T01:59:00.000Z");
+			expect(state(2)?.rollout?.strategy?.restoredAt).toBeDefined();
 		});
 
-		it("最后一次轮询休眠期间审批人推迟了批次:即使随后部署超时也绝不覆盖 deferred 状态与恢复条件", async () => {
-			config = recovery("deploy-submit-a");
-			gitlab.verifyDelayPolls = 1;
-			let clock = NOW;
-			let deferredByHuman = false;
-			customSnapshot = async () => ({
-				replicas: 2,
-				pods: [
-					pod("new-1", "ai-xhgj-workflow-7c9d", "merge-2", "Running", "2026-12-11T01:58:00Z"),
-					pod("new-2", "ai-xhgj-workflow-7c9d", "merge-2", "Pending", "2026-12-11T01:59:00Z"),
-					pod("old-1", "ai-xhgj-workflow-5b6f", "aaaaaaaa", "Running", "2026-12-10T09:00:00Z", { deleting: true }),
-				],
-			});
-			await run({
-				now: () => new Date(clock),
-				sleep: async () => {
-					clock += 120_000;
-					if (!deferredByHuman && clock > NOW + 180_000) {
-						deferredByHuman = true;
-						const current = state(2);
-						if (current) {
-							gitlab.mr(2).description = replacePanel(
-								gitlab.mr(2).description,
-								renderPanel(
-									{
-										...current,
-										status: "deferred",
-										deferUntil: new Date(clock + 3_600_000).toISOString(),
-										recovery: "等晚间窗口扩容后复发",
-										sequence: current.sequence + 1,
-									},
-									{ authorName: "作者", executeEnabled: true },
-									KEY,
-								),
-							);
-						}
-					}
-				},
-				timings: { pollMs: 120_000, packageTimeoutMs: 600_000, deployTimeoutMs: 180_000 },
-			});
-			expect(state(2)?.status).toBe("deferred");
-			expect(state(2)?.recovery).toBe("等晚间窗口扩容后复发");
-			expect(deletions).toEqual([]);
-		});
-
-		it("P1-1 回归:verify 运行期间已观测到新版 1/2 未就绪,随后 verify 通过且 Workbench 瞬态报错时绝不提前放行", async () => {
-			config = recovery("deploy-submit-a");
-			gitlab.verifyDelayPolls = 2; // poll 1 = waiting, poll 2 = done
-			let clock = NOW;
-			const observePrompts: string[] = [];
-			customSnapshot = async (poll) => {
-				if (poll === 1) {
-					return {
-						replicas: 2,
-						pods: [
-							pod("new-1", "ai-xhgj-workflow-7c9d", "merge-2", "Running", "2026-12-11T01:58:00Z"),
-							pod("new-2", "ai-xhgj-workflow-7c9d", "merge-2", "Pending", "2026-12-11T01:59:00Z"),
-							pod("old-1", "ai-xhgj-workflow-5b6f", "aaaaaaaa", "Running", "2026-12-10T09:00:00Z", { deleting: true }),
-						],
-					};
-				}
-				throw new Error("Workbench 持续瞬态超时");
-			};
-			await run({
-				now: () => new Date(clock),
-				sleep: async () => {
-					clock += 60_000;
-				},
-				timings: { pollMs: 60_000, packageTimeoutMs: 600_000, deployTimeoutMs: 180_000 },
-				runStage: async (stageRun) => {
-					if (stageRun.session.stage === "observe") observePrompts.push(stageRun.prompt);
-					await scriptedAgent(calls)(stageRun);
-				},
-			});
-			expect(state(2)?.status).toBe("failed");
-			expect(
-				observePrompts.some((p) => p.includes("部署校验已通过,但 xhgj-ai/ai-xhgj-workflow 新版本在时限内仅 1/2 副本就绪")),
-			).toBe(true);
-		});
-
-		it("P1-2 回归:deletePod 在共享 ACK 队列排队期间审批人中止上线,beforeRun 拦截不删生产 Pod", async () => {
+		it("集成回归 5(排队期中止撤销 WAL、切换后中止/推迟条件恢复、失败单重启对账与只读试运行守卫)", async () => {
+			// 5a: 排队期间审批人推迟 → beforeRun 拦截不改策略、撤销 WAL、绝不覆盖 deferred/recovery;恢复后可正常切 0/1 并恢复 1/0
 			config = recovery("deploy-submit-a");
 			gitlab.verifyDelayPolls = 2;
-			beforeDeleteHook = async () => {
+			beforeSetStrategyHook = async () => {
 				const current = state(2);
 				if (current) {
 					gitlab.mr(2).description = replacePanel(
@@ -1602,7 +1880,7 @@ describe("编排", () => {
 								...current,
 								status: "deferred",
 								deferUntil: new Date(NOW + 3_600_000).toISOString(),
-								recovery: "排队删 Pod 期间被审批人中止",
+								recovery: "排队切策略期间被审批人中止",
 								sequence: current.sequence + 1,
 							},
 							{ authorName: "作者", executeEnabled: true },
@@ -1612,18 +1890,20 @@ describe("编排", () => {
 				}
 			};
 			await run();
-			expect(deletions).toEqual([]);
+			expect(strategyCalls).toEqual([]);
+			expect(liveStrategy).toEqual({ type: "RollingUpdate", maxSurge: 1, maxUnavailable: 0 });
 			expect(state(2)?.status).toBe("deferred");
-			expect(state(2)?.recovery).toBe("排队删 Pod 期间被审批人中止");
-			// 取消未执行的删除后已撤销本次记账,不虚耗删除额度、面板也不显示伪造的已删除记录
+			expect(state(2)?.recovery).toBe("排队切策略期间被审批人中止");
 			expect(state(2)?.rollout).toBeUndefined();
-			expect(gitlab.mr(2).description).not.toContain("已自动删除旧 Pod");
 			expect(sent.some((m) => m.title.includes("发布卡住已自动处理"))).toBe(false);
 
-			// 模拟推迟到期后恢复上线:删除额度仍然完整,能正常触发 R18 删旧 Pod 并完成上线
-			beforeDeleteHook = undefined;
+			// 5b: 切 0/1 生效后审批人推迟 → 绝不覆盖 deferred/recovery,同时自动恢复 1/0 并写入 restoredAt
+			beforeSetStrategyHook = undefined;
 			snapshots = 0;
-			gitlab.verifyDelayPolls = 3;
+			strategyCalls = [];
+			strategyAttempt = 0;
+			let clock = NOW;
+			let deferredAfterSwitch = false;
 			const deferredState = state(2);
 			if (deferredState) {
 				gitlab.mr(2).description = replacePanel(
@@ -1641,72 +1921,196 @@ describe("编排", () => {
 					),
 				);
 			}
-			await run();
-			expect(deletions).toEqual([
-				{ namespace: "xhgj-ai", deployment: "ai-xhgj-workflow", pod: "old-1", marker: "merge-2", pendingMinutes: 2 },
-			]);
-			expect(state(2)?.status).toBe("done");
-		});
-
-		it("R2 回归:verify 运行期间 ACK 读取失败时仍及时响应人工中止释放队列,且 verify 未通过即超时不误报已通过", async () => {
-			// 场景 A: verify 未通过期间 ACK 持续失败且审批人中止 → 首次失败后立刻退出,不空等到部署超时
-			config = recovery("deploy-submit-a");
-			gitlab.verifyDelayPolls = 99;
-			let clock = NOW;
-			let snapshotCalls = 0;
-			customSnapshot = async () => {
-				snapshotCalls++;
-				const current = state(2);
-				if (current && current.status === "deploying") {
-					gitlab.mr(2).description = replacePanel(
-						gitlab.mr(2).description,
-						renderPanel(
-							{
-								...current,
-								status: "deferred",
-								deferUntil: new Date(NOW + 3_600_000).toISOString(),
-								recovery: "ACK 故障期间人工推迟",
-								sequence: current.sequence + 1,
-							},
-							{ authorName: "作者", executeEnabled: true },
-							KEY,
-						),
-					);
-				}
-				throw new Error("Workbench 临时故障");
-			};
+			customSnapshot = async () => ({
+				replicas: 2,
+				strategy: liveStrategy,
+				pods: [
+					pod("old-1", "ai-xhgj-workflow-5b6f", "aaaaaaaa", "Running", "2026-12-10T09:00:00Z"),
+					pod("old-2", "ai-xhgj-workflow-5b6f", "aaaaaaaa", "Running", "2026-12-10T09:10:00Z"),
+					pod("new-1", "ai-xhgj-workflow-7c9d", "merge-2", "Pending", "2026-12-11T01:55:00Z"),
+				],
+			});
 			await run({
 				now: () => new Date(clock),
 				sleep: async () => {
 					clock += 60_000;
+					if (!deferredAfterSwitch && strategyCalls.length === 1) {
+						deferredAfterSwitch = true;
+						const current = state(2);
+						if (current) {
+							gitlab.mr(2).description = replacePanel(
+								gitlab.mr(2).description,
+								renderPanel(
+									{
+										...current,
+										status: "deferred",
+										deferUntil: new Date(clock + 3_600_000).toISOString(),
+										recovery: "切策略后审批人决定推迟到晚间",
+										sequence: current.sequence + 1,
+									},
+									{ authorName: "作者", executeEnabled: true },
+									KEY,
+								),
+							);
+						}
+					}
 				},
 				timings: { pollMs: 60_000, packageTimeoutMs: 600_000, deployTimeoutMs: 20 * 60_000 },
 			});
-			expect(snapshotCalls).toBe(1);
+			expect(strategyCalls).toEqual([
+				{ namespace: "xhgj-ai", deployment: "ai-xhgj-workflow", maxSurge: 0, maxUnavailable: 1 },
+				{ namespace: "xhgj-ai", deployment: "ai-xhgj-workflow", maxSurge: 1, maxUnavailable: 0 },
+			]);
+			expect(liveStrategy).toEqual({ type: "RollingUpdate", maxSurge: 1, maxUnavailable: 0 });
 			expect(state(2)?.status).toBe("deferred");
+			expect(state(2)?.recovery).toBe("切策略后审批人决定推迟到晚间");
+			expect(state(2)?.rollout?.strategy?.restoredAt).toBeDefined();
 
-			// 场景 B: verify 始终未通过且 ACK 观测到 1/2 未就绪 → 超时原因明确写 verify 未完成,不误报「部署校验已通过」
-			const prev = state(2);
-			if (prev) {
-				gitlab.mr(2).description = replacePanel(
-					gitlab.mr(2).description,
-					renderPanel(
-						{
-							...prev,
-							status: "deploying",
-							deferUntil: undefined,
-							recovery: undefined,
-							sequence: prev.sequence + 1,
+			// 5c: 失败单遗留未恢复 0/1 策略时:只读试运行(execute=false)重启对账严禁写入,开启执行后重启对账自动恢复 1/0
+			snapshots = 0;
+			strategyCalls = [];
+			liveStrategy = { type: "RollingUpdate", maxSurge: 0, maxUnavailable: 1 };
+			customSnapshot = async () => ({
+				replicas: 2,
+				strategy: liveStrategy,
+				pods: [pod("new-1", "ai-xhgj-workflow-7c9d", "merge-2", "Running", "2026-12-11T01:55:00Z")],
+			});
+			const mr2 = gitlab.mr(2);
+			mr2.state = "merged";
+			mr2.labels = [config.labels.failed];
+			mr2.description = renderPanel(
+				sampleState({
+					status: "failed",
+					analyzedSha: "sha-2",
+					confirmed: { userId: AUTHOR, at: "2026-12-11T01:00:00.000Z", sha: "sha-2" },
+					approved: { userId: APPROVER, at: "2026-12-11T01:00:00.000Z", sha: "sha-2", eventUuid: "e-2" },
+					mergeCommitSha: "merge-2",
+					rollout: {
+						deployment: "ai-xhgj-workflow",
+						strategy: {
+							original: { maxSurge: 1, maxUnavailable: 0 },
+							temporary: { maxSurge: 0, maxUnavailable: 1 },
+							pending: "new-1",
+							appliedAt: "2026-12-11T02:00:00.000Z",
 						},
-						{ authorName: "作者", executeEnabled: true },
-						KEY,
-					),
-				);
-			}
-			clock = NOW;
+					},
+					result: "❌ 超时失败",
+				}),
+				{ authorName: "作者", executeEnabled: false },
+				KEY,
+			);
+			const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+			config = recovery("deploy-submit-a", false);
+			await run();
+			expect(strategyCalls).toEqual([]);
+			expect(liveStrategy).toEqual({ type: "RollingUpdate", maxSurge: 0, maxUnavailable: 1 });
+			expect(state(2)?.rollout?.strategy?.restoredAt).toBeUndefined();
+
+			config = recovery("deploy-submit-a", true);
+			await run();
+			warn.mockRestore();
+			expect(strategyCalls).toEqual([
+				{ namespace: "xhgj-ai", deployment: "ai-xhgj-workflow", maxSurge: 1, maxUnavailable: 0 },
+			]);
+			expect(liveStrategy).toEqual({ type: "RollingUpdate", maxSurge: 1, maxUnavailable: 0 });
+			expect(state(2)?.status).toBe("failed");
+			expect(state(2)?.rollout?.strategy?.restoredAt).toBeDefined();
+		});
+
+		it("集成回归 6(CI verify 失败自动恢复原策略 + 人工收口失败单补恢复 + 既有 verify 未通过超时/中止回归)", async () => {
+			// 6a: 切 0/1 后 CI verify 失败 → 返回前自动条件恢复 1/0
+			config = recovery("deploy-submit-a");
+			gitlab.verifyDelayPolls = 2;
+			gitlab.verifyFails.add("deploy-verify-a");
+			customSnapshot = async () => ({
+				replicas: 2,
+				strategy: liveStrategy,
+				pods: [
+					pod("old-1", "ai-xhgj-workflow-5b6f", "aaaaaaaa", "Running", "2026-12-10T09:00:00Z"),
+					pod("old-2", "ai-xhgj-workflow-5b6f", "aaaaaaaa", "Running", "2026-12-10T09:10:00Z"),
+					pod("new-1", "ai-xhgj-workflow-7c9d", "merge-2", "Pending", "2026-12-11T01:55:00Z"),
+				],
+			});
+			await run();
+			expect(state(2)?.status).toBe("failed");
+			expect(strategyCalls).toEqual([
+				{ namespace: "xhgj-ai", deployment: "ai-xhgj-workflow", maxSurge: 0, maxUnavailable: 1 },
+				{ namespace: "xhgj-ai", deployment: "ai-xhgj-workflow", maxSurge: 1, maxUnavailable: 0 },
+			]);
+			expect(liveStrategy).toEqual({ type: "RollingUpdate", maxSurge: 1, maxUnavailable: 0 });
+			expect(state(2)?.rollout?.strategy?.restoredAt).toBeDefined();
+
+			// 6b: 审批人勾选「标记已人工处理」收口遗留未恢复策略的失败单 → 异步条件恢复 1/0
+			gitlab.verifyFails.clear();
+			snapshots = 0;
+			strategyCalls = [];
+			liveStrategy = { type: "RollingUpdate", maxSurge: 0, maxUnavailable: 1 };
+			const mr2 = gitlab.mr(2);
+			mr2.state = "merged";
+			mr2.labels = [config.labels.failed];
+			mr2.description = renderPanel(
+				sampleState({
+					status: "failed",
+					analyzedSha: "sha-2",
+					confirmed: { userId: AUTHOR, at: "2026-12-11T01:00:00.000Z", sha: "sha-2" },
+					approved: { userId: APPROVER, at: "2026-12-11T01:00:00.000Z", sha: "sha-2", eventUuid: "e-2" },
+					mergeCommitSha: "merge-2",
+					rollout: {
+						deployment: "ai-xhgj-workflow",
+						strategy: {
+							original: { maxSurge: 1, maxUnavailable: 0 },
+							temporary: { maxSurge: 0, maxUnavailable: 1 },
+							pending: "new-1",
+							appliedAt: "2026-12-11T02:00:00.000Z",
+						},
+					},
+					result: "❌ 部署失败",
+				}),
+				{ authorName: "作者", executeEnabled: true },
+				KEY,
+			);
+			const orch = orchestrator(fakeSandbox(), undefined, { ack, now: () => new Date(NOW) });
+			const prevDesc = mr2.description;
+			const resolvedDesc = tick(prevDesc, "resolve-failed", true);
+			mr2.description = resolvedDesc;
+			await orch.onMergeRequestEvent(
+				mrPayload(2, APPROVER, { action: "update", previous: prevDesc, current: resolvedDesc }),
+				"evt-resolve-2",
+			);
+			await orch.idle();
+			expect(state(2)?.status).toBe("done");
+			expect(strategyCalls).toEqual([
+				{ namespace: "xhgj-ai", deployment: "ai-xhgj-workflow", maxSurge: 1, maxUnavailable: 0 },
+			]);
+			expect(state(2)?.rollout?.strategy?.restoredAt).toBeDefined();
+
+			// 6c: verify 始终未通过且 ACK 观测到 1/2 未就绪 → 超时原因写明 verify 未完成,不误报「部署校验已通过」
+			snapshots = 0;
+			strategyCalls = [];
+			liveStrategy = { type: "RollingUpdate", maxSurge: 1, maxUnavailable: 0 };
+			gitlab.verifyDelayPolls = 99;
+			gitlab.mrs.set(2, {
+				...structuredClone(gitlab.mr(2)),
+				state: "opened",
+				sha: "sha-6c",
+				mergeCommitSha: undefined,
+				description: renderPanel(
+					sampleState({
+						status: "queued",
+						analyzedSha: "sha-6c",
+						confirmed: { userId: AUTHOR, at: "2026-12-11T01:00:00.000Z", sha: "sha-6c" },
+						approved: { userId: APPROVER, at: "2026-12-11T01:00:00.000Z", sha: "sha-6c", eventUuid: "e-6c" },
+					}),
+					{ authorName: "作者", executeEnabled: true },
+					KEY,
+				),
+				labels: [config.labels.in_progress],
+			});
+			let clock = NOW;
 			const observePrompts: string[] = [];
 			customSnapshot = async () => ({
 				replicas: 2,
+				strategy: liveStrategy,
 				pods: [
 					pod("new-1", "ai-xhgj-workflow-7c9d", "merge-2", "Running", "2026-12-11T01:58:00Z"),
 					pod("new-2", "ai-xhgj-workflow-7c9d", "merge-2", "Pending", "2026-12-11T01:59:00Z"),
@@ -1727,6 +2131,267 @@ describe("编排", () => {
 			expect(state(2)?.status).toBe("failed");
 			expect(observePrompts.some((p) => p.includes("verify job 在时限内没有完成"))).toBe(true);
 			expect(observePrompts.some((p) => p.includes("部署校验已通过,但"))).toBe(false);
+		});
+
+		it("红队回归(P1-2/3/4/5 + P2-1):人工收口恢复失败后重启可补恢复、旧后台恢复不干扰重试部署、异步关开关拦写、无历史记录重试不提前放行且 observe 注入策略事实", async () => {
+			const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+			// P1-2: 人工收口(failed → done)时后台恢复遇到 Workbench 失败 → 重启后 reconcile() 扫描 done 标签仍能发现并补恢复 1/0
+			config = recovery("deploy-submit-a");
+			liveStrategy = { type: "RollingUpdate", maxSurge: 0, maxUnavailable: 1 };
+			customSnapshot = async () => ({
+				replicas: 2,
+				strategy: liveStrategy,
+				pods: [pod("new-1", "ai-xhgj-workflow-7c9d", "merge-2", "Running", "2026-12-11T01:55:00Z")],
+			});
+			const mr2 = gitlab.mr(2);
+			mr2.state = "merged";
+			mr2.mergeCommitSha = "merge-2";
+			mr2.labels = [config.labels.failed];
+			mr2.description = renderPanel(
+				sampleState({
+					status: "failed",
+					analyzedSha: "sha-2",
+					confirmed: { userId: AUTHOR, at: "2026-12-11T01:00:00.000Z", sha: "sha-2" },
+					approved: { userId: APPROVER, at: "2026-12-11T01:00:00.000Z", sha: "sha-2", eventUuid: "e-2" },
+					mergeCommitSha: "merge-2",
+					rollout: {
+						deployment: "ai-xhgj-workflow",
+						strategy: {
+							original: { maxSurge: 1, maxUnavailable: 0 },
+							temporary: { maxSurge: 0, maxUnavailable: 1 },
+							pending: "new-1",
+							appliedAt: "2026-12-11T02:00:00.000Z",
+						},
+					},
+					result: "❌ 部署失败",
+				}),
+				{ authorName: "作者", executeEnabled: true },
+				KEY,
+			);
+			setStrategyError = new Error("Workbench 人工收口后瞬态故障");
+			const orch1 = orchestrator(fakeSandbox(), undefined, { ack, now: () => new Date(NOW) });
+			const prevDesc = mr2.description;
+			const resolvedDesc = tick(prevDesc, "resolve-failed", true);
+			mr2.description = resolvedDesc;
+			await orch1.onMergeRequestEvent(
+				mrPayload(2, APPROVER, { action: "update", previous: prevDesc, current: resolvedDesc }),
+				"evt-resolve-p12",
+			);
+			await orch1.idle();
+			expect(state(2)?.status).toBe("done");
+			expect(mr2.labels).toContain(config.labels.done);
+			expect(state(2)?.rollout?.strategy?.restoredAt).toBeUndefined();
+			expect(liveStrategy).toEqual({ type: "RollingUpdate", maxSurge: 0, maxUnavailable: 1 });
+
+			// 模拟重启:新建 Orchestrator 调用 reconcile(),从 merged+done 找回未恢复策略并补完恢复
+			setStrategyError = undefined;
+			await run();
+			expect(strategyCalls).toEqual([
+				{ namespace: "xhgj-ai", deployment: "ai-xhgj-workflow", maxSurge: 1, maxUnavailable: 0 },
+			]);
+			expect(liveStrategy).toEqual({ type: "RollingUpdate", maxSurge: 1, maxUnavailable: 0 });
+			expect(state(2)?.rollout?.strategy?.restoredAt).toBeDefined();
+
+			// P1-3: reconcile() 为失败单排入后台恢复后,排队期间审批人触发「重试上线」切回 deploying → 旧后台任务必须让位,绝不误恢复 1/0
+			snapshots = 0;
+			strategyCalls = [];
+			liveStrategy = { type: "RollingUpdate", maxSurge: 0, maxUnavailable: 1 };
+			mr2.state = "merged";
+			mr2.labels = [config.labels.failed];
+			mr2.description = renderPanel(
+				sampleState({
+					status: "failed",
+					analyzedSha: "sha-2",
+					confirmed: { userId: AUTHOR, at: "2026-12-11T01:00:00.000Z", sha: "sha-2" },
+					approved: { userId: APPROVER, at: "2026-12-11T01:00:00.000Z", sha: "sha-2", eventUuid: "e-2" },
+					mergeCommitSha: "merge-2",
+					rollout: {
+						deployment: "ai-xhgj-workflow",
+						strategy: {
+							original: { maxSurge: 1, maxUnavailable: 0 },
+							temporary: { maxSurge: 0, maxUnavailable: 1 },
+							pending: "new-1",
+							appliedAt: "2026-12-11T02:00:00.000Z",
+						},
+					},
+					result: "❌ 部署失败",
+				}),
+				{ authorName: "作者", executeEnabled: true },
+				KEY,
+			);
+			beforeSetStrategyHook = async () => {
+				// 模拟后台恢复排队期间,审批人点击重试上线把批次重新置为 deploying
+				const current = state(2);
+				if (current && current.status === "failed") {
+					mr2.description = replacePanel(
+						mr2.description,
+						renderPanel(
+							{ ...current, status: "deploying", sequence: current.sequence + 1 },
+							{ authorName: "作者", executeEnabled: true },
+							KEY,
+						),
+					);
+				}
+			};
+			await run();
+			expect(strategyCalls).toEqual([]);
+			expect(liveStrategy).toEqual({ type: "RollingUpdate", maxSurge: 0, maxUnavailable: 1 });
+			expect(state(2)?.rollout?.strategy?.restoredAt).toBeUndefined();
+
+			// P1-4: beforeRun 异步读取成员期间热更新 features.execute=false → 紧邻命令启动前的二次复核拦截写入
+			beforeSetStrategyHook = undefined;
+			snapshots = 0;
+			strategyCalls = [];
+			liveStrategy = { type: "RollingUpdate", maxSurge: 0, maxUnavailable: 1 };
+			mr2.labels = [config.labels.failed];
+			mr2.description = renderPanel(
+				sampleState({
+					status: "failed",
+					analyzedSha: "sha-2",
+					confirmed: { userId: AUTHOR, at: "2026-12-11T01:00:00.000Z", sha: "sha-2" },
+					approved: { userId: APPROVER, at: "2026-12-11T01:00:00.000Z", sha: "sha-2", eventUuid: "e-2" },
+					mergeCommitSha: "merge-2",
+					rollout: {
+						deployment: "ai-xhgj-workflow",
+						strategy: {
+							original: { maxSurge: 1, maxUnavailable: 0 },
+							temporary: { maxSurge: 0, maxUnavailable: 1 },
+							pending: "new-1",
+							appliedAt: "2026-12-11T02:00:00.000Z",
+						},
+					},
+					result: "❌ 部署失败",
+				}),
+				{ authorName: "作者", executeEnabled: true },
+				KEY,
+			);
+			const origGetMr = gitlab.getMergeRequest.bind(gitlab);
+			let flipInBeforeRun = false;
+			beforeSetStrategyHook = async () => {
+				flipInBeforeRun = true;
+			};
+			gitlab.getMergeRequest = async (projectPath, iid) => {
+				const res = await origGetMr(projectPath, iid);
+				if (flipInBeforeRun) {
+					flipInBeforeRun = false;
+					config = recovery("deploy-submit-a", false);
+				}
+				return res;
+			};
+			await run();
+			gitlab.getMergeRequest = origGetMr;
+			beforeSetStrategyHook = undefined;
+			expect(strategyCalls).toEqual([]);
+			expect(liveStrategy).toEqual({ type: "RollingUpdate", maxSurge: 0, maxUnavailable: 1 });
+
+			// P1-5 + P2-1: 无历史 rollout 的已合并失败单(submit 曾失败)点击重试上线 → guardedPlay 清理 retryPackageOnDeploy 后
+			// 立即模拟进程重启,新建编排器 reconcile() 续跑 waitForDeploy 时首轮遇 ACK 瞬态失败仍凭持久化 strictRolloutGuard
+			// 锁定守卫不提前放行,完成切 0/1 与恢复 1/0,且 observe 阶段 prompt 注入策略自愈事实
+			config = recovery("deploy-submit-a", true);
+			snapshots = 0;
+			strategyCalls = [];
+			liveStrategy = { type: "RollingUpdate", maxSurge: 1, maxUnavailable: 0 };
+			const pRetry = gitlab.addPipeline("merge-retry", "manual");
+			gitlab.verifyDelayPolls = 0; // CI verify 立即绿灯
+			mr2.state = "merged";
+			mr2.mergeCommitSha = "merge-retry";
+			mr2.labels = [config.labels.failed];
+			mr2.description = renderPanel(
+				sampleState({
+					status: "failed",
+					analyzedSha: "sha-retry",
+					confirmed: { userId: AUTHOR, at: "2026-12-11T01:00:00.000Z", sha: "sha-retry" },
+					approved: { userId: APPROVER, at: "2026-12-11T01:00:00.000Z", sha: "sha-retry", eventUuid: "e-retry" },
+					mergeCommitSha: "merge-retry",
+					pipelineId: pRetry.id,
+					result: "❌ submit 阶段失败",
+				}),
+				{ authorName: "作者", executeEnabled: true },
+				KEY,
+			);
+			const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+			const origListJobs = gitlab.listPipelineJobs.bind(gitlab);
+			let crashOnceAfterPlay = false;
+			const origPlayJob = gitlab.playJob.bind(gitlab);
+			gitlab.playJob = async (projectPath, jobId) => {
+				const res = await origPlayJob(projectPath, jobId);
+				crashOnceAfterPlay = true;
+				return res;
+			};
+			gitlab.listPipelineJobs = async (projectPath, pid) => {
+				if (crashOnceAfterPlay) {
+					crashOnceAfterPlay = false;
+					throw new Error("模拟 submit 成功后进程重启中断");
+				}
+				return origListJobs(projectPath, pid);
+			};
+			const orchBeforeRestart = orchestrator(fakeSandbox(), undefined, { ack, now: () => new Date(NOW) });
+			const retryPrev = mr2.description;
+			const retryChecked = tick(retryPrev, "retry-deploy", true);
+			mr2.description = retryChecked;
+			await orchBeforeRestart.onMergeRequestEvent(
+				mrPayload(2, APPROVER, { action: "update", previous: retryPrev, current: retryChecked }),
+				"evt-retry-p15",
+			);
+			await orchBeforeRestart.idle();
+			gitlab.playJob = origPlayJob;
+			gitlab.listPipelineJobs = origListJobs;
+			errSpy.mockRestore();
+
+			// 确认 guardedPlay 已清掉一次性 retryPackageOnDeploy,但持久化保留了 strictRolloutGuard
+			expect(state(2)?.status).toBe("deploying");
+			expect(state(2)?.played?.["deploy-submit-a"]).toBeDefined();
+			expect(state(2)?.retryPackageOnDeploy).toBeUndefined();
+			expect(state(2)?.strictRolloutGuard).toBe(true);
+
+			// 进程重启:新建 Orchestrator 对账续跑 waitForDeploy
+			let clock = NOW;
+			const observePrompts: string[] = [];
+			customSnapshot = async (poll) => {
+				if (poll === 1) throw new Error("Workbench 重启后首轮瞬态失败");
+				if (strategyCalls.length === 0) {
+					return {
+						replicas: 2,
+						strategy: liveStrategy,
+						pods: [
+							pod("old-1", "ai-xhgj-workflow-5b6f", "aaaaaaaa", "Running", "2026-12-10T09:00:00Z"),
+							pod("old-2", "ai-xhgj-workflow-5b6f", "aaaaaaaa", "Running", "2026-12-10T09:10:00Z"),
+							pod("new-1", "ai-xhgj-workflow-7c9d", "merge-re", "Pending", "2026-12-11T01:55:00Z"),
+						],
+					};
+				}
+				return {
+					replicas: 2,
+					strategy: liveStrategy,
+					pods: [
+						pod("new-1", "ai-xhgj-workflow-7c9d", "merge-re", "Running", "2026-12-11T01:55:00Z"),
+						pod("new-2", "ai-xhgj-workflow-7c9d", "merge-re", "Running", "2026-12-11T01:57:00Z"),
+					],
+				};
+			};
+			await run({
+				now: () => new Date(clock),
+				sleep: async () => {
+					clock += 60_000;
+				},
+				timings: { pollMs: 60_000, packageTimeoutMs: 600_000, deployTimeoutMs: 20 * 60_000 },
+				runStage: async (stageRun) => {
+					if (stageRun.session.stage === "observe") observePrompts.push(stageRun.prompt);
+					await scriptedAgent(calls)(stageRun);
+				},
+			});
+			warn.mockRestore();
+
+			expect(strategyCalls).toEqual([
+				{ namespace: "xhgj-ai", deployment: "ai-xhgj-workflow", maxSurge: 0, maxUnavailable: 1 },
+				{ namespace: "xhgj-ai", deployment: "ai-xhgj-workflow", maxSurge: 1, maxUnavailable: 0 },
+			]);
+			expect(state(2)?.status).toBe("done");
+			expect(state(2)?.strictRolloutGuard).toBeUndefined();
+			expect(observePrompts.some((p) => p.includes("滚动策略自愈(ai-xhgj-workflow)") && p.includes("恢复为 1/0"))).toBe(
+				true,
+			);
 		});
 	});
 
@@ -6014,12 +6679,28 @@ describe("批内成员状态对账 reconcileBatchMembers", () => {
 					rollout: {
 						deployment: "svc",
 						deleted: [{ pod: "svc-old-1", pending: "svc-new-1", at: "2026-12-11T02:05:00.000Z" }],
+						strategy: {
+							original: { maxSurge: 1, maxUnavailable: 0 },
+							temporary: { maxSurge: 0, maxUnavailable: 1 },
+							pending: "svc-new-2",
+							appliedAt: "2026-12-11T02:06:00.000Z",
+							restoredAt: "2026-12-11T02:09:00.000Z",
+						},
 					},
 				}),
 				member(3, {
 					status: "deploying",
 					pipelineId: 10,
 					played: { a: 101 },
+					rollout: {
+						deployment: "svc",
+						strategy: {
+							original: { maxSurge: 1, maxUnavailable: 0 },
+							temporary: { maxSurge: 0, maxUnavailable: 1 },
+							pending: "svc-new-2",
+							appliedAt: "2026-12-11T02:06:00.000Z",
+						},
+					},
 				}),
 			],
 			["a", "b"],
@@ -6032,6 +6713,7 @@ describe("批内成员状态对账 reconcileBatchMembers", () => {
 		expect(res.pipelineId).toBe(20);
 		expect(res.observeSince).toBe("2026-12-11T02:10:00.000Z");
 		expect(res.rollout?.deleted).toHaveLength(1);
+		expect(res.rollout?.strategy?.restoredAt).toBe("2026-12-11T02:09:00.000Z");
 		expect(res.needsHeal).toBe(true);
 	});
 
@@ -6088,7 +6770,7 @@ describe("批内成员状态对账 reconcileBatchMembers", () => {
 	});
 });
 
-describe("滚动发布卡 Pending 判定", () => {
+describe("滚动发布卡 Pending 策略切换判定", () => {
 	const NOW = Date.parse("2026-12-11T10:05:00.000Z");
 	const pod = (
 		name: string,
@@ -6105,53 +6787,102 @@ describe("滚动发布卡 Pending 判定", () => {
 		createdAt,
 		deleting: false,
 		owner: `ReplicaSet/ai-xhgj-workflow-${version === "new" ? "7c9d" : "5b6f"}`,
-		reasons: [],
+		reasons: phase === "Pending" ? ["PodScheduled:Unschedulable 0/13 nodes are available: 13 Insufficient memory."] : [],
 		...extra,
 	});
-	const plan = (pods: PodSummary[], replicas = 2, deleted: Array<{ pod: string; pending: string }> = []) =>
-		planRolloutRecovery({
+	const defaultStrategy: DeploymentStrategy = { type: "RollingUpdate", maxSurge: 1, maxUnavailable: 0 };
+	const plan = (
+		pods: PodSummary[],
+		options: {
+			replicas?: number;
+			strategy?: DeploymentStrategy | undefined;
+			strategyRecord?: RolloutStrategyRecord | undefined;
+			ignoreActiveStrategy?: boolean;
+		} = {},
+	) =>
+		planRolloutStrategySwitch({
 			deployment: "ai-xhgj-workflow",
-			replicas,
+			replicas: options.replicas ?? 2,
+			strategy: "strategy" in options ? options.strategy : defaultStrategy,
 			pods,
 			marker: "31296a03",
 			pendingMinutes: 2,
-			deleted,
+			strategyRecord: options.strategyRecord,
+			ignoreActiveStrategy: options.ignoreActiveStrategy,
 			now: NOW,
 		});
 	const old1 = pod("old-1", "old", "Running", "2026-12-10T09:00:00Z");
 	const old2 = pod("old-2", "old", "Running", "2026-12-10T09:10:00Z");
+	const newReady1 = pod("new-1", "new", "Running", "2026-12-11T10:00:00Z");
 	const stuck = pod("new-1", "new", "Pending", "2026-12-11T10:02:00Z");
+	const stuck2 = pod("new-2", "new", "Pending", "2026-12-11T10:02:30Z");
 
-	it("新 Pod Pending 超过分钟数且旧 Pod 在跑:删创建最早的旧 Pod", () => {
-		expect(plan([old2, old1, stuck])).toEqual({ pod: "old-1", pending: "new-1" });
-	});
-
-	it("Pending 未到分钟数、没有 Pending、没有在跑的旧 Pod:都不处理", () => {
-		expect(plan([old1, pod("new-1", "new", "Pending", "2026-12-11T10:04:00Z")])).toBeUndefined();
-		expect(plan([old1, pod("new-1", "new", "Running", "2026-12-11T10:00:00Z")])).toBeUndefined();
-		expect(plan([pod("old-1", "old", "Failed", "2026-12-10T09:00:00Z"), stuck])).toBeUndefined();
-	});
-
-	it("上一次删除时 Pending 的新 Pod 还没 Running:不删第二个", () => {
-		const second = pod("new-2", "new", "Pending", "2026-12-11T10:01:00Z");
-		expect(plan([old1, old2, stuck, second], 3, [{ pod: "old-0", pending: "new-1" }])).toBeUndefined();
-		const running = pod("new-1", "new", "Running", "2026-12-11T10:02:00Z");
-		expect(plan([old1, old2, running, second], 3, [{ pod: "old-0", pending: "new-1" }])).toEqual({
-			pod: "old-1",
+	it("2 副本 RollingUpdate(1/0、默认 25%/25% 或 1/0%)卡 Unschedulable 满分钟数:返回切 0/1 计划", () => {
+		expect(plan([old2, old1, stuck])).toEqual({
+			original: { maxSurge: 1, maxUnavailable: 0 },
+			target: { maxSurge: 0, maxUnavailable: 1 },
+			pending: "new-1",
+		});
+		// 1 新 Ready + 1 旧 Ready + 1 新 Pending(复现 !1155 第 2 轮死锁)同样触发
+		expect(plan([newReady1, old2, stuck2])).toEqual({
+			original: { maxSurge: 1, maxUnavailable: 0 },
+			target: { maxSurge: 0, maxUnavailable: 1 },
 			pending: "new-2",
 		});
+		// 缺省 strategy 按 K8s 默认 25%/25% 处理,2 副本 floor(25%*2)=0 → 允许切 0/1
+		expect(plan([old1, old2, stuck], { strategy: undefined })).toEqual({
+			original: { maxSurge: "25%", maxUnavailable: "25%" },
+			target: { maxSurge: 0, maxUnavailable: 1 },
+			pending: "new-1",
+		});
+		// 原策略含 "0%" 原样保留以便恢复
+		expect(plan([old1, old2, stuck], { strategy: { type: "RollingUpdate", maxSurge: 1, maxUnavailable: "0%" } })).toEqual(
+			{
+				original: { maxSurge: 1, maxUnavailable: "0%" },
+				target: { maxSurge: 0, maxUnavailable: 1 },
+				pending: "new-1",
+			},
+		);
 	});
 
-	it("累计删除不超过副本数减一,单副本从不删", () => {
-		const running = pod("new-1", "new", "Running", "2026-12-11T10:02:00Z");
-		const second = pod("new-2", "new", "Pending", "2026-12-11T10:01:00Z");
-		expect(plan([old1, running, second], 2, [{ pod: "old-0", pending: "new-1" }])).toBeUndefined();
-		expect(plan([old1, stuck], 1)).toBeUndefined();
-	});
-
-	it("有旧 Pod 正在删除:等它结束再判断", () => {
+	it("Pending 未满分钟数、非调度失败(ImagePullBackOff)、没有在跑的旧 Pod 或 Ready 总数不足 2:均不切策略", () => {
+		expect(plan([old1, old2, pod("new-1", "new", "Pending", "2026-12-11T10:04:00Z")])).toBeUndefined();
+		expect(plan([old1, old2, pod("new-1", "new", "Running", "2026-12-11T10:00:00Z")])).toBeUndefined();
+		// 已调度但拉镜像失败不属于资源调度死锁,严禁切策略驱逐健康旧 Pod
 		expect(
-			plan([old1, pod("old-2", "old", "Running", "2026-12-10T09:10:00Z", { deleting: true }), stuck]),
+			plan([old1, old2, pod("new-1", "new", "Pending", "2026-12-11T10:02:00Z", { reasons: ["app:ImagePullBackOff"] })]),
+		).toBeUndefined();
+		expect(plan([pod("old-1", "old", "Failed", "2026-12-10T09:00:00Z"), newReady1, stuck2])).toBeUndefined();
+		// 当前仅有 1 个 Ready 副本时不切 0/1,防止打成 0 可用
+		expect(plan([old1, pod("old-2", "old", "Running", "2026-12-10T09:10:00Z", { ready: "0/1" }), stuck])).toBeUndefined();
+	});
+
+	it("单副本、Recreate、已允许 maxUnavailable>=1 或存在未恢复记录:不切策略", () => {
+		expect(plan([old1, stuck], { replicas: 1 })).toBeUndefined();
+		expect(plan([old1, old2, stuck], { strategy: { type: "Recreate" } })).toBeUndefined();
+		expect(
+			plan([old1, old2, stuck], { strategy: { type: "RollingUpdate", maxSurge: 0, maxUnavailable: 1 } }),
+		).toBeUndefined();
+		// 4 副本 25% 折算 maxUnavailable=1,无需切换
+		expect(plan([old1, old2, stuck], { replicas: 4, strategy: undefined })).toBeUndefined();
+		const active = {
+			original: { maxSurge: 1, maxUnavailable: 0 },
+			temporary: { maxSurge: 0, maxUnavailable: 1 },
+			pending: "new-1",
+			appliedAt: "2026-12-11T10:03:00Z",
+		};
+		expect(plan([old1, old2, stuck], { strategyRecord: active })).toBeUndefined();
+		// 显式核对未落地 WAL 时允许复用重算
+		expect(plan([old1, old2, stuck], { strategyRecord: active, ignoreActiveStrategy: true })).toBeDefined();
+		// 已恢复的记录不阻断后续再次切换
+		expect(
+			plan([old1, old2, stuck], { strategyRecord: { ...active, restoredAt: "2026-12-11T10:04:00Z" } }),
+		).toBeDefined();
+	});
+
+	it("有旧 Pod 正在删除(deleting: true):等其优雅退出,不叠加切策略", () => {
+		expect(
+			plan([old1, pod("old-2", "old", "Running", "2026-12-10T09:10:00Z", { deleting: true }), newReady1, stuck2]),
 		).toBeUndefined();
 	});
 
@@ -6162,8 +6893,24 @@ describe("滚动发布卡 Pending 判定", () => {
 		const v3Stuck = pod("v3-new", "new", "Pending", "2026-12-11T10:00:00Z", {
 			owner: "ReplicaSet/ai-xhgj-workflow-v3-def34",
 		});
-		expect(plan([old1, v3Stuck])).toBeUndefined();
-		expect(plan([v3Old, old1, stuck])).toEqual({ pod: "old-1", pending: "new-1" });
+		expect(plan([old1, old2, v3Stuck])).toBeUndefined();
+		expect(plan([v3Old, old1, old2, stuck])).toMatchObject({ pending: "new-1" });
+	});
+
+	it("sameRollingUpdateStrategy 精确比对完整策略与规范化值", () => {
+		expect(
+			sameRollingUpdateStrategy(
+				{ type: "RollingUpdate", maxSurge: "1", maxUnavailable: "0" },
+				{ maxSurge: 1, maxUnavailable: 0 },
+			),
+		).toBe(true);
+		expect(
+			sameRollingUpdateStrategy(
+				{ type: "RollingUpdate", maxSurge: 0, maxUnavailable: 2 },
+				{ maxSurge: 0, maxUnavailable: 1 },
+			),
+		).toBe(false);
+		expect(sameRollingUpdateStrategy({ type: "Recreate" }, { maxSurge: 0, maxUnavailable: 1 })).toBe(false);
 	});
 
 	it("assessRolloutStatus 准确区分 complete / in_progress / inconclusive", () => {

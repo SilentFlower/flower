@@ -470,6 +470,69 @@ describe("运行状态网页", () => {
 		expect(main.innerHTML).toContain("当前没有待处理的上线");
 	});
 
+	it("/api/state 透出 rolloutStrategy 与历史 rollout,值班台详情渲染策略自愈与恢复状态", async () => {
+		const strategy = {
+			deployment: "ai-xhgj-workflow",
+			original: { maxSurge: 1, maxUnavailable: 0 },
+			temporary: { maxSurge: 0, maxUnavailable: 1 },
+			pending: "ai-xhgj-workflow-5b68d5d5cd-dnvbl",
+			appliedAt: AT.toISOString(),
+			restoredAt: new Date(AT.getTime() + 180_000).toISOString(),
+		};
+		const legacyDeleted = [{ pod: "old-dw47q", pending: "new-w7694", at: AT.toISOString() }];
+		currentRelease = {
+			...release(1155, "deploying"),
+			active: true,
+			rollout: legacyDeleted,
+			rolloutStrategy: strategy,
+		};
+		hub.publishPanel({ project: "g/sprite", iid: 1155, title: "T1155", status: "deploying", result: "部署中" });
+		const stateRes = (await (await fetch(`${base}/api/state`)).json()) as {
+			releases: Array<{ iid: number; rollout?: unknown; rolloutStrategy?: unknown }>;
+		};
+		expect(stateRes.releases).toEqual(
+			expect.arrayContaining([expect.objectContaining({ iid: 1155, rollout: legacyDeleted, rolloutStrategy: strategy })]),
+		);
+
+		const target = {
+			...currentRelease,
+			project: "sprite",
+			key: "sprite_1155",
+			stateSince: clock,
+			rollout: [{ pod: "old-dw47q", pending: "new-w7694", at: clock }],
+			rolloutStrategy: { ...strategy, appliedAt: clock, restoredAt: clock + 180_000 },
+		};
+		const location = { hash: "#mr/sprite_1155" };
+		const events = new EventEmitter();
+		const addEventListener = events.on.bind(events);
+		const main = { innerHTML: "" };
+		const tabs = { innerHTML: "", scrollIntoView: vi.fn() };
+		const dialog = { innerHTML: "", addEventListener, showModal: vi.fn() };
+		const nodes = { "#top": {}, "#main": main, "#dialog": dialog, ".focus-tabs": tabs };
+		const scripts = await Promise.all(
+			["icons", "view", "app"].map(async (name) => (await fetch(`${base}/assets/${name}.js`)).text()),
+		);
+		runInNewContext(scripts.join("\n"), {
+			location,
+			window: { addEventListener, scrollTo: vi.fn() },
+			document: { addEventListener, querySelector: (key: keyof typeof nodes) => nodes[key] },
+			demo: {
+				now: clock,
+				projects: ["sprite"],
+				releases: [target],
+				sessions: [],
+				labels: { deploying: "上线中" },
+				onUpdate: (refresh: () => void) => events.on("update", refresh),
+			},
+		});
+		events.emit("click", { target: { closest: () => ({ dataset: { tab: "jobs" }, closest: vi.fn() }) } });
+		expect(tabs.innerHTML).toContain("滚动策略自愈");
+		expect(tabs.innerHTML).toContain("ai-xhgj-workflow");
+		expect(tabs.innerHTML).toContain("1/0 → 0/1");
+		expect(tabs.innerHTML).toContain("恢复为 1/0");
+		expect(tabs.innerHTML).toContain("历史自动删除旧 Pod");
+	});
+
 	it("已拦截单据在新提交或重查分析中显示蓝色进行中提示,非重查时直接展示拦截原因", async () => {
 		const blocked = {
 			...release(1645, "blocked"),

@@ -7,6 +7,7 @@
  */
 
 import { createHmac, timingSafeEqual } from "node:crypto";
+import type { RollingUpdateStrategy } from "./ack.js";
 import type { LabelKey } from "./config.js";
 
 export const PANEL_START = "<!-- release-agent:panel:start:v1 -->";
@@ -117,11 +118,26 @@ export interface WaitCondition {
 	reason: string;
 }
 
-/** 一次发布里自动删除旧 Pod 的记录 */
+/** 临时调整滚动发布策略与自动恢复的记录(PRD R18) */
+export interface RolloutStrategyRecord {
+	original: RollingUpdateStrategy;
+	temporary: RollingUpdateStrategy;
+	/** 触发切换时一直 Pending 的新 Pod */
+	pending: string;
+	appliedAt: string;
+	/** 自动恢复原策略(或检测到外部接管结束恢复)的时间;缺省表示仍待恢复 */
+	restoredAt?: string | undefined;
+	/** 恢复前检测到现网策略已被人工或外部改成其它值时记录说明,保留现网不覆盖 */
+	restoreSkippedReason?: string | undefined;
+}
+
+/** 一次发布里滚动发布卡 Pending 自动处理记录(PRD R18) */
 export interface RolloutRecord {
 	deployment: string;
-	/** pod 为删除的旧 Pod,pending 为当时一直 Pending 的新 Pod */
-	deleted: Array<{ pod: string; pending: string; at: string }>;
+	/** 历史兼容字段:旧版自动删除旧 Pod 的只读记录,新版本不再写入 */
+	deleted?: Array<{ pod: string; pending: string; at: string }> | undefined;
+	/** 临时切换滚动策略(maxSurge=0/maxUnavailable=1)与自动恢复记录 */
+	strategy?: RolloutStrategyRecord | undefined;
 }
 
 /** 面板状态(签名后写入 MR 描述) */
@@ -162,7 +178,7 @@ export interface PanelState {
 		/** 审批人提前恢复时明确豁免的前置单键(`project#iid`),避免合并前守卫重复推迟 */
 		waivedDeps?: string[];
 	};
-	/** 滚动发布卡 Pending 时服务自动删除的旧 Pod(PRD R18);重启后据此续判,保证不重复删 */
+	/** 滚动发布卡 Pending 自动处理记录(PRD R18);重启后据此续判并确保恢复原策略 */
 	rollout?: RolloutRecord;
 	/** 当前还能点的钉钉卡片;状态离开卡片对应阶段时由服务更新卡片并清空 */
 	card?: { outTrackId: string; kind: "confirm" | "approval" };
@@ -176,8 +192,10 @@ export interface PanelState {
 	evidence?: { sessionId: string; toolCallId: string };
 	/** 该 MR 绑定的主协调持久会话 ID;跨阶段续跑与人类对话纠偏共用同一会话 */
 	sessionId?: string;
-	/** 经人工触发「重试上线」进入 deploying 时为 true,首次遇最新流水线失败打包 job 主动 retryJob 一次(进入部署后清零) */
+	/** 经人工触发「重试上线」进入 deploying 时为 true,首次遇最新流水线失败打包 job 主动 retryJob 一次(点 job 后清零) */
 	retryPackageOnDeploy?: boolean;
+	/** 经人工触发「重试上线」进入 deploying 时持久锁定新版就绪守卫(跨点 job 与进程重启保持,离开 deploying 进入观察/终态时清零) */
+	strictRolloutGuard?: boolean;
 	/** 已发送的通知键 */
 	notified: string[];
 	/** 最近一次操作结果行 */
@@ -431,9 +449,27 @@ export function renderPanel(state: PanelState, context: RenderContext, key: stri
 	lines.push(`> **上线状态:${status}** · 提单人:${context.authorName}${statusLink}`);
 	if (state.result) lines.push(`> ${oneLine(state.result)}`);
 	if (state.status === "deferred" && state.recovery) lines.push(`> 恢复条件:${oneLine(state.recovery)}`);
-	// 结果行很快会被后续进度覆盖,自动删 Pod 的记录单独常驻
+	// 结果行很快会被后续进度覆盖,滚动发布卡 Pending 自动处理记录单独常驻
 	for (const item of state.rollout?.deleted ?? []) {
 		lines.push(`> 🔁 ${shortTime(item.at)} 新 Pod ${item.pending} 一直 Pending,已自动删除旧 Pod ${item.pod}`);
+	}
+	if (state.rollout?.strategy) {
+		const { deployment, strategy } = state.rollout;
+		const orig = `${strategy.original.maxSurge}/${strategy.original.maxUnavailable}`;
+		const temp = `${strategy.temporary.maxSurge}/${strategy.temporary.maxUnavailable}`;
+		if (strategy.restoredAt && strategy.restoreSkippedReason) {
+			lines.push(
+				`> ⚠️ ${shortTime(strategy.appliedAt)} 曾临时调整 ${deployment} 滚动策略为 ${temp},恢复时检测到现网策略已变更(${oneLine(strategy.restoreSkippedReason)}),已保留现网未覆盖`,
+			);
+		} else if (strategy.restoredAt) {
+			lines.push(
+				`> 🔁 ${shortTime(strategy.appliedAt)} 新 Pod ${strategy.pending} 一直 Pending,已临时调整 ${deployment} 滚动策略为 maxSurge=${strategy.temporary.maxSurge}/maxUnavailable=${strategy.temporary.maxUnavailable},并于 ${shortTime(strategy.restoredAt)} 恢复为 ${orig}`,
+			);
+		} else {
+			lines.push(
+				`> 🔁 ${shortTime(strategy.appliedAt)} 新 Pod ${strategy.pending} 一直 Pending,已临时调整 ${deployment} 滚动策略为 maxSurge=${strategy.temporary.maxSurge}/maxUnavailable=${strategy.temporary.maxUnavailable}(原 ${orig},待恢复)`,
+			);
+		}
 	}
 	if (state.batch && state.batch.members.length > 1) {
 		const order =

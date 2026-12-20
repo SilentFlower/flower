@@ -78,22 +78,6 @@ shutdown(graceMs?: number): Promise<void>;
 - `__tests__/orchestrator.test.ts`：单 MR 跨阶段复用 `PanelState.sessionId`、按仓并发分析、无副作用瞬态重试（有副作用不重试）、GitLab/钉钉双入口路由与分级权限、`guardedClearBlock` 硬规则拒豁免、安全 `steer` 边界；
 - `__tests__/status-page.test.ts`：持久会话追加阶段后 `/api/state` 缓存实时失效、阶段切片摘要、`GET /api/sessions/<id>/subagents/<childId>` 归属校验与打码截断、`prune` 清理过期子会话；
 - `__tests__/misc.test.ts` & `__tests__/dingtalk-app.test.ts`：`Note Hook` 解析与 HTTP 分发、唤醒词与 MR 引用解析、钉钉同连接订阅 `BOT_MESSAGE_TOPIC` 与即时回执。
-| 进程在记账后、删除前中断 | 重启后按记录判定为已删,宁可少删 |
-| ack.py:未配置写白名单 / 命名空间不在内 / 标记非十六进制 / 分钟数 < 1 | 抛 AckError,不执行 |
-
-### 5. Scenarios and Examples
-
-- Normal:上线 workflow,新 Pod `new-1` 调度不上 2 分钟,删除最早的旧 Pod `old-1`,新 Pod 调度成功,verify 通过;面板留一行删除记录,审批人收到文字通知。
-- Base/boundary:2 副本已删 1 个、另一个新 Pod 仍 Pending → 不再删,等 verify 超时按失败诊断。
-- Incorrect use:按名字前缀 `ai-xhgj-workflow-` 判断归属——会把 `ai-xhgj-workflow-v3` 的 Pod 当成目标。
-- Correct handling:编排层按 `<deployment>-<hash>` 判定,ack.py 再沿 ownerReferences 核对 Deployment 名。
-
-### 6. Tests Required
-
-- `__tests__/orchestrator.test.ts`「滚动发布卡 Pending 判定」:删最早旧 Pod;未到分钟数 / 没有 Pending / 没有在跑的旧 Pod 不处理;上一次的新 Pod 未 Running 不删第二个;累计不超过副本数减一、单副本不删;有旧 Pod 删除中不处理;`-v3` 的 Pod 不算。
-- 同文件「滚动发布卡 Pending 自动处理(R18)」:登记 job 删一次、面板记录与常驻行、通知审批人、第二次轮询按记录不再删;未登记 job 不读现场;读取失败照常完成;删除失败保留记录、写失败结果行、不通知。
-- 私有仓库 `skills/aliyun-ops/tests/test_delete_pod.py`:四重校验各自拒绝、同前缀 Deployment 不算归属也不触发、未配置写白名单 / 命名空间不在内 / 标记 / 分钟数校验。
-- 上线后:下一次 workflow 发布观察;没有 Pending 时确认不做任何处理。
 
 ---
 
@@ -111,7 +95,8 @@ retryJob(project: string, jobId: number): Promise<Job>;                       //
 getJobTrace(project: string, jobId: number, maxChars?: number): Promise<string>; // GET /jobs/:id/trace(读请求 5xx/网络重试 1 次,默认截取末尾 65536 字)
 
 // src/panel.ts
-PanelState.retryPackageOnDeploy?: boolean; // 仅 deploying 期间有效,stamp() 离开 deploying 自动清空
+PanelState.retryPackageOnDeploy?: boolean; // 仅首个打包等待有效,点 job 后清零
+PanelState.strictRolloutGuard?: boolean;   // 重试上线持久锁定新版就绪守卫(跨点 job 与进程重启),离开 deploying 时清零
 PanelTicks.retryDeploy?: boolean;          // <!-- ra:retry-deploy -->
 PanelTicks.resolveFailed?: boolean;        // <!-- ra:resolve-failed -->
 

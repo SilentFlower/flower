@@ -314,4 +314,75 @@ describe("跨仓前置依赖渲染与解析", () => {
 		expect(readOnly).not.toContain("<!-- ra:retry-deploy -->");
 		expect(readOnly).not.toContain("<!-- ra:resolve-failed -->");
 	});
+
+	it("向后兼容旧版 rollout.deleted,并正确往返渲染 rollout.strategy(待恢复 / 已恢复 / 冲突保留)", () => {
+		const legacy = sampleState({
+			status: "failed",
+			rollout: {
+				deployment: "ai-xhgj-workflow",
+				deleted: [{ pod: "old-dw47q", pending: "new-w7694", at: "2026-12-20T09:04:59.491Z" }],
+			},
+		});
+		const legacyRendered = renderPanel(legacy, { authorName: "甲", executeEnabled: true }, KEY);
+		expect(legacyRendered).toContain("新 Pod new-w7694 一直 Pending,已自动删除旧 Pod old-dw47q");
+		expect(readState(legacyRendered, KEY)?.rollout).toEqual(legacy.rollout);
+
+		const pendingRestore = sampleState({
+			status: "deploying",
+			rollout: {
+				deployment: "ai-xhgj-workflow",
+				deleted: legacy.rollout?.deleted,
+				strategy: {
+					original: { maxSurge: 1, maxUnavailable: 0 },
+					temporary: { maxSurge: 0, maxUnavailable: 1 },
+					pending: "new-dnvbl",
+					appliedAt: "2026-12-20T09:10:00.000Z",
+				},
+			},
+		});
+		const pendingRendered = renderPanel(pendingRestore, { authorName: "甲", executeEnabled: true }, KEY);
+		expect(pendingRendered).toContain("已自动删除旧 Pod old-dw47q");
+		expect(pendingRendered).toContain(
+			"新 Pod new-dnvbl 一直 Pending,已临时调整 ai-xhgj-workflow 滚动策略为 maxSurge=0/maxUnavailable=1(原 1/0,待恢复)",
+		);
+		expect(readState(pendingRendered, KEY)?.rollout).toEqual(pendingRestore.rollout);
+
+		const restored = sampleState({
+			status: "done",
+			rollout: {
+				deployment: "ai-xhgj-workflow",
+				strategy: {
+					original: { maxSurge: 1, maxUnavailable: "0%" },
+					temporary: { maxSurge: 0, maxUnavailable: 1 },
+					pending: "new-dnvbl",
+					appliedAt: "2026-12-20T09:10:00.000Z",
+					restoredAt: "2026-12-20T09:14:00.000Z",
+				},
+			},
+		});
+		const restoredRendered = renderPanel(restored, { authorName: "甲", executeEnabled: true }, KEY);
+		expect(restoredRendered).toContain("已临时调整 ai-xhgj-workflow 滚动策略为 maxSurge=0/maxUnavailable=1,并于");
+		expect(restoredRendered).toContain("恢复为 1/0%");
+		expect(readState(restoredRendered, KEY)?.rollout).toEqual(restored.rollout);
+
+		const conflicted = sampleState({
+			status: "failed",
+			rollout: {
+				deployment: "ai-xhgj-workflow",
+				strategy: {
+					original: { maxSurge: 1, maxUnavailable: 0 },
+					temporary: { maxSurge: 0, maxUnavailable: 1 },
+					pending: "new-dnvbl",
+					appliedAt: "2026-12-20T09:10:00.000Z",
+					restoredAt: "2026-12-20T09:15:00.000Z",
+					restoreSkippedReason: "现网策略为 Recreate,非临时策略 0/1",
+				},
+			},
+		});
+		const conflictedRendered = renderPanel(conflicted, { authorName: "甲", executeEnabled: true }, KEY);
+		expect(conflictedRendered).toContain(
+			"恢复时检测到现网策略已变更(现网策略为 Recreate,非临时策略 0/1),已保留现网未覆盖",
+		);
+		expect(readState(conflictedRendered, KEY)?.rollout).toEqual(conflicted.rollout);
+	});
 });

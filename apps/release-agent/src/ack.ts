@@ -1,11 +1,12 @@
 /**
- * 生产 ACK 查询与受守卫的删 Pod
+ * 生产 ACK 查询与受守卫的滚动发布策略自愈
  *
  * 生产 ACK 只有内网 APIServer,k3s 访问不到,只能经 Workbench 在 ACK Worker 上执行 kubectl。
  * Workbench 能在生产节点上执行任意命令,所以它和阿里云 AK 只放在主容器:agent 只能通过
  * release_ack_get 按白名单读取(命名空间、资源类型、资源名都校验),不能传任意命令。
  * 输出里看起来像密码、令牌的值一律打码,避免生产凭据进入模型上下文。
- * 唯一的写操作是滚动发布卡 Pending 时删一个旧 Pod(PRD R18),只由编排层按守卫条件调用,agent 没有入口。
+ * 唯一的写操作是滚动发布卡 Pending 时临时调整 RollingUpdate 策略并在结束后恢复(PRD R18),
+ * 只由编排层按守卫条件调用,agent 没有入口。
  */
 
 import { execFile } from "node:child_process";
@@ -110,20 +111,32 @@ export type CommandRunner = (
 	options: { env: NodeJS.ProcessEnv; timeoutMs: number },
 ) => Promise<string>;
 
-/** 滚动发布现场:Deployment 期望副本数与命名空间内的 Pod 摘要 */
+/** Kubernetes IntOrString 滚动策略参数值(非负整数或百分比字符串,如 0、1、25%) */
+export type StrategyValue = number | string;
+
+/** Deployment RollingUpdate 策略参数 */
+export interface RollingUpdateStrategy {
+	maxSurge: StrategyValue;
+	maxUnavailable: StrategyValue;
+}
+
+/** Deployment 发布策略摘要 */
+export type DeploymentStrategy = { type: "Recreate" } | ({ type: "RollingUpdate" } & RollingUpdateStrategy);
+
+/** 滚动发布现场:Deployment 期望副本数、发布策略与命名空间内的 Pod 摘要 */
 export interface RolloutSnapshot {
 	replicas: number;
+	/** Deployment 当前发布策略;测试夹具省略时按 K8s 默认 RollingUpdate(25%/25%) 处理 */
+	strategy?: DeploymentStrategy | undefined;
 	pods: PodSummary[];
 }
 
-/** 删除一个旧版本 Pod 的请求;ack.py 会再校验归属、旧版本和新 Pod Pending */
-export interface PodDeletion {
+/** 受控调整 Deployment RollingUpdate 滚动策略的请求 */
+export interface StrategyChange {
 	namespace: string;
 	deployment: string;
-	pod: string;
-	/** 新版本标记(本次发布提交号前 8 位),新 Pod 的镜像 tag 含它 */
-	marker: string;
-	pendingMinutes: number;
+	maxSurge: StrategyValue;
+	maxUnavailable: StrategyValue;
 }
 
 /** 生产 ACK 能力 */
@@ -132,10 +145,10 @@ export interface AckReader {
 	get(query: AckQuery): Promise<string>;
 	/** 零明文校验 Secret 键的格式元数据与双侧一致性/隔离性,返回仅含元数据的 JSON 文本 */
 	secretCheck(query: SecretCheckQuery): Promise<string>;
-	/** 读取 Deployment 副本数和命名空间 Pod 摘要(滚动发布卡住自动处理用) */
+	/** 读取 Deployment 副本数、发布策略和命名空间 Pod 摘要(滚动发布卡住自动处理用) */
 	rolloutSnapshot(namespace: string, deployment: string): Promise<RolloutSnapshot>;
-	/** 删除一个旧版本 Pod(滚动发布卡住自动处理用);beforeRun 在真正启动 ack.py 前于串行队列内复核,返回 false 时跳过执行 */
-	deletePod(deletion: PodDeletion, options?: { beforeRun?: () => Promise<boolean> }): Promise<boolean>;
+	/** 调整 Deployment RollingUpdate 策略(滚动发布卡住自动处理与恢复用);beforeRun 在真正启动 ack.py 前于串行队列内复核,返回 false 时跳过执行 */
+	setStrategy(change: StrategyChange, options?: { beforeRun?: () => Promise<boolean> }): Promise<boolean>;
 }
 
 /** 输出上限:单个资源(如挂了大配置文件的 ConfigMap)可能很长,超出部分截断 */
@@ -144,6 +157,8 @@ const MAX_OUTPUT = 60_000;
 const TIMEOUT_MS = 240_000;
 /** Kubernetes 资源名(DNS 子域名) */
 const NAME_PATTERN = /^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$/;
+/** Kubernetes RollingUpdate IntOrString 参数格式(对齐 ack.py:支持 0、0%、正整数与正百分比) */
+const STRATEGY_VALUE_PATTERN = /^(?:0|[1-9][0-9]*)%?$/;
 /** Kubernetes Secret 键名 */
 const SECRET_KEY_PATTERN = /^[A-Za-z0-9._-]{1,253}$/;
 /** 禁止参与密钥内容比对的不透明凭据键(集群拉取凭据、Helm release、TLS 证书与私钥) */
@@ -365,30 +380,38 @@ export function createAckReader(config: () => AckConfig | undefined, run: Comman
 			checkName(deployment);
 			const spec = asObject(asObject(await fetch(ack, namespace, "deployments", deployment)).spec);
 			const pods = listItems(await fetch(ack, namespace, "pods")).map(summarizePod);
-			// Deployment 不写 replicas 时 Kubernetes 默认 1
-			return { replicas: typeof spec.replicas === "number" ? spec.replicas : 1, pods };
+			// Deployment 不写 replicas 时 Kubernetes 默认 1;strategy 缺省时按 RollingUpdate(25%/25%) 处理
+			return {
+				replicas: typeof spec.replicas === "number" ? spec.replicas : 1,
+				strategy: parseDeploymentStrategy(spec.strategy),
+				pods,
+			};
 		},
 
-		async deletePod(deletion, options) {
+		async setStrategy(change, options) {
 			const ack = current();
-			checkNamespace(ack, deletion.namespace);
-			checkName(deletion.deployment);
-			checkName(deletion.pod);
+			checkNamespace(ack, change.namespace);
+			checkName(change.deployment);
+			const maxSurge = normalizeStrategyValue(change.maxSurge, "maxSurge");
+			const maxUnavailable = normalizeStrategyValue(change.maxUnavailable, "maxUnavailable", 100);
+			if (isZeroStrategyValue(maxSurge) && isZeroStrategyValue(maxUnavailable)) {
+				throw new Error("RollingUpdate 的 maxSurge 与 maxUnavailable 不能同时为 0");
+			}
 			const args = [
 				ack.script,
-				"delete-pod",
+				"set-strategy",
 				"--cluster",
 				ack.cluster,
 				"--namespace",
-				deletion.namespace,
+				change.namespace,
 				"--deployment",
-				deletion.deployment,
-				"--pod",
-				deletion.pod,
-				"--new-image-marker",
-				deletion.marker,
-				"--pending-minutes",
-				String(deletion.pendingMinutes),
+				change.deployment,
+				"--type",
+				"RollingUpdate",
+				"--max-surge",
+				String(maxSurge),
+				"--max-unavailable",
+				String(maxUnavailable),
 				"--yes",
 				"--workbench-timeout",
 				"90",
@@ -541,6 +564,75 @@ function summarize(resource: AckResource, item: unknown): unknown {
 			return { name, ingressClassName: ingressClassName || undefined, hasLoadBalancerAddress, routes };
 		}
 	}
+}
+
+/**
+ * 校验并规范化 RollingUpdate IntOrString 参数值(与 ack.py parse_int_or_percent 口径一致)
+ *
+ * @param raw 原始数值或百分比字符串
+ * @param label 字段名(用于报错)
+ * @param maxPercent 可选百分比上限(如 maxUnavailable 为 100)
+ * @returns 规范化后的非负整数或百分比字符串
+ */
+export function normalizeStrategyValue(raw: StrategyValue, label: string, maxPercent?: number): StrategyValue {
+	if (typeof raw === "number") {
+		if (!Number.isInteger(raw) || raw < 0) {
+			throw new Error(`${label} 格式不合法(须为非负整数或百分比):${String(raw)}`);
+		}
+		return raw;
+	}
+	const text = typeof raw === "string" ? raw.trim() : "";
+	if (!STRATEGY_VALUE_PATTERN.test(text)) {
+		throw new Error(`${label} 格式不合法(须为非负整数或百分比):${String(raw)}`);
+	}
+	if (text.endsWith("%")) {
+		const percent = Number.parseInt(text.slice(0, -1), 10);
+		if (maxPercent !== undefined && percent > maxPercent) {
+			throw new Error(`${label} 百分比不能超过 ${maxPercent}%:${text}`);
+		}
+		return `${percent}%`;
+	}
+	return Number.parseInt(text, 10);
+}
+
+/**
+ * 判断 RollingUpdate 参数是否等效为 0(整数 0 或 "0%")
+ *
+ * @param value 规范化后的策略参数值
+ * @returns 是否等效为 0
+ */
+export function isZeroStrategyValue(value: StrategyValue): boolean {
+	return value === 0 || value === "0%";
+}
+
+/**
+ * 从 Kubernetes Deployment spec.strategy 解析标准策略摘要
+ *
+ * 未显式配置时遵循 Kubernetes 默认值:type=RollingUpdate, maxSurge="25%", maxUnavailable="25%"。
+ *
+ * @param raw Deployment 的 spec.strategy 对象
+ * @returns 规范化后的发布策略摘要
+ */
+export function parseDeploymentStrategy(raw: unknown): DeploymentStrategy {
+	const strategy = asObject(raw);
+	if (strategy.type === "Recreate") return { type: "Recreate" };
+	const rollingUpdate = asObject(strategy.rollingUpdate);
+	const parseField = (value: unknown, label: string, maxPercent?: number): StrategyValue => {
+		if (value === undefined || value === null) return "25%";
+		if (typeof value === "number" || typeof value === "string") {
+			try {
+				return normalizeStrategyValue(value, label, maxPercent);
+			} catch {
+				return "25%";
+			}
+		}
+		return "25%";
+	};
+	return {
+		type: "RollingUpdate",
+		maxSurge: parseField(rollingUpdate.maxSurge, "maxSurge"),
+		maxUnavailable: parseField(rollingUpdate.maxUnavailable, "maxUnavailable", 100),
+	};
 }
 
 /** ack.py 列表输出是数组;兼容 kubectl 原生的 `{items: []}` */

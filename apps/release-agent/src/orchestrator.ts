@@ -14,7 +14,16 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
-import type { AckReader, PodSummary, RolloutSnapshot, SecretCheckQuery } from "./ack.js";
+import type {
+	AckReader,
+	DeploymentStrategy,
+	PodSummary,
+	RollingUpdateStrategy,
+	RolloutSnapshot,
+	SecretCheckQuery,
+	StrategyValue,
+} from "./ack.js";
+import { normalizeStrategyValue } from "./ack.js";
 import type { ActivityHub } from "./activity.js";
 import { buildHumanTurnPrompt, buildStagePrompt, type HumanActorRole, type HumanChannel } from "./agent/prompts.js";
 import type { ReleaseRuntime, StageRunner, StageRunResult } from "./agent/session.js";
@@ -70,6 +79,8 @@ import {
 	labelKeyOf,
 	type PanelState,
 	type ReleaseStatus,
+	type RolloutRecord,
+	type RolloutStrategyRecord,
 	readState,
 	renderPanel,
 	replacePanel,
@@ -198,6 +209,10 @@ const DEP_ABNORMAL_STATUSES: ReadonlySet<ReleaseStatus> = new Set(["failed", "bl
 const MAX_DEFER_HOURS = 72;
 /** 单个打包 job 遇到瞬态基础设施错误时最多自动重试次数 */
 const MAX_TRANSIENT_PACKAGE_RETRIES = 2;
+/** 滚动发布卡 Pending 时自动切换临时策略(maxSurge=0/maxUnavailable=1)的固定目标值 */
+const TEMPORARY_ROLLOUT_STRATEGY: RollingUpdateStrategy = { maxSurge: 0, maxUnavailable: 1 };
+/** 单轮 waitForDeploy 内策略切换最多尝试次数(覆盖 Workbench 瞬态失败与 WAL 后重启补齐) */
+const MAX_STRATEGY_SWITCH_ATTEMPTS = 2;
 /** 已合并失败单在值班台「需要处理」中的默认可见窗口(7 天) */
 const DEFAULT_FAILED_VISIBLE_MS = 7 * 24 * 60 * 60 * 1000;
 
@@ -270,7 +285,10 @@ export interface ReleaseOverview {
 	batch?: number[] | undefined;
 	/** 所属合批 ID(多 MR 合批时用于值班台精确关联独立 batch 会话) */
 	batchId?: string | undefined;
+	/** 历史兼容:旧版自动删除旧 Pod 记录 */
 	rollout?: Array<{ pod: string; pending: string; at: string }> | undefined;
+	/** 滚动发布卡 Pending 临时调整与恢复策略记录 */
+	rolloutStrategy?: ({ deployment: string } & RolloutStrategyRecord) | undefined;
 	/** 进入当前状态的时间 */
 	since?: string | undefined;
 	confirmedAt?: string | undefined;
@@ -385,6 +403,10 @@ export class Orchestrator {
 	private readonly depAlerted = new Map<string, Map<string, string>>();
 	/** 最近收到关闭事件的 MR 键(`keyOf`),用于关闭 postponeForDeps 写回间隙的丢唤醒窗口 */
 	private readonly closedMrs = new Set<string>();
+	/** 非部署态遗留临时滚动策略的后台条件恢复串行线(不占主状态锁,idle() 统一等待) */
+	private readonly rolloutRestoreLane = new SerialQueue();
+	/** 正在排队的后台策略恢复键,防止多次 reconcile/事件重复入队 */
+	private readonly pendingStrategyRestores = new Set<string>();
 	private readonly timings: Timings;
 	private readonly now: () => Date;
 	private readonly sleep: (ms: number) => Promise<void>;
@@ -422,6 +444,7 @@ export class Orchestrator {
 			const lanes = [
 				this.lock,
 				this.specLane,
+				this.rolloutRestoreLane,
 				...this.analysisLanes.values(),
 				...this.chatLanes.values(),
 				...this.sessionLanes.values(),
@@ -562,6 +585,19 @@ export class Orchestrator {
 	async reconcile(): Promise<void> {
 		const config = this.deps.config();
 		const activeProjects: ProjectConfig[] = [];
+		const pendingRestores: Array<{ project: ProjectConfig; iids: number[]; deployment: string; appliedAt: string }> = [];
+		const restoreSeen = new Set<string>();
+		const collectUnrestored = (project: ProjectConfig, mr: MergeRequest, state: PanelState) => {
+			if (state.status === "deploying") return;
+			const rollout = state.rollout;
+			if (!rollout?.strategy || rollout.strategy.restoredAt) return;
+			const iids = state.mergeCommitSha && state.batch ? state.batch.members : [mr.iid];
+			const appliedAt = rollout.strategy.appliedAt;
+			const key = `${project.path}#${rollout.deployment}#${appliedAt}#${iids.join(",")}`;
+			if (restoreSeen.has(key)) return;
+			restoreSeen.add(key);
+			pendingRestores.push({ project, iids, deployment: rollout.deployment, appliedAt });
+		};
 		// 先预热全部受管仓库的活跃状态进内存缓存,再统一唤醒各仓上线线,确保跨仓前置单检查能立刻命中最新状态
 		for (const project of config.projects) {
 			try {
@@ -586,7 +622,30 @@ export class Orchestrator {
 					if (state.status === "deferred" && state.waitDeps?.length) {
 						this.depWakePending.add(this.keyOf(project.path, mr.iid));
 					}
+					collectUnrestored(project, mr, state);
 					if (this.isActiveRelease(state)) active = true;
+				}
+				// 已合并失败单与人工收口已上线单(failed/done)标签已离开 in_progress,若本仓配置了滚动策略恢复则一并巡检遗留未恢复策略
+				const hasRolloutRecovery =
+					Boolean(this.deps.ack && config.ack) && config.rolloutRecovery.some((item) => item.project === project.path);
+				if (hasRolloutRecovery) {
+					const [failed, done] = await Promise.all([
+						this.deps.gitlab.listMergeRequests(project.path, {
+							state: "merged",
+							targetBranch: project.targetBranch,
+							labels: config.labels.failed,
+						}),
+						this.deps.gitlab.listMergeRequests(project.path, {
+							state: "merged",
+							targetBranch: project.targetBranch,
+							labels: config.labels.done,
+						}),
+					]);
+					for (const mr of [...failed, ...done]) {
+						const state = this.latestState(project.path, mr);
+						if (!state) continue;
+						collectUnrestored(project, mr, state);
+					}
 				}
 				if (active) activeProjects.push(project);
 			} catch (error) {
@@ -595,6 +654,10 @@ export class Orchestrator {
 		}
 		// 批内顺序由上线线按批准时间排,这里只需要唤醒有活跃上线单的仓库上线线
 		for (const project of activeProjects) this.enqueueRelease(project);
+		// 非部署态(deferred/failed/done)遗留未恢复的临时滚动策略走锁外后台条件恢复(绑定 appliedAt 且严格核验 features.execute 与未重进 deploying)
+		for (const item of pendingRestores) {
+			this.scheduleStrategyRestore(item.project, item.iids, item.deployment, item.appliedAt, "重启对账恢复");
+		}
 	}
 
 	/**
@@ -733,7 +796,10 @@ export class Orchestrator {
 			recovery: state.status === "deferred" ? state.recovery : undefined,
 			batch: state.batch?.members,
 			batchId: state.batch?.id,
-			rollout: state.rollout?.deleted,
+			rollout: state.rollout?.deleted?.length ? state.rollout.deleted : undefined,
+			...(state.rollout?.strategy
+				? { rolloutStrategy: { deployment: state.rollout.deployment, ...state.rollout.strategy } }
+				: {}),
 			since: state.since,
 			confirmedAt: state.confirmed?.at,
 			approvedAt: state.approved?.at,
@@ -843,14 +909,25 @@ export class Orchestrator {
 		if (decision.kind === "resolveFailed") {
 			const memberName = config.members[String(event.actorId)]?.name;
 			const actor = memberName ? `${decision.actorLabel} ${memberName}` : decision.actorLabel;
+			let resolved: { iids: number[]; unrestored?: { deployment: string; appliedAt: string } };
 			try {
-				await this.resolveFailedLocked(project, mr.iid, actor, "面板勾选标记已人工处理");
+				resolved = await this.resolveFailedLocked(project, mr.iid, actor, "面板勾选标记已人工处理");
 			} catch (error) {
 				await this.persist(project, mr, {
 					...state,
 					sequence: state.sequence + 1,
 					result: resultLine(this.now().toISOString(), "⚠️", error instanceof Error ? error.message : String(error)),
 				});
+				return;
+			}
+			if (resolved.unrestored) {
+				this.scheduleStrategyRestore(
+					project,
+					resolved.iids,
+					resolved.unrestored.deployment,
+					resolved.unrestored.appliedAt,
+					"人工收口恢复",
+				);
 			}
 			return;
 		}
@@ -1844,7 +1921,10 @@ export class Orchestrator {
 				if (result.kind === "aborted") return;
 				const facts =
 					result.kind === "failed"
-						? [`部署失败的 job:${result.jobs.map((job) => `${job.name}(id ${job.id})`).join("、")}`]
+						? [
+								`部署失败的 job:${result.jobs.map((job) => `${job.name}(id ${job.id})`).join("、")}`,
+								...(result.restoreWarning ? [`⚠️ 自动恢复原滚动策略失败:${result.restoreWarning},请人工核对并恢复`] : []),
+							]
 						: [result.reason ?? `部署超时:${last} 的 verify job 在时限内没有完成`];
 				const skipped = jobs.filter((job) => !played.includes(job));
 				if (skipped.length > 0) facts.push(`未点击的 job:${skipped.join("、")}`);
@@ -1887,6 +1967,8 @@ export class Orchestrator {
 				...current,
 				status: "observing",
 				observeSince: this.now().toISOString(),
+				retryPackageOnDeploy: undefined,
+				strictRolloutGuard: undefined,
 				result: resultLine(this.now().toISOString(), "👀", "部署校验全部通过,观察中"),
 			}),
 			undefined,
@@ -2250,7 +2332,7 @@ export class Orchestrator {
 
 	/**
 	 * 等指定 job 的部署校验结果;登记了滚动发布自动处理的 job 每次轮询顺带检查是否卡在 Pending,
-	 * 且在 CI verify 提前通过时继续核对 ACK 新版副本实际就绪数,防止旧 Pod 慢退出或死锁被误判已完成
+	 * 并在 CI verify 提前通过时继续核对 ACK 新版副本实际就绪数,就绪或退出前自动条件恢复原滚动策略
 	 *
 	 * @param batch 批内成员与合并提交;给出时才做滚动发布自动处理与新版就绪核验
 	 */
@@ -2260,21 +2342,65 @@ export class Orchestrator {
 		jobs: string[],
 		batch?: { iids: number[]; shas: string[] },
 	): Promise<
-		{ kind: "done" } | { kind: "failed"; jobs: Job[] } | { kind: "timeout"; reason?: string } | { kind: "aborted" }
+		| { kind: "done" }
+		| { kind: "failed"; jobs: Job[]; restoreWarning?: string }
+		| { kind: "timeout"; reason?: string }
+		| { kind: "aborted" }
 	> {
 		if (pipelineId === undefined) return { kind: "failed", jobs: [] };
 		const rollout = batch ? await this.rolloutTarget(project, pipelineId, jobs, batch) : undefined;
 		const deadline = this.now().getTime() + this.timings.deployTimeoutMs;
 		let confirmedInProgress = false;
 		let verifyDone = false;
+		let readyAwaitingRestore = false;
+		let pendingRestoreError: string | undefined;
 		let lastAssessment: RolloutAssessment | undefined;
 		let lastProgressMessage: string | undefined;
+		const tracker = { switchAttempts: 0, observedTemporary: false, switchFailed: false };
+
+		// 重启携带未恢复临时策略、存在历史 rollout 记录(如 !1155)或人工触发「重试上线」重进部署(含跨点 job 重启)时,
+		// 首轮即锁定新版就绪守卫,绝不因首轮 Workbench 瞬态超时或重建间隙提前 fail-open 跳过自愈
+		if (rollout && this.deps.ack) {
+			try {
+				const initialMembers = await this.loadMembers(project, rollout.iids);
+				const shouldLockGuard = initialMembers.some(({ state }) => {
+					const memberRollout = state.rollout?.deployment === rollout.entry.deployment ? state.rollout : undefined;
+					return (
+						Boolean(memberRollout?.strategy && !memberRollout.strategy.restoredAt) ||
+						Boolean(memberRollout?.deleted && memberRollout.deleted.length > 0) ||
+						Boolean(state.retryPackageOnDeploy) ||
+						Boolean(state.strictRolloutGuard)
+					);
+				});
+				if (shouldLockGuard) {
+					confirmedInProgress = true;
+				}
+			} catch (error) {
+				console.warn(
+					`[release-agent] 预检 ${rollout.entry.namespace}/${rollout.entry.deployment} 批次滚动状态失败:`,
+					error instanceof Error ? error.message : error,
+				);
+			}
+		}
 
 		while (this.now().getTime() <= deadline) {
 			const childJobs = await this.childJobs(project, pipelineId);
 			const result = deployState(childJobs, jobs);
 			if (result.kind === "failed") {
-				return { kind: "failed", jobs: latestJobsByName(childJobs).filter((job) => result.jobs.includes(job.name)) };
+				let restoreWarning: string | undefined;
+				if (rollout && this.deps.ack) {
+					const restored = await this.restoreRolloutStrategyIfNeeded(project, rollout, "部署校验失败", {
+						clearIfUnapplied: tracker.switchFailed && !tracker.observedTemporary,
+					});
+					if (restored.kind === "failed" || restored.kind === "skipped_readonly") {
+						restoreWarning = restored.reason;
+					}
+				}
+				return {
+					kind: "failed",
+					jobs: latestJobsByName(childJobs).filter((job) => result.jobs.includes(job.name)),
+					...(restoreWarning ? { restoreWarning } : {}),
+				};
 			}
 			if (result.kind === "done") verifyDone = true;
 			if (!rollout || !this.deps.ack) {
@@ -2293,8 +2419,8 @@ export class Orchestrator {
 					`[release-agent] 读取 ${entry.namespace}/${entry.deployment} 滚动发布现场失败:`,
 					error instanceof Error ? error.message : error,
 				);
-				// 从未确认过新版未就绪时保持既有降级策略,不因 Workbench 故障阻塞部署校验;
-				// 一旦已确认新版未全量就绪,绝不因后续瞬态读取失败提前放行进入观察期
+				// 从未确认过新版未就绪(且非重试/未携带策略 WAL)时保持既有降级策略,不因 Workbench 故障阻塞部署校验;
+				// 一旦已锁定新版就绪守卫,绝不因后续瞬态读取失败提前放行进入观察期
 				if (result.kind === "done" && !confirmedInProgress) return { kind: "done" };
 			}
 
@@ -2305,18 +2431,63 @@ export class Orchestrator {
 					pods: snapshot.pods,
 					marker,
 				});
-				if (result.kind === "done") {
-					if (assessment.state === "complete") return { kind: "done" };
-					if (assessment.state === "inconclusive" && !confirmedInProgress) return { kind: "done" };
+				if (
+					result.kind === "done" &&
+					(assessment.state === "complete" || (assessment.state === "inconclusive" && !confirmedInProgress))
+				) {
+					const restoreOutcome = await this.restoreRolloutStrategyIfNeeded(
+						project,
+						rollout,
+						assessment.state === "complete" ? "新版副本已全量就绪" : "未发现活跃旧滚动",
+						{
+							preloadedSnapshot: snapshot,
+							clearIfUnapplied: tracker.switchFailed && !tracker.observedTemporary,
+							updateDeployResult: true,
+						},
+					);
+					if (
+						restoreOutcome.kind === "noop" ||
+						restoreOutcome.kind === "restored" ||
+						restoreOutcome.kind === "cleared_unapplied" ||
+						restoreOutcome.kind === "skipped_conflict"
+					) {
+						return { kind: "done" };
+					}
+					if (restoreOutcome.kind === "skipped_readonly") return { kind: "aborted" };
+					// 恢复遇 Workbench 瞬态失败:留在部署轮询内重试至 deadline,绝不带临时 0/1 策略放行
+					confirmedInProgress = true;
+					readyAwaitingRestore = assessment.state === "complete";
+					pendingRestoreError = restoreOutcome.reason;
+					const retryMessage = `新版副本已全量就绪,恢复 ${entry.namespace}/${entry.deployment} 原滚动策略失败,稍后自动重试`;
+					if (retryMessage !== lastProgressMessage) {
+						lastProgressMessage = retryMessage;
+						await this.updateDeployProgress(project, iids, retryMessage);
+					}
+					const members = await this.loadMembers(project, iids);
+					if (members.some((member) => member.state.status !== "deploying")) return { kind: "aborted" };
+					await this.sleep(this.timings.pollMs);
+					continue;
 				}
 				if (assessment.state === "in_progress") {
 					confirmedInProgress = true;
+					readyAwaitingRestore = false;
 					lastAssessment = assessment;
 				}
-				const recoverOutcome = await this.recoverRollout(project, rollout, snapshot);
-				if (recoverOutcome === "aborted") return { kind: "aborted" };
+				const recoverOutcome = await this.recoverRollout(project, rollout, snapshot, tracker);
+				if (recoverOutcome === "aborted") {
+					await this.restoreRolloutStrategyIfNeeded(project, rollout, "上线状态已变更", {
+						preloadedSnapshot: snapshot,
+						clearIfUnapplied: tracker.switchFailed && !tracker.observedTemporary,
+					});
+					return { kind: "aborted" };
+				}
 				if (result.kind === "done" && recoverOutcome === "noop" && lastAssessment) {
-					const progressMessage = formatRolloutWaitProgress(entry.namespace, entry.deployment, lastAssessment);
+					const progressMessage = formatRolloutWaitProgress(
+						entry.namespace,
+						entry.deployment,
+						lastAssessment,
+						tracker.observedTemporary,
+					);
 					if (progressMessage !== lastProgressMessage) {
 						lastProgressMessage = progressMessage;
 						await this.updateDeployProgress(project, iids, progressMessage);
@@ -2325,18 +2496,65 @@ export class Orchestrator {
 			} else {
 				// 无论 waiting 还是 done,只要快照读取失败就复核批次是否已被人工中止/推迟,及时释放同仓串行队列
 				const members = await this.loadMembers(project, iids);
-				if (members.some((member) => member.state.status !== "deploying")) return { kind: "aborted" };
+				if (members.some((member) => member.state.status !== "deploying")) {
+					await this.restoreRolloutStrategyIfNeeded(project, rollout, "上线状态已变更", {
+						clearIfUnapplied: tracker.switchFailed && !tracker.observedTemporary,
+					});
+					return { kind: "aborted" };
+				}
 			}
 			await this.sleep(this.timings.pollMs);
 		}
+
+		let restoreWarning: string | undefined;
+		if (rollout && this.deps.ack) {
+			const restored = await this.restoreRolloutStrategyIfNeeded(
+				project,
+				rollout,
+				readyAwaitingRestore ? "新版副本已全量就绪(超时收口恢复)" : "部署等待超时",
+				{
+					clearIfUnapplied: tracker.switchFailed && !tracker.observedTemporary,
+					updateDeployResult: readyAwaitingRestore,
+				},
+			);
+			if (
+				readyAwaitingRestore &&
+				verifyDone &&
+				(restored.kind === "noop" ||
+					restored.kind === "restored" ||
+					restored.kind === "cleared_unapplied" ||
+					restored.kind === "skipped_conflict")
+			) {
+				return { kind: "done" };
+			}
+			if (restored.kind === "skipped_readonly" && readyAwaitingRestore) return { kind: "aborted" };
+			if (restored.kind === "failed" || restored.kind === "skipped_readonly") {
+				restoreWarning = restored.reason;
+			}
+		}
+
+		if (readyAwaitingRestore && rollout) {
+			const { entry } = rollout;
+			return {
+				kind: "timeout",
+				reason: `新版副本已全量就绪,但自动恢复 ${entry.namespace}/${entry.deployment} 原滚动策略失败:${restoreWarning ?? pendingRestoreError ?? "未知错误"},请人工核对并恢复滚动策略`,
+			};
+		}
+		const warningSuffix = restoreWarning ? `;⚠️ 自动恢复原滚动策略失败(${restoreWarning}),请人工核对并恢复` : "";
 		if (confirmedInProgress && rollout && lastAssessment) {
 			const { entry } = rollout;
 			const detail = `${entry.namespace}/${entry.deployment} 新版本当前 ${lastAssessment.newReady}/${lastAssessment.replicas} 副本就绪(${formatRolloutCounters(lastAssessment)})`;
 			return {
 				kind: "timeout",
 				reason: verifyDone
-					? `部署校验已通过,但 ${entry.namespace}/${entry.deployment} 新版本在时限内仅 ${lastAssessment.newReady}/${lastAssessment.replicas} 副本就绪(${formatRolloutCounters(lastAssessment)})`
-					: `部署超时:${jobs.join("、")} 的 verify job 在时限内没有完成(${detail})`,
+					? `部署校验已通过,但 ${entry.namespace}/${entry.deployment} 新版本在时限内仅 ${lastAssessment.newReady}/${lastAssessment.replicas} 副本就绪(${formatRolloutCounters(lastAssessment)})${warningSuffix}`
+					: `部署超时:${jobs.join("、")} 的 verify job 在时限内没有完成(${detail})${warningSuffix}`,
+			};
+		}
+		if (restoreWarning) {
+			return {
+				kind: "timeout",
+				reason: `部署超时:${jobs.join("、")} 的 verify job 在时限内没有完成${warningSuffix}`,
 			};
 		}
 		return { kind: "timeout" };
@@ -2359,107 +2577,163 @@ export class Orchestrator {
 	}
 
 	/**
-	 * 滚动发布卡 Pending 时删除一个旧 Pod(PRD R18)
+	 * 滚动发布卡 Pending 时临时切换为 maxSurge=0/maxUnavailable=1 策略(PRD R18)
 	 *
-	 * 判定见 planRolloutRecovery;ack.py 删除前还会再校验一遍。先把删除记进面板状态再删:
-	 * 进程在两步之间中断时宁可少删,不会因为漏记而多删一个。写记账与写失败结果行前均在状态锁内复核
-	 * `status === "deploying"`,防止并发覆盖审批人人工推迟或中止状态。
+	 * 判定见 planRolloutStrategySwitch;先在状态锁内落盘原策略 WAL 再执行 ack.py set-strategy,
+	 * 覆盖写前记账后重启与切换瞬态失败两类场景(按现网完整策略精确核对,绝不误认人工策略),
+	 * 队列排队前经 beforeRun 复核 execute 开关与 deploying 状态,取消时按 appliedAt 精确撤销 WAL。
 	 *
-	 * @param preloadedSnapshot 可选:由 waitForDeploy 刚读取的 ACK 快照,复用以减少 Workbench 串行调用
-	 * @returns `"acted"` 已尝试删 Pod / `"aborted"` 批次已离开 deploying / `"noop"` 无需动作
+	 * @param preloadedSnapshot 由 waitForDeploy 刚读取的 ACK 快照,复用以减少 Workbench 串行调用
+	 * @param tracker 本轮 waitForDeploy 内的尝试计数与切换观测状态
+	 * @returns `"acted"` 已尝试切策略 / `"aborted"` 批次已离开 deploying / `"noop"` 无需动作
 	 */
 	private async recoverRollout(
 		project: ProjectConfig,
 		target: RolloutTarget,
-		preloadedSnapshot?: RolloutSnapshot,
+		preloadedSnapshot: RolloutSnapshot,
+		tracker: { switchAttempts: number; observedTemporary: boolean; switchFailed: boolean },
 	): Promise<"acted" | "aborted" | "noop"> {
 		const ack = this.deps.ack;
-		if (!ack) return "noop";
+		const config = this.deps.config();
+		if (!ack || !config.ack || !config.features.execute) return "noop";
 		const { entry, marker, iids } = target;
-		let plan: { pod: string; pending: string } | undefined;
+		let loaded: BatchMember[];
 		let lead: BatchMember | undefined;
-		let previous: Array<{ pod: string; pending: string; at: string }> = [];
+		let existing: RolloutRecord | undefined;
 		try {
-			const loaded = await this.loadMembers(project, iids);
+			loaded = await this.loadMembers(project, iids);
 			lead = loaded.at(-1);
 			if (!lead) return "noop";
 			if (loaded.some((member) => member.state.status !== "deploying")) return "aborted";
 			const reconciled = reconcileBatchMembers(loaded, batchJobs(lead.state));
 			const rolloutState = reconciled.ok ? reconciled.rollout : lead.state.rollout;
-			previous = rolloutState?.deployment === entry.deployment ? rolloutState.deleted : [];
-			const snapshot = preloadedSnapshot ?? (await ack.rolloutSnapshot(entry.namespace, entry.deployment));
-			plan = planRolloutRecovery({
-				deployment: entry.deployment,
-				replicas: snapshot.replicas,
-				pods: snapshot.pods,
-				marker,
-				pendingMinutes: entry.pendingMinutes,
-				deleted: previous,
-				now: this.now().getTime(),
-			});
+			existing = rolloutState?.deployment === entry.deployment ? rolloutState : undefined;
 		} catch (error) {
 			console.warn(
-				`[release-agent] 读取 ${entry.namespace}/${entry.deployment} 滚动发布现场失败:`,
+				`[release-agent] 读取 ${entry.namespace}/${entry.deployment} 批次滚动状态失败:`,
 				error instanceof Error ? error.message : error,
 			);
 			return "noop";
 		}
-		if (!plan) return "noop";
-		const at = this.now().toISOString();
-		const deleted = [...previous, { pod: plan.pod, pending: plan.pending, at }];
-		const text = `新 Pod ${plan.pending} Pending 超过 ${entry.pendingMinutes} 分钟,已自动删除旧 Pod ${plan.pod}`;
-		const recordedResult = resultLine(at, "🔁", text);
-		const recorded = await this.updateBatch(
-			project,
-			iids,
-			(current) => ({
-				...current,
-				rollout: { deployment: entry.deployment, deleted },
-				result: recordedResult,
-			}),
-			undefined,
-			[],
-			(current) => current.status === "deploying",
-		);
-		if (!recorded) return "aborted";
+
+		const liveStrategy = preloadedSnapshot.strategy ?? defaultDeploymentStrategy();
+		const activeStrategy = existing?.strategy && !existing.strategy.restoredAt ? existing.strategy : undefined;
+
+		let strategyRecord: RolloutStrategyRecord;
+		let recordedResult: string | undefined;
+
+		if (activeStrategy) {
+			if (sameRollingUpdateStrategy(liveStrategy, activeStrategy.temporary)) {
+				tracker.observedTemporary = true;
+				tracker.switchFailed = false;
+				return "noop";
+			}
+			// 既不是原策略也不是临时策略,说明运维或外部已调整策略,绝不覆盖
+			if (!sameRollingUpdateStrategy(liveStrategy, activeStrategy.original)) return "noop";
+			// 现网仍为 original:覆盖 WAL 落盘后重启或上次切换未落地的场景,复核 Pod 条件并在上限内复用原 WAL 重试
+			if (tracker.switchAttempts >= MAX_STRATEGY_SWITCH_ATTEMPTS) return "noop";
+			const retryPlan = planRolloutStrategySwitch({
+				deployment: entry.deployment,
+				replicas: preloadedSnapshot.replicas,
+				strategy: preloadedSnapshot.strategy,
+				pods: preloadedSnapshot.pods,
+				marker,
+				pendingMinutes: entry.pendingMinutes,
+				strategyRecord: activeStrategy,
+				ignoreActiveStrategy: true,
+				now: this.now().getTime(),
+			});
+			if (!retryPlan) return "noop";
+			strategyRecord = activeStrategy;
+		} else {
+			if (tracker.switchAttempts >= MAX_STRATEGY_SWITCH_ATTEMPTS) return "noop";
+			const plan = planRolloutStrategySwitch({
+				deployment: entry.deployment,
+				replicas: preloadedSnapshot.replicas,
+				strategy: preloadedSnapshot.strategy,
+				pods: preloadedSnapshot.pods,
+				marker,
+				pendingMinutes: entry.pendingMinutes,
+				strategyRecord: existing?.strategy,
+				now: this.now().getTime(),
+			});
+			if (!plan) return "noop";
+			const at = this.now().toISOString();
+			strategyRecord = {
+				original: plan.original,
+				temporary: plan.target,
+				pending: plan.pending,
+				appliedAt: at,
+			};
+			const origPair = formatStrategyPair(plan.original);
+			const tempPair = formatStrategyPair(plan.target);
+			const text = `新 Pod ${plan.pending} Pending 超过 ${entry.pendingMinutes} 分钟,已临时调整 ${entry.deployment} 滚动策略为 ${tempPair}(原 ${origPair})`;
+			recordedResult = resultLine(at, "🔁", text);
+			const recorded = await this.updateBatch(
+				project,
+				iids,
+				(current) => {
+					const currentRollout = current.rollout?.deployment === entry.deployment ? current.rollout : undefined;
+					return {
+						...current,
+						rollout: {
+							deployment: entry.deployment,
+							...(currentRollout?.deleted?.length ? { deleted: currentRollout.deleted } : {}),
+							strategy: strategyRecord,
+						},
+						result: recordedResult as string,
+					};
+				},
+				undefined,
+				[],
+				(current) => current.status === "deploying",
+			);
+			if (!recorded) return "aborted";
+		}
+
+		tracker.switchAttempts++;
+		const appliedAt = strategyRecord.appliedAt;
+		const origPair = formatStrategyPair(strategyRecord.original);
+		const tempPair = formatStrategyPair(strategyRecord.temporary);
+		const text = `新 Pod ${strategyRecord.pending} Pending 超过 ${entry.pendingMinutes} 分钟,已临时调整 ${entry.deployment} 滚动策略为 ${tempPair}(原 ${origPair})`;
 		try {
-			const executed = await ack.deletePod(
+			const executed = await ack.setStrategy(
 				{
 					namespace: entry.namespace,
 					deployment: entry.deployment,
-					pod: plan.pod,
-					marker,
-					pendingMinutes: entry.pendingMinutes,
+					maxSurge: strategyRecord.temporary.maxSurge,
+					maxUnavailable: strategyRecord.temporary.maxUnavailable,
 				},
 				{
-					// 在共享 ACK 串行队列真正启动 ack.py 前再次核验批次仍处于 deploying,覆盖排队等待窗口内的人工中止/推迟
+					// 在共享 ACK 串行队列真正启动 ack.py 前再次核验 execute 开关与批次 deploying 状态
 					beforeRun: async () => {
+						if (!this.deps.config().features.execute) return false;
 						const currentMembers = await this.loadMembers(project, iids);
-						return currentMembers.length > 0 && currentMembers.every((member) => member.state.status === "deploying");
+						// 异步读取成员完成后紧邻命令启动再复核一次 execute,关闭热更新只读开关的异步竞态窗口
+						if (!this.deps.config().features.execute) return false;
+						return (
+							currentMembers.length > 0 &&
+							currentMembers.every(
+								(member) =>
+									member.state.status === "deploying" &&
+									member.state.rollout?.deployment === entry.deployment &&
+									member.state.rollout.strategy?.appliedAt === appliedAt &&
+									!member.state.rollout.strategy.restoredAt,
+							)
+						);
 					},
 				},
 			);
 			if (!executed) {
-				// 仅当 beforeRun 在启动 ack.py 之前明确取消执行时撤销本次未执行的删除记账,避免后续恢复上线额度被虚耗;
-				// 仅清理当前这条未执行记录(若结果行仍是本次预记文案一并更新,绝不覆盖审批人已写入的 status / result / recovery)
-				await this.updateBatch(project, iids, (current) => {
-					if (!current.rollout || current.rollout.deployment !== entry.deployment) return current;
-					const remaining = current.rollout.deleted.filter(
-						(item) => !(item.pod === plan.pod && item.pending === plan.pending && item.at === at),
-					);
-					return {
-						...current,
-						rollout: remaining.length > 0 ? { deployment: entry.deployment, deleted: remaining } : undefined,
-						...(current.result === recordedResult
-							? { result: resultLine(this.now().toISOString(), "⏸️", "上线状态已变更,已取消待执行的删 Pod 操作") }
-							: {}),
-					};
-				});
-				return "aborted";
+				// 仅当 beforeRun 在启动 ack.py 之前取消执行时撤销本次未落地的策略 WAL,保留历史 deleted 且不覆盖审批人写入
+				await this.revokeRolloutStrategyWal(project, iids, entry.deployment, appliedAt, recordedResult);
+				const currentMembers = await this.loadMembers(project, iids);
+				return currentMembers.some((member) => member.state.status !== "deploying") ? "aborted" : "noop";
 			}
 		} catch (error) {
+			tracker.switchFailed = true;
 			const reason = error instanceof Error ? error.message : String(error);
-			console.warn(`[release-agent] 自动删除旧 Pod ${plan.pod} 失败:`, reason);
+			console.warn(`[release-agent] 自动调整 ${entry.namespace}/${entry.deployment} 滚动策略失败:`, reason);
 			await this.updateBatch(
 				project,
 				iids,
@@ -2468,7 +2742,7 @@ export class Orchestrator {
 					result: resultLine(
 						this.now().toISOString(),
 						"⚠️",
-						`新 Pod ${plan.pending} 一直 Pending,自动删除旧 Pod ${plan.pod} 失败:${reason.slice(0, 300)};继续等部署校验,超时按失败处理`,
+						`新 Pod ${strategyRecord.pending} 一直 Pending,自动调整滚动策略(${tempPair})失败:${reason.slice(0, 300)};继续等部署校验`,
 					),
 				}),
 				undefined,
@@ -2477,9 +2751,12 @@ export class Orchestrator {
 			);
 			return "acted";
 		}
-		const config = this.deps.config();
-		const approvers = config.approvers
-			.map((id) => config.members[String(id)]?.dingtalkUserId)
+
+		tracker.observedTemporary = true;
+		tracker.switchFailed = false;
+		const latestConfig = this.deps.config();
+		const approvers = latestConfig.approvers
+			.map((id) => latestConfig.members[String(id)]?.dingtalkUserId)
 			.filter((id): id is string => !!id);
 		const { mr } = lead;
 		await this.deps.notifier
@@ -2492,17 +2769,271 @@ export class Orchestrator {
 						title: mr.title,
 						webUrl: mr.webUrl,
 						authorName: mr.authorName,
-						statusUrl: mrStatusUrl(config.statusUrl, project.path, mr.iid),
-						owner: `审批人 ${this.approverNames(config)}（已自动删旧 Pod，请关注部署进度）`,
+						statusUrl: mrStatusUrl(latestConfig.statusUrl, project.path, mr.iid),
+						owner: `审批人 ${this.approverNames(latestConfig)}（已临时调整滚动策略，新版全量就绪后自动恢复）`,
 					},
-					[`${entry.namespace}/${entry.deployment}:${text}`, "继续等部署校验;新 Pod Running 前不会再删第二个"],
+					[
+						`${entry.namespace}/${entry.deployment}:${text}`,
+						`滚动期间由 K8s 控制器原生逐个排流并保底 1 个 Ready 副本,完成后自动恢复为 ${origPair}`,
+					],
 					approvers,
 				),
 			)
 			.catch((error: unknown) =>
-				console.warn("[release-agent] 自动删 Pod 通知发送失败:", error instanceof Error ? error.message : error),
+				console.warn("[release-agent] 自动调整滚动策略通知发送失败:", error instanceof Error ? error.message : error),
 			);
 		return "acted";
+	}
+
+	/**
+	 * 撤销尚未启动 ack.py 或确认未落地的策略切换 WAL(仅按 appliedAt 精准匹配,保留历史 deleted 且不覆盖审批人结果行)
+	 */
+	private async revokeRolloutStrategyWal(
+		project: ProjectConfig,
+		iids: number[],
+		deployment: string,
+		appliedAt: string,
+		recordedResult?: string,
+	): Promise<void> {
+		await this.updateBatch(project, iids, (current) => {
+			const rollout = current.rollout;
+			if (
+				!rollout ||
+				rollout.deployment !== deployment ||
+				rollout.strategy?.appliedAt !== appliedAt ||
+				rollout.strategy.restoredAt
+			) {
+				return current;
+			}
+			const nextRollout = rollout.deleted?.length ? { deployment, deleted: rollout.deleted } : undefined;
+			return {
+				...current,
+				rollout: nextRollout,
+				...(recordedResult && current.result === recordedResult
+					? { result: resultLine(this.now().toISOString(), "⏸️", "上线状态已变更,已取消待执行的滚动策略调整") }
+					: {}),
+			};
+		});
+	}
+
+	/**
+	 * 条件恢复 Deployment 原始滚动策略(三态核对:等于原策略幂等收口、等于临时策略执行恢复、等于第三策略保留现网记冲突)
+	 *
+	 * 所有写入均受 features.execute 开关守卫;写回严格按 appliedAt 核对记录归属,非 deploying 态绝不覆盖审批人写入的 status/result/recovery。
+	 */
+	private async restoreRolloutStrategyIfNeeded(
+		project: ProjectConfig,
+		target: { entry: Pick<RolloutRecoveryConfig, "namespace" | "deployment">; iids: number[] },
+		triggerReason: string,
+		options?: {
+			preloadedSnapshot?: RolloutSnapshot;
+			clearIfUnapplied?: boolean;
+			updateDeployResult?: boolean;
+			/** 后台恢复任务绑定调度时的 appliedAt,避免误处理新批次或新切换记录 */
+			expectedAppliedAt?: string;
+			/** 后台恢复任务要求批次仍处于非 deploying 态;若已重试上线重进 deploying 则立即放弃交由部署循环管理 */
+			requireNonDeploying?: boolean;
+		},
+	): Promise<
+		| { kind: "noop" }
+		| { kind: "restored"; summary: string }
+		| { kind: "cleared_unapplied" }
+		| { kind: "skipped_conflict"; reason: string }
+		| { kind: "skipped_readonly"; reason: string }
+		| { kind: "failed"; reason: string }
+	> {
+		const ack = this.deps.ack;
+		const config = this.deps.config();
+		if (!ack || !config.ack) return { kind: "noop" };
+		const { entry, iids } = target;
+		let active: RolloutStrategyRecord | undefined;
+		try {
+			const loaded = await this.loadMembers(project, iids);
+			const lead = loaded.at(-1);
+			if (!lead) return { kind: "noop" };
+			if (options?.requireNonDeploying && loaded.some((member) => member.state.status === "deploying")) {
+				return { kind: "noop" };
+			}
+			const reconciled = reconcileBatchMembers(loaded, batchJobs(lead.state));
+			const rolloutState = reconciled.ok ? reconciled.rollout : lead.state.rollout;
+			if (rolloutState?.deployment === entry.deployment && rolloutState.strategy && !rolloutState.strategy.restoredAt) {
+				if (options?.expectedAppliedAt && rolloutState.strategy.appliedAt !== options.expectedAppliedAt) {
+					return { kind: "noop" };
+				}
+				active = rolloutState.strategy;
+			}
+		} catch (error) {
+			const reason = error instanceof Error ? error.message : String(error);
+			console.warn(`[release-agent] 读取 ${entry.namespace}/${entry.deployment} 策略恢复状态失败:`, reason);
+			return { kind: "failed", reason: `读取批次策略状态失败:${reason}` };
+		}
+		if (!active) return { kind: "noop" };
+
+		const origPair = formatStrategyPair(active.original);
+		const tempPair = formatStrategyPair(active.temporary);
+		if (!config.features.execute) {
+			const reason = `只读试运行模式(features.execute=false),跳过恢复 ${entry.namespace}/${entry.deployment} 原滚动策略(${origPair})`;
+			console.warn(`[release-agent] ${reason}`);
+			return { kind: "skipped_readonly", reason };
+		}
+
+		let snapshot: RolloutSnapshot;
+		try {
+			snapshot = options?.preloadedSnapshot ?? (await ack.rolloutSnapshot(entry.namespace, entry.deployment));
+		} catch (error) {
+			const reason = error instanceof Error ? error.message : String(error);
+			console.warn(`[release-agent] 恢复前读取 ${entry.namespace}/${entry.deployment} 现网策略失败:`, reason);
+			return { kind: "failed", reason: `读取现网策略失败:${reason}` };
+		}
+
+		const live = snapshot.strategy ?? defaultDeploymentStrategy();
+		const appliedAt = active.appliedAt;
+		const canCloseCurrent = (current: PanelState): boolean =>
+			(!options?.requireNonDeploying || current.status !== "deploying") &&
+			current.rollout?.deployment === entry.deployment &&
+			current.rollout.strategy?.appliedAt === appliedAt &&
+			!current.rollout.strategy.restoredAt;
+
+		// 1. 现网已精确等于 original:未曾落地时撤销 WAL,否则幂等补写 restoredAt
+		if (sameRollingUpdateStrategy(live, active.original)) {
+			if (options?.clearIfUnapplied) {
+				await this.revokeRolloutStrategyWal(project, iids, entry.deployment, appliedAt);
+				return { kind: "cleared_unapplied" };
+			}
+			const restoredAt = this.now().toISOString();
+			await this.updateBatch(project, iids, (current) => {
+				if (!canCloseCurrent(current) || !current.rollout?.strategy) return current;
+				return {
+					...current,
+					rollout: {
+						...current.rollout,
+						strategy: { ...current.rollout.strategy, restoredAt },
+					},
+				};
+			});
+			return { kind: "restored", summary: `现网已为原滚动策略 ${origPair}` };
+		}
+
+		// 2. 现网既不等于 original 也不等于 temporary:说明运维或外部已改写策略,保留现网不覆盖并记录冲突收口
+		if (!sameRollingUpdateStrategy(live, active.temporary)) {
+			const liveDesc = formatDeploymentStrategy(live);
+			const skipReason = `现网策略为 ${liveDesc},非临时策略 ${tempPair}`;
+			console.warn(`[release-agent] ${entry.namespace}/${entry.deployment} 恢复策略跳过(${skipReason}),保留现网不覆盖`);
+			const restoredAt = this.now().toISOString();
+			await this.updateBatch(project, iids, (current) => {
+				if (!canCloseCurrent(current) || !current.rollout?.strategy) return current;
+				return {
+					...current,
+					rollout: {
+						...current.rollout,
+						strategy: { ...current.rollout.strategy, restoredAt, restoreSkippedReason: skipReason },
+					},
+				};
+			});
+			return { kind: "skipped_conflict", reason: skipReason };
+		}
+
+		// 3. 现网精确等于 temporary:执行条件恢复回 original
+		try {
+			const executed = await ack.setStrategy(
+				{
+					namespace: entry.namespace,
+					deployment: entry.deployment,
+					maxSurge: active.original.maxSurge,
+					maxUnavailable: active.original.maxUnavailable,
+				},
+				{
+					// 在串行队列真正启动 ack.py 前复核 execute 开关、同条 WAL 仍未恢复,以及后台恢复未与重试部署冲突
+					beforeRun: async () => {
+						if (!this.deps.config().features.execute) return false;
+						const currentMembers = await this.loadMembers(project, iids);
+						if (!this.deps.config().features.execute) return false;
+						if (options?.requireNonDeploying && currentMembers.some((member) => member.state.status === "deploying")) {
+							return false;
+						}
+						return currentMembers.some(
+							(member) =>
+								member.state.rollout?.deployment === entry.deployment &&
+								member.state.rollout.strategy?.appliedAt === appliedAt &&
+								!member.state.rollout.strategy.restoredAt,
+						);
+					},
+				},
+			);
+			if (!executed) {
+				if (!this.deps.config().features.execute) {
+					return {
+						kind: "skipped_readonly",
+						reason: `只读试运行模式(features.execute=false),已取消恢复 ${entry.namespace}/${entry.deployment} 原滚动策略(${origPair})`,
+					};
+				}
+				return { kind: "noop" };
+			}
+		} catch (error) {
+			const reason = error instanceof Error ? error.message : String(error);
+			console.warn(`[release-agent] 自动恢复 ${entry.namespace}/${entry.deployment} 原滚动策略(${origPair})失败:`, reason);
+			return { kind: "failed", reason };
+		}
+
+		const restoredAt = this.now().toISOString();
+		const summary = `已恢复 ${entry.namespace}/${entry.deployment} 原滚动策略(${origPair},${triggerReason})`;
+		await this.updateBatch(project, iids, (current) => {
+			if (
+				current.rollout?.deployment !== entry.deployment ||
+				current.rollout.strategy?.appliedAt !== appliedAt ||
+				current.rollout.strategy.restoredAt
+			) {
+				return current;
+			}
+			return {
+				...current,
+				rollout: {
+					...current.rollout,
+					strategy: { ...current.rollout.strategy, restoredAt },
+				},
+				...(options?.updateDeployResult && current.status === "deploying"
+					? { result: resultLine(restoredAt, "🔁", summary) }
+					: {}),
+			};
+		});
+		console.info(`[release-agent] ${summary}`);
+		return { kind: "restored", summary };
+	}
+
+	/**
+	 * 锁外排队执行非部署态遗留临时滚动策略的条件恢复(用于重启对账、人工中止/推迟与人工收口)
+	 *
+	 * 绑定调度时刻的 appliedAt 与 requireNonDeploying,若排队期间批次经「重试上线」重进 deploying 则立即让位。
+	 */
+	private scheduleStrategyRestore(
+		project: ProjectConfig,
+		iids: number[],
+		deployment: string,
+		appliedAt: string,
+		triggerReason: string,
+	): void {
+		const config = this.deps.config();
+		const entry = config.rolloutRecovery.find((item) => item.project === project.path && item.deployment === deployment);
+		if (!entry || !this.deps.ack || !config.ack) return;
+		if (!config.features.execute) {
+			console.warn(
+				`[release-agent] 只读试运行模式(features.execute=false),跳过后台恢复 ${entry.namespace}/${entry.deployment} 滚动策略(${triggerReason})`,
+			);
+			return;
+		}
+		const key = `${project.path}#${deployment}#${appliedAt}#${iids.join(",")}`;
+		if (this.pendingStrategyRestores.has(key)) return;
+		this.pendingStrategyRestores.add(key);
+		void this.rolloutRestoreLane.push(async () => {
+			try {
+				await this.restoreRolloutStrategyIfNeeded(project, { entry, iids }, triggerReason, {
+					expectedAppliedAt: appliedAt,
+					requireNonDeploying: true,
+				});
+			} finally {
+				this.pendingStrategyRestores.delete(key);
+			}
+		});
 	}
 
 	// ---------- 状态变更 ----------
@@ -2840,10 +3371,14 @@ export class Orchestrator {
 		recovery?: string,
 	): Promise<void> {
 		const detail = recovery ? [text, `恢复条件:${recovery}`] : [text];
+		let unrestored: { deployment: string; appliedAt: string } | undefined;
 		await this.updateBatch(
 			project,
 			iids,
 			(current) => {
+				if (current.rollout?.strategy && !current.rollout.strategy.restoredAt) {
+					unrestored = { deployment: current.rollout.deployment, appliedAt: current.rollout.strategy.appliedAt };
+				}
 				// 在状态锁内清理旧的跨仓唤醒与检查标记,避免上游并发事件残留旧标记提前放行新定时推迟
 				for (const iid of iids) {
 					const k = this.keyOf(project.path, iid);
@@ -2866,6 +3401,9 @@ export class Orchestrator {
 			"deferred",
 			detail,
 		);
+		if (unrestored) {
+			this.scheduleStrategyRestore(project, iids, unrestored.deployment, unrestored.appliedAt, "上线已推迟");
+		}
 	}
 
 	/**
@@ -3423,6 +3961,8 @@ export class Orchestrator {
 				wait: undefined,
 				waitDeps: undefined,
 				recovery: undefined,
+				retryPackageOnDeploy: undefined,
+				strictRolloutGuard: undefined,
 				...(evidence ? { evidence } : {}),
 				result: resultLine(this.now().toISOString(), "❌", reason),
 			}),
@@ -4343,9 +4883,20 @@ export class Orchestrator {
 										.join("、")}`,
 								);
 							}
-							if (rec.rollout?.deleted.length) {
+							if (rec.rollout?.deleted?.length) {
 								lines.push(
 									`已自动删旧 Pod(${rec.rollout.deployment}):${rec.rollout.deleted.map((d) => `${d.pod}(${shortTime(d.at)})`).join("、")}`,
+								);
+							}
+							if (rec.rollout?.strategy) {
+								const s = rec.rollout.strategy;
+								const statusText = s.restoredAt
+									? s.restoreSkippedReason
+										? `恢复跳过(${s.restoreSkippedReason})`
+										: `已于 ${shortTime(s.restoredAt)} 恢复为 ${formatStrategyPair(s.original)}`
+									: `待恢复为 ${formatStrategyPair(s.original)}`;
+								lines.push(
+									`滚动策略自愈(${rec.rollout.deployment}):${shortTime(s.appliedAt)} 临时切 ${formatStrategyPair(s.temporary)}(${statusText})`,
 								);
 							}
 						} else {
@@ -4744,6 +5295,7 @@ export class Orchestrator {
 		const cleanReason = compactText(reason) || "审批人人工接管";
 		const text = `审批人 ${actorName} 终止自动上线:${cleanReason}`;
 		const now = this.now().toISOString();
+		let unrestored: { deployment: string; appliedAt: string } | undefined;
 		const abortedIids = await this.lock.push(async () => {
 			const config = this.deps.config();
 			const mr = await this.deps.gitlab.getMergeRequest(project.path, iid);
@@ -4757,6 +5309,9 @@ export class Orchestrator {
 				const memberMr = memberIid === iid ? mr : await this.deps.gitlab.getMergeRequest(project.path, memberIid);
 				const current = this.latestState(project.path, memberMr);
 				if (!current) continue;
+				if (current.rollout?.strategy && !current.rollout.strategy.restoredAt) {
+					unrestored = { deployment: current.rollout.deployment, appliedAt: current.rollout.strategy.appliedAt };
+				}
 				const k = this.keyOf(project.path, memberIid);
 				this.nextWaitCheck.delete(k);
 				this.depAlerted.delete(k);
@@ -4770,6 +5325,8 @@ export class Orchestrator {
 						wait: undefined,
 						waitDeps: undefined,
 						recovery: undefined,
+						retryPackageOnDeploy: undefined,
+						strictRolloutGuard: undefined,
 						...(!current.mergeCommitSha ? { approved: undefined, batch: undefined } : {}),
 						result: resultLine(now, "🛑", text),
 						sequence: current.sequence + 1,
@@ -4800,6 +5357,15 @@ export class Orchestrator {
 			}
 			return members.map(({ mr: memberMr }) => memberMr.iid);
 		});
+		if (unrestored) {
+			this.scheduleStrategyRestore(
+				project,
+				abortedIids,
+				unrestored.deployment,
+				unrestored.appliedAt,
+				"审批人手动终止上线",
+			);
+		}
 		this.enqueueRelease(project);
 		return `已终止自动上线(${abortedIids.map((id) => `!${id}`).join("、")}),已释放同仓上线队列`;
 	}
@@ -4895,6 +5461,7 @@ export class Orchestrator {
 				played: hasPlayed ? { ...keptPlayed } : undefined,
 				playedPipelines: hasPipelines ? { ...keptPipelines } : undefined,
 				retryPackageOnDeploy: true,
+				strictRolloutGuard: true,
 				deferUntil: undefined,
 				wait: undefined,
 				waitDeps: undefined,
@@ -4932,7 +5499,7 @@ export class Orchestrator {
 		iid: number,
 		actorLabel: string,
 		reason: string,
-	): Promise<number[]> {
+	): Promise<{ iids: number[]; unrestored?: { deployment: string; appliedAt: string } }> {
 		const config = this.deps.config();
 		if (!config.features.execute) throw new Error("只读试运行期间不支持标记已人工处理");
 		const mr = await this.deps.gitlab.getMergeRequest(project.path, iid);
@@ -4945,12 +5512,16 @@ export class Orchestrator {
 		const cleanReason = compactText(reason) || "已人工完成处理";
 		const text = `${actorLabel}标记已人工处理:${cleanReason}`;
 		const members: BatchMember[] = [];
+		let unrestored: { deployment: string; appliedAt: string } | undefined;
 		for (const memberIid of group) {
 			const memberMr = memberIid === iid ? mr : await this.deps.gitlab.getMergeRequest(project.path, memberIid);
 			const current = this.latestState(project.path, memberMr);
 			if (!current) throw new Error(`批内成员 !${memberIid} 缺少有效面板状态,无法标记已人工处理`);
 			if (current.status !== "failed" || !current.mergeCommitSha) {
 				throw new Error(`批内成员 !${memberIid} 当前状态(${current.status})不支持标记已人工处理`);
+			}
+			if (current.rollout?.strategy && !current.rollout.strategy.restoredAt) {
+				unrestored = { deployment: current.rollout.deployment, appliedAt: current.rollout.strategy.appliedAt };
 			}
 			const k = this.keyOf(project.path, memberIid);
 			this.nextWaitCheck.delete(k);
@@ -4966,6 +5537,7 @@ export class Orchestrator {
 					waitDeps: undefined,
 					recovery: undefined,
 					retryPackageOnDeploy: undefined,
+					strictRolloutGuard: undefined,
 					evidence: undefined,
 					result: resultLine(now, "✅", text),
 					sequence: current.sequence + 1,
@@ -4995,7 +5567,10 @@ export class Orchestrator {
 			}
 		}
 		await this.labelWorkorders(members);
-		return members.map(({ mr: memberMr }) => memberMr.iid);
+		return {
+			iids: members.map(({ mr: memberMr }) => memberMr.iid),
+			...(unrestored ? { unrestored } : {}),
+		};
 	}
 
 	/** 对话入口由审批人标记已合并失败单为已人工处理 */
@@ -5005,8 +5580,17 @@ export class Orchestrator {
 		actorLabel: string,
 		reason: string,
 	): Promise<string> {
-		const iids = await this.lock.push(() => this.resolveFailedLocked(project, iid, actorLabel, reason));
-		return `已将 ${iids.map((id) => `!${id}`).join("、")} 标记为已人工处理(已上线)`;
+		const resolved = await this.lock.push(() => this.resolveFailedLocked(project, iid, actorLabel, reason));
+		if (resolved.unrestored) {
+			this.scheduleStrategyRestore(
+				project,
+				resolved.iids,
+				resolved.unrestored.deployment,
+				resolved.unrestored.appliedAt,
+				"人工收口恢复",
+			);
+		}
+		return `已将 ${resolved.iids.map((id) => `!${id}`).join("、")} 标记为已人工处理(已上线)`;
 	}
 
 	// ---------- 复盘 ----------
@@ -5792,8 +6376,14 @@ function formatRolloutCounters(assessment: RolloutAssessment): string {
 	return parts.join("/");
 }
 
-function formatRolloutWaitProgress(namespace: string, deployment: string, assessment: RolloutAssessment): string {
-	return `部署校验已通过,等待 ${namespace}/${deployment} 新版副本就绪(${assessment.newReady}/${assessment.replicas},${formatRolloutCounters(assessment)})`;
+function formatRolloutWaitProgress(
+	namespace: string,
+	deployment: string,
+	assessment: RolloutAssessment,
+	strategySwitched = false,
+): string {
+	const strategyNote = strategySwitched ? ",已临时切换滚动策略" : "";
+	return `部署校验已通过,等待 ${namespace}/${deployment} 新版副本就绪(${assessment.newReady}/${assessment.replicas},${formatRolloutCounters(assessment)}${strategyNote})`;
 }
 
 /** 合并已读行号区间(闭区间,相邻即合并),用于校验同一版本是否完整覆盖 1..totalLines */
@@ -5838,26 +6428,121 @@ function humanTurnSpecStage(status: PanelState["status"] | undefined): Stage | u
 	}
 }
 
+/** 滚动发布卡 Pending 时自动切换临时策略的计划 */
+export interface RolloutStrategyPlan {
+	/** 现网原 RollingUpdate 策略(恢复时原样还原) */
+	original: RollingUpdateStrategy;
+	/** 临时切换目标策略(maxSurge=0, maxUnavailable=1) */
+	target: RollingUpdateStrategy;
+	/** 触发切换时一直 Pending 的新 Pod */
+	pending: string;
+}
+
+/** 未显式提供策略时按 Kubernetes Deployment 默认值 RollingUpdate(25%/25%) 处理 */
+function defaultDeploymentStrategy(): DeploymentStrategy {
+	return { type: "RollingUpdate", maxSurge: "25%", maxUnavailable: "25%" };
+}
+
+/** 比较两个 RollingUpdate IntOrString 参数在规范化后是否完全一致 */
+function sameStrategyValue(a: StrategyValue, b: StrategyValue): boolean {
+	try {
+		return normalizeStrategyValue(a, "strategy") === normalizeStrategyValue(b, "strategy");
+	} catch {
+		return String(a).trim() === String(b).trim();
+	}
+}
+
 /**
- * 滚动发布卡 Pending 时要删哪个旧 Pod(PRD R18)
+ * 精确比对现网 Deployment 策略与预期 RollingUpdate 策略是否一致
+ *
+ * 恢复前必须精确核对完整策略,避免把运维人工修改的其他策略误判为本服务临时策略并覆盖。
+ *
+ * @param live 现网策略
+ * @param expected 预期 RollingUpdate 参数
+ * @returns 是否完全匹配
+ */
+export function sameRollingUpdateStrategy(live: DeploymentStrategy, expected: RollingUpdateStrategy): boolean {
+	return (
+		live.type === "RollingUpdate" &&
+		sameStrategyValue(live.maxSurge, expected.maxSurge) &&
+		sameStrategyValue(live.maxUnavailable, expected.maxUnavailable)
+	);
+}
+
+/** 按 Kubernetes 规则计算 maxUnavailable 的有效副本数(百分比向下取整) */
+function effectiveMaxUnavailable(value: StrategyValue, replicas: number): number {
+	const normalized = normalizeStrategyValue(value, "maxUnavailable", 100);
+	if (typeof normalized === "number") return normalized;
+	const percent = Number.parseInt(normalized.slice(0, -1), 10);
+	return Math.floor((percent / 100) * replicas);
+}
+
+/** 格式化 RollingUpdate 策略对为紧凑文本(`maxSurge/maxUnavailable`) */
+function formatStrategyPair(strategy: RollingUpdateStrategy): string {
+	return `${strategy.maxSurge}/${strategy.maxUnavailable}`;
+}
+
+/** 格式化 Deployment 完整策略摘要(用于冲突告警与面板展示) */
+function formatDeploymentStrategy(strategy: DeploymentStrategy): string {
+	return strategy.type === "Recreate" ? "Recreate" : `RollingUpdate(${strategy.maxSurge}/${strategy.maxUnavailable})`;
+}
+
+/** 判断两个 RolloutStrategyRecord 是否等价(用于合批对账 needsHeal 判定) */
+function sameRolloutStrategyRecord(
+	a: RolloutStrategyRecord | undefined,
+	b: RolloutStrategyRecord | undefined,
+): boolean {
+	if (!a && !b) return true;
+	if (!a || !b) return false;
+	return (
+		a.appliedAt === b.appliedAt &&
+		a.restoredAt === b.restoredAt &&
+		a.restoreSkippedReason === b.restoreSkippedReason &&
+		a.pending === b.pending &&
+		sameStrategyValue(a.original.maxSurge, b.original.maxSurge) &&
+		sameStrategyValue(a.original.maxUnavailable, b.original.maxUnavailable) &&
+		sameStrategyValue(a.temporary.maxSurge, b.temporary.maxSurge) &&
+		sameStrategyValue(a.temporary.maxUnavailable, b.temporary.maxUnavailable)
+	);
+}
+
+/** 判断新 Pod 是否因资源/节点调度失败而处于 Pending(排除已调度后的 ImagePullBackOff 等容器等待) */
+function isUnschedulablePending(pod: PodSummary): boolean {
+	return (
+		pod.phase === "Pending" &&
+		!pod.deleting &&
+		pod.reasons.some((reason) => reason.startsWith("PodScheduled:Unschedulable"))
+	);
+}
+
+/**
+ * 滚动发布卡 Pending 时是否需要临时切换为 maxSurge=0/maxUnavailable=1 策略(PRD R18)
  *
  * 只看属主是该 Deployment 的 ReplicaSet(`<deployment>-<hash>`,hash 里没有连字符,所以 `xxx-v3` 的 Pod 不算)的 Pod;
- * 镜像含新版本标记的是新 Pod。全部满足才删:有新 Pod Pending 超过 pendingMinutes、有 Running 的旧 Pod、
- * 没有正在删除的旧 Pod、上一次删除时 Pending 的新 Pod 已经 Running、本次发布累计删除数小于副本数减一。
- * 每次只删创建最早的旧 Pod。
+ * 镜像含新版本标记的是新 Pod。全部满足才切策略:副本数 >= 2、当前为 RollingUpdate 且有效 maxUnavailable === 0、
+ * 无未恢复临时策略记录(核对未落地 WAL 时可显式忽略)、存在 Pending 超过 pendingMinutes 且 PodScheduled:Unschedulable 的新 Pod、
+ * 有 Running 未删旧 Pod、无正在删除的旧 Pod、且当前 Ready 副本总数 >= 2(确保切策略后至少保留 1 个 Ready 副本接流)。
  *
- * @returns 要删除的旧 Pod 和当时 Pending 的新 Pod;不需要处理时返回 undefined
+ * @returns 要切换的原策略、目标策略和触发的新 Pod;不需要处理时返回 undefined
  */
-export function planRolloutRecovery(input: {
+export function planRolloutStrategySwitch(input: {
 	deployment: string;
 	replicas: number;
+	strategy?: DeploymentStrategy | undefined;
 	pods: PodSummary[];
 	marker: string;
 	pendingMinutes: number;
-	/** 本次发布已经删除的记录 */
-	deleted: Array<{ pod: string; pending: string }>;
+	/** 已有临时策略记录;未恢复时默认不再重复切换 */
+	strategyRecord?: RolloutStrategyRecord | undefined;
+	/** 核对已有未恢复 WAL(现网仍为 original)时置 true,允许复用原记录重算切换条件 */
+	ignoreActiveStrategy?: boolean | undefined;
 	now: number;
-}): { pod: string; pending: string } | undefined {
+}): RolloutStrategyPlan | undefined {
+	if (input.replicas < 2) return undefined;
+	if (!input.ignoreActiveStrategy && input.strategyRecord && !input.strategyRecord.restoredAt) return undefined;
+	const liveStrategy = input.strategy ?? defaultDeploymentStrategy();
+	if (liveStrategy.type !== "RollingUpdate") return undefined;
+	if (effectiveMaxUnavailable(liveStrategy.maxUnavailable, input.replicas) !== 0) return undefined;
 	const owner = deploymentOwnerPattern(input.deployment);
 	const own = input.pods.filter((pod) => pod.owner !== undefined && owner.test(pod.owner));
 	const isNew = (pod: PodSummary) => pod.images.some((image) => image.includes(input.marker));
@@ -5865,21 +6550,19 @@ export function planRolloutRecovery(input: {
 	const pending = own
 		.filter(
 			(pod) =>
-				isNew(pod) &&
-				pod.phase === "Pending" &&
-				!pod.deleting &&
-				input.now - Date.parse(pod.createdAt) >= input.pendingMinutes * 60_000,
+				isNew(pod) && isUnschedulablePending(pod) && input.now - Date.parse(pod.createdAt) >= input.pendingMinutes * 60_000,
 		)
 		.sort(byCreated);
-	const oldRunning = own.filter((pod) => !isNew(pod) && pod.phase === "Running" && !pod.deleting).sort(byCreated);
-	const [victim] = oldRunning;
 	const [stuck] = pending;
-	if (!victim || !stuck) return undefined;
+	if (!stuck) return undefined;
+	if (!own.some((pod) => !isNew(pod) && pod.phase === "Running" && !pod.deleting)) return undefined;
 	if (own.some((pod) => !isNew(pod) && pod.deleting)) return undefined;
-	if (input.deleted.length >= input.replicas - 1) return undefined;
-	const last = input.deleted.at(-1);
-	if (last && own.find((pod) => pod.name === last.pending)?.phase !== "Running") return undefined;
-	return { pod: victim.name, pending: stuck.name };
+	if (own.filter(isPodReady).length < 2) return undefined;
+	return {
+		original: { maxSurge: liveStrategy.maxSurge, maxUnavailable: liveStrategy.maxUnavailable },
+		target: { ...TEMPORARY_ROLLOUT_STRATEGY },
+		pending: stuck.name,
+	};
 }
 
 /** 卡片对应的阶段:状态离开这个阶段时卡片就结束了 */
@@ -6287,6 +6970,23 @@ function analysisFacts({ iid, sha }: MergeRequest, state: PanelState): string[] 
 					`!${iid} 审批人恢复放行(${state.resumed.actorName}):${state.resumed.reason}${state.resumed.waivedDeps?.length ? `(已豁免前置单:${state.resumed.waivedDeps.join("、")})` : ""}`,
 				]
 			: [];
+	const rolloutFacts: string[] = [];
+	if (state.rollout?.strategy) {
+		const s = state.rollout.strategy;
+		const statusText = s.restoredAt
+			? s.restoreSkippedReason
+				? `恢复跳过(${s.restoreSkippedReason})`
+				: `已于 ${shortTime(s.restoredAt)} 恢复为 ${formatStrategyPair(s.original)}`
+			: `待恢复为 ${formatStrategyPair(s.original)}`;
+		rolloutFacts.push(
+			`!${iid} 滚动策略自愈(${state.rollout.deployment}):${shortTime(s.appliedAt)} 因新 Pod ${s.pending} Pending 临时切 ${formatStrategyPair(s.temporary)}(${statusText})`,
+		);
+	}
+	if (state.rollout?.deleted?.length) {
+		rolloutFacts.push(
+			`!${iid} 历史自动删旧 Pod(${state.rollout.deployment}):${state.rollout.deleted.map((d) => `${d.pod}(${shortTime(d.at)})`).join("、")}`,
+		);
+	}
 	return [
 		...(approved
 			? [
@@ -6297,6 +6997,7 @@ function analysisFacts({ iid, sha }: MergeRequest, state: PanelState): string[] 
 			: []),
 		...resumedFact,
 		...depFacts,
+		...rolloutFacts,
 		...state.analysis.checks
 			.filter((check) => check.level !== "ok")
 			.map((check) => `!${iid} 分析检查:${check.level === "block" ? "⛔" : "⚠️"} ${check.text}`),
@@ -6535,17 +7236,33 @@ export function reconcileBatchMembers(members: BatchMember[], jobs: string[]): B
 			};
 		}
 		const byPod = new Map<string, { pod: string; pending: string; at: string }>();
+		let strategy: RolloutStrategyRecord | undefined;
 		for (const item of rollouts) {
-			for (const entry of item.deleted) {
+			for (const entry of item.deleted ?? []) {
 				const existing = byPod.get(entry.pod);
 				if (!existing || Date.parse(entry.at) < Date.parse(existing.at)) {
 					byPod.set(entry.pod, entry);
 				}
 			}
+			if (item.strategy) {
+				if (!strategy) {
+					strategy = item.strategy;
+				} else {
+					const existingAt = Date.parse(strategy.appliedAt);
+					const candidateAt = Date.parse(item.strategy.appliedAt);
+					if (candidateAt > existingAt) {
+						strategy = item.strategy;
+					} else if (item.strategy.appliedAt === strategy.appliedAt && item.strategy.restoredAt && !strategy.restoredAt) {
+						strategy = item.strategy;
+					}
+				}
+			}
 		}
+		const deleted = [...byPod.values()].sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
 		rollout = {
 			deployment,
-			deleted: [...byPod.values()].sort((a, b) => Date.parse(a.at) - Date.parse(b.at)),
+			...(deleted.length > 0 ? { deleted } : {}),
+			...(strategy ? { strategy } : {}),
 		};
 	}
 
@@ -6565,7 +7282,9 @@ export function reconcileBatchMembers(members: BatchMember[], jobs: string[]): B
 		if (observeSince !== undefined && state.observeSince !== observeSince) return true;
 		if (
 			rollout !== undefined &&
-			(state.rollout?.deployment !== rollout.deployment || (state.rollout?.deleted.length ?? 0) !== rollout.deleted.length)
+			(state.rollout?.deployment !== rollout.deployment ||
+				(state.rollout?.deleted?.length ?? 0) !== (rollout.deleted?.length ?? 0) ||
+				!sameRolloutStrategyRecord(state.rollout?.strategy, rollout.strategy))
 		) {
 			return true;
 		}

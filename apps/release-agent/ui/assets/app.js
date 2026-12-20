@@ -455,12 +455,26 @@
 			: r.mergeOnly
 				? `<p>${i("merge", 17)}<span>仅合并不部署</span><small>合并到目标分支后直接结束，不触发服务发布与线上观察</small></p>`
 				: `<p><small>未选择上线 job</small></p>`;
+		const rolloutStrategyHtml = r.rolloutStrategy
+			? (() => {
+					const s = r.rolloutStrategy;
+					const orig = `${s.original?.maxSurge ?? "?"}/${s.original?.maxUnavailable ?? "?"}`;
+					const temp = `${s.temporary?.maxSurge ?? "?"}/${s.temporary?.maxUnavailable ?? "?"}`;
+					const statusNote = s.restoredAt
+						? s.restoreSkippedReason
+							? `恢复跳过（${s.restoreSkippedReason}）`
+							: `已于 ${time(s.restoredAt, true)} 恢复为 ${orig}`
+						: `待恢复为 ${orig}`;
+					return `<h3>滚动策略自愈</h3><p><span class="mono">${esc(s.deployment)}</span> · ${esc(orig)} → ${esc(temp)}<small>${time(s.appliedAt, true)} · 新 Pod ${esc(s.pending)} Pending · ${esc(statusNote)}</small></p>`;
+				})()
+			: "";
 		return `<div class="card job-panel">
     <h3>上线任务</h3>${jobsHtml}
     ${r.dependsOn?.length ? `<h3>前置依赖</h3>${r.dependsOn.map(depLine).join("")}` : ""}
     ${r.status === "deferred" && r.waitDeps?.length ? `<h3>当前等待前置单</h3>${r.waitDeps.map(depLine).join("")}` : ""}
     ${r.wait ? `<h3>等待条件</h3><p>${esc(r.wait.reason)} · 截止 ${time(r.wait.deadline, true)}</p>` : ""}
-    ${r.rollout?.length ? `<h3>自动删除的旧 Pod</h3>${r.rollout.map((x) => `<p>${esc(x.pod)}<small>${time(x.at, true)} · 新 Pod ${esc(x.pending)} 一直 Pending</small></p>`).join("")}` : ""}
+    ${rolloutStrategyHtml}
+    ${r.rollout?.length ? `<h3>历史自动删除旧 Pod</h3>${r.rollout.map((x) => `<p>${esc(x.pod)}<small>${time(x.at, true)} · 新 Pod ${esc(x.pending)} 一直 Pending</small></p>`).join("")}` : ""}
   </div>`;
 	};
 

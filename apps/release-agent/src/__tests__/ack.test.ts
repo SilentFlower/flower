@@ -655,34 +655,125 @@ describe("ACK 只读查询", () => {
 		expect(peak).toBe(1);
 	});
 
-	it("deletePod 的 beforeRun 在串行队列排队结束后返回 false 时跳过 ack.py 执行", async () => {
-		const { calls, run } = fakeRun("{}");
+	it("rolloutSnapshot 正确解析显式 RollingUpdate、默认 25%/25% 与 Recreate 策略", async () => {
+		const podList = JSON.stringify([]);
+		const runWithStrategy = (strategy?: unknown) => {
+			let idx = 0;
+			const reader = createAckReader(
+				() => ack,
+				async () => {
+					idx++;
+					if (idx === 1) {
+						return JSON.stringify({
+							spec: { replicas: 2, ...(strategy !== undefined ? { strategy } : {}) },
+						});
+					}
+					return podList;
+				},
+			);
+			return reader.rolloutSnapshot("xhgj-ai", "ai-xhgj-workflow");
+		};
+		expect(
+			(await runWithStrategy({ type: "RollingUpdate", rollingUpdate: { maxSurge: 1, maxUnavailable: 0 } })).strategy,
+		).toEqual({
+			type: "RollingUpdate",
+			maxSurge: 1,
+			maxUnavailable: 0,
+		});
+		expect((await runWithStrategy(undefined)).strategy).toEqual({
+			type: "RollingUpdate",
+			maxSurge: "25%",
+			maxUnavailable: "25%",
+		});
+		expect((await runWithStrategy({ type: "Recreate" })).strategy).toEqual({ type: "Recreate" });
+	});
+
+	it("setStrategy 拼装标准参数、放行合法 0%、拒绝越界/非法值/双零,且 beforeRun 返回 false 时跳过执行", async () => {
+		const { calls, run } = fakeRun("[ack] 发布策略变更已提交。");
+		const reader = createAckReader(() => ack, run);
+		expect(
+			await reader.setStrategy({
+				namespace: "xhgj-ai",
+				deployment: "ai-xhgj-workflow",
+				maxSurge: 0,
+				maxUnavailable: 1,
+			}),
+		).toBe(true);
+		expect(calls[0]?.args).toEqual([
+			"/opt/ack.py",
+			"set-strategy",
+			"--cluster",
+			"c1",
+			"--namespace",
+			"xhgj-ai",
+			"--deployment",
+			"ai-xhgj-workflow",
+			"--type",
+			"RollingUpdate",
+			"--max-surge",
+			"0",
+			"--max-unavailable",
+			"1",
+			"--yes",
+			"--workbench-timeout",
+			"90",
+		]);
+		// 恢复原策略允许合法 "0%"
+		expect(
+			await reader.setStrategy({
+				namespace: "xhgj-ai",
+				deployment: "ai-xhgj-workflow",
+				maxSurge: 1,
+				maxUnavailable: "0%",
+			}),
+		).toBe(true);
+		expect(calls[1]?.args).toContain("0%");
+
+		await expect(
+			reader.setStrategy({ namespace: "kube-system", deployment: "ai-xhgj-workflow", maxSurge: 0, maxUnavailable: 1 }),
+		).rejects.toThrow("不在允许范围内");
+		await expect(
+			reader.setStrategy({ namespace: "xhgj-ai", deployment: "ai-xhgj-workflow", maxSurge: 0, maxUnavailable: 0 }),
+		).rejects.toThrow("不能同时为 0");
+		await expect(
+			reader.setStrategy({ namespace: "xhgj-ai", deployment: "ai-xhgj-workflow", maxSurge: "0%", maxUnavailable: "0%" }),
+		).rejects.toThrow("不能同时为 0");
+		await expect(
+			reader.setStrategy({ namespace: "xhgj-ai", deployment: "ai-xhgj-workflow", maxSurge: 1, maxUnavailable: "101%" }),
+		).rejects.toThrow("不能超过 100%");
+		await expect(
+			reader.setStrategy({ namespace: "xhgj-ai", deployment: "ai-xhgj-workflow", maxSurge: "-1", maxUnavailable: 1 }),
+		).rejects.toThrow("格式不合法");
+
+		// 与 get 共用串行队列,且排队结束后 beforeRun 返回 false 跳过 ack.py 执行
+		const serialCalls: string[][] = [];
 		let aborted = false;
-		const reader = createAckReader(
+		let running = 0;
+		let peak = 0;
+		const serialReader = createAckReader(
 			() => ack,
-			async (file, args, options) => {
+			async (_file, args) => {
+				running++;
+				peak = Math.max(peak, running);
+				serialCalls.push(args);
 				if (args[1] === "get") {
 					await new Promise((done) => setTimeout(done, 15));
 					aborted = true;
 				}
-				return run(file, args, options);
+				running--;
+				return "[]";
 			},
 		);
-		const [_, deleted] = await Promise.all([
-			reader.get({ namespace: "xhgj-ai", resource: "pods" }),
-			reader.deletePod(
-				{
-					namespace: "xhgj-ai",
-					deployment: "ai-xhgj-workflow",
-					pod: "old-1",
-					marker: "e8031167",
-					pendingMinutes: 2,
-				},
+		const [_, applied] = await Promise.all([
+			serialReader.get({ namespace: "xhgj-ai", resource: "pods" }),
+			serialReader.setStrategy(
+				{ namespace: "xhgj-ai", deployment: "ai-xhgj-workflow", maxSurge: 0, maxUnavailable: 1 },
 				{ beforeRun: async () => !aborted },
 			),
 		]);
-		expect(deleted).toBe(false);
-		expect(calls.some((call) => call.args.includes("delete-pod"))).toBe(false);
+		expect(applied).toBe(false);
+		expect(peak).toBe(1);
+		expect(serialCalls.some((args) => args.includes("set-strategy"))).toBe(false);
 	});
 });
 
