@@ -16,10 +16,11 @@ export const browserActions = Object.freeze([
 	"new_tab",
 	"switch_tab",
 	"close_tab",
+	"dialog",
 ]);
 
 /** 会改动网页的动作，按「网页操作」类别审批；只读会话与计划模式不能用。 */
-export const browserOperations = Object.freeze(["click", "type", "press", "select"]);
+export const browserOperations = Object.freeze(["click", "type", "press", "select", "dialog"]);
 
 // press 支持的按键：CDP 键名、物理键与 Windows 虚拟键码；带 text 的键会产生字符。
 const keys = {
@@ -64,7 +65,6 @@ const interactive = new Set([
 const valued = new Set(["textbox", "searchbox", "combobox", "spinbutton", "slider"]);
 const flags = ["focused", "checked", "pressed", "selected", "expanded", "disabled", "required"];
 const snapshotLimit = 15000;
-const commandTimeout = 15000;
 const screenshotWidth = 1280;
 const clock = { now: () => Date.now(), wait: (ms, signal) => delay(ms, undefined, { signal }) };
 
@@ -115,6 +115,40 @@ function checkInput(input) {
 		throw new Error("请提供标签编号，如 t2（可先用 tabs 查看）。");
 	if (action === "new_tab" && input.url !== undefined && !webAddress(input.url))
 		throw new Error("请提供 HTTP 或 HTTPS 网页地址。");
+	if (action === "dialog" && typeof input.accept !== "boolean")
+		throw new Error("请用 accept 说明下次对话框选确定还是取消。");
+	if (action === "dialog" && input.text !== undefined && (typeof input.text !== "string" || input.text.length > 1000))
+		throw new Error("输入框文字不超过 1000 字。");
+}
+
+/**
+ * 动作期间网页弹过的对话框，交给模型的说明。内容来自网页，加引号照录。
+ * @param {{type: string, message: string, accept: boolean, text?: string, auto?: boolean}[]} list 对话框
+ * @returns {string[]} 每个对话框一行
+ */
+function dialogLines(list) {
+	return list.map(({ type, message, accept, text, auto }) => {
+		const quoted = `「${clean(message, 200)}」`;
+		if (type === "alert") return `网页提示：${quoted}`;
+		const kind = type === "confirm" ? "确认框" : "输入框";
+		if (accept)
+			return `网页弹出${kind}${quoted}，已按确定处理${type === "prompt" ? `并填入「${clean(text, 60)}」` : ""}。`;
+		if (auto) return `网页弹出${kind}${quoted}，已自动取消（这个对话框无法设定答复）。`;
+		return `网页弹出${kind}${quoted}，已按取消处理。如需确定，用 dialog（accept: true${type === "prompt" ? "，text 填要输入的文字" : ""}）设定后重做刚才的操作。`;
+	});
+}
+
+/**
+ * 把动作期间网页弹过的对话框写在结果首行之后。
+ * @param {{text: string, image?: string}} outcome 动作结果
+ * @param {object[]} list 对话框
+ * @returns {{text: string, image?: string}} 结果
+ */
+function withDialogs(outcome, list) {
+	const notes = dialogLines(list);
+	if (!notes.length) return outcome;
+	const [first, ...rest] = outcome.text.split("\n");
+	return { ...outcome, text: [first, ...notes, ...rest].join("\n") };
 }
 
 /**
@@ -177,11 +211,12 @@ export function snapshotLines(nodes) {
  * @param {(session: string, op: string, id?: string, url?: string) => Promise<object | undefined>} options.tab 新开、切换或关闭标签（agentTab）
  * @param {(record: object, busy: boolean) => void} options.busy 标记操作开始与结束
  * @param {(record: object, url: string) => Promise<void>} options.load 打开地址
+ * @param {(record: object, accept: boolean, text: string | undefined, origin: string) => Promise<void>} options.dialog 设定下次对话框的答复（agentDialog），只对批准时的网站有效
  * @param {string} [options.platform] 系统，决定全选的修饰键
  * @param {{now: () => number, wait: (ms: number, signal: AbortSignal) => Promise<void>}} [options.time] 仅供测试替换的时钟
  * @returns {{run: (session: string, input: object, approval: object, signal: AbortSignal) => Promise<{text: string, image?: string}>}} 执行入口
  */
-export function createBrowserAgent({ page, tabs, tab, busy, load, platform = process.platform, time = clock }) {
+export function createBrowserAgent({ page, tabs, tab, busy, load, dialog, platform = process.platform, time = clock }) {
 	const queues = new WeakMap();
 	const snapshots = new WeakMap();
 
@@ -193,36 +228,14 @@ export function createBrowserAgent({ page, tabs, tab, busy, load, platform = pro
 	}
 
 	/**
-	 * 发 CDP 命令的函数：第一次调用时才连接。网页还没加载过地址时网页进程尚未建立，连接后的命令会一直等待，
-	 * 所以打开网页先加载、再连接；每条命令最多等 15 秒。
+	 * 发 CDP 命令的函数：经宿主在第一次打开网址时建立的连接（record.cdp）发送。连接没建好时请用户刷新，刷新会重连。
 	 * @param {object} record 网页
 	 * @returns {(method: string, params?: object) => Promise<object>} 发送命令
 	 */
 	function commander(record) {
-		const cdp = record.contents.debugger;
-		let ready;
-		const within = (promise) => {
-			let timer;
-			const timeout = new Promise((_resolve, reject) => {
-				timer = setTimeout(() => reject(new Error("网页没有响应，请稍后重试。")), commandTimeout);
-			});
-			return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
-		};
 		return async (method, params) => {
-			ready ??= (async () => {
-				if (cdp.isAttached()) return;
-				cdp.attach("1.3");
-				try {
-					await within(cdp.sendCommand("DOM.enable"));
-					await within(cdp.sendCommand("Accessibility.enable"));
-				} catch (error) {
-					// 启用失败时断开，下次重新连接并启用，不留下没有启用 DOM 的连接。
-					cdp.detach();
-					throw error;
-				}
-			})();
-			await ready;
-			return within(cdp.sendCommand(method, params));
+			if (!record.cdp) throw new Error("这个网页暂时无法操作，请刷新网页后重试。");
+			return record.cdp.send(method, params);
 		};
 	}
 
@@ -302,6 +315,10 @@ export function createBrowserAgent({ page, tabs, tab, busy, load, platform = pro
 		if (input.action === "type")
 			return target.password ? `在${label}中输入密码（已隐藏）` : `在${label}中输入「${clean(input.text, 60)}」`;
 		if (input.action === "select") return `在${label}中选择「${clean(input.value, 60)}」`;
+		if (input.action === "dialog") {
+			if (!input.accept) return "下次对话框选择取消";
+			return input.text === undefined ? "下次对话框选择确定" : `下次对话框选择确定并输入「${clean(input.text, 60)}」`;
+		}
 		return `按 ${input.key}`;
 	}
 
@@ -332,7 +349,9 @@ export function createBrowserAgent({ page, tabs, tab, busy, load, platform = pro
 		return queued(record, async () => {
 			busy(record, true);
 			try {
-				return await result(record, commander(record), summary, await settle(record, signal));
+				const outcome = await result(record, commander(record), summary, await settle(record, signal));
+				// 新开的标签是新网页，加载时弹过的对话框都属于这次动作。
+				return op === "new" ? withDialogs(outcome, record.dialogs) : outcome;
 			} finally {
 				busy(record, false);
 			}
@@ -356,15 +375,17 @@ export function createBrowserAgent({ page, tabs, tab, busy, load, platform = pro
 			try {
 				const settled = await settle(next, signal);
 				const summary = `已${describe(input, target)}，网页在新标签 ${opened} 打开，已切换过去`;
-				if (!webAddress(next.contents.getURL(), true)) return { text: `${summary}（仍在加载，可用 snapshot 查看）。` };
-				return await result(next, commander(next), summary, settled);
+				// 新标签是这次操作打开的新网页，它弹过的对话框都属于这次动作。
+				if (!webAddress(next.contents.getURL(), true))
+					return withDialogs({ text: `${summary}（仍在加载，可用 snapshot 查看）。` }, next.dialogs);
+				return withDialogs(await result(next, commander(next), summary, settled), next.dialogs);
 			} finally {
 				busy(next, false);
 			}
 		});
 	}
 
-	async function perform(record, send, input, target, signal) {
+	async function perform(record, send, input, target, signal, approved) {
 		const { action } = input;
 		if (action === "navigate") {
 			await load(record, webAddress(input.url));
@@ -373,6 +394,14 @@ export function createBrowserAgent({ page, tabs, tab, busy, load, platform = pro
 			return result(record, send, `已打开 ${URL.parse(record.contents.getURL())?.host ?? input.url}`, settled);
 		}
 		if (action === "snapshot") return { text: await snapshot(record, send) };
+		if (action === "dialog") {
+			await dialog(record, input.accept, input.text, approved.origin);
+			return {
+				text: input.accept
+					? `已设定：这个标签下一次确认框选确定${input.text === undefined ? "" : `、输入框填「${clean(input.text, 60)}」`}，用一次后恢复取消。请重做刚才的操作。`
+					: "已恢复默认：确认框与输入框按取消处理。",
+			};
+		}
 		if (action === "click") {
 			await click(send, target, input.ref);
 			return result(record, send, `已${describe(input, target)}`, await settle(record, signal));
@@ -474,9 +503,15 @@ export function createBrowserAgent({ page, tabs, tab, busy, load, platform = pro
 				}
 				busy(record, true);
 				record.opened = undefined;
+				const before = record.dialogs.at(-1)?.at ?? 0;
 				try {
-					const outcome = await perform(record, send, input, target, signal);
-					return (await followTab(session, record, input, target, signal)) ?? outcome;
+					const performed = await perform(record, send, input, target, signal, current);
+					const outcome = (await followTab(session, record, input, target, signal)) ?? performed;
+					// 动作期间网页弹过的对话框写在首行之后；之后才到的只记在标签上。
+					return withDialogs(
+						outcome,
+						record.dialogs.filter(({ at }) => at > before),
+					);
 				} finally {
 					busy(record, false);
 				}

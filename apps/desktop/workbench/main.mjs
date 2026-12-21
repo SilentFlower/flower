@@ -474,6 +474,7 @@ export function launchWorkbench() {
 		tab: (session, op, id, url) => nativePanels.agentTab(session, op, id, url),
 		busy: (record, busy) => nativePanels.agentBusy(record, busy),
 		load: (record, url) => nativePanels.agentLoad(record, url),
+		dialog: (record, accept, text, origin) => nativePanels.agentDialog(record, accept, text, origin),
 	});
 	// 本次运行内服务商以 400 拒绝过自带搜索字段的服务；地址、接口或联网搜索设置变化后重新尝试，重启后也重新尝试。
 	const searchRejected = new Set();
@@ -2606,7 +2607,10 @@ export function launchWorkbench() {
 		if (!isCurrentRun(frame)) throw new Error("当前运行已结束。");
 		if (!browserActions.includes(frame.action)) throw new Error("浏览器动作无效。");
 		const input = Object.fromEntries(
-			["action", "url", "ref", "text", "submit", "key", "value", "direction", "tab"].map((key) => [key, frame[key]]),
+			["action", "url", "ref", "text", "submit", "key", "value", "direction", "tab", "accept"].map((key) => [
+				key,
+				frame[key],
+			]),
 		);
 		return browserAgent.run(
 			frame.session,
@@ -4832,6 +4836,7 @@ export function launchWorkbench() {
 		["browser-action", "browserAction"],
 		["browser-bounds", "browserBounds"],
 		["browser-tab", "browserTab"],
+		["browser-dialog", "browserDialog"],
 	])
 		handle(channel, (...args) => nativePanels[method](...args));
 	// 清空右栏浏览器的登录、存储与缓存，所有网页随之关闭。

@@ -25,7 +25,7 @@ await mkdir(workspace);
 await mkdir(store, { recursive: true });
 
 // 本机网站：/login 提交后写入一天有效的 Cookie；/home 按 Cookie 显示是否登录；/slow 两秒半后才应答；
-// /links 有新窗口链接与下拉框。
+// /links 有新窗口链接与下拉框；/dialogs 加载时提示一句，按钮分别弹出确认框与输入框。
 const site = createServer(async (req, res) => {
 	const url = new URL(req.url, "http://x");
 	const user = /(?:^|;\s*)login=([^;]+)/.exec(req.headers.cookie ?? "")?.[1];
@@ -56,6 +56,14 @@ const site = createServer(async (req, res) => {
 			'<h1>链接页</h1><a href="/target" target="_blank">新窗口打开</a><label>城市 <select onchange="document.querySelector(\'#out\').textContent = \'已选 \' + this.value"><option>北京</option><option>上海</option></select></label><p id="out">未选择</p>',
 		);
 	if (url.pathname === "/target") return html("目标", "<h1>新窗口目标页</h1>");
+	if (url.pathname === "/dialogs")
+		return html(
+			"弹窗",
+			"<h1>弹窗页</h1><script>alert('欢迎来到弹窗页')</script>" +
+				"<button onclick=\"document.querySelector('#out').textContent = confirm('确认删除？') ? '已删除' : '未删除'\">删除</button>" +
+				"<button onclick=\"const v = prompt('改名为', '旧名'); document.querySelector('#name').textContent = v === null ? '未改名' : '新名：' + v\">改名</button>" +
+				'<p id="out">未操作</p><p id="name">原名</p>',
+		);
 	res.writeHead(404).end();
 });
 await new Promise((done) => site.listen(0, "127.0.0.1", done));
@@ -285,6 +293,41 @@ try {
 	assert.match(images[0], /^data:image\/jpeg;base64,\/9j\//);
 	await writeFile(join(evidence, "Agent 截图.jpg"), Buffer.from(images[0].split(",")[1], "base64"));
 	record("截图以 JPEG 交给支持图片的模型");
+
+	// 5b 网页弹窗不弹系统框：加载时的提示也被接住；确认框默认取消，Agent 用 dialog 设定后重做即确定；
+	// 右栏提示条写明已按什么处理，用户可在提示条上填好输入框的文字，Agent 再点时按此作答。
+	const dialogs = await browse({ action: "navigate", url: `${origin}/dialogs` });
+	assert.match(dialogs.text, /已打开 127\.0\.0\.1:\d+\n网页提示：「欢迎来到弹窗页」/);
+	const cancelled = await browse({ action: "click", ref: "e1" });
+	assert.match(
+		cancelled.text,
+		/网页弹出确认框「确认删除？」，已按取消处理。如需确定，用 dialog（accept: true）设定后重做刚才的操作。/,
+	);
+	assert.match(cancelled.text, /未删除/);
+	const bar = page.locator("#native-browser-dialog");
+	await until(async () => /「确认删除？」已按取消处理/.test(await bar.innerText()), "提示条写明已按取消处理");
+	assert.equal(await page.locator("#native-browser-dialog-accept").isVisible(), true);
+	await page.screenshot({ scale: "css", path: join(evidence, "网页确认框已取消.png") });
+	const accepted = await browse({ action: "dialog", accept: true });
+	assert.deepEqual(accepted.asked, []);
+	assert.match(accepted.text, /已设定：这个标签下一次确认框选确定/);
+	await until(async () => /下次确认框选确定/.test(await bar.innerText()), "提示条显示下次答复");
+	const redone = await browse({ action: "click", ref: "e1" });
+	assert.match(redone.text, /网页弹出确认框「确认删除？」，已按确定处理。/);
+	assert.match(redone.text, /已删除/);
+	assert.match(
+		(await browse({ action: "click", ref: "e2" })).text,
+		/网页弹出输入框「改名为」，已按取消处理。[\s\S]*未改名/,
+	);
+	await until(async () => await page.locator("#native-browser-dialog-input").isVisible(), "提示条出现输入框");
+	await page.locator("#native-browser-dialog-input").fill("花花新名");
+	await page.locator("#native-browser-dialog-accept").click();
+	await until(async () => /输入框填「花花新名」/.test(await bar.innerText()), "提示条显示要填的文字");
+	await page.screenshot({ scale: "css", path: join(evidence, "下次确定.png") });
+	const renamed = await browse({ action: "click", ref: "e2" });
+	assert.match(renamed.text, /网页弹出输入框「改名为」，已按确定处理并填入「花花新名」。[\s\S]*新名：花花新名/);
+	await until(async () => /已按确定处理，填入「花花新名」/.test(await bar.innerText()), "用掉后提示条恢复");
+	record("网页弹窗不弹系统框；确认框默认取消，dialog 设定后重做即确定；用户可在提示条上设定输入框文字");
 
 	// 6 后台会话：提交后切到新会话，原会话的操作照常完成；新会话有自己的网页，登录共用。
 	const first = session;

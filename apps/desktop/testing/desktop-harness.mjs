@@ -205,7 +205,7 @@ export async function launchDesktop(root, { version = "test", safeStorage = {} }
 				const contents = new EventEmitter();
 				const history = [];
 				const commands = [];
-				let attached = false;
+				let scripts = 0;
 				const reply = (method) =>
 					({
 						"Accessibility.getFullAXTree": () => ({ nodes: browserTree(history.at(-1) ?? "") }),
@@ -216,22 +216,26 @@ export async function launchDesktop(root, { version = "test", safeStorage = {} }
 							cssContentSize: { height: 600 },
 						}),
 						"Page.captureScreenshot": () => ({ data: "aW1n" }),
+						"Page.addScriptToEvaluateOnNewDocument": () => ({ identifier: `s${++scripts}` }),
 					})[method]?.() ?? {};
+				// 假 CDP：可收发事件，宿主第一次打开网址时连接。
+				const debug = Object.assign(new EventEmitter(), {
+					attached: false,
+					isAttached: () => debug.attached,
+					attach() {
+						debug.attached = true;
+					},
+					detach() {
+						debug.attached = false;
+					},
+					async sendCommand(method, params) {
+						commands.push([method, params]);
+						return reply(method);
+					},
+				});
 				this.webContents = Object.assign(contents, {
 					commands,
-					debugger: {
-						isAttached: () => attached,
-						attach() {
-							attached = true;
-						},
-						detach() {
-							attached = false;
-						},
-						async sendCommand(method, params) {
-							commands.push([method, params]);
-							return reply(method);
-						},
-					},
+					debugger: debug,
 					isDestroyed: () => Boolean(contents.closed),
 					close() {
 						contents.closed = true;
@@ -244,6 +248,7 @@ export async function launchDesktop(root, { version = "test", safeStorage = {} }
 					isLoadingMainFrame: () => false,
 					isFocused: () => false,
 					async loadURL(url) {
+						contents.emit("did-start-navigation", { url, isMainFrame: true, isSameDocument: false });
 						history.push(url);
 						contents.emit("did-navigate");
 					},

@@ -557,7 +557,7 @@ function browserTool(session, workspaceId, { screenshot, locked }) {
 	return {
 		name: "browser",
 		label: "浏览器",
-		description: `右栏浏览器（保存登录，每个会话最多 5 个标签，操作当前标签）：navigate 打开 url；snapshot 看页面，元素带编号如 e12；click、type（text，submit 回车）、select（value）按 ref 操作；press 按 key；scroll；back${screenshot ? "；screenshot 截图" : ""}；tabs 列出标签；new_tab 新开标签（可带 url）；switch_tab、close_tab 按 tab 编号如 t2。动作后返回新快照。`,
+		description: `右栏浏览器（保存登录，每个会话最多 5 个标签，操作当前标签）：navigate 打开 url；snapshot 看页面，元素带编号如 e12；click、type（text，submit 回车）、select（value）按 ref 操作；press 按 key；scroll；back${screenshot ? "；screenshot 截图" : ""}；tabs 列出标签；new_tab 新开标签（可带 url）；switch_tab、close_tab 按 tab 编号如 t2；dialog 按 accept 设定下一次确认框的答复（输入框带 text）。动作后返回新快照。`,
 		parameters: {
 			type: "object",
 			properties: {
@@ -570,6 +570,7 @@ function browserTool(session, workspaceId, { screenshot, locked }) {
 				value: { type: "string" },
 				direction: { type: "string", enum: ["up", "down"] },
 				tab: { type: "string" },
+				accept: { type: "boolean" },
 			},
 			required: ["action"],
 			additionalProperties: false,

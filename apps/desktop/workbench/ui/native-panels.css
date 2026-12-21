@@ -209,6 +209,64 @@
 	display: none;
 }
 
+/* 网页对话框提示条：内容来自网页，最多显示三行，悬停看全文。 */
+.native-browser-dialog {
+	display: flex;
+	flex: none;
+	align-items: center;
+	gap: 4px;
+	padding: 3px 4px 3px 11px;
+	background: var(--wash);
+	font-size: var(--text-xs);
+	border-bottom: 1px solid var(--line);
+}
+
+.native-browser-dialog[hidden] {
+	display: none;
+}
+
+.native-browser-dialog-text {
+	display: -webkit-box;
+	min-width: 0;
+	flex: 1;
+	margin: 0;
+	overflow: hidden;
+	overflow-wrap: anywhere;
+	-webkit-box-orient: vertical;
+	-webkit-line-clamp: 3;
+}
+
+.native-browser-dialog-input {
+	width: 9em;
+	min-width: 0;
+	height: 24px;
+	padding-inline: 6px;
+	border: 1px solid var(--line);
+	border-radius: var(--radius);
+	background: var(--surface);
+	color: var(--ink);
+	font: inherit;
+}
+
+.native-browser-dialog-input:focus-visible {
+	outline: none;
+	border-color: var(--focus);
+}
+
+.native-browser-dialog > .button:not(.icon-button) {
+	flex: none;
+	min-height: 24px;
+	padding: 2px 8px;
+	color: var(--accent);
+	font-size: var(--text-xs);
+}
+
+.native-panel-body .native-browser-dialog > .icon-button {
+	width: 22px;
+	min-height: 22px;
+	height: 22px;
+}
+
 .native-panel-status {
 	margin: 0;
 	padding: 7px 11px;

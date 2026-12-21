@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
+import vm from "node:vm";
 import { browserLiveLimit, browserTabLimit, createNativePanelHost } from "../workbench/native-panels.mjs";
 
 function ptyFixture() {
@@ -100,7 +101,7 @@ async function until(check) {
 	assert.fail("等待超时");
 }
 
-function browserFixture({ hold } = {}) {
+function browserFixture({ hold, enable } = {}) {
 	const views = [];
 	const sessions = [];
 	const parent = {
@@ -157,7 +158,30 @@ function browserFixture({ hold } = {}) {
 				const contents = new EventEmitter();
 				const current = () => history[index] ?? "";
 				const navigated = () => contents.emit("did-navigate", {}, current(), 200);
+				// 假 CDP：记录命令；注入脚本返回递增编号，开启 Page 可按需失败。
+				const commands = [];
+				let scripts = 0;
+				const debug = Object.assign(new EventEmitter(), {
+					commands,
+					attached: false,
+					isAttached: () => debug.attached,
+					attach(version) {
+						debug.attached = true;
+						commands.push(["attach", version]);
+					},
+					detach() {
+						debug.attached = false;
+						commands.push(["detach"]);
+					},
+					async sendCommand(method, params) {
+						commands.push([method, params]);
+						const failure = enable?.(method);
+						if (failure) throw failure;
+						return method === "Page.addScriptToEvaluateOnNewDocument" ? { identifier: `s${++scripts}` } : {};
+					},
+				});
 				this.webContents = Object.assign(contents, {
+					debugger: debug,
 					isDestroyed: () => Boolean(contents.closed),
 					close: () => {
 						contents.closed = true;
@@ -182,6 +206,7 @@ function browserFixture({ hold } = {}) {
 					isLoadingMainFrame: () => false,
 					loadURL: async (url) => {
 						await hold?.();
+						contents.emit("did-start-navigation", { url, isMainFrame: true, isSameDocument: false });
 						history.splice(++index, Infinity, url);
 						navigated();
 					},
@@ -613,4 +638,328 @@ test("重启后还没用浏览器就删除会话：先读出记录并剔除该�
 		sessions: { 甲: { active: "t1", tabs: [{ id: "t1", url: "http://127.0.0.1:9001/a", title: "甲" }] } },
 	});
 	assert.equal(mock.views.length, 0);
+});
+
+/**
+ * 在假网页里运行注入的脚本：alert 是原生函数（绑定函数的源码显示为 native code），替换函数的回报记到 reports。
+ * @param {object} [extra] 覆盖的全局，如所在网站、子框架的 top 或网页自己改写的 alert
+ */
+function pageScript(extra = {}) {
+	const reports = [];
+	const page = { location: { origin: "https://a.example" }, alert: ((message) => reports.push(message)).bind(null) };
+	page.window = page;
+	page.top = page;
+	Object.assign(page, extra);
+	vm.createContext(page);
+	return { page, reports, run: (code) => vm.runInContext(code, page) };
+}
+
+/** 弹窗测试的宿主：浏览器显示在「甲」会话，Agent 拿到当前标签的网页。 */
+async function dialogHost(enable) {
+	const mock = browserFixture({ enable });
+	const events = [];
+	const host = createNativePanelHost({
+		window: () => mock.parent,
+		current: () => true,
+		associate: async () => assert.fail("网页无需读取工作区"),
+		send: (event) => events.push(event),
+		electron: async () => mock.electron,
+	});
+	host.browserBounds("甲", { x: 400, y: 80, width: 260, height: 500 });
+	return { host, events };
+}
+
+const injected = (debug) => debug.commands.filter(([method]) => method === "Page.addScriptToEvaluateOnNewDocument");
+const report = (debug, message, type = "alert") =>
+	debug.emit("message", {}, "Page.javascriptDialogOpening", { type, message, url: "https://a.example/list" });
+
+test("网页弹窗：第一次打开网址时连接并注入替换脚本，对话框按下次答复作答、用一次后恢复取消，记到标签上推给界面；Agent 命令共用这条连接", async () => {
+	let failing;
+	const { host, events } = await dialogHost((method) => failing?.(method));
+	// 空白标签没有网页进程，不连接。
+	await host.browserTab("甲", "new");
+	const blank = await host.agentPage("甲");
+	assert.deepEqual(blank.contents.debugger.commands, []);
+	await assert.rejects(host.browserDialog("甲", true), /暂时无法设定/);
+
+	await host.browserNavigate("甲", "https://a.example/list");
+	const record = await host.agentPage("甲");
+	assert.equal(record, blank);
+	const debug = record.contents.debugger;
+	assert.deepEqual(
+		debug.commands.map(([method]) => method),
+		["attach", "Page.enable", "Page.addScriptToEvaluateOnNewDocument"],
+	);
+	assert.equal(debug.commands[2][1].runImmediately, true);
+	const tab = pageScript();
+	tab.run(debug.commands[2][1].source);
+	// 默认：确认框取消、输入框返回 null、提示不阻塞，全部带标记回报。
+	assert.equal(tab.run("confirm('确认删除？')"), false);
+	assert.equal(tab.run("prompt('改名为', '旧名')"), null);
+	assert.equal(tab.run("alert('已保存')"), undefined);
+	for (const message of tab.reports.splice(0)) report(debug, message);
+	assert.deepEqual(
+		record.dialogs.map(({ type, message, accept }) => [type, message, accept]),
+		[
+			["confirm", "确认删除？", false],
+			["prompt", "改名为", false],
+			["alert", "已保存", false],
+		],
+	);
+	// 连续弹框合并成一次推送。
+	const pushed = events.length;
+	await delay(60);
+	assert.equal(events.length, pushed + 1);
+	assert.equal(events.at(-1).dialog.message, "已保存");
+	assert.equal(events.at(-1).preset, null);
+
+	// 设定下次确定：先注册新脚本再删旧的，成功后才记为当前答复；用掉一次后恢复取消，宿主随即重新注入默认答复。
+	await assert.rejects(host.browserDialog("甲", "yes"), /对话框答复无效/);
+	await assert.rejects(host.browserDialog("甲", true, "长".repeat(1001)), /不超过 1000 字/);
+	debug.commands.length = 0;
+	await host.browserDialog("甲", true);
+	assert.deepEqual(events.at(-1).preset, { id: record.preset.id, origin: "https://a.example", accept: true });
+	assert.deepEqual(
+		debug.commands.map(([method, params]) => [method, params.identifier]),
+		[
+			["Page.addScriptToEvaluateOnNewDocument", undefined],
+			["Page.removeScriptToEvaluateOnNewDocument", "s1"],
+		],
+	);
+	tab.run(debug.commands[0][1].source);
+	assert.equal(tab.run("confirm('再确认')"), true);
+	assert.equal(tab.run("confirm('第三次')"), false);
+	debug.commands.length = 0;
+	for (const message of tab.reports.splice(0)) report(debug, message);
+	await until(() => record.preset === null);
+	await delay(60);
+	assert.equal(events.at(-1).dialog.message, "第三次");
+	assert.equal(events.at(-1).preset, null);
+	assert.deepEqual(
+		record.dialogs.slice(-2).map(({ message, accept }) => [message, accept]),
+		[
+			["再确认", true],
+			["第三次", false],
+		],
+	);
+	assert.match(debug.commands[0][1].source, /const next = null;/);
+
+	// 输入框：带文字时填文字，不带时用网页给的默认值。
+	await host.agentDialog(record, true, "新名字", "https://a.example");
+	tab.run(injected(debug).at(-1)[1].source);
+	assert.equal(tab.run("prompt('改名为', '旧名')"), "新名字");
+	await host.agentDialog(record, true, undefined, "https://a.example");
+	tab.run(injected(debug).at(-1)[1].source);
+	assert.equal(tab.run("prompt('改名为', '旧名')"), "旧名");
+	for (const message of tab.reports.splice(0)) report(debug, message);
+	assert.deepEqual(record.dialogs.at(-2), {
+		at: record.dialogs.at(-2).at,
+		type: "prompt",
+		message: "改名为",
+		accept: true,
+		text: "新名字",
+	});
+	assert.equal(record.dialogs.at(-1).text, "旧名");
+	// 等用掉答复后的重新注入完成。
+	await delay(60);
+	assert.equal(record.preset, null);
+
+	// 没有替换的框架里的原生对话框记为已自动取消；格式不对的回报与其它类型忽略。
+	const count = record.dialogs.length;
+	report(debug, "框架里的确认", "confirm");
+	report(debug, "⁣flower-dialog⁣{坏的");
+	report(debug, "离开此页？", "beforeunload");
+	assert.equal(record.dialogs.length, count + 1);
+	assert.deepEqual(record.dialogs.at(-1), {
+		at: record.dialogs.at(-1).at,
+		type: "confirm",
+		message: "框架里的确认",
+		accept: false,
+		auto: true,
+	});
+	// 跨源子框架与已自行改写 alert 的网页不替换。
+	const source = injected(debug).at(-1)[1].source;
+	const cross = pageScript({
+		top: {
+			get location() {
+				throw new Error("跨源");
+			},
+		},
+	});
+	cross.run(source);
+	assert.equal(cross.page.confirm, undefined);
+	const own = () => {};
+	const custom = pageScript({ alert: own });
+	custom.run(source);
+	assert.equal(custom.page.alert, own);
+
+	// Agent 的命令走同一条连接：DOM、Accessibility 第一次用到时开启，开启失败下次重试；再次打开网址不重连。
+	debug.commands.length = 0;
+	await record.cdp.send("Accessibility.getFullAXTree");
+	await record.cdp.send("Accessibility.getFullAXTree");
+	failing = (method) => method === "DOM.enable" && new Error("Target closed");
+	await assert.rejects(record.cdp.send("DOM.describeNode", { backendNodeId: 1 }), /Target closed/);
+	failing = undefined;
+	await record.cdp.send("DOM.describeNode", { backendNodeId: 1 });
+	await host.browserNavigate("甲", "https://a.example/next");
+	assert.deepEqual(
+		debug.commands.map(([method]) => method),
+		[
+			"Accessibility.enable",
+			"Accessibility.getFullAXTree",
+			"Accessibility.getFullAXTree",
+			"DOM.enable",
+			"DOM.enable",
+			"DOM.describeNode",
+		],
+	);
+
+	// 连接断开后下次打开网址重连，注入当时的下次答复。
+	await host.browserDialog("甲", true);
+	debug.attached = false;
+	debug.emit("detach", {}, "target closed");
+	assert.equal(record.cdp, undefined);
+	await assert.rejects(host.browserDialog("甲", false), /请刷新后重试/);
+	debug.commands.length = 0;
+	await host.browserNavigate("甲", "https://a.example/");
+	assert.deepEqual(
+		debug.commands.map(([method]) => method),
+		["attach", "Page.enable", "Page.addScriptToEvaluateOnNewDocument"],
+	);
+	assert.match(debug.commands[2][1].source, /"accept":true/);
+
+	// 连接没建好（开启 Page 失败）：断开，网页照常浏览，Agent 得不到连接。
+	failing = (method) => method === "Page.enable" && new Error("Target closed");
+	await host.browserTab("甲", "new");
+	await host.browserNavigate("甲", "https://c.example/");
+	const broken = await host.agentPage("甲");
+	await until(() => broken.cdp === undefined);
+	assert.deepEqual(broken.contents.debugger.commands.at(-1), ["detach"]);
+	assert.equal(broken.contents.getURL(), "https://c.example/");
+});
+
+test("网页弹窗的下次答复：只在设定时的网站生效、跳到别的网站即清掉；同源框架共用、只用一次；晚到的回报不清掉新答复；设定失败不改答复，重置失败断开连接", async () => {
+	let failing;
+	const { host } = await dialogHost((method) => failing?.(method));
+	await host.browserNavigate("甲", "https://a.example/list");
+	const record = await host.agentPage("甲");
+	const debug = record.contents.debugger;
+	await host.browserDialog("甲", true, "甲站的文字");
+	let source = injected(debug).at(-1)[1].source;
+
+	// 预设跟着脚本进了别的网站的新文档：脚本核对网站，不写入也不作答，网页脚本读不到它。
+	const other = pageScript({ location: { origin: "https://b.example" } });
+	other.run(source);
+	assert.equal(other.page[Symbol.for("flower.dialog")].preset, null);
+	assert.doesNotMatch(JSON.stringify([...Object.values(other.page[Symbol.for("flower.dialog")])]), /甲站的文字/);
+	assert.equal(other.run("prompt('请输入')"), null);
+	assert.equal(other.run("confirm('确认？')"), false);
+	// Agent 在 a.example 获批后网页跳到 b.example：不设定。
+	await host.browserNavigate("甲", "https://b.example/");
+	await assert.rejects(host.agentDialog(record, true, undefined, "https://a.example"), /网页已跳到别的网站/);
+	await host.browserNavigate("甲", "https://a.example/list");
+	await host.browserDialog("甲", true, "甲站的文字");
+
+	// 同源子框架与顶层共用答复：一次答复只确定一次。
+	source = injected(debug).at(-1)[1].source;
+	const top = pageScript();
+	const frame = pageScript({ top: top.page });
+	top.run(source);
+	frame.run(source);
+	assert.equal(frame.run("confirm('子框架确认')"), true);
+	assert.equal(top.run("confirm('顶层确认')"), false);
+	// 同一文档里后来加载的子框架再次运行旧脚本，也不会把用掉的答复放回来。
+	const late = pageScript({ top: top.page });
+	late.run(source);
+	assert.equal(late.run("confirm('后来的子框架')"), false);
+
+	// 晚到的回报：网页用掉答复 A 时宿主已设了答复 B，A 的回报不清掉 B——无论 B 已注册完还是正在注册。
+	const used = frame.reports[0];
+	await host.browserDialog("甲", true);
+	const second = record.preset;
+	report(debug, used);
+	await delay(10);
+	assert.equal(record.preset, second);
+	// 答复 A 已生效并被网页用掉，宿主正在注册 B 时 A 的回报到达：排在 B 之后处理，编号对不上，不清掉 B。
+	await host.browserDialog("甲", true);
+	const racing = pageScript();
+	racing.run(injected(debug).at(-1)[1].source);
+	racing.run("confirm('用掉 A')");
+	const pending = host.browserDialog("甲", true, "正在注册");
+	report(debug, racing.reports[0]);
+	await pending;
+	await delay(10);
+	assert.equal(record.preset.text, "正在注册");
+	assert.match(injected(debug).at(-1)[1].source, /正在注册/);
+	// 编号相同的回报才清掉。
+	const next = pageScript();
+	next.run(injected(debug).at(-1)[1].source);
+	next.run("confirm('用掉 B')");
+	report(debug, next.reports[0]);
+	await until(() => record.preset === null);
+
+	// 设定失败：宿主的答复不变，之后重连也不会生效。
+	failing = (method) => method === "Page.addScriptToEvaluateOnNewDocument" && new Error("Target closed");
+	await assert.rejects(host.browserDialog("甲", true), /Target closed/);
+	assert.equal(record.preset, null);
+	failing = undefined;
+
+	// 用掉后重置失败：断开连接，旧脚本随之失效，重连后注入默认答复。
+	await host.browserDialog("甲", true);
+	const third = pageScript();
+	third.run(injected(debug).at(-1)[1].source);
+	third.run("confirm('用掉 C')");
+	failing = (method) => method === "Page.addScriptToEvaluateOnNewDocument" && new Error("Target closed");
+	report(debug, third.reports[0]);
+	await until(() => record.cdp === undefined);
+	assert.equal(record.preset, null);
+	assert.deepEqual(debug.commands.at(-1), ["detach"]);
+	failing = undefined;
+	await host.browserNavigate("甲", "https://a.example/again");
+	assert.match(injected(debug).at(-1)[1].source, /const next = null;/);
+
+	// 跳到别的网站时宿主清掉答复并重新注入默认答复。
+	await host.browserDialog("甲", true);
+	assert.notEqual(record.preset, null);
+	await host.browserNavigate("甲", "https://b.example/");
+	await until(() => record.preset === null);
+	await delay(10);
+	assert.match(injected(debug).at(-1)[1].source, /const next = null;/);
+	// 同一网站内跳转保留答复。
+	await host.browserDialog("甲", true);
+	await host.browserNavigate("甲", "https://b.example/next");
+	assert.notEqual(record.preset, null);
+});
+
+test("旧连接没建好时不断开已经接上的新连接", async () => {
+	const { host } = await dialogHost();
+	await host.browserNavigate("甲", "https://a.example/");
+	const record = await host.agentPage("甲");
+	const debug = record.contents.debugger;
+	// 让第一条连接的 Page.enable 挂起，期间连接断开、刷新后接上新连接，旧命令随后失败。
+	const send = debug.sendCommand;
+	let fail;
+	debug.sendCommand = (method, params) => {
+		if (method === "Page.enable" && !fail)
+			return new Promise((_resolve, reject) => {
+				fail = () => reject(new Error("Target closed"));
+			});
+		return send(method, params);
+	};
+	debug.attached = false;
+	debug.emit("detach", {}, "target closed");
+	await host.browserNavigate("甲", "https://a.example/reload");
+	const first = record.cdp;
+	assert.ok(first);
+	debug.sendCommand = send;
+	debug.attached = false;
+	debug.emit("detach", {}, "target closed");
+	await host.browserNavigate("甲", "https://a.example/again");
+	const second = record.cdp;
+	assert.ok(second && second !== first);
+	fail();
+	await delay(10);
+	assert.equal(record.cdp, second);
+	assert.equal(debug.attached, true);
+	await second.send("Accessibility.getFullAXTree");
 });

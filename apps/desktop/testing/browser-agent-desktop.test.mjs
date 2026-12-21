@@ -140,9 +140,39 @@ test("浏览器：打开按网站审批，点击与输入在自动编辑下不�
 	assert.match(clicked.text, /已点击「登录」/);
 	assert.equal(fixture.observations.reviews.length, reviews);
 
+	// 网页对话框：dialog 与点击同属网页操作，自动编辑下不询问；点击时网页弹出的确认框写进工具结果，用掉的答复恢复取消。
+	const preset = await run(session, { action: "dialog", accept: true });
+	assert.deepEqual(preset.asked, []);
+	assert.match(preset.text, /已设定：这个标签下一次确认框选确定，用一次后恢复取消/);
+	const injected = view.webContents.commands.filter(([method]) => method === "Page.addScriptToEvaluateOnNewDocument");
+	// 答复带编号并绑定当前网站；网页回报用掉的编号。
+	const id = Number(/"id":(\d+)/.exec(injected.at(-1)[1].source)?.[1]);
+	assert.match(injected.at(-1)[1].source, /"origin":"https:\/\/shop\.test","accept":true/);
+	const cdp = view.webContents.debugger;
+	const dispatch = cdp.sendCommand;
+	cdp.sendCommand = async (method, params) => {
+		if (method === "Input.dispatchMouseEvent" && params.type === "mouseReleased") {
+			const report = { type: "confirm", message: "确认提交？", accept: true, preset: id };
+			cdp.emit("message", {}, "Page.javascriptDialogOpening", {
+				type: "alert",
+				message: `⁣flower-dialog⁣${JSON.stringify(report)}`,
+			});
+		}
+		return dispatch(method, params);
+	};
+	const confirmed = await run(session, { action: "click", ref: "e2" });
+	cdp.sendCommand = dispatch;
+	assert.match(confirmed.text, /工具结果：已点击「登录」\n网页弹出确认框「确认提交？」，已按确定处理。\n\n网页内容/);
+	const reset = view.webContents.commands.filter(([method]) => method === "Page.addScriptToEvaluateOnNewDocument");
+	assert.match(reset.at(-1)[1].source, /const next = null;/);
+	const shown = desktop.updates.findLast((event) => event.kind === "native-panel" && event.session === session);
+	assert.equal(shown.preset, null);
+	assert.deepEqual([shown.dialog.type, shown.dialog.message, shown.dialog.accept], ["confirm", "确认提交？", true]);
+
 	// 只读档与计划模式只能看：点击被拒，快照照常。
 	await api.setWriteMode(session, "read");
 	assert.match((await run(session, { action: "click", ref: "e2" })).text, /只读会话不能在网页上点击或输入/);
+	assert.match((await run(session, { action: "dialog", accept: true })).text, /只读会话不能在网页上点击或输入/);
 	assert.match((await run(session, { action: "snapshot" })).text, /\[e1\] textbox "用户名"/);
 	await api.setWriteMode(session, "auto");
 

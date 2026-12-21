@@ -127,6 +127,7 @@ function describeBrowser(args, field) {
 	if (args.action === "scroll") return args.direction === "up" ? "向上滚动" : "向下滚动";
 	if (args.action === "switch_tab") return field(args.tab) && `切换到 ${field(args.tab)}`;
 	if (args.action === "close_tab") return field(args.tab) && `关闭 ${field(args.tab)}`;
+	if (args.action === "dialog") return args.accept === true ? "下次对话框选确定" : "对话框恢复取消";
 	return { snapshot: "查看页面", back: "后退", screenshot: "截图", tabs: "查看标签", new_tab: "新开标签" }[args.action];
 }
 

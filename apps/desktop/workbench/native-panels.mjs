@@ -7,6 +7,79 @@ const windowChange = "工作区已切换，请重新打开工具。";
 const browserPartition = "persist:flower-browser";
 // 从未显示过的后台网页按这个尺寸排版。
 const defaultPageSize = { width: 1280, height: 800 };
+const commandTimeout = 15000;
+// 注入的弹窗函数经原生 alert（disableDialogs 下立即返回）回报，宿主从 CDP 的对话框事件按这个标记认出回报。
+const dialogMark = "⁣flower-dialog⁣";
+const dialogTypes = new Set(["alert", "confirm", "prompt"]);
+
+/** 发一条 CDP 命令，最多等 15 秒。@param {object} cdp webContents.debugger @param {string} method 方法 @param {object} [params] 参数 @returns {Promise<object>} 结果 */
+function command(cdp, method, params) {
+	let timer;
+	const timeout = new Promise((_resolve, reject) => {
+		timer = setTimeout(() => reject(new Error("网页没有响应，请稍后重试。")), commandTimeout);
+	});
+	return Promise.race([cdp.sendCommand(method, params), timeout]).finally(() => clearTimeout(timer));
+}
+
+/**
+ * 替换网页 alert、confirm、prompt 的脚本：不出系统对话框，confirm、prompt 按下次答复立即作答（默认取消），
+ * 再把类型、内容、答复与用掉的答复编号带标记报给宿主。每个新文档在网页脚本之前运行；已替换的文档重新运行时只更新下次答复。
+ * 下次答复存在顶层文档上，同源框架共用，每个编号只用一次；别的网站的文档不写入，网页脚本读不到它。
+ * 跨源子框架与已自行改写 alert 的网页不替换，仍由 disableDialogs 自动取消。
+ * @param {{id: number, origin: string, accept: true, text?: string} | null} preset 下次答复
+ * @returns {string} 脚本
+ */
+function dialogScript(preset) {
+	return `(() => {
+	let same;
+	try { same = window === top || top.location.origin === location.origin; } catch { same = false; }
+	if (!same) return;
+	const key = Symbol.for("flower.dialog");
+	if (!Object.hasOwn(top, key)) Object.defineProperty(top, key, { value: { preset: null, used: new Set() } });
+	const state = top[key];
+	const next = ${JSON.stringify(preset)};
+	state.preset = next && next.origin === location.origin && !state.used.has(next.id) ? next : null;
+	const mine = Symbol.for("flower.dialog.window");
+	const native = window.alert;
+	if (Object.hasOwn(window, mine) || !/\\[native code\\]/.test(Function.prototype.toString.call(native))) return;
+	Object.defineProperty(window, mine, { value: true });
+	const take = () => {
+		const preset = state.preset;
+		if (!preset) return null;
+		state.preset = null;
+		state.used.add(preset.id);
+		return preset;
+	};
+	const clip = (value) => String(value ?? "").slice(0, 2000);
+	const tell = (data) => native.call(window, ${JSON.stringify(dialogMark)} + JSON.stringify(data));
+	window.alert = function alert(message) { tell({ type: "alert", message: clip(message) }); };
+	window.confirm = function confirm(message) {
+		const preset = take();
+		const accept = preset?.accept === true;
+		tell({ type: "confirm", message: clip(message), accept, preset: preset?.id });
+		return accept;
+	};
+	window.prompt = function prompt(message, value) {
+		const preset = take();
+		const text = preset?.accept === true ? (preset.text ?? String(value ?? "")) : null;
+		tell({ type: "prompt", message: clip(message), accept: text !== null, text: text === null ? undefined : clip(text), preset: preset?.id });
+		return text;
+	};
+})();`;
+}
+
+/**
+ * 校验对话框的下次答复。
+ * @param {unknown} accept 为真时下次 confirm 选确定、prompt 填 text；为假时恢复默认取消
+ * @param {unknown} [text] prompt 要填的文字
+ * @returns {{accept: true, text?: string} | null} 下次答复；恢复默认时为空
+ */
+function dialogPreset(accept, text) {
+	if (typeof accept !== "boolean") throw new Error("对话框答复无效。");
+	if (text !== undefined && (typeof text !== "string" || text.length > 1000))
+		throw new Error("输入框文字不超过 1000 字。");
+	return accept ? { accept, ...(text !== undefined && { text }) } : null;
+}
 
 /** 右栏浏览器每个会话最多保留的标签数。 */
 export const browserTabLimit = 5;
@@ -117,6 +190,10 @@ export function createNativePanelHost({
 	// 当前会话网页在右栏中的位置；后台网页沿用最近一次的尺寸排版。
 	let bounds;
 	let lastSize = defaultPageSize;
+	// 对话框编号全应用递增：界面据此判断提示条是否已关掉，Agent 据此取出动作期间新弹的对话框。
+	let dialogSerial = 0;
+	// 下次答复的编号：网页回报用掉的编号，宿主只清掉编号相同的答复，晚到的回报不会清掉之后新设的答复。
+	let presetSerial = 0;
 
 	function requireCurrent(id) {
 		if (typeof id !== "string" || !current(id)) throw new Error(windowChange);
@@ -227,6 +304,8 @@ export function createNativePanelHost({
 			canGoForward: Boolean(contents?.navigationHistory.canGoForward()),
 			error: record?.error ?? "",
 			agent: (record?.busy ?? 0) > 0,
+			dialog: record?.dialogs.at(-1) ?? null,
+			preset: record?.preset ?? null,
 			tabs: (entry?.tabs ?? []).map((item) => ({
 				id: item.id,
 				title: item.title,
@@ -242,6 +321,170 @@ export function createNativePanelHost({
 	/** 网页的变化：只在它仍是所属标签的网页时推送。@param {object} record 网页 */
 	function browserState(record) {
 		if (record.tab.record === record && !record.contents.isDestroyed()) sendState(record.session);
+	}
+
+	/**
+	 * 连接网页的 CDP（每个网页一条连接）：开启 Page、注册弹窗替换脚本并接收对话框事件。两条命令不等待依次发出，
+	 * 脚本赶在第一个文档之前生效。Agent 的命令经 record.cdp.send 发出，DOM、Accessibility 第一次用到时开启。
+	 * 连接没建好时断开，网页照常浏览，下次打开网址时重连；断开时宿主注册的脚本随之失效。
+	 * @param {object} record 网页
+	 * @returns {void}
+	 */
+	function connect(record) {
+		const { debugger: cdp } = record.contents;
+		if (record.cdp || cdp.isAttached()) return;
+		try {
+			cdp.attach("1.3");
+		} catch {
+			return;
+		}
+		const enabled = new Map();
+		const listen = (_event, method, params) => {
+			if (method === "Page.javascriptDialogOpening") dialogOpened(record, params);
+		};
+		const connection = {
+			async send(method, params) {
+				await ready;
+				const domain = method.slice(0, method.indexOf("."));
+				if (["DOM", "Accessibility"].includes(domain) && !enabled.has(domain)) {
+					const enabling = command(cdp, `${domain}.enable`);
+					enabled.set(domain, enabling);
+					// 开启失败时下次重试。
+					enabling.catch(() => enabled.delete(domain));
+				}
+				await enabled.get(domain);
+				return command(cdp, method, params);
+			},
+			/** 主动断开；只作用于这条连接，已被新连接取代时不动新连接。 */
+			close() {
+				if (record.cdp !== connection) return;
+				drop();
+				try {
+					cdp.detach();
+				} catch {
+					// 网页进程可能已经结束。
+				}
+			},
+		};
+		const drop = () => {
+			cdp.off("message", listen);
+			cdp.off("detach", drop);
+			if (record.cdp === connection) record.cdp = undefined;
+		};
+		cdp.on("message", listen);
+		cdp.on("detach", drop);
+		record.cdp = connection;
+		record.script = undefined;
+		const ready = Promise.all([command(cdp, "Page.enable"), inject(record, record.preset)]);
+		ready.catch(() => connection.close());
+	}
+
+	/**
+	 * 注册带下次答复的弹窗替换脚本，并立即作用于已打开的文档；注册成功后才记为当前答复。
+	 * 先加新的再删旧的，中间没有不替换的空档；脚本按注册顺序运行，旧脚本删不掉也会被新脚本的答复覆盖。
+	 * 命令按发出顺序执行，并发设定时以最后一次为准。
+	 * @param {object} record 网页
+	 * @param {object | null} preset 下次答复
+	 * @returns {Promise<void>} 网页已收到
+	 */
+	async function inject(record, preset) {
+		const cdp = record.contents.debugger;
+		const { identifier } = await command(cdp, "Page.addScriptToEvaluateOnNewDocument", {
+			source: dialogScript(preset),
+			runImmediately: true,
+		});
+		const previous = record.script;
+		record.script = identifier;
+		record.preset = preset;
+		browserState(record);
+		if (previous)
+			await command(cdp, "Page.removeScriptToEvaluateOnNewDocument", { identifier: previous }).catch(() => {});
+	}
+
+	/**
+	 * 下次答复的设定与清除按网页排队执行：晚到的回报轮到时，之后新设的答复已经生效，编号对不上就不会清掉它。
+	 * @param {object} record 网页
+	 * @param {() => Promise<void>} task 操作
+	 * @returns {Promise<void>} 完成
+	 */
+	function presetTask(record, task) {
+		const next = (record.presetQueue ?? Promise.resolve()).catch(() => {}).then(task);
+		record.presetQueue = next;
+		return next;
+	}
+
+	/**
+	 * 清掉仍符合条件的下次答复（已用掉，或离开了设定时的网站）。没能重新注册时断开连接，让旧脚本随之失效，不再生效第二次。
+	 * @param {object} record 网页
+	 * @param {(preset: object) => boolean} still 轮到时答复是否仍要清掉
+	 * @returns {void}
+	 */
+	function dropPreset(record, still) {
+		void presetTask(record, async () => {
+			if (!record.preset || !still(record.preset)) return;
+			const connection = record.cdp;
+			try {
+				if (!connection) throw new Error(windowChange);
+				await inject(record, null);
+			} catch {
+				record.preset = null;
+				browserState(record);
+				connection?.close();
+			}
+		});
+	}
+
+	/**
+	 * 网页弹出对话框：带标记的是替换函数的回报（含给出的答复）；其余是没有替换的框架里的原生对话框，已被自动取消。
+	 * 记到网页上（保留最近 10 条）给界面与 Agent；下次答复被用掉后恢复默认。
+	 * @param {object} record 网页
+	 * @param {{type: string, message: string}} params CDP Page.javascriptDialogOpening 的参数
+	 * @returns {void}
+	 */
+	function dialogOpened(record, params) {
+		const raw = String(params.message ?? "");
+		let data = { type: params.type, message: raw, auto: true };
+		if (raw.startsWith(dialogMark)) {
+			try {
+				data = JSON.parse(raw.slice(dialogMark.length));
+			} catch {
+				return;
+			}
+		}
+		if (!dialogTypes.has(data?.type)) return;
+		const accept = data.type !== "alert" && data.accept === true;
+		record.dialogs.push({
+			at: ++dialogSerial,
+			type: data.type,
+			message: String(data.message ?? "").slice(0, 2000),
+			accept,
+			...(accept && data.type === "prompt" && { text: String(data.text ?? "").slice(0, 2000) }),
+			...(data.auto === true && { auto: true }),
+		});
+		record.dialogs.splice(0, record.dialogs.length - 10);
+		if (data.preset !== undefined) dropPreset(record, (preset) => preset.id === data.preset);
+		// 网页连续弹框时合并推送。
+		record.dialogTimer ??= setTimeout(() => {
+			record.dialogTimer = undefined;
+			browserState(record);
+		}, 50);
+	}
+
+	/**
+	 * 设定网页下一次 confirm、prompt 的答复，只对批准时的网站有效。
+	 * @param {object} record 网页
+	 * @param {{accept: true, text?: string} | null} answer 下次答复；为空时恢复默认取消
+	 * @param {string} [origin] 批准设定时网页所在的网站，缺省为当前网站
+	 * @returns {Promise<void>} 网页已收到；没收到时原答复不变
+	 */
+	async function presetDialog(record, answer, origin = URL.parse(record.contents.getURL())?.origin) {
+		if (!record.cdp) throw new Error("这个网页暂时无法设定对话框答复，请刷新后重试。");
+		await presetTask(record, async () => {
+			// 审批期间网页跳到了别的网站：不设定，不把这个网站的批准用到别的网站上。
+			if (URL.parse(record.contents.getURL())?.origin !== origin)
+				throw new Error("网页已跳到别的网站，没有设定对话框答复，请重新设定。");
+			await inject(record, answer && { id: ++presetSerial, origin, ...answer });
+		});
 	}
 
 	function applyBrowserBounds(record) {
@@ -412,6 +655,10 @@ export function createNativePanelHost({
 				navigation: 0,
 				lastUsed: Date.now(),
 				busy: 0,
+				// CDP 连接（第一次打开网址时建立）、最近的对话框与下次答复。
+				cdp: undefined,
+				dialogs: [],
+				preset: null,
 			};
 			tab.record = record;
 			view.setVisible(false);
@@ -439,6 +686,9 @@ export function createNativePanelHost({
 				contents.on(event, () => browserState(record));
 			contents.on("did-navigate", () => {
 				if (tab.record === record) tab.url = webAddress(contents.getURL(), true) ?? tab.url;
+				// 下次答复只对设定时的网站有效（注入脚本同样核对），跳到别的网站时清掉。
+				const origin = URL.parse(contents.getURL())?.origin;
+				if (record.preset) dropPreset(record, (preset) => preset.origin !== origin);
 				browserState(record);
 				persist();
 			});
@@ -452,6 +702,8 @@ export function createNativePanelHost({
 				if (event.isMainFrame && !event.isSameDocument) {
 					record.requested = webAddress(event.url, true) ?? record.requested;
 					record.error = "";
+					// 网页进程在第一次打开网址时才建立，此时再连接；更早连接的命令会一直等待。
+					if (webAddress(event.url, true)) connect(record);
 				}
 			});
 			contents.on("did-fail-load", (_event, error, _detail, _url, isMainFrame) => {
@@ -712,6 +964,20 @@ export function createNativePanelHost({
 			requireCurrent(session);
 			await changeTab(session, op, id);
 		},
+		/**
+		 * 用户在提示条上设定当前标签下一次对话框的答复。
+		 * @param {string} session 会话 ID
+		 * @param {boolean} accept 为真时下次 confirm 选确定、prompt 填 text；为假时恢复默认取消
+		 * @param {string} [text] prompt 要填的文字
+		 * @returns {Promise<void>} 网页已收到
+		 */
+		async browserDialog(session, accept, text) {
+			requireCurrent(session);
+			const preset = dialogPreset(accept, text);
+			const record = activeTab(session)?.record;
+			if (!record || record.contents.isDestroyed()) throw new Error("请先打开网页。");
+			await presetDialog(record, preset);
+		},
 		browserBounds(session, value) {
 			requireCurrent(session);
 			const rect = layoutBounds(desktopWindow(), value);
@@ -784,6 +1050,17 @@ export function createNativePanelHost({
 				send({ kind: "native-panel", panel: "browser", type: "reveal", session: record.session });
 			}
 			browserState(record);
+		},
+		/**
+		 * Agent 用：设定网页下一次对话框的答复，用一次后恢复默认取消。
+		 * @param {object} record agentPage 给出的网页
+		 * @param {boolean} accept 为真时下次 confirm 选确定、prompt 填 text；为假时恢复默认取消
+		 * @param {string} [text] prompt 要填的文字
+		 * @param {string} origin 批准设定时网页所在的网站
+		 * @returns {Promise<void>} 网页已收到
+		 */
+		async agentDialog(record, accept, text, origin) {
+			await presetDialog(record, dialogPreset(accept, text), origin);
 		},
 		/** Agent 用：打开已审批的地址。@param {object} record 网页 @param {string} url 地址 @returns {Promise<void>} */
 		agentLoad(record, url) {

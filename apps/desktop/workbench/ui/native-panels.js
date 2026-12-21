@@ -78,6 +78,33 @@
 		agentNote.id = "native-browser-agent";
 		agentNote.setAttribute("role", "status");
 		agentNote.hidden = true;
+		// 网页对话框提示条：网页的 alert、confirm、prompt 不弹系统框，这里写明内容与已按什么处理；
+		// 可设定下次选确定（输入框可填文字），再在网页上重做。
+		const dialogBar = element("div", "native-browser-dialog");
+		dialogBar.id = "native-browser-dialog";
+		dialogBar.setAttribute("role", "status");
+		dialogBar.hidden = true;
+		const dialogText = element("p", "native-browser-dialog-text");
+		const dialogInput = element("input", "native-browser-dialog-input");
+		dialogInput.id = "native-browser-dialog-input";
+		dialogInput.type = "text";
+		dialogInput.placeholder = "下次要填的文字";
+		dialogInput.setAttribute("aria-label", "下次输入框要填的文字");
+		dialogInput.maxLength = 1000;
+		dialogInput.addEventListener("keydown", (event) => {
+			if (event.key !== "Enter") return;
+			event.preventDefault();
+			void dialogAction(true);
+		});
+		const dialogAccept = button("下次确定", () => void dialogAction(true));
+		dialogAccept.id = "native-browser-dialog-accept";
+		const dialogReset = button("恢复取消", () => void dialogAction(false));
+		dialogReset.id = "native-browser-dialog-reset";
+		const dialogClose = toolButton("native-browser-dialog-close", "关闭提示", "panel-close", () => {
+			dismissed.set(browserOwner, browserState?.dialog?.at ?? 0);
+			renderDialog(browserState);
+		});
+		dialogBar.append(dialogText, dialogInput, dialogAccept, dialogReset, dialogClose);
 		// 标签条：每个会话最多 5 个标签；休眠的标签保留地址与标题，点开后重新加载。
 		const tabStrip = element("div", "native-browser-tabs");
 		tabStrip.id = "native-browser-tabs";
@@ -94,7 +121,7 @@
 		const emptyDetail = element("span");
 		empty.append(icon("globe"), emptyTitle, emptyDetail);
 		viewport.append(empty);
-		browserView.append(tabStrip, browserToolbar, progress, agentNote, browserStatus, viewport);
+		browserView.append(tabStrip, browserToolbar, progress, agentNote, dialogBar, browserStatus, viewport);
 		surface.append(terminalView, browserView);
 
 		let mode;
@@ -111,6 +138,9 @@
 		let browserState;
 		// 每个会话一个网页，切换会话时网页留在后台；切回时用最近收到的状态显示。
 		const browserStates = new Map();
+		// 每个会话关掉提示条时的对话框编号；之后弹的新对话框照常显示。
+		const dismissed = new Map();
+		let shownDialog;
 		let addressEdited = false;
 		let previousBounds;
 		let frame;
@@ -340,6 +370,42 @@
 			}
 		}
 
+		/** 按最近一次对话框与下次答复显示提示条。@param {object} [next] 会话的浏览器状态 */
+		function renderDialog(next) {
+			const { dialog, preset } = next ?? {};
+			const fresh = dialog && dialog.at > (dismissed.get(browserOwner) ?? 0) ? dialog : undefined;
+			const kind = { confirm: "确认框", prompt: "输入框" }[fresh?.type];
+			let text = "";
+			if (preset)
+				text = `下次确认框选确定${preset.text === undefined ? "" : `、输入框填「${preset.text}」`}，用一次后恢复取消。请在网页上重做。`;
+			else if (fresh?.type === "alert") text = `网页提示：${fresh.message}`;
+			else if (fresh?.accept)
+				text = `网页${kind}「${fresh.message}」已按确定处理${fresh.type === "prompt" ? `，填入「${fresh.text}」` : ""}。`;
+			else if (fresh?.auto) text = `网页${kind}「${fresh.message}」已自动取消。`;
+			else if (fresh) text = `网页${kind}「${fresh.message}」已按取消处理。需要确定时点「下次确定」，再在网页上重做。`;
+			// 新的输入框清空上次填的文字；留空时按网页给的默认值。
+			if (fresh?.at !== shownDialog) dialogInput.value = "";
+			shownDialog = fresh?.at;
+			const ask = Boolean(!preset && fresh && kind && !fresh.accept && !fresh.auto);
+			dialogBar.hidden = !text;
+			dialogText.textContent = text;
+			dialogText.title = text;
+			dialogInput.hidden = !(ask && fresh.type === "prompt");
+			dialogAccept.hidden = !ask;
+			dialogReset.hidden = !preset;
+			dialogClose.hidden = Boolean(preset);
+		}
+
+		async function dialogAction(accept) {
+			if (mode !== "browser") return;
+			const text = accept && !dialogInput.hidden && dialogInput.value ? dialogInput.value : undefined;
+			try {
+				await host.browserDialog(browserOwner, accept, text);
+			} catch (error) {
+				if (mode === "browser") feedback(browserStatus, textError(error), "error");
+			}
+		}
+
 		function showBrowserState(next) {
 			// 换了标签：地址栏换成新标签的地址，放弃上一个标签里没提交的输入。
 			if (next?.tab !== browserState?.tab) {
@@ -353,6 +419,7 @@
 			forward.disabled = !next?.canGoForward;
 			reload.disabled = !next?.url;
 			agentNote.hidden = !next?.agent;
+			renderDialog(next);
 			viewport.dataset.page = String(Boolean(next?.url));
 			progress.dataset.loading = String(Boolean(next?.loading));
 			// 已有网页时错误显示在工具条下；还没有网页时说明居中显示在网页区域。
