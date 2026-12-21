@@ -3,7 +3,7 @@
   "name": "release-agent",
   "title": "上线助手 agent：MR 驱动的 prod 合并上线与跟踪",
   "description": "flower 新应用 apps/release-agent：组员提 prod MR 后在 MR 描述顶部生成上线面板，作者确认、审批人批准后自动合并、点 deploy-submit job、跟踪 deploy-verify 并用 aliyun-ops 观察，结果写回 MR、钉钉群机器人通知并给 workorders 工单打已上线；agent 命令在只读沙箱容器执行，spec 存放在私有仓库并可自更新。",
-  "status": "in_progress",
+  "status": "completed",
   "dev_type": null,
   "scope": null,
   "package": "flower-code-reviewer",
@@ -11,7 +11,7 @@
   "creator": "silentflower",
   "assignee": "silentflower",
   "createdAt": "2026-12-11",
-  "completedAt": null,
+  "completedAt": "2026-12-21",
   "closeout": {
     "status": "pending",
     "closedAt": null,

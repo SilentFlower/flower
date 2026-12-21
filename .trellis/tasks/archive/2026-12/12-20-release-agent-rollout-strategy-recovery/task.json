@@ -1,0 +1,8 @@
+{
+  "id": "12-20-release-agent-rollout-strategy-recovery",
+  "name": "release-agent-rollout-strategy-recovery",
+  "title": "release-agent 滚动发布卡 Pending 自愈改造（临时切换策略与自动恢复）",
+  "status": "completed",
+  "createdAt": "2026-12-20",
+  "completedAt": "2026-12-21"
+}

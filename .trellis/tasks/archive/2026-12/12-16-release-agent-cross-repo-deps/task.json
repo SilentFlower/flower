@@ -3,7 +3,7 @@
   "name": "release-agent-cross-repo-deps",
   "title": "release-agent 跨仓依赖编排与依赖链视图",
   "description": "",
-  "status": "in_progress",
+  "status": "completed",
   "dev_type": null,
   "scope": null,
   "package": "flower-code-reviewer",
@@ -11,7 +11,7 @@
   "creator": "silentflower",
   "assignee": "silentflower",
   "createdAt": "2026-12-16",
-  "completedAt": null,
+  "completedAt": "2026-12-21",
   "closeout": {
     "status": "pending",
     "closedAt": null,
