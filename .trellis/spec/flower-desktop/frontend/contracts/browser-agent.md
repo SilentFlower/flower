@@ -5,7 +5,7 @@
 ### 1. Scope / Trigger
 
 - 触发：改动 `browser-agent.mjs`、worker 的 `browserTool` 与 `browserPrompt`、Main 的 `browserCall` 与 `uploadFiles`、`permissions.mjs` 的 `browser` 类别、`tool-display.mjs` 的浏览器步骤。网页、标签、连接、弹窗与下载本身由宿主管理，见 [内置浏览器宿主](./builtin-browser.md)。
-- 为什么要 code-spec：跨 worker、Main 与宿主，有权限类别、运行占用、把工作区文件交给网页的上传，以及交给模型的结果格式。决定见 `.trellis/tasks/12-21-desktop-browser-plus/prd.md`（D1、D4、D6）。
+- 为什么要 code-spec：跨 worker、Main 与宿主，有权限类别、运行占用、把工作区文件交给网页的上传，以及交给模型的结果格式。决定见 `.trellis/tasks/archive/2026-12/12-21-desktop-browser-plus/prd.md`（D1、D4、D6）。
 
 ### 2. Signatures
 

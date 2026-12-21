@@ -5,7 +5,7 @@
 ### 1. Scope / Trigger
 
 - 触发：改动 `native-panels.mjs` 的网页部分（分区、标签与休眠、新窗口、CDP 连接与弹窗注入、下载、标签记录、清除数据）、Main 的 `browser-tab` / `browser-dialog` / `browser-download` / `clear-browser-data` / `browser-tabs.json` 的读写 / 下载文件夹 / 会话切换、删除与退出对网页的处理、渲染层 `ui/native-panels.js` 的按会话状态、标签条、提示条与下载条，`ui/workspace-panel.js` 的 `revealBrowser`，设置「联网」的「内置浏览器」。Agent 怎样操作网页见 [Agent 操作右栏浏览器](./browser-agent.md)。
-- 为什么要 code-spec：跨 Main 与渲染层，有持久分区、注入网页的脚本、写进工作区的下载与标签记录文件，并改变会话切换、删除与退出时右栏浏览器的生命周期。决定见 `.trellis/tasks/12-21-desktop-browser-plus/prd.md`（D1、D3、D4、D6）。
+- 为什么要 code-spec：跨 Main 与渲染层，有持久分区、注入网页的脚本、写进工作区的下载与标签记录文件，并改变会话切换、删除与退出时右栏浏览器的生命周期。决定见 `.trellis/tasks/archive/2026-12/12-21-desktop-browser-plus/prd.md`（D1、D3、D4、D6）。
 
 ### 2. Signatures
 
