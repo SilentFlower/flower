@@ -21,12 +21,14 @@ import {
 	buildSpecFileContent,
 	collectIndexDescriptions,
 	computeSpecRevision,
+	extractMechanicalTidyTargets,
 	findSpecs,
 	formatSpecFindMarkdown,
 	formatSpecLintReport,
 	globToRegExp,
 	isValidSpecPath,
 	lintSpecs,
+	MECHANICAL_SPEC_LINT_RULES,
 	parseFrontMatter,
 	parseSpec,
 	routeSpecMatches,
@@ -633,6 +635,190 @@ describe("SpecRepo (真实 git 裸仓)", () => {
 			expect(archivedFull?.raw).toContain("归档样例正文");
 			expect(await repo.readFullSpec("specs/not-exists.md")).toBeUndefined();
 			await expect(repo.readFullSpec("../secrets.md")).rejects.toThrow("specs/");
+		} finally {
+			rmSync(isolatedRoot, { recursive: true, force: true });
+		}
+	});
+});
+
+describe("纯机械病灶筛选与体检提示(extractMechanicalTidyTargets / summarizeSpecHealthBanner)", () => {
+	it("仅纳入 5 条无损纯机械规则,排除 invalid-stage 与其它非机械规则,并跳过携带阻断 error 或非法路径的文件", () => {
+		expect([...MECHANICAL_SPEC_LINT_RULES].sort()).toEqual([
+			"ascii-tree",
+			"dead-link",
+			"frontmatter-error",
+			"hardcoded-line-ref",
+			"unindexed-spec",
+		]);
+
+		const oversizedWithLineRef = [
+			"---",
+			"title: 超红线且含行号",
+			"stages: [observe]",
+			"---",
+			"参考 `src/orchestrator.ts:120`",
+			...Array.from({ length: 405 }, (_, idx) => `第 ${idx + 1} 行内容`),
+		].join("\n");
+
+		const report = lintSpecs(
+			[
+				{
+					path: "specs/index.md",
+					content: [
+						"# 索引",
+						"- [坏链接](./a-dead-link.md)",
+						"- [行号](./b-line-ref.md)",
+						"- [目录树](./c-tree.md)",
+						"- [非法阶段](./d-invalid-stage.md)",
+						"- [超红线](./e-oversized.md)",
+						"- [未知项目](./f-unknown-project.md)",
+						"- [重复标题1](./g-dup-1.md)",
+						"- [重复标题2](./g-dup-2.md)",
+					].join("\n"),
+				},
+				{
+					path: "specs/a-dead-link.md",
+					content: "---\ntitle: 断链样例\nstages: [analyze]\n---\n见 [缺失](./missing.md)\n",
+				},
+				{
+					path: "specs/b-line-ref.md",
+					content: "---\ntitle: 行号样例\nstages: [observe]\n---\n看 `apps/release-agent/src/specs.ts:42-50`\n",
+				},
+				{
+					path: "specs/c-tree.md",
+					content: "---\ntitle: 目录树样例\nstages: [observe]\n---\n├── a/\n├── b/\n└── c/\n",
+				},
+				{
+					path: "specs/d-invalid-stage.md",
+					content: "---\ntitle: 非法阶段且含行号\nstages: [deploy]\n---\n看 `apps/release-agent/src/specs.ts:10`\n",
+				},
+				{
+					path: "specs/e-oversized.md",
+					content: oversizedWithLineRef,
+				},
+				{
+					path: "specs/f-unknown-project.md",
+					content: "---\ntitle: 未知项目\nstages: [analyze]\nprojects: [g/decommissioned]\n---\n仅未知项目告警。\n",
+				},
+				{
+					path: "specs/g-dup-1.md",
+					content: "---\ntitle: 同名标题\nstages: [analyze]\n---\n正文 1\n",
+				},
+				{
+					path: "specs/g-dup-2.md",
+					content: "---\ntitle: 同名标题\nstages: [analyze]\n---\n正文 2\n",
+				},
+				{
+					path: "specs/h-unindexed.md",
+					content: "---\ntitle: 未入索引\nstages: [observe]\n---\n尚未加入索引。\n",
+				},
+				{
+					path: "specs/中文路径.md",
+					content: "---\ntitle: 非法路径\nstages: [observe]\n---\n含行号 `src/a.ts:10`\n",
+				},
+			],
+			{ projects: ["g/active"] },
+		);
+
+		// 限量 maxFiles=3: 含 error 的 specs/a-dead-link.md 排第一,随后按字典序取 b-line-ref、c-tree
+		const capped = extractMechanicalTidyTargets(report, 3);
+		expect(capped.targets).toEqual(["specs/a-dead-link.md", "specs/b-line-ref.md", "specs/c-tree.md"]);
+		expect(capped.findings.every((item) => capped.targets.includes(item.file))).toBe(true);
+		expect(capped.skippedFiles).toEqual(["specs/d-invalid-stage.md", "specs/e-oversized.md", "specs/中文路径.md"]);
+
+		// 放宽上限时 unindexed-spec 映射到 specs/index.md,且绝不纳入 invalid-stage/unknown-project/duplicate-title/size-budget
+		const full = extractMechanicalTidyTargets(report, 10);
+		expect(full.targets).toEqual(["specs/a-dead-link.md", "specs/b-line-ref.md", "specs/c-tree.md", "specs/index.md"]);
+		expect(full.findings.some((item) => item.rule === "unindexed-spec" && item.file === "specs/h-unindexed.md")).toBe(
+			true,
+		);
+		expect(full.findings.some((item) => item.file === "specs/中文路径.md")).toBe(false);
+
+		const banner = summarizeSpecHealthBanner(report);
+		expect(banner).toContain("纯机械病灶");
+		expect(banner).toContain("specs/a-dead-link.md");
+	});
+
+	it("specs/index.md 自身超过红线时跳过 unindexed-spec,纯非机械问题时不产出机械清理目标", () => {
+		const bigIndex = ["# 索引", ...Array.from({ length: 405 }, (_, i) => `说明行 ${i}`)].join("\n");
+		const report = lintSpecs(
+			[
+				{ path: "specs/index.md", content: bigIndex },
+				{ path: "specs/only-non-mech.md", content: "---\ntitle: 非机械项\nstages: [deploy]\n---\n正文\n" },
+			],
+			{ projects: ["g/active"] },
+		);
+		const plan = extractMechanicalTidyTargets(report, 3);
+		expect(plan.targets).toEqual([]);
+		expect(plan.skippedFiles).toContain("specs/index.md");
+		const banner = summarizeSpecHealthBanner(report);
+		expect(banner).toBeDefined();
+		expect(banner).not.toContain("纯机械病灶");
+	});
+
+	it("rejectMechanicalWarnings 拒绝覆盖已健康文件,且修 specs/index.md 断链时禁止丢失既有有效活跃链接", async () => {
+		const isolatedRoot = mkdtempSync(join(tmpdir(), "ra-specs-mech-gate-"));
+		try {
+			const isolatedRemote = join(isolatedRoot, "remote.git");
+			execSync(`git init --bare -b main "${isolatedRemote}"`, { stdio: "ignore" });
+			const seed = join(isolatedRoot, "seed");
+			execSync(`git clone -q "${isolatedRemote}" "${seed}"`, { stdio: "ignore" });
+			execSync('git -c user.name=t -c user.email=t@t commit --allow-empty -q -m "init"', { cwd: seed });
+			execSync("git push -q origin HEAD:main", { cwd: seed });
+
+			const repo = new SpecRepo(join(isolatedRoot, "clone"), isolatedRemote, "main", "token");
+			await repo.sync();
+			const healthy = await repo.commitSpecWithReport({
+				path: "specs/healthy.md",
+				content: "---\ntitle: 健康规范\nstages: [observe]\n---\n已无机械病灶。\n",
+				reason: "初始化健康规范",
+				expectedRevision: "none",
+			});
+			// 已健康文件在 rejectMechanicalWarnings 下拒绝无关覆写
+			await expect(
+				repo.commitSpecWithReport({
+					path: "specs/healthy.md",
+					content: "---\ntitle: 健康规范\nstages: [observe]\n---\n无关改写。\n",
+					reason: "测试健康文件保护",
+					expectedRevision: healthy.revision,
+					rejectMechanicalWarnings: true,
+				}),
+			).rejects.toThrow("当前已无待修纯机械病灶");
+
+			// 通过 seed 写入同时含断链与有效链接的 specs/index.md
+			execSync("git pull --rebase -q origin main", { cwd: seed });
+			writeFileSync(
+				join(seed, "specs", "index.md"),
+				"# 索引\n- [健康规范](./healthy.md)\n- [已失效](./missing.md)\n",
+				"utf8",
+			);
+			execSync("git add .", { cwd: seed });
+			execSync('git -c user.name=t -c user.email=t@t commit -q -m "broken index"', { cwd: seed });
+			execSync("git push -q origin HEAD:main", { cwd: seed });
+			await repo.sync();
+			const idxBefore = await repo.readSpec("specs/index.md");
+			expect(idxBefore).toBeDefined();
+
+			// 仅删断链但同时漏掉 ./healthy.md → 被门禁拒绝
+			await expect(
+				repo.commitSpecWithReport({
+					path: "specs/index.md",
+					content: "# 索引\n",
+					reason: "误删有效索引测试",
+					expectedRevision: idxBefore?.revision,
+					rejectMechanicalWarnings: true,
+				}),
+			).rejects.toThrow("不允许丢失既有有效活跃索引链接");
+
+			// 保留 ./healthy.md 并删掉 ./missing.md → 顺利提交
+			const fixed = await repo.commitSpecWithReport({
+				path: "specs/index.md",
+				content: "# 索引\n- [健康规范](./healthy.md)\n",
+				reason: "仅清理失效断链",
+				expectedRevision: idxBefore?.revision,
+				rejectMechanicalWarnings: true,
+			});
+			expect(fixed.commit).toMatch(/^[0-9a-f]{7,}$/);
 		} finally {
 			rmSync(isolatedRoot, { recursive: true, force: true });
 		}

@@ -946,7 +946,8 @@ kbd {
 	background: #edf3ff;
 }
 .stage-mark.analyze,
-.stage-mark.retro {
+.stage-mark.retro,
+.stage-mark.spec-tidy {
 	color: #8056ca;
 	background: #f2edff;
 }

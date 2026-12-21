@@ -15,7 +15,7 @@
  */
 
 import { execSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
@@ -2775,6 +2775,588 @@ describe("编排", () => {
 			const file = await orch.specFile("specs/index.md");
 			expect(file?.raw).toBe("# 索引\n");
 			expect(await orch.specFile("specs/missing.md")).toBeUndefined();
+		});
+
+		it("上线 done 终态顺手清理纯机械病灶:无机械病灶零开销、独立短会话受白名单与原子写上限约束且无 12h 等待、同指纹防空转", async () => {
+			const root = mkdtempSync(join(tmpdir(), "ra-orch-spec-tidy-"));
+			try {
+				const remote = join(root, "remote.git");
+				execSync(`git init --bare -b main "${remote}"`, { stdio: "ignore" });
+				const seed = join(root, "seed");
+				execSync(`git clone -q "${remote}" "${seed}"`, { stdio: "ignore" });
+				mkdirSync(join(seed, "specs"), { recursive: true });
+				writeFileSync(join(seed, "specs", "index.md"), "# 索引\n- [仅非机械](./non-mech.md)\n", "utf8");
+				writeFileSync(
+					join(seed, "specs", "non-mech.md"),
+					"---\ntitle: 非机械阶段错\nstages: [deploy]\n---\n含非法阶段,不可由无人值守猜测修改。\n",
+					"utf8",
+				);
+				execSync("git add .", { cwd: seed });
+				execSync('git -c user.name=t -c user.email=t@t commit -q -m "init non-mech"', { cwd: seed });
+				execSync("git push -q origin HEAD:main", { cwd: seed });
+
+				config = parseConfig({ ...baseConfig, ack: { script: "/opt/ack.py", cluster: "c1", namespaces: ["xhgj-sprite"] } });
+				const realSpecs = new SpecRepo(join(root, "clone"), remote, "main", "token");
+				const tidyRuns: Array<{
+					prompt: string;
+					tools: string[];
+					sessionId?: string;
+					enableSubagents?: boolean;
+				}> = [];
+				const guardErrors = {
+					outOfWhitelist: "",
+					unreadTarget: "",
+					unfixedRejected: "",
+					secondWriteRejected: "",
+					concurrentSameTargetRejected: "",
+				};
+				let tidyBehavior: "fix" | "noop" = "fix";
+				let failLintOnce = false;
+
+				const wrappedSpecs: SpecSource = {
+					sync: () => realSpecs.sync(),
+					load: () => realSpecs.load(),
+					readSpec: (p, s, e) => realSpecs.readSpec(p, s, e),
+					async lint(ctx) {
+						if (failLintOnce) {
+							failLintOnce = false;
+							throw new Error("git lint transient");
+						}
+						return realSpecs.lint(ctx);
+					},
+					catalog: (ctx) => realSpecs.catalog(ctx),
+					readFullSpec: (p) => realSpecs.readFullSpec(p),
+					commitSpec: (input) => realSpecs.commitSpec(input),
+					commitSpecWithReport: (input, ctx) => realSpecs.commitSpecWithReport(input, ctx),
+					archiveSpec: (input) => realSpecs.archiveSpec(input),
+				};
+
+				const ack: AckReader = {
+					async get() {
+						return "{}";
+					},
+					async secretCheck() {
+						return "{}";
+					},
+					async rolloutSnapshot() {
+						throw new Error("unused");
+					},
+					async setStrategy() {
+						throw new Error("unused");
+					},
+				};
+
+				const orch = orchestrator(fakeSandbox(), undefined, {
+					specs: wrappedSpecs,
+					ack,
+					runStage: async (stageRun) => {
+						if (stageRun.session.stage === "spec-tidy") {
+							const byName = new Map(stageRun.tools.map((t) => [t.name, t]));
+							tidyRuns.push({
+								prompt: stageRun.prompt,
+								tools: [...byName.keys()],
+								sessionId: stageRun.session.sessionId,
+								enableSubagents: stageRun.enableSubagents,
+							});
+							const invoke = async (name: string, id: string, params: Record<string, unknown>) => {
+								const tool = byName.get(name);
+								if (!tool) throw new Error(`missing tool ${name}`);
+								const res = await tool.execute(id, params);
+								return res.content.map((c) => ("text" in c ? c.text : "")).join("\n");
+							};
+							const capture = async (fn: () => Promise<unknown>) => {
+								try {
+									await fn();
+									return "";
+								} catch (error) {
+									return error instanceof Error ? error.message : String(error);
+								}
+							};
+
+							if (tidyBehavior === "fix") {
+								// 1) 写白名单外文件被硬拒绝
+								guardErrors.outOfWhitelist = await capture(() =>
+									invoke("release_update_spec", "c-out", {
+										path: "specs/non-mech.md",
+										content: "---\ntitle: 越界\nstages: [observe]\n---\n禁止修改",
+										reason: "越界测试",
+									}),
+								);
+								// 2) 未读先写目标文件被硬拒绝
+								guardErrors.unreadTarget = await capture(() =>
+									invoke("release_update_spec", "c-unread", {
+										path: "specs/mech-a.md",
+										content: "---\ntitle: 机械清理\nstages: [observe]\n---\n正文",
+										reason: "未读先写测试",
+									}),
+								);
+								// 3) 读取后若未实际消除机械病灶(仍含行号),被 rejectMechanicalWarnings 硬门禁拒绝
+								await invoke("release_read_spec", "c-r1", { path: "specs/mech-a.md" });
+								guardErrors.unfixedRejected = await capture(() =>
+									invoke("release_update_spec", "c-unfixed", {
+										path: "specs/mech-a.md",
+										content:
+											"---\ntitle: 机械清理样例\nstages: [observe]\n---\n改字但仍留 `apps/release-agent/src/orchestrator.ts:120`\n",
+										reason: "测试未清净病灶拦截",
+									}),
+								);
+								// 4) 并发两次修复同一目标 specs/mech-a.md:严格 1 次成功修净并移出可写集,另 1 次原子被拒
+								const [r1, r2] = await Promise.all([
+									capture(() =>
+										invoke("release_update_spec", "c-race1", {
+											path: "specs/mech-a.md",
+											content: "---\ntitle: 机械清理样例\nstages: [observe]\n---\n改用符号名 orchestrator.ts 说明。\n",
+											reason: "去掉硬编码源码行号",
+										}),
+									),
+									capture(() =>
+										invoke("release_update_spec", "c-race2", {
+											path: "specs/mech-a.md",
+											content: "---\ntitle: 机械清理样例\nstages: [observe]\n---\n并发第二次尝试。\n",
+											reason: "并发重复覆写测试",
+										}),
+									),
+								]);
+								const raceFailures = [r1, r2].filter((msg) => msg.length > 0);
+								expect(raceFailures).toHaveLength(1);
+								guardErrors.concurrentSameTargetRejected = raceFailures[0] ?? "";
+								// 5) 已修净的 specs/mech-a.md 不得再被二次无关覆写
+								guardErrors.secondWriteRejected = await capture(() =>
+									invoke("release_update_spec", "c-second", {
+										path: "specs/mech-a.md",
+										content: "---\ntitle: 机械清理样例\nstages: [observe]\n---\n已修净后再写无关内容。\n",
+										reason: "二次覆写拦截测试",
+									}),
+								);
+								// 6) 完整读取并补齐 specs/index.md 索引链接
+								await invoke("release_read_spec", "c-r2", { path: "specs/index.md" });
+								await invoke("release_update_spec", "c-w2", {
+									path: "specs/index.md",
+									content: "# 索引\n- [仅非机械](./non-mech.md)\n- [机械清理样例](./mech-a.md)\n",
+									reason: "补齐未入索引链接",
+								});
+							}
+							return { sessionId: "spec-tidy-s1", requestId: "req-tidy", text: "顺手清理完成" };
+						}
+						await scriptedAgent(calls)(stageRun);
+						return undefined;
+					},
+				});
+
+				// 移除 beforeEach 预置的未分析 MR !1,避免默认 fakeSandbox 祖先检测干扰后续独立 mergeOnly 单据
+				gitlab.mrs.delete(1);
+
+				const completeMergeOnlyMr = async (iid: number, title: string, desc: string) => {
+					const approved = renderPanel(
+						sampleState({
+							status: "queued",
+							analyzedSha: `sha-${iid}`,
+							mergeOnly: true,
+							jobs: { all: [], selected: [] },
+							approved: {
+								userId: APPROVER,
+								at: "2026-12-21T00:00:00.000Z",
+								sha: `sha-${iid}`,
+								eventUuid: `evt-approve-${iid}`,
+							},
+						}),
+						{ authorName: "作者", executeEnabled: true },
+						KEY,
+					);
+					gitlab.mrs.set(iid, {
+						iid,
+						title,
+						description: `${desc}\n\n${approved}`,
+						authorId: AUTHOR,
+						authorName: "作者",
+						sourceBranch: `fix/mr-${iid}`,
+						targetBranch: "prod",
+						sha: `sha-${iid}`,
+						state: "opened",
+						draft: false,
+						detailedMergeStatus: "mergeable",
+						labels: [],
+						webUrl: `https://gitlab.example.com/g/sprite/-/merge_requests/${iid}`,
+						mergeCommitSha: undefined,
+					});
+					await orch.reconcile();
+					await orch.idle();
+					expect(state(iid)?.status, state(iid)?.result).toBe("done");
+				};
+
+				// 场景 1: 只有 non-mech(invalid-stage) → 零 LLM 调用
+				await completeMergeOnlyMr(10, "普通上线 10", "机密需求描述:NEVER_LEAK_10");
+				expect(tidyRuns).toHaveLength(0);
+
+				// 推入纯机械病灶(反引号内硬编码行号 + 未入索引)
+				writeFileSync(
+					join(seed, "specs", "mech-a.md"),
+					"---\ntitle: 机械清理样例\nstages: [observe]\n---\n见 `apps/release-agent/src/orchestrator.ts:120-130`\n",
+					"utf8",
+				);
+				execSync("git add .", { cwd: seed });
+				execSync('git -c user.name=t -c user.email=t@t commit -q -m "add mech-a"', { cwd: seed });
+				execSync("git push -q origin HEAD:main", { cwd: seed });
+
+				// 场景 2: 终态 lint 瞬态故障不影响 done 且不记指纹
+				failLintOnce = true;
+				await completeMergeOnlyMr(11, "普通上线 11", "机密需求描述:NEVER_LEAK_11");
+				expect(tidyRuns).toHaveLength(0);
+
+				// 场景 3: 紧接着的下一次 done 立即触发独立 spec-tidy 会话并完成修复
+				await completeMergeOnlyMr(12, "普通上线 12", "机密需求描述:NEVER_LEAK_12");
+				expect(tidyRuns).toHaveLength(1);
+				expect(tidyRuns[0]?.sessionId).toBeUndefined();
+				expect(tidyRuns[0]?.enableSubagents).toBe(false);
+				expect(tidyRuns[0]?.tools).toContain("release_update_spec");
+				expect(tidyRuns[0]?.tools).not.toContain("release_archive_spec");
+				expect(tidyRuns[0]?.tools).not.toContain("release_ack_get");
+				expect(tidyRuns[0]?.tools).not.toContain("release_secret_check");
+				expect(tidyRuns[0]?.prompt).not.toContain("NEVER_LEAK_12");
+				expect(tidyRuns[0]?.prompt).not.toContain("普通上线 12");
+				expect(guardErrors.outOfWhitelist).toContain("白名单");
+				expect(guardErrors.unreadTarget).toContain("尚未完整读取");
+				expect(guardErrors.unfixedRejected).toContain("仍残留纯机械病灶");
+				expect(guardErrors.concurrentSameTargetRejected).toContain("禁止二次无关覆写");
+				expect(guardErrors.secondWriteRejected).toContain("禁止二次无关覆写");
+				expect(sent.some((m) => m.text.includes("上线终态已顺手清理 Spec 机械病灶"))).toBe(true);
+
+				// 场景 4: 清理完成后再次 done 零 LLM 开销
+				await completeMergeOnlyMr(13, "普通上线 13", "无病灶");
+				expect(tidyRuns).toHaveLength(1);
+
+				// 场景 5(P1-1 回归): 推入 3 篇未修净病灶(含各自索引,避免混入 index.md)后模型未修净 → 再推入第 4 篇排序靠后的病灶,
+				// 按文件指纹去重应跳过前 3 篇失败项,但绝不饿死第 4 篇新增病灶
+				execSync("git pull --rebase -q origin main", { cwd: seed });
+				writeFileSync(
+					join(seed, "specs", "index.md"),
+					`${[
+						"# 索引",
+						"- [仅非机械](./non-mech.md)",
+						"- [机械清理样例](./mech-a.md)",
+						"- [卡住1](./s1.md)",
+						"- [卡住2](./s2.md)",
+						"- [卡住3](./s3.md)",
+					].join("\n")}\n`,
+					"utf8",
+				);
+				for (const idx of [1, 2, 3]) {
+					writeFileSync(
+						join(seed, "specs", `s${idx}.md`),
+						`---\ntitle: 卡住 ${idx}\nstages: [observe]\n---\n见 [断链](./missing-${idx}.md)\n`,
+						"utf8",
+					);
+				}
+				execSync("git add .", { cwd: seed });
+				execSync('git -c user.name=t -c user.email=t@t commit -q -m "add 3 stuck specs"', { cwd: seed });
+				execSync("git push -q origin HEAD:main", { cwd: seed });
+
+				tidyBehavior = "noop";
+				await completeMergeOnlyMr(14, "普通上线 14", "尝试清理前 3 篇");
+				expect(tidyRuns).toHaveLength(2);
+				expect(tidyRuns[1]?.prompt).toContain("specs/s1.md");
+				expect(tidyRuns[1]?.prompt).toContain("specs/s3.md");
+				// 前 3 篇均未修净且无新病灶 → 同指纹跳过,不空转烧 Token
+				await completeMergeOnlyMr(15, "普通上线 15", "同指纹跳过");
+				expect(tidyRuns).toHaveLength(2);
+
+				// 新增排序靠后的第 4 篇断链 specs/z4.md → 必须被立刻选中,不被前 3 篇未修净项饿死
+				writeFileSync(
+					join(seed, "specs", "index.md"),
+					`${[
+						"# 索引",
+						"- [仅非机械](./non-mech.md)",
+						"- [机械清理样例](./mech-a.md)",
+						"- [卡住1](./s1.md)",
+						"- [卡住2](./s2.md)",
+						"- [卡住3](./s3.md)",
+						"- [新增4](./z4.md)",
+					].join("\n")}\n`,
+					"utf8",
+				);
+				writeFileSync(
+					join(seed, "specs", "z4.md"),
+					"---\ntitle: 新增 4\nstages: [observe]\n---\n见 [断链](./missing-4.md)\n",
+					"utf8",
+				);
+				execSync("git add .", { cwd: seed });
+				execSync('git -c user.name=t -c user.email=t@t commit -q -m "add 4th spec z4"', { cwd: seed });
+				execSync("git push -q origin HEAD:main", { cwd: seed });
+				await completeMergeOnlyMr(16, "普通上线 16", "第 4 篇新增病灶不被饿死");
+				expect(tidyRuns).toHaveLength(3);
+				expect(tidyRuns[2]?.prompt).toContain("specs/z4.md");
+				expect(tidyRuns[2]?.prompt).not.toContain("- `specs/s1.md`");
+
+				// 场景 6: shutdown() 后不再入队
+				writeFileSync(
+					join(seed, "specs", "z5.md"),
+					"---\ntitle: 停机前新病灶\nstages: [observe]\n---\n见 `apps/release-agent/src/specs.ts:88`\n",
+					"utf8",
+				);
+				execSync("git add .", { cwd: seed });
+				execSync('git -c user.name=t -c user.email=t@t commit -q -m "add z5"', { cwd: seed });
+				execSync("git push -q origin HEAD:main", { cwd: seed });
+				await orch.shutdown();
+				await completeMergeOnlyMr(17, "停机后上线 17", "不应再起 spec-tidy");
+				expect(tidyRuns).toHaveLength(3);
+			} finally {
+				rmSync(root, { recursive: true, force: true });
+			}
+		});
+
+		it("红队回归(P1-1/P1-3/P1-5 + 审批人体检摘要):瞬态重试清读取覆盖、热切只读拦在途写入、retro 仅允许审批人插话", async () => {
+			const root = mkdtempSync(join(tmpdir(), "ra-orch-spec-tidy-rt-"));
+			try {
+				const remote = join(root, "remote.git");
+				execSync(`git init --bare -b main "${remote}"`, { stdio: "ignore" });
+				const seed = join(root, "seed");
+				execSync(`git clone -q "${remote}" "${seed}"`, { stdio: "ignore" });
+				mkdirSync(join(seed, "specs"), { recursive: true });
+				writeFileSync(join(seed, "specs", "index.md"), "# 索引\n- [样例](./a.md)\n", "utf8");
+				writeFileSync(
+					join(seed, "specs", "a.md"),
+					"---\ntitle: 样例\nstages: [observe]\n---\n参考 `apps/release-agent/src/specs.ts:12`\n",
+					"utf8",
+				);
+				execSync("git add .", { cwd: seed });
+				execSync('git -c user.name=t -c user.email=t@t commit -q -m "init"', { cwd: seed });
+				execSync("git push -q origin HEAD:main", { cwd: seed });
+
+				const realSpecs = new SpecRepo(join(root, "clone"), remote, "main", "token");
+				let flipReadOnlyDuringSync = false;
+				const wrappedSpecs: SpecSource = {
+					async sync() {
+						await realSpecs.sync();
+						if (flipReadOnlyDuringSync) {
+							flipReadOnlyDuringSync = false;
+							config = { ...config, features: { execute: false } };
+						}
+					},
+					load: () => realSpecs.load(),
+					readSpec: (p, s, e) => realSpecs.readSpec(p, s, e),
+					lint: (ctx) => realSpecs.lint(ctx),
+					catalog: (ctx) => realSpecs.catalog(ctx),
+					readFullSpec: (p) => realSpecs.readFullSpec(p),
+					commitSpec: (input) => realSpecs.commitSpec(input),
+					commitSpecWithReport: async (input, ctx) => {
+						// P1-2: 模拟 commitSpecWithReport 内 sync/commit 之后、git push 之前热切为只读
+						if (flipReadOnlyDuringSync) {
+							flipReadOnlyDuringSync = false;
+							const origBeforePush = input.beforePush;
+							return realSpecs.commitSpecWithReport(
+								{
+									...input,
+									beforePush: () => {
+										config = { ...config, features: { execute: false } };
+										origBeforePush?.();
+									},
+								},
+								ctx,
+							);
+						}
+						return realSpecs.commitSpecWithReport(input, ctx);
+					},
+					archiveSpec: (input) => realSpecs.archiveSpec(input),
+				};
+				const initialRemoteHead = execSync(`git --git-dir="${remote}" rev-parse refs/heads/main`, {
+					encoding: "utf8",
+				}).trim();
+				let tidyAttempt = 0;
+				let retryBlindWriteErr = "";
+				let hotDisabledBeforePushErr = "";
+				let approverChatPrompt = "";
+				let authorChatPrompt = "";
+				let authorChatTools: string[] = [];
+				let retroPrompt = "";
+				let releaseRetro!: () => void;
+				let retroStartedResolve!: () => void;
+				const retroGate = new Promise<void>((resolve) => {
+					releaseRetro = resolve;
+				});
+				const retroStarted = new Promise<void>((resolve) => {
+					retroStartedResolve = resolve;
+				});
+				const activeSessions = new Set<string>();
+				const steered: Array<{ sessionId: string; input: string }> = [];
+
+				const orch = orchestrator(fakeSandbox(), undefined, {
+					specs: wrappedSpecs,
+					timings: { pollMs: 0, packageTimeoutMs: 200, deployTimeoutMs: 200, stageRetryDelayMs: 0 },
+					runtime: {
+						isActive: (sid) => activeSessions.has(sid),
+						steer: async (sid, input) => {
+							steered.push({ sessionId: sid, input });
+							return true;
+						},
+						shutdown: async () => {},
+					},
+					runStage: async (stageRun) => {
+						const sid = stageRun.session.sessionId ?? `sid-${stageRun.session.stage}-${Date.now()}`;
+						stageRun.onBegin?.(sid);
+						const byName = new Map(stageRun.tools.map((t) => [t.name, t]));
+						const invoke = async (name: string, id: string, params: Record<string, unknown>) => {
+							const tool = byName.get(name);
+							if (!tool) throw new Error(`missing tool ${name}`);
+							const res = await tool.execute(id, params);
+							return res.content.map((c) => ("text" in c ? c.text : "")).join("\n");
+						};
+						if (stageRun.session.stage === "spec-tidy") {
+							tidyAttempt++;
+							if (tidyAttempt === 1) {
+								// P1-1: 首次完整读取后遇瞬态 503
+								await invoke("release_read_spec", "c-r0", { path: "specs/a.md" });
+								throw new Error("阶段会话结束,状态 failed:HTTP 503 overloaded");
+							}
+							// 第二次重试不得继承第一次的 readCoverage
+							try {
+								await invoke("release_update_spec", "c-blind", {
+									path: "specs/a.md",
+									content: "---\ntitle: 样例\nstages: [observe]\n---\n盲写\n",
+									reason: "测试盲写拦截",
+								});
+							} catch (error) {
+								retryBlindWriteErr = error instanceof Error ? error.message : String(error);
+							}
+							// 重新完整读取后,模拟在 commitSpecWithReport 已过入口检查、紧邻 git push 前热重载将 features.execute 切为 false → P1-2 阻断推送并自动回滚
+							await invoke("release_read_spec", "c-r1", { path: "specs/a.md" });
+							flipReadOnlyDuringSync = true;
+							try {
+								await invoke("release_update_spec", "c-ro", {
+									path: "specs/a.md",
+									content: "---\ntitle: 样例\nstages: [observe]\n---\n改用符号名 specs.ts 说明。\n",
+									reason: "推送前热切只读测试",
+								});
+							} catch (error) {
+								hotDisabledBeforePushErr = error instanceof Error ? error.message : String(error);
+							}
+							config = { ...config, features: { execute: true } };
+							return { sessionId: sid, requestId: "req-tidy-2", text: "done" };
+						}
+						if (stageRun.session.stage === "retro") {
+							retroPrompt = stageRun.prompt;
+							activeSessions.add(sid);
+							retroStartedResolve();
+							await retroGate;
+							activeSessions.delete(sid);
+							return { sessionId: sid, requestId: "req-retro", text: "retro ok" };
+						}
+						if (stageRun.session.stage === "chat") {
+							if (stageRun.session.role === "approver") approverChatPrompt = stageRun.prompt;
+							if (stageRun.session.role === "author") {
+								authorChatPrompt = stageRun.prompt;
+								// P2-1: 仅采集工具名,断言放在 orch.idle() 外层执行避免被阶段异常兜底吞掉
+								authorChatTools = [...byName.keys()];
+							}
+							await invoke("release_reply", "c-reply", { message: "ok" });
+							return { sessionId: sid, requestId: "req-chat", text: "ok" };
+						}
+						await scriptedAgent(calls)(stageRun);
+						return undefined;
+					},
+				});
+
+				// 先移除预置 MR !1 以免祖先检查阻断 MR !20;触发 mergeOnly done 验证 P1-1 与 P1-3
+				const savedMr1 = structuredClone(gitlab.mr(1));
+				gitlab.mrs.delete(1);
+				const approved20 = renderPanel(
+					sampleState({
+						status: "queued",
+						analyzedSha: "sha-20",
+						mergeOnly: true,
+						jobs: { all: [], selected: [] },
+						approved: {
+							userId: APPROVER,
+							at: "2026-12-21T00:00:00.000Z",
+							sha: "sha-20",
+							eventUuid: "evt-approve-20",
+						},
+					}),
+					{ authorName: "作者", executeEnabled: true },
+					KEY,
+				);
+				gitlab.mrs.set(20, {
+					iid: 20,
+					title: "验证重试与热重载",
+					description: approved20,
+					authorId: AUTHOR,
+					authorName: "作者",
+					sourceBranch: "fix/mr-20",
+					targetBranch: "prod",
+					sha: "sha-20",
+					state: "opened",
+					draft: false,
+					detailedMergeStatus: "mergeable",
+					labels: [],
+					webUrl: "https://gitlab.example.com/g/sprite/-/merge_requests/20",
+					mergeCommitSha: undefined,
+				});
+				await orch.reconcile();
+				await orch.idle();
+				expect(state(20)?.status, state(20)?.result).toBe("done");
+				expect(tidyAttempt).toBe(2);
+				expect(retryBlindWriteErr).toContain("尚未完整读取");
+				expect(hotDisabledBeforePushErr).toContain("features.execute=false");
+				// 确认远端裸仓 HEAD 与本地克隆 HEAD 均未推进,且工作区已干净回滚
+				const remoteHeadAfterAbort = execSync(`git --git-dir="${remote}" rev-parse refs/heads/main`, {
+					encoding: "utf8",
+				}).trim();
+				const localHeadAfterAbort = execSync("git rev-parse HEAD", {
+					cwd: join(root, "clone"),
+					encoding: "utf8",
+				}).trim();
+				expect(remoteHeadAfterAbort).toBe(initialRemoteHead);
+				expect(localHeadAfterAbort).toBe(initialRemoteHead);
+				expect(execSync("git status --porcelain", { cwd: join(root, "clone"), encoding: "utf8" }).trim()).toBe("");
+
+				// 恢复 MR !1 并触发 retro,测试 P1-5(作者消息不得 steer retro,审批人可 steer)
+				gitlab.mrs.set(1, savedMr1);
+				const prevApproval = renderPanel(
+					sampleState({ status: "pending_approval", analyzedSha: "sha1", sequence: 10 }),
+					{ authorName: "作者", executeEnabled: true },
+					KEY,
+				);
+				gitlab.mr(1).description = tick(prevApproval, "reject", true);
+				await orch.onMergeRequestEvent(
+					mrPayload(1, APPROVER, { previous: prevApproval, current: gitlab.mr(1).description }),
+					"evt-retro-steer",
+				);
+				await retroStarted;
+				const makeNote = (noteId: number, actorId: number, actorName: string, note: string) => ({
+					object_kind: "note",
+					project: { path_with_namespace: PROJECT },
+					user: { id: actorId, name: actorName },
+					merge_request: { iid: 1, target_branch: "prod" },
+					object_attributes: { id: noteId, noteable_type: "MergeRequest", note, system: false },
+				});
+				// 作者发评论:不触发 steer,而是排队走独立 author 对话
+				const authorNotePromise = orch.onNoteEvent(
+					makeNote(991, AUTHOR, "作者", "@上线助手 帮改下 spec"),
+					"evt-author-during-retro",
+				);
+				// 审批人发评论:允许直接 steer retro
+				await orch.onNoteEvent(
+					makeNote(992, APPROVER, "审批人", "@上线助手 顺手把行号也清了"),
+					"evt-approver-during-retro",
+				);
+				expect(steered).toHaveLength(1);
+				expect(steered[0]?.input).toContain("审批人");
+				releaseRetro();
+				await authorNotePromise;
+				await orch.idle();
+
+				// 复盘结束后再由审批人发一条独立对话,验证自动注入 Spec 体检提示(作者对话不注入)
+				await orch.onNoteEvent(makeNote(993, APPROVER, "审批人", "@上线助手 看看 spec 健康度"), "evt-approver-chat-lint");
+				await orch.idle();
+				expect(retroPrompt).toContain("顺手清理纯机械病灶");
+				expect(authorChatTools.length).toBeGreaterThan(0);
+				expect(authorChatTools).not.toContain("release_update_spec");
+				expect(authorChatTools).not.toContain("release_archive_spec");
+				expect(authorChatPrompt).not.toContain("Spec 体检提示");
+				expect(approverChatPrompt).toContain("Spec 体检提示");
+				expect(approverChatPrompt).toContain("纯机械病灶");
+			} finally {
+				rmSync(root, { recursive: true, force: true });
+			}
 		});
 	});
 

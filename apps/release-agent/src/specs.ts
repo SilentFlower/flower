@@ -310,6 +310,15 @@ export type SpecLintRule =
 	| "duplicate-title"
 	| "unindexed-spec";
 
+/** 可在任务流中无需人工裁决、安全原地修复的 5 条纯机械体检规则(刻意排除有路由歧义的 invalid-stage、不可改名的 invalid-path 与涉及语义取舍的规则) */
+export const MECHANICAL_SPEC_LINT_RULES: ReadonlySet<SpecLintRule> = new Set([
+	"frontmatter-error",
+	"dead-link",
+	"hardcoded-line-ref",
+	"ascii-tree",
+	"unindexed-spec",
+]);
+
 /** 单条体检发现 */
 export interface SpecLintFinding {
 	file: string;
@@ -317,6 +326,16 @@ export interface SpecLintFinding {
 	severity: SpecLintSeverity;
 	rule: SpecLintRule;
 	message: string;
+}
+
+/** 可在任务流中顺手清理的纯机械病灶执行计划 */
+export interface MechanicalTidyPlan {
+	/** 本轮允许原地修复的既有 spec 相对路径(最多 maxFiles 个) */
+	targets: string[];
+	/** 归属于已选 targets 的纯机械病灶明细 */
+	findings: SpecLintFinding[];
+	/** 因非法路径或同时存在非机械阻断 error 而跳过、需交人工处理的文件路径 */
+	skippedFiles: string[];
 }
 
 /** 单篇活跃 spec 的体检统计 */
@@ -1099,16 +1118,91 @@ export function formatSpecLintReport(report: SpecLintReport, maxFindings = 30): 
 }
 
 /**
- * 生成供 `retro` 阶段 `facts` 注入的 1~2 行极简体检提示;无任何 error/warn 时返回 undefined
+ * 从确定性体检报告中筛选可安全原地修复的纯机械病灶目标
+ *
+ * 仅纳入 `MECHANICAL_SPEC_LINT_RULES` 内的 5 条无损规则,并过滤掉不可写或携带非机械阻断 error
+ * (如超红线 `size-budget`、`invalid-stage`)的文件,避免无人值守清理误改语义或撞上写前门禁空转。
+ *
+ * @param report 全仓体检报告
+ * @param maxFiles 单轮最多处理的目标文件数,默认 3
+ * @returns 已选目标文件路径、对应病灶明细及因阻断错误跳过的文件列表
+ */
+export function extractMechanicalTidyTargets(report: SpecLintReport, maxFiles = 3): MechanicalTidyPlan {
+	const limit = Math.max(0, Math.floor(maxFiles));
+	const blockingFiles = new Set<string>();
+	for (const file of report.files) {
+		if (!isValidSpecPath(file.file)) blockingFiles.add(file.file);
+	}
+	for (const finding of report.findings) {
+		if (finding.severity === "error" && !MECHANICAL_SPEC_LINT_RULES.has(finding.rule)) {
+			blockingFiles.add(finding.file);
+		}
+	}
+
+	const hasIndexFile = report.files.some((file) => file.file === "specs/index.md");
+	const grouped = new Map<string, SpecLintFinding[]>();
+	const skipped = new Set<string>();
+
+	for (const finding of report.findings) {
+		if (!MECHANICAL_SPEC_LINT_RULES.has(finding.rule)) continue;
+		if (finding.rule === "unindexed-spec") {
+			// unindexed-spec 需修改 specs/index.md;源路径非法或索引自身被阻断 error 卡住时跳过
+			if (!isValidSpecPath(finding.file)) {
+				skipped.add(finding.file);
+				continue;
+			}
+			if (!hasIndexFile || blockingFiles.has("specs/index.md")) {
+				skipped.add("specs/index.md");
+				continue;
+			}
+			const list = grouped.get("specs/index.md") ?? [];
+			list.push(finding);
+			grouped.set("specs/index.md", list);
+			continue;
+		}
+		if (blockingFiles.has(finding.file)) {
+			skipped.add(finding.file);
+			continue;
+		}
+		const list = grouped.get(finding.file) ?? [];
+		list.push(finding);
+		grouped.set(finding.file, list);
+	}
+
+	const orderedTargets = [...grouped.entries()]
+		.sort(([pathA, findingsA], [pathB, findingsB]) => {
+			const errorA = findingsA.some((item) => item.severity === "error") ? 0 : 1;
+			const errorB = findingsB.some((item) => item.severity === "error") ? 0 : 1;
+			if (errorA !== errorB) return errorA - errorB;
+			return pathA.localeCompare(pathB);
+		})
+		.slice(0, limit);
+
+	const targets = orderedTargets.map(([filePath]) => filePath);
+	const findings = orderedTargets.flatMap(([, items]) => items);
+	return {
+		targets,
+		findings,
+		skippedFiles: [...skipped].sort((a, b) => a.localeCompare(b)),
+	};
+}
+
+/**
+ * 生成供 `retro` 与审批人对话 `facts` 注入的 1~2 行极简体检提示;无任何 error/warn 时返回 undefined
  *
  * @param report 体检报告
  * @returns 极简摘要或 undefined
  */
 export function summarizeSpecHealthBanner(report: SpecLintReport): string | undefined {
 	if (report.errors === 0 && report.warnings === 0) return undefined;
+	const mechanicalPlan = extractMechanicalTidyTargets(report, report.files.length);
 	const offendingFiles = dedupeStrings(report.findings.map((item) => item.file)).slice(0, 3);
 	const sample = offendingFiles.length > 0 ? `(涉及 ${offendingFiles.join("、")})` : "";
-	return `Spec 体检提示:当前活跃 ${report.scannedFiles} 篇中存在 ${report.errors} 处 error、${report.warnings} 处 warn${sample};若本次复盘涉及这些文档,可调 release_lint_specs 查看详情并原地精炼`;
+	if (mechanicalPlan.findings.length > 0) {
+		const mechTargets = mechanicalPlan.targets.slice(0, 3).join("、");
+		return `Spec 体检提示:当前活跃 ${report.scannedFiles} 篇中存在 ${report.errors} 处 error、${report.warnings} 处 warn${sample},其中含 ${mechanicalPlan.findings.length} 处可无损修复的纯机械病灶(目标 ${mechTargets});可调 release_lint_specs 查看详情并顺手原地修复`;
+	}
+	return `Spec 体检提示:当前活跃 ${report.scannedFiles} 篇中存在 ${report.errors} 处 error、${report.warnings} 处 warn${sample};可调 release_lint_specs 查看详情并按需原地精炼或交审批人裁决`;
 }
 
 /** spec 仓库路径规则:只允许 specs/ 下的 .md */
@@ -1546,13 +1640,22 @@ export class SpecRepo {
 	/**
 	 * 写入一条 spec 并推送(带写前红线硬门禁、并发版本乐观锁与失败即刻回滚)
 	 *
-	 * @param input 路径、全文、变更原因与可选乐观锁版本(`"none"` 表示仅允许新建)
+	 * @param input 路径、全文、变更原因、可选乐观锁版本(`"none"` 表示仅允许新建)、可选推送前复核钩子与纯机械告警门禁开关
 	 * @param context 可选配置上下文(用于未知 project / job 告警)
 	 * @returns 提交 SHA、新内容版本与非阻断 warn 列表
-	 * @throws 路径非法、版本冲突、命中红线 error 门禁或推送失败时抛错
+	 * @throws 路径非法、版本冲突、命中红线 error 门禁、未消除纯机械病灶或推送前复核/推送失败时抛错
 	 */
 	async commitSpecWithReport(
-		input: { path: string; content: string; reason: string; expectedRevision?: string | undefined },
+		input: {
+			path: string;
+			content: string;
+			reason: string;
+			expectedRevision?: string | undefined;
+			/** 紧邻 git push 前执行的同步复核钩子(用于热重载开关二次拦截,抛错自动触发 rollbackToRemote) */
+			beforePush?: (() => void) | undefined;
+			/** 为 true 时要求候选内容不得残留纯机械告警,且更新 specs/index.md 须实际消除断链或新增合法活跃索引 */
+			rejectMechanicalWarnings?: boolean | undefined;
+		},
 		context: SpecLintContext = {},
 	): Promise<SpecCommitResult> {
 		if (!SPEC_PATH.test(input.path)) throw new Error(`spec 路径必须是 specs/ 下的 .md 文件:${input.path}`);
@@ -1566,7 +1669,8 @@ export class SpecRepo {
 		await this.sync();
 		const file = join(this.dir, input.path);
 		const exists = existsSync(file);
-		const currentRevision = exists ? computeSpecRevision(await readFile(file, "utf8")) : "none";
+		const existingText = exists ? await readFile(file, "utf8") : undefined;
+		const currentRevision = existingText !== undefined ? computeSpecRevision(existingText) : "none";
 		if (input.expectedRevision !== undefined && input.expectedRevision !== currentRevision) {
 			if (input.expectedRevision === "none") {
 				throw new Error(
@@ -1593,6 +1697,45 @@ export class SpecRepo {
 			throw new Error(
 				`spec 写入门禁拒绝 ${input.path}:\n${errors.map((item) => `- [L${item.line} ${item.rule}] ${item.message}`).join("\n")}`,
 			);
+		}
+		if (input.rejectMechanicalWarnings) {
+			// 无人值守顺手清理必须基于同步后的现有原文确认病灶仍存在,且候选内容实际消除病灶不丢失有效索引
+			const remainingMechanical = findings.filter((item) => MECHANICAL_SPEC_LINT_RULES.has(item.rule));
+			if (remainingMechanical.length > 0) {
+				throw new Error(
+					`顺手清理写入门禁拒绝 ${input.path}:仍残留纯机械病灶(${remainingMechanical.map((item) => `L${item.line} ${item.rule}`).join("、")}),请修复后再提交`,
+				);
+			}
+			if (existingText === undefined) {
+				throw new Error(`顺手清理写入门禁拒绝 ${input.path}:目标文件不存在,禁止新建`);
+			}
+			const prevInternalMech = lintSingleSpecContent(input.path, existingText, knownPaths, context).filter((item) =>
+				MECHANICAL_SPEC_LINT_RULES.has(item.rule),
+			);
+			if (input.path !== "specs/index.md") {
+				if (prevInternalMech.length === 0) {
+					throw new Error(`顺手清理写入门禁拒绝 ${input.path}:当前已无待修纯机械病灶,跳过无关覆写`);
+				}
+			} else {
+				const activeValidSpecs = existingFiles
+					.map((item) => item.path)
+					.filter((p) => p !== "specs/index.md" && !isArchivedSpecPath(p) && isValidSpecPath(p));
+				const activeValidSet = new Set(activeValidSpecs);
+				const prevLinked = collectIndexLinkedPaths(existingText);
+				const nextLinked = collectIndexLinkedPaths(fileContent);
+				const droppedValid = [...prevLinked].filter((p) => activeValidSet.has(p) && !nextLinked.has(p));
+				if (droppedValid.length > 0) {
+					throw new Error(`顺手清理写入门禁拒绝 specs/index.md:不允许丢失既有有效活跃索引链接(${droppedValid.join("、")})`);
+				}
+				const prevUnindexed = activeValidSpecs.filter((p) => !prevLinked.has(p)).length;
+				const nextUnindexed = activeValidSpecs.filter((p) => !nextLinked.has(p)).length;
+				if (prevInternalMech.length === 0 && prevUnindexed === 0) {
+					throw new Error("顺手清理写入门禁拒绝 specs/index.md:当前已无待修纯机械病灶或缺失索引,跳过无关覆写");
+				}
+				if (prevInternalMech.length === 0 && prevUnindexed > 0 && nextUnindexed >= prevUnindexed) {
+					throw new Error("顺手清理写入门禁拒绝 specs/index.md:未减少未入索引的活跃 spec 数量");
+				}
+			}
 		}
 
 		// 追加检查:如果存在 specs/index.md 且新写的活跃 spec 尚未被索引,附带 warn 提示
@@ -1630,6 +1773,7 @@ export class SpecRepo {
 				"-m",
 				`spec: ${input.reason.slice(0, 120)}`,
 			]);
+			input.beforePush?.();
 			await this.git(["push", "-q", "origin", `HEAD:${this.branch}`]);
 			const commit = (await this.git(["rev-parse", "HEAD"])).trim();
 			return { commit, revision: computeSpecRevision(fileContent), totalLines, warnings };

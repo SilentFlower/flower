@@ -69,6 +69,7 @@ const view = (() => {
 		"pre-deploy": "verify",
 		observe: "pulse",
 		retro: "history",
+		"spec-tidy": "file",
 		chat: "chat",
 		code_inspector: "code",
 		ops_inspector: "server",

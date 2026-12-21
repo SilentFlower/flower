@@ -13,6 +13,7 @@ const demo = (() => {
 		"pre-deploy": "上线前检查",
 		observe: "线上观察",
 		retro: "复盘",
+		"spec-tidy": "Spec 清理",
 		chat: "对话纠偏",
 	};
 	const subagentRoles = {

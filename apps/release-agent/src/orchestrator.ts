@@ -25,7 +25,13 @@ import type {
 } from "./ack.js";
 import { normalizeStrategyValue } from "./ack.js";
 import type { ActivityHub } from "./activity.js";
-import { buildHumanTurnPrompt, buildStagePrompt, type HumanActorRole, type HumanChannel } from "./agent/prompts.js";
+import {
+	buildHumanTurnPrompt,
+	buildSpecTidyPrompt,
+	buildStagePrompt,
+	type HumanActorRole,
+	type HumanChannel,
+} from "./agent/prompts.js";
 import type { ReleaseRuntime, StageRunner, StageRunResult } from "./agent/session.js";
 import {
 	type AnalysisReport,
@@ -92,6 +98,7 @@ import type { FileReleaseArchive } from "./release-archive.js";
 import type { Sandbox } from "./sandbox/client.js";
 import { type FileSessionStore, sessionIdOf } from "./session-store.js";
 import {
+	extractMechanicalTidyTargets,
 	findSpecs,
 	formatSpecFindMarkdown,
 	formatSpecLintReport,
@@ -126,7 +133,14 @@ export interface SpecSource {
 		expectedRevision?: string | undefined;
 	}): Promise<string>;
 	commitSpecWithReport(
-		input: { path: string; content: string; reason: string; expectedRevision?: string | undefined },
+		input: {
+			path: string;
+			content: string;
+			reason: string;
+			expectedRevision?: string | undefined;
+			beforePush?: (() => void) | undefined;
+			rejectMechanicalWarnings?: boolean | undefined;
+		},
 		context?: SpecLintContext,
 	): Promise<SpecCommitResult>;
 	archiveSpec(input: {
@@ -215,6 +229,8 @@ const TEMPORARY_ROLLOUT_STRATEGY: RollingUpdateStrategy = { maxSurge: 0, maxUnav
 const MAX_STRATEGY_SWITCH_ATTEMPTS = 2;
 /** 已合并失败单在值班台「需要处理」中的默认可见窗口(7 天) */
 const DEFAULT_FAILED_VISIBLE_MS = 7 * 24 * 60 * 60 * 1000;
+/** 上线终态单轮顺手清理最多处理的既有 Spec 文件数 */
+const MAX_SPEC_TIDY_FILES = 3;
 
 const DEFAULT_TIMINGS: Timings = {
 	pollMs: 30_000,
@@ -407,6 +423,12 @@ export class Orchestrator {
 	private readonly rolloutRestoreLane = new SerialQueue();
 	/** 正在排队的后台策略恢复键,防止多次 reconcile/事件重复入队 */
 	private readonly pendingStrategyRestores = new Set<string>();
+	/** 上线终态顺手清理 Spec 纯机械病灶的独立后台串行线(以 size > 0 实现单飞合并,绝不阻塞上线或分析线) */
+	private readonly specTidyLane = new SerialQueue();
+	/** 按目标文件记录已尝试清理的纯机械病灶指纹(target → fingerprint);仅跳过未变化的失败目标,绝不因前 3 篇未修净饿死第 4 篇新增病灶 */
+	private readonly attemptedSpecTidyFingerprints = new Map<string, string>();
+	/** 进程进入优雅停机后置 true,阻止新后台顺手清理入队 */
+	private shuttingDown = false;
 	private readonly timings: Timings;
 	private readonly now: () => Date;
 	private readonly sleep: (ms: number) => Promise<void>;
@@ -445,6 +467,7 @@ export class Orchestrator {
 				this.lock,
 				this.specLane,
 				this.rolloutRestoreLane,
+				this.specTidyLane,
 				...this.analysisLanes.values(),
 				...this.chatLanes.values(),
 				...this.sessionLanes.values(),
@@ -461,11 +484,12 @@ export class Orchestrator {
 	 * @param graceMs 最长等待毫秒数,默认 25 秒
 	 */
 	async shutdown(graceMs = 25_000): Promise<void> {
+		this.shuttingDown = true;
 		for (const timer of this.releaseTimers.values()) clearTimeout(timer);
 		this.releaseTimers.clear();
 		await this.deps.runtime?.shutdown(graceMs);
 		await Promise.race([
-			Promise.allSettled([this.lock.drained(), this.specLane.drained()]),
+			Promise.allSettled([this.lock.drained(), this.specLane.drained(), this.specTidyLane.drained()]),
 			new Promise<void>((resolve) => {
 				const t = setTimeout(resolve, 3_000);
 				t.unref?.();
@@ -2163,6 +2187,7 @@ export class Orchestrator {
 			[summary],
 		);
 		await this.labelWorkorders(batch);
+		this.schedulePostDoneSpecTidy(project, batch);
 	}
 
 	/** 仅合并不部署批次合并完成后直接收口:跳过打包、点 job 与观察,通知结果并照常给关联工单打标 */
@@ -2180,6 +2205,7 @@ export class Orchestrator {
 			[summary],
 		);
 		await this.labelWorkorders(batch);
+		this.schedulePostDoneSpecTidy(project, batch);
 	}
 
 	/** 幂等给本批 MR 关联的工单打上「已上线」标签(同一张工单只打一次) */
@@ -4820,10 +4846,15 @@ export class Orchestrator {
 
 				let index = "";
 				let specs: RoutedSpec[] = [];
+				let specHealthBanner: string | undefined;
 				try {
 					const specLoaded = await this.specLane.push(async () => {
 						await this.deps.specs.sync();
-						return this.deps.specs.load();
+						const data = await this.deps.specs.load();
+						// 审批人对话在同一次 specLane 锁内顺手跑确定性体检,无额外并发开销且仅对具备维护权限的角色暴露
+						const lintReport =
+							actorRole === "approver" ? await this.deps.specs.lint(this.specLintContext(this.deps.config())) : undefined;
+						return { ...data, lintReport };
 					});
 					index = specLoaded.index;
 					specs = routeSpecMatches(
@@ -4837,20 +4868,19 @@ export class Orchestrator {
 						},
 						{ index },
 					);
+					specHealthBanner = specLoaded.lintReport ? summarizeSpecHealthBanner(specLoaded.lintReport) : undefined;
 				} catch (error) {
 					console.warn("[release-agent] 对话读取 spec 失败:", error instanceof Error ? error.message : error);
 				}
 
-				Object.assign(
-					handlers,
-					this.buildSpecHandlers({
-						project,
-						mr: freshMr,
-						allowLint: actorRole === "approver",
-						allowWrite: actorRole === "approver",
-						allowArchive: actorRole === "approver",
-					}),
-				);
+				const specBundle = this.buildSpecHandlers({
+					project,
+					mr: freshMr,
+					allowLint: actorRole === "approver",
+					allowWrite: actorRole === "approver",
+					allowArchive: actorRole === "approver",
+				});
+				Object.assign(handlers, specBundle.handlers);
 
 				const allowedToolNames = createReleaseTools(handlers).map((item) => item.name);
 				const crossFacts = await this.crossRepoActiveFacts(project, freshMr);
@@ -4858,6 +4888,7 @@ export class Orchestrator {
 					...(state ? analysisFacts(freshMr, state) : ["尚未完成首次分析"]),
 					...(state?.result ? [`最近结果:${state.result}`] : []),
 					...(state?.status === "deferred" && state.recovery ? [`恢复条件:${state.recovery}`] : []),
+					...(specHealthBanner ? [specHealthBanner] : []),
 					...crossFacts,
 				];
 				let batchProgress: string[] | undefined;
@@ -4952,6 +4983,7 @@ export class Orchestrator {
 					actor: actorName,
 					role: actorRole,
 					withinSessionLane: targetSessionId === laneSessionId,
+					onRetry: specBundle.resetReadCoverage,
 				});
 
 				// 模型未显式调 release_reply 时,自动把最终答复发回原渠道,避免已读不回
@@ -5758,14 +5790,16 @@ export class Orchestrator {
 			// spec 仓库不可用不阻断上线,agent 按通用判断处理
 			console.warn("[release-agent] 读取 spec 失败:", error instanceof Error ? error.message : error);
 		}
-		const specHandlers = this.buildSpecHandlers({
+		const specBundle = this.buildSpecHandlers({
 			project,
 			mr,
 			allowLint: stage === "retro",
 			allowWrite: stage === "retro",
 			allowArchive: false,
+			// 无人值守复盘写 Spec 受 features.execute 热重载开关约束,防止切回只读试运行后继续推送
+			requireExecute: stage === "retro",
 		});
-		const mergedHandlers: StageHandlers = { ...specHandlers, ...handlers };
+		const mergedHandlers: StageHandlers = { ...specBundle.handlers, ...handlers };
 		const brief = (item: MergeRequest) => ({
 			iid: item.iid,
 			title: item.title,
@@ -5802,6 +5836,103 @@ export class Orchestrator {
 			batchId: options.batchId,
 			batchIids: options.batchIids,
 			trigger: "stage",
+			onRetry: specBundle.resetReadCoverage,
+		});
+	}
+
+	/**
+	 * 上线进入 `done` 终态后异步调度纯机械 Spec 病灶顺手清理
+	 *
+	 * - 不阻塞任何上线/分析/状态锁,直接以 `specTidyLane.size > 0` 实现跨仓单飞合并;
+	 * - 先在 `specLane` 跑零模型开销的 `sync + lint`,按全量纯机械目标逐文件比对已尝试指纹:
+	 *   自动清理已消失或指纹已变化的历史记录,先排除未变化的失败项再取前 3 篇,避免前 3 篇未修净饿死后续新增病灶;
+	 * - 锁定一次性目标白名单(每个目标成功修净 1 次即移出可写集合)、机械病灶写前硬门禁、禁子代理、禁 ACK、禁归档
+	 *   与 `requireExecute`(含 `beforePush` 推送前复核),确保无人值守安全收口。
+	 */
+	private schedulePostDoneSpecTidy(project: ProjectConfig, batch: readonly BatchMember[]): void {
+		const lead = batch.at(-1);
+		if (!lead) return;
+		if (this.shuttingDown || this.specTidyLane.size > 0 || !this.deps.config().features.execute) return;
+		void this.specTidyLane.push(async () => {
+			if (this.shuttingDown) return;
+			if (!this.deps.config().features.execute) return;
+			let report: SpecLintReport;
+			try {
+				report = await this.specLane.push(async () => {
+					await this.deps.specs.sync();
+					return this.deps.specs.lint(this.specLintContext(this.deps.config()));
+				});
+			} catch (error) {
+				// 同步/体检瞬态故障不阻断已完成的上线,也不记入已尝试指纹
+				console.warn("[release-agent] 终态 Spec 体检失败,跳过顺手清理:", error instanceof Error ? error.message : error);
+				return;
+			}
+			// 先取全量可清理目标再按文件比对指纹,避免截断前 3 篇后漏检第 4 篇新增病灶
+			const fullPlan = extractMechanicalTidyTargets(report, report.files.length);
+			if (fullPlan.targets.length === 0) {
+				this.attemptedSpecTidyFingerprints.clear();
+				return;
+			}
+			const findingsByTarget = new Map<string, typeof fullPlan.findings>();
+			for (const item of fullPlan.findings) {
+				const target = item.rule === "unindexed-spec" ? "specs/index.md" : item.file;
+				const list = findingsByTarget.get(target) ?? [];
+				list.push(item);
+				findingsByTarget.set(target, list);
+			}
+			const currentFingerprints = new Map<string, string>();
+			for (const target of fullPlan.targets) {
+				const items = findingsByTarget.get(target) ?? [];
+				currentFingerprints.set(
+					target,
+					items.map((item) => `${item.file}:${item.line}:${item.rule}:${item.message}`).join("\n"),
+				);
+			}
+			// 清理已修复或病灶已变化的旧记录
+			for (const [target, prevSig] of this.attemptedSpecTidyFingerprints) {
+				if (currentFingerprints.get(target) !== prevSig) {
+					this.attemptedSpecTidyFingerprints.delete(target);
+				}
+			}
+			const freshTargets = fullPlan.targets
+				.filter((target) => this.attemptedSpecTidyFingerprints.get(target) !== currentFingerprints.get(target))
+				.slice(0, MAX_SPEC_TIDY_FILES);
+			if (freshTargets.length === 0) return;
+			if (this.shuttingDown || !this.deps.config().features.execute) return;
+			// 在实际启动 LLM 回合前按目标记入本轮指纹,防止模型异常或未修净时对相同文件空转,同时不阻碍后续新增文件
+			for (const target of freshTargets) {
+				const sig = currentFingerprints.get(target);
+				if (sig !== undefined) this.attemptedSpecTidyFingerprints.set(target, sig);
+			}
+			const selectedFindings = freshTargets.flatMap((target) => findingsByTarget.get(target) ?? []);
+			const specBundle = this.buildSpecHandlers({
+				project,
+				mr: lead.mr,
+				allowLint: true,
+				allowWrite: true,
+				allowArchive: false,
+				allowedWritePaths: new Set(freshTargets),
+				requireExecute: true,
+				rejectMechanicalWarnings: true,
+				updateOwnerNote: "上线终态已顺手清理 Spec 机械病灶，请知悉",
+			});
+			const prompt = buildSpecTidyPrompt({
+				targets: freshTargets,
+				findings: selectedFindings,
+				skippedFiles: fullPlan.skippedFiles,
+				totalActiveFiles: report.scannedFiles,
+			});
+			await this.executeStageRun({
+				stage: "spec-tidy",
+				project,
+				mr: lead.mr,
+				prompt,
+				handlers: specBundle.handlers,
+				trigger: "stage",
+				includeAck: false,
+				enableSubagents: false,
+				onRetry: specBundle.resetReadCoverage,
+			});
 		});
 	}
 
@@ -5824,8 +5955,22 @@ export class Orchestrator {
 		allowLint: boolean;
 		allowWrite: boolean;
 		allowArchive: boolean;
-	}): Pick<StageHandlers, "findSpec" | "readSpec" | "lintSpecs" | "updateSpec" | "archiveSpec"> {
+		/** 仅允许原地修复的既有路径白名单(启用后每个目标至多成功修复 1 次即移出可写集,禁止新建或二次覆写) */
+		allowedWritePaths?: ReadonlySet<string> | undefined;
+		/** 写入提交前与推送前实时核验 features.execute(用于无人值守后台写入防热重载穿透) */
+		requireExecute?: boolean | undefined;
+		/** 为 true 时要求候选内容彻底消除纯机械告警且不可无关覆写 */
+		rejectMechanicalWarnings?: boolean | undefined;
+		/** 写入成功后钉钉通知的标题备注 */
+		updateOwnerNote?: string | undefined;
+	}): {
+		handlers: Pick<StageHandlers, "findSpec" | "readSpec" | "lintSpecs" | "updateSpec" | "archiveSpec">;
+		/** 瞬态重试启动新尝试前清空本轮读取覆盖记录,防止跨会话继承盲覆权限 */
+		resetReadCoverage: () => void;
+	} {
 		const readCoverage = new Map<string, { revision: string; totalLines: number; ranges: Array<[number, number]> }>();
+		const initialWhitelist = input.allowedWritePaths ? new Set(input.allowedWritePaths) : undefined;
+		const writablePaths = input.allowedWritePaths ? new Set(input.allowedWritePaths) : undefined;
 
 		const notifySpecChange = async (ownerNote: string, details: string[]) => {
 			const config = this.deps.config();
@@ -5924,23 +6069,55 @@ export class Orchestrator {
 
 		if (input.allowWrite) {
 			result.updateSpec = async (specInput) => {
-				const config = this.deps.config();
+				if (initialWhitelist && !initialWhitelist.has(specInput.path)) {
+					throw new Error(
+						`本轮顺手清理仅允许原地修复目标白名单内的既有 spec(${[...initialWhitelist].join("、")}),已拒绝写入 ${specInput.path}`,
+					);
+				}
+				if (writablePaths && !writablePaths.has(specInput.path)) {
+					throw new Error(`目标 spec ${specInput.path} 已完成本轮机械清理,禁止二次无关覆写`);
+				}
 				const coverage = readCoverage.get(specInput.path);
+				if (initialWhitelist && (!coverage || !isFullyCovered(coverage))) {
+					throw new Error(
+						`目标 spec ${specInput.path} 尚未完整读取原文,全文覆盖前请先用 release_read_spec 读完同一版本的全部行`,
+					);
+				}
 				if (coverage && !isFullyCovered(coverage)) {
 					throw new Error(
 						`目标 spec ${specInput.path} 仅读取了部分行区间,全文覆盖前请先用 release_read_spec 读完同一版本(rev=${coverage.revision})的全部 1-${coverage.totalLines} 行`,
 					);
 				}
 				const expectedRevision = coverage ? coverage.revision : "none";
-				const committed = await this.specLane.push(() =>
-					this.deps.specs.commitSpecWithReport({ ...specInput, expectedRevision }, this.specLintContext(config)),
-				);
+				const assertExecuteAllowed = () => {
+					if (input.requireExecute && !this.deps.config().features.execute) {
+						throw new Error("当前处于只读试运行模式(features.execute=false),已阻断自动写入 spec");
+					}
+				};
+				const committed = await this.specLane.push(async () => {
+					// 在串行写入锁内原子复核热重载开关与目标一次性可写额度,并在 git push 前再次复核防推送窗口穿透
+					assertExecuteAllowed();
+					if (writablePaths && !writablePaths.has(specInput.path)) {
+						throw new Error(`目标 spec ${specInput.path} 已完成本轮机械清理,禁止二次无关覆写`);
+					}
+					const next = await this.deps.specs.commitSpecWithReport(
+						{
+							...specInput,
+							expectedRevision,
+							...(input.requireExecute ? { beforePush: assertExecuteAllowed } : {}),
+							...(input.rejectMechanicalWarnings ? { rejectMechanicalWarnings: true } : {}),
+						},
+						this.specLintContext(this.deps.config()),
+					);
+					writablePaths?.delete(specInput.path);
+					return next;
+				});
 				readCoverage.set(specInput.path, {
 					revision: committed.revision,
 					totalLines: committed.totalLines,
 					ranges: [[1, committed.totalLines]],
 				});
-				await notifySpecChange("上线经验已自动更新，请知悉", [
+				await notifySpecChange(input.updateOwnerNote ?? "上线经验已自动更新，请知悉", [
 					`${specInput.path}:${specInput.reason}`,
 					`提交 ${committed.commit.slice(0, 8)}`,
 				]);
@@ -5975,7 +6152,12 @@ export class Orchestrator {
 			};
 		}
 
-		return result;
+		return {
+			handlers: result,
+			resetReadCoverage: () => {
+				readCoverage.clear();
+			},
+		};
 	}
 
 	/**
@@ -5996,13 +6178,23 @@ export class Orchestrator {
 		role?: HumanActorRole;
 		/** 调用方已持有同一 sessionId 的 sessionLane 时置 true,避免重复入队死锁 */
 		withinSessionLane?: boolean;
+		/** 是否向本轮注入 ACK 只读查询工具,默认 true;纯 spec-tidy 会话显式关闭 */
+		includeAck?: boolean;
+		/** 是否允许本轮派发只读子代理,默认 true;纯 spec-tidy 会话显式关闭 */
+		enableSubagents?: boolean;
+		/** 无副作用瞬态重试前触发的重置钩子(如清空 readCoverage 避免跨会话盲覆) */
+		onRetry?: () => void;
 	}): Promise<{ evidence?: { sessionId: string; toolCallId: string }; sessionId?: string; text?: string }> {
 		const run = async () => {
 			const config = this.deps.config();
 			const ack = this.deps.ack;
+			const allowAck = input.includeAck !== false;
 			const ackGet =
-				ack && config.ack ? (query: { namespace: string; resource: string; name?: string }) => ack.get(query) : undefined;
-			const ackSecretCheck = ack && config.ack ? (query: SecretCheckQuery) => ack.secretCheck(query) : undefined;
+				allowAck && ack && config.ack
+					? (query: { namespace: string; resource: string; name?: string }) => ack.get(query)
+					: undefined;
+			const ackSecretCheck =
+				allowAck && ack && config.ack ? (query: SecretCheckQuery) => ack.secretCheck(query) : undefined;
 			let evidence: { sessionId: string; toolCallId: string } | undefined;
 			let activeSessionId: string | undefined;
 			let mutated = false;
@@ -6062,6 +6254,7 @@ export class Orchestrator {
 							timeoutMs: this.timings.stageTimeoutMs,
 							ackGet,
 							ackSecretCheck,
+							...(input.enableSubagents !== undefined ? { enableSubagents: input.enableSubagents } : {}),
 							session: {
 								project: input.project.path,
 								iid: sessionIid,
@@ -6088,6 +6281,7 @@ export class Orchestrator {
 								`[release-agent] ${input.stage} 阶段遇瞬态异常且无副作用,退避后重试一次:`,
 								error instanceof Error ? error.message : error,
 							);
+							input.onRetry?.();
 							if (this.timings.stageRetryDelayMs > 0) await this.sleep(this.timings.stageRetryDelayMs);
 							continue;
 						}
@@ -6655,6 +6849,8 @@ export function nextStep(
  */
 function canSteerActiveTurn(active: { stage: string; role?: HumanActorRole }, actorRole: HumanActorRole): boolean {
 	if (active.stage === "pre-merge" || active.stage === "pre-deploy") return false;
+	// retro 持有 release_update_spec 写权限,仅审批人可直接插话,作者/确认人消息走独立对话接受角色权限隔离
+	if (active.stage === "retro") return actorRole === "approver";
 	if (active.stage === "chat") {
 		if (!active.role) return actorRole === "approver";
 		return roleRank(actorRole) >= roleRank(active.role);

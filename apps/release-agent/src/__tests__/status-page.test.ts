@@ -1401,6 +1401,55 @@ describe("运行状态网页", () => {
 		expect(main.innerHTML).toContain('<span class="session-state red">');
 		expect(main.innerHTML).toContain("上线失败</span>");
 	});
+
+	it("支持 spec-tidy 独立会话持久化查询与前端「Spec 清理」阶段标签/图标映射", async () => {
+		const tidySid = sessionIdOf("g/sprite", 101, "spec-tidy", new Date(AT.getTime() + 6_000));
+		store.begin({
+			sessionId: tidySid,
+			project: "g/sprite",
+			iid: 101,
+			stage: "spec-tidy",
+			startedAt: new Date(AT.getTime() + 6_000).toISOString(),
+		});
+		store.recordRequest(tidySid, "req-tidy-1", {
+			stage: "spec-tidy",
+			trigger: "stage",
+			startedAt: new Date(AT.getTime() + 6_000).toISOString(),
+		});
+		await store.save(
+			{ host: "h", subject: { kind: "service", id: "s" }, sessionId: tidySid },
+			{
+				...snapshot(),
+				workspaceId: "g/sprite",
+				requests: [
+					{
+						requestId: "req-tidy-1",
+						workspaceId: "g/sprite",
+						input: "## 阶段:spec-tidy",
+						status: "succeeded",
+						userMessageIndex: 0,
+						text: "已清理 1 处硬编码行号",
+						startedAt: AT.getTime() + 6_000,
+						endedAt: AT.getTime() + 6_500,
+						toolResults: [],
+						steps: [],
+					},
+				],
+			},
+		);
+
+		const filtered = (await (await fetch(`${base}/api/sessions?stage=spec-tidy`)).json()) as {
+			sessions: Array<{ sessionId: string; stage: string }>;
+		};
+		expect(filtered.sessions).toContainEqual(expect.objectContaining({ sessionId: tidySid, stage: "spec-tidy" }));
+
+		const dataJs = await (await fetch(`${base}/assets/data.js`)).text();
+		const viewJs = await (await fetch(`${base}/assets/view.js`)).text();
+		const appCss = await (await fetch(`${base}/assets/app.css`)).text();
+		expect(dataJs).toContain('"spec-tidy": "Spec 清理"');
+		expect(viewJs).toContain('"spec-tidy": "file"');
+		expect(appCss).toContain(".stage-mark.spec-tidy");
+	});
 });
 
 describe("阶段提示去掉 MR 描述", () => {

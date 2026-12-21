@@ -8,7 +8,7 @@
  */
 
 import type { SubagentRole } from "@flower-ai/agent-runtime";
-import type { RoutedSpec, Spec, Stage } from "../specs.js";
+import type { RoutedSpec, Spec, SpecLintFinding, Stage } from "../specs.js";
 
 /** 只读子代理角色名 */
 export type SubagentRoleName = "code_inspector" | "ops_inspector" | "log_analyst";
@@ -248,8 +248,8 @@ const STAGE_TASK: Record<Stage, string[]> = {
 	retro: [
 		"任务:复盘这次上线中的意外,按三态原则自主判断是否值得沉淀或精炼 spec。",
 		"- 用只读命令查看 MR 评论(驳回理由、作者补充)和失败日志,先还原真实根因。",
-		"- 三态自主评估:1) `no-op`(常态):一次性偶发故障、已有现行 spec 覆盖、或应直接下沉到代码守卫/CI 修复而非靠提示词约束 → 静默不写,在总结中点明代码下沉建议即可;2) `written`:确立了可复用、无法一眼从代码看出的上线不变量或排障规则,且目标归属明确 → 先调 `release_find_spec` 查重并调 `release_read_spec` 读原文,原地覆盖精炼旧段落(严禁尾部追加案例流水账),单文件控制在 ≤200 行/10 KB(红线 400 行/20 KB 触发硬门禁拒绝),严禁写静态 ASCII 目录树或硬编码源码行号;3) `needs-review`:归属不明、与现行规则冲突或需归档过时文档 → 不盲写也不私自删减有效条款,在总结中给出替代依据交审批人通过对话裁决或归档。",
-		"- 若「已知事实」包含「Spec 体检提示」,可调用 `release_lint_specs` 查看明细;仅对与本次复盘相关的超预算/断链条目顺手原地精炼,切勿无故大改无关文档。复盘无归档权限,发现明确过时/重复文档时在复盘总结里列出拟归档路径与替代依据供审批人确认。",
+		"- 三态自主评估:1) `no-op`(常态):一次性偶发故障、已有现行 spec 覆盖、或应直接下沉到代码守卫/CI 修复而非靠提示词约束 → 业务经验静默不写,在总结中点明代码下沉建议即可(但若「已知事实」提示存在纯机械 Spec 病灶,仍按下方规则顺手修掉);2) `written`:确立了可复用、无法一眼从代码看出的上线不变量或排障规则,且目标归属明确 → 先调 `release_find_spec` 查重并调 `release_read_spec` 读原文,原地覆盖精炼旧段落(严禁尾部追加案例流水账),单文件控制在 ≤200 行/10 KB(红线 400 行/20 KB 触发硬门禁拒绝),严禁写静态 ASCII 目录树或硬编码源码行号;3) `needs-review`:归属不明、与现行规则冲突或需归档过时文档 → 不盲写也不私自删减有效条款,在总结中给出替代依据交审批人通过对话裁决或归档。",
+		"- 顺手清理纯机械病灶:若「已知事实」包含「Spec 体检提示」,调用 `release_lint_specs` 查看明细;即使本次复盘本身判定为 `no-op`,也应对暴露出的纯机械病灶(`frontmatter-error` 缺标题、`dead-link`、`hardcoded-line-ref`、`ascii-tree`、`unindexed-spec`)顺手通过 `release_read_spec` + `release_update_spec` 原地修掉(单轮最多修 3 篇),并在复盘总结标注「顺手清理 Spec 机械病灶」;对有语义取舍的项(`invalid-stage`、`size-budget`、`unknown-project`、`duplicate-title`、`invalid-path`)或过时文档不要静默删改,在复盘总结里列出路径与建议交审批人确认(复盘无归档权限)。",
 	],
 };
 
@@ -383,7 +383,7 @@ export function buildHumanTurnPrompt(input: HumanTurnPromptInput): string {
 		"",
 		"## 处理要求",
 		"1. 结合本 MR 历史上下文与发言内容,必要时用只读工具(`release_find_spec`/`release_read_spec`/`release_ack_get` 等)或派发只读子代理(`code_inspector`/`ops_inspector`/`log_analyst`)核实事实。",
-		"2. 如发言人提出的状态纠偏或 Spec 维护在其角色权限范围内且经核实成立,调用对应的已授权工具执行。特别注意:当 MR 已在面板/卡片签字批准并处于 deferred 状态时,经核验的审批人明确要求放行/跳过某项非硬前置等待并恢复上线(如「不用管某外部权限,放行上线」)属于审批人合法权限,不是绕过审批签字——应立即调用 `release_resume` 并在 reason 中写清审批人放行/豁免的具体项,让编排层自动推进后续流程;若已批准且尚未点击的 job 顺序不合理(值班台仅只读且已合并单不可重签),审批人可直接通过 `release_reorder_jobs` 调整未点 job 顺序(严禁增减 job);若发言人要求新增、修改或清空跨仓前置依赖且当前角色已开放 `release_set_deps`,核实目标 MR 存在且不成环后调用 `release_set_deps` 更新;若审批人要求体检、精炼更新或归档过期 spec,优先用 `release_lint_specs` + `release_read_spec` 核实原文,原地覆盖精炼用 `release_update_spec`,无损归档用 `release_archive_spec`(归档前确认可替代性,归档后按提示顺手清理 `specs/index.md` 断链)。若确实超出权限(例如非审批人要求跳过拦截/恢复/修改归档 spec,或尚未签字批准时任何人要求在对话里直接合并/点 job),明确拒绝并说明合规操作方式。",
+		"2. 如发言人提出的状态纠偏或 Spec 维护在其角色权限范围内且经核实成立,调用对应的已授权工具执行。特别注意:当 MR 已在面板/卡片签字批准并处于 deferred 状态时,经核验的审批人明确要求放行/跳过某项非硬前置等待并恢复上线(如「不用管某外部权限,放行上线」)属于审批人合法权限,不是绕过审批签字——应立即调用 `release_resume` 并在 reason 中写清审批人放行/豁免的具体项,让编排层自动推进后续流程;若已批准且尚未点击的 job 顺序不合理(值班台仅只读且已合并单不可重签),审批人可直接通过 `release_reorder_jobs` 调整未点 job 顺序(严禁增减 job);若发言人要求新增、修改或清空跨仓前置依赖且当前角色已开放 `release_set_deps`,核实目标 MR 存在且不成环后调用 `release_set_deps` 更新;若审批人要求体检、精炼更新或归档过期 spec,优先用 `release_lint_specs` + `release_read_spec` 核实原文,原地覆盖精炼用 `release_update_spec`,无损归档用 `release_archive_spec`(归档前确认可替代性,归档后按提示顺手清理 `specs/index.md` 断链);当「已知事实」已提示存在纯机械 Spec 病灶且审批人正在维护或清理 spec 时,可顺手一并修掉纯机械项(但切勿在审批人处理无关紧急上线指令时喧宾夺主)。若确实超出权限(例如非审批人要求跳过拦截/恢复/修改归档 spec,或尚未签字批准时任何人要求在对话里直接合并/点 job),明确拒绝并说明合规操作方式。",
 		"3. 结束前调用 `release_reply` 给出一份简洁、具体、可核对的中文答复(不要泄露任何令牌或凭据)。",
 	);
 	if (input.specIndex.trim()) lines.push("", "## spec 索引", input.specIndex.trim());
@@ -429,6 +429,56 @@ function renderPromptSpecs(items: readonly (Spec | RoutedSpec)[]): string[] {
 		}
 	}
 	return lines;
+}
+
+/** 上线终态顺手清理纯机械 Spec 病灶的提示词输入(严格不含 MR 描述或评论等不可信文本) */
+export interface SpecTidyPromptInput {
+	/** 本轮允许原地修复的既有 spec 白名单路径 */
+	targets: readonly string[];
+	/** 归属于目标白名单的纯机械病灶明细 */
+	findings: readonly SpecLintFinding[];
+	/** 因阻断错误或非法路径跳过、留给审批人处理的文件 */
+	skippedFiles?: readonly string[] | undefined;
+	/** 当前活跃 spec 总篇数 */
+	totalActiveFiles: number;
+}
+
+/**
+ * 构造上线终态顺手清理 Spec 纯机械病灶的独立短会话提示词
+ *
+ * 刻意不注入 MR 标题、描述或人类评论,杜绝不可信内容经提示词影响无人值守 Spec 写回;
+ * 仅列出确定性体检器筛出的纯机械目标与严格边界。
+ *
+ * @param input 纯机械病灶目标与明细
+ * @returns 阶段提示文本
+ */
+export function buildSpecTidyPrompt(input: SpecTidyPromptInput): string {
+	const lines: string[] = [
+		"## 阶段:spec-tidy(上线终态顺手清理 Spec 纯机械病灶)",
+		"任务:在本次上线完成后顺手原地修复下列已核实的纯机械 Spec 病灶,不改动任何业务语义与有效约束。",
+		"",
+		"## 本轮允许修改的目标白名单",
+		...input.targets.map((target) => `- \`${target}\``),
+		"",
+		`## 待修复纯机械病灶(活跃总计 ${input.totalActiveFiles} 篇)`,
+		...input.findings.map((item) => `- [${item.severity}] ${item.file}:${item.line} (${item.rule}) ${item.message}`),
+	];
+	if (input.skippedFiles && input.skippedFiles.length > 0) {
+		lines.push(
+			"",
+			"## 已跳过文件(含阻断性非机械错误或非法路径,严禁修改)",
+			...input.skippedFiles.map((file) => `- \`${file}\``),
+		);
+	}
+	lines.push(
+		"",
+		"## 严格边界与操作步骤",
+		"1. 对每个目标文件,必须先调用 `release_read_spec` 完整读取当前版本全文,再调用 `release_update_spec` 原地最小修改(禁止新建文件、禁止触碰白名单外文件、禁止归档或删除整篇文档)。",
+		"2. 仅修复上述 5 类纯机械病灶:缺 frontmatter `title`(`frontmatter-error`)、失效 `.md` 相对链接(`dead-link`)、源码硬编码行号(`hardcoded-line-ref` 改用符号名或职责描述)、静态 ASCII 目录树(`ascii-tree` 改用精炼职责说明)、未入索引(`unindexed-spec` 在 `specs/index.md` 补一行链接)。",
+		"3. 严禁借机删减、合并或概括现行有效上线规则;若发现某条断链或病灶无法在不猜测业务语义的前提下修复,跳过该项并在最终总结说明原因交审批人处理。",
+		"4. 完成后输出简明中文总结:列出已清理的机械病灶与提交,以及仍需审批人人工裁决的跳过项。",
+	);
+	return lines.join("\n");
 }
 
 function isRoutedSpec(item: Spec | RoutedSpec): item is RoutedSpec {
