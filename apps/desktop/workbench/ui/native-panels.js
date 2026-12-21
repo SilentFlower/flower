@@ -78,6 +78,14 @@
 		agentNote.id = "native-browser-agent";
 		agentNote.setAttribute("role", "status");
 		agentNote.hidden = true;
+		// 标签条：每个会话最多 5 个标签；休眠的标签保留地址与标题，点开后重新加载。
+		const tabStrip = element("div", "native-browser-tabs");
+		tabStrip.id = "native-browser-tabs";
+		const tabList = element("div", "native-browser-tab-list");
+		tabList.setAttribute("role", "tablist");
+		tabList.setAttribute("aria-label", "网页标签");
+		const newTab = toolButton("native-browser-new-tab", "新开标签", "plus", () => void tabAction("new"));
+		tabStrip.append(tabList, newTab);
 		const viewport = element("div", "native-browser-viewport");
 		viewport.id = "native-browser-viewport";
 		// 还没有网页时，说明居中显示在网页区域里；打不开的地址也显示在这里。
@@ -86,7 +94,7 @@
 		const emptyDetail = element("span");
 		empty.append(icon("globe"), emptyTitle, emptyDetail);
 		viewport.append(empty);
-		browserView.append(browserToolbar, progress, agentNote, browserStatus, viewport);
+		browserView.append(tabStrip, browserToolbar, progress, agentNote, browserStatus, viewport);
 		surface.append(terminalView, browserView);
 
 		let mode;
@@ -298,8 +306,48 @@
 			feedback(terminalHint, "");
 		}
 
+		/** 按标签表重画标签条。@param {object} [next] 会话的浏览器状态 */
+		function renderTabs(next) {
+			const tabs = next?.tabs ?? [];
+			newTab.disabled = tabs.length >= 5;
+			tabList.replaceChildren(
+				...tabs.map((tab) => {
+					const item = element("div", "native-browser-tab");
+					item.dataset.active = String(tab.active);
+					item.dataset.sleeping = String(tab.sleeping);
+					item.dataset.loading = String(tab.loading);
+					item.dataset.agent = String(Boolean(tab.agent));
+					const label = tab.title || URL.parse(tab.url)?.host || "新标签";
+					const select = button(label, () => void tabAction("switch", tab.id), "native-browser-tab-title");
+					select.setAttribute("role", "tab");
+					select.setAttribute("aria-selected", String(tab.active));
+					select.title = [label, tab.url, tab.sleeping ? "休眠中，点开后重新加载" : ""].filter(Boolean).join("\n");
+					const close = toolButton("", `关闭标签「${label}」`, "panel-close", () => void tabAction("close", tab.id));
+					close.removeAttribute("id");
+					close.classList.add("native-browser-tab-close");
+					item.append(select, close);
+					return item;
+				}),
+			);
+		}
+
+		async function tabAction(op, id) {
+			if (mode !== "browser") return;
+			try {
+				await host.browserTab(browserOwner, op, id);
+			} catch (error) {
+				if (mode === "browser") feedback(browserStatus, textError(error), "error");
+			}
+		}
+
 		function showBrowserState(next) {
+			// 换了标签：地址栏换成新标签的地址，放弃上一个标签里没提交的输入。
+			if (next?.tab !== browserState?.tab) {
+				addressEdited = false;
+				browserAddress.value = next?.url ?? "";
+			}
 			browserState = next;
+			renderTabs(next);
 			if (next?.url && !addressEdited) browserAddress.value = next.url;
 			back.disabled = !next?.canGoBack;
 			forward.disabled = !next?.canGoForward;

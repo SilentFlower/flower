@@ -144,7 +144,14 @@ async function shutdown() {
 	app = undefined;
 }
 
-/** 主窗口里的网页视图数（每个会话一个网页）。 */
+/** 右栏切到浏览器：右栏收起时先展开；已在显示浏览器时不再点击（再点会收起）。 */
+async function showBrowser() {
+	if (!(await page.locator("#workspace-panel").isVisible())) await page.locator("#workspace-panel-toggle").click();
+	if ((await page.locator("#panel-browser").getAttribute("aria-pressed")) !== "true")
+		await page.locator("#panel-browser").click();
+}
+
+/** 主窗口里在内存中的网页视图数（休眠的标签没有网页）。 */
 const liveViews = () =>
 	app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].contentView.children.length);
 /** 持久分区里登录 Cookie 的值。 */
@@ -240,26 +247,40 @@ try {
 	assert.equal(await loginCookie(), encodeURIComponent("花花"));
 	record("自动编辑下输入与点击不询问；密码框输入在步骤中隐藏；登录 Cookie 写入持久分区");
 
-	// 3 自动编辑下选择与点击都不询问（「请求批准」档已删除）；新窗口链接在同一网页打开。
+	// 3 自动编辑下选择与点击都不询问（「请求批准」档已删除）；新窗口链接在右边新开标签，结果改报新标签，右栏跟着切过去。
 	await browse({ action: "navigate", url: `${origin}/links` });
 	const picked = await browse({ action: "select", ref: "e2", value: "上海" });
 	assert.deepEqual(picked.asked, []);
 	assert.match(picked.text, /已选 上海/);
 	const followed = await browse({ action: "click", ref: "e1" });
 	assert.deepEqual(followed.asked, []);
+	assert.match(followed.text, /网页在新标签 t2 打开，已切换过去/);
 	assert.match(followed.text, /新窗口目标页/);
-	record("自动编辑下网页选择与点击不询问；新窗口链接在同一网页打开");
+	await until(async () => (await page.locator(".native-browser-tab").count()) === 2, "标签条出现两个标签");
+	await until(
+		async () =>
+			(await page.locator('.native-browser-tab[data-active="true"] .native-browser-tab-title').innerText()) === "目标",
+		"右栏切到新标签",
+	);
+	const listed = await browse({ action: "tabs" });
+	assert.match(
+		listed.text,
+		/\[t1\] 链接 — http:\/\/127\.0\.0\.1:\d+\/links\n\[t2\] 目标 — http:\/\/127\.0\.0\.1:\d+\/target（当前）/,
+	);
+	await page.screenshot({ scale: "css", path: join(evidence, "新窗口进新标签.png") });
+	record("自动编辑下网页选择与点击不询问；新窗口链接在新标签打开，右栏跟着切过去，tabs 列出标签");
 
-	// 4 只读档只能看。
+	// 4 只读档只能看：可以切换标签、查看与后退，点击被拒。
 	await page.evaluate((id) => window.flower.setWriteMode(id, "read"), session);
-	assert.match((await browse({ action: "back" })).text, /已后退/);
+	assert.match((await browse({ action: "switch_tab", tab: "t1" })).text, /已切换到标签 t1/);
 	assert.match((await browse({ action: "click", ref: "e1" })).text, /只读会话不能在网页上点击或输入/);
+	assert.match((await browse({ action: "back" })).text, /已后退/);
 	await page.evaluate((id) => window.flower.setWriteMode(id, "auto"), session);
-	record("只读档只能查看与后退，点击被拒");
+	record("只读档只能切换标签、查看与后退，点击被拒");
 
 	// 5 截图：图片交给模型。
 	const shot = await browse({ action: "screenshot" });
-	assert.match(shot.text, /截图：链接/);
+	assert.match(shot.text, /截图：欢迎/);
 	assert.equal(images.length, 1);
 	assert.match(images[0], /^data:image\/jpeg;base64,\/9j\//);
 	await writeFile(join(evidence, "Agent 截图.jpg"), Buffer.from(images[0].split(",")[1], "base64"));
@@ -278,7 +299,7 @@ try {
 	}, "后台会话完成操作");
 	const second = await browse({ action: "navigate", url: `${origin}/home` });
 	assert.match(second.text, /已登录：花花/);
-	assert.equal(await liveViews(), 2);
+	assert.equal(await liveViews(), 3);
 	// 切回原会话：右栏显示原会话的网页与地址，新会话的网页留在后台。
 	const secondSession = session;
 	session = first;
@@ -296,17 +317,55 @@ try {
 	assert.deepEqual(shown, [`${origin}/home`]);
 	session = secondSession;
 	await page.evaluate((id) => window.flower.selectSession(id), secondSession);
-	// 再开三个会话的网页：第 5 个网页关闭最久没用的那个，同时最多 4 个。
-	for (let index = 0; index < 3; index++) {
+	// 再开六个会话的网页：内存中的网页满 8 个后，最久没用的后台标签休眠，同时最多 8 个。
+	for (let index = 0; index < 6; index++) {
 		session = await page.evaluate(() => window.flower.chooseWorkspace());
 		await browse({ action: "navigate", url: `${origin}/home` });
 	}
-	assert.equal(await liveViews(), 4);
-	record("后台会话的操作照常完成；每个会话各有网页、登录共用；同时最多保留 4 个网页");
+	assert.equal(await liveViews(), 8);
+	record("后台会话的操作照常完成；每个会话各有标签、登录共用；同时最多 8 个网页在内存，超出的后台标签休眠");
 
-	// 7 重启后仍是登录状态；设置 › 联网「清除浏览数据」后需要重新登录。
+	// 6b 标签条：点「＋」新开空白标签并输入地址打开；点标签切换；点 × 关闭后切到相邻标签。
+	await page.locator("#native-browser-new-tab").click();
+	await until(async () => (await page.locator(".native-browser-tab").count()) === 2, "新开空白标签");
+	assert.equal(await page.locator("#native-browser-address").inputValue(), "");
+	await page.locator("#native-browser-address").fill(`${origin}/login`);
+	await page.locator("#native-browser-address").press("Enter");
+	await until(
+		async () =>
+			(await page.locator('.native-browser-tab[data-active="true"] .native-browser-tab-title').innerText()) === "登录",
+		"新标签打开登录页",
+	);
+	await page.locator(".native-browser-tab-title").first().click();
+	await until(
+		async () => (await page.locator("#native-browser-address").inputValue()) === `${origin}/home`,
+		"切回第一个标签",
+	);
+	const visible = await app.evaluate(({ BrowserWindow }) =>
+		BrowserWindow.getAllWindows()[0]
+			.contentView.children.filter((item) => item.getVisible())
+			.map((item) => item.webContents.getURL()),
+	);
+	assert.deepEqual(visible, [`${origin}/home`]);
+	await page.screenshot({ scale: "css", path: join(evidence, "标签条.png") });
+	await page.locator(".native-browser-tab-close").nth(1).click();
+	await until(async () => (await page.locator(".native-browser-tab").count()) === 1, "关闭标签");
+	record("标签条可新开、切换与关闭标签，只显示当前标签的网页");
+
+	// 7 重启后标签恢复为休眠、打开浏览器时只加载当前标签；仍是登录状态；设置 › 联网「清除浏览数据」后需要重新登录，标签清空。
 	await shutdown();
 	await boot();
+	session = first;
+	await page.evaluate((id) => window.flower.selectSession(id), first);
+	await showBrowser();
+	await until(async () => (await page.locator(".native-browser-tab").count()) === 2, "重启后恢复两个标签");
+	await until(
+		async () => (await page.locator("#native-browser-address").inputValue()) === `${origin}/home`,
+		"重启后加载当前标签",
+	);
+	assert.equal(await page.locator(".native-browser-tab").nth(1).getAttribute("data-sleeping"), "true");
+	assert.equal(await liveViews(), 1);
+	await page.screenshot({ scale: "css", path: join(evidence, "重启后恢复标签.png") });
 	session = await page.evaluate(() => window.flower.chooseWorkspace());
 	assert.match((await browse({ action: "navigate", url: `${origin}/home` })).text, /已登录：花花/);
 	await page.locator("#theme-open").click();
@@ -319,8 +378,12 @@ try {
 	await page.locator("#settings-close-dialog").click();
 	await page.locator("#management-page").waitFor({ state: "hidden" });
 	assert.equal(await loginCookie(), undefined);
+	await page.evaluate((id) => window.flower.selectSession(id), first);
+	await showBrowser();
+	await until(async () => (await page.locator(".native-browser-tab").count()) === 0, "清除后标签清空");
+	session = await page.evaluate(() => window.flower.chooseWorkspace());
 	assert.match((await browse({ action: "navigate", url: `${origin}/home` })).text, /未登录/);
-	record("重启后仍是登录状态；清除浏览数据后需要重新登录");
+	record("重启后标签恢复为休眠、只加载当前标签，仍是登录状态；清除浏览数据后需要重新登录，标签清空");
 
 	// 8 浏览器走手动代理：*.flower.test 只有经过代理才能连通。
 	await page.evaluate((url) => window.flower.saveProxy("manual", url), proxy.url);

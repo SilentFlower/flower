@@ -125,7 +125,9 @@ function describeBrowser(args, field) {
 	if (args.action === "select") return ref && `选择 ${ref}`;
 	if (args.action === "press") return field(args.key) && `按 ${field(args.key)}`;
 	if (args.action === "scroll") return args.direction === "up" ? "向上滚动" : "向下滚动";
-	return { snapshot: "查看页面", back: "后退", screenshot: "截图" }[args.action];
+	if (args.action === "switch_tab") return field(args.tab) && `切换到 ${field(args.tab)}`;
+	if (args.action === "close_tab") return field(args.tab) && `关闭 ${field(args.tab)}`;
+	return { snapshot: "查看页面", back: "后退", screenshot: "截图", tabs: "查看标签", new_tab: "新开标签" }[args.action];
 }
 
 /**

@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { mkdirSync } from "node:fs";
-import { lstat, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdirSync, renameSync, writeFileSync } from "node:fs";
+import { lstat, mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { normalizeContext, PI_AI_VERSION } from "@earendil-works/pi-ai";
@@ -435,6 +435,29 @@ export function launchWorkbench() {
 	const mcpSignIns = new Map();
 	// 模型的命令在 Main 中运行：worker 的环境没有 PATH，后台命令也要跨轮次存活，由 Main 在删除会话和退出时收尾。
 	const shells = createShellRunner({ directory, onChange: () => announce() });
+	// 右栏浏览器的标签记录：重启后各会话的标签恢复为休眠。读不出时改名为 .bad 保留，从空开始。
+	const browserTabsPath = join(directory, "browser-tabs.json");
+	const browserTabs = {
+		async read() {
+			try {
+				return await readJson(browserTabsPath);
+			} catch (error) {
+				log({ category: "browser-tabs", error: error.message });
+				await rename(browserTabsPath, `${browserTabsPath}.bad`).catch(() => {});
+			}
+		},
+		// 只有几 KB，同步原子替换：退出时也能写完，且不会有在途的旧写入晚到覆盖新内容。
+		writeSync(value) {
+			const temporary = `${browserTabsPath}.${process.pid}.tmp`;
+			try {
+				writeFileSync(temporary, JSON.stringify(value));
+				renameSync(temporary, browserTabsPath);
+			} catch (error) {
+				log({ category: "browser-tabs", error: error.message });
+				throw error;
+			}
+		},
+	};
 	const nativePanels = createNativePanelHost({
 		window: () => window,
 		current: (session) => session === workbench.selected,
@@ -442,9 +465,13 @@ export function launchWorkbench() {
 		send,
 		proxy: () => proxyConfig(proxy),
 		electron: async () => ({ session: electronSession, WebContentsView }),
+		store: browserTabs,
+		known: (session) => session === "" || workbench.sessions.some(({ id }) => id === session),
 	});
 	const browserAgent = createBrowserAgent({
 		page: (session) => nativePanels.agentPage(session),
+		tabs: (session) => nativePanels.agentTabs(session),
+		tab: (session, op, id, url) => nativePanels.agentTab(session, op, id, url),
 		busy: (record, busy) => nativePanels.agentBusy(record, busy),
 		load: (record, url) => nativePanels.agentLoad(record, url),
 	});
@@ -2579,7 +2606,7 @@ export function launchWorkbench() {
 		if (!isCurrentRun(frame)) throw new Error("当前运行已结束。");
 		if (!browserActions.includes(frame.action)) throw new Error("浏览器动作无效。");
 		const input = Object.fromEntries(
-			["action", "url", "ref", "text", "submit", "key", "value", "direction"].map((key) => [key, frame[key]]),
+			["action", "url", "ref", "text", "submit", "key", "value", "direction", "tab"].map((key) => [key, frame[key]]),
 		);
 		return browserAgent.run(
 			frame.session,
@@ -4153,7 +4180,6 @@ export function launchWorkbench() {
 		for (const key of deleted) {
 			bodyIndex.delete(key);
 			interrupted.delete(key);
-			nativePanels.closeSession(key);
 		}
 		workbench.deletions.push(...deleted, ...children);
 		return children;
@@ -4191,7 +4217,10 @@ export function launchWorkbench() {
 		const previous = structuredClone(workbench);
 		await forgetSessions(stale);
 		await persistChange(previous);
-		for (const entry of stale) await shells.stopSession(entry.id);
+		for (const entry of stale) {
+			void nativePanels.closeSession(entry.id);
+			await shells.stopSession(entry.id);
+		}
 		await cleanDeleted();
 	}
 
@@ -4304,8 +4333,12 @@ export function launchWorkbench() {
 					);
 			} else throw new Error("无效的侧栏操作或名称。");
 			await persistChange(previous);
-			// 被删除会话的后台命令随之结束，输出文件一并删除。
-			if (operation === "delete") for (const entry of members) await shells.stopSession(entry.id);
+			// 被删除会话的后台命令随之结束，输出文件一并删除；网页与标签在删除保存成功后才关闭，保存失败回滚时仍在。
+			if (operation === "delete")
+				for (const entry of members) {
+					void nativePanels.closeSession(entry.id);
+					await shells.stopSession(entry.id);
+				}
 			// 仍未结束的子代理稍后进入终态时会重新写出记录，等其终态写盘后再清理一次；登记前已结束的立即回收。
 			for (const [parent, children] of lingering) {
 				retiredSubagents.set(parent, children);
@@ -4798,6 +4831,7 @@ export function launchWorkbench() {
 		["browser-navigate", "browserNavigate"],
 		["browser-action", "browserAction"],
 		["browser-bounds", "browserBounds"],
+		["browser-tab", "browserTab"],
 	])
 		handle(channel, (...args) => nativePanels[method](...args));
 	// 清空右栏浏览器的登录、存储与缓存，所有网页随之关闭。
@@ -7209,6 +7243,8 @@ export function launchWorkbench() {
 		clearTimeout(startupUpdate);
 		clearInterval(periodicUpdate);
 		host?.close();
+		// 收进托盘后从托盘退出时窗口没有关闭，这里也关闭网页并同步保存标签；重复调用无副作用。
+		nativePanels.close();
 		questions.dismiss();
 		void mcp.closeAll();
 		shells.closeAll();

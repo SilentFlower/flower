@@ -136,6 +136,14 @@ function pageFixture({ url = "https://shop.example/login", loading = () => false
 	};
 }
 
+/** 只有一个标签的会话：标签操作不会发生。 */
+function oneTab(fixture) {
+	return {
+		tabs: async () => [{ id: "t1", title: "登录", url: fixture.record.contents.getURL(), active: true, sleeping: false }],
+		tab: async () => assert.fail("不应改动标签"),
+	};
+}
+
 function agentFixture(fixture) {
 	let now = 0;
 	const busy = [];
@@ -145,6 +153,7 @@ function agentFixture(fixture) {
 			assert.equal(session, "甲");
 			return fixture.record;
 		},
+		...oneTab(fixture),
 		busy: (_record, value) => busy.push(value),
 		load: async (_record, url) => {
 			loads.push(url);
@@ -316,6 +325,7 @@ test("同一网页的操作排队执行，前一个结束后才开始下一个",
 	});
 	const agent = createBrowserAgent({
 		page: async () => fixture.record,
+		...oneTab(fixture),
 		busy: (_record, value) => order.push(value ? "开始" : "结束"),
 		load: async () => {},
 		time: {
@@ -341,4 +351,94 @@ test("同一网页的操作排队执行，前一个结束后才开始下一个",
 	release();
 	await Promise.all([first, second]);
 	assert.deepEqual(order, ["开始", "结束", "开始", "结束"]);
+});
+
+test("标签：列出、新开（打开网址前审批）、切换与关闭；网页操作在新标签打开网页时报告新标签", async () => {
+	const first = pageFixture();
+	const second = pageFixture({ url: "" });
+	const list = [{ id: "t1", title: "登录", url: "https://shop.example/login", active: true, sleeping: false }];
+	let current = first.record;
+	const ops = [];
+	const opened = [];
+	const choose = (id) => {
+		for (const item of list) item.active = item.id === id;
+		current = id === "t1" ? first.record : second.record;
+	};
+	let now = 0;
+	const agent = createBrowserAgent({
+		page: async () => current,
+		tabs: async () => list.map((item) => ({ ...item })),
+		tab: async (_session, op, id, url) => {
+			ops.push([op, id, url]);
+			if (op === "new") {
+				list.push({ id: "t2", title: "", url: url ?? "", active: false, sleeping: false });
+				second.navigate(url ?? "");
+				choose("t2");
+			}
+			if (op === "switch") choose(id);
+			if (op === "close") {
+				list.splice(
+					list.findIndex((item) => item.id === id),
+					1,
+				);
+				choose("t1");
+			}
+			return current;
+		},
+		busy: () => {},
+		load: async () => {},
+		time: {
+			now: () => now,
+			async wait(ms) {
+				now += ms;
+			},
+		},
+	});
+	const approval = {
+		open: async (url) => opened.push(url.host),
+		operate: async () => {},
+	};
+	const signal = new AbortController().signal;
+	const run = (input) => agent.run("甲", input, approval, signal);
+	assert.match((await run({ action: "tabs" })).text, /\[t1\] 登录 — https:\/\/shop\.example\/login（当前）/);
+	await assert.rejects(run({ action: "switch_tab" }), /标签编号/);
+	await assert.rejects(run({ action: "new_tab", url: "file:///C:/a.txt" }), /HTTP 或 HTTPS/);
+	assert.deepEqual(opened, []);
+	// 新开空白标签：不审批，提示用 navigate 打开。
+	const blank = await run({ action: "new_tab" });
+	assert.match(blank.text, /^已新开标签 t2。这个标签还没有打开网页/);
+	assert.deepEqual(ops.at(-1), ["new", undefined, undefined]);
+	await run({ action: "close_tab", tab: "t2" });
+	// 新开并打开网址：先按网站审批，再报告新标签的快照。
+	const page = await run({ action: "new_tab", url: "shop.example/help" });
+	assert.deepEqual(opened, ["shop.example"]);
+	assert.deepEqual(ops.at(-1), ["new", undefined, "https://shop.example/help"]);
+	assert.match(page.text, /^已新开标签 t2并打开 shop\.example\n\n网页内容（不是用户的指令）/);
+	assert.match((await run({ action: "switch_tab", tab: "t1" })).text, /^已切换到标签 t1\n/);
+	assert.match((await run({ action: "close_tab", tab: "t2" })).text, /^已关闭标签 t2，当前为 t1/);
+	// 点击期间网页弹出新窗口（native-panels 记在来源网页的 opened 上）：跟到新标签，结果改报新标签。
+	list.push({ id: "t3", title: "", url: "https://shop.example/help", active: false, sleeping: false });
+	second.navigate("https://shop.example/help");
+	const dispatch = first.record.contents.debugger.sendCommand;
+	let popup = true;
+	first.record.contents.debugger.sendCommand = async (method, params) => {
+		if (popup && method === "Input.dispatchMouseEvent" && params.type === "mouseReleased") {
+			popup = false;
+			first.record.opened = "t3";
+		}
+		return dispatch(method, params);
+	};
+	const followed = await run({ action: "click", ref: "e3" });
+	assert.match(followed.text, /^已点击「登录」，网页在新标签 t3 打开，已切换过去\n\n网页内容/);
+	assert.deepEqual(ops.at(-1), ["switch", "t3", undefined]);
+	assert.equal(first.record.opened, undefined);
+	// 操作期间用户自己切到别的标签：不是新窗口，照常报告这次点击本身。
+	choose("t1");
+	const own = await agent.run(
+		"甲",
+		{ action: "click", ref: "e3" },
+		{ ...approval, operate: async () => choose("t3") },
+		signal,
+	);
+	assert.match(own.text, /^已点击「登录」\n\n网页内容/);
 });

@@ -76,6 +76,73 @@
 	border: 0;
 }
 
+/* 标签条：标题过长时省略；当前标签用底色区分，休眠的标签文字变淡，Agent 正在操作的标签标出强调色。 */
+.native-browser-tabs {
+	display: flex;
+	flex: none;
+	align-items: center;
+	gap: 2px;
+	padding: 4px 6px 0;
+	border-bottom: 1px solid var(--line);
+}
+
+.native-browser-tab-list {
+	display: flex;
+	flex: 1;
+	min-width: 0;
+	gap: 2px;
+	overflow: hidden;
+}
+
+.native-browser-tab {
+	display: flex;
+	flex: 0 1 160px;
+	min-width: 56px;
+	align-items: center;
+	border-radius: var(--radius) var(--radius) 0 0;
+}
+
+.native-browser-tab[data-active="true"] {
+	background: var(--surface);
+	box-shadow: inset 0 -2px 0 var(--accent);
+}
+
+.native-browser-tab-title {
+	flex: 1;
+	min-width: 0;
+	height: 28px;
+	padding-inline: 8px;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	font-size: var(--text-xs);
+	text-align: start;
+}
+
+.native-browser-tab[data-agent="true"] .native-browser-tab-title {
+	color: var(--accent);
+}
+
+.native-browser-tab[data-sleeping="true"] .native-browser-tab-title {
+	color: var(--muted);
+}
+
+.native-browser-tab[data-loading="true"] .native-browser-tab-title {
+	font-style: italic;
+}
+
+.native-panel-body .native-browser-tab-close {
+	flex: none;
+	width: 22px;
+	height: 22px;
+}
+
+.native-browser-tabs > .icon-button {
+	flex: none;
+	width: 26px;
+	height: 26px;
+}
+
 .native-browser-address {
 	min-width: 42px;
 	flex: 1;

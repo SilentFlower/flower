@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -196,4 +196,103 @@ test("浏览器：打开按网站审批，点击与输入在自动编辑下不�
 	// 计划模式只能看：放在最后，计划消息之后会话保持计划模式。
 	const planned = await run(session, { action: "type", ref: "e1", text: "x" }, [], { plan: true });
 	assert.match(planned.text, /只读会话不能在网页上点击或输入/);
+});
+
+test("浏览器标签：Agent 新开标签按网站审批、列出与切换；重启后标签恢复为休眠、用到时才加载；删除会话后标签记录消失", async (t) => {
+	const root = await mkdtemp(join(tmpdir(), "flower-browser-tabs-"));
+	const workspace = join(root, "工作区");
+	await mkdir(workspace);
+	const fixture = await startMockModel({
+		attachmentReply(messages) {
+			const last = messages.at(-1);
+			if (last.role === "tool") return { text: `工具结果：${textOf(last)}` };
+			const json = textOf(last).match(/\{.*\}/s)?.[0];
+			return json ? { toolCall: { name: "browser", args: JSON.parse(json) } } : { text: "好的。" };
+		},
+	});
+	const desktop = await launchDesktop(root);
+	t.after(async () => {
+		await desktop.close();
+		await fixture.close();
+		await rm(root, { recursive: true, force: true });
+	});
+	await desktop.state((state) => state.ready);
+	await desktop.api.saveModel({
+		serviceId: "",
+		name: "回环夹具",
+		baseUrl: fixture.baseUrl,
+		modelId: fixture.modelId,
+		apiKey: "",
+	});
+	desktop.setBrowserTree(() => [
+		node("1", "", "RootWebArea", "首页", { childIds: ["2"] }),
+		node("2", "1", "link", "帮助"),
+	]);
+	desktop.choose(workspace);
+	const session = await desktop.api.chooseWorkspace();
+	await desktop.api.setWriteMode(session, "auto");
+
+	/** 提交一条 browser 调用，批准出现的网站审批（本会话内），返回审批记录与回复。 */
+	async function run(args) {
+		const { api } = desktop;
+		const { requestId } = await api.submit(session, JSON.stringify(args));
+		let done = false;
+		const terminal = desktop
+			.event((event) => event.requestId === requestId && event.type === "terminal", 30000)
+			.then((event) => {
+				done = true;
+				return event;
+			});
+		const asked = [];
+		let handled;
+		while (!done) {
+			const { approval } = await api.state();
+			if (approval?.requestId === requestId && approval.id !== handled) {
+				handled = approval.id;
+				asked.push(approval.host);
+				await api.decideApproval(approval.id, "session");
+			}
+			await Promise.race([terminal, delay(30)]);
+		}
+		assert.equal((await terminal).status, "succeeded");
+		return { asked, text: (await api.history(session)).at(-1).text ?? "" };
+	}
+
+	assert.deepEqual((await run({ action: "navigate", url: "shop.test/a" })).asked, ["shop.test"]);
+	// 新开标签并打开另一个网站：与 navigate 一样先按网站审批。
+	const opened = await run({ action: "new_tab", url: "help.test/b" });
+	assert.deepEqual(opened.asked, ["help.test"]);
+	assert.match(opened.text, /工具结果：已新开标签 t2并打开 help\.test\n\n网页内容/);
+	assert.equal(desktop.browserViews.length, 2);
+	const listed = await run({ action: "tabs" });
+	assert.match(listed.text, /\[t1\] .* — https:\/\/shop\.test\/a\n\[t2\] .* — https:\/\/help\.test\/b（当前）/);
+	assert.match(
+		(await run({ action: "switch_tab", tab: "t1" })).text,
+		/工具结果：已切换到标签 t1\n\n网页内容[\s\S]*网址：https:\/\/shop\.test\/a/,
+	);
+
+	// 重启：退出时同步保存，标签恢复为休眠，列出时不建网页；用到当前标签时按保存的地址加载。
+	const views = desktop.browserViews.length;
+	await desktop.restart();
+	await desktop.state((state) => state.ready);
+	await desktop.api.selectSession(session);
+	const restored = await run({ action: "tabs" });
+	assert.match(
+		restored.text,
+		/\[t1\] .* — https:\/\/shop\.test\/a（当前）\n\[t2\] .* — https:\/\/help\.test\/b（休眠，切换后重新加载）/,
+	);
+	assert.equal(desktop.browserViews.length, views);
+	assert.match((await run({ action: "snapshot" })).text, /网址：https:\/\/shop\.test\/a/);
+	assert.equal(desktop.browserViews.length, views + 1);
+	assert.equal(desktop.browserViews.at(-1).webContents.getURL(), "https://shop.test/a");
+
+	// 删除会话（保存成功之后）：网页关闭，标签记录随后从文件中删除。
+	const saved = join(root, "profile", "local-workbench", "browser-tabs.json");
+	assert.ok(JSON.parse(await readFile(saved, "utf8")).sessions[session]);
+	await desktop.api.manageSidebar("session", session, "delete");
+	assert.equal(desktop.browserViews.at(-1).webContents.closed, true);
+	for (let waited = 0; JSON.parse(await readFile(saved, "utf8")).sessions[session]; waited += 100) {
+		assert.ok(waited < 5000, "标签记录没有删除");
+		await delay(100);
+	}
 });

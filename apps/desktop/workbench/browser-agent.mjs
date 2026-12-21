@@ -1,5 +1,5 @@
 import { setTimeout as delay } from "node:timers/promises";
-import { webAddress } from "./native-panels.mjs";
+import { browserTabLimit, webAddress } from "./native-panels.mjs";
 
 /** browser 工具的动作。 */
 export const browserActions = Object.freeze([
@@ -12,6 +12,10 @@ export const browserActions = Object.freeze([
 	"scroll",
 	"back",
 	"screenshot",
+	"tabs",
+	"new_tab",
+	"switch_tab",
+	"close_tab",
 ]);
 
 /** 会改动网页的动作，按「网页操作」类别审批；只读会话与计划模式不能用。 */
@@ -74,6 +78,22 @@ const clean = (value, limit = 120) => {
 };
 
 /**
+ * 标签列表的文字：编号、标题、网址，标出当前与休眠的标签。
+ * @param {{id: string, title: string, url: string, active: boolean, sleeping: boolean}[]} list 会话的标签
+ * @returns {string} 交给模型的文字
+ */
+function tabLines(list) {
+	if (!list.length) return "这个会话还没有标签，用 navigate 打开网页即新开一个。";
+	return [
+		`标签（每个会话最多 ${browserTabLimit} 个）：`,
+		...list.map(
+			({ id, title, url, active, sleeping }) =>
+				`[${id}] ${clean(title, 80) || "（无标题）"} — ${url || "（空白）"}${active ? "（当前）" : sleeping ? "（休眠，切换后重新加载）" : ""}`,
+		),
+	].join("\n");
+}
+
+/**
  * 校验 browser 工具的输入。
  * @param {object} input 模型给出的参数
  * @returns {void}
@@ -91,6 +111,10 @@ function checkInput(input) {
 	if (action === "select" && (typeof input.value !== "string" || !input.value || input.value.length > 500))
 		throw new Error("请提供要选择的选项文字或值。");
 	if (action === "scroll" && !["up", "down"].includes(input.direction)) throw new Error("请说明向上还是向下滚动。");
+	if (["switch_tab", "close_tab"].includes(action) && !(typeof input.tab === "string" && /^t\d{1,6}$/.test(input.tab)))
+		throw new Error("请提供标签编号，如 t2（可先用 tabs 查看）。");
+	if (action === "new_tab" && input.url !== undefined && !webAddress(input.url))
+		throw new Error("请提供 HTTP 或 HTTPS 网页地址。");
 }
 
 /**
@@ -148,14 +172,16 @@ export function snapshotLines(nodes) {
  * Agent 操作右栏网页：经 webContents.debugger（CDP）读取无障碍树、派发可信的鼠标与键盘事件、截图。
  * 每个网页的操作排队执行；会改动网页的动作先经 operate 审批，打开地址先经 open 审批。
  * @param {object} options 依赖
- * @param {(session: string) => Promise<object>} options.page 取得会话的网页（native-panels 的 agentPage）
+ * @param {(session: string) => Promise<object>} options.page 取得会话当前标签的网页（native-panels 的 agentPage）
+ * @param {(session: string) => Promise<object[]>} options.tabs 列出会话的标签（agentTabs）
+ * @param {(session: string, op: string, id?: string, url?: string) => Promise<object | undefined>} options.tab 新开、切换或关闭标签（agentTab）
  * @param {(record: object, busy: boolean) => void} options.busy 标记操作开始与结束
  * @param {(record: object, url: string) => Promise<void>} options.load 打开地址
  * @param {string} [options.platform] 系统，决定全选的修饰键
  * @param {{now: () => number, wait: (ms: number, signal: AbortSignal) => Promise<void>}} [options.time] 仅供测试替换的时钟
  * @returns {{run: (session: string, input: object, approval: object, signal: AbortSignal) => Promise<{text: string, image?: string}>}} 执行入口
  */
-export function createBrowserAgent({ page, busy, load, platform = process.platform, time = clock }) {
+export function createBrowserAgent({ page, tabs, tab, busy, load, platform = process.platform, time = clock }) {
 	const queues = new WeakMap();
 	const snapshots = new WeakMap();
 
@@ -283,6 +309,61 @@ export function createBrowserAgent({ page, busy, load, platform = process.platfo
 		return { text: `${summary}${settled ? "" : "（页面可能仍在加载）"}\n\n${await snapshot(record, send)}` };
 	}
 
+	const currentTab = (list) => list.find(({ active }) => active)?.id;
+
+	/**
+	 * new_tab、switch_tab、close_tab：改动标签后报告当前标签的新快照。新开并打开网址时与 navigate 一样先审批。
+	 * @returns {Promise<{text: string}>} 交给模型的文字
+	 */
+	async function changeTab(session, input, approval, signal) {
+		const url = input.url === undefined ? undefined : webAddress(input.url);
+		if (input.action === "new_tab" && url) await approval.open(new URL(url));
+		const op = { new_tab: "new", switch_tab: "switch", close_tab: "close" }[input.action];
+		const record = await tab(session, op, input.tab, url);
+		const now = currentTab(await tabs(session));
+		const summary = {
+			new: `已新开标签 ${now}${url ? `并打开 ${URL.parse(url)?.host ?? url}` : ""}`,
+			switch: `已切换到标签 ${input.tab}`,
+			close: `已关闭标签 ${input.tab}${now ? `，当前为 ${now}` : "，这个会话没有标签了"}`,
+		}[op];
+		if (url && record?.error) throw new Error(record.error);
+		if (!record || !webAddress(record.contents.getURL(), true))
+			return { text: `${summary}。${record ? "这个标签还没有打开网页，可用 navigate 打开。" : ""}` };
+		return queued(record, async () => {
+			busy(record, true);
+			try {
+				return await result(record, commander(record), summary, await settle(record, signal));
+			} finally {
+				busy(record, false);
+			}
+		});
+	}
+
+	/**
+	 * 网页操作让网页在新标签打开（网页的新窗口，native-panels 记在来源网页的 opened 上）时，改为报告新标签。
+	 * 只认这次操作弹出的新标签，用户在此期间自己切换的标签不算。
+	 * @returns {Promise<{text: string} | undefined>} 新标签的结果；没有弹出新标签时为空
+	 */
+	async function followTab(session, record, input, target, signal) {
+		const opened = record.opened;
+		record.opened = undefined;
+		if (!opened || !browserOperations.includes(input.action)) return;
+		// 新标签已被关掉时照常报告这次操作本身。
+		const next = await tab(session, "switch", opened).catch(() => undefined);
+		if (!next) return;
+		return queued(next, async () => {
+			busy(next, true);
+			try {
+				const settled = await settle(next, signal);
+				const summary = `已${describe(input, target)}，网页在新标签 ${opened} 打开，已切换过去`;
+				if (!webAddress(next.contents.getURL(), true)) return { text: `${summary}（仍在加载，可用 snapshot 查看）。` };
+				return await result(next, commander(next), summary, settled);
+			} finally {
+				busy(next, false);
+			}
+		});
+	}
+
 	async function perform(record, send, input, target, signal) {
 		const { action } = input;
 		if (action === "navigate") {
@@ -376,6 +457,9 @@ export function createBrowserAgent({ page, busy, load, platform = process.platfo
 		 */
 		async run(session, input, approval, signal) {
 			checkInput(input);
+			if (input.action === "tabs") return { text: tabLines(await tabs(session)) };
+			if (["new_tab", "switch_tab", "close_tab"].includes(input.action))
+				return changeTab(session, input, approval, signal);
 			if (input.action === "navigate") await approval.open(new URL(webAddress(input.url)));
 			const record = await page(session);
 			return queued(record, async () => {
@@ -389,8 +473,10 @@ export function createBrowserAgent({ page, busy, load, platform = process.platfo
 					await approval.operate(current, describe(input, target));
 				}
 				busy(record, true);
+				record.opened = undefined;
 				try {
-					return await perform(record, send, input, target, signal);
+					const outcome = await perform(record, send, input, target, signal);
+					return (await followTab(session, record, input, target, signal)) ?? outcome;
 				} finally {
 					busy(record, false);
 				}

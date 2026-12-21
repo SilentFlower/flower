@@ -33,10 +33,10 @@
   - 整理以前的会话：候选要在记忆关闭期间结束（关掉 → 发消息 → 打开）；`memoryReply` 先挂在一个 Promise 上，才能看到「正在整理：0 / 1」与「停止」，停止后放行，等到「以前的会话都已整理」。
 - 内置浏览器（`verify-browser-agent-windows.mjs <EXE> <证据> <Playwright>`）：
   - 不访问外网：本机网站 `/login` 提交后写一天有效的 Cookie，`/home` 按 Cookie 显示是否登录，`/slow` 两秒半才应答（用来看到「Agent 正在操作这个网页」），`/links` 有 `target=_blank` 链接与下拉框；回环模型按「浏览 {JSON}」调用 `browser`。
-  - 网页是原生 `WebContentsView`，页面截图里看不到它：网页内容以工具结果（快照）核对，网页个数用 `BrowserWindow.getAllWindows()[0].contentView.children.length`，登录用 `session.fromPartition("persist:flower-browser").cookies.get`。
+  - 网页是原生 `WebContentsView`，页面截图里看不到它：网页内容以工具结果（快照）核对，内存中的网页个数（休眠标签没有网页）用 `BrowserWindow.getAllWindows()[0].contentView.children.length`；右栏收起时 `#panel-browser` 不可见，先点 `#workspace-panel-toggle`，已在显示浏览器时不要再点（会收起），登录用 `session.fromPartition("persist:flower-browser").cookies.get`。
   - Chat 格式的工具结果不能带图片，截图随后作为带 `image_url` 的用户消息送到模型：回环模型要把它当作工具结果，否则会反复截图直到触发压缩。
   - 后台会话：提交只能发给当前会话，先 `faults.push({ hangMs })` 让模型晚回，提交后立即 `chooseWorkspace()` 新建会话，原会话的操作就发生在后台。
-  - 8 项：打开网站按网站审批，第一次操作时右栏切到浏览器并显示提示条；自动编辑下输入与点击不询问、密码框输入在步骤中隐藏、Cookie 写入持久分区；询问档按网站询问网页操作（主按钮「本会话内允许操作这个网站 / 始终允许操作这个网站」）、规则页「网页操作 · 网站」、新窗口链接在同一网页打开；只读档只能看；截图为 JPEG；后台会话照常完成、各会话各有网页、最多 4 个；重启后仍登录、「清除浏览数据」后需重新登录；浏览器经手动代理（`page.flower.test`）。
+  - 9 项：打开网站按网站审批，第一次操作时右栏切到浏览器并显示提示条；自动编辑下输入与点击不询问、密码框输入在步骤中隐藏、Cookie 写入持久分区；新窗口链接进新标签、结果改报新标签、右栏跟过去，`tabs` 列出标签；只读档只能切换标签、查看与后退；截图为 JPEG；后台会话照常完成、各会话各有标签、活网页最多 8 个、超出的后台标签休眠；标签条新开、切换、关闭；重启后标签恢复为休眠、只加载当前标签、仍登录，「清除浏览数据」后需重新登录、标签清空；浏览器经手动代理（`page.flower.test`）。
 - 目标模式（`verify-goal-mode-windows.mjs <EXE> <证据> <Playwright>`）：
   - 回环模型按系统提示里的目标原文决定每轮做什么；`hold` 让下一次模型调用等放行，用来在一轮进行中点「暂停」、点「取消任务」或关闭应用。
   - 系统通知：私有桌面里窗口总在前台，Main 不发通知；在主进程把 `BrowserWindow.prototype.isFocused` 换成可切换的替身（`goalQA.background`），`Notification.prototype.show` 只记正文，核对整个目标只有一次「目标已完成」（模拟后台）。

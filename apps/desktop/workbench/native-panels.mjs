@@ -8,8 +8,10 @@ const browserPartition = "persist:flower-browser";
 // 从未显示过的后台网页按这个尺寸排版。
 const defaultPageSize = { width: 1280, height: 800 };
 
-/** 右栏浏览器同时保留的网页数：每个会话一个，超出时关闭最久没用的。 */
-export const browserPageLimit = 4;
+/** 右栏浏览器每个会话最多保留的标签数。 */
+export const browserTabLimit = 5;
+/** 全应用同时在内存中的网页数；超出时最久没用的后台标签休眠，保留地址与标题，切回时重新加载。 */
+export const browserLiveLimit = 8;
 
 function terminalSize(cols, rows) {
 	if (!Number.isInteger(cols) || !Number.isInteger(rows) || cols < 2 || cols > 300 || rows < 1 || rows > 200)
@@ -82,9 +84,10 @@ function layoutBounds(host, value) {
 	return right > left && bottom > top ? { x: left, y: top, width: right - left, height: bottom - top } : null;
 }
 
-/** 管理本窗口的终端和网页视图。终端只属于当前会话；网页每个会话一个，共用持久登录，切换会话时留在后台。
- * @param {object} options 主窗口、当前选择、工作区复核、事件通道、当前代理配置 proxy 与测试替身
- * @returns {object} 原生面板动作、Agent 取用网页、代理变更、清除数据与关闭入口
+/** 管理本窗口的终端和网页视图。终端只属于当前会话；网页按会话分标签，共用持久登录，切换会话时留在后台。
+ * @param {object} options 主窗口、当前选择、工作区复核、事件通道、当前代理配置 proxy 与测试替身；
+ *   store 为标签记录的读写（异步 read、同步 writeSync），known 判断会话是否仍存在
+ * @returns {object} 原生面板动作、标签、Agent 取用网页、代理变更、清除数据与关闭入口
  */
 export function createNativePanelHost({
 	window: getWindow,
@@ -94,13 +97,21 @@ export function createNativePanelHost({
 	proxy = () => ({ mode: "system" }),
 	spawnTerminal = openPty,
 	electron = () => import("electron"),
+	store,
+	known = () => true,
 }) {
 	let epoch = 0;
 	let openingTerminal = 0;
 	let terminal;
-	// 每个会话一个网页，键为会话 ID（未选工作区的首页为空字符串）。
-	const pages = new Map();
+	// 每个会话的标签，键为会话 ID（未选工作区的首页为空字符串）：{ tabs: [{ id, url, title, record? }], active, serial }。
+	// 标签有 record 时网页在内存中；休眠或空白标签没有。
+	const sessions = new Map();
 	const opening = new Map();
+	// 标签记录：第一次用到浏览器时读出，变化后防抖保存。文件只有几 KB，同步写，不存在在途的旧写入盖过新写入。
+	let loaded;
+	let restored = false;
+	let saveTimer;
+	let dirty = false;
 	let network;
 	let cleaning = Promise.resolve();
 	// 当前会话网页在右栏中的位置；后台网页沿用最近一次的尺寸排版。
@@ -159,26 +170,85 @@ export function createNativePanelHost({
 		return win;
 	}
 
-	function browserState(record) {
-		if (pages.get(record.session) !== record || record.contents.isDestroyed()) return;
-		const contents = record.contents;
+	/** 会话的当前标签。@param {string} session 会话 ID @returns {object | undefined} 标签 */
+	function activeTab(session) {
+		const entry = sessions.get(session);
+		return entry?.tabs.find(({ id }) => id === entry.active);
+	}
+
+	/** 内存中的全部网页。@returns {object[]} 网页记录 */
+	function liveRecords() {
+		return [...sessions.values()].flatMap(({ tabs }) => tabs.flatMap(({ record }) => (record ? [record] : [])));
+	}
+
+	/** 网页是否正显示在右栏：所在会话的浏览器在显示，且它是该会话的当前标签。 */
+	function shown(record) {
+		return bounds?.session === record.session && activeTab(record.session) === record.tab;
+	}
+
+	/**
+	 * 在会话里新开一个空白标签并设为当前标签；没有标签表时新建。标签编号在会话内递增，不复用。
+	 * @param {string} session 会话 ID
+	 * @param {object} [after] 新标签放在它右边，缺省放在最后
+	 * @returns {object} 新标签
+	 */
+	function addTab(session, after) {
+		let entry = sessions.get(session);
+		if (!entry) {
+			entry = { tabs: [], active: "", serial: 1 };
+			sessions.set(session, entry);
+		}
+		if (entry.tabs.length >= browserTabLimit)
+			throw new Error(`每个会话最多 ${browserTabLimit} 个标签，请先关闭不用的标签。`);
+		const tab = { id: `t${entry.serial++}`, url: "", title: "" };
+		const index = after ? entry.tabs.indexOf(after) + 1 : 0;
+		entry.tabs.splice(index > 0 ? index : entry.tabs.length, 0, tab);
+		entry.active = tab.id;
+		return tab;
+	}
+
+	/** 把会话的标签表与当前标签的网页状态推给界面。@param {string} session 会话 ID */
+	function sendState(session) {
+		const entry = sessions.get(session);
+		const tab = activeTab(session);
+		const record = tab?.record;
+		const contents = record && !record.contents.isDestroyed() ? record.contents : undefined;
+		const loading = (item) =>
+			Boolean(item.record && !item.record.contents.isDestroyed() && item.record.contents.isLoadingMainFrame());
 		send({
 			kind: "native-panel",
 			panel: "browser",
 			type: "state",
-			session: record.session,
-			url: webAddress(contents.getURL(), true) ?? record.requested,
-			loading: contents.isLoadingMainFrame(),
-			canGoBack: contents.navigationHistory.canGoBack(),
-			canGoForward: contents.navigationHistory.canGoForward(),
-			error: record.error,
-			agent: record.busy > 0,
+			session,
+			tab: tab?.id ?? "",
+			url: contents ? (webAddress(contents.getURL(), true) ?? record.requested) : (tab?.url ?? ""),
+			loading: Boolean(tab && loading(tab)),
+			canGoBack: Boolean(contents?.navigationHistory.canGoBack()),
+			canGoForward: Boolean(contents?.navigationHistory.canGoForward()),
+			error: record?.error ?? "",
+			agent: (record?.busy ?? 0) > 0,
+			tabs: (entry?.tabs ?? []).map((item) => ({
+				id: item.id,
+				title: item.title,
+				url: item.url,
+				active: item === tab,
+				sleeping: !item.record && Boolean(item.url),
+				loading: loading(item),
+				agent: (item.record?.busy ?? 0) > 0,
+			})),
 		});
 	}
 
+	/** 网页的变化：只在它仍是所属标签的网页时推送。@param {object} record 网页 */
+	function browserState(record) {
+		if (record.tab.record === record && !record.contents.isDestroyed()) sendState(record.session);
+	}
+
 	function applyBrowserBounds(record) {
-		const rect = bounds?.session === record.session ? bounds.rect : null;
+		const rect = shown(record) ? bounds.rect : null;
 		if (rect) {
+			// 显示即算用过，休眠时不选正在看或刚看过的标签。
+			record.lastUsed = Date.now();
 			lastSize = { width: rect.width, height: rect.height };
 			record.size = lastSize;
 			record.view.setBounds(rect);
@@ -188,6 +258,10 @@ export function createNativePanelHost({
 		}
 		record.view.setVisible(Boolean(rect));
 		if (!rect && record.win.isFocused() && record.contents.isFocused()) record.win.webContents.focus();
+	}
+
+	function applyAll() {
+		for (const record of liveRecords()) applyBrowserBounds(record);
 	}
 
 	function initializeNetwork(session) {
@@ -224,9 +298,9 @@ export function createNativePanelHost({
 		return network;
 	}
 
-	/** 关闭一个网页，返回网页进程解除绑定后完成的 Promise。@param {object} record 网页 @returns {Promise<void>} */
+	/** 关闭一个网页，返回网页进程解除绑定后完成的 Promise；标签本身保留。@param {object} record 网页 @returns {Promise<void>} */
 	function closePage(record) {
-		if (pages.get(record.session) === record) pages.delete(record.session);
+		if (record.tab.record === record) record.tab.record = undefined;
 		record.view.setVisible(false);
 		if (!record.win.isDestroyed()) record.win.contentView.removeChildView(record.view);
 		if (record.contents.isDestroyed()) return Promise.resolve();
@@ -240,30 +314,18 @@ export function createNativePanelHost({
 		return destroyed;
 	}
 
-	/** 告诉界面这个会话已经没有网页，error 为原因。@param {string} session 会话 ID @param {string} [error] 说明 */
-	function blankState(session, error = "") {
-		send({
-			kind: "native-panel",
-			panel: "browser",
-			type: "state",
-			session,
-			url: "",
-			loading: false,
-			canGoBack: false,
-			canGoForward: false,
-			error,
-			agent: false,
-		});
-	}
-
-	/** 新建网页前按上限关闭最久没用的网页；正在显示的、有进行中 Agent 操作的不关。 */
+	/** 新建网页前按上限让最久没用的后台标签休眠；正在显示的、有进行中 Agent 操作的不休眠。 */
 	function makeRoom() {
-		while (pages.size >= browserPageLimit) {
-			const idle = [...pages.values()].filter((record) => record.busy === 0 && bounds?.session !== record.session);
+		for (;;) {
+			const live = liveRecords();
+			if (live.length < browserLiveLimit) return;
+			const idle = live.filter((record) => record.busy === 0 && !shown(record));
 			if (!idle.length) return;
 			const oldest = idle.reduce((left, right) => (right.lastUsed < left.lastUsed ? right : left));
+			// 休眠只关闭网页，保留地址与标题，切回时按原地址重新加载。
+			oldest.tab.url = webAddress(oldest.contents.getURL(), true) ?? (oldest.requested || oldest.tab.url);
 			void closePage(oldest);
-			blankState(oldest.session, `网页已关闭：同时最多保留 ${browserPageLimit} 个网页。`);
+			sendState(oldest.session);
 		}
 	}
 
@@ -275,20 +337,39 @@ export function createNativePanelHost({
 		try {
 			await record.contents.loadURL(url);
 		} catch {
-			if (turn === record.navigation && pages.get(record.session) === record)
-				record.error ||= "网页未能加载，请检查网址和连接。";
+			if (turn === record.navigation && record.tab.record === record) record.error ||= "网页未能加载，请检查网址和连接。";
 		}
 		browserState(record);
 	}
 
-	/** 取得会话的网页，没有时新建。@param {string} id 会话 ID @returns {Promise<object>} 网页 */
-	async function pageFor(id) {
-		const existing = pages.get(id);
+	/** 网页里的新窗口：标签未满时在右边新开标签并切过去，满了在当前标签打开。 */
+	async function openFromPage(record, url) {
+		const entry = sessions.get(record.session);
+		if (!entry || record.tab.record !== record) return;
+		if (entry.tabs.length >= browserTabLimit) return loadPage(record, url);
+		const tab = addTab(record.session, record.tab);
+		tab.url = url;
+		// 记在来源网页上：Agent 的操作据此跟到新标签，不把用户自己切换的标签当成新窗口。
+		record.opened = tab.id;
+		applyAll();
+		sendState(record.session);
+		persist();
+		try {
+			await loadPage(await pageFor(record.session, tab), url);
+		} catch {
+			// 窗口已关闭；标签保留地址，之后切回时再加载。
+		}
+	}
+
+	/** 取得标签的网页，没有时新建（不加载地址）。@param {string} session 会话 ID @param {object} tab 标签 @returns {Promise<object>} 网页 */
+	async function pageFor(session, tab) {
+		const existing = tab.record;
 		if (existing && !existing.contents.isDestroyed()) {
 			existing.lastUsed = Date.now();
 			return existing;
 		}
-		if (opening.has(id)) return opening.get(id);
+		const key = `${session}\u0000${tab.id}`;
+		if (opening.has(key)) return opening.get(key);
 		const stamp = epoch;
 		const task = (async () => {
 			const { WebContentsView } = await electron();
@@ -298,7 +379,8 @@ export function createNativePanelHost({
 				// 清除失败不影响新网页使用同一分区。
 			}
 			const network = await networkFor();
-			if (stamp !== epoch) throw new Error(windowChange);
+			// 等待期间窗口换了、标签被关掉或数据被清除，都不再建网页。
+			if (stamp !== epoch || !sessions.get(session)?.tabs.includes(tab)) throw new Error(windowChange);
 			const win = desktopWindow();
 			makeRoom();
 			const view = new WebContentsView({
@@ -320,7 +402,8 @@ export function createNativePanelHost({
 			});
 			const contents = view.webContents;
 			const record = {
-				session: id,
+				session,
+				tab,
 				win,
 				view,
 				contents,
@@ -330,7 +413,7 @@ export function createNativePanelHost({
 				lastUsed: Date.now(),
 				busy: 0,
 			};
-			pages.set(id, record);
+			tab.record = record;
 			view.setVisible(false);
 			win.contentView.addChildView(view);
 			applyBrowserBounds(record);
@@ -347,14 +430,24 @@ export function createNativePanelHost({
 			contents.on("will-attach-webview", (event) => event.preventDefault());
 			contents.on("content-bounds-updated", (event) => event.preventDefault());
 			contents.on("will-prevent-unload", (event) => event.preventDefault());
-			// 只有一个标签页：新窗口的网页地址改在当前网页打开。
 			contents.setWindowOpenHandler(({ url }) => {
 				const target = webAddress(url, true);
-				if (target) void loadPage(record, target);
+				if (target) void openFromPage(record, target);
 				return { action: "deny" };
 			});
-			for (const event of ["did-start-loading", "did-stop-loading", "did-navigate", "did-navigate-in-page"])
+			for (const event of ["did-start-loading", "did-stop-loading", "did-navigate-in-page"])
 				contents.on(event, () => browserState(record));
+			contents.on("did-navigate", () => {
+				if (tab.record === record) tab.url = webAddress(contents.getURL(), true) ?? tab.url;
+				browserState(record);
+				persist();
+			});
+			contents.on("page-title-updated", (_event, title) => {
+				if (tab.record !== record) return;
+				tab.title = String(title ?? "").slice(0, 200);
+				browserState(record);
+				persist();
+			});
 			contents.on("did-start-navigation", (event) => {
 				if (event.isMainFrame && !event.isSameDocument) {
 					record.requested = webAddress(event.url, true) ?? record.requested;
@@ -373,17 +466,139 @@ export function createNativePanelHost({
 			});
 			return record;
 		})();
-		opening.set(id, task);
+		opening.set(key, task);
 		try {
 			return await task;
 		} finally {
-			if (opening.get(id) === task) opening.delete(id);
+			if (opening.get(key) === task) opening.delete(key);
 		}
 	}
 
-	function closePages() {
-		opening.clear();
-		return Promise.all([...pages.values()].map(closePage));
+	/** 唤醒标签：没有网页时新建，并按保存的地址加载；并发唤醒共用同一次加载。@returns {Promise<object>} 网页 */
+	function wake(session, tab) {
+		if (tab.waking) return tab.waking;
+		const task = (async () => {
+			const record = await pageFor(session, tab);
+			if (tab.url && !record.requested) await loadPage(record, tab.url);
+			return record;
+		})();
+		tab.waking = task;
+		const done = () => {
+			if (tab.waking === task) tab.waking = undefined;
+		};
+		task.then(done, done);
+		return task;
+	}
+
+	/** 右栏正在显示的会话若当前标签在休眠，加载它。 */
+	function wakeShown() {
+		const session = bounds?.rect ? bounds.session : undefined;
+		const tab = session === undefined ? undefined : activeTab(session);
+		if (tab && !tab.record && tab.url) void wake(session, tab).catch(() => {});
+	}
+
+	/**
+	 * 新开、切换或关闭标签。新开时可带已校验的地址并立即加载。
+	 * @param {string} session 会话 ID
+	 * @param {"new"|"switch"|"close"} op 操作
+	 * @param {string} [id] 切换或关闭的标签编号
+	 * @param {string} [url] 新标签要打开的地址
+	 * @returns {Promise<object | undefined>} 操作后的当前标签，会话没有标签时为空
+	 */
+	async function changeTab(session, op, id, url) {
+		if (op === "new") {
+			const tab = addTab(session, activeTab(session));
+			applyAll();
+			sendState(session);
+			if (url) {
+				tab.url = url;
+				await loadPage(await pageFor(session, tab), url);
+			}
+			persist();
+			return tab;
+		}
+		const entry = sessions.get(session);
+		const tab = entry?.tabs.find((item) => item.id === id);
+		if (!tab || !["switch", "close"].includes(op)) throw new Error(tab ? "标签操作无效。" : `没有标签 ${id}。`);
+		if (op === "switch") entry.active = tab.id;
+		else {
+			const index = entry.tabs.indexOf(tab);
+			entry.tabs.splice(index, 1);
+			if (tab.record) void closePage(tab.record);
+			if (!entry.tabs.length) sessions.delete(session);
+			else if (entry.active === tab.id) entry.active = (entry.tabs[index] ?? entry.tabs[index - 1]).id;
+		}
+		applyAll();
+		sendState(session);
+		persist();
+		wakeShown();
+		return activeTab(session);
+	}
+
+	/** 保存用的标签记录：只存打开过地址的标签。@returns {object} browser-tabs.json 的内容 */
+	function snapshot() {
+		const saved = {};
+		for (const [session, entry] of sessions) {
+			const tabs = entry.tabs.filter(({ url }) => url).map(({ id, url, title }) => ({ id, url, title }));
+			if (tabs.length)
+				saved[session] = { active: tabs.some(({ id }) => id === entry.active) ? entry.active : tabs[0].id, tabs };
+		}
+		return { version: 1, sessions: saved };
+	}
+
+	/** 标签变化后约 1 秒保存一次；写入失败时等下次变化再写。 */
+	function persist() {
+		if (!store) return;
+		dirty = true;
+		clearTimeout(saveTimer);
+		saveTimer = setTimeout(() => {
+			try {
+				saveNow();
+			} catch {
+				// Main 已记日志。
+			}
+		}, 1000);
+	}
+
+	/** 立即同步保存；读出保存的记录之前不写，避免覆盖，读完后补写。失败时抛出，标签仍算未保存。 */
+	function saveNow() {
+		clearTimeout(saveTimer);
+		saveTimer = undefined;
+		if (!store || !restored) return;
+		dirty = false;
+		try {
+			store.writeSync(snapshot());
+		} catch (error) {
+			dirty = true;
+			throw error;
+		}
+	}
+
+	/** 第一次用到浏览器时读出上次保存的标签，全部为休眠状态。@returns {Promise<void>} 读取完成 */
+	function ensureLoaded() {
+		loaded ??= (async () => {
+			const saved = await store?.read().catch(() => undefined);
+			const list = saved?.version === 1 && saved.sessions && typeof saved.sessions === "object" ? saved.sessions : {};
+			for (const [session, value] of Object.entries(list)) {
+				// 已删除的会话不再恢复；读取期间界面已新开的标签优先。
+				if (sessions.has(session) || !known(session) || !Array.isArray(value?.tabs)) continue;
+				const tabs = [];
+				for (const item of value.tabs) {
+					const url = webAddress(item?.url, true);
+					if (!url || !/^t\d{1,6}$/.test(item.id) || tabs.some(({ id }) => id === item.id)) continue;
+					tabs.push({ id: item.id, url, title: typeof item.title === "string" ? item.title.slice(0, 200) : "" });
+					if (tabs.length === browserTabLimit) break;
+				}
+				if (!tabs.length) continue;
+				const serial = Math.max(...tabs.map(({ id }) => Number(id.slice(1)))) + 1;
+				const active = tabs.some(({ id }) => id === value.active) ? value.active : tabs[0].id;
+				sessions.set(session, { tabs, active, serial });
+				sendState(session);
+			}
+			restored = true;
+			if (dirty) persist();
+		})();
+		return loaded;
 	}
 
 	return {
@@ -459,16 +674,24 @@ export function createNativePanelHost({
 			requireCurrent(session);
 			const url = webAddress(raw);
 			if (!url) throw new Error("请输入 HTTP 或 HTTPS 网页地址。");
-			const record = await pageFor(session);
+			await ensureLoaded();
 			requireCurrent(session);
-			if (pages.get(session) !== record) throw new Error(windowChange);
+			const tab = activeTab(session) ?? addTab(session);
+			const record = await pageFor(session, tab);
+			requireCurrent(session);
+			if (tab.record !== record) throw new Error(windowChange);
 			await loadPage(record, url);
+			persist();
 		},
 		browserAction(session, action) {
 			requireCurrent(session);
 			if (!["back", "forward", "reload"].includes(action)) throw new Error("浏览器动作无效。");
-			const record = pages.get(session);
-			if (!record || record.contents.isDestroyed()) return;
+			const tab = activeTab(session);
+			const record = tab?.record;
+			if (!record || record.contents.isDestroyed()) {
+				if (action === "reload" && tab?.url) void wake(session, tab).catch(() => {});
+				return;
+			}
 			const { contents } = record;
 			record.error = "";
 			record.lastUsed = Date.now();
@@ -476,20 +699,76 @@ export function createNativePanelHost({
 			if (action === "back" && contents.navigationHistory.canGoBack()) contents.navigationHistory.goBack();
 			if (action === "forward" && contents.navigationHistory.canGoForward()) contents.navigationHistory.goForward();
 		},
+		/**
+		 * 用户在标签条上新开、切换或关闭标签。
+		 * @param {string} session 会话 ID
+		 * @param {"new"|"switch"|"close"} op 操作
+		 * @param {string} [id] 切换或关闭的标签编号
+		 * @returns {Promise<void>} 完成
+		 */
+		async browserTab(session, op, id) {
+			requireCurrent(session);
+			await ensureLoaded();
+			requireCurrent(session);
+			await changeTab(session, op, id);
+		},
 		browserBounds(session, value) {
 			requireCurrent(session);
 			const rect = layoutBounds(desktopWindow(), value);
 			bounds = { session, rect };
-			for (const record of pages.values()) applyBrowserBounds(record);
+			applyAll();
+			// 第一次显示浏览器时读出保存的标签；显示的会话当前标签在休眠时加载它。
+			void ensureLoaded().then(() => {
+				applyAll();
+				wakeShown();
+			});
 		},
 		/**
-		 * Agent 用：取得会话的网页，没有时新建；不要求是当前选中的会话。
+		 * Agent 用：取得会话当前标签的网页，没有标签时新开一个空白标签，休眠时唤醒；不要求是当前选中的会话。
 		 * @param {string} session 会话 ID
 		 * @returns {Promise<object>} 网页（contents、view 与状态）
 		 */
 		agentPage(session) {
 			if (typeof session !== "string" || !session) throw new Error("只有会话可以操作浏览器。");
-			return pageFor(session);
+			return ensureLoaded().then(() => {
+				let tab = activeTab(session);
+				if (!tab) {
+					tab = addTab(session);
+					sendState(session);
+				}
+				return wake(session, tab);
+			});
+		},
+		/**
+		 * Agent 用：列出会话的标签。
+		 * @param {string} session 会话 ID
+		 * @returns {Promise<{id: string, title: string, url: string, active: boolean, sleeping: boolean}[]>} 标签
+		 */
+		async agentTabs(session) {
+			await ensureLoaded();
+			const tab = activeTab(session);
+			return (sessions.get(session)?.tabs ?? []).map((item) => ({
+				id: item.id,
+				title: item.title,
+				url: item.record ? (webAddress(item.record.contents.getURL(), true) ?? item.url) : item.url,
+				active: item === tab,
+				sleeping: !item.record && Boolean(item.url),
+			}));
+		},
+		/**
+		 * Agent 用：新开、切换或关闭标签，返回操作后当前标签的网页（唤醒），会话没有标签时为空。
+		 * @param {string} session 会话 ID
+		 * @param {"new"|"switch"|"close"} op 操作
+		 * @param {string} [id] 切换或关闭的标签编号
+		 * @param {string} [url] 新标签要打开的已审批地址
+		 * @returns {Promise<object | undefined>} 网页
+		 */
+		async agentTab(session, op, id, url) {
+			await ensureLoaded();
+			const tab = await changeTab(session, op, id, url && webAddress(url, true));
+			// Agent 改动标签时右栏跟过去（用户正看这个会话时）。
+			send({ kind: "native-panel", panel: "browser", type: "reveal", session });
+			return tab ? wake(session, tab) : undefined;
 		},
 		/**
 		 * Agent 用：标记一次操作开始或结束。第一次操作时请界面把右栏切到浏览器。
@@ -516,31 +795,58 @@ export function createNativePanelHost({
 		switchSession() {
 			finishTerminal();
 			bounds = undefined;
-			for (const record of pages.values()) applyBrowserBounds(record);
+			applyAll();
 		},
-		/** 会话删除后关闭它的网页。@param {string} session 会话 ID @returns {void} */
+		/** 会话删除（已保存）后关闭它的全部标签，稍后保存；重启读取时也会剔除已删除的会话。@param {string} session 会话 ID @returns {Promise<void>} 读出记录并排好保存 */
 		closeSession(session) {
-			const record = pages.get(session);
-			if (record) void closePage(record);
+			const entry = sessions.get(session);
+			if (entry) {
+				sessions.delete(session);
+				for (const { record } of entry.tabs) if (record) void closePage(record);
+			}
+			// 重启后还没用过浏览器时记录尚未读出：先读（按 known 剔除已删除的会话）再保存，文件里不留它的网址。
+			return ensureLoaded().then(persist);
 		},
-		/** 关闭全部网页后清空登录、存储、授权与缓存。@returns {Promise<void>} */
+		/** 关闭全部网页、清掉标签记录，再清空登录、存储、授权与缓存。@returns {Promise<void>} */
 		async clearBrowserData() {
-			const sessions = [...pages.keys()];
-			const closing = closePages();
-			for (const session of sessions) blankState(session);
+			// 读取保存记录期间清除时，等读完再清，避免读出的旧标签在清除之后才出现。
+			await ensureLoaded();
+			const affected = [...sessions.keys()];
+			opening.clear();
+			const closing = Promise.all(liveRecords().map(closePage));
+			sessions.clear();
+			for (const session of affected) sendState(session);
+			let failed;
+			try {
+				saveNow();
+			} catch (error) {
+				failed = error;
+			}
 			cleaning = closing.then(async () => {
 				const target = await networkFor();
 				await target.closeAllConnections();
 				await Promise.all([target.clearStorageData(), target.clearAuthCache(), target.clearCache()]);
 			});
 			await cleaning;
+			// 登录与缓存照常清掉；标签记录没删掉时如实报告，否则重启会恢复这些地址。
+			if (failed) throw new Error(`浏览数据已清除，但标签记录没能删除：${failed.message}`);
 		},
-		/** 窗口关闭或页面进程结束：结束终端并关闭全部网页。@returns {void} */
+		/** 窗口关闭或页面进程结束：结束终端，关闭全部网页（标签转为休眠），同步保存标签。@returns {void} */
 		close() {
 			epoch++;
 			bounds = undefined;
 			finishTerminal();
-			void closePages();
+			opening.clear();
+			for (const record of liveRecords()) {
+				record.tab.url = webAddress(record.contents.getURL(), true) ?? (record.requested || record.tab.url);
+				void closePage(record);
+			}
+			// 最后保存一次；读出保存的记录之前没有可保存的变化。
+			try {
+				saveNow();
+			} catch {
+				// Main 已记日志。
+			}
 		},
 	};
 }

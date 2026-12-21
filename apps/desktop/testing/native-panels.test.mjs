@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
-import { browserPageLimit, createNativePanelHost } from "../workbench/native-panels.mjs";
+import { browserLiveLimit, browserTabLimit, createNativePanelHost } from "../workbench/native-panels.mjs";
 
 function ptyFixture() {
 	const events = new EventEmitter();
@@ -91,7 +91,16 @@ test("打开进行中的终端可取消，迟到的原生进程立即回收", as
 	assert.equal(pty.killed, true);
 });
 
-function browserFixture() {
+/** 等到条件成立，最多轮询 200 次。@param {() => unknown} check 条件 */
+async function until(check) {
+	for (let i = 0; i < 200; i++) {
+		if (check()) return;
+		await new Promise((resolve) => setImmediate(resolve));
+	}
+	assert.fail("等待超时");
+}
+
+function browserFixture({ hold } = {}) {
 	const views = [];
 	const sessions = [];
 	const parent = {
@@ -172,6 +181,7 @@ function browserFixture() {
 					getURL: current,
 					isLoadingMainFrame: () => false,
 					loadURL: async (url) => {
+						await hold?.();
 						history.splice(++index, Infinity, url);
 						navigated();
 					},
@@ -219,15 +229,26 @@ test("浏览器从未选择工作区的首页可运行，前后导航与权限�
 	assert.equal(view.options.webPreferences.preload, undefined);
 	assert.equal(view.options.webPreferences.backgroundThrottling, false);
 	assert.equal(mock.sessions[0].partition, "persist:flower-browser");
-	// 只有一个标签页：新窗口的网页地址改在当前网页打开，其他地址拒绝。
+	// 新窗口：网页地址在右边新开标签并切过去，其他地址拒绝。
 	assert.deepEqual(view.webContents.popup({ url: "file:///C:/Windows/win.ini" }), { action: "deny" });
 	assert.deepEqual(view.webContents.popup({ url: "http://127.0.0.1:9001/three" }), { action: "deny" });
-	await new Promise((resolve) => setImmediate(resolve));
-	assert.equal(view.webContents.getURL(), "http://127.0.0.1:9001/three");
-	host.browserAction("", "back");
-	assert.equal(events.at(-1).canGoBack, true);
+	await until(() => mock.views.length === 2 && mock.views[1].webContents.getURL());
+	assert.equal(mock.views[1].webContents.getURL(), "http://127.0.0.1:9001/three");
+	assert.equal(mock.views[1].visible, true);
+	assert.equal(view.visible, false);
+	assert.equal(view.webContents.getURL(), "http://127.0.0.1:9001/two");
+	assert.deepEqual(
+		events.at(-1).tabs.map(({ id, active }) => [id, active]),
+		[
+			["t1", false],
+			["t2", true],
+		],
+	);
+	await host.browserTab("", "close", "t2");
+	assert.equal(view.visible, true);
 	host.browserAction("", "back");
 	assert.match(events.at(-1).url, /one$/);
+	assert.equal(events.at(-1).canGoBack, false);
 	assert.equal(events.at(-1).canGoForward, true);
 	host.browserAction("", "forward");
 	host.browserAction("", "reload");
@@ -255,6 +276,7 @@ test("浏览器从未选择工作区的首页可运行，前后导航与权限�
 	current = "会话乙";
 	host.close();
 	assert.equal(view.webContents.closed, true);
+	assert.equal(mock.views.length, 0);
 	await assert.rejects(host.browserNavigate("", "https://example.test"), /工作区已切换/);
 	await host.browserNavigate(current, "https://example.test");
 	// 关窗不清空登录，新网页沿用同一个持久分区。
@@ -264,7 +286,7 @@ test("浏览器从未选择工作区的首页可运行，前后导航与权限�
 	host.close();
 });
 
-test("每个会话一个网页：切换会话只切换显示，后台网页保持尺寸；超出上限关闭最久没用的；删除会话与清除数据", async () => {
+test("按会话分标签：切换会话只切换显示，后台网页保持尺寸；活网页超限时最久没用的后台标签休眠、切回时重新加载；删除会话与清除数据", async () => {
 	const mock = browserFixture();
 	const events = [];
 	let current = "甲";
@@ -308,37 +330,287 @@ test("每个会话一个网页：切换会话只切换显示，后台网页保�
 	assert.deepEqual(events.at(-2), { kind: "native-panel", panel: "browser", type: "reveal", session: "甲" });
 	assert.equal(events.at(-1).agent, true);
 	assert.equal(events.at(-1).session, "甲");
+	assert.equal(events.at(-1).tabs[0].agent, true);
 	await host.agentLoad(page, "http://127.0.0.1:9001/c");
 	assert.equal(first.webContents.getURL(), "http://127.0.0.1:9001/c");
 	host.agentBusy(page, false);
 	host.agentBusy(page, true);
 	assert.equal(events.filter((event) => event.type === "reveal").length, 1);
-	// 甲有进行中的操作、乙正在显示，都不关：新建第 5 个网页时关闭其余最久没用的丙。
-	await host.agentPage("丙");
-	await host.agentPage("丁");
-	assert.equal(mock.views.length, browserPageLimit);
-	const [, second, third] = mock.views;
-	await host.agentPage("戊");
+	// 甲有进行中的操作、乙正在显示，都不休眠：活网页满 8 个后再开一个，休眠其余最久没用的丙。
+	const names = ["丙", "丁", "戊", "己", "庚", "辛"];
+	for (const [index, name] of names.entries())
+		await host.agentLoad(await host.agentPage(name), `http://127.0.0.1:9001/p${index}`);
+	assert.equal(mock.views.length, browserLiveLimit);
+	const third = mock.views[2];
+	await host.agentPage("壬");
 	assert.equal(third.webContents.closed, true);
-	assert.equal(second.webContents.closed, undefined);
 	assert.equal(first.webContents.closed, undefined);
-	assert.match(events.find((event) => event.session === "丙" && event.error)?.error, /最多保留 4 个网页/);
+	assert.equal(mock.views[0], first);
+	const slept = events.findLast((event) => event.session === "丙");
+	assert.deepEqual(slept.tabs, [
+		{
+			id: "t1",
+			title: "",
+			url: "http://127.0.0.1:9001/p0",
+			active: true,
+			sleeping: true,
+			loading: false,
+			agent: false,
+		},
+	]);
+	assert.equal(slept.url, "http://127.0.0.1:9001/p0");
+	assert.equal(slept.error, "");
+	// 唤醒休眠的标签：新建网页并按保存的地址加载，同时休眠下一个最久没用的丁。
+	const woken = await host.agentPage("丙");
+	assert.equal(woken.contents.getURL(), "http://127.0.0.1:9001/p0");
+	assert.equal(mock.views.length, browserLiveLimit);
+	assert.equal(events.findLast((event) => event.session === "丁").tabs[0].sleeping, true);
 	host.agentBusy(page, false);
 	host.closeSession("甲");
 	assert.equal(first.webContents.closed, true);
 	await host.clearBrowserData();
 	assert.equal(mock.sessions[0].cleared, true);
 	assert.equal(mock.views.length, 0);
-	// 清除后界面上各会话的网页回到空白，不再显示旧地址。
-	assert.deepEqual(
-		events.slice(-3).map(({ session, url, error }) => [session, url, error]),
-		[
-			["乙", "", ""],
-			["丁", "", ""],
-			["戊", "", ""],
-		],
-	);
+	// 清除后界面上各会话的浏览器回到空白，不再显示旧地址与标签。
+	const after = new Map(events.slice(-names.length - 2).map((event) => [event.session, event]));
+	for (const name of ["乙", "丙", "壬"]) {
+		assert.equal(after.get(name).url, "");
+		assert.deepEqual(after.get(name).tabs, []);
+	}
 	assert.equal(mock.sessions.length, 1);
 	assert.throws(() => host.agentPage(""), /只有会话/);
 	host.close();
+});
+
+test("标签条：新开、切换、关闭与每会话 5 个上限；满了时网页的新窗口在当前标签打开；标签记录按需读出、剪枝、串行保存，退出同步保存", async () => {
+	const mock = browserFixture();
+	const events = [];
+	const writes = [];
+	let file = {
+		version: 1,
+		sessions: {
+			甲: {
+				active: "t4",
+				tabs: [
+					{ id: "t2", url: "http://127.0.0.1:9001/two", title: "二" },
+					{ id: "t4", url: "http://127.0.0.1:9001/four", title: "四" },
+					{ id: "t9", url: "file:///C:/Windows/win.ini", title: "坏" },
+				],
+			},
+			已删: { active: "t1", tabs: [{ id: "t1", url: "http://127.0.0.1:9001/x", title: "x" }] },
+		},
+	};
+	let reads = 0;
+	const host = createNativePanelHost({
+		window: () => mock.parent,
+		current: (id) => id === "甲",
+		associate: async () => assert.fail("网页无需读取工作区"),
+		send: (event) => events.push(event),
+		electron: async () => mock.electron,
+		known: (id) => id !== "已删",
+		store: {
+			read: async () => {
+				reads++;
+				return file;
+			},
+			writeSync: (value) => {
+				writes.push(structuredClone(value));
+				file = value;
+			},
+		},
+	});
+	// 显示甲的浏览器时才读记录：去掉非网页地址与已删除的会话，只加载当前标签，其余休眠。
+	assert.equal(reads, 0);
+	host.browserBounds("甲", { x: 400, y: 80, width: 260, height: 500 });
+	await until(() => mock.views.length === 1 && mock.views[0].webContents.getURL());
+	assert.equal(reads, 1);
+	assert.equal(mock.views[0].webContents.getURL(), "http://127.0.0.1:9001/four");
+	assert.equal(mock.views[0].visible, true);
+	const restored = events.find((event) => event.session === "甲");
+	assert.deepEqual(
+		restored.tabs.map(({ id, title, active, sleeping }) => [id, title, active, sleeping]),
+		[
+			["t2", "二", false, true],
+			["t4", "四", true, true],
+		],
+	);
+	assert.equal(
+		events.some((event) => event.session === "已删"),
+		false,
+	);
+	// 切到休眠的 t2：按保存的地址加载并显示，t4 留在后台。
+	await host.browserTab("甲", "switch", "t2");
+	await until(() => mock.views.length === 2 && mock.views[1].webContents.getURL());
+	assert.equal(mock.views[1].webContents.getURL(), "http://127.0.0.1:9001/two");
+	assert.equal(mock.views[1].visible, true);
+	assert.equal(mock.views[0].visible, false);
+	// 新开的标签放在当前标签右边，编号接着已有的最大编号，空白标签不建网页。
+	await host.browserTab("甲", "new");
+	assert.deepEqual(
+		events.at(-1).tabs.map(({ id, active }) => [id, active]),
+		[
+			["t2", false],
+			["t5", true],
+			["t4", false],
+		],
+	);
+	assert.equal(events.at(-1).url, "");
+	assert.equal(mock.views.length, 2);
+	await host.browserNavigate("甲", "http://127.0.0.1:9001/five");
+	const five = mock.views[2];
+	assert.equal(five.webContents.getURL(), "http://127.0.0.1:9001/five");
+	// 网页的新窗口：标签未满时在右边新开并切过去。
+	five.webContents.popup({ url: "http://127.0.0.1:9001/six" });
+	await until(() => mock.views.length === 4 && mock.views[3].webContents.getURL());
+	assert.deepEqual(
+		events.at(-1).tabs.map(({ id }) => id),
+		["t2", "t5", "t6", "t4"],
+	);
+	await host.browserTab("甲", "new");
+	assert.equal(events.at(-1).tabs.length, browserTabLimit);
+	await assert.rejects(host.browserTab("甲", "new"), /最多 5 个标签/);
+	await assert.rejects(host.browserTab("甲", "switch", "t99"), /没有标签 t99/);
+	// 标签满了：新窗口在原标签打开，不再新开。
+	five.webContents.popup({ url: "http://127.0.0.1:9001/seven" });
+	await until(() => five.webContents.getURL().endsWith("seven"));
+	assert.equal(events.at(-1).tabs.length, browserTabLimit);
+	// 关闭当前的空白标签 t7：切到它右边的 t4（网页仍在内存中），没有右边时取左边。
+	await host.browserTab("甲", "close", "t7");
+	assert.equal(events.at(-1).tab, "t4");
+	assert.equal(mock.views[0].visible, true);
+	// 退出：网页全部关闭，同步保存最后一次：只存打开过地址的标签，已删除的会话不再出现。
+	host.close();
+	assert.equal(mock.views.length, 0);
+	assert.deepEqual(writes.at(-1), {
+		version: 1,
+		sessions: {
+			甲: {
+				active: "t4",
+				tabs: [
+					{ id: "t2", url: "http://127.0.0.1:9001/two", title: "二" },
+					{ id: "t5", url: "http://127.0.0.1:9001/seven", title: "" },
+					{ id: "t6", url: "http://127.0.0.1:9001/six", title: "" },
+					{ id: "t4", url: "http://127.0.0.1:9001/four", title: "四" },
+				],
+			},
+		},
+	});
+	// 清除浏览数据：标签记录一并清空。
+	await host.clearBrowserData();
+	assert.deepEqual(writes.at(-1), { version: 1, sessions: {} });
+});
+
+test("标签记录读不出时从空开始，不影响使用", async () => {
+	const mock = browserFixture();
+	const host = createNativePanelHost({
+		window: () => mock.parent,
+		current: () => true,
+		associate: async () => assert.fail("网页无需读取工作区"),
+		send: () => {},
+		electron: async () => mock.electron,
+		store: {
+			read: async () => {
+				throw new Error("坏文件");
+			},
+			writeSync: () => {},
+		},
+	});
+	await host.browserNavigate("甲", "http://127.0.0.1:9001/a");
+	assert.equal(mock.views.length, 1);
+	host.close();
+});
+
+test("切到休眠标签时界面显示与 Agent 切换共用同一次加载，Agent 拿到加载好的网页；清除时标签记录写不进如实报错", async () => {
+	let release;
+	const gate = new Promise((resolve) => {
+		release = resolve;
+	});
+	const mock = browserFixture({ hold: () => gate });
+	const events = [];
+	let failing = false;
+	const host = createNativePanelHost({
+		window: () => mock.parent,
+		current: (id) => id === "甲",
+		associate: async () => assert.fail("网页无需读取工作区"),
+		send: (event) => events.push(event),
+		electron: async () => mock.electron,
+		store: {
+			read: async () => ({
+				version: 1,
+				sessions: {
+					甲: {
+						active: "t1",
+						tabs: [
+							{ id: "t1", url: "http://127.0.0.1:9001/one", title: "一" },
+							{ id: "t2", url: "http://127.0.0.1:9001/two", title: "二" },
+						],
+					},
+				},
+			}),
+			writeSync: () => {
+				if (failing) throw new Error("磁盘已满");
+			},
+		},
+	});
+	host.browserBounds("甲", { x: 400, y: 80, width: 260, height: 500 });
+	await until(() => mock.views.length === 1);
+	// 右栏正显示甲：切换触发界面唤醒，Agent 同时唤醒同一个标签，只建一个网页、等同一次加载。
+	const switching = host.agentTab("甲", "switch", "t2");
+	await until(() => mock.views.length === 2);
+	release();
+	const record = await switching;
+	assert.equal(record.contents.getURL(), "http://127.0.0.1:9001/two");
+	assert.equal(mock.views.length, 2);
+	assert.deepEqual(
+		events.at(-1).tabs.map(({ id, active }) => [id, active]),
+		[
+			["t1", false],
+			["t2", true],
+		],
+	);
+	// Agent 改动标签时请界面跟过去。
+	assert.ok(events.some((event) => event.type === "reveal" && event.session === "甲"));
+	// 清除浏览数据：登录与缓存照常清掉，标签记录写不进时如实报错。
+	failing = true;
+	await assert.rejects(host.clearBrowserData(), /浏览数据已清除，但标签记录没能删除：磁盘已满/);
+	assert.equal(mock.sessions[0].cleared, true);
+	assert.equal(mock.views.length, 0);
+	host.close();
+});
+
+test("重启后还没用浏览器就删除会话：先读出记录并剔除该会话，再保存，文件里不留它的网址", async () => {
+	const mock = browserFixture();
+	const deleted = new Set();
+	const writes = [];
+	let reads = 0;
+	const host = createNativePanelHost({
+		window: () => mock.parent,
+		current: () => false,
+		associate: async () => assert.fail("网页无需读取工作区"),
+		send: () => {},
+		electron: async () => mock.electron,
+		known: (id) => !deleted.has(id),
+		store: {
+			read: async () => {
+				reads++;
+				return {
+					version: 1,
+					sessions: {
+						甲: { active: "t1", tabs: [{ id: "t1", url: "http://127.0.0.1:9001/a", title: "甲" }] },
+						乙: { active: "t1", tabs: [{ id: "t1", url: "http://127.0.0.1:9001/secret", title: "乙" }] },
+					},
+				};
+			},
+			writeSync: (value) => writes.push(structuredClone(value)),
+		},
+	});
+	deleted.add("乙");
+	await host.closeSession("乙");
+	assert.equal(reads, 1);
+	host.close();
+	assert.deepEqual(writes.at(-1), {
+		version: 1,
+		sessions: { 甲: { active: "t1", tabs: [{ id: "t1", url: "http://127.0.0.1:9001/a", title: "甲" }] } },
+	});
+	assert.equal(mock.views.length, 0);
 });
