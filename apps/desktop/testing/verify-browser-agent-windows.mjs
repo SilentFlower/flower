@@ -26,7 +26,8 @@ await mkdir(evidence);
 await mkdir(workspace);
 await mkdir(store, { recursive: true });
 
-// 本机网站：/login 提交后写入一天有效的 Cookie；/home 按 Cookie 显示是否登录；/slow 两秒半后才应答；
+// 本机网站：/login 提交后写入一天有效的 Cookie；/home 按 Cookie 显示是否登录；/app 的正文由脚本向 /me 查询登录后生成；
+// /slow 两秒半后才应答；
 // /links 有新窗口链接与下拉框；/dialogs 加载时提示一句，按钮分别弹出确认框与输入框；
 // /files 有文件框、网页自己画的上传按钮（点它打开隐藏的文件框）与下载链接；/download/<文件名> 以附件返回。
 const site = createServer(async (req, res) => {
@@ -49,6 +50,15 @@ const site = createServer(async (req, res) => {
 	}
 	if (url.pathname === "/home")
 		return html("首页", `<h1>${user ? `已登录：${decodeURIComponent(user)}` : "未登录"}</h1>`);
+	if (url.pathname === "/me") {
+		res.writeHead(200, { "content-type": "text/plain; charset=utf-8" });
+		return res.end(user ? `已登录：${decodeURIComponent(user)}` : "未登录");
+	}
+	if (url.pathname === "/app")
+		return html(
+			"应用",
+			"<article><h1>应用</h1><p id=\"out\">加载中</p></article><script>fetch('/me').then((r) => r.text()).then((t) => { document.querySelector('#out').textContent = '脚本读到' + t + '。' + '这段文字只有执行脚本后才能看到。'.repeat(20); })</script>",
+		);
 	if (url.pathname === "/slow") {
 		await delay(2500);
 		return html("慢页", "<h1>慢页已加载</h1>");
@@ -93,7 +103,8 @@ const textOf = (message) =>
 	typeof message?.content === "string"
 		? message.content
 		: (message?.content ?? []).map((part) => part.text ?? "").join("");
-// 回环模型：「浏览 {JSON}」调用 browser；拿到工具结果后原样回复。截图在 Chat 格式中随后作为带图片的用户消息送来。
+// 回环模型：「浏览 {JSON}」调用 browser，「读网页 网址」调用 read_web_page；拿到工具结果后原样回复。
+// 截图在 Chat 格式中随后作为带图片的用户消息送来。
 const images = [];
 const fixture = await startMockModel({
 	attachmentReply(messages) {
@@ -106,6 +117,7 @@ const fixture = await startMockModel({
 		if (last.role === "tool") return { text: `结果：${textOf(last)}` };
 		const input = textOf(messages.findLast(({ role }) => role === "user")).trim();
 		if (input.startsWith("浏览 ")) return { toolCall: { name: "browser", args: JSON.parse(input.slice(3)) } };
+		if (input.startsWith("读网页 ")) return { toolCall: { name: "read_web_page", args: { url: input.slice(4) } } };
 		return { text: "好的" };
 	},
 });
@@ -209,6 +221,9 @@ async function send(text, choices = [], watch) {
 				const title = await page.locator("#write-approval-title").innerText();
 				const details = await page.locator("#write-details").innerText();
 				assert.match(details, new RegExp(`网站\\s+${approval.host.replace(/[.[\]]/g, "\\$&")}`));
+				// 打开网站与读网页都带着右栏浏览器的登录，网站审批卡写明这一点。
+				if (approval.category === "web")
+					assert.match(await page.locator("#write-approval-limit").innerText(), /会带上右栏浏览器里的登录状态/);
 				asked.push({ category: approval.category, host: approval.host, action: approval.action, title });
 				const choice = choices.shift();
 				if (choice === "deny") await page.locator("#write-deny").click();
@@ -488,6 +503,11 @@ try {
 	await page.screenshot({ scale: "css", path: join(evidence, "重启后恢复标签.png") });
 	session = await page.evaluate(() => window.flower.chooseWorkspace());
 	assert.match((await browse({ action: "navigate", url: `${origin}/home` })).text, /已登录：花花/);
+	// 读网页带上右栏浏览器的登录；正文靠脚本生成的页面在同一分区渲染，脚本的请求也带着登录。
+	const readHome = await send(`读网页 ${origin}/home`);
+	assert.deepEqual(readHome.asked, []);
+	assert.match(readHome.text, /已登录：花花/);
+	assert.match((await send(`读网页 ${origin}/app`)).text, /脚本读到已登录：花花。这段文字只有执行脚本后才能看到/);
 	await page.locator("#theme-open").click();
 	await page.locator("#settings-web").click();
 	await page.locator("#web-title").waitFor();
@@ -503,7 +523,10 @@ try {
 	await until(async () => (await page.locator(".native-browser-tab").count()) === 0, "清除后标签清空");
 	session = await page.evaluate(() => window.flower.chooseWorkspace());
 	assert.match((await browse({ action: "navigate", url: `${origin}/home` })).text, /未登录/);
+	assert.match((await send(`读网页 ${origin}/home`)).text, /未登录/);
+	assert.match((await send(`读网页 ${origin}/app`)).text, /脚本读到未登录/);
 	record("重启后标签恢复为休眠、只加载当前标签，仍是登录状态；清除浏览数据后需要重新登录，标签清空");
+	record("读网页带上右栏浏览器的登录，脚本渲染也是；网站审批卡写明会带登录；清除浏览数据后读到未登录");
 
 	// 8 浏览器走手动代理：*.flower.test 只有经过代理才能连通。
 	await page.evaluate((url) => window.flower.saveProxy("manual", url), proxy.url);

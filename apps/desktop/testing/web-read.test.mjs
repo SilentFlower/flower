@@ -79,7 +79,7 @@ test("内容类型：文本与 JSON 原样，GBK 按声明解码，PDF 按页提
 	await assert.rejects(pageContent({ url, type: "text/plain", body: Buffer.from([0, 1, 2]) }), /不是文本/);
 });
 
-test("分段续读、按会话缓存，正文过少的脚本页改用渲染结果", async () => {
+test("分段续读、按会话缓存（从头读总是重新下载，清空后续读也重新下载），正文过少的脚本页改用渲染结果", async () => {
 	const fetched = [];
 	const long = `<p>${"甲".repeat(webPageChunk - 10)}</p><p>${"乙".repeat(5000)}</p>`;
 	const pages = {
@@ -116,6 +116,30 @@ test("分段续读、按会话缓存，正文过少的脚本页改用渲染结�
 	// 同一会话续读用缓存；另一个会话重新下载，经过它自己的审批。
 	await reader.read({ url: "https://example.com/long", offset: 0, ...io("乙会话") });
 	assert.deepEqual(fetched, ["甲会话 https://example.com/long", "乙会话 https://example.com/long"]);
+	// 读网页带着登录，登录前后内容会变：同一会话从头再读也重新下载；清空缓存（清除浏览数据后）续读同样重新下载。
+	await reader.read({ url: "https://example.com/long", offset: 0, ...io("甲会话") });
+	await reader.read({ url: "https://example.com/long", offset: next, ...io("甲会话") });
+	assert.equal(fetched.length, 3);
+	reader.clear();
+	await reader.read({ url: "https://example.com/long", offset: next, ...io("甲会话") });
+	assert.deepEqual(fetched.slice(2), ["甲会话 https://example.com/long", "甲会话 https://example.com/long"]);
+	// 清空前开始、清空后才完成的读取不写回缓存：续读重新下载，不拿清除前的正文。
+	const slow = Promise.withResolvers();
+	const pending = reader.read({
+		url: "https://example.com/long",
+		offset: 0,
+		...io("丙会话"),
+		fetchPage: async (url) => {
+			await slow.promise;
+			fetched.push(`丙会话 ${url}`);
+			return { url, type: "text/html", body: Buffer.from(pages[url].html) };
+		},
+	});
+	reader.clear();
+	slow.resolve();
+	await pending;
+	await reader.read({ url: "https://example.com/long", offset: next, ...io("丙会话") });
+	assert.deepEqual(fetched.slice(4), ["丙会话 https://example.com/long", "丙会话 https://example.com/long"]);
 	const rendered = await reader.read({ url: "https://example.com/app", offset: 0, ...io("甲会话") });
 	assert.match(rendered, /## 渲染后的正文/);
 });

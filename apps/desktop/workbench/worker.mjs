@@ -449,7 +449,7 @@ function mcpTool(descriptor, session, workspaceId, link, planned) {
 	};
 }
 
-// 网页正文按会话缓存，续读不再下载。
+// 网页正文按会话缓存，只给续读用；清除浏览数据后由 Main 通知清空。
 const webReader = createWebReader();
 
 /**
@@ -477,7 +477,8 @@ function webTools(session, workspaceId, link, { read, search }) {
 						label: "读取网页",
 						// 每个新网站都要审批，顺序执行以免同时弹出多张审批卡。
 						executionMode: "sequential",
-						description: "读取 http/https 网页正文，也能读文本、JSON 与 PDF；新网站需用户批准，长页按提示用 offset 续读。",
+						description:
+							"读取 http/https 网页正文（带右栏浏览器的登录），也能读文本、JSON 与 PDF；新网站需用户批准，长页按提示用 offset 续读。",
 						parameters: {
 							type: "object",
 							properties: {
@@ -1647,6 +1648,7 @@ port.on("message", async ({ data: frame }) => {
 			personalInstructions = typeof frame.text === "string" ? frame.text.slice(0, 4000) : "";
 		else if (frame.type === "compaction" && runtime) compactionPolicy = compactionFrom(frame);
 		else if (frame.type === "memory" && runtime) memoryView = memoryFrom(frame.view);
+		else if (frame.type === "web-cache") webReader.clear();
 		else {
 			if (!runtime || typeof frame.session !== "string" || !/^[a-f\d-]{36}$/.test(frame.session))
 				throw new Error("无效会话");

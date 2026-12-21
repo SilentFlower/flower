@@ -52,8 +52,9 @@
 
 ### 6. Tests Required
 
-- `testing/web-read.test.mjs`：正文提取（去导航与页脚、列表嵌套、代码语言、表格转义、引用、图片、坏链接）；文本、JSON、GBK 声明、PDF、不支持类型与二进制；分段续读与换行分段、`offset` 越界、按会话缓存（另一会话重新下载）、脚本页改用渲染结果。
-- `testing/web-fetch.test.mjs`：网址校验；同网站跳转不再审批、新网站先审批后请求；未获准不请求；跳转上限、跳到 `file:`、404、连不上；`nodeRequest` 不跟随跳转、超过 5 MiB 中止。
+- `testing/web-read.test.mjs`：正文提取（去导航与页脚、列表嵌套、代码语言、表格转义、引用、图片、坏链接）；文本、JSON、GBK 声明、PDF、不支持类型与二进制；分段续读与换行分段、`offset` 越界、按会话缓存（另一会话重新下载）、从头读总是重新下载、`clear()` 后续读重新下载且清空前开始的读取不写回、脚本页改用渲染结果。
+- `testing/web-fetch.test.mjs`：网址校验；同网站跳转不再审批、新网站先审批后请求；未获准不请求；跳转上限、跳到 `file:`、404、连不上；`nodeRequest` 不跟随跳转、超过 5 MiB 中止；`chromiumRequest` 在浏览器分区发出（`session`、`useSessionCookies: true`、`credentials: "include"`），等分区期间已取消的不发请求。
+- `testing/web-render.test.mjs`：隐藏窗口用浏览器分区、`disableDialogs`、拒绝新窗口、不清空存储；跨网站跳转交回审批；等分区时取消不开窗口；`stop()` 让进行中的渲染失败、窗口当场销毁，之后照常渲染。
 - `testing/web-search.test.mjs`：
   - 七个服务的请求与结果映射（按集合覆盖 `searchProviders`），另断言显示顺序 baidu、langsearch、bocha、zhipu、tavily、exa、brave；
   - Tavily 免 Key 头；百度按汉字计宽截断与一天的日期范围；错误翻译；
@@ -64,7 +65,7 @@
 - `testing/permissions.test.mjs`、`testing/permission-rules.test.mjs`：`web` 的三档默认、按网站的会话允许与规则、拒绝规则在完全访问下生效；`webHost` 规范化；`browser` 的三档默认（`read`、`allow`、`allow`）、与 `web` 规则互不通用、`{ host }` 规则可存。
 - `testing/usage.test.mjs`：`search` 并入本轮、去重、重读后仍在。
 - `testing/web-access-desktop.test.mjs`（真实 Main、Host、worker）：
-  - 审批与记住、跨网站再审批、拒绝不请求、「始终」写规则；
+  - 审批与记住、跨网站再审批、拒绝不请求、「始终」写规则；同一网址从头再读拿到新内容，续读用缓存，`clearBrowserData` 后续读重新下载；
   - 缺省 `state().webSearch` 为 `{ mode: "native", service: "Tavily", ready: true, native: true }`，回环网关的对话请求带 `web_search_options`、没有 `web_search`、不请求 Tavily；`setWebMode("service")` 后 Tavily 免 Key 搜索不审批、侧边追问只有 `web_search`；`off` 后只剩读网页；`setWebMode("auto")`、`saveWebSearch({ provider: "off" })` 被拒；重启后联网方式保持；
   - 服务商缺省（与旧值 `on`）带字段、不提供 `web_search`、检测为 `unconfirmed`；服务商设为 `off` 后不带字段、不自动改给 `web_search`、`nativeReason: "off"`；联网方式为 `service` 时请求不带字段、改给 `web_search`；被拒时 `nativeReason: "rejected"`；代搜服务商设为 `off` 后 `ready: false`、`serviceReason: "disabled"`、不提供 `web_search`；
   - 服务商以 400 拒绝搜索字段：第一次带字段、重试不带，本轮成功；`notice` 为新文案；`native` 变为假；之后不带字段也不提供 `web_search`；

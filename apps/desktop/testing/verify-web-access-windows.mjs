@@ -464,7 +464,8 @@ try {
 		turnBody.tools.some((tool) => tool.name === "web_search" && !tool.type),
 		false,
 	);
-	const row = page.locator(".turn-search").last();
+	// 「本次用到的记忆」行也带 turn-search 类，排在搜索行后面，要排除。
+	const row = page.locator(".turn-search:not(.turn-memory)").last();
 	await until(async () => (await row.locator("summary").innerText()) === "联网搜索 1 次 · 1 个来源", "搜索行");
 	await row.locator("summary").click();
 	assert.match(await row.innerText(), /搜索：Flower 最新版本/);
@@ -522,7 +523,8 @@ try {
 	assert.match(delegated.text, /1\. Flower 发布页\n {3}https:\/\/github\.com\/SilentFlower\/flower\/releases/);
 	assert.match(delegated.text, /搜索模型的整理：\n最新版本是 0\.1\.13。/);
 	await until(
-		async () => (await page.locator(".turn-search summary").last().innerText()) === "联网搜索 1 次 · 1 个来源",
+		async () =>
+			(await page.locator(".turn-search:not(.turn-memory) summary").last().innerText()) === "联网搜索 1 次 · 1 个来源",
 		"代搜来源行",
 	);
 	await page.screenshot({ scale: "css", path: join(evidence, "代搜回复.png") });

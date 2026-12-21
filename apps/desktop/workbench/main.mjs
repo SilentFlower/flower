@@ -469,6 +469,8 @@ export function launchWorkbench() {
 		electron: async () => ({ session: electronSession, WebContentsView, shell }),
 		store: browserTabs,
 		known: (session) => session === "" || workbench.sessions.some(({ id }) => id === session),
+		// 清除浏览数据时，读网页正在渲染的隐藏窗口也用浏览器分区，先停下关掉。
+		beforeClear: () => webRenderer.stop(),
 		// 网页下载存到会话工作区的「下载」文件夹；首页没有工作区，存系统下载文件夹。
 		downloadFolder(session) {
 			const owner = workbench.sessions.find(({ id }) => id === session) ?? drafts.get(session);
@@ -491,10 +493,11 @@ export function launchWorkbench() {
 	const searchActive = (service) => nativeSearch(service) && !searchRejected.has(searchKey(service));
 	// 只有联网方式为「模型自带搜索」时对话请求才带搜索字段；不支持时不搜索，也不自动改用搜索服务。
 	const nativeOn = (service) => webView.mode === "native" && searchActive(service);
-	// 读网页：正式包经 Chromium 网络栈逐跳请求（跟随代理、不带 Cookie），开发与测试环境用 Node fetch；
-	// 正文要靠脚本生成的页面在隐藏窗口中渲染。
-	const webRequest = app.isPackaged ? chromiumRequest(net) : nodeRequest;
-	const webRenderer = createWebRenderer({ BrowserWindow, session: electronSession }, () => proxyConfig(proxy));
+	// 读网页：正式包在右栏浏览器的分区里经 Chromium 网络栈逐跳请求（跟随代理、带上那里的登录），
+	// 开发与测试环境用 Node fetch（不带登录）；正文要靠脚本生成的页面在同一分区的隐藏窗口中渲染。
+	const browserSession = () => nativePanels.browserSession();
+	const webRequest = app.isPackaged ? chromiumRequest(net, browserSession) : nodeRequest;
+	const webRenderer = createWebRenderer({ BrowserWindow }, browserSession);
 	// 渲染凭下载时发出的凭据进行，同一次读取不再重复审批；凭据一分钟内有效、只能用一次。
 	const renderTickets = new Map();
 	// 正在手动压缩的会话：视为忙碌，新消息排队，结束后派发。
@@ -3579,7 +3582,6 @@ export function launchWorkbench() {
 				// 只影响新发起的请求；进行中的模型流不中断。
 				await electronSession.defaultSession.setProxy(config);
 				await nativePanels.setProxy(config);
-				await webRenderer.setProxy(config);
 			} catch (error) {
 				log({ category: "proxy-failed", mode: next.mode, message: String(error?.message ?? error) });
 				throw new Error("代理设置已保存，但未能生效，请重启应用。");
@@ -4897,10 +4899,16 @@ export function launchWorkbench() {
 		["browser-download", "browserDownload"],
 	])
 		handle(channel, (...args) => nativePanels[method](...args));
-	// 清空右栏浏览器的登录、存储与缓存，所有网页随之关闭。
-	handle("clear-browser-data", () => {
+	// 清空右栏浏览器的登录、存储与缓存，所有网页随之关闭。读网页的续读缓存里可能有清除前带登录取到的正文，
+	// 清除后（失败也照样）通知工作进程丢掉。
+	handle("clear-browser-data", async () => {
 		requireWritableWorkbench();
-		return nativePanels.clearBrowserData();
+		try {
+			await nativePanels.clearBrowserData();
+		} finally {
+			const runtime = await ready?.catch(() => undefined);
+			if (runtime) await runtime.call("web-cache").catch(() => {});
+		}
 	});
 	handle("background-tasks", backgroundRows);
 	handle("cancel-background-task", (session, requestId) => {

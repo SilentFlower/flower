@@ -197,7 +197,8 @@ function layoutBounds(host, value) {
 /** 管理本窗口的终端和网页视图。终端只属于当前会话；网页按会话分标签，共用持久登录，切换会话时留在后台。
  * @param {object} options 主窗口、当前选择、工作区复核、事件通道、当前代理配置 proxy 与测试替身；
  *   store 为标签记录的读写（异步 read、同步 writeSync），known 判断会话是否仍存在；
- *   downloadFolder 给出会话的下载文件夹 { directory, label? }（label 为结果里显示的相对位置），没有时不保存下载
+ *   downloadFolder 给出会话的下载文件夹 { directory, label? }（label 为结果里显示的相对位置），没有时不保存下载；
+ *   beforeClear 在清空分区前停下也用这个分区的其他网页（读网页的隐藏窗口）
  * @returns {object} 原生面板动作、标签、Agent 取用网页、代理变更、清除数据与关闭入口
  */
 export function createNativePanelHost({
@@ -211,6 +212,7 @@ export function createNativePanelHost({
 	store,
 	known = () => true,
 	downloadFolder = () => undefined,
+	beforeClear = () => {},
 }) {
 	let epoch = 0;
 	let openingTerminal = 0;
@@ -225,6 +227,7 @@ export function createNativePanelHost({
 	let saveTimer;
 	let dirty = false;
 	let network;
+	let networkReady;
 	let cleaning = Promise.resolve();
 	// 当前会话网页在右栏中的位置；后台网页沿用最近一次的尺寸排版。
 	let bounds;
@@ -730,18 +733,20 @@ export function createNativePanelHost({
 		return network;
 	}
 
-	async function networkFor() {
-		const { session } = await electron();
-		if (!network) {
+	function networkFor() {
+		// 分区与模型请求使用同一代理设置，首次创建时套用，之后的变更经 setProxy 同步。网页与读网页可能同时第一次用到分区，
+		// 共用同一次创建，代理套好之前谁都拿不到分区，第一个请求不会绕过代理。
+		networkReady ??= (async () => {
+			const { session } = await electron();
 			network = initializeNetwork(session);
-			// 分区与模型请求使用同一代理设置，首次创建时套用，之后的变更经 setProxy 同步。
 			try {
 				await network.setProxy(proxy());
 			} catch {
 				// 保持 Chromium 默认，即跟随系统。
 			}
-		}
-		return network;
+			return network;
+		})();
+		return networkReady;
 	}
 
 	/** 关闭一个网页，返回网页进程解除绑定后完成的 Promise；标签本身保留。@param {object} record 网页 @returns {Promise<void>} */
@@ -1085,6 +1090,19 @@ export function createNativePanelHost({
 		async setProxy(config) {
 			await network?.setProxy(config);
 		},
+		/**
+		 * 读网页用的分区，就是右栏浏览器的持久分区，请求与渲染都带着这里的登录。
+		 * 正在清除浏览数据时等清除完成，清除期间发起的读取不会用到旧登录。
+		 * @returns {Promise<object>} Electron 会话
+		 */
+		async browserSession() {
+			try {
+				await cleaning;
+			} catch {
+				// 清除失败不影响继续使用同一分区。
+			}
+			return networkFor();
+		},
 		async terminalOpen(session, cols, rows) {
 			requireCurrent(session);
 			const size = terminalSize(cols, rows);
@@ -1348,6 +1366,8 @@ export function createNativePanelHost({
 				failed = error;
 			}
 			cleaning = closing.then(async () => {
+				// 读网页的隐藏窗口不是标签，同样用这个分区：先停下，免得登录后的网页在清除后继续运行、把存储写回来。
+				await beforeClear();
 				const target = await networkFor();
 				await target.closeAllConnections();
 				await Promise.all([target.clearStorageData(), target.clearAuthCache(), target.clearCache()]);

@@ -1,7 +1,7 @@
 // 读网页的脚本渲染：正文要靠脚本生成时，在隐藏窗口里打开网页，等脚本执行后取 HTML。
-// 用独立的不保存分区，不共用右栏浏览器或默认会话的 Cookie；窗口不能弹窗、下载或申请权限。
+// 用右栏浏览器的分区，带着用户在那里的登录渲染；分区的权限、下载、可加载地址与代理都由内置浏览器宿主设好，
+// 这里不再另设，也不清空存储（会清掉用户的登录）。窗口不能弹窗、开新窗口。
 
-const partition = "flower-web-render";
 const renderLimit = 2;
 const settle = 1500;
 const timeout = 20_000;
@@ -12,36 +12,17 @@ const httpUrl = (value) => {
 };
 
 /**
- * 创建隐藏窗口渲染器。最多同时打开两个窗口，其余排队；没有渲染在进行时清空分区的存储。
+ * 创建隐藏窗口渲染器。最多同时打开两个窗口，其余排队。
  * @param {object} electron Electron 模块
  * @param {Function} electron.BrowserWindow 窗口类
- * @param {object} electron.session 会话模块
- * @param {() => object} proxy 读取当前代理配置（proxyConfig 的结果）
- * @returns {{render: (url: string, signal?: AbortSignal) => Promise<{url: string, html: string} | {redirect: string}>, setProxy: (config: object) => Promise<void>}} 渲染器；setProxy 只同步已建立的分区，之后新建时按 proxy() 取值
+ * @param {() => Promise<object>} network 取右栏浏览器的分区（正在清除浏览数据时等清除完成）
+ * @returns {{render: (url: string, signal?: AbortSignal) => Promise<{url: string, html: string} | {redirect: string}>, stop: () => void}} 渲染器
  */
-export function createWebRenderer({ BrowserWindow, session }, proxy) {
-	let network;
+export function createWebRenderer({ BrowserWindow }, network) {
 	let active = 0;
 	const waiting = [];
-
-	// 首次渲染前等代理设好，否则第一张页面可能绕过代理。
-	async function networkSession() {
-		if (network) return network;
-		const created = session.fromPartition(partition, { cache: false });
-		await created.setProxy(proxy()).catch(() => {});
-		if (network) return network;
-		network = created;
-		network.setPermissionCheckHandler(() => false);
-		network.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
-		network.setDisplayMediaRequestHandler((_request, callback) => callback({}));
-		network.on("will-download", (event) => event.preventDefault());
-		// 页面只能加载 http、https 资源，以及内嵌的 data、blob 子资源。
-		network.webRequest.onBeforeRequest((details, done) => {
-			const embedded = /^(?:data|blob):/i.test(details.url) && details.resourceType !== "mainFrame";
-			done({ cancel: !httpUrl(details.url) && !embedded && details.url !== "about:blank" });
-		});
-		return network;
-	}
+	// 正在渲染的窗口与让这次渲染立即失败的方法，清除浏览数据前全部停下。
+	const rendering = new Set();
 
 	async function acquire(signal) {
 		while (active >= renderLimit) {
@@ -64,7 +45,6 @@ export function createWebRenderer({ BrowserWindow, session }, proxy) {
 	function release() {
 		active--;
 		waiting.shift()?.resolve();
-		if (!active && network) void network.clearStorageData().catch(() => {});
 	}
 
 	/**
@@ -78,16 +58,23 @@ export function createWebRenderer({ BrowserWindow, session }, proxy) {
 		const start = httpUrl(url);
 		if (!start) throw new Error("只能读取 http 或 https 网址。");
 		await acquire(signal);
-		const pageSession = await networkSession().catch((error) => {
+		let pageSession;
+		try {
+			pageSession = await network();
+			// 等分区（如正在清除浏览数据）期间已取消的，不再打开窗口。
+			signal?.throwIfAborted();
+		} catch (error) {
 			release();
 			throw error;
-		});
+		}
 		const window = new BrowserWindow({
 			show: false,
 			width: 1280,
 			height: 900,
 			webPreferences: {
 				session: pageSession,
+				// 隐藏的网页调用 alert、confirm 也会弹出系统框，一律自动取消。
+				disableDialogs: true,
 				sandbox: true,
 				contextIsolation: true,
 				nodeIntegration: false,
@@ -99,6 +86,8 @@ export function createWebRenderer({ BrowserWindow, session }, proxy) {
 		const contents = window.webContents;
 		contents.setAudioMuted(true);
 		contents.setWindowOpenHandler(() => ({ action: "deny" }));
+		const entry = { window };
+		rendering.add(entry);
 		try {
 			return await new Promise((resolve, reject) => {
 				let settled = false;
@@ -111,6 +100,7 @@ export function createWebRenderer({ BrowserWindow, session }, proxy) {
 					signal?.removeEventListener("abort", abort);
 					settleWith(value);
 				};
+				entry.stop = (error) => finish(reject, error);
 				const abort = () => finish(reject, signal.reason);
 				const deadline = setTimeout(() => finish(reject, new Error(`渲染 ${start.host} 超时。`)), timeout);
 				signal?.addEventListener("abort", abort, { once: true });
@@ -144,15 +134,24 @@ export function createWebRenderer({ BrowserWindow, session }, proxy) {
 				contents.loadURL(start.href).catch(() => {});
 			});
 		} finally {
-			window.destroy();
+			rendering.delete(entry);
+			if (!window.isDestroyed()) window.destroy();
 			release();
 		}
 	}
 
 	return {
 		render,
-		async setProxy(config) {
-			await network?.setProxy(config);
+		/**
+		 * 停下全部进行中的渲染并立即关掉窗口（清除浏览数据前调用）：隐藏窗口里登录后的网页不再继续运行、把存储写回分区。
+		 * 还在排队的渲染之后照常进行，取分区时会等清除完成。
+		 * @returns {void}
+		 */
+		stop() {
+			for (const { window, stop } of rendering) {
+				stop(new Error("浏览数据已清除，请重新读取网页。"));
+				if (!window.isDestroyed()) window.destroy();
+			}
 		},
 	};
 }

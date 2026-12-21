@@ -1,5 +1,6 @@
 // 读网页的下载：在 Main 中逐跳请求，跳转不自动跟随，每到一个新网站先经审批，
-// 避免借已允许网站上的公开跳转把数据带到没审批过的网站。正式包经 Chromium 网络栈，跟随代理设置、不带 Cookie。
+// 避免借已允许网站上的公开跳转把数据带到没审批过的网站。正式包经 Chromium 网络栈，用右栏浏览器的分区，
+// 跟随它的代理并带上里面的登录。
 
 /** 网页内容上限（字节）。 */
 export const webPageLimit = 5 * 1024 * 1024;
@@ -53,14 +54,18 @@ async function bounded(chunks, stop) {
 
 /**
  * Electron `net.request` 的单跳请求。`net.fetch` 的 manual 模式拿不到跳转地址，follow 模式连最终网址都不给，
- * 只能用 `net.request` 的 redirect 事件。
+ * 只能用 `net.request` 的 redirect 事件。请求在右栏浏览器的分区里发出，带上那里的 Cookie，
+ * 读到的就是用户在右栏登录后看到的网页；响应写回的 Cookie 也留在该分区。
  * @param {object} net Electron 的 net 模块
+ * @param {() => Promise<object>} network 取右栏浏览器的分区（正在清除浏览数据时等清除完成）
  * @returns {(url: string, signal: AbortSignal) => Promise<{location: string} | {status: number, type: string, body: Buffer}>} 单跳请求
  */
-export function chromiumRequest(net) {
-	return (url, signal) =>
-		new Promise((resolve, reject) => {
-			const request = net.request({ url, redirect: "manual", useSessionCookies: false, credentials: "omit" });
+export function chromiumRequest(net, network) {
+	return async (url, signal) => {
+		const session = await network();
+		signal.throwIfAborted();
+		return new Promise((resolve, reject) => {
+			const request = net.request({ url, session, redirect: "manual", useSessionCookies: true, credentials: "include" });
 			for (const [name, value] of Object.entries(headers)) request.setHeader(name, value);
 			let settled = false;
 			const finish = (settle, value) => {
@@ -93,6 +98,7 @@ export function chromiumRequest(net) {
 			request.on("error", (error) => finish(reject, error));
 			request.end();
 		});
+	};
 }
 
 /**

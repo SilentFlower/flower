@@ -20,7 +20,7 @@ createNativePanelHost({ ..., proxy: () => proxyConfig(proxy) }) // 返回对象�
 
 ### 3. Contracts
 
-- 生效范围：`networkFetch` 交给模型流、自动标题、模型列表（压缩摘要经 Host 同一路径）、MCP 管理器与联网搜索服务；读网页经 `net.request`（默认会话，同样跟随代理），脚本渲染分区 `flower-web-render` 首次创建时套用、之后经 `webRenderer.setProxy` 同步；`session.defaultSession.setProxy` 同时覆盖 Windows 稳定渠道更新的 `net.request`；内置浏览器的持久分区 `persist:flower-browser` 首次创建时套用、之后经 `nativePanels.setProxy` 同步。命令工具、MCP stdio 子进程、QA 更新渠道（Node fetch）与 macOS 更新不受影响。
+- 生效范围：`networkFetch` 交给模型流、自动标题、模型列表（压缩摘要经 Host 同一路径）、MCP 管理器与联网搜索服务；`session.defaultSession.setProxy` 同时覆盖 Windows 稳定渠道更新的 `net.request`；内置浏览器的持久分区 `persist:flower-browser` 首次创建时套用（套好之前不交出分区）、之后经 `nativePanels.setProxy` 同步，读网页的 `net.request` 与脚本渲染都用这个分区，随它的代理。命令工具、MCP stdio 子进程、QA 更新渠道（Node fetch）与 macOS 更新不受影响。
 - 时机：`app.once("ready")` 在创建窗口前同步读取 `network.json` 并 `await setProxy`，早于 MCP 预热与更新检查；失败写 `proxy-failed` 日志并保持 Chromium 默认。`save-proxy` 串行执行：校验 → 写文件 → 默认会话与浏览器分区 `setProxy`，只影响新请求，进行中的模型流不断开。
 - 手动代理只接受 `http:`、无用户名密码、路径为空或 `/`、无查询与片段，规范化为 `http://${url.host}`；Chromium 默认不代理回环地址，本机模型服务仍直连。
 - `net.fetch` 请求带 `redirect: "error"` 与 `credentials: "omit"`（Node fetch 忽略后者）。

@@ -561,6 +561,68 @@ test("标签记录读不出时从空开始，不影响使用", async () => {
 	host.close();
 });
 
+test("读网页用的分区就是右栏浏览器的持久分区：同时第一次取用共用一次创建，代理套好才交出；清除浏览数据先停下读网页的隐藏窗口，期间取用的等清除完成", async () => {
+	const mock = browserFixture();
+	// 套代理与清空存储都等放行，观察取用方是否在等。
+	const order = [];
+	const proxied = Promise.withResolvers();
+	const cleared = Promise.withResolvers();
+	const create = mock.electron.session.fromPartition;
+	mock.electron.session.fromPartition = (...args) => {
+		const network = create(...args);
+		const { setProxy, clearStorageData } = network;
+		network.setProxy = async (config) => {
+			await proxied.promise;
+			return setProxy(config);
+		};
+		network.clearStorageData = async () => {
+			network.clearing = true;
+			order.push("清空存储");
+			await cleared.promise;
+			return clearStorageData();
+		};
+		return network;
+	};
+	const host = createNativePanelHost({
+		window: () => mock.parent,
+		current: () => true,
+		associate: async () => assert.fail("网页无需读取工作区"),
+		send: () => {},
+		proxy: () => ({ mode: "fixed_servers", proxyRules: "http://127.0.0.1:7890" }),
+		electron: async () => mock.electron,
+		store: { read: async () => undefined, writeSync: () => {} },
+		beforeClear: () => order.push("停下读网页"),
+	});
+	const handed = [];
+	const first = host.browserSession().then((network) => handed.push(network));
+	const second = host.browserSession().then((network) => handed.push(network));
+	await until(() => mock.sessions.length === 1);
+	await new Promise((resolve) => setImmediate(resolve));
+	assert.deepEqual(handed, []);
+	proxied.resolve();
+	await Promise.all([first, second]);
+	assert.equal(mock.sessions.length, 1);
+	assert.equal(handed[0], handed[1]);
+	assert.equal(handed[0].partition, "persist:flower-browser");
+	assert.deepEqual(handed[0].proxies, [{ mode: "fixed_servers", proxyRules: "http://127.0.0.1:7890" }]);
+	// 清除浏览数据期间取用的等清除完成，不会带着旧登录读网页。
+	const clearing = host.clearBrowserData();
+	await until(() => handed[0].clearing);
+	let during;
+	const waiting = host.browserSession().then((network) => {
+		during = network;
+	});
+	await new Promise((resolve) => setImmediate(resolve));
+	assert.equal(during, undefined);
+	cleared.resolve();
+	await Promise.all([clearing, waiting]);
+	assert.equal(during, handed[0]);
+	assert.equal(handed[0].cleared, true);
+	// 读网页的隐藏窗口同用这个分区，清空之前先停下。
+	assert.deepEqual(order, ["停下读网页", "清空存储"]);
+	host.close();
+});
+
 test("切到休眠标签时界面显示与 Agent 切换共用同一次加载，Agent 拿到加载好的网页；清除时标签记录写不进如实报错", async () => {
 	let release;
 	const gate = new Promise((resolve) => {

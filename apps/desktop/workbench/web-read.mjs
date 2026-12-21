@@ -295,16 +295,20 @@ export async function pageContent({ url, type, body }, signal) {
 }
 
 /**
- * 读取网页并按段交给模型。下载与渲染由调用方经 Main 完成；完整正文按会话与网址缓存，续读不再重新下载，
- * 另一个会话读同一网址时重新下载，经过它自己的审批。
- * @returns {{read: (input: object, signal?: AbortSignal) => Promise<string>}} 读取器
+ * 读取网页并按段交给模型。下载与渲染由调用方经 Main 完成；完整正文按会话与网址缓存，从头读总是重新下载，
+ * 续读用缓存；另一个会话读同一网址时重新下载，经过它自己的审批。
+ * @returns {{read: (input: object, signal?: AbortSignal) => Promise<string>, clear: () => void}} 读取器
  */
 export function createWebReader() {
 	const cache = new Map();
+	// 每次清空加一：清空前开始、清空后才完成的读取不写回缓存，免得清除浏览数据后续读又拿到旧登录下的正文。
+	let generation = 0;
 
-	async function load({ url, scope, fetchPage, renderPage }, signal) {
-		const cached = cache.get(`${scope}\n${url}`);
+	async function load({ url, offset, scope, fetchPage, renderPage }, signal) {
+		// 读网页带着右栏浏览器的登录，登录或退出后同一网址的内容会变：从头读总是重新下载，缓存只给同一份正文续读。
+		const cached = offset > 0 && cache.get(`${scope}\n${url}`);
 		if (cached && Date.now() - cached.at < cacheTtl) return cached.page;
+		const started = generation;
 		const fetched = await fetchPage(url, signal);
 		let page = { ...(await pageContent(fetched, signal)), url: fetched.url };
 		if (page.scripted && page.markdown.length < renderThreshold && fetched.ticket) {
@@ -312,6 +316,7 @@ export function createWebReader() {
 			const article = extractArticle(rendered.html, rendered.url);
 			if (article.markdown.length > page.markdown.length) page = { ...article, url: rendered.url };
 		}
+		if (started !== generation) return page;
 		for (const key of new Set([url, page.url])) {
 			cache.delete(`${scope}\n${key}`);
 			cache.set(`${scope}\n${key}`, { at: Date.now(), page });
@@ -321,6 +326,11 @@ export function createWebReader() {
 	}
 
 	return {
+		/** 清空全部缓存（清除浏览数据后，免得续读拿到清除前带登录取到的正文）。 */
+		clear() {
+			generation++;
+			cache.clear();
+		},
 		/**
 		 * 读取一段正文。
 		 * @param {object} input 输入

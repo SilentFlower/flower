@@ -14,13 +14,25 @@ function textOf(message) {
 	return Array.isArray(content) ? content.map((part) => part.text ?? "").join("") : "";
 }
 
-/** 本机网页：127.0.0.1 与 localhost 是两个网站；/r 从前者跳到后者。 */
+/** 本机网页：127.0.0.1 与 localhost 是两个网站；/r 从前者跳到后者；/count 与 /long 每次下载内容都不同，/long 要分两段读。 */
 async function sites(t) {
+	let count = 0;
 	const server = createServer((request, response) => {
 		const port = server.address().port;
 		if (request.url === "/r") {
 			response.writeHead(302, { location: `http://localhost:${port}/b` });
 			response.end();
+			return;
+		}
+		if (request.url === "/count" || request.url === "/long") {
+			count++;
+			// 长页用英文，免得一段两万字的正文撑满回环模型的上下文窗口。
+			const body =
+				request.url === "/long" ? `round ${count} text. `.repeat(1600) : `第 ${count} 次下载的正文。`.repeat(30);
+			response.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+			response.end(
+				`<html><head><title>计数</title></head><body><article><h1>计数</h1><p>${body}</p></article></body></html>`,
+			);
 			return;
 		}
 		response.writeHead(200, { "content-type": "text/html; charset=utf-8" });
@@ -33,17 +45,19 @@ async function sites(t) {
 	return server.address().port;
 }
 
-test("读取网页：按网站审批与记住，跨网站跳转再审批，拒绝后不请求，「始终」写入规则", async (t) => {
+test("读取网页：按网站审批与记住，跨网站跳转再审批，拒绝后不请求，「始终」写入规则；从头读总是重新下载，清除浏览数据后续读也重新下载", async (t) => {
 	const port = await sites(t);
 	const root = await mkdtemp(join(tmpdir(), "flower-web-"));
 	const workspace = join(root, "工作区");
 	await mkdir(workspace);
-	// 用户消息就是要读的路径；拿到工具结果后原样回复。
+	// 用户消息就是要读的路径，可在空格后带 offset；拿到工具结果后回复开头部分。
 	const fixture = await startMockModel({
 		attachmentReply(messages) {
 			const last = messages.at(-1);
-			if (last.role === "tool") return { text: `工具结果：${textOf(last)}` };
-			return { toolCall: { name: "read_web_page", args: { url: `http://127.0.0.1:${port}${textOf(last).trim()}` } } };
+			if (last.role === "tool") return { text: `工具结果：${textOf(last).slice(0, 2000)}` };
+			const [path, offset] = textOf(last).trim().split(" ");
+			const url = `http://127.0.0.1:${port}${path}`;
+			return { toolCall: { name: "read_web_page", args: { url, ...(offset && { offset: Number(offset) }) } } };
 		},
 	});
 	const desktop = await launchDesktop(root);
@@ -62,7 +76,7 @@ test("读取网页：按网站审批与记住，跨网站跳转再审批，拒�
 		apiKey: "",
 	});
 	desktop.choose(workspace);
-	const session = await api.chooseWorkspace();
+	let session = await api.chooseWorkspace();
 
 	/** 提交一条消息，按顺序处理出现的审批卡，返回审批过的网站与最终回复。 */
 	async function read(path, choices) {
@@ -110,6 +124,19 @@ test("读取网页：按网站审批与记住，跨网站跳转再审批，拒�
 		rules.map(({ category, match, decision }) => ({ category, match, decision })),
 		[{ category: "web", match: { host: `localhost:${port}` }, decision: "allow" }],
 	);
+	// 读网页带着右栏浏览器的登录，登录或退出后同一网址内容会变：从头读总是重新下载。
+	assert.match((await read("/count", [])).text, /第 1 次下载的正文/);
+	assert.match((await read("/count", [])).text, /第 2 次下载的正文/);
+	// 续读用同一份正文；清除浏览数据后续读也重新下载，不再拿清除前带登录取到的正文。换个会话，长页不挤占上面的上下文。
+	session = await api.chooseWorkspace();
+	const long = await read("/long", ["session"]);
+	assert.match(long.text, /round 3 text/);
+	// 回复只有开头，续读位置按首段范围的终点算。
+	const next = /范围：第 1～(\d+) 字/.exec(long.text)?.[1];
+	assert.ok(next, "长页分段");
+	assert.match((await read(`/long ${next}`, [])).text, /范围：第 \d+～\d+ 字[\s\S]*round 3 text/);
+	await api.clearBrowserData();
+	assert.match((await read(`/long ${next}`, [])).text, /范围：第 \d+～\d+ 字[\s\S]*round 4 text/);
 });
 
 test("联网方式：缺省模型自带，对话模型不支持时没有 web_search；切到搜索服务后经 Tavily 免 Key 搜索、不审批；关闭后只剩读网页，重启后保持", async (t) => {

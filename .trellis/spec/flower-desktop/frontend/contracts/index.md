@@ -44,6 +44,6 @@
 | [工具权限、AI 自动审核与 MCP（契约与签名）](./tool-permissions-and-mcp.md) | 三档裁决、完整命令/固定位置规则、运行中切换权限、AI 自动审核与 MCP/OAuth 契约 |
 | [用量与费用统计](./usage-and-cost.md) | `price` 解析顺序、`onUsage` 归属、`usage.json` 与 `sessions/usage/` 账本 |
 | [联网：读取网页与搜索（校验矩阵与测试）](./web-access-verification.md) | 联网读取、代搜、自带搜索回退的错误矩阵、反模式与测试清单 |
-| [联网：读取网页与搜索（契约与签名）](./web-access.md) | `net.request` 下载、隐藏窗口渲染、Readability 提取、搜索服务与服务商自带搜索契约 |
+| [联网：读取网页与搜索（契约与签名）](./web-access.md) | `net.request` 下载与隐藏窗口渲染（带右栏浏览器的登录）、Readability 提取、搜索服务与服务商自带搜索契约 |
 | [工作区编辑与命令工具](./workspace-edit-and-command.md) | 路径校验与审批、撤销账本（`turn-recovery`）、命令执行与收尾、搜索匹配 |
 | [WSL 助手：批量读取与诊断](./wsl-helper.md) | WSL 工作区 Go 助手协议、批量读取/搜索加速与降级诊断 |

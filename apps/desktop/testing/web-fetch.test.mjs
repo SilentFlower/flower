@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
 import { createServer } from "node:http";
+import { Readable } from "node:stream";
 import test from "node:test";
-import { fetchWebPage, nodeRequest, webPageLimit, webUrl } from "../workbench/web-fetch.mjs";
+import { chromiumRequest, fetchWebPage, nodeRequest, webPageLimit, webUrl } from "../workbench/web-fetch.mjs";
 
 const page = (body, type = "text/html") => ({ status: 200, type, body: Buffer.from(body) });
 
@@ -122,4 +124,61 @@ test("Node 单跳请求：不跟随跳转、超过 5 MB 中止", async (t) => {
 		nodeRequest(`${base}/big`, signal),
 		(error) => error.code === "too-large" && webPageLimit === 5 * 1024 * 1024,
 	);
+});
+
+test("Chromium 单跳请求：在右栏浏览器的分区里发出并带上登录，跳转不跟随，分区就绪前已取消的不发请求", async () => {
+	const partition = { partition: "persist:flower-browser" };
+	const sent = [];
+	// 假 net：按网址回放跳转或响应，记下请求参数与请求头。
+	const net = {
+		request(options) {
+			const request = Object.assign(new EventEmitter(), {
+				headers: {},
+				setHeader: (name, value) => {
+					request.headers[name] = value;
+				},
+				abort() {},
+				end() {
+					sent.push({ options, headers: request.headers });
+					queueMicrotask(() => {
+						if (options.url.endsWith("/r")) {
+							request.emit("redirect", 302, "GET", "https://example.com/next");
+							return;
+						}
+						const response = Object.assign(Readable.from([Buffer.from("已登录：花花")]), {
+							statusCode: 200,
+							headers: { "content-type": ["text/html"] },
+						});
+						request.emit("response", response);
+					});
+				},
+			});
+			return request;
+		},
+	};
+	let waiting = Promise.resolve(partition);
+	const request = chromiumRequest(net, () => waiting);
+	const signal = AbortSignal.timeout(5000);
+	assert.deepEqual(await request("https://example.com/r", signal), { location: "https://example.com/next" });
+	const page = await request("https://example.com/home", signal);
+	assert.equal(page.status, 200);
+	assert.equal(page.type, "text/html");
+	assert.equal(page.body.toString(), "已登录：花花");
+	assert.equal(sent.length, 2);
+	for (const { options, headers } of sent) {
+		assert.equal(options.session, partition);
+		assert.equal(options.redirect, "manual");
+		assert.equal(options.useSessionCookies, true);
+		assert.equal(options.credentials, "include");
+		assert.match(headers.accept, /text\/html/);
+	}
+	// 正在清除浏览数据：等分区期间运行被取消，不再发请求。
+	const cleared = Promise.withResolvers();
+	waiting = cleared.promise;
+	const controller = new AbortController();
+	const pending = request("https://example.com/home", controller.signal);
+	controller.abort(new Error("已取消"));
+	cleared.resolve(partition);
+	await assert.rejects(pending, /已取消/);
+	assert.equal(sent.length, 2);
 });

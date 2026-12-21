@@ -14,10 +14,11 @@
 export const browserTabLimit = 5     // 每个会话的标签数
 export const browserLiveLimit = 8    // 全应用同时在内存的网页数，超出时后台标签休眠
 export function webAddress(value, explicit?)   // HTTP/HTTPS、不带账号密码；没写协议时补 https://
-createNativePanelHost({ window, current, associate, send, proxy, electron, store, known, downloadFolder })
+createNativePanelHost({ window, current, associate, send, proxy, electron, store, known, downloadFolder, beforeClear })
   // store: { read(): Promise<object|undefined>, writeSync(value) }；known(sessionId) → 会话仍存在
   // downloadFolder(sessionId) → { directory, label? } | undefined（label 为结果里显示的相对位置）
-  // → { setProxy, terminal*, browserNavigate, browserAction, browserTab(session, "new"|"switch"|"close", tab?),
+  // beforeClear() 清空分区前停下也用该分区的读网页隐藏窗口（Main 传 webRenderer.stop）
+  // → { setProxy, browserSession() → Promise<分区>, terminal*, browserNavigate, browserAction, browserTab(session, "new"|"switch"|"close", tab?),
   //     browserDialog(session, accept, text?), browserDownload(session, id, "cancel"|"reveal"), browserBounds,
   //     agentPage(session, owner?), agentTabs, agentTab(session, op, tab?, url?, owner?), agentBusy, agentLoad,
   //     agentDialog(record, accept, text, origin), switchSession, closeSession, clearBrowserData, close }
@@ -41,7 +42,7 @@ clearBrowserData() / browserTab(session, op, tab?) / browserDialog(session, acce
 
 ### 3. Contracts
 
-- 分区：`persist:flower-browser`，全应用共用，Cookie 与存储跨会话、跨重启保存；权限请求、屏幕共享一律拒绝，只放行 HTTP/HTTPS 与页内 `about:blank`/`data:`/`blob:` 子资源；首次创建时套用代理，之后经 `setProxy` 同步。读网页 `read_web_page` 不用这个分区，仍不带登录。
+- 分区：`persist:flower-browser`，全应用共用，Cookie 与存储跨会话、跨重启保存；权限请求、屏幕共享一律拒绝，只放行 HTTP/HTTPS 与页内 `about:blank`/`data:`/`blob:` 子资源；首次创建时套用代理，之后经 `setProxy` 同步；同时第一次用到时共用同一次创建，代理套好才交出分区，第一个请求不会绕过代理。读网页（`read_web_page` 的请求与脚本渲染）经 `browserSession()` 用这个分区、带登录，清除期间等清除完成，见「联网：读取网页」。
 - 标签与网页：每个会话一张标签表（键为会话 ID，未选工作区的首页为空字符串），编号 `t1…` 在会话内递增不复用；标签有网页时是一个 `WebContentsView`（`devTools: false`、`backgroundThrottling: false`、`disableDialogs`），休眠或空白时没有。只有 `bounds.session` 的当前标签可见，显示即更新 `lastUsed`；其他网页 `setVisible(false)` 并保持最近一次显示的尺寸（从未显示过时 1280×800），Agent 在后台取到的快照与截图和显示时一致。
 - 生命周期：`switchSession()` 结束终端并隐藏网页，不关闭。新建网页前活网页满 `browserLiveLimit` 时，`lastUsed` 最早、不在显示、没有进行中 Agent 操作也没有进行中下载的标签休眠：关闭网页，保留地址与标题，推送 `sleeping: true`；切回、`reload` 或 Agent 用到时按地址重新加载，并发唤醒共用同一次加载。新开标签满 `browserTabLimit` 时报错。`close()` 在窗口关闭、页面进程结束与 `will-quit`（收进托盘后从托盘退出时窗口没关）时取消进行中的下载、关闭全部网页，标签转为休眠，同步保存标签记录，不清空分区。
 - 加载结果：失败以 `did-fail-load`（主框架、非 -3）记下。`loadURL` 被新跳转取代（-3）不算失败；网址转成下载、或没有返回网页（如 204）时 Electron 以 `ERR_FAILED` 拒绝且不发 `did-fail-load`，下载事件晚于拒绝：最多等 1 秒，期间开始了下载就不算失败，否则仍是同一次导航（`navigation` 序号与 `requested` 都没变）才记「网页未能加载，请检查网址和连接。」。
@@ -55,7 +56,7 @@ clearBrowserData() / browserTab(session, op, tab?) / browserDialog(session, acce
   - 网址转成下载时网页不变：`requested` 退回已提交的网址，空白标签清掉标签地址并保存，休眠与重启后不会再次请求附件。
   - 进度合并 250 毫秒推送，开始、等待审批与结束立即推送。存到 WSL 目录（`\\wsl$`、`\\wsl.localhost`）下完后删掉 Windows 来源标记变成的可见「文件名:Zone.Identifier」；本机磁盘上它是隐藏数据流，保留。`browserDownload` 的 `cancel` 也撤回等待中的审批（不记成未经批准），`reveal` 只对下完的文件 `shell.showItemInFolder`。全应用留最近 50 个，进行中的不删。
 - 新窗口：`setWindowOpenHandler` 对 HTTP/HTTPS 地址在来源标签右边新开标签并切过去（满 5 个时在来源标签 `loadURL`），在来源网页记 `opened = 新标签编号`，返回 `deny`。
-- 清除：`clearBrowserData()` 先读出标签记录，关闭全部网页、清空标签表并给这些会话推送空状态（`url: ""`、`tabs: []`），同步写入空记录；等网页进程解除绑定后 `closeAllConnections`、`clearStorageData`、`clearAuthCache`、`clearCache`；进行中的新建网页等清除完成再建。登录与缓存照常清掉，记录写不进时报「浏览数据已清除，但标签记录没能删除：…」。
+- 清除：`clearBrowserData()` 先读出标签记录，关闭全部网页、清空标签表并给这些会话推送空状态（`url: ""`、`tabs: []`），同步写入空记录；等网页进程解除绑定、`beforeClear()` 停下读网页的隐藏窗口后 `closeAllConnections`、`clearStorageData`、`clearAuthCache`、`clearCache`；进行中的新建网页等清除完成再建。登录与缓存照常清掉，记录写不进时报「浏览数据已清除，但标签记录没能删除：…」。
 - 标签记录 `browser-tabs.json`：第一次用到浏览器（显示、导航、Agent、删除会话）时读出，地址过 `webAddress(url, true)`、每会话最多 5 个、`known()` 为假的会话丢弃，全部休眠；只存打开过地址的标签。标签变化后防抖 1 秒、`close()` 时同步原子写（临时文件 + `renameSync`，只有几 KB，不存在在途旧写入晚到覆盖）；读出之前不写。读不出时改名 `.bad` 保留并从空开始。删除会话：Main 在 `persistChange` 成功后才 `closeSession`（保存失败回滚时网页与标签仍在），它先读出记录再保存，文件里不留已删除会话的网址。
 - Main：工作进程退出时 `dismissApprovals()`，Main 自己发起的待批（如网页下载）一并按拒绝收回。
 - 渲染层：`ui/native-panels.js` 按会话缓存最近的状态与下载，切回会话时直接显示；地址栏上方是标签条（`#native-browser-tabs`：标题、×、「＋」`#native-browser-new-tab`，休眠标签变淡），换标签时地址栏换成新标签地址；`agent` 为真时在工具条下显示「Agent 正在操作这个网页」（`#native-browser-agent`），网页不锁定。
