@@ -2,7 +2,7 @@
   "id": "12-21-desktop-browser-plus",
   "name": "desktop-browser-plus",
   "title": "Desktop：内置浏览器增强（多标签、弹窗、下载上传、读网页带登录、重启恢复）",
-  "status": "in_progress",
+  "status": "completed",
   "createdAt": "2026-12-21",
-  "completedAt": null
+  "completedAt": "2026-12-21"
 }
