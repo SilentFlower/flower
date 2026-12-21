@@ -3,7 +3,7 @@
   "hashes": {
     ".agents/skills/ftl-break-loop/SKILL.md": "c8f150ddaac7ed6ad3b44fc57fbb3c2e19e0685162813d761f0990b9519a03c9",
     ".agents/skills/ftl-channel/SKILL.md": "c79fcacedc5917ece55be7d1ac05735aac7d658fbe71981a1fab4b46518e2087",
-    ".agents/skills/ftl-check/SKILL.md": "ee63c0de091067dd566382a4033684a6d3a475742df9ddffd0fd1fe6c7013d62",
+    ".agents/skills/ftl-check/SKILL.md": "f96c1840ee816813c309a3f401a4dd8e2668decfd3b3b489da8049cc70c9d57b",
     ".agents/skills/ftl-design/SKILL.md": "a6e167251b7f8c78f9b8830c89e5ea8e35f4fefe859e397b357d99234e30fe77",
     ".agents/skills/ftl-diff-brief/SKILL.md": "9811a43430ba258b2fb9dfdc19f004b78915d175b412f7d833925ec76a8dbd1b",
     ".agents/skills/ftl-full-chain/SKILL.md": "f2d6cd831edab6b3f85513c4772f096befc8ac06a1e76ea0083f482eef94f771",
@@ -12,13 +12,13 @@
     ".agents/skills/ftl-prd/SKILL.md": "ea1f39a7175b9971a05417de59eb7abd08a52f34e7a0c1a9145af23a0af74ea0",
     ".agents/skills/ftl-push/SKILL.md": "a4a3f618c3b4f9be54dc8e77f2d708dc30a922513c000e02d3e1cfbd57bf44fc",
     ".agents/skills/ftl-red-team/SKILL.md": "27d69f3dd753b3a38b8786ec758b031623573fde4a1d5c14cdbb71666ff5a2c7",
-    ".agents/skills/ftl-spec/SKILL.md": "74c62db4acdc67b454ad9a6fbedfbabd69259d0ff141981c58391f8ef72118ce",
+    ".agents/skills/ftl-spec/SKILL.md": "3f2d820eeeb7a8c670d0538598f76e5024fa514790a6382e9c3547c018aae577",
     ".agents/skills/ftl-update/SKILL.md": "006ac15b01514d5ce768375c15a9ae688d92eb9ad9eb42e6045fd09073ee5bf2",
     ".agents/skills/ftl-visualize/SKILL.md": "baa85336f7982e4081958d8d9611ea312dae44658e2a6cea5fe0132fb762fdb9",
     ".agents/skills/ftl-visualize/templates/template.html": "d17a1631a14f108dd469ad16c83d667d917565ebe780f42fad7321be327de442",
     ".claude/skills/ftl-break-loop/SKILL.md": "c8f150ddaac7ed6ad3b44fc57fbb3c2e19e0685162813d761f0990b9519a03c9",
     ".claude/skills/ftl-channel/SKILL.md": "c79fcacedc5917ece55be7d1ac05735aac7d658fbe71981a1fab4b46518e2087",
-    ".claude/skills/ftl-check/SKILL.md": "ee63c0de091067dd566382a4033684a6d3a475742df9ddffd0fd1fe6c7013d62",
+    ".claude/skills/ftl-check/SKILL.md": "f96c1840ee816813c309a3f401a4dd8e2668decfd3b3b489da8049cc70c9d57b",
     ".claude/skills/ftl-design/SKILL.md": "a6e167251b7f8c78f9b8830c89e5ea8e35f4fefe859e397b357d99234e30fe77",
     ".claude/skills/ftl-diff-brief/SKILL.md": "9811a43430ba258b2fb9dfdc19f004b78915d175b412f7d833925ec76a8dbd1b",
     ".claude/skills/ftl-full-chain/SKILL.md": "f2d6cd831edab6b3f85513c4772f096befc8ac06a1e76ea0083f482eef94f771",
@@ -27,12 +27,12 @@
     ".claude/skills/ftl-prd/SKILL.md": "ea1f39a7175b9971a05417de59eb7abd08a52f34e7a0c1a9145af23a0af74ea0",
     ".claude/skills/ftl-push/SKILL.md": "a4a3f618c3b4f9be54dc8e77f2d708dc30a922513c000e02d3e1cfbd57bf44fc",
     ".claude/skills/ftl-red-team/SKILL.md": "27d69f3dd753b3a38b8786ec758b031623573fde4a1d5c14cdbb71666ff5a2c7",
-    ".claude/skills/ftl-spec/SKILL.md": "74c62db4acdc67b454ad9a6fbedfbabd69259d0ff141981c58391f8ef72118ce",
+    ".claude/skills/ftl-spec/SKILL.md": "3f2d820eeeb7a8c670d0538598f76e5024fa514790a6382e9c3547c018aae577",
     ".claude/skills/ftl-update/SKILL.md": "006ac15b01514d5ce768375c15a9ae688d92eb9ad9eb42e6045fd09073ee5bf2",
     ".claude/skills/ftl-visualize/SKILL.md": "baa85336f7982e4081958d8d9611ea312dae44658e2a6cea5fe0132fb762fdb9",
     ".claude/skills/ftl-visualize/templates/template.html": "d17a1631a14f108dd469ad16c83d667d917565ebe780f42fad7321be327de442",
     ".trellis/agents/red-team.md": "f6da764a1a39da5a0c748399ae888eb3c310336d42d2d6a3165d84b49a58652b",
-    ".trellis/config.yaml": "5055d6f35eb6d0add2847398f14fc179fa2ae2d592ef3639eb56d7d07ce7ce00",
-    ".trellis/workflow.md": "e241f8e72934871447f66e54e883566fb5a6bd16f534a58dd9b244e30dcc37e1"
+    ".trellis/config.yaml": "e8f8304d10380994f31d0159feb6cdb4b065ea028d5a84a8f4d4de84f6742abf",
+    ".trellis/workflow.md": "91a6bd3027a445e1fc85de5c06727dc844c9c5c0e8a9e1df527641e9537e1f0e"
   }
 }
