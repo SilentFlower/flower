@@ -253,7 +253,8 @@
 	border-color: var(--focus);
 }
 
-.native-browser-dialog > .button:not(.icon-button) {
+.native-browser-dialog > .button:not(.icon-button),
+.native-browser-download > .button:not(.icon-button) {
 	flex: none;
 	min-height: 24px;
 	padding: 2px 8px;
@@ -261,10 +262,56 @@
 	font-size: var(--text-xs);
 }
 
-.native-panel-body .native-browser-dialog > .icon-button {
+.native-panel-body .native-browser-dialog > .icon-button,
+.native-panel-body .native-browser-download > .icon-button {
 	width: 22px;
 	min-height: 22px;
 	height: 22px;
+}
+
+/* 下载条：文件名过长时省略，进度数字等宽；下载失败标为警示色。 */
+.native-browser-downloads {
+	flex: none;
+	margin: 0;
+	padding: 2px 4px 2px 11px;
+	list-style: none;
+	font-size: var(--text-xs);
+	border-bottom: 1px solid var(--line);
+}
+
+.native-browser-downloads[hidden] {
+	display: none;
+}
+
+.native-browser-download {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	min-height: 26px;
+}
+
+.native-panel-body .native-browser-download > .icon {
+	flex: none;
+	width: 14px;
+	height: 14px;
+}
+
+.native-browser-download-name {
+	min-width: 0;
+	flex: 1;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.native-browser-download-status {
+	flex: none;
+	color: var(--muted);
+	font-variant-numeric: tabular-nums;
+}
+
+.native-browser-download[data-state="interrupted"] .native-browser-download-status {
+	color: var(--danger);
 }
 
 .native-panel-status {

@@ -99,6 +99,7 @@ import {
 	commandTokens,
 	evaluatePermission,
 	isCompoundCommand,
+	isCredentialPath,
 	isGitInternal,
 	migrateWriteMode,
 	permissionModes,
@@ -145,6 +146,7 @@ import {
 	splitWorkspacePath,
 	workspaceDirectory,
 	workspaceEntryPath,
+	workspaceFilePath,
 	workspaceFiles,
 	workspaceLabel,
 	workspacePathLabel,
@@ -464,17 +466,24 @@ export function launchWorkbench() {
 		associate: (session) => readSelectedWorkspace(session, (workspace) => workspace),
 		send,
 		proxy: () => proxyConfig(proxy),
-		electron: async () => ({ session: electronSession, WebContentsView }),
+		electron: async () => ({ session: electronSession, WebContentsView, shell }),
 		store: browserTabs,
 		known: (session) => session === "" || workbench.sessions.some(({ id }) => id === session),
+		// 网页下载存到会话工作区的「下载」文件夹；首页没有工作区，存系统下载文件夹。
+		downloadFolder(session) {
+			const owner = workbench.sessions.find(({ id }) => id === session) ?? drafts.get(session);
+			if (owner?.workspace?.root) return { directory: join(owner.workspace.root, "下载"), label: "下载" };
+			if (session === "") return { directory: app.getPath("downloads") };
+		},
 	});
 	const browserAgent = createBrowserAgent({
-		page: (session) => nativePanels.agentPage(session),
+		page: (session, owner) => nativePanels.agentPage(session, owner),
 		tabs: (session) => nativePanels.agentTabs(session),
-		tab: (session, op, id, url) => nativePanels.agentTab(session, op, id, url),
+		tab: (session, op, id, url, owner) => nativePanels.agentTab(session, op, id, url, owner),
 		busy: (record, busy) => nativePanels.agentBusy(record, busy),
 		load: (record, url) => nativePanels.agentLoad(record, url),
 		dialog: (record, accept, text, origin) => nativePanels.agentDialog(record, accept, text, origin),
+		files: (session, paths) => uploadFiles(session, paths),
 	});
 	// 本次运行内服务商以 400 拒绝过自带搜索字段的服务；地址、接口或联网搜索设置变化后重新尝试，重启后也重新尝试。
 	const searchRejected = new Set();
@@ -2607,15 +2616,37 @@ export function launchWorkbench() {
 		if (!isCurrentRun(frame)) throw new Error("当前运行已结束。");
 		if (!browserActions.includes(frame.action)) throw new Error("浏览器动作无效。");
 		const input = Object.fromEntries(
-			["action", "url", "ref", "text", "submit", "key", "value", "direction", "tab", "accept"].map((key) => [
+			["action", "url", "ref", "text", "submit", "key", "value", "direction", "tab", "accept", "paths"].map((key) => [
 				key,
 				frame[key],
 			]),
 		);
+		const { session, requestId, runId, workspaceId } = frame;
 		return browserAgent.run(
 			frame.session,
 			input,
 			{
+				// 运行占用：这次运行进行期间，它用过的标签上的网页下载按工作区写入审批（每次新的审批编号），
+				// 计划消息与只读会话直接取消；运行停止后（含工作进程退出）下载归用户。
+				owner: {
+					active: () => isCurrentRun({ session, requestId, runId }),
+					planned: frame.planned === true,
+					readOnly: () => workbench.sessions.find(({ id }) => id === session)?.writeMode === "read",
+					authorize: (path, approvalSignal) =>
+						authorizeTool(
+							{
+								session,
+								requestId,
+								runId,
+								workspaceId,
+								id: randomUUID(),
+								category: "write",
+								operation: "create",
+								path,
+							},
+							approvalSignal,
+						),
+				},
 				open: (url) => authorizeWeb(frame, url, true, signal),
 				operate: async (url, action) => {
 					const decision = await authorizeTool(
@@ -2627,6 +2658,30 @@ export function launchWorkbench() {
 				},
 			},
 			signal,
+		);
+	}
+
+	/**
+	 * 要上传给网页的文件：只接受会话工作区（含附加目录）内已有的普通文件，换成本机路径。
+	 * 与读取文件同一条边界：凭据位置（.ssh、.aws 等）一律不交给网页。
+	 * @param {string} session 会话 ID
+	 * @param {string[]} paths 工作区相对路径（附加目录内为「:<目录 ID>/…」）
+	 * @returns {Promise<string[]>} 本机路径
+	 */
+	async function uploadFiles(session, paths) {
+		const workspace = await liveFolders(findSession(session).workspace);
+		return Promise.all(
+			paths.map(async (path) => {
+				let actual;
+				try {
+					const { root, path: inner } = splitWorkspacePath(workspace, path);
+					actual = await workspaceFilePath(root, inner);
+				} catch {
+					throw new Error(`「${path}」不是工作区里的文件。只能上传工作区里已有的文件，路径相对工作区。`);
+				}
+				if (isCredentialPath(actual, app.getPath("home"))) throw new Error(`「${path}」在凭据位置，一律不允许上传。`);
+				return actual;
+			}),
 		);
 	}
 
@@ -3135,6 +3190,8 @@ export function launchWorkbench() {
 					void cleanDeleted().catch(() => {});
 				}
 				questions.dismiss();
+				// 待批的操作都属于已退出的运行，一并按拒绝收回（含网页下载这类 Main 自己发起的审批）。
+				dismissApprovals();
 				queue.pauseAll();
 				goals.pauseAll("工作进程已关闭");
 				void groupChat.interrupt();
@@ -4837,6 +4894,7 @@ export function launchWorkbench() {
 		["browser-bounds", "browserBounds"],
 		["browser-tab", "browserTab"],
 		["browser-dialog", "browserDialog"],
+		["browser-download", "browserDownload"],
 	])
 		handle(channel, (...args) => nativePanels[method](...args));
 	// 清空右栏浏览器的登录、存储与缓存，所有网页随之关闭。

@@ -17,10 +17,14 @@ export const browserActions = Object.freeze([
 	"switch_tab",
 	"close_tab",
 	"dialog",
+	"upload",
 ]);
 
 /** 会改动网页的动作，按「网页操作」类别审批；只读会话与计划模式不能用。 */
-export const browserOperations = Object.freeze(["click", "type", "press", "select", "dialog"]);
+export const browserOperations = Object.freeze(["click", "type", "press", "select", "dialog", "upload"]);
+
+/** upload 一次最多上传的文件数。 */
+const uploadLimit = 10;
 
 // press 支持的按键：CDP 键名、物理键与 Windows 虚拟键码；带 text 的键会产生字符。
 const keys = {
@@ -102,7 +106,10 @@ function checkInput(input) {
 	const { action } = input;
 	if (!browserActions.includes(action)) throw new Error("浏览器动作无效。");
 	if (action === "navigate" && !webAddress(input.url)) throw new Error("请提供 HTTP 或 HTTPS 网页地址。");
-	if (["click", "type", "select"].includes(action) && !(typeof input.ref === "string" && /^e\d{1,5}$/.test(input.ref)))
+	if (
+		["click", "type", "select", "upload"].includes(action) &&
+		!(typeof input.ref === "string" && /^e\d{1,5}$/.test(input.ref))
+	)
 		throw new Error("请提供快照中的元素编号，如 e12。");
 	if (action === "type" && (typeof input.text !== "string" || input.text.length > 10000))
 		throw new Error("请提供要输入的文字（不超过 10000 字）。");
@@ -119,6 +126,16 @@ function checkInput(input) {
 		throw new Error("请用 accept 说明下次对话框选确定还是取消。");
 	if (action === "dialog" && input.text !== undefined && (typeof input.text !== "string" || input.text.length > 1000))
 		throw new Error("输入框文字不超过 1000 字。");
+	if (
+		action === "upload" &&
+		!(
+			Array.isArray(input.paths) &&
+			input.paths.length > 0 &&
+			input.paths.length <= uploadLimit &&
+			input.paths.every((path) => typeof path === "string" && path && path.length <= 1024)
+		)
+	)
+		throw new Error(`请用 paths 给出 1～${uploadLimit} 个工作区文件的相对路径。`);
 }
 
 /**
@@ -138,14 +155,41 @@ function dialogLines(list) {
 	});
 }
 
+/** 字节数的简短写法。@param {number} bytes 字节数 @returns {string} 如 1.2 MB */
+function size(bytes) {
+	if (bytes < 1024) return `${bytes} B`;
+	if (bytes < 1024 * 1024) return `${Number((bytes / 1024).toFixed(1))} KB`;
+	return `${Number((bytes / 1024 / 1024).toFixed(1))} MB`;
+}
+
 /**
- * 把动作期间网页弹过的对话框写在结果首行之后。
+ * 一个下载交给模型的说明。文件名来自网页，加引号照录。
+ * @param {{name: string, label: string, state: string, reason?: string, received: number, total: number}} entry 宿主记下的下载
+ * @returns {string} 一行说明
+ */
+function downloadLine({ name, label, state, reason, received, total }) {
+	const quoted = `「${clean(name, 120)}」`;
+	if (state === "completed") return `已下载到 ${label}（${size(received)}）。`;
+	if (state === "progressing")
+		return `正在下载 ${label}（${total > 0 ? `${Math.floor((received * 100) / total)}%` : `已收到 ${size(received)}`}），完成后在这个位置。`;
+	if (reason === "planned") return `计划阶段不能下载文件，已取消下载${quoted}。`;
+	if (reason === "read") return `只读会话不能下载文件，已取消下载${quoted}。`;
+	if (reason === "denied") return `下载${quoted}未经批准，已取消。`;
+	if (reason === "folder") return `没能创建下载文件夹，下载${quoted}失败。`;
+	return state === "cancelled" ? `下载${quoted}已取消。` : `下载${quoted}失败。`;
+}
+
+/** 截住了文件选择框（没有弹给用户）时给模型的说明。 */
+const chooserNote =
+	"网页打开了文件选择框（已截住，没有弹出）。要上传文件，用 upload：ref 填刚才的元素编号，paths 填工作区文件。";
+
+/**
+ * 把动作期间发生的事（对话框、下载、文件选择框）写在结果首行之后。
  * @param {{text: string, image?: string}} outcome 动作结果
- * @param {object[]} list 对话框
+ * @param {string[]} notes 每件事一行
  * @returns {{text: string, image?: string}} 结果
  */
-function withDialogs(outcome, list) {
-	const notes = dialogLines(list);
+function withNotes(outcome, notes) {
 	if (!notes.length) return outcome;
 	const [first, ...rest] = outcome.text.split("\n");
 	return { ...outcome, text: [first, ...notes, ...rest].join("\n") };
@@ -205,18 +249,30 @@ export function snapshotLines(nodes) {
 /**
  * Agent 操作右栏网页：经 webContents.debugger（CDP）读取无障碍树、派发可信的鼠标与键盘事件、截图。
  * 每个网页的操作排队执行；会改动网页的动作先经 operate 审批，打开地址先经 open 审批。
+ * 网页上的下载由宿主按审批的运行占用（approval.owner）审批，这里只等待并报告动作期间开始的下载。
  * @param {object} options 依赖
- * @param {(session: string) => Promise<object>} options.page 取得会话当前标签的网页（native-panels 的 agentPage）
+ * @param {(session: string, owner?: object) => Promise<object>} options.page 取得会话当前标签的网页并记下运行占用（native-panels 的 agentPage）
  * @param {(session: string) => Promise<object[]>} options.tabs 列出会话的标签（agentTabs）
- * @param {(session: string, op: string, id?: string, url?: string) => Promise<object | undefined>} options.tab 新开、切换或关闭标签（agentTab）
+ * @param {(session: string, op: string, id?: string, url?: string, owner?: object) => Promise<object | undefined>} options.tab 新开、切换或关闭标签（agentTab）
  * @param {(record: object, busy: boolean) => void} options.busy 标记操作开始与结束
  * @param {(record: object, url: string) => Promise<void>} options.load 打开地址
  * @param {(record: object, accept: boolean, text: string | undefined, origin: string) => Promise<void>} options.dialog 设定下次对话框的答复（agentDialog），只对批准时的网站有效
+ * @param {(session: string, paths: string[]) => Promise<string[]>} options.files 把要上传的工作区相对路径换成本机路径，不是工作区内的文件时抛错
  * @param {string} [options.platform] 系统，决定全选的修饰键
  * @param {{now: () => number, wait: (ms: number, signal: AbortSignal) => Promise<void>}} [options.time] 仅供测试替换的时钟
  * @returns {{run: (session: string, input: object, approval: object, signal: AbortSignal) => Promise<{text: string, image?: string}>}} 执行入口
  */
-export function createBrowserAgent({ page, tabs, tab, busy, load, dialog, platform = process.platform, time = clock }) {
+export function createBrowserAgent({
+	page,
+	tabs,
+	tab,
+	busy,
+	load,
+	dialog,
+	files,
+	platform = process.platform,
+	time = clock,
+}) {
 	const queues = new WeakMap();
 	const snapshots = new WeakMap();
 
@@ -250,6 +306,21 @@ export function createBrowserAgent({ page, tabs, tab, busy, load, dialog, platfo
 			await time.wait(100, signal);
 		}
 		return false;
+	}
+
+	/**
+	 * 动作期间开始的下载：先等宿主的审批，再最多等 60 秒下完，返回交给模型的说明。
+	 * @param {object[]} list 宿主记下的下载
+	 * @param {AbortSignal} signal 取消信号
+	 * @returns {Promise<string[]>} 每个下载一行
+	 */
+	async function downloadNotes(list, signal) {
+		if (!list.length) return [];
+		await Promise.all(list.map(({ decided }) => decided));
+		const started = time.now();
+		while (list.some(({ state }) => state === "progressing") && time.now() - started < 60000)
+			await time.wait(200, signal);
+		return list.map(downloadLine);
 	}
 
 	async function snapshot(record, send) {
@@ -319,6 +390,10 @@ export function createBrowserAgent({ page, tabs, tab, busy, load, dialog, platfo
 			if (!input.accept) return "下次对话框选择取消";
 			return input.text === undefined ? "下次对话框选择确定" : `下次对话框选择确定并输入「${clean(input.text, 60)}」`;
 		}
+		if (input.action === "upload") {
+			const name = `「${clean(input.paths[0].split(/[\\/]/).pop(), 60)}」`;
+			return `上传${name}${input.paths.length > 1 ? `等 ${input.paths.length} 个文件` : ""}`;
+		}
 		return `按 ${input.key}`;
 	}
 
@@ -336,7 +411,7 @@ export function createBrowserAgent({ page, tabs, tab, busy, load, dialog, platfo
 		const url = input.url === undefined ? undefined : webAddress(input.url);
 		if (input.action === "new_tab" && url) await approval.open(new URL(url));
 		const op = { new_tab: "new", switch_tab: "switch", close_tab: "close" }[input.action];
-		const record = await tab(session, op, input.tab, url);
+		const record = await tab(session, op, input.tab, url, approval.owner);
 		const now = currentTab(await tabs(session));
 		const summary = {
 			new: `已新开标签 ${now}${url ? `并打开 ${URL.parse(url)?.host ?? url}` : ""}`,
@@ -344,14 +419,20 @@ export function createBrowserAgent({ page, tabs, tab, busy, load, dialog, platfo
 			close: `已关闭标签 ${input.tab}${now ? `，当前为 ${now}` : "，这个会话没有标签了"}`,
 		}[op];
 		if (url && record?.error) throw new Error(record.error);
-		if (!record || !webAddress(record.contents.getURL(), true))
-			return { text: `${summary}。${record ? "这个标签还没有打开网页，可用 navigate 打开。" : ""}` };
+		if (!record || !webAddress(record.contents.getURL(), true)) {
+			// 新标签打开的网址是文件下载时网页仍是空白：等下载开始，报告下载。
+			if (url && record) await settle(record, signal);
+			const notes = url && record ? await downloadNotes(record.downloads, signal) : [];
+			const blank = record && !notes.length ? "这个标签还没有打开网页，可用 navigate 打开。" : "";
+			return withNotes({ text: `${summary}。${blank}` }, notes);
+		}
 		return queued(record, async () => {
 			busy(record, true);
 			try {
 				const outcome = await result(record, commander(record), summary, await settle(record, signal));
-				// 新开的标签是新网页，加载时弹过的对话框都属于这次动作。
-				return op === "new" ? withDialogs(outcome, record.dialogs) : outcome;
+				// 新开的标签是新网页，加载时弹过的对话框与开始的下载都属于这次动作。
+				if (op !== "new") return outcome;
+				return withNotes(outcome, [...dialogLines(record.dialogs), ...(await downloadNotes(record.downloads, signal))]);
 			} finally {
 				busy(record, false);
 			}
@@ -363,22 +444,23 @@ export function createBrowserAgent({ page, tabs, tab, busy, load, dialog, platfo
 	 * 只认这次操作弹出的新标签，用户在此期间自己切换的标签不算。
 	 * @returns {Promise<{text: string} | undefined>} 新标签的结果；没有弹出新标签时为空
 	 */
-	async function followTab(session, record, input, target, signal) {
+	async function followTab(session, record, input, target, signal, owner) {
 		const opened = record.opened;
 		record.opened = undefined;
 		if (!opened || !browserOperations.includes(input.action)) return;
 		// 新标签已被关掉时照常报告这次操作本身。
-		const next = await tab(session, "switch", opened).catch(() => undefined);
+		const next = await tab(session, "switch", opened, undefined, owner).catch(() => undefined);
 		if (!next) return;
 		return queued(next, async () => {
 			busy(next, true);
 			try {
 				const settled = await settle(next, signal);
 				const summary = `已${describe(input, target)}，网页在新标签 ${opened} 打开，已切换过去`;
-				// 新标签是这次操作打开的新网页，它弹过的对话框都属于这次动作。
+				// 新标签是这次操作打开的新网页，它弹过的对话框与开始的下载都属于这次动作。
+				const notes = [...dialogLines(next.dialogs), ...(await downloadNotes(next.downloads, signal))];
 				if (!webAddress(next.contents.getURL(), true))
-					return withDialogs({ text: `${summary}（仍在加载，可用 snapshot 查看）。` }, next.dialogs);
-				return withDialogs(await result(next, commander(next), summary, settled), next.dialogs);
+					return withNotes({ text: `${summary}（仍在加载，可用 snapshot 查看）。` }, notes);
+				return withNotes(await result(next, commander(next), summary, settled), notes);
 			} finally {
 				busy(next, false);
 			}
@@ -388,10 +470,15 @@ export function createBrowserAgent({ page, tabs, tab, busy, load, dialog, platfo
 	async function perform(record, send, input, target, signal, approved) {
 		const { action } = input;
 		if (action === "navigate") {
+			const before = record.downloads.at(-1)?.at ?? 0;
 			await load(record, webAddress(input.url));
 			const settled = await settle(record, signal);
 			if (record.error) throw new Error(record.error);
-			return result(record, send, `已打开 ${URL.parse(record.contents.getURL())?.host ?? input.url}`, settled);
+			const host = URL.parse(record.contents.getURL())?.host ?? input.url;
+			// 网址是文件下载时网页不变，下载结果由 run 写在首行之后。
+			if (!record.downloads.some(({ at }) => at > before)) return result(record, send, `已打开 ${host}`, settled);
+			if (!webAddress(record.contents.getURL(), true)) return { text: "这个网址是文件下载，没有打开网页。" };
+			return result(record, send, `这个网址是文件下载，网页仍是 ${host}`, settled);
 		}
 		if (action === "snapshot") return { text: await snapshot(record, send) };
 		if (action === "dialog") {
@@ -404,6 +491,31 @@ export function createBrowserAgent({ page, tabs, tab, busy, load, dialog, platfo
 		}
 		if (action === "click") {
 			await click(send, target, input.ref);
+			return result(record, send, `已${describe(input, target)}`, await settle(record, signal));
+		}
+		if (action === "upload") {
+			const { node } = await send("DOM.describeNode", { backendNodeId: target.node }).catch(stale(input.ref));
+			// 运行已取消：不再点击，也不把文件交给网页。
+			signal.throwIfAborted();
+			const attributes = node?.attributes ?? [];
+			const type = attributes[attributes.indexOf("type") + 1];
+			let chooser = {
+				backendNodeId: target.node,
+				mode: attributes.includes("multiple") ? "selectMultiple" : "selectSingle",
+			};
+			// 不是文件框（多是网页自己画的上传按钮）：点一下，截住它打开的文件选择框，把文件写进去。
+			if (node?.nodeName !== "INPUT" || String(type).toLowerCase() !== "file") {
+				await click(send, target, input.ref);
+				const started = time.now();
+				while (!record.chooser && time.now() - started < 3000) await time.wait(100, signal);
+				chooser = record.chooser;
+				record.chooser = undefined;
+				if (!chooser)
+					throw new Error(`点了「${target.name || target.role}」，网页没有打开文件选择框，请给出文件框或上传按钮的编号。`);
+			}
+			if (chooser.mode !== "selectMultiple" && input.files.length > 1) throw new Error("这个文件框一次只能选一个文件。");
+			signal.throwIfAborted();
+			await send("DOM.setFileInputFiles", { files: input.files, backendNodeId: chooser.backendNodeId });
 			return result(record, send, `已${describe(input, target)}`, await settle(record, signal));
 		}
 		if (action === "type") {
@@ -480,7 +592,8 @@ export function createBrowserAgent({ page, tabs, tab, busy, load, dialog, platfo
 		 * 执行一个动作。
 		 * @param {string} session 会话 ID
 		 * @param {object} input 模型给出的参数（action 与对应字段）
-		 * @param {{open: (url: URL) => Promise<void>, operate: (url: URL, detail: string) => Promise<void>}} approval 审批：未获准时抛错
+		 * @param {{open: (url: URL) => Promise<void>, operate: (url: URL, detail: string) => Promise<void>, owner?: object}} approval
+		 *   审批：未获准时抛错；owner 为运行占用，宿主据此审批网页上的下载
 		 * @param {AbortSignal} signal 取消信号
 		 * @returns {Promise<{text: string, image?: string}>} 交给模型的文字（首行为一句话说明）与 JPEG 截图（base64）
 		 */
@@ -490,7 +603,9 @@ export function createBrowserAgent({ page, tabs, tab, busy, load, dialog, platfo
 			if (["new_tab", "switch_tab", "close_tab"].includes(input.action))
 				return changeTab(session, input, approval, signal);
 			if (input.action === "navigate") await approval.open(new URL(webAddress(input.url)));
-			const record = await page(session);
+			// 先核对要上传的文件都在工作区内，再出审批卡。
+			if (input.action === "upload") input = { ...input, files: await files(session, input.paths) };
+			const record = await page(session, approval.owner);
 			return queued(record, async () => {
 				signal.throwIfAborted();
 				const current = URL.parse(record.contents.getURL());
@@ -503,16 +618,38 @@ export function createBrowserAgent({ page, tabs, tab, busy, load, dialog, platfo
 				}
 				busy(record, true);
 				record.opened = undefined;
-				const before = record.dialogs.at(-1)?.at ?? 0;
+				const before = { dialog: record.dialogs.at(-1)?.at ?? 0, download: record.downloads.at(-1)?.at ?? 0 };
+				// 网页操作期间截住文件选择框：Agent 的点击不在用户面前弹出系统选择框，upload 据此写入文件。
+				// 只在操作期间开启，用户自己点出的选择框照常弹出。
+				let intercept = browserOperations.includes(input.action) && input.action !== "dialog";
+				// 关不掉截住时断开连接（截住随之失效），不让用户之后点出的选择框被吞掉；下次打开网址时重连。
+				const release = async () => {
+					if (!intercept) return;
+					intercept = false;
+					record.chooser = undefined;
+					await send("Page.setInterceptFileChooserDialog", { enabled: false }).catch(() => record.cdp?.close());
+				};
 				try {
+					if (intercept) {
+						record.chooser = undefined;
+						await send("Page.setInterceptFileChooserDialog", { enabled: true });
+					}
 					const performed = await perform(record, send, input, target, signal, current);
-					const outcome = (await followTab(session, record, input, target, signal)) ?? performed;
-					// 动作期间网页弹过的对话框写在首行之后；之后才到的只记在标签上。
-					return withDialogs(
-						outcome,
-						record.dialogs.filter(({ at }) => at > before),
-					);
+					const chosen = record.chooser;
+					// 网页上的操作做完就关掉截住，等下载期间用户自己点出的选择框照常弹出。
+					await release();
+					const outcome = (await followTab(session, record, input, target, signal, approval.owner)) ?? performed;
+					// 动作期间网页弹过的对话框、开始的下载写在首行之后；之后才到的只记在标签上。
+					return withNotes(outcome, [
+						...dialogLines(record.dialogs.filter(({ at }) => at > before.dialog)),
+						...(await downloadNotes(
+							record.downloads.filter(({ at }) => at > before.download),
+							signal,
+						)),
+						...(chosen ? [chooserNote] : []),
+					]);
 				} finally {
+					await release();
 					busy(record, false);
 				}
 			});

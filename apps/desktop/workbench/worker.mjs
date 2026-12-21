@@ -557,7 +557,7 @@ function browserTool(session, workspaceId, { screenshot, locked }) {
 	return {
 		name: "browser",
 		label: "浏览器",
-		description: `右栏浏览器（保存登录，每个会话最多 5 个标签，操作当前标签）：navigate 打开 url；snapshot 看页面，元素带编号如 e12；click、type（text，submit 回车）、select（value）按 ref 操作；press 按 key；scroll；back${screenshot ? "；screenshot 截图" : ""}；tabs 列出标签；new_tab 新开标签（可带 url）；switch_tab、close_tab 按 tab 编号如 t2；dialog 按 accept 设定下一次确认框的答复（输入框带 text）。动作后返回新快照。`,
+		description: `右栏浏览器（保存登录，每会话最多 5 个标签，操作当前标签）：navigate 打开 url；snapshot 看页面，元素带编号如 e12；click、type（text，submit 回车）、select（value）、upload（paths 为工作区文件）按 ref 操作；press 按 key；scroll；back${screenshot ? "；screenshot 截图" : ""}；tabs 列出标签；new_tab 新开（可带 url）；switch_tab、close_tab 按 tab 如 t2；dialog 按 accept 设定下次确认框答复（输入框带 text）。动作后返回新快照。`,
 		parameters: {
 			type: "object",
 			properties: {
@@ -571,17 +571,20 @@ function browserTool(session, workspaceId, { screenshot, locked }) {
 				direction: { type: "string", enum: ["up", "down"] },
 				tab: { type: "string" },
 				accept: { type: "boolean" },
+				paths: { type: "array", items: { type: "string" } },
 			},
 			required: ["action"],
 			additionalProperties: false,
 		},
 		async execute(_toolCallId, args, signal) {
-			if (browserOperations.includes(args.action) && (await locked())) throw new Error("只读会话不能在网页上点击或输入。");
+			const planned = await locked();
+			if (browserOperations.includes(args.action) && planned) throw new Error("只读会话不能在网页上点击或输入。");
 			const run = running.get(session);
 			if (!run) throw new Error("当前运行已结束。");
+			// planned 告诉 Main 这是计划消息：网页上的下载直接取消。
 			const { text, image } = await hostCall(
 				"web",
-				{ session, workspaceId, requestId: run.requestId, runId: run.runId, op: "browser", ...args },
+				{ session, workspaceId, requestId: run.requestId, runId: run.runId, op: "browser", ...args, planned },
 				signal,
 			);
 			return {

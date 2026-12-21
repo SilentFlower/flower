@@ -1,5 +1,9 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
+import { existsSync } from "node:fs";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import vm from "node:vm";
@@ -101,7 +105,12 @@ async function until(check) {
 	assert.fail("等待超时");
 }
 
-function browserFixture({ hold, enable } = {}) {
+/**
+ * 假 Electron：分区、网页视图与 CDP。
+ * @param {object} [options] hold 让加载等待；enable 让 CDP 命令按需失败；
+ *   attachment 按网址给出下载（返回 DownloadItem 替身）或 "empty"（没有返回网页），加载随之以 ERR_FAILED 拒绝
+ */
+function browserFixture({ hold, enable, attachment } = {}) {
 	const views = [];
 	const sessions = [];
 	const parent = {
@@ -207,6 +216,13 @@ function browserFixture({ hold, enable } = {}) {
 					loadURL: async (url) => {
 						await hold?.();
 						contents.emit("did-start-navigation", { url, isMainFrame: true, isSameDocument: false });
+						// 网址转成下载或没有返回网页（如 204）：网页不变，Electron 以 ERR_FAILED 拒绝且不发 did-fail-load。
+						const item = attachment?.(url);
+						if (item) {
+							if (item !== "empty")
+								options.webPreferences.session.emit("will-download", { preventDefault() {} }, item, contents);
+							throw Object.assign(new Error("ERR_FAILED (-2)"), { errno: -2 });
+						}
 						history.splice(++index, Infinity, url);
 						navigated();
 					},
@@ -962,4 +978,311 @@ test("旧连接没建好时不断开已经接上的新连接", async () => {
 	assert.equal(record.cdp, second);
 	assert.equal(debug.attached, true);
 	await second.send("Accessibility.getFullAXTree");
+});
+
+/**
+ * 假下载：记录暂停、继续与取消；取消立即结束，finish 模拟下完或失败。
+ * @param {string} name 网页给出的文件名
+ * @returns {object} DownloadItem 替身
+ */
+function downloadItem(name) {
+	const item = Object.assign(new EventEmitter(), {
+		calls: [],
+		received: 0,
+		getFilename: () => name,
+		getURL: () => "https://a.example/file",
+		getTotalBytes: () => 1000,
+		getReceivedBytes: () => item.received,
+		setSavePath(path) {
+			item.savePath = path;
+		},
+		pause: () => item.calls.push("pause"),
+		resume: () => item.calls.push("resume"),
+		cancel() {
+			item.calls.push("cancel");
+			item.emit("done", {}, "cancelled");
+		},
+		finish(state = "completed") {
+			item.received = 1000;
+			item.emit("done", {}, state);
+		},
+	});
+	return item;
+}
+
+/** 让分区发出 will-download，返回是否被拒（preventDefault）。 */
+function download(network, contents, item) {
+	let prevented = false;
+	network.emit("will-download", { preventDefault: () => (prevented = true) }, item, contents);
+	return prevented;
+}
+
+test("网页下载：存到会话的下载文件夹，重名加编号、文件名去掉非法字符；Agent 占用的标签上的下载先暂停、按写入审批，计划消息直接取消，运行结束后归用户；下载条可取消与打开所在文件夹；下载中的标签不休眠，退出时取消", async (t) => {
+	const root = await mkdtemp(join(tmpdir(), "flower-download-"));
+	t.after(() => rm(root, { recursive: true, force: true }));
+	const workspace = join(root, "工作区");
+	const folder = join(workspace, "下载");
+	await mkdir(workspace);
+	const mock = browserFixture();
+	const revealed = [];
+	mock.electron.shell = { showItemInFolder: (path) => revealed.push(path) };
+	const events = [];
+	const host = createNativePanelHost({
+		window: () => mock.parent,
+		current: () => true,
+		associate: async () => assert.fail("网页无需读取工作区"),
+		send: (event) => events.push(event),
+		electron: async () => mock.electron,
+		downloadFolder: (session) =>
+			({
+				甲: { directory: folder, label: "下载" },
+				// 工作区已不在：只建「下载」这一层，建不出来时下载失败。
+				乙: { directory: join(root, "已删除的工作区", "下载"), label: "下载" },
+			})[session],
+	});
+	host.browserBounds("甲", { x: 400, y: 80, width: 260, height: 500 });
+	await host.browserNavigate("甲", "https://a.example/list");
+	const [view] = mock.views;
+	const [network] = mock.sessions;
+	const pushed = () => events.findLast(({ type }) => type === "download");
+
+	// 用户的下载：当场建出「下载」并定好位置，不暂停；进度合并推送。
+	const first = downloadItem("报价单.pdf");
+	assert.equal(download(network, view.webContents, first), false);
+	assert.equal(first.savePath, join(folder, "报价单.pdf"));
+	assert.deepEqual(first.calls, []);
+	const started = pushed();
+	assert.deepEqual(
+		[started.session, started.name, started.state, started.total, started.waiting],
+		["甲", "报价单.pdf", "progressing", 1000, undefined],
+	);
+	first.received = 400;
+	first.emit("updated", {}, "progressing");
+	first.emit("updated", {}, "progressing");
+	await delay(300);
+	assert.equal(events.filter(({ type, received }) => type === "download" && received === 400).length, 1);
+	// 进行中的同名下载占着位置，下完的文件已存在：都加编号。
+	const second = downloadItem("报价单.pdf");
+	download(network, view.webContents, second);
+	assert.equal(second.savePath, join(folder, "报价单 (2).pdf"));
+	await writeFile(first.savePath, "x");
+	first.finish();
+	assert.equal(pushed().state, "completed");
+	const third = downloadItem("报价单.pdf");
+	download(network, view.webContents, third);
+	assert.equal(third.savePath, join(folder, "报价单 (3).pdf"));
+	const odd = downloadItem("..\\..\\秘密:名单?.txt. ");
+	download(network, view.webContents, odd);
+	assert.equal(odd.savePath, join(folder, ".._.._秘密_名单_.txt"));
+	const device = downloadItem("CON.txt");
+	download(network, view.webContents, device);
+	assert.equal(device.savePath, join(folder, "_CON.txt"));
+
+	// 下载条：取消进行中的、打开下完的所在文件夹；进行中的不能打开，别的会话取不到。
+	const idOf = (item) =>
+		events.findLast(({ type, name }) => type === "download" && name === item.savePath.split(/[\\/]/).pop()).id;
+	await host.browserDownload("甲", idOf(second), "cancel");
+	assert.deepEqual(second.calls, ["cancel"]);
+	assert.equal(pushed().state, "cancelled");
+	await host.browserDownload("甲", idOf(first), "reveal");
+	assert.deepEqual(revealed, [first.savePath]);
+	await assert.rejects(host.browserDownload("甲", idOf(third), "reveal"), /下载操作无效/);
+	await assert.rejects(host.browserDownload("乙", idOf(first), "cancel"), /已不在列表/);
+
+	// Agent 占用的标签：下载先暂停（不接收数据）等写入审批，批准后继续，拒绝或只读时取消并记下原因。
+	const asked = [];
+	const answers = [];
+	let running = true;
+	const owner = {
+		active: () => running,
+		planned: false,
+		readOnly: () => false,
+		authorize: (path, signal) =>
+			new Promise((resolve) => {
+				asked.push(path);
+				answers.push(resolve);
+				signal.addEventListener("abort", () => resolve("deny"));
+			}),
+	};
+	const page = await host.agentPage("甲", owner);
+	const allowed = downloadItem("报表.xlsx");
+	download(network, view.webContents, allowed);
+	assert.deepEqual(allowed.calls, ["pause"]);
+	assert.equal(pushed().waiting, true);
+	assert.deepEqual(asked, [join(folder, "报表.xlsx")]);
+	answers.shift()("allow");
+	await page.downloads.at(-1).decided;
+	await delay(0);
+	assert.deepEqual(allowed.calls, ["pause", "resume"]);
+	assert.equal(pushed().waiting, false);
+	for (const [decision, reason] of [
+		["deny", "denied"],
+		["read", "read"],
+	]) {
+		const item = downloadItem(`${decision}.zip`);
+		download(network, view.webContents, item);
+		answers.shift()(decision);
+		await page.downloads.at(-1).done;
+		assert.deepEqual(item.calls, ["pause", "cancel"]);
+		assert.deepEqual([page.downloads.at(-1).state, page.downloads.at(-1).reason], ["cancelled", reason]);
+	}
+	// 等审批期间用户在下载条上取消：审批随之撤回，只取消一次，不记成未经批准。
+	const waiting = downloadItem("等待.zip");
+	download(network, view.webContents, waiting);
+	await host.browserDownload("甲", pushed().id, "cancel");
+	await delay(0);
+	assert.deepEqual(waiting.calls, ["pause", "cancel"]);
+	assert.deepEqual([page.downloads.at(-1).state, page.downloads.at(-1).reason], ["cancelled", undefined]);
+	answers.length = 0;
+
+	// 占用的标签打开的新标签同样归这次运行。
+	view.webContents.popup({ url: "https://a.example/popup" });
+	await until(() => mock.views[1]?.webContents.getURL());
+	const popup = mock.views[1];
+	const inherited = downloadItem("新标签.pdf");
+	download(network, popup.webContents, inherited);
+	assert.deepEqual(inherited.calls, ["pause"]);
+	answers.shift()("allow");
+	// 计划消息：新标签上的下载直接取消，不审批。
+	let planning = true;
+	const plan = await host.agentPage("甲", {
+		active: () => planning,
+		planned: true,
+		readOnly: () => false,
+		authorize: () => assert.fail("计划消息不审批"),
+	});
+	assert.equal(plan.view, popup);
+	assert.equal(download(network, popup.webContents, downloadItem("计划.pdf")), true);
+	assert.deepEqual([plan.downloads.at(-1).state, plan.downloads.at(-1).reason], ["cancelled", "planned"]);
+	// 运行停止后：只有这次运行占用的标签归用户，之后的下载不审批。
+	planning = false;
+	const later = downloadItem("之后.pdf");
+	download(network, popup.webContents, later);
+	assert.deepEqual(later.calls, []);
+	const still = downloadItem("仍占用.pdf");
+	download(network, view.webContents, still);
+	assert.deepEqual(still.calls, ["pause"]);
+	answers.shift()("allow");
+	running = false;
+	const released = downloadItem("释放后.pdf");
+	download(network, view.webContents, released);
+	assert.deepEqual(released.calls, []);
+
+	// 不是标签发起的、没有下载位置的会话、建不出下载文件夹的，都不保存。
+	assert.equal(download(network, {}, downloadItem("隐藏窗口.pdf")), true);
+	await host.browserNavigate("乙", "https://b.example/");
+	const other = mock.views.at(-1);
+	assert.equal(download(network, other.webContents, downloadItem("乙.pdf")), true);
+	assert.deepEqual([pushed().session, pushed().state, pushed().reason], ["乙", "interrupted", "folder"]);
+	await host.browserNavigate("丙", "https://c.example/");
+	assert.equal(download(network, mock.views.at(-1).webContents, downloadItem("丙.pdf")), true);
+
+	// Agent 操作期间截住的文件选择框记在网页上。
+	view.webContents.debugger.emit("message", {}, "Page.fileChooserOpened", { backendNodeId: 7, mode: "selectSingle" });
+	assert.deepEqual(page.chooser, { backendNodeId: 7, mode: "selectSingle" });
+
+	// 活网页满 8 个时：甲的 t1 有进行中的下载、t2 正在显示，都不休眠，改为休眠乙。
+	for (const name of ["丁", "戊", "己", "庚"]) await host.browserNavigate(name, `https://${name}.example/`);
+	assert.equal(mock.views.length, browserLiveLimit);
+	await host.browserNavigate("辛", "https://xin.example/");
+	assert.equal(view.webContents.closed, undefined);
+	assert.equal(popup.webContents.closed, undefined);
+	assert.equal(other.webContents.closed, true);
+
+	// 退出：取消进行中的下载。
+	host.close();
+	assert.ok(third.calls.includes("cancel"));
+	assert.ok(released.calls.includes("cancel"));
+	assert.equal(allowed.calls.at(-1), "cancel");
+});
+
+test("打开的网址转成下载：不报加载失败，空白标签不记附件地址（休眠、重启后不再下载）；没有返回网页也没有下载时如实报错；只读会话不建下载文件夹", async (t) => {
+	const root = await mkdtemp(join(tmpdir(), "flower-attachment-"));
+	t.after(() => rm(root, { recursive: true, force: true }));
+	const folder = join(root, "下载");
+	const items = [];
+	const mock = browserFixture({
+		attachment(url) {
+			if (url.endsWith("/empty")) return "empty";
+			if (!url.endsWith(".pdf")) return undefined;
+			items.push(downloadItem(decodeURIComponent(url.split("/").at(-1))));
+			return items.at(-1);
+		},
+	});
+	const events = [];
+	const saved = [];
+	const host = createNativePanelHost({
+		window: () => mock.parent,
+		current: () => true,
+		associate: async () => assert.fail("网页无需读取工作区"),
+		send: (event) => events.push(event),
+		electron: async () => mock.electron,
+		store: { read: async () => undefined, writeSync: (value) => saved.push(value) },
+		downloadFolder: () => ({ directory: folder, label: "下载" }),
+	});
+	host.browserBounds("甲", { x: 400, y: 80, width: 260, height: 500 });
+	const last = () => events.findLast((event) => event.session === "甲" && event.type === "state");
+
+	// 只读会话：Agent 在空白标签打开附件网址，直接取消，不建下载文件夹，也不报加载失败。
+	const readOnly = { active: () => true, planned: false, readOnly: () => true, authorize: () => assert.fail("不审批") };
+	const page = await host.agentPage("甲", readOnly);
+	await host.agentLoad(page, "https://a.example/只读.pdf");
+	assert.deepEqual([page.downloads.at(-1).state, page.downloads.at(-1).reason], ["cancelled", "read"]);
+	assert.equal(existsSync(folder), false);
+	assert.deepEqual([last().url, last().error], ["", ""]);
+	// 写入被拒（如工作区的拒绝规则）：为它新建的「下载」文件夹是空的，删掉。
+	const denied = { active: () => true, planned: false, readOnly: () => false, authorize: async () => "deny" };
+	await host.agentLoad(await host.agentPage("甲", denied), "https://a.example/拒绝.pdf");
+	await page.downloads.at(-1).done;
+	assert.equal(page.downloads.at(-1).reason, "denied");
+	await until(() => !existsSync(folder));
+	readOnly.active = denied.active = () => false;
+	// 运行停止后用户在空白标签打开附件：存好，地址栏与标签都不记附件地址。
+	await host.browserNavigate("甲", "https://a.example/报价单.pdf");
+	assert.equal(items.at(-1).savePath, join(folder, "报价单.pdf"));
+	assert.deepEqual([last().url, last().error, last().tabs[0].url], ["", "", ""]);
+	// 已有网页时打开附件：网页不变，地址仍是原网页。
+	await host.browserNavigate("甲", "https://a.example/list");
+	await host.browserNavigate("甲", "https://a.example/合同.pdf");
+	assert.deepEqual([last().url, last().error], ["https://a.example/list", ""]);
+	// 没有返回网页也没有下载（如 204）：稍等确认后如实报错；等待期间又打开了别的网址时不记到新网页上。
+	await host.browserNavigate("甲", "https://a.example/empty");
+	assert.equal(last().error, "网页未能加载，请检查网址和连接。");
+	const stale = host.browserNavigate("甲", "https://a.example/empty");
+	await delay(100);
+	await host.browserNavigate("甲", "https://a.example/list");
+	await stale;
+	assert.deepEqual([last().url, last().error], ["https://a.example/list", ""]);
+	// 网页的新窗口打开附件：新标签保持空白，保存的标签记录里没有附件地址。
+	mock.views[0].webContents.popup({ url: "https://a.example/新窗口.pdf" });
+	await until(() => items.length === 4);
+	await delay(10);
+	assert.equal(last().tabs[1].url, "");
+	host.close();
+	assert.doesNotMatch(JSON.stringify(saved.at(-1)), /\.pdf/);
+	assert.equal(saved.at(-1).sessions.甲.tabs.length, 1);
+});
+
+test("Agent 关闭当前标签后切到的相邻标签同样归这次运行", async () => {
+	const mock = browserFixture();
+	const host = createNativePanelHost({
+		window: () => mock.parent,
+		current: () => true,
+		associate: async () => assert.fail("网页无需读取工作区"),
+		send: () => {},
+		electron: async () => mock.electron,
+	});
+	host.browserBounds("甲", { x: 400, y: 80, width: 260, height: 500 });
+	await host.browserNavigate("甲", "https://a.example/one");
+	await host.browserTab("甲", "new");
+	const owner = { active: () => true, planned: true, readOnly: () => false, authorize: () => assert.fail("不审批") };
+	const next = await host.agentTab("甲", "close", "t2", undefined, owner);
+	assert.equal(next.tab.owner, owner);
+	// 已停止的运行迟到时不登记，不盖掉进行中的运行。
+	const stale = { ...owner, active: () => false };
+	assert.equal((await host.agentPage("甲", stale)).tab.owner, owner);
+	await host.agentTab("甲", "new", undefined, undefined, stale);
+	assert.equal((await host.agentTabs("甲")).length, 2);
+	assert.equal(next.tab.owner, owner);
+	host.close();
 });

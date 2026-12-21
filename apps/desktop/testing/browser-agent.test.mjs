@@ -109,7 +109,14 @@ function pageFixture({ url = "https://shop.example/login", loading = () => false
 			goBack: () => commands.push(["goBack"]),
 		},
 	};
-	const record = { session: "甲", contents, error: "", dialogs: [], cdp: url.startsWith("http") ? cdp : undefined };
+	const record = {
+		session: "甲",
+		contents,
+		error: "",
+		dialogs: [],
+		downloads: [],
+		cdp: url.startsWith("http") ? cdp : undefined,
+	};
 	return {
 		record,
 		commands,
@@ -140,9 +147,11 @@ function agentFixture(fixture) {
 	const busy = [];
 	const loads = [];
 	const presets = [];
+	const owners = [];
 	const agent = createBrowserAgent({
-		page: async (session) => {
+		page: async (session, owner) => {
 			assert.equal(session, "甲");
+			owners.push(owner);
 			return fixture.record;
 		},
 		...oneTab(fixture),
@@ -154,6 +163,13 @@ function agentFixture(fixture) {
 		dialog: async (record, accept, text, origin) => {
 			assert.equal(record, fixture.record);
 			presets.push([accept, text, origin]);
+		},
+		// 工作区里的文件换成本机路径，其余拒绝。
+		files: async (session, paths) => {
+			assert.equal(session, "甲");
+			const outside = paths.find((path) => path.startsWith(".."));
+			if (outside) throw new Error(`「${outside}」不是工作区里的文件。`);
+			return paths.map((path) => `/工作区/${path}`);
 		},
 		platform: "win32",
 		time: {
@@ -168,9 +184,10 @@ function agentFixture(fixture) {
 	const approval = {
 		open: async (url) => approvals.push(["open", url.href]),
 		operate: async (url, detail) => approvals.push(["operate", url.host, detail]),
+		owner: { request: "r1" },
 	};
 	const run = (input, signal = new AbortController().signal) => agent.run("甲", input, approval, signal);
-	return { agent, run, busy, loads, approvals, approval, presets };
+	return { agent, run, busy, loads, approvals, approval, presets, owners };
 }
 
 test("打开、点击、输入、按键与下拉：先审批再操作，派发可信事件，返回首行说明与新快照", async () => {
@@ -522,5 +539,180 @@ test("网页对话框：新开标签加载时与点击后跟到的新标签里�
 		"已点击「登录」，网页在新标签 t2 打开，已切换过去",
 		"网页提示：「即将跳转」",
 		"网页弹出确认框「新标签确认」，已按取消处理。如需确定，用 dialog（accept: true）设定后重做刚才的操作。",
+	]);
+});
+
+test("上传：文件框直接写入，上传按钮在动作期间截住它打开的文件选择框再写入；路径须在工作区，按网页操作审批；点击截到选择框时说明", async () => {
+	const fixture = pageFixture();
+	const { run, approvals, owners } = agentFixture(fixture);
+	await run({ action: "snapshot" });
+	// 运行占用随取网页交给宿主。
+	assert.deepEqual(owners.at(-1), { request: "r1" });
+	await assert.rejects(run({ action: "upload", ref: "e1" }), /paths 给出 1～10 个/);
+	await assert.rejects(run({ action: "upload", ref: "e1", paths: Array(11).fill("a.txt") }), /paths 给出 1～10 个/);
+	await assert.rejects(
+		run({ action: "upload", ref: "e1", paths: ["../外面.txt"] }),
+		/「\.\.\/外面\.txt」不是工作区里的文件/,
+	);
+	assert.deepEqual(approvals, []);
+
+	// 用户名框（12）假装是可多选的文件框：直接写入，不点击。动作期间开启截住，结束后关闭。
+	const send = fixture.record.cdp.send;
+	let opens = true;
+	fixture.record.cdp.send = async (method, params) => {
+		if (method === "DOM.describeNode" && params.backendNodeId === 12)
+			return { node: { nodeName: "INPUT", attributes: ["type", "FILE", "multiple", ""] } };
+		// 登录按钮（14）是网页画的上传按钮：点击时网页打开文件选择框，宿主记到网页上。
+		if (method === "Input.dispatchMouseEvent" && params.type === "mouseReleased" && opens)
+			fixture.record.chooser = { backendNodeId: 99, mode: "selectSingle" };
+		return send(method, params);
+	};
+	fixture.commands.length = 0;
+	const direct = await run({ action: "upload", ref: "e1", paths: ["资料/报价单.pdf", "资料/附件.zip"] });
+	assert.deepEqual(approvals.shift(), ["operate", "shop.example", "上传「报价单.pdf」等 2 个文件"]);
+	assert.equal(direct.text.split("\n")[0], "已上传「报价单.pdf」等 2 个文件");
+	assert.deepEqual(
+		fixture.commands.filter(([method]) => /FileChooser|setFileInputFiles|dispatchMouse/.test(method)),
+		[
+			["Page.setInterceptFileChooserDialog", { enabled: true }],
+			["DOM.setFileInputFiles", { files: ["/工作区/资料/报价单.pdf", "/工作区/资料/附件.zip"], backendNodeId: 12 }],
+			["Page.setInterceptFileChooserDialog", { enabled: false }],
+		],
+	);
+
+	fixture.commands.length = 0;
+	const button = await run({ action: "upload", ref: "e3", paths: ["报价单.pdf"] });
+	assert.equal(button.text.split("\n")[0], "已上传「报价单.pdf」");
+	assert.deepEqual(
+		fixture.commands.find(([method]) => method === "DOM.setFileInputFiles"),
+		["DOM.setFileInputFiles", { files: ["/工作区/报价单.pdf"], backendNodeId: 99 }],
+	);
+	assert.equal(fixture.record.chooser, undefined);
+	// 单选的选择框不能一次放两个文件。
+	await assert.rejects(run({ action: "upload", ref: "e3", paths: ["a.pdf", "b.pdf"] }), /一次只能选一个文件/);
+	// 点了不会打开选择框的元素：等 3 秒后说明。
+	opens = false;
+	await assert.rejects(run({ action: "upload", ref: "e3", paths: ["a.pdf"] }), /点了「登录」，网页没有打开文件选择框/);
+	assert.deepEqual(fixture.commands.at(-1), ["Page.setInterceptFileChooserDialog", { enabled: false }]);
+	// 普通点击打开了选择框：截住不弹给用户，结果里说明怎么上传。
+	opens = true;
+	const clicked = await run({ action: "click", ref: "e3" });
+	assert.equal(
+		clicked.text.split("\n")[1],
+		"网页打开了文件选择框（已截住，没有弹出）。要上传文件，用 upload：ref 填刚才的元素编号，paths 填工作区文件。",
+	);
+	// 读文件框期间用户停止运行：不再把文件交给网页。
+	const controller = new AbortController();
+	const sending = fixture.record.cdp.send;
+	fixture.record.cdp.send = async (method, params) => {
+		if (method === "DOM.describeNode") controller.abort();
+		return sending(method, params);
+	};
+	fixture.commands.length = 0;
+	await assert.rejects(run({ action: "upload", ref: "e1", paths: ["a.pdf"] }, controller.signal), {
+		name: "AbortError",
+	});
+	assert.equal(fixture.commands.filter(([method]) => method === "DOM.setFileInputFiles").length, 0);
+	assert.deepEqual(fixture.commands.at(-1), ["Page.setInterceptFileChooserDialog", { enabled: false }]);
+	fixture.record.cdp.send = sending;
+	// 关不掉截住时断开连接，不让用户自己点出的选择框被吞掉。
+	let closed = 0;
+	fixture.record.cdp.close = () => closed++;
+	fixture.record.cdp.send = async (method, params) => {
+		if (method === "Page.setInterceptFileChooserDialog" && params.enabled === false) throw new Error("Target closed");
+		return send(method, params);
+	};
+	await run({ action: "press", key: "Tab" });
+	assert.equal(closed, 1);
+});
+
+test("下载：动作期间开始的下载先等审批，再最多等 60 秒，结果写明保存位置、进度或取消原因；打开的网址是文件下载时说明", async () => {
+	const fixture = pageFixture();
+	const { run } = agentFixture(fixture);
+	await run({ action: "snapshot" });
+	let serial = 0;
+	const add = (entry) =>
+		fixture.record.downloads.push({
+			at: ++serial,
+			name: "报价单.pdf",
+			label: "下载/报价单.pdf",
+			received: 0,
+			total: 0,
+			decided: Promise.resolve(),
+			...entry,
+		});
+	add({ state: "completed", received: 9 });
+	const send = fixture.record.cdp.send;
+	let start = () => {};
+	let released;
+	fixture.record.cdp.send = async (method, params) => {
+		if (method === "Input.dispatchMouseEvent" && params.type === "mouseReleased") start();
+		return send(method, params);
+	};
+	// 动作之前的下载不算；下完的写大小，60 秒没下完写进度，未经批准与计划阶段写原因。
+	start = () => {
+		// 审批后才开始接收：等待期间下完。等待时截住文件选择框已经关掉，用户自己点出的选择框照常弹出。
+		let polls = 0;
+		fixture.record.downloads.push(
+			Object.defineProperty(
+				{ at: ++serial, name: "合同.pdf", label: "下载/合同.pdf", received: 12 * 1024, decided: Promise.resolve() },
+				"state",
+				{
+					get: () => {
+						if (++polls === 1) released = fixture.commands.some(([, params]) => params?.enabled === false);
+						return polls < 3 ? "progressing" : "completed";
+					},
+				},
+			),
+		);
+		add({ state: "progressing", name: "表.xlsx", label: "下载/表.xlsx", received: 819, total: 2048 });
+		add({ state: "cancelled", reason: "denied", name: "a.zip" });
+		add({ state: "cancelled", reason: "planned", name: "b.zip" });
+		add({ state: "cancelled", reason: "read", name: "c.zip" });
+		add({ state: "cancelled", name: "d.zip" });
+		add({ state: "interrupted", reason: "folder", name: "e.zip" });
+		add({ state: "interrupted", name: "f.zip" });
+	};
+	const clicked = await run({ action: "click", ref: "e3" });
+	assert.deepEqual(clicked.text.split("\n").slice(0, 10), [
+		"已点击「登录」",
+		"已下载到 下载/合同.pdf（12 KB）。",
+		"正在下载 下载/表.xlsx（39%），完成后在这个位置。",
+		"下载「a.zip」未经批准，已取消。",
+		"计划阶段不能下载文件，已取消下载「b.zip」。",
+		"只读会话不能下载文件，已取消下载「c.zip」。",
+		"下载「d.zip」已取消。",
+		"没能创建下载文件夹，下载「e.zip」失败。",
+		"下载「f.zip」失败。",
+		"",
+	]);
+	assert.equal(released, true);
+
+	// 打开的网址是文件下载：空白标签说明没有打开网页；已有网页时说明网页不变。
+	fixture.record.cdp.send = send;
+	const blank = pageFixture({ url: "about:blank" });
+	const agent = agentFixture(blank);
+	blank.navigate = () => {
+		blank.record.cdp ??= fixture.record.cdp;
+		blank.record.downloads.push({
+			at: 1,
+			name: "a.pdf",
+			label: "下载/a.pdf",
+			state: "completed",
+			received: 10,
+			decided: Promise.resolve(),
+		});
+	};
+	assert.equal(
+		(await agent.run({ action: "navigate", url: "shop.example/a.pdf" })).text,
+		"这个网址是文件下载，没有打开网页。\n已下载到 下载/a.pdf（10 B）。",
+	);
+	start = () => {};
+	fixture.navigate = () => add({ state: "completed", name: "b.pdf", label: "下载/b.pdf", received: 2 * 1024 * 1024 });
+	const kept = await run({ action: "navigate", url: "shop.example/b.pdf" });
+	assert.deepEqual(kept.text.split("\n").slice(0, 3), [
+		"这个网址是文件下载，网页仍是 shop.example",
+		"已下载到 下载/b.pdf（2 MB）。",
+		"",
 	]);
 });

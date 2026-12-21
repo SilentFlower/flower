@@ -47,6 +47,10 @@ export async function launchDesktop(root, { version = "test", safeStorage = {} }
 	const flashes = [];
 	// 右栏浏览器的假网页：记录 CDP 命令；无障碍树由测试按网址给出（setBrowserTree）。
 	const browserViews = [];
+	// 分区按名称共用一个对象，测试可经 browserNetwork 发出下载等分区事件。
+	const partitions = new Map();
+	// shell.showItemInFolder 定位过的路径。
+	const revealedPaths = [];
 	let browserTree = () => [];
 	let focused = true;
 	let sender;
@@ -184,19 +188,25 @@ export async function launchDesktop(root, { version = "test", safeStorage = {} }
 					proxies.push(config);
 				},
 			},
-			fromPartition: (partition) =>
-				Object.assign(new EventEmitter(), {
-					partition,
-					setPermissionCheckHandler() {},
-					setPermissionRequestHandler() {},
-					setDisplayMediaRequestHandler() {},
-					webRequest: { onBeforeRequest() {} },
-					async setProxy() {},
-					async closeAllConnections() {},
-					async clearStorageData() {},
-					async clearAuthCache() {},
-					async clearCache() {},
-				}),
+			fromPartition(partition) {
+				if (!partitions.has(partition))
+					partitions.set(
+						partition,
+						Object.assign(new EventEmitter(), {
+							partition,
+							setPermissionCheckHandler() {},
+							setPermissionRequestHandler() {},
+							setDisplayMediaRequestHandler() {},
+							webRequest: { onBeforeRequest() {} },
+							async setProxy() {},
+							async closeAllConnections() {},
+							async clearStorageData() {},
+							async clearAuthCache() {},
+							async clearCache() {},
+						}),
+					);
+				return partitions.get(partition);
+			},
 		},
 		WebContentsView: class extends EventEmitter {
 			constructor(options) {
@@ -292,6 +302,9 @@ export async function launchDesktop(root, { version = "test", safeStorage = {} }
 				trashedPaths.push(path);
 				await rm(path, { recursive: true });
 			},
+			showItemInFolder(path) {
+				revealedPaths.push(path);
+			},
 		},
 	};
 	const key = randomUUID();
@@ -348,6 +361,9 @@ export async function launchDesktop(root, { version = "test", safeStorage = {} }
 		notices,
 		flashes,
 		browserViews,
+		revealedPaths,
+		/** 右栏浏览器的持久分区（第一次打开网页后才有）。@returns {EventEmitter | undefined} 分区替身 */
+		browserNetwork: () => partitions.get("persist:flower-browser"),
 		/** 设置假网页的无障碍树。@param {(url: string) => object[]} tree 按网址返回节点 */
 		setBrowserTree(tree) {
 			browserTree = tree;

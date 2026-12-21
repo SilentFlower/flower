@@ -6,7 +6,8 @@
 |------|----------|
 | [自动化调度与推送（校验矩阵与测试）](./automation-verification.md) | 自动化执行、伙伴执行者与通知推送的错误矩阵、场景与测试清单 |
 | [自动化调度、模板库与推送（契约与签名）](./automation.md) | 间隔与 Cron 调度、模板库、自动归档与飞书/钉钉推送渠道契约 |
-| [内置浏览器与 Agent 操作](./builtin-browser.md) | 原生 `WebContentsView`、持久化 Cookie 分区与 Agent 浏览器操控 |
+| [Agent 操作右栏浏览器](./browser-agent.md) | `browser` 工具的审批、动作、上传、运行占用与结果附注（对话框、下载） |
+| [内置浏览器宿主](./builtin-browser.md) | 原生 `WebContentsView`、持久分区、标签与休眠、CDP 连接与弹窗注入、下载、标签记录与右栏界面 |
 | [Git 拉取、推送与分支切换](./git-sync-and-branches.md) | `gitSync` 阻断顺序、只快进、推送确认哈希与上游、联网互斥与分支切换 |
 | [目标模式续轮与清单](./goal-mode.md) | 目标模式开关、续轮、清单、目标条与计划模式互斥 |
 | [Markdown 代码高亮与公式渲染](./markdown-and-katex.md) | 渲染库打包裁剪、共享分词、裸网址截断、表格外框、KaTeX 与复制导出 |

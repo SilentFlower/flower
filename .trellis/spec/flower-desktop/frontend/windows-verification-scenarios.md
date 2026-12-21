@@ -31,13 +31,14 @@
   - 自动归纳：先新开会话再说「以后…」，重启后轮询 `memoryState()` 找到带 `auto` 的条目，偏好行带 `data-auto`；转为手动的按钮名为「把偏好 wN 转为手动」。
   - 「本次用到的记忆」：`attachmentReply` 给 `{ chunks: [...] }` 让标记跨分片，断言 `#timeline` 文本没有 `memory-used`，`.turn-memory` 的 summary 为「本次用到的记忆 · N」，点 `.turn-memory-session` 后选中会话切换。
   - 整理以前的会话：候选要在记忆关闭期间结束（关掉 → 发消息 → 打开）；`memoryReply` 先挂在一个 Promise 上，才能看到「正在整理：0 / 1」与「停止」，停止后放行，等到「以前的会话都已整理」。
-- 内置浏览器（`verify-browser-agent-windows.mjs <EXE> <证据> <Playwright>`）：
-  - 不访问外网：本机网站 `/login` 提交后写一天有效的 Cookie，`/home` 按 Cookie 显示是否登录，`/slow` 两秒半才应答（用来看到「Agent 正在操作这个网页」），`/links` 有 `target=_blank` 链接与下拉框，`/dialogs` 加载时 `alert`、按钮弹 `confirm` 与 `prompt`；回环模型按「浏览 {JSON}」调用 `browser`。
+- 内置浏览器（`verify-browser-agent-windows.mjs <EXE> <证据> <Playwright> [\\wsl.localhost\…\新目录]`）：
+  - 不访问外网：本机网站 `/login` 提交后写一天有效的 Cookie，`/home` 按 Cookie 显示是否登录，`/slow` 两秒半才应答（用来看到「Agent 正在操作这个网页」），`/links` 有 `target=_blank` 链接与下拉框，`/dialogs` 加载时 `alert`、按钮弹 `confirm` 与 `prompt`，`/files` 有文件框、点了才打开隐藏文件框的「选择图片」按钮与下载链接，`/download/<文件名>` 以附件返回；回环模型按「浏览 {JSON}」调用 `browser`。
+  - 下载核对工作区「下载」里的文件；用户自己的下载用 `webContents.getAllWebContents()` 找到网页再 `executeJavaScript(…, true)` 点链接。本机磁盘上的下载带 `Zone.Identifier` 数据流（PowerShell `Get-Item -Stream *` 可见），WSL 目录里不应有同名的可见文件，从 WSL 一侧 `ls` 再确认一次。
   - 网页是原生 `WebContentsView`，页面截图里看不到它：网页内容以工具结果（快照）核对，内存中的网页个数（休眠标签没有网页）用 `BrowserWindow.getAllWindows()[0].contentView.children.length`；右栏收起时 `#panel-browser` 不可见，先点 `#workspace-panel-toggle`，已在显示浏览器时不要再点（会收起），登录用 `session.fromPartition("persist:flower-browser").cookies.get`。
   - Chat 格式的工具结果不能带图片，截图随后作为带 `image_url` 的用户消息送到模型：回环模型要把它当作工具结果，否则会反复截图直到触发压缩。
   - 后台会话：提交只能发给当前会话，先 `faults.push({ hangMs })` 让模型晚回，提交后立即 `chooseWorkspace()` 新建会话，原会话的操作就发生在后台。
   - 页面截图同样看不到网页里的对话框：弹窗是否被接住以工具结果与右栏提示条（`#native-browser-dialog`）核对，页面加载时的 `alert` 出现在 `navigate` 结果里即说明注入赶在第一个文档之前。
-  - 10 项：打开网站按网站审批，第一次操作时右栏切到浏览器并显示提示条；自动编辑下输入与点击不询问、密码框输入在步骤中隐藏、Cookie 写入持久分区；新窗口链接进新标签、结果改报新标签、右栏跟过去，`tabs` 列出标签；只读档只能切换标签、查看与后退；截图为 JPEG；网页弹窗不弹系统框，确认框默认取消、`dialog` 设定后重做即确定，提示条上填输入框文字后 Agent 再点按此作答；后台会话照常完成、各会话各有标签、活网页最多 8 个、超出的后台标签休眠；标签条新开、切换、关闭；重启后标签恢复为休眠、只加载当前标签、仍登录，「清除浏览数据」后需重新登录、标签清空；浏览器经手动代理（`page.flower.test`）。
+  - 12 项：打开网站按网站审批，第一次操作时右栏切到浏览器并显示提示条；自动编辑下输入与点击不询问、密码框输入在步骤中隐藏、Cookie 写入持久分区；新窗口链接进新标签、结果改报新标签、右栏跟过去，`tabs` 列出标签；只读档只能切换标签、查看与后退；截图为 JPEG；网页弹窗不弹系统框，确认框默认取消、`dialog` 设定后重做即确定，提示条上填输入框文字后 Agent 再点按此作答；上传只收工作区文件、文件框与网页上传按钮都能上传（不弹系统选择框），下载存到工作区「下载」、重名加编号、写进结果、下载条显示完成，运行结束后用户的下载不审批，只读会话取消下载且不留中间文件；后台会话照常完成、各会话各有标签、活网页最多 8 个、超出的后台标签休眠；标签条新开、切换、关闭；重启后标签恢复为休眠、只加载当前标签、仍登录，「清除浏览数据」后需重新登录、标签清空；浏览器经手动代理（`page.flower.test`）；给出 WSL 目录时，工作区在 WSL 的下载不留「:Zone.Identifier」文件。
 - 目标模式（`verify-goal-mode-windows.mjs <EXE> <证据> <Playwright>`）：
   - 回环模型按系统提示里的目标原文决定每轮做什么；`hold` 让下一次模型调用等放行，用来在一轮进行中点「暂停」、点「取消任务」或关闭应用。
   - 系统通知：私有桌面里窗口总在前台，Main 不发通知；在主进程把 `BrowserWindow.prototype.isFocused` 换成可切换的替身（`goalQA.background`），`Notification.prototype.show` 只记正文，核对整个目标只有一次「目标已完成」（模拟后台）。

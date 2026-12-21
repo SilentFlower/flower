@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
+import { EventEmitter } from "node:events";
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -325,4 +326,186 @@ test("浏览器标签：Agent 新开标签按网站审批、列出与切换；�
 		assert.ok(waited < 5000, "标签记录没有删除");
 		await delay(100);
 	}
+});
+
+/**
+ * 假下载：暂停后批准（resume）时下完并写出文件；取消立即结束。
+ * @param {string} name 网页给出的文件名
+ * @returns {object} DownloadItem 替身
+ */
+function downloadItem(name) {
+	const item = Object.assign(new EventEmitter(), {
+		calls: [],
+		getFilename: () => name,
+		getURL: () => `https://shop.test/${name}`,
+		getTotalBytes: () => 3,
+		getReceivedBytes: () => 3,
+		setSavePath(path) {
+			item.savePath = path;
+		},
+		pause: () => item.calls.push("pause"),
+		resume() {
+			item.calls.push("resume");
+			setImmediate(async () => {
+				await writeFile(item.savePath, "pdf");
+				item.emit("done", {}, "completed");
+			});
+		},
+		cancel() {
+			item.calls.push("cancel");
+			item.emit("done", {}, "cancelled");
+		},
+	});
+	return item;
+}
+
+test("浏览器上传与下载：上传只收工作区里的文件、自动编辑下不询问；Agent 动作中的下载存到工作区「下载」并写进结果，只读与计划消息取消；运行结束后的下载归用户", async (t) => {
+	const root = await mkdtemp(join(tmpdir(), "flower-browser-files-"));
+	const workspace = join(root, "工作区");
+	await mkdir(join(workspace, "资料"), { recursive: true });
+	await mkdir(join(workspace, ".ssh"));
+	await writeFile(join(workspace, "资料", "报价单.pdf"), "pdf");
+	await writeFile(join(workspace, ".ssh", "id_ed25519"), "key");
+	const fixture = await startMockModel({
+		attachmentReply(messages) {
+			const last = messages.at(-1);
+			if (last.role === "tool") return { text: `工具结果：${textOf(last)}` };
+			const json = messages
+				.filter((message) => message.role === "user")
+				.map((message) => textOf(message).match(/\{.*\}/s)?.[0])
+				.findLast(Boolean);
+			return json ? { toolCall: { name: "browser", args: JSON.parse(json) } } : { text: "好的。" };
+		},
+	});
+	const desktop = await launchDesktop(root);
+	t.after(async () => {
+		await desktop.close();
+		await fixture.close();
+		await rm(root, { recursive: true, force: true });
+	});
+	const { api } = desktop;
+	await desktop.state((state) => state.ready);
+	await api.saveModel({
+		serviceId: "",
+		name: "回环夹具",
+		baseUrl: fixture.baseUrl,
+		modelId: fixture.modelId,
+		apiKey: "",
+	});
+	desktop.setBrowserTree(() => [
+		node("1", "", "RootWebArea", "资料", { childIds: ["2", "3"] }),
+		node("2", "1", "button", "上传附件", { backendDOMNodeId: 12 }),
+		node("3", "1", "link", "下载报价单", { backendDOMNodeId: 13 }),
+	]);
+	desktop.choose(workspace);
+	const session = await api.chooseWorkspace();
+	await api.setWriteMode(session, "auto");
+
+	/** 提交一条 browser 调用，网站审批选「本会话内」，返回审批记录与回复。 */
+	async function run(args, options) {
+		const { requestId } = await api.submit(session, JSON.stringify(args), false, undefined, options);
+		let done = false;
+		const terminal = desktop
+			.event((event) => event.requestId === requestId && event.type === "terminal", 30000)
+			.then((event) => {
+				done = true;
+				return event;
+			});
+		const asked = [];
+		let handled;
+		while (!done) {
+			const { approval } = await api.state();
+			if (approval?.requestId === requestId && approval.id !== handled) {
+				handled = approval.id;
+				asked.push(approval.category);
+				await api.decideApproval(approval.id, "session");
+			}
+			await Promise.race([terminal, delay(30)]);
+		}
+		assert.equal((await terminal).status, "succeeded");
+		return { asked, text: (await api.history(session)).at(-1).text ?? "" };
+	}
+
+	assert.deepEqual((await run({ action: "navigate", url: "shop.test/files" })).asked, ["web"]);
+	const [view] = desktop.browserViews;
+	const cdp = view.webContents.debugger;
+	const network = desktop.browserNetwork();
+	const dispatch = cdp.sendCommand;
+	let onClick = () => {};
+	cdp.sendCommand = async (method, params) => {
+		if (method === "Input.dispatchMouseEvent" && params.type === "mouseReleased") onClick();
+		return dispatch(method, params);
+	};
+
+	// 上传：点网页的上传按钮时截住它打开的文件选择框，写入工作区文件的本机路径；自动编辑下不询问。
+	onClick = () => cdp.emit("message", {}, "Page.fileChooserOpened", { backendNodeId: 40, mode: "selectSingle" });
+	const uploaded = await run({ action: "upload", ref: "e1", paths: ["资料/报价单.pdf"] });
+	assert.deepEqual(uploaded.asked, []);
+	assert.match(uploaded.text, /工具结果：已上传「报价单\.pdf」/);
+	assert.deepEqual(
+		view.webContents.commands.find(([method]) => method === "DOM.setFileInputFiles"),
+		["DOM.setFileInputFiles", { files: [join(workspace, "资料", "报价单.pdf")], backendNodeId: 40 }],
+	);
+	assert.deepEqual(
+		view.webContents.commands.filter(([method]) => method === "Page.setInterceptFileChooserDialog").map(([, p]) => p),
+		[{ enabled: true }, { enabled: false }],
+	);
+	for (const path of ["../外面.txt", "资料"])
+		assert.match((await run({ action: "upload", ref: "e1", paths: [path] })).text, /不是工作区里的文件/);
+	// 与读取文件同一条边界：凭据位置一律不上传。
+	assert.match(
+		(await run({ action: "upload", ref: "e1", paths: ["资料/报价单.pdf", ".ssh/id_ed25519"] })).text,
+		/「\.ssh\/id_ed25519」在凭据位置，一律不允许上传/,
+	);
+	assert.equal(view.webContents.commands.filter(([method]) => method === "DOM.setFileInputFiles").length, 1);
+
+	// 下载：点击时网页开始下载，归这次运行：按写入审批（自动编辑下不询问），存到工作区「下载」，结果写明位置。
+	const clicked = downloadItem("报价单.pdf");
+	onClick = () =>
+		network.emit("will-download", { preventDefault: () => assert.fail("不应拒绝") }, clicked, view.webContents);
+	const fetched = await run({ action: "click", ref: "e2" });
+	assert.deepEqual(fetched.asked, []);
+	assert.deepEqual(clicked.calls, ["pause", "resume"]);
+	assert.equal(clicked.savePath, join(workspace, "下载", "报价单.pdf"));
+	assert.match(fetched.text, /工具结果：已点击「下载报价单」\n已下载到 下载\/报价单\.pdf（3 B）。/);
+	assert.ok((await stat(join(workspace, "下载", "报价单.pdf"))).isFile());
+	const shown = desktop.updates.findLast((event) => event.kind === "native-panel" && event.type === "download");
+	assert.deepEqual([shown.session, shown.name, shown.state], [session, "报价单.pdf", "completed"]);
+	await api.browserDownload(session, shown.id, "reveal");
+	assert.deepEqual(desktop.revealedPaths, [clicked.savePath]);
+
+	// 运行结束后：网页稍后发起的下载归用户，不暂停、不审批。
+	const later = downloadItem("稍后.pdf");
+	network.emit("will-download", { preventDefault: () => assert.fail("不应拒绝") }, later, view.webContents);
+	assert.deepEqual(later.calls, []);
+	assert.equal(later.savePath, join(workspace, "下载", "稍后.pdf"));
+
+	// 打开的网址是文件下载：网页不变也不报加载失败；只读会话与计划消息里取消下载。
+	const load = view.webContents.loadURL;
+	let attachment;
+	view.webContents.loadURL = async (url) => {
+		if (!url.endsWith(".pdf")) return load(url);
+		view.webContents.emit("did-start-navigation", { url, isMainFrame: true, isSameDocument: false });
+		network.emit("will-download", { preventDefault() {} }, attachment, view.webContents);
+		// Electron 对转成下载的跳转以 ERR_FAILED 拒绝，不发 did-fail-load。
+		throw Object.assign(new Error("ERR_FAILED (-2)"), { errno: -2 });
+	};
+	await api.setWriteMode(session, "read");
+	attachment = downloadItem("只读.pdf");
+	const readOnly = await run({ action: "navigate", url: "shop.test/只读.pdf" });
+	// 只读会话当场取消，不暂停、不审批。
+	assert.deepEqual(attachment.calls, []);
+	assert.match(
+		readOnly.text,
+		/工具结果：这个网址是文件下载，网页仍是 shop\.test\n只读会话不能下载文件，已取消下载「只读\.pdf」。/,
+	);
+	assert.match(
+		(await run({ action: "upload", ref: "e1", paths: ["资料/报价单.pdf"] })).text,
+		/只读会话不能在网页上点击或输入/,
+	);
+	await api.setWriteMode(session, "auto");
+	attachment = downloadItem("计划.pdf");
+	const planned = await run({ action: "navigate", url: "shop.test/计划.pdf" }, { plan: true });
+	assert.deepEqual(attachment.calls, []);
+	assert.match(planned.text, /计划阶段不能下载文件，已取消下载「计划\.pdf」。/);
 });

@@ -105,6 +105,11 @@
 			renderDialog(browserState);
 		});
 		dialogBar.append(dialogText, dialogInput, dialogAccept, dialogReset, dialogClose);
+		// 下载条：会话最近的下载（最多 3 个），写明进度；进行中可取消，下完可打开所在文件夹。
+		const downloadList = element("ul", "native-browser-downloads");
+		downloadList.id = "native-browser-downloads";
+		downloadList.setAttribute("aria-label", "下载");
+		downloadList.hidden = true;
 		// 标签条：每个会话最多 5 个标签；休眠的标签保留地址与标题，点开后重新加载。
 		const tabStrip = element("div", "native-browser-tabs");
 		tabStrip.id = "native-browser-tabs";
@@ -121,7 +126,7 @@
 		const emptyDetail = element("span");
 		empty.append(icon("globe"), emptyTitle, emptyDetail);
 		viewport.append(empty);
-		browserView.append(tabStrip, browserToolbar, progress, agentNote, dialogBar, browserStatus, viewport);
+		browserView.append(tabStrip, browserToolbar, progress, agentNote, dialogBar, downloadList, browserStatus, viewport);
 		surface.append(terminalView, browserView);
 
 		let mode;
@@ -140,6 +145,8 @@
 		const browserStates = new Map();
 		// 每个会话关掉提示条时的对话框编号；之后弹的新对话框照常显示。
 		const dismissed = new Map();
+		// 每个会话的下载，新的在前；从列表移除的标为 hidden。
+		const downloadStates = new Map();
 		let shownDialog;
 		let addressEdited = false;
 		let previousBounds;
@@ -406,6 +413,64 @@
 			}
 		}
 
+		const bytes = (value) => {
+			if (value < 1024) return `${value} B`;
+			if (value < 1024 * 1024) return `${Number((value / 1024).toFixed(1))} KB`;
+			return `${Number((value / 1024 / 1024).toFixed(1))} MB`;
+		};
+
+		/** 下载的状态文字。@param {object} item 宿主推来的下载 @returns {string} 状态 */
+		function downloadStatus({ state, waiting, reason, received, total }) {
+			if (waiting) return "等待批准";
+			if (state === "progressing")
+				return total > 0
+					? `${Math.floor((received * 100) / total)}% · ${bytes(received)} / ${bytes(total)}`
+					: bytes(received);
+			if (state === "completed") return `已完成 · ${bytes(received)}`;
+			const reasons = {
+				planned: "计划阶段不能下载",
+				read: "只读会话不能下载",
+				denied: "未经批准，已取消",
+				folder: "没能创建下载文件夹",
+			};
+			return reasons[reason] ?? (state === "cancelled" ? "已取消" : "下载失败");
+		}
+
+		/** 按当前会话的下载重画下载条。 */
+		function renderDownloads() {
+			const list = (downloadStates.get(browserOwner) ?? []).filter(({ hidden }) => !hidden).slice(0, 3);
+			downloadList.hidden = !list.length;
+			downloadList.replaceChildren(
+				...list.map((item) => {
+					const row = element("li", "native-browser-download");
+					row.dataset.state = item.state;
+					const name = element("span", "native-browser-download-name", item.name);
+					name.title = item.name;
+					row.append(icon("document"), name, element("span", "native-browser-download-status", downloadStatus(item)));
+					if (item.state === "progressing") row.append(button("取消", () => void downloadAction(item.id, "cancel")));
+					else {
+						if (item.state === "completed") row.append(button("打开文件夹", () => void downloadAction(item.id, "reveal")));
+						const remove = toolButton("", `从列表移除「${item.name}」`, "panel-close", () => {
+							item.hidden = true;
+							renderDownloads();
+						});
+						remove.removeAttribute("id");
+						row.append(remove);
+					}
+					return row;
+				}),
+			);
+		}
+
+		async function downloadAction(id, op) {
+			if (mode !== "browser") return;
+			try {
+				await host.browserDownload(browserOwner, id, op);
+			} catch (error) {
+				if (mode === "browser") feedback(browserStatus, textError(error), "error");
+			}
+		}
+
 		function showBrowserState(next) {
 			// 换了标签：地址栏换成新标签的地址，放弃上一个标签里没提交的输入。
 			if (next?.tab !== browserState?.tab) {
@@ -420,6 +485,7 @@
 			reload.disabled = !next?.url;
 			agentNote.hidden = !next?.agent;
 			renderDialog(next);
+			renderDownloads();
 			viewport.dataset.page = String(Boolean(next?.url));
 			progress.dataset.loading = String(Boolean(next?.loading));
 			// 已有网页时错误显示在工具条下；还没有网页时说明居中显示在网页区域。
@@ -564,7 +630,14 @@
 			/** 接收当前面板的事件。@param {object} event Host 事件 @returns {void} */
 			receive(event) {
 				if (event.panel === "browser" && event.type === "reveal") reveal?.(event.session);
-				else if (event.panel === "browser") {
+				else if (event.panel === "browser" && event.type === "download") {
+					const list = downloadStates.get(event.session) ?? [];
+					const index = list.findIndex(({ id }) => id === event.id);
+					if (index >= 0) list[index] = { ...event, hidden: list[index].hidden };
+					else list.unshift(event);
+					downloadStates.set(event.session, list.slice(0, 10));
+					if (event.session === browserOwner) renderDownloads();
+				} else if (event.panel === "browser") {
 					browserStates.set(event.session, event);
 					if (event.session === browserOwner) showBrowserState(event);
 				}

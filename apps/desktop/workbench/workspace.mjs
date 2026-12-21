@@ -609,6 +609,15 @@ export async function workspaceEntryPath(workspace, path) {
 	return locatePath(workspace, path, "any");
 }
 
+/** 工作区内已有普通文件的本机路径，供网页上传；拒绝越界、链接与目录。
+ * @param workspace 会话已批准的工作区（或附加目录）
+ * @param path 工作区相对路径
+ * @returns 实际文件路径
+ */
+export async function workspaceFilePath(workspace, path) {
+	return locatePath(workspace, path, false);
+}
+
 /** 工作区内目录的本机路径，"." 为工作区本身；拒绝越界、链接与非目录。
  * @param workspace 会话已批准的工作区
  * @param path 工作区相对目录

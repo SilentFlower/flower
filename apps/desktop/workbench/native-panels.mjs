@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { join } from "node:path";
+import { existsSync, mkdirSync, rmdir, unlink } from "node:fs";
+import { basename, extname, join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { checkRoot } from "./workspace.mjs";
 
 const terminalOutputLimit = 256 * 1024;
@@ -81,6 +83,41 @@ function dialogPreset(accept, text) {
 	return accept ? { accept, ...(text !== undefined && { text }) } : null;
 }
 
+/**
+ * 网页给出的下载文件名：去掉路径与 Windows 不允许的字符、结尾的点与空格，避开设备名；过长时保留扩展名截短。
+ * @param {unknown} raw Chromium 建议的文件名
+ * @returns {string} 可以保存的文件名
+ */
+function downloadName(raw) {
+	let name = String(raw ?? "")
+		.replace(/[\p{Cc}<>:"/\\|?*]/gu, "_")
+		.trim()
+		.replace(/[. ]+$/u, "");
+	if (/^(?:con|prn|aux|nul|com\d|lpt\d)(?:\.|$)/i.test(name)) name = `_${name}`;
+	if (!name) name = "下载";
+	const chars = Array.from(name);
+	if (chars.length <= 120) return name;
+	const ext = Array.from(extname(name)).slice(0, 20);
+	return [...chars.slice(0, 120 - ext.length), ...ext].join("");
+}
+
+/**
+ * 下载文件夹里不重名的位置：重名时加「 (2)」「 (3)」…，也避开进行中的下载已占用的位置。
+ * @param {string} directory 下载文件夹
+ * @param {string} name 文件名
+ * @param {Set<string>} taken 进行中的下载占用的位置（小写）
+ * @returns {string} 保存位置
+ */
+function uniquePath(directory, name, taken) {
+	const ext = extname(name);
+	const stem = name.slice(0, name.length - ext.length);
+	for (let index = 1; index < 1000; index++) {
+		const path = join(directory, index === 1 ? name : `${stem} (${index})${ext}`);
+		if (!taken.has(path.toLowerCase()) && !existsSync(path)) return path;
+	}
+	throw new Error("下载文件夹里同名文件过多。");
+}
+
 /** 右栏浏览器每个会话最多保留的标签数。 */
 export const browserTabLimit = 5;
 /** 全应用同时在内存中的网页数；超出时最久没用的后台标签休眠，保留地址与标题，切回时重新加载。 */
@@ -159,7 +196,8 @@ function layoutBounds(host, value) {
 
 /** 管理本窗口的终端和网页视图。终端只属于当前会话；网页按会话分标签，共用持久登录，切换会话时留在后台。
  * @param {object} options 主窗口、当前选择、工作区复核、事件通道、当前代理配置 proxy 与测试替身；
- *   store 为标签记录的读写（异步 read、同步 writeSync），known 判断会话是否仍存在
+ *   store 为标签记录的读写（异步 read、同步 writeSync），known 判断会话是否仍存在；
+ *   downloadFolder 给出会话的下载文件夹 { directory, label? }（label 为结果里显示的相对位置），没有时不保存下载
  * @returns {object} 原生面板动作、标签、Agent 取用网页、代理变更、清除数据与关闭入口
  */
 export function createNativePanelHost({
@@ -172,6 +210,7 @@ export function createNativePanelHost({
 	electron = () => import("electron"),
 	store,
 	known = () => true,
+	downloadFolder = () => undefined,
 }) {
 	let epoch = 0;
 	let openingTerminal = 0;
@@ -194,6 +233,11 @@ export function createNativePanelHost({
 	let dialogSerial = 0;
 	// 下次答复的编号：网页回报用掉的编号，宿主只清掉编号相同的答复，晚到的回报不会清掉之后新设的答复。
 	let presetSerial = 0;
+	// 下载：按编号查找（界面取消、打开所在文件夹）；编号全应用递增，Agent 据此取出动作期间开始的下载。
+	const downloads = new Map();
+	let downloadSerial = 0;
+	// 进行中的下载占用的保存位置（小写），同时开始的同名下载不会选到同一个位置。
+	const reserved = new Set();
 
 	function requireCurrent(id) {
 		if (typeof id !== "string" || !current(id)) throw new Error(windowChange);
@@ -341,6 +385,8 @@ export function createNativePanelHost({
 		const enabled = new Map();
 		const listen = (_event, method, params) => {
 			if (method === "Page.javascriptDialogOpening") dialogOpened(record, params);
+			// Agent 操作期间截住的文件选择框（Page.setInterceptFileChooserDialog），upload 据此写入文件。
+			if (method === "Page.fileChooserOpened") record.chooser = params;
 		};
 		const connection = {
 			async send(method, params) {
@@ -487,6 +533,163 @@ export function createNativePanelHost({
 		});
 	}
 
+	/** 把下载的进度推给界面；进行中的进度合并推送，开始、等待审批与结束立即推送。 */
+	function downloadEvent(entry, now = false) {
+		const push = () => {
+			entry.timer = undefined;
+			const { id, session, name, received, total, state, waiting, reason } = entry;
+			send({
+				kind: "native-panel",
+				panel: "browser",
+				type: "download",
+				session,
+				id,
+				name,
+				received,
+				total,
+				state,
+				waiting,
+				reason,
+			});
+		};
+		if (now) {
+			clearTimeout(entry.timer);
+			push();
+		} else entry.timer ??= setTimeout(push, 250);
+	}
+
+	/**
+	 * 网页发起的下载：当场定好保存位置（不弹保存框），存到会话工作区的「下载」文件夹，首页存系统下载文件夹。
+	 * Agent 运行占用的标签上的下载先暂停，按工作区写入审批后继续或取消，计划消息里直接取消；其余下载归用户，直接保存。
+	 * 不是标签发起的下载不保存。
+	 * @param {object} event will-download 事件
+	 * @param {object} item Electron DownloadItem
+	 * @param {object} contents 发起下载的网页
+	 * @returns {void}
+	 */
+	function startDownload(event, item, contents) {
+		const record = liveRecords().find((page) => page.contents === contents);
+		const folder = record && downloadFolder(record.session);
+		if (!folder) {
+			event.preventDefault();
+			return;
+		}
+		let owner = record.tab.owner;
+		// 运行已停止（结束、取消或工作进程退出）：标签不再归它，下载归用户。
+		if (owner && !owner.active()) owner = record.tab.owner = undefined;
+		// 网址转成了下载时网页不变：地址退回实际打开的网页，空白标签不记附件地址，休眠与重启后不会再次下载。
+		const committed = webAddress(contents.getURL(), true);
+		record.requested = committed ?? "";
+		if (!committed && record.tab.record === record && record.tab.url) {
+			record.tab.url = "";
+			persist();
+		}
+		browserState(record);
+		const done = Promise.withResolvers();
+		const decided = Promise.withResolvers();
+		const entry = {
+			id: randomUUID().slice(0, 8),
+			at: ++downloadSerial,
+			session: record.session,
+			name: downloadName(item.getFilename()),
+			received: 0,
+			total: Math.max(0, item.getTotalBytes()),
+			state: "progressing",
+			// Agent 等待审批与完成用。
+			decided: decided.promise,
+			done: done.promise,
+		};
+		entry.label = entry.name;
+		const end = (state, reason) => {
+			if (entry.state !== "progressing") return;
+			entry.state = state;
+			entry.reason ??= reason;
+			entry.waiting = false;
+			reserved.delete(entry.path?.toLowerCase());
+			decided.resolve();
+			done.resolve();
+			downloadEvent(entry, true);
+		};
+		record.downloads.push(entry);
+		record.downloads.splice(0, record.downloads.length - 10);
+		downloads.set(entry.id, entry);
+		// 只留最近 50 个，进行中的不删。
+		for (const [id, old] of downloads) if (downloads.size > 50 && old.state !== "progressing") downloads.delete(id);
+		// 计划消息与只读会话直接取消，不建下载文件夹。
+		if (owner?.planned || owner?.readOnly()) {
+			event.preventDefault();
+			end("cancelled", owner.planned ? "planned" : "read");
+			return;
+		}
+		let created = false;
+		try {
+			try {
+				// 只建「下载」这一层：工作区本身不在了时不重新建出来。Chromium 定好位置就要用到这个文件夹，所以在审批前建。
+				mkdirSync(folder.directory);
+				created = true;
+			} catch (error) {
+				if (error.code !== "EEXIST") throw error;
+			}
+			entry.path = uniquePath(folder.directory, entry.name, reserved);
+		} catch {
+			event.preventDefault();
+			end("interrupted", "folder");
+			return;
+		}
+		reserved.add(entry.path.toLowerCase());
+		entry.name = basename(entry.path);
+		entry.label = folder.label ? `${folder.label}/${entry.name}` : entry.path;
+		entry.item = item;
+		item.setSavePath(entry.path);
+		item.on("updated", () => {
+			entry.received = item.getReceivedBytes();
+			entry.total = Math.max(0, item.getTotalBytes());
+			downloadEvent(entry);
+		});
+		item.once("done", (_event, state) => {
+			entry.received = item.getReceivedBytes();
+			// 存到 WSL 目录时，Windows 的来源标记会变成可见的「文件名:Zone.Identifier」文件，删掉；本机磁盘上它是隐藏的数据流，保留。
+			if (state === "completed" && /^\\\\(?:wsl\$|wsl\.localhost)\\/i.test(entry.path))
+				unlink(`${entry.path}:Zone.Identifier`, () => {});
+			// 未获准的下载：为它新建的「下载」文件夹若仍是空的就删掉（有别的文件时删不掉，保留）。
+			if (created && entry.reason && state !== "completed") rmdir(folder.directory, () => {});
+			end(state === "completed" || state === "cancelled" ? state : "interrupted");
+		});
+		if (!owner) {
+			decided.resolve();
+			downloadEvent(entry, true);
+			return;
+		}
+		// 归 Agent 的下载：暂停（不接收数据）等审批，界面可在审批期间取消。
+		item.pause();
+		entry.waiting = true;
+		entry.approval = new AbortController();
+		downloadEvent(entry, true);
+		void owner
+			.authorize(entry.path, entry.approval.signal)
+			.catch(() => "deny")
+			.then((decision) => {
+				entry.waiting = false;
+				decided.resolve();
+				if (entry.state !== "progressing" || entry.stopped) return;
+				if (decision === "allow") {
+					item.resume();
+					downloadEvent(entry, true);
+					return;
+				}
+				entry.reason = decision === "read" ? "read" : "denied";
+				item.cancel();
+			});
+	}
+
+	/** 取消进行中的下载（含正在等审批的）。@param {object} entry 下载 */
+	function stopDownload(entry) {
+		if (entry.state !== "progressing") return;
+		entry.stopped = true;
+		entry.approval?.abort();
+		entry.item?.cancel();
+	}
+
 	function applyBrowserBounds(record) {
 		const rect = shown(record) ? bounds.rect : null;
 		if (rect) {
@@ -513,7 +716,7 @@ export function createNativePanelHost({
 		network.setPermissionCheckHandler(() => false);
 		network.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
 		network.setDisplayMediaRequestHandler((_request, callback) => callback({}));
-		network.on("will-download", (event) => event.preventDefault());
+		network.on("will-download", startDownload);
 		network.webRequest.onBeforeRequest((details, done) => {
 			const internal = /^(?:about:blank|about:srcdoc)$/.test(details.url);
 			const embedded = /^(?:data|blob):/i.test(details.url);
@@ -557,12 +760,14 @@ export function createNativePanelHost({
 		return destroyed;
 	}
 
-	/** 新建网页前按上限让最久没用的后台标签休眠；正在显示的、有进行中 Agent 操作的不休眠。 */
+	/** 新建网页前按上限让最久没用的后台标签休眠；正在显示的、有进行中 Agent 操作或下载的不休眠。 */
 	function makeRoom() {
 		for (;;) {
 			const live = liveRecords();
 			if (live.length < browserLiveLimit) return;
-			const idle = live.filter((record) => record.busy === 0 && !shown(record));
+			const idle = live.filter(
+				(record) => record.busy === 0 && !shown(record) && !record.downloads.some(({ state }) => state === "progressing"),
+			);
 			if (!idle.length) return;
 			const oldest = idle.reduce((left, right) => (right.lastUsed < left.lastUsed ? right : left));
 			// 休眠只关闭网页，保留地址与标题，切回时按原地址重新加载。
@@ -577,10 +782,19 @@ export function createNativePanelHost({
 		record.requested = url;
 		record.error = "";
 		const turn = ++record.navigation;
+		const before = record.downloads.at(-1)?.at ?? 0;
 		try {
 			await record.contents.loadURL(url);
-		} catch {
-			if (turn === record.navigation && record.tab.record === record) record.error ||= "网页未能加载，请检查网址和连接。";
+		} catch (error) {
+			// 被新的跳转取代（-3）不算失败；did-fail-load 已记下的失败不重复。网址转成下载时也以 ERR_FAILED 拒绝、
+			// 不发 did-fail-load，下载稍后才开始：最多等 1 秒，有下载就不算失败，没有（如返回 204）才如实报错。
+			if (error?.errno !== -3 && !record.error) {
+				const downloaded = () => record.downloads.some(({ at }) => at > before);
+				for (let waited = 0; waited < 1000 && !downloaded(); waited += 50) await delay(50);
+				// 等待期间又打开了别的网址（自己或网页发起）时不把错误记到新网页上。
+				const still = turn === record.navigation && record.requested === url && record.tab.record === record;
+				if (!downloaded() && still) record.error ||= "网页未能加载，请检查网址和连接。";
+			}
 		}
 		browserState(record);
 	}
@@ -592,6 +806,8 @@ export function createNativePanelHost({
 		if (entry.tabs.length >= browserTabLimit) return loadPage(record, url);
 		const tab = addTab(record.session, record.tab);
 		tab.url = url;
+		// 由 Agent 占用的标签打开的新标签同样归这次运行，它上面的下载照样审批。
+		tab.owner = record.tab.owner;
 		// 记在来源网页上：Agent 的操作据此跟到新标签，不把用户自己切换的标签当成新窗口。
 		record.opened = tab.id;
 		applyAll();
@@ -659,6 +875,9 @@ export function createNativePanelHost({
 				cdp: undefined,
 				dialogs: [],
 				preset: null,
+				// 这个网页发起的最近 10 个下载；Agent 操作期间截住的文件选择框。
+				downloads: [],
+				chooser: undefined,
 			};
 			tab.record = record;
 			view.setVisible(false);
@@ -755,11 +974,13 @@ export function createNativePanelHost({
 	 * @param {"new"|"switch"|"close"} op 操作
 	 * @param {string} [id] 切换或关闭的标签编号
 	 * @param {string} [url] 新标签要打开的地址
+	 * @param {object} [owner] Agent 的运行占用，记到新开或切到的标签上
 	 * @returns {Promise<object | undefined>} 操作后的当前标签，会话没有标签时为空
 	 */
-	async function changeTab(session, op, id, url) {
+	async function changeTab(session, op, id, url, owner) {
 		if (op === "new") {
 			const tab = addTab(session, activeTab(session));
+			if (owner) tab.owner = owner;
 			applyAll();
 			sendState(session);
 			if (url) {
@@ -772,13 +993,19 @@ export function createNativePanelHost({
 		const entry = sessions.get(session);
 		const tab = entry?.tabs.find((item) => item.id === id);
 		if (!tab || !["switch", "close"].includes(op)) throw new Error(tab ? "标签操作无效。" : `没有标签 ${id}。`);
-		if (op === "switch") entry.active = tab.id;
-		else {
+		if (op === "switch") {
+			entry.active = tab.id;
+			if (owner) tab.owner = owner;
+		} else {
 			const index = entry.tabs.indexOf(tab);
 			entry.tabs.splice(index, 1);
 			if (tab.record) void closePage(tab.record);
 			if (!entry.tabs.length) sessions.delete(session);
-			else if (entry.active === tab.id) entry.active = (entry.tabs[index] ?? entry.tabs[index - 1]).id;
+			else if (entry.active === tab.id) {
+				entry.active = (entry.tabs[index] ?? entry.tabs[index - 1]).id;
+				// 切到的相邻标签随即加载，同样归这次运行。
+				if (owner) activeTab(session).owner = owner;
+			}
 		}
 		applyAll();
 		sendState(session);
@@ -978,6 +1205,21 @@ export function createNativePanelHost({
 			if (!record || record.contents.isDestroyed()) throw new Error("请先打开网页。");
 			await presetDialog(record, preset);
 		},
+		/**
+		 * 用户在下载条上取消下载，或打开下载所在的文件夹。
+		 * @param {string} session 会话 ID
+		 * @param {string} id 下载编号
+		 * @param {"cancel"|"reveal"} op 操作
+		 * @returns {Promise<void>} 完成
+		 */
+		async browserDownload(session, id, op) {
+			requireCurrent(session);
+			const entry = downloads.get(id);
+			if (entry?.session !== session) throw new Error("这个下载已不在列表中。");
+			if (op === "cancel") stopDownload(entry);
+			else if (op === "reveal" && entry.state === "completed") (await electron()).shell.showItemInFolder(entry.path);
+			else throw new Error("下载操作无效。");
+		},
 		browserBounds(session, value) {
 			requireCurrent(session);
 			const rect = layoutBounds(desktopWindow(), value);
@@ -991,10 +1233,13 @@ export function createNativePanelHost({
 		},
 		/**
 		 * Agent 用：取得会话当前标签的网页，没有标签时新开一个空白标签，休眠时唤醒；不要求是当前选中的会话。
+		 * 标签记下运行占用：这次运行进行期间，标签上的下载归 Agent，按工作区写入审批；运行停止后归用户。
 		 * @param {string} session 会话 ID
+		 * @param {{active: () => boolean, planned: boolean, readOnly: () => boolean, authorize: (path: string, signal: AbortSignal) => Promise<string>}} [owner]
+		 *   运行占用：运行是否仍在进行、是否计划消息、会话当前是否只读、下载的写入审批（返回 allow、deny 或 read）
 		 * @returns {Promise<object>} 网页（contents、view 与状态）
 		 */
-		agentPage(session) {
+		agentPage(session, owner) {
 			if (typeof session !== "string" || !session) throw new Error("只有会话可以操作浏览器。");
 			return ensureLoaded().then(() => {
 				let tab = activeTab(session);
@@ -1002,6 +1247,8 @@ export function createNativePanelHost({
 					tab = addTab(session);
 					sendState(session);
 				}
+				// 已停止的运行（取消后才轮到这里）不再登记，不会盖掉之后的运行。
+				if (owner?.active()) tab.owner = owner;
 				return wake(session, tab);
 			});
 		},
@@ -1027,11 +1274,12 @@ export function createNativePanelHost({
 		 * @param {"new"|"switch"|"close"} op 操作
 		 * @param {string} [id] 切换或关闭的标签编号
 		 * @param {string} [url] 新标签要打开的已审批地址
+		 * @param {object} [owner] 运行占用（见 agentPage），记到新开或切到的标签上
 		 * @returns {Promise<object | undefined>} 网页
 		 */
-		async agentTab(session, op, id, url) {
+		async agentTab(session, op, id, url, owner) {
 			await ensureLoaded();
-			const tab = await changeTab(session, op, id, url && webAddress(url, true));
+			const tab = await changeTab(session, op, id, url && webAddress(url, true), owner?.active() ? owner : undefined);
 			// Agent 改动标签时右栏跟过去（用户正看这个会话时）。
 			send({ kind: "native-panel", panel: "browser", type: "reveal", session });
 			return tab ? wake(session, tab) : undefined;
@@ -1114,6 +1362,8 @@ export function createNativePanelHost({
 			bounds = undefined;
 			finishTerminal();
 			opening.clear();
+			// 退出时取消进行中的下载，Chromium 清理没下完的中间文件。
+			for (const entry of downloads.values()) stopDownload(entry);
 			for (const record of liveRecords()) {
 				record.tab.url = webAddress(record.contents.getURL(), true) ?? (record.requested || record.tab.url);
 				void closePage(record);

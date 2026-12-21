@@ -90,6 +90,7 @@ contextBridge.exposeInMainWorld("flower", {
 	browserBounds: (session, bounds) => invoke("browser-bounds", session, bounds),
 	browserTab: (session, op, tab) => invoke("browser-tab", session, op, tab),
 	browserDialog: (session, accept, text) => invoke("browser-dialog", session, accept, text),
+	browserDownload: (session, id, op) => invoke("browser-download", session, id, op),
 	clearBrowserData: () => invoke("clear-browser-data"),
 	backgroundTasks: () => invoke("background-tasks"),
 	cancelBackgroundTask: (session, id) => invoke("cancel-background-task", session, id),
