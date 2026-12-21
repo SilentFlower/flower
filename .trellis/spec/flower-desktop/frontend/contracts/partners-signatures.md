@@ -7,7 +7,7 @@
 ### 1. Scope / Trigger
 
 - 触发：改动 `partners.mjs`（含 `avatarPresets` 与 `ui/partner-avatars/`）、`memory.mjs` 的伙伴笔记与笔记版本（`memory-partner-history.json`）、`memory-tools.mjs` 的 `partner` 范围与 `partnerMemoryGuide`、`memory-summary.mjs` 的 `tidyNotes`、`first-session.mjs` 的 `partner`，Main 的 `partnerOf`/`partnerBadge`/`partnerTarget`/`partnerFrame`/`tidyPartner`/`scheduleTidies`、伙伴 IPC、`register` 帧，worker 的 `sessionProfiles`/`partnerProfile`/`composePrompt` 的伙伴段，或渲染层 `ui/partner-settings.js`（侧栏分组、伙伴新对话页 `#home-partner`、伙伴页）、Main 的 `sidebarPartners`、会话行与回复署名、`#title-partner`、模型标签；以及伙伴专属技能（`skills.mjs` 的 `partner` 来源、`partners/skills.json`）、参考资料（`partner-knowledge.mjs`、`partners/knowledge.json`、`knowledge` 工具）、伙伴页的「技能」「参考资料」「自动化」三节（`ui/partner-resources.js`），和 `attachment-reader.mjs`/`document-preview.mjs` 读取函数的可选上限；Main 的 `partnerChats`、`sidebarPartners`、`scheduleTidies` 对伙伴执行的自动化会话的取舍（自动化一节「由伙伴执行」）。
-- 跨 Main、worker、渲染层，新增四份持久化文件，并改变顶层会话的模型选择与记忆写入规则，属于 code-spec 深度。父任务与决定见 `.trellis/tasks/12-15-desktop-partner-group-chat/`、`12-15-desktop-partners/`。
+- 跨 Main、worker、渲染层，新增四份持久化文件，并改变顶层会话的模型选择与记忆写入规则，属于 code-spec 深度。父任务与决定见 `.trellis/tasks/archive/2026-12/12-15-desktop-partner-group-chat/`、`.trellis/tasks/archive/2026-12/12-15-desktop-partners/`。
 
 ### 2. Signatures
 

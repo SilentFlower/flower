@@ -5,7 +5,7 @@
 ### 1. Scope / Trigger
 
 - 触发：改动 `group-turns.mjs`、`groups.mjs`、`group-chat.mjs`，Main 的 `groupChat` 接线（`findOwner`、`laneRegistration`、`laneEntries`、`cancelSession`、`retireLanes`、群聊 IPC、`state().groups/group`、审批 prompt 的 `group`/`member`），worker 的【群聊】段（`groupPrompt`、`partnerProfile` 的 `group`、`submit` 的 `group.spoken`）、`request-history.mjs` 的 `spokenInput`、`ask-user.mjs` 的 `owner`，或渲染层 `ui/group-chat.js`、`ui/group-settings.js`、`ui/partner-settings.js` 的群行与「＋」菜单、`agentUI.thread` 的 `actions.view`。
-- 跨 Main、worker、渲染层，新增持久化（`workbench.groups`、`groups/<id>.json`）与一类不在会话列表里却会用工具的运行时会话，属于 code-spec 深度。决定见 `.trellis/tasks/12-15-desktop-group-chat/prd.md`（D1–D5）。
+- 跨 Main、worker、渲染层，新增持久化（`workbench.groups`、`groups/<id>.json`）与一类不在会话列表里却会用工具的运行时会话，属于 code-spec 深度。决定见 `.trellis/tasks/archive/2026-12/12-15-desktop-group-chat/prd.md`（D1–D5）。
 
 ### 2. Signatures
 

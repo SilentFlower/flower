@@ -5,7 +5,7 @@
 ### 1. Scope / Trigger
 
 - 触发：改动 `partner-delegation.mjs`，worker 的 `partnerProfile` 的 `delegates`/`delegated`、`authorize` 里 `ask_partner` 的挂载与往来记录的提示、工具、账本与用量归属、`submit` 的 `delegated`、`spokenTexts`、`stepWithNote`，`request-history.mjs` 的 `delegated`，Main 的 `delegateFrame`/`delegateRegistration`/`delegateOf`/`delegateOwner`/`delegateCall`/`cancelDelegation`/`settleDelegation`、会话的 `delegates`、`findOwner`、`memoryCall`、事件与推理的 `delegate` 转发、审批 `via`、`forgetSessions`、`remove-partner`、`delegation-history`/`stop-delegation`，`runtime-host.mjs` 的 `delegate`，或渲染层 `ui/partner-delegation.js`、`agent.js` 的 `actions.delegations`、`workspace-panel.js` 的 `delegate` 模式。
-- 跨 worker、Main、渲染层，新增一类不进侧栏却会用工具的会话（往来记录）与 `workbench.json` 字段，属于 code-spec 深度。决定见 `.trellis/tasks/12-17-desktop-partner-capabilities/prd.md`（D1）与 `12-17-desktop-partner-messaging/`。
+- 跨 worker、Main、渲染层，新增一类不进侧栏却会用工具的会话（往来记录）与 `workbench.json` 字段，属于 code-spec 深度。决定见 `.trellis/tasks/archive/2026-12/12-17-desktop-partner-capabilities/prd.md`（D1）与 `.trellis/tasks/archive/2026-12/12-17-desktop-partner-messaging/`。
 
 ### 2. Signatures
 

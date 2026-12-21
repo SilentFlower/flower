@@ -5,8 +5,8 @@
 ### 1. Scope / Trigger
 
 - 触发：改动 `group-turns.mjs` 的分工函数（`divisionInput`、`divisionPlan`、`stepInput`、`stepFiles`、`checkedDivision`、`createDivisionTool`、`divisionPrompt`），`groups.mjs` 的 `kind: "plan"` 条目与读回，`group-chat.mjs` 的 `leader`、`divide`、`editPlan`、`cancelPlan`、`startPlan`、`resolvePlan` 与 `rounds` 的 `division` / `plan` 两种轮次，worker 的 `nextDivisions` 与授权里的 `divisionGrant`，Main 的分工 IPC 与 lane 提交帧的 `plan` / `group.division`，或渲染层的计划卡、`#group-divide`、群设置页 `#group-leader`。
-- 在群聊之上新增一类只读的计划消息、一种持久化条目与 5 个 IPC，跨 Main、worker、渲染层，属于 code-spec 深度。决定见 `.trellis/tasks/12-15-desktop-group-division/prd.md`（D1–D3）。
-- 自动安排分工（`.trellis/tasks/12-16-desktop-group-auto-division/prd.md` D1–D4）：改动 `group-turns.mjs` 的 `judgePrompt`、`judgeInput`、`parseJudgement`，`group-chat.mjs` 的 `judging` 轮次、`judgeTurn`、`endDivision`、`discussPlan` 与群的 `autoDivide`，Main 的 `judgeDivision` 与 `discuss-group-plan`，或群设置 `#group-auto-divide-slot` 时同样适用。
+- 在群聊之上新增一类只读的计划消息、一种持久化条目与 5 个 IPC，跨 Main、worker、渲染层，属于 code-spec 深度。决定见 `.trellis/tasks/archive/2026-12/12-15-desktop-group-division/prd.md`（D1–D3）。
+- 自动安排分工（`.trellis/tasks/archive/2026-12/12-16-desktop-group-auto-division/prd.md` D1–D4）：改动 `group-turns.mjs` 的 `judgePrompt`、`judgeInput`、`parseJudgement`，`group-chat.mjs` 的 `judging` 轮次、`judgeTurn`、`endDivision`、`discussPlan` 与群的 `autoDivide`，Main 的 `judgeDivision` 与 `discuss-group-plan`，或群设置 `#group-auto-divide-slot` 时同样适用。
 
 ### 2. Signatures
 
