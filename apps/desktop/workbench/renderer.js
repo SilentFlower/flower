@@ -1699,13 +1699,19 @@ document.addEventListener("keyup", (event) => {
 	if (!name || document.querySelector("dialog[open]")) return;
 	shortcutActions[name]();
 });
-by("home-suggestions").addEventListener("click", (event) => {
-	const button = event.target.closest("[data-suggestion]");
-	if (!button || workbench.dataset.home !== "true") return;
+/**
+ * 把一段文字接在输入框已有内容之后（另起一行），光标移到末尾；首页建议与插件共用。
+ * @param {string} text 要加入的文字
+ * @returns {boolean} 是否已加入；超过输入框长度上限时不加入并提示
+ */
+function appendPrompt(text) {
 	const prompt = by("prompt");
+	const value = String(text ?? "");
+	if (!value) return false;
 	const separator = prompt.value && !prompt.value.endsWith("\n") ? "\n" : "";
-	const next = `${prompt.value}${separator}${button.dataset.suggestion}`;
-	if (next.length <= prompt.maxLength) {
+	const next = `${prompt.value}${separator}${value}`;
+	const fits = next.length <= prompt.maxLength;
+	if (fits) {
 		prompt.value = next;
 		prompt.setSelectionRange(next.length, next.length);
 		keepDraft(session, next, true);
@@ -1713,7 +1719,24 @@ by("home-suggestions").addEventListener("click", (event) => {
 		flowerUI.feedback(by("feedback"), "");
 	} else flowerUI.feedback(by("feedback"), "草稿已达长度上限，无法加入建议。", "error");
 	prompt.focus();
-});
+	return fits;
+}
+
+/**
+ * 把首页两个可替换视图位的数据交给视图模块（内容相同不重画）：建议区要知道有没有可用模型，标识区要知道伙伴与自定义标题。
+ * @returns {void}
+ */
+function refreshHomeViews() {
+	// 伙伴与内置标识区（partner-settings 的 paintHome）取法相同：草稿或当前会话的伙伴，按伙伴列表补全简介等资料。
+	const own = (state?.draft ?? state?.sessions.find(({ id }) => id === session))?.partner;
+	const partner = own ? (state.partners?.find((item) => item.id === own.id) ?? own) : null;
+	const title = by("empty-title");
+	window.flowerViews.refresh("home", {
+		connected: !state || Boolean(state.model && !state.modelSettings?.keyUnavailable),
+	});
+	window.flowerViews.refresh("empty", { partner, title: title.hidden ? "" : title.textContent });
+}
+window.addEventListener("flower-theme", refreshHomeViews);
 
 async function reloadHistory(id) {
 	if (!id || !state?.ready || state.draftIds?.includes(id)) return;
@@ -2028,6 +2051,7 @@ function update(next) {
 		renderRequests();
 	syncSend();
 	syncCompact();
+	refreshHomeViews();
 	if (
 		accepted ||
 		old !== session ||
@@ -4156,6 +4180,7 @@ window.flowerPlugins.activate({
 			}
 		},
 		cancelRun: (sessionId, requestId, runId) => void action(() => ui.cancel(sessionId, requestId, runId))(),
+		appendPrompt,
 	}),
 	components: Object.freeze({
 		element: flowerUI.element,

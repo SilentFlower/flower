@@ -67,6 +67,9 @@ async function attach() {
 
 try {
 	await boot();
+	// 还没有模型：首页建议上方显示「连接模型服务」卡片。
+	await page.locator("#home-suggestions .home-connect").waitFor();
+	assert.match(await page.locator("#home-suggestions .home-connect").innerText(), /连接模型服务/);
 	await by("new-session").press("Enter");
 	await page.waitForFunction(() => document.activeElement.id === "prompt");
 	assert.equal((await state()).sessions.length, 0);

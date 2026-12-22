@@ -8,7 +8,7 @@ import { chooseFolder } from "./workspace-chip.mjs";
 
 // UI 调整第 ③ 步体验项验收：发送键三态（输入为空且有运行时是停止、有字时排队、空输入回车不停止）、
 // 思考折叠为「思考 N 秒」（重启后只写「思考」）、步骤运行中计时并只列最近 5 行、旧轮次的消息操作悬停才显示、
-// 草稿跨重启保留（正式会话的草稿、新会话的草稿关窗前立即写入）。用法：verify-ui-pass-windows.mjs <EXE> <新证据目录> <Playwright>
+// 首页建议（随机 4 条、换一批、不再显示与撤销）、草稿跨重启保留（正式会话的草稿、新会话的草稿关窗前立即写入）。用法：verify-ui-pass-windows.mjs <EXE> <新证据目录> <Playwright>
 const [exeArg, evidenceArg, toolingArg] = process.argv.slice(2);
 assert(process.platform === "win32" && toolingArg, "用法：verify-ui-pass-windows.mjs <EXE> <新证据目录> <Playwright>");
 const executablePath = resolve(exeArg);
@@ -189,6 +189,25 @@ try {
 	await until(async () => (await opacity(older.locator(".assistant-head .copy-reply"))) === "1", "悬停后出现复制按钮");
 	await shot("actions-hover");
 	results.push("旧轮次回复的复制按钮平时透明、悬停这条回复时出现，最后一轮常显");
+
+	// 五、首页建议：随机 4 条，「换一批」换掉整批；已配模型时没有连接卡片；「不再显示」即停用首页建议，提示里可撤销。
+	await by("new-session").click();
+	const cards = page.locator('#home-suggestions [data-part="home-suggestion"]');
+	await until(async () => (await cards.count()) === 4, "首页四条建议");
+	assert.equal(await page.locator("#home-suggestions .home-connect").count(), 0);
+	const batch = await cards.allTextContents();
+	await page.locator("#home-suggestions").hover();
+	await page.getByRole("button", { name: "换一批", exact: true }).click();
+	const next = await cards.allTextContents();
+	assert.equal(next.filter((text) => batch.includes(text)).length, 0);
+	await shot("home-suggestions");
+	await page.getByRole("button", { name: "不再显示", exact: true }).click();
+	await until(async () => (await cards.count()) === 0, "不再显示后建议消失");
+	await page.locator("#toasts").getByRole("button", { name: "撤销" }).click();
+	await until(async () => (await cards.count()) === 4, "撤销后建议回来");
+	results.push("首页建议随机 4 条，「换一批」整批换掉，已配模型时无连接卡片；「不再显示」后消失，提示里撤销即恢复");
+	await page.locator("#sessions .session-row", { hasText: "体验项会话" }).first().click();
+	await until(async () => (await page.locator("#workbench").getAttribute("data-home")) === "false", "回到体验项会话");
 
 	// 二、草稿：正式会话与新会话各留一段，关窗后重启仍在（新会话的草稿不等防抖，关窗前立即写入）。
 	await by("prompt").fill("会话里没发的草稿");

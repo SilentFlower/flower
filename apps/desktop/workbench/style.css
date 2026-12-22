@@ -2002,12 +2002,59 @@ body:has(#web-mode-picker:popover-open) .web-mode-choice {
 /* 建议为一行四张的紧凑卡片：图标方块、标题与说明竖排，底色比输入框更淡，层级在其下；点击只填入输入框。
    首页编辑区变窄时依次排成两列、一列。 */
 .home-suggestions {
+	margin-top: 15px;
+}
+/* 首页建议区（内置插件 home 经视图替换提供）：连接卡片、悬停出现的「换一批」「不再显示」、四张建议卡。 */
+.home-view {
+	position: relative;
+	display: grid;
+	gap: 10px;
+}
+.home-connect {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 12px;
+	padding: 12px 14px;
+	border: 1px solid var(--line);
+	border-radius: var(--radius-xl);
+	background: var(--surface);
+}
+.home-connect-copy {
+	display: grid;
+	gap: 2px;
+	min-width: 0;
+}
+.home-connect-copy span {
+	color: var(--muted);
+	font-size: var(--text-s);
+}
+/* 悬停才出现的「换一批」「不再显示」浮在建议卡下方，不占版面；用内边距衔接，鼠标移过去时不离开建议区。 */
+.home-tools {
+	position: absolute;
+	inset-block-start: 100%;
+	inset-inline-end: 0;
+	display: flex;
+	gap: 2px;
+	padding-top: 4px;
+	opacity: 0;
+	transition: opacity var(--motion-fast) ease;
+}
+.home-view:is(:hover, :focus-within) .home-tools {
+	opacity: 1;
+}
+.home-tools .button {
+	min-height: var(--control-s);
+	padding: 0 8px;
+	color: var(--muted);
+	font-size: var(--text-s);
+}
+.home-suggestion-list {
 	display: grid;
 	grid-template-columns: repeat(4, minmax(0, 1fr));
 	gap: 10px;
-	margin-top: 15px;
 }
-.home-suggestions .button {
+.home-suggestion-list .button {
 	display: grid;
 	align-content: start;
 	justify-content: stretch;
@@ -2020,7 +2067,7 @@ body:has(#web-mode-picker:popover-open) .web-mode-choice {
 	color: var(--ink);
 	text-align: start;
 }
-.home-suggestions .button:not(:disabled):hover {
+.home-suggestion-list .button:not(:disabled):hover {
 	border-color: var(--edge);
 	background: var(--surface);
 }
@@ -2034,7 +2081,7 @@ body:has(#web-mode-picker:popover-open) .web-mode-choice {
 	background: var(--wash);
 	color: var(--ink);
 }
-.home-suggestions .button:not(:disabled):is(:hover, :focus-visible) .suggestion-icon {
+.home-suggestion-list .button:not(:disabled):is(:hover, :focus-visible) .suggestion-icon {
 	background: var(--accent-tint);
 	color: var(--accent);
 }
@@ -2042,7 +2089,7 @@ body:has(#web-mode-picker:popover-open) .web-mode-choice {
 	width: 15px;
 	height: 15px;
 }
-.home-suggestions strong {
+.home-suggestion-list strong {
 	font-size: var(--text-m);
 	font-weight: 600;
 }
@@ -2052,13 +2099,17 @@ body:has(#web-mode-picker:popover-open) .web-mode-choice {
 	line-height: 1.5;
 }
 @container (max-width: 759px) {
-	.home-suggestions {
+	.home-suggestion-list {
 		grid-template-columns: repeat(2, minmax(0, 1fr));
 	}
 }
 @container (max-width: 459px) {
-	.home-suggestions {
+	.home-suggestion-list {
 		grid-template-columns: minmax(0, 1fr);
+	}
+	.home-connect {
+		flex-direction: column;
+		align-items: stretch;
 	}
 }
 /* 首页输入框的工作区标签：药丸形，与权限芯片同高；没有工作区时为强调色虚线。 */
@@ -2912,6 +2963,13 @@ body:has(#workspace-menu:popover-open) .workspace-chip:not([data-empty]) {
 
 /* 插件悬浮层：铺满窗口但不拦点击，插件内容自己定位并接收点击。层级低于输入框的补全列表（4）、上下文详情与提示条，
    不挡这些普通弹层；原生 popover 与对话框在浏览器顶层，本来就在上面。 */
+/* 视图替换（ui/kernel/views.js）：外壳不参与排版；替换后视图位里的内置内容不显示（元素仍在，旧模块照常按 ID 写入）。 */
+.view-replacement {
+	display: contents;
+}
+.view-slot[data-view-replaced] > :not(.view-replacement) {
+	display: none;
+}
 .plugin-overlay {
 	position: fixed;
 	inset: 0;

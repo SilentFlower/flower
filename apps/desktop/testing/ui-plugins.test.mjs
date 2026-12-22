@@ -212,8 +212,12 @@ test("监听出错只记告警；插件存储带前缀；内核启动后才登�
 	assert.throws(() => plugins.registry("late", () => ({ dispose() {} })), /激活前/);
 });
 
-/** 用真实页面结构载入管理页模块与内置插件。@returns {object} 页面、内核与管理页入口 */
-function workbenchPage() {
+/**
+ * 用真实页面结构载入管理页模块与内置插件。
+ * @param {{actions?: object, components?: object}} [extra] 测试要用到的内核动作与公共部件
+ * @returns {object} 页面、内核与管理页入口
+ */
+function workbenchPage(extra = {}) {
 	const { window, document } = parseHTML(read("index.html"));
 	const store = new Map();
 	window.localStorage = {
@@ -231,13 +235,21 @@ function workbenchPage() {
 		"ui/kernel/plugins.js",
 		"ui/management.js",
 		"ui/kernel/slots.js",
+		"ui/kernel/views.js",
 		...builtins.map((id) => `ui/plugins/${id}/plugin.js`),
 	])
 		runInNewContext(read(path), scope);
 	const { flowerPlugins: plugins, flowerUI } = window;
 	plugins.activate({
 		...core,
-		components: { element: flowerUI.element, toggle: flowerUI.toggle, icon: flowerUI.icon, button: flowerUI.button },
+		actions: { ...core.actions, ...extra.actions },
+		components: {
+			element: flowerUI.element,
+			toggle: flowerUI.toggle,
+			icon: flowerUI.icon,
+			button: flowerUI.button,
+			...extra.components,
+		},
 	});
 	return { window, document, plugins, management: window.flowerManagement };
 }
@@ -408,4 +420,83 @@ test("输入框按钮、「+」菜单条目与悬浮层：按顺序插在内置�
 		assert.equal(document.querySelectorAll('[data-plugin="true"]').length, 0, "按钮、条目与分隔线都移除");
 		assert.equal(document.querySelector(".qa-badge"), null);
 	});
+});
+
+test("视图替换：首页建议由内置插件提供（4 条、换一批、点击追加、没有模型时显示连接卡片、不再显示可撤销）；插件可替换首页与标识区，出错的一层露出下一层", async () => {
+	const appended = [];
+	const opened = [];
+	const toasts = [];
+	const { window, document, plugins } = workbenchPage({
+		actions: { appendPrompt: (text) => appended.push(text) > 0, openSettings: (id) => opened.push(id) },
+		components: { toast: (text, options) => toasts.push([text, options]) },
+	});
+	const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+	const home = document.getElementById("home-suggestions");
+	const cards = () => [...home.querySelectorAll('[data-part="home-suggestion"]')].map((card) => card.textContent);
+	const tool = (label) => [...home.querySelectorAll(".home-tools .button")].find((node) => node.textContent === label);
+	assert.equal(cards().length, 4);
+	home.querySelector('[data-part="home-suggestion"]').click();
+	assert.equal(appended.length, 1);
+	assert.match(appended[0], /^请.+。$/);
+	// 换一批：建议池有 20 条，新的一批与刚显示的不重复。
+	const first = cards();
+	tool("换一批").click();
+	const second = cards();
+	assert.equal(second.length, 4);
+	assert.equal(second.filter((text) => first.includes(text)).length, 0);
+	// 没有可用模型：上方显示连接卡片，按钮去模型设置；这一批建议不变。
+	assert.equal(home.querySelector(".home-connect"), null);
+	window.flowerViews.refresh("home", { connected: false });
+	home.querySelector(".home-connect .button").click();
+	assert.deepEqual(opened, ["models"]);
+	assert.deepEqual(cards(), second);
+
+	plugins.define({
+		id: "qa-views",
+		name: "视图",
+		apply(ctx) {
+			const { element } = ctx.components;
+			ctx.views.replace({
+				view: "home",
+				render: ({ connected }) => element("p", "qa-home", connected ? "已连接" : "未连接"),
+			});
+			ctx.views.replace({ view: "empty", render: ({ partner }) => element("p", "qa-empty", partner?.name ?? "没有伙伴") });
+			ctx.views.replace({
+				view: "empty",
+				render() {
+					throw new Error("坏了");
+				},
+			});
+		},
+	});
+	assert.equal(home.querySelector(".qa-home").textContent, "未连接");
+	assert.equal(cards().length, 0);
+	const empty = document.getElementById("empty");
+	assert.equal(empty.dataset.viewReplaced, "true");
+	// 外层元素与内置内容留在原处（只是不显示），旧模块仍能按 ID 写入。
+	assert.ok(document.getElementById("home-wordmark"));
+	assert.equal(empty.querySelector(".qa-empty").textContent, "没有伙伴");
+	window.flowerViews.refresh("empty", { partner: { name: "小助手" }, title: "" });
+	assert.equal(empty.querySelector(".qa-empty").textContent, "小助手");
+	plugins.define({
+		id: "qa-login",
+		name: "登录页",
+		apply(ctx) {
+			ctx.views.replace({ view: "login", render: () => ctx.components.element("p") });
+		},
+	});
+	assert.match(plugins.list().find(({ id }) => id === "qa-login").error, /没有可替换的视图「login」/);
+	assert.equal(await plugins.setEnabled("qa-views", false), true);
+	assert.equal(empty.dataset.viewReplaced, undefined);
+	assert.equal(empty.querySelector(".view-replacement"), null);
+	assert.deepEqual(cards(), second);
+
+	// 不再显示：停用首页建议插件，提示里可以撤销。
+	tool("不再显示").click();
+	await settle();
+	assert.equal(cards().length, 0);
+	assert.equal(toasts.at(-1)[0], "已隐藏首页建议，可在「设置 › 插件」重新打开。");
+	toasts.at(-1)[1].action.run();
+	await settle();
+	assert.equal(cards().length, 4);
 });

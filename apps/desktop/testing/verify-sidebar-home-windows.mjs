@@ -291,7 +291,7 @@ try {
 	assert(brand.family.startsWith('"HarmonyOS Sans SC"'), brand.family);
 	assert.equal(brand.transform, "none");
 	assert(brand.loaded);
-	const cards = await page.locator("#home-suggestions .button").evaluateAll((nodes) =>
+	const cards = await page.locator('#home-suggestions [data-part="home-suggestion"]').evaluateAll((nodes) =>
 		nodes.map((node) => {
 			const rect = node.getBoundingClientRect();
 			return [Math.round(rect.x), Math.round(rect.y), node.querySelector(".suggestion-detail").textContent];
@@ -304,8 +304,9 @@ try {
 		JSON.stringify(cards),
 	);
 	assert(cards.every(([, , text]) => text));
-	await page.locator("#home-suggestions .button").first().click();
-	assert.match(await by("prompt").inputValue(), /^请浏览工作区/);
+	// 建议从 20 条里随机取 4 条，点击把这条的完整提问填入输入框。
+	await page.locator('#home-suggestions [data-part="home-suggestion"]').first().click();
+	assert.match(await by("prompt").inputValue(), /^请.+。$/);
 	assert.equal((await state()).sessions.length, 0);
 	await shot("首页-未选工作区");
 	results.push(`首页字标 ${brand.family.split(",")[0]}、无压缩；建议为一行四张卡片，点击只填入`);

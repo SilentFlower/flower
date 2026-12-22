@@ -277,12 +277,12 @@ try {
 	await page.screenshot({ path: join(evidence, "首次启动.png") });
 	await captureNative("首次启动-含系统标题栏.png");
 	const suggestions = page.locator("#home-suggestions");
-	assert.equal(await suggestions.getByRole("button").count(), 4);
+	const cards = suggestions.locator('[data-part="home-suggestion"]');
+	assert.equal(await cards.count(), 4);
 	await page.locator("#prompt").fill("保留这份草稿。");
-	const suggestion = suggestions.getByRole("button", { name: "浏览工作区" });
-	const addition = await suggestion.getAttribute("data-suggestion");
-	await suggestion.press("Enter");
-	assert.equal(await page.locator("#prompt").inputValue(), `保留这份草稿。\n${addition}`);
+	// 建议随机取自 20 条，填入的是这条的完整提问，接在草稿之后另起一行。
+	await cards.first().press("Enter");
+	assert.match(await page.locator("#prompt").inputValue(), /^保留这份草稿。\n请.+。$/);
 	assert.equal(await page.evaluate(() => document.activeElement.id), "prompt");
 	assert.equal(fixture.observations.model.length, 0);
 	assert.equal((await page.evaluate(() => window.flower.state())).selected, "");
@@ -290,7 +290,7 @@ try {
 	await page.locator("#prompt").fill("");
 	await current.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(660, 615));
 	await page.waitForFunction(() => innerWidth === 660);
-	assert(await suggestions.getByRole("button").last().isVisible());
+	assert(await cards.last().isVisible());
 	assert(await page.evaluate(() => document.documentElement.scrollWidth === innerWidth));
 	const narrowSidebar = await sidebarWidths();
 	assert(narrowSidebar.every(({ scrollWidth, clientWidth }) => scrollWidth <= clientWidth));

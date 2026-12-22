@@ -133,6 +133,11 @@ function trap() {
 							window.qaSelected = true;
 						},
 					});
+					// 视图替换：新对话的标识区换成插件内容，外层与内置元素留在原处。
+					ctx.views.replace({
+						view: "empty",
+						render: ({ partner }) => ctx.components.element("p", "qa-empty", partner ? partner.name : "验收标识"),
+					});
 					ctx.overlay.add({
 						id: "qa-overlay",
 						render(el) {
@@ -328,6 +333,12 @@ try {
 	assert.equal(await by("workbench").getAttribute("data-sidebar"), "collapsed");
 	await by("sidebar-toggle").click();
 	assert.match(await page.evaluate(() => document.getElementById("icon-target").innerHTML), /r="9"/);
+	// 回到新对话首页：标识区显示插件内容，内置字标仍在页面里但不显示。
+	await by("new-session").click();
+	await until(() => page.locator("#empty .qa-empty").isVisible(), "替换后的标识区");
+	assert.equal(await page.locator("#empty .qa-empty").textContent(), "验收标识");
+	assert.equal(await by("home-wordmark").isVisible(), false);
+	assert.equal(await by("home-wordmark").count(), 1);
 	await shot("composer-plugin");
 	// 输入框里有用户没发的内容时不提交、不覆盖。
 	await by("prompt").fill("用户还没发的草稿");
@@ -351,7 +362,10 @@ try {
 	await by("confirm-apply").click();
 	assert.equal(await again, true);
 	// 停用后输入框按钮、菜单条目、悬浮层与替换的图标都撤掉。
-	assert.equal(await page.locator('[data-id="qa-button"], [data-id="qa-item"], #qa-overlay-button').count(), 0);
+	assert.equal(
+		await page.locator('[data-id="qa-button"], [data-id="qa-item"], #qa-overlay-button, #empty .qa-empty').count(),
+		0,
+	);
 	assert.doesNotMatch(await page.evaluate(() => document.getElementById("icon-target").innerHTML), /r="9"/);
 	assert.equal((await settingsNav()).includes("qa-sample"), false);
 	assert.equal(await by("sidebar-qa-page").count(), 0);

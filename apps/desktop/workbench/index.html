@@ -84,6 +84,7 @@
 	<script src="./ui/model-icons.js" defer></script>
 	<script type="module" src="./ui/model-apis.mjs"></script>
 	<script src="./ui/kernel/slots.js" defer></script>
+	<script src="./ui/kernel/views.js" defer></script>
 	<script src="./ui/plugins/models/plugin.js" defer></script>
 	<script src="./ui/plugins/usage/plugin.js" defer></script>
 	<script src="./ui/plugins/appearance/plugin.js" defer></script>
@@ -101,6 +102,7 @@
 	<script src="./ui/plugins/extensions/plugin.js" defer></script>
 	<script src="./ui/plugins/partners/plugin.js" defer></script>
 	<script src="./ui/plugins/groups/plugin.js" defer></script>
+	<script src="./ui/plugins/home/plugin.js" defer></script>
 	<script src="./ui/plugins/panel-files/plugin.js" defer></script>
 	<script src="./ui/plugins/panel-git/plugin.js" defer></script>
 	<script src="./ui/plugins/panel-terminal/plugin.js" defer></script>
@@ -400,12 +402,7 @@
 					</div>
 					<p class="sr-only" id="input-hint">Enter 执行右侧操作，Shift + Enter 换行。</p>
 					<p id="feedback" class="feedback" role="status"></p>
-					<div class="home-suggestions" id="home-suggestions" data-part="home-suggestions" role="group" aria-label="任务建议（点击填入输入框）">
-						<button class="button" type="button" data-part="home-suggestion" data-suggestion="请浏览工作区，简要说明主要目录和文件的用途。"><span class="suggestion-icon"><svg class="icon" aria-hidden="true"><use href="#icon-folder"/></svg></span><strong>浏览工作区</strong><span class="suggestion-detail">说明主要目录和文件的用途</span></button>
-						<button class="button" type="button" data-part="home-suggestion" data-suggestion="请从工作区的相关文档中提炼待办，并标出已知的负责人和截止日期。"><span class="suggestion-icon"><svg class="icon" aria-hidden="true"><use href="#icon-checklist"/></svg></span><strong>提炼待办</strong><span class="suggestion-detail">从文档里找出待办、负责人和截止日期</span></button>
-						<button class="button" type="button" data-part="home-suggestion" data-suggestion="请检查工作簿，按合适的类别汇总数据，并说明总量和主要发现。"><span class="suggestion-icon"><svg class="icon" aria-hidden="true"><use href="#icon-table"/></svg></span><strong>汇总数据</strong><span class="suggestion-detail">按类别汇总工作簿，给出总量和发现</span></button>
-						<button class="button" type="button" data-part="home-suggestion" data-suggestion="请分析工作区中的工作簿，生成一份分析报告和汇总工作簿。"><span class="suggestion-icon"><svg class="icon" aria-hidden="true"><use href="#icon-report"/></svg></span><strong>生成分析报告</strong><span class="suggestion-detail">产出一份报告和一个汇总工作簿</span></button>
-					</div>
+					<div class="home-suggestions" id="home-suggestions" data-part="home-suggestions" role="group" aria-label="任务建议（点击填入输入框）"></div>
 				</div>
 			</div>
 			<section class="group-chat" id="group-chat" aria-label="群聊" hidden>
