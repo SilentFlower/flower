@@ -4,7 +4,7 @@
  * 失败则 rollback 恢复旧版。启用状态不在这里，由页面插件内核的停用名单负责。设计见任务 12-22-desktop-plugin-install。
  */
 import { randomBytes, randomUUID } from "node:crypto";
-import { createWriteStream } from "node:fs";
+import { createWriteStream, watch } from "node:fs";
 import { lstat, mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { dirname, extname, join } from "node:path";
 import { pipeline } from "node:stream/promises";
@@ -12,6 +12,7 @@ import { promisify } from "node:util";
 import yauzl from "yauzl";
 import {
 	compareVersions,
+	foldedConflict,
 	manifestLimit,
 	manifestName,
 	packageLimits,
@@ -113,27 +114,14 @@ async function packagePlan(zip) {
 			throw new PackageError(`插件包根目录里没有 ${manifestName}`);
 		prefix = `${top}/`;
 	}
-	// Windows 路径不分大小写：按折叠后的路径找重名，也找文件与目录同名的冲突。
-	const folded = new Map();
 	let total = 0;
 	const files = items.map(({ path, entry }) => {
-		const relative = path.slice(prefix.length);
-		const parts = relative.split("/");
-		for (let index = 0; index < parts.length; index++) {
-			const key = parts
-				.slice(0, index + 1)
-				.join("/")
-				.normalize("NFC")
-				.toUpperCase();
-			const kind = index === parts.length - 1 ? "file" : "directory";
-			const existing = folded.get(key);
-			if (existing && (existing !== kind || kind === "file"))
-				throw new PackageError(`插件包里的「${relative}」与其他文件重名（不区分大小写）`);
-			folded.set(key, kind);
-		}
 		total += entry.uncompressedSize;
-		return { path: relative, entry };
+		return { path: path.slice(prefix.length), entry };
 	});
+	// Windows 路径不分大小写：按折叠后的路径找重名，也找文件与目录同名的冲突（打包工具用同一条规则）。
+	const conflict = foldedConflict(files.map(({ path }) => path));
+	if (conflict) throw new PackageError(`插件包里的「${conflict}」与其他文件重名（不区分大小写）`);
 	if (files.length > packageLimits.files) throw new PackageError(`插件包里的文件超过 ${packageLimits.files} 个`);
 	if (total > packageLimits.total) throw new PackageError("插件包解压后超过 50 MB");
 	return files;
@@ -172,21 +160,67 @@ async function readManifest(root, builtins, files) {
 	}
 }
 
+/** 包内一个路径是否是普通文件且沿途没有链接。@param {string} root 插件目录 @param {string} relative 包内路径 @returns {Promise<boolean>} 是否可用 */
+async function regularFile(root, relative) {
+	let current = root;
+	let info;
+	for (const part of relative.split("/")) {
+		current = join(current, part);
+		info = await lstat(current).catch(() => undefined);
+		if (!info || info.isSymbolicLink()) return false;
+	}
+	return info.isFile();
+}
+
+/**
+ * 读出并校验开发文件夹里的清单。开发文件夹可能带着依赖与构建产物，不整目录遍历，只检查清单引用的文件。
+ * @param {string} path 开发文件夹 @param {Iterable<string>} builtins 内置插件 id @returns {Promise<object>} 清单
+ */
+async function readDevManifest(path, builtins) {
+	const info = await stat(path).catch(() => undefined);
+	if (!info?.isDirectory()) throw new PackageError("找不到文件夹");
+	if (!(await regularFile(path, manifestName))) throw new PackageError(`文件夹里没有 ${manifestName}`);
+	const text = await readFile(join(path, manifestName), "utf8");
+	let raw;
+	try {
+		raw = JSON.parse(text);
+	} catch {
+		// 交给清单校验给出统一的原因。
+	}
+	const themes = Array.isArray(raw?.themes) ? raw.themes : [];
+	const referenced = [
+		raw?.renderer,
+		...(Array.isArray(raw?.styles) ? raw.styles : []),
+		...themes.map((theme) => theme?.css),
+	];
+	const present = new Set();
+	for (const file of referenced)
+		if (typeof file === "string" && validPackagePath(file) && (await regularFile(path, file))) present.add(file);
+	try {
+		return parseManifest(text, { has: (file) => present.has(file), builtins });
+	} catch (error) {
+		throw new PackageError(error.message);
+	}
+}
+
 /**
  * 创建插件存储。
  * @param {object} options 选项
  * @param {string} options.directory 本机资料目录（local-workbench）
  * @param {Iterable<string>} [options.builtins] 内置插件 id，外部插件不能重名
  * @param {(entry: object) => void} [options.log] 运行日志
+ * @param {(plugin: object) => void} [options.onChange] 开发中的插件文件有变化（已去抖）时调用，参数是新的插件信息
  * @returns {object} 插件存储
  */
-export function createPluginStore({ directory, builtins = [], log = () => {} }) {
+export function createPluginStore({ directory, builtins = [], log = () => {}, onChange = () => {} }) {
 	const root = join(directory, "plugins");
 	const indexPath = join(root, indexName);
 	const markerPath = join(root, markerName);
 	const reserved = [...builtins];
 	// id → { id, version, install, installedAt, manifest?, error?, previous?: { version, install, manifest } }
 	const installed = new Map();
+	// 开发中的插件：id → { id, path, stamp, manifest?, error?, watcher?, debounce? }，文件留在原文件夹，不复制。
+	const developing = new Map();
 	const pending = new Map();
 	let queue = Promise.resolve();
 	// 入口文件暂时读不了（如被其他进程占用）时的原因：本次不加载、不清理、不改写，免得误删已装插件。
@@ -213,7 +247,84 @@ export function createPluginStore({ directory, builtins = [], log = () => {} }) 
 				installedAt,
 				...(previous && { previous: { version: previous.version, install: previous.install } }),
 			})),
+			dev: [...developing.values()].map(({ id, path }) => ({ id, path })),
 		});
+	}
+
+	// 开发中插件的地址标识每次重载都换，浏览器才会重新执行改过的代码。
+	const devStamp = () => `dev-${randomBytes(4).toString("hex")}`;
+
+	/** 重读开发文件夹的清单并换新标识；id 被改掉时按出错处理（要移除后重新加载）。@param {object} entry 开发中的插件 */
+	async function reread(entry) {
+		try {
+			const manifest = await readDevManifest(entry.path, reserved);
+			if (manifest.id !== entry.id) throw new PackageError(`清单里的 id 改成了「${manifest.id}」，请移除后重新加载`);
+			entry.manifest = manifest;
+			entry.error = undefined;
+		} catch (error) {
+			entry.manifest = undefined;
+			entry.error = error instanceof PackageError ? error.message : "插件文件读取失败";
+		}
+		entry.stamp = devStamp();
+	}
+
+	/**
+	 * 监视开发文件夹：依赖目录与点开头的文件不算；300 毫秒去抖后重读并通知页面。
+	 * 文件夹不在或监视出错（被删除、改名、网络盘断开）时每 2 秒查一次（单次定时，不重叠）：
+	 * 只在刚失去监视与重新监视上时各通知一次，一直建不起来时不反复重载；插件被移除后不再重试。
+	 * @param {object} entry 开发中的插件
+	 */
+	function observe(entry) {
+		const active = () => developing.get(entry.id) === entry;
+		const changed = () => {
+			clearTimeout(entry.debounce);
+			entry.debounce = setTimeout(async () => {
+				if (!active()) return;
+				await reread(entry);
+				if (active()) onChange(view(entry));
+			}, 300);
+		};
+		const attach = () => {
+			try {
+				entry.watcher = watch(entry.path, { recursive: true }, (_event, name) => {
+					const file = String(name ?? "").replaceAll("\\", "/");
+					if (/(^|\/)(node_modules|\.[^/]*)(\/|$)/.test(file)) return;
+					changed();
+				});
+				entry.watcher.on("error", () => {
+					entry.watcher?.close();
+					entry.watcher = undefined;
+					changed();
+					retry();
+				});
+				return true;
+			} catch (error) {
+				log({ category: "plugin-watch-failed", message: String(error?.message ?? error) });
+				return false;
+			}
+		};
+		const retry = () => {
+			if (entry.retry || !active()) return;
+			entry.retry = setTimeout(async () => {
+				const folder = await stat(entry.path).catch(() => undefined);
+				entry.retry = undefined;
+				// 查文件夹期间插件可能已被移除，或又排上了别的重试。
+				if (!active() || entry.retry || entry.watcher) return;
+				if (folder?.isDirectory() && attach()) changed();
+				else retry();
+			}, 2000);
+			entry.retry.unref?.();
+		};
+		if (!attach()) retry();
+	}
+
+	/** 停止监视开发文件夹。@param {object} entry 开发中的插件 */
+	function forsake(entry) {
+		clearTimeout(entry.debounce);
+		clearTimeout(entry.retry);
+		entry.retry = undefined;
+		entry.watcher?.close();
+		entry.watcher = undefined;
 	}
 
 	/** 尽力删除目录；Windows 下被占用删不掉的留给下次启动清理。@param {string} path 目录 */
@@ -225,9 +336,16 @@ export function createPluginStore({ directory, builtins = [], log = () => {} }) 
 		}
 	}
 
-	/** 给页面的插件信息。@param {object} entry 安装记录 @returns {object} 页面用的插件信息 */
-	function view({ id, version, install, manifest, error }) {
-		return { id, name: manifest?.name ?? id, version, stamp: install, ...(manifest ? { manifest } : { error }) };
+	/** 给页面的插件信息。@param {object} entry 安装或开发记录 @returns {object} 页面用的插件信息 */
+	function view({ id, version, install, manifest, error, path, stamp }) {
+		return {
+			id,
+			name: manifest?.name ?? id,
+			version: version ?? manifest?.version ?? "",
+			stamp: path ? stamp : install,
+			...(path && { dev: true, path }),
+			...(manifest ? { manifest } : { error }),
+		};
 	}
 
 	/** 放弃一次暂存的安装。@param {string} token prepare 返回的 token @returns {Promise<void>} */
@@ -236,12 +354,12 @@ export function createPluginStore({ directory, builtins = [], log = () => {} }) 
 		if (!item) return;
 		pending.delete(token);
 		clearTimeout(item.timer);
-		await remove(item.staging);
+		if (item.staging) await remove(item.staging);
 	}
 
 	/** 删除暂存目录、不被任何记录引用的安装目录与残留的临时文件。 */
 	async function cleanup() {
-		const staged = new Set([...pending.values()].map(({ staging }) => staging));
+		const staged = new Set([...pending.values()].map(({ staging }) => staging).filter(Boolean));
 		for (const name of await readdir(root)) {
 			const path = join(root, name);
 			if (name === indexName || name === markerName || name === `${indexName}.bad`) continue;
@@ -254,6 +372,21 @@ export function createPluginStore({ directory, builtins = [], log = () => {} }) 
 			for (const install of await readdir(path))
 				if (install !== entry.install && install !== entry.previous?.install) await remove(join(path, install));
 		}
+	}
+
+	/** 移除开发中的插件记录并停止监视（调用方已在串行队列里）。@param {string} id 插件 id @returns {Promise<boolean>} 是否加载过 */
+	async function dropDev(id) {
+		const entry = developing.get(id);
+		if (!entry) return false;
+		developing.delete(id);
+		try {
+			await save();
+		} catch (error) {
+			developing.set(id, entry);
+			throw error;
+		}
+		forsake(entry);
+		return true;
 	}
 
 	return Object.freeze({
@@ -325,6 +458,20 @@ export function createPluginStore({ directory, builtins = [], log = () => {} }) 
 									: "插件文件读取失败";
 				}
 			}
+			// 开发中插件的记录先读进来，下面写回入口文件时才不会把它们丢掉。
+			for (const raw of Array.isArray(index?.dev) ? index.dev : []) {
+				if (
+					!pluginIdPattern.test(raw?.id) ||
+					typeof raw.path !== "string" ||
+					installed.has(raw.id) ||
+					developing.has(raw.id)
+				)
+					continue;
+				const entry = { id: raw.id, path: raw.path };
+				await reread(entry);
+				developing.set(entry.id, entry);
+				observe(entry);
+			}
 			if (changed)
 				await save().catch((error) => log({ category: "plugin-index-failed", message: String(error?.message ?? error) }));
 			await cleanup().catch((error) =>
@@ -336,9 +483,9 @@ export function createPluginStore({ directory, builtins = [], log = () => {} }) 
 			return { safe, notices };
 		},
 
-		/** 已安装的插件（按 id 排列）。@returns {object[]} 页面用的插件信息 */
+		/** 已安装与开发中的插件（按 id 排列）。@returns {object[]} 页面用的插件信息 */
 		list() {
-			return [...installed.values()].sort((a, b) => (a.id < b.id ? -1 : 1)).map(view);
+			return [...installed.values(), ...developing.values()].sort((a, b) => (a.id < b.id ? -1 : 1)).map(view);
 		},
 
 		/**
@@ -347,7 +494,7 @@ export function createPluginStore({ directory, builtins = [], log = () => {} }) 
 		 */
 		resolve(id, stamp) {
 			const entry = installed.get(id);
-			if (!entry) return undefined;
+			if (!entry) return developing.get(id)?.path;
 			return folder(id, entry.previous && stamp === entry.previous.install ? entry.previous.install : entry.install);
 		},
 
@@ -375,6 +522,8 @@ export function createPluginStore({ directory, builtins = [], log = () => {} }) 
 				const manifest = await readManifest(staging, reserved, new Set(plan.map(({ path }) => path)));
 				const current = installed.get(manifest.id);
 				if (current?.previous) throw new PackageError("这个插件正在升级，请稍后再试");
+				if (developing.has(manifest.id))
+					throw new PackageError(`已加载同 id 的开发中插件（${developing.get(manifest.id).path}），先移除再安装`);
 				const order = current && compareVersions(manifest.version, current.version);
 				const token = randomUUID();
 				const timer = setTimeout(() => void cancel(token), stagingTtl);
@@ -409,6 +558,41 @@ export function createPluginStore({ directory, builtins = [], log = () => {} }) 
 		cancel,
 
 		/**
+		 * 校验开发文件夹，等用户确认后再加载（与安装同一个确认与提交流程，文件不复制）。
+		 * @param {string} path 开发文件夹 @returns {Promise<object>} 确认框要显示的摘要与 token
+		 */
+		async prepareDev(path) {
+			if (blocked) throw new Error(blocked);
+			let manifest;
+			try {
+				manifest = await readDevManifest(path, reserved);
+			} catch (error) {
+				throw new Error(error instanceof PackageError ? error.message : `无法读取文件夹：${error.message}`);
+			}
+			const current = installed.get(manifest.id);
+			if (current)
+				throw new Error(`已安装同 id 的插件「${current.manifest?.name ?? manifest.id}」，先卸载再加载开发中的版本`);
+			if (developing.has(manifest.id)) throw new Error(`已加载同 id 的开发中插件（${developing.get(manifest.id).path}）`);
+			const token = randomUUID();
+			const timer = setTimeout(() => void cancel(token), stagingTtl);
+			timer.unref?.();
+			pending.set(token, { path, manifest, timer });
+			return {
+				token,
+				id: manifest.id,
+				name: manifest.name,
+				version: manifest.version,
+				...(manifest.description && { description: manifest.description }),
+				...(manifest.publisher && { publisher: manifest.publisher }),
+				code: Boolean(manifest.renderer),
+				styles: manifest.styles.length,
+				themes: manifest.themes.length,
+				change: "develop",
+				path,
+			};
+		},
+
+		/**
 		 * 落盘：暂存目录改名为新的安装目录，入口文件记新安装，原安装挪进 previous（旧目录此时不删）。
 		 * @param {string} token prepare 返回的 token @returns {Promise<object>} 新安装的插件信息
 		 */
@@ -419,10 +603,23 @@ export function createPluginStore({ directory, builtins = [], log = () => {} }) 
 				pending.delete(token);
 				clearTimeout(item.timer);
 				const { manifest } = item;
+				if (item.path) {
+					if (installed.has(manifest.id) || developing.has(manifest.id)) throw new Error("同 id 的插件已经在用");
+					const entry = { id: manifest.id, path: item.path, stamp: devStamp(), manifest };
+					developing.set(entry.id, entry);
+					try {
+						await save();
+					} catch (error) {
+						developing.delete(entry.id);
+						throw new Error(`加载失败：${error.message}`);
+					}
+					observe(entry);
+					return view(entry);
+				}
 				const current = installed.get(manifest.id);
-				if (current?.previous) {
+				if (current?.previous || developing.has(manifest.id)) {
 					await remove(item.staging);
-					throw new Error("这个插件正在升级，请稍后再试");
+					throw new Error(current?.previous ? "这个插件正在升级，请稍后再试" : "已加载同 id 的开发中插件，先移除再安装");
 				}
 				const install = randomBytes(6).toString("hex");
 				const target = folder(manifest.id, install);
@@ -480,6 +677,10 @@ export function createPluginStore({ directory, builtins = [], log = () => {} }) 
 		 */
 		rollback(id) {
 			return serial(async () => {
+				if (developing.has(id)) {
+					await dropDev(id);
+					return undefined;
+				}
 				const entry = installed.get(id);
 				if (!entry) return undefined;
 				const restored = entry.previous && {
@@ -505,6 +706,8 @@ export function createPluginStore({ directory, builtins = [], log = () => {} }) 
 		/** 卸载：先改入口文件，再尽力删除目录。@param {string} id 插件 id @returns {Promise<boolean>} 是否装过 */
 		uninstall(id) {
 			return serial(async () => {
+				// 开发中的插件只移除记录，不动它的文件夹。
+				if (developing.has(id)) return dropDev(id);
 				const entry = installed.get(id);
 				if (!entry) return false;
 				installed.delete(id);
@@ -517,6 +720,11 @@ export function createPluginStore({ directory, builtins = [], log = () => {} }) 
 				await remove(join(root, id));
 				return true;
 			});
+		},
+
+		/** 停止监视全部开发文件夹（退出时调用）。@returns {void} */
+		close() {
+			for (const entry of developing.values()) forsake(entry);
 		},
 
 		/** 页面开始或结束加载外部插件：开始时写标记，结束时删除；启动时还在说明上次加载中途卡死或崩溃。@param {boolean} on 是否开始 @returns {Promise<void>} */

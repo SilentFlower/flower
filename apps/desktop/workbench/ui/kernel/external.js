@@ -50,6 +50,7 @@ window.flowerExternal = (() => {
 				id: entry.id,
 				name: entry.name,
 				version: entry.version,
+				dev: Boolean(entry.dev),
 				async load() {
 					if (entry.error) throw new Error(entry.error);
 					const { manifest } = entry;
@@ -108,6 +109,36 @@ window.flowerExternal = (() => {
 		}
 	}
 
+	// 开发重载：每个插件只留最新一次改动（排队期间又改了就跳过旧的）；重载失败期间记住原来选中的皮肤，恢复后换回。
+	const latest = new Map();
+	const heldSkins = new Map();
+
+	/**
+	 * 开发中的插件文件变了：换新地址标识重新定义（离开确认被取消时这次跳过，下次改动再重载）。
+	 * @param {object} entry 主进程给的新插件信息 @returns {Promise<void>}
+	 */
+	function changed(entry) {
+		latest.set(entry.id, entry);
+		return serial(async () => {
+			if (latest.get(entry.id) !== entry) return;
+			latest.delete(entry.id);
+			if (safe || !entries.get(entry.id)?.dev) return;
+			const skin = heldSkins.get(entry.id) ?? window.flowerTheme.skin;
+			if (!(await kernel.undefine(entry.id))) return;
+			await define(entry);
+			// 皮肤还没回来（清单写坏、入口出错）就先记着；期间用户换了别的皮肤则作废。
+			const theme = window.flowerTheme;
+			if (theme.skins.some((item) => item.id === skin)) {
+				heldSkins.delete(entry.id);
+				if (theme.skin === "flower") restoreSkin(skin);
+			} else if (skin !== "flower" && theme.skin === "flower") heldSkins.set(entry.id, skin);
+			else heldSkins.delete(entry.id);
+		});
+	}
+	window.flower.subscribe((message) => {
+		if (message?.kind === "plugin-changed") void changed(message.plugin);
+	});
+
 	/**
 	 * 加载全部外部插件（renderer.js 激活内置插件后调用一次）。
 	 * @param {{toast: (text: string, options?: object) => void}} options 提示
@@ -155,6 +186,11 @@ window.flowerExternal = (() => {
 				return { ok: false, error: message(error) };
 			}
 			const result = await define(installed);
+			// 开发中的插件出错也留着并继续监视，作者改好文件后自动重新加载；没有旧版本可恢复，也不用确认。
+			if (installed.dev)
+				return result.error
+					? { ok: true, enabled: false, warning: `加载失败（${result.error}），改好文件后会自动重新加载` }
+					: { ok: true, enabled: result.enabled };
 			if (result.error) {
 				await kernel.undefine(installed.id);
 				entries.delete(installed.id);
@@ -213,6 +249,9 @@ window.flowerExternal = (() => {
 			}
 			entries.delete(id);
 			kernel.forget(id);
+			// 移除后不再恢复它的皮肤、不再处理排着的重载（之后重新加载同 id 的插件从头开始）。
+			heldSkins.delete(id);
+			latest.delete(id);
 			const prefix = `flower.plugin.${id}.`;
 			for (let index = window.localStorage.length - 1; index >= 0; index--) {
 				const key = window.localStorage.key(index);
@@ -229,6 +268,10 @@ window.flowerExternal = (() => {
 		recover,
 		/** 选择插件包并校验，返回确认框用的摘要；取消选择为空。@returns {Promise<object | undefined>} 摘要 */
 		choose: () => host.install(),
+		/** 选择开发中的插件文件夹并校验，返回确认框用的摘要；确认后同样经 install 加载。@returns {Promise<object | undefined>} 摘要 */
+		develop: () => host.develop(),
+		/** 打开开发者工具（只在加载了开发中的插件时有效）。@returns {Promise<void>} */
+		devtools: () => host.devtools(),
 		/** 放弃确认框里的安装。@param {{token: string}} summary 摘要 @returns {Promise<void>} */
 		discard: (summary) => host.cancel(summary.token),
 		/** 本次是否为安全启动且还没恢复（没有加载外部插件）。 */

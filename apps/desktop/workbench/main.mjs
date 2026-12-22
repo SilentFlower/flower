@@ -335,6 +335,8 @@ export function launchWorkbench() {
 		directory,
 		builtins: readdirSync(fileURLToPath(new URL("./ui/plugins/", import.meta.url))),
 		log,
+		// 开发中的插件文件变了：页面用新的地址标识重载它。
+		onChange: (plugin) => send({ kind: "plugin-changed", plugin }),
 	});
 	let pluginStartup = { safe: false, notices: [] };
 	// 窗口外框需在创建窗口前同步读取，workbench.json 在页面加载后才读取，因此单独保存。
@@ -3387,6 +3389,18 @@ export function launchWorkbench() {
 		});
 		if (canceled || !filePaths[0]) return undefined;
 		return plugins.prepare(filePaths[0]);
+	});
+	handle("plugin-develop", async () => {
+		const { canceled, filePaths } = await dialog.showOpenDialog(window, {
+			title: "选择开发中的插件文件夹",
+			properties: ["openDirectory"],
+		});
+		if (canceled || !filePaths[0]) return undefined;
+		return plugins.prepareDev(filePaths[0]);
+	});
+	// 开发者工具只在加载了开发中的插件时提供，给插件作者看控制台与报错。
+	handle("plugins-devtools", () => {
+		if (plugins.list().some((plugin) => plugin.dev)) window.webContents.openDevTools({ mode: "detach" });
 	});
 	handle("plugin-install-commit", (token) => plugins.commit(String(token)));
 	handle("plugin-install-cancel", (token) => plugins.cancel(String(token)));
@@ -7400,6 +7414,7 @@ export function launchWorkbench() {
 		summaries.close();
 		tidies.close();
 		memory.close();
+		plugins.close();
 		clearTimeout(startupUpdate);
 		clearInterval(periodicUpdate);
 		host?.close();

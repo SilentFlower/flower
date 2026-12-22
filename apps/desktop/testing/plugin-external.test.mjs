@@ -77,6 +77,7 @@ function page({ listed = { safe: false, notices: [], plugins: [] }, stored = {},
 		recover: async () => calls.push(["recover"]),
 	};
 	const warnings = [];
+	const listeners = [];
 	const window = {
 		localStorage: {
 			getItem: (key) => store.get(key) ?? null,
@@ -89,7 +90,7 @@ function page({ listed = { safe: false, notices: [], plugins: [] }, stored = {},
 		},
 		addEventListener() {},
 		flowerTheme: theme,
-		flower: { plugins: host },
+		flower: { plugins: host, subscribe: (listener) => listeners.push(listener) },
 	};
 	const scope = {
 		window,
@@ -107,7 +108,22 @@ function page({ listed = { safe: false, notices: [], plugins: [] }, stored = {},
 	setup(plugins);
 	plugins.activate({ state: () => ({}), host: {}, actions: {}, components: {} });
 	const toasts = [];
-	return { plugins, external: window.flowerExternal, host, theme, skins, calls, store, document, warnings, toasts };
+	const push = (message) => {
+		for (const listener of listeners) listener(message);
+	};
+	return {
+		plugins,
+		external: window.flowerExternal,
+		host,
+		theme,
+		skins,
+		calls,
+		store,
+		document,
+		warnings,
+		toasts,
+		push,
+	};
 }
 
 /** 主进程给的插件信息：只有样式表与皮肤（单测里不加载入口模块）。 */
@@ -482,4 +498,85 @@ test("安全启动后在原页恢复：不重新加载页面，加载外部插�
 	assert.equal(theme.settled, 2);
 	await external.recover();
 	assert.equal(calls.filter(([name]) => name === "recover").length, 1, "已恢复后不再重复");
+});
+
+test("开发中的插件：文件变了按新标识重新定义、皮肤选择保持；首次加载出错也留着等改好；已安装的插件不受变化通知影响", async () => {
+	const dev = (stamp, fields = {}) => entry({ stamp, dev: true, path: "D:/dev/hello", ...fields });
+	const { external, plugins, host, push, theme } = page({
+		listed: { safe: false, notices: [], plugins: [dev("dev-00000001")] },
+	});
+	await external.start({ toast() {} });
+	assert.equal(plugins.list().find(({ id }) => id === "hello").external.dev, true);
+	theme.use("dusk");
+	push({ kind: "plugin-changed", plugin: dev("dev-00000002", { version: "1.0.1" }) });
+	await tick();
+	await tick();
+	await tick();
+	assert.equal(plugins.list().find(({ id }) => id === "hello").external.version, "1.0.1");
+	assert.equal(theme.registered.at(-1).css, "flower-plugin://hello/dev-00000002/dusk.css");
+	assert.equal(theme.skin, "dusk");
+	push({
+		kind: "plugin-changed",
+		plugin: dev("dev-00000003", { manifest: undefined, error: "flower-plugin.json 不是有效的 JSON" }),
+	});
+	await tick();
+	await tick();
+	await tick();
+	assert.equal(plugins.list().find(({ id }) => id === "hello").error, "flower-plugin.json 不是有效的 JSON");
+
+	host.next = { ...dev("dev-00000004"), id: "fresh", name: "新开发", manifest: undefined, error: "入口出错" };
+	assert.deepEqual(plain(await external.install({ token: "t1", id: "fresh" })), {
+		ok: true,
+		enabled: false,
+		warning: "加载失败（入口出错），改好文件后会自动重新加载",
+	});
+	assert.equal(plugins.list().find(({ id }) => id === "fresh").error, "入口出错", "出错的开发中插件留在列表里");
+
+	const installed = page({ listed: { safe: false, notices: [], plugins: [entry()] } });
+	await installed.external.start({ toast() {} });
+	installed.push({ kind: "plugin-changed", plugin: dev("dev-00000005", { version: "9.9.9" }) });
+	await tick();
+	await tick();
+	assert.equal(installed.plugins.list().find(({ id }) => id === "hello").external.version, "1.0.0");
+});
+
+test("开发重载：连续多次改动只重载最新一次；清单写坏期间记住选中的皮肤，修好后换回", async () => {
+	const dev = (stamp, fields = {}) => entry({ stamp, dev: true, path: "D:/dev/hello", ...fields });
+	const { external, plugins, push, theme, skins, host } = page({
+		listed: { safe: false, notices: [], plugins: [dev("dev-00000001")] },
+	});
+	await external.start({ toast() {} });
+	theme.use("dusk");
+	const before = skins.length;
+	push({ kind: "plugin-changed", plugin: dev("dev-00000002", { version: "1.0.1" }) });
+	push({ kind: "plugin-changed", plugin: dev("dev-00000003", { version: "1.0.2" }) });
+	push({ kind: "plugin-changed", plugin: dev("dev-00000004", { version: "1.0.3" }) });
+	for (let index = 0; index < 6; index++) await tick();
+	assert.equal(plugins.list().find(({ id }) => id === "hello").external.version, "1.0.3");
+	assert.equal(skins.length - before, 1, "排队期间的旧改动跳过，只激活了最新一次");
+	assert.deepEqual(
+		theme.registered.map(({ css }) => css),
+		["flower-plugin://hello/dev-00000004/dusk.css"],
+	);
+
+	push({
+		kind: "plugin-changed",
+		plugin: dev("dev-00000005", { manifest: undefined, error: "flower-plugin.json 不是有效的 JSON" }),
+	});
+	for (let index = 0; index < 4; index++) await tick();
+	assert.equal(theme.skin, "flower");
+	push({ kind: "plugin-changed", plugin: dev("dev-00000006") });
+	for (let index = 0; index < 4; index++) await tick();
+	assert.equal(theme.skin, "dusk", "清单修好后换回原来选中的皮肤");
+
+	// 清单写坏时移除：待恢复的皮肤一起作废，重新加载同 id 的插件后不会自动换回。
+	push({ kind: "plugin-changed", plugin: dev("dev-00000007", { manifest: undefined, error: "坏了" }) });
+	for (let index = 0; index < 4; index++) await tick();
+	assert.equal(theme.skin, "flower");
+	assert.deepEqual(plain(await external.uninstall("hello")), { ok: true });
+	host.next = dev("dev-00000008");
+	await external.install({ token: "t1", id: "hello" });
+	push({ kind: "plugin-changed", plugin: dev("dev-00000009") });
+	for (let index = 0; index < 4; index++) await tick();
+	assert.equal(theme.skin, "flower");
 });

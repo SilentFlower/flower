@@ -50,6 +50,29 @@ export function validPackagePath(path) {
 }
 
 /**
+ * 按 Windows 的规则（不分大小写）找包内重名：两个文件折叠后同名，或文件与目录同名。安装与打包共用。
+ * @param {Iterable<string>} paths 包内文件路径 @returns {string | undefined} 第一个冲突的路径
+ */
+export function foldedConflict(paths) {
+	const folded = new Map();
+	for (const path of paths) {
+		const parts = path.split("/");
+		for (let index = 0; index < parts.length; index++) {
+			const key = parts
+				.slice(0, index + 1)
+				.join("/")
+				.normalize("NFC")
+				.toUpperCase();
+			const kind = index === parts.length - 1 ? "file" : "directory";
+			const existing = folded.get(key);
+			if (existing && (existing !== kind || kind === "file")) return path;
+			folded.set(key, kind);
+		}
+	}
+	return undefined;
+}
+
+/**
  * 插件要求的接口版本与宿主是否兼容：主版本相同、次版本不高于宿主。
  * @param {string} wanted 清单里的 flower 字段 @param {string} [host] 宿主接口版本 @returns {string | undefined} 不兼容时的原因
  */

@@ -1,0 +1,130 @@
+# Flower 插件作者手册
+
+插件接口 **1.0**。这份手册是插件接口的唯一说明：清单字段、`ctx` 上的接口、可用的变量与标记、生命周期和限制。写插件时以这里和 `node flower-plugin.mjs list …` 的输出为准，不以 Flower 源码里的内部写法为准。
+
+## 能做什么
+
+| 想做的事 | 用什么 |
+| --- | --- |
+| 换一套配色、字号、圆角、布局 | 清单里的 `themes`（皮肤），或代码里 `ctx.theme.register` |
+| 改 Flower 自带界面的样子 | 皮肤样式表或插件样式表，只按 `data-region`、`data-part` 标记选元素 |
+| 换图标 | 皮肤的 `icons`，或 `ctx.icons.replace` |
+| 加设置页、整页、侧栏入口、右栏页签 | `ctx.settings.add`、`ctx.pages.add`、`ctx.sidebar.add`、`ctx.panel.add` |
+| 在输入框加按钮、在「+」菜单加条目 | `ctx.composer.addButton`、`ctx.composer.addMenuItem` |
+| 浮在界面上的挂件 | `ctx.overlay.add` |
+| 换掉首页建议、新对话标识、会话行、消息署名 | `ctx.views.replace` |
+| 发消息、打开会话或页面、往输入框里加字 | `ctx.actions` |
+
+做不到的：替换整条消息的渲染或整个输入框；改登录、权限审批和会话运行这些核心部分；页面直接加载远程脚本、图片或请求远程接口；用内联 `<style>` 或 `style="…"` 属性。
+
+扩展点之外直接改页面元素（按 Flower 的类名或 ID 取元素、改结构）属于**后门**：能用，但 Flower 升级后可能失效，要自己维护。`check` 会把这类写法列为提醒。
+
+## 插件包与清单
+
+插件是一个文件夹，根目录放 `flower-plugin.json`；发给别人时用 `pack` 打成 `.flower-plugin`（zip）。
+
+```json
+{
+	"id": "hello",
+	"name": "你好插件",
+	"version": "1.0.0",
+	"description": "一句话说明",
+	"publisher": "发布者",
+	"flower": "1.0",
+	"renderer": "ui.mjs",
+	"styles": ["ui.css"],
+	"themes": [{ "id": "hello-dusk", "name": "暮色", "tokens": { "light": {}, "dark": {} }, "css": "dusk.css", "icons": {} }]
+}
+```
+
+| 字段 | 说明 |
+| --- | --- |
+| `id` | 小写字母、数字与连字符，最长 40；不能与内置插件重名。也是你自己的类名、变量名前缀 |
+| `name` | 显示名，最长 40 |
+| `version` | 三段数字 `x.y.z`。同一 `id` 装更高版本即升级 |
+| `flower` | 需要的插件接口版本 `主.次`：主版本须与 Flower 相同、次版本不高于 Flower |
+| `renderer` | 可选。入口模块（`.mjs` 或 `.js`），导出 `activate(ctx)` |
+| `styles` | 可选。插件启用期间始终加载的样式表 |
+| `themes` | 可选。不需要代码的皮肤：`tokens.light`/`tokens.dark` 只认公开变量，`css` 是皮肤样式表，`icons` 是「图标名: SVG 文本」 |
+
+至少要有 `renderer`、`styles`、`themes` 中的一样。清单里出现其他字段会被拒绝。
+
+限额：最多 2000 个文件，合计 50 MB，单文件 20 MB。文件名不能有 `# % < > : " \ | ? *`、不能以点或空格结尾，不能有链接。点开头的文件和 `node_modules` 不打进包。
+
+## 入口与 ctx
+
+```js
+import { helper } from "./lib/helper.mjs"; // 包内相对路径照常 import
+
+export function activate(ctx) {
+	ctx.settings.add({ … });
+	return () => { /* 可选：停用时收尾 */ };
+}
+```
+
+- `activate` 必须**同步**完成：返回 Promise 会按加载失败处理。需要异步准备的，先同步登记，再在回调里更新内容。
+- 经 `ctx` 登记的一切（页面、按钮、监听、皮肤、样式表）在停用、升级、卸载时自动撤下；直接改过的页面元素要靠返回的收尾函数自己还原。
+- 加载超过 5 秒或抛错只影响你的插件，「插件」页会显示原因。
+- 包内的图片、字体等资源用 `new URL("./icon.svg", import.meta.url)` 取地址。
+
+### 稳定接口
+
+| 接口 | 说明 |
+| --- | --- |
+| `ctx.id` | 插件 id |
+| `ctx.settings.add({ id, title, icon, group, order, mount })` | 设置页。`group` 为 `"main"` 或 `"system"`；`mount(pane)` 往 `pane` 里放内容，返回 `{ dirty?, dispose? }`：`dirty()` 返回真表示有未保存的修改，离开、停用、升级前会先问用户 |
+| `ctx.pages.add({ id, title, mount })` | 整页，`mount` 同上；配合 `ctx.sidebar.add({ page })` 或 `ctx.actions.openPage(id)` 打开 |
+| `ctx.sidebar.add({ id, title, icon, order, page?, onClick? })` | 侧栏入口，指向整页或自己处理点击 |
+| `ctx.panel.add({ id, title, icon, order, mount })` | 右栏页签。`mount(el)` 返回 `{ show(context), hide(), release?(), dispose? }`：可见时调 `show`、看不见时调 `hide`；`release()` 返回 `false` 可拦住切走 |
+| `ctx.composer.addButton({ id, title, icon, side, order, onClick })` | 主会话输入框里的图标按钮，`side` 为 `"start"`（默认）或 `"end"`；也可用 `render(el)` 自己画 |
+| `ctx.composer.addMenuItem({ id, label, icon, order, onSelect })` | 「+」菜单条目，排在分隔线之后 |
+| `ctx.overlay.add({ id, render(el) })` | 铺满窗口、不拦点击的悬浮层，内容自己定位 |
+| `ctx.views.replace({ view, render(data) })` | 替换视图：`home`（首页建议，`{ connected }`）、`empty`（新对话标识，`{ partner, title }`）、`session-row`（会话行内容，`{ id, title, pinned, archived, active, … }`）、`message-header`（消息署名，`{ author }`）。`render` 返回一个元素；后登记的生效，出错时露出下一层 |
+| `ctx.theme.register({ id, name, tokens, css?, icons? })` | 登记皮肤，在外观页「皮肤」里选用 |
+| `ctx.icons.replace(name, svg)` | 替换一个图标（`list icons` 查名字；SVG 要求见「样式与皮肤」） |
+| `ctx.styles.add(href)` | 动态加一张样式表（一般用清单里的 `styles` 即可） |
+| `ctx.on(event, fn)` | 订阅事件：`theme`（换肤或深浅变化）、`navigate`（打开的设置页或整页 id）、`session`（切换到的会话 id）、`plugins`（插件列表变化） |
+| `ctx.storage.get(name)`、`set(name, value)`、`remove(name)` | 本插件的本机存储，值存成 JSON；没存过时 `get` 返回 `null`；卸载时清除 |
+| `ctx.actions.openSession(id)`、`newSession()`、`openSettings(id)`、`openPage(id)`、`openPanel(id, context)` | 打开会话、新会话、设置页、整页、右栏页签 |
+| `ctx.actions.appendPrompt(text)` | 把文字接在输入框内容之后，超长时返回 `false` |
+| `ctx.actions.submit(text)` | 像用户一样发送，返回 `Promise<boolean>`（要 `await`）；输入框里有没发的内容、没有工作区或模型时为 `false` |
+| `ctx.components.element(tag, className, text)`、`button(text, onClick, variant)`、`icon(name)`、`toggle(label, checked)` | 与 Flower 一致的元素、按钮、图标与开关 |
+| `ctx.components.confirm(title, detail, apply, danger)`、`choose(title, detail, { apply, alternate })`、`toast(text, { tone, action })` | 确认框、三选框与提示条 |
+
+`ctx.state()`、`ctx.host` 与 `ctx.on("state" | "push")` 交出的是 Flower 内部数据，字段随版本变化，属于后门。
+
+## 样式与皮肤
+
+- **选元素**：改 Flower 的界面只用 `[data-region="…"]`、`[data-part="…"]`，可配合 `[data-id]`、`[data-role]` 与元素名；深浅用 `:root[data-scheme="dark"]`。`list markers` 查可用标记。
+- **你自己的元素**：类名、ID 与自定义变量以 `<id>-` 开头（如 `.hello-card`、`--hello-gap`），不会与 Flower 冲突。
+- **变量**：颜色、字号、圆角、间距、布局用公开变量 `var(--canvas)` 等，`list tokens` 查清单与说明。用户在外观里改的强调色总在最上层。
+- **皮肤**：`tokens` 分 `light`、`dark` 两套；浅色代码区要连同 `--code-scheme: light` 一起写。皮肤样式表排在所有样式表最后。同一时间只生效一款皮肤；插件的 `styles` 不管选哪款皮肤都在。
+- **图标**：SVG 根元素要带 `xmlns="http://www.w3.org/2000/svg"` 与 `viewBox`，只用 `path`、`circle`、`g` 等图形元素，不能有 `style` 属性、事件属性与外部链接，否则不替换。
+- **限制**：不能用 `<style>` 元素和 `style="…"` 属性；代码里改样式用 `element.style.xxx = …` 或切换自己的类名。包里所有 `.css`（含 `@import` 引入的）都按上面的规则检查。
+
+## 生命周期
+
+| 时机 | 发生什么 |
+| --- | --- |
+| 安装 | 用户确认后立即启用，调用 `activate` |
+| 停用 | 撤下全部登记、调用收尾函数；入口模块不会再执行，直到重新启用 |
+| 升级 | 撤下旧版本，加载新版本；新版本出错时自动恢复旧版本。选中的皮肤保持 |
+| 卸载 | 撤下全部登记，删除插件文件与 `ctx.storage` 里的数据 |
+| 启动时卡死或崩溃 | 下次启动跳过所有外部插件（安全启动），用户可在「插件」页恢复 |
+
+## 安全与信任
+
+插件的界面代码与 Flower 界面在同一环境运行，能做用户在界面上能做的一切，包括读写工作区文件、执行终端命令、批准操作。安装确认框会如实告诉用户，并标「未验证」。只做插件说明里写明的事；不要读取与插件用途无关的会话或文件。
+
+## 开发流程
+
+1. 从 `examples/hello` 复制一份，改 `id`、`name`、类名前缀与皮肤 id。
+2. Flower「设置 → 插件 → 加载开发中的插件…」选这个文件夹（文件不复制，标「开发中」）。改文件后约 1 秒自动重新加载；出错时「插件」页显示原因，改好后自动恢复。「打开开发者工具」看控制台。
+3. `node flower-plugin.mjs check <文件夹>`：清单、样式与脚本检查，有错误时不能打包。
+4. `node flower-plugin.mjs pack <文件夹>`：打出 `<id>-<version>.flower-plugin`，发给别人在「安装插件…」里安装。发新内容时升 `version`。
+
+```text
+node flower-plugin.mjs check <插件文件夹>
+node flower-plugin.mjs pack <插件文件夹> [输出文件]
+node flower-plugin.mjs list tokens|markers|icons|views
+```

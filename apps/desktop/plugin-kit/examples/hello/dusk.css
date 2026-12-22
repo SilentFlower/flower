@@ -1,0 +1,12 @@
+/* 「暮色」皮肤样式表：改 Flower 自己的界面只按公开的区域与部件标记选元素（node flower-plugin.mjs list markers），不用内部类名。 */
+[data-region="sidebar"] [data-part="session-row"] {
+	border-radius: var(--radius-l);
+}
+
+[data-region="composer"] {
+	box-shadow: 0 4px 18px rgb(80 50 20 / 8%);
+}
+
+:root[data-scheme="dark"] [data-region="composer"] {
+	box-shadow: none;
+}

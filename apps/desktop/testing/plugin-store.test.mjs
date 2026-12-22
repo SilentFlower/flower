@@ -303,3 +303,170 @@ test("入口文件暂时读不了（不是内容坏了）：保留全部安装�
 		[{ id: "hello", current: stamp }],
 	);
 });
+
+/** 等到条件成立（文件监视是异步的）。@param {() => unknown} check 条件 @param {string} label 说明 @returns {Promise<void>} */
+async function waitFor(check, label, timeout = 4000) {
+	const end = Date.now() + timeout;
+	while (!check()) {
+		if (Date.now() > end) throw new Error(`等待超时：${label}`);
+		await new Promise((resolve) => setTimeout(resolve, 30));
+	}
+}
+
+test("开发中的插件：从文件夹加载不复制，只查清单引用的文件；改文件去抖后换标识通知页面，依赖与点开头的目录不算", async (context) => {
+	const { base, root, open, pack } = await fixture(context);
+	const changes = [];
+	const store = createPluginStore({
+		directory: join(base, "local-workbench"),
+		builtins: ["plugins"],
+		onChange: (plugin) => changes.push(plugin),
+	});
+	context.after(() => store.close());
+	await store.start();
+	const dev = join(base, "dev");
+	await mkdir(join(dev, "lib"), { recursive: true });
+	await writeFile(join(dev, "flower-plugin.json"), manifest({ id: "devy", name: "开发中" }));
+	await writeFile(join(dev, "ui.mjs"), "export function activate() {}");
+	// 带着大量依赖文件也不整目录遍历。
+	await mkdir(join(dev, "node_modules", "big"), { recursive: true });
+	for (let index = 0; index < 2100; index++) await writeFile(join(dev, "node_modules", "big", `${index}.js`), "");
+	await assert.rejects(store.prepareDev(join(base, "missing")), /找不到文件夹/);
+	await assert.rejects(store.prepareDev(base), /没有 flower-plugin.json/);
+	const summary = await store.prepareDev(dev);
+	assert.equal(summary.change, "develop");
+	assert.equal(summary.path, dev);
+	const loaded = await store.commit(summary.token);
+	assert.equal(loaded.dev, true);
+	assert.match(loaded.stamp, /^dev-[a-f0-9]{8}$/);
+	assert.equal(store.resolve("devy", "anything"), dev);
+	assert.equal((await servePluginFile(store, `flower-plugin://devy/${loaded.stamp}/ui.mjs`)).status, 200);
+	assert.equal(await exists(join(root, "devy")), false, "文件不复制进资料目录");
+	await assert.rejects(store.prepareDev(dev), /已加载同 id/);
+	await assert.rejects(store.prepare(await pack({ id: "devy" })), /已加载同 id 的开发中插件.*先移除再安装/);
+
+	await writeFile(join(dev, "lib", "text.mjs"), "export const a = 1;");
+	await waitFor(() => changes.length === 1, "改文件后通知");
+	assert.notEqual(changes[0].stamp, loaded.stamp);
+	assert.equal(changes[0].manifest.id, "devy");
+	await writeFile(join(dev, "node_modules", "big", "0.js"), "x");
+	await mkdir(join(dev, ".git"), { recursive: true });
+	await writeFile(join(dev, ".git", "HEAD"), "x");
+	await new Promise((resolve) => setTimeout(resolve, 700));
+	assert.equal(changes.length, 1, "依赖与点开头目录的变化不重载");
+
+	await writeFile(join(dev, "flower-plugin.json"), "{坏");
+	await waitFor(() => changes.length === 2, "清单写坏后通知");
+	assert.equal(changes[1].error, "flower-plugin.json 不是有效的 JSON");
+	await writeFile(join(dev, "flower-plugin.json"), manifest({ id: "devy", name: "开发中", version: "1.0.1" }));
+	await waitFor(() => changes.length === 3, "清单修好后通知");
+	assert.equal(changes[2].version, "1.0.1");
+	assert.equal(changes[2].error, undefined);
+	await writeFile(join(dev, "flower-plugin.json"), manifest({ id: "renamed", name: "开发中" }));
+	await waitFor(() => changes.length === 4, "改 id 后通知");
+	assert.match(changes[3].error, /id 改成了「renamed」/);
+	await writeFile(join(dev, "flower-plugin.json"), manifest({ id: "devy", name: "开发中" }));
+	await waitFor(() => changes.length === 5, "改回 id 后通知");
+	store.close();
+
+	// 重启后仍加载；文件夹没了标出原因；移除只去掉记录，不删文件夹。
+	const again = open();
+	context.after(() => again.close());
+	await again.start();
+	assert.deepEqual(
+		again.list().map(({ id, dev: flag, path }) => ({ id, flag, path })),
+		[{ id: "devy", flag: true, path: dev }],
+	);
+	assert.equal(await again.uninstall("devy"), true);
+	assert.equal(await exists(join(dev, "flower-plugin.json")), true);
+	assert.deepEqual(again.list(), []);
+	const gone = await again.prepareDev(dev);
+	await again.commit(gone.token);
+	again.close();
+	await rm(dev, { recursive: true });
+	const missing = open();
+	context.after(() => missing.close());
+	await missing.start();
+	assert.equal(missing.list()[0].error, "找不到文件夹");
+});
+
+test("升级中途退出后的恢复不丢开发中插件的记录（连续重启两次都在）；文件夹不在时等它回来再监视", async (context) => {
+	const { base, open, pack } = await fixture(context);
+	const changes = [];
+	const make = () =>
+		createPluginStore({
+			directory: join(base, "local-workbench"),
+			builtins: ["plugins"],
+			onChange: (plugin) => changes.push(plugin),
+		});
+	const store = make();
+	context.after(() => store.close());
+	await store.start();
+	const dev = join(base, "dev");
+	await mkdir(dev);
+	await writeFile(join(dev, "flower-plugin.json"), manifest({ id: "devy", name: "开发中" }));
+	await writeFile(join(dev, "ui.mjs"), "export function activate() {}");
+	await store.commit((await store.prepareDev(dev)).token);
+	await store.commit((await store.prepare(await pack())).token);
+	await store.finalize("hello");
+	// 升级提交了但没确认就退出：下次启动恢复旧版本并写回入口文件。
+	await store.commit((await store.prepare(await pack({ version: "2.0.0" }))).token);
+	store.close();
+	for (const round of [1, 2]) {
+		const again = open();
+		await again.start();
+		assert.deepEqual(
+			again.list().map(({ id, version }) => `${id}@${version}`),
+			["devy@1.0.0", "hello@1.0.0"],
+			`第 ${round} 次重启`,
+		);
+		again.close();
+	}
+
+	await rm(dev, { recursive: true });
+	const waiting = make();
+	context.after(() => waiting.close());
+	await waiting.start();
+	assert.equal(waiting.list().find(({ id }) => id === "devy").error, "找不到文件夹");
+	await mkdir(dev);
+	await writeFile(join(dev, "ui.mjs"), "export function activate() {}");
+	await writeFile(join(dev, "flower-plugin.json"), manifest({ id: "devy", name: "开发中" }));
+	await waitFor(
+		() => changes.some((plugin) => plugin.id === "devy" && !plugin.error),
+		"文件夹回来后重新监视并重载",
+		6000,
+	);
+	const count = changes.length;
+	await writeFile(join(dev, "ui.mjs"), "export function activate() { return () => {}; }");
+	await waitFor(() => changes.length > count, "恢复监视后改文件照常重载");
+});
+
+test("文件夹一直不在时不反复通知页面；移除后即使文件夹回来也不再监视", async (context) => {
+	const { base } = await fixture(context);
+	const changes = [];
+	const make = () =>
+		createPluginStore({
+			directory: join(base, "local-workbench"),
+			builtins: ["plugins"],
+			onChange: (plugin) => changes.push(plugin),
+		});
+	const store = make();
+	context.after(() => store.close());
+	await store.start();
+	const dev = join(base, "dev");
+	await mkdir(dev);
+	await writeFile(join(dev, "flower-plugin.json"), manifest({ id: "devy", name: "开发中" }));
+	await writeFile(join(dev, "ui.mjs"), "export function activate() {}");
+	await store.commit((await store.prepareDev(dev)).token);
+	store.close();
+	await rm(dev, { recursive: true });
+	const waiting = make();
+	context.after(() => waiting.close());
+	await waiting.start();
+	await new Promise((resolve) => setTimeout(resolve, 4500));
+	assert.equal(changes.length, 0, "文件夹不在期间不重复通知");
+	assert.equal(await waiting.uninstall("devy"), true);
+	await mkdir(dev);
+	await writeFile(join(dev, "flower-plugin.json"), manifest({ id: "devy", name: "开发中" }));
+	await new Promise((resolve) => setTimeout(resolve, 2600));
+	assert.equal(changes.length, 0, "移除后不再监视");
+});

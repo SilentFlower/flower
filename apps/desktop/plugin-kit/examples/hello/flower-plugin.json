@@ -1,0 +1,21 @@
+{
+	"id": "hello",
+	"name": "你好插件",
+	"version": "1.0.0",
+	"description": "示例：设置页、输入框按钮、「+」菜单条目与一款皮肤。",
+	"publisher": "Flower",
+	"flower": "1.0",
+	"renderer": "ui.mjs",
+	"styles": ["ui.css"],
+	"themes": [
+		{
+			"id": "hello-dusk",
+			"name": "暮色",
+			"tokens": {
+				"light": { "--canvas": "#f6f1ea", "--sidebar": "#efe8de", "--accent": "#b4532a", "--on-accent": "#ffffff" },
+				"dark": { "--canvas": "#211d19", "--sidebar": "#1a1714", "--accent": "#e0855c", "--on-accent": "#ffffff" }
+			},
+			"css": "dusk.css"
+		}
+	]
+}

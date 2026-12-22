@@ -13,8 +13,9 @@ window.flowerPlugins.define({
 			upgrade: (s) => `把「${s.name}」从 ${s.current} 升级到 ${s.version}？`,
 			downgrade: (s) => `把「${s.name}」换成较旧的 ${s.version}？`,
 			reinstall: (s) => `重新安装「${s.name}」${s.version}？`,
+			develop: (s) => `加载开发中的插件「${s.name}」？`,
 		};
-		const applies = { install: "安装", upgrade: "升级", downgrade: "换成旧版本", reinstall: "重新安装" };
+		const applies = { install: "安装", upgrade: "升级", downgrade: "换成旧版本", reinstall: "重新安装", develop: "加载" };
 
 		/** 安装确认框的说明：来源、内容与它能做什么。@param {object} s 主进程给的安装摘要 @returns {string} 多行说明 */
 		function detail(s) {
@@ -25,9 +26,11 @@ window.flowerPlugins.define({
 				[`${s.id} · ${s.version}`, s.publisher && `发布者：${s.publisher}`].filter(Boolean).join(" · "),
 				s.description,
 				s.change === "downgrade" && `当前是 ${s.current}。`,
+				s.path && `文件夹：${s.path}\n文件不复制，改动后自动重新加载。`,
 				`包含：${parts.join("、")}。`,
 				// 页面代码与界面同一环境运行，经宿主能力可读写文件、执行命令（设计 3.6，写前红队要求如实写明）。
-				s.code
+				// 开发中的文件夹之后改动会直接生效、随时可能加上界面代码，一律按带代码提示。
+				s.code || s.change === "develop"
 					? "未验证的插件。它能读取会话和工作区文件、修改文件、执行本机终端命令、批准操作，并可能经这些能力向外发送数据。只安装你信任的来源。"
 					: "未验证的插件。它会改变界面外观，可能遮挡或改变按钮与提示。",
 			]
@@ -53,10 +56,12 @@ window.flowerPlugins.define({
 					element("p", "", "停用后入口与页面不再显示，下次启动仍保持停用。基础功能背后有仍在运行的能力，不能停用。"),
 				);
 				const actions = element("div", "management-actions");
-				const install = button("安装插件…", () => void installPackage(), "primary");
+				const develop = button("加载开发中的插件…", () => void installPackage("develop"), "quiet");
+				develop.id = "plugins-develop";
+				const install = button("安装插件…", () => void installPackage("choose"), "primary");
 				install.id = "plugins-install";
 				install.prepend(icon("plus"));
-				actions.append(install);
+				actions.append(develop, install);
 				heading.append(intro, actions);
 				const group = (label) => {
 					const section = element("section", "settings-group");
@@ -93,11 +98,11 @@ window.flowerPlugins.define({
 					);
 					const state = plugin.loading ? "加载中…" : plugin.enabled ? "已启用。" : "已停用。";
 					const hint = plugin.error
-						? `加载失败：${plugin.error}`
+						? `${plugin.external?.dev ? "开发中 · " : ""}加载失败：${plugin.error}`
 						: plugin.basic
 							? "基础功能，不能停用。"
 							: plugin.external
-								? `未验证 · ${state}`
+								? `${plugin.external.dev ? "开发中" : "未验证"} · ${state}`
 								: state;
 					const note = element("span", "settings-row-hint", hint);
 					if (plugin.error) note.dataset.tone = "danger";
@@ -117,18 +122,32 @@ window.flowerPlugins.define({
 						} else say(`已${wanted ? "启用" : "停用"}「${plugin.name}」。`);
 					});
 					control.append(swap);
+					if (plugin.external?.dev) {
+						const tools = button("打开开发者工具", () => void ctx.plugins.devtools(), "quiet");
+						tools.dataset.pluginDevtools = plugin.id;
+						control.append(tools);
+					}
 					if (plugin.external) {
+						// 开发中的插件只移除记录，文件夹不动；已安装的连文件一起删。
+						const verb = plugin.external.dev ? "移除" : "卸载";
 						const remove = button(
-							"卸载",
+							verb,
 							async () => {
-								const sure = await confirm(`卸载「${plugin.name}」？`, "插件文件和它保存的本机数据会被删除。", "卸载", true);
+								const sure = await confirm(
+									`${verb}「${plugin.name}」？`,
+									plugin.external.dev
+										? "只移除，不删除插件文件夹；它保存的本机数据会被删除。"
+										: "插件文件和它保存的本机数据会被删除。",
+									verb,
+									true,
+								);
 								if (!sure) return;
 								remove.disabled = true;
 								const result = await ctx.plugins.uninstall(plugin.id);
 								remove.disabled = false;
-								if (result.ok) say(`已卸载「${plugin.name}」。`);
-								else if (result.error) say(`「${plugin.name}」没有卸载：${result.error}`, "danger");
-								else say(`「${plugin.name}」仍在使用中，没有卸载。`);
+								if (result.ok) say(`已${verb}「${plugin.name}」。`);
+								else if (result.error) say(`「${plugin.name}」没有${verb}：${result.error}`, "danger");
+								else say(`「${plugin.name}」仍在使用中，没有${verb}。`);
 							},
 							"quiet",
 						);
@@ -161,25 +180,32 @@ window.flowerPlugins.define({
 					installed.section.hidden = !external.length;
 				}
 
-				/** 选包 → 确认 → 安装；确认框写明来源、内容与插件能做什么。 */
-				async function installPackage() {
+				/**
+				 * 选包或开发文件夹 → 确认 → 安装或加载；确认框写明来源、内容与插件能做什么。
+				 * @param {"choose" | "develop"} source 插件包或开发中的文件夹
+				 */
+				async function installPackage(source) {
 					install.disabled = true;
+					develop.disabled = true;
 					say("");
 					try {
-						const summary = await ctx.plugins.choose();
+						const summary = await ctx.plugins[source]();
 						if (!summary) return;
 						const sure = await confirm(
 							titles[summary.change](summary),
 							detail(summary),
 							applies[summary.change],
-							summary.code,
+							summary.code || summary.change === "develop",
 						);
 						if (!sure) {
 							await ctx.plugins.discard(summary);
 							return;
 						}
 						const result = await ctx.plugins.install(summary);
-						const done = `已安装「${summary.name}」${summary.version}`;
+						const done =
+							summary.change === "develop"
+								? `已加载开发中的插件「${summary.name}」${summary.version}`
+								: `已安装「${summary.name}」${summary.version}`;
 						if (result.ok && result.warning) say(`${done}，但${result.warning}。`, "danger");
 						else if (result.ok) say(result.enabled === false ? `${done}，插件处于停用状态。` : `${done}。`);
 						else if (result.cancelled) say(`「${summary.name}」仍在使用中，没有替换。`);
@@ -188,9 +214,10 @@ window.flowerPlugins.define({
 							say(`「${summary.name}」${summary.version} 加载失败，已保留 ${result.kept}：${result.error}`, "danger");
 						else say(`「${summary.name}」${summary.version} 没有安装：${result.error}`, "danger");
 					} catch (error) {
-						say(`没有安装：${message(error)}`, "danger");
+						say(`没有${source === "develop" ? "加载" : "安装"}：${message(error)}`, "danger");
 					} finally {
 						install.disabled = false;
+						develop.disabled = false;
 					}
 				}
 				render();

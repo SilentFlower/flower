@@ -124,6 +124,8 @@ contextBridge.exposeInMainWorld("flower", {
 		list: () => invoke("plugins-list"),
 		loading: (on) => invoke("plugins-loading", on),
 		install: () => invoke("plugin-install"),
+		develop: () => invoke("plugin-develop"),
+		devtools: () => invoke("plugins-devtools"),
 		commit: (token) => invoke("plugin-install-commit", token),
 		cancel: (token) => invoke("plugin-install-cancel", token),
 		finalize: (id) => invoke("plugin-install-finalize", id),

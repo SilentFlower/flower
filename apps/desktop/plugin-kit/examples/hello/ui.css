@@ -1,0 +1,19 @@
+/* 插件自己的元素：类名以插件 id「hello-」开头，颜色、圆角与字号只用公开变量（node flower-plugin.mjs list tokens）。 */
+.hello-card {
+	max-width: 560px;
+	padding: 20px 22px;
+	border: 1px solid var(--line);
+	border-radius: var(--radius-l);
+	background: var(--surface);
+	color: var(--ink);
+}
+
+.hello-title {
+	margin: 0 0 8px;
+	font-size: var(--text-xl);
+}
+
+.hello-count {
+	color: var(--muted);
+	font-size: var(--text-s);
+}

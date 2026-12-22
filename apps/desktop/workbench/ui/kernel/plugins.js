@@ -121,6 +121,8 @@ window.flowerPlugins = (() => {
 				setEnabled,
 				safe: () => Boolean(window.flowerExternal?.safe),
 				choose: () => window.flowerExternal.choose(),
+				develop: () => window.flowerExternal.develop(),
+				devtools: () => window.flowerExternal.devtools(),
 				install: (summary) => window.flowerExternal.install(summary),
 				discard: (summary) => window.flowerExternal.discard(summary),
 				uninstall: (id) => window.flowerExternal.uninstall(id),

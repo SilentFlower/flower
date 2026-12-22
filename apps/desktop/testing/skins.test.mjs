@@ -3,6 +3,7 @@ import { existsSync, readFileSync } from "node:fs";
 import test from "node:test";
 import { runInNewContext } from "node:vm";
 import { parseHTML } from "linkedom";
+import { cssProblems, privateVars as privateNames } from "../plugin-kit/lint.mjs";
 
 const workbench = new URL("../workbench/", import.meta.url);
 const read = (path) => readFileSync(new URL(path, workbench), "utf8");
@@ -28,39 +29,9 @@ function sampleSkins() {
 	return { plugin, skins };
 }
 
-/** 去掉注释后逐条取出样式规则的选择器（含 @container 等块里的）。@param {string} css 样式表 @returns {string[]} 选择器 */
-function selectors(css) {
-	const plain = css.replace(/\/\*[\s\S]*?\*\//g, "").replace(/"[^"]*"|'[^']*'/g, (text) => text.replace(/[{}]/g, ""));
-	return [...plain.matchAll(/([^{};]+)\{/g)].map(([, text]) => text.trim()).filter((text) => !text.startsWith("@"));
-}
-
-const publicAttributes = new Set(["data-region", "data-part", "data-role", "data-id", "data-scheme"]);
-/** 引用了清单外变量的地方（var() 里允许空白）。@param {string} text 样式或变量值 @returns {string[]} 变量名 */
-const privateVars = (text) =>
-	[...text.matchAll(/var\(\s*(--[\w-]+)/g)].map(([, name]) => name).filter((name) => !(name in tokens));
-
-/**
- * 列出皮肤样式表里违反公开接口的地方：属性选择器（带不带引号都认）只能是公开标记且取值在清单里，
- * 深浅只能挂在 :root 上，不许类名与 ID，变量只用公开清单里的。
- * @param {string} css 样式表 @returns {string[]} 违规说明
- */
-function violations(css) {
-	const found = [];
-	for (const selector of selectors(css)) {
-		const attribute = /\[\s*([\w-]+)\s*(?:[~|^$*]?=\s*(?:"([^"]*)"|'([^']*)'|([^\s\]]+))\s*[is]?\s*)?\]/g;
-		for (const [, name, double, single, bare] of selector.matchAll(attribute)) {
-			const value = double ?? single ?? bare;
-			if (!publicAttributes.has(name)) found.push(`${selector}：非公开属性 ${name}`);
-			if (name === "data-region" && !markers.regions.includes(value)) found.push(`${selector}：区域 ${value} 不在清单`);
-			if (name === "data-part" && !markers.parts.includes(value)) found.push(`${selector}：部件 ${value} 不在清单`);
-			if (name === "data-scheme" && !/^:root\[data-scheme=/.test(selector))
-				found.push(`${selector}：深浅只能挂在 :root 上`);
-		}
-		if (/[.#]/.test(selector.replace(/\[[^\]]*\]/g, ""))) found.push(`${selector}：用了类名或 ID`);
-	}
-	for (const name of privateVars(css)) found.push(`引用了非公开变量 ${name}`);
-	return found;
-}
+// 样式检查与作者工具共用一份（plugin-kit/lint.mjs）；皮肤样式表不传插件 id，一律不许类名与 ID。
+const violations = (css) => cssProblems(css, { tokens, markers });
+const privateVars = (text) => privateNames(text, tokens);
 
 test("示例皮肤插件可停用，登记清朗、暖纸、紧凑三款，变量都在公开清单里且两种深浅都有", () => {
 	const { plugin, skins } = sampleSkins();

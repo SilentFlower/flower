@@ -1,0 +1,6 @@
+interface:
+  display_name: "flower-plugin-dev"
+  short_description: "Flower 桌面版界面插件的开发、联调、检查、打包与验收"
+  default_prompt: "使用 $flower-plugin-dev 按当前请求开发、排查、检查或打包 Flower 插件"
+policy:
+  allow_implicit_invocation: true

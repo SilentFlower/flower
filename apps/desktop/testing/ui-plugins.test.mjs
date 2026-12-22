@@ -624,3 +624,45 @@ test("视图替换：会话行内容与消息头署名逐项替换；行本身�
 	assert.equal(sideRoot.querySelector(".message-author .qa-author"), null);
 	assert.equal(sideRoot.querySelector(".message-author h2").textContent, "Flower");
 });
+
+test("「插件」页：开发中的文件夹即使现在只有样式表，确认框也按带代码提示（之后改动会直接生效）", async () => {
+	const asked = [];
+	const { window, document } = workbenchPage({
+		components: {
+			confirm: async (...args) => {
+				asked.push(args);
+				return true;
+			},
+		},
+	});
+	const summary = {
+		token: "t",
+		id: "looks",
+		name: "外观",
+		version: "1.0.0",
+		code: false,
+		styles: 1,
+		themes: 0,
+		change: "develop",
+		path: "D:/dev/looks",
+	};
+	window.flowerExternal = {
+		safe: false,
+		develop: async () => summary,
+		choose: async () => ({ ...summary, change: "install", path: undefined }),
+		install: async () => ({ ok: true, enabled: true }),
+	};
+	await window.flowerManagement.show("plugins");
+	document.getElementById("plugins-develop").click();
+	await new Promise((resolve) => setTimeout(resolve, 10));
+	const [title, detail, apply, danger] = asked[0];
+	assert.equal(title, "加载开发中的插件「外观」？");
+	assert.match(detail, /文件夹：D:\/dev\/looks/);
+	assert.match(detail, /它能读取会话和工作区文件、修改文件、执行本机终端命令/);
+	assert.equal(apply, "加载");
+	assert.equal(danger, true);
+	document.getElementById("plugins-install").click();
+	await new Promise((resolve) => setTimeout(resolve, 10));
+	assert.match(asked[1][1], /它会改变界面外观，可能遮挡或改变按钮与提示/, "插件包只有样式表时只提示外观");
+	assert.equal(asked[1][3], false);
+});

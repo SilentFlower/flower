@@ -4,7 +4,7 @@
 
 ### 1. Scope / Trigger
 
-- 触发：改动 `plugin-manifest.mjs`、`plugin-store.mjs`、`main.mjs` 里的插件协议与插件 IPC、`preload.cjs` 的 `flower.plugins`、`ui/kernel/external.js`、`ui/kernel/plugins.js` 的外部插件部分、`index.html` 的 CSP、「插件」设置页的安装与卸载。
+- 触发：改动 `plugin-manifest.mjs`、`plugin-store.mjs`、`plugin-kit/`（作者手册、检查与打包命令、示例插件）、`flower-plugin-dev` skill、`main.mjs` 里的插件协议与插件 IPC、`preload.cjs` 的 `flower.plugins`、`ui/kernel/external.js`、`ui/kernel/plugins.js` 的外部插件部分、`index.html` 的 CSP、「插件」设置页的安装与卸载。
 - 为什么要 code-spec：安装跨主进程（文件与入口文件）与页面（模块加载与激活结果）两层，旧版本何时删、启动时如何恢复、模块地址怎么换新，任一处走样就会丢掉可用的旧版或执行旧代码；插件代码与界面同一环境，安全提示与安全启动是用户唯一的护栏。设计见任务 `12-22-desktop-plugin-install` 的 `design.md`。
 
 ### 2. Signatures
@@ -15,7 +15,7 @@
 // 入口模块：export function activate(ctx) → 可选的收尾函数；须同步
 // 主进程 IPC（preload: flower.plugins）
 safe /* 首帧前同步取得 */; list() → { safe, notices, plugins: [{ id, name, version, stamp, manifest | error }] }; loading(on)
-install() → 摘要 | undefined; commit(token); cancel(token); finalize(id); rollback(id) → 旧版信息 | undefined; uninstall(id); recover()
+install() → 摘要 | undefined; develop() → 摘要 | undefined; devtools(); commit(token); cancel(token); finalize(id); rollback(id) → 旧版信息 | undefined; uninstall(id); recover()
 // 页面
 flowerPlugins.apiVersion; flowerPlugins.external({ id, name, version, load }) → { enabled, error? }; flowerPlugins.undefine(id); flowerPlugins.forget(id)
 ctx.styles.add(href) → 注销函数; ctx.plugins.{ safe(), choose(), install(摘要), discard(摘要), uninstall(id), recover() }
@@ -33,6 +33,8 @@ ctx.styles.add(href) → 注销函数; ctx.plugins.{ safe(), choose(), install(�
 - 安全启动：启动时标记文件还在（上次加载插件卡死或崩溃）即本次 `safe`：不加载外部插件、首帧不套带 `external` 标记的皮肤快照且不清它，「插件」页与提示给「重新加载插件」：主进程改回正常后在原页加载外部插件，不重新加载页面（右栏没保存的编辑不丢），暂存的插件皮肤登记后换回（期间换过皮肤则作废）。
 - 外部插件经 `ctx.theme.register` 与清单登记的皮肤由内核加上 `external` 标记。插件样式表插在皮肤样式表（`link[data-skin]`）之前，皮肤始终最后生效。
 - 激活须同步：返回 Promise 按加载失败处理；作用域释放后再登记的项立即撤下。升级与开发重载前记下当前皮肤，旧定义撤销（皮肤暂时回落 Flower）、新定义成功或回滚后换回。
+- 开发中的插件：`plugins.json` 的 `dev` 记 `{ id, path }`，文件留在原文件夹不复制；只检查清单引用的文件（开发文件夹可能带着大量依赖，不整目录遍历）；监视文件夹（不算 `node_modules` 与点开头的文件），300 毫秒去抖后换新的 `dev-` 标识推送 `plugin-changed`，页面按插件合并只重载最新一次（重载失败期间记住选中的皮肤，恢复后换回）；文件夹不在或监视出错时每 2 秒查一次，回来后重新监视；确认框一律按带代码提示（之后改动直接生效）；与已安装插件 id 互斥；首次加载或之后出错都留在列表里继续监视，改好自动恢复；「移除」只去掉记录不删文件夹；开发者工具只在有开发中插件时能开。
+- 作者工具：`plugin-kit/README.md` 是插件接口的唯一说明，skill 只做流程与验收清单并链到手册；`check`/`pack` 与安装共用 `plugin-manifest.mjs`（含大小写重名规则），检查包里全部 `.css`，图标规则与运行时一致，样式检查 `plugin-kit/lint.mjs` 与示例皮肤守卫共用，公开清单直接读工作台源码；插件自己的类名、ID、变量以插件 id 开头。新增扩展点要写进手册、`.agents` 与 `.claude` 两份 skill 保持一致（均由测试守住）。
 - 卸载：先 `undefine`（离开确认可取消），主进程删除成功后才 `forget` 停用记录并清掉 `flower.plugin.<id>.*`；删除失败时按原启用状态重新定义（停用的仍不执行代码）。
 
 ### 4. Validation & Error Matrix
@@ -52,7 +54,5 @@ ctx.styles.add(href) → 注销函数; ctx.plugins.{ safe(), choose(), install(�
 
 ### 5. Tests
 
-- `testing/plugin-store.test.mjs`：清单校验、三步安装与回滚、同版本重装换标识、启动恢复与清理、坏包、协议路径、加载标记。
-- `testing/plugin-external.test.mjs`：内核的外部插件（停用不加载、只加载一次、收尾函数、须同步、撤销定义）、加载顺序与标记、安全启动、升级回滚与皮肤恢复、取消替换、卸载。入口模块经 Node 模块钩子把插件地址映射成测试源码。
-- `testing/theme.test.mjs`：`external` 标记进快照、安全启动首帧跳过并保留快照、`data-skin`。
-- `testing/verify-plugins-windows.mjs` + `testing/plugin-fixtures.mjs`（先在开发机生成插件包）：Windows 实机安装、首帧、停用启用、升级、坏版本回滚、重装、坏包、取消、安全启动与恢复、卸载，全程无 CSP 报错。
+- 单测：`plugin-store.test.mjs`（清单、三步安装与回滚、启动恢复与清理、坏包、协议路径、加载标记、开发文件夹与监视）、`plugin-external.test.mjs`（内核外部插件、加载顺序、安全启动、升级回滚、开发重载；入口模块经 Node 模块钩子映射成测试源码）、`plugin-kit.test.mjs`（检查与打包、违规与误报、手册与 skill 守卫）、`theme.test.mjs`（`external` 标记、安全启动首帧）。
+- Windows：`verify-plugins-windows.mjs` + `plugin-fixtures.mjs`（安装、首帧、升级与回滚、坏包、安全启动、卸载）；`verify-plugin-dev-windows.mjs`（开发模式与自动重载计时、`check`/`pack` 后安装）。均要求无 CSP 报错。
