@@ -8,7 +8,7 @@
 	border: 1px solid var(--line);
 	border-radius: var(--radius-l);
 	background: var(--surface);
-	font-size: 13px;
+	font-size: var(--text-m);
 }
 
 .goal-bar[data-status="active"] {
@@ -42,7 +42,7 @@
 .goal-state {
 	flex: none;
 	padding: 1px 8px;
-	border-radius: 999px;
+	border-radius: var(--radius-full);
 	background: var(--wash);
 	color: var(--muted);
 	font-size: var(--text-xs);
@@ -77,7 +77,7 @@
 	min-width: 0;
 	overflow: hidden;
 	color: var(--muted);
-	font-size: 12px;
+	font-size: var(--text-s);
 	white-space: nowrap;
 	text-overflow: ellipsis;
 }
@@ -90,9 +90,9 @@
 }
 
 .goal-actions .button {
-	min-height: 26px;
+	min-height: var(--control-s);
 	padding-block: 2px;
-	font-size: 12px;
+	font-size: var(--text-s);
 }
 
 .goal-actions .button[hidden] {
@@ -136,7 +136,7 @@
 	min-height: 22px;
 	padding: 0 6px;
 	color: var(--accent);
-	font-size: 12px;
+	font-size: var(--text-s);
 }
 
 .goal-objective-row .goal-expand[hidden] {
@@ -146,7 +146,7 @@
 .goal-reason {
 	margin: 0;
 	color: var(--warn);
-	font-size: 12px;
+	font-size: var(--text-s);
 }
 
 .goal-reason[hidden] {
@@ -156,7 +156,7 @@
 .goal-summary,
 .goal-todos {
 	min-width: 0;
-	font-size: 12px;
+	font-size: var(--text-s);
 }
 
 .goal-summary[hidden],
@@ -226,7 +226,7 @@
 	align-items: center;
 	gap: 6px 10px;
 	padding-block: 4px 2px;
-	font-size: 12px;
+	font-size: var(--text-s);
 }
 
 .goal-limit-field {
@@ -253,9 +253,9 @@
 }
 
 .goal-limit .button {
-	min-height: 26px;
+	min-height: var(--control-s);
 	padding-block: 2px;
-	font-size: 12px;
+	font-size: var(--text-s);
 }
 
 .goal-note:empty {
@@ -264,7 +264,7 @@
 
 .goal-note {
 	margin: 0;
-	font-size: 12px;
+	font-size: var(--text-s);
 }
 
 /* 自动续出的一轮：只留一行分隔，标签不加底色，比压缩分隔更轻。 */

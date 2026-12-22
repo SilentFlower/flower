@@ -573,7 +573,7 @@
 								if (document.activeElement === document.body && trigger.isConnected) trigger.focus();
 							});
 						},
-						danger ? "quiet danger-item" : "quiet",
+						danger ? "quiet danger" : "quiet",
 					);
 					item.setAttribute("role", "menuitem");
 					return item;
@@ -955,7 +955,7 @@
 							trigger.focus();
 							void perform();
 						},
-						danger ? "quiet danger-item" : "quiet",
+						danger ? "quiet danger" : "quiet",
 					);
 					item.setAttribute("role", "menuitem");
 					return item;

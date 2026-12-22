@@ -328,7 +328,7 @@
 								feedback(by("mcp-detail-error"), errorMessage(error), "error");
 							}
 						},
-						danger ? "quiet danger-item" : "quiet",
+						danger ? "quiet danger" : "quiet",
 					);
 					item.setAttribute("role", "menuitem");
 					return item;
@@ -629,7 +629,7 @@
 						feedback(by("permission-status"), errorMessage(error), "error");
 					}
 				},
-				"quiet danger-item row-reveal",
+				"quiet danger row-reveal",
 			);
 			remove.setAttribute("aria-label", `删除规则：${kindText(rule)} ${shortText(matchText(rule))}`);
 			item.append(remove);
@@ -654,6 +654,7 @@
 				}
 				for (const entry of entries) {
 					const group = element("section", "settings-group permission-workspace");
+					group.dataset.part = "settings-group";
 					const head = element("div", "settings-group-head");
 					head.append(element("h3", "", entry.title || "已移除的工作区"));
 					if (entry.root) head.append(element("span", "permission-root", entry.root));

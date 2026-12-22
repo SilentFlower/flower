@@ -10,8 +10,8 @@
 	right: 14px;
 	z-index: 4;
 	width: 28px;
-	height: 28px;
-	min-height: 28px;
+	height: var(--control-m);
+	min-height: var(--control-m);
 	padding: 0;
 	border-radius: 50%;
 	background: var(--canvas);
@@ -131,14 +131,14 @@
 
 .workspace-panel-header h2 {
 	flex: 1;
-	font-size: 13px;
+	font-size: var(--text-m);
 	font-weight: 650;
 }
 
 #workspace-panel .icon-button {
-	border-radius: var(--radius);
+	border-radius: var(--radius-m);
 	width: 28px;
-	min-height: 28px;
+	min-height: var(--control-m);
 	color: var(--muted);
 }
 
@@ -167,7 +167,7 @@
 	margin: 6px 10px 0;
 	overflow: hidden;
 	border: 1px solid var(--code-line);
-	border-radius: var(--radius);
+	border-radius: var(--radius-m);
 	background: var(--code-bg);
 }
 
@@ -203,7 +203,7 @@
 	overflow: hidden;
 	text-overflow: ellipsis;
 	white-space: nowrap;
-	font-size: 12px;
+	font-size: var(--text-s);
 	font-weight: 600;
 }
 
@@ -221,7 +221,7 @@
 	gap: 9px;
 	padding: 5px 7px;
 	text-align: start;
-	font-size: 13px;
+	font-size: var(--text-m);
 }
 
 .panel-file-row > span {
@@ -247,7 +247,7 @@
 	min-width: 0;
 	overflow: hidden;
 	color: var(--muted);
-	font-size: 11px;
+	font-size: var(--text-xs);
 	text-align: end;
 	text-overflow: ellipsis;
 	white-space: nowrap;
@@ -269,7 +269,7 @@
 #panel-status {
 	margin: 9px 16px;
 	color: var(--muted);
-	font-size: 13px;
+	font-size: var(--text-m);
 	overflow-wrap: anywhere;
 }
 
@@ -289,7 +289,7 @@
 	margin: 7px 0;
 	width: 100%;
 	color: var(--muted);
-	font-size: 12px;
+	font-size: var(--text-s);
 }
 
 #panel-content .markdown-reply,
@@ -297,7 +297,7 @@
 .panel-sheet {
 	margin: 7px 5px;
 	max-width: 100%;
-	font-size: 13px;
+	font-size: var(--text-m);
 }
 
 .panel-text {
@@ -347,7 +347,7 @@
 	max-width: 74ch;
 	margin: 12px auto;
 	padding: 0 8px;
-	font-size: 14px;
+	font-size: var(--text-l);
 	line-height: 1.75;
 	white-space: pre-wrap;
 	overflow-wrap: anywhere;
@@ -374,7 +374,7 @@
 	gap: 10px;
 	background: var(--surface);
 	padding-block: 4px;
-	font-size: 12px;
+	font-size: var(--text-s);
 	font-variant-numeric: tabular-nums;
 	color: var(--muted);
 }
@@ -449,7 +449,7 @@
 	flex: none;
 	min-height: 26px;
 	padding: 2px 7px;
-	font-size: 12px;
+	font-size: var(--text-s);
 }
 @media (hover: none) {
 	.panel-file-list .panel-add {
@@ -552,22 +552,17 @@
 }
 #panel-location .crumb-link {
 	color: var(--muted);
-	font-size: 12px;
-	min-height: 24px;
+	font-size: var(--text-s);
+	min-height: var(--control-s);
 	padding: 2px;
 }
 .crumb-separator {
 	color: var(--muted);
 	font-weight: normal;
 }
-/* Git 状态的识别色（修改、重命名），深色模式提高明度。 */
-#workspace-panel {
-	--tone-word: light-dark(#2f6bc9, #7ea8ef);
-	--tone-modified: light-dark(#b57417, #e2b25b);
-}
 .panel-file-list li {
-	border-radius: 6px;
-	transition: background-color 0.12s ease;
+	border-radius: var(--radius-m);
+	transition: background-color var(--motion-fast) ease;
 }
 .panel-file-list li:is(:hover, :focus-within) {
 	background: var(--wash);
@@ -595,7 +590,7 @@
 	color: var(--muted);
 	opacity: 0.75;
 	rotate: -90deg;
-	transition: rotate 0.12s ease;
+	transition: rotate var(--motion-fast) ease;
 }
 .panel-tree span.panel-twisty {
 	display: block;
@@ -616,7 +611,7 @@
 	font-size: var(--text-s);
 }
 .panel-tree-note .button {
-	min-height: 24px;
+	min-height: var(--control-s);
 	padding: 0 6px;
 	font-size: var(--text-s);
 }
@@ -651,8 +646,8 @@
 #panel-content .panel-text:not(.panel-prose) {
 	padding: 12px;
 	background: var(--wash);
-	border-radius: 6px;
-	font: 12px / 1.7 var(--mono);
+	border-radius: var(--radius-m);
+	font: var(--text-s) / 1.7 var(--mono);
 	tab-size: 4;
 }
 #workspace-panel {
@@ -666,10 +661,10 @@
 	align-items: center;
 	gap: 6px;
 	min-width: 0;
-	min-height: 26px;
+	min-height: var(--control-s);
 	margin-inline-start: -6px;
 	padding: 0 6px;
-	border-radius: var(--radius);
+	border-radius: var(--radius-m);
 	color: var(--muted);
 	font-size: var(--text-s);
 }
@@ -749,7 +744,7 @@
 }
 .button.git-sync-action {
 	gap: 5px;
-	min-height: 26px;
+	min-height: var(--control-s);
 	padding: 0 10px;
 	font-size: var(--text-s);
 }
@@ -773,7 +768,7 @@
 	margin: 4px 0 0;
 	padding: 8px 10px;
 	overflow: auto;
-	border-radius: var(--radius);
+	border-radius: var(--radius-m);
 	background: var(--wash);
 	font: var(--text-xs) / 1.6 var(--mono);
 	white-space: pre-wrap;
@@ -804,7 +799,7 @@
 	max-height: 160px;
 	padding: 7px 9px;
 	border: 1px solid var(--line);
-	border-radius: var(--radius);
+	border-radius: var(--radius-m);
 	background: var(--surface);
 	color: var(--ink);
 	font: inherit;
@@ -830,7 +825,7 @@
 }
 .git-commit-row .button.primary {
 	flex: none;
-	min-height: 28px;
+	min-height: var(--control-m);
 	padding: 0 14px;
 }
 .git-group {
@@ -845,7 +840,7 @@
 .git-group small {
 	min-width: 18px;
 	padding: 0 6px;
-	border-radius: 999px;
+	border-radius: var(--radius-full);
 	background: var(--wash);
 	font-weight: 500;
 	text-align: center;
@@ -854,7 +849,7 @@
 	display: flex;
 	align-items: center;
 	gap: 2px;
-	border-radius: var(--radius);
+	border-radius: var(--radius-m);
 }
 .git-operation-row:is(:hover, :focus-within) {
 	background: var(--hover);
@@ -867,7 +862,7 @@
 	min-width: 0;
 	min-height: 30px;
 	padding: 0 6px 0 8px;
-	border-radius: var(--radius);
+	border-radius: var(--radius-m);
 	background: transparent;
 	font-size: var(--text-m);
 	text-align: start;
@@ -933,7 +928,7 @@
 }
 #workspace-panel .button.git-stage {
 	width: 26px;
-	min-height: 26px;
+	min-height: var(--control-s);
 	opacity: 0;
 }
 #workspace-panel .git-operation-row:is(:hover, :focus-within) .git-stage {
@@ -961,6 +956,7 @@
 	color: var(--warn);
 	font-size: var(--text-s);
 }
+/* 仓库条目两行（名称与路径），比菜单的单行条目高。 */
 #git-repo-menu .button {
 	gap: 8px;
 	min-height: 40px;
@@ -985,7 +981,7 @@
 .git-repo-count {
 	min-width: 18px;
 	padding: 0 6px;
-	border-radius: 999px;
+	border-radius: var(--radius-full);
 	background: var(--wash);
 	color: var(--muted);
 	font-size: var(--text-xs);
@@ -996,7 +992,6 @@
 }
 #git-branch-menu {
 	width: min(320px, calc(100vw - 12px));
-	padding: 6px;
 }
 #git-branch-filter {
 	box-sizing: border-box;
@@ -1004,7 +999,7 @@
 	min-height: 30px;
 	padding: 0 9px;
 	border: 1px solid var(--line);
-	border-radius: var(--radius);
+	border-radius: var(--radius-m);
 	background: var(--surface);
 	color: var(--ink);
 	font: inherit;
@@ -1036,7 +1031,7 @@
 }
 #git-branch-menu .button.git-branch-option {
 	gap: 8px;
-	min-height: 34px;
+	min-height: var(--menu-item-height);
 }
 #git-branch-menu .button.git-branch-option > .icon {
 	flex: none;
@@ -1149,7 +1144,7 @@
 	border-radius: var(--radius-l);
 	background: color-mix(in srgb, var(--accent) 10%, transparent);
 	color: var(--ink);
-	font-size: 13px;
+	font-size: var(--text-m);
 	font-weight: 600;
 }
 
@@ -1161,7 +1156,7 @@
 
 .panel-drop-zone span {
 	padding: 6px 12px;
-	border-radius: 999px;
+	border-radius: var(--radius-full);
 	background: var(--surface);
 }
 
@@ -1179,7 +1174,7 @@
 	background: var(--surface);
 	box-shadow: var(--shadow-float);
 	transform: translate(-50%, -60%) rotate(-2deg);
-	font-size: 13px;
+	font-size: var(--text-m);
 	opacity: 0.94;
 }
 
@@ -1211,7 +1206,7 @@
 	text-overflow: ellipsis;
 	white-space: nowrap;
 }
-#side-chat-menu .danger-item {
+#side-chat-menu [data-tone="danger"] {
 	color: var(--danger);
 }
 .side-chat-scroll {
@@ -1224,7 +1219,7 @@
 .side-chat-empty {
 	margin: 4px 0 0;
 	color: var(--muted);
-	font-size: 13px;
+	font-size: var(--text-m);
 	line-height: 1.6;
 }
 .side-chat-timeline {
@@ -1240,13 +1235,13 @@
 }
 .side-chat-note {
 	color: var(--muted);
-	font-size: 12px;
+	font-size: var(--text-s);
 	padding-inline-start: 6px;
 }
 #workspace-panel #side-chat-send {
 	margin-inline-start: auto;
 	width: 32px;
-	min-height: 32px;
+	min-height: var(--control-l);
 }
 /* 面板内图标按钮是方角，发送按钮与主输入框一致保持圆形。 */
 #workspace-panel .button.send {
@@ -1262,10 +1257,10 @@
 	margin-inline: 4px 2px;
 	overflow: hidden;
 	border: 1px solid var(--line);
-	border-radius: var(--radius);
+	border-radius: var(--radius-m);
 }
 .panel-open-with .button {
-	min-height: 24px;
+	min-height: var(--control-s);
 	border-radius: 0;
 	color: var(--muted);
 	font-size: var(--text-s);
@@ -1292,7 +1287,7 @@
 }
 #workspace-panel #panel-open-with-more {
 	width: 22px;
-	min-height: 24px;
+	min-height: var(--control-s);
 	border-radius: 0;
 	border-inline-start: 1px solid var(--line);
 }
@@ -1328,7 +1323,7 @@
 	transform: rotate(-45deg) translateY(-2px);
 }
 .button.panel-status-action {
-	min-height: 22px;
+	min-height: var(--control-s);
 	padding: 0 6px;
 	font-size: var(--text-s);
 	vertical-align: baseline;
@@ -1340,7 +1335,7 @@
 	flex: none;
 	min-height: 26px;
 	padding: 2px 8px;
-	font-size: 12px;
+	font-size: var(--text-s);
 }
 .panel-edit .icon {
 	width: 14px;
@@ -1360,7 +1355,7 @@
 	content: "●";
 	margin-inline-end: 4px;
 	color: var(--accent);
-	font-size: 10px;
+	font-size: var(--text-2xs);
 	vertical-align: 1px;
 }
 
@@ -1382,7 +1377,7 @@
 	outline: 0;
 	background: var(--surface);
 	color: var(--ink);
-	font: 12.5px / 18px var(--body);
+	font: var(--text-s) / 18px var(--body);
 }
 .panel-name-input:focus {
 	border-color: var(--focus);
@@ -1416,7 +1411,7 @@
 	outline: 0;
 	background: var(--surface);
 	color: var(--ink);
-	font: 12.5px / 18px var(--body);
+	font: var(--text-s) / 18px var(--body);
 }
 .panel-search input:focus {
 	border-color: var(--focus);
@@ -1432,7 +1427,7 @@
 }
 .panel-search-toggle {
 	min-width: 28px;
-	font: 600 11.5px / 1 var(--mono);
+	font: 600 var(--text-s) / 1 var(--mono);
 	color: var(--muted);
 }
 .panel-search-toggle[aria-pressed="true"] {
@@ -1444,7 +1439,7 @@
 	padding: 8px 6px 2px;
 	overflow: hidden;
 	color: var(--muted);
-	font-size: 11.5px;
+	font-size: var(--text-s);
 	font-weight: 600;
 	text-overflow: ellipsis;
 	white-space: nowrap;
@@ -1460,7 +1455,7 @@
 	flex: none;
 	min-width: 2.5em;
 	color: var(--muted);
-	font: 11px / 18px var(--mono);
+	font: var(--text-xs) / 18px var(--mono);
 	text-align: end;
 	font-variant-numeric: tabular-nums;
 }
@@ -1471,7 +1466,7 @@
 	flex: 1;
 	min-width: 0;
 	overflow: hidden;
-	font: 12px / 18px var(--mono);
+	font: var(--text-s) / 18px var(--mono);
 	text-overflow: ellipsis;
 	white-space: pre;
 }

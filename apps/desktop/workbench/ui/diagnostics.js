@@ -89,6 +89,7 @@
 			const control = element("div", "settings-row-control");
 			control.append(tag);
 			const row = element("div", "settings-row");
+			row.dataset.part = "settings-row";
 			row.append(label, control);
 			return row;
 		}

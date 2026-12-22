@@ -18,7 +18,7 @@
 }
 .tool-settings-block h3 {
 	margin: 0;
-	font-size: 14px;
+	font-size: var(--text-l);
 }
 .tool-settings-block .settings-actions {
 	padding: 0;
@@ -95,13 +95,13 @@
 	border: 0;
 }
 #mcp-title .management-badge {
-	font-size: 12px;
+	font-size: var(--text-s);
 	font-weight: 500;
 	letter-spacing: normal;
 }
 #mcp-detail-actions .row-more {
 	width: 32px;
-	min-height: 32px;
+	min-height: var(--control-l);
 }
 /* 详情：来源、命令或网址、环境变量或请求头（只列名称）、启用各占一行（C2）。 */
 .mcp-facts {
@@ -110,7 +110,7 @@
 	align-items: center;
 	margin: 0;
 	border-top: 1px solid var(--line);
-	font-size: 13px;
+	font-size: var(--text-m);
 }
 .mcp-facts :is(dt, dd) {
 	display: flex;
@@ -128,7 +128,7 @@
 	overflow-wrap: anywhere;
 }
 .mcp-facts .mono {
-	font: 12.5px / 1.5 var(--mono);
+	font: var(--text-s) / 1.5 var(--mono);
 }
 .mcp-form {
 	display: grid;
@@ -144,7 +144,7 @@
 	display: inline-flex;
 	align-items: center;
 	gap: 6px;
-	font-size: 13px;
+	font-size: var(--text-m);
 	overflow-wrap: anywhere;
 }
 :is(.tool-settings-tools, .tool-settings-servers, .tool-settings-rules) {
@@ -153,7 +153,7 @@
 	margin: 0;
 	padding: 0;
 	list-style: none;
-	font-size: 13px;
+	font-size: var(--text-m);
 }
 .tool-settings-tools {
 	gap: 0;
@@ -168,7 +168,7 @@
 	border-bottom: 1px solid var(--line);
 }
 .tool-settings-tools strong {
-	font: 600 12.5px / 1.5 var(--mono);
+	font: 600 var(--text-s) / 1.5 var(--mono);
 }
 .tool-settings-tools .directory-caption {
 	flex-basis: 100%;
@@ -204,14 +204,14 @@
 	min-width: 0;
 	overflow: hidden;
 	color: var(--muted);
-	font: 11.5px / 1.5 var(--mono);
+	font: var(--text-s) / 1.5 var(--mono);
 	text-overflow: ellipsis;
 	white-space: nowrap;
 }
 .permission-decision {
 	margin: 10px 0 4px;
 	color: var(--muted);
-	font-size: 12px;
+	font-size: var(--text-s);
 	font-weight: 600;
 }
 .tool-settings-rules {
@@ -225,7 +225,7 @@
 	gap: 10px;
 	min-height: 38px;
 	padding: 2px 6px;
-	border-radius: var(--radius);
+	border-radius: var(--radius-m);
 }
 .tool-settings-rules li:hover {
 	background: var(--hover);
@@ -236,7 +236,7 @@
 	white-space: nowrap;
 }
 .tool-settings-rules .button {
-	min-height: 28px;
+	min-height: var(--control-m);
 	padding: 2px 9px;
 }
 /* 添加拒绝规则：列表上方一行，窄时两行（R2）。 */
@@ -299,7 +299,7 @@
 	border-radius: var(--radius-l);
 	background: var(--surface);
 	color: var(--muted);
-	font-size: 13px;
+	font-size: var(--text-m);
 }
 .workspace-mcp-notice span {
 	flex: 1;
@@ -333,10 +333,10 @@
 	resize: vertical;
 	padding: 8px 10px;
 	border: 1px solid var(--edge);
-	border-radius: var(--radius);
+	border-radius: var(--radius-m);
 	background: var(--canvas);
 	color: var(--ink);
-	font: 13px / 1.5 var(--mono);
+	font: var(--text-m) / 1.5 var(--mono);
 }
 :is(#mcp-settings, #permission-settings) .settings-field textarea:focus-visible {
 	outline: 2px solid var(--focus);
@@ -351,14 +351,14 @@
 }
 .tool-settings-rename {
 	box-sizing: border-box;
-	min-height: 32px;
+	min-height: var(--control-l);
 	padding: 4px 10px;
 	border: 1px solid var(--edge);
-	border-radius: var(--radius);
+	border-radius: var(--radius-m);
 	background: var(--canvas);
 	color: var(--ink);
 	font: inherit;
-	font-size: 13px;
+	font-size: var(--text-m);
 }
 .tool-settings-rename:focus-visible {
 	outline: 2px solid var(--focus);
@@ -373,7 +373,7 @@
 	padding: 10px 0;
 	border-top: 1px solid var(--line);
 	border-bottom: 1px solid var(--line);
-	font-size: 13px;
+	font-size: var(--text-m);
 }
 .settings-group-head .button {
 	display: inline-flex;
@@ -381,7 +381,7 @@
 	gap: 5px;
 	min-height: 28px;
 	padding: 2px 8px;
-	font-size: 12.5px;
+	font-size: var(--text-s);
 }
 .settings-group-head .button .icon {
 	width: 14px;
@@ -389,7 +389,7 @@
 }
 .diagnostics-path {
 	font-family: var(--mono);
-	font-size: 12px;
+	font-size: var(--text-s);
 }
 .settings-field.proxy-url-control {
 	display: flex;

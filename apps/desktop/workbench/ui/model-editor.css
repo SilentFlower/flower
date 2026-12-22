@@ -46,7 +46,7 @@
 .provider-copy span {
 	overflow: hidden;
 	color: var(--muted);
-	font: 11.5px / 1.5 var(--mono);
+	font: var(--text-s) / 1.5 var(--mono);
 	text-overflow: ellipsis;
 	white-space: nowrap;
 }
@@ -58,9 +58,9 @@
 }
 
 .provider-end .button:not(.row-more) {
-	min-height: 28px;
+	min-height: var(--control-m);
 	padding: 2px 9px;
-	font-size: 12.5px;
+	font-size: var(--text-s);
 }
 
 .management-badge.provider-current {
@@ -72,7 +72,7 @@
 	display: grid;
 	place-items: center;
 	width: 30px;
-	min-height: 30px;
+	min-height: var(--control-m);
 	padding: 0;
 	color: var(--muted);
 }
@@ -94,17 +94,17 @@
 	gap: 8px;
 	min-height: 34px;
 	color: var(--muted);
-	font-size: 12px;
+	font-size: var(--text-s);
 }
 
 #settings-add-model {
 	display: inline-flex;
 	align-items: center;
 	gap: 4px;
-	min-height: 28px;
+	min-height: var(--control-m);
 	margin-inline-start: auto;
 	padding: 2px 8px;
-	font-size: 12.5px;
+	font-size: var(--text-s);
 }
 
 #settings-add-model .icon {
@@ -125,7 +125,7 @@
 	grid-template-columns: minmax(0, 1fr) auto auto;
 	align-items: center;
 	gap: 6px;
-	border-radius: var(--radius);
+	border-radius: var(--radius-m);
 }
 
 .model-row:hover {
@@ -162,7 +162,7 @@
 
 .model-row-name {
 	overflow: hidden;
-	font: 500 12.5px / 1.5 var(--mono);
+	font: 500 var(--text-s) / 1.5 var(--mono);
 	text-overflow: ellipsis;
 	white-space: nowrap;
 }
@@ -173,7 +173,7 @@
 
 .model-row-meta {
 	color: var(--muted);
-	font-size: 12px;
+	font-size: var(--text-s);
 	white-space: nowrap;
 }
 
@@ -248,7 +248,7 @@
 
 .model-effort-settings h3 {
 	margin: 0;
-	font-size: 14px;
+	font-size: var(--text-l);
 	line-height: 1.5;
 	font-weight: 600;
 }
@@ -270,7 +270,7 @@
 .model-policy label span {
 	min-height: 29px;
 	padding-inline: 4px;
-	border-radius: 6px;
+	border-radius: var(--radius-m);
 	white-space: nowrap;
 }
 
@@ -303,14 +303,14 @@
 }
 
 #model-recommendation-levels {
-	font-size: 14px;
+	font-size: var(--text-l);
 	font-weight: 550;
 }
 
 #model-recommendation-source,
 #model-default-effort {
 	color: var(--muted);
-	font-size: 12px;
+	font-size: var(--text-s);
 }
 
 #model-levels:not([hidden]) {
@@ -325,12 +325,12 @@
 	align-items: center;
 	gap: 3px;
 	min-width: 0;
-	min-height: 32px;
+	min-height: var(--control-l);
 	padding: 3px;
 	border: 1px solid var(--line);
-	border-radius: var(--radius);
+	border-radius: var(--radius-m);
 	color: var(--muted);
-	font-size: 12px;
+	font-size: var(--text-s);
 }
 
 .button.model-level[aria-pressed="true"] {
@@ -369,7 +369,7 @@
 
 #model-dialog[data-editor="model"] .settings-actions > button {
 	min-width: 64px;
-	min-height: 33px;
+	min-height: var(--control-l);
 }
 
 @media (max-width: 460px) {

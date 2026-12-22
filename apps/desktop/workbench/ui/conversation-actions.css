@@ -20,26 +20,19 @@
 	position: fixed;
 	inset: auto;
 	margin: 0;
-	padding: 5px;
 	min-width: 168px;
-	border: 1px solid var(--line);
-	border-radius: var(--radius-l);
-	background: var(--surface);
-	color: var(--ink);
-	box-shadow: var(--shadow-float);
 }
 .tier3-menu .button {
 	display: flex;
 	justify-content: flex-start;
 	width: 100%;
-	padding-inline: 10px;
 	white-space: nowrap;
 }
 .tier3-revise-turn,
 .regenerate-turn {
 	flex: none;
 	min-width: 28px;
-	min-height: 28px;
+	min-height: var(--control-m);
 	padding: 4px;
 	margin-inline-start: auto;
 	color: var(--muted);
@@ -60,7 +53,7 @@
 	flex: none;
 	padding: 4px 7px;
 	border: 1px solid var(--line);
-	border-radius: var(--radius);
+	border-radius: var(--radius-m);
 	background: var(--surface);
 	color: var(--muted);
 	cursor: pointer;
@@ -90,13 +83,13 @@
 	border-radius: var(--radius-l);
 	background: var(--surface);
 	color: var(--muted);
-	font-size: 13px;
+	font-size: var(--text-m);
 }
 .conversation-selection > span {
 	flex: 1;
 }
 .conversation-selection .button {
-	min-height: 30px;
+	min-height: var(--control-m);
 }
 .tier3-dialog.flower-settings {
 	width: min(540px, calc(100vw - 30px));
@@ -120,7 +113,7 @@
 }
 .tier3-heading p,
 .tier3-summary {
-	font-size: 13px;
+	font-size: var(--text-m);
 	line-height: 1.6;
 	color: var(--muted);
 	overflow-wrap: anywhere;
@@ -150,7 +143,7 @@
 	max-height: 220px;
 	padding: 7px 11px;
 	border: 1px solid var(--edge);
-	border-radius: var(--radius);
+	border-radius: var(--radius-m);
 	background: var(--canvas);
 	color: var(--ink);
 	resize: vertical;
@@ -174,7 +167,7 @@
 	gap: 3px;
 	padding: 8px 10px;
 	background: var(--wash);
-	border-radius: 8px;
+	border-radius: var(--radius-l);
 	overflow-wrap: anywhere;
 }
 .tier3-files small {
@@ -189,7 +182,7 @@
 	align-items: center;
 	gap: 8px;
 	padding: 8px 10px;
-	border-radius: var(--radius);
+	border-radius: var(--radius-m);
 	list-style: none;
 	cursor: pointer;
 }
@@ -209,7 +202,7 @@
 	gap: 2px;
 }
 .tier3-file-name {
-	font-size: 13px;
+	font-size: var(--text-m);
 	font-weight: 650;
 }
 .tier3-file-directory {
@@ -236,7 +229,7 @@
 	margin: 0 10px 8px;
 	padding-block-start: 6px;
 	border-block-start: 1px solid var(--line);
-	font-size: 12px;
+	font-size: var(--text-s);
 	color: var(--muted);
 	user-select: text;
 }
@@ -279,7 +272,7 @@
 }
 .update-notes-toggle {
 	justify-self: end;
-	min-height: 26px;
+	min-height: var(--control-s);
 	padding: 2px 8px;
 	color: var(--muted);
 	font-size: var(--text-s);
@@ -294,14 +287,14 @@
 	align-items: center;
 	gap: 5px;
 	margin-inline-start: auto;
-	min-height: 28px;
+	min-height: var(--control-m);
 	padding: 3px 9px;
 	border: 1px solid transparent;
-	border-radius: 999px;
+	border-radius: var(--radius-full);
 	background: var(--accent-tint);
 	color: var(--accent);
 	white-space: nowrap;
-	font-size: 12px;
+	font-size: var(--text-s);
 }
 #desktop-update-ready:hover {
 	border-color: currentColor;
@@ -350,7 +343,7 @@
 :is(#desktop-update-progress, #desktop-update-mini-progress, #update-reminder-progress) {
 	appearance: none;
 	border: 0;
-	border-radius: 99px;
+	border-radius: var(--radius-full);
 	overflow: hidden;
 }
 :is(#desktop-update-progress, #desktop-update-mini-progress, #update-reminder-progress)::-webkit-progress-bar {
@@ -366,14 +359,14 @@
 }
 #desktop-update-transfer-label {
 	min-width: 4ch;
-	font-size: 12px;
+	font-size: var(--text-s);
 	text-align: end;
 }
 .tier3-check {
 	display: flex;
 	align-items: flex-start;
 	gap: 6px;
-	font-size: 13px;
+	font-size: var(--text-m);
 }
 .tier3-check input {
 	margin-top: 3px;
@@ -403,7 +396,7 @@
 }
 @media (prefers-reduced-motion: no-preference) {
 	.update-reminder:not([hidden]) {
-		animation: update-reminder-in 220ms ease-out;
+		animation: update-reminder-in var(--motion-slow) ease-out;
 	}
 }
 @keyframes update-reminder-in {
@@ -416,19 +409,19 @@
 	width: 30px;
 	height: 30px;
 	margin-block-end: 4px;
-	border-radius: 8px;
+	border-radius: var(--radius-l);
 }
 .update-reminder h2 {
 	margin: 0;
 	color: var(--ink);
-	font-size: 14px;
+	font-size: var(--text-l);
 	font-weight: 650;
 	overflow-wrap: anywhere;
 }
 .update-reminder p {
 	margin: 0;
 	color: var(--muted);
-	font-size: 12px;
+	font-size: var(--text-s);
 }
 .update-reminder p[data-tone="error"] {
 	color: var(--danger);
@@ -438,7 +431,7 @@
 	width: auto;
 	min-height: 0;
 	border: 0;
-	border-radius: var(--radius);
+	border-radius: var(--radius-m);
 	text-align: center;
 }
 .sidebar-footer .update-reminder .update-reminder-close {
@@ -460,7 +453,7 @@
 	display: inline;
 	padding: 0 2px;
 	color: var(--muted);
-	font-size: 12px;
+	font-size: var(--text-s);
 	text-decoration: underline;
 	text-underline-offset: 3px;
 }
@@ -498,8 +491,8 @@
 	justify-content: center;
 	min-height: 34px;
 	margin-block-start: 8px;
-	border-radius: 999px;
-	font-size: 13px;
+	border-radius: var(--radius-full);
+	font-size: var(--text-m);
 	font-weight: 600;
 }
 @media (prefers-reduced-motion: reduce) {

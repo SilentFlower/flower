@@ -13,6 +13,7 @@
 		title.id = `${id}-value`;
 		button.append(title, flowerUI.icon("chevron"));
 		const menu = flowerUI.element("div", "theme-select-menu");
+		menu.dataset.region = "menu";
 		menu.id = `${id}-options`;
 		menu.popover = "auto";
 		menu.setAttribute("role", "listbox");

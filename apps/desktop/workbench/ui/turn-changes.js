@@ -85,7 +85,7 @@ window.flowerTurnChanges = (() => {
 				confirm.hidden = true;
 				void revert(pending);
 			},
-			"danger-action",
+			"primary danger",
 		);
 		const confirmActions = element("div", "turn-changes-confirm-actions");
 		confirmActions.append(cancel, proceed);

@@ -38,9 +38,9 @@
 }
 
 .notify-row .automation-actions .button {
-	min-height: 28px;
+	min-height: var(--control-m);
 	padding: 0 7px;
-	font-size: 12px;
+	font-size: var(--text-s);
 }
 
 .notify-form:not([hidden]) {

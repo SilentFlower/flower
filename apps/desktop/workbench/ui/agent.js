@@ -374,6 +374,7 @@ window.agentUI = (() => {
 				({ id, title, awaitingWrite, awaitingAnswer, pinned, indicator, archived, muted, partner, at }) => {
 					if (!nodes.has(id)) {
 						const control = button("", () => select(id), "session-row");
+						control.dataset.part = "session-row";
 						const quiet = icon("mute");
 						quiet.classList.add("sidebar-muted");
 						const part = {
@@ -386,6 +387,7 @@ window.agentUI = (() => {
 							time: element("time", "session-time"),
 						};
 						// 状态位在行首，空闲时由样式保留占位，标题始终左对齐；时间在最右。
+						part.name.dataset.part = "session-title";
 						control.append(part.dot, part.avatar, part.name, part.tag, quiet, part.badge, part.time);
 						nodes.set(id, managedRow(control, "session", id));
 						parts.set(id, part);
@@ -1346,6 +1348,7 @@ window.agentUI = (() => {
 	/** 渲染工具步骤与思考：运行中展开显示当前动作，结束后折叠为耗时与动作计数。@returns {object} 节点与更新接口 */
 	function toolSteps() {
 		const node = element("details", "step-list");
+		node.dataset.part = "step-list";
 		const summary = element("summary");
 		const list = element("ol");
 		node.append(summary, list);
@@ -1506,6 +1509,7 @@ window.agentUI = (() => {
 	 */
 	function thinking() {
 		const node = element("details", "reasoning-preview");
+		node.dataset.part = "thinking";
 		const summary = element("summary");
 		const line = element("span", "reasoning-line");
 		line.setAttribute("aria-live", "polite");
@@ -1595,8 +1599,10 @@ window.agentUI = (() => {
 
 	function message(id, actions) {
 		const node = element("article", "task");
+		node.dataset.part = "turn";
 		node.dataset.request = id;
 		const prompt = element("div", "user-message");
+		Object.assign(prompt.dataset, { part: "message", role: "user" });
 		// 计划模式下发出的消息标「计划」，点名子代理的标所点角色，与普通消息区分。
 		const planTag = element("span", "user-message-mode", "计划");
 		// 另用一个类：计划标签的「.user-message-mode」在验收脚本里按唯一元素定位。
@@ -1617,7 +1623,9 @@ window.agentUI = (() => {
 		prompt.classList.add("tier3-share-piece");
 		prompt.append(planTag, agentTag, input, file, copyInput, selectInput);
 		const reply = element("section", "assistant-message");
+		Object.assign(reply.dataset, { part: "message", role: "assistant" });
 		const head = element("header", "assistant-head");
+		head.dataset.part = "message-header";
 		const status = element("span", "status");
 		status.setAttribute("role", "status");
 		// 本轮用量：状态后常显总 tokens 与费用，悬停或键盘聚焦时浮出明细。
@@ -1667,6 +1675,7 @@ window.agentUI = (() => {
 		// 推理只是运行中的瞬时提示，放在回复末尾当前进展的位置，单独成行避免挤压状态与操作按钮。
 		const thought = thinking();
 		const text = element("div", "message-text markdown-reply");
+		text.dataset.part = "message-body";
 		const markdown = window.flowerMarkdown.view(text, actions.openLink, actions.paths);
 		const firstReply = element("div", "tier3-share-piece");
 		const selectReply = shareCheckbox("reply", 0, "选择助手回复");

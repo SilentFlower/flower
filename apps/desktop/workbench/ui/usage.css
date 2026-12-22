@@ -265,7 +265,7 @@
 	justify-content: flex-start;
 	width: fit-content;
 	max-width: 100%;
-	min-height: 24px;
+	min-height: var(--control-s);
 	padding: 0 4px;
 	margin-inline-start: -4px;
 	color: var(--accent);

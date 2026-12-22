@@ -7,9 +7,17 @@ window.flowerUI = (() => {
 		return node;
 	}
 
-	/** 创建原生按钮。@param {string} text 文本 @param {Function} click 点击动作 @param {string} variant 样式 @returns {HTMLButtonElement} 按钮 */
+	/**
+	 * 创建原生按钮。
+	 * @param {string} text 文本
+	 * @param {Function} click 点击动作
+	 * @param {string} variant 样式类名，空格分隔；其中的 danger 不作类名，改写成 data-tone="danger"（危险操作的唯一钩子）
+	 * @returns {HTMLButtonElement} 按钮
+	 */
 	function button(text, click, variant = "quiet") {
-		const node = element("button", `button ${variant}`, text);
+		const names = variant.split(/\s+/).filter(Boolean);
+		const node = element("button", ["button", ...names.filter((name) => name !== "danger")].join(" "), text);
+		if (names.includes("danger")) node.dataset.tone = "danger";
 		node.type = "button";
 		node.addEventListener("click", click);
 		return node;

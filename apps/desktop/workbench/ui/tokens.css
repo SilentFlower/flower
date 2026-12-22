@@ -43,6 +43,11 @@
 	--warn: #9c5a07;
 	--warn-tint: #f8efe0;
 	--focus: var(--accent);
+	/* Git 状态的识别色（修改、重命名）与滚动条滑块。 */
+	--tone-word: #2f6bc9;
+	--tone-modified: #b57417;
+	--scrollbar-thumb: #d7d7d4;
+	--scrollbar-thumb-active: #b0b0ae;
 	/* 卡片、输入框不用阴影，只有悬浮在内容上的菜单、弹窗与提示带一层轻阴影。 */
 	--shadow: none;
 	--shadow-float: 0 12px 32px rgb(0 0 0 / 12%);
@@ -57,16 +62,57 @@
 	--brand: "HarmonyOS Sans SC", "Segoe UI", "Microsoft YaHei UI", sans-serif;
 	/* 代码字体：西文用内置的 JetBrains Mono，中文落到 HarmonyOS Sans SC。 */
 	--mono: "JetBrains Mono", "HarmonyOS Sans SC", Consolas, monospace;
+	/* 以下刻度是皮肤可覆盖的公开变量（清单见 kernel/tokens.json）；样式表里的字号、圆角与动效时长都从这里取。 */
+	--text-2xs: 10px;
 	--text-xs: 11px;
 	--text-s: 12px;
 	--text-m: 13px;
 	--text-l: 14px;
 	--text-xl: 16px;
 	--text-2xl: 20px;
-	--space-2: 8px;
-	--space-3: 12px;
 	--radius-s: 4px;
-	--radius: 6px;
+	--radius-m: 6px;
 	--radius-l: 8px;
+	--radius-xl: 12px;
+	--radius-full: 999px;
+	/* 按钮类控件三档高度；选择框与单行输入框另用 --field-height。 */
+	--control-s: 24px;
+	--control-m: 28px;
+	--control-l: 32px;
+	--field-height: 38px;
+	/* 布局：侧栏宽度上下限（随窗口宽度在两者之间）与消息栏宽度。 */
+	--layout-sidebar-min: 180px;
+	--layout-sidebar-max: 260px;
+	--layout-thread-width: 914px;
+	/* 组件：缺省都引用上面的语义层，皮肤可单独改某个部件。 */
+	--sidebar-bg: var(--sidebar);
+	--titlebar-bg: var(--canvas);
+	--session-row-height: var(--control-l);
+	--composer-bg: var(--surface);
+	--composer-border: var(--line);
+	--composer-radius: var(--radius-xl);
+	--message-user-bg: var(--wash);
+	--message-user-radius: var(--radius-l);
+	--button-radius: var(--radius-m);
+	/* 弹出菜单（所有 data-region="menu" 的容器与其中的条目）。 */
+	--menu-bg: var(--surface);
+	--menu-border: var(--line);
+	--menu-radius: var(--radius-l);
+	--menu-shadow: var(--shadow-float);
+	--menu-padding: 4px;
+	--menu-item-height: var(--control-l);
+	--menu-item-padding: 5px 9px;
+	--menu-item-radius: var(--radius-m);
+	--motion-fast: 120ms;
+	--motion-normal: 160ms;
+	--motion-slow: 220ms;
 	--titlebar-height: 45px;
+}
+/* 系统开了「减少动效」时，所有引用时长变量的过渡与入场动画一处归零；循环动画仍由各文件的媒体查询停下。 */
+@media (prefers-reduced-motion: reduce) {
+	:root {
+		--motion-fast: 0ms;
+		--motion-normal: 0ms;
+		--motion-slow: 0ms;
+	}
 }

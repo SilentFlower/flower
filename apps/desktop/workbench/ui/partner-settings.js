@@ -413,7 +413,7 @@
 							trigger.focus();
 							void perform();
 						},
-						danger ? "quiet danger-item" : "quiet",
+						danger ? "quiet danger" : "quiet",
 					);
 					item.setAttribute("role", "menuitem");
 					return item;
@@ -552,7 +552,7 @@
 			const remove = button(
 				"删除",
 				() => void changeNotes(() => host.deletePartnerNote(editing.id, entry.entry), `已删除 ${entry.entry}。`),
-				"quiet danger-item",
+				"quiet danger",
 			);
 			remove.setAttribute("aria-label", `删除笔记 ${entry.entry}`);
 			const actions = element("div", "partner-note-actions");

@@ -14,7 +14,7 @@
 	box-sizing: border-box;
 	min-width: 0;
 	border: 1px solid var(--line);
-	border-radius: var(--radius);
+	border-radius: var(--radius-m);
 	background: var(--surface);
 	font-size: var(--text-m);
 	overflow: hidden;
@@ -170,7 +170,7 @@
 	min-block-size: 72px;
 	padding: 8px 10px;
 	border: 1px solid var(--line);
-	border-radius: var(--radius);
+	border-radius: var(--radius-m);
 	background: var(--canvas);
 	color: var(--ink);
 	font: inherit;

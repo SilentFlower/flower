@@ -195,7 +195,8 @@ function openSidebarMenu(type, key, trigger) {
 					field.hidden = field.disabled = !rename;
 					field.value = label;
 					by("sidebar-apply").textContent = rename ? "保存" : title;
-					by("sidebar-apply").classList.toggle("destructive", !rename);
+					if (rename) delete by("sidebar-apply").dataset.tone;
+					else by("sidebar-apply").dataset.tone = "danger";
 					sidebarDialog.showModal();
 					if (rename) {
 						field.focus();
@@ -206,6 +207,7 @@ function openSidebarMenu(type, key, trigger) {
 			);
 			control.setAttribute("role", "menuitem");
 			control.dataset.operation = operation;
+			if (operation === "delete") control.dataset.tone = "danger";
 			control.append(flowerUI.icon(glyph), document.createTextNode(title));
 			return control;
 		}),
@@ -769,8 +771,8 @@ function openConfirm(title, detail, apply, { danger = false, alternate } = {}) {
 	by("confirm-title").textContent = title;
 	by("confirm-detail").textContent = detail;
 	by("confirm-apply").textContent = apply;
-	by("confirm-apply").classList.toggle("primary", !danger);
-	by("confirm-apply").classList.toggle("danger-action", danger);
+	if (danger) by("confirm-apply").dataset.tone = "danger";
+	else delete by("confirm-apply").dataset.tone;
 	by("confirm-alternate").textContent = alternate ?? "";
 	by("confirm-alternate").hidden = !alternate;
 	const trigger = document.activeElement;
@@ -3158,7 +3160,7 @@ function openRowMenu(menu, trigger, entries) {
 					trigger.focus();
 					run();
 				},
-				danger ? "quiet danger-item" : "quiet",
+				danger ? "quiet danger" : "quiet",
 			);
 			item.setAttribute("role", "menuitem");
 			item.disabled = enabled !== true;

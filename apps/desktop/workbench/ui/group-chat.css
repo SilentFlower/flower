@@ -132,10 +132,10 @@
 }
 
 .group-continue.button {
-	min-height: 24px;
+	min-height: var(--control-s);
 	padding: 1px 10px;
 	border: 1px solid var(--line);
-	border-radius: 999px;
+	border-radius: var(--radius-full);
 	color: var(--ink);
 	font-size: var(--text-xs);
 	background: var(--surface);
@@ -183,7 +183,7 @@
 
 .group-stop.button {
 	gap: 6px;
-	min-height: 30px;
+	min-height: var(--control-m);
 	padding: 3px 12px;
 }
 
@@ -219,8 +219,8 @@
 #group-settings-open {
 	width: 26px;
 	min-width: 26px;
-	height: 26px;
-	min-height: 26px;
+	height: var(--control-s);
+	min-height: var(--control-s);
 	color: var(--muted);
 }
 
@@ -246,7 +246,7 @@
 	min-width: 0;
 	padding: 6px 8px;
 	border: 1px solid var(--line);
-	border-radius: var(--radius);
+	border-radius: var(--radius-m);
 	background: var(--surface);
 	cursor: pointer;
 }
@@ -328,7 +328,7 @@
 
 .group-divide.button {
 	gap: 6px;
-	min-height: 30px;
+	min-height: var(--control-m);
 	padding: 3px 12px;
 }
 
@@ -336,7 +336,7 @@
 .group-plan-card {
 	min-width: 0;
 	border: 1px solid var(--line);
-	border-radius: var(--radius);
+	border-radius: var(--radius-m);
 	background: var(--surface);
 	overflow: hidden;
 }
@@ -351,7 +351,7 @@
 
 .group-plan-head strong {
 	flex: none;
-	font-size: 14px;
+	font-size: var(--text-l);
 	font-weight: 650;
 }
 
@@ -478,7 +478,7 @@
 .group-plan-task {
 	margin: 0;
 	color: var(--ink);
-	font-size: 13px;
+	font-size: var(--text-m);
 	overflow-wrap: anywhere;
 	white-space: pre-wrap;
 }
@@ -496,7 +496,7 @@
 	background: var(--canvas);
 	color: var(--ink);
 	font: inherit;
-	font-size: 13px;
+	font-size: var(--text-m);
 	resize: vertical;
 }
 
@@ -528,7 +528,7 @@
 }
 
 .group-plan-op.button {
-	min-height: 26px;
+	min-height: var(--control-s);
 	padding: 2px 8px;
 	border: 1px solid var(--line);
 	font-size: var(--text-xs);
@@ -571,7 +571,7 @@
 }
 
 .group-plan-foot .button {
-	min-height: 28px;
+	min-height: var(--control-m);
 	padding: 3px 12px;
 }
 

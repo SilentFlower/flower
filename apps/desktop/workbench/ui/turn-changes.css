@@ -4,9 +4,9 @@
 	max-inline-size: 500px;
 	margin-block: 5px 4px;
 	border: 1px solid var(--line);
-	border-radius: var(--radius);
+	border-radius: var(--radius-m);
 	background: var(--surface);
-	font-size: 13px;
+	font-size: var(--text-m);
 	overflow: hidden;
 }
 
@@ -63,7 +63,7 @@
 .turn-changes-recovery,
 .turn-changes-note {
 	color: var(--muted);
-	font-size: 12px;
+	font-size: var(--text-s);
 }
 
 .turn-changes-content {
@@ -95,7 +95,7 @@
 }
 
 button.turn-changes-name {
-	min-height: 26px;
+	min-height: var(--control-s);
 	padding: 0 5px;
 	margin-inline-start: -5px;
 }
@@ -116,7 +116,7 @@ button.turn-changes-name {
 .turn-changes-undo {
 	min-block-size: 26px;
 	padding: 0 6px;
-	font-size: 12px;
+	font-size: var(--text-s);
 }
 
 .turn-changes-undo[hidden] {
@@ -126,7 +126,7 @@ button.turn-changes-name {
 .turn-changes-scope {
 	margin: 6px 0 0;
 	color: var(--muted);
-	font-size: 12px;
+	font-size: var(--text-s);
 }
 
 .turn-changes-controls {
@@ -142,7 +142,7 @@ button.turn-changes-name {
 	min-block-size: 30px;
 	gap: 5px;
 	padding: 4px 8px;
-	font-size: 12px;
+	font-size: var(--text-s);
 	white-space: normal;
 }
 
@@ -173,7 +173,7 @@ button.turn-changes-name {
 	margin-block-start: 8px;
 	padding: 10px 12px;
 	border: 1px solid color-mix(in srgb, var(--danger) 35%, var(--line));
-	border-radius: var(--radius);
+	border-radius: var(--radius-m);
 	background: var(--danger-tint);
 	font-size: var(--text-s);
 	line-height: 1.5;
@@ -213,7 +213,7 @@ button.turn-changes-name {
 	margin-block-start: 8px;
 	padding: 8px 10px;
 	border: 1px solid var(--line);
-	border-radius: var(--radius);
+	border-radius: var(--radius-m);
 	background: var(--wash);
 }
 

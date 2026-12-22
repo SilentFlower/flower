@@ -7,9 +7,9 @@
 	max-inline-size: 620px;
 	margin-block: 6px;
 	border: 1px solid var(--line);
-	border-radius: var(--radius);
+	border-radius: var(--radius-m);
 	background: var(--surface);
-	font-size: 13px;
+	font-size: var(--text-m);
 }
 
 .delegation-rows {
@@ -43,7 +43,7 @@
 
 .delegation-initial {
 	color: var(--muted);
-	font-size: 13px;
+	font-size: var(--text-m);
 	font-weight: 600;
 }
 
@@ -76,7 +76,7 @@
 	margin: 2px 0 0;
 	overflow: hidden;
 	color: var(--muted);
-	font-size: 12px;
+	font-size: var(--text-s);
 	font-variant-numeric: tabular-nums;
 	text-overflow: ellipsis;
 	white-space: nowrap;
@@ -93,9 +93,9 @@
 
 .delegation-open.button {
 	flex: none;
-	min-height: 26px;
+	min-height: var(--control-s);
 	padding: 0 8px;
-	font-size: 12px;
+	font-size: var(--text-s);
 }
 
 .delegation-stop.button {
@@ -104,7 +104,7 @@
 	place-items: center;
 	inline-size: 26px;
 	block-size: 26px;
-	min-height: 26px;
+	min-height: var(--control-s);
 	padding: 0;
 	border-radius: 50%;
 }
@@ -124,7 +124,7 @@
 	grid-template-rows: minmax(0, 1fr);
 	min-height: 0;
 	height: 100%;
-	font-size: 13px;
+	font-size: var(--text-m);
 }
 
 .delegation-scroll {
@@ -154,7 +154,7 @@
 .delegation-view-note {
 	margin: 2px 0 0;
 	color: var(--muted);
-	font-size: 12px;
+	font-size: var(--text-s);
 }
 
 .delegation-view-note {
@@ -176,14 +176,14 @@
 
 .delegation-ask {
 	padding: 8px 10px;
-	border-radius: var(--radius);
+	border-radius: var(--radius-m);
 	background: var(--wash);
 }
 
 .delegation-ask-label {
 	margin: 0 0 2px;
 	color: var(--muted);
-	font-size: 12px;
+	font-size: var(--text-s);
 }
 
 .delegation-ask-text {

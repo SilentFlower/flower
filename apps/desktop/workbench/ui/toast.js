@@ -98,6 +98,7 @@ window.flowerToast = (() => {
 				return;
 			}
 			const node = element("div", "toast");
+			node.dataset.part = "toast-item";
 			node.dataset.tone = tone;
 			// 区域本身礼貌播报普通提示；错误另设 alert 立即播报。
 			if (tone === "error") node.setAttribute("role", "alert");

@@ -148,7 +148,7 @@
 							trigger.focus();
 							void perform();
 						},
-						danger ? "quiet danger-item" : "quiet",
+						danger ? "quiet danger" : "quiet",
 					);
 					item.setAttribute("role", "menuitem");
 					return item;

@@ -83,7 +83,7 @@
 					.catch((error) => feedback(skillsStatus, errorMessage(error), "error")),
 			);
 			folder.setAttribute("aria-label", `打开技能 ${skill.name} 的文件夹`);
-			const remove = button("删除", () => void removeSkill(skill), "quiet danger-item");
+			const remove = button("删除", () => void removeSkill(skill), "quiet danger");
 			remove.setAttribute("aria-label", `删除技能 ${skill.name}`);
 			const actions = element("div", "partner-note-actions");
 			actions.append(edit, toggle, folder, remove);
@@ -151,7 +151,7 @@
 			view.setAttribute("aria-expanded", "false");
 			const refresh = button("重新读取", () => void refreshDocument(document, refresh));
 			refresh.setAttribute("aria-label", `重新读取参考资料 ${document.name}`);
-			const remove = button("删除", () => void removeDocument(document), "quiet danger-item");
+			const remove = button("删除", () => void removeDocument(document), "quiet danger");
 			remove.setAttribute("aria-label", `删除参考资料 ${document.name}`);
 			const actions = element("div", "partner-note-actions");
 			actions.append(view, refresh, remove);

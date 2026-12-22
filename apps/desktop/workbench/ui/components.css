@@ -2,10 +2,10 @@
 	color: var(--ink);
 	background: transparent;
 	border: 1px solid transparent;
-	border-radius: var(--radius);
 	cursor: pointer;
 	padding: 7px 11px;
-	min-height: 32px;
+	min-height: var(--control-l);
+	border-radius: var(--button-radius);
 }
 .button:not(:disabled):hover {
 	background: var(--hover);
@@ -41,13 +41,17 @@
 	background: var(--surface);
 }
 /* 不可撤回的确认（如撤销文件变更、切到完全访问）。 */
-.danger-action {
+/* 危险操作统一用 data-tone="danger"（皮肤只认这一个钩子）：实心按钮（primary）填危险色，
+   用于不可撤回的确认（如撤销文件变更、切到完全访问）；其余按钮与菜单项只把文字改成危险色。 */
+.primary[data-tone="danger"] {
 	background: var(--danger);
 	color: var(--surface);
-	font-weight: 600;
 }
-.danger-action:not(:disabled):hover {
+.primary[data-tone="danger"]:not(:disabled):hover {
 	background: color-mix(in srgb, var(--danger) 88%, black);
+}
+[data-tone="danger"]:not(.primary) {
+	color: var(--danger);
 }
 .quiet {
 	color: var(--muted);
@@ -67,7 +71,7 @@
 }
 .feedback {
 	color: var(--muted);
-	font-size: 12px;
+	font-size: var(--text-s);
 	overflow-wrap: anywhere;
 }
 .feedback[data-tone="error"] {
@@ -80,9 +84,9 @@
 	gap: 9px;
 	width: 100%;
 	padding: 4px 8px;
-	min-height: 32px;
+	min-height: var(--session-row-height);
 	text-align: left;
-	font-size: 13px;
+	font-size: var(--text-m);
 	min-width: 0;
 }
 /* 当前会话：浅底加左侧强调色细条，不靠加粗字重撑出层次。 */
@@ -205,9 +209,9 @@
 	display: grid;
 	gap: var(--composer-gap, 5px);
 	padding: var(--composer-padding, 8px 8px 7px);
-	background: var(--surface);
-	border: 1px solid var(--line);
-	border-radius: var(--composer-radius, 12px);
+	background: var(--composer-bg);
+	border: 1px solid var(--composer-border);
+	border-radius: var(--composer-radius);
 	box-shadow: var(--shadow);
 }
 .composer:focus-within {
@@ -226,7 +230,7 @@
 	border: 0;
 	background: transparent;
 	color: var(--ink);
-	font: 14px / 20px var(--body);
+	font: var(--text-l) / 20px var(--body);
 	scrollbar-width: thin;
 }
 .composer textarea::placeholder {
@@ -257,7 +261,7 @@
 	flex: none;
 	place-items: center;
 	width: 32px;
-	min-height: 32px;
+	min-height: var(--control-l);
 	padding: 0;
 	border-radius: 50%;
 	color: var(--muted);
@@ -299,10 +303,10 @@
 	height: 30px;
 	padding: 0 5px 0 7px;
 	border: 1px solid var(--line);
-	border-radius: var(--radius);
+	border-radius: var(--radius-m);
 	background: var(--surface);
 	color: var(--ink);
-	font-size: 12px;
+	font-size: var(--text-s);
 }
 .chip-icon {
 	display: grid;
@@ -333,7 +337,7 @@
 	display: grid;
 	place-items: center;
 	flex: none;
-	min-height: 22px;
+	min-height: var(--control-s);
 	width: 22px;
 	padding: 0;
 	border-radius: var(--radius-s);
@@ -357,7 +361,7 @@
 	border-radius: inherit;
 	background: color-mix(in srgb, var(--surface) 94%, transparent);
 	color: var(--ink);
-	font-size: 14px;
+	font-size: var(--text-l);
 	pointer-events: none;
 }
 
@@ -376,9 +380,9 @@
 }
 .user-message-text {
 	min-width: 0;
-	border-radius: var(--radius-l);
+	border-radius: var(--message-user-radius);
 	padding: 9px 14px;
-	background: var(--wash);
+	background: var(--message-user-bg);
 	white-space: pre-wrap;
 	overflow-wrap: anywhere;
 }
@@ -401,7 +405,7 @@
 	min-width: 0;
 }
 .assistant-head h2 {
-	font-size: 14px;
+	font-size: var(--text-l);
 	font-weight: 650;
 }
 .assistant-head .flower {
@@ -409,7 +413,7 @@
 }
 .status {
 	color: var(--muted);
-	font-size: 12px;
+	font-size: var(--text-s);
 }
 .status[data-state="running"],
 .status[data-state="queued"],
@@ -460,7 +464,7 @@
 	max-width: 100%;
 	margin: 6px 0 0;
 	color: var(--muted);
-	font-size: 12px;
+	font-size: var(--text-s);
 }
 .reasoning-preview > summary {
 	display: flex;
@@ -476,7 +480,7 @@
 .reasoning-preview > summary::after {
 	content: "›";
 	flex: none;
-	transition: transform 120ms ease;
+	transition: transform var(--motion-fast) ease;
 }
 .reasoning-preview[open] > summary::after {
 	transform: rotate(90deg);
@@ -484,7 +488,7 @@
 .reasoning-preview > summary:focus-visible {
 	outline: 2px solid var(--focus);
 	outline-offset: 2px;
-	border-radius: 4px;
+	border-radius: var(--radius-s);
 }
 .reasoning-label {
 	flex: none;
@@ -536,7 +540,7 @@
 	place-items: center;
 	margin-inline-start: auto;
 	width: 28px;
-	min-height: 28px;
+	min-height: var(--control-m);
 	padding: 0;
 	color: var(--muted);
 }
@@ -632,7 +636,7 @@
 	max-width: min(100%, 520px);
 	max-height: 360px;
 	border: 1px solid var(--line);
-	border-radius: var(--radius);
+	border-radius: var(--radius-m);
 	background: var(--wash);
 	cursor: zoom-in;
 	object-fit: contain;
@@ -649,7 +653,7 @@
 .markdown-reply :is(.code-block, .markdown-table-scroll) {
 	max-width: 100%;
 	border: 1px solid var(--line);
-	border-radius: var(--radius);
+	border-radius: var(--radius-m);
 }
 /* 外框贴合表格：窄表格不留右侧空框，宽表格受 max-width 限制在框内横向滚动。 */
 .markdown-reply .markdown-table-scroll {
@@ -754,7 +758,7 @@
 	/* 同上：折叠的思考预览不换行，百分比宽度在求最小内容宽度时不生效，需显式允许收窄。 */
 	min-width: 0;
 	color: var(--muted);
-	font-size: 12px;
+	font-size: var(--text-s);
 }
 .step-list > summary {
 	display: inline-flex;
@@ -762,7 +766,7 @@
 	gap: 4px;
 	max-width: 100%;
 	padding: 2px 0;
-	border-radius: 4px;
+	border-radius: var(--radius-s);
 	cursor: pointer;
 	list-style: none;
 }
@@ -772,7 +776,7 @@
 .step-list > summary::after {
 	content: "›";
 	flex: none;
-	transition: transform 120ms ease;
+	transition: transform var(--motion-fast) ease;
 }
 .step-list[open] > summary::after {
 	transform: rotate(90deg);
@@ -832,10 +836,10 @@
 	margin: 2px 0 0;
 	padding: 4px 8px;
 	overflow: hidden;
-	border-radius: 6px;
+	border-radius: var(--radius-m);
 	background: var(--wash);
 	color: var(--muted);
-	font: 12px / 1.5 var(--mono);
+	font: var(--text-s) / 1.5 var(--mono);
 	white-space: pre-wrap;
 	overflow-wrap: anywhere;
 }
@@ -858,7 +862,7 @@
 	content: "›";
 	order: 1;
 	flex: none;
-	transition: transform 120ms ease;
+	transition: transform var(--motion-fast) ease;
 }
 .step-group[open] > summary::after {
 	transform: rotate(90deg);
@@ -873,7 +877,7 @@
 .step-group > summary:focus-visible {
 	outline: 2px solid var(--focus);
 	outline-offset: 1px;
-	border-radius: 4px;
+	border-radius: var(--radius-s);
 }
 .step-group .step-label {
 	flex: none;
@@ -911,7 +915,7 @@ li[data-state="thought"] > .step-group[open] > summary .step-what {
 	max-width: 500px;
 }
 .deliveries h3 {
-	font-size: 13px;
+	font-size: var(--text-m);
 	font-weight: 650;
 }
 .deliverable {
@@ -921,15 +925,15 @@ li[data-state="thought"] > .step-group[open] > summary .step-what {
 	padding: 7px 9px;
 	background: var(--surface);
 	border: 1px solid var(--line);
-	border-radius: var(--radius);
+	border-radius: var(--radius-m);
 	min-width: 0;
 }
 .document-icon {
 	color: var(--accent);
 	background: var(--accent-tint);
-	border-radius: var(--radius);
+	border-radius: var(--radius-m);
 	padding: 5px 6px;
-	font-size: 10px;
+	font-size: var(--text-2xs);
 	font-weight: 700;
 	min-width: 34px;
 	text-align: center;
@@ -938,18 +942,18 @@ li[data-state="thought"] > .step-group[open] > summary .step-what {
 	flex: 1;
 	overflow-wrap: anywhere;
 	min-width: 0;
-	font-size: 13px;
+	font-size: var(--text-m);
 }
 .document-meta {
 	flex: none;
 	color: var(--muted);
-	font-size: 12px;
+	font-size: var(--text-s);
 	font-variant-numeric: tabular-nums;
 	white-space: nowrap;
 }
 .deliverable .button {
 	flex: none;
-	font-size: 12px;
+	font-size: var(--text-s);
 }
 
 /* 图片标签保留文件名，缩略图与移除按钮各自可以键盘操作。 */
@@ -969,7 +973,7 @@ li[data-state="thought"] > .step-group[open] > summary .step-what {
 	gap: 7px;
 	padding: 0;
 	border: 0;
-	border-radius: 4px;
+	border-radius: var(--radius-s);
 	background: transparent;
 	color: inherit;
 	text-align: start;
@@ -989,7 +993,7 @@ li[data-state="thought"] > .step-group[open] > summary .step-what {
 	flex: none;
 	width: 40px;
 	height: 30px;
-	border-radius: 4px;
+	border-radius: var(--radius-s);
 	overflow: hidden;
 	background: var(--wash);
 	color: var(--muted);
@@ -1040,12 +1044,12 @@ li[data-state="thought"] > .step-group[open] > summary .step-what {
 	overflow: hidden;
 	text-overflow: ellipsis;
 	white-space: nowrap;
-	font-size: 13px;
+	font-size: var(--text-m);
 	font-weight: 600;
 }
 #image-size {
 	color: var(--muted);
-	font-size: 12px;
+	font-size: var(--text-s);
 	font-variant-numeric: tabular-nums;
 }
 #image-stage {
@@ -1083,7 +1087,7 @@ li[data-state="thought"] > .step-group[open] > summary .step-what {
 }
 #image-status {
 	padding: 16px;
-	font-size: 13px;
+	font-size: var(--text-m);
 	color: var(--muted);
 }
 
@@ -1094,7 +1098,7 @@ li[data-state="thought"] > .step-group[open] > summary .step-what {
 .shortcut-group h3 {
 	margin: 0 0 6px;
 	color: var(--muted);
-	font-size: 12.5px;
+	font-size: var(--text-s);
 	font-weight: 600;
 }
 .shortcut-list {
@@ -1124,16 +1128,33 @@ li[data-state="thought"] > .step-group[open] > summary .step-what {
 .shortcut-or {
 	padding-inline: 2px;
 	color: var(--muted);
-	font-size: 12px;
+	font-size: var(--text-s);
 }
 .shortcut-list kbd {
 	min-width: 26px;
 	padding: 2px 6px;
 	border: 1px solid var(--line);
 	border-block-end-width: 2px;
-	border-radius: 6px;
+	border-radius: var(--radius-m);
 	background: var(--surface);
 	color: var(--ink);
-	font: 12px / 1.4 var(--mono);
+	font: var(--text-s) / 1.4 var(--mono);
 	text-align: center;
+}
+
+/* 弹出菜单的统一外观：所有 data-region="menu" 的容器与其中的按钮（条目），皮肤经 --menu-* 修改。
+   各菜单只保留自己的定位、宽度与条目内部排布，不再各写外框与条目高度。 */
+[data-region="menu"] {
+	padding: var(--menu-padding);
+	border: 1px solid var(--menu-border);
+	border-radius: var(--menu-radius);
+	background: var(--menu-bg);
+	color: var(--ink);
+	box-shadow: var(--menu-shadow);
+}
+[data-region="menu"] .button {
+	min-height: var(--menu-item-height);
+	padding: var(--menu-item-padding);
+	border-radius: var(--menu-item-radius);
+	font-size: var(--text-m);
 }

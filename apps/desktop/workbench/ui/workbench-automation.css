@@ -16,7 +16,7 @@
 	color: var(--muted);
 	white-space: nowrap;
 	text-align: start;
-	font-size: 13px;
+	font-size: var(--text-m);
 }
 
 .automation-form select[hidden] {
@@ -66,7 +66,7 @@
 
 .automation-copy p {
 	margin: 4px 0;
-	font-size: 12px;
+	font-size: var(--text-s);
 	color: var(--muted);
 }
 
@@ -76,9 +76,9 @@
 }
 
 .automation-card .automation-actions button {
-	min-height: 26px;
+	min-height: var(--control-s);
 	padding: 0 5px;
-	font-size: 12px;
+	font-size: var(--text-s);
 }
 
 .automation-form:not([hidden]) {
@@ -104,11 +104,11 @@
 
 .button.automation-day-choice {
 	width: 30px;
-	min-height: 30px;
+	min-height: var(--control-m);
 	padding: 0;
 	border: 1px solid var(--line);
 	background: var(--surface);
-	font-size: 12.5px;
+	font-size: var(--text-s);
 }
 
 .button.automation-day-choice[aria-checked="true"] {
@@ -133,7 +133,7 @@
 
 .automation-time-pick .theme-select-trigger {
 	font-family: var(--mono);
-	font-size: 12.5px;
+	font-size: var(--text-s);
 }
 
 .automation-schedule .settings-row-control > .settings-field:only-child {
@@ -143,7 +143,7 @@
 .automation-next {
 	margin: 0;
 	color: var(--muted);
-	font-size: 12.5px;
+	font-size: var(--text-s);
 }
 
 .automation-next:empty {
@@ -155,7 +155,7 @@
 	display: grid;
 	place-items: center;
 	width: 32px;
-	min-height: 32px;
+	min-height: var(--control-l);
 	padding: 0;
 	color: var(--ink);
 }
@@ -174,7 +174,7 @@
 .automation-day {
 	margin: 12px 0 4px;
 	color: var(--muted);
-	font-size: 12px;
+	font-size: var(--text-s);
 	font-weight: 600;
 }
 
@@ -189,7 +189,7 @@
 	gap: 10px;
 	min-height: 40px;
 	padding: 3px 6px;
-	border-radius: var(--radius);
+	border-radius: var(--radius-m);
 }
 
 .automation-run:hover {
@@ -198,7 +198,7 @@
 
 .automation-run time {
 	color: var(--muted);
-	font: 12px / 1.5 var(--mono);
+	font: var(--text-s) / 1.5 var(--mono);
 }
 
 .automation-run-copy {
@@ -218,14 +218,14 @@
 .automation-run-copy span {
 	overflow: hidden;
 	color: var(--muted);
-	font-size: 12.5px;
+	font-size: var(--text-s);
 	text-overflow: ellipsis;
 }
 
 .automation-run .automation-actions .button {
-	min-height: 26px;
+	min-height: var(--control-s);
 	padding: 0 7px;
-	font-size: 12px;
+	font-size: var(--text-s);
 }
 
 .automation-form .theme-select-trigger {
@@ -239,15 +239,15 @@
 	padding: 10px;
 	margin: 0;
 	background: var(--wash);
-	border-radius: 8px;
-	font-size: 12px;
+	border-radius: var(--radius-l);
+	font-size: var(--text-s);
 	white-space: pre-wrap;
 	overflow-wrap: anywhere;
 }
 
 #automation-history > h3 {
 	margin: 14px 0 0;
-	font-size: 13px;
+	font-size: var(--text-m);
 }
 
 .composer-skill:not([hidden]) {
@@ -258,9 +258,9 @@
 	max-width: calc(100% - 24px);
 	margin: 4px 12px;
 	padding: 0 4px 0 8px;
-	border-radius: var(--radius);
+	border-radius: var(--radius-m);
 	background: var(--wash);
-	font-size: 12px;
+	font-size: var(--text-s);
 }
 
 #composer-skill-name,
@@ -327,7 +327,7 @@
 .automation-template-group {
 	margin: 14px 0 8px;
 	color: var(--muted);
-	font-size: 12px;
+	font-size: var(--text-s);
 	font-weight: 600;
 }
 

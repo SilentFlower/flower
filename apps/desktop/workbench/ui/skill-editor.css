@@ -56,7 +56,7 @@
 
 .skill-files h3 {
 	margin: 0;
-	font-size: 14px;
+	font-size: var(--text-l);
 }
 
 .skill-location,
@@ -117,7 +117,7 @@
 	align-items: start;
 	gap: 10px;
 	padding: 6px 8px;
-	border-radius: var(--radius);
+	border-radius: var(--radius-m);
 	cursor: pointer;
 }
 

@@ -99,7 +99,7 @@
 	flex: 0 1 160px;
 	min-width: 56px;
 	align-items: center;
-	border-radius: var(--radius) var(--radius) 0 0;
+	border-radius: var(--radius-m) var(--radius-m) 0 0;
 }
 
 .native-browser-tab[data-active="true"] {
@@ -150,7 +150,7 @@
 	margin-inline-start: 4px;
 	padding-inline: 9px;
 	border: 1px solid var(--line);
-	border-radius: var(--radius);
+	border-radius: var(--radius-m);
 	background: var(--surface);
 	color: var(--ink);
 	font: inherit;
@@ -242,7 +242,7 @@
 	height: 24px;
 	padding-inline: 6px;
 	border: 1px solid var(--line);
-	border-radius: var(--radius);
+	border-radius: var(--radius-m);
 	background: var(--surface);
 	color: var(--ink);
 	font: inherit;
@@ -256,7 +256,7 @@
 .native-browser-dialog > .button:not(.icon-button),
 .native-browser-download > .button:not(.icon-button) {
 	flex: none;
-	min-height: 24px;
+	min-height: var(--control-s);
 	padding: 2px 8px;
 	color: var(--accent);
 	font-size: var(--text-xs);
@@ -265,8 +265,8 @@
 .native-panel-body .native-browser-dialog > .icon-button,
 .native-panel-body .native-browser-download > .icon-button {
 	width: 22px;
-	min-height: 22px;
-	height: 22px;
+	min-height: var(--control-s);
+	height: var(--control-s);
 }
 
 /* 下载条：文件名过长时省略，进度数字等宽；下载失败标为警示色。 */
@@ -319,7 +319,7 @@
 	padding: 7px 11px;
 	overflow-wrap: anywhere;
 	color: var(--muted);
-	font-size: 12px;
+	font-size: var(--text-s);
 }
 
 .native-panel-status:empty {

@@ -1,0 +1,136 @@
+# 技术方案设计：Desktop UI 调整（定制底座 + 体验改进）
+
+> 决定见 `prd.md` D1–D5；上位设计见 `.trellis/tasks/archive/2026-12/12-21-desktop-plugin-design/design.md`（3.0 小内核 + 内置插件、3.3 界面定制四层、第 6 节第 1 阶段）。本文件只管渲染层与少量 Main 窗口同步；插件包加载、`flower-ext`、Main 扩展、策略不在本任务。
+
+## 1. 现有约束与真实锚点
+
+路径相对 `apps/desktop/workbench/`。
+
+- 加载：`index.html` 同步 `ui/theme-preload.js` → 27 个样式表（`ui/tokens.css`、`ui/components.css`、`style.css`、`ui/theme.css` 及各模块 css）→ `defer` 经典脚本（`ui/foundation.js` … `renderer.js` 最后）。CSP `style-src 'self'`、`script-src 'self'`，不许内联 `<style>`/`<script>`，`setProperty` 允许。
+- 状态与通信：`renderer.js`（4016 行）持有全部状态，`update()` 逐个调各模块 `sync(next)`，`ui.subscribe` 按 `kind` 的 if-else 分发推送；没有事件总线。`window.flower`（`preload.cjs`）是约 245 个方法的扁平桥。模块是 `window.createXxx(host, deps)` 工厂（deps 手工拼：`showMenu`、`menuNavigation`、`confirm`、`choose`、`toast`、`openSession`…）或 `window.flowerXxx` 单例。
+- `index.html` 就是注册表：设置导航 `#sidebar-settings`（12 个静态按钮）、`ui/management.js` 的 `panes`（16 键，含自动化、技能与扩展、伙伴、群聊 4 个整页）与 `guard`（`Map<页键, 判断函数[]>`）；右栏 `ui/workspace-panel.js` 的 `tabs`（6 个，按钮静态在 html）、`setMode`、`load()` 按 `mode` 字符串分支；侧栏 `.sidebar-workflows` 静态；输入框按钮静态（群聊另一套），收起靠 `style.css` 的 `@container composer-tools` 三级断点；「+」菜单静态；首页 `#empty`、`#home-suggestions` 静态；约 20 个弹层壳、99 处静态 `settings-row`；图标是 67 个 `<symbol id="icon-*">` 精灵，`flowerUI.icon(name)` 引用，`currentColor` 描边。
+- 样式：变量约 45 个（`ui/tokens.css`，深色在 `ui/theme.css` `:root[data-scheme="dark"]` 覆盖 19 个），间距只有 `--space-2/3` 且未被引用；字面字号约 245 处、字面圆角约 100 处、按钮高度约 10 档；菜单 7 套以上（`.tier3-menu` 约 16 个空壳、`#workspace-menu`、`.composer-add-menu`、`#sidebar-options`、`.model-picker`、`.write-mode-picker`、`.theme-select-menu`），只有 `showMenu`/`menuNavigation` 两个公共函数；危险样式 4 套。`@keyframes` 13 个，transition 时长散写，`prefers-reduced-motion` 逐文件约 25 处。
+- 主题：`theme-preload.js` 读 `localStorage["flower.desktop.appearance.v1"]`，把 `data-scheme` 与 `--accent` 等以内联样式写在 `<html>`（压过任何样式表），对比度按固定底色计算。Main `createWindow` 的 `backgroundColor` 按系统深浅取，只有 `setTitlebarTheme` → `setTitleBarOverlay` 同步标题栏。终端配色写死在 `ui/native-panels.js`，Monaco 兜底色在 `ui/code-viewer.js`；右栏浏览器是 Main 的 WebContentsView，压在 DOM 之上，有弹层时移开。
+- 规范与测试约束：`contracts/queue-steer-and-sidechat.md`（入队、取消、插话语义）、`contracts/thinking-preview.md`（`thoughts` 结构与「已处理 N 秒 · …」摘要，`verify-ux-tier1-windows.mjs` 正则断言）、`contracts/regenerate-and-shortcuts.md`（`table` 动作枚举、Alt/Shift 不命中）、`contracts/sidebar-home-and-workspaces.md`（`carryPrompt`、首页）、`contracts/settings-and-management.md`、`pre-dev-checklist.md`（不跟随时不逐帧写 `scrollTop`）；`verify-windows.mjs` 断言窗口标题「Flower Desktop」与发送按钮 title。测试：`node --test testing/*.test.mjs`；`testing/desktop-harness.mjs` 用假 Electron 跑真实 Main 与 preload（没有真实 DOM 与布局）；依赖里已有 `linkedom` 可做 DOM 单测；真实界面只在 Windows 候选包脚本里验。Electron 45。
+
+## 2. 方案对比
+
+| 维度 | A：分四步渐进（采用） | B：一次重写为插件模块 | C：只做样式统一 |
+| --- | --- | --- | --- |
+| 思路 | ①样式底座与主题服务 → ②渲染层内核与注册表，入口与容器由注册表生成，页面内容先由薄适配器把现有 DOM 挂进去 → ③体验项 → ④示例皮肤验收 | 删掉 `index.html` 的静态页面，所有页面改为插件模块自建 DOM | 只收口变量、菜单、按钮 |
+| 优点 | 每步可单独验收、回退；外观与行为基本不变 | 一步到位，内置插件真正只用公开接口 | 最小 |
+| 风险 | 第 ② 步后页面内部仍是旧模块（经适配器接入），「只用公开接口」先守住插件目录，旧模块逐步迁入 | 数千行回归，内测时间拖穿 | 违背 D1，插件无处登记 |
+| 结论 | ✅ | ❌ | ❌ |
+
+## 3. 精确契约
+
+### 3.1 变量（第 ① 步）
+
+- 三层，统一定义在 `ui/tokens.css`（深色覆盖仍在 `ui/theme.css`）：
+  - 基础刻度：`--text-xs…2xl`（沿用）、`--space-1…8`（4px 栅格）、`--radius-s/m/l/full`（`--radius` 改名 `--radius-m`，引用一次改完，不留别名）、`--control-s/m/l`（按钮与输入框高度 24/32/38）、`--motion-fast/normal/slow`（120/180/260ms）与 `--ease`。
+  - 语义（沿用现名，不加前缀以免全量改名）：`--canvas`、`--sidebar`、`--surface`、`--wash`、`--hover`、`--ink`、`--muted`、`--line`、`--edge`、`--accent*`、`--good*`、`--danger*`、`--warn*`、`--focus`、`--code-*`、`--shadow*`；新增 `--terminal-*`（16 色 + 前景/背景/选区）。
+  - 组件专用：`--sidebar-bg`、`--composer-bg/radius/border`、`--message-user-bg/radius`、`--menu-bg/radius/shadow`、`--button-radius`、`--tab-*`、`--settings-row-*`、`--titlebar-*` 等，缺省引用语义层。
+  - 布局：`--layout-sidebar-side`（`left|right`，经 `grid-template-areas`）、`--layout-sidebar-width`、`--layout-thread-width`（现 914px）、`--layout-density`（`1` 为现状，`0.85` 紧凑），由 `.workbench` grid 与主要容器读取。侧栏换边不只是 CSS：管理页布局（`ui/management.css`）、右栏左右停靠与放大（`ui/workspace-panel.css`）、拖宽计算（`ui/workspace-panel.js` 现按 `innerWidth - clientX`）都按 `sidebarSide` 计算；主题服务在布局变量变化后发 `theme` 事件，`ui/native-panels.js` 据此显式刷新浏览器视图边界（尺寸不变、只换位置时 `ResizeObserver` 不会触发）。
+- 机械收口：字面字号就近映射到 `--text-*`（12.5→12、11.5→12、13.5→13、10.5→11、9→11）；字面圆角映射到 `--radius-*`（999px、99px、50% → `--radius-full`）；按钮高度收为三档；transition 与动画时长改用 `--motion-*`；`@media (prefers-reduced-motion: reduce) { :root { --motion-*: 0ms } }` 一处生效，逐文件的旧查询保留（不改动画名与行为）。
+- 公开变量清单 `ui/kernel/tokens.json`（名字、层、说明）是插件接口；`testing/ui-tokens.test.mjs` 检查清单里每个变量在 `tokens.css` 有定义、内置皮肤覆盖的变量都在清单里、样式表不再出现清单外的十六进制颜色（`code-highlight.css` 与 `--terminal-*` 默认值除外）。
+
+### 3.2 皮肤与主题服务（第 ①、② 步）
+
+- 皮肤 `{ id, name, tokens: { light: {}, dark: {} }, css?: string, icons?: { [name]: svg }, window?: { material?: "mica"|"acrylic", wallpaper?: string } }`；只接受清单内变量名，其余忽略并记入插件告警。内置皮肤「Flower」= 现状（覆盖为空）。
+- 优先级：样式表默认值 < 皮肤变量（主题服务以 `setProperty` 写到 `<html>`）< 用户在外观里明确改过的强调色、成功色、危险色。外观记录升到 `flower.desktop.appearance.v2`，颜色改为 `overrides: { accent?, success?, danger? }`，只有用户在外观页改动的颜色才写入；从 v1 迁移时，等于旧默认值的颜色视为未改（现有保存会把默认颜色一并写入）。对比度校正改为按当前皮肤解析后的 `--surface`/`--canvas` 计算，`--good-tint`/`--danger-tint` 随之重算。
+- 首帧：`localStorage["flower.desktop.skin.v1"]` 存 `{ id, tokens, css, window }` 快照；`theme-preload.js` 首帧前应用变量；新增同步脚本 `ui/skin-link.js` 放在最后一个样式表之后，有 `css` 时插入 `<link rel="stylesheet" blocking="render">`，保证皮肤样式表在首帧前生效且排在内置样式之后。插件在后续 `defer` 阶段才激活，首帧只按快照套用；激活完成后若快照的皮肤没有登记（插件被停用或卸载），回落「Flower」并清快照（这种失败情形允许一次重绘）。皮肤样式表 `onerror` 时移除该链接与已写变量，回落「Flower」。
+- 窗口：`setTitlebarTheme` 的参数由 `"light"|"dark"` 改为 `{ scheme, background, symbol }`（`preload.cjs` 与 Main `titlebar-theme` 同步改）；`theme-preload.js` 按实际颜色组合去重（不再按 `scheme` 去重，否则同为深色的两款皮肤切换时窗口底色残留）。Main `setBackgroundColor` 并写 `userData/window-theme.json`：`{ mode, light: { background, symbol }, dark: { background, symbol } }`；下次 `createWindow` 时 `mode` 为跟随系统则按 `nativeTheme` 取对应一组，否则取强制的一组（去掉强选深浅与系统相反时的底色闪烁，也不在系统切换深浅后误用上次底色）。`window.material` 经新增 IPC `setWindowMaterial` 调 `setBackgroundMaterial`（仅 win32 且系统支持，否则忽略），切回没有材质的皮肤时显式设回 `none`；皮肤负责把 `--canvas`、`--sidebar` 设成带透明度的值。`wallpaper` 写到 `--app-wallpaper`（`[data-region="app"]` 的背景），只能是本机文件或包内资源（CSP 不放开远程）。
+- 原生与隔离视图：主题服务发出 `theme` 事件（带解析后的变量值）；`ui/native-panels.js` 用 `--terminal-*` 重设 xterm 配色，`ui/code-viewer.js` 用 `--code-*` 与语义色重设 Monaco 主题；右栏浏览器网页、系统菜单与系统对话框不受皮肤影响（写进限制）。
+- 图标：皮肤 `icons` 与 `ctx.icons.replace` 替换精灵里对应 `<symbol>` 的内容；SVG 用 `DOMParser("image/svg+xml")` 解析，拒绝 `<script>`、`<style>`、`<foreignObject>`、`on*` 属性、外链 `href`，要求 `viewBox`；停用即恢复原内容。模型厂商图标（`ui/models/*.svg`）不在替换范围。
+
+### 3.3 区域与部件标记（第 ① 步）
+
+- `data-region`：`app`（`.workbench`）、`titlebar`、`sidebar`、`sidebar-nav`、`session-list`、`main`、`thread`、`composer`、`panel`、`panel-tabs`、`settings-nav`、`settings`、`page`、`dialog`、`menu`、`toast`、`overlay`、`home`。
+- `data-part`（可带 `data-id`、`data-role`、`data-state`）：`session-row`、`session-title`、`message`（`data-role="user|assistant"`）、`message-header`、`message-actions`、`message-body`、`thinking`、`step-list`、`composer-input`、`composer-button`（`data-id`）、`send-button`（`data-state="send|queue|stop"`）、`panel-tab`（`data-id`）、`settings-group`、`settings-row`、`menu-item`（`data-tone="danger"`）、`home-title`、`home-suggestion`、`toast-item`。
+- 清单 `ui/kernel/markers.json`。静态标记由 `testing/ui-markers.test.mjs` 用 `linkedom` 解析 `index.html` 检查；动态标记（会话行、消息、步骤等）由生成函数的单测与 Windows 脚本 `verify-ui-pass-windows.mjs` 逐项 `querySelector` 检查。
+
+### 3.4 公共部件（第 ① 步，第 ② 步经 `ctx.components` 公开）
+
+- 菜单：一套 `.menu`/`.menu-item` 样式（读 `--menu-*`）与生成函数 `flowerUI.menu(items, { anchor, align })`（条目 `{ id, label, icon?, tone?, disabled?, checked?, onSelect }` 或分隔线），内部复用 `showMenu`、`menuNavigation`。7 套菜单的外观改用这套样式；`.tier3-menu` 空壳与 `#workspace-menu`、`#sidebar-options` 改用生成函数；模型选择器、权限选择器保留各自内部布局，只换外层表面样式。原生 `popovertarget` 的「+」菜单改为生成函数（第 ② 步随输入框注册表）。
+- 按钮：`.button` 三档 `data-size="s|m|l"`；危险统一为 `data-tone="danger"`（实心与 quiet 两种外观），一次迁移全部使用点并删掉 `danger-item`、`danger-action`、`destructive`，同步改 `verify-settings-pages-windows.mjs` 的类名断言。
+- 确认框、三选框、提示条：沿用 `openConfirm`、`chooseAction`、`flowerToast`，对外包装为 `ctx.components.confirm/choose/toast`。公共菜单与对话框一律用原生 `popover` 与 `dialog`，以便进入现有的浏览器视图遮挡判断（`:popover-open`、`dialog[open]`）；插件自建的普通 DOM 浮层不进入，属悬浮层限制。
+- 设置行：`flowerUI.settingsGroup(title)`、`flowerUI.settingsRow({ label, hint, control })`，新代码用它；静态的 99 处不在本任务改写。
+
+### 3.5 渲染层插件内核（第 ② 步）
+
+- `ui/kernel/plugins.js` → `window.flowerPlugins`：
+  - `define({ id, name, basic?, order?, apply(ctx) })`：内置插件在 `ui/plugins/<id>/plugin.js` 里调用，`define` 是元数据的唯一来源；`flower-plugin.json` 等插件第 2 阶段 Main 侧加载器出现时再给内置插件补上（届时由清单生成脚本标签与元数据），本任务不维护两份。
+  - 激活：`renderer.js` 建好内核动作后、首个 `update()` 前，按 `order` 依次 `apply(ctx)`；单个插件抛错只跳过它并记告警（设置「插件」页标红），其余照常。
+  - `ctx`：`id`；`on(event, fn)`（事件总线：`state`、`push`、`theme`、`session`、`navigate`，由 `update()`、`ui.subscribe` 与内核动作统一发出）；`state()`；`host`（`window.flower` 桥，受信插件才有，第 2 阶段起企业扩展同样拿到）；`actions`（内核动作：`openSession`、`newSession`、`openSettings(id)`、`openPanel(id, context)`、`openPage(id)`、`submit(text)`、`cancelRun(sessionId, runId)`）；`components`（3.4）；`storage`（`localStorage` 前缀 `flower.plugin.<id>.`）；各注册表（3.6）；`theme`、`icons`。
+  - 作用域清理：`ctx` 上的登记、监听、计时器都记在插件作用域里，停用时逆序释放并通知注册表重绘。
+- 守卫：`testing/ui-plugins.test.mjs` 检查 `ui/plugins/*/` 只通过 `ctx` 访问内核（禁止引用 `window.flower`、`flowerManagement`、`agentUI` 等内核全局与 `renderer.js` 内部函数名），且每个 `plugin.js` 在 `index.html` 有对应 `<script>`。插件目录外的旧模块（`tool-settings.js` 等）本任务不迁，由插件的薄适配器调用，后续逐个迁入目录。
+
+### 3.6 注册表与内置插件（第 ② 步）
+
+| 注册表 | 登记项 | 现有代码的去向 |
+| --- | --- | --- |
+| `ctx.settings.add` | `{ id, title, icon, group: "main"\|"system", order, mount(el) → { dirty?(), dispose?() } }` | `#sidebar-settings` 导航与 `panes`/`names` 改由登记生成；12 个设置页各一个内置插件，`mount` 把现有页面元素移入容器。离开守卫沿用 `ui/management.js` 现有语义：同一页的多个 `dirty` 判断聚合（如伙伴页的两套）、`release(step)`、`back()` 与失败复位不变 |
+| `ctx.pages.add` | `{ id, title, mount(el) → { dirty?(), leave?(), dispose?() } }` | 自动化、技能与扩展、伙伴、群聊 4 个整页 |
+| `ctx.sidebar.add` | `{ id, title, icon, order, page?: id, onClick? }` | `.sidebar-workflows` 的全部入口；指向整页的用 `page`，不另设一套 |
+| `ctx.panel.add` | `{ id, title, icon, order, mount(el) → { show(context), hide(), release?() → Promise<boolean> } }`（`release` 沿用文件编辑器现有的保存、放弃、取消与保存失败处理） | `tabs`、`setMode`、`load()` 的 `mode` 分支改为按登记分派；文件、Git、终端、浏览器、任务、追问各一个内置插件；子代理与委派两个伪页签保持现状（作为 `context` 打开任务页签） |
+| `ctx.composer.addButton` / `addMenuItem` | `{ id, title, icon, side: "start"\|"end", order, collapse: 1\|2\|3, render?(el) \| onClick }`；「+」菜单条目 `{ id, label, icon, onSelect }` | 主会话输入框按钮与「+」菜单；`collapse` 对应现有三级容器断点；群聊输入框本任务不改 |
+| `ctx.views.replace` | `home`、`empty`、`session-row`、`message-header`；替换函数拿到与内置实现相同的数据，返回内容元素，外层元素、事件与标记由内核保留 | 首页（3.7 的建议与连接卡片做成内置 `home` 视图）、会话行内容、消息头内容 |
+| `ctx.overlay.add` | `{ id, render(el) }`，挂到 `[data-region="overlay"]` | 新增；盖不住右栏浏览器（原生视图在 DOM 之上） |
+| `ctx.theme.register` / `ctx.icons.replace` | 3.2 | 内置「Flower」皮肤与第 ④ 步的示例皮肤 |
+
+- 登记项拥有自己的全部入口：控件初始化、状态同步（登记项的 `sync(state)`，由内核在 `update()` 时调用，取代 `renderer.js` 直接写静态节点）、快捷动作与外部打开入口。外部入口（如 Agent 打开网页、转追问、打开文件、推送 `kind` 处理）一律经 `ctx.actions.openPanel/openSettings/openPage`，目标未启用时返回 `false` 并不执行原动作。
+- 停用：设置新增「插件」页，列出内置插件与开关，停用状态存 `localStorage["flower.desktop.plugins.v1"]`（企业策略 `builtins` 在插件第 3 阶段由 Main 下发并覆盖）。停用流程：正在显示的先走离开守卫（设置与整页走 `release(step)`，页签走 `release()`），确认为真后才注销、销毁并写入停用状态；取消或保存失败则不停用。
+- 本任务的基础插件（不可停用）：背后有仍在运行的能力、停用界面会让能力在看不见处继续工作的，以及默认页——模型与服务商、外观、插件三个设置页，文件（默认页签）、浏览器、任务、追问页签，自动化、技能与扩展、伙伴、群聊四个整页。可停用：Git、终端页签，用量、全局指令、记忆、联网、MCP、权限规则、推送渠道、应用更新、诊断、快捷键设置页，输入框的计划、目标、联网、权限按钮。等插件第 2 阶段内置工具组也成为插件后，浏览器等才可连同能力一起停用。
+
+### 3.7 体验项（第 ③ 步）
+
+- 发送键兼停止：回车提交与按钮停止分开——`bindComposer` 的回车只做发送与入队，输入为空时回车不做任何事，永远不会触发停止。按钮的 `data-state`：当前会话有可取消的运行（与回复头部「取消任务」同一条件，有实际 `requestId`/`runId`；上下文压缩不算）且输入为空 → `stop`，点击调 `ui.cancel(session, id, runId)`；输入有内容 → 按现有 `syncSend` 判断（会话忙或队列非空，含取消后暂停的队列）为 `queue`，否则 `send`。回复头部「取消任务」保留。群聊：`group.running` 且输入为空时按钮为停止（调 `host.stopGroup`），有内容时保持现有讨论插话与分工补充语义（`group-chat.mjs` 现有分流）。入队、取消与插话语义不变。
+- 思考与步骤：思考时长只作本次运行的展示数据——渲染层按 `requestId` 与段序号记录每段起止，终态 `reloadHistory()` 用历史覆盖内存记录时按同一键合并回去；不持久化、不改 worker 与 `thoughts` 结构，重启或重读旧会话时显示「思考」不带秒数（`thinking-preview.md` 补一句说明）。思考结束后折叠为一行「思考 N 秒」，点开看全文。步骤列表运行中标题后显示实时计时（每秒只刷新计时文本）；运行中展开区只显示最近 5 步（仅展示裁剪），计数、合并与思考插入位置仍用全量步骤；结束后摘要「已处理 N 秒 · …」格式不变。
+- 草稿：`localStorage["flower.desktop.drafts.v1"]`，身份四类——正式会话 `session:<id>`；首页与尚未发送的新会话（Main 里临时会话的随机 ID 重启后不再存在）统一记在 `home`，重启后出现在新会话输入框；群聊 `group:<id>`。输入 400ms 防抖写入；切换时立即保存原会话的快照并取消其待写任务；发送成功或删除会话时取消对应待写任务，并且只在「提交时的身份与文字版本」与当前一致时才清除（群聊异步发送完成时不清掉用户已切去的另一个群的输入）；单条 20000 字、最多 200 条，超出删最旧；`carryPrompt` 迁移规则不变。附件仍由 Main 按现有生命周期持久化，技能与点名子代理不进草稿。
+- 长对话：本任务改为先测量。现状是切换会话时销毁并重建全部轮次、只按像素恢复位置，且滚动容器关闭了 `overflow-anchor`，直接上 `content-visibility` 会让恢复位置与向上阅读跳动。第 ③ 步用 200 轮的合成会话在 Windows 上量切换耗时与滚动帧率，超过 300ms 或明显掉帧时另立任务做（届时按「首个可见轮次 + 轮内偏移」恢复位置），未超过则不动。
+- 首页：内置 `home` 视图从 20 条建议池里随机取 4 条，悬停出现「换一批」「不再显示」（存 `localStorage["flower.desktop.home.v1"]`，外观页可恢复）；点击仍是追加到输入框。没有可用模型（`state.model` 为空或 `modelSettings.keyUnavailable`）时，建议区上方显示「连接模型服务」卡片，按钮走 `openModelSettings`。
+- 消息操作一致：助手消息的操作按钮改为悬停或聚焦时显示，最后一条与运行中的消息常显；用户消息不变。调整只用透明度与 `visibility`，不改 DOM 顺序（右对齐依赖兄弟选择器）。
+- Ctrl+1～9：用平台修饰键（Windows 为 Ctrl、macOS 为 Cmd，与 `ui/shortcuts.js` 现有约定一致），编号提示与切换动作用同一个键；按侧栏**可见会话行**的顺序（含分组、折叠、筛选后的结果）切到第 N 个，切换复用 `goToConversation()`；按住 500ms 在可见行上显示序号。沿用现有输入法组合中、重复按键、弹窗打开、`inert` 时不触发的规则。`flowerShortcuts.table` 新增动作 `switch-session-<n>`，帮助与设置清单同步；右栏浏览器与终端获得焦点时按键不进入页面，不触发。
+- 品牌与文案：品牌集中到 `ui/kernel/brand.js`（`product: "Flower Desktop"`、`name: "Flower"`）——系统层面（窗口标题、托盘提示、通知标题、安装包）用产品名，界面里称呼与回复署名用短名，首页字标作为图形保留并改读短名；Main 侧经同一默认值。提示语规则：完整句子以「。」结尾，按钮、标签、短状态不加句号；收口已知的不一致处。
+
+## 4. 并发、超时与失败
+
+- 插件激活与挂载：每个 `apply`/`mount` 包 try/catch，失败的插件不登记任何东西（已登记的回滚），容器显示「此页面未能加载」；不影响其他插件与内核。
+- 停用中的页面：先走离开守卫（可能弹确认或保存），结果为假（取消、保存失败）则不停用；`dispose` 抛错只记告警。
+- 主题：快照解析失败、皮肤缺失 → 回落「Flower」并清快照；`setWindowMaterial` 失败忽略；图标 SVG 校验失败只跳过该图标。
+- 计时器：步骤计时每会话一个 1 秒计时器，运行结束、切换会话或视图销毁时清除。
+- 草稿写入：防抖合并；`localStorage` 写失败（配额）时删最旧条目重试一次，仍失败则只留内存并在控制台告警。
+- 原生视图：注册表新增的弹层、悬浮层沿用现有遮挡判断（弹层打开时移开浏览器视图）；悬浮层不触发移开（否则会一直挡住浏览器），因此悬浮层在浏览器区域不可见。
+
+## 5. 验证计划
+
+- 单测（`node --test`，`linkedom`）：插件内核（激活顺序、抛错隔离、作用域释放、停用重绘）、各注册表（排序、移除、`dirty` 守卫）、主题服务（层叠优先级、对比度按皮肤底色、快照回落）、SVG 校验、变量清单与标记清单守卫、草稿存储（防抖、上限、清理）、可见会话行编号、发送键状态计算。
+- 桌面测试（假 Electron）：`setTitlebarTheme` 携带底色写入 `window-theme.json`、下次创建窗口读取；`setWindowMaterial` 非 win32 忽略；`thoughts` 带 `ms` 的透传与旧记录兼容。
+- Windows 候选包：新增 `verify-ui-pass-windows.mjs`——标记逐项存在；临时测试插件（只在测试开关下加载）动态加设置页、页签、侧栏入口、工具栏按钮、悬浮层并移除，替换首页与会话行；停用与启用内置页签；三款测试皮肤换色、换布局、换图标、首帧不闪（启动截图对比）、切回恢复；发送键三态、思考折叠与计时、草稿重启后仍在、Ctrl+数字切换；并更新受影响的旧脚本（`verify-windows.mjs` 发送 title、`verify-ux-tier1-windows.mjs`、`verify-sidebar-home-windows.mjs`、`verify-regenerate-shortcuts-windows.mjs`、`verify-settings-pages-windows.mjs` 的 12 个栏目与危险类断言）。全量旧 Windows 脚本回归。
+- 各步必须独立验收的回归点：① 一款最小测试皮肤验变量、布局（含侧栏换边时浏览器视图位置）、图标、冷启动（强制深浅与系统相反、同为深色的两款皮肤互切、退出期间系统切换深浅、快照失效）与恢复；② 停用后状态推送不报错、外部入口不再打开已停用页签、文件页签修改后停用时取消与保存失败、浏览器遮挡、重新启用后不重复监听；③ 空输入回车不停止、取消后暂停的队列、新会话草稿重启后在首页、群聊异步发送期间切群、终态历史覆盖后思考秒数仍在、长对话测量数据。
+- 「外观基本不变」：第 ① 步前后各截一组固定页面（首页、会话、设置各页、右栏各页签，浅色与深色），逐张人工对比，差异列表随提交说明。
+- 每步写后红队 `--mode diff`；规范在第 ②、③ 步收尾时更新（新增 `contracts/ui-kernel-and-skins.md`，修改 `thinking-preview.md`、`regenerate-and-shortcuts.md`、`sidebar-home-and-workspaces.md`、`settings-and-management.md`）。
+
+## 6. 分步与提交
+
+1. **样式底座与主题服务**：变量三层与布局变量、机械收口、菜单与按钮与危险样式统一、标记、主题服务（内置皮肤、快照、首帧、窗口底色、终端与 Monaco 同步、图标替换）、公开清单与守卫。外观基本不变。
+2. **渲染层内核与注册表**：插件内核、事件总线、`ctx`、9 个注册表、内置插件目录与适配器、「插件」设置页、守卫测试。外观与行为不变。
+3. **体验项**：3.7 全部。
+4. **示例皮肤验收**：DeepSeek Desktop 风、Claude Desktop 风、紧凑高密度三款，只用前三层；缺口回补到第 ①～② 步的接口后定稿清单。参照材料届时决定（官方 npm Web 界面或用户截图）。
+
+每步：单测 + 桌面测试 + Windows 候选包验收 + 写后红队，单独提交推送。
+
+## 7. 写前红队修订记录（2026-12-22，第 1 轮）
+
+全部采纳：空输入回车会触发停止（回车与按钮停止分开、停止条件同回复头部、压缩不算、暂停队列仍入队、群聊保留插话分流）；停用后旧路径仍直写静态节点与打开已停用功能（登记项拥有初始化、状态同步与外部入口，动作经 `ctx.actions` 判可用，背后有运行能力的页签与整页本任务列为基础插件）；页签离开守卫断裂（页签 `release()→Promise<boolean>`，管理页沿用聚合 `dirty` 与 `release(step)`，确认为真才停用）；侧栏换边缺布局计算与浏览器视图刷新（相关计算按 `sidebarSide`，`theme` 事件后显式刷新边界；公共弹层用原生 `popover`/`dialog`）；思考时长无持久来源（限定为本次运行展示数据，终态合并保留，不改 worker）；临时会话草稿身份与写入竞态（四类身份、取消待写、按提交版本清除）；`content-visibility` 破坏滚动恢复（改为先测量）；主题优先级缺旧配置迁移与同色系窗口同步（外观 v2 显式 `overrides`、v1 默认值视为未改、按颜色组合去重、`window-theme.json` 分深浅存）。P2：快捷键用平台修饰键与现有规则；删去 `flower-plugin.json` 双份元数据与 `legacy.json`、侧栏入口合并为一套；危险样式一次迁移不留别名。
+
+## 8. 实现调整记录
+
+### 第 ① 步拆为 1a（样式收口）与 1b（主题服务）
+
+- 1a 已做：刻度变量（`--text-2xs…2xl`、`--space-*`、`--radius-s/m/l/xl/full`、`--control-s/m/l` 即 24/28/32、`--field-height` 38、`--motion-*`、`--ease`）、布局变量（`--layout-sidebar-min/max`、`--layout-thread-width`）与组件变量（侧栏、标题栏、会话行、输入框、用户消息、按钮、菜单）；字面字号、圆角、动效时长机械替换（字号 230 处、圆角 43 处、时长 28 处，偏差不超过 1px 与 30ms）；按钮类控件高度收为三档（94 处，行、头像、输入框不动）；危险样式统一为 `data-tone="danger"`（`flowerUI.button` 的 variant 里写 `danger` 即转成该属性）；菜单外观统一为 `[data-region="menu"]` + `--menu-*`（20 个静态菜单与 `flowerSelect` 生成的菜单）；区域与部件标记；公开清单 `ui/kernel/tokens.js`、`ui/kernel/markers.js`（用 JS 而非 JSON：1b 的主题服务要在页面里读，`file:` 下取 JSON 受限）；守卫测试 `testing/ui-tokens.test.mjs`；截图对照脚本 `testing/verify-ui-screens-windows.mjs`。
+- 与 3.1–3.4 的差异：
+  - 间距不做全量替换（1318 处字面值，大量 5/7/9px 不在 4px 栅格上，全量取整会让界面整体变样）；疏密改由组件变量承担（会话行、菜单条目、控件高度等），删去 `--layout-density`。
+  - `--layout-sidebar-side`（侧栏换边）移到 1b：它要改拖宽计算、停靠、放大与浏览器视图边界，并依赖主题服务的 `theme` 事件。
+  - 菜单生成函数 `flowerUI.menu` 移到第 ② 步随 `ctx.components` 一起做；1a 只统一外观。
+  - 标记清单去掉 `message-actions`（操作按钮直接在消息头里，加容器会破坏右对齐的兄弟选择器）与 `menu-item`（用 `[data-region="menu"] .button` 定位），增加 `turn`（一轮）与 `home-suggestions`。

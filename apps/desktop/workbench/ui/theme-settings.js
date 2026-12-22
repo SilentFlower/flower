@@ -41,17 +41,17 @@
 				</div>
 				<p class="theme-preview-home">首页标题：<span class="theme-preview-heading"></span></p>
 			</section>
-			<section class="settings-group" aria-labelledby="theme-colors-title">
+			<section class="settings-group" data-part="settings-group" aria-labelledby="theme-colors-title">
 				<div class="settings-group-head"><h3 id="theme-colors-title">主题</h3></div>
 				<div class="settings-rows">
-					<div class="settings-row">
+					<div class="settings-row" data-part="settings-row">
 						<div class="settings-row-label"><span class="settings-row-name" id="theme-mode-title">外观模式</span></div>
 						<div class="settings-row-control"><div class="settings-segmented" role="radiogroup" aria-labelledby="theme-mode-title"></div></div>
 					</div>
 					${colors
 						.map(
 							([key, name, id]) => `
-					<div class="settings-row" data-color="${key}">
+					<div class="settings-row" data-part="settings-row" data-color="${key}">
 						<div class="settings-row-label"><span class="settings-row-name" id="${id}-title">${name}</span>${
 							key === "accent" ? `<span class="settings-row-hint">按钮、选中项与链接。可选预设，或输入 #RRGGBB。</span>` : ""
 						}</div>
@@ -66,14 +66,14 @@
 						.join("")}
 				</div>
 			</section>
-			<section class="settings-group" aria-labelledby="theme-home-title">
+			<section class="settings-group" data-part="settings-group" aria-labelledby="theme-home-title">
 				<div class="settings-group-head"><h3 id="theme-home-title">首页</h3></div>
 				<div class="settings-rows">
-					<div class="settings-row" data-wide>
+					<div class="settings-row" data-part="settings-row" data-wide>
 						<div class="settings-row-label"><label class="settings-row-name" for="theme-home-heading">首页标题</label></div>
 						<div class="settings-row-control settings-field"><input type="text" id="theme-home-heading" name="title" maxlength="64"></div>
 					</div>
-					<div class="settings-row" data-wide>
+					<div class="settings-row" data-part="settings-row" data-wide>
 						<div class="settings-row-label"><label class="settings-row-name" for="theme-home-prompt">输入框提示</label></div>
 						<div class="settings-row-control settings-field"><input type="text" id="theme-home-prompt" name="prompt" maxlength="120"></div>
 					</div>

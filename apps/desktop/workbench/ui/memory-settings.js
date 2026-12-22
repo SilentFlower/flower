@@ -99,7 +99,7 @@
 					if (!(await confirm("删除这条偏好？", detail, "删除", true))) return;
 					await change(() => host.deleteMemoryPreference({ scope, workspaceId, entry: item.entry }), "已删除偏好。");
 				},
-				"quiet danger-item",
+				"quiet danger",
 			);
 			remove.setAttribute("aria-label", `删除偏好 ${item.entry}`);
 			actions.append(remove);
@@ -124,7 +124,7 @@
 					if (!(await confirm("删除这条摘要？", "这个会话有新消息之前不会重新整理。", "删除", true))) return;
 					await change(() => host.deleteMemorySummary(workspaceId, summary.session), "已删除摘要。");
 				},
-				"quiet danger-item row-reveal",
+				"quiet danger row-reveal",
 			);
 			remove.setAttribute("aria-label", `删除摘要：${summary.title || "未命名会话"}`);
 			row.append(details, remove);
@@ -185,7 +185,7 @@
 							if (accepted)
 								await change(() => host.clearMemory({ workspaceId: group.workspaceId }), "已清空这个工作区的记忆。");
 						},
-						"quiet danger-item",
+						"quiet danger",
 					);
 					head.append(clear);
 				}

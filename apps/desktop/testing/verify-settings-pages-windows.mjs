@@ -258,7 +258,7 @@ try {
 	await until(async () => (await state()).modelSettings.modelId === "glm-4.6", "点行设为当前");
 	await modelRow("glm-4.6").locator(".row-more").click();
 	await by("model-row-menu").getByRole("menuitem", { name: "删除模型", exact: true }).click();
-	assert.equal(await by("confirm-apply").getAttribute("class"), "button danger-action");
+	assert.equal(await by("confirm-apply").getAttribute("data-tone"), "danger");
 	await by("confirm-apply").click();
 	await until(async () => (await state()).modelSettings.modelId === "qwen-max", "删除当前模型后改用下一个");
 	await modelRow("qwen-max").locator(".row-more").click();
