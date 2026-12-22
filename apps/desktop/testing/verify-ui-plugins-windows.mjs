@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
-import { mkdir } from "node:fs/promises";
+import { mkdir, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
 import { setTimeout } from "node:timers/promises";
+import { startMockModel } from "./mock-model.mjs";
 import { chooseFolder } from "./workspace-chip.mjs";
 
 // 插件内核验收（UI 调整 2a）：测试插件由页面初始化脚本在内核创建时定义（不进产品代码），覆盖设置页、整页与侧栏入口登记、
@@ -23,6 +24,22 @@ const { _electron: electron } = require("playwright");
 await mkdir(evidence);
 await mkdir(workspace);
 await mkdir(another);
+// 本机假模型：验 ctx.actions.submit 真的发出并收到回复。
+const model = await startMockModel({
+	titleReply: () => ({ text: "插件提交" }),
+	attachmentReply: () => ({ text: "插件提交收到。" }),
+});
+await mkdir(join(profile, "local-workbench"), { recursive: true });
+await writeFile(
+	join(profile, "local-workbench", "model.json"),
+	JSON.stringify({
+		version: 2,
+		activeId: "local",
+		services: [
+			{ id: "local", name: "本机模型", baseUrl: model.baseUrl, modelId: model.modelId, models: [{ id: model.modelId }] },
+		],
+	}),
+);
 
 let app;
 let page;
@@ -98,6 +115,39 @@ function trap() {
 					ctx.sidebar.add({ id: "qa-page", title: "验收整页", icon: "target", order: 300, page: "qa-page" });
 					// 右栏页签：显示打开时带的上下文；window.qaKeep 为真时不肯放手（模拟有未保存的内容）。
 					window.qaOpenPanel = ctx.actions.openPanel;
+					window.qaSubmit = ctx.actions.submit;
+					// 输入框按钮、「+」菜单条目、悬浮按钮与图标替换。
+					ctx.composer.addButton({
+						id: "qa-button",
+						title: "验收按钮",
+						icon: "target",
+						onClick() {
+							window.qaClicks = (window.qaClicks ?? 0) + 1;
+						},
+					});
+					ctx.composer.addMenuItem({
+						id: "qa-item",
+						label: "验收条目",
+						icon: "target",
+						onSelect() {
+							window.qaSelected = true;
+						},
+					});
+					ctx.overlay.add({
+						id: "qa-overlay",
+						render(el) {
+							const badge = ctx.components.button("悬浮按钮", () => {
+								window.qaOverlay = true;
+							});
+							badge.id = "qa-overlay-button";
+							Object.assign(badge.style, { position: "absolute", left: "50%", bottom: "12px" });
+							el.append(badge);
+						},
+					});
+					ctx.icons.replace(
+						"target",
+						'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/></svg>',
+					);
 					window.qaKeep = false;
 					window.qaTab = [];
 					ctx.panel.add({
@@ -263,6 +313,29 @@ try {
 	await terminalReady();
 	assert.equal((await terminalText()).includes("FLOWER-BEFORE"), false, "停用时终端已结束，重新打开的是新终端");
 	await page.keyboard.press("Control+J");
+
+	// 输入框按钮、「+」菜单条目、悬浮层、图标替换与 submit。
+	await page.locator('#composer [data-id="qa-button"]').click();
+	assert.equal(await page.evaluate(() => window.qaClicks), 1);
+	await by("composer-add").click();
+	await page.locator('#composer-add-menu [data-id="qa-item"]').click();
+	assert.equal(await page.evaluate(() => window.qaSelected), true);
+	assert.equal(await page.locator("#composer-add-menu").evaluate((menu) => menu.matches(":popover-open")), false);
+	await by("qa-overlay-button").click();
+	assert.equal(await page.evaluate(() => window.qaOverlay), true);
+	// 悬浮层不拦其他地方的点击。
+	await by("sidebar-toggle").click();
+	assert.equal(await by("workbench").getAttribute("data-sidebar"), "collapsed");
+	await by("sidebar-toggle").click();
+	assert.match(await page.evaluate(() => document.getElementById("icon-target").innerHTML), /r="9"/);
+	await shot("composer-plugin");
+	// 输入框里有用户没发的内容时不提交、不覆盖。
+	await by("prompt").fill("用户还没发的草稿");
+	assert.equal(await page.evaluate(() => window.qaSubmit("插件提交的问题")), false);
+	assert.equal(await by("prompt").inputValue(), "用户还没发的草稿");
+	await by("prompt").fill("");
+	assert.equal(await page.evaluate(() => window.qaSubmit("插件提交的问题")), true);
+	await page.getByText("插件提交收到。").waitFor({ timeout: 60000 });
 	await by("theme-open").click();
 
 	// 停用前过离开确认：测试设置页有未保存的修改时取消，不停用；放弃后才停用。
@@ -277,6 +350,9 @@ try {
 	await page.locator("#confirm-dialog[open]").waitFor();
 	await by("confirm-apply").click();
 	assert.equal(await again, true);
+	// 停用后输入框按钮、菜单条目、悬浮层与替换的图标都撤掉。
+	assert.equal(await page.locator('[data-id="qa-button"], [data-id="qa-item"], #qa-overlay-button').count(), 0);
+	assert.doesNotMatch(await page.evaluate(() => document.getElementById("icon-target").innerHTML), /r="9"/);
 	assert.equal((await settingsNav()).includes("qa-sample"), false);
 	assert.equal(await by("sidebar-qa-page").count(), 0);
 	await until(() => by("prompt").isVisible(), "离开后回到工作台");
@@ -295,7 +371,9 @@ try {
 	const states = await page.evaluate(() => window.qaStates);
 	const probe = await page.evaluate(() => window.qaProbe);
 	await page.locator(".management-back:visible").first().click();
-	// 换一个工作区会让 Main 推送新状态。
+	// 换一个工作区会让 Main 推送新状态。前面已提交过一轮，先回到新会话，工作区标签才显示。
+	await by("new-session").click();
+	await until(() => by("workspace").isVisible(), "新会话的工作区标签");
 	await app.evaluate(({ dialog }, folder) => {
 		dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [folder] });
 	}, another);
@@ -323,5 +401,6 @@ try {
 } finally {
 	const closed = await Promise.race([app?.close().then(() => true), setTimeout(10000, false)]).catch(() => false);
 	if (app && !closed) app.process().kill();
+	await model.close();
 	globalThis.clearTimeout(watchdog);
 }

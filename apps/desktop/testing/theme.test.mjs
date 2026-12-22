@@ -370,4 +370,35 @@ test("皮肤图标替换精灵里已有的图标，拒绝脚本、事件属性�
 	theme.use("flower");
 	assert.equal(symbol.getAttribute("viewBox"), "0 0 24 24");
 	assert.equal(symbol.innerHTML, original);
+	// 插件图标盖在皮肤图标之上，后登记的生效；注销后露出下面一层，全部注销回到原图标。
+	theme.use("round");
+	const first = theme.replaceIcon("plus", svg('<rect width="4" height="4"/>'));
+	const second = theme.replaceIcon("plus", svg('<line x1="0" y1="0" x2="4" y2="4"/>'));
+	assert.match(symbol.innerHTML, /<line/);
+	second();
+	assert.match(symbol.innerHTML, /<rect/);
+	first();
+	assert.match(symbol.innerHTML, /<circle cx="8"/);
+	theme.use("flower");
+	assert.equal(symbol.innerHTML, original);
+	assert.throws(() => theme.replaceIcon("../x", svg("<path/>")), /图标名/);
+});
+
+test("同 id 的皮肤升级后按新定义换图标，插件图标的增减不影响判断；不合格的插件图标登记时就被拒", () => {
+	const snapshot = JSON.stringify({
+		id: "pack",
+		tokens: { light: {}, dark: {} },
+		icons: { plus: svg('<circle cx="8" cy="8" r="3"/>') },
+	});
+	const { theme, dom, loaded } = start({ storage: { "flower.desktop.skin.v1": snapshot } });
+	const symbol = dom.getElementById("icon-plus");
+	assert.match(symbol.innerHTML, /<circle/);
+	// 别的插件改了一个精灵里没有的图标，图标版本变了。
+	theme.replaceIcon("absent", svg("<path/>"));
+	theme.register({ id: "pack", icons: { plus: svg('<rect width="4" height="4"/>') } });
+	loaded();
+	assert.match(symbol.innerHTML, /<rect/);
+	// 缺命名空间的 SVG 登记即失败，下面一层的合法图标不受影响。
+	assert.throws(() => theme.replaceIcon("plus", '<svg viewBox="0 0 16 16"><path/></svg>'), /未通过校验/);
+	assert.match(symbol.innerHTML, /<rect/);
 });

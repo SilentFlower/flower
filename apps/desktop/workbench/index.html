@@ -82,6 +82,7 @@
 	<script src="./ui/shortcuts.js" defer></script>
 	<script src="./ui/model-icons.js" defer></script>
 	<script type="module" src="./ui/model-apis.mjs"></script>
+	<script src="./ui/kernel/slots.js" defer></script>
 	<script src="./ui/plugins/models/plugin.js" defer></script>
 	<script src="./ui/plugins/usage/plugin.js" defer></script>
 	<script src="./ui/plugins/appearance/plugin.js" defer></script>
@@ -1292,6 +1293,7 @@
 		<button type="button" class="button quiet" data-tone="danger" role="menuitem" id="side-chat-close"><svg class="icon" aria-hidden="true"><use href="#icon-trash"/></svg><span>关闭并删除</span></button>
 	</div>
 	<section id="toasts" class="toasts" data-region="toast" aria-label="提示" aria-live="polite"></section>
+	<div class="plugin-overlay" data-region="overlay"></div>
 	<div id="selection-actions" class="selection-actions" role="toolbar" aria-label="选中文字操作" hidden>
 		<button class="button" type="button" data-selection="quote"><svg class="icon" aria-hidden="true"><use href="#icon-quote"/></svg>引用</button>
 		<button class="button" type="button" data-selection="side"><svg class="icon" aria-hidden="true"><use href="#icon-side-chat"/></svg>侧边追问</button>

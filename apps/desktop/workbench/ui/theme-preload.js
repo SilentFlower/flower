@@ -59,7 +59,11 @@ window.flowerTheme = (() => {
 	let saved = { mode: base.mode, overrides: {}, title: base.title, prompt: base.prompt };
 	let active = saved;
 	let written = new Set();
-	// 被替换的图标：symbol id → 原来的 viewBox 与子节点；iconsOf 为已套用图标的皮肤。
+	// 被替换的图标：symbol id → 原来的 viewBox 与子节点；iconsOf 为已套用的皮肤与插件图标版本。
+	// 插件图标盖在皮肤图标之上：图标名 → 依次登记的 SVG，最后登记的生效，注销后露出下面一层。
+	const pluginIcons = new Map();
+	let iconsVersion = 0;
+	let iconsAt;
 	const replaced = new Map();
 	let iconsOf;
 	let link;
@@ -269,20 +273,24 @@ window.flowerTheme = (() => {
 	/** 换皮肤后替换精灵里对应的图标；先恢复上一款皮肤换掉的图标。只换已有图标，模型厂商图标不在其中。 */
 	function paintIcons() {
 		const sprite = document.querySelector(".icon-definitions");
-		if (!sprite || iconsOf === skin) return;
+		// 按皮肤对象本身比较（同 id 的皮肤升级后是新对象），另比插件图标版本。
+		if (!sprite || (iconsOf === skin && iconsAt === iconsVersion)) return;
 		iconsOf = skin;
+		iconsAt = iconsVersion;
 		for (const [id, original] of replaced) {
 			const symbol = document.getElementById(id);
 			symbol?.replaceChildren(...original.nodes);
 			symbol?.setAttribute("viewBox", original.viewBox);
 		}
 		replaced.clear();
-		for (const [name, markup] of Object.entries(skin.icons ?? {})) {
+		const wanted = { ...skin.icons };
+		for (const [name, stack] of pluginIcons) if (stack.length) wanted[name] = stack.at(-1).markup;
+		for (const [name, markup] of Object.entries(wanted)) {
 			const symbol = document.getElementById(`icon-${name}`);
 			if (symbol?.parentNode !== sprite) continue;
 			const svg = iconNode(markup);
 			if (!svg) {
-				console.warn(`皮肤「${skin.id}」的图标 ${name} 未通过校验，已跳过`);
+				console.warn(`图标 ${name} 未通过校验，已跳过`);
 				continue;
 			}
 			replaced.set(symbol.id, { viewBox: symbol.getAttribute("viewBox"), nodes: [...symbol.childNodes] });
@@ -415,6 +423,31 @@ window.flowerTheme = (() => {
 		};
 	}
 
+	/**
+	 * 插件替换一个已有图标，盖在皮肤图标之上（校验规则同皮肤图标）。
+	 * @param {string} name 图标名（精灵里的 icon-<name>） @param {string} markup SVG 文本
+	 * @returns {() => void} 注销函数，注销后恢复下面一层
+	 */
+	function replaceIcon(name, markup) {
+		if (typeof name !== "string" || !/^[a-z0-9-]+$/.test(name)) throw new Error("图标名只能用小写字母、数字与连字符");
+		// 登记时就校验，免得不合格的 SVG 盖住下面一层的合法图标。
+		if (typeof markup !== "string" || markup.length > 20000 || !iconNode(markup))
+			throw new Error(`图标 ${name} 的 SVG 未通过校验`);
+		const entry = { markup };
+		if (!pluginIcons.has(name)) pluginIcons.set(name, []);
+		pluginIcons.get(name).push(entry);
+		iconsVersion++;
+		paintIcons();
+		return () => {
+			const stack = pluginIcons.get(name);
+			const index = stack.indexOf(entry);
+			if (index < 0) return;
+			stack.splice(index, 1);
+			iconsVersion++;
+			paintIcons();
+		};
+	}
+
 	/** 换成已登记的皮肤。@param {string} id 皮肤 id @returns {void} */
 	function use(id) {
 		const next = skins.get(id);
@@ -496,6 +529,7 @@ window.flowerTheme = (() => {
 		reset,
 		register,
 		use,
+		replaceIcon,
 		mountStyles,
 		get defaults() {
 			return defaults();

@@ -17,7 +17,9 @@ ctx.settings.add({ id, title, icon, group: "main"|"system", order, mount(pane) �
 ctx.pages.add({ id, title, mount(pane) → { element?, dirty?(), dispose?() } })
 ctx.sidebar.add({ id, title, icon, order, page? | onClick? })
 ctx.panel.add({ id, title, icon, order, builtin?: true, mount?(el) → { show(context), hide(), release?() → Promise<boolean>, dispose?() } })
-ctx.actions.openPanel(id, context) → Promise<boolean>
+ctx.actions.openPanel(id, context) → Promise<boolean>; ctx.actions.submit(text) → Promise<boolean>; ctx.actions.cancelRun(sessionId, requestId, runId)
+ctx.composer.addButton({ id, title, icon, side: "start"|"end", order, onClick?(button) | render?(el) }); ctx.composer.addMenuItem({ id, label, icon, order, onSelect })
+ctx.overlay.add({ id, render(el) }); ctx.icons.replace(name, svg)
 ctx.on("state"|"session"|"push"|"theme"|"navigate"|"plugins", fn); ctx.storage.get/set/remove; ctx.actions; ctx.components; ctx.theme.register
 ```
 
@@ -31,6 +33,9 @@ ctx.on("state"|"session"|"push"|"theme"|"navigate"|"plugins", fn); ctx.storage.g
 - 右栏里一切切换（页签按钮、`openPanel`、文件预览、子代理、委派、追问、Agent 打开网页）都走同一个离开确认：先问正在显示的插件页签的 `release()`，再过文件编辑的保存确认；异步确认期间又切换、收起右栏或换会话，这次切换作废。调用方要等结果，切不过去就不做后续动作（如不把排队消息转为追问）。
 - 插件页签的 `show(context)`/`hide()` 按实际可见成对调用：收起右栏、进管理页即 `hide`，重新可见再 `show`；上下文只交给打开后的那一次 `show`。
 - 生成的 `panel-<id>`、`sidebar-<id>` 与页面里已有元素重名时登记失败（按插件加载失败处理），不抢走原元素。
+- 输入框与悬浮层（`ui/kernel/slots.js`）：插件按钮只带图标，起始一侧排在内置按钮之后、末尾一侧排在上下文与模型之前，发送键始终在最后；只作用于主会话输入框。「+」菜单的插件条目在分隔线之后，选中先关菜单再调 `onSelect`，菜单的通用点击处理跳过带 `data-plugin` 的条目。悬浮层铺满窗口不拦点击，内容自己定位。内置的计划、目标、联网、权限按钮不可停用（停用后的模式语义随企业策略再定）。
+- 插件图标（`ctx.icons.replace`）盖在皮肤图标之上，同名后登记的生效，注销后露出下面一层；登记时即按皮肤图标的规则校验，不合格抛错。
+- `submit` 与发送键共用 `sendPrompt()`，返回是否已提交或已排队；输入框里有用户没发的文字或附件、没有工作区或模型、工作台未就绪、推理强度保存中、首条消息正在发出时直接返回 `false`，不改输入框也不转去配置。
 - 设置导航按 `group`（主栏目在前、系统栏目在分隔线后）与 `order` 排列，按钮带 `data-setting`，ID 为 `settings-<id>`（页面里已有同名元素时不设）；侧栏工具入口 ID 为 `sidebar-<id>`，指向整页的随页面切换标 `aria-current`。
 - 内置页面以 `mount` 交回页面里已有的静态元素；停用后入口与登记撤掉、页面隐藏，元素留在原处（旧模块仍按 ID 写入）。导航按钮等由登记生成的元素可能尚未生成或已移除，旧模块要按 ID 现取并容忍为空，不能在载入时缓存。
 - `management.show` 与 `openSettings`/`openPage` 指向未登记的页面时返回 `false`；离开确认结束后再核对一次目标，期间被停用就留在原页。访问历史的前进后退先用 `management.has` 判断，指向已停用页面的历史项直接去掉，不切换会话。

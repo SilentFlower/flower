@@ -2910,6 +2910,21 @@ body:has(#workspace-menu:popover-open) .workspace-chip:not([data-empty]) {
 	margin-top: 4px;
 }
 
+/* 插件悬浮层：铺满窗口但不拦点击，插件内容自己定位并接收点击。层级低于输入框的补全列表（4）、上下文详情与提示条，
+   不挡这些普通弹层；原生 popover 与对话框在浏览器顶层，本来就在上面。 */
+.plugin-overlay {
+	position: fixed;
+	inset: 0;
+	z-index: 3;
+	pointer-events: none;
+}
+.plugin-overlay-item {
+	display: contents;
+}
+.plugin-overlay-item > * {
+	pointer-events: auto;
+}
+
 /* 侧栏换到右侧（皮肤把 --layout-sidebar-side 设为 right）：网格列左右对调。标题栏占满第一行，
    侧栏从第二行开始，避开 Windows 右上角的系统按钮。右栏与设置页的对调分别在 workspace-panel.css 与 management.css 末尾。 */
 @container style(--layout-sidebar-side: right) {

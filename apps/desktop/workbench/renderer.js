@@ -3846,7 +3846,8 @@ addTrigger.addEventListener("keydown", (event) => {
 });
 addMenu.addEventListener("click", (event) => {
 	const item = event.target.closest("button");
-	if (!item) return;
+	// 插件条目自己处理选中（ui/kernel/slots.js）。
+	if (!item || item.dataset.plugin) return;
 	addMenu.hidePopover();
 	addTrigger.focus({ preventScroll: true });
 	void action(async () => {
@@ -3930,55 +3931,62 @@ function showAccepted(selected, record) {
 	});
 	if (session === selected) renderRequests(true);
 }
-by("send").addEventListener(
-	"click",
-	action(async () => {
-		const selected = session;
-		const prompt = by("prompt");
-		const text = prompt.value;
-		if (!text.trim() || firstSending.has(selected)) return;
-		// 还没有工作区：先在工作区标签处选，选定后接着发送这条消息。
-		if (!selected) return openWorkspaceMenu(true);
-		if (!model) {
-			if (state?.modelSettings && !state.modelSettings.keyUnavailable)
-				picker.showPopover({ source: by("model-picker-open") });
-			else openModelSettings(by("send"), true);
-			return;
+/**
+ * 发送输入框里的文字（发送键与插件的 submit 共用）。没有工作区或模型时转去选择或设置，不算受理。
+ * @returns {Promise<boolean>} 已提交或已排队为 true；没发出（空输入、转去配置、发送失败）为 false
+ */
+async function sendPrompt() {
+	const selected = session;
+	const prompt = by("prompt");
+	const text = prompt.value;
+	if (!text.trim() || firstSending.has(selected)) return false;
+	// 还没有工作区：先在工作区标签处选，选定后接着发送这条消息。
+	if (!selected) {
+		openWorkspaceMenu(true);
+		return false;
+	}
+	if (!model) {
+		if (state?.modelSettings && !state.modelSettings.keyUnavailable)
+			picker.showPopover({ source: by("model-picker-open") });
+		else openModelSettings(by("send"), true);
+		return false;
+	}
+	const first = state?.draft?.id === selected;
+	if (first) firstSending.add(selected);
+	else prompt.value = "";
+	prompt.focus({ preventScroll: true });
+	syncSend();
+	const timeline = timelineFor(selected);
+	timeline.submitting++;
+	const skill = draftSkills.get(selected);
+	const agent = draftAgents.get(selected);
+	try {
+		const record = await ui.submit(selected, text, first, skill?.id, agent ? { agent: agent.name } : undefined);
+		if (draftSkills.get(selected) === skill) draftSkills.delete(selected);
+		if (draftAgents.get(selected) === agent) draftAgents.delete(selected);
+		if (selected === session) renderDraftSkill();
+		if (first) {
+			if (session === selected && prompt.value === text) prompt.value = "";
+			else if (session !== selected && drafts.get(selected) === text) drafts.delete(selected);
 		}
-		const first = state?.draft?.id === selected;
-		if (first) firstSending.add(selected);
-		else prompt.value = "";
-		prompt.focus({ preventScroll: true });
-		syncSend();
-		const timeline = timelineFor(selected);
-		timeline.submitting++;
-		const skill = draftSkills.get(selected);
-		const agent = draftAgents.get(selected);
-		try {
-			const record = await ui.submit(selected, text, first, skill?.id, agent ? { agent: agent.name } : undefined);
-			if (draftSkills.get(selected) === skill) draftSkills.delete(selected);
-			if (draftAgents.get(selected) === agent) draftAgents.delete(selected);
-			if (selected === session) renderDraftSkill();
-			if (first) {
-				if (session === selected && prompt.value === text) prompt.value = "";
-				else if (session !== selected && drafts.get(selected) === text) drafts.delete(selected);
-			}
-			showAccepted(selected, record);
-		} catch (error) {
-			if (session === selected && !prompt.value) prompt.value = text;
-			if (session === selected) {
-				syncSend();
-				throw error;
-			}
-			if (!drafts.get(selected)) drafts.set(selected, text);
-		} finally {
-			firstSending.delete(selected);
-			timeline.submitting--;
-			pruneTimelines();
-			if (selected === session) syncSend();
+		showAccepted(selected, record);
+		return true;
+	} catch (error) {
+		if (session === selected && !prompt.value) prompt.value = text;
+		if (session === selected) {
+			syncSend();
+			throw error;
 		}
-	}),
-);
+		if (!drafts.get(selected)) drafts.set(selected, text);
+		return false;
+	} finally {
+		firstSending.delete(selected);
+		timeline.submitting--;
+		pruneTimelines();
+		if (selected === session) syncSend();
+	}
+}
+by("send").addEventListener("click", action(sendPrompt));
 renderRequests();
 syncSend();
 // 内核动作建好后、首个状态推送前激活插件；插件只经 ctx 使用这些能力（目标未登记时 openSettings/openPage 返回 false）。
@@ -3991,6 +3999,30 @@ window.flowerPlugins.activate({
 		openSettings: (id) => management.show(id),
 		openPage: (id) => management.show(id),
 		openPanel: (id, context) => workspacePanel.open(id, context),
+		/**
+		 * 在当前会话提交一段文字，与用户发送相同（排队与插话规则不变）。输入框里有用户没发的内容、没有工作区或模型、
+		 * 首条消息正在发出时不提交，也不替用户转去选择或设置。
+		 * @param {string} text 要提交的文字 @returns {Promise<boolean>} 已提交或已排队为 true
+		 */
+		async submit(text) {
+			const prompt = by("prompt");
+			// 用户已有没发的文字或附件时不提交（附件会随这条消息一起发出）。
+			const pending =
+				(state?.draft?.id === session && state.draft.attachments?.length) ||
+				state?.sessions.find(({ id }) => id === session)?.attachments?.length;
+			if (prompt.value.trim() || pending || !String(text ?? "").trim()) return false;
+			// 与发送键的可用条件一致：工作台就绪、推理强度不在保存中。
+			if (!session || !model || !state?.ready || effortSaving || firstSending.has(session)) return false;
+			prompt.value = String(text);
+			prompt.dispatchEvent(new Event("input", { bubbles: true }));
+			try {
+				return await sendPrompt();
+			} catch (error) {
+				toast(modelError(error, "操作未完成"), { tone: "error" });
+				return false;
+			}
+		},
+		cancelRun: (sessionId, requestId, runId) => void action(() => ui.cancel(sessionId, requestId, runId))(),
 	}),
 	components: Object.freeze({
 		element: flowerUI.element,

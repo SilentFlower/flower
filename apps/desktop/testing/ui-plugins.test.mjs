@@ -230,6 +230,7 @@ function workbenchPage() {
 		"ui/foundation.js",
 		"ui/kernel/plugins.js",
 		"ui/management.js",
+		"ui/kernel/slots.js",
 		...builtins.map((id) => `ui/plugins/${id}/plugin.js`),
 	])
 		runInNewContext(read(path), scope);
@@ -363,4 +364,48 @@ test("挂载或销毁出错时登记清理干净；离开确认期间目标页�
 	management.useConfirm(async () => true);
 	assert.equal(await management.leave(false), true);
 	assert.equal(management.current(), undefined);
+});
+
+test("输入框按钮、「+」菜单条目与悬浮层：按顺序插在内置控件旁，选中先关菜单，注销即移除", () => {
+	const { document, plugins } = workbenchPage();
+	const menu = document.getElementById("composer-add-menu");
+	let hidden = 0;
+	menu.hidePopover = () => hidden++;
+	const picked = [];
+	plugins.define({
+		id: "qa-composer",
+		name: "输入框",
+		apply(ctx) {
+			ctx.composer.addButton({ id: "late", title: "后", icon: "target", order: 20, onClick: () => picked.push("late") });
+			ctx.composer.addButton({ id: "early", title: "先", icon: "target", order: 10, onClick: () => picked.push("early") });
+			ctx.composer.addButton({ id: "meter", side: "end", render: (el) => el.append("42") });
+			ctx.composer.addMenuItem({ id: "note", label: "插入备注", icon: "pencil", onSelect: () => picked.push("note") });
+			ctx.overlay.add({ id: "badge", render: (el) => el.append(ctx.components.element("p", "qa-badge", "悬浮")) });
+		},
+	});
+	const start = [...document.querySelectorAll("#composer .composer-start > [data-part]")].map((node) => node.dataset.id);
+	assert.deepEqual(start.slice(-2), ["early", "late"], "起始一侧按 order 排在内置按钮之后");
+	assert.equal(document.querySelector("#composer .composer-end").firstElementChild.dataset.id, "meter");
+	assert.equal(document.querySelector('[data-id="meter"]').textContent, "42");
+	assert.equal(document.querySelector('[data-id="early"]').getAttribute("aria-label"), "先");
+	document.querySelector('[data-id="late"]').click();
+	const item = menu.querySelector('[data-id="note"]');
+	assert.equal(item.getAttribute("role"), "menuitem");
+	assert.equal(item.previousElementSibling.localName, "hr");
+	item.click();
+	assert.deepEqual([picked, hidden], [["late", "note"], 1]);
+	assert.equal(document.querySelector('[data-region="overlay"] .qa-badge').textContent, "悬浮");
+	// 同 id 的条目再登记一次：该插件加载失败，原条目不受影响。
+	plugins.define({
+		id: "qa-twin",
+		name: "重复",
+		apply: (ctx) => ctx.composer.addMenuItem({ id: "note", label: "重复" }),
+	});
+	assert.match(plugins.list().find(({ id }) => id === "qa-twin").error, /已登记/);
+	assert.equal(menu.querySelectorAll('[data-id="note"]').length, 1);
+	return plugins.setEnabled("qa-composer", false).then((done) => {
+		assert.equal(done, true);
+		assert.equal(document.querySelectorAll('[data-plugin="true"]').length, 0, "按钮、条目与分隔线都移除");
+		assert.equal(document.querySelector(".qa-badge"), null);
+	});
 });

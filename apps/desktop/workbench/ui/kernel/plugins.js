@@ -93,10 +93,15 @@ window.flowerPlugins = (() => {
 				return own({ dispose: () => listeners.get(event).delete(listener) });
 			},
 			theme: Object.freeze({ register: (skin) => own({ dispose: window.flowerTheme.register(skin) }) }),
+			// 替换精灵里的图标，盖在皮肤图标之上；停用插件即恢复。
+			icons: Object.freeze({ replace: (name, svg) => own({ dispose: window.flowerTheme.replaceIcon(name, svg) }) }),
 			// 插件管理（「插件」设置页用）：列出插件与启用、停用。
 			plugins: Object.freeze({ list, setEnabled }),
 		};
-		for (const [name, add] of registries) ctx[name] = Object.freeze({ add: (item) => own(add(item, plugin)) });
+		for (const [name, methods] of registries)
+			ctx[name] = Object.freeze(
+				Object.fromEntries(Object.entries(methods).map(([method, add]) => [method, (item) => own(add(item, plugin))])),
+			);
 		return Object.freeze(ctx);
 	}
 
@@ -138,14 +143,14 @@ window.flowerPlugins = (() => {
 	}
 
 	/**
-	 * 内核模块提供登记入口，插件经 ctx[name].add(item) 使用。
-	 * @param {string} name 入口名（如 settings、pages、sidebar）
-	 * @param {(item: object, plugin: object) => {dispose: () => void, release?: () => Promise<boolean>}} add 登记一项，返回释放与离开确认
+	 * 内核模块提供登记入口。传一个函数时插件经 ctx[name].add(item) 使用；传对象时每个键是一个方法（如 ctx.composer.addButton）。
+	 * @param {string} name 入口名（如 settings、pages、sidebar、composer）
+	 * @param {Function | Record<string, (item: object, plugin: object) => {dispose: () => void, release?: () => Promise<boolean>}>} add 登记一项，返回释放与离开确认
 	 * @returns {void}
 	 */
 	function registry(name, add) {
 		if (core) throw new Error("登记入口须在插件激活前提供");
-		registries.set(name, add);
+		registries.set(name, typeof add === "function" ? { add } : add);
 	}
 
 	/**
