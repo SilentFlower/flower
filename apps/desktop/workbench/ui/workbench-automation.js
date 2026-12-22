@@ -340,7 +340,7 @@
 			const stamp = ++executorRevision;
 			// 读到伙伴列表前先用侧栏的名字占住原值，免得一闪而过「已删除的伙伴」。
 			const known = state?.partners?.find(({ id }) => id === desired);
-			executors.replaceChildren(new Option("Flower", ""));
+			executors.replaceChildren(new Option(window.flowerBrand.name, ""));
 			if (desired) executors.append(new Option(known?.name ?? "已删除的伙伴", desired));
 			executors.value = desired;
 			themeFields.get(executors.id)();
@@ -352,7 +352,7 @@
 			}
 			if (stamp !== executorRevision) return;
 			partnerChoices = page?.partners ?? [];
-			executors.replaceChildren(new Option("Flower", ""));
+			executors.replaceChildren(new Option(window.flowerBrand.name, ""));
 			for (const partner of partnerChoices) executors.append(new Option(partner.name, partner.id));
 			if (desired && !partnerChoices.some(({ id }) => id === desired))
 				executors.append(new Option("已删除的伙伴", desired));

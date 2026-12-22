@@ -1802,7 +1802,7 @@ window.agentUI = (() => {
 				shownAuthor = authorKey;
 				signature.replaceChildren(
 					author ? window.flowerPartnerAvatar.node(author) : mark("small"),
-					element("h2", "", author?.name ?? "Flower"),
+					element("h2", "", author?.name ?? window.flowerBrand.name),
 				);
 			}
 			const key = `${window.flowerViews?.version("message-header") ?? 0}:${authorKey}`;

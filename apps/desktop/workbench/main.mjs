@@ -48,6 +48,7 @@ import {
 	summarizeBackground,
 	summarizeSubagents,
 } from "./background-tasks.mjs";
+import { brand } from "./brand.mjs";
 import { browserActions, createBrowserAgent } from "./browser-agent.mjs";
 import { contextMenuItems, replyMenuItems, revealLabel } from "./context-menu.mjs";
 import { conversationHtml, conversationMarkdown, exportSelectedSegments, exportTurns } from "./conversation-export.mjs";
@@ -752,7 +753,7 @@ export function launchWorkbench() {
 		if (!window || window.isDestroyed()) return;
 		if (tray && (!window.isVisible() || window.isMinimized())) {
 			if (Notification.isSupported()) {
-				showNotice("Flower Desktop 更新就绪", `版本 ${update.version} 已下载，点击选择安装时间。`, () =>
+				showNotice(`${brand.product} 更新就绪`, `版本 ${update.version} 已下载，点击选择安装时间。`, () =>
 					send({ kind: "open-update" }),
 				);
 			}
@@ -912,7 +913,7 @@ export function launchWorkbench() {
 			workspace: withFolders(owner.workspace),
 			subagents: "inline",
 			...partnerFrame({ partner: partner.id }),
-			delegated: { by: partnerOf(owner)?.name ?? "Flower", session: owner.id, requestId },
+			delegated: { by: partnerOf(owner)?.name ?? brand.name, session: owner.id, requestId },
 		};
 	}
 
@@ -2937,7 +2938,7 @@ export function launchWorkbench() {
 		const title =
 			[...workbench.sessions, ...workbench.groups.map(({ id, name }) => ({ id, title: name }))].find(
 				({ id }) => id === target,
-			)?.title || "Flower Desktop";
+			)?.title || brand.product;
 		showNotice(title, body, () => send({ kind: "focus-session", id: target }));
 	}
 
@@ -7135,7 +7136,7 @@ export function launchWorkbench() {
 				: undefined;
 		if (exiting) return;
 		window = new BrowserWindow({
-			title: "Flower Desktop",
+			title: brand.product,
 			icon,
 			// 保存的是外框；首次启动沿用按内容区计算的默认尺寸。
 			...(restored ? { ...restored, useContentSize: false } : { width: 1282, height: 801, useContentSize: true }),
@@ -7183,17 +7184,18 @@ export function launchWorkbench() {
 				// 固定到任务栏后仍通过顶层启动器打开当前版本。
 				...(!app.commandLine.hasSwitch("user-data-dir") && {
 					relaunchCommand: `"${launcher}"`,
-					relaunchDisplayName: "Flower Desktop",
+					relaunchDisplayName: brand.product,
 				}),
 			});
 			try {
 				tray = new Tray(icon);
-				tray.setToolTip("Flower Desktop");
+				tray.setToolTip(brand.product);
 				tray.setContextMenu(
 					Menu.buildFromTemplate([
-						{ label: "打开 Flower Desktop", click: showWorkbench },
+						// 托盘属于系统层面，两项都用产品名（原先「退出」写的是短名，与「打开」不一致）。
+						{ label: `打开 ${brand.product}`, click: showWorkbench },
 						{ type: "separator" },
-						{ label: "退出 Flower", click: () => app.quit() },
+						{ label: `退出 ${brand.product}`, click: () => app.quit() },
 					]),
 				);
 				tray.on("click", showWorkbench);

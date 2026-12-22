@@ -514,6 +514,7 @@ test("视图替换：会话行内容与消息头署名逐项替换；行本身�
 	window.flowerMarkdown = { view: (root) => ({ update: (text) => (root.textContent = text) }) };
 	const scope = { window, document, console, setInterval: () => 0, clearInterval() {}, Event: window.Event };
 	for (const path of [
+		"ui/kernel/brand.js",
 		"ui/foundation.js",
 		"ui/attachments.js",
 		"ui/usage-format.js",

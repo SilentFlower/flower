@@ -40,6 +40,10 @@ const showQuestion = window.flowerQuestion(by("ask-user"), {
 	restoreFocus: () => by("prompt").focus({ preventScroll: true }),
 });
 const workbench = by("workbench");
+// 窗口标题与首页字标读品牌模块：字标是短名的大写图形，读屏读短名。
+document.title = window.flowerBrand.product;
+by("home-wordmark").textContent = window.flowerBrand.name.toUpperCase();
+by("home-wordmark").setAttribute("aria-label", window.flowerBrand.name);
 const management = window.flowerManagement;
 const sidebarPreference = "flower.desktop.sidebar.collapsed";
 const sidebarViewPreference = "flower.desktop.sidebar.view";
@@ -2034,7 +2038,7 @@ function update(next) {
 	automationSettings.sync(next);
 	toolSettings.sync(next);
 	renderDraftSkill();
-	by("title").textContent = selected?.title ?? "Flower Desktop";
+	by("title").textContent = selected?.title ?? window.flowerBrand.name;
 	by("title").title = selected ? `${selected.title} · ${selected.path}` : by("title").textContent;
 	// 伙伴对话在标题前标出伙伴的头像和名字。
 	const titlePartner = by("title-partner");
@@ -4265,7 +4269,7 @@ const unsubscribe = ui.subscribe((message) => {
 	else if (message.kind === "desktop-update") conversationActions.syncUpdate(message.update);
 	else if (message.kind === "open-update") management.show("update");
 	else if (message.kind === "update-ready" && management.current() !== "update") {
-		toast(`Flower ${message.version} 已下载，可以安装了。`, {
+		toast(`${window.flowerBrand.name} ${message.version} 已下载，可以安装了。`, {
 			action: { label: "查看更新", run: () => management.show("update") },
 		});
 	} else if (message.kind === "native-panel") workspacePanel.receiveNative(message);

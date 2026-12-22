@@ -84,7 +84,7 @@ window.flowerSubagents = (() => {
 		const detail = element("p", "subagent-detail");
 		// 中途汇报：最近几条进度与提问，提问另行标出。
 		const reports = element("ul", "subagent-reports");
-		const pending = element("p", "subagent-pending", "结果将在下次发消息时交给 Flower");
+		const pending = element("p", "subagent-pending", `结果将在下次发消息时交给 ${window.flowerBrand.name}`);
 		const note = element("p", "feedback subagent-note");
 		note.setAttribute("role", "status");
 		node.append(head, detail, reports, pending, note);

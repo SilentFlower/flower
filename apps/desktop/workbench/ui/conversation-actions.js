@@ -113,7 +113,7 @@ window.flowerConversationActions = (() => {
 		context.fillRect(0, 0, width, height);
 		context.fillStyle = color("--accent");
 		font(19, 650);
-		context.fillText("Flower Desktop", 42, 39);
+		context.fillText(window.flowerBrand.product, 42, 39);
 		context.fillStyle = color("--ink");
 		font(32, 700);
 		for (const [index, line] of headings.entries()) context.fillText(line, 42, 68 + 46 * index);
@@ -342,7 +342,7 @@ window.flowerConversationActions = (() => {
 		const schedule = by("desktop-update-schedule");
 		const restart = by("desktop-update-restart");
 		const descriptions = {
-			unavailable: "当前是旧版便携应用。请改用最新版 Flower Desktop 启动器，原有工作台资料会继续使用。",
+			unavailable: `当前是旧版便携应用。请改用最新版 ${window.flowerBrand.product} 启动器，原有工作台资料会继续使用。`,
 			idle: "应用会在后台检查并下载更新。",
 			checking: "正在检查更新…",
 			downloading: "正在后台下载更新。你可以继续使用工作台。",
@@ -513,7 +513,7 @@ window.flowerConversationActions = (() => {
 				ready: "已下载完成，重启后生效",
 				updated: "当前使用的版本",
 			};
-			showText(by("update-notes-title"), `Flower ${version} 更新内容`);
+			showText(by("update-notes-title"), `${window.flowerBrand.name} ${version} 更新内容`);
 			showText(by("update-notes-meta"), meta[mode] ?? "");
 			by("update-notes-body").replaceChildren(
 				...text
@@ -540,7 +540,7 @@ window.flowerConversationActions = (() => {
 			badge.hidden = !(ready || downloading || interrupted);
 			badge.dataset.phase = phase ?? "";
 			showText(badgeLabel, downloading && !preparing && knownSize ? `下载更新 ${percent}%` : label);
-			badge.title = `${version ? `Flower ${version} · ` : ""}${label}，查看应用更新`;
+			badge.title = `${version ? `${window.flowerBrand.name} ${version} · ` : ""}${label}，查看应用更新`;
 			miniProgress.hidden = !downloading;
 			if (downloading) {
 				for (const bar of [miniProgress, progress]) {
@@ -555,7 +555,9 @@ window.flowerConversationActions = (() => {
 
 			showText(
 				current,
-				currentVersion ? `Flower Desktop ${currentVersion} · ${channel === "qa" ? "测试渠道" : "稳定渠道"}` : "",
+				currentVersion
+					? `${window.flowerBrand.product} ${currentVersion} · ${channel === "qa" ? "测试渠道" : "稳定渠道"}`
+					: "",
 			);
 			const nativeDescription =
 				nativeExit && phase === "unavailable" ? "此构建用于本机预演。正式版会在这里检查更新。" : undefined;
@@ -588,7 +590,9 @@ window.flowerConversationActions = (() => {
 				nativeExit
 					? "正常退出应用后将自动安装。"
 					: scheduled &&
-						(state.trayAvailable ? "在系统托盘中右键选择「退出 Flower」后安装。" : "已安排在你退出应用时安装。"),
+						(state.trayAvailable
+							? `在系统托盘中右键选择「退出 ${window.flowerBrand.product}」后安装。`
+							: "已安排在你退出应用时安装。"),
 				canRestart === false && "工作台有任务正在处理，结束后可立即重启更新。",
 			].filter(Boolean);
 			scheduleNote.hidden = !ready || !reminders.length;

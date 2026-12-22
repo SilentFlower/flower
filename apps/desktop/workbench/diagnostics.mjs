@@ -1,4 +1,5 @@
 import { basename } from "node:path";
+import { brand } from "./brand.mjs";
 import { redact } from "./run-log.mjs";
 import { modelApiNames } from "./ui/model-apis.mjs";
 
@@ -39,7 +40,7 @@ export function diagnosticText(info, home) {
 	const proxy =
 		info.proxy?.mode === "manual" ? `手动（${info.proxy.url}）` : (proxyModes[info.proxy?.mode] ?? "跟随系统");
 	const lines = [
-		"Flower Desktop 诊断信息",
+		`${brand.product} 诊断信息`,
 		`生成时间：${info.generatedAt}`,
 		`应用版本：${info.version}（${info.channel} 渠道）`,
 		`平台：${info.platform} ${info.arch}${info.system ? `，系统版本 ${info.system}` : ""}`,

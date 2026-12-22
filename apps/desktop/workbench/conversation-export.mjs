@@ -4,6 +4,7 @@ import powershell from "@highlightjs/cdn-assets/es/languages/powershell.min.js";
 import hljs from "@highlightjs/cdn-assets/highlight.min.js";
 import katex from "katex/dist/katex.min.js";
 import { Marked, Tokenizer } from "marked";
+import { brand } from "./brand.mjs";
 import { highlightCode, katexOptions, mathExtensions, urlTokenizer } from "./ui/markdown-syntax.mjs";
 
 const maximum = 2_000_000;
@@ -109,7 +110,7 @@ function ordered(turn, author) {
  * @param author 回复的署名，伙伴对话为伙伴名字
  * @returns 有角色、原文和附件名的片段
  */
-export function exportSegments(turns, author = "Flower") {
+export function exportSegments(turns, author = brand.name) {
 	return turns.flatMap((turn) => ordered(turn, author));
 }
 
@@ -121,7 +122,7 @@ const segmentKey = ({ requestId, kind, index }) => JSON.stringify([requestId, ki
  * @param author 回复的署名，伙伴对话为伙伴名字
  * @returns 仅包含所选消息的分享数据；reply 标出回复
  */
-export function exportSelectedSegments(snapshot, selection, author = "Flower") {
+export function exportSelectedSegments(snapshot, selection, author = brand.name) {
 	const requested = new Set(selection.map(segmentKey));
 	if (requested.size !== selection.length) throw new Error("消息选择重复，请重新选择。");
 	const turns = exportTurns(
@@ -139,7 +140,7 @@ export function exportSelectedSegments(snapshot, selection, author = "Flower") {
  * @param author 回复的署名，伙伴对话为伙伴名字
  * @returns 保留消息原文的 Markdown
  */
-export function conversationMarkdown(title, turns, author = "Flower") {
+export function conversationMarkdown(title, turns, author = brand.name) {
 	const paragraphs = exportSegments(turns, author).map(({ role, text, names }) =>
 		[`## ${role}`, text, ...(names.length ? [`附件：${names.join("、")}`] : [])].join("\n\n"),
 	);
@@ -152,7 +153,7 @@ export function conversationMarkdown(title, turns, author = "Flower") {
  * @param author 回复的署名，伙伴对话为伙伴名字
  * @returns 可保存为 UTF-8 的 HTML
  */
-export function conversationHtml(title, turns, author = "Flower") {
+export function conversationHtml(title, turns, author = brand.name) {
 	const sections = exportSegments(turns, author).map(({ kind, role, text, names }) => {
 		const body = kind === "reply" ? markdown.parse(text) : `<p class="question">${escapeHtml(text)}</p>`;
 		return `<article class="${kind === "reply" ? "reply" : "user"}"><h2>${escapeHtml(role)}</h2>${body}${names.length ? `<p class="files">附件：${names.map(escapeHtml).join("、")}</p>` : ""}</article>`;
@@ -170,5 +171,5 @@ article>h2{font-size:15px;margin:0 0 8px;color:var(--muted)}p{margin:.6em 0}.que
 a{color:var(--accent)}pre{background:var(--surface);padding:12px;overflow:auto;border-radius:8px}table{display:block;overflow:auto;border-collapse:collapse}
 th,td{border:1px solid var(--line);padding:5px 9px}blockquote{padding-left:12px;margin-left:0;border-left:2px solid var(--line)}
 .math{overflow-x:auto}
-${highlightStyle}</style><main><header><small>Flower Desktop</small><h1>${escapeHtml(title)}</h1></header>${sections.join("\n")}</main></html>`;
+${highlightStyle}</style><main><header><small>${brand.product}</small><h1>${escapeHtml(title)}</h1></header>${sections.join("\n")}</main></html>`;
 }

@@ -227,7 +227,7 @@ window.flowerDelegations = (() => {
 			update(record, name) {
 				node.dataset.status = record.status;
 				// 发起者是 Flower 这类英文名时与中文之间留空格，与「Flower 已回答」等文案一致。
-				const by = record.delegated?.by ?? "Flower";
+				const by = record.delegated?.by ?? window.flowerBrand.name;
 				label.textContent = `${by}${/[A-Za-z0-9]$/.test(by) ? " " : ""}交给${name}`;
 				text.textContent = record.input ?? "";
 				const reasoning = record.status === "running" ? (record.reasoning ?? "") : "";

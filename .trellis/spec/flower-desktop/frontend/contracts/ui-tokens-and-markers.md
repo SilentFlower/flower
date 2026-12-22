@@ -23,6 +23,7 @@ flowerUI.button(text, click, "quiet danger") // variant 里的 danger 不作类�
 - 危险操作只认 `data-tone="danger"`：实心确认按钮是 `.primary[data-tone="danger"]`，其余按钮与菜单项只改文字色。不再新增 `danger-*` 类名。
 - 弹出菜单容器一律带 `data-region="menu"`，外框与条目尺寸只由 `components.css` 的统一规则和 `--menu-*` 决定；各菜单只写自己的定位、宽度与条目内部排布。多行条目（如 Git 仓库）可保留更高的最小高度并注明。新菜单若写在 `index.html` 之外（如 `flowerSelect`），生成时设 `dataset.region = "menu"`。
 - 标记打在语义对应的元素上：消息带 `data-role="user|assistant"`，输入框按钮与右栏页签带 `data-id`。消息操作按钮直接在消息头里，不另加容器（右对齐依赖兄弟选择器）。
+- 品牌：产品名与短名只写在 `ui/kernel/brand.js`（`window.flowerBrand`）与 Main 的 `brand.mjs`，两端一致。系统层面（窗口标题、托盘两项、系统通知、诊断信息、导出与分享图的抬头、版本行）用产品名，界面里的称呼与署名用短名，首页字标是短名的大写图形、读屏读短名。可执行文件名、更新渠道、MCP 客户端名、运行时服务名、Git 记录这些外部认的标识不随品牌变；界面说明里顺带提到短名的句子不改成模板。
 
 ### 4. Validation & Error Matrix
 
@@ -43,6 +44,7 @@ flowerUI.button(text, click, "quiet danger") // variant 里的 danger 不作类�
 ### 6. Tests Required
 
 - `testing/ui-tokens.test.mjs`：清单一致、每个变量有消费点、无写死值、标记存在。
+- `testing/brand.test.mjs`：两端品牌一致、界面脚本不写死产品名、托盘两项用产品名。
 - 视觉回归：`testing/verify-ui-screens-windows.mjs <EXE> <新证据目录> <Playwright>` 在改动前后的两个候选包上各跑一次（改动前的版本从标签用 `git worktree` 打包；正式发行包不能被 Playwright 启动），逐张比较差异占比并人工查看较大的几张。
 
 ## Scenario: 主题服务套用皮肤并同步窗口

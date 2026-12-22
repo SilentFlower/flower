@@ -71,7 +71,7 @@ async function captureTray(client) {
 				return !!globalThis.flowerTestTray;
 			});
 			await capture("Menu", function () {
-				globalThis.flowerTestMenu = this.find((menu) => menu.items?.some((item) => item.label === "退出 Flower"));
+				globalThis.flowerTestMenu = this.find((menu) => menu.items?.some((item) => item.label === "退出 Flower Desktop"));
 				return !!globalThis.flowerTestMenu;
 			});
 		} finally {
@@ -139,7 +139,7 @@ try {
 	const sent = await page.evaluate((id) => window.flower.submit(id, "请在后台继续处理", true), session);
 	await until(() => fixture.observations.model.some((entry) => entry.model === "local-test"), "未开始模型请求");
 	await hide();
-	await trayAction("退出 Flower");
+	await trayAction("退出 Flower Desktop");
 	await until(() => client.evaluate(() => globalThis.flowerTrayExitPrompts === 1), "显式退出未询问未完成任务");
 	assert(await visible());
 	await hide();
@@ -164,7 +164,7 @@ try {
 	const closed = client.waitForEvent("close", { timeout: 30000 });
 	await Promise.all([
 		closed,
-		trayAction("退出 Flower").catch((error) => {
+		trayAction("退出 Flower Desktop").catch((error) => {
 			if (!String(error).includes("has been closed")) throw error;
 		}),
 	]);

@@ -1,4 +1,5 @@
 import { createHmac, randomUUID } from "node:crypto";
+import { brand } from "./brand.mjs";
 import { readJson, writeJson } from "./storage.mjs";
 
 const platforms = { wecom: "企业微信", feishu: "飞书", dingtalk: "钉钉" };
@@ -306,9 +307,9 @@ export function createNotifyChannels({ path, safeStorage, fetch, clock = Date.no
 			const destination = input ? target(input, prior) : { ...open(prior), type: prior.type };
 			if (!(destination.url instanceof URL)) destination.url = webhookAddress(destination.url);
 			await deliver(destination, {
-				title: "Flower 推送测试",
+				title: `${brand.name} 推送测试`,
 				status: "test",
-				workspace: "Flower Desktop",
+				workspace: brand.product,
 				at: clock(),
 				text: "这是一条测试消息，收到即表示渠道可用。",
 			});
