@@ -2967,7 +2967,8 @@ body:has(#workspace-menu:popover-open) .workspace-chip:not([data-empty]) {
 .view-replacement {
 	display: contents;
 }
-.view-slot[data-view-replaced] > :not(.view-replacement) {
+/* 类名写两遍加重优先级：盖过后载入的样式表里同级的显示规则（如会话行状态位空闲占位、伙伴头像为 inline-flex）。 */
+.view-slot.view-slot[data-view-replaced] > :not(.view-replacement) {
 	display: none;
 }
 .plugin-overlay {

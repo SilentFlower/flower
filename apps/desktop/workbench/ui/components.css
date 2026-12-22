@@ -404,6 +404,10 @@
 	gap: 10px;
 	min-width: 0;
 }
+/* 署名（头像与名字）的外壳，供插件整体替换；不参与排版，头像与名字仍是消息头的弹性子项。 */
+.message-author {
+	display: contents;
+}
 .assistant-head h2 {
 	font-size: var(--text-l);
 	font-weight: 650;

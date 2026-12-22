@@ -134,6 +134,16 @@ function trap() {
 						},
 					});
 					// 视图替换：新对话的标识区换成插件内容，外层与内置元素留在原处。
+					// 会话行与消息头署名逐项替换：行仍可点选，读屏名字仍由内核给出。
+					ctx.views.replace({
+						view: "session-row",
+						render: ({ title, indicator }) =>
+							ctx.components.element("span", "qa-row", `▸ ${title}${indicator ? ` · ${indicator}` : ""}`),
+					});
+					ctx.views.replace({
+						view: "message-header",
+						render: ({ author }) => ctx.components.element("strong", "qa-author", author ? author.name : "验收助手"),
+					});
 					ctx.views.replace({
 						view: "empty",
 						render: ({ partner }) => ctx.components.element("p", "qa-empty", partner ? partner.name : "验收标识"),
@@ -347,6 +357,16 @@ try {
 	await by("prompt").fill("");
 	assert.equal(await page.evaluate(() => window.qaSubmit("插件提交的问题")), true);
 	await page.getByText("插件提交收到。").waitFor({ timeout: 60000 });
+	// 替换后的会话行与消息头：行内容是插件的，点选与读屏名字照旧；署名换成插件内容，内置名字不显示。
+	const replacedRow = page.locator('#sessions [data-part="session-row"]').filter({ has: page.locator(".qa-row") });
+	await until(async () => (await replacedRow.count()) > 0, "会话行显示插件内容");
+	assert.match(await replacedRow.first().locator(".qa-row").textContent(), /^▸ /);
+	assert.equal(await replacedRow.first().locator('[data-part="session-title"]').isVisible(), false);
+	assert.ok(await replacedRow.first().getAttribute("aria-label"));
+	const header = page.locator('#timeline [data-part="message-header"]').last();
+	assert.equal(await header.locator(".qa-author").textContent(), "验收助手");
+	assert.equal(await header.locator("h2").isVisible(), false);
+	await shot("views-replaced");
 	await by("theme-open").click();
 
 	// 停用前过离开确认：测试设置页有未保存的修改时取消，不停用；放弃后才停用。
@@ -363,7 +383,16 @@ try {
 	assert.equal(await again, true);
 	// 停用后输入框按钮、菜单条目、悬浮层与替换的图标都撤掉。
 	assert.equal(
-		await page.locator('[data-id="qa-button"], [data-id="qa-item"], #qa-overlay-button, #empty .qa-empty').count(),
+		await page
+			.locator('[data-id="qa-button"], [data-id="qa-item"], #qa-overlay-button, #empty .qa-empty, .qa-row, .qa-author')
+			.count(),
+		0,
+	);
+	// 撤下替换后会话行与署名恢复内置内容（此时停在设置页，只核对替换标记已撤掉）。
+	assert.equal(
+		await page
+			.locator("#sessions [data-view-replaced], #timeline [data-view-replaced], #empty[data-view-replaced]")
+			.count(),
 		0,
 	);
 	assert.doesNotMatch(await page.evaluate(() => document.getElementById("icon-target").innerHTML), /r="9"/);

@@ -426,6 +426,26 @@ window.agentUI = (() => {
 					part.at = at && !pinned && !needsUser(label) ? at : undefined;
 					row.dataset.time = String(Boolean(part.at));
 					paintTime(part, control, now);
+					// 插件替换会话行内容（ctx.views.replace）：行本身、点击选中、选项菜单与标记由内核保留，数据或登记变化时才重画。
+					const views = window.flowerViews;
+					if (views) {
+						const data = {
+							id,
+							title,
+							indicator: label ?? "",
+							pinned: Boolean(pinned),
+							archived: Boolean(archived),
+							muted: Boolean(muted),
+							partner: partner ?? null,
+							at: at ?? null,
+							active: id === active,
+						};
+						const viewKey = `${views.version("session-row")}:${JSON.stringify(data)}`;
+						if (part.viewKey !== viewKey) {
+							part.viewKey = viewKey;
+							views.fill("session-row", control, data);
+						}
+					}
 					const hit = hits(id, snippets?.get(id));
 					return hit ? [row, hit] : [row];
 				},
@@ -1373,6 +1393,22 @@ window.agentUI = (() => {
 
 	// 运行中展开区最多列出的行数（只裁展示，计数、合并与思考的位置仍按全部步骤）。
 	const recentRows = 5;
+	// 消息视图的署名：插件替换或撤下 message-header 时逐个重画，主会话、侧边追问等共用消息视图的地方都在内。
+	// 视图销毁时注销；暂时移出页面的跳过并注销，重新显示时由 update 按版本补画。
+	const signatures = new Set();
+	let watchingSignatures = false;
+
+	/** 第一次创建消息视图时订阅署名替换的登记变化（视图模块在本脚本之后载入）。@returns {void} */
+	function watchSignatures() {
+		if (watchingSignatures || !window.flowerViews) return;
+		watchingSignatures = true;
+		window.flowerViews.watch("message-header", () => {
+			for (const entry of signatures) {
+				if (entry.host.isConnected) entry.paint();
+				else signatures.delete(entry);
+			}
+		});
+	}
 	// 运行中的步骤计时：共用一个每秒计时器，只刷新显示在页面上的；移出页面或藏起（群聊、右栏、管理页盖住会话）即注销，
 	// 藏起期间可能收不到终态，不留着空转；重新显示时视图重绘（update）再登记。没有登记项时停掉。
 	const clocks = new Set();
@@ -1751,20 +1787,34 @@ window.agentUI = (() => {
 		// 未完成请求的回复正文不进入模型上下文（只保留工具回执），可以原样重试，或放回输入框修改后再发。
 		const retry = button("重试", () => actions.retry(id), "quiet retry-task");
 		const edit = button("编辑", () => actions.edit(id), "quiet retry-task");
-		// 伙伴对话的回复以伙伴的头像和名字署名。
-		const author = actions.author?.();
-		head.append(
-			author ? window.flowerPartnerAvatar.node(author) : mark("small"),
-			element("h2", "", author?.name ?? "Flower"),
-			status,
-			usage,
-			cancel,
-			retry,
-			edit,
-			regenerate,
-			revise,
-			copy,
-		);
+		// 伙伴对话的回复以伙伴的头像和名字署名。署名可由插件替换（ctx.views.replace 的 message-header），外壳不参与排版。
+		const signature = element("span", "message-author");
+		let shownAuthor;
+		let signatureKey;
+		/**
+		 * 按当前伙伴资料与替换登记重画署名：伙伴改名、换头像或删除后内置署名跟着换，插件拿到的也是新资料。
+		 * @returns {void}
+		 */
+		const paintSignature = () => {
+			const author = actions.author?.() ?? null;
+			const authorKey = JSON.stringify(author);
+			if (authorKey !== shownAuthor) {
+				shownAuthor = authorKey;
+				signature.replaceChildren(
+					author ? window.flowerPartnerAvatar.node(author) : mark("small"),
+					element("h2", "", author?.name ?? "Flower"),
+				);
+			}
+			const key = `${window.flowerViews?.version("message-header") ?? 0}:${authorKey}`;
+			if (key === signatureKey) return;
+			signatureKey = key;
+			window.flowerViews?.fill("message-header", signature, { author });
+		};
+		paintSignature();
+		const signatureEntry = { host: signature, paint: paintSignature };
+		signatures.add(signatureEntry);
+		watchSignatures();
+		head.append(signature, status, usage, cancel, retry, edit, regenerate, revise, copy);
 		// 推理只是运行中的瞬时提示，放在回复末尾当前进展的位置，单独成行避免挤压状态与操作按钮。
 		const thought = thinking();
 		const text = element("div", "message-text markdown-reply");
@@ -1973,10 +2023,14 @@ window.agentUI = (() => {
 			dispose() {
 				showFiles.dispose();
 				for (const segment of segments) segment.showFiles.dispose();
+				signatures.delete(signatureEntry);
 			},
 			/** @param {object} next 请求记录 @param {boolean} [last] 是否为会话最后一轮 */
 			update(next, last = false) {
 				record = next;
+				// 移出页面期间被注销的，重新显示后的这次更新里补回。
+				signatures.add(signatureEntry);
+				paintSignature();
 				node.dataset.status = record.status;
 				compactedBefore.hidden = !record.compactedBefore;
 				compactedAfter.hidden = !record.compactedAfter;

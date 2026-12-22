@@ -500,3 +500,122 @@ test("视图替换：首页建议由内置插件提供（4 条、换一批、点
 	await settle();
 	assert.equal(cards().length, 4);
 });
+
+test("视图替换：会话行内容与消息头署名逐项替换；行本身、点击选中与读屏名字由内核保留，登记变化通知重画，注销后恢复内置", async () => {
+	const { window, document } = parseHTML(read("index.html"));
+	const store = new Map();
+	window.localStorage = {
+		getItem: (key) => store.get(key) ?? null,
+		setItem: (key, value) => store.set(key, String(value)),
+		removeItem: (key) => store.delete(key),
+	};
+	window.flowerTheme = { register: () => () => {} };
+	// 正文渲染与署名无关，换成只写文字的替身；其余用真实模块。
+	window.flowerMarkdown = { view: (root) => ({ update: (text) => (root.textContent = text) }) };
+	const scope = { window, document, console, setInterval: () => 0, clearInterval() {}, Event: window.Event };
+	for (const path of [
+		"ui/foundation.js",
+		"ui/attachments.js",
+		"ui/usage-format.js",
+		"ui/kernel/plugins.js",
+		"ui/kernel/views.js",
+		"ui/agent.js",
+	])
+		runInNewContext(read(path), scope);
+	const { flowerPlugins: plugins, flowerViews: views, agentUI, flowerUI } = window;
+	plugins.activate({ ...core, components: { element: flowerUI.element } });
+	const selected = [];
+	const root = document.getElementById("sessions");
+	const render = agentUI.sessionList(
+		root,
+		(id) => selected.push(id),
+		() => {},
+		() => {},
+	);
+	const items = [{ id: "s1", title: "季度报表", indicator: "running", at: Date.now() - 60_000 }];
+	const show = () => render(items, { active: "s1", grouped: false });
+	let redraws = 0;
+	views.watch("session-row", () => {
+		redraws++;
+		show();
+	});
+	show();
+	const row = () => root.querySelector('[data-part="session-row"]');
+	assert.equal(row().dataset.viewReplaced, undefined);
+
+	const seen = [];
+	plugins.define({
+		id: "qa-rows",
+		name: "会话行",
+		apply(ctx) {
+			const { element } = ctx.components;
+			ctx.views.replace({
+				view: "session-row",
+				render(data) {
+					seen.push(data);
+					return element("span", "qa-row", `${data.title}·${data.indicator}`);
+				},
+			});
+			ctx.views.replace({
+				view: "message-header",
+				render: ({ author }) => element("strong", "qa-author", author ? author.name : "助手"),
+			});
+		},
+	});
+	assert.equal(redraws, 1);
+	assert.equal(row().querySelector(".qa-row").textContent, "季度报表·running");
+	assert.equal(row().dataset.viewReplaced, "true");
+	assert.ok(row().querySelector('[data-part="session-title"]'), "内置元素仍在，只是不显示");
+	assert.match(row().getAttribute("aria-label"), /^季度报表/);
+	assert.deepEqual(Object.keys(seen.at(-1)).sort(), [
+		"active",
+		"archived",
+		"at",
+		"id",
+		"indicator",
+		"muted",
+		"partner",
+		"pinned",
+		"title",
+	]);
+	row().click();
+	assert.deepEqual(selected, ["s1"]);
+	// 数据不变不重画，变了才重画。
+	const count = seen.length;
+	show();
+	assert.equal(seen.length, count);
+	items[0].title = "年度报表";
+	show();
+	assert.equal(row().querySelector(".qa-row").textContent, "年度报表·running");
+
+	// 消息头署名：真实的消息视图；主会话与另一个时间线（如侧边追问）都跟着替换，伙伴改名后署名与插件拿到的资料都是新的。
+	let partner = { id: "p1", name: "小助手", avatar: { emoji: "🌼" } };
+	window.flowerPartnerAvatar = { node: (item) => flowerUI.element("span", "partner-avatar", item.avatar.emoji) };
+	const record = { requestId: "r1", input: "你好", text: "收到", status: "succeeded", steps: [] };
+	const main = agentUI.thread(
+		document.getElementById("timeline"),
+		document.getElementById("thread-scroll"),
+		{ author: () => partner },
+		document.getElementById("back-to-bottom"),
+	);
+	const sideRoot = flowerUI.element("div");
+	document.body.append(sideRoot);
+	const side = agentUI.thread(sideRoot, flowerUI.element("div"), { author: () => null }, flowerUI.element("button"));
+	main.update([record]);
+	side.update([{ ...record, requestId: "r2" }]);
+	const mainSignature = () => document.querySelector("#timeline .message-author");
+	assert.equal(mainSignature().querySelector(".qa-author").textContent, "小助手");
+	assert.equal(sideRoot.querySelector(".message-author .qa-author").textContent, "助手");
+	partner = { ...partner, name: "大助手" };
+	main.update([record]);
+	assert.equal(mainSignature().querySelector(".qa-author").textContent, "大助手");
+
+	assert.equal(await plugins.setEnabled("qa-rows", false), true);
+	assert.equal(row().dataset.viewReplaced, undefined);
+	assert.equal(row().querySelector(".qa-row"), null);
+	// 没再更新的时间线也由登记变化直接重画，露出的是最新的内置署名。
+	assert.equal(mainSignature().dataset.viewReplaced, undefined);
+	assert.equal(mainSignature().querySelector("h2").textContent, "大助手");
+	assert.equal(sideRoot.querySelector(".message-author .qa-author"), null);
+	assert.equal(sideRoot.querySelector(".message-author h2").textContent, "Flower");
+});

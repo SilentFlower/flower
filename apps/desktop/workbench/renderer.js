@@ -1737,6 +1737,8 @@ function refreshHomeViews() {
 	window.flowerViews.refresh("empty", { partner, title: title.hidden ? "" : title.textContent });
 }
 window.addEventListener("flower-theme", refreshHomeViews);
+// 插件替换或撤下会话行内容时重画侧栏列表（消息头署名由消息视图自己订阅）。
+window.flowerViews.watch("session-row", () => renderSessions());
 
 async function reloadHistory(id) {
 	if (!id || !state?.ready || state.draftIds?.includes(id)) return;

@@ -19,7 +19,7 @@ ctx.sidebar.add({ id, title, icon, order, page? | onClick? })
 ctx.panel.add({ id, title, icon, order, builtin?: true, mount?(el) → { show(context), hide(), release?() → Promise<boolean>, dispose?() } })
 ctx.actions.openPanel(id, context) → Promise<boolean>; ctx.actions.submit(text) → Promise<boolean>; ctx.actions.cancelRun(sessionId, requestId, runId)
 ctx.composer.addButton({ id, title, icon, side: "start"|"end", order, onClick?(button) | render?(el) }); ctx.composer.addMenuItem({ id, label, icon, order, onSelect })
-ctx.overlay.add({ id, render(el) }); ctx.icons.replace(name, svg); ctx.views.replace({ view: "home" | "empty", render(data) → Element })
+ctx.overlay.add({ id, render(el) }); ctx.icons.replace(name, svg); ctx.views.replace({ view: "home" | "empty" | "session-row" | "message-header", render(data) → Element })
 ctx.actions.appendPrompt(text) → boolean
 ctx.on("state"|"session"|"push"|"theme"|"navigate"|"plugins", fn); ctx.storage.get/set/remove; ctx.actions; ctx.components; ctx.theme.register
 ```
@@ -35,7 +35,7 @@ ctx.on("state"|"session"|"push"|"theme"|"navigate"|"plugins", fn); ctx.storage.g
 - 插件页签的 `show(context)`/`hide()` 按实际可见成对调用：收起右栏、进管理页即 `hide`，重新可见再 `show`；上下文只交给打开后的那一次 `show`。
 - 生成的 `panel-<id>`、`sidebar-<id>` 与页面里已有元素重名时登记失败（按插件加载失败处理），不抢走原元素。
 - 输入框与悬浮层（`ui/kernel/slots.js`）：插件按钮只带图标，起始一侧排在内置按钮之后、末尾一侧排在上下文与模型之前，发送键始终在最后；只作用于主会话输入框。「+」菜单的插件条目在分隔线之后，选中先关菜单再调 `onSelect`，菜单的通用点击处理跳过带 `data-plugin` 的条目。悬浮层铺满窗口不拦点击，内容自己定位。内置的计划、目标、联网、权限按钮不可停用（停用后的模式语义随企业策略再定）。
-- 视图替换（`ui/kernel/views.js`）：视图位 `home`（`#home-suggestions`，数据 `{ connected }`）与 `empty`（`#empty`，数据 `{ partner, title }`）；外层元素、事件与标记由内核保留，`render` 的返回元素放进 `display: contents` 的外壳。同一视图位后登记的生效，注销或渲染抛错时露出下一层；全部注销时露出页面里的内置内容（替换期间内置元素仍在原处只是不显示，旧模块照常按 ID 写入）。数据由拥有这块界面的模块经 `flowerViews.refresh` 交来，内容相同不重画。首页建议本身是内置插件 `home`（随机 4 条、换一批、「不再显示」即停用本插件并可撤销、没有可用模型时显示连接卡片），停用后建议区为空。
+- 视图替换（`ui/kernel/views.js`）：视图位 `home`（`#home-suggestions`，数据 `{ connected }`）与 `empty`（`#empty`，数据 `{ partner, title }`），数据由拥有它的模块经 `flowerViews.refresh` 交来；逐项视图 `session-row`（会话行按钮的内容，数据 `{ id, title, indicator, pinned, archived, muted, partner, at, active }`）与 `message-header`（助手消息头的署名 `.message-author`，数据 `{ author }`），生成方在数据或 `flowerViews.version` 变化时调 `fill`，登记变化经 `watch` 通知重画。外层元素、事件与标记由内核保留（会话行的点选、选项菜单与读屏名字照旧，消息头的状态与操作按钮不在替换范围），`render` 的返回元素放进 `display: contents` 的外壳。同一视图后登记的生效，注销或渲染抛错时露出下一层；全部注销时露出内置内容（替换期间内置元素仍在原处只是不显示，旧模块照常按 ID 写入）。首页建议本身是内置插件 `home`（随机 4 条、换一批、「不再显示」即停用本插件并可撤销、没有可用模型时显示连接卡片），停用后建议区为空。
 - `appendPrompt` 把文字另起一行接在输入框已有内容之后并记进草稿；超过输入框上限时不加入、提示并返回 `false`。
 - 插件图标（`ctx.icons.replace`）盖在皮肤图标之上，同名后登记的生效，注销后露出下面一层；登记时即按皮肤图标的规则校验，不合格抛错。
 - `submit` 与发送键共用 `sendPrompt()`，返回是否已提交或已排队；输入框里有用户没发的文字或附件、没有工作区或模型、工作台未就绪、推理强度保存中、首条消息正在发出时直接返回 `false`，不改输入框也不转去配置。
