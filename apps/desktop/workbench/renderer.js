@@ -3990,6 +3990,7 @@ window.flowerPlugins.activate({
 		newSession: () => by("new-session").click(),
 		openSettings: (id) => management.show(id),
 		openPage: (id) => management.show(id),
+		openPanel: (id, context) => workspacePanel.open(id, context),
 	}),
 	components: Object.freeze({
 		element: flowerUI.element,

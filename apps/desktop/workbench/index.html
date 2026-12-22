@@ -99,6 +99,12 @@
 	<script src="./ui/plugins/extensions/plugin.js" defer></script>
 	<script src="./ui/plugins/partners/plugin.js" defer></script>
 	<script src="./ui/plugins/groups/plugin.js" defer></script>
+	<script src="./ui/plugins/panel-files/plugin.js" defer></script>
+	<script src="./ui/plugins/panel-git/plugin.js" defer></script>
+	<script src="./ui/plugins/panel-terminal/plugin.js" defer></script>
+	<script src="./ui/plugins/panel-browser/plugin.js" defer></script>
+	<script src="./ui/plugins/panel-tasks/plugin.js" defer></script>
+	<script src="./ui/plugins/panel-side/plugin.js" defer></script>
 	<script src="./renderer.js" defer></script>
 </head>
 <body>
@@ -431,14 +437,7 @@
 			<div id="workspace-panel-resize" role="separator" aria-label="调整右侧栏宽度" aria-orientation="vertical" aria-valuemin="270" aria-valuemax="660" aria-valuenow="320" aria-controls="workspace-panel" tabindex="0"></div>
 			<header class="workspace-panel-header">
 				<h2 id="panel-title" class="sr-only">工作区文件</h2>
-				<div class="panel-tabs" data-region="panel-tabs" role="group" aria-label="右栏视图">
-					<button type="button" class="button" id="panel-files" data-part="panel-tab" data-id="files" aria-pressed="true" aria-label="文件" title="文件"><svg class="icon" aria-hidden="true"><use href="#icon-folder"/></svg><span>文件</span></button>
-					<button type="button" class="button" id="panel-git" data-part="panel-tab" data-id="git" aria-pressed="false" aria-label="Git" title="Git"><svg class="icon" aria-hidden="true"><use href="#icon-git"/></svg><span>Git</span></button>
-					<button type="button" class="button" id="panel-terminal" data-part="panel-tab" data-id="terminal" aria-pressed="false" aria-label="终端" title="终端"><svg class="icon" aria-hidden="true"><use href="#icon-terminal"/></svg><span>终端</span></button>
-					<button type="button" class="button" id="panel-browser" data-part="panel-tab" data-id="browser" aria-pressed="false" aria-label="浏览器" title="浏览器"><svg class="icon" aria-hidden="true"><use href="#icon-globe"/></svg><span>浏览器</span></button>
-					<button type="button" class="button" id="panel-tasks" data-part="panel-tab" data-id="tasks" aria-pressed="false" aria-label="任务" title="任务"><svg class="icon" aria-hidden="true"><use href="#icon-checklist"/></svg><span>任务</span></button>
-					<button type="button" class="button" id="panel-side" data-part="panel-tab" data-id="side" aria-pressed="false" aria-label="侧边追问" title="侧边追问" hidden><svg class="icon" aria-hidden="true"><use href="#icon-side-chat"/></svg><span>追问</span></button>
-				</div>
+				<div class="panel-tabs" data-region="panel-tabs" role="group" aria-label="右栏视图"></div>
 				<button type="button" id="workspace-panel-dock" class="button icon-button" aria-label="移到聊天区左侧" title="移到聊天区左侧"><svg class="icon" aria-hidden="true"><use href="#icon-dock"/></svg></button>
 				<button type="button" id="workspace-panel-expand" class="button icon-button" aria-label="放大文件面板" title="放大文件面板" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="#icon-panel-expand"/></svg></button>
 				<button type="button" id="workspace-panel-close" class="button icon-button" aria-label="收起右侧栏" title="收起右侧栏"><svg class="icon" aria-hidden="true"><use href="#icon-panel-close"/></svg></button>

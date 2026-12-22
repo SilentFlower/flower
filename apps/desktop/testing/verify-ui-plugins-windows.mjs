@@ -17,10 +17,12 @@ const executablePath = resolve(exeArg);
 const evidence = resolve(evidenceArg);
 const profile = join(evidence, "profile");
 const workspace = join(evidence, "项目资料");
+const another = join(evidence, "另一个项目");
 const require = createRequire(join(resolve(toolingArg), "package.json"));
 const { _electron: electron } = require("playwright");
 await mkdir(evidence);
 await mkdir(workspace);
+await mkdir(another);
 
 let app;
 let page;
@@ -94,6 +96,29 @@ function trap() {
 						},
 					});
 					ctx.sidebar.add({ id: "qa-page", title: "验收整页", icon: "target", order: 300, page: "qa-page" });
+					// 右栏页签：显示打开时带的上下文；window.qaKeep 为真时不肯放手（模拟有未保存的内容）。
+					window.qaOpenPanel = ctx.actions.openPanel;
+					window.qaKeep = false;
+					window.qaTab = [];
+					ctx.panel.add({
+						id: "qa-tab",
+						title: "验收页签",
+						icon: "target",
+						order: 45,
+						mount(container) {
+							const text = ctx.components.element("p");
+							text.id = "qa-tab-text";
+							container.append(text);
+							return {
+								show(context) {
+									window.qaTab.push("show");
+									text.textContent = context?.note ?? "无上下文";
+								},
+								hide: () => window.qaTab.push("hide"),
+								release: async () => !window.qaKeep,
+							};
+						},
+					});
 				},
 			});
 			// 始终启用的探针：确认确实发生过状态推送，再断言停用的插件没收到。
@@ -178,6 +203,68 @@ try {
 	assert.equal(await row("plugins").locator(".switch").isDisabled(), true);
 	await shot("plugins-light");
 
+	// 右栏页签由登记生成：内置页签顺序不变，插件页签按 order 插在中间，追问页签没有追问时隐藏。
+	// 设置页打开时右栏不显示，先回到工作台。
+	await page.locator(".management-back:visible").first().click();
+	await until(() => by("prompt").isVisible(), "回到工作台");
+	// 先选工作区：终端要在工作区里启动。
+	await chooseFolder(page);
+	const tabs = () =>
+		page.locator(".panel-tabs > button:not([hidden])").evaluateAll((nodes) => nodes.map((node) => node.dataset.id));
+	assert.equal(await page.evaluate(() => window.qaOpenPanel("qa-tab", { note: "带来的上下文" })), true);
+	await until(() => by("workspace-panel").isVisible(), "右栏");
+	assert.deepEqual(await tabs(), ["files", "git", "terminal", "browser", "qa-tab", "tasks"]);
+	await page.getByText("带来的上下文").waitFor();
+	assert.equal(await by("panel-qa-tab").getAttribute("aria-pressed"), "true");
+	assert.equal(await page.locator("#workspace-panel-view").isHidden(), true);
+	await shot("panel-plugin-tab");
+	// 收起右栏即 hide，再展开 show 一次，不再带上次的上下文。
+	await page.keyboard.press("Control+J");
+	await until(() => by("workspace-panel").isHidden(), "收起右栏");
+	await page.keyboard.press("Control+J");
+	await page.getByText("无上下文").waitFor();
+	assert.deepEqual(await page.evaluate(() => window.qaTab), ["show", "hide", "show"]);
+	// 插件页签不肯放手时切不走；放手后切到文件页签并收到 hide。
+	await page.evaluate(() => {
+		window.qaKeep = true;
+	});
+	await by("panel-files").click();
+	await setTimeout(300);
+	assert.equal(await by("panel-qa-tab").getAttribute("aria-pressed"), "true");
+	await page.evaluate(() => {
+		window.qaKeep = false;
+	});
+	await by("panel-files").click();
+	await until(async () => (await by("panel-files").getAttribute("aria-pressed")) === "true", "切到文件页签");
+	assert.deepEqual(await page.evaluate(() => window.qaTab), ["show", "hide", "show", "hide"]);
+	// 停用 Git 与终端页签：页签消失，openPanel 返回 false；终端页签正在显示时回到文件页签。
+	// 终端里留一行标记；停用终端页签后重新启用，打开的是新终端，标记不在了。
+	const terminal = page.frameLocator("#native-terminal-frame");
+	const terminalText = () => terminal.locator(".xterm-rows").innerText();
+	const terminalReady = () => page.locator("#native-terminal-interrupt:not(:disabled)").waitFor({ timeout: 20000 });
+	await by("panel-terminal").click();
+	await terminalReady();
+	await terminal.locator(".xterm-helper-textarea").focus();
+	await page.keyboard.type("Write-Output ('FLOWER-'+'BEFORE')");
+	await page.keyboard.press("Enter");
+	await until(async () => (await terminalText()).includes("FLOWER-BEFORE"), "终端输出标记");
+	await page.evaluate(() => window.flowerPlugins.setEnabled("panel-terminal", false));
+	assert.equal(await by("panel-terminal").count(), 0);
+	assert.equal(await by("panel-files").getAttribute("aria-pressed"), "true");
+	assert.equal(await by("native-terminal-frame").isVisible(), false);
+	await page.evaluate(() => window.flowerPlugins.setEnabled("panel-git", false));
+	assert.deepEqual(await tabs(), ["files", "browser", "qa-tab", "tasks"]);
+	assert.equal(await page.evaluate(() => window.qaOpenPanel("git")), false);
+	await shot("panel-tabs-disabled");
+	for (const id of ["panel-git", "panel-terminal"])
+		await page.evaluate((plugin) => window.flowerPlugins.setEnabled(plugin, true), id);
+	assert.deepEqual(await tabs(), ["files", "git", "terminal", "browser", "qa-tab", "tasks"]);
+	await by("panel-terminal").click();
+	await terminalReady();
+	assert.equal((await terminalText()).includes("FLOWER-BEFORE"), false, "停用时终端已结束，重新打开的是新终端");
+	await page.keyboard.press("Control+J");
+	await by("theme-open").click();
+
 	// 停用前过离开确认：测试设置页有未保存的修改时取消，不停用；放弃后才停用。
 	await page.locator('#sidebar-settings [data-setting="qa-sample"]').click();
 	await by("qa-sample-input").fill("未保存");
@@ -208,7 +295,10 @@ try {
 	const states = await page.evaluate(() => window.qaStates);
 	const probe = await page.evaluate(() => window.qaProbe);
 	await page.locator(".management-back:visible").first().click();
-	// 选工作区会让 Main 推送新状态。
+	// 换一个工作区会让 Main 推送新状态。
+	await app.evaluate(({ dialog }, folder) => {
+		dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [folder] });
+	}, another);
 	await chooseFolder(page);
 	await until(async () => (await page.evaluate(() => window.qaProbe)) > probe, "停用之后仍有状态推送");
 	assert.equal(await page.evaluate(() => window.qaStates), states, "停用后的插件不再收到状态推送");

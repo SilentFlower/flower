@@ -6,7 +6,7 @@
 	 * 每个主会话最多一个侧边追问，只收文字，回答期间不接收新消息；还没有时，在页内发送第一条即新建。
 	 * @param {object} host 桌面接口
 	 * @param {object} options 工作台能力
-	 * @param {{showSide(trigger?: HTMLElement): void, sideAvailable(available: boolean): void}} options.panel 右栏面板，有当前主会话时才显示侧边追问页
+	 * @param {{showSide(trigger?: HTMLElement): boolean | Promise<boolean>, sideAvailable(available: boolean): void}} options.panel 右栏面板，有当前主会话时才显示侧边追问页；showSide 返回是否已切到追问页
 	 * @param {{showMenu(menu: HTMLElement, trigger: HTMLElement): void, menuNavigation(event: KeyboardEvent): void}} options.menus 弹出菜单的定位与键盘行为
 	 * @param {(text: string, options?: object) => void} options.toast 显示提示
 	 * @param {(title: string, detail: string, apply: string) => Promise<boolean>} options.confirm 打开确认框
@@ -275,7 +275,8 @@
 			 */
 			async open(text, trigger) {
 				if (!parent || (!chat && !(await create()))) return;
-				panel.showSide(trigger);
+				// 当前右栏页签不肯放手（如插件页签有未保存的内容）时不切过来，也不动侧边输入框。
+				if (!(await panel.showSide(trigger))) return;
 				if (text) quote(text);
 				prompt.focus();
 			},
@@ -288,7 +289,8 @@
 			async fromQueue(item, trigger) {
 				if (!parent || (!chat && !(await create()))) return;
 				if (busy()) return toast("侧边追问正在回答，请稍候或先停止。", { tone: "error" });
-				panel.showSide(trigger);
+				// 切不过来时消息留在队列里，不转发。
+				if (!(await panel.showSide(trigger))) return;
 				const result = await run(() => host.queueToSideChat(parent, item), "无法转为侧边追问。");
 				if (!result) return;
 				insert(result.record);

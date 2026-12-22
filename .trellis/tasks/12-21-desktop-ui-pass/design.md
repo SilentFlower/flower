@@ -157,3 +157,7 @@
   - `ctx` 在 2a 有：`id`、`state()`、`host`、`actions`（`openSession`、`newSession`、`openSettings`、`openPage`）、`components`（`element`、`button`、`icon`、`toggle`、`confirm`、`choose`、`toast`）、`storage`、`on`、`theme.register`、`plugins`（列出与启用、停用，供「插件」页用）与三个登记入口。`openPanel` 随 2b，`submit`、`cancelRun`、`ctx.icons.replace`、`composer`、`views`、`overlay` 随 2c。
   - 事件：`state`（每次 `update()` 末尾）、`session`（选中会话变化）、`push`（每条推送）、`theme`（`flower-theme`）、`navigate`（管理页切换）、`plugins`（插件列表变化）。`apply` 只支持同步。
   - 守卫测试禁止内置插件引用 `window.flower*`（`flowerPlugins` 除外）、`flowerUI` 等内核全局与 `management.`、`goToConversation` 等 `renderer.js` 内部名，并检查载入顺序在登记入口之后、`renderer.js` 之前。
+- 2b 已做：`workspace-panel.js` 提供 `panel` 登记入口，页签栏由登记生成（`index.html` 只留容器，页签 ID 仍为 `panel-<id>`）；文件、Git、终端、浏览器、任务、追问各一个内置插件（`ui/plugins/panel-*`），Git 与终端可停用；`ctx.actions.openPanel(id, context)`。与 3.6 的差异：
+  - 内置页签以 `builtin: true` 登记（只认这六个 id），内容仍由右栏模块按 `mode` 渲染，不拆成六个独立实现；插件页签有自己的容器，`mount(el) → { show(context), hide(), release?(), dispose?() }`。
+  - 切走插件页签前先问它的 `release()`；停用正在显示的页签时，插件页签过自己的 `release()`，内置页签过文件编辑的离开确认，之后回到文件页签。
+  - 停用终端页签即结束正在运行的终端，不让它在看不见处继续运行。子代理与委派两个伪页签保持原样（归在任务页签下），它们的 id 不许插件占用。

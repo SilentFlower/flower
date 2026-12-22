@@ -49,6 +49,13 @@
 	border-inline-start: 1px solid var(--line);
 }
 
+/* 插件登记的右栏页签：容器占满页签下方的空间，内容由插件自己排布。 */
+.panel-plugin-view:not([hidden]) {
+	flex: 1;
+	min-height: 0;
+	overflow: auto;
+}
+
 #workspace-panel-resize {
 	position: absolute;
 	inset: 0 auto 0 -4px;

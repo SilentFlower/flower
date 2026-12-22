@@ -127,15 +127,16 @@
 		let fitStamp = 0;
 		let preferredWidth = 0;
 		let drag;
-		// 页签与视图：子代理记录归在「任务」页签下显示。
-		const tabs = {
-			files: "panel-files",
-			git: "panel-git",
-			terminal: "panel-terminal",
-			browser: "panel-browser",
-			tasks: "panel-tasks",
-			side: "panel-side",
-		};
+		// 页签由插件登记：id → { title, order, button, builtin?, mounted?, container? }。内置页签（文件、Git、终端、浏览器、
+		// 任务、追问）的内容仍由本模块按 mode 渲染；插件页签各有自己的容器与 show/hide/release。子代理记录归在「任务」页签下。
+		const registered = new Map();
+		const builtinTabs = new Set(["files", "git", "terminal", "browser", "tasks", "side"]);
+		const tabBar = panel.querySelector(".panel-tabs");
+		// 插件页签打开时带的上下文（ctx.actions.openPanel 的第二个参数），只交给下一次 show；shownTab 为正在显示的插件页签。
+		let tabContext;
+		let shownTab;
+		// 每次发起切换加一，异步离开确认结束时据此判断这次切换是否已被后来的切换或收起取代。
+		let switchRequest = 0;
 		const titles = {
 			terminal: "终端",
 			browser: "浏览器",
@@ -569,10 +570,26 @@
 			return true;
 		}
 
-		/** 面板内的切换先过离开确认。@param {() => void} step 切换动作 @returns {void} */
+		/**
+		 * 面板内的切换先过离开确认：正在显示的插件页签先问它的 release()，再过文件编辑的保存确认。
+		 * 没有要确认的时候同步切换；异步确认期间又发起了别的切换或收起右栏时，这一次作废。
+		 * @param {() => void} step 切换动作
+		 * @returns {boolean | Promise<boolean>} 是否已切换
+		 */
 		function leave(step) {
-			if (!editing) return step();
-			void release().then((done) => done && step());
+			const custom = registered.get(mode)?.mounted;
+			const request = ++switchRequest;
+			if (!custom?.release && !editing) {
+				step();
+				return true;
+			}
+			return (async () => {
+				if (custom?.release && !(await custom.release())) return false;
+				if (editing && !(await release())) return false;
+				if (request !== switchRequest) return false;
+				step();
+				return true;
+			})();
 		}
 
 		editButton.addEventListener("click", () => {
@@ -1350,8 +1367,12 @@
 			mode = next;
 			// 子代理记录与伙伴往来都从后台任务一侧打开，页签停在「后台任务」。
 			const tab = mode === "subagent" || mode === "delegate" ? "tasks" : mode;
-			for (const [key, id] of Object.entries(tabs)) by(id).setAttribute("aria-pressed", String(key === tab));
-			by("panel-side").hidden = !sideVisible;
+			for (const [key, entry] of registered) {
+				entry.button.setAttribute("aria-pressed", String(key === tab));
+				if (entry.container) entry.container.hidden = key !== mode;
+			}
+			const sideTab = registered.get("side");
+			if (sideTab) sideTab.button.hidden = !sideVisible;
 			view.hidden = !["files", "git"].includes(mode);
 			by("side-chat-view").hidden = mode !== "side";
 			nativeView.hidden = !["terminal", "browser"].includes(mode);
@@ -1359,15 +1380,122 @@
 			by("subagent-view").hidden = mode !== "subagent";
 			by("delegation-view").hidden = mode !== "delegate";
 		}
-		for (const [key, id] of Object.entries(tabs))
-			by(id).onclick = () => {
-				if (key === mode && editing) return;
-				leave(() => {
-					if (key === "git" && mode !== "git") repositories = undefined;
-					setMode(key);
-					void load();
-				});
+		/**
+		 * 切到登记过的页签并按需打开右栏。当前是插件页签且它不肯放手（如有未保存的修改）时不切；文件编辑中的离开确认照旧。
+		 * @param {string} key 页签 id @param {unknown} [context] 交给插件页签 show 的上下文
+		 * @returns {Promise<boolean>} 页签未登记或被拒绝时为 false
+		 */
+		async function openTab(key, context) {
+			if (!registered.has(key)) return false;
+			// 已在这个页签：只打开右栏或换上下文，不过离开确认。
+			if (key === mode) {
+				// 换上下文：先 hide 再按新上下文 show，保持成对。
+				if (context !== undefined && registered.get(key).mounted) {
+					tabContext = context;
+					if (shownTab === key) {
+						shownTab = undefined;
+						registered.get(key).mounted.hide?.();
+					}
+				}
+				if (panel.hidden) display(true);
+				else if (!editing) void load();
+				return true;
+			}
+			let opened = false;
+			const done = await leave(() => {
+				// 确认期间目标页签可能已被停用。
+				if (!registered.has(key)) return;
+				if (key === "git" && mode !== "git") repositories = undefined;
+				tabContext = context;
+				setMode(key);
+				if (panel.hidden) display(true);
+				else void load();
+				opened = true;
+			});
+			return done && opened;
+		}
+
+		/**
+		 * 插件页签的 show/hide 按实际显示状态成对调用：右栏收起、管理页挂起或切走时 hide，重新可见时 show。
+		 * 打开时带的上下文只交给这一次 show。
+		 * @returns {void}
+		 */
+		function syncPluginTab() {
+			const custom = registered.get(mode);
+			const visible = custom?.mounted && !panel.hidden && !suspended ? mode : undefined;
+			if (shownTab === visible) return;
+			if (shownTab) registered.get(shownTab)?.mounted?.hide?.();
+			shownTab = visible;
+			if (!visible) return;
+			const context = tabContext;
+			tabContext = undefined;
+			custom.mounted.show?.(context);
+		}
+
+		function renderTabs() {
+			tabBar.replaceChildren(...[...registered.values()].sort((a, b) => a.order - b.order).map(({ button }) => button));
+		}
+
+		window.flowerPlugins.registry("panel", ({ id, title, icon: iconName, order, builtin, mount }) => {
+			if (typeof id !== "string" || !/^[a-z0-9][a-z0-9-]{0,63}$/.test(id))
+				throw new Error("页签 id 只能用小写字母、数字与连字符");
+			if (registered.has(id) || (!builtin && ["subagent", "delegate"].includes(id)))
+				throw new Error(`页签「${id}」已登记`);
+			if (builtin && !builtinTabs.has(id)) throw new Error(`没有内置页签「${id}」`);
+			if (by(`panel-${id}`)) throw new Error(`页签 id「${id}」与页面里已有的元素 panel-${id} 重名`);
+			const label = String(title || id);
+			const tabButton = element("button", "button");
+			tabButton.type = "button";
+			tabButton.id = `panel-${id}`;
+			tabButton.dataset.part = "panel-tab";
+			tabButton.dataset.id = id;
+			tabButton.title = label;
+			tabButton.setAttribute("aria-label", label);
+			tabButton.setAttribute("aria-pressed", "false");
+			tabButton.append(icon(iconName ?? "sparkle"), element("span", "", label));
+			tabButton.onclick = () => void openTab(id);
+			const entry = { id, title: label, order: Number(order) || 0, button: tabButton, builtin: Boolean(builtin) };
+			if (!builtin) {
+				entry.container = element("section", "panel-plugin-view");
+				entry.container.dataset.tab = id;
+				entry.container.hidden = true;
+				entry.container.tabIndex = -1;
+				entry.container.setAttribute("aria-label", label);
+				panel.append(entry.container);
+				try {
+					entry.mounted = mount?.(entry.container) ?? {};
+				} catch (error) {
+					entry.container.remove();
+					throw error;
+				}
+			}
+			registered.set(id, entry);
+			renderTabs();
+			setMode(mode);
+			return {
+				// 停用时正在显示：插件页签先过自己的 release，内置页签过文件编辑的离开确认。
+				release: async () => mode !== id || (entry.mounted?.release ? entry.mounted.release() : release()),
+				dispose() {
+					const shown = shownTab === id;
+					if (shown) shownTab = undefined;
+					registered.delete(id);
+					tabButton.remove();
+					// 插件的 hide、dispose 抛错时，容器回收与回到文件页照常做完，错误交给内核记告警。
+					try {
+						if (shown) entry.mounted?.hide?.();
+						entry.mounted?.dispose?.();
+					} finally {
+						entry.container?.remove();
+						// 停用终端页签即结束正在运行的终端，不让它在看不见处继续运行。
+						if (id === "terminal") native.close();
+						if (mode === id) {
+							setMode("files");
+							void load();
+						}
+					}
+				},
 			};
+		});
 
 		function breadcrumbs() {
 			location.replaceChildren();
@@ -1973,6 +2101,7 @@
 		let pendingLoad = false;
 
 		async function load(restoreName, more = false) {
+			syncPluginTab();
 			// 正在编辑的文件仍在原位置（如从管理页返回）时，保留编辑器与未保存的内容。
 			if (
 				editing &&
@@ -2013,6 +2142,12 @@
 			// 页面重读后没有编辑中的文件（离开前已确认或已存为草稿）。
 			editing = undefined;
 			syncEdit();
+			const custom = registered.get(mode);
+			if (custom?.mounted) {
+				status();
+				by("panel-title").textContent = custom.title;
+				return;
+			}
 			if (["terminal", "browser", "tasks", "subagent", "delegate"].includes(mode)) {
 				by("panel-title").textContent = titles[mode];
 				if (mode === "tasks") {
@@ -2183,6 +2318,8 @@
 
 		/** 打开或收起右栏。@param {boolean} open 是否打开 @param {boolean} [focus] 打开后是否把焦点移到右栏 */
 		function display(open, focus = true) {
+			// 收起右栏时，还在等离开确认的切换作废。
+			if (!open) switchRequest++;
 			changeLayout(() => {
 				panel.hidden = !open;
 				if (!open && panel.dataset.maximized === "true") maximize(false);
@@ -2204,10 +2341,13 @@
 		 * @returns {void}
 		 */
 		function revealBrowser(id) {
-			if (id !== (selected?.id ?? "") || editing || suspended) return;
-			setMode("browser");
-			if (panel.hidden) display(true, false);
-			else void load();
+			// 正在显示插件页签时同样不打扰；页签已收起时先问它的 release()，肯放手才切到浏览器。
+			if (id !== (selected?.id ?? "") || editing || suspended || shownTab) return;
+			void leave(() => {
+				setMode("browser");
+				if (panel.hidden) display(true, false);
+				else void load();
+			});
 		}
 
 		toggle.addEventListener("click", () => {
@@ -2378,8 +2518,9 @@
 			drag.zone.append(element("span"));
 			drag.ghost = element("div", "panel-drag-ghost");
 			// 拖动幻影取当前页签的图标与名称。
-			const current = by(tabs[mode === "subagent" || mode === "delegate" ? "tasks" : mode]);
-			drag.ghost.append(current.querySelector("svg").cloneNode(true), element("span", "", current.textContent));
+			const current = registered.get(mode === "subagent" || mode === "delegate" ? "tasks" : mode)?.button;
+			if (current)
+				drag.ghost.append(current.querySelector("svg").cloneNode(true), element("span", "", current.textContent));
 			for (const node of [drag.zone, drag.ghost]) node.setAttribute("aria-hidden", "true");
 			document.body.append(drag.zone, drag.ghost);
 			workbench.dataset.panelDragging = "true";
@@ -2509,6 +2650,7 @@
 		}
 
 		return {
+			open: openTab,
 			showSubagent,
 			showDelegation,
 			/**
@@ -2538,6 +2680,7 @@
 			setSuspended(value) {
 				if (suspended === value) return;
 				suspended = value;
+				syncPluginTab();
 				native.refreshVisibility();
 				overlay();
 				if (suspended || !pendingLoad) return;
@@ -2588,6 +2731,8 @@
 					});
 				}
 				editing = undefined;
+				// 还在等离开确认的切换（如打开上一个会话里的文件）作废，免得拿旧会话的路径去读新会话的工作区。
+				switchRequest++;
 				search.reset();
 				// 终端只属于一个会话，换会话时结束；同一会话内切页签、收起右栏都保留。
 				native.close();
@@ -2648,7 +2793,7 @@
 			 * @returns {void}
 			 */
 			showSide(trigger) {
-				leave(() => {
+				return leave(() => {
 					setMode("side");
 					opener = trigger ?? toggle;
 					if (panel.hidden) display(true);
@@ -2662,7 +2807,8 @@
 			 */
 			sideAvailable(available) {
 				sideVisible = available;
-				by("panel-side").hidden = !available;
+				const sideTab = registered.get("side");
+				if (sideTab) sideTab.button.hidden = !available;
 				if (available || mode !== "side") return;
 				setMode("files");
 				void load();

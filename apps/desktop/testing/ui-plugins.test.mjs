@@ -328,6 +328,14 @@ test("挂载或销毁出错时登记清理干净；离开确认期间目标页�
 			}),
 	});
 	assert.ok(document.querySelector('[data-setting="qa-dispose"]'));
+	// 侧栏入口的 ID 与页面里已有的元素（如折叠按钮 sidebar-toggle）重名时登记失败，不抢走原元素。
+	plugins.define({
+		id: "qa-clash",
+		name: "重名",
+		apply: (ctx) => ctx.sidebar.add({ id: "toggle", title: "重名", onClick() {} }),
+	});
+	assert.match(plugins.list().find(({ id }) => id === "qa-clash").error, /重名/);
+	assert.equal(document.querySelectorAll("#sidebar-toggle").length, 1);
 	assert.equal(await plugins.setEnabled("qa-dispose", false), true);
 	assert.equal(document.querySelector('[data-setting="qa-dispose"]'), null);
 	assert.equal(containers(), before);

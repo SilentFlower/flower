@@ -286,6 +286,7 @@
 	window.flowerPlugins.registry("sidebar", ({ id, title, icon, order, page, onClick }) => {
 		if (typeof id !== "string" || !/^[a-z0-9][a-z0-9-]{0,63}$/.test(id))
 			throw new Error("侧栏入口 id 只能用小写字母、数字与连字符");
+		if (by(`sidebar-${id}`)) throw new Error(`侧栏入口 id「${id}」与页面里已有的元素 sidebar-${id} 重名`);
 		const button = navButton(String(title || id), icon ?? "sparkle");
 		button.id = `sidebar-${id}`;
 		button.setAttribute("aria-label", button.title);
