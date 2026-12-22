@@ -1771,7 +1771,6 @@ body:has(#web-mode-picker:popover-open) .web-mode-choice {
 	flex: 1;
 	min-height: 0;
 	overflow: auto;
-	overflow-anchor: none;
 }
 /* 会话版式参照 Cindy：消息列正文最宽 914 像素，两侧固定留白 50 像素；输入框比消息列左右各宽 10 像素，最宽 934。
    会话区窄于 700 像素时留白收到 20 像素。 */
@@ -1787,6 +1786,16 @@ body:has(#web-mode-picker:popover-open) .web-mode-choice {
 	gap: 26px;
 	padding-block: 20px 21px;
 	padding-inline: var(--gutter);
+}
+/* 长会话：屏幕外的轮次跳过排版与绘制，只按估计高度占位（渲染过的记住实际高度）；滚动区的滚动锚定让它们变回实际高度时可视内容不跳。
+   跳过渲染自带绘制裁切与层叠上下文，需要画出轮次之外的时候照常渲染：悬停或聚焦（用量浮卡、焦点框）、定位高亮、勾选分享的阴影；
+   最后一轮也照常渲染，隐藏的用量浮卡要算进滚动高度，贴底时它才能完整显示。读位置前由脚本临时排好（agent.js 的 showTurns）。 */
+#timeline > .task {
+	content-visibility: auto;
+	contain-intrinsic-size: auto 480px;
+}
+#timeline > .task:is(:hover, :focus-within, [data-located], :last-child, :has(.tier3-select-message input:checked)) {
+	content-visibility: visible;
 }
 .composition {
 	flex: none;

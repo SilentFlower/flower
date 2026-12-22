@@ -9,6 +9,10 @@ let model;
 let eventRevision = 0;
 let contextRevision = 0;
 let streamFrame = 0;
+// 合并到下一帧的流式更新动过的请求：正文分片、推理预览与命令输出只改自己那一轮，这一帧只更新这些轮次。
+let streamTouched = new Set();
+// 上次全量重绘时的伙伴署名与伙伴名单，变化时补一次全量重绘。
+let renderedPartners = "";
 // 有请求在等待自动重试时每秒刷新倒计时，没有时停止。
 let retryTicker;
 const drafts = new Map();
@@ -1057,21 +1061,33 @@ function invalidateHistory(timeline) {
 	timeline.reading = undefined;
 }
 
-function renderRequests(follow = false) {
+/**
+ * 重绘当前会话的消息与相关状态。
+ * @param {boolean} [follow] 是否强制贴底
+ * @param {Set<string>} [touched] 只更新这些请求（流式合并帧），缺省时全部更新
+ * @returns {void}
+ */
+function renderRequests(follow = false, touched) {
+	// 全量重绘覆盖待合并的流式更新。
 	if (streamFrame) {
 		cancelAnimationFrame(streamFrame);
 		streamFrame = 0;
 	}
+	streamTouched = new Set();
 	const timeline = timelines.get(session);
 	const home = Boolean(!session || state?.draft?.id === session || (timeline?.loaded && !timeline.requests.size));
 	// 进入或离开空白页（如新会话发出首个请求）时同步上下文圆环。
 	const homeChanged = workbench.dataset.home !== String(home);
-	workbench.dataset.home = String(home);
-	by("empty").hidden = !home;
-	by("title").hidden = !session && !state?.group;
-	by("home-suggestions").hidden = !home;
-	by("thread-scroll").hidden = home;
-	by("history-status").hidden = home || timeline?.loaded || timeline?.failed || Boolean(timeline?.requests.size);
+	// 流式输出时每帧都会走到这里：值没变时不写（hidden 与 data-* 出现在 :has() 的参数里，写入相同的值也会让整页重算样式）。
+	if (homeChanged) workbench.dataset.home = String(home);
+	by("empty").toggleAttribute("hidden", !home);
+	by("title").toggleAttribute("hidden", !session && !state?.group);
+	by("home-suggestions").toggleAttribute("hidden", !home);
+	by("thread-scroll").toggleAttribute("hidden", home);
+	by("history-status").toggleAttribute(
+		"hidden",
+		Boolean(home || timeline?.loaded || timeline?.failed || timeline?.requests.size),
+	);
 	const rows = timeline?.requests.values() ?? [];
 	const pendingQuestion = state?.question?.requestId;
 	thread.update(
@@ -1079,6 +1095,7 @@ function renderRequests(follow = false) {
 			? Array.from(rows, (row) => (row.requestId === pendingQuestion ? { ...row, awaitingAnswer: true } : row))
 			: rows,
 		follow,
+		touched,
 	);
 	conversationActions.sync(
 		session,
@@ -1138,10 +1155,12 @@ function compactView() {
 function syncCompact() {
 	const button = by("context-compact");
 	const { compacting, disabled, title } = compactView();
-	button.textContent = compacting ? "正在压缩… 取消" : "压缩上下文";
+	const text = compacting ? "正在压缩… 取消" : "压缩上下文";
+	// 每次重绘都会走到这里，值没变时不写。
+	if (button.textContent !== text) button.textContent = text;
 	button.toggleAttribute("data-compacting", compacting);
 	button.disabled = disabled;
-	button.title = title;
+	if (button.title !== title) button.title = title;
 }
 
 function matchingSessions(query, hits) {
@@ -1947,6 +1966,13 @@ function update(next) {
 	model = next.model;
 	// 选中群时会话区按没有选中会话处理，群聊面板盖在会话区上。
 	session = next.group ? "" : next.selected;
+	// 伙伴改名、换头像或删除后，历史轮次的署名与伙伴往来卡片随之重画。
+	const partnersKey = JSON.stringify([
+		(next.draft?.id === session ? next.draft : next.sessions.find(({ id }) => id === session))?.partner ?? null,
+		next.partners?.map(({ id, name, avatar }) => [id, name, avatar]) ?? null,
+	]);
+	const partnersChanged = partnersKey !== renderedPartners;
+	renderedPartners = partnersKey;
 	const transientIds = next.draftIds ?? [];
 	// 新会话转为正式会话：它的草稿不再在下次启动时并入首页。
 	for (const id of previous?.draftIds ?? [])
@@ -2113,7 +2139,8 @@ function update(next) {
 	if (
 		accepted ||
 		(old === session &&
-			(next.question?.id !== previous?.question?.id ||
+			(partnersChanged ||
+				next.question?.id !== previous?.question?.id ||
 				next.compacting !== previous?.compacting ||
 				next.writeModeBusy !== previous?.writeModeBusy ||
 				next.writeMode !== previous?.writeMode ||
@@ -2712,12 +2739,20 @@ function receive(event) {
 	}
 	if (sessionId === session) {
 		// 同一绘制帧内的分片共用一次排版，完整原文仍逐片追加。
-		if (type === "text_delta") {
-			if (!streamFrame) streamFrame = requestAnimationFrame(() => renderRequests());
-		} else {
-			renderRequests();
-		}
+		if (type === "text_delta") renderSoon(requestId);
+		else renderRequests();
 	}
+}
+
+/**
+ * 流式更新合并到下一帧，只交给动过的轮次：长会话里每个分片都更新全部轮次会随轮数变慢。
+ * 其余变化（状态推送、工具、终态等）走全量重绘，并取消待合并的这一帧。
+ * @param {string} requestId 动过的请求
+ * @returns {void}
+ */
+function renderSoon(requestId) {
+	streamTouched.add(requestId);
+	if (!streamFrame) streamFrame = requestAnimationFrame(() => renderRequests(false, streamTouched));
 }
 
 /** 记录运行中请求的最新一句推理。只放在内存时间线，不随历史保存或复制。@param {{sessionId: string, requestId: string, text: string, parent?: object}} message 推理预览 @returns {void} */
@@ -2741,7 +2776,7 @@ function receiveToolOutput(message) {
 		const step = record.steps?.find(({ toolCallId, endedAt }) => toolCallId === message.toolCallId && !endedAt);
 		if (!step) continue;
 		step.output = message.tail;
-		if (message.sessionId === session) renderRequests();
+		if (message.sessionId === session) renderSoon(record.requestId);
 		return;
 	}
 }
@@ -2762,7 +2797,7 @@ function receiveReasoning(message) {
 	record.reasoning = text;
 	record.thinking = detail;
 	delete record.retry;
-	if (sessionId === session) renderRequests();
+	if (sessionId === session) renderSoon(requestId);
 }
 
 /**

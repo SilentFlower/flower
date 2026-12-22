@@ -174,7 +174,8 @@ window.flowerPlans = (() => {
 			update(record) {
 				requestId = record.requestId;
 				const plans = record.plans ?? [];
-				node.hidden = !plans.length;
+				// 每次更新这一轮都会走到这里，显隐没变时不写。
+				node.toggleAttribute("hidden", !plans.length);
 				for (const key of views.keys())
 					if (!plans.some(({ toolCallId }) => toolCallId === key)) {
 						views.get(key).node.remove();

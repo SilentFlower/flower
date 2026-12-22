@@ -218,7 +218,8 @@ window.flowerTurnChanges = (() => {
 			update(next) {
 				record = next;
 				const paths = next.artifacts ?? [];
-				node.hidden = !next.hasTurnChanges && !paths.length;
+				// 每次更新这一轮都会走到这里，显隐没变时不写。
+				node.toggleAttribute("hidden", !next.hasTurnChanges && !paths.length);
 				const key = JSON.stringify([next.requestId, next.status, next.hasTurnChanges, paths]);
 				if (key === version) return;
 				version = key;

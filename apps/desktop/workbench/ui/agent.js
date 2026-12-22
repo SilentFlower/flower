@@ -651,8 +651,11 @@ window.agentUI = (() => {
 	 * @returns {void}
 	 */
 	function paintSend(send, state, label) {
-		send.dataset.state = state;
-		send.querySelector("use")?.setAttribute("href", state === "stop" ? "#icon-stop" : "#icon-up");
+		// 每次重绘都会走到这里：状态没变时不写，重设图标的 href 会让图标重新生成。
+		if (send.dataset.state !== state) {
+			send.dataset.state = state;
+			send.querySelector("use")?.setAttribute("href", state === "stop" ? "#icon-stop" : "#icon-up");
+		}
 		if (send.title === label) return;
 		send.title = label;
 		send.setAttribute("aria-label", label);
@@ -942,6 +945,8 @@ window.agentUI = (() => {
 	function selectionActions(scroll, toolbar, actions) {
 		let frame = 0;
 		let picked;
+		// 有落在回复里的选区时才随滚动重算位置：流式贴底时每帧都在滚，没有选区时不必每帧读选区。
+		let selected = false;
 		function current() {
 			const selection = document.getSelection();
 			if (!selection || selection.isCollapsed || !selection.rangeCount) return;
@@ -962,6 +967,7 @@ window.agentUI = (() => {
 		function sync() {
 			frame = 0;
 			picked = current();
+			selected = Boolean(picked);
 			if (!picked || scroll.hidden) return hide();
 			const rects = picked.range.getClientRects();
 			const last = rects[rects.length - 1] ?? picked.range.getBoundingClientRect();
@@ -982,7 +988,13 @@ window.agentUI = (() => {
 			if (!frame) frame = requestAnimationFrame(sync);
 		};
 		document.addEventListener("selectionchange", schedule);
-		scroll.addEventListener("scroll", schedule, { passive: true });
+		scroll.addEventListener(
+			"scroll",
+			() => {
+				if (selected) schedule();
+			},
+			{ passive: true },
+		);
 		window.addEventListener("resize", schedule);
 		// 按下按钮时保留选区。
 		toolbar.addEventListener("mousedown", (event) => event.preventDefault());
@@ -1649,7 +1661,7 @@ window.agentUI = (() => {
 		return {
 			node,
 			update(sentence, detail) {
-				node.hidden = !sentence;
+				node.toggleAttribute("hidden", !sentence);
 				if (line.textContent !== sentence) line.textContent = sentence;
 				const text = detail?.trim() || sentence;
 				if (body.textContent !== text) body.textContent = text;
@@ -1833,7 +1845,8 @@ window.agentUI = (() => {
 			});
 			const first = full.slice(0, cuts[0] ?? full.length);
 			markdown.update(first);
-			selectReply.hidden = !canSelect || !first;
+			// 流式输出时每帧都会走到这里，显隐没变时不写。
+			selectReply.toggleAttribute("hidden", !canSelect || !first);
 			while (segments.length < steers.length) {
 				const index = segments.length;
 				const bubble = element("div", "steer-message tier3-share-piece");
@@ -1862,9 +1875,9 @@ window.agentUI = (() => {
 				segment.showFiles(steer.attachments ?? []);
 				const part = full.slice(cuts[index], cuts[index + 1] ?? full.length);
 				segment.view.update(part);
-				segment.response.hidden = !part;
-				segment.chooseSteer.hidden = !canSelect || !steer.input;
-				segment.chooseReply.hidden = !canSelect || !part;
+				segment.response.toggleAttribute("hidden", !part);
+				segment.chooseSteer.toggleAttribute("hidden", !canSelect || !steer.input);
+				segment.chooseReply.toggleAttribute("hidden", !canSelect || !part);
 			}
 		}
 		const failure = element("p", "message-text message-error");
@@ -1938,7 +1951,7 @@ window.agentUI = (() => {
 		function showUsage(used, legacy) {
 			const { summary, details } = window.flowerUsage;
 			const text = used ? summary(used) : "";
-			usage.hidden = !text;
+			usage.toggleAttribute("hidden", !text);
 			const key = text && JSON.stringify([used, legacy]);
 			if (key === usageKey) return;
 			usageKey = key;
@@ -2031,22 +2044,25 @@ window.agentUI = (() => {
 				// 移出页面期间被注销的，重新显示后的这次更新里补回。
 				signatures.add(signatureEntry);
 				paintSignature();
-				node.dataset.status = record.status;
-				compactedBefore.hidden = !record.compactedBefore;
-				compactedAfter.hidden = !record.compactedAfter;
+				// 值没变时不写：hidden 与若干 data-* 出现在 :has() 的参数里，写入相同的值也会让 body、#workbench 等
+				// :has() 主体重算样式；流式输出时这一轮每帧都在更新（显隐用 toggleAttribute，状态相同时不动 DOM）。
+				if (node.dataset.status !== record.status) node.dataset.status = record.status;
+				compactedBefore.toggleAttribute("hidden", !record.compactedBefore);
+				compactedAfter.toggleAttribute("hidden", !record.compactedAfter);
 				const how = { auto: "自动", manual: "手动" }[record.compactedBy] ?? "";
+				const compacted = `以上对话已${how}压缩为摘要`;
 				for (const divider of [compactedBefore, compactedAfter])
-					divider.firstChild.textContent = `以上对话已${how}压缩为摘要`;
+					if (divider.firstChild.textContent !== compacted) divider.firstChild.textContent = compacted;
 				const continued = Boolean(record.goal?.continued);
-				goalDivider.hidden = !continued;
+				goalDivider.toggleAttribute("hidden", !continued);
 				if (continued) {
 					// 旧版历史行另带轮数上限，现在只标第几轮。
 					const label = `继续目标 · 第 ${record.goal.round} 轮`;
 					if (goalDivider.firstChild.textContent !== label) goalDivider.firstChild.textContent = label;
 				}
-				prompt.hidden = !record.input || continued;
-				planTag.hidden = !record.plan;
-				agentTag.hidden = !record.agent;
+				prompt.toggleAttribute("hidden", !record.input || continued);
+				planTag.toggleAttribute("hidden", !record.plan);
+				agentTag.toggleAttribute("hidden", !record.agent);
 				if (record.agent) agentTag.textContent = `@${record.agent.label}`;
 				if (input.textContent !== (record.input ?? "")) input.textContent = record.input ?? "";
 				showFiles(record.attachments ?? (record.file ? [{ id: `file:${record.file}`, name: record.file }] : []));
@@ -2063,41 +2079,46 @@ window.agentUI = (() => {
 							? "正在思考"
 							: state;
 				if (status.textContent !== label) status.textContent = label;
-				status.dataset.state = awaitingAnswer ? "awaiting-answer" : retrying ? "retrying" : record.status;
+				const shown = awaitingAnswer ? "awaiting-answer" : retrying ? "retrying" : record.status;
+				if (status.dataset.state !== shown) status.dataset.state = shown;
 				// 重试等待用提醒色显示倒计时，不叠加首包前的扫光。
 				status.toggleAttribute("data-thinking", waiting && !retrying);
 				showUsage(record.usage ?? record.archivedUsage, !record.usage);
 				showSearch(record.usage?.search);
 				const reasoning = record.status === "running" && !awaitingAnswer ? (record.reasoning ?? "") : "";
 				thought.update(reasoning, record.thinking);
-				cancel.hidden = awaitingAnswer || !["queued", "running"].includes(record.status);
+				cancel.toggleAttribute("hidden", awaitingAnswer || !["queued", "running"].includes(record.status));
 				const unfinished =
 					["failed", "cancelled", "interrupted", "denied"].includes(record.status) && Boolean(record.input);
-				retry.hidden = edit.hidden = !unfinished;
+				retry.toggleAttribute("hidden", !unfinished);
+				edit.toggleAttribute("hidden", !unfinished);
 				const retryText = record.status === "interrupted" ? "继续任务" : "重试";
 				if (retry.textContent !== retryText) retry.textContent = retryText;
-				copyInput.hidden = !record.input;
+				copyInput.toggleAttribute("hidden", !record.input);
 				const finished = Boolean(record.status) && !["queued", "running", "cancelling"].includes(record.status);
-				copy.hidden = !record.text || !finished;
+				copy.toggleAttribute("hidden", !record.text || !finished);
 				showMemory(finished ? record.memoryUsed : undefined);
-				revise.hidden = !actions.revise || record.status !== "succeeded" || !record.input;
-				regenerate.hidden = !actions.regenerate || !last || record.status !== "succeeded" || !record.input;
+				revise.toggleAttribute("hidden", !actions.revise || record.status !== "succeeded" || !record.input);
+				regenerate.toggleAttribute(
+					"hidden",
+					!actions.regenerate || !last || record.status !== "succeeded" || !record.input,
+				);
 				if (!regenerate.hidden) {
 					const view = actions.regenerate.view();
 					regenerate.disabled = view.disabled;
-					regenerate.title = view.title;
+					if (regenerate.title !== view.title) regenerate.title = view.title;
 				}
 				const canSelect = Boolean(actions.revise) && finished;
-				selectInput.hidden = !canSelect || !record.input;
+				selectInput.toggleAttribute("hidden", !canSelect || !record.input);
 				showSteers(record.steers ?? [], record.text ?? "", canSelect);
-				failure.hidden = !record.failure;
+				failure.toggleAttribute("hidden", !record.failure);
 				if (failure.textContent !== (record.failure ?? "")) failure.textContent = record.failure ?? "";
 				const contextFull = Boolean(actions.compact) && record.status === "failed" && Boolean(record.contextFull);
-				compactRow.hidden = !contextFull;
+				compactRow.toggleAttribute("hidden", !contextFull);
 				if (contextFull) {
 					const view = actions.compact.view();
 					compactFull.disabled = view.disabled;
-					compactFull.title = view.title;
+					if (compactFull.title !== view.title) compactFull.title = view.title;
 				}
 				// 等待时只保留标题状态和可操作的问题。工具历史在真正收到结果后再显示。
 				// 已由子代理卡片展示的派发不再列为步骤，同一子代理只出现一次；模型的查看、停止等控制仍列出。
@@ -2123,11 +2144,57 @@ window.agentUI = (() => {
 		};
 	}
 
-	/** 把一轮滚到会话区顶部附近，减弱动效时直接跳转。@param {HTMLElement} scroll 滚动区域 @param {HTMLElement} node 该轮节点 @returns {void} */
-	function scrollToTurn(scroll, node) {
+	/**
+	 * 让屏幕外跳过渲染（content-visibility: auto）的轮次暂时按实际内容排版：跳过时只按估计高度占位，读位置、算滚动终点前要先排好。
+	 * 两帧后去掉行内样式，中间经过一次尺寸记录，这些轮次记住实际高度，之后再被跳过也不变高。没有跳过渲染的轮次（群聊、侧边追问）不动。
+	 * @param {HTMLElement[]} nodes 轮次节点
+	 * @returns {() => void} 稍后恢复跳过
+	 */
+	function showTurns(nodes) {
+		const skipped = nodes.filter((node) => getComputedStyle(node).contentVisibility === "auto");
+		for (const node of skipped) node.style.contentVisibility = "visible";
+		return () => {
+			if (!skipped.length) return;
+			requestAnimationFrame(() =>
+				requestAnimationFrame(() => {
+					for (const node of skipped) node.style.removeProperty("content-visibility");
+				}),
+			);
+		};
+	}
+
+	/**
+	 * 从视口里最上面那一轮到目标轮次（含两端）的节点，用于跳转前把沿途的轮次排好。
+	 * @param {HTMLElement} scroll 滚动区域
+	 * @param {HTMLElement} node 目标轮次
+	 * @returns {HTMLElement[]} 沿途的轮次
+	 */
+	function turnsToward(scroll, node) {
+		const nodes = [...node.parentElement.children];
+		const top = scroll.getBoundingClientRect().top;
+		const from = Math.max(
+			0,
+			nodes.findIndex((item) => item.getBoundingClientRect().bottom > top),
+		);
+		const to = nodes.indexOf(node);
+		return nodes.slice(Math.min(from, to), Math.max(from, to) + 1);
+	}
+
+	/**
+	 * 把一轮滚到会话区顶部附近，减弱动效时直接跳转。往下跳时途中的轮次会从估计高度变成实际高度、把目标往下推，所以先把沿途排好再算终点。
+	 * @param {HTMLElement} scroll 滚动区域
+	 * @param {HTMLElement} node 该轮节点
+	 * @param {() => void} [stop] 停止跟随输出贴底：流式贴底时，第一次向上的滚动事件到达前下一个分片会把位置写回底部，打断跳转
+	 * @returns {void}
+	 */
+	function scrollToTurn(scroll, node, stop) {
 		const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
+		const release = showTurns(turnsToward(scroll, node));
 		const top = scroll.scrollTop + node.getBoundingClientRect().top - scroll.getBoundingClientRect().top - 12;
+		// 终点已在底部（如贴底时跳到最后一轮）时不停止：位置不变就没有滚动事件让跟随恢复。
+		if (top < scroll.scrollHeight - scroll.clientHeight - 4) stop?.();
 		scroll.scrollTo({ top, behavior: reduced ? "auto" : "smooth" });
+		release();
 	}
 
 	let flashTimer;
@@ -2210,9 +2277,10 @@ window.agentUI = (() => {
 	 * @param {HTMLElement} scroll 滚动区域
 	 * @param {HTMLElement} root 消息列表
 	 * @param {Map<string, object>} views 按请求 ID 保存的消息视图
+	 * @param {() => void} stop 跳转前停止跟随输出贴底
 	 * @returns {{update(records: object[]): void, reset(): void}} 刻度更新与清空接口
 	 */
-	function navigatorView(nav, scroll, root, views) {
+	function navigatorView(nav, scroll, root, views, stop) {
 		const list = nav.querySelector(".navigator-ticks");
 		const card = nav.querySelector(".navigator-card");
 		const [title, body] = card.children;
@@ -2248,7 +2316,7 @@ window.agentUI = (() => {
 		}
 		function jump(index) {
 			const node = views.get(records[index]?.requestId)?.node;
-			if (node) scrollToTurn(scroll, node);
+			if (node) scrollToTurn(scroll, node, stop);
 		}
 		function sync() {
 			frame = 0;
@@ -2383,21 +2451,81 @@ window.agentUI = (() => {
 	 */
 	function thread(root, scroll, actions, bottom, navigator) {
 		const views = new Map();
+		// 各会话离开时的阅读位置：{ requestId, offset, top, atBottom }，按轮次记，屏幕外的轮次只按估计高度占位，像素位置切回后对不上。
 		const positions = new Map();
-		const navigation = navigator && navigatorView(navigator, scroll, root, views);
+		const navigation =
+			navigator &&
+			navigatorView(navigator, scroll, root, views, () => {
+				stick = false;
+			});
 		let pending;
+		// 最近一次滚动停下时的位置：会话区被藏起后（如选中群聊时先藏起再切换）读不到位置，切换时用它。
+		let saved;
+		// 重置后的第一次渲染：滚到底前先把屏幕上的最后几轮排好。
+		let settle = false;
+		let lastId;
 		let unseen = false;
 		// 是否跟随输出贴底。由用户的滚动决定：往上翻立即停止，回到最底部再恢复。
 		// 不用「离底部多近」判断，否则刚开始往上滚时下一帧又被拉回底部。
 		let stick = true;
 		let lastTop = 0;
 		const distance = () => scroll.scrollHeight - scroll.clientHeight - scroll.scrollTop;
+		/** 视口里最上面那一轮与从它开头到视口顶部的距离（轮次按页面顺序，二分查找）。@returns {{requestId?: string, offset: number}} 位置 */
+		function topTurn() {
+			const nodes = [...root.children];
+			const top = scroll.getBoundingClientRect().top;
+			let low = 0;
+			let high = nodes.length - 1;
+			let found;
+			while (low <= high) {
+				const middle = (low + high) >> 1;
+				if (nodes[middle].getBoundingClientRect().bottom > top) {
+					found = nodes[middle];
+					high = middle - 1;
+				} else low = middle + 1;
+			}
+			const requestId = found && [...views].find(([, view]) => view.node === found)?.[0];
+			return { requestId, offset: found ? top - found.getBoundingClientRect().top : 0 };
+		}
+		/** 当前阅读位置。@returns {{requestId?: string, offset?: number, top: number, atBottom: boolean}} 位置 */
+		const where = () =>
+			stick ? { top: scroll.scrollTop, atBottom: true } : { ...topTurn(), top: scroll.scrollTop, atBottom: false };
+		/** 滚到底：先从最后一轮往前把盖满视口的几轮按实际内容排好（每批一次排版），估计高度会让「底部」落在实际底部之前。@returns {void} */
+		function toBottom() {
+			const releases = [];
+			let node = root.lastElementChild;
+			for (let covered = 0; node && covered < scroll.clientHeight; ) {
+				const batch = [];
+				for (let guess = covered; node && guess < scroll.clientHeight; node = node.previousElementSibling) {
+					batch.push(node);
+					guess += node.getBoundingClientRect().height;
+				}
+				releases.push(showTurns(batch));
+				for (const item of batch) covered += item.getBoundingClientRect().height;
+			}
+			scroll.scrollTop = scroll.scrollHeight;
+			for (const release of releases) release();
+		}
+		/** 回到离开时的位置：同一轮的同一偏移；这一轮已不在（如重新回答）时按像素位置。@param {object} position 位置 @returns {void} */
+		function restore(position) {
+			if (position.atBottom) return toBottom();
+			const node = views.get(position.requestId)?.node;
+			if (!node) {
+				scroll.scrollTop = Math.min(position.top, scroll.scrollHeight - scroll.clientHeight);
+				return;
+			}
+			const release = showTurns([node]);
+			scroll.scrollTop += node.getBoundingClientRect().top - scroll.getBoundingClientRect().top + position.offset;
+			release();
+		}
 		function syncBottom() {
 			const away = !scroll.hidden && distance() >= 65;
 			if (!away) unseen = false;
-			bottom.hidden = !away;
+			// 每次更新与滚动都会走到这里，值没变时不写。
+			bottom.toggleAttribute("hidden", !away);
 			bottom.toggleAttribute("data-unseen", unseen);
-			bottom.setAttribute("aria-label", unseen ? "回到底部，有新消息" : "回到底部");
+			const label = unseen ? "回到底部，有新消息" : "回到底部";
+			if (bottom.getAttribute("aria-label") !== label) bottom.setAttribute("aria-label", label);
 			// 下方还有内容时底部渐隐，贴底时不遮挡最后一行。
 			scroll.toggleAttribute("data-more", !scroll.hidden && distance() > 1);
 		}
@@ -2420,39 +2548,64 @@ window.agentUI = (() => {
 			},
 			{ passive: true },
 		);
+		scroll.addEventListener("scrollend", () => {
+			if (scroll.getClientRects().length) saved = where();
+		});
 		bottom.addEventListener("click", () => {
 			const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
+			// 沿途的轮次先排好，否则终点停在实际底部之前。点下即恢复跟随：输出中途还在变高，下一个分片会把位置带到新的底部；
+			// 滚动途中往上滚照样取消。
+			const release = root.lastElementChild ? showTurns(turnsToward(scroll, root.lastElementChild)) : () => {};
+			stick = true;
 			scroll.scrollTo({ top: scroll.scrollHeight, behavior: reduced ? "auto" : "smooth" });
+			release();
 		});
 		return {
 			/** 切换会话前记住旧会话的位置。@param {string} [previous] 旧会话 @param {string} [next] 新会话 @returns {void} */
 			reset(previous, next) {
-				if (previous && views.size) positions.set(previous, { offset: scroll.scrollTop, atBottom: stick });
+				if (previous && views.size)
+					positions.set(previous, scroll.getClientRects().length ? where() : (saved ?? { top: lastTop, atBottom: stick }));
 				for (const view of views.values()) view.dispose();
 				root.replaceChildren();
 				views.clear();
 				scroll.scrollTop = 0;
 				pending = next ? positions.get(next) : undefined;
+				saved = undefined;
+				settle = true;
+				lastId = undefined;
 				stick = pending?.atBottom ?? true;
 				unseen = false;
 				navigation?.reset();
 			},
-			update(records, forceFollow = false) {
+			/**
+			 * 按请求记录更新消息。
+			 * @param {Iterable<object>} records 请求记录
+			 * @param {boolean} [forceFollow] 是否强制贴底
+			 * @param {Set<string>} [touched] 合并到同一帧的流式更新动过的请求：只更新这些、新出现的与前后两次的最后一轮，缺省时全部更新
+			 * @returns {void}
+			 */
+			update(records, forceFollow = false, touched) {
 				// 紧凑会话刚出现滚动条时，停在顶部仍代表用户正在回看。
 				const offset = scroll.scrollTop;
 				const height = scroll.scrollHeight;
 				const overflow = height - scroll.clientHeight;
-				const follow = forceFollow || overflow <= 0 || (offset > 0 && stick);
+				// 重置后的第一次渲染若在会话区藏起时做了，显示出来后仍要滚到底。
+				const follow = forceFollow || overflow <= 0 || (offset > 0 && stick) || (settle && stick);
 				let cursor = root.firstElementChild;
 				const list = [...records];
+				const last = list.at(-1)?.requestId;
 				for (const [index, record] of list.entries()) {
-					if (!views.has(record.requestId))
-						views.set(record.requestId, actions.view?.(record.requestId) ?? message(record.requestId, actions));
-					const view = views.get(record.requestId);
-					view.update(record, index === list.length - 1);
+					const { requestId } = record;
+					const created = !views.has(requestId);
+					if (created) views.set(requestId, actions.view?.(requestId) ?? message(requestId, actions));
+					const view = views.get(requestId);
+					// 「是否最后一轮」决定重新回答等按钮，最后一轮换了人时新旧两轮都要更新。
+					if (!touched || created || touched.has(requestId) || requestId === last || requestId === lastId)
+						view.update(record, index === list.length - 1);
 					if (view.node !== cursor) root.insertBefore(view.node, cursor);
 					cursor = view.node.nextElementSibling;
 				}
+				lastId = last;
 				// 重新回答会从会话中移除一轮，列表里已不存在的轮次一并移出。
 				const kept = new Set(list.map(({ requestId }) => requestId));
 				for (const [requestId, view] of views) {
@@ -2461,18 +2614,23 @@ window.agentUI = (() => {
 					view.node.remove();
 					views.delete(requestId);
 				}
+				// 会话区被藏起（管理页、群聊盖住）时没有排版，位置读不出也写不进：待恢复的位置留到重新显示后的那次重绘。
+				const laidOut = scroll.getClientRects().length > 0;
 				if (pending && views.size) {
 					// 会话内容首次渲染后回到上次离开的位置，离开时贴底的会话继续跟随输出。
-					const max = scroll.scrollHeight - scroll.clientHeight;
-					scroll.scrollTop = pending.atBottom ? scroll.scrollHeight : Math.min(pending.offset, max);
-					pending = undefined;
+					if (laidOut) {
+						restore(pending);
+						pending = undefined;
+					}
 				} else if (follow) {
-					scroll.scrollTop = scroll.scrollHeight;
+					if (settle && views.size && laidOut) toBottom();
+					else scroll.scrollTop = scroll.scrollHeight;
 				} else if (scroll.scrollHeight > height) {
 					// 不跟随时不改写滚动位置：输出追加在下方，阅读位置本来就不变；
 					// 逐帧写回同一位置会打断滚轮的平滑滚动，流式输出时上下滚动就会发涩。
 					unseen = true;
 				}
+				if (views.size && laidOut) settle = false;
 				syncBottom();
 				navigation?.update(list);
 			},
@@ -2480,14 +2638,15 @@ window.agentUI = (() => {
 			 * 跳到某轮并短暂高亮关键词，覆盖切换会话时待恢复的阅读位置。
 			 * @param {string} requestId 请求 ID
 			 * @param {string} [query] 关键词
-			 * @returns {boolean} 该轮已渲染时为 true
+			 * @returns {boolean} 该轮已渲染且会话区看得见时为 true；会话区被藏起（管理页盖住）时留给重新显示后的那次重绘
 			 */
 			reveal(requestId, query) {
 				const view = views.get(requestId);
-				if (!view) return false;
+				if (!view || !scroll.getClientRects().length) return false;
 				pending = undefined;
-				stick = false;
-				scrollToTurn(scroll, view.node);
+				scrollToTurn(scroll, view.node, () => {
+					stick = false;
+				});
 				flashTurn(view.node, query);
 				return true;
 			},

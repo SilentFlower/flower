@@ -590,6 +590,10 @@ test("视图替换：会话行内容与消息头署名逐项替换；行本身�
 	assert.equal(row().querySelector(".qa-row").textContent, "年度报表·running");
 
 	// 消息头署名：真实的消息视图；主会话与另一个时间线（如侧边追问）都跟着替换，伙伴改名后署名与插件拿到的资料都是新的。
+	// linkedom 不排版：在页面里即视为有排版（时间线据此判断会话区是否被藏起）。
+	window.HTMLElement.prototype.getClientRects = function () {
+		return this.isConnected ? [{}] : [];
+	};
 	let partner = { id: "p1", name: "小助手", avatar: { emoji: "🌼" } };
 	window.flowerPartnerAvatar = { node: (item) => flowerUI.element("span", "partner-avatar", item.avatar.emoji) };
 	const record = { requestId: "r1", input: "你好", text: "收到", status: "succeeded", steps: [] };

@@ -307,7 +307,8 @@ window.flowerConversationActions = (() => {
 		return {
 			syncUpdate,
 			sync(session, available) {
-				share.hidden = !available;
+				// 每次重绘都会走到这里，显隐没变时不写。
+				share.toggleAttribute("hidden", !available);
 				if (selectionSession !== session || (selecting && !available)) {
 					selectionSession = session;
 					selectMessages(false);
