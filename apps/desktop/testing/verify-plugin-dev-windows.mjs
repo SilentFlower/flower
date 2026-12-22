@@ -123,7 +123,7 @@ try {
 	assert.equal(await row().getByRole("button", { name: "打开开发者工具" }).count(), 1);
 	assert.equal(await row().getByRole("button", { name: "移除" }).count(), 1);
 	await openSetting("hello");
-	await until(() => page.locator(".hello-title").isVisible(), "插件设置页");
+	await until(() => page.locator(".hello-greeting").isVisible(), "插件设置页");
 	await shot("develop-loaded");
 
 	// 改文件：去抖后自动重新加载，记下用时。
@@ -143,7 +143,7 @@ try {
 	console.log(`改文件到重新加载：${elapsed}ms`);
 	assert.ok(elapsed < 1500, `重新加载用了 ${elapsed}ms`);
 	await openSetting("hello");
-	await until(async () => (await page.locator(".hello-card p").first().textContent()) === "改过了", "新代码生效");
+	await until(async () => (await page.locator(".hello-greeting").textContent()) === "改过了", "新代码生效");
 
 	// 清单写坏：标红并给原因；修好后自动恢复。
 	await openPlugins();

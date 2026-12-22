@@ -20,6 +20,7 @@ ctx.panel.add({ id, title, icon, order, builtin?: true, mount?(el) → { show(co
 ctx.actions.openPanel(id, context) → Promise<boolean>; ctx.actions.submit(text) → Promise<boolean>; ctx.actions.cancelRun(sessionId, requestId, runId)
 ctx.composer.addButton({ id, title, icon, side: "start"|"end", order, onClick?(button) | render?(el) }); ctx.composer.addMenuItem({ id, label, icon, order, onSelect })
 ctx.overlay.add({ id, render(el) }); ctx.icons.replace(name, svg); ctx.views.replace({ view: "home" | "empty" | "session-row" | "message-header", render(data) → Element })
+ctx.messages.addAction(…)、addBlock(…)；ctx.components.heading/group/row/feedback —— 见 [回复扩展与公共部件](./ui-plugin-messages.md)
 ctx.actions.appendPrompt(text) → boolean
 ctx.on("state"|"session"|"push"|"theme"|"navigate"|"plugins", fn); ctx.storage.get/set/remove; ctx.actions; ctx.components; ctx.theme.register
 ```

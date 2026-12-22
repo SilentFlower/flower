@@ -47,6 +47,11 @@ window.flowerMarkdown = (() => {
 	// 解析器全局共用，路径按当前渲染的回复所属会话解析；parse 同步执行，渲染前后切换即可。
 	let resolvePath;
 	let checkPath;
+	// 插件代码块（主会话回复才有）：登记表与本次解析的状态（登记版本与回复是否完成），解析时是否遇到代码块。
+	let blockSource;
+	let blockState = "";
+	let sawCode = false;
+	let sawBlock = false;
 	const imageFile = /\.(png|jpe?g|jpe|jfif|gif|webp|bmp)$/i;
 
 	/**
@@ -178,12 +183,21 @@ window.flowerMarkdown = (() => {
 				return escaped ? escapeText(text) : false;
 			},
 			code({ text, lang }) {
+				sawCode = true;
 				const { label, language, html } = highlight(text, lang);
 				// 未标注语言的输出块也给出标题，免得整条标题栏只有「复制」。
 				const name = `<span class="code-language">${label ? escapeText(label) : "文本"}</span>`;
 				const type = language ? ` class="hljs language-${escapeText(language)}"` : "";
 				// 代码块与宽表格直接带上细滚动条样式，悬停显示滑块，流式重渲染时节点保持一致。
-				return `<div class="code-block"><div class="code-header">${name}<button type="button" class="code-copy" data-code-copy><svg class="icon" aria-hidden="true"><use href="#icon-copy"/></svg><span>复制</span></button></div><pre class="soft-scroll" tabindex="0" aria-label="代码块"><code${type}>${html ?? escapeText(text)}</code></pre></div>\n`;
+				const block = `<div class="code-block"><div class="code-header">${name}<button type="button" class="code-copy" data-code-copy><svg class="icon" aria-hidden="true"><use href="#icon-copy"/></svg><span>复制</span></button></div><pre class="soft-scroll" tabindex="0" aria-label="代码块"><code${type}>${html ?? escapeText(text)}</code></pre></div>`;
+				// 插件登记了的语言：输出占位，原文与状态写在属性上，解析后交给插件渲染；占位里先放普通代码块，
+				// 插件渲染出错时照常显示。语言即围栏后的第一个词。
+				const fence = (lang ?? "").match(/^\S*/)[0].toLowerCase();
+				if (fence && blockSource?.find(fence)) {
+					sawBlock = true;
+					return `<div class="message-block" data-part="message-block" data-block="${escapeText(fence)}" data-source="${escapeText(text)}" data-state="${blockState}">${block}</div>\n`;
+				}
+				return `${block}\n`;
 			},
 			table(token) {
 				const table = marked.Renderer.prototype.table.call(this, token);
@@ -270,17 +284,58 @@ window.flowerMarkdown = (() => {
 		);
 	}
 
+	/**
+	 * 新解析的节点与页面上的是否相同。插件渲染过的代码块内容与新解析的占位不同：含占位的节点比较时清空占位内容，
+	 * 只看占位上的语言、原文与状态，相同就保留已渲染的块，流式输出时不反复重画。
+	 * @param {Node} current 页面上的节点 @param {Node} incoming 新解析的节点 @returns {boolean} 是否相同
+	 */
+	function same(current, incoming) {
+		if (current.isEqualNode(incoming)) return true;
+		if (current.nodeType !== 1 || !(current.matches("[data-block]") || current.querySelector("[data-block]")))
+			return false;
+		const blank = (node) => {
+			const copy = node.cloneNode(true);
+			for (const holder of [copy, ...copy.querySelectorAll("[data-block]")])
+				if (holder.dataset.block) holder.replaceChildren();
+			return copy;
+		};
+		return blank(current).isEqualNode(blank(incoming));
+	}
+
+	/**
+	 * 换掉旧节点前，把其中已渲染、且语言、原文与状态都相同的插件代码块挪进新节点：同一列表里后面的项还在输出时，
+	 * 整个列表每帧都要换，挪过去的块不再调 render，插件里的交互状态也留着。
+	 * @param {Node} current 要换掉的节点 @param {Node} incoming 新解析的节点 @returns {void}
+	 */
+	function keepBlocks(current, incoming) {
+		if (current.nodeType !== 1 || incoming.nodeType !== 1) return;
+		const drawn = [...current.querySelectorAll("[data-block]")];
+		if (!drawn.length) return;
+		for (const holder of incoming.querySelectorAll("[data-block]")) {
+			const index = drawn.findIndex(
+				(item) =>
+					item.dataset.block === holder.dataset.block &&
+					item.dataset.source === holder.dataset.source &&
+					item.dataset.state === holder.dataset.state,
+			);
+			if (index < 0) continue;
+			holder.replaceWith(drawn[index]);
+			drawn.splice(index, 1);
+		}
+	}
+
 	function updateBlocks(root, fragment) {
 		let current = root.firstChild;
 		for (const incoming of [...fragment.childNodes]) {
 			const next = current?.nextSibling;
 			if (!current) root.append(incoming);
-			else if (!current.isEqualNode(incoming)) {
+			else if (!same(current, incoming)) {
 				// 正在输出的代码块每帧都会被替换，保留读者拖到的横向位置。
 				const left =
 					current.classList?.contains("code-block") && incoming.classList?.contains("code-block")
 						? current.querySelector("pre").scrollLeft
 						: 0;
+				keepBlocks(current, incoming);
 				current.replaceWith(incoming);
 				if (left) incoming.querySelector("pre").scrollLeft = left;
 			}
@@ -290,6 +345,33 @@ window.flowerMarkdown = (() => {
 			const next = current.nextSibling;
 			current.remove();
 			current = next;
+		}
+	}
+
+	/**
+	 * 把新出现的插件代码块占位交给插件渲染（保留下来的已经渲染过）。先换上插件的容器再渲染，插件能量到实际宽度；
+	 * 出错时换回占位里的普通代码块。
+	 * @param {HTMLElement} root 单条回复的内容节点
+	 * @param {{find: (lang: string) => {render: Function, plugin: string} | undefined}} blocks 代码块渲染的登记
+	 * @param {WeakSet<Element>} drawn 已渲染过的占位
+	 * @param {boolean} done 回复是否已完成
+	 * @returns {void}
+	 */
+	function drawBlocks(root, blocks, drawn, done) {
+		for (const holder of root.querySelectorAll("[data-block]")) {
+			if (drawn.has(holder)) continue;
+			drawn.add(holder);
+			const entry = blocks.find(holder.dataset.block);
+			if (!entry) continue;
+			const fallback = [...holder.childNodes];
+			const target = document.createElement("div");
+			holder.replaceChildren(target);
+			try {
+				entry.render(holder.dataset.source, target, { done });
+			} catch (error) {
+				holder.replaceChildren(...fallback);
+				console.warn(`插件「${entry.plugin}」渲染的代码块「${holder.dataset.block}」未能显示：`, error);
+			}
 		}
 	}
 
@@ -303,28 +385,51 @@ window.flowerMarkdown = (() => {
 	 * @param {(path: string, trigger: HTMLElement) => void} paths.menu 打开路径菜单
 	 * @param {(root: HTMLElement, refresh: () => void) => void} paths.hydrate 为工作区图片填入内容、核对待定路径，结果到达后调用 refresh 重新渲染
 	 * @param {(image: HTMLImageElement) => void} paths.openImage 放大查看图片
-	 * @returns {{update: (source: string) => void}} 流式和历史共用的更新接口
+	 * @param {{find: (lang: string) => object | undefined, version: () => number}} [blocks] 插件代码块渲染的登记，只在主会话回复中提供
+	 * @returns {{update: (source: string, done?: boolean) => void, redraw: () => void, flush: () => void}} 流式和历史共用的更新接口
+	 * （done 为回复是否已完成）、代码块登记变化后的重画，与放进页面后补画插件代码块
 	 */
-	function view(root, openLink, paths) {
+	function view(root, openLink, paths, blocks) {
 		let previous;
-		const render = (source) => {
-			if (source === previous) return;
+		let finished = true;
+		let shown = "";
+		let fenced = false;
+		// 有插件代码块却还不在页面里：等放进页面后由 flush 补画。
+		let waiting = false;
+		const drawn = new WeakSet();
+		const render = (source, done = true) => {
+			const state = blocks ? `${blocks.version()}:${done}` : "";
+			finished = done;
+			// 原文没变时，只有上次解析出过代码块、且代码块登记或回复完成状态变了才重画（插件按 done 画最终结果）。
+			if (source === previous && (state === shown || !fenced)) return;
 			previous = source;
+			shown = state;
 			root.hidden = !source;
+			fenced = false;
 			if (parser && source) {
 				try {
 					const template = document.createElement("template");
 					// 标记由固定的 Marked 渲染器生成，HTML、图片、代码和地址在各自的入口处理。
 					resolvePath = paths?.resolve;
 					checkPath = paths?.check;
+					blockSource = blocks;
+					blockState = state;
+					sawCode = false;
+					sawBlock = false;
 					try {
 						template.innerHTML = parser.parse(source);
 					} finally {
 						resolvePath = undefined;
 						checkPath = undefined;
+						blockSource = undefined;
+						fenced = sawCode;
 					}
 					if (window.katex) drawMath(template.content);
 					updateBlocks(root, template.content);
+					// 历史回复首次渲染时消息还没放进页面（时间线先更新再插入）：插入后经 flush 再交给插件，插件才量得到宽度；
+					// 时间线在定滚动位置前 flush，插件画出的高度算进贴底。
+					waiting = sawBlock && !root.isConnected;
+					if (sawBlock && !waiting) drawBlocks(root, blocks, drawn, done);
 					paths?.hydrate(root, refresh);
 					return;
 				} catch {
@@ -338,7 +443,7 @@ window.flowerMarkdown = (() => {
 			if (!previous) return;
 			const source = previous;
 			previous = undefined;
-			render(source);
+			render(source, finished);
 		};
 
 		const pathTarget = (event) => {
@@ -381,7 +486,17 @@ window.flowerMarkdown = (() => {
 		ready?.then(() => {
 			if (parser) refresh();
 		});
-		return { update: render };
+		return {
+			update: render,
+			redraw() {
+				if (previous !== undefined) render(previous, finished);
+			},
+			flush() {
+				if (!waiting || !root.isConnected) return;
+				waiting = false;
+				drawBlocks(root, blocks, drawn, finished);
+			},
+		};
 	}
 
 	return { view, workspacePath };

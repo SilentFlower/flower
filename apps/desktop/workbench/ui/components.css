@@ -571,14 +571,14 @@
 }
 /* 助手消息的复制、修订与重新回答在悬停或键盘聚焦这条回复时出现，与提问的复制按钮一致；最后一轮（含运行中）常显。
    只改透明度：不改顺序与占位（靠右对齐依赖兄弟选择器），隐藏时仍可用键盘聚焦。 */
-.assistant-head :is(.copy-reply, .tier3-revise-turn, .regenerate-turn) {
+.assistant-head :is(.copy-reply, .tier3-revise-turn, .regenerate-turn, .message-action) {
 	transition: opacity var(--motion-fast) ease;
 }
 #timeline
 	> .task:not(:last-child)
 	.assistant-message:not(:hover, :focus-within)
 	.assistant-head
-	:is(.copy-reply, .tier3-revise-turn, .regenerate-turn) {
+	:is(.copy-reply, .tier3-revise-turn, .regenerate-turn, .message-action) {
 	opacity: 0;
 }
 /* 提问的复制按钮在悬停或键盘聚焦时出现，避免每条提问常驻图标。 */
@@ -606,6 +606,27 @@
 	margin-inline-start: auto;
 }
 .retry-task:not([hidden]) ~ .copy-reply {
+	margin-inline-start: 0;
+}
+/* 插件的回复按钮（ctx.messages.addAction）排在内置按钮之前，只在显示时才在页面里：
+   由第一个插件按钮把整组推到右侧，其后的内置按钮不再各自靠右。 */
+.button.message-action {
+	display: grid;
+	flex: none;
+	place-items: center;
+	width: 28px;
+	min-height: var(--control-m);
+	padding: 0;
+	color: var(--muted);
+}
+.message-action .icon {
+	width: 15px;
+	height: 15px;
+}
+.assistant-head > :not(.message-action) + .message-action {
+	margin-inline-start: auto;
+}
+.assistant-head > .message-action ~ .button:not([hidden]) {
 	margin-inline-start: 0;
 }
 .message-error {
@@ -1219,7 +1240,7 @@ li[data-state="thought"] > .step-group[open] > summary .step-what {
 	}
 	.assistant-message
 		.assistant-head
-		> .button:is(.copy-reply, .regenerate-turn, .tier3-revise-turn, .retry-task, .cancel-task) {
+		> .button:is(.message-action, .copy-reply, .regenerate-turn, .tier3-revise-turn, .retry-task, .cancel-task) {
 		order: 1;
 		margin-inline-start: 0;
 	}

@@ -5,6 +5,7 @@ import { runInNewContext } from "node:vm";
 import dos from "@highlightjs/cdn-assets/es/languages/dos.min.js";
 import powershell from "@highlightjs/cdn-assets/es/languages/powershell.min.js";
 import hljs from "@highlightjs/cdn-assets/highlight.min.js";
+import { parseHTML } from "linkedom";
 import * as marked from "marked";
 import * as flowerMarkdownSyntax from "../workbench/ui/markdown-syntax.mjs";
 
@@ -293,4 +294,101 @@ test("流式输出长代码块时，未变的代码块始终命中高亮缓存",
 	for (let step = 100; step <= 400; step++) view.update(`\`\`\`ts\n${stable}\n\`\`\`\n\n\`\`\`js\n${line.repeat(step)}`);
 	assert.equal(counts.get(stable), 1);
 	assert.equal(counts.size, 302);
+});
+
+/**
+ * 在 linkedom 的真实节点上渲染：插件代码块的保留与重画靠节点比较，要真实 DOM。
+ * @param {object} [blocks] 代码块渲染的登记 @returns {{root: HTMLElement, view: object, warnings: string[]}} 回复节点、视图与告警
+ */
+function liveView(blocks) {
+	const { document } = parseHTML('<!doctype html><html><body><div id="root"></div></body></html>');
+	// 给一个空的 KaTeX，免得补载缺失的库。
+	const window = { marked, hljs, flowerMarkdownSyntax, katex: { render() {} } };
+	const warnings = [];
+	runInNewContext(source, { window, document, URL, console: { warn: (...args) => warnings.push(args.join(" ")) } });
+	const root = document.getElementById("root");
+	return { root, view: window.flowerMarkdown.view(root, () => {}, undefined, blocks), warnings };
+}
+
+/** 假的代码块登记：set 换掉或注销一种语言，版本加一。@returns {object} 登记 */
+function blockRegistry() {
+	const entries = new Map();
+	let version = 0;
+	return {
+		find: (lang) => entries.get(lang),
+		version: () => version,
+		set(lang, render) {
+			if (render) entries.set(lang, { render, plugin: "qa" });
+			else entries.delete(lang);
+			version++;
+		},
+	};
+}
+
+test("插件代码块：只在开启的回复里按语言交给插件；原文、完成状态或登记变了才重画，出错与注销露出普通代码块", () => {
+	const blocks = blockRegistry();
+	const calls = [];
+	blocks.set("chart", (code, el, { done }) => {
+		calls.push([code, done]);
+		el.textContent = `图表 ${code} ${done ? "完成" : "生成中"}`;
+	});
+	const { root, view, warnings } = liveView(blocks);
+	const holder = () => root.querySelector('[data-part="message-block"]');
+	// 代码块还在输出：围栏没闭合也先画。
+	view.update("前言\n\n```chart\na=1", false);
+	assert.deepEqual(calls, [["a=1", false]]);
+	assert.equal(holder().dataset.block, "chart");
+	assert.equal(holder().textContent, "图表 a=1 生成中");
+	// 后面的正文继续增长、代码块原文不变：已画好的块原样保留，不再调 render。
+	const drawn = holder();
+	view.update("前言\n\n```chart\na=1\n```\n\n后", false);
+	view.update("前言\n\n```chart\na=1\n```\n\n后面的话", false);
+	assert.equal(calls.length, 1);
+	assert.equal(holder(), drawn);
+	view.update("前言\n\n```chart\na=2\n```\n\n后面的话", false);
+	assert.deepEqual(calls.at(-1), ["a=2", false]);
+	// 最后一段文字显示后状态才变为完成：原文相同也再画一次最终结果，之后不再重复。
+	view.update("前言\n\n```chart\na=2\n```\n\n后面的话", true);
+	assert.deepEqual(calls.at(-1), ["a=2", true]);
+	assert.equal(holder().textContent, "图表 a=2 完成");
+	const count = calls.length;
+	view.update("前言\n\n```chart\na=2\n```\n\n后面的话", true);
+	view.redraw();
+	assert.equal(calls.length, count);
+	// 列表里的代码块：列表之后的正文增长时同样保留。
+	view.update("- 一\n\n  ```chart\n  c\n  ```\n", false);
+	const nested = holder();
+	view.update("- 一\n\n  ```chart\n  c\n  ```\n\n尾巴", false);
+	assert.equal(holder(), nested);
+	assert.deepEqual(calls.at(-1), ["c", false]);
+	// 同一列表后面的项还在输出：整个列表每帧都换，画好的块挪进新列表，不再调 render。
+	view.update("1. 第一步\n\n   ```chart\n   d\n   ```\n2. 第", false);
+	const inList = holder();
+	const drawnCount = calls.length;
+	view.update("1. 第一步\n\n   ```chart\n   d\n   ```\n2. 第二", false);
+	view.update("1. 第一步\n\n   ```chart\n   d\n   ```\n2. 第二步", false);
+	assert.equal(holder(), inList);
+	assert.equal(calls.length, drawnCount);
+	assert.equal(root.querySelector("ol > li:last-child").textContent.trim(), "第二步");
+	// 语言取围栏后的第一个词、不分大小写；别的语言仍是普通代码块。
+	view.update("```Chart 标题\nb\n```\n\n```js\nx\n```", true);
+	assert.deepEqual(calls.at(-1), ["b", true]);
+	assert.equal(root.querySelectorAll(":scope > .code-block").length, 1);
+	// 登记变化后重画：render 抛错时显示普通代码块并告警，注销后变回普通代码块。
+	blocks.set("chart", () => {
+		throw new Error("坏了");
+	});
+	view.redraw();
+	assert.ok(holder().querySelector(".code-block [data-code-copy]"), "出错时显示普通代码块");
+	assert.match(warnings.join("\n"), /插件「qa」渲染的代码块「chart」未能显示/);
+	blocks.set("chart");
+	view.redraw();
+	assert.equal(holder(), null);
+	assert.equal(root.querySelectorAll(":scope > .code-block").length, 2);
+
+	// 没开启的回复（群聊、侧边追问、导出）同样的语言也是普通代码块。
+	const plain = liveView();
+	plain.view.update("```chart\na=1\n```");
+	assert.equal(plain.root.querySelector("[data-block]"), null);
+	assert.ok(plain.root.querySelector(".code-block"));
 });

@@ -1,19 +1,22 @@
-/* 插件自己的元素：类名以插件 id「hello-」开头，颜色、圆角与字号只用公开变量（node flower-plugin.mjs list tokens）。 */
-.hello-card {
-	max-width: 560px;
-	padding: 20px 22px;
+/* 插件自己的元素：类名以插件 id「hello-」开头，颜色、圆角与字号只用公开变量（node flower-plugin.mjs list tokens）。
+   设置页的标题、分组与设置行用的是公共部件，不用自己写样式。 */
+.hello-steps {
+	display: grid;
+	gap: 6px;
+	margin: 0;
+	padding: 12px 14px 12px 34px;
 	border: 1px solid var(--line);
 	border-radius: var(--radius-l);
 	background: var(--surface);
-	color: var(--ink);
 }
 
-.hello-title {
-	margin: 0 0 8px;
-	font-size: var(--text-xl);
+.hello-steps li::marker {
+	color: var(--accent);
+	font-weight: 600;
 }
 
-.hello-count {
+.hello-steps-note {
+	margin-top: 6px;
 	color: var(--muted);
 	font-size: var(--text-s);
 }

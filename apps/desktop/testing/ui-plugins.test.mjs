@@ -2,7 +2,10 @@ import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import test from "node:test";
 import { runInNewContext } from "node:vm";
+import hljs from "@highlightjs/cdn-assets/highlight.min.js";
 import { parseHTML } from "linkedom";
+import * as marked from "marked";
+import * as flowerMarkdownSyntax from "../workbench/ui/markdown-syntax.mjs";
 
 const workbench = new URL("../workbench/", import.meta.url);
 const read = (path) => readFileSync(new URL(path, workbench), "utf8");
@@ -248,6 +251,7 @@ function workbenchPage(extra = {}) {
 			toggle: flowerUI.toggle,
 			icon: flowerUI.icon,
 			button: flowerUI.button,
+			group: flowerUI.group,
 			...extra.components,
 		},
 	});
@@ -511,7 +515,9 @@ test("视图替换：会话行内容与消息头署名逐项替换；行本身�
 	};
 	window.flowerTheme = { register: () => () => {} };
 	// 正文渲染与署名无关，换成只写文字的替身；其余用真实模块。
-	window.flowerMarkdown = { view: (root) => ({ update: (text) => (root.textContent = text) }) };
+	window.flowerMarkdown = {
+		view: (root) => ({ update: (text) => (root.textContent = text), redraw() {}, flush() {} }),
+	};
 	const scope = { window, document, console, setInterval: () => 0, clearInterval() {}, Event: window.Event };
 	for (const path of [
 		"ui/kernel/brand.js",
@@ -623,6 +629,210 @@ test("视图替换：会话行内容与消息头署名逐项替换；行本身�
 	assert.equal(mainSignature().querySelector("h2").textContent, "大助手");
 	assert.equal(sideRoot.querySelector(".message-author .qa-author"), null);
 	assert.equal(sideRoot.querySelector(".message-author h2").textContent, "Flower");
+});
+
+test("回复扩展：插件按钮只加在主会话回复的操作条里、排在内置按钮之前，按状态与 when 显示，点击拿到最新回复；代码块按语言交给插件；停用即撤下", async () => {
+	const { window, document } = parseHTML(read("index.html"));
+	const store = new Map();
+	window.localStorage = {
+		getItem: (key) => store.get(key) ?? null,
+		setItem: (key, value) => store.set(key, String(value)),
+		removeItem: (key) => store.delete(key),
+	};
+	window.flowerTheme = { register: () => () => {} };
+	// 真实的正文渲染（插件代码块经它渲染）；给一个空的 KaTeX，免得补载缺失的库。
+	Object.assign(window, { marked, hljs, flowerMarkdownSyntax, katex: { render() {} } });
+	const warnings = [];
+	const scope = {
+		window,
+		document,
+		URL,
+		queueMicrotask,
+		console: { warn: (...args) => warnings.push(args.map(String).join(" ")) },
+		setInterval: () => 0,
+		clearInterval() {},
+		Event: window.Event,
+	};
+	for (const path of [
+		"ui/kernel/brand.js",
+		"ui/foundation.js",
+		"ui/attachments.js",
+		"ui/usage-format.js",
+		"ui/markdown.js",
+		"ui/kernel/plugins.js",
+		"ui/kernel/views.js",
+		"ui/kernel/messages.js",
+		"ui/agent.js",
+	])
+		runInNewContext(read(path), scope);
+	const { flowerPlugins: plugins, agentUI, flowerUI } = window;
+	plugins.activate({ ...core, components: { element: flowerUI.element } });
+	window.HTMLElement.prototype.getClientRects = function () {
+		return this.isConnected ? [{}] : [];
+	};
+	const settled = () => new Promise((resolve) => setImmediate(resolve));
+	let record = { requestId: "r1", input: "画图", text: "看图：\n\n```QA-Chart\n1,2\n```", status: "running", steps: [] };
+	const main = agentUI.thread(
+		document.getElementById("timeline"),
+		document.getElementById("thread-scroll"),
+		{ extensions: { session: () => "s1" } },
+		document.getElementById("back-to-bottom"),
+	);
+	const sideRoot = flowerUI.element("div");
+	document.body.append(sideRoot);
+	const side = agentUI.thread(sideRoot, flowerUI.element("div"), {}, flowerUI.element("button"));
+	const show = () => {
+		main.update([record]);
+		side.update([{ ...record, requestId: "r2" }]);
+	};
+	show();
+	const head = () => document.querySelector("#timeline .assistant-head");
+	const shown = () => [...head().querySelectorAll('[data-part="message-action"]')].map((node) => node.dataset.id);
+
+	const clicks = [];
+	const connected = [];
+	let judged = 0;
+	plugins.define({
+		id: "qa-reply",
+		name: "回复",
+		apply(ctx) {
+			ctx.messages.addAction({
+				id: "qa-speak",
+				title: "朗读",
+				icon: "sparkle",
+				onClick: (reply, button) => clicks.push({ reply, button: button.dataset.id }),
+			});
+			ctx.messages.addAction({
+				id: "qa-early",
+				title: "运行中也在",
+				order: -1,
+				when: (reply) => {
+					judged++;
+					return reply.text.startsWith("看图");
+				},
+				onClick() {},
+			});
+			ctx.messages.addAction({
+				id: "qa-broken",
+				title: "判断出错",
+				when: () => {
+					throw new Error("坏了");
+				},
+				onClick() {},
+			});
+			ctx.messages.addBlock({
+				lang: "qa-chart",
+				render: (code, el, { done }) => {
+					connected.push(el.isConnected);
+					el.className = "qa-chart";
+					el.textContent = `图表 ${code} ${done ? "完成" : "生成中"}`;
+				},
+			});
+		},
+	});
+	assert.equal(plugins.list().find(({ id }) => id === "qa-reply").error, undefined);
+	// 登记变化在本轮同步代码跑完后统一通知：没再更新的回复也重画。
+	await settled();
+	// 运行中：没给 when 的不显示，when 抛错的不显示并告警；插件按钮排在内置按钮（取消任务）之前，带公开标记。
+	assert.deepEqual(shown(), ["qa-early"]);
+	assert.equal(head().querySelector(".cancel-task").previousElementSibling.dataset.id, "qa-early");
+	assert.equal(head().querySelector('[data-id="qa-early"]').getAttribute("aria-label"), "运行中也在");
+	assert.match(warnings.join("\n"), /插件「qa-reply」的回复按钮「qa-broken」判断是否显示时出错/);
+	const body = () => document.querySelector('#timeline [data-part="message-body"]');
+	assert.equal(body().querySelector('[data-part="message-block"] .qa-chart').textContent, "图表 1,2 生成中");
+	// 侧边追问（没开启扩展）：没有插件按钮，代码块照常显示。
+	assert.equal(sideRoot.querySelector('[data-part="message-action"]'), null);
+	assert.equal(sideRoot.querySelector("[data-block]"), null);
+	assert.ok(sideRoot.querySelector(".code-block"));
+
+	// 流式输出的逐帧更新不重新判断 when；状态变了才判断。
+	const before = judged;
+	record = { ...record, text: `${record.text}\n\n继续` };
+	show();
+	assert.equal(judged, before);
+	record = { ...record, status: "succeeded" };
+	show();
+	assert.equal(judged, before + 1);
+	assert.deepEqual(shown(), ["qa-early", "qa-speak"]);
+	assert.equal(body().querySelector(".qa-chart").textContent, "图表 1,2 完成");
+	head().querySelector('[data-id="qa-speak"]').click();
+	assert.deepEqual(plain(clicks), [
+		{ reply: { sessionId: "s1", turnId: "r1", text: record.text, status: "succeeded" }, button: "qa-speak" },
+	]);
+	// 历史回复首次显示：时间线先更新再插入，插件拿到容器时它已经在页面里（量得到宽度）；
+	// 而且在这次更新返回前（时间线定滚动位置之前）就画好，画出的高度算进贴底。
+	const history = { requestId: "r3", input: "旧图", text: "```qa-chart\n3,4\n```", status: "succeeded", steps: [] };
+	main.update([record, history]);
+	assert.equal(document.querySelector('#timeline [data-request="r3"] .qa-chart').textContent, "图表 3,4 完成");
+	assert.ok(connected.length >= 3 && connected.every(Boolean), JSON.stringify(connected));
+
+	// 停用：按钮撤下，代码块变回普通代码块。
+	assert.equal(await plugins.setEnabled("qa-reply", false), true);
+	await settled();
+	assert.deepEqual(shown(), []);
+	assert.equal(body().querySelector("[data-block]"), null);
+	assert.ok(body().querySelector(".code-block"));
+	// 同一 id 不能重复登记、代码块语言要合格：登记失败时整个插件回滚。
+	plugins.define({
+		id: "qa-twice",
+		name: "重复",
+		apply(ctx) {
+			ctx.messages.addBlock({ lang: "ok", render() {} });
+			ctx.messages.addAction({ id: "qa-same", title: "一", onClick() {} });
+			ctx.messages.addAction({ id: "qa-same", title: "二", onClick() {} });
+		},
+	});
+	assert.equal(plugins.list().find(({ id }) => id === "qa-twice").error, "回复按钮「qa-same」已登记");
+	assert.equal(window.flowerMessages.blocks.find("ok"), undefined, "登记失败时已登记的代码块一并撤下");
+	plugins.define({
+		id: "qa-lang",
+		name: "语言",
+		apply: (ctx) => ctx.messages.addBlock({ lang: "坏 语言", render() {} }),
+	});
+	assert.match(plugins.list().find(({ id }) => id === "qa-lang").error, /代码块语言只能用/);
+	await settled();
+	assert.deepEqual(shown(), []);
+});
+
+test("公共部件：标题区、设置分组与设置行与内置设置页同一结构，名称与提示可传元素", () => {
+	const { window, document } = parseHTML("<!doctype html><html><body></body></html>");
+	runInNewContext(read("ui/foundation.js"), { window, document });
+	const { heading, group, row, button, element } = window.flowerUI;
+	const top = heading(
+		"你好",
+		"一句说明",
+		button("恢复默认", () => {}),
+	);
+	assert.equal(
+		top.outerHTML.replace(/ type="button"/, ""),
+		'<header class="management-heading"><div><h2>你好</h2><p>一句说明</p></div><div class="management-actions"><button class="button quiet">恢复默认</button></div></header>',
+	);
+	assert.equal(
+		heading("只有标题").outerHTML,
+		'<header class="management-heading"><div><h2>只有标题</h2></div></header>',
+	);
+	const section = group(
+		"常规",
+		button("全部重置", () => {}),
+	);
+	const state = element("span", "hello-state", "已开启");
+	section.rows.append(
+		row(
+			"名字",
+			state,
+			button("改", () => {}),
+		),
+		row("<b>不是标签</b>"),
+	);
+	assert.equal(section.node.dataset.part, "settings-group");
+	assert.equal(section.node.querySelector(".settings-group-head h3").textContent, "常规");
+	const [first, second] = section.rows.children;
+	assert.equal(first.dataset.part, "settings-row");
+	assert.equal(first.querySelector(".settings-row-hint > .hello-state"), state);
+	assert.equal(first.querySelector(".settings-row-control > .button").textContent, "改");
+	// 文字一律当纯文本；没给提示时不放提示。
+	assert.equal(second.querySelector(".settings-row-name").textContent, "<b>不是标签</b>");
+	assert.equal(second.querySelector(".settings-row-hint"), null);
 });
 
 test("「插件」页：开发中的文件夹即使现在只有样式表，确认框也按带代码提示（之后改动会直接生效）", async () => {

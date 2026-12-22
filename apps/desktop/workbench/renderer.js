@@ -643,6 +643,8 @@ const thread = agentUI.thread(
 		author: () =>
 			(state?.draft?.id === session ? state.draft : state?.sessions.find(({ id }) => id === session))?.partner,
 		revise: conversationActions.openRevision,
+		// 主会话的回复开启插件扩展（ctx.messages）：插件的回复按钮与按语言渲染的代码块；群聊与侧边追问不开启。
+		extensions: { session: () => session },
 		compact: { run: () => compactCurrentContext(), view: compactView },
 		plans: {
 			approve: async (requestId, toolCallId) => {
@@ -4293,6 +4295,21 @@ window.flowerPlugins.activate({
 		button: flowerUI.button,
 		icon: flowerUI.icon,
 		toggle: flowerUI.toggle,
+		heading: flowerUI.heading,
+		group: flowerUI.group,
+		row: flowerUI.row,
+		/**
+		 * 操作结果的状态行（读屏会读出），没有内容时不占位。
+		 * @returns {{node: HTMLElement, show: (text: string, tone?: "error") => void}} 状态行与更新方法，tone 为 "error" 时显示为错误
+		 */
+		feedback() {
+			const node = flowerUI.element("p", "feedback");
+			node.setAttribute("role", "status");
+			return {
+				node,
+				show: (text, tone) => flowerUI.feedback(node, String(text ?? ""), tone === "error" ? "error" : "neutral"),
+			};
+		},
 		confirm: confirmAction,
 		choose: chooseAction,
 		toast,

@@ -6,9 +6,9 @@ import { greeting } from "./lib/greeting.mjs";
  * @returns {() => void} 收尾函数，停用时调用（这里没有要收尾的，只为示范）
  */
 export function activate(ctx) {
-	const { element, button, toast } = ctx.components;
+	const { element, button, heading, group, row, feedback, toast } = ctx.components;
 
-	// 设置页：自己的元素用以插件 id 开头的类名，配色只用公开变量（见 ui.css）。
+	// 设置页：标题区、分组与设置行用公共部件，和 Flower 自带的设置页长得一样；要随时改的提示传自己的元素。
 	ctx.settings.add({
 		id: "hello",
 		title: "你好插件",
@@ -16,23 +16,28 @@ export function activate(ctx) {
 		group: "main",
 		order: 900,
 		mount(pane) {
-			const card = element("section", "hello-card");
-			const count = element("p", "hello-count");
+			const count = element("span", "hello-count");
+			const status = feedback();
 			const show = () => {
 				count.textContent = `已经打过 ${ctx.storage.get("greeted") ?? 0} 次招呼。`;
 			};
-			card.append(
-				element("h2", "hello-title", "你好插件"),
-				element("p", "", greeting()),
-				count,
-				button("再打一次招呼", () => {
+			const greet = button(
+				"打个招呼",
+				() => {
 					ctx.storage.set("greeted", (ctx.storage.get("greeted") ?? 0) + 1);
 					show();
-					toast(greeting());
-				}),
+					status.show(greeting());
+				},
+				"secondary",
+			);
+			const general = group("问候");
+			general.rows.append(row("今天的问候", element("span", "hello-greeting", greeting())), row("招呼次数", count, greet));
+			pane.append(
+				heading("你好插件", "示例：设置页、输入框按钮、回复按钮、步骤卡片与一款皮肤。"),
+				general.node,
+				status.node,
 			);
 			show();
-			pane.append(card);
 			return {};
 		},
 	});
@@ -41,6 +46,25 @@ export function activate(ctx) {
 	const insert = () => ctx.actions.appendPrompt(greeting());
 	ctx.composer.addButton({ id: "hello", title: "插入问候语", icon: "sparkle", onClick: insert });
 	ctx.composer.addMenuItem({ id: "hello", label: "插入问候语", icon: "sparkle", onSelect: insert });
+
+	// 回复按钮：不给 when 时回复结束后出现在操作条里；点击时拿到这条回复的原文。
+	ctx.messages.addAction({
+		id: "hello-count",
+		title: "统计字数",
+		icon: "report",
+		onClick: (reply) => toast(`这条回复有 ${[...reply.text].length} 个字符。`),
+	});
+
+	// 代码块：回复里 ```hello-steps 的每一行画成一步。还在输出时标「生成中」，回复完成后会再画一次最终结果。
+	ctx.messages.addBlock({
+		lang: "hello-steps",
+		render(code, el, { done }) {
+			const list = element("ol", "hello-steps");
+			for (const line of code.split("\n").filter((text) => text.trim())) list.append(element("li", "", line.trim()));
+			el.append(list);
+			if (!done) el.append(element("p", "hello-steps-note", "生成中…"));
+		},
+	});
 
 	return () => {};
 }

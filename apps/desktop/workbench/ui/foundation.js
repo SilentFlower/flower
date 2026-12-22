@@ -44,6 +44,68 @@ window.flowerUI = (() => {
 		return node;
 	}
 
+	/**
+	 * 设置页的标题区：大标题、一句说明与右侧的操作按钮，与内置设置页一致。
+	 * @param {string} title 标题
+	 * @param {string} [description] 说明，空时不显示
+	 * @param {...Node} actions 右侧的操作按钮
+	 * @returns {HTMLElement} 标题区
+	 */
+	function heading(title, description = "", ...actions) {
+		const node = element("header", "management-heading");
+		const intro = element("div");
+		intro.append(element("h2", "", title));
+		if (description) intro.append(element("p", "", description));
+		node.append(intro);
+		if (actions.length) {
+			const bar = element("div", "management-actions");
+			bar.append(...actions);
+			node.append(bar);
+		}
+		return node;
+	}
+
+	/**
+	 * 设置分组：小标题（右侧可放操作）与细线分隔的设置行。
+	 * @param {string} title 小标题
+	 * @param {...Node} actions 小标题右侧的操作
+	 * @returns {{node: HTMLElement, rows: HTMLElement}} 分组与放设置行的容器
+	 */
+	function group(title, ...actions) {
+		const node = element("section", "settings-group");
+		node.dataset.part = "settings-group";
+		const head = element("div", "settings-group-head");
+		head.append(element("h3", "", title), ...actions);
+		const rows = element("div", "settings-rows");
+		node.append(head, rows);
+		return { node, rows };
+	}
+
+	/**
+	 * 设置行：左边名称与提示，右边控件；宽度不够时控件换到名称下方。名称与提示传文字或元素（要随时改的提示传自己的元素）。
+	 * @param {string | Node} name 名称
+	 * @param {string | Node} [hint] 提示，空时不显示
+	 * @param {...Node} controls 控件
+	 * @returns {HTMLElement} 设置行
+	 */
+	function row(name, hint = "", ...controls) {
+		const node = element("div", "settings-row");
+		node.dataset.part = "settings-row";
+		const label = element("div", "settings-row-label");
+		const title = element("span", "settings-row-name");
+		title.append(name);
+		label.append(title);
+		if (hint) {
+			const note = element("span", "settings-row-hint");
+			note.append(hint);
+			label.append(note);
+		}
+		const control = element("div", "settings-row-control");
+		control.append(...controls);
+		node.append(label, control);
+		return node;
+	}
+
 	/** 更新状态反馈。@param {HTMLElement} node 状态区域 @param {string} text 内容 @param {string} tone 语气 @returns {void} */
 	function feedback(node, text, tone = "neutral") {
 		node.dataset.tone = tone;
@@ -109,5 +171,5 @@ window.flowerUI = (() => {
 		return root ? root.label + path.slice(match[0].length) : path;
 	}
 
-	return { element, button, icon, mark, feedback, softScroll, toggle, rootLabel };
+	return { element, button, icon, mark, heading, group, row, feedback, softScroll, toggle, rootLabel };
 })();

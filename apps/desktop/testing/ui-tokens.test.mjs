@@ -88,7 +88,9 @@ test("静态区域与部件标记在页面上都存在，动态部件由生成�
 		"message-header",
 		"message-author",
 		"message-status",
+		"message-action",
 		"message-body",
+		"message-block",
 		"thinking",
 		"step-list",
 		"toast-item",
@@ -104,12 +106,19 @@ test("静态区域与部件标记在页面上都存在，动态部件由生成�
 		if (dynamic.has(part)) continue;
 		assert.ok(document.querySelector(`[data-part="${part}"]`), `页面缺少部件 ${part}`);
 	}
-	const scripts = ["ui/agent.js", "ui/toast.js", "ui/select.js", "ui/workspace-panel.js", "ui/plugins/home/plugin.js"]
+	const scripts = [
+		"ui/agent.js",
+		"ui/markdown.js",
+		"ui/toast.js",
+		"ui/select.js",
+		"ui/workspace-panel.js",
+		"ui/plugins/home/plugin.js",
+	]
 		.map(read)
 		.join("\n");
 	for (const part of dynamic) {
 		if (part === "menu") continue;
-		assert.match(scripts, new RegExp(`(dataset\\.part = |part: )"${part}"`), `生成代码没有打上部件 ${part}`);
+		assert.match(scripts, new RegExp(`(dataset\\.part = |part: |data-part=)"${part}"`), `生成代码没有打上部件 ${part}`);
 	}
 	assert.match(scripts, /menu\.dataset\.region = "menu"/);
 });

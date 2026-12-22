@@ -1421,6 +1421,21 @@ window.agentUI = (() => {
 			}
 		});
 	}
+	// 主会话回复的插件扩展（ctx.messages）：插件按钮与代码块渲染在登记变化时逐条重画，注销与补画同署名。
+	const extended = new Set();
+	let watchingExtensions = false;
+
+	/** 第一次创建开启扩展的消息视图时订阅回复扩展的登记变化（扩展模块在本脚本之后载入）。@returns {void} */
+	function watchExtensions() {
+		if (watchingExtensions || !window.flowerMessages) return;
+		watchingExtensions = true;
+		window.flowerMessages.watch(() => {
+			for (const entry of extended) {
+				if (entry.host.isConnected) entry.paint();
+				else extended.delete(entry);
+			}
+		});
+	}
 	// 运行中的步骤计时：共用一个每秒计时器，只刷新显示在页面上的；移出页面或藏起（群聊、右栏、管理页盖住会话）即注销，
 	// 藏起期间可能收不到终态，不留着空转；重新显示时视图重绘（update）再登记。没有登记项时停掉。
 	const clocks = new Set();
@@ -1839,24 +1854,82 @@ window.agentUI = (() => {
 		signatures.add(signatureEntry);
 		watchSignatures();
 		head.append(signature, status, usage, cancel, retry, edit, regenerate, revise, copy);
+		// 主会话的回复开启插件扩展（actions.extensions）：插件按钮排在内置按钮之前，标了登记语言的代码块交给插件渲染。
+		const extensions = actions.extensions && window.flowerMessages;
+		const pluginActions = [];
+		let actionsKey;
+		/** @returns {{sessionId: string, turnId: string, text: string, status: string}} 交给插件的回复（点击时取最新内容） */
+		const replyInfo = () => ({
+			sessionId: actions.extensions.session(),
+			turnId: id,
+			text: record?.text ?? "",
+			status: record?.status ?? "",
+		});
+		/**
+		 * 按登记与回复状态重排插件按钮：状态或登记变了才重新判断 when，流式输出的逐帧更新不碰。
+		 * when 抛错按不显示处理；没给 when 的回复结束后显示。
+		 * @returns {void}
+		 */
+		const paintActions = () => {
+			if (!extensions || !record) return;
+			const key = `${extensions.actions.version()}:${record.status}`;
+			if (key === actionsKey) return;
+			actionsKey = key;
+			const reply = replyInfo();
+			const finished = !["queued", "running", "cancelling"].includes(reply.status);
+			for (const node of pluginActions.splice(0)) node.remove();
+			for (const entry of extensions.actions.list()) {
+				let visible = false;
+				try {
+					visible = entry.when ? Boolean(entry.when(reply)) : finished;
+				} catch (error) {
+					console.warn(`插件「${entry.plugin}」的回复按钮「${entry.id}」判断是否显示时出错：`, error);
+				}
+				if (!visible) continue;
+				const node = button("", () => entry.onClick(replyInfo(), node), "quiet message-action");
+				node.title = entry.title;
+				node.setAttribute("aria-label", entry.title);
+				node.append(icon(entry.icon));
+				Object.assign(node.dataset, { part: "message-action", id: entry.id, plugin: "true" });
+				pluginActions.push(node);
+			}
+			cancel.before(...pluginActions);
+		};
 		// 推理只是运行中的瞬时提示，放在回复末尾当前进展的位置，单独成行避免挤压状态与操作按钮。
 		const thought = thinking();
 		const text = element("div", "message-text markdown-reply");
 		text.dataset.part = "message-body";
-		const markdown = window.flowerMarkdown.view(text, actions.openLink, actions.paths);
+		const markdown = window.flowerMarkdown.view(text, actions.openLink, actions.paths, extensions?.blocks);
 		const firstReply = element("div", "tier3-share-piece");
 		const selectReply = shareCheckbox("reply", 0, "选择助手回复");
 		firstReply.append(text, selectReply);
 		// 每条插话后接一段回复正文，按送达时的正文位置切分。
 		const segments = [];
-		function showSteers(steers, full, canSelect) {
+		const extensionEntry = {
+			host: node,
+			paint() {
+				paintActions();
+				markdown.redraw();
+				for (const segment of segments) segment.view.redraw();
+			},
+		};
+		if (extensions) {
+			extended.add(extensionEntry);
+			watchExtensions();
+		}
+		/**
+		 * 按插话切分并显示回复正文。
+		 * @param {object[]} steers 插话 @param {string} full 回复全文 @param {boolean} canSelect 能否勾选分享
+		 * @param {boolean} done 回复是否已完成（插件代码块按它画最终结果）
+		 */
+		function showSteers(steers, full, canSelect, done) {
 			let lastCut = 0;
 			const cuts = steers.map(({ textOffset }) => {
 				lastCut = Math.min(Math.max(lastCut, Number.isSafeInteger(textOffset) ? textOffset : full.length), full.length);
 				return lastCut;
 			});
 			const first = full.slice(0, cuts[0] ?? full.length);
-			markdown.update(first);
+			markdown.update(first, done);
 			// 流式输出时每帧都会走到这里，显隐没变时不写。
 			selectReply.toggleAttribute("hidden", !canSelect || !first);
 			while (segments.length < steers.length) {
@@ -1869,7 +1942,7 @@ window.agentUI = (() => {
 				bubble.append(element("span", "steer-label", "插话"), words, files, chooseSteer);
 				const body = element("div", "message-text markdown-reply");
 				body.dataset.part = "message-body";
-				const view = window.flowerMarkdown.view(body, actions.openLink, actions.paths);
+				const view = window.flowerMarkdown.view(body, actions.openLink, actions.paths, extensions?.blocks);
 				const response = element("div", "tier3-share-piece");
 				const chooseReply = shareCheckbox("reply", index + 1, `选择第 ${index + 1} 条插话后的回复`);
 				response.append(body, chooseReply);
@@ -1887,7 +1960,7 @@ window.agentUI = (() => {
 				if (segment.words.textContent !== steer.input) segment.words.textContent = steer.input;
 				segment.showFiles(steer.attachments ?? []);
 				const part = full.slice(cuts[index], cuts[index + 1] ?? full.length);
-				segment.view.update(part);
+				segment.view.update(part, done);
 				segment.response.toggleAttribute("hidden", !part);
 				segment.chooseSteer.toggleAttribute("hidden", !canSelect || !steer.input);
 				segment.chooseReply.toggleAttribute("hidden", !canSelect || !part);
@@ -2050,6 +2123,12 @@ window.agentUI = (() => {
 				showFiles.dispose();
 				for (const segment of segments) segment.showFiles.dispose();
 				signatures.delete(signatureEntry);
+				extended.delete(extensionEntry);
+			},
+			/** 放进页面后补画插件代码块（首次渲染时还不在页面里）。@returns {void} */
+			flush() {
+				markdown.flush();
+				for (const segment of segments) segment.view.flush();
 			},
 			/** @param {object} next 请求记录 @param {boolean} [last] 是否为会话最后一轮 */
 			update(next, last = false) {
@@ -2057,6 +2136,8 @@ window.agentUI = (() => {
 				// 移出页面期间被注销的，重新显示后的这次更新里补回。
 				signatures.add(signatureEntry);
 				paintSignature();
+				if (extensions) extended.add(extensionEntry);
+				paintActions();
 				// 值没变时不写：hidden 与若干 data-* 出现在 :has() 的参数里，写入相同的值也会让 body、#workbench 等
 				// :has() 主体重算样式；流式输出时这一轮每帧都在更新（显隐用 toggleAttribute，状态相同时不动 DOM）。
 				if (node.dataset.status !== record.status) node.dataset.status = record.status;
@@ -2123,7 +2204,7 @@ window.agentUI = (() => {
 				}
 				const canSelect = Boolean(actions.revise) && finished;
 				selectInput.toggleAttribute("hidden", !canSelect || !record.input);
-				showSteers(record.steers ?? [], record.text ?? "", canSelect);
+				showSteers(record.steers ?? [], record.text ?? "", canSelect, finished);
 				failure.toggleAttribute("hidden", !record.failure);
 				if (failure.textContent !== (record.failure ?? "")) failure.textContent = record.failure ?? "";
 				const contextFull = Boolean(actions.compact) && record.status === "failed" && Boolean(record.contextFull);
@@ -2607,11 +2688,13 @@ window.agentUI = (() => {
 				let cursor = root.firstElementChild;
 				const list = [...records];
 				const last = list.at(-1)?.requestId;
+				const fresh = [];
 				for (const [index, record] of list.entries()) {
 					const { requestId } = record;
 					const created = !views.has(requestId);
 					if (created) views.set(requestId, actions.view?.(requestId) ?? message(requestId, actions));
 					const view = views.get(requestId);
+					if (created) fresh.push(view);
 					// 「是否最后一轮」决定重新回答等按钮，最后一轮换了人时新旧两轮都要更新。
 					if (!touched || created || touched.has(requestId) || requestId === last || requestId === lastId)
 						view.update(record, index === list.length - 1);
@@ -2619,6 +2702,8 @@ window.agentUI = (() => {
 					cursor = view.node.nextElementSibling;
 				}
 				lastId = last;
+				// 新轮次先更新再插入：插入后、定滚动位置前补画插件代码块，插件量得到宽度，画出的高度也算进贴底。
+				for (const view of fresh) view.flush?.();
 				// 重新回答会从会话中移除一轮，列表里已不存在的轮次一并移出。
 				const kept = new Set(list.map(({ requestId }) => requestId));
 				for (const [requestId, view] of views) {

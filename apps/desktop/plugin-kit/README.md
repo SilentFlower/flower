@@ -11,6 +11,9 @@
 | 换图标 | 皮肤的 `icons`，或 `ctx.icons.replace` |
 | 加设置页、整页、侧栏入口、右栏页签 | `ctx.settings.add`、`ctx.pages.add`、`ctx.sidebar.add`、`ctx.panel.add` |
 | 在输入框加按钮、在「+」菜单加条目 | `ctx.composer.addButton`、`ctx.composer.addMenuItem` |
+| 在回复的操作条里加按钮（如朗读、导出、转发） | `ctx.messages.addAction` |
+| 把回复里某种语言的代码块画成图表、卡片、表单 | `ctx.messages.addBlock` |
+| 插件自己的页面和 Flower 设置页长得一样 | `ctx.components` 的 `heading`、`group`、`row`、`feedback` |
 | 浮在界面上的挂件 | `ctx.overlay.add` |
 | 换掉首页建议、新对话标识、会话行、消息署名 | `ctx.views.replace` |
 | 发消息、打开会话或页面、往输入框里加字 | `ctx.actions` |
@@ -79,6 +82,8 @@ export function activate(ctx) {
 | `ctx.composer.addButton({ id, title, icon, side, order, onClick })` | 主会话输入框里的图标按钮，`side` 为 `"start"`（默认）或 `"end"`；也可用 `render(el)` 自己画 |
 | `ctx.composer.addMenuItem({ id, label, icon, order, onSelect })` | 「+」菜单条目，排在分隔线之后 |
 | `ctx.overlay.add({ id, render(el) })` | 铺满窗口、不拦点击的悬浮层，内容自己定位 |
+| `ctx.messages.addAction({ id, title, icon, order, when?, onClick })` | 主会话助手回复操作条里的图标按钮，排在内置按钮之前（群聊、侧边追问里没有）。`when(reply)` 返回真才显示，不给时回复结束后显示；回复状态或登记变化时重新判断，抛错按不显示。点击调 `onClick(reply, button)`。`reply` 为 `{ sessionId, turnId, text, status }`：`text` 是回复原文，`status` 为 `running`、`succeeded`、`failed`、`cancelled`、`interrupted` 等 |
+| `ctx.messages.addBlock({ lang, render(code, el, { done }) })` | 主会话回复里语言为 `lang`（围栏后的第一个词，不分大小写）的代码块交给插件画：`code` 是代码原文，`el` 是空容器，`done` 表示整条回复已完成。输出中原文变了会换新容器再画；原文不变时回复完成后再画一次（`done` 为真）。`render` 须同步，抛错时显示普通代码块；同一语言后登记的生效；停用后变回普通代码块。`el` 随时可能被换掉，不要在别处留着引用 |
 | `ctx.views.replace({ view, render(data) })` | 替换视图：`home`（首页建议，`{ connected }`）、`empty`（新对话标识，`{ partner, title }`）、`session-row`（会话行内容，`{ id, title, pinned, archived, active, … }`）、`message-header`（消息署名，`{ author }`）。`render` 返回一个元素；后登记的生效，出错时露出下一层 |
 | `ctx.theme.register({ id, name, tokens, css?, icons? })` | 登记皮肤，在外观页「皮肤」里选用 |
 | `ctx.icons.replace(name, svg)` | 替换一个图标（`list icons` 查名字；SVG 要求见「样式与皮肤」） |
@@ -89,6 +94,7 @@ export function activate(ctx) {
 | `ctx.actions.appendPrompt(text)` | 把文字接在输入框内容之后，超长时返回 `false` |
 | `ctx.actions.submit(text)` | 像用户一样发送，返回 `Promise<boolean>`（要 `await`）；输入框里有没发的内容、没有工作区或模型时为 `false` |
 | `ctx.components.element(tag, className, text)`、`button(text, onClick, variant)`、`icon(name)`、`toggle(label, checked)` | 与 Flower 一致的元素、按钮、图标与开关 |
+| `ctx.components.heading(title, description, ...actions)`、`group(title, ...actions)`、`row(name, hint, ...controls)`、`feedback()` | 与 Flower 设置页一致的标题区、设置分组（返回 `{ node, rows }`，设置行放进 `rows`，`actions` 在小标题右侧）、设置行（`name`、`hint` 传文字或元素，要随时改的提示传自己的元素）与状态行（返回 `{ node, show(text, tone) }`，`tone` 为 `"error"` 时显示为错误，没内容时不占位） |
 | `ctx.components.confirm(title, detail, apply, danger)`、`choose(title, detail, { apply, alternate })`、`toast(text, { tone, action })` | 确认框、三选框与提示条 |
 
 `ctx.state()`、`ctx.host` 与 `ctx.on("state" | "push")` 交出的是 Flower 内部数据，字段随版本变化，属于后门。

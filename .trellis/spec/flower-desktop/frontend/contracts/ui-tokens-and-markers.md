@@ -25,7 +25,7 @@ flowerUI.button(text, click, "quiet danger") // variant 里的 danger 不作类�
 - 按钮类控件高度只用三档 `--control-*`；整行、头像、输入框与工具条不套这三档。
 - 危险操作只认 `data-tone="danger"`：实心确认按钮是 `.primary[data-tone="danger"]`，其余按钮与菜单项只改文字色。不再新增 `danger-*` 类名。
 - 弹出菜单容器一律带 `data-region="menu"`，外框与条目尺寸只由 `components.css` 的统一规则和 `--menu-*` 决定；各菜单只写自己的定位、宽度与条目内部排布。多行条目（如 Git 仓库）可保留更高的最小高度并注明。新菜单若写在 `index.html` 之外（如 `flowerSelect`），生成时设 `dataset.region = "menu"`。
-- 标记打在语义对应的元素上：消息带 `data-role="user|assistant"`，输入框按钮与右栏页签带 `data-id`。消息操作按钮直接在消息头里，不另加容器（右对齐依赖兄弟选择器）。署名外壳是 `message-author`、状态是 `message-status`，插话后的每段回复也是 `message-body`。
+- 标记打在语义对应的元素上：消息带 `data-role="user|assistant"`，输入框按钮与右栏页签带 `data-id`。消息操作按钮直接在消息头里，不另加容器（右对齐依赖兄弟选择器），插件的回复按钮同样直接插在内置按钮之前，标 `message-action`；插件渲染的代码块外壳是 `message-block`。署名外壳是 `message-author`、状态是 `message-status`，插话后的每段回复也是 `message-body`。
 - 品牌：产品名与短名只写在 `ui/kernel/brand.js`（`window.flowerBrand`）与 Main 的 `brand.mjs`，两端一致。系统层面（窗口标题、托盘两项、系统通知、诊断信息、导出与分享图的抬头、版本行）用产品名，界面里的称呼与署名用短名，首页字标是短名的大写图形、读屏读短名。可执行文件名、更新渠道、MCP 客户端名、运行时服务名、Git 记录这些外部认的标识不随品牌变；界面说明里顺带提到短名的句子不改成模板。
 
 ### 4. Validation & Error Matrix

@@ -5,7 +5,7 @@ window.flowerPlugins.define({
 	basic: true,
 	order: 140,
 	apply(ctx) {
-		const { element, toggle, button, icon, confirm } = ctx.components;
+		const { element, toggle, button, icon, group, confirm } = ctx.components;
 		const message = (error) =>
 			String(error?.message ?? error).replace(/^Error invoking remote method '[^']+': (?:Error: )?/, "");
 		const titles = {
@@ -63,22 +63,13 @@ window.flowerPlugins.define({
 				install.prepend(icon("plus"));
 				actions.append(develop, install);
 				heading.append(intro, actions);
-				const group = (label) => {
-					const section = element("section", "settings-group");
-					section.dataset.part = "settings-group";
-					const head = element("div", "settings-group-head");
-					head.append(element("h3", "", label));
-					const rows = element("div", "settings-rows");
-					section.append(head, rows);
-					return { section, head, rows };
-				};
 				const builtin = group("内置");
 				const installed = group("已安装");
-				installed.section.id = "plugins-installed";
+				installed.node.id = "plugins-installed";
 				const feedback = element("p", "feedback");
 				feedback.setAttribute("role", "status");
 				// 已安装的插件与操作结果排在内置列表之前：内置列表很长，装完不用往下翻就能看到。
-				pane.append(heading, installed.section, feedback, builtin.section);
+				pane.append(heading, installed.node, feedback, builtin.node);
 
 				function say(text, tone) {
 					feedback.textContent = text;
@@ -177,7 +168,7 @@ window.flowerPlugins.define({
 						external.unshift(notice);
 					}
 					installed.rows.replaceChildren(...external);
-					installed.section.hidden = !external.length;
+					installed.node.hidden = !external.length;
 				}
 
 				/**
