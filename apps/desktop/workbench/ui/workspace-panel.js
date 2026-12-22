@@ -326,10 +326,7 @@
 			codeHost.append(frame);
 			return viewer;
 		}
-		new MutationObserver(() => viewer?.port.postMessage({ type: "theme", colors: codeColors() })).observe(
-			document.documentElement,
-			{ attributes: true, attributeFilter: ["class", "style", "data-scheme", "data-theme"] },
-		);
+		addEventListener("flower-theme", () => viewer?.port.postMessage({ type: "theme", colors: codeColors() }));
 
 		/**
 		 * 在 Monaco 中显示源码；查看器不可用时为纯文本。
@@ -2302,7 +2299,9 @@
 		});
 		handle.addEventListener("pointermove", (event) => {
 			if (!handle.hasPointerCapture(event.pointerId)) return;
-			setWidth(side === "right" ? innerWidth - event.clientX : event.clientX - panel.getBoundingClientRect().left);
+			// 按面板自身的边缘算：侧栏换到右侧时，右停靠面板的右缘不再是窗口右缘。
+			const { left, right } = panel.getBoundingClientRect();
+			setWidth(side === "right" ? right - event.clientX : event.clientX - left);
 		});
 		handle.addEventListener("lostpointercapture", () => {
 			handle.removeAttribute("data-dragging");

@@ -3,7 +3,15 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { readWindowState, restorableBounds, savedBounds, writeWindowState } from "../workbench/window-state.mjs";
+import {
+	readWindowState,
+	rememberWindowTheme,
+	restorableBounds,
+	savedBounds,
+	startupWindowTheme,
+	windowTheme,
+	writeWindowState,
+} from "../workbench/window-state.mjs";
 
 const primary = { x: 0, y: 0, width: 1920, height: 1040 };
 const secondary = { x: -1707, y: 0, width: 1707, height: 1019 };
@@ -66,4 +74,63 @@ test("窗口状态同步原子写入，损坏文件读取为空", async (t) => {
 	assert.deepEqual(JSON.parse(await readFile(path, "utf8")).maximized, true);
 	await writeFile(path, "{");
 	assert.equal(readWindowState(path), undefined);
+});
+
+test("窗口外观按深浅分组记下：同一皮肤保留另一组，换皮肤丢掉旧皮肤的另一组；启动时按模式与系统深浅取组", () => {
+	const fallback = {
+		light: { background: "#f3f3f1", symbol: "#17181b" },
+		dark: { background: "#131416", symbol: "#ececee" },
+	};
+	const light = windowTheme({
+		mode: "system",
+		scheme: "light",
+		skin: "a",
+		background: "#FFFFFF",
+		symbol: "#000000",
+		material: "none",
+	});
+	assert.equal(light.background, "#ffffff");
+	let saved = rememberWindowTheme(undefined, light);
+	saved = rememberWindowTheme(saved, { ...light, scheme: "dark", background: "#222222", symbol: "#eeeeee" });
+	assert.deepEqual(saved.light, { background: "#ffffff", symbol: "#000000" });
+	assert.deepEqual(saved.dark, { background: "#222222", symbol: "#eeeeee" });
+	// 跟随系统：系统深色取深色一组。
+	assert.deepEqual(startupWindowTheme(saved, true, fallback), {
+		background: "#222222",
+		symbol: "#eeeeee",
+		material: "none",
+	});
+	// 同为深色的另一款皮肤：只留新皮肤的深色一组，系统切到浅色时用内置浅色，不误用旧皮肤的浅色。
+	saved = rememberWindowTheme(saved, {
+		...light,
+		skin: "b",
+		scheme: "dark",
+		background: "#000000",
+		symbol: "#ffffff",
+		material: "mica",
+	});
+	assert.equal(saved.light, undefined);
+	assert.deepEqual(startupWindowTheme(saved, false, fallback), { ...fallback.light, material: "mica" });
+	// 外观强制深色而系统浅色：取深色一组。
+	assert.deepEqual(startupWindowTheme({ ...saved, mode: "dark" }, false, fallback), {
+		background: "#000000",
+		symbol: "#ffffff",
+		material: "mica",
+	});
+	// 记录损坏时用内置配色。
+	assert.deepEqual(
+		startupWindowTheme({ mode: "dark", dark: { background: "red" }, material: "glass" }, false, fallback),
+		{
+			...fallback.dark,
+			material: "none",
+		},
+	);
+	for (const value of [
+		undefined,
+		"dark",
+		{ ...light, scheme: "dim" },
+		{ ...light, symbol: "#fff" },
+		{ ...light, skin: "" },
+	])
+		assert.throws(() => windowTheme(value), /无效的窗口外观/);
 });

@@ -112,10 +112,11 @@
 		paint();
 	}
 
-	/** 即改即存（S5）：每次改动都写入本机外观设置。@returns {void} */
-	function save() {
+	/** 即改即存（S5）：每次改动都写入本机外观设置。@param {boolean} [reset] 恢复默认：清掉颜色改动，跟随皮肤 @returns {void} */
+	function save(reset) {
 		try {
-			theme.save(draft);
+			if (reset) theme.reset();
+			else theme.save(draft);
 			one(".theme-error").hidden = true;
 			window.flowerUI.feedback(one(".theme-feedback"), "已保存外观。");
 		} catch {
@@ -200,6 +201,6 @@
 	});
 	one(".theme-default").addEventListener("click", () => {
 		fill(theme.defaults);
-		save();
+		save(true);
 	});
 })();

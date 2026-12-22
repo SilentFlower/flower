@@ -80,11 +80,13 @@
 	--control-m: 28px;
 	--control-l: 32px;
 	--field-height: 38px;
-	/* 布局：侧栏宽度上下限（随窗口宽度在两者之间）与消息栏宽度。 */
+	/* 布局：侧栏位置（left 或 right）、侧栏宽度上下限（随窗口宽度在两者之间）与消息栏宽度。 */
+	--layout-sidebar-side: left;
 	--layout-sidebar-min: 180px;
 	--layout-sidebar-max: 260px;
 	--layout-thread-width: 914px;
-	/* 组件：缺省都引用上面的语义层，皮肤可单独改某个部件。 */
+	/* 组件：缺省都引用上面的语义层，皮肤可单独改某个部件。窗口背景图须配合半透明的侧栏与会话区底色才看得见。 */
+	--app-wallpaper: none;
 	--sidebar-bg: var(--sidebar);
 	--titlebar-bg: var(--canvas);
 	--session-row-height: var(--control-l);

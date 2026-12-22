@@ -1,4 +1,4 @@
-# 界面变量、区域标记与公共样式
+# 界面变量、区域标记、公共样式与主题服务
 
 ## Scenario: 皮肤与插件经公开变量和标记定制界面
 
@@ -44,3 +44,47 @@ flowerUI.button(text, click, "quiet danger") // variant 里的 danger 不作类�
 
 - `testing/ui-tokens.test.mjs`：清单一致、每个变量有消费点、无写死值、标记存在。
 - 视觉回归：`testing/verify-ui-screens-windows.mjs <EXE> <新证据目录> <Playwright>` 在改动前后的两个候选包上各跑一次（改动前的版本从标签用 `git worktree` 打包；正式发行包不能被 Playwright 启动），逐张比较差异占比并人工查看较大的几张。
+
+## Scenario: 主题服务套用皮肤并同步窗口
+
+### 1. Scope / Trigger
+
+- 触发：改动 `ui/theme-preload.js`、`ui/skin-link.js`、外观页、`window-theme` IPC（`main.mjs`、`window-state.mjs`、`preload.cjs`）、`--layout-sidebar-side` 的样式块，或任何需要跟着换色、换位置的原生视图（终端、代码查看器、右栏浏览器）。
+- 为什么要 code-spec：皮肤从首帧前就生效，跨页面、Main 与原生视图；层叠顺序与回落规则一旦走样，用户改的颜色会丢、窗口会闪底色或停在已停用的皮肤上。决定见任务 `design.md` 第 3.2 节与第 8 节「1b」。
+
+### 2. Signatures
+
+```js
+flowerTheme.register({ id, name?, tokens?: { light?, dark? }, css?: "样式表地址", icons?: { 图标名: "<svg…>" }, window?: { material?: "mica"|"acrylic" } }) // → 注销函数
+flowerTheme.use(id); flowerTheme.skin; flowerTheme.skins
+flowerTheme.saved / apply(平铺外观) / save(平铺外观) / reset() / defaults   // 平铺：{ mode, accent, success, danger, title, prompt }
+window.addEventListener("flower-theme", …)  // 每次重绘与皮肤样式表加载完后
+flower.setWindowTheme({ mode, scheme, skin, background: "#rrggbb", symbol: "#rrggbb", material: "none"|"mica"|"acrylic" })
+```
+
+### 3. Contracts
+
+- 层叠：样式表默认值 < 皮肤变量（行内写在 `<html>`）< 用户在外观页改过的强调色、成功色、危险色。皮肤只认公开清单里的变量；强调色、成功色、危险色总由主题服务写在行内，皮肤样式表里改它们无效，要改须放进 `tokens`。
+- 外观记录 `flower.desktop.appearance.v2` 存 `overrides`；与当前皮肤种子色相同的颜色不算改动，已存的改动原样保留；旧的 v1 只读不删。
+- 首帧：`localStorage["flower.desktop.skin.v1"]` 存当前皮肤快照，`theme-preload.js` 在样式表之前套用变量，`skin-link.js` 紧跟最后一个内置样式表挂皮肤样式表（`blocking="render"`）。皮肤登记完毕后核对快照：没登记就回落 Flower 并清快照（允许一次重绘）；皮肤样式表加载失败、注销当前皮肤同样回落。
+- 窗口：页面把解析后的 `--canvas`、`--ink` 与材质按颜色组合去重后发给 Main；Main 改标题栏按钮颜色与窗口底色，并按深浅分组记进 `local-workbench/window-theme.json`，下次创建窗口按记下的模式与当时的系统深浅取一组。先换材质再设底色。
+- 原生视图不读 `<html>` 属性变化，只听 `flower-theme`：终端与代码查看器重取 `--code-*`，右栏浏览器重算边界（侧栏换边时尺寸不变、只换位置）。
+- 侧栏换边只认 `--layout-sidebar-side: right`，样式写在 `@container style(--layout-sidebar-side: right)` 里、放在被覆盖规则所在文件的末尾；脚本里与面板位置有关的计算按元素自身的边缘算，不假定侧栏在左或面板贴窗口右缘。
+- 图标只换精灵里已有的 `<symbol>`；SVG 须声明命名空间与 `viewBox`，只收纯图形元素，拒绝事件属性、`style` 属性与外链。模型厂商图标不在其中。
+
+### 4. Validation & Error Matrix
+
+| 情形 | 结果 |
+| --- | --- |
+| 皮肤 id 不合规或重复、`use` 未登记的 id | 抛错，当前皮肤不变 |
+| 皮肤变量不在公开清单 | 忽略并在控制台告警 |
+| 图标校验不通过 | 只跳过该图标并告警 |
+| 快照损坏、快照里的皮肤没登记、样式表加载失败、注销当前皮肤 | 回落 Flower、清快照、恢复图标 |
+| `setWindowTheme` 字段不合规 | Main 抛「无效的窗口外观」 |
+| 系统不支持材质（Windows 11 22H2 以前或非 Windows） | 忽略材质，窗口底色保持实色 |
+
+### 5. Tests Required
+
+- `testing/theme.test.mjs`：迁移、层叠、种子色与改动保留、对比度参照、快照首帧与回落、窗口外观去重、图标校验与恢复。
+- `testing/window-state.test.mjs`、`testing/window-theme-desktop.test.mjs`：窗口外观校验、分组记录与下次创建窗口取值。
+- `testing/verify-ui-theme-windows.mjs`：测试皮肤经初始化脚本登记，实机验变量与样式表、首帧、窗口底色、图标、侧栏在右时的右栏停靠、拖宽、放大、浏览器视图位置、设置页与窄窗、两款深色皮肤互切、回落。Flower 外观不变由 `verify-ui-screens-windows.mjs` 前后对照。

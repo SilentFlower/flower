@@ -310,11 +310,11 @@ try {
 		if (window.flowerTheme.saved.mode !== "system") throw new Error("首启应跟随系统");
 	});
 	await assert.rejects(
-		page.evaluate(() => window.flower.setTitlebarTheme("purple")),
+		page.evaluate(() => window.flower.setWindowTheme("purple")),
 		/无效的窗口外观/,
 	);
 	await assert.rejects(
-		page.evaluate(() => window.flower.setTitlebarTheme({ color: "#ff0000" })),
+		page.evaluate(() => window.flower.setWindowTheme({ color: "#ff0000" })),
 		/无效的窗口外观/,
 	);
 	await current.evaluate(({ BrowserWindow }) => {

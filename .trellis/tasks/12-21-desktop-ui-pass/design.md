@@ -134,3 +134,15 @@
   - `--layout-sidebar-side`（侧栏换边）移到 1b：它要改拖宽计算、停靠、放大与浏览器视图边界，并依赖主题服务的 `theme` 事件。
   - 菜单生成函数 `flowerUI.menu` 移到第 ② 步随 `ctx.components` 一起做；1a 只统一外观。
   - 标记清单去掉 `message-actions`（操作按钮直接在消息头里，加容器会破坏右对齐的兄弟选择器）与 `menu-item`（用 `[data-region="menu"] .button` 定位），增加 `turn`（一轮）与 `home-suggestions`。
+
+### 1b（主题服务）实现与 3.2 的差异
+
+- 窗口：一个 IPC `setWindowTheme({ mode, scheme, skin, background, symbol, material })` 取代 `setTitlebarTheme` 与单列的 `setWindowMaterial`。`background`、`symbol` 取解析后的 `--canvas`、`--ink`（与原内置配色同源）；`mode` 记已保存的模式，预览中途的模式不写。`window-theme.json` 放在 `local-workbench/`，内容 `{ mode, skin, material, light?, dark? }`，换皮肤即丢掉另一深浅的旧颜色。材质只在 Windows 11 22H2（内部版本 22621）起生效，开着材质时窗口底色全透明；先换材质再设底色（去掉材质时 Electron 会把底色重置为白色，实机验到）。
+- 墙纸改为变量 `--app-wallpaper`（可按深浅分别给），`window` 只剩 `material`。
+- 不新增 `--terminal-*`：终端与 Monaco 本来就读 `--code-bg/--code-ink/--code-line/--code-muted/--accent`，代码区与终端按深色底设计（高亮与 16 色固定）。要做浅色代码区需连高亮色一起开放，等第 ④ 步示例皮肤确有需要再加。
+- `theme` 事件落为 `window` 上的 `flower-theme`，每次重绘与皮肤样式表加载完各发一次；`native-panels.js`（终端配色、浏览器视图边界）与 `workspace-panel.js`（代码查看器）由监听 `<html>` 属性改为监听它。
+- 外观 v2 对外仍是平铺接口（`saved`、`apply`、`save` 用三种颜色的实际取值），内部存 `overrides`：与皮肤种子色相同视为没改过，但已存的改动原样保留；「恢复默认」走新增的 `reset()`。种子色取皮肤浅色一组的颜色，没有再取深色一组，再没有用 Flower 默认；皮肤只给了一种深浅的颜色时，另一深浅用种子色按可读性校正。皮肤的非十六进制颜色原样使用，派生色由皮肤负责。成功色、危险色的浅底只在用户改过时重算，Flower 默认外观不变（截图对照差异 ≤0.06%）。可读性参照取皮肤 `--hover/--sidebar/--canvas/--surface` 中对比最弱的一个，皮肤没给时沿用原固定底色。
+- 皮肤 `css` 是样式表地址；`ui/kernel/tokens.js` 改为在 `theme-preload.js` 之前同步加载（首帧就要按清单过滤变量），`ui/skin-link.js` 只调用 `flowerTheme.mountStyles()`。快照核对（`settle`）在 1b 放在 `DOMContentLoaded`（只有内置皮肤）；第 ② 步改由插件内核在插件激活后调用。
+- 侧栏换边：`@container style(--layout-sidebar-side: right)` 分别写在 `style.css`、`workspace-panel.css`、`management.css` 末尾（覆盖各自文件里的原规则）。标题栏占满第一行、侧栏从第二行开始，避开 Windows 右上角的系统按钮；右栏停靠左右仍相对聊天区，放大时让出侧栏；拖宽改按面板自身边缘计算，不再假定面板贴窗口右缘。守卫测试把 `style(--x:` 也算作消费点。
+- 图标校验用元素白名单（svg、g、path 等纯图形元素），拒绝事件属性、`style` 属性与非 `#` 开头的链接，要求声明 SVG 命名空间与 `viewBox`；图标根元素的绘制属性搬到替换后的 `<g>` 上。
+- 外观页暂不加皮肤选择（内置只有 Flower），第 ④ 步随示例皮肤一起加。

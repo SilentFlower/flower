@@ -5,7 +5,7 @@ contextBridge.exposeInMainWorld("flower", {
 	// 渲染层按平台选择快捷键修饰键（macOS 用 Cmd，其余用 Ctrl）。
 	platform: process.platform,
 	state: () => invoke("state"),
-	setTitlebarTheme: (mode) => invoke("titlebar-theme", mode),
+	setWindowTheme: (theme) => invoke("window-theme", theme),
 	setPanelExpansion: (width) => invoke("panel-expansion", width),
 	saveModel: (input) => invoke("save-model", input),
 	listModels: (service, revision) => invoke("list-models", service, revision),

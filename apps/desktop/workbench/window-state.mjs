@@ -73,3 +73,63 @@ export function writeWindowState(path, state) {
 	writeFileSync(temporary, JSON.stringify(state), { mode: 0o600 });
 	renameSync(temporary, path);
 }
+
+const schemes = ["light", "dark"];
+const materials = ["none", "mica", "acrylic"];
+const hexColor = /^#[\da-f]{6}$/i;
+
+/** 取一组底色与系统按钮颜色，格式不对时返回 undefined。@param {unknown} value 记下的一组 @returns {{background: string, symbol: string} | undefined} 配色 */
+function palette(value) {
+	return hexColor.test(value?.background) && hexColor.test(value?.symbol)
+		? { background: value.background, symbol: value.symbol }
+		: undefined;
+}
+
+/**
+ * 校验页面按当前皮肤与深浅算出的窗口外观。
+ * @param {unknown} value 页面发来的外观
+ * @returns {{mode: string, scheme: string, skin: string, background: string, symbol: string, material: string}} 校验后的外观
+ * @throws {Error} 字段缺失或取值不在允许范围
+ */
+export function windowTheme(value) {
+	const { mode, scheme, skin, background, symbol, material } = value ?? {};
+	if (
+		!["system", ...schemes].includes(mode) ||
+		!schemes.includes(scheme) ||
+		typeof skin !== "string" ||
+		!/^[a-z0-9][a-z0-9._-]{0,63}$/.test(skin) ||
+		!palette({ background, symbol }) ||
+		!materials.includes(material)
+	)
+		throw new Error("无效的窗口外观");
+	return { mode, scheme, skin, background: background.toLowerCase(), symbol: symbol.toLowerCase(), material };
+}
+
+/**
+ * 计算要写入 window-theme.json 的内容。深浅两组分开记，下次启动按当时的系统深浅取对应一组；
+ * 换了皮肤就丢掉另一组，那是旧皮肤的颜色。
+ * @param {unknown} saved 上次记下的内容
+ * @param {ReturnType<typeof windowTheme>} theme 校验后的外观
+ * @returns {object} 新内容
+ */
+export function rememberWindowTheme(saved, { mode, scheme, skin, background, symbol, material }) {
+	const other = scheme === "light" ? "dark" : "light";
+	const kept = saved?.skin === skin ? palette(saved[other]) : undefined;
+	return { mode, skin, material, [scheme]: { background, symbol }, ...(kept && { [other]: kept }) };
+}
+
+/**
+ * 创建窗口时的底色、系统按钮颜色与材质。外观模式为跟随系统时按系统当前深浅取一组，否则取强制的那组；
+ * 没记下对应一组时用内置配色。
+ * @param {unknown} saved window-theme.json 的内容
+ * @param {boolean} systemDark 系统当前是否为深色
+ * @param {{light: {background: string, symbol: string}, dark: {background: string, symbol: string}}} fallback 内置配色
+ * @returns {{background: string, symbol: string, material: string}} 窗口外观
+ */
+export function startupWindowTheme(saved, systemDark, fallback) {
+	const scheme = schemes.includes(saved?.mode) ? saved.mode : systemDark ? "dark" : "light";
+	return {
+		...(palette(saved?.[scheme]) ?? fallback[scheme]),
+		material: materials.includes(saved?.material) ? saved.material : "none",
+	};
+}

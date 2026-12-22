@@ -2,33 +2,113 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { runInNewContext } from "node:vm";
+import { DOMParser, parseHTML } from "linkedom";
 
 const source = readFileSync(new URL("../workbench/ui/theme-preload.js", import.meta.url), "utf8");
+const tokens = {};
+runInNewContext(readFileSync(new URL("../workbench/ui/kernel/tokens.js", import.meta.url), "utf8"), {
+	window: {
+		set flowerTokens(value) {
+			Object.assign(tokens, value);
+		},
+	},
+	Object,
+});
+// 页面脚本在独立上下文里运行，取出的对象先转成本上下文的普通值再比较。
+const plain = (value) => JSON.parse(JSON.stringify(value));
+const svg = (body, root = 'viewBox="0 0 16 16"') => `<svg xmlns="http://www.w3.org/2000/svg" ${root}>${body}</svg>`;
 
-/** 加载首帧外观入口，模拟系统深浅变化和跨启动的偏好。@param {string} stored 已存值 @returns {object} 首帧样式和操作入口 */
-function start(stored) {
+/**
+ * 加载首帧外观入口，模拟系统深浅变化、跨启动的本机存储与页面加载完成。
+ * @param {object} [options] 初始状态
+ * @param {Record<string, string>} [options.storage] 本机存储
+ * @param {boolean} [options.ready] 页面是否已加载完（加载完才同步窗口外观）
+ * @param {Record<string, string>} [options.computed] 样式表里的变量取值，行内值优先
+ * @returns {object} 主题入口、行内变量与各种记录
+ */
+function start({ storage = {}, ready = false, computed = {} } = {}) {
+	const store = new Map(Object.entries(storage));
 	const style = new Map();
-	const root = { dataset: {}, style: { setProperty: (key, value) => style.set(key, value) } };
+	const root = {
+		dataset: {},
+		style: {
+			setProperty: (key, value) => style.set(key, value),
+			removeProperty: (key) => style.delete(key),
+		},
+	};
 	const media = {
 		matches: false,
 		addEventListener: (_name, callback) => {
 			media.changed = callback;
 		},
 	};
-	const storage = {
-		getItem: () => stored,
-		setItem: (_key, value) => {
-			stored = value;
+	const { document: dom } = parseHTML(
+		`<html><head></head><body><svg class="icon-definitions"><symbol id="icon-plus" viewBox="0 0 24 24"><path d="M12 5v14"/></symbol></svg></body></html>`,
+	);
+	const links = [];
+	const listeners = {};
+	const sent = [];
+	const events = [];
+	const warnings = [];
+	const document = {
+		documentElement: root,
+		readyState: ready ? "complete" : "loading",
+		head: { append: (node) => links.push(node) },
+		querySelector: (selector) => dom.querySelector(selector),
+		getElementById: (id) => dom.getElementById(id),
+		createElementNS: (namespace, name) => dom.createElementNS(namespace, name),
+		importNode: (node, deep) => dom.importNode(node, deep),
+		createElement: (name) =>
+			name === "link"
+				? {
+						dataset: {},
+						setAttribute(key, value) {
+							this[key] = value;
+						},
+						addEventListener(type, callback) {
+							this[type] = callback;
+						},
+						remove() {
+							this.removed = true;
+						},
+					}
+				: { getContext: () => null },
+		addEventListener: (name, callback) => {
+			listeners[name] = callback;
 		},
 	};
-	const document = { documentElement: root, readyState: "loading", querySelector: () => null, addEventListener() {} };
-	const window = { matchMedia: () => media, localStorage: storage };
-	runInNewContext(source, { document, window });
-	return { theme: window.flowerTheme, style, root, media, storage };
+	const window = {
+		matchMedia: () => media,
+		localStorage: {
+			getItem: (key) => store.get(key) ?? null,
+			setItem: (key, value) => store.set(key, String(value)),
+			removeItem: (key) => store.delete(key),
+		},
+		flowerTokens: tokens,
+		flower: { setWindowTheme: async (theme) => sent.push(theme) },
+		dispatchEvent: (event) => events.push(event.type),
+	};
+	runInNewContext(source, {
+		document,
+		window,
+		DOMParser,
+		Event: class {
+			constructor(type) {
+				this.type = type;
+			}
+		},
+		getComputedStyle: () => ({ getPropertyValue: (name) => style.get(name) ?? computed[name] ?? "" }),
+		console: { warn: (message) => warnings.push(message) },
+	});
+	const loaded = () => {
+		document.readyState = "interactive";
+		listeners.DOMContentLoaded();
+	};
+	return { theme: window.flowerTheme, style, root, media, store, links, sent, events, warnings, loaded, dom };
 }
 
 test("主题草稿可还原；保存后首页文案与外观跨启动恢复", () => {
-	const { theme, root, storage } = start("损坏的本地记录");
+	const { theme, root, store } = start({ storage: { "flower.desktop.appearance.v2": "损坏的本地记录" } });
 	assert.equal(root.dataset.scheme, "light");
 	theme.apply({ ...theme.saved, mode: "dark", title: "草稿" });
 	assert.equal(root.dataset.scheme, "dark");
@@ -36,7 +116,7 @@ test("主题草稿可还原；保存后首页文案与外观跨启动恢复", ()
 	theme.apply(theme.saved);
 	assert.equal(root.dataset.scheme, "light");
 	theme.save({ mode: "dark", accent: "#abcdef", success: "#237854", title: "我的工作台", prompt: "从这里开始" });
-	const next = start(storage.getItem());
+	const next = start({ storage: Object.fromEntries(store) });
 	assert.equal(next.root.dataset.scheme, "dark");
 	assert.equal(next.theme.saved.prompt, "从这里开始");
 	assert.equal(next.theme.saved.title, "我的工作台");
@@ -58,4 +138,236 @@ test("跟随系统即时响应，极端配色保持可见，无效字段逐项�
 	theme.apply({ ...theme.saved, mode: "light" });
 	media.changed();
 	assert.equal(root.dataset.scheme, "light");
+});
+
+test("旧版外观记录迁移：等于旧默认值的颜色视为没改过，改过的保留为用户改动", () => {
+	const legacy = {
+		mode: "dark",
+		accent: "#c8304f",
+		success: "#1f7d4f",
+		danger: "#123456",
+		title: "旧标题",
+		prompt: "旧提示",
+	};
+	const { theme, store } = start({ storage: { "flower.desktop.appearance.v1": JSON.stringify(legacy) } });
+	assert.deepEqual(plain(theme.saved), legacy);
+	theme.save(theme.saved);
+	assert.deepEqual(JSON.parse(store.get("flower.desktop.appearance.v2")).overrides, { danger: "#123456" });
+	// 旧记录原样保留，回退到旧版本时仍可读。
+	assert.equal(store.get("flower.desktop.appearance.v1"), JSON.stringify(legacy));
+});
+
+test("层叠：皮肤变量盖过样式表，用户改过的颜色盖过皮肤；换皮肤后改动仍在，恢复默认跟随皮肤", () => {
+	const { theme, style, warnings } = start();
+	const flowerAccent = style.get("--accent");
+	theme.register({
+		id: "ocean",
+		name: "海洋",
+		tokens: {
+			light: { "--accent": "#2255aa", "--canvas": "#eef4fb", "--accent-hover": "#113377", "--not-public": "1px" },
+			dark: { "--canvas": "#0b1622" },
+		},
+	});
+	assert.match(warnings[0], /--not-public 不在公开变量清单/);
+	theme.use("ocean");
+	assert.equal(theme.skin, "ocean");
+	assert.equal(style.get("--canvas"), "#eef4fb");
+	assert.equal(style.has("--not-public"), false);
+	// 皮肤的强调色原样使用，皮肤给了的派生色不被覆盖，没给的按皮肤强调色补齐。
+	assert.equal(style.get("--accent"), "#2255aa");
+	assert.equal(style.get("--accent-hover"), "#113377");
+	assert.equal(style.get("--focus"), "#2255aa");
+	assert.equal(theme.saved.accent, "#2255aa");
+	// 皮肤只给了浅色的强调色：深色下按同一种子色校正，不退回 Flower 的红色。
+	theme.apply({ ...theme.saved, mode: "dark" });
+	assert.notEqual(style.get("--accent"), flowerAccent);
+	assert.equal(style.get("--accent"), style.get("--focus"));
+	assert.ok(Number.parseInt(style.get("--accent").slice(5, 7), 16) > 0xaa, "深色下提亮");
+	theme.apply(theme.saved);
+	// 改标题不会把皮肤的强调色记成用户改动。
+	theme.save({ ...theme.saved, title: "海边" });
+	assert.equal(theme.saved.accent, "#2255aa");
+	theme.save({ ...theme.saved, accent: "#005a2d", success: "#3355ff" });
+	assert.equal(style.get("--accent"), "#005a2d");
+	assert.notEqual(style.get("--accent-hover"), "#113377");
+	assert.match(style.get("--good-tint"), /#3355ff/);
+	theme.use("flower");
+	assert.equal(style.has("--canvas"), false);
+	assert.equal(style.get("--accent"), "#005a2d");
+	// 改动恰好等于另一款皮肤的种子色：在那款皮肤上改别的设置也不丢。
+	theme.save({ ...theme.saved, accent: "#2255aa" });
+	theme.use("ocean");
+	theme.save({ ...theme.saved, title: "仍是海边" });
+	theme.use("flower");
+	assert.equal(theme.saved.accent, "#2255aa");
+	theme.reset();
+	assert.equal(style.get("--accent"), flowerAccent);
+	assert.equal(style.has("--good-tint"), false);
+	theme.use("ocean");
+	assert.equal(theme.saved.accent, "#2255aa");
+	assert.throws(() => theme.register({ id: "ocean" }), /已登记/);
+	assert.throws(() => theme.register({ id: "../海洋" }), /皮肤 id/);
+	assert.throws(() => theme.use("missing"), /没有登记/);
+});
+
+test("对比度按皮肤底色校正：深色皮肤底色偏亮时，用户的强调色提亮更多", () => {
+	const plain = start();
+	plain.theme.save({ ...plain.theme.saved, mode: "dark", accent: "#8a2040" });
+	const skinned = start();
+	skinned.theme.register({ id: "slate", tokens: { dark: { "--hover": "#5a5f6a" } } });
+	skinned.theme.use("slate");
+	skinned.theme.save({ ...skinned.theme.saved, mode: "dark", accent: "#8a2040" });
+	const level = (hex) => Number.parseInt(hex.slice(1, 3), 16);
+	assert.ok(level(skinned.style.get("--accent")) > level(plain.style.get("--accent")));
+});
+
+test("页面加载后按解析出的实际底色校正：皮肤样式表改的底色也算数", () => {
+	const accent = (computed) => {
+		const { theme, style } = start({ ready: true, computed });
+		theme.register({ id: "css-ground", css: "./skins/css-ground.css" });
+		theme.use("css-ground");
+		theme.save({ ...theme.saved, mode: "dark", accent: "#8a2040" });
+		return Number.parseInt(style.get("--accent").slice(1, 3), 16);
+	};
+	assert.ok(accent({ "--hover": "#5a5f6a" }) > accent({ "--hover": "#2a2b30" }));
+});
+
+test("首帧按快照套用，皮肤登记完后按最新定义刷新；快照里的皮肤没登记就回落 Flower 并清快照", () => {
+	const snapshot = JSON.stringify({
+		id: "ocean",
+		tokens: { light: { "--canvas": "#eef4fb" }, dark: {} },
+		css: "./skins/ocean.css",
+	});
+	const first = start({ storage: { "flower.desktop.skin.v1": snapshot } });
+	assert.equal(first.style.get("--canvas"), "#eef4fb");
+	// 样式表由紧跟最后一个内置样式表的脚本挂上，阻塞首帧渲染。
+	first.theme.mountStyles();
+	assert.equal(first.links.length, 1);
+	assert.equal(first.links[0].blocking, "render");
+	assert.equal(first.links[0].href, "./skins/ocean.css");
+	first.theme.register({ id: "ocean", tokens: { light: { "--canvas": "#e0ecf8" } }, css: "./skins/ocean.css" });
+	first.loaded();
+	assert.equal(first.style.get("--canvas"), "#e0ecf8");
+	assert.equal(JSON.parse(first.store.get("flower.desktop.skin.v1")).tokens.light["--canvas"], "#e0ecf8");
+	// 样式表地址没变，不重挂；沿用的样式表加载失败照样回落。
+	assert.equal(first.links.length, 1);
+	first.links[0].error();
+	assert.equal(first.theme.skin, "flower");
+	assert.equal(first.style.has("--canvas"), false);
+	assert.equal(first.store.has("flower.desktop.skin.v1"), false);
+
+	const orphan = start({ storage: { "flower.desktop.skin.v1": snapshot } });
+	orphan.theme.mountStyles();
+	orphan.loaded();
+	assert.equal(orphan.theme.skin, "flower");
+	assert.equal(orphan.style.has("--canvas"), false);
+	assert.equal(orphan.links[0].removed, true);
+	assert.equal(orphan.store.has("flower.desktop.skin.v1"), false);
+	assert.match(orphan.warnings.at(-1), /没有登记/);
+
+	const broken = start({ storage: { "flower.desktop.skin.v1": "{坏的" } });
+	assert.equal(broken.theme.skin, "flower");
+	assert.equal(broken.store.has("flower.desktop.skin.v1"), false);
+});
+
+test("皮肤样式表加载失败或皮肤被注销时回落 Flower", () => {
+	const { theme, links, style, store } = start({ ready: true });
+	const dispose = theme.register({ id: "paper", tokens: { light: { "--canvas": "#fffdf5" } }, css: "./missing.css" });
+	theme.use("paper");
+	assert.equal(style.get("--canvas"), "#fffdf5");
+	links[0].error();
+	assert.equal(theme.skin, "flower");
+	assert.equal(style.has("--canvas"), false);
+	assert.equal(store.has("flower.desktop.skin.v1"), false);
+	theme.use("paper");
+	dispose();
+	assert.equal(theme.skin, "flower");
+	assert.deepEqual(plain(theme.skins), [{ id: "flower", name: "Flower" }]);
+});
+
+test("窗口外观按实际颜色组合同步：同为深色的两款皮肤互切也会同步，预览强调色不重复发送", async () => {
+	const computed = { "--canvas": "#f3f3f1", "--ink": "#17181b" };
+	const { theme, sent, events } = start({ ready: true, computed });
+	theme.register({ id: "night-a", tokens: { dark: { "--canvas": "#101010", "--ink": "#eeeeee" } } });
+	theme.register({
+		id: "night-b",
+		tokens: { dark: { "--canvas": "#000814", "--ink": "#eeeeee" } },
+		window: { material: "mica" },
+	});
+	theme.save({ ...theme.saved, mode: "dark" });
+	theme.use("night-a");
+	theme.apply({ ...theme.saved, accent: "#336699" });
+	theme.use("night-b");
+	await Promise.resolve();
+	assert.deepEqual(plain(sent.map(({ skin, scheme, background, material }) => [skin, scheme, background, material])), [
+		["flower", "light", "#f3f3f1", "none"],
+		["flower", "dark", "#f3f3f1", "none"],
+		["night-a", "dark", "#101010", "none"],
+		["night-b", "dark", "#000814", "mica"],
+	]);
+	assert.equal(sent.at(-1).mode, "dark");
+	assert.equal(sent.at(-1).scheme, "dark");
+	// 带材质的皮肤把会话区底色设成全透明：材质照常同步，底色用内置深色兜底。
+	theme.register({ id: "glass", tokens: { dark: { "--canvas": "transparent" } }, window: { material: "acrylic" } });
+	theme.use("glass");
+	await Promise.resolve();
+	assert.deepEqual(plain([sent.at(-1).skin, sent.at(-1).background, sent.at(-1).material]), [
+		"glass",
+		"#131416",
+		"acrylic",
+	]);
+	// 终端、代码查看器与浏览器视图靠这个事件跟着换色、刷新位置。
+	assert.ok(events.every((type) => type === "flower-theme") && events.length >= 4);
+});
+
+test("皮肤图标替换精灵里已有的图标，拒绝脚本、事件属性与外链，换回皮肤时恢复原图标", () => {
+	const { theme, dom, warnings, loaded } = start();
+	theme.register({
+		id: "icons",
+		icons: {
+			plus: svg('<circle cx="8" cy="8" r="3"/>', 'viewBox="0 0 16 16" fill="currentColor" onload="x()"'),
+			more: svg("<path/>"),
+		},
+	});
+	theme.register({
+		id: "unsafe",
+		icons: {
+			plus: svg('<circle cx="8" cy="8" r="3" onclick="x()"/>'),
+		},
+	});
+	theme.register({ id: "linked", icons: { plus: svg('<use href="https://example.com/a.svg#x"/>') } });
+	theme.register({ id: "scripted", icons: { plus: svg("<script>x()</script>") } });
+	theme.register({ id: "painted", icons: { plus: svg('<path fill="url(other.svg#brand)"/>') } });
+	theme.register({ id: "no-box", icons: { plus: svg("<path/>", "") } });
+	loaded();
+	const symbol = dom.getElementById("icon-plus");
+	const original = symbol.innerHTML;
+	// 根元素带事件属性同样拒绝。
+	theme.use("icons");
+	assert.equal(symbol.innerHTML, original);
+	assert.match(warnings.at(-1), /图标 plus 未通过校验/);
+	for (const id of ["unsafe", "linked", "scripted", "painted", "no-box"]) {
+		theme.use(id);
+		assert.equal(symbol.innerHTML, original, id);
+	}
+	theme.register({
+		id: "round",
+		icons: { plus: svg('<circle cx="8" cy="8" r="3"/>', 'viewBox="0 0 16 16" fill="currentColor"') },
+	});
+	theme.use("round");
+	assert.equal(symbol.getAttribute("viewBox"), "0 0 16 16");
+	assert.equal(symbol.innerHTML, '<g fill="currentColor"><circle cx="8" cy="8" r="3"></circle></g>');
+	// 引用本图标内的渐变是合法的，url() 里带空白或引号也一样。
+	for (const [id, fill] of [
+		["gradient", "url(#brand)"],
+		["gradient-spaced", "url( #brand )"],
+		["gradient-quoted", "url( '#brand' )"],
+	]) {
+		theme.register({ id, icons: { plus: svg(`<defs><linearGradient id="brand"/></defs><path fill="${fill}"/>`) } });
+		theme.use(id);
+		assert.match(symbol.innerHTML, /<path fill=/, id);
+	}
+	theme.use("flower");
+	assert.equal(symbol.getAttribute("viewBox"), "0 0 24 24");
+	assert.equal(symbol.innerHTML, original);
 });

@@ -1007,6 +1007,7 @@ body:has(#web-mode-picker:popover-open) .web-mode-choice {
 	--sidebar-width: clamp(var(--layout-sidebar-min), calc(20.3 * var(--layout-vw, 1vw)), var(--layout-sidebar-max));
 	height: 100%;
 	display: grid;
+	background: var(--app-wallpaper) center / cover no-repeat;
 	grid-template-columns: var(--sidebar-width) minmax(0, 1fr);
 	grid-template-rows: var(--titlebar-height) minmax(0, 1fr);
 }
@@ -2907,4 +2908,24 @@ body:has(#workspace-menu:popover-open) .workspace-chip:not([data-empty]) {
 }
 #context-instructions {
 	margin-top: 4px;
+}
+
+/* 侧栏换到右侧（皮肤把 --layout-sidebar-side 设为 right）：网格列左右对调。标题栏占满第一行，
+   侧栏从第二行开始，避开 Windows 右上角的系统按钮。右栏与设置页的对调分别在 workspace-panel.css 与 management.css 末尾。 */
+@container style(--layout-sidebar-side: right) {
+	.workbench {
+		grid-template-columns: minmax(0, 1fr) var(--sidebar-width);
+	}
+	.sidebar {
+		grid-area: 2 / -2;
+		border-block-start: 1px solid var(--line);
+		border-inline-end: 0;
+		border-inline-start: 1px solid var(--line);
+	}
+	.chrome-content {
+		width: env(titlebar-area-width, 100vw);
+	}
+	.conversation {
+		grid-column: 1;
+	}
 }

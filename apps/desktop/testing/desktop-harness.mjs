@@ -83,6 +83,22 @@ export async function launchDesktop(root, { version = "test", safeStorage = {} }
 	const electron = {
 		app,
 		BrowserWindow: class extends EventEmitter {
+			constructor(options) {
+				super();
+				// 创建参数与之后改过的窗口底色，供窗口外观测试核对。
+				this.options = options;
+			}
+			// 依次记下窗口外观调用（标题栏按钮、材质、底色），核对顺序与取值。
+			appearance = [];
+			setBackgroundColor(color) {
+				this.appearance.push(["background", color]);
+			}
+			setBackgroundMaterial(material) {
+				this.appearance.push(["material", material]);
+			}
+			setTitleBarOverlay(overlay) {
+				this.appearance.push(["overlay", overlay.symbolColor]);
+			}
 			webContents = Object.assign(new EventEmitter(), {
 				send: (_channel, message) => updates.push(message),
 				setWindowOpenHandler() {},
@@ -384,6 +400,14 @@ export async function launchDesktop(root, { version = "test", safeStorage = {} }
 		},
 		save(path) {
 			savePath = path;
+		},
+		/** 当前主窗口（假 BrowserWindow）。@returns {object} 窗口替身 */
+		get window() {
+			return mainWindow;
+		},
+		/** 设置系统是否为深色，下次创建窗口时生效。@param {boolean} value 是否深色 */
+		systemDark(value) {
+			electron.nativeTheme.shouldUseDarkColors = value;
 		},
 		/** 启动 Main。它先异步应用代理设置再创建窗口，等到本次启动的窗口加载后才返回。 */
 		async launch() {

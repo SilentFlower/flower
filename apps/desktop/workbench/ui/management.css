@@ -979,3 +979,13 @@
 	border-color: var(--edge);
 	background: var(--surface);
 }
+
+/* 侧栏在右侧时设置页占左边一列。 */
+@container style(--layout-sidebar-side: right) {
+	.workbench[data-management] {
+		grid-template-columns: minmax(0, 1fr) var(--sidebar-width);
+	}
+	.management-page {
+		grid-area: 2 / 1 / 3 / -2;
+	}
+}

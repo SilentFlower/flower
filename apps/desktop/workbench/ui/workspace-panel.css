@@ -1475,3 +1475,47 @@
 	background: color-mix(in srgb, var(--accent) 24%, transparent);
 	color: var(--ink);
 }
+
+/* 侧栏在右侧时：面板与聊天区都在侧栏左边，停靠左右仍相对聊天区；放大时让出右边的侧栏。 */
+@container style(--layout-sidebar-side: right) {
+	.desktop-chrome {
+		grid-column: 1 / -1;
+	}
+	.workbench[data-panel="open"] {
+		grid-template-columns: minmax(0, 1fr) var(--panel-column) var(--sidebar-width);
+	}
+	#workspace-panel:not([hidden]) {
+		grid-area: 2 / 2;
+	}
+	.workbench[data-panel="open"][data-panel-side="left"] {
+		grid-template-columns: var(--panel-column) minmax(0, 1fr) var(--sidebar-width);
+	}
+	.workbench[data-panel="open"][data-panel-side="left"] .conversation {
+		grid-column: 2;
+	}
+	.workbench[data-panel-side="left"] #workspace-panel:not([hidden]) {
+		grid-column: 1;
+	}
+	#workspace-panel[data-maximized="true"]:not([hidden]) {
+		inset: var(--titlebar-height) var(--sidebar-width) 0 0;
+	}
+	@media (max-width: 980px) {
+		.workbench[data-panel="open"],
+		.workbench[data-panel="open"][data-panel-side="left"] {
+			grid-template-columns: minmax(0, 1fr) var(--sidebar-width);
+		}
+		.workbench[data-panel="open"][data-panel-side="left"] .conversation {
+			grid-column: 1;
+		}
+		#workspace-panel[data-maximized="true"]:not([hidden]) {
+			inset-inline: 0;
+		}
+	}
+	/* 窗口扩展或收回期间同样冻结聊天列（与原规则同序，排在窄窗规则之后），侧栏仍在最右列。 */
+	.workbench[data-window-fit="freeze"] {
+		grid-template-columns: var(--chat-frozen) minmax(0, 1fr) var(--sidebar-width);
+	}
+	.workbench[data-window-fit="freeze"][data-panel="open"][data-panel-side="left"] {
+		grid-template-columns: minmax(0, 1fr) var(--chat-frozen) var(--sidebar-width);
+	}
+}

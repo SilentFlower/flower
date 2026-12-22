@@ -51,10 +51,10 @@ test("公开变量清单与 tokens.css 一致：清单里的都有定义，token
 	const light = defined(css, ":root");
 	for (const name of Object.keys(tokens)) assert.ok(light.includes(name), `${name} 在清单里却没有定义`);
 	for (const name of light) assert.ok(name in tokens || internal.has(name), `${name} 定义了却不在公开清单`);
-	// 每个公开变量都要有消费点（样式表里的 var() 或其他变量的引用），清单里不留空接口。
+	// 每个公开变量都要有消费点（样式表里的 var()、其他变量的引用或 @container style() 查询），清单里不留空接口。
 	const consumers = sheets.map(read).join("\n");
 	for (const name of Object.keys(tokens))
-		assert.match(consumers, new RegExp(`var\\(${name}\\s*[,)]`), `${name} 没有任何样式在用`);
+		assert.match(consumers, new RegExp(`var\\(${name}\\s*[,)]|style\\(${name}\\s*:`), `${name} 没有任何样式在用`);
 	// 深色只覆盖公开的语义变量，不另起新名字。
 	for (const name of defined(read("ui/theme.css"), ':root[data-scheme="dark"]'))
 		assert.ok(name in tokens, `深色覆盖了清单外的 ${name}`);

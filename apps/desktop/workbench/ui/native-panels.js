@@ -565,12 +565,10 @@
 				attributes: true,
 				attributeFilter: ["data-panel-dragging", "data-panel-side", "data-panel", "data-panel-size"],
 			});
-		// 应用主题写在 data-scheme 上，深浅切换时代码区底色随之变化。
-		new MutationObserver(() => {
+		// 深浅切换或换皮肤后终端随代码区换色；侧栏换边时浏览器视图尺寸不变只换位置，ResizeObserver 不会触发，这里补一次。
+		addEventListener("flower-theme", () => {
 			terminal?.postMessage({ type: "theme", theme: terminalPalette() });
-		}).observe(document.documentElement, {
-			attributes: true,
-			attributeFilter: ["class", "style", "data-theme", "data-scheme"],
+			refreshLayout();
 		});
 
 		/** 收起工具视图：终端进程与画面保留，浏览器视图移开。 */

@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { mkdirSync, renameSync, writeFileSync } from "node:fs";
 import { lstat, mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { release } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { normalizeContext, PI_AI_VERSION } from "@earendil-works/pi-ai";
@@ -124,7 +125,15 @@ import { chromiumRequest, fetchWebPage, nodeRequest } from "./web-fetch.mjs";
 import { createWebRenderer } from "./web-render.mjs";
 import { createWebSearch, searchProviders } from "./web-search.mjs";
 import { containsBounds, expandedBounds, restoredBounds, roundingCorrection } from "./window-fit.mjs";
-import { readWindowState, restorableBounds, savedBounds, writeWindowState } from "./window-state.mjs";
+import {
+	readWindowState,
+	rememberWindowTheme,
+	restorableBounds,
+	savedBounds,
+	startupWindowTheme,
+	windowTheme,
+	writeWindowState,
+} from "./window-state.mjs";
 import {
 	analysisFiles,
 	approveFile,
@@ -257,17 +266,20 @@ const storedDelegates = (items) => {
 	}
 	return delegates.length ? delegates : undefined;
 };
-const titlebarPalettes = {
-	light: { backgroundColor: "#f3f3f1", symbolColor: "#17181b" },
-	dark: { backgroundColor: "#131416", symbolColor: "#ececee" },
+// 内置皮肤的窗口底色（会话区底色）与系统按钮颜色（正文色），没有记下的窗口外观时使用。
+const windowPalettes = {
+	light: { background: "#f3f3f1", symbol: "#17181b" },
+	dark: { background: "#131416", symbol: "#ececee" },
 };
+// Windows 11 22H2（内部版本 22621）起才有系统绘制的窗口材质。
+const materialSupported = process.platform === "win32" && Number(release().split(".")[2]) >= 22621;
 
 // 系统按钮绘制在网页上方，透明底色让标题栏和弹窗遮罩都能延伸到按钮下方。
-function titlebarOverlay(palette) {
-	return { height: 45, color: "#00000000", symbolColor: palette.symbolColor };
+function titlebarOverlay(symbol) {
+	return { height: 45, color: "#00000000", symbolColor: symbol };
 }
 // 窗口外观和侧栏扩展只改变当前窗口，不依赖本机资料加载完成。
-const immediateHandlers = new Set(["state", "titlebar-theme", "panel-expansion", "desktop-update-state"]);
+const immediateHandlers = new Set(["state", "window-theme", "panel-expansion", "desktop-update-state"]);
 
 /** 启动使用独立本机资料目录的桌面工作台。
  * @returns 无返回值
@@ -309,6 +321,9 @@ export function launchWorkbench() {
 	const directory = join(app.getPath("userData"), "local-workbench");
 	// 窗口外框需在创建窗口前同步读取，workbench.json 在页面加载后才读取，因此单独保存。
 	const windowStatePath = join(directory, "window-state.json");
+	// 窗口底色同理：页面算出的皮肤底色记在这里，下次创建窗口时直接用，首帧前不闪内置底色。
+	const windowThemePath = join(directory, "window-theme.json");
+	let windowMaterial = "none";
 	let windowSave;
 	// 代理设置也要在任何出站请求之前生效，同样在创建窗口前同步读取。
 	const networkPath = join(directory, "network.json");
@@ -3336,9 +3351,20 @@ export function launchWorkbench() {
 	}
 
 	handle("state", state);
-	handle("titlebar-theme", (mode) => {
-		if (mode !== "light" && mode !== "dark") throw new Error("无效的窗口外观");
-		if (process.platform === "win32") window.setTitleBarOverlay(titlebarOverlay(titlebarPalettes[mode]));
+	handle("window-theme", (value) => {
+		const theme = windowTheme(value);
+		const material = materialSupported ? theme.material : "none";
+		if (process.platform === "win32") window.setTitleBarOverlay(titlebarOverlay(theme.symbol));
+		// 先换材质再设底色：去掉材质时 Electron 会把窗口底色重置为白色。
+		if (material !== windowMaterial) {
+			windowMaterial = material;
+			window.setBackgroundMaterial(material);
+		}
+		// 有材质时窗口底色要全透明，否则系统材质只露在标题栏。
+		window.setBackgroundColor(material === "none" ? theme.background : "#00000000");
+		// 窗口已经换好；记录写不进去时报错给页面，页面清掉去重记录，下次重绘再写（旧记录留着，下次启动可能先闪旧底色）。
+		mkdirSync(directory, { recursive: true });
+		writeWindowState(windowThemePath, rememberWindowTheme(readWindowState(windowThemePath), theme));
 	});
 
 	function panelResult(change) {
@@ -7093,7 +7119,8 @@ export function launchWorkbench() {
 		Menu.setApplicationMenu(
 			macOS ? Menu.buildFromTemplate([{ role: "appMenu" }, { role: "editMenu" }, { role: "windowMenu" }]) : null,
 		);
-		const palette = titlebarPalettes[nativeTheme.shouldUseDarkColors ? "dark" : "light"];
+		const theme = startupWindowTheme(readWindowState(windowThemePath), nativeTheme.shouldUseDarkColors, windowPalettes);
+		windowMaterial = materialSupported ? theme.material : "none";
 		const savedWindow = readWindowState(windowStatePath);
 		const restored = restorableBounds(
 			savedWindow,
@@ -7114,10 +7141,11 @@ export function launchWorkbench() {
 			...(restored ? { ...restored, useContentSize: false } : { width: 1282, height: 801, useContentSize: true }),
 			minWidth: 640,
 			minHeight: 560,
-			backgroundColor: palette.backgroundColor,
+			backgroundColor: windowMaterial === "none" ? theme.background : "#00000000",
 			...(process.platform === "win32" && {
 				titleBarStyle: "hidden",
-				titleBarOverlay: titlebarOverlay(palette),
+				titleBarOverlay: titlebarOverlay(theme.symbol),
+				...(windowMaterial !== "none" && { backgroundMaterial: windowMaterial }),
 			}),
 			webPreferences: {
 				preload: fileURLToPath(new URL("./preload.cjs", import.meta.url)),
