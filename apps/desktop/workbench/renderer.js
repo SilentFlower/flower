@@ -16,6 +16,9 @@ const storedDrafts = window.flowerDrafts;
 // 重启带回的首页与新会话文字：首页与本次新开的新会话都显示它，直到用户在其中一处编辑或发出，之后只归那一处。
 let homeDraft = storedDrafts.get("home");
 const timelines = new Map();
+// 本次运行里各段思考用了多久（按请求与段序号，最多记 500 个请求），只用于显示「思考 N 秒」：
+// 历史不存时长，终态重读历史时并回去；后台会话的时间线被清掉后回来也还在；重启后没有。
+const thoughtTimes = new Map();
 // 各会话的子代理摘要与各子代理最近一个工具步骤，子会话事件到达时节流刷新。
 const subagentRows = new Map();
 const subagentSteps = new Map();
@@ -337,6 +340,8 @@ workbench.addEventListener("managementchange", ({ detail }) => {
 	workspacePanel.setSuspended(Boolean(detail));
 	rememberVisit();
 	renderSessions();
+	// 回到会话时重绘一次：管理页盖住期间步骤计时已注销，重绘时接着走。
+	if (!detail) renderRequests();
 });
 const draftSkills = new Map();
 // 输入框里点名的子代理，按会话保存；发出后清除。
@@ -1731,19 +1736,21 @@ async function reloadHistory(id) {
 				(current.eventRevision > beforeHistory || (activeStatuses.has(row.status) && activeStatuses.has(current.status)));
 			merged.set(
 				row.requestId,
-				newer
-					? {
-							...row,
-							...current,
-							input: row.input,
-							file: row.file,
-							attachments: row.attachments,
-							artifacts: row.artifacts,
-							compactedBefore: row.compactedBefore,
-							compactedAfter: row.compactedAfter,
-							compactedBy: row.compactedBy,
-						}
-					: row,
+				withThoughtTimes(
+					newer
+						? {
+								...row,
+								...current,
+								input: row.input,
+								file: row.file,
+								attachments: row.attachments,
+								artifacts: row.artifacts,
+								compactedBefore: row.compactedBefore,
+								compactedAfter: row.compactedAfter,
+								compactedBy: row.compactedBy,
+							}
+						: row,
+				),
 			);
 		}
 		for (const [requestId, current] of timeline.requests) {
@@ -2486,9 +2493,35 @@ function applyEvent(record, event) {
  */
 function settleThought(record) {
 	const text = record.thinking?.trim();
-	if (text) record.thoughts = [...(record.thoughts ?? []), { after: record.steps.length, text }];
+	if (text) {
+		const ms = record.thinkingSince ? Date.now() - record.thinkingSince : undefined;
+		record.thoughts = [...(record.thoughts ?? []), { after: record.steps.length, text, ...(ms && { ms }) }];
+		thoughtTimes.delete(record.requestId);
+		thoughtTimes.set(
+			record.requestId,
+			record.thoughts.map(({ after, ms: spent }) => ({ after, ms: spent })),
+		);
+		if (thoughtTimes.size > 500) thoughtTimes.delete(thoughtTimes.keys().next().value);
+	}
 	record.reasoning = "";
 	record.thinking = "";
+	delete record.thinkingSince;
+}
+
+/**
+ * 历史里的思考没有时长：按段序号把本次运行记下的时长并回去，段的位置对不上时不并。
+ * @param {object} record 历史中的请求记录
+ * @returns {object} 带时长的记录
+ */
+function withThoughtTimes(record) {
+	const times = thoughtTimes.get(record.requestId);
+	if (!times || !record.thoughts?.length) return record;
+	return {
+		...record,
+		thoughts: record.thoughts.map((item, index) =>
+			!item.ms && times[index]?.ms && times[index].after === item.after ? { ...item, ms: times[index].ms } : item,
+		),
+	};
 }
 
 /**
@@ -2629,6 +2662,8 @@ function receiveReasoning(message) {
 	const { sessionId, requestId, text, detail } = message;
 	const record = timelines.get(sessionId)?.requests.get(requestId);
 	if (!record || record.status !== "running") return;
+	// 这一段思考从收到第一句推理时算起，到开始写正文或调用工具为止。
+	record.thinkingSince ??= Date.now();
 	record.reasoning = text;
 	record.thinking = detail;
 	delete record.retry;

@@ -7,6 +7,7 @@ import { startMockModel } from "./mock-model.mjs";
 import { chooseFolder } from "./workspace-chip.mjs";
 
 // UI 调整第 ③ 步体验项验收：发送键三态（输入为空且有运行时是停止、有字时排队、空输入回车不停止）、
+// 思考折叠为「思考 N 秒」（重启后只写「思考」）、步骤运行中计时并只列最近 5 行、旧轮次的消息操作悬停才显示、
 // 草稿跨重启保留（正式会话的草稿、新会话的草稿关窗前立即写入）。用法：verify-ui-pass-windows.mjs <EXE> <新证据目录> <Playwright>
 const [exeArg, evidenceArg, toolingArg] = process.argv.slice(2);
 assert(process.platform === "win32" && toolingArg, "用法：verify-ui-pass-windows.mjs <EXE> <新证据目录> <Playwright>");
@@ -18,11 +19,31 @@ const require = createRequire(join(resolve(toolingArg), "package.json"));
 const { _electron: electron } = require("playwright");
 await mkdir(evidence);
 await mkdir(workspace);
-// 本机假模型：提问里带「等一等」时先挂起 30 秒再回复，用来造出一段进行中的运行。
+await writeFile(join(workspace, "说明.txt"), "核对库存清单。");
+const text = (message) => JSON.stringify(message?.content ?? "");
+const toolResults = (messages) =>
+	messages.slice(messages.findLastIndex(({ role }) => role === "user") + 1).filter(({ role }) => role === "tool").length;
+// 本机假模型：「等一等」先挂起 30 秒再回复（进行中的运行）；「想一想」先推理约 2 秒；
+// 「多走几步」交替查看目录与读取文件共 7 步，最后挂起 6 秒再回复。
 const model = await startMockModel({
 	titleReply: () => ({ text: "体验项会话" }),
 	async attachmentReply(messages) {
-		if (JSON.stringify(messages.at(-1)?.content ?? "").includes("等一等")) await setTimeout(30000);
+		const prompt = text(messages.findLast(({ role }) => role === "user"));
+		if (prompt.includes("等一等")) await setTimeout(30000);
+		if (prompt.includes("想一想"))
+			return { reasoning: ["先想一想要点。", "再核对一遍。"], reasoningDelay: 2000, text: "想好了。" };
+		if (prompt.includes("多走几步")) {
+			const done = toolResults(messages);
+			if (done < 7)
+				return {
+					toolCall:
+						done % 2
+							? { name: "read_text_file", args: { path: "说明.txt" } }
+							: { name: "list_workspace", args: { directory: "." } },
+				};
+			await setTimeout(6000);
+			return { text: "走完了。" };
+		}
 		return { text: "收到。" };
 	},
 });
@@ -94,6 +115,7 @@ const shot = async (name) => {
 	console.log(`截图：${name}`);
 };
 const sendState = () => by("send").getAttribute("data-state");
+const opacity = (locator) => locator.evaluate((node) => getComputedStyle(node).opacity);
 const lastStatus = () => page.locator("#timeline .assistant-head .status").last().textContent();
 
 try {
@@ -127,6 +149,47 @@ try {
 	assert.equal(await by("send").isDisabled(), true);
 	results.push("运行中空输入的发送键为停止键（回车不停止），有字时为排队，点停止后这一轮已取消、发送键回到发送");
 
+	// 三、思考与步骤：思考结束折叠为「思考 N 秒」（终态重读历史后仍在）；运行中标题后有走动的计时、只列最近 5 行，结束后列出全部。
+	await by("prompt").fill("请想一想");
+	await by("send").click();
+	const thinking = page.locator("#timeline > .task").last();
+	await thinking.locator('.status[data-state="succeeded"]').waitFor({ timeout: 60000 });
+	await setTimeout(1500);
+	const thoughtLabel = await thinking.locator(".step-label").first().textContent();
+	assert.match(thoughtLabel, /^思考 \d+ 秒$/);
+	await by("prompt").fill("请多走几步");
+	await by("send").click();
+	const walking = page.locator("#timeline > .task").last();
+	await walking.locator(".step-more").waitFor({ timeout: 60000 });
+	assert.equal(await walking.locator(".step-list > ol > li").count(), 6);
+	const clock = walking.locator(".step-clock");
+	const before = await clock.textContent();
+	await setTimeout(2200);
+	assert.match(await clock.textContent(), /^· \d+ 秒$/);
+	assert.notEqual(await clock.textContent(), before);
+	await shot("steps-running");
+	await walking.locator('.status[data-state="succeeded"]').waitFor({ timeout: 60000 });
+	assert.equal(await clock.textContent(), "");
+	assert.equal(await walking.locator(".step-more").count(), 0);
+	assert.equal(await walking.locator(".step-list > ol > li").count(), 7);
+	results.push(
+		`思考结束显示「${thoughtLabel}」；运行中标题后计时每秒走动、只列最近 5 行并注明前面还有几项，结束后列出全部 7 行`,
+	);
+
+	// 四、消息操作：旧轮次的复制等按钮悬停这条回复时才出现，最后一轮常显。
+	await page.mouse.move(2, 2);
+	const turns = page.locator("#timeline > .task");
+	const older = turns.nth((await turns.count()) - 2);
+	await until(
+		async () => (await opacity(older.locator(".assistant-head .copy-reply"))) === "0",
+		"旧轮次的复制按钮平时隐藏",
+	);
+	assert.equal(await opacity(walking.locator(".assistant-head .copy-reply")), "1");
+	await older.locator(".assistant-message").hover();
+	await until(async () => (await opacity(older.locator(".assistant-head .copy-reply"))) === "1", "悬停后出现复制按钮");
+	await shot("actions-hover");
+	results.push("旧轮次回复的复制按钮平时透明、悬停这条回复时出现，最后一轮常显");
+
 	// 二、草稿：正式会话与新会话各留一段，关窗后重启仍在（新会话的草稿不等防抖，关窗前立即写入）。
 	await by("prompt").fill("会话里没发的草稿");
 	await setTimeout(600);
@@ -145,6 +208,13 @@ try {
 	await shot("draft-restored");
 	await page.locator("#sessions .session-row", { hasText: "体验项会话" }).first().click();
 	await until(async () => (await by("prompt").inputValue()) === "会话里没发的草稿", "会话草稿跨重启保留");
+	// 思考时长只在本次运行里有：重启后同一段只写「思考」。
+	await until(
+		async () =>
+			(await page.locator("#timeline > .task", { hasText: "请想一想" }).locator(".step-label").first().textContent()) ===
+			"思考",
+		"重启后思考段不带秒数",
+	);
 	// 发出后草稿清掉，再次重启不再出现。
 	await by("prompt").fill("草稿发出");
 	await by("send").click();

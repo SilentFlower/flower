@@ -1371,16 +1371,75 @@ window.agentUI = (() => {
 	const stepProgress = (step) =>
 		`${(toolActions[step.toolName] ?? otherAction)[step.endedAt ? 1 : 0]} ${targetName(step)}`.trim();
 
-	/** 渲染工具步骤与思考：运行中展开显示当前动作，结束后折叠为耗时与动作计数。@returns {object} 节点与更新接口 */
+	// 运行中展开区最多列出的行数（只裁展示，计数、合并与思考的位置仍按全部步骤）。
+	const recentRows = 5;
+	// 运行中的步骤计时：共用一个每秒计时器，只刷新显示在页面上的；移出页面或藏起（群聊、右栏、管理页盖住会话）即注销，
+	// 藏起期间可能收不到终态，不留着空转；重新显示时视图重绘（update）再登记。没有登记项时停掉。
+	const clocks = new Set();
+	let clockTimer = 0;
+
+	/** 每秒刷新一次显示中的计时。@returns {void} */
+	function tickClocks() {
+		for (const clock of clocks) {
+			if (clock.node.isConnected && clock.node.getClientRects().length) clock.show();
+			else clocks.delete(clock);
+		}
+		if (!clocks.size) {
+			clearInterval(clockTimer);
+			clockTimer = 0;
+		}
+	}
+
+	/**
+	 * 登记或注销一个计时。
+	 * @param {{node: HTMLElement, show: () => void}} clock 计时所在节点与刷新函数
+	 * @param {boolean} on 是否在运行
+	 * @returns {void}
+	 */
+	function watchClock(clock, on) {
+		if (on) clocks.add(clock);
+		else clocks.delete(clock);
+		if (clocks.size && !clockTimer) clockTimer = setInterval(tickClocks, 1000);
+		else if (!clocks.size && clockTimer) {
+			clearInterval(clockTimer);
+			clockTimer = 0;
+		}
+	}
+
+	/**
+	 * 渲染工具步骤与思考：运行中展开显示当前动作、已用时间与最近几行，结束后折叠为耗时与动作计数。
+	 * @returns {object} 节点与更新接口
+	 */
 	function toolSteps() {
 		const node = element("details", "step-list");
 		node.dataset.part = "step-list";
 		const summary = element("summary");
+		const title = element("span", "step-title");
+		const clock = element("span", "step-clock");
+		summary.append(title, clock);
 		const list = element("ol");
 		node.append(summary, list);
 		let previous = "";
 		let active;
+		let since;
 		const expanded = new Set();
+
+		/** 刷新已用时间。@returns {void} */
+		function showClock() {
+			const text = since === undefined ? "" : `· ${duration(Date.now() - since)}`;
+			if (clock.textContent !== text) clock.textContent = text;
+		}
+		const ticking = { node, show: showClock };
+		/**
+		 * 运行中每秒只刷新计时文字；结束时注销，节点移出页面或藏起后由共用计时器注销。
+		 * @param {number | undefined} startedAt 本轮开始时刻，不在运行时为空
+		 * @returns {void}
+		 */
+		function runClock(startedAt) {
+			since = startedAt;
+			showClock();
+			watchClock(ticking, since !== undefined);
+		}
 		return {
 			node,
 			/**
@@ -1392,7 +1451,10 @@ window.agentUI = (() => {
 			 */
 			update(steps, record, waiting) {
 				const thoughts = record.thoughts ?? [];
-				// 思考原文可能很长，只用段数与末段长度判断是否变化。
+				const running = activeStatuses.has(record.status);
+				// 计时在判断是否重绘之前处理：视图移出页面后计时已停，重新挂上时即使内容没变也要接着走。
+				runClock(running && record.startedAt ? record.startedAt : undefined);
+				// 思考原文可能很长，只用段数、末段长度与各段时长判断是否变化。
 				const key = JSON.stringify([
 					steps,
 					record.status,
@@ -1401,18 +1463,18 @@ window.agentUI = (() => {
 					waiting,
 					thoughts.length,
 					thoughts.at(-1)?.text.length,
+					thoughts.map(({ ms }) => ms ?? 0),
 				]);
 				if (previous === key) return;
 				previous = key;
 				node.hidden = steps.length === 0 && thoughts.length === 0;
-				const running = activeStatuses.has(record.status);
 				// 只在运行与结束之间切换时改变展开状态，保留用户手动展开或收起的选择。
 				if (active !== running) node.open = running;
 				active = running;
 				const current = steps.findLast(({ endedAt }) => !endedAt);
 				if (running) {
 					const [doing] = toolActions[current?.toolName] ?? otherAction;
-					summary.textContent = current
+					title.textContent = current
 						? `${doing} ${targetName(current)}`.trim()
 						: (waiting ?? (steps.length ? `已执行 ${steps.length} 步` : `思考 ${thoughts.length} 段`));
 				} else {
@@ -1420,17 +1482,22 @@ window.agentUI = (() => {
 					const spent = record.startedAt && record.endedAt ? ` ${duration(record.endedAt - record.startedAt)}` : "";
 					const label = ending.endsWith("耗时") && !spent ? ending.slice(0, -3) : `${ending}${spent}`;
 					const counts = [stepCounts(steps), thoughts.length ? `思考 ${thoughts.length} 段` : ""];
-					summary.textContent = `${label} · ${counts.filter(Boolean).join("、")}`;
+					title.textContent = `${label} · ${counts.filter(Boolean).join("、")}`;
 				}
+				const rows = timeline(steps, thoughts, record.steps ?? steps, running);
+				const skipped = running ? Math.max(0, rows.length - recentRows) : 0;
 				list.replaceChildren(
-					...timeline(steps, thoughts, record.steps ?? steps, running).map((item, index) => {
+					...(skipped ? [element("li", "step-more", `前面还有 ${skipped} 项，结束后可查看全部`)] : []),
+					...rows.slice(skipped).map((item, offset) => {
+						const index = skipped + offset;
 						const line = element("li");
 						if (item.thought) {
-							// 思考：标题一行预览，展开看原文。
+							// 思考：标题写用了多久（本次运行里记下的；重启或重读旧会话时没有），一行预览，展开看原文。
 							line.dataset.state = "thought";
 							const body = element("div", "step-thought-text", item.thought.text);
 							const preview = item.thought.text.replace(/\s+/g, " ").slice(0, 200);
-							line.append(fold(index, [element("span", "step-label", "思考"), element("span", "step-what", preview)], body));
+							const label = item.thought.ms ? `思考 ${duration(item.thought.ms)}` : "思考";
+							line.append(fold(index, [element("span", "step-label", label), element("span", "step-what", preview)], body));
 							return line;
 						}
 						const [doing, done, action, unit = "项"] = toolActions[item.toolName] ?? otherAction;

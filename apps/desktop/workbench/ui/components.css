@@ -548,6 +548,18 @@
 	width: 15px;
 	height: 15px;
 }
+/* 助手消息的复制、修订与重新回答在悬停或键盘聚焦这条回复时出现，与提问的复制按钮一致；最后一轮（含运行中）常显。
+   只改透明度：不改顺序与占位（靠右对齐依赖兄弟选择器），隐藏时仍可用键盘聚焦。 */
+.assistant-head :is(.copy-reply, .tier3-revise-turn, .regenerate-turn) {
+	transition: opacity var(--motion-fast) ease;
+}
+#timeline
+	> .task:not(:last-child)
+	.assistant-message:not(:hover, :focus-within)
+	.assistant-head
+	:is(.copy-reply, .tier3-revise-turn, .regenerate-turn) {
+	opacity: 0;
+}
 /* 提问的复制按钮在悬停或键盘聚焦时出现，避免每条提问常驻图标。 */
 .user-message {
 	position: relative;
@@ -787,6 +799,14 @@
 .step-list > summary:focus-visible {
 	outline: 2px solid var(--focus);
 	outline-offset: 2px;
+}
+/* 运行中标题后的已用时间：每秒只刷新这一段，数字等宽避免抖动。 */
+.step-list .step-clock {
+	flex: none;
+	font-variant-numeric: tabular-nums;
+}
+.step-list .step-clock:empty {
+	display: none;
 }
 .step-list ol {
 	margin: 4px 0 2px 4px;
