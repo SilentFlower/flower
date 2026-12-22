@@ -72,6 +72,7 @@ export function createContextWindow(stream, initial?: ContextCheckpoint, policy?
 - 触发线：`limit = budgets(model).input` 是硬上限。`auto` 且比例合法时 `trigger = min(limit, floor(window × threshold))`，否则 `trigger = limit`。`size <= trigger` 原样发送；超出时压缩，目标 `floor(min(limit, trigger × 0.92))`，压缩后仍按 `limit` 校验。
 - 阈值触发（`size <= limit`）而 `chooseCut` 找不到切点（小窗口、系统提示占比大）时照常发送，不因设置让本来放得下的请求失败。
 - `auto === false`：`size <= limit` 原样发送；超出 `limit`，或服务报告上下文超长，都以 `ContextWindowError(CONTEXT_FULL_MESSAGE)` 失败，不发摘要请求、不强制压缩。失败说明经 `projection.failure()` 写入 `record.failure.message`。
+- Desktop 网关的请求上限也算「服务报告超长」：一次请求超过 500 条消息或文本超过 1,500,000 字符时 `gateway.mjs` 抛 `code: "context-limit"`，`runtime-host` 回 `overflow`，工作进程以 `exceeds the context window` 结束。工具调用多的长会话因此可能在 token 远未到阈值时就压缩（关闭自动压缩时为「上下文已满」）；上下文圆环只按 token 计，不反映条数。长会话验收要算消息数（每轮 1 条提问 + 1 条回复，每次工具调用再加 2 条）。
 - `describeFailure`：运行以 `stopReason === "error"` 结束、且不是上下文窗口错误时调用；返回值去掉首尾空白后截断到 200 字符，作为 `RuntimeError("agent-error", text)` 写入请求记录与终态事件。抛错、非字符串、空串时为默认「模型运行失败」。上下文窗口错误优先于钩子。
 - 不新增事件种类，不新增 `RequestRecord` 字段；宿主从失败说明推导的展示标记（如 Desktop 的 `contextFull`）在读取时计算，不写回快照。
 
