@@ -51,7 +51,9 @@
 	/* 卡片、输入框不用阴影，只有悬浮在内容上的菜单、弹窗与提示带一层轻阴影。 */
 	--shadow: none;
 	--shadow-float: 0 12px 32px rgb(0 0 0 / 12%);
-	/* 代码区在浅色与深色主题下都是墨色，代码块内按深色取高亮配色。 */
+	/* 代码区在浅色与深色主题下都是墨色，代码块内按深色取高亮配色。
+	   --code-scheme 是代码区的深浅（dark 或 light）：代码高亮、终端 16 色与源码查看器按它取配色，改浅色代码底时一起改成 light。 */
+	--code-scheme: dark;
 	--code-bg: #1c1e23;
 	--code-ink: #e6e8ed;
 	--code-line: #2d3038;
@@ -80,11 +82,13 @@
 	--control-m: 28px;
 	--control-l: 32px;
 	--field-height: 38px;
-	/* 布局：侧栏位置（left 或 right）、侧栏宽度上下限（随窗口宽度在两者之间）与消息栏宽度。 */
+	/* 布局：侧栏位置（left 或 right）、侧栏宽度上下限（随窗口宽度在两者之间）、消息栏宽度与回复操作的位置。 */
 	--layout-sidebar-side: left;
 	--layout-sidebar-min: 180px;
 	--layout-sidebar-max: 260px;
 	--layout-thread-width: 914px;
+	/* 回复的复制、重新回答等操作放在消息头（top）还是回复末尾（bottom）。 */
+	--layout-message-actions: top;
 	/* 组件：缺省都引用上面的语义层，皮肤可单独改某个部件。窗口背景图须配合半透明的侧栏与会话区底色才看得见。 */
 	--app-wallpaper: none;
 	--sidebar-bg: var(--sidebar);

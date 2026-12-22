@@ -5,7 +5,7 @@
 ### 1. Scope / Trigger
 
 - 触发：改动 `ui/tokens.css`、`ui/theme.css` 的变量，`ui/kernel/tokens.js`、`ui/kernel/markers.js` 的清单，任何样式表里的字号、圆角、颜色、动效时长、按钮高度，菜单容器或条目样式，危险操作按钮，或给界面新增区域、部件。
-- 为什么要 code-spec：这两份清单是插件与皮肤的公开接口（插件设计 D9，UI 调整第 1a 步），改名或删除会让已有皮肤失效；样式里重新写死数值会让皮肤改不动。决定见 `.trellis/tasks/12-21-desktop-ui-pass/design.md` 第 3.1–3.4 节与第 8 节。
+- 为什么要 code-spec：这两份清单是插件与皮肤的公开接口（插件设计 D9，UI 调整第 1a 步），改名或删除会让已有皮肤失效；样式里重新写死数值会让皮肤改不动。决定见 `.trellis/tasks/archive/2026-12/12-21-desktop-ui-pass/design.md` 第 3.1–3.4 节与第 8 节。
 
 ### 2. Signatures
 
@@ -17,12 +17,15 @@ flowerUI.button(text, click, "quiet danger") // variant 里的 danger 不作类�
 
 ### 3. Contracts
 
-- 变量分刻度（字号 `--text-2xs…2xl`、圆角 `--radius-s/m/l/xl/full`、控件高度 `--control-s/m/l` 即 24/28/32、`--field-height`、动效 `--motion-*`）、语义（颜色、字体、阴影）、布局（`--layout-sidebar-min/max`、`--layout-thread-width`）与组件（侧栏、标题栏、会话行、输入框、用户消息、按钮、菜单）四类；组件变量缺省引用语义层。深色只在 `ui/theme.css` 覆盖清单内的语义变量。`--titlebar-height`、`--brand-end` 是内部变量，不进清单。
+- 变量分刻度（字号 `--text-2xs…2xl`、圆角 `--radius-s/m/l/xl/full`、控件高度 `--control-s/m/l` 即 24/28/32、`--field-height`、动效 `--motion-*`）、语义（颜色、字体、阴影）、布局（`--layout-sidebar-min/max`、`--layout-thread-width`、`--layout-message-actions`）与组件（侧栏、标题栏、会话行、输入框、用户消息、按钮、菜单）四类；组件变量缺省引用语义层。深色只在 `ui/theme.css` 覆盖清单内的语义变量。`--titlebar-height`、`--brand-end` 是内部变量，不进清单。
+- 代码区深浅 `--code-scheme`（默认 `dark`）：代码块与外观预览的 `color-scheme` 取它，`code-highlight.css` 的 `light-dark()` 随之取色；终端 16 色（`native-panels.js`）与源码查看器（`code-viewer.js` 的 Monaco 基底与语法色）也按它取深色或浅色一组。新增读 `--code-*` 的原生视图要一并按它取色。皮肤把 `--code-bg` 改浅时必须同时设 `light`。
+- 布局开关变量（`--layout-sidebar-side`、`--layout-message-actions`）的样式只写在 `@container style(--变量: 值)` 里，放在被覆盖规则所在文件的末尾。`--layout-message-actions: bottom` 让消息头不成盒（`display: contents`），回复操作按 DOM 顺序（与键盘顺序一致）连同用量排到回复末尾，并总是另起一行（插话刚送达、正文未到时也不挤进气泡那行）；插话气泡仍收窄靠右。用量明细向上浮出（向下会把最后一轮的滚动区撑出空白），悬停或聚焦时 `agent.js` 量到滚动区顶部放不下就标 `data-below` 改向下。只改排列，DOM 与读屏顺序不变。
+- 组件变量要真能调动：内边距不能把变量撑住（会话行上下只留 2px，行高由 `--session-row-height` 决定）；打了公开标记的元素，内核样式不用 ID 选择器，否则皮肤样式表压不过。
 - 样式表不写死颜色、18px 以下字号、4/6/8/12px 与药丸圆角：一律用变量（推理花瓣装饰、PDF 白纸、`code-highlight.css` 与两个独立内嵌页除外）。间距不变量化，疏密靠组件变量（会话行、菜单条目、控件高度）。
 - 按钮类控件高度只用三档 `--control-*`；整行、头像、输入框与工具条不套这三档。
 - 危险操作只认 `data-tone="danger"`：实心确认按钮是 `.primary[data-tone="danger"]`，其余按钮与菜单项只改文字色。不再新增 `danger-*` 类名。
 - 弹出菜单容器一律带 `data-region="menu"`，外框与条目尺寸只由 `components.css` 的统一规则和 `--menu-*` 决定；各菜单只写自己的定位、宽度与条目内部排布。多行条目（如 Git 仓库）可保留更高的最小高度并注明。新菜单若写在 `index.html` 之外（如 `flowerSelect`），生成时设 `dataset.region = "menu"`。
-- 标记打在语义对应的元素上：消息带 `data-role="user|assistant"`，输入框按钮与右栏页签带 `data-id`。消息操作按钮直接在消息头里，不另加容器（右对齐依赖兄弟选择器）。
+- 标记打在语义对应的元素上：消息带 `data-role="user|assistant"`，输入框按钮与右栏页签带 `data-id`。消息操作按钮直接在消息头里，不另加容器（右对齐依赖兄弟选择器）。署名外壳是 `message-author`、状态是 `message-status`，插话后的每段回复也是 `message-body`。
 - 品牌：产品名与短名只写在 `ui/kernel/brand.js`（`window.flowerBrand`）与 Main 的 `brand.mjs`，两端一致。系统层面（窗口标题、托盘两项、系统通知、诊断信息、导出与分享图的抬头、版本行）用产品名，界面里的称呼与署名用短名，首页字标是短名的大写图形、读屏读短名。可执行文件名、更新渠道、MCP 客户端名、运行时服务名、Git 记录这些外部认的标识不随品牌变；界面说明里顺带提到短名的句子不改成模板。
 
 ### 4. Validation & Error Matrix
@@ -34,6 +37,7 @@ flowerUI.button(text, click, "quiet danger") // variant 里的 danger 不作类�
 | 样式表写死颜色、小字号或常用圆角 | 同上，列出文件、选择器与声明 |
 | 静态区域或部件标记从 `index.html` 消失，或生成代码不再打动态标记 | 同上 |
 | 动态标记打错节点 | `verify-ui-screens-windows.mjs` 在真实页面上核对会话行、消息、消息头、正文、步骤与思考 |
+| 皮肤样式表用了类名、ID、非公开属性或清单外的标记与变量 | `testing/skins.test.mjs` 失败 |
 
 ### 5. Good / Base / Bad Cases
 
@@ -73,6 +77,9 @@ flower.setWindowTheme({ mode, scheme, skin, background: "#rrggbb", symbol: "#rrg
 - 原生视图不读 `<html>` 属性变化，只听 `flower-theme`：终端与代码查看器重取 `--code-*`，右栏浏览器重算边界（侧栏换边时尺寸不变、只换位置）。
 - 侧栏换边只认 `--layout-sidebar-side: right`，样式写在 `@container style(--layout-sidebar-side: right)` 里、放在被覆盖规则所在文件的末尾；脚本里与面板位置有关的计算按元素自身的边缘算，不假定侧栏在左或面板贴窗口右缘。
 - 图标只换精灵里已有的 `<symbol>`；SVG 须声明命名空间与 `viewBox`，只收纯图形元素，拒绝事件属性、`style` 属性与外链。模型厂商图标不在其中。
+- 皮肤样式表只按 `data-region`、`data-part`、`data-role`、`data-id` 与元素名选元素，深浅差异用 `:root[data-scheme="dark"]`；要盖过内置规则靠加长公开标记的选择器，不用内部类名。皮肤自己写数值不受「不写死」规则约束。
+- 外观页「皮肤」列出 `flowerTheme.skins`，点选即 `use`。`use` 会同步重绘并派发 `flower-theme`，所以单选框只在皮肤清单变化时重建，当前皮肤变化只改勾选（键盘在组内切换不丢焦点）；外观页开着时当前皮肤变化（含样式表加载失败、停用插件回落），三种颜色的草稿换成新皮肤下的取值并清掉换肤提示，离开时不会把旧皮肤的颜色补存成改动；页面关着时只改勾选，不拿可能过期的草稿去预览（否则会把别处改过的深浅改回去）。「恢复默认」只清颜色改动，不换皮肤。
+- 内置示例皮肤在 `ui/plugins/skins/`（可停用）：清朗、暖纸、紧凑，用作接口的回归样本；界面上不出现第三方名称与标志。
 
 ### 4. Validation & Error Matrix
 
@@ -90,3 +97,5 @@ flower.setWindowTheme({ mode, scheme, skin, background: "#rrggbb", symbol: "#rrg
 - `testing/theme.test.mjs`：迁移、层叠、种子色与改动保留、对比度参照、快照首帧与回落、窗口外观去重、图标校验与恢复。
 - `testing/window-state.test.mjs`、`testing/window-theme-desktop.test.mjs`：窗口外观校验、分组记录与下次创建窗口取值。
 - `testing/verify-ui-theme-windows.mjs`：测试皮肤经初始化脚本登记，实机验变量与样式表、首帧、窗口底色、图标、侧栏在右时的右栏停靠、拖宽、放大、浏览器视图位置、设置页与窄窗、两款深色皮肤互切、回落。Flower 外观不变由 `verify-ui-screens-windows.mjs` 前后对照。
+- `testing/skins.test.mjs`：示例皮肤的变量与样式表只用公开接口、无第三方名称，外观页皮肤选项的切换、注销与回落。
+- `testing/verify-ui-skins-windows.mjs`：外观页选皮肤、三款皮肤在真实页面上的排布与配色（含源码查看器跟随代码区深浅）、两款深色互切、首帧、停用插件与重启回落。改了公开变量或标记时，用 `verify-ui-screens-windows.mjs <EXE> <目录> <Playwright> <皮肤 id>` 把三款整套截图看一遍。

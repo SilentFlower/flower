@@ -155,36 +155,64 @@
 		const textError = (error) =>
 			error?.message?.replace(/^Error invoking remote method '[^']+': Error: /, "") || "无法完成这项操作。";
 
-		/** 终端在两种主题下都是墨色底，16 色取与代码高亮相同的深色配色。@returns {object} xterm 主题 */
+		/**
+		 * 终端底色与文字取代码区变量，16 色按代码区深浅（--code-scheme）取与代码高亮相同的深色或浅色配色。
+		 * 浅色代码区的「黑」「白」互换角色：黑用正文色，白用浅灰，免得黑字落在同色底上看不见。
+		 * @returns {object} xterm 主题
+		 */
 		function terminalPalette() {
 			const css = getComputedStyle(surface);
 			const sample = (name, fallback) => css.getPropertyValue(name).trim() || fallback;
-			const background = sample("--code-bg", "#1c1e23");
+			const light = sample("--code-scheme", "dark") === "light";
+			const background = sample("--code-bg", light ? "#f6f8fa" : "#1c1e23");
+			const foreground = sample("--code-ink", light ? "#24292f" : "#e6e8ed");
+			const shade = light ? "0 0 0" : "255 255 255";
 			return {
 				background,
-				foreground: sample("--code-ink", "#e6e8ed"),
-				cursor: sample("--code-ink", "#e6e8ed"),
+				foreground,
+				cursor: foreground,
 				cursorAccent: background,
-				selectionBackground: "#3a4252",
-				scrollbarSliderBackground: "rgb(255 255 255 / 10%)",
-				scrollbarSliderHoverBackground: "rgb(255 255 255 / 18%)",
-				scrollbarSliderActiveBackground: "rgb(255 255 255 / 24%)",
-				black: background,
-				red: "#ff7b72",
-				green: "#7ee787",
-				yellow: "#e3b341",
-				blue: "#79c0ff",
-				magenta: "#d2a8ff",
-				cyan: "#76e3ea",
-				white: "#c9ccd3",
-				brightBlack: "#8b949e",
-				brightRed: "#ffa198",
-				brightGreen: "#aff5b4",
-				brightYellow: "#f2cc60",
-				brightBlue: "#a5d6ff",
-				brightMagenta: "#e2c5ff",
-				brightCyan: "#b3f0ff",
-				brightWhite: "#f0f2f5",
+				selectionBackground: light ? "#c8d7f0" : "#3a4252",
+				scrollbarSliderBackground: `rgb(${shade} / 10%)`,
+				scrollbarSliderHoverBackground: `rgb(${shade} / 18%)`,
+				scrollbarSliderActiveBackground: `rgb(${shade} / 24%)`,
+				...(light
+					? {
+							black: foreground,
+							red: "#cf222e",
+							green: "#116329",
+							yellow: "#7d4e00",
+							blue: "#0969da",
+							magenta: "#8250df",
+							cyan: "#1b7c83",
+							white: "#6e7781",
+							brightBlack: "#57606a",
+							brightRed: "#a40e26",
+							brightGreen: "#1a7f37",
+							brightYellow: "#633c01",
+							brightBlue: "#218bff",
+							brightMagenta: "#a475f9",
+							brightCyan: "#3192aa",
+							brightWhite: "#8c959f",
+						}
+					: {
+							black: background,
+							red: "#ff7b72",
+							green: "#7ee787",
+							yellow: "#e3b341",
+							blue: "#79c0ff",
+							magenta: "#d2a8ff",
+							cyan: "#76e3ea",
+							white: "#c9ccd3",
+							brightBlack: "#8b949e",
+							brightRed: "#ffa198",
+							brightGreen: "#aff5b4",
+							brightYellow: "#f2cc60",
+							brightBlue: "#a5d6ff",
+							brightMagenta: "#e2c5ff",
+							brightCyan: "#b3f0ff",
+							brightWhite: "#f0f2f5",
+						}),
 			};
 		}
 

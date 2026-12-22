@@ -16,21 +16,39 @@
 	self.MonacoEnvironment = {
 		getWorkerUrl: (_module, label) => `${vs}/assets/${workers[label] ?? "editor.worker-Dpo8bqBT.js"}`,
 	};
-	// 语法色与 ui/code-highlight.css 的深色取值一致；代码区在两种主题下都是墨色。
-	const syntax = [
-		{ token: "comment", foreground: "8b949e" },
-		{ token: "keyword", foreground: "ff7b72" },
-		{ token: "string", foreground: "a5d6ff" },
-		{ token: "number", foreground: "79c0ff" },
-		{ token: "regexp", foreground: "a5d6ff" },
-		{ token: "type", foreground: "ffa657" },
-		{ token: "tag", foreground: "7ee787" },
-		{ token: "attribute.name", foreground: "79c0ff" },
-		{ token: "attribute.value", foreground: "a5d6ff" },
-		{ token: "delimiter", foreground: "c9ccd3" },
-		{ token: "variable.predefined", foreground: "ffa657" },
-		{ token: "predefined", foreground: "d2a8ff" },
-	];
+	// 语法色与 ui/code-highlight.css 一致，按代码区深浅（父页面的 --code-scheme，默认深色）取深色或浅色一组。
+	const syntax = Object.fromEntries(
+		Object.entries({
+			dark: [
+				["comment", "8b949e"],
+				["keyword", "ff7b72"],
+				["string", "a5d6ff"],
+				["number", "79c0ff"],
+				["regexp", "a5d6ff"],
+				["type", "ffa657"],
+				["tag", "7ee787"],
+				["attribute.name", "79c0ff"],
+				["attribute.value", "a5d6ff"],
+				["delimiter", "c9ccd3"],
+				["variable.predefined", "ffa657"],
+				["predefined", "d2a8ff"],
+			],
+			light: [
+				["comment", "57606a"],
+				["keyword", "cf222e"],
+				["string", "0a3069"],
+				["number", "0550ae"],
+				["regexp", "0a3069"],
+				["type", "953800"],
+				["tag", "116329"],
+				["attribute.name", "0550ae"],
+				["attribute.value", "0a3069"],
+				["delimiter", "24292f"],
+				["variable.predefined", "953800"],
+				["predefined", "6f42c1"],
+			],
+		}).map(([scheme, rules]) => [scheme, rules.map(([token, foreground]) => ({ token, foreground }))]),
+	);
 	const font = {
 		fontFamily: '"JetBrains Mono", "HarmonyOS Sans SC", Consolas, monospace',
 		fontSize: 12.5,
@@ -57,12 +75,15 @@
 			muted: "#8d929c",
 			accent: "#e4587a",
 		};
+		const light = colors.scheme === "light";
 		document.body.style.setProperty("--viewer-bg", colors.background);
 		if (!monaco) return;
+		// 浅色代码区的行高亮、选区与滚动条改用黑色半透明，深色沿用白色半透明。
+		const shade = light ? "#000000" : "#ffffff";
 		monaco.editor.defineTheme("flower-ink", {
-			base: "vs-dark",
+			base: light ? "vs" : "vs-dark",
 			inherit: true,
-			rules: syntax,
+			rules: syntax[light ? "light" : "dark"],
 			colors: {
 				"editor.background": colors.background,
 				"editor.foreground": colors.foreground,
@@ -71,15 +92,15 @@
 				"editorStickyScroll.background": colors.background,
 				"editorLineNumber.foreground": `${colors.muted}b3`,
 				"editorLineNumber.activeForeground": colors.foreground,
-				"editor.lineHighlightBackground": "#ffffff0a",
+				"editor.lineHighlightBackground": `${shade}0a`,
 				"editor.lineHighlightBorder": "#00000000",
-				"editor.selectionBackground": "#3a4252",
+				"editor.selectionBackground": light ? "#c8d7f0" : "#3a4252",
 				"editorWidget.background": colors.background,
 				"editorWidget.border": colors.line,
 				"input.background": colors.background,
 				focusBorder: colors.accent,
-				"scrollbarSlider.background": "#ffffff1a",
-				"scrollbarSlider.hoverBackground": "#ffffff2e",
+				"scrollbarSlider.background": `${shade}1a`,
+				"scrollbarSlider.hoverBackground": `${shade}2e`,
 				"diffEditor.insertedLineBackground": "#2ea04324",
 				"diffEditor.removedLineBackground": "#f8514926",
 				"diffEditor.insertedTextBackground": "#2ea04355",

@@ -542,7 +542,7 @@
 	font: var(--text-s) / 1.55 var(--mono);
 	white-space: pre-wrap;
 	overflow-wrap: anywhere;
-	color-scheme: dark;
+	color-scheme: var(--code-scheme);
 }
 
 .management-empty > .button {

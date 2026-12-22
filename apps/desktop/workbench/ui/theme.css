@@ -182,6 +182,10 @@
 .settings-segmented input:focus-visible + span {
 	outline: 2px solid var(--focus);
 }
+/* 皮肤可由插件增减，放不下时换行。 */
+.settings-row .theme-skins {
+	flex-wrap: wrap;
+}
 .theme-palette {
 	display: grid;
 	grid-template-columns: repeat(7, 32px);
@@ -331,7 +335,7 @@
 	background: var(--wash);
 }
 .theme-mini-code {
-	color-scheme: dark;
+	color-scheme: var(--code-scheme);
 	margin: 0;
 	padding: 7px 9px;
 	overflow: hidden;

@@ -1,0 +1,29 @@
+/* 「暖纸」皮肤样式表：只按公开的区域、部件标记与元素名选元素（守卫测试 testing/skins.test.mjs 检查），
+   排在全部内置样式表之后；需要盖过内置规则时靠更高的选择器权重，不用内部类名。 */
+
+/* 回复正文与标题用衬线（--display），字号大一点、行距松一点；代码仍按内置规则用等宽。 */
+[data-part="message-body"] {
+	font-family: var(--display);
+	font-size: 15px;
+	line-height: 1.75;
+}
+
+/* 回复不署名，操作已由 --layout-message-actions 排到回复末尾。 */
+[data-part="message-author"] {
+	display: none;
+}
+
+/* 首页字标改用衬线细体。 */
+[data-part="home-title"] {
+	font-family: var(--display);
+	font-weight: 400;
+	letter-spacing: 0;
+}
+
+/* 输入框：白底细边框，一层很淡的暖色阴影。 */
+[data-region="composer"] {
+	box-shadow: 0 2px 12px rgb(60 50 30 / 7%);
+}
+:root[data-scheme="dark"] [data-region="composer"] {
+	box-shadow: none;
+}

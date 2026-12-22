@@ -1,0 +1,67 @@
+/* 「清朗」皮肤样式表：只按公开的区域、部件标记与元素名选元素（守卫测试 testing/skins.test.mjs 检查），
+   排在全部内置样式表之后；需要盖过内置规则时靠更高的选择器权重，不用内部类名。 */
+
+/* 会话区像一张白色卡片：窗口底、标题栏与侧栏同色且不画分隔线，会话区与设置页左上角留大圆角。 */
+[data-region="app"] {
+	background-color: var(--sidebar);
+}
+[data-region="sidebar"] {
+	border-inline-end: 0;
+}
+:is([data-region="main"], [data-region="page"]) {
+	border-top: 0;
+	border-start-start-radius: 20px;
+}
+
+/* 新建会话是一整行居中的描边按钮。 */
+[data-region="sidebar"] [data-part="new-session"] {
+	justify-content: center;
+	border: 1px solid var(--edge);
+	border-radius: var(--radius-l);
+	background: var(--surface);
+}
+[data-region="sidebar"] [data-part="new-session"]:hover:not(:disabled) {
+	background: var(--hover);
+}
+
+/* 回复不署名；状态独占一行，下面一条分隔线（操作已由 --layout-message-actions 排到回复末尾）。 */
+[data-part="message-author"] {
+	display: none;
+}
+[data-part="message"] [data-part="message-status"] {
+	flex: 1 0 auto;
+	padding-bottom: 8px;
+	border-bottom: 1px solid var(--line);
+}
+
+/* 代码块不画边框、圆角更大；表格去掉外框与表头底色，只留横线，铺满消息栏。 */
+[data-part="message"] [data-part="message-body"] div:has(> pre) {
+	border-color: transparent;
+	border-radius: var(--radius-l);
+}
+[data-part="message"] [data-part="message-body"] div:has(> table) {
+	width: auto;
+	border: 0;
+	border-radius: 0;
+}
+[data-part="message-body"] table {
+	width: 100%;
+}
+[data-part="message-body"] th {
+	background: none;
+	font-weight: 500;
+}
+[data-part="message-body"] :is(th, td) {
+	padding: 10px 12px 10px 0;
+}
+[data-part="message-body"] tbody tr:last-child td {
+	border-block-end: 1px solid var(--line);
+}
+
+/* 输入框浮在会话区上：白底大圆角，一层很淡的阴影。 */
+[data-region="composer"] {
+	box-shadow: 0 6px 24px rgb(15 23 42 / 6%);
+}
+:root[data-scheme="dark"] [data-region="composer"] {
+	box-shadow: none;
+}

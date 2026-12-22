@@ -1050,7 +1050,8 @@ body:has(#web-mode-picker:popover-open) .web-mode-choice {
 	min-height: 0;
 	min-width: 0;
 }
-#new-session {
+/* 用类名而不用 ID：皮肤样式表按 [data-part="new-session"] 改它时不必压过 ID 的权重。 */
+.new-thread {
 	flex: none;
 	margin-block: 4px 1px;
 }
@@ -1071,7 +1072,7 @@ body:has(#web-mode-picker:popover-open) .web-mode-choice {
 	margin-bottom: 14px;
 	min-width: 0;
 }
-#new-session {
+.new-thread {
 	display: flex;
 	align-items: center;
 	gap: 9px;
@@ -1081,7 +1082,7 @@ body:has(#web-mode-picker:popover-open) .web-mode-choice {
 	text-align: start;
 	font-size: var(--text-m);
 }
-#new-session .icon {
+.new-thread .icon {
 	width: 16px;
 	height: 16px;
 }

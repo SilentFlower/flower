@@ -5,7 +5,7 @@
 ### 1. Scope / Trigger
 
 - 触发：改动 `style.css` 里 `#timeline > .task` 的 `content-visibility` 规则与例外、`.thread-scroll` 的滚动锚定；`ui/agent.js` 的 `thread`（`update`、`reset`、`reveal`、回到底部）、`scrollToTurn`、`showTurns`、`navigatorView` 的跳转、`selectionActions` 与消息视图 `update`；`renderer.js` 的 `renderRequests`、`renderSoon`；或在每次重绘都会执行的代码里新增 DOM 写入。
-- 为什么要 code-spec：这几处约束从代码一眼看不出来，违背时功能照常，只有在长会话里才会变慢或跳动。现有守卫是 `testing/thread-render.test.mjs` 与 Windows 测量 `testing/verify-long-session-windows.mjs`。决定与测量数据见 `.trellis/tasks/12-22-desktop-long-session/design.md`。
+- 为什么要 code-spec：这几处约束从代码一眼看不出来，违背时功能照常，只有在长会话里才会变慢或跳动。现有守卫是 `testing/thread-render.test.mjs` 与 Windows 测量 `testing/verify-long-session-windows.mjs`。决定与测量数据见 `.trellis/tasks/archive/2026-12/12-22-desktop-long-session/design.md`。
 
 ### 2. Signatures
 

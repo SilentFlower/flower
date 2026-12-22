@@ -8,8 +8,9 @@ import { chooseFolder } from "./workspace-chip.mjs";
 
 // 界面截图对照：同一套固定页面（首页、会话、菜单、右栏、设置各栏、确认框）在浅色与深色下各截一张，
 // 用同一窗口尺寸、同一假模型与工作区，供改动前后的版本逐张比较（如样式收口、换肤）。只截图不断言外观，
-// 结尾断言页面没有脚本错误。用法：verify-ui-screens-windows.mjs <EXE> <新证据目录> <Playwright>
-const [exeArg, evidenceArg, toolingArg] = process.argv.slice(2);
+// 结尾断言页面没有脚本错误。给出皮肤 id 时整套都在该皮肤下截（如示例皮肤与参照截图并排对照）。
+// 用法：verify-ui-screens-windows.mjs <EXE> <新证据目录> <Playwright> [皮肤 id]
+const [exeArg, evidenceArg, toolingArg, skinArg] = process.argv.slice(2);
 assert(
 	process.platform === "win32" && toolingArg,
 	"用法：verify-ui-screens-windows.mjs <EXE> <新证据目录> <Playwright>",
@@ -142,6 +143,7 @@ try {
 		{ expected: profile, folder: workspace },
 	);
 	await until(() => by("prompt").isVisible(), "首页");
+	if (skinArg) await page.evaluate((id) => window.flowerTheme.use(id), skinArg);
 	await scheme("light");
 	await shot("home-light");
 

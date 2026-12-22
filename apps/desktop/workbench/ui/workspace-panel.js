@@ -263,11 +263,12 @@
 		let wrapCode = false;
 		let sideBySide = false;
 
-		/** 代码区配色取自墨刻 token，两种主题下都是墨色。@returns {object} 查看页主题色 */
+		/** 代码区配色取自墨刻 token，默认两种主题下都是墨色；scheme 为代码区深浅。@returns {object} 查看页主题色 */
 		function codeColors() {
 			const css = getComputedStyle(document.documentElement);
 			const read = (name) => css.getPropertyValue(name).trim();
 			return {
+				scheme: read("--code-scheme") === "light" ? "light" : "dark",
 				background: read("--code-bg"),
 				foreground: read("--code-ink"),
 				line: read("--code-line"),

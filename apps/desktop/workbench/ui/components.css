@@ -78,12 +78,13 @@
 	color: var(--danger);
 }
 
+/* 行高由 --session-row-height 决定，上下内边距只留 2px，皮肤调矮会话行时不被内边距撑住。 */
 .session-row {
 	display: flex;
 	align-items: center;
 	gap: 9px;
 	width: 100%;
-	padding: 4px 8px;
+	padding: 2px 8px;
 	min-height: var(--session-row-height);
 	text-align: left;
 	font-size: var(--text-m);
@@ -694,10 +695,10 @@
 .markdown-reply :is(pre, .markdown-table-scroll) {
 	overflow: auto;
 }
-/* 代码块：两种主题下都是墨色。color-scheme 设为深色，code-highlight.css 的 light-dark() 在块内取深色配色。
+/* 代码块：两种主题下都是墨色。color-scheme 取代码区深浅（默认深色），code-highlight.css 的 light-dark() 在块内按它取配色。
    常驻标题栏显示语言并提供复制，代码区不换行、横向滚动。 */
 .markdown-reply .code-block {
-	color-scheme: dark;
+	color-scheme: var(--code-scheme);
 	border-color: var(--code-line);
 	background: var(--code-bg);
 	color: var(--code-ink);
@@ -1197,4 +1198,42 @@ li[data-state="thought"] > .step-group[open] > summary .step-what {
 	padding: var(--menu-item-padding);
 	border-radius: var(--menu-item-radius);
 	font-size: var(--text-m);
+}
+
+/* 回复操作放在回复末尾（--layout-message-actions: bottom）：消息头不再成盒，署名与状态留在第一行，
+   取消、重试、重新回答、修订与复制按原顺序（与键盘顺序一致）连同本轮用量排到最后一行，其余部分各占一整行。
+   只改排列不改 DOM，读屏顺序不变；选择器要盖过上面按兄弟关系右对齐的规则。 */
+@container style(--layout-message-actions: bottom) {
+	.assistant-message {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 9px 6px;
+	}
+	.assistant-message > * {
+		flex: 1 0 100%;
+		min-width: 0;
+	}
+	.assistant-head {
+		display: contents;
+	}
+	.assistant-message
+		.assistant-head
+		> .button:is(.copy-reply, .regenerate-turn, .tier3-revise-turn, .retry-task, .cancel-task) {
+		order: 1;
+		margin-inline-start: 0;
+	}
+	.assistant-head > .turn-usage {
+		order: 2;
+	}
+	/* 插话气泡在回复里仍按内容收窄、靠右。 */
+	.assistant-message > .steer-message {
+		flex: 0 1 auto;
+		margin-inline-start: auto;
+	}
+	/* 操作总是另起一行：插话刚送达、后面的正文还没到时，也不挤进气泡那一行。 */
+	.assistant-message::after {
+		content: "";
+		flex: 1 0 100%;
+	}
 }

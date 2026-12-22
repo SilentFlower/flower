@@ -1768,6 +1768,7 @@ window.agentUI = (() => {
 		const head = element("header", "assistant-head");
 		head.dataset.part = "message-header";
 		const status = element("span", "status");
+		status.dataset.part = "message-status";
 		status.setAttribute("role", "status");
 		// 本轮用量：状态后常显总 tokens 与费用，悬停或键盘聚焦时浮出明细。
 		const usage = element("span", "turn-usage");
@@ -1779,6 +1780,16 @@ window.agentUI = (() => {
 		usageTotal.setAttribute("aria-describedby", usageCard.id);
 		usage.append(usageTotal, usageCard);
 		usage.hidden = true;
+		// 回复操作排到回复末尾时明细向上浮出；上方到滚动区顶部放不下（如首轮的短回复）就改向下，免得被裁掉。
+		const placeUsage = () => {
+			let scroller = usage.parentElement;
+			while (scroller && !/auto|scroll/.test(getComputedStyle(scroller).overflowY)) scroller = scroller.parentElement;
+			if (!scroller) return;
+			const room = usage.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
+			usage.toggleAttribute("data-below", room < usageCard.offsetHeight + 8);
+		};
+		usage.addEventListener("pointerenter", placeUsage);
+		usage.addEventListener("focusin", placeUsage);
 		let usageKey;
 		let record;
 		const cancel = button("取消任务", () => actions.cancel(id, record.runId), "quiet cancel-task");
@@ -1801,6 +1812,7 @@ window.agentUI = (() => {
 		const edit = button("编辑", () => actions.edit(id), "quiet retry-task");
 		// 伙伴对话的回复以伙伴的头像和名字署名。署名可由插件替换（ctx.views.replace 的 message-header），外壳不参与排版。
 		const signature = element("span", "message-author");
+		signature.dataset.part = "message-author";
 		let shownAuthor;
 		let signatureKey;
 		/**
@@ -1856,6 +1868,7 @@ window.agentUI = (() => {
 				const chooseSteer = shareCheckbox("steer", index, `选择第 ${index + 1} 条插话`);
 				bubble.append(element("span", "steer-label", "插话"), words, files, chooseSteer);
 				const body = element("div", "message-text markdown-reply");
+				body.dataset.part = "message-body";
 				const view = window.flowerMarkdown.view(body, actions.openLink, actions.paths);
 				const response = element("div", "tier3-share-piece");
 				const chooseReply = shareCheckbox("reply", index + 1, `选择第 ${index + 1} 条插话后的回复`);

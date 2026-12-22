@@ -224,8 +224,11 @@ try {
 	await page.addInitScript(trap, skins);
 	await page.reload();
 	await until(() => by("prompt").isVisible(), "重新加载后的首页");
+	// 内置示例皮肤插件另外登记了三款，这里只核对 Flower 与测试皮肤。
 	assert.deepEqual(
-		(await page.evaluate(() => window.flowerTheme.skins)).map(({ id }) => id),
+		(await page.evaluate(() => window.flowerTheme.skins))
+			.map(({ id }) => id)
+			.filter((id) => id === "flower" || id.startsWith("qa-")),
 		["flower", "qa-right", "qa-night", "qa-broken"],
 	);
 	await use("qa-right");
