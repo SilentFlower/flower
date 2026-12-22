@@ -50,7 +50,15 @@ test("按平台写出显示按键与 aria-keyshortcuts，清单覆盖全部动�
 	const { keys, table } = load();
 	// vm 中创建的数组与对象原型不同，比较前复制到当前环境。
 	const plain = (value) => JSON.parse(JSON.stringify(value));
-	assert.deepEqual(plain(table.map(({ action }) => action)), ["new", "sidebar", "panel", "search", "settings", "help"]);
+	assert.deepEqual(plain(table.map(({ action }) => action)), [
+		"new",
+		"sidebar",
+		"panel",
+		"search",
+		"settings",
+		"help",
+		"switch-session",
+	]);
 	assert.deepEqual(plain(keys("new", false)), { keys: ["Ctrl", "N"], aria: "Control+N" });
 	assert.deepEqual(plain(keys("help", true)), { keys: ["⌘", "/"], aria: "Meta+/" });
 	assert.deepEqual(plain(keys("settings", false).keys), ["Ctrl", ","]);
@@ -96,6 +104,7 @@ test("快捷键清单分「全局」「输入框」「右栏」三组，按平�
 		const combos = (group, label) =>
 			listed.find((entry) => entry.group === group).items.find((item) => item.label === label).combos;
 		assert.deepEqual(combos("全局", "打开设置"), [[mac ? "⌘" : "Ctrl", ","]]);
+		assert.deepEqual(combos("全局", "切到侧栏第 1～9 个会话（按住片刻显示序号）"), [[mac ? "⌘" : "Ctrl", "1…9"]]);
 		assert.deepEqual(combos("输入框", "发送"), [["Enter"]]);
 		assert.deepEqual(combos("输入框", "调整排队消息的顺序"), [
 			[mac ? "⌥" : "Alt", "↑"],
@@ -104,4 +113,28 @@ test("快捷键清单分「全局」「输入框」「右栏」三组，按平�
 		assert.deepEqual(combos("右栏", "提交 Git 变更"), [mac ? ["⌘", "Return"] : ["Ctrl", "Enter"]]);
 		assert.deepEqual(combos("右栏", "在源码中查找"), [[mac ? "⌘" : "Ctrl", "F"]]);
 	}
+});
+
+test("Ctrl+1～9（macOS 为 Cmd）按物理键位切到第 N 个会话：主键盘与小键盘都认，0、Shift 与组字不认；只按修饰键可识别", () => {
+	const { match, modifierOnly, tracker } = load();
+	const digit = (code, key, modifiers = {}) => ({ key, code, keyCode: 49, ...modifiers });
+	assert.equal(match(digit("Digit1", "1", { ctrlKey: true }), false), "switch-session-1");
+	assert.equal(match(digit("Numpad9", "9", { ctrlKey: true }), false), "switch-session-9");
+	// 关掉 Num Lock 时小键盘是编辑键（End、Home 等），Ctrl 加它们留给文本框。
+	assert.equal(match(digit("Numpad1", "End", { ctrlKey: true }), false), undefined);
+	assert.equal(match(digit("Numpad7", "Home", { ctrlKey: true }), false), undefined);
+	// AZERTY 布局不按 Shift 时数字键的键值是符号，按物理键位仍认作数字。
+	assert.equal(match(digit("Digit2", "é", { ctrlKey: true }), false), "switch-session-2");
+	assert.equal(match(digit("Digit3", "3", { metaKey: true }), true), "switch-session-3");
+	assert.equal(match(digit("Digit3", "3", { metaKey: true }), false), undefined);
+	assert.equal(match(digit("Digit0", "0", { ctrlKey: true }), false), undefined);
+	assert.equal(match(digit("Digit1", "!", { ctrlKey: true, shiftKey: true }), false), undefined);
+	assert.equal(match(digit("Digit1", "1", { ctrlKey: true, isComposing: true }), false), undefined);
+	assert.equal(match(digit("Digit1", "1"), false), undefined);
+	// 输入法吞掉按下时同样凭抬起补发。
+	assert.equal(tracker(false).up(digit("Digit4", "4", { ctrlKey: true })), "switch-session-4");
+	assert.equal(modifierOnly({ key: "Control" }, false), true);
+	assert.equal(modifierOnly({ key: "Meta" }, true), true);
+	assert.equal(modifierOnly({ key: "Control" }, true), false);
+	assert.equal(modifierOnly({ key: "1", ctrlKey: true }, false), false);
 });

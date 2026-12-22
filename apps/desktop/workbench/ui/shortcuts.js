@@ -7,19 +7,27 @@ window.flowerShortcuts = (() => {
 		{ action: "search", key: "k", label: "搜索会话" },
 		{ action: "settings", key: ",", label: "打开设置" },
 		{ action: "help", key: "/", label: "查看快捷键" },
+		// 数字键单独匹配（见 match），动作名为 switch-session-1～9；这一行只用于帮助与设置清单。
+		{ action: "switch-session", key: "1…9", label: "切到侧栏第 1～9 个会话（按住片刻显示序号）" },
 	]);
 
 	/**
 	 * 判断按键是否为全局快捷键。macOS 只认 Cmd，其余平台只认 Ctrl，避免截获 macOS 文本框的 Ctrl 编辑键。
 	 * 输入法组字、按住不放的重复、已被其他处理器接管的按键，以及带 Alt 或 Shift 的组合都不算。
+	 * 主键盘的数字键按物理位置认：AZERTY 等布局不按 Shift 时键值不是数字。小键盘只在输出数字时认，
+	 * 关掉 Num Lock 时它是 End、Home、方向键等编辑键，Ctrl 加这些键要留给文本框。
 	 * @param {KeyboardEvent} event 按键事件
 	 * @param {boolean} mac 是否为 macOS
-	 * @returns {string | undefined} 命中的动作
+	 * @returns {string | undefined} 命中的动作，数字键为 switch-session-1～9
 	 */
 	function match(event, mac) {
 		if (event.isComposing || event.keyCode === 229 || event.repeat || event.defaultPrevented) return;
 		if (event.altKey || event.shiftKey) return;
 		if (mac ? !event.metaKey || event.ctrlKey : !event.ctrlKey || event.metaKey) return;
+		const digit =
+			/^Digit([1-9])$/.exec(event.code ?? "")?.[1] ??
+			(/^Numpad[1-9]$/.test(event.code ?? "") && /^[1-9]$/.test(event.key) ? event.key : undefined);
+		if (digit) return `switch-session-${digit}`;
 		const key = event.key?.toLowerCase();
 		return table.find((entry) => entry.key === key)?.action;
 	}
@@ -131,5 +139,13 @@ window.flowerShortcuts = (() => {
 		);
 	}
 
-	return { table, reference, match, tracker, keys, groups, render };
+	/**
+	 * 是否只按下了快捷键的修饰键（Windows 为 Ctrl，macOS 为 Cmd），用于按住片刻显示会话序号。
+	 * @param {KeyboardEvent} event 按键事件
+	 * @param {boolean} mac 是否为 macOS
+	 * @returns {boolean} 是否
+	 */
+	const modifierOnly = (event, mac) => event.key === (mac ? "Meta" : "Control");
+
+	return { table, reference, match, tracker, keys, groups, render, modifierOnly };
 })();

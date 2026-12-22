@@ -166,7 +166,7 @@
   - `ctx.views.replace` 挪到第 ③ 步：首页建议区要做成内置 `home` 视图，是视图替换的第一个使用者；会话行与消息头的替换牵涉大量原地更新，与之一起做。
   - 悬浮层铺满窗口但不拦点击，插件内容自己定位并接收点击；盖不住右栏里的原生浏览器视图。
 
-### 第 ③ 步拆为 3a（发送键与草稿）、3b（思考与步骤、消息操作）、3c（视图替换与首页）、3d（会话行与消息头的视图替换）、3e（Ctrl+数字、品牌文案）、3f（长对话测量）
+### 第 ③ 步拆为 3a（发送键与草稿）、3b（思考与步骤、消息操作）、3c（视图替换与首页）、3d（会话行与消息头的视图替换）、3e（Ctrl+数字）、3f（品牌与提示语标点）、3g（长对话测量）
 
 - 3a 已做：`agentUI.sendState`/`paintSend` 由主会话与群聊共用，`bindComposer` 的回车在输入为空时什么也不做；主会话的停止条件为 `cancellableRun()`（排队或运行中、不是正在等回答的那一轮），`renderRequests` 末尾同步发送键，运行开始、结束时停止状态随之变化。草稿存储 `ui/drafts.js`（`window.flowerDrafts`：`get`、`schedule`、`save`、`flush`、`revision`、`clear`），关窗（`pagehide`）时写入全部待写。与 3.7 的差异：
   - 群聊去掉单独的 `#group-stop`，停止并入发送键（进行中且输入为空时），与主会话一致；有字时仍是插话或分工补充。
@@ -187,3 +187,7 @@
 - 3d 已做：`views` 登记入口加逐项视图 `session-row`、`message-header`（`flowerViews.fill`、`version`、`watch`）；会话行由 `sessionList` 在数据或版本变化时填充，消息头的头像与名字包进 `.message-author`（`display: contents`）作为替换范围。与 3.6 的差异：
   - 消息头只替换署名（头像与名字），状态、用量与操作按钮仍由内核渲染：它们带事件与可用性判断，整块交给插件会丢掉取消、重答等操作。
   - 会话行替换的是行按钮里的内容，行按钮、点选、选项菜单、置顶图钉与读屏名字（`aria-label`）由内核保留。
+- 3e 已做：Ctrl+1～9（macOS 为 Cmd）切到侧栏第 N 个看得见的会话行，按住修饰键 500ms 显示序号。与 3.7 的差异：
+  - `table` 不逐个列 `switch-session-1`～`9`，只加一行 `switch-session`（帮助与设置清单显示「Ctrl 1…9」）；`match` 对数字键直接返回 `switch-session-<n>`。数字键按物理键位认，AZERTY 等布局不按 Shift 时键值不是数字。
+  - 切换不直接调 `goToConversation`，而是点击那一行（行的点击就是 `goToConversation`），连带沿用 `inert`、禁用时不执行的规则；行内容被插件替换时照样可用。
+  - 品牌与提示语标点挪到 3f，长对话测量为 3g。

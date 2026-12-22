@@ -8,7 +8,7 @@ import { chooseFolder } from "./workspace-chip.mjs";
 
 // UI 调整第 ③ 步体验项验收：发送键三态（输入为空且有运行时是停止、有字时排队、空输入回车不停止）、
 // 思考折叠为「思考 N 秒」（重启后只写「思考」）、步骤运行中计时并只列最近 5 行、旧轮次的消息操作悬停才显示、
-// 首页建议（随机 4 条、换一批、不再显示与撤销）、草稿跨重启保留（正式会话的草稿、新会话的草稿关窗前立即写入）。用法：verify-ui-pass-windows.mjs <EXE> <新证据目录> <Playwright>
+// 首页建议（随机 4 条、换一批、不再显示与撤销）、Ctrl+1～9 切换会话与按住显示序号、草稿跨重启保留（正式会话的草稿、新会话的草稿关窗前立即写入）。用法：verify-ui-pass-windows.mjs <EXE> <新证据目录> <Playwright>
 const [exeArg, evidenceArg, toolingArg] = process.argv.slice(2);
 assert(process.platform === "win32" && toolingArg, "用法：verify-ui-pass-windows.mjs <EXE> <新证据目录> <Playwright>");
 const executablePath = resolve(exeArg);
@@ -26,7 +26,7 @@ const toolResults = (messages) =>
 // 本机假模型：「等一等」先挂起 30 秒再回复（进行中的运行）；「想一想」先推理约 2 秒；
 // 「多走几步」交替查看目录与读取文件共 7 步，最后挂起 6 秒再回复。
 const model = await startMockModel({
-	titleReply: () => ({ text: "体验项会话" }),
+	titleReply: (body) => ({ text: body.includes("另起") ? "第二个会话" : "体验项会话" }),
 	async attachmentReply(messages) {
 		const prompt = text(messages.findLast(({ role }) => role === "user"));
 		if (prompt.includes("等一等")) await setTimeout(30000);
@@ -208,6 +208,40 @@ try {
 	results.push("首页建议随机 4 条，「换一批」整批换掉，已配模型时无连接卡片；「不再显示」后消失，提示里撤销即恢复");
 	await page.locator("#sessions .session-row", { hasText: "体验项会话" }).first().click();
 	await until(async () => (await page.locator("#workbench").getAttribute("data-home")) === "false", "回到体验项会话");
+
+	// 六、Ctrl+1～9：按侧栏看得见的会话行顺序切换（焦点在输入框里也生效）；按住 Ctrl 片刻标出序号，松开即收起；没有第 9 个时不动。
+	await by("new-session").click();
+	await by("prompt").fill("另起一个会话");
+	await by("send").click();
+	await until(async () => (await page.locator("#sessions .session-row").count()) === 2, "侧栏有两个会话");
+	await until(async () => (await by("title").textContent()) === "第二个会话", "第二个会话的标题");
+	const rowTitles = async () =>
+		(await page.locator('#sessions [data-part="session-title"]').allTextContents()).map((text) => text.trim());
+	const order = await rowTitles();
+	await by("prompt").focus();
+	await page.keyboard.press("Control+2");
+	await until(async () => (await by("title").textContent()) === order[1], "Ctrl+2 切到第二行");
+	await page.keyboard.press("Control+1");
+	await until(async () => (await by("title").textContent()) === order[0], "Ctrl+1 切到第一行");
+	await page.keyboard.press("Control+9");
+	await setTimeout(300);
+	assert.equal(await by("title").textContent(), order[0]);
+	await page.keyboard.down("Control");
+	await until(async () => (await by("sessions").getAttribute("data-shortcut-hints")) !== null, "按住 Ctrl 显示序号");
+	assert.deepEqual(
+		await page
+			.locator("#sessions [data-shortcut-index]")
+			.evaluateAll((rows) => rows.map((row) => row.dataset.shortcutIndex)),
+		["1", "2"],
+	);
+	await shot("session-hints");
+	await page.keyboard.up("Control");
+	assert.equal(await page.locator("#sessions [data-shortcut-index]").count(), 0);
+	results.push(
+		`Ctrl+1/2 按侧栏顺序 ${JSON.stringify(order)} 切换会话，Ctrl+9 没有对应行时不动；按住 Ctrl 片刻标出序号，松开收起`,
+	);
+	await page.locator("#sessions .session-row", { hasText: "体验项会话" }).first().click();
+	await until(async () => (await by("title").textContent()) === "体验项会话", "回到体验项会话");
 
 	// 二、草稿：正式会话与新会话各留一段，关窗后重启仍在（新会话的草稿不等防抖，关窗前立即写入）。
 	await by("prompt").fill("会话里没发的草稿");

@@ -170,6 +170,22 @@
 	border-radius: 50%;
 	background: var(--accent);
 }
+/* 按住 Ctrl（macOS 为 ⌘）片刻时，前 9 个看得见的会话行在行尾标出序号，对应 Ctrl+1～9；行尾时间先让开。 */
+#sessions[data-shortcut-hints] .session-row[data-shortcut-index]::after {
+	content: attr(data-shortcut-index);
+	flex: none;
+	min-width: 18px;
+	padding: 0 5px;
+	border-radius: var(--radius-s);
+	background: var(--wash);
+	color: var(--ink);
+	font-size: var(--text-xs);
+	line-height: 18px;
+	text-align: center;
+}
+#sessions[data-shortcut-hints] .session-row[data-shortcut-index] .session-time {
+	display: none;
+}
 /* 会话行首的状态位空闲时也占位，标题始终左对齐。 */
 .session-row > .session-indicator[hidden] {
 	display: block;

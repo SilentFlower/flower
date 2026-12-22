@@ -1266,6 +1266,8 @@ function renderSessions() {
 	filterButton.toggleAttribute("data-active", filtered);
 	filterButton.setAttribute("aria-label", filtered ? "筛选，已启用" : "筛选");
 	renderSessionFilter();
+	// 显示序号期间列表重排（后台会话结束改了最近活动顺序等）：按新顺序重标，与 Ctrl+数字取到的行一致。
+	if (by("sessions").hasAttribute("data-shortcut-hints")) paintSessionHints();
 }
 
 function setSidebarView(grouped) {
@@ -1685,10 +1687,28 @@ const shortcutActions = {
 		return true;
 	},
 };
+/**
+ * 侧栏里看得见的会话行，按显示顺序（分组、折叠与筛选之后的结果；侧栏收起时没有）。
+ * @returns {HTMLButtonElement[]} 会话行
+ */
+const visibleSessionRows = () =>
+	[...by("sessions").querySelectorAll('[data-part="session-row"]')].filter((row) => row.checkVisibility());
+
+/**
+ * 执行快捷键：Ctrl+1～9 点侧栏第 N 个看得见的会话行（与点击同一路径，行被遮住或不存在时不执行），其余按动作表。
+ * @param {string} name 动作
+ * @returns {boolean} 是否已执行
+ */
+function runShortcut(name) {
+	const digit = /^switch-session-([1-9])$/.exec(name)?.[1];
+	if (!digit) return shortcutActions[name]();
+	const row = visibleSessionRows()[Number(digit) - 1];
+	return Boolean(row) && pressShortcut(row);
+}
 document.addEventListener("keydown", (event) => {
 	const name = shortcuts.match(event, mac);
 	if (!name || document.querySelector("dialog[open]")) return;
-	if (shortcutActions[name]()) event.preventDefault();
+	if (runShortcut(name)) event.preventDefault();
 });
 // 输入法吞掉按下时凭抬起补发。按下在捕获阶段记录，子元素阻止冒泡也记得到。
 const shortcutKeys = shortcuts.tracker(mac);
@@ -1697,8 +1717,53 @@ window.addEventListener("blur", () => shortcutKeys.reset());
 document.addEventListener("keyup", (event) => {
 	const name = shortcutKeys.up(event);
 	if (!name || document.querySelector("dialog[open]")) return;
-	shortcutActions[name]();
+	runShortcut(name);
 });
+// 按住修饰键片刻（500ms）在前 9 个看得见的会话行上标出序号；松开、按下别的键、窗口失焦即收起。
+// 按住时的重复按下不重新计时；组字中、对话框打开或侧栏被遮住（inert）时不显示。
+let sessionHintTimer = 0;
+/** 收起会话序号。@returns {void} */
+function hideSessionHints() {
+	clearTimeout(sessionHintTimer);
+	sessionHintTimer = 0;
+	const list = by("sessions");
+	if (!list.hasAttribute("data-shortcut-hints")) return;
+	list.removeAttribute("data-shortcut-hints");
+	for (const row of list.querySelectorAll("[data-shortcut-index]")) delete row.dataset.shortcutIndex;
+}
+/** 按当前看得见的顺序给前 9 行标序号（Ctrl+数字取行用同一顺序）。@returns {void} */
+function paintSessionHints() {
+	const list = by("sessions");
+	for (const row of list.querySelectorAll("[data-shortcut-index]")) delete row.dataset.shortcutIndex;
+	const rows = visibleSessionRows().slice(0, 9);
+	rows.forEach((row, index) => {
+		row.dataset.shortcutIndex = String(index + 1);
+	});
+	list.toggleAttribute("data-shortcut-hints", rows.length > 0);
+}
+window.addEventListener(
+	"keydown",
+	(event) => {
+		if (!shortcuts.modifierOnly(event, mac)) {
+			hideSessionHints();
+			return;
+		}
+		if (event.repeat || sessionHintTimer || by("sessions").hasAttribute("data-shortcut-hints")) return;
+		if (event.isComposing || event.altKey || event.shiftKey) return;
+		sessionHintTimer = setTimeout(() => {
+			sessionHintTimer = 0;
+			if (document.querySelector("dialog[open]") || by("sessions").closest("[inert]")) return;
+			paintSessionHints();
+		}, 500);
+	},
+	true,
+);
+window.addEventListener("keyup", (event) => {
+	if (shortcuts.modifierOnly(event, mac)) hideSessionHints();
+});
+window.addEventListener("blur", hideSessionHints);
+// 按住 Ctrl 时用鼠标操作（如折叠分组）即收起，免得序号停在旧的行上。
+document.addEventListener("pointerdown", hideSessionHints, true);
 /**
  * 把一段文字接在输入框已有内容之后（另起一行），光标移到末尾；首页建议与插件共用。
  * @param {string} text 要加入的文字

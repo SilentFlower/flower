@@ -338,7 +338,7 @@ try {
 	await by("prompt").focus();
 	await page.keyboard.press("Control+/");
 	await page.locator("#shortcut-dialog[open]").waitFor();
-	// 清单分「全局」「输入框」「右栏」三组（D3），全局组仍是这六项。
+	// 清单分「全局」「输入框」「右栏」三组（D3），全局组是这七项（UI 调整 3e 加了切换会话）。
 	assert.deepEqual(await page.locator("#shortcut-dialog-list h3").allTextContents(), ["全局", "输入框", "右栏"]);
 	assert.deepEqual(await page.locator("#shortcut-dialog-list .shortcut-group").first().locator("dt").allTextContents(), [
 		"新建会话",
@@ -347,6 +347,7 @@ try {
 		"搜索会话",
 		"打开设置",
 		"查看快捷键",
+		"切到侧栏第 1～9 个会话（按住片刻显示序号）",
 	]);
 	assert.equal(await page.locator("#shortcut-dialog-list kbd").first().textContent(), "Ctrl");
 	await page.screenshot({ path: join(evidence, "快捷键帮助.png") });
