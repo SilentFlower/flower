@@ -163,23 +163,23 @@ cd packages/flower-compliance && pnpm vitest run
 
 ## Step 6 · Fork sandbox 准备(我代劳,通过 GitLab API)
 
-> Token 已就绪(`/root/.config/secrets/credentials.env` → `GLAB_NEW_TOKEN`,实测有效 / `GET /api/v4/user` 返回 200,username=`xhgj003027`),无需用户额外操作。
+> Token 已就绪(`/root/.config/secrets/credentials.env` → `GLAB_NEW_TOKEN`,实测有效 / `GET /api/v4/user` 返回 200,username=`dev-user`),无需用户额外操作。
 
 ### Step 6.1 准备 token 注入
 
-- [ ] 在跑任何 GitLab API 前,在每条命令前 `source /root/.config/secrets/credentials.env && export GITLAB_TOKEN=$GLAB_NEW_TOKEN GITLAB_HOST=http://gitlab.xhgjdev.com`
+- [ ] 在跑任何 GitLab API 前,在每条命令前 `source /root/.config/secrets/credentials.env && export GITLAB_TOKEN=$GLAB_NEW_TOKEN GITLAB_HOST=http://gitlab.example.com`
 - [ ] 单测层不需要这步(全 mock)
 
 ### Step 6.2 通过 API fork 仓库
 
 - [ ] 查询源仓库 ID:`GET /api/v4/projects/digital-independent-projects%2Fsrm-esign`(URL encode)
-- [ ] 调 `POST /api/v4/projects/<id>/fork`(默认 fork 到 token owner namespace = `xhgj003027`)
+- [ ] 调 `POST /api/v4/projects/<id>/fork`(默认 fork 到 token owner namespace = `dev-user`)
 - [ ] 若 fork 已存在(409),跳过
 - [ ] 拉取 fork project id(后续 `CI_PROJECT_ID`)
 
 ### Step 6.3 准备 MR-general 和 MR-security 的种子分支
 
-- [ ] 在本地或临时目录 `git clone http://oauth2:$GITLAB_TOKEN@gitlab.xhgjdev.com/xhgj003027/srm-esign.git`
+- [ ] 在本地或临时目录 `git clone http://oauth2:$GITLAB_TOKEN@gitlab.example.com/dev-user/srm-esign.git`
 - [ ] 拉分支 `e2e/test-general`,改 `README.md` 加几行 → commit + push
 - [ ] 拉分支 `e2e/test-security`,新增文件 `src/auth/login-helper.ts`(或 `.java`,先看 srm-esign 是什么语言)含 design §5.3 种子问题 → commit + push
 
@@ -203,7 +203,7 @@ cd packages/flower-compliance && pnpm vitest run
 ```bash
 source /root/.config/secrets/credentials.env
 export GITLAB_TOKEN=$GLAB_NEW_TOKEN
-export GITLAB_HOST=http://gitlab.xhgjdev.com
+export GITLAB_HOST=http://gitlab.example.com
 export CI_PROJECT_ID=<Step 6.2 拿到的 fork project id>     # 实测 125
 export CI_MERGE_REQUEST_IID=<Step 6.4 拿到的 MR-general IID> # 实测 1
 # LLM 网关凭据:来源 /root/.config/opencode/opencode.json 的 myprovider.options

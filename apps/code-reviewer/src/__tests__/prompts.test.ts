@@ -487,7 +487,7 @@ describe("buildPrompt · 跨项目 harness 上下文注入(R1)", () => {
 			skillFilePath,
 			dryRun: false,
 			harnessContext: {
-				projectPath: "digital-biz-projects/iqs/xhgj-iqs-ui",
+				projectPath: "digital-biz-projects/iqs/acme-iqs-ui",
 				namespace: "digital-biz-projects/iqs",
 				discovery: {
 					project: null,
@@ -509,7 +509,7 @@ describe("buildPrompt · 跨项目 harness 上下文注入(R1)", () => {
 			skillFilePath,
 			dryRun: false,
 			harnessContext: {
-				projectPath: "digital-biz-projects/iqs/xhgj-iqs-ui",
+				projectPath: "digital-biz-projects/iqs/acme-iqs-ui",
 				namespace: "digital-biz-projects/iqs",
 				discovery: null,
 			},

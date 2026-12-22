@@ -62,7 +62,7 @@ export type DepMilestone = "deployed" | "done";
 
 /** 一条跨仓前置依赖 */
 export interface DepSpec {
-	/** 受管仓库路径,如 `digital-ai-projects/xhgj-ai-sprite` */
+	/** 受管仓库路径,如 `digital-ai-projects/acme-ai-sprite` */
 	project: string;
 	/** 上游 MR 编号 */
 	iid: number;
@@ -87,7 +87,7 @@ export function depKey(project: string, iid: number): string {
  * 格式化跨仓前置依赖的短标识(供面板、通知与值班台展示)
  *
  * @param dep 前置依赖项
- * @returns 形如 `xhgj-ai-sprite!1657`
+ * @returns 形如 `acme-ai-sprite!1657`
  */
 export function formatDepShort(dep: Pick<DepSpec, "project" | "iid">): string {
 	const short = dep.project.split("/").pop() || dep.project;

@@ -38,16 +38,16 @@
 
 ### 测试资源(Q2 答复 + 实测确认)
 
-- **GitLab host**:`http://gitlab.xhgjdev.com`(用户确认有意 HTTP,curl 实测 200)
-- **Fork 源仓库**:`http://gitlab.xhgjdev.com/digital-independent-projects/srm-esign`(电子签名 SRM 系统,真实业务代码)
-- **Fork 目标 namespace**:**`xhgj003027`**(用户个人 namespace,通过 `GET /api/v4/user` 自查得到,姓名"赵维豪")
+- **GitLab host**:`http://gitlab.example.com`(用户确认有意 HTTP,curl 实测 200)
+- **Fork 源仓库**:`http://gitlab.example.com/digital-independent-projects/srm-esign`(电子签名 SRM 系统,真实业务代码)
+- **Fork 目标 namespace**:**`dev-user`**(用户个人 namespace,通过 `GET /api/v4/user` 自查得到,姓名"赵维豪")
 - **Bot Token**:已落到 `/root/.config/secrets/credentials.env` 的 `GLAB_NEW_TOKEN`,实测有效;实装阶段通过 `source` 这个文件 + 把 `GLAB_NEW_TOKEN` 映射到 `GITLAB_TOKEN` env 使用
-- **部署/运行形态(D2 已记录)**:CI Job 一次性触发,k3s 是 Rancher 集群环境(`https://rancher.k3s.xhgjdev.com`),Runner 可能跑在 k3s 上但对 code-reviewer 透明
-- **预期 fork 后仓库**:`http://gitlab.xhgjdev.com/xhgj003027/srm-esign`
+- **部署/运行形态(D2 已记录)**:CI Job 一次性触发,k3s 是 Rancher 集群环境(`https://rancher.k3s.example.com`),Runner 可能跑在 k3s 上但对 code-reviewer 透明
+- **预期 fork 后仓库**:`http://gitlab.example.com/dev-user/srm-esign`
 
 ### ⚠️ 风险与边界条件
 
-- **GitLab 走 HTTP**:`http://gitlab.xhgjdev.com` 无 TLS,token 在网络上明文传输。如果是内网完全可控环境可接受;否则需要核实
+- **GitLab 走 HTTP**:`http://gitlab.example.com` 无 TLS,token 在网络上明文传输。如果是内网完全可控环境可接受;否则需要核实
 - **业务代码作为 sandbox**:srm-esign 是真实业务系统,fork 后跑 LLM 评审需确认合规边界——不要把代码内容/diff 通过公网 LLM 网关发出去(用户已有 LLM 网关在 ops-bot 验过的 5 模型基线,需确认是否走公司内网代理)
 
 ## Assumptions (待用户确认)
@@ -98,8 +98,8 @@
 
 ### D7 · 测试资源 sub-decisions(全部确认)
 
-- **HTTP 协议**:用户确认 `http://gitlab.xhgjdev.com` 是有意(公司内网无 TLS),curl 实测 200 通过;客户端实装原样接受 HTTP scheme,不做协议升级
-- **Fork 目标 namespace**:用户选 option a 个人 namespace,实测 username = `xhgj003027`,fork 目标 = `http://gitlab.xhgjdev.com/xhgj003027/srm-esign`
+- **HTTP 协议**:用户确认 `http://gitlab.example.com` 是有意(公司内网无 TLS),curl 实测 200 通过;客户端实装原样接受 HTTP scheme,不做协议升级
+- **Fork 目标 namespace**:用户选 option a 个人 namespace,实测 username = `dev-user`,fork 目标 = `http://gitlab.example.com/dev-user/srm-esign`
 - **Token 注入**:本任务运行时 `source /root/.config/secrets/credentials.env` 然后 `export GITLAB_TOKEN=$GLAB_NEW_TOKEN`(因 credentials.env 里 key 名是 GLAB_NEW_TOKEN,而 client.ts 读 GITLAB_TOKEN,需要别名一次)
 
 ### D5 · 验收阈值(V1 + V2 + V3 + V4a · 推荐配置全收)
@@ -180,7 +180,7 @@ Phase 1 收尾前请用户审一遍:
 
 ### R3 · 真实 MR 端到端跑通
 
-- 在 Q2 确定的 GitLab 实例(`http://gitlab.xhgjdev.com`)+ fork 自 srm-esign 的 sandbox 仓库上跑两次完整流程:
+- 在 Q2 确定的 GitLab 实例(`http://gitlab.example.com`)+ fork 自 srm-esign 的 sandbox 仓库上跑两次完整流程:
   - **R3.a · MR-general**:配置文件类 diff,自动选 skill 应落到 `general`
   - **R3.b · MR-security**:路径含 `auth|login|crypto|secret|password|token` 的文件 diff(允许 fork 上新建测试文件),并埋一个种子问题(SQL 拼接 / 硬编码 secret),自动选 skill 应落到 `security`
 - 模型固定为 `gpt-5.5` + `LLM_REASONING_EFFORT=xhigh`(见 D3 / R4)

@@ -52,9 +52,9 @@
 
 ### 5. 正常 / 基线 / 错误用例
 
-- 正常:当前 MR 在 `digital-biz-projects/iqs/xhgj-iqs-boot`,先 `gitlab_list_group_projects({group:"digital-biz-projects/iqs",search:"harness"})`,再 `gitlab_list_project_branches({project:"digital-biz-projects/iqs/iqs-harness",search:"v1.4"})`,最后 prepare 到 `/tmp/review-context/repos/iqs-harness` 并用 `rg` 搜文档。
+- 正常:当前 MR 在 `digital-biz-projects/iqs/acme-iqs-boot`,先 `gitlab_list_group_projects({group:"digital-biz-projects/iqs",search:"harness"})`,再 `gitlab_list_project_branches({project:"digital-biz-projects/iqs/iqs-harness",search:"v1.4"})`,最后 prepare 到 `/tmp/review-context/repos/iqs-harness` 并用 `rg` 搜文档。
 - 基线:已存在同 alias Git 仓库时允许复用,但必须 `remote set-url origin <repoUrl>`、`fetch` 指定 ref、`checkout --detach --force FETCH_HEAD`、`clean -fdx`。
-- 错误:传 `http://gitlab.xhgjdev.com/group/repo.git`、`../../repo`、`alias="../repo"`、`ref="--upload-pack=sh"` 都必须拒绝。
+- 错误:传 `http://gitlab.example.com/group/repo.git`、`../../repo`、`alias="../repo"`、`ref="--upload-pack=sh"` 都必须拒绝。
 
 ### 6. 必需测试
 
@@ -89,7 +89,7 @@ await execFile("git", ["-C", target, "fetch", "--depth", "1", "origin", ref], {
 
 ### 1. 范围 / 触发
 
-- 触发:2026-06-10 诊断(xhgj-iqs-ui job 17580)发现 reviewer 从不主动查 harness;SRM 嵌套分组(`digital-biz-projects/srm/fronts/*`)下父分组 harness 被旧"单一 namespace 白名单"硬拦截。
+- 触发:2026-06-10 诊断(acme-iqs-ui job 17580)发现 reviewer 从不主动查 harness;SRM 嵌套分组(`digital-biz-projects/srm/fronts/*`)下父分组 harness 被旧"单一 namespace 白名单"硬拦截。
 - 变更:白名单默认值推导 + 新增 `harness-discovery.ts` 宿主发现模块,属 infra + 安全边界变更,必须记录。
 
 ### 2. 签名

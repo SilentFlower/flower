@@ -21,16 +21,16 @@ triggers: [gitlab, rest, api, mr, 查询速查]
   - `GLAB_NEW_TOKEN`:开发者本地 PAT,优先使用。
   - `GITLAB_TOKEN`:reviewer / CI token,本地未配置 `GLAB_NEW_TOKEN` 时使用。
 - host:
-  - `GITLAB_HOST`:可选,未设置时企业内网默认 `http://gitlab.xhgjdev.com`。
+  - `GITLAB_HOST`:可选,未设置时企业内网默认 `http://gitlab.example.com`。
 - 常用变量:
-  - `PROJECT_PATH`:项目 path,例如 `digital-biz-projects/iqs/xhgj-iqs-ui`。
+  - `PROJECT_PATH`:项目 path,例如 `digital-biz-projects/iqs/acme-iqs-ui`。
   - `PROJECT`:URL encode 后的 project id/path。
   - `MR_IID`:MR IID,不是全局 MR id。
 
 ```bash
 TOKEN="${GLAB_NEW_TOKEN:-${GITLAB_TOKEN:-}}"
-HOST="${GITLAB_HOST:-http://gitlab.xhgjdev.com}"
-PROJECT_PATH="digital-biz-projects/iqs/xhgj-iqs-ui"
+HOST="${GITLAB_HOST:-http://gitlab.example.com}"
+PROJECT_PATH="digital-biz-projects/iqs/acme-iqs-ui"
 PROJECT="$(python3 -c 'import sys,urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=""))' "$PROJECT_PATH")"
 MR_IID="47"
 test -n "$TOKEN" || { echo "缺少 GLAB_NEW_TOKEN / GITLAB_TOKEN" >&2; exit 1; }
@@ -101,7 +101,7 @@ curl -s -H "PRIVATE-TOKEN: $TOKEN" \
 
 #### 10.5.6 正常 / 基线 / 错误用例
 
-- 正常:用户给出 `http://gitlab.xhgjdev.com/.../-/merge_requests/47`,先从 URL 提取 `PROJECT_PATH` 和 `MR_IID=47`,用 `$GLAB_NEW_TOKEN` 查 `/changes` 与 `/notes`,确认行内评论为什么降级。
+- 正常:用户给出 `http://gitlab.example.com/.../-/merge_requests/47`,先从 URL 提取 `PROJECT_PATH` 和 `MR_IID=47`,用 `$GLAB_NEW_TOKEN` 查 `/changes` 与 `/notes`,确认行内评论为什么降级。
 - 基线:只需要确认 reviewer 是否跑过,查 `/merge_requests/$MR_IID/pipelines` 和 `/notes`,无需 clone 项目。
 - 错误:直接用浏览器 URL 里的未 encode project path 调 API,得到 404 后误判 MR 不存在。
 
@@ -110,7 +110,7 @@ curl -s -H "PRIVATE-TOKEN: $TOKEN" \
 ##### 错误
 
 ```bash
-curl "$HOST/api/v4/projects/digital-biz-projects/iqs/xhgj-iqs-ui/merge_requests/47?private_token=$TOKEN"
+curl "$HOST/api/v4/projects/digital-biz-projects/iqs/acme-iqs-ui/merge_requests/47?private_token=$TOKEN"
 ```
 
 ##### 正确

@@ -6,7 +6,7 @@
 
 ## Background / Known Context
 
-- 用户反馈 `xhgj-iqs-ui` job `10391` 10 分钟超时后被 GitLab 标成 failed,不合理。
+- 用户反馈 `acme-iqs-ui` job `10391` 10 分钟超时后被 GitLab 标成 failed,不合理。
 - 已用 `GLAB_NEW_TOKEN` 拉取 job 10391:job `code-review`,`failure_reason=job_execution_timeout`,`duration=600`,`allow_failure=true`,pipeline 为 success。
 - trace 显示 runner 设置 `activeDeadlineSeconds=10m0s`;reviewer 在第 3 轮进入模型生成后无新 tool call,直到 GitLab 10 分钟硬杀。
 - 同一 trace 中 LLM 先读 `gitlab_get_mr_diff` 得到约 60KB diff,随后并发调用 10 个 `gitlab_get_file_content`,多个文件结果在 10KB 到 50KB 级别。

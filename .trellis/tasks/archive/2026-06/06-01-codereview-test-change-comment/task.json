@@ -40,6 +40,6 @@
     ],
     "partial_step": "Phase 3 收尾未完成",
     "next_step": "执行 finish-work：确认 spec 已同步、处理任务归档和会话记录",
-    "notes": "MR: http://gitlab.xhgjdev.com/xhgj003027/flower/-/merge_requests/11；根 npm run typecheck 仍有既有 TS6310 配置问题，目标包测试和构建已通过。"
+    "notes": "MR: http://gitlab.example.com/dev-user/flower/-/merge_requests/11；根 npm run typecheck 仍有既有 TS6310 配置问题，目标包测试和构建已通过。"
   }
 }

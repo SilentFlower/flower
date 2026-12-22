@@ -73,7 +73,7 @@ redactMrDescriptions(prompt: string): string;
 - `__tests__/runtime-runner.test.ts`:脚本化模型依次调 bash(经沙箱、cwd 为工作区)和 `release_report_result`(处理函数收到参数),快照带两步落盘、无临时文件、结论正文、bash 目标打码,实时事件含 started / tool_started / tool_result / terminal 且无 text_delta;模型失败抛 `状态 failed`;超时抛 `已取消`、快照为 `cancelled`。
 - `__tests__/status-page.test.ts`:存储往返、未登记拒绝、非法 ID、按 MR 筛选与倒序、limit、30 天清理;摘要与展示目标打码;事件汇总丢正文、容量、订阅者隔离;根路径页面与 `/ui` 跳转、`/healthz` 和 `/hooks/gitlab` 交回其它路由、概览缓存、会话列表分页(`hasMore`、offset)与阶段筛选、会话详情(真实阶段提示含同批 MR 与描述里伪造的标题时描述原文和令牌、密码都不出现,用量与参数打码,结果截断到 4000 字)、其它角色与图片片段、404 / 405、SSE 补发与推送;`redactMrDescriptions` 无描述时原样。
 - `__tests__/orchestrator.test.ts`:概览只给等待原因和最晚时间、不含检查命令;面板结果行变化推送。
-- 集成:见「沙箱凭据隔离」的真实模型验证。上线后:打开 `https://release-agent.k3s.xhgjdev.com/`,下一张 MR 分析时实时动态出现工具步骤,会话详情可按轮查看模型调用。
+- 集成:见「沙箱凭据隔离」的真实模型验证。上线后:打开 `https://release-agent.k3s.example.com/`,下一张 MR 分析时实时动态出现工具步骤,会话详情可按轮查看模型调用。
 
 ---
 

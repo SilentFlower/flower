@@ -426,15 +426,15 @@ describe("编排", () => {
 			const tool = run.tools.find((item) => item.name === "release_ack_get");
 			description = tool?.description;
 			await (tool?.execute as unknown as (id: string, params: unknown) => Promise<unknown>)?.("call-ack", {
-				namespace: "xhgj-sprite",
+				namespace: "acme-sprite",
 				resource: "deployments",
 				name: "chat",
 			});
 			const checkTool = run.tools.find((item) => item.name === "release_secret_check");
 			secretCheckDescription = checkTool?.description;
 			await (checkTool?.execute as unknown as (id: string, params: unknown) => Promise<unknown>)?.("call-secret-check", {
-				left: { namespace: "xhgj-sprite", name: "xiaoxian-knowledge-iqs", key: "hmac-secret" },
-				right: { namespace: "xhgj-sprite", name: "xiaoxian-knowledge-iqs", key: "esc-hmac-secret" },
+				left: { namespace: "acme-sprite", name: "assistant-knowledge-iqs", key: "hmac-secret" },
+				right: { namespace: "acme-sprite", name: "assistant-knowledge-iqs", key: "esc-hmac-secret" },
 			});
 			await agent(run);
 		};
@@ -442,7 +442,7 @@ describe("编排", () => {
 		expect(seen[0]).not.toContain("release_ack_get");
 		expect(seen[0]).not.toContain("release_secret_check");
 
-		config = parseConfig({ ...baseConfig, ack: { script: "/opt/ack.py", cluster: "c1", namespaces: ["xhgj-sprite"] } });
+		config = parseConfig({ ...baseConfig, ack: { script: "/opt/ack.py", cluster: "c1", namespaces: ["acme-sprite"] } });
 		seen.length = 0;
 		gitlab.mr(1).sha = "sha2";
 		gitlab.mr(1).description = "## 发布范围\n\n发布 a 即可";
@@ -454,11 +454,11 @@ describe("编排", () => {
 		expect(description).toContain("ingresses");
 		expect(description).toContain("hasLoadBalancerAddress");
 		expect(secretCheckDescription).toContain("零明文");
-		expect(queries).toEqual([{ namespace: "xhgj-sprite", resource: "deployments", name: "chat" }]);
+		expect(queries).toEqual([{ namespace: "acme-sprite", resource: "deployments", name: "chat" }]);
 		expect(secretChecks).toEqual([
 			{
-				left: { namespace: "xhgj-sprite", name: "xiaoxian-knowledge-iqs", key: "hmac-secret" },
-				right: { namespace: "xhgj-sprite", name: "xiaoxian-knowledge-iqs", key: "esc-hmac-secret" },
+				left: { namespace: "acme-sprite", name: "assistant-knowledge-iqs", key: "hmac-secret" },
+				right: { namespace: "acme-sprite", name: "assistant-knowledge-iqs", key: "esc-hmac-secret" },
 			},
 		]);
 	});
@@ -1251,7 +1251,7 @@ describe("编排", () => {
 			phase,
 			ready: phase === "Running" ? "1/1" : "0/1",
 			restarts: 0,
-			images: [`ai-xhgj-workflow:prod-${tag}-202612110958`],
+			images: [`ai-acme-workflow:prod-${tag}-202612110958`],
 			createdAt,
 			deleting: false,
 			owner: `ReplicaSet/${owner}`,
@@ -1277,8 +1277,8 @@ describe("编排", () => {
 						replicas: 2,
 						strategy: liveStrategy,
 						pods: [
-							pod("new-1", "ai-xhgj-workflow-7c9d", "merge-2", "Running", "2026-12-11T01:55:00Z"),
-							pod("new-2", "ai-xhgj-workflow-7c9d", "merge-2", "Running", "2026-12-11T01:57:00Z"),
+							pod("new-1", "ai-acme-workflow-7c9d", "merge-2", "Running", "2026-12-11T01:55:00Z"),
+							pod("new-2", "ai-acme-workflow-7c9d", "merge-2", "Running", "2026-12-11T01:57:00Z"),
 						],
 					};
 				}
@@ -1287,12 +1287,12 @@ describe("编排", () => {
 						replicas: 2,
 						strategy: liveStrategy,
 						pods: [
-							pod("new-1", "ai-xhgj-workflow-7c9d", "merge-2", "Running", "2026-12-11T01:55:00Z"),
-							pod("old-2", "ai-xhgj-workflow-5b6f", "aaaaaaaa", "Running", "2026-12-10T09:10:00Z", {
+							pod("new-1", "ai-acme-workflow-7c9d", "merge-2", "Running", "2026-12-11T01:55:00Z"),
+							pod("old-2", "ai-acme-workflow-5b6f", "aaaaaaaa", "Running", "2026-12-10T09:10:00Z", {
 								deleting: true,
 								ready: "0/1",
 							}),
-							pod("new-2", "ai-xhgj-workflow-7c9d", "merge-2", "Pending", "2026-12-11T01:58:00Z"),
+							pod("new-2", "ai-acme-workflow-7c9d", "merge-2", "Pending", "2026-12-11T01:58:00Z"),
 						],
 					};
 				}
@@ -1300,9 +1300,9 @@ describe("编排", () => {
 					replicas: 2,
 					strategy: liveStrategy,
 					pods: [
-						pod("old-2", "ai-xhgj-workflow-5b6f", "aaaaaaaa", "Running", "2026-12-10T09:10:00Z"),
-						pod("old-1", "ai-xhgj-workflow-5b6f", "aaaaaaaa", "Running", "2026-12-10T09:00:00Z"),
-						pod("new-1", "ai-xhgj-workflow-7c9d", "merge-2", "Pending", "2026-12-11T01:55:00Z"),
+						pod("old-2", "ai-acme-workflow-5b6f", "aaaaaaaa", "Running", "2026-12-10T09:10:00Z"),
+						pod("old-1", "ai-acme-workflow-5b6f", "aaaaaaaa", "Running", "2026-12-10T09:00:00Z"),
+						pod("new-1", "ai-acme-workflow-7c9d", "merge-2", "Pending", "2026-12-11T01:55:00Z"),
 					],
 				};
 			},
@@ -1321,8 +1321,8 @@ describe("编排", () => {
 			parseConfig({
 				...baseConfig,
 				features: { execute },
-				ack: { script: "/opt/ack.py", cluster: "c1", namespaces: ["xhgj-ai"] },
-				rolloutRecovery: [{ project: PROJECT, job, namespace: "xhgj-ai", deployment: "ai-xhgj-workflow" }],
+				ack: { script: "/opt/ack.py", cluster: "c1", namespaces: ["acme-ai"] },
+				rolloutRecovery: [{ project: PROJECT, job, namespace: "acme-ai", deployment: "ai-acme-workflow" }],
 			});
 		const run = async (overrides: Partial<OrchestratorDeps> = {}) => {
 			const orch = orchestrator(fakeSandbox(), undefined, { ack, now: () => new Date(NOW), ...overrides });
@@ -1369,8 +1369,8 @@ describe("编排", () => {
 				timings: { pollMs: 60_000, packageTimeoutMs: 600_000, deployTimeoutMs: 20 * 60_000 },
 			});
 			expect(strategyCalls).toEqual([
-				{ namespace: "xhgj-ai", deployment: "ai-xhgj-workflow", maxSurge: 0, maxUnavailable: 1 },
-				{ namespace: "xhgj-ai", deployment: "ai-xhgj-workflow", maxSurge: 1, maxUnavailable: 0 },
+				{ namespace: "acme-ai", deployment: "ai-acme-workflow", maxSurge: 0, maxUnavailable: 1 },
+				{ namespace: "acme-ai", deployment: "ai-acme-workflow", maxSurge: 1, maxUnavailable: 0 },
 			]);
 			expect(liveStrategy).toEqual({ type: "RollingUpdate", maxSurge: 1, maxUnavailable: 0 });
 			expect(state(2)?.status).toBe("done");
@@ -1382,12 +1382,12 @@ describe("编排", () => {
 			});
 			expect(state(2)?.rollout?.strategy?.restoredAt).toBeDefined();
 			expect(gitlab.mr(2).description).toContain(
-				"已临时调整 ai-xhgj-workflow 滚动策略为 maxSurge=0/maxUnavailable=1,并于",
+				"已临时调整 ai-acme-workflow 滚动策略为 maxSurge=0/maxUnavailable=1,并于",
 			);
 			expect(gitlab.mr(2).description).toContain("恢复为 1/0");
 			const notice = sent.find((message) => message.title.includes("发布卡住已自动处理"));
 			expect(notice?.atUserIds).toEqual(["ding-approver"]);
-			expect(notice?.text).toContain("xhgj-ai/ai-xhgj-workflow");
+			expect(notice?.text).toContain("acme-ai/ai-acme-workflow");
 		});
 
 		it("没登记的 job 不读现场、不改策略", async () => {
@@ -1425,13 +1425,13 @@ describe("编排", () => {
 						replicas: 2,
 						strategy: liveStrategy,
 						pods: [
-							pod("new-1", "ai-xhgj-workflow-7c9d", "merge-2", "Running", "2026-12-11T01:58:00Z"),
-							pod("new-2", "ai-xhgj-workflow-7c9d", "merge-2", "Pending", "2026-12-11T01:59:00Z"),
-							pod("old-1", "ai-xhgj-workflow-5b6f", "aaaaaaaa", "Running", "2026-12-10T09:00:00Z", {
+							pod("new-1", "ai-acme-workflow-7c9d", "merge-2", "Running", "2026-12-11T01:58:00Z"),
+							pod("new-2", "ai-acme-workflow-7c9d", "merge-2", "Pending", "2026-12-11T01:59:00Z"),
+							pod("old-1", "ai-acme-workflow-5b6f", "aaaaaaaa", "Running", "2026-12-10T09:00:00Z", {
 								deleting: true,
 								ready: "0/1",
 							}),
-							pod("old-2", "ai-xhgj-workflow-5b6f", "aaaaaaaa", "Running", "2026-12-10T09:10:00Z"),
+							pod("old-2", "ai-acme-workflow-5b6f", "aaaaaaaa", "Running", "2026-12-10T09:10:00Z"),
 						],
 					};
 				}
@@ -1439,9 +1439,9 @@ describe("编排", () => {
 					replicas: 2,
 					strategy: liveStrategy,
 					pods: [
-						pod("new-1", "ai-xhgj-workflow-7c9d", "merge-2", "Running", "2026-12-11T01:58:00Z"),
-						pod("new-2", "ai-xhgj-workflow-7c9d", "merge-2", "Running", "2026-12-11T01:59:00Z"),
-						pod("old-2", "ai-xhgj-workflow-5b6f", "aaaaaaaa", "Running", "2026-12-10T09:10:00Z", { deleting: true }),
+						pod("new-1", "ai-acme-workflow-7c9d", "merge-2", "Running", "2026-12-11T01:58:00Z"),
+						pod("new-2", "ai-acme-workflow-7c9d", "merge-2", "Running", "2026-12-11T01:59:00Z"),
+						pod("old-2", "ai-acme-workflow-5b6f", "aaaaaaaa", "Running", "2026-12-10T09:10:00Z", { deleting: true }),
 					],
 				};
 			};
@@ -1455,7 +1455,7 @@ describe("编排", () => {
 			expect(snapshots).toBe(4);
 			expect(strategyCalls).toEqual([]);
 			const waitProgressWrites = descriptions.filter((text) =>
-				text.includes("部署校验已通过,等待 xhgj-ai/ai-xhgj-workflow 新版副本就绪(1/2"),
+				text.includes("部署校验已通过,等待 acme-ai/ai-acme-workflow 新版副本就绪(1/2"),
 			);
 			expect(waitProgressWrites).toHaveLength(1);
 			expect(state(2)?.status).toBe("done");
@@ -1481,7 +1481,7 @@ describe("编排", () => {
 				played: { "deploy-submit-a": submitJob.id },
 				playedPipelines: { "deploy-submit-a": pipeline.id },
 				rollout: {
-					deployment: "ai-xhgj-workflow",
+					deployment: "ai-acme-workflow",
 					deleted: [{ pod: "old-dw47q", pending: "new-w7694", at: "2026-12-11T01:55:00.000Z" }],
 				},
 				result: "❌ 超时仅 1/2 副本就绪",
@@ -1500,7 +1500,7 @@ describe("编排", () => {
 					return {
 						replicas: 2,
 						strategy: liveStrategy,
-						pods: [pod("old-6d76q", "ai-xhgj-workflow-5b6f", "aaaaaaaa", "Running", "2026-12-10T09:10:00Z")],
+						pods: [pod("old-6d76q", "ai-acme-workflow-5b6f", "aaaaaaaa", "Running", "2026-12-10T09:10:00Z")],
 					};
 				}
 				// 第 3 轮看到 !1155 真实死锁态(1 新 Ready + 1 旧 Running + 1 新 Pending 满 2 分钟)→ 触发切 0/1
@@ -1509,9 +1509,9 @@ describe("编排", () => {
 						replicas: 2,
 						strategy: liveStrategy,
 						pods: [
-							pod("new-w7694", "ai-xhgj-workflow-7c9d", "merge-2", "Running", "2026-12-11T01:54:00Z"),
-							pod("old-6d76q", "ai-xhgj-workflow-5b6f", "aaaaaaaa", "Running", "2026-12-10T09:10:00Z"),
-							pod("new-dnvbl", "ai-xhgj-workflow-7c9d", "merge-2", "Pending", "2026-12-11T01:56:00Z"),
+							pod("new-w7694", "ai-acme-workflow-7c9d", "merge-2", "Running", "2026-12-11T01:54:00Z"),
+							pod("old-6d76q", "ai-acme-workflow-5b6f", "aaaaaaaa", "Running", "2026-12-10T09:10:00Z"),
+							pod("new-dnvbl", "ai-acme-workflow-7c9d", "merge-2", "Pending", "2026-12-11T01:56:00Z"),
 						],
 					};
 				}
@@ -1520,8 +1520,8 @@ describe("编排", () => {
 					replicas: 2,
 					strategy: liveStrategy,
 					pods: [
-						pod("new-w7694", "ai-xhgj-workflow-7c9d", "merge-2", "Running", "2026-12-11T01:54:00Z"),
-						pod("new-dnvbl", "ai-xhgj-workflow-7c9d", "merge-2", "Running", "2026-12-11T01:56:00Z"),
+						pod("new-w7694", "ai-acme-workflow-7c9d", "merge-2", "Running", "2026-12-11T01:54:00Z"),
+						pod("new-dnvbl", "ai-acme-workflow-7c9d", "merge-2", "Running", "2026-12-11T01:56:00Z"),
 					],
 				};
 			};
@@ -1548,8 +1548,8 @@ describe("编排", () => {
 
 			expect(gitlab.plays).toEqual([]); // 不重复点击已成功的 submit job
 			expect(strategyCalls).toEqual([
-				{ namespace: "xhgj-ai", deployment: "ai-xhgj-workflow", maxSurge: 0, maxUnavailable: 1 },
-				{ namespace: "xhgj-ai", deployment: "ai-xhgj-workflow", maxSurge: 1, maxUnavailable: 0 },
+				{ namespace: "acme-ai", deployment: "ai-acme-workflow", maxSurge: 0, maxUnavailable: 1 },
+				{ namespace: "acme-ai", deployment: "ai-acme-workflow", maxSurge: 1, maxUnavailable: 0 },
 			]);
 			expect(liveStrategy).toEqual({ type: "RollingUpdate", maxSurge: 1, maxUnavailable: 0 });
 			expect(state(2)?.status).toBe("done");
@@ -1613,9 +1613,9 @@ describe("编排", () => {
 						replicas: 2,
 						strategy: liveStrategy,
 						pods: [
-							pod("old-1", "ai-xhgj-workflow-5b6f", "aaaaaaaa", "Running", "2026-12-10T09:00:00Z"),
-							pod("old-2", "ai-xhgj-workflow-5b6f", "aaaaaaaa", "Running", "2026-12-10T09:10:00Z"),
-							pod("new-1", "ai-xhgj-workflow-7c9d", "merge-2", "Pending", "2026-12-11T01:55:00Z"),
+							pod("old-1", "ai-acme-workflow-5b6f", "aaaaaaaa", "Running", "2026-12-10T09:00:00Z"),
+							pod("old-2", "ai-acme-workflow-5b6f", "aaaaaaaa", "Running", "2026-12-10T09:10:00Z"),
+							pod("new-1", "ai-acme-workflow-7c9d", "merge-2", "Pending", "2026-12-11T01:55:00Z"),
 						],
 					};
 				}
@@ -1625,8 +1625,8 @@ describe("编排", () => {
 					replicas: 2,
 					strategy: liveStrategy,
 					pods: [
-						pod("new-1", "ai-xhgj-workflow-7c9d", "merge-2", "Running", "2026-12-11T01:55:00Z"),
-						pod("new-2", "ai-xhgj-workflow-7c9d", "merge-2", "Running", "2026-12-11T01:57:00Z"),
+						pod("new-1", "ai-acme-workflow-7c9d", "merge-2", "Running", "2026-12-11T01:55:00Z"),
+						pod("new-2", "ai-acme-workflow-7c9d", "merge-2", "Running", "2026-12-11T01:57:00Z"),
 					],
 				};
 			};
@@ -1639,7 +1639,7 @@ describe("编排", () => {
 				timings: { pollMs: 60_000, packageTimeoutMs: 600_000, deployTimeoutMs: 20 * 60_000 },
 			});
 			expect(strategyCalls).toEqual([
-				{ namespace: "xhgj-ai", deployment: "ai-xhgj-workflow", maxSurge: 0, maxUnavailable: 1 },
+				{ namespace: "acme-ai", deployment: "ai-acme-workflow", maxSurge: 0, maxUnavailable: 1 },
 			]);
 			expect(liveStrategy).toEqual({ type: "Recreate" });
 			expect(state(2)?.status).toBe("done");
@@ -1687,7 +1687,7 @@ describe("编排", () => {
 			warn.mockRestore();
 			expect(state(2)?.status).toBe("failed");
 			expect(state(2)?.rollout?.strategy?.restoredAt).toBeUndefined();
-			expect(observePrompts.some((p) => p.includes("自动恢复 xhgj-ai/ai-xhgj-workflow 原滚动策略失败"))).toBe(true);
+			expect(observePrompts.some((p) => p.includes("自动恢复 acme-ai/ai-acme-workflow 原滚动策略失败"))).toBe(true);
 		});
 
 		it("集成回归 4(切换瞬态失败、已落地不重切、以及 WAL 落盘后重启补切与恢复)", async () => {
@@ -1710,9 +1710,9 @@ describe("编排", () => {
 						replicas: 2,
 						strategy: liveStrategy,
 						pods: [
-							pod("old-1", "ai-xhgj-workflow-5b6f", "aaaaaaaa", "Running", "2026-12-10T09:00:00Z"),
-							pod("old-2", "ai-xhgj-workflow-5b6f", "aaaaaaaa", "Running", "2026-12-10T09:10:00Z"),
-							pod("new-1", "ai-xhgj-workflow-7c9d", "merge-2", "Pending", "2026-12-11T01:55:00Z"),
+							pod("old-1", "ai-acme-workflow-5b6f", "aaaaaaaa", "Running", "2026-12-10T09:00:00Z"),
+							pod("old-2", "ai-acme-workflow-5b6f", "aaaaaaaa", "Running", "2026-12-10T09:10:00Z"),
+							pod("new-1", "ai-acme-workflow-7c9d", "merge-2", "Pending", "2026-12-11T01:55:00Z"),
 						],
 					};
 				}
@@ -1720,8 +1720,8 @@ describe("编排", () => {
 					replicas: 2,
 					strategy: liveStrategy,
 					pods: [
-						pod("new-1", "ai-xhgj-workflow-7c9d", "merge-2", "Running", "2026-12-11T01:55:00Z"),
-						pod("new-2", "ai-xhgj-workflow-7c9d", "merge-2", "Running", "2026-12-11T01:57:00Z"),
+						pod("new-1", "ai-acme-workflow-7c9d", "merge-2", "Running", "2026-12-11T01:55:00Z"),
+						pod("new-2", "ai-acme-workflow-7c9d", "merge-2", "Running", "2026-12-11T01:57:00Z"),
 					],
 				};
 			};
@@ -1733,8 +1733,8 @@ describe("编排", () => {
 				timings: { pollMs: 60_000, packageTimeoutMs: 600_000, deployTimeoutMs: 20 * 60_000 },
 			});
 			expect(strategyCalls).toEqual([
-				{ namespace: "xhgj-ai", deployment: "ai-xhgj-workflow", maxSurge: 0, maxUnavailable: 1 },
-				{ namespace: "xhgj-ai", deployment: "ai-xhgj-workflow", maxSurge: 1, maxUnavailable: 0 },
+				{ namespace: "acme-ai", deployment: "ai-acme-workflow", maxSurge: 0, maxUnavailable: 1 },
+				{ namespace: "acme-ai", deployment: "ai-acme-workflow", maxSurge: 1, maxUnavailable: 0 },
 			]);
 			expect(state(2)?.status).toBe("done");
 			expect(state(2)?.rollout?.strategy?.restoredAt).toBeDefined();
@@ -1778,7 +1778,7 @@ describe("编排", () => {
 				timings: { pollMs: 60_000, packageTimeoutMs: 600_000, deployTimeoutMs: 20 * 60_000 },
 			});
 			expect(strategyCalls).toEqual([
-				{ namespace: "xhgj-ai", deployment: "ai-xhgj-workflow", maxSurge: 1, maxUnavailable: 0 },
+				{ namespace: "acme-ai", deployment: "ai-acme-workflow", maxSurge: 1, maxUnavailable: 0 },
 			]);
 			expect(liveStrategy).toEqual({ type: "RollingUpdate", maxSurge: 1, maxUnavailable: 0 });
 			expect(state(2)?.status).toBe("done");
@@ -1813,7 +1813,7 @@ describe("编排", () => {
 						played: { "deploy-submit-a": submit4c.id },
 						playedPipelines: { "deploy-submit-a": p4c.id },
 						rollout: {
-							deployment: "ai-xhgj-workflow",
+							deployment: "ai-acme-workflow",
 							strategy: {
 								original: { maxSurge: 1, maxUnavailable: 0 },
 								temporary: { maxSurge: 0, maxUnavailable: 1 },
@@ -1833,9 +1833,9 @@ describe("编排", () => {
 						replicas: 2,
 						strategy: liveStrategy,
 						pods: [
-							pod("old-1", "ai-xhgj-workflow-5b6f", "aaaaaaaa", "Running", "2026-12-10T09:00:00Z"),
-							pod("old-2", "ai-xhgj-workflow-5b6f", "aaaaaaaa", "Running", "2026-12-10T09:10:00Z"),
-							pod("new-1", "ai-xhgj-workflow-7c9d", "merge-4c", "Pending", "2026-12-11T01:55:00Z"),
+							pod("old-1", "ai-acme-workflow-5b6f", "aaaaaaaa", "Running", "2026-12-10T09:00:00Z"),
+							pod("old-2", "ai-acme-workflow-5b6f", "aaaaaaaa", "Running", "2026-12-10T09:10:00Z"),
+							pod("new-1", "ai-acme-workflow-7c9d", "merge-4c", "Pending", "2026-12-11T01:55:00Z"),
 						],
 					};
 				}
@@ -1843,8 +1843,8 @@ describe("编排", () => {
 					replicas: 2,
 					strategy: liveStrategy,
 					pods: [
-						pod("new-1", "ai-xhgj-workflow-7c9d", "merge-4c", "Running", "2026-12-11T01:55:00Z"),
-						pod("new-2", "ai-xhgj-workflow-7c9d", "merge-4c", "Running", "2026-12-11T01:57:00Z"),
+						pod("new-1", "ai-acme-workflow-7c9d", "merge-4c", "Running", "2026-12-11T01:55:00Z"),
+						pod("new-2", "ai-acme-workflow-7c9d", "merge-4c", "Running", "2026-12-11T01:57:00Z"),
 					],
 				};
 			};
@@ -1858,8 +1858,8 @@ describe("编排", () => {
 			});
 			warn.mockRestore();
 			expect(strategyCalls).toEqual([
-				{ namespace: "xhgj-ai", deployment: "ai-xhgj-workflow", maxSurge: 0, maxUnavailable: 1 },
-				{ namespace: "xhgj-ai", deployment: "ai-xhgj-workflow", maxSurge: 1, maxUnavailable: 0 },
+				{ namespace: "acme-ai", deployment: "ai-acme-workflow", maxSurge: 0, maxUnavailable: 1 },
+				{ namespace: "acme-ai", deployment: "ai-acme-workflow", maxSurge: 1, maxUnavailable: 0 },
 			]);
 			expect(state(2)?.status).toBe("done");
 			expect(state(2)?.rollout?.strategy?.appliedAt).toBe("2026-12-11T01:59:00.000Z");
@@ -1925,9 +1925,9 @@ describe("编排", () => {
 				replicas: 2,
 				strategy: liveStrategy,
 				pods: [
-					pod("old-1", "ai-xhgj-workflow-5b6f", "aaaaaaaa", "Running", "2026-12-10T09:00:00Z"),
-					pod("old-2", "ai-xhgj-workflow-5b6f", "aaaaaaaa", "Running", "2026-12-10T09:10:00Z"),
-					pod("new-1", "ai-xhgj-workflow-7c9d", "merge-2", "Pending", "2026-12-11T01:55:00Z"),
+					pod("old-1", "ai-acme-workflow-5b6f", "aaaaaaaa", "Running", "2026-12-10T09:00:00Z"),
+					pod("old-2", "ai-acme-workflow-5b6f", "aaaaaaaa", "Running", "2026-12-10T09:10:00Z"),
+					pod("new-1", "ai-acme-workflow-7c9d", "merge-2", "Pending", "2026-12-11T01:55:00Z"),
 				],
 			});
 			await run({
@@ -1958,8 +1958,8 @@ describe("编排", () => {
 				timings: { pollMs: 60_000, packageTimeoutMs: 600_000, deployTimeoutMs: 20 * 60_000 },
 			});
 			expect(strategyCalls).toEqual([
-				{ namespace: "xhgj-ai", deployment: "ai-xhgj-workflow", maxSurge: 0, maxUnavailable: 1 },
-				{ namespace: "xhgj-ai", deployment: "ai-xhgj-workflow", maxSurge: 1, maxUnavailable: 0 },
+				{ namespace: "acme-ai", deployment: "ai-acme-workflow", maxSurge: 0, maxUnavailable: 1 },
+				{ namespace: "acme-ai", deployment: "ai-acme-workflow", maxSurge: 1, maxUnavailable: 0 },
 			]);
 			expect(liveStrategy).toEqual({ type: "RollingUpdate", maxSurge: 1, maxUnavailable: 0 });
 			expect(state(2)?.status).toBe("deferred");
@@ -1973,7 +1973,7 @@ describe("编排", () => {
 			customSnapshot = async () => ({
 				replicas: 2,
 				strategy: liveStrategy,
-				pods: [pod("new-1", "ai-xhgj-workflow-7c9d", "merge-2", "Running", "2026-12-11T01:55:00Z")],
+				pods: [pod("new-1", "ai-acme-workflow-7c9d", "merge-2", "Running", "2026-12-11T01:55:00Z")],
 			});
 			const mr2 = gitlab.mr(2);
 			mr2.state = "merged";
@@ -1986,7 +1986,7 @@ describe("编排", () => {
 					approved: { userId: APPROVER, at: "2026-12-11T01:00:00.000Z", sha: "sha-2", eventUuid: "e-2" },
 					mergeCommitSha: "merge-2",
 					rollout: {
-						deployment: "ai-xhgj-workflow",
+						deployment: "ai-acme-workflow",
 						strategy: {
 							original: { maxSurge: 1, maxUnavailable: 0 },
 							temporary: { maxSurge: 0, maxUnavailable: 1 },
@@ -2010,7 +2010,7 @@ describe("编排", () => {
 			await run();
 			warn.mockRestore();
 			expect(strategyCalls).toEqual([
-				{ namespace: "xhgj-ai", deployment: "ai-xhgj-workflow", maxSurge: 1, maxUnavailable: 0 },
+				{ namespace: "acme-ai", deployment: "ai-acme-workflow", maxSurge: 1, maxUnavailable: 0 },
 			]);
 			expect(liveStrategy).toEqual({ type: "RollingUpdate", maxSurge: 1, maxUnavailable: 0 });
 			expect(state(2)?.status).toBe("failed");
@@ -2026,16 +2026,16 @@ describe("编排", () => {
 				replicas: 2,
 				strategy: liveStrategy,
 				pods: [
-					pod("old-1", "ai-xhgj-workflow-5b6f", "aaaaaaaa", "Running", "2026-12-10T09:00:00Z"),
-					pod("old-2", "ai-xhgj-workflow-5b6f", "aaaaaaaa", "Running", "2026-12-10T09:10:00Z"),
-					pod("new-1", "ai-xhgj-workflow-7c9d", "merge-2", "Pending", "2026-12-11T01:55:00Z"),
+					pod("old-1", "ai-acme-workflow-5b6f", "aaaaaaaa", "Running", "2026-12-10T09:00:00Z"),
+					pod("old-2", "ai-acme-workflow-5b6f", "aaaaaaaa", "Running", "2026-12-10T09:10:00Z"),
+					pod("new-1", "ai-acme-workflow-7c9d", "merge-2", "Pending", "2026-12-11T01:55:00Z"),
 				],
 			});
 			await run();
 			expect(state(2)?.status).toBe("failed");
 			expect(strategyCalls).toEqual([
-				{ namespace: "xhgj-ai", deployment: "ai-xhgj-workflow", maxSurge: 0, maxUnavailable: 1 },
-				{ namespace: "xhgj-ai", deployment: "ai-xhgj-workflow", maxSurge: 1, maxUnavailable: 0 },
+				{ namespace: "acme-ai", deployment: "ai-acme-workflow", maxSurge: 0, maxUnavailable: 1 },
+				{ namespace: "acme-ai", deployment: "ai-acme-workflow", maxSurge: 1, maxUnavailable: 0 },
 			]);
 			expect(liveStrategy).toEqual({ type: "RollingUpdate", maxSurge: 1, maxUnavailable: 0 });
 			expect(state(2)?.rollout?.strategy?.restoredAt).toBeDefined();
@@ -2056,7 +2056,7 @@ describe("编排", () => {
 					approved: { userId: APPROVER, at: "2026-12-11T01:00:00.000Z", sha: "sha-2", eventUuid: "e-2" },
 					mergeCommitSha: "merge-2",
 					rollout: {
-						deployment: "ai-xhgj-workflow",
+						deployment: "ai-acme-workflow",
 						strategy: {
 							original: { maxSurge: 1, maxUnavailable: 0 },
 							temporary: { maxSurge: 0, maxUnavailable: 1 },
@@ -2080,7 +2080,7 @@ describe("编排", () => {
 			await orch.idle();
 			expect(state(2)?.status).toBe("done");
 			expect(strategyCalls).toEqual([
-				{ namespace: "xhgj-ai", deployment: "ai-xhgj-workflow", maxSurge: 1, maxUnavailable: 0 },
+				{ namespace: "acme-ai", deployment: "ai-acme-workflow", maxSurge: 1, maxUnavailable: 0 },
 			]);
 			expect(state(2)?.rollout?.strategy?.restoredAt).toBeDefined();
 
@@ -2112,9 +2112,9 @@ describe("编排", () => {
 				replicas: 2,
 				strategy: liveStrategy,
 				pods: [
-					pod("new-1", "ai-xhgj-workflow-7c9d", "merge-2", "Running", "2026-12-11T01:58:00Z"),
-					pod("new-2", "ai-xhgj-workflow-7c9d", "merge-2", "Pending", "2026-12-11T01:59:00Z"),
-					pod("old-1", "ai-xhgj-workflow-5b6f", "aaaaaaaa", "Running", "2026-12-10T09:00:00Z", { deleting: true }),
+					pod("new-1", "ai-acme-workflow-7c9d", "merge-2", "Running", "2026-12-11T01:58:00Z"),
+					pod("new-2", "ai-acme-workflow-7c9d", "merge-2", "Pending", "2026-12-11T01:59:00Z"),
+					pod("old-1", "ai-acme-workflow-5b6f", "aaaaaaaa", "Running", "2026-12-10T09:00:00Z", { deleting: true }),
 				],
 			});
 			await run({
@@ -2142,7 +2142,7 @@ describe("编排", () => {
 			customSnapshot = async () => ({
 				replicas: 2,
 				strategy: liveStrategy,
-				pods: [pod("new-1", "ai-xhgj-workflow-7c9d", "merge-2", "Running", "2026-12-11T01:55:00Z")],
+				pods: [pod("new-1", "ai-acme-workflow-7c9d", "merge-2", "Running", "2026-12-11T01:55:00Z")],
 			});
 			const mr2 = gitlab.mr(2);
 			mr2.state = "merged";
@@ -2156,7 +2156,7 @@ describe("编排", () => {
 					approved: { userId: APPROVER, at: "2026-12-11T01:00:00.000Z", sha: "sha-2", eventUuid: "e-2" },
 					mergeCommitSha: "merge-2",
 					rollout: {
-						deployment: "ai-xhgj-workflow",
+						deployment: "ai-acme-workflow",
 						strategy: {
 							original: { maxSurge: 1, maxUnavailable: 0 },
 							temporary: { maxSurge: 0, maxUnavailable: 1 },
@@ -2188,7 +2188,7 @@ describe("编排", () => {
 			setStrategyError = undefined;
 			await run();
 			expect(strategyCalls).toEqual([
-				{ namespace: "xhgj-ai", deployment: "ai-xhgj-workflow", maxSurge: 1, maxUnavailable: 0 },
+				{ namespace: "acme-ai", deployment: "ai-acme-workflow", maxSurge: 1, maxUnavailable: 0 },
 			]);
 			expect(liveStrategy).toEqual({ type: "RollingUpdate", maxSurge: 1, maxUnavailable: 0 });
 			expect(state(2)?.rollout?.strategy?.restoredAt).toBeDefined();
@@ -2207,7 +2207,7 @@ describe("编排", () => {
 					approved: { userId: APPROVER, at: "2026-12-11T01:00:00.000Z", sha: "sha-2", eventUuid: "e-2" },
 					mergeCommitSha: "merge-2",
 					rollout: {
-						deployment: "ai-xhgj-workflow",
+						deployment: "ai-acme-workflow",
 						strategy: {
 							original: { maxSurge: 1, maxUnavailable: 0 },
 							temporary: { maxSurge: 0, maxUnavailable: 1 },
@@ -2253,7 +2253,7 @@ describe("编排", () => {
 					approved: { userId: APPROVER, at: "2026-12-11T01:00:00.000Z", sha: "sha-2", eventUuid: "e-2" },
 					mergeCommitSha: "merge-2",
 					rollout: {
-						deployment: "ai-xhgj-workflow",
+						deployment: "ai-acme-workflow",
 						strategy: {
 							original: { maxSurge: 1, maxUnavailable: 0 },
 							temporary: { maxSurge: 0, maxUnavailable: 1 },
@@ -2355,9 +2355,9 @@ describe("编排", () => {
 						replicas: 2,
 						strategy: liveStrategy,
 						pods: [
-							pod("old-1", "ai-xhgj-workflow-5b6f", "aaaaaaaa", "Running", "2026-12-10T09:00:00Z"),
-							pod("old-2", "ai-xhgj-workflow-5b6f", "aaaaaaaa", "Running", "2026-12-10T09:10:00Z"),
-							pod("new-1", "ai-xhgj-workflow-7c9d", "merge-re", "Pending", "2026-12-11T01:55:00Z"),
+							pod("old-1", "ai-acme-workflow-5b6f", "aaaaaaaa", "Running", "2026-12-10T09:00:00Z"),
+							pod("old-2", "ai-acme-workflow-5b6f", "aaaaaaaa", "Running", "2026-12-10T09:10:00Z"),
+							pod("new-1", "ai-acme-workflow-7c9d", "merge-re", "Pending", "2026-12-11T01:55:00Z"),
 						],
 					};
 				}
@@ -2365,8 +2365,8 @@ describe("编排", () => {
 					replicas: 2,
 					strategy: liveStrategy,
 					pods: [
-						pod("new-1", "ai-xhgj-workflow-7c9d", "merge-re", "Running", "2026-12-11T01:55:00Z"),
-						pod("new-2", "ai-xhgj-workflow-7c9d", "merge-re", "Running", "2026-12-11T01:57:00Z"),
+						pod("new-1", "ai-acme-workflow-7c9d", "merge-re", "Running", "2026-12-11T01:55:00Z"),
+						pod("new-2", "ai-acme-workflow-7c9d", "merge-re", "Running", "2026-12-11T01:57:00Z"),
 					],
 				};
 			};
@@ -2384,12 +2384,12 @@ describe("编排", () => {
 			warn.mockRestore();
 
 			expect(strategyCalls).toEqual([
-				{ namespace: "xhgj-ai", deployment: "ai-xhgj-workflow", maxSurge: 0, maxUnavailable: 1 },
-				{ namespace: "xhgj-ai", deployment: "ai-xhgj-workflow", maxSurge: 1, maxUnavailable: 0 },
+				{ namespace: "acme-ai", deployment: "ai-acme-workflow", maxSurge: 0, maxUnavailable: 1 },
+				{ namespace: "acme-ai", deployment: "ai-acme-workflow", maxSurge: 1, maxUnavailable: 0 },
 			]);
 			expect(state(2)?.status).toBe("done");
 			expect(state(2)?.strictRolloutGuard).toBeUndefined();
-			expect(observePrompts.some((p) => p.includes("滚动策略自愈(ai-xhgj-workflow)") && p.includes("恢复为 1/0"))).toBe(
+			expect(observePrompts.some((p) => p.includes("滚动策略自愈(ai-acme-workflow)") && p.includes("恢复为 1/0"))).toBe(
 				true,
 			);
 		});
@@ -2795,7 +2795,7 @@ describe("编排", () => {
 				execSync('git -c user.name=t -c user.email=t@t commit -q -m "init non-mech"', { cwd: seed });
 				execSync("git push -q origin HEAD:main", { cwd: seed });
 
-				config = parseConfig({ ...baseConfig, ack: { script: "/opt/ack.py", cluster: "c1", namespaces: ["xhgj-sprite"] } });
+				config = parseConfig({ ...baseConfig, ack: { script: "/opt/ack.py", cluster: "c1", namespaces: ["acme-sprite"] } });
 				const realSpecs = new SpecRepo(join(root, "clone"), remote, "main", "token");
 				const tidyRuns: Array<{
 					prompt: string;
@@ -7365,10 +7365,10 @@ describe("滚动发布卡 Pending 策略切换判定", () => {
 		phase,
 		ready: phase === "Running" ? "1/1" : "0/1",
 		restarts: 0,
-		images: [`ai-xhgj-workflow:prod-${version === "new" ? "31296a03" : "aaaaaaaa"}-2026`],
+		images: [`ai-acme-workflow:prod-${version === "new" ? "31296a03" : "aaaaaaaa"}-2026`],
 		createdAt,
 		deleting: false,
-		owner: `ReplicaSet/ai-xhgj-workflow-${version === "new" ? "7c9d" : "5b6f"}`,
+		owner: `ReplicaSet/ai-acme-workflow-${version === "new" ? "7c9d" : "5b6f"}`,
 		reasons: phase === "Pending" ? ["PodScheduled:Unschedulable 0/13 nodes are available: 13 Insufficient memory."] : [],
 		...extra,
 	});
@@ -7383,7 +7383,7 @@ describe("滚动发布卡 Pending 策略切换判定", () => {
 		} = {},
 	) =>
 		planRolloutStrategySwitch({
-			deployment: "ai-xhgj-workflow",
+			deployment: "ai-acme-workflow",
 			replicas: options.replicas ?? 2,
 			strategy: "strategy" in options ? options.strategy : defaultStrategy,
 			pods,
@@ -7470,10 +7470,10 @@ describe("滚动发布卡 Pending 策略切换判定", () => {
 
 	it("同前缀的其它 Deployment(如 xxx-v3)的 Pod 不算", () => {
 		const v3Old = pod("v3-old", "old", "Running", "2026-12-10T08:00:00Z", {
-			owner: "ReplicaSet/ai-xhgj-workflow-v3-abc12",
+			owner: "ReplicaSet/ai-acme-workflow-v3-abc12",
 		});
 		const v3Stuck = pod("v3-new", "new", "Pending", "2026-12-11T10:00:00Z", {
-			owner: "ReplicaSet/ai-xhgj-workflow-v3-def34",
+			owner: "ReplicaSet/ai-acme-workflow-v3-def34",
 		});
 		expect(plan([old1, old2, v3Stuck])).toBeUndefined();
 		expect(plan([v3Old, old1, old2, stuck])).toMatchObject({ pending: "new-1" });
@@ -7497,7 +7497,7 @@ describe("滚动发布卡 Pending 策略切换判定", () => {
 
 	it("assessRolloutStatus 准确区分 complete / in_progress / inconclusive", () => {
 		const assess = (pods: PodSummary[], replicas = 2) =>
-			assessRolloutStatus({ deployment: "ai-xhgj-workflow", replicas, pods, marker: "31296a03" });
+			assessRolloutStatus({ deployment: "ai-acme-workflow", replicas, pods, marker: "31296a03" });
 		const newReady1 = pod("new-1", "new", "Running", "2026-12-11T10:00:00Z");
 		const newReady2 = pod("new-2", "new", "Running", "2026-12-11T10:01:00Z");
 		const newBooting = pod("new-2", "new", "Running", "2026-12-11T10:01:00Z", { ready: "0/1" });

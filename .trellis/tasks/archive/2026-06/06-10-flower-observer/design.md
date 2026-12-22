@@ -149,7 +149,7 @@ CREATE TABLE IF NOT EXISTS security_events (
 | `OBSERVER_INGEST_TOKEN` | (空=不鉴权) | ingest/audit 端点 Bearer token,与客户端 `FLOWER_TELEMETRY_TOKEN` 配对 |
 | `OBSERVER_RETENTION_DAYS` | 90 | 保留期;每日定时删 `started_at` 超期的 traces/events/security_events |
 | `OBSERVER_STALE_RUNNING_MINUTES` | 30 | running 超时视为 incomplete 的展示阈值 |
-| `OBSERVER_GITLAB_BASE_URL` | (空=不出外链) | 内网 GitLab 根,如 `http://gitlab.xhgjdev.com` |
+| `OBSERVER_GITLAB_BASE_URL` | (空=不出外链) | 内网 GitLab 根,如 `http://gitlab.example.com` |
 
 ### 兼容性 / 边界
 

@@ -53,7 +53,7 @@ describe("discoverHarnessProject", () => {
 
 	it("IQS 平铺结构:第一跳即命中同级 harness", async () => {
 		vi.stubEnv("CI_PROJECT_NAMESPACE", "digital-biz-projects/iqs");
-		vi.stubEnv("CI_PROJECT_PATH", "digital-biz-projects/iqs/xhgj-iqs-ui");
+		vi.stubEnv("CI_PROJECT_PATH", "digital-biz-projects/iqs/acme-iqs-ui");
 		fetchMock.mockImplementation(
 			dispatchFetch(
 				{

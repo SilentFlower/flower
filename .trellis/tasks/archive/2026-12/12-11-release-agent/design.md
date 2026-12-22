@@ -227,10 +227,10 @@ T = git rev-list --first-parent origin/<test> ^origin/<prod>
 
 滚动发布卡 Pending 的自动处理（PRD R18、AC17，A15）不经过模型，由主进程在 `waitForDeploy` 轮询时执行：
 
-- **登记**：配置 `rolloutRecovery: [{ project, job, namespace, deployment, pendingMinutes }]`，目前只登记 `xhgj-ai-platform` 的 `deploy-submit-workflow` → `xhgj-ai/ai-xhgj-workflow`，`pendingMinutes=2`。只有正在等校验的 job 命中登记项才处理。
-- **读取**：每次轮询经 `ack.ts` 的 `rolloutSnapshot` 读 Deployment 副本数和该命名空间的 Pod 摘要（与 `release_ack_get` 同一通道、同一串行队列），只看属主是 `ReplicaSet/<deployment>-<hash>` 的 Pod（hash 不含连字符，`ai-xhgj-workflow-v3` 的 Pod 不算）。镜像 tag 含实际点 job 的流水线提交前 8 位的是新 Pod（流水线找不到时退回本批最后一个合并提交），否则是旧 Pod。
+- **登记**：配置 `rolloutRecovery: [{ project, job, namespace, deployment, pendingMinutes }]`，目前只登记 `acme-ai-platform` 的 `deploy-submit-workflow` → `acme-ai/ai-acme-workflow`，`pendingMinutes=2`。只有正在等校验的 job 命中登记项才处理。
+- **读取**：每次轮询经 `ack.ts` 的 `rolloutSnapshot` 读 Deployment 副本数和该命名空间的 Pod 摘要（与 `release_ack_get` 同一通道、同一串行队列），只看属主是 `ReplicaSet/<deployment>-<hash>` 的 Pod（hash 不含连字符，`ai-acme-workflow-v3` 的 Pod 不算）。镜像 tag 含实际点 job 的流水线提交前 8 位的是新 Pod（流水线找不到时退回本批最后一个合并提交），否则是旧 Pod。
 - **判定**（纯函数 `planRolloutRecovery`）：新 Pod 处于 Pending 且已超过 `pendingMinutes`（按 Pod 创建时间），旧 Pod 中有 Running 的；上一次删除时 Pending 的新 Pod 已经 Running（或还没删过）；本次发布累计删除数小于副本数减一（单副本从不删）；没有正在删除的旧 Pod。全部满足才删，每次只删创建最早的旧 Pod。
-- **删除**：aliyun-ops `ack.py` 新增 `delete-pod` 子命令（只走 Workbench），经 Workbench 执行 `kubectl delete pod --wait=false`。脚本里再校验一遍：必须配置 `ALIYUN_ACK_WRITE_NAMESPACES` 且命名空间在内（主容器设为 `xhgj-ai`，沙箱仍是不存在的命名空间；其它写命令白名单为空时不限，删 Pod 不行）、Pod 沿 ReplicaSet 的 ownerReferences 属于该 Deployment、Pod 是旧版本、同一 Deployment 有超过给定分钟数的 Pending 新 Pod。任一不满足就拒绝。agent 没有任何删除入口，沙箱也没有 Workbench。
+- **删除**：aliyun-ops `ack.py` 新增 `delete-pod` 子命令（只走 Workbench），经 Workbench 执行 `kubectl delete pod --wait=false`。脚本里再校验一遍：必须配置 `ALIYUN_ACK_WRITE_NAMESPACES` 且命名空间在内（主容器设为 `acme-ai`，沙箱仍是不存在的命名空间；其它写命令白名单为空时不限，删 Pod 不行）、Pod 沿 ReplicaSet 的 ownerReferences 属于该 Deployment、Pod 是旧版本、同一 Deployment 有超过给定分钟数的 Pending 新 Pod。任一不满足就拒绝。agent 没有任何删除入口，沙箱也没有 Workbench。
 - **记录**：先把删除写进面板状态 `rollout = { deployment, deleted: [{ pod, pending, at }] }` 再删——进程在两步之间中断时宁可少删，不会因漏记多删；重启后据此续判。面板常驻一行「🔁 时间 新 Pod … 一直 Pending，已自动删除旧 Pod …」（结果行很快会被后续进度覆盖），群里通知审批人。读取失败只记日志（避免每次轮询改一次 MR 描述），删除失败写结果行且不再重试；两者都不中断部署校验，由原有超时兜底。
 
 等待与定时（PRD R17，A14）：pre-merge 与 pre-deploy 阶段可用 `release_wait_until({ command, intervalMinutes, timeoutMinutes, reason })` 和 `release_defer_until({ at, reason })`。
@@ -253,7 +253,7 @@ T = git rev-list --first-parent origin/<test> ^origin/<prod>
   ```yaml
   title: toolbox 底座过期需先重发底座
   stages: [pre-deploy]
-  projects: [digital-ai-projects/xhgj-ai-sprite]
+  projects: [digital-ai-projects/acme-ai-sprite]
   jobs: [deploy-submit-toolbox]
   paths: ["toolbox/**"]
   keywords: [底座, digest]

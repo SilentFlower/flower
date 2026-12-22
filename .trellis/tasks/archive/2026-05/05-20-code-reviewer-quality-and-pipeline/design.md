@@ -19,7 +19,7 @@
 └──────────────────────────────────────────────────────────────────┘
                             ↓ Pull Mirror (N3 方案 A)
 ┌──────────────────────────────────────────────────────────────────┐
-│  xhgjdev GitLab: mirror 后 flower 仓                              │
+│  example GitLab: mirror 后 flower 仓                              │
 │  └─ .gitlab-ci.yml  ← include node-cli-image.yml                  │
 └──────────────────────────────────────────────────────────────────┘
                             ↓ 内网 Runner build & push
@@ -221,7 +221,7 @@ async function safeReadFile(args: { project_id; path; ref }): Promise<string> {
 
 **5 个 question 找运维 / 网络 / Harbor maintainer 拍板**(`prd.md` R4 列了清单)。
 
-**实测项**:在 xhgjdev GitLab server 主机执行 `curl -I https://github.com`(或等价 ssh 进入 mihomo egress-proxy node 后 verify):
+**实测项**:在 example GitLab server 主机执行 `curl -I https://github.com`(或等价 ssh 进入 mihomo egress-proxy node 后 verify):
 - 通 → 走方案 A
 - 不通 → 切 B.a fallback
 
@@ -230,10 +230,10 @@ async function safeReadFile(args: { project_id; path; ref }): Promise<string> {
 ### 3.2 方案 A · GitLab Pull Mirror 主链路
 
 **配置 step**:
-1. 在 xhgjdev GitLab 新建空仓 `flower-mirror`(namespace 待 spike Q3 确认,推荐 `infra/flower-mirror`)
+1. 在 example GitLab 新建空仓 `flower-mirror`(namespace 待 spike Q3 确认,推荐 `infra/flower-mirror`)
 2. 仓 Settings → Repository → Mirroring repositories → 添加 `https://github.com/SilentFlower/flower.git` + 选 Pull
 3. 同步频率 → Free tier 30min(可接受);Premium 5min(若已有 license)
-4. mirror 后仓的 `.gitlab-ci.yml`(由本任务**写到 GitHub flower 仓 root**,mirror 后自动出现在 xhgjdev GitLab):
+4. mirror 后仓的 `.gitlab-ci.yml`(由本任务**写到 GitHub flower 仓 root**,mirror 后自动出现在 example GitLab):
    ```yaml
    include:
      - project: 'devops/devops-infra-harness'  # spike Q3 确认实际 path
@@ -463,7 +463,7 @@ export function sanitizeQuickActions(body: string): string {
 |------|------|---------|
 | **GitHub flower(本仓)** | N1 工具 + N2 prompt/渲染 + E1/E2/E3/E5 mitigation + `.gitlab-ci.yml`(供 mirror)+ `.gitlab-ci.example.yml` 改 include 形式 | 主 PR |
 | **devops-infra-harness** | N4 加 `node-cli-image.yml` + `review-flower-code-reviewer.yml` | 单独 PR + maintainer review |
-| **xhgjdev GitLab(运维侧)** | 建 mirror 仓 + 配 Pull Mirror + 设置 GitLab CI variable(HARBOR_USER/PASS) | 运维配置,本任务不写代码,提工单 |
+| **example GitLab(运维侧)** | 建 mirror 仓 + 配 Pull Mirror + 设置 GitLab CI variable(HARBOR_USER/PASS) | 运维配置,本任务不写代码,提工单 |
 | **业务方仓**(fork sandbox srm-esign) | 验 e2e 时:在 srm-esign `.gitlab-ci.yml` 加 include + REVIEWER_BOT_TOKEN 等 variable | 本任务 e2e 阶段触发,**不长期 own** |
 
 ---

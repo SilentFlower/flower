@@ -70,7 +70,7 @@ Renderer ⇄ Preload ⇄ Electron main ⇄ 本机 Node 子进程 → agent-runti
 
 启动后等子进程握手成功及协议版本匹配再接受请求。身份切换、关闭和崩溃时隔离旧进程世代及其事件，清理本产品创建的子进程树。Desktop 按第 2 节的恢复规则加载记录和交付物引用。访问和打开文件均基于获准工作区校验实际路径，测试覆盖 Windows 路径、符号链接或目录联接的越界情形。进程分离主要隔离故障和依赖。子进程继承当前用户的系统权限，首发工具限定在明确授权的文件和操作。
 
-QoneAgent 的 sidecar 管理启动、事件转发、重启和进程树清理，安装包通过资源目录加载 Node 入口。小仙的账户插件由 Host 持有模型授权，Windows 已验收真实账户、Excel 分析和重启恢复。Flower 采用上述进程与凭据边界，小仙样例用于核对结果和恢复体验。 [QoneAgent sidecar](../../../../QoneAgent/apps/desktop/electron/sidecar.ts) · [QoneAgent 打包配置](../../../../QoneAgent/apps/desktop/electron-builder.json) · [小仙账户插件](../../../../xiaoxian-desktop/packages/credentials/xiaoxian-account/README.zh.md) · [小仙 Windows 验证](../../../../xiaoxian-desktop/.trellis/tasks/11-05-xiaoxian-first-business-scenario/verification.md)
+QoneAgent 的 sidecar 管理启动、事件转发、重启和进程树清理，安装包通过资源目录加载 Node 入口。小仙的账户插件由 Host 持有模型授权，Windows 已验收真实账户、Excel 分析和重启恢复。Flower 采用上述进程与凭据边界，小仙样例用于核对结果和恢复体验。 [QoneAgent sidecar](../../../../QoneAgent/apps/desktop/electron/sidecar.ts) · [QoneAgent 打包配置](../../../../QoneAgent/apps/desktop/electron-builder.json) · [小仙账户插件](../../../../assistant-desktop/packages/credentials/assistant-account/README.zh.md) · [小仙 Windows 验证](../../../../assistant-desktop/.trellis/tasks/11-05-assistant-first-business-scenario/verification.md)
 
 ### 桌面版本边界
 

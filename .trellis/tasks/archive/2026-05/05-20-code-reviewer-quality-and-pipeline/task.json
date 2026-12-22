@@ -21,6 +21,6 @@
   "children": [],
   "parent": null,
   "relatedFiles": [],
-  "notes": "Brainstorm 中断点(2026-05-20):auto-context 完成,Q1 未问。2 个 background research agent 已 dispatch(comment-style + cli-image-cross-registry),ID 见 prd.md ⚠️ Session Recovery Note 段。下次 session 进入先 task.py start 重新 bind active,然后从 prd.md Open Questions Q1 续问。上一任务遗产:fork sandbox xhgj003027/srm-esign project_id=125 + MR IID 1/2 仍可用。",
+  "notes": "Brainstorm 中断点(2026-05-20):auto-context 完成,Q1 未问。2 个 background research agent 已 dispatch(comment-style + cli-image-cross-registry),ID 见 prd.md ⚠️ Session Recovery Note 段。下次 session 进入先 task.py start 重新 bind active,然后从 prd.md Open Questions Q1 续问。上一任务遗产:fork sandbox dev-user/srm-esign project_id=125 + MR IID 1/2 仍可用。",
   "meta": {}
 }

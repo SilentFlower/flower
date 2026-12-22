@@ -43,7 +43,7 @@
                                      │
                                      ▼  HTTP REST
 ┌──────────────────────────────────────────────────────────────────────────┐
-│ GitLab API @ http://gitlab.xhgjdev.com                                   │
+│ GitLab API @ http://gitlab.example.com                                   │
 │   /api/v4/projects/:id/merge_requests/:iid/changes                       │
 │   /api/v4/projects/:id/merge_requests/:iid/notes                         │
 │   /api/v4/projects/:id/merge_requests/:iid/discussions                   │
@@ -123,7 +123,7 @@ GitLab API 创建行内 discussion 需要传 `position` 对象,字段:
 
 ### 2.5 baseUrl 拼接
 
-`GITLAB_HOST` env 默认值 `https://gitlab.com`,实际值由用户提供(`http://gitlab.xhgjdev.com`),客户端**不应**强制 HTTPS,使用 URL 原样 + `/api/v4/...` 拼接。
+`GITLAB_HOST` env 默认值 `https://gitlab.com`,实际值由用户提供(`http://gitlab.example.com`),客户端**不应**强制 HTTPS,使用 URL 原样 + `/api/v4/...` 拼接。
 
 ---
 
@@ -309,7 +309,7 @@ vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response()));
 
 ### 5.1 fork sandbox 准备(任务执行前 · 用户操作)
 
-1. 在 `http://gitlab.xhgjdev.com/digital-independent-projects/srm-esign` 上点 Fork → 落到 `<FORK_NAMESPACE>/srm-esign`
+1. 在 `http://gitlab.example.com/digital-independent-projects/srm-esign` 上点 Fork → 落到 `<FORK_NAMESPACE>/srm-esign`
 2. 在 fork 仓库 Settings → Access Tokens 或 Personal Access Token,创建一个有 `api` scope 的 token,记录 token 字符串 + 对应的 bot username
 3. 把 token 写进 GitLab CI/CD masked variable `REVIEWER_BOT_TOKEN`(项目 CI/CD 设置里)
 

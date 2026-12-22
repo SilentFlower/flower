@@ -28,7 +28,7 @@
 - flower-providers `buildPiCliArgs` 公开 API(必须 --provider X --model Y 分开传)
 - flower-code-reviewer/run.ts blocker 扫描 + `scanForBlockers` 纯函数
 - flower-compliance 单测基线(零 → 19 case)
-- 真实 fork sandbox `xhgj003027/srm-esign`(GitLab project_id=125)+ 两个测试 MR(IID 1/2)还在,可继续用
+- 真实 fork sandbox `dev-user/srm-esign`(GitLab project_id=125)+ 两个测试 MR(IID 1/2)还在,可继续用
 - 3 个 spec 已更新:flower-providers/backend/index.md #7 / flower-tools-gitlab/backend/index.md 9 条约定 / guides/debugging-llm-integration.md 决策树案例
 
 ### 本任务 auto-context 已探查
@@ -44,7 +44,7 @@
 - **flower 仓库 remote**:`https://github.com/SilentFlower/flower.git`(GitHub 公网)→ N3 跨网难点
 
 ### 已知约束
-- 业务方 GitLab(`http://gitlab.xhgjdev.com`)与 Harbor(`192.168.27.236`)均为公司内网
+- 业务方 GitLab(`http://gitlab.example.com`)与 Harbor(`192.168.27.236`)均为公司内网
 - 当前 compliance `ci-readonly` 模式不允许 write/edit 工具(N1 加 read 工具不受影响,因 read 不在拦截名单)
 - pi-coding-agent 0.75.x print 模式不输出 reasoning summary
 
@@ -74,7 +74,7 @@
 ## Requirements(随 brainstorm 答题持续填充)
 
 - **R1 · sub-feature 范围 + 执行顺序**:本任务包含 4 个 sub-feature,按 **N2 → N1 → (N3+N4 合并)** 顺序内部执行
-  - **N2 评论质量优化**(优先):改 `flower-code-reviewer/src/prompts.ts` + 评论 body 模板,改完即在 fork sandbox MR(xhgj003027/srm-esign,IID 1/2)看效果
+  - **N2 评论质量优化**(优先):改 `flower-code-reviewer/src/prompts.ts` + 评论 body 模板,改完即在 fork sandbox MR(dev-user/srm-esign,IID 1/2)看效果
   - **N1 LLM 拉真实代码上下文**(在 N2 后):加 `gitlab_get_file_content` 工具(flower-tools-gitlab)+ prompt 强约束 LLM 每文件必读相关上下文;让 N2 评论质量再升一级(能引真实代码片段)
   - **N3 镜像跨网部署 + N4 harness 接入**(合并,N1 后):部署工程强耦合,合并避免反复改 CI;必须等 N1/N2 内核稳了再上线
   - N5(auto-fix bot)不在本任务,见 Out of Scope
@@ -82,7 +82,7 @@
   - **行内评论**:4 段式 = `_🔴 Blocker_` / `_🟠 Major_` / `_🔵 Minor_` 斜体英文 severity 标签行(emoji 对齐 `research/comment-style.md` §5/§6 完整模板)+ 加粗中文标题 + 解释段(讲 why)+ `<details><summary>` 折叠 reasoning(可选)
   - **`suggestion` 块**:LLM 出精确 diff;生成失败时 fallback 到普通 ```code``` 块
   - **整体评论 walkthrough**:整 body 包 `<details>` 默认折叠,内含「概要 / 文件变更表(文件×总结)/ 行动建议」
-  - **`> [!caution]` alert 块**:用于全 blocker 拦截整体评论;**实施第一步检查 xhgjdev GitLab 版本**,若 ≥17.10 用 alert 块,若 <17.10 自动降级成 `> blockquote`
+  - **`> [!caution]` alert 块**:用于全 blocker 拦截整体评论;**实施第一步检查 example GitLab 版本**,若 ≥17.10 用 alert 块,若 <17.10 自动降级成 `> blockquote`
   - **「无问题」轻量模板**:MR 干净时只发 2 行(避免刷屏)
   - **`[severity:<level>]` 前缀保留**:run.ts `scanForBlockers` 依赖字面量匹配,emoji 可自由替换但前缀字符串不能动(level ∈ blocker/major/minor)
   - **prompt 硬约束**(参考 `research/comment-style.md` §5):4 段式 / walkthrough 结构 / 无问题轻量 / 禁 `/` 开头 quick action(防误执行 `/approve` `/close` 等)/ emoji shortcode 规范 / severity 前缀保留 共 6 条
@@ -94,10 +94,10 @@
   - **prompt 强约束**:每变更文件**必拉**完整内容 + 相关上下文(被改函数实现 / 被改类定义 / 调用方),不拉直接评论 → `scanForBlockers` 视为「无依据评论」拒绝
   - **工作量预估**:≈ 1.0 Day(新工具 + 单测 + prompts.ts 强约束 + e2e 在 fork sandbox 跑)
 - **R4 · N3 = 方案 A1 · 手动 push mirror**(简化版,2026-05-20 修订)
-  - **主链路**:开发者本机 `git remote add xhgjdev <xhgjdev-gitlab>` + 每次 release 手动 `git push xhgjdev main`(走本机出公网,**GitLab server 不需要出公网**);xhgjdev GitLab 收到 push 触发 build pipeline → push 192.168.27.236 Harbor
-  - **替代了原方案 A**:原方案 A 需要 xhgjdev GitLab server 出公网到 github.com 跑 Pull Mirror,2026-05-20 决策改成更简单的 A1(开发者本机 push)。决策原因:开发者本机已能出公网,GitLab server 出公网是合规红线;**A1 工作量 ≈ 0.25 Day**,不需要 spike,不需要找运维
+  - **主链路**:开发者本机 `git remote add example <example-gitlab>` + 每次 release 手动 `git push example main`(走本机出公网,**GitLab server 不需要出公网**);example GitLab 收到 push 触发 build pipeline → push 192.168.27.236 Harbor
+  - **替代了原方案 A**:原方案 A 需要 example GitLab server 出公网到 github.com 跑 Pull Mirror,2026-05-20 决策改成更简单的 A1(开发者本机 push)。决策原因:开发者本机已能出公网,GitLab server 出公网是合规红线;**A1 工作量 ≈ 0.25 Day**,不需要 spike,不需要找运维
   - **Open question 简化**:原 5 个 spike question 在 A1 下大部分不适用,本任务只保留 2 条:
-    1. xhgjdev GitLab 上 flower 镜像仓的 namespace / project name 怎么定?
+    1. example GitLab 上 flower 镜像仓的 namespace / project name 怎么定?
     2. Harbor namespace / 镜像名 / tag 策略怎么定?(同步给 sibling task `code-reviewer-harness-template`)
   - **B.a fallback 保留**(若 A1 不可用,如内网 GitLab 不允许外部开发者 push):GitHub Actions push 阿里云 ACR → 内网 cron 同步到 Harbor(工作量 1-2 Day)
   - **工作量预估**:A1 主链路 ≈ 0.25 Day(配 remote + 第一次 push + verify)
@@ -107,7 +107,7 @@
   - **本任务里 N4 范围操作**:**全部移到 sibling task**;本任务的 `.gitlab-ci.example.yml`(在 flower 仓 packages/flower-code-reviewer/)可作为业务方接入示例先 commit,待 sibling task 出 harness 模板后再升级到 include 形式
   - **跨任务接口**:sibling task 完成后,业务方接入路径从「直引 image」改为「include 模板」;接口契约见 sibling task design.md
 - **R6 · e2e 覆盖范围 = 仅 fork sandbox**
-  - **验证场景**:`xhgj003027/srm-esign`(GitLab project_id=125)+ 现有 MR IID 1/2 + 必要时新造 MR
+  - **验证场景**:`dev-user/srm-esign`(GitLab project_id=125)+ 现有 MR IID 1/2 + 必要时新造 MR
   - **不引入种子用户**:本任务不背扩散包袱,「业务方真实环境 e2e」拆给后续推广任务
   - **DoD「业务 MR 真实 push」语义**:fork sandbox 也是真实 GitLab Pipeline 触发(MR push → CI Runner → image pull → flower-review --mr-iid X),与种子用户业务项目链路完全同构,差异只在「评审对象代码是不是业务方真实代码」+「业务方 Runner 网络环境是否有差异」
   - **风险**:fork sandbox 验过 ≠ 任意业务方 GitLab Runner 可跑;但 N3+N4 模板化已最大化通用性,该风险接受并留给后续推广任务发现
@@ -122,7 +122,7 @@
 
 - [ ] **AC1 · N2 评论质量**:Preset A 全部元素落地(行内 4 段式 / walkthrough `<details>` 折叠 / `suggestion` 块 / `[!caution]` alert 带 GitLab 版本降级 / 「无问题」轻量 / 6 条 prompt 硬约束 / `[severity:<level>]` 前缀保留)
 - [ ] **AC2 · N1 LLM 拉代码**:`gitlab_get_file_content` 工具新增(含单测 ≥ 3 case,参考 `client.test.ts` 14 case 模式);prompts.ts 强约束「每文件必读」生效;`scanForBlockers` 「无依据评论」拦截 case 加单测
-- [ ] **AC3 · N3 镜像跨网**(简化版):开发者本机配 xhgjdev GitLab remote + 手动 push mirror + verify xhgjdev GitLab 收到代码;镜像 build pipeline 与 harness 模板 host 由 **sibling task `code-reviewer-harness-template`** 落地,本任务只验「push 通」
+- [ ] **AC3 · N3 镜像跨网**(简化版):开发者本机配 example GitLab remote + 手动 push mirror + verify example GitLab 收到代码;镜像 build pipeline 与 harness 模板 host 由 **sibling task `code-reviewer-harness-template`** 落地,本任务只验「push 通」
 - ~~AC4 · N4 harness 接入~~ → **拆给 sibling task `code-reviewer-harness-template`**(本任务不再背 AC4)
 - [ ] **AC5 · Edge cases**:E1 LLM fail open(单测 mock LLM 失败 → 仍 post 1 条 warning 评论 + pipeline 不阻塞)+ E2 diff cap(单测 mock 51 文件 → 取 top 50 + 整体评论加截断说明)+ E3 quick action sanitize(单测 `/approve` `/close` 等 12+ quick action 全转 escape)+ E5 file size + 二进制跳过(单测)
 - [ ] **AC6 · e2e**(简化版):**单测层** flower 仓 4 个 package 全绿(≥ 320 cases);**真实 MR e2e** 拆到 sibling task `code-reviewer-harness-template` 完成后再做(本任务不背真实 fork sandbox MR push 验证 — 需依赖 N3 image push + N4 harness 模板就绪)
@@ -151,7 +151,7 @@
 ## Research References
 
 - ✓ [`research/comment-style.md`](research/comment-style.md)(414 行)— GitLab 兼容性确认(`suggestion` / `<details>` / `[!alert]` 均支持,`[!alert]` 需 GitLab 17.10+);CodeRabbit 4 段式行内评论范式;5 个完整中文模板样例(srm-esign sign_verify.go 硬编码 secret 场景);prompt 硬约束建议(禁 `/` 开头 quick action / 保留 `[severity:<level>]` 前缀)
-- ✓ [`research/cli-image-cross-registry.md`](research/cli-image-cross-registry.md)(333 行)— **强烈推荐方案 A · GitLab Pull Mirror + 内网 build → push Harbor**:复用现有 `gitlab-runner-infra`(tag `infra-build-proxy`)+ mihomo egress-proxy + Harbor,与公司测试线 Harbor / 生产线 ACR 模式同构,工作量 0.5-1.5 Day;唯一未知数:xhgjdev GitLab server 主机出公网到 github.com 是否通,Phase 1 第一天揭晓
+- ✓ [`research/cli-image-cross-registry.md`](research/cli-image-cross-registry.md)(333 行)— **强烈推荐方案 A · GitLab Pull Mirror + 内网 build → push Harbor**:复用现有 `gitlab-runner-infra`(tag `infra-build-proxy`)+ mihomo egress-proxy + Harbor,与公司测试线 Harbor / 生产线 ACR 模式同构,工作量 0.5-1.5 Day;唯一未知数:example GitLab server 主机出公网到 github.com 是否通,Phase 1 第一天揭晓
 - 文件均已落地,如下次 session 缺失则按文件末尾「Research Dispatch Prompts(备份)」段重 dispatch
 
 ## Decision (ADR-lite · brainstorm 填充)
@@ -178,7 +178,7 @@
   - ✓ UX 与社区主流 PR bot 对齐,业务方易接受
   - ✓ research 已给完整中文样例可直接抄,落地成本低
   - ✓ `[severity:<level>]` 前缀保留 → 与现有 `scanForBlockers` 完全兼容,无破坏改动
-  - ⚠️ alert 块依赖 GitLab 17.10+ → 实施第一步必须实测 xhgjdev GitLab 版本号,带降级 fallback(否则评论里出现裸 `> [!caution]` 字面文本)
+  - ⚠️ alert 块依赖 GitLab 17.10+ → 实施第一步必须实测 example GitLab 版本号,带降级 fallback(否则评论里出现裸 `> [!caution]` 字面文本)
   - ⚠️ `suggestion` 块要求 LLM 生成精确 diff,失败率非 0 → fallback 到普通 ```code``` 块
 - **Rejected alternatives**:
   - Preset B(中等):砍 `<details>` 折叠 + `suggestion` 块 → 视觉差距与 stub 不够大,「生产级可用」感不足
@@ -206,7 +206,7 @@
   - ✓ 复用 `gitlab-runner-infra` ns + tag `infra-build-proxy` + mihomo egress-proxy + Harbor 全套现成基建,运维心智 0
   - ✓ 与公司测试线 Harbor / 生产线 ACR push 模式同构(F4 已踩通公网 push 镜像 registry 流程)
   - ✓ 已有 `scripts/build-base.sh::sync_image_amd64` 外部镜像同步机制(F2)作事实模板
-  - ⚠️ **单点风险**:依赖「xhgjdev GitLab 出公网到 github.com」未知数 → mitigation:Phase 1 第一天 spike 30min 揭晓 + B.a 路径预留
+  - ⚠️ **单点风险**:依赖「example GitLab 出公网到 github.com」未知数 → mitigation:Phase 1 第一天 spike 30min 揭晓 + B.a 路径预留
   - ⚠️ Pull Mirror 同步频率不可控(GitLab Free tier 每 30min,Premium 每 5min);本任务可接受 30min 延迟(评审工具不是 hot path)
 - **Rejected**:
   - B(GitHub Actions push 内网 Harbor):3 子方案全部触发等保红线合规审批,落地周期不确定(>1 week)
@@ -229,7 +229,7 @@
 ### D6 · e2e 覆盖范围 = 仅 fork sandbox(不背扩散)
 
 - **Context**:Q6 决策「真实业务 MR」的范围 — 仅 fork sandbox / + 1 个种子用户 / + 多个种子用户
-- **Decision**:**A · 仅 fork sandbox 验**(`xhgj003027/srm-esign` + IID 1/2 + 必要时新造 MR)
+- **Decision**:**A · 仅 fork sandbox 验**(`dev-user/srm-esign` + IID 1/2 + 必要时新造 MR)
 - **Consequences**:
   - ✓ 不需要协调种子用户,本任务收尾时间可控
   - ✓ fork sandbox 也走真实 GitLab Pipeline(MR push → Runner pull image → flower-review --mr-iid)→ 链路与种子用户业务项目完全同构
@@ -276,12 +276,12 @@
 
 ### research/cli-image-cross-registry.md prompt
 
-> 调研「flower 仓库在 GitHub,但镜像需要被 xhgjdev GitLab Runner 用到」的跨网方案。落地到 `.trellis/tasks/05-20-code-reviewer-quality-and-pipeline/research/cli-image-cross-registry.md`。
+> 调研「flower 仓库在 GitHub,但镜像需要被 example GitLab Runner 用到」的跨网方案。落地到 `.trellis/tasks/05-20-code-reviewer-quality-and-pipeline/research/cli-image-cross-registry.md`。
 >
-> 背景:flower remote = `https://github.com/SilentFlower/flower.git`(GitHub 公网);业务方 GitLab = `http://gitlab.xhgjdev.com`(内网);Harbor = `192.168.27.236`(内网)。
+> 背景:flower remote = `https://github.com/SilentFlower/flower.git`(GitHub 公网);业务方 GitLab = `http://gitlab.example.com`(内网);Harbor = `192.168.27.236`(内网)。
 >
 > 3 方案:
-> - **方案 A · push mirror**(GitHub → xhgjdev GitLab 单向 mirror,GitLab Runner build)
+> - **方案 A · push mirror**(GitHub → example GitLab 单向 mirror,GitLab Runner build)
 > - **方案 B · GitHub Actions 跨网 push Harbor**(self-hosted runner 在内网,或 Tailscale/WireGuard 等穿透)
 > - **方案 C · npm registry**(业务方 `npm i -g @flower-ai/flower-code-reviewer`,跳过镜像)
 >

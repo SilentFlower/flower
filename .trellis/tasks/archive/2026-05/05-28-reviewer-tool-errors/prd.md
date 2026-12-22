@@ -6,9 +6,9 @@
 
 ## Background / Known Context
 
-- 真实 job：`http://gitlab.xhgjdev.com/digital-biz-projects/iqs/xhgj-iqs-boot/-/jobs/11851`。
+- 真实 job：`http://gitlab.example.com/digital-biz-projects/iqs/acme-iqs-boot/-/jobs/11851`。
 - job 最终结果是 `Job succeeded`，问题是中途出现 3 条 `tool ✗ error`。
-- `gitlab_prepare_project_workspace` 调 `git fetch` 失败：`fatal: could not read Username for 'http://gitlab.xhgjdev.com': No such device or address`。
+- `gitlab_prepare_project_workspace` 调 `git fetch` 失败：`fatal: could not read Username for 'http://gitlab.example.com': No such device or address`。
 - `bash` 调 `python3` 失败：`CI 只读模式:bash 命令 "python3" 不在白名单内`。
 - `gitlab_post_line_comment` 评论 `scripts/build_v140_task_export_template.py:91` 失败：GitLab 返回 `400 Bad request - Note {:line_code=>["不能为空字符", "must be a valid line code"]}`；后续改评同文件 `line=72` 成功。
 - 源码中 `tool ✗ error` 由 `packages/flower-code-reviewer/src/observability.ts` 打印，表示某个工具返回错误，不等同于 job 失败。

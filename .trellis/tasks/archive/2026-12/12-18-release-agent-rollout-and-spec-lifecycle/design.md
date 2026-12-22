@@ -90,7 +90,7 @@
      - 若确认 `in_progress`（置 `confirmedInProgress = true`）：
        - **锁定不提前放行**：一旦确认新版未全量就绪，后续不再因瞬态读取失败或短暂 `inconclusive`（如 Pod 重建间隙）提前返回 `done`，而是保留最后一次已知 ACK 状态持续轮询，直到明确观测到 `complete`（`newReady >= replicas`）、审批人中止/推迟离开 `deploying`，或达到 `deadline`（`deployTimeoutMs`，默认 20 分钟）；
        - 复用本次 `snapshot` 调用 `recoverRollout(project, rollout, snapshot)`：若批状态已离开 `deploying`（审批人已中止/推迟）→ 不删 Pod 并立即返回 `{ kind: "aborted" }` 退出循环；在真正写入删 Pod 记账前，于状态锁内再次校验 `current.status === "deploying"`；
-       - 若 `recoverRollout` 未刚写入删 Pod/失败结果行且状态文案变化 → 通过 `updateDeployProgress` 同步一次面板进度（如 `部署校验已通过,等待 xhgj-ai/ai-xhgj-workflow 新版副本就绪(1/2,旧 Pod 优雅退出中/新 Pod Pending)`），同一文案不重复改描述；
+       - 若 `recoverRollout` 未刚写入删 Pod/失败结果行且状态文案变化 → 通过 `updateDeployProgress` 同步一次面板进度（如 `部署校验已通过,等待 acme-ai/ai-acme-workflow 新版副本就绪(1/2,旧 Pod 优雅退出中/新 Pod Pending)`），同一文案不重复改描述；
      - `timeout` 时若已完成 CI verify 且 `confirmedInProgress === true`，返回 `{ kind: "timeout", reason: "部署校验已通过,但 <ns>/<deployment> 新版本在时限内仅 <newReady>/<replicas> 副本就绪(...)" }`。
    - **`stepDeploy` 统一人工状态复核**：在 `waitForDeploy` 返回后的**所有分支**（`done` / `failed` / `timeout` / `aborted`）之前，统一重新读取批次状态；若状态已不再是 `deploying`（例如最后一次轮询期间审批人已推迟或中止），直接退出不再调用 `diagnoseAndFail`、`fail` 或进入 `observing`，绝不覆盖人工状态与恢复条件。
 3. `prompts.ts`（`observe` 阶段）补充 1 条精炼规则：核实新版副本未达标时，若同时存在旧版 Pod 处于 `deleting: true` 优雅退出，须如实区分「旧 Pod 慢退出占资源尚未完成滚动」与「无退出中旧 Pod 的纯容量死锁」。

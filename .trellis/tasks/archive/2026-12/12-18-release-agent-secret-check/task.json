@@ -2,7 +2,7 @@
   "id": "release-agent-secret-check",
   "name": "release-agent-secret-check",
   "title": "release-agent 占位符免打码与零明文密钥一致性校验",
-  "description": "1. maskSensitive 放行纯 ${ENV_NAME} 占位符保留引用链可见；2. 跨 flower 与 xhgj-release-agent/ack.py 新增零明文泄露的 release_secret_check 密钥一致性/隔离性与格式校验能力",
+  "description": "1. maskSensitive 放行纯 ${ENV_NAME} 占位符保留引用链可见；2. 跨 flower 与 acme-release-agent/ack.py 新增零明文泄露的 release_secret_check 密钥一致性/隔离性与格式校验能力",
   "status": "completed",
   "dev_type": null,
   "scope": null,
@@ -56,12 +56,12 @@
   "progress": {
     "updatedAt": "2026-12-18T04:55:00Z",
     "completedSteps": [
-      "xhgj-release-agent 新增 ack.py secret-check 零明文密钥校验子命令与 21 项单元测试",
+      "acme-release-agent 新增 ack.py secret-check 零明文密钥校验子命令与 21 项单元测试",
       "flower 实现 maskSensitive 纯环境变量占位符免打码与 release_secret_check 主容器工具、子代理授权、提示词及值班台展示",
       "完成 Check-All 修复（CHK-001 name 字段防误打码与 status-page hintOf、FBK-001 --opt=val 传参）、双仓全量验证与 release-contracts.md 契约同步"
     ],
     "partialStep": null,
-    "nextStep": "由发布执行人按需运行 /root/project/xhgj-release-agent/scripts/deploy.sh 联合构建上线并在生产主容器执行上线后验证",
+    "nextStep": "由发布执行人按需运行 /root/project/acme-release-agent/scripts/deploy.sh 联合构建上线并在生产主容器执行上线后验证",
     "notes": "上线后验证：确认主容器 release_secret_check 正常返回零明文元数据且值班台完整展示目标名称，沙箱仍无 Workbench。"
   }
 }

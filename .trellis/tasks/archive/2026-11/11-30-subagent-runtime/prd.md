@@ -13,7 +13,7 @@
 
 ### 宿主约束
 
-- 企业 sidecar：每次 HTTP 运行新建运行时，`authorize` 只放行本次会话，存储为内存单快照（`xhgj-ai-platform/ai-xhgj-modules/agent-runtime/src/agent.ts:332-344`）；`modelStream` 闭包持有单会话的窗口、整理与纠错状态（`agent.ts:265-322`）。接入时需按子会话分别授权、分别建立模型窗口状态，并声明不支持后台。
+- 企业 sidecar：每次 HTTP 运行新建运行时，`authorize` 只放行本次会话，存储为内存单快照（`acme-ai-platform/ai-acme-modules/agent-runtime/src/agent.ts:332-344`）；`modelStream` 闭包持有单会话的窗口、整理与纠错状态（`agent.ts:265-322`）。接入时需按子会话分别授权、分别建立模型窗口状态，并声明不支持后台。
 - Desktop：`authorize` 按会话装配工具与写入审批（`apps/desktop/workbench/worker.mjs:285-360`），worker 进程随应用常驻，可支持后台。
 - code-reviewer：SDK 模式，宿主自建 pi-coding-agent 会话；不启用子代理时行为不变。
 

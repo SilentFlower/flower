@@ -63,10 +63,10 @@
 - [x] **A18 生产 ACK 只读查询放在主容器**（PRD R21、AC15）：
   - flower：`ack.ts`（白名单、Workbench 执行、打码、截断）；`config.ts` 的 `ack`；`release_ack_get` 在所有阶段注册；提示词要求查 ACK 用该工具；`ack.test.ts` 与编排注册测试。
   - 私有仓库：`Dockerfile.agent`（基础镜像 + aliyun-ops + Workbench + CredentialsCmd）、`deploy/agent/` 入口与 profile 模板；`deploy.sh` 构建主容器镜像；`apply-secrets.sh` 给主容器加 AK；配置 `ack`。
-  - 部署后：先跑 `apply-secrets.sh` 再 `deploy.sh`；在主容器里查一次 `xhgj-sprite` Deployment；确认沙箱没有 `workbench`。
+  - 部署后：先跑 `apply-secrets.sh` 再 `deploy.sh`；在主容器里查一次 `acme-sprite` Deployment；确认沙箱没有 `workbench`。
 
 - [x] **A15 滚动发布卡 Pending 自动处理**（PRD R18、AC17；方案见 design 第 6 节；已实现，flower 判定 6 项与编排 4 项测试、ack.py 单测 11 项）：
-  - 私有仓库：`ack.py` 新增 `delete-pod`（命名空间写白名单、属于该 Deployment、旧版本、存在超时 Pending 新 Pod 四重校验，经 Workbench `kubectl delete pod --wait=false`）及其单测；部署清单给主容器设 `ALIYUN_ACK_WRITE_NAMESPACES=xhgj-ai`；配置 `rolloutRecovery`；`platform/workflow-pending.md` 改为"服务自动处理，agent 只在诊断里引用面板记录"。
+  - 私有仓库：`ack.py` 新增 `delete-pod`（命名空间写白名单、属于该 Deployment、旧版本、存在超时 Pending 新 Pod 四重校验，经 Workbench `kubectl delete pod --wait=false`）及其单测；部署清单给主容器设 `ALIYUN_ACK_WRITE_NAMESPACES=acme-ai`；配置 `rolloutRecovery`；`platform/workflow-pending.md` 改为"服务自动处理，agent 只在诊断里引用面板记录"。
   - flower：`config.ts` 的 `rolloutRecovery`；`ack.ts` 增加 Pod 列表读取与 `deletePod`；`orchestrator.ts` 在 `waitForDeploy` 每次轮询时判定并删除，状态 `rollout` 记录已删 Pod；`panel.ts` 结果行；通知审批人。
   - 测试：Pending 超时删最早的旧 Pod；新 Pod Running 前不删第二个；累计删除不超过副本数减一；未登记的 job 或 Deployment 不处理；没有 Pending 不处理；读取或删除失败不影响部署校验；重启后按 `rollout` 续判不重复删。
   - 上线后验证：下一次 workflow 发布时观察；没有 Pending 时只确认"不做任何处理"。
@@ -95,12 +95,12 @@
   - **A20-2 需要处理的通知改发卡片并 @**：不再准备自定义「通知卡片」模板，改用钉钉内置 `StandardCard`（机器人发送互动卡片普通版接口，`atUserListJson` 真正 @），本人无需导入或配置；`buildMessage` / `buildBatchMessage` 给 `deferred` / `blocked` / `rejected` / `failed` 标 `actionable`，应用通知器对它们发卡片，失败退回文字。测试：卡片请求体（StandardCard、cardData、atUserListJson、去掉重复标题行）、失败退回文字、非 actionable 或无 @ 时发文字、四类消息的标记。
   - 待确认、待审批卡片渲染空白的问题与 A20-2 无关（那是自定义审批模板），仍待本人确认模板是否发布。
 
-- [x] **A19 会话改用 agent-runtime + 运行状态网页**（本人 2026-12-11 提出；同日决定改用 `@flower-ai/agent-runtime`，不再用 pi-coding-agent 会话 + `SessionManager.inMemory`；访问方式为内网域名 `release-agent.k3s.xhgjdev.com/ui` 不加登录；方案见 design 6.4）：
+- [x] **A19 会话改用 agent-runtime + 运行状态网页**（本人 2026-12-11 提出；同日决定改用 `@flower-ai/agent-runtime`，不再用 pi-coding-agent 会话 + `SessionManager.inMemory`；访问方式为内网域名 `release-agent.k3s.example.com/ui` 不加登录；方案见 design 6.4）：
   - `agent/session.ts`：`createRuntimeStageRunner`（原生授权：`buildHavefunModel` + 按协议的 `createModelStream`、沙箱四个 pi 工具 + `release_*`、`describeToolCall`、关闭自动压缩），每次运行一个运行时实例；`StageRun` 增加 `session` 归属。`agent/tools.ts` 的 `release_*` 直接声明 `AgentTool`（`tool()` 擦除泛型）。删除不再需要的 `bindToWorkspace`。
   - `session-store.ts`（文件存储、按文件名筛选、30 天清理）、`activity.ts`（事件汇总与脱敏）、`status-page.ts` + `status-page-html.ts`（`/ui` 页面与接口、SSE）；`orchestrator.ts` 的 `overview()` 与面板结果行事件；`server.ts` / `cli.ts` 接线。
   - 镜像加入 `packages/agent-runtime`；私有仓库 `deploy.sh` 改为从 flower HEAD 导出构建，ingress 增加 `/ui`。
   - 验证：vitest 180/180（新增执行器端到端 3、网页与存储 8、概览 1，沙箱测试改为覆盖 pi 工具经沙箱执行）；按已提交版运行时试构建镜像通过；按 spec 用真实模型 + 本机沙箱服务跑集成验证，agent 执行 `pwd` 得到工作区路径并经自定义工具上报，工具步骤与事件均记录。
-  - 上线后验证：打开 `https://release-agent.k3s.xhgjdev.com/ui`，下一张 MR 分析时实时动态出现工具步骤，会话详情可查看。
+  - 上线后验证：打开 `https://release-agent.k3s.example.com/ui`，下一张 MR 分析时实时动态出现工具步骤，会话详情可查看。
 
 - [x] **A24 卡片美观度与标题栏常量**（本人 2026-12-12 提出）：待确认、待审批卡片空白的原因是配置里的模板 ID 指向另一个模板，已改为已发布的 `abdc0805`（私有仓库 318804e）并用单聊测试卡片验证显示正常。美化：
   - 模板 v2（`C:\Users\SilentFlower\Desktop\上线bot卡片模板-v2.json`，由当前模板改编辑器数据生成）：标题栏「审批」→「上线助手」加粗、「智能财务」→ 阶段标签 `${type}`、隐藏审批图标；原「阶段：」行改为灰色小字 `${hint}`；说明去掉标签；底部为提单人与时间；整张卡片点击打开 `${mrUrl}`，最下方另加始终显示的「查看 MR」按钮（处理完按钮区变灰后仍可点；本人 2026-12-12 同意加）。
@@ -144,10 +144,10 @@ npm run test --workspace @flower-ai/flower-release-agent
   2. ✅ 只读令牌：群组访问令牌「上线机器人-只读」（bot 用户 id 68，Reporter，`read_api` + `read_repository`，2027-12-10 到期）。`RELEASE_STATE_KEY`、`GITLAB_WEBHOOK_SECRET`、`SANDBOX_EXEC_TOKEN` 已随机生成。
   3. ✅ 钉钉自定义机器人：本人在客户端创建（加签），Webhook 与密钥已写入凭据文件。dws 只能建企业应用机器人，经本人确认保持自定义 Webhook 方案。
   4. ✅ 阿里云 AK：aliyun-ops 现有 AK 没有 RAM 权限（`ram:ListUsers` 返回 403），建不了只读子账号。经本人决定，沙箱使用本人的 AK（带变更权限，风险已接受，见 R13）；`ALIYUN_ACK_WRITE_NAMESPACES` 指向不存在的命名空间，让 aliyun-ops 的写命令一律被拒绝。
-- [x] **B2 新建私有仓库** `digital-ai-projects/xhgj-release-agent`（初始提交 `589f0c8`）：
+- [x] **B2 新建私有仓库** `digital-ai-projects/acme-release-agent`（初始提交 `589f0c8`）：
   - `config/release-agent.json`：三个业务仓、审批人 id 4、8 名成员的钉钉 userId（含新成员赖凡）、工单打标；`execute=false`。
   - `specs/` 初始 5 条：发布范围、生产配置开关、FC 上线、toolbox 底座重发、toolbox 超长任务。900s 长任务的查法还没确认，暂时写成提醒审批人；组件对应的 ACK 和 SLS 信息，等阿里云只读 AK 到位后再补。
-  - `deploy/k8s/`：双容器同 Pod（沙箱独占 longhorn 20Gi 工作区），cert-manager 证书，Ingress 只暴露 `/hooks/gitlab`（`release-agent.k3s.xhgjdev.com`，泛域名已能解析）。
+  - `deploy/k8s/`：双容器同 Pod（沙箱独占 longhorn 20Gi 工作区），cert-manager 证书，Ingress 只暴露 `/hooks/gitlab`（`release-agent.k3s.example.com`，泛域名已能解析）。
   - `Dockerfile.sandbox` + `skills/aliyun-ops`，`scripts/` 下有 deploy、apply-config、apply-secrets 三个脚本。
   - main 分支保护改为 Maintainer 可推送（机器人提交 spec 需要），禁止强推。
 - [x] **B3 构建并推送镜像到 Harbor**，在集群里创建 Secret（不进仓库），apply 部署清单，确认 `/healthz` 正常。在沙箱容器里执行 `env`、`cat /proc/1/environ`，确认拿不到写凭据（AC10）。

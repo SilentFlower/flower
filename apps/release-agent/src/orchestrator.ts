@@ -6870,7 +6870,7 @@ function roleRank(role: HumanActorRole): number {
 	}
 }
 
-/** 匹配仓库全路径或短名提示(如 xhgj-ai-sprite / sprite) */
+/** 匹配仓库全路径或短名提示(如 acme-ai-sprite / sprite) */
 function matchesRepoHint(projectPath: string, hint: string): boolean {
 	const p = projectPath.toLowerCase();
 	const h = hint.toLowerCase();

@@ -33,7 +33,7 @@
 ## ~~Phase 0 · N3 spike~~(2026-05-20 已 OoS)
 
 **决策修订**:原方案 A(Pull Mirror)需要 GitLab server 出公网到 github.com,这是公司合规红线。
-改走 **A1 · 开发者本机 push mirror**(`git push xhgjdev main`),走本机出公网,GitLab server 无需出公网。
+改走 **A1 · 开发者本机 push mirror**(`git push example main`),走本机出公网,GitLab server 无需出公网。
 **spike 与 5 个 question 大部分不再需要**,仅保留 2 条由 sibling task `code-reviewer-harness-template` 跟进。
 
 ---
@@ -117,19 +117,19 @@ cd packages/flower-code-reviewer && pnpm typecheck && pnpm lint && pnpm test
 
 ## Phase 4 · N3 简化(A1 · 本机 push mirror,Day 4)
 
-**目的**:把 GitHub flower 仓代码送到内网 xhgjdev GitLab,后续 build pipeline 由 sibling task `code-reviewer-harness-template` 接手。
+**目的**:把 GitHub flower 仓代码送到内网 example GitLab,后续 build pipeline 由 sibling task `code-reviewer-harness-template` 接手。
 
 **Checklist**:
-- [ ] 4.1 在 xhgjdev GitLab 建 flower 镜像仓(namespace / project name 由 sibling task 拍板;若 sibling 未起,暂用 `infra/flower-mirror`)
-- [ ] 4.2 本地 flower 仓 `git remote add xhgjdev http://gitlab.xhgjdev.com/<ns>/flower-mirror.git`
-- [ ] 4.3 第一次 push:`git push xhgjdev main:main`(走本机出公网到 xhgjdev,需开发者本机能访问内网)
-- [ ] 4.4 verify:xhgjdev GitLab UI 上看到 flower 仓全部代码 + commit 历史一致
-- [ ] 4.5(文档化)在 flower 仓 README 或 `.trellis/spec/guides/` 加一条 guide:「每次 release 手动 `git push xhgjdev main`」流程
+- [ ] 4.1 在 example GitLab 建 flower 镜像仓(namespace / project name 由 sibling task 拍板;若 sibling 未起,暂用 `infra/flower-mirror`)
+- [ ] 4.2 本地 flower 仓 `git remote add example http://gitlab.example.com/<ns>/flower-mirror.git`
+- [ ] 4.3 第一次 push:`git push example main:main`(走本机出公网到 example,需开发者本机能访问内网)
+- [ ] 4.4 verify:example GitLab UI 上看到 flower 仓全部代码 + commit 历史一致
+- [ ] 4.5(文档化)在 flower 仓 README 或 `.trellis/spec/guides/` 加一条 guide:「每次 release 手动 `git push example main`」流程
 
 **Validation**:
 ```bash
 # 本机 push 完成后
-git ls-remote xhgjdev main  # 应返回与 origin 一致的 sha
+git ls-remote example main  # 应返回与 origin 一致的 sha
 ```
 
 **说明**:Phase 4 只做「push 通」,不做镜像 build 也不 push Harbor — 那是 sibling task `code-reviewer-harness-template` 的范围。

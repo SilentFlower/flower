@@ -3,7 +3,7 @@
 ## 1. 架构与边界
 
 ```
-  [xhgj-ai-sprite SerialQueue]                 [xhgj-ai-platform SerialQueue]
+  [acme-ai-sprite SerialQueue]                 [acme-ai-platform SerialQueue]
    !1657 / !1658 (同仓 Batch)                    !1123 (dependsOn: sprite!1657@deployed)
         │                                                │
         │  deploy-verify 通过 → persist(observing)        │ 获批 queued → runBatch 合并前守卫
@@ -29,7 +29,7 @@ export type DepMilestone = "deployed" | "done";
 
 /** 一条跨仓前置依赖 */
 export interface DepSpec {
-	/** 受管仓库路径,如 `digital-ai-projects/xhgj-ai-sprite` */
+	/** 受管仓库路径,如 `digital-ai-projects/acme-ai-sprite` */
 	project: string;
 	/** 上游 MR 编号 */
 	iid: number;
@@ -57,7 +57,7 @@ resumed?: {
   - 当 `state.dependsOn && state.dependsOn.length > 0` 时，紧跟在「发布的 job」区下方渲染：
     ```markdown
     **前置依赖**(批准前作者、白名单成员或审批人可取消勾选移除;新增或调整请通过评论/钉钉 @上线助手)
-    - [x] `xhgj-ai-sprite!1657`(部署校验通过):前端需先支持半屏打开 <!-- ra:dep:digital-ai-projects/xhgj-ai-sprite#1657 -->
+    - [x] `acme-ai-sprite!1657`(部署校验通过):前端需先支持半屏打开 <!-- ra:dep:digital-ai-projects/acme-ai-sprite#1657 -->
     ```
 - **面板解析（`parseTicks`）**：
   - `PanelTicks` 新增 `deps: Map<string, boolean>`，行尾正则扩展识别 `dep:([^\s#]+#\d+)`。
@@ -95,11 +95,11 @@ resumed?: {
 ### 2.4 `orchestrator.ts` 核心流程与不变式
 
 1. **受管仓库归一化与防环校验（`normalizeAndValidateDeps`）**：
-   - `project` 支持完整路径（如 `digital-ai-projects/xhgj-ai-sprite`）或唯一短仓名（如 `xhgj-ai-sprite`），解析映射到 `config.projects` 中的规范路径；不在受管列表直接抛错。
+   - `project` 支持完整路径（如 `digital-ai-projects/acme-ai-sprite`）或唯一短仓名（如 `acme-ai-sprite`），解析映射到 `config.projects` 中的规范路径；不在受管列表直接抛错。
    - `iid` 必须为正整数，且禁止等于当前 MR 自身 `(project.path, mr.iid)`。
    - 按 `depKey` 去重保序，同一 `(project, iid)` 冲突时保留更严格的 `done`。
    - 调用 `gitlab.getMergeRequest(depProject.path, dep.iid)` 核验目标 MR 真实存在（不存在直接抛错交给模型/对话修正）。
-   - **环依赖检测（`detectDepCycle`）**：从每个新增目标出发 DFS 沿目标的 `dependsOn` 与 `waitDeps`（优先读缓存，缺失时按需加载）遍历；一旦回到当前 `(project.path, mr.iid)`，抛错并列出完整环路径（如 `存在循环依赖: xhgj-ai-platform!1123 → xhgj-ai-sprite!1657 → xhgj-ai-platform!1123`）。
+   - **环依赖检测（`detectDepCycle`）**：从每个新增目标出发 DFS 沿目标的 `dependsOn` 与 `waitDeps`（优先读缓存，缺失时按需加载）遍历；一旦回到当前 `(project.path, mr.iid)`，抛错并列出完整环路径（如 `存在循环依赖: acme-ai-platform!1123 → acme-ai-sprite!1657 → acme-ai-platform!1123`）。
    - `analyze` 阶段对 AI 上报的 `dependsOn` 做容错校验：合法且不成环的写入 `state.dependsOn`，非法条目跳过并记录一条 `warn` 检查项，避免单条误报导致整个分析崩溃。
 2. **跨仓活跃 MR 事实注入（`crossRepoActiveFacts`）**：
    - 在 `analyze` 与 `pre-merge` 开始前，收集其它受管仓库的活跃 `prod` MR（`opened` 且非草稿，以及带 `in_progress` 标签的已合并上线中 MR，从当前 `this.states` 或轻量 GitLab 列表取）。

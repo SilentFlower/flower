@@ -34,7 +34,7 @@ export const ALLOWED_REASONING_EFFORTS: readonly ModelThinkingLevel[] = [
 /**
  * code-reviewer CLI 路径(`buildPiCliArgs`)在 `LLM_PROVIDER` 缺省时使用的默认 provider
  *
- * @remarks 选择依据:2026-05-21 在 `xhgj003027/xhgj-iqs-ui` MR-2 pipeline 2127 / job 7552
+ * @remarks 选择依据:2026-05-21 在 `dev-user/acme-iqs-ui` MR-2 pipeline 2127 / job 7552
  *          的 stress test 用 `gpt-5.5 + high effort` 跑通 5 文件 6 issue 评审,
  *          该协议继续用于默认模型 gpt-6.1-sol 的工具调用。
  *

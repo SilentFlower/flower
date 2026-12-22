@@ -2,16 +2,16 @@
 
 ## 执行顺序（先上游脚本、再主服务、后文档与全量验证）
 
-### Step 1: `xhgj-release-agent` — `ack.py` 新增 `secret-check` 只读子命令与单测
-- [ ] 修改 [skills/aliyun-ops/scripts/ack.py](file:///root/project/xhgj-release-agent/skills/aliyun-ops/scripts/ack.py)：
+### Step 1: `acme-release-agent` — `ack.py` 新增 `secret-check` 只读子命令与单测
+- [ ] 修改 [skills/aliyun-ops/scripts/ack.py](file:///root/project/acme-release-agent/skills/aliyun-ops/scripts/ack.py)：
   - 补充 `SAFE_SECRET_KEY`、`MAX_SECRET_JSON_PATH_SEGMENT_LEN` 校验与 `validate_secret_ref_args`；
   - 封装共享辅助函数：提取单个 Secret（Workbench 单次会话复用 `workbench_kubectl_session` + 识别 Kubernetes `NotFound`；直连模式单次 `fetch_kubeconfig` + 识别 HTTP 404），支持 `(namespace, secret)` 去重；
   - 实现内存解析 `inspect_secret_ref(secret_obj, ref)`（base64 解码、可选 `jsonPath` 逐级提取、计算 `byteLength`/`nonEmpty`/`isUtf8`/`hasEdgeWhitespace`/`hasNewline`/`status`，所有异常分支零明文）；
   - 实现双侧常量时间比对 `compare_secret_sides(left, right)`（`hmac.compare_digest`，区分原字节 `equal` 与去首尾空白 `trimmedEqual`，缺失/空值返回 `comparable: false, equal: null`）；
   - 注册 `secret-check` CLI 子命令与 `cmd_secret_check`。
-- [ ] 新增 `/root/project/xhgj-release-agent/skills/aliyun-ops/tests/test_secret_check.py`：
+- [ ] 新增 `/root/project/acme-release-agent/skills/aliyun-ops/tests/test_secret_check.py`：
   - 覆盖等值、不等值、尾随 `\n`/空格（`equal=False, trimmedEqual=True`）、单侧检查、JSON 嵌套路径（含带点号键名）、404/`NotFound`、缺键/缺路径、空值不可比、非法 base64 / 非法 JSON / 非字符串叶子、同 Secret 去重仅拉取一次、不透明键拒绝、CLI 参数校验、以及零明文断言（任意返回与报错均不含真实明文）。
-- [ ] 验证命令：`python3 -m unittest discover -s /root/project/xhgj-release-agent/skills/aliyun-ops/tests -v`
+- [ ] 验证命令：`python3 -m unittest discover -s /root/project/acme-release-agent/skills/aliyun-ops/tests -v`
 
 ### Step 2: `flower` — `ack.ts` 占位符免打码与 `secretCheck` 实现
 - [ ] 修改 [apps/release-agent/src/ack.ts](file:///root/project/flower/apps/release-agent/src/ack.ts)：
@@ -36,12 +36,12 @@
 - [ ] 更新 [.trellis/spec/flower-release-agent/backend/release-contracts.md](file:///root/project/flower/.trellis/spec/flower-release-agent/backend/release-contracts.md)：同步写入占位符免打码与 `release_secret_check` 契约和测试要求。
 
 ### Step 5: 全量验证与质量检查（Check-All）
-- [ ] `python3 -m unittest discover -s /root/project/xhgj-release-agent/skills/aliyun-ops/tests -v`
+- [ ] `python3 -m unittest discover -s /root/project/acme-release-agent/skills/aliyun-ops/tests -v`
 - [ ] `npm run build`
 - [ ] `npm run typecheck`
 - [ ] `npx biome check apps/release-agent`
 - [ ] `npm run test --workspace @flower-ai/flower-release-agent`
 
 ## 风险文件与回滚点
-- **高敏文件**：`apps/release-agent/src/ack.ts`、`xhgj-release-agent/skills/aliyun-ops/scripts/ack.py`（涉及生产 Secret 读取与脱敏边界，必须逐条通过零明文与白名单负向测试）。
-- **双仓边界**：修改仅落工作区，不自动 commit/push，不自动执行 `xhgj-release-agent/scripts/deploy.sh`；任一阶段有问题可直接按仓库 `git checkout` 回退。
+- **高敏文件**：`apps/release-agent/src/ack.ts`、`acme-release-agent/skills/aliyun-ops/scripts/ack.py`（涉及生产 Secret 读取与脱敏边界，必须逐条通过零明文与白名单负向测试）。
+- **双仓边界**：修改仅落工作区，不自动 commit/push，不自动执行 `acme-release-agent/scripts/deploy.sh`；任一阶段有问题可直接按仓库 `git checkout` 回退。

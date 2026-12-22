@@ -2,13 +2,13 @@
 
 ## Goal
 
-让 Flower 共享运行时 `@flower-ai/agent-runtime` 支持由模型派发子代理：模型在一次请求中派出一个或多个子会话，子会话各自用独立上下文完成任务，结果回到父会话继续处理。能力是通用的，不绑定任何业务，角色、提示词和工具由各宿主声明。首个使用方是企业 sidecar `@xhgj/agent-runtime` 的标书整单审核（v25 并行方式），Desktop 次之。
+让 Flower 共享运行时 `@flower-ai/agent-runtime` 支持由模型派发子代理：模型在一次请求中派出一个或多个子会话，子会话各自用独立上下文完成任务，结果回到父会话继续处理。能力是通用的，不绑定任何业务，角色、提示词和工具由各宿主声明。首个使用方是企业 sidecar `@acme/agent-runtime` 的标书整单审核（v25 并行方式），Desktop 次之。
 
 ## Background
 
 - pi 上游不内置子代理；社区包（如 `pi-subagents`）是 pi-coding-agent 扩展，要求由 pi 掌管模型、凭据和工具。Flower 的 Desktop 与企业 sidecar 走原生 `Agent`，无法加载且会绕过宿主控制。Cindy、QoneAgent、小仙均自研子代理。详见 [research/subagent-landscape.md](research/subagent-landscape.md)。
 - 运行时每个会话一个 `SessionRunner`，会话内串行、会话间可并行（`packages/agent-runtime/src/index.ts:104-117`），已有排队、插话、取消、持久化与重启标记中断（`index.ts:118-127,362-387`），没有父子会话概念（`packages/agent-runtime/src/types.ts`）。
-- 企业 sidecar 在另一仓库，引用 npm 发布的 `@flower-ai/agent-runtime@0.2.0`（`xhgj-ai-platform/ai-xhgj-modules/agent-runtime/package.json`）。Java 的工具回调与模型准入按 `runId` 绑定，整单模式下已读与提交账本按单位共享，同一次 HTTP 运行内的子代理可共用账本与准入（`OrdinaryReviewCallbackController.java:26,40`、`OrdinaryReviewTools.java:32`）。
+- 企业 sidecar 在另一仓库，引用 npm 发布的 `@flower-ai/agent-runtime@0.2.0`（`acme-ai-platform/ai-acme-modules/agent-runtime/package.json`）。Java 的工具回调与模型准入按 `runId` 绑定，整单模式下已读与提交账本按单位共享，同一次 HTTP 运行内的子代理可共用账本与准入（`OrdinaryReviewCallbackController.java:26,40`、`OrdinaryReviewTools.java:32`）。
 - Flower 以 changeset 发布工作区包，0.2.0 发布记录见提交 `f8502636`。
 
 ## Decisions

@@ -122,14 +122,14 @@ describe("钉钉机器人", () => {
 	});
 
 	it("配置 statusUrl 时单 MR 与合批消息均附带对应 MR 值班台直达链接", () => {
-		const url = mrStatusUrl("https://ra.example.com/", "digital-ai-projects/xhgj-ai-sprite", 1605);
-		expect(url).toBe("https://ra.example.com/#mr/xhgj-ai-sprite_1605");
+		const url = mrStatusUrl("https://ra.example.com/", "digital-ai-projects/acme-ai-sprite", 1605);
+		expect(url).toBe("https://ra.example.com/#mr/acme-ai-sprite_1605");
 		expect(mrStatusUrl(undefined, "g/sprite", 1)).toBeUndefined();
 
 		const single = buildMessage(
 			"done",
 			{
-				project: "digital-ai-projects/xhgj-ai-sprite",
+				project: "digital-ai-projects/acme-ai-sprite",
 				iid: 1605,
 				title: "T",
 				webUrl: "https://gitlab.example.com/mr/1605",
@@ -142,7 +142,7 @@ describe("钉钉机器人", () => {
 		);
 		expect(single.text).toContain("**处理说明**:已上线，无需处理（仅知会）");
 		expect(single.text).toContain(
-			"[打开 MR](https://gitlab.example.com/mr/1605) · [查看值班台](https://ra.example.com/#mr/xhgj-ai-sprite_1605)",
+			"[打开 MR](https://gitlab.example.com/mr/1605) · [查看值班台](https://ra.example.com/#mr/acme-ai-sprite_1605)",
 		);
 
 		const blocked = buildMessage(
@@ -170,10 +170,10 @@ describe("钉钉机器人", () => {
 
 		const batch = buildBatchMessage(
 			"done",
-			"digital-ai-projects/xhgj-ai-sprite",
+			"digital-ai-projects/acme-ai-sprite",
 			[
 				{
-					project: "digital-ai-projects/xhgj-ai-sprite",
+					project: "digital-ai-projects/acme-ai-sprite",
 					iid: 1605,
 					title: "T1",
 					webUrl: "https://gitlab.example.com/mr/1605",
@@ -181,12 +181,12 @@ describe("钉钉机器人", () => {
 					statusUrl: url,
 				},
 				{
-					project: "digital-ai-projects/xhgj-ai-sprite",
+					project: "digital-ai-projects/acme-ai-sprite",
 					iid: 1606,
 					title: "T2",
 					webUrl: "https://gitlab.example.com/mr/1606",
 					authorName: "乙",
-					statusUrl: mrStatusUrl("https://ra.example.com", "digital-ai-projects/xhgj-ai-sprite", 1606),
+					statusUrl: mrStatusUrl("https://ra.example.com", "digital-ai-projects/acme-ai-sprite", 1606),
 				},
 			],
 			["job:deploy-submit-admin"],
@@ -195,10 +195,10 @@ describe("钉钉机器人", () => {
 		);
 		expect(batch.text).toContain("**处理说明**:已上线，无需审批；请提单人 甲、乙 按下方发布后动作核验");
 		expect(batch.text).toContain(
-			"- [!1605 T1](https://gitlab.example.com/mr/1605) · [值班台](https://ra.example.com/#mr/xhgj-ai-sprite_1605) · 提单人:甲",
+			"- [!1605 T1](https://gitlab.example.com/mr/1605) · [值班台](https://ra.example.com/#mr/acme-ai-sprite_1605) · 提单人:甲",
 		);
 		expect(batch.text).toContain(
-			"- [!1606 T2](https://gitlab.example.com/mr/1606) · [值班台](https://ra.example.com/#mr/xhgj-ai-sprite_1606) · 提单人:乙",
+			"- [!1606 T2](https://gitlab.example.com/mr/1606) · [值班台](https://ra.example.com/#mr/acme-ai-sprite_1606) · 提单人:乙",
 		);
 	});
 
@@ -295,9 +295,9 @@ describe("事件与工单链接", () => {
 
 	it("从自由文本解析 MR 链接、仓库!iid、!iid 与 MR 编号", () => {
 		expect(
-			parseMrReference("看下 https://gitlab.xhgjdev.com/digital-ai-projects/xhgj-ai-sprite/-/merge_requests/42"),
+			parseMrReference("看下 https://gitlab.example.com/digital-ai-projects/acme-ai-sprite/-/merge_requests/42"),
 		).toEqual({
-			repoHint: "digital-ai-projects/xhgj-ai-sprite",
+			repoHint: "digital-ai-projects/acme-ai-sprite",
 			iid: 42,
 		});
 		expect(parseMrReference("sprite!12 为什么拦截")).toEqual({ repoHint: "sprite", iid: 12 });

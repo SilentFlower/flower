@@ -119,7 +119,7 @@ cd packages/flower-code-reviewer && pnpm vitest run prompts
 **Checklist**:
 - [ ] 5.1 flower 仓 commit + push 本任务改动到 main(或新建分支 push)→ 触发镜像 build pipeline
 - [ ] 5.2 等 Harbor 上新 image tag 出来(查 `192.168.27.236/base/flower-code-reviewer:<sha>`),记录 sha
-- [ ] 5.3 在 pineapple `xhgj003027/xhgj-iqs-ui` MR-2 `.gitlab-ci.yml` 加 `FLOWER_IMAGE_TAG: <new-sha>`(或回滚 latest)
+- [ ] 5.3 在 pineapple `dev-user/acme-iqs-ui` MR-2 `.gitlab-ci.yml` 加 `FLOWER_IMAGE_TAG: <new-sha>`(或回滚 latest)
 - [ ] 5.4 push 一个空 commit 或 retry pipeline,触发新一轮评审
 - [ ] 5.5 抓 job trace,**重点核对**:
   - observability 输出中是否出现 `🔧 [tool →] reviewer_list_my_blockers` + `🔧 [tool ←] reviewer_list_my_blockers result={...}` 一对(LLM 真的调了)

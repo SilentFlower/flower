@@ -406,8 +406,8 @@ if hmacSecret == "" {
 
 ## 10. Caveats / 未覆盖项
 
-- 未实测 xhgjdev 内部 GitLab 的具体版本号(decides 是否支持 `> [!caution]` alert 块,17.10+ 才有)
-  → **建议在 N2 实施前**让用户去 `http://gitlab.xhgjdev.com/help` 看一眼版本号
+- 未实测 example 内部 GitLab 的具体版本号(decides 是否支持 `> [!caution]` alert 块,17.10+ 才有)
+  → **建议在 N2 实施前**让用户去 `http://gitlab.example.com/help` 看一眼版本号
   → 若 < 17.10,把 §6.6 的 `> [!caution]` 模板降级成 `> :rotating_light: **拦截**` 形式
 - CodeRabbit 的 fingerprint 去重机制(`<!-- fingerprinting:phantom:poseidon:ocelot -->`)本任务**不引入**,因为现有 `gitlab_get_previous_review` 已经做了类似去重(看 bot 历史评论 body)
 - CodeRabbit 的 "🤖 Prompt for AI Agents" 折叠块给后续 auto-fix bot 用 —— 与 **sibling 任务 `05-20-code-reviewer-auto-fix-bot`** 强相关,本任务可暂不实施,后续配合 N5 时再加

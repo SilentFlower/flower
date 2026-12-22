@@ -2,7 +2,7 @@
 
 ## 0. 触发场景
 
-2026-05-21 在 `xhgj003027/xhgj-iqs-ui` 跑 stress test(job 7552)时,trace 里出现 5 类 ERROR / 失败信号,排查后归为:
+2026-05-21 在 `dev-user/acme-iqs-ui` 跑 stress test(job 7552)时,trace 里出现 5 类 ERROR / 失败信号,排查后归为:
 
 | 类 | 现象 | 根因 |
 |---|---|---|
@@ -163,7 +163,7 @@ Trade-off:`$'...'` ANSI quoting / 多层嵌套引号 / 复杂转义不全覆盖,
 
 ### AC4 · 集成 e2e
 
-- [ ] 在 `xhgj003027/xhgj-iqs-ui` MR-2 push 一个新 commit(可以是 stress test 的小变体),跑 reviewer:
+- [ ] 在 `dev-user/acme-iqs-ui` MR-2 push 一个新 commit(可以是 stress test 的小变体),跑 reviewer:
   - trace 中 **不再出现** ref=HEAD/empty/missing 的 HTTP 4xx 错误
   - 若 LLM 主动跑 `env` / `nl`,看到带替代建议的中文拦截信息(可选验证,LLM 在 prompt 教育后可能不会再跑)
   - 若有 blocker,trace 倒数第 2 行是 `[code-reviewer] 评审完成:发现 N 个 blocker,按设计 exit 1 (...)`

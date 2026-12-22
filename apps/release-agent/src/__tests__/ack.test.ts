@@ -13,7 +13,7 @@ import { type CommandRunner, createAckReader, maskSensitive, runCommand } from "
 import { type AckConfig, parseConfig } from "../config.js";
 import { baseConfig } from "./fixtures.js";
 
-const ack: AckConfig = { script: "/opt/ack.py", cluster: "c1", namespaces: ["xhgj-sprite", "xhgj-ai"] };
+const ack: AckConfig = { script: "/opt/ack.py", cluster: "c1", namespaces: ["acme-sprite", "acme-ai"] };
 
 /** 记录调用并返回固定输出的命令执行 */
 function fakeRun(stdout: string) {
@@ -32,9 +32,9 @@ describe("ACK 只读查询", () => {
 		process.env.GITLAB_BOT_TOKEN = "glpat-secret";
 		try {
 			const text = await createAckReader(() => ack, run).get({
-				namespace: "xhgj-sprite",
+				namespace: "acme-sprite",
 				resource: "deployments",
-				name: "xiaoxian-chat-service",
+				name: "assistant-chat-service",
 			});
 			expect(text).toBe('{"kind":"Deployment"}');
 		} finally {
@@ -48,11 +48,11 @@ describe("ACK 只读查询", () => {
 			"--cluster",
 			"c1",
 			"--namespace",
-			"xhgj-sprite",
+			"acme-sprite",
 			"--resource",
 			"deployments",
 			"--name",
-			"xiaoxian-chat-service",
+			"assistant-chat-service",
 			"--format",
 			"json",
 			"--keep-status",
@@ -67,9 +67,9 @@ describe("ACK 只读查询", () => {
 	it("不传资源名或传空字符串时列出整个命名空间", async () => {
 		const { calls, run } = fakeRun("[]");
 		const reader = createAckReader(() => ack, run);
-		await reader.get({ namespace: "xhgj-ai", resource: "pods" });
-		await reader.get({ namespace: "xhgj-ai", resource: "pods", name: "" });
-		await reader.get({ namespace: "xhgj-ai", resource: "pods", name: "  " });
+		await reader.get({ namespace: "acme-ai", resource: "pods" });
+		await reader.get({ namespace: "acme-ai", resource: "pods", name: "" });
+		await reader.get({ namespace: "acme-ai", resource: "pods", name: "  " });
 		expect(calls).toHaveLength(3);
 		for (const call of calls) expect(call.args).not.toContain("--name");
 	});
@@ -77,9 +77,9 @@ describe("ACK 只读查询", () => {
 	it.each([
 		[{ namespace: "kube-system", resource: "pods" }, "不在允许范围内"],
 		[{ namespace: "kube-system", resource: "ingresses" }, "不在允许范围内"],
-		[{ namespace: "xhgj-ai", resource: "ingresses", name: "../other" }, "资源名不合法"],
-		[{ namespace: "xhgj-ai", resource: "nodes" }, "不支持的资源类型"],
-		[{ namespace: "xhgj-ai", resource: "pods", name: "a; rm -rf /" }, "资源名不合法"],
+		[{ namespace: "acme-ai", resource: "ingresses", name: "../other" }, "资源名不合法"],
+		[{ namespace: "acme-ai", resource: "nodes" }, "不支持的资源类型"],
+		[{ namespace: "acme-ai", resource: "pods", name: "a; rm -rf /" }, "资源名不合法"],
 	])("越出白名单的查询直接拒绝,不执行命令:%o", async (query, message) => {
 		const { calls, run } = fakeRun("{}");
 		await expect(createAckReader(() => ack, run).get(query)).rejects.toThrow(message);
@@ -91,19 +91,19 @@ describe("ACK 只读查询", () => {
 			{
 				kind: "Secret",
 				type: "Opaque",
-				metadata: { name: "ai-xhgj-llm-gateway-workflow-credentials" },
+				metadata: { name: "ai-acme-llm-gateway-workflow-credentials" },
 				data: { "service-token": "<REDACTED>", "credentials.json": { "customer-brand-mapping": "<REDACTED>" } },
 			},
 		];
 		const listOut = JSON.parse(
 			await createAckReader(() => ack, fakeRun(JSON.stringify(listPayload)).run).get({
-				namespace: "xhgj-ai",
+				namespace: "acme-ai",
 				resource: "secrets",
 			}),
 		);
 		expect(listOut.items).toEqual([
 			{
-				name: "ai-xhgj-llm-gateway-workflow-credentials",
+				name: "ai-acme-llm-gateway-workflow-credentials",
 				type: "Opaque",
 				keys: ["credentials.json", "service-token"],
 			},
@@ -114,7 +114,7 @@ describe("ACK 只读查询", () => {
 			kind: "Secret",
 			type: "Opaque",
 			metadata: {
-				name: "ai-xhgj-llm-gateway-workflow-credentials",
+				name: "ai-acme-llm-gateway-workflow-credentials",
 				annotations: {
 					"kubectl.kubernetes.io/last-applied-configuration": '{"data":{"service-token":"raw-secret"}}',
 					owner: "platform",
@@ -131,9 +131,9 @@ describe("ACK 只读查询", () => {
 			},
 		};
 		const text = await createAckReader(() => ack, fakeRun(JSON.stringify(pointPayload)).run).get({
-			namespace: "xhgj-ai",
+			namespace: "acme-ai",
 			resource: "secrets",
-			name: "ai-xhgj-llm-gateway-workflow-credentials",
+			name: "ai-acme-llm-gateway-workflow-credentials",
 		});
 		expect(text).not.toContain("raw-secret");
 		expect(text).not.toContain("leaked-if-unmasked");
@@ -143,7 +143,7 @@ describe("ACK 只读查询", () => {
 			kind: "Secret",
 			type: "Opaque",
 			metadata: {
-				name: "ai-xhgj-llm-gateway-workflow-credentials",
+				name: "ai-acme-llm-gateway-workflow-credentials",
 				annotations: { owner: "platform" },
 			},
 			data: {
@@ -194,7 +194,7 @@ describe("ACK 只读查询", () => {
 				{ host: "admin.example.com", path: "/", pathType: "Exact", service: "admin", port: 8080 },
 			],
 		};
-		const query = { namespace: "xhgj-sprite", resource: "ingresses" };
+		const query = { namespace: "acme-sprite", resource: "ingresses" };
 		const { run, calls } = fakeRun(JSON.stringify(ingress));
 		const result = await createAckReader(() => ack, run).get({ ...query, name: "portal" });
 		expect(JSON.parse(result)).toEqual(summary);
@@ -222,7 +222,7 @@ describe("ACK 只读查询", () => {
 			ingress("pending", [{ ip: " ", hostname: "" }], { name: "" }),
 		];
 		const { run } = fakeRun(JSON.stringify(items));
-		const result = await createAckReader(() => ack, run).get({ namespace: "xhgj-ai", resource: "ingresses" });
+		const result = await createAckReader(() => ack, run).get({ namespace: "acme-ai", resource: "ingresses" });
 		const route = { host: "web.example.com", path: "/", service: "web" };
 		expect(JSON.parse(result).items).toEqual([
 			{
@@ -247,7 +247,7 @@ describe("ACK 只读查询", () => {
 		];
 		const { run } = fakeRun(JSON.stringify({ metadata: { name: "portal" }, spec: { rules } }));
 		const result = await createAckReader(() => ack, run).get({
-			namespace: "xhgj-ai",
+			namespace: "acme-ai",
 			resource: "ingresses",
 			name: "portal",
 		});
@@ -256,14 +256,14 @@ describe("ACK 只读查询", () => {
 
 	it("未配置 ack 时拒绝", async () => {
 		const { run } = fakeRun("{}");
-		await expect(createAckReader(() => undefined, run).get({ namespace: "xhgj-ai", resource: "pods" })).rejects.toThrow(
+		await expect(createAckReader(() => undefined, run).get({ namespace: "acme-ai", resource: "pods" })).rejects.toThrow(
 			"未配置",
 		);
 	});
 
 	it("输出不是 JSON 时报错", async () => {
 		const { run } = fakeRun("Traceback ...");
-		await expect(createAckReader(() => ack, run).get({ namespace: "xhgj-ai", resource: "pods" })).rejects.toThrow(
+		await expect(createAckReader(() => ack, run).get({ namespace: "acme-ai", resource: "pods" })).rejects.toThrow(
 			"合法 JSON",
 		);
 	});
@@ -271,7 +271,7 @@ describe("ACK 只读查询", () => {
 	it("单个资源输出过长时截断", async () => {
 		const { run } = fakeRun(JSON.stringify({ data: { big: "x".repeat(70_000) } }));
 		const text = await createAckReader(() => ack, run).get({
-			namespace: "xhgj-ai",
+			namespace: "acme-ai",
 			resource: "configmaps",
 			name: "big",
 		});
@@ -294,9 +294,9 @@ describe("ACK 只读查询", () => {
 		};
 		const reader = createAckReader(() => ack, run);
 		const results = await Promise.allSettled([
-			reader.get({ namespace: "xhgj-ai", resource: "pods" }),
-			reader.get({ namespace: "xhgj-ai", resource: "deployments" }),
-			reader.get({ namespace: "xhgj-ai", resource: "services" }),
+			reader.get({ namespace: "acme-ai", resource: "pods" }),
+			reader.get({ namespace: "acme-ai", resource: "deployments" }),
+			reader.get({ namespace: "acme-ai", resource: "services" }),
 		]);
 		expect(peak).toBe(1);
 		expect(results.map((result) => result.status)).toEqual(["rejected", "fulfilled", "fulfilled"]);
@@ -306,11 +306,11 @@ describe("ACK 只读查询", () => {
 		const pods = [
 			{
 				metadata: {
-					name: "ai-xhgj-workflow-7c9d-new",
+					name: "ai-acme-workflow-7c9d-new",
 					creationTimestamp: "2026-12-11T10:00:00Z",
-					ownerReferences: [{ kind: "ReplicaSet", name: "ai-xhgj-workflow-7c9d" }],
+					ownerReferences: [{ kind: "ReplicaSet", name: "ai-acme-workflow-7c9d" }],
 				},
-				spec: { containers: [{ name: "app", image: "registry.cn/xhgj/ai-xhgj-workflow:prod-31296a03-2026" }] },
+				spec: { containers: [{ name: "app", image: "registry.cn/acme/ai-acme-workflow:prod-31296a03-2026" }] },
 				status: {
 					phase: "Pending",
 					conditions: [
@@ -325,11 +325,11 @@ describe("ACK 只读查询", () => {
 			},
 			{
 				metadata: {
-					name: "ai-xhgj-workflow-5b6f-old",
+					name: "ai-acme-workflow-5b6f-old",
 					creationTimestamp: "2026-12-10T10:00:00Z",
 					deletionTimestamp: "2026-12-11T10:03:00Z",
 				},
-				spec: { containers: [{ name: "app", image: "registry.cn/xhgj/ai-xhgj-workflow:prod-aaaaaaaa-2026" }] },
+				spec: { containers: [{ name: "app", image: "registry.cn/acme/ai-acme-workflow:prod-aaaaaaaa-2026" }] },
 				status: {
 					phase: "Running",
 					containerStatuses: [{ name: "app", ready: true, restartCount: 2, state: { running: {} } }],
@@ -337,26 +337,26 @@ describe("ACK 只读查询", () => {
 			},
 		];
 		const { run } = fakeRun(JSON.stringify(pods));
-		const body = JSON.parse(await createAckReader(() => ack, run).get({ namespace: "xhgj-ai", resource: "pods" }));
+		const body = JSON.parse(await createAckReader(() => ack, run).get({ namespace: "acme-ai", resource: "pods" }));
 		expect(body.note).toContain("带上 name");
 		expect(body.items).toEqual([
 			{
-				name: "ai-xhgj-workflow-7c9d-new",
+				name: "ai-acme-workflow-7c9d-new",
 				phase: "Pending",
 				ready: "0/1",
 				restarts: 0,
-				images: ["ai-xhgj-workflow:prod-31296a03-2026"],
+				images: ["ai-acme-workflow:prod-31296a03-2026"],
 				createdAt: "2026-12-11T10:00:00Z",
 				deleting: false,
-				owner: "ReplicaSet/ai-xhgj-workflow-7c9d",
+				owner: "ReplicaSet/ai-acme-workflow-7c9d",
 				reasons: ["PodScheduled:Unschedulable 0/5 nodes are available: 5 Insufficient memory."],
 			},
 			{
-				name: "ai-xhgj-workflow-5b6f-old",
+				name: "ai-acme-workflow-5b6f-old",
 				phase: "Running",
 				ready: "1/1",
 				restarts: 2,
-				images: ["ai-xhgj-workflow:prod-aaaaaaaa-2026"],
+				images: ["ai-acme-workflow:prod-aaaaaaaa-2026"],
 				createdAt: "2026-12-10T10:00:00Z",
 				deleting: true,
 				owner: undefined,
@@ -368,8 +368,8 @@ describe("ACK 只读查询", () => {
 	it("列表查询返回摘要:Deployment 给副本与条件,ConfigMap 只给键名", async () => {
 		const deployments = [
 			{
-				metadata: { name: "xiaoxian-web" },
-				spec: { replicas: 1, template: { spec: { containers: [{ image: "r.cn/xhgj/xiaoxian-web:31296a03" }] } } },
+				metadata: { name: "assistant-web" },
+				spec: { replicas: 1, template: { spec: { containers: [{ image: "r.cn/acme/assistant-web:31296a03" }] } } },
 				status: {
 					readyReplicas: 1,
 					updatedReplicas: 1,
@@ -380,18 +380,18 @@ describe("ACK 只读查询", () => {
 		];
 		const deploymentBody = JSON.parse(
 			await createAckReader(() => ack, fakeRun(JSON.stringify(deployments)).run).get({
-				namespace: "xhgj-sprite",
+				namespace: "acme-sprite",
 				resource: "deployments",
 			}),
 		);
 		expect(deploymentBody.items).toEqual([
 			{
-				name: "xiaoxian-web",
+				name: "assistant-web",
 				replicas: 1,
 				ready: 1,
 				updated: 1,
 				available: 1,
-				images: ["xiaoxian-web:31296a03"],
+				images: ["assistant-web:31296a03"],
 				conditions: ["Available=True(MinimumReplicasAvailable)"],
 			},
 		]);
@@ -400,7 +400,7 @@ describe("ACK 只读查询", () => {
 				() => ack,
 				fakeRun(JSON.stringify({ items: [{ metadata: { name: "env" }, data: { DB_PASSWORD: "p", A: "1" } }] })).run,
 			).get({
-				namespace: "xhgj-sprite",
+				namespace: "acme-sprite",
 				resource: "configmaps",
 			}),
 		);
@@ -427,7 +427,7 @@ describe("ACK 只读查询", () => {
 				leakedPlaintext: "should-be-dropped",
 			},
 			right: {
-				namespace: "xhgj-ai",
+				namespace: "acme-ai",
 				name: "target-b",
 				key: "-token",
 				secretExists: true,
@@ -454,13 +454,13 @@ describe("ACK 只读查询", () => {
 		try {
 			text = await createAckReader(() => ack, run).secretCheck({
 				left: {
-					namespace: "xhgj-sprite",
-					name: "xiaoxian-knowledge-iqs",
+					namespace: "acme-sprite",
+					name: "assistant-knowledge-iqs",
 					key: "-credentials.json",
 					jsonPath: ["v1.5.0", "-esc-key"],
 				},
 				right: {
-					namespace: "xhgj-ai",
+					namespace: "acme-ai",
 					name: "target-b",
 					key: "-token",
 				},
@@ -476,14 +476,14 @@ describe("ACK 只读查询", () => {
 			"--cluster",
 			"c1",
 			"--left-namespace",
-			"xhgj-sprite",
+			"acme-sprite",
 			"--left-secret",
-			"xiaoxian-knowledge-iqs",
+			"assistant-knowledge-iqs",
 			"--left-key=-credentials.json",
 			"--left-json-path=v1.5.0",
 			"--left-json-path=-esc-key",
 			"--right-namespace",
-			"xhgj-ai",
+			"acme-ai",
 			"--right-secret",
 			"target-b",
 			"--right-key=-token",
@@ -500,8 +500,8 @@ describe("ACK 只读查询", () => {
 		const parsed = JSON.parse(text);
 		expect(parsed).toEqual({
 			left: {
-				namespace: "xhgj-sprite",
-				name: "xiaoxian-knowledge-iqs",
+				namespace: "acme-sprite",
+				name: "assistant-knowledge-iqs",
 				key: "-credentials.json",
 				jsonPath: ["v1.5.0", "-esc-key"],
 				secretExists: true,
@@ -515,7 +515,7 @@ describe("ACK 只读查询", () => {
 				hasNewline: false,
 			},
 			right: {
-				namespace: "xhgj-ai",
+				namespace: "acme-ai",
 				name: "target-b",
 				key: "-token",
 				secretExists: true,
@@ -553,13 +553,13 @@ describe("ACK 只读查询", () => {
 		const { calls, run } = fakeRun(JSON.stringify(singlePayload));
 		const out = JSON.parse(
 			await createAckReader(() => ack, run).secretCheck({
-				left: { namespace: "xhgj-sprite", name: "s1", key: "k1" },
+				left: { namespace: "acme-sprite", name: "s1", key: "k1" },
 			}),
 		);
 		expect(calls[0]?.args).not.toContain("--right-namespace");
 		expect(out).toEqual({
 			left: {
-				namespace: "xhgj-sprite",
+				namespace: "acme-sprite",
 				name: "s1",
 				key: "k1",
 				secretExists: true,
@@ -577,7 +577,7 @@ describe("ACK 只读查询", () => {
 		const strictCompat = fakeRun(JSON.stringify(singlePayload));
 		const compatOut = JSON.parse(
 			await createAckReader(() => ack, strictCompat.run).secretCheck({
-				left: { namespace: "xhgj-sprite", name: "s1", key: "k1", jsonPath: [] },
+				left: { namespace: "acme-sprite", name: "s1", key: "k1", jsonPath: [] },
 				right: { namespace: " ", name: "", key: "", jsonPath: [] },
 			}),
 		);
@@ -587,7 +587,7 @@ describe("ACK 只读查询", () => {
 
 		await expect(
 			createAckReader(() => ack, fakeRun("not-json").run).secretCheck({
-				left: { namespace: "xhgj-sprite", name: "s1", key: "k1" },
+				left: { namespace: "acme-sprite", name: "s1", key: "k1" },
 			}),
 		).rejects.toThrow("合法 JSON");
 
@@ -596,7 +596,7 @@ describe("ACK 只读查询", () => {
 				() => ack,
 				fakeRun(JSON.stringify({ left: { secretExists: true, keyExists: true, status: "raw-leak", nonEmpty: true } })).run,
 			).secretCheck({
-				left: { namespace: "xhgj-sprite", name: "s1", key: "k1" },
+				left: { namespace: "acme-sprite", name: "s1", key: "k1" },
 			}),
 		).rejects.toThrow("返回格式异常");
 	});
@@ -605,27 +605,27 @@ describe("ACK 只读查询", () => {
 		[{ left: { namespace: "kube-system", name: "s1", key: "k1" } }, "不在允许范围内"],
 		[
 			{
-				left: { namespace: "xhgj-sprite", name: "s1", key: "k1" },
+				left: { namespace: "acme-sprite", name: "s1", key: "k1" },
 				right: { namespace: "kube-system", name: "s2", key: "k2" },
 			},
 			"不在允许范围内",
 		],
-		[{ left: { namespace: "xhgj-sprite", name: "../s1", key: "k1" } }, "资源名不合法"],
-		[{ left: { namespace: "xhgj-sprite", name: "s1", key: "a/b" } }, "键名不合法"],
-		[{ left: { namespace: "xhgj-sprite", name: "acr-secret", key: ".dockerconfigjson" } }, "禁止校验不透明凭据键"],
-		[{ left: { namespace: "xhgj-sprite", name: "tls-sec", key: "tls.key" } }, "禁止校验不透明凭据键"],
+		[{ left: { namespace: "acme-sprite", name: "../s1", key: "k1" } }, "资源名不合法"],
+		[{ left: { namespace: "acme-sprite", name: "s1", key: "a/b" } }, "键名不合法"],
+		[{ left: { namespace: "acme-sprite", name: "acr-secret", key: ".dockerconfigjson" } }, "禁止校验不透明凭据键"],
+		[{ left: { namespace: "acme-sprite", name: "tls-sec", key: "tls.key" } }, "禁止校验不透明凭据键"],
 		[
 			{
-				left: { namespace: "xhgj-sprite", name: "s1", key: "k1" },
+				left: { namespace: "acme-sprite", name: "s1", key: "k1" },
 				right: { namespace: "", name: "", key: "", jsonPath: ["a"] },
 			},
 			"不在允许范围内",
 		],
 		[
-			{ left: { namespace: "xhgj-sprite", name: "s1", key: "k1", jsonPath: ["1", "2", "3", "4", "5", "6", "7"] } },
+			{ left: { namespace: "acme-sprite", name: "s1", key: "k1", jsonPath: ["1", "2", "3", "4", "5", "6", "7"] } },
 			"深度不能超过 6",
 		],
-		[{ left: { namespace: "xhgj-sprite", name: "s1", key: "k1", jsonPath: ["bad\nkey"] } }, "非法键名"],
+		[{ left: { namespace: "acme-sprite", name: "s1", key: "k1", jsonPath: ["bad\nkey"] } }, "非法键名"],
 	])("secretCheck 越界或非法参数直接拒绝,不执行命令:%o", async (query, message) => {
 		const { calls, run } = fakeRun("{}");
 		await expect(createAckReader(() => ack, run).secretCheck(query)).rejects.toThrow(message);
@@ -649,8 +649,8 @@ describe("ACK 只读查询", () => {
 		};
 		const reader = createAckReader(() => ack, run);
 		await Promise.all([
-			reader.get({ namespace: "xhgj-ai", resource: "pods" }),
-			reader.secretCheck({ left: { namespace: "xhgj-sprite", name: "s1", key: "k1" } }),
+			reader.get({ namespace: "acme-ai", resource: "pods" }),
+			reader.secretCheck({ left: { namespace: "acme-sprite", name: "s1", key: "k1" } }),
 		]);
 		expect(peak).toBe(1);
 	});
@@ -671,7 +671,7 @@ describe("ACK 只读查询", () => {
 					return podList;
 				},
 			);
-			return reader.rolloutSnapshot("xhgj-ai", "ai-xhgj-workflow");
+			return reader.rolloutSnapshot("acme-ai", "ai-acme-workflow");
 		};
 		expect(
 			(await runWithStrategy({ type: "RollingUpdate", rollingUpdate: { maxSurge: 1, maxUnavailable: 0 } })).strategy,
@@ -693,8 +693,8 @@ describe("ACK 只读查询", () => {
 		const reader = createAckReader(() => ack, run);
 		expect(
 			await reader.setStrategy({
-				namespace: "xhgj-ai",
-				deployment: "ai-xhgj-workflow",
+				namespace: "acme-ai",
+				deployment: "ai-acme-workflow",
 				maxSurge: 0,
 				maxUnavailable: 1,
 			}),
@@ -705,9 +705,9 @@ describe("ACK 只读查询", () => {
 			"--cluster",
 			"c1",
 			"--namespace",
-			"xhgj-ai",
+			"acme-ai",
 			"--deployment",
-			"ai-xhgj-workflow",
+			"ai-acme-workflow",
 			"--type",
 			"RollingUpdate",
 			"--max-surge",
@@ -721,8 +721,8 @@ describe("ACK 只读查询", () => {
 		// 恢复原策略允许合法 "0%"
 		expect(
 			await reader.setStrategy({
-				namespace: "xhgj-ai",
-				deployment: "ai-xhgj-workflow",
+				namespace: "acme-ai",
+				deployment: "ai-acme-workflow",
 				maxSurge: 1,
 				maxUnavailable: "0%",
 			}),
@@ -730,19 +730,19 @@ describe("ACK 只读查询", () => {
 		expect(calls[1]?.args).toContain("0%");
 
 		await expect(
-			reader.setStrategy({ namespace: "kube-system", deployment: "ai-xhgj-workflow", maxSurge: 0, maxUnavailable: 1 }),
+			reader.setStrategy({ namespace: "kube-system", deployment: "ai-acme-workflow", maxSurge: 0, maxUnavailable: 1 }),
 		).rejects.toThrow("不在允许范围内");
 		await expect(
-			reader.setStrategy({ namespace: "xhgj-ai", deployment: "ai-xhgj-workflow", maxSurge: 0, maxUnavailable: 0 }),
+			reader.setStrategy({ namespace: "acme-ai", deployment: "ai-acme-workflow", maxSurge: 0, maxUnavailable: 0 }),
 		).rejects.toThrow("不能同时为 0");
 		await expect(
-			reader.setStrategy({ namespace: "xhgj-ai", deployment: "ai-xhgj-workflow", maxSurge: "0%", maxUnavailable: "0%" }),
+			reader.setStrategy({ namespace: "acme-ai", deployment: "ai-acme-workflow", maxSurge: "0%", maxUnavailable: "0%" }),
 		).rejects.toThrow("不能同时为 0");
 		await expect(
-			reader.setStrategy({ namespace: "xhgj-ai", deployment: "ai-xhgj-workflow", maxSurge: 1, maxUnavailable: "101%" }),
+			reader.setStrategy({ namespace: "acme-ai", deployment: "ai-acme-workflow", maxSurge: 1, maxUnavailable: "101%" }),
 		).rejects.toThrow("不能超过 100%");
 		await expect(
-			reader.setStrategy({ namespace: "xhgj-ai", deployment: "ai-xhgj-workflow", maxSurge: "-1", maxUnavailable: 1 }),
+			reader.setStrategy({ namespace: "acme-ai", deployment: "ai-acme-workflow", maxSurge: "-1", maxUnavailable: 1 }),
 		).rejects.toThrow("格式不合法");
 
 		// 与 get 共用串行队列,且排队结束后 beforeRun 返回 false 跳过 ack.py 执行
@@ -765,9 +765,9 @@ describe("ACK 只读查询", () => {
 			},
 		);
 		const [_, applied] = await Promise.all([
-			serialReader.get({ namespace: "xhgj-ai", resource: "pods" }),
+			serialReader.get({ namespace: "acme-ai", resource: "pods" }),
 			serialReader.setStrategy(
-				{ namespace: "xhgj-ai", deployment: "ai-xhgj-workflow", maxSurge: 0, maxUnavailable: 1 },
+				{ namespace: "acme-ai", deployment: "ai-acme-workflow", maxSurge: 0, maxUnavailable: 1 },
 				{ beforeRun: async () => !aborted },
 			),
 		]);
@@ -933,7 +933,7 @@ describe("凭据打码", () => {
 		};
 		const out = JSON.parse(
 			await createAckReader(() => ack, fakeRun(JSON.stringify(secretPayload)).run).get({
-				namespace: "xhgj-sprite",
+				namespace: "acme-sprite",
 				resource: "secrets",
 				name: "s1",
 			}),
@@ -971,8 +971,8 @@ describe("ack 配置", () => {
 	it("解析 ack 配置;未配置时为 undefined", () => {
 		expect(parseConfig(baseConfig).ack).toBeUndefined();
 		expect(
-			parseConfig({ ...baseConfig, ack: { script: "/opt/ack.py", cluster: "c1", namespaces: ["xhgj-ai"] } }).ack,
-		).toEqual({ script: "/opt/ack.py", cluster: "c1", namespaces: ["xhgj-ai"] });
+			parseConfig({ ...baseConfig, ack: { script: "/opt/ack.py", cluster: "c1", namespaces: ["acme-ai"] } }).ack,
+		).toEqual({ script: "/opt/ack.py", cluster: "c1", namespaces: ["acme-ai"] });
 	});
 
 	it("缺少命名空间列表时加载期报错", () => {

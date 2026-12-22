@@ -124,7 +124,7 @@ const checkSchema = Type.Object({
 /** 单条跨仓前置依赖参数结构(供分析上报、等待前置单和对话调整共用) */
 const depInputSchema = Type.Object({
 	project: Type.String({
-		description: "受管上游仓库路径或唯一短仓名(如 digital-ai-projects/xhgj-ai-sprite 或 xhgj-ai-sprite)",
+		description: "受管上游仓库路径或唯一短仓名(如 digital-ai-projects/acme-ai-sprite 或 acme-ai-sprite)",
 	}),
 	iid: Type.Number({ description: "上游 prod MR 编号(正整数)" }),
 	until: Type.Optional(
@@ -523,7 +523,7 @@ export function createReleaseTools(handlers: StageHandlers): AgentTool[] {
 						),
 					),
 					project: Type.Optional(
-						Type.String({ description: "可选:按仓库全路径筛选(如 digital-ai-projects/xhgj-ai-platform)" }),
+						Type.String({ description: "可选:按仓库全路径筛选(如 digital-ai-projects/acme-ai-platform)" }),
 					),
 					jobs: Type.Optional(Type.Array(Type.String(), { description: "可选:按相关 job 名筛选" })),
 					paths: Type.Optional(Type.Array(Type.String(), { description: "可选:按改动文件路径匹配 paths/applies_to" })),

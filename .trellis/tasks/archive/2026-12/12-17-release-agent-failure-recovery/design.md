@@ -106,4 +106,4 @@
   - `PackageState.failedJob` 为可选字段；
   - `overview()` 兼容无 `failed` 标签 MR 的老仓库；
   - `app.js` 对历史无 `since` 的归档失败单正常渲染。
-- **回退方案**：纯代码/样式回滚即可；若线上遇到异常，可通过 `git revert` 重新执行 `xhgj-release-agent/scripts/deploy.sh` 秒级回退旧镜像，不涉及数据库或面板签名密钥格式破坏性变更。
+- **回退方案**：纯代码/样式回滚即可；若线上遇到异常，可通过 `git revert` 重新执行 `acme-release-agent/scripts/deploy.sh` 秒级回退旧镜像，不涉及数据库或面板签名密钥格式破坏性变更。

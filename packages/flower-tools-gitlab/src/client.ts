@@ -321,7 +321,7 @@ export function _resetClientForTests(): void {
  *
  * 默认(classifyError=false)所有非 2xx → 普通 `Error`,信息含 HTTP code + 响应体前 200 字符。
  *
- * @param host GitLab host(如 `http://gitlab.xhgjdev.com`)
+ * @param host GitLab host(如 `http://gitlab.example.com`)
  * @param token PAT
  * @param path API 路径(以 `/api/v4/...` 起头)
  * @param init fetch RequestInit

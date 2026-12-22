@@ -437,7 +437,7 @@ export interface PodSummary {
 	createdAt: string;
 	/** 已开始删除(带 deletionTimestamp) */
 	deleting: boolean;
-	/** 属主,如 `ReplicaSet/xiaoxian-web-64dc7b7865` */
+	/** 属主,如 `ReplicaSet/assistant-web-64dc7b7865` */
 	owner: string | undefined;
 	/** 未就绪原因:调度失败、容器等待或终止原因 */
 	reasons: string[];

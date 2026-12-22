@@ -37,7 +37,7 @@
 
 ### Step 5: 规范同步与全量验证
 - [ ] 更新 `.trellis/spec/flower-release-agent/backend/release-contracts.md`（同步 `overview` 7 天失败可见性、`retryJob`/`getJobTrace`、打包瞬态自愈、`ra:retry-deploy`/`ra:resolve-failed` 与对应对话工具契约）。
-- [ ] 如用户确认，同步清理 `xhgj-release-agent` 仓库中已本地删除的 `specs/general/recheck-overlapping-mr-after-resume.md`，并按需微调 `specs/platform/prod-shared-package-gate.md` 第 3 条措辞。
+- [ ] 如用户确认，同步清理 `acme-release-agent` 仓库中已本地删除的 `specs/general/recheck-overlapping-mr-after-resume.md`，并按需微调 `specs/platform/prod-shared-package-gate.md` 第 3 条措辞。
 
 ## 2. 验证命令
 

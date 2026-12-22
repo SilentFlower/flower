@@ -12,12 +12,12 @@ triggers: [gitlab, e2e, mr, reviewer, 真跑验证]
 #### 10.1 必备:GitLab 个人 token
 
 token 来源(优先级):
-1. env `GLAB_NEW_TOKEN`(开发者本地 token,所有 `xhgj***` 命名空间项目通用)
+1. env `GLAB_NEW_TOKEN`(开发者本地 token,所有 `acme***` 命名空间项目通用)
 2. env `GITLAB_TOKEN`(reviewer 容器内 CI 注入,本地 e2e 操作不一定有)
 
 scope 要求:`api`(读写 notes / pipelines / branches);`PRIVATE-TOKEN` header 鉴权(非 `Authorization: Bearer`)。
 
-`GITLAB_HOST = http://gitlab.xhgjdev.com`(企业内网实例)。项目 path 含 `/` 必须 `encodeURIComponent`(`xhgj003027/xhgj-iqs-ui` → `xhgj003027%2Fxhgj-iqs-ui`)。
+`GITLAB_HOST = http://gitlab.example.com`(企业内网实例)。项目 path 含 `/` 必须 `encodeURIComponent`(`dev-user/acme-iqs-ui` → `dev-user%2Facme-iqs-ui`)。
 
 #### 10.2 SOP 步骤(凭 GLAB_NEW_TOKEN curl 直接调,不进 GitLab UI)
 

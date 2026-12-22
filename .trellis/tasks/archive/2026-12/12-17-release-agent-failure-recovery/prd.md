@@ -9,7 +9,7 @@
 
 ## Background
 
-2026-12-17 `xhgj-ai-platform!1139` 与 `!1140` 合并进 `prod` 后，因 `k3s-woker-201` 到内网 Harbor `192.168.27.236` ARP 丢包触发 `package-agent-runtime` 3 秒 `no route to host`，暴露出三处工程缺口：
+2026-12-17 `acme-ai-platform!1139` 与 `!1140` 合并进 `prod` 后，因 `k3s-woker-201` 到内网 Harbor `192.168.27.236` ARP 丢包触发 `package-agent-runtime` 3 秒 `no route to host`，暴露出三处工程缺口：
 - **可见性缺陷**：`apps/release-agent/src/orchestrator.ts:585-589` 的 `overview()` 查已合并 MR 时仅传 `labels: config.labels.in_progress`，漏查 `config.labels.failed`，导致失败单在 `status-page.ts:254-258` 退回归档并标记 `current: false`，触发 `ui/assets/data.js:99` 将其从值班台左侧「需要处理」过滤掉（尽管 `ui/assets/view.js:23` 的 `needsHelp` 已含 `"failed"`）。同时 `status-page.ts:607-612` 按最后一次 AI 会话状态判定 `s.status = "done"`（复盘 `retro` 跑完即为绿色「已完成」），且 `ui/assets/app.js:889-892` 仅在 `r.evidence?.sessionId === s.sessionId` 时显示红标，导致确定性代码失败（`evidence: null`）在会话历史里完全看不出上线失败。
 - **打包零自愈**：`apps/release-agent/src/gitlab.ts:62-89` 缺少 `retryJob` 与 `getJobTrace`；`apps/release-agent/src/checks.ts:238-243` 与 `orchestrator.ts:1991-2007` 的 `waitForPackage` 见到任意 `package`/`build` job 为 `failed` 即刻判整单 `failed`。
 - **无恢复入口**：值班台 `/` 为无登录只读页不放置写按钮；`apps/release-agent/src/panel.ts:209,491-495` 仅对未合并 `blocked`/`rejected` 提供 `<!-- ra:recheck -->`，已合并的 `failed` 单在 MR 面板与 `/ra` 对话中均无重试或人工收口入口。

@@ -32,7 +32,7 @@ describe("workspace · namespace 祖先链", () => {
 	});
 
 	it("单段 namespace 保留自身(保持旧行为)", () => {
-		expect(resolveNamespaceAncestors("xhgj003027")).toEqual(["xhgj003027"]);
+		expect(resolveNamespaceAncestors("dev-user")).toEqual(["dev-user"]);
 	});
 
 	it("空入参返回空数组", () => {
@@ -47,9 +47,9 @@ describe("workspace · 白名单解析", () => {
 	});
 
 	it("优先读取 FLOWER_GITLAB_CONTEXT_PROJECT_PREFIXES", () => {
-		vi.stubEnv("FLOWER_GITLAB_CONTEXT_PROJECT_PREFIXES", " digital-biz-projects/iqs , xhgj003027 ");
+		vi.stubEnv("FLOWER_GITLAB_CONTEXT_PROJECT_PREFIXES", " digital-biz-projects/iqs , dev-user ");
 		vi.stubEnv("CI_PROJECT_NAMESPACE", "ignored");
-		expect(resolveAllowedProjectPrefixes()).toEqual(["digital-biz-projects/iqs", "xhgj003027"]);
+		expect(resolveAllowedProjectPrefixes()).toEqual(["digital-biz-projects/iqs", "dev-user"]);
 	});
 
 	it("未显式配置时使用 CI_PROJECT_NAMESPACE", () => {
@@ -63,7 +63,7 @@ describe("workspace · 白名单解析", () => {
 	});
 
 	it("没有 CI_PROJECT_NAMESPACE 时从 CI_PROJECT_PATH 推导 namespace", () => {
-		vi.stubEnv("CI_PROJECT_PATH", "digital-biz-projects/iqs/xhgj-iqs-boot");
+		vi.stubEnv("CI_PROJECT_PATH", "digital-biz-projects/iqs/acme-iqs-boot");
 		expect(resolveAllowedProjectPrefixes()).toEqual(["digital-biz-projects/iqs"]);
 	});
 
@@ -131,8 +131,8 @@ describe("workspace · 本地路径和仓库 URL", () => {
 	});
 
 	it("buildRepositoryUrl 不包含 token", () => {
-		const url = buildRepositoryUrl("http://gitlab.xhgjdev.com/", "digital-biz-projects/iqs/iqs-harness");
-		expect(url).toBe("http://gitlab.xhgjdev.com/digital-biz-projects/iqs/iqs-harness.git");
+		const url = buildRepositoryUrl("http://gitlab.example.com/", "digital-biz-projects/iqs/iqs-harness");
+		expect(url).toBe("http://gitlab.example.com/digital-biz-projects/iqs/iqs-harness.git");
 		expect(url).not.toContain("token");
 	});
 

@@ -2,7 +2,7 @@
 
 ## 0. 触发场景
 
-2026-05-21 在 `xhgj003027/xhgj-iqs-ui` 排查 reviewer "model 怎么是 gpt-5.4 medium" 时挖出根因(详见 `05-21-walkthrough-blocker-consistency` 的姊妹任务对话记录):
+2026-05-21 在 `dev-user/acme-iqs-ui` 排查 reviewer "model 怎么是 gpt-5.4 medium" 时挖出根因(详见 `05-21-walkthrough-blocker-consistency` 的姊妹任务对话记录):
 
 - 业务方 `.gitlab-ci.yml` 和 Project CI Variables **都没**配 `LLM_PROVIDER` / `LLM_MODEL`
 - `flower-providers/runtime.ts:buildPiCliArgs` 当前对 `LLM_PROVIDER`/`LLM_MODEL` 都做了 `try-catch` 吃掉缺失错误 + **不附加** `--provider` / `--model`
@@ -41,7 +41,7 @@ export const DEFAULT_LLM_REASONING_EFFORT: ModelThinkingLevel = "high";
 ```
 
 选择理由(2026-05-21 用户决策,见 prd §0 + walkthrough-blocker-consistency §0):
-- **stress test 实测稳定组合**:`xhgj003027/xhgj-iqs-ui` MR-2 pipeline 2127 / job 7552 用 `gpt-5.5 + high effort` 跑通了 5 文件 6 issue 的评审,这是当前生产侧已验证的"reviewer 推荐组合"。把它做成默认 → 业务方零配置即拿到与生产对齐的行为
+- **stress test 实测稳定组合**:`dev-user/acme-iqs-ui` MR-2 pipeline 2127 / job 7552 用 `gpt-5.5 + high effort` 跑通了 5 文件 6 issue 的评审,这是当前生产侧已验证的"reviewer 推荐组合"。把它做成默认 → 业务方零配置即拿到与生产对齐的行为
 - `havefun-openai-responses` + `gpt-5.5`:`BUILTIN_MODELS` 中已存在(catalog.ts:246-256)、`nativeApi: "openai-responses"` 与 provider 协议匹配、`baseUrl` 自动拼 `/v1`
 - `DEFAULT_LLM_REASONING_EFFORT = "high"`:对应 `getDefaultReasoningEffort` per-model 表里 gpt-5.5=`xhigh` 的"次高档"。**不**选 xhigh 因为 high 已经是 stress 实测组合,xhigh 改成本/响应时间太激进,留给"显式想要"的项目
 - **不选 claude-sonnet-4-6 + high**:虽然 sonnet 价格便宜、Anthropic 协议稳定,但与当前生产侧默认接入推荐(gpt-5.5)不一致,会让业务方默认行为偏离 stress test
@@ -119,7 +119,7 @@ ops-bot 形态走 `getDefaultModel()` → 缺 env 仍 throw(服务常驻,部署�
 
 ### AC2 · 集成验证
 
-- [ ] 在 `xhgj003027/xhgj-iqs-ui` 复跑一次 reviewer(**故意不配** `LLM_PROVIDER` / `LLM_MODEL` / `LLM_REASONING_EFFORT`),job trace 中应:
+- [ ] 在 `dev-user/acme-iqs-ui` 复跑一次 reviewer(**故意不配** `LLM_PROVIDER` / `LLM_MODEL` / `LLM_REASONING_EFFORT`),job trace 中应:
   - 看到 `[flower-providers] LLM_PROVIDER 未配置,fallback 到 "havefun-openai-responses"` 日志
   - 看到 `[flower-providers] LLM_MODEL 未配置,fallback 到 "gpt-5.5"` 日志
   - 看到 `[flower-providers] LLM_REASONING_EFFORT 未配置,fallback 到 "high"` 日志

@@ -70,7 +70,7 @@ docker run -d --name flower-observer \
   -p 4810:4810 \
   -v flower-observer-data:/app/data \
   -e OBSERVER_INGEST_TOKEN \
-  -e OBSERVER_GITLAB_BASE_URL=http://gitlab.xhgjdev.com \
+  -e OBSERVER_GITLAB_BASE_URL=http://gitlab.example.com \
   flower-observer
 ```
 

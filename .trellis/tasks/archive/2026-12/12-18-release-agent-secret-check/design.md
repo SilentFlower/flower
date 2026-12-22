@@ -4,8 +4,8 @@
 
 本能力横跨两个仓库（与此前 `11c546a1` + `c5073d63` 的 Secret 脱敏改造模式一致）：
 
-1. **`/root/project/xhgj-release-agent`**（主容器内置运维脚本层）：
-   - [skills/aliyun-ops/scripts/ack.py](file:///root/project/xhgj-release-agent/skills/aliyun-ops/scripts/ack.py)：新增只读子命令 `secret-check`，负责经 Workbench（或直连 APIServer）拉取 Kubernetes Secret，在 Python 进程内存中完成 base64 解码、JSON 路径提取、格式元数据计算和常量时间比对，**绝不输出任何明文或无盐哈希**。
+1. **`/root/project/acme-release-agent`**（主容器内置运维脚本层）：
+   - [skills/aliyun-ops/scripts/ack.py](file:///root/project/acme-release-agent/skills/aliyun-ops/scripts/ack.py)：新增只读子命令 `secret-check`，负责经 Workbench（或直连 APIServer）拉取 Kubernetes Secret，在 Python 进程内存中完成 base64 解码、JSON 路径提取、格式元数据计算和常量时间比对，**绝不输出任何明文或无盐哈希**。
    - `skills/aliyun-ops/tests/test_secret_check.py`：覆盖 `secret-check` 的全部功能、边界与零明文回归测试。
 2. **`/root/project/flower`**（`release-agent` 服务与运行状态网页层）：
    - [apps/release-agent/src/ack.ts](file:///root/project/flower/apps/release-agent/src/ack.ts)：扩展 `maskSensitive` 支持纯占位符免打码；在 `AckReader` 新增 `secretCheck`，执行白名单前置校验、串行调度与结果字段白名单重建。
@@ -99,8 +99,8 @@ flowchart LR
 - **单侧目标输出结构（`SecretSideResult`）**：
   ```json
   {
-    "namespace": "xhgj-sprite",
-    "secret": "xiaoxian-knowledge-iqs",
+    "namespace": "acme-sprite",
+    "secret": "assistant-knowledge-iqs",
     "key": "hmac-secret",
     "jsonPath": ["customer-brand-mapping"],
     "secretExists": true,
@@ -192,6 +192,6 @@ export interface AckReader {
   - `AckReader` 在测试 mock 中增加了 `secretCheck` 方法（或可选？为保持类型严密，建议在 `AckReader` 声明必填 `secretCheck`，并同步更新 `orchestrator.test.ts` 里两处手写 mock `AckReader`；没有外部消费者依赖此内部接口）。
   - 既有 `release_ack_get`、`maskSensitive` 对字面量的 `***` 打码行为完全保持不变。
 - **发布顺序依赖**：
-  - 生产部署通过 `/root/project/xhgj-release-agent/scripts/deploy.sh` 联合打包 `flower` HEAD 与 `xhgj-release-agent` HEAD，两个仓库代码需配套提交后再由用户决定发布时机；若旧镜像只有 `flower` 新代码而无新 `ack.py`，调 `release_secret_check` 会返回 `ack.py` 未知子命令错误，不影响既有 `release_ack_get` 与上线主链路。
+  - 生产部署通过 `/root/project/acme-release-agent/scripts/deploy.sh` 联合打包 `flower` HEAD 与 `acme-release-agent` HEAD，两个仓库代码需配套提交后再由用户决定发布时机；若旧镜像只有 `flower` 新代码而无新 `ack.py`，调 `release_secret_check` 会返回 `ack.py` 未知子命令错误，不影响既有 `release_ack_get` 与上线主链路。
 - **回滚方式**：
   - 如需回滚，分别回退两个仓库提交后重新执行 `scripts/deploy.sh` 即可，无数据库/配置结构迁移。

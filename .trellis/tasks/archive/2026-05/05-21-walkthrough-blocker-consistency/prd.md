@@ -2,7 +2,7 @@
 
 ## 0. 触发场景
 
-2026-05-21 在 `xhgj003027/xhgj-iqs-ui` MR-2 跑 stress test(pipeline 2127 / job 7552,`gpt-5.5 + high effort`)时实测发现:
+2026-05-21 在 `dev-user/acme-iqs-ui` MR-2 跑 stress test(pipeline 2127 / job 7552,`gpt-5.5 + high effort`)时实测发现:
 
 - LLM 实际通过 `gitlab_post_line_comment` 发了 **4 条 severity=blocker 的行内评论**。
 - 但同一次评审里 LLM 发的整体 walkthrough 评论(`gitlab_post_comment`)顶部 `> [!caution]` alert 块写的是「本次评审发现 **3 个 blocker 级问题**」并只列了 3 条 `Blocker 列表`。
@@ -139,7 +139,7 @@ CI exitCode 由 `run.ts:scanForBlockers` 基于 line_comment 的 `<!-- severity:
 
 ### AC5 · e2e 真跑 MR-2 验收
 
-- [ ] 在 `xhgj003027/xhgj-iqs-ui` MR-2 push 一个新 commit(可基于 stress test 同样的多 issue 文件),跑 reviewer:
+- [ ] 在 `dev-user/acme-iqs-ui` MR-2 push 一个新 commit(可基于 stress test 同样的多 issue 文件),跑 reviewer:
   - **observability trace 中可见** LLM 调了 `reviewer_list_my_blockers` 工具,返回了 N 条 blockers
   - walkthrough 顶部 alert 块的 N 与 line_comment 实际 blocker 数一致
   - alert 块 Blocker 列表的 path:line 与 line_comment 一一对应,title 与对应 line_comment 第一行去前缀后一致

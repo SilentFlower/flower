@@ -6,7 +6,7 @@
 
 ## Background / Known Context
 
-- 真实问题来自 MR 47：`http://gitlab.xhgjdev.com/digital-biz-projects/iqs/xhgj-iqs-ui/-/merge_requests/47`。
+- 真实问题来自 MR 47：`http://gitlab.example.com/digital-biz-projects/iqs/acme-iqs-ui/-/merge_requests/47`。
 - 机器人评论 note `4492` 在 `2026-06-03 09:17:35 +0800` 发出，`position: null`、`resolvable: false`，说明它是普通 MR note，不是行内 discussion。
 - 原计划位置为 `src/pages/procurement/shared/taskExportFields.ts:295`。
 - GitLab API `/changes` 显示该文件可评论的新行主要在 `20-25`、`175-176`、`307-315`，第 `295` 行不在可评论 hunk 中。

@@ -1,6 +1,6 @@
 # Research: pi 生态子代理方案与同类产品做法（11-30）
 
-- **方式**：只读。Cindy 安装包 `D:\cindy`（`cindy-source.json` 的 `sourceCommit e125ce62`）与本机解出的源码 `/tmp/cindy-pi-inspect-9tc1t3wy`；npm `pi-subagents@0.90.0` 解包于 `/tmp/pi-subagents-pkg.TSeUlJ`；本机 `QoneAgent@c4788b2`、`xiaoxian-desktop@ed4334706f`；Flower `v2@a027e670`。
+- **方式**：只读。Cindy 安装包 `D:\cindy`（`cindy-source.json` 的 `sourceCommit e125ce62`）与本机解出的源码 `/tmp/cindy-pi-inspect-9tc1t3wy`；npm `pi-subagents@0.90.0` 解包于 `/tmp/pi-subagents-pkg.TSeUlJ`；本机 `QoneAgent@c4788b2`、`assistant-desktop@ed4334706f`；Flower `v2@a027e670`。
 
 ## 1. pi 的分层与插件的含义
 
@@ -23,7 +23,7 @@
 宿主改用 `createExecution` 并创建 pi-coding-agent 会话即可加载插件，但需要：宿主 `streamFn` 包成自定义 provider（`pi.registerProvider` 的 `streamSimple`）；宿主工具改为扩展工具并关闭内置工具；把 Flower 快照历史灌入 pi 会话（code-reviewer 一次一会话，未使用 `context.messages`）。代价：
 
 1. pi JSONL 会话与压缩、Flower 快照与检查点并存，续接、压缩、编辑重发与回退分叉需同步。
-2. 企业 sidecar 的上下文整理、纠错、送达确认与资金准入（`xhgj-ai-platform/ai-xhgj-modules/agent-runtime/src/agent.ts:265-322`）须迁入 provider 或扩展钩子。
+2. 企业 sidecar 的上下文整理、纠错、送达确认与资金准入（`acme-ai-platform/ai-acme-modules/agent-runtime/src/agent.ts:265-322`）须迁入 provider 或扩展钩子。
 3. 第三方插件是进程内任意代码，需另建拦截层；Cindy 因此未直接安装 `pi-subagents`（`cindy-subagent-source.ts:4-8`）。
 4. Desktop 依赖增加约 40 MB（pi-coding-agent 36 MB，另有 pi-tui 3 MB、pi-mcp、pi-codemode、pi-schema）。
 5. `pi-subagents` 子会话自行从 pi 配置装配模型与扩展，宿主注入的 provider 与工具能否传入子会话未验证。

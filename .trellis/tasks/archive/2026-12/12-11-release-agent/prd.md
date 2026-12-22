@@ -8,14 +8,14 @@
 
 - **现状负担**：群「AI第三次冲击预备组」2026-11-27 至 12-11 共 33 条上线请求、47 个 MR，分布在 12 天，下午 3–6 点占 23 条，也有 21 点、23 点的请求。提单格式不统一：MR 链接、服务名、CI job 名、口语名称混用，还夹带"先上/后上"和"晚点上/随时可上"。
 - **本人审核时实际关注的点**：MR 是否属于提单人（"这不是我分支么"）、会不会把线上搞坏、配置开关是否走 `application-prod.yml`、是否需要更新 FC、只重启 FC 还是还有其他服务、有没有超过 900s 的长任务在跑、上线后提单人要自己去线上验证。
-- **MR 描述已有发布说明**：近期多数 prod MR 描述带「发布范围」「验证」段落并链接工单。例如 xhgj-ai-sprite!1592：发布 `xiaoxian-knowledge-service` 即可，无新增配置及 SQL；服务发布后需单独发起补缺批次；链接工单 588。
+- **MR 描述已有发布说明**：近期多数 prod MR 描述带「发布范围」「验证」段落并链接工单。例如 acme-ai-sprite!1592：发布 `assistant-knowledge-service` 即可，无新增配置及 SQL；服务发布后需单独发起补缺批次；链接工单 588。
 - **GitLab 实例**：18.10.1 社区版（`/api/v4/version` 返回 `enterprise: false`），不支持作用域标签。
 - **prod 流水线**：三个仓库都引用 devops-infra 的 `templates/projects/application.yml`。合入 prod 后先跑 `plan-pipeline`，再进入子流水线：`package-*` → 手动 `deploy-submit-<组件>` → 自动 `deploy-verify-<组件>`（滚动发布 + 健康检查，或 ACK 网关确认）→ `notify-deploy-final-*` 群通知。每次合入 prod 都会全量打包。
-  - xhgj-ai-sprite：`deploy-submit-{web,toolbox,knowledge,gateway,chat,admin}`
-  - xhgj-ai-platform：`deploy-submit-{admin,chat,embedding,file-conversion,llm-gateway,workflow,workflow-v3}`
-  - xhgj-document-management：`deploy-submit-document-management`、`fc-deploy-submit-fc-dataplane`
+  - acme-ai-sprite：`deploy-submit-{web,toolbox,knowledge,gateway,chat,admin}`
+  - acme-ai-platform：`deploy-submit-{admin,chat,embedding,file-conversion,llm-gateway,workflow,workflow-v3}`
+  - acme-document-management：`deploy-submit-document-management`、`fc-deploy-submit-fc-dataplane`
 - **分支习惯**：三个仓库都有 `test` 分支。团队习惯为 test 和 prod 分别准备分支（如 `*-test-lyk` 与 `*-prod-lyk`）。
-- **可借鉴的成熟模式**：xhgj-ai-workorders 已在同一 GitLab 上验证过：
+- **可借鉴的成熟模式**：acme-ai-workorders 已在同一 GitLab 上验证过：
   - 正文面板勾选 + Webhook，并按事件操作者鉴权；
   - 用"序号 + emoji"标签表示状态；
   - 测试线 k3s 单副本常驻服务，项目变量做功能开关；
@@ -24,7 +24,7 @@
 
 ## Requirements
 
-- **R1 范围**：一期只处理 xhgj-ai-sprite、xhgj-ai-platform、xhgj-document-management 三个仓库中目标分支为 `prod` 的 MR。
+- **R1 范围**：一期只处理 acme-ai-sprite、acme-ai-platform、acme-document-management 三个仓库中目标分支为 `prod` 的 MR。
 - **R2 上线单**：agent 在 MR 描述顶部维护上线面板，作者原有内容保持不变。面板包含：
   - 当前状态和最近一次操作结果；
   - 该仓库全部 deploy job 的勾选列表，agent 根据「发布范围」、diff 和 spec 预先勾好推荐项，并写明推荐依据；
@@ -81,7 +81,7 @@
   - agent 可以登记一个监视条件：给出只读检查命令、轮询间隔和超时。服务在沙箱里定期执行（不消耗模型 token），条件满足就自动继续当前步骤，超时就通知审批人；
   - agent 可以把当前步骤推迟到指定时间，例如"今晚 20:00 后再上"；
   - 等待和推迟都记在面板里，服务重启后能恢复。
-- **R18 滚动发布卡 Pending 的自动处理**（本人 2026-12-11 追加，开执行前完成；按 R21 在主容器经 Workbench 执行）：配置里登记的 Deployment（目前只有 `xhgj-ai/ai-xhgj-workflow`，2 个副本）在部署校验期间出现以下情况时，服务自动删除一个旧版本 Pod，在面板记录并通知审批人：
+- **R18 滚动发布卡 Pending 的自动处理**（本人 2026-12-11 追加，开执行前完成；按 R21 在主容器经 Workbench 执行）：配置里登记的 Deployment（目前只有 `acme-ai/ai-acme-workflow`，2 个副本）在部署校验期间出现以下情况时，服务自动删除一个旧版本 Pod，在面板记录并通知审批人：
   - 新版本 Pod Pending 超过 2 分钟，且旧版本 Pod 仍在 Running；
   - 一次只删一个；新 Pod Running 前不再删第二个；总数不超过副本数减一；
   - 新旧版本以镜像 tag 是否包含本次合并提交前 8 位区分；
@@ -140,7 +140,7 @@
 - [ ] **AC12**：同一仓库在合批窗口内先后批准两个都勾了 web 的 MR：两个按批准顺序合并，web 只在包含两次合并的最新流水线里点一次；两个 MR 的面板都显示同批上线结果，群里只发一条汇总。其中一个合并前 HEAD 已变化时，它退回待确认，另一个照常上线。期间另一个仓库已批准的 MR 不需要等这一批结束。（R14）
 - [ ] **AC13**：新 prod MR 分析完成后，群里出现 @提单人的待确认卡片；提单人点「同意」后 MR 面板变为待审批、卡片显示已同意，审批人收到待审批卡片；既不是作者也不在白名单的人点击时状态不变，并在群里收到原因。（R19、R20）
 - [ ] **AC14**：审批人在待审批卡片点「同意」后开始上线，点「拒绝」后 MR 变为已驳回；状态已经变化后再点旧卡片不生效。推迟时群里 @提单人并写明缺什么。（R19、R20）
-- [ ] **AC15**：agent 在合并前或观察时能查到生产 `xhgj-sprite` 的 Deployment 和 ConfigMap（凭据类值打码），不再因"沙箱查不到 ACK"推迟；查白名单外的命名空间或 secrets 被拒；沙箱容器里没有 `workbench` 命令。（R21）
+- [ ] **AC15**：agent 在合并前或观察时能查到生产 `acme-sprite` 的 Deployment 和 ConfigMap（凭据类值打码），不再因"沙箱查不到 ACK"推迟；查白名单外的命名空间或 secrets 被拒；沙箱容器里没有 `workbench` 命令。（R21）
 - [ ] **AC16**：推迟、拦截、驳回、失败通知以卡片发到预备组并真正 @ 到提单人或审批人；已上线、spec 变更、自动删 Pod 以文字发送，写明涉及的 MR 和相关人；不再出现"群通知发送失败"。通知卡片发送失败时（如应用缺权限），前一类退回文字发送。（R22）
 - [ ] **AC19**：只涉及兜底路径、上线后才打开的配置或 MR 之前就有的问题时，分析不写 block、合并前不拦截，风险和发布后动作写明问题与后续修复建议；数据损坏、在用功能不可用、按当前配置会泄露或越权的问题仍拦截。（R24）
 - [ ] **AC18**：已拦截或已驳回的 MR 面板上有「重新检查」；非审批人勾选被拒并复位；审批人勾选后按当前提交重新分析，没有拦截项时回到待确认，审批人直接批准后按最新 spec 做合并前检查。（R23）

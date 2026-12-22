@@ -12,7 +12,7 @@
 - 面板勾选解析 `parseTicks()` 只认行尾 `<!-- ra:... -->` 键（`apps/release-agent/src/panel.ts:290-318`），`transition.decide()` 对非法勾选整体拒绝并复位。
 - `extractWorkorderIids()` 已能从作者描述提取关联工单编号（`apps/release-agent/src/workorders.ts:14-20`）。
 - 值班台前端由 `ui/assets/data.js`、`view.js`、`app.js` 消费 `/api/state` 与 `/api/overview`（`apps/release-agent/src/status-page.ts:434`），左侧按「需要处理 / 自动执行」分组，右侧以流程图、诊断框、会话列表与弹窗展示单 MR 信息。
-- 2026-12-16 真实案例：`xhgj-ai-platform!1123` 依赖 `xhgj-ai-sprite!1657/!1658` 的 Web 先上线，但 `!1123` 先合入 `prod` 后在 `pre-deploy` 靠 `release_wait_until` 每 2 分钟查 ACK 镜像轮询 16 分钟。
+- 2026-12-16 真实案例：`acme-ai-platform!1123` 依赖 `acme-ai-sprite!1657/!1658` 的 Web 先上线，但 `!1123` 先合入 `prod` 后在 `pre-deploy` 靠 `release_wait_until` 每 2 分钟查 ACK 镜像轮询 16 分钟。
 
 ## Requirements
 
@@ -30,7 +30,7 @@
 - 上游 `prod` MR 尚未提出时，`analyze` 仅写入 `checks(warn)` 和 `risks` 提示不拦截；到 `pre-merge` 阶段系统再次注入最新跨仓活跃 MR 列表，若上游 MR 已提则由模型调 `release_wait_mr` 挂在合并前，若仍未提且线上未就绪则调 `release_defer` 挂在合并前，避免下游提前合并进 `prod`。
 
 ### R3. 面板勾选移除 + 对话受守卫增删改
-- 当 `state.dependsOn` 非空时，面板在「发布的 job」下方渲染「**前置依赖**」勾选区，每条带 `<!-- ra:dep:<project>#<iid> -->` 键（例如 `- [x] \`xhgj-ai-sprite!1657\`（部署校验通过）：前端先支持半屏打开 <!-- ra:dep:digital-ai-projects/xhgj-ai-sprite#1657 -->`）。
+- 当 `state.dependsOn` 非空时，面板在「发布的 job」下方渲染「**前置依赖**」勾选区，每条带 `<!-- ra:dep:<project>#<iid> -->` 键（例如 `- [x] \`acme-ai-sprite!1657\`（部署校验通过）：前端先支持半屏打开 <!-- ra:dep:digital-ai-projects/acme-ai-sprite#1657 -->`）。
 - 批准前（`pending_confirm` / `pending_approval`），MR 作者、白名单成员或审批人可直接在面板**取消勾选**移除误判的前置依赖；在 `pending_approval` 下取消勾选将清空 `confirmed` 退回 `pending_confirm`（与改 job 口径一致）；手写未登记的 `<!-- ra:dep:... -->` 行一律忽略。
 - 新增、修改里程碑（`deployed` / `done`）或清空前置依赖统一通过 GitLab 评论 / 钉钉 `@上线助手` 调用受守卫工具 `release_set_deps` 完成：
   - 未合并且未批准时，作者、白名单成员、审批人均可调整（`pending_approval` 下调整退回 `pending_confirm`）；
@@ -58,7 +58,7 @@
 - 审批人调用 `release_resume` 时，清空 `waitDeps` 并将原等待的 `(project, iid)` 记入 `resumed.waivedDeps`，使 `runBatch` 代码守卫尊重审批人放行而不重复挂起。
 
 ### R6. 钉钉卡片与群通知联动展示
-- `deliverCard`（确认/审批卡片）在 `cardReason` 中体现已声明的前置依赖（如 `🔗 前置依赖: xhgj-ai-sprite!1657(部署通过)`）。
+- `deliverCard`（确认/审批卡片）在 `cardReason` 中体现已声明的前置依赖（如 `🔗 前置依赖: acme-ai-sprite!1657(部署通过)`）。
 - `deferred` 与上游异常联动群通知清晰列出前置单编号、目标节点与当前状态，并附值班台直达链接。
 
 ### R7. 值班台「依赖标签 + 详情页关联发布链」视图

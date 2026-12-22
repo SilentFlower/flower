@@ -39,7 +39,7 @@
 
 ## MR !43 关注等级渲染问题
 
-- 访问 `http://gitlab.xhgjdev.com/digital-biz-projects/iqs/xhgj-iqs-ui/-/merge_requests/43` 的 API 后确认，bot 评论里文件变更表出现：
+- 访问 `http://gitlab.example.com/digital-biz-projects/iqs/acme-iqs-ui/-/merge_requests/43` 的 API 后确认，bot 评论里文件变更表出现：
   - `:white_circle: 已阅`
   - `:large_orange_circle: major`
 - 这说明生产路径主要受 `prompts.ts` few-shot 和自然语言约束影响；LLM 会在关注等级列自由生成 GitLab shortcode 和英文 severity。

@@ -159,23 +159,23 @@ describe("工具结果摘要与实时事件", () => {
 		expect(describeToolCall("bash", { command: "curl -H 'PRIVATE-TOKEN: glpat-x'\n  url" })).toBe(
 			"curl -H 'PRIVATE-TOKEN: ***' url",
 		);
-		expect(describeToolCall("release_ack_get", { namespace: "xhgj-ai", resource: "pods" })).toBe("xhgj-ai/pods");
+		expect(describeToolCall("release_ack_get", { namespace: "acme-ai", resource: "pods" })).toBe("acme-ai/pods");
 		expect(
 			describeToolCall("release_secret_check", {
-				left: { namespace: "xhgj-sprite", name: "xiaoxian-knowledge-iqs", key: "hmac-secret" },
+				left: { namespace: "acme-sprite", name: "assistant-knowledge-iqs", key: "hmac-secret" },
 				right: {
-					namespace: "xhgj-ai",
+					namespace: "acme-ai",
 					name: "wf-creds",
 					key: "credentials.json",
 					jsonPath: ["v1.5.0", "token"],
 				},
 			}),
-		).toBe("xhgj-sprite/xiaoxian-knowledge-iqs:hmac-secret vs xhgj-ai/wf-creds:credentials.json.v1.5.0.token");
+		).toBe("acme-sprite/assistant-knowledge-iqs:hmac-secret vs acme-ai/wf-creds:credentials.json.v1.5.0.token");
 		expect(
 			describeToolCall("release_secret_check", {
-				left: { namespace: "xhgj-sprite", name: "xiaoxian-knowledge-iqs", key: "esc-hmac-secret" },
+				left: { namespace: "acme-sprite", name: "assistant-knowledge-iqs", key: "esc-hmac-secret" },
 			}),
-		).toBe("xhgj-sprite/xiaoxian-knowledge-iqs:esc-hmac-secret");
+		).toBe("acme-sprite/assistant-knowledge-iqs:esc-hmac-secret");
 		expect(describeToolCall("release_defer", { minutes: 10, reason: "缺 Chat ASR 生产配置" })).toBe(
 			"缺 Chat ASR 生产配置",
 		);
@@ -184,10 +184,10 @@ describe("工具结果摘要与实时事件", () => {
 		expect(describeToolCall("release_fail", { reason: "部署校验超时" })).toBe("部署校验超时");
 		expect(
 			describeToolCall("release_wait_mr", {
-				deps: [{ project: "digital-ai-projects/xhgj-ai-sprite", iid: 1657, reason: "前端先上" }],
+				deps: [{ project: "digital-ai-projects/acme-ai-sprite", iid: 1657, reason: "前端先上" }],
 				reason: "等待前端部署",
 			}),
-		).toBe("xhgj-ai-sprite!1657 · 等待前端部署");
+		).toBe("acme-ai-sprite!1657 · 等待前端部署");
 		expect(describeToolCall("release_set_deps", { deps: [], reason: "" })).toBe("清空前置依赖");
 		expect(describeToolCall("read", { path: "a.ts" })).toBe("a.ts");
 		expect(describeToolCall("release_merge", {})).toBeUndefined();
@@ -472,10 +472,10 @@ describe("运行状态网页", () => {
 
 	it("/api/state 透出 rolloutStrategy 与历史 rollout,值班台详情渲染策略自愈与恢复状态", async () => {
 		const strategy = {
-			deployment: "ai-xhgj-workflow",
+			deployment: "ai-acme-workflow",
 			original: { maxSurge: 1, maxUnavailable: 0 },
 			temporary: { maxSurge: 0, maxUnavailable: 1 },
-			pending: "ai-xhgj-workflow-5b68d5d5cd-dnvbl",
+			pending: "ai-acme-workflow-5b68d5d5cd-dnvbl",
 			appliedAt: AT.toISOString(),
 			restoredAt: new Date(AT.getTime() + 180_000).toISOString(),
 		};
@@ -527,7 +527,7 @@ describe("运行状态网页", () => {
 		});
 		events.emit("click", { target: { closest: () => ({ dataset: { tab: "jobs" }, closest: vi.fn() }) } });
 		expect(tabs.innerHTML).toContain("滚动策略自愈");
-		expect(tabs.innerHTML).toContain("ai-xhgj-workflow");
+		expect(tabs.innerHTML).toContain("ai-acme-workflow");
 		expect(tabs.innerHTML).toContain("1/0 → 0/1");
 		expect(tabs.innerHTML).toContain("恢复为 1/0");
 		expect(tabs.innerHTML).toContain("历史自动删除旧 Pod");
@@ -766,7 +766,7 @@ describe("运行状态网页", () => {
 						type: "toolCall",
 						id: "a",
 						name: "release_ack_get",
-						arguments: { namespace: "xhgj-ai", resource: "pods", name: "web" },
+						arguments: { namespace: "acme-ai", resource: "pods", name: "web" },
 					},
 					{ type: "toolCall", id: "b", name: "bash", arguments: { command: `echo password=hunter2 ${"z".repeat(300)}` } },
 				],
@@ -796,7 +796,7 @@ describe("运行状态网页", () => {
 			isError: true,
 			done: true,
 			ms: 100,
-			hint: "xhgj-ai/pods/web",
+			hint: "acme-ai/pods/web",
 		});
 		expect(summary.calls[1]).toMatchObject({ name: "bash", isError: false, done: false, ms: undefined });
 		expect(summary.calls[1]?.hint).not.toContain("hunter2");
@@ -812,13 +812,13 @@ describe("运行状态网页", () => {
 	it("值班台会话摘要与对话详情完整展示 release_secret_check 目标名且不被 maskSensitive 误打码", () => {
 		const meta = { sessionId: "s-sec", project: "g/sprite", iid: 1674, stage: "pre-merge", startedAt: AT.toISOString() };
 		const args = {
-			left: { namespace: "xhgj-sprite", name: "xiaoxian-knowledge-iqs", key: "hmac-secret" },
-			right: { namespace: "xhgj-sprite", name: "xiaoxian-knowledge-iqs", key: "esc-hmac-secret" },
+			left: { namespace: "acme-sprite", name: "assistant-knowledge-iqs", key: "hmac-secret" },
+			right: { namespace: "acme-sprite", name: "assistant-knowledge-iqs", key: "esc-hmac-secret" },
 		};
 		const resultJson = JSON.stringify({
 			left: {
-				namespace: "xhgj-sprite",
-				name: "xiaoxian-knowledge-iqs",
+				namespace: "acme-sprite",
+				name: "assistant-knowledge-iqs",
 				key: "hmac-secret",
 				secretExists: true,
 				keyExists: true,
@@ -830,8 +830,8 @@ describe("运行状态网页", () => {
 				hasNewline: false,
 			},
 			right: {
-				namespace: "xhgj-sprite",
-				name: "xiaoxian-knowledge-iqs",
+				namespace: "acme-sprite",
+				name: "assistant-knowledge-iqs",
 				key: "esc-hmac-secret",
 				secretExists: true,
 				keyExists: false,
@@ -859,16 +859,16 @@ describe("运行状态网页", () => {
 		const base = snapshot({ status: "succeeded" } as never);
 		const summary = summarizeSession(meta, { ...base, messages } as never);
 		expect(summary.calls[0]?.hint).toBe(
-			"xhgj-sprite/xiaoxian-knowledge-iqs:hmac-secret vs xhgj-sprite/xiaoxian-knowledge-iqs:esc-hmac-secret",
+			"acme-sprite/assistant-knowledge-iqs:hmac-secret vs acme-sprite/assistant-knowledge-iqs:esc-hmac-secret",
 		);
 
 		const transcript = buildTranscript(messages as never);
 		const assistantEntry = transcript[0];
 		expect(assistantEntry?.kind === "assistant" && assistantEntry.toolCalls[0]?.args).toEqual(args);
 		const toolEntry = transcript[1];
-		expect(toolEntry?.kind === "tool" ? toolEntry.result : "").toContain('"name":"xiaoxian-knowledge-iqs"');
+		expect(toolEntry?.kind === "tool" ? toolEntry.result : "").toContain('"name":"assistant-knowledge-iqs"');
 		expect(toolEntry?.kind === "tool" ? toolEntry.result : "").not.toContain('"***"');
-		expect(summarizeToolResult("release_secret_check", [resultJson])).toContain('"name":"xiaoxian-knowledge-iqs"');
+		expect(summarizeToolResult("release_secret_check", [resultJson])).toContain('"name":"assistant-knowledge-iqs"');
 	});
 
 	it("其它角色的消息与图片片段也能展示", () => {
@@ -1596,7 +1596,7 @@ describe("上线经验(spec)只读接口与前端 #specs 视图", () => {
 				kind: "sop",
 				priority: "high",
 				stages: ["observe", "retro"] as Array<"analyze" | "pre-merge" | "pre-deploy" | "observe" | "retro">,
-				projects: ["digital-ai-projects/xhgj-ai-platform"],
+				projects: ["digital-ai-projects/acme-ai-platform"],
 				jobs: ["deploy-submit-workflow"],
 				paths: [] as string[],
 				keywords: ["API_TOKEN=metaSecret"] as string[],
@@ -1679,14 +1679,14 @@ describe("上线经验(spec)只读接口与前端 #specs 视图", () => {
 			lines: 42,
 			bytes: 1448,
 			truncated: false,
-			raw: "---\ntitle: Workflow 校验后核对新版副本\nstages: [observe, retro]\n---\n## 步骤\n- 核对 `ai-xhgj-workflow` 副本\n- 参考 [索引](../index.md)\n- DB_PASSWORD=supersecret\n- [恶意](javascript:alert(1)) <script>alert(1)</script>\n",
+			raw: "---\ntitle: Workflow 校验后核对新版副本\nstages: [observe, retro]\n---\n## 步骤\n- 核对 `ai-acme-workflow` 副本\n- 参考 [索引](../index.md)\n- DB_PASSWORD=supersecret\n- [恶意](javascript:alert(1)) <script>alert(1)</script>\n",
 			body:
-				"## 步骤\n- 核对 `ai-xhgj-workflow` 副本\n- 参考 [索引](../index.md)\n- DB_PASSWORD=supersecret\n- [恶意](javascript:alert(1)) <script>alert(1)</script>\n",
+				"## 步骤\n- 核对 `ai-acme-workflow` 副本\n- 参考 [索引](../index.md)\n- DB_PASSWORD=supersecret\n- [恶意](javascript:alert(1)) <script>alert(1)</script>\n",
 			frontmatter: {
 				kind: "sop",
 				priority: "high",
 				stages: ["observe", "retro"],
-				projects: ["digital-ai-projects/xhgj-ai-platform"],
+				projects: ["digital-ai-projects/acme-ai-platform"],
 				jobs: ["deploy-submit-workflow"],
 				paths: [],
 				keywords: ["API_TOKEN=metaSecret"],

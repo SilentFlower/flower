@@ -3,7 +3,7 @@
 ### 1. 现有约束与真实锚点
 
 #### 1.1 问题现场与根因（2026-12-20 `!1155` 实证）
-- 生产 `xhgj-ai/ai-xhgj-workflow` 为 2 副本 Deployment，策略为 `RollingUpdate { maxSurge: 1, maxUnavailable: 0 }`，单 Pod 内存请求 `6Gi`，`terminationGracePeriodSeconds: 810`。生产集群 13 个节点单节点可用内存余量均低于 `6Gi`（可容纳 2 个 Pod、无法同时容纳第 3 个 surge Pod）。
+- 生产 `acme-ai/ai-acme-workflow` 为 2 副本 Deployment，策略为 `RollingUpdate { maxSurge: 1, maxUnavailable: 0 }`，单 Pod 内存请求 `6Gi`，`terminationGracePeriodSeconds: 810`。生产集群 13 个节点单节点可用内存余量均低于 `6Gi`（可容纳 2 个 Pod、无法同时容纳第 3 个 surge Pod）。
 - 既有 R18 方案（直接调用 `ack.py delete-pod` 删旧 Pod）在机制上存在两重实证硬伤：
   1. **旧 ReplicaSet 补建竞争**：在 `maxSurge=1, maxUnavailable=0` 下直接删旧 Pod，旧 ReplicaSet 期望副本数未降，K8s 会立刻补建旧 Pod 与 Pending 新 Pod 争抢同一块刚释放的 `6Gi` 内存；
   2. **2 副本死锁不可收敛**：`orchestrator.ts:planRolloutRecovery` 硬编码累计删除上限 `deleted.length < replicas - 1`（2 副本仅能删 1 次）。第 1 轮删旧 Pod #1 使新 Pod #1 Ready（CI verify 提前绿灯）后，第 2 轮新 Pod #2 再次因内存不足卡 `Pending`，因额度耗尽不再动作，白等至 `deployTimeoutMs`（20 分钟）超时失败（`!1155` 现网正卡在 `1 新 Ready + 1 旧 Running + 1 新 Pending`）。
@@ -20,9 +20,9 @@
   - `apps/release-agent/src/agent/prompts.ts`（`STAGE_TASK.observe`）
   - `apps/release-agent/ui/assets/data.js`、`apps/release-agent/ui/assets/app.js`
 - 外部部署仓库（不改应用核心配置结构，仅随部署同步文档与上线）：
-  - `/root/project/xhgj-release-agent/skills/aliyun-ops/scripts/ack.py`：已内置 `set-strategy` 子命令，尊重 `ALIYUN_ACK_WRITE_NAMESPACES=xhgj-ai` 且完全幂等（目标策略与现网一致时返回 0 不写入）
-  - `/root/project/xhgj-release-agent/config/release-agent.json`：复用既有 `rolloutRecovery` 登记项，零配置结构变更
-  - `/root/project/xhgj-release-agent/specs/platform/workflow-pending.md`：更新观察/复盘 SOP 描述
+  - `/root/project/acme-release-agent/skills/aliyun-ops/scripts/ack.py`：已内置 `set-strategy` 子命令，尊重 `ALIYUN_ACK_WRITE_NAMESPACES=acme-ai` 且完全幂等（目标策略与现网一致时返回 0 不写入）
+  - `/root/project/acme-release-agent/config/release-agent.json`：复用既有 `rolloutRecovery` 登记项，零配置结构变更
+  - `/root/project/acme-release-agent/specs/platform/workflow-pending.md`：更新观察/复盘 SOP 描述
 
 #### 1.3 遵循的 `.trellis/spec/` 不变量
 - **权限与安全边界**（`sandbox-and-ack.md`、`pipeline-and-scheduling.md`）：
@@ -194,4 +194,4 @@
 2. **质量与红队门禁**：
    - 写前：1 轮 `ftl red-team --mode design` 审视本 `design.md`；
    - 写后：`npm run build`、`npm run typecheck`、`npx biome check apps/release-agent`、`npm run test --workspace @flower-ai/flower-release-agent`，并按尺度二执行 `ftl red-team --mode diff`；
-   - 收尾：同步更新 `.trellis/spec/flower-release-agent/backend/` 活规范；待用户确认提交并部署至 k3s 后，同步更新 `/root/project/xhgj-release-agent/specs/platform/workflow-pending.md`，并在 `!1155` 上触发「重试上线」实测端到端自愈闭环。
+   - 收尾：同步更新 `.trellis/spec/flower-release-agent/backend/` 活规范；待用户确认提交并部署至 k3s 后，同步更新 `/root/project/acme-release-agent/specs/platform/workflow-pending.md`，并在 `!1155` 上触发「重试上线」实测端到端自愈闭环。

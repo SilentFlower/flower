@@ -189,7 +189,7 @@ describe("共享运行时阶段会话", () => {
 		{ stage: "observe", ...report, isError: true },
 		{ stage: "chat", tool: "release_defer", args: { minutes: 5, reason: "稍后执行" }, isError: false },
 		{ stage: "retro", ...report, isError: false },
-		{ stage: "observe", tool: "release_ack_get", args: { namespace: "xhgj-ai", resource: "pods" }, isError: false },
+		{ stage: "observe", tool: "release_ack_get", args: { namespace: "acme-ai", resource: "pods" }, isError: false },
 		{ stage: "observe", tool: "release_reply", args: { message: "还在检查" }, isError: false },
 	])("仅成功的自动阶段结论停止异步子代理（$stage，$tool，isError=$isError）", async ({
 		stage,
@@ -354,7 +354,7 @@ describe("共享运行时阶段会话", () => {
 									type: "toolCall",
 									id: "sub-ack-1",
 									name: "release_ack_get",
-									arguments: { namespace: "xhgj-ai", resource: "pods" },
+									arguments: { namespace: "acme-ai", resource: "pods" },
 								},
 							],
 							stopReason: "toolUse",
@@ -460,7 +460,7 @@ describe("共享运行时阶段会话", () => {
 		});
 		expect(r1?.sessionId).toBe(sid);
 		expect(r1?.text).toBe("第一阶段汇总完成");
-		expect(ackQueries).toEqual([{ namespace: "xhgj-ai", resource: "pods" }]);
+		expect(ackQueries).toEqual([{ namespace: "acme-ai", resource: "pods" }]);
 
 		// 校验工具边界:主会话无 write/edit,有 subagent;code_inspector 仅 bash/read;ops_inspector 仅 bash/read/release_ack_get/release_secret_check,绝无 merge/subagent;模型均沿用主模型
 		const mainSeen = seenByRole.find((item) => item.systemPrompt.startsWith("你是团队的上线助手 agent(主协调)"));

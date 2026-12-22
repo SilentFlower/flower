@@ -7,8 +7,8 @@
 ## Background / Known Context
 
 - 当前 code-review job 会在 GitLab Runner 中 checkout 当前 MR 项目，然后 agent 可通过 `bash` 调用 `rg` 搜索本地工作目录。
-- 已观察到 job `11286` 中的 `rg "AI 推荐|AI推荐" -n --glob '!*.xlsx'` 命中了 `xhgj-iqs-boot/doc/` 和 CSV 文档；这些文档可能不是维护源，会误导 review。
-- `digital-biz-projects/iqs` group 当前可见项目包括 `iqs-harness`、`xhgj-iqs-boot`、`xhgj-iqs-ui`。
+- 已观察到 job `11286` 中的 `rg "AI 推荐|AI推荐" -n --glob '!*.xlsx'` 命中了 `acme-iqs-boot/doc/` 和 CSV 文档；这些文档可能不是维护源，会误导 review。
+- `digital-biz-projects/iqs` group 当前可见项目包括 `iqs-harness`、`acme-iqs-boot`、`acme-iqs-ui`。
 - `iqs-harness` 当前存在 `master`、`v1.4`、`dev-cct`、`dev-mcw` 等分支，部分任务可能需要读取单独分支上的文档。
 - 用户倾向于给 agent 工具按需准备跨项目本地工作区，而不是容器启动时固定 clone，也不倾向使用 GitLab blob search 作为主要搜索方式。
 - 已确认 MVP 不实现 `gitlab_search_project_blobs`；跨项目搜索统一通过 prepare workspace 后的本地 `rg` 完成。

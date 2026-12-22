@@ -557,7 +557,7 @@ describe("SpecRepo (真实 git 裸仓)", () => {
 					content: "---\ntitle: 旧规则\nstages: [analyze]\n---\n已归档正文。\n",
 				},
 			],
-			{ projects: ["digital-ai-projects/xhgj-ai-platform"] },
+			{ projects: ["digital-ai-projects/acme-ai-platform"] },
 			{ updatedAt: 1700000000000, commit: "abc1234" },
 		);
 

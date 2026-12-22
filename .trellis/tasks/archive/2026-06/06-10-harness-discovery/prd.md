@@ -3,7 +3,7 @@
 ## Goal
 
 flower-code-reviewer 发出的「面向测试的变更说明」中,`需求/依据` 段大量出现"未找到权威需求依据"。
-经 job 17580(xhgj-iqs-ui MR 55)实测诊断,存在两层问题:
+经 job 17580(acme-iqs-ui MR 55)实测诊断,存在两层问题:
 
 1. **行为层(IQS 等平铺分组)**:模型能访问 harness 但从不尝试 —— 整个 run 0 次跨项目工具调用,
    `需求/依据` 一字不差照抄 prompt few-shot 示例 9。根因:模型不知道 harness 在哪(运行时没有注入
@@ -19,7 +19,7 @@ harness 仓库,并保证"未找到权威需求依据"只在真正尝试过之后
 ## Background / Known Context
 
 - 实测分组结构(GitLab API):
-  - IQS 平铺:`digital-biz-projects/iqs/iqs-harness` 与 `digital-biz-projects/iqs/xhgj-iqs-ui` 同级
+  - IQS 平铺:`digital-biz-projects/iqs/iqs-harness` 与 `digital-biz-projects/iqs/acme-iqs-ui` 同级
   - SRM 嵌套:`digital-biz-projects/srm/srm-harness` 在父级;业务项目在
     `digital-biz-projects/srm/fronts/*`、`digital-biz-projects/srm/servers/*` 子分组
   - 全实例 harness 命名约定:`<biz>-harness`(`srm-harness` / `iqs-harness` / `devops-infra-harness`)

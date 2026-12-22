@@ -1,6 +1,6 @@
 # Research: flower-code-reviewer 镜像跨网交付方案(GitHub → 内网 GitLab Runner)
 
-- **Query**:flower 仓库在 GitHub,但镜像需要被 xhgjdev GitLab Runner 用到;调研 3 个候选方案(push mirror / GitHub Actions 穿透 / npm registry)
+- **Query**:flower 仓库在 GitHub,但镜像需要被 example GitLab Runner 用到;调研 3 个候选方案(push mirror / GitHub Actions 穿透 / npm registry)
 - **Scope**:internal(优先,基于 `devops-infra-harness` 现有事实)+ external(知识库截至 2026-01,无 web search,只列广泛认知的能力,标注未在线验证)
 - **Date**:2026-05-20
 - **Active Task**:`.trellis/tasks/05-20-code-reviewer-quality-and-pipeline/`
@@ -23,7 +23,7 @@
 | 实体 | 位置 | 网段 / 域名 | 备注 |
 |---|---|---|---|
 | flower 仓库 | 公网 | `https://github.com/SilentFlower/flower.git` | monorepo + Turborepo + pnpm |
-| 业务方 GitLab | 内网 | `http://gitlab.xhgjdev.com`(后端 IP `192.168.27.234`) | GitLab CE/EE v18.10.1 |
+| 业务方 GitLab | 内网 | `http://gitlab.example.com`(后端 IP `192.168.27.234`) | GitLab CE/EE v18.10.1 |
 | Harbor registry | 内网 | `http://192.168.27.236`(HTTP,public 默认) | 凭据 `HARBOR_USER` / `HARBOR_PASS` |
 | 阿里云 ACR | 公网 | `registry.cn-hangzhou.aliyuncs.com`(prod 推送) | 凭据 `ACR_USER` / `ACR_PASS` |
 | **infra-build runner** | 内网 K8s(`gitlab-runner-infra` ns)| mihomo egress-proxy 翻墙 | privileged DinD,tag `infra-build-proxy` / `build-base` |
@@ -49,14 +49,14 @@
 
 #### 2.1 思路
 
-在 xhgjdev GitLab 上建一个**镜像仓库** `devtools/flower`(或 `digital-rd-infra/flower`),配置 GitLab **pull mirror** 从 GitHub 单向同步;mirror 仓库自带 `.gitlab-ci.yml`,在 push 触发时由 `infra-build-runner` 在 K8s DinD 里 `docker build -f packages/flower-code-reviewer/Dockerfile` 再 `docker push 192.168.27.236/devtools/flower-code-reviewer:<tag>`。业务方 `.gitlab-ci.yml` 直接 `image: 192.168.27.236/devtools/flower-code-reviewer:latest`,零外网依赖。
+在 example GitLab 上建一个**镜像仓库** `devtools/flower`(或 `digital-rd-infra/flower`),配置 GitLab **pull mirror** 从 GitHub 单向同步;mirror 仓库自带 `.gitlab-ci.yml`,在 push 触发时由 `infra-build-runner` 在 K8s DinD 里 `docker build -f packages/flower-code-reviewer/Dockerfile` 再 `docker push 192.168.27.236/devtools/flower-code-reviewer:<tag>`。业务方 `.gitlab-ci.yml` 直接 `image: 192.168.27.236/devtools/flower-code-reviewer:latest`,零外网依赖。
 
 #### 2.2 落地路径(step-by-step)
 
 | # | 步骤 | 责任方 | 阻塞前置 |
 |---|---|---|---|
 | A1 | 在 Harbor 建 project `devtools`(或复用现有 `base`)| 运维 | F6 默认 public 即可,无须 imagePullSecret |
-| A2 | 在 xhgjdev GitLab 建空仓库 `devtools/flower-mirror`(visibility=internal) | 接入人 | — |
+| A2 | 在 example GitLab 建空仓库 `devtools/flower-mirror`(visibility=internal) | 接入人 | — |
 | A3 | 配 Pull Mirror:Settings → Repository → Mirroring repositories,URL `https://github.com/SilentFlower/flower.git`,鉴权 username + Personal Access Token(GitHub PAT,read-only),Mirror direction = Pull,勾选 "Mirror branches matching regex" 限制为 `^(main|release/.*)$`,设置 trigger pipelines for mirror updates | 接入人 | **F3 不确定:GitLab server 主机是否能出公网到 github.com,需运维实测** |
 | A4 | 在 mirror 仓库写 `.gitlab-ci.yml`(沿用 `infra-build-runner` 模式):tag `infra-build-proxy`,services dind 29,before_script `docker login ${HARBOR_HOST}`,script `docker build` + `docker push`(npm install 走 mihomo egress-proxy)| 接入人 | F1 已就绪 |
 | A5 | 全局级 CI/CD Variable 复用 `HARBOR_USER` / `HARBOR_PASS`(已有,F2),无需新加 | 运维 | — |
@@ -96,7 +96,7 @@
 
 #### 2.6 阻塞点 / 未知数(必须问运维)
 
-- **B-A1**:xhgjdev GitLab server 主机能否直接出公网到 `github.com:443`?如不能,GitLab 是否支持 system-wide HTTP proxy 配置?(`/etc/gitlab/gitlab.rb#gitlab_rails['env']['http_proxy']`)
+- **B-A1**:example GitLab server 主机能否直接出公网到 `github.com:443`?如不能,GitLab 是否支持 system-wide HTTP proxy 配置?(`/etc/gitlab/gitlab.rb#gitlab_rails['env']['http_proxy']`)
 - **B-A2**:Harbor 是否能给 `devtools` 项目分配 push 权限,允许 `gitlab-runner-infra` 复用 `HARBOR_USER` 账号?(`systems-config.yml` 显示 default_visibility=public,但 push 仍需账号有该 project 的 push role)
 - **B-A3**:**Dockerfile build 在 mihomo 代理下** npm install 是否稳?当前 `infra-build-runner` 的 mihomo 翻墙路径已经用过(`build-base.sh` 拉 docker.io / gcr.io),但 npm.io 走 mihomo 实测速率多大、是否需要 `.npmrc registry=https://registry.npmmirror.com/` 兜底,**需要 dry-run 一次**。
 
@@ -126,7 +126,7 @@ flower repo 在 GitHub Actions 配 workflow,`on: push: branches: [main]` 触发 
 
 | # | 步骤 | 责任方 |
 |---|---|---|
-| Ba1 | 公司网络做端口转发,把 Harbor 443 暴露到公网域名 `harbor.xhgj.com`(需固定 IP + 域名 + TLS 证书,**HTTP 内网 → HTTPS 公网需要 nginx/traefik 终结**)| 网络 + 安全(合规审批) |
+| Ba1 | 公司网络做端口转发,把 Harbor 443 暴露到公网域名 `harbor.acme.com`(需固定 IP + 域名 + TLS 证书,**HTTP 内网 → HTTPS 公网需要 nginx/traefik 终结**)| 网络 + 安全(合规审批) |
 | Ba2 | 或:GitHub Actions push 到 ACR `registry.cn-hangzhou.aliyuncs.com`(F4 已踩通),再用现成的 `sync_image_amd64`(F2)同步进 Harbor | 接入人 |
 | Ba3 | GitHub workflow `docker/build-push-action@v5` + secrets `HARBOR_USERNAME` / `HARBOR_PASSWORD`(或 `ACR_*`)| flower 维护者 |
 
@@ -327,7 +327,7 @@ code-review:
 ## 7. Caveats(不确定 / 未验证)
 
 - 本调研无 web 搜索工具,**GitLab Pull Mirror 的具体 API / 同步频率限制 / Premium tier 差异**基于训练数据(2026-01),需在执行 Phase 1 时实际登录 GitLab 控制台确认。
-- **GitLab v18.10.1** 对应 GitLab 17.x → 18.x 演进期,文档可能与训练数据出入(2024-2025 GitLab 主要变化:repository import API 加强、mirror security 收紧),建议查 `https://gitlab.xhgjdev.com/help` 中的 Mirroring 文档。
+- **GitLab v18.10.1** 对应 GitLab 17.x → 18.x 演进期,文档可能与训练数据出入(2024-2025 GitLab 主要变化:repository import API 加强、mirror security 收紧),建议查 `https://gitlab.example.com/help` 中的 Mirroring 文档。
 - 方案 C 中"npmmirror 同步策略"基于历史经验,未在线验证当前是否对 `@flower-ai` scope 有特殊规则。
 - 方案 B 三个子方案的合规结论基于行业常识(金融/政企等保),具体公司政策需信息安全部确认。
 - 工作量估算基于"接入人对内网基建熟悉 + 顺利无重大阻塞"假设;若涉及跨部门沟通,各方案 +0.5-2 Day 缓冲。

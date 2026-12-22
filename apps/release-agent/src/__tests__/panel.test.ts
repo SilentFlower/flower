@@ -130,15 +130,15 @@ describe("推迟恢复条件", () => {
 			sampleState({
 				status: "deferred",
 				result: "⏸️ 12-15 11:31 · 推迟 10 分钟:缺 Chat ASR 生产配置",
-				recovery: "将 xiaoxian-chat-config 改为 300s\n并等平台 !1112 生效",
+				recovery: "将 assistant-chat-config 改为 300s\n并等平台 !1112 生效",
 			}),
 			{ authorName: "甲", executeEnabled: true },
 			KEY,
 		);
 		expect(deferred).toContain(
-			"> ⏸️ 12-15 11:31 · 推迟 10 分钟:缺 Chat ASR 生产配置\n> 恢复条件:将 xiaoxian-chat-config 改为 300s 并等平台 !1112 生效",
+			"> ⏸️ 12-15 11:31 · 推迟 10 分钟:缺 Chat ASR 生产配置\n> 恢复条件:将 assistant-chat-config 改为 300s 并等平台 !1112 生效",
 		);
-		expect(readState(deferred, KEY)?.recovery).toBe("将 xiaoxian-chat-config 改为 300s\n并等平台 !1112 生效");
+		expect(readState(deferred, KEY)?.recovery).toBe("将 assistant-chat-config 改为 300s\n并等平台 !1112 生效");
 
 		const deploying = renderPanel(
 			sampleState({
@@ -212,33 +212,33 @@ describe("跨仓前置依赖渲染与解析", () => {
 		const state = sampleState({
 			status: "deferred",
 			dependsOn: [
-				{ project: "digital-ai-projects/xhgj-ai-sprite", iid: 1657, until: "deployed", reason: "前端先上" },
-				{ project: "digital-ai-projects/xhgj-ai-sprite", iid: 1658, until: "done", reason: "需观察通过" },
+				{ project: "digital-ai-projects/acme-ai-sprite", iid: 1657, until: "deployed", reason: "前端先上" },
+				{ project: "digital-ai-projects/acme-ai-sprite", iid: 1658, until: "done", reason: "需观察通过" },
 			],
-			waitDeps: [{ project: "digital-ai-projects/xhgj-ai-sprite", iid: 1657, until: "deployed", reason: "前端先上" }],
+			waitDeps: [{ project: "digital-ai-projects/acme-ai-sprite", iid: 1657, until: "deployed", reason: "前端先上" }],
 			resumed: {
 				actorName: "审批人",
 				at: "2026-12-16T09:00:00Z",
 				reason: "豁免等待",
-				waivedDeps: ["digital-ai-projects/xhgj-ai-sprite#1658"],
+				waivedDeps: ["digital-ai-projects/acme-ai-sprite#1658"],
 			},
 		});
 		const description = renderPanel(state, { authorName: "甲", executeEnabled: true }, KEY);
 		expect(description).toContain("上线状态:⏳ 等待条件");
 		expect(description).toContain("**前置依赖**");
 		expect(description).toContain(
-			"- [x] `xhgj-ai-sprite!1657`(部署校验通过):前端先上 <!-- ra:dep:digital-ai-projects/xhgj-ai-sprite#1657 -->",
+			"- [x] `acme-ai-sprite!1657`(部署校验通过):前端先上 <!-- ra:dep:digital-ai-projects/acme-ai-sprite#1657 -->",
 		);
 		expect(description).toContain(
-			"- [x] `xhgj-ai-sprite!1658`(观察完成):需观察通过 <!-- ra:dep:digital-ai-projects/xhgj-ai-sprite#1658 -->",
+			"- [x] `acme-ai-sprite!1658`(观察完成):需观察通过 <!-- ra:dep:digital-ai-projects/acme-ai-sprite#1658 -->",
 		);
 		const ticks = parseTicks(description);
-		expect(ticks?.deps.get("digital-ai-projects/xhgj-ai-sprite#1657")).toBe(true);
-		expect(ticks?.deps.get("digital-ai-projects/xhgj-ai-sprite#1658")).toBe(true);
+		expect(ticks?.deps.get("digital-ai-projects/acme-ai-sprite#1657")).toBe(true);
+		expect(ticks?.deps.get("digital-ai-projects/acme-ai-sprite#1658")).toBe(true);
 		const decoded = readState(description, KEY);
 		expect(decoded?.dependsOn).toEqual(state.dependsOn);
 		expect(decoded?.waitDeps).toEqual(state.waitDeps);
-		expect(decoded?.resumed?.waivedDeps).toEqual(["digital-ai-projects/xhgj-ai-sprite#1658"]);
+		expect(decoded?.resumed?.waivedDeps).toEqual(["digital-ai-projects/acme-ai-sprite#1658"]);
 	});
 
 	it("支持渲染、解析与签名往返仅合并不部署标记(含空 job 列表与同批横幅)", () => {
@@ -319,7 +319,7 @@ describe("跨仓前置依赖渲染与解析", () => {
 		const legacy = sampleState({
 			status: "failed",
 			rollout: {
-				deployment: "ai-xhgj-workflow",
+				deployment: "ai-acme-workflow",
 				deleted: [{ pod: "old-dw47q", pending: "new-w7694", at: "2026-12-20T09:04:59.491Z" }],
 			},
 		});
@@ -330,7 +330,7 @@ describe("跨仓前置依赖渲染与解析", () => {
 		const pendingRestore = sampleState({
 			status: "deploying",
 			rollout: {
-				deployment: "ai-xhgj-workflow",
+				deployment: "ai-acme-workflow",
 				deleted: legacy.rollout?.deleted,
 				strategy: {
 					original: { maxSurge: 1, maxUnavailable: 0 },
@@ -343,14 +343,14 @@ describe("跨仓前置依赖渲染与解析", () => {
 		const pendingRendered = renderPanel(pendingRestore, { authorName: "甲", executeEnabled: true }, KEY);
 		expect(pendingRendered).toContain("已自动删除旧 Pod old-dw47q");
 		expect(pendingRendered).toContain(
-			"新 Pod new-dnvbl 一直 Pending,已临时调整 ai-xhgj-workflow 滚动策略为 maxSurge=0/maxUnavailable=1(原 1/0,待恢复)",
+			"新 Pod new-dnvbl 一直 Pending,已临时调整 ai-acme-workflow 滚动策略为 maxSurge=0/maxUnavailable=1(原 1/0,待恢复)",
 		);
 		expect(readState(pendingRendered, KEY)?.rollout).toEqual(pendingRestore.rollout);
 
 		const restored = sampleState({
 			status: "done",
 			rollout: {
-				deployment: "ai-xhgj-workflow",
+				deployment: "ai-acme-workflow",
 				strategy: {
 					original: { maxSurge: 1, maxUnavailable: "0%" },
 					temporary: { maxSurge: 0, maxUnavailable: 1 },
@@ -361,14 +361,14 @@ describe("跨仓前置依赖渲染与解析", () => {
 			},
 		});
 		const restoredRendered = renderPanel(restored, { authorName: "甲", executeEnabled: true }, KEY);
-		expect(restoredRendered).toContain("已临时调整 ai-xhgj-workflow 滚动策略为 maxSurge=0/maxUnavailable=1,并于");
+		expect(restoredRendered).toContain("已临时调整 ai-acme-workflow 滚动策略为 maxSurge=0/maxUnavailable=1,并于");
 		expect(restoredRendered).toContain("恢复为 1/0%");
 		expect(readState(restoredRendered, KEY)?.rollout).toEqual(restored.rollout);
 
 		const conflicted = sampleState({
 			status: "failed",
 			rollout: {
-				deployment: "ai-xhgj-workflow",
+				deployment: "ai-acme-workflow",
 				strategy: {
 					original: { maxSurge: 1, maxUnavailable: 0 },
 					temporary: { maxSurge: 0, maxUnavailable: 1 },

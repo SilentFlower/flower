@@ -20,7 +20,7 @@
 
 - [ ] 从 URL 提取 `PROJECT_PATH` 和 `MR_IID`;`/-/merge_requests/47` 中的 `47` 是 MR IID。
 - [ ] token 优先用 `GLAB_NEW_TOKEN`,其次 `GITLAB_TOKEN`;缺 token 时停止。
-- [ ] host 优先用 `GITLAB_HOST`,未设置时默认 `http://gitlab.xhgjdev.com`。
+- [ ] host 优先用 `GITLAB_HOST`,未设置时默认 `http://gitlab.example.com`。
 - [ ] `PROJECT_PATH` 必须整体 URL encode,例如 `a/b/c` → `a%2Fb%2Fc`。
 - [ ] token 只放 `PRIVATE-TOKEN` header,不要放 URL、remote、日志或 shell 输出。
 - [ ] 查 MR 基本信息先调 `/projects/:project/merge_requests/:iid`。
@@ -48,8 +48,8 @@
 
 ```bash
 TOKEN="${GLAB_NEW_TOKEN:-${GITLAB_TOKEN:-}}"
-HOST="${GITLAB_HOST:-http://gitlab.xhgjdev.com}"
-PROJECT_PATH="digital-biz-projects/iqs/xhgj-iqs-ui"
+HOST="${GITLAB_HOST:-http://gitlab.example.com}"
+PROJECT_PATH="digital-biz-projects/iqs/acme-iqs-ui"
 PROJECT="$(python3 -c 'import sys,urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=""))' "$PROJECT_PATH")"
 MR_IID="47"
 test -n "$TOKEN" || { echo "缺少 GLAB_NEW_TOKEN / GITLAB_TOKEN" >&2; exit 1; }

@@ -123,8 +123,8 @@ runCommand: CommandRunner; // 默认执行器:execFile + killSignal SIGINT
 
 ### 5. Scenarios and Examples
 
-- Normal:pre-merge 核实 chat 超时配置,agent 调 `release_ack_get {namespace: "xhgj-sprite", resource: "configmaps", name: "xiaoxian-runtime-env"}`,拿到打码后的 ConfigMap。
-- Normal:核对服务间共享密钥一致性或 ESC/IQS 独立凭据隔离,agent 调 `release_secret_check {left: {namespace: "xhgj-sprite", name: "xiaoxian-knowledge-iqs", key: "hmac-secret"}, right: {namespace: "xhgj-sprite", name: "xiaoxian-knowledge-iqs", key: "esc-hmac-secret"}}`,零明文拿到字节长度、首尾空白/换行标记与 `equal`/`trimmedEqual`。
+- Normal:pre-merge 核实 chat 超时配置,agent 调 `release_ack_get {namespace: "acme-sprite", resource: "configmaps", name: "assistant-runtime-env"}`,拿到打码后的 ConfigMap。
+- Normal:核对服务间共享密钥一致性或 ESC/IQS 独立凭据隔离,agent 调 `release_secret_check {left: {namespace: "acme-sprite", name: "assistant-knowledge-iqs", key: "hmac-secret"}, right: {namespace: "acme-sprite", name: "assistant-knowledge-iqs", key: "esc-hmac-secret"}}`,零明文拿到字节长度、首尾空白/换行标记与 `equal`/`trimmedEqual`。
 - 仓库清单的旧域名返回 503 时，先查线上 Ingress。旧域名的响应或入口未核实均不足以单独判定故障、推迟或拦截。
 - Incorrect use:把 Workbench 装进沙箱镜像让 agent 在 bash 里跑 `ack.py --via-workbench`——agent 可以直接 `workbench exec` 在生产节点上执行任意命令。
 - Incorrect use:沙箱里直接跑 `ack.py get`(不带 Workbench)——连内网 APIServer 超时,agent 只能推迟(2026-12-11 !1595 实际出现过)。
@@ -132,7 +132,7 @@ runCommand: CommandRunner; // 默认执行器:execFile + killSignal SIGINT
 - Incorrect use:在 `release_secret_check` 工具入参或返回 JSON 里把 Secret 资源名字段命名为 `secret`——`status-page.ts` 与 `activity.ts` 会再过一遍 `maskSensitive`,导致所有值班台和 SSE 里的目标名称都被误打码成 `***`；必须命名为 `name`。
 - Incorrect use:分项传参 `["--left-key", key]` 调 `ack.py secret-check`——以 `-` 开头的合法 K8s 键或 JSON 键会被 Python `argparse` 误判为选项而报退出码 2；必须使用 `--left-key=<k>` / `--left-json-path=<seg>`。
 - Incorrect use:用默认 SIGTERM 中断超时的 ack.py——临时 KubeConfig 留在生产 Worker 的 `/tmp`。
-- Incorrect use:列表原样返回再按 60000 字符截断——2026-12-11 !1595 观察阶段 `xhgj-sprite` 的 Pod 列表 72KB,截断成不完整 JSON;加上并发查询在 Worker 上排队超时,agent 拿不到 ACK 证据,按旧 spec 判了失败,实际 Deployment 1/1 Ready、Pod 无重启。
+- Incorrect use:列表原样返回再按 60000 字符截断——2026-12-11 !1595 观察阶段 `acme-sprite` 的 Pod 列表 72KB,截断成不完整 JSON;加上并发查询在 Worker 上排队超时,agent 拿不到 ACK 证据,按旧 spec 判了失败,实际 Deployment 1/1 Ready、Pod 无重启。
 - Correct handling:Workbench 只在主容器,agent 只能经白名单工具读取;列表给摘要、查询串行,证据不全时如实写明而不判失败。
 
 ### 6. Tests Required
@@ -140,8 +140,8 @@ runCommand: CommandRunner; // 默认执行器:execFile + killSignal SIGINT
 - `__tests__/ack.test.ts`:参数拼装与子进程环境裁剪(不含 `GITLAB_BOT_TOKEN`);越出白名单的命名空间 / 资源类型 / 资源名直接拒绝且不执行命令;未配置拒绝;空字符串资源名按列表处理;非 JSON 报错;单个资源超长截断;三个并发查询峰值为 1 且第一个失败不影响后两个;Pod 列表摘要(Pending 的调度原因、删除中、属主、镜像 tag)、Deployment 摘要(副本与条件)、ConfigMap 只给键名且值不出现、Secret 列表只给名称/类型/顶层键名且点查保留嵌套 JSON 键名与 `<REDACTED>`/`<EMPTY>` 同时剔除 `last-applied-configuration` 注解并兜底打码任何未脱敏叶子值;env 与 ConfigMap 打码且保留 `valueFrom` 与纯 `${VAR}`/`${VAR:}`/`${VAR:-}`/`$(VAR)` 占位符,同时对非空默认值、混合串、裸 `$VAR` 与字面量继续打码 `***`,且 Secret 资源值不放行占位符;挂成文件的配置(YAML、properties、JDBC、`-D`)逐处打码、普通行保留;last-applied 注解里的 JSON 递归打码;30 万字符长串 2 秒内完成;`secretCheck` 参数拼装(含重复 `jsonPath`)、越界/不透明键/非法路径拒绝、与 `get` 共用串行队列峰值 1、严格字段白名单重建过滤未知字段与伪造明文;`runCommand` 超时后子进程收到 SIGINT 并完成清理(用标记文件断言);配置解析与缺 `ack.namespaces` 报错。
 - `__tests__/orchestrator.test.ts` 与 `__tests__/runtime-runner.test.ts`:未配置 `ack` 时不注册 `release_ack_get` 与 `release_secret_check`;配置后主会话与 `ops_inspector` / `log_analyst` 均注册并转发至主容器读取器,`code_inspector` 不注册;提示词核对入口查验与零明文密钥校验指引。
 - `__tests__/status-page.test.ts`:覆盖 `release_secret_check` 的脱敏结果摘要与目标格式化展示。
-- `xhgj-release-agent/skills/aliyun-ops/tests/test_secret_check.py`:覆盖等值/不等值、尾随换行(`equal=false, trimmedEqual=true`)、单侧检查、JSON 嵌套路径(含带点号键名)、404/`NotFound`、空值不可比、同 Secret 去重拉取、不透明键拒绝与零明文断言。
+- `acme-release-agent/skills/aliyun-ops/tests/test_secret_check.py`:覆盖等值/不等值、尾随换行(`equal=false, trimmedEqual=true`)、单侧检查、JSON 嵌套路径(含带点号键名)、404/`NotFound`、空值不可比、同 Secret 去重拉取、不透明键拒绝与零明文断言。
 - `__tests__/ack.test.ts` 覆盖 Ingress 点查、两种列表形态、多域名与多后端、无确定入口、空白端口名、类名与地址报告标志、地址和超长注解排除及白名单校验。`__tests__/orchestrator.test.ts` 核对各角色的入口查验提示和工具说明。
-- 部署后:主容器里 `release_ack_get` 能查到 `xhgj-sprite` 的 Deployment;沙箱容器里没有 `workbench` 命令。
+- 部署后:主容器里 `release_ack_get` 能查到 `acme-sprite` 的 Deployment;沙箱容器里没有 `workbench` 命令。
 
 ---

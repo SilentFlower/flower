@@ -4,7 +4,7 @@
 
 ### 1. Scope / Trigger
 
-- Trigger:不同受管仓库存在先后上线依赖(如前端 `xhgj-ai-sprite` 先发再发后端 `xhgj-ai-platform`),保持各仓独立流水线、独立同仓合批与故障隔离,在面板、编排守卫、事件唤醒、钉钉通知与值班台全链路支持显式跨仓前置依赖。
+- Trigger:不同受管仓库存在先后上线依赖(如前端 `acme-ai-sprite` 先发再发后端 `acme-ai-platform`),保持各仓独立流水线、独立同仓合批与故障隔离,在面板、编排守卫、事件唤醒、钉钉通知与值班台全链路支持显式跨仓前置依赖。
 
 ### 2. Signatures
 
@@ -197,7 +197,7 @@ planRolloutStrategySwitch(input: { deployment; replicas; strategy?; pods: PodSum
 - 统一轮询与新版就绪锁:`waitForDeploy` 对命中 `config.rolloutRecovery` 且配置了 `ack` 的 job,无论 CI `deployState` 处于 `waiting` 还是 `done`,均用同一次 `rolloutSnapshot` 评估 `assessRolloutStatus` 与 `recoverRollout`。常规首次部署从未确认 `in_progress` 时遇读取失败或 `inconclusive` 保持 fail-open;一旦确认 `in_progress`、携带未恢复 `rollout.strategy`、存在历史 `rollout.deleted` 或 `retryPackageOnDeploy`/`strictRolloutGuard` 为真,锁定新版就绪守卫直至 `complete`(`newReady >= replicas`)、人工中止或 `deployTimeoutMs` 超时。
 - `planRolloutStrategySwitch` 守卫:仅看属主匹配 `^ReplicaSet/<deployment>-[a-z0-9]+$`(`-v3` 不算);全部满足才切临时策略 `maxSurge=0, maxUnavailable=1`:`replicas >= 2`、当前为 `RollingUpdate` 且有效 `maxUnavailable === 0`、无未恢复 `strategy` 记录(WAL 补切除外)、存在 Pending ≥ `pendingMinutes` 且 `PodScheduled:Unschedulable` 的新 Pod(排除 `ImagePullBackOff`)、有 Running 未删旧 Pod、无 `deleting: true` 旧 Pod、且当前 Ready 副本总数 `>= 2`。
 - WAL 记账、全出口条件恢复与只读守卫:切换前先在状态锁内落盘原策略 WAL,再在 ACK 串行队列内经 `beforeRun` 双重复核 `features.execute` 与 `deploying` 状态后执行 `ack.py set-strategy --yes`;取消时按 `appliedAt` 撤销 WAL,失败保留 WAL 供下轮按现网精确策略核对补切或续等。恢复前精确比对完整策略(等于原策略幂等收口、等于临时策略恢复原策略、等于第三策略保留现网并记 `restoreSkippedReason`),覆盖正常就绪放行前(失败留在循环重试)、CI 失败、超时、人工中止/推迟、人工收口及 `reconcile()` 对 `deferred`/`failed`/`done` 遗留记录的后台恢复(后台任务绑定 `appliedAt` 与 `requireNonDeploying`,重试进入 `deploying` 时立即让位);`features.execute=false` 只读试运行下严禁任何策略写入。
-- 历史兼容与可观测:保留旧版 `rollout.deleted` 面板与值班台只读展示;`ReleaseOverview.rolloutStrategy` 与 `analysisFacts` 同步透出策略切换与恢复轨迹,主容器配置 `ALIYUN_ACK_WRITE_NAMESPACES=xhgj-ai`,沙箱与 agent 无写入口。
+- 历史兼容与可观测:保留旧版 `rollout.deleted` 面板与值班台只读展示;`ReleaseOverview.rolloutStrategy` 与 `analysisFacts` 同步透出策略切换与恢复轨迹,主容器配置 `ALIYUN_ACK_WRITE_NAMESPACES=acme-ai`,沙箱与 agent 无写入口。
 
 ### 4. Validation & Error Matrix
 
