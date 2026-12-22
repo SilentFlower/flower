@@ -24,9 +24,10 @@ const svg = (body, root = 'viewBox="0 0 16 16"') => `<svg xmlns="http://www.w3.o
  * @param {Record<string, string>} [options.storage] 本机存储
  * @param {boolean} [options.ready] 页面是否已加载完（加载完才同步窗口外观）
  * @param {Record<string, string>} [options.computed] 样式表里的变量取值，行内值优先
+ * @param {boolean} [options.safe] 是否为安全启动（上次加载插件卡死或崩溃）
  * @returns {object} 主题入口、行内变量与各种记录
  */
-function start({ storage = {}, ready = false, computed = {} } = {}) {
+function start({ storage = {}, ready = false, computed = {}, safe = false } = {}) {
 	const store = new Map(Object.entries(storage));
 	const style = new Map();
 	const root = {
@@ -85,7 +86,7 @@ function start({ storage = {}, ready = false, computed = {} } = {}) {
 			removeItem: (key) => store.delete(key),
 		},
 		flowerTokens: tokens,
-		flower: { setWindowTheme: async (theme) => sent.push(theme) },
+		flower: { setWindowTheme: async (theme) => sent.push(theme), plugins: { safe } },
 		dispatchEvent: (event) => events.push(event.type),
 	};
 	runInNewContext(source, {
@@ -247,6 +248,8 @@ test("首帧按快照套用，皮肤登记完后按最新定义刷新；快照�
 	assert.equal(first.links[0].href, "./skins/ocean.css");
 	first.theme.register({ id: "ocean", tokens: { light: { "--canvas": "#e0ecf8" } }, css: "./skins/ocean.css" });
 	first.loaded();
+	// 核对快照等外部插件加载完由 ui/kernel/external.js 调用，页面加载完本身不核对。
+	first.theme.settle();
 	assert.equal(first.style.get("--canvas"), "#e0ecf8");
 	assert.equal(JSON.parse(first.store.get("flower.desktop.skin.v1")).tokens.light["--canvas"], "#e0ecf8");
 	// 样式表地址没变，不重挂；沿用的样式表加载失败照样回落。
@@ -259,6 +262,8 @@ test("首帧按快照套用，皮肤登记完后按最新定义刷新；快照�
 	const orphan = start({ storage: { "flower.desktop.skin.v1": snapshot } });
 	orphan.theme.mountStyles();
 	orphan.loaded();
+	assert.equal(orphan.theme.skin, "ocean", "页面加载完还不核对快照");
+	orphan.theme.settle();
 	assert.equal(orphan.theme.skin, "flower");
 	assert.equal(orphan.style.has("--canvas"), false);
 	assert.equal(orphan.links[0].removed, true);
@@ -268,6 +273,47 @@ test("首帧按快照套用，皮肤登记完后按最新定义刷新；快照�
 	const broken = start({ storage: { "flower.desktop.skin.v1": "{坏的" } });
 	assert.equal(broken.theme.skin, "flower");
 	assert.equal(broken.store.has("flower.desktop.skin.v1"), false);
+});
+
+test("外部插件的皮肤带标记进快照；安全启动时首帧不套这类快照但保留它，正常启动恢复；皮肤样式表带 data-skin", () => {
+	const { theme, store, links } = start({ ready: true });
+	theme.register({
+		id: "dusk",
+		tokens: { light: { "--canvas": "#202020" } },
+		css: "flower-plugin://dusk/a/dusk.css",
+		external: true,
+	});
+	theme.use("dusk");
+	assert.equal(links.at(-1).dataset.skin, "dusk");
+	const snapshot = store.get("flower.desktop.skin.v1");
+	assert.equal(JSON.parse(snapshot).external, true);
+
+	const safe = start({ storage: { "flower.desktop.skin.v1": snapshot }, safe: true });
+	assert.equal(safe.theme.skin, "flower");
+	assert.equal(safe.style.has("--canvas"), false);
+	safe.theme.mountStyles();
+	assert.equal(safe.links.length, 0, "不挂插件皮肤的样式表");
+	safe.theme.settle();
+	assert.equal(safe.store.get("flower.desktop.skin.v1"), snapshot, "快照留着");
+	// 在原页恢复加载插件后，皮肤登记了就换回。
+	safe.theme.register({ id: "dusk", tokens: { light: { "--canvas": "#202020" } }, external: true });
+	safe.theme.settle();
+	assert.equal(safe.theme.skin, "dusk");
+	assert.equal(safe.style.get("--canvas"), "#202020");
+	// 安全启动期间用户换了别的皮肤：暂存的快照作废，恢复后不再换回。
+	const picked = start({ storage: { "flower.desktop.skin.v1": snapshot }, safe: true });
+	picked.theme.register({ id: "mint" });
+	picked.theme.use("mint");
+	picked.theme.register({ id: "dusk", external: true });
+	picked.theme.settle();
+	assert.equal(picked.theme.skin, "mint");
+
+	const normal = start({ storage: { "flower.desktop.skin.v1": snapshot } });
+	assert.equal(normal.theme.skin, "dusk");
+	assert.equal(normal.style.get("--canvas"), "#202020");
+	// 内置皮肤的快照不受安全启动影响。
+	const builtin = JSON.stringify({ id: "clear", tokens: { light: { "--canvas": "#ffffff" }, dark: {} } });
+	assert.equal(start({ storage: { "flower.desktop.skin.v1": builtin }, safe: true }).theme.skin, "clear");
 });
 
 test("皮肤样式表加载失败或皮肤被注销时回落 Flower", () => {
@@ -397,6 +443,7 @@ test("同 id 的皮肤升级后按新定义换图标，插件图标的增减不�
 	theme.replaceIcon("absent", svg("<path/>"));
 	theme.register({ id: "pack", icons: { plus: svg('<rect width="4" height="4"/>') } });
 	loaded();
+	theme.settle();
 	assert.match(symbol.innerHTML, /<rect/);
 	// 缺命名空间的 SVG 登记即失败，下面一层的合法图标不受影响。
 	assert.throws(() => theme.replaceIcon("plus", '<svg viewBox="0 0 16 16"><path/></svg>'), /未通过校验/);

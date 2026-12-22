@@ -26,7 +26,7 @@ ctx.on("state"|"session"|"push"|"theme"|"navigate"|"plugins", fn); ctx.storage.g
 
 ### 3. Contracts
 
-- 激活：`renderer.js` 建好内核动作后、首个状态推送前调用 `activate`，按 `order` 依次 `apply`；`apply` 只支持同步。单个插件抛错时回滚它已登记的项、记入 `list()` 的 `error`，其余插件照常。内核启动后再调用 `registry` 报错。
+- 激活：`renderer.js` 建好内核动作后、首个状态推送前调用 `activate`，按 `order` 依次 `apply`；`apply` 只支持同步，可返回收尾函数（停用时调用）。用户安装的外部插件经 `external`/`undefine` 登记与撤销，见 [用户插件](./user-plugins.md)。单个插件抛错时回滚它已登记的项、记入 `list()` 的 `error`，其余插件照常。内核启动后再调用 `registry` 报错。
 - 作用域：`ctx` 上的登记与监听都记在插件作用域里，停用时先逐项过 `release()`（设置页、整页正在显示时走管理页的离开确认），任一项返回假即不停用；确认后逆序 `dispose`。重新启用即重新 `apply`，监听只有一份；启用时激活失败则保持停用，`setEnabled` 返回 `false`。
 - 登记项清理不靠插件配合：`mount` 抛错时内核收回空容器；插件的 `dispose` 抛错时，内核负责的容器、导航按钮照常移除。
 - 停用状态存 `localStorage["flower.desktop.plugins.v1"]` 的 `disabled`；`basic` 插件不能停用，也不受该记录影响。基础插件：模型与服务商、外观、插件三个设置页，自动化、技能与扩展、伙伴、群聊四个整页（背后有仍在运行的能力或是默认页）。

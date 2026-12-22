@@ -1,0 +1,239 @@
+/**
+ * 外部插件（用户安装的插件）在页面里的加载与安装流程。renderer.js 激活内置插件后调用 start；
+ * 「插件」设置页经 ctx.plugins 调用选择、安装与卸载。页面代码经 flower-plugin://<id>/<stamp>/ 读取，
+ * stamp 每次安装都不同，浏览器因此会执行新代码。设计见任务 12-22-desktop-plugin-install 的 design.md 第 3.4 节。
+ */
+window.flowerExternal = (() => {
+	const kernel = window.flowerPlugins;
+	const host = window.flower.plugins;
+	// id → 主进程给的插件信息，升级失败、卸载失败时用来重新定义。
+	const entries = new Map();
+	let safe = false;
+	let queue = Promise.resolve();
+	let notify = () => {};
+	const message = (error) =>
+		String(error?.message ?? error).replace(/^Error invoking remote method '[^']+': (?:Error: )?/, "");
+
+	// 插件样式表的登记入口（ctx.styles.add）：插在皮肤样式表之前，皮肤始终最后生效；停用即移除。
+	kernel.registry("styles", (href) => {
+		if (typeof href !== "string" || !href) throw new Error("样式表地址无效");
+		const link = document.createElement("link");
+		link.rel = "stylesheet";
+		link.href = href;
+		link.dataset.plugin = "true";
+		document.head.insertBefore(link, document.head.querySelector("link[data-skin]"));
+		return { dispose: () => link.remove() };
+	});
+
+	/**
+	 * 启动加载、安装、卸载与恢复串行执行：免得启动时还没登记完的旧版本与刚提交的新版本交错定义同一个插件。
+	 * @param {() => Promise<unknown>} task 操作 @returns {Promise<unknown>} 结果
+	 */
+	function serial(task) {
+		const run = queue.then(task, task);
+		queue = run.catch(() => {});
+		return run;
+	}
+
+	/**
+	 * 在内核里定义一个外部插件：入口模块、样式表与清单里的皮肤都按插件根地址解析，启用时才加载入口模块。
+	 * 包内路径逐段编码后再拼地址，请求的路径与校验过的文件一致。
+	 * @param {{id: string, name: string, version: string, stamp: string, manifest?: object, error?: string}} entry 主进程给的插件信息
+	 * @returns {Promise<{enabled: boolean, error?: string}>} 激活结果；定义本身出错也按激活失败返回
+	 */
+	async function define(entry) {
+		entries.set(entry.id, entry);
+		const base = `flower-plugin://${entry.id}/${entry.stamp}/`;
+		const url = (path) => base + path.split("/").map(encodeURIComponent).join("/");
+		try {
+			return await kernel.external({
+				id: entry.id,
+				name: entry.name,
+				version: entry.version,
+				async load() {
+					if (entry.error) throw new Error(entry.error);
+					const { manifest } = entry;
+					const module = manifest.renderer ? await import(url(manifest.renderer)) : undefined;
+					if (module && typeof module.activate !== "function") throw new Error("入口模块没有导出 activate(ctx)");
+					return (ctx) => {
+						for (const path of manifest.styles) ctx.styles.add(url(path));
+						for (const theme of manifest.themes) ctx.theme.register({ ...theme, ...(theme.css && { css: url(theme.css) }) });
+						return module?.activate(ctx);
+					};
+				},
+			});
+		} catch (error) {
+			return { enabled: false, error: message(error) || "插件定义失败" };
+		}
+	}
+
+	/** 换回替换前选中的皮肤（撤销旧定义时注销皮肤会回落 Flower）。@param {string} id 皮肤 id */
+	function restoreSkin(id) {
+		const theme = window.flowerTheme;
+		if (theme.skin === id || !theme.skins.some((skin) => skin.id === id)) return;
+		try {
+			theme.use(id);
+		} catch (error) {
+			console.warn("恢复皮肤失败", error);
+		}
+	}
+
+	/** 取列表并逐个定义外部插件；加载期间留标记，卡死或崩溃时下次启动据此跳过。结束后核对皮肤快照。 */
+	async function load() {
+		let marked = false;
+		try {
+			const result = await host.list();
+			safe = result.safe;
+			for (const text of result.notices ?? []) notify(text);
+			if (safe) {
+				// 「插件」设置页可能已经画好，通知它补上安全启动的说明与恢复入口。
+				kernel.emit("plugins");
+				notify("上次启动加载插件时出错，本次没有加载外部插件。", {
+					tone: "error",
+					action: { label: "重新加载插件", run: () => void recover() },
+				});
+				return;
+			}
+			const fresh = result.plugins.filter(({ id }) => !entries.has(id));
+			if (!fresh.length) return;
+			await host.loading(true);
+			marked = true;
+			// 逐个加载，激活顺序固定（按 id）；单个插件出错或超时只标红它自己。
+			for (const entry of fresh) await define(entry);
+		} catch (error) {
+			console.warn("外部插件加载失败", error);
+		} finally {
+			if (marked) await host.loading(false).catch((error) => console.warn("插件加载标记清除失败", error));
+			window.flowerTheme.settle();
+		}
+	}
+
+	/**
+	 * 加载全部外部插件（renderer.js 激活内置插件后调用一次）。
+	 * @param {{toast: (text: string, options?: object) => void}} options 提示
+	 * @returns {Promise<void>}
+	 */
+	function start({ toast }) {
+		notify = toast;
+		return serial(load);
+	}
+
+	/**
+	 * 安全启动后恢复：主进程改回正常后在本页加载外部插件，不重新加载页面（右栏没保存的编辑不受影响）。
+	 * @returns {Promise<void>}
+	 */
+	function recover() {
+		return serial(async () => {
+			if (!safe) return;
+			await host.recover();
+			await load();
+			// 没有插件要加载时也要让「插件」页去掉安全启动的说明。
+			kernel.emit("plugins");
+		});
+	}
+
+	/**
+	 * 确认后安装：替换前先撤销旧定义（离开确认可取消），新版本激活成功才删旧版，激活失败恢复旧版（新装的则不装）。
+	 * 停用中的插件不执行代码，直接确认。确认或恢复写盘失败时如实返回。
+	 * @param {{token: string, id: string}} summary choose 返回的摘要
+	 * @returns {Promise<{ok: boolean, enabled?: boolean, error?: string, warning?: string, kept?: string, cancelled?: boolean}>} 结果；kept 为确实恢复了的旧版本
+	 */
+	function install(summary) {
+		return serial(async () => {
+			const previous = entries.get(summary.id);
+			const skin = window.flowerTheme.skin;
+			if (previous && !(await kernel.undefine(summary.id))) {
+				await host.cancel(summary.token);
+				return { ok: false, cancelled: true };
+			}
+			let installed;
+			try {
+				installed = await host.commit(summary.token);
+			} catch (error) {
+				if (previous) await define(previous);
+				restoreSkin(skin);
+				return { ok: false, error: message(error) };
+			}
+			const result = await define(installed);
+			if (result.error) {
+				await kernel.undefine(installed.id);
+				entries.delete(installed.id);
+				let restored;
+				try {
+					restored = await host.rollback(installed.id);
+				} catch (error) {
+					// 恢复写不进入口文件：主进程仍记着新安装。把它按加载失败留在列表里（不再执行代码），
+					// 升级的下次启动会恢复旧版本；新装的记录还在，要提示用户卸载。
+					await define({ ...installed, error: result.error });
+					return {
+						ok: false,
+						error: previous
+							? `${result.error}；恢复旧版本也失败了（${message(error)}），重启后会恢复到 ${previous.version}`
+							: `${result.error}；没能撤销安装记录（${message(error)}），插件仍在列表里，请卸载`,
+					};
+				}
+				if (restored) {
+					const back = await define(restored);
+					restoreSkin(skin);
+					if (back.error)
+						return { ok: false, error: `${result.error}；旧版本 ${restored.version} 也没能加载：${back.error}` };
+					return { ok: false, error: result.error, kept: restored.version };
+				}
+				return { ok: false, error: result.error };
+			}
+			restoreSkin(skin);
+			try {
+				await host.finalize(installed.id);
+			} catch (error) {
+				return {
+					ok: true,
+					enabled: result.enabled,
+					warning: `安装结果没能记下（${message(error)}），下次启动会恢复到 ${previous?.version ?? "安装前"}`,
+				};
+			}
+			return { ok: true, enabled: result.enabled };
+		});
+	}
+
+	/**
+	 * 卸载：先撤销定义（离开确认可取消），主进程删除成功后再清掉停用记录与本机存储；删除失败时按原启用状态重新定义。
+	 * @param {string} id 插件 id @returns {Promise<{ok: boolean, error?: string}>} 结果
+	 */
+	function uninstall(id) {
+		return serial(async () => {
+			const entry = entries.get(id);
+			const skin = window.flowerTheme.skin;
+			if (!entry || !(await kernel.undefine(id))) return { ok: false };
+			try {
+				await host.uninstall(id);
+			} catch (error) {
+				await define(entry);
+				restoreSkin(skin);
+				return { ok: false, error: message(error) };
+			}
+			entries.delete(id);
+			kernel.forget(id);
+			const prefix = `flower.plugin.${id}.`;
+			for (let index = window.localStorage.length - 1; index >= 0; index--) {
+				const key = window.localStorage.key(index);
+				if (key?.startsWith(prefix)) window.localStorage.removeItem(key);
+			}
+			return { ok: true };
+		});
+	}
+
+	return Object.freeze({
+		start,
+		install,
+		uninstall,
+		recover,
+		/** 选择插件包并校验，返回确认框用的摘要；取消选择为空。@returns {Promise<object | undefined>} 摘要 */
+		choose: () => host.install(),
+		/** 放弃确认框里的安装。@param {{token: string}} summary 摘要 @returns {Promise<void>} */
+		discard: (summary) => host.cancel(summary.token),
+		/** 本次是否为安全启动且还没恢复（没有加载外部插件）。 */
+		get safe() {
+			return safe;
+		},
+	});
+})();

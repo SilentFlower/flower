@@ -4298,6 +4298,8 @@ window.flowerPlugins.activate({
 		toast,
 	}),
 });
+// 外部插件异步加载（入口模块经插件协议读取），加载完再核对皮肤快照；不阻塞工作台。
+void window.flowerExternal.start({ toast });
 const unsubscribe = ui.subscribe((message) => {
 	window.flowerPlugins.emit("push", message);
 	if (message.kind === "state") update(message.state);

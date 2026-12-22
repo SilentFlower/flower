@@ -3,7 +3,7 @@
 <head>
 	<meta charset="utf-8">
 	<meta name="viewport" content="width=device-width, initial-scale=1">
-	<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; worker-src 'self'; connect-src 'self'; font-src 'self' blob: data:; style-src 'self'; img-src 'self' blob:; frame-src 'self'; base-uri 'none'; form-action 'none'">
+	<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' flower-plugin:; worker-src 'self'; connect-src 'self' flower-plugin:; font-src 'self' blob: data: flower-plugin:; style-src 'self' flower-plugin:; img-src 'self' blob: flower-plugin:; frame-src 'self'; base-uri 'none'; form-action 'none'">
 	<title>Flower Desktop</title>
 	<script src="./ui/kernel/tokens.js"></script>
 	<script src="./ui/theme-preload.js"></script>
@@ -86,6 +86,7 @@
 	<script type="module" src="./ui/model-apis.mjs"></script>
 	<script src="./ui/kernel/slots.js" defer></script>
 	<script src="./ui/kernel/views.js" defer></script>
+	<script src="./ui/kernel/external.js" defer></script>
 	<script src="./ui/plugins/models/plugin.js" defer></script>
 	<script src="./ui/plugins/usage/plugin.js" defer></script>
 	<script src="./ui/plugins/appearance/plugin.js" defer></script>

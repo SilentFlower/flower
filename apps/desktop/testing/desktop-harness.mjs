@@ -124,7 +124,8 @@ export async function launchDesktop(root, { version = "test", safeStorage = {} }
 				sender.emit("dom-ready");
 			}
 		},
-		ipcMain: { handle: (name, action) => handlers.set(name, action) },
+		ipcMain: { handle: (name, action) => handlers.set(name, action), on() {} },
+		protocol: { registerSchemesAsPrivileged() {}, handle() {} },
 		ClipboardItem: FixtureClipboardItem,
 		clipboard: {
 			async writeText(text) {
@@ -326,7 +327,7 @@ export async function launchDesktop(root, { version = "test", safeStorage = {} }
 	const key = randomUUID();
 	const fixture = Symbol.for(`flower.desktop-harness.electron.${key}`);
 	const moduleURL = `data:text/javascript,${encodeURIComponent(
-		`export const {app, BrowserWindow, clipboard, ClipboardItem, dialog, ipcMain, Menu, Notification, nativeImage, nativeTheme, net, safeStorage, screen, session, shell, Tray, utilityProcess, WebContentsView} = globalThis[Symbol.for(${JSON.stringify(Symbol.keyFor(fixture))})];`,
+		`export const {app, BrowserWindow, clipboard, ClipboardItem, dialog, ipcMain, Menu, Notification, nativeImage, nativeTheme, net, protocol, safeStorage, screen, session, shell, Tray, utilityProcess, WebContentsView} = globalThis[Symbol.for(${JSON.stringify(Symbol.keyFor(fixture))})];`,
 	)}`;
 	globalThis[fixture] = electron;
 	const hooks = registerHooks({
@@ -349,6 +350,7 @@ export async function launchDesktop(root, { version = "test", safeStorage = {} }
 			},
 			ipcRenderer: {
 				invoke: (channel, ...args) => handlers.get(channel)({ sender, senderFrame: sender.mainFrame }, ...args),
+				sendSync: () => false,
 			},
 		}),
 	});

@@ -2524,6 +2524,10 @@ body:has(#workspace-menu:popover-open) .workspace-chip:not([data-empty]) {
 	font-size: var(--text-m);
 	overflow-wrap: anywhere;
 }
+/* 说明可以分段（如插件安装确认里的来源、内容与能力），按换行显示。 */
+#confirm-detail {
+	white-space: pre-line;
+}
 #sidebar-detail:empty {
 	display: none;
 }

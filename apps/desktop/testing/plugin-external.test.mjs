@@ -1,0 +1,485 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { registerHooks } from "node:module";
+import test from "node:test";
+import { constants, runInNewContext } from "node:vm";
+import { parseHTML } from "linkedom";
+
+const workbench = new URL("../workbench/", import.meta.url);
+const read = (path) => readFileSync(new URL(path, workbench), "utf8");
+const plain = (value) => JSON.parse(JSON.stringify(value));
+const tick = () => new Promise((resolve) => setImmediate(resolve));
+// 入口模块：把 flower-plugin:// 地址映射成测试里给的源码，加载器里的 import() 走 Node 的模块加载。
+const sources = new Map();
+registerHooks({
+	resolve: (specifier, context, next) =>
+		sources.has(specifier)
+			? { url: `data:text/javascript,${encodeURIComponent(sources.get(specifier))}`, shortCircuit: true }
+			: next(specifier, context),
+});
+
+/**
+ * 载入插件内核与外部插件加载器，主进程插件接口与皮肤服务用假的。
+ * @param {object} [options] 选项
+ * @param {object} [options.listed] host.list() 的返回 @param {Record<string, string>} [options.stored] 本机存储
+ * @param {(plugins: object) => void} [options.setup] 内核激活前补登记入口
+ * @returns {object} 内核、加载器、假的主进程与皮肤服务、提示与文档
+ */
+function page({ listed = { safe: false, notices: [], plugins: [] }, stored = {}, setup = () => {} } = {}) {
+	const { document } = parseHTML(
+		'<html><head><link rel="stylesheet" href="./style.css"><link rel="stylesheet" data-skin="clear" href="./skin.css"></head><body></body></html>',
+	);
+	const store = new Map(Object.entries(stored));
+	const calls = [];
+	const skins = [];
+	const theme = {
+		skin: "flower",
+		settled: 0,
+		register(skin) {
+			skins.push(skin);
+			theme.registered = [...(theme.registered ?? []), skin];
+			return () => {
+				theme.registered = theme.registered.filter((item) => item !== skin);
+				if (theme.skin === skin.id) theme.skin = "flower";
+			};
+		},
+		get skins() {
+			return (theme.registered ?? []).map(({ id }) => ({ id }));
+		},
+		use(id) {
+			theme.skin = id;
+		},
+		settle() {
+			theme.settled++;
+		},
+	};
+	const host = {
+		safe: false,
+		list: async () => {
+			calls.push(["list"]);
+			const value = typeof listed === "function" ? await listed() : listed;
+			if (value instanceof Error) throw value;
+			return value;
+		},
+		loading: async (on) => calls.push(["loading", on]),
+		install: async () => calls.push(["install"]),
+		commit: async (token) => {
+			calls.push(["commit", token]);
+			return host.next;
+		},
+		cancel: async (token) => calls.push(["cancel", token]),
+		finalize: async (id) => calls.push(["finalize", id]),
+		rollback: async (id) => {
+			calls.push(["rollback", id]);
+			return host.restored;
+		},
+		uninstall: async (id) => calls.push(["uninstall", id]),
+		recover: async () => calls.push(["recover"]),
+	};
+	const warnings = [];
+	const window = {
+		localStorage: {
+			getItem: (key) => store.get(key) ?? null,
+			setItem: (key, value) => store.set(key, String(value)),
+			removeItem: (key) => store.delete(key),
+			key: (index) => [...store.keys()][index] ?? null,
+			get length() {
+				return store.size;
+			},
+		},
+		addEventListener() {},
+		flowerTheme: theme,
+		flower: { plugins: host },
+	};
+	const scope = {
+		window,
+		document,
+		URL,
+		setTimeout,
+		clearTimeout,
+		console: { warn: (...args) => warnings.push(args.map(String).join(" ")) },
+	};
+	runInNewContext(read("ui/kernel/plugins.js"), scope);
+	runInNewContext(read("ui/kernel/external.js"), scope, {
+		importModuleDynamically: constants.USE_MAIN_CONTEXT_DEFAULT_LOADER,
+	});
+	const plugins = window.flowerPlugins;
+	setup(plugins);
+	plugins.activate({ state: () => ({}), host: {}, actions: {}, components: {} });
+	const toasts = [];
+	return { plugins, external: window.flowerExternal, host, theme, skins, calls, store, document, warnings, toasts };
+}
+
+/** 主进程给的插件信息：只有样式表与皮肤（单测里不加载入口模块）。 */
+const entry = (fields = {}) => ({
+	id: "hello",
+	name: "问候",
+	version: "1.0.0",
+	stamp: "aaaaaaaaaaaa",
+	manifest: {
+		id: "hello",
+		name: "问候",
+		version: "1.0.0",
+		flower: "1.0",
+		styles: ["ui.css"],
+		themes: [{ id: "dusk", name: "暮色", tokens: { light: {}, dark: {} }, css: "dusk.css" }],
+	},
+	...fields,
+});
+
+test("外部插件：停用的不加载；启用时才加载且只加载一次；收尾函数与登记项随停用撤下；激活须同步", async () => {
+	const { plugins, theme } = page({ stored: { "flower.desktop.plugins.v1": JSON.stringify({ disabled: ["lazy"] }) } });
+	let loads = 0;
+	let cleaned = 0;
+	const events = [];
+	const load = async () => {
+		loads++;
+		return (ctx) => {
+			ctx.on("theme", () => events.push("theme"));
+			ctx.theme.register({ id: "lazy-skin" });
+			return () => cleaned++;
+		};
+	};
+	assert.deepEqual(plain(await plugins.external({ id: "lazy", name: "懒加载", version: "1.0.0", load })), {
+		enabled: false,
+	});
+	assert.equal(loads, 0, "停用中的插件不执行任何代码");
+	assert.deepEqual(plain(plugins.list().find(({ id }) => id === "lazy")), {
+		id: "lazy",
+		name: "懒加载",
+		basic: false,
+		enabled: false,
+		external: { version: "1.0.0", dev: false },
+	});
+	assert.equal(await plugins.setEnabled("lazy", true), true);
+	assert.equal(loads, 1);
+	assert.equal(theme.registered[0].external, true, "外部插件登记的皮肤带标记");
+	assert.equal(await plugins.setEnabled("lazy", false), true);
+	assert.equal(cleaned, 1);
+	assert.deepEqual(theme.registered, []);
+	assert.equal(await plugins.setEnabled("lazy", true), true);
+	assert.equal(loads, 1, "重新启用不再加载入口模块");
+
+	const broken = await plugins.external({
+		id: "broken",
+		name: "坏的",
+		version: "1.0.0",
+		load: async () => () => {
+			throw new Error("入口出错");
+		},
+	});
+	assert.deepEqual(plain(broken), { enabled: false, error: "入口出错" });
+	const late = [];
+	const asyncResult = await plugins.external({
+		id: "async",
+		name: "异步",
+		version: "1.0.0",
+		load: async () => async (ctx) => {
+			await tick();
+			late.push(ctx.on("state", () => {}));
+		},
+	});
+	assert.match(asyncResult.error, /须同步完成/);
+	await tick();
+	await tick();
+	assert.equal(late.length, 1, "作用域释放后再登记会被立即撤下，不报错");
+	assert.equal(plugins.list().find(({ id }) => id === "broken").error, "入口出错");
+	await assert.rejects(plugins.external({ id: "broken", name: "重复", version: "1", load }), /已定义/);
+});
+
+test("撤销定义：释放登记、保留停用状态给新定义；卸载成功后 forget 才清掉停用记录；内置插件不能撤销", async () => {
+	const { plugins, store } = page({ stored: { "flower.desktop.plugins.v1": JSON.stringify({ disabled: ["off"] }) } });
+	await plugins.external({ id: "off", name: "停用的", version: "1.0.0", load: async () => () => {} });
+	assert.equal(await plugins.undefine("off"), true);
+	assert.equal(
+		plugins.list().some(({ id }) => id === "off"),
+		false,
+	);
+	assert.deepEqual(
+		plain(await plugins.external({ id: "off", name: "停用的", version: "1.1.0", load: async () => () => {} })),
+		{ enabled: false },
+	);
+	assert.equal(await plugins.undefine("off"), true);
+	assert.deepEqual(JSON.parse(store.get("flower.desktop.plugins.v1")).disabled, ["off"], "撤销定义不改停用记录");
+	plugins.forget("off");
+	assert.deepEqual(JSON.parse(store.get("flower.desktop.plugins.v1")).disabled, []);
+	assert.equal(await plugins.undefine("models"), false, "内置插件不能撤销定义");
+});
+
+test("加载外部插件：逐个定义、加载期间留标记、结束后核对皮肤；坏插件只标红自己；样式表插在皮肤样式表前", async () => {
+	const listed = {
+		safe: false,
+		notices: ["上次升级「问候」没有完成，已保留 1.0.0。"],
+		plugins: [entry(), entry({ id: "bad", name: "坏的", manifest: undefined, error: "缺少 flower-plugin.json" })],
+	};
+	const { external, plugins, calls, theme, document } = page({ listed });
+	const toasts = [];
+	await external.start({ toast: (text, options) => toasts.push({ text, options }) });
+	assert.deepEqual(calls, [["list"], ["loading", true], ["loading", false]]);
+	assert.equal(theme.settled, 1);
+	assert.deepEqual(
+		toasts.map(({ text }) => text),
+		["上次升级「问候」没有完成，已保留 1.0.0。"],
+	);
+	assert.equal(plugins.list().find(({ id }) => id === "bad").error, "缺少 flower-plugin.json");
+	assert.deepEqual(
+		theme.registered.map(({ id, css, external }) => ({ id, css, external })),
+		[{ id: "dusk", css: "flower-plugin://hello/aaaaaaaaaaaa/dusk.css", external: true }],
+	);
+	const hrefs = [...document.head.querySelectorAll("link")].map((link) => link.getAttribute("href"));
+	assert.deepEqual(hrefs, ["./style.css", "flower-plugin://hello/aaaaaaaaaaaa/ui.css", "./skin.css"]);
+	assert.equal(await plugins.setEnabled("hello", false), true);
+	assert.equal(document.head.querySelectorAll("link").length, 2, "停用后插件样式表移除");
+});
+
+test("安全启动不加载外部插件并给恢复入口；取列表出错也照样核对皮肤", async () => {
+	const safe = page({ listed: { safe: true, notices: [], plugins: [entry()] } });
+	const toasts = [];
+	let redraws = 0;
+	safe.plugins.define({ id: "watch", name: "观察", apply: (ctx) => ctx.on("plugins", () => redraws++) });
+	const before = redraws;
+	await safe.external.start({ toast: (text, options) => toasts.push({ text, options }) });
+	assert.equal(safe.external.safe, true);
+	assert.equal(redraws, before + 1, "已画好的「插件」页收到通知，补上安全启动说明");
+	assert.deepEqual(safe.calls, [["list"]]);
+	assert.equal(
+		safe.plugins.list().some(({ id }) => id === "hello"),
+		false,
+	);
+	assert.equal(safe.theme.settled, 1);
+	assert.match(toasts[0].text, /本次没有加载外部插件/);
+	toasts[0].options.action.run();
+	await tick();
+	await tick();
+	assert.deepEqual(safe.calls.slice(1, 3), [["recover"], ["list"]], "提示里的恢复在原页重新取列表");
+
+	const failing = page({ listed: new Error("IPC 不可用") });
+	await failing.external.start({ toast() {} });
+	assert.equal(failing.theme.settled, 1);
+});
+
+test("升级：新版本激活失败恢复旧版本与选中的皮肤；成功则确认；替换被离开确认取消时放弃暂存", async () => {
+	const { external, plugins, host, calls, theme } = page({ listed: { safe: false, notices: [], plugins: [entry()] } });
+	await external.start({ toast() {} });
+	theme.use("dusk");
+	host.next = entry({
+		version: "2.0.0",
+		stamp: "bbbbbbbbbbbb",
+		manifest: undefined,
+		error: "入口模块没有导出 activate(ctx)",
+	});
+	host.restored = entry();
+	calls.length = 0;
+	const failed = await external.install({ token: "t1", id: "hello" });
+	assert.deepEqual(plain(failed), { ok: false, error: "入口模块没有导出 activate(ctx)", kept: "1.0.0" });
+	assert.deepEqual(calls, [
+		["commit", "t1"],
+		["rollback", "hello"],
+	]);
+	assert.equal(plugins.list().find(({ id }) => id === "hello").external.version, "1.0.0");
+	assert.equal(theme.skin, "dusk", "旧版本重新登记后换回原来选中的皮肤");
+
+	host.next = entry({ version: "2.0.0", stamp: "cccccccccccc" });
+	calls.length = 0;
+	assert.deepEqual(plain(await external.install({ token: "t2", id: "hello" })), { ok: true, enabled: true });
+	assert.deepEqual(calls, [
+		["commit", "t2"],
+		["finalize", "hello"],
+	]);
+	assert.equal(theme.registered.at(-1).css, "flower-plugin://hello/cccccccccccc/dusk.css");
+	assert.equal(theme.skin, "dusk");
+});
+
+test("入口模块：导出 activate(ctx) 即按作用域登记；没导出时标红；替换被离开确认取消时不提交、放弃暂存", async () => {
+	let allow = false;
+	const module = (stamp) => ({
+		...entry({ stamp }),
+		manifest: { ...entry().manifest, renderer: "ui.mjs", styles: [], themes: [] },
+	});
+	sources.set(
+		"flower-plugin://hello/eeeeeeeeeeee/ui.mjs",
+		"export function activate(ctx) { ctx.guard.add({ name: 'v1' }); return () => { globalThis.cleaned = (globalThis.cleaned ?? 0) + 1; }; }",
+	);
+	sources.set("flower-plugin://hello/ffffffffffff/ui.mjs", "export const nothing = 1;");
+	const guarded = [];
+	const { external, plugins, host, calls } = page({
+		listed: { safe: false, notices: [], plugins: [module("eeeeeeeeeeee")] },
+		setup: (kernel) =>
+			kernel.registry("guard", (item) => {
+				guarded.push(item.name);
+				return { dispose: () => guarded.splice(guarded.indexOf(item.name), 1), release: async () => allow };
+			}),
+	});
+	await external.start({ toast() {} });
+	assert.deepEqual(guarded, ["v1"]);
+
+	host.next = module("ffffffffffff");
+	calls.length = 0;
+	assert.deepEqual(plain(await external.install({ token: "t3", id: "hello" })), { ok: false, cancelled: true });
+	assert.deepEqual(calls, [["cancel", "t3"]]);
+	assert.deepEqual(guarded, ["v1"], "取消后旧版本照常在用");
+
+	allow = true;
+	host.restored = module("eeeeeeeeeeee");
+	const failed = await external.install({ token: "t4", id: "hello" });
+	assert.deepEqual(plain(failed), { ok: false, error: "入口模块没有导出 activate(ctx)", kept: "1.0.0" });
+	assert.equal(globalThis.cleaned, 1, "撤销旧定义时调用了收尾函数");
+	assert.deepEqual(guarded, ["v1"], "恢复旧版本后重新登记");
+	assert.equal(plugins.list().find(({ id }) => id === "hello").external.version, "1.0.0");
+	delete globalThis.cleaned;
+});
+
+test("卸载：撤销定义并清掉停用记录与本机存储，主进程删除失败时重新定义", async () => {
+	const { external, plugins, calls, store } = page({
+		listed: { safe: false, notices: [], plugins: [entry()] },
+		stored: { "flower.plugin.hello.count": "3", "flower.plugin.other.count": "1" },
+	});
+	await external.start({ toast() {} });
+	calls.length = 0;
+	assert.deepEqual(plain(await external.uninstall("hello")), { ok: true });
+	assert.deepEqual(calls, [["uninstall", "hello"]]);
+	assert.equal(store.has("flower.plugin.hello.count"), false);
+	assert.equal(store.has("flower.plugin.other.count"), true);
+	assert.equal(
+		plugins.list().some(({ id }) => id === "hello"),
+		false,
+	);
+	assert.deepEqual(plain(await external.uninstall("hello")), { ok: false });
+
+	const again = page({ listed: { safe: false, notices: [], plugins: [entry()] } });
+	await again.external.start({ toast() {} });
+	again.host.uninstall = async () => {
+		throw new Error("Error invoking remote method 'flower:plugin-uninstall': Error: 文件被占用");
+	};
+	assert.deepEqual(plain(await again.external.uninstall("hello")), { ok: false, error: "文件被占用" });
+	assert.equal(
+		again.plugins.list().some(({ id }) => id === "hello"),
+		true,
+	);
+});
+
+test("出错原因为空也按激活失败处理；确认写盘失败如实提示；恢复写盘失败不说「已保留」", async () => {
+	sources.set("flower-plugin://hello/gggggggggggg/ui.mjs", "export function activate() { throw new Error(); }");
+	const withRenderer = (stamp, version = "1.0.0") => ({
+		...entry({ stamp, version }),
+		manifest: { ...entry().manifest, version, renderer: "ui.mjs", styles: [], themes: [] },
+	});
+	const { external, plugins, host } = page({ listed: { safe: false, notices: [], plugins: [entry()] } });
+	await external.start({ toast() {} });
+	host.next = withRenderer("gggggggggggg", "2.0.0");
+	host.restored = entry();
+	const empty = await external.install({ token: "t1", id: "hello" });
+	assert.deepEqual(plain(empty), { ok: false, error: "插件出错，没有给出原因", kept: "1.0.0" });
+
+	host.finalize = async () => {
+		throw new Error("Error invoking remote method 'flower:plugin-install-finalize': Error: 磁盘已满");
+	};
+	host.next = entry({ version: "1.5.0", stamp: "hhhhhhhhhhhh" });
+	assert.deepEqual(plain(await external.install({ token: "t2", id: "hello" })), {
+		ok: true,
+		enabled: true,
+		warning: "安装结果没能记下（磁盘已满），下次启动会恢复到 1.0.0",
+	});
+
+	host.next = withRenderer("gggggggggggg", "3.0.0");
+	host.rollback = async () => {
+		throw new Error("磁盘已满");
+	};
+	const lost = await external.install({ token: "t3", id: "hello" });
+	assert.equal(lost.ok, false);
+	assert.equal(lost.kept, undefined);
+	assert.equal(lost.error, "插件出错，没有给出原因；恢复旧版本也失败了（磁盘已满），重启后会恢复到 1.5.0");
+	// 主进程仍记着新安装：按加载失败留在列表里，不再执行代码，可以卸载。
+	assert.equal(plugins.list().find(({ id }) => id === "hello").error, "插件出错，没有给出原因");
+
+	sources.set("flower-plugin://newbie/gggggggggggg/ui.mjs", "export function activate() { throw new Error(); }");
+	const fresh = page();
+	await fresh.external.start({ toast() {} });
+	fresh.host.next = { ...withRenderer("gggggggggggg"), id: "newbie", name: "新插件" };
+	fresh.host.rollback = async () => {
+		throw new Error("磁盘已满");
+	};
+	const kept = await fresh.external.install({ token: "t4", id: "newbie" });
+	assert.equal(kept.error, "插件出错，没有给出原因；没能撤销安装记录（磁盘已满），插件仍在列表里，请卸载");
+	assert.equal(fresh.plugins.list().find(({ id }) => id === "newbie").error, "插件出错，没有给出原因");
+	assert.deepEqual(plain(await fresh.external.uninstall("newbie")), { ok: true }, "留在列表里的插件可以卸载");
+});
+
+test("包内路径逐段编码后拼成插件地址", async () => {
+	const spaced = entry({ manifest: { ...entry().manifest, styles: ["css/a b.css", "样式/主.css"], themes: [] } });
+	const { external, document } = page({ listed: { safe: false, notices: [], plugins: [spaced] } });
+	await external.start({ toast() {} });
+	assert.deepEqual(
+		[...document.head.querySelectorAll("link[data-plugin]")].map((link) => link.getAttribute("href")),
+		[
+			"flower-plugin://hello/aaaaaaaaaaaa/css/a%20b.css",
+			`flower-plugin://hello/aaaaaaaaaaaa/${encodeURIComponent("样式")}/${encodeURIComponent("主.css")}`,
+		],
+	);
+});
+
+test("卸载失败保持原来的停用状态、不执行插件代码；成功才清停用记录", async () => {
+	const { external, plugins, host, store, document } = page({
+		listed: { safe: false, notices: [], plugins: [entry()] },
+		stored: { "flower.desktop.plugins.v1": JSON.stringify({ disabled: ["hello"] }) },
+	});
+	await external.start({ toast() {} });
+	host.uninstall = async () => {
+		throw new Error("文件被占用");
+	};
+	assert.deepEqual(plain(await external.uninstall("hello")), { ok: false, error: "文件被占用" });
+	assert.equal(plugins.list().find(({ id }) => id === "hello").enabled, false);
+	assert.equal(document.head.querySelectorAll("link[data-plugin]").length, 0, "停用的插件没有被激活");
+	assert.deepEqual(JSON.parse(store.get("flower.desktop.plugins.v1")).disabled, ["hello"]);
+	host.uninstall = async () => {};
+	assert.deepEqual(plain(await external.uninstall("hello")), { ok: true });
+	assert.deepEqual(JSON.parse(store.get("flower.desktop.plugins.v1")).disabled, []);
+});
+
+test("启动加载与安装串行：启动还在取列表时开始升级，等旧版本登记完再替换；路径逐段编码", async () => {
+	let release;
+	const gate = new Promise((resolve) => {
+		release = resolve;
+	});
+	const slow = entry({ manifest: { ...entry().manifest, styles: ["css/a b.css"], themes: [] } });
+	const { external, plugins, host, calls, document } = page({
+		listed: async () => {
+			await gate;
+			return { safe: false, notices: [], plugins: [slow] };
+		},
+	});
+	const starting = external.start({ toast() {} });
+	host.next = entry({ version: "2.0.0", stamp: "iiiiiiiiiiii" });
+	const installing = external.install({ token: "t1", id: "hello" });
+	await tick();
+	assert.deepEqual(calls, [["list"]], "安装排在启动加载之后");
+	release();
+	await starting;
+	assert.deepEqual(plain(await installing), { ok: true, enabled: true });
+	assert.deepEqual(calls.slice(-2), [
+		["commit", "t1"],
+		["finalize", "hello"],
+	]);
+	assert.equal(plugins.list().find(({ id }) => id === "hello").external.version, "2.0.0");
+	assert.equal(document.head.querySelectorAll('link[href*="a%20b.css"]').length, 0, "旧版本的样式表已撤下");
+});
+
+test("安全启动后在原页恢复：不重新加载页面，加载外部插件并去掉安全启动说明", async () => {
+	let safe = true;
+	const { external, plugins, calls, theme } = page({
+		listed: () => ({ safe, notices: [], plugins: [entry()] }),
+	});
+	await external.start({ toast() {} });
+	assert.equal(external.safe, true);
+	safe = false;
+	await external.recover();
+	assert.deepEqual(calls, [["list"], ["recover"], ["list"], ["loading", true], ["loading", false]]);
+	assert.equal(external.safe, false);
+	assert.equal(
+		plugins.list().some(({ id }) => id === "hello"),
+		true,
+	);
+	assert.equal(theme.settled, 2);
+	await external.recover();
+	assert.equal(calls.filter(([name]) => name === "recover").length, 1, "已恢复后不再重复");
+});

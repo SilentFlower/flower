@@ -1,16 +1,24 @@
 /**
  * 渲染层插件内核：内置插件经 define 登记元数据与 apply(ctx)，只通过 ctx 使用内核能力。
  * 内核模块（管理页、侧栏等）经 registry 提供登记入口；renderer.js 建好内核动作后调用 activate。
+ * 用户安装与开发中的外部插件由 ui/kernel/external.js 经 external 登记，启用时才加载入口模块，升级、卸载前经 undefine 撤销。
  * 单个插件出错只跳过它并回滚已登记的项，「插件」设置页标红；停用前先过各登记项的离开确认。
  */
 window.flowerPlugins = (() => {
 	const storageKey = "flower.desktop.plugins.v1";
+	// 插件接口版本，与主进程 plugin-manifest.mjs 的 pluginApiVersion 一致。
+	const apiVersion = "1.0";
+	const pluginId = /^[a-z0-9][a-z0-9-]{0,63}$/;
+	const loadLimit = 5000;
 	const definitions = new Map();
 	// 已激活插件的作用域：登记项与监听按登记顺序记下，停用时逆序释放。
 	const scopes = new Map();
 	const failures = new Map();
 	const listeners = new Map();
 	const registries = new Map();
+	// 外部插件入口模块加载后的 apply，重新启用时不再加载；loading 是正在加载的插件。
+	const loaded = new Map();
+	const loading = new Set();
 	let core;
 	let disabled = new Set();
 	try {
@@ -19,6 +27,9 @@ window.flowerPlugins = (() => {
 	} catch {
 		// 记录不可读时全部启用。
 	}
+
+	// 出错原因不能为空：页面按有没有原因判断激活是否失败（new Error() 的 message 是空字符串）。
+	const reason = (error) => String(error?.message ?? error) || "插件出错，没有给出原因";
 
 	function persist() {
 		try {
@@ -42,8 +53,9 @@ window.flowerPlugins = (() => {
 		}
 	}
 
-	/** 逆序释放作用域里的登记项与监听。@param {{handles: object[]}} scope 插件作用域 */
+	/** 逆序释放作用域里的登记项与监听。@param {{handles: object[], released?: boolean}} scope 插件作用域 */
 	function release(scope) {
+		scope.released = true;
 		for (const handle of scope.handles.splice(0).reverse()) {
 			try {
 				handle.dispose();
@@ -70,8 +82,12 @@ window.flowerPlugins = (() => {
 	}
 
 	function context(plugin, scope) {
-		// 登记得到的句柄记进作用域；返回的注销函数只释放这一项。
+		// 登记得到的句柄记进作用域；返回的注销函数只释放这一项。作用域已释放（插件停用后还在登记）时立即撤下。
 		const own = (handle) => {
+			if (scope.released) {
+				handle.dispose();
+				return () => {};
+			}
 			scope.handles.push(handle);
 			return () => {
 				const index = scope.handles.indexOf(handle);
@@ -92,11 +108,24 @@ window.flowerPlugins = (() => {
 				listeners.get(event).add(listener);
 				return own({ dispose: () => listeners.get(event).delete(listener) });
 			},
-			theme: Object.freeze({ register: (skin) => own({ dispose: window.flowerTheme.register(skin) }) }),
+			// 外部插件的皮肤带上 external 标记：安全启动时首帧不套用这类快照。
+			theme: Object.freeze({
+				register: (skin) =>
+					own({ dispose: window.flowerTheme.register(plugin.external ? { ...skin, external: true } : skin) }),
+			}),
 			// 替换精灵里的图标，盖在皮肤图标之上；停用插件即恢复。
 			icons: Object.freeze({ replace: (name, svg) => own({ dispose: window.flowerTheme.replaceIcon(name, svg) }) }),
-			// 插件管理（「插件」设置页用）：列出插件与启用、停用。
-			plugins: Object.freeze({ list, setEnabled }),
+			// 插件管理（「插件」设置页用）：列出插件与启用、停用；安装、卸载等由 ui/kernel/external.js 提供。
+			plugins: Object.freeze({
+				list,
+				setEnabled,
+				safe: () => Boolean(window.flowerExternal?.safe),
+				choose: () => window.flowerExternal.choose(),
+				install: (summary) => window.flowerExternal.install(summary),
+				discard: (summary) => window.flowerExternal.discard(summary),
+				uninstall: (id) => window.flowerExternal.uninstall(id),
+				recover: () => window.flowerExternal.recover(),
+			}),
 		};
 		for (const [name, methods] of registries)
 			ctx[name] = Object.freeze(
@@ -105,16 +134,57 @@ window.flowerPlugins = (() => {
 		return Object.freeze(ctx);
 	}
 
-	function start(plugin) {
+	/**
+	 * 激活插件：apply 可返回一个收尾函数，停用时先于登记项释放调用。
+	 * @param {object} plugin 插件定义 @param {(ctx: object) => unknown} [apply] 外部插件加载得到的 apply
+	 * @returns {boolean} 是否激活成功
+	 */
+	function start(plugin, apply = plugin.apply) {
 		const scope = { handles: [] };
 		try {
-			plugin.apply(context(plugin, scope));
+			const cleanup = apply(context(plugin, scope));
+			// 激活须同步完成：异步登记会落在停用后已释放的作用域之外，无法按作用域撤下。
+			if (typeof cleanup?.then === "function") throw new Error("activate 须同步完成，不能返回 Promise");
+			if (typeof cleanup === "function") scope.handles.push({ dispose: cleanup });
 			scopes.set(plugin.id, scope);
 			failures.delete(plugin.id);
+			return true;
 		} catch (error) {
 			release(scope);
-			failures.set(plugin.id, String(error?.message ?? error));
+			failures.set(plugin.id, reason(error));
 			console.warn(`插件「${plugin.name}」加载失败，已跳过`, error);
+			return false;
+		}
+	}
+
+	/**
+	 * 加载并激活外部插件：首次启用时才加载入口模块（限时 5 秒），结果缓存；加载期间被撤销定义的不再激活。
+	 * @param {object} plugin 外部插件定义 @returns {Promise<boolean>} 是否激活成功
+	 */
+	async function startExternal(plugin) {
+		loading.add(plugin.id);
+		emit("plugins");
+		let timer;
+		try {
+			if (!loaded.has(plugin.id)) {
+				const apply = await Promise.race([
+					plugin.load(),
+					new Promise((_resolve, reject) => {
+						timer = setTimeout(() => reject(new Error(`加载超过 ${loadLimit / 1000} 秒`)), loadLimit);
+					}),
+				]);
+				if (typeof apply !== "function") throw new Error("插件没有可激活的内容");
+				if (definitions.get(plugin.id) !== plugin) return false;
+				loaded.set(plugin.id, apply);
+			}
+			return definitions.get(plugin.id) === plugin && start(plugin, loaded.get(plugin.id));
+		} catch (error) {
+			if (definitions.get(plugin.id) === plugin) failures.set(plugin.id, reason(error));
+			console.warn(`插件「${plugin.name}」加载失败，已跳过`, error);
+			return false;
+		} finally {
+			clearTimeout(timer);
+			loading.delete(plugin.id);
 		}
 	}
 
@@ -124,8 +194,7 @@ window.flowerPlugins = (() => {
 	 * @returns {void}
 	 */
 	function define({ id, name, basic = false, order = 1000, apply }) {
-		if (typeof id !== "string" || !/^[a-z0-9][a-z0-9-]{0,63}$/.test(id))
-			throw new Error("插件 id 只能用小写字母、数字与连字符");
+		if (typeof id !== "string" || !pluginId.test(id)) throw new Error("插件 id 只能用小写字母、数字与连字符");
 		if (definitions.has(id)) throw new Error(`插件「${id}」已定义`);
 		if (typeof apply !== "function") throw new Error(`插件「${id}」缺少 apply`);
 		const plugin = Object.freeze({
@@ -140,6 +209,62 @@ window.flowerPlugins = (() => {
 			start(plugin);
 			emit("plugins");
 		}
+	}
+
+	/**
+	 * 登记一个外部插件（用户安装或开发中的插件）。停用中的不加载、不执行任何代码。
+	 * @param {{id: string, name: string, version: string, dev?: boolean, load: () => Promise<(ctx: object) => unknown>}} spec load 加载入口模块并返回 apply(ctx)
+	 * @returns {Promise<{enabled: boolean, error?: string}>} 是否已激活；激活失败时带原因
+	 */
+	async function external({ id, name, version, dev = false, load }) {
+		if (!core) throw new Error("外部插件须在内核激活后登记");
+		if (typeof id !== "string" || !pluginId.test(id)) throw new Error("插件 id 只能用小写字母、数字与连字符");
+		if (definitions.has(id)) throw new Error(`插件「${id}」已定义`);
+		if (typeof load !== "function") throw new Error(`插件「${id}」缺少 load`);
+		const plugin = Object.freeze({
+			id,
+			name: String(name || id),
+			basic: false,
+			order: 10000,
+			external: Object.freeze({ version: String(version), dev: Boolean(dev) }),
+			load,
+		});
+		definitions.set(id, plugin);
+		if (disabled.has(id)) {
+			emit("plugins");
+			return { enabled: false };
+		}
+		const enabled = await startExternal(plugin);
+		emit("plugins");
+		return enabled ? { enabled } : { enabled, error: failures.get(id) };
+	}
+
+	/**
+	 * 撤销外部插件的定义（升级、开发重载、卸载前调用）：先按停用流程过离开确认并释放登记项。启用状态保留给同 id 的新定义。
+	 * @param {string} id 插件 id
+	 * @returns {Promise<boolean>} 是否已撤销；离开确认被取消或不是外部插件时为 false
+	 */
+	async function undefine(id) {
+		const plugin = definitions.get(id);
+		if (!plugin?.external) return false;
+		const scope = scopes.get(id);
+		for (const handle of scope?.handles ?? []) if (handle.release && !(await handle.release())) return false;
+		if (definitions.get(id) !== plugin) return false;
+		if (scope) release(scope);
+		scopes.delete(id);
+		failures.delete(id);
+		loaded.delete(id);
+		definitions.delete(id);
+		emit("plugins");
+		return true;
+	}
+
+	/**
+	 * 卸载成功后从停用名单里去掉该插件（卸载失败时保留，重新定义仍是停用）。
+	 * @param {string} id 插件 id @returns {void}
+	 */
+	function forget(id) {
+		if (!definitions.has(id) && disabled.delete(id)) persist();
 	}
 
 	/**
@@ -175,7 +300,10 @@ window.flowerPlugins = (() => {
 		const plugin = definitions.get(id);
 		if (!plugin || plugin.basic) return false;
 		if (enabled) {
-			if (!scopes.has(id)) start(plugin);
+			if (!scopes.has(id)) {
+				if (plugin.load) await startExternal(plugin);
+				else start(plugin);
+			}
 			// 激活失败：保持停用，失败原因留在列表里。
 			if (!scopes.has(id)) {
 				emit("plugins");
@@ -196,20 +324,28 @@ window.flowerPlugins = (() => {
 		return true;
 	}
 
-	/** 列出已定义的插件与状态。@returns {{id: string, name: string, basic: boolean, enabled: boolean, error?: string}[]} 按 order 排列 */
+	/**
+	 * 列出已定义的插件与状态。
+	 * @returns {{id: string, name: string, basic: boolean, enabled: boolean, error?: string, external?: {version: string, dev: boolean}, loading?: boolean}[]} 按 order 排列，外部插件在后
+	 */
 	function list() {
-		return [...definitions.values()]
-			.sort((a, b) => a.order - b.order)
-			.map(({ id, name, basic }) => ({
-				id,
-				name,
-				basic,
-				enabled: basic || !disabled.has(id),
-				...(failures.has(id) && { error: failures.get(id) }),
-			}));
+		return (
+			[...definitions.values()]
+				// 外部插件同为 order 10000，按 id 排；内置插件同 order 时保持定义顺序。
+				.sort((a, b) => a.order - b.order || (a.external && b.external ? (a.id < b.id ? -1 : 1) : 0))
+				.map(({ id, name, basic, external }) => ({
+					id,
+					name,
+					basic,
+					enabled: basic || !disabled.has(id),
+					...(failures.has(id) && { error: failures.get(id) }),
+					...(external && { external }),
+					...(loading.has(id) && { loading: true }),
+				}))
+		);
 	}
 
 	// 深浅切换或换皮肤后通知插件。
 	window.addEventListener("flower-theme", () => emit("theme"));
-	return Object.freeze({ define, registry, activate, setEnabled, list, emit });
+	return Object.freeze({ apiVersion, define, external, undefine, forget, registry, activate, setEnabled, list, emit });
 })();

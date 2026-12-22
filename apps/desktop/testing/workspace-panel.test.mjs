@@ -588,7 +588,8 @@ test("通过真实 preload 和 Host 处理器限制当前会话，并在重启�
 				sender.emit("dom-ready");
 			}
 		},
-		ipcMain: { handle: (name, action) => handlers.set(name, action) },
+		ipcMain: { handle: (name, action) => handlers.set(name, action), on() {} },
+		protocol: { registerSchemesAsPrivileged() {}, handle() {} },
 		clipboard: { writeText: (text) => copied.push(text) },
 		dialog: { showOpenDialog: async () => ({ canceled: false, filePaths: [selectedPath] }) },
 		Menu: { setApplicationMenu() {} },
@@ -605,7 +606,7 @@ test("通过真实 preload 和 Host 处理器限制当前会话，并在重启�
 	};
 	const fixture = Symbol.for("flower.workspace-panel.test.electron");
 	const moduleURL = `data:text/javascript,${encodeURIComponent(
-		`export const {app, BrowserWindow, clipboard, ClipboardItem, dialog, ipcMain, Menu, Notification, nativeImage, nativeTheme, net, safeStorage, screen, session, shell, Tray, utilityProcess, WebContentsView} = globalThis[Symbol.for(${JSON.stringify(Symbol.keyFor(fixture))})];`,
+		`export const {app, BrowserWindow, clipboard, ClipboardItem, dialog, ipcMain, Menu, Notification, nativeImage, nativeTheme, net, protocol, safeStorage, screen, session, shell, Tray, utilityProcess, WebContentsView} = globalThis[Symbol.for(${JSON.stringify(Symbol.keyFor(fixture))})];`,
 	)}`;
 	globalThis[fixture] = electron;
 	const hooks = registerHooks({
@@ -632,6 +633,7 @@ test("通过真实 preload 和 Host 处理器限制当前会话，并在重启�
 				},
 				ipcRenderer: {
 					invoke: (channel, ...args) => handlers.get(channel)({ sender, senderFrame: sender.mainFrame }, ...args),
+					sendSync: () => false,
 				},
 			};
 		},
@@ -639,10 +641,15 @@ test("通过真实 preload 和 Host 处理器限制当前会话，并在重启�
 	async function launch() {
 		app.removeAllListeners();
 		handlers.clear();
+		sender = undefined;
 		launchWorkbench();
 		app.emit("ready");
-		// 启动时先异步应用代理设置，再创建窗口。
-		await new Promise((resolve) => setImmediate(resolve));
+		// 启动时先异步应用代理设置、读取插件目录，再创建窗口。
+		const deadline = Date.now() + 5000;
+		while (!sender) {
+			if (Date.now() > deadline) throw new Error("等待主窗口创建超时");
+			await new Promise((resolve) => setTimeout(resolve, 5));
+		}
 	}
 
 	await launch();

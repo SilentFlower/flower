@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdirSync, renameSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, renameSync, writeFileSync } from "node:fs";
 import { lstat, mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { release } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
@@ -18,6 +18,7 @@ import {
 	nativeImage,
 	nativeTheme,
 	net,
+	protocol,
 	safeStorage,
 	screen,
 	shell,
@@ -107,6 +108,7 @@ import {
 	permissionModes,
 } from "./permissions.mjs";
 import { approvedInput } from "./plan-tool.mjs";
+import { createPluginStore, servePluginFile } from "./plugin-store.mjs";
 import { findPortableInstallation } from "./portable-update-install.mjs";
 import { readOnlyCommand } from "./readonly-commands.mjs";
 import { createRunLog } from "./run-log.mjs";
@@ -280,7 +282,15 @@ function titlebarOverlay(symbol) {
 	return { height: 45, color: "#00000000", symbolColor: symbol };
 }
 // 窗口外观和侧栏扩展只改变当前窗口，不依赖本机资料加载完成。
-const immediateHandlers = new Set(["state", "window-theme", "panel-expansion", "desktop-update-state"]);
+// 插件列表与加载标记只读插件目录，页面激活内置插件后马上就要，也不等本机资料。
+const immediateHandlers = new Set([
+	"state",
+	"window-theme",
+	"panel-expansion",
+	"desktop-update-state",
+	"plugins-list",
+	"plugins-loading",
+]);
 
 /** 启动使用独立本机资料目录的桌面工作台。
  * @returns 无返回值
@@ -320,6 +330,13 @@ export function launchWorkbench() {
 	const log = (entry) => runLog.write(entry);
 
 	const directory = join(app.getPath("userData"), "local-workbench");
+	// 用户插件：目录与协议在创建窗口前就绪；内置插件的 id 外部插件不能占用。
+	const plugins = createPluginStore({
+		directory,
+		builtins: readdirSync(fileURLToPath(new URL("./ui/plugins/", import.meta.url))),
+		log,
+	});
+	let pluginStartup = { safe: false, notices: [] };
 	// 窗口外框需在创建窗口前同步读取，workbench.json 在页面加载后才读取，因此单独保存。
 	const windowStatePath = join(directory, "window-state.json");
 	// 窗口底色同理：页面算出的皮肤底色记在这里，下次创建窗口时直接用，首帧前不闪内置底色。
@@ -3352,6 +3369,34 @@ export function launchWorkbench() {
 	}
 
 	handle("state", state);
+	// 首帧前 preload 同步取安全启动标志：上次加载插件卡死或崩溃时，本次不套插件皮肤、不加载外部插件。
+	ipcMain.on("flower:plugins-safe", (event) => {
+		event.returnValue = Boolean(window && event.sender === window.webContents && pluginStartup.safe);
+	});
+	handle("plugins-list", () => ({
+		safe: pluginStartup.safe,
+		notices: pluginStartup.notices.splice(0),
+		plugins: plugins.list(),
+	}));
+	handle("plugins-loading", (on) => plugins.loading(on === true));
+	handle("plugin-install", async () => {
+		const { canceled, filePaths } = await dialog.showOpenDialog(window, {
+			title: "选择插件包",
+			properties: ["openFile"],
+			filters: [{ name: "Flower 插件", extensions: ["flower-plugin"] }],
+		});
+		if (canceled || !filePaths[0]) return undefined;
+		return plugins.prepare(filePaths[0]);
+	});
+	handle("plugin-install-commit", (token) => plugins.commit(String(token)));
+	handle("plugin-install-cancel", (token) => plugins.cancel(String(token)));
+	handle("plugin-install-finalize", (id) => plugins.finalize(String(id)));
+	handle("plugin-install-rollback", (id) => plugins.rollback(String(id)));
+	handle("plugin-uninstall", (id) => plugins.uninstall(String(id)));
+	// 安全启动后用户选择恢复：本次运行内改回正常，页面随后在原页加载外部插件（不重新加载页面，免得丢掉没保存的编辑）。
+	handle("plugins-recover", () => {
+		pluginStartup.safe = false;
+	});
 	handle("window-theme", (value) => {
 		const theme = windowTheme(value);
 		const material = materialSupported ? theme.material : "none";
@@ -7098,6 +7143,13 @@ export function launchWorkbench() {
 	});
 
 	app.commandLine.appendSwitch("disable-background-networking");
+	// 插件页面代码与资源经专用协议读取：标准协议才能解析包内相对地址，跨源加载模块需要 corsEnabled。
+	protocol.registerSchemesAsPrivileged([
+		{
+			scheme: "flower-plugin",
+			privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true },
+		},
+	]);
 	app.once("ready", async () => {
 		// 代理须在 MCP 预热、更新检查与模型请求之前生效；失败时保持 Chromium 默认，即跟随系统。
 		proxy = readProxySetting(networkPath);
@@ -7117,6 +7169,13 @@ export function launchWorkbench() {
 			node: process.versions.node,
 			mode: proxy.mode,
 		});
+		// 插件入口与安全启动判定要在页面加载前就绪：页面激活内置插件后马上来取，首帧也要知道是否跳过插件皮肤。
+		try {
+			pluginStartup = await plugins.start();
+		} catch (error) {
+			log({ category: "plugin-start-failed", message: String(error?.message ?? error) });
+		}
+		protocol.handle("flower-plugin", (request) => servePluginFile(plugins, request.url));
 		Menu.setApplicationMenu(
 			macOS ? Menu.buildFromTemplate([{ role: "appMenu" }, { role: "editMenu" }, { role: "windowMenu" }]) : null,
 		);

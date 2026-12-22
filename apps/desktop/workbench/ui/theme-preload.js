@@ -56,6 +56,8 @@ window.flowerTheme = (() => {
 	const system = window.matchMedia("(prefers-color-scheme: dark)");
 	const root = document.documentElement;
 	let skin = flower;
+	// 安全启动时没套用的外部插件皮肤快照：恢复加载插件后该皮肤登记了就换回，没登记也不清快照。
+	let held;
 	let saved = { mode: base.mode, overrides: {}, title: base.title, prompt: base.prompt };
 	let active = saved;
 	let written = new Set();
@@ -242,6 +244,8 @@ window.flowerTheme = (() => {
 			...(css && { css }),
 			...(Object.keys(icons).length && { icons: Object.freeze(icons) }),
 			...(material && { window: Object.freeze({ material }) }),
+			// 外部插件登记的皮肤（由插件内核加上），安全启动时首帧不套用这类快照。
+			...(value.external === true && { external: true }),
 		});
 	}
 
@@ -378,6 +382,8 @@ window.flowerTheme = (() => {
 		const next = document.createElement("link");
 		next.rel = "stylesheet";
 		next.setAttribute("blocking", "render");
+		// 插件样式表插在皮肤样式表之前，皮肤始终最后生效（ui/kernel/external.js 按这个标记找位置）。
+		next.dataset.skin = skin.id;
 		next.dataset.href = skin.css;
 		next.href = skin.css;
 		next.addEventListener("load", () => {
@@ -396,6 +402,8 @@ window.flowerTheme = (() => {
 
 	/** 换成指定皮肤并更新快照。快照写不进去时只影响下次启动的首帧。@param {object} next 皮肤 */
 	function choose(next) {
+		// 用户或插件换了皮肤，安全启动时暂存的快照就作废了。
+		held = undefined;
 		skin = next;
 		try {
 			if (next === flower) window.localStorage.removeItem(skinKey);
@@ -455,8 +463,19 @@ window.flowerTheme = (() => {
 		if (next !== skin) choose(next);
 	}
 
-	/** 皮肤登记完毕后核对快照：快照里的皮肤没有登记（插件停用或卸载）就回落 Flower，登记过的按最新定义重新套用。 */
+	/**
+	 * 皮肤登记完毕后核对快照：快照里的皮肤没有登记（插件停用或卸载）就回落 Flower，登记过的按最新定义重新套用。
+	 * 外部插件异步加载，由 ui/kernel/external.js 在它们加载完（含失败、安全启动）后调用。
+	 * @returns {void}
+	 */
 	function settle() {
+		if (held) {
+			const restored = skins.get(held.id);
+			if (!restored) return;
+			held = undefined;
+			choose(restored);
+			return;
+		}
 		const registered = skins.get(skin.id);
 		if (!registered) console.warn(`皮肤「${skin.id}」没有登记，改用 Flower`);
 		if (registered !== skin) choose(registered ?? flower);
@@ -487,7 +506,10 @@ window.flowerTheme = (() => {
 
 	try {
 		const snapshot = window.localStorage.getItem(skinKey);
-		if (snapshot) skin = normalizeSkin(JSON.parse(snapshot));
+		const value = snapshot && normalizeSkin(JSON.parse(snapshot));
+		// 安全启动（上次加载插件卡死或崩溃）时不套外部插件的皮肤，界面保证可用；快照留着，正常启动后恢复。
+		if (value?.external && window.flower?.plugins?.safe) held = value;
+		else if (value) skin = value;
 	} catch {
 		// 快照损坏时按 Flower 显示并清掉它。
 		try {
@@ -510,15 +532,8 @@ window.flowerTheme = (() => {
 	}
 	active = saved;
 	paint();
-	document.addEventListener(
-		"DOMContentLoaded",
-		() => {
-			// 内置皮肤在此之前登记完毕；第 2 步起改由插件内核在插件激活后调用。
-			settle();
-			paint();
-		},
-		{ once: true },
-	);
+	// 页面加载完按解析出的实际颜色再画一次；核对快照（settle）等外部插件加载完再做。
+	document.addEventListener("DOMContentLoaded", () => paint(), { once: true });
 	system.addEventListener("change", () => {
 		if (active.mode === "system") paint();
 	});
@@ -531,6 +546,7 @@ window.flowerTheme = (() => {
 		use,
 		replaceIcon,
 		mountStyles,
+		settle,
 		get defaults() {
 			return defaults();
 		},

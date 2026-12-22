@@ -72,7 +72,7 @@ flower.setWindowTheme({ mode, scheme, skin, background: "#rrggbb", symbol: "#rrg
 
 - 层叠：样式表默认值 < 皮肤变量（行内写在 `<html>`）< 用户在外观页改过的强调色、成功色、危险色。皮肤只认公开清单里的变量；强调色、成功色、危险色总由主题服务写在行内，皮肤样式表里改它们无效，要改须放进 `tokens`。
 - 外观记录 `flower.desktop.appearance.v2` 存 `overrides`；与当前皮肤种子色相同的颜色不算改动，已存的改动原样保留；旧的 v1 只读不删。
-- 首帧：`localStorage["flower.desktop.skin.v1"]` 存当前皮肤快照，`theme-preload.js` 在样式表之前套用变量，`skin-link.js` 紧跟最后一个内置样式表挂皮肤样式表（`blocking="render"`）。皮肤登记完毕后核对快照：没登记就回落 Flower 并清快照（允许一次重绘）；皮肤样式表加载失败、注销当前皮肤同样回落。
+- 首帧：`localStorage["flower.desktop.skin.v1"]` 存当前皮肤快照，`theme-preload.js` 在样式表之前套用变量，`skin-link.js` 紧跟最后一个内置样式表挂皮肤样式表（`blocking="render"`）。外部插件加载完（含失败与安全启动）后由 `ui/kernel/external.js` 调 `settle()` 核对快照：没登记就回落 Flower 并清快照（允许一次重绘）；安全启动时首帧不套带 `external` 标记的快照、也不清它（见 [用户插件](./user-plugins.md)）；皮肤样式表加载失败、注销当前皮肤同样回落。
 - 窗口：页面把解析后的 `--canvas`、`--ink` 与材质按颜色组合去重后发给 Main；Main 改标题栏按钮颜色与窗口底色，并按深浅分组记进 `local-workbench/window-theme.json`，下次创建窗口按记下的模式与当时的系统深浅取一组。先换材质再设底色。
 - 原生视图不读 `<html>` 属性变化，只听 `flower-theme`：终端与代码查看器重取 `--code-*`，右栏浏览器重算边界（侧栏换边时尺寸不变、只换位置）。
 - 侧栏换边只认 `--layout-sidebar-side: right`，样式写在 `@container style(--layout-sidebar-side: right)` 里、放在被覆盖规则所在文件的末尾；脚本里与面板位置有关的计算按元素自身的边缘算，不假定侧栏在左或面板贴窗口右缘。
