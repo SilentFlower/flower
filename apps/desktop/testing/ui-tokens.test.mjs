@@ -99,6 +99,11 @@ test("静态区域与部件标记在页面上都存在，动态部件由生成�
 	]);
 	for (const region of markers.regions) {
 		if (region === "menu") continue;
+		// 插件区域由布局模块在登记时生成。
+		if (region === "plugin") {
+			assert.match(read("ui/kernel/layout.js"), /region: "plugin"/);
+			continue;
+		}
 		assert.ok(document.querySelector(`[data-region="${region}"]`), `页面缺少区域 ${region}`);
 	}
 	assert.ok(document.querySelectorAll('[data-region="menu"]').length >= 20, "弹出菜单都应标为 menu");

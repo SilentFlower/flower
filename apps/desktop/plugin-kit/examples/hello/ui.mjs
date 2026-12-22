@@ -33,7 +33,7 @@ export function activate(ctx) {
 			const general = group("问候");
 			general.rows.append(row("今天的问候", element("span", "hello-greeting", greeting())), row("招呼次数", count, greet));
 			pane.append(
-				heading("你好插件", "示例：设置页、输入框按钮、回复按钮、步骤卡片与一款皮肤。"),
+				heading("你好插件", "示例：顶部公告条、设置页、输入框按钮、回复按钮、步骤卡片与一款皮肤。"),
 				general.node,
 				status.node,
 			);
@@ -41,6 +41,24 @@ export function activate(ctx) {
 			return {};
 		},
 	});
+
+	// 顶部公告条：标题栏下方、横跨主区与右栏，Flower 的界面整体下移让出位置。点「知道了」注销这块区域，布局复原。
+	if (!ctx.storage.get("notice-closed")) {
+		const close = ctx.layout.addRegion({
+			id: "hello-notice",
+			edge: "top",
+			size: 36,
+			render(el) {
+				const bar = element("div", "hello-notice");
+				const dismiss = button("知道了", () => {
+					ctx.storage.set("notice-closed", true);
+					close();
+				});
+				bar.append(element("span", "", "你好插件的公告条：插件可以在窗口四边放自己的区域。"), dismiss);
+				el.append(bar);
+			},
+		});
+	}
 
 	// 输入框：按钮把问候语接在输入框内容之后；「+」菜单里放同样的操作。
 	const insert = () => ctx.actions.appendPrompt(greeting());

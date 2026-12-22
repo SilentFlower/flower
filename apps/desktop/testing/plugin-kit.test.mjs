@@ -127,6 +127,7 @@ test("作者手册覆盖全部扩展点与当前接口版本；skill 两份一�
 		"apps/desktop/workbench/ui/kernel/slots.js",
 		"apps/desktop/workbench/ui/kernel/views.js",
 		"apps/desktop/workbench/ui/kernel/messages.js",
+		"apps/desktop/workbench/ui/kernel/layout.js",
 		"apps/desktop/workbench/ui/kernel/external.js",
 		"apps/desktop/workbench/ui/workspace-panel.js",
 	];

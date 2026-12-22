@@ -591,13 +591,15 @@
 		if (workbench)
 			chrome.observe(workbench, {
 				attributes: true,
-				attributeFilter: ["data-panel-dragging", "data-panel-side", "data-panel", "data-panel-size"],
+				attributeFilter: ["data-panel-dragging", "data-panel-side", "data-panel", "data-sidebar", "data-narrow"],
 			});
 		// 深浅切换或换皮肤后终端随代码区换色；侧栏换边时浏览器视图尺寸不变只换位置，ResizeObserver 不会触发，这里补一次。
 		addEventListener("flower-theme", () => {
 			terminal?.postMessage({ type: "theme", theme: terminalPalette() });
 			refreshLayout();
 		});
+		// 插件在四边加或撤区域时浏览器视图可能只换位置，同样补一次。
+		addEventListener("flower-layout", refreshLayout);
 
 		/** 收起工具视图：终端进程与画面保留，浏览器视图移开。 */
 		function hide() {

@@ -28,7 +28,11 @@
 }
 
 .workbench {
-	--panel-column: clamp(320px, var(--panel-width, 39vw), min(62vw, 920px, calc(100vw - var(--sidebar-width) - 310px)));
+	--panel-column: clamp(
+		320px,
+		var(--panel-width, 39vw),
+		min(62vw, 920px, calc(100vw - var(--edge-left) - var(--edge-right) - var(--sidebar-width) - 310px))
+	);
 }
 
 .workbench[data-panel="open"] {
@@ -40,6 +44,7 @@
 	/* 尺寸查询容器：面板窄于 400px 时页签只留图标。 */
 	container: workspace-panel / inline-size;
 	grid-area: 2 / 3;
+	margin-block-start: var(--edge-top);
 	display: flex;
 	flex-direction: column;
 	min-height: 0;
@@ -342,7 +347,9 @@
 #workspace-panel[data-maximized="true"]:not([hidden]) {
 	position: fixed;
 	z-index: 6;
-	inset: var(--titlebar-height) 0 0 var(--sidebar-width);
+	inset: calc(var(--titlebar-height) + var(--edge-top)) var(--edge-right) var(--edge-bottom)
+		calc(var(--edge-left) + var(--sidebar-width));
+	margin-block-start: 0;
 	width: auto;
 }
 
@@ -403,32 +410,37 @@
 	display: none;
 }
 
-@media (max-width: 980px) {
-	#workspace-panel[data-maximized="true"]:not([hidden]) {
-		inset-inline-start: 0;
-	}
-	.workbench[data-panel="open"] {
-		grid-template-columns: var(--sidebar-width) minmax(0, 1fr);
-	}
-	#workspace-panel:not([hidden]) {
-		position: fixed;
-		z-index: 6;
-		inset: var(--titlebar-height) 0 0 auto;
-		width: min(570px, calc(100vw - 22px));
-		box-shadow: var(--shadow-float);
-	}
-	#workspace-panel-scrim:not([hidden]) {
-		display: block;
-		position: fixed;
-		z-index: 5;
-		inset: var(--titlebar-height) 0 0;
-		padding: 0;
-		border: 0;
-		background: rgb(0 0 0 / 19%);
-	}
-	#workspace-panel-resize {
-		display: none;
-	}
+/* 窄窗：右栏改为抽屉。宽度按扣除左右插件区域后的可用宽度判定（ui/kernel/layout.js 写 data-narrow），
+   抽屉、遮罩与最大化都让出插件区域。 */
+.workbench[data-narrow] #workspace-panel[data-maximized="true"]:not([hidden]) {
+	inset-inline-start: var(--edge-left);
+}
+.workbench[data-narrow][data-panel="open"] {
+	grid-template-columns: var(--sidebar-width) minmax(0, 1fr);
+}
+.workbench[data-narrow] #workspace-panel:not([hidden], [data-maximized="true"]) {
+	position: fixed;
+	z-index: 6;
+	inset: calc(var(--titlebar-height) + var(--edge-top)) var(--edge-right) var(--edge-bottom) auto;
+	margin-block-start: 0;
+	width: min(570px, calc(100vw - var(--edge-left) - var(--edge-right) - 22px));
+}
+/* 窄窗下右栏浮在界面上（抽屉或放大），都带浮层阴影。 */
+.workbench[data-narrow] #workspace-panel:not([hidden]) {
+	box-shadow: var(--shadow-float);
+}
+.workbench[data-narrow] #workspace-panel-scrim:not([hidden]) {
+	display: block;
+	position: fixed;
+	/* 盖在上边区域之上（z-index 3），与原来一样从标题栏下方整片变暗，侧栏不留没变暗的一条。 */
+	z-index: 5;
+	inset: var(--titlebar-height) var(--edge-right) var(--edge-bottom) var(--edge-left);
+	padding: 0;
+	border: 0;
+	background: rgb(0 0 0 / 19%);
+}
+.workbench[data-narrow] #workspace-panel-resize {
+	display: none;
 }
 
 .panel-file-list li {
@@ -1097,17 +1109,15 @@
 	inset: 0 -4px 0 auto;
 }
 
-@media (max-width: 980px) {
-	.workbench[data-panel="open"][data-panel-side="left"] {
-		grid-template-columns: var(--sidebar-width) minmax(0, 1fr);
-	}
-	.workbench[data-panel="open"][data-panel-side="left"] .conversation {
-		grid-column: 2;
-	}
-	.workbench[data-panel-side="left"] #workspace-panel:not([hidden], [data-maximized="true"]) {
-		inset: var(--titlebar-height) auto 0 0;
-		box-shadow: var(--shadow-float);
-	}
+.workbench[data-narrow][data-panel="open"][data-panel-side="left"] {
+	grid-template-columns: var(--sidebar-width) minmax(0, 1fr);
+}
+.workbench[data-narrow][data-panel="open"][data-panel-side="left"] .conversation {
+	grid-column: 2;
+}
+.workbench[data-narrow][data-panel-side="left"] #workspace-panel:not([hidden], [data-maximized="true"]) {
+	inset: calc(var(--titlebar-height) + var(--edge-top)) auto var(--edge-bottom) var(--edge-left);
+	box-shadow: var(--shadow-float);
 }
 
 /* 窗口扩展或收回期间，聊天列保持变化前的像素宽度，面板列承接正在变化的窗口宽度。 */
@@ -1504,19 +1514,18 @@
 		grid-column: 1;
 	}
 	#workspace-panel[data-maximized="true"]:not([hidden]) {
-		inset: var(--titlebar-height) var(--sidebar-width) 0 0;
+		inset: calc(var(--titlebar-height) + var(--edge-top)) calc(var(--edge-right) + var(--sidebar-width))
+			var(--edge-bottom) var(--edge-left);
 	}
-	@media (max-width: 980px) {
-		.workbench[data-panel="open"],
-		.workbench[data-panel="open"][data-panel-side="left"] {
-			grid-template-columns: minmax(0, 1fr) var(--sidebar-width);
-		}
-		.workbench[data-panel="open"][data-panel-side="left"] .conversation {
-			grid-column: 1;
-		}
-		#workspace-panel[data-maximized="true"]:not([hidden]) {
-			inset-inline: 0;
-		}
+	.workbench[data-narrow][data-panel="open"],
+	.workbench[data-narrow][data-panel="open"][data-panel-side="left"] {
+		grid-template-columns: minmax(0, 1fr) var(--sidebar-width);
+	}
+	.workbench[data-narrow][data-panel="open"][data-panel-side="left"] .conversation {
+		grid-column: 1;
+	}
+	.workbench[data-narrow] #workspace-panel[data-maximized="true"]:not([hidden]) {
+		inset-inline: var(--edge-left) var(--edge-right);
 	}
 	/* 窗口扩展或收回期间同样冻结聊天列（与原规则同序，排在窄窗规则之后），侧栏仍在最右列。 */
 	.workbench[data-window-fit="freeze"] {

@@ -23,6 +23,7 @@ window.flowerMarkers = Object.freeze({
 		"menu",
 		"toast",
 		"overlay",
+		"plugin",
 	]),
 	parts: Object.freeze([
 		"composer-input",

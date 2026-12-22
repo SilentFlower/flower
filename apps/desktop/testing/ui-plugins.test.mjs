@@ -835,6 +835,156 @@ test("公共部件：标题区、设置分组与设置行与内置设置页同�
 	assert.equal(second.querySelector(".settings-row-hint"), null);
 });
 
+test("四边区域：按边与顺序放进固定容器并写入厚度，窄窗按扣除左右区域后的宽度判定；先渲染后挂载，注销复原不受插件清理出错影响", async () => {
+	const { window, document } = parseHTML(read("index.html"));
+	window.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
+	window.flowerTheme = { register: () => () => {} };
+	const warnings = [];
+	const scope = {
+		window,
+		document,
+		Event: window.Event,
+		innerWidth: 1200,
+		addEventListener: window.addEventListener.bind(window),
+		console: { warn: (...args) => warnings.push(args.map(String).join(" ")) },
+	};
+	for (const path of ["ui/foundation.js", "ui/kernel/plugins.js", "ui/kernel/layout.js"])
+		runInNewContext(read(path), scope);
+	const { flowerPlugins: plugins, flowerLayout: layout } = window;
+	plugins.activate(core);
+	const workbench = document.getElementById("workbench");
+	const edge = (name) => workbench.querySelector(`.layout-edge[data-edge="${name}"]`);
+	const size = (name) => workbench.style.getPropertyValue(`--edge-${name}`);
+	let events = 0;
+	window.addEventListener("flower-layout", () => events++);
+	assert.equal(workbench.hasAttribute("data-narrow"), false);
+	assert.equal(edge("left").hidden, true);
+
+	let cleaned = 0;
+	plugins.define({
+		id: "qa-edges",
+		name: "四边",
+		apply(ctx) {
+			ctx.layout.addRegion({
+				id: "qa-rail",
+				edge: "left",
+				size: 64,
+				order: 2,
+				render(el) {
+					// 渲染时还没挂上页面。
+					assert.equal(el.isConnected, false);
+					el.append(document.createTextNode("应用栏"));
+					return {
+						dispose() {
+							cleaned++;
+							throw new Error("清理出错");
+						},
+					};
+				},
+			});
+			ctx.layout.addRegion({ id: "qa-dock", edge: "left", size: 100, order: 1, render() {} });
+			ctx.layout.addRegion({ id: "qa-notice", edge: "top", size: 32, render: (el) => el.append("公告") });
+		},
+	});
+	assert.equal(plugins.list().find(({ id }) => id === "qa-edges").error, undefined);
+	assert.deepEqual(
+		[...edge("left").children].map((node) => [node.dataset.region, node.dataset.id, node.dataset.edge]),
+		[
+			["plugin", "qa-dock", "left"],
+			["plugin", "qa-rail", "left"],
+		],
+	);
+	assert.equal(edge("left").hidden, false);
+	assert.equal(edge("left").lastElementChild.textContent, "应用栏");
+	assert.equal(edge("top").firstElementChild.textContent, "公告");
+	// 没登记过区域的边不写行内值，用样式里的默认 0。
+	assert.deepEqual([size("left"), size("top"), size("right"), size("bottom")], ["164px", "32px", "", ""]);
+	assert.deepEqual(plain(layout.edges()), { left: 164, right: 0, top: 32, bottom: 0 });
+	assert.ok(events >= 1);
+	// 同一边又加又撤一块：已有的区域不被移出再插回（里面的输入框不丢焦点）。
+	const moved = [];
+	const watcher = new window.MutationObserver((records) => {
+		for (const record of records) moved.push(...record.removedNodes);
+	});
+	watcher.observe(edge("left"), { childList: true });
+	const kept = [...edge("left").children];
+	plugins.define({
+		id: "qa-edges-more",
+		name: "再加一块",
+		apply: (ctx) => ctx.layout.addRegion({ id: "qa-middle", edge: "left", size: 20, order: 1.5, render() {} }),
+	});
+	assert.deepEqual(
+		[...edge("left").children].map((node) => node.dataset.id),
+		["qa-dock", "qa-middle", "qa-rail"],
+	);
+	assert.equal(await plugins.setEnabled("qa-edges-more", false), true);
+	await new Promise((done) => setTimeout(done, 0));
+	watcher.disconnect();
+	assert.deepEqual(
+		moved.map((node) => node.dataset.id),
+		["qa-middle"],
+	);
+	assert.ok(kept.every((node) => node.isConnected));
+	// 窗口 1200 宽、左边占 164：可用 1036，不是窄窗；缩到 1100 后可用 936，是窄窗（只看窗口宽时还不是）。
+	assert.equal(workbench.hasAttribute("data-narrow"), false);
+	scope.innerWidth = 1100;
+	window.dispatchEvent(new window.Event("resize"));
+	assert.equal(workbench.hasAttribute("data-narrow"), true);
+
+	// 停用：区域撤下、厚度归零、窄窗按整窗重算；插件的清理抛错也照样复原。
+	const before = events;
+	assert.equal(await plugins.setEnabled("qa-edges", false), true);
+	assert.equal(cleaned, 1);
+	assert.equal(edge("left").children.length, 0);
+	assert.equal(edge("left").hidden, true);
+	assert.deepEqual([size("left"), size("top")], ["0px", "0px"]);
+	assert.equal(workbench.hasAttribute("data-narrow"), false);
+	assert.ok(events > before);
+
+	// 登记出错：参数不合格或 render 抛错时不挂载、不计厚度，整个插件回滚。
+	for (const [item, message] of [
+		[{ id: "qa-bad", edge: "middle", size: 10, render() {} }, /edge 只能是/],
+		[{ id: "qa-bad", edge: "left", size: 161, render() {} }, /1–160 的整数像素/],
+		[{ id: "qa-bad", edge: "top", size: 12.5, render() {} }, /1–120 的整数像素/],
+		// 异步渲染：失败时无从得知，按加载失败处理，不留空白占位，也不留没处理的拒绝。
+		[
+			{
+				id: "qa-bad",
+				edge: "top",
+				size: 30,
+				render: async () => {
+					throw new Error("异步出错");
+				},
+			},
+			/render 须同步完成/,
+		],
+		[
+			{
+				id: "qa-bad",
+				edge: "right",
+				size: 40,
+				render() {
+					throw new Error("渲染出错");
+				},
+			},
+			/渲染出错/,
+		],
+	]) {
+		const id = `qa-fail-${Math.random().toString(36).slice(2, 8)}`;
+		plugins.define({
+			id,
+			name: "出错",
+			apply(ctx) {
+				ctx.layout.addRegion({ id: "qa-ok", edge: "bottom", size: 20, render() {} });
+				ctx.layout.addRegion(item);
+			},
+		});
+		assert.match(plugins.list().find((plugin) => plugin.id === id).error, message);
+		assert.equal(workbench.querySelectorAll('[data-region="plugin"]').length, 0);
+		assert.deepEqual(plain(layout.edges()), { left: 0, right: 0, top: 0, bottom: 0 });
+	}
+});
+
 test("「插件」页：开发中的文件夹即使现在只有样式表，确认框也按带代码提示（之后改动会直接生效）", async () => {
 	const asked = [];
 	const { window, document } = workbenchPage({

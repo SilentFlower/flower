@@ -35,7 +35,8 @@
 		const repoMenu = by("git-repo-menu");
 		const branchMenu = by("git-branch-menu");
 		window.flowerUI.softScroll(view);
-		const narrow = matchMedia("(max-width: 980px)");
+		// 窄窗（右栏改为抽屉）由布局模块按扣除插件区域后的可用宽度判定，写在 #workbench 上（ui/kernel/layout.js）。
+		const narrow = () => workbench.hasAttribute("data-narrow");
 		const previewAdd = by("panel-reference");
 		const editButton = by("panel-edit");
 		const saveButton = by("panel-save");
@@ -2245,7 +2246,7 @@
 		}
 
 		function overlay() {
-			const drawer = !suspended && !panel.hidden && narrow.matches;
+			const drawer = !suspended && !panel.hidden && narrow();
 			const covered = drawer || (!suspended && !panel.hidden && panel.dataset.maximized === "true");
 			by("workspace-panel-scrim").hidden = !drawer;
 			conversation.inert = suspended || covered;
@@ -2286,7 +2287,7 @@
 			const viewport = workbench.dataset.windowFit ? undefined : innerWidth - granted;
 			apply();
 			// 并排打开时都为面板扩窗；左右换位共用已扩展的宽度，只交换面板与聊天区。
-			const wanted = !panel.hidden && !narrow.matches;
+			const wanted = !panel.hidden && !narrow();
 			if (wanted === requested) return;
 			requested = wanted;
 			const stamp = ++fitStamp;
@@ -2397,21 +2398,26 @@
 			view.focus({ preventScroll: true });
 			void load(previous);
 		}
-		narrow.addEventListener("change", overlay);
+		let wasNarrow = narrow();
+		addEventListener("flower-layout", () => {
+			if (narrow() === wasNarrow) return;
+			wasNarrow = narrow();
+			overlay();
+		});
 		const handle = by("workspace-panel-resize");
 		const minWidth = 320;
-		const maximumWidth = () =>
-			Math.min(
-				Math.floor(innerWidth * 0.62),
-				920,
-				Math.floor(innerWidth - by("sidebar-main").closest(".sidebar").getBoundingClientRect().width - 310),
-			);
+		const maximumWidth = () => {
+			// 左右插件区域占掉的宽度也要让出来。
+			const { left, right } = window.flowerLayout?.edges() ?? { left: 0, right: 0 };
+			const sidebar = by("sidebar-main").closest(".sidebar").getBoundingClientRect().width;
+			return Math.min(Math.floor(innerWidth * 0.62), 920, Math.floor(innerWidth - left - right - sidebar - 310));
+		};
 		function setWidth(width) {
 			const bounded = Math.max(minWidth, Math.min(maximumWidth(), Math.round(width)));
 			workbench.style.setProperty("--panel-width", `${bounded}px`);
 		}
 		new ResizeObserver(() => {
-			if (panel.hidden || narrow.matches || panel.dataset.maximized === "true") return;
+			if (panel.hidden || narrow() || panel.dataset.maximized === "true") return;
 			handle.setAttribute("aria-valuemin", String(minWidth));
 			handle.setAttribute("aria-valuemax", String(maximumWidth()));
 			handle.setAttribute("aria-valuenow", String(Math.round(panel.getBoundingClientRect().width)));
@@ -2546,13 +2552,7 @@
 			if (commit && target && target !== side) placePanel(target);
 		}
 		header.addEventListener("pointerdown", (event) => {
-			if (
-				event.button !== 0 ||
-				drag ||
-				event.target.closest(dragExempt) ||
-				narrow.matches ||
-				panel.dataset.maximized === "true"
-			)
+			if (event.button !== 0 || drag || event.target.closest(dragExempt) || narrow() || panel.dataset.maximized === "true")
 				return;
 			drag = { pointer: event.pointerId, x: event.clientX, y: event.clientY, moving: false };
 			header.setPointerCapture(event.pointerId);

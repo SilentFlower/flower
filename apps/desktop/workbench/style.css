@@ -43,13 +43,15 @@ summary:focus-visible {
 }
 .desktop-chrome {
 	grid-area: 1 / 2;
+	/* 伸到右边插件区域上方：右上角是 Windows 系统按钮，标题栏要占满窗口顶边。 */
+	margin-inline-end: calc(-1 * var(--edge-right));
 	min-width: 0;
 	background: var(--titlebar-bg);
 	user-select: none;
 }
 .chrome-content {
 	display: flex;
-	width: calc(env(titlebar-area-width, 100vw) - var(--sidebar-width));
+	width: calc(env(titlebar-area-width, 100vw) - var(--sidebar-width) - var(--edge-left));
 	max-width: 100%;
 	height: 100%;
 	align-items: center;
@@ -1005,7 +1007,13 @@ body:has(#web-mode-picker:popover-open) .web-mode-choice {
 }
 .workbench {
 	--sidebar-width: clamp(var(--layout-sidebar-min), calc(20.3 * var(--layout-vw, 1vw)), var(--layout-sidebar-max));
+	/* 插件在四边的区域占的厚度（ui/kernel/layout.js 写入）：网格在留出的内边距里排布，区域固定在内边距上。 */
+	--edge-left: 0px;
+	--edge-right: 0px;
+	--edge-top: 0px;
+	--edge-bottom: 0px;
 	height: 100%;
+	padding: 0 var(--edge-right) var(--edge-bottom) var(--edge-left);
 	display: grid;
 	background: var(--app-wallpaper) center / cover no-repeat;
 	grid-template-columns: var(--sidebar-width) minmax(0, 1fr);
@@ -1537,6 +1545,8 @@ body:has(#web-mode-picker:popover-open) .web-mode-choice {
 
 .conversation {
 	grid-area: 2 / 2;
+	/* 上边的插件区域在标题栏下方，主区、右栏与设置页一起让出它的高度。 */
+	margin-block-start: var(--edge-top);
 	position: relative;
 	display: flex;
 	flex-direction: column;
@@ -3011,9 +3021,55 @@ body:has(#workspace-menu:popover-open) .workspace-chip:not([data-empty]) {
 		border-inline-start: 1px solid var(--line);
 	}
 	.chrome-content {
-		width: env(titlebar-area-width, 100vw);
+		width: calc(env(titlebar-area-width, 100vw) - var(--edge-left));
 	}
 	.conversation {
 		grid-column: 1;
+	}
+}
+
+/* 插件在窗口四边的区域（ui/kernel/layout.js）：左边占满窗口高度，右边从标题栏下方开始（右上角是系统按钮），
+   上边在标题栏下方横跨主区与右栏，下边在窗口底部横跨左右区域之间。同一边的多块按登记顺序并排。 */
+.layout-edge {
+	position: fixed;
+	z-index: 3;
+	display: flex;
+	min-width: 0;
+	min-height: 0;
+}
+.layout-edge[hidden] {
+	display: none;
+}
+.layout-edge[data-edge="left"] {
+	inset: 0 auto 0 0;
+	width: var(--edge-left);
+}
+.layout-edge[data-edge="right"] {
+	inset: var(--titlebar-height) 0 0 auto;
+	width: var(--edge-right);
+}
+.layout-edge[data-edge="top"] {
+	flex-direction: column;
+	top: var(--titlebar-height);
+	left: calc(var(--edge-left) + var(--sidebar-width));
+	right: var(--edge-right);
+	height: var(--edge-top);
+}
+.layout-edge[data-edge="bottom"] {
+	flex-direction: column;
+	inset: auto var(--edge-right) 0 var(--edge-left);
+	height: var(--edge-bottom);
+}
+.layout-region {
+	flex: none;
+	min-width: 0;
+	min-height: 0;
+	overflow: hidden;
+}
+/* 侧栏在右侧时上边区域横跨侧栏左边（写在基础规则之后才盖得过）。 */
+@container style(--layout-sidebar-side: right) {
+	.layout-edge[data-edge="top"] {
+		left: var(--edge-left);
+		right: calc(var(--edge-right) + var(--sidebar-width));
 	}
 }
