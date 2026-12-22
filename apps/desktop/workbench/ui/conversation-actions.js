@@ -325,7 +325,6 @@ window.flowerConversationActions = (() => {
 
 	function mountUpdate({ ui, report }) {
 		const panel = by("desktop-update");
-		const setting = by("settings-update");
 		const badge = by("desktop-update-ready");
 		const badgeLabel = by("desktop-update-label");
 		const miniProgress = by("desktop-update-mini-progress");
@@ -549,7 +548,8 @@ window.flowerConversationActions = (() => {
 					else bar.value = percent;
 				}
 			}
-			setting.classList.toggle("has-desktop-update", ready || downloading || interrupted);
+			// 「应用更新」导航按钮由插件登记生成，可能尚未登记或已停用，每次按 ID 现取。
+			by("settings-update")?.classList.toggle("has-desktop-update", ready || downloading || interrupted);
 			renderReminder(percent, preparing);
 			if (panel.hidden) return;
 

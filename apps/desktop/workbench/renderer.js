@@ -1435,6 +1435,13 @@ async function goToConversation(select) {
 	});
 }
 
+/** 从访问历史里去掉一项（指向的页面已停用），当前位置随之前移。@param {object} target 历史项 @returns {void} */
+function dropVisit(target) {
+	const index = visits.indexOf(target);
+	visits.splice(index, 1);
+	if (index < visitIndex) visitIndex--;
+}
+
 for (const [button, step] of [
 	[back, -1],
 	[forward, 1],
@@ -1450,9 +1457,12 @@ for (const [button, step] of [
 				moving = true;
 				syncNavigation();
 				try {
+					// 页面已随插件停用：先于切换会话判断，从访问历史里去掉并留在原处（会话也不动）。
+					if (target.page && !management.has(target.page)) return dropVisit(target);
 					if (target.session !== session) await ui.selectSession(target.session);
-					if (target.page) await management.show(target.page, button);
-					else await management.leave(false);
+					// 确认期间页面被停用：同样去掉这一项。
+					if (target.page && !(await management.show(target.page, button))) return dropVisit(target);
+					if (!target.page) await management.leave(false);
 					visitIndex = visits.indexOf(target);
 				} finally {
 					moving = false;
@@ -1970,6 +1980,8 @@ function update(next) {
 		pruneTimelines();
 		void reloadHistory(session);
 	}
+	if (old !== session) window.flowerPlugins.emit("session", session);
+	window.flowerPlugins.emit("state", next);
 }
 
 /** 侧栏顶部的中断横幅：列出上次被中断的会话，可全部继续或忽略。@param {{id: string, title: string}[]} items 中断的会话 @returns {void} */
@@ -3969,7 +3981,28 @@ by("send").addEventListener(
 );
 renderRequests();
 syncSend();
+// 内核动作建好后、首个状态推送前激活插件；插件只经 ctx 使用这些能力（目标未登记时 openSettings/openPage 返回 false）。
+window.flowerPlugins.activate({
+	state: () => state,
+	host: ui,
+	actions: Object.freeze({
+		openSession: (id) => action(() => goToConversation(() => (id === session ? undefined : ui.selectSession(id))))(),
+		newSession: () => by("new-session").click(),
+		openSettings: (id) => management.show(id),
+		openPage: (id) => management.show(id),
+	}),
+	components: Object.freeze({
+		element: flowerUI.element,
+		button: flowerUI.button,
+		icon: flowerUI.icon,
+		toggle: flowerUI.toggle,
+		confirm: confirmAction,
+		choose: chooseAction,
+		toast,
+	}),
+});
 const unsubscribe = ui.subscribe((message) => {
+	window.flowerPlugins.emit("push", message);
 	if (message.kind === "state") update(message.state);
 	else if (message.kind === "desktop-update") conversationActions.syncUpdate(message.update);
 	else if (message.kind === "open-update") management.show("update");

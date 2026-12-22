@@ -1,0 +1,237 @@
+import assert from "node:assert/strict";
+import { mkdir } from "node:fs/promises";
+import { createRequire } from "node:module";
+import { join, resolve } from "node:path";
+import { setTimeout } from "node:timers/promises";
+import { chooseFolder } from "./workspace-chip.mjs";
+
+// 插件内核验收（UI 调整 2a）：测试插件由页面初始化脚本在内核创建时定义（不进产品代码），覆盖设置页、整页与侧栏入口登记、
+// 状态事件与插件存储、出错隔离与「插件」页标红、停用前的离开确认、停用内置设置页后入口消失且状态推送不报错、
+// 停用状态跨重启保持、重新启用。用法：verify-ui-plugins-windows.mjs <EXE> <新证据目录> <Playwright>
+const [exeArg, evidenceArg, toolingArg] = process.argv.slice(2);
+assert(
+	process.platform === "win32" && toolingArg,
+	"用法：verify-ui-plugins-windows.mjs <EXE> <新证据目录> <Playwright>",
+);
+const executablePath = resolve(exeArg);
+const evidence = resolve(evidenceArg);
+const profile = join(evidence, "profile");
+const workspace = join(evidence, "项目资料");
+const require = createRequire(join(resolve(toolingArg), "package.json"));
+const { _electron: electron } = require("playwright");
+await mkdir(evidence);
+await mkdir(workspace);
+
+let app;
+let page;
+const by = (id) => page.locator(`#${id}`);
+const errors = [];
+const watchdog = globalThis.setTimeout(
+	() => {
+		console.error("插件验收超时，看门狗结束进程");
+		app?.process().kill();
+		process.exit(2);
+	},
+	8 * 60 * 1000,
+);
+
+async function until(check, description, timeout = 15000) {
+	const end = Date.now() + timeout;
+	let last;
+	do {
+		try {
+			last = await check();
+			if (last) return last;
+		} catch (error) {
+			last = error;
+		}
+		await setTimeout(120);
+	} while (Date.now() < end);
+	throw new Error(`等待超时：${description}（最后一次：${last?.message ?? JSON.stringify(last)}）`);
+}
+
+/** 内核创建时定义测试插件：一个带设置页、整页、侧栏入口与状态监听，一个激活时抛错。 */
+function trap() {
+	let kernel;
+	Object.defineProperty(window, "flowerPlugins", {
+		configurable: true,
+		get: () => kernel,
+		set(value) {
+			kernel = value;
+			value.define({
+				id: "qa-sample",
+				name: "验收插件",
+				order: 95,
+				apply(ctx) {
+					ctx.storage.set("starts", (ctx.storage.get("starts") ?? 0) + 1);
+					window.qaStates = 0;
+					ctx.on("state", () => {
+						window.qaStates++;
+					});
+					ctx.settings.add({
+						id: "qa-sample",
+						title: "验收设置",
+						icon: "target",
+						group: "main",
+						order: 95,
+						mount(pane) {
+							pane.setAttribute("aria-labelledby", "qa-sample-title");
+							const title = ctx.components.element("h2", "", "验收设置");
+							title.id = "qa-sample-title";
+							title.tabIndex = -1;
+							const input = ctx.components.element("input");
+							input.id = "qa-sample-input";
+							pane.append(title, input);
+							// 输入框有内容即视为有未保存的修改。
+							return { dirty: () => Boolean(input.value) };
+						},
+					});
+					ctx.pages.add({
+						id: "qa-page",
+						title: "验收整页",
+						mount(pane) {
+							pane.append(ctx.components.element("h2", "", "验收整页"));
+						},
+					});
+					ctx.sidebar.add({ id: "qa-page", title: "验收整页", icon: "target", order: 300, page: "qa-page" });
+				},
+			});
+			// 始终启用的探针：确认确实发生过状态推送，再断言停用的插件没收到。
+			value.define({
+				id: "qa-probe",
+				name: "验收探针",
+				order: 97,
+				apply(ctx) {
+					window.qaProbe = 0;
+					ctx.on("state", () => {
+						window.qaProbe++;
+					});
+				},
+			});
+			value.define({
+				id: "qa-broken",
+				name: "验收坏插件",
+				order: 96,
+				apply(ctx) {
+					ctx.sidebar.add({ id: "qa-broken", title: "不该出现", icon: "target", order: 310, onClick() {} });
+					throw new Error("验收用的激活失败");
+				},
+			});
+		},
+	});
+}
+
+async function launch() {
+	app = await electron.launch({
+		executablePath,
+		chromiumSandbox: true,
+		timeout: 30_000,
+		args: [`--user-data-dir=${profile}`, "--force-device-scale-factor=1"],
+	});
+	page = await app.firstWindow();
+	page.setDefaultTimeout(15000);
+	page.on("pageerror", (error) => errors.push(error.message));
+	await app.evaluate(
+		({ app, BrowserWindow, dialog }, { expected, folder }) => {
+			if (!app.isPackaged || app.getPath("userData").toLowerCase() !== expected.toLowerCase())
+				throw new Error("候选程序或隔离资料目录不匹配");
+			BrowserWindow.getAllWindows()[0].setContentSize(1320, 860);
+			dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [folder] });
+		},
+		{ expected: profile, folder: workspace },
+	);
+	await until(() => by("prompt").isVisible(), "首页");
+}
+const shot = async (name) => {
+	await setTimeout(300);
+	await page.screenshot({ path: join(evidence, `${name}.png`) });
+	console.log(`截图：${name}`);
+};
+const settingsNav = () =>
+	page.locator("#sidebar-settings [data-setting]").evaluateAll((nodes) => nodes.map((node) => node.dataset.setting));
+const row = (id) => page.locator(`[data-plugin="${id}"]`);
+
+try {
+	await launch();
+	await page.addInitScript(trap);
+	await page.reload();
+	await until(() => by("prompt").isVisible(), "重新加载后的首页");
+
+	// 登记：侧栏入口、整页、设置栏目按顺序出现；出错的插件不留任何入口。
+	assert.equal(await by("sidebar-qa-broken").count(), 0);
+	await by("sidebar-qa-page").click();
+	await page.getByRole("heading", { name: "验收整页" }).waitFor();
+	assert.equal(await by("sidebar-qa-page").getAttribute("aria-current"), "page");
+	await page.locator(".management-back:visible").first().click();
+	await by("theme-open").click();
+	const nav = await settingsNav();
+	assert.equal(nav.indexOf("qa-sample"), nav.indexOf("notify") + 1, `验收设置排在推送渠道之后：${nav}`);
+	assert.equal(nav.at(-1), "plugins");
+	await until(async () => (await page.evaluate(() => window.qaStates)) > 0, "插件收到状态推送");
+	assert.equal(await page.evaluate(() => localStorage.getItem("flower.plugin.qa-sample.starts")), "1");
+
+	// 「插件」页：坏插件标红，基础插件不能停用。
+	await page.locator('#sidebar-settings [data-setting="plugins"]').click();
+	await page.getByRole("heading", { name: "插件" }).waitFor();
+	assert.match(await row("qa-broken").innerText(), /加载失败：验收用的激活失败/);
+	assert.equal(await row("models").locator(".switch").isDisabled(), true);
+	assert.equal(await row("plugins").locator(".switch").isDisabled(), true);
+	await shot("plugins-light");
+
+	// 停用前过离开确认：测试设置页有未保存的修改时取消，不停用；放弃后才停用。
+	await page.locator('#sidebar-settings [data-setting="qa-sample"]').click();
+	await by("qa-sample-input").fill("未保存");
+	const disabling = page.evaluate(() => window.flowerPlugins.setEnabled("qa-sample", false));
+	await page.locator("#confirm-dialog[open]").waitFor();
+	await page.locator('#confirm-dialog button[value="cancel"]').click();
+	assert.equal(await disabling, false);
+	assert.ok((await settingsNav()).includes("qa-sample"), "取消后仍启用");
+	const again = page.evaluate(() => window.flowerPlugins.setEnabled("qa-sample", false));
+	await page.locator("#confirm-dialog[open]").waitFor();
+	await by("confirm-apply").click();
+	assert.equal(await again, true);
+	assert.equal((await settingsNav()).includes("qa-sample"), false);
+	assert.equal(await by("sidebar-qa-page").count(), 0);
+	await until(() => by("prompt").isVisible(), "离开后回到工作台");
+
+	// 停用内置的「用量」：入口消失，状态照常推送不报错；访问历史跳过它；重启后仍停用。
+	await by("theme-open").click();
+	await page.locator('#sidebar-settings [data-setting="usage"]').click();
+	await page.locator('#sidebar-settings [data-setting="plugins"]').click();
+	await row("usage").locator(".switch").click();
+	await until(async () => !(await settingsNav()).includes("usage"), "用量入口消失");
+	assert.match(await row("usage").innerText(), /已停用/);
+	// 后退到已停用的「用量」：留在「插件」页，这一项从历史里去掉。
+	await by("sidebar-back").click();
+	await setTimeout(300);
+	assert.equal(await page.evaluate(() => window.flowerManagement.current()), "plugins");
+	const states = await page.evaluate(() => window.qaStates);
+	const probe = await page.evaluate(() => window.qaProbe);
+	await page.locator(".management-back:visible").first().click();
+	// 选工作区会让 Main 推送新状态。
+	await chooseFolder(page);
+	await until(async () => (await page.evaluate(() => window.qaProbe)) > probe, "停用之后仍有状态推送");
+	assert.equal(await page.evaluate(() => window.qaStates), states, "停用后的插件不再收到状态推送");
+	assert.deepEqual(errors, []);
+
+	await app.close();
+	await launch();
+	await by("theme-open").click();
+	assert.equal((await settingsNav()).includes("usage"), false, "停用状态跨重启保持");
+	assert.equal(await page.evaluate(() => window.flowerManagement.show("usage")), false);
+	await page.locator('#sidebar-settings [data-setting="plugins"]').click();
+	await row("usage").locator(".switch").click();
+	await until(async () => (await settingsNav())[1] === "usage", "重新启用后回到原位");
+	await page.evaluate(() => window.flowerTheme.save({ ...window.flowerTheme.saved, mode: "dark" }));
+	await shot("plugins-dark");
+	assert.deepEqual(errors, []);
+	console.log("插件验收通过");
+} catch (error) {
+	console.error(error);
+	await page?.screenshot({ path: join(evidence, "failure.png") }).catch(() => {});
+	process.exitCode = 1;
+} finally {
+	const closed = await Promise.race([app?.close().then(() => true), setTimeout(10000, false)]).catch(() => false);
+	if (app && !closed) app.process().kill();
+	globalThis.clearTimeout(watchdog);
+}

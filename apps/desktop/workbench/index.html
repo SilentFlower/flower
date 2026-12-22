@@ -37,6 +37,7 @@
 	<script src="./ui/skin-link.js"></script>
 	<script src="./ui/foundation.js" defer></script>
 	<script src="./ui/toast.js" defer></script>
+	<script src="./ui/kernel/plugins.js" defer></script>
 	<script src="../node_modules/marked/lib/marked.umd.js" defer></script>
 	<script src="../node_modules/@highlightjs/cdn-assets/highlight.min.js" defer></script>
 	<script src="../node_modules/@highlightjs/cdn-assets/languages/powershell.min.js" defer></script>
@@ -81,6 +82,23 @@
 	<script src="./ui/shortcuts.js" defer></script>
 	<script src="./ui/model-icons.js" defer></script>
 	<script type="module" src="./ui/model-apis.mjs"></script>
+	<script src="./ui/plugins/models/plugin.js" defer></script>
+	<script src="./ui/plugins/usage/plugin.js" defer></script>
+	<script src="./ui/plugins/appearance/plugin.js" defer></script>
+	<script src="./ui/plugins/instructions/plugin.js" defer></script>
+	<script src="./ui/plugins/memory/plugin.js" defer></script>
+	<script src="./ui/plugins/web/plugin.js" defer></script>
+	<script src="./ui/plugins/mcp/plugin.js" defer></script>
+	<script src="./ui/plugins/permissions/plugin.js" defer></script>
+	<script src="./ui/plugins/notify/plugin.js" defer></script>
+	<script src="./ui/plugins/update/plugin.js" defer></script>
+	<script src="./ui/plugins/diagnostics/plugin.js" defer></script>
+	<script src="./ui/plugins/shortcuts/plugin.js" defer></script>
+	<script src="./ui/plugins/plugins/plugin.js" defer></script>
+	<script src="./ui/plugins/automation/plugin.js" defer></script>
+	<script src="./ui/plugins/extensions/plugin.js" defer></script>
+	<script src="./ui/plugins/partners/plugin.js" defer></script>
+	<script src="./ui/plugins/groups/plugin.js" defer></script>
 	<script src="./renderer.js" defer></script>
 </head>
 <body>
@@ -194,10 +212,7 @@
 							<button class="button session-filter-chip session-filter-workspace" id="session-workspace-filter" type="button" aria-haspopup="menu"><span id="session-workspace-filter-label">所有工作区</span><svg class="icon" aria-hidden="true"><use href="#icon-chevron"/></svg></button>
 						</div>
 					</div>
-					<nav class="sidebar-workflows" data-region="sidebar-nav" aria-label="工作台工具">
-						<button class="button" type="button" id="sidebar-automation" aria-label="自动化" title="自动化" aria-controls="automation-settings"><svg class="icon" aria-hidden="true"><use href="#icon-clock"/></svg><span>自动化</span></button>
-						<button class="button" type="button" id="sidebar-extensions" aria-label="技能与扩展" title="技能与扩展" aria-controls="extension-settings"><svg class="icon" aria-hidden="true"><use href="#icon-sparkle"/></svg><span>技能与扩展</span></button>
-					</nav>
+					<nav class="sidebar-workflows" data-region="sidebar-nav" aria-label="工作台工具"></nav>
 					<section class="sidebar-partners" id="sidebar-partner-group" aria-labelledby="partner-group-toggle">
 						<div class="sidebar-partners-head">
 							<button class="button quiet" type="button" id="partner-group-toggle" aria-expanded="true" aria-controls="sidebar-partner-list"><span>伙伴</span><svg class="icon" aria-hidden="true"><use href="#icon-chevron"/></svg></button>
@@ -230,19 +245,6 @@
 			</div>
 			<nav class="sidebar-settings" id="sidebar-settings" data-region="settings-nav" aria-label="设置栏目" hidden>
 				<h2>设置</h2>
-				<button type="button" class="button" title="模型与服务商" data-setting="models" aria-controls="model-dialog"><svg class="icon" aria-hidden="true"><use href="#icon-sparkle"/></svg><span>模型与服务商</span></button>
-				<button type="button" class="button" title="用量" data-setting="usage" id="settings-usage" aria-controls="usage-settings"><svg class="icon" aria-hidden="true"><use href="#icon-chart"/></svg><span>用量</span></button>
-				<button type="button" class="button" title="外观" data-setting="appearance" id="settings-appearance" aria-controls="appearance-page"><svg class="icon" aria-hidden="true"><use href="#icon-settings"/></svg><span>外观</span></button>
-				<button type="button" class="button" title="全局指令" data-setting="instructions" id="settings-instructions" aria-controls="instructions-dialog"><svg class="icon" aria-hidden="true"><use href="#icon-checklist"/></svg><span>全局指令</span></button>
-				<button type="button" class="button" title="记忆" data-setting="memory" id="settings-memory" aria-controls="memory-settings"><svg class="icon" aria-hidden="true"><use href="#icon-archive"/></svg><span>记忆</span></button>
-				<button type="button" class="button" title="联网" data-setting="web" id="settings-web" aria-controls="web-settings"><svg class="icon" aria-hidden="true"><use href="#icon-globe"/></svg><span>联网</span></button>
-				<button type="button" class="button" title="MCP" data-setting="mcp" id="settings-mcp" aria-controls="mcp-settings"><svg class="icon" aria-hidden="true"><use href="#icon-tool"/></svg><span>MCP</span></button>
-				<button type="button" class="button" title="权限规则" data-setting="permissions" id="settings-permissions" aria-controls="permission-settings"><svg class="icon" aria-hidden="true"><use href="#icon-shield"/></svg><span>权限规则</span></button>
-				<button type="button" class="button" title="推送渠道" data-setting="notify" id="settings-notify" aria-controls="notify-settings"><svg class="icon" aria-hidden="true"><use href="#icon-send"/></svg><span>推送渠道</span></button>
-				<hr>
-				<button type="button" class="button" title="应用更新" data-setting="update" id="settings-update" aria-controls="desktop-update"><svg class="icon" aria-hidden="true"><use href="#icon-up"/></svg><span>应用更新</span></button>
-				<button type="button" class="button" title="诊断" data-setting="diagnostics" id="settings-diagnostics" aria-controls="diagnostics-settings"><svg class="icon" aria-hidden="true"><use href="#icon-report"/></svg><span>诊断</span></button>
-				<button type="button" class="button" title="快捷键" data-setting="shortcuts" id="settings-shortcuts" aria-controls="shortcut-settings"><svg class="icon" aria-hidden="true"><use href="#icon-keyboard"/></svg><span>快捷键</span></button>
 			</nav>
 			<div class="sidebar-footer">
 				<section class="update-reminder" id="update-reminder" aria-labelledby="update-reminder-title" hidden>

@@ -1,0 +1,358 @@
+import assert from "node:assert/strict";
+import { readdirSync, readFileSync } from "node:fs";
+import test from "node:test";
+import { runInNewContext } from "node:vm";
+import { parseHTML } from "linkedom";
+
+const workbench = new URL("../workbench/", import.meta.url);
+const read = (path) => readFileSync(new URL(path, workbench), "utf8");
+const builtins = readdirSync(new URL("ui/plugins/", workbench));
+// 页面脚本在独立上下文里运行，取出的对象先转成本上下文的普通值再比较。
+const plain = (value) => JSON.parse(JSON.stringify(value));
+
+/** 只载入插件内核，用假的本机存储。@param {Record<string, string>} [stored] 已存内容 @returns {object} 内核、存储与告警 */
+function kernel(stored = {}) {
+	const store = new Map(Object.entries(stored));
+	const warnings = [];
+	const window = {
+		localStorage: {
+			getItem: (key) => store.get(key) ?? null,
+			setItem: (key, value) => store.set(key, String(value)),
+			removeItem: (key) => store.delete(key),
+		},
+		addEventListener() {},
+		flowerTheme: { register: () => () => {} },
+	};
+	runInNewContext(read("ui/kernel/plugins.js"), {
+		window,
+		console: { warn: (...args) => warnings.push(args.map(String).join(" ")) },
+	});
+	return { plugins: window.flowerPlugins, store, warnings };
+}
+
+const core = { state: () => ({}), host: {}, actions: {}, components: {} };
+// renderer.js 顶层的函数与常量（含解构出来的）在经典脚本之间共享，插件直接引用即绕过 ctx。
+const renderer = read("renderer.js");
+const rendererNames = [
+	...[...renderer.matchAll(/^(?:async\s+)?function\s+([\w$]+)|^(?:const|let)\s+([\w$]+)\s*=/gm)].map(
+		(match) => match[1] ?? match[2],
+	),
+	...[...renderer.matchAll(/^(?:const|let)\s*\{([^}]*)\}\s*=/gm)].flatMap(([, list]) =>
+		list.split(",").map((name) => name.split(":").pop().trim()),
+	),
+].filter(Boolean);
+// 内核全局：preload 桥 window.flower，与工作台脚本挂到 window 上的全部名字（window.agentUI、window.flowerUI 等）。
+const kernelGlobals = [
+	...new Set([
+		"flower",
+		...["renderer.js", ...readdirSync(new URL("ui/", workbench), { recursive: true }).map((name) => `ui/${name}`)]
+			.filter((path) => path.endsWith(".js") && !path.startsWith("ui/plugins/"))
+			.flatMap((path) => [...read(path).matchAll(/\bwindow\.([\w$]+)\s*=(?!=)/g)].map((match) => match[1])),
+	]),
+];
+
+/**
+ * 找出插件源码里绕过 ctx 的写法：内核全局（只许 window.flowerPlugins.define）、renderer.js 的顶层名字
+ * （插件自己声明或从 ctx 解构的同名变量除外）。调用、取成员与当回调传递都算引用。
+ * @param {string} source 插件源码 @returns {string[]} 违规处
+ */
+function bypasses(source) {
+	const code = source.replace(/\/\/.*$/gm, "").replace(/`(?:\\.|[^`\\])*`|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g, '""');
+	const found = [];
+	for (const name of kernelGlobals)
+		for (const [text] of code.matchAll(new RegExp(`(?<![.\\w$])(?:window\\.)?${name}(?![\\w$])(?:\\.[\\w$]+)?`, "g")))
+			if (text !== "window.flowerPlugins.define") found.push(text);
+	const declared = new Set([...code.matchAll(/\b(?:const|let|var|function)\s+([\w$]+)/g)].map((match) => match[1]));
+	for (const [, list] of code.matchAll(/\{([^{}]*)\}\s*=\s*ctx\b/g))
+		for (const name of list.split(",")) declared.add(name.split(":").pop().trim());
+	for (const [, list] of code.matchAll(/\(([\w$,\s]*)\)\s*(?:=>|\{)/g))
+		for (const name of list.split(",")) declared.add(name.trim());
+	for (const name of rendererNames)
+		if (!declared.has(name) && new RegExp(`(?<![.\\w$])${name.replaceAll("$", "\\$")}(?![\\w$]|\\s*:)`).test(code))
+			found.push(name);
+	return found;
+}
+
+test("内置插件只经 ctx 使用内核：不碰内核全局与 renderer 内部函数，每个都在页面里按顺序载入", () => {
+	const html = read("index.html");
+	const scripts = [...html.matchAll(/<script src="\.\/([^"]+)"/g)].map((match) => match[1]);
+	const kernelAt = scripts.indexOf("ui/kernel/plugins.js");
+	const managementAt = scripts.indexOf("ui/management.js");
+	const rendererAt = scripts.indexOf("renderer.js");
+	assert.ok(kernelAt >= 0 && kernelAt < managementAt, "内核要在管理页模块之前载入");
+	for (const id of builtins) {
+		const path = `ui/plugins/${id}/plugin.js`;
+		const at = scripts.indexOf(path);
+		assert.ok(at > managementAt && at < rendererAt, `${path} 要在登记入口之后、renderer.js 之前载入`);
+		assert.match(read(path), new RegExp(`id: "${id}"`), `${path} 的插件 id 应与目录同名`);
+		// 插件目录里的每个脚本都查，不只 plugin.js。
+		for (const file of readdirSync(new URL(`ui/plugins/${id}/`, workbench)).filter((name) => name.endsWith(".js")))
+			assert.deepEqual(bypasses(read(`ui/plugins/${id}/${file}`)), [], `ui/plugins/${id}/${file} 绕过 ctx 用了内核内部`);
+	}
+	// 反例：这些写法都要被拦下。
+	for (const [snippet, expected] of [
+		['window.flowerPlugins.emit("navigate");', "window.flowerPlugins.emit"],
+		["ui.selectSession(id);", "ui"],
+		["openModelSettings(button);", "openModelSettings"],
+		["management.show('usage');", "management"],
+		["window.flower.state();", "window.flower.state"],
+		["flowerUI.button('x');", "flowerUI.button"],
+		["agentUI.stepProgress(step);", "agentUI.stepProgress"],
+		["window.agentUI.stepProgress(step);", "window.agentUI.stepProgress"],
+		['flowerPlugins.emit("navigate");', "flowerPlugins.emit"],
+		['ctx.on("state", update);', "update"],
+	])
+		assert.ok(bypasses(snippet).includes(expected), `没拦下：${snippet}`);
+	// 正例：插件自己的同名变量与从 ctx 解构的组件不算。
+	assert.deepEqual(bypasses("const { toast, element } = ctx.components; toast('好'); element('p');"), []);
+	assert.deepEqual(bypasses('window.flowerPlugins.define({ id: "x", apply(ctx) { ctx.state(); } });'), []);
+});
+
+test("激活按顺序，出错的插件回滚已登记的项、不影响其他插件；停用前过离开确认，取消则不停用", async () => {
+	const { plugins, store, warnings } = kernel();
+	const log = [];
+	plugins.registry("things", (item) => {
+		log.push(`add ${item.id}`);
+		return {
+			dispose: () => log.push(`dispose ${item.id}`),
+			release: async () => item.release?.() ?? true,
+		};
+	});
+	let leave = false;
+	plugins.define({
+		id: "late",
+		name: "后激活",
+		order: 20,
+		apply(ctx) {
+			ctx.things.add({ id: "late-a", release: () => leave });
+			ctx.things.add({ id: "late-b" });
+			ctx.on("state", (value) => log.push(`state ${value}`));
+		},
+	});
+	plugins.define({
+		id: "broken",
+		name: "坏插件",
+		order: 10,
+		apply(ctx) {
+			ctx.things.add({ id: "broken-a" });
+			throw new Error("初始化失败");
+		},
+	});
+	plugins.define({ id: "base", name: "基础", basic: true, order: 5, apply: (ctx) => ctx.things.add({ id: "base-a" }) });
+	assert.throws(() => plugins.define({ id: "base", name: "重复", apply() {} }), /已定义/);
+	assert.throws(() => plugins.define({ id: "坏", name: "非法", apply() {} }), /插件 id/);
+	plugins.activate(core);
+	assert.deepEqual(log, ["add base-a", "add broken-a", "dispose broken-a", "add late-a", "add late-b"]);
+	assert.match(warnings[0], /坏插件/);
+	assert.deepEqual(plain(plugins.list().map(({ id, enabled, error }) => [id, enabled, error ?? ""])), [
+		["base", true, ""],
+		["broken", true, "初始化失败"],
+		["late", true, ""],
+	]);
+	plugins.emit("state", 1);
+	// 离开确认返回假（如有未保存的修改且用户取消）：不停用，登记项原样保留。
+	assert.equal(await plugins.setEnabled("late", false), false);
+	assert.equal(store.has("flower.desktop.plugins.v1"), false);
+	leave = true;
+	assert.equal(await plugins.setEnabled("late", false), true);
+	assert.deepEqual(log.slice(-2), ["dispose late-b", "dispose late-a"]);
+	plugins.emit("state", 2);
+	assert.equal(log.includes("state 2"), false, "停用后监听随作用域释放");
+	assert.deepEqual(JSON.parse(store.get("flower.desktop.plugins.v1")), { disabled: ["late"] });
+	// 下次启动直接按这时的记录：停用的插件不激活，基础插件照常激活。
+	const next = kernel(Object.fromEntries(store));
+	const started = [];
+	next.plugins.define({ id: "late", name: "后激活", apply: () => started.push("late") });
+	next.plugins.define({ id: "base", name: "基础", basic: true, apply: () => started.push("base") });
+	next.plugins.activate(core);
+	assert.deepEqual(started, ["base"]);
+	assert.equal(await plugins.setEnabled("base", false), false, "基础插件不能停用");
+	// 重新启用：重新激活，监听只有一份。
+	assert.equal(await plugins.setEnabled("late", true), true);
+	plugins.emit("state", 3);
+	assert.equal(log.filter((line) => line === "state 3").length, 1);
+
+	// 启用时激活失败：保持停用，列表里留下失败原因。
+	let fail = true;
+	plugins.define({
+		id: "flaky",
+		name: "时好时坏",
+		apply() {
+			if (fail) throw new Error("还没修好");
+		},
+	});
+	assert.equal(await plugins.setEnabled("flaky", false), true);
+	assert.equal(await plugins.setEnabled("flaky", true), false);
+	const flaky = plugins.list().find(({ id }) => id === "flaky");
+	assert.deepEqual([flaky.enabled, flaky.error], [false, "还没修好"]);
+	fail = false;
+	assert.equal(await plugins.setEnabled("flaky", true), true);
+});
+
+test("监听出错只记告警；插件存储带前缀；内核启动后才登记入口会报错", () => {
+	const { plugins, store, warnings } = kernel();
+	const seen = [];
+	plugins.define({
+		id: "store",
+		name: "存储",
+		apply(ctx) {
+			ctx.on("push", () => {
+				throw new Error("坏监听");
+			});
+			ctx.on("push", (message) => seen.push(message.kind));
+			ctx.storage.set("count", { value: 2 });
+			seen.push(ctx.storage.get("count").value);
+		},
+	});
+	plugins.activate(core);
+	plugins.emit("push", { kind: "notice" });
+	assert.deepEqual(seen, [2, "notice"]);
+	assert.match(warnings.at(-1), /push/);
+	assert.equal(store.get("flower.plugin.store.count"), '{"value":2}');
+	assert.throws(() => plugins.registry("late", () => ({ dispose() {} })), /激活前/);
+});
+
+/** 用真实页面结构载入管理页模块与内置插件。@returns {object} 页面、内核与管理页入口 */
+function workbenchPage() {
+	const { window, document } = parseHTML(read("index.html"));
+	const store = new Map();
+	window.localStorage = {
+		getItem: (key) => store.get(key) ?? null,
+		setItem: (key, value) => store.set(key, String(value)),
+		removeItem: (key) => store.delete(key),
+	};
+	window.flowerTheme = { register: () => () => {} };
+	// linkedom 不认 :popover-open，测试里没有打开的弹层。
+	const query = document.querySelectorAll.bind(document);
+	document.querySelectorAll = (selector) => (selector === ":popover-open" ? [] : query(selector));
+	const scope = { window, document, CustomEvent: window.CustomEvent, Event: window.Event, console };
+	for (const path of [
+		"ui/foundation.js",
+		"ui/kernel/plugins.js",
+		"ui/management.js",
+		...builtins.map((id) => `ui/plugins/${id}/plugin.js`),
+	])
+		runInNewContext(read(path), scope);
+	const { flowerPlugins: plugins, flowerUI } = window;
+	plugins.activate({
+		...core,
+		components: { element: flowerUI.element, toggle: flowerUI.toggle, icon: flowerUI.icon, button: flowerUI.button },
+	});
+	return { window, document, plugins, management: window.flowerManagement };
+}
+
+test("设置导航、整页与侧栏入口由登记生成：顺序、分组、沿用的 ID；停用后入口消失、页面留在原处", async () => {
+	const { document, plugins, management } = workbenchPage();
+	const nav = () =>
+		[...document.querySelectorAll("#sidebar-settings > [data-setting], #sidebar-settings > hr")].map((node) =>
+			node.localName === "hr" ? "—" : node.dataset.setting,
+		);
+	assert.deepEqual(nav(), [
+		"models",
+		"usage",
+		"appearance",
+		"instructions",
+		"memory",
+		"web",
+		"mcp",
+		"permissions",
+		"notify",
+		"—",
+		"update",
+		"diagnostics",
+		"shortcuts",
+		"plugins",
+	]);
+	// 旧脚本用的 ID 不变；页面里已有 settings-models（模型列表）时导航按钮不抢这个 ID。
+	assert.equal(document.getElementById("settings-appearance").dataset.setting, "appearance");
+	assert.equal(document.getElementById("settings-models").localName, "ul");
+	assert.equal(document.getElementById("settings-usage").getAttribute("aria-controls"), "usage-settings");
+	assert.deepEqual(
+		[...document.querySelectorAll(".sidebar-workflows > button")].map((node) => node.id),
+		["sidebar-automation", "sidebar-extensions"],
+	);
+	assert.equal(await management.show("usage"), true);
+	assert.equal(document.getElementById("usage-settings").hidden, false);
+	assert.equal(document.getElementById("settings-usage").getAttribute("aria-current"), "page");
+	assert.equal(await management.show("automation"), true);
+	assert.equal(document.getElementById("sidebar-automation").getAttribute("aria-current"), "page");
+	assert.equal(document.getElementById("usage-settings").hidden, true);
+
+	// 「插件」页列出全部插件，基础插件的开关不可用。
+	await management.show("plugins");
+	const row = (id) => document.querySelector(`[data-plugin="${id}"]`);
+	assert.equal(row("models").querySelector(".switch").disabled, true);
+	assert.match(row("models").textContent, /基础功能/);
+	assert.equal(await plugins.setEnabled("usage", false), true);
+	assert.equal(document.getElementById("settings-usage"), null);
+	assert.equal(await management.show("usage"), false);
+	// 页面元素留在原处并隐藏，旧模块按 ID 写入不出错。
+	assert.equal(document.getElementById("usage-settings").hidden, true);
+	assert.match(row("usage").textContent, /已停用/);
+	assert.equal(row("usage").querySelector(".switch").getAttribute("aria-checked"), "false");
+	assert.equal(await plugins.setEnabled("usage", true), true);
+	assert.equal(nav()[1], "usage");
+	assert.equal(await management.show("usage"), true);
+});
+
+test("挂载或销毁出错时登记清理干净；离开确认期间目标页面被停用时留在原页", async () => {
+	const { document, plugins, management } = workbenchPage();
+	const containers = () => document.querySelectorAll('[id^="plugin-page-"]').length;
+	const before = containers();
+	plugins.define({
+		id: "qa-mount",
+		name: "挂载失败",
+		apply: (ctx) =>
+			ctx.settings.add({
+				id: "qa-mount",
+				title: "挂载失败",
+				mount() {
+					throw new Error("挂载失败");
+				},
+			}),
+	});
+	assert.equal(containers(), before);
+	assert.equal(document.querySelector('[data-setting="qa-mount"]'), null);
+	plugins.define({
+		id: "qa-dispose",
+		name: "销毁失败",
+		apply: (ctx) =>
+			ctx.settings.add({
+				id: "qa-dispose",
+				title: "销毁失败",
+				mount: () => ({
+					dispose() {
+						throw new Error("销毁失败");
+					},
+				}),
+			}),
+	});
+	assert.ok(document.querySelector('[data-setting="qa-dispose"]'));
+	assert.equal(await plugins.setEnabled("qa-dispose", false), true);
+	assert.equal(document.querySelector('[data-setting="qa-dispose"]'), null);
+	assert.equal(containers(), before);
+
+	// 当前页有未保存的修改，切去「用量」的确认框还开着时「用量」被停用：确认后留在原页，管理页照常可离开。
+	let answer;
+	management.useConfirm(
+		() =>
+			new Promise((resolve) => {
+				answer = resolve;
+			}),
+	);
+	plugins.define({
+		id: "qa-dirty",
+		name: "有改动",
+		apply: (ctx) => ctx.settings.add({ id: "qa-dirty", title: "有改动", mount: () => ({ dirty: () => true }) }),
+	});
+	assert.equal(await management.show("qa-dirty"), true);
+	const moving = management.show("usage");
+	assert.equal(await plugins.setEnabled("usage", false), true);
+	answer(true);
+	assert.equal(await moving, false);
+	assert.equal(management.current(), "qa-dirty");
+	assert.equal(document.getElementById("plugin-page-qa-dirty").hidden, false);
+	management.useConfirm(async () => true);
+	assert.equal(await management.leave(false), true);
+	assert.equal(management.current(), undefined);
+});

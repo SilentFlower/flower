@@ -146,3 +146,14 @@
 - 侧栏换边：`@container style(--layout-sidebar-side: right)` 分别写在 `style.css`、`workspace-panel.css`、`management.css` 末尾（覆盖各自文件里的原规则）。标题栏占满第一行、侧栏从第二行开始，避开 Windows 右上角的系统按钮；右栏停靠左右仍相对聊天区，放大时让出侧栏；拖宽改按面板自身边缘计算，不再假定面板贴窗口右缘。守卫测试把 `style(--x:` 也算作消费点。
 - 图标校验用元素白名单（svg、g、path 等纯图形元素），拒绝事件属性、`style` 属性与非 `#` 开头的链接，要求声明 SVG 命名空间与 `viewBox`；图标根元素的绘制属性搬到替换后的 `<g>` 上。
 - 外观页暂不加皮肤选择（内置只有 Flower），第 ④ 步随示例皮肤一起加。
+
+### 第 ② 步拆为 2a（内核与设置、整页、侧栏入口）、2b（右栏页签）、2c（输入框、视图替换、悬浮层）
+
+- 2a 已做：`ui/kernel/plugins.js`（`define`、`registry`、`activate`、`setEnabled`、`list`、`emit`），`renderer.js` 在首个状态推送前激活；`management.js` 提供 `settings`、`pages`、`sidebar` 三个登记入口，设置导航与侧栏工具入口由登记生成（`index.html` 只留容器）；17 个内置插件（12 个设置页、4 个整页其中自动化与技能带侧栏入口、新增「插件」页）；停用状态 `flower.desktop.plugins.v1`；守卫与内核测试 `testing/ui-plugins.test.mjs`，实机 `testing/verify-ui-plugins-windows.mjs`。
+- 与 3.5–3.6 的差异：
+  - `mount(el)` 可交回 `{ element }` 沿用页面里已有的静态页面（内置页面），不把旧结构搬进新容器；进出页面仍用页面上的 `managemententer`/`managementleave` 事件，不另设钩子。
+  - 停用内置设置页、整页：撤掉入口与登记，页面隐藏但元素留在原处。旧模块仍按 ID 写入自己的页面，不会因元素不在而报错；登记项自带 `sync(state)` 取代直写静态节点，等页面逐个迁入插件目录时再做。
+  - 设置导航按钮沿用 `settings-<id>` 的 ID；页面里已有同名元素（模型列表 `settings-models`）时不设 ID，以 `data-setting` 定位。
+  - `ctx` 在 2a 有：`id`、`state()`、`host`、`actions`（`openSession`、`newSession`、`openSettings`、`openPage`）、`components`（`element`、`button`、`icon`、`toggle`、`confirm`、`choose`、`toast`）、`storage`、`on`、`theme.register`、`plugins`（列出与启用、停用，供「插件」页用）与三个登记入口。`openPanel` 随 2b，`submit`、`cancelRun`、`ctx.icons.replace`、`composer`、`views`、`overlay` 随 2c。
+  - 事件：`state`（每次 `update()` 末尾）、`session`（选中会话变化）、`push`（每条推送）、`theme`（`flower-theme`）、`navigate`（管理页切换）、`plugins`（插件列表变化）。`apply` 只支持同步。
+  - 守卫测试禁止内置插件引用 `window.flower*`（`flowerPlugins` 除外）、`flowerUI` 等内核全局与 `management.`、`goToConversation` 等 `renderer.js` 内部名，并检查载入顺序在登记入口之后、`renderer.js` 之前。

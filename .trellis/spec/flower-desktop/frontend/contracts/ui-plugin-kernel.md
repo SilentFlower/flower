@@ -1,0 +1,49 @@
+# 渲染层插件内核与登记入口
+
+## Scenario: 内置与外部插件经 ctx 登记界面入口
+
+### 1. Scope / Trigger
+
+- 触发：改动 `ui/kernel/plugins.js`、`ui/management.js` 的登记入口、`ui/plugins/*/plugin.js`、`renderer.js` 里激活插件与发事件的位置，或新增设置栏目、整页、侧栏工具入口。
+- 为什么要 code-spec：设置导航、整页与侧栏入口不再写在 `index.html`，而由插件登记生成；内置功能与外部插件走同一套接口，停用、出错隔离与离开确认都靠内核的作用域管理。决定见任务 `design.md` 第 3.5–3.6 节与第 8 节「第 ② 步」。
+
+### 2. Signatures
+
+```js
+flowerPlugins.define({ id, name, basic?, order?, apply(ctx) })   // 内置插件在 ui/plugins/<id>/plugin.js 里调用，元数据只写这一份
+flowerPlugins.registry(name, (item, plugin) => ({ dispose(), release?() → Promise<boolean> }))  // 内核模块在激活前提供
+flowerPlugins.activate(kernel); flowerPlugins.setEnabled(id, enabled) → Promise<boolean>; flowerPlugins.list(); flowerPlugins.emit(event, payload)
+ctx.settings.add({ id, title, icon, group: "main"|"system", order, mount(pane) → { element?, dirty?(), dispose?() } })
+ctx.pages.add({ id, title, mount(pane) → { element?, dirty?(), dispose?() } })
+ctx.sidebar.add({ id, title, icon, order, page? | onClick? })
+ctx.on("state"|"session"|"push"|"theme"|"navigate"|"plugins", fn); ctx.storage.get/set/remove; ctx.actions; ctx.components; ctx.theme.register
+```
+
+### 3. Contracts
+
+- 激活：`renderer.js` 建好内核动作后、首个状态推送前调用 `activate`，按 `order` 依次 `apply`；`apply` 只支持同步。单个插件抛错时回滚它已登记的项、记入 `list()` 的 `error`，其余插件照常。内核启动后再调用 `registry` 报错。
+- 作用域：`ctx` 上的登记与监听都记在插件作用域里，停用时先逐项过 `release()`（设置页、整页正在显示时走管理页的离开确认），任一项返回假即不停用；确认后逆序 `dispose`。重新启用即重新 `apply`，监听只有一份；启用时激活失败则保持停用，`setEnabled` 返回 `false`。
+- 登记项清理不靠插件配合：`mount` 抛错时内核收回空容器；插件的 `dispose` 抛错时，内核负责的容器、导航按钮照常移除。
+- 停用状态存 `localStorage["flower.desktop.plugins.v1"]` 的 `disabled`；`basic` 插件不能停用，也不受该记录影响。基础插件：模型与服务商、外观、插件三个设置页，自动化、技能与扩展、伙伴、群聊四个整页（背后有仍在运行的能力或是默认页）。
+- 设置导航按 `group`（主栏目在前、系统栏目在分隔线后）与 `order` 排列，按钮带 `data-setting`，ID 为 `settings-<id>`（页面里已有同名元素时不设）；侧栏工具入口 ID 为 `sidebar-<id>`，指向整页的随页面切换标 `aria-current`。
+- 内置页面以 `mount` 交回页面里已有的静态元素；停用后入口与登记撤掉、页面隐藏，元素留在原处（旧模块仍按 ID 写入）。导航按钮等由登记生成的元素可能尚未生成或已移除，旧模块要按 ID 现取并容忍为空，不能在载入时缓存。
+- `management.show` 与 `openSettings`/`openPage` 指向未登记的页面时返回 `false`；离开确认结束后再核对一次目标，期间被停用就留在原页。访问历史的前进后退先用 `management.has` 判断，指向已停用页面的历史项直接去掉，不切换会话。
+- 内置插件只经 `ctx` 使用内核：不引用内核全局（preload 桥 `flower` 与工作台脚本挂到 `window` 上的全部名字，只许 `window.flowerPlugins.define`），也不引用 `renderer.js` 的顶层函数与常量（调用、取成员、当回调传都算）；守卫扫描插件目录下全部脚本。载入顺序在登记入口（`management.js`）之后、`renderer.js` 之前。
+
+### 4. Validation & Error Matrix
+
+| 情形 | 结果 |
+| --- | --- |
+| 插件 id 不合规、重复定义、缺 `apply` | `define` 抛错 |
+| `apply` 抛错 | 回滚该插件的登记项，「插件」页显示「加载失败：原因」，其余插件照常 |
+| 登记的页面 id 重复或不合规 | 该次登记抛错，按上一行回滚整个插件 |
+| 停用时目标页面有未保存的修改且用户取消 | `setEnabled` 返回 `false`，插件保持启用 |
+| 重新启用时 `apply` 仍抛错 | `setEnabled` 返回 `false`，保持停用，「插件」页提示加载失败 |
+| 插件的 `mount` 或 `dispose` 抛错 | 收回容器与导航，错误按插件加载失败或释放告警处理 |
+| 停用状态写不进本机存储 | 告警，只在本次运行内生效 |
+| 单个监听抛错 | 告警，不影响其他监听与内核 |
+
+### 5. Tests Required
+
+- `testing/ui-plugins.test.mjs`：内置插件守卫与载入顺序；激活顺序、出错回滚、离开确认取消、停用释放与持久化、重新启用不重复监听、下次启动不激活已停用的；监听出错隔离与存储前缀；在真实页面结构上核对设置导航顺序与分组、沿用的 ID、侧栏入口、停用后入口消失而页面留在原处、重新启用回到原位。
+- `testing/verify-ui-plugins-windows.mjs`：测试插件经初始化脚本定义，实机验登记、状态事件、出错标红、离开确认、停用内置页面后状态推送不报错、停用跨重启保持与重新启用。

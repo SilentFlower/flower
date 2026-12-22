@@ -35,6 +35,7 @@
 | [会话标题、全局指令与统一扩展目录](./session-titles-and-instructions.md) | 会话自动标题与 AI 重命名、全局指令与 FLOWER.md、主区工具与统一技能扩展目录 |
 | [设置与管理页交互](./settings-and-management.md) | 模型库增删、`flowerManagement` 离开确认、即改即存与 Ctrl+K |
 | [界面变量、区域标记、公共样式与主题服务](./ui-tokens-and-markers.md) | 皮肤可覆盖的公开变量与区域、部件标记清单，写死值守卫，危险样式与菜单统一外观；皮肤登记、层叠与快照回落，窗口底色同步，侧栏换边 |
+| [渲染层插件内核与登记入口](./ui-plugin-kernel.md) | 插件定义与激活、出错隔离、作用域与停用确认，设置栏目、整页与侧栏入口由登记生成，内置插件守卫 |
 | [侧栏入口、工作区分组与首页标签](./sidebar-home-and-workspaces.md) | 常驻搜索筛选、`sessionList` 折叠、`carryPrompt` 与无工作区先选再发 |
 | [侧栏会话时间、归档与免打扰](./sidebar-time-archive-dnd.md) | `createdAt`/`activeAt` 日期分组、归档与撤销、免打扰提醒策略 |
 | [目录型技能、范围同步与「/」菜单](./skills-and-slash-menu.md) | 个人/工作区/伙伴目录型技能、覆盖优先级、导入导出与「/」菜单 |

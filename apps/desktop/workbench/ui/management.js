@@ -7,37 +7,13 @@
 	const sidebarSettings = by("sidebar-settings");
 	const top = root.querySelector(".management-top");
 	const closeButton = by("settings-close-dialog");
+	const workflows = workbench.querySelector(".sidebar-workflows");
 	window.flowerUI.softScroll(root);
-	const panes = {
-		models: by("model-dialog"),
-		usage: by("usage-settings"),
-		appearance: by("appearance-page"),
-		instructions: by("instructions-dialog"),
-		memory: by("memory-settings"),
-		mcp: by("mcp-settings"),
-		permissions: by("permission-settings"),
-		notify: by("notify-settings"),
-		web: by("web-settings"),
-		update: by("desktop-update"),
-		diagnostics: by("diagnostics-settings"),
-		shortcuts: by("shortcut-settings"),
-		automation: by("automation-settings"),
-		extensions: by("extension-settings"),
-		partners: by("partner-settings"),
-		groups: by("group-settings"),
-	};
-	const settingsTabs = [...sidebarSettings.querySelectorAll("[data-setting]")];
-	const primaryNav = {
-		automation: by("sidebar-automation"),
-		extensions: by("sidebar-extensions"),
-	};
-	const names = {
-		...Object.fromEntries(settingsTabs.map((tab) => [tab.dataset.setting, tab.textContent.trim()])),
-		automation: "自动化",
-		extensions: "技能与扩展",
-		partners: "伙伴",
-		groups: "群聊",
-	};
+	// 设置栏目与整页都由插件登记：页面键 → { pane, title, kind: "settings"|"page" }；设置栏目另有侧栏导航按钮。
+	const pages = new Map();
+	const settingsTabs = [];
+	// 侧栏工具入口：{ id, order, button, page? }，指向整页的入口随页面切换标出当前项。
+	const primaryNav = [];
 	// 各页面登记的「有未保存修改」判断；离开前任一为真则先确认。
 	const guards = new Map();
 	let active;
@@ -47,16 +23,17 @@
 	let discarded = false;
 
 	function updateNavigation(section) {
-		const tab = settingsTabs.find(({ dataset }) => dataset.setting === section);
-		settings.hidden = !tab;
-		for (const control of settingsTabs) control.setAttribute("aria-current", control === tab ? "page" : "false");
-		by("theme-open").setAttribute("aria-current", tab ? "page" : "false");
-		for (const [key, control] of Object.entries(primaryNav))
-			control.setAttribute("aria-current", key === section ? "page" : "false");
+		const settingsPage = pages.get(section)?.kind === "settings";
+		settings.hidden = !settingsPage;
+		for (const { id, button } of settingsTabs)
+			button.setAttribute("aria-current", settingsPage && id === section ? "page" : "false");
+		by("theme-open").setAttribute("aria-current", settingsPage ? "page" : "false");
+		for (const { page, button } of primaryNav)
+			button.setAttribute("aria-current", page && page === section ? "page" : "false");
 	}
 
 	function notify(type, view) {
-		panes[view]?.dispatchEvent(new CustomEvent(type, { detail: view }));
+		pages.get(view)?.pane.dispatchEvent(new CustomEvent(type, { detail: view }));
 	}
 
 	function setActive() {
@@ -64,7 +41,7 @@
 		if (active) workbench.dataset.management = active;
 		else delete workbench.dataset.management;
 		// 设置栏目时侧栏换成设置栏目，返回按钮随之移到侧栏顶部；自动化与技能页仍用会话侧栏。
-		const kind = !active ? "" : settingsTabs.some(({ dataset }) => dataset.setting === active) ? "settings" : "page";
+		const kind = active ? pages.get(active).kind : "";
 		if (kind) workbench.dataset.managementKind = kind;
 		else delete workbench.dataset.managementKind;
 		sidebarSettings.hidden = kind !== "settings";
@@ -72,6 +49,7 @@
 		else top.prepend(closeButton);
 		conversation.hidden = Boolean(active);
 		workbench.dispatchEvent(new CustomEvent("managementchange", { detail: active }));
+		window.flowerPlugins.emit("navigate", active);
 		updateNavigation(active);
 	}
 
@@ -91,7 +69,7 @@
 	 */
 	async function release(step) {
 		if (needsAsk()) {
-			discarded = await ask("放弃未保存的修改？", `「${names[active]}」里的修改还没有保存。`, "放弃");
+			discarded = await ask("放弃未保存的修改？", `「${pages.get(active).title}」里的修改还没有保存。`, "放弃");
 			if (!discarded) return false;
 		}
 		try {
@@ -117,11 +95,11 @@
 		if (!active) opener = trigger;
 		else {
 			notify("managementleave", active);
-			panes[active].hidden = true;
+			pages.get(active).pane.hidden = true;
 		}
 		for (const popover of document.querySelectorAll(":popover-open")) popover.hidePopover();
 		active = section;
-		const pane = panes[section];
+		const { pane } = pages.get(section);
 		pane.hidden = false;
 		setActive();
 		root.scrollTop = 0;
@@ -131,7 +109,7 @@
 
 	function exit(restore) {
 		notify("managementleave", active);
-		panes[active].hidden = true;
+		pages.get(active).pane.hidden = true;
 		active = undefined;
 		setActive();
 		if (restore) {
@@ -143,9 +121,15 @@
 
 	/** 打开主区管理页面，保留第一次进入时的工作台焦点。@param {string} section 目标页面或设置栏目 @param {HTMLElement} trigger 入口 @returns {Promise<boolean>} 是否已切换到目标页面 */
 	function show(section, trigger = document.activeElement) {
-		if (!Object.hasOwn(panes, section)) return Promise.resolve(false);
+		if (!pages.has(section)) return Promise.resolve(false);
 		if (active === section) return Promise.resolve(true);
-		return transition(() => enter(section, trigger));
+		let entered = false;
+		// 离开确认期间目标页面可能被停用：确认后再核对一次，目标已不在就留在原页。
+		return transition(() => {
+			if (!pages.has(section)) return;
+			enter(section, trigger);
+			entered = true;
+		}).then((done) => done && entered);
 	}
 
 	/** 返回原工作台，按需交由调用者移动焦点。@param {boolean} restore 是否恢复入口焦点 @returns {Promise<boolean>} 是否已离开 */
@@ -198,8 +182,127 @@
 		);
 	}
 
-	for (const tab of settingsTabs) tab.onclick = () => void show(tab.dataset.setting, tab);
-	for (const [key, control] of Object.entries(primaryNav)) control.onclick = () => void show(key, control);
+	/** 按分组与顺序重排设置导航：主栏目在前，系统栏目在分隔线之后。 */
+	function renderSettingsNav() {
+		for (const node of sidebarSettings.querySelectorAll("[data-setting], hr")) node.remove();
+		const sorted = [...settingsTabs].sort((a, b) =>
+			a.group === b.group ? a.order - b.order : a.group === "main" ? -1 : 1,
+		);
+		const nodes = sorted.flatMap((tab, index) =>
+			index && tab.group !== sorted[index - 1].group ? [document.createElement("hr"), tab.button] : [tab.button],
+		);
+		sidebarSettings.append(...nodes);
+	}
+
+	function renderWorkflows() {
+		workflows.replaceChildren(...primaryNav.sort((a, b) => a.order - b.order).map(({ button }) => button));
+	}
+
+	function navButton(title, icon) {
+		const button = window.flowerUI.element("button", "button");
+		button.type = "button";
+		button.title = title;
+		button.append(window.flowerUI.icon(icon), window.flowerUI.element("span", "", title));
+		return button;
+	}
+
+	/**
+	 * 登记一个管理页。挂载时可交回自己已有的页面元素（内置页面沿用页面里的静态结构），否则用内核给的空容器。
+	 * 停用后页面隐藏但元素留在原处：旧模块仍按 ID 写入，不会因元素不在而出错。
+	 */
+	function addPage(kind, { id, title, mount }, parent) {
+		if (typeof id !== "string" || !/^[a-z0-9][a-z0-9-]{0,63}$/.test(id))
+			throw new Error("页面 id 只能用小写字母、数字与连字符");
+		if (pages.has(id)) throw new Error(`页面「${id}」已登记`);
+		const container = window.flowerUI.element("section", "management-pane");
+		container.id = `plugin-page-${id}`;
+		container.hidden = true;
+		parent.append(container);
+		let mounted;
+		try {
+			mounted = mount?.(container) ?? {};
+		} catch (error) {
+			// 挂载失败：登记不成立，内核拿不到释放句柄，空容器在这里收回。
+			container.remove();
+			throw error;
+		}
+		const pane = mounted.element ?? container;
+		if (pane !== container) container.remove();
+		pane.hidden = true;
+		pages.set(id, { pane, title: String(title || id), kind });
+		if (mounted.dirty) guard(id, mounted.dirty);
+		return {
+			pane,
+			release: () => (active === id ? leave(false) : Promise.resolve(true)),
+			dispose() {
+				if (active === id) exit(false);
+				pages.delete(id);
+				const checks = guards.get(id)?.filter((check) => check !== mounted.dirty);
+				if (checks) guards.set(id, checks);
+				// 插件自己的清理出错时，内核负责的容器回收照常做完，错误交给内核记告警。
+				try {
+					mounted.dispose?.();
+				} finally {
+					if (pane === container) container.remove();
+					else pane.hidden = true;
+				}
+			},
+		};
+	}
+
+	window.flowerPlugins.registry("settings", (item) => {
+		const page = addPage("settings", item, settings.querySelector(".settings-content"));
+		const button = navButton(String(item.title || item.id), item.icon ?? "settings");
+		button.dataset.setting = item.id;
+		// 沿用 settings-<id> 的 ID；页面里已有同名元素（如模型列表 settings-models）时不设。
+		if (!by(`settings-${item.id}`)) button.id = `settings-${item.id}`;
+		button.setAttribute("aria-controls", page.pane.id);
+		button.onclick = () => void show(item.id, button);
+		const tab = {
+			id: item.id,
+			button,
+			group: item.group === "system" ? "system" : "main",
+			order: Number(item.order) || 0,
+		};
+		settingsTabs.push(tab);
+		renderSettingsNav();
+		return {
+			release: page.release,
+			dispose() {
+				try {
+					page.dispose();
+				} finally {
+					settingsTabs.splice(settingsTabs.indexOf(tab), 1);
+					button.remove();
+					renderSettingsNav();
+				}
+			},
+		};
+	});
+	window.flowerPlugins.registry("pages", (item) => {
+		const page = addPage("page", item, root.querySelector(".management-inner"));
+		return { release: page.release, dispose: page.dispose };
+	});
+	window.flowerPlugins.registry("sidebar", ({ id, title, icon, order, page, onClick }) => {
+		if (typeof id !== "string" || !/^[a-z0-9][a-z0-9-]{0,63}$/.test(id))
+			throw new Error("侧栏入口 id 只能用小写字母、数字与连字符");
+		const button = navButton(String(title || id), icon ?? "sparkle");
+		button.id = `sidebar-${id}`;
+		button.setAttribute("aria-label", button.title);
+		if (page) button.setAttribute("aria-controls", pages.get(page)?.pane.id ?? "");
+		button.onclick = () => (page ? void show(page, button) : onClick?.(button));
+		const entry = { id, order: Number(order) || 0, button, page };
+		primaryNav.push(entry);
+		renderWorkflows();
+		updateNavigation(active);
+		return {
+			dispose() {
+				primaryNav.splice(primaryNav.indexOf(entry), 1);
+				button.remove();
+			},
+		};
+	});
+
 	closeButton.onclick = () => void leave();
 	function leaveOnEscape(event) {
 		if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;
@@ -219,6 +322,8 @@
 		guard,
 		crumbs,
 		current: () => active,
+		/** 页面是否已登记（停用插件的页面不再登记）。@param {string} section 页面键 @returns {boolean} 是否可打开 */
+		has: (section) => pages.has(section),
 		/** 注入工作台的确认框。@param {(title: string, detail: string, apply: string) => Promise<boolean>} confirm 确认函数 @returns {void} */
 		useConfirm(confirm) {
 			ask = confirm;
