@@ -176,15 +176,8 @@
 	white-space: nowrap;
 }
 
-.group-blocked[hidden],
-.group-stop[hidden] {
+.group-blocked[hidden] {
 	display: none;
-}
-
-.group-stop.button {
-	gap: 6px;
-	min-height: var(--control-m);
-	padding: 3px 12px;
 }
 
 .group-mention-menu {

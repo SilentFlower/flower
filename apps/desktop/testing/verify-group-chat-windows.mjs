@@ -241,13 +241,21 @@ try {
 	assert.equal(await readFile(outside("b.txt"), "utf8"), "x");
 	results.push("测试写工作区外的文件时，审批卡出现在群聊面板里并写明「测试」，批准后写入 b.txt 并回复");
 
-	step("五、停止：测试等审批时点「停止」，它标「已停止」，结束行「这一轮已停止」");
+	step("五、停止：测试等审批时点发送键（输入为空时是停止键），它标「已停止」，结束行「这一轮已停止」");
 	script("测试", { toolCall: { name: "write_file", args: { path: outside("c.txt"), content: "x" } } });
 	await sendGroup("@测试 再写一个");
 	await by("write-approval").waitFor();
-	assert(await by("group-stop").isVisible(), "回答中显示「停止」");
+	await page.waitForFunction(() => document.querySelector("#group-send").dataset.state === "stop");
+	assert.equal(await by("group-send").getAttribute("title"), "停止这一轮");
 	assert.match(await by("group-turns").textContent(), /正在说：测试/);
-	await by("group-stop").click();
+	// 空输入回车不停止：发送键仍是停止键，这一轮还在。
+	await by("group-prompt").press("Enter");
+	assert.equal(await by("group-send").getAttribute("data-state"), "stop");
+	// 有字时发送键回到发送（讨论中插话）。
+	await by("group-prompt").fill("补一句");
+	assert.equal(await by("group-send").getAttribute("data-state"), "send");
+	await by("group-prompt").fill("");
+	await by("group-send").click();
 	await roundEnd(4);
 	assert.equal(await page.locator("#group-timeline .group-member").last().locator(".status").textContent(), "已停止");
 	assert.equal(
@@ -256,7 +264,7 @@ try {
 	);
 	await assert.rejects(access(outside("c.txt")));
 	results.push(
-		"等审批时「停止」可见、上方写「正在说：测试」；点停止后测试标「已停止」，结束行「这一轮已停止」，c.txt 没有写入",
+		"等审批时空输入的发送键为停止键（回车不停止、有字时回到发送）、上方写「正在说：测试」；点停止后测试标「已停止」，结束行「这一轮已停止」，c.txt 没有写入",
 	);
 
 	step("六、继续讨论：开一轮开放接话");

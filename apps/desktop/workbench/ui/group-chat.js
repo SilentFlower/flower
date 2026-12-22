@@ -43,7 +43,8 @@
 		const prompt = by("group-prompt");
 		const send = by("group-send");
 		const divide = by("group-divide");
-		const stop = by("group-stop");
+		const stored = window.flowerDrafts;
+		const draftKey = (id) => `group:${id}`;
 		const turns = by("group-turns");
 		const blocked = by("group-blocked");
 		const mention = by("group-mention-menu");
@@ -527,8 +528,10 @@
 			blocked.textContent = reason;
 			prompt.disabled = Boolean(reason);
 			const empty = !prompt.value.trim();
-			send.disabled = !group || submitting || Boolean(reason) || empty;
-			stop.hidden = !group?.running;
+			// 群里进行中且输入为空时发送键是停止键；有字时照常发出（讨论中插话、分工中补充）。
+			const mode = window.agentUI.sendState({ text: prompt.value, running: Boolean(group?.running), busy: false });
+			window.agentUI.paintSend(send, mode, mode === "stop" ? "停止这一轮" : "发送");
+			send.disabled = mode === "stop" ? !group : !group || submitting || Boolean(reason) || empty;
 			const draft = draftPlan();
 			// 「安排分工」：没有进行中的轮次、没有草稿、输入框有字时可用，停用时写明原因。
 			const divideReason = group?.running
@@ -644,6 +647,7 @@
 			pick = 0;
 			showMention();
 			syncComposer();
+			if (group) stored.schedule(draftKey(group.id), prompt.value);
 		});
 		prompt.addEventListener("blur", closeMention);
 		by("group-mention-open").onclick = () => {
@@ -655,15 +659,25 @@
 		};
 		/** 发出输入框的文字：普通发言或安排分工，成功后清空输入框并滚到底。 */
 		async function submit(action, trigger, fallback) {
-			const text = prompt.value.trim();
+			const original = prompt.value;
+			const text = original.trim();
 			if (!group || !text || trigger.disabled) return;
 			submitting = true;
 			syncComposer();
 			const id = group.id;
+			// 受理前这段文字仍记在本群名下，没受理就退出也不丢。
+			stored.save(draftKey(id), original);
 			try {
 				await action(id, text);
-				prompt.value = "";
-				drafts.delete(id);
+				// 发送期间切去别的群时不动那个群的输入框，只清掉原群此后没再改过的草稿。
+				if (group?.id === id && prompt.value === original) prompt.value = "";
+				else if (group?.id !== id && drafts.get(id) === original) drafts.delete(id);
+				// 本机草稿与这个群输入框里现在的文字一致：已清空就删除，发送期间又打的字留着。
+				const left = group?.id === id ? prompt.value : (drafts.get(id) ?? "");
+				if (left.trim()) stored.save(draftKey(id), left);
+				else stored.clear(draftKey(id));
+				// 已切去别的群时不重读原群：重读会顶掉那个群正在进行的读取。
+				if (group?.id !== id) return;
 				await reload(id);
 				render(true);
 			} catch (error) {
@@ -673,15 +687,18 @@
 				syncComposer();
 			}
 		}
-		send.onclick = () => void submit(host.sendGroup, send, "消息没有发出。");
+		send.onclick = () => {
+			if (send.dataset.state !== "stop") void submit(host.sendGroup, send, "消息没有发出。");
+			else if (group) void run(() => host.stopGroup(group.id), "无法停止这一轮。");
+		};
 		divide.onclick = () => void submit(host.divideGroup, divide, "没能交给负责人。");
-		stop.onclick = () => group && void run(() => host.stopGroup(group.id), "无法停止这一轮。");
 		by("group-settings-open").onclick = (event) => group && settings(group.id, event.currentTarget);
 
 		/** 进入或离开群聊：切换主区、移动审批卡与提问卡、保留各群的输入草稿。 */
 		function enter(next) {
 			const previous = group?.id;
 			if (previous) drafts.set(previous, prompt.value);
+			stored.flush();
 			group = next;
 			workbench.dataset.group = String(Boolean(next));
 			pane.hidden = !next;
@@ -698,7 +715,7 @@
 				messages = [];
 				records = new Map();
 				revision = undefined;
-				prompt.value = drafts.get(next.id) ?? "";
+				prompt.value = drafts.get(next.id) ?? stored.get(draftKey(next.id));
 				render();
 				prompt.focus();
 			}

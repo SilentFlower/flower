@@ -608,8 +608,34 @@ window.agentUI = (() => {
 			)
 				return;
 			event.preventDefault();
-			if (!event.repeat && !submit.disabled) submit.click();
+			// 输入为空时回车什么也不做：发送键这时可能是停止键，回车永远不会停止运行。
+			if (!event.repeat && !submit.disabled && input.value.trim()) submit.click();
 		});
+	}
+
+	/**
+	 * 发送键的状态：输入为空且有可停止的运行时是停止；有字时会话忙或队列里还有消息是排队，否则是发送。
+	 * @param {{text: string, running: boolean, busy: boolean}} view 输入框文字、有没有可停止的运行、会话是否忙
+	 * @returns {"stop" | "queue" | "send"} 状态
+	 */
+	function sendState({ text, running, busy }) {
+		if (!text.trim()) return running ? "stop" : "send";
+		return busy ? "queue" : "send";
+	}
+
+	/**
+	 * 按状态更新发送键的 data-state、图标与提示。
+	 * @param {HTMLButtonElement} send 发送键
+	 * @param {"stop" | "queue" | "send"} state 状态
+	 * @param {string} label 提示与无障碍名称
+	 * @returns {void}
+	 */
+	function paintSend(send, state, label) {
+		send.dataset.state = state;
+		send.querySelector("use")?.setAttribute("href", state === "stop" ? "#icon-stop" : "#icon-up");
+		if (send.title === label) return;
+		send.title = label;
+		send.setAttribute("aria-label", label);
 	}
 
 	/**
@@ -2353,6 +2379,8 @@ window.agentUI = (() => {
 		sessionList,
 		workspaceLocation,
 		bindComposer,
+		sendState,
+		paintSend,
 		thread,
 		toolSteps,
 		markReviewed,

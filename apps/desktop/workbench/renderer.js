@@ -12,6 +12,9 @@ let streamFrame = 0;
 // 有请求在等待自动重试时每秒刷新倒计时，没有时停止。
 let retryTicker;
 const drafts = new Map();
+const storedDrafts = window.flowerDrafts;
+// 重启带回的首页与新会话文字：首页与本次新开的新会话都显示它，直到用户在其中一处编辑或发出，之后只归那一处。
+let homeDraft = storedDrafts.get("home");
 const timelines = new Map();
 // 各会话的子代理摘要与各子代理最近一个工具步骤，子会话事件到达时节流刷新。
 const subagentRows = new Map();
@@ -530,6 +533,45 @@ function releaseReplyImages(owner) {
 }
 
 /**
+ * 输入框草稿在本机存储里的身份：首页为 `home`，正式会话与尚未发送的新会话为 `session:<id>`。
+ * @param {string} id 会话 ID，首页为空字符串
+ * @returns {string} 存储身份
+ */
+function draftKey(id) {
+	return id ? `session:${id}` : "home";
+}
+
+/** 是否为首页或尚未发送的新会话。@param {string} id 会话 ID @returns {boolean} 是否 */
+const freshSession = (id) => !id || Boolean(state?.draftIds?.includes(id));
+
+/**
+ * 用户在首页或某个新会话里编辑、发出后，重启带回的文字只归那一处：别处新开的新会话不再显示，首页里没动过的那份也去掉。
+ * @param {string} id 会话 ID
+ * @returns {void}
+ */
+function claimHome(id) {
+	if (!homeDraft) return;
+	for (const [other, text] of drafts)
+		if (other !== id && text === homeDraft && freshSession(other)) drafts.delete(other);
+	if (id) storedDrafts.clear("home");
+	homeDraft = "";
+}
+
+/**
+ * 把某会话输入框的文字记进本机草稿，跨重启保留。新会话的条目标为新会话，下次启动时并入首页。
+ * @param {string} id 会话 ID
+ * @param {string} text 文字
+ * @param {boolean} [later] 是否等输入停顿再写
+ * @returns {void}
+ */
+function keepDraft(id, text, later = false) {
+	if (freshSession(id)) claimHome(id);
+	const fresh = Boolean(id) && freshSession(id);
+	if (later) storedDrafts.schedule(draftKey(id), text, fresh);
+	else storedDrafts.save(draftKey(id), text, fresh);
+}
+
+/**
  * 把未能发出的原话放回某会话的输入框草稿；该会话当前打开时直接填入并聚焦。
  * @param {string} id 会话 ID
  * @param {string} input 原话
@@ -537,6 +579,7 @@ function releaseReplyImages(owner) {
  */
 function restoreDraft(id, input) {
 	drafts.set(id, input);
+	keepDraft(id, input);
 	if (session !== id) return;
 	const prompt = by("prompt");
 	prompt.value = input;
@@ -749,6 +792,7 @@ const thread = agentUI.thread(
 				const { input } = await ui.restoreRequestDraft(selected, id);
 				if (session !== selected) return;
 				prompt.value = input;
+				keepDraft(selected, input);
 				syncSend();
 				prompt.focus();
 				prompt.setSelectionRange(input.length, input.length);
@@ -1036,6 +1080,8 @@ function renderRequests(follow = false) {
 	);
 	revealPending();
 	syncCompact();
+	// 运行开始、结束与等待回答会改变发送键的停止状态。
+	syncSend();
 	if (homeChanged) void refreshContextUsage(true);
 }
 
@@ -1657,6 +1703,7 @@ by("home-suggestions").addEventListener("click", (event) => {
 	if (next.length <= prompt.maxLength) {
 		prompt.value = next;
 		prompt.setSelectionRange(next.length, next.length);
+		keepDraft(session, next, true);
 		syncSend();
 		flowerUI.feedback(by("feedback"), "");
 	} else flowerUI.feedback(by("feedback"), "草稿已达长度上限，无法加入建议。", "error");
@@ -1800,6 +1847,9 @@ function update(next) {
 	// 选中群时会话区按没有选中会话处理，群聊面板盖在会话区上。
 	session = next.group ? "" : next.selected;
 	const transientIds = next.draftIds ?? [];
+	// 新会话转为正式会话：它的草稿不再在下次启动时并入首页。
+	for (const id of previous?.draftIds ?? [])
+		if (next.sessions.some((entry) => entry.id === id)) storedDrafts.adopt(draftKey(id));
 	const accepted = previous?.draft?.id === session && !next.draft && next.sessions.some(({ id }) => id === session);
 	window.flowerImages.setSession(session);
 	const runtimeExited = previous && next.runtimeRevision !== previous.runtimeRevision;
@@ -1822,6 +1872,9 @@ function update(next) {
 				if (i <= visitIndex) visitIndex--;
 			}
 		for (const id of drafts.keys()) if (!live.has(id)) drafts.delete(id);
+		// 删除的会话与丢弃的新会话：草稿一并清掉，不在下次启动时并入首页。
+		for (const id of [...previous.sessions.map((entry) => entry.id), ...(previous.draftIds ?? [])])
+			if (!live.has(id)) storedDrafts.clear(draftKey(id));
 		for (const id of draftSkills.keys()) if (!live.has(id)) draftSkills.delete(id);
 		for (const id of timelines.keys()) if (!live.has(id)) timelines.delete(id);
 	}
@@ -1934,6 +1987,7 @@ function update(next) {
 		const prompt = by("prompt");
 		if (old === "" || transientIds.includes(old) || next.sessions.some((item) => item.id === old))
 			drafts.set(old, prompt.value);
+		storedDrafts.flush();
 		if (old) recentSession = old;
 		const created =
 			session && wasReady && !previous.draftIds?.includes(session) && !previous.sessions.some(({ id }) => id === session);
@@ -1941,13 +1995,15 @@ function update(next) {
 		if ((old === "" || carryPrompt) && created) {
 			drafts.set(session, prompt.value);
 			drafts.delete(old);
+			keepDraft(session, prompt.value);
+			storedDrafts.clear(draftKey(old));
 		}
 		carryPrompt = false;
 		thread.reset(old, session);
 		// 离开期间后台子代理可能已结束，回到会话时刷新卡片。
 		if (subagentRows.has(session)) scheduleSubagents(session);
 		releaseReplyImages(old);
-		prompt.value = drafts.get(session) ?? "";
+		prompt.value = drafts.get(session) ?? (freshSession(session) ? homeDraft : storedDrafts.get(draftKey(session)));
 		renderRequests();
 		if (!moving && !management.current()) prompt.focus();
 	}
@@ -2321,23 +2377,39 @@ by("write-cancel-task").addEventListener(
 				: ui.cancel(session, requestId, runId),
 		),
 );
+/**
+ * 当前会话里可以停止的运行：与回复上的「取消任务」同一条件（排队或运行中、不在等用户回答）；上下文压缩不算。
+ * @returns {object | undefined} 请求记录
+ */
+function cancellableRun() {
+	const question = state?.question?.requestId;
+	return [...(timelines.get(session)?.requests.values() ?? [])].findLast(
+		({ requestId, status }) => (status === "queued" || status === "running") && requestId !== question,
+	);
+}
 function syncSend() {
 	const send = by("send");
+	const text = by("prompt").value;
 	const selected = state?.sessions.find(({ id }) => id === session);
-	const label = !session
-		? "提交任务（先选择工作区）"
-		: model
-			? selected?.busy || state?.queue?.items.length
-				? "加入队列（当前任务结束后发送）"
-				: "提交任务"
-			: state?.modelSettings && !state.modelSettings.keyUnavailable
-				? "提交任务（先选择模型）"
-				: "提交任务（先配置模型）";
-	if (send.title !== label) {
-		send.setAttribute("aria-label", label);
-		send.title = label;
-	}
-	send.disabled = !state?.ready || firstSending.has(session) || effortSaving || !by("prompt").value.trim();
+	const mode = agentUI.sendState({
+		text,
+		running: Boolean(session && cancellableRun()),
+		busy: Boolean(selected?.busy || state?.queue?.items.length),
+	});
+	const label =
+		mode === "stop"
+			? "停止任务"
+			: !session
+				? "提交任务（先选择工作区）"
+				: model
+					? mode === "queue"
+						? "加入队列（当前任务结束后发送）"
+						: "提交任务"
+					: state?.modelSettings && !state.modelSettings.keyUnavailable
+						? "提交任务（先选择模型）"
+						: "提交任务（先配置模型）";
+	agentUI.paintSend(send, mode, label);
+	send.disabled = mode !== "stop" && (!state?.ready || firstSending.has(session) || effortSaving || !text.trim());
 }
 
 /**
@@ -3909,7 +3981,11 @@ by("goal-mode").addEventListener(
 	"click",
 	action(() => ui.setGoalMode(session, !state?.goal?.draft)),
 );
-by("prompt").addEventListener("input", syncSend);
+by("prompt").addEventListener("input", () => {
+	syncSend();
+	// 首个状态推送前还不知道是哪个会话，不记。
+	if (session !== undefined) keepDraft(session, by("prompt").value, true);
+});
 
 /**
  * 把 Main 接受的请求放进时间线：排队的消息由队列栏显示，直接提交的立即出现在会话区。
@@ -3951,6 +4027,8 @@ async function sendPrompt() {
 		else openModelSettings(by("send"), true);
 		return false;
 	}
+	// 受理前这段文字仍记在本会话名下，没受理就退出也不丢。
+	keepDraft(selected, text);
 	const first = state?.draft?.id === selected;
 	if (first) firstSending.add(selected);
 	else prompt.value = "";
@@ -3969,15 +4047,25 @@ async function sendPrompt() {
 			if (session === selected && prompt.value === text) prompt.value = "";
 			else if (session !== selected && drafts.get(selected) === text) drafts.delete(selected);
 		}
+		// 本机草稿与这个会话输入框里现在的文字一致：已清空就删除，发送期间又打的字（哪怕与刚发的相同）留着。
+		const left = session === selected ? prompt.value : (drafts.get(selected) ?? "");
+		if (left.trim()) keepDraft(selected, left);
+		else storedDrafts.clear(draftKey(selected));
 		showAccepted(selected, record);
 		return true;
 	} catch (error) {
-		if (session === selected && !prompt.value) prompt.value = text;
+		if (session === selected && !prompt.value) {
+			prompt.value = text;
+			keepDraft(selected, text);
+		}
 		if (session === selected) {
 			syncSend();
 			throw error;
 		}
-		if (!drafts.get(selected)) drafts.set(selected, text);
+		if (!drafts.get(selected)) {
+			drafts.set(selected, text);
+			keepDraft(selected, text);
+		}
 		return false;
 	} finally {
 		firstSending.delete(selected);
@@ -3986,7 +4074,17 @@ async function sendPrompt() {
 		if (selected === session) syncSend();
 	}
 }
-by("send").addEventListener("click", action(sendPrompt));
+by("send").addEventListener(
+	"click",
+	action(async () => {
+		if (by("send").dataset.state !== "stop") {
+			await sendPrompt();
+			return;
+		}
+		const run = cancellableRun();
+		if (run) await ui.cancel(session, run.requestId, run.runId);
+	}),
+);
 renderRequests();
 syncSend();
 // 内核动作建好后、首个状态推送前激活插件；插件只经 ctx 使用这些能力（目标未登记时 openSettings/openPage 返回 false）。

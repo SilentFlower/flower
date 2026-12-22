@@ -33,6 +33,46 @@ test("空输入框按方向键召回历史输入，越过最新或 Esc 恢复草
 	assert.equal(recall.key("Escape", "第三问，补充", entries), undefined);
 });
 
+test("发送键：空输入且有可停止的运行时是停止，有字时会话忙为排队；回车只发送，空输入回车不会停止", () => {
+	const { sendState, bindComposer } = load("agent.js").agentUI;
+	assert.equal(sendState({ text: "", running: true, busy: true }), "stop");
+	assert.equal(sendState({ text: "  ", running: true, busy: true }), "stop");
+	assert.equal(sendState({ text: "", running: false, busy: true }), "send");
+	assert.equal(sendState({ text: "接着", running: true, busy: true }), "queue");
+	// 取消后暂停的队列：没有运行但队列还有消息，有字时仍入队。
+	assert.equal(sendState({ text: "接着", running: false, busy: true }), "queue");
+	assert.equal(sendState({ text: "你好", running: false, busy: false }), "send");
+
+	const handlers = {};
+	const input = { value: "", addEventListener: (name, callback) => (handlers[name] = callback) };
+	let clicks = 0;
+	const submit = { disabled: false, dataset: { state: "stop" }, click: () => clicks++ };
+	bindComposer(input, submit);
+	const enter = (extra = {}) => {
+		const event = {
+			key: "Enter",
+			keyCode: 13,
+			prevented: false,
+			preventDefault: () => (event.prevented = true),
+			...extra,
+		};
+		handlers.keydown(event);
+		return event;
+	};
+	// 空输入（发送键这时是停止键）回车：不换行也不点发送键。
+	assert.equal(enter().prevented, true);
+	input.value = " \n ";
+	enter();
+	assert.equal(clicks, 0);
+	input.value = "你好";
+	submit.dataset.state = "send";
+	enter();
+	assert.equal(clicks, 1);
+	enter({ repeat: true });
+	enter({ shiftKey: true });
+	assert.equal(clicks, 1);
+});
+
 test("长粘贴按字数、行数与输入框上限转为附件", () => {
 	const { longPaste } = load("attachments.js").flowerAttachments;
 	const field = (value = "", start = value.length, end = start) => ({

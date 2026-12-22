@@ -4,7 +4,7 @@
 
 ### 1. Scope / Trigger
 
-- 触发：改动 `session-queue.mjs`、Main 的 `submit` / `retry-request` / `cancel` / 队列处理器、`onEvent` 中的 `queue.receive`，或渲染层 `agentUI.queueBar`。
+- 触发：改动 `session-queue.mjs`、Main 的 `submit` / `retry-request` / `cancel` / 队列处理器、`onEvent` 中的 `queue.receive`，或渲染层 `agentUI.queueBar`、发送键状态、`ui/drafts.js`。
 - Desktop 不再依赖运行时的 `queued` 记录：同一会话同一时刻最多一条活动请求，其余消息在 Main 排队。
 
 ### 2. Signatures
@@ -24,6 +24,8 @@ steerQueueItem(session, item)       // 不进入 serializeTaskChange，附件读
 ### 3. Contracts
 
 - 分流：会话空闲、队列空且未暂停才直接提交；否则入队（最多 20 条），附件随消息离开草稿，失败放回草稿。暂停中再次发送即恢复，新消息排队尾。
+- 发送键三态（`agentUI.sendState`，主会话与群聊共用）：输入为空且有可停止的运行时为 `data-state="stop"`（主会话的条件同回复上的「取消任务」：排队或运行中、不是在等回答的那一轮，上下文压缩不算；群聊为进行中），点击即取消；有字时会话忙或队列非空（含取消后暂停）为 `queue`，否则 `send`。回车只发送与入队，输入为空时什么也不做，永远不会停止运行。
+- 输入框草稿（`ui/drafts.js`）：`localStorage["flower.desktop.drafts.v1"]` 按身份存文字——首页 `home`、正式会话与未发送的新会话 `session:<id>`（新会话条目带 `fresh`，转为正式会话时 `adopt` 去掉）、群聊 `group:<id>`；启动时把上次留下的 `fresh` 条目与 `home` 合成一条（取最近写的），首页与本次新开的新会话都显示它，直到用户在其中一处编辑或发出，之后别处没动过的副本去掉。输入 400ms 防抖写入，切换与关窗时立即写入；单条 20000 字、最多 200 条，写满时删最旧的重试一次，仍失败只留内存。提交时先把文字记在本会话名下（受理前退出不丢），发送成功后改为与该会话输入框现在的文字一致（已清空即删除，发送期间又打的字留着）；会话删除或新会话丢弃时清掉它的草稿。附件仍由 Main 保存，技能与点名子代理不进草稿。
 - 派发：运行时 `terminal` 事件在 Main 删除活动请求后交给 `queue.receive`，经 `serializeTaskChange` 派发队首。队首发送失败时保留并暂停，发 `{ kind: "notice", tone: "error" }`。
 - 暂停：`cancel` 处理器先同步置 `queuePaused`（保证随后的终态不派发）；工作进程退出 `pauseAll`；启动加载时有队列一律暂停。
 - 编辑暂缓：行内编辑前 `holdQueueItem(item)`，队首正在编辑时不派发；保存（`edit` 内解除）、放弃（`hold(null)`）、切换会话（`selectWorkspaceSession`）或页面 `dom-ready` 时解除并补派发。
@@ -53,6 +55,7 @@ steerQueueItem(session, item)       // 不进入 serializeTaskChange，附件读
 
 - `testing/session-queue.test.mjs`：直接提交与入队、按序派发、暂停与恢复、发送失败暂停、行内编辑保留位置与附件、重排校验、20 条上限、插话送达移出与未送达回队首、编辑暂缓与解除、`pauseAll`。
 - `testing/queue-side-chat.test.mjs`（真实 Main、preload、worker 与回环模型）：插话送达的 `textOffset`、取消后暂停与继续、编辑暂缓后按改后原文发送、重启后队列保留且暂停。
+- `testing/composer.test.mjs`：发送键三态与空输入回车；`testing/drafts.test.mjs`：防抖与立即写入、重启读回、长度与条数上限、新会话条目启动时并入首页、写满回退。Windows：`testing/verify-ui-pass-windows.mjs`（停止、排队、回车不停止、草稿跨重启），`verify-group-chat-windows.mjs`（群聊停止键）。
 
 ---
 
