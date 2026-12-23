@@ -38,3 +38,26 @@
 	display: grid;
 	gap: 8px;
 }
+
+/* 消息编排：回复是一张卡片，底部一行放署名、状态、用量与操作按钮（内置按钮自己靠右）。
+   轮次的 data-status 是公开属性：运行出错的那轮卡片描红边。 */
+.hello-card {
+	display: grid;
+	gap: 9px;
+	min-width: 0;
+	padding: 14px 16px;
+	border: 1px solid var(--line);
+	border-radius: var(--radius-l);
+	background: var(--surface);
+}
+[data-part="turn"][data-status="failed"] .hello-card {
+	border-color: var(--danger);
+}
+.hello-card-foot {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	min-width: 0;
+	padding-top: 9px;
+	border-top: 1px solid var(--line);
+}

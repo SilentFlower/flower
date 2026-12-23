@@ -163,8 +163,16 @@ window.flowerConversationActions = (() => {
 			error?.message?.replace(/^Error invoking remote method '[^']+': Error: /, "") ?? "操作未完成。";
 		softScroll(by("turn-revision-scroll"));
 
+		/**
+		 * 看得见的勾选框：勾选框自己或会话里的外层被隐藏的不算（插件的消息编排没放勾选框时，它连同勾选状态进了隐藏容器）。
+		 * 只看会话里的外层：会话区本身藏起时（如设置页盖住）勾选照旧算数。
+		 * @param {string} selector 勾选框里 input 的选择器 @returns {HTMLInputElement[]} 勾选框
+		 */
+		const choices = (selector) =>
+			[...timeline.querySelectorAll(selector)].filter((entry) => !timeline.contains(entry.closest("[hidden]")));
+
 		function checked() {
-			return [...timeline.querySelectorAll(".tier3-select-message:not([hidden]) input:checked")].map((entry) => ({
+			return choices(".tier3-select-message input:checked").map((entry) => ({
 				requestId: entry.closest("[data-request]").dataset.request,
 				kind: entry.dataset.kind,
 				index: Number(entry.dataset.index),
@@ -196,7 +204,7 @@ window.flowerConversationActions = (() => {
 			try {
 				if (operation === "image") {
 					selectMessages(true);
-					timeline.querySelector(".tier3-select-message:not([hidden]) input")?.focus();
+					choices(".tier3-select-message input")[0]?.focus();
 				} else if (operation === "markdown") {
 					await ui.copySessionMarkdown(session);
 					notify("已复制会话 Markdown。");

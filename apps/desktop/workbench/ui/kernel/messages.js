@@ -1,5 +1,6 @@
 /**
- * 回复扩展点：在主会话助手回复的操作条里加插件按钮（addAction），按语言把回复里的代码块交给插件渲染（addBlock）。
+ * 回复扩展点：在主会话助手回复的操作条里加插件按钮（addAction），按语言把回复里的代码块交给插件渲染（addBlock），
+ * 重新编排提问气泡与回复卡片的内容（layout）。
  * 只在主会话开启：消息视图收到 extensions 时才读这里的登记，群聊、侧边追问与导出不受影响。
  * 登记变化时推进版本并通知消息视图重画（与 views.js 的逐项视图相同）；同一插件激活时的多次登记合并成一次通知，
  * 免得长会话里每登记一项就把全部回复重画一遍。
@@ -7,14 +8,15 @@
 (() => {
 	const actions = [];
 	const blocks = [];
+	const layouts = [];
 	const watchers = new Set();
-	const versions = { actions: 0, blocks: 0 };
+	const versions = { actions: 0, blocks: 0, layouts: 0 };
 	const valid = (id) => typeof id === "string" && /^[a-z0-9][a-z0-9-]{0,63}$/.test(id);
 	// 代码块语言即围栏后的第一个词，按小写比较；允许 c++、c#、objective-c 一类的写法。
 	const language = /^[a-z0-9][a-z0-9_+#.-]{0,39}$/;
 	let pending = false;
 
-	/** 登记变化：推进版本，本轮同步代码跑完后统一通知消息视图。@param {"actions" | "blocks"} kind 哪类登记 @returns {void} */
+	/** 登记变化：推进版本，本轮同步代码跑完后统一通知消息视图。@param {"actions" | "blocks" | "layouts"} kind 哪类登记 @returns {void} */
 	function changed(kind) {
 		versions[kind]++;
 		if (pending) return;
@@ -29,6 +31,63 @@
 				}
 			}
 		});
+	}
+
+	/**
+	 * 按登记的消息编排重排一条提问或回复的内容：每次先按内置的父子关系与顺序放回全部零件（插件塞进零件里的东西一并清掉），
+	 * 再从最后登记的往前试，第一个渲染成功的生效；抛错的撤掉它放的东西再试下一个，都不行就是内置版式。
+	 * 零件始终在容器里：插件的版式放进容器里的外壳，没放的零件进容器里的隐藏容器，元素都在、照常更新。
+	 * @param {"prompt" | "reply"} kind 提问还是回复
+	 * @param {HTMLElement} host 提问或回复容器（内核保留，标记、分享勾选与选中文字工具条靠它）
+	 * @param {Record<string, HTMLElement>} parts 交给插件的零件
+	 * @param {() => [HTMLElement, Node[]][]} homes 内置版式里各层的父元素与子元素（按顺序，取当前的：插话段会增加）
+	 * @param {{sessionId: string, turnId: string, info: () => object}} turn 这一轮
+	 * @returns {void}
+	 */
+	function arrange(kind, host, parts, homes, turn) {
+		const focused = document.activeElement;
+		const restore = () => {
+			for (const [parent, children] of homes()) parent.replaceChildren(...children);
+			host.classList.remove("message-arranged");
+		};
+		restore();
+		for (const layout of [...layouts].reverse()) {
+			if (!layout[kind] || layout.broken) continue;
+			try {
+				const node = layout[kind](parts, turn);
+				// 同步函数里调了异步代码：异步部分会在之后挪动零件，这一编排不再使用，结束后统一重排把零件收回。
+				if (typeof node?.then === "function") {
+					layout.broken = true;
+					node.then(
+						() => changed("layouts"),
+						() => changed("layouts"),
+					);
+					throw new Error("消息编排须同步完成，不能返回 Promise");
+				}
+				if (node?.nodeType !== 1) throw new Error("消息编排要返回一个元素");
+				const shell = document.createElement("div");
+				shell.className = "message-layout";
+				shell.dataset.plugin = layout.plugin;
+				shell.append(node);
+				const stash = document.createElement("div");
+				stash.className = "message-stash";
+				stash.hidden = true;
+				host.append(shell, stash);
+				// 零件按先外后内排列：消息头没放时署名、状态等随它一起隐藏，不再逐个拆出来。
+				for (const part of Object.values(parts)) if (!shell.contains(part) && !stash.contains(part)) stash.append(part);
+				host.classList.add("message-arranged");
+				break;
+			} catch (error) {
+				console.warn(
+					`插件「${layout.plugin}」的消息编排出错，第 ${turn.turnId} 轮的${kind === "prompt" ? "提问" : "回复"}不用它：`,
+					error,
+				);
+				restore();
+			}
+		}
+		// 移动元素会让它失去焦点：焦点原在这条消息里（如键盘停在复制按钮上）时放回去。
+		if (focused !== document.activeElement && host.contains(focused) && focused.getClientRects().length)
+			focused.focus({ preventScroll: true });
 	}
 
 	window.flowerMessages = Object.freeze({
@@ -46,6 +105,13 @@
 			find: (lang) => blocks.findLast((entry) => entry.lang === lang),
 			/** @returns {number} 代码块渲染的登记版本，登记或注销时加一 */
 			version: () => versions.blocks,
+		}),
+		layouts: Object.freeze({
+			/** @returns {boolean} 是否有消息编排 */
+			any: () => layouts.length > 0,
+			/** @returns {number} 消息编排的登记版本，登记、注销或编排失效时加一 */
+			version: () => versions.layouts,
+			arrange,
 		}),
 		/**
 		 * 登记变化时通知消息视图重画。
@@ -103,6 +169,30 @@
 				dispose() {
 					blocks.splice(blocks.indexOf(entry), 1);
 					changed("blocks");
+				},
+			};
+		},
+		/**
+		 * 重新编排主会话的提问气泡与回复卡片的内容：Flower 交出零件，插件放进自己的版式并返回它。
+		 * 每轮首次显示与登记变化时调用，不随流式输出逐帧调用；后登记的生效，某轮渲染出错时那一轮回到前一个编排或内置版式。
+		 * @param {{prompt?: (parts: object, turn: object) => HTMLElement, reply?: (parts: object, turn: object) => HTMLElement}} item 编排
+		 * @param {{id: string}} plugin 登记的插件
+		 * @returns {{dispose: () => void}} 注销
+		 */
+		layout({ prompt, reply }, plugin) {
+			if (prompt === undefined && reply === undefined) throw new Error("消息编排要提供 prompt 或 reply");
+			for (const render of [prompt, reply]) {
+				if (render !== undefined && typeof render !== "function") throw new Error("消息编排的 prompt 与 reply 要是函数");
+				// 异步渲染会在零件已交出、版式还没返回时让出：这期间消息照常更新，零件却不在页面里。
+				if (render?.constructor?.name === "AsyncFunction") throw new Error("消息编排须同步完成，不能是 async 函数");
+			}
+			const entry = { prompt, reply, plugin: plugin.id, broken: false };
+			layouts.push(entry);
+			changed("layouts");
+			return {
+				dispose() {
+					layouts.splice(layouts.indexOf(entry), 1);
+					changed("layouts");
 				},
 			};
 		},

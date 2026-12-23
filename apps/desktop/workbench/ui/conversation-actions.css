@@ -68,7 +68,9 @@
 .tier3-share-piece {
 	min-width: 0;
 }
-.tier3-share-piece:has(> .tier3-select-message input:checked) {
+/* 勾选框可能被消息编排放进插件的元素里，不要求是直接子元素（分享片段之间不嵌套）；
+   编排没放它时它带着勾选进了隐藏容器，不计入导出，也不高亮。 */
+.tier3-share-piece:has(:not(.message-stash) > .tier3-select-message input:checked) {
 	background: var(--accent-tint);
 	border-radius: var(--radius-l);
 	box-shadow: 0 0 0 5px var(--accent-tint);

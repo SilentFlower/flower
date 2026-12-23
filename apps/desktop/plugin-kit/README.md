@@ -15,12 +15,13 @@
 | 重新安排主会话输入框（按钮挪位、去掉不用的按钮、换版式） | `ctx.composer.layout` |
 | 在回复的操作条里加按钮（如朗读、导出、转发） | `ctx.messages.addAction` |
 | 把回复里某种语言的代码块画成图表、卡片、表单 | `ctx.messages.addBlock` |
+| 重新安排主会话的提问气泡与回复卡片（卡片式回复、操作按钮放到底部、去掉不用的部分） | `ctx.messages.layout` |
 | 插件自己的页面和 Flower 设置页长得一样 | `ctx.components` 的 `heading`、`group`、`row`、`feedback` |
 | 浮在界面上的挂件 | `ctx.overlay.add` |
 | 换掉首页建议、新对话标识、会话行、消息署名 | `ctx.views.replace` |
 | 发消息、打开会话或页面、往输入框里加字 | `ctx.actions` |
 
-做不到的：替换整条消息的渲染；从零重写输入框（只能编排 Flower 给的零件）；把侧栏、主区、右栏拆开重新摆（如侧栏横成顶栏）或挪动标题栏，要换形态用四边区域加自己的导航；改登录、权限审批和会话运行这些核心部分；页面直接加载远程脚本、图片或请求远程接口；用内联 `<style>` 或 `style="…"` 属性。
+做不到的：从零重写输入框或消息（只能编排 Flower 给的零件）；把侧栏、主区、右栏拆开重新摆（如侧栏横成顶栏）或挪动标题栏，要换形态用四边区域加自己的导航；改登录、权限审批和会话运行这些核心部分；页面直接加载远程脚本、图片或请求远程接口；用内联 `<style>` 或 `style="…"` 属性。
 
 扩展点之外直接改页面元素（按 Flower 的类名或 ID 取元素、改结构）属于**后门**：能用，但 Flower 升级后可能失效，要自己维护。`check` 会把这类写法列为提醒。
 
@@ -88,6 +89,7 @@ export function activate(ctx) {
 | `ctx.layout.addRegion({ id, edge, size, order, render(el) })` | 在窗口一条边上加区域，Flower 的界面整体让出位置：`edge` 为 `left`（占满窗口高度）、`right`（从标题栏下方开始，右上角留给系统按钮）、`top`（标题栏下方，横跨主区与右栏）、`bottom`（窗口底部）；`size` 是厚度，整数像素，左右最多 160、上下最多 120；同一边多块按 `order` 并排、厚度相加。`render(el)` 往空容器里放内容，须同步完成（要等数据的先放占位，拿到后再填），可返回 `{ dispose }`。要收起就调用登记返回的注销函数 |
 | `ctx.messages.addAction({ id, title, icon, order, when?, onClick })` | 主会话助手回复操作条里的图标按钮，排在内置按钮之前（群聊、侧边追问里没有）。`when(reply)` 返回真才显示，不给时回复结束后显示；回复状态或登记变化时重新判断，抛错按不显示。点击调 `onClick(reply, button)`。`reply` 为 `{ sessionId, turnId, text, status }`：`text` 是回复原文，`status` 为 `running`、`succeeded`、`failed`、`cancelled`、`interrupted` 等 |
 | `ctx.messages.addBlock({ lang, render(code, el, { done }) })` | 主会话回复里语言为 `lang`（围栏后的第一个词，不分大小写）的代码块交给插件画：`code` 是代码原文，`el` 是空容器，`done` 表示整条回复已完成。输出中原文变了会换新容器再画；原文不变时回复完成后再画一次（`done` 为真）。`render` 须同步，抛错时显示普通代码块；同一语言后登记的生效；停用后变回普通代码块。`el` 随时可能被换掉，不要在别处留着引用 |
+| `ctx.messages.layout({ prompt?(parts, turn), reply?(parts, turn) })` | 编排主会话提问气泡与回复卡片的内容（群聊、侧边追问不受影响）：Flower 保留轮次与提问、回复两个容器（`[data-part="message"]`），函数拿到容器里的零件，放进自己的元素后返回它（零件只移动、不要复制或重建）。回复的 `parts`：`header`（整个消息头）、`author`（署名）、`status`（状态）、`usage`（本轮用量）、`actions`（操作按钮组，含插件按钮）、`steps`（步骤、子代理与伙伴卡片）、`content`（正文，含插话与之后的各段、思考）、`plan`（计划卡）、`failure`（失败说明与压缩入口）、`details`（联网搜索与用到的记忆）、`deliverables`（交付文件）、`changes`（本轮改动）；提问的 `parts`：`tags`（计划与点名标签）、`text`（提问原文）、`files`（附件）、`copy`（复制按钮）、`select`（分享时的勾选框）。放进一组就带着组里的全部内容（如放了 `header`，署名、状态、用量与按钮都在里面，也可单独挪出）。`turn` 为 `{ sessionId, turnId, info() }`，`info()` 返回 `{ text, status, input }` 的最新值（刚发出的一轮首次调用时提问与回复可能都还是空的，版式不要依赖内容，要用内容时在点击等时机再取）。每轮首次显示与登记变化时调用，**不随流式输出调用**：之后的内容、状态与显隐都由 Flower 原地更新，要按状态变样式用 `[data-part="turn"][data-status="…"]`。**没放的零件隐藏但照常更新**（没放 `actions` 就点不到取消、重试）。须同步；后登记的生效，某轮抛错时这一轮用前一个编排或内置版式；停用后放回内置版式。编排过的回复不再套用皮肤的「操作在回复末尾」排布 |
 | `ctx.views.replace({ view, render(data) })` | 替换视图：`home`（首页建议，`{ connected }`）、`empty`（新对话标识，`{ partner, title }`）、`session-row`（会话行内容，`{ id, title, pinned, archived, active, … }`）、`message-header`（消息署名，`{ author }`）。`render` 返回一个元素；后登记的生效，出错时露出下一层 |
 | `ctx.theme.register({ id, name, tokens, css?, icons? })` | 登记皮肤，在外观页「皮肤」里选用 |
 | `ctx.icons.replace(name, svg)` | 替换一个图标（`list icons` 查名字；SVG 要求见「样式与皮肤」） |
@@ -105,7 +107,7 @@ export function activate(ctx) {
 
 ## 样式与皮肤
 
-- **选元素**：改 Flower 的界面只用 `[data-region="…"]`、`[data-part="…"]`，可配合 `[data-id]`、`[data-role]` 与元素名；深浅用 `:root[data-scheme="dark"]`。`list markers` 查可用标记。
+- **选元素**：改 Flower 的界面只用 `[data-region="…"]`、`[data-part="…"]`，可配合 `[data-id]`、`[data-role]`、`[data-status]`（轮次的回复状态，取值同回复按钮的 `status`）与元素名；深浅用 `:root[data-scheme="dark"]`。`list markers` 查可用标记。
 - **你自己的元素**：类名、ID 与自定义变量以 `<id>-` 开头（如 `.hello-card`、`--hello-gap`），不会与 Flower 冲突。
 - **变量**：颜色、字号、圆角、间距、布局用公开变量 `var(--canvas)` 等，`list tokens` 查清单与说明。用户在外观里改的强调色总在最上层。
 - **皮肤**：`tokens` 分 `light`、`dark` 两套；浅色代码区要连同 `--code-scheme: light` 一起写。皮肤样式表排在所有样式表最后。同一时间只生效一款皮肤；插件的 `styles` 不管选哪款皮肤都在。

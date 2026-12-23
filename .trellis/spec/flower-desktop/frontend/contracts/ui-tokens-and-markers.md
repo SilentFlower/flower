@@ -19,13 +19,13 @@ flowerUI.button(text, click, "quiet danger") // variant 里的 danger 不作类�
 
 - 变量分刻度（字号 `--text-2xs…2xl`、圆角 `--radius-s/m/l/xl/full`、控件高度 `--control-s/m/l` 即 24/28/32、`--field-height`、动效 `--motion-*`）、语义（颜色、字体、阴影）、布局（`--layout-sidebar-min/max`、`--layout-thread-width`、`--layout-message-actions`）与组件（侧栏、标题栏、会话行、输入框、用户消息、按钮、菜单）四类；组件变量缺省引用语义层。深色只在 `ui/theme.css` 覆盖清单内的语义变量。`--titlebar-height`、`--brand-end` 是内部变量，不进清单。
 - 代码区深浅 `--code-scheme`（默认 `dark`）：代码块与外观预览的 `color-scheme` 取它，`code-highlight.css` 的 `light-dark()` 随之取色；终端 16 色（`native-panels.js`）与源码查看器（`code-viewer.js` 的 Monaco 基底与语法色）也按它取深色或浅色一组。新增读 `--code-*` 的原生视图要一并按它取色。皮肤把 `--code-bg` 改浅时必须同时设 `light`。
-- 布局开关变量（`--layout-sidebar-side`、`--layout-message-actions`）的样式只写在 `@container style(--变量: 值)` 里，放在被覆盖规则所在文件的末尾。`--layout-message-actions: bottom` 让消息头不成盒（`display: contents`），回复操作按 DOM 顺序（与键盘顺序一致）连同用量排到回复末尾，并总是另起一行（插话刚送达、正文未到时也不挤进气泡那行）；插话气泡仍收窄靠右。用量明细向上浮出（向下会把最后一轮的滚动区撑出空白），悬停或聚焦时 `agent.js` 量到滚动区顶部放不下就标 `data-below` 改向下。只改排列，DOM 与读屏顺序不变。
+- 布局开关变量（`--layout-sidebar-side`、`--layout-message-actions`）的样式只写在 `@container style(--变量: 值)` 里，放在被覆盖规则所在文件的末尾。`--layout-message-actions: bottom` 让消息头不成盒（`display: contents`），回复操作按 DOM 顺序（与键盘顺序一致）连同用量排到回复末尾，并总是另起一行（插话刚送达、正文未到时也不挤进气泡那行）；插话气泡仍收窄靠右。用量明细向上浮出（向下会把最后一轮的滚动区撑出空白），悬停或聚焦时 `agent.js` 量到滚动区顶部放不下就标 `data-below` 改向下。只改排列，DOM 与读屏顺序不变；插件编排过的回复（`.message-arranged`）不套用。
 - 组件变量要真能调动：内边距不能把变量撑住（会话行上下只留 2px，行高由 `--session-row-height` 决定）；打了公开标记的元素，内核样式不用 ID 选择器，否则皮肤样式表压不过。
 - 样式表不写死颜色、18px 以下字号、4/6/8/12px 与药丸圆角：一律用变量（推理花瓣装饰、PDF 白纸、`code-highlight.css` 与两个独立内嵌页除外）。间距不变量化，疏密靠组件变量（会话行、菜单条目、控件高度）。
 - 按钮类控件高度只用三档 `--control-*`；整行、头像、输入框与工具条不套这三档。
 - 危险操作只认 `data-tone="danger"`：实心确认按钮是 `.primary[data-tone="danger"]`，其余按钮与菜单项只改文字色。不再新增 `danger-*` 类名。
 - 弹出菜单容器一律带 `data-region="menu"`，外框与条目尺寸只由 `components.css` 的统一规则和 `--menu-*` 决定；各菜单只写自己的定位、宽度与条目内部排布。多行条目（如 Git 仓库）可保留更高的最小高度并注明。新菜单若写在 `index.html` 之外（如 `flowerSelect`），生成时设 `dataset.region = "menu"`。
-- 标记打在语义对应的元素上：消息带 `data-role="user|assistant"`，输入框按钮与右栏页签带 `data-id`。消息操作按钮直接在消息头里，不另加容器（右对齐依赖兄弟选择器），插件的回复按钮同样直接插在内置按钮之前，标 `message-action`；插件渲染的代码块外壳是 `message-block`。署名外壳是 `message-author`、状态是 `message-status`，插话后的每段回复也是 `message-body`。
+- 标记打在语义对应的元素上：消息带 `data-role="user|assistant"`，轮次带 `data-status`（回复状态），输入框按钮与右栏页签带 `data-id`。消息操作按钮在消息头的按钮组 `message-buttons` 里（`display: contents`，右对齐依赖组内兄弟选择器），插件的回复按钮插在内置按钮之前，标 `message-action`；正文组 `message-content`、步骤组 `message-steps` 同样不参与排版；插件渲染的代码块外壳是 `message-block`。署名外壳是 `message-author`、状态是 `message-status`，插话后的每段回复也是 `message-body`。
 - 品牌：产品名与短名只写在 `ui/kernel/brand.js`（`window.flowerBrand`）与 Main 的 `brand.mjs`，两端一致。系统层面（窗口标题、托盘两项、系统通知、诊断信息、导出与分享图的抬头、版本行）用产品名，界面里的称呼与署名用短名，首页字标是短名的大写图形、读屏读短名。可执行文件名、更新渠道、MCP 客户端名、运行时服务名、Git 记录这些外部认的标识不随品牌变；界面说明里顺带提到短名的句子不改成模板。
 
 ### 4. Validation & Error Matrix

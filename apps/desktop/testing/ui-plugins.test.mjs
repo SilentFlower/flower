@@ -824,7 +824,12 @@ test("视图替换：会话行内容与消息头署名逐项替换；行本身�
 	assert.equal(sideRoot.querySelector(".message-author h2").textContent, "Flower");
 });
 
-test("回复扩展：插件按钮只加在主会话回复的操作条里、排在内置按钮之前，按状态与 when 显示，点击拿到最新回复；代码块按语言交给插件；停用即撤下", async () => {
+/**
+ * 真实的消息视图与插件内核（回复扩展、消息编排的单测共用）。
+ * @param {string[]} [extra] 另外载入的工作台脚本
+ * @returns {{window: object, document: object, warnings: string[], plugins: object, agentUI: object, flowerUI: object, settled: () => Promise<void>}} 页面、告警与内核
+ */
+function messagePage(extra = []) {
 	const { window, document } = parseHTML(read("index.html"));
 	const store = new Map();
 	window.localStorage = {
@@ -856,6 +861,7 @@ test("回复扩展：插件按钮只加在主会话回复的操作条里、排�
 		"ui/kernel/views.js",
 		"ui/kernel/messages.js",
 		"ui/agent.js",
+		...extra,
 	])
 		runInNewContext(read(path), scope);
 	const { flowerPlugins: plugins, agentUI, flowerUI } = window;
@@ -864,6 +870,11 @@ test("回复扩展：插件按钮只加在主会话回复的操作条里、排�
 		return this.isConnected ? [{}] : [];
 	};
 	const settled = () => new Promise((resolve) => setImmediate(resolve));
+	return { window, document, warnings, plugins, agentUI, flowerUI, settled };
+}
+
+test("回复扩展：插件按钮只加在主会话回复的操作条里、排在内置按钮之前，按状态与 when 显示，点击拿到最新回复；代码块按语言交给插件；停用即撤下", async () => {
+	const { window, document, warnings, plugins, agentUI, flowerUI, settled } = messagePage();
 	let record = { requestId: "r1", input: "画图", text: "看图：\n\n```QA-Chart\n1,2\n```", status: "running", steps: [] };
 	const main = agentUI.thread(
 		document.getElementById("timeline"),
@@ -985,6 +996,270 @@ test("回复扩展：插件按钮只加在主会话回复的操作条里、排�
 	assert.match(plugins.list().find(({ id }) => id === "qa-lang").error, /代码块语言只能用/);
 	await settled();
 	assert.deepEqual(shown(), []);
+});
+
+test("消息编排：零件放进插件版式且留在提问与回复容器里，流式与插话照常写入、不逐帧重排；没放的零件隐藏但照常更新；后登记的生效、某轮出错回到前一个，注销放回内置结构", async () => {
+	const { document, warnings, plugins, agentUI, settled } = messagePage();
+	const main = agentUI.thread(
+		document.getElementById("timeline"),
+		document.getElementById("thread-scroll"),
+		{ extensions: { session: () => "s1" } },
+		document.getElementById("back-to-bottom"),
+	);
+	const sideRoot = document.createElement("div");
+	document.body.append(sideRoot);
+	const side = agentUI.thread(sideRoot, document.createElement("div"), {}, document.createElement("button"));
+	let record = { requestId: "r1", input: "第一问", text: "第一段", status: "running", steps: [] };
+	let extra = [];
+	const show = () => {
+		main.update([record, ...extra]);
+		side.update([{ ...record, requestId: "r2" }]);
+	};
+	show();
+	const turn = (id) => document.querySelector(`#timeline [data-request="${id}"]`);
+	const reply = (id) => turn(id).querySelector('[data-role="assistant"]');
+	const prompt = (id) => turn(id).querySelector('[data-role="user"]');
+	// 内置结构（按类名，不含插件按钮）：与没开扩展的侧边追问逐层一致。
+	const outline = (node, depth = 3) =>
+		[...node.children]
+			.filter((child) => !child.classList.contains("message-action"))
+			.map((child) => (depth && child.children.length ? [child.className, outline(child, depth - 1)] : child.className));
+	const builtIn = () => outline(sideRoot.querySelector('[data-request="r2"]'));
+	assert.deepEqual(outline(turn("r1")), builtIn());
+	assert.deepEqual(
+		[...reply("r1").children].map((child) => child.className),
+		["assistant-head", "message-steps", "message-content", "message-failure", "message-details", "deliveries"],
+		"成组的零件包在不参与排版的容器里，顺序与原来一致",
+	);
+
+	const calls = [];
+	plugins.define({
+		id: "qa-mark",
+		name: "回复按钮",
+		apply: (ctx) => ctx.messages.addAction({ id: "qa-mark", title: "标记", when: () => true, onClick() {} }),
+	});
+	plugins.define({
+		id: "qa-layout",
+		name: "卡片",
+		apply(ctx) {
+			ctx.messages.layout({
+				reply(parts, info) {
+					calls.push({
+						kind: "reply",
+						turnId: info.turnId,
+						sessionId: info.sessionId,
+						...info.info(),
+						connected: parts.content.isConnected,
+					});
+					const card = document.createElement("div");
+					card.className = "qa-card";
+					const aside = document.createElement("aside");
+					aside.className = "qa-side";
+					aside.append(parts.steps);
+					const foot = document.createElement("footer");
+					foot.className = "qa-foot";
+					foot.append(parts.status, parts.actions);
+					card.append(parts.content, aside, foot);
+					return card;
+				},
+				prompt(parts) {
+					calls.push({ kind: "prompt" });
+					const row = document.createElement("div");
+					row.className = "qa-ask";
+					row.append(parts.select, parts.text);
+					return row;
+				},
+			});
+		},
+	});
+	assert.equal(plugins.list().find(({ id }) => id === "qa-layout").error, undefined);
+	await settled();
+	// 已显示的一轮在登记后统一重排：零件进插件版式，版式在回复容器里；没放的消息头（连同署名、用量）等进隐藏容器。
+	const card = reply("r1").querySelector('.message-layout[data-plugin="qa-layout"] > .qa-card');
+	assert.ok(card);
+	assert.ok(reply("r1").classList.contains("message-arranged"));
+	assert.ok(card.querySelector(':scope > [data-part="message-content"] [data-part="message-body"]'));
+	assert.ok(card.querySelector('.qa-side > [data-part="message-steps"]'));
+	assert.ok(card.querySelector('.qa-foot > [data-part="message-status"] + [data-part="message-buttons"]'));
+	const stash = reply("r1").querySelector(":scope > .message-stash");
+	assert.equal(stash.hidden, true);
+	assert.deepEqual(
+		[...stash.children].map((child) => child.className),
+		["assistant-head", "message-failure", "message-details", "deliveries"],
+	);
+	assert.ok(stash.querySelector('[data-part="message-author"]'), "消息头里没单独放的署名随消息头隐藏");
+	assert.deepEqual(
+		[...prompt("r1").querySelector(".qa-ask").children].map((child) => child.className),
+		["tier3-select-message", "user-message-text"],
+	);
+	assert.deepEqual(
+		[...prompt("r1").querySelector(":scope > .message-stash").children].map((child) => child.className),
+		["message-tags", "message-file file-chips", "button quiet copy-reply copy-input"],
+	);
+	// 插件按钮照常在按钮组里、排在内置按钮之前。
+	assert.equal(card.querySelector('[data-part="message-buttons"]').firstElementChild.dataset.id, "qa-mark");
+	assert.deepEqual(calls[0], { kind: "prompt" });
+	assert.deepEqual(calls[1], {
+		kind: "reply",
+		turnId: "r1",
+		sessionId: "s1",
+		text: "第一段",
+		status: "running",
+		input: "第一问",
+		connected: true,
+	});
+
+	// 流式输出与插话：内核照常原地更新，插话段插在正文组里、思考仍在最后；不逐帧重排。
+	const before = calls.length;
+	record = { ...record, text: "第一段继续" };
+	show();
+	record = { ...record, text: "第一段继续第二段", steers: [{ input: "插一句", textOffset: 5 }] };
+	show();
+	assert.equal(calls.length, before);
+	const content = card.querySelector('[data-part="message-content"]');
+	assert.deepEqual(
+		[...content.children].map((child) => child.className),
+		["tier3-share-piece", "steer-message tier3-share-piece", "tier3-share-piece", "reasoning-preview"],
+	);
+	assert.equal(content.querySelectorAll('[data-part="message-body"]')[1].textContent.trim(), "第二段");
+	assert.equal(card.querySelector('[data-part="message-status"]').textContent, "运行中");
+	// 没放的零件照常更新：失败说明在隐藏容器里写好。
+	record = { ...record, status: "failed", failure: "出错了" };
+	show();
+	assert.equal(stash.querySelector(".message-error").textContent, "出错了");
+	assert.equal(turn("r1").dataset.status, "failed", "轮次状态公开在 data-status 上，插件按状态变样式用它");
+
+	// 新的一轮：首次编排在拿到请求记录之后、插入页面之前。
+	extra = [{ requestId: "r3", input: "第二问", text: "答", status: "succeeded", steps: [] }];
+	show();
+	assert.deepEqual(calls.at(-1), {
+		kind: "reply",
+		turnId: "r3",
+		sessionId: "s1",
+		text: "答",
+		status: "succeeded",
+		input: "第二问",
+		connected: false,
+	});
+	assert.ok(reply("r3").querySelector(".qa-card"));
+
+	// 后登记的生效；它在 r3 上出错时 r3 回到前一个编排，塞进零件里的东西撤掉时一并清掉。
+	plugins.define({
+		id: "qa-second",
+		name: "第二种",
+		apply(ctx) {
+			ctx.messages.layout({
+				reply(parts, info) {
+					const residue = document.createElement("i");
+					residue.className = "qa-residue";
+					parts.content.append(residue);
+					if (info.turnId === "r3") throw new Error("这轮画不了");
+					const box = document.createElement("div");
+					box.className = "qa-second";
+					box.append(parts.header, parts.content);
+					return box;
+				},
+			});
+		},
+	});
+	await settled();
+	assert.ok(reply("r1").querySelector('.message-layout[data-plugin="qa-second"] .qa-second'));
+	assert.ok(reply("r3").querySelector('.message-layout[data-plugin="qa-layout"] .qa-card'));
+	assert.equal(reply("r3").querySelector(".qa-residue"), null);
+	assert.match(warnings.join("\n"), /插件「qa-second」的消息编排出错，第 r3 轮的回复不用它/);
+	// 它没给提问编排：提问仍用前一个。
+	assert.ok(prompt("r1").querySelector(".qa-ask"));
+	assert.equal(await plugins.setEnabled("qa-second", false), true);
+	await settled();
+	assert.ok(reply("r1").querySelector(".qa-card"));
+	assert.equal(document.querySelector("#timeline .qa-residue"), null);
+	// 全部注销：内置结构与没开扩展的一致，插件按钮仍在按钮组最前；侧边追问从未受影响。
+	assert.equal(await plugins.setEnabled("qa-layout", false), true);
+	await settled();
+	side.update([{ ...record, requestId: "r2" }]);
+	assert.deepEqual(outline(turn("r1")), builtIn());
+	assert.equal(reply("r1").classList.contains("message-arranged"), false);
+	assert.equal(reply("r1").querySelector(".message-buttons").firstElementChild.dataset.id, "qa-mark");
+	assert.equal(document.querySelector(".message-layout, .message-stash"), null);
+
+	// 编排须同步：async 函数登记即失败；同步函数里调了异步代码的，这一编排停用，异步部分结束后零件收回内置版式。
+	plugins.define({ id: "qa-async", name: "异步", apply: (ctx) => ctx.messages.layout({ reply: async () => null }) });
+	assert.match(plugins.list().find(({ id }) => id === "qa-async").error, /不能是 async 函数/);
+	const holder = document.createElement("div");
+	const later = async (parts) => {
+		await null;
+		holder.append(parts.content);
+		return holder;
+	};
+	let tries = 0;
+	plugins.define({
+		id: "qa-helper",
+		name: "异步辅助",
+		apply: (ctx) =>
+			ctx.messages.layout({
+				reply(parts) {
+					tries++;
+					return later(parts);
+				},
+			}),
+	});
+	await settled();
+	await settled();
+	assert.match(warnings.join("\n"), /消息编排须同步完成，不能返回 Promise/);
+	assert.equal(tries, 1, "失效后其他轮次不再调用");
+	assert.equal(holder.children.length, 0);
+	assert.ok(reply("r1").querySelector(':scope > [data-part="message-content"]'));
+	assert.deepEqual(outline(turn("r1")), builtIn());
+	assert.equal(sideRoot.querySelector(".message-layout"), null);
+});
+
+test("分享勾选：消息编排没放勾选框时，它带着勾选进了隐藏容器，不计入导出", async () => {
+	const { window, document, plugins, agentUI, settled } = messagePage(["ui/conversation-actions.js"]);
+	const main = agentUI.thread(
+		document.getElementById("timeline"),
+		document.getElementById("thread-scroll"),
+		{ extensions: { session: () => "s1" }, revise() {} },
+		document.getElementById("back-to-bottom"),
+	);
+	main.update([{ requestId: "r1", input: "第一问", text: "第一答", status: "succeeded", steps: [] }]);
+	const exported = [];
+	window.HTMLElement.prototype.hidePopover = () => {};
+	window.flowerConversationActions.mount({
+		ui: {
+			sessionImageContent: async (session, list) => {
+				exported.push({ session, list });
+				throw new Error("只看交出的勾选");
+			},
+		},
+		getSession: () => "s1",
+		showMenu() {},
+		menuNavigation() {},
+		notify() {},
+		restoreDraft() {},
+	});
+	document.querySelector('[data-share="image"]').click();
+	const box = document.querySelector('#timeline [data-role="user"] .tier3-select-message input');
+	// linkedom 的 :checked 只认属性。
+	box.setAttribute("checked", "");
+	box.dispatchEvent(new window.Event("change", { bubbles: true }));
+	assert.equal(document.getElementById("conversation-selection-count").textContent, "已选 1 条");
+	plugins.define({
+		id: "qa-no-select",
+		name: "不放勾选框",
+		apply: (ctx) =>
+			ctx.messages.layout({
+				prompt(parts) {
+					const ask = document.createElement("div");
+					ask.append(parts.text);
+					return ask;
+				},
+			}),
+	});
+	await settled();
+	assert.ok(box.hasAttribute("checked") && box.closest(".message-stash"), "勾选框连同勾选状态进了隐藏容器");
+	document.getElementById("conversation-selection-copy").click();
+	await settled();
+	assert.deepEqual(plain(exported), [{ session: "s1", list: [] }]);
 });
 
 test("公共部件：标题区、设置分组与设置行与内置设置页同一结构，名称与提示可传元素", () => {

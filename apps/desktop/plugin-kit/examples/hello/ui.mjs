@@ -24,6 +24,30 @@ export function activate(ctx) {
 	};
 	arrangeComposer(ctx.storage.get("toolbar-on-top") === true);
 
+	// 消息编排：回复画成一张卡片，署名、状态、用量与操作按钮放到卡片底部一行；空出来的消息头没放，Flower 把它隐藏。
+	// 只在每轮首次显示与开关切换时调用，流式输出时 Flower 原地更新这些零件。
+	let restoreMessages;
+	const arrangeMessages = (on) => {
+		restoreMessages?.();
+		restoreMessages = undefined;
+		if (!on) return;
+		restoreMessages = ctx.messages.layout({
+			reply(parts) {
+				const card = element("div", "hello-card");
+				const foot = element("div", "hello-card-foot");
+				foot.append(parts.author, parts.status, parts.usage, parts.actions);
+				card.append(
+					parts.steps,
+					parts.content,
+					...[parts.plan, parts.failure, parts.details, parts.deliverables, parts.changes].filter(Boolean),
+					foot,
+				);
+				return card;
+			},
+		});
+	};
+	arrangeMessages(ctx.storage.get("card-replies") === true);
+
 	// 设置页：标题区、分组与设置行用公共部件，和 Flower 自带的设置页长得一样；要随时改的提示传自己的元素。
 	ctx.settings.add({
 		id: "hello",
@@ -55,8 +79,15 @@ export function activate(ctx) {
 				arrangeComposer(on);
 			});
 			general.rows.append(row("输入框按钮放到上面", "演示输入框编排：按钮栏挪到输入区上方。", onTop));
+			const cards = toggle("卡片式回复", ctx.storage.get("card-replies") === true);
+			cards.addEventListener("change", () => {
+				const on = cards.getAttribute("aria-checked") === "true";
+				ctx.storage.set("card-replies", on);
+				arrangeMessages(on);
+			});
+			general.rows.append(row("卡片式回复", "演示消息编排：回复画成卡片，署名、状态与操作按钮放到底部。", cards));
 			pane.append(
-				heading("你好插件", "示例：顶部公告条、设置页、输入框按钮、回复按钮、步骤卡片与一款皮肤。"),
+				heading("你好插件", "示例：顶部公告条、设置页、输入框与回复的编排、输入框按钮、回复按钮、步骤卡片与一款皮肤。"),
 				general.node,
 				status.node,
 			);

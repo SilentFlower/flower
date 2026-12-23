@@ -8,7 +8,7 @@ import { runInNewContext } from "node:vm";
 
 const workbench = new URL("../workbench/", import.meta.url);
 const read = (path) => readFileSync(new URL(path, workbench), "utf8");
-const publicAttributes = new Set(["data-region", "data-part", "data-role", "data-id", "data-scheme"]);
+const publicAttributes = new Set(["data-region", "data-part", "data-role", "data-id", "data-status", "data-scheme"]);
 const uncomment = (css) => css.replace(/\/\*[\s\S]*?\*\//g, "");
 
 /**

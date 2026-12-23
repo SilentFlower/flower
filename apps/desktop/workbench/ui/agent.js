@@ -1777,7 +1777,8 @@ window.agentUI = (() => {
 		copyInput.append(icon("copy"));
 		const selectInput = shareCheckbox("user", 0, "选择提问");
 		prompt.classList.add("tier3-share-piece");
-		prompt.append(planTag, agentTag, input, file, copyInput, selectInput);
+		// 计划与点名标签成组，消息编排整组移动；包裹不参与排版。
+		const tags = element("span", "message-tags");
 		const reply = element("section", "assistant-message");
 		Object.assign(reply.dataset, { part: "message", role: "assistant" });
 		const head = element("header", "assistant-head");
@@ -1853,7 +1854,9 @@ window.agentUI = (() => {
 		const signatureEntry = { host: signature, paint: paintSignature };
 		signatures.add(signatureEntry);
 		watchSignatures();
-		head.append(signature, status, usage, cancel, retry, edit, regenerate, revise, copy);
+		// 操作按钮（含插件按钮）成组，消息编排整组移动；包裹不参与排版，按钮仍是消息头的弹性子项。
+		const buttons = element("span", "message-buttons");
+		buttons.dataset.part = "message-buttons";
 		// 主会话的回复开启插件扩展（actions.extensions）：插件按钮排在内置按钮之前，标了登记语言的代码块交给插件渲染。
 		const extensions = actions.extensions && window.flowerMessages;
 		const pluginActions = [];
@@ -1911,6 +1914,7 @@ window.agentUI = (() => {
 				paintActions();
 				markdown.redraw();
 				for (const segment of segments) segment.view.redraw();
+				paintLayout();
 			},
 		};
 		if (extensions) {
@@ -1981,11 +1985,9 @@ window.agentUI = (() => {
 		// 子代理卡片紧随派发它的工具步骤；带入结果的标签在回复头下方。交给伙伴的往来卡片同样紧随工具步骤。
 		const subagents = actions.subagents && window.flowerSubagents.card(actions.subagents);
 		const delegations = actions.delegations && window.flowerDelegations.card(actions.delegations);
-		reply.append(head);
-		if (subagents) reply.append(subagents.delivered);
-		reply.append(steps.node);
-		if (subagents) reply.append(subagents.node);
-		if (delegations) reply.append(delegations.node);
+		const stepGroup = element("div", "message-steps");
+		stepGroup.dataset.part = "message-steps";
+		const stepNodes = [subagents?.delivered, steps.node, subagents?.node, delegations?.node].filter(Boolean);
 		// 计划审阅卡紧随正文；内容来自会话历史，运行中不显示。
 		const plans =
 			actions.plans &&
@@ -2007,19 +2009,80 @@ window.agentUI = (() => {
 		memoryRow.append(memorySummary, memoryBody);
 		memoryRow.hidden = true;
 		let memoryKey = "";
-		// 插话后的回复段插在上一段之后，思考始终留在最后一段正文下方。
-		reply.append(
-			firstReply,
-			thought.node,
-			...(plans ? [plans.node] : []),
-			failure,
-			compactRow,
-			searchRow,
-			memoryRow,
-			deliveries.node,
-		);
+		// 正文（插话后的回复段插在上一段之后，思考始终留在最后一段正文下方）、失败说明与压缩入口、搜索与记忆各成一组，
+		// 消息编排整组移动；包裹在内置版式里不参与排版。
+		const content = element("div", "message-content");
+		content.dataset.part = "message-content";
+		const failureGroup = element("div", "message-failure");
+		const details = element("div", "message-details");
 		const changes = actions.turnChanges && window.flowerTurnChanges.card(actions.turnChanges);
-		if (changes) reply.append(changes.node);
+		// 内置版式：各层的父元素与子元素按顺序。先照它搭好，消息编排变化时照它放回（插件按钮与插话段取当前的）。
+		const promptHomes = () => [
+			[prompt, [tags, input, file, copyInput, selectInput]],
+			[tags, [planTag, agentTag]],
+		];
+		const replyHomes = () => [
+			[
+				reply,
+				[
+					head,
+					stepGroup,
+					content,
+					...(plans ? [plans.node] : []),
+					failureGroup,
+					details,
+					deliveries.node,
+					...(changes ? [changes.node] : []),
+				],
+			],
+			[head, [signature, status, usage, buttons]],
+			[buttons, [...pluginActions, cancel, retry, edit, regenerate, revise, copy]],
+			[stepGroup, stepNodes],
+			[content, [firstReply, ...segments.flatMap(({ bubble, response }) => [bubble, response]), thought.node]],
+			[failureGroup, [failure, compactRow]],
+			[details, [searchRow, memoryRow]],
+		];
+		for (const [parent, children] of [...promptHomes(), ...replyHomes()]) parent.append(...children);
+		// 主会话的消息编排（ctx.messages.layout）交给插件的零件：都是 Flower 的元素，插件只移动，内核照常原地更新。
+		const promptParts = Object.freeze({ tags, text: input, files: file, copy: copyInput, select: selectInput });
+		const replyParts = Object.freeze({
+			header: head,
+			author: signature,
+			status,
+			usage,
+			actions: buttons,
+			steps: stepGroup,
+			content,
+			...(plans && { plan: plans.node }),
+			failure: failureGroup,
+			details,
+			deliverables: deliveries.node,
+			...(changes && { changes: changes.node }),
+		});
+		let layoutKey;
+		let arranged = false;
+		let turn;
+		/**
+		 * 按消息编排的登记重排提问与回复：首次在拿到请求记录之后、插入页面之前，之后只在登记变化时；流式输出的逐帧更新不碰。
+		 * 从没编排过、现在也没有编排的轮次不动内置结构。
+		 * @returns {void}
+		 */
+		const paintLayout = () => {
+			if (!extensions || !record) return;
+			const key = extensions.layouts.version();
+			if (key === layoutKey) return;
+			layoutKey = key;
+			if (!arranged && !extensions.layouts.any()) return;
+			arranged = true;
+			turn ??= Object.freeze({
+				sessionId: actions.extensions.session(),
+				turnId: id,
+				/** @returns {{text: string, status: string, input: string}} 这一轮的最新内容 */
+				info: () => ({ text: record?.text ?? "", status: record?.status ?? "", input: record?.input ?? "" }),
+			});
+			extensions.layouts.arrange("prompt", prompt, promptParts, promptHomes, turn);
+			extensions.layouts.arrange("reply", reply, replyParts, replyHomes, turn);
+		};
 		// 最近一次压缩落在本轮之前或之后时显示分隔，注明自动还是手动；早期检查点不区分。
 		const [compactedBefore, compactedAfter] = [0, 1].map(() => {
 			const divider = element("p", "compaction-divider");
@@ -2234,6 +2297,7 @@ window.agentUI = (() => {
 				subagents?.update(record);
 				delegations?.update(record);
 				changes?.update(record);
+				paintLayout();
 			},
 		};
 	}

@@ -428,15 +428,25 @@
 	gap: 10px;
 	min-width: 0;
 }
-/* 署名（头像与名字）的外壳，供插件整体替换；不参与排版，头像与名字仍是消息头的弹性子项。 */
-.message-author {
+/* 署名（头像与名字）的外壳，供插件整体替换；不参与排版，头像与名字仍是消息头的弹性子项。
+   消息里成组的零件（标签、操作按钮、正文、步骤、失败说明、搜索与记忆）与插件版式的外壳同样不参与排版：
+   内置版式与没有这层包裹时一样，消息编排（ctx.messages.layout）整组移动它们。 */
+.message-author,
+.message-tags,
+.message-buttons,
+.message-content,
+.message-steps,
+.message-failure,
+.message-details,
+.message-layout {
 	display: contents;
 }
-.assistant-head h2 {
+/* 群聊的消息头没有署名外壳；主会话的署名可能被消息编排挪出消息头。 */
+:is(.assistant-head, .message-author) h2 {
 	font-size: var(--text-l);
 	font-weight: 650;
 }
-.assistant-head .flower {
+:is(.assistant-head, .message-author) .flower {
 	--mark-size: 19px;
 }
 .status {
@@ -577,15 +587,15 @@
 	height: 15px;
 }
 /* 助手消息的复制、修订与重新回答在悬停或键盘聚焦这条回复时出现，与提问的复制按钮一致；最后一轮（含运行中）常显。
-   只改透明度：不改顺序与占位（靠右对齐依赖兄弟选择器），隐藏时仍可用键盘聚焦。 */
-.assistant-head :is(.copy-reply, .tier3-revise-turn, .regenerate-turn, .message-action) {
+   只改透明度：不改顺序与占位（靠右对齐依赖兄弟选择器），隐藏时仍可用键盘聚焦。按钮组被消息编排挪到哪里都一样。 */
+.message-buttons > :is(.copy-reply, .tier3-revise-turn, .regenerate-turn, .message-action) {
 	transition: opacity var(--motion-fast) ease;
 }
 #timeline
 	> .task:not(:last-child)
 	.assistant-message:not(:hover, :focus-within)
-	.assistant-head
-	:is(.copy-reply, .tier3-revise-turn, .regenerate-turn, .message-action) {
+	.message-buttons
+	> :is(.copy-reply, .tier3-revise-turn, .regenerate-turn, .message-action) {
 	opacity: 0;
 }
 /* 提问的复制按钮在悬停或键盘聚焦时出现，避免每条提问常驻图标。 */
@@ -615,7 +625,7 @@
 .retry-task:not([hidden]) ~ .copy-reply {
 	margin-inline-start: 0;
 }
-/* 插件的回复按钮（ctx.messages.addAction）排在内置按钮之前，只在显示时才在页面里：
+/* 插件的回复按钮（ctx.messages.addAction）排在按钮组里内置按钮之前，只在显示时才在页面里：
    由第一个插件按钮把整组推到右侧，其后的内置按钮不再各自靠右。 */
 .button.message-action {
 	display: grid;
@@ -630,10 +640,10 @@
 	width: 15px;
 	height: 15px;
 }
-.assistant-head > :not(.message-action) + .message-action {
+.message-buttons > .message-action:first-child {
 	margin-inline-start: auto;
 }
-.assistant-head > .message-action ~ .button:not([hidden]) {
+.message-buttons > .message-action ~ .button:not([hidden]) {
 	margin-inline-start: 0;
 }
 .message-error {
@@ -1230,37 +1240,41 @@ li[data-state="thought"] > .step-group[open] > summary .step-what {
 
 /* 回复操作放在回复末尾（--layout-message-actions: bottom）：消息头不再成盒，署名与状态留在第一行，
    取消、重试、重新回答、修订与复制按原顺序（与键盘顺序一致）连同本轮用量排到最后一行，其余部分各占一整行。
-   只改排列不改 DOM，读屏顺序不变；选择器要盖过上面按兄弟关系右对齐的规则。 */
+   只改排列不改 DOM，读屏顺序不变；选择器要盖过上面按兄弟关系右对齐的规则。
+   成组的零件不参与排版，组里的各部分同样各占一整行。插件编排过的回复（.message-arranged）由插件的版式决定，不套用这里。 */
 @container style(--layout-message-actions: bottom) {
-	.assistant-message {
+	.assistant-message:not(.message-arranged) {
 		display: flex;
 		flex-wrap: wrap;
 		align-items: center;
 		gap: 9px 6px;
 	}
-	.assistant-message > * {
+	.assistant-message:not(.message-arranged) > *,
+	.assistant-message:not(.message-arranged)
+		> :is(.message-steps, .message-content, .message-failure, .message-details)
+		> * {
 		flex: 1 0 100%;
 		min-width: 0;
 	}
-	.assistant-head {
+	.assistant-message:not(.message-arranged) .assistant-head {
 		display: contents;
 	}
-	.assistant-message
-		.assistant-head
+	.assistant-message:not(.message-arranged)
+		:is(.assistant-head, .message-buttons)
 		> .button:is(.message-action, .copy-reply, .regenerate-turn, .tier3-revise-turn, .retry-task, .cancel-task) {
 		order: 1;
 		margin-inline-start: 0;
 	}
-	.assistant-head > .turn-usage {
+	.assistant-message:not(.message-arranged) .assistant-head > .turn-usage {
 		order: 2;
 	}
 	/* 插话气泡在回复里仍按内容收窄、靠右。 */
-	.assistant-message > .steer-message {
+	.assistant-message:not(.message-arranged) .message-content > .steer-message {
 		flex: 0 1 auto;
 		margin-inline-start: auto;
 	}
 	/* 操作总是另起一行：插话刚送达、后面的正文还没到时，也不挤进气泡那一行。 */
-	.assistant-message::after {
+	.assistant-message:not(.message-arranged)::after {
 		content: "";
 		flex: 1 0 100%;
 	}
