@@ -234,6 +234,13 @@
 .composer:focus-within {
 	border-color: var(--edge);
 }
+/* 输入区与技能标签的包裹只为插件编排时成组移动（ui/kernel/slots.js），内置版式里不参与排版。
+   插件放进自己版式里的版式外壳与没放的零件也一样。 */
+.composer-field,
+.composer-chips,
+.composer-layout {
+	display: contents;
+}
 .composer textarea {
 	display: block;
 	width: 100%;

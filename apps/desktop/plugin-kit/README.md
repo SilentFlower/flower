@@ -12,6 +12,7 @@
 | 加设置页、整页、侧栏入口、右栏页签 | `ctx.settings.add`、`ctx.pages.add`、`ctx.sidebar.add`、`ctx.panel.add` |
 | 在窗口四边加自己的区域（应用栏、公告条、状态栏） | `ctx.layout.addRegion` |
 | 在输入框加按钮、在「+」菜单加条目 | `ctx.composer.addButton`、`ctx.composer.addMenuItem` |
+| 重新安排主会话输入框（按钮挪位、去掉不用的按钮、换版式） | `ctx.composer.layout` |
 | 在回复的操作条里加按钮（如朗读、导出、转发） | `ctx.messages.addAction` |
 | 把回复里某种语言的代码块画成图表、卡片、表单 | `ctx.messages.addBlock` |
 | 插件自己的页面和 Flower 设置页长得一样 | `ctx.components` 的 `heading`、`group`、`row`、`feedback` |
@@ -19,7 +20,7 @@
 | 换掉首页建议、新对话标识、会话行、消息署名 | `ctx.views.replace` |
 | 发消息、打开会话或页面、往输入框里加字 | `ctx.actions` |
 
-做不到的：替换整条消息的渲染或整个输入框；把侧栏、主区、右栏拆开重新摆（如侧栏横成顶栏）或挪动标题栏，要换形态用四边区域加自己的导航；改登录、权限审批和会话运行这些核心部分；页面直接加载远程脚本、图片或请求远程接口；用内联 `<style>` 或 `style="…"` 属性。
+做不到的：替换整条消息的渲染；从零重写输入框（只能编排 Flower 给的零件）；把侧栏、主区、右栏拆开重新摆（如侧栏横成顶栏）或挪动标题栏，要换形态用四边区域加自己的导航；改登录、权限审批和会话运行这些核心部分；页面直接加载远程脚本、图片或请求远程接口；用内联 `<style>` 或 `style="…"` 属性。
 
 扩展点之外直接改页面元素（按 Flower 的类名或 ID 取元素、改结构）属于**后门**：能用，但 Flower 升级后可能失效，要自己维护。`check` 会把这类写法列为提醒。
 
@@ -82,6 +83,7 @@ export function activate(ctx) {
 | `ctx.panel.add({ id, title, icon, order, mount })` | 右栏页签。`mount(el)` 返回 `{ show(context), hide(), release?(), dispose? }`：可见时调 `show`、看不见时调 `hide`；`release()` 返回 `false` 可拦住切走 |
 | `ctx.composer.addButton({ id, title, icon, side, order, onClick })` | 主会话输入框里的图标按钮，`side` 为 `"start"`（默认）或 `"end"`；也可用 `render(el)` 自己画 |
 | `ctx.composer.addMenuItem({ id, label, icon, order, onSelect })` | 「+」菜单条目，排在分隔线之后 |
+| `ctx.composer.layout({ render(parts) })` | 编排主会话输入框：`render` 拿到 Flower 的零件，放进自己的元素后返回它（零件只移动、不要复制或重建）。`parts`：`input`（输入区）、`attachments`（附件）、`chips`（技能与点名标签）、`toolbar`（整条按钮栏）、`start`、`end`（左右两组按钮，含插件按钮）、`add`、`workspace`、`permission`、`plan`、`goal`、`web`、`context`（上下文用量与详情）、`model`、`send`。放进一组就带着组里的全部按钮。**没放的按钮隐藏但照常工作**（如没放发送键，回车仍发送；没放输入区就没法打字）；**附件与技能标签没放时仍显示在输入框顶部**，避免带着看不见的内容发出去。按钮挪出按钮栏后不再随宽度自动收起文字。`render` 须同步，抛错时按加载失败处理；后登记的编排生效，停用后露出前一个或内置版式。群聊输入框不受影响 |
 | `ctx.overlay.add({ id, render(el) })` | 铺满窗口、不拦点击的悬浮层，内容自己定位 |
 | `ctx.layout.addRegion({ id, edge, size, order, render(el) })` | 在窗口一条边上加区域，Flower 的界面整体让出位置：`edge` 为 `left`（占满窗口高度）、`right`（从标题栏下方开始，右上角留给系统按钮）、`top`（标题栏下方，横跨主区与右栏）、`bottom`（窗口底部）；`size` 是厚度，整数像素，左右最多 160、上下最多 120；同一边多块按 `order` 并排、厚度相加。`render(el)` 往空容器里放内容，须同步完成（要等数据的先放占位，拿到后再填），可返回 `{ dispose }`。要收起就调用登记返回的注销函数 |
 | `ctx.messages.addAction({ id, title, icon, order, when?, onClick })` | 主会话助手回复操作条里的图标按钮，排在内置按钮之前（群聊、侧边追问里没有）。`when(reply)` 返回真才显示，不给时回复结束后显示；回复状态或登记变化时重新判断，抛错按不显示。点击调 `onClick(reply, button)`。`reply` 为 `{ sessionId, turnId, text, status }`：`text` 是回复原文，`status` 为 `running`、`succeeded`、`failed`、`cancelled`、`interrupted` 等 |

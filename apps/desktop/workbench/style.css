@@ -200,7 +200,8 @@ body:has(#web-mode-picker:popover-open) .web-mode-choice {
  * 右侧最少要占的宽度（--composer-end-min）与左侧除工作区标签外的宽度（--composer-start-rest）由 renderer.js 的 fitComposerToolbar 按实际内容算出，
  * 工作区标签按剩下的宽度先省略；收到最窄仍放不下时右侧整组换到下一行靠右，不会盖住左侧按钮，模型名也不会只剩一两个字母。
  */
-#composer > .composer-toolbar {
+/* 插件可把工具栏放进自己的版式（ui/kernel/slots.js），不要求是 #composer 的直接子元素。 */
+#composer .composer-toolbar {
 	container: composer-tools / inline-size;
 	display: flex;
 	flex-wrap: wrap;
@@ -2292,6 +2293,11 @@ body:has(#workspace-menu:popover-open) .workspace-chip:not([data-empty]) {
 	opacity: 0;
 	visibility: hidden;
 	transform: translateY(4px);
+}
+/* 圆环被插件挪到输入框左侧、左边放不下详情卡时（renderer.js 标 data-flip）向右展开。 */
+.context-meter[data-flip] .context-detail {
+	right: auto;
+	left: 0;
 }
 /* 透明桥接圆环与详情卡之间的空隙，指针移到卡片上时容器仍处于悬停状态。 */
 .context-detail::after {

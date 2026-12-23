@@ -32,3 +32,9 @@
 	color: var(--muted);
 	font-size: var(--text-s);
 }
+
+/* 输入框编排：按钮栏在上、输入区在下，上下留点间距。 */
+.hello-composer {
+	display: grid;
+	gap: 8px;
+}

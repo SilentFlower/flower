@@ -6,7 +6,23 @@ import { greeting } from "./lib/greeting.mjs";
  * @returns {() => void} 收尾函数，停用时调用（这里没有要收尾的，只为示范）
  */
 export function activate(ctx) {
-	const { element, button, heading, group, row, feedback, toast } = ctx.components;
+	const { element, button, toggle, heading, group, row, feedback, toast } = ctx.components;
+
+	// 输入框编排：按钮栏放到输入区上面。设置页里的开关决定用不用，关掉即注销、回到 Flower 的版式。
+	let restoreComposer;
+	const arrangeComposer = (on) => {
+		restoreComposer?.();
+		restoreComposer = undefined;
+		if (!on) return;
+		restoreComposer = ctx.composer.layout({
+			render(parts) {
+				const stack = element("div", "hello-composer");
+				stack.append(parts.toolbar, parts.input);
+				return stack;
+			},
+		});
+	};
+	arrangeComposer(ctx.storage.get("toolbar-on-top") === true);
 
 	// 设置页：标题区、分组与设置行用公共部件，和 Flower 自带的设置页长得一样；要随时改的提示传自己的元素。
 	ctx.settings.add({
@@ -32,6 +48,13 @@ export function activate(ctx) {
 			);
 			const general = group("问候");
 			general.rows.append(row("今天的问候", element("span", "hello-greeting", greeting())), row("招呼次数", count, greet));
+			const onTop = toggle("输入框按钮放到上面", ctx.storage.get("toolbar-on-top") === true);
+			onTop.addEventListener("change", () => {
+				const on = onTop.getAttribute("aria-checked") === "true";
+				ctx.storage.set("toolbar-on-top", on);
+				arrangeComposer(on);
+			});
+			general.rows.append(row("输入框按钮放到上面", "演示输入框编排：按钮栏挪到输入区上方。", onTop));
 			pane.append(
 				heading("你好插件", "示例：顶部公告条、设置页、输入框按钮、回复按钮、步骤卡片与一款皮肤。"),
 				general.node,

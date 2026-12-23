@@ -426,6 +426,199 @@ test("输入框按钮、「+」菜单条目与悬浮层：按顺序插在内置�
 	});
 });
 
+test("输入框编排：零件放进插件版式且始终在输入框里，没放的按钮隐藏、附件与标签留在默认位置；后登记的生效、出错露出前一个，注销放回内置结构", async () => {
+	const { window, document, plugins } = workbenchPage();
+	const composer = document.getElementById("composer");
+	const byId = (id) => document.getElementById(id);
+	let relayouts = 0;
+	composer.addEventListener("flower-composer-layout", () => relayouts++);
+	const order = () => [...composer.children].map((node) => node.id || node.className);
+	const ids = (group) => [...group.children].map((node) => node.dataset.id ?? node.id);
+	const before = {
+		composer: order(),
+		start: ids(composer.querySelector(".composer-start")),
+		end: ids(composer.querySelector(".composer-end")),
+	};
+	assert.deepEqual(before.composer, [
+		"mention-list",
+		"attachment",
+		"composer-chips",
+		"composer-field",
+		"composer-toolbar",
+	]);
+	plugins.define({
+		id: "qa-buttons",
+		name: "按钮",
+		apply(ctx) {
+			ctx.composer.addButton({ id: "qa-left", title: "左", icon: "target" });
+			ctx.composer.addButton({ id: "qa-right", title: "右", side: "end", icon: "target" });
+		},
+	});
+	const withButtons = {
+		start: ids(composer.querySelector(".composer-start")),
+		end: ids(composer.querySelector(".composer-end")),
+	};
+
+	// 编排一：发送键放到输入区左边，其余按钮不放。
+	plugins.define({
+		id: "qa-compact",
+		name: "精简输入框",
+		apply(ctx) {
+			ctx.composer.layout({
+				render(parts) {
+					const row = ctx.components.element("div", "qa-compact-row");
+					row.append(parts.send, parts.input);
+					return row;
+				},
+			});
+		},
+	});
+	assert.equal(plugins.list().find(({ id }) => id === "qa-compact").error, undefined);
+	const shell = composer.querySelector(".composer-layout");
+	assert.equal(shell.dataset.plugin, "qa-compact");
+	assert.deepEqual(
+		[...shell.querySelector(".qa-compact-row").children].map((node) => node.id || node.className),
+		["send", "composer-field"],
+	);
+	// 「@」补全列表不动；附件与标签没放也留在版式前面；没放的按钮进隐藏容器，仍在输入框里。
+	assert.deepEqual(order(), ["mention-list", "attachment", "composer-chips", "composer-layout", "composer-stash"]);
+	const stash = composer.querySelector(".composer-stash");
+	assert.equal(stash.hidden, true);
+	assert.ok(stash.contains(byId("web-mode-open")) && stash.contains(byId("model-picker-open")));
+	assert.ok(stash.querySelector('[data-id="qa-left"]'), "插件按钮随它所在的组");
+	assert.ok(composer.contains(byId("prompt")) && composer.contains(byId("send")));
+	assert.ok(relayouts >= 1);
+
+	// 编排二后登记：拿到的工具栏是完整的（发送键已放回），出错时露出编排一。
+	let complete;
+	plugins.define({
+		id: "qa-stacked",
+		name: "叠放",
+		apply(ctx) {
+			ctx.composer.layout({
+				render(parts) {
+					complete = parts.toolbar.contains(parts.send) && parts.end.contains(parts.model);
+					const stack = ctx.components.element("div", "qa-stacked");
+					stack.append(parts.input, parts.toolbar);
+					return stack;
+				},
+			});
+		},
+	});
+	assert.equal(complete, true);
+	assert.equal(composer.querySelector(".composer-layout").dataset.plugin, "qa-stacked");
+	assert.equal(composer.querySelector(".composer-stash").children.length, 0);
+	plugins.define({
+		id: "qa-broken",
+		name: "出错",
+		apply(ctx) {
+			ctx.composer.layout({
+				render(parts) {
+					// 先挪走一个零件再抛错：撤掉它放的东西，后面的编排拿到的仍是完整零件。
+					document.body.append(parts.send);
+					throw new Error("编排出错");
+				},
+			});
+		},
+	});
+	assert.equal(plugins.list().find(({ id }) => id === "qa-broken").error, "编排出错");
+	assert.equal(composer.querySelector(".composer-layout").dataset.plugin, "qa-stacked");
+	assert.ok(composer.querySelector(".qa-stacked").contains(byId("send")));
+
+	// 逆序注销：先撤编排一（不在最上层，版式不变），再撤编排二，回到内置结构与按钮顺序。
+	assert.equal(await plugins.setEnabled("qa-compact", false), true);
+	assert.equal(composer.querySelector(".composer-layout").dataset.plugin, "qa-stacked");
+	assert.equal(await plugins.setEnabled("qa-stacked", false), true);
+	assert.equal(composer.querySelector(".composer-layout"), null);
+	assert.deepEqual(order(), before.composer);
+	assert.deepEqual(ids(composer.querySelector(".composer-start")), withButtons.start);
+	assert.deepEqual(ids(composer.querySelector(".composer-end")), withButtons.end);
+	// 群聊输入框不受影响。
+	assert.equal(document.querySelector(".group-composer .composer-layout"), null);
+
+	// 插件往零件里塞了自己的东西（按钮组里加说明、输入区里加提示）：注销与抛错后都清掉，零件仍完整。
+	const extras = () => composer.querySelectorAll(".qa-extra").length;
+	plugins.define({
+		id: "qa-stuff",
+		name: "塞东西",
+		apply(ctx) {
+			ctx.composer.layout({
+				render(parts) {
+					parts.start.append(ctx.components.element("span", "qa-extra", "说明"));
+					parts.input.append(ctx.components.element("span", "qa-extra", "提示"));
+					const box = ctx.components.element("div", "qa-stuff");
+					box.append(parts.input, parts.toolbar);
+					return box;
+				},
+			});
+		},
+	});
+	assert.equal(extras(), 2);
+	assert.equal(await plugins.setEnabled("qa-stuff", false), true);
+	assert.equal(extras(), 0);
+	assert.deepEqual(order(), before.composer);
+	assert.deepEqual(ids(composer.querySelector(".composer-start")), withButtons.start);
+	plugins.define({
+		id: "qa-stuff-broken",
+		name: "塞了再抛错",
+		apply(ctx) {
+			ctx.composer.layout({
+				render(parts) {
+					parts.end.prepend(ctx.components.element("span", "qa-extra", "残留"));
+					throw new Error("塞完出错");
+				},
+			});
+		},
+	});
+	assert.equal(plugins.list().find(({ id }) => id === "qa-stuff-broken").error, "塞完出错");
+	assert.equal(extras(), 0);
+	assert.deepEqual(ids(composer.querySelector(".composer-end")), withButtons.end);
+
+	// 异步编排：登记时就拒绝（不调用 render），返回 Promise 的同步函数按失败处理；输入区始终留在输入框里。
+	let called = 0;
+	plugins.define({
+		id: "qa-async",
+		name: "异步",
+		apply(ctx) {
+			ctx.composer.layout({
+				async render(parts) {
+					called++;
+					await null;
+					document.body.append(parts.input);
+				},
+			});
+		},
+	});
+	assert.match(plugins.list().find(({ id }) => id === "qa-async").error, /须同步完成/);
+	plugins.define({
+		id: "qa-promise",
+		name: "返回 Promise",
+		apply(ctx) {
+			ctx.composer.layout({ render: () => Promise.reject(new Error("晚了")) });
+		},
+	});
+	assert.match(plugins.list().find(({ id }) => id === "qa-promise").error, /须同步完成/);
+	// 普通函数包着异步辅助函数：拿到零件后等一会儿再挪走。异步结束时内核把零件收回。
+	const later = async (parts) => {
+		await new Promise((done) => setTimeout(done, 0));
+		document.body.append(parts.input, parts.send);
+	};
+	plugins.define({
+		id: "qa-helper",
+		name: "异步辅助",
+		apply(ctx) {
+			ctx.composer.layout({ render: (parts) => later(parts) });
+		},
+	});
+	assert.match(plugins.list().find(({ id }) => id === "qa-helper").error, /须同步完成/);
+	await new Promise((done) => setTimeout(done, 10));
+	await new Promise((done) => setTimeout(done, 0));
+	assert.equal(called, 0);
+	assert.ok(composer.contains(byId("prompt")));
+	assert.deepEqual(order(), before.composer);
+	assert.equal(window.document, document);
+});
+
 test("视图替换：首页建议由内置插件提供（4 条、换一批、点击追加、没有模型时显示连接卡片、不再显示可撤销）；插件可替换首页与标识区，出错的一层露出下一层", async () => {
 	const appended = [];
 	const opened = [];

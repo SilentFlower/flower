@@ -377,10 +377,14 @@
 					<div id="composer" class="composer" data-region="composer">
 						<div id="mention-list" class="mention-list" role="listbox" aria-label="工作区文件" hidden></div>
 						<div id="attachment" class="file-chips" role="group" aria-label="本次消息的附件" hidden></div>
+						<div class="composer-chips">
 						<div id="composer-skill" class="composer-skill" hidden><span id="composer-skill-name"></span><button type="button" id="composer-skill-remove" class="button quiet icon-button" aria-label="移除本次技能" title="移除本次技能"><svg class="icon" aria-hidden="true"><use href="#icon-close"/></svg></button></div>
 						<div id="composer-agent" class="composer-skill" hidden><span id="composer-agent-name"></span><button type="button" id="composer-agent-remove" class="button quiet icon-button" aria-label="移除点名的子代理" title="移除点名的子代理"><svg class="icon" aria-hidden="true"><use href="#icon-close"/></svg></button></div>
+						</div>
+						<div class="composer-field">
 						<label class="sr-only" for="prompt">任务</label>
 						<textarea id="prompt" data-part="composer-input" data-theme-prompt rows="1" maxlength="16000" placeholder="描述你想完成的工作…" aria-describedby="input-hint"></textarea>
+						</div>
 						<div class="composer-toolbar">
 							<div class="composer-start">
 								<button class="button icon-button" id="composer-add" data-part="composer-button" data-id="add" type="button" popovertarget="composer-add-menu" aria-haspopup="menu" aria-label="添加到对话" title="添加到对话" disabled><svg class="icon" aria-hidden="true"><use href="#icon-plus"/></svg></button>

@@ -1901,6 +1901,15 @@ function compactTokens(value) {
 	return `${Number((value / size).toFixed(1))}${unit}`;
 }
 
+// 插件把上下文用量挪到输入框左侧时（ui/kernel/slots.js 的输入框编排），详情卡改向右展开，免得被会话区左缘裁掉。
+const contextMeter = by("context-meter");
+const placeContextDetail = () => {
+	const left = contextMeter.closest(".conversation")?.getBoundingClientRect().left ?? 0;
+	const width = by("context-detail").offsetWidth;
+	contextMeter.toggleAttribute("data-flip", contextMeter.getBoundingClientRect().right - width < left + 8);
+};
+contextMeter.addEventListener("pointerenter", placeContextDetail);
+contextMeter.addEventListener("focusin", placeContextDetail);
 function showContextUsage(usage) {
 	const meter = by("context-meter");
 	const configured = state?.modelSettings?.context;
@@ -3910,7 +3919,7 @@ by("model-form").addEventListener("submit", async (event) => {
 		syncPickerControls();
 	}
 });
-const composerToolbar = document.querySelector("#composer > .composer-toolbar");
+const composerToolbar = document.querySelector("#composer .composer-toolbar");
 const composerStart = composerToolbar.querySelector(".composer-start");
 const composerEnd = composerToolbar.querySelector(".composer-end");
 let composerToolbarFrame = 0;
@@ -3932,8 +3941,11 @@ function fitComposerToolbar() {
 	const name = by("model");
 	const chip = by("workspace");
 	const keep = Math.min(name.scrollWidth, 3 * Number.parseFloat(getComputedStyle(name).fontSize));
-	const rest = span(composerStart) - (chip.offsetParent ? width(chip) : 0) + gap(composerToolbar);
-	composerToolbar.style.setProperty("--composer-end-min", `${Math.ceil(span(composerEnd) - width(name) + keep)}px`);
+	// 插件把模型或工作区按钮挪出这两组时（ui/kernel/slots.js 的输入框编排）不再计入。
+	const shrink = composerEnd.contains(name) ? width(name) - keep : 0;
+	const rest =
+		span(composerStart) - (chip.offsetParent && composerStart.contains(chip) ? width(chip) : 0) + gap(composerToolbar);
+	composerToolbar.style.setProperty("--composer-end-min", `${Math.ceil(span(composerEnd) - shrink)}px`);
 	composerToolbar.style.setProperty("--composer-start-rest", `${Math.ceil(rest)}px`);
 }
 // 左右两侧、模型名的尺寸变了（换模型、上下文百分比、档位、权限档、逐级收起、被挤窄）就重算；放到下一帧，免得在尺寸回调里改布局触发 ResizeObserver 循环提示。
@@ -3941,6 +3953,11 @@ const composerToolbarObserver = new ResizeObserver(() => {
 	if (!composerToolbarFrame) composerToolbarFrame = requestAnimationFrame(fitComposerToolbar);
 });
 for (const node of [composerStart, ...composerEnd.children, by("model")]) composerToolbarObserver.observe(node);
+// 插件重排输入框后，按按钮现在所在的组重新登记观察并重算一次。
+by("composer").addEventListener("flower-composer-layout", () => {
+	for (const node of [composerStart, ...composerEnd.children, by("model")]) composerToolbarObserver.observe(node);
+	if (!composerToolbarFrame) composerToolbarFrame = requestAnimationFrame(fitComposerToolbar);
+});
 const workspaceChip = by("workspace");
 const workspaceMenu = by("workspace-menu");
 workspaceMenu.addEventListener("keydown", menuNavigation);
@@ -4061,13 +4078,15 @@ function openWorkspaceMenu(sendAfter, trigger = workspaceChip) {
 			...workspaceMenuItems(trigger === workspaceChip ? state.draft?.workspaceId : owner?.workspaceId, pick),
 		);
 	fill();
-	showMenu(workspaceMenu, trigger);
+	// 插件编排输入框时可能没放工作区按钮（ui/kernel/slots.js），菜单改为贴着输入框打开。
+	const anchor = trigger.getClientRects().length ? trigger : by("composer");
+	showMenu(workspaceMenu, anchor);
 	// 第一次打开时发行版还没读到，读完菜单仍开着就补上 WSL 项。
 	void refreshWslDistros().then((changed) => {
 		if (changed && workspaceMenu.matches(":popover-open")) fill();
 	});
 	// 与标签左对齐，菜单不伸进侧栏。
-	const left = trigger.getBoundingClientRect().left;
+	const left = anchor.getBoundingClientRect().left;
 	workspaceMenu.style.left = `${Math.max(6, Math.min(innerWidth - workspaceMenu.offsetWidth - 6, left))}px`;
 }
 workspaceChip.addEventListener("click", () => {

@@ -9,7 +9,7 @@ import { startMockModel } from "./mock-model.mjs";
 import { chooseFolder } from "./workspace-chip.mjs";
 
 // 回复扩展与公共部件验收（插件能力第 3 步）：示例插件用 pack 打包、经「安装插件…」安装后不重启即生效——设置页用公共部件
-// （标题区、分组、设置行、状态行），字号与内置「插件」页一致；插件皮肤可选；主会话回复里的 hello-steps 代码块输出中标「生成中」、完成后画成步骤卡片；回复按钮完成后才出现，
+// （标题区、分组、设置行、状态行），字号与内置「插件」页一致，里面的开关能切换示例的输入框编排；插件皮肤可选；主会话回复里的 hello-steps 代码块输出中标「生成中」、完成后画成步骤卡片；回复按钮完成后才出现，
 // 排在内置按钮之前并靠右，点击拿到这条回复的原文；回复操作排到末尾的皮肤里插件按钮跟着排到末尾；停用插件后按钮撤下、
 // 代码块变回普通代码块，设置页与输入框按钮一并撤下，重新启用后恢复。全程没有页面错误与页面安全策略报错。浅色、深色各截回复。
 // 用法：verify-plugin-reply-windows.mjs <EXE> <新证据目录> <Playwright> <plugin-kit 目录>
@@ -175,10 +175,21 @@ try {
 		builtinTitle,
 	);
 	assert.equal(await pane.locator('[data-part="settings-group"] h3').textContent(), "问候");
-	assert.equal(await pane.locator('[data-part="settings-row"]').count(), 2);
+	// 问候、招呼次数与输入框编排的开关三行。
+	assert.equal(await pane.locator('[data-part="settings-row"]').count(), 3);
 	await pane.getByRole("button", { name: "打个招呼" }).click();
 	await until(async () => (await pane.locator('p[role="status"]').textContent()).length > 0, "状态行显示问候语");
-	assert.match(await pane.locator('[data-part="settings-row"]').last().textContent(), /已经打过 1 次招呼。/);
+	assert.match(await pane.locator('[data-part="settings-row"]').nth(1).textContent(), /已经打过 1 次招呼。/);
+	// 示例的输入框编排开关：打开后按钮栏挪到输入区上方，关掉回到 Flower 的版式。
+	const onTop = pane.getByRole("switch", { name: "输入框按钮放到上面" });
+	await onTop.click();
+	await until(() => page.locator("#composer .hello-composer").count(), "示例输入框编排生效");
+	assert.equal(
+		await page.evaluate(() => document.querySelector(".hello-composer").firstElementChild.className),
+		"composer-toolbar",
+	);
+	await onTop.click();
+	await until(async () => !(await page.locator("#composer .hello-composer").count()), "关掉后恢复");
 	await shot("plugin-settings");
 	await backToConversation();
 
