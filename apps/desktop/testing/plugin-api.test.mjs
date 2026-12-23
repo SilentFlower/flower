@@ -1,0 +1,95 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { readdirSync, readFileSync } from "node:fs";
+import test from "node:test";
+import { pluginApiVersion } from "../workbench/plugin-manifest.mjs";
+import { apiSurface, iconNames } from "./plugin-api-surface.mjs";
+
+const kit = new URL("../plugin-kit/", import.meta.url);
+const read = (name) => readFileSync(new URL(name, kit), "utf8");
+// 已发布的快照：解析后重新序列化的 SHA-256（不受缩进与换行影响）。发布后不再改，新增接口另起下一个版本的快照。
+const published = { "1.0": "171726c5646c66bead70355028f896a499658649329beedbfae25cbad622102e" };
+const snapshots = readdirSync(kit)
+	.map((name) => /^api-(\d+)\.(\d+)\.json$/.exec(name))
+	.filter(Boolean)
+	.map(([name, major, minor]) => ({ name, version: `${major}.${minor}`, major: Number(major), minor: Number(minor) }));
+
+/**
+ * 把接口清单摊成一项一个名字，便于比对与报错。
+ * @param {ReturnType<typeof apiSurface>} surface 接口清单 @returns {Set<string>} 名字
+ */
+function names(surface) {
+	return new Set([
+		...surface.ctx.map((key) => `ctx.${key}`),
+		...Object.entries(surface.methods).flatMap(([key, list]) => list.map((method) => `ctx.${key}.${method}`)),
+		...surface.events.map((name) => `事件 ${name}`),
+		...Object.entries(surface.manifest).flatMap(([group, list]) => list.map((name) => `清单 ${group}.${name}`)),
+		...surface.tokens.map((name) => `变量 ${name}`),
+		...surface.markers.regions.map((name) => `区域 ${name}`),
+		...surface.markers.parts.map((name) => `部件 ${name}`),
+		...surface.views.map((name) => `视图 ${name}`),
+	]);
+}
+const minus = (left, right) => [...left].filter((name) => !right.has(name));
+const current = apiSurface();
+const now = names(current);
+
+test("插件接口冻结：内核与清单检查的接口版本一致；当前接口与本版本的快照一致（新增要升次版本另起快照）", () => {
+	assert.equal(
+		current.version,
+		pluginApiVersion,
+		"ui/kernel/plugins.js 的 apiVersion 与 plugin-manifest.mjs 的 pluginApiVersion 要一致",
+	);
+	const snapshot = snapshots.find(({ version }) => version === pluginApiVersion);
+	assert.ok(snapshot, `缺少当前版本的快照 plugin-kit/api-${pluginApiVersion}.json`);
+	const frozen = names(JSON.parse(read(snapshot.name)));
+	assert.deepEqual(
+		minus(frozen, now),
+		[],
+		"接口少了或改了名：改名要先在次版本里加上新名、旧名保留并在控制台告警，到下一个主版本才删",
+	);
+	const [major, minor] = pluginApiVersion.split(".").map(Number);
+	assert.deepEqual(
+		minus(now, frozen),
+		[],
+		`新增了接口：把 pluginApiVersion（plugin-manifest.mjs）与 apiVersion（ui/kernel/plugins.js）升到 ${major}.${minor + 1}，` +
+			`用 node testing/plugin-api-surface.mjs > plugin-kit/api-${major}.${minor + 1}.json 记下快照，手册写上新增项`,
+	);
+});
+
+test("插件接口冻结：已发布的快照不再改，每份快照都已登记；同一主版本的旧快照一项不少", () => {
+	const [hostMajor, hostMinor] = pluginApiVersion.split(".").map(Number);
+	for (const { name, version, major, minor } of snapshots) {
+		const text = read(name);
+		const digest = createHash("sha256")
+			.update(JSON.stringify(JSON.parse(text)))
+			.digest("hex");
+		assert.equal(digest, published[version], `${name} 已发布不能再改；新快照要在本测试的 published 里登记`);
+		assert.equal(JSON.parse(text).version, version);
+		if (major === hostMajor && minor <= hostMinor)
+			assert.deepEqual(minus(names(JSON.parse(text)), now), [], `${name} 里的接口在 ${pluginApiVersion} 还要在`);
+	}
+	assert.deepEqual(Object.keys(published).sort(), snapshots.map(({ version }) => version).sort());
+});
+
+test("插件接口冻结：图标只增不删，新增的记进 plugin-kit/api-icons.json（不升版本）", () => {
+	const listed = new Set(JSON.parse(read("api-icons.json")));
+	const icons = new Set(iconNames());
+	assert.deepEqual(minus(listed, icons), [], "图标删掉了：插件的皮肤与 ctx.icons.replace 可能在用，已有的不删");
+	assert.deepEqual(minus(icons, listed), [], "新增了图标：记进 plugin-kit/api-icons.json");
+});
+
+test("插件接口冻结：手册写到每个 ctx 接口、方法（与所属接口在同一行）与事件", () => {
+	const readme = read("README.md");
+	const rows = readme.split("\n").filter((line) => line.startsWith("|"));
+	const missing = [
+		...current.ctx.filter((key) => !readme.includes(`ctx.${key}`)).map((key) => `ctx.${key}`),
+		...Object.entries(current.methods).flatMap(([key, list]) =>
+			list
+				.filter((method) => !rows.some((row) => row.includes(`ctx.${key}`) && row.includes(`${method}(`)))
+				.map((method) => `ctx.${key}.${method}`),
+		),
+		...current.events.filter((name) => !readme.includes(`\`${name}\``)).map((name) => `事件 ${name}`),
+	];
+	assert.deepEqual(missing, [], "手册缺少这些接口的说明");
+});

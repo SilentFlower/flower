@@ -10,7 +10,7 @@ description: 为 Flower 桌面版开发、联调、检查、打包与验收插�
 - 插件源码放在用户自己的文件夹或仓库，不放进 Flower 的 `apps/desktop/workbench/`。新插件从 [示例插件](../../../apps/desktop/plugin-kit/examples/hello/) 复制起步，改 `id`、`name`、类名前缀与皮肤 id，不只改显示名。
 - 只用 [作者手册](../../../apps/desktop/plugin-kit/README.md) 里的接口。需求落在扩展点之外时，先告诉用户这是后门、Flower 升级后可能失效，用户同意再做；属于 Flower 缺接口的，建议在 Flower 本身补扩展点。
 - 变量、标记、图标与可替换视图以命令输出为准，不凭记忆或 Flower 源码里的内部写法：`node apps/desktop/plugin-kit/flower-plugin.mjs list tokens|markers|icons|views`。
-- 清单的 `flower` 填当前插件接口版本（不带参数运行 `flower-plugin.mjs` 会显示）。
+- 清单的 `flower` 填插件用到的最高接口版本：只用 1.0 的接口就写 1.0（不带参数运行 `flower-plugin.mjs` 会显示当前版本），用到后续次版本新增的接口才写更高的版本。1.0 起接口冻结，只增不改，规则见手册「1.0 稳定接口」；手册标为后门的（`ctx.state()`、`ctx.host`、`ctx.plugins` 等）随时可能变，不要依赖。
 
 ## 按当前步骤读取
 

@@ -1,6 +1,6 @@
 # Flower 插件作者手册
 
-插件接口 **1.0**。这份手册是插件接口的唯一说明：清单字段、`ctx` 上的接口、可用的变量与标记、生命周期和限制。写插件时以这里和 `node flower-plugin.mjs list …` 的输出为准，不以 Flower 源码里的内部写法为准。
+插件接口 **1.0**（稳定，见「1.0 稳定接口」）。这份手册是插件接口的唯一说明：清单字段、`ctx` 上的接口、可用的变量与标记、生命周期和限制。写插件时以这里和 `node flower-plugin.mjs list …` 的输出为准，不以 Flower 源码里的内部写法为准。
 
 ## 能做什么
 
@@ -130,7 +130,14 @@ export function activate(ctx) {
 - 加载超过 5 秒或抛错只影响你的插件，「插件」页会显示原因。
 - 包内的图片、字体等资源用 `new URL("./icon.svg", import.meta.url)` 取地址。
 
-### 稳定接口
+### 1.0 稳定接口
+
+插件接口从 1.0 起冻结：下表的 `ctx` 接口与事件、「样式与皮肤」里的公开变量与标记、可替换视图，以及清单的顶层字段、皮肤字段与 `contributes` 的字段都记在 `plugin-kit/api-1.0.json`，图标记在 `plugin-kit/api-icons.json`，Flower 每次改动都逐项比对，不会悄悄改名或删掉（更深一层的清单字段按「插件包与清单」各节的说明，不在逐项比对里）。版本规则：
+
+- **新增**（`ctx` 的接口与方法、`ctx.actions`、`ctx.components` 的键、事件、公开变量、标记、视图、上面这几层清单字段）升次版本，如 1.1，另记一份 `api-1.1.json`。用到新增部分的插件在清单里写 `"flower": "1.1"`，装到旧 Flower 上会提示先更新 Flower；写 1.0 的插件照常能用。
+- **改名或删除**：先在次版本里加上新名、旧名照常能用，用旧名时在控制台告警；到下一个主版本（2.0）才删掉旧名。主版本变了，按旧主版本写的插件要作者更新后才能加载（「插件」页会说明）。
+- **图标**可以随版本增加、不升版本（记进 `api-icons.json`），已有的不删。
+- 后门（见本节末尾）不在稳定接口里，随时可能变。
 
 | 接口 | 说明 |
 | --- | --- |
@@ -166,13 +173,14 @@ export function activate(ctx) {
 | `ctx.fetch(url, { method, headers, body })` | 由 Flower 代发请求，返回标准 `Response`：只放行清单 `network` 声明的地址（跳转后的每一跳也要在范围内，最多 5 跳），跟随 Flower 的代理设置，不带 Cookie 与登录凭据；请求体与响应体各不超过 20 MB，30 秒超时。远程图片取回后用 `URL.createObjectURL(await response.blob())` 显示，不用时 `URL.revokeObjectURL` |
 | `ctx.config.values()`、`set(key, value)` | 读写清单 `settings` 里的配置项（异步）：`values()` 返回「键: 值」，`secret` 只给是否已填（`true`/`false`），原文只交给插件的 MCP 程序与请求头；`set` 按类型校验，空文字表示清除 |
 | `ctx.actions.openSession(id)`、`newSession()`、`openSettings(id)`、`openPage(id)`、`openPanel(id, context)` | 打开会话、新会话、设置页、整页、右栏页签 |
+| `ctx.actions.cancelRun(sessionId, turnId, runId?)` | 停下一轮回复，与点「停止」相同：`turnId` 是回复按钮、消息编排与右键菜单拿到的那一轮，`runId` 可省（排队中的直接取消，运行中的停下当前这次）；之后这个会话的排队暂停 |
 | `ctx.actions.appendPrompt(text)` | 把文字接在输入框内容之后，超长时返回 `false` |
 | `ctx.actions.submit(text)` | 像用户一样发送，返回 `Promise<boolean>`（要 `await`）；输入框里有没发的内容、没有工作区或模型时为 `false` |
 | `ctx.components.element(tag, className, text)`、`button(text, onClick, variant)`、`icon(name)`、`toggle(label, checked)` | 与 Flower 一致的元素、按钮、图标与开关 |
 | `ctx.components.heading(title, description, ...actions)`、`group(title, ...actions)`、`row(name, hint, ...controls)`、`feedback()` | 与 Flower 设置页一致的标题区、设置分组（返回 `{ node, rows }`，设置行放进 `rows`，`actions` 在小标题右侧）、设置行（`name`、`hint` 传文字或元素，要随时改的提示传自己的元素）与状态行（返回 `{ node, show(text, tone) }`，`tone` 为 `"error"` 时显示为错误，没内容时不占位） |
 | `ctx.components.confirm(title, detail, apply, danger)`、`choose(title, detail, { apply, alternate })`、`toast(text, { tone, action })` | 确认框、三选框与提示条 |
 
-`ctx.state()`、`ctx.host` 与 `ctx.on("state" | "push")` 交出的是 Flower 内部数据，字段随版本变化，属于后门。
+`ctx.state()`、`ctx.host` 与 `ctx.on("state" | "push")` 交出的是 Flower 内部数据，字段随版本变化，属于后门；`ctx.plugins` 是「插件」设置页自用的管理接口，同样不在稳定接口里。
 
 ## 样式与皮肤
 
