@@ -14,10 +14,21 @@ export const pluginIdPattern = /^[a-z0-9][a-z0-9-]{0,39}$/;
 const versionPattern = /^(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})$/;
 const apiPattern = /^(0|[1-9]\d{0,3})\.(0|[1-9]\d{0,3})$/;
 const themeIdPattern = /^[a-z0-9][a-z0-9._-]{0,63}$/;
-const fields = new Set(["id", "name", "version", "description", "publisher", "flower", "renderer", "styles", "themes"]);
+const fields = new Set([
+	"id",
+	"name",
+	"version",
+	"description",
+	"publisher",
+	"flower",
+	"main",
+	"renderer",
+	"styles",
+	"themes",
+]);
 const themeFields = new Set(["id", "name", "tokens", "css", "icons"]);
 // 以后版本才支持的字段：明确告诉作者要更新 Flower，而不是静默忽略。
-const futureFields = new Set(["main", "process", "contributes", "permissions"]);
+const futureFields = new Set(["process", "contributes", "permissions"]);
 
 /**
  * 包内一段路径是否可以安全落到 Windows 与 macOS 文件系统上。
@@ -99,10 +110,11 @@ function optionalText(value, label, limit) {
  * @param {string} text 清单原文
  * @param {object} options 校验所需的包信息
  * @param {(path: string) => boolean} options.has 包里是否有这个普通文件
- * @param {Iterable<string>} [options.builtins] 内置插件 id，外部插件不能重名
- * @returns {{id: string, name: string, version: string, description?: string, publisher?: string, flower: string, renderer?: string, styles: string[], themes: object[]}} 清单
+ * @param {Iterable<string>} [options.builtins] 内置插件与随安装包提供的扩展的 id，外部插件不能重名
+ * @param {boolean} [options.trusted] 是否随安装包提供（受信扩展）：只有受信扩展可以用主进程入口 main
+ * @returns {{id: string, name: string, version: string, description?: string, publisher?: string, flower: string, main?: string, renderer?: string, styles: string[], themes: object[]}} 清单
  */
-export function parseManifest(text, { has, builtins = [] }) {
+export function parseManifest(text, { has, builtins = [], trusted = false }) {
 	if (typeof text !== "string" || Buffer.byteLength(text) > manifestLimit)
 		throw new Error(`${manifestName} 超过 ${manifestLimit / 1024} KB`);
 	let value;
@@ -119,7 +131,7 @@ export function parseManifest(text, { has, builtins = [] }) {
 	const { id, version, flower } = value;
 	if (typeof id !== "string" || !pluginIdPattern.test(id))
 		throw new Error("id 只能用小写字母、数字与连字符，以字母或数字开头，最长 40 个字符");
-	if (new Set(builtins).has(id)) throw new Error(`id「${id}」与内置插件重名`);
+	if (new Set(builtins).has(id)) throw new Error(`id「${id}」与内置插件或随安装包提供的扩展重名`);
 	const name = optionalText(value.name, "name ", 40);
 	if (!name) throw new Error("缺少插件名称 name");
 	if (typeof version !== "string" || !versionPattern.test(version))
@@ -131,6 +143,9 @@ export function parseManifest(text, { has, builtins = [] }) {
 		if (!has(path)) throw new Error(`包里找不到${label}「${path}」`);
 		return path;
 	};
+	// 主进程入口在 Flower 主程序里以本机全部权限运行，只给随安装包提供的扩展；用户安装的插件拒装并说明。
+	if (value.main !== undefined && !trusted) throw new Error("只有随安装包提供的扩展可以用 main（主进程入口）");
+	const main = value.main === undefined ? undefined : file(value.main, "主进程入口", /\.mjs$/i);
 	const renderer = value.renderer === undefined ? undefined : file(value.renderer, "入口模块", /\.m?js$/i);
 	if (value.styles !== undefined && !Array.isArray(value.styles)) throw new Error("styles 要是样式表路径的列表");
 	const styles = (value.styles ?? []).map((path) => file(path, "样式表", /\.css$/i));
@@ -158,7 +173,8 @@ export function parseManifest(text, { has, builtins = [] }) {
 			...(Object.keys(icons).length && { icons: { ...icons } }),
 		});
 	});
-	if (!renderer && !styles.length && !themes.length) throw new Error("插件至少要有入口模块、样式表或皮肤中的一样");
+	if (!main && !renderer && !styles.length && !themes.length)
+		throw new Error("插件至少要有入口模块、样式表或皮肤中的一样");
 	const description = optionalText(value.description, "description ", 200);
 	const publisher = optionalText(value.publisher, "publisher ", 60);
 	return Object.freeze({
@@ -168,6 +184,7 @@ export function parseManifest(text, { has, builtins = [] }) {
 		...(description && { description }),
 		...(publisher && { publisher }),
 		flower,
+		...(main && { main }),
 		...(renderer && { renderer }),
 		styles: Object.freeze(styles),
 		themes: Object.freeze(themes),

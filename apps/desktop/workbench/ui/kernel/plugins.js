@@ -2,6 +2,7 @@
  * 渲染层插件内核：内置插件经 define 登记元数据与 apply(ctx)，只通过 ctx 使用内核能力。
  * 内核模块（管理页、侧栏等）经 registry 提供登记入口；renderer.js 建好内核动作后调用 activate。
  * 用户安装与开发中的外部插件由 ui/kernel/external.js 经 external 登记，启用时才加载入口模块，升级、卸载前经 undefine 撤销。
+ * 随安装包提供的扩展（bundled）同样经 external 登记，但与基础插件一样不能停用、不会被撤销，且只有它们的 ctx 有 invoke。
  * 单个插件出错只跳过它并回滚已登记的项，「插件」设置页标红；停用前先过各登记项的离开确认。
  */
 window.flowerPlugins = (() => {
@@ -103,6 +104,15 @@ window.flowerPlugins = (() => {
 			actions: core.actions,
 			components: core.components,
 			storage: storage(plugin.id),
+			// 随安装包提供的扩展调到自己在主进程登记的方法；去掉 Electron 加在错误前面的调用说明，扩展拿到的是原因本身。
+			...(plugin.external?.bundled && {
+				invoke: (name, ...args) =>
+					window.flower.extensions.invoke(plugin.id, name, args).catch((error) => {
+						throw new Error(
+							String(error?.message ?? error).replace(/^Error invoking remote method '[^']+': (?:Error: )?/, ""),
+						);
+					}),
+			}),
 			on(event, listener) {
 				if (!listeners.has(event)) listeners.set(event, new Set());
 				listeners.get(event).add(listener);
@@ -214,11 +224,11 @@ window.flowerPlugins = (() => {
 	}
 
 	/**
-	 * 登记一个外部插件（用户安装或开发中的插件）。停用中的不加载、不执行任何代码。
-	 * @param {{id: string, name: string, version: string, dev?: boolean, load: () => Promise<(ctx: object) => unknown>}} spec load 加载入口模块并返回 apply(ctx)
+	 * 登记一个外部插件（用户安装、开发中的插件或随安装包提供的扩展）。停用中的不加载、不执行任何代码；随安装包提供的不能停用。
+	 * @param {{id: string, name: string, version: string, dev?: boolean, bundled?: boolean, load: () => Promise<(ctx: object) => unknown>}} spec load 加载入口模块并返回 apply(ctx)
 	 * @returns {Promise<{enabled: boolean, error?: string}>} 是否已激活；激活失败时带原因
 	 */
-	async function external({ id, name, version, dev = false, load }) {
+	async function external({ id, name, version, dev = false, bundled = false, load }) {
 		if (!core) throw new Error("外部插件须在内核激活后登记");
 		if (typeof id !== "string" || !pluginId.test(id)) throw new Error("插件 id 只能用小写字母、数字与连字符");
 		if (definitions.has(id)) throw new Error(`插件「${id}」已定义`);
@@ -226,13 +236,14 @@ window.flowerPlugins = (() => {
 		const plugin = Object.freeze({
 			id,
 			name: String(name || id),
-			basic: false,
+			// 随安装包提供的扩展由企业管理员决定装哪些，员工不能停用（按基础插件处理，停用名单里的记录忽略）。
+			basic: Boolean(bundled),
 			order: 10000,
-			external: Object.freeze({ version: String(version), dev: Boolean(dev) }),
+			external: Object.freeze({ version: String(version), dev: Boolean(dev), ...(bundled && { bundled: true }) }),
 			load,
 		});
 		definitions.set(id, plugin);
-		if (disabled.has(id)) {
+		if (disabled.has(id) && !bundled) {
 			emit("plugins");
 			return { enabled: false };
 		}
@@ -248,7 +259,7 @@ window.flowerPlugins = (() => {
 	 */
 	async function undefine(id) {
 		const plugin = definitions.get(id);
-		if (!plugin?.external) return false;
+		if (!plugin?.external || plugin.external.bundled) return false;
 		const scope = scopes.get(id);
 		for (const handle of scope?.handles ?? []) if (handle.release && !(await handle.release())) return false;
 		if (definitions.get(id) !== plugin) return false;

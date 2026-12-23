@@ -54,6 +54,19 @@ test("示例插件检查通过；打出的包能被安装流程接受，同样�
 	]);
 });
 
+test("受信扩展示例：检查通过并提醒 main 只在随安装包时生效；不打成插件包，用户安装也会拒绝", async (context) => {
+	const trusted = join(kit, "examples", "trusted-demo");
+	const result = await check(trusted);
+	assert.deepEqual(result.errors, []);
+	assert.equal(result.manifest.main, "main.mjs");
+	assert.deepEqual(result.warnings, [
+		"清单有 main（主进程入口）：只在随安装包提供时生效（放进安装包的 resources/extensions），用户自己安装会被拒绝",
+	]);
+	const base = await mkdtemp(join(tmpdir(), "flower-kit-"));
+	context.after(() => rm(base, { recursive: true, force: true }));
+	await assert.rejects(pack(trusted, join(base, "t.flower-plugin")), /带 main 的是随安装包提供的扩展，不打成插件包/);
+});
+
 test("检查拦得住：样式里用 Flower 的类名或非公开变量、皮肤变量不在清单、图标不合格、坏文件名、链接、缺清单；打包前就拒绝", async (context) => {
 	const folder = await copy(context);
 	await writeFile(

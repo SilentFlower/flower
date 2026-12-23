@@ -133,6 +133,10 @@ contextBridge.exposeInMainWorld("flower", {
 		uninstall: (id) => invoke("plugin-uninstall", id),
 		recover: () => invoke("plugins-recover"),
 	},
+	// 随安装包提供的扩展：页面部分调用自己在主进程登记的方法（ctx.invoke）。
+	extensions: {
+		invoke: (id, name, args) => invoke("extension-invoke", id, name, args),
+	},
 	listSkills: (id) => invoke("list-skills", id),
 	skillDetail: (id, ref) => invoke("skill-detail", id, ref),
 	composerSkills: (id) => invoke("composer-skills", id),

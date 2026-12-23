@@ -1,0 +1,10 @@
+{
+	"id": "trusted-demo",
+	"name": "示例企业扩展",
+	"version": "1.0.0",
+	"description": "示例：随安装包提供的扩展——主进程注册只读工具与系统提示、页面经 ctx.invoke 调主进程、密钥加密保存。",
+	"publisher": "Flower",
+	"flower": "1.0",
+	"main": "main.mjs",
+	"renderer": "ui.mjs"
+}

@@ -75,6 +75,11 @@ function page({ listed = { safe: false, notices: [], plugins: [] }, stored = {},
 		},
 		uninstall: async (id) => calls.push(["uninstall", id]),
 		recover: async () => calls.push(["recover"]),
+		invoke: async (...args) => {
+			calls.push(["invoke", ...args]);
+			if (host.invokeError) throw host.invokeError;
+			return "结果";
+		},
 	};
 	const warnings = [];
 	const listeners = [];
@@ -90,7 +95,11 @@ function page({ listed = { safe: false, notices: [], plugins: [] }, stored = {},
 		},
 		addEventListener() {},
 		flowerTheme: theme,
-		flower: { plugins: host, subscribe: (listener) => listeners.push(listener) },
+		flower: {
+			plugins: host,
+			extensions: { invoke: (...args) => host.invoke(...args) },
+			subscribe: (listener) => listeners.push(listener),
+		},
 	};
 	const scope = {
 		window,
@@ -579,4 +588,88 @@ test("开发重载：连续多次改动只重载最新一次；清单写坏期�
 	push({ kind: "plugin-changed", plugin: dev("dev-00000009") });
 	for (let index = 0; index < 4; index++) await tick();
 	assert.equal(theme.skin, "flower");
+});
+
+test("随安装包提供的扩展：安全启动也加载且不写加载标记、排在用户插件前；不能停用或撤销，停用记录忽略；只有它的 ctx 有 invoke", async () => {
+	const bundled = {
+		id: "corp",
+		name: "企业扩展",
+		version: "1.0.0",
+		stamp: "bundled-1.0.0",
+		bundled: true,
+		manifest: {
+			id: "corp",
+			name: "企业扩展",
+			version: "1.0.0",
+			flower: "1.0",
+			renderer: "ui.mjs",
+			styles: [],
+			themes: [],
+		},
+	};
+	sources.set(
+		"flower-plugin://corp/bundled-1.0.0/ui.mjs",
+		"export function activate(ctx) { globalThis.corpContext = ctx; }",
+	);
+	const invalid = {
+		id: "Bad Name",
+		name: "Bad Name",
+		version: "",
+		stamp: "bundled-0",
+		bundled: true,
+		error: "扩展目录名「Bad Name」不是合法的插件 id",
+	};
+	const view = page({
+		listed: {
+			safe: true,
+			notices: [],
+			plugins: [
+				invalid,
+				{ ...invalid, id: "models", name: "模型扩展", error: "id「models」与内置插件或随安装包提供的扩展重名" },
+				bundled,
+				entry(),
+			],
+		},
+		stored: { "flower.desktop.plugins.v1": JSON.stringify({ disabled: ["corp"] }) },
+	});
+	let builtinInvoke = "未调用";
+	// 与内置插件重名的随包扩展：列表里有同 id 的内置插件，但它自己没定义上，同样要提示。
+	view.plugins.define({ id: "models", name: "模型", apply() {} });
+	view.plugins.define({
+		id: "watch",
+		name: "观察",
+		apply: (ctx) => {
+			builtinInvoke = ctx.invoke;
+		},
+	});
+	const toasts = [];
+	await view.external.start({ toast: (text, options) => toasts.push({ text, tone: options?.tone }) });
+	assert.deepEqual(view.calls, [["list"]], "随安装包提供的扩展不写加载标记，安全启动时用户插件不加载");
+	// 内核不收的定义（id 不合法）在「插件」页里看不到，改用提示说明主进程给的原因。
+	// 第三条是安全启动的说明。
+	assert.deepEqual(toasts.slice(0, 2), [
+		{ text: "随安装包提供的扩展「Bad Name」未能加载：扩展目录名「Bad Name」不是合法的插件 id", tone: "error" },
+		{ text: "随安装包提供的扩展「模型扩展」未能加载：id「models」与内置插件或随安装包提供的扩展重名", tone: "error" },
+	]);
+	const corp = view.plugins.list().find(({ id }) => id === "corp");
+	assert.deepEqual(plain(corp), {
+		id: "corp",
+		name: "企业扩展",
+		basic: true,
+		enabled: true,
+		external: { version: "1.0.0", dev: false, bundled: true },
+	});
+	assert.equal(
+		view.plugins.list().some(({ id }) => id === "hello"),
+		false,
+	);
+	assert.equal(await view.plugins.setEnabled("corp", false), false);
+	assert.equal(await view.plugins.undefine("corp"), false);
+	assert.equal(builtinInvoke, undefined, "内置插件与用户插件的 ctx 没有 invoke");
+
+	const ctx = globalThis.corpContext;
+	assert.equal(await ctx.invoke("status", 1, { a: 2 }), "结果");
+	assert.deepEqual(plain(view.calls.at(-1)), ["invoke", "corp", "status", [1, { a: 2 }]]);
+	view.host.invokeError = new Error("Error invoking remote method 'flower:extension-invoke': Error: 缺少令牌");
+	await assert.rejects(ctx.invoke("save"), (error) => error.message === "缺少令牌");
 });

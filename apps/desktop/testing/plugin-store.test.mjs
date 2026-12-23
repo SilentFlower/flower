@@ -5,7 +5,7 @@ import { join } from "node:path";
 import test from "node:test";
 import JSZip from "jszip";
 import { apiProblem, parseManifest, pluginApiVersion } from "../workbench/plugin-manifest.mjs";
-import { createPluginStore, servePluginFile } from "../workbench/plugin-store.mjs";
+import { createPluginStore, readBundledExtensions, servePluginFile } from "../workbench/plugin-store.mjs";
 
 const manifest = (fields = {}) =>
 	JSON.stringify({ id: "hello", name: "问候", version: "1.0.0", flower: "1.0", renderer: "ui.mjs", ...fields });
@@ -48,10 +48,17 @@ test("清单校验：字段白名单、以后才支持的字段、id、版本、
 	assert.equal(ok.renderer, "ui.mjs");
 	assert.deepEqual(ok.styles, ["a.css"]);
 	assert.equal(ok.themes[0].name, "dusk");
-	assert.throws(() => parse({ main: "main.mjs" }), /还不支持清单字段 main.*更新 Flower/);
+	assert.throws(() => parse({ process: "server.mjs" }), /还不支持清单字段 process.*更新 Flower/);
+	// 主进程入口只给随安装包提供的扩展：用户插件拒装，受信扩展须是包里的 .mjs。
+	assert.throws(() => parse({ main: "main.mjs" }, ["ui.mjs", "main.mjs"]), /只有随安装包提供的扩展可以用 main/);
+	const trusted = (fields, files) =>
+		parseManifest(manifest(fields), { has: (path) => files.includes(path), trusted: true });
+	assert.equal(trusted({ main: "main.mjs", renderer: undefined }, ["main.mjs"]).main, "main.mjs");
+	assert.throws(() => trusted({ main: "main.js" }, ["ui.mjs", "main.js"]), /主进程入口「main.js」不是合法的包内路径/);
+	assert.throws(() => trusted({ main: "lib/main.mjs" }, ["ui.mjs"]), /找不到主进程入口/);
 	assert.throws(() => parse({ extra: 1 }), /不认识的字段 extra/);
 	assert.throws(() => parse({ id: "Hello" }), /id 只能用/);
-	assert.throws(() => parse({ id: "models" }, ["ui.mjs"], ["models"]), /与内置插件重名/);
+	assert.throws(() => parse({ id: "models" }, ["ui.mjs"], ["models"]), /与内置插件或随安装包提供的扩展重名/);
 	assert.throws(() => parse({ version: "1.0" }), /三段数字/);
 	assert.throws(() => parse({ flower: "1.1" }), /需要插件接口 1\.1.*请先更新 Flower/);
 	assert.throws(() => parse({ flower: "2.0" }), /请先更新 Flower/);
@@ -203,7 +210,7 @@ test("坏包拒装且不留暂存：越界路径、链接、大小写重名、�
 	await writeFile(file, await missing.generateAsync({ type: "nodebuffer" }));
 	await assert.rejects(store.prepare(file), /根目录里没有 flower-plugin.json/);
 	await assert.rejects(store.prepare(await pack({ renderer: "nope.mjs" })), /找不到入口模块/);
-	await assert.rejects(store.prepare(await pack({ id: "plugins" })), /与内置插件重名/);
+	await assert.rejects(store.prepare(await pack({ id: "plugins" })), /与内置插件或随安装包提供的扩展重名/);
 	await writeFile(file, "不是 zip");
 	await assert.rejects(store.prepare(file), /已损坏或不是 zip/);
 	assert.equal(
@@ -469,4 +476,68 @@ test("文件夹一直不在时不反复通知页面；移除后即使文件夹�
 	await writeFile(join(dev, "flower-plugin.json"), manifest({ id: "devy", name: "开发中" }));
 	await new Promise((resolve) => setTimeout(resolve, 2600));
 	assert.equal(changes.length, 0, "移除后不再监视");
+});
+
+test("随安装包提供的扩展：按目录读出并校验（目录名即 id、可用 main、链接与重名出错），存储里只读列出与经协议读取，不能卸载，用户插件不能占用 id", async (context) => {
+	const { base, directory, open, pack } = await fixture(context);
+	const shipped = join(base, "extensions");
+	const write = async (name, fields, files = { "main.mjs": "export function activate() {}" }) => {
+		await mkdir(join(shipped, name), { recursive: true });
+		await writeFile(join(shipped, name, "flower-plugin.json"), manifest({ id: name, renderer: undefined, ...fields }));
+		for (const [file, text] of Object.entries(files)) await writeFile(join(shipped, name, file), text);
+	};
+	await write("corp", { main: "main.mjs", renderer: "ui.mjs" }, { "main.mjs": "", "ui.mjs": "" });
+	await write("named", { id: "other", main: "main.mjs" });
+	await write("models", { main: "main.mjs" });
+	await write("linked", { main: "main.mjs" });
+	await symlink(join(shipped, "corp", "ui.mjs"), join(shipped, "linked", "extra.mjs"));
+	await mkdir(join(shipped, "Bad Name"));
+	await writeFile(join(shipped, "loose.txt"), "不是目录，跳过");
+
+	assert.deepEqual(await readBundledExtensions(undefined, []), []);
+	assert.deepEqual(await readBundledExtensions(join(base, "missing"), []), []);
+	const bundled = await readBundledExtensions(shipped, ["models", "plugins"]);
+	assert.deepEqual(
+		bundled.map(({ id, manifest: parsed, error }) => [id, parsed?.main ?? error]),
+		[
+			["Bad Name", "扩展目录名「Bad Name」不是合法的插件 id"],
+			["corp", "main.mjs"],
+			["linked", "「extra.mjs」是链接，插件里不能有链接"],
+			["models", "id「models」与内置插件或随安装包提供的扩展重名"],
+			["named", "清单里的 id「other」与目录名不一致"],
+		],
+	);
+
+	const store = open();
+	await store.start(bundled);
+	const [first] = store.list();
+	// 页面拿不到主进程入口；地址标识随版本号变。
+	assert.deepEqual(first, {
+		id: "Bad Name",
+		name: "Bad Name",
+		version: "",
+		stamp: "bundled-0",
+		bundled: true,
+		error: "扩展目录名「Bad Name」不是合法的插件 id",
+	});
+	const corp = store.list().find(({ id }) => id === "corp");
+	assert.equal(corp.stamp, "bundled-1.0.0");
+	assert.equal(corp.bundled, true);
+	assert.equal(corp.manifest.main, undefined);
+	assert.equal(corp.manifest.renderer, "ui.mjs");
+	assert.equal(store.resolve("corp", "anything"), join(shipped, "corp"));
+	assert.equal(store.resolve("linked", "bundled-1.0.0"), undefined);
+	const served = await servePluginFile(store, "flower-plugin://corp/bundled-1.0.0/ui.mjs");
+	assert.equal(served.status, 200);
+	assert.equal(await store.uninstall("corp"), false);
+	await assert.rejects(store.prepare(await pack({ id: "corp" })), /与内置插件或随安装包提供的扩展重名/);
+	assert.ok(await exists(join(shipped, "corp", "main.mjs")));
+	// 普通插件照常安装，排在随安装包提供的扩展之后。
+	const summary = await store.prepare(await pack());
+	await store.commit(summary.token);
+	assert.deepEqual(
+		store.list().map(({ id }) => id),
+		["Bad Name", "corp", "linked", "models", "named", "hello"],
+	);
+	assert.equal(directory.endsWith("local-workbench"), true);
 });

@@ -101,6 +101,8 @@ const workspaceNoteLimit = 8000;
 const thoughtLimit = 4000;
 // 用户在设置中保存的个人全局指令，由 Host 随初始化与保存下发。
 let personalInstructions = "";
+// 随安装包提供的扩展追加的系统提示（Main 已按每个扩展 4000 字限过）。
+let extensionInstructions = "";
 // 记忆视图（开关、个人资料与各范围偏好），由 Host 随初始化与每次变更下发。
 let memoryView = { enabled: false };
 // 自动压缩设置；Main 未下发时为 undefined，沿用运行时原有的触发线。
@@ -213,6 +215,8 @@ function composePrompt(
 	if (memory.tool) sections.push(partner ? partnerMemoryGuide : memoryGuide);
 	if (plan) sections.push(plan === "division" ? divisionPrompt : planPrompt);
 	if (objective) sections.push(goalPrompt(objective));
+	// 扩展说明由企业随安装包提供，属于系统侧约定，放在用户口径偏好之前。
+	if (extensionInstructions) sections.push(`【扩展提供的说明】\n${extensionInstructions}`);
 	if (personalInstructions || notes || memory.notes) {
 		sections.push("以下是用户设定的口径偏好，作为回答与分析时的默认约定；与上文的安全、数据与工具规则冲突时以上文为准。");
 		if (personalInstructions) sections.push(`【个人全局指令】\n${personalInstructions}`);
@@ -1065,6 +1069,8 @@ function init(frame) {
 	model = frame.model;
 	models = modelChoices(frame.models);
 	personalInstructions = typeof frame.instructions === "string" ? frame.instructions.slice(0, 4000) : "";
+	extensionInstructions =
+		typeof frame.extensionInstructions === "string" ? frame.extensionInstructions.slice(0, 32000) : "";
 	memoryView = memoryFrom(frame.memory);
 	compactionPolicy = compactionFrom(frame.compaction);
 	sessionsDirectory = frame.directory;
@@ -1650,9 +1656,10 @@ port.on("message", async ({ data: frame }) => {
 		else if (frame.type === "configure" && runtime) {
 			model = frame.model;
 			models = modelChoices(frame.models);
-		} else if (frame.type === "instructions" && runtime)
+		} else if (frame.type === "instructions" && runtime) {
 			personalInstructions = typeof frame.text === "string" ? frame.text.slice(0, 4000) : "";
-		else if (frame.type === "compaction" && runtime) compactionPolicy = compactionFrom(frame);
+			extensionInstructions = typeof frame.extensions === "string" ? frame.extensions.slice(0, 32000) : "";
+		} else if (frame.type === "compaction" && runtime) compactionPolicy = compactionFrom(frame);
 		else if (frame.type === "memory" && runtime) memoryView = memoryFrom(frame.view);
 		else if (frame.type === "web-cache") webReader.clear();
 		else {

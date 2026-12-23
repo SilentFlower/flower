@@ -66,10 +66,13 @@ window.flowerPlugins.define({
 				const builtin = group("内置");
 				const installed = group("已安装");
 				installed.node.id = "plugins-installed";
+				// 随安装包提供的扩展（企业版由管理员打进安装包）：不能停用或卸载，没有时整组隐藏。
+				const shipped = group("随安装包提供");
+				shipped.node.id = "plugins-bundled";
 				const feedback = element("p", "feedback");
 				feedback.setAttribute("role", "status");
 				// 已安装的插件与操作结果排在内置列表之前：内置列表很长，装完不用往下翻就能看到。
-				pane.append(heading, installed.node, feedback, builtin.node);
+				pane.append(heading, shipped.node, installed.node, feedback, builtin.node);
 
 				function say(text, tone) {
 					feedback.textContent = text;
@@ -90,11 +93,13 @@ window.flowerPlugins.define({
 					const state = plugin.loading ? "加载中…" : plugin.enabled ? "已启用。" : "已停用。";
 					const hint = plugin.error
 						? `${plugin.external?.dev ? "开发中 · " : ""}加载失败：${plugin.error}`
-						: plugin.basic
-							? "基础功能，不能停用。"
-							: plugin.external
-								? `${plugin.external.dev ? "开发中" : "未验证"} · ${state}`
-								: state;
+						: plugin.external?.bundled
+							? "随安装包提供，不能停用或卸载。"
+							: plugin.basic
+								? "基础功能，不能停用。"
+								: plugin.external
+									? `${plugin.external.dev ? "开发中" : "未验证"} · ${state}`
+									: state;
 					const note = element("span", "settings-row-hint", hint);
 					if (plugin.error) note.dataset.tone = "danger";
 					label.append(name, note);
@@ -118,7 +123,7 @@ window.flowerPlugins.define({
 						tools.dataset.pluginDevtools = plugin.id;
 						control.append(tools);
 					}
-					if (plugin.external) {
+					if (plugin.external && !plugin.external.bundled) {
 						// 开发中的插件只移除记录，文件夹不动；已安装的连文件一起删。
 						const verb = plugin.external.dev ? "移除" : "卸载";
 						const remove = button(
@@ -152,7 +157,10 @@ window.flowerPlugins.define({
 				function render() {
 					const all = ctx.plugins.list();
 					builtin.rows.replaceChildren(...all.filter((plugin) => !plugin.external).map(row));
-					const external = all.filter((plugin) => plugin.external).map(row);
+					const bundled = all.filter((plugin) => plugin.external?.bundled).map(row);
+					shipped.rows.replaceChildren(...bundled);
+					shipped.node.hidden = !bundled.length;
+					const external = all.filter((plugin) => plugin.external && !plugin.external.bundled).map(row);
 					// 安全启动时外部插件没有加载，列表里没有它们，给出原因与恢复入口。
 					if (ctx.plugins.safe()) {
 						const notice = element("div", "settings-row");

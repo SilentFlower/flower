@@ -146,15 +146,16 @@ async function listFiles(root) {
 /**
  * 读出并校验目录里的清单。
  * @param {string} root 插件目录 @param {Iterable<string>} builtins 内置插件 id @param {Set<string>} [files] 已知的文件清单
+ * @param {boolean} [trusted] 是否随安装包提供
  * @returns {Promise<object>} 清单
  */
-async function readManifest(root, builtins, files) {
+async function readManifest(root, builtins, files, trusted = false) {
 	const known = files ?? (await listFiles(root));
 	const path = join(root, manifestName);
 	const info = await stat(path);
 	if (info.size > manifestLimit) throw new PackageError(`${manifestName} 超过 ${manifestLimit / 1024} KB`);
 	try {
-		return parseManifest(await readFile(path, "utf8"), { has: (file) => known.has(file), builtins });
+		return parseManifest(await readFile(path, "utf8"), { has: (file) => known.has(file), builtins, trusted });
 	} catch (error) {
 		throw new PackageError(error.message);
 	}
@@ -204,6 +205,50 @@ async function readDevManifest(path, builtins) {
 }
 
 /**
+ * 读出随安装包提供的扩展（受信扩展）：目录里的每个子目录是一个扩展，目录名须等于清单 id。
+ * 不复制、不改写，只校验清单与包内文件（链接、文件数与大小同插件包限额）；单个扩展出错只记原因，不影响其他扩展。
+ * @param {string | undefined} directory 扩展目录（安装包的 resources/extensions），不存在时没有扩展
+ * @param {Iterable<string>} builtins 内置插件 id，扩展不能重名
+ * @returns {Promise<{id: string, path: string, manifest?: object, error?: string}[]>} 按 id 排列的扩展
+ */
+export async function readBundledExtensions(directory, builtins) {
+	if (!directory) return [];
+	const names = await readdir(directory, { withFileTypes: true }).catch((error) => {
+		if (error.code === "ENOENT") return [];
+		throw error;
+	});
+	const entries = [];
+	for (const item of names.sort((a, b) => (a.name < b.name ? -1 : 1))) {
+		if (!item.isDirectory()) continue;
+		const path = join(directory, item.name);
+		const entry = { id: item.name, path };
+		try {
+			if (!pluginIdPattern.test(item.name)) throw new PackageError(`扩展目录名「${item.name}」不是合法的插件 id`);
+			const files = await listFiles(path);
+			let total = 0;
+			for (const file of files) {
+				const { size } = await stat(join(path, ...file.split("/")));
+				total += size;
+				if (size > packageLimits.file) throw new PackageError(`「${file}」超过 ${packageLimits.file / 1024 ** 2} MB`);
+			}
+			if (total > packageLimits.total) throw new PackageError(`扩展超过 ${packageLimits.total / 1024 ** 2} MB`);
+			entry.manifest = await readManifest(path, builtins, files, true);
+			if (entry.manifest.id !== item.name) throw new PackageError(`清单里的 id「${entry.manifest.id}」与目录名不一致`);
+		} catch (error) {
+			entry.manifest = undefined;
+			entry.error =
+				error instanceof PackageError
+					? error.message
+					: error.code === "ENOENT"
+						? `缺少 ${manifestName}`
+						: "扩展文件读取失败";
+		}
+		entries.push(entry);
+	}
+	return entries;
+}
+
+/**
  * 创建插件存储。
  * @param {object} options 选项
  * @param {string} options.directory 本机资料目录（local-workbench）
@@ -217,6 +262,8 @@ export function createPluginStore({ directory, builtins = [], log = () => {}, on
 	const indexPath = join(root, indexName);
 	const markerPath = join(root, markerName);
 	const reserved = [...builtins];
+	// 随安装包提供的扩展（start 时交来）：只读列出与经协议读取，不能卸载，用户插件不能占用它们的 id。
+	const shipped = new Map();
 	// id → { id, version, install, installedAt, manifest?, error?, previous?: { version, install, manifest } }
 	const installed = new Map();
 	// 开发中的插件：id → { id, path, stamp, manifest?, error?, watcher?, debounce? }，文件留在原文件夹，不复制。
@@ -348,6 +395,19 @@ export function createPluginStore({ directory, builtins = [], log = () => {}, on
 		};
 	}
 
+	/** 随安装包提供的扩展：地址标识随版本号变，升级后页面用新地址。主进程入口不交给页面。@param {object} entry 扩展 @returns {object} 页面用的信息 */
+	function bundledView({ id, manifest, error }) {
+		const { main: _main, ...shown } = manifest ?? {};
+		return {
+			id,
+			name: manifest?.name ?? id,
+			version: manifest?.version ?? "",
+			stamp: `bundled-${manifest?.version ?? "0"}`,
+			bundled: true,
+			...(manifest ? { manifest: shown } : { error }),
+		};
+	}
+
 	/** 放弃一次暂存的安装。@param {string} token prepare 返回的 token @returns {Promise<void>} */
 	async function cancel(token) {
 		const item = pending.get(token);
@@ -394,9 +454,15 @@ export function createPluginStore({ directory, builtins = [], log = () => {}, on
 
 		/**
 		 * 启动时读入口文件：恢复没确认完的升级、读各插件清单、清理残留，并判定是否安全启动。
+		 * @param {{id: string, path: string, manifest?: object, error?: string}[]} [bundled] 随安装包提供的扩展（readBundledExtensions 的结果），
+		 *   先于用户插件登记，同 id 的用户插件按重名出错
 		 * @returns {Promise<{safe: boolean, notices: string[]}>} safe 为真表示上次启动加载插件时卡死或崩溃
 		 */
-		async start() {
+		async start(bundled = []) {
+			for (const entry of bundled) {
+				reserved.push(entry.id);
+				shipped.set(entry.id, entry);
+			}
 			await mkdir(root, { recursive: true, mode: 0o700 });
 			let safe = false;
 			try {
@@ -483,9 +549,12 @@ export function createPluginStore({ directory, builtins = [], log = () => {}, on
 			return { safe, notices };
 		},
 
-		/** 已安装与开发中的插件（按 id 排列）。@returns {object[]} 页面用的插件信息 */
+		/** 随安装包提供的扩展在前（按 id），其后是已安装与开发中的插件（按 id）。@returns {object[]} 页面用的插件信息 */
 		list() {
-			return [...installed.values(), ...developing.values()].sort((a, b) => (a.id < b.id ? -1 : 1)).map(view);
+			return [
+				...[...shipped.values()].map(bundledView),
+				...[...installed.values(), ...developing.values()].sort((a, b) => (a.id < b.id ? -1 : 1)).map(view),
+			];
 		},
 
 		/**
@@ -493,6 +562,7 @@ export function createPluginStore({ directory, builtins = [], log = () => {}, on
 		 * @param {string} id 插件 id @param {string} stamp 地址里的安装标识 @returns {string | undefined} 目录
 		 */
 		resolve(id, stamp) {
+			if (shipped.has(id)) return shipped.get(id).manifest ? shipped.get(id).path : undefined;
 			const entry = installed.get(id);
 			if (!entry) return developing.get(id)?.path;
 			return folder(id, entry.previous && stamp === entry.previous.install ? entry.previous.install : entry.install);

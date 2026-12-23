@@ -70,7 +70,8 @@ export async function check(folder) {
 	try {
 		const text = await readFile(join(folder, manifestName), "utf8");
 		const paths = new Set(files.map(({ path }) => path));
-		manifest = parseManifest(text, { has: (path) => paths.has(path), builtins: builtins() });
+		// 按受信扩展校验，带 main 的随安装包提供的扩展也能检查；用户安装时 main 会被拒，下面给出提醒。
+		manifest = parseManifest(text, { has: (path) => paths.has(path), builtins: builtins(), trusted: true });
 	} catch (error) {
 		return { files, errors: [error.code === "ENOENT" ? `文件夹里没有 ${manifestName}` : error.message], warnings };
 	}
@@ -78,6 +79,10 @@ export async function check(folder) {
 		if (size > packageLimits.file) errors.push(`${path} 超过单文件上限 ${packageLimits.file / 1024 ** 2} MB`);
 	if (files.reduce((sum, { size }) => sum + size, 0) > packageLimits.total)
 		errors.push(`插件文件合计超过 ${packageLimits.total / 1024 ** 2} MB`);
+	if (manifest.main)
+		warnings.push(
+			"清单有 main（主进程入口）：只在随安装包提供时生效（放进安装包的 resources/extensions），用户自己安装会被拒绝",
+		);
 	const lists = publicLists();
 	const prefix = manifest.id;
 	// 包里的样式表全部检查（含 @import 引入的），不只看清单直接列出的。
@@ -175,6 +180,9 @@ export async function pack(folder, output) {
 	const result = await check(folder);
 	if (result.errors.length)
 		throw new Error(`检查没通过，没有打包：\n${result.errors.map((line) => `- ${line}`).join("\n")}`);
+	// 带主进程入口的扩展只能随安装包提供，打成插件包用户也装不上。
+	if (result.manifest.main)
+		throw new Error("带 main 的是随安装包提供的扩展，不打成插件包：把文件夹放进安装包的 resources/extensions/<id>/");
 	const entries = [];
 	for (const { path } of result.files) entries.push({ name: path, data: await readFile(join(folder, path)) });
 	const file = resolve(output ?? `${result.manifest.id}-${result.manifest.version}.flower-plugin`);

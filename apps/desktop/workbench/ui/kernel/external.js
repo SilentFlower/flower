@@ -38,7 +38,7 @@ window.flowerExternal = (() => {
 	/**
 	 * 在内核里定义一个外部插件：入口模块、样式表与清单里的皮肤都按插件根地址解析，启用时才加载入口模块。
 	 * 包内路径逐段编码后再拼地址，请求的路径与校验过的文件一致。
-	 * @param {{id: string, name: string, version: string, stamp: string, manifest?: object, error?: string}} entry 主进程给的插件信息
+	 * @param {{id: string, name: string, version: string, stamp: string, bundled?: boolean, manifest?: object, error?: string}} entry 主进程给的插件信息
 	 * @returns {Promise<{enabled: boolean, error?: string}>} 激活结果；定义本身出错也按激活失败返回
 	 */
 	async function define(entry) {
@@ -51,6 +51,7 @@ window.flowerExternal = (() => {
 				name: entry.name,
 				version: entry.version,
 				dev: Boolean(entry.dev),
+				bundled: Boolean(entry.bundled),
 				async load() {
 					if (entry.error) throw new Error(entry.error);
 					const { manifest } = entry;
@@ -79,13 +80,23 @@ window.flowerExternal = (() => {
 		}
 	}
 
-	/** 取列表并逐个定义外部插件；加载期间留标记，卡死或崩溃时下次启动据此跳过。结束后核对皮肤快照。 */
+	/**
+	 * 取列表并逐个定义外部插件；加载期间留标记，卡死或崩溃时下次启动据此跳过。结束后核对皮肤快照。
+	 * 随安装包提供的扩展先定义，且不受安全启动影响（安全启动只为跳过用户自己装的插件）。
+	 */
 	async function load() {
 		let marked = false;
 		try {
 			const result = await host.list();
 			safe = result.safe;
 			for (const text of result.notices ?? []) notify(text);
+			for (const entry of result.plugins.filter((item) => item.bundled && !entries.has(item.id))) {
+				const outcome = await define(entry);
+				// 目录名不是合法 id、与内置插件重名时内核不收这条定义，「插件」页里没有它，改用提示说明原因。
+				// 按「有没有这个随包扩展的定义」判断：与内置插件重名时列表里有同 id 的内置插件。
+				if (outcome.error && !kernel.list().some(({ id, external }) => id === entry.id && external?.bundled))
+					notify(`随安装包提供的扩展「${entry.name}」未能加载：${entry.error ?? outcome.error}`, { tone: "error" });
+			}
 			if (safe) {
 				// 「插件」设置页可能已经画好，通知它补上安全启动的说明与恢复入口。
 				kernel.emit("plugins");
@@ -95,7 +106,7 @@ window.flowerExternal = (() => {
 				});
 				return;
 			}
-			const fresh = result.plugins.filter(({ id }) => !entries.has(id));
+			const fresh = result.plugins.filter(({ id, bundled }) => !bundled && !entries.has(id));
 			if (!fresh.length) return;
 			await host.loading(true);
 			marked = true;

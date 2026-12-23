@@ -8,7 +8,7 @@ import { reasoningLevels } from "./model-library.mjs";
 const protocol = 1;
 
 /** 管理本机工作台的专用运行时子进程和模型调用 IPC。
- * @param options Electron 启动器、分区、模型代理、模型库描述 models（[{ serviceId, modelId, model }]，子代理角色按所选模型取用）、个人全局指令、自动压缩设置 compaction（{ auto, threshold 百分比 }）、WSL 助手程序 wsl（{ amd64, arm64 }，仅 Windows）和事件回调；onRetry 接收带会话与请求归属的自动重试通知，
+ * @param options Electron 启动器、分区、模型代理、模型库描述 models（[{ serviceId, modelId, model }]，子代理角色按所选模型取用）、个人全局指令、随安装包提供的扩展追加的系统提示 extensionInstructions、自动压缩设置 compaction（{ auto, threshold 百分比 }）、WSL 助手程序 wsl（{ amd64, arm64 }，仅 Windows）和事件回调；onRetry 接收带会话与请求归属的自动重试通知，
  * onUsage 接收每次模型调用的用量（带会话、请求与所属轮次 owner，子代理的 owner 是派出它的父轮次），
  * onLog 接收工作进程退出、失去响应与异常的运行日志条目；webCall 处理读网页与联网搜索（帧的 op 区分操作）；
  * goalCall 处理目标模式的清单与结束标记；memory 为记忆视图（开关、个人资料与偏好），memoryCall 处理 memory 工具的写入、搜索与读取；
@@ -21,6 +21,7 @@ export function createRuntimeHost({
 	model,
 	models = [],
 	instructions = "",
+	extensionInstructions = "",
 	memory = { enabled: false },
 	compaction,
 	wsl,
@@ -316,6 +317,15 @@ export function createRuntimeHost({
 	return {
 		call,
 		close,
-		ready: call("init", { directory: join(directory, "sessions"), model, models, instructions, memory, compaction, wsl }),
+		ready: call("init", {
+			directory: join(directory, "sessions"),
+			model,
+			models,
+			instructions,
+			extensionInstructions,
+			memory,
+			compaction,
+			wsl,
+		}),
 	};
 }

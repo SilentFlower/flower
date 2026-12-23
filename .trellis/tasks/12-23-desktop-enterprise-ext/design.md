@@ -1,0 +1,146 @@
+# 技术方案设计：Desktop 企业扩展底座
+
+> 上位设计：任务 12-21-desktop-plugin-design 的 `design.md`（下称「插件设计」）第 3.0～3.5、5、6 节。本设计按 2026-12-23 的代码修订其中第 2～4 阶段，只写与插件设计不同或需要精确化的部分。
+> 用户拍板（2026-12-23）：受信扩展员工不能停用或卸载；企业更新地址本次就支持。
+
+## 1. 现有约束与真实锚点
+
+- 插件已实现（任务 12-22-desktop-plugin-install、12-22-desktop-plugin-ui-open）：清单 `plugin-manifest.mjs:parseManifest`（字段 `id/name/version/description/publisher/flower/renderer/styles/themes`，`main/process/contributes/permissions` 在 `futureFields` 里报「请更新 Flower」，接口版本 `pluginApiVersion = "1.0"`）；存储 `plugin-store.mjs:createPluginStore`（`plugins/<id>/<install>/`、`plugins.json`、`list/resolve/prepare/commit/finalize/rollback/uninstall`）；协议 `flower-plugin://<id>/<stamp>/<path>`（`main.mjs` 在 `ready` 前 `registerSchemesAsPrivileged`，`ready` 后 `protocol.handle` → `servePluginFile`）；页面内核 `ui/kernel/plugins.js:window.flowerPlugins`（入口导出 `activate(ctx)`，`ctx` 有 `state/host/actions/components/storage/on/theme/icons/plugins` 与各注册表；启停名单在页面 `localStorage` 的 `flower.desktop.plugins.v1`）；外部插件加载 `ui/kernel/external.js`（安全启动时不加载外部插件）；preload `window.flower.plugins.*`。可替换视图 `ui/kernel/views.js`：`home/empty/session-row/message-header`。
+- 启动：`main.mjs:launchWorkbench` 先定资料目录（`Flower Desktop Open`，QA 频道另名）与 `windowsAppId = "Flower.Desktop.Open"`，再单实例锁；`app.once("ready")`：代理 → `plugins.start()` → 协议 → 建窗 → `loadFile`；首个 `dom-ready` 时 `initialization ??= loadLocal()`；`loadLocal` 末尾 `initialized = true`、预热 MCP、加载自动化并起 10 秒定时器。IPC 经 `handle()`：除 `immediateHandlers` 外都先等 `initialization`。
+- 新运行：全部经 `runtime.call("submit", …)`，共 5 处——`submitRequest`（含排队 `createSessionQueue({ submit })` 与目标 `createGoalDriver({ submit })`）、`submitFirst`、`submitSideChat`、群聊 `createGroupChat({ submit })`、伙伴委派 `delegateCall`；自动化、会话摘要与伙伴笔记整理各自经 `available()`（都含 `initialized`）判断能否开始。
+- 工具与审批：worker 经 `hostCall("mcp-tools")` 取 MCP 描述、`mcpTool()` 包装、`hostCall("mcp-call")` 执行；Main `mcpTools(frame)`（只读会话返回空）、`callMcp(frame)` → `authorizeTool({ ...frame, category: "mcp" })` → `mcp.call`；`approvalRequest(frame)` 的 MCP 分支要求键为 `g:` 或 `w:<工作区>:` 且 `mcp.label(key)` 存在，请求里 `server` 是服务名，规则按 `server` 与 `tool` 匹配（`permission-rules.mjs`）。`authorizeTool` 是写入、工作区外读取、命令、MCP、网站访问的统一裁决处（规则 → 会话允许 → 自动编辑下命令与 MCP 交 AI 审核 → 出卡）。
+- 模型：对话经 worker `model` 帧 → Main `prepare()` 里的 `gateway()` → `openModelStream`；另有 6 处 Main 直接 `openModelStream`：`reviewTool`（AI 审核）、`judgeDivision`（分工核对）、`openMemoryStream`（记忆）、`modelSearch`（代搜）、`test-native-search`（服务商检测）、`unfinishedRequest`（中断续写判断）。
+- 系统提示：个人全局指令 `workbench.instructions` 经 runtime-host 的 `instructions` 与 `instructions` 帧进 worker（`personalInstructions`，上限 4000 字）。
+- 打包与更新：`scripts/package-windows.mjs` 出版本载荷（`Flower Desktop.exe`、`resources/app.asar`、`resources/flower.ico`、`flower-desktop-build.json` 标记 `{ product, platform, version, channel }`，频道配置写进 asar 内 `workbench/update-channel.json`）；`scripts/release-windows.mjs` 校验标记（`product === "Flower Desktop"`、频道 `stable|qa`）后编译便携启动器、打 zip 与安装器（`installer/windows.iss` 写死 `AppId`、`AppName`、`DefaultDirName`、快捷方式与 `AppUserModelID`）、写更新清单；`desktop-update.mjs`：`desktopUpdateChannel`（stable 为 GitHub Release，qa 只认 `http://127.0.0.1`）、`candidateOf` 校验清单 `product/platform/channel/version/download/sha256/size`、`releaseFetch` 只接受 GitHub 附件跳转。可执行文件名、便携安装标记（`.flower-desktop-managed`）与启动器常量写死在 `PortableLauncher.cs`、`portable-update-install.mjs`、`windows-release-contract.mjs`。品牌 `brand.mjs` 与 `ui/kernel/brand.js` 写死 `Flower Desktop`。
+
+## 2. 方案对比
+
+| 维度 | A：受信扩展复用插件存储、协议与页面内核（采用） | B：受信扩展另起一套加载器与协议 |
+| --- | --- | --- |
+| 思路 | 安装包里的扩展作为插件存储的只读「随包」来源，页面部分走同一 `flower-plugin://` 与 `external.js`；主进程部分新增 `extension-host.mjs` 只管 `main` 入口与 `api.*` | 新协议 `flower-ext`、新页面加载器 |
+| 优点 | 少一套协议与 CSP；界面扩展点天然两档共用；安全启动、出错标红、作者工具都复用 | 隔离清晰 |
+| 风险 | 存储要区分来源，随包的不可卸载 | 两套加载逻辑长期分叉，作者要学两套 |
+| 结论 | ✅ 采用 | ❌ 插件设计里的 `flower-ext` 改为复用现有协议 |
+
+- 企业包身份：只改用户看得到的身份（产品名、`AppId`、安装目录、快捷方式、`AppUserModelId`、资料目录、窗口标题与托盘、图标、可执行文件版本信息里的产品名）；**可执行文件名、便携安装标记与启动器常量不变**（它们是程序间认的名字，`brand.mjs` 注释已如此约定）。启动器与更新安装只多认一个频道 `enterprise`（`PortableLauncher.cs:ReadMarker`、`portable-update-install.mjs:validChannel`），企业版本切换时另核对前后载荷标记的 `enterprise.appId` 一致。开源版与企业版靠不同安装目录、`AppId` 与资料目录并存（Electron 单实例锁按资料目录区分）。
+- 关卡：不另开页面。启动时页面照常加载，但关卡未通过前 Main 不开始 `initialization`；页面只激活随包扩展的页面部分与关卡遮罩。退出登录与刷新失败时工作台保留在后面，只盖上关卡遮罩、隐藏原生浏览器视图、拦下新运行。
+
+## 3. 精确契约
+
+### 3.1 第 1 步：受信扩展
+
+**来源与清单**
+- 打包应用读 `process.resourcesPath/extensions/<id>/`（只收目录，名字须等于清单 `id`）；未打包时读环境变量 `FLOWER_EXTENSIONS_DIR`（开发与测试用，打包后忽略）。
+- `parseManifest(text, { has, builtins, trusted })`：`trusted` 为真时接受 `main`（包内 `.mjs`），`main` 也算「至少要有一样」；为假时 `main` 报「只有随安装包提供的扩展可以用 main」。`process/contributes/permissions` 仍在 `futureFields`。
+- id 冲突：随包扩展的 id 加入用户插件存储的保留名单（与内置插件一样，用户装同名插件被拒）；随包扩展之间重名、与内置重名都不加载并说明原因。
+
+**存储与协议**
+- `createPluginStore({ …, bundled })`：`bundled` 为随包扩展列表 `{ id, path, manifest | error }`；`list()` 里随包项带 `source: "bundled"`、`stamp` 为应用版本号；`resolve(id, stamp)` 对随包项返回其目录；`uninstall`、安装同 id 对随包项拒绝。
+- 页面：`external.js` 先定义随包项再定义用户插件；**安全启动不跳过随包项**（安全启动只针对用户插件）。内核 `kernel.external({ …, locked: true })`：`setEnabled(id, false)` 对锁定项拒绝，`localStorage` 停用名单里的随包 id 忽略；「插件」页显示「随安装包提供」，没有停用与卸载按钮。
+
+**主进程接口（`extension-host.mjs:createExtensionHost`）**
+- 在 `ready` 里 `plugins.start()` 之后依次 `import(pathToFileURL(main))` 并调用 `activate(api)`，每个 10 秒；整体是一个 `ready` Promise，不阻塞建窗。超时或抛错：撤销该扩展已登记的全部内容（作用域清理），记日志 `extension-failed`，「插件」页标红原因；迟到的 `activate` 结果忽略。退出时逆序调用 `deactivate()`（各 2 秒）。
+- `api.id`、`api.apiVersion`。
+- `api.log(fields)` → 运行日志 `category: "extension"`、带 `id`。
+- `api.ipc.handle(name, fn, { gate } = {})`：`name` 为 `[a-z][a-z0-9.-]{0,63}`，同名重复登记抛错；页面经 `ctx.invoke(name, ...args)` → `flower.extensions.invoke(id, name, args)` → Main `extension-invoke`（立即处理器，自己判断：先等 `ready`；非 `gate` 的要求关卡为 `open` 且 `initialization` 完成——不能只看首次初始化的 Promise，退出登录后它仍是已完成）；参数与返回值走 Electron 结构化克隆，抛错把 `message` 交回页面。只有随包扩展的 `ctx` 有 `invoke`，但**它不是身份边界**：同一页面里的用户插件代码也能直接调 `window.flower.extensions.invoke`，Main 分不出调用者。扩展的页面调用按「页面公开接口」设计，敏感操作在 Main 侧自行核对当前身份与参数；需要强隔离时由策略关掉用户插件页面代码（企业版缺省即关，见 3.2）。
+- `api.storage`：`path`（`local-workbench/extensions/<id>/`，按需创建）、`get(key)`、`set(key, value)`、`delete(key)`（`storage.json`，`writeJson` 原子写，单文件 1 MB 上限）。
+- `api.secrets`：`get/set/delete`，值为字符串，经 `safeStorage` 加密存 `secrets.json`；系统不支持加密时抛「本机无法加密保存」。
+- `api.fetch(url, init)`：Main 现有 `networkFetch`（打包后经 Electron 网络栈、跟随代理）。
+- `api.tools.register({ name, description, inputSchema, readOnly, run })`：`name` 为 `[a-z][a-z0-9_]{0,47}`；Main 维护扩展工具表，描述随 `mcpTools(frame)` 一起交给 worker：`key: "x:<id>"`、`toolName: "ext__<id>__<name>"`、`server: <扩展名称>`、`tool: name`、`readOnly`；worker 照现有 `mcpTool()` 包装，不改。`callMcp` 见 `x:` 键改走扩展工具表；`approvalRequest` 的 MCP 分支接受 `x:<已加载扩展 id>`，请求里 `server` 为 `ext:<id>`（规则按它匹配，与同名 MCP 服务不串用），另带 `serverLabel: "扩展 · <名称>"` 供审批卡与工具步骤显示。`run(input, { signal, session, workspace })` 返回字符串或 `{ content: [{ type: "text", text }], isError? }`，结果按 MCP 结果的同一上限截断。只读会话、只读角色与计划模式沿用现有过滤。
+- `api.prompts.add(text)`：每个扩展合计 4000 字；Main 汇总后随 `instructions` 一起交 worker（新字段 `extensionInstructions`，放在个人全局指令之前），增删时发 `instructions` 帧，从下一轮生效。
+- 返回值：`tools.register`、`prompts.add`、`ipc.handle` 返回 `dispose()`；`activate` 失败时宿主统一撤销。
+
+**示例与文档**：`plugin-kit/examples/trusted-demo/`（`main.mjs` 登记只读工具 `lookup_order` 返回固定的示例数据、`status` 页面调用与一段系统提示；`ui.mjs` 加设置页读状态、保存一个示例密钥）；作者手册新增「受信扩展」一节，`flower-plugin-dev` skill 同步；`plugin-kit check` 对 `main` 给出「只在随安装包时生效」提示。
+
+### 3.2 第 2 步：企业打包、策略、登录关卡与企业更新
+
+**`resources/enterprise.json`**（打包时校验，启动时再校验；无此文件即开源版行为）
+
+```json
+{
+  "product": { "name": "示例智能办公", "appId": "example.office", "userDataName": "Example Office", "icon": "product.ico" },
+  "extensions": [{ "id": "login-demo", "required": true }, { "id": "trusted-demo" }],
+  "login": { "extension": "login-demo" },
+  "update": { "manifestUrl": "https://updates.example.com/office/flower-desktop-update.json" },
+  "plugins": { "allowInstall": true, "allowPageCode": false },
+  "builtins": { "disabled": ["update"] }
+}
+```
+
+- `product.name` 1～40 字、不含 `\/:*?"<>|`；`appId` 为 `[a-z0-9]+(\.[a-z0-9-]+)+`，不得为 `Flower.Desktop.Open` 一类开源标识；`userDataName` 同 `name` 规则；`icon` 是企业目录里的 `.ico`（打包时复制为 `resources/flower.ico` 并写进可执行文件图标）。
+- `extensions`：顺序即加载顺序；必须与 `resources/extensions/` 下的目录一一对应（多、少都打包失败）；`required` 缺省 `false`。
+- `login.extension`：必须是 `required` 的扩展。
+- `update.manifestUrl`：`https:`，无账号、查询串与片段，文件名为 `flower-desktop-update.json`；缺省则无更新。
+- `plugins.allowInstall`（缺省 `true`）：为假时「插件」页没有安装与开发模式，已装的用户插件不加载；`allowPageCode`（**企业版缺省 `false`**，同插件设计 3.4）：为假时用户插件的 `renderer` 不加载，皮肤与样式表照常——这样页面里只有随包扩展与内置代码，扩展的页面调用才不会被第三方代码冒用。
+- `builtins.disabled`：强制停用的内置插件 id（须存在、不能是基础插件），页面按锁定的停用处理。
+- 启动时文件存在但校验不过：弹系统错误框「<路径> 无效：<原因>」并退出（企业包不能在没有策略的情况下以开源版身份运行）。
+
+**启动顺序**：`launchWorkbench` 最开始读策略 → 资料目录 `appData/<userDataName>`、`AppUserModelId = <appId>`、品牌产品名（Main 的 `brand` 改为启动时确定，页面经 preload 同步取 `flower.brand`，`ui/kernel/brand.js` 用它覆盖缺省值）→ 单实例锁 → `ready` → 加载随包扩展（3.1）→ 建窗。必装扩展的主进程或页面部分失败（页面部分 5 秒）：页面显示阻断页「企业组件 <名称> 未能加载」与原因，按钮「重试」（重新加载窗口，主进程部分重新激活失败的必装扩展）、「导出诊断」（`export-diagnostics` 在阻断与关卡状态下也可用，它现在依赖初始化，改为不读工作台数据的部分照常导出）、「退出」；不开始 `initialization`，MCP 与自动化不启动。
+- **初始化条件**（三者同时满足才 `initialization ??= loadLocal()`）：主进程必装扩展全部激活成功；当前页面加载（以 `dom-ready` 时生成的加载序号区分，重载后旧结果作废）上报的必装页面部分全部激活成功（页面经立即处理器 `extensions-ready(loadId, results)` 上报）；关卡为 `open`。开源版没有必装项与登录时条件立即满足，行为与现在一致。
+
+**登录关卡**
+- `api.login` 只在策略 `login.extension` 指定的扩展上存在（其余扩展没有这个属性）。登录扩展在 `activate` 里调 `api.login.provide({ signIn({ silent, signal }), refresh(identity, signal), signOut(identity) })`；`signIn` 返回身份或 `undefined`（静默登录拿不到时）。交互登录由扩展页面经 `gate: true` 的页面调用驱动，完成后扩展调 `api.login.complete(identity)`。身份 `{ user: { id, name, avatar? }, token?, expiresAt? }`，`user.id`、`user.name` 必填；宿主只在内存持有，持久凭证由扩展经 `api.secrets` 自存。
+- 关卡状态 `{ state: "checking" | "locked" | "open", user? }`：`ready` 后 Main 先调 `signIn({ silent: true })`（10 秒），返回身份即 `open`，否则 `locked`；`open` 时才开始 `initialization`（首次）。页面经立即处理器 `gate` 取状态、经 `gate-changed` 事件得知变化；`checking/locked` 时显示全窗关卡遮罩：登录扩展经现有写法 `ctx.views.replace({ view: "login", render })` 提供内容时渲染它（`views.js` 新增 `login` 视图位，在遮罩里；**只接受策略指定的登录扩展登记**，其余插件登记 `login` 抛错），否则显示「正在登录…」。关卡期间只开放立即处理器与 `gate: true` 的扩展调用。
+- 原生浏览器视图（右栏内置浏览器的 `WebContentsView`）盖在页面之上，遮罩挡不住：Main 进入 `checking/locked` 时直接隐藏全部原生视图，关卡期间拒绝显示请求，回到 `open` 后由页面重新计算布局再显示。
+- `api.identity.current()`：`open` 时的身份，其余时候 `undefined`；`api.on("identity", fn)`。页面 `ctx.identity()` 只给 `{ user }`。
+- 刷新：有 `expiresAt` 时在到期前 5 分钟调 `refresh`（失败 1 分钟后重试一次）；到期仍无新身份 → `locked`。退出登录：侧栏底部（设置按钮所在处）显示当前用户名，菜单里「退出登录」→ 调 `signOut` → `locked`。
+- 拦截：5 处 `runtime.call("submit")` 改经 `submitRun(frame)`，非 `open` 时抛「请先登录」；自动化、摘要、伙伴笔记的 `available()` 加 `gate.state === "open"`。排队消息与目标续轮不能靠 `submitRun` 抛错拦（队列会持久化 `queuePaused`、目标会进 `paused`，`queue.release()` 只释放行内编辑占用，重新登录后会永久停住）：改为队列派发与目标 `settle` 之前先看关卡，非 `open` 时**不派发、不改状态**；回到 `open` 时逐个会话调度待发队列与活动目标，用户主动暂停的保持暂停。进行中的运行照常收尾。换账号不区分本机数据（插件设计 3.2）。
+- 开源版没有策略或策略无 `login`：关卡直接 `open`，行为与现在一致。演示登录扩展 `plugin-kit/examples/login-demo/`：输入任意用户名登录，凭证存 `api.secrets`，`expiresAt` 可在设置里调短以测刷新失败。
+
+**企业打包**：`npm run package:enterprise -w @flower-ai/flower-desktop -- <开源载荷目录> <企业目录> <输出目录>`
+- 校验开源载荷标记（`product === "Flower Desktop"`、频道 `stable`）、`enterprise.json` 与每个扩展（`parseManifest(…, { trusted: true })`，`flower` 范围对载荷标记里新增的 `pluginApiVersion`；路径、链接与大小同插件包限额）。
+- 输出目录须不存在，且与两个输入目录互不包含（同 `release-windows.mjs` 的独立新目录约束）；复制载荷到输出 → 写 `resources/enterprise.json`、`resources/extensions/<id>/`、图标 → 用 `package-windows.mjs` 抽出的 `writeRuntime` 改可执行文件的图标与版本信息里的产品名 → 标记改为 `{ product: "Flower Desktop", platform, version, channel: "enterprise", pluginApiVersion, enterprise: { name, appId } }`（`product` 仍是内部产品标识）。失败只删除本次创建的输出目录，不碰已有目录。
+- 发布：`release-windows.mjs` 认频道 `enterprise`（便携启动器编译用载荷里的企业图标），zip 与清单文件名不变，清单 `channel: "enterprise"`、新增 `enterprise: <appId>`。安装器由 `installer/build-windows.ps1` 调 ISCC：它解出便携包后读载荷里的 `resources/enterprise.json`，有则加 `/DAppId=… /DAppName=… /DAppUserModelId=… /DDirName=…`（`windows.iss` 改为 `#ifndef` 缺省为开源值）。
+
+**企业更新**：`desktopUpdateChannel({ id: "enterprise", manifestUrl, appId })` 由策略构造（不读 asar 里的频道文件）；`candidateOf` 对企业频道另要求 `manifest.enterprise === appId`，候选版本与暂缓安装的回执（`saveReceipt` 重建的清单）都带上 `enterprise`，重启恢复时同样校验；`releaseFetch` 对企业频道只接受同源 `https:` 跳转；制品地址按清单地址解析且须同源。没有 `update` 时不创建更新器，更新页写明「新版本由管理员发布」。更新包就是企业载荷 zip，更新后扩展与策略随之更新。
+
+### 3.3 第 3 步：钩子与审计快照
+
+- 只读事件 `api.on(event, fn)`：`file.read`、`file.written`、`attachment.added`、`tool.called`、`tool.finished`、`model.finished`、`session.*`、`turn.*`、`approval.decided`、`command.finished`、`identity`。异步派发、不阻塞，异常只记日志。worker 侧的文件读写经新的单向帧 `audit-event` 报给 Main（不等回复）。
+- 裁决点 `api.intercept(point, fn)`，`fn(ctx, signal)` 返回 `"allow" | { deny: reason } | { ask: reason }`：
+  - `tool.call`：在 `authorizeTool` 里，覆盖写入、工作区外读取、命令、MCP、扩展工具与网站访问。**统一优先级**：① 宿主硬拒绝（凭据保护、拒绝规则、只读限制等 `permissionDecision` 里的拒绝）与企业 `deny` → 拒绝；② 企业 `ask` → 强制出卡，跳过普通允许规则、会话允许与 AI 审核，卡片写明「企业策略要求确认：…」且不提供「始终允许」；③ 其余照现有权限。审批记录带 `forced` 标记：`reconsiderApprovals()`（切换权限档时重判）对强制项只执行拒绝约束、不自动放行；强制项的回答只接受本次允许或拒绝。
+  - `file.write`：worker 文件写入在审批之后、最终内容复核之前经新的宿主调用 `audit-intercept` 询问（只有扩展登记了该点时才多这次往返）；右栏保存 `save-workspace-file` 在 Main 直接询问。
+  - `model.request`：收拢 1 节所列 6 处与 `gateway()` 到一个 `modelRequest({ purpose, … })` 入口，每次逻辑调用裁决一次（内部重试与降级不再裁决），只允许或拒绝，拒绝按该调用的普通失败返回原因。
+  - 多个扩展按加载顺序依次调用：任一拒绝即拒绝 → 任一 `ask` 即强制询问 → 否则照现有权限。每个 2 秒，超时或抛错按 `enterprise.json.hooks[point]`（`"open"` 放行 / `"closed"` 拒绝，缺省放行并记日志）；钩子内触发同一裁决点不重入本扩展。
+- 审计快照 `api.spool`：扩展 `api.spool.subscribe(["file.written", "file.read", "attachment.added"])`。写入类事件**在写入之前**向宿主预留容量（按扩展串行记账，并发写入不会一起越过限额）并用将要写入的字节准备快照（`local-workbench/extensions/<id>/spool/<seq>`，独立副本、不用硬链接）；目标写入成功后提交入队（`spool.json` 持久化），失败则释放预留、删除快照。worker 的文件写入因此在有订阅时多一次宿主调用 `audit-reserve`（拿到预留号或拒绝）与写后的 `audit-commit`；Main 内的附件导入与右栏保存直接调用。读取与附件在完成后复制。扩展 `api.spool.next()` 取、`api.spool.ack(seq)` 删；未确认的重启后重新投递。容量 `enterprise.json.audit.bytes`，预留不下时按 `audit.full`：`"gap"` 不留快照、记缺口事件、写入照常；`"block"` 拒绝本次写入并说明（此时文件尚未改动）。命令与终端改动的文件不覆盖（插件设计 5 节的已知缺口）。
+- 本步开工前按届时代码细化 `audit-event`、`audit-intercept`、`audit-reserve/commit` 帧格式，并在 `design.md` 追加修订记录。
+
+## 4. 并发、超时与失败回滚
+
+- 扩展激活：主进程 10 秒、页面 5 秒；超时后撤销登记，迟到结果忽略；`extension-invoke` 等 `ready`，不会调到未激活完的扩展。
+- 扩展工具执行：`run` 拿到取消信号；运行被取消时信号触发，迟到结果丢弃。扩展抛错按工具错误交回模型。
+- 关卡：`signIn/refresh/signOut` 各 10 秒，超时按失败处理（`signIn` 失败即 `locked`）；状态切换串行；`complete` 只在 `locked/checking` 时生效。
+- 企业打包：输出目录须是新目录，失败只删除本次创建的；发布脚本沿用现有失败清理。
+- 更新：沿用现有下载、校验与原子安装，企业频道只改来源校验与身份字段，回执保留企业标识。
+- 关卡与必装：初始化条件三者齐备才开始；页面重载以加载序号作废旧的激活结果；进入关卡时先隐藏原生视图再显示遮罩。
+- 钩子：每个 2 秒，按策略失败行为；spool 先预留、写快照，目标写成功后再入队（崩溃时多一个孤儿快照，启动时清理未入队的文件），确认后先改队列再删文件。
+
+## 5. 真实行为验证计划
+
+- 单测（逐个文件、限堆，按测试内存护栏）：清单 `trusted`；存储随包来源（列出、解析、拒卸、保留名）；扩展宿主激活超时与作用域撤销、存储与密钥、页面调用的 `gate` 与初始化等待；扩展工具的描述、`x:` 路由、审批请求的 `server`/`serverLabel`、规则不与同名 MCP 串用、只读过滤；系统提示汇总；策略校验每个字段的拒绝；关卡状态机（静默登录、交互完成、刷新失败、退出、`submitRun` 拦截、排队续派）；企业更新的产品与同源校验；钩子优先级、超时策略、不重入、spool 重投与写满两种行为。
+- 页面：linkedom 测试锁定项不能停用、安全启动仍加载随包项、关卡遮罩与 `login` 视图、`allowPageCode=false` 只剩皮肤。
+- Windows 实机（每步）：第 1 步把示例扩展放进候选包验收工具审批与设置页；第 2 步用示例扩展打企业包，与开源版并存、阻断页、演示登录全流程、本机测试更新服务完成企业更新；第 3 步验收强制询问、快照与重投。各步跑现有回归与长会话测量。
+- 每步写后 `ftl red-team --mode diff`（两轮封顶）。
+
+## 6. 写前红队修订记录（2026-12-23，第 1 轮，Codex：P0 × 1、P1 × 10，全部采纳）
+
+- P0 企业频道被启动器与更新安装拒绝 → 两处多认 `enterprise`，版本切换核对 `appId`（2 节）。
+- 安装器实际由 `build-windows.ps1` 调 ISCC → 在那里读载荷策略传参；启动器图标用企业图标（3.2 发布）。
+- 暂缓安装回执丢企业标识 → 候选与回执都带 `enterprise`（3.2 企业更新）。
+- 必装页面与初始化缺握手、阻断页导不出诊断 → 三条件初始化、加载序号、诊断导出不依赖初始化（3.2）。
+- 遮罩挡不住原生浏览器 → 进入关卡由 Main 隐藏原生视图（3.2）。
+- 扩展页面调用不是身份边界 → 明写为页面公开接口，企业版缺省关用户页面代码，`api.login` 只给登录扩展，非 `gate` 调用看当前关卡（3.1、3.2）。
+- `views.replace` 写法不符 → 沿用 `{ view, render }`，`login` 只收登录扩展（3.2）。
+- 排队与目标被拦后永久暂停 → 派发与 `settle` 前看关卡，不改状态，回到 `open` 再调度（3.2）。
+- 强制询问被重判绕过、跳过硬拒绝 → 统一优先级与 `forced` 标记（3.3）。
+- 写满拒绝发生在写入之后 → 写前预留与准备快照，成功后入队（3.3）。
+- 打包先删输出目录 → 须新目录，只清理本次创建的（3.2、4 节）。
+
+## 7. 实现记录
+
+### 第 1 步：受信扩展（2026-12-23）
+
+- 落地：`plugin-manifest.mjs`（`trusted`/`main`）、`plugin-store.mjs`（`readBundledExtensions`、`start(bundled)`、随包项只读列出与解析）、新增 `extension-host.mjs`、`main.mjs`（`bundledDirectory`、`extension-invoke`、`plugins-list` 标红主进程失败、`mcpTools`/`callMcp`/`approvalRequest` 的 `x:` 分支、`pushInstructions`、退出等收尾）、`runtime-host.mjs`/`worker.mjs`（`extensionInstructions`）、`preload.cjs`、`ui/kernel/plugins.js`/`external.js`（`bundled` 锁定、`ctx.invoke`、安全启动仍加载、不收的定义改提示）、「插件」页分组、审批卡与规则页显示扩展名、`run-log.mjs` 白名单加 `extension`；`plugin-kit`（`check` 按受信校验并提醒、`pack` 拒绝带 `main`、`examples/trusted-demo`、手册「受信扩展」）、`flower-plugin-dev` skill；规范新增 `contracts/trusted-extensions.md`。
+- 与设计的差异：随包清单由 `start(bundled)` 交给存储（要在 `ready` 后异步读目录）；插件接口版本保持 1.0（1.0 尚未随正式版发布，界面开放三步也未升）。
+- 写后红队：第 1 轮 P0 × 1、P1 × 5、P2 × 3 全部采纳（存储与密钥读改写串行、退出等收尾、提示只汇总激活成功的扩展、数据目录在激活里建、出错文字截断、Windows 验收清理、日志字段、密钥测试假阳性、不收的定义改提示）；第 2 轮 P1 × 1、P2 × 1 采纳（收尾中重复退出继续拦住、与内置重名的提示判断）后停损。
+- Windows 实测发现：带 `deactivate` 的扩展会让应用退不出——收尾在 `will-quit` 返回时的微任务里就结束，`app.quit()` 被 Electron 忽略。用临时探针记录退出事件确认后，改为 `setImmediate` 再退出（`ui-13` 探针：两次 `will-quit` 后 `quit`，进程立即退出）。示例设置页改为每次打开（`navigate`）重新读状态。

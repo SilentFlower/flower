@@ -79,6 +79,8 @@ export async function launchDesktop(root, { version = "test", safeStorage = {} }
 		setAppUserModelId() {},
 		setAppLogsPath() {},
 		requestSingleInstanceLock: () => true,
+		// 真实的 app.quit 会重新走一遍退出流程；Main 等受信扩展收尾后据此再次退出。
+		quit: () => app.emit("will-quit", { preventDefault() {} }),
 	});
 	const electron = {
 		app,

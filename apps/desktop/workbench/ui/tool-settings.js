@@ -590,7 +590,8 @@
 					: rule.category === "command"
 						? rule.match.prefix.join(" ")
 						: rule.category === "mcp"
-							? `${rule.match.server} · ${rule.match.tool}`
+							? // 扩展工具的规则按 ext:<扩展 id> 记住，显示成「扩展 <id>」。
+								`${rule.match.server.startsWith("ext:") ? `扩展 ${rule.match.server.slice(4)}` : rule.match.server} · ${rule.match.tool}`
 							: rule.category === "web" || rule.category === "browser"
 								? rule.match.host
 								: "此工作区内的文件";

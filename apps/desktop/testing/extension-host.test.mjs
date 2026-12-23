@@ -1,0 +1,236 @@
+import assert from "node:assert/strict";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
+import { createExtensionHost } from "../workbench/extension-host.mjs";
+
+// 系统加密的替身：可逆但不是明文，核对密钥文件里不出现原文。
+const safeStorage = {
+	isEncryptionAvailable: () => true,
+	encryptString: (text) => Buffer.from([...Buffer.from(text)].map((byte) => byte ^ 0x5a)),
+	decryptString: (data) => Buffer.from([...data].map((byte) => byte ^ 0x5a)).toString(),
+};
+
+/**
+ * 在临时目录里写几个受信扩展（只有主进程入口），返回扩展列表与资料目录。
+ * @param {object} context 测试上下文 @param {Record<string, string>} mains id → main.mjs 源码
+ * @returns {Promise<{entries: object[], directory: string}>} 扩展与资料目录
+ */
+async function fixture(context, mains) {
+	const base = await mkdtemp(join(tmpdir(), "flower-extensions-"));
+	context.after(() => rm(base, { recursive: true, force: true }));
+	const entries = [];
+	for (const [id, source] of Object.entries(mains)) {
+		const path = join(base, "extensions", id);
+		await mkdir(path, { recursive: true });
+		await writeFile(join(path, "main.mjs"), source);
+		entries.push({ id, path, manifest: { id, name: `扩展${id}`, version: "1.0.0", main: "main.mjs" } });
+	}
+	return { entries, directory: join(base, "local-workbench") };
+}
+
+test("扩展宿主：依次激活，工具同 MCP 描述、结果转模型内容，页面调用、系统提示与存储；出错与超时整体撤销", async (context) => {
+	const { entries, directory } = await fixture(context, {
+		good: `
+			export async function activate(api) {
+				api.tools.register({ name: "lookup", description: "查询", readOnly: true,
+					inputSchema: { type: "object", properties: { q: { type: "string" } } },
+					run: async ({ q }, { session, workspace }) => q === "boom" ? Promise.reject(new Error("业务系统不可用")) : q === "long" ? Promise.reject(new Error("错".repeat(30000))) : \`\${q}|\${session}|\${workspace}\` });
+				api.tools.register({ name: "raw", description: "原样", run: () => ({ content: [{ type: "text", text: "甲" }, { type: "image", data: "x" }], isError: true }) });
+				api.ipc.handle("echo", (value) => ({ value, id: api.id }));
+				api.ipc.handle("login", () => "ok", { gate: true });
+				api.prompts.add("  遇到订单问题先查询。 ");
+				// 激活还没结束：提示登记了但还不能对会话可见。
+				globalThis.promptsDuringActivation = globalThis.extensionHost.prompts();
+				await api.storage.set("count", 1);
+			}
+			export function deactivate() { globalThis.goodDeactivated = true; }`,
+		// 登记一项后才抛错：已登记的工具与提示都要撤销。
+		bad: `
+			export function activate(api) {
+				api.tools.register({ name: "half", description: "半途", run: () => "" });
+				api.prompts.add("不该出现");
+				throw new Error("配置缺失");
+			}`,
+		// 超时后迟到的登记要被拒绝，不留在宿主里。
+		slow: `
+			export async function activate(api) {
+				await new Promise((resolve) => setTimeout(resolve, 400));
+				try { api.tools.register({ name: "late", description: "迟到", run: () => "" }); } catch (error) { globalThis.lateError = error.message; }
+			}`,
+		noexport: "export const value = 1;",
+	});
+	const logs = [];
+	let promptChanges = 0;
+	const host = createExtensionHost({
+		entries,
+		directory,
+		log: (entry) => {
+			logs.push(entry);
+		},
+		fetch: async () => new Response("ok"),
+		safeStorage,
+		onPrompts: () => promptChanges++,
+		limit: 200,
+	});
+	globalThis.extensionHost = host;
+	await host.ready;
+	assert.equal(globalThis.promptsDuringActivation, "");
+	assert.equal(host.failure("good"), undefined);
+	assert.equal(host.failure("bad"), "配置缺失");
+	assert.match(host.failure("slow"), /激活超过 0\.2 秒/);
+	assert.match(host.failure("noexport"), /没有导出 activate/);
+	assert.deepEqual(
+		logs.filter(({ category }) => category === "extension-failed").map(({ extension }) => extension),
+		["bad", "slow", "noexport"],
+	);
+
+	// 只剩 good 的两个工具；描述与 MCP 同形，键 x:<id>，工具名带扩展前缀。
+	assert.deepEqual(
+		host.tools().map(({ key, server, tool, toolName, readOnly }) => [key, server, tool, toolName, readOnly]),
+		[
+			["x:good", "扩展good", "lookup", "ext__good__lookup", true],
+			["x:good", "扩展good", "raw", "ext__good__raw", false],
+		],
+	);
+	assert.equal(host.label("x:good"), "扩展good");
+	assert.equal(host.label("x:bad"), undefined);
+	const signal = new AbortController().signal;
+	assert.deepEqual(await host.call("x:good", "lookup", { q: "A1" }, { signal, session: "s1", workspace: "/w" }), {
+		content: [{ type: "text", text: "A1|s1|/w" }],
+		isError: false,
+	});
+	// 只保留文字内容；扩展抛错按工具错误交回模型。
+	assert.deepEqual(await host.call("x:good", "raw", {}, { signal, session: "s1", workspace: "/w" }), {
+		content: [{ type: "text", text: "甲" }],
+		isError: true,
+	});
+	assert.deepEqual(await host.call("x:good", "lookup", { q: "boom" }, { signal, session: "s1", workspace: "/w" }), {
+		content: [{ type: "text", text: "业务系统不可用" }],
+		isError: true,
+	});
+	await assert.rejects(host.call("x:bad", "half", {}, { signal }), /已不可用/);
+
+	assert.deepEqual(await host.handler("good", "echo").fn(3), { value: 3, id: "good" });
+	assert.equal(host.handler("good", "echo").gate, false);
+	assert.equal(host.handler("good", "login").gate, true);
+	assert.equal(host.handler("bad", "echo"), undefined);
+	assert.equal(host.prompts(), "遇到订单问题先查询。");
+	// 只在 good 激活成功后通知一次；bad 登记后被撤销的提示从未生效，不通知。
+	assert.equal(promptChanges, 1);
+	// 出错文字同样按 MCP 的上限截断。
+	const long = await host.call("x:good", "lookup", { q: "long" }, { signal, session: "s1", workspace: "/w" });
+	assert.equal(long.isError, true);
+	assert.ok(long.content[0].text.length < 30000);
+	assert.equal(host.needsClose(), true);
+	assert.deepEqual(JSON.parse(await readFile(join(directory, "extensions", "good", "storage.json"), "utf8")), {
+		count: 1,
+	});
+
+	await delay(400);
+	assert.match(globalThis.lateError, /已停止/);
+	assert.equal(host.tools().length, 2);
+
+	await host.close();
+	assert.equal(globalThis.goodDeactivated, true);
+	assert.deepEqual(host.tools(), []);
+	assert.equal(host.prompts(), "");
+});
+
+test("扩展接口的校验：页面调用名、工具名与全名长度、重复登记、提示字数；密钥加密保存，系统不支持时拒绝", async (context) => {
+	const { entries, directory } = await fixture(context, {
+		"a-long-extension-name-for-tools": `
+			export async function activate(api) {
+				const problems = [];
+				const attempt = (run) => { try { run(); } catch (error) { problems.push(error.message); } };
+				attempt(() => api.ipc.handle("Bad Name", () => {}));
+				api.ipc.handle("ok", () => {});
+				attempt(() => api.ipc.handle("ok", () => {}));
+				attempt(() => api.tools.register({ name: "Bad", description: "x", run() {} }));
+				attempt(() => api.tools.register({ name: "a_very_long_tool_name_that_overflows", description: "x", run() {} }));
+				attempt(() => api.tools.register({ name: "ok", run() {} }));
+				api.tools.register({ name: "ok", description: "x", run() {} });
+				attempt(() => api.tools.register({ name: "ok", description: "x", run() {} }));
+				attempt(() => api.prompts.add("字".repeat(4001)));
+				api.prompts.add("字".repeat(4000));
+				attempt(() => api.prompts.add("再"));
+				await api.secrets.set("token", "s3cret");
+				globalThis.secret = await api.secrets.get("token");
+				globalThis.sealedBeforeDelete = await (await import("node:fs/promises")).readFile(api.storage.path + "/secrets.json", "utf8");
+				await api.secrets.delete("token");
+				globalThis.deleted = await api.secrets.get("token");
+				globalThis.problems = problems;
+			}`,
+	});
+	const host = createExtensionHost({ entries, directory, log() {}, fetch, safeStorage, limit: 2000 });
+	await host.ready;
+	assert.equal(host.failure("a-long-extension-name-for-tools"), undefined);
+	assert.deepEqual(
+		globalThis.problems.map((text) => text.replace(/[：:].*/, "")),
+		[
+			"页面调用名只能用小写字母、数字、点与连字符，以字母开头，最长 64 个字符",
+			"页面调用「ok」已登记",
+			"工具名只能用小写字母、数字与下划线，以字母开头，最长 48 个字符",
+			"工具全名 ext__a_long_extension_name_for_tools__a_very_long_tool_name_that_overflows 超过 64 个字符，请缩短工具名",
+			"工具要有说明 description",
+			"工具「ok」已登记",
+			"每个扩展追加的系统提示合计不超过 4000 字",
+			"每个扩展追加的系统提示合计不超过 4000 字",
+		],
+	);
+	assert.equal(globalThis.secret, "s3cret");
+	assert.equal(globalThis.deleted, undefined);
+	// 删除前文件里有这个键、是加密替身的输出而不是明文；删除后键不在了。
+	const before = JSON.parse(globalThis.sealedBeforeDelete);
+	assert.equal(Buffer.from(before.token, "base64").toString(), safeStorage.encryptString("s3cret").toString());
+	assert.ok(!globalThis.sealedBeforeDelete.includes("s3cret"));
+	const after = JSON.parse(
+		await readFile(join(directory, "extensions", "a-long-extension-name-for-tools", "secrets.json"), "utf8"),
+	);
+	assert.deepEqual(after, {});
+	assert.equal(host.needsClose(), false);
+	await host.close();
+
+	const { entries: plain, directory: other } = await fixture(context, {
+		plain: `export async function activate(api) {
+			try { await api.secrets.set("token", "x"); } catch (error) { globalThis.unavailable = error.message; }
+		}`,
+	});
+	const unavailable = createExtensionHost({
+		entries: plain,
+		directory: other,
+		log() {},
+		fetch,
+		safeStorage: { isEncryptionAvailable: () => false },
+	});
+	await unavailable.ready;
+	assert.equal(globalThis.unavailable, "本机无法加密保存");
+	await unavailable.close();
+});
+
+test("扩展存储与密钥并发改不同的键不互相覆盖，写入与删除交错按调用顺序生效", async (context) => {
+	const { entries, directory } = await fixture(context, {
+		busy: `
+			export async function activate(api) {
+				await Promise.all([api.storage.set("a", 1), api.storage.set("b", 2), api.storage.set("c", 3)]);
+				await Promise.all([api.storage.delete("a"), api.storage.set("d", 4), api.storage.set("b", 5)]);
+				await Promise.all([api.secrets.set("x", "甲"), api.secrets.set("y", "乙"), api.secrets.delete("x")]);
+				globalThis.busy = {
+					storage: [await api.storage.get("a"), await api.storage.get("b"), await api.storage.get("c"), await api.storage.get("d")],
+					secrets: [await api.secrets.get("x"), await api.secrets.get("y")],
+				};
+			}`,
+	});
+	const host = createExtensionHost({ entries, directory, log() {}, fetch, safeStorage, limit: 5000 });
+	await host.ready;
+	assert.equal(host.failure("busy"), undefined);
+	assert.deepEqual(globalThis.busy, { storage: [undefined, 5, 3, 4], secrets: [undefined, "乙"] });
+	assert.deepEqual(JSON.parse(await readFile(join(directory, "extensions", "busy", "storage.json"), "utf8")), {
+		b: 5,
+		c: 3,
+		d: 4,
+	});
+	await host.close();
+});

@@ -40,6 +40,7 @@
 | [插件的界面编排：四边区域、输入框与消息版式](./ui-plugin-layout.md) | 插件在窗口四边加区域（网格留内边距、固定层与右栏宽度扣边、扣边后的窄窗判定、浏览器视图重报） |
 | [插件的回复扩展与公共部件](./ui-plugin-messages.md) | 主会话回复的插件按钮、按语言渲染代码块（占位保留与重画条件）、设置页公共部件 |
 | [用户插件：插件包、安装与加载](./user-plugins.md) | 插件包清单与接口版本、三步安装与回滚、插件协议与 CSP、安全启动、卸载 |
+| [受信扩展：随安装包提供的扩展与主进程接口](./trusted-extensions.md) | resources/extensions 来源、主进程 activate(api)、扩展工具走 MCP 审批（ext:<id> 规则）、系统提示、页面调用、不能停用 |
 | [侧栏入口、工作区分组与首页标签](./sidebar-home-and-workspaces.md) | 常驻搜索筛选、`sessionList` 折叠、`carryPrompt` 与无工作区先选再发 |
 | [侧栏会话时间、归档与免打扰](./sidebar-time-archive-dnd.md) | `createdAt`/`activeAt` 日期分组、归档与撤销、免打扰提醒策略 |
 | [目录型技能、范围同步与「/」菜单](./skills-and-slash-menu.md) | 个人/工作区/伙伴目录型技能、覆盖优先级、导入导出与「/」菜单 |

@@ -2251,7 +2251,7 @@ function syncWriteControls(next) {
 	if (pending) renderApproval(pending);
 	flowerUI.feedback(by("write-approval-error"), "");
 	by("write-approval-live").textContent = pending
-		? `当前会话有待批准的操作：${approvalTitles[pending.category] ?? ""}`
+		? `当前会话有待批准的操作：${(pending.serverLabel ? "调用扩展工具" : approvalTitles[pending.category]) ?? ""}`
 		: "";
 }
 
@@ -2297,7 +2297,7 @@ function approvalModeText(pending, mode) {
 	// 改 Git 内部文件在自动编辑下也要确认，写明原因，免得以为档位没生效。
 	if (pending.git) return "改 Git 内部文件（.git 目录）需要你确认：Git 配置与钩子能让之后的 git 命令执行别的程序";
 	const name = mode?.querySelector(".mode-label").textContent;
-	const noun = approvalNouns[pending.category] ?? "这次操作";
+	const noun = (pending.serverLabel ? "扩展工具调用" : approvalNouns[pending.category]) ?? "这次操作";
 	return name ? `当前权限「${name}」下，${noun}需要你确认` : `${noun}需要你确认`;
 }
 
@@ -2324,7 +2324,7 @@ function approvalRuleText(pending, scope) {
 		path: `${pending.category === "read" ? "读取" : "写入"}这个位置时`,
 		// 「始终」已限定在此工作区，主语不再重复「工作区内」。
 		workspace: scope === "session" ? "工作区内的文件改动" : "文件改动",
-		tool: `调用「${pending.server ?? ""} · ${pending.mcpTool ?? ""}」时`,
+		tool: `调用「${pending.serverLabel ?? pending.server ?? ""} · ${pending.mcpTool ?? ""}」时`,
 		host: `${pending.category === "browser" ? "在网站上点击和输入" : "读取网站"}「${pending.host ?? ""}」时`,
 	}[pending.remember];
 	return `${where}，${subject}自动允许；${tail}`;
@@ -2352,7 +2352,11 @@ function syncApprovalScope() {
 function renderApproval(pending) {
 	// 子代理的操作按父会话权限审批，标明来源；取消改为停止该子代理。
 	const role = pending.subagent && flowerSubagents.roleName(pending.subagent.role);
-	const action = operationTitles[pending.operation] ?? approvalTitles[pending.category] ?? "继续";
+	// 扩展工具按 MCP 工具裁决（category 为 mcp），只有它带 serverLabel，标题与说明改称「扩展工具」。
+	const action =
+		operationTitles[pending.operation] ??
+		(pending.serverLabel ? "调用扩展工具" : approvalTitles[pending.category]) ??
+		"继续";
 	// 群聊成员的审批写明是哪位伙伴。
 	const who = pending.member ? `「${pending.member.name}」` : "";
 	by("write-approval-title").textContent = role ? `允许${who}${role}子代理${action}？` : `允许${who}${action}？`;
@@ -2382,7 +2386,8 @@ function renderApproval(pending) {
 		rows.push(["命令", flowerUI.element("pre", "approval-command", pending.command ?? "")]);
 		if (pending.background) rows.push(["方式", "后台运行，之后可在右栏「后台任务」停止"]);
 	} else if (pending.category === "mcp") {
-		rows.push(["工具", `${pending.server ?? ""} · ${pending.mcpTool ?? ""}`]);
+		// 扩展工具的 server 是记住规则用的 ext:<扩展 id>，卡片显示扩展名称。
+		rows.push(["工具", `${pending.serverLabel ?? pending.server ?? ""} · ${pending.mcpTool ?? ""}`]);
 		if (pending.args) rows.push(["参数", flowerUI.element("code", "approval-command", pending.args)]);
 	} else if (pending.category === "web" || pending.category === "browser") {
 		rows.push(["网站", pending.host ?? ""]);

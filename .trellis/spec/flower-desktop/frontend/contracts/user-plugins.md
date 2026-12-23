@@ -23,7 +23,7 @@ ctx.styles.add(href) → 注销函数; ctx.plugins.{ safe(), choose(), install(�
 
 ### 3. Contracts
 
-- 接口版本：`plugin-manifest.mjs:pluginApiVersion` 与 `plugins.js:apiVersion` 同值。清单 `flower` 主版本须相同、次版本不高于宿主；新增扩展点升次版本，改名或删除升主版本。以后才支持的字段（`main`、`process`、`contributes`、`permissions`）明确拒装并提示更新 Flower，不静默忽略。外部插件 id 不能与 `ui/plugins/` 下的内置插件重名。
+- 接口版本：`plugin-manifest.mjs:pluginApiVersion` 与 `plugins.js:apiVersion` 同值。清单 `flower` 主版本须相同、次版本不高于宿主；新增扩展点升次版本，改名或删除升主版本。以后才支持的字段（`process`、`contributes`、`permissions`）明确拒装并提示更新 Flower，不静默忽略；`main` 只给随安装包提供的扩展，用户插件带它拒装（见 [受信扩展](./trusted-extensions.md)）。外部插件 id 不能与 `ui/plugins/` 下的内置插件或随安装包提供的扩展重名。
 - 存储：每次安装一个独立目录 `local-workbench/plugins/<id>/<install>/`（`install` 随机，同版本重装也不同）；`plugins.json` 是唯一入口，加载标记是 `.loading`（插件 id 不能以点开头，不会重名）。启用状态不在主进程，沿用内核的停用名单（内置与外部同一机制，避免两处真源）。入口文件内容坏了才按没有插件启动；读文件出错（如被占用）时本次不加载、不清理、拒绝安装与卸载，免得误删已装插件。
 - 安装三步：`prepare` 解到 `.staging-*` 并校验 → `commit` 改名落盘、原安装挪进 `previous`，**不删旧目录** → 页面激活成功才 `finalize`（先改入口文件再删旧目录），激活失败（含出错原因为空）`rollback`（恢复 `previous`，新装的去掉记录）并重新定义旧版本；只有旧版本确实重新定义成功才提示「已保留」，确认或恢复写盘失败如实提示下次启动的结果。启动加载、安装、卸载与恢复在页面里串行。停用中的插件不执行代码，`commit` 后直接 `finalize`。启动时发现 `previous`（升级没确认完就退出）一律恢复旧版本并提示一次。写入口文件失败时安装回到原状。
 - 模块地址 `flower-plugin://<id>/<stamp>/<path>`（包内路径逐段编码；文件名不收 `#` 与 `%`），`stamp` 是安装标识：浏览器模块表按地址缓存，只有地址变了才执行新代码，所以升级、重装、开发重载都必须换 `stamp`，不能用版本号。协议对当前或 `previous` 的标识取对应目录，其余标识取当前安装（首帧快照里的旧地址不 404，否则皮肤会回落 Flower）。
@@ -42,7 +42,7 @@ ctx.styles.add(href) → 注销函数; ctx.plugins.{ safe(), choose(), install(�
 | 情形 | 结果 |
 | --- | --- |
 | 包里有越界或绝对路径、链接、加密项、`.asar`、大小写重名、超限（2000 个文件、50 MB、单文件 20 MB） | 拒装并说明原因，不留暂存 |
-| 根目录（或唯一外层文件夹）里没有清单、清单不合格、入口或样式表缺失、接口版本不符、与内置插件重名 | 拒装并说明原因 |
+| 根目录（或唯一外层文件夹）里没有清单、清单不合格、入口或样式表缺失、接口版本不符、与内置插件或随安装包提供的扩展重名、带 `main` | 拒装并说明原因 |
 | 插件正在升级（有 `previous`）时再装同一插件 | 拒绝「正在升级」 |
 | 新版本入口模块出错或没导出 `activate` | 回滚到旧版本，「插件」页说明「已保留 x」；新装的不装 |
 | 替换时插件页面有未保存修改且用户取消 | 不提交，放弃暂存，旧版本照常 |

@@ -20,6 +20,8 @@ const fields = new Set([
 	"mode",
 	"channel",
 	"server",
+	// 随安装包提供的扩展的 id（扩展宿主与 api.log 写入）。
+	"extension",
 	"transport",
 	"exitCode",
 	"reason",

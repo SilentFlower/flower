@@ -56,6 +56,7 @@ import { conversationHtml, conversationMarkdown, exportSelectedSegments, exportT
 import { bundledUpdateChannel, createDesktopUpdater, electronReleaseFetch } from "./desktop-update.mjs";
 import { bundledMacUpdateChannel, createMacDesktopUpdater } from "./desktop-update-macos.mjs";
 import { diagnosticBundle, diagnosticText } from "./diagnostics.mjs";
+import { createExtensionHost } from "./extension-host.mjs";
 import { acceptedFirst, finishFirstIntent, recoverFirstSessions, saveFirstIntent } from "./first-session.mjs";
 import { listAvailableModels, openModelStream } from "./gateway.mjs";
 import { createGoalDriver, restoredGoal, storedGoalDraft } from "./goal-mode.mjs";
@@ -108,7 +109,7 @@ import {
 	permissionModes,
 } from "./permissions.mjs";
 import { approvedInput } from "./plan-tool.mjs";
-import { createPluginStore, servePluginFile } from "./plugin-store.mjs";
+import { createPluginStore, readBundledExtensions, servePluginFile } from "./plugin-store.mjs";
 import { findPortableInstallation } from "./portable-update-install.mjs";
 import { readOnlyCommand } from "./readonly-commands.mjs";
 import { createRunLog } from "./run-log.mjs";
@@ -339,6 +340,12 @@ export function launchWorkbench() {
 		onChange: (plugin) => send({ kind: "plugin-changed", plugin }),
 	});
 	let pluginStartup = { safe: false, notices: [] };
+	// 随安装包提供的扩展（受信扩展）：安装包在 resources/extensions，开发与测试经 FLOWER_EXTENSIONS_DIR 指定（打包后忽略）。
+	// 主进程部分在 ready 时激活；页面部分与用户插件一样经插件协议加载。
+	const bundledDirectory = app.isPackaged
+		? join(process.resourcesPath, "extensions")
+		: process.env.FLOWER_EXTENSIONS_DIR || undefined;
+	let extensionHost;
 	// 窗口外框需在创建窗口前同步读取，workbench.json 在页面加载后才读取，因此单独保存。
 	const windowStatePath = join(directory, "window-state.json");
 	// 窗口底色同理：页面算出的皮肤底色记在这里，下次创建窗口时直接用，首帧前不闪内置底色。
@@ -1851,13 +1858,23 @@ export function launchWorkbench() {
 			return { category: "browser", host, url, action: frame.action };
 		}
 		if (frame.category === "mcp") {
-			const server = mcp.label(frame.key);
+			// 扩展工具按 ext:<扩展 id> 裁决与记住规则（MCP 服务名不能含冒号，不会与同名服务串用），审批卡显示扩展名称。
+			const extension =
+				typeof frame.key === "string" && frame.key.startsWith("x:") ? extensionHost?.label(frame.key) : undefined;
+			const server = extension ? `ext:${frame.key.slice(2)}` : mcp.label(frame.key);
 			// 工作区服务的连接键带工作区 ID，不能借别的工作区已信任的服务调用。
 			const scoped =
-				typeof frame.key === "string" && (frame.key.startsWith("g:") || frame.key.startsWith(`w:${workspace.id}:`));
+				extension ||
+				(typeof frame.key === "string" && (frame.key.startsWith("g:") || frame.key.startsWith(`w:${workspace.id}:`)));
 			if (!server || !scoped || typeof frame.tool !== "string" || !frame.tool || frame.tool.length > 200) return undefined;
 			const args = JSON.stringify(frame.args ?? {});
-			return { category: "mcp", server, mcpTool: frame.tool, args: args.length > 2048 ? `${args.slice(0, 2048)}…` : args };
+			return {
+				category: "mcp",
+				server,
+				...(extension && { serverLabel: `扩展 · ${extension}` }),
+				mcpTool: frame.tool,
+				args: args.length > 2048 ? `${args.slice(0, 2048)}…` : args,
+			};
 		}
 		if (frame.category === "command") {
 			const { command } = frame;
@@ -2135,7 +2152,9 @@ export function launchWorkbench() {
 		// 第一条消息被接受前，会话仍是草稿。
 		const owner = drafts.get(frame.session) ?? findOwner(frame.session);
 		if (owner.workspace.id !== frame.workspaceId || owner.writeMode === "read") return [];
-		return mcp.tools(owner.workspace, { wait: false });
+		// 扩展工具与 MCP 工具同形，worker 一并包装；扩展还在激活时等它结束，免得第一轮拿不到工具。
+		await extensionHost?.ready;
+		return [...(await mcp.tools(owner.workspace, { wait: false })), ...(extensionHost?.tools() ?? [])];
 	}
 
 	/** 打开会话时在后台预先连接 MCP 服务，提交第一条消息时工具通常已就绪。 */
@@ -2150,12 +2169,21 @@ export function launchWorkbench() {
 	 * @returns {Promise<object>} 模型内容与是否出错
 	 */
 	async function callMcp(frame, signal) {
+		// 扩展工具（键 x:<扩展 id>）与 MCP 工具走同一裁决，执行时交给扩展宿主。
+		const extension = typeof frame.key === "string" && frame.key.startsWith("x:");
+		if (extension && !extensionHost?.label(frame.key)) throw new Error("扩展工具已不可用。");
 		// 服务在本轮中被停用、编辑或退出时如实说明，不报成「未经批准」，免得模型反复请求批准。
-		if (!mcp.label(frame.key)) throw new Error("MCP 服务未连接。请稍后重试，或在设置的 MCP 页检查该服务。");
+		if (!extension && !mcp.label(frame.key)) throw new Error("MCP 服务未连接。请稍后重试，或在设置的 MCP 页检查该服务。");
 		const decision = await authorizeTool({ ...frame, category: "mcp" }, signal);
 		if (decision === "read") throw new Error("当前会话为只读，不能调用 MCP 工具。");
 		if (decision !== "allow") throw new Error("本次 MCP 工具调用未经批准。");
-		return mcp.call(frame.key, frame.tool, frame.args ?? {}, signal);
+		if (!extension) return mcp.call(frame.key, frame.tool, frame.args ?? {}, signal);
+		const owner = findOwner(frame.subagent ? frame.subagent.parent : frame.session);
+		return extensionHost.call(frame.key, frame.tool, frame.args ?? {}, {
+			signal,
+			session: owner.id,
+			workspace: owner.workspace.root,
+		});
 	}
 
 	/**
@@ -3098,6 +3126,7 @@ export function launchWorkbench() {
 			model,
 			models: modelChoices(),
 			instructions: workbench.instructions,
+			extensionInstructions: extensionHost?.prompts() ?? "",
 			memory: memory.view(),
 			compaction: workbench.compaction,
 			wsl: wslHelper,
@@ -3381,11 +3410,34 @@ export function launchWorkbench() {
 	ipcMain.on("flower:plugins-safe", (event) => {
 		event.returnValue = Boolean(window && event.sender === window.webContents && pluginStartup.safe);
 	});
-	handle("plugins-list", () => ({
-		safe: pluginStartup.safe,
-		notices: pluginStartup.notices.splice(0),
-		plugins: plugins.list(),
-	}));
+	// 随安装包提供的扩展先等主进程部分激活结束：主进程部分失败的不加载页面部分（页面调用都会失败），整体标红。
+	handle("plugins-list", async () => {
+		await extensionHost?.ready;
+		return {
+			safe: pluginStartup.safe,
+			notices: pluginStartup.notices.splice(0),
+			plugins: plugins.list().map((plugin) => {
+				const failure = plugin.bundled && extensionHost?.failure(plugin.id);
+				if (!failure) return plugin;
+				const { manifest: _manifest, ...rest } = plugin;
+				return { ...rest, error: `主进程部分加载失败：${failure}` };
+			}),
+		};
+	});
+	// 受信扩展的页面调用：页面部分经 ctx.invoke 调到自己在主进程登记的方法。不等工作台初始化的只有标了 gate 的方法。
+	// 这不是身份边界：同一页面里的其他插件代码也能直接调用，敏感操作由扩展在主进程自行核对。
+	ipcMain.handle("flower:extension-invoke", async (event, id, name, args) => {
+		if (!currentWindow(event)) throw new Error("窗口来源无效");
+		await extensionHost?.ready;
+		const handler = typeof id === "string" && typeof name === "string" ? extensionHost?.handler(id, name) : undefined;
+		if (!handler) throw new Error(`扩展「${id}」没有页面调用「${name}」`);
+		if (!handler.gate) {
+			if (!initialization) throw new Error("工作台正在初始化");
+			await initialization;
+			if (!currentWindow(event)) throw new Error("窗口来源无效");
+		}
+		return handler.fn(...(Array.isArray(args) ? args : []));
+	});
 	handle("plugins-loading", (on) => plugins.loading(on === true));
 	handle("plugin-install", async () => {
 		const { canceled, filePaths } = await dialog.showOpenDialog(window, {
@@ -3725,11 +3777,18 @@ export function launchWorkbench() {
 			const previous = structuredClone(workbench);
 			workbench.instructions = text.trim();
 			await persistChange(previous);
-			// 工作进程尚未启动时，初始化帧会带上新的指令。
-			const runtime = await ready?.catch(() => undefined);
-			if (runtime) await runtime.call("instructions", { text: workbench.instructions });
+			await pushInstructions();
 		}),
 	);
+	/**
+	 * 把个人全局指令与扩展追加的系统提示交给工作进程，从下一轮生效；工作进程尚未启动时，初始化帧会带上它们。
+	 * @returns {Promise<void>}
+	 */
+	async function pushInstructions() {
+		const runtime = await ready?.catch(() => undefined);
+		if (runtime)
+			await runtime.call("instructions", { text: workbench.instructions, extensions: extensionHost?.prompts() ?? "" });
+	}
 	/**
 	 * 记忆页的状态：设置、资料、全局偏好，以及按工作区分组的偏好与摘要（当前工作区在前，已移除的工作区随后）。
 	 * @returns {Promise<object>} 记忆页数据
@@ -7190,11 +7249,33 @@ export function launchWorkbench() {
 			mode: proxy.mode,
 		});
 		// 插件入口与安全启动判定要在页面加载前就绪：页面激活内置插件后马上来取，首帧也要知道是否跳过插件皮肤。
+		let bundled = [];
 		try {
-			pluginStartup = await plugins.start();
+			bundled = await readBundledExtensions(
+				bundledDirectory,
+				readdirSync(fileURLToPath(new URL("./ui/plugins/", import.meta.url))),
+			);
+		} catch (error) {
+			log({ category: "extension-read-failed", message: String(error?.message ?? error) });
+		}
+		try {
+			pluginStartup = await plugins.start(bundled);
 		} catch (error) {
 			log({ category: "plugin-start-failed", message: String(error?.message ?? error) });
 		}
+		// 不等激活完成就建窗：页面调用与工具清单各自等 extensionHost.ready。
+		extensionHost = createExtensionHost({
+			entries: bundled,
+			directory,
+			log,
+			fetch: networkFetch ?? fetch,
+			safeStorage,
+			// 工作进程正在重启时送不到也无妨：新的工作进程在初始化帧里拿到最新的提示。
+			onPrompts: () =>
+				void pushInstructions().catch((error) =>
+					log({ category: "extension-prompts-failed", message: String(error?.message ?? error) }),
+				),
+		});
 		protocol.handle("flower-plugin", (request) => servePluginFile(plugins, request.url));
 		Menu.setApplicationMenu(
 			macOS ? Menu.buildFromTemplate([{ role: "appMenu" }, { role: "editMenu" }, { role: "windowMenu" }]) : null,
@@ -7410,7 +7491,33 @@ export function launchWorkbench() {
 		// 原生更新器关闭最后一个窗口后仍需安排重新启动。
 		if (!macRestartHandoff) app.quit();
 	});
+	// 受信扩展的退出收尾：undefined 未开始，"closing" 收尾中，"done" 已结束（或不需要）。
+	let extensionClose;
 	app.on("will-quit", (event) => {
+		// 受信扩展有收尾（deactivate，可能要保存状态或断开业务连接）时先等它们（各限时 2 秒）再真正退出；
+		// 收尾期间再收到退出（如从托盘又点了一次）也继续拦住，结束后重新触发一次退出，那时直接往下走。
+		// 窗口此时都已关闭，不会再弹关窗确认。
+		if (extensionClose === "closing") {
+			event.preventDefault();
+			return;
+		}
+		if (extensionClose !== "done" && extensionHost?.needsClose()) {
+			extensionClose = "closing";
+			// 等待期间自动化与后台整理不再开始新的运行（它们的 available() 看 exiting）。
+			exiting = true;
+			event.preventDefault();
+			void extensionHost
+				.close()
+				.catch(() => {})
+				.finally(() => {
+					extensionClose = "done";
+					// 收尾可能在本次 will-quit 返回时的微任务里就结束了：那时 Electron 还没清掉「正在退出」标记，
+					// 立即 app.quit() 会被忽略、应用留在后台（Windows 实测）。放到下一轮事件循环再退出。
+					setImmediate(() => app.quit());
+				});
+			return;
+		}
+		extensionClose = "done";
 		exiting = true;
 		tray?.destroy();
 		tray = undefined;

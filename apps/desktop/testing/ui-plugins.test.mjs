@@ -1603,3 +1603,25 @@ test("「插件」页：开发中的文件夹即使现在只有样式表，确�
 	assert.match(asked[1][1], /它会改变界面外观，可能遮挡或改变按钮与提示/, "插件包只有样式表时只提示外观");
 	assert.equal(asked[1][3], false);
 });
+
+test("「插件」页：随安装包提供的扩展单独一组，写明不能停用或卸载，开关不可用、没有卸载按钮；没有时整组隐藏", async () => {
+	const { window, document } = workbenchPage();
+	window.flowerExternal = { safe: false };
+	await window.flowerManagement.show("plugins");
+	assert.ok(document.getElementById("plugins-bundled").hidden);
+	await window.flowerPlugins.external({
+		id: "corp",
+		name: "企业扩展",
+		version: "1.2.0",
+		bundled: true,
+		load: async () => () => {},
+	});
+	const group = document.getElementById("plugins-bundled");
+	assert.ok(!group.hidden);
+	const row = group.querySelector('[data-plugin="corp"]');
+	assert.equal(row.querySelector(".settings-row-name").textContent, "企业扩展 1.2.0");
+	assert.equal(row.querySelector(".settings-row-hint").textContent, "随安装包提供，不能停用或卸载。");
+	assert.ok(row.querySelector("[role=switch]").disabled);
+	assert.ok(!row.querySelector("[data-plugin-uninstall]"));
+	assert.ok(!document.getElementById("plugins-installed").querySelector('[data-plugin="corp"]'));
+});

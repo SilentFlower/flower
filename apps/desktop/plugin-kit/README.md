@@ -20,6 +20,7 @@
 | 浮在界面上的挂件 | `ctx.overlay.add` |
 | 换掉首页建议、新对话标识、会话行、消息署名 | `ctx.views.replace` |
 | 发消息、打开会话或页面、往输入框里加字 | `ctx.actions` |
+| 给对话加工具、追加系统提示、保存密钥（仅随安装包提供的扩展） | 主进程入口的 `api.tools.register`、`api.prompts.add`、`api.secrets`，页面经 `ctx.invoke` 调用，见「受信扩展」 |
 
 做不到的：从零重写输入框或消息（只能编排 Flower 给的零件）；把侧栏、主区、右栏拆开重新摆（如侧栏横成顶栏）或挪动标题栏，要换形态用四边区域加自己的导航；改登录、权限审批和会话运行这些核心部分；页面直接加载远程脚本、图片或请求远程接口；用内联 `<style>` 或 `style="…"` 属性。
 
@@ -45,15 +46,16 @@
 
 | 字段 | 说明 |
 | --- | --- |
-| `id` | 小写字母、数字与连字符，最长 40；不能与内置插件重名。也是你自己的类名、变量名前缀 |
+| `id` | 小写字母、数字与连字符，最长 40；不能与内置插件或随安装包提供的扩展重名。也是你自己的类名、变量名前缀 |
 | `name` | 显示名，最长 40 |
 | `version` | 三段数字 `x.y.z`。同一 `id` 装更高版本即升级 |
 | `flower` | 需要的插件接口版本 `主.次`：主版本须与 Flower 相同、次版本不高于 Flower |
+| `main` | 仅随安装包提供的扩展可用。主进程入口（`.mjs`），导出 `activate(api)`，见「受信扩展」 |
 | `renderer` | 可选。入口模块（`.mjs` 或 `.js`），导出 `activate(ctx)` |
 | `styles` | 可选。插件启用期间始终加载的样式表 |
 | `themes` | 可选。不需要代码的皮肤：`tokens.light`/`tokens.dark` 只认公开变量，`css` 是皮肤样式表，`icons` 是「图标名: SVG 文本」 |
 
-至少要有 `renderer`、`styles`、`themes` 中的一样。清单里出现其他字段会被拒绝。
+至少要有 `main`、`renderer`、`styles`、`themes` 中的一样。清单里出现其他字段会被拒绝。
 
 限额：最多 2000 个文件，合计 50 MB，单文件 20 MB。文件名不能有 `# % < > : " \ | ? *`、不能以点或空格结尾，不能有链接。点开头的文件和 `node_modules` 不打进包。
 
@@ -127,6 +129,27 @@ export function activate(ctx) {
 ## 安全与信任
 
 插件的界面代码与 Flower 界面在同一环境运行，能做用户在界面上能做的一切，包括读写工作区文件、执行终端命令、批准操作。安装确认框会如实告诉用户，并标「未验证」。只做插件说明里写明的事；不要读取与插件用途无关的会话或文件。
+
+## 受信扩展（随安装包提供）
+
+企业版由管理员把扩展文件夹放进安装包的 `resources/extensions/<id>/`（文件夹名等于清单 `id`），这类扩展叫受信扩展：随应用启动、员工不能停用或卸载，界面部分与插件完全相同，另外可以有主进程入口。示例见 [examples/trusted-demo](./examples/trusted-demo/)。开发时可以不打安装包：设环境变量 `FLOWER_EXTENSIONS_DIR` 指向放扩展文件夹的目录，再从源码启动 Flower（安装包里不认这个变量）。
+
+清单多一个字段 `main`：包内的 `.mjs`，导出 `activate(api)`（可以是异步，限时 10 秒）与可选的 `deactivate()`（退出时调用，限时 2 秒）。用户自己安装带 `main` 的插件会被拒绝；`check` 会提醒，`pack` 不打这类包。主进程入口与 Flower 主程序同一进程、同等权限，出错只标红这个扩展，但卡住事件循环会拖慢整个应用。
+
+| `api` | 作用 |
+| --- | --- |
+| `api.id`、`api.apiVersion` | 扩展 id 与插件接口版本 |
+| `api.log(fields)` | 写进 Flower 运行日志（带扩展 id）；不要写令牌与个人信息 |
+| `api.ipc.handle(name, fn, { gate })` | 登记页面调用：页面部分 `await ctx.invoke(name, ...args)` 调到这里，参数与返回值要能结构化克隆，抛错把原因交回页面。名字用小写字母、数字、点与连字符 |
+| `api.storage` | `path`（扩展自己的数据目录）与 `get`、`set`、`delete`（JSON，合计 1 MB） |
+| `api.secrets` | `get`、`set`、`delete`，值是文字，用系统加密保存；系统不支持加密时 `set` 报错 |
+| `api.fetch(url, init)` | 主进程网络请求，跟随 Flower 的代理设置 |
+| `api.tools.register({ name, description, inputSchema, readOnly, run })` | 给对话加工具，模型看到的名字是 `ext__<id>__<name>`（合计不超过 64 个字符）。与 MCP 工具一样走审批：卡片写「扩展 · 名称」，「始终允许」按扩展记住；只读会话不提供，只读角色与计划模式只拿 `readOnly` 的。`run(input, { signal, session, workspace })` 返回文字或 `{ content: [{ type: "text", text }], isError }`，抛错按工具错误交回模型 |
+| `api.prompts.add(text)` | 给系统提示追加一段说明（每个扩展合计 4000 字），从下一轮起生效 |
+
+`tools.register`、`prompts.add`、`ipc.handle` 都返回注销函数；`activate` 出错或超时时 Flower 撤销这个扩展已登记的全部内容，页面部分也不加载。
+
+页面调用不是身份边界：同一页面里的其他插件代码也能直接调到 `api.ipc.handle` 登记的方法。涉及业务数据或账号的操作在主进程里自行核对，不要只靠「页面是我自己的」。
 
 ## 开发流程
 
