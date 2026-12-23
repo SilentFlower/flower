@@ -138,3 +138,112 @@ test("Ctrl+1～9（macOS 为 Cmd）按物理键位切到第 N 个会话：主键
 	assert.equal(modifierOnly({ key: "Control" }, true), false);
 	assert.equal(modifierOnly({ key: "1", ctrlKey: true }, false), false);
 });
+
+test("插件快捷键：只认 Mod+Shift+字母（按物理键位），保留键与被占用的提示后不生效，先登记的生效、撤下后轮到下一个；清单加「插件」分组", () => {
+	const registries = new Map();
+	const events = [];
+	const toasts = [];
+	const warnings = [];
+	const window = {
+		flower: { platform: "win32" },
+		Event: class {
+			constructor(type) {
+				this.type = type;
+			}
+		},
+		dispatchEvent: (event) => events.push(event.type),
+		flowerPlugins: { registry: (name, methods) => registries.set(name, methods) },
+	};
+	runInNewContext(readFileSync(new URL("../workbench/ui/shortcuts.js", import.meta.url), "utf8"), {
+		window,
+		console: { warn: (...args) => warnings.push(args.map(String).join(" ")) },
+	});
+	const { match, press, groups, tracker } = window.flowerShortcuts;
+	const { add } = registries.get("shortcuts");
+	const kernel = { components: { toast: (text, options) => toasts.push([text, options?.tone]) } };
+	const alpha = { id: "alpha", name: "甲" };
+	const beta = { id: "beta", name: "乙" };
+	const pressed = [];
+	const key = (code, modifiers = { ctrlKey: true, shiftKey: true }) => ({
+		key: code.slice(3),
+		code,
+		keyCode: 75,
+		...modifiers,
+	});
+
+	for (const [item, message] of [
+		[{ id: "Bad", key: "Mod+Shift+K", title: "看板", onPress() {} }, /id 只能用/],
+		[{ id: "board", key: "Ctrl+Shift+K", title: "看板", onPress() {} }, /只能是 "Mod\+Shift\+<A-Z>"/],
+		[{ id: "board", key: "Mod+K", title: "看板", onPress() {} }, /只能是/],
+		[{ id: "board", key: "Mod+Shift+1", title: "看板", onPress() {} }, /只能是/],
+		[{ id: "board", key: "Mod+Shift+K", title: " ", onPress() {} }, /要有标题/],
+		[{ id: "board", key: "Mod+Shift+K", title: "看板" }, /要提供 onPress/],
+	])
+		assert.throws(() => add(item, alpha, kernel), message);
+
+	const board = add(
+		{ id: "board", key: "Mod+Shift+K", title: "打开看板", onPress: () => pressed.push("甲") },
+		alpha,
+		kernel,
+	);
+	assert.deepEqual(events, ["flower-shortcuts"]);
+	assert.throws(() => add({ id: "board", key: "Mod+Shift+L", title: "重复", onPress() {} }, alpha, kernel), /已登记/);
+	assert.equal(match(key("KeyK"), false), "plugin-K");
+	assert.equal(match(key("KeyK", { metaKey: true, shiftKey: true }), true), "plugin-K", "macOS 用 Cmd");
+	assert.equal(match(key("KeyK", { ctrlKey: true, shiftKey: true, altKey: true }), false), undefined, "带 Alt 的不认");
+	assert.equal(match(key("KeyL"), false), undefined, "没登记的字母不认");
+	assert.equal(match({ ...key("KeyK"), isComposing: true }, false), undefined);
+	assert.equal(press(match(key("KeyK"), false)), true);
+	assert.deepEqual(pressed, ["甲"]);
+	// 输入法吞掉按下时凭抬起补发，插件快捷键同样适用。
+	assert.equal(tracker(false).up(key("KeyK")), "plugin-K");
+
+	// 被占用：提示并告警，不生效；保留键同样。
+	const second = add(
+		{ id: "other", key: "Mod+Shift+K", title: "别的看板", onPress: () => pressed.push("乙") },
+		beta,
+		kernel,
+	);
+	add({ id: "redo", key: "Mod+Shift+Z", title: "重做", onPress: () => pressed.push("保留") }, beta, kernel);
+	assert.deepEqual(toasts, [
+		["插件「乙」的快捷键 Ctrl+Shift+K 与「甲」冲突，未生效", "error"],
+		["插件「乙」的快捷键 Ctrl+Shift+Z 是保留键，未生效", "error"],
+	]);
+	assert.equal(warnings.length, 2);
+	assert.equal(match(key("KeyZ"), false), undefined);
+	press("plugin-K");
+	assert.deepEqual(pressed, ["甲", "甲"]);
+	const plugins = groups(false).find(({ group }) => group === "插件");
+	assert.deepEqual(
+		JSON.parse(JSON.stringify(plugins.items)),
+		[{ label: "打开看板 · 甲", combos: [["Ctrl", "Shift", "K"]] }],
+		"只列生效的",
+	);
+
+	// 先登记的撤下后轮到下一个；onPress 出错只告警。
+	board.dispose();
+	press("plugin-K");
+	assert.deepEqual(pressed, ["甲", "甲", "乙"]);
+	second.dispose();
+	assert.equal(match(key("KeyK"), false), undefined);
+	assert.equal(press("plugin-K"), false);
+	assert.equal(
+		groups(false).find(({ group }) => group === "插件"),
+		undefined,
+		"没有插件快捷键时不列分组",
+	);
+	add(
+		{
+			id: "broken",
+			key: "Mod+Shift+B",
+			title: "出错",
+			onPress() {
+				throw new Error("坏了");
+			},
+		},
+		alpha,
+		kernel,
+	);
+	assert.equal(press("plugin-B"), true);
+	assert.match(warnings.at(-1), /插件「甲」的快捷键「出错」出错/);
+});

@@ -209,8 +209,11 @@
 	/**
 	 * 登记一个管理页。挂载时可交回自己已有的页面元素（内置页面沿用页面里的静态结构），否则用内核给的空容器。
 	 * 停用后页面隐藏但元素留在原处：旧模块仍按 ID 写入，不会因元素不在而出错。
+	 * @param {"settings" | "page"} kind 设置栏目或独立页面 @param {{id: string, title?: string, mount?: Function}} item 页面
+	 * @param {HTMLElement} parent 放页面的容器 @param {{id: string}} [plugin] 登记的插件（记下归属）
+	 * @returns {{release: Function, dispose: Function, pane: HTMLElement}} 释放与页面元素
 	 */
-	function addPage(kind, { id, title, mount }, parent) {
+	function addPage(kind, { id, title, mount }, parent, plugin) {
 		if (typeof id !== "string" || !/^[a-z0-9][a-z0-9-]{0,63}$/.test(id))
 			throw new Error("页面 id 只能用小写字母、数字与连字符");
 		if (pages.has(id)) throw new Error(`页面「${id}」已登记`);
@@ -229,7 +232,7 @@
 		const pane = mounted.element ?? container;
 		if (pane !== container) container.remove();
 		pane.hidden = true;
-		pages.set(id, { pane, title: String(title || id), kind });
+		pages.set(id, { pane, title: String(title || id), kind, plugin: plugin?.id });
 		if (mounted.dirty) guard(id, mounted.dirty);
 		return {
 			pane,
@@ -251,7 +254,7 @@
 	}
 
 	window.flowerPlugins.registry("settings", (item, plugin) => {
-		const page = addPage("settings", item, settings.querySelector(".settings-content"));
+		const page = addPage("settings", item, settings.querySelector(".settings-content"), plugin);
 		const button = navButton(String(item.title || item.id), item.icon ?? "settings");
 		button.dataset.setting = item.id;
 		// 外部插件的设置页：设置搜索只按页面名查找，不收录页内内容。
@@ -281,8 +284,8 @@
 			},
 		};
 	});
-	window.flowerPlugins.registry("pages", (item) => {
-		const page = addPage("page", item, root.querySelector(".management-inner"));
+	window.flowerPlugins.registry("pages", (item, plugin) => {
+		const page = addPage("page", item, root.querySelector(".management-inner"), plugin);
 		return { release: page.release, dispose: page.dispose };
 	});
 	window.flowerPlugins.registry("sidebar", ({ id, title, icon, order, page, onClick }) => {
@@ -327,6 +330,8 @@
 		current: () => active,
 		/** 页面是否已登记（停用插件的页面不再登记）。@param {string} section 页面键 @returns {boolean} 是否可打开 */
 		has: (section) => pages.has(section),
+		/** 登记页面的插件（系统通知只能打开发通知的插件自己的页面）。@param {string} section 页面键 @returns {string | undefined} 插件 id */
+		owner: (section) => pages.get(section)?.plugin,
 		/** 注入工作台的确认框。@param {(title: string, detail: string, apply: string) => Promise<boolean>} confirm 确认函数 @returns {void} */
 		useConfirm(confirm) {
 			ask = confirm;

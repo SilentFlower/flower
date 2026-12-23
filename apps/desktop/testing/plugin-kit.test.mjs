@@ -182,13 +182,15 @@ test("作者手册覆盖全部扩展点与当前接口版本；skill 两份一�
 		"apps/desktop/workbench/ui/kernel/messages.js",
 		"apps/desktop/workbench/ui/kernel/layout.js",
 		"apps/desktop/workbench/ui/kernel/external.js",
+		"apps/desktop/workbench/ui/kernel/entries.js",
+		"apps/desktop/workbench/ui/shortcuts.js",
 		"apps/desktop/workbench/ui/workspace-panel.js",
 	];
 	for (const path of sources)
-		for (const [, name] of (await readFile(join(repo, path), "utf8")).matchAll(/flowerPlugins\.registry\("([a-z]+)"/g))
+		for (const [, name] of (await readFile(join(repo, path), "utf8")).matchAll(/flowerPlugins\??\.registry\("([a-z]+)"/g))
 			assert.match(readme, new RegExp(`ctx\\.${name}\\.`), `手册缺少 ctx.${name}`);
-	// 不经登记入口提供的能力：外部插件的网络请求与配置项、清单的能力字段。
-	for (const name of ["ctx.fetch(", "ctx.config.values()", "`network`", "`contributes`", "${setting:"])
+	// 不经登记入口提供的能力：外部插件的网络请求与配置项、系统通知、清单的能力字段。
+	for (const name of ["ctx.fetch(", "ctx.config.values()", "ctx.notify(", "`network`", "`contributes`", "${setting:"])
 		assert.ok(readme.includes(name), `手册缺少 ${name}`);
 	const skill = (dir) => join(repo, dir, "skills", "flower-plugin-dev");
 	const list = async (dir) => (await readdir(dir, { recursive: true })).map((name) => name.replaceAll("\\", "/")).sort();

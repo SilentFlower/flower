@@ -146,6 +146,12 @@ window.flowerPlugins = (() => {
 					set: async (key, value) => remote(window.flower.plugins.setConfig(plugin.id, key, value)),
 				}),
 			}),
+			/**
+			 * 发系统通知（ui/kernel/entries.js）：标题前由 Flower 加插件名，窗口在前台时改成页面提示条。
+			 * @param {{title?: string, body: string, session?: string, page?: string}} options 通知
+			 * @returns {Promise<{shown: boolean, reason?: string}>} 是否发出与原因
+			 */
+			notify: (options) => window.flowerEntries.notify(options, plugin, core),
 			on(event, listener) {
 				if (!listeners.has(event)) listeners.set(event, new Set());
 				listeners.get(event).add(listener);
@@ -180,7 +186,9 @@ window.flowerPlugins = (() => {
 		};
 		for (const [name, methods] of registries)
 			ctx[name] = Object.freeze(
-				Object.fromEntries(Object.entries(methods).map(([method, add]) => [method, (item) => own(add(item, plugin))])),
+				Object.fromEntries(
+					Object.entries(methods).map(([method, add]) => [method, (item) => own(add(item, plugin, core))]),
+				),
 			);
 		return Object.freeze(ctx);
 	}
@@ -326,7 +334,8 @@ window.flowerPlugins = (() => {
 	/**
 	 * 内核模块提供登记入口。传一个函数时插件经 ctx[name].add(item) 使用；传对象时每个键是一个方法（如 ctx.composer.addButton）。
 	 * @param {string} name 入口名（如 settings、pages、sidebar、composer）
-	 * @param {Function | Record<string, (item: object, plugin: object) => {dispose: () => void, release?: () => Promise<boolean>}>} add 登记一项，返回释放与离开确认
+	 * @param {Function | Record<string, (item: object, plugin: object, kernel: object) => {dispose: () => void, release?: () => Promise<boolean>}>} add
+	 *   登记一项，返回释放与离开确认；第三个参数是内核能力（如提示条 components.toast）
 	 * @returns {void}
 	 */
 	function registry(name, add) {

@@ -30,16 +30,48 @@ export function contextMenuItems(params, contents) {
 	return items;
 }
 
+/** 每个菜单的插件条目上限，与页面（ui/kernel/entries.js）一致。 */
+const pluginItemLimit = 8;
+
 /**
- * 回复选区的菜单：复制选中文字、引用到输入框、在侧边追问中提问。
- * @param {(choice: "quote" | "side") => void} choose 用户选择引用或侧边追问时调用
+ * 页面交来的插件条目（标题后已标插件名），排在内置条目之后、前面加分隔线。格式不对的整份丢掉，不影响内置条目。
+ * @param {unknown} extras 页面交来的 { key, label } 列表
+ * @param {(key: string) => void} choose 选中某条时调用
+ * @param {boolean} [separate] 前面是否有内置条目（有才加分隔线）
  * @returns {Electron.MenuItemConstructorOptions[]} 菜单项
  */
-export function replyMenuItems(choose) {
+export function pluginMenuItems(extras, choose, separate = true) {
+	if (
+		!Array.isArray(extras) ||
+		!extras.length ||
+		extras.length > pluginItemLimit ||
+		!extras.every(
+			(item) =>
+				typeof item?.key === "string" &&
+				item.key.length <= 32 &&
+				typeof item.label === "string" &&
+				item.label.length <= 120,
+		)
+	)
+		return [];
+	return [
+		...(separate ? [{ type: "separator" }] : []),
+		...extras.map(({ key, label }) => ({ label, click: () => choose(key) })),
+	];
+}
+
+/**
+ * 回复选区的菜单：复制选中文字、引用到输入框、在侧边追问中提问，以及插件条目（选中后交回 plugin:<key>）。
+ * @param {(choice: string) => void} choose 用户选择引用、侧边追问或插件条目时调用
+ * @param {unknown} [extras] 插件条目
+ * @returns {Electron.MenuItemConstructorOptions[]} 菜单项
+ */
+export function replyMenuItems(choose, extras) {
 	return [
 		{ label: "复制", role: "copy" },
 		{ type: "separator" },
 		{ label: "引用", click: () => choose("quote") },
 		{ label: "侧边追问", click: () => choose("side") },
+		...pluginMenuItems(extras, (key) => choose(`plugin:${key}`)),
 	];
 }

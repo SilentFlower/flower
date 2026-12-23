@@ -846,15 +846,18 @@
 			const row = element("li");
 			if (tree) row.setAttribute("role", "none");
 			row.append(control);
-			// 右键或菜单键：打开方式、在系统文件管理器中定位、复制路径，以及新建、重命名、删除；单击本身已负责预览。
+			// 右键或菜单键：打开方式、在系统文件管理器中定位、复制路径，以及新建、重命名、删除与插件条目；单击本身已负责预览。
 			control.addEventListener("contextmenu", (event) => {
 				event.preventDefault();
 				const owner = selected?.id;
 				if (!owner) return;
+				// 插件条目（ctx.menus 的 file 目标）排在内置条目之后，选中后交回 plugin:<key>。
+				const extras = window.flowerEntries?.items([{ kind: "file", sessionId: owner, path, directory }]) ?? [];
 				void host
-					.showPathMenu(owner, path, false, true)
+					.showPathMenu(owner, path, false, true, extras)
 					.then((choice) => {
 						if (selected?.id !== owner) return;
+						if (choice?.startsWith("plugin:")) window.flowerEntries.run(choice.slice("plugin:".length));
 						// 文件行的新建放在它所在的目录。
 						const parent = path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : ".";
 						if (choice === "new-file" || choice === "new-folder")

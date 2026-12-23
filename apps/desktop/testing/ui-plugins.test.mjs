@@ -1192,9 +1192,10 @@ test("视图替换：会话行内容与消息头署名逐项替换；行本身�
 /**
  * 真实的消息视图与插件内核（回复扩展、消息编排的单测共用）。
  * @param {string[]} [extra] 另外载入的工作台脚本
+ * @param {{prepare?: (window: object, scope: object) => void, kernel?: object}} [options] 载入脚本前准备页面（如 preload 桥）；激活时另给的内核能力
  * @returns {{window: object, document: object, warnings: string[], plugins: object, agentUI: object, flowerUI: object, settled: () => Promise<void>}} 页面、告警与内核
  */
-function messagePage(extra = []) {
+function messagePage(extra = [], { prepare, kernel: given = {} } = {}) {
 	const { window, document } = parseHTML(read("index.html"));
 	const store = new Map();
 	window.localStorage = {
@@ -1216,6 +1217,7 @@ function messagePage(extra = []) {
 		clearInterval() {},
 		Event: window.Event,
 	};
+	prepare?.(window, scope);
 	for (const path of [
 		"ui/kernel/brand.js",
 		"ui/foundation.js",
@@ -1231,7 +1233,7 @@ function messagePage(extra = []) {
 	])
 		runInNewContext(read(path), scope);
 	const { flowerPlugins: plugins, agentUI, flowerUI } = window;
-	plugins.activate({ ...core, components: { element: flowerUI.element } });
+	plugins.activate({ ...core, ...given, components: { element: flowerUI.element, ...given.components } });
 	window.HTMLElement.prototype.getClientRects = function () {
 		return this.isConnected ? [{}] : [];
 	};
@@ -2716,4 +2718,271 @@ test("「插件」页：插件程序多次退出被停止时标红说明并给�
 	assert.deepEqual(restarted, ["kit"]);
 	assert.ok(!row().querySelector("[data-plugin-restart]"));
 	assert.equal(row().querySelector(".settings-row-hint").textContent, "未验证 · 已启用。");
+});
+
+test("交互入口：右键菜单按目标收集插件条目（when、order、出错不显示、每个菜单最多 8 条），只认最近一次菜单；主进程菜单按点到的元素定目标；托盘与通知", async () => {
+	const calls = { kinds: [], items: [], tray: [], notify: [] };
+	let listener;
+	let answer = { shown: true };
+	let selection;
+	const owners = { "qa-board": "qa-entries", "other-page": "other" };
+	const toasts = [];
+	const opened = [];
+	const { window, document, warnings, plugins, agentUI, settled } = messagePage(["ui/kernel/entries.js"], {
+		prepare(window, scope) {
+			window.flower = {
+				plugins: {
+					menuKinds: async (kinds) => calls.kinds.push(kinds),
+					menuItems: async (token, items) => calls.items.push({ token, items }),
+					tray: async (items) => calls.tray.push(items),
+					notify: async (id, options) => {
+						calls.notify.push({ id, options });
+						return answer;
+					},
+				},
+				subscribe(callback) {
+					listener = callback;
+					return () => {};
+				},
+			};
+			window.flowerManagement = {
+				owner: (page) => owners[page],
+				show: (page) => opened.push(page),
+			};
+			scope.getSelection = () => selection;
+		},
+		kernel: {
+			state: () => ({ sessions: [{ id: "s1" }] }),
+			actions: {
+				openSession: (id) => opened.push(`session:${id}`),
+				openPage: (id) => opened.push(`page:${id}`),
+			},
+			components: { toast: (text, options) => toasts.push({ text, action: options?.action }) },
+		},
+	});
+	const entries = window.flowerEntries;
+	const main = agentUI.thread(
+		document.getElementById("timeline"),
+		document.getElementById("thread-scroll"),
+		{ extensions: { session: () => "s1" } },
+		document.getElementById("back-to-bottom"),
+	);
+	main.update([
+		{ requestId: "r1", input: "问一下", text: "回答见[文档](https://example.com/doc)。", status: "succeeded", steps: [] },
+	]);
+	const bubble = document.querySelector('#timeline [data-part="message"][data-role="user"]');
+	const body = document.querySelector('#timeline [data-part="message-body"]');
+	const link = body.querySelector("a[data-markdown-url]");
+	assert.ok(link, "回复里的 Markdown 链接");
+
+	// 消息视图登记了节点：按点到的元素区分提问与回复。
+	assert.deepEqual(plain(window.flowerMessages.at(bubble)), {
+		surface: "main",
+		sessionId: "s1",
+		turnId: "r1",
+		role: "user",
+		text: "问一下",
+	});
+	assert.equal(window.flowerMessages.at(link).role, "assistant");
+	assert.equal(window.flowerMessages.at(link).text, "回答见[文档](https://example.com/doc)。");
+	assert.equal(window.flowerMessages.at(document.getElementById("composer")), undefined);
+
+	// 登记出错按插件加载失败回滚。
+	for (const [id, apply, message] of [
+		["qa-bad-target", (ctx) => ctx.menus.add({ id: "x", title: "x", target: "toolbar", onClick() {} }), /target 只能是/],
+		[
+			"qa-bad-title",
+			(ctx) => ctx.menus.add({ id: "x", title: "长".repeat(41), target: "message", onClick() {} }),
+			/最多 40 字/,
+		],
+		[
+			"qa-bad-when",
+			(ctx) => ctx.menus.add({ id: "x", title: "x", target: "message", when: 1, onClick() {} }),
+			/when 要是函数/,
+		],
+		[
+			"qa-bad-tray",
+			(ctx) => {
+				for (const index of [1, 2, 3, 4, 5, 6]) ctx.tray.add({ id: `t${index}`, title: `第 ${index} 项`, onClick() {} });
+			},
+			/最多 5 个托盘条目/,
+		],
+	]) {
+		plugins.define({ id, name: id, apply });
+		assert.match(plugins.list().find((item) => item.id === id).error, message);
+	}
+
+	const clicked = [];
+	let ctx;
+	plugins.define({
+		id: "qa-entries",
+		name: "入口",
+		apply(api) {
+			ctx = api;
+			api.menus.add({ id: "pin", title: "收藏", target: "message", onClick: (target) => clicked.push(target) });
+			api.menus.add({ id: "early", title: "靠前", target: "message", order: -1, onClick() {} });
+			api.menus.add({
+				id: "ask",
+				title: "追问提问",
+				target: "message",
+				when: (target) => target.role === "user",
+				onClick() {},
+			});
+			api.menus.add({
+				id: "broken",
+				title: "判断出错",
+				target: "message",
+				when() {
+					throw new Error("坏了");
+				},
+				onClick() {},
+			});
+			api.menus.add({ id: "save-link", title: "存链接", target: "link", onClick: (target) => clicked.push(target) });
+			api.menus.add({ id: "quote", title: "摘录", target: "selection", onClick: (target) => clicked.push(target) });
+			api.menus.add({ id: "polish", title: "润色", target: "composer", onClick: (target) => clicked.push(target) });
+			api.menus.add({ id: "rename", title: "改名", target: "session", onClick: (target) => clicked.push(target) });
+			api.tray.add({ id: "sync", title: "同步", order: 2, onClick: () => clicked.push("sync") });
+			api.tray.add({ id: "pause", title: "暂停", order: 1, onClick() {} });
+		},
+	});
+	await settled();
+	assert.deepEqual(
+		plain(calls.kinds),
+		[["link", "selection", "composer", "message"]],
+		"主进程菜单要等的种类合并成一次上报",
+	);
+	assert.deepEqual(plain(calls.tray.at(-1).map(({ label, group }) => [label, group])), [
+		["暂停 · 入口", "qa-entries"],
+		["同步 · 入口", "qa-entries"],
+	]);
+
+	// 主进程弹的菜单：链接取 data-markdown-url 上的真实地址（href 是 #），所在的消息一并给出；when 出错的不显示。
+	document.elementFromPoint = () => link;
+	listener({
+		kind: "menu-target",
+		token: 5,
+		x: 1,
+		y: 2,
+		linkURL: "file:///index.html#",
+		selectionText: "",
+		isEditable: false,
+	});
+	let menu = calls.items.at(-1);
+	assert.equal(menu.token, 5);
+	assert.deepEqual(plain(menu.items.map(({ label }) => label)), ["存链接 · 入口", "靠前 · 入口", "收藏 · 入口"]);
+	assert.ok(warnings.some((text) => text.includes("「判断出错」判断出错")));
+	listener({ kind: "plugin-menu", token: 4, key: menu.items[0].key });
+	assert.equal(clicked.length, 0, "别的菜单的编号不执行");
+	listener({ kind: "plugin-menu", token: 5, key: menu.items[0].key });
+	assert.deepEqual(plain(clicked[0]), { kind: "link", url: "https://example.com/doc", text: "文档" });
+	assert.ok(Object.isFrozen(clicked[0]));
+	listener({ kind: "plugin-menu", token: 5, key: menu.items[2].key });
+	assert.equal(clicked.length, 1, "一次菜单只执行一次");
+
+	// 提问气泡上：消息目标是用户的提问，按 when 多出「追问提问」。
+	document.elementFromPoint = () => bubble;
+	listener({ kind: "menu-target", token: 6, x: 1, y: 2, linkURL: "", selectionText: "", isEditable: false });
+	menu = calls.items.at(-1);
+	assert.deepEqual(plain(menu.items.map(({ label }) => label)), ["靠前 · 入口", "收藏 · 入口", "追问提问 · 入口"]);
+	listener({ kind: "plugin-menu", token: 6, key: menu.items[1].key });
+	assert.deepEqual(plain(clicked[1]), {
+		kind: "message",
+		surface: "main",
+		sessionId: "s1",
+		turnId: "r1",
+		role: "user",
+		text: "问一下",
+	});
+
+	// 选中文字：带上选区所在的回复。
+	document.elementFromPoint = () => body;
+	selection = { rangeCount: 1, getRangeAt: () => ({ commonAncestorContainer: body.firstChild }) };
+	listener({ kind: "menu-target", token: 7, x: 1, y: 2, linkURL: "", selectionText: " 文档 ", isEditable: false });
+	menu = calls.items.at(-1);
+	assert.equal(menu.items[0].label, "摘录 · 入口");
+	listener({ kind: "plugin-menu", token: 7, key: menu.items[0].key });
+	assert.deepEqual(plain(clicked[2]), {
+		kind: "selection",
+		text: "文档",
+		surface: "main",
+		turnId: "r1",
+		sessionId: "s1",
+	});
+
+	// 输入框：只有 composer，文字取 #prompt；别的输入框没有插件条目。
+	document.getElementById("prompt").value = "草稿";
+	document.elementFromPoint = () => document.getElementById("prompt");
+	listener({ kind: "menu-target", token: 8, x: 1, y: 2, linkURL: "", selectionText: "草", isEditable: true });
+	menu = calls.items.at(-1);
+	assert.deepEqual(plain(menu.items.map(({ label }) => label)), ["润色 · 入口"]);
+	listener({ kind: "plugin-menu", token: 8, key: menu.items[0].key });
+	assert.deepEqual(plain(clicked[3]), { kind: "composer", text: "草稿" });
+	document.elementFromPoint = () => document.getElementById("session-search-input") ?? document.body;
+	listener({ kind: "menu-target", token: 9, x: 1, y: 2, linkURL: "", selectionText: "", isEditable: true });
+	assert.deepEqual(plain(calls.items.at(-1).items), []);
+
+	// 渲染层自己弹的菜单（会话行、路径、回复选区）：取条目即作废上一次的。
+	const stale = entries.items([{ kind: "session", sessionId: "s1" }]);
+	const fresh = entries.items([{ kind: "session", sessionId: "s1" }]);
+	assert.equal(entries.run(stale[0].key), false);
+	assert.equal(entries.run(fresh[0].key), true);
+	assert.deepEqual(plain(clicked[4]), { kind: "session", sessionId: "s1" });
+
+	// 每个菜单最多 8 条，多出的截掉并告警。
+	plugins.define({
+		id: "qa-many",
+		name: "多",
+		apply(api) {
+			for (let index = 0; index < 8; index++)
+				api.menus.add({ id: `m${index}`, title: `条目 ${index}`, target: "session", onClick() {} });
+		},
+	});
+	assert.equal(entries.items([{ kind: "session", sessionId: "s1" }]).length, 8);
+	assert.ok(warnings.some((text) => text.includes("超过 8 条，后面 1 条没有显示")));
+
+	// 托盘：点了交回的 key 执行。
+	listener({ kind: "plugin-tray", key: calls.tray.at(-1)[1].key });
+	assert.equal(clicked.at(-1), "sync");
+
+	// 通知：参数核对在页面；前台时改成提示条，带「查看」回到会话。
+	await assert.rejects(ctx.notify({}), /要有正文 body/);
+	await assert.rejects(ctx.notify({ title: "长".repeat(65), body: "正文" }), /最多 64 字/);
+	await assert.rejects(ctx.notify({ body: "正文", session: "nope" }), /没有会话「nope」/);
+	await assert.rejects(ctx.notify({ body: "正文", page: "other-page" }), /不是这个插件登记的/);
+	answer = { shown: false, reason: "focused" };
+	assert.deepEqual(plain(await ctx.notify({ title: " 构建 ", body: " 完成 ", session: "s1" })), {
+		shown: false,
+		reason: "focused",
+	});
+	assert.deepEqual(plain(calls.notify.at(-1)), {
+		id: "qa-entries",
+		options: { title: "构建", body: "完成", session: "s1" },
+	});
+	assert.equal(toasts.at(-1).text, "入口：构建 完成");
+	toasts.at(-1).action.run();
+	assert.deepEqual(opened, ["session:s1"]);
+	await ctx.notify({ body: "看板更新了", page: "qa-board" });
+	toasts.at(-1).action.run();
+	answer = { shown: true };
+	assert.deepEqual(plain(await ctx.notify({ body: "看板更新了", page: "qa-board" })), { shown: true });
+	// 点击时复核页面仍归发通知的插件：别的插件的同名页面、不在了的页面都只回到工作台。
+	listener({ kind: "plugin-page", page: "qa-board", plugin: "qa-entries" });
+	listener({ kind: "plugin-page", page: "other-page", plugin: "qa-entries" });
+	listener({ kind: "plugin-page", page: "gone" });
+	owners["qa-board"] = "other";
+	listener({ kind: "plugin-page", page: "qa-board", plugin: "qa-entries" });
+	toasts.at(-1).action.run();
+	assert.deepEqual(opened, ["session:s1", "page:qa-board", "qa-board"], "归属变了的页面，提示条的「查看」同样不打开");
+	owners["qa-board"] = "qa-entries";
+
+	// 停用：主进程菜单要等的种类与托盘条目一并撤下；停用前弹出的菜单里的条目不再执行旧代码。
+	const late = entries.items([{ kind: "session", sessionId: "s1" }]);
+	const before = clicked.length;
+	await plugins.setEnabled("qa-entries", false);
+	assert.equal(entries.run(late[0].key), false);
+	assert.equal(clicked.length, before);
+	await settled();
+	assert.deepEqual(plain(calls.kinds.at(-1)), []);
+	assert.deepEqual(plain(calls.tray.at(-1)), []);
+	assert.equal(entries.items([{ kind: "message", role: "user" }]).length, 0);
 });

@@ -3,7 +3,7 @@ import { greeting } from "./lib/greeting.mjs";
 /**
  * 插件入口：只经 ctx 使用 Flower 的能力，登记的东西停用时由 Flower 自动撤下。须同步完成。
  * @param {object} ctx 插件上下文（见 plugin-kit/README.md「入口与 ctx」）
- * @returns {() => void} 收尾函数，停用时调用（这里没有要收尾的，只为示范）
+ * @returns {() => void} 收尾函数，停用时调用：清掉还没到点的提醒
  */
 export function activate(ctx) {
 	const { element, button, toggle, heading, group, row, feedback, toast } = ctx.components;
@@ -239,7 +239,7 @@ export function activate(ctx) {
 			pane.append(
 				heading(
 					"你好插件",
-					"示例：顶部公告条、设置页、骨架与标题栏编排、输入框与回复的编排、零件替换、输入框按钮、回复按钮、步骤卡片与一款皮肤。",
+					"示例：顶部公告条、设置页、骨架与标题栏编排、输入框与回复的编排、零件替换、输入框按钮、回复按钮、步骤卡片、右键菜单、快捷键（Ctrl+Shift+H）、托盘提醒与一款皮肤。",
 				),
 				general.node,
 				status.node,
@@ -295,5 +295,40 @@ export function activate(ctx) {
 		},
 	});
 
-	return () => {};
+	// 右键菜单：选中的文字、一条消息、文件各加一条，Flower 在标题后标上插件名。
+	ctx.menus.add({
+		id: "hello-count-selection",
+		title: "统计选中的字数",
+		target: "selection",
+		onClick: (target) => toast(`选中了 ${[...target.text].length} 个字符。`),
+	});
+	ctx.menus.add({
+		id: "hello-append-message",
+		title: "接到输入框",
+		target: "message",
+		when: (target) => Boolean(target.text.trim()),
+		onClick: (target) => ctx.actions.appendPrompt(target.text),
+	});
+	ctx.menus.add({
+		id: "hello-append-path",
+		title: "把路径接到输入框",
+		target: "file",
+		onClick: (target) => ctx.actions.appendPrompt(target.path),
+	});
+	// 快捷键：只能是 Mod+Shift+字母，列在「快捷键」设置页的「插件」分组。
+	ctx.shortcuts.add({ id: "hello-greet", key: "Mod+Shift+H", title: "插入问候语", onPress: insert });
+	// 托盘与系统通知：10 秒后发一条通知（窗口在前台时 Flower 改成页面提示条），点击打开本插件的设置页。
+	let remind;
+	ctx.tray.add({
+		id: "hello-remind",
+		title: "10 秒后提醒我",
+		onClick() {
+			clearTimeout(remind);
+			remind = setTimeout(() => {
+				ctx.notify({ title: "提醒", body: greeting(), page: "hello" }).catch((error) => toast(error.message));
+			}, 10_000);
+		},
+	});
+
+	return () => clearTimeout(remind);
 }

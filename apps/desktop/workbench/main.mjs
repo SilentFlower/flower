@@ -51,7 +51,7 @@ import {
 } from "./background-tasks.mjs";
 import { brand } from "./brand.mjs";
 import { browserActions, createBrowserAgent } from "./browser-agent.mjs";
-import { contextMenuItems, replyMenuItems, revealLabel } from "./context-menu.mjs";
+import { contextMenuItems, pluginMenuItems, replyMenuItems, revealLabel } from "./context-menu.mjs";
 import { conversationHtml, conversationMarkdown, exportSelectedSegments, exportTurns } from "./conversation-export.mjs";
 import { bundledUpdateChannel, createDesktopUpdater, electronReleaseFetch } from "./desktop-update.mjs";
 import { bundledMacUpdateChannel, createMacDesktopUpdater } from "./desktop-update-macos.mjs";
@@ -110,6 +110,7 @@ import {
 } from "./permissions.mjs";
 import { approvedInput } from "./plan-tool.mjs";
 import { createPluginConfig } from "./plugin-config.mjs";
+import { createPluginEntries, trayTemplate } from "./plugin-entries.mjs";
 import { createPluginRequests, electronHop, nodeHop } from "./plugin-fetch.mjs";
 import { createPluginStore, readBundledExtensions, servePluginFile } from "./plugin-store.mjs";
 import { createPageTools } from "./plugin-tools.mjs";
@@ -287,6 +288,7 @@ function titlebarOverlay(symbol) {
 }
 // 窗口外观和侧栏扩展只改变当前窗口，不依赖本机资料加载完成。
 // 插件列表与加载标记只读插件目录，页面激活内置插件后马上就要，也不等本机资料。
+// 插件菜单的目标种类与条目、托盘条目只改主进程内存：内置插件在 DOMContentLoaded 之前就登记，那时本机资料还没开始加载。
 const immediateHandlers = new Set([
 	"state",
 	"window-theme",
@@ -295,6 +297,9 @@ const immediateHandlers = new Set([
 	"plugins-list",
 	"plugins-loading",
 	"plugins-migrate-disabled",
+	"plugin-menu-kinds",
+	"plugin-menu-items",
+	"plugin-tray",
 ]);
 
 /** 启动使用独立本机资料目录的桌面工作台。
@@ -505,6 +510,8 @@ export function launchWorkbench() {
 
 	// 插件页面代码登记的工具（ctx.tools.register）：调用经审批后发回页面执行。
 	const pageTools = createPageTools({ send: (message) => send(message) });
+	// 插件的交互入口（ctx.menus、ctx.notify、ctx.tray）：通用右键菜单向页面要条目、通知限频、托盘条目。
+	const pluginEntries = createPluginEntries({ send: (message) => send(message) });
 	// 插件页面代码的网络请求（ctx.fetch）：按插件限并发与取消，只放行生效插件声明的地址。
 	const pluginRequests = createPluginRequests({
 		hop: app.isPackaged ? electronHop(net) : nodeHop,
@@ -3143,6 +3150,39 @@ export function launchWorkbench() {
 	}
 
 	/** 从托盘、通知或重复启动回到同一个工作台窗口。 */
+	/**
+	 * 重建托盘菜单：打开、插件条目（按插件分组）、退出。插件条目变化与页面换了时调用；没有托盘时不做。
+	 * 点插件条目先回到工作台，再交页面执行。
+	 * @returns {void}
+	 */
+	function paintTray() {
+		tray?.setContextMenu(
+			Menu.buildFromTemplate(
+				trayTemplate({
+					product: brand.product,
+					open: showWorkbench,
+					quit: () => app.quit(),
+					items: pluginEntries.trayItems(),
+					choose(key) {
+						showWorkbench();
+						send({ kind: "plugin-tray", key });
+					},
+				}),
+			),
+		);
+	}
+
+	/**
+	 * 页面换了（重新加载、崩溃、窗口关闭）：撤下旧页面交来的插件登记——页面工具、通用菜单要等的目标种类、托盘条目，
+	 * 新页面按需重报。
+	 * @returns {void}
+	 */
+	function resetPageState() {
+		pageTools.reset();
+		// 只在清掉了插件托盘条目时重建托盘：没有插件条目时与原来一样不碰托盘，页面加载、窗口关闭时不多做事。
+		if (pluginEntries.reset()) paintTray();
+	}
+
 	function showWorkbench() {
 		if (!window || window.isDestroyed()) return;
 		if (window.isMinimized()) window.restore();
@@ -3711,6 +3751,24 @@ export function launchWorkbench() {
 		else throw new Error("没有这个插件");
 	});
 	handle("plugin-tool-result", (callId, result) => pageTools.result(String(callId), result));
+	// 插件的交互入口（ui/kernel/entries.js）：通用右键菜单要等的目标种类与交回的条目、系统通知、托盘条目。
+	// 与页面工具一样不是身份边界：通知标题里的插件名取主进程的记录，只给生效中的插件发。
+	handle("plugin-menu-kinds", (kinds) => pluginEntries.kinds(kinds));
+	handle("plugin-menu-items", (token, items) => pluginEntries.items(token, items));
+	handle("plugin-notify", (id, options) => {
+		const plugin = livePlugins().find((item) => item.id === String(id));
+		if (!plugin) return { shown: false, reason: "unsupported" };
+		return pluginEntries.notify(plugin, options, {
+			focused: () => Boolean(window && !window.isDestroyed() && window.isFocused()),
+			muted,
+			supported: () => Notification.isSupported(),
+			show: showNotice,
+		});
+	});
+	handle("plugin-tray", (items) => {
+		pluginEntries.tray(items);
+		paintTray();
+	});
 	// 「插件」页的「重新启动」：多次退出被停止的插件程序清零重来。
 	handle("plugin-restart", (id) => mcp.restartPlugin(String(id)));
 	// 「插件」页读插件程序的状态：只看连接，不读用户自己的 MCP 配置文件（它读不了时不影响这里）。
@@ -6099,7 +6157,7 @@ export function launchWorkbench() {
 	);
 	// edit 为 true 时（右栏文件页）追加新建（文件行在其所在目录新建）、重命名与删除，选择与「预览」一样交回渲染层执行；
 	// 附加目录本身没有重命名与删除，另有「从工作区移除」。
-	handle("show-path-menu", (id, path, preview, edit) =>
+	handle("show-path-menu", (id, path, preview, edit, extras) =>
 		readSelectedPath(id, path, async (root, inner, _signal, workspace) => {
 			const { actual, directory } = await workspaceTarget(root, inner);
 			const editors = await detectEditors();
@@ -6143,14 +6201,16 @@ export function launchWorkbench() {
 									: []),
 							]
 						: []),
+					// 插件条目（ctx.menus 的 file 目标）：选中后交回 plugin:<key>，由页面执行。
+					...pluginMenuItems(extras, (key) => resolve(`plugin:${key}`)),
 				];
 				Menu.buildFromTemplate(items).popup({ window, callback: () => resolve("") });
 			});
 		}),
 	);
 	// 选择经消息交还渲染层，不依赖菜单点击与关闭回调的先后。
-	handle("show-reply-menu", () => {
-		Menu.buildFromTemplate(replyMenuItems((choice) => send({ kind: "reply-menu", choice }))).popup({ window });
+	handle("show-reply-menu", (extras) => {
+		Menu.buildFromTemplate(replyMenuItems((choice) => send({ kind: "reply-menu", choice }), extras)).popup({ window });
 	});
 	handle("resolve-reply-paths", (id, paths) =>
 		readSelectedWorkspace(id, (workspace, signal) =>
@@ -7570,7 +7630,7 @@ export function launchWorkbench() {
 		window.webContents.on("render-process-gone", (_event, details) => {
 			log({ category: "renderer-gone", reason: details?.reason, exitCode: details?.exitCode });
 			pluginRequests.abort(new Set());
-			pageTools.reset();
+			resetPageState();
 			nativePanels.close();
 			dismissApprovals();
 			const pending = questions.sessions();
@@ -7581,7 +7641,7 @@ export function launchWorkbench() {
 		});
 		window.on("closed", () => {
 			pluginRequests.abort(new Set());
-			pageTools.reset();
+			resetPageState();
 			nativePanels.close();
 			dismissApprovals();
 		});
@@ -7604,14 +7664,7 @@ export function launchWorkbench() {
 			try {
 				tray = new Tray(icon);
 				tray.setToolTip(brand.product);
-				tray.setContextMenu(
-					Menu.buildFromTemplate([
-						// 托盘属于系统层面，两项都用产品名（原先「退出」写的是短名，与「打开」不一致）。
-						{ label: `打开 ${brand.product}`, click: showWorkbench },
-						{ type: "separator" },
-						{ label: `退出 ${brand.product}`, click: () => app.quit() },
-					]),
-				);
+				paintTray();
 				tray.on("click", showWorkbench);
 			} catch (error) {
 				// 没有可用的恢复入口时，保留正常关窗和退出流程。
@@ -7675,7 +7728,19 @@ export function launchWorkbench() {
 		window.webContents.on("will-navigate", (event) => event.preventDefault());
 		window.webContents.on("context-menu", (_event, params) => {
 			const items = contextMenuItems(params, window.webContents);
-			if (items.length) Menu.buildFromTemplate(items).popup({ window });
+			const popup = (all) => {
+				if (all.length && window && !window.isDestroyed()) Menu.buildFromTemplate(all).popup({ window });
+			};
+			// 页面有插件菜单条目时先要条目（最多等 150 毫秒），排在内置条目之后；没有时照旧立即弹出。
+			// 等待期间又右键了或页面换了，这次作废（null），不再弹出旧菜单。
+			const plugin = pluginEntries.menu(params, items.length > 0);
+			if (plugin) void plugin.then((extra) => extra && popup([...items, ...extra]));
+			else popup(items);
+		});
+		// 主文档开始加载（含重新加载）时撤下旧页面的插件登记。不放在 dom-ready：新页面的延迟脚本在 DOMContentLoaded
+		// 之前就激活插件并上报，到 dom-ready 再清会把新页面刚报的一起清掉。
+		window.webContents.on("did-start-navigation", (event) => {
+			if (event.isMainFrame && !event.isSameDocument) resetPageState();
 		});
 		window.webContents.on("dom-ready", () => {
 			if (window.webContents.mainFrame?.url !== page.href) return;

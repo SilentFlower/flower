@@ -25,6 +25,8 @@
 	const language = /^[a-z0-9][a-z0-9_+#.-]{0,39}$/;
 	// 回复还没结束的状态：不给 when 的按钮这时不显示（群聊发言中是 running）。
 	const unfinished = new Set(["queued", "running", "cancelling"]);
+	// 开启扩展的消息视图登记的节点 → 按点到的元素给出这条消息（右键菜单的 message 目标与回复里选中文字的出处）。
+	const owners = new WeakMap();
 	let pending = false;
 
 	/**
@@ -256,6 +258,26 @@
 		 */
 		watch(callback) {
 			watchers.add(callback);
+		},
+		/**
+		 * 消息视图登记自己的节点：右键菜单按点到的元素找到所在的消息。节点移出页面后随之回收。
+		 * @param {HTMLElement} node 轮次或发言的节点
+		 * @param {(element: Element) => {surface: string, sessionId?: string, groupId?: string, turnId: string, role: "user" | "assistant", text: string}} resolve
+		 *   按点到的元素给出这条消息（提问与回复在同一节点里时按元素区分）
+		 * @returns {void}
+		 */
+		own(node, resolve) {
+			owners.set(node, resolve);
+		},
+		/**
+		 * 元素所在的消息：从元素往上找最近的登记节点。
+		 * @param {Element | null} element 元素 @returns {object | undefined} 消息，不在开启扩展的消息里时为空
+		 */
+		at(element) {
+			for (let node = element; node; node = node.parentElement) {
+				const resolve = owners.get(node);
+				if (resolve) return resolve(element);
+			}
 		},
 	});
 

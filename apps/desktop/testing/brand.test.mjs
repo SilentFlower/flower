@@ -24,7 +24,10 @@ test("产品名与短名两端一致；界面脚本不写死产品名，托盘�
 	assert.deepEqual(hardcoded, [], "界面里的产品名应读 window.flowerBrand");
 
 	const main = code(read("main.mjs"));
-	assert.match(main, /label: `打开 \$\{brand\.product\}`/);
-	assert.match(main, /label: `退出 \$\{brand\.product\}`/);
+	// 托盘菜单由 plugin-entries.mjs 的 trayTemplate 生成（中间夹插件条目），产品名由 main.mjs 传入。
+	assert.match(main, /trayTemplate\(\{\s*product: brand\.product,/);
+	const tray = code(read("plugin-entries.mjs"));
+	assert.match(tray, /label: `打开 \$\{product\}`/);
+	assert.match(tray, /label: `退出 \$\{product\}`/);
 	assert.doesNotMatch(main, /title: "Flower Desktop"/);
 });

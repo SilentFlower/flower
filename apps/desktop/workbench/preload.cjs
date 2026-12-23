@@ -141,6 +141,11 @@ contextBridge.exposeInMainWorld("flower", {
 		toolResult: (callId, result) => invoke("plugin-tool-result", callId, result),
 		restart: (id) => invoke("plugin-restart", id),
 		programs: () => invoke("plugin-programs"),
+		// 交互入口（ui/kernel/entries.js）：通用右键菜单要等的目标种类与交回的条目、系统通知、托盘条目。
+		menuKinds: (kinds) => invoke("plugin-menu-kinds", kinds),
+		menuItems: (token, items) => invoke("plugin-menu-items", token, items),
+		notify: (id, options) => invoke("plugin-notify", id, options),
+		tray: (items) => invoke("plugin-tray", items),
 	},
 	// 随安装包提供的扩展：页面部分调用自己在主进程登记的方法（ctx.invoke）。
 	extensions: {
@@ -218,8 +223,8 @@ contextBridge.exposeInMainWorld("flower", {
 	trashWorkspaceEntry: (session, path) => invoke("trash-workspace-entry", session, path),
 	searchWorkspace: (session, input) => invoke("search-workspace", session, input),
 	setUnsavedEdit: (name) => invoke("unsaved-edit", name),
-	showPathMenu: (session, path, preview, edit) => invoke("show-path-menu", session, path, preview, edit),
-	showReplyMenu: () => invoke("show-reply-menu"),
+	showPathMenu: (session, path, preview, edit, extras) => invoke("show-path-menu", session, path, preview, edit, extras),
+	showReplyMenu: (extras) => invoke("show-reply-menu", extras),
 	resolveReplyPaths: (session, paths) => invoke("resolve-reply-paths", session, paths),
 	workspaceFiles: (session, query) => invoke("workspace-files", session, query),
 	chooseFile: (session) => invoke("choose-file", session),

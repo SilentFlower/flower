@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { contextMenuItems, replyMenuItems } from "../workbench/context-menu.mjs";
+import { contextMenuItems, pluginMenuItems, replyMenuItems } from "../workbench/context-menu.mjs";
 
 test("输入框右键按可用状态给出编辑操作", () => {
 	const items = contextMenuItems(
@@ -43,4 +43,33 @@ test("回复选区菜单提供复制、引用与侧边追问，选择交给回�
 	items[2].click();
 	items[3].click();
 	assert.deepEqual(chosen, ["quote", "side"]);
+});
+
+test("插件条目排在内置条目之后、前面加分隔线，选中交回 plugin:<key>；格式不对或超过 8 条的整份丢掉", () => {
+	const chosen = [];
+	const items = replyMenuItems((choice) => chosen.push(choice), [{ key: "3", label: "翻译 · 示例" }]);
+	assert.deepEqual(
+		items.map(({ label, type }) => type ?? label),
+		["复制", "separator", "引用", "侧边追问", "separator", "翻译 · 示例"],
+	);
+	items[5].click();
+	assert.deepEqual(chosen, ["plugin:3"]);
+	assert.equal(replyMenuItems(() => {}, []).length, 4, "没有插件条目时与原来一样");
+	const keys = [];
+	assert.deepEqual(
+		pluginMenuItems([{ key: "1", label: "甲" }], (key) => keys.push(key), false).map(({ label }) => label),
+		["甲"],
+		"前面没有内置条目时不加分隔线",
+	);
+	for (const broken of [
+		undefined,
+		{},
+		[{ key: 1, label: "甲" }],
+		[{ key: "1", label: "x".repeat(121) }],
+		Array.from({ length: 9 }, (_item, index) => ({ key: String(index), label: "甲" })),
+	])
+		assert.deepEqual(
+			pluginMenuItems(broken, () => {}),
+			[],
+		);
 });

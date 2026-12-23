@@ -1873,6 +1873,16 @@ window.agentUI = (() => {
 			text: record?.text ?? "",
 			status: record?.status ?? "",
 		});
+		// 右键菜单的 message 目标：点在提问气泡里是用户的提问，其余是回复。
+		if (extensions)
+			window.flowerMessages.own(node, (target) => ({
+				surface,
+				sessionId: actions.extensions.session(),
+				turnId: id,
+				...(prompt.contains(target)
+					? { role: "user", text: record?.input ?? "" }
+					: { role: "assistant", text: record?.text ?? "" }),
+			}));
 		/**
 		 * 按登记与回复状态重排插件按钮：状态或登记变了才重新判断 when，流式输出的逐帧更新不碰。
 		 * @returns {void}

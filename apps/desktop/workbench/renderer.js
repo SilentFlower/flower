@@ -226,6 +226,27 @@ function openSidebarMenu(type, key, trigger) {
 			return control;
 		}),
 	);
+	// 插件条目（ctx.menus 的 session 目标）排在内置条目之后，前面加分隔线；标题后已标插件名。
+	const extras = space ? [] : window.flowerEntries.items([{ kind: "session", sessionId: key }]);
+	if (extras.length)
+		sidebarOptions.append(
+			flowerUI.element("hr", "workspace-menu-separator"),
+			...extras.map(({ key: entry, label }) => {
+				const control = flowerUI.button(
+					"",
+					() => {
+						sidebarOptions.hidePopover();
+						trigger.focus();
+						window.flowerEntries.run(entry);
+					},
+					"sidebar-menu-item",
+				);
+				control.setAttribute("role", "menuitem");
+				control.dataset.pluginItem = "";
+				control.append(flowerUI.icon("sparkle"), document.createTextNode(label));
+				return control;
+			}),
+		);
 	showMenu(sidebarOptions, trigger);
 }
 /** 在触发按钮旁打开菜单，空间不足时翻到上方，并聚焦第一项。@param {HTMLElement} menu 菜单 @param {HTMLElement} trigger 触发按钮 @returns {void} */
@@ -622,7 +643,14 @@ const thread = agentUI.thread(
 				const { candidates } = checkReplyPath(path);
 				if (candidates) return workspacePanel.preview(path, trigger, candidates);
 				action(async () => {
-					if ((await ui.showPathMenu(session, path, true)) === "preview") workspacePanel.preview(path, trigger);
+					// 插件条目（ctx.menus 的 file 目标）：回复里核对过的路径都是文件。
+					const owner = session;
+					const extras = window.flowerEntries.items([
+						{ kind: "file", sessionId: owner, path: checkReplyPath(path).path ?? path, directory: false },
+					]);
+					const choice = await ui.showPathMenu(owner, path, true, false, extras);
+					if (choice === "preview") workspacePanel.preview(path, trigger);
+					else if (choice?.startsWith("plugin:")) window.flowerEntries.run(choice.slice("plugin:".length));
 				})();
 			},
 			hydrate(root, refresh) {
@@ -911,7 +939,7 @@ const replySelection = agentUI.selectionActions(by("thread-scroll"), by("selecti
 	quote: quoteIntoPrompt,
 	side: (text) => void sideChat.open(text),
 });
-// 回复选区上的右键改用专门菜单；路径、交付文件等已自行处理的右键与选区外的位置仍按原样。
+// 回复选区上的右键改用专门菜单（含插件的 selection 条目）；路径、交付文件等已自行处理的右键与选区外的位置仍按原样。
 let menuSelection;
 by("timeline").addEventListener("contextmenu", (event) => {
 	if (event.defaultPrevented) return;
@@ -919,7 +947,17 @@ by("timeline").addEventListener("contextmenu", (event) => {
 	if (!picked?.range.intersectsNode(event.target)) return;
 	event.preventDefault();
 	menuSelection = picked.text;
-	void ui.showReplyMenu();
+	// 插件条目（ctx.menus 的 selection 目标）：选区在一条回复里时带上它的出处。
+	const origin = window.flowerMessages.at(picked.range.commonAncestorContainer);
+	void ui.showReplyMenu(
+		window.flowerEntries.items([
+			{
+				kind: "selection",
+				text: picked.text,
+				...(origin && { surface: origin.surface, sessionId: origin.sessionId, turnId: origin.turnId }),
+			},
+		]),
+	);
 });
 for (const node of document.querySelectorAll("[data-flower]")) node.append(flowerUI.mark(node.dataset.flower));
 agentUI.bindComposer(by("prompt"), by("send"), () => {
@@ -1670,7 +1708,13 @@ searchInput.addEventListener("keydown", (event) => {
 // 全局快捷键：macOS 用 Cmd，其余平台用 Ctrl。焦点在右栏终端或内置浏览器时按键到不了这里，交给它们自己处理。
 const mac = ui.platform === "darwin";
 const shortcuts = window.flowerShortcuts;
-for (const list of ["shortcut-dialog-list", "shortcut-settings-list"]) shortcuts.render(by(list), mac);
+/** 写出帮助对话框与「快捷键」设置栏目的清单。@returns {void} */
+const renderShortcutLists = () => {
+	for (const list of ["shortcut-dialog-list", "shortcut-settings-list"]) shortcuts.render(by(list), mac);
+};
+renderShortcutLists();
+// 插件快捷键登记或撤下后重画（「插件」分组）。
+addEventListener("flower-shortcuts", renderShortcutLists);
 by("session-search-key").textContent = shortcuts.keys("search", mac).keys.join(" ");
 for (const [id, name] of [
 	["new-session", "new"],
@@ -1722,11 +1766,13 @@ const visibleSessionRows = () =>
 	[...by("sessions").querySelectorAll('[data-part="session-row"]')].filter((row) => row.checkVisibility());
 
 /**
- * 执行快捷键：Ctrl+1～9 点侧栏第 N 个看得见的会话行（与点击同一路径，行被遮住或不存在时不执行），其余按动作表。
+ * 执行快捷键：Ctrl+1～9 点侧栏第 N 个看得见的会话行（与点击同一路径，行被遮住或不存在时不执行），
+ * 插件快捷键（plugin-<字母>）交给登记的插件，其余按动作表。
  * @param {string} name 动作
  * @returns {boolean} 是否已执行
  */
 function runShortcut(name) {
+	if (name.startsWith("plugin-")) return shortcuts.press(name);
 	const digit = /^switch-session-([1-9])$/.exec(name)?.[1];
 	if (!digit) return shortcutActions[name]();
 	const row = visibleSessionRows()[Number(digit) - 1];
@@ -4451,6 +4497,7 @@ const unsubscribe = ui.subscribe((message) => {
 		menuSelection = undefined;
 		if (message.choice === "quote") quoteIntoPrompt(text);
 		else if (message.choice === "side") void sideChat.open(text);
+		else if (message.choice?.startsWith("plugin:")) window.flowerEntries.run(message.choice.slice("plugin:".length));
 	} else if (message.kind === "notice") {
 		const title = message.session !== session && state?.sessions.find(({ id }) => id === message.session)?.title;
 		toast(title ? `${title}：${message.text}` : message.text, { tone: message.tone });

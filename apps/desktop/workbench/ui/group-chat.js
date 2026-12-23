@@ -139,6 +139,14 @@
 				}),
 			);
 			const entry = { host: node, paint: paintLayout };
+			if (extensions)
+				window.flowerMessages.own(node, () => ({
+					surface: "group",
+					groupId: group?.id ?? "",
+					turnId: id,
+					role: "user",
+					text: shown?.text ?? "",
+				}));
 			return {
 				node,
 				dispose() {
@@ -272,6 +280,14 @@
 				},
 			};
 			let badgeKey;
+			if (extensions)
+				window.flowerMessages.own(node, () => ({
+					surface: "group",
+					groupId,
+					turnId: id,
+					role: "assistant",
+					text: visible,
+				}));
 			return {
 				node,
 				dispose() {
