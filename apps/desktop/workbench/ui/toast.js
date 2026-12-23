@@ -1,5 +1,17 @@
 window.flowerToast = (() => {
-	const durations = { neutral: 4000, error: 8000, action: 8000 };
+	const durations = { error: 8000, action: 8000 };
+
+	/**
+	 * 提示停留多久：错误与带操作的 8 秒；普通提示按字数，10 字以内 2 秒（如「已复制回复原文。」），
+	 * 每多一个字加 80 毫秒，最多 6 秒，够读完一句较长的说明。悬停或聚焦时暂停另算。
+	 * @param {string} text 文案 @param {string} tone 色调 @param {boolean} action 是否带操作
+	 * @returns {number} 毫秒
+	 */
+	function duration(text, tone, action) {
+		if (action) return durations.action;
+		if (tone === "error") return durations.error;
+		return Math.min(6000, 2000 + 80 * Math.max(0, [...text].length - 10));
+	}
 
 	/**
 	 * Toast 队列的纯逻辑：最多保留 limit 条，同文案同色调去重，超出时先移除最早的非错误提示。
@@ -43,15 +55,23 @@ window.flowerToast = (() => {
 		const nodes = new Map();
 		let paused = false;
 
+		/**
+		 * 淡出后移除：先交还焦点并设为 inert（操作按钮不能再点），没有动效（「减少动效」）时立即移除。
+		 * @param {HTMLElement} [node] 提示 @returns {void}
+		 */
+		function leave(node) {
+			if (!node) return;
+			// 焦点在被移除的提示内时交还给页面，避免落到 body 后丢失位置。
+			if (node.contains(document.activeElement)) document.querySelector("#prompt")?.focus({ preventScroll: true });
+			node.inert = true;
+			node.toggleAttribute("data-leaving", true);
+			void Promise.allSettled(node.getAnimations?.().map(({ finished }) => finished) ?? []).then(() => node.remove());
+		}
 		function dismiss(item) {
 			clearTimeout(item.timer);
 			if (!stack.remove(item)) return;
-			const node = nodes.get(item);
+			leave(nodes.get(item));
 			nodes.delete(item);
-			const focused = node?.contains(document.activeElement);
-			node?.remove();
-			// 焦点在被移除的提示内时交还给页面，避免落到 body 后丢失位置。
-			if (focused) document.querySelector("#prompt")?.focus({ preventScroll: true });
 			if (!stack.items.length) paused = false;
 		}
 		function start(item) {
@@ -80,11 +100,11 @@ window.flowerToast = (() => {
 		return (text, options = {}) => {
 			if (!text) return;
 			const tone = options.tone ?? "neutral";
-			const total = options.duration ?? (options.action ? durations.action : (durations[tone] ?? durations.neutral));
+			const total = options.duration ?? duration(text, tone, Boolean(options.action));
 			const { item, added, evicted } = stack.push({ text, tone, action: options.action });
 			for (const old of evicted) {
 				clearTimeout(old.timer);
-				nodes.get(old)?.remove();
+				leave(nodes.get(old));
 				nodes.delete(old);
 			}
 			item.remaining = total;
@@ -122,5 +142,5 @@ window.flowerToast = (() => {
 		};
 	}
 
-	return { toastStack, mount };
+	return { toastStack, duration, mount };
 })();

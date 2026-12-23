@@ -39,6 +39,8 @@ crumbs(nav, [{ text, go? }])                          // 最后一项为当前�
   - 跨多步的切换（先选会话再离开管理页、导航前进后退）用 `release(step)` 包住整次切换：确认后执行 `step`，期间的 `leave`、`show` 不再重复询问；结束或失败都在 `finally` 复位，失败留在原页时下次离开重新确认。
 - 即改即存：开关、分段、色卡、滑杆保存成功后在本页状态行原位提示，文字以「已保存」开头（如「已保存，「每日待办」已暂停。」「已保存外观。」）；失败时控件回到实际生效的值并显示原因。
 - 设置栏目：`workbench.dataset.managementKind` 为 `settings` 时 `#sidebar-settings` 取代 `.sidebar-main` 与 `.sidebar-footer`（搜索框随之隐藏），Ctrl+K 先 `leave(false)`，离开后再聚焦 `#session-search`；自动化、技能与扩展、伙伴为 `page`，仍是会话侧栏。返回按钮只有一个 `#settings-close-dialog` 节点，随模式移到 `#sidebar-settings` 或 `.management-top`。
+- 设置搜索（`ui/settings-search.js`）：`#settings-search` 在设置栏目标题下，聚焦时从各栏目元素重建索引（页面名、`.settings-group-head h3`、`.settings-row` 的名称与说明、`label.settings-field` 自己的文字），只收录所属页里当前看得见的项（页内祖先没有 `hidden`：编辑子页打开时的总览、跟随系统时的代理地址都不收）；插件页只按页面名。输入时 `#sidebar-settings[data-searching]` 隐藏栏目导航，结果是不带 `data-setting` 的按钮（栏目数不变）；打开走 `show` 并过离开确认，目标仍可见才 `scrollIntoView` 并标 `data-located` 2 秒。Esc 只清空搜索（`preventDefault`，不返回工作台）；侧栏折叠时搜索收起、导航照常。
+- 已自定义与恢复默认：`flowerUI.customized(anchor, changed, reset)` 把「已自定义」「恢复默认」放在 `anchor` 后面，各页在刷新显示与保存成功后调用，恢复走原有即改即存的保存路径。覆盖：自动压缩开关与阈值（分别恢复，默认开、80%）、使用记忆与自动归纳（默认开）、摘要模型（默认跟随当前模型）、AI 自动审核（默认开）、联网方式（默认 `native`）、代理连接方式（默认跟随系统）。用户自建的列表、全局指令、外观颜色（整页「恢复默认」）与「退出时更新」（macOS 由系统更新器决定）不在内。
 
 ### 4. Validation & Error Matrix
 

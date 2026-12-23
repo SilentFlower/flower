@@ -687,14 +687,15 @@ export function launchWorkbench() {
 	/**
 	 * 按服务商与模型取得发请求所需的设置，做法与「用模型自带搜索」选模型相同。子代理角色选了别的模型时使用。
 	 * @param {{serviceId: string, modelId: string}} ref 服务商与模型
+	 * @param {string} [thinking] 主代理给子代理指定的推理档位，按该模型支持的档位就近取用；缺省用模型存的档位
 	 * @returns {{settings: object, model: object, reasoning?: string}} 私有服务设置、pi 模型描述与推理档位
 	 */
-	function modelFor(ref) {
+	function modelFor(ref, thinking) {
 		const saved = findService(library, ref.serviceId);
 		if (!saved?.models.some(({ id }) => id === ref.modelId))
 			throw new Error("子代理所选的模型已不存在，请在子代理设置中重新选择。");
 		const service = { ...saved, modelId: ref.modelId };
-		const selection = runtimeSelection(service, catalogFor(service));
+		const selection = runtimeSelection(service, catalogFor(service), thinking);
 		if (!selection.model) throw new Error("子代理所选的服务商无法使用，请在模型设置中检查它的 Key。");
 		return { settings: service, ...selection };
 	}
@@ -3237,9 +3238,14 @@ export function launchWorkbench() {
 				gatewayError = "工作进程已关闭，请重新发起任务。";
 				announce();
 			},
-			gateway({ context, maxTokens, reasoningOff, signal, purpose, onRetry, onUsage, modelRef, offline }) {
+			gateway({ context, maxTokens, reasoningOff, signal, purpose, onRetry, onUsage, modelRef, offline, thinking }) {
 				// 子代理角色选了别的模型时按它发请求、按它记账；其余请求仍用当前模型。
-				const target = modelRef ? modelFor(modelRef) : { settings, model, reasoning };
+				// 主代理给子代理指定了推理档位时按所用模型支持的档位就近取用，模型不支持推理时不带档位。
+				const target = modelRef
+					? modelFor(modelRef, thinking)
+					: thinking
+						? { settings, ...runtimeSelection(settings, catalogFor(settings), thinking) }
+						: { settings, model, reasoning };
 				const service = target.settings;
 				const source = usageSource(service, target.model);
 				return openModelStream({

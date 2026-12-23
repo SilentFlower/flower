@@ -43,9 +43,10 @@ async function until(check, timeout = 15000) {
 
 /**
  * 启动工作台、配置回环模型并选好工作区。
+ * @param {object} [capability] 回环模型的能力声明（如推理档位）
  * @returns 工作台、模型夹具、首个会话、工作区目录与每次模型请求的系统提示和工具清单
  */
-async function setup(t, prefix, reply) {
+async function setup(t, prefix, reply, capability) {
 	const root = await mkdtemp(join(tmpdir(), prefix));
 	const workspace = join(root, "合成工作区");
 	await mkdir(workspace);
@@ -72,6 +73,7 @@ async function setup(t, prefix, reply) {
 		baseUrl: fixture.baseUrl,
 		modelId: fixture.modelId,
 		apiKey: "",
+		...(capability && { capability }),
 	});
 	desktop.choose(workspace);
 	const session = await desktop.api.chooseWorkspace();
@@ -79,6 +81,60 @@ async function setup(t, prefix, reply) {
 	const tools = (index) => fixture.observations.tools[index];
 	return { root, workspace, sessions, desktop, fixture, calls, tools, session };
 }
+
+test("推理档位：主代理按任务给子代理选档，子代理请求按模型支持的档位就近发出，父请求不受影响；子代理行带上档位", {
+	timeout: 40000,
+}, async (t) => {
+	const { desktop, calls, fixture, session } = await setup(
+		t,
+		"flower-subagent-thinking-",
+		({ system, last }) => {
+			if (system.includes(childMarker)) return { text: "完成" };
+			if (last.role === "tool") return { text: "汇总" };
+			return {
+				toolCall: {
+					name: "subagent",
+					args: {
+						tasks: [
+							{ agent: "scout", task: "高档任务", title: "高档", thinking: "high" },
+							{ agent: "scout", task: "中档任务", title: "中档", thinking: "medium" },
+							{ agent: "scout", task: "低档任务", title: "低档", thinking: "low" },
+							{ agent: "scout", task: "默认任务", title: "默认" },
+						],
+					},
+				},
+			};
+		},
+		// 只支持关闭与高两档：中档就近取高，低档与关闭、高一样近时取低（关闭，这类模型以 none 关闭思考）。
+		{ mode: "standard", levels: ["off", "high"] },
+	);
+	const { api } = desktop;
+	const { requestId } = await api.submit(session, "按难易派四个子代理");
+	assert.equal(
+		(await desktop.event((event) => event.requestId === requestId && event.type === "terminal")).status,
+		"succeeded",
+	);
+	// 夹具先记请求字段再调回复函数，两边按下标对应。
+	const reasoningOf = (task) =>
+		fixture.observations.requestFields[
+			calls.findIndex(
+				({ system, messages }) =>
+					system.includes(childMarker) && textOf(messages.find(({ role }) => role === "user")).includes(task),
+			)
+		].reasoning;
+	assert.deepEqual(["高档任务", "中档任务", "低档任务", "默认任务"].map(reasoningOf), ["high", "high", "none", "none"]);
+	const parentIndex = calls.findIndex(({ system }) => !system.includes(childMarker));
+	assert.equal(fixture.observations.requestFields[parentIndex].reasoning, "none");
+	assert.deepEqual(
+		(await api.subagents(session)).map(({ title, thinking }) => [title, thinking]),
+		[
+			["高档", "high"],
+			["中档", "medium"],
+			["低档", "low"],
+			["默认", undefined],
+		],
+	);
+});
 
 test("前台子代理沿父会话授权、按角色收窄工具，结果回到父回复；侧边追问不能派发，不能另选模型", {
 	timeout: 40000,

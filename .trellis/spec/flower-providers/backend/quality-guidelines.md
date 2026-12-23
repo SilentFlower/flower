@@ -37,7 +37,7 @@
 同 `frontend/quality-guidelines.md`。
 
 - `npm run build` / `npm run typecheck` / `npm run check`
-- `npm run test -w @flower-ai/flower-providers`(vitest)
+- `npm run test -w @flower-ai/flower-providers -- --no-file-parallelism`(vitest，带 `NODE_OPTIONS=--max-old-space-size=1024`，开跑前按 [测试内存护栏](../../guides/test-memory-safety.md) 看可用内存)
 
 ---
 

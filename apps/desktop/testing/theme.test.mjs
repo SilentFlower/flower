@@ -1,8 +1,8 @@
-import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { runInNewContext } from "node:vm";
 import { DOMParser, parseHTML } from "linkedom";
+import assert from "./dom-assert.mjs";
 
 const source = readFileSync(new URL("../workbench/ui/theme-preload.js", import.meta.url), "utf8");
 const tokens = {};

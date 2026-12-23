@@ -678,6 +678,8 @@ const thread = agentUI.thread(
 		},
 		subagents: {
 			rows: () => subagentRows.get(session) ?? [],
+			// 主代理给子代理选的推理档位，名称与模型选择里的档位一致。
+			effortName: (level) => effortNames[level],
 			progress: (childId) => {
 				const step = subagentSteps.get(childId);
 				if (!step) return undefined;
@@ -3370,13 +3372,17 @@ function editorFields() {
 	]);
 }
 
+// 自动压缩的默认值，与 Main 的缺省一致。
+const compactionDefaults = { auto: true, threshold: 80 };
+
 /** 按当前设置填充「自动压缩」表单，关闭时停用阈值输入。@param {{auto: boolean, threshold: number}} [compaction] 自动压缩设置 @returns {void} */
-function fillCompaction(compaction = { auto: true, threshold: 80 }) {
+function fillCompaction(compaction = compactionDefaults) {
 	compactionAuto.setAttribute("aria-checked", String(compaction.auto));
 	by("compaction-threshold").value = String(compaction.threshold);
 	by("compaction-threshold").disabled = !compaction.auto;
 	by("compaction-threshold-value").textContent = `${compaction.threshold}%`;
 	flowerUI.feedback(by("compaction-status"), "");
+	markCompaction();
 }
 
 /** 服务商行下方第二行：地址、模型数与 Key 状态。@param {object} service 服务摘要 @returns {string} 说明 */
@@ -3655,6 +3661,27 @@ const compactionAuto = flowerUI.toggle("自动压缩", true);
 compactionAuto.id = "compaction-auto";
 compactionAuto.setAttribute("aria-labelledby", "compaction-auto-label");
 by("compaction-auto-slot").append(compactionAuto);
+/**
+ * 开关与阈值不同于默认时各自标「已自定义」，分别恢复（保留另一项的当前值）。
+ * @returns {void}
+ */
+function markCompaction() {
+	const threshold = by("compaction-threshold");
+	flowerUI.customized(
+		by("compaction-auto-label"),
+		compactionAuto.getAttribute("aria-checked") !== String(compactionDefaults.auto),
+		() => {
+			compactionAuto.setAttribute("aria-checked", String(compactionDefaults.auto));
+			void saveCompaction();
+		},
+	);
+	flowerUI.customized(threshold.labels[0], Number(threshold.value) !== compactionDefaults.threshold, () => {
+		threshold.value = String(compactionDefaults.threshold);
+		by("compaction-threshold-value").textContent = `${compactionDefaults.threshold}%`;
+		void saveCompaction();
+	});
+}
+
 /** 自动压缩即改即存（S5）：开关与阈值滑杆改动后立即保存。@returns {Promise<void>} 保存完成 */
 async function saveCompaction() {
 	const auto = compactionAuto.getAttribute("aria-checked") === "true";
@@ -3662,7 +3689,10 @@ async function saveCompaction() {
 	try {
 		await ui.saveCompaction(auto, Number(by("compaction-threshold").value));
 		flowerUI.feedback(by("compaction-status"), "已保存，从下一轮起生效。");
+		markCompaction();
 	} catch (error) {
+		// 保存失败时 Main 保留原值：控件与「已自定义」按最新状态回到实际生效的值，再显示原因。
+		fillCompaction(state?.compaction);
 		flowerUI.feedback(by("compaction-status"), modelError(error, "无法保存自动压缩设置。"), "error");
 	}
 }

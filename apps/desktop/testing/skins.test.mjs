@@ -1,9 +1,9 @@
-import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import test from "node:test";
 import { runInNewContext } from "node:vm";
 import { parseHTML } from "linkedom";
 import { cssProblems, privateVars as privateNames } from "../plugin-kit/lint.mjs";
+import assert from "./dom-assert.mjs";
 
 const workbench = new URL("../workbench/", import.meta.url);
 const read = (path) => readFileSync(new URL(path, workbench), "utf8");

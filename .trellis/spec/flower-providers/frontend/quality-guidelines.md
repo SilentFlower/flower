@@ -113,7 +113,7 @@ pi-ai 的 `Model<TApi>` 有泛型约束(`compat` 字段),运行时拼装无法�
 - `npm run build`(monorepo 根)
 - `npm run typecheck`
 - `npm run check`(biome)
-- `npm run test -w @flower-ai/flower-providers`(vitest)
+- `npm run test -w @flower-ai/flower-providers -- --no-file-parallelism`(vitest，带 `NODE_OPTIONS=--max-old-space-size=1024`，开跑前按 [测试内存护栏](../../guides/test-memory-safety.md) 看可用内存)
 
 **单元测试覆盖**:
 

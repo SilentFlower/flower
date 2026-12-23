@@ -375,24 +375,46 @@ try {
 	await growingPre().evaluate((node) => {
 		node.scrollLeft = 200;
 	});
-	// 读者向上滚动后跟随停止，后续输出不改变会话区阅读位置。
-	const readingTop = await by("thread-scroll").evaluate((pane) => {
+	// 读者向上滚动后跟随停止，后续输出不改变阅读位置：比较视口顶部那段内容相对滚动区的位置。会话区开着滚动锚定，
+	// 上方内容变高变矮时浏览器靠改 scrollTop 让眼前内容不动，所以不比 scrollTop。参照取视口顶部的第一个顶层块，
+	// 跳过正在增长的代码块（输出中会被换成新节点）；只在测试这边记下它的序号与开头文字，不改页面 DOM
+	// （渲染器按 isEqualNode 判断块是否不变，加属性会让它被换掉）。
+	await by("thread-scroll").evaluate((pane) => {
 		pane.scrollTop = Math.max(0, pane.scrollTop - 120);
-		return pane.scrollTop;
 	});
+	const readingTop = (reference) =>
+		rich.evaluate(
+			(reply, { index, reference }) => {
+				const pane = document.getElementById("thread-scroll").getBoundingClientRect();
+				const blocks = [...reply.children];
+				const growing = reply.querySelectorAll(".code-block")[index];
+				const at = reference
+					? reference.at
+					: blocks.findIndex((node) => !node.contains(growing) && node.getBoundingClientRect().bottom > pane.top + 4);
+				const node = blocks[at];
+				const head = node?.textContent.slice(0, 40);
+				if (!node || (reference && head !== reference.head)) return { at, head, top: undefined };
+				return { at, head, top: Math.round(node.getBoundingClientRect().top - pane.top) };
+			},
+			{ index: growingIndex, reference },
+		);
+	const readingBefore = await readingTop();
 	const streamingLeft = await growingPre().evaluate((node) => node.scrollLeft);
 	richGate.resolve();
 	await rich.getByText("代码与公式到此结束。", { exact: true }).waitFor();
 	const streamed = {
 		before: streamingLeft,
 		after: await growingPre().evaluate((node) => node.scrollLeft),
-		threadBefore: readingTop,
-		threadAfter: await by("thread-scroll").evaluate((pane) => pane.scrollTop),
+		readingBefore: readingBefore.top,
+		readingAfter: (await readingTop(readingBefore)).top,
 		code: await growingPre().locator("code").textContent(),
 	};
 	assert.equal(streamed.before, 200);
 	assert.equal(streamed.after, 200, "流式更新后代码块横向位置不变");
-	assert(Math.abs(streamed.threadAfter - streamed.threadBefore) <= 1, "流式更新后会话区阅读位置不变");
+	assert(
+		typeof streamed.readingBefore === "number" && Math.abs(streamed.readingAfter - streamed.readingBefore) <= 1,
+		`流式更新后视口里的内容不跳：${JSON.stringify(streamed)}`,
+	);
 	assert.equal(streamed.code, `${growingCode}\nconst after = 1;`);
 	await page.locator('.task[data-status="succeeded"]').filter({ hasText: richPrompt }).waitFor();
 	await pathsSettled();

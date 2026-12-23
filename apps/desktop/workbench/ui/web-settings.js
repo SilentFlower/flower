@@ -95,6 +95,8 @@
 			for (const input of modeInputs) input.checked = input.value === saved.mode;
 			by("web-mode-note").textContent = modeNotes[saved.mode] ?? "";
 			by("web-search-inactive").hidden = saved.mode === "service";
+			// 默认用对话模型自带的搜索。
+			window.flowerUI.customized(by("web-mode-heading"), saved.mode !== "native", () => void setMode("native"));
 		}
 
 		async function render() {
@@ -136,19 +138,19 @@
 			feedback(status, "");
 			sync();
 		});
-		// 联网方式即改即存，不计入离开前的未保存确认。
-		for (const input of modeInputs)
-			input.addEventListener("change", async () => {
-				const modeStatus = by("web-mode-feedback");
-				try {
-					saved = { ...saved, ...(await host.setWebMode(input.value)) };
-					sync();
-					feedback(modeStatus, "已保存，从下一轮起生效。");
-				} catch (error) {
-					sync();
-					feedback(modeStatus, errorMessage(error), "error");
-				}
-			});
+		/** 联网方式即改即存，不计入离开前的未保存确认。@param {string} mode 联网方式 @returns {Promise<void>} 保存完成 */
+		async function setMode(mode) {
+			const modeStatus = by("web-mode-feedback");
+			try {
+				saved = { ...saved, ...(await host.setWebMode(mode)) };
+				sync();
+				feedback(modeStatus, "已保存，从下一轮起生效。");
+			} catch (error) {
+				sync();
+				feedback(modeStatus, errorMessage(error), "error");
+			}
+		}
+		for (const input of modeInputs) input.addEventListener("change", () => void setMode(input.value));
 		serviceSelect.addEventListener("change", () => fillModels());
 		by("web-search-key-show").addEventListener("click", (event) => {
 			const shown = key.type === "password";

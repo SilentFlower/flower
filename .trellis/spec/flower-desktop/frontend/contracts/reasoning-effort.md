@@ -22,6 +22,7 @@ export function runtimeSelection(service, catalog) // → { model: { thinkingLev
 
 - `available` 只列能实际发送的档位，顺序为 `off, minimal, low, medium, high, xhigh, max`。pi 目录 `getSupportedThinkingLevels` 含 `off` 即可关闭；`thinkingLevelMap.off === null`（如 claude-opus-5-5、gpt-5、o 系列）不可关闭。
 - 默认档：模型条目未选或已失效的 `effort`（含旧文件中的 `"default"`）落到 `available[0]`，即能关时为 `off`，否则为最低档。
+- 指定档：`runtimeSelection(service, catalog, wanted)`（主代理给子代理选的档）不改模型条目，按 `available` 就近取：在内原样，否则按上面的顺序取距离最近的一档，一样近取低的；`available` 为空（不支持推理）时不带档位。
 - 关闭方式与请求体（`effort === "off"` 时 `reasoning` 为空）：
 
 | `off` | 适用 | `runtimeSelection` 处理 | pi 发出 |

@@ -1,4 +1,3 @@
-import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { runInNewContext } from "node:vm";
@@ -8,6 +7,7 @@ import hljs from "@highlightjs/cdn-assets/highlight.min.js";
 import { parseHTML } from "linkedom";
 import * as marked from "marked";
 import * as flowerMarkdownSyntax from "../workbench/ui/markdown-syntax.mjs";
+import assert from "./dom-assert.mjs";
 
 const source = readFileSync(new URL("../workbench/ui/markdown.js", import.meta.url), "utf8");
 // 与页面中的语言文件一致：常用语言包之外另加 PowerShell 与批处理。
@@ -383,12 +383,12 @@ test("插件代码块：只在开启的回复里按语言交给插件；原文�
 	assert.match(warnings.join("\n"), /插件「qa」渲染的代码块「chart」未能显示/);
 	blocks.set("chart");
 	view.redraw();
-	assert.equal(holder(), null);
+	assert.ok(!holder());
 	assert.equal(root.querySelectorAll(":scope > .code-block").length, 2);
 
 	// 没开启的回复（群聊、侧边追问、导出）同样的语言也是普通代码块。
 	const plain = liveView();
 	plain.view.update("```chart\na=1\n```");
-	assert.equal(plain.root.querySelector("[data-block]"), null);
+	assert.ok(!plain.root.querySelector("[data-block]"));
 	assert.ok(plain.root.querySelector(".code-block"));
 });

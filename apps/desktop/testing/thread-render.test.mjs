@@ -1,8 +1,8 @@
-import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { runInNewContext } from "node:vm";
 import { parseHTML } from "linkedom";
+import assert from "./dom-assert.mjs";
 
 const read = (path) => readFileSync(new URL(`../workbench/${path}`, import.meta.url), "utf8");
 

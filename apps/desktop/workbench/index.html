@@ -48,6 +48,7 @@
 	<script type="module" src="./ui/markdown-syntax.mjs"></script>
 	<script src="./ui/markdown.js" defer></script>
 	<script src="./ui/management.js" defer></script>
+	<script src="./ui/settings-search.js" defer></script>
 	<script src="./ui/theme-settings.js" defer></script>
 	<script src="./ui/pdf-preview.js" defer></script>
 	<script src="./ui/native-panels.js" defer></script>
@@ -261,6 +262,11 @@
 			</div>
 			<nav class="sidebar-settings" id="sidebar-settings" data-region="settings-nav" aria-label="设置栏目" hidden>
 				<h2>设置</h2>
+				<div class="settings-search">
+					<svg class="icon" aria-hidden="true"><use href="#icon-search"/></svg>
+					<input id="settings-search" type="search" maxlength="60" placeholder="搜索设置" aria-label="搜索设置" autocomplete="off" spellcheck="false">
+				</div>
+				<div class="settings-search-results" id="settings-search-results" aria-label="设置搜索结果" hidden></div>
 			</nav>
 			<div class="sidebar-footer">
 				<section class="update-reminder" id="update-reminder" aria-labelledby="update-reminder-title" hidden>

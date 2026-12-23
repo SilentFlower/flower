@@ -769,6 +769,49 @@ describe("运行时子代理", () => {
 		expect(rejected?.role === "toolResult" && rejected.isError && plain(rejected)).toContain("不允许为子代理指定模型");
 	});
 
+	it("推理档位：宿主声明了档位才提供参数，按任务记在关联上交给宿主授权；名单外的经参数校验整批拒绝", async () => {
+		const host = fixture({
+			policy: { roles, thinking: ["low", "high"] },
+			parent: ({ context }) => {
+				const results = body(context).filter(({ role }) => role === "toolResult").length;
+				if (results === 0)
+					return toolCall("c-t1", SUBAGENT_TOOL_NAME, {
+						tasks: [
+							{ agent: "scout", task: "默认档位" },
+							{ agent: "scout", task: "高档", thinking: "high" },
+						],
+					});
+				if (results === 1) return toolCall("c-t2", SUBAGENT_TOOL_NAME, { agent: "scout", task: "超出", thinking: "max" });
+				return text("结束");
+			},
+			child: childEcho,
+		});
+		expect(await host.submit("选档位")).toMatchObject({ status: "succeeded" });
+		const parameters = (context: TranscriptContext) =>
+			(
+				getCurrentTools(context.messages).find(({ name }) => name === SUBAGENT_TOOL_NAME)?.parameters as {
+					properties: Record<string, unknown>;
+				}
+			).properties;
+		expect(parameters(host.parentCalls()[0]?.context as TranscriptContext).thinking).toMatchObject({
+			enum: ["low", "high"],
+		});
+		const byTask = Object.fromEntries(
+			host.childCalls().map(({ context, parent }) => [plain(body(context)[0]), parent?.thinking]),
+		);
+		expect(byTask).toEqual({ 默认档位: undefined, 高档: "high" });
+		const records = await host.client.listSubagents(session);
+		expect(records.map(({ link }) => link.thinking).sort()).toEqual(["high", undefined]);
+		// 名单外的档位：一个也不派出。
+		expect(host.childCalls()).toHaveLength(2);
+		const rejected = body(host.parentCalls().at(-1)?.context as TranscriptContext).at(-1);
+		expect(rejected?.role === "toolResult" && rejected.isError).toBe(true);
+
+		const plainHost = fixture({ policy: { roles }, parent: () => text("结束"), child: childEcho });
+		await plainHost.submit("没声明档位");
+		expect(parameters(plainHost.parentCalls()[0]?.context as TranscriptContext).thinking).toBeUndefined();
+	});
+
 	it("宿主执行器经 context.tools 取得子代理工具；未声明时不提供", async () => {
 		const seen: (readonly AgentTool[] | undefined)[] = [];
 		const execution = (scope: SessionScope): SessionGrant => ({

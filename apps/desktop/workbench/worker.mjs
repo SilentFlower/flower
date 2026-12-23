@@ -287,6 +287,8 @@ function subagentPolicy(scope, roles, settings) {
 		limits: { maxConcurrent: settings.maxConcurrent, timeoutSeconds: settings.timeoutMinutes * 60 },
 		report: true,
 		workflow: true,
+		// 主代理可按任务难易给子代理选推理档位，Main 按子代理所用模型支持的档位就近取用。
+		thinking: ["off", "low", "medium", "high"],
 	};
 }
 
@@ -733,6 +735,8 @@ function streamModel(model, context, options, session, owner, route = {}, memory
 			...(owner && { owner }),
 			...(route.ref && { modelRef: route.ref }),
 			...(route.offline && { offline: true }),
+			// 摘要请求不带档位（reasoningOff），只有子代理自己的对话按主代理选的档位。
+			...(route.thinking && options?.purpose !== "summary" && { thinking: route.thinking }),
 		});
 	}
 	return stream;
@@ -1095,6 +1099,7 @@ function init(frame) {
 			const route = {
 				...(choice && { ref: { serviceId: choice.serviceId, modelId: choice.modelId } }),
 				...(role?.scope.web === false && { offline: true }),
+				...(scope.parent?.thinking && { thinking: scope.parent.thinking }),
 			};
 			// 配置模型前仍允许读取本机历史，提交入口单独检查模型。
 			if (!model) {
@@ -1575,6 +1580,7 @@ function subagentRow(
 		endedAt,
 		result: result?.trim().slice(0, 240) ?? "",
 		failure: failure?.message,
+		...(link.thinking && { thinking: link.thinking }),
 		...(status === "queued" && after?.some(unsettled) && { waiting: true }),
 		...(reports?.length && {
 			reports: reports.slice(-3).map(({ kind, text, at }) => ({ kind, text: text.slice(0, 240), at })),

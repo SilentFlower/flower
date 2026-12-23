@@ -241,7 +241,8 @@ try {
 	assert.equal(await settled(third), "succeeded");
 	// (400 × 0.3 + 600 × 0.006 + 200 × 1.2) ÷ 100 万 × 3 次 ≈ $0.0011。
 	await until(async () => (await usageOf(third)).text === "3,600 tokens · $0.0011", "标题行没有显示美元费用");
-	fixture.faults.push(null, { status: 400 });
+	// 用 401 造失败：400 会被「服务商不认自带搜索字段时去掉字段重试一次」吸收（回环模型也带自带搜索），这一轮就不失败了。
+	fixture.faults.push(null, { status: 401, body: { error: { message: "invalid key" } } });
 	const failed = "读取后失败";
 	await send(failed);
 	assert.equal(await settled(failed), "failed");

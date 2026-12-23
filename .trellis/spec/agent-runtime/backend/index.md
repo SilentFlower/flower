@@ -36,4 +36,4 @@
 - 改 `RuntimeEvent`、`RequestRecord` 或运行控制前读 [Event Persistence](./event-persistence.md)；改压缩策略前读 [Context Compaction](./context-compaction.md)。
 - 改子代理或宿主接入子代理前读 [Subagents](./subagents.md)。
 - 新增字段一律可选或由运行时自行填写，宿主不提供时行为不变；不新增事件种类，除非同步更新 `test/dual-host.test.ts` 的事件序列断言并确认两个宿主都能处理。
-- 改完运行 `npm run build -w @flower-ai/agent-runtime`、`npm test -w @flower-ai/agent-runtime`、`npm test -w @flower-ai/flower-code-reviewer`、`npm test -w @flower-ai/flower-release-agent` 与 Desktop 的 `npm test`。
+- 改完运行 `npm run build -w @flower-ai/agent-runtime`，再按 [测试内存护栏](../../guides/test-memory-safety.md) 依次跑 agent-runtime、flower-code-reviewer、flower-release-agent 的 vitest 与 Desktop 的测试（在 WSL 一次一个测试进程、限堆、开跑前可用内存低于 4 GB 就停）。

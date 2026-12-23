@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isContextOverflow } from "@earendil-works/pi-ai";
 import { isFailureText } from "./model-failure.mjs";
+import { reasoningLevels } from "./model-library.mjs";
 
 const protocol = 1;
 
@@ -162,7 +163,7 @@ export function createRuntimeHost({
 	}
 
 	async function modelRequest(frame) {
-		const { id, context, maxTokens, reasoningOff, session, requestId, owner, modelRef, offline } = frame;
+		const { id, context, maxTokens, reasoningOff, session, requestId, owner, modelRef, offline, thinking } = frame;
 		if (streams.has(id)) return;
 		const controller = new AbortController();
 		streams.set(id, controller);
@@ -184,6 +185,8 @@ export function createRuntimeHost({
 				reasoningOff,
 				...(ref && { modelRef: ref }),
 				...(offline === true && { offline: true }),
+				// 主代理给子代理指定的推理档位，只认档位名，Main 按所用模型就近取档。
+				...(reasoningLevels.includes(thinking) && { thinking }),
 				signal: controller.signal,
 				purpose: reasoningOff ? "summary" : "chat",
 				onRetry: owned ? (info) => onRetry?.({ sessionId: session, requestId, ...info }) : undefined,

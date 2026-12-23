@@ -106,6 +106,31 @@ window.flowerUI = (() => {
 		return node;
 	}
 
+	// 「恢复默认」按钮在标记里只建一次，点击时调最近一次登记的恢复方法。
+	const resets = new WeakMap();
+
+	/**
+	 * 设置改过时在设置名后标「已自定义」并给「恢复默认」，没改过时移除；重复调用只更新显隐与恢复方法。
+	 * 各设置页的控件位置不同（行名、分组标题、独立的下拉标签），由调用方指定标记跟在哪个元素后面。
+	 * @param {HTMLElement} anchor 标记跟在它后面 @param {boolean} changed 是否不同于默认值
+	 * @param {() => void} reset 恢复默认：走该设置原有的保存路径写回默认值
+	 * @returns {void}
+	 */
+	function customized(anchor, changed, reset) {
+		let mark = anchor.nextElementSibling?.classList.contains("settings-custom") ? anchor.nextElementSibling : undefined;
+		if (!changed) {
+			mark?.remove();
+			return;
+		}
+		if (!mark) {
+			mark = element("span", "settings-custom");
+			const restore = button("恢复默认", () => resets.get(mark)?.(), "quiet settings-reset");
+			mark.append(element("span", "settings-custom-tag", "已自定义"), restore);
+			anchor.after(mark);
+		}
+		resets.set(mark, reset);
+	}
+
 	/** 更新状态反馈。@param {HTMLElement} node 状态区域 @param {string} text 内容 @param {string} tone 语气 @returns {void} */
 	function feedback(node, text, tone = "neutral") {
 		node.dataset.tone = tone;
@@ -171,5 +196,5 @@ window.flowerUI = (() => {
 		return root ? root.label + path.slice(match[0].length) : path;
 	}
 
-	return { element, button, icon, mark, heading, group, row, feedback, softScroll, toggle, rootLabel };
+	return { element, button, icon, mark, heading, group, row, customized, feedback, softScroll, toggle, rootLabel };
 })();

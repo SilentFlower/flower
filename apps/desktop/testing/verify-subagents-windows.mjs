@@ -37,7 +37,7 @@ const textOf = (message) =>
 const dispatch = {
 	前台: {
 		tasks: [
-			{ agent: "scout", task: "读取报价并汇总 A 公司合计与交付周期", title: "汇总 A 公司报价" },
+			{ agent: "scout", task: "读取报价并汇总 A 公司合计与交付周期", title: "汇总 A 公司报价", thinking: "high" },
 			{ agent: "reviewer", task: "核对 B 公司报价的单价与税率", title: "核对 B 公司单价" },
 		],
 	},
@@ -197,6 +197,9 @@ try {
 				.length === 2,
 	);
 	assert.deepEqual(await Promise.all(["汇总 A 公司报价", "核对 B 公司单价"].map(rowState)), ["运行中", "运行中"]);
+	// 主代理给子代理选的推理档位显示在卡片上，没选的不显示。
+	assert.equal(await row("汇总 A 公司报价").locator(".subagent-thinking").innerText(), "思考 高");
+	assert.equal(await row("核对 B 公司单价").locator(".subagent-thinking").isVisible(), false);
 	await shot("01-前台子代理运行中");
 	await task("请派两个子代理").getByText("两个子代理已完成", { exact: false }).waitFor();
 	await until(

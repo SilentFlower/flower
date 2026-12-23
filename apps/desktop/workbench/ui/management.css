@@ -132,6 +132,98 @@
 	color: var(--muted);
 }
 
+/* 设置搜索：输入时结果代替栏目导航；侧栏折叠时收起，导航照常。 */
+.settings-search {
+	display: flex;
+	flex: none;
+	align-items: center;
+	gap: 6px;
+	min-height: 32px;
+	margin: 0 0 6px;
+	padding-inline: 8px 3px;
+	border: 1px solid var(--line);
+	border-radius: var(--radius-m);
+	background: var(--surface);
+}
+
+.settings-search:focus-within {
+	border-color: var(--accent);
+}
+
+.settings-search > .icon {
+	flex: none;
+	width: 15px;
+	height: 15px;
+	color: var(--muted);
+}
+
+.settings-search input {
+	flex: 1;
+	min-width: 0;
+	border: 0;
+	outline: 0;
+	background: transparent;
+	color: var(--ink);
+	font: inherit;
+	font-size: var(--text-m);
+}
+
+.settings-search-results {
+	display: flex;
+	flex-direction: column;
+	gap: 1px;
+}
+
+.settings-search-results[hidden],
+.workbench:not([data-sidebar="collapsed"]) .sidebar-settings[data-searching] > :is([data-setting], hr),
+.workbench[data-sidebar="collapsed"] .sidebar-settings :is(.settings-search, .settings-search-results) {
+	display: none;
+}
+
+.settings-search-empty {
+	margin: 6px 9px;
+	color: var(--muted);
+	font-size: var(--text-s);
+}
+
+/* 搜索打开的设置项短暂高亮。 */
+:is(.settings-row, .settings-group, .settings-field, .web-search-form) {
+	transition:
+		background var(--motion-normal) ease,
+		box-shadow var(--motion-normal) ease;
+}
+
+:is(.settings-row, .settings-group, .settings-field, .web-search-form)[data-located] {
+	border-radius: var(--radius-m);
+	background: var(--accent-tint);
+	box-shadow: 0 0 0 6px var(--accent-tint);
+}
+
+/* 设置改过时跟在设置名后的「已自定义」与「恢复默认」（foundation.js customized）。 */
+.settings-custom {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	justify-self: start;
+	font-size: var(--text-xs);
+	font-weight: 400;
+}
+
+.settings-custom-tag {
+	padding: 0 6px;
+	border-radius: var(--radius-full);
+	background: var(--accent-tint);
+	color: var(--accent);
+	line-height: 18px;
+}
+
+.button.settings-reset {
+	min-height: var(--control-s);
+	padding: 0 6px;
+	color: var(--accent);
+	font-size: var(--text-xs);
+}
+
 .sidebar-settings hr {
 	width: calc(100% - 18px);
 	margin: 6px 9px;

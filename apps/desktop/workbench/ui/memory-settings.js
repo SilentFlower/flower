@@ -7,7 +7,7 @@
 	 * @returns 记忆变化时的刷新入口
 	 */
 	function createMemorySettings(host, { confirm }) {
-		const { element, button, feedback, toggle } = window.flowerUI;
+		const { element, button, customized, feedback, toggle } = window.flowerUI;
 		const management = window.flowerManagement;
 		const by = (id) => document.getElementById(id);
 		const pane = by("memory-settings");
@@ -226,6 +226,16 @@
 				profileSnapshot = profileFields();
 			}
 			autoLearn.setAttribute("aria-checked", String(page.autoLearn));
+			// 默认：使用记忆、自动归纳都开，摘要跟随当前模型。
+			customized(by("memory-use-title"), !page.enabled, () =>
+				change(() => host.setMemoryEnabled(true), "已恢复默认，记忆已开启。"),
+			);
+			customized(by("memory-auto-label"), !page.autoLearn, () =>
+				change(() => host.setMemoryAutoLearn(true), "已恢复默认，之后整理摘要时会顺带归纳偏好。"),
+			);
+			customized(by("memory-model").parentElement, Boolean(page.model), () =>
+				change(() => host.setMemoryModel(null), "已恢复默认，摘要跟随当前模型整理。"),
+			);
 			renderBackfill();
 			renderGroups();
 			if (page.unavailable) feedback(status, page.unavailable, "error");

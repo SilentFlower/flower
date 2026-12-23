@@ -1,4 +1,3 @@
-import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import test from "node:test";
 import { runInNewContext } from "node:vm";
@@ -6,6 +5,7 @@ import hljs from "@highlightjs/cdn-assets/highlight.min.js";
 import { parseHTML } from "linkedom";
 import * as marked from "marked";
 import * as flowerMarkdownSyntax from "../workbench/ui/markdown-syntax.mjs";
+import assert from "./dom-assert.mjs";
 
 const workbench = new URL("../workbench/", import.meta.url);
 const read = (path) => readFileSync(new URL(path, workbench), "utf8");
@@ -232,7 +232,18 @@ function workbenchPage(extra = {}) {
 	// linkedom 不认 :popover-open，测试里没有打开的弹层。
 	const query = document.querySelectorAll.bind(document);
 	document.querySelectorAll = (selector) => (selector === ":popover-open" ? [] : query(selector));
-	const scope = { window, document, CustomEvent: window.CustomEvent, Event: window.Event, console };
+	const scope = {
+		window,
+		document,
+		CustomEvent: window.CustomEvent,
+		Event: window.Event,
+		Node: window.Node,
+		console,
+		setTimeout,
+		clearTimeout,
+		// 不排版的页面里按「减少动效」处理。
+		matchMedia: () => ({ matches: true }),
+	};
 	for (const path of [
 		"ui/foundation.js",
 		"ui/kernel/plugins.js",
@@ -240,6 +251,7 @@ function workbenchPage(extra = {}) {
 		"ui/kernel/slots.js",
 		"ui/kernel/views.js",
 		...builtins.map((id) => `ui/plugins/${id}/plugin.js`),
+		...(extra.scripts ?? []),
 	])
 		runInNewContext(read(path), scope);
 	const { flowerPlugins: plugins, flowerUI } = window;
@@ -301,7 +313,7 @@ test("设置导航、整页与侧栏入口由登记生成：顺序、分组、�
 	assert.equal(row("models").querySelector(".switch").disabled, true);
 	assert.match(row("models").textContent, /基础功能/);
 	assert.equal(await plugins.setEnabled("usage", false), true);
-	assert.equal(document.getElementById("settings-usage"), null);
+	assert.ok(!document.getElementById("settings-usage"));
 	assert.equal(await management.show("usage"), false);
 	// 页面元素留在原处并隐藏，旧模块按 ID 写入不出错。
 	assert.equal(document.getElementById("usage-settings").hidden, true);
@@ -310,6 +322,103 @@ test("设置导航、整页与侧栏入口由登记生成：顺序、分组、�
 	assert.equal(await plugins.setEnabled("usage", true), true);
 	assert.equal(nav()[1], "usage");
 	assert.equal(await management.show("usage"), true);
+});
+
+test("设置搜索：按设置项名称与说明找到所在页，只收录看得见的项；外部插件页只按页面名；打开后滚到该项并高亮；Esc 只清空搜索", async () => {
+	const { window, document, plugins, management } = workbenchPage({ scripts: ["ui/settings-search.js"] });
+	// linkedom 不排版：页内被 hidden 的元素算看不见，其余算看得见。
+	window.HTMLElement.prototype.getClientRects = function () {
+		return this.isConnected && !this.closest("[hidden]") ? [{}] : [];
+	};
+	const scrolled = [];
+	window.HTMLElement.prototype.scrollIntoView = function () {
+		scrolled.push(this);
+	};
+	const input = document.getElementById("settings-search");
+	const results = document.getElementById("settings-search-results");
+	const nav = document.getElementById("sidebar-settings");
+	const search = (value) => {
+		input.dispatchEvent(new window.Event("focus"));
+		input.value = value;
+		input.dispatchEvent(new window.Event("input"));
+		return [...results.querySelectorAll(".button")].map((node) => node.textContent);
+	};
+	// 模型页总览由 renderer.js 显示；正在编辑服务商时总览隐藏，里面的项搜不到（点了也定位不到）。
+	const overview = document.getElementById("model-overview");
+	assert.equal(overview.hidden, true);
+	assert.ok(!search("压缩").includes("模型与服务商 › 自动压缩"));
+	overview.hidden = false;
+	assert.ok(search("压缩").includes("模型与服务商 › 自动压缩"));
+	assert.equal(nav.hasAttribute("data-searching"), true);
+	assert.equal(results.hidden, false);
+	assert.ok(!results.querySelector("[data-setting]"), "结果不带栏目标记，设置导航的栏目数不变");
+	// 说明里的字也能找到；分组标题与独立的下拉标签也收录。
+	assert.ok(search("摘要").some((text) => text === "记忆 › 整理摘要用的模型"));
+	assert.ok(search("网络代理").includes("诊断 › 网络代理"));
+	// 按条件隐藏的字段不收：代理为跟随系统时地址行是 hidden。
+	assert.deepEqual(search("HTTP 代理地址"), []);
+	assert.equal(results.textContent, "没有找到相关设置");
+	// 页面名匹配页面本身，排在该页的设置项之前。
+	assert.deepEqual(search("诊断").slice(0, 2), ["诊断", "诊断 › 导出诊断文件"]);
+	// 外部插件的设置页登记时就生成了设置行，也只按页面名查找。
+	await plugins.external({
+		id: "qa-outside",
+		name: "外部插件",
+		version: "1.0.0",
+		load: async () => (ctx) =>
+			ctx.settings.add({
+				id: "qa-outside",
+				title: "外部设置",
+				group: "main",
+				mount(pane) {
+					const row = ctx.components.element("div", "settings-row");
+					row.append(ctx.components.element("span", "settings-row-name", "外部的开关"));
+					pane.append(row);
+					return {};
+				},
+			}),
+	});
+	const outside = search("外部");
+	assert.equal(outside[0], "外部设置");
+	assert.ok(!outside.some((text) => text.includes("外部的开关")));
+
+	search("自动压缩");
+	[...results.querySelectorAll(".button")].find((node) => node.textContent === "模型与服务商 › 自动压缩").click();
+	await new Promise((resolve) => setImmediate(resolve));
+	assert.equal(management.current(), "models");
+	const row = document.getElementById("compaction-auto-label").closest(".settings-row");
+	assert.ok(scrolled.length === 1 && scrolled[0] === row);
+	assert.equal(row.hasAttribute("data-located"), true);
+
+	// linkedom 没有 KeyboardEvent：普通事件补上按键。
+	// 焦点在结果上按 Esc 同样只清空搜索，不触发管理页的 Esc 返回工作台。
+	search("自动压缩");
+	const pressed = Object.assign(new window.Event("keydown", { bubbles: true, cancelable: true }), { key: "Escape" });
+	results.querySelector(".button").dispatchEvent(pressed);
+	assert.equal(pressed.defaultPrevented, true);
+	assert.equal(management.current(), "models");
+	assert.equal(input.value, "");
+	assert.equal(results.hidden, true);
+	assert.equal(nav.hasAttribute("data-searching"), false);
+});
+
+test("已自定义：改过时在设置名后标记并可恢复默认，重复调用只换恢复方法，改回默认时移除", () => {
+	const { window, document } = parseHTML("<div><span id=name>自动压缩</span><span id=hint>说明</span></div>");
+	runInNewContext(read("ui/foundation.js"), { window, document });
+	const { customized } = window.flowerUI;
+	const name = document.getElementById("name");
+	const calls = [];
+	customized(name, true, () => calls.push("一"));
+	customized(name, true, () => calls.push("二"));
+	const marks = document.querySelectorAll(".settings-custom");
+	assert.equal(marks.length, 1);
+	assert.ok(name.nextElementSibling === marks[0]);
+	assert.equal(marks[0].querySelector(".settings-custom-tag").textContent, "已自定义");
+	marks[0].querySelector(".settings-reset").click();
+	assert.deepEqual(calls, ["二"]);
+	customized(name, false, () => {});
+	assert.ok(!document.querySelector(".settings-custom"));
+	assert.equal(name.nextElementSibling.id, "hint");
 });
 
 test("挂载或销毁出错时登记清理干净；离开确认期间目标页面被停用时留在原页", async () => {
@@ -329,7 +438,7 @@ test("挂载或销毁出错时登记清理干净；离开确认期间目标页�
 			}),
 	});
 	assert.equal(containers(), before);
-	assert.equal(document.querySelector('[data-setting="qa-mount"]'), null);
+	assert.ok(!document.querySelector('[data-setting="qa-mount"]'));
 	plugins.define({
 		id: "qa-dispose",
 		name: "销毁失败",
@@ -354,7 +463,7 @@ test("挂载或销毁出错时登记清理干净；离开确认期间目标页�
 	assert.match(plugins.list().find(({ id }) => id === "qa-clash").error, /重名/);
 	assert.equal(document.querySelectorAll("#sidebar-toggle").length, 1);
 	assert.equal(await plugins.setEnabled("qa-dispose", false), true);
-	assert.equal(document.querySelector('[data-setting="qa-dispose"]'), null);
+	assert.ok(!document.querySelector('[data-setting="qa-dispose"]'));
 	assert.equal(containers(), before);
 
 	// 当前页有未保存的修改，切去「用量」的确认框还开着时「用量」被停用：确认后留在原页，管理页照常可离开。
@@ -422,7 +531,7 @@ test("输入框按钮、「+」菜单条目与悬浮层：按顺序插在内置�
 	return plugins.setEnabled("qa-composer", false).then((done) => {
 		assert.equal(done, true);
 		assert.equal(document.querySelectorAll('[data-plugin="true"]').length, 0, "按钮、条目与分隔线都移除");
-		assert.equal(document.querySelector(".qa-badge"), null);
+		assert.ok(!document.querySelector(".qa-badge"));
 	});
 });
 
@@ -529,12 +638,12 @@ test("输入框编排：零件放进插件版式且始终在输入框里，没�
 	assert.equal(await plugins.setEnabled("qa-compact", false), true);
 	assert.equal(composer.querySelector(".composer-layout").dataset.plugin, "qa-stacked");
 	assert.equal(await plugins.setEnabled("qa-stacked", false), true);
-	assert.equal(composer.querySelector(".composer-layout"), null);
+	assert.ok(!composer.querySelector(".composer-layout"));
 	assert.deepEqual(order(), before.composer);
 	assert.deepEqual(ids(composer.querySelector(".composer-start")), withButtons.start);
 	assert.deepEqual(ids(composer.querySelector(".composer-end")), withButtons.end);
 	// 群聊输入框不受影响。
-	assert.equal(document.querySelector(".group-composer .composer-layout"), null);
+	assert.ok(!document.querySelector(".group-composer .composer-layout"));
 
 	// 插件往零件里塞了自己的东西（按钮组里加说明、输入区里加提示）：注销与抛错后都清掉，零件仍完整。
 	const extras = () => composer.querySelectorAll(".qa-extra").length;
@@ -642,7 +751,7 @@ test("视图替换：首页建议由内置插件提供（4 条、换一批、点
 	assert.equal(second.length, 4);
 	assert.equal(second.filter((text) => first.includes(text)).length, 0);
 	// 没有可用模型：上方显示连接卡片，按钮去模型设置；这一批建议不变。
-	assert.equal(home.querySelector(".home-connect"), null);
+	assert.ok(!home.querySelector(".home-connect"));
 	window.flowerViews.refresh("home", { connected: false });
 	home.querySelector(".home-connect .button").click();
 	assert.deepEqual(opened, ["models"]);
@@ -685,7 +794,7 @@ test("视图替换：首页建议由内置插件提供（4 条、换一批、点
 	assert.match(plugins.list().find(({ id }) => id === "qa-login").error, /没有可替换的视图「login」/);
 	assert.equal(await plugins.setEnabled("qa-views", false), true);
 	assert.equal(empty.dataset.viewReplaced, undefined);
-	assert.equal(empty.querySelector(".view-replacement"), null);
+	assert.ok(!empty.querySelector(".view-replacement"));
 	assert.deepEqual(cards(), second);
 
 	// 不再显示：停用首页建议插件，提示里可以撤销。
@@ -816,11 +925,11 @@ test("视图替换：会话行内容与消息头署名逐项替换；行本身�
 
 	assert.equal(await plugins.setEnabled("qa-rows", false), true);
 	assert.equal(row().dataset.viewReplaced, undefined);
-	assert.equal(row().querySelector(".qa-row"), null);
+	assert.ok(!row().querySelector(".qa-row"));
 	// 没再更新的时间线也由登记变化直接重画，露出的是最新的内置署名。
 	assert.equal(mainSignature().dataset.viewReplaced, undefined);
 	assert.equal(mainSignature().querySelector("h2").textContent, "大助手");
-	assert.equal(sideRoot.querySelector(".message-author .qa-author"), null);
+	assert.ok(!sideRoot.querySelector(".message-author .qa-author"));
 	assert.equal(sideRoot.querySelector(".message-author h2").textContent, "Flower");
 });
 
@@ -945,8 +1054,8 @@ test("回复扩展：插件按钮只加在主会话回复的操作条里、排�
 	const body = () => document.querySelector('#timeline [data-part="message-body"]');
 	assert.equal(body().querySelector('[data-part="message-block"] .qa-chart').textContent, "图表 1,2 生成中");
 	// 侧边追问（没开启扩展）：没有插件按钮，代码块照常显示。
-	assert.equal(sideRoot.querySelector('[data-part="message-action"]'), null);
-	assert.equal(sideRoot.querySelector("[data-block]"), null);
+	assert.ok(!sideRoot.querySelector('[data-part="message-action"]'));
+	assert.ok(!sideRoot.querySelector("[data-block]"));
 	assert.ok(sideRoot.querySelector(".code-block"));
 
 	// 流式输出的逐帧更新不重新判断 when；状态变了才判断。
@@ -974,7 +1083,7 @@ test("回复扩展：插件按钮只加在主会话回复的操作条里、排�
 	assert.equal(await plugins.setEnabled("qa-reply", false), true);
 	await settled();
 	assert.deepEqual(shown(), []);
-	assert.equal(body().querySelector("[data-block]"), null);
+	assert.ok(!body().querySelector("[data-block]"));
 	assert.ok(body().querySelector(".code-block"));
 	// 同一 id 不能重复登记、代码块语言要合格：登记失败时整个插件回滚。
 	plugins.define({
@@ -1165,14 +1274,14 @@ test("消息编排：零件放进插件版式且留在提问与回复容器里�
 	await settled();
 	assert.ok(reply("r1").querySelector('.message-layout[data-plugin="qa-second"] .qa-second'));
 	assert.ok(reply("r3").querySelector('.message-layout[data-plugin="qa-layout"] .qa-card'));
-	assert.equal(reply("r3").querySelector(".qa-residue"), null);
+	assert.ok(!reply("r3").querySelector(".qa-residue"));
 	assert.match(warnings.join("\n"), /插件「qa-second」的消息编排出错，第 r3 轮的回复不用它/);
 	// 它没给提问编排：提问仍用前一个。
 	assert.ok(prompt("r1").querySelector(".qa-ask"));
 	assert.equal(await plugins.setEnabled("qa-second", false), true);
 	await settled();
 	assert.ok(reply("r1").querySelector(".qa-card"));
-	assert.equal(document.querySelector("#timeline .qa-residue"), null);
+	assert.ok(!document.querySelector("#timeline .qa-residue"));
 	// 全部注销：内置结构与没开扩展的一致，插件按钮仍在按钮组最前；侧边追问从未受影响。
 	assert.equal(await plugins.setEnabled("qa-layout", false), true);
 	await settled();
@@ -1180,7 +1289,7 @@ test("消息编排：零件放进插件版式且留在提问与回复容器里�
 	assert.deepEqual(outline(turn("r1")), builtIn());
 	assert.equal(reply("r1").classList.contains("message-arranged"), false);
 	assert.equal(reply("r1").querySelector(".message-buttons").firstElementChild.dataset.id, "qa-mark");
-	assert.equal(document.querySelector(".message-layout, .message-stash"), null);
+	assert.ok(!document.querySelector(".message-layout, .message-stash"));
 
 	// 编排须同步：async 函数登记即失败；同步函数里调了异步代码的，这一编排停用，异步部分结束后零件收回内置版式。
 	plugins.define({ id: "qa-async", name: "异步", apply: (ctx) => ctx.messages.layout({ reply: async () => null }) });
@@ -1210,7 +1319,7 @@ test("消息编排：零件放进插件版式且留在提问与回复容器里�
 	assert.equal(holder.children.length, 0);
 	assert.ok(reply("r1").querySelector(':scope > [data-part="message-content"]'));
 	assert.deepEqual(outline(turn("r1")), builtIn());
-	assert.equal(sideRoot.querySelector(".message-layout"), null);
+	assert.ok(!sideRoot.querySelector(".message-layout"));
 });
 
 test("分享勾选：消息编排没放勾选框时，它带着勾选进了隐藏容器，不计入导出", async () => {
@@ -1296,11 +1405,11 @@ test("公共部件：标题区、设置分组与设置行与内置设置页同�
 	assert.equal(section.node.querySelector(".settings-group-head h3").textContent, "常规");
 	const [first, second] = section.rows.children;
 	assert.equal(first.dataset.part, "settings-row");
-	assert.equal(first.querySelector(".settings-row-hint > .hello-state"), state);
+	assert.ok(first.querySelector(".settings-row-hint > .hello-state") === state);
 	assert.equal(first.querySelector(".settings-row-control > .button").textContent, "改");
 	// 文字一律当纯文本；没给提示时不放提示。
 	assert.equal(second.querySelector(".settings-row-name").textContent, "<b>不是标签</b>");
-	assert.equal(second.querySelector(".settings-row-hint"), null);
+	assert.ok(!second.querySelector(".settings-row-hint"));
 });
 
 test("四边区域：按边与顺序放进固定容器并写入厚度，窄窗按扣除左右区域后的宽度判定；先渲染后挂载，注销复原不受插件清理出错影响", async () => {

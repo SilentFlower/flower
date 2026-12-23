@@ -51,5 +51,5 @@
 
 - `npm run build`、`npm run typecheck`
 - `npx biome check apps/release-agent`
-- `npm run test --workspace @flower-ai/flower-release-agent`
+- `npm run test --workspace @flower-ai/flower-release-agent -- --no-file-parallelism`，带 `NODE_OPTIONS=--max-old-space-size=1024`，开跑前按 [测试内存护栏](../../guides/test-memory-safety.md) 看可用内存
 - 改动 Dockerfile 时从仓库根构建镜像,并确认 `serve` 缺凭据时启动即退出

@@ -7,7 +7,7 @@
 	 * @returns {void}
 	 */
 	function createDiagnostics(host) {
-		const { element, feedback } = window.flowerUI;
+		const { customized, element, feedback } = window.flowerUI;
 		const by = (id) => document.getElementById(id);
 		const pane = by("diagnostics-settings");
 		const form = by("proxy-form");
@@ -30,6 +30,14 @@
 			syncAddress();
 		}
 
+		/** 实际生效的不是「跟随系统」（默认）时标「已自定义」，恢复默认即切回跟随系统并保存。@returns {void} */
+		function markProxy() {
+			customized(by("proxy-mode-title"), savedMode !== "system", () => {
+				pick("system");
+				void saveProxy();
+			});
+		}
+
 		async function saveProxy() {
 			const next = mode();
 			try {
@@ -37,6 +45,7 @@
 				savedMode = saved.mode ?? next;
 				savedUrl = saved.url ?? "";
 				by("proxy-url").value = savedUrl;
+				markProxy();
 				feedback(proxyStatus, "已保存，新发起的请求按此设置连接。");
 			} catch (error) {
 				// 即改即存失败时选项回到实际生效的方式；手动地址保存失败则留在地址行里修改。
@@ -63,6 +72,7 @@
 			savedUrl = info.proxy.url ?? "";
 			by("proxy-url").value = savedUrl;
 			pick(savedMode);
+			markProxy();
 		}
 
 		/**

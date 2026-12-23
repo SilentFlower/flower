@@ -76,11 +76,13 @@ window.flowerSubagents = (() => {
 		const open = button("", (event) => actions.open(row.childId, event.currentTarget), "quiet subagent-open");
 		open.append(badge, name);
 		const mode = element("span", "subagent-mode", "后台");
+		// 主代理派发时选的推理档位，与「后台」标签同样式。
+		const thinking = element("span", "subagent-thinking");
 		const meta = element("span", "subagent-meta");
 		const stop = button("", () => void halt(), "quiet subagent-stop");
 		stop.title = "停止";
 		stop.append(icon("stop"));
-		head.append(mark, open, mode, meta, stop);
+		head.append(mark, open, mode, thinking, meta, stop);
 		const detail = element("p", "subagent-detail");
 		// 中途汇报：最近几条进度与提问，提问另行标出。
 		const reports = element("ul", "subagent-reports");
@@ -117,6 +119,8 @@ window.flowerSubagents = (() => {
 				stop.setAttribute("aria-label", `停止${label}`);
 				stop.hidden = !live.has(row.status);
 				mode.hidden = row.mode !== "background";
+				thinking.hidden = !row.thinking;
+				if (row.thinking) thinking.textContent = `思考 ${actions.effortName?.(row.thinking) ?? row.thinking}`;
 				const state = row.waiting ? "等待前置步骤" : (states[row.status] ?? row.status);
 				// 结束的子代理可能续跑过，创建到结束的间隔不等于运行时长，只有运行中才计时。
 				if (row.status === "running") {
@@ -146,7 +150,7 @@ window.flowerSubagents = (() => {
 
 	/**
 	 * 父回复内的子代理卡片与回复头的带入标签。只显示本轮派发的子代理；派生会话没有记录时不显示卡片。
-	 * @param {object} actions rows 当前会话的子代理、progress 运行中的步骤、startedAt 本轮开始时刻、open 打开右栏记录、control 提交控制
+	 * @param {object} actions rows 当前会话的子代理、progress 运行中的步骤、startedAt 本轮开始时刻、open 打开右栏记录、control 提交控制、effortName 推理档位的名称
 	 * @returns {{node: HTMLElement, delivered: HTMLElement, update(record: object): void}} 卡片与标签
 	 */
 	function card(actions) {

@@ -10,6 +10,7 @@
 |-------|---------|-------------|
 | [Debugging LLM Integration](./debugging-llm-integration.md) | LLM 网关接入"streaming 错误"类问题的决策树(先 curl 网关再怀疑 SDK 配置) | 接入新 LLM 网关时拿到 parser 错误 / 空响应 / 404 |
 | [GitLab REST Debugging](./gitlab-rest-debugging.md) | 用环境变量 token 查询 MR、评论、diff、pipeline 的排查清单 | 用户给 GitLab 链接并授权使用环境变量 token 时 |
+| [测试内存护栏](./test-memory-safety.md) | 在 WSL 跑测试一次一个进程、限堆、短超时，开跑前可用内存低于 4 GB 就停 | 跑任何单测、vitest、变异检查，或让红队、子代理代跑测试前 |
 
 ---
 

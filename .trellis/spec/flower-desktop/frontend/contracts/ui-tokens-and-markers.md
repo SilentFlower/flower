@@ -23,6 +23,7 @@ flowerUI.button(text, click, "quiet danger") // variant 里的 danger 不作类�
 - 组件变量要真能调动：内边距不能把变量撑住（会话行上下只留 2px，行高由 `--session-row-height` 决定）；打了公开标记的元素，内核样式不用 ID 选择器，否则皮肤样式表压不过。
 - 样式表不写死颜色、18px 以下字号、4/6/8/12px 与药丸圆角：一律用变量（推理花瓣装饰、PDF 白纸、`code-highlight.css` 与两个独立内嵌页除外）。间距不变量化，疏密靠组件变量（会话行、菜单条目、控件高度）。
 - 按钮类控件高度只用三档 `--control-*`；整行、头像、输入框与工具条不套这三档。
+- 入场动效统一在 `components.css` 末尾（弹窗与遮罩、带 `[popover]` 的菜单与选择框、`.management-pane`、`#workspace-panel` 的子元素）：只改透明度与缩放、关闭立即消失（原生视图按元素位置定位并在弹层关闭时立即恢复）；新增弹层沿用，不另写位移进出。
 - 危险操作只认 `data-tone="danger"`：实心确认按钮是 `.primary[data-tone="danger"]`，其余按钮与菜单项只改文字色。不再新增 `danger-*` 类名。
 - 弹出菜单容器一律带 `data-region="menu"`，外框与条目尺寸只由 `components.css` 的统一规则和 `--menu-*` 决定；各菜单只写自己的定位、宽度与条目内部排布。多行条目（如 Git 仓库）可保留更高的最小高度并注明。新菜单若写在 `index.html` 之外（如 `flowerSelect`），生成时设 `dataset.region = "menu"`。
 - 标记打在语义对应的元素上：消息带 `data-role="user|assistant"`，轮次带 `data-status`（回复状态），输入框按钮与右栏页签带 `data-id`。消息操作按钮在消息头的按钮组 `message-buttons` 里（`display: contents`，右对齐依赖组内兄弟选择器），插件的回复按钮插在内置按钮之前，标 `message-action`；正文组 `message-content`、步骤组 `message-steps` 同样不参与排版；插件渲染的代码块外壳是 `message-block`。署名外壳是 `message-author`、状态是 `message-status`，插话后的每段回复也是 `message-body`。

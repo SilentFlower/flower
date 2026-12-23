@@ -1279,3 +1279,30 @@ li[data-state="thought"] > .step-group[open] > summary .step-what {
 		flex: 1 0 100%;
 	}
 }
+
+/* 统一的入场动效：弹窗与遮罩、菜单与输入框的权限、联网选择框、设置与管理页、右栏内容打开时淡入（弹窗另有轻微放大）。
+   只改透明度与缩放，不改位置：右栏里的原生浏览器视图按元素位置定位，位移动画会让它错位。
+   关闭时立即消失：原生视图（终端、浏览器）在弹层关闭的同时恢复，淡出会被它盖住，脚本与验收也不会看到残留。
+   模型选择弹层有自己的进出过渡。时长取 --motion-*，「减少动效」时为 0。 */
+dialog[open] {
+	animation: motion-surface-in var(--motion-fast) ease-out;
+}
+dialog[open]::backdrop {
+	animation: motion-fade-in var(--motion-fast) ease-out;
+}
+:is([data-region="menu"], .write-mode-picker)[popover]:popover-open,
+.management-pane:not([hidden]),
+#workspace-panel:not([hidden]) > * {
+	animation: motion-fade-in var(--motion-fast) ease-out;
+}
+@keyframes motion-fade-in {
+	from {
+		opacity: 0;
+	}
+}
+@keyframes motion-surface-in {
+	from {
+		opacity: 0;
+		scale: 0.98;
+	}
+}

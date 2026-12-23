@@ -60,7 +60,8 @@
 }
 
 .subagent-role,
-.subagent-mode {
+.subagent-mode,
+.subagent-thinking {
 	flex-shrink: 0;
 	padding: 1px 6px;
 	border-radius: var(--radius-full);
@@ -73,7 +74,8 @@
 	color: var(--accent);
 }
 
-.subagent-mode {
+.subagent-mode,
+.subagent-thinking {
 	border: 1px solid var(--line);
 	color: var(--muted);
 }
@@ -199,6 +201,7 @@
 }
 
 .subagent-mode[hidden],
+.subagent-thinking[hidden],
 .subagent-detail[hidden],
 .subagent-reports[hidden],
 .subagent-card[hidden],

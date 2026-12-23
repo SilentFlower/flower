@@ -413,9 +413,17 @@ test("模型列表只接纳精确模型声明，手动覆盖和禁用优先", as
 		safeStorage,
 	);
 	assert.deepEqual(publicService(service(), catalog).available, ["low", "max"]);
+	// 主代理给子代理指定档位时就近取用：在内原样，最近的一档，一样近时取低的。
+	assert.equal(runtimeSelection(service(), catalog, "max").reasoning, "max");
+	assert.equal(runtimeSelection(service(), catalog, "xhigh").reasoning, "max");
+	assert.equal(runtimeSelection(service(), catalog, "high").reasoning, "low");
 	library = updateService(library, { baseUrl, modelId: id, capability: { mode: "none" } }, safeStorage);
 	assert.deepEqual(publicService(service(), catalog).available, []);
 	assert.equal(runtimeSelection(service(), catalog).model.reasoning, false);
+	// 不支持推理的模型指定了档位也不带。
+	const unsupported = runtimeSelection(service(), catalog, "high");
+	assert.equal(unsupported.model.reasoning, false);
+	assert.equal(unsupported.reasoning, undefined);
 });
 
 test("同一服务重启恢复已保存模型的声明，换 Key 或地址后重新确认", async (t) => {

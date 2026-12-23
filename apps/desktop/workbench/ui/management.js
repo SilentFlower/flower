@@ -250,10 +250,12 @@
 		};
 	}
 
-	window.flowerPlugins.registry("settings", (item) => {
+	window.flowerPlugins.registry("settings", (item, plugin) => {
 		const page = addPage("settings", item, settings.querySelector(".settings-content"));
 		const button = navButton(String(item.title || item.id), item.icon ?? "settings");
 		button.dataset.setting = item.id;
+		// 外部插件的设置页：设置搜索只按页面名查找，不收录页内内容。
+		if (plugin?.external) button.dataset.external = "";
 		// 沿用 settings-<id> 的 ID；页面里已有同名元素（如模型列表 settings-models）时不设。
 		if (!by(`settings-${item.id}`)) button.id = `settings-${item.id}`;
 		button.setAttribute("aria-controls", page.pane.id);

@@ -21,7 +21,9 @@ import {
 import { nativeSearch, webSearchModes } from "./native-search.mjs";
 import { readJson, storageKey, writeJson } from "./storage.mjs";
 
-const levels = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+/** 推理档位全集，按从低到高排列。 */
+export const reasoningLevels = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+const levels = reasoningLevels;
 const modes = new Set(["auto", "none", "standard"]);
 const catalogModels = [anthropicProvider, deepseekProvider, openaiProvider].flatMap((provider) =>
 	provider().getModels(),
@@ -258,12 +260,26 @@ function capability(service, model, catalog) {
 	return recommendation(service, model?.id, catalog);
 }
 
-function selection(service, catalog) {
+/**
+ * 模型支持的档位里离 wanted 最近的一档：在内原样；否则按档位顺序取距离最近的，一样近时取低的。
+ * @param {string[]} available 模型支持的档位（按档位顺序） @param {string} wanted 想要的档位
+ * @returns {string|undefined} 取用的档位，模型不支持推理时为 undefined
+ */
+function nearestEffort(available, wanted) {
+	if (!available.length || available.includes(wanted)) return available.length ? wanted : undefined;
+	const target = levels.indexOf(wanted);
+	return available.reduce((best, level) =>
+		Math.abs(levels.indexOf(level) - target) < Math.abs(levels.indexOf(best) - target) ? level : best,
+	);
+}
+
+function selection(service, catalog, wanted) {
 	const entry = service.models.find(({ id }) => id === service.modelId);
 	const result = capability(service, entry, catalog);
 	const available = result.levels ?? [];
-	// 未选过或已失效的档位落到最左档：能关闭思考时为关闭，否则为最低档。
-	const effort = available.includes(entry?.effort) ? entry.effort : (available[0] ?? "default");
+	// 指定了档位（主代理给子代理选的）就近取用；否则用模型条目存的档位，未选过或已失效的落到最左档：能关闭思考时为关闭，否则为最低档。
+	const preferred = wanted ? nearestEffort(available, wanted) : entry?.effort;
+	const effort = available.includes(preferred) ? preferred : (available[0] ?? "default");
 	return { ...result, available, effort };
 }
 
@@ -438,11 +454,16 @@ export function setModelEffort(library, effort, catalog) {
 	return replaceService(library, { ...service, models });
 }
 
-/** 生成 pi 描述与当前发送所需的推理策略。@param {object} service 主进程服务 @param {Map} catalog 服务声明 @returns {object} 非敏感模型及强度 */
-export function runtimeSelection(service, catalog) {
+/**
+ * 生成 pi 描述与当前发送所需的推理策略。
+ * @param {object} service 主进程服务 @param {Map} catalog 服务声明
+ * @param {string} [wanted] 本次请求指定的档位（如主代理给子代理选的），按模型支持的档位就近取用；缺省用模型条目存的档位
+ * @returns {object} 非敏感模型及强度
+ */
+export function runtimeSelection(service, catalog, wanted) {
 	const model = describeModel(service);
 	if (!model) return {};
-	const { available, format, off, effort, native } = selection(service, catalog);
+	const { available, format, off, effort, native } = selection(service, catalog, wanted);
 	const entry = native ?? nativeModel(service, model.id);
 	// 未收录的兼容网关由服务端协商图片输入；已知纯文本模型在发送前提示。
 	model.input = entry?.input ?? inputKinds.get(catalogModelId(model.id)) ?? ["text", "image"];

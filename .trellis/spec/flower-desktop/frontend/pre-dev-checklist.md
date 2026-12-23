@@ -22,11 +22,12 @@
 - 新增 preload 接口要在 `preload.cjs` 与 `main.mjs` 的 `handle` 两侧同时出现，处理器先校验会话为当前选中会话、路径经 `workspace.mjs` 的 `locate` 校验。
 - preload 读取的 Node 全局（现有 `process.platform`）要同时补进以 `runInNewContext` 加载真实 preload 的两个上下文：`testing/desktop-harness.mjs` 与 `testing/workspace-panel.test.mjs`，否则加载即抛 `ReferenceError`。需要让某次 Main→工作进程调用失败时，用 harness 的 `desktop.failNextWorkerCall(frame => 错误文字)`（一次性，帧不送达、Main 收到该错误响应）。需要构造某次调用往返期间的时序时，用 `desktop.holdNextWorkerCall(frame => 布尔)`（一次性，命中的帧扣到 `release()` 才送达，`held` 在扣住时兑现）。
 - 核对系统通知与任务栏闪烁时，用 harness 的 `desktop.focus(false)` 让窗口失焦，假 `Notification` 随之可用，断言 `desktop.notices`、`desktop.flashes`；用完 `desktop.focus(true)` 恢复。窗口缺省聚焦、`Notification.isSupported()` 为假，Main 的 `remind` 直接返回。
-- 改动后运行 `cd apps/desktop && npm test`、`npx biome check apps/desktop`；涉及 Windows 行为时按 [Windows Verification](./windows-verification.md) 打包并实机验收。判定通过看每条命令自己的退出码（输出重定向到文件后 `echo "biome-exit=$?"`），不要接 `| tail`：管道的退出码是最后一个命令的，`npx biome check apps/desktop 2>&1 | tail -2 && git diff --check` 在 Biome 报格式错误时照样往下走（2026-12-17 伙伴笔记版本的检查曾因此把一处格式错误算成通过）。
+- 改动后按 [测试内存护栏](../../guides/test-memory-safety.md) 逐个运行 `apps/desktop/testing` 的测试（在 WSL 不直接 `npm test`），再跑 `npx biome check apps/desktop`；涉及 Windows 行为时按 [Windows Verification](./windows-verification.md) 打包并实机验收。判定通过看每条命令自己的退出码（输出重定向到文件后 `echo "biome-exit=$?"`），不要接 `| tail`：管道的退出码是最后一个命令的，`npx biome check apps/desktop 2>&1 | tail -2 && git diff --check` 在 Biome 报格式错误时照样往下走（2026-12-17 伙伴笔记版本的检查曾因此把一处格式错误算成通过）。
 - 根目录 `npm run typecheck`（`tsc --build --noEmit`）要在根 `npm run build` 之后运行：被引用项目的产物过期时，`--noEmit` 无法重建它们，会报 `TS6310 Referenced project … may not disable emit`。
 - 改动运行中发送、关窗确认等交互后，复查依赖旧行为的 Windows 脚本：运行中再发消息返回本机队列项 `{ queued }`（没有 `requestId`），要用 `removeQueueItem` 移除；有未完成任务时 `app.close()` 会弹原生确认框，脚本须桩 `dialog.showMessageBox`，否则在私有桌面里无限等待。`verify-write-permission-windows.mjs` 曾因这两处在第二档后挂住。
 - `testing/desktop-harness.mjs` 的 `state(predicate)` 同步调用判断函数；传入异步函数时返回的 Promise 恒为真，等于不等待。需要等待异步条件时自行轮询。
 - 测试关窗确认用 `desktop.requestClose()`，先用 `desktop.confirm(1)` 选「取消」：替身窗口没有 `close()`，选「仍然关闭」会在 Main 中抛错。
+- 用 linkedom 的测试从 `testing/dom-assert.mjs` 取断言（`test-guards.test.mjs` 守卫）：断言失败时 Node 以极大深度、展开取值器的方式打印实际值，linkedom 节点互相引用，会把整张文档图反复展开，单个进程曾吃到 10 GB 拖垮 WSL。跑单测与变异检查（故意让测试失败）的方式见上面的测试内存护栏。
 - 子代理的父会话记录（`status`、`result`）由运行时在子会话 `terminal` 事件之后才提交，并且不另发事件。测试读取 `api.subagents` 前，用 `until` 等它反映终态，否则在整套测试并发时偶发读到旧值。
 - 会话区等跟随输出的滚动容器，不跟随时不要每帧写回 `scrollTop`（即使值不变）：Chromium 中任何程序设置滚动位置都会打断正在进行的平滑滚动，流式输出时滚轮每格只动一帧。跟随由用户操作决定：`wheel` 向上或 `scroll` 位置变小即停止，回到最底部（离底 < 4 像素）才恢复；不要用「离底部 65 像素内」判断，刚开始往上滚时下一帧会被拉回底部。
 - 回复（`.assistant-message`）是网格布局。其中含不换行文字的子元素（思考预览、折叠的执行过程、子代理卡片，以及包住正文的分享选择包装 `.tier3-share-piece`）要设 `min-width: 0`：百分比宽度在求最小内容宽度时不生效，一行很长的英文推理或子代理标题会把会话区撑出横向滚动条。

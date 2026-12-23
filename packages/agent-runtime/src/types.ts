@@ -41,6 +41,8 @@ export interface SubagentLink {
 	readonly role: string;
 	/** 显式指定的模型 ID；缺省沿用父会话模型。 */
 	readonly model?: string;
+	/** 父会话指定的推理档位（宿主声明的取值之一）；缺省按子会话所用模型的设置。 */
+	readonly thinking?: string;
 }
 
 /** 宿主声明的子代理角色。提示词与工具由宿主在授权子会话时按角色装配。 */
@@ -74,6 +76,8 @@ export interface SubagentPolicy {
 	readonly fork?: boolean;
 	/** 允许显式指定的模型 ID；缺省只能沿用父会话模型。 */
 	readonly models?: readonly string[];
+	/** 允许父会话为子代理指定的推理档位；缺省不提供该参数。宿主在授权子会话时按 link.thinking 取档。 */
+	readonly thinking?: readonly string[];
 	readonly limits?: Partial<SubagentLimits>;
 	/** 是否给子会话提供 report_to_parent，让子代理中途向父会话汇报进度或提问。缺省不提供。 */
 	readonly report?: boolean;

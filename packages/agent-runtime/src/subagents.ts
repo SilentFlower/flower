@@ -122,6 +122,7 @@ interface TaskInput {
 	readonly task: string;
 	readonly title?: string;
 	readonly model?: string;
+	readonly thinking?: string;
 	readonly id?: string;
 	readonly after?: readonly string[];
 }
@@ -466,6 +467,14 @@ export class SubagentCoordinator {
 			task: { type: "string", minLength: 1, maxLength: maxTaskChars, description: "交给子代理的完整任务" },
 			title: { type: "string", maxLength: maxTitleChars, description: "可选的简短名称" },
 			model: { type: "string", description: "可选的模型 ID，缺省与当前会话相同" },
+			// 档位取值由宿主声明，超出名单的由参数校验整批拒绝；没声明时不提供。
+			...(call.policy.thinking?.length && {
+				thinking: {
+					type: "string",
+					enum: [...call.policy.thinking],
+					description: "可选的推理档位：任务简单用低档省时省钱，难的用高档；缺省按子代理所用模型的设置",
+				},
+			}),
 		};
 		// 依赖只在 tasks 里声明，单个派发没有前后步骤。
 		const stepProperties = call.policy.workflow
@@ -682,6 +691,7 @@ export class SubagentCoordinator {
 					modes: allowedModes(call.policy).filter((mode) => mode !== "async" || call.canFollowUp()),
 					fork: call.policy.fork === true,
 					models: call.policy.models ?? [],
+					thinking: call.policy.thinking ?? [],
 					limits,
 					nested: false,
 					report: call.policy.report === true,
@@ -789,6 +799,7 @@ export class SubagentCoordinator {
 			if (model && !call.policy.models?.includes(model)) {
 				throw new RuntimeError("invalid-input", `当前宿主不允许为子代理指定模型：${model}`);
 			}
+			const thinking = typeof item.thinking === "string" ? item.thinking : undefined;
 			const id = typeof item.id === "string" ? item.id : undefined;
 			const after = Array.isArray(item.after) ? [...new Set(item.after.map(String))] : undefined;
 			if ((id !== undefined || after?.length) && !call.policy.workflow)
@@ -802,6 +813,7 @@ export class SubagentCoordinator {
 				task,
 				...(title && { title }),
 				...(model && { model }),
+				...(thinking && { thinking }),
 				...(id && { id }),
 				...(after?.length && { after }),
 			};
@@ -834,6 +846,7 @@ export class SubagentCoordinator {
 					childId: childIds[position] as string,
 					role: task.role,
 					...(task.model && { model: task.model }),
+					...(task.thinking && { thinking: task.thinking }),
 				},
 				...(task.title && { title: task.title }),
 				task: task.task,

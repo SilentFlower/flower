@@ -776,6 +776,11 @@
 			if (!force && drawn === reviewDrawn) return;
 			reviewDrawn = drawn;
 			reviewToggle.setAttribute("aria-checked", String(review.enabled));
+			// 默认开启。
+			window.flowerUI.customized(by("auto-review-title"), !review.enabled, () => {
+				reviewToggle.setAttribute("aria-checked", "true");
+				void saveReview({ enabled: true }, "已恢复默认，自动编辑下的命令先由 AI 审核。");
+			});
 			const options = [new Option("跟随当前对话的模型", "")];
 			for (const service of state.modelServices ?? [])
 				for (const { id } of service.models ?? [])
