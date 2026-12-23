@@ -175,8 +175,8 @@ try {
 		builtinTitle,
 	);
 	assert.equal(await pane.locator('[data-part="settings-group"] h3').textContent(), "问候");
-	// 问候、招呼次数、输入框编排与卡片式回复的开关四行。
-	assert.equal(await pane.locator('[data-part="settings-row"]').count(), 4);
+	// 问候、招呼次数，输入框编排、卡片式回复、自己的输入区与发送键、纯文字回复的开关，共六行。
+	assert.equal(await pane.locator('[data-part="settings-row"]').count(), 6);
 	await pane.getByRole("button", { name: "打个招呼" }).click();
 	await until(async () => (await pane.locator('p[role="status"]').textContent()).length > 0, "状态行显示问候语");
 	assert.match(await pane.locator('[data-part="settings-row"]').nth(1).textContent(), /已经打过 1 次招呼。/);
@@ -190,6 +190,13 @@ try {
 	);
 	await onTop.click();
 	await until(async () => !(await page.locator("#composer .hello-composer").count()), "关掉后恢复");
+	// 示例的零件替换开关：输入区换成带字数的编辑器、发送键换成文字；关掉回到 Flower 自带的（细节由 verify-plugin-parts 验收）。
+	const own = pane.getByRole("switch", { name: "自己的输入区与发送键" });
+	await own.click();
+	await until(() => page.locator("#composer .hello-editor").count(), "示例输入区替换生效");
+	assert.equal(await page.locator("#send .hello-send").textContent(), "发送");
+	await own.click();
+	await until(async () => !(await page.locator("#composer .part-replacement").count()), "关掉后恢复内置输入区");
 	await shot("plugin-settings");
 	await backToConversation();
 

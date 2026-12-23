@@ -3010,6 +3010,27 @@ body:has(#workspace-menu:popover-open) .workspace-chip:not([data-empty]) {
 .view-slot.view-slot[data-view-replaced] > :not(.view-replacement) {
 	display: none;
 }
+/* 零件替换（ui/kernel/parts.js）：容器不参与排版，插件内容按零件原有的版式排布；替换后外层里的内置内容不显示
+   （元素仍在，旧模块照常按 ID 写入）。属性写两遍加重优先级，盖过后载入的样式表里图标等的显示规则。 */
+.part-replacement {
+	display: contents;
+}
+[data-part-replaced][data-part-replaced] > :not(.part-replacement) {
+	display: none;
+}
+/* 输入区被替换时 #prompt 仍是文字来源：看不见但可聚焦，收到焦点即转给插件编辑器（ui/kernel/slots.js）。 */
+.composer-field[data-part-replaced][data-part-replaced] > textarea {
+	display: block;
+	position: absolute;
+	width: 1px;
+	height: 1px;
+	min-height: 0;
+	padding: 0;
+	overflow: hidden;
+	opacity: 0;
+	pointer-events: none;
+	clip-path: inset(50%);
+}
 .plugin-overlay {
 	position: fixed;
 	inset: 0;

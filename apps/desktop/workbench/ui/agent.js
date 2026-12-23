@@ -1317,6 +1317,8 @@ window.agentUI = (() => {
 		input.addEventListener("keyup", (event) => {
 			if (["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) refresh();
 		});
+		// 输入区被插件替换时，插件编辑器只移了光标（ui/kernel/slots.js 的 api.sync）：按新光标重查。
+		input.addEventListener("flower-caret", () => refresh());
 		// 捕获阶段先于输入框的普通按键监听执行，列表打开时截获导航与确认键。
 		input.addEventListener(
 			"keydown",
@@ -1902,7 +1904,15 @@ window.agentUI = (() => {
 		const thought = thinking();
 		const text = element("div", "message-text markdown-reply");
 		text.dataset.part = "message-body";
-		const markdown = window.flowerMarkdown.view(text, actions.openLink, actions.paths, extensions?.blocks);
+		/**
+		 * 一段回复正文的视图：开启扩展时可由插件替换（ctx.messages.replace），接口与 Markdown 视图相同。
+		 * @param {HTMLElement} root 正文元素 @param {number} segment 第几段（0 为首段） @returns {object} 视图
+		 */
+		const bodyView = (root, segment) => {
+			const view = window.flowerMarkdown.view(root, actions.openLink, actions.paths, extensions?.blocks);
+			return extensions ? extensions.body(root, view, { reply: replyInfo, segment, openLink: actions.openLink }) : view;
+		};
+		const markdown = bodyView(text, 0);
 		const firstReply = element("div", "tier3-share-piece");
 		const selectReply = shareCheckbox("reply", 0, "选择助手回复");
 		firstReply.append(text, selectReply);
@@ -1946,7 +1956,7 @@ window.agentUI = (() => {
 				bubble.append(element("span", "steer-label", "插话"), words, files, chooseSteer);
 				const body = element("div", "message-text markdown-reply");
 				body.dataset.part = "message-body";
-				const view = window.flowerMarkdown.view(body, actions.openLink, actions.paths, extensions?.blocks);
+				const view = bodyView(body, index + 1);
 				const response = element("div", "tier3-share-piece");
 				const chooseReply = shareCheckbox("reply", index + 1, `选择第 ${index + 1} 条插话后的回复`);
 				response.append(body, chooseReply);
@@ -1956,6 +1966,7 @@ window.agentUI = (() => {
 			while (segments.length > steers.length) {
 				const last = segments.pop();
 				last.showFiles.dispose();
+				last.view.dispose?.();
 				last.bubble.remove();
 				last.response.remove();
 			}
@@ -2184,7 +2195,11 @@ window.agentUI = (() => {
 			reply: text,
 			dispose() {
 				showFiles.dispose();
-				for (const segment of segments) segment.showFiles.dispose();
+				markdown.dispose?.();
+				for (const segment of segments) {
+					segment.showFiles.dispose();
+					segment.view.dispose?.();
+				}
 				signatures.delete(signatureEntry);
 				extended.delete(extensionEntry);
 			},

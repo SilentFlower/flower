@@ -386,8 +386,9 @@ window.flowerMarkdown = (() => {
 	 * @param {(root: HTMLElement, refresh: () => void) => void} paths.hydrate 为工作区图片填入内容、核对待定路径，结果到达后调用 refresh 重新渲染
 	 * @param {(image: HTMLImageElement) => void} paths.openImage 放大查看图片
 	 * @param {{find: (lang: string) => object | undefined, version: () => number}} [blocks] 插件代码块渲染的登记，只在主会话回复中提供
-	 * @returns {{update: (source: string, done?: boolean) => void, redraw: () => void, flush: () => void}} 流式和历史共用的更新接口
-	 * （done 为回复是否已完成）、代码块登记变化后的重画，与放进页面后补画插件代码块
+	 * @returns {{update: (source: string, done?: boolean) => void, redraw: () => void, flush: () => void, suspend: () => void, resume: () => void}}
+	 * 流式和历史共用的更新接口（done 为回复是否已完成）、代码块登记变化后的重画、放进页面后补画插件代码块，
+	 * 以及正文被插件替换期间的暂停与恢复
 	 */
 	function view(root, openLink, paths, blocks) {
 		let previous;
@@ -396,10 +397,17 @@ window.flowerMarkdown = (() => {
 		let fenced = false;
 		// 有插件代码块却还不在页面里：等放进页面后由 flush 补画。
 		let waiting = false;
+		// 正文被插件替换期间（ctx.messages.replace）：只记下最新原文，不碰根节点，恢复时按它补画。
+		let suspended = false;
+		let latest;
 		const drawn = new WeakSet();
 		const render = (source, done = true) => {
-			const state = blocks ? `${blocks.version()}:${done}` : "";
 			finished = done;
+			if (suspended) {
+				latest = source;
+				return;
+			}
+			const state = blocks ? `${blocks.version()}:${done}` : "";
 			// 原文没变时，只有上次解析出过代码块、且代码块登记或回复完成状态变了才重画（插件按 done 画最终结果）。
 			if (source === previous && (state === shown || !fenced)) return;
 			previous = source;
@@ -495,6 +503,27 @@ window.flowerMarkdown = (() => {
 				if (!waiting || !root.isConnected) return;
 				waiting = false;
 				drawBlocks(root, blocks, drawn, finished);
+			},
+			/**
+			 * 暂停渲染并清空已画内容，根节点交给替换正文的插件；之后的更新、路径核对后的重画与补画都不碰根节点。
+			 * @returns {void}
+			 */
+			suspend() {
+				if (suspended) return;
+				suspended = true;
+				latest = previous;
+				previous = undefined;
+				waiting = false;
+				fenced = false;
+				root.replaceChildren();
+			},
+			/** 恢复渲染，按暂停期间收到的最新原文补画一次。@returns {void} */
+			resume() {
+				if (!suspended) return;
+				suspended = false;
+				const source = latest;
+				latest = undefined;
+				if (source !== undefined) render(source, finished);
 			},
 		};
 	}

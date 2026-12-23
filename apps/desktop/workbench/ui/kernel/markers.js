@@ -1,6 +1,7 @@
 /**
  * 区域与部件标记清单（插件接口）：插件样式表经 [data-region="…"] 与 [data-part="…"] 定位界面，
- * 不依赖类名与元素层级。部件可带 data-id（哪个按钮、页签）与 data-role（消息是用户还是助手）；轮次带 data-status（回复状态）。
+ * 不依赖类名与元素层级。部件可带 data-id（哪个按钮、页签）与 data-role（消息是用户还是助手）；轮次带 data-status（回复状态）；
+ * 被插件替换的零件带 data-part-replaced（零件名）。
  * 改名或删除属于不兼容变更。
  */
 window.flowerMarkers = Object.freeze({

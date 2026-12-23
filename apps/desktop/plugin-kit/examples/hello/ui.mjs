@@ -48,6 +48,88 @@ export function activate(ctx) {
 	};
 	arrangeMessages(ctx.storage.get("card-replies") === true);
 
+	// 零件替换：输入区换成自己的编辑器（带字数），发送键换成文字按钮；其余零件照旧。
+	// Flower 的输入框仍是文字来源：编辑器的输入与光标经 api.sync 写回，按键经 api.key 交给 Flower
+	// （回车发送、↑ 召回、「@」「/」补全列表），Flower 改了文字（召回、发送后清空、切会话）时调 update。
+	const restoreEditor = [];
+	const replaceComposer = (on) => {
+		for (const dispose of restoreEditor.splice(0)) dispose();
+		if (!on) return;
+		restoreEditor.push(
+			ctx.composer.replace({
+				part: "input",
+				mount(el, api) {
+					const editor = element("textarea", "hello-editor");
+					editor.rows = 2;
+					editor.setAttribute("aria-label", "任务");
+					const count = element("span", "hello-editor-count");
+					const sync = () => {
+						api.sync(editor.value, editor.selectionStart);
+						count.textContent = `${editor.value.length} 字`;
+					};
+					editor.addEventListener("input", sync);
+					// 只移光标（方向键、点击）也同步，补全列表按新光标重查。
+					editor.addEventListener("keyup", sync);
+					editor.addEventListener("pointerup", sync);
+					editor.addEventListener("keydown", (event) => {
+						if (api.key(event)) event.preventDefault();
+					});
+					el.append(editor, count);
+					return {
+						update({ text, caret, placeholder, disabled, maxLength }) {
+							if (editor.value !== text) {
+								editor.value = text;
+								editor.setSelectionRange(caret, caret);
+							}
+							editor.placeholder = placeholder;
+							editor.disabled = disabled;
+							// 与 Flower 的输入框同一长度上限：超长的粘贴会自动变成附件。
+							editor.maxLength = maxLength;
+							count.textContent = `${text.length} 字`;
+						},
+						focus: () => editor.focus(),
+					};
+				},
+			}),
+			ctx.composer.replace({
+				part: "send",
+				mount(el) {
+					// 发送键的按钮由 Flower 保留（点击、回车、禁用都照常），这里只换按钮里的内容，不能再放按钮。
+					const label = element("span", "hello-send", "发送");
+					el.append(label);
+					return {
+						update({ state }) {
+							label.textContent = { stop: "停止", queue: "排队" }[state] ?? "发送";
+						},
+					};
+				},
+			}),
+		);
+	};
+	replaceComposer(ctx.storage.get("own-editor") === true);
+
+	// 正文替换：回复正文按纯文字显示（不渲染 Markdown）。每段正文挂载一次，流式输出时随原文调 update。
+	let restoreBody;
+	const replaceBody = (on) => {
+		restoreBody?.();
+		restoreBody = undefined;
+		if (!on) return;
+		restoreBody = ctx.messages.replace({
+			part: "body",
+			mount(el) {
+				const text = element("p", "hello-plain");
+				el.append(text);
+				return {
+					update(state) {
+						text.textContent = state.text;
+						text.classList.toggle("hello-plain-live", !state.done);
+					},
+				};
+			},
+		});
+	};
+	replaceBody(ctx.storage.get("plain-replies") === true);
+
 	// 设置页：标题区、分组与设置行用公共部件，和 Flower 自带的设置页长得一样；要随时改的提示传自己的元素。
 	ctx.settings.add({
 		id: "hello",
@@ -86,8 +168,27 @@ export function activate(ctx) {
 				arrangeMessages(on);
 			});
 			general.rows.append(row("卡片式回复", "演示消息编排：回复画成卡片，署名、状态与操作按钮放到底部。", cards));
+			const editor = toggle("自己的输入区与发送键", ctx.storage.get("own-editor") === true);
+			editor.addEventListener("change", () => {
+				const on = editor.getAttribute("aria-checked") === "true";
+				ctx.storage.set("own-editor", on);
+				replaceComposer(on);
+			});
+			general.rows.append(
+				row("自己的输入区与发送键", "演示零件替换：输入区换成带字数的编辑器，发送键换成文字按钮。", editor),
+			);
+			const plain = toggle("纯文字回复", ctx.storage.get("plain-replies") === true);
+			plain.addEventListener("change", () => {
+				const on = plain.getAttribute("aria-checked") === "true";
+				ctx.storage.set("plain-replies", on);
+				replaceBody(on);
+			});
+			general.rows.append(row("纯文字回复", "演示正文替换：回复正文不渲染 Markdown，按原文显示。", plain));
 			pane.append(
-				heading("你好插件", "示例：顶部公告条、设置页、输入框与回复的编排、输入框按钮、回复按钮、步骤卡片与一款皮肤。"),
+				heading(
+					"你好插件",
+					"示例：顶部公告条、设置页、输入框与回复的编排、零件替换、输入框按钮、回复按钮、步骤卡片与一款皮肤。",
+				),
 				general.node,
 				status.node,
 			);

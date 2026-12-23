@@ -241,6 +241,17 @@ function workbenchPage(extra = {}) {
 		console,
 		setTimeout,
 		clearTimeout,
+		queueMicrotask,
+		MutationObserver: window.MutationObserver,
+		// linkedom 没有 KeyboardEvent：替换输入区转交按键时用同名替身，带上按键字段。
+		KeyboardEvent: class extends window.Event {
+			constructor(type, init = {}) {
+				super(type, init);
+				for (const key of ["key", "code", "shiftKey", "ctrlKey", "altKey", "metaKey", "repeat", "isComposing"])
+					Object.defineProperty(this, key, { value: init[key] ?? (key.endsWith("Key") || key === "repeat" ? false : "") });
+				Object.defineProperty(this, "keyCode", { value: 0 });
+			}
+		},
 		// 不排版的页面里按「减少动效」处理。
 		matchMedia: () => ({ matches: true }),
 	};
@@ -248,6 +259,7 @@ function workbenchPage(extra = {}) {
 		"ui/foundation.js",
 		"ui/kernel/plugins.js",
 		"ui/management.js",
+		"ui/kernel/parts.js",
 		"ui/kernel/slots.js",
 		"ui/kernel/views.js",
 		...builtins.map((id) => `ui/plugins/${id}/plugin.js`),
@@ -729,6 +741,249 @@ test("输入框编排：零件放进插件版式且始终在输入框里，没�
 	assert.equal(window.document, document);
 });
 
+test("零件替换：发送键与输入区由插件实现，外层与 #prompt 由内核保留；按键、组字、失焦与光标交给 Flower，Flower 改的文字通知插件；切会话后旧接口作废；与编排共存，注销复原", async () => {
+	const { window, document, plugins } = workbenchPage({ scripts: ["ui/agent.js"] });
+	const byId = (id) => document.getElementById(id);
+	const prompt = byId("prompt");
+	const send = byId("send");
+	const field = document.querySelector(".composer-field");
+	const { agentUI } = window;
+	const tick = () => new Promise((resolve) => setImmediate(resolve));
+	// linkedom 的 textarea 没有选区：给一个够用的替身。与真实输入框一样，写入文字后光标移到末尾。
+	let selection = [0, 0];
+	Object.defineProperties(prompt, {
+		selectionStart: { configurable: true, get: () => selection[0] },
+		selectionEnd: { configurable: true, get: () => selection[1] },
+	});
+	let owner = Object.getPrototypeOf(prompt);
+	while (!Object.getOwnPropertyDescriptor(owner, "value")) owner = Object.getPrototypeOf(owner);
+	const native = Object.getOwnPropertyDescriptor(owner, "value");
+	Object.defineProperty(owner, "value", {
+		configurable: true,
+		get: native.get,
+		set(next) {
+			native.set.call(this, next);
+			if (this === prompt) selection = [String(next).length, String(next).length];
+		},
+	});
+	prompt.setSelectionRange = (start, end) => {
+		selection = [start, end];
+	};
+	Object.defineProperty(prompt, "maxLength", { value: 16000 });
+	// Flower 自己的按键处理：回车有字时点发送键，空输入时 ↑ 召回上一条。
+	let sent = 0;
+	send.addEventListener("click", () => sent++);
+	agentUI.bindComposer(prompt, send, () => ["上一问"]);
+	const heard = [];
+	for (const type of ["input", "flower-caret", "compositionstart", "compositionend", "blur"])
+		prompt.addEventListener(type, () => heard.push(type));
+	const builtIn = [...field.children];
+
+	// 发送键：插件内容挂进按钮里，按钮的状态属性变化时合并成一次 update。
+	const sendStates = [];
+	plugins.define({
+		id: "qa-send",
+		name: "发送键",
+		apply(ctx) {
+			ctx.composer.replace({
+				part: "send",
+				mount(el) {
+					el.append(ctx.components.element("span", "qa-send-label", "发"));
+					return { update: (state) => sendStates.push(state) };
+				},
+			});
+		},
+	});
+	assert.equal(plugins.list().find(({ id }) => id === "qa-send").error, undefined);
+	assert.equal(send.dataset.partReplaced, "send");
+	assert.equal(send.querySelector(".part-replacement").dataset.partReplacement, "send");
+	assert.ok(send.querySelector(".qa-send-label"));
+	assert.equal(sendStates.length, 1);
+	assert.equal(sendStates[0].state, "send");
+	agentUI.paintSend(send, "stop", "停止任务");
+	send.disabled = true;
+	await tick();
+	assert.equal(sendStates.length, 2, "同一轮里的几处变化合并成一次");
+	assert.deepEqual(plain(sendStates[1]), { state: "stop", label: "停止任务", disabled: true });
+	send.disabled = false;
+
+	// 输入区：插件编辑器经接口写文字、转交按键；#prompt 看不见但仍是文字来源，退出 Tab 顺序。
+	let api;
+	let mounts = 0;
+	let disposed = 0;
+	let focused = 0;
+	const updates = [];
+	plugins.define({
+		id: "qa-editor",
+		name: "编辑器",
+		apply(ctx) {
+			ctx.composer.replace({
+				part: "input",
+				mount(el, given) {
+					mounts++;
+					api = given;
+					const editor = ctx.components.element("div", "qa-editor");
+					editor.tabIndex = 0;
+					el.append(editor);
+					return {
+						update: (state) => updates.push(plain(state)),
+						focus: () => focused++,
+						dispose: () => disposed++,
+					};
+				},
+			});
+		},
+	});
+	const holder = () => field.querySelector(".part-replacement");
+	const editor = () => field.querySelector(".qa-editor");
+	assert.equal(field.dataset.partReplaced, "input");
+	assert.equal(prompt.getAttribute("tabindex"), "-1");
+	assert.ok(field.contains(prompt), "#prompt 仍在输入区里");
+	assert.deepEqual(updates, [
+		{ text: "", caret: 0, placeholder: "描述你想完成的工作…", disabled: false, maxLength: 16000 },
+	]);
+
+	assert.equal(api.sync("你好", 2), true);
+	assert.equal(prompt.value, "你好");
+	assert.deepEqual(heard.splice(0), ["input"]);
+	await tick();
+	assert.equal(updates.length, 1, "插件自己写入的文字不再通知回去");
+	assert.equal(api.text(), "你好");
+	// 回车交给 Flower 发送；Shift+回车与组字中的回车不处理，插件自己换行或确认候选字。
+	assert.equal(api.key({ key: "Enter", code: "Enter" }), true);
+	assert.equal(sent, 1);
+	assert.equal(api.key({ key: "Enter", shiftKey: true }), false);
+	assert.equal(api.key({ key: "Enter", isComposing: true }), false);
+	assert.equal(api.key({ key: "Enter", keyCode: 229 }), false);
+	assert.equal(sent, 1);
+	// Flower 改了文字（发送后清空、召回）：合并后通知插件，带光标。清空回到挂载时的空文字也要通知：
+	// 插件编辑器里还是刚写的「你好」，漏掉的话会留着旧字。
+	const beforeClear = updates.length;
+	prompt.value = "";
+	await tick();
+	assert.equal(updates.length, beforeClear + 1);
+	assert.equal(updates.at(-1).text, "");
+	assert.equal(api.key({ key: "ArrowUp" }), true);
+	assert.equal(prompt.value, "上一问");
+	await tick();
+	assert.deepEqual(updates.at(-1), {
+		text: "上一问",
+		caret: 3,
+		placeholder: "描述你想完成的工作…",
+		disabled: false,
+		maxLength: 16000,
+	});
+	// 组字由内核转到 #prompt：组字期间的回车 Flower 不发送。
+	heard.length = 0;
+	editor().dispatchEvent(new window.Event("compositionstart", { bubbles: true }));
+	assert.equal(api.key({ key: "Enter" }), false);
+	editor().dispatchEvent(new window.Event("compositionend", { bubbles: true }));
+	assert.deepEqual(heard.splice(0), ["compositionstart", "compositionend"]);
+	// 焦点离开整个编辑器时 #prompt 收到 blur（补全列表关上）；只移光标时发 flower-caret、不发 input。
+	const away = new window.Event("focusout", { bubbles: true });
+	Object.defineProperty(away, "relatedTarget", { value: document.body });
+	editor().dispatchEvent(away);
+	assert.equal(api.sync("上一问", 1), true);
+	assert.deepEqual(heard.splice(0), ["blur", "flower-caret"]);
+	// Flower 聚焦输入框时转给插件；提示文字变化时通知。
+	prompt.dispatchEvent(new window.Event("focus"));
+	assert.equal(focused, 1);
+	prompt.setAttribute("placeholder", "继续说");
+	await tick();
+	assert.equal(updates.at(-1).placeholder, "继续说");
+
+	// 切换会话：重新挂载，旧接口作废，迟到的写入不落进新会话的输入框。
+	const old = api;
+	prompt.value = "另一个会话的草稿";
+	window.flowerComposer.rebind();
+	assert.equal(disposed, 1);
+	assert.equal(mounts, 2);
+	assert.notEqual(api, old);
+	assert.equal(updates.at(-1).text, "另一个会话的草稿");
+	assert.equal(old.sync("迟到的字"), false);
+	assert.equal(old.text(), false, "旧接口读不到另一个会话的草稿");
+	assert.equal(old.key({ key: "Enter" }), false);
+	assert.equal(prompt.value, "另一个会话的草稿");
+
+	// 与输入框编排共存：编排挪动输入区、启停编排后，编辑器都还在输入区里。
+	plugins.define({
+		id: "qa-arrange",
+		name: "编排",
+		apply(ctx) {
+			ctx.composer.layout({
+				render(parts) {
+					const box = ctx.components.element("div", "qa-box");
+					box.append(parts.send, parts.input);
+					return box;
+				},
+			});
+		},
+	});
+	assert.ok(document.querySelector(".qa-box").contains(editor()));
+	assert.ok(send.querySelector(".qa-send-label"));
+	assert.equal(await plugins.setEnabled("qa-arrange", false), true);
+	assert.ok(editor() && field.contains(holder()));
+	assert.equal(mounts, 2, "编排变化不重新挂载");
+
+	// 出错：新登记的挂载失败按插件加载失败处理，露出前一层；参数不对时登记即报错。
+	plugins.define({
+		id: "qa-bad-editor",
+		name: "坏编辑器",
+		apply(ctx) {
+			ctx.composer.replace({
+				part: "input",
+				mount() {
+					throw new Error("挂不上");
+				},
+			});
+		},
+	});
+	assert.equal(plugins.list().find(({ id }) => id === "qa-bad-editor").error, "挂不上");
+	assert.ok(editor());
+	for (const [item, message] of [
+		[{ part: "model", mount() {} }, /没有可替换的输入框零件/],
+		[{ part: "send" }, /要提供 mount/],
+		[{ part: "send", async mount() {} }, /须同步完成/],
+	]) {
+		const id = `qa-wrong-${Math.random().toString(36).slice(2, 8)}`;
+		plugins.define({ id, name: "参数", apply: (ctx) => ctx.composer.replace(item) });
+		assert.match(plugins.list().find((entry) => entry.id === id).error, message);
+	}
+	// 更新时出错：这一层作废，露出下面的编辑器并拿到当前文字。
+	let flakyCalls = 0;
+	plugins.define({
+		id: "qa-flaky",
+		name: "更新出错",
+		apply(ctx) {
+			ctx.composer.replace({
+				part: "input",
+				mount: (el) => {
+					el.append(ctx.components.element("span", "qa-flaky"));
+					return {
+						update() {
+							if (++flakyCalls > 1) throw new Error("更新坏了");
+						},
+					};
+				},
+			});
+		},
+	});
+	assert.ok(field.querySelector(".qa-flaky") && !editor());
+	prompt.value = "触发更新";
+	await tick();
+	assert.ok(!field.querySelector(".qa-flaky") && editor());
+	assert.equal(updates.at(-1).text, "触发更新");
+
+	// 全部停用：内置输入区与发送键原样，#prompt 回到 Tab 顺序。
+	for (const id of ["qa-flaky", "qa-editor", "qa-send"]) assert.equal(await plugins.setEnabled(id, false), true);
+	assert.deepEqual([...field.children], builtIn);
+	assert.equal(field.dataset.partReplaced, undefined);
+	assert.equal(prompt.hasAttribute("tabindex"), false);
+	assert.equal(send.dataset.partReplaced, undefined);
+	assert.equal(send.querySelector(".part-replacement"), null);
+	assert.ok(send.querySelector("svg"));
+});
+
 test("视图替换：首页建议由内置插件提供（4 条、换一批、点击追加、没有模型时显示连接卡片、不再显示可撤销）；插件可替换首页与标识区，出错的一层露出下一层", async () => {
 	const appended = [];
 	const opened = [];
@@ -969,6 +1224,7 @@ function messagePage(extra = []) {
 		"ui/markdown.js",
 		"ui/kernel/plugins.js",
 		"ui/kernel/views.js",
+		"ui/kernel/parts.js",
 		"ui/kernel/messages.js",
 		"ui/agent.js",
 		...extra,
@@ -1321,6 +1577,174 @@ test("消息编排：零件放进插件版式且留在提问与回复容器里�
 	assert.ok(reply("r1").querySelector(':scope > [data-part="message-content"]'));
 	assert.deepEqual(outline(turn("r1")), builtIn());
 	assert.ok(!sideRoot.querySelector(".message-layout"));
+});
+
+test("正文替换：每段回复正文挂载一次、流式逐帧只 update；内置正文暂停不画、路径核对迟到也不碰；某段出错只这一段回到内置；与编排共存，注销按最新原文补画", async () => {
+	const { document, warnings, plugins, agentUI, settled } = messagePage();
+	// 路径核对：结果晚到时回调 refresh，借此确认暂停期间的重画不碰替换内容。
+	const hydrations = [];
+	const main = agentUI.thread(
+		document.getElementById("timeline"),
+		document.getElementById("thread-scroll"),
+		{
+			extensions: { session: () => "s1" },
+			openLink: (url) => opened.push(url),
+			paths: {
+				resolve: () => undefined,
+				check: () => ({ state: "file" }),
+				open() {},
+				menu() {},
+				hydrate: (_root, refresh) => hydrations.push(refresh),
+				openImage() {},
+			},
+		},
+		document.getElementById("back-to-bottom"),
+	);
+	const opened = [];
+	let record = { requestId: "r1", input: "问", text: "第一段 **粗**", status: "running", steps: [] };
+	const show = () => main.update([record]);
+	show();
+	const bodies = () => [...document.querySelectorAll('#timeline [data-part="message-body"]')];
+	assert.ok(bodies()[0].querySelector("strong"), "没有替换时是内置 Markdown");
+
+	const mounted = [];
+	const updates = [];
+	let disposed = 0;
+	let api;
+	plugins.define({
+		id: "qa-body",
+		name: "正文",
+		apply(ctx) {
+			ctx.messages.replace({
+				part: "body",
+				mount(el, given) {
+					api = given;
+					const box = ctx.components.element("div", "qa-body");
+					el.append(box);
+					mounted.push(box);
+					return {
+						update(state) {
+							updates.push(plain(state));
+							box.textContent = state.text;
+						},
+						dispose: () => disposed++,
+					};
+				},
+			});
+		},
+	});
+	await settled();
+	const first = bodies()[0];
+	assert.equal(first.dataset.partReplaced, "body");
+	assert.deepEqual(
+		[...first.children].map((node) => node.className),
+		["part-replacement"],
+		"内置正文清空，只剩替换容器",
+	);
+	assert.equal(first.querySelector(".qa-body").textContent, "第一段 **粗**");
+	assert.deepEqual(updates.at(-1), {
+		text: "第一段 **粗**",
+		done: false,
+		status: "running",
+		segment: 0,
+		sessionId: "s1",
+		turnId: "r1",
+	});
+	// 流式输出：逐帧只 update，不重新挂载；内容没变时不调用。
+	const calls = updates.length;
+	record = { ...record, text: "第一段 **粗** 继续" };
+	show();
+	show();
+	assert.equal(mounted.length, 1);
+	assert.equal(updates.length, calls + 1);
+	// 路径核对晚到：内置视图暂停，不往正文里画。
+	assert.ok(hydrations.length > 0, "替换前内置正文已发起过路径核对");
+	for (const refresh of hydrations) refresh();
+	assert.equal(first.querySelector("strong"), null);
+	assert.equal(first.querySelector(".qa-body").textContent, "第一段 **粗** 继续");
+	// 插话：后面一段各自挂载，segment 递增。
+	record = {
+		...record,
+		text: "第一段 **粗** 继续第二段",
+		steers: [{ input: "再说", textOffset: "第一段 **粗** 继续".length }],
+	};
+	show();
+	assert.equal(mounted.length, 2);
+	assert.deepEqual(
+		updates.filter(({ segment }) => segment === 1).map(({ text }) => text),
+		["第二段"],
+	);
+	// 插件画的链接经 Flower 打开。
+	api.openLink("https://example.com/a");
+	assert.deepEqual(opened, ["https://example.com/a"]);
+	// 完成：done 变为 true，正文仍是插件的。
+	record = { ...record, status: "succeeded" };
+	show();
+	assert.equal(updates.at(-1).done, true);
+
+	// 与编排共存：编排把正文挪进卡片，替换内容随正文一起走。
+	plugins.define({
+		id: "qa-card",
+		name: "卡片",
+		apply(ctx) {
+			ctx.messages.layout({
+				reply(parts) {
+					const card = ctx.components.element("div", "qa-card");
+					card.append(parts.content);
+					return card;
+				},
+			});
+		},
+	});
+	await settled();
+	assert.ok(document.querySelector(".qa-card .qa-body"));
+	assert.equal(mounted.length, 2, "编排不重新挂载正文");
+
+	// 某段更新出错：只这一段回到内置正文，另一段照常。
+	plugins.define({
+		id: "qa-body-flaky",
+		name: "出错的正文",
+		apply(ctx) {
+			ctx.messages.replace({
+				part: "body",
+				mount(el) {
+					el.append(ctx.components.element("span", "qa-flaky"));
+					return {
+						update(state) {
+							if (state.segment === 1 && state.text.includes("更多")) throw new Error("这段坏了");
+						},
+					};
+				},
+			});
+		},
+	});
+	await settled();
+	assert.equal(document.querySelectorAll("#timeline .qa-flaky").length, 2);
+	record = { ...record, text: `${record.text}更多` };
+	show();
+	assert.ok(bodies()[0].querySelector(".qa-flaky"));
+	assert.equal(bodies()[1].querySelector(".qa-flaky"), null);
+	assert.ok(bodies()[1].querySelector(".qa-body"), "出错的一层作废后露出下面一层");
+	assert.ok(warnings.some((line) => line.includes("这段坏了")));
+
+	// 全部停用：按最新原文补画内置正文，插件的清理都被调用。
+	for (const id of ["qa-body-flaky", "qa-card", "qa-body"]) assert.equal(await plugins.setEnabled(id, false), true);
+	await settled();
+	assert.equal(document.querySelector("#timeline .part-replacement"), null);
+	assert.equal(bodies()[0].dataset.partReplaced, undefined);
+	assert.ok(bodies()[0].querySelector("strong"));
+	assert.match(bodies()[1].textContent, /第二段更多/);
+	assert.ok(disposed >= 2);
+
+	// 参数不对：登记即报错，按插件加载失败回滚。
+	for (const [item, message] of [
+		[{ part: "status", mount() {} }, /没有可替换的消息零件/],
+		[{ part: "body" }, /要提供 mount/],
+	]) {
+		const id = `qa-body-wrong-${Math.random().toString(36).slice(2, 8)}`;
+		plugins.define({ id, name: "参数", apply: (ctx) => ctx.messages.replace(item) });
+		assert.match(plugins.list().find((entry) => entry.id === id).error, message);
+	}
 });
 
 test("分享勾选：消息编排没放勾选框时，它带着勾选进了隐藏容器，不计入导出", async () => {

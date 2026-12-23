@@ -2144,6 +2144,8 @@ function update(next) {
 		if (subagentRows.has(session)) scheduleSubagents(session);
 		releaseReplyImages(old);
 		prompt.value = drafts.get(session) ?? (freshSession(session) ? homeDraft : storedDrafts.get(draftKey(session)));
+		// 输入框换了主人：替换输入区的插件重新挂载，拿到这个会话的文字，旧编辑器迟到的写入不再落进来。
+		window.flowerComposer.rebind();
 		renderRequests();
 		if (!moving && !management.current()) prompt.focus();
 	}

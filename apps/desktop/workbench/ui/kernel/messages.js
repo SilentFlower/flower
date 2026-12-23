@@ -1,6 +1,6 @@
 /**
  * 回复扩展点：在主会话助手回复的操作条里加插件按钮（addAction），按语言把回复里的代码块交给插件渲染（addBlock），
- * 重新编排提问气泡与回复卡片的内容（layout）。
+ * 重新编排提问气泡与回复卡片的内容（layout），用插件自己的实现替换回复正文（replace，见 ui/kernel/parts.js）。
  * 只在主会话开启：消息视图收到 extensions 时才读这里的登记，群聊、侧边追问与导出不受影响。
  * 登记变化时推进版本并通知消息视图重画（与 views.js 的逐项视图相同）；同一插件激活时的多次登记合并成一次通知，
  * 免得长会话里每登记一项就把全部回复重画一遍。
@@ -9,14 +9,16 @@
 	const actions = [];
 	const blocks = [];
 	const layouts = [];
+	// 回复正文的替换：每段正文（首段与每条插话后的一段）各挂载一次。
+	const bodies = [];
 	const watchers = new Set();
-	const versions = { actions: 0, blocks: 0, layouts: 0 };
+	const versions = { actions: 0, blocks: 0, layouts: 0, bodies: 0 };
 	const valid = (id) => typeof id === "string" && /^[a-z0-9][a-z0-9-]{0,63}$/.test(id);
 	// 代码块语言即围栏后的第一个词，按小写比较；允许 c++、c#、objective-c 一类的写法。
 	const language = /^[a-z0-9][a-z0-9_+#.-]{0,39}$/;
 	let pending = false;
 
-	/** 登记变化：推进版本，本轮同步代码跑完后统一通知消息视图。@param {"actions" | "blocks" | "layouts"} kind 哪类登记 @returns {void} */
+	/** 登记变化：推进版本，本轮同步代码跑完后统一通知消息视图。@param {"actions" | "blocks" | "layouts" | "bodies"} kind 哪类登记 @returns {void} */
 	function changed(kind) {
 		versions[kind]++;
 		if (pending) return;
@@ -90,7 +92,73 @@
 			focused.focus({ preventScroll: true });
 	}
 
+	/**
+	 * 一段回复正文的控制器：没有替换时就是内置 Markdown 视图；有替换时内置视图暂停（只记下最新原文），
+	 * 插件内容挂进正文元素里的容器，按原文与状态更新。接口与 Markdown 视图相同，消息视图照常调用。
+	 * @param {HTMLElement} root 正文元素（外层由内核保留：选中文字工具条、分享勾选、编排都靠它）
+	 * @param {object} markdown 这段正文的 Markdown 视图
+	 * @param {{reply: () => {sessionId: string, turnId: string, status: string}, segment: number, openLink: (url: string) => void}} context
+	 *   回复信息（取最新）、第几段（0 为首段，之后是每条插话后的一段）与打开链接
+	 * @returns {{update: (source: string, done?: boolean) => void, redraw: () => void, flush: () => void, dispose: () => void}} 控制器
+	 */
+	function body(root, markdown, { reply, segment, openLink }) {
+		let source = "";
+		let done = true;
+		let version;
+		const slot = window.flowerParts.slot(
+			root,
+			"body",
+			// 插件画的链接经 Flower 打开（窗口本身不导航），与正文里的链接同一路径。
+			(token) =>
+				Object.freeze({
+					openLink(url) {
+						if (token.alive) openLink(String(url));
+					},
+				}),
+			{
+				replaced(on) {
+					if (on) markdown.suspend();
+					else markdown.resume();
+				},
+			},
+		);
+		const state = () => {
+			const { sessionId, turnId, status } = reply();
+			return { text: source, done, status, segment, sessionId, turnId };
+		};
+		/**
+		 * 登记变了才重新套用（流式逐帧只比一次版本），再把最新原文交给生效的替换。
+		 * 先于内置视图的更新：要替换时内置视图先暂停，不会先画一遍再清掉。
+		 * @returns {void}
+		 */
+		const paint = () => {
+			if (version !== versions.bodies) {
+				version = versions.bodies;
+				slot.apply(bodies, state());
+			}
+			if (!slot.active()) return;
+			// 内置视图暂停期间由这里写显隐：空正文照旧隐藏，与内置一致。
+			root.toggleAttribute("hidden", !source);
+			slot.update(state());
+		};
+		return {
+			update(text, finished = true) {
+				source = text;
+				done = finished;
+				paint();
+				markdown.update(text, finished);
+			},
+			redraw() {
+				paint();
+				markdown.redraw();
+			},
+			flush: () => markdown.flush(),
+			dispose: () => slot.dispose(),
+		};
+	}
+
 	window.flowerMessages = Object.freeze({
+		body,
 		actions: Object.freeze({
 			/** @returns {object[]} 当前登记的回复按钮，按 order 排列 */
 			list: () => [...actions].sort((a, b) => a.order - b.order),
@@ -193,6 +261,27 @@
 				dispose() {
 					layouts.splice(layouts.indexOf(entry), 1);
 					changed("layouts");
+				},
+			};
+		},
+		/**
+		 * 用插件自己的实现替换主会话回复的正文：每段正文挂载一次，原文或状态变化时调用 update（流式输出中逐帧，只有变了才调）。
+		 * 正文元素、选中文字工具条、分享勾选与在编排里的位置不变；替换后其他插件的代码块与正文里的路径链接由替换的插件自己处理。
+		 * 后登记的生效；某段挂载或更新出错时只这一段回到前一层或内置正文。
+		 * @param {{part: "body", mount: (el: HTMLElement, api: {openLink: (url: string) => void}) => ({update?: (state: object) => void, dispose?: () => void} | void)}} item 零件与挂载函数
+		 * @param {{id: string}} plugin 登记的插件
+		 * @returns {{dispose: () => void}} 注销
+		 */
+		replace({ part, mount }, plugin) {
+			if (part !== "body") throw new Error(`没有可替换的消息零件「${part}」，只能是 body`);
+			window.flowerParts.check(mount, "回复正文");
+			const entry = { mount, plugin: plugin.id };
+			bodies.push(entry);
+			changed("bodies");
+			return {
+				dispose() {
+					bodies.splice(bodies.indexOf(entry), 1);
+					changed("bodies");
 				},
 			};
 		},

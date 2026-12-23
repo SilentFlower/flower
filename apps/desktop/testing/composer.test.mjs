@@ -206,6 +206,11 @@ function pickerHarness() {
 		press(key) {
 			listeners.keydown({ key, keyCode: 0, preventDefault() {}, stopImmediatePropagation() {} });
 		},
+		// 插件替换输入区后只移光标：内核在输入框上发 flower-caret（ui/kernel/slots.js）。
+		caret(at) {
+			input.selectionStart = input.selectionEnd = at;
+			listeners["flower-caret"]();
+		},
 		// 候选名称，不含分组标题；列表收起时为空。
 		names: () => (list.hidden ? [] : optionNames(list.children)),
 		highlighted: () =>
@@ -396,6 +401,27 @@ test("「/」技能读完后立即补入，不再等输入合并", async () => {
 	// 输入合并是 120 ms；数据到达后的重查不经过它。
 	await pause(40);
 	assert.deepEqual(names(), ["/new", "/compact", "/qa-report"]);
+});
+
+test("插件编辑器只移光标（flower-caret）时补全列表按新光标重查：移出查询就关上，移回再打开", async () => {
+	const { agentUI, input, list, type, caret, names } = pickerHarness();
+	agentUI.completionPicker(input, list, [
+		{
+			detect: agentUI.slashQuery,
+			search: async (query) => ["new", "compact"].filter((name) => name.startsWith(query)),
+			describe: (item) => ({ name: item }),
+			empty: "",
+			pick() {},
+		},
+	]);
+	type("/n");
+	await pause(200);
+	assert.deepEqual(names(), ["new"]);
+	caret(0);
+	assert.equal(list.hidden, true);
+	caret(2);
+	await pause(200);
+	assert.deepEqual(names(), ["new"]);
 });
 
 test("「@」子代理排在文件前并分组，计划模式只列只读角色，选中走点名；没有角色时文件不加分组", async () => {

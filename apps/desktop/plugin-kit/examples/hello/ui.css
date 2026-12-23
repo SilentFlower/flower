@@ -39,6 +39,44 @@
 	gap: 8px;
 }
 
+/* 零件替换：自己的编辑器与字数，发送键里的文字。 */
+.hello-editor {
+	width: 100%;
+	min-height: 48px;
+	padding: 7px 6px;
+	resize: vertical;
+	border: 0;
+	outline: none;
+	background: transparent;
+	color: var(--ink);
+	font: var(--text-l) / 20px var(--body);
+}
+.hello-editor-count {
+	justify-self: end;
+	color: var(--muted);
+	font-size: var(--text-s);
+}
+.hello-send {
+	padding-inline: 4px;
+	font-size: var(--text-s);
+	font-weight: 600;
+}
+/* 被替换的零件带 data-part-replaced：发送键原本是方形图标按钮，放文字时让它按内容变宽。 */
+[data-part="send-button"][data-part-replaced] {
+	width: auto;
+	padding-inline: 8px;
+}
+
+/* 正文替换：按原文显示，保留换行；输出中淡一点。 */
+.hello-plain {
+	margin: 0;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+.hello-plain-live {
+	color: var(--muted);
+}
+
 /* 消息编排：回复是一张卡片，底部一行放署名、状态、用量与操作按钮（内置按钮自己靠右）。
    轮次的 data-status 是公开属性：运行出错的那轮卡片描红边。 */
 .hello-card {
