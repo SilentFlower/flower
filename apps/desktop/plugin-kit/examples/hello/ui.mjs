@@ -25,6 +25,7 @@ export function activate(ctx) {
 	arrangeComposer(ctx.storage.get("toolbar-on-top") === true);
 
 	// 消息编排：回复画成一张卡片，署名、状态、用量与操作按钮放到卡片底部一行；空出来的消息头没放，Flower 把它隐藏。
+	// 群聊成员的发言用自己的一套零件（头像、名字、交接标记、改过的文件），同样画成卡片。
 	// 只在每轮首次显示与开关切换时调用，流式输出时 Flower 原地更新这些零件。
 	let restoreMessages;
 	const arrangeMessages = (on) => {
@@ -32,6 +33,14 @@ export function activate(ctx) {
 		restoreMessages = undefined;
 		if (!on) return;
 		restoreMessages = ctx.messages.layout({
+			surfaces: ["main", "group"],
+			member(parts) {
+				const card = element("div", "hello-card");
+				const foot = element("div", "hello-card-foot");
+				foot.append(parts.avatar, parts.name, parts.handoff, parts.status, parts.actions);
+				card.append(parts.steps, parts.body, parts.files, parts.failure, foot);
+				return card;
+			},
 			reply(parts) {
 				const card = element("div", "hello-card");
 				const foot = element("div", "hello-card-foot");
@@ -221,16 +230,20 @@ export function activate(ctx) {
 	ctx.composer.addMenuItem({ id: "hello", label: "插入问候语", icon: "sparkle", onSelect: insert });
 
 	// 回复按钮：不给 when 时回复结束后出现在操作条里；点击时拿到这条回复的原文。
+	// 回复按钮在主会话、侧边追问与群聊都有（surfaces 缺省只在主会话）；群聊的回复带发言成员。
 	ctx.messages.addAction({
 		id: "hello-count",
 		title: "统计字数",
 		icon: "report",
-		onClick: (reply) => toast(`这条回复有 ${[...reply.text].length} 个字符。`),
+		surfaces: ["main", "side", "group"],
+		onClick: (reply) =>
+			toast(`${reply.member ? `${reply.member.name}的` : "这条"}回复有 ${[...reply.text].length} 个字符。`),
 	});
 
-	// 代码块：回复里 ```hello-steps 的每一行画成一步。还在输出时标「生成中」，回复完成后会再画一次最终结果。
+	// 代码块：回复里 ```hello-steps 的每一行画成一步，三处都画。还在输出时标「生成中」，回复完成后会再画一次最终结果。
 	ctx.messages.addBlock({
 		lang: "hello-steps",
+		surfaces: ["main", "side", "group"],
 		render(code, el, { done }) {
 			const list = element("ol", "hello-steps");
 			for (const line of code.split("\n").filter((text) => text.trim())) list.append(element("li", "", line.trim()));

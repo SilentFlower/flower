@@ -395,12 +395,36 @@ window.flowerMarkdown = (() => {
 		let finished = true;
 		let shown = "";
 		let fenced = false;
-		// 有插件代码块却还不在页面里：等放进页面后由 flush 补画。
+		// 有插件代码块却还没显示出来：等放进页面后由 flush 补画，在页面里但看不见时等它有了尺寸再画。
 		let waiting = false;
+		let sizing;
 		// 正文被插件替换期间（ctx.messages.replace）：只记下最新原文，不碰根节点，恢复时按它补画。
 		let suspended = false;
 		let latest;
 		const drawn = new WeakSet();
+		// 排得出版（在页面里、没被隐藏的祖先盖住）才算显示；没有排版接口的环境按在页面里算。
+		const onScreen = () => root.isConnected && (root.getClientRects?.().length ?? 1) > 0;
+		/**
+		 * 把待画的插件代码块交给插件：显示着就画，插件量得到实际宽度；在页面里但看不见（右栏的追问页没打开、
+		 * 设置页盖住会话）时等根节点有了尺寸再画，免得插件按 0 宽度画出空白图表。
+		 * @returns {void}
+		 */
+		const drawWhenShown = () => {
+			if (!waiting) return;
+			if (onScreen()) {
+				waiting = false;
+				drawBlocks(root, blocks, drawn, finished);
+				return;
+			}
+			if (!root.isConnected || sizing || typeof ResizeObserver !== "function") return;
+			sizing = new ResizeObserver(() => {
+				if (!onScreen()) return;
+				sizing.disconnect();
+				sizing = undefined;
+				if (!suspended) drawWhenShown();
+			});
+			sizing.observe(root);
+		};
 		const render = (source, done = true) => {
 			finished = done;
 			if (suspended) {
@@ -436,8 +460,8 @@ window.flowerMarkdown = (() => {
 					updateBlocks(root, template.content);
 					// 历史回复首次渲染时消息还没放进页面（时间线先更新再插入）：插入后经 flush 再交给插件，插件才量得到宽度；
 					// 时间线在定滚动位置前 flush，插件画出的高度算进贴底。
-					waiting = sawBlock && !root.isConnected;
-					if (sawBlock && !waiting) drawBlocks(root, blocks, drawn, done);
+					waiting = sawBlock;
+					if (root.isConnected) drawWhenShown();
 					paths?.hydrate(root, refresh);
 					return;
 				} catch {
@@ -500,9 +524,7 @@ window.flowerMarkdown = (() => {
 				if (previous !== undefined) render(previous, finished);
 			},
 			flush() {
-				if (!waiting || !root.isConnected) return;
-				waiting = false;
-				drawBlocks(root, blocks, drawn, finished);
+				drawWhenShown();
 			},
 			/**
 			 * 暂停渲染并清空已画内容，根节点交给替换正文的插件；之后的更新、路径核对后的重画与补画都不碰根节点。

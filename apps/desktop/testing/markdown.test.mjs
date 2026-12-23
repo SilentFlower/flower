@@ -298,14 +298,21 @@ test("流式输出长代码块时，未变的代码块始终命中高亮缓存",
 
 /**
  * 在 linkedom 的真实节点上渲染：插件代码块的保留与重画靠节点比较，要真实 DOM。
- * @param {object} [blocks] 代码块渲染的登记 @returns {{root: HTMLElement, view: object, warnings: string[]}} 回复节点、视图与告警
+ * @param {object} [blocks] 代码块渲染的登记 @param {object} [globals] 额外的全局（如 ResizeObserver 替身）
+ * @returns {{root: HTMLElement, view: object, warnings: string[]}} 回复节点、视图与告警
  */
-function liveView(blocks) {
+function liveView(blocks, globals = {}) {
 	const { document } = parseHTML('<!doctype html><html><body><div id="root"></div></body></html>');
 	// 给一个空的 KaTeX，免得补载缺失的库。
 	const window = { marked, hljs, flowerMarkdownSyntax, katex: { render() {} } };
 	const warnings = [];
-	runInNewContext(source, { window, document, URL, console: { warn: (...args) => warnings.push(args.join(" ")) } });
+	runInNewContext(source, {
+		window,
+		document,
+		URL,
+		console: { warn: (...args) => warnings.push(args.join(" ")) },
+		...globals,
+	});
 	const root = document.getElementById("root");
 	return { root, view: window.flowerMarkdown.view(root, () => {}, undefined, blocks), warnings };
 }
@@ -391,4 +398,40 @@ test("插件代码块：只在开启的回复里按语言交给插件；原文�
 	plain.view.update("```chart\na=1\n```");
 	assert.ok(!plain.root.querySelector("[data-block]"));
 	assert.ok(plain.root.querySelector(".code-block"));
+});
+
+test("插件代码块：在页面里但看不见（右栏追问页没打开、设置页盖住会话）时先不画，等有了尺寸再画，插件量得到实际宽度", () => {
+	const blocks = blockRegistry();
+	const calls = [];
+	blocks.set("chart", (code, _el, { done }) => calls.push([code, done]));
+	let resized;
+	let observing = 0;
+	class ResizeObserver {
+		constructor(callback) {
+			resized = callback;
+		}
+		observe() {
+			observing++;
+		}
+		disconnect() {
+			observing--;
+		}
+	}
+	const { root, view } = liveView(blocks, { ResizeObserver });
+	let visible = false;
+	root.getClientRects = () => (visible ? [{}] : []);
+	view.update("```chart\n1\n```", true);
+	view.flush();
+	assert.deepEqual(calls, [], "看不见时不画");
+	assert.equal(observing, 1, "只等一次");
+	// 尺寸变化但仍看不见：继续等。
+	resized();
+	assert.deepEqual(calls, []);
+	visible = true;
+	resized();
+	assert.deepEqual(calls, [["1", true]]);
+	assert.equal(observing, 0, "画完不再观察");
+	// 显示着时照常立即画。
+	view.update("```chart\n2\n```", true);
+	assert.deepEqual(calls.at(-1), ["2", true]);
 });

@@ -1327,7 +1327,10 @@ test("回复扩展：插件按钮只加在主会话回复的操作条里、排�
 	assert.equal(body().querySelector(".qa-chart").textContent, "图表 1,2 完成");
 	head().querySelector('[data-id="qa-speak"]').click();
 	assert.deepEqual(plain(clicks), [
-		{ reply: { sessionId: "s1", turnId: "r1", text: record.text, status: "succeeded" }, button: "qa-speak" },
+		{
+			reply: { surface: "main", sessionId: "s1", turnId: "r1", text: record.text, status: "succeeded" },
+			button: "qa-speak",
+		},
 	]);
 	// 历史回复首次显示：时间线先更新再插入，插件拿到容器时它已经在页面里（量得到宽度）；
 	// 而且在这次更新返回前（时间线定滚动位置之前）就画好，画出的高度算进贴底。
@@ -1353,7 +1356,7 @@ test("回复扩展：插件按钮只加在主会话回复的操作条里、排�
 		},
 	});
 	assert.equal(plugins.list().find(({ id }) => id === "qa-twice").error, "回复按钮「qa-same」已登记");
-	assert.equal(window.flowerMessages.blocks.find("ok"), undefined, "登记失败时已登记的代码块一并撤下");
+	assert.equal(window.flowerMessages.scope("main").blocks.find("ok"), undefined, "登记失败时已登记的代码块一并撤下");
 	plugins.define({
 		id: "qa-lang",
 		name: "语言",
@@ -1643,6 +1646,7 @@ test("正文替换：每段回复正文挂载一次、流式逐帧只 update；�
 	);
 	assert.equal(first.querySelector(".qa-body").textContent, "第一段 **粗**");
 	assert.deepEqual(updates.at(-1), {
+		surface: "main",
 		text: "第一段 **粗**",
 		done: false,
 		status: "running",
@@ -1745,6 +1749,282 @@ test("正文替换：每段回复正文挂载一次、流式逐帧只 update；�
 		plugins.define({ id, name: "参数", apply: (ctx) => ctx.messages.replace(item) });
 		assert.match(plugins.list().find((entry) => entry.id === id).error, message);
 	}
+});
+
+test("群聊与侧边追问：登记按 surfaces 作用（缺省只在主会话）；群聊成员发言有自己的零件，按钮、代码块、编排与正文替换都拿到群与成员；只作用于群聊的登记不让主会话重画", async () => {
+	const { window, document, warnings, plugins, agentUI, settled } = messagePage(["ui/group-chat.js"]);
+	window.flowerPartnerAvatar = { node: () => document.createElement("span") };
+	window.flowerDrafts = { get: () => "", flush() {}, schedule() {}, save() {}, clear() {} };
+	// 主会话与侧边追问（与 side-chat.js 同样带 surface: "side"）。
+	const main = agentUI.thread(
+		document.getElementById("timeline"),
+		document.getElementById("thread-scroll"),
+		{ extensions: { session: () => "s1" } },
+		document.getElementById("back-to-bottom"),
+	);
+	const sideRoot = document.createElement("div");
+	document.body.append(sideRoot);
+	const side = agentUI.thread(
+		sideRoot,
+		document.createElement("div"),
+		{ extensions: { session: () => "s1", surface: "side" } },
+		document.createElement("button"),
+	);
+	const chart = "```qa-chart\n1,2\n```";
+	main.update([{ requestId: "r1", input: "画图", text: chart, status: "succeeded", steps: [] }]);
+	side.update([{ requestId: "r2", input: "追问", text: chart, status: "succeeded", steps: [] }]);
+
+	// 群聊：真实的群聊面板，成员发言在说（带插件代码块），用户发言带分工标记。
+	let history = [
+		{ id: "u1", kind: "user", text: "@甲 画个图", division: "request" },
+		{
+			id: "m1",
+			kind: "member",
+			requestId: "q1",
+			partner: "pa",
+			name: "甲",
+			status: "running",
+			text: "",
+			record: { requestId: "q1", text: `看图\n\n${chart}`, status: "running", steps: [] },
+		},
+	];
+	const groupChat = window.createGroupChat(
+		{ groupHistory: async () => history, copyText: async () => {}, openReplyLink: async () => {} },
+		{ apply() {}, toast() {}, errorText: () => "", settings() {} },
+	);
+	let revision = 1;
+	const sync = async () => {
+		groupChat.sync({
+			groups: [{ id: "g1", lanes: ["lane-a"] }],
+			group: { id: "g1", name: "群", revision: revision++, members: [{ id: "pa", name: "甲", lane: "lane-a" }] },
+		});
+		await settled();
+		await settled();
+	};
+	await sync();
+	const member = () => document.querySelector('#group-timeline [data-request="m1"]');
+	const user = () => document.querySelector('#group-timeline [data-request="u1"]');
+	assert.ok(member().querySelector(".message-buttons .copy-reply"), "复制按钮在按钮组里");
+
+	// 只在主会话（缺省）的登记：群聊与侧边追问不受影响。主会话编排计数，用来确认只作用于群聊的登记不让它重排。
+	let mainLayouts = 0;
+	plugins.define({
+		id: "qa-main",
+		name: "主会话",
+		apply(ctx) {
+			ctx.messages.addAction({ id: "qa-main-action", title: "主会话按钮", when: () => true, onClick() {} });
+			ctx.messages.layout({
+				reply(parts) {
+					mainLayouts++;
+					const box = ctx.components.element("div", "qa-main-box");
+					box.append(parts.header, parts.content);
+					return box;
+				},
+			});
+		},
+	});
+	await settled();
+	assert.ok(document.querySelector("#timeline .qa-main-box"));
+	assert.equal(sideRoot.querySelector(".qa-main-box"), null);
+	assert.equal(document.querySelector('#group-timeline [data-id="qa-main-action"]'), null);
+	assert.equal(sideRoot.querySelector('[data-id="qa-main-action"]'), null);
+	const layoutsBefore = mainLayouts;
+
+	// 侧边追问与群聊的登记。
+	const clicks = [];
+	const charts = [];
+	const groupLayouts = [];
+	const bodies = [];
+	plugins.define({
+		id: "qa-places",
+		name: "多处",
+		apply(ctx) {
+			ctx.messages.addAction({
+				id: "qa-group-action",
+				title: "群聊按钮",
+				surfaces: ["group", "side"],
+				when: (reply) => reply.surface === "side" || reply.member?.name === "甲",
+				onClick: (reply) => clicks.push(plain(reply)),
+			});
+			ctx.messages.addBlock({
+				lang: "qa-chart",
+				surfaces: ["side", "group"],
+				render(code, el, { done }) {
+					charts.push({ code, done, connected: el.isConnected });
+					el.textContent = `图表 ${done ? "完成" : "生成中"}`;
+					el.className = "qa-chart";
+				},
+			});
+			ctx.messages.layout({
+				surfaces: ["group"],
+				member(parts, turn) {
+					groupLayouts.push({ kind: "member", parts: Object.keys(parts), turn: plain({ ...turn, info: turn.info() }) });
+					const card = ctx.components.element("div", "qa-member-card");
+					card.append(parts.name, parts.body, parts.actions);
+					return card;
+				},
+				prompt(parts, turn) {
+					groupLayouts.push({
+						kind: "prompt",
+						parts: Object.keys(parts),
+						text: turn.info().text,
+						turnId: turn.turnId,
+						tags: parts.tags.textContent,
+						bubble: parts.text.textContent,
+					});
+					const row = ctx.components.element("div", "qa-user-row");
+					row.append(parts.text);
+					return row;
+				},
+			});
+			ctx.messages.replace({
+				part: "body",
+				surfaces: ["group"],
+				mount(el) {
+					const box = ctx.components.element("p", "qa-member-body");
+					el.append(box);
+					return {
+						update(state) {
+							bodies.push(plain(state));
+							box.textContent = state.text;
+						},
+					};
+				},
+			});
+		},
+	});
+	await settled();
+	assert.equal(mainLayouts, layoutsBefore, "只作用于群聊与侧边追问的登记不让主会话重排");
+	assert.equal(document.querySelector("#timeline .qa-chart"), null, "主会话没声明，仍是普通代码块");
+	assert.ok(sideRoot.querySelector(".qa-chart"), "侧边追问按语言画代码块");
+	assert.ok(sideRoot.querySelector('[data-id="qa-group-action"]'));
+	assert.equal(document.querySelector('#timeline [data-id="qa-group-action"]'), null);
+	// 群聊成员发言：零件、编排、按钮在复制之前、正文替换拿到群与成员。
+	assert.deepEqual(
+		groupLayouts.find(({ kind }) => kind === "member"),
+		{
+			kind: "member",
+			parts: ["header", "avatar", "name", "handoff", "status", "actions", "steps", "body", "files", "failure"],
+			turn: {
+				surface: "group",
+				groupId: "g1",
+				turnId: "m1",
+				info: { text: `看图\n\n${chart}`, status: "running", member: { id: "pa", name: "甲" } },
+			},
+		},
+	);
+	assert.deepEqual(
+		groupLayouts.find(({ kind }) => kind === "prompt"),
+		{
+			kind: "prompt",
+			parts: ["tags", "text"],
+			text: "@甲 画个图",
+			turnId: "u1",
+			tags: "安排分工",
+			bubble: "@甲 画个图",
+		},
+	);
+	assert.ok(user().querySelector(".qa-user-row .user-message"));
+	const card = member().querySelector(".qa-member-card");
+	assert.ok(card.querySelector(".qa-member-body"));
+	assert.deepEqual(
+		[...card.querySelector(".message-buttons").children].map(
+			(node) => node.dataset.id ?? node.className.split(" ").at(-1),
+		),
+		["qa-group-action", "copy-reply"],
+	);
+	assert.deepEqual(bodies.at(-1), {
+		surface: "group",
+		groupId: "g1",
+		turnId: "m1",
+		text: `看图\n\n${chart}`,
+		status: "running",
+		member: { id: "pa", name: "甲" },
+		done: false,
+		segment: 0,
+	});
+	card.querySelector('[data-id="qa-group-action"]').click();
+	assert.equal(clicks.at(-1).surface, "group");
+	assert.deepEqual(clicks.at(-1).member, { id: "pa", name: "甲" });
+	// 插件已启用时新出现的用户发言：首次编排就拿到分工标记与正文。
+	history = [...history, { id: "u2", kind: "user", text: "补充一句", division: "note" }];
+	await sync();
+	assert.deepEqual(
+		groupLayouts.filter(({ turnId }) => turnId === "u2").map(({ tags, bubble }) => ({ tags, bubble })),
+		[{ tags: "补充", bubble: "补充一句" }],
+	);
+
+	// 停用正文替换后，群聊的代码块按完成状态画：说着时是「生成中」，说完再画最终结果；历史发言插入页面后补画。
+	plugins.define({
+		id: "qa-blocks-only",
+		name: "只有代码块",
+		apply(ctx) {
+			ctx.messages.addBlock({
+				lang: "qa-group",
+				surfaces: ["group"],
+				render(code, el, { done }) {
+					charts.push({ code, done, connected: el.isConnected });
+					el.className = "qa-group-chart";
+				},
+			});
+		},
+	});
+	assert.equal(await plugins.setEnabled("qa-places", false), true);
+	await settled();
+	// 新的一条发言正在说（群聊重读时，进行中的发言以本地记录为准，所以换一条新的）。
+	const speaking = {
+		id: "m3",
+		kind: "member",
+		requestId: "q3",
+		partner: "pa",
+		name: "甲",
+		status: "running",
+		text: "",
+		record: { requestId: "q3", text: "```qa-group\n9\n```", status: "running", steps: [] },
+	};
+	history = [...history, speaking];
+	await sync();
+	assert.deepEqual(charts.filter(({ code }) => code === "9").at(-1), { code: "9", done: false, connected: true });
+	history = [
+		...history.slice(0, 2),
+		{ ...speaking, status: "spoke", text: "```qa-group\n9\n```" },
+		{
+			id: "m2",
+			kind: "member",
+			requestId: "q2",
+			partner: "pa",
+			name: "甲",
+			status: "spoke",
+			text: "```qa-group\n10\n```",
+		},
+	];
+	await sync();
+	assert.deepEqual(charts.filter(({ code }) => code === "9").at(-1), { code: "9", done: true, connected: true });
+	assert.deepEqual(
+		charts.filter(({ code }) => code === "10"),
+		[{ code: "10", done: true, connected: true }],
+	);
+	// 停用后群聊回到内置版式。
+	assert.equal(member().querySelector(".qa-member-card"), null);
+	assert.equal(member().querySelector(".message-layout"), null);
+
+	// 编排群聊成员发言却没写 group：登记即报错。
+	plugins.define({
+		id: "qa-member-wrong",
+		name: "没写群聊",
+		apply: (ctx) => ctx.messages.layout({ member: () => document.createElement("div") }),
+	});
+	assert.match(plugins.list().find(({ id }) => id === "qa-member-wrong").error, /surfaces 里写 "group"/);
+	plugins.define({
+		id: "qa-surface-wrong",
+		name: "地方不对",
+		apply: (ctx) => ctx.messages.addBlock({ lang: "x", surfaces: ["export"], render() {} }),
+	});
+	assert.match(plugins.list().find(({ id }) => id === "qa-surface-wrong").error, /surfaces 要是/);
+	assert.deepEqual(
+		warnings.filter((line) => /出错/.test(line)),
+		[],
+	);
 });
 
 test("分享勾选：消息编排没放勾选框时，它带着勾选进了隐藏容器，不计入导出", async () => {

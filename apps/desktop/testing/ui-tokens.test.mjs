@@ -121,6 +121,8 @@ test("静态区域与部件标记在页面上都存在，动态部件由生成�
 		"ui/select.js",
 		"ui/workspace-panel.js",
 		"ui/plugins/home/plugin.js",
+		// 插件的回复按钮由回复扩展的内核生成（主会话、侧边追问与群聊共用）。
+		"ui/kernel/messages.js",
 	]
 		.map(read)
 		.join("\n");

@@ -1859,12 +1859,15 @@ window.agentUI = (() => {
 		// 操作按钮（含插件按钮）成组，消息编排整组移动；包裹不参与排版，按钮仍是消息头的弹性子项。
 		const buttons = element("span", "message-buttons");
 		buttons.dataset.part = "message-buttons";
-		// 主会话的回复开启插件扩展（actions.extensions）：插件按钮排在内置按钮之前，标了登记语言的代码块交给插件渲染。
-		const extensions = actions.extensions && window.flowerMessages;
+		// 开启插件扩展的回复（actions.extensions：主会话与侧边追问）：按所在的地方读登记，插件按钮排在内置按钮之前，
+		// 标了登记语言的代码块交给插件渲染。
+		const surface = actions.extensions?.surface ?? "main";
+		const extensions = actions.extensions && window.flowerMessages?.scope(surface);
 		const pluginActions = [];
 		let actionsKey;
-		/** @returns {{sessionId: string, turnId: string, text: string, status: string}} 交给插件的回复（点击时取最新内容） */
+		/** @returns {{surface: string, sessionId: string, turnId: string, text: string, status: string}} 交给插件的回复（点击时取最新内容） */
 		const replyInfo = () => ({
+			surface,
 			sessionId: actions.extensions.session(),
 			turnId: id,
 			text: record?.text ?? "",
@@ -1872,7 +1875,6 @@ window.agentUI = (() => {
 		});
 		/**
 		 * 按登记与回复状态重排插件按钮：状态或登记变了才重新判断 when，流式输出的逐帧更新不碰。
-		 * when 抛错按不显示处理；没给 when 的回复结束后显示。
 		 * @returns {void}
 		 */
 		const paintActions = () => {
@@ -1880,24 +1882,8 @@ window.agentUI = (() => {
 			const key = `${extensions.actions.version()}:${record.status}`;
 			if (key === actionsKey) return;
 			actionsKey = key;
-			const reply = replyInfo();
-			const finished = !["queued", "running", "cancelling"].includes(reply.status);
 			for (const node of pluginActions.splice(0)) node.remove();
-			for (const entry of extensions.actions.list()) {
-				let visible = false;
-				try {
-					visible = entry.when ? Boolean(entry.when(reply)) : finished;
-				} catch (error) {
-					console.warn(`插件「${entry.plugin}」的回复按钮「${entry.id}」判断是否显示时出错：`, error);
-				}
-				if (!visible) continue;
-				const node = button("", () => entry.onClick(replyInfo(), node), "quiet message-action");
-				node.title = entry.title;
-				node.setAttribute("aria-label", entry.title);
-				node.append(icon(entry.icon));
-				Object.assign(node.dataset, { part: "message-action", id: entry.id, plugin: "true" });
-				pluginActions.push(node);
-			}
+			pluginActions.push(...extensions.actions.buttons(replyInfo(), replyInfo));
 			cancel.before(...pluginActions);
 		};
 		// 推理只是运行中的瞬时提示，放在回复末尾当前进展的位置，单独成行避免挤压状态与操作按钮。
@@ -2086,6 +2072,7 @@ window.agentUI = (() => {
 			if (!arranged && !extensions.layouts.any()) return;
 			arranged = true;
 			turn ??= Object.freeze({
+				surface,
 				sessionId: actions.extensions.session(),
 				turnId: id,
 				/** @returns {{text: string, status: string, input: string}} 这一轮的最新内容 */

@@ -70,6 +70,40 @@
 		let picks = [];
 		let pick = 0;
 		const drafts = new Map();
+		// 同一帧里收到正文分片的发言：合并重绘时只更新它们；分片对不上发言（记录还没重读到）时整体重绘。
+		const streamed = new Set();
+		let streamedAll = false;
+		// 插件扩展（声明了 group 的回复按钮、代码块、编排与正文替换）：登记变化时重画仍在页面里的发言。
+		const extensions = window.flowerMessages?.scope("group");
+		const extended = new Set();
+		window.flowerMessages?.watch(() => {
+			for (const entry of extended) {
+				if (entry.host.isConnected) entry.paint();
+				else extended.delete(entry);
+			}
+		});
+
+		/**
+		 * 按消息编排的登记重排一条发言：首次在拿到内容之后、插入页面之前，之后只在登记变化时；流式输出的逐帧更新不碰。
+		 * 从没编排过、现在也没有编排的发言不动内置结构。
+		 * @param {"prompt" | "member"} kind 用户发言还是成员发言
+		 * @param {HTMLElement} host 发言的容器 @param {object} parts 零件 @param {() => [HTMLElement, Node[]][]} homes 内置版式
+		 * @param {object} turn 交给插件的这一轮
+		 * @returns {() => void} 重排（按登记版本判断要不要动）
+		 */
+		function arranger(kind, host, parts, homes, turn) {
+			let layoutKey;
+			let arranged = false;
+			return () => {
+				if (!extensions) return;
+				const key = extensions.layouts.version();
+				if (key === layoutKey) return;
+				layoutKey = key;
+				if (!arranged && !extensions.layouts.any()) return;
+				arranged = true;
+				extensions.layouts.arrange(kind, host, parts, homes, turn);
+			};
+		}
 
 		async function run(action, fallback) {
 			try {
@@ -89,29 +123,52 @@
 			bubble.append(text);
 			node.append(tag, bubble);
 			let key;
+			let shown;
+			// 消息编排的零件：分工标记与气泡（文字在气泡里，整体移动）。
+			const paintLayout = arranger(
+				"prompt",
+				node,
+				Object.freeze({ tags: tag, text: bubble }),
+				() => [[node, [tag, bubble]]],
+				Object.freeze({
+					surface: "group",
+					groupId: group?.id ?? "",
+					turnId: id,
+					/** @returns {{text: string}} 这条发言的最新内容 */
+					info: () => ({ text: shown?.text ?? "" }),
+				}),
+			);
+			const entry = { host: node, paint: paintLayout };
 			return {
 				node,
-				dispose() {},
+				dispose() {
+					extended.delete(entry);
+				},
 				update({ message }) {
+					shown = message;
+					extended.add(entry);
 					tag.textContent = divisionTags[message.division] ?? "";
 					tag.hidden = !tag.textContent;
-					if (key === message.text) return;
-					key = message.text;
-					const names = [everyone, ...(group?.members ?? []).map(({ name }) => name)].sort(
-						(left, right) => right.length - left.length,
-					);
-					const pattern = new RegExp(
-						`@(?:${names.map((name) => name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")})`,
-						"g",
-					);
-					const parts = [];
-					let last = 0;
-					for (const found of message.text.matchAll(pattern)) {
-						parts.push(message.text.slice(last, found.index), element("span", "group-mention", found[0]));
-						last = found.index + found[0].length;
+					if (key !== message.text) {
+						key = message.text;
+						const names = [everyone, ...(group?.members ?? []).map(({ name }) => name)].sort(
+							(left, right) => right.length - left.length,
+						);
+						const pattern = new RegExp(
+							`@(?:${names.map((name) => name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")})`,
+							"g",
+						);
+						const parts = [];
+						let last = 0;
+						for (const found of message.text.matchAll(pattern)) {
+							parts.push(message.text.slice(last, found.index), element("span", "group-mention", found[0]));
+							last = found.index + found[0].length;
+						}
+						parts.push(message.text.slice(last));
+						text.replaceChildren(...parts);
 					}
-					parts.push(message.text.slice(last));
-					text.replaceChildren(...parts);
+					// 零件内容填好后再编排：首次就拿到分工标记与正文。
+					paintLayout();
 				},
 			};
 		}
@@ -138,22 +195,99 @@
 			copy.append(icon("copy"));
 			// 分工里这一步的交接：头部标「第 N 步交接」，正文下列出改过的文件。
 			const handoff = element("span", "group-handoff-tag");
-			head.append(avatar, name, handoff, status, copy);
+			// 操作按钮（复制与插件按钮）成组，消息编排整组移动；包裹不参与排版，按钮仍是消息头的弹性子项。
+			const buttons = element("span", "message-buttons");
+			buttons.append(copy);
+			head.append(avatar, name, handoff, status, buttons);
 			const files = element("p", "group-files");
 			const steps = window.agentUI.toolSteps();
 			const text = element("div", "message-text markdown-reply");
-			const markdown = window.flowerMarkdown.view(
-				text,
-				(url) => void run(() => host.openReplyLink(url), "此回复链接无法打开。"),
-			);
+			const openLink = (url) => void run(() => host.openReplyLink(url), "此回复链接无法打开。");
+			let shown;
+			let member;
+			// 交给插件的原文：没话说（NO_REPLY）的发言与内置一样当作空的。
+			let visible = "";
+			const groupId = group?.id ?? "";
+			/** @returns {object} 交给插件的发言（surface、群、这一轮、原文、状态与发言成员），点击时取最新 */
+			const replyInfo = () => ({
+				surface: "group",
+				groupId,
+				turnId: id,
+				text: visible,
+				status: shown?.status ?? "",
+				member,
+			});
+			const view = window.flowerMarkdown.view(text, openLink, undefined, extensions?.blocks);
+			// 正文可由插件替换（声明了 group 的 ctx.messages.replace），接口与 Markdown 视图相同。
+			const markdown = extensions ? extensions.body(text, view, { reply: replyInfo, segment: 0, openLink }) : view;
 			const failure = element("p", "failure");
 			reply.append(head, steps.node, text, files, failure);
 			node.append(reply);
+			const pluginActions = [];
+			let actionsKey;
+			/** 按登记与发言状态重排插件按钮：状态或登记变了才重新判断 when，流式输出的逐帧更新不碰。@returns {void} */
+			const paintActions = () => {
+				if (!extensions || !shown) return;
+				const key = `${extensions.actions.version()}:${shown.status}`;
+				if (key === actionsKey) return;
+				actionsKey = key;
+				for (const node of pluginActions.splice(0)) node.remove();
+				pluginActions.push(...extensions.actions.buttons(replyInfo(), replyInfo));
+				copy.before(...pluginActions);
+			};
+			const paintLayout = arranger(
+				"member",
+				reply,
+				Object.freeze({
+					header: head,
+					avatar,
+					name,
+					handoff,
+					status,
+					actions: buttons,
+					steps: steps.node,
+					body: text,
+					files,
+					failure,
+				}),
+				() => [
+					[reply, [head, steps.node, text, files, failure]],
+					[head, [avatar, name, handoff, status, buttons]],
+					[buttons, [...pluginActions, copy]],
+				],
+				Object.freeze({
+					surface: "group",
+					groupId,
+					turnId: id,
+					/** @returns {{text: string, status: string, member: object}} 这条发言的最新内容 */
+					info: () => ({ text: visible, status: shown?.status ?? "", member }),
+				}),
+			);
+			const entry = {
+				host: node,
+				paint() {
+					paintActions();
+					markdown.redraw();
+					paintLayout();
+				},
+			};
 			let badgeKey;
 			return {
 				node,
-				dispose() {},
+				dispose() {
+					markdown.dispose?.();
+					extended.delete(entry);
+				},
+				/** 放进页面后补画插件代码块（首次渲染时还不在页面里）。@returns {void} */
+				flush() {
+					markdown.flush();
+				},
 				update({ message, record }) {
+					shown = message;
+					// 发言成员只在换人或改名时换新对象：正文替换按值比较状态，同一个对象不会让它逐帧重画。
+					if (member?.id !== message.partner || member?.name !== message.name)
+						member = Object.freeze({ id: message.partner, name: message.name });
+					extended.add(entry);
 					const badge = JSON.stringify([message.partner, message.avatar]);
 					if (badge !== badgeKey) {
 						badgeKey = badge;
@@ -185,7 +319,10 @@
 					const core = body.trim().toUpperCase();
 					const hidden = running ? "NO_REPLY".startsWith(core) : core === "NO_REPLY";
 					current = { text: message.text ?? body };
-					markdown.update(hidden ? "" : body);
+					visible = hidden ? "" : body;
+					paintActions();
+					// 说完（或停止、失败）才算完成：插件代码块按它画最终结果。
+					markdown.update(visible, !running);
 					steps.update(record?.steps ?? [], record ?? { status: message.status }, undefined);
 					steps.node.hidden = !record?.steps?.length;
 					// 负责人拟计划时显示「正在拟计划」，分工里的成员显示「正在做」。
@@ -206,6 +343,7 @@
 					if (failure.textContent !== (reason ?? "")) failure.textContent = reason ?? "";
 					copy.hidden = message.status !== "spoke";
 					node.dataset.status = message.status;
+					paintLayout();
 				},
 			};
 		}
@@ -469,7 +607,12 @@
 		);
 		window.agentUI.bindComposer(prompt, send);
 
-		function render(follow = false) {
+		/**
+		 * 重绘群聊记录。
+		 * @param {boolean} [follow] 是否强制贴底 @param {Set<string>} [changed] 只有这些发言变了（正文分片合并的一帧），缺省全部更新
+		 * @returns {void}
+		 */
+		function render(follow = false, changed) {
 			if (frame) {
 				cancelAnimationFrame(frame);
 				frame = 0;
@@ -481,7 +624,10 @@
 					record: message.kind === "member" ? records.get(message.requestId) : undefined,
 				})),
 				follow,
+				changed,
 			);
+			streamed.clear();
+			streamedAll = false;
 			syncStatus();
 		}
 
@@ -748,7 +894,10 @@
 				records.set(event.requestId, record);
 				apply(record, event);
 				if (event.type === "text_delta") {
-					if (!frame) frame = requestAnimationFrame(() => render());
+					const owner = messages.find((message) => message.kind === "member" && message.requestId === event.requestId);
+					if (owner) streamed.add(owner.id);
+					else streamedAll = true;
+					if (!frame) frame = requestAnimationFrame(() => render(false, streamedAll ? undefined : new Set(streamed)));
 				} else render();
 				return true;
 			},

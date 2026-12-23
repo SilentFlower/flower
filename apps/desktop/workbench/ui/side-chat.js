@@ -32,6 +32,8 @@
 		// 历史读取期间收到的事件以本地记录为准，避免迟到的历史覆盖更新的正文。
 		let touched = 0;
 		let frame = 0;
+		// 同一帧里收到正文分片的请求：合并重绘时只更新它们（与主会话时间线相同）。
+		const streamed = new Set();
 
 		const busy = () => [...requests.values()].some(({ status }) => activeStatuses.has(status));
 		async function run(action, fallback) {
@@ -65,6 +67,8 @@
 				open() {},
 				preview() {},
 				previewAttachment() {},
+				// 插件的回复按钮、代码块、编排与正文替换：只读声明了 side 的登记，回复的 sessionId 是主会话。
+				extensions: { session: () => parent, surface: "side" },
 			},
 			by("side-chat-bottom"),
 		);
@@ -75,13 +79,19 @@
 			send.title = busy() ? "侧边追问正在回答" : "发送侧边追问";
 			send.setAttribute("aria-label", send.title);
 		}
-		function render(follow = false) {
+		/**
+		 * 重绘追问记录。
+		 * @param {boolean} [follow] 是否强制贴底 @param {Set<string>} [changed] 只有这些请求变了（正文分片合并的一帧），缺省全部更新
+		 * @returns {void}
+		 */
+		function render(follow = false, changed) {
 			if (frame) {
 				cancelAnimationFrame(frame);
 				frame = 0;
 			}
 			by("side-chat-empty").hidden = requests.size > 0;
-			thread.update(requests.values(), follow);
+			thread.update(requests.values(), follow, changed);
+			streamed.clear();
 			sync();
 		}
 		function showHead() {
@@ -262,9 +272,12 @@
 				record.touched = ++touched;
 				apply(record, event);
 				if (event.type === "terminal") void reload();
-				// 同一绘制帧内的正文分片共用一次排版。
+				// 同一绘制帧内的正文分片共用一次排版，只更新收到分片的请求。
 				if (event.type !== "text_delta") render();
-				else if (!frame) frame = requestAnimationFrame(() => render());
+				else {
+					streamed.add(event.requestId);
+					if (!frame) frame = requestAnimationFrame(() => render(false, new Set(streamed)));
+				}
 				return true;
 			},
 			/**
