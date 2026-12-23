@@ -53,6 +53,68 @@ async function collect(folder) {
 }
 
 /**
+ * 拆出 Markdown 的 YAML 头里有哪些顶层键（只认「键:」开头的行）。作者工具零依赖、不做完整 YAML 解析，
+ * 只拦确定错的结构（没有头部、缺必填键、正文为空），值的写法与其余字段由应用加载时按完整规则检查。
+ * @param {string} text 文件全文 @returns {{keys: Set<string>, body: string} | undefined} 头部键与正文；没有头部时为空
+ */
+function frontMatter(text) {
+	const match = /^---\r?\n([\s\S]*?)\r?\n(?:---|\.\.\.)\r?\n?([\s\S]*)$/.exec(text.replace(/^\uFEFF/, ""));
+	if (!match) return undefined;
+	const keys = new Set();
+	for (const line of match[1].split(/\r?\n/)) {
+		const key = /^([A-Za-z][\w-]*):/.exec(line)?.[1];
+		if (key) keys.add(key);
+	}
+	return { keys, body: match[2] };
+}
+
+/**
+ * 检查清单 contributes 引用的技能与子代理目录：与 Flower 读取时同一格式（.claude/skills、.claude/agents）。
+ * @param {string} folder 插件文件夹 @param {{path: string}[]} files 包内文件 @param {object} manifest 清单
+ * @returns {Promise<{errors: string[], warnings: string[]}>} 问题
+ */
+async function contentProblems(folder, files, manifest) {
+	const errors = [];
+	const warnings = [];
+	const { skills, agents, mcpServers = {} } = manifest.contributes ?? {};
+	if (skills) {
+		const names = new Set(
+			files
+				.filter(({ path }) => path.startsWith(`${skills}/`) && path.slice(skills.length + 1).includes("/"))
+				.map(({ path }) => path.slice(skills.length + 1).split("/")[0]),
+		);
+		if (!names.size) warnings.push(`技能目录「${skills}」里没有技能（每个技能一个子目录，里面放 SKILL.md）`);
+		for (const name of names) {
+			const path = `${skills}/${name}/SKILL.md`;
+			if (!files.some((file) => file.path === path)) {
+				errors.push(`技能「${name}」缺少 SKILL.md`);
+				continue;
+			}
+			const parsed = frontMatter(await readFile(join(folder, path), "utf8"));
+			if (!parsed?.keys.has("name") || !parsed.keys.has("description"))
+				errors.push(`${path}：开头要有 YAML 头，写明 name 与 description`);
+			else if (!parsed.body.trim()) errors.push(`${path}：正文不能为空`);
+		}
+	}
+	if (agents) {
+		const list = files.filter(
+			({ path }) => path.startsWith(`${agents}/`) && /^[^/]+\.md$/.test(path.slice(agents.length + 1)),
+		);
+		if (!list.length) warnings.push(`子代理目录「${agents}」里没有 .md 文件`);
+		for (const { path } of list) {
+			const parsed = frontMatter(await readFile(join(folder, path), "utf8"));
+			if (!parsed?.keys.has("name") || !parsed.keys.has("description"))
+				errors.push(`${path}：开头要有 YAML 头，写明 name 与 description`);
+			else if (!parsed.body.trim()) errors.push(`${path}：提示词正文不能为空`);
+		}
+	}
+	// 打包时不带 node_modules：插件自带的 MCP 程序要零依赖或打包成单个文件。
+	if (Object.values(mcpServers).some((server) => server.command))
+		warnings.push("插件包不带 node_modules：MCP 命令用到的脚本要零依赖，或先打包成单个文件");
+	return { errors, warnings };
+}
+
+/**
  * 检查插件文件夹：清单（与安装时同一套校验）、大小限额、样式表只用公开标记与变量、皮肤变量与图标、脚本里的后门写法。
  * @param {string} folder 插件文件夹
  * @returns {Promise<{manifest?: object, files: {path: string, size: number}[], errors: string[], warnings: string[]}>} 结果；有 errors 时不能安装
@@ -71,7 +133,12 @@ export async function check(folder) {
 		const text = await readFile(join(folder, manifestName), "utf8");
 		const paths = new Set(files.map(({ path }) => path));
 		// 按受信扩展校验，带 main 的随安装包提供的扩展也能检查；用户安装时 main 会被拒，下面给出提醒。
-		manifest = parseManifest(text, { has: (path) => paths.has(path), builtins: builtins(), trusted: true });
+		manifest = parseManifest(text, {
+			has: (path) => paths.has(path),
+			hasDir: (dir) => files.some(({ path }) => path.startsWith(`${dir}/`)),
+			builtins: builtins(),
+			trusted: true,
+		});
 	} catch (error) {
 		return { files, errors: [error.code === "ENOENT" ? `文件夹里没有 ${manifestName}` : error.message], warnings };
 	}
@@ -104,6 +171,9 @@ export async function check(folder) {
 				);
 		}
 	}
+	const content = await contentProblems(folder, files, manifest);
+	errors.push(...content.errors);
+	warnings.push(...content.warnings);
 	for (const { path } of files.filter(({ path }) => /\.m?js$/i.test(path)))
 		for (const warning of scriptWarnings(await readFile(join(folder, path), "utf8"), { prefix, ...lists }))
 			warnings.push(`${path}：${warning}`);

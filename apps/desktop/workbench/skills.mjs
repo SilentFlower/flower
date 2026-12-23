@@ -31,7 +31,7 @@ const idPattern = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const uuidPattern = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/;
 const workspacePattern = /^[a-f\d]{64}$/;
 const wslRoot = /^\\\\(?:wsl\$|wsl\.localhost)\\/i;
-const places = new Set(["personal", "stored", "project", "builtin", "partner"]);
+const places = new Set(["personal", "stored", "project", "builtin", "partner", "plugin"]);
 const readMessage = "技能文件须为不超过 256 KiB 的普通 UTF-8 文本。";
 const defaultBuiltin = fileURLToPath(new URL("./skills/", import.meta.url));
 
@@ -286,6 +286,8 @@ function publicSkill(entry) {
 		enabled: entry.enabled,
 		...(entry.shadowedBy && { shadowedBy: entry.shadowedBy }),
 		...(entry.origin && { origin: { source: entry.origin.source } }),
+		// 插件提供的技能带上插件 id 与名称（不用 origin：origin 表示从 Claude Code 同步、可重新同步）。
+		...(entry.plugin && { plugin: { id: entry.plugin.id, name: entry.plugin.name } }),
 		...(entry.error && { error: entry.error }),
 	};
 }
@@ -341,14 +343,15 @@ function validPartnerIndex(value) {
 
 /**
  * 管理技能：个人技能与升级前按工作区导入的技能存在 Flower 资料里，工作区 .claude/skills 每次实时读取，内置技能随应用分发。
- * 同名时依次为工作区（旧技能、.claude/skills）、个人、内置，停用的技能不参与覆盖；伙伴对话里它的专属技能排在最前。
+ * 同名时依次为工作区（旧技能、.claude/skills）、个人、插件、内置，停用的技能不参与覆盖；伙伴对话里它的专属技能排在最前。
  * @param {object} options 依赖
  * @param {string} options.directory Flower 本机工作台资料目录
  * @param {string} [options.builtin] 内置技能目录，测试可替换
  * @param {(entry: object) => void} [options.log] 运行日志，伙伴技能记录损坏改名备份时记录
+ * @param {() => {id: string, name: string, path: string}[]} [options.plugins] 已启用插件的技能目录（插件 id、名称、绝对路径）
  * @returns 技能目录、写入操作与模型工具
  */
-export function createSkills({ directory, builtin = defaultBuiltin, log = () => {} }) {
+export function createSkills({ directory, builtin = defaultBuiltin, log = () => {}, plugins = () => [] }) {
 	const root = join(directory, "skills");
 	const indexPath = join(root, "index.json");
 	const partnerRoot = join(directory, "partners", "skills");
@@ -516,6 +519,37 @@ export function createSkills({ directory, builtin = defaultBuiltin, log = () => 
 	}
 
 	/**
+	 * 已启用插件提供的技能：每个插件的 contributes.skills 目录下，一个子目录一项（与 .claude/skills 同格式）。
+	 * 只读：随插件启用生效、停用即消失，不能在 Flower 里编辑、停用或删除。令牌随正文变，插件升级后旧的选择失效。
+	 * @returns {Promise<object[]>} 内部条目
+	 */
+	async function pluginSkills() {
+		const found = [];
+		for (const source of plugins()) {
+			const names = await readdir(source.path, { withFileTypes: true }).catch(() => []);
+			for (const item of names.filter((name) => name.isDirectory()).sort((a, b) => (a.name < b.name ? -1 : 1))) {
+				const key = `${source.id}/${item.name}`;
+				const folder = join(source.path, item.name);
+				const base = { place: "plugin", key, id: item.name, name: item.name, description: "", directory: folder };
+				const plugin = { id: source.id, name: source.name };
+				try {
+					const text = await readFile(join(folder, skillFile), "utf8");
+					const token = createHash("sha256").update(`plugin:${key}:${text}`).digest("hex").slice(0, 32);
+					found.push({ ...base, ...parseSkill(text), enabled: true, token, plugin });
+				} catch (error) {
+					found.push({
+						...base,
+						enabled: true,
+						plugin,
+						error: error.code === "ENOENT" ? `缺少 ${skillFile}` : error.message,
+					});
+				}
+			}
+		}
+		return found;
+	}
+
+	/**
 	 * 某位伙伴的专属技能（含停用与读不出的）。
 	 * @param {string} partner 伙伴 ID
 	 * @param {object} [index] 已读取的伙伴技能记录
@@ -546,14 +580,15 @@ export function createSkills({ directory, builtin = defaultBuiltin, log = () => 
 			...stored.filter(({ place }) => place === "stored"),
 			...(workspace ? await projectSkills(workspace, index.disabled[workspace.id] ?? []) : []),
 			...stored.filter(({ place }) => place === "personal"),
+			// 覆盖顺序：工作区 > 个人 > 插件 > 内置。
+			...(await pluginSkills()),
 			...(await builtinSkills(index.disabled.builtin ?? [])),
 		];
 		const winners = new Map();
 		for (const entry of entries) {
 			if (entry.error || !entry.enabled) continue;
 			const winner = winners.get(entry.id);
-			if (winner)
-				entry.shadowedBy = winner.place === "personal" || winner.place === "partner" ? winner.place : "workspace";
+			if (winner) entry.shadowedBy = ["personal", "partner", "plugin"].includes(winner.place) ? winner.place : "workspace";
 			else winners.set(entry.id, entry);
 		}
 		return entries;
@@ -895,6 +930,7 @@ export function createSkills({ directory, builtin = defaultBuiltin, log = () => 
 			return modify(async (index) => {
 				const entry = await find(workspace, ref, index);
 				if (entry.place === "builtin") throw new Error("内置技能不能编辑。");
+				if (entry.place === "plugin") throw new Error("插件提供的技能不能编辑，可以复制为个人技能后再改。");
 				const id = await rewrite(entry, input, async (id) => {
 					if (entry.place === "project") {
 						const siblings = (await catalog(workspace, index)).filter(
@@ -923,6 +959,7 @@ export function createSkills({ directory, builtin = defaultBuiltin, log = () => 
 			if (typeof enabled !== "boolean") throw new Error("无效的技能状态。");
 			return modify(async (index) => {
 				const entry = await find(workspace, ref, index);
+				if (entry.place === "plugin") throw new Error("插件提供的技能随插件启用或停用，请到「插件」页操作。");
 				const stored =
 					(entry.place === "personal" || entry.place === "stored") &&
 					index.skills.find(({ folder }) => folder === entry.key);
@@ -951,6 +988,7 @@ export function createSkills({ directory, builtin = defaultBuiltin, log = () => 
 		remove(workspace, ref) {
 			return modify(async (index) => {
 				const entry = await find(workspace, ref, index);
+				if (entry.place === "plugin") throw new Error("插件提供的技能随插件卸载，请到「插件」页操作。");
 				if (entry.place !== "personal" && entry.place !== "stored")
 					throw new Error("工作区 .claude/skills 与内置技能不能在 Flower 里删除，可以停用。");
 				index.skills = index.skills.filter(({ folder }) => folder !== entry.key);
@@ -965,7 +1003,8 @@ export function createSkills({ directory, builtin = defaultBuiltin, log = () => 
 		 */
 		async copyToPersonal(workspace, ref) {
 			const entry = await find(workspace, ref);
-			if (entry.place !== "project" && entry.place !== "stored") throw new Error("只能复制工作区技能。");
+			if (entry.place !== "project" && entry.place !== "stored" && entry.place !== "plugin")
+				throw new Error("只能复制工作区或插件提供的技能。");
 			if (entry.error) throw new Error(entry.error);
 			return install("personal", await readSkillSource(entry.directory));
 		},

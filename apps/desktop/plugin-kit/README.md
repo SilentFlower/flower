@@ -20,9 +20,13 @@
 | 浮在界面上的挂件 | `ctx.overlay.add` |
 | 换掉首页建议、新对话标识、会话行、消息署名 | `ctx.views.replace` |
 | 发消息、打开会话或页面、往输入框里加字 | `ctx.actions` |
+| 给 AI 加技能、子代理、MCP 服务（远程或插件自带的程序） | 清单 `contributes` 的 `skills`、`agents`、`mcpServers`，见「给 AI 加能力」 |
+| 给「添加服务商」加一键预填项 | 清单 `contributes.models` |
+| 让用户填配置（地址、令牌、开关） | 清单 `contributes.settings`，「插件」页自动给出填写区；代码里用 `ctx.config` |
+| 请求远程接口、显示远程图片 | 清单 `network` 声明地址，代码里用 `ctx.fetch` |
 | 给对话加工具、追加系统提示、保存密钥（仅随安装包提供的扩展） | 主进程入口的 `api.tools.register`、`api.prompts.add`、`api.secrets`，页面经 `ctx.invoke` 调用，见「受信扩展」 |
 
-做不到的：从零重写输入框或消息（只能编排 Flower 给的零件）；把侧栏、主区、右栏拆开重新摆（如侧栏横成顶栏）或挪动标题栏，要换形态用四边区域加自己的导航；改登录、权限审批和会话运行这些核心部分；页面直接加载远程脚本、图片或请求远程接口；用内联 `<style>` 或 `style="…"` 属性。
+做不到的：从零重写输入框或消息（只能编排 Flower 给的零件）；把侧栏、主区、右栏拆开重新摆（如侧栏横成顶栏）或挪动标题栏，要换形态用四边区域加自己的导航；改登录、权限审批和会话运行这些核心部分；页面直接加载远程脚本，或不经 `ctx.fetch` 直接请求远程地址、引用远程图片；用内联 `<style>` 或 `style="…"` 属性。
 
 扩展点之外直接改页面元素（按 Flower 的类名或 ID 取元素、改结构）属于**后门**：能用，但 Flower 升级后可能失效，要自己维护。`check` 会把这类写法列为提醒。
 
@@ -54,10 +58,41 @@
 | `renderer` | 可选。入口模块（`.mjs` 或 `.js`），导出 `activate(ctx)` |
 | `styles` | 可选。插件启用期间始终加载的样式表 |
 | `themes` | 可选。不需要代码的皮肤：`tokens.light`/`tokens.dark` 只认公开变量，`css` 是皮肤样式表，`icons` 是「图标名: SVG 文本」 |
+| `network` | 可选。`ctx.fetch` 可以访问的地址，最多 20 个：`https://主机`、`https://*.主机`（只匹配子域）可带端口，或本机的 `http://127.0.0.1:端口`、`http://localhost:端口` |
+| `contributes` | 可选。给 AI 加的能力与配置项，见「给 AI 加能力」 |
 
-至少要有 `main`、`renderer`、`styles`、`themes` 中的一样。清单里出现其他字段会被拒绝。
+至少要有 `main`、`renderer`、`styles`、`themes`、`contributes` 中的一样。清单里出现其他字段会被拒绝。
 
 限额：最多 2000 个文件，合计 50 MB，单文件 20 MB。文件名不能有 `# % < > : " \ | ? *`、不能以点或空格结尾，不能有链接。点开头的文件和 `node_modules` 不打进包。
+
+## 给 AI 加能力
+
+清单的 `contributes` 让插件不写代码也能给 Flower 加能力，示例见 [examples/team-kit](./examples/team-kit/)。插件启用时生效、停用即撤下、卸载不留痕；不会写进用户自己的技能、子代理与 MCP 列表，从下一轮对话起生效。
+
+```json
+"contributes": {
+	"skills": "skills",
+	"agents": "agents",
+	"mcpServers": {
+		"orders": { "command": "server/orders.mjs", "env": { "ORDERS_TOKEN": "${setting:token}" } },
+		"docs": { "url": "https://mcp.example.com/mcp", "headers": { "Authorization": "Bearer ${setting:token}" } }
+	},
+	"models": [{ "name": "示例服务商", "api": "openai-completions", "baseUrl": "https://api.example.com/v1", "models": ["model-a"] }],
+	"settings": [{ "key": "token", "label": "访问令牌", "type": "secret", "description": "在管理后台生成" }]
+}
+```
+
+| 字段 | 说明 |
+| --- | --- |
+| `skills` | 包内目录，格式同 `.claude/skills`：每个技能一个子目录，里面的 `SKILL.md` 开头用 YAML 头写 `name` 与 `description`。在技能列表里标「插件」、只读（可「复制到个人」后修改），对话里用「/」调用 |
+| `agents` | 包内目录，格式同 `.claude/agents`：每个 `.md` 一个子代理，YAML 头写 `name`（小写英文、数字和连字符）、`description`，可选 `tools`、`disallowedTools`。同名时项目与个人的优先 |
+| `mcpServers` | 「服务名: 配置」，最多 10 个，服务名用字母、数字、下划线与连字符（不能叫 `page`、`process`）。远程服务写 `url`（https）与可选 `headers`；本机程序写 `command`（`node` 或包里的 `.mjs`/`.js`/`.cjs` 脚本）、可选 `args` 与 `env`。程序用 Flower 自带的运行时以 Node 方式启动（用户不必装 Node），只拿到最小的系统环境变量与 `FLOWER_PLUGIN_ID`、`FLOWER_PLUGIN_DATA`（插件的数据目录，卸载时删除），工作目录也是这个数据目录：要运行包里的脚本就把它写在 `command`（`args` 是传给脚本的参数），包内其他文件用 `new URL("./x", import.meta.url)` 取。包里不带 `node_modules`，脚本要零依赖或先打包成单文件 |
+| `models` | 「添加服务商」里的一键预填项，最多 10 个：`name`、`api`（`openai-completions`、`openai-responses`、`anthropic-messages`、`google-generative-ai`）、`baseUrl`、`models`（1～50 个模型名）。用户选中后只需填 Key；添加后归用户所有，停用或卸载插件不影响 |
+| `settings` | 配置项，最多 20 个：`key`（小写字母开头，字母、数字与下划线）、`label`、`type`（`text`、`secret`、`toggle`、`select`）、可选 `description`，`select` 要有 `options`。插件启用时「插件」页该插件旁有「配置」；`secret` 用系统加密保存，界面上只显示是否已填 |
+
+`headers` 与 `env` 的值里可以写 `${setting:键}`，换成该配置项的当前值（开关为 `true`/`false`，没填为空）；不认其他 `${…}`，读不到 Flower 的环境变量。改了配置项，旧连接关掉，下次用到时按新值连接（本机程序随之重启）。
+
+插件的 MCP 工具与 MCP 页添加的服务一样走审批：审批卡写「插件 · 名称 · 服务名」，「始终允许」按插件记住、不与同名的 MCP 服务串用；只读会话不提供，只读角色与计划模式只拿只读工具（MCP 工具的 `annotations.readOnlyHint`）。MCP 页「插件提供」列出这些服务的连接状态，不能在那里编辑。
 
 ## 入口与 ctx
 
@@ -98,6 +133,8 @@ export function activate(ctx) {
 | `ctx.styles.add(href)` | 动态加一张样式表（一般用清单里的 `styles` 即可） |
 | `ctx.on(event, fn)` | 订阅事件：`theme`（换肤或深浅变化）、`navigate`（打开的设置页或整页 id）、`session`（切换到的会话 id）、`plugins`（插件列表变化） |
 | `ctx.storage.get(name)`、`set(name, value)`、`remove(name)` | 本插件的本机存储，值存成 JSON；没存过时 `get` 返回 `null`；卸载时清除 |
+| `ctx.fetch(url, { method, headers, body })` | 由 Flower 代发请求，返回标准 `Response`：只放行清单 `network` 声明的地址（跳转后的每一跳也要在范围内，最多 5 跳），跟随 Flower 的代理设置，不带 Cookie 与登录凭据；请求体与响应体各不超过 20 MB，30 秒超时。远程图片取回后用 `URL.createObjectURL(await response.blob())` 显示，不用时 `URL.revokeObjectURL` |
+| `ctx.config.values()`、`set(key, value)` | 读写清单 `settings` 里的配置项（异步）：`values()` 返回「键: 值」，`secret` 只给是否已填（`true`/`false`），原文只交给插件的 MCP 程序与请求头；`set` 按类型校验，空文字表示清除 |
 | `ctx.actions.openSession(id)`、`newSession()`、`openSettings(id)`、`openPage(id)`、`openPanel(id, context)` | 打开会话、新会话、设置页、整页、右栏页签 |
 | `ctx.actions.appendPrompt(text)` | 把文字接在输入框内容之后，超长时返回 `false` |
 | `ctx.actions.submit(text)` | 像用户一样发送，返回 `Promise<boolean>`（要 `await`）；输入框里有没发的内容、没有工作区或模型时为 `false` |
@@ -121,14 +158,16 @@ export function activate(ctx) {
 | 时机 | 发生什么 |
 | --- | --- |
 | 安装 | 用户确认后立即启用，调用 `activate` |
-| 停用 | 撤下全部登记、调用收尾函数；入口模块不会再执行，直到重新启用 |
+| 停用 | 撤下全部登记、调用收尾函数，技能、子代理与 MCP 服务一并撤下（已填的配置项保留）；入口模块不会再执行，直到重新启用 |
 | 升级 | 撤下旧版本，加载新版本；新版本出错时自动恢复旧版本。选中的皮肤保持 |
-| 卸载 | 撤下全部登记，删除插件文件与 `ctx.storage` 里的数据 |
+| 卸载 | 撤下全部登记与技能、子代理、MCP 服务，删除插件文件、`ctx.storage` 里的数据与配置项 |
 | 启动时卡死或崩溃 | 下次启动跳过所有外部插件（安全启动），用户可在「插件」页恢复 |
 
 ## 安全与信任
 
-插件的界面代码与 Flower 界面在同一环境运行，能做用户在界面上能做的一切，包括读写工作区文件、执行终端命令、批准操作。安装确认框会如实告诉用户，并标「未验证」。只做插件说明里写明的事；不要读取与插件用途无关的会话或文件。
+插件的界面代码与 Flower 界面在同一环境运行，能做用户在界面上能做的一切，包括读写工作区文件、执行终端命令、批准操作。插件自带的 MCP 程序在本机运行，与 Flower 有同样的文件与网络权限。安装确认框会如实列出界面代码、技能、子代理、MCP 服务、本机程序、网络地址与配置项，并标「未验证」。只做插件说明里写明的事；不要读取与插件用途无关的会话或文件。
+
+`ctx.fetch` 的地址范围不是身份边界：同一页面里的其他插件代码也能借用你的插件 id，实际放行范围是全部启用插件声明的并集。
 
 ## 受信扩展（随安装包提供）
 

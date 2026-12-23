@@ -123,6 +123,7 @@ export function createMcpManager({
 	version,
 	onChange = () => {},
 	log,
+	pluginServers = () => [],
 }) {
 	const serversPath = join(directory, "mcp-servers.json");
 	const trustPath = join(directory, "mcp-trust.json");
@@ -130,6 +131,8 @@ export function createMcpManager({
 	const refreshLocks = new Map();
 	let writes = Promise.resolve();
 	let closed = false;
+	// 插件服务的启停同步排队执行（见 syncPlugins）。
+	let pluginSync = Promise.resolve();
 
 	const encryptable = () =>
 		safeStorage.isEncryptionAvailable() && safeStorage.getSelectedStorageBackend?.() !== "basic_text";
@@ -265,6 +268,20 @@ export function createMcpManager({
 
 	function transportFor(target, onChallenge) {
 		const { server, secret } = target;
+		// 插件提供的服务：传输配置由主进程算好（配置项已展开、命令换成自带运行时）。不走 ${VAR} 展开，
+		// 子进程也不继承宿主环境，免得第三方插件拿到宿主环境里的凭据。
+		if (target.plugin) {
+			if (server.transport === "http")
+				return new StreamableHttpTransport({ url: server.url, headers: server.headers ?? {}, ...(fetch && { fetch }) });
+			return new StdioTransport({
+				command: server.command,
+				args: server.args,
+				cwd: server.cwd,
+				env: server.env,
+				inheritEnv: false,
+				stderr: "pipe",
+			});
+		}
 		if (server.transport === "http") {
 			const headers = Object.fromEntries(Object.entries(secret.headers ?? {}).map(([key, value]) => [key, expand(value)]));
 			const store = target.id ? oauthStore(target.id) : undefined;
@@ -319,7 +336,8 @@ export function createMcpManager({
 	}
 
 	function signature(target) {
-		return sha256(JSON.stringify([target.server, target.secret, target.workspaceRoot ?? ""]));
+		// 插件服务带上代码标识（stamp）：升级或开发重载后命令与地址不变也算新连接。
+		return sha256(JSON.stringify([target.server, target.secret, target.workspaceRoot ?? "", target.stamp ?? ""]));
 	}
 
 	function connect(target) {
@@ -655,6 +673,7 @@ export function createMcpManager({
 				}
 			}
 			targets.push(...(await workspaceTargets(workspace)));
+			targets.push(...pluginServers());
 			const connecting = Promise.allSettled(targets.map(connect));
 			if (wait) await Promise.race([connecting, delay(connectWait)]);
 			const taken = new Set();
@@ -669,6 +688,8 @@ export function createMcpManager({
 						server: target.label,
 						tool: tool.name,
 						toolName,
+						// 插件服务带上连接指纹：审批通过后核对，插件换了版本或配置就不执行旧调用。
+						...(target.plugin && { revision: connection.fingerprint }),
 						description: tool.description ?? tool.title ?? tool.name,
 						inputSchema: normalizeMcpInputSchema(tool.inputSchema ?? {}),
 						readOnly: tool.annotations?.readOnlyHint === true,
@@ -676,6 +697,48 @@ export function createMcpManager({
 				});
 			});
 		},
+
+		/**
+		 * 插件提供的服务的只读列表（MCP 设置页「插件提供」分组）：随插件启停，不能在这里编辑或单独启停。
+		 * @returns {{key: string, plugin: string, source: string, state: string, tools: string[], error?: string}[]} 服务
+		 */
+		pluginList() {
+			return pluginServers().map((target) => {
+				const connection = connections.get(target.key);
+				return {
+					key: target.key,
+					plugin: target.plugin.name,
+					source: target.plugin.source,
+					state: connection?.state ?? "idle",
+					tools: (connection?.tools ?? []).map((tool) => tool.name),
+					...(connection?.error && { error: connection.error }),
+				};
+			});
+		},
+
+		/**
+		 * 插件启停或配置变化后：关闭已不在当前插件目标里的连接（停用、卸载或配置改动换了指纹的），等它们关完，
+		 * 再在后台连上当前的插件服务。对话取工具时不等连接（只给已连上的），不预先连上的话启用插件或改配置后的下一轮拿不到工具。
+		 * @returns {Promise<void>} 关闭完成（不等新连接）
+		 */
+		syncPlugins() {
+			// 串行：前一次还在等旧连接关完时又启停插件，后一次按那时的目标重新核对；连接前重读目标，不按关闭前的快照连上已停用的。
+			const run = pluginSync.then(async () => {
+				const current = new Map(pluginServers().map((target) => [target.key, signature(target)]));
+				const stale = [...connections].filter(
+					([key, connection]) => key.startsWith("p:") && current.get(key) !== connection.fingerprint,
+				);
+				for (const [key] of stale) connections.delete(key);
+				await Promise.allSettled(stale.map(([, connection]) => connection.client?.close()));
+				if (stale.length) onChange();
+				if (!closed) for (const target of pluginServers()) void connect(target).catch(() => {});
+			});
+			pluginSync = run.catch(() => {});
+			return run;
+		},
+
+		/** 连接的指纹（插件工具的版本绑定）。@param {string} key 连接键 @returns {string | undefined} 指纹 */
+		revision: (key) => connections.get(key)?.fingerprint,
 
 		/** 按连接键找到服务名，供审批卡与规则使用。 */
 		label(key) {

@@ -395,6 +395,22 @@
 	}
 }
 
+/* 插件提供的服务商预填项：说明一行，按钮可换行。 */
+.service-presets {
+	display: grid;
+	gap: 6px;
+}
+
+.service-presets[hidden] {
+	display: none;
+}
+
+.service-preset-list {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px;
+}
+
 /* 服务商的联网搜索：说明与「检测」同一行，窄时按钮换到下一行。 */
 .service-web-search-line {
 	display: flex;

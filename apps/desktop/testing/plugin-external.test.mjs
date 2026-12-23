@@ -80,6 +80,30 @@ function page({ listed = { safe: false, notices: [], plugins: [] }, stored = {},
 			if (host.invokeError) throw host.invokeError;
 			return "结果";
 		},
+		setEnabled: async (id, enabled) => {
+			calls.push(["setEnabled", id, enabled]);
+			if (host.enableError) throw host.enableError;
+			return true;
+		},
+		migrateDisabled: async (ids) => {
+			calls.push(["migrateDisabled", ids]);
+			if (host.migrateError) throw host.migrateError;
+			return true;
+		},
+		config: async (id) => {
+			calls.push(["config", id]);
+			return { settings: [], values: { zone: "东", token: true } };
+		},
+		setConfig: async (id, key, value) => {
+			calls.push(["setConfig", id, key, value]);
+			return {};
+		},
+		fetch: async (id, url, init) => {
+			calls.push(["fetch", id, url]);
+			host.fetchInit = init;
+			if (host.fetchError) throw host.fetchError;
+			return host.fetched;
+		},
 	};
 	const warnings = [];
 	const listeners = [];
@@ -105,6 +129,9 @@ function page({ listed = { safe: false, notices: [], plugins: [] }, stored = {},
 		window,
 		document,
 		URL,
+		Response,
+		Headers,
+		Blob,
 		setTimeout,
 		clearTimeout,
 		console: { warn: (...args) => warnings.push(args.map(String).join(" ")) },
@@ -240,7 +267,7 @@ test("加载外部插件：逐个定义、加载期间留标记、结束后核�
 	const { external, plugins, calls, theme, document } = page({ listed });
 	const toasts = [];
 	await external.start({ toast: (text, options) => toasts.push({ text, options }) });
-	assert.deepEqual(calls, [["list"], ["loading", true], ["loading", false]]);
+	assert.deepEqual(plain(calls), [["migrateDisabled", []], ["list"], ["loading", true], ["loading", false]]);
 	assert.equal(theme.settled, 1);
 	assert.deepEqual(
 		toasts.map(({ text }) => text),
@@ -257,6 +284,114 @@ test("加载外部插件：逐个定义、加载期间留标记、结束后核�
 	assert.equal(document.head.querySelectorAll("link").length, 2, "停用后插件样式表移除");
 });
 
+test("外部插件的启停以主进程为准：旧名单迁移后去掉，迁移失败仍按停用；切换先写主进程，失败不切换；重新定义沿用已知启停", async () => {
+	const key = "flower.desktop.plugins.v1";
+	const listed = {
+		safe: false,
+		notices: [],
+		plugins: [entry({ enabled: false }), entry({ id: "quiet", name: "安静" })],
+	};
+	const { external, plugins, calls, store, host, warnings } = page({
+		listed,
+		stored: { [key]: JSON.stringify({ disabled: ["hello", "inner"] }) },
+		setup: (kernel) => kernel.define({ id: "inner", name: "内置", apply() {} }),
+	});
+	await external.start({ toast: () => {} });
+	// 内置插件此时已定义，旧名单里只有外部插件交给主进程；迁移后本机名单只留内置的。
+	assert.deepEqual(plain(calls.slice(0, 2)), [["migrateDisabled", ["hello"]], ["list"]]);
+	assert.deepEqual(JSON.parse(store.get(key)).disabled, ["inner"]);
+	const state = () => Object.fromEntries(plugins.list().map(({ id, enabled }) => [id, enabled]));
+	assert.deepEqual(state(), { inner: false, hello: false, quiet: true });
+
+	assert.equal(await plugins.setEnabled("hello", true), true);
+	assert.deepEqual(plain(calls.at(-1)), ["setEnabled", "hello", true]);
+	host.enableError = new Error("写不进去");
+	assert.equal(await plugins.setEnabled("quiet", false), false);
+	assert.equal(state().quiet, true, "主进程没记下就不停用");
+	assert.match(warnings.at(-1), /停用没有保存/);
+	assert.equal(await plugins.setEnabled("hello", false), false);
+	assert.equal(state().hello, true);
+	host.enableError = undefined;
+	assert.equal(await plugins.setEnabled("quiet", false), true);
+	assert.equal(await plugins.undefine("quiet"), true);
+	// 重新定义时插件信息里的 enabled 可能是切换前取的，以页面已知的为准。
+	assert.deepEqual(
+		plain(
+			await plugins.external({ id: "quiet", name: "安静", version: "1.1.0", enabled: true, load: async () => () => {} }),
+		),
+		{ enabled: false },
+	);
+
+	const failing = page({
+		listed: { safe: false, notices: [], plugins: [entry()] },
+		stored: { [key]: JSON.stringify({ disabled: ["hello"] }) },
+	});
+	failing.host.migrateError = new Error("磁盘满");
+	await failing.external.start({ toast: () => {} });
+	assert.equal(failing.plugins.list().find(({ id }) => id === "hello").enabled, false, "迁移失败时旧名单里的仍按停用");
+	assert.deepEqual(JSON.parse(failing.store.get(key)).disabled, ["hello"]);
+	assert.ok(failing.warnings.some((line) => /没能交给主进程/.test(line)));
+	assert.equal(await failing.plugins.setEnabled("hello", true), true);
+	assert.deepEqual(JSON.parse(failing.store.get(key)).disabled, [], "启用后本机名单也去掉");
+});
+
+test("外部插件的 ctx.fetch 返回标准 Response、错误去掉调用说明；ctx.config 读写配置项；内置插件没有这两项", async () => {
+	let captured;
+	let inner;
+	const { plugins, host, calls } = page({
+		setup: (kernel) =>
+			kernel.define({
+				id: "inner",
+				name: "内置",
+				apply: (ctx) => {
+					inner = ctx;
+				},
+			}),
+	});
+	await plugins.external({
+		id: "net",
+		name: "联网",
+		version: "1.0.0",
+		load: async () => (ctx) => {
+			captured = ctx;
+		},
+	});
+	assert.equal(inner.fetch, undefined);
+	assert.equal(inner.config, undefined);
+	host.fetched = {
+		ok: true,
+		status: 200,
+		statusText: "OK",
+		url: "https://api.example.com/x",
+		headers: { "content-type": "text/plain" },
+		body: new TextEncoder().encode("好").buffer,
+	};
+	const response = await captured.fetch("https://api.example.com/x", {
+		method: "POST",
+		headers: new Headers({ "X-Key": "1" }),
+		body: new Blob(["内容"]),
+	});
+	// 请求头与请求体换成能跨进程传的普通对象与 ArrayBuffer。
+	assert.deepEqual(plain(host.fetchInit.headers), { "x-key": "1" });
+	assert.equal(new TextDecoder().decode(host.fetchInit.body), "内容");
+	assert.equal(response.status, 200);
+	assert.equal(response.headers.get("content-type"), "text/plain");
+	assert.equal(await response.text(), "好");
+	assert.deepEqual(plain(calls.at(-1)), ["fetch", "net", "https://api.example.com/x"]);
+	host.fetched = { ...host.fetched, status: 204, body: new ArrayBuffer(0) };
+	assert.equal((await captured.fetch("https://api.example.com/x")).status, 204);
+	host.fetchError = new Error(
+		"Error invoking remote method 'flower:plugin-fetch': Error: 插件没有声明可以访问 https://x.example",
+	);
+	await assert.rejects(
+		captured.fetch("https://x.example/"),
+		(error) => error.message === "插件没有声明可以访问 https://x.example",
+	);
+	assert.deepEqual(plain(await captured.config.values()), { zone: "东", token: true });
+	await captured.config.set("zone", "西");
+	assert.deepEqual(plain(calls.at(-1)), ["setConfig", "net", "zone", "西"]);
+});
+
 test("安全启动不加载外部插件并给恢复入口；取列表出错也照样核对皮肤", async () => {
 	const safe = page({ listed: { safe: true, notices: [], plugins: [entry()] } });
 	const toasts = [];
@@ -266,7 +401,7 @@ test("安全启动不加载外部插件并给恢复入口；取列表出错也�
 	await safe.external.start({ toast: (text, options) => toasts.push({ text, options }) });
 	assert.equal(safe.external.safe, true);
 	assert.equal(redraws, before + 1, "已画好的「插件」页收到通知，补上安全启动说明");
-	assert.deepEqual(safe.calls, [["list"]]);
+	assert.deepEqual(plain(safe.calls), [["migrateDisabled", []], ["list"]]);
 	assert.equal(
 		safe.plugins.list().some(({ id }) => id === "hello"),
 		false,
@@ -276,7 +411,7 @@ test("安全启动不加载外部插件并给恢复入口；取列表出错也�
 	toasts[0].options.action.run();
 	await tick();
 	await tick();
-	assert.deepEqual(safe.calls.slice(1, 3), [["recover"], ["list"]], "提示里的恢复在原页重新取列表");
+	assert.deepEqual(plain(safe.calls.slice(2, 4)), [["recover"], ["list"]], "提示里的恢复在原页重新取列表");
 
 	const failing = page({ listed: new Error("IPC 不可用") });
 	await failing.external.start({ toast() {} });
@@ -443,10 +578,9 @@ test("包内路径逐段编码后拼成插件地址", async () => {
 	);
 });
 
-test("卸载失败保持原来的停用状态、不执行插件代码；成功才清停用记录", async () => {
-	const { external, plugins, host, store, document } = page({
-		listed: { safe: false, notices: [], plugins: [entry()] },
-		stored: { "flower.desktop.plugins.v1": JSON.stringify({ disabled: ["hello"] }) },
+test("卸载失败保持原来的停用状态、不执行插件代码；成功后忘掉启停，同 id 再装按主进程给的", async () => {
+	const { external, plugins, host, document } = page({
+		listed: { safe: false, notices: [], plugins: [entry({ enabled: false })] },
 	});
 	await external.start({ toast() {} });
 	host.uninstall = async () => {
@@ -455,10 +589,12 @@ test("卸载失败保持原来的停用状态、不执行插件代码；成功�
 	assert.deepEqual(plain(await external.uninstall("hello")), { ok: false, error: "文件被占用" });
 	assert.equal(plugins.list().find(({ id }) => id === "hello").enabled, false);
 	assert.equal(document.head.querySelectorAll("link[data-plugin]").length, 0, "停用的插件没有被激活");
-	assert.deepEqual(JSON.parse(store.get("flower.desktop.plugins.v1")).disabled, ["hello"]);
 	host.uninstall = async () => {};
 	assert.deepEqual(plain(await external.uninstall("hello")), { ok: true });
-	assert.deepEqual(JSON.parse(store.get("flower.desktop.plugins.v1")).disabled, []);
+	assert.deepEqual(
+		plain(await plugins.external({ id: "hello", name: "问候", version: "1.0.0", load: async () => () => {} })),
+		{ enabled: true },
+	);
 });
 
 test("启动加载与安装串行：启动还在取列表时开始升级，等旧版本登记完再替换；路径逐段编码", async () => {
@@ -477,7 +613,7 @@ test("启动加载与安装串行：启动还在取列表时开始升级，等�
 	host.next = entry({ version: "2.0.0", stamp: "iiiiiiiiiiii" });
 	const installing = external.install({ token: "t1", id: "hello" });
 	await tick();
-	assert.deepEqual(calls, [["list"]], "安装排在启动加载之后");
+	assert.deepEqual(plain(calls), [["migrateDisabled", []], ["list"]], "安装排在启动加载之后");
 	release();
 	await starting;
 	assert.deepEqual(plain(await installing), { ok: true, enabled: true });
@@ -498,7 +634,14 @@ test("安全启动后在原页恢复：不重新加载页面，加载外部插�
 	assert.equal(external.safe, true);
 	safe = false;
 	await external.recover();
-	assert.deepEqual(calls, [["list"], ["recover"], ["list"], ["loading", true], ["loading", false]]);
+	assert.deepEqual(plain(calls), [
+		["migrateDisabled", []],
+		["list"],
+		["recover"],
+		["list"],
+		["loading", true],
+		["loading", false],
+	]);
 	assert.equal(external.safe, false);
 	assert.equal(
 		plugins.list().some(({ id }) => id === "hello"),
@@ -644,7 +787,12 @@ test("随安装包提供的扩展：安全启动也加载且不写加载标记�
 	});
 	const toasts = [];
 	await view.external.start({ toast: (text, options) => toasts.push({ text, tone: options?.tone }) });
-	assert.deepEqual(view.calls, [["list"]], "随安装包提供的扩展不写加载标记，安全启动时用户插件不加载");
+	assert.deepEqual(
+		plain(view.calls),
+		// 旧名单里的随包扩展 id 一并交给主进程（主进程只认外部插件，忽略它）。
+		[["migrateDisabled", ["corp"]], ["list"]],
+		"随安装包提供的扩展不写加载标记，安全启动时用户插件不加载",
+	);
 	// 内核不收的定义（id 不合法）在「插件」页里看不到，改用提示说明主进程给的原因。
 	// 第三条是安全启动的说明。
 	assert.deepEqual(toasts.slice(0, 2), [

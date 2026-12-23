@@ -557,6 +557,38 @@ test("批量添加模型跳过已有并去重，不改当前模型，服务原�
 	assert.throws(() => addModels(library, "missing", ["a-9"]), /模型服务已变化/);
 });
 
+test("新建服务商可一并带上预填的其余模型（去重，默认仍是表单里的）；编辑已有服务时不收", () => {
+	let library = updateService(
+		empty,
+		{ serviceId: "", baseUrl: "http://localhost:4211/v1", modelId: "p-2", extraModels: ["p-1", "p-2", " p-3 ", "p-1"] },
+		safeStorage,
+	);
+	const service = findService(library);
+	assert.equal(service.modelId, "p-2");
+	assert.deepEqual(
+		service.models.map(({ id }) => id),
+		["p-2", "p-1", "p-3"],
+	);
+	library = updateService(
+		library,
+		{ serviceId: service.id, baseUrl: service.baseUrl, modelId: "p-2", extraModels: ["p-9"] },
+		safeStorage,
+	);
+	assert.equal(
+		findService(library).models.some(({ id }) => id === "p-9"),
+		false,
+	);
+	assert.throws(
+		() =>
+			updateService(
+				empty,
+				{ serviceId: "", baseUrl: "http://localhost:4212/v1", modelId: "q", extraModels: [""] },
+				safeStorage,
+			),
+		/请输入有效的模型名/,
+	);
+});
+
 test("新建服务仍成为当前，服务摘要的每个模型带上下文窗口说明", () => {
 	const known = "claude-fable-5-1";
 	let library = updateService(empty, { baseUrl: "http://localhost:4301/v1", modelId: known }, safeStorage);

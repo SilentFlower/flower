@@ -21,7 +21,9 @@ window.flowerPlugins = (() => {
 	const loaded = new Map();
 	const loading = new Set();
 	let core;
+	// 内置插件的停用名单（页面本机存储）；外部插件（用户安装与开发中）的启停以主进程为准，记在 externalEnabled。
 	let disabled = new Set();
+	const externalEnabled = new Map();
 	try {
 		const saved = JSON.parse(window.localStorage.getItem(storageKey));
 		if (Array.isArray(saved?.disabled)) disabled = new Set(saved.disabled.filter((id) => typeof id === "string"));
@@ -31,6 +33,19 @@ window.flowerPlugins = (() => {
 
 	// 出错原因不能为空：页面按有没有原因判断激活是否失败（new Error() 的 message 是空字符串）。
 	const reason = (error) => String(error?.message ?? error) || "插件出错，没有给出原因";
+	// 主进程调用出错时去掉 Electron 加在前面的调用说明，插件拿到的是原因本身。
+	const remote = (promise) =>
+		promise.catch((error) => {
+			throw new Error(String(error?.message ?? error).replace(/^Error invoking remote method '[^']+': (?:Error: )?/, ""));
+		});
+	/**
+	 * 外部插件（非随安装包提供）的启停在主进程；内置与随安装包提供的看本机名单。
+	 * 旧名单没能迁移给主进程时（写盘失败）名单里的外部插件仍按停用算，免得升级后被停用的插件代码突然执行。
+	 * @param {object} plugin 插件 @returns {boolean} 是否停用
+	 */
+	const isDisabled = (plugin) =>
+		disabled.has(plugin.id) ||
+		(Boolean(plugin.external) && !plugin.external.bundled && externalEnabled.get(plugin.id) === false);
 
 	function persist() {
 		try {
@@ -106,12 +121,30 @@ window.flowerPlugins = (() => {
 			storage: storage(plugin.id),
 			// 随安装包提供的扩展调到自己在主进程登记的方法；去掉 Electron 加在错误前面的调用说明，扩展拿到的是原因本身。
 			...(plugin.external?.bundled && {
-				invoke: (name, ...args) =>
-					window.flower.extensions.invoke(plugin.id, name, args).catch((error) => {
-						throw new Error(
-							String(error?.message ?? error).replace(/^Error invoking remote method '[^']+': (?:Error: )?/, ""),
-						);
-					}),
+				invoke: (name, ...args) => remote(window.flower.extensions.invoke(plugin.id, name, args)),
+			}),
+			// 外部插件的网络请求与配置项：请求由主进程代发、只放行清单 network 声明的地址，返回标准 Response。
+			...(plugin.external && {
+				async fetch(url, init = {}) {
+					// 进程间只能传可结构化克隆的值：请求头可以是 Headers，请求体可以是 Blob，先换成普通对象与 ArrayBuffer。
+					const { method, headers, body } = init;
+					const request = {
+						...(method && { method }),
+						...(headers && { headers: Object.fromEntries(new Headers(headers)) }),
+						...(body !== undefined && body !== null && { body: body instanceof Blob ? await body.arrayBuffer() : body }),
+					};
+					const result = await remote(window.flower.plugins.fetch(plugin.id, String(url), request));
+					const empty = [204, 205, 304].includes(result.status);
+					return new Response(empty ? null : result.body, {
+						status: result.status,
+						statusText: result.statusText,
+						headers: result.headers,
+					});
+				},
+				config: Object.freeze({
+					values: async () => (await remote(window.flower.plugins.config(plugin.id))).values,
+					set: async (key, value) => remote(window.flower.plugins.setConfig(plugin.id, key, value)),
+				}),
 			}),
 			on(event, listener) {
 				if (!listeners.has(event)) listeners.set(event, new Set());
@@ -137,6 +170,9 @@ window.flowerPlugins = (() => {
 				discard: (summary) => window.flowerExternal.discard(summary),
 				uninstall: (id) => window.flowerExternal.uninstall(id),
 				recover: () => window.flowerExternal.recover(),
+				settings: (id) => window.flowerExternal?.settings(id) ?? [],
+				config: (id) => remote(window.flower.plugins.config(id)),
+				setConfig: (id, key, value) => remote(window.flower.plugins.setConfig(id, key, value)),
 			}),
 		};
 		for (const [name, methods] of registries)
@@ -225,10 +261,10 @@ window.flowerPlugins = (() => {
 
 	/**
 	 * 登记一个外部插件（用户安装、开发中的插件或随安装包提供的扩展）。停用中的不加载、不执行任何代码；随安装包提供的不能停用。
-	 * @param {{id: string, name: string, version: string, dev?: boolean, bundled?: boolean, load: () => Promise<(ctx: object) => unknown>}} spec load 加载入口模块并返回 apply(ctx)
+	 * @param {{id: string, name: string, version: string, dev?: boolean, bundled?: boolean, enabled?: boolean, load: () => Promise<(ctx: object) => unknown>}} spec load 加载入口模块并返回 apply(ctx)；enabled 为主进程记录的启停
 	 * @returns {Promise<{enabled: boolean, error?: string}>} 是否已激活；激活失败时带原因
 	 */
-	async function external({ id, name, version, dev = false, bundled = false, load }) {
+	async function external({ id, name, version, dev = false, bundled = false, enabled = true, load }) {
 		if (!core) throw new Error("外部插件须在内核激活后登记");
 		if (typeof id !== "string" || !pluginId.test(id)) throw new Error("插件 id 只能用小写字母、数字与连字符");
 		if (definitions.has(id)) throw new Error(`插件「${id}」已定义`);
@@ -243,13 +279,15 @@ window.flowerPlugins = (() => {
 			load,
 		});
 		definitions.set(id, plugin);
-		if (disabled.has(id) && !bundled) {
+		// 只在第一次定义时取主进程给的值：重新定义（升级、卸载失败恢复、开发重载）用的插件信息可能是切换前取的。
+		if (!bundled && !externalEnabled.has(id)) externalEnabled.set(id, enabled !== false);
+		if (!bundled && isDisabled(plugin)) {
 			emit("plugins");
 			return { enabled: false };
 		}
-		const enabled = await startExternal(plugin);
+		const started = await startExternal(plugin);
 		emit("plugins");
-		return enabled ? { enabled } : { enabled, error: failures.get(id) };
+		return started ? { enabled: true } : { enabled: false, error: failures.get(id) };
 	}
 
 	/**
@@ -277,7 +315,9 @@ window.flowerPlugins = (() => {
 	 * @param {string} id 插件 id @returns {void}
 	 */
 	function forget(id) {
-		if (!definitions.has(id) && disabled.delete(id)) persist();
+		if (definitions.has(id)) return;
+		externalEnabled.delete(id);
+		if (disabled.delete(id)) persist();
 	}
 
 	/**
@@ -312,6 +352,8 @@ window.flowerPlugins = (() => {
 	async function setEnabled(id, enabled) {
 		const plugin = definitions.get(id);
 		if (!plugin || plugin.basic) return false;
+		// 外部插件的启停记在主进程（它的技能、子代理、MCP 与工具据此生效）：写成功才算切换。
+		const hosted = Boolean(plugin.external);
 		if (enabled) {
 			if (!scopes.has(id)) {
 				if (plugin.load) await startExternal(plugin);
@@ -322,19 +364,59 @@ window.flowerPlugins = (() => {
 				emit("plugins");
 				return false;
 			}
-			disabled.delete(id);
-			persist();
+			if (hosted) {
+				try {
+					await window.flower.plugins.setEnabled(id, true);
+				} catch (error) {
+					release(scopes.get(id));
+					scopes.delete(id);
+					console.warn(`插件「${plugin.name}」启用没有保存`, error);
+					emit("plugins");
+					return false;
+				}
+				externalEnabled.set(id, true);
+				if (disabled.delete(id)) persist();
+			} else {
+				disabled.delete(id);
+				persist();
+			}
 		} else {
 			const scope = scopes.get(id);
 			for (const handle of scope?.handles ?? []) if (handle.release && !(await handle.release())) return false;
+			if (hosted) {
+				try {
+					await window.flower.plugins.setEnabled(id, false);
+				} catch (error) {
+					console.warn(`插件「${plugin.name}」停用没有保存`, error);
+					return false;
+				}
+				externalEnabled.set(id, false);
+			}
 			if (scope) release(scope);
 			scopes.delete(id);
 			failures.delete(id);
-			disabled.add(id);
-			persist();
+			if (!hosted) {
+				disabled.add(id);
+				persist();
+			}
 		}
 		emit("plugins");
 		return true;
+	}
+
+	/**
+	 * 升级前外部插件的启停也记在本机名单里：取出名单里不是已定义插件的 id（内置插件此时已全部定义），交主进程迁移后从名单去掉。
+	 * @returns {string[]} 旧名单里的外部插件 id
+	 */
+	function legacyDisabled() {
+		return [...disabled].filter((id) => !definitions.has(id));
+	}
+
+	/** 迁移成功后从本机名单去掉这些 id。@param {string[]} ids 已交给主进程的 id @returns {void} */
+	function dropLegacy(ids) {
+		let changed = false;
+		for (const id of ids) changed = disabled.delete(id) || changed;
+		if (changed) persist();
 	}
 
 	/**
@@ -350,7 +432,7 @@ window.flowerPlugins = (() => {
 					id,
 					name,
 					basic,
-					enabled: basic || !disabled.has(id),
+					enabled: basic || !isDisabled({ id, external }),
 					...(failures.has(id) && { error: failures.get(id) }),
 					...(external && { external }),
 					...(loading.has(id) && { loading: true }),
@@ -360,5 +442,18 @@ window.flowerPlugins = (() => {
 
 	// 深浅切换或换皮肤后通知插件。
 	window.addEventListener("flower-theme", () => emit("theme"));
-	return Object.freeze({ apiVersion, define, external, undefine, forget, registry, activate, setEnabled, list, emit });
+	return Object.freeze({
+		apiVersion,
+		define,
+		external,
+		undefine,
+		forget,
+		registry,
+		activate,
+		setEnabled,
+		list,
+		emit,
+		legacyDisabled,
+		dropLegacy,
+	});
 })();

@@ -936,6 +936,17 @@
 	display: none;
 }
 
+/* 「插件」页展开的插件配置：缩进并加左侧细线，看得出属于上面那个插件。 */
+.plugin-config {
+	margin-inline-start: 16px;
+	padding-inline-start: 14px;
+	border-inline-start: 2px solid var(--line);
+}
+
+.plugin-config-field {
+	min-width: min(260px, 100%);
+}
+
 .settings-row-label {
 	display: grid;
 	gap: 1px;

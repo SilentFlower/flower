@@ -5,7 +5,7 @@ window.flowerPlugins.define({
 	basic: true,
 	order: 140,
 	apply(ctx) {
-		const { element, toggle, button, icon, group, confirm } = ctx.components;
+		const { element, toggle, button, icon, group, confirm, row: settingRow } = ctx.components;
 		const message = (error) =>
 			String(error?.message ?? error).replace(/^Error invoking remote method '[^']+': (?:Error: )?/, "");
 		const titles = {
@@ -17,22 +17,46 @@ window.flowerPlugins.define({
 		};
 		const applies = { install: "安装", upgrade: "升级", downgrade: "换成旧版本", reinstall: "重新安装", develop: "加载" };
 
+		/** 插件自带、会在本机运行的程序（MCP 命令）。@param {object} s 安装摘要 @returns {object[]} 程序 */
+		const commandsOf = (s) => (s.contributes?.mcpServers ?? []).filter((server) => server.command);
+		/** 确认按钮是否按危险操作显示：带界面代码、开发中的文件夹或本机程序。@param {object} s 安装摘要 @returns {boolean} 是否危险 */
+		const risky = (s) => Boolean(s.code) || s.change === "develop" || commandsOf(s).length > 0;
+
 		/** 安装确认框的说明：来源、内容与它能做什么。@param {object} s 主进程给的安装摘要 @returns {string} 多行说明 */
 		function detail(s) {
 			const parts = [s.code && "界面代码", s.styles && `${s.styles} 个样式表`, s.themes && `${s.themes} 款皮肤`].filter(
 				Boolean,
 			);
+			const c = s.contributes ?? {};
+			const list = (items) => items.join("、");
+			const ai = [
+				c.skills && `${c.skills.length} 个技能（${list(c.skills)}）`,
+				c.agents && `${c.agents.length} 个子代理（${list(c.agents)}）`,
+				c.mcpServers &&
+					`MCP 服务 ${list(c.mcpServers.map((server) => (server.url ? `${server.name}（${server.url}）` : server.name)))}`,
+			].filter(Boolean);
+			const commands = commandsOf(s);
 			return [
 				[`${s.id} · ${s.version}`, s.publisher && `发布者：${s.publisher}`].filter(Boolean).join(" · "),
 				s.description,
 				s.change === "downgrade" && `当前是 ${s.current}。`,
 				s.path && `文件夹：${s.path}\n文件不复制，改动后自动重新加载。`,
-				`包含：${parts.join("、")}。`,
+				parts.length && `包含：${parts.join("、")}。`,
+				ai.length && `给 AI 加：${ai.join("；")}。`,
+				commands.length &&
+					`会在本机运行程序：${list(commands.map((server) => `${server.name}（${server.command}）`))}。程序与 Flower 有同样的权限，能读写本机文件、联网。`,
+				c.network && `可以访问：${list(c.network)}。`,
+				c.models && `模型服务商预填：${list(c.models)}（在「模型」里选它添加，添加后归你所有）。`,
+				c.settings && `配置项：${list(c.settings)}（装好后在本页「配置」里填写）。`,
 				// 页面代码与界面同一环境运行，经宿主能力可读写文件、执行命令（设计 3.6，写前红队要求如实写明）。
 				// 开发中的文件夹之后改动会直接生效、随时可能加上界面代码，一律按带代码提示。
 				s.code || s.change === "develop"
 					? "未验证的插件。它能读取会话和工作区文件、修改文件、执行本机终端命令、批准操作，并可能经这些能力向外发送数据。只安装你信任的来源。"
-					: "未验证的插件。它会改变界面外观，可能遮挡或改变按钮与提示。",
+					: commands.length
+						? "未验证的插件。它自带的程序在本机运行。只安装你信任的来源。"
+						: ai.length || c.network
+							? "未验证的插件。它提供的技能、子代理与工具会交给 AI 使用，工具调用仍按审批规则询问。只安装你信任的来源。"
+							: "未验证的插件。它会改变界面外观，可能遮挡或改变按钮与提示。",
 			]
 				.filter(Boolean)
 				.join("\n\n");
@@ -73,6 +97,9 @@ window.flowerPlugins.define({
 				feedback.setAttribute("role", "status");
 				// 已安装的插件与操作结果排在内置列表之前：内置列表很长，装完不用往下翻就能看到。
 				pane.append(heading, shipped.node, installed.node, feedback, builtin.node);
+
+				// 展开着「配置」的插件：重画列表时沿用同一个填写区，正在输入的内容不丢。
+				let configuring;
 
 				function say(text, tone) {
 					feedback.textContent = text;
@@ -118,6 +145,21 @@ window.flowerPlugins.define({
 						} else say(`已${wanted ? "启用" : "停用"}「${plugin.name}」。`);
 					});
 					control.append(swap);
+					// 配置项只对启用中的插件可填（主进程只认生效的插件），停用期间保留已填的值；随安装包提供的也可以有。
+					if (plugin.external && plugin.enabled && ctx.plugins.settings(plugin.id).length) {
+						const open = configuring?.id === plugin.id;
+						const setup = button(
+							open ? "收起配置" : "配置",
+							() => {
+								configuring = open ? undefined : { id: plugin.id, node: configPanel(plugin) };
+								render();
+							},
+							"quiet",
+						);
+						setup.dataset.pluginConfigure = plugin.id;
+						setup.setAttribute("aria-expanded", String(open));
+						control.append(setup);
+					}
 					if (plugin.external?.dev) {
 						const tools = button("打开开发者工具", () => void ctx.plugins.devtools(), "quiet");
 						tools.dataset.pluginDevtools = plugin.id;
@@ -154,12 +196,103 @@ window.flowerPlugins.define({
 					return node;
 				}
 
+				/**
+				 * 插件配置项的填写区：按清单类型给输入框、密钥框、开关或单选，每项改完即存；密钥只显示是否已填，不回显原文。
+				 * @param {object} plugin 插件 @returns {HTMLElement} 填写区
+				 */
+				function configPanel(plugin) {
+					const panel = element("div", "plugin-config");
+					panel.dataset.pluginConfig = plugin.id;
+					/** 保存一项，成功时返回最新的值。@param {object} setting 配置项 @param {string | boolean} value 新值 @returns {Promise<object | undefined>} 值 */
+					const save = async (setting, value) => {
+						try {
+							const values = await ctx.plugins.setConfig(plugin.id, setting.key, value);
+							say(`已保存「${plugin.name}」的「${setting.label}」。`);
+							return values;
+						} catch (error) {
+							say(`「${setting.label}」没有保存：${message(error)}`, "danger");
+							return undefined;
+						}
+					};
+					/** 一个配置项的设置行。@param {object} setting 配置项 @param {string | boolean} value 当前值 @returns {HTMLElement} 设置行 */
+					function field(setting, value) {
+						const hint = setting.description ?? "";
+						if (setting.type === "toggle") {
+							const swap = toggle(setting.label, value === true);
+							swap.addEventListener("change", async () => {
+								const wanted = swap.getAttribute("aria-checked") === "true";
+								swap.disabled = true;
+								if (!(await save(setting, wanted))) swap.setAttribute("aria-checked", String(!wanted));
+								swap.disabled = false;
+							});
+							return settingRow(setting.label, hint, swap);
+						}
+						if (setting.type === "select") {
+							const choices = element("div", "settings-segmented");
+							choices.setAttribute("role", "radiogroup");
+							choices.setAttribute("aria-label", setting.label);
+							let current = value;
+							for (const option of setting.options) {
+								const label = element("label");
+								const input = element("input");
+								input.type = "radio";
+								input.name = `plugin-config-${plugin.id}-${setting.key}`;
+								input.value = option;
+								input.checked = option === current;
+								input.addEventListener("change", async () => {
+									if (await save(setting, option)) current = option;
+									else for (const item of choices.querySelectorAll("input")) item.checked = item.value === current;
+								});
+								label.append(input, element("span", "", option));
+								choices.append(label);
+							}
+							return settingRow(setting.label, hint, choices);
+						}
+						const secret = setting.type === "secret";
+						const box = element("div", "settings-field plugin-config-field");
+						const input = element("input");
+						input.type = secret ? "password" : "text";
+						input.maxLength = 4000;
+						input.autocomplete = "off";
+						input.setAttribute("aria-label", setting.label);
+						let clear;
+						const mark = (filled) => {
+							input.placeholder = filled ? "已填写，输入新值可替换" : "未填写";
+							if (clear) clear.hidden = !filled;
+						};
+						if (secret) {
+							clear = button(
+								"清除",
+								async () => {
+									const values = await save(setting, "");
+									if (values) mark(values[setting.key]);
+								},
+								"quiet",
+							);
+						} else input.value = value || "";
+						if (secret) mark(value);
+						input.addEventListener("change", async () => {
+							const values = await save(setting, input.value);
+							if (secret && values) {
+								input.value = "";
+								mark(values[setting.key]);
+							}
+						});
+						box.append(input);
+						return settingRow(setting.label, hint, box, ...(clear ? [clear] : []));
+					}
+					ctx.plugins.config(plugin.id).then(
+						({ settings, values }) =>
+							panel.replaceChildren(...settings.map((setting) => field(setting, values[setting.key]))),
+						(error) => panel.replaceChildren(element("p", "settings-row-hint", `读不到配置：${message(error)}`)),
+					);
+					return panel;
+				}
+
 				function render() {
 					const all = ctx.plugins.list();
 					builtin.rows.replaceChildren(...all.filter((plugin) => !plugin.external).map(row));
 					const bundled = all.filter((plugin) => plugin.external?.bundled).map(row);
-					shipped.rows.replaceChildren(...bundled);
-					shipped.node.hidden = !bundled.length;
 					const external = all.filter((plugin) => plugin.external && !plugin.external.bundled).map(row);
 					// 安全启动时外部插件没有加载，列表里没有它们，给出原因与恢复入口。
 					if (ctx.plugins.safe()) {
@@ -175,6 +308,16 @@ window.flowerPlugins.define({
 						notice.append(label, control);
 						external.unshift(notice);
 					}
+					// 展开的配置跟在它的插件后面（随安装包提供的或已安装的一组）；插件已停用或卸载时收起。
+					const place = (rows) => {
+						const owner = rows.findIndex((node) => node.dataset.plugin === configuring.id);
+						if (owner >= 0) rows.splice(owner + 1, 0, configuring.node);
+						return owner >= 0;
+					};
+					const open = configuring && all.some((plugin) => plugin.id === configuring.id && plugin.enabled);
+					if (!open || !(place(bundled) || place(external))) configuring = undefined;
+					shipped.rows.replaceChildren(...bundled);
+					shipped.node.hidden = !bundled.length;
 					installed.rows.replaceChildren(...external);
 					installed.node.hidden = !external.length;
 				}
@@ -194,7 +337,7 @@ window.flowerPlugins.define({
 							titles[summary.change](summary),
 							detail(summary),
 							applies[summary.change],
-							summary.code || summary.change === "develop",
+							risky(summary),
 						);
 						if (!sure) {
 							await ctx.plugins.discard(summary);

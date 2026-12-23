@@ -329,6 +329,8 @@ let runtime;
 let requestHistory;
 let extensions;
 let skills;
+// 插件提供的技能与子代理目录（Main 经 init 与 plugin-sources 帧交来），技能与子代理各按这一层合并，从下一轮生效。
+let pluginSources = { skills: [], agents: [] };
 let knowledge;
 let agents;
 let model;
@@ -446,6 +448,7 @@ function mcpTool(descriptor, session, workspaceId, link, planned) {
 					key: descriptor.key,
 					tool: descriptor.tool,
 					args: params ?? {},
+					...(descriptor.revision && { revision: descriptor.revision }),
 					...(subagent && { subagent }),
 				},
 				signal,
@@ -1064,6 +1067,18 @@ function rememberAttachments(session, refs) {
 	for (const { id, name } of refs) if (id.startsWith("asset:")) names.set(id, name);
 }
 
+/**
+ * 整理 Main 交来的插件目录：只收 { id, name, path } 都是文字的项。
+ * @param {unknown} value 帧里的 pluginSources @returns {{skills: object[], agents: object[]}} 目录
+ */
+function sourcesFrom(value) {
+	const list = (items) =>
+		(Array.isArray(items) ? items : [])
+			.filter((item) => ["id", "name", "path"].every((key) => typeof item?.[key] === "string"))
+			.map(({ id, name, path }) => ({ id, name, path }));
+	return { skills: list(value?.skills), agents: list(value?.agents) };
+}
+
 function init(frame) {
 	if (runtime || typeof frame.directory !== "string") throw new Error("无法初始化本机运行时。");
 	model = frame.model;
@@ -1078,9 +1093,10 @@ function init(frame) {
 	if (typeof frame.wsl?.amd64 === "string" && typeof frame.wsl.arm64 === "string")
 		configureWslHelpers({ binaries: { amd64: frame.wsl.amd64, arm64: frame.wsl.arm64 } });
 	extensions = createLocalExtensions(dirname(sessionsDirectory));
-	skills = createSkills({ directory: dirname(sessionsDirectory) });
+	pluginSources = sourcesFrom(frame.pluginSources);
+	skills = createSkills({ directory: dirname(sessionsDirectory), plugins: () => pluginSources.skills });
 	knowledge = createKnowledge(dirname(sessionsDirectory));
-	agents = createAgents({ directory: dirname(sessionsDirectory) });
+	agents = createAgents({ directory: dirname(sessionsDirectory), plugins: () => pluginSources.agents });
 	requestHistory = createRequestHistory(frame.directory);
 	const host = createAgentRuntime({
 		host: "flower-desktop",
@@ -1656,7 +1672,8 @@ port.on("message", async ({ data: frame }) => {
 		else if (frame.type === "configure" && runtime) {
 			model = frame.model;
 			models = modelChoices(frame.models);
-		} else if (frame.type === "instructions" && runtime) {
+		} else if (frame.type === "plugin-sources" && runtime) pluginSources = sourcesFrom(frame);
+		else if (frame.type === "instructions" && runtime) {
 			personalInstructions = typeof frame.text === "string" ? frame.text.slice(0, 4000) : "";
 			extensionInstructions = typeof frame.extensions === "string" ? frame.extensions.slice(0, 32000) : "";
 		} else if (frame.type === "compaction" && runtime) compactionPolicy = compactionFrom(frame);

@@ -67,6 +67,45 @@ test("受信扩展示例：检查通过并提醒 main 只在随安装包时生�
 	await assert.rejects(pack(trusted, join(base, "t.flower-plugin")), /带 main 的是随安装包提供的扩展，不打成插件包/);
 });
 
+test("给 AI 加能力的示例：检查通过只提醒依赖，打出的包安装摘要如实列出能力；技能、子代理格式不对时拦下", async (context) => {
+	const teamKit = join(kit, "examples", "team-kit");
+	const result = await check(teamKit);
+	assert.deepEqual(result.errors, []);
+	assert.deepEqual(result.warnings, ["插件包不带 node_modules：MCP 命令用到的脚本要零依赖，或先打包成单个文件"]);
+	const base = await mkdtemp(join(tmpdir(), "flower-kit-"));
+	context.after(() => rm(base, { recursive: true, force: true }));
+	const { file } = await pack(teamKit, join(base, "t.flower-plugin"));
+	const store = createPluginStore({ directory: join(base, "profile"), builtins: [] });
+	await store.start();
+	const summary = await store.prepare(file);
+	assert.equal(summary.code, false);
+	assert.deepEqual(summary.contributes, {
+		skills: ["order-lookup"],
+		agents: ["order-analyst"],
+		mcpServers: [{ name: "orders", command: "node server/orders.mjs" }],
+		models: ["示例本机模型"],
+		settings: ["区域", "访问令牌", "返回详细字段"],
+	});
+	await store.cancel(summary.token);
+
+	const folder = join(base, "broken");
+	await cp(teamKit, folder, { recursive: true });
+	await writeFile(join(folder, "skills", "order-lookup", "SKILL.md"), "没有头部");
+	await mkdir(join(folder, "skills", "empty"));
+	await writeFile(join(folder, "skills", "empty", "notes.md"), "x");
+	await writeFile(join(folder, "agents", "bad.md"), "---\nname: bad\n---\n缺说明");
+	// 合法的 YAML 写法不误拦：注释、用 ... 结束头部（值的完整检查留给应用加载时）。
+	await writeFile(
+		join(folder, "agents", "commented.md"),
+		"---\nname: reviewer # 审查角色\ndescription: 审查\n...\n提示词",
+	);
+	assert.deepEqual((await check(folder)).errors, [
+		"技能「empty」缺少 SKILL.md",
+		"skills/order-lookup/SKILL.md：开头要有 YAML 头，写明 name 与 description",
+		"agents/bad.md：开头要有 YAML 头，写明 name 与 description",
+	]);
+});
+
 test("检查拦得住：样式里用 Flower 的类名或非公开变量、皮肤变量不在清单、图标不合格、坏文件名、链接、缺清单；打包前就拒绝", async (context) => {
 	const folder = await copy(context);
 	await writeFile(
@@ -147,6 +186,9 @@ test("作者手册覆盖全部扩展点与当前接口版本；skill 两份一�
 	for (const path of sources)
 		for (const [, name] of (await readFile(join(repo, path), "utf8")).matchAll(/flowerPlugins\.registry\("([a-z]+)"/g))
 			assert.match(readme, new RegExp(`ctx\\.${name}\\.`), `手册缺少 ctx.${name}`);
+	// 不经登记入口提供的能力：外部插件的网络请求与配置项、清单的能力字段。
+	for (const name of ["ctx.fetch(", "ctx.config.values()", "`network`", "`contributes`", "${setting:"])
+		assert.ok(readme.includes(name), `手册缺少 ${name}`);
 	const skill = (dir) => join(repo, dir, "skills", "flower-plugin-dev");
 	const list = async (dir) => (await readdir(dir, { recursive: true })).map((name) => name.replaceAll("\\", "/")).sort();
 	const files = await list(skill(".agents"));

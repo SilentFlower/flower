@@ -1,3 +1,4 @@
+// biome-ignore-all lint/suspicious/noTemplateCurlyInString: 清单里的 ${setting:…} 是 Flower 配置项的占位写法，不是模板字符串
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -75,6 +76,87 @@ test("清单校验：字段白名单、以后才支持的字段、id、版本、
 	assert.throws(() => parseManifest("{坏", { has: () => true }), /不是有效的 JSON/);
 });
 
+test("清单 network 与 contributes：地址格式、目录、MCP 服务、模型服务商、配置项与 ${setting:…}", () => {
+	const files = ["ui.mjs", "server/run.mjs"];
+	const full = (fields) =>
+		parseManifest(manifest(fields), {
+			has: (path) => files.includes(path),
+			hasDir: (dir) => ["skills", "agents"].includes(dir),
+		});
+	const ok = full({
+		network: ["https://api.example.com", "https://*.Example.com:8443", "http://127.0.0.1:8080"],
+		contributes: {
+			skills: "skills/",
+			agents: "agents",
+			mcpServers: {
+				local: { command: "server/run.mjs", args: ["--x"], env: { TOKEN: "${setting:token}" } },
+				remote: { url: "https://mcp.example.com/mcp", headers: { Authorization: "Bearer ${setting:token}" } },
+				bare: { command: "node", args: ["-e", "1"] },
+			},
+			models: [
+				{ name: "示例", api: "openai-completions", baseUrl: "https://api.example.com/v1", models: ["a", " a ", "b"] },
+			],
+			settings: [
+				{ key: "token", label: "令牌", type: "secret" },
+				{ key: "zone", label: "区域", type: "select", options: ["东", "西"] },
+			],
+		},
+	});
+	assert.deepEqual(ok.network, ["https://api.example.com", "https://*.example.com:8443", "http://127.0.0.1:8080"]);
+	assert.equal(ok.contributes.skills, "skills");
+	assert.deepEqual(ok.contributes.mcpServers.local, {
+		command: "server/run.mjs",
+		args: ["--x"],
+		env: { TOKEN: "${setting:token}" },
+	});
+	assert.deepEqual(ok.contributes.models[0].models, ["a", "b"]);
+	assert.deepEqual(ok.contributes.settings[1].options, ["东", "西"]);
+	// 只带 contributes 也是合格的插件。
+	assert.equal(full({ renderer: undefined, contributes: { skills: "skills" } }).renderer, undefined);
+	assert.equal(parse({}).contributes, undefined);
+	assert.deepEqual(parse({}).network, []);
+
+	const bad = (contributes) => () => full({ contributes });
+	for (const address of ["http://example.com", "https://example.com/path", "https://user@example.com", "https://*"])
+		assert.throws(() => full({ network: [address] }), /network 里的/);
+	assert.throws(bad({ tools: [] }), /不认识的字段 tools/);
+	assert.throws(bad({ skills: "missing" }), /找不到技能目录/);
+	assert.throws(bad({ mcpServers: { page: { url: "https://a.example.com" } } }), /不能叫 page 或 process/);
+	assert.throws(bad({ mcpServers: { a: { url: "http://a.example.com" } } }), /url 要是 https/);
+	assert.throws(bad({ mcpServers: { a: { command: "bash" } } }), /只能是 node 或包里的脚本/);
+	assert.throws(bad({ mcpServers: { a: { command: "server/missing.mjs" } } }), /只能是 node 或包里的脚本/);
+	assert.throws(
+		bad({ mcpServers: { a: { command: "node", env: { A: "${setting:nope}" } } } }),
+		/没有声明的配置项「nope」/,
+	);
+	assert.throws(bad({ mcpServers: { a: { command: "node", env: { A: "${HOME}" } } } }), /只能写成/);
+	assert.throws(
+		bad({ mcpServers: {}, models: [{ name: "x", api: "nope", baseUrl: "https://a.example.com", models: ["m"] }] }),
+		/api 只能是/,
+	);
+	assert.throws(
+		bad({ models: [{ name: "x", api: "openai-completions", baseUrl: "https://a.example.com", models: [] }] }),
+		/1～50 个模型名/,
+	);
+	// 与保存服务商的地址规则一致：局域网 HTTP、带查询参数或凭据的地址装的时候就拒绝。
+	for (const baseUrl of ["http://192.168.1.2:8000/v1", "https://a.example.com/v1?key=1", "https://u:p@a.example.com"])
+		assert.throws(
+			bad({ models: [{ name: "x", api: "openai-completions", baseUrl, models: ["m"] }] }),
+			/HTTPS 地址或本机回环/,
+		);
+	assert.equal(
+		full({
+			contributes: {
+				models: [{ name: "x", api: "openai-completions", baseUrl: "http://localhost:11434/v1", models: ["m"] }],
+			},
+		}).contributes.models[0].baseUrl,
+		"http://localhost:11434/v1",
+	);
+	assert.throws(bad({ settings: [{ key: "Token", label: "x", type: "text" }] }), /key「Token」不合法/);
+	assert.throws(bad({ settings: [{ key: "a", label: "x", type: "number" }] }), /type 只能是/);
+	assert.throws(bad({ settings: [{ key: "a", label: "x", type: "select" }] }), /1～20 个 options/);
+});
+
 test("安装三步：新装、升级保留旧版直到确认、同版本重装换新标识、卸载；协议按标识取对应安装", async (context) => {
 	const { root, open, pack } = await fixture(context);
 	const store = open();
@@ -126,6 +208,112 @@ test("安装三步：新装、升级保留旧版直到确认、同版本重装�
 	assert.deepEqual(store.list(), []);
 	assert.equal(await exists(join(root, "hello")), false);
 	assert.equal(store.resolve("hello", v3.stamp), undefined);
+});
+
+test("启停记在主进程：旧名单只迁移一次、启停持久、生效列表按确认后的版本；安装摘要如实列出能力", async (context) => {
+	const { open, pack } = await fixture(context);
+	let store = open();
+	await store.start();
+	assert.equal(store.migrated(), false);
+	const content = (zip) => {
+		zip.file("skills/lookup/SKILL.md", "---\nname: lookup\ndescription: 查询\n---\n正文");
+		zip.file("skills/empty/notes.txt", "没有 SKILL.md 的目录不算技能");
+		zip.file("agents/helper.md", "---\nname: helper\ndescription: 帮手\n---\n提示词");
+		zip.file("server/run.mjs", "");
+	};
+	const contributes = {
+		skills: "skills",
+		agents: "agents",
+		mcpServers: {
+			local: { command: "server/run.mjs", args: ["--port", "1"] },
+			remote: { url: "https://mcp.example.com/x" },
+		},
+		settings: [{ key: "token", label: "令牌", type: "secret" }],
+	};
+	const summary = await store.prepare(await pack({ contributes, network: ["https://api.example.com"] }, content));
+	assert.deepEqual(summary.contributes, {
+		skills: ["lookup"],
+		agents: ["helper"],
+		mcpServers: [
+			{ name: "local", command: "node server/run.mjs --port 1" },
+			{ name: "remote", url: "https://mcp.example.com" },
+		],
+		settings: ["令牌"],
+		network: ["https://api.example.com"],
+	});
+	await store.commit(summary.token);
+	assert.deepEqual(store.active(), [], "新装确认前不生效");
+	await store.finalize("hello");
+	assert.deepEqual(
+		store.active().map(({ id, manifest: parsed }) => [id, parsed.version]),
+		[["hello", "1.0.0"]],
+	);
+	const firstStamp = store.active()[0].stamp;
+	const upgrade = await store.prepare(await pack({ version: "1.1.0", contributes }, content));
+	const upgraded = await store.commit(upgrade.token);
+	assert.equal(store.active()[0].manifest.version, "1.0.0", "升级确认前按旧版本");
+	assert.equal(store.active()[0].stamp, firstStamp);
+	await store.finalize("hello");
+	assert.equal(store.active()[0].manifest.version, "1.1.0");
+	assert.equal(store.active()[0].stamp, upgraded.stamp, "确认后换成新安装的标识");
+
+	// 不认识的 id 忽略；迁移只发生一次。
+	assert.equal(await store.migrateDisabled(["hello", "ghost"]), true);
+	assert.equal(await store.migrateDisabled([]), false);
+	assert.equal(store.list()[0].enabled, false);
+	assert.deepEqual(store.active(), []);
+	store = open();
+	await store.start();
+	assert.equal(store.migrated(), true);
+	assert.equal(store.list()[0].enabled, false, "停用重启后仍在");
+	assert.equal(await store.setEnabled("hello", true), true);
+	assert.equal(await store.setEnabled("hello", true), false, "已是启用不算变化");
+	assert.equal(await store.setEnabled("ghost", false), false);
+	assert.equal(store.active().length, 1);
+	await store.setEnabled("hello", false);
+	// 卸载清掉停用记录，重新安装是启用的。
+	assert.equal(await store.uninstall("hello"), true);
+	const again = await store.prepare(await pack());
+	assert.equal(again.contributes && Object.keys(again.contributes).length, 0);
+	await store.commit(again.token);
+	await store.finalize("hello");
+	assert.equal(store.list()[0].enabled, true);
+});
+
+test("确认与回滚写不进入口文件时不提前生效：升级仍按旧版本，激活失败的新装仍不生效", async (context) => {
+	const { root, open, pack } = await fixture(context);
+	const store = open();
+	await store.start();
+	await store.commit((await store.prepare(await pack())).token);
+	await store.finalize("hello");
+	// 把入口文件位置占成目录，改名写入必然失败。
+	const block = async () => {
+		await rm(join(root, "plugins.json"), { recursive: true });
+		await mkdir(join(root, "plugins.json"));
+	};
+	const unblock = () => rm(join(root, "plugins.json"), { recursive: true });
+	await store.commit((await store.prepare(await pack({ version: "1.1.0" }))).token);
+	await block();
+	await assert.rejects(store.finalize("hello"));
+	assert.equal(store.active()[0].manifest.version, "1.0.0");
+	await unblock();
+	await store.finalize("hello");
+	assert.equal(store.active()[0].manifest.version, "1.1.0");
+
+	await store.commit((await store.prepare(await pack({ id: "other" }))).token);
+	await block();
+	await assert.rejects(store.rollback("other"));
+	assert.deepEqual(
+		store.active().map(({ id }) => id),
+		["hello"],
+		"回滚没写成，激活失败的新装仍不生效",
+	);
+	await unblock();
+	assert.equal(await store.rollback("other"), undefined);
+	assert.deepEqual(
+		store.list().map(({ id }) => id),
+		["hello"],
+	);
 });
 
 test("新版本激活失败回滚到旧版；新装失败不留记录；升级中途退出后启动恢复旧版", async (context) => {
@@ -383,11 +571,15 @@ test("开发中的插件：从文件夹加载不复制，只查清单引用的�
 		again.list().map(({ id, dev: flag, path }) => ({ id, flag, path })),
 		[{ id: "devy", flag: true, path: dev }],
 	);
+	// 生效列表带开发重载的标识（插件 MCP 连接按它判断要不要重连）；停用后移除，再加载是启用的。
+	assert.equal(again.active()[0].stamp, again.list()[0].stamp);
+	assert.equal(await again.setEnabled("devy", false), true);
 	assert.equal(await again.uninstall("devy"), true);
 	assert.equal(await exists(join(dev, "flower-plugin.json")), true);
 	assert.deepEqual(again.list(), []);
 	const gone = await again.prepareDev(dev);
 	await again.commit(gone.token);
+	assert.equal(again.list()[0].enabled, true);
 	again.close();
 	await rm(dev, { recursive: true });
 	const missing = open();
@@ -518,9 +710,16 @@ test("随安装包提供的扩展：按目录读出并校验（目录名即 id�
 		version: "",
 		stamp: "bundled-0",
 		bundled: true,
+		enabled: true,
 		error: "扩展目录名「Bad Name」不是合法的插件 id",
 	});
 	const corp = store.list().find(({ id }) => id === "corp");
+	// 随安装包提供的不能停用，能力始终生效（只算清单有效的）。
+	assert.equal(await store.setEnabled("corp", false), false);
+	assert.deepEqual(
+		store.active().map(({ id, bundled: shipped }) => [id, shipped]),
+		[["corp", true]],
+	);
 	assert.equal(corp.stamp, "bundled-1.0.0");
 	assert.equal(corp.bundled, true);
 	assert.equal(corp.manifest.main, undefined);

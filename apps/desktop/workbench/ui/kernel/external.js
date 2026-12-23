@@ -9,6 +9,8 @@ window.flowerExternal = (() => {
 	// id → 主进程给的插件信息，升级失败、卸载失败时用来重新定义。
 	const entries = new Map();
 	let safe = false;
+	// 旧停用名单本次运行已交给主进程（恢复安全启动时重新加载不再交）。
+	let migrated = false;
 	let queue = Promise.resolve();
 	let notify = () => {};
 	const message = (error) =>
@@ -52,6 +54,7 @@ window.flowerExternal = (() => {
 				version: entry.version,
 				dev: Boolean(entry.dev),
 				bundled: Boolean(entry.bundled),
+				enabled: entry.enabled !== false,
 				async load() {
 					if (entry.error) throw new Error(entry.error);
 					const { manifest } = entry;
@@ -87,6 +90,18 @@ window.flowerExternal = (() => {
 	async function load() {
 		let marked = false;
 		try {
+			// 升级前外部插件的停用记在页面本机名单里：先交主进程（只迁移一次），迁移前主进程不发布外部插件的能力。
+			// 迁移写盘失败不挡加载：名单留在本机（这些插件仍按停用算），下次启动再交。
+			if (!migrated) {
+				const legacy = kernel.legacyDisabled();
+				try {
+					await host.migrateDisabled(legacy);
+					kernel.dropLegacy(legacy);
+					migrated = true;
+				} catch (error) {
+					console.warn("旧的插件停用名单没能交给主进程，下次启动再试", error);
+				}
+			}
 			const result = await host.list();
 			safe = result.safe;
 			for (const text of result.notices ?? []) notify(text);
@@ -281,6 +296,26 @@ window.flowerExternal = (() => {
 		choose: () => host.install(),
 		/** 选择开发中的插件文件夹并校验，返回确认框用的摘要；确认后同样经 install 加载。@returns {Promise<object | undefined>} 摘要 */
 		develop: () => host.develop(),
+		/**
+		 * 插件清单里的配置项（「插件」页据此显示「配置」）。@param {string} id 插件 id
+		 * @returns {{key: string, label: string, type: string, description?: string, options?: string[]}[]} 配置项
+		 */
+		settings: (id) => entries.get(id)?.manifest?.contributes?.settings ?? [],
+		/**
+		 * 启用中的插件提供的模型服务商预填项（「添加服务商」里列出，添加后归用户，停用插件不影响已添加的服务商）。
+		 * @returns {{name: string, api: string, baseUrl: string, models: string[], plugin: string}[]} 预填项
+		 */
+		models() {
+			const enabled = new Set(
+				kernel
+					.list()
+					.filter((plugin) => plugin.enabled)
+					.map((plugin) => plugin.id),
+			);
+			return [...entries.values()]
+				.filter((entry) => enabled.has(entry.id))
+				.flatMap((entry) => (entry.manifest?.contributes?.models ?? []).map((model) => ({ ...model, plugin: entry.name })));
+		},
 		/** 打开开发者工具（只在加载了开发中的插件时有效）。@returns {Promise<void>} */
 		devtools: () => host.devtools(),
 		/** 放弃确认框里的安装。@param {{token: string}} summary 摘要 @returns {Promise<void>} */

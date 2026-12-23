@@ -2251,9 +2251,12 @@ function syncWriteControls(next) {
 	if (pending) renderApproval(pending);
 	flowerUI.feedback(by("write-approval-error"), "");
 	by("write-approval-live").textContent = pending
-		? `当前会话有待批准的操作：${(pending.serverLabel ? "调用扩展工具" : approvalTitles[pending.category]) ?? ""}`
+		? `当前会话有待批准的操作：${(pending.serverLabel ? `调用${toolKind(pending)}` : approvalTitles[pending.category]) ?? ""}`
 		: "";
 }
+
+/** 带 serverLabel 的 MCP 类审批是扩展或插件的工具，卡片按来源称呼。@param {object} pending 待批操作 @returns {string} 称呼 */
+const toolKind = (pending) => (pending.serverLabel?.startsWith("插件") ? "插件工具" : "扩展工具");
 
 const approvalTitles = {
 	read: "读取工作区外的文件",
@@ -2297,7 +2300,7 @@ function approvalModeText(pending, mode) {
 	// 改 Git 内部文件在自动编辑下也要确认，写明原因，免得以为档位没生效。
 	if (pending.git) return "改 Git 内部文件（.git 目录）需要你确认：Git 配置与钩子能让之后的 git 命令执行别的程序";
 	const name = mode?.querySelector(".mode-label").textContent;
-	const noun = (pending.serverLabel ? "扩展工具调用" : approvalNouns[pending.category]) ?? "这次操作";
+	const noun = (pending.serverLabel ? `${toolKind(pending)}调用` : approvalNouns[pending.category]) ?? "这次操作";
 	return name ? `当前权限「${name}」下，${noun}需要你确认` : `${noun}需要你确认`;
 }
 
@@ -2355,7 +2358,7 @@ function renderApproval(pending) {
 	// 扩展工具按 MCP 工具裁决（category 为 mcp），只有它带 serverLabel，标题与说明改称「扩展工具」。
 	const action =
 		operationTitles[pending.operation] ??
-		(pending.serverLabel ? "调用扩展工具" : approvalTitles[pending.category]) ??
+		(pending.serverLabel ? `调用${toolKind(pending)}` : approvalTitles[pending.category]) ??
 		"继续";
 	// 群聊成员的审批写明是哪位伙伴。
 	const who = pending.member ? `「${pending.member.name}」` : "";
@@ -3642,9 +3645,47 @@ function showSettingsEditor(kind, saved, id) {
 	by("model-id").readOnly = kind === "model" && Boolean(id);
 	by("model-entry").hidden = Boolean(id);
 	fillModelSettings(saved, kind === "model" ? (id ?? "") : saved?.modelId);
+	renderServicePresets(kind);
 	syncPickerControls();
 	editorSnapshot = editorFields();
 	by(id ? "model-title" : kind === "model" ? "model-id" : "service-name").focus();
+}
+
+/**
+ * 添加服务商时列出启用中的插件提供的预填项（编辑已有服务时不显示）。
+ * @param {string} kind 编辑器类型 @returns {void}
+ */
+function renderServicePresets(kind) {
+	const presets = kind === "setup" ? window.flowerExternal.models() : [];
+	by("service-presets").hidden = !presets.length;
+	by("service-preset-list").replaceChildren(
+		...presets.map((preset) => {
+			const button = flowerUI.button(preset.name, () => applyServicePreset(preset), "secondary");
+			button.title = `由插件「${preset.plugin}」提供`;
+			button.dataset.preset = preset.name;
+			return button;
+		}),
+	);
+}
+
+/**
+ * 按预填项填好名称、接口类型、地址与第一个模型，其余模型列成可点选的候选；Key 仍由用户填写。
+ * @param {{name: string, api: string, baseUrl: string, models: string[]}} preset 预填项 @returns {void}
+ */
+function applyServicePreset(preset) {
+	by("service-name").value = preset.name;
+	// 接口类型按预填项定，之后改地址不再自动猜测。
+	apiTouched = true;
+	showServiceApi(preset.api);
+	by("base-url").value = preset.baseUrl;
+	by("model-id").value = preset.models[0];
+	settingsDiscovery++;
+	renderSettingsModels(preset.models);
+	flowerUI.feedback(by("settings-discovery"), preset.models.length > 1 ? "这些模型会一并添加，点选的设为默认。" : "");
+	showCapability();
+	syncServiceWebSearch();
+	syncSettingsDiscovery();
+	by("api-key").focus();
 }
 
 function returnToModelOverview(snapshot = state) {
@@ -3916,6 +3957,12 @@ by("model-form").addEventListener("submit", async (event) => {
 			webSearch: by("service-web-search").value,
 			baseUrl: by("base-url").value,
 			modelId: by("model-id").value,
+			// 添加服务商时的候选模型只来自插件的预填项（还没保存的服务读不了模型列表），其余的一并添加。
+			...(settingsEditor === "setup" && {
+				extraModels: [...by("settings-models").querySelectorAll("[data-model]")]
+					.map((button) => button.dataset.model)
+					.filter((model) => model !== by("model-id").value.trim()),
+			}),
 			keepSelectedModel: settingsEditor === "model" && Boolean(editorFocus?.model),
 			apiKey: by("api-key").value,
 			clearKey: by("clear-key").checked,

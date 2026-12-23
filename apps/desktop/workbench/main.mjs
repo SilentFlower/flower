@@ -109,6 +109,8 @@ import {
 	permissionModes,
 } from "./permissions.mjs";
 import { approvedInput } from "./plan-tool.mjs";
+import { createPluginConfig } from "./plugin-config.mjs";
+import { createPluginRequests, electronHop, nodeHop } from "./plugin-fetch.mjs";
 import { createPluginStore, readBundledExtensions, servePluginFile } from "./plugin-store.mjs";
 import { findPortableInstallation } from "./portable-update-install.mjs";
 import { readOnlyCommand } from "./readonly-commands.mjs";
@@ -291,6 +293,7 @@ const immediateHandlers = new Set([
 	"desktop-update-state",
 	"plugins-list",
 	"plugins-loading",
+	"plugins-migrate-disabled",
 ]);
 
 /** 启动使用独立本机资料目录的桌面工作台。
@@ -337,7 +340,10 @@ export function launchWorkbench() {
 		builtins: readdirSync(fileURLToPath(new URL("./ui/plugins/", import.meta.url))),
 		log,
 		// 开发中的插件文件变了：页面用新的地址标识重载它。
-		onChange: (plugin) => send({ kind: "plugin-changed", plugin }),
+		onChange: (plugin) => {
+			send({ kind: "plugin-changed", plugin });
+			void refreshPlugins();
+		},
 	});
 	let pluginStartup = { safe: false, notices: [] };
 	// 随安装包提供的扩展（受信扩展）：安装包在 resources/extensions，开发与测试经 FLOWER_EXTENSIONS_DIR 指定（打包后忽略）。
@@ -419,9 +425,11 @@ export function launchWorkbench() {
 		executor: requireExecutor,
 	});
 	const extensions = createLocalExtensions(directory);
-	const skills = createSkills({ directory, log });
+	// 插件的配置项值（启动时读入并解密到内存）；插件提供的技能、子代理与 MCP 只在「已发布」时生效（见 pluginsPublished）。
+	const pluginConfig = createPluginConfig({ directory, safeStorage, log });
+	const skills = createSkills({ directory, log, plugins: () => pluginSourceLists().skills });
 	const knowledge = createKnowledge(directory, { log });
-	const agents = createAgents({ directory });
+	const agents = createAgents({ directory, plugins: () => pluginSourceLists().agents });
 	// 旧技能迁移失败的原因，技能页显示；下次启动重试。
 	let skillNotice;
 	const permissionRules = createPermissionRules(directory);
@@ -475,8 +483,145 @@ export function launchWorkbench() {
 			announce();
 		},
 		log,
+		pluginServers: () => pluginMcpTargets(),
 	});
 	const mcpSignIns = new Map();
+
+	/**
+	 * 外部插件的能力是否可以生效：页面旧的停用名单已交过来，且不在安全启动（安全启动只为跳过用户自己装的插件）。
+	 * 随安装包提供的扩展的能力不受这两条限制。
+	 * @returns {boolean} 可以发布
+	 */
+	function pluginsPublished() {
+		return plugins.migrated() && !pluginStartup.safe;
+	}
+
+	/** 当前生效的插件（未发布时只剩随安装包提供的扩展）。@returns {object[]} 插件 */
+	function livePlugins() {
+		const published = pluginsPublished();
+		return plugins.active().filter((plugin) => plugin.bundled || published);
+	}
+
+	// 插件页面代码的网络请求（ctx.fetch）：按插件限并发与取消，只放行生效插件声明的地址。
+	const pluginRequests = createPluginRequests({
+		hop: app.isPackaged ? electronHop(net) : nodeHop,
+		declared(id) {
+			const plugin = livePlugins().find((item) => item.id === id);
+			if (!plugin) throw new Error("插件没有启用");
+			return plugin.manifest.network;
+		},
+	});
+
+	/**
+	 * 插件提供的技能与子代理目录，Main 与 worker 的技能、子代理各按这一层合并。
+	 * @returns {{skills: {id: string, name: string, path: string}[], agents: {id: string, name: string, path: string}[]}} 目录
+	 */
+	function pluginSourceLists() {
+		const lists = { skills: [], agents: [] };
+		for (const plugin of livePlugins())
+			for (const kind of ["skills", "agents"]) {
+				const folder = plugin.manifest.contributes?.[kind];
+				if (folder) lists[kind].push({ id: plugin.id, name: plugin.name, path: join(plugin.path, ...folder.split("/")) });
+			}
+		return lists;
+	}
+
+	/** 插件程序与插件 MCP 命令的运行环境：只给最小的系统变量，不继承宿主环境（里面可能有凭据）。 */
+	const pluginEnvironment = () =>
+		Object.fromEntries(
+			[
+				"PATH",
+				"Path",
+				"SystemRoot",
+				"SYSTEMROOT",
+				"windir",
+				"ComSpec",
+				"PATHEXT",
+				"TEMP",
+				"TMP",
+				"HOME",
+				"USERPROFILE",
+				"APPDATA",
+				"LOCALAPPDATA",
+				"LANG",
+			]
+				.filter((name) => typeof process.env[name] === "string")
+				.map((name) => [name, process.env[name]]),
+		);
+
+	/**
+	 * 插件提供的 MCP 服务的连接目标：远程服务的请求头与命令的环境变量只展开本插件的 ${setting:…}；
+	 * 命令用 Flower 自带的运行时以 Node 方式运行（用户不必装 Node）。工作目录是插件的数据目录而不是安装目录：
+	 * Windows 上进程的当前目录删不掉，升级确认与卸载要删安装目录时程序可能还没关完。
+	 * @returns {object[]} 连接目标
+	 */
+	function pluginMcpTargets() {
+		const targets = [];
+		for (const plugin of livePlugins()) {
+			const values = pluginConfig.values(plugin.id);
+			const fill = (map = {}) =>
+				Object.fromEntries(
+					Object.entries(map).map(([name, text]) => [
+						name,
+						text.replace(/\$\{setting:([a-z][a-z0-9_]*)\}/g, (_, key) => String(values[key] ?? "")),
+					]),
+				);
+			for (const [name, server] of Object.entries(plugin.manifest.contributes?.mcpServers ?? {})) {
+				const base = {
+					key: `p:${plugin.id}:${name}`,
+					label: `${plugin.id}-${name}`.slice(0, 32),
+					plugin: { id: plugin.id, name: plugin.name, source: name },
+					stamp: plugin.stamp,
+				};
+				if (server.url) {
+					targets.push({ ...base, server: { transport: "http", url: server.url, headers: fill(server.headers) } });
+					continue;
+				}
+				const data = pluginConfig.dataDirectory(plugin.id);
+				try {
+					mkdirSync(data, { recursive: true });
+				} catch (error) {
+					// 建不了目录时照常给出目标，启动失败的原因显示在 MCP 页。
+					log({ category: "plugin-data-failed", message: String(error?.message ?? error) });
+				}
+				targets.push({
+					...base,
+					server: {
+						transport: "stdio",
+						command: process.execPath,
+						args: server.command === "node" ? server.args : [join(plugin.path, ...server.command.split("/")), ...server.args],
+						cwd: data,
+						env: {
+							...pluginEnvironment(),
+							...fill(server.env),
+							ELECTRON_RUN_AS_NODE: "1",
+							FLOWER_PLUGIN_ID: plugin.id,
+							FLOWER_PLUGIN_DATA: data,
+						},
+					},
+				});
+			}
+		}
+		return targets;
+	}
+
+	/** 插件的 MCP 目标信息（审批卡与规则用）。@param {string} key 连接键 @returns {object | undefined} 目标 */
+	const pluginTarget = (key) => pluginMcpTargets().find((target) => target.key === key);
+
+	/**
+	 * 插件启停、安装确认、卸载或配置改动后：把技能与子代理目录交给工作进程（下一轮生效），关闭失效的插件 MCP 连接，刷新界面。
+	 * @returns {Promise<void>}
+	 */
+	async function refreshPlugins() {
+		// 停用、卸载的插件进行中与排队中的网络请求一并取消。
+		pluginRequests.abort(new Set(livePlugins().map(({ id }) => id)));
+		const runtime = await ready?.catch(() => undefined);
+		if (runtime) await runtime.call("plugin-sources", pluginSourceLists()).catch(() => {});
+		await mcp.syncPlugins();
+		// 插件带的 MCP 服务可能增减（MCP 页的「插件提供」）：即使没有连接要关也让 MCP 页刷新。
+		mcpRevision += 1;
+		announce();
+	}
 	// 模型的命令在 Main 中运行：worker 的环境没有 PATH，后台命令也要跨轮次存活，由 Main 在删除会话和退出时收尾。
 	const shells = createShellRunner({ directory, onChange: () => announce() });
 	// 右栏浏览器的标签记录：重启后各会话的标签恢复为休眠。读不出时改名为 .bad 保留，从空开始。
@@ -1861,10 +2006,20 @@ export function launchWorkbench() {
 			// 扩展工具按 ext:<扩展 id> 裁决与记住规则（MCP 服务名不能含冒号，不会与同名服务串用），审批卡显示扩展名称。
 			const extension =
 				typeof frame.key === "string" && frame.key.startsWith("x:") ? extensionHost?.label(frame.key) : undefined;
-			const server = extension ? `ext:${frame.key.slice(2)}` : mcp.label(frame.key);
+			// 插件提供的服务按「插件/来源」裁决与记住规则：同一插件的不同服务、页面工具与插件程序各记各的。
+			const owned =
+				typeof frame.key === "string" && frame.key.startsWith("p:") && mcp.label(frame.key)
+					? pluginTarget(frame.key)
+					: undefined;
+			const server = extension
+				? `ext:${frame.key.slice(2)}`
+				: owned
+					? `plugin:${owned.plugin.id}/${owned.plugin.source}`
+					: mcp.label(frame.key);
 			// 工作区服务的连接键带工作区 ID，不能借别的工作区已信任的服务调用。
 			const scoped =
 				extension ||
+				owned ||
 				(typeof frame.key === "string" && (frame.key.startsWith("g:") || frame.key.startsWith(`w:${workspace.id}:`)));
 			if (!server || !scoped || typeof frame.tool !== "string" || !frame.tool || frame.tool.length > 200) return undefined;
 			const args = JSON.stringify(frame.args ?? {});
@@ -1872,6 +2027,7 @@ export function launchWorkbench() {
 				category: "mcp",
 				server,
 				...(extension && { serverLabel: `扩展 · ${extension}` }),
+				...(owned && { serverLabel: `插件 · ${owned.plugin.name} · ${owned.plugin.source}` }),
 				mcpTool: frame.tool,
 				args: args.length > 2048 ? `${args.slice(0, 2048)}…` : args,
 			};
@@ -2177,6 +2333,9 @@ export function launchWorkbench() {
 		const decision = await authorizeTool({ ...frame, category: "mcp" }, signal);
 		if (decision === "read") throw new Error("当前会话为只读，不能调用 MCP 工具。");
 		if (decision !== "allow") throw new Error("本次 MCP 工具调用未经批准。");
+		// 审批期间插件升级、重载或改了配置（连接换了）：不执行新版本的工具，让模型重试。
+		if (typeof frame.revision === "string" && mcp.revision(frame.key) !== frame.revision)
+			throw new Error("插件已更新，请重试。");
 		if (!extension) return mcp.call(frame.key, frame.tool, frame.args ?? {}, signal);
 		const owner = findOwner(frame.subagent ? frame.subagent.parent : frame.session);
 		return extensionHost.call(frame.key, frame.tool, frame.args ?? {}, {
@@ -3127,6 +3286,7 @@ export function launchWorkbench() {
 			models: modelChoices(),
 			instructions: workbench.instructions,
 			extensionInstructions: extensionHost?.prompts() ?? "",
+			pluginSources: pluginSourceLists(),
 			memory: memory.view(),
 			compaction: workbench.compaction,
 			wsl: wslHelper,
@@ -3460,15 +3620,67 @@ export function launchWorkbench() {
 	handle("plugins-devtools", () => {
 		if (plugins.list().some((plugin) => plugin.dev)) window.webContents.openDevTools({ mode: "detach" });
 	});
-	handle("plugin-install-commit", (token) => plugins.commit(String(token)));
-	handle("plugin-install-cancel", (token) => plugins.cancel(String(token)));
-	handle("plugin-install-finalize", (id) => plugins.finalize(String(id)));
-	handle("plugin-install-rollback", (id) => plugins.rollback(String(id)));
-	handle("plugin-uninstall", (id) => plugins.uninstall(String(id)));
-	// 安全启动后用户选择恢复：本次运行内改回正常，页面随后在原页加载外部插件（不重新加载页面，免得丢掉没保存的编辑）。
-	handle("plugins-recover", () => {
-		pluginStartup.safe = false;
+	// 插件能力（技能、子代理、MCP）的生效时点：开发中插件提交即生效；正式安装在确认（finalize）后换成新版本，回滚恢复旧版本。
+	handle("plugin-install-commit", async (token) => {
+		const plugin = await plugins.commit(String(token));
+		if (plugin.dev) await refreshPlugins();
+		return plugin;
 	});
+	handle("plugin-install-cancel", (token) => plugins.cancel(String(token)));
+	handle("plugin-install-finalize", async (id) => {
+		await plugins.finalize(String(id));
+		await refreshPlugins();
+	});
+	handle("plugin-install-rollback", async (id) => {
+		const restored = await plugins.rollback(String(id));
+		await refreshPlugins();
+		return restored;
+	});
+	handle("plugin-uninstall", async (id) => {
+		const removed = await plugins.uninstall(String(id));
+		if (removed) {
+			// 先撤下能力并等插件的连接关完，再删配置与数据目录。
+			await refreshPlugins();
+			await pluginConfig.remove(String(id));
+		}
+		return removed;
+	});
+	handle("plugin-set-enabled", async (id, enabled) => {
+		const changed = await plugins.setEnabled(String(id), enabled === true);
+		if (changed) await refreshPlugins();
+		return changed;
+	});
+	// 页面每次启动先交来本机存储里旧的停用名单（升级前外部插件的启停记在页面里）；迁移前外部插件的能力不发布。
+	handle("plugins-migrate-disabled", async (ids) => {
+		const moved = await plugins.migrateDisabled(Array.isArray(ids) ? ids.map(String) : []);
+		if (moved) await refreshPlugins();
+		return moved;
+	});
+	// 安全启动后用户选择恢复：本次运行内改回正常，页面随后在原页加载外部插件（不重新加载页面，免得丢掉没保存的编辑）。
+	handle("plugins-recover", async () => {
+		pluginStartup.safe = false;
+		await refreshPlugins();
+	});
+	/** 生效中的插件（随安装包提供的、已发布的外部插件）。@param {string} id 插件 id @returns {object} 插件 */
+	const livePlugin = (id) => {
+		const plugin = livePlugins().find((item) => item.id === id);
+		if (!plugin) throw new Error("插件没有启用");
+		return plugin;
+	};
+	handle("plugin-config", (id) => {
+		const settings = livePlugin(String(id)).manifest.contributes?.settings ?? [];
+		return { settings, values: pluginConfig.view(String(id), settings) };
+	});
+	handle("plugin-config-set", async (id, key, value) => {
+		const settings = livePlugin(String(id)).manifest.contributes?.settings ?? [];
+		await pluginConfig.set(String(id), settings, String(key), value);
+		// 配置会展开进插件 MCP 的请求头与环境变量：连接指纹随之改变，旧连接关掉、下次使用时按新配置连接。
+		await refreshPlugins();
+		return pluginConfig.view(String(id), settings);
+	});
+	// 插件页面代码的网络请求（ctx.fetch）：只放行插件声明的地址，打包后经 Chromium 网络栈逐跳核对、跟随代理。
+	// 与页面调用一样不是身份边界：同页代码能冒用别的插件 id，放行范围实际是全部生效插件声明的并集。
+	handle("plugin-fetch", (id, url, init) => pluginRequests.request(String(id), String(url), init));
 	handle("window-theme", (value) => {
 		const theme = windowTheme(value);
 		const material = materialSupported ? theme.material : "none";
@@ -4089,7 +4301,7 @@ export function launchWorkbench() {
 		};
 	}
 	const mcpOwner = (session) => drafts.get(session) ?? findSession(session);
-	handle("list-mcp-servers", async () => ({ servers: await mcp.list() }));
+	handle("list-mcp-servers", async () => ({ servers: await mcp.list(), plugins: mcp.pluginList() }));
 	handle("save-mcp-server", (input) => mcp.save(input));
 	handle("add-mcp-json", (text) => mcp.addFromJson(text));
 	handle("delete-mcp-server", (id) => mcp.remove(id));
@@ -7258,6 +7470,10 @@ export function launchWorkbench() {
 		} catch (error) {
 			log({ category: "extension-read-failed", message: String(error?.message ?? error) });
 		}
+		// 插件配置项的值要在算插件 MCP 目标之前读进内存。
+		await pluginConfig
+			.start()
+			.catch((error) => log({ category: "plugin-config-start-failed", message: String(error?.message ?? error) }));
 		try {
 			pluginStartup = await plugins.start(bundled);
 		} catch (error) {
@@ -7319,6 +7535,7 @@ export function launchWorkbench() {
 		window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
 		window.webContents.on("render-process-gone", (_event, details) => {
 			log({ category: "renderer-gone", reason: details?.reason, exitCode: details?.exitCode });
+			pluginRequests.abort(new Set());
 			nativePanels.close();
 			dismissApprovals();
 			const pending = questions.sessions();
@@ -7328,6 +7545,7 @@ export function launchWorkbench() {
 			questions.dismiss();
 		});
 		window.on("closed", () => {
+			pluginRequests.abort(new Set());
 			nativePanels.close();
 			dismissApprovals();
 		});

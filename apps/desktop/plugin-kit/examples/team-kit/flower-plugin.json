@@ -1,0 +1,41 @@
+{
+	"id": "team-kit",
+	"name": "团队工具箱示例",
+	"version": "1.0.0",
+	"description": "示例：给 AI 加一个技能、一个子代理和一个本机 MCP 工具（查询演示订单），带配置项与模型服务商预填。",
+	"publisher": "Flower",
+	"flower": "1.0",
+	"contributes": {
+		"skills": "skills",
+		"agents": "agents",
+		"mcpServers": {
+			"orders": {
+				"command": "server/orders.mjs",
+				"env": {
+					"ORDERS_REGION": "${setting:region}",
+					"ORDERS_TOKEN": "${setting:token}",
+					"ORDERS_VERBOSE": "${setting:verbose}"
+				}
+			}
+		},
+		"models": [
+			{
+				"name": "示例本机模型",
+				"api": "openai-completions",
+				"baseUrl": "http://127.0.0.1:11434/v1",
+				"models": ["qwen2.5:7b", "llama3.1:8b"]
+			}
+		],
+		"settings": [
+			{
+				"key": "region",
+				"label": "区域",
+				"type": "select",
+				"options": ["华东", "华北", "华南"],
+				"description": "查询哪个区域的订单"
+			},
+			{ "key": "token", "label": "访问令牌", "type": "secret", "description": "演示用，不做校验" },
+			{ "key": "verbose", "label": "返回详细字段", "type": "toggle" }
+		]
+	}
+}

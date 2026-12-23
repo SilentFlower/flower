@@ -264,6 +264,7 @@ function workbenchPage(extra = {}) {
 			icon: flowerUI.icon,
 			button: flowerUI.button,
 			group: flowerUI.group,
+			row: flowerUI.row,
 			...extra.components,
 		},
 	});
@@ -1604,9 +1605,150 @@ test("「插件」页：开发中的文件夹即使现在只有样式表，确�
 	assert.equal(asked[1][3], false);
 });
 
+test("「插件」页：带能力的插件包确认框逐项列出技能、子代理、MCP、本机程序、网络、模型预填与配置项；有本机程序才按危险操作确认", async () => {
+	const asked = [];
+	const { window, document } = workbenchPage({
+		components: {
+			confirm: async (...args) => {
+				asked.push(args);
+				return false;
+			},
+		},
+	});
+	const summary = {
+		token: "t",
+		id: "kit",
+		name: "工具箱",
+		version: "1.0.0",
+		code: false,
+		styles: 0,
+		themes: 0,
+		change: "install",
+		contributes: {
+			skills: ["lookup"],
+			agents: ["helper"],
+			mcpServers: [
+				{ name: "orders", command: "node server/orders.mjs" },
+				{ name: "docs", url: "https://mcp.example.com" },
+			],
+			network: ["https://api.example.com"],
+			models: ["示例服务商"],
+			settings: ["令牌"],
+		},
+	};
+	let next = summary;
+	window.flowerExternal = { safe: false, choose: async () => next, discard: async () => {} };
+	await window.flowerManagement.show("plugins");
+	const wait = () => new Promise((resolve) => setTimeout(resolve, 10));
+	document.getElementById("plugins-install").click();
+	await wait();
+	const [, detail, , danger] = asked[0];
+	assert.match(
+		detail,
+		/给 AI 加：1 个技能（lookup）；1 个子代理（helper）；MCP 服务 orders、docs（https:\/\/mcp\.example\.com）。/,
+	);
+	assert.match(detail, /会在本机运行程序：orders（node server\/orders\.mjs）。/);
+	assert.match(detail, /可以访问：https:\/\/api\.example\.com。/);
+	assert.match(detail, /模型服务商预填：示例服务商/);
+	assert.match(detail, /配置项：令牌/);
+	assert.match(detail, /它自带的程序在本机运行/);
+	assert.doesNotMatch(detail, /包含：/, "没有界面内容时不写「包含」");
+	assert.equal(danger, true);
+	next = { ...summary, contributes: { skills: ["lookup"] } };
+	document.getElementById("plugins-install").click();
+	await wait();
+	assert.match(asked[1][1], /交给 AI 使用，工具调用仍按审批规则询问/);
+	assert.equal(asked[1][3], false);
+});
+
+test("「插件」页：启用中的外部插件有配置项时给「配置」，按类型即改即存、密钥只显示是否已填，重画沿用填写区；停用后收起", async () => {
+	const { window, document } = workbenchPage();
+	const wait = () => new Promise((resolve) => setTimeout(resolve, 10));
+	const settings = [
+		{ key: "zone", label: "区域", type: "select", options: ["东", "西"] },
+		{ key: "token", label: "令牌", type: "secret" },
+		{ key: "verbose", label: "详细", type: "toggle" },
+		{ key: "note", label: "备注", type: "text", description: "写点什么" },
+	];
+	let values = { zone: "东", token: false, verbose: false, note: "" };
+	const saved = [];
+	window.flower = {
+		plugins: {
+			setEnabled: async () => true,
+			config: async () => ({ settings, values }),
+			setConfig: async (id, key, value) => {
+				saved.push([id, key, value]);
+				if (value === "坏")
+					throw new Error("Error invoking remote method 'flower:plugin-config-set': Error: 配置项「备注」的值不合法");
+				values = { ...values, [key]: key === "token" ? value !== "" : value };
+				return values;
+			},
+		},
+	};
+	window.flowerExternal = { safe: false, settings: (id) => (id === "kit" ? settings : []) };
+	for (const [id, name] of [
+		["kit", "工具箱"],
+		["plain", "朴素"],
+	])
+		await window.flowerPlugins.external({ id, name, version: "1.0.0", load: async () => () => {} });
+	await window.flowerManagement.show("plugins");
+	const installed = document.getElementById("plugins-installed");
+	assert.ok(!installed.querySelector('[data-plugin-configure="plain"]'), "没有配置项的不给「配置」");
+	installed.querySelector('[data-plugin-configure="kit"]').click();
+	await wait();
+	const panel = installed.querySelector('[data-plugin-config="kit"]');
+	assert.equal(panel.previousElementSibling.dataset.plugin, "kit");
+	assert.deepEqual(
+		[...panel.querySelectorAll(".settings-row-name")].map((node) => node.textContent),
+		["区域", "令牌", "详细", "备注"],
+	);
+	const change = async (input, value) => {
+		if (value !== undefined) input.value = value;
+		input.dispatchEvent(new window.Event("change"));
+		await wait();
+	};
+	const west = panel.querySelector('input[value="西"]');
+	west.checked = true;
+	await change(west);
+	const secret = panel.querySelector('input[type="password"]');
+	assert.equal(secret.placeholder, "未填写");
+	await change(secret, "sk-1");
+	assert.equal(secret.value, "", "密钥存好后清空输入框，不回显");
+	assert.equal(secret.placeholder, "已填写，输入新值可替换");
+	panel.querySelector("[role=switch]").click();
+	await wait();
+	assert.deepEqual(saved, [
+		["kit", "zone", "西"],
+		["kit", "token", "sk-1"],
+		["kit", "verbose", true],
+	]);
+	await change(panel.querySelector('input[type="text"]'), "坏");
+	const feedback = [...installed.parentElement.children].find((node) => node.matches("p.feedback"));
+	assert.equal(feedback.textContent, "「备注」没有保存：配置项「备注」的值不合法");
+	window.flowerPlugins.emit("plugins");
+	assert.equal(installed.querySelector('[data-plugin-config="kit"]'), panel, "重画列表时沿用同一个填写区");
+	assert.equal(await window.flowerPlugins.setEnabled("kit", false), true);
+	assert.ok(!installed.querySelector('[data-plugin-config="kit"]'));
+	assert.ok(!installed.querySelector('[data-plugin-configure="kit"]'), "停用的插件不能填配置");
+
+	// 随安装包提供的扩展也可以有配置项，填写区跟在它自己那一组里。
+	window.flowerExternal.settings = (id) => (id === "corp" ? settings : []);
+	await window.flowerPlugins.external({
+		id: "corp",
+		name: "企业扩展",
+		version: "1.0.0",
+		bundled: true,
+		load: async () => () => {},
+	});
+	const shipped = document.getElementById("plugins-bundled");
+	shipped.querySelector('[data-plugin-configure="corp"]').click();
+	await wait();
+	assert.equal(shipped.querySelector('[data-plugin-config="corp"]').previousElementSibling.dataset.plugin, "corp");
+});
+
 test("「插件」页：随安装包提供的扩展单独一组，写明不能停用或卸载，开关不可用、没有卸载按钮；没有时整组隐藏", async () => {
 	const { window, document } = workbenchPage();
-	window.flowerExternal = { safe: false };
+	window.flowerExternal = { safe: false, settings: () => [] };
 	await window.flowerManagement.show("plugins");
 	assert.ok(document.getElementById("plugins-bundled").hidden);
 	await window.flowerPlugins.external({

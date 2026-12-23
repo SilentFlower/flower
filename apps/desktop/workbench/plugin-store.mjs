@@ -155,7 +155,12 @@ async function readManifest(root, builtins, files, trusted = false) {
 	const info = await stat(path);
 	if (info.size > manifestLimit) throw new PackageError(`${manifestName} 超过 ${manifestLimit / 1024} KB`);
 	try {
-		return parseManifest(await readFile(path, "utf8"), { has: (file) => known.has(file), builtins, trusted });
+		return parseManifest(await readFile(path, "utf8"), {
+			has: (file) => known.has(file),
+			hasDir: (folder) => [...known].some((file) => file.startsWith(`${folder}/`)),
+			builtins,
+			trusted,
+		});
 	} catch (error) {
 		throw new PackageError(error.message);
 	}
@@ -189,19 +194,60 @@ async function readDevManifest(path, builtins) {
 		// 交给清单校验给出统一的原因。
 	}
 	const themes = Array.isArray(raw?.themes) ? raw.themes : [];
+	const servers = raw?.contributes?.mcpServers;
 	const referenced = [
 		raw?.renderer,
 		...(Array.isArray(raw?.styles) ? raw.styles : []),
 		...themes.map((theme) => theme?.css),
+		...(servers && typeof servers === "object" ? Object.values(servers).map((server) => server?.command) : []),
 	];
 	const present = new Set();
 	for (const file of referenced)
 		if (typeof file === "string" && validPackagePath(file) && (await regularFile(path, file))) present.add(file);
+	// 技能与子代理目录：开发文件夹只查清单引用的目录在不在，不整目录遍历。
+	const folders = new Set();
+	for (const folder of [raw?.contributes?.skills, raw?.contributes?.agents]) {
+		const clean = typeof folder === "string" ? folder.replace(/\/$/, "") : "";
+		if (clean && validPackagePath(clean) && (await stat(join(path, clean)).catch(() => undefined))?.isDirectory())
+			folders.add(clean);
+	}
 	try {
-		return parseManifest(text, { has: (file) => present.has(file), builtins });
+		return parseManifest(text, { has: (file) => present.has(file), hasDir: (folder) => folders.has(folder), builtins });
 	} catch (error) {
 		throw new PackageError(error.message);
 	}
+}
+
+/**
+ * 安装确认框要如实列出的能力：技能与子代理（按目录里实际的内容）、MCP 服务（远程地址或本机命令）、模型服务商、配置项与网络地址。
+ * @param {string} root 插件目录（暂存目录或开发文件夹） @param {object} manifest 已校验的清单
+ * @returns {Promise<object>} 只含有内容的项
+ */
+async function contributionsOf(root, manifest) {
+	const { contributes = {}, network = [] } = manifest;
+	const entries = (folder) =>
+		folder ? readdir(join(root, ...folder.split("/")), { withFileTypes: true }).catch(() => []) : [];
+	const skills = [];
+	for (const entry of await entries(contributes.skills))
+		if (entry.isDirectory() && (await regularFile(join(root, contributes.skills), `${entry.name}/SKILL.md`)))
+			skills.push(entry.name);
+	const agents = (await entries(contributes.agents))
+		.filter((entry) => entry.isFile() && entry.name.endsWith(".md"))
+		.map((entry) => entry.name.slice(0, -3));
+	const servers = Object.entries(contributes.mcpServers ?? {}).map(([name, server]) =>
+		server.url
+			? { name, url: new URL(server.url).origin }
+			: { name, command: ["node", ...(server.command === "node" ? [] : [server.command]), ...server.args].join(" ") },
+	);
+	const result = {
+		skills: skills.sort(),
+		agents: agents.sort(),
+		mcpServers: servers,
+		models: (contributes.models ?? []).map((item) => item.name),
+		settings: (contributes.settings ?? []).map((item) => item.label),
+		network: [...network],
+	};
+	return Object.fromEntries(Object.entries(result).filter(([, value]) => value.length));
 }
 
 /**
@@ -268,6 +314,12 @@ export function createPluginStore({ directory, builtins = [], log = () => {}, on
 	const installed = new Map();
 	// 开发中的插件：id → { id, path, stamp, manifest?, error?, watcher?, debounce? }，文件留在原文件夹，不复制。
 	const developing = new Map();
+	// 停用的外部插件（已安装与开发中）。主进程据此决定插件的技能、子代理、MCP 与工具是否生效；
+	// migrated 为真表示页面旧的停用名单已交过来（升级后首次启动前，外部能力不发布）。
+	let disabled = new Set();
+	let migrated = false;
+	// 提交了但页面还没确认激活结果的安装（只在内存）：新装的确认前不算生效，升级的确认前仍按旧版本算。
+	const unconfirmed = new Set();
 	const pending = new Map();
 	let queue = Promise.resolve();
 	// 入口文件暂时读不了（如被其他进程占用）时的原因：本次不加载、不清理、不改写，免得误删已装插件。
@@ -285,9 +337,18 @@ export function createPluginStore({ directory, builtins = [], log = () => {}, on
 		return run;
 	}
 
-	function save() {
+	/**
+	 * 写入口文件。启停、迁移、升级确认与回滚先把候选值交来写，写成功后才改内存：写盘期间主进程读到的能力仍是原状态。
+	 * @param {{installed?: Map<string, object>, disabled?: Set<string>, migrated?: boolean}} [candidate] 待写入的安装记录、停用名单与迁移标记
+	 * @returns {Promise<void>}
+	 */
+	function save({
+		installed: nextInstalled = installed,
+		disabled: nextDisabled = disabled,
+		migrated: nextMigrated = migrated,
+	} = {}) {
 		return writeJson(indexPath, {
-			installed: [...installed.values()].map(({ id, version, install, installedAt, previous }) => ({
+			installed: [...nextInstalled.values()].map(({ id, version, install, installedAt, previous }) => ({
 				id,
 				version,
 				install,
@@ -295,6 +356,8 @@ export function createPluginStore({ directory, builtins = [], log = () => {}, on
 				...(previous && { previous: { version: previous.version, install: previous.install } }),
 			})),
 			dev: [...developing.values()].map(({ id, path }) => ({ id, path })),
+			disabled: [...nextDisabled].sort(),
+			migrated: nextMigrated,
 		});
 	}
 
@@ -390,6 +453,7 @@ export function createPluginStore({ directory, builtins = [], log = () => {}, on
 			name: manifest?.name ?? id,
 			version: version ?? manifest?.version ?? "",
 			stamp: path ? stamp : install,
+			enabled: !disabled.has(id),
 			...(path && { dev: true, path }),
 			...(manifest ? { manifest } : { error }),
 		};
@@ -404,6 +468,7 @@ export function createPluginStore({ directory, builtins = [], log = () => {}, on
 			version: manifest?.version ?? "",
 			stamp: `bundled-${manifest?.version ?? "0"}`,
 			bundled: true,
+			enabled: true,
 			...(manifest ? { manifest: shown } : { error }),
 		};
 	}
@@ -438,13 +503,17 @@ export function createPluginStore({ directory, builtins = [], log = () => {}, on
 	async function dropDev(id) {
 		const entry = developing.get(id);
 		if (!entry) return false;
+		// 与卸载已安装的插件一样清掉停用记录，同一文件夹再加载或装同 id 的插件是启用的。
+		const next = new Set(disabled);
+		next.delete(id);
 		developing.delete(id);
 		try {
-			await save();
+			await save({ disabled: next });
 		} catch (error) {
 			developing.set(id, entry);
 			throw error;
 		}
+		disabled = next;
 		forsake(entry);
 		return true;
 	}
@@ -487,6 +556,8 @@ export function createPluginStore({ directory, builtins = [], log = () => {}, on
 				await rename(indexPath, `${indexPath}.bad`).catch(() => {});
 			}
 			let changed = false;
+			disabled = new Set(Array.isArray(index?.disabled) ? index.disabled.filter((id) => pluginIdPattern.test(id)) : []);
+			migrated = index?.migrated === true;
 			const recovered = new Map();
 			for (const raw of Array.isArray(index?.installed) ? index.installed : []) {
 				if (!pluginIdPattern.test(raw?.id) || !installPattern.test(raw?.install) || installed.has(raw.id)) {
@@ -609,6 +680,7 @@ export function createPluginStore({ directory, builtins = [], log = () => {}, on
 					code: Boolean(manifest.renderer),
 					styles: manifest.styles.length,
 					themes: manifest.themes.length,
+					contributes: await contributionsOf(staging, manifest),
 					change: !current ? "install" : order > 0 ? "upgrade" : order < 0 ? "downgrade" : "reinstall",
 					...(current && { current: current.version }),
 				};
@@ -657,6 +729,7 @@ export function createPluginStore({ directory, builtins = [], log = () => {}, on
 				code: Boolean(manifest.renderer),
 				styles: manifest.styles.length,
 				themes: manifest.themes.length,
+				contributes: await contributionsOf(path, manifest),
 				change: "develop",
 				path,
 			};
@@ -711,12 +784,15 @@ export function createPluginStore({ directory, builtins = [], log = () => {}, on
 					manifest,
 					...(current && { previous: { version: current.version, install: current.install, manifest: current.manifest } }),
 				};
+				// 先记未确认再放进已安装：写盘期间读到的生效插件里不会出现这个新装的。
+				unconfirmed.add(manifest.id);
 				installed.set(manifest.id, next);
 				try {
 					await save();
 				} catch (error) {
 					if (current) installed.set(manifest.id, current);
 					else installed.delete(manifest.id);
+					unconfirmed.delete(manifest.id);
 					await remove(created);
 					throw new Error(`安装失败：${error.message}`);
 				}
@@ -727,16 +803,13 @@ export function createPluginStore({ directory, builtins = [], log = () => {}, on
 		/** 新安装激活成功：去掉 previous，再删旧目录（先改入口文件，免得启动时恢复到已删的旧版）。@param {string} id 插件 id @returns {Promise<void>} */
 		finalize(id) {
 			return serial(async () => {
+				unconfirmed.delete(id);
 				const entry = installed.get(id);
 				if (!entry?.previous) return;
 				const { previous, ...rest } = entry;
+				const next = new Map(installed).set(id, rest);
+				await save({ installed: next });
 				installed.set(id, rest);
-				try {
-					await save();
-				} catch (error) {
-					installed.set(id, entry);
-					throw error;
-				}
 				if (previous.install !== rest.install) await remove(folder(id, previous.install));
 			});
 		},
@@ -752,7 +825,10 @@ export function createPluginStore({ directory, builtins = [], log = () => {}, on
 					return undefined;
 				}
 				const entry = installed.get(id);
-				if (!entry) return undefined;
+				if (!entry) {
+					unconfirmed.delete(id);
+					return undefined;
+				}
 				const restored = entry.previous && {
 					id,
 					version: entry.previous.version,
@@ -760,14 +836,14 @@ export function createPluginStore({ directory, builtins = [], log = () => {}, on
 					installedAt: entry.installedAt,
 					manifest: entry.previous.manifest,
 				};
+				// 写成功后才换记录、去掉未确认标记：恢复写不进去时这个激活失败的新装仍不发布。
+				const next = new Map(installed);
+				if (restored) next.set(id, restored);
+				else next.delete(id);
+				await save({ installed: next });
 				if (restored) installed.set(id, restored);
 				else installed.delete(id);
-				try {
-					await save();
-				} catch (error) {
-					installed.set(id, entry);
-					throw error;
-				}
+				unconfirmed.delete(id);
 				await remove(restored ? folder(id, entry.install) : join(root, id));
 				return restored && view(restored);
 			});
@@ -781,15 +857,95 @@ export function createPluginStore({ directory, builtins = [], log = () => {}, on
 				const entry = installed.get(id);
 				if (!entry) return false;
 				installed.delete(id);
+				const wasDisabled = disabled.delete(id);
 				try {
 					await save();
 				} catch (error) {
 					installed.set(id, entry);
+					if (wasDisabled) disabled.add(id);
 					throw error;
 				}
 				await remove(join(root, id));
 				return true;
 			});
+		},
+
+		/**
+		 * 启用或停用外部插件（已安装或开发中；随安装包提供的扩展不能停用）。写盘成功后才生效。
+		 * @param {string} id 插件 id @param {boolean} enabled 是否启用 @returns {Promise<boolean>} 是否有变化
+		 */
+		setEnabled(id, enabled) {
+			return serial(async () => {
+				if (shipped.has(id) || !(installed.has(id) || developing.has(id))) return false;
+				if (enabled !== disabled.has(id)) return false;
+				const next = new Set(disabled);
+				if (enabled) next.delete(id);
+				else next.add(id);
+				await save({ disabled: next });
+				disabled = next;
+				return true;
+			});
+		},
+
+		/**
+		 * 页面旧的停用名单（升级前存在页面本机存储里）一次性交给主进程；已迁移过时忽略。
+		 * @param {string[]} ids 旧名单里的插件 id @returns {Promise<boolean>} 是否迁移了这一次
+		 */
+		migrateDisabled(ids) {
+			return serial(async () => {
+				if (migrated) return false;
+				const next = new Set(disabled);
+				for (const id of Array.isArray(ids) ? ids : []) if (installed.has(id) || developing.has(id)) next.add(id);
+				await save({ disabled: next, migrated: true });
+				disabled = next;
+				migrated = true;
+				return true;
+			});
+		},
+
+		/** 页面旧的停用名单是否已经交过来。@returns {boolean} 已迁移 */
+		migrated: () => migrated,
+
+		/**
+		 * 当前生效、清单有效的插件（随安装包提供的、已安装与开发中且启用的），供主进程合并它们的能力。
+		 * 升级中的插件仍按旧版本算，确认（finalize）后才换成新版本。stamp 是这份代码的标识（安装、开发重载、随包版本各不同），
+		 * 插件 MCP 连接的指纹带上它：同样的命令与地址换了代码也要重连，审批前后的版本核对才对得上。
+		 * @returns {{id: string, name: string, path: string, manifest: object, stamp: string, bundled?: boolean}[]} 插件
+		 */
+		active() {
+			const items = [];
+			for (const entry of shipped.values())
+				if (entry.manifest)
+					items.push({
+						id: entry.id,
+						name: entry.manifest.name,
+						path: entry.path,
+						manifest: entry.manifest,
+						stamp: `bundled-${entry.manifest.version}`,
+						bundled: true,
+					});
+			for (const entry of installed.values()) {
+				if (disabled.has(entry.id) || (unconfirmed.has(entry.id) && !entry.previous)) continue;
+				const current = entry.previous ?? entry;
+				if (current.manifest)
+					items.push({
+						id: entry.id,
+						name: current.manifest.name,
+						path: folder(entry.id, current.install),
+						manifest: current.manifest,
+						stamp: current.install,
+					});
+			}
+			for (const entry of developing.values())
+				if (!disabled.has(entry.id) && entry.manifest)
+					items.push({
+						id: entry.id,
+						name: entry.manifest.name,
+						path: entry.path,
+						manifest: entry.manifest,
+						stamp: entry.stamp,
+					});
+			return items;
 		},
 
 		/** 停止监视全部开发文件夹（退出时调用）。@returns {void} */

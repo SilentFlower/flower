@@ -132,6 +132,11 @@ contextBridge.exposeInMainWorld("flower", {
 		rollback: (id) => invoke("plugin-install-rollback", id),
 		uninstall: (id) => invoke("plugin-uninstall", id),
 		recover: () => invoke("plugins-recover"),
+		setEnabled: (id, enabled) => invoke("plugin-set-enabled", id, enabled),
+		migrateDisabled: (ids) => invoke("plugins-migrate-disabled", ids),
+		config: (id) => invoke("plugin-config", id),
+		setConfig: (id, key, value) => invoke("plugin-config-set", id, key, value),
+		fetch: (id, url, init) => invoke("plugin-fetch", id, url, init),
 	},
 	// 随安装包提供的扩展：页面部分调用自己在主进程登记的方法（ctx.invoke）。
 	extensions: {

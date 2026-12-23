@@ -340,11 +340,21 @@ export function updateService(library, input, safeStorage) {
 	}
 	const current = prior.find(({ id }) => id === modelId);
 	const record = modelId && modelRecord({ ...current, ...input.capability, id: modelId });
-	const models = record
+	const chosen = record
 		? current
 			? prior.map((entry) => (entry.id === modelId ? record : entry))
 			: [...prior, record]
 		: prior;
+	// 新建服务商时可一并带上其余模型（插件的服务商预填项），默认模型仍是表单里的那个；编辑已有服务时不收。
+	const extra =
+		!previous && Array.isArray(input.extraModels) && input.extraModels.length <= 50
+			? input.extraModels.map(parseModelId)
+			: [];
+	if (extra.includes(undefined)) throw new Error("请输入有效的模型名。");
+	const models = [
+		...chosen,
+		...[...new Set(extra)].filter((id) => !chosen.some((entry) => entry.id === id)).map((id) => modelRecord({ id })),
+	];
 	const next = {
 		id: previous?.id ?? randomUUID(),
 		name: serviceName(input.name ?? previous?.name, baseUrl),

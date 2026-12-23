@@ -553,6 +553,10 @@
 									<div class="settings-scroll">
 										<section id="service-editor" class="settings-editor management-surface" aria-label="服务连接">
 											<h3>服务连接</h3>
+											<div class="service-presets" id="service-presets" hidden>
+												<span class="model-help" id="service-presets-label">插件提供的服务商，选一个即填好下面各项，只需再填 Key：</span>
+												<div class="service-preset-list" id="service-preset-list" role="group" aria-labelledby="service-presets-label"></div>
+											</div>
 											<label class="settings-field" for="service-name">服务名称
 												<input id="service-name" type="text" maxlength="64" placeholder="例如：本机模型">
 											</label>
@@ -680,6 +684,11 @@
 								</section>
 								<div class="tool-settings-list" id="mcp-list" aria-label="MCP 服务"></div>
 								<p class="model-help" id="mcp-tool-count" hidden></p>
+								<section class="tool-settings-block" id="mcp-plugins" hidden aria-labelledby="mcp-plugins-title">
+									<h3 id="mcp-plugins-title">插件提供</h3>
+									<p class="model-help">随插件启用，停用或卸载插件即移除；在「插件」页管理。</p>
+									<ul class="tool-settings-servers" id="mcp-plugins-servers"></ul>
+								</section>
 								<section id="mcp-detail" hidden aria-labelledby="mcp-title">
 									<dl class="mcp-facts" id="mcp-detail-summary"></dl>
 									<section class="settings-group" data-part="settings-group" aria-labelledby="mcp-detail-tools-title">

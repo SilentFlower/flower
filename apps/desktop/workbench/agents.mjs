@@ -16,7 +16,7 @@ const toolAgents = 30;
 const indexLimit = 1024 * 1024;
 const namePattern = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const personalFile = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}\.md$/;
-const places = new Set(["personal", "project", "builtin"]);
+const places = new Set(["personal", "project", "builtin", "plugin"]);
 const readMessage = "子代理文件须为不超过 256 KiB 的普通 UTF-8 文本。";
 // Claude Code 的工具名按类别换算成 Flower 的工具范围。
 const writeTools = ["Edit", "Write", "MultiEdit", "NotebookEdit", "Bash"];
@@ -234,6 +234,7 @@ function publicAgent(entry) {
 		...(entry.promptOverridden && { promptOverridden: true }),
 		...(entry.shadowedBy && { shadowedBy: entry.shadowedBy }),
 		...(entry.origin && { origin: { source: entry.origin.source } }),
+		...(entry.plugin && { plugin: { id: entry.plugin.id, name: entry.plugin.name } }),
 		...(entry.error && { error: entry.error }),
 	};
 }
@@ -245,7 +246,7 @@ function publicAgent(entry) {
  * @param {string} options.directory Flower 本机工作台资料目录
  * @returns 角色目录、写入操作与运行策略
  */
-export function createAgents({ directory }) {
+export function createAgents({ directory, plugins = () => [] }) {
 	const root = join(directory, "agents");
 	const indexPath = join(root, "index.json");
 	let writes = Promise.resolve();
@@ -338,6 +339,39 @@ export function createAgents({ directory }) {
 		return cached.entries.map((entry) => ({ ...entry }));
 	}
 
+	/**
+	 * 已启用插件提供的子代理：每个插件 contributes.agents 目录下的 .md（与 .claude/agents 同格式）。
+	 * 可以按条停用、选模型（与内置一样记在 Flower 资料里），不能编辑或删除，随插件停用消失。
+	 * @returns {Promise<object[]>} 内部条目
+	 */
+	async function pluginAgents() {
+		const found = [];
+		for (const source of plugins()) {
+			const names = await readdir(source.path, { withFileTypes: true }).catch(() => []);
+			for (const item of names
+				.filter((name) => name.isFile() && name.name.endsWith(".md") && !name.name.startsWith("."))
+				.sort((a, b) => (a.name < b.name ? -1 : 1))
+				.slice(0, projectLimit)) {
+				const path = join(source.path, item.name);
+				const entry = {
+					place: "plugin",
+					key: `${source.id}/${item.name}`,
+					name: item.name.replace(/\.md$/, ""),
+					description: "",
+					path,
+					plugin: { id: source.id, name: source.name },
+				};
+				try {
+					const text = await readAgentText(path);
+					if (text !== undefined) found.push({ ...entry, ...parseAgent(text) });
+				} catch (error) {
+					found.push({ ...entry, scope: { write: false, web: false, mcp: false }, error: error.message });
+				}
+			}
+		}
+		return found;
+	}
+
 	const settingKey = (entry, workspace) =>
 		entry.place === "project" ? `project:${workspace.id}:${entry.key}` : `${entry.place}:${entry.key}`;
 
@@ -353,6 +387,8 @@ export function createAgents({ directory }) {
 		const entries = [
 			...(workspace ? await projectAgents(workspace) : []),
 			...(await Promise.all(index.personal.map(loadPersonal))),
+			// 覆盖顺序：工作区 > 个人 > 插件 > 内置。
+			...(await pluginAgents()),
 			...builtinAgents.map((agent) => ({ place: "builtin", key: agent.name, ...agent })),
 		];
 		const winners = new Map();
@@ -366,7 +402,7 @@ export function createAgents({ directory }) {
 			}
 			if (entry.error || !entry.enabled) continue;
 			const winner = winners.get(entry.name);
-			if (winner) entry.shadowedBy = winner.place === "personal" ? "personal" : "workspace";
+			if (winner) entry.shadowedBy = winner.place === "personal" || winner.place === "plugin" ? winner.place : "workspace";
 			else winners.set(entry.name, entry);
 		}
 		return entries;
@@ -469,7 +505,8 @@ export function createAgents({ directory }) {
 		update(workspace, ref, input) {
 			return modify(async (index) => {
 				const entry = await find(workspace, ref, index);
-				if (entry.place !== "builtin") throw new Error("个人与工作区子代理不能在 Flower 里编辑，可以停用或删除。");
+				if (entry.place !== "builtin" && entry.place !== "plugin")
+					throw new Error("个人与工作区子代理不能在 Flower 里编辑，可以停用或删除。");
 				const fields = formFields(input);
 				setSetting(index, settingKey(entry, workspace), (setting) => {
 					if (fields.resetPrompt) setting.prompt = undefined;
@@ -502,6 +539,7 @@ export function createAgents({ directory }) {
 		remove(workspace, ref) {
 			return modify(async (index) => {
 				const entry = await find(workspace, ref, index);
+				if (entry.place === "plugin") throw new Error("插件提供的子代理随插件卸载，请到「插件」页操作。");
 				if (entry.place !== "personal")
 					throw new Error("工作区 .claude/agents 与内置子代理不能在 Flower 里删除，可以停用。");
 				index.personal = index.personal.filter(({ file }) => file !== entry.key);

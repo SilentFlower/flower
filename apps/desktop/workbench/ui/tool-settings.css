@@ -4,7 +4,8 @@
 	display: grid;
 	gap: 14px;
 }
-#mcp-workspace.is-subpage {
+#mcp-workspace.is-subpage,
+#mcp-plugins.is-subpage {
 	display: none;
 }
 .tool-settings-block {

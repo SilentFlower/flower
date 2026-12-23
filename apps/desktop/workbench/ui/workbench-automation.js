@@ -775,7 +775,7 @@
 			return node;
 		}
 
-		const placeNames = { personal: "个人", project: "工作区", stored: "工作区", builtin: "内置" };
+		const placeNames = { personal: "个人", project: "工作区", stored: "工作区", builtin: "内置", plugin: "插件" };
 		// 技能按引用区分（个人与工作区可能同名），扩展按标识。
 		const packageKey = (item) => item.ref ?? item.id;
 
@@ -885,8 +885,9 @@
 		function packageActions(extension, current, trigger) {
 			if (extension.kind === "agent")
 				return [
-					// 只有内置角色能在 Flower 里改模型；个人与工作区角色只能停用，个人角色还能删除。
-					extension.place === "builtin" && !extension.error && ["编辑", () => showAgentForm(extension)],
+					// 只有内置与插件提供的角色能在 Flower 里改模型；个人与工作区角色只能停用，个人角色还能删除。
+					(extension.place === "builtin" || extension.place === "plugin") &&
+						!extension.error && ["编辑", () => showAgentForm(extension)],
 					extension.place === "personal" && [
 						"删除",
 						() =>
@@ -915,9 +916,10 @@
 			const local = extension.place !== "builtin";
 			const usable = !extension.error;
 			return [
-				local && usable && ["编辑", () => showSkillForm(extension)],
+				// 插件提供的技能只读：可以打开文件夹查看、复制为个人技能后再改。
+				local && extension.place !== "plugin" && usable && ["编辑", () => showSkillForm(extension)],
 				local && ["打开文件夹", () => invoke(trigger, extStatus, () => host.openSkillFolder(current?.id, extension.ref))],
-				(extension.place === "project" || extension.place === "stored") &&
+				(extension.place === "project" || extension.place === "stored" || extension.place === "plugin") &&
 					usable && [
 						"复制为个人技能",
 						() =>
@@ -1073,9 +1075,13 @@
 				run.setAttribute("aria-controls", extForm.id);
 				updateRunToggle(run);
 			}
-			// 启用开关即改即存（K3、S5）。
+			// 启用开关即改即存（K3、S5）。插件提供的技能随插件启停，开关不可用。
 			const enable = toggle(`启用 ${extension.name}`, extension.enabled);
 			enable.id = "extension-detail-toggle";
+			if (skill && extension.place === "plugin") {
+				enable.disabled = true;
+				enable.title = `随插件「${extension.plugin?.name ?? ""}」启用或停用`;
+			}
 			enable.addEventListener(
 				"change",
 				() =>

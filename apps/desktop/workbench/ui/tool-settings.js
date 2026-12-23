@@ -17,6 +17,7 @@
 		const detail = by("mcp-detail");
 		const importPanel = by("mcp-import-panel");
 		const workspaceBlock = by("mcp-workspace");
+		const pluginBlock = by("mcp-plugins");
 		const notice = by("workspace-mcp-notice");
 		let state;
 		let servers = [];
@@ -115,6 +116,7 @@
 			list.hidden = Boolean(panel);
 			by("mcp-tool-count").hidden = Boolean(panel) || by("mcp-tool-count").textContent === "";
 			workspaceBlock.classList.toggle("is-subpage", Boolean(panel));
+			pluginBlock.classList.toggle("is-subpage", Boolean(panel));
 			if (!panel) setHeading([]);
 		}
 
@@ -510,10 +512,33 @@
 			by("mcp-trust").hidden = config.trusted || !config.sha256 || Boolean(config.error);
 		}
 
+		/** 插件带的 MCP 服务：只读列出连接状态与工具数，没有时整块隐藏。@param {object[]} items 主进程给的插件服务 */
+		function drawPluginServers(items) {
+			pluginBlock.hidden = !items.length;
+			const states = {
+				connected: "",
+				connecting: "连接中",
+				failed: "连接失败",
+				"needs-login": "需要登录",
+				idle: "使用时连接",
+			};
+			by("mcp-plugins-servers").replaceChildren(
+				...items.map((item) => {
+					const node = element("li");
+					node.dataset.mcpPlugin = item.key;
+					const status =
+						item.error ?? (item.state === "connected" ? `${item.tools.length} 个工具` : (states[item.state] ?? item.state));
+					node.append(element("strong", "", `${item.plugin} · ${item.source}`), element("code", "", status));
+					return node;
+				}),
+			);
+		}
+
 		async function renderMcp() {
 			try {
 				const data = await host.listMcpServers();
 				servers = data.servers;
+				drawPluginServers(data.plugins ?? []);
 				renderedRevision = state?.mcpRevision;
 				drawList();
 				if (detailId && !detail.hidden) openDetail(detailId, false);
@@ -591,7 +616,7 @@
 						? rule.match.prefix.join(" ")
 						: rule.category === "mcp"
 							? // 扩展工具的规则按 ext:<扩展 id> 记住，显示成「扩展 <id>」。
-								`${rule.match.server.startsWith("ext:") ? `扩展 ${rule.match.server.slice(4)}` : rule.match.server} · ${rule.match.tool}`
+								`${rule.match.server.startsWith("ext:") ? `扩展 ${rule.match.server.slice(4)}` : rule.match.server.startsWith("plugin:") ? `插件 ${rule.match.server.slice(7)}` : rule.match.server} · ${rule.match.tool}`
 							: rule.category === "web" || rule.category === "browser"
 								? rule.match.host
 								: "此工作区内的文件";
