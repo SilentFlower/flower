@@ -13,7 +13,7 @@ function harness() {
 	const steered = [];
 	const notices = [];
 	let tail = Promise.resolve();
-	const state = { busy: false, run: undefined, failSubmit: undefined, persisted: 0 };
+	const state = { busy: false, run: undefined, failSubmit: undefined, persisted: 0, open: true };
 	const queue = createSessionQueue({
 		find: (key) => (key === id ? record : undefined),
 		list: () => [record],
@@ -21,6 +21,8 @@ function harness() {
 			state.persisted++;
 		},
 		submit: async (_key, item) => {
+			// closeOnSubmit：提交途中关卡关上（退出登录、身份到期），提交因此失败。
+			if (state.closeOnSubmit) state.open = false;
 			if (state.failSubmit) throw new Error(state.failSubmit);
 			sent.push(item.input);
 			submitted.push(item);
@@ -33,6 +35,7 @@ function harness() {
 		running: () => state.run,
 		busy: () => state.busy,
 		notify: (_key, text) => notices.push(text),
+		open: () => state.open,
 		serialize(action) {
 			const next = tail.then(action);
 			tail = next.catch(() => {});
@@ -60,6 +63,36 @@ function harness() {
 		},
 	};
 }
+
+test("登录关卡未开放时队首不派发、不暂停也不写盘；开放后宿主 schedule 照常发出", async () => {
+	const h = harness();
+	await h.queue.accept(h.record, "第一问");
+	await h.queue.accept(h.record, "第二问");
+	h.state.open = false;
+	const persisted = h.state.persisted;
+	await h.finish("run-1");
+	assert.deepEqual(h.sent, ["第一问"]);
+	assert.deepEqual(
+		[h.inputs(), h.record.queuePaused, h.state.persisted, h.notices],
+		[["第二问"], undefined, persisted, []],
+	);
+	h.state.open = true;
+	h.queue.schedule(h.id);
+	await h.settle();
+	assert.deepEqual([h.sent, h.inputs()], [["第一问", "第二问"], []]);
+
+	// 派发时还开着、提交途中关上了（提交因此失败）：同样只是暂缓，不暂停。
+	await h.finish("run-2");
+	h.state.busy = true;
+	await h.queue.accept(h.record, "第三问");
+	h.state.failSubmit = "请先登录";
+	h.state.closeOnSubmit = true;
+	h.state.busy = false;
+	h.queue.schedule(h.id);
+	await h.settle();
+	assert.equal(h.state.open, false, "派发时开着，提交途中关上");
+	assert.deepEqual([h.inputs(), h.record.queuePaused, h.notices], [["第三问"], undefined, []]);
+});
 
 test("空闲时直接提交，忙时排队，当前任务结束后按顺序逐条发送", async () => {
 	const h = harness();

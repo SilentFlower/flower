@@ -273,6 +273,27 @@ function menuNavigation(event) {
 	}
 }
 sidebarOptions.addEventListener("keydown", menuNavigation);
+// 企业版登录后在侧栏底部显示当前用户，菜单里退出登录（退出后回到登录界面，进行中的运行照常收尾）。
+const sidebarUser = by("sidebar-user");
+window.flowerGate.subscribe((user) => {
+	sidebarUser.hidden = !user;
+	by("sidebar-user-name").textContent = user?.name ?? "";
+	by("sidebar-user-mark").textContent = user ? [...user.name.trim()][0] : "";
+	sidebarUser.title = user ? `当前用户：${user.name}` : "";
+});
+sidebarUser.addEventListener("click", () => {
+	const signOut = flowerUI.button(
+		"退出登录",
+		() => {
+			sidebarOptions.hidePopover();
+			void window.flowerGate.signOut().catch((error) => toast(modelError(error, "退出登录未完成"), { tone: "error" }));
+		},
+		"sidebar-menu-item",
+	);
+	signOut.setAttribute("role", "menuitem");
+	sidebarOptions.replaceChildren(signOut);
+	showMenu(sidebarOptions, sidebarUser);
+});
 const queueOptions = by("queue-options");
 queueOptions.addEventListener("keydown", menuNavigation);
 /** 排队消息的更多操作。@param {string} item 排队消息 ID @param {HTMLElement} trigger 触发按钮 @param {number} index 位置 @param {number} count 总数 @returns {void} */

@@ -217,7 +217,8 @@ test("监听出错只记告警；插件存储带前缀；内核启动后才登�
 
 /**
  * 用真实页面结构载入管理页模块与内置插件。
- * @param {{actions?: object, components?: object}} [extra] 测试要用到的内核动作与公共部件
+ * @param {{actions?: object, components?: object, scripts?: string[], before?: (window: object) => void}} [extra]
+ *   测试要用到的内核动作与公共部件、额外加载的脚本，以及加载脚本前对 window 的准备（如 preload 桥）
  * @returns {object} 页面、内核与管理页入口
  */
 function workbenchPage(extra = {}) {
@@ -255,6 +256,7 @@ function workbenchPage(extra = {}) {
 		// 不排版的页面里按「减少动效」处理。
 		matchMedia: () => ({ matches: true }),
 	};
+	extra.before?.(window);
 	for (const path of [
 		"ui/foundation.js",
 		"ui/kernel/plugins.js",
@@ -1044,10 +1046,10 @@ test("视图替换：首页建议由内置插件提供（4 条、换一批、点
 		id: "qa-login",
 		name: "登录页",
 		apply(ctx) {
-			ctx.views.replace({ view: "login", render: () => ctx.components.element("p") });
+			ctx.views.replace({ view: "nope", render: () => ctx.components.element("p") });
 		},
 	});
-	assert.match(plugins.list().find(({ id }) => id === "qa-login").error, /没有可替换的视图「login」/);
+	assert.match(plugins.list().find(({ id }) => id === "qa-login").error, /没有可替换的视图「nope」/);
 	assert.equal(await plugins.setEnabled("qa-views", false), true);
 	assert.equal(empty.dataset.viewReplaced, undefined);
 	assert.ok(!empty.querySelector(".view-replacement"));
@@ -2985,4 +2987,95 @@ test("交互入口：右键菜单按目标收集插件条目（when、order、�
 	assert.deepEqual(plain(calls.kinds.at(-1)), []);
 	assert.deepEqual(plain(calls.tray.at(-1)), []);
 	assert.equal(entries.items([{ kind: "message", role: "user" }]).length, 0);
+});
+
+test("企业关卡遮罩：有关卡的企业版一开始就盖上等待；阻断页列出失败的必装扩展并可重试、导出诊断、退出；登录界面只收策略指定的登录扩展；开放后撤下并通知身份", async () => {
+	const calls = [];
+	let push;
+	let answer;
+	const { window, document, plugins } = workbenchPage({
+		scripts: ["ui/kernel/brand.js", "ui/kernel/gate.js"],
+		before(window) {
+			// linkedom 没有 <dialog> 的 showModal：用 open 属性代替。
+			const dialog = window.document.getElementById("gate");
+			Object.defineProperty(dialog, "open", { get: () => dialog.hasAttribute("open") });
+			dialog.showModal = () => dialog.setAttribute("open", "");
+			dialog.close = () => dialog.removeAttribute("open");
+			window.flower = {
+				policy: { brand: { product: "示例智能办公" }, gate: true, login: "corp-login", load: 3 },
+				subscribe: (listener) => {
+					push = listener;
+				},
+				gate: {
+					state: () => new Promise((resolve) => (answer = resolve)),
+					signOut: async () => calls.push("signOut"),
+					quit: async () => calls.push("quit"),
+				},
+				extensions: { retry: async () => calls.push("retry") },
+				exportDiagnostics: async () => "D:\\诊断.txt",
+			};
+		},
+	});
+	const settle = () => new Promise((resolve) => setImmediate(resolve));
+	const dialog = document.getElementById("gate");
+	const workbench = document.getElementById("workbench");
+	const text = (id) => document.getElementById(id).textContent;
+	const shown = (id) => !document.getElementById(id).hidden;
+	assert.deepEqual([dialog.open, workbench.dataset.gate, text("gate-title")], [true, "loading", "正在加载企业组件…"]);
+	answer({ state: "checking" });
+	await settle();
+	assert.deepEqual([workbench.dataset.gate, text("gate-title")], ["checking", "正在登录…"]);
+
+	push({ kind: "gate", gate: { state: "blocked", problems: [{ name: "企业登录", reason: "主进程部分：超时" }] } });
+	assert.equal(text("gate-title"), "企业组件 「企业登录」 未能加载");
+	assert.equal(text("gate-problems"), "企业登录：主进程部分：超时");
+	assert.deepEqual([shown("gate-actions"), shown("gate-retry"), shown("gate-login")], [true, true, false]);
+	document.getElementById("gate-retry").dispatchEvent(new window.Event("click"));
+	document.getElementById("gate-export").dispatchEvent(new window.Event("click"));
+	document.getElementById("gate-quit").dispatchEvent(new window.Event("click"));
+	await settle();
+	assert.deepEqual(calls, ["retry", "quit"]);
+	assert.equal(text("gate-feedback"), "已导出到 D:\\诊断.txt");
+
+	push({ kind: "gate", gate: { state: "locked" } });
+	assert.deepEqual(
+		[text("gate-title"), shown("gate-login"), shown("gate-actions"), shown("gate-retry")],
+		["登录 示例智能办公", true, true, false],
+	);
+	const heard = [];
+	const seen = [];
+	for (const id of ["other", "corp-login"])
+		plugins.define({
+			id,
+			name: id,
+			apply(ctx) {
+				ctx.views.replace({
+					view: "login",
+					render: ({ product }) => ctx.components.element("form", "qa-login", `${product} 账号`),
+				});
+				ctx.on("identity", (identity) => heard.push(identity));
+				seen.push(() => ctx.identity());
+			},
+		});
+	assert.match(plugins.list().find(({ id }) => id === "other").error, /只有企业策略指定的登录扩展/);
+	await settle();
+	assert.equal(document.querySelector("#gate-login .qa-login").textContent, "示例智能办公 账号");
+	assert.equal(shown("gate-actions"), false, "有登录界面时不显示导出与退出");
+
+	const users = [];
+	window.flowerGate.subscribe((user) => users.push(user?.name));
+	push({ kind: "gate", gate: { state: "open", user: { id: "u1", name: "张三" } } });
+	assert.deepEqual([dialog.open, workbench.dataset.gate], [false, undefined]);
+	assert.deepEqual(JSON.parse(JSON.stringify(seen[0]())), { user: { id: "u1", name: "张三" } });
+	push({ kind: "gate", gate: { state: "open", user: { id: "u1", name: "张三" } } });
+	push({ kind: "gate", gate: { state: "locked" } });
+	assert.equal(seen[0](), undefined);
+	assert.deepEqual(users, [undefined, "张三", undefined]);
+	assert.deepEqual(
+		JSON.parse(JSON.stringify(heard)),
+		[{ user: { id: "u1", name: "张三" } }, null],
+		"身份不变不重复通知，退出后通知 undefined",
+	);
+	await window.flowerGate.signOut();
+	assert.equal(calls.at(-1), "signOut");
 });

@@ -7,7 +7,7 @@ import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { check, pack } from "../plugin-kit/flower-plugin.mjs";
 import { publicLists, scriptWarnings } from "../plugin-kit/lint.mjs";
-import { foldedConflict, pluginApiVersion } from "../workbench/plugin-manifest.mjs";
+import { apiProblem, foldedConflict, pluginApiVersion } from "../workbench/plugin-manifest.mjs";
 import { createPluginStore } from "../workbench/plugin-store.mjs";
 
 const kit = fileURLToPath(new URL("../plugin-kit/", import.meta.url));
@@ -27,7 +27,9 @@ test("示例插件检查通过；打出的包能被安装流程接受，同样�
 	const result = await check(example);
 	assert.deepEqual(result.errors, []);
 	assert.deepEqual(result.warnings, []);
-	assert.equal(result.manifest.flower, pluginApiVersion);
+	// 示例按它实际用到的接口写最低版本（hello 只用 1.0 的接口），新版 Flower 照常能装。
+	assert.equal(result.manifest.flower, "1.0");
+	assert.equal(apiProblem(result.manifest.flower), undefined);
 	const folder = await copy(context);
 	await mkdir(join(folder, ".git"));
 	await writeFile(join(folder, ".git", "HEAD"), "x");
@@ -57,12 +59,14 @@ test("示例插件检查通过；打出的包能被安装流程接受，同样�
 
 test("受信扩展示例：检查通过并提醒 main 只在随安装包时生效；不打成插件包，用户安装也会拒绝", async (context) => {
 	const trusted = join(kit, "examples", "trusted-demo");
-	const result = await check(trusted);
-	assert.deepEqual(result.errors, []);
-	assert.equal(result.manifest.main, "main.mjs");
-	assert.deepEqual(result.warnings, [
-		"清单有 main（主进程入口）：只在随安装包提供时生效（放进安装包的 resources/extensions），用户自己安装会被拒绝",
-	]);
+	for (const path of [trusted, join(kit, "examples", "login-demo")]) {
+		const result = await check(path);
+		assert.deepEqual(result.errors, []);
+		assert.equal(result.manifest.main, "main.mjs");
+		assert.deepEqual(result.warnings, [
+			"清单有 main（主进程入口）：只在随安装包提供时生效（放进安装包的 resources/extensions），用户自己安装会被拒绝",
+		]);
+	}
 	const base = await mkdtemp(join(tmpdir(), "flower-kit-"));
 	context.after(() => rm(base, { recursive: true, force: true }));
 	await assert.rejects(pack(trusted, join(base, "t.flower-plugin")), /带 main 的是随安装包提供的扩展，不打成插件包/);
@@ -165,7 +169,7 @@ test("脚本里的后门写法只作提醒：工作台全局、按 Flower 的类
 
 test("公开清单直接取自工作台源码：可替换视图、图标、变量与标记", () => {
 	const lists = publicLists();
-	assert.deepEqual(lists.views, ["home", "empty", "session-row", "message-header"]);
+	assert.deepEqual(lists.views, ["home", "empty", "login", "session-row", "message-header"]);
 	assert.ok(lists.icons.includes("sparkle") && lists.icons.includes("plus"));
 	assert.ok("--canvas" in lists.tokens && "--code-scheme" in lists.tokens);
 	assert.ok(lists.markers.parts.includes("message-body"));

@@ -3,7 +3,7 @@ import test from "node:test";
 import { createGoalDriver, goalLimit, goalNote, restoredGoal, storedGoalDraft } from "../workbench/goal-mode.mjs";
 
 /** 用内存会话与假提交搭起驱动；提交时按 Main 的做法取标记并登记。 */
-function setup({ idle = () => true, submitError } = {}) {
+function setup({ idle = () => true, submitError, open = () => true } = {}) {
 	const owner = { id: "s1", planMode: true };
 	const sessions = [owner];
 	const submitted = [];
@@ -22,6 +22,7 @@ function setup({ idle = () => true, submitError } = {}) {
 		notify: (id, status, text) => notices.push({ id, status, text }),
 		announce: () => {},
 		now: () => clock,
+		open: () => open(),
 	});
 	/** 按 Main 的 submitRequest 提交一条消息：取标记、提交、登记。 */
 	function send(input, continued = false) {
@@ -262,6 +263,11 @@ test("结束与替换：结束后迟到的终态按普通消息处理；续轮�
 	await failing.driver.settle("s1");
 	assert.equal(failing.owner.goal.status, "paused");
 	assert.deepEqual(failing.notices, [{ id: "s1", status: "failed", text: "目标已暂停：续轮未能发出：工作进程已关闭" }]);
+	// 提交途中登录关卡关上（提交因此失败）：只是暂缓，目标保持进行中、不提醒。
+	const gated = setup({ submitError: "请先登录", open: () => false });
+	gated.driver.start(gated.owner, "目标");
+	await gated.driver.settle("s1");
+	assert.deepEqual([gated.owner.goal.status, gated.notices], ["active", []]);
 
 	const { owner, driver, notices, finish, send } = setup();
 	driver.start(owner, "目标");

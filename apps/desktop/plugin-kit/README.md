@@ -1,6 +1,6 @@
 # Flower 插件作者手册
 
-插件接口 **1.0**（稳定，见「1.0 稳定接口」）。这份手册是插件接口的唯一说明：清单字段、`ctx` 上的接口、可用的变量与标记、生命周期和限制。写插件时以这里和 `node flower-plugin.mjs list …` 的输出为准，不以 Flower 源码里的内部写法为准。
+插件接口 **1.1**（1.0 起稳定，见「1.0 稳定接口」；1.1 只新增了企业版登录用的接口）。这份手册是插件接口的唯一说明：清单字段、`ctx` 上的接口、可用的变量与标记、生命周期和限制。写插件时以这里和 `node flower-plugin.mjs list …` 的输出为准，不以 Flower 源码里的内部写法为准。
 
 ## 能做什么
 
@@ -132,12 +132,13 @@ export function activate(ctx) {
 
 ### 1.0 稳定接口
 
-插件接口从 1.0 起冻结：下表的 `ctx` 接口与事件、「样式与皮肤」里的公开变量与标记、可替换视图，以及清单的顶层字段、皮肤字段与 `contributes` 的字段都记在 `plugin-kit/api-1.0.json`，图标记在 `plugin-kit/api-icons.json`，Flower 每次改动都逐项比对，不会悄悄改名或删掉（更深一层的清单字段按「插件包与清单」各节的说明，不在逐项比对里）。版本规则：
+插件接口从 1.0 起冻结：下表的 `ctx` 接口与事件、「样式与皮肤」里的公开变量与标记、可替换视图，以及清单的顶层字段、皮肤字段与 `contributes` 的字段都记在 `plugin-kit/api-1.0.json`（之后每个次版本另有一份，如 `api-1.1.json`），图标记在 `plugin-kit/api-icons.json`，Flower 每次改动都逐项比对，不会悄悄改名或删掉（更深一层的清单字段按「插件包与清单」各节的说明，不在逐项比对里）。版本规则：
 
 - **新增**（`ctx` 的接口与方法、`ctx.actions`、`ctx.components` 的键、事件、公开变量、标记、视图、上面这几层清单字段）升次版本，如 1.1，另记一份 `api-1.1.json`。用到新增部分的插件在清单里写 `"flower": "1.1"`，装到旧 Flower 上会提示先更新 Flower；写 1.0 的插件照常能用。
 - **改名或删除**：先在次版本里加上新名、旧名照常能用，用旧名时在控制台告警；到下一个主版本（2.0）才删掉旧名。主版本变了，按旧主版本写的插件要作者更新后才能加载（「插件」页会说明）。
 - **图标**可以随版本增加、不升版本（记进 `api-icons.json`），已有的不删。
 - 后门（见本节末尾）不在稳定接口里，随时可能变。
+- **1.1 新增**：`ctx.identity()`、`identity` 事件与 `login` 视图（企业版登录，见「受信扩展」）。只在企业版里有意义；开源版里 `ctx.identity()` 总是 `undefined`。
 
 | 接口 | 说明 |
 | --- | --- |
@@ -159,7 +160,7 @@ export function activate(ctx) {
 | `ctx.messages.addBlock({ lang, render(code, el, { done }), surfaces? })` | 回复里语言为 `lang`（围栏后的第一个词，不分大小写）的代码块交给插件画：`code` 是代码原文，`el` 是空容器，`done` 表示整条回复已完成。输出中原文变了会换新容器再画；原文不变时回复完成后再画一次（`done` 为真）。`render` 须同步，抛错时显示普通代码块；同一语言后登记的生效；停用后变回普通代码块。`el` 随时可能被换掉，不要在别处留着引用 |
 | `ctx.messages.layout({ prompt?(parts, turn), reply?(parts, turn), member?(parts, turn), surfaces? })` | 编排提问气泡、回复卡片与群聊成员发言的内容（`surfaces` 不写时只在主会话；侧边追问与主会话同一套零件）。**群聊**：用户发言用 `prompt`，`parts` 只有 `tags`（分工标记）与 `text`（整个气泡）；成员发言用 `member`（要在 `surfaces` 里写 `"group"`），`parts`：`header`（整个发言头）、`avatar`（头像）、`name`（名字）、`handoff`（第几步交接）、`status`、`actions`（复制与插件按钮）、`steps`、`body`（正文）、`files`（改过的文件）、`failure`；`turn` 为 `{ surface, groupId, turnId, info() }`，成员发言的 `info()` 返回 `{ text, status, member }`、用户发言的返回 `{ text }`。主会话与侧边追问：Flower 保留轮次与提问、回复两个容器（`[data-part="message"]`），函数拿到容器里的零件，放进自己的元素后返回它（零件只移动、不要复制或重建）。回复的 `parts`：`header`（整个消息头）、`author`（署名）、`status`（状态）、`usage`（本轮用量）、`actions`（操作按钮组，含插件按钮）、`steps`（步骤、子代理与伙伴卡片）、`content`（正文，含插话与之后的各段、思考）、`plan`（计划卡）、`failure`（失败说明与压缩入口）、`details`（联网搜索与用到的记忆）、`deliverables`（交付文件）、`changes`（本轮改动）；提问的 `parts`：`tags`（计划与点名标签）、`text`（提问原文）、`files`（附件）、`copy`（复制按钮）、`select`（分享时的勾选框）。放进一组就带着组里的全部内容（如放了 `header`，署名、状态、用量与按钮都在里面，也可单独挪出）。`turn` 为 `{ sessionId, turnId, info() }`，`info()` 返回 `{ text, status, input }` 的最新值（刚发出的一轮首次调用时提问与回复可能都还是空的，版式不要依赖内容，要用内容时在点击等时机再取）。每轮首次显示与登记变化时调用，**不随流式输出调用**：之后的内容、状态与显隐都由 Flower 原地更新，要按状态变样式用 `[data-part="turn"][data-status="…"]`。**没放的零件隐藏但照常更新**（没放 `actions` 就点不到取消、重试）。须同步；后登记的生效，某轮抛错时这一轮用前一个编排或内置版式；停用后放回内置版式。编排过的回复不再套用皮肤的「操作在回复末尾」排布 |
 | `ctx.messages.replace({ part: "body", mount(el, api), surfaces? })` | 用自己的实现替换回复的正文（`surfaces` 不写时只在主会话；群聊替换的是成员发言的正文）。每段正文挂载一次：首段，以及每条插话之后的一段。`mount` 往正文里的空容器放内容，返回 `{ update?(state), dispose?() }`；`update` 在原文或状态变化时调用（**流式输出中逐帧调用，内容不变时不调**），`state` 为 `{ surface, text, done, status, segment, sessionId, turnId }`（群聊没有 `sessionId`，改带 `groupId` 与 `member`）：`text` 是这一段的原文，`done` 表示整条回复已完成，`segment` 为 0 起的段号。`api.openLink(url)` 经 Flower 打开链接（窗口本身不跳转）。替换后 Flower 不再渲染这段 Markdown：其他插件的代码块（`addBlock`）与正文里的工作区路径链接都要你自己处理；选中文字工具条、分享勾选、复制原文与消息编排照常。`mount` 须同步；某段挂载或更新抛错时只这一段露出前一个或内置正文；停用后按最新原文画回内置正文 |
-| `ctx.views.replace({ view, render(data) })` | 替换视图：`home`（首页建议，`{ connected }`）、`empty`（新对话标识，`{ partner, title }`）、`session-row`（会话行内容，`{ id, title, pinned, archived, active, … }`）、`message-header`（消息署名，`{ author }`）。`render` 返回一个元素；后登记的生效，出错时露出下一层 |
+| `ctx.views.replace({ view, render(data) })` | 替换视图：`home`（首页建议，`{ connected }`）、`empty`（新对话标识，`{ partner, title }`）、`session-row`（会话行内容，`{ id, title, pinned, archived, active, … }`）、`message-header`（消息署名，`{ author }`）、`login`（企业版登录界面，`{ product }`；**只收企业策略指定的登录扩展**，别的插件登记即报错，1.1 起）。`render` 返回一个元素；后登记的生效，出错时露出下一层 |
 | `ctx.menus.add({ id, title, target, order?, when?, onClick })` | 右键菜单条目，`onClick(target)` 拿到右键的对象（冻结的普通对象）。`target` 为：`message`（一条提问或回复，主会话、侧边追问与群聊：`{ kind, surface, sessionId 或 groupId, turnId, role: "user" 或 "assistant", text }`）、`selection`（选中的文字 `{ kind, text }`，在回复里选的另带 `surface`、`sessionId` 或 `groupId`、`turnId`）、`link`（链接 `{ kind, url, text }`，回复里的链接给真实地址）、`composer`（主会话输入框 `{ kind, text }`）、`session`（侧栏的会话行 `{ kind, sessionId }`）、`file`（右栏文件、回复里的路径与交付文件 `{ kind, sessionId, path, directory }`）。条目排在 Flower 的条目之后、前面有分隔线，**标题后自动标插件名**（「标题 · 插件名」），标题最多 40 字；`when(target)` 返回假时不显示，出错按不显示；按 `order` 排，**每个菜单的插件条目最多 8 条**，多出的截掉并在控制台告警。链接、选中文字、消息与输入框的菜单由 Flower 先问页面再弹出，最多多等 0.15 秒；没登记这几类条目时不等 |
 | `ctx.shortcuts.add({ id, key, title, onPress })` | 快捷键。**`key` 只能是 `"Mod+Shift+<A-Z>"`**（Mod 在 macOS 为 Cmd、其余为 Ctrl，按键盘上的位置认，不受键盘布局影响）：单个修饰键会和文字编辑与 Flower 自带的快捷键冲突，Ctrl+Alt 在 Windows 上等于 AltGr、会吃掉一些键盘输入的字符。Z、V、I、U、F 保留（重做、无格式粘贴、开发者工具、输入法用的组合），已被别的插件占用的也不生效：这两种情况弹提示并在控制台告警，插件其余照常；同一按键先登记的生效，它停用后轮到下一个。对话框打开或焦点在终端、代码编辑器里时不触发。生效的快捷键列在帮助与「快捷键」设置页的「插件」分组（标题后标插件名），标题最多 40 字 |
 | `ctx.notify({ title?, body, session?, page? })` | 发系统通知，返回 `Promise<{ shown, reason? }>`。标题最多 64 字、正文最多 200 字，**系统通知的标题写成「插件名：标题」**。窗口在前台时不发系统通知，改成页面提示条（`reason: "focused"`）；`session` 开了免打扰时不发（`"muted"`）；**每个插件每分钟最多 5 条**（`"limited"`，提示条也算）；系统不支持通知时为 `"unsupported"`。点击回到工作台：给了 `session` 打开这个会话，给了 `page` 打开这个页面（只能是本插件用 `ctx.pages.add`、`ctx.settings.add` 登记的）。会话不存在、页面不是自己的或参数不对时 Promise 被拒绝 |
@@ -167,7 +168,8 @@ export function activate(ctx) {
 | `ctx.theme.register({ id, name, tokens, css?, icons? })` | 登记皮肤，在外观页「皮肤」里选用 |
 | `ctx.icons.replace(name, svg)` | 替换一个图标（`list icons` 查名字；SVG 要求见「样式与皮肤」） |
 | `ctx.styles.add(href)` | 动态加一张样式表（一般用清单里的 `styles` 即可） |
-| `ctx.on(event, fn)` | 订阅事件：`theme`（换肤或深浅变化）、`navigate`（打开的设置页或整页 id）、`session`（切换到的会话 id）、`plugins`（插件列表变化） |
+| `ctx.on(event, fn)` | 订阅事件：`theme`（换肤或深浅变化）、`navigate`（打开的设置页或整页 id）、`session`（切换到的会话 id）、`plugins`（插件列表变化）、`identity`（企业版登录、换人或退出登录，拿到与 `ctx.identity()` 相同的值，1.1 起） |
+| `ctx.identity()` | 企业版登录后的当前用户 `{ user: { id, name, avatar? } }`（冻结的副本，不含令牌）；没有登录要求或未登录时为 `undefined`。1.1 起 |
 | `ctx.storage.get(name)`、`set(name, value)`、`remove(name)` | 本插件的本机存储，值存成 JSON；没存过时 `get` 返回 `null`；卸载时清除 |
 | `ctx.tools.register({ name, description, inputSchema, readOnly, timeout, run })` | 给 AI 加一个在页面里执行的工具，见「给 AI 加工具」 |
 | `ctx.fetch(url, { method, headers, body })` | 由 Flower 代发请求，返回标准 `Response`：只放行清单 `network` 声明的地址（跳转后的每一跳也要在范围内，最多 5 跳），跟随 Flower 的代理设置，不带 Cookie 与登录凭据；请求体与响应体各不超过 20 MB，30 秒超时。远程图片取回后用 `URL.createObjectURL(await response.blob())` 显示，不用时 `URL.revokeObjectURL` |
@@ -223,10 +225,44 @@ export function activate(ctx) {
 | `api.fetch(url, init)` | 主进程网络请求，跟随 Flower 的代理设置 |
 | `api.tools.register({ name, description, inputSchema, readOnly, run })` | 给对话加工具，模型看到的名字是 `ext__<id>__<name>`（合计不超过 64 个字符）。与 MCP 工具一样走审批：卡片写「扩展 · 名称」，「始终允许」按扩展记住；只读会话不提供，只读角色与计划模式只拿 `readOnly` 的。`run(input, { signal, session, workspace })` 返回文字或 `{ content: [{ type: "text", text }], isError }`，抛错按工具错误交回模型 |
 | `api.prompts.add(text)` | 给系统提示追加一段说明（每个扩展合计 4000 字），从下一轮起生效 |
+| `api.identity.current()` | 企业版登录后的当前身份 `{ user, token?, expiresAt? }`（含令牌，调企业服务用），未登录或没有登录要求时为 `undefined` |
+| `api.on("identity", fn)` | 身份变化（登录、刷新、退出、到期）时调 `fn(identity)`，退出后为 `undefined` |
+| `api.login.provide({ signIn, refresh?, signOut? })`、`api.login.complete(identity)` | **只有企业策略 `login.extension` 指定的扩展有 `api.login`**，见下文「登录扩展」 |
 
-`tools.register`、`prompts.add`、`ipc.handle` 都返回注销函数；`activate` 出错或超时时 Flower 撤销这个扩展已登记的全部内容，页面部分也不加载。
+`tools.register`、`prompts.add`、`ipc.handle`、`on`、`login.provide` 都返回注销函数；`activate` 出错或超时时 Flower 撤销这个扩展已登记的全部内容，页面部分也不加载。
 
-页面调用不是身份边界：同一页面里的其他插件代码也能直接调到 `api.ipc.handle` 登记的方法。涉及业务数据或账号的操作在主进程里自行核对，不要只靠「页面是我自己的」。
+页面调用不是身份边界：同一页面里的其他插件代码也能直接调到 `api.ipc.handle` 登记的方法。涉及业务数据或账号的操作在主进程里自行核对，不要只靠「页面是我自己的」。企业版缺省不加载员工自装插件的页面代码（见下文 `allowPageCode`），页面里只剩随包扩展与 Flower 自己的代码。
+
+### 登录扩展
+
+企业策略写了 `login.extension` 时，启动先过登录关卡：登录前窗口只显示登录界面，工作台不开放，任何运行（含自动化、排队消息、目标续轮与后台整理）都不派发；登录后才读本机资料、启动 MCP 与自动化。示例见 [examples/login-demo](./examples/login-demo/)。
+
+- 在 `activate` 里调 `api.login.provide({ signIn({ silent, signal }), refresh(identity, signal), signOut(identity) })`。启动时 Flower 先调 `signIn({ silent: true })` 静默登录（如用 `api.secrets` 里存的凭证换新令牌），返回身份就直接开放，返回 `undefined` 或出错就显示登录界面。三个函数各限时 10 秒，超时按失败处理，`signal` 随之中止。
+- 身份是 `{ user: { id, name, avatar? }, token?, expiresAt? }`：`user.id`、`user.name` 必填，`avatar` 为 `https:` 或 `data:image/` 地址，`expiresAt` 是毫秒时间戳。Flower 只在内存里持有身份，**持久凭证由扩展自己用 `api.secrets` 保存**。
+- 登录界面由扩展的页面部分用 `ctx.views.replace({ view: "login", render })` 提供；表单提交经 `ctx.invoke` 调到主进程里**登记时带 `{ gate: true }`** 的方法（只有它们在登录前可用），校验成功后调 `api.login.complete(identity)`，关卡随即开放（已开放时返回 `false`）。
+- 有 `expiresAt` 时到期前 5 分钟调 `refresh(identity)` 换新身份（两次刷新至少隔 1 分钟），失败 1 分钟后重试一次，到期仍没有新身份就回到登录界面。侧栏底部显示当前用户，菜单里「退出登录」会先回到登录界面、再调 `signOut(identity)` 让扩展清理凭证。回到登录界面时进行中的运行照常收尾，新的运行被拦下；重新登录后排队消息与目标续轮接着发。
+- 登录扩展必须是必装扩展（`required`）：它加载失败时停在阻断页，不会让员工停在永远登不上的关卡前。
+
+### 企业安装包
+
+企业安装包 = 开源版的 Windows 载荷 + 企业目录（`enterprise.json`、`extensions/<id>/` 与图标），不改开源版程序：
+
+```sh
+npm run package:enterprise -w @flower-ai/flower-desktop -- <开源载荷目录> <企业目录> <新输出目录>
+```
+
+之后照常用 `release:windows` 出便携包与更新清单、`installer/build-windows.ps1` 出安装器。`enterprise.json`：
+
+| 字段 | 作用 |
+| --- | --- |
+| `product` | `name`（产品名，1～40 字）、`appId`（如 `example.office`，不能用开源版的标识）、`userDataName`（资料目录名）、`icon`（企业目录里的 `.ico`）。企业包靠这几项与开源版并存：开始菜单、任务栏、资料目录与安装目录各自独立 |
+| `extensions` | `[{ id, required? }]`，与 `extensions/` 下的文件夹一一对应，顺序即加载顺序。**必装扩展的主进程或页面部分加载失败时停在阻断页**（重试、导出诊断、退出），工作台不开放 |
+| `login` | `{ extension }`：登录扩展的 id，见上文 |
+| `update` | `{ manifestUrl }`：企业自己的 `https` 更新清单地址（文件名 `flower-desktop-update.json`，跳转与下载只认同源）；不写时不检查更新，更新页写明由管理员发布 |
+| `plugins` | `allowInstall`（缺省 `true`）为 `false` 时员工不能装插件、已装的不加载；`allowPageCode`（企业版缺省 `false`）为 `false` 时员工自装插件只加载样式与皮肤，不运行页面代码 |
+| `builtins` | `{ disabled: [id…] }`：强制停用的内置功能（基础功能不能停用），员工不能打开 |
+
+开发时设 `FLOWER_ENTERPRISE_DIR` 指向放 `enterprise.json` 的目录（安装包里不认）；策略文件不合格时 Flower 提示原因后退出，不会以开源版身份运行。
 
 ## 开发流程
 

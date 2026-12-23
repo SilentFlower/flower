@@ -565,11 +565,16 @@ window.flowerConversationActions = (() => {
 			showText(
 				current,
 				currentVersion
-					? `${window.flowerBrand.product} ${currentVersion} · ${channel === "qa" ? "测试渠道" : "稳定渠道"}`
+					? `${window.flowerBrand.product} ${currentVersion} · ${{ qa: "测试渠道", enterprise: "企业渠道" }[channel] ?? "稳定渠道"}`
 					: "",
 			);
 			const nativeDescription =
-				nativeExit && phase === "unavailable" ? "此构建用于本机预演。正式版会在这里检查更新。" : undefined;
+				nativeExit && phase === "unavailable"
+					? "此构建用于本机预演。正式版会在这里检查更新。"
+					: // 企业版没有配置更新地址：不检查更新，新版本由管理员发布。
+						state?.managed && phase === "unavailable"
+						? "新版本由管理员发布，这里不检查更新。"
+						: undefined;
 			const message =
 				actionError ||
 				error ||

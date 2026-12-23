@@ -27,7 +27,7 @@ const reason = (error) => String(error?.message ?? error) || "扩展出错，没
  * @param {Promise<unknown>} promise 等待的操作 @param {number} limit 毫秒 @param {string} message 超时原因
  * @returns {Promise<unknown>} 结果
  */
-function within(promise, limit, message) {
+export function within(promise, limit, message) {
 	let timer;
 	return Promise.race([
 		promise,
@@ -100,6 +100,8 @@ export async function toolResult(result) {
  * @param {typeof fetch} options.fetch 主进程的网络请求（打包后经 Electron 网络栈、跟随代理）
  * @param {{isEncryptionAvailable: () => boolean, encryptString: (text: string) => Buffer, decryptString: (data: Buffer) => string}} options.safeStorage 系统加密
  * @param {() => void} [options.onPrompts] 扩展追加的系统提示有增减时调用
+ * @param {object} [options.gate] 登录关卡（login-gate.mjs）：api.identity 与 api.on("identity") 读它
+ * @param {string} [options.login] 策略指定的登录扩展 id：只有它的 api 有 login
  * @param {number} [options.limit] 每个扩展激活的限时（毫秒），测试可调短
  * @returns {object} 扩展宿主
  */
@@ -110,6 +112,8 @@ export function createExtensionHost({
 	fetch,
 	safeStorage,
 	onPrompts = () => {},
+	gate,
+	login,
 	limit = activateLimit,
 }) {
 	// id → { entry, scope, module }，激活成功的扩展。
@@ -249,6 +253,24 @@ export function createExtensionHost({
 					});
 				},
 			}),
+			// 当前登录身份（含令牌，扩展调企业服务用）；没有登录要求或未登录时为 undefined。
+			identity: Object.freeze({ current: () => gate?.current() }),
+			on(event, listener) {
+				if (event !== "identity") throw new Error(`不认识的事件 ${event}`);
+				if (typeof listener !== "function") throw new Error("监听要是函数");
+				return own(scope, gate?.subscribe(listener) ?? (() => {}));
+			},
+			// 只有策略指定的登录扩展有 login：别的扩展不能冒充登录结果。
+			...(gate &&
+				id === login && {
+					login: Object.freeze({
+						provide: (provider) => own(scope, gate.provide(provider)),
+						complete(identity) {
+							if (scope.dead) throw new Error("扩展已停止");
+							return gate.complete(identity);
+						},
+					}),
+				}),
 			prompts: Object.freeze({
 				add(text) {
 					if (typeof text !== "string" || !text.trim()) throw new Error("系统提示要是非空文字");
@@ -269,41 +291,71 @@ export function createExtensionHost({
 		});
 	}
 
-	/** 依次激活：主进程入口 import 与 activate 合计限时；出错或超时撤销该扩展的全部登记，迟到的登记被拒。 */
+	/**
+	 * 激活一个扩展：主进程入口 import 与 activate 合计限时；出错或超时撤销它的全部登记，迟到的登记被拒。
+	 * @param {object} entry 扩展 @param {number} attempt 第几次（重试时给入口地址加上次数，重新求值模块而不是拿缓存里的失败结果）
+	 * @returns {Promise<void>}
+	 */
+	async function activate(entry, attempt) {
+		const scope = { handles: [] };
+		try {
+			const run = (async () => {
+				// 数据目录在激活里建好（api.storage.path 拿来就能用）；建不了（磁盘满、无权限）按激活失败处理。
+				await mkdir(join(directory, "extensions", entry.id), { recursive: true, mode: 0o700 });
+				const url = pathToFileURL(join(entry.path, ...entry.manifest.main.split("/"))).href;
+				const module = await import(attempt ? `${url}?retry=${attempt}` : url);
+				if (typeof module.activate !== "function") throw new Error("主进程入口没有导出 activate(api)");
+				await module.activate(api(entry, scope));
+				return module;
+			})();
+			const module = await within(run, limit, `主进程入口激活超过 ${limit / 1000} 秒`);
+			if (closed) {
+				release(scope);
+				return;
+			}
+			failures.delete(entry.id);
+			active.set(entry.id, { entry, scope, module });
+			if (prompts.some((item) => item.id === entry.id)) onPrompts();
+		} catch (error) {
+			release(scope);
+			failures.set(entry.id, reason(error));
+			log({ category: "extension-failed", extension: entry.id, message: reason(error) });
+		}
+	}
+
+	/** 依次激活全部扩展的主进程部分。 */
 	async function activateAll() {
 		for (const entry of entries) {
 			if (closed) return;
 			if (entry.error || !entry.manifest?.main) continue;
-			const scope = { handles: [] };
-			try {
-				const run = (async () => {
-					// 数据目录在激活里建好（api.storage.path 拿来就能用）；建不了（磁盘满、无权限）按激活失败处理。
-					await mkdir(join(directory, "extensions", entry.id), { recursive: true, mode: 0o700 });
-					const module = await import(pathToFileURL(join(entry.path, ...entry.manifest.main.split("/"))).href);
-					if (typeof module.activate !== "function") throw new Error("主进程入口没有导出 activate(api)");
-					await module.activate(api(entry, scope));
-					return module;
-				})();
-				const module = await within(run, limit, `主进程入口激活超过 ${limit / 1000} 秒`);
-				if (closed) {
-					release(scope);
-					return;
-				}
-				active.set(entry.id, { entry, scope, module });
-				if (prompts.some((item) => item.id === entry.id)) onPrompts();
-			} catch (error) {
-				release(scope);
-				failures.set(entry.id, reason(error));
-				log({ category: "extension-failed", extension: entry.id, message: reason(error) });
-			}
+			await activate(entry, 0);
 		}
 	}
 
-	const ready = activateAll();
+	let ready = activateAll();
+	let attempts = 0;
 
 	return Object.freeze({
-		/** 全部扩展的主进程部分激活结束（成功或失败）。 */
-		ready,
+		/** 全部扩展的主进程部分激活结束（成功或失败）；重试后是重试的结束。 */
+		get ready() {
+			return ready;
+		},
+
+		/**
+		 * 重新激活主进程部分失败了的扩展（阻断页的「重试」，只重试必装扩展）。清单本身无效的不重试。
+		 * @param {string[]} ids 要重试的扩展 id @returns {Promise<void>} 重试结束
+		 */
+		retry(ids) {
+			const previous = ready;
+			ready = (async () => {
+				await previous;
+				attempts++;
+				for (const entry of entries)
+					if (!closed && ids.includes(entry.id) && failures.has(entry.id) && !entry.error && entry.manifest?.main)
+						await activate(entry, attempts);
+			})();
+			return ready;
+		},
 
 		/** 主进程部分激活失败的原因。@param {string} id 扩展 id @returns {string | undefined} 原因 */
 		failure: (id) => failures.get(id),

@@ -1,0 +1,94 @@
+/* 企业关卡（ui/kernel/gate.js）：盖住整个窗口的阻断页、等待与登录界面。顶部留出标题栏高度可拖动窗口，
+   系统按钮由系统画在上面照常可用。 */
+.gate {
+	width: 100vw;
+	height: 100vh;
+	max-width: none;
+	max-height: none;
+	margin: 0;
+	padding: 0;
+	border: 0;
+	background: var(--canvas);
+	color: var(--ink);
+}
+.gate[open] {
+	display: grid;
+	grid-template-rows: var(--titlebar-height, 45px) 1fr;
+}
+.gate::before {
+	content: "";
+	-webkit-app-region: drag;
+	app-region: drag;
+}
+.gate::backdrop {
+	background: var(--canvas);
+}
+.gate-body {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	gap: 12px;
+	width: min(440px, 86vw);
+	margin: auto;
+	padding-bottom: var(--titlebar-height, 45px);
+	text-align: center;
+}
+.gate-body h2 {
+	margin: 0;
+	font-size: var(--text-xl);
+}
+.gate-detail {
+	margin: 0;
+	color: var(--muted);
+	line-height: 1.65;
+}
+.gate-problems {
+	width: 100%;
+	margin: 0;
+	padding: 10px 14px;
+	border: 1px solid var(--line);
+	border-radius: var(--radius-m);
+	background: var(--surface);
+	color: var(--danger);
+	text-align: start;
+	list-style: none;
+	overflow-wrap: anywhere;
+}
+.gate-login {
+	width: 100%;
+}
+.gate-actions {
+	display: flex;
+	flex-wrap: wrap;
+	justify-content: center;
+	gap: 8px;
+}
+:is(.gate-problems, .gate-login, .gate-actions)[hidden] {
+	display: none;
+}
+
+/* 侧栏底部的当前用户（企业版登录后）：同设置行的版式，名字首字当头像。 */
+.sidebar-user-mark {
+	display: grid;
+	flex: none;
+	place-items: center;
+	width: 22px;
+	height: 22px;
+	border-radius: var(--radius-full);
+	background: var(--accent-tint);
+	color: var(--accent);
+	font-size: var(--text-xs);
+}
+#sidebar-user > :last-child {
+	flex: 1;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.sidebar-user[hidden] {
+	display: none;
+}
+.workbench[data-sidebar="collapsed"] #sidebar-user > :last-child {
+	display: none;
+}

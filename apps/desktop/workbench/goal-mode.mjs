@@ -146,9 +146,20 @@ function firstSentence(text) {
  * @param {(id: string, status: "succeeded" | "failed", text: string) => void} host.notify 目标停下时标未读并提醒
  * @param {() => void} host.announce 推送界面状态
  * @param {() => number} [host.now] 当前时间
+ * @param {() => boolean} [host.open] 能否派发（企业登录关卡开放）；续轮提交途中关上时不暂停目标，重新开放后宿主再 settle
  * @returns {object} 驱动接口
  */
-export function createGoalDriver({ find, list, persist, submit, idle, notify, announce, now = Date.now }) {
+export function createGoalDriver({
+	find,
+	list,
+	persist,
+	submit,
+	idle,
+	notify,
+	announce,
+	now = Date.now,
+	open = () => true,
+}) {
 	// 目标的各轮：请求 ID → { session, goal, wrapUp, tools, startedAt, finished }。只在本次运行期间有效，
 	// 工作进程退出或重启后这些轮次已中断，目标随之暂停。
 	const rounds = new Map();
@@ -418,6 +429,8 @@ export function createGoalDriver({ find, list, persist, submit, idle, notify, an
 			try {
 				await submit(id, { input: goalInput, continued: true });
 			} catch (error) {
+				// 提交途中关卡关上了：只是暂缓，目标保持进行中。
+				if (!open()) return;
 				if (owner.goal === goal && goal.status === "active") {
 					pause(goal, `续轮未能发出：${firstSentence(error?.message) || "请稍后重试"}`);
 					save();

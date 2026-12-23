@@ -11,6 +11,8 @@ window.flowerExternal = (() => {
 	let safe = false;
 	// 旧停用名单本次运行已交给主进程（恢复安全启动时重新加载不再交）。
 	let migrated = false;
+	// 本页已把随安装包提供的扩展的结果报给主进程。
+	let reported = false;
 	let queue = Promise.resolve();
 	let notify = () => {};
 	const message = (error) =>
@@ -148,7 +150,10 @@ window.flowerExternal = (() => {
 				async load() {
 					if (entry.error) throw new Error(entry.error);
 					const { manifest } = entry;
-					const module = manifest.renderer ? await import(url(manifest.renderer)) : undefined;
+					// 企业策略不允许用户插件的页面代码时只加载它的皮肤与样式表：页面里只剩随包扩展与内置代码，
+					// 扩展的页面调用才不会被第三方代码冒用。
+					const code = manifest.renderer && (entry.bundled || window.flower.policy?.plugins?.allowPageCode !== false);
+					const module = code ? await import(url(manifest.renderer)) : undefined;
 					if (module && typeof module.activate !== "function") throw new Error("入口模块没有导出 activate(ctx)");
 					return (ctx) => {
 						for (const path of manifest.styles) ctx.styles.add(url(path));
@@ -179,6 +184,7 @@ window.flowerExternal = (() => {
 	 */
 	async function load() {
 		let marked = false;
+		const outcomes = [];
 		try {
 			// 升级前外部插件的停用记在页面本机名单里：先交主进程（只迁移一次），迁移前主进程不发布外部插件的能力。
 			// 迁移写盘失败不挡加载：名单留在本机（这些插件仍按停用算），下次启动再交。
@@ -197,11 +203,13 @@ window.flowerExternal = (() => {
 			for (const text of result.notices ?? []) notify(text);
 			for (const entry of result.plugins.filter((item) => item.bundled && !entries.has(item.id))) {
 				const outcome = await define(entry);
+				outcomes.push({ id: entry.id, ...(outcome.error && { error: outcome.error }) });
 				// 目录名不是合法 id、与内置插件重名时内核不收这条定义，「插件」页里没有它，改用提示说明原因。
 				// 按「有没有这个随包扩展的定义」判断：与内置插件重名时列表里有同 id 的内置插件。
 				if (outcome.error && !kernel.list().some(({ id, external }) => id === entry.id && external?.bundled))
 					notify(`随安装包提供的扩展「${entry.name}」未能加载：${entry.error ?? outcome.error}`, { tone: "error" });
 			}
+			report(outcomes);
 			if (safe) {
 				// 「插件」设置页可能已经画好，通知它补上安全启动的说明与恢复入口。
 				kernel.emit("plugins");
@@ -220,9 +228,24 @@ window.flowerExternal = (() => {
 		} catch (error) {
 			console.warn("外部插件加载失败", error);
 		} finally {
+			// 取列表就失败时也要报：没报上来的必装扩展按没加载算，停在阻断页而不是一直等。
+			report(outcomes);
 			if (marked) await host.loading(false).catch((error) => console.warn("插件加载标记清除失败", error));
 			window.flowerTheme.settle();
 		}
+	}
+
+	/**
+	 * 本页第一次加载完随安装包提供的扩展后，把各自的结果报给主进程（带本次加载的序号）：必装扩展的页面部分据此判断，
+	 * 全都成功才开放工作台。之后的加载（安全启动后恢复）不再报。
+	 * @param {{id: string, error?: string}[]} outcomes 结果
+	 */
+	function report(outcomes) {
+		if (reported) return;
+		reported = true;
+		void window.flower.extensions
+			.ready(window.flower.policy?.load, outcomes)
+			.catch((error) => console.warn("随安装包提供的扩展结果没能报给主进程", error));
 	}
 
 	// 开发重载：每个插件只留最新一次改动（排队期间又改了就跳过旧的）；重载失败期间记住原来选中的皮肤，恢复后换回。

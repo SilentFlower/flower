@@ -43,12 +43,22 @@ assert(
 		marker.platform === platform &&
 		typeof version === "string" &&
 		releaseVersion.test(version) &&
-		(channel === "stable" || channel === "qa"),
+		(channel === "stable" || channel === "qa" || channel === "enterprise"),
 	"版本载荷的产品、平台、版本号或频道标记无效",
 );
+// 企业载荷（package-enterprise.mjs 生成）：标记里的应用标识与载荷里的策略一致，更新清单写明是哪个企业包。
+const enterprise = channel === "enterprise" ? marker.enterprise?.appId : undefined;
+if (channel === "enterprise") {
+	const policy = JSON.parse(await readFile(join(payload, "resources", "enterprise.json"), "utf8"));
+	assert(
+		typeof enterprise === "string" && enterprise && policy?.product?.appId === enterprise,
+		"企业载荷的应用标识与 resources/enterprise.json 不一致",
+	);
+}
 for (const file of [
 	`${product}.exe`,
 	"resources/app.asar",
+	"resources/flower.ico",
 	"resources/wsl/flower-wsl-amd64",
 	"resources/wsl/flower-wsl-arm64",
 ]) {
@@ -68,7 +78,8 @@ const systemRoot = nativeWindows
 	: execFileSync(cmd, ["/d", "/c", "echo %SystemRoot%"], { encoding: "utf8", cwd: dirname(cmd) }).trim();
 const csc = hostPath(win32.join(systemRoot, "Microsoft.NET", "Framework64", "v4.0.30319", "csc.exe"));
 const source = fileURLToPath(new URL("./PortableLauncher.cs", import.meta.url));
-const iconSource = fileURLToPath(new URL("../installer/artwork/flower.ico", import.meta.url));
+// 启动器用载荷的图标：开源载荷与安装器同一个，企业载荷是企业的图标。
+const iconSource = join(payload, "resources", "flower.ico");
 
 function compileLauncher(path) {
 	execFileSync(
@@ -117,7 +128,7 @@ try {
 	const sha256 = digest.digest("hex");
 	await writeFile(
 		join(updates, feedName),
-		`${JSON.stringify({ product, platform, version, download, size, sha256, notes, channel }, null, 2)}\n`,
+		`${JSON.stringify({ product, platform, version, download, size, sha256, notes, channel, ...(enterprise && { enterprise }) }, null, 2)}\n`,
 	);
 	console.log(`Windows 启动入口 ${join(managed, `${product}.exe`)}`);
 	console.log(`Windows 发行清单 ${join(updates, feedName)}`);

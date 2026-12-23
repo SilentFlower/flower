@@ -58,6 +58,7 @@ export async function launchDesktop(root, { version = "test", safeStorage = {} }
 	let selectedPath;
 	let savePath;
 	let dialogAnswer = 0;
+	let reloads = 0;
 	const bootstrap = join(root, "utility-shim.mjs");
 	await writeFile(
 		bootstrap,
@@ -110,6 +111,8 @@ export async function launchDesktop(root, { version = "test", safeStorage = {} }
 			}
 			webContents = Object.assign(new EventEmitter(), {
 				send: (_channel, message) => updates.push(message),
+				// 重新加载窗口（企业阻断页的「重试」）只记次数，不重放页面加载。
+				reload: () => reloads++,
 				setWindowOpenHandler() {},
 				getZoomFactor: () => 1,
 				session: { setPermissionRequestHandler() {} },
@@ -432,6 +435,10 @@ export async function launchDesktop(root, { version = "test", safeStorage = {} }
 		/** 当前主窗口（假 BrowserWindow）。@returns {object} 窗口替身 */
 		get window() {
 			return mainWindow;
+		},
+		/** 主窗口重新加载的次数。@returns {number} 次数 */
+		get reloads() {
+			return reloads;
 		},
 		/** 设置系统是否为深色，下次创建窗口时生效。@param {boolean} value 是否深色 */
 		systemDark(value) {

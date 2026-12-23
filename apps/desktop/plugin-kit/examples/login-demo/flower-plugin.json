@@ -1,0 +1,11 @@
+{
+	"id": "login-demo",
+	"name": "演示登录",
+	"version": "1.0.0",
+	"description": "示例：企业版登录扩展——输入任意用户名即登录，凭证加密保存、重启后静默登录，可调短令牌有效期与模拟刷新失败。",
+	"publisher": "Flower",
+	"flower": "1.1",
+	"main": "main.mjs",
+	"renderer": "ui.mjs",
+	"styles": ["ui.css"]
+}

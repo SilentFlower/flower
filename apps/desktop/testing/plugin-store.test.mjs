@@ -41,7 +41,7 @@ const exists = (path) =>
 	);
 
 test("清单校验：字段白名单、以后才支持的字段、id、版本、接口版本、包内路径与皮肤", () => {
-	assert.equal(pluginApiVersion, "1.0");
+	assert.equal(pluginApiVersion, "1.1");
 	const ok = parse(
 		{ styles: ["a.css"], themes: [{ id: "dusk", tokens: { light: { "--canvas": "#fff" } }, css: "t.css" }] },
 		["ui.mjs", "a.css", "t.css"],
@@ -61,9 +61,12 @@ test("清单校验：字段白名单、以后才支持的字段、id、版本、
 	assert.throws(() => parse({ id: "Hello" }), /id 只能用/);
 	assert.throws(() => parse({ id: "models" }, ["ui.mjs"], ["models"]), /与内置插件或随安装包提供的扩展重名/);
 	assert.throws(() => parse({ version: "1.0" }), /三段数字/);
-	assert.throws(() => parse({ flower: "1.1" }), /需要插件接口 1\.1.*请先更新 Flower/);
+	// 同一主版本里次版本不高于宿主的都能装：按 1.0 写的插件在 1.1 上照常可用。
+	assert.equal(parse({ flower: "1.0" }).flower, "1.0");
+	assert.equal(parse({ flower: "1.1" }).flower, "1.1");
+	assert.throws(() => parse({ flower: "1.2" }), /需要插件接口 1\.2.*请先更新 Flower/);
 	assert.throws(() => parse({ flower: "2.0" }), /请先更新 Flower/);
-	assert.equal(apiProblem("0.9"), "插件按旧版插件接口 0.9 编写，当前 Flower 是 1.0，需要插件作者更新");
+	assert.equal(apiProblem("0.9"), "插件按旧版插件接口 0.9 编写，当前 Flower 是 1.1，需要插件作者更新");
 	assert.throws(() => parse({ renderer: "../ui.mjs" }), /不是合法的包内路径/);
 	assert.throws(() => parse({ renderer: "C:/ui.mjs" }), /不是合法的包内路径/);
 	assert.throws(() => parse({ renderer: "lib/ui.mjs" }), /找不到入口模块/);
@@ -699,6 +702,9 @@ test("随安装包提供的扩展：按目录读出并校验（目录名即 id�
 			["named", "清单里的 id「other」与目录名不一致"],
 		],
 	);
+	// 内置插件名单给的是只能遍历一次的迭代器（企业打包传 Map 的 keys()）：排在后面的扩展照样核对重名。
+	const once = await readBundledExtensions(shipped, new Map([["models", true]]).keys());
+	assert.equal(once.find(({ id }) => id === "models").error, "id「models」与内置插件或随安装包提供的扩展重名");
 
 	const store = open();
 	await store.start(bundled);
@@ -739,4 +745,23 @@ test("随安装包提供的扩展：按目录读出并校验（目录名即 id�
 		["Bad Name", "corp", "linked", "models", "named", "hello"],
 	);
 	assert.equal(directory.endsWith("local-workbench"), true);
+});
+
+test("企业策略不允许装插件：不能安装与加载开发中的插件；已装的用户插件不列出、不生效、协议不读，文件留在磁盘上", async (context) => {
+	const { base, directory, root, open, pack } = await fixture(context);
+	const store = open();
+	await store.start();
+	const prepared = await store.prepare(await pack());
+	await store.commit(prepared.token);
+	await store.finalize("hello");
+	assert.equal(store.active().length, 1);
+
+	const locked = createPluginStore({ directory, builtins: ["models", "plugins"], allowInstall: false });
+	await locked.start();
+	assert.deepEqual(locked.list(), []);
+	assert.deepEqual(locked.active(), []);
+	assert.equal(locked.resolve("hello", "any"), undefined);
+	await assert.rejects(locked.prepare(await pack({ version: "2.0.0" })), /企业策略不允许安装插件/);
+	await assert.rejects(locked.prepareDev(base), /企业策略不允许安装插件/);
+	assert.ok(await exists(join(root, "hello")), "已装的文件不删");
 });

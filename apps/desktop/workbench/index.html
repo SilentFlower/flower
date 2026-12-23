@@ -34,6 +34,7 @@
 	<link rel="stylesheet" href="./ui/partner-settings.css">
 	<link rel="stylesheet" href="./ui/group-chat.css">
 	<link rel="stylesheet" href="./ui/skeleton.css">
+	<link rel="stylesheet" href="./ui/gate.css">
 	<link rel="stylesheet" href="./ui/skill-editor.css">
 	<script src="./ui/skin-link.js"></script>
 	<script src="./ui/kernel/brand.js" defer></script>
@@ -90,6 +91,7 @@
 	<script src="./ui/kernel/parts.js" defer></script>
 	<script src="./ui/kernel/slots.js" defer></script>
 	<script src="./ui/kernel/views.js" defer></script>
+	<script src="./ui/kernel/gate.js" defer></script>
 	<script src="./ui/kernel/messages.js" defer></script>
 	<script src="./ui/kernel/entries.js" defer></script>
 	<script src="./ui/kernel/external.js" defer></script>
@@ -281,6 +283,7 @@
 					<button class="button quiet update-reminder-link" id="update-reminder-notes" type="button" aria-haspopup="dialog" aria-controls="update-notes-dialog">查看更新公告</button>
 					<button class="button primary update-reminder-action" id="update-reminder-action" type="button">立即重启</button>
 				</section>
+				<button class="button quiet sidebar-user" id="sidebar-user" type="button" aria-haspopup="menu" hidden><span class="sidebar-user-mark" id="sidebar-user-mark" aria-hidden="true"></span><span id="sidebar-user-name"></span></button>
 				<button class="button quiet" id="theme-open" type="button" aria-controls="management-page" aria-label="本机工作台，应用设置" title="应用设置">
 					<img src="./ui/flower-avatar.webp" class="settings-avatar" width="22" height="22" alt="">
 					<span class="settings-label">设置</span>
@@ -1543,6 +1546,21 @@ description: 汇总本周进展与下周计划。用户要写周报时使用。
 				<button type="submit" class="button primary" id="turn-revision-apply"></button>
 			</footer>
 		</form>
+	</dialog>
+	<!-- 企业关卡（ui/kernel/gate.js）：必装扩展失败的阻断页、等待企业组件、正在登录与登录界面；开源版不显示。 -->
+	<dialog id="gate" class="gate" aria-labelledby="gate-title">
+		<div class="gate-body">
+			<h2 id="gate-title"></h2>
+			<p class="gate-detail" id="gate-detail"></p>
+			<ul class="gate-problems" id="gate-problems" hidden></ul>
+			<div class="gate-login" id="gate-login" hidden><p class="gate-detail">需要登录，但登录组件没有提供登录界面。</p></div>
+			<div class="gate-actions" id="gate-actions" hidden>
+				<button class="button primary" id="gate-retry" type="button">重试</button>
+				<button class="button secondary" id="gate-export" type="button">导出诊断</button>
+				<button class="button quiet" id="gate-quit" type="button">退出</button>
+			</div>
+			<p class="feedback" id="gate-feedback" role="status"></p>
+		</div>
 	</dialog>
 </body>
 </html>

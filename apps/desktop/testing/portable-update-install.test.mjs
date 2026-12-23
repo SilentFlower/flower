@@ -233,3 +233,36 @@ sleep 1
 	assert.match(args[6], /^[a-f0-9]{32}$/);
 	assert.equal(await readFile(join(root, "current.txt"), "utf8"), `${oldVersion}\n`);
 });
+
+test("企业安装：频道为 enterprise 且带应用标识；更新清单与更新包里的应用标识都要与当前安装一致", async (context) => {
+	const { base, root, running, destination } = await fixture(context);
+	const company = (version, appId = "example.office") => ({
+		...validMarker(version),
+		channel: "enterprise",
+		enterprise: { name: "示例智能办公", appId },
+	});
+	await writeFile(join(root, "versions", oldVersion, markerName), JSON.stringify(company(oldVersion)));
+	assert.equal(await findPortableInstallation(running, oldVersion, "enterprise"), undefined, "企业频道必须带应用标识");
+	assert.equal(await findPortableInstallation(running, oldVersion, "enterprise", "other.office"), undefined);
+	assert.equal(await findPortableInstallation(running, oldVersion, "qa"), undefined, "企业载荷不按开源频道认");
+	const installation = await findPortableInstallation(running, oldVersion, "enterprise", "example.office");
+	assert.deepEqual(installation, { root, version: oldVersion, channel: "enterprise", appId: "example.office" });
+
+	const { zipFile, candidate } = await release(base, (zip) => zip.file(markerName, JSON.stringify(company(newVersion))));
+	const wanted = { ...candidate, channel: "enterprise", enterprise: "example.office" };
+	await assert.rejects(stagePortableVersion(installation, zipFile, { ...wanted, enterprise: "other.office" }), /频道/);
+	await assert.rejects(stagePortableVersion(installation, zipFile, { ...candidate, channel: "enterprise" }), /频道/);
+	assert.equal(await stagePortableVersion(installation, zipFile, wanted), destination);
+
+	// 更新包里是别的企业包（清单被替换成同版本的另一份）：解压后核对标记即拒绝。
+	await rm(destination, { recursive: true, force: true });
+	const other = await release(base, (zip) => zip.file(markerName, JSON.stringify(company(newVersion, "other.office"))));
+	await assert.rejects(
+		stagePortableVersion(installation, other.zipFile, {
+			...other.candidate,
+			channel: "enterprise",
+			enterprise: "example.office",
+		}),
+		/与清单不符/,
+	);
+});

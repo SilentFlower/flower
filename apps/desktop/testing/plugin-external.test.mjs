@@ -25,7 +25,7 @@ registerHooks({
  * @param {(plugins: object) => void} [options.setup] 内核激活前补登记入口
  * @returns {object} 内核、加载器、假的主进程与皮肤服务、提示与文档
  */
-function page({ listed = { safe: false, notices: [], plugins: [] }, stored = {}, setup = () => {} } = {}) {
+function page({ listed = { safe: false, notices: [], plugins: [] }, stored = {}, setup = () => {}, policy } = {}) {
 	const { document } = parseHTML(
 		'<html><head><link rel="stylesheet" href="./style.css"><link rel="stylesheet" data-skin="clear" href="./skin.css"></head><body></body></html>',
 	);
@@ -54,6 +54,8 @@ function page({ listed = { safe: false, notices: [], plugins: [] }, stored = {},
 		},
 	};
 	const host = {
+		// 页面报给主进程的随包扩展结果（加载序号与各扩展的结果）。
+		reports: [],
 		safe: false,
 		list: async () => {
 			calls.push(["list"]);
@@ -123,7 +125,11 @@ function page({ listed = { safe: false, notices: [], plugins: [] }, stored = {},
 		flowerTheme: theme,
 		flower: {
 			plugins: host,
-			extensions: { invoke: (...args) => host.invoke(...args) },
+			policy,
+			extensions: {
+				invoke: (...args) => host.invoke(...args),
+				ready: async (load, results) => host.reports.push([load, results]),
+			},
 			subscribe: (listener) => listeners.push(listener),
 		},
 	};
@@ -416,10 +422,12 @@ test("安全启动不加载外部插件并给恢复入口；取列表出错也�
 	await tick();
 	await tick();
 	assert.deepEqual(plain(safe.calls.slice(2, 4)), [["recover"], ["list"]], "提示里的恢复在原页重新取列表");
+	assert.deepEqual(plain(safe.host.reports), [[null, []]], "安全启动也报（没有随包扩展），恢复后不再报");
 
 	const failing = page({ listed: new Error("IPC 不可用") });
 	await failing.external.start({ toast() {} });
 	assert.equal(failing.theme.settled, 1);
+	assert.deepEqual(plain(failing.host.reports), [[null, []]], "取列表失败也报：必装扩展按没加载算，停在阻断页");
 });
 
 test("升级：新版本激活失败恢复旧版本与选中的皮肤；成功则确认；替换被离开确认取消时放弃暂存", async () => {
@@ -948,4 +956,62 @@ test("页面工具：登记后把描述整份交给主进程，按调用执行�
 	assert.equal(await plugins.setEnabled("kit", false), true);
 	await tick();
 	assert.deepEqual(plain(calls.filter(([kind]) => kind === "tools").at(-1)), ["tools", "kit", []]);
+});
+
+test("企业策略：强制停用的内置功能不激活、不能启用、列表标 locked；不允许页面代码时用户插件只加载样式与皮肤，随包扩展照常运行入口模块", async () => {
+	let applied = 0;
+	const code = { ...entry().manifest, renderer: "ui.mjs" };
+	globalThis.qaPolicyRan = [];
+	for (const [id, stamp] of [
+		["hello", "aaaaaaaaaaaa"],
+		["corp", "bundled-1.0.0"],
+	])
+		sources.set(
+			`flower-plugin://${id}/${stamp}/ui.mjs`,
+			`export function activate() { globalThis.qaPolicyRan.push(${JSON.stringify(id)}); }`,
+		);
+	const listed = {
+		safe: false,
+		notices: [],
+		plugins: [
+			entry({
+				id: "corp",
+				name: "企业",
+				stamp: "bundled-1.0.0",
+				bundled: true,
+				manifest: { ...code, id: "corp", name: "企业", themes: [] },
+			}),
+			entry({ manifest: code }),
+		],
+	};
+	const { external, plugins, document, host } = page({
+		listed,
+		policy: { disabled: ["update"], plugins: { allowInstall: true, allowPageCode: false }, load: 7 },
+		setup: (kernel) =>
+			kernel.define({
+				id: "update",
+				name: "应用更新",
+				apply: () => {
+					applied++;
+				},
+			}),
+	});
+	assert.equal(applied, 0, "强制停用的不激活");
+	assert.deepEqual(plain(plugins.list().find(({ id }) => id === "update")), {
+		id: "update",
+		name: "应用更新",
+		basic: false,
+		enabled: false,
+		locked: true,
+	});
+	assert.equal(await plugins.setEnabled("update", true), false);
+	assert.equal(applied, 0);
+	await external.start({ toast() {} });
+	for (let tries = 0; tries < 100 && !globalThis.qaPolicyRan.length; tries++) await tick();
+	assert.deepEqual(globalThis.qaPolicyRan, ["corp"], "只有随包扩展的入口模块运行");
+	assert.deepEqual(plain(host.reports), [[7, [{ id: "corp" }]]], "随包扩展的结果带加载序号报给主进程，只报一次");
+	const hello = plugins.list().find(({ id }) => id === "hello");
+	assert.deepEqual([hello.enabled, hello.error], [true, undefined]);
+	assert.ok(document.head.querySelector('link[href="flower-plugin://hello/aaaaaaaaaaaa/ui.css"]'), "样式表照常");
+	delete globalThis.qaPolicyRan;
 });

@@ -44,6 +44,7 @@
 | [插件的回复扩展与公共部件](./ui-plugin-messages.md) | 主会话回复的插件按钮、按语言渲染代码块（占位保留与重画条件）、设置页公共部件 |
 | [用户插件：插件包、安装与加载](./user-plugins.md) | 插件包清单与接口版本、三步安装与回滚、插件协议与 CSP、安全启动、卸载 |
 | [插件能力层：技能、子代理、MCP、模型预填、配置项与网络请求](./plugin-capabilities.md) | 清单 contributes/network、主进程记录启停与发布闸、来源分层、插件 MCP 目标与 plugin:<id>/<服务> 审批、配置加密、ctx.fetch 逐跳核对 |
+| [企业安装包：策略、必装扩展、登录关卡与企业更新](./enterprise-package.md) | enterprise.json 校验与身份并存、package:enterprise、企业更新频道、插件限制、三条件初始化与阻断页、登录关卡与运行拦截 |
 | [受信扩展：随安装包提供的扩展与主进程接口](./trusted-extensions.md) | resources/extensions 来源、主进程 activate(api)、扩展工具走 MCP 审批（ext:<id> 规则）、系统提示、页面调用、不能停用 |
 | [侧栏入口、工作区分组与首页标签](./sidebar-home-and-workspaces.md) | 常驻搜索筛选、`sessionList` 折叠、`carryPrompt` 与无工作区先选再发 |
 | [侧栏会话时间、归档与免打扰](./sidebar-time-archive-dnd.md) | `createdAt`/`activeAt` 日期分组、归档与撤销、免打扰提醒策略 |

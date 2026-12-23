@@ -1,0 +1,199 @@
+/**
+ * 企业策略 enterprise.json：企业安装包的产品身份、随包扩展清单、登录扩展、更新地址、插件限制与强制停用的内置功能。
+ * 打包时（scripts/package-enterprise.mjs）与启动时（main.mjs launchWorkbench）用同一份校验；没有这个文件就是开源版。
+ * 企业包靠不同的产品名、应用标识、资料目录与安装目录与开源版并存；可执行文件名与便携安装标记不随企业变（程序间认的名字）。
+ * 设计见任务 12-23-desktop-enterprise-ext 的 design.md 3.2。
+ */
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+
+export const policyFile = "enterprise.json";
+const fields = new Set(["product", "extensions", "login", "update", "plugins", "builtins"]);
+const productFields = new Set(["name", "appId", "userDataName", "icon"]);
+// 产品名与资料目录名用作 Windows 目录名与快捷方式名：不含路径分隔符、保留字符与控制字符。
+const displayName = /^[^\\/:*?"<>|\p{Cc}]{1,40}$/u;
+const appIdPattern = /^[a-z0-9]+(\.[a-z0-9-]+)+$/;
+// 开源版的应用标识（AppUserModelId、安装器 AppId）与同名前缀：企业包用了会与开源版互相顶替。
+const openIds = ["flower.desktop.open", "com.silentflower.flower-desktop"];
+const extensionId = /^[a-z0-9][a-z0-9-]{0,39}$/;
+const updateName = "flower-desktop-update.json";
+
+/** 普通对象（不是数组、不是 null）。@param {unknown} value 值 @returns {boolean} 是否 */
+const isObject = (value) => Boolean(value) && typeof value === "object" && !Array.isArray(value);
+
+/**
+ * 只允许出现这些字段。
+ * @param {object} value 对象 @param {Set<string>} allowed 字段 @param {string} label 位置 @returns {void}
+ */
+function only(value, allowed, label) {
+	for (const key of Object.keys(value)) if (!allowed.has(key)) throw new Error(`${label}里有不认识的字段 ${key}`);
+}
+
+/**
+ * 产品名或资料目录名：1～40 字，不含 \ / : * ? " < > | 与控制字符，首尾不留空白、不以点结尾（Windows 目录名）。
+ * @param {unknown} value 原值 @param {string} label 字段 @returns {string} 名字
+ */
+function nameOf(value, label) {
+	if (typeof value !== "string" || value !== value.trim() || !displayName.test(value) || value.endsWith("."))
+		throw new Error(`${label} 要是 1～40 字，不含 \\ / : * ? " < > | 等字符`);
+	return value;
+}
+
+/**
+ * 校验企业策略。
+ * @param {string} text enterprise.json 的内容
+ * @param {{extensions: string[], builtins: Map<string, boolean>, hasIcon?: (name: string) => boolean, ignoreExtra?: boolean}} context
+ *   随包扩展目录名（顺序不论）、内置插件 id → 是否基础插件；打包时另给图标是否存在；ignoreExtra 为真时（启动）
+ *   不追究策略没列的目录（同版本覆盖安装留下的旧扩展，启动时不加载它们）
+ * @returns {Readonly<object>} 规范化后的策略（缺省值已补上）
+ */
+export function parsePolicy(text, { extensions, builtins, hasIcon, ignoreExtra = false }) {
+	let value;
+	try {
+		value = JSON.parse(text);
+	} catch {
+		throw new Error("不是有效的 JSON");
+	}
+	if (!isObject(value)) throw new Error("要是一个对象");
+	only(value, fields, "策略");
+
+	if (!isObject(value.product)) throw new Error("缺少 product");
+	only(value.product, productFields, "product ");
+	const name = nameOf(value.product.name, "product.name");
+	const userDataName = nameOf(value.product.userDataName, "product.userDataName");
+	const appId = value.product.appId;
+	if (typeof appId !== "string" || !appIdPattern.test(appId) || appId.length > 64)
+		throw new Error("product.appId 要像 example.office：小写字母、数字，用点分段，最长 64 个字符");
+	if (openIds.some((open) => appId === open || appId.startsWith(`${open}.`)) || appId.startsWith("flower."))
+		throw new Error("product.appId 不能用开源版的应用标识");
+	const icon = value.product.icon;
+	if (icon !== undefined) {
+		if (typeof icon !== "string" || !/^[\w.-]{1,64}\.ico$/i.test(icon) || icon.startsWith("."))
+			throw new Error("product.icon 要是企业目录里的 .ico 文件名");
+		if (hasIcon && !hasIcon(icon)) throw new Error(`企业目录里没有图标 ${icon}`);
+	}
+
+	const listed = value.extensions ?? [];
+	if (!Array.isArray(listed) || listed.length > 32) throw new Error("extensions 要是列表，最多 32 项");
+	const ids = new Set();
+	const entries = listed.map((entry, index) => {
+		if (!isObject(entry)) throw new Error(`extensions 第 ${index + 1} 项要是对象`);
+		only(entry, new Set(["id", "required"]), `extensions 第 ${index + 1} 项`);
+		if (typeof entry.id !== "string" || !extensionId.test(entry.id))
+			throw new Error(`extensions 第 ${index + 1} 项的 id 无效`);
+		if (ids.has(entry.id)) throw new Error(`extensions 里 ${entry.id} 重复`);
+		if (entry.required !== undefined && typeof entry.required !== "boolean")
+			throw new Error(`extensions 里 ${entry.id} 的 required 要是 true 或 false`);
+		ids.add(entry.id);
+		return Object.freeze({ id: entry.id, required: entry.required === true });
+	});
+	// 与 resources/extensions 下的目录一一对应：多装或漏装都说明打包与策略不一致。启动时只追究漏装：
+	// 安装器同版本覆盖时不删旧文件（删了没法在取消或失败时恢复），留下的旧扩展目录不加载即可。
+	const present = new Set(extensions);
+	const missing = [...ids].filter((id) => !present.has(id));
+	const extra = [...present].filter((id) => !ids.has(id));
+	if (missing.length) throw new Error(`策略里的扩展 ${missing.join("、")} 不在安装包里`);
+	if (extra.length && !ignoreExtra) throw new Error(`安装包里的扩展 ${extra.join("、")} 没有写进策略`);
+
+	let login;
+	if (value.login !== undefined) {
+		if (!isObject(value.login)) throw new Error("login 要是对象");
+		only(value.login, new Set(["extension"]), "login ");
+		// 登录扩展必须是必装扩展：它加载失败时停在阻断页，而不是让员工停在一个永远登不上的关卡前。
+		if (!entries.some(({ id, required }) => id === value.login.extension && required))
+			throw new Error("login.extension 要是 extensions 里标了 required 的扩展");
+		login = Object.freeze({ extension: value.login.extension });
+	}
+
+	let update;
+	if (value.update !== undefined) {
+		if (!isObject(value.update)) throw new Error("update 要是对象");
+		only(value.update, new Set(["manifestUrl"]), "update ");
+		const url = URL.parse(value.update.manifestUrl ?? "");
+		if (
+			url?.protocol !== "https:" ||
+			url.username ||
+			url.password ||
+			url.search ||
+			url.hash ||
+			!url.pathname.endsWith(`/${updateName}`)
+		)
+			throw new Error(`update.manifestUrl 要是 https 地址，不带账号、查询与片段，文件名为 ${updateName}`);
+		update = Object.freeze({ manifestUrl: url.href });
+	}
+
+	const plugins = value.plugins ?? {};
+	if (!isObject(plugins)) throw new Error("plugins 要是对象");
+	only(plugins, new Set(["allowInstall", "allowPageCode"]), "plugins ");
+	for (const key of ["allowInstall", "allowPageCode"])
+		if (plugins[key] !== undefined && typeof plugins[key] !== "boolean")
+			throw new Error(`plugins.${key} 要是 true 或 false`);
+
+	const builtin = value.builtins ?? {};
+	if (!isObject(builtin)) throw new Error("builtins 要是对象");
+	only(builtin, new Set(["disabled"]), "builtins ");
+	const disabled = builtin.disabled ?? [];
+	if (!Array.isArray(disabled)) throw new Error("builtins.disabled 要是列表");
+	for (const id of disabled) {
+		if (!builtins.has(id)) throw new Error(`builtins.disabled 里的 ${id} 不是内置功能`);
+		if (builtins.get(id)) throw new Error(`内置功能 ${id} 是基础功能，不能停用`);
+	}
+
+	return Object.freeze({
+		product: Object.freeze({ name, appId, userDataName, ...(icon && { icon }) }),
+		extensions: Object.freeze(entries),
+		...(login && { login }),
+		...(update && { update }),
+		// 企业版缺省不加载用户插件的页面代码：页面里只剩随包扩展与内置代码，扩展的页面调用才不会被第三方代码冒用。
+		plugins: Object.freeze({
+			allowInstall: plugins.allowInstall !== false,
+			allowPageCode: plugins.allowPageCode === true,
+		}),
+		builtins: Object.freeze({ disabled: Object.freeze([...new Set(disabled)]) }),
+	});
+}
+
+/**
+ * 内置插件 id 与是否基础插件（插件源码里写着 basic: true，不能停用）。
+ * @param {string} directory ui/plugins 目录 @returns {Map<string, boolean>} id → 是否基础插件
+ */
+export function builtinPlugins(directory) {
+	return new Map(
+		readdirSync(directory, { withFileTypes: true })
+			.filter((entry) => entry.isDirectory())
+			.map(({ name }) => [name, /\bbasic:\s*true\b/.test(readFileSync(join(directory, name, "plugin.js"), "utf8"))]),
+	);
+}
+
+/**
+ * 启动时读取企业策略。没有 enterprise.json 是开源版，返回 undefined；有但不合格时抛错，调用方提示后退出
+ * （企业包不能在策略失效时以开源版身份运行）。
+ * @param {string | undefined} directory 放 enterprise.json 的目录（安装包的 resources）
+ * @param {{extensions: string | undefined, builtins: string}} paths 随包扩展目录与内置插件目录
+ * @returns {Readonly<object> | undefined} 策略
+ */
+export function readPolicy(directory, paths) {
+	if (!directory) return undefined;
+	const path = join(directory, policyFile);
+	let text;
+	try {
+		text = readFileSync(path, "utf8");
+	} catch (error) {
+		if (error.code === "ENOENT") return undefined;
+		throw new Error(`${path} 无法读取：${error.message}`);
+	}
+	let extensions = [];
+	try {
+		if (paths.extensions)
+			extensions = readdirSync(paths.extensions, { withFileTypes: true })
+				.filter((entry) => entry.isDirectory())
+				.map(({ name }) => name);
+	} catch (error) {
+		if (error.code !== "ENOENT") throw new Error(`${paths.extensions} 无法读取：${error.message}`);
+	}
+	try {
+		return parsePolicy(text, { extensions, builtins: builtinPlugins(paths.builtins), ignoreExtra: true });
+	} catch (error) {
+		throw new Error(`${path} 无效：${error.message}`);
+	}
+}

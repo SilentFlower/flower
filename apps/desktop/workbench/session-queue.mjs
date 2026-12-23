@@ -46,9 +46,21 @@ export function storedQueue(owner) {
  * @param {(id: string) => boolean} host.busy 会话是否有运行、排队、待批准或压缩中的任务
  * @param {(id: string, text: string) => void} host.notify 向界面发送错误提示
  * @param {(action: () => Promise<unknown>) => Promise<unknown>} host.serialize 与其他会话变更同序执行
+ * @param {() => boolean} [host.open] 能否派发（企业登录关卡开放）；不能时队首留着、不暂停，开放后由宿主逐个会话 schedule
  * @returns {object} 队列操作
  */
-export function createSessionQueue({ find, list, persist, submit, steer, running, busy, notify, serialize }) {
+export function createSessionQueue({
+	find,
+	list,
+	persist,
+	submit,
+	steer,
+	running,
+	busy,
+	notify,
+	serialize,
+	open = () => true,
+}) {
 	// 已交给运行时、尚未确认送达的插话，只在本次运行期间有效。
 	const steering = new Map();
 	// 界面正在行内编辑的消息（会话 ID → 消息 ID），编辑结束前不派发，避免把修改前的原文发出。
@@ -85,10 +97,13 @@ export function createSessionQueue({ find, list, persist, submit, steer, running
 	async function dispatch(id) {
 		const record = find(id);
 		const [next] = storedQueue(record);
-		if (!next || record.queuePaused || busy(id) || editing.get(id) === next.id) return;
+		// 关卡未开放时不派发也不改状态：靠提交失败来拦会把队列持久化成暂停，重新登录后永远停住。
+		if (!next || record.queuePaused || busy(id) || !open() || editing.get(id) === next.id) return;
 		try {
 			await submit(id, next);
 		} catch (error) {
+			// 提交途中关卡关上了（退出登录、身份到期）：只是暂缓，队列原样留着，重新开放后再派发。
+			if (!open()) return;
 			// 队首保留，暂停后由用户处理，避免反复失败。
 			await save(record, storedQueue(record), true).catch(() => {});
 			notify(id, `排队消息未能发送：${error?.message ?? "请稍后重试"}`);

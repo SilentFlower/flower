@@ -111,6 +111,47 @@ test("正式包绑定 Flower 稳定 Release，仅允许受信的 GitHub 附件�
 	assert.deepEqual(calls, [config.url.href, config.url.href, asset, new URL(manifest.download, config.url).href]);
 });
 
+test("企业频道：策略里的 https 清单要写明这个企业包，只跟随同源的 HTTPS 跳转；暂缓安装的回执保留企业标识，重启后照样核对", async (t) => {
+	const manifestUrl = "https://updates.example.com/office/flower-desktop-update.json";
+	const config = desktopUpdateChannel({ id: "enterprise", manifestUrl, appId: "example.office" });
+	assert.deepEqual([config.id, config.url.href, config.appId], ["enterprise", manifestUrl, "example.office"]);
+	for (const url of [
+		"http://updates.example.com/office/flower-desktop-update.json",
+		"https://user:secret@updates.example.com/office/flower-desktop-update.json",
+		"https://updates.example.com/office/feed.json",
+		"https://updates.example.com/office/flower-desktop-update.json?token=1",
+	])
+		assert.throws(() => desktopUpdateChannel({ id: "enterprise", manifestUrl: url, appId: "example.office" }), /频道/);
+	assert.throws(() => desktopUpdateChannel({ id: "enterprise", manifestUrl, appId: "" }), /频道/);
+	const mirror = "https://updates.example.com/mirror/flower-desktop-update.json";
+	const { launch, staged } = await host(t, config);
+	let body = { ...manifest, channel: "enterprise", enterprise: "other.office" };
+	let redirect;
+	const fetcher = async (url) => {
+		if (url.href === config.url.href) return redirect ? Response.redirect(redirect) : Response.json(body);
+		if (url.href === mirror) return Response.json(body);
+		assert.equal(url.href, new URL(manifest.download, config.url).href, "制品按清单地址解析，同源");
+		return new Response(archive);
+	};
+	const updater = launch({ fetcher });
+	assert.match((await updater.check()).error, /清单/, "别的企业包的清单不认");
+	body = { ...manifest, channel: "enterprise" };
+	assert.match((await updater.check()).error, /清单/, "没写企业标识的清单不认");
+	body = { ...manifest, channel: "enterprise", enterprise: "example.office" };
+	redirect = "https://cdn.example.net/office/flower-desktop-update.json";
+	assert.match((await updater.check()).error, /信任/, "跨源跳转不跟");
+	redirect = mirror;
+	assert.equal((await updater.check()).phase, "ready");
+	assert.deepEqual(staged, ["1.0.1"]);
+	await updater.schedule(true);
+	// 重启后从加密回执恢复：回执里带着企业标识，按同样的规则核对通过。
+	const reopened = launch({ fetcher });
+	await reopened.check();
+	assert.equal(reopened.state().phase, "ready");
+	assert.deepEqual(staged, ["1.0.1", "1.0.1"]);
+	assert.equal(reopened.wantsInstall(), true);
+});
+
 test("正式清单尚未发布显示中立状态，区分失联和制品缺失", async (t) => {
 	const config = desktopUpdateChannel();
 	const { launch } = await host(t, config);

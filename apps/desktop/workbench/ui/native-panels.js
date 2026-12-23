@@ -562,7 +562,7 @@
 				!document.hidden &&
 				!document.querySelector("dialog[open], :popover-open") &&
 				!surface.closest("[hidden]") &&
-				!document.getElementById("workbench")?.matches("[data-panel-dragging], [data-management]");
+				!document.getElementById("workbench")?.matches("[data-panel-dragging], [data-management], [data-gate]");
 			const rect = uncovered ? viewport.getBoundingClientRect() : null;
 			const next =
 				rect?.width > 2 && rect.height > 2 ? { x: rect.x, y: rect.y, width: rect.width, height: rect.height } : null;
@@ -591,7 +591,14 @@
 		if (workbench)
 			chrome.observe(workbench, {
 				attributes: true,
-				attributeFilter: ["data-panel-dragging", "data-panel-side", "data-panel", "data-sidebar", "data-narrow"],
+				attributeFilter: [
+					"data-panel-dragging",
+					"data-panel-side",
+					"data-panel",
+					"data-sidebar",
+					"data-narrow",
+					"data-gate",
+				],
 			});
 		// 深浅切换或换皮肤后终端随代码区换色；侧栏换边时浏览器视图尺寸不变只换位置，ResizeObserver 不会触发，这里补一次。
 		addEventListener("flower-theme", () => {

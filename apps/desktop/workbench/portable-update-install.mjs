@@ -43,7 +43,14 @@ function newerThan(version, installed) {
 }
 
 function validChannel(channel) {
-	return channel === "stable" || channel === "qa";
+	return channel === "stable" || channel === "qa" || channel === "enterprise";
+}
+
+/** 企业安装的应用标识：企业频道必须有，其余频道没有。@param {string} channel 频道 @param {unknown} appId 标识 @returns {boolean} 是否有效 */
+function validAppId(channel, appId) {
+	return channel === "enterprise"
+		? typeof appId === "string" && appId.length > 0 && appId.length <= 64
+		: appId === undefined;
 }
 
 function samePath(first, second) {
@@ -128,7 +135,7 @@ async function verifyExecutable(path) {
 	}
 }
 
-async function verifyIdentity(directory, version, channel) {
+async function verifyIdentity(directory, version, channel, appId) {
 	await directoryAt(directory);
 	await directoryAt(join(directory, "resources"));
 	const marker = JSON.parse(await readText(join(directory, buildMarker), 8192));
@@ -136,7 +143,9 @@ async function verifyIdentity(directory, version, channel) {
 		marker?.product !== product ||
 		marker.platform !== platform ||
 		marker.version !== version ||
-		marker.channel !== channel
+		marker.channel !== channel ||
+		// 企业包另核对应用标识：同一台机器上的别的企业包或开源版载荷不能顶替。
+		marker.enterprise?.appId !== appId
 	) {
 		throw new Error("更新包内的产品、版本、Windows 平台或频道与清单不符。");
 	}
@@ -145,8 +154,8 @@ async function verifyIdentity(directory, version, channel) {
 	await handle.close();
 }
 
-async function verifyCurrent({ root, version, channel }) {
-	if (!isAbsolute(root) || !validVersion(version) || !validChannel(channel)) {
+async function verifyCurrent({ root, version, channel, appId }) {
+	if (!isAbsolute(root) || !validVersion(version) || !validChannel(channel) || !validAppId(channel, appId)) {
 		throw new Error("Flower Desktop 便携安装信息无效。");
 	}
 	await directoryAt(root);
@@ -159,25 +168,32 @@ async function verifyCurrent({ root, version, channel }) {
 	) {
 		throw new Error("当前运行的 Flower Desktop 与便携启动指针不一致。");
 	}
-	await verifyIdentity(versionDirectory(root, version), version, channel);
+	await verifyIdentity(versionDirectory(root, version), version, channel, appId);
 }
 
 /**
  * 根据正在运行的真实可执行文件识别可自动更新的便携安装。
  * @param {string} executable 当前进程的可执行文件绝对路径
  * @param {string} version 包内应用版本
- * @param {"stable" | "qa"} channel 包内更新频道
- * @returns {Promise<{root: string, version: string, channel: string} | undefined>} 校验通过的便携安装
+ * @param {"stable" | "qa" | "enterprise"} channel 包内更新频道
+ * @param {string} [appId] 企业安装的应用标识（企业频道必填）
+ * @returns {Promise<{root: string, version: string, channel: string, appId?: string} | undefined>} 校验通过的便携安装
  */
-export async function findPortableInstallation(executable, version, channel) {
-	if (!validVersion(version) || !validChannel(channel) || typeof executable !== "string" || !isAbsolute(executable)) {
+export async function findPortableInstallation(executable, version, channel, appId) {
+	if (
+		!validVersion(version) ||
+		!validChannel(channel) ||
+		!validAppId(channel, appId) ||
+		typeof executable !== "string" ||
+		!isAbsolute(executable)
+	) {
 		return undefined;
 	}
 	const executablePath = resolve(executable);
 	const root = dirname(dirname(dirname(executablePath)));
 	if (!samePath(executablePath, join(versionDirectory(root, version), executableName))) return undefined;
 	try {
-		const installation = { root, version, channel };
+		const installation = { root, version, channel, ...(appId !== undefined && { appId }) };
 		await verifyCurrent(installation);
 		return installation;
 	} catch {
@@ -191,6 +207,7 @@ function checkCandidate(installation, candidate) {
 		!validVersion(candidate?.version) ||
 		!validChannel(candidate.channel) ||
 		candidate.channel !== installation.channel ||
+		candidate.enterprise !== installation.appId ||
 		!newerThan(candidate.version, installation.version) ||
 		typeof candidate.digest !== "string" ||
 		!digestPattern.test(candidate.digest) ||
@@ -434,7 +451,7 @@ export async function stagePortableVersion(installation, archivePath, candidate,
 		if (!reuse) temporary = await mkdtemp(join(dirname(destination), ".prepare-"));
 		const staged = temporary ?? destination;
 		const files = await stageFiles(zip, plan, staged, !reuse, signal);
-		await verifyIdentity(staged, candidate.version, candidate.channel);
+		await verifyIdentity(staged, candidate.version, candidate.channel, installation.appId);
 		if (!sameFile(before, await handle.stat({ bigint: true }))) throw new Error("更新包已变化，请重新检查。");
 		if ((await verifyTree(staged, plan, files, signal)) !== plan.size) throw new Error("已准备的更新缺少清单文件。");
 		await verifyCurrent(installation);
@@ -480,7 +497,7 @@ export async function startPortableUpdate(installation, candidate, { restart, us
 	}
 	await verifyCurrent(installation);
 	const target = versionDirectory(installation.root, candidate.version);
-	await verifyIdentity(target, candidate.version, candidate.channel);
+	await verifyIdentity(target, candidate.version, candidate.channel, installation.appId);
 	if ((await verifyTree(target, prepared.plan, prepared.files, AbortSignal.timeout(90000))) !== prepared.plan.size) {
 		throw new Error("已准备的更新缺少清单文件。");
 	}

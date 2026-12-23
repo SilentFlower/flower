@@ -31,8 +31,9 @@ const mcpStates = {
  * @param {string} info.logDirectory 日志目录
  * @param {{mode: string, url?: string}} info.proxy 代理设置
  * @param {{auto: boolean, threshold: number}} [info.compaction] 自动压缩设置
- * @param {object[]} info.services 模型服务（publicService 的结果，active 标记当前服务）
- * @param {object[]} info.mcp MCP 服务（管理器 list 的结果）
+ * @param {object[]} [info.services] 模型服务（publicService 的结果，active 标记当前服务）；工作台没初始化时没有
+ * @param {object[]} [info.mcp] MCP 服务（管理器 list 的结果）；工作台没初始化时没有
+ * @param {string} [info.startup] 工作台没初始化时停在哪一步（企业阻断页、登录关卡）
  * @param {string} [home] 用户主目录，替换为 ~
  * @returns {string} 多行诊断信息
  */
@@ -58,6 +59,10 @@ export function diagnosticText(info, home) {
 	];
 	if (info.compaction)
 		lines.push(`自动压缩：${info.compaction.auto ? `开启，上下文达到 ${info.compaction.threshold}% 时触发` : "关闭"}`);
+	if (info.startup) {
+		lines.push(`工作台尚未初始化：${info.startup}`, "（模型服务与 MCP 服务尚未读取）");
+		return redact(lines.join("\n"), home);
+	}
 	lines.push("", "模型服务：");
 	if (!info.services.length) lines.push("- 未配置");
 	for (const service of info.services) {

@@ -1,6 +1,6 @@
 /**
- * 替换类视图：插件可替换首页建议区（home）、新对话的标识区（empty）、侧栏会话行的内容（session-row）
- * 与助手消息头的署名（message-header）。外层元素、事件与标记由内核保留，插件的 render(data) 拿到与内置实现相同的数据，
+ * 替换类视图：插件可替换首页建议区（home）、新对话的标识区（empty）、侧栏会话行的内容（session-row）、
+ * 助手消息头的署名（message-header），以及企业版关卡里的登录界面（login，只收策略指定的登录扩展）。外层元素、事件与标记由内核保留，插件的 render(data) 拿到与内置实现相同的数据，
  * 返回内容元素；同一视图后登记的生效，注销或渲染出错时露出下面一层，全部注销时恢复内置内容。
  * 首页与标识区是页面上的单个视图位，数据由拥有它的模块经 refresh 交来；会话行与消息头是逐项的视图，
  * 由生成它们的模块在内容或 version 变化时调用 fill，登记变化时经 watch 通知它们重画。
@@ -13,6 +13,8 @@
 			["home", "home-suggestions", { connected: true }],
 			// 新对话的标识区：内置内容是页面里的头像与字标、伙伴介绍和自定义标题。
 			["empty", "empty", { partner: null, title: "" }],
+			// 企业版登录界面（ui/kernel/gate.js 的遮罩里）：内置内容是「没有提供登录界面」的说明。
+			["login", "gate-login", { product: "" }],
 		].map(([name, id, data]) => [name, { container: document.getElementById(id), data, key: "", layers: [] }]),
 	);
 	const items = new Map(
@@ -112,13 +114,16 @@
 	window.flowerPlugins.registry("views", {
 		/**
 		 * 替换一个视图的内容。
-		 * @param {{view: "home" | "empty" | "session-row" | "message-header", render: (data: object) => Element}} item 视图与渲染函数
+		 * @param {{view: "home" | "empty" | "session-row" | "message-header" | "login", render: (data: object) => Element}} item 视图与渲染函数
 		 * @param {{id: string}} plugin 登记的插件
 		 * @returns {{dispose: () => void}} 注销
 		 */
 		replace({ view, render }, plugin) {
 			const target = slots.get(view) ?? items.get(view);
 			if (!target) throw new Error(`没有可替换的视图「${view}」`);
+			// 登录界面收集的是员工的账号：只让企业策略指定的登录扩展提供，别的插件不能冒充。
+			if (view === "login" && plugin.id !== window.flower?.policy?.login)
+				throw new Error("只有企业策略指定的登录扩展能替换登录界面");
 			if (typeof render !== "function") throw new Error("替换视图要提供 render");
 			const layer = { plugin: plugin.id, render };
 			target.layers.push(layer);

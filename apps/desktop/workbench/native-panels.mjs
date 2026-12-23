@@ -1334,6 +1334,14 @@ export function createNativePanelHost({
 			if (!target) throw new Error("请提供 HTTP 或 HTTPS 网页地址。");
 			return loadPage(record, target);
 		},
+		/**
+		 * 隐藏全部网页（企业登录关卡关上时：原生视图盖在页面之上，页面的遮罩挡不住）。网页与终端都留着，
+		 * 页面回到开放后重新报位置再显示。@returns {void}
+		 */
+		hide() {
+			bounds = undefined;
+			applyAll();
+		},
 		/** 切换会话：结束终端，网页保留在后台。@returns {void} */
 		switchSession() {
 			finishTerminal();

@@ -85,7 +85,9 @@ window.flowerPlugins.define({
 				const install = button("安装插件…", () => void installPackage("choose"), "primary");
 				install.id = "plugins-install";
 				install.prepend(icon("plus"));
-				actions.append(develop, install);
+				// 企业策略不允许员工装插件：没有安装与开发模式，写明原因。
+				if (!ctx.plugins.allowInstall()) actions.append(element("p", "settings-row-hint", "企业策略不允许安装插件。"));
+				else actions.append(develop, install);
 				heading.append(intro, actions);
 				const builtin = group("内置");
 				const installed = group("已安装");
@@ -143,9 +145,11 @@ window.flowerPlugins.define({
 							? "随安装包提供，不能停用或卸载。"
 							: plugin.basic
 								? "基础功能，不能停用。"
-								: plugin.external
-									? `${plugin.external.dev ? "开发中" : "未验证"} · ${state}`
-									: state;
+								: plugin.locked
+									? "企业策略停用，不能启用。"
+									: plugin.external
+										? `${plugin.external.dev ? "开发中" : "未验证"} · ${state}`
+										: state;
 					const halted = plugin.enabled && stopped.get(plugin.id);
 					const note = element(
 						"span",
@@ -156,7 +160,7 @@ window.flowerPlugins.define({
 					label.append(name, note);
 					const control = element("div", "settings-row-control");
 					const swap = toggle(`启用「${plugin.name}」`, plugin.enabled);
-					swap.disabled = plugin.basic || Boolean(plugin.loading);
+					swap.disabled = plugin.basic || plugin.locked || Boolean(plugin.loading);
 					swap.addEventListener("change", async () => {
 						const wanted = swap.getAttribute("aria-checked") === "true";
 						swap.disabled = true;

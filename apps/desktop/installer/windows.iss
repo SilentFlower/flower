@@ -1,10 +1,27 @@
-﻿[Setup]
-AppId=com.silentflower.flower-desktop
-AppName=Flower Desktop
+﻿; 产品身份可由 build-windows.ps1 按企业载荷的 resources/enterprise.json 覆盖（企业包与开源版并存：安装器 AppId、
+; 产品名、安装目录、快捷方式与 AppUserModelID 各自独立）。可执行文件名与便携安装标记不随企业变，[Code] 里按原名认。
+#ifndef AppId
+  #define AppId "com.silentflower.flower-desktop"
+#endif
+#ifndef AppName
+  #define AppName "Flower Desktop"
+#endif
+#ifndef AppUserModelId
+  #define AppUserModelId "Flower.Desktop.Open"
+#endif
+#ifndef DirName
+  #define DirName "Flower Desktop"
+#endif
+#ifndef SetupIcon
+  #define SetupIcon "artwork\flower.ico"
+#endif
+[Setup]
+AppId={#AppId}
+AppName={#AppName}
 AppVersion={#Version}
 AppPublisher=SilentFlower
 AppPublisherURL=https://github.com/SilentFlower/flower
-DefaultDirName={userpf}\Flower Desktop
+DefaultDirName={userpf}\{#DirName}
 DisableWelcomePage=no
 DisableDirPage=no
 DirExistsWarning=no
@@ -17,7 +34,7 @@ ArchitecturesInstallIn64BitMode=x64compatible
 OutputDir={#OutDir}
 OutputBaseFilename=Flower-Desktop-{#Version}-win32-x64-setup
 UninstallDisplayIcon={app}\Flower Desktop.exe
-SetupIconFile=artwork\flower.ico
+SetupIconFile={#SetupIcon}
 WizardImageFile=artwork\wizard-cover.png
 WizardSmallImageFile=artwork\wizard-mark.png
 WizardImageBackColor=#382B40
@@ -49,46 +66,48 @@ chinesesimplified.ButtonInstall=开始安装
 chinesesimplified.ButtonFinish=完成
 english.ButtonBack=Back
 english.ButtonNext=Continue
-english.WelcomeLabel1=Install Flower Desktop
-chinesesimplified.WelcomeLabel1=安装 Flower Desktop
+english.WelcomeLabel1=Install {#AppName}
+chinesesimplified.WelcomeLabel1=安装 {#AppName}
 english.WelcomeLabel2=Set up your desktop workspace. Choose where to install Flower and how to open it.
 chinesesimplified.WelcomeLabel2=选择安装位置和启动方式，开始使用你的桌面工作台。
 english.WizardSelectDir=Installation folder
 chinesesimplified.WizardSelectDir=安装位置
-english.SelectDirDesc=Choose where Flower Desktop will be installed.
+english.SelectDirDesc=Choose where {#AppName} will be installed.
 chinesesimplified.SelectDirDesc=选择用来存放程序和后续更新的文件夹。
 english.SelectDirLabel3=Folder
 chinesesimplified.SelectDirLabel3=安装文件夹
 english.WizardSelectTasks=Installation options
 chinesesimplified.WizardSelectTasks=安装选项
-english.SelectTasksDesc=Flower Desktop is always available in the Start menu.
-chinesesimplified.SelectTasksDesc=安装后可以从 Windows 开始菜单打开 Flower Desktop。
+english.SelectTasksDesc={#AppName} is always available in the Start menu.
+chinesesimplified.SelectTasksDesc=安装后可以从 Windows 开始菜单打开 {#AppName}。
 english.SelectTasksLabel2=Installation folder
 chinesesimplified.SelectTasksLabel2=安装文件夹
-english.WizardInstalling=Installing Flower Desktop
+english.WizardInstalling=Installing {#AppName}
 chinesesimplified.WizardInstalling=正在安装
 english.InstallingLabel=Copying application files and setting up shortcuts.
 chinesesimplified.InstallingLabel=正在写入程序文件并设置快捷方式。
-english.FinishedHeadingLabel=Flower Desktop is ready
+english.FinishedHeadingLabel={#AppName} is ready
 chinesesimplified.FinishedHeadingLabel=安装完成
-english.FinishedLabel=You can now open Flower Desktop from the Start menu.
-chinesesimplified.FinishedLabel=你可以立即启动 Flower Desktop，也可以稍后从开始菜单打开。
-english.FinishedLabelNoIcons=Flower Desktop is installed.
-chinesesimplified.FinishedLabelNoIcons=Flower Desktop 已安装。
+english.FinishedLabel=You can now open {#AppName} from the Start menu.
+chinesesimplified.FinishedLabel=你可以立即启动 {#AppName}，也可以稍后从开始菜单打开。
+english.FinishedLabelNoIcons={#AppName} is installed.
+chinesesimplified.FinishedLabelNoIcons={#AppName} 已安装。
 
 [CustomMessages]
 english.BrowseFolder=Browse…
 chinesesimplified.BrowseFolder=浏览…
 english.DriveRoot=Choose a dedicated folder inside this drive.
 chinesesimplified.DriveRoot=请在磁盘中选择一个专用文件夹。
-english.FolderInUse=This folder already contains other files. Choose an empty folder or an existing Flower Desktop installation.
-chinesesimplified.FolderInUse=此目录已有其他文件，请选择空文件夹或原有的 Flower Desktop 安装目录。
+english.FolderInUse=This folder already contains other files. Choose an empty folder or an existing {#AppName} installation.
+chinesesimplified.FolderInUse=此目录已有其他文件，请选择空文件夹或原有的 {#AppName} 安装目录。
 english.InvalidFolder=Choose a writable folder without a directory junction or symbolic link.
 chinesesimplified.InvalidFolder=请选择可写入的普通文件夹。此路径包含目录联接或符号链接。
 english.InvalidVersion=The existing installation version could not be verified.
-chinesesimplified.InvalidVersion=无法确认原有 Flower Desktop 安装的版本。
-english.NewerVersion=A newer Flower Desktop version is already installed here.
-chinesesimplified.NewerVersion=此目录已经安装了更新的 Flower Desktop。
+chinesesimplified.InvalidVersion=无法确认原有 {#AppName} 安装的版本。
+english.NewerVersion=A newer {#AppName} version is already installed here.
+chinesesimplified.NewerVersion=此目录已经安装了更新的 {#AppName}。
+english.OtherProduct=This folder holds a different product. Choose another folder.
+chinesesimplified.OtherProduct=此目录装的是另一个产品，请换一个文件夹。
 english.DesktopTask=Create a desktop shortcut
 chinesesimplified.DesktopTask=创建桌面快捷方式
 
@@ -104,11 +123,11 @@ Source: "{#Payload}\使用说明.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Payload}\current.txt"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
-Name: "{userdesktop}\Flower Desktop"; Filename: "{app}\Flower Desktop.exe"; AppUserModelID: "Flower.Desktop.Open"; IconFilename: "{app}\Flower Desktop.exe"; Tasks: desktopicon
-Name: "{userprograms}\Flower Desktop"; Filename: "{app}\Flower Desktop.exe"; AppUserModelID: "Flower.Desktop.Open"; IconFilename: "{app}\Flower Desktop.exe"
+Name: "{userdesktop}\{#AppName}"; Filename: "{app}\Flower Desktop.exe"; AppUserModelID: "{#AppUserModelId}"; IconFilename: "{app}\Flower Desktop.exe"; Tasks: desktopicon
+Name: "{userprograms}\{#AppName}"; Filename: "{app}\Flower Desktop.exe"; AppUserModelID: "{#AppUserModelId}"; IconFilename: "{app}\Flower Desktop.exe"
 
 [Run]
-Filename: "{app}\Flower Desktop.exe"; Description: "{cm:LaunchProgram,Flower Desktop}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\Flower Desktop.exe"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags: nowait postinstall skipifsilent
 
 [UninstallDelete]
 ; 只清除程序生成的指针文件，版本目录按安装身份单独处理。
@@ -159,7 +178,7 @@ end;
 { 新目录、空目录和经过核验的原安装目录均可用于安装。 }
 function DirectoryIssue(const Root: String): String;
 var
-  Marker, Current: AnsiString;
+  Marker, Current, Build: AnsiString;
   ExistingVersion, InstallingVersion: Int64;
 begin
   if AddBackslash(Root) = AddBackslash(ExtractFileDrive(Root)) then begin
@@ -185,6 +204,16 @@ begin
      not StrToVersion('{#Version}', InstallingVersion) or
      not FileExists(AddBackslash(Root) + 'Flower Desktop.exe') then begin
     Result := CustomMessage('InvalidVersion');
+    Exit;
+  end;
+  { 同一目录只装同一个产品：开源版与企业包、不同企业包的版本标记不同，不能互相覆盖。 }
+  if not LoadStringFromFile(AddBackslash(Root) + 'versions\' + Trim(String(Current)) + '\flower-desktop-build.json', Build) or
+#ifdef Enterprise
+     (Pos('"appId":"{#AppId}"', String(Build)) = 0) then begin
+#else
+     (Pos('"channel":"enterprise"', String(Build)) > 0) then begin
+#endif
+    Result := CustomMessage('OtherProduct');
     Exit;
   end;
   if ComparePackedVersion(ExistingVersion, InstallingVersion) > 0 then
@@ -337,7 +366,7 @@ var
   Shell, Folder, Shortcut: Variant;
 begin
   if (CurStep <> ssPostInstall) or WizardIsTaskSelected('desktopicon') then Exit;
-  Link := ExpandConstant('{userdesktop}\Flower Desktop.lnk');
+  Link := ExpandConstant('{userdesktop}\{#AppName}.lnk');
   if not FileExists(Link) then Exit;
   try
     { 通过 Unicode Shell 属性读取目标，英文 Windows 也能处理中文路径。 }

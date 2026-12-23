@@ -17,12 +17,25 @@ const product = "Flower Desktop";
 const platform = "win32-x64";
 const networkError = "暂时无法连接更新频道。可继续使用当前版本，稍后重试。";
 
-/** 从包内配置确定更新频道。正式包使用固定的 GitHub Release。
- * @param config 构建写入应用包内的配置
- * @returns 频道和固定清单地址
+/** 从包内配置确定更新频道。正式包使用固定的 GitHub Release；企业包用策略里的 https 清单地址（只认同源制品与跳转）。
+ * @param config 构建写入应用包内的配置，或企业策略给出的 { id: "enterprise", manifestUrl, appId }
+ * @returns 频道和固定清单地址（企业频道另带应用标识，清单与更新包都要对得上）
  */
 export function desktopUpdateChannel(config = { id: "stable" }) {
 	if (config?.id === "stable") return { id: "stable", url: new URL(manifestName, releaseRoot) };
+	if (config?.id === "enterprise" && typeof config.manifestUrl === "string" && typeof config.appId === "string") {
+		const url = URL.parse(config.manifestUrl);
+		if (
+			url?.protocol === "https:" &&
+			url.pathname.endsWith(`/${manifestName}`) &&
+			!url.username &&
+			!url.password &&
+			!url.search &&
+			!url.hash &&
+			config.appId
+		)
+			return { id: "enterprise", url, appId: config.appId };
+	}
 	if (config?.id === "qa" && typeof config.manifestUrl === "string") {
 		const url = URL.parse(config.manifestUrl);
 		if (
@@ -105,6 +118,8 @@ function candidateOf(config, manifest) {
 		manifest?.product !== product ||
 		manifest.platform !== platform ||
 		manifest.channel !== config.id ||
+		// 企业频道的清单要写明是哪个企业包：同一更新服务上别的企业包或开源版的清单不认。
+		(config.id === "enterprise" && manifest.enterprise !== config.appId) ||
 		typeof version !== "string" ||
 		version !== version.trim() ||
 		!versionPattern.test(version) ||
@@ -120,6 +135,7 @@ function candidateOf(config, manifest) {
 	return {
 		version,
 		channel: config.id,
+		...(config.id === "enterprise" && { enterprise: config.appId }),
 		download: manifest.download,
 		digest: manifest.sha256,
 		size: manifest.size,
@@ -145,26 +161,31 @@ async function releaseFetch(config, requested, signal, fetcher, range) {
 		if (response.status >= 300 && response.status < 400 && response.headers.has("location")) {
 			const next = URL.parse(response.headers.get("location"), url);
 			await response.body?.cancel().catch(() => {});
-			// 清单和版本化制品名称由应用指定。只接受 GitHub 发行附件的 HTTPS 跳转。
-			if (
-				config.id !== "stable" ||
-				!next ||
-				next.protocol !== "https:" ||
-				next.username ||
-				next.password ||
-				next.port ||
-				next.hash ||
-				!assetHosts.has(next.hostname) ||
-				!next.pathname.startsWith("/github-production-release-asset")
-			)
-				throw new Error("更新地址跳转到了未经信任的来源。");
+			// 清单和版本化制品名称由应用指定。正式频道只接受 GitHub 发行附件的 HTTPS 跳转，企业频道只接受同源的 HTTPS 跳转。
+			const trusted =
+				config.id === "stable"
+					? next &&
+						next.protocol === "https:" &&
+						!next.username &&
+						!next.password &&
+						!next.port &&
+						!next.hash &&
+						assetHosts.has(next.hostname) &&
+						next.pathname.startsWith("/github-production-release-asset")
+					: config.id === "enterprise" &&
+						next?.origin === config.url.origin &&
+						!next.username &&
+						!next.password &&
+						!next.hash;
+			if (!trusted) throw new Error("更新地址跳转到了未经信任的来源。");
 			url = next;
 			continue;
 		}
 		if ((response.ok && response.body) || (range && response.status === 416)) return response;
 		await response.body?.cancel().catch(() => {});
 		if (response.status === 404) {
-			if (config.id === "stable" && url.href === config.url.href) return undefined;
+			// 清单还没发布：正式频道与企业频道都按「暂无更新」处理。
+			if (config.id !== "qa" && url.href === config.url.href) return undefined;
 			throw new Error(
 				requested.href === config.url.href ? "更新清单暂时不可用，请稍后重试。" : "更新制品暂时不可用，请稍后重试。",
 			);
@@ -369,6 +390,7 @@ export function createDesktopUpdater({
 						version: candidate.version,
 						download: candidate.download,
 						channel: candidate.channel,
+						...(candidate.enterprise && { enterprise: candidate.enterprise }),
 						sha256: candidate.digest,
 						size: candidate.size,
 						notes: candidate.notes,
@@ -383,7 +405,7 @@ export function createDesktopUpdater({
 	const init = available
 		? (async () => {
 				try {
-					installation = await findInstallation(executable, version, config.id);
+					installation = await findInstallation(executable, version, config.id, config.appId);
 					if (!installation) return publish("unavailable");
 					await mkdir(folder, { recursive: true, mode: 0o700 });
 					if (!(await lstat(folder)).isDirectory()) throw new Error("本机更新缓存目录位置已变化。");

@@ -49,13 +49,19 @@ import {
 	summarizeBackground,
 	summarizeSubagents,
 } from "./background-tasks.mjs";
-import { brand } from "./brand.mjs";
+import { brand, useProductName } from "./brand.mjs";
 import { browserActions, createBrowserAgent } from "./browser-agent.mjs";
 import { contextMenuItems, pluginMenuItems, replyMenuItems, revealLabel } from "./context-menu.mjs";
 import { conversationHtml, conversationMarkdown, exportSelectedSegments, exportTurns } from "./conversation-export.mjs";
-import { bundledUpdateChannel, createDesktopUpdater, electronReleaseFetch } from "./desktop-update.mjs";
+import {
+	bundledUpdateChannel,
+	createDesktopUpdater,
+	desktopUpdateChannel,
+	electronReleaseFetch,
+} from "./desktop-update.mjs";
 import { bundledMacUpdateChannel, createMacDesktopUpdater } from "./desktop-update-macos.mjs";
 import { diagnosticBundle, diagnosticText } from "./diagnostics.mjs";
+import { readPolicy } from "./enterprise-policy.mjs";
 import { createExtensionHost } from "./extension-host.mjs";
 import { acceptedFirst, finishFirstIntent, recoverFirstSessions, saveFirstIntent } from "./first-session.mjs";
 import { listAvailableModels, openModelStream } from "./gateway.mjs";
@@ -63,6 +69,7 @@ import { createGoalDriver, restoredGoal, storedGoalDraft } from "./goal-mode.mjs
 import { createGroupChat } from "./group-chat.mjs";
 import { finalReply, judgeInput, judgePrompt, parseJudgement } from "./group-turns.mjs";
 import { createLocalExtensions, readLocalExtensionPackage } from "./local-extensions.mjs";
+import { createLoginGate, openGate } from "./login-gate.mjs";
 import { createMcpManager } from "./mcp.mjs";
 import { createMemory, modelRef, redact } from "./memory.mjs";
 import {
@@ -289,6 +296,7 @@ function titlebarOverlay(symbol) {
 // 窗口外观和侧栏扩展只改变当前窗口，不依赖本机资料加载完成。
 // 插件列表与加载标记只读插件目录，页面激活内置插件后马上就要，也不等本机资料。
 // 插件菜单的目标种类与条目、托盘条目只改主进程内存：内置插件在 DOMContentLoaded 之前就登记，那时本机资料还没开始加载。
+// 企业关卡（阻断页与登录）期间工作台还没初始化：关卡状态、必装扩展上报与重试、退出登录、导出诊断与退出都不能等初始化。
 const immediateHandlers = new Set([
 	"state",
 	"window-theme",
@@ -300,6 +308,15 @@ const immediateHandlers = new Set([
 	"plugin-menu-kinds",
 	"plugin-menu-items",
 	"plugin-tray",
+	"gate",
+	"extensions-ready",
+	"extensions-retry",
+	"gate-sign-out",
+	"export-diagnostics",
+	"app-quit",
+	// 页面工具的描述与结果只进主进程内存：随包扩展在登录前就登记工具，登录期间交回的结果也要收下（运行照常收尾）。
+	"plugin-tools",
+	"plugin-tool-result",
 ]);
 
 /** 启动使用独立本机资料目录的桌面工作台。
@@ -308,17 +325,43 @@ const immediateHandlers = new Set([
 export function launchWorkbench() {
 	const macOS = process.platform === "darwin";
 	const packagedWindows = process.platform === "win32" && app.isPackaged;
-	const windowsAppId = "Flower.Desktop.Open";
-	const updateChannel = macOS ? bundledMacUpdateChannel(process.arch) : bundledUpdateChannel();
+	// 随安装包提供的扩展（受信扩展）：安装包在 resources/extensions，开发与测试经 FLOWER_EXTENSIONS_DIR 指定（打包后忽略）。
+	// 主进程部分在 ready 时激活；页面部分与用户插件一样经插件协议加载。
+	const bundledDirectory = app.isPackaged
+		? join(process.resourcesPath, "extensions")
+		: process.env.FLOWER_EXTENSIONS_DIR || undefined;
+	// 企业策略（resources/enterprise.json；开发与测试经 FLOWER_ENTERPRISE_DIR，打包后忽略）：产品名、应用标识、资料目录、
+	// 更新地址与插件限制。没有这个文件是开源版；有但不合格时提示后退出，企业包不能以开源版身份运行。
+	let enterprise;
+	try {
+		enterprise = readPolicy(app.isPackaged ? process.resourcesPath : process.env.FLOWER_ENTERPRISE_DIR, {
+			extensions: bundledDirectory,
+			builtins: fileURLToPath(new URL("./ui/plugins/", import.meta.url)),
+		});
+	} catch (error) {
+		dialog.showErrorBox(brand.product, error.message);
+		app.exit(1);
+		return;
+	}
+	if (enterprise) useProductName(enterprise.product.name);
+	// Windows 通知、任务栏分组与固定按应用标识归属，标识不得含空格；企业包用自己的标识，与开源版各自独立。
+	const windowsAppId = enterprise?.product.appId ?? "Flower.Desktop.Open";
+	// 企业版的更新只来自策略里的地址（不读包内频道文件），没有地址时不检查更新、由管理员发布。
+	const updateChannel = enterprise
+		? enterprise.update &&
+			desktopUpdateChannel({ id: "enterprise", manifestUrl: enterprise.update.manifestUrl, appId: windowsAppId })
+		: macOS
+			? bundledMacUpdateChannel(process.arch)
+			: bundledUpdateChannel();
 	if (!app.commandLine.hasSwitch("user-data-dir")) {
 		const profile = join(
 			app.getPath("appData"),
-			updateChannel?.id === "qa" ? "Flower Desktop Update QA" : "Flower Desktop Open",
+			enterprise?.product.userDataName ??
+				(updateChannel?.id === "qa" ? "Flower Desktop Update QA" : "Flower Desktop Open"),
 		);
 		mkdirSync(profile, { recursive: true });
 		app.setPath("userData", profile);
 	}
-	// Windows 通知按应用标识归属，标识不得含空格。
 	if (process.platform === "win32") app.setAppUserModelId(windowsAppId);
 	// WSL 助手：Main 与 worker 各用一个。安装包里在 resources/wsl，开发环境由 npm run build:wsl-helper 编译到 wsl-helper/bin。
 	const wslHelper =
@@ -344,6 +387,7 @@ export function launchWorkbench() {
 	const plugins = createPluginStore({
 		directory,
 		builtins: readdirSync(fileURLToPath(new URL("./ui/plugins/", import.meta.url))),
+		allowInstall: enterprise?.plugins.allowInstall ?? true,
 		log,
 		// 开发中的插件文件变了：页面用新的地址标识重载它。
 		onChange: (plugin) => {
@@ -352,12 +396,18 @@ export function launchWorkbench() {
 		},
 	});
 	let pluginStartup = { safe: false, notices: [] };
-	// 随安装包提供的扩展（受信扩展）：安装包在 resources/extensions，开发与测试经 FLOWER_EXTENSIONS_DIR 指定（打包后忽略）。
-	// 主进程部分在 ready 时激活；页面部分与用户插件一样经插件协议加载。
-	const bundledDirectory = app.isPackaged
-		? join(process.resourcesPath, "extensions")
-		: process.env.FLOWER_EXTENSIONS_DIR || undefined;
 	let extensionHost;
+	// 企业登录关卡：策略要求登录时由登录扩展决定工作台何时开放；开源版与不要求登录的企业版一直开放。
+	const gate = enterprise?.login ? createLoginGate({ log, onChange: loginChanged }) : openGate;
+	let loginWasOpen = gate.isOpen();
+	// 必装扩展：主进程部分看扩展宿主的激活结果，页面部分看当前页面加载报来的结果（加载序号在 preload 取策略时发放，
+	// 重新加载后旧页面迟到的上报作废）。三者（主进程、页面、登录）都好了才开始初始化。
+	const requiredExtensions = enterprise?.extensions.filter(({ required }) => required).map(({ id }) => id) ?? [];
+	let bundledEntries = [];
+	let extensionsSettled = false;
+	let pageLoads = 0;
+	let pageReport;
+	let pageReady = false;
 	// 窗口外框需在创建窗口前同步读取，workbench.json 在页面加载后才读取，因此单独保存。
 	const windowStatePath = join(directory, "window-state.json");
 	// 窗口底色同理：页面算出的皮肤底色记在这里，下次创建窗口时直接用，首帧前不闪内置底色。
@@ -419,7 +469,7 @@ export function launchWorkbench() {
 	const automation = createAutomation({
 		path: join(directory, "automation.json"),
 		workspace: automationWorkspace,
-		available: () => initialized && Boolean(model) && !exiting && !updateRestarting,
+		available: () => initialized && gate.isOpen() && Boolean(model) && !exiting && !updateRestarting,
 		launch: launchAutomation,
 		abort: abortAutomation,
 		recover: recoverAutomation,
@@ -445,14 +495,16 @@ export function launchWorkbench() {
 	const partners = createPartners(directory, { log });
 	// 伙伴笔记每天整理一次，与摘要一样在后台串行进行，不计入关窗确认与更新等待。
 	const tidies = createSummaryQueue({
-		available: () => initialized && Boolean(model) && !exiting && !updateRestarting && memory.settings().enabled,
+		available: () =>
+			initialized && gate.isOpen() && Boolean(model) && !exiting && !updateRestarting && memory.settings().enabled,
 		run: tidyPartner,
 		log,
 	});
 	let tidyTimer;
 	// 会话摘要在后台串行整理，不计入关窗确认与更新等待。
 	const summaries = createSummaryQueue({
-		available: () => initialized && Boolean(model) && !exiting && !updateRestarting && memory.settings().enabled,
+		available: () =>
+			initialized && gate.isOpen() && Boolean(model) && !exiting && !updateRestarting && memory.settings().enabled,
 		run: summarizeSession,
 		log,
 	});
@@ -721,7 +773,7 @@ export function launchWorkbench() {
 			const runtime = await prepare();
 			await runtime.call("register", laneRegistration(lane, frame));
 			// 负责人拟分工按计划消息只读运行，worker 据 group.division 换用「提交分工」工具与分工说明。
-			return runtime.call("submit", {
+			return submitRun(runtime, {
 				session: lane,
 				input,
 				...(division && { plan: true }),
@@ -808,6 +860,7 @@ export function launchWorkbench() {
 		busy: sessionBusy,
 		notify: (id, text) => send({ kind: "notice", session: id, tone: "error", text }),
 		serialize: serializeTaskChange,
+		open: () => gate.isOpen(),
 	});
 	// 目标模式：目标随会话保存，会话空闲时由驱动提交下一轮。
 	const goals = createGoalDriver({
@@ -816,12 +869,21 @@ export function launchWorkbench() {
 		persist: record,
 		submit: submitRequest,
 		// 待批准与提问都在运行中的请求里，会话忙即在等；排队消息先发，续轮排在它们之后。
+		// 登录关卡未开放时不算空闲：不提交也不暂停目标，重新登录后逐个会话再判断。
 		idle(id) {
 			const owner = workbench.sessions.find((entry) => entry.id === id);
-			return Boolean(owner) && !sessionBusy(id) && !subagentsBusy(id) && !storedQueue(owner).length && !owner.queuePaused;
+			return (
+				gate.isOpen() &&
+				Boolean(owner) &&
+				!sessionBusy(id) &&
+				!subagentsBusy(id) &&
+				!storedQueue(owner).length &&
+				!owner.queuePaused
+			);
 		},
 		notify: (id, status, text) => noticeTerminal(id, { status }, { status, text }),
 		announce,
+		open: () => gate.isOpen(),
 	});
 
 	function catalogFor(service) {
@@ -914,7 +976,9 @@ export function launchWorkbench() {
 		const state = desktopUpdater?.state() ?? {
 			phase: "unavailable",
 			currentVersion: app.getVersion(),
-			channel: updateChannel?.id ?? "stable",
+			channel: updateChannel?.id ?? (enterprise ? "enterprise" : "stable"),
+			// 企业版没有配置更新地址：新版本由管理员发布，更新页如实说明。
+			...(enterprise && !updateChannel && { managed: true }),
 			...(macOS && { installPolicy: "on-exit" }),
 			scheduled: false,
 			canRestart: false,
@@ -1289,6 +1353,89 @@ export function launchWorkbench() {
 
 	function announce() {
 		send({ kind: "state", state: state() });
+	}
+
+	/**
+	 * 必装扩展的情况：主进程部分激活完、当前页面加载报来结果之前算等待中；有失败时列出名称与原因。
+	 * @returns {{pending: boolean, problems: {name: string, reason: string}[]}} 是否还在等与失败项
+	 */
+	function requiredState() {
+		if (!requiredExtensions.length) return { pending: false, problems: [] };
+		if (!extensionsSettled) return { pending: true, problems: [] };
+		let pending = false;
+		const problems = [];
+		for (const id of requiredExtensions) {
+			const entry = bundledEntries.find((item) => item.id === id);
+			const name = entry?.manifest?.name ?? entry?.name ?? id;
+			const failure = entry?.manifest?.main && extensionHost?.failure(id);
+			let reason = !entry ? "安装包里没有这个扩展" : (entry.error ?? (failure && `主进程部分：${failure}`));
+			if (!reason && entry.manifest?.renderer) {
+				if (pageReport?.load !== pageLoads) pending = true;
+				else if (!pageReport.results.has(id)) reason = "页面部分没有加载";
+				else if (pageReport.results.get(id)) reason = `页面部分：${pageReport.results.get(id)}`;
+			}
+			if (reason) problems.push({ name, reason });
+		}
+		return { pending, problems };
+	}
+
+	/**
+	 * 页面看到的关卡：必装扩展失败时阻断，还在加载时等待，之后是登录关卡的状态（开源版一直开放）。
+	 * @returns {{state: "blocked" | "loading" | "checking" | "locked" | "open", problems?: object[], user?: object}} 关卡
+	 */
+	function gateView() {
+		const { pending, problems } = requiredState();
+		if (problems.length) return { state: "blocked", problems };
+		if (pending) return { state: "loading" };
+		return gate.view();
+	}
+
+	/** 关卡变了：关上时先藏起原生网页（遮罩挡不住），再通知页面，条件齐了开始初始化。 */
+	function pushGate() {
+		const view = gateView();
+		if (view.state !== "open") nativePanels.hide();
+		send({ kind: "gate", gate: view });
+		maybeInitialize();
+	}
+
+	/** 登录状态变了；重新开放时逐个会话补派排队消息与目标续轮（关上期间它们只是没派发，状态没改）。 */
+	function loginChanged() {
+		const open = gate.isOpen();
+		if (open && !loginWasOpen && initialized)
+			for (const { id } of workbench.sessions) {
+				queue.schedule(id);
+				settleGoal(id);
+			}
+		loginWasOpen = open;
+		pushGate();
+	}
+
+	/**
+	 * 扩展的主进程部分激活结束（含重试）：登录扩展的主进程部分好了就开始静默登录（已开始或已有结果时不重复）。
+	 * 只看登录扩展自己的主进程部分：阻断页「重试」时上一个页面报的失败还在（主进程部分失败时页面部分也加载不了），
+	 * 若等全部必装项都好再开始，重新加载后页面报上成功时就没有人再启动静默登录，关卡停在「正在登录…」。
+	 */
+	function extensionsSettle() {
+		extensionsSettled = true;
+		const login = enterprise?.login?.extension;
+		const entry = bundledEntries.find(({ id }) => id === login);
+		if (entry && !entry.error && !extensionHost?.failure(login)) void gate.start();
+		pushGate();
+	}
+
+	/** 主文档已加载、必装扩展都好、登录关卡开放，三者齐了才读本机资料（只读一次）。 */
+	function maybeInitialize() {
+		if (initialization || !pageReady || exiting || gateView().state !== "open") return;
+		initialization = loadLocal();
+	}
+
+	/**
+	 * 新运行的唯一入口（发消息、首条消息、侧边追问、群聊成员与伙伴委派都经这里）：登录关卡未开放时拦下。
+	 * @param {object} runtime 工作进程 @param {object} frame 提交帧 @returns {Promise<object>} 运行时请求记录
+	 */
+	async function submitRun(runtime, frame) {
+		if (!gate.isOpen()) throw new Error("请先登录");
+		return runtime.call("submit", frame);
 	}
 
 	async function loadLocal() {
@@ -1909,7 +2056,7 @@ export function launchWorkbench() {
 			threadFrames.set(thread.session, registration);
 			await runtime.call("register", registration);
 			signal.throwIfAborted();
-			accepted = await runtime.call("submit", {
+			accepted = await submitRun(runtime, {
 				session: thread.session,
 				input: task,
 				delegated: { toolCallId: frame.toolCallId },
@@ -3602,9 +3749,11 @@ export function launchWorkbench() {
 		ipcMain.handle(`flower:${name}`, async (event, ...args) => {
 			if (!currentWindow(event)) throw new Error("窗口来源无效");
 			if (!immediateHandlers.has(name)) {
-				if (!initialization) throw new Error("工作台正在初始化");
+				if (!initialization) throw new Error(gate.isOpen() ? "工作台正在初始化" : "请先登录");
 				await initialization;
 				if (!currentWindow(event)) throw new Error("窗口来源无效");
+				// 初始化之后再次关上（退出登录、身份到期）：只开放立即处理器与标了 gate 的扩展调用。
+				if (!gate.isOpen()) throw new Error("请先登录");
 			}
 			return action(...args);
 		});
@@ -3630,6 +3779,49 @@ export function launchWorkbench() {
 	ipcMain.on("flower:plugins-safe", (event) => {
 		event.returnValue = Boolean(window && event.sender === window.webContents && pluginStartup.safe);
 	});
+	// 首帧前 preload 同步取企业策略里页面要用的部分：产品名、能否装插件与加载插件页面代码、强制停用的内置功能。
+	// 开源版交出开源缺省值（能装插件、能加载页面代码、没有强制停用）。
+	ipcMain.on("flower:policy", (event) => {
+		event.returnValue =
+			window && event.sender === window.webContents
+				? {
+						brand: { product: brand.product },
+						enterprise: Boolean(enterprise),
+						plugins: enterprise?.plugins ?? { allowInstall: true, allowPageCode: true },
+						disabled: enterprise?.builtins.disabled ?? [],
+						// 有关卡（要登录或有必装扩展）时页面一开始就盖上遮罩，等主进程给出状态，工作台不闪现。
+						gate: Boolean(enterprise?.login || requiredExtensions.length),
+						login: enterprise?.login?.extension,
+						// 每次页面加载取一次策略：顺带发放加载序号，页面上报必装扩展的结果时带上。
+						load: ++pageLoads,
+					}
+				: undefined;
+	});
+	handle("gate", gateView);
+	// 页面加载完随安装包提供的扩展后报来各自的结果（只认当前加载的序号）；必装扩展的页面部分据此判断。
+	handle("extensions-ready", (load, results) => {
+		if (load !== pageLoads || !Array.isArray(results)) return;
+		// id → 出错原因（成功为空串）；没报上来的按没加载算（页面取列表就失败了）。
+		const outcomes = new Map();
+		for (const item of results)
+			if (typeof item?.id === "string") outcomes.set(item.id, item.error ? String(item.error).slice(0, 500) : "");
+		pageReport = { load, results: outcomes };
+		pushGate();
+	});
+	// 阻断页的「重试」：重新激活主进程部分失败的必装扩展，再重新加载窗口（页面部分随之重新加载）。
+	handle("extensions-retry", async () => {
+		if (!requiredState().problems.length) return;
+		extensionsSettled = false;
+		// 旧页面的上报作废、序号也作废（重试期间旧页面迟到的上报不再算）：窗口马上重新加载，新页面取策略时拿到新序号，
+		// 等它报上结果再判断，免得凭旧的成功提前开始初始化。
+		pageLoads++;
+		pageReport = undefined;
+		await extensionHost?.retry(requiredExtensions);
+		extensionsSettle();
+		if (window && !window.isDestroyed()) window.webContents.reload();
+	});
+	handle("gate-sign-out", () => gate.signOut());
+	handle("app-quit", () => app.quit());
 	// 随安装包提供的扩展先等主进程部分激活结束：主进程部分失败的不加载页面部分（页面调用都会失败），整体标红。
 	handle("plugins-list", async () => {
 		await extensionHost?.ready;
@@ -3652,9 +3844,10 @@ export function launchWorkbench() {
 		const handler = typeof id === "string" && typeof name === "string" ? extensionHost?.handler(id, name) : undefined;
 		if (!handler) throw new Error(`扩展「${id}」没有页面调用「${name}」`);
 		if (!handler.gate) {
-			if (!initialization) throw new Error("工作台正在初始化");
+			if (!initialization) throw new Error(gate.isOpen() ? "工作台正在初始化" : "请先登录");
 			await initialization;
 			if (!currentWindow(event)) throw new Error("窗口来源无效");
+			if (!gate.isOpen()) throw new Error("请先登录");
 		}
 		return handler.fn(...(Array.isArray(args) ? args : []));
 	});
@@ -3965,7 +4158,7 @@ export function launchWorkbench() {
 	async function diagnosticInfo() {
 		const info = {
 			version: app.getVersion(),
-			channel: updateChannel?.id ?? "stable",
+			channel: enterprise ? "enterprise" : (updateChannel?.id ?? "stable"),
 			platform: process.platform,
 			arch: process.arch,
 			system: process.getSystemVersion?.(),
@@ -3976,20 +4169,32 @@ export function launchWorkbench() {
 			logDirectory: runLog.directory,
 			proxy,
 		};
+		// 阻断页与登录关卡期间工作台没有初始化：不读模型服务与 MCP（还没加载），写明停在哪一步。
 		const text = diagnosticText(
 			{
 				...info,
 				generatedAt: new Date().toISOString(),
-				compaction: workbench.compaction,
-				services: library.services.map((service) => ({
-					...publicService(service, catalogFor(service)),
-					active: service.id === library.activeId,
-				})),
-				mcp: await mcp.list().catch(() => []),
+				...(initialized
+					? {
+							compaction: workbench.compaction,
+							services: library.services.map((service) => ({
+								...publicService(service, catalogFor(service)),
+								active: service.id === library.activeId,
+							})),
+							mcp: await mcp.list().catch(() => []),
+						}
+					: { startup: startupStage() }),
 			},
 			app.getPath("home"),
 		);
 		return { ...info, text };
+	}
+	/** 工作台还没初始化时停在哪一步（导出诊断用）。@returns {string} 说明 */
+	function startupStage() {
+		const view = gateView();
+		if (view.state === "blocked")
+			return `企业组件未能加载：${view.problems.map(({ name, reason }) => `${name}（${reason}）`).join("；")}`;
+		return { loading: "正在加载企业组件", checking: "正在登录", locked: "等待登录" }[view.state] ?? "正在初始化";
 	}
 	handle("diagnostics", diagnosticInfo);
 	handle("open-log-folder", async () => {
@@ -5147,7 +5352,7 @@ export function launchWorkbench() {
 		if (!model) throw new Error("请先配置模型。");
 		if (sessionBusy(side.id)) throw new Error("侧边追问正在回答，请稍候或先停止。");
 		const runtime = await getSideRuntime(side);
-		return runtime.call("submit", { session: side.id, input: text, ...(skill && { skill }) });
+		return submitRun(runtime, { session: side.id, input: text, ...(skill && { skill }) });
 	}
 	handle("submit-side-chat", (parent, text) => serializeTaskChange(() => submitSideChat(sideChatOf(parent), text)));
 	handle("queue-to-side-chat", (parent, itemId) =>
@@ -5353,7 +5558,11 @@ export function launchWorkbench() {
 		["browser-dialog", "browserDialog"],
 		["browser-download", "browserDownload"],
 	])
-		handle(channel, (...args) => nativePanels[method](...args));
+		handle(channel, (...args) => {
+			// 关卡遮罩（阻断页、等待加载）显示期间不显示网页：原生视图会盖住遮罩。遮罩撤下后页面重新报位置。
+			if (method === "browserBounds" && args[1] && gateView().state !== "open") throw new Error("工作台暂不可用");
+			return nativePanels[method](...args);
+		});
 	// 清空右栏浏览器的登录、存储与缓存，所有网页随之关闭。读网页的续读缓存里可能有清除前带登录取到的正文，
 	// 清除后（失败也照样）通知工作进程丢掉。
 	handle("clear-browser-data", async () => {
@@ -7149,7 +7358,7 @@ export function launchWorkbench() {
 		const goal = goals.marker(owner, continued === true);
 		if (continued && !goal?.commit) throw new Error("目标已不在进行中。");
 		const runtime = await getSessionRuntime(id);
-		const accepted = await runtime.call("submit", {
+		const accepted = await submitRun(runtime, {
 			session: id,
 			input,
 			...(attachments.length && { attachments }),
@@ -7180,7 +7389,7 @@ export function launchWorkbench() {
 		const goal = goals.marker(owner);
 		let first;
 		try {
-			first = await runtime.call("submit", {
+			first = await submitRun(runtime, {
 				session: id,
 				input,
 				attachments,
@@ -7568,6 +7777,16 @@ export function launchWorkbench() {
 		await pluginConfig
 			.start()
 			.catch((error) => log({ category: "plugin-config-start-failed", message: String(error?.message ?? error) }));
+		// 企业策略的 extensions 顺序即加载顺序（主进程激活、系统提示拼接、页面登记的先后）；目录读出来是按名字排的。
+		// 策略没列的目录不加载（同版本覆盖安装后留下的旧扩展），只记日志：打包时已核对一一对应。
+		if (enterprise) {
+			const order = enterprise.extensions.map(({ id }) => id);
+			for (const { id } of bundled.filter(({ id }) => !order.includes(id)))
+				log({ category: "extension-ignored", extension: id });
+			bundled = bundled.filter(({ id }) => order.includes(id));
+			bundled.sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id));
+		}
+		bundledEntries = bundled;
 		try {
 			pluginStartup = await plugins.start(bundled);
 		} catch (error) {
@@ -7585,7 +7804,10 @@ export function launchWorkbench() {
 				void pushInstructions().catch((error) =>
 					log({ category: "extension-prompts-failed", message: String(error?.message ?? error) }),
 				),
+			gate: gate === openGate ? undefined : gate,
+			login: enterprise?.login?.extension,
 		});
+		void extensionHost.ready.then(extensionsSettle);
 		protocol.handle("flower-plugin", (request) => servePluginFile(plugins, request.url));
 		Menu.setApplicationMenu(
 			macOS ? Menu.buildFromTemplate([{ role: "appMenu" }, { role: "editMenu" }, { role: "windowMenu" }]) : null,
@@ -7600,9 +7822,11 @@ export function launchWorkbench() {
 		const icon = packagedWindows
 			? join(process.resourcesPath, "flower.ico")
 			: fileURLToPath(new URL("./ui/flower-icon.png", import.meta.url));
+		// 企业版没有更新地址时也认便携安装（任务栏固定与重新启动走顶层启动器）；企业安装另核对载荷里的应用标识。
+		const installChannel = enterprise ? "enterprise" : updateChannel?.id;
 		const installation =
-			packagedWindows && updateChannel
-				? await findPortableInstallation(process.execPath, app.getVersion(), updateChannel.id)
+			packagedWindows && installChannel
+				? await findPortableInstallation(process.execPath, app.getVersion(), installChannel, enterprise?.product.appId)
 				: undefined;
 		if (exiting) return;
 		window = new BrowserWindow({
@@ -7751,8 +7975,9 @@ export function launchWorkbench() {
 				panelExpansion.open = false;
 				restorePendingPanel();
 			}
-			// 本机资料加载只依赖可信主文档，隐藏窗口也能完成初始化。
-			initialization ??= loadLocal();
+			// 本机资料加载只依赖可信主文档，隐藏窗口也能完成初始化；企业版另等必装扩展与登录关卡。
+			pageReady = true;
+			maybeInitialize();
 			announce();
 		});
 		window.webContents.session.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
@@ -7769,8 +7994,9 @@ export function launchWorkbench() {
 				notify: announceUpdate,
 				busy: updateBusy,
 				storage: safeStorage,
+				// 正式与企业频道经 Electron 网络栈（系统代理与证书）；QA 的回环地址直接请求。
 				fetcher:
-					updateChannel.id === "stable"
+					updateChannel.id !== "qa"
 						? async (url, options) => {
 								const { net } = await import("electron");
 								return electronReleaseFetch((request) => net.request(request))(url, options);
@@ -7820,6 +8046,8 @@ export function launchWorkbench() {
 			event.preventDefault();
 			return;
 		}
+		// 登录关卡的刷新与到期计时不再触发（退出期间不弹回登录页）。
+		gate.close();
 		const extensions = extensionHost?.needsClose();
 		if (extensionClose !== "done" && (extensions || mcp.open())) {
 			extensionClose = "closing";

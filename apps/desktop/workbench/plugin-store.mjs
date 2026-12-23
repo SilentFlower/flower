@@ -259,6 +259,8 @@ async function contributionsOf(root, manifest) {
  */
 export async function readBundledExtensions(directory, builtins) {
 	if (!directory) return [];
+	// 每个扩展都要核对一遍是否与内置插件重名：传进来的可能是只能遍历一次的迭代器。
+	const reserved = [...builtins];
 	const names = await readdir(directory, { withFileTypes: true }).catch((error) => {
 		if (error.code === "ENOENT") return [];
 		throw error;
@@ -278,7 +280,7 @@ export async function readBundledExtensions(directory, builtins) {
 				if (size > packageLimits.file) throw new PackageError(`「${file}」超过 ${packageLimits.file / 1024 ** 2} MB`);
 			}
 			if (total > packageLimits.total) throw new PackageError(`扩展超过 ${packageLimits.total / 1024 ** 2} MB`);
-			entry.manifest = await readManifest(path, builtins, files, true);
+			entry.manifest = await readManifest(path, reserved, files, true);
 			if (entry.manifest.id !== item.name) throw new PackageError(`清单里的 id「${entry.manifest.id}」与目录名不一致`);
 		} catch (error) {
 			entry.manifest = undefined;
@@ -301,9 +303,17 @@ export async function readBundledExtensions(directory, builtins) {
  * @param {Iterable<string>} [options.builtins] 内置插件 id，外部插件不能重名
  * @param {(entry: object) => void} [options.log] 运行日志
  * @param {(plugin: object) => void} [options.onChange] 开发中的插件文件有变化（已去抖）时调用，参数是新的插件信息
+ * @param {boolean} [options.allowInstall] 企业策略是否允许员工装插件：为假时不能安装与加载开发中的插件，
+ *   已装的用户插件不列出、不生效、协议不读（文件留在磁盘上），只剩随安装包提供的扩展
  * @returns {object} 插件存储
  */
-export function createPluginStore({ directory, builtins = [], log = () => {}, onChange = () => {} }) {
+export function createPluginStore({
+	directory,
+	builtins = [],
+	log = () => {},
+	onChange = () => {},
+	allowInstall = true,
+}) {
 	const root = join(directory, "plugins");
 	const indexPath = join(root, indexName);
 	const markerPath = join(root, markerName);
@@ -325,6 +335,7 @@ export function createPluginStore({ directory, builtins = [], log = () => {}, on
 	// 入口文件暂时读不了（如被其他进程占用）时的原因：本次不加载、不清理、不改写，免得误删已装插件。
 	let blocked;
 	const folder = (id, install) => join(root, id, install);
+	const forbidden = "企业策略不允许安装插件";
 
 	/** 写操作串行执行，免得两次安装或卸载交错改写入口文件。@param {() => Promise<unknown>} task 写操作 @returns {Promise<unknown>} 结果 */
 	function serial(task) {
@@ -624,7 +635,9 @@ export function createPluginStore({ directory, builtins = [], log = () => {}, on
 		list() {
 			return [
 				...[...shipped.values()].map(bundledView),
-				...[...installed.values(), ...developing.values()].sort((a, b) => (a.id < b.id ? -1 : 1)).map(view),
+				...(allowInstall
+					? [...installed.values(), ...developing.values()].sort((a, b) => (a.id < b.id ? -1 : 1)).map(view)
+					: []),
 			];
 		},
 
@@ -634,6 +647,7 @@ export function createPluginStore({ directory, builtins = [], log = () => {}, on
 		 */
 		resolve(id, stamp) {
 			if (shipped.has(id)) return shipped.get(id).manifest ? shipped.get(id).path : undefined;
+			if (!allowInstall) return undefined;
 			const entry = installed.get(id);
 			if (!entry) return developing.get(id)?.path;
 			return folder(id, entry.previous && stamp === entry.previous.install ? entry.previous.install : entry.install);
@@ -645,6 +659,7 @@ export function createPluginStore({ directory, builtins = [], log = () => {}, on
 		 * @returns {Promise<object>} 确认框要显示的摘要与 token
 		 */
 		async prepare(file) {
+			if (!allowInstall) throw new Error(forbidden);
 			if (blocked) throw new Error(blocked);
 			const info = await stat(file).catch(() => undefined);
 			if (!info?.isFile()) throw new Error("找不到这个插件包");
@@ -704,6 +719,7 @@ export function createPluginStore({ directory, builtins = [], log = () => {}, on
 		 * @param {string} path 开发文件夹 @returns {Promise<object>} 确认框要显示的摘要与 token
 		 */
 		async prepareDev(path) {
+			if (!allowInstall) throw new Error(forbidden);
 			if (blocked) throw new Error(blocked);
 			let manifest;
 			try {
@@ -924,6 +940,7 @@ export function createPluginStore({ directory, builtins = [], log = () => {}, on
 						stamp: `bundled-${entry.manifest.version}`,
 						bundled: true,
 					});
+			if (!allowInstall) return items;
 			for (const entry of installed.values()) {
 				if (disabled.has(entry.id) || (unconfirmed.has(entry.id) && !entry.previous)) continue;
 				const current = entry.previous ?? entry;

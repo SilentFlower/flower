@@ -8,7 +8,7 @@
 window.flowerPlugins = (() => {
 	const storageKey = "flower.desktop.plugins.v1";
 	// 插件接口版本，与主进程 plugin-manifest.mjs 的 pluginApiVersion 一致。
-	const apiVersion = "1.0";
+	const apiVersion = "1.1";
 	const pluginId = /^[a-z0-9][a-z0-9-]{0,63}$/;
 	const loadLimit = 5000;
 	const definitions = new Map();
@@ -43,7 +43,10 @@ window.flowerPlugins = (() => {
 	 * 旧名单没能迁移给主进程时（写盘失败）名单里的外部插件仍按停用算，免得升级后被停用的插件代码突然执行。
 	 * @param {object} plugin 插件 @returns {boolean} 是否停用
 	 */
+	// 企业策略强制停用的内置功能（preload 首帧前同步交来）：不激活，「插件」页显示为停用且不能打开。
+	const forced = new Set(window.flower?.policy?.disabled ?? []);
 	const isDisabled = (plugin) =>
+		forced.has(plugin.id) ||
 		disabled.has(plugin.id) ||
 		(Boolean(plugin.external) && !plugin.external.bundled && externalEnabled.get(plugin.id) === false);
 
@@ -57,7 +60,7 @@ window.flowerPlugins = (() => {
 
 	/**
 	 * 向订阅者发出事件。单个监听出错只记告警，不影响其他监听与内核。
-	 * @param {"state"|"push"|"theme"|"session"|"navigate"|"plugins"} event 事件名 @param {unknown} [payload] 事件数据 @returns {void}
+	 * @param {"state"|"push"|"theme"|"session"|"navigate"|"plugins"|"identity"} event 事件名 @param {unknown} [payload] 事件数据 @returns {void}
 	 */
 	function emit(event, payload) {
 		for (const listener of [...(listeners.get(event) ?? [])]) {
@@ -152,6 +155,8 @@ window.flowerPlugins = (() => {
 			 * @returns {Promise<{shown: boolean, reason?: string}>} 是否发出与原因
 			 */
 			notify: (options) => window.flowerEntries.notify(options, plugin, core),
+			// 企业版登录后的当前用户 { user: { id, name, avatar? } }，没有登录要求或未登录时为 undefined（ui/kernel/gate.js）。
+			identity: () => window.flowerGate.identity(),
 			on(event, listener) {
 				if (!listeners.has(event)) listeners.set(event, new Set());
 				listeners.get(event).add(listener);
@@ -169,6 +174,8 @@ window.flowerPlugins = (() => {
 				list,
 				setEnabled,
 				safe: () => Boolean(window.flowerExternal?.safe),
+				// 企业策略是否允许员工装插件（开源版总是允许）。
+				allowInstall: () => window.flower?.policy?.plugins?.allowInstall !== false,
 				choose: () => window.flowerExternal.choose(),
 				develop: () => window.flowerExternal.develop(),
 				devtools: () => window.flowerExternal.devtools(),
@@ -264,7 +271,7 @@ window.flowerPlugins = (() => {
 			apply,
 		});
 		definitions.set(id, plugin);
-		if (core && !disabled.has(id)) {
+		if (core && !isDisabled(plugin)) {
 			start(plugin);
 			emit("plugins");
 		}
@@ -352,7 +359,7 @@ window.flowerPlugins = (() => {
 		if (core) return;
 		core = Object.freeze(kernel);
 		for (const plugin of [...definitions.values()].sort((a, b) => a.order - b.order))
-			if (!disabled.has(plugin.id) || plugin.basic) start(plugin);
+			if (!isDisabled(plugin) || plugin.basic) start(plugin);
 		emit("plugins");
 	}
 
@@ -363,7 +370,7 @@ window.flowerPlugins = (() => {
 	 */
 	async function setEnabled(id, enabled) {
 		const plugin = definitions.get(id);
-		if (!plugin || plugin.basic) return false;
+		if (!plugin || plugin.basic || forced.has(id)) return false;
 		// 外部插件的启停记在主进程（它的技能、子代理、MCP 与工具据此生效）：写成功才算切换。
 		const hosted = Boolean(plugin.external);
 		if (enabled) {
@@ -433,7 +440,7 @@ window.flowerPlugins = (() => {
 
 	/**
 	 * 列出已定义的插件与状态。
-	 * @returns {{id: string, name: string, basic: boolean, enabled: boolean, error?: string, external?: {version: string, dev: boolean}, loading?: boolean}[]} 按 order 排列，外部插件在后
+	 * @returns {{id: string, name: string, basic: boolean, enabled: boolean, locked?: boolean, error?: string, external?: {version: string, dev: boolean}, loading?: boolean}[]} 按 order 排列，外部插件在后；locked 为企业策略强制停用
 	 */
 	function list() {
 		return (
@@ -445,6 +452,7 @@ window.flowerPlugins = (() => {
 					name,
 					basic,
 					enabled: basic || !isDisabled({ id, external }),
+					...(forced.has(id) && { locked: true }),
 					...(failures.has(id) && { error: failures.get(id) }),
 					...(external && { external }),
 					...(loading.has(id) && { loading: true }),

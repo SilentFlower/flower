@@ -5,6 +5,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { createExtensionHost } from "../workbench/extension-host.mjs";
+import { createLoginGate } from "../workbench/login-gate.mjs";
 
 // 系统加密的替身：可逆但不是明文，核对密钥文件里不出现原文。
 const safeStorage = {
@@ -233,4 +234,118 @@ test("扩展存储与密钥并发改不同的键不互相覆盖，写入与删�
 		d: 4,
 	});
 	await host.close();
+});
+
+test("登录扩展：只有策略指定的扩展有 api.login，登记登录方式并完成交互登录；各扩展读身份、听身份变化，撤销时一并注销；重试只重新激活失败的扩展", async (context) => {
+	const { entries, directory } = await fixture(context, {
+		sso: `
+			export function activate(api) {
+				api.login.provide({ signIn: async ({ silent }) => (silent ? undefined : { user: { id: "x", name: "x" } }) });
+				api.ipc.handle("submit", (name) => api.login.complete({ user: { id: name, name }, token: "secret" }), { gate: true });
+			}`,
+		audit: `
+			export function activate(api) {
+				globalThis.auditLogin = "login" in api;
+				globalThis.auditHeard = [];
+				api.on("identity", (identity) => globalThis.auditHeard.push([identity?.token, api.identity.current()?.user.id]));
+				try { api.on("file.read", () => {}); } catch (error) { globalThis.auditUnknown = error.message; }
+			}`,
+		flaky: `
+			globalThis.flakyRuns = (globalThis.flakyRuns ?? 0) + 1;
+			export function activate(api) {
+				api.on("identity", () => globalThis.flakyHeard = true);
+				if (globalThis.flakyRuns === 1) throw new Error("第一次失败");
+			}`,
+	});
+	const gate = createLoginGate({ log() {}, onChange() {} });
+	const host = createExtensionHost({
+		entries,
+		directory,
+		log() {},
+		fetch,
+		safeStorage,
+		gate,
+		login: "sso",
+		limit: 5000,
+	});
+	await host.ready;
+	await gate.start();
+	assert.deepEqual(gate.view(), { state: "locked" }, "静默登录拿不到身份");
+	assert.equal(globalThis.auditLogin, false, "别的扩展没有 login");
+	assert.equal(globalThis.auditUnknown, "不认识的事件 file.read");
+	assert.equal(host.failure("flaky"), "第一次失败");
+
+	assert.equal(await host.handler("sso", "submit").fn("张三"), true);
+	assert.deepEqual(gate.view(), { state: "open", user: { id: "张三", name: "张三" } });
+	assert.deepEqual(globalThis.auditHeard, [["secret", "张三"]], "监听拿到含令牌的身份");
+	assert.equal(globalThis.flakyHeard, undefined, "激活失败的扩展的监听已撤销");
+
+	await host.retry(["flaky"]);
+	assert.equal(host.failure("flaky"), undefined, "重试成功");
+	assert.equal(globalThis.flakyRuns, 2, "入口模块重新求值");
+	await host.retry(["flaky", "sso"]);
+	assert.equal(globalThis.flakyRuns, 2, "成功了的不再重试");
+	await gate.signOut();
+	assert.equal(globalThis.flakyHeard, true);
+	assert.deepEqual(globalThis.auditHeard.at(-1), [undefined, undefined]);
+	await host.close();
+	gate.complete({ user: { id: "y", name: "y" } });
+	assert.equal(globalThis.auditHeard.length, 2, "关闭后监听注销");
+	gate.close();
+	for (const key of ["auditLogin", "auditHeard", "auditUnknown", "flakyRuns", "flakyHeard"]) delete globalThis[key];
+});
+
+test("演示登录扩展：首次静默登录拿不到身份；登录界面提交后开放并加密保存账号，重启后静默登录并按设置的有效期签令牌；退出登录删掉账号", async (context) => {
+	const path = new URL("../plugin-kit/examples/login-demo/", import.meta.url).pathname;
+	const manifest = JSON.parse(await readFile(join(path, "flower-plugin.json"), "utf8"));
+	const base = await mkdtemp(join(tmpdir(), "flower-login-demo-"));
+	context.after(() => rm(base, { recursive: true, force: true }));
+	const directory = join(base, "local-workbench");
+	const start = async () => {
+		const gate = createLoginGate({ log() {}, onChange() {} });
+		const host = createExtensionHost({
+			entries: [{ id: "login-demo", path, manifest }],
+			directory,
+			log() {},
+			fetch,
+			safeStorage,
+			gate,
+			login: "login-demo",
+			limit: 5000,
+		});
+		await host.ready;
+		assert.equal(host.failure("login-demo"), undefined);
+		await gate.start();
+		return { gate, host };
+	};
+	const first = await start();
+	assert.deepEqual(first.gate.view(), { state: "locked" });
+	assert.equal(first.host.handler("login-demo", "sign-in").gate, true, "登录提交在登录前可用");
+	assert.equal(first.host.handler("login-demo", "settings").gate, false);
+	await assert.rejects(first.host.handler("login-demo", "sign-in").fn(" "), /1～40 字/);
+	assert.equal(await first.host.handler("login-demo", "sign-in").fn(" 张三 "), true);
+	assert.deepEqual(first.gate.view(), { state: "open", user: { id: "demo:张三", name: "张三" } });
+	assert.ok(first.gate.current().expiresAt - Date.now() > 29 * 60_000, "缺省 30 分钟");
+	const secrets = await readFile(join(directory, "extensions", "login-demo", "secrets.json"), "utf8");
+	assert.ok(!secrets.includes("张三"), "账号加密保存");
+	await assert.rejects(first.host.handler("login-demo", "save-settings").fn({ lifetime: 5 }), /2、6 或 30/);
+	assert.deepEqual(await first.host.handler("login-demo", "save-settings").fn({ lifetime: 2, failRefresh: true }), {
+		lifetime: 2,
+		failRefresh: true,
+	});
+	await first.host.close();
+	first.gate.close();
+
+	const second = await start();
+	assert.equal(second.gate.view().user.name, "张三", "重启后静默登录");
+	assert.ok(second.gate.current().expiresAt - Date.now() <= 2 * 60_000, "按设置签 2 分钟的令牌");
+	await second.host.handler("login-demo", "save-settings").fn({ lifetime: 2, failRefresh: false });
+	await second.gate.signOut();
+	assert.deepEqual(second.gate.view(), { state: "locked" });
+	await second.host.close();
+	second.gate.close();
+	const third = await start();
+	assert.deepEqual(third.gate.view(), { state: "locked" }, "退出登录后不再静默登录");
+	await third.host.close();
+	third.gate.close();
 });

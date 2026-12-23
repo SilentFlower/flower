@@ -29,6 +29,17 @@ internal static class PortableLauncher
         public string platform { get; set; }
         public string version { get; set; }
         public string channel { get; set; }
+        public EnterpriseMarker enterprise { get; set; }
+
+        /// <summary>同一安装只在同一频道、同一企业包之间切换版本。</summary>
+        /// <returns>频道与企业应用标识。</returns>
+        public string Identity() { return channel + "|" + (enterprise == null ? "" : enterprise.appId); }
+    }
+
+    private sealed class EnterpriseMarker
+    {
+        public string name { get; set; }
+        public string appId { get; set; }
     }
 
     /// <summary>运行便携入口或独立更新助手。</summary>
@@ -83,7 +94,7 @@ internal static class PortableLauncher
             throw new ArgumentException("更新请求的资料目录无效。");
         var before = InspectVersion(from);
         var after = InspectVersion(to);
-        if (before.channel != after.channel || new Version(to) <= new Version(from) || ReadPointer("current.txt") != from)
+        if (before.Identity() != after.Identity() || new Version(to) <= new Version(from) || ReadPointer("current.txt") != from)
             throw new InvalidOperationException("当前版本或更新渠道已变化，请重新检查更新。");
 
         // 先持有经过核对的父进程句柄，再通知工作台可以退出，避免等错 PID。
@@ -102,7 +113,7 @@ internal static class PortableLauncher
                 }
                 if (!parent.WaitForExit(WaitForQuit))
                     throw new InvalidOperationException("Flower Desktop 仍在运行，更新已暂缓。");
-                if (ReadPointer("current.txt") != from || InspectVersion(to).channel != after.channel)
+                if (ReadPointer("current.txt") != from || InspectVersion(to).Identity() != after.Identity())
                     throw new InvalidOperationException("更新期间安装目录发生变化，保留当前版本。");
 
                 // 新指针只引用已经完整准备好的目录。旧版继续作为启动恢复入口。
@@ -175,8 +186,12 @@ internal static class PortableLauncher
         DirectoryAt(VersionDirectory(version));
         var contents = ReadText(Path.Combine(VersionDirectory(version), "flower-desktop-build.json"), 8192);
         var marker = new JavaScriptSerializer().Deserialize<BuildMarker>(contents);
+        var enterprise = marker != null && marker.channel == "enterprise";
         if (marker == null || marker.product != Product || marker.platform != "win32-x64" || marker.version != version
-            || (marker.channel != "stable" && marker.channel != "qa"))
+            || (marker.channel != "stable" && marker.channel != "qa" && !enterprise)
+            // 企业包必须带应用标识，开源包不能带：切换版本时据此认定是同一个产品。
+            || (enterprise != (marker.enterprise != null))
+            || (enterprise && string.IsNullOrEmpty(marker.enterprise.appId)))
             throw new InvalidOperationException("Flower Desktop 版本标记无效。");
         return marker;
     }

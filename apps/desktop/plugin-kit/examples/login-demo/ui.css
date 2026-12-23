@@ -1,0 +1,23 @@
+.login-demo-form {
+	display: grid;
+	gap: 10px;
+	width: min(320px, 80vw);
+	margin-inline: auto;
+}
+.login-demo-hint {
+	margin: 0;
+	color: var(--muted);
+}
+.login-demo-form input {
+	height: var(--field-height);
+	padding-inline: 10px;
+	border: 1px solid var(--line);
+	border-radius: var(--radius-m);
+	background: var(--surface);
+	color: var(--ink);
+	font: inherit;
+}
+.login-demo-form input:focus-visible {
+	outline: 2px solid var(--focus);
+	outline-offset: 1px;
+}

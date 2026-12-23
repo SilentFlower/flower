@@ -18,5 +18,16 @@ $setup = Start-Process $compilerInstaller -ArgumentList "/VERYSILENT /SUPPRESSMS
 if ($setup.ExitCode) { throw "编译工具安装失败 $($setup.ExitCode)" }
 [IO.Compression.ZipFile]::ExtractToDirectory($zip, $payload)
 if ((Get-Content -LiteralPath (Join-Path $payload current.txt) -Raw).Trim() -cne $Version) { throw '便携包版本指针与标签不符' }
-& (Join-Path $compiler 'ISCC.exe') "/DVersion=$Version" "/DPayload=$payload" "/DOutDir=$Output" (Join-Path $PSScriptRoot 'windows.iss')
+# 企业载荷（resources/enterprise.json）：安装器 AppId、产品名、安装目录、快捷方式的 AppUserModelID 与安装器图标用企业的，
+# 与开源版并存；没有策略时用 windows.iss 里的开源缺省值。
+$identity = @()
+$resources = Join-Path $payload "versions\$Version\resources"
+$policyPath = Join-Path $resources 'enterprise.json'
+if (Test-Path -LiteralPath $policyPath) {
+  $product = (Get-Content -LiteralPath $policyPath -Raw -Encoding UTF8 | ConvertFrom-Json).product
+  if ($product.appId -cnotmatch '^[a-z0-9]+(\.[a-z0-9-]+)+$' -or $product.name -match '["\\/:*?<>|]') { throw '企业策略的产品身份无效' }
+  $identity = @('/DEnterprise=1', "/DAppId=$($product.appId)", "/DAppName=$($product.name)",
+    "/DAppUserModelId=$($product.appId)", "/DDirName=$($product.name)", "/DSetupIcon=$(Join-Path $resources 'flower.ico')")
+}
+& (Join-Path $compiler 'ISCC.exe') "/DVersion=$Version" "/DPayload=$payload" "/DOutDir=$Output" @identity (Join-Path $PSScriptRoot 'windows.iss')
 if ($LASTEXITCODE) { throw '安装 EXE 编译失败' }

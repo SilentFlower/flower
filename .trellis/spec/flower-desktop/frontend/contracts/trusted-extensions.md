@@ -11,8 +11,8 @@
 
 - 来源：打包后 `process.resourcesPath/extensions/<id>/`；未打包时环境变量 `FLOWER_EXTENSIONS_DIR`（安装包里不认）。`readBundledExtensions(dir, builtins)` → `[{ id, path, manifest? , error? }]`（目录名须等于清单 `id`，校验同插件包限额与链接）；`plugins.start(bundled)` 先登记随包项。
 - 清单：`parseManifest(text, { has, builtins, trusted })`，只有 `trusted` 接受 `main`（包内 `.mjs`）；用户插件带 `main` 报「只有随安装包提供的扩展可以用 main」。
-- 主进程：`createExtensionHost({ entries, directory, log, fetch, safeStorage, onPrompts, limit })` → `{ ready, failure(id), handler(id, name), label(key), tools(), call(key, name, input, ctx), prompts(), close() }`；`activate(api)` 每个 10 秒（import 与激活合计），`deactivate()` 2 秒。
-- `api`：`id`、`apiVersion`、`log`、`ipc.handle(name, fn, { gate })`、`storage`（`path`、`get/set/delete`，`local-workbench/extensions/<id>/storage.json`，1 MB）、`secrets`（`safeStorage` 加密，`secrets.json`）、`fetch`、`tools.register({ name, description, inputSchema, readOnly, run })`、`prompts.add(text)`（每个扩展 4000 字）。
+- 主进程：`createExtensionHost({ entries, directory, log, fetch, safeStorage, onPrompts, gate, login, limit })` → `{ ready, retry(ids), failure(id), handler(id, name), label(key), tools(), call(key, name, input, ctx), prompts(), needsClose(), close() }`；`activate(api)` 每个 10 秒（import 与激活合计），`deactivate()` 2 秒。`ready` 是 getter，`retry` 后指向重试（必装扩展的阻断页用，见 [企业安装包](./enterprise-package.md)）。
+- `api`：`id`、`apiVersion`、`log`、`ipc.handle(name, fn, { gate })`、`storage`（`path`、`get/set/delete`，`local-workbench/extensions/<id>/storage.json`，1 MB）、`secrets`（`safeStorage` 加密，`secrets.json`）、`fetch`、`tools.register({ name, description, inputSchema, readOnly, run })`、`prompts.add(text)`（每个扩展 4000 字）、`identity.current()`、`on("identity", fn)`；策略 `login.extension` 指定的扩展另有 `login.provide/complete`。
 - 页面：`window.flower.extensions.invoke(id, name, args)` → Main `flower:extension-invoke`；只有随包扩展的 `ctx` 有 `invoke`。
 
 ### 3. Contracts
@@ -23,7 +23,7 @@
 - 扩展工具与 MCP 工具同形（`key: "x:<id>"`、`toolName: "ext__<id 连字符换下划线>__<name>"`、`server` 为扩展名），worker 照 `mcpTool()` 包装、不分支；`mcpTools` 先等 `ready` 再与 MCP 工具合并，只读会话照旧返回空。`callMcp` 见 `x:` 交扩展宿主执行，审批照 MCP：`approvalRequest` 给 `server: "ext:<id>"`（规则按它匹配；MCP 服务名不能含冒号，不会与同名服务串用）与 `serverLabel: "扩展 · <名称>"`（审批卡显示）。
 - 系统提示：`extensionHost.prompts()` 随运行时 `init` 帧（`extensionInstructions`）与 `instructions` 帧（`extensions`）交给 worker，放在「用户口径偏好」段之前（`【扩展提供的说明】`）；`instructions` 帧两项总是一起发，`onPrompts` 送不到（工作进程重启中）只记日志。
 - 退出：有激活成功且导出 `deactivate` 的扩展时（`needsClose()`），或还有 MCP 连接时（见 [插件能力层](./plugin-capabilities.md)），`will-quit` 先 `preventDefault`、置 `exiting`、等 `close()`（各 2 秒）与 MCP 关闭（最多 3 秒），收尾期间再来的 `will-quit` 继续拦住；结束后用 `setImmediate(() => app.quit())` 重新退出。不能在 `close()` 的回调里直接 `app.quit()`：收尾若没有真正的异步等待，会在本次 `will-quit` 返回时的微任务里结束，此时 Electron 还没清掉「正在退出」标记，这次 `app.quit()` 被忽略、应用留在后台（Windows 实测）。测试替身 `desktop-harness.mjs` 的 `app.quit` 同步重发 `will-quit`，复现不了这一点。
-- 页面调用不是身份边界：同页的其他插件代码也能调 `window.flower.extensions.invoke`；敏感操作由扩展在主进程核对。非 `gate` 的调用等工作台初始化，`gate` 的只等扩展激活。
+- 页面调用不是身份边界：同页的其他插件代码也能调 `window.flower.extensions.invoke`；敏感操作由扩展在主进程核对。非 `gate` 的调用等工作台初始化且登录关卡开放，`gate` 的只等扩展激活（登录界面的提交靠它）。
 
 ### 4. Validation & Error Matrix
 

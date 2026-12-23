@@ -118,6 +118,8 @@ contextBridge.exposeInMainWorld("flower", {
 	enableLocalExtension: (id, extension, enabled) => invoke("enable-local-extension", id, extension, enabled),
 	uninstallLocalExtension: (id, extension) => invoke("uninstall-local-extension", id, extension),
 	runLocalExtension: (id, extension, path) => invoke("run-local-extension", id, extension, path),
+	// 企业策略里页面要用的部分（首帧前同步取得）：产品名、能否装插件与加载插件页面代码、强制停用的内置功能。
+	policy: ipcRenderer.sendSync("flower:policy"),
 	// 用户插件：safe 在首帧前同步取得，上次加载插件卡死或崩溃时为真（本次不套插件皮肤、不加载外部插件）。
 	plugins: {
 		safe: ipcRenderer.sendSync("flower:plugins-safe") === true,
@@ -147,9 +149,18 @@ contextBridge.exposeInMainWorld("flower", {
 		notify: (id, options) => invoke("plugin-notify", id, options),
 		tray: (items) => invoke("plugin-tray", items),
 	},
-	// 随安装包提供的扩展：页面部分调用自己在主进程登记的方法（ctx.invoke）。
+	// 随安装包提供的扩展：页面部分调用自己在主进程登记的方法（ctx.invoke）；页面加载完后报来各扩展的结果（必装扩展据此判断），
+	// 阻断页的「重试」重新激活失败的必装扩展并重新加载窗口。
 	extensions: {
 		invoke: (id, name, args) => invoke("extension-invoke", id, name, args),
+		ready: (load, results) => invoke("extensions-ready", load, results),
+		retry: () => invoke("extensions-retry"),
+	},
+	// 企业关卡（ui/kernel/gate.js）：阻断、等待加载、登录中、待登录或开放；退出登录；阻断页的「退出」。
+	gate: {
+		state: () => invoke("gate"),
+		signOut: () => invoke("gate-sign-out"),
+		quit: () => invoke("app-quit"),
 	},
 	listSkills: (id) => invoke("list-skills", id),
 	skillDetail: (id, ref) => invoke("skill-detail", id, ref),
