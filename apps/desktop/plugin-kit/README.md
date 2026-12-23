@@ -11,6 +11,7 @@
 | 换图标 | 皮肤的 `icons`，或 `ctx.icons.replace` |
 | 加设置页、整页、侧栏入口、右栏页签 | `ctx.settings.add`、`ctx.pages.add`、`ctx.sidebar.add`、`ctx.panel.add` |
 | 在窗口四边加自己的区域（应用栏、公告条、状态栏） | `ctx.layout.addRegion` |
+| 重排整体骨架（侧栏放右边、右栏放左边、顶上加一排导航、隐藏侧栏改用自己的导航），重排标题栏里的内容 | `ctx.layout.arrange`、`ctx.layout.titlebar` |
 | 在输入框加按钮、在「+」菜单加条目 | `ctx.composer.addButton`、`ctx.composer.addMenuItem` |
 | 重新安排主会话输入框（按钮挪位、去掉不用的按钮、换版式） | `ctx.composer.layout` |
 | 在回复的操作条里加按钮（如朗读、导出、转发） | `ctx.messages.addAction` |
@@ -29,7 +30,7 @@
 | 请求远程接口、显示远程图片 | 清单 `network` 声明地址，代码里用 `ctx.fetch` |
 | 给对话加工具、追加系统提示、保存密钥（仅随安装包提供的扩展） | 主进程入口的 `api.tools.register`、`api.prompts.add`、`api.secrets`，页面经 `ctx.invoke` 调用，见「受信扩展」 |
 
-做不到的：从零重写整个输入框或整条消息（可以编排零件，并替换输入区、发送键与回复正文）；把侧栏、主区、右栏拆开重新摆（如侧栏横成顶栏）或挪动标题栏，要换形态用四边区域加自己的导航；改登录、权限审批和会话运行这些核心部分；页面直接加载远程脚本，或不经 `ctx.fetch` 直接请求远程地址、引用远程图片；用内联 `<style>` 或 `style="…"` 属性。
+做不到的：从零重写整个输入框或整条消息（可以编排零件，并替换输入区、发送键与回复正文）；挪动标题栏（它固定在最上面、占满宽度，Windows 的系统按钮在右上角），或让右栏与主区不在同一行；改登录、权限审批和会话运行这些核心部分；页面直接加载远程脚本，或不经 `ctx.fetch` 直接请求远程地址、引用远程图片；用内联 `<style>` 或 `style="…"` 属性。
 
 扩展点之外直接改页面元素（按 Flower 的类名或 ID 取元素、改结构）属于**后门**：能用，但 Flower 升级后可能失效，要自己维护。`check` 会把这类写法列为提醒。
 
@@ -140,6 +141,8 @@ export function activate(ctx) {
 | `ctx.composer.addButton({ id, title, icon, side, order, onClick })` | 主会话输入框里的图标按钮，`side` 为 `"start"`（默认）或 `"end"`；也可用 `render(el)` 自己画 |
 | `ctx.composer.addMenuItem({ id, label, icon, order, onSelect })` | 「+」菜单条目，排在分隔线之后 |
 | `ctx.composer.layout({ render(parts) })` | 编排主会话输入框：`render` 拿到 Flower 的零件，放进自己的元素后返回它（零件只移动、不要复制或重建）。`parts`：`input`（输入区）、`attachments`（附件）、`chips`（技能与点名标签）、`toolbar`（整条按钮栏）、`start`、`end`（左右两组按钮，含插件按钮）、`add`、`workspace`、`permission`、`plan`、`goal`、`web`、`context`（上下文用量与详情）、`model`、`send`。放进一组就带着组里的全部按钮。**没放的按钮隐藏但照常工作**（如没放发送键，回车仍发送；没放输入区就没法打字）；**附件与技能标签没放时仍显示在输入框顶部**，避免带着看不见的内容发出去。按钮挪出按钮栏后不再随宽度自动收起文字。`render` 须同步，抛错时按加载失败处理；后登记的编排生效，停用后露出前一个或内置版式。群聊输入框不受影响 |
+| `ctx.layout.arrange({ areas, columns, rows, regions? })` | 用网格模板重排**标题栏以下**的界面（标题栏固定在最上面、占满宽度，Flower 自动加在模板前面）。`areas` 每行一串区域名、空格分隔（`.` 为空格子），同 CSS 的 `grid-template-areas`：`sidebar`（侧栏）、`main`（主区）、`panel`（右栏）与 `regions` 里你自己的区域名（小写字母、数字与连字符，以字母开头）；每个区域要是一块矩形，**`main` 与 `panel` 必须有、且在同一行**（右栏在 `main` 左边就停靠在左边，拖宽、窄窗抽屉与放大都按这一侧），`sidebar` 可以不放（隐藏；进设置页时暂时回到 Flower 的布局，好用设置导航和返回）。`columns`、`rows` 是列宽与行高。`columns` **每一列写一个轨道、列数与 `areas` 每行的格数相同（不要用 `repeat()`）**；**`main` 与 `panel` 各独占一列，这两列的轨道分别正好写 `var(--track-main)`、`var(--track-panel)`，别的列不能用这两个变量**（右栏收起时为 0、开着时按用户拖的宽度、窄窗时为 0 改成抽屉、扩窗时冻结主区，都由 Flower 按状态改；写错列时右栏一收起主区就会被压没，所以登记时就报错）。侧栏列宽建议用 `var(--track-sidebar)`（折叠时变窄）。主区与右栏以外的列也算进窄窗判定：这些列占掉后主区留不出 310、右栏留不出 320 时，右栏改成抽屉。`regions` 为 `{ 区域名: render(el) }`，`render` 往空容器里放内容，须同步，可返回 `{ dispose }`，容器带 `data-region="plugin"` 与 `data-area`。四边区域照常在外圈。右栏放大时盖住标题栏以下的整块，侧栏与你的区域暂不可操作；停靠按钮不显示，用户的停靠偏好不变。后登记的生效，停用后露出前一个或 Flower 的布局。侧栏换边皮肤（`--layout-sidebar-side`）在你的骨架下不起作用 |
+| `ctx.layout.titlebar({ render(parts) })` | 编排标题栏里的内容：`parts` 为 `title`（标题组：伙伴、群、工作区与会话名）、`update`（更新提示）、`actions`（导出与分享），放进自己的元素后返回它（零件只移动），可以加自己的按钮、页签。标题栏整块可拖动窗口，你放进去的按钮、链接、输入框会自动排除在拖动之外；右上角留给系统按钮，内容宽度不会伸过去。没放的零件隐藏但照常工作；须同步，抛错时按加载失败处理；后登记的生效 |
 | `ctx.composer.replace({ part, mount(el, api) })` | 用自己的实现替换主会话输入框的一个零件，`part` 为 `"send"`（发送键）或 `"input"`（输入区）。Flower 保留零件的外层（发送键按钮、输入区）、ID、事件与在编排里的位置，`mount` 往外层里的空容器放内容，返回 `{ update?(state), focus?(), dispose?() }`，状态变化时调 `update`（同一轮里的多处变化合并成一次）。**发送键**：`state` 为 `{ state, label, disabled }`，`state` 是 `"send"`、`"queue"`（排队）或 `"stop"`；点击、回车与禁用仍由按钮自己处理，内容里不能再放按钮或链接。**输入区**：Flower 的输入框隐藏但仍是文字来源（发送、草稿、召回、补全都读它）。`api.sync(text, caret)` 把编辑器的文字与光标写回（每次输入都调，只移光标也调）；`api.key(event)` 把编辑器的 keydown 交给 Flower，返回 `true` 时 Flower 已处理（回车发送、↑↓/Esc 召回、补全列表的方向键与确认），请 `event.preventDefault()`，组字中的按键不处理；`api.text()` 取当前文字。Flower 自己改了文字（召回、选中补全项、发送后清空）时调 `update({ text, caret, placeholder, disabled, maxLength })`，以它为准；`maxLength` 是输入框的长度上限，请让编辑器按它限制（超长的长粘贴才会自动变成附件）。组字与失焦由 Flower 自动处理；Flower 要聚焦输入框时调你的 `focus()`，没给时聚焦容器里第一个可聚焦元素。**切换会话时重新挂载**：旧的 `api` 作废（`text`、`sync`、`key` 都返回 `false`），拿到新会话的文字；有定时器的在 `dispose` 里清掉。粘贴与拖放照常变成附件。`mount` 须同步，抛错时按加载失败处理；`update` 抛错时这一层作废、露出前一个或内置实现。后登记的生效，停用后恢复内置零件。被替换的零件外层带 `data-part-replaced`，样式可按它调整（如发送键放文字时按内容变宽） |
 | `ctx.overlay.add({ id, render(el) })` | 铺满窗口、不拦点击的悬浮层，内容自己定位 |
 | `ctx.layout.addRegion({ id, edge, size, order, render(el) })` | 在窗口一条边上加区域，Flower 的界面整体让出位置：`edge` 为 `left`（占满窗口高度）、`right`（从标题栏下方开始，右上角留给系统按钮）、`top`（标题栏下方，横跨主区与右栏）、`bottom`（窗口底部）；`size` 是厚度，整数像素，左右最多 160、上下最多 120；同一边多块按 `order` 并排、厚度相加。`render(el)` 往空容器里放内容，须同步完成（要等数据的先放占位，拿到后再填），可返回 `{ dispose }`。要收起就调用登记返回的注销函数 |

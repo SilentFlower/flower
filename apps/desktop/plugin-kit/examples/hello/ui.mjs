@@ -139,6 +139,40 @@ export function activate(ctx) {
 	};
 	replaceBody(ctx.storage.get("plain-replies") === true);
 
+	// 骨架：侧栏放到右边、右栏放到主区左边，顶上加一排自己的导航；标题栏里在标题前加一个标记。
+	// 主区与右栏的列宽要写 var(--track-main)、var(--track-panel)：右栏开合、窄窗与扩窗时 Flower 按状态改它们。
+	const restoreSkeleton = [];
+	const arrangeSkeleton = (on) => {
+		for (const dispose of restoreSkeleton.splice(0)) dispose();
+		if (!on) return;
+		restoreSkeleton.push(
+			ctx.layout.arrange({
+				areas: ["hello-nav hello-nav hello-nav", "panel main sidebar"],
+				columns: "var(--track-panel) var(--track-main) var(--track-sidebar)",
+				rows: "40px minmax(0, 1fr)",
+				regions: {
+					"hello-nav"(el) {
+						const bar = element("nav", "hello-nav");
+						bar.setAttribute("aria-label", "你好插件导航");
+						bar.append(
+							button("新会话", () => ctx.actions.newSession(), "quiet"),
+							button("你好插件", () => ctx.actions.openSettings("hello"), "quiet"),
+						);
+						el.append(bar);
+					},
+				},
+			}),
+			ctx.layout.titlebar({
+				render(parts) {
+					const row = element("div", "hello-titlebar");
+					row.append(element("span", "hello-titlebar-badge", "你好"), parts.title, parts.update, parts.actions);
+					return row;
+				},
+			}),
+		);
+	};
+	arrangeSkeleton(ctx.storage.get("own-skeleton") === true);
+
 	// 设置页：标题区、分组与设置行用公共部件，和 Flower 自带的设置页长得一样；要随时改的提示传自己的元素。
 	ctx.settings.add({
 		id: "hello",
@@ -193,10 +227,19 @@ export function activate(ctx) {
 				replaceBody(on);
 			});
 			general.rows.append(row("纯文字回复", "演示正文替换：回复正文不渲染 Markdown，按原文显示。", plain));
+			const skeleton = toggle("换一种骨架", ctx.storage.get("own-skeleton") === true);
+			skeleton.addEventListener("change", () => {
+				const on = skeleton.getAttribute("aria-checked") === "true";
+				ctx.storage.set("own-skeleton", on);
+				arrangeSkeleton(on);
+			});
+			general.rows.append(
+				row("换一种骨架", "演示骨架编排：侧栏在右、右栏在左、顶上一排导航，标题栏加一个标记。", skeleton),
+			);
 			pane.append(
 				heading(
 					"你好插件",
-					"示例：顶部公告条、设置页、输入框与回复的编排、零件替换、输入框按钮、回复按钮、步骤卡片与一款皮肤。",
+					"示例：顶部公告条、设置页、骨架与标题栏编排、输入框与回复的编排、零件替换、输入框按钮、回复按钮、步骤卡片与一款皮肤。",
 				),
 				general.node,
 				status.node,

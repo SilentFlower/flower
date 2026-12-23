@@ -29,7 +29,7 @@ ctx.messages.layout({ prompt?(parts, turn) → Element, reply?(parts, turn) → 
 - 固定定位的内置层都要扣除区域：放大的右栏、窄窗抽屉与遮罩（遮罩从标题栏下方整片变暗，盖住上边区域）、`--panel-column` 的上限、`maximumWidth()`、标题栏拖动区宽度。新增固定定位的工作台层同样要扣。
 - 窄窗：右栏改为抽屉的判定是「窗口宽 − 左右区域厚度 ≤ 980」，由 `layout.js` 写 `#workbench[data-narrow]`（窗口 resize 与区域变化时更新），样式与 `workspace-panel.js` 都看它，不再用 `max-width: 980px` 媒体查询（媒体查询量整窗，加了左右区域会在放不下时仍按宽窗排）。
 - 区域厚度或窄窗变化时发 `flower-layout`：右栏只在窄窗真的变了时重排遮罩与焦点；`native-panels.js` 重报浏览器视图位置（右边区域收起时右栏只平移、尺寸不变，ResizeObserver 不触发）。浏览器视图的属性监听另含 `data-sidebar` 与 `data-narrow`。
-- 不做：隐藏内置侧栏或右栏、拆开内置区域重排、标题栏换位置、插件区域拖拽调厚度。
+- 不做：标题栏换位置、插件区域拖拽调厚度。重排侧栏、主区、右栏与标题栏内容见 `ui-plugin-skeleton.md`（骨架下上边区域横跨整个宽度）。
 - 输入框编排（`slots.js`）：零件是 Flower 的元素，插件只移动；版式外壳 `.composer-layout` 放在 `#composer` 里（`display: contents`），所以附件拖放与粘贴（事件挂在 `#composer`）、`.composer textarea` 的自动高度、「@」「/」列表（相对 `.composer` 定位，始终是 `#composer` 的第一个子元素，不是零件）都照常。输入区与技能标签各有一层 `display: contents` 的包裹（`.composer-field`、`.composer-chips`），只为成组移动。
 - 没放的零件：按钮进 `#composer` 里的隐藏容器 `.composer-stash`，元素与 ID 都在、状态照常更新、功能照常（按 ID 取元素的逻辑都不受影响）；附件与技能标签不能隐藏，没放时留在版式前面（待发送的内容要看得见）。零件被挪到 `#composer` 之外也按没放处理收回。
 - 生效顺序：每次变化先放回内置的父子关系与顺序（再按 `renderButtons` 重排插件按钮），再从最后登记的往前试，第一个渲染成功的生效；抛错的先撤掉它放的东西再试下一个。新登记的渲染失败时撤掉它并按插件加载失败处理。工具栏选择器不要求是 `#composer` 的直接子元素，`fitComposerToolbar` 只计入仍在两组里的按钮，编排变化后重新登记观察并重算。只作用于主会话输入框。

@@ -175,8 +175,8 @@ try {
 		builtinTitle,
 	);
 	assert.equal(await pane.locator('[data-part="settings-group"] h3').textContent(), "问候");
-	// 问候、招呼次数，输入框编排、卡片式回复、自己的输入区与发送键、纯文字回复的开关，共六行。
-	assert.equal(await pane.locator('[data-part="settings-row"]').count(), 6);
+	// 问候、招呼次数，输入框编排、卡片式回复、自己的输入区与发送键、纯文字回复、换一种骨架的开关，共七行。
+	assert.equal(await pane.locator('[data-part="settings-row"]').count(), 7);
 	await pane.getByRole("button", { name: "打个招呼" }).click();
 	await until(async () => (await pane.locator('p[role="status"]').textContent()).length > 0, "状态行显示问候语");
 	assert.match(await pane.locator('[data-part="settings-row"]').nth(1).textContent(), /已经打过 1 次招呼。/);

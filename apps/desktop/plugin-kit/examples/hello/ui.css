@@ -39,6 +39,32 @@
 	gap: 8px;
 }
 
+/* 骨架：顶上一排导航；标题栏里标题前的标记。 */
+.hello-nav {
+	display: flex;
+	align-items: center;
+	gap: 4px;
+	height: 100%;
+	padding-inline: 12px;
+	border-bottom: 1px solid var(--line);
+	background: var(--surface);
+}
+.hello-titlebar {
+	display: flex;
+	flex: 1;
+	align-items: center;
+	gap: 8px;
+	min-width: 0;
+}
+.hello-titlebar-badge {
+	flex: none;
+	padding: 1px 8px;
+	border-radius: var(--radius-s);
+	background: var(--wash);
+	color: var(--accent);
+	font-size: var(--text-s);
+}
+
 /* 零件替换：自己的编辑器与字数，发送键里的文字。 */
 .hello-editor {
 	width: 100%;

@@ -2267,6 +2267,221 @@ test("四边区域：按边与顺序放进固定容器并写入厚度，窄窗�
 	}
 });
 
+test("骨架与标题栏编排：模板校验、变量与停靠方向；插件区域先渲染后挂载、随骨架生效与撤下；没放侧栏的骨架在设置页让位；标题栏零件放回原位", async () => {
+	const { window, document } = parseHTML(read("index.html"));
+	window.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
+	window.flowerTheme = { register: () => () => {} };
+	const warnings = [];
+	// 网格算好的列宽（linkedom 不排版）：窄窗判定读它算主区与右栏以外各列占的宽度。
+	let columns = "0px 1140px 260px";
+	const scope = {
+		window,
+		document,
+		Event: window.Event,
+		MutationObserver: window.MutationObserver,
+		innerWidth: 1400,
+		addEventListener: window.addEventListener.bind(window),
+		getComputedStyle: () => ({ gridTemplateColumns: columns }),
+		console: { warn: (...args) => warnings.push(args.map(String).join(" ")) },
+	};
+	for (const path of ["ui/foundation.js", "ui/kernel/plugins.js", "ui/kernel/layout.js"])
+		runInNewContext(read(path), scope);
+	const { flowerPlugins: plugins, flowerLayout: layout } = window;
+	plugins.activate(core);
+	const workbench = document.getElementById("workbench");
+	const variable = (name) => workbench.style.getPropertyValue(name);
+	const regions = () => [...workbench.querySelectorAll(":scope > .skeleton-region")].map((node) => node.dataset.area);
+	const tick = () => new Promise((resolve) => setImmediate(resolve));
+	let events = 0;
+	window.addEventListener("flower-layout", () => events++);
+	assert.equal(layout.skeleton(), undefined);
+
+	// 侧栏在右、右栏在左、顶上一排插件导航。
+	let navCleaned = 0;
+	plugins.define({
+		id: "qa-skeleton",
+		name: "骨架",
+		apply(ctx) {
+			ctx.layout.arrange({
+				areas: ["nav nav nav", "panel main sidebar"],
+				columns: "var(--track-panel) var(--track-main) var(--track-sidebar)",
+				rows: "48px minmax(0, 1fr)",
+				regions: {
+					nav(el) {
+						assert.equal(el.isConnected, false, "先在未挂载的容器里渲染");
+						el.append("导航");
+						return { dispose: () => navCleaned++ };
+					},
+				},
+			});
+		},
+	});
+	assert.equal(plugins.list().find(({ id }) => id === "qa-skeleton").error, undefined);
+	assert.equal(workbench.dataset.skeleton, "qa-skeleton");
+	assert.equal(workbench.dataset.skeletonSidebar, undefined);
+	assert.equal(
+		variable("--skeleton-areas"),
+		'"titlebar titlebar titlebar" ". . ." "nav nav nav" "panel main sidebar"',
+		"标题栏占满第一行，第二行给上边区域让出高度",
+	);
+	assert.equal(variable("--skeleton-columns"), "var(--track-panel) var(--track-main) var(--track-sidebar)");
+	assert.equal(variable("--skeleton-rows"), "48px minmax(0, 1fr)");
+	assert.deepEqual(plain(layout.skeleton()), { side: "left", sidebar: true });
+	assert.deepEqual(regions(), ["nav"]);
+	const nav = workbench.querySelector(':scope > [data-area="nav"]');
+	assert.equal(nav.dataset.region, "plugin");
+	assert.equal(nav.textContent, "导航");
+	assert.match(nav.getAttribute("style"), /grid-area: ?nav/);
+	assert.ok(events >= 1);
+	// 换皮肤让侧栏变宽：主区与右栏并排放不下 310 + 320 时改抽屉，变回来再并排（换肤多在设置页里，回来时骨架没变）。
+	assert.equal(layout.narrow(), false);
+	columns = "0px 600px 800px";
+	window.dispatchEvent(new window.Event("flower-theme"));
+	assert.equal(layout.narrow(), true, "其余列占掉后不够并排");
+	assert.equal(workbench.hasAttribute("data-narrow"), true);
+	columns = "0px 1140px 260px";
+	window.dispatchEvent(new window.Event("flower-theme"));
+	assert.equal(layout.narrow(), false);
+
+	// 后登记的生效：没放侧栏的骨架，前一个的区域撤下页面。
+	plugins.define({
+		id: "qa-bare",
+		name: "无侧栏",
+		apply(ctx) {
+			ctx.layout.arrange({
+				areas: ["main panel"],
+				columns: "var(--track-main) var(--track-panel)",
+				rows: "minmax(0, 1fr)",
+			});
+		},
+	});
+	assert.equal(workbench.dataset.skeleton, "qa-bare");
+	assert.equal(workbench.dataset.skeletonSidebar, "none");
+	assert.deepEqual(plain(layout.skeleton()), { side: "right", sidebar: false });
+	assert.deepEqual(regions(), []);
+	// 设置页期间回到内置网格（设置栏目导航与返回按钮在侧栏里），离开再套用。
+	workbench.dataset.management = "plugins";
+	await tick();
+	assert.equal(workbench.hasAttribute("data-skeleton"), false);
+	assert.equal(variable("--skeleton-areas"), "");
+	assert.equal(layout.skeleton(), undefined);
+	delete workbench.dataset.management;
+	await tick();
+	assert.equal(workbench.dataset.skeleton, "qa-bare");
+	// 放了侧栏的骨架在设置页照常。
+	assert.equal(await plugins.setEnabled("qa-bare", false), true);
+	assert.equal(workbench.dataset.skeleton, "qa-skeleton");
+	assert.deepEqual(regions(), ["nav"]);
+	workbench.dataset.management = "plugins";
+	await tick();
+	assert.equal(workbench.dataset.skeleton, "qa-skeleton");
+	delete workbench.dataset.management;
+	await tick();
+
+	// 模板出错：登记即报错，按插件加载失败回滚，生效的骨架不变。
+	for (const [item, message] of [
+		[{ areas: ["main sidebar"], columns: "var(--track-main) 1fr", rows: "1fr" }, /要放主区 main 与右栏 panel/],
+		[{ areas: ["main", "panel"], columns: "var(--track-main) var(--track-panel)", rows: "1fr 1fr" }, /要在同一行/],
+		[{ areas: ["main panel main"], columns: "var(--track-main) var(--track-panel) 1fr", rows: "1fr" }, /要是一块矩形/],
+		[
+			{ areas: ["main panel nav"], columns: "var(--track-main) var(--track-panel) 1fr", rows: "1fr" },
+			/没定义的区域「nav」/,
+		],
+		[
+			{ areas: ["main panel", "main"], columns: "var(--track-main) var(--track-panel)", rows: "1fr 1fr" },
+			/每行格数要相同/,
+		],
+		[{ areas: ["main panel"], columns: "1fr var(--track-panel)", rows: "1fr" }, /main 要独占一列.*var\(--track-main\)/],
+		// 主区与右栏换了左右、列宽没跟着换：右栏收起时主区会被压成 0 宽，登记时就拦下。
+		[{ areas: ["panel main"], columns: "var(--track-main) var(--track-panel)", rows: "1fr" }, /main 要独占一列/],
+		[
+			{ areas: ["main panel"], columns: "var(--track-main) var(--track-panel) 200px", rows: "1fr" },
+			/有 3 列，与 areas 每行的 2 格不一致/,
+		],
+		[{ areas: ["main panel"], columns: "repeat(2, var(--track-main))", rows: "1fr" }, /不要用 repeat\(\)/],
+		[{ areas: ["main main panel"], columns: "var(--track-main) 1fr var(--track-panel)", rows: "1fr" }, /main 要独占一列/],
+		[
+			{ areas: ["main panel"], columns: "var(--track-main) var(--track-panel)", rows: "1fr", regions: { side: () => {} } },
+			/没有放进 areas/,
+		],
+		[
+			{ areas: ["main panel"], columns: "var(--track-main) var(--track-panel)", rows: "1fr", regions: { main: () => {} } },
+			/不能与内置区域同名/,
+		],
+		[
+			{
+				areas: ["box main panel"],
+				columns: "1fr var(--track-main) var(--track-panel)",
+				rows: "1fr",
+				regions: {
+					box() {
+						throw new Error("画不出来");
+					},
+				},
+			},
+			/画不出来/,
+		],
+	]) {
+		const id = `qa-wrong-${Math.random().toString(36).slice(2, 8)}`;
+		plugins.define({ id, name: "模板", apply: (ctx) => ctx.layout.arrange(item) });
+		assert.match(plugins.list().find((entry) => entry.id === id).error, message);
+		assert.equal(workbench.dataset.skeleton, "qa-skeleton");
+	}
+
+	// 标题栏编排：零件放进插件版式，没放的进隐藏容器；出错与注销都放回原位。
+	const chrome = workbench.querySelector(".chrome-content");
+	const builtIn = [...chrome.children];
+	plugins.define({
+		id: "qa-titlebar",
+		name: "标题栏",
+		apply(ctx) {
+			ctx.layout.titlebar({
+				render(parts) {
+					const row = document.createElement("div");
+					row.className = "qa-title-row";
+					const tab = document.createElement("button");
+					tab.textContent = "看板";
+					row.append(tab, parts.title);
+					return row;
+				},
+			});
+		},
+	});
+	assert.deepEqual(
+		[...chrome.children].map((node) => node.className),
+		["chrome-layout", "chrome-stash"],
+	);
+	assert.ok(chrome.querySelector(".chrome-layout .qa-title-row .chrome-title #title"));
+	const stash = chrome.querySelector(".chrome-stash");
+	assert.equal(stash.hidden, true);
+	assert.ok(stash.querySelector("#desktop-update-ready") && stash.querySelector("#conversation-actions-open"));
+	plugins.define({
+		id: "qa-titlebar-broken",
+		name: "坏标题栏",
+		apply(ctx) {
+			ctx.layout.titlebar({
+				render(parts) {
+					document.body.append(parts.actions);
+					throw new Error("标题栏坏了");
+				},
+			});
+		},
+	});
+	assert.equal(plugins.list().find(({ id }) => id === "qa-titlebar-broken").error, "标题栏坏了");
+	assert.ok(chrome.querySelector(".qa-title-row"), "露出前一个编排");
+	assert.ok(chrome.contains(document.getElementById("conversation-actions-open")), "挪走的零件收回");
+	assert.equal(await plugins.setEnabled("qa-titlebar", false), true);
+	assert.deepEqual([...chrome.children], builtIn);
+
+	// 全部停用：回到内置网格，变量与插件区域都撤下，区域的清理被调用。
+	assert.equal(await plugins.setEnabled("qa-skeleton", false), true);
+	assert.equal(workbench.hasAttribute("data-skeleton"), false);
+	assert.equal(variable("--skeleton-columns"), "");
+	assert.deepEqual(regions(), []);
+	assert.equal(navCleaned, 1);
+	assert.equal(layout.skeleton(), undefined);
+});
+
 test("「插件」页：开发中的文件夹即使现在只有样式表，确认框也按带代码提示（之后改动会直接生效）", async () => {
 	const asked = [];
 	const { window, document } = workbenchPage({

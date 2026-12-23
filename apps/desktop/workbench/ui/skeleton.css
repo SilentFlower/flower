@@ -1,0 +1,67 @@
+/* 插件骨架（ctx.layout.arrange，ui/kernel/layout.js）：插件给出标题栏以下的网格模板，侧栏、主区、右栏与插件自己的区域按命名区域摆放。
+   内置版式的数字行列号规则不动：只有 #workbench[data-skeleton] 时这里的规则才生效，选择器带 ID，压过内置各状态的规则。
+   大零件不搬动 DOM（右栏里的终端、代码编辑器是 iframe，移动会重新加载），只改模板与 grid-area。
+   右栏开合、窄窗、扩窗冻结与设置页靠轨道变量表达：插件模板引用 --track-* 就跟着状态变。 */
+#workbench[data-skeleton] {
+	--track-sidebar: var(--sidebar-width);
+	/* 网格先保证主区的最小宽度，再把剩余空间分给右栏（最多到 --panel-column），所以不用另算右栏的上限。 */
+	--track-main: minmax(310px, 1fr);
+	--track-panel: 0px;
+	--panel-column: clamp(320px, var(--panel-width, 39vw), min(62vw, 920px));
+	/* 标题栏占满第一行（右上角是 Windows 系统按钮），第二行给上边的插件区域让出高度，其下是插件的各行。 */
+	grid-template-areas: var(--skeleton-areas);
+	grid-template-columns: var(--skeleton-columns);
+	grid-template-rows: var(--titlebar-height) var(--edge-top) var(--skeleton-rows);
+}
+/* 冻结期间不按打开算：这条规则的优先级比冻结规则高，不排除会盖掉冻结时的轨道。 */
+#workbench[data-skeleton][data-panel="open"]:not([data-narrow], [data-management], [data-window-fit]) {
+	--track-panel: minmax(0, var(--panel-column));
+}
+/* 窗口扩展或收回期间，聊天列保持变化前的像素宽度，右栏列承接正在变化的窗口宽度。 */
+#workbench[data-skeleton][data-window-fit="freeze"] {
+	--track-main: var(--chat-frozen);
+	--track-panel: minmax(0, 1fr);
+}
+#workbench[data-skeleton] > .desktop-chrome {
+	grid-area: titlebar;
+}
+#workbench[data-skeleton] > .sidebar {
+	grid-area: sidebar;
+}
+/* 模板没放侧栏：隐藏（元素与功能都在，快捷键与设置页照常）。设置页期间内核去掉 data-skeleton，回到内置网格。 */
+#workbench[data-skeleton][data-skeleton-sidebar="none"] > .sidebar {
+	display: none;
+}
+#workbench[data-skeleton] > :is(.conversation, #management-page) {
+	grid-area: main;
+	margin-block-start: 0;
+}
+#workbench[data-skeleton] > #workspace-panel:not([hidden]) {
+	grid-area: panel;
+	margin-block-start: 0;
+}
+/* 放大的右栏盖住标题栏下方、四边区域以内的整块（侧栏可能在任意位置，一并盖住；内核同时把侧栏与插件区域设为 inert）。 */
+#workbench[data-skeleton] > #workspace-panel[data-maximized="true"]:not([hidden]) {
+	inset: calc(var(--titlebar-height) + var(--edge-top)) var(--edge-right) var(--edge-bottom) var(--edge-left);
+}
+/* 停靠位置由模板决定，停靠按钮不显示。 */
+#workbench[data-skeleton] #workspace-panel-dock {
+	display: none;
+}
+#workbench[data-skeleton] .chrome-content {
+	width: calc(env(titlebar-area-width, 100vw) - var(--edge-left));
+}
+/* 上边的插件区域横跨标题栏下方的整个宽度。 */
+#workbench[data-skeleton] > .layout-edge[data-edge="top"] {
+	left: var(--edge-left);
+	right: var(--edge-right);
+}
+/* 插件骨架里插件自己的区域：位置由内核按区域名写，内容由插件负责。 */
+#workbench > .skeleton-region {
+	min-width: 0;
+	min-height: 0;
+	overflow: hidden;
+}
+#workbench:not([data-skeleton]) > .skeleton-region {
+	display: none;
+}

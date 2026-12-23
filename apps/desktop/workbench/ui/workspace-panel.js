@@ -2245,13 +2245,22 @@
 			}
 		}
 
-		function overlay() {
+		/**
+		 * 按右栏是否盖住别处（窄窗抽屉、放大）设置遮罩与 inert。
+		 * @param {boolean} [focus] 被盖住时把焦点移进右栏；只是骨架或区域变化时不抢焦点
+		 * @returns {void}
+		 */
+		function overlay(focus = true) {
 			const drawer = !suspended && !panel.hidden && narrow();
 			const covered = drawer || (!suspended && !panel.hidden && panel.dataset.maximized === "true");
+			// 插件骨架下放大的右栏盖住标题栏以下的整块，侧栏与插件区域可能在任意位置，一并不可操作。
+			const skeleton = workbench.hasAttribute("data-skeleton");
 			by("workspace-panel-scrim").hidden = !drawer;
 			conversation.inert = suspended || covered;
-			document.querySelector(".sidebar").inert = drawer;
-			if (covered && !panel.contains(document.activeElement)) by("workspace-panel-close").focus({ preventScroll: true });
+			document.querySelector(".sidebar").inert = drawer || (skeleton && covered);
+			for (const region of workbench.querySelectorAll(":scope > .skeleton-region")) region.inert = skeleton && covered;
+			if (focus && covered && !panel.contains(document.activeElement))
+				by("workspace-panel-close").focus({ preventScroll: true });
 		}
 
 		function maximize(value) {
@@ -2400,13 +2409,21 @@
 		}
 		let wasNarrow = narrow();
 		addEventListener("flower-layout", () => {
-			if (narrow() === wasNarrow) return;
+			// 插件骨架决定右栏停靠在哪一侧；骨架换了（新挂上的插件区域）也要按当前是否被盖住同步 inert。
+			// 只有窄窗真的变了才把焦点移进右栏。
+			applySide();
+			const changed = narrow() !== wasNarrow;
 			wasNarrow = narrow();
-			overlay();
+			overlay(changed);
 		});
 		const handle = by("workspace-panel-resize");
 		const minWidth = 320;
 		const maximumWidth = () => {
+			// 插件骨架下侧栏与插件区域可能在任意位置：按并排时右栏与主区的实际宽度算，主区至少留 310。
+			if (workbench.hasAttribute("data-skeleton")) {
+				const room = panel.getBoundingClientRect().width + conversation.getBoundingClientRect().width - 310;
+				return Math.min(Math.floor(innerWidth * 0.62), 920, Math.floor(room));
+			}
 			// 左右插件区域占掉的宽度也要让出来。
 			const { left, right } = window.flowerLayout?.edges() ?? { left: 0, right: 0 };
 			const sidebar = by("sidebar-main").closest(".sidebar").getBoundingClientRect().width;
@@ -2448,7 +2465,7 @@
 			if (!handle.hasPointerCapture(event.pointerId)) return;
 			// 按面板自身的边缘算：侧栏换到右侧时，右停靠面板的右缘不再是窗口右缘。
 			const { left, right } = panel.getBoundingClientRect();
-			setWidth(side === "right" ? right - event.clientX : event.clientX - left);
+			setWidth(panelSide() === "right" ? right - event.clientX : event.clientX - left);
 		});
 		handle.addEventListener("lostpointercapture", () => {
 			handle.removeAttribute("data-dragging");
@@ -2457,7 +2474,7 @@
 		handle.addEventListener("keydown", (event) => {
 			const current = panel.getBoundingClientRect().width;
 			// 方向键朝聊天区一侧时加宽面板，左右停靠各自对应相反的按键。
-			const [wider, narrower] = side === "right" ? ["ArrowLeft", "ArrowRight"] : ["ArrowRight", "ArrowLeft"];
+			const [wider, narrower] = panelSide() === "right" ? ["ArrowLeft", "ArrowRight"] : ["ArrowRight", "ArrowLeft"];
 			const width = { [wider]: current + 24, [narrower]: current - 24, Home: minWidth, End: maximumWidth() }[event.key];
 			if (width === undefined) return;
 			event.preventDefault();
@@ -2470,9 +2487,17 @@
 		} catch {
 			/* 偏好不可用时停靠在聊天区右侧。 */
 		}
+		/**
+		 * 右栏实际停靠的一侧：插件骨架生效时由模板决定，否则是用户的停靠偏好（偏好不因骨架改变，注销后恢复）。
+		 * 拖宽、键盘调宽、无障碍名称与 data-panel-side 都读这里。
+		 * @returns {"left" | "right"} 停靠方向
+		 */
+		function panelSide() {
+			return window.flowerLayout?.skeleton()?.side ?? side;
+		}
 		function applySide() {
-			const edge = side === "right" ? "右" : "左";
-			workbench.dataset.panelSide = side;
+			const edge = panelSide() === "right" ? "右" : "左";
+			if (workbench.dataset.panelSide !== panelSide()) workbench.dataset.panelSide = panelSide();
 			dock.title = `移到聊天区${side === "right" ? "左" : "右"}侧`;
 			dock.setAttribute("aria-label", dock.title);
 			handle.setAttribute("aria-label", `调整${edge}侧栏宽度`);
@@ -2552,7 +2577,15 @@
 			if (commit && target && target !== side) placePanel(target);
 		}
 		header.addEventListener("pointerdown", (event) => {
-			if (event.button !== 0 || drag || event.target.closest(dragExempt) || narrow() || panel.dataset.maximized === "true")
+			// 插件骨架决定停靠位置，不能拖动停靠。
+			if (
+				event.button !== 0 ||
+				drag ||
+				event.target.closest(dragExempt) ||
+				narrow() ||
+				panel.dataset.maximized === "true" ||
+				workbench.hasAttribute("data-skeleton")
+			)
 				return;
 			drag = { pointer: event.pointerId, x: event.clientX, y: event.clientY, moving: false };
 			header.setPointerCapture(event.pointerId);

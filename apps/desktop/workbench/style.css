@@ -60,6 +60,17 @@ summary:focus-visible {
 	-webkit-app-region: drag;
 	app-region: drag;
 }
+/* 标题栏里的标题组（伙伴、群、工作区与会话名）只为插件编排标题栏时成组移动（ui/kernel/layout.js），不参与排版；
+   插件版式的外壳同样不参与排版。 */
+.chrome-title,
+.chrome-layout {
+	display: contents;
+}
+/* 标题栏整块可拖动窗口：插件放进标题栏的可交互元素要能点。 */
+.chrome-layout :is(button, a[href], input, select, textarea, [tabindex], [contenteditable="true"]) {
+	-webkit-app-region: no-drag;
+	app-region: no-drag;
+}
 .wordmark {
 	flex: 1;
 	min-width: 0;
