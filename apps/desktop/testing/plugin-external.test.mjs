@@ -98,6 +98,8 @@ function page({ listed = { safe: false, notices: [], plugins: [] }, stored = {},
 			calls.push(["setConfig", id, key, value]);
 			return {};
 		},
+		tools: async (id, descriptors) => calls.push(["tools", id, descriptors]),
+		toolResult: async (callId, result) => calls.push(["toolResult", callId, result]),
 		fetch: async (id, url, init) => {
 			calls.push(["fetch", id, url]);
 			host.fetchInit = init;
@@ -132,6 +134,8 @@ function page({ listed = { safe: false, notices: [], plugins: [] }, stored = {},
 		Response,
 		Headers,
 		Blob,
+		AbortController,
+		queueMicrotask,
 		setTimeout,
 		clearTimeout,
 		console: { warn: (...args) => warnings.push(args.map(String).join(" ")) },
@@ -820,4 +824,128 @@ test("随安装包提供的扩展：安全启动也加载且不写加载标记�
 	assert.deepEqual(plain(view.calls.at(-1)), ["invoke", "corp", "status", [1, { a: 2 }]]);
 	view.host.invokeError = new Error("Error invoking remote method 'flower:extension-invoke': Error: 缺少令牌");
 	await assert.rejects(ctx.invoke("save"), (error) => error.message === "缺少令牌");
+});
+
+test("页面工具：登记后把描述整份交给主进程，按调用执行并交回整理过的结果；取消即中止不再交回；撤下交空列表；内置插件不能登记", async () => {
+	const tick = () => new Promise((resolve) => setImmediate(resolve));
+	let inner;
+	const { plugins, calls, push } = page({
+		setup: (kernel) =>
+			kernel.define({
+				id: "inner",
+				name: "内置",
+				apply: (ctx) => {
+					inner = ctx;
+				},
+			}),
+	});
+	assert.throws(() => inner.tools.register({ name: "x", description: "x", run() {} }), /只有外部插件可以登记工具/);
+	let release;
+	const seen = [];
+	await plugins.external({
+		id: "kit",
+		name: "工具箱",
+		version: "1.0.0",
+		load: async () => (ctx) => {
+			ctx.tools.register({
+				name: "lookup",
+				description: "查询",
+				readOnly: true,
+				timeout: 30,
+				run: async (input, { signal, session }) => {
+					seen.push([input, session]);
+					if (input.slow)
+						await new Promise((resolve, reject) => {
+							release = resolve;
+							signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+						});
+					if (input.fail) throw new Error("查不到");
+					return input.object ? { content: [{ type: "text", text: "对象" }], isError: false } : `订单 ${input.id}`;
+				},
+			});
+			assert.throws(() => ctx.tools.register({ name: "lookup", description: "重复", run() {} }), /已登记/);
+			assert.throws(() => ctx.tools.register({ name: "Bad", description: "x", run() {} }), /工具名只能用/);
+			assert.throws(() => ctx.tools.register({ name: "slow", description: "x", timeout: 0, run() {} }), /1～600 秒/);
+		},
+	});
+	await tick();
+	const published = plain(calls.filter(([kind]) => kind === "tools"));
+	const { instance } = published[0][2][0];
+	assert.deepEqual(published, [
+		[
+			"tools",
+			"kit",
+			[{ name: "lookup", description: "查询", readOnly: true, timeout: 30, instance: published[0][2][0].instance }],
+		],
+	]);
+
+	push({
+		kind: "plugin-tool-call",
+		callId: "c1",
+		id: "kit",
+		name: "lookup",
+		instance,
+		input: { id: "A1" },
+		session: "s1",
+	});
+	await tick();
+	assert.deepEqual(plain(calls.at(-1)), ["toolResult", "c1", { content: [{ type: "text", text: "订单 A1" }] }]);
+	assert.deepEqual(plain(seen[0]), [{ id: "A1" }, "s1"]);
+	push({
+		kind: "plugin-tool-call",
+		callId: "c2",
+		id: "kit",
+		name: "lookup",
+		instance,
+		input: { fail: true },
+		session: "s1",
+	});
+	await tick();
+	assert.deepEqual(plain(calls.at(-1)), [
+		"toolResult",
+		"c2",
+		{ content: [{ type: "text", text: "查不到" }], isError: true },
+	]);
+	push({ kind: "plugin-tool-call", callId: "c3", id: "kit", name: "missing", input: {}, session: "s1" });
+	await tick();
+	assert.equal(plain(calls.at(-1))[2].isError, true);
+	// 主进程按旧登记审批的调用（期间重新登记过）：不执行当前代码。
+	const ran = seen.length;
+	push({
+		kind: "plugin-tool-call",
+		callId: "c5",
+		id: "kit",
+		name: "lookup",
+		instance: instance + 100,
+		input: {},
+		session: "s1",
+	});
+	await tick();
+	assert.deepEqual(plain(calls.at(-1)), [
+		"toolResult",
+		"c5",
+		{ content: [{ type: "text", text: "插件工具已更新，请重试" }], isError: true },
+	]);
+	assert.equal(seen.length, ran);
+
+	push({
+		kind: "plugin-tool-call",
+		callId: "c4",
+		id: "kit",
+		name: "lookup",
+		instance,
+		input: { slow: true },
+		session: "s1",
+	});
+	await tick();
+	const before = calls.length;
+	push({ kind: "plugin-tool-cancel", callId: "c4" });
+	await tick();
+	release?.();
+	await tick();
+	assert.equal(calls.length, before, "取消后不再交回结果");
+
+	assert.equal(await plugins.setEnabled("kit", false), true);
+	await tick();
+	assert.deepEqual(plain(calls.filter(([kind]) => kind === "tools").at(-1)), ["tools", "kit", []]);
 });

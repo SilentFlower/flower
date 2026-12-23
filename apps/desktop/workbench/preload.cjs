@@ -137,6 +137,10 @@ contextBridge.exposeInMainWorld("flower", {
 		config: (id) => invoke("plugin-config", id),
 		setConfig: (id, key, value) => invoke("plugin-config-set", id, key, value),
 		fetch: (id, url, init) => invoke("plugin-fetch", id, url, init),
+		tools: (id, descriptors) => invoke("plugin-tools", id, descriptors),
+		toolResult: (callId, result) => invoke("plugin-tool-result", callId, result),
+		restart: (id) => invoke("plugin-restart", id),
+		programs: () => invoke("plugin-programs"),
 	},
 	// 随安装包提供的扩展：页面部分调用自己在主进程登记的方法（ctx.invoke）。
 	extensions: {

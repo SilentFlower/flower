@@ -173,6 +173,9 @@ window.flowerPlugins = (() => {
 				settings: (id) => window.flowerExternal?.settings(id) ?? [],
 				config: (id) => remote(window.flower.plugins.config(id)),
 				setConfig: (id, key, value) => remote(window.flower.plugins.setConfig(id, key, value)),
+				// 插件带的 MCP 服务与程序的连接状态（多次退出被停止的程序在「插件」页说明并可重新启动）。
+				programs: () => remote(window.flower.plugins.programs()),
+				restart: (id) => remote(window.flower.plugins.restart(id)),
 			}),
 		};
 		for (const [name, methods] of registries)

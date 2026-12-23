@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import { cp, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { check, pack } from "../plugin-kit/flower-plugin.mjs";
 import { publicLists, scriptWarnings } from "../plugin-kit/lint.mjs";
 import { foldedConflict, pluginApiVersion } from "../workbench/plugin-manifest.mjs";
@@ -78,7 +79,7 @@ test("给 AI 加能力的示例：检查通过只提醒依赖，打出的包安�
 	const store = createPluginStore({ directory: join(base, "profile"), builtins: [] });
 	await store.start();
 	const summary = await store.prepare(file);
-	assert.equal(summary.code, false);
+	assert.equal(summary.code, true);
 	assert.deepEqual(summary.contributes, {
 		skills: ["order-lookup"],
 		agents: ["order-analyst"],
@@ -257,4 +258,72 @@ test("检查不误报合法写法；@import 引入的样式表、大小写重名
 		await writeFile(join(other, "UI.mjs"), "export {};");
 		assert.deepEqual((await check(other)).errors, ["「ui.mjs」与其他文件重名（不区分大小写），装到 Windows 上会冲突"]);
 	}
+});
+
+test("插件程序帮手：按 MCP 协议列出工具、调用、出错与取消，标准输入关闭即退出；示例里的副本与 plugin-kit 的一致", {
+	timeout: 30000,
+}, async (context) => {
+	assert.equal(
+		await readFile(join(kit, "examples", "team-kit", "server", "flower-tools.mjs"), "utf8"),
+		await readFile(join(kit, "flower-tools.mjs"), "utf8"),
+	);
+	const base = await mkdtemp(join(tmpdir(), "flower-kit-"));
+	context.after(() => rm(base, { recursive: true, force: true }));
+	const helper = pathToFileURL(join(kit, "flower-tools.mjs")).href;
+	await writeFile(
+		join(base, "server.mjs"),
+		`import { serve } from ${JSON.stringify(helper)};
+serve({ name: "demo", tools: [
+	{ name: "echo", description: "回显", readOnly: true, run: (input) => "回:" + input.text },
+	{ name: "slow", description: "慢", run: (_input, { signal }) => new Promise((_resolve, reject) => signal.addEventListener("abort", () => reject(new Error("中止")))) },
+	{ name: "bad", description: "坏", run: () => { throw new Error("出错了"); } },
+] });
+`,
+	);
+	const child = spawn(process.execPath, [join(base, "server.mjs")], { stdio: ["pipe", "pipe", "inherit"] });
+	const replies = new Map();
+	let buffer = "";
+	child.stdout.on("data", (chunk) => {
+		buffer += chunk;
+		for (let index = buffer.indexOf("\n"); index >= 0; index = buffer.indexOf("\n")) {
+			const message = JSON.parse(buffer.slice(0, index));
+			buffer = buffer.slice(index + 1);
+			replies.set(message.id, message);
+		}
+	});
+	const exited = new Promise((resolve) => child.once("exit", resolve));
+	const write = (message) => child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`);
+	const reply = async (id) => {
+		for (let waited = 0; !replies.has(id) && waited < 5000; waited += 20)
+			await new Promise((resolve) => setTimeout(resolve, 20));
+		return replies.get(id);
+	};
+	write({ id: 1, method: "initialize", params: { protocolVersion: "2025-06-18" } });
+	assert.deepEqual((await reply(1)).result, {
+		protocolVersion: "2025-06-18",
+		capabilities: { tools: {} },
+		serverInfo: { name: "demo", version: "1.0.0" },
+	});
+	write({ method: "notifications/initialized" });
+	write({ id: 2, method: "tools/list" });
+	const listed = (await reply(2)).result.tools;
+	assert.deepEqual(
+		listed.map(({ name, annotations }) => [name, annotations?.readOnlyHint ?? false]),
+		[
+			["echo", true],
+			["slow", false],
+			["bad", false],
+		],
+	);
+	write({ id: 3, method: "tools/call", params: { name: "echo", arguments: { text: "你好" } } });
+	assert.deepEqual((await reply(3)).result, { content: [{ type: "text", text: "回:你好" }] });
+	write({ id: 4, method: "tools/call", params: { name: "bad", arguments: {} } });
+	assert.deepEqual((await reply(4)).result, { content: [{ type: "text", text: "出错了" }], isError: true });
+	write({ id: 5, method: "tools/call", params: { name: "slow", arguments: {} } });
+	write({ method: "notifications/cancelled", params: { requestId: 5 } });
+	write({ id: 6, method: "nope" });
+	assert.equal((await reply(6)).error.code, -32601);
+	assert.equal(replies.has(5), false, "取消的调用不再回复");
+	child.stdin.end();
+	assert.equal(await exited, 0);
 });

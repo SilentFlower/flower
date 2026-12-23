@@ -112,6 +112,7 @@ import { approvedInput } from "./plan-tool.mjs";
 import { createPluginConfig } from "./plugin-config.mjs";
 import { createPluginRequests, electronHop, nodeHop } from "./plugin-fetch.mjs";
 import { createPluginStore, readBundledExtensions, servePluginFile } from "./plugin-store.mjs";
+import { createPageTools } from "./plugin-tools.mjs";
 import { findPortableInstallation } from "./portable-update-install.mjs";
 import { readOnlyCommand } from "./readonly-commands.mjs";
 import { createRunLog } from "./run-log.mjs";
@@ -502,6 +503,8 @@ export function launchWorkbench() {
 		return plugins.active().filter((plugin) => plugin.bundled || published);
 	}
 
+	// 插件页面代码登记的工具（ctx.tools.register）：调用经审批后发回页面执行。
+	const pageTools = createPageTools({ send: (message) => send(message) });
 	// 插件页面代码的网络请求（ctx.fetch）：按插件限并发与取消，只放行生效插件声明的地址。
 	const pluginRequests = createPluginRequests({
 		hop: app.isPackaged ? electronHop(net) : nodeHop,
@@ -613,8 +616,10 @@ export function launchWorkbench() {
 	 * @returns {Promise<void>}
 	 */
 	async function refreshPlugins() {
-		// 停用、卸载的插件进行中与排队中的网络请求一并取消。
-		pluginRequests.abort(new Set(livePlugins().map(({ id }) => id)));
+		// 停用、卸载的插件进行中与排队中的网络请求、页面工具及其调用一并撤下。
+		const live = new Set(livePlugins().map(({ id }) => id));
+		pluginRequests.abort(live);
+		pageTools.drop(live);
 		const runtime = await ready?.catch(() => undefined);
 		if (runtime) await runtime.call("plugin-sources", pluginSourceLists()).catch(() => {});
 		await mcp.syncPlugins();
@@ -2006,15 +2011,19 @@ export function launchWorkbench() {
 			// 扩展工具按 ext:<扩展 id> 裁决与记住规则（MCP 服务名不能含冒号，不会与同名服务串用），审批卡显示扩展名称。
 			const extension =
 				typeof frame.key === "string" && frame.key.startsWith("x:") ? extensionHost?.label(frame.key) : undefined;
-			// 插件提供的服务按「插件/来源」裁决与记住规则：同一插件的不同服务、页面工具与插件程序各记各的。
+			// 插件提供的服务按「插件/来源」裁决与记住规则：同一插件的不同服务、页面工具（来源 page，MCP 服务不能叫 page）各记各的。
+			const page =
+				typeof frame.key === "string" && frame.key.startsWith("u:") && pageTools.label(frame.key)
+					? { id: frame.key.slice(2), name: pageTools.label(frame.key), source: "page" }
+					: undefined;
 			const owned =
 				typeof frame.key === "string" && frame.key.startsWith("p:") && mcp.label(frame.key)
-					? pluginTarget(frame.key)
-					: undefined;
+					? pluginTarget(frame.key)?.plugin
+					: page;
 			const server = extension
 				? `ext:${frame.key.slice(2)}`
 				: owned
-					? `plugin:${owned.plugin.id}/${owned.plugin.source}`
+					? `plugin:${owned.id}/${owned.source}`
 					: mcp.label(frame.key);
 			// 工作区服务的连接键带工作区 ID，不能借别的工作区已信任的服务调用。
 			const scoped =
@@ -2027,7 +2036,7 @@ export function launchWorkbench() {
 				category: "mcp",
 				server,
 				...(extension && { serverLabel: `扩展 · ${extension}` }),
-				...(owned && { serverLabel: `插件 · ${owned.plugin.name} · ${owned.plugin.source}` }),
+				...(owned && { serverLabel: `插件 · ${owned.name} · ${owned.source === "page" ? "页面" : owned.source}` }),
 				mcpTool: frame.tool,
 				args: args.length > 2048 ? `${args.slice(0, 2048)}…` : args,
 			};
@@ -2310,7 +2319,11 @@ export function launchWorkbench() {
 		if (owner.workspace.id !== frame.workspaceId || owner.writeMode === "read") return [];
 		// 扩展工具与 MCP 工具同形，worker 一并包装；扩展还在激活时等它结束，免得第一轮拿不到工具。
 		await extensionHost?.ready;
-		return [...(await mcp.tools(owner.workspace, { wait: false })), ...(extensionHost?.tools() ?? [])];
+		return [
+			...(await mcp.tools(owner.workspace, { wait: false })),
+			...(extensionHost?.tools() ?? []),
+			...pageTools.tools(new Set(livePlugins().map(({ id }) => id))),
+		];
 	}
 
 	/** 打开会话时在后台预先连接 MCP 服务，提交第一条消息时工具通常已就绪。 */
@@ -2325,19 +2338,26 @@ export function launchWorkbench() {
 	 * @returns {Promise<object>} 模型内容与是否出错
 	 */
 	async function callMcp(frame, signal) {
-		// 扩展工具（键 x:<扩展 id>）与 MCP 工具走同一裁决，执行时交给扩展宿主。
+		// 扩展工具（键 x:<扩展 id>）与插件页面工具（键 u:<插件 id>）与 MCP 工具走同一裁决，执行时分别交给扩展宿主与页面。
 		const extension = typeof frame.key === "string" && frame.key.startsWith("x:");
+		const page = typeof frame.key === "string" && frame.key.startsWith("u:");
 		if (extension && !extensionHost?.label(frame.key)) throw new Error("扩展工具已不可用。");
+		if (page && !(pageTools.label(frame.key) && livePlugins().some(({ id }) => id === frame.key.slice(2))))
+			throw new Error("插件工具已不可用。");
 		// 服务在本轮中被停用、编辑或退出时如实说明，不报成「未经批准」，免得模型反复请求批准。
-		if (!extension && !mcp.label(frame.key)) throw new Error("MCP 服务未连接。请稍后重试，或在设置的 MCP 页检查该服务。");
+		if (!extension && !page && !mcp.label(frame.key))
+			throw new Error("MCP 服务未连接。请稍后重试，或在设置的 MCP 页检查该服务。");
 		const decision = await authorizeTool({ ...frame, category: "mcp" }, signal);
 		if (decision === "read") throw new Error("当前会话为只读，不能调用 MCP 工具。");
 		if (decision !== "allow") throw new Error("本次 MCP 工具调用未经批准。");
 		// 审批期间插件升级、重载或改了配置（连接换了）：不执行新版本的工具，让模型重试。
-		if (typeof frame.revision === "string" && mcp.revision(frame.key) !== frame.revision)
-			throw new Error("插件已更新，请重试。");
-		if (!extension) return mcp.call(frame.key, frame.tool, frame.args ?? {}, signal);
+		const current = page ? pageTools.revision(frame.key, frame.tool) : mcp.revision(frame.key);
+		if (typeof frame.revision === "string" && current !== frame.revision) throw new Error("插件已更新，请重试。");
+		if (!extension && !page) return mcp.call(frame.key, frame.tool, frame.args ?? {}, signal);
 		const owner = findOwner(frame.subagent ? frame.subagent.parent : frame.session);
+		// 等审批期间插件可能被停用：派发前再核对一次，不执行已停用插件的代码。
+		if (page && !livePlugins().some(({ id }) => id === frame.key.slice(2))) throw new Error("插件已停用。");
+		if (page) return pageTools.call(frame.key, frame.tool, frame.args ?? {}, { signal, session: owner.id });
 		return extensionHost.call(frame.key, frame.tool, frame.args ?? {}, {
 			signal,
 			session: owner.id,
@@ -3681,6 +3701,20 @@ export function launchWorkbench() {
 	// 插件页面代码的网络请求（ctx.fetch）：只放行插件声明的地址，打包后经 Chromium 网络栈逐跳核对、跟随代理。
 	// 与页面调用一样不是身份边界：同页代码能冒用别的插件 id，放行范围实际是全部生效插件声明的并集。
 	handle("plugin-fetch", (id, url, init) => pluginRequests.request(String(id), String(url), init));
+	// 页面交来一个插件的全部工具描述（登记或撤下时整份交来）；页面执行完交回结果。
+	// 收全部已安装插件的登记：启用时页面先激活登记、再让主进程记下启用；交给模型时只给生效中的（pageTools.tools）。
+	// 空列表（撤下全部）无条件清除，开发中插件清单暂时写坏时也不留旧登记。
+	handle("plugin-tools", (id, descriptors) => {
+		const plugin = plugins.list().find((item) => item.id === String(id) && item.manifest);
+		if (Array.isArray(descriptors) && !descriptors.length) pageTools.update({ id: String(id), name: "" }, []);
+		else if (plugin) pageTools.update(plugin, descriptors);
+		else throw new Error("没有这个插件");
+	});
+	handle("plugin-tool-result", (callId, result) => pageTools.result(String(callId), result));
+	// 「插件」页的「重新启动」：多次退出被停止的插件程序清零重来。
+	handle("plugin-restart", (id) => mcp.restartPlugin(String(id)));
+	// 「插件」页读插件程序的状态：只看连接，不读用户自己的 MCP 配置文件（它读不了时不影响这里）。
+	handle("plugin-programs", () => mcp.pluginList());
 	handle("window-theme", (value) => {
 		const theme = windowTheme(value);
 		const material = materialSupported ? theme.material : "none";
@@ -7536,6 +7570,7 @@ export function launchWorkbench() {
 		window.webContents.on("render-process-gone", (_event, details) => {
 			log({ category: "renderer-gone", reason: details?.reason, exitCode: details?.exitCode });
 			pluginRequests.abort(new Set());
+			pageTools.reset();
 			nativePanels.close();
 			dismissApprovals();
 			const pending = questions.sessions();
@@ -7546,6 +7581,7 @@ export function launchWorkbench() {
 		});
 		window.on("closed", () => {
 			pluginRequests.abort(new Set());
+			pageTools.reset();
 			nativePanels.close();
 			dismissApprovals();
 		});
@@ -7709,30 +7745,31 @@ export function launchWorkbench() {
 		// 原生更新器关闭最后一个窗口后仍需安排重新启动。
 		if (!macRestartHandoff) app.quit();
 	});
-	// 受信扩展的退出收尾：undefined 未开始，"closing" 收尾中，"done" 已结束（或不需要）。
+	// 退出收尾（受信扩展的 deactivate、MCP 服务与插件程序）：undefined 未开始，"closing" 收尾中，"done" 已结束（或不需要）。
 	let extensionClose;
 	app.on("will-quit", (event) => {
-		// 受信扩展有收尾（deactivate，可能要保存状态或断开业务连接）时先等它们（各限时 2 秒）再真正退出；
-		// 收尾期间再收到退出（如从托盘又点了一次）也继续拦住，结束后重新触发一次退出，那时直接往下走。
-		// 窗口此时都已关闭，不会再弹关窗确认。
+		// 受信扩展有收尾（deactivate，可能要保存状态或断开业务连接）时先等它们（各限时 2 秒）；MCP 服务与插件程序等它们关完
+		// （最多 3 秒）：不等就退出时 Windows 上的子进程会留在后台。收尾期间再收到退出（如从托盘又点了一次）也继续拦住，
+		// 结束后重新触发一次退出，那时直接往下走。窗口此时都已关闭，不会再弹关窗确认。
 		if (extensionClose === "closing") {
 			event.preventDefault();
 			return;
 		}
-		if (extensionClose !== "done" && extensionHost?.needsClose()) {
+		const extensions = extensionHost?.needsClose();
+		if (extensionClose !== "done" && (extensions || mcp.open())) {
 			extensionClose = "closing";
 			// 等待期间自动化与后台整理不再开始新的运行（它们的 available() 看 exiting）。
 			exiting = true;
 			event.preventDefault();
-			void extensionHost
-				.close()
-				.catch(() => {})
-				.finally(() => {
-					extensionClose = "done";
-					// 收尾可能在本次 will-quit 返回时的微任务里就结束了：那时 Electron 还没清掉「正在退出」标记，
-					// 立即 app.quit() 会被忽略、应用留在后台（Windows 实测）。放到下一轮事件循环再退出。
-					setImmediate(() => app.quit());
-				});
+			void Promise.all([
+				extensions ? extensionHost.close().catch(() => {}) : undefined,
+				Promise.race([mcp.closeAll().catch(() => {}), new Promise((resolve) => setTimeout(resolve, 3000))]),
+			]).finally(() => {
+				extensionClose = "done";
+				// 收尾可能在本次 will-quit 返回时的微任务里就结束了：那时 Electron 还没清掉「正在退出」标记，
+				// 立即 app.quit() 会被忽略、应用留在后台（Windows 实测）。放到下一轮事件循环再退出。
+				setImmediate(() => app.quit());
+			});
 			return;
 		}
 		extensionClose = "done";

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { access, cp, mkdir, readFile, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
@@ -12,7 +13,9 @@ import { chooseFolder } from "./workspace-chip.mjs";
 // 确认框如实列出技能、子代理、本机程序与网络地址；「插件」页「配置」能填、密钥加密保存；MCP 页「插件提供」显示已连接；
 // 网络示例经 ctx.fetch 取到声明地址的数据与图片（blob 地址显示）、站内跳转照常、跳出声明范围被拒；「/」菜单有插件技能；
 // 插件工具弹审批卡（「允许调用插件工具？」「插件 · 团队工具箱示例 · orders · find_order」），「始终允许」后不再询问，工具拿到配置项；
-// 停用插件后技能、MCP 与工具都撤下；「添加服务商」里有插件的预填项，选中后连同其余模型一并添加。全程没有页面错误与页面安全策略报错。
+// 页面工具（示例在页面里读配置的区域，标了只读、缺省权限下不询问）在真实页面里执行并交回结果；插件程序被结束后自动恢复；
+// 停用插件后技能、MCP 与工具都撤下；「添加服务商」里有插件的预填项，选中后连同其余模型一并添加；退出后插件程序不留在后台。
+// 全程没有页面错误与页面安全策略报错。
 // 用法：verify-plugin-capability-windows.mjs <EXE> <新证据目录> <Playwright> [plugin-kit 目录]
 const [exeArg, evidenceArg, toolingArg, kitArg] = process.argv.slice(2);
 assert(
@@ -39,7 +42,7 @@ await writeFile(join(workspace, "README.md"), "# 订单资料\n");
 // 示例工具标了只读（缺省权限下不询问）；验收审批卡时改成会写的工具。
 await cp(example, teamKit, { recursive: true });
 const serverFile = join(teamKit, "server", "orders.mjs");
-await writeFile(serverFile, (await readFile(serverFile, "utf8")).replace("readOnlyHint: true", "readOnlyHint: false"));
+await writeFile(serverFile, (await readFile(serverFile, "utf8")).replace("readOnly: true", "readOnly: false"));
 
 // 本机两个服务：声明的那个给数据、图片与站内跳转，另一个没有声明（跳过去要被拒）。
 const png = Buffer.from(
@@ -207,7 +210,11 @@ try {
 		attachmentReply(messages, tools) {
 			const last = messages.at(-1);
 			if (last.role === "tool") return { text: `结果：${textOf(last)}` };
-			const name = tools.map((tool) => tool.function?.name).find((item) => item?.endsWith("find_order"));
+			// 问区域时用页面工具，其余用插件程序的查订单工具。
+			const wanted = textOf(messages.findLast(({ role }) => role === "user")).includes("区域")
+				? "current_region"
+				: "find_order";
+			const name = tools.map((tool) => tool.function?.name).find((item) => item?.endsWith(wanted));
 			return name ? { toolCall: { name, args: { id: "A1" } } } : { text: "没有订单工具" };
 		},
 	});
@@ -325,6 +332,40 @@ try {
 	assert.match(reply.text, /已发货/);
 	assert.deepEqual(await pluginSkills(), ["order-lookup"]);
 
+	// 页面工具：在真实页面里执行（读插件配置），结果交回对话。出审批卡时核对来源是「页面」，与插件程序的规则分开记。
+	reply = await send("当前区域是哪个", async () => {
+		assert.match(await by("write-approval").innerText(), /插件 · 团队工具箱示例 · 页面 · current_region/);
+		await shot("07-审批卡-页面工具");
+		await by("write-allow").click();
+	});
+	assert.equal(reply.text, "结果：华南");
+
+	// 插件程序被结束后自动重启，下一次调用照常。
+	const programs = () =>
+		Number(
+			execFileSync(
+				"powershell",
+				[
+					"-NoProfile",
+					"-Command",
+					`@(Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -eq '${executablePath.replaceAll("'", "''")}' -and $_.CommandLine -like '*orders.mjs*' }).Count`,
+				],
+				{ encoding: "utf8" },
+			).trim(),
+		);
+	assert.equal(programs(), 1);
+	execFileSync("powershell", [
+		"-NoProfile",
+		"-Command",
+		`Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -eq '${executablePath.replaceAll("'", "''")}' -and $_.CommandLine -like '*orders.mjs*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }`,
+	]);
+	await until(() => programs() === 1, "插件程序自动重启", 20_000);
+	await openSetting("mcp");
+	await until(async () => /1 个工具/.test(await provided.innerText()), "重启后重新连上", 20_000);
+	await closeSettings();
+	reply = await send("重启后再查 A1");
+	assert.match(reply.text, /已发货/);
+
 	// 停用：技能、MCP 与工具一并撤下。
 	await openSetting("plugins");
 	await row.locator("[role=switch]").click();
@@ -348,7 +389,7 @@ try {
 	assert.equal(await by("base-url").inputValue(), "http://127.0.0.1:11434/v1");
 	assert.equal(await by("model-id").inputValue(), "qwen2.5:7b");
 	assert.equal(await by("settings-models").locator("[data-model]").count(), 2);
-	await shot("07-添加服务商-插件预填");
+	await shot("08-添加服务商-插件预填");
 	await by("save-settings").click();
 	await until(
 		() =>
@@ -361,6 +402,12 @@ try {
 
 	assert.deepEqual(errors, []);
 	assert.deepEqual(blocked, [], "页面安全策略没有拦下任何加载");
+	// 退出：主进程等插件程序关完再走，不留在后台。
+	assert.equal(programs(), 1);
+	const exited = app.close();
+	app = undefined;
+	await exited;
+	await until(() => programs() === 0, "退出后插件程序结束", 15_000);
 	console.log("插件能力层验收通过");
 } catch (error) {
 	console.error(error);

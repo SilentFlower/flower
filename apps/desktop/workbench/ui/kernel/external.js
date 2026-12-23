@@ -27,6 +27,96 @@ window.flowerExternal = (() => {
 		return { dispose: () => link.remove() };
 	});
 
+	// 插件给 AI 加的工具（ctx.tools.register）：描述整份交给主进程，调用经审批后由主进程发回本页执行。
+	// 插件 id → Map(工具名 → { item, instance })；instance 每次登记都不同，主进程据此判断审批期间插件是否重新登记过。
+	const pageTools = new Map();
+	let instances = 0;
+	const toolName = /^[a-z][a-z0-9_]{0,47}$/;
+	// 调用编号 → 中止控制（主进程通知取消或超时时中止）。
+	const running = new Map();
+
+	/** 把一个插件当前的工具描述交给主进程（同一轮里多次登记只交一次）。@param {string} id 插件 id */
+	const publishTools = (() => {
+		const due = new Set();
+		return (id) => {
+			if (due.has(id)) return;
+			due.add(id);
+			queueMicrotask(() => {
+				due.delete(id);
+				const descriptors = [...(pageTools.get(id)?.values() ?? [])].map(({ item, instance }) => ({
+					name: item.name,
+					description: item.description,
+					inputSchema: item.inputSchema,
+					readOnly: item.readOnly === true,
+					...(item.timeout !== undefined && { timeout: item.timeout }),
+					instance,
+				}));
+				host.tools(id, descriptors).catch((error) => console.warn(`插件「${id}」的工具没能交给主进程`, error));
+			});
+		};
+	})();
+
+	kernel.registry("tools", {
+		register(item, plugin) {
+			if (!plugin.external) throw new Error("只有外部插件可以登记工具");
+			if (typeof item?.name !== "string" || !toolName.test(item.name))
+				throw new Error("工具名只能用小写字母、数字与下划线，以字母开头，最长 48 个字符");
+			if (typeof item.description !== "string" || !item.description.trim()) throw new Error("工具要有说明 description");
+			if (typeof item.run !== "function") throw new Error("工具要提供 run(input, context)");
+			if (item.timeout !== undefined && !(Number.isInteger(item.timeout) && item.timeout >= 1 && item.timeout <= 600))
+				throw new Error("工具的 timeout 要是 1～600 秒");
+			const owned = pageTools.get(plugin.id) ?? new Map();
+			if (owned.has(item.name)) throw new Error(`工具「${item.name}」已登记`);
+			const entry = { item, instance: ++instances };
+			owned.set(item.name, entry);
+			pageTools.set(plugin.id, owned);
+			publishTools(plugin.id);
+			return {
+				dispose() {
+					if (owned.get(item.name) !== entry) return;
+					owned.delete(item.name);
+					if (!owned.size) pageTools.delete(plugin.id);
+					publishTools(plugin.id);
+				},
+			};
+		},
+	});
+
+	/**
+	 * 执行主进程发来的工具调用，结果整理成可跨进程传的 { content, isError }；运行中被取消时不再交回。
+	 * @param {{callId: string, id: string, name: string, instance: number, input: object, session: string}} call 调用
+	 * @returns {Promise<void>}
+	 */
+	async function runTool({ callId, id, name, instance, input, session }) {
+		const entry = pageTools.get(id)?.get(name);
+		const controller = new AbortController();
+		running.set(callId, controller);
+		let result;
+		try {
+			if (!entry) throw new Error("插件工具已不可用");
+			// 主进程按某次登记审批的调用：期间撤下又重新登记（开发重载、替换工具）时不执行新代码。
+			if (entry.instance !== instance) throw new Error("插件工具已更新，请重试");
+			const value = await entry.item.run(input ?? {}, Object.freeze({ signal: controller.signal, session }));
+			result =
+				typeof value === "string"
+					? { content: [{ type: "text", text: value }] }
+					: Array.isArray(value?.content)
+						? {
+								content: value.content
+									.filter((part) => part?.type === "text" && typeof part.text === "string")
+									.map(({ text }) => ({ type: "text", text })),
+								isError: value.isError === true,
+							}
+						: { content: [{ type: "text", text: value === undefined ? "" : JSON.stringify(value) }] };
+		} catch (error) {
+			result = { content: [{ type: "text", text: message(error) || "插件工具出错，没有给出原因" }], isError: true };
+		} finally {
+			running.delete(callId);
+		}
+		if (controller.signal.aborted) return;
+		await host.toolResult(callId, result).catch((error) => console.warn("插件工具的结果没能交回", error));
+	}
+
 	/**
 	 * 启动加载、安装、卸载与恢复串行执行：免得启动时还没登记完的旧版本与刚提交的新版本交错定义同一个插件。
 	 * @param {() => Promise<unknown>} task 操作 @returns {Promise<unknown>} 结果
@@ -163,6 +253,8 @@ window.flowerExternal = (() => {
 	}
 	window.flower.subscribe((message) => {
 		if (message?.kind === "plugin-changed") void changed(message.plugin);
+		else if (message?.kind === "plugin-tool-call") void runTool(message);
+		else if (message?.kind === "plugin-tool-cancel") running.get(message.callId)?.abort(new Error("已取消"));
 	});
 
 	/**

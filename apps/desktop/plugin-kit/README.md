@@ -21,6 +21,7 @@
 | 换掉首页建议、新对话标识、会话行、消息署名 | `ctx.views.replace` |
 | 发消息、打开会话或页面、往输入框里加字 | `ctx.actions` |
 | 给 AI 加技能、子代理、MCP 服务（远程或插件自带的程序） | 清单 `contributes` 的 `skills`、`agents`、`mcpServers`，见「给 AI 加能力」 |
+| 给 AI 加工具 | 在页面里执行的用 `ctx.tools.register`；不开界面也要能用的写成插件程序（`mcpServers` 本机命令，配合 `flower-tools.mjs`），见「给 AI 加工具」 |
 | 给「添加服务商」加一键预填项 | 清单 `contributes.models` |
 | 让用户填配置（地址、令牌、开关） | 清单 `contributes.settings`，「插件」页自动给出填写区；代码里用 `ctx.config` |
 | 请求远程接口、显示远程图片 | 清单 `network` 声明地址，代码里用 `ctx.fetch` |
@@ -94,6 +95,21 @@
 
 插件的 MCP 工具与 MCP 页添加的服务一样走审批：审批卡写「插件 · 名称 · 服务名」，「始终允许」按插件记住、不与同名的 MCP 服务串用；只读会话不提供，只读角色与计划模式只拿只读工具（MCP 工具的 `annotations.readOnlyHint`）。MCP 页「插件提供」列出这些服务的连接状态，不能在那里编辑。
 
+## 给 AI 加工具
+
+两种写法，审批与上面的 MCP 工具相同；插件升级或重新加载期间已批准的调用会被要求重试，不执行新代码。
+
+**页面工具**：入口模块里 `ctx.tools.register({ name, description, inputSchema, readOnly, timeout, run })`，在页面里执行，能直接用 `ctx` 的其他接口（如 `ctx.config`、`ctx.fetch`）。模型看到的名字是 `plugin__<id>__<name>`（合计不超过 64 个字符，`name` 用小写字母、数字与下划线）；审批卡写「插件 · 名称 · 页面」。`run(input, { signal, session })` 返回文字、可转成 JSON 的值或 `{ content: [{ type: "text", text }], isError }`，抛错按工具错误交回模型；`timeout` 是秒数（1～600，缺省 60），超时、对话里取消、插件停用时 `signal` 中止。页面工具要界面开着才能用。
+
+**插件程序**：写在 `mcpServers` 里的本机命令。用 plugin-kit 的 [flower-tools.mjs](./flower-tools.mjs)（零依赖，复制进插件包）几行就是一个合格的 MCP 程序：
+
+```js
+import { serve } from "./flower-tools.mjs";
+serve({ name: "orders", tools: [{ name: "find_order", description: "按订单号查询", inputSchema: { … }, readOnly: true, run: async (input, { signal }) => "…" }] });
+```
+
+程序意外退出或启动失败后 Flower 按 1、5、15 秒自动重启；10 分钟内退出 3 次即停止，「插件」页标红说明并给「重新启动」（改配置或重新启用插件也会重新计数）。停用、卸载、退出 Flower 时程序被关闭（退出时最多等 3 秒）。程序的网络不受清单 `network` 限制，请在插件说明里写清它会访问哪里。
+
 ## 入口与 ctx
 
 ```js
@@ -133,6 +149,7 @@ export function activate(ctx) {
 | `ctx.styles.add(href)` | 动态加一张样式表（一般用清单里的 `styles` 即可） |
 | `ctx.on(event, fn)` | 订阅事件：`theme`（换肤或深浅变化）、`navigate`（打开的设置页或整页 id）、`session`（切换到的会话 id）、`plugins`（插件列表变化） |
 | `ctx.storage.get(name)`、`set(name, value)`、`remove(name)` | 本插件的本机存储，值存成 JSON；没存过时 `get` 返回 `null`；卸载时清除 |
+| `ctx.tools.register({ name, description, inputSchema, readOnly, timeout, run })` | 给 AI 加一个在页面里执行的工具，见「给 AI 加工具」 |
 | `ctx.fetch(url, { method, headers, body })` | 由 Flower 代发请求，返回标准 `Response`：只放行清单 `network` 声明的地址（跳转后的每一跳也要在范围内，最多 5 跳），跟随 Flower 的代理设置，不带 Cookie 与登录凭据；请求体与响应体各不超过 20 MB，30 秒超时。远程图片取回后用 `URL.createObjectURL(await response.blob())` 显示，不用时 `URL.revokeObjectURL` |
 | `ctx.config.values()`、`set(key, value)` | 读写清单 `settings` 里的配置项（异步）：`values()` 返回「键: 值」，`secret` 只给是否已填（`true`/`false`），原文只交给插件的 MCP 程序与请求头；`set` 按类型校验，空文字表示清除 |
 | `ctx.actions.openSession(id)`、`newSession()`、`openSettings(id)`、`openPage(id)`、`openPanel(id, context)` | 打开会话、新会话、设置页、整页、右栏页签 |

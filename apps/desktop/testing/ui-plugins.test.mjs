@@ -1767,3 +1767,34 @@ test("「插件」页：随安装包提供的扩展单独一组，写明不能�
 	assert.ok(!row.querySelector("[data-plugin-uninstall]"));
 	assert.ok(!document.getElementById("plugins-installed").querySelector('[data-plugin="corp"]'));
 });
+
+test("「插件」页：插件程序多次退出被停止时标红说明并给「重新启动」，重新启动后恢复", async () => {
+	const { window, document } = workbenchPage();
+	const wait = () => new Promise((resolve) => setTimeout(resolve, 10));
+	let programs = [{ key: "p:kit:orders", id: "kit", plugin: "工具箱", source: "orders", state: "stopped", tools: [] }];
+	const restarted = [];
+	window.flower = {
+		plugins: {
+			programs: async () => programs,
+			setEnabled: async () => true,
+			restart: async (id) => {
+				restarted.push(id);
+				programs = [{ ...programs[0], state: "connected" }];
+			},
+		},
+	};
+	window.flowerExternal = { safe: false, settings: () => [] };
+	await window.flowerPlugins.external({ id: "kit", name: "工具箱", version: "1.0.0", load: async () => () => {} });
+	await window.flowerManagement.show("plugins");
+	// MCP 状态变化（mcpRevision）时重新读取插件程序的状态。
+	window.flowerPlugins.emit("state", { mcpRevision: 1 });
+	await wait();
+	const row = () => document.getElementById("plugins-installed").querySelector('[data-plugin="kit"]');
+	assert.equal(row().querySelector(".settings-row-hint").textContent, "插件程序多次退出，已停止：orders。");
+	assert.equal(row().querySelector(".settings-row-hint").dataset.tone, "danger");
+	row().querySelector('[data-plugin-restart="kit"]').click();
+	await wait();
+	assert.deepEqual(restarted, ["kit"]);
+	assert.ok(!row().querySelector("[data-plugin-restart]"));
+	assert.equal(row().querySelector(".settings-row-hint").textContent, "未验证 · 已启用。");
+});

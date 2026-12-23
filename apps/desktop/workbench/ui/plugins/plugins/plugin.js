@@ -100,6 +100,25 @@ window.flowerPlugins.define({
 
 				// 展开着「配置」的插件：重画列表时沿用同一个填写区，正在输入的内容不丢。
 				let configuring;
+				// 多次退出被停止的插件程序：插件 id → 服务名；MCP 状态变化（mcpRevision）时重新读取。
+				let stopped = new Map();
+				let programsRevision;
+				async function loadPrograms() {
+					let items;
+					try {
+						items = await ctx.plugins.programs();
+					} catch (error) {
+						// 读不到时保留上次的状态，不当成都正常。
+						console.warn("插件程序状态读取失败", error);
+						return;
+					}
+					const next = new Map();
+					for (const item of items)
+						if (item.state === "stopped") next.set(item.id, [...(next.get(item.id) ?? []), item.source]);
+					const changed = JSON.stringify([...next]) !== JSON.stringify([...stopped]);
+					stopped = next;
+					if (changed) render();
+				}
 
 				function say(text, tone) {
 					feedback.textContent = text;
@@ -127,8 +146,13 @@ window.flowerPlugins.define({
 								: plugin.external
 									? `${plugin.external.dev ? "开发中" : "未验证"} · ${state}`
 									: state;
-					const note = element("span", "settings-row-hint", hint);
-					if (plugin.error) note.dataset.tone = "danger";
+					const halted = plugin.enabled && stopped.get(plugin.id);
+					const note = element(
+						"span",
+						"settings-row-hint",
+						halted ? `插件程序多次退出，已停止：${halted.join("、")}。` : hint,
+					);
+					if (plugin.error || halted) note.dataset.tone = "danger";
 					label.append(name, note);
 					const control = element("div", "settings-row-control");
 					const swap = toggle(`启用「${plugin.name}」`, plugin.enabled);
@@ -145,6 +169,24 @@ window.flowerPlugins.define({
 						} else say(`已${wanted ? "启用" : "停用"}「${plugin.name}」。`);
 					});
 					control.append(swap);
+					if (halted) {
+						const restart = button(
+							"重新启动",
+							async () => {
+								restart.disabled = true;
+								try {
+									await ctx.plugins.restart(plugin.id);
+									say(`正在重新启动「${plugin.name}」的插件程序。`);
+								} catch (error) {
+									say(`「${plugin.name}」的插件程序没有重新启动：${message(error)}`, "danger");
+								}
+								await loadPrograms();
+							},
+							"quiet",
+						);
+						restart.dataset.pluginRestart = plugin.id;
+						control.append(restart);
+					}
 					// 配置项只对启用中的插件可填（主进程只认生效的插件），停用期间保留已填的值；随安装包提供的也可以有。
 					if (plugin.external && plugin.enabled && ctx.plugins.settings(plugin.id).length) {
 						const open = configuring?.id === plugin.id;
@@ -364,6 +406,12 @@ window.flowerPlugins.define({
 				}
 				render();
 				ctx.on("plugins", render);
+				void loadPrograms();
+				ctx.on("state", (state) => {
+					if (state?.mcpRevision === programsRevision) return;
+					programsRevision = state?.mcpRevision;
+					void loadPrograms();
+				});
 				return {};
 			},
 		});

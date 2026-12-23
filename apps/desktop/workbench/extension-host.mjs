@@ -77,7 +77,7 @@ function jsonFile(path) {
  * 扩展工具的结果转成模型内容：字符串即文字；对象按 MCP 结果的 { content, isError }。截断沿用 MCP 的上限。
  * @param {unknown} result run 的返回值 @returns {Promise<{content: object[], isError: boolean}>} 模型内容
  */
-async function toolResult(result) {
+export async function toolResult(result) {
 	const raw =
 		typeof result === "string"
 			? { content: [{ type: "text", text: result }] }

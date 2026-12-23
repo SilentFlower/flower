@@ -13,7 +13,7 @@
    - 安装确认页列出插件要增加的能力与网络地址。
 2. 插件给 AI 加工具：
    - 页面代码 `ctx.tools.register({ name, description, inputSchema, readOnly, run })`，在页面里执行。
-   - 清单 `process`：插件自带程序，以 Flower 自带的运行时用 Node 方式启动，作为 stdio MCP 服务提供工具；`plugin-kit` 附带零依赖的帮手（作者写 `register({ name, run })` 即可）；连续崩溃 3 次停用该程序并提示。
+   - 插件自带程序：写在 `contributes.mcpServers` 的本机命令（不另设清单 `process`，2026-12-23 第 2 步开工时用户确认），以 Flower 自带的运行时用 Node 方式启动，作为 stdio MCP 服务提供工具；`plugin-kit` 附带零依赖的帮手 `flower-tools.mjs`（作者写 `serve({ tools })` 即可）；连续崩溃 3 次停用该程序并提示。
    - 两种工具与插件带的 MCP 服务一样走审批：卡片写「插件 · 名称」，「始终允许」按插件记住、不与同名 MCP 服务串用，只读会话不提供，只读角色与计划模式只拿只读工具。
 
 ## Out of Scope

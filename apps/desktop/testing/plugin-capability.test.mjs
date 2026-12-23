@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { createAgents } from "../workbench/agents.mjs";
 import { createMcpManager } from "../workbench/mcp.mjs";
 import { createPluginConfig } from "../workbench/plugin-config.mjs";
@@ -14,6 +14,7 @@ import {
 	pluginFetchConcurrency,
 	pluginFetchLimit,
 } from "../workbench/plugin-fetch.mjs";
+import { createPageTools } from "../workbench/plugin-tools.mjs";
 import { createSkills } from "../workbench/skills.mjs";
 import { approveWorkspace } from "../workbench/workspace.mjs";
 
@@ -414,4 +415,137 @@ test("插件的 MCP 服务：随目标列表出现、工具带连接指纹，配
 	assert.deepEqual(mcp.pluginList(), []);
 	assert.equal(mcp.revision("p:team-kit:orders"), undefined, "已停用的插件没有连接");
 	assert.deepEqual(await mcp.tools(workspace), []);
+});
+
+test("页面工具（主进程侧）：校验描述，只给生效插件的，调用发给页面并等结果；超时、取消、撤下与停用都结束调用并通知页面中止", async () => {
+	const sent = [];
+	const tools = createPageTools({ send: (message) => sent.push(message) });
+	const plugin = { id: "team-kit", name: "团队工具箱" };
+	const tool = (fields = {}) => ({ name: "lookup", description: "查询", instance: 1, ...fields });
+	assert.throws(() => tools.update(plugin, [tool({ name: "Bad" })]), /工具名只能用/);
+	assert.throws(() => tools.update(plugin, [tool({ description: "" })]), /要有说明/);
+	assert.throws(() => tools.update(plugin, [tool({ timeout: 601 })]), /1～600 秒/);
+	assert.throws(() => tools.update(plugin, [tool(), tool()]), /已登记/);
+	assert.throws(() => tools.update(plugin, [tool({ name: "a".repeat(48) })]), /超过 64 个字符/);
+	tools.update(plugin, [
+		tool({ readOnly: true, inputSchema: { type: "object", properties: { id: { type: "string" } } } }),
+	]);
+	assert.deepEqual(tools.tools(new Set()), [], "插件不在生效中时不交给模型");
+	const [described] = tools.tools(new Set(["team-kit"]));
+	assert.deepEqual(
+		[described.key, described.server, described.tool, described.toolName, described.readOnly, described.revision],
+		["u:team-kit", "团队工具箱", "lookup", "plugin__team_kit__lookup", true, "page:1"],
+	);
+	assert.equal(tools.label("u:team-kit"), "团队工具箱");
+
+	const done = tools.call("u:team-kit", "lookup", { id: "A1" }, { session: "s1" });
+	const call = sent.at(-1);
+	assert.deepEqual(
+		[call.kind, call.id, call.name, call.input, call.session],
+		["plugin-tool-call", "team-kit", "lookup", { id: "A1" }, "s1"],
+	);
+	await tools.result(call.callId, {
+		content: [
+			{ type: "text", text: "已发货" },
+			{ type: "image", data: "x" },
+		],
+	});
+	assert.deepEqual(await done, { content: [{ type: "text", text: "已发货" }], isError: false });
+	await tools.result(call.callId, "迟到的结果丢弃");
+
+	// 运行取消：通知页面中止。
+	const controller = new AbortController();
+	const cancelled = tools.call("u:team-kit", "lookup", {}, { signal: controller.signal, session: "s1" });
+	const second = sent.at(-1);
+	controller.abort(new Error("用户取消"));
+	await assert.rejects(cancelled, /用户取消/);
+	assert.deepEqual(sent.at(-1), { kind: "plugin-tool-cancel", callId: second.callId });
+
+	// 重新登记（插件升级或重载）：版本标识变了，旧登记进行中的调用失败。
+	const stale = tools.call("u:team-kit", "lookup", {}, { session: "s1" });
+	tools.update(plugin, [tool({ instance: 2 })]);
+	await assert.rejects(stale, /插件工具已撤下/);
+	assert.equal(tools.revision("u:team-kit", "lookup"), "page:2");
+
+	// 插件停用：进行中的失败；页面撤下后整份交来空列表。
+	const running = tools.call("u:team-kit", "lookup", {}, { session: "s1" });
+	tools.drop(new Set());
+	await assert.rejects(running, /插件已停用/);
+	tools.update(plugin, []);
+	assert.equal(tools.label("u:team-kit"), undefined);
+	await assert.rejects(tools.call("u:team-kit", "lookup", {}, { session: "s1" }), /已不可用/);
+
+	// 超时。
+	tools.update(plugin, [tool({ timeout: 1, instance: 3 })]);
+	await assert.rejects(tools.call("u:team-kit", "lookup", {}, { session: "s1" }), /超过 1 秒没有结果/);
+	assert.equal(sent.at(-1).kind, "plugin-tool-cancel");
+	// 页面崩溃：全部结束。
+	const lost = tools.call("u:team-kit", "lookup", {}, { session: "s1" });
+	tools.reset();
+	await assert.rejects(lost, /页面已重新加载/);
+	assert.deepEqual(tools.tools(new Set(["team-kit"])), []);
+});
+
+test("插件程序的看护：启动失败或意外退出后按间隔自动重启，10 分钟内 3 次即停止；重新启动清零；用户自己的服务不在此列", {
+	timeout: 40000,
+}, async (t) => {
+	const root = await temporary(t);
+	// 程序按标记文件决定启动失败与否：连接目标（指纹）始终不变，只验证看护本身与「重新启动」。
+	const flag = join(root, "fail");
+	const pidFile = join(root, "pid");
+	const wrapper = join(root, "server.mjs");
+	await writeFile(flag, "");
+	await writeFile(
+		wrapper,
+		`import { existsSync } from "node:fs";
+if (existsSync(${JSON.stringify(flag)})) { process.stderr.write("缺少配置\\n"); process.exit(1); }
+await import(${JSON.stringify(pathToFileURL(echoServer).href)});
+`,
+	);
+	const target = {
+		key: "p:team-kit:orders",
+		label: "team-kit-orders",
+		plugin: { id: "team-kit", name: "团队工具箱", source: "orders" },
+		stamp: "install-1",
+		server: { transport: "stdio", command: process.execPath, args: [wrapper], cwd: root, env: { MCP_PID_FILE: pidFile } },
+	};
+	const mcp = createMcpManager({
+		directory: join(root, "profile"),
+		safeStorage,
+		openExternal: async () => {},
+		home: root,
+		version: "test",
+		pluginServers: () => [target],
+	});
+	t.after(() => mcp.closeAll());
+	const workspace = { id: "f".repeat(64), root };
+	const state = () => mcp.pluginList()[0]?.state;
+	await mcp.tools(workspace);
+	assert.equal(state(), "failed");
+	// 1 秒、5 秒后各自动重启一次，仍失败；第 3 次即停止。
+	for (let waited = 0; state() !== "stopped" && waited < 9000; waited += 100)
+		await new Promise((resolve) => setTimeout(resolve, 100));
+	assert.equal(state(), "stopped");
+	assert.match(mcp.pluginList()[0].error, /插件程序多次退出，已停止/);
+	assert.deepEqual(await mcp.tools(workspace), [], "停止后取工具不再拉起");
+	assert.equal(state(), "stopped");
+	assert.equal(mcp.open(), true);
+	// 「重新启动」：清零后立即重连（目标不变）。
+	await rm(flag);
+	mcp.restartPlugin("team-kit");
+	for (let waited = 0; state() !== "connected" && waited < 5000; waited += 50)
+		await new Promise((resolve) => setTimeout(resolve, 50));
+	assert.equal(state(), "connected");
+	// 连上后意外退出：取工具不提前拉起（由看护按 1 秒退避重启），之后自动恢复。
+	process.kill(Number(await readFile(pidFile, "utf8")));
+	for (let waited = 0; state() !== "failed" && waited < 5000; waited += 20)
+		await new Promise((resolve) => setTimeout(resolve, 20));
+	assert.equal(state(), "failed");
+	await mcp.tools(workspace, { wait: false });
+	assert.equal(state(), "failed", "退避期间取工具不重启");
+	for (let waited = 0; state() !== "connected" && waited < 5000; waited += 50)
+		await new Promise((resolve) => setTimeout(resolve, 50));
+	assert.equal(state(), "connected");
+	await mcp.closeAll();
+	assert.equal(mcp.open(), false);
 });

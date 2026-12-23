@@ -72,6 +72,8 @@ export async function launchDesktop(root, { version = "test", safeStorage = {} }
 		await import(process.argv[2]);
 	`,
 	);
+	// Main 拦下退出后由 app.quit 重新触发时通知 stopChildren（见下）。
+	let requeued;
 	const app = Object.assign(new EventEmitter(), {
 		commandLine: { hasSwitch: (name) => name === "user-data-dir", appendSwitch() {} },
 		getPath: (name) => (name === "logs" ? join(profile, "logs") : profile),
@@ -79,8 +81,13 @@ export async function launchDesktop(root, { version = "test", safeStorage = {} }
 		setAppUserModelId() {},
 		setAppLogsPath() {},
 		requestSingleInstanceLock: () => true,
-		// 真实的 app.quit 会重新走一遍退出流程；Main 等受信扩展收尾后据此再次退出。
-		quit: () => app.emit("will-quit", { preventDefault() {} }),
+		// 真实的 app.quit 会重新走一遍退出流程；Main 等受信扩展与 MCP 收尾后据此再次退出。
+		quit: () => {
+			const settle = requeued;
+			requeued = undefined;
+			app.emit("will-quit", { preventDefault() {} });
+			settle?.();
+		},
 	});
 	const electron = {
 		app,
@@ -360,7 +367,24 @@ export async function launchDesktop(root, { version = "test", safeStorage = {} }
 		const exits = [...children].map((child) =>
 			child.exitCode === null && child.signalCode === null ? once(child, "exit") : undefined,
 		);
-		app.emit("will-quit", { preventDefault() {} });
+		// Main 拦下退出（等受信扩展与 MCP 收尾）时等它收尾完再次退出，免得那次迟到的退出落到 restart 后的新实例上。
+		let prevented = false;
+		let timer;
+		const settled = new Promise((resolve, reject) => {
+			requeued = resolve;
+			timer = setTimeout(() => reject(new Error("Main 拦下退出后 10 秒内没有收尾完")), 10_000);
+		});
+		app.emit("will-quit", {
+			preventDefault() {
+				prevented = true;
+			},
+		});
+		try {
+			if (prevented) await settled;
+		} finally {
+			clearTimeout(timer);
+			requeued = undefined;
+		}
 		for (const child of children) child.kill();
 		await Promise.all(exits);
 	}
@@ -433,6 +457,16 @@ export async function launchDesktop(root, { version = "test", safeStorage = {} }
 				const found = updates.find((message) => message.kind === "event" && predicate(message.event));
 				if (found) return found.event;
 				if (Date.now() > deadline) throw new Error("等待运行事件超时");
+				await delay(20);
+			}
+		},
+		/** 等到界面收到满足条件的任意推送（如插件工具调用），不只运行事件。 */
+		async update(predicate, timeout = 15000) {
+			const deadline = Date.now() + timeout;
+			for (;;) {
+				const found = updates.find(predicate);
+				if (found) return found;
+				if (Date.now() > deadline) throw new Error("等待界面推送超时");
 				await delay(20);
 			}
 		},

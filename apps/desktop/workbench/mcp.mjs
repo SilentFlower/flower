@@ -31,6 +31,10 @@ const configLimit = 256 * 1024;
 const connectWait = 10_000;
 // 连接失败后至少隔这么久才重试，避免每轮请求都重新拉起失败的进程。
 const retryAfter = 30_000;
+// 插件程序的看护：意外退出或启动失败后按这些间隔自动重启，窗口期内退出这么多次即停止。
+const crashBackoff = [1_000, 5_000, 15_000];
+const crashWindow = 10 * 60_000;
+const crashLimit = 3;
 const signInTimeout = 5 * 60_000;
 const clientName = "Flower Desktop";
 
@@ -133,6 +137,8 @@ export function createMcpManager({
 	let closed = false;
 	// 插件服务的启停同步排队执行（见 syncPlugins）。
 	let pluginSync = Promise.resolve();
+	// 插件程序（插件带的本机命令）的退出记录：连接键 → { fingerprint, times }，换了指纹（改配置、升级）重新计数。
+	const crashes = new Map();
 
 	const encryptable = () =>
 		safeStorage.isEncryptionAvailable() && safeStorage.getSelectedStorageBackend?.() !== "basic_text";
@@ -218,6 +224,38 @@ export function createMcpManager({
 		} catch {
 			return false;
 		}
+	}
+
+	/**
+	 * 插件程序意外退出或启动失败后：10 分钟内不到 3 次时按 1、5、15 秒在后台重启，到 3 次即停止（状态 stopped），
+	 * 等用户在「插件」页重新启动。远程服务与用户自己的 MCP 服务不在此列（照旧在下次用到时重连）。
+	 * @param {object} target 连接目标 @param {object} connection 退出的连接 @returns {void}
+	 */
+	function supervise(target, connection) {
+		if (!target.plugin || target.server.transport !== "stdio" || closed) return;
+		const now = Date.now();
+		const record =
+			crashes.get(target.key)?.fingerprint === connection.fingerprint
+				? crashes.get(target.key)
+				: { fingerprint: connection.fingerprint, times: [] };
+		record.times = [...record.times.filter((time) => now - time < crashWindow), now];
+		crashes.set(target.key, record);
+		if (record.times.length >= crashLimit) {
+			connection.state = "stopped";
+			connection.error = `插件程序多次退出，已停止${connection.error ? `：${connection.error}` : ""}`;
+			log?.({ category: "plugin-program-stopped", server: target.label });
+			return;
+		}
+		const timer = setTimeout(
+			() => {
+				const current = pluginServers().find((item) => item.key === target.key);
+				if (closed || !current || connections.get(target.key) !== connection) return;
+				connection.failedAt = 0;
+				void connect(current).catch(() => {});
+			},
+			crashBackoff[record.times.length - 1],
+		);
+		timer.unref?.();
 	}
 
 	function closeConnection(key) {
@@ -341,10 +379,12 @@ export function createMcpManager({
 	}
 
 	function connect(target) {
+		// 退出收尾开始后不再新建连接（tools() 的异步读取可能在 closeAll 之后才走到这里）。
+		if (closed) return Promise.resolve();
 		const existing = connections.get(target.key);
 		const fingerprint = signature(target);
 		if (existing && existing.fingerprint === fingerprint) {
-			if (["connecting", "connected", "needs-login"].includes(existing.state)) return existing.ready;
+			if (["connecting", "connected", "needs-login", "stopped"].includes(existing.state)) return existing.ready;
 			if (existing.state === "failed" && Date.now() - existing.failedAt < retryAfter) return existing.ready;
 		}
 		if (existing) closeConnection(target.key);
@@ -366,8 +406,10 @@ export function createMcpManager({
 				client.onClose(() => {
 					if (connections.get(target.key) !== connection) return;
 					connection.state = "failed";
-					connection.failedAt = 0;
+					// 看护的插件程序由看护定时器按退避重启，取工具时不提前拉起；其余服务下次用到时重连。
+					connection.failedAt = target.plugin && target.server.transport === "stdio" ? Date.now() : 0;
 					connection.error = "连接已断开。";
+					supervise(target, connection);
 					onChange();
 				});
 				connection.state = "connected";
@@ -390,6 +432,8 @@ export function createMcpManager({
 					...(!login && { message: error instanceof Error ? error.message : String(error) }),
 				});
 				void client.close().catch(() => {});
+				// 主动关闭（停用、改配置、退出）中断的启动不算崩溃。
+				if (!login && connections.get(target.key) === connection) supervise(target, connection);
 			}
 			onChange();
 		})();
@@ -707,6 +751,7 @@ export function createMcpManager({
 				const connection = connections.get(target.key);
 				return {
 					key: target.key,
+					id: target.plugin.id,
 					plugin: target.plugin.name,
 					source: target.plugin.source,
 					state: connection?.state ?? "idle",
@@ -729,6 +774,8 @@ export function createMcpManager({
 					([key, connection]) => key.startsWith("p:") && current.get(key) !== connection.fingerprint,
 				);
 				for (const [key] of stale) connections.delete(key);
+				// 停用、卸载撤下的服务清掉退出记录，重新启用从零计数。
+				for (const key of crashes.keys()) if (!current.has(key)) crashes.delete(key);
 				await Promise.allSettled(stale.map(([, connection]) => connection.client?.close()));
 				if (stale.length) onChange();
 				if (!closed) for (const target of pluginServers()) void connect(target).catch(() => {});
@@ -736,6 +783,24 @@ export function createMcpManager({
 			pluginSync = run.catch(() => {});
 			return run;
 		},
+
+		/**
+		 * 「插件」页的「重新启动」：清掉这个插件各程序的退出记录，已停止的立即重新连接。
+		 * @param {string} id 插件 id @returns {void}
+		 */
+		restartPlugin(id) {
+			for (const target of pluginServers().filter((item) => item.plugin.id === id)) {
+				crashes.delete(target.key);
+				const existing = connections.get(target.key);
+				if (existing?.state !== "stopped") continue;
+				existing.state = "failed";
+				existing.failedAt = 0;
+				void connect(target).catch(() => {});
+			}
+		},
+
+		/** 是否还有连接（退出时据此决定要不要等它们关完）。@returns {boolean} 有连接 */
+		open: () => connections.size > 0,
 
 		/** 连接的指纹（插件工具的版本绑定）。@param {string} key 连接键 @returns {string | undefined} 指纹 */
 		revision: (key) => connections.get(key)?.fingerprint,

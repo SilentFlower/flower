@@ -22,7 +22,7 @@
 - 主进程部分失败（抛错、超时、没导出 `activate`）时撤销该扩展已登记的全部内容；`plugins-list` 先等 `ready`，把失败的随包项改成只带 `error`（「主进程部分加载失败：…」）、不给清单，页面部分不加载。超时后迟到的登记被拒（作用域已撤销）。
 - 扩展工具与 MCP 工具同形（`key: "x:<id>"`、`toolName: "ext__<id 连字符换下划线>__<name>"`、`server` 为扩展名），worker 照 `mcpTool()` 包装、不分支；`mcpTools` 先等 `ready` 再与 MCP 工具合并，只读会话照旧返回空。`callMcp` 见 `x:` 交扩展宿主执行，审批照 MCP：`approvalRequest` 给 `server: "ext:<id>"`（规则按它匹配；MCP 服务名不能含冒号，不会与同名服务串用）与 `serverLabel: "扩展 · <名称>"`（审批卡显示）。
 - 系统提示：`extensionHost.prompts()` 随运行时 `init` 帧（`extensionInstructions`）与 `instructions` 帧（`extensions`）交给 worker，放在「用户口径偏好」段之前（`【扩展提供的说明】`）；`instructions` 帧两项总是一起发，`onPrompts` 送不到（工作进程重启中）只记日志。
-- 退出：有激活成功且导出 `deactivate` 的扩展时（`needsClose()`），`will-quit` 先 `preventDefault`、置 `exiting`、等 `close()`（各 2 秒），收尾期间再来的 `will-quit` 继续拦住；结束后用 `setImmediate(() => app.quit())` 重新退出。不能在 `close()` 的回调里直接 `app.quit()`：收尾若没有真正的异步等待，会在本次 `will-quit` 返回时的微任务里结束，此时 Electron 还没清掉「正在退出」标记，这次 `app.quit()` 被忽略、应用留在后台（Windows 实测）。测试替身 `desktop-harness.mjs` 的 `app.quit` 同步重发 `will-quit`，复现不了这一点。
+- 退出：有激活成功且导出 `deactivate` 的扩展时（`needsClose()`），或还有 MCP 连接时（见 [插件能力层](./plugin-capabilities.md)），`will-quit` 先 `preventDefault`、置 `exiting`、等 `close()`（各 2 秒）与 MCP 关闭（最多 3 秒），收尾期间再来的 `will-quit` 继续拦住；结束后用 `setImmediate(() => app.quit())` 重新退出。不能在 `close()` 的回调里直接 `app.quit()`：收尾若没有真正的异步等待，会在本次 `will-quit` 返回时的微任务里结束，此时 Electron 还没清掉「正在退出」标记，这次 `app.quit()` 被忽略、应用留在后台（Windows 实测）。测试替身 `desktop-harness.mjs` 的 `app.quit` 同步重发 `will-quit`，复现不了这一点。
 - 页面调用不是身份边界：同页的其他插件代码也能调 `window.flower.extensions.invoke`；敏感操作由扩展在主进程核对。非 `gate` 的调用等工作台初始化，`gate` 的只等扩展激活。
 
 ### 4. Validation & Error Matrix
