@@ -4,15 +4,15 @@
 
 ### 1. Scope / Trigger
 
-- 触发：改动 `extension-host.mjs`、`plugin-store.mjs` 的 `readBundledExtensions` 与随包来源、`plugin-manifest.mjs` 的 `trusted`/`main`、`main.mjs` 里的 `bundledDirectory`、`extension-invoke`、`mcpTools`/`callMcp`/`approvalRequest` 的 `x:` 分支与 `pushInstructions`，`ui/kernel/plugins.js`/`external.js` 的 `bundled`，「插件」页的「随安装包提供」组，`plugin-kit/examples/trusted-demo`。
+- 触发：改动 `extension-host.mjs`、`plugin-store.mjs` 的 `readBundledExtensions` 与随包来源、`plugin-manifest.mjs` 的 `trusted`/`main`、`main.mjs` 里的 `bundledDirectory`、`extension-invoke`、`mcpTools`/`callMcp`/`approvalRequest` 的 `x:` 分支与 `pushInstructions`，`ui/kernel/plugins.js`/`external.js` 的 `bundled`，「插件」页的「随安装包提供」组，`plugin-kit/examples/trusted-demo`；托管模型服务改动 `extension-host.mjs` 的 `api.models`、`model-library.mjs` 的 `parseManagedSpec`/`mergeManaged`/`requireUnmanaged`、`main.mjs` 的 `managedModels`/`provideModels`/`syncManaged`/`adoptLibrary`、`renderer.js` 的托管服务行。
 - 为什么要 code-spec：受信扩展跨四层（插件存储、主进程宿主、worker 工具与系统提示、页面内核），复用 MCP 的工具路径与用户插件的协议；任一层把它当成普通插件或普通 MCP 服务，就会出现能被停用、规则串用或页面拿到主进程入口的问题。上位设计见任务 12-23-desktop-enterprise-ext。
 
 ### 2. Signatures
 
 - 来源：打包后 `process.resourcesPath/extensions/<id>/`；未打包时环境变量 `FLOWER_EXTENSIONS_DIR`（安装包里不认）。`readBundledExtensions(dir, builtins)` → `[{ id, path, manifest? , error? }]`（目录名须等于清单 `id`，校验同插件包限额与链接）；`plugins.start(bundled)` 先登记随包项。
 - 清单：`parseManifest(text, { has, builtins, trusted })`，只有 `trusted` 接受 `main`（包内 `.mjs`）；用户插件带 `main` 报「只有随安装包提供的扩展可以用 main」。
-- 主进程：`createExtensionHost({ entries, directory, log, fetch, safeStorage, onPrompts, gate, login, hooks, limit })` → `{ ready, retry(ids), failure(id), handler(id, name), label(key), tools(), call(key, name, input, ctx), prompts(), needsClose(), close() }`；`activate(api)` 每个 10 秒（import 与激活合计），`deactivate()` 2 秒。`ready` 是 getter，`retry` 后指向重试（必装扩展的阻断页用，见 [企业安装包](./enterprise-package.md)）。
-- `api`：`id`、`apiVersion`、`log`、`ipc.handle(name, fn, { gate })`、`storage`（`path`、`get/set/delete`，`local-workbench/extensions/<id>/storage.json`，1 MB）、`secrets`（`safeStorage` 加密，`secrets.json`）、`fetch`、`tools.register({ name, description, inputSchema, readOnly, run })`、`prompts.add(text)`（每个扩展 4000 字）、`identity.current()`、`on("identity", fn)`，`on(event, fn)`、`intercept(point, fn)` 与 `spool` 进事件与裁决登记处（见 [事件与裁决](./extension-hooks.md)）；策略 `login.extension` 指定的扩展另有 `login.provide/complete`。
+- 主进程：`createExtensionHost({ entries, directory, log, fetch, safeStorage, onPrompts, gate, login, hooks, models, limit })` → `{ ready, retry(ids), failure(id), handler(id, name), label(key), tools(), call(key, name, input, ctx), prompts(), needsClose(), close() }`；`activate(api)` 每个 10 秒（import 与激活合计），`deactivate()` 2 秒。`ready` 是 getter，`retry` 后指向重试（必装扩展的阻断页用，见 [企业安装包](./enterprise-package.md)）。
+- `api`：`id`、`apiVersion`、`log`、`ipc.handle(name, fn, { gate })`、`storage`（`path`、`get/set/delete`，`local-workbench/extensions/<id>/storage.json`，1 MB）、`secrets`（`safeStorage` 加密，`secrets.json`）、`fetch`、`tools.register({ name, description, inputSchema, readOnly, run })`、`prompts.add(text)`（每个扩展 4000 字）、`models.provide(spec)`（托管模型服务，见下）、`identity.current()`、`on("identity", fn)`，`on(event, fn)`、`intercept(point, fn)` 与 `spool` 进事件与裁决登记处（见 [事件与裁决](./extension-hooks.md)）；策略 `login.extension` 指定的扩展另有 `login.provide/complete`。
 - 页面：`window.flower.extensions.invoke(id, name, args)` → Main `flower:extension-invoke`；只有随包扩展的 `ctx` 有 `invoke`。
 
 ### 3. Contracts
@@ -25,6 +25,8 @@
 - 退出：有激活成功且导出 `deactivate` 的扩展时（`needsClose()`），或还有 MCP 连接时（见 [插件能力层](./plugin-capabilities.md)），`will-quit` 先 `preventDefault`、置 `exiting`、等 `close()`（各 2 秒）与 MCP 关闭（最多 3 秒），收尾期间再来的 `will-quit` 继续拦住；结束后用 `setImmediate(() => app.quit())` 重新退出。不能在 `close()` 的回调里直接 `app.quit()`：收尾若没有真正的异步等待，会在本次 `will-quit` 返回时的微任务里结束，此时 Electron 还没清掉「正在退出」标记，这次 `app.quit()` 被忽略、应用留在后台（Windows 实测）。测试替身 `desktop-harness.mjs` 的 `app.quit` 同步重发 `will-quit`，复现不了这一点。
 - 页面调用不是身份边界：同页的其他插件代码也能调 `window.flower.extensions.invoke`；敏感操作由扩展在主进程核对。非 `gate` 的调用等工作台初始化且登录关卡开放，`gate` 的只等扩展激活（登录界面的提交靠它）。
 
+- **托管模型服务**（插件接口 1.2）：`api.models.provide(spec)` 只在 `activate` 里、每个扩展一次，返回 `{ setKey(key?) }`；模型库里是 `id: "ext:<扩展 id>"`、`managed` 的普通服务记录，规格每次启动按扩展覆盖、保留员工选的模型与档位。**Key 只在 `managedModels` 与内存服务库里，不写盘**（`writeModelLibrary` 去掉 `apiKey`/`managedBy`），没有 Key 时按 `keyUnavailable` 不可用。为什么每次给 `library` 赋值都经 `adoptLibrary`：扩展激活早于读库，且 `applyLibrary` 在写盘的 `await` 期间可能换 Key，按赋值时的 `managedModels` 重新合并才不会被改库前算好的结果盖掉。读库前等 `extensionHost.ready`（单扩展激活限时 10 秒，无循环等待），本次没提供的托管记录去掉、引用按「模型不见了」回退。`mergeManaged` 的 `select` 只在读库与 Key 到位时给：员工刚建、还没加模型的自建服务也是「不可用」，每次改库都改选会让它加不了第一个模型。员工只能选用：`save-model`/`delete-model`/`delete-service`/`add-models` 与 `choose-model` 列表外的模型由 `model-library.mjs` 拒绝，`choose-model-service` 拒绝无 Key 的托管服务，`list-models` 只回扩展列出的（不按某位员工的 Key 去发现）；删除当前服务时接替项跳过无 Key 的托管服务。
+
 ### 4. Validation & Error Matrix
 
 | 情况 | 结果 |
@@ -35,10 +37,13 @@
 | 系统不支持加密时 `secrets.set` | 抛「本机无法加密保存」 |
 | 工具 `run` 抛错 | 按工具错误（`isError`）交回模型；运行已取消时原样抛出 |
 | 调用未登记的页面方法或失败扩展的方法 | 页面收到「扩展「<id>」没有页面调用「<name>」」 |
+| `api.models.provide` 规格不合格、重复提供、激活后才提供；`setKey` 给的 Key 不合格 | 抛错（在 `activate` 里即激活失败）；修改托管服务的 IPC 抛「由扩展提供，不能修改」 |
 
 ### 5. Tests
 
 - `testing/extension-host.test.mjs`：激活成功、抛错、超时与迟到登记、没导出；工具描述与结果转换（只保留文字、抛错转 `isError`）；页面调用与 `gate`；提示增减与撤销；存储与密钥加密；各项登记校验；`close` 调 `deactivate` 并清空。
 - `testing/plugin-store.test.mjs`：`trusted` 与 `main`；`readBundledExtensions` 的各类出错；随包项列出、解析、协议读取、拒卸、保留 id、排在用户插件前。
+- `testing/model-library.test.mjs`：托管规格校验、合并与覆盖（保留选择）、去掉未提供与旧版丢了标记的记录、`select` 的改选与不改选、员工改动被拒、写盘不含 Key、删除当前服务的接替项。
+- `testing/managed-models-desktop.test.mjs`：真实 Main——首次登录不丢自建服务、IPC 拒绝、模型发现只给扩展列出的、请求带扩展的 Key、无 Key 的托管服务不能设为当前、退出后不可用（换人部分见 [企业安装包](./enterprise-package.md)）。
 - `testing/extensions-desktop.test.mjs`：真实 Main 与 worker 加载示例扩展——失败扩展标红、页面调用与密钥、工具走 AI 审核与审批卡（`server`/`serverLabel`）、「始终允许」按 `ext:<id>` 记住后不再问、系统提示进对话、只读档不提供。
 - `testing/plugin-external.test.mjs`、`testing/ui-plugins.test.mjs`、`testing/plugin-kit.test.mjs`：页面侧安全启动仍加载、锁定与 `invoke`；「插件」页分组；示例检查与 `pack` 拒绝。

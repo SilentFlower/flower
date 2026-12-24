@@ -273,3 +273,26 @@ test("编辑中的队首在任务结束时暂缓发送，保存或放弃编辑�
 	await h.settle();
 	assert.deepEqual(h.sent, ["甲（改）", "乙", "丙"]);
 });
+
+test("换人登录清掉上一位的排队消息：之后新员工发的消息直接发出，不会先发上一位留下的", async () => {
+	const h = harness();
+	h.state.busy = true;
+	await h.queue.accept(h.record, "上一位的甲");
+	await h.queue.accept(h.record, "上一位的乙");
+	h.queue.pause(h.id);
+	const persisted = h.state.persisted;
+	h.record.queue[1].attachments = [{ id: "asset:paste-1" }];
+	const dropped = await h.queue.discardAll();
+	assert.deepEqual(h.inputs(), []);
+	assert.deepEqual(
+		dropped.map(({ record, attachments }) => [record.id, attachments.map(({ id }) => id)]),
+		[[h.id, ["asset:paste-1"]]],
+		"交回清掉的附件引用，供回收副本",
+	);
+	assert.equal(h.queue.view(h.id).paused, false);
+	assert.ok(h.state.persisted > persisted, "清掉后写盘");
+	await h.finish("run-1");
+	await h.queue.accept(h.record, "新员工的问题");
+	await h.settle();
+	assert.deepEqual(h.sent, ["新员工的问题"]);
+});

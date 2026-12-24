@@ -295,7 +295,7 @@ export function createShellRunner({ directory, onChange = () => {}, onFinish = (
 		}
 	}
 
-	function start({ session, workspace, root, command, background, toolCallId, onOutput }) {
+	function start({ session, workspace, root, command, background, toolCallId, onOutput, user }) {
 		if (
 			background &&
 			sessionJobs(session).filter((job) => job.background && job.status === "running").length >= backgroundLimit
@@ -314,6 +314,8 @@ export function createShellRunner({ directory, onChange = () => {}, onFinish = (
 			toolCallId,
 			status: "running",
 			startedAt: Date.now(),
+			// 发起的员工（企业要求登录时），随结束回调交回，供审计事件记在发起人名下。
+			...(user && { user }),
 			output: new Output(join(directory, "command-output", session, `${id}.log`), cleared),
 		};
 		jobs.set(id, job);

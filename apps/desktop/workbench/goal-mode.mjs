@@ -334,7 +334,8 @@ export function createGoalDriver({
 				delete owner.goal;
 			} else if (action === "pause") {
 				if (goal.status !== "active") throw new Error("目标不在进行中。");
-				pause(goal, "你暂停了目标");
+				// 主进程替员工暂停时（如换人登录）带上原因，界面照原因显示。
+				pause(goal, typeof value === "string" && value ? value.slice(0, 200) : "你暂停了目标");
 			} else if (action === "resume") {
 				if (goal.status !== "paused" && goal.status !== "limited") throw new Error("目标已结束，不能继续。");
 				// 升级前按轮数用完的目标没有原预算，继续后不再设限。

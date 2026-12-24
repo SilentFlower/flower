@@ -1,6 +1,6 @@
 # Flower 插件作者手册
 
-插件接口 **1.1**（1.0 起稳定，见「1.0 稳定接口」；1.1 只新增了企业版登录用的接口）。这份手册是插件接口的唯一说明：清单字段、`ctx` 上的接口、可用的变量与标记、生命周期和限制。写插件时以这里和 `node flower-plugin.mjs list …` 的输出为准，不以 Flower 源码里的内部写法为准。
+插件接口 **1.2**（1.0 起稳定，见「1.0 稳定接口」；1.1 新增了企业版登录用的接口，1.2 新增了受信扩展的托管模型服务）。这份手册是插件接口的唯一说明：清单字段、`ctx` 上的接口、可用的变量与标记、生命周期和限制。写插件时以这里和 `node flower-plugin.mjs list …` 的输出为准，不以 Flower 源码里的内部写法为准。
 
 ## 能做什么
 
@@ -139,6 +139,7 @@ export function activate(ctx) {
 - **图标**可以随版本增加、不升版本（记进 `api-icons.json`），已有的不删。
 - 后门（见本节末尾）不在稳定接口里，随时可能变。
 - **1.1 新增**：`ctx.identity()`、`identity` 事件与 `login` 视图（企业版登录，见「受信扩展」）。只在企业版里有意义；开源版里 `ctx.identity()` 总是 `undefined`。
+- **1.2 新增**：受信扩展的 `api.models.provide`（托管模型服务），企业要求登录时事件与快照带 `user`（见「受信扩展」）。页面接口与 1.1 相同；用到托管模型服务的扩展写 `"flower": "1.2"`，打进 1.1 的开源载荷时打包直接失败，不会装上去才报错。
 
 | 接口 | 说明 |
 | --- | --- |
@@ -231,6 +232,7 @@ export function activate(ctx) {
 | `api.intercept(point, fn)` | 在工具调用（`tool.call`）、模型请求（`model.request`）与文件写入（`file.write`）发生前把关，见下文「事件与裁决」 |
 | `api.spool.subscribe(events)`、`next({ signal })`、`ack(seq)` | 订阅写入、读取与附件的快照（连同文件内容的持久队列），见下文「快照」 |
 | `api.login.provide({ signIn, refresh?, signOut? })`、`api.login.complete(identity)` | **只有企业策略 `login.extension` 指定的扩展有 `api.login`**，见下文「登录扩展」 |
+| `api.models.provide({ name, baseUrl, api?, models })` | 提供一个托管模型服务，返回 `{ setKey(key?) }`，见下文「托管模型服务」 |
 
 `tools.register`、`prompts.add`、`ipc.handle`、`on`、`intercept`、`login.provide` 都返回注销函数；`activate` 出错或超时时 Flower 撤销这个扩展已登记的全部内容，页面部分也不加载。
 
@@ -243,14 +245,37 @@ export function activate(ctx) {
 - 在 `activate` 里调 `api.login.provide({ signIn({ silent, signal }), refresh(identity, signal), signOut(identity) })`。启动时 Flower 先调 `signIn({ silent: true })` 静默登录（如用 `api.secrets` 里存的凭证换新令牌），返回身份就直接开放，返回 `undefined` 或出错就显示登录界面。三个函数各限时 10 秒，超时按失败处理，`signal` 随之中止。
 - 身份是 `{ user: { id, name, avatar? }, token?, expiresAt? }`：`user.id`、`user.name` 必填，`avatar` 为 `https:` 或 `data:image/` 地址，`expiresAt` 是毫秒时间戳。Flower 只在内存里持有身份，**持久凭证由扩展自己用 `api.secrets` 保存**。
 - 登录界面由扩展的页面部分用 `ctx.views.replace({ view: "login", render })` 提供；表单提交经 `ctx.invoke` 调到主进程里**登记时带 `{ gate: true }`** 的方法（只有它们在登录前可用），校验成功后调 `api.login.complete(identity)`，关卡随即开放（已开放时返回 `false`）。
-- 有 `expiresAt` 时到期前 5 分钟调 `refresh(identity)` 换新身份（两次刷新至少隔 1 分钟），失败 1 分钟后重试一次，到期仍没有新身份就回到登录界面。侧栏底部显示当前用户，菜单里「退出登录」会先回到登录界面、再调 `signOut(identity)` 让扩展清理凭证。回到登录界面时进行中的运行照常收尾，新的运行被拦下；重新登录后排队消息与目标续轮接着发。
+- 有 `expiresAt` 时到期前 5 分钟调 `refresh(identity)` 换新身份（两次刷新至少隔 1 分钟），失败 1 分钟后重试一次，到期仍没有新身份就回到登录界面。侧栏底部显示当前用户，菜单里「退出登录」会先回到登录界面、再调 `signOut(identity)` 让扩展清理凭证。回到登录界面时进行中的运行照常收尾，新的运行被拦下；同一员工重新登录后排队消息与目标续轮接着发。**换另一位员工登录时**，上一位还在收尾的运行与后台子代理被取消、还没发出的排队消息被清掉，进行中的目标与群聊暂停（新员工可在会话里继续），上一位的运行也不能再用新员工的 Key 发模型请求，免得用新员工的额度做上一位的事。
 - 登录扩展必须是必装扩展（`required`）：它加载失败时停在阻断页，不会让员工停在永远登不上的关卡前。
+
+### 托管模型服务
+
+登录扩展可以顺带给出员工本人的模型服务，员工登录后不用自己填 Key：
+
+```js
+export function activate(api) {
+	const models = api.models.provide({
+		name: "业务模型",
+		baseUrl: "https://models.example.com/v1",
+		models: [{ id: "office-flash", contextWindow: 32768, maxTokens: 4096, input: ["text"] }],
+	});
+	// 到期与退出时身份变为 undefined：清空 Key，该服务随即不可用。
+	api.on("identity", (identity) => { if (!identity) models.setKey(); });
+	// 登录成功、调 api.login.complete 之前先给 Key，开放后第一条消息就能用。
+	// models.setKey(personalKey);
+}
+```
+
+- 只能在 `activate` 里调一次；`baseUrl` 规则与员工添加服务商相同（HTTPS 或本机回环 HTTP，不带凭据、查询与片段），`api` 缺省为 OpenAI Chat Completions，1～50 个模型，`input` 为 `["text"]` 或 `["text", "image"]`（缺省按模型目录推断）。
+- 设置页显示「由 <扩展名称> 提供」：员工可以设为当前、选模型与推理档位，不能编辑、删除，也不能增减模型。当前没有可用服务时（新装企业版），给出 Key 的托管服务自动成为当前。
+- **Key 只在内存里**，不写进模型设置；持久凭证由扩展自己用 `api.secrets` 保存，静默登录时再 `setKey`。`setKey()` 不带值即清空，该服务不可用，进行中的运行下一次模型调用会失败。
+- 扩展从安装包移除或激活失败时，它的托管服务在下次启动时消失，选了它的子代理角色、伙伴等按「模型不见了」回退。
 
 ### 事件与裁决
 
 审计、合规类扩展用 `api.on` 记下员工在工作台里做了什么，用 `api.intercept` 在动作发生前把关。示例见 [examples/audit-demo](./examples/audit-demo/)：按关键词拒绝或要求确认工具调用、拒绝写入，可暂停模型调用，留存写入快照，设置页列出最近的事件与快照。
 
-事件都带 `session`（会话 id）；`fn(payload)` 拿到冻结的副本，在下一轮事件循环里调用，不阻塞 Flower，出错只记日志。没有扩展订阅的事件不产生。事件里没有登录令牌与模型服务密钥，但命令、网址与 MCP 参数是原文，可能含模型写进去的凭据：保存或上报前由扩展按企业要求脱敏。
+事件都带 `session`（会话 id）；企业策略要求登录时另带 `user: { id, name }`——操作被接受时的员工（一轮的全部事件记在开始这一轮的员工名下，后台命令记在启动它的员工名下，退出后还在收尾的记在最近一次登录的员工名下），快照条目同样带。`fn(payload)` 拿到冻结的副本，在下一轮事件循环里调用，不阻塞 Flower，出错只记日志。没有扩展订阅的事件不产生。事件里没有登录令牌与模型服务密钥，但命令、网址与 MCP 参数是原文，可能含模型写进去的凭据：保存或上报前由扩展按企业要求脱敏。
 
 | 事件 | 其余数据 |
 | --- | --- |
@@ -267,8 +292,8 @@ export function activate(ctx) {
 `api.intercept(point, fn)` 的 `fn(ctx, signal)` 返回 `"allow"`（或不返回）、`{ deny: 理由 }` 或 `{ ask: 理由 }`，可以是异步。多个扩展按加载顺序依次问：任一拒绝即拒绝，不再问后面的；否则任一要求确认即出卡；都放行才放行。**每个裁决限时 2 秒**，超时或出错按企业策略 `hooks`（见下文）放行或拒绝，`signal` 随之中止；返回认不出的值按放行并记日志。理由最多 200 字。
 
 - `tool.call`：需要授权的操作才问——写入、工作区外读取、命令、MCP 与扩展工具、网站访问与浏览器操作（工作区内读取不经授权，只有 `file.read` 事件）。`ctx` 是审批请求：`category`（`write`、`read`、`command`、`mcp`、`web`、`browser`）及对应的 `file`、`paths`、`operation`、`preview`、`command`、`server`、`mcpTool`、`args`、`url`、`host`、`action`，另有 `session` 与 `workspace`。Flower 自己的硬拒绝（凭据保护、拒绝规则、只读限制）在先，扩展只能收紧、不能替它们放行。拒绝时理由以「企业策略拒绝：…」交回模型；**要求确认时一定出卡**：卡片写明理由，不经权限规则、会话允许与 AI 审核放行，切到完全访问也不自动放行，只能「本次允许」或「拒绝」，不能记住。
-- `file.write`：模型的文件工具与分析产物（在写入审批之后）、右栏保存时问。`ctx` 是 `{ session, path, operation, size, source }`，不含内容（要看内容用快照）。只认放行或拒绝，`ask` 按拒绝（写入卡片已经问过人）；拒绝时文件不动，模型收到「企业策略拒绝：理由」，右栏保存提示同样的话。分析产物整批问，任一拒绝都不写。
-- `model.request`：每次逻辑调用问一次，自动重试与搜索降级不再问。`ctx` 是 `{ kind, session?, model, characters }`（`characters` 为本次请求的文字长度，不含正文）。只认放行或拒绝，`ask` 按拒绝；拒绝时这次调用按失败结束，对话里写明「企业策略拒绝了这次模型调用：理由」。
+- `file.write`：模型的文件工具与分析产物（在写入审批之后）、右栏保存时问。`ctx` 是 `{ session, path, operation, size, source, user? }`，不含内容（要看内容用快照）。只认放行或拒绝，`ask` 按拒绝（写入卡片已经问过人）；拒绝时文件不动，模型收到「企业策略拒绝：理由」，右栏保存提示同样的话。分析产物整批问，任一拒绝都不写。
+- `model.request`：每次逻辑调用问一次，自动重试与搜索降级不再问。`ctx` 是 `{ kind, session?, model, characters, user? }`（`characters` 为本次请求的文字长度，不含正文）。只认放行或拒绝，`ask` 按拒绝；拒绝时这次调用按失败结束，对话里写明「企业策略拒绝了这次模型调用：理由」。
 
 ### 快照
 

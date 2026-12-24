@@ -10,6 +10,8 @@ import {
 	describeEffortPreset,
 	findService,
 	loadModelLibrary,
+	mergeManaged,
+	parseManagedSpec,
 	publicService,
 	rememberModelEffortCatalog,
 	removeModel,
@@ -608,4 +610,148 @@ test("新建服务仍成为当前，服务摘要的每个模型带上下文窗�
 	);
 	library = updateService(library, { serviceId: "", baseUrl: "http://localhost:4302/v1", modelId: "q-1" }, safeStorage);
 	assert.notEqual(library.activeId, first.id);
+});
+
+test("托管服务：按扩展规格合并、保留员工选的模型与档位，Key 只在内存，员工不能改动；本次没提供的记录去掉", async (t) => {
+	const root = await mkdtemp(join(tmpdir(), "flower-model-managed-"));
+	t.after(() => rm(root, { recursive: true, force: true }));
+	const path = join(root, "model.json");
+	const spec = parseManagedSpec({
+		name: "示例业务模型",
+		baseUrl: "https://models.example.com/v1/",
+		models: [
+			{ id: "office-flash", contextWindow: 32768, maxTokens: 4096, input: ["text"] },
+			{ id: "office-pro", contextWindow: 32768, maxTokens: 4096, input: ["text"] },
+		],
+	});
+	assert.equal(spec.baseUrl, "https://models.example.com/v1");
+	assert.throws(
+		() => parseManagedSpec({ name: "x", baseUrl: "http://models.example.com", models: [{ id: "a" }] }),
+		/HTTPS/,
+	);
+	assert.throws(() => parseManagedSpec({ name: "x", baseUrl: "https://a.example.com", models: [] }), /1～50/);
+	assert.throws(
+		() => parseManagedSpec({ name: "x", baseUrl: "https://a.example.com", models: [{ id: "a" }, { id: "a" }] }),
+		/重复/,
+	);
+	assert.throws(
+		() => parseManagedSpec({ name: "x", baseUrl: "https://a.example.com", models: [{ id: "a", input: ["image"] }] }),
+		/input/,
+	);
+
+	// 开源版与没有托管服务时原样返回：对象身份不变。
+	const own = updateService(
+		empty,
+		{ baseUrl: "https://own.example.com/v1", modelId: "own-model", apiKey: "sk-own" },
+		safeStorage,
+	);
+	assert.equal(mergeManaged(own, new Map()), own);
+
+	// 读库前已有员工自建且可用的服务：合并后托管服务排在后面，当前服务不变。
+	const provided = new Map([["office", { spec, label: "示例企业", key: "sk-employee-a" }]]);
+	let library = mergeManaged(own, provided);
+	assert.equal(library.activeId, own.activeId);
+	const managed = findService(library, "ext:office");
+	assert.equal(managed.apiKey, "sk-employee-a");
+	assert.equal(managed.modelId, "office-flash");
+	assert.deepEqual(publicService(managed).managed, "示例企业");
+	assert.equal(publicService(managed).hasKey, true);
+	// 声明只收文字的模型不会按「未收录的兼容网关」当作能收图片。
+	assert.deepEqual(runtimeSelection(managed).model.input, ["text"]);
+
+	// 员工只能选用、选模型与档位：编辑、删除、加减模型、选不在列表里的模型都被拒绝。
+	library = { ...library, activeId: "ext:office" };
+	assert.throws(
+		() => updateService(library, { serviceId: "ext:office", baseUrl: spec.baseUrl, modelId: "x" }, safeStorage),
+		/由扩展提供/,
+	);
+	assert.throws(() => removeModel(library, "ext:office", "office-pro"), /由扩展提供/);
+	assert.throws(() => removeService(library, "ext:office"), /由扩展提供/);
+	assert.throws(() => addModels(library, "ext:office", ["office-max"]), /由扩展提供/);
+	assert.throws(() => selectModel(library, "office-max"), /只能选它提供的模型/);
+	library = selectModel(library, "office-pro");
+	assert.equal(findService(library).modelId, "office-pro");
+
+	// 写盘：留下托管标记与员工的选择，不写 Key 与扩展名称；读回后没有 Key，合并时再补上。
+	await writeModelLibrary(path, library);
+	const stored = JSON.parse(await readFile(path, "utf8")).services.find(({ id }) => id === "ext:office");
+	assert.equal(stored.managed, "office");
+	assert.equal(stored.apiKey, undefined);
+	assert.equal(stored.managedBy, undefined);
+	assert.equal(stored.encryptedKey, undefined);
+	assert.doesNotMatch(await readFile(path, "utf8"), /sk-employee-a/);
+	const loaded = await loadModelLibrary(path, safeStorage);
+	assert.equal(findService(loaded, "ext:office").apiKey, undefined);
+
+	// 扩展换了规格（去掉 pro、加 max）：沿用的模型保留员工的选择，选中的模型没了时落到第一个。
+	const changed = parseManagedSpec({ ...spec, models: [{ id: "office-flash" }, { id: "office-max" }] });
+	const reloaded = mergeManaged(loaded, new Map([["office", { spec: changed, label: "示例企业" }]]));
+	const updated = findService(reloaded, "ext:office");
+	assert.deepEqual(
+		updated.models.map(({ id }) => id),
+		["office-flash", "office-max"],
+	);
+	assert.equal(updated.modelId, "office-flash");
+	// 没有 Key（未登录、退出或到期）：不可用，当前模型不可描述。
+	assert.equal(updated.keyUnavailable, true);
+	assert.equal(runtimeSelection(updated).model, undefined);
+
+	// 本次没有提供（扩展被移出安装包）：托管记录去掉，旧版本改写后丢了标记、只剩 ext: ID 的记录也算。
+	const legacy = { ...loaded, services: loaded.services.map(({ managed: _managed, ...service }) => service) };
+	const removed = mergeManaged(legacy, new Map(), { select: true });
+	assert.equal(findService(removed, "ext:office"), undefined);
+	assert.equal(removed.services.length, 1);
+	// 被去掉的正是当前服务：改用员工自建的可用服务，而不是让工作台没有当前服务。
+	assert.equal(legacy.activeId, "ext:office");
+	assert.equal(removed.activeId, own.activeId);
+});
+
+test("托管服务：当前服务不存在或不可用时改用第一个可用的托管服务，退出后不切回别的服务", () => {
+	const spec = parseManagedSpec({
+		name: "示例业务模型",
+		baseUrl: "https://models.example.com/v1",
+		models: [{ id: "office-flash" }],
+	});
+	// 新装企业版：库是空的，登录后托管服务成为当前。
+	const fresh = mergeManaged(empty, new Map([["office", { spec, label: "示例企业", key: "sk-a" }]]), { select: true });
+	assert.equal(fresh.activeId, "ext:office");
+	// 退出登录：Key 清空，当前仍是它（重新登录即恢复），不会自作主张换到员工别的服务。
+	const own = updateService(
+		fresh,
+		{ serviceId: "", baseUrl: "https://own.example.com/v1", modelId: "own-model" },
+		safeStorage,
+	);
+	const signedOut = mergeManaged(
+		{ ...own, activeId: "ext:office" },
+		new Map([["office", { spec, label: "示例企业" }]]),
+		{
+			select: true,
+		},
+	);
+	assert.equal(signedOut.activeId, "ext:office");
+	assert.equal(findService(signedOut).keyUnavailable, true);
+	// 员工自己保存、选用服务时不改选：刚建、还没加模型的自建服务（不可用）仍是当前，才能给它加第一个模型。
+	const draft = updateService(fresh, { serviceId: "", baseUrl: "https://own.example.com/v1", modelId: "" }, safeStorage);
+	const kept = mergeManaged(draft, new Map([["office", { spec, label: "示例企业", key: "sk-a" }]]));
+	assert.notEqual(kept.activeId, "ext:office");
+	assert.equal(findService(kept).modelId, "");
+});
+
+test("删除当前自建服务时，接替的当前服务跳过还没拿到 Key 的托管服务", () => {
+	const spec = parseManagedSpec({
+		name: "示例业务模型",
+		baseUrl: "https://models.example.com/v1",
+		models: [{ id: "office-flash" }],
+	});
+	const own = updateService(empty, { baseUrl: "https://own.example.com/v1", modelId: "own-model" }, safeStorage);
+	const merged = mergeManaged(
+		own,
+		new Map([
+			["ready", { spec, label: "已登录", key: "sk-a" }],
+			["waiting", { spec, label: "未登录" }],
+		]),
+	);
+	// 顺序：自建（当前）、已登录托管、未登录托管；把未登录的挪到自建后面，相邻接替会选中它。
+	const ordered = { ...merged, services: [merged.services[0], merged.services[2], merged.services[1]] };
+	assert.equal(removeService(ordered, own.activeId).activeId, "ext:ready");
 });

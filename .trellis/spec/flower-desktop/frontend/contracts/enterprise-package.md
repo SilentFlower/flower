@@ -26,6 +26,7 @@
 - **阻断页**：有失败时 `blocked`，页面遮罩列出名称与原因，「重试」= `extensionHost.retry(required)`（入口地址加 `?retry=N` 重新求值）后 `reload()`；「导出诊断」在未初始化时不读模型服务与 MCP，写明停在哪一步；不初始化即不启动 MCP 与自动化。
 - **登录关卡**：登录扩展自己的主进程部分激活成功后（含阻断页重试）就 `gate.start()`（静默 `signIn`，10 秒，拿到身份 `open`，否则 `locked`；重复调用共用一次）。不能等全部必装项都好：重试时上一个页面报的失败还在，重新加载后就没人再启动，关卡停在 `checking`（Windows 实测）。状态切换递增代次，迟到的静默、刷新结果作废；`complete` 只在未开放时生效；刷新在 `max(到期-5 分钟, 现在+1 分钟)`，失败 1 分钟后重试一次，到期即 `locked`；`signOut` 先锁再调扩展。`api.login` 只给策略指定的扩展；`views.replace({ view: "login" })` 只收它。
 - **拦截**：5 处新运行都经 `submitRun`（非开放抛「请先登录」）；自动化、摘要、伙伴笔记的 `available()` 看关卡；排队 `createSessionQueue({ open })` 与目标 `idle` 在关上时**不派发、不改状态**（靠提交失败拦会把队列持久化成暂停、目标进 `paused`），提交途中才关上导致的失败同样按暂缓处理（队列与 `createGoalDriver({ open })` 在失败时再看一次关卡），重新开放时逐个会话 `queue.schedule` 与 `settleGoal`。`handle()` 非立即处理器在关上时拒绝，扩展页面调用只有 `gate: true` 的放行；页面工具的 `plugin-tools`、`plugin-tool-result` 是立即处理器（只进内存，登录前登记的工具不丢，关卡期间交回的结果照收）。进行中的运行照常收尾。
+- **换人登录**（`retireRuns`）：关卡以不同员工重新开放时，取消上一位的请求（子代理按父会话停止）、清掉未发出的排队消息、暂停目标与群聊；同一员工重新登录照旧。清掉而不是暂停：新员工一发消息，暂停的队列就会恢复并先发出上一位的。取消生效前 `gateway()` 按 `runUsers` 拒绝上一位的运行再发请求。边界：中间重启过则排队照常派发。
 - **原生视图**：关卡非 `open` 时 `nativePanels.hide()`；`browser-bounds` 在非 `open` 时拒绝显示；页面遮罩期间 `#workbench[data-gate]`，`native-panels.js` 据此报 `null`，撤下遮罩后重新报位置。
 
 ### 4. Validation & Error Matrix
@@ -45,7 +46,8 @@
 - `testing/package-enterprise.test.mjs`：组合结果、标记、输入校验与失败清理。
 - `testing/login-gate.test.mjs`：身份校验、静默登录各结局与超时、交互完成与迟到作废、刷新与重试与到期、退出、分段计时。
 - `testing/extension-host.test.mjs`：`api.login` 只给登录扩展、身份监听与撤销、`retry`；演示登录扩展全流程。
-- `testing/session-queue.test.mjs`：关上时不派发不暂停。
+- `testing/session-queue.test.mjs`：关上时不派发不暂停；`discardAll`。
+- `testing/managed-models-desktop.test.mjs`：换人登录的取消、清队与归属。
 - `testing/desktop-update.test.mjs`、`testing/portable-update-install.test.mjs`：企业频道与身份核对。
 - `testing/plugin-store.test.mjs`、`testing/plugin-external.test.mjs`、`testing/ui-plugins.test.mjs`：不许安装、页面代码限制、强制停用、页面上报、关卡遮罩与 `login` 视图限制、身份事件。
 - `testing/plugin-api.test.mjs`：1.1 快照与登记摘要。

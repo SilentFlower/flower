@@ -52,9 +52,11 @@ const reasonOf = (text) =>
  * @param {(fields: object) => void} options.log 运行日志
  * @param {Record<string, "open" | "closed">} [options.policy] 企业策略 hooks：裁决超时或出错时放行还是拒绝
  * @param {number} [options.limit] 每个裁决的限时（毫秒），测试可调短
+ * @param {() => ({id: string, name: string} | undefined)} [options.actor] 企业要求登录时的当前员工（已退出时为最近一次登录的）：
+ *   事件与快照据此带 user，说清是谁的操作；没有登录要求时不给，事件不带 user
  * @returns {object} 登记处
  */
-export function createHooks({ log, policy = {}, limit = decideLimit }) {
+export function createHooks({ log, policy = {}, limit = decideLimit, actor }) {
 	// 事件 → 监听；裁决点 → 按登记顺序（即扩展激活顺序）排列的裁决函数。
 	const listeners = new Map(hookEvents.map((event) => [event, new Set()]));
 	const interceptors = new Map(hookPoints.map((point) => [point, []]));
@@ -83,6 +85,12 @@ export function createHooks({ log, policy = {}, limit = decideLimit }) {
 		if (result && typeof result === "object" && "ask" in result) return { ask: reasonOf(result.ask) };
 		log({ category: "hook-invalid", extension: id, kind: point });
 		return {};
+	}
+
+	/** 见返回对象的 stamp。@param {object} payload 数据 @returns {object} 带 user 的数据 */
+	function stamp(payload) {
+		const user = payload.user ? undefined : actor?.();
+		return user ? { ...payload, user } : payload;
 	}
 
 	return Object.freeze({
@@ -158,13 +166,20 @@ export function createHooks({ log, policy = {}, limit = decideLimit }) {
 		},
 
 		/**
+		 * 给事件或快照的数据盖上当前员工（企业要求登录时）。操作被接受时就盖：之后才结算的写入、后台命令的结束等
+		 * 仍记在发起的员工名下，不会因中途换人记错。已带 user 的原样返回。
+		 * @param {object} payload 数据 @returns {object} 带 user 的数据
+		 */
+		stamp,
+
+		/**
 		 * 发出事件：没人订阅时什么都不做；有人订阅时在下一轮事件循环里逐个调用，出错只记日志，不阻塞调用方。
-		 * @param {string} event 事件 @param {object} payload 数据（会被复制并冻结）
+		 * @param {string} event 事件 @param {object} payload 数据（会被复制并冻结；没带 user 时按发出时的员工盖上）
 		 */
 		emit(event, payload) {
 			const set = listeners.get(event);
 			if (!set?.size) return;
-			const data = frozen(payload);
+			const data = frozen(stamp(payload));
 			const report = (id, error) =>
 				log({ category: "hook-listener-failed", extension: id, kind: event, message: String(error?.message ?? error) });
 			setImmediate(() => {

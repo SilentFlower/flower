@@ -89,7 +89,10 @@ import {
 	addModels,
 	describeEffortPreset,
 	findService,
+	keyValue,
 	loadModelLibrary,
+	mergeManaged,
+	parseManagedSpec,
 	publicService,
 	rememberModelEffortCatalog,
 	removeModel,
@@ -403,8 +406,15 @@ export function launchWorkbench() {
 	let extensionHost;
 	// 企业登录关卡：策略要求登录时由登录扩展决定工作台何时开放；开源版与不要求登录的企业版一直开放。
 	const gate = enterprise?.login ? createLoginGate({ log, onChange: loginChanged }) : openGate;
+	// 最近一次登录的员工：退出或到期后进行中的运行还在收尾，它们的事件仍记在这位员工名下；换人登录时据此识别「上一位」。
+	let lastUser;
+	/** 企业要求登录时的当前员工（已退出时为最近一次登录的）。@returns {{id: string, name: string} | undefined} 员工 */
+	const actor = () => {
+		const user = gate.current()?.user;
+		return user ? { id: user.id, name: user.name } : lastUser;
+	};
 	// 受信扩展的事件与裁决点（工具调用、模型请求、文件写入）与快照订阅：没有扩展登记时都是空操作。
-	const hooks = createHooks({ log, policy: enterprise?.hooks });
+	const hooks = createHooks({ log, policy: enterprise?.hooks, ...(enterprise?.login && { actor }) });
 	// 快照写满时（企业策略 audit.full）：gap 只留缺口记录、照常写入；block 拒绝写入。
 	const auditFull = enterprise?.audit.full ?? "gap";
 	// worker 要不要报读写、要不要带上内容由订阅决定：登记变化时下发；工作进程重启时随初始化帧拿到最新的。
@@ -451,8 +461,9 @@ export function launchWorkbench() {
 	 * @param {() => Promise<{bytes?: Uint8Array, gap?: string}>} snapshot 取快照内容
 	 */
 	async function recordAudit(event, payload, snapshot) {
-		hooks.emit(event, payload);
-		if (hooks.spools(event).length) spoolEvent(event, payload, await snapshot());
+		const data = hooks.stamp(payload);
+		hooks.emit(event, data);
+		if (hooks.spools(event).length) spoolEvent(event, data, await snapshot());
 	}
 
 	/**
@@ -466,6 +477,8 @@ export function launchWorkbench() {
 	async function admitWrite(payload, content, signal) {
 		// 开始退出后扩展会先被关闭：之后再放行的写入既没有企业裁决也没有快照，一律拒绝。
 		if (exiting) return { deny: "应用正在退出，文件未改动。" };
+		// 写入被接受时就盖上员工：写完才结算的事件与快照不会因中途换人记错。
+		payload = hooks.stamp(payload);
 		if (hooks.has("file.write")) {
 			const verdict = await hooks.decide("file.write", payload, signal);
 			if (verdict.decision !== "allow") return { deny: `企业策略拒绝：${verdict.reason}` };
@@ -553,6 +566,10 @@ export function launchWorkbench() {
 	let model;
 	let reasoning;
 	let library = { activeId: "", services: [] };
+	// 受信扩展提供的托管模型服务：扩展 id → { spec, key, label }。Key 只在这里与内存里的服务库，不写盘；
+	// 每次给 library 赋值都经 adoptLibrary 合进来，改库途中换了 Key 也不会被改库前算好的结果盖掉。
+	const managedModels = new Map();
+	let libraryLoaded = false;
 	let modelRevision = 0;
 	let runtimeRevision = 0;
 	let gatewayError = "";
@@ -562,6 +579,8 @@ export function launchWorkbench() {
 	let writes = Promise.resolve();
 	let taskChanges = Promise.resolve();
 	const activeRequests = new Map();
+	// 企业要求登录时每一轮的发起员工：requestId → { id, name }，这一轮的运行事件都记在他名下（见 emitRunEvent）。
+	const runUsers = new Map();
 	let automationTimer;
 	// 进入这些终态的自动化运行按计划设置推送；已取消、已错过不推送。
 	const pushStatuses = new Set(["succeeded", "failed", "denied", "interrupted"]);
@@ -791,6 +810,7 @@ export function launchWorkbench() {
 		directory,
 		onChange: () => announce(),
 		// 命令真正结束（后台命令要等它退出）时告诉订阅了的受信扩展；命令改动的文件没有文件事件（已知缺口）。
+		// 员工取命令启动时记下的：后台命令可能在换人登录之后才退出。
 		onFinish: (job) =>
 			hooks.emit("command.finished", {
 				session: job.session,
@@ -798,6 +818,7 @@ export function launchWorkbench() {
 				status: job.status,
 				...(Number.isInteger(job.exitCode) && { exitCode: job.exitCode }),
 				background: job.background === true,
+				...(job.user && { user: job.user }),
 			}),
 	});
 	// 右栏浏览器的标签记录：重启后各会话的标签恢复为休眠。读不出时改名为 .bad 保留，从空开始。
@@ -1513,13 +1534,54 @@ export function launchWorkbench() {
 	/** 登录状态变了；重新开放时逐个会话补派排队消息与目标续轮（关上期间它们只是没派发，状态没改）。 */
 	function loginChanged() {
 		const open = gate.isOpen();
-		if (open && !loginWasOpen && initialized)
+		const user = gate.current()?.user;
+		// 换成另一位员工登录：上一位退出后还在收尾的运行、等着接着发的排队与目标续轮都是上一位的，
+		// 不能接着用新员工的 Key 与额度、也不该记到新员工名下。同一员工重新登录照旧接着发。
+		const previous = lastUser;
+		const switched = open && !loginWasOpen && user && previous && user.id !== previous.id;
+		if (user) lastUser = { id: user.id, name: user.name };
+		if (switched && initialized) retireRuns(previous);
+		else if (open && !loginWasOpen && initialized)
 			for (const { id } of workbench.sessions) {
 				queue.schedule(id);
 				settleGoal(id);
 			}
 		loginWasOpen = open;
 		pushGate();
+	}
+
+	/**
+	 * 换人登录时收尾上一位员工留下的运行：取消进行中与排队的请求（后台子代理经父会话停止），清掉还没发出的排队消息，
+	 * 暂停进行中的目标与群聊（新员工可以在会话里继续）。排队消息不留着暂停：新员工一发消息暂停的队列就会恢复，
+	 * 会先用新员工的身份与额度发出上一位的消息。取消后才到的终态仍记在上一位名下（runUsers）。
+	 * @param {{id: string, name: string}} previous 上一位员工
+	 */
+	function retireRuns(previous) {
+		const parents = new Set();
+		for (const [requestId, active] of activeRequests) {
+			if (!runUsers.has(requestId)) runUsers.set(requestId, previous);
+			// 子代理的执行器按父会话区分，普通取消找不到它；还在等名额的也随父会话一并停下。
+			if (active.parent) parents.add(active.parent);
+			else if (active.runId) void cancelRun(active.session, requestId, active.runId).catch(() => {});
+			// 取消排队时可能恰好转为运行：与「取消」按钮一样再按运行取消一次。
+			else
+				void host
+					?.call("cancel-queued", { session: active.session, requestId })
+					.then((record) =>
+						record?.status === "running" && record.runId ? cancelRun(active.session, requestId, record.runId) : undefined,
+					)
+					.catch(() => {});
+		}
+		for (const parent of parents)
+			void host?.call("subagent-control", { session: parent, control: { action: "stop" } }, 40000).catch(() => {});
+		// 清掉的排队消息带的附件副本（粘贴的图片、工作区外文件）没有别处引用时一并回收，与删除排队消息相同。
+		void serializeTaskChange(async () => {
+			for (const { record, attachments } of await queue.discardAll()) await discardUnused(record, attachments);
+		}).catch((error) => log({ category: "queue-discard-failed", reason: error.message }));
+		for (const owner of workbench.sessions)
+			if (owner.goal?.status === "active") goals.control(owner, "pause", "已换成另一位员工登录");
+		for (const { id } of workbench.groups) groupChat.stop(id);
+		announce();
 	}
 
 	/**
@@ -1626,10 +1688,17 @@ export function launchWorkbench() {
 			workbenchError = "无法读取本机会话。请检查应用资料目录。";
 		}
 		try {
-			library = await loadModelLibrary(settingsPath, safeStorage);
+			// 扩展都激活完才读库：托管服务按扩展本次的提供合并，先读会把还没来得及提供的托管记录当作已移除。
+			await extensionHost?.ready.catch(() => {});
+			library = adoptLibrary(await loadModelLibrary(settingsPath, safeStorage), true);
+			libraryLoaded = true;
 			refreshModel();
-			if (settings?.keyUnavailable) gatewayError = "无法解密已保存的 API Key。请在模型设置中重新输入或清除。";
+			if (settings?.keyUnavailable) gatewayError = keyProblem("无法解密已保存的 API Key。请在模型设置中重新输入或清除。");
 		} catch {
+			// 本机设置读不出时，扩展提供的托管服务照样可用。
+			library = adoptLibrary(library, true);
+			libraryLoaded = true;
+			refreshModel();
 			gatewayError = "无法读取本机模型设置，请重新配置。";
 		}
 		await memory.load().catch((error) => log({ category: "memory-load-failed", reason: error.message }));
@@ -3294,6 +3363,8 @@ export function launchWorkbench() {
 				timeout,
 				background: frame.background === true,
 				toolCallId,
+				// 企业要求登录时记下启动命令的员工，结束事件按它记。
+				user: hooks.stamp({}).user,
 				onOutput: (tail) => toolCallId && send({ kind: "tool-output", sessionId: frame.session, toolCallId, tail }),
 			},
 			signal,
@@ -3318,13 +3389,22 @@ export function launchWorkbench() {
 
 	/**
 	 * 把运行事件转给订阅了的受信扩展：一轮开始与结束、工具调用与结束（不带工具输出正文）。子代理的事件带父会话。
+	 * 企业要求登录时，一轮的全部事件都记在开始这一轮的员工名下：换人登录取消上一位的运行后，迟到的终态不会记到新员工。
 	 * @param {object} event 运行时事件 @param {string} [parent] 子代理的父会话
 	 */
 	function emitRunEvent(event, parent) {
+		// 请求被接受（排队）时就记下员工：排队期间换了人，开始后的事件也不会记到新员工名下。
+		if ((event.type === "queued" || event.type === "started") && !runUsers.has(event.requestId)) {
+			const { user } = hooks.stamp({});
+			if (user) runUsers.set(event.requestId, user);
+		}
+		const user = runUsers.get(event.requestId);
+		if (event.type === "terminal") runUsers.delete(event.requestId);
 		const base = {
 			session: event.sessionId,
 			requestId: event.requestId,
 			...(parent && { parent }),
+			...(user && { user }),
 		};
 		if (event.type === "started") hooks.emit("turn.started", base);
 		else if (event.type === "terminal") hooks.emit("turn.finished", { ...base, status: event.status });
@@ -3352,7 +3432,8 @@ export function launchWorkbench() {
 	 * @returns {{admit?: Function, done?: Function}} 交给 openModelStream 的选项
 	 */
 	function modelHooks(kind, session) {
-		const base = { kind, ...(typeof session === "string" && { session }) };
+		// 打开模型流时就盖上员工：调用结束前换了人，结束事件仍记在发起的员工名下。
+		const base = hooks.stamp({ kind, ...(typeof session === "string" && { session }) });
 		return {
 			...(hooks.has("model.request") && {
 				async admit({ model: id, characters, signal }) {
@@ -3385,6 +3466,8 @@ export function launchWorkbench() {
 		const request = approvalRequest(frame, workspace);
 		if (!request) return { decision: "deny" };
 		const { paths: _paths, preview: _preview, ...summary } = request;
+		// 审批请求发起时的员工：换人登录后作废的卡片（by: cancel）仍记在发起的员工名下。
+		const requester = hooks.stamp({});
 		const decided = (decision, by, why) => {
 			hooks.emit("approval.decided", {
 				session: owner.id,
@@ -3392,6 +3475,7 @@ export function launchWorkbench() {
 				by,
 				...(why && { reason: why }),
 				request: summary,
+				...requester,
 			});
 			return { decision, ...(by === "hook" && decision === "deny" && { reason: `企业策略拒绝：${why}` }) };
 		};
@@ -3880,6 +3964,7 @@ export function launchWorkbench() {
 				for (const { session } of activeRequests.values())
 					void automation.finish(session, "interrupted", "工作进程已关闭。").catch(() => {});
 				activeRequests.clear();
+				runUsers.clear();
 				// 工作进程已退出，不会再有终态：等待中的往来按中断收尾，计数与暂存一并清空。
 				for (const [requestId, waiting] of delegations)
 					waiting.resolve({ requestId, status: "interrupted", ...(waiting.removed && { removed: true }) });
@@ -3914,7 +3999,13 @@ export function launchWorkbench() {
 				offline,
 				thinking,
 				session,
+				requestId,
 			}) {
+				// 换人登录后上一位员工还没停下的运行（取消生效前的空当，如审批卡被收回后接着走的一步）不能用现任员工的 Key。
+				const runUser = typeof requestId === "string" ? runUsers.get(requestId) : undefined;
+				const current = gate.current()?.user;
+				if (runUser && current && runUser.id !== current.id)
+					throw new Error("这一轮是上一位员工发起的，已换人登录，不再继续。");
 				// 子代理角色选了别的模型时按它发请求、按它记账；其余请求仍用当前模型。
 				// 主代理给子代理指定了推理档位时按所用模型支持的档位就近取用，模型不支持推理时不带档位。
 				const target = modelRef
@@ -3971,6 +4062,7 @@ export function launchWorkbench() {
 					host = undefined;
 					ready = undefined;
 					activeRequests.clear();
+					runUsers.clear();
 				}
 				throw error;
 			});
@@ -3980,6 +4072,61 @@ export function launchWorkbench() {
 	function refreshModel() {
 		settings = findService(library);
 		({ model, reasoning } = runtimeSelection(settings, catalogFor(settings)));
+	}
+
+	/**
+	 * 给 library 赋值前合进受信扩展的托管服务（见 managedModels）。
+	 * @param {object} next 服务库 @param {boolean} [select] 读库与托管 Key 到位时为真：当前服务不可用就改用托管服务
+	 * @returns {object} 合并后的服务库
+	 */
+	function adoptLibrary(next, select = false) {
+		return mergeManaged(next, managedModels, { select });
+	}
+
+	/**
+	 * 当前服务没有可用 Key 时的说明：托管服务是还没登录（或扩展还没给出 Key），其余是本机解不开保存的 Key。
+	 * @param {string} undecryptable 自建服务解不开时的说明 @returns {string} 说明，没有问题时为空
+	 */
+	function keyProblem(undecryptable) {
+		if (!settings?.keyUnavailable) return "";
+		return settings.managed ? `「${settings.name}」要登录后才能使用。` : undecryptable;
+	}
+
+	/**
+	 * 受信扩展提供托管模型服务（extension-host 的 api.models.provide 调到这里）。读库前只记下，读库时合并；
+	 * 之后换 Key 立即合进内存的服务库。Key 不写盘，也不经 requireModelChange：服务规格不变，网关下次请求就用新 Key，
+	 * 退出登录清空后进行中的运行的下一次模型调用会失败，不会再用上一位员工的额度。
+	 * @param {string} id 扩展 id @param {string} label 扩展名称（设置页显示「由 … 提供」） @param {unknown} spec 规格
+	 * @returns {{setKey: (key?: string) => void, dispose: () => void}} 给出或清空 Key、撤下
+	 */
+	function provideModels(id, label, spec) {
+		const entry = { spec: parseManagedSpec(spec), label };
+		managedModels.set(id, entry);
+		return {
+			setKey(key) {
+				if (managedModels.get(id) !== entry) throw new Error("扩展已停止");
+				entry.key = keyValue(key);
+				syncManaged(Boolean(entry.key));
+			},
+			dispose() {
+				if (managedModels.get(id) !== entry) return;
+				managedModels.delete(id);
+				syncManaged();
+			},
+		};
+	}
+
+	/**
+	 * 托管服务有变：读库后才合进服务库，并通知 worker 与界面；退出期间不再折腾。
+	 * @param {boolean} [keyArrived] 刚给出 Key：当前服务不可用时改用它
+	 */
+	function syncManaged(keyArrived = false) {
+		if (!libraryLoaded || exiting) return;
+		library = adoptLibrary(library, keyArrived);
+		refreshModel();
+		modelRevision++;
+		gatewayError = keyProblem("无法解密已保存的 API Key。请重新输入或清除。");
+		void serializeTaskChange(syncRuntimeModel);
 	}
 
 	function requireModelChange(revision) {
@@ -4006,13 +4153,13 @@ export function launchWorkbench() {
 		const discovered = catalogFor(active);
 		if (discovered) next = rememberModelEffortCatalog(next, active.id, discovered);
 		await writeModelLibrary(settingsPath, next);
-		library = next;
+		library = adoptLibrary(next);
 		for (const service of library.services) {
 			if (!catalogFor(service)) modelCatalogs.delete(service.id);
 		}
 		refreshModel();
 		modelRevision++;
-		gatewayError = settings?.keyUnavailable ? "无法解密已保存的 API Key。请重新输入或清除。" : "";
+		gatewayError = keyProblem("无法解密已保存的 API Key。请重新输入或清除。");
 		await syncRuntimeModel();
 		return modelRevision;
 	}
@@ -4353,6 +4500,8 @@ export function launchWorkbench() {
 		if (revision !== undefined && revision !== modelRevision) throw new Error("模型设置已变化，请重新打开设置。");
 		const configured = findService(library, id);
 		if (!configured) throw new Error("请先配置模型服务。");
+		// 托管服务只用扩展列出的模型，不去服务端发现（也就不会记下按某位员工的 Key 读到的档位声明）。
+		if (configured.managed) return configured.models.map((entry) => entry.id);
 		const started = library;
 		const request = Symbol();
 		modelDiscovery.set(configured, request);
@@ -4369,7 +4518,7 @@ export function launchWorkbench() {
 				const next = rememberModelEffortCatalog(library, configured.id, levels);
 				if (next !== library) {
 					await writeModelLibrary(settingsPath, next);
-					library = next;
+					library = adoptLibrary(next);
 				}
 				if (levels.size) {
 					modelCatalogs.set(configured.id, {
@@ -4406,7 +4555,9 @@ export function launchWorkbench() {
 	handle("choose-model-service", (id, revision) =>
 		serializeTaskChange(() => {
 			requireModelChange(revision);
-			if (!findService(library, id)) throw new Error("模型服务已变化，请重新打开模型选择。");
+			const target = findService(library, id);
+			if (!target) throw new Error("模型服务已变化，请重新打开模型选择。");
+			if (target.managed && target.keyUnavailable) throw new Error(`「${target.name}」要登录后才能使用。`);
 			if (id !== library.activeId) return applyLibrary({ ...library, activeId: id });
 		}),
 	);
@@ -8173,6 +8324,7 @@ export function launchWorkbench() {
 			gate: gate === openGate ? undefined : gate,
 			login: enterprise?.login?.extension,
 			hooks,
+			models: provideModels,
 			...(enterprise && { spoolLimit: enterprise.audit.bytes }),
 		});
 		void extensionHost.ready.then(extensionsSettle);

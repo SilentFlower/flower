@@ -338,6 +338,24 @@ export function createSessionQueue({
 			for (const record of paused) record.queuePaused = true;
 			if (paused.length) void persist().catch(() => {});
 		},
+		/**
+		 * 换人登录：清掉全部还没发出的排队消息（都是上一位员工的），不能用新员工的身份与额度发出。
+		 * @returns {Promise<{record: object, attachments: object[]}[]>} 写盘后各会话清掉的附件引用，供回收不再被引用的副本
+		 */
+		async discardAll() {
+			steering.clear();
+			const records = list().filter((record) => storedQueue(record).length || record.queuePaused);
+			const dropped = records.map((record) => ({
+				record,
+				attachments: storedQueue(record).flatMap((item) => item.attachments ?? []),
+			}));
+			for (const record of records) {
+				delete record.queue;
+				delete record.queuePaused;
+			}
+			if (records.length) await persist();
+			return dropped;
+		},
 		/** 会话空闲时派发队首，例如压缩结束后。@param {string} id 会话 ID @returns {void} */
 		schedule,
 		/**

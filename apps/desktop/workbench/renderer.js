@@ -3087,11 +3087,14 @@ function showModelChoices(ids, current) {
 }
 
 function serviceOptions(control, id) {
-	const options = (state?.modelServices ?? []).map(({ id, name, baseUrl }) => ({
-		value: id,
-		label: name,
-		title: baseUrl,
-	}));
+	// 还没拿到 Key 的托管服务（未登录）不能设为当前，不列出。
+	const options = (state?.modelServices ?? [])
+		.filter((service) => !service.managed || service.hasKey || service.id === id)
+		.map(({ id, name, baseUrl }) => ({
+			value: id,
+			label: name,
+			title: baseUrl,
+		}));
 	control.render(options, id ?? "");
 	by("picker-service-select").hidden = options.length < 2;
 }
@@ -3101,7 +3104,8 @@ async function discoverModels() {
 	pickerRevision = state?.modelRevision;
 	const configured = state?.modelSettings;
 	const status = by("model-discovery");
-	by("model-manual-form").hidden = !configured;
+	// 托管服务只能选扩展列出的模型，不提供手动输入。
+	by("model-manual-form").hidden = !configured || Boolean(configured.managed);
 	by("model-manual").value = "";
 	flowerUI.feedback(by("model-choice-feedback"), "");
 	const saved = configured?.models.map(({ id }) => id) ?? [];
@@ -3470,6 +3474,9 @@ function fillCompaction(compaction = compactionDefaults) {
 function providerMeta(service) {
 	const address = URL.parse(service.baseUrl);
 	const host = address ? `${address.host}${address.pathname.replace(/\/$/, "")}` : service.baseUrl;
+	// 托管服务的 Key 由扩展在登录后给出，员工看到的是能不能用，不是 Key 的保存状态。
+	if (service.managed)
+		return `由 ${service.managed} 提供 · ${host} · ${service.models.length} 个模型 · ${service.hasKey ? "可用" : "登录后可用"}`;
 	const key = service.keyUnavailable ? "Key 无法解密" : service.hasKey ? "Key 已保存" : "无 Key";
 	// 缺省的 Chat Completions 不写，其他接口在开头标明。
 	const api = apiShortNames[service.api];
@@ -3535,7 +3542,8 @@ function providerRow(service, snapshot) {
 	copy.append(flowerUI.element("strong", "", service.name), flowerUI.element("span", "", providerMeta(service)));
 	const end = flowerUI.element("div", "provider-end");
 	if (current) end.append(flowerUI.element("span", "management-badge provider-current", "当前"));
-	else {
+	// 还没拿到 Key 的托管服务（未登录）不能设为当前，说明里已写「登录后可用」。
+	else if (!service.managed || service.hasKey) {
 		const choose = flowerUI.button(
 			"设为当前",
 			() => void changeOverview(() => ui.chooseModelService(service.id, snapshot.modelRevision)),
@@ -3548,7 +3556,8 @@ function providerRow(service, snapshot) {
 	more.setAttribute("aria-label", `服务商操作：${service.name}`);
 	more.setAttribute("aria-haspopup", "menu");
 	more.append(flowerUI.icon("more"));
-	end.append(more);
+	// 托管服务不能编辑或删除，「设为当前」已在行内，没有别的操作。
+	if (!service.managed) end.append(more);
 	row.append(mark, copy, end);
 	return row;
 }
@@ -3580,6 +3589,8 @@ function modelBlock(service, snapshot) {
 	const add = flowerUI.button("添加模型", () => showSettingsEditor("model", service), "quiet");
 	add.id = "settings-add-model";
 	add.prepend(flowerUI.icon("plus"));
+	// 托管服务的模型由扩展列出，不能增减或编辑，只能点选。
+	add.hidden = Boolean(service.managed);
 	head.append(flowerUI.element("span", "", "模型"), add);
 	const list = flowerUI.element("ul");
 	list.id = "settings-model-cards";
@@ -3607,6 +3618,7 @@ function modelBlock(service, snapshot) {
 			main.append(modelIcon(model.id), flowerUI.element("span", "model-row-name", model.id), meta);
 			item.append(main);
 			if (current) item.append(flowerUI.element("span", "management-badge provider-current", "当前"));
+			if (service.managed) return item;
 			const more = flowerUI.button("", () => openModelMenu(service, model, snapshot, more), "quiet icon-button row-more");
 			more.dataset.editModel = model.id;
 			more.setAttribute("aria-label", `模型操作：${model.id}`);

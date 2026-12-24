@@ -202,8 +202,9 @@ export function createRuntimeHost({
 				...(reasoningLevels.includes(thinking) && { thinking }),
 				signal: controller.signal,
 				purpose: reasoningOff ? "summary" : "chat",
-				// 发起这次调用的会话（受信扩展的模型裁决与 model.finished 用）。
+				// 发起这次调用的会话（受信扩展的模型裁决与 model.finished 用）与请求（换人登录后拒绝上一位的运行再发请求）。
 				...(typeof session === "string" && { session }),
+				...(owned && { requestId }),
 				onRetry: owned ? (info) => onRetry?.({ sessionId: session, requestId, ...info }) : undefined,
 				onUsage: (info) =>
 					onUsage?.({ sessionId: typeof session === "string" ? session : undefined, owner: turn, ...info }),

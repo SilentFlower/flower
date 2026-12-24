@@ -106,6 +106,8 @@ export async function toolResult(result) {
  * @param {object} [options.hooks] 事件与裁决点的登记处（extension-hooks.mjs）：api.on 的其余事件、api.intercept 与
  *   api.spool 的快照订阅登记在这里
  * @param {number} [options.spoolLimit] 每个扩展快照队列的容量（字节，企业策略 audit.bytes）
+ * @param {(id: string, label: string, spec: object) => {setKey: Function, dispose: Function}} [options.models]
+ *   托管模型服务的登记（main.mjs 的 provideModels）：api.models.provide 调到这里
  * @param {number} [options.limit] 每个扩展激活的限时（毫秒），测试可调短
  * @returns {object} 扩展宿主
  */
@@ -120,6 +122,7 @@ export function createExtensionHost({
 	login,
 	hooks,
 	spoolLimit = spoolDefaultBytes,
+	models,
 	limit = activateLimit,
 }) {
 	// id → { entry, scope, module }，激活成功的扩展。
@@ -261,6 +264,23 @@ export function createExtensionHost({
 			}),
 			// 当前登录身份（含令牌，扩展调企业服务用）；没有登录要求或未登录时为 undefined。
 			identity: Object.freeze({ current: () => gate?.current() }),
+			// 托管模型服务：员工登录后由扩展给出 Key，不用自己填；只能在 activate 里提供一次，规格见 model-library.mjs 的 parseManagedSpec。
+			models: Object.freeze({
+				provide(spec) {
+					if (!models) throw new Error("不能提供模型服务");
+					if (active.has(id)) throw new Error("模型服务只能在 activate 里提供");
+					if (scope.models) throw new Error("模型服务已提供");
+					const handle = models(id, entry.manifest.name, spec);
+					scope.models = handle;
+					own(scope, () => handle.dispose());
+					return Object.freeze({
+						setKey(key) {
+							if (scope.dead) throw new Error("扩展已停止");
+							handle.setKey(key);
+						},
+					});
+				},
+			}),
 			on(event, listener) {
 				if (event !== "identity") {
 					if (!hooks) throw new Error(`不认识的事件 ${event}`);

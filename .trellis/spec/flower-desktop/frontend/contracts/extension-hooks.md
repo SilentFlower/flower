@@ -9,7 +9,7 @@
 
 ### 2. Signatures
 
-- 登记处：`createHooks({ log, policy, limit })` → `{ on(id, event, fn), intercept(id, point, fn), has(point), wants(event), watch(fn), emit(event, payload), decide(point, ctx, signal) }`；`hookEvents`、`hookPoints = ["tool.call", "model.request", "file.write"]`、`snapshotEvents = ["file.written", "file.read", "attachment.added"]`；`snapshot(id, events, spool)`、`spools(event)` 登记与列出快照队列。`decide` → `{ decision: "allow" | "deny" | "ask", reason?, by? }`。
+- 登记处：`createHooks({ log, policy, limit, actor })` → `{ on(id, event, fn), intercept(id, point, fn), has(point), wants(event), watch(fn), stamp(payload), emit(event, payload), decide(point, ctx, signal) }`；`hookEvents`、`hookPoints = ["tool.call", "model.request", "file.write"]`、`snapshotEvents = ["file.written", "file.read", "attachment.added"]`；`snapshot(id, events, spool)`、`spools(event)` 登记与列出快照队列。`decide` → `{ decision: "allow" | "deny" | "ask", reason?, by? }`。
 - 扩展：`api.on(event, fn)`（`identity` 走登录关卡，其余进登记处）、`api.intercept(point, fn)`、`api.spool.subscribe(events)`（每个扩展一次，建 `extensions/<id>/spool/`）/`next({ signal })`/`ack(seq)`，都经 `own(scope, …)`，激活失败或关闭时撤下（队列关闭）。
 - 策略：`hooks: { "tool.call"?, "model.request"?, "file.write"?: "open" | "closed" }`，缺省 `open`；`audit: { bytes = 512 MB（≥16 MB）, full = "gap" | "block" }`。
 - 网关：`openModelStream({ …, admit({ model, characters, signal }) → 拒绝说明 | undefined, done({ model, ok, error? }) })`；主进程 `modelHooks(kind, session)` 生成两者，`kind` 为 `chat|summary|review|division|memory|search|test|title`。
@@ -22,6 +22,7 @@
 - **每次最终裁决**发 `approval.decided { session, decision, by, reason?, request }`，`request` 去掉 `paths` 与 `preview`；`by` 为 `permission|hook|review|user|cancel`。
 - **模型裁决**：`admit` 在尝试循环之前调用一次，自动重试与搜索降级不再问；拒绝时发 `failedMessage(model, "企业策略拒绝了这次模型调用：…")` 并结束，不发请求；`policyDeniedText` 在 `model-failure.mjs` 的失败前缀里，worker 原样交给对话。`ask` 按拒绝（没有人可问）。`done` 在 `finally` 里只调一次，`outcome` 取最后的 `done`/`error` 事件。没人登记、没人订阅时两者都不给。
 - **事件**：`emit` 在没人订阅时什么都不做；有人订阅时 `structuredClone` 后深冻结，在 `setImmediate` 里逐个调用，出错记 `hook-listener-failed`，不阻塞宿主。载荷不含登录令牌与模型服务密钥；命令、网址与 MCP 参数按原文（与 `tool.call` 的 `ctx` 一致，同一扩展本就拿得到，脱敏由扩展按企业要求做，宿主不做会损坏审计证据的通用脱敏）。运行事件在 `onEvent` 里、`queue.receive` 之前转发，不带工具输出；`command.finished` 由 shell-runner 的 `finish()` 发（后台命令真正退出时）；`file.read` 只在有订阅时由 `hooks.watch` 经 `audit` 帧打开 worker 上报（文件工具读工作区内文件、`file:` 附件），右栏预览与编辑读取由主进程直接发。
+- **员工归属**（策略有 `login` 时才给 `actor`，开源版与不要求登录的企业版不带 `user`）：`user: { id, name }` 在**操作被接受时**盖上，不在派发或结算时取——`admitWrite` 入口（裁决 `ctx`、写成后的事件与快照共用）、`recordAudit`、`modelHooks` 打开模型流时、`authorizeVerdict` 发起审批时、后台命令启动时（`shell-runner` 的 `job.user`）、一轮请求排队或开始时（`runUsers`，这一轮的运行事件都记在它名下）。为什么：写入结算、后台命令退出、取消后的终态都可能在换人登录之后才到，按派发时的员工记会记到新员工名下。关卡已锁、运行收尾时 `actor` 取最近一次登录的员工；换人时见 [企业安装包](./enterprise-package.md) 的「换人登录」。
 - **写入裁决与快照**：`file.write` 只认放行，`ask` 按拒绝；写入的预留、提交与快照队列见 [审计快照队列](./audit-spool.md)。
 - **裁决的时限与失败**：按登记顺序依次问，每个 2 秒（`within`），超时、抛错按 `policy[point]`：`closed` 拒绝「企业策略检查未完成」，否则放行，都记 `hook-failed`（带 `outcome`）；返回认不出的值放行并记 `hook-invalid`；调用方的 `signal` 已中止返回 `deny`「已取消」；理由截到 200 字，空的写「未说明理由」。
 
@@ -40,7 +41,7 @@
 
 ### 5. Tests
 
-- `testing/extension-hooks.test.mjs`：裁决顺序与短路、询问、认不出的返回、超时与出错按策略、信号中止、事件派发时机与冻结、监听出错、`watch`。
+- `testing/extension-hooks.test.mjs`：裁决顺序与短路、询问、认不出的返回、超时与出错按策略、信号中止、事件派发时机与冻结、监听出错、`watch`、`stamp` 先盖的不被派发时的员工覆盖。
 - `testing/extension-host.test.mjs`：经宿主登记、未知裁决点、激活失败撤下、关闭注销；`api.spool` 订阅、取与确认、重复订阅与认不出的事件、关闭后取不到。
 - `testing/enterprise-policy.test.mjs`：`hooks`、`audit` 规范化与拒绝。
 - `testing/gateway-retry.test.mjs`：`admit` 在两次重试下只调一次、拒绝不发请求、`done` 一次。

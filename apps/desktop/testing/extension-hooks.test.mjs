@@ -145,3 +145,26 @@ test("快照订阅：按登记顺序列出各扩展的队列，认不出的事�
 	);
 	assert.equal(changes, 3);
 });
+
+test("员工：企业要求登录时事件按发出时的员工盖上 user，已带的原样保留（如启动时记下的后台命令）；没有登录要求时不带", async () => {
+	let current = { id: "u1", name: "张三" };
+	const hooks = createHooks({ log: () => {}, actor: () => current });
+	const heard = [];
+	hooks.on("x", "command.finished", (payload) => heard.push(payload));
+	// 操作被接受时就盖：之后换了人，结算出的事件仍是发起的员工。
+	const accepted = hooks.stamp({ command: "build" });
+	current = { id: "u2", name: "李四" };
+	hooks.emit("command.finished", accepted);
+	hooks.emit("command.finished", { command: "test" });
+	await settle();
+	assert.deepEqual(
+		heard.map(({ command, user }) => [command, user.id]),
+		[
+			["build", "u1"],
+			["test", "u2"],
+		],
+	);
+	// 没有员工（开源版、不要求登录）：不加 user。
+	const open = createHooks({ log: () => {} });
+	assert.deepEqual(open.stamp({ command: "build" }), { command: "build" });
+});
