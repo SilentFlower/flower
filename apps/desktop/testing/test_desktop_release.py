@@ -24,7 +24,9 @@ class ReleaseTests(unittest.TestCase):
         self.version = "1.10.3"
         self.prefix = "Flower-Desktop-1.10.3-"
         self.win = self.prefix + "win32-x64.zip"
-        marker = {"product": "Flower Desktop", "version": self.version, "platform": "win32-x64", "channel": "stable"}
+        base = {"product": "Flower Desktop", "version": self.version, "platform": "win32-x64", "channel": "stable"}
+        # 包内标记另带插件接口版本（package-windows 写入，企业组包据此核对扩展）；更新清单里没有这一项。
+        marker = {**base, "pluginApiVersion": "1.1"}
         payload = {"Flower Desktop.exe": b"app", "resources/app.asar": b"workbench",
                    "flower-desktop-build.json": json.dumps(marker).encode()}
         with ZipFile(self.root / self.win, "w") as output:
@@ -37,7 +39,7 @@ class ReleaseTests(unittest.TestCase):
             for name, data in payload.items():
                 output.writestr(f"versions/{self.version}/{name}", data)
         data = (self.root / self.win).read_bytes()
-        self.winfeed = {**marker, "size": len(data), "sha256": hashlib.sha256(data).hexdigest(), "download": self.win}
+        self.winfeed = {**base, "size": len(data), "sha256": hashlib.sha256(data).hexdigest(), "download": self.win}
         (self.root / release.FEED).write_text(json.dumps(self.winfeed))
         for arch in ("x64", "arm64"):
             base = self.prefix + "darwin-" + arch
@@ -52,6 +54,20 @@ class ReleaseTests(unittest.TestCase):
     def test_validate_complete_cohort(self):
         binaries, updates, manifests = release.validate(self.root, self.version, stable=True)
         self.assertEqual((len(binaries), len(updates), len(manifests)), (6, 3, 3))
+
+    def test_update_marker_must_be_public_stable_with_plugin_api(self):
+        base = {"product": "Flower Desktop", "version": self.version, "platform": "win32-x64", "channel": "stable"}
+        for marker in (base, {**base, "pluginApiVersion": "1.1", "enterprise": {"name": "示例", "appId": "example.office"}},
+                       {**base, "channel": "enterprise", "pluginApiVersion": "1.1"}, {**base, "pluginApiVersion": 1}):
+            with ZipFile(self.root / self.win, "w") as output:
+                output.writestr("Flower Desktop.exe", b"app")
+                output.writestr("resources/app.asar", b"workbench")
+                output.writestr("flower-desktop-build.json", json.dumps(marker))
+            data = (self.root / self.win).read_bytes()
+            (self.root / release.FEED).write_text(json.dumps(
+                {**self.winfeed, "size": len(data), "sha256": hashlib.sha256(data).hexdigest()}))
+            with self.assertRaisesRegex(ValueError, "包内标记不符", msg=json.dumps(marker, ensure_ascii=False)):
+                release.validate(self.root, self.version, stable=True, target="windows")
 
     def test_windows_release_checks_only_its_own_assets(self):
         for file in self.root.iterdir():

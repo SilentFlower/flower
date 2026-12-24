@@ -30,7 +30,7 @@ Mac 预演使用独立的 `.preview` 应用身份，客户端更新功能关闭�
 | Apple Silicon | `Flower-Desktop-V-darwin-arm64.dmg` | `Flower-Desktop-V-darwin-arm64.zip` | `flower-desktop-mac-arm64.json` |
 | Intel Mac | `Flower-Desktop-V-darwin-x64.dmg` | `Flower-Desktop-V-darwin-x64.zip` | `flower-desktop-mac-x64.json` |
 
-- Windows 首装 ZIP 顶层提供 `Flower Desktop.exe`、`.flower-desktop-managed` 和 `current.txt`，应用位于 `versions/V/`。更新 ZIP 直接包含该版本的载荷。清单的 `product`、`platform`、`channel` 分别为 `Flower Desktop`、`win32-x64`、`stable`。`version` 和 `download` 标识更新包，`size` 是字节数，`sha256` 是包内容的 SHA-256。[Windows 更新器](../../../../apps/desktop/workbench/desktop-update.mjs)
+- Windows 首装 ZIP 顶层提供 `Flower Desktop.exe`、`.flower-desktop-managed` 和 `current.txt`，应用位于 `versions/V/`。更新 ZIP 直接包含该版本的载荷。清单的 `product`、`platform`、`channel` 分别为 `Flower Desktop`、`win32-x64`、`stable`。`version` 和 `download` 标识更新包，`size` 是字节数，`sha256` 是包内容的 SHA-256。更新 ZIP 的包内标记 `flower-desktop-build.json` 为 `{ product, platform, version, channel: "stable", pluginApiVersion }`，发布器逐项核对、多出字段（如企业包的 `enterprise`）即拒绝；改打包写入的标记时同步改 `publish-desktop.py` 与 `test_desktop_release.py`。[Windows 更新器](../../../../apps/desktop/workbench/desktop-update.mjs)
 - Mac 的 DMG 和更新 ZIP 包含相同版本的应用。原生 Squirrel 清单用 `currentRelease` 指定版本，匹配的 `releases[].updateTo.url` 指向稳定频道下**同架构的版本化 ZIP**。[Mac 更新器与清单生成](../../../../apps/desktop/workbench/desktop-update-macos.mjs)
 
 ## 发布顺序与完成条件

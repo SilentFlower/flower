@@ -50,8 +50,10 @@ def validate(directory, version, stable=False, target="all"):
                 first.read(".flower-desktop-managed").decode().strip() == "flower-desktop-portable-1" and
                 "Flower Desktop.exe" in first.namelist(), "Windows 首装包缺少固定入口")
         marker = json.loads(update.read("flower-desktop-build.json"))
-        require(marker == {"product": "Flower Desktop", "platform": "win32-x64", "version": version, "channel": "stable"},
-                "更新 ZIP 的包内标记不符")
+        # 包内标记另带插件接口版本（企业组包据此核对扩展）；其余字段必须正好是公开稳定版的，企业包等多出字段的一律拒绝。
+        expected = {"product": "Flower Desktop", "platform": "win32-x64", "version": version, "channel": "stable"}
+        require(set(marker) == {*expected, "pluginApiVersion"} and isinstance(marker["pluginApiVersion"], str)
+                and all(marker[key] == value for key, value in expected.items()), "更新 ZIP 的包内标记不符")
         nested = f"versions/{version}/"
         for name in ("Flower Desktop.exe", "flower-desktop-build.json", "resources/app.asar"):
             require(first.getinfo(nested + name).CRC == update.getinfo(name).CRC and
