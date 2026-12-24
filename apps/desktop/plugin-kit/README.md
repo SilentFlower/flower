@@ -227,9 +227,11 @@ export function activate(ctx) {
 | `api.prompts.add(text)` | 给系统提示追加一段说明（每个扩展合计 4000 字），从下一轮起生效 |
 | `api.identity.current()` | 企业版登录后的当前身份 `{ user, token?, expiresAt? }`（含令牌，调企业服务用），未登录或没有登录要求时为 `undefined` |
 | `api.on("identity", fn)` | 身份变化（登录、刷新、退出、到期）时调 `fn(identity)`，退出后为 `undefined` |
+| `api.on(event, fn)` | 订阅工作台事件（会话、每轮对话、工具、审批、命令、模型调用、读取与附件），见下文「事件与裁决」 |
+| `api.intercept(point, fn)` | 在工具调用（`tool.call`）与模型请求（`model.request`）发生前放行、拒绝或要求人工确认，见下文「事件与裁决」 |
 | `api.login.provide({ signIn, refresh?, signOut? })`、`api.login.complete(identity)` | **只有企业策略 `login.extension` 指定的扩展有 `api.login`**，见下文「登录扩展」 |
 
-`tools.register`、`prompts.add`、`ipc.handle`、`on`、`login.provide` 都返回注销函数；`activate` 出错或超时时 Flower 撤销这个扩展已登记的全部内容，页面部分也不加载。
+`tools.register`、`prompts.add`、`ipc.handle`、`on`、`intercept`、`login.provide` 都返回注销函数；`activate` 出错或超时时 Flower 撤销这个扩展已登记的全部内容，页面部分也不加载。
 
 页面调用不是身份边界：同一页面里的其他插件代码也能直接调到 `api.ipc.handle` 登记的方法。涉及业务数据或账号的操作在主进程里自行核对，不要只靠「页面是我自己的」。企业版缺省不加载员工自装插件的页面代码（见下文 `allowPageCode`），页面里只剩随包扩展与 Flower 自己的代码。
 
@@ -242,6 +244,28 @@ export function activate(ctx) {
 - 登录界面由扩展的页面部分用 `ctx.views.replace({ view: "login", render })` 提供；表单提交经 `ctx.invoke` 调到主进程里**登记时带 `{ gate: true }`** 的方法（只有它们在登录前可用），校验成功后调 `api.login.complete(identity)`，关卡随即开放（已开放时返回 `false`）。
 - 有 `expiresAt` 时到期前 5 分钟调 `refresh(identity)` 换新身份（两次刷新至少隔 1 分钟），失败 1 分钟后重试一次，到期仍没有新身份就回到登录界面。侧栏底部显示当前用户，菜单里「退出登录」会先回到登录界面、再调 `signOut(identity)` 让扩展清理凭证。回到登录界面时进行中的运行照常收尾，新的运行被拦下；重新登录后排队消息与目标续轮接着发。
 - 登录扩展必须是必装扩展（`required`）：它加载失败时停在阻断页，不会让员工停在永远登不上的关卡前。
+
+### 事件与裁决
+
+审计、合规类扩展用 `api.on` 记下员工在工作台里做了什么，用 `api.intercept` 在动作发生前把关。示例见 [examples/audit-demo](./examples/audit-demo/)：按关键词拒绝或要求确认工具调用，可暂停模型调用，设置页列出最近的事件。
+
+事件都带 `session`（会话 id）；`fn(payload)` 拿到冻结的副本，在下一轮事件循环里调用，不阻塞 Flower，出错只记日志。没有扩展订阅的事件不产生。事件里没有登录令牌与模型服务密钥，但命令、网址与 MCP 参数是原文，可能含模型写进去的凭据：保存或上报前由扩展按企业要求脱敏。
+
+| 事件 | 其余数据 |
+| --- | --- |
+| `session.created`、`session.deleted` | 创建时 `workspace`（工作区目录） |
+| `turn.started`、`turn.finished` | `requestId`；子代理的轮次带 `parent`（父会话）；结束时 `status`：`succeeded`、`failed`、`denied`、`cancelled`、`interrupted` |
+| `tool.called`、`tool.finished` | `requestId`、`toolName`、`toolCallId`；调用时可有 `target`（Flower 给出的目标摘要），结束时 `isError`。**不带工具输出** |
+| `approval.decided` | `decision`（`allow`、`deny`、`read`）、`by`（`permission` 权限规则或会话允许、`review` AI 审核、`user` 员工在卡片上选、`hook` 企业裁决、`cancel` 卡片作废）、`reason?`、`request`（与 `tool.call` 相同，不含 `paths` 与 `preview`） |
+| `command.finished` | `command`、`status`（`exited`、`failed`、`stopped`、`timed-out`）、`exitCode?`、`background`；后台命令在真正退出时才发。命令改动的文件没有文件事件 |
+| `model.finished` | `kind`（`chat` 对话、`summary` 压缩、`review` AI 审核、`division` 群聊分工、`memory` 记忆整理、`search` 搜索、`test` 设置页测试、`title` 标题）、`model`、`ok`、`error?` |
+| `file.read` | `path`（绝对路径）、`source`：`agent`（文件工具读工作区内的文件）、`attachment`（发送时读入的文件附件）、`user`（右栏预览或打开编辑） |
+| `attachment.added` | `kind`（`file`、`image`、`text`）、`reference`（`file` 引用工作区文件、`asset` 存一份副本）、`name`、`path?`、`size?` |
+
+`api.intercept(point, fn)` 的 `fn(ctx, signal)` 返回 `"allow"`（或不返回）、`{ deny: 理由 }` 或 `{ ask: 理由 }`，可以是异步。多个扩展按加载顺序依次问：任一拒绝即拒绝，不再问后面的；否则任一要求确认即出卡；都放行才放行。**每个裁决限时 2 秒**，超时或出错按企业策略 `hooks`（见下文）放行或拒绝，`signal` 随之中止；返回认不出的值按放行并记日志。理由最多 200 字。
+
+- `tool.call`：需要授权的操作才问——写入、工作区外读取、命令、MCP 与扩展工具、网站访问与浏览器操作（工作区内读取不经授权，只有 `file.read` 事件）。`ctx` 是审批请求：`category`（`write`、`read`、`command`、`mcp`、`web`、`browser`）及对应的 `file`、`paths`、`operation`、`preview`、`command`、`server`、`mcpTool`、`args`、`url`、`host`、`action`，另有 `session` 与 `workspace`。Flower 自己的硬拒绝（凭据保护、拒绝规则、只读限制）在先，扩展只能收紧、不能替它们放行。拒绝时理由以「企业策略拒绝：…」交回模型；**要求确认时一定出卡**：卡片写明理由，不经权限规则、会话允许与 AI 审核放行，切到完全访问也不自动放行，只能「本次允许」或「拒绝」，不能记住。
+- `model.request`：每次逻辑调用问一次，自动重试与搜索降级不再问。`ctx` 是 `{ kind, session?, model, characters }`（`characters` 为本次请求的文字长度，不含正文）。只认放行或拒绝，`ask` 按拒绝；拒绝时这次调用按失败结束，对话里写明「企业策略拒绝了这次模型调用：理由」。
 
 ### 企业安装包
 
@@ -261,6 +285,7 @@ npm run package:enterprise -w @flower-ai/flower-desktop -- <开源载荷目录> 
 | `update` | `{ manifestUrl }`：企业自己的 `https` 更新清单地址（文件名 `flower-desktop-update.json`，跳转与下载只认同源）；不写时不检查更新，更新页写明由管理员发布 |
 | `plugins` | `allowInstall`（缺省 `true`）为 `false` 时员工不能装插件、已装的不加载；`allowPageCode`（企业版缺省 `false`）为 `false` 时员工自装插件只加载样式与皮肤，不运行页面代码 |
 | `builtins` | `{ disabled: [id…] }`：强制停用的内置功能（基础功能不能停用），员工不能打开 |
+| `hooks` | `{ "tool.call": "open" \| "closed", "model.request": … }`：扩展裁决超时或出错时放行（`open`，缺省）还是拒绝（`closed`，理由「企业策略检查未完成」） |
 
 开发时设 `FLOWER_ENTERPRISE_DIR` 指向放 `enterprise.json` 的目录（安装包里不认）；策略文件不合格时 Flower 提示原因后退出，不会以开源版身份运行。
 

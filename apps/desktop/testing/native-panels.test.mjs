@@ -1163,7 +1163,7 @@ test("网页下载：存到会话的下载文件夹，重名加编号、文件�
 			new Promise((resolve) => {
 				asked.push(path);
 				answers.push(resolve);
-				signal.addEventListener("abort", () => resolve("deny"));
+				signal.addEventListener("abort", () => resolve({ decision: "deny" }));
 			}),
 	};
 	const page = await host.agentPage("甲", owner);
@@ -1172,7 +1172,7 @@ test("网页下载：存到会话的下载文件夹，重名加编号、文件�
 	assert.deepEqual(allowed.calls, ["pause"]);
 	assert.equal(pushed().waiting, true);
 	assert.deepEqual(asked, [join(folder, "报表.xlsx")]);
-	answers.shift()("allow");
+	answers.shift()({ decision: "allow" });
 	await page.downloads.at(-1).decided;
 	await delay(0);
 	assert.deepEqual(allowed.calls, ["pause", "resume"]);
@@ -1183,7 +1183,7 @@ test("网页下载：存到会话的下载文件夹，重名加编号、文件�
 	]) {
 		const item = downloadItem(`${decision}.zip`);
 		download(network, view.webContents, item);
-		answers.shift()(decision);
+		answers.shift()({ decision });
 		await page.downloads.at(-1).done;
 		assert.deepEqual(item.calls, ["pause", "cancel"]);
 		assert.deepEqual([page.downloads.at(-1).state, page.downloads.at(-1).reason], ["cancelled", reason]);
@@ -1204,7 +1204,7 @@ test("网页下载：存到会话的下载文件夹，重名加编号、文件�
 	const inherited = downloadItem("新标签.pdf");
 	download(network, popup.webContents, inherited);
 	assert.deepEqual(inherited.calls, ["pause"]);
-	answers.shift()("allow");
+	answers.shift()({ decision: "allow" });
 	// 计划消息：新标签上的下载直接取消，不审批。
 	let planning = true;
 	const plan = await host.agentPage("甲", {
@@ -1224,7 +1224,7 @@ test("网页下载：存到会话的下载文件夹，重名加编号、文件�
 	const still = downloadItem("仍占用.pdf");
 	download(network, view.webContents, still);
 	assert.deepEqual(still.calls, ["pause"]);
-	answers.shift()("allow");
+	answers.shift()({ decision: "allow" });
 	running = false;
 	const released = downloadItem("释放后.pdf");
 	download(network, view.webContents, released);
@@ -1293,10 +1293,16 @@ test("打开的网址转成下载：不报加载失败，空白标签不记附�
 	assert.equal(existsSync(folder), false);
 	assert.deepEqual([last().url, last().error], ["", ""]);
 	// 写入被拒（如工作区的拒绝规则）：为它新建的「下载」文件夹是空的，删掉。
-	const denied = { active: () => true, planned: false, readOnly: () => false, authorize: async () => "deny" };
+	const denied = {
+		active: () => true,
+		planned: false,
+		readOnly: () => false,
+		authorize: async () => ({ decision: "deny", reason: "企业策略拒绝：不许下载" }),
+	};
 	await host.agentLoad(await host.agentPage("甲", denied), "https://a.example/拒绝.pdf");
 	await page.downloads.at(-1).done;
 	assert.equal(page.downloads.at(-1).reason, "denied");
+	assert.equal(page.downloads.at(-1).denial, "企业策略拒绝：不许下载", "企业理由记在下载上");
 	await until(() => !existsSync(folder));
 	readOnly.active = denied.active = () => false;
 	// 运行停止后用户在空白标签打开附件：存好，地址栏与标签都不记附件地址。

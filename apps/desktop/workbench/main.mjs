@@ -62,6 +62,7 @@ import {
 import { bundledMacUpdateChannel, createMacDesktopUpdater } from "./desktop-update-macos.mjs";
 import { diagnosticBundle, diagnosticText } from "./diagnostics.mjs";
 import { readPolicy } from "./enterprise-policy.mjs";
+import { createHooks } from "./extension-hooks.mjs";
 import { createExtensionHost } from "./extension-host.mjs";
 import { acceptedFirst, finishFirstIntent, recoverFirstSessions, saveFirstIntent } from "./first-session.mjs";
 import { listAvailableModels, openModelStream } from "./gateway.mjs";
@@ -81,6 +82,7 @@ import {
 	summaryRequest,
 	tidyNotes,
 } from "./memory-summary.mjs";
+import { policyDeniedText } from "./model-failure.mjs";
 import {
 	addModels,
 	describeEffortPreset,
@@ -399,6 +401,15 @@ export function launchWorkbench() {
 	let extensionHost;
 	// 企业登录关卡：策略要求登录时由登录扩展决定工作台何时开放；开源版与不要求登录的企业版一直开放。
 	const gate = enterprise?.login ? createLoginGate({ log, onChange: loginChanged }) : openGate;
+	// 受信扩展的事件与裁决点（工具调用、模型请求）：没有扩展登记时发事件与问裁决都是空操作。
+	const hooks = createHooks({ log, policy: enterprise?.hooks });
+	// worker 要不要报读取由订阅决定：登记变化时下发；工作进程重启时随初始化帧拿到最新的。
+	const auditFlags = () => ({ reads: hooks.wants("file.read") });
+	hooks.watch(() => {
+		void ready
+			?.then((runtime) => runtime.call("audit", auditFlags()))
+			.catch((error) => log({ category: "audit-flags-failed", message: String(error?.message ?? error) }));
+	});
 	let loginWasOpen = gate.isOpen();
 	// 必装扩展：主进程部分看扩展宿主的激活结果，页面部分看当前页面加载报来的结果（加载序号在 preload 取策略时发放，
 	// 重新加载后旧页面迟到的上报作废）。三者（主进程、页面、登录）都好了才开始初始化。
@@ -687,7 +698,19 @@ export function launchWorkbench() {
 		announce();
 	}
 	// 模型的命令在 Main 中运行：worker 的环境没有 PATH，后台命令也要跨轮次存活，由 Main 在删除会话和退出时收尾。
-	const shells = createShellRunner({ directory, onChange: () => announce() });
+	const shells = createShellRunner({
+		directory,
+		onChange: () => announce(),
+		// 命令真正结束（后台命令要等它退出）时告诉订阅了的受信扩展；命令改动的文件没有文件事件（已知缺口）。
+		onFinish: (job) =>
+			hooks.emit("command.finished", {
+				session: job.session,
+				command: job.command,
+				status: job.status,
+				...(Number.isInteger(job.exitCode) && { exitCode: job.exitCode }),
+				background: job.background === true,
+			}),
+	});
 	// 右栏浏览器的标签记录：重启后各会话的标签恢复为休眠。读不出时改名为 .bad 保留，从空开始。
 	const browserTabsPath = join(directory, "browser-tabs.json");
 	const browserTabs = {
@@ -2331,6 +2354,7 @@ export function launchWorkbench() {
 		const source = usageSource(target.settings, target.model);
 		const open = (context, abort) =>
 			openModelStream({
+				...modelHooks("review", owner.id),
 				settings: target.settings,
 				model: target.model,
 				reasoning: undefined,
@@ -2373,6 +2397,7 @@ export function launchWorkbench() {
 		let message;
 		try {
 			for await (const event of openModelStream({
+				...modelHooks("division"),
 				settings: target.settings,
 				model: target.model,
 				reasoning: undefined,
@@ -2501,7 +2526,8 @@ export function launchWorkbench() {
 		// 服务在本轮中被停用、编辑或退出时如实说明，不报成「未经批准」，免得模型反复请求批准。
 		if (!extension && !page && !mcp.label(frame.key))
 			throw new Error("MCP 服务未连接。请稍后重试，或在设置的 MCP 页检查该服务。");
-		const decision = await authorizeTool({ ...frame, category: "mcp" }, signal);
+		const { decision, reason } = await authorizeVerdict({ ...frame, category: "mcp" }, signal);
+		if (reason) throw new Error(reason);
 		if (decision === "read") throw new Error("当前会话为只读，不能调用 MCP 工具。");
 		if (decision !== "allow") throw new Error("本次 MCP 工具调用未经批准。");
 		// 审批期间插件升级、重载或改了配置（连接换了）：不执行新版本的工具，让模型重试。
@@ -2528,10 +2554,11 @@ export function launchWorkbench() {
 	 * @returns {Promise<void>} 获准时完成，否则抛错
 	 */
 	async function authorizeWeb(frame, target, first, signal) {
-		const decision = await authorizeTool(
+		const { decision, reason } = await authorizeVerdict(
 			{ ...frame, id: first ? frame.id : randomUUID(), category: "web", host: target.host, url: target.href },
 			signal,
 		);
+		if (reason) throw new Error(reason);
 		if (decision !== "allow") throw new Error(`读取 ${target.host} 未经批准。`);
 	}
 
@@ -2630,6 +2657,7 @@ export function launchWorkbench() {
 		}
 		const source = usageSource(target.settings, target.model);
 		return openModelStream({
+			...modelHooks("memory"),
 			settings: target.settings,
 			model: target.model,
 			reasoning: undefined,
@@ -3033,7 +3061,7 @@ export function launchWorkbench() {
 					planned: frame.planned === true,
 					readOnly: () => workbench.sessions.find(({ id }) => id === session)?.writeMode === "read",
 					authorize: (path, approvalSignal) =>
-						authorizeTool(
+						authorizeVerdict(
 							{
 								session,
 								requestId,
@@ -3049,10 +3077,11 @@ export function launchWorkbench() {
 				},
 				open: (url) => authorizeWeb(frame, url, true, signal),
 				operate: async (url, action) => {
-					const decision = await authorizeTool(
+					const { decision, reason } = await authorizeVerdict(
 						{ ...frame, category: "browser", host: url.host, url: url.href, action },
 						signal,
 					);
+					if (reason) throw new Error(reason);
 					if (decision === "read") throw new Error("只读会话不能在网页上点击或输入。");
 					if (decision !== "allow") throw new Error(`在 ${url.host} 上的操作未经批准。`);
 				},
@@ -3109,6 +3138,7 @@ export function launchWorkbench() {
 		let rejected = false;
 		let message;
 		const stream = openModelStream({
+			...modelHooks("search"),
 			settings: service,
 			model: selected,
 			context: normalizeContext({
@@ -3157,7 +3187,8 @@ export function launchWorkbench() {
 	 * @returns {Promise<{text: string, isError: boolean}>} 交给模型的结果
 	 */
 	async function runShell(frame, signal) {
-		const decision = await authorizeTool({ ...frame, category: "command" }, signal);
+		const { decision, reason } = await authorizeVerdict({ ...frame, category: "command" }, signal);
+		if (reason) throw new Error(reason);
 		if (decision === "read") throw new Error("当前会话为只读，不能运行命令。");
 		if (decision !== "allow") throw new Error("本次命令未经批准，没有运行。");
 		const owner = findOwner(frame.subagent ? frame.subagent.parent : frame.session);
@@ -3196,25 +3227,109 @@ export function launchWorkbench() {
 		return shells.control(owner.id, { action: frame.action, id: frame.job, offset });
 	}
 
-	async function authorizeTool(frame, signal) {
+	/**
+	 * 把运行事件转给订阅了的受信扩展：一轮开始与结束、工具调用与结束（不带工具输出正文）。子代理的事件带父会话。
+	 * @param {object} event 运行时事件 @param {string} [parent] 子代理的父会话
+	 */
+	function emitRunEvent(event, parent) {
+		const base = {
+			session: event.sessionId,
+			requestId: event.requestId,
+			...(parent && { parent }),
+		};
+		if (event.type === "started") hooks.emit("turn.started", base);
+		else if (event.type === "terminal") hooks.emit("turn.finished", { ...base, status: event.status });
+		else if (event.type === "tool_started")
+			hooks.emit("tool.called", {
+				...base,
+				toolName: event.toolName,
+				toolCallId: event.toolCallId,
+				...(event.target !== undefined && { target: event.target }),
+			});
+		else if (event.type === "tool_result")
+			hooks.emit("tool.finished", {
+				...base,
+				toolName: event.toolName,
+				toolCallId: event.toolCallId,
+				isError: event.isError === true,
+			});
+	}
+
+	/**
+	 * 一次逻辑模型调用的企业裁决与结束事件，交给 openModelStream 的 admit 与 done。没有扩展登记 model.request、
+	 * 也没人订阅 model.finished 时什么都不给（不多一次往返）。裁决只认放行或拒绝：模型调用没有人可问，要求询问按拒绝。
+	 * @param {"chat" | "summary" | "review" | "division" | "memory" | "search" | "test" | "title"} kind 审计用途
+	 * @param {string} [session] 发起的会话
+	 * @returns {{admit?: Function, done?: Function}} 交给 openModelStream 的选项
+	 */
+	function modelHooks(kind, session) {
+		const base = { kind, ...(typeof session === "string" && { session }) };
+		return {
+			...(hooks.has("model.request") && {
+				async admit({ model: id, characters, signal }) {
+					const verdict = await hooks.decide("model.request", { ...base, model: id, characters }, signal);
+					return verdict.decision === "allow" ? undefined : `${policyDeniedText}${verdict.reason}`;
+				},
+			}),
+			...(hooks.wants("model.finished") && { done: (outcome) => hooks.emit("model.finished", { ...base, ...outcome }) }),
+		};
+	}
+
+	/**
+	 * 工具授权：写入、工作区外读取、命令、MCP 与扩展工具、网站访问的统一裁决处。顺序：宿主的硬拒绝与只读限制 →
+	 * 企业扩展的 tool.call 裁决（拒绝，或强制人工确认：不被规则、会话允许与 AI 审核放行）→ 权限规则与会话允许 →
+	 * 自动编辑下交 AI 审核 → 出卡。每次的最终裁决发 approval.decided。
+	 * @param {object} frame 审批请求帧 @param {AbortSignal} signal 取消
+	 * @returns {Promise<{decision: "allow" | "deny" | "read", reason?: string}>} 裁决；企业拒绝时带交回模型的理由
+	 */
+	async function authorizeVerdict(frame, signal) {
 		const { id, session, requestId, runId, workspaceId } = frame;
-		if (signal.aborted || !uid.test(id) || !uid.test(runId) || !isCurrentRun(frame)) return "deny";
+		if (signal.aborted || !uid.test(id) || !uid.test(runId) || !isCurrentRun(frame)) return { decision: "deny" };
 		// 子代理以自身运行发起，按派发它的父会话的权限档裁决，审批显示在父会话。
 		const { subagent } = frame;
 		const owner = findOwner(subagent ? subagent.parent : session);
-		if (subagent && activeRequests.get(requestId)?.parent !== owner.id) return "deny";
-		if (owner.workspace.id !== workspaceId) return "deny";
+		if (subagent && activeRequests.get(requestId)?.parent !== owner.id) return { decision: "deny" };
+		if (owner.workspace.id !== workspaceId) return { decision: "deny" };
 		// 审批卡把附加目录里的路径显示为「目录名/相对路径」，记住方式也把附加目录当作工作区内。
 		// 与裁决用同一份核对过身份的清单：失效的附加目录里的路径显示为工作区外，「始终」只记住这个位置。
 		const workspace = await liveFolders(owner.workspace);
 		const request = approvalRequest(frame, workspace);
-		if (!request) return "deny";
-		const { decision, reason } = await permissionDecision(owner, request, workspace);
-		if (decision !== "ask") return decision;
+		if (!request) return { decision: "deny" };
+		const { paths: _paths, preview: _preview, ...summary } = request;
+		const decided = (decision, by, why) => {
+			hooks.emit("approval.decided", {
+				session: owner.id,
+				decision,
+				by,
+				...(why && { reason: why }),
+				request: summary,
+			});
+			return { decision, ...(by === "hook" && decision === "deny" && { reason: `企业策略拒绝：${why}` }) };
+		};
+		let { decision, reason } = await permissionDecision(owner, request, workspace);
+		// 宿主的硬拒绝（凭据保护、拒绝规则）与只读限制先于企业裁决：企业扩展只能收紧，不能替这些放行。
+		if (decision === "deny" || decision === "read") return decided(decision, "permission", reason);
+		let forced;
+		if (hooks.has("tool.call")) {
+			const verdict = await hooks.decide(
+				"tool.call",
+				{ ...request, session: owner.id, workspace: workspace.root },
+				signal,
+			);
+			if (signal.aborted || !isCurrentRun(frame)) return { decision: "deny" };
+			if (verdict.decision === "deny") return decided("deny", "hook", verdict.reason);
+			if (verdict.decision === "ask") forced = verdict.reason;
+			// 裁决最长等 2 秒，期间权限档或规则可能变了（如切到只读）：按当前的重判，之后的放行与询问也以它为准。
+			({ decision, reason } = await permissionDecision(owner, request, workspace));
+			if (decision === "deny" || decision === "read") return decided(decision, "permission", reason);
+		}
+		if (decision !== "ask" && !forced) return decided(decision, "permission", reason);
 		// 自动编辑下看不出是否只读的命令与 MCP 调用先交给模型审核：放行就直接运行，否则照常出卡并写明原因。
 		// 工作区外与 .git（outside）、规则读不出、网站等其它询问不经过审核；AI 只能放行，不替用户拒绝。
+		// 企业要求确认的（forced）不交 AI 审核，也不用本会话审核放行过的记录。
 		let review;
 		if (
+			!forced &&
 			reason === "mode" &&
 			owner.writeMode === "auto" &&
 			workbench.autoReview.enabled &&
@@ -3231,13 +3346,13 @@ export function launchWorkbench() {
 						toolCallId: frame.toolCallId.slice(0, 200),
 						reason: reasonText,
 					});
-				return "allow";
+				return decided("allow", "review", reasonText);
 			};
 			if (reviewed?.has(key)) return mark("本会话已审核放行过同一调用。");
 			review = await reviewTool(owner, request, workspace, signal).catch(() =>
 				signal.aborted ? undefined : { failed: "模型出错" },
 			);
-			if (!review || signal.aborted || !isCurrentRun(frame)) return "deny";
+			if (!review || signal.aborted || !isCurrentRun(frame)) return { decision: "deny" };
 			log({
 				category: "auto-review",
 				kind: request.category,
@@ -3245,14 +3360,28 @@ export function launchWorkbench() {
 				...(review.failed && { failure: review.failed }),
 			});
 			if (review.allow) {
+				// 审核要等模型回复，期间切到只读或新加了拒绝规则时按当前的收紧，不放行。
+				const current = await permissionDecision(owner, request, workspace);
+				if (signal.aborted || !isCurrentRun(frame)) return { decision: "deny" };
+				if (current.decision === "deny" || current.decision === "read")
+					return decided(current.decision, "permission", current.reason);
 				reviewedCalls.set(owner.id, new Set([...(reviewed ?? []), key].slice(-200)));
 				return mark(review.reason);
 			}
 		}
-		if (signal.aborted || !isCurrentRun(frame) || approvals.has(id) || !window || window.isDestroyed()) return "deny";
-		const { paths: _paths, ...shown } = request;
+		if (signal.aborted || !isCurrentRun(frame) || approvals.has(id) || !window || window.isDestroyed())
+			return { decision: "deny" };
+		const { paths: _shownPaths, ...shown } = request;
 		// 所有审批都能记住，记住方式按请求类型决定：简单命令按前缀，复合命令按全文，工作区外按位置。
-		const remember = rememberKind(rememberedRule(request, workspace));
+		// 企业要求确认的只能本次允许或拒绝，不给记住的选项。
+		// 记不成规则的（如命令前缀里有超过 200 字的词，常见于带签名的网址）只给「仅这一次」，卡片照常出。
+		let kind;
+		try {
+			kind = rememberKind(rememberedRule(request, workspace));
+		} catch {
+			kind = undefined;
+		}
+		const remember = forced ? undefined : kind;
 		const prompt = {
 			id,
 			session: owner.id,
@@ -3268,6 +3397,10 @@ export function launchWorkbench() {
 			...(request.category === "write" && request.paths?.some(isGitInternal) && { git: true }),
 			// AI 审核没有放行时卡片写明理由或失败原因。
 			...(review && { review: review.failed ? { failed: review.failed } : { reason: review.reason } }),
+			// 企业策略要求人工确认：卡片写明理由，只给「仅这一次」与「拒绝」。
+			...(forced && { forced }),
+			// 工作区外与 Git 内部的固定位置：卡片用警示底色标出（与能否记住无关）。
+			...(kind === "path" && { outside: true }),
 			...(remember === "prefix" && {
 				prefix: commandPrefix(request.command).length,
 				// 审批卡的前缀选项：前 1～4 个词，所选词数原样回传给 rememberedRule。
@@ -3275,18 +3408,19 @@ export function launchWorkbench() {
 					.slice(0, 4)
 					.map((_, index, tokens) => tokens.slice(0, index + 1).join(" ")),
 			}),
-			remember,
+			...(remember && { remember }),
 		};
-		return new Promise((resolve) => {
-			const finish = (decision) => {
+		const answer = await new Promise((resolve) => {
+			// by：user（用户在卡片上回答）、permission（切换权限档后重判结束）、cancel（运行停止或取消）。
+			const finish = (decision, by = "cancel") => {
 				if (!approvals.delete(id)) return;
 				signal.removeEventListener("abort", abort);
-				resolve(decision);
+				resolve({ decision, by });
 				announce();
 			};
 			const abort = () => finish("deny");
 			// 记下审批卡所依据的目录清单，选择记住时按同一份清单生成规则，与卡片说明一致。
-			approvals.set(id, { prompt, request, workspace, finish });
+			approvals.set(id, { prompt, request, workspace, finish, ...(forced && { forced }) });
 			signal.addEventListener("abort", abort, { once: true });
 			announce();
 			remind(
@@ -3294,6 +3428,7 @@ export function launchWorkbench() {
 				`${subagent ? "子代理" : owner.via ? `「${owner.name}」` : ""}需要你批准${approvalActions[request.category]}`,
 			);
 		});
+		return decided(answer.decision, answer.by, forced);
 	}
 
 	/** 从托盘、通知或重复启动回到同一个工作台窗口。 */
@@ -3497,6 +3632,14 @@ export function launchWorkbench() {
 			memory: memory.view(),
 			compaction: workbench.compaction,
 			wsl: wslHelper,
+			audit: auditFlags(),
+			// worker 报来的读取（文件工具读工作区文件、file: 引用的附件读进对话）：核对字段后转给订阅了的受信扩展。
+			onAudit(frame) {
+				if (host !== instance || frame.event !== "file.read") return;
+				if (typeof frame.session !== "string" || typeof frame.path !== "string") return;
+				if (frame.source !== "agent" && frame.source !== "attachment") return;
+				hooks.emit("file.read", { session: frame.session, path: frame.path.slice(0, 4096), source: frame.source });
+			},
 			onEvent(event) {
 				if (host !== instance) return;
 				const { type, sessionId: session, requestId, runId } = event;
@@ -3523,6 +3666,7 @@ export function launchWorkbench() {
 					dismissApprovals(matches);
 					questions.dismiss(matches);
 				}
+				emitRunEvent(event, parent);
 				// 插话送达时附上原文，界面无须等待历史重读即可显示；终态后派发下一条排队消息。
 				const steered = parent ? undefined : queue.receive(event);
 				const goal = parent ? undefined : goals.event(event);
@@ -3634,7 +3778,19 @@ export function launchWorkbench() {
 				gatewayError = "工作进程已关闭，请重新发起任务。";
 				announce();
 			},
-			gateway({ context, maxTokens, reasoningOff, signal, purpose, onRetry, onUsage, modelRef, offline, thinking }) {
+			gateway({
+				context,
+				maxTokens,
+				reasoningOff,
+				signal,
+				purpose,
+				onRetry,
+				onUsage,
+				modelRef,
+				offline,
+				thinking,
+				session,
+			}) {
 				// 子代理角色选了别的模型时按它发请求、按它记账；其余请求仍用当前模型。
 				// 主代理给子代理指定了推理档位时按所用模型支持的档位就近取用，模型不支持推理时不带档位。
 				const target = modelRef
@@ -3645,6 +3801,7 @@ export function launchWorkbench() {
 				const service = target.settings;
 				const source = usageSource(service, target.model);
 				return openModelStream({
+					...modelHooks(purpose === "summary" ? "summary" : "chat", session),
 					settings: service,
 					model: target.model,
 					reasoning: reasoningOff ? undefined : target.reasoning,
@@ -3670,7 +3827,7 @@ export function launchWorkbench() {
 					log,
 				});
 			},
-			authorizeTool,
+			authorizeTool: authorizeVerdict,
 			mcpTools,
 			callMcp,
 			webCall,
@@ -4526,7 +4683,9 @@ export function launchWorkbench() {
 			if (entry.prompt.session !== owner.id) continue;
 			// 规则文件读取失败等异常按继续等待处理，交给用户手动决定。
 			const { decision } = await permissionDecision(owner, entry.request).catch(() => ({ decision: "ask" }));
-			if (decision !== "ask") entry.finish(decision);
+			// 企业要求确认的只执行收紧（拒绝、只读），不因切到完全访问而自动放行。
+			if (entry.forced ? decision === "deny" || decision === "read" : decision !== "ask")
+				entry.finish(decision, "permission");
 		}
 	}
 	handle("decide-approval", async (id, choice, prefixLength) => {
@@ -4539,8 +4698,18 @@ export function launchWorkbench() {
 		if ((entry.prompt.group ?? entry.prompt.via ?? entry.prompt.session) !== workbench.selected) return false;
 		if (!["once", "session", "always", "deny"].includes(choice)) throw new Error("无效的审批选择。");
 		if (choice === "deny") {
-			entry.finish("deny");
+			entry.finish("deny", "user");
 			return true;
+		}
+		if (entry.forced && choice !== "once") throw new Error("企业策略要求确认的操作只能本次允许或拒绝。");
+		// 放行前按当前权限档再核对一次硬约束：等待钩子或 AI 审核期间切到只读档时，重判那一刻卡片还没登记。
+		const current = await permissionDecision(findOwner(entry.prompt.session), entry.request).catch(() => ({
+			decision: "ask",
+		}));
+		if (approvals.get(id) !== entry) return false;
+		if (current.decision === "deny" || current.decision === "read") {
+			entry.finish(current.decision, "permission");
+			return false;
 		}
 		if (choice !== "once") {
 			const owner = findOwner(entry.prompt.session);
@@ -4560,7 +4729,7 @@ export function launchWorkbench() {
 			// 保存期间任务可能已取消，审批随之收回。
 			if (approvals.get(id) !== entry) return false;
 		}
-		entry.finish("allow");
+		entry.finish("allow", "user");
 		return true;
 	});
 	handle("list-permission-rules", async () => {
@@ -4801,6 +4970,7 @@ export function launchWorkbench() {
 		owner.createdAt ??= Date.now();
 		owner.activeAt = Math.max(owner.activeAt ?? 0, owner.createdAt);
 		workbench.sessions.unshift(owner);
+		hooks.emit("session.created", { session: owner.id, workspace: owner.workspace.root });
 	}
 
 	/**
@@ -4941,6 +5111,7 @@ export function launchWorkbench() {
 		await forgetSessions(stale);
 		await persistChange(previous);
 		for (const entry of stale) {
+			hooks.emit("session.deleted", { session: entry.id });
 			void nativePanels.closeSession(entry.id);
 			await shells.stopSession(entry.id);
 		}
@@ -5059,6 +5230,7 @@ export function launchWorkbench() {
 			// 被删除会话的后台命令随之结束，输出文件一并删除；网页与标签在删除保存成功后才关闭，保存失败回滚时仍在。
 			if (operation === "delete")
 				for (const entry of members) {
+					hooks.emit("session.deleted", { session: entry.id });
 					void nativePanels.closeSession(entry.id);
 					await shells.stopSession(entry.id);
 				}
@@ -5674,6 +5846,7 @@ export function launchWorkbench() {
 		let searched;
 		let rejected = false;
 		const stream = openModelStream({
+			...modelHooks("test"),
 			settings: service,
 			model: selected,
 			context: normalizeContext({
@@ -6472,15 +6645,21 @@ export function launchWorkbench() {
 			);
 		}),
 	);
+	// 右栏打开与预览是用户本人读文件：读成功后告诉订阅了 file.read 的受信扩展。
 	handle("preview-workspace-file", (id, path) =>
-		readSelectedPath(id, path, async (root, inner, signal) => ({
-			...(await previewWorkspaceFile(root, inner, signal, { textBytes: panelTextLimit })),
-			attachable: canAttachWorkspaceFile(inner),
-		})),
+		readSelectedPath(id, path, async (root, inner, signal) => {
+			const preview = await previewWorkspaceFile(root, inner, signal, { textBytes: panelTextLimit });
+			hooks.emit("file.read", { session: id, path: join(root.root, inner), source: "user" });
+			return { ...preview, attachable: canAttachWorkspaceFile(inner) };
+		}),
 	);
 	// 右栏的编辑、新建、改名、删除是用户本人的操作，不经模型的权限裁决；改动目录后 @ 补全的清单缓存随之失效。
 	handle("read-editable-file", (id, path) =>
-		readSelectedPath(id, path, (root, inner, signal) => readEditable(root, inner, signal)),
+		readSelectedPath(id, path, async (root, inner, signal) => {
+			const file = await readEditable(root, inner, signal);
+			hooks.emit("file.read", { session: id, path: join(root.root, inner), source: "user" });
+			return file;
+		}),
 	);
 	handle("save-workspace-file", (id, path, input) => {
 		requireWritableWorkbench();
@@ -6583,6 +6762,8 @@ export function launchWorkbench() {
 			if (!Array.isArray(paths) || paths.length > 8) throw new Error("每条消息最多添加 8 个附件。");
 			const workspace = withFolders(owner.workspace);
 			const refs = [];
+			// 加入成功后报给订阅了 attachment.added 的受信扩展：file: 是工作区里的文件（带实际路径），其余是存好的副本。
+			const added = [];
 			try {
 				for (const path of paths) {
 					if (typeof path !== "string" || !path || path.length > 4096) throw new Error("文件路径无效。");
@@ -6593,13 +6774,23 @@ export function launchWorkbench() {
 					if (root) {
 						const relative = await approveFile(root, target ? resolve(root.root, target.path) : path);
 						refs.push(fileReference(joinWorkspacePath(workspace, root, relative)));
+						added.push({ name: refs.at(-1).name, reference: "file", path: resolve(root.root, relative) });
 					} else {
 						await trackDraftAssets(owner);
 						refs.push(await importAttachmentFile(sessionsDirectory, id, path));
+						added.push({ name: refs.at(-1).name, reference: "asset", path });
 					}
 				}
 				draftOwner(id);
 				await writeDraft(owner, mergeAttachments(owner, refs));
+				if (hooks.wants("attachment.added"))
+					for (const item of added) {
+						const size = await lstat(item.path).then(
+							(info) => info.size,
+							() => undefined,
+						);
+						hooks.emit("attachment.added", { session: id, kind: "file", ...item, ...(size !== undefined && { size }) });
+					}
 			} catch (error) {
 				await discardUnused(owner, refs);
 				throw error;
@@ -6636,6 +6827,13 @@ export function launchWorkbench() {
 				await discardUnused(owner, [ref]);
 				throw error;
 			}
+			hooks.emit("attachment.added", {
+				session: id,
+				kind: "image",
+				reference: "asset",
+				name: ref.name,
+				size: bytes.length,
+			});
 		});
 	}
 	handle("paste-image", (id, bytes) => addImage(id, () => bytes));
@@ -6659,6 +6857,13 @@ export function launchWorkbench() {
 				await discardUnused(owner, [ref]);
 				throw error;
 			}
+			hooks.emit("attachment.added", {
+				session: id,
+				kind: "text",
+				reference: "asset",
+				name: ref.name,
+				size: Buffer.byteLength(text),
+			});
 		}),
 	);
 	handle("paste-clipboard-image", (id) =>
@@ -7292,6 +7497,7 @@ export function launchWorkbench() {
 		// 自动标题不属于任何轮次，只计入统计。
 		const source = usageSource();
 		return openModelStream({
+			...modelHooks("title"),
 			settings,
 			model,
 			reasoning: undefined,
@@ -7806,6 +8012,7 @@ export function launchWorkbench() {
 				),
 			gate: gate === openGate ? undefined : gate,
 			login: enterprise?.login?.extension,
+			hooks,
 		});
 		void extensionHost.ready.then(extensionsSettle);
 		protocol.handle("flower-plugin", (request) => servePluginFile(plugins, request.url));

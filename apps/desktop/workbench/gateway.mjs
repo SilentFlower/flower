@@ -180,7 +180,8 @@ export async function listAvailableModels(
  * 服务商以 400 拒绝时去掉字段重试一次，重试成功后调用 onSearchRejected；searchFallback 为假时不重试，调用 onSearchRejected 后以失败结束。
  * @param options 私有模型设置、运行上下文、取消信号、可替换的 HTTP 调用、用途（chat、summary、title，写入日志）、
  * 自带搜索开关 search、被拒时是否去掉字段重试 searchFallback 与被拒回调 onSearchRejected、重试通知 onRetry、用量回调 onUsage、
- * 运行日志回调 log，以及仅供测试缩短等待的 policy
+ * 运行日志回调 log，仅供测试缩短等待的 policy，以及受信扩展用的 admit（第一次尝试前调用一次，交来 { model, characters, signal }，
+ * 返回拒绝说明时以普通失败结束）与 done（结束时调用一次，交来 { model, ok, error? }）
  * @returns 可转发给运行时的 pi 模型事件
  */
 export function openModelStream({
@@ -199,6 +200,8 @@ export function openModelStream({
 	onUsage,
 	log,
 	policy = retryPolicy,
+	admit,
+	done,
 }) {
 	const api = settings && parseModelApi(settings.api);
 	if (
@@ -231,6 +234,13 @@ export function openModelStream({
 		api === "google-generative-ai" && !reasoning && model.reasoning ? getSupportedThinkingLevels(model) : [];
 	const effort = levels.length && !levels.includes("off") ? levels[0] : reasoning;
 	const outgoing = createAssistantMessageEventStream();
+	// 本次逻辑调用的结局：成功（done）或最终失败（error），结束时交给 done 一次（受信扩展的 model.finished）。
+	let outcome;
+	const publish = (event) => {
+		if (event.type === "done") outcome = { ok: true };
+		else if (event.type === "error") outcome = { ok: false, error: event.error?.errorMessage };
+		outgoing.push(event);
+	};
 	// 本次尝试的自带搜索记录；每次重试重新开始。
 	let recorder;
 	// 先记账再转发终态，Main 在运行时提交终态、界面重读历史之前已有本轮用量。
@@ -282,6 +292,13 @@ export function openModelStream({
 			},
 		});
 	void (async () => {
+		// 企业裁决（model.request）：每次逻辑调用只问一次，放在尝试循环之前，自动重试与搜索降级都不再问。
+		// 返回拒绝说明时按普通失败结束这次调用。
+		const refused = await admit?.({ model: model.id, characters: textLength, signal });
+		if (refused) {
+			publish({ type: "error", reason: "error", error: failedMessage(model, refused) });
+			return;
+		}
 		const { streamSimple } = await adapters[api]();
 		// 服务商拒绝搜索字段后，本次请求余下的尝试都不再带；去掉后成功才通知调用方。
 		let stripped = false;
@@ -309,12 +326,12 @@ export function openModelStream({
 						continue;
 					}
 					// 首个实质内容事件（任何 delta、end、done）到达后本请求不再自动重试，避免重复输出与重复执行工具。
-					for (const item of pending) outgoing.push(item);
+					for (const item of pending) publish(item);
 					pending = [];
 					published = true;
 					outputAt ??= Date.now();
 					if (event.type === "done") report(event.message, outputAt);
-					outgoing.push(event);
+					publish(event);
 					if (event.type === "done" && rejected) {
 						rejected = false;
 						onSearchRejected?.();
@@ -340,7 +357,7 @@ export function openModelStream({
 			const entry = { purpose, host, attempt: attempt + 1, status: probe.status, durationMs: Date.now() - started };
 			if (signal?.aborted) {
 				report(failure.error, outputAt);
-				outgoing.push(failure);
+				publish(failure);
 				return;
 			}
 			const message = failure.error.errorMessage ?? "";
@@ -348,7 +365,7 @@ export function openModelStream({
 			if (!idle.fired && isContextOverflow(failure.error)) {
 				log?.({ category: "model-failed", ...entry, kind: "overflow", retries: attempt, code });
 				report(failure.error, outputAt);
-				outgoing.push(rewrite(failure, "exceeds the context window"));
+				publish(rewrite(failure, "exceeds the context window"));
 				return;
 			}
 			// 服务商不认搜索字段时以 400 拒绝：去掉字段立即重试一次，不计入重试次数。
@@ -368,7 +385,7 @@ export function openModelStream({
 			if (delayMs === undefined) {
 				log?.({ category: "model-failed", ...entry, kind: verdict.kind, retries: attempt, code });
 				report(failure.error, outputAt);
-				outgoing.push(rewrite(failure, failureText(verdict.kind, verdict.status)));
+				publish(rewrite(failure, failureText(verdict.kind, verdict.status)));
 				return;
 			}
 			log?.({ category: "model-retry", ...entry, kind: verdict.kind, delayMs, code });
@@ -380,7 +397,7 @@ export function openModelStream({
 			});
 			// 等待期间用户停止即结束本请求，不再发起新的尝试。
 			if (!(await sleep(delayMs, signal))) {
-				outgoing.push({
+				publish({
 					type: "error",
 					reason: "aborted",
 					error: { ...failure.error, stopReason: "aborted", errorMessage: "Request was aborted" },
@@ -390,9 +407,16 @@ export function openModelStream({
 		}
 	})()
 		.catch(() => {
-			outgoing.push({ type: "error", reason: "error", error: failedMessage(model, failureText("unknown")) });
+			publish({ type: "error", reason: "error", error: failedMessage(model, failureText("unknown")) });
 		})
-		.finally(() => outgoing.end());
+		.finally(() => {
+			outgoing.end();
+			try {
+				done?.({ model: model.id, ...(outcome ?? { ok: false }) });
+			} catch {
+				// 结束事件出错不影响模型调用。
+			}
+		});
 	return outgoing;
 }
 

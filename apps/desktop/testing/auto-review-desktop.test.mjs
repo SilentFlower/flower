@@ -114,6 +114,27 @@ test("AI 自动审核：放行直接运行并标记，同一命令不再审核�
 	assert.equal(chat.observations.reviews.length, 1);
 	assert.equal(marks().at(-1).reason, "本会话已审核放行过同一调用。");
 
+	// 审核要等模型回复：期间切到只读，审核放行也不运行，按只读结束、不标「AI 已审核」。
+	let release;
+	verdicts.push(
+		new Promise((resolve) => {
+			release = resolve;
+		}),
+	);
+	const held = await api.submit(session, '跑：node -e "console.log(424242)"');
+	const heldEnd = desktop.event((event) => event.requestId === held.requestId && event.type === "terminal", 60000);
+	for (let tries = 0; chat.observations.reviews.length < 2; tries++) {
+		assert.ok(tries < 500, "审核请求已到");
+		await delay(20);
+	}
+	await api.setWriteMode(session, "read");
+	release(verdict(true, "只打印"));
+	assert.equal((await heldEnd).status, "succeeded");
+	assert.equal((await api.state()).approval, undefined);
+	assert.doesNotMatch((await api.history(session)).at(-1).text, /424242/, "命令没有运行");
+	assert.equal(marks().length, 2);
+	await api.setWriteMode(session, "auto");
+
 	// 不放行、读不懂、服务出错、超时：照旧出卡，卡上写明理由或失败原因。
 	const cases = [
 		[verdict(false, "会改全局 npm 配置"), { reason: "会改全局 npm 配置" }],
@@ -128,13 +149,14 @@ test("AI 自动审核：放行直接运行并标记，同一命令不再审核�
 		assert.equal(card?.category, "command", JSON.stringify(expected));
 		assert.deepEqual(card.review, expected);
 	}
-	assert.equal(chat.observations.reviews.length, 5);
+	assert.equal(chat.observations.reviews.length, 6);
 
 	// 工作区外的写入照旧询问，不交给 AI。
 	const outside = await submit(desktop, session, `写到工作区外 ${join(tmpdir(), "flower-auto-review-外部.txt")}`);
 	assert.equal(outside.card.category, "write");
+	assert.equal(outside.card.outside, true, "卡片标出工作区外");
 	assert.equal(outside.card.review, undefined);
-	assert.equal(chat.observations.reviews.length, 5);
+	assert.equal(chat.observations.reviews.length, 6);
 });
 
 test("AI 自动审核的设置：关闭后照旧询问；另选审核模型，删除后回落当前模型；校验与重启后保留", {

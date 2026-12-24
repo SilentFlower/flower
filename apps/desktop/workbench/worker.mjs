@@ -103,6 +103,19 @@ const thoughtLimit = 4000;
 let personalInstructions = "";
 // 随安装包提供的扩展追加的系统提示（Main 已按每个扩展 4000 字限过）。
 let extensionInstructions = "";
+// 受信扩展是否订阅了文件读取：订阅时读工作区文件后经单向帧 audit-event 报给 Host，没人订阅时不发。
+let audit = { reads: false };
+
+/** Host 下发的审计开关。@param {unknown} value 帧里的 audit @returns {{reads: boolean}} 开关 */
+const auditFrom = (value) => ({ reads: value?.reads === true });
+
+/**
+ * 读了工作区里的文件（文件工具读取、file: 引用的附件读进对话）：有人订阅时报给 Host，不等回复。
+ * @param {string} session 会话 @param {string} path 实际路径 @param {"agent" | "attachment"} source 来源
+ */
+function auditRead(session, path, source) {
+	if (audit.reads) send({ kind: "audit-event", event: "file.read", session, path, source });
+}
 // 记忆视图（开关、个人资料与各范围偏好），由 Host 随初始化与每次变更下发。
 let memoryView = { enabled: false };
 // 自动压缩设置；Main 未下发时为 undefined，沿用运行时原有的触发线。
@@ -345,18 +358,19 @@ const localService = Object.freeze({ kind: "service", id: "local-workbench" });
  * @param {object} request 审批请求，含 category 及该类别的摘要字段
  * @param {AbortSignal} [signal] 本轮取消信号
  * @param {object} [link] 子会话与父会话的关联
- * @returns {Promise<string>} allow、deny 或 read
+ * @returns {Promise<string>} allow、deny 或 read；企业扩展拒绝时以带理由的错误结束，工具把理由交给模型
  */
 function requestApproval(session, workspaceId, request, signal, link) {
 	const run = running.get(session);
 	if (!run || signal?.aborted) return Promise.resolve("deny");
 	const id = randomUUID();
 	const subagent = link && { parent: link.sessionId, childId: link.childId, role: link.role };
-	return new Promise((resolve) => {
-		const finish = (decision) => {
+	return new Promise((resolve, reject) => {
+		const finish = (decision, reason) => {
 			approvals.delete(id);
 			signal?.removeEventListener("abort", abort);
-			resolve(decision);
+			if (decision === "deny" && reason) reject(new Error(reason));
+			else resolve(decision);
 		};
 		const abort = () => {
 			finish("deny");
@@ -1029,6 +1043,7 @@ async function attachmentContent(session, workspace, refs, signal) {
 				const { root, path } = splitWorkspacePath(workspace, ref.id.slice(5));
 				const label = root === workspace ? path : join(root.root, ...path.split("/"));
 				evidence = await readAttachmentEvidence(root, path, signal, label);
+				auditRead(session, join(root.root, ...path.split("/")), "attachment");
 			} else {
 				throw new Error("这份附件已失效，请重新添加。");
 			}
@@ -1086,6 +1101,7 @@ function init(frame) {
 	personalInstructions = typeof frame.instructions === "string" ? frame.instructions.slice(0, 4000) : "";
 	extensionInstructions =
 		typeof frame.extensionInstructions === "string" ? frame.extensionInstructions.slice(0, 32000) : "";
+	audit = auditFrom(frame.audit);
 	memoryView = memoryFrom(frame.memory);
 	compactionPolicy = compactionFrom(frame.compaction);
 	sessionsDirectory = frame.directory;
@@ -1259,6 +1275,7 @@ function init(frame) {
 						home: homedir(),
 						approve,
 						resolveInput,
+						onRead: (path) => auditRead(scope.sessionId, path, "agent"),
 						track() {
 							const request = ledgerRequest();
 							return (
@@ -1644,7 +1661,7 @@ port.on("message", async ({ data: frame }) => {
 		return;
 	}
 	if (frame.type === "approval-decision") {
-		approvals.get(frame.id)?.(frame.decision);
+		approvals.get(frame.id)?.(frame.decision, typeof frame.reason === "string" ? frame.reason : undefined);
 		return;
 	}
 	if (
@@ -1676,7 +1693,8 @@ port.on("message", async ({ data: frame }) => {
 		else if (frame.type === "instructions" && runtime) {
 			personalInstructions = typeof frame.text === "string" ? frame.text.slice(0, 4000) : "";
 			extensionInstructions = typeof frame.extensions === "string" ? frame.extensions.slice(0, 32000) : "";
-		} else if (frame.type === "compaction" && runtime) compactionPolicy = compactionFrom(frame);
+		} else if (frame.type === "audit" && runtime) audit = auditFrom(frame);
+		else if (frame.type === "compaction" && runtime) compactionPolicy = compactionFrom(frame);
 		else if (frame.type === "memory" && runtime) memoryView = memoryFrom(frame.view);
 		else if (frame.type === "web-cache") webReader.clear();
 		else {

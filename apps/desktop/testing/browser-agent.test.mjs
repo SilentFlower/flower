@@ -667,6 +667,7 @@ test("下载：动作期间开始的下载先等审批，再最多等 60 秒，�
 		);
 		add({ state: "progressing", name: "表.xlsx", label: "下载/表.xlsx", received: 819, total: 2048 });
 		add({ state: "cancelled", reason: "denied", name: "a.zip" });
+		add({ state: "cancelled", reason: "denied", denial: "企业策略拒绝：不许下载压缩包", name: "a2.zip" });
 		add({ state: "cancelled", reason: "planned", name: "b.zip" });
 		add({ state: "cancelled", reason: "read", name: "c.zip" });
 		add({ state: "cancelled", name: "d.zip" });
@@ -674,11 +675,12 @@ test("下载：动作期间开始的下载先等审批，再最多等 60 秒，�
 		add({ state: "interrupted", name: "f.zip" });
 	};
 	const clicked = await run({ action: "click", ref: "e3" });
-	assert.deepEqual(clicked.text.split("\n").slice(0, 10), [
+	assert.deepEqual(clicked.text.split("\n").slice(0, 11), [
 		"已点击「登录」",
 		"已下载到 下载/合同.pdf（12 KB）。",
 		"正在下载 下载/表.xlsx（39%），完成后在这个位置。",
 		"下载「a.zip」未经批准，已取消。",
+		"下载「a2.zip」已取消（企业策略拒绝：不许下载压缩包）。",
 		"计划阶段不能下载文件，已取消下载「b.zip」。",
 		"只读会话不能下载文件，已取消下载「c.zip」。",
 		"下载「d.zip」已取消。",

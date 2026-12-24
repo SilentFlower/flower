@@ -164,17 +164,19 @@ function size(bytes) {
 
 /**
  * 一个下载交给模型的说明。文件名来自网页，加引号照录。
- * @param {{name: string, label: string, state: string, reason?: string, received: number, total: number}} entry 宿主记下的下载
+ * @param {{name: string, label: string, state: string, reason?: string, denial?: string, received: number, total: number}} entry
+ *   宿主记下的下载；denial 是企业扩展拒绝时的理由
  * @returns {string} 一行说明
  */
-function downloadLine({ name, label, state, reason, received, total }) {
+function downloadLine({ name, label, state, reason, denial, received, total }) {
 	const quoted = `「${clean(name, 120)}」`;
 	if (state === "completed") return `已下载到 ${label}（${size(received)}）。`;
 	if (state === "progressing")
 		return `正在下载 ${label}（${total > 0 ? `${Math.floor((received * 100) / total)}%` : `已收到 ${size(received)}`}），完成后在这个位置。`;
 	if (reason === "planned") return `计划阶段不能下载文件，已取消下载${quoted}。`;
 	if (reason === "read") return `只读会话不能下载文件，已取消下载${quoted}。`;
-	if (reason === "denied") return `下载${quoted}未经批准，已取消。`;
+	if (reason === "denied")
+		return denial ? `下载${quoted}已取消（${clean(denial, 240)}）。` : `下载${quoted}未经批准，已取消。`;
 	if (reason === "folder") return `没能创建下载文件夹，下载${quoted}失败。`;
 	return state === "cancelled" ? `下载${quoted}已取消。` : `下载${quoted}失败。`;
 }

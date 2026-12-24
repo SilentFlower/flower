@@ -14,7 +14,9 @@ const texts = {
 };
 // 服务以 408 明确回复超时，与本机空闲计时的文案区分。
 const requestTimeoutText = "请求超时，请稍后重试。";
-const prefixes = [...Object.values(texts), requestTimeoutText];
+/** 企业扩展拒绝一次模型调用时的说明前缀（后接理由）；worker 把它原样交给对话，不改写成「模型请求未完成」。 */
+export const policyDeniedText = "企业策略拒绝了这次模型调用：";
+const prefixes = [...Object.values(texts), requestTimeoutText, policyDeniedText];
 
 /** 自动重试的默认策略：最多 3 次，按约 1、2、4 秒退避；服务要求等待超过 60 秒时不再重试；连续 120 秒没有数据判定超时。 */
 export const retryPolicy = Object.freeze({

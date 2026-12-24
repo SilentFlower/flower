@@ -249,10 +249,11 @@ function seconds(ms) {
  * @param {object} options 运行依赖
  * @param {string} options.directory 资料目录，命令输出写在其下 command-output/<会话>/
  * @param {(job: object) => void} [options.onChange] 后台命令状态变化，用于刷新右栏
+ * @param {(job: object) => void} [options.onFinish] 命令真正结束时（前台与后台都是，后台命令要等它退出），用于审计事件
  * @param {object} [options.environment] 平台与环境变量，测试可替换
  * @returns {object} 运行、查询、停止与收尾操作
  */
-export function createShellRunner({ directory, onChange = () => {}, environment = {} }) {
+export function createShellRunner({ directory, onChange = () => {}, onFinish = () => {}, environment = {} }) {
 	const platform = environment.platform ?? process.platform;
 	const env = environment.env ?? process.env;
 	const jobs = new Map();
@@ -333,6 +334,11 @@ export function createShellRunner({ directory, onChange = () => {}, environment 
 				job.endedAt = Date.now();
 				void job.output.close();
 				if (job.background) onChange(job);
+				try {
+					onFinish(job);
+				} catch {
+					// 审计事件出错不影响命令收尾。
+				}
 				prune(session);
 				resolve(job);
 			};

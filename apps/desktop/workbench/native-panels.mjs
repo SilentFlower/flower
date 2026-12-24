@@ -670,8 +670,8 @@ export function createNativePanelHost({
 		downloadEvent(entry, true);
 		void owner
 			.authorize(entry.path, entry.approval.signal)
-			.catch(() => "deny")
-			.then((decision) => {
+			.catch(() => ({ decision: "deny" }))
+			.then(({ decision, reason }) => {
 				entry.waiting = false;
 				decided.resolve();
 				if (entry.state !== "progressing" || entry.stopped) return;
@@ -681,6 +681,8 @@ export function createNativePanelHost({
 					return;
 				}
 				entry.reason = decision === "read" ? "read" : "denied";
+				// 企业扩展拒绝时带理由，随下载说明交给模型。
+				if (reason) entry.denial = reason;
 				item.cancel();
 			});
 	}
@@ -1253,7 +1255,7 @@ export function createNativePanelHost({
 		 * Agent 用：取得会话当前标签的网页，没有标签时新开一个空白标签，休眠时唤醒；不要求是当前选中的会话。
 		 * 标签记下运行占用：这次运行进行期间，标签上的下载归 Agent，按工作区写入审批；运行停止后归用户。
 		 * @param {string} session 会话 ID
-		 * @param {{active: () => boolean, planned: boolean, readOnly: () => boolean, authorize: (path: string, signal: AbortSignal) => Promise<string>}} [owner]
+		 * @param {{active: () => boolean, planned: boolean, readOnly: () => boolean, authorize: (path: string, signal: AbortSignal) => Promise<{decision: string, reason?: string}>}} [owner]
 		 *   运行占用：运行是否仍在进行、是否计划消息、会话当前是否只读、下载的写入审批（返回 allow、deny 或 read）
 		 * @returns {Promise<object>} 网页（contents、view 与状态）
 		 */

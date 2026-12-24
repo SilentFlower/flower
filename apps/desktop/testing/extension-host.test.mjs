@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
+import { createHooks } from "../workbench/extension-hooks.mjs";
 import { createExtensionHost } from "../workbench/extension-host.mjs";
 import { createLoginGate } from "../workbench/login-gate.mjs";
 
@@ -348,4 +349,38 @@ test("演示登录扩展：首次静默登录拿不到身份；登录界面提�
 	assert.deepEqual(third.gate.view(), { state: "locked" }, "退出登录后不再静默登录");
 	await third.host.close();
 	third.gate.close();
+});
+
+test("事件与裁决经扩展宿主登记到登记处：认不出的事件与裁决点报错；激活失败的扩展撤下已登记的裁决；关闭后全部注销", async (context) => {
+	const { entries, directory } = await fixture(context, {
+		guard: `
+			export function activate(api) {
+				api.intercept("tool.call", (ctx) => (ctx.command === "rm" ? { deny: "不许删" } : "allow"));
+				api.on("turn.started", (payload) => (globalThis.guardHeard ??= []).push(payload.session));
+				try { api.intercept("file.copy", () => {}); } catch (error) { globalThis.guardUnknown = error.message; }
+			}`,
+		broken: `
+			export function activate(api) {
+				api.intercept("model.request", () => ({ deny: "不该生效" }));
+				throw new Error("坏了");
+			}`,
+	});
+	const hooks = createHooks({ log() {} });
+	const host = createExtensionHost({ entries, directory, log() {}, fetch, safeStorage, hooks, limit: 5000 });
+	await host.ready;
+	assert.equal(globalThis.guardUnknown, "不认识的裁决点 file.copy");
+	assert.equal(host.failure("broken"), "坏了");
+	assert.equal(hooks.has("model.request"), false, "激活失败的扩展的裁决已撤下");
+	assert.deepEqual(await hooks.decide("tool.call", { command: "rm" }), {
+		decision: "deny",
+		reason: "不许删",
+		by: "guard",
+	});
+	hooks.emit("turn.started", { session: "s1" });
+	await delay(10);
+	assert.deepEqual(globalThis.guardHeard, ["s1"]);
+	await host.close();
+	assert.equal(hooks.has("tool.call"), false);
+	assert.equal(hooks.wants("turn.started"), false);
+	for (const key of ["guardHeard", "guardUnknown"]) delete globalThis[key];
 });

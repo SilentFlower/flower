@@ -33,6 +33,7 @@ test("企业策略：合格的策略规范化（缺省值补上，企业版缺�
 		update: { manifestUrl: "https://updates.example.com/office/flower-desktop-update.json" },
 		plugins: { allowInstall: false, allowPageCode: false },
 		builtins: { disabled: ["update"] },
+		hooks: {},
 	});
 	const minimal = parse(
 		{ product: { name: "示例办公", appId: "example.office", userDataName: "Example Office" } },
@@ -43,6 +44,11 @@ test("企业策略：合格的策略规范化（缺省值补上，企业版缺�
 		extensions: [],
 		plugins: { allowInstall: true, allowPageCode: false },
 		builtins: { disabled: [] },
+		hooks: {},
+	});
+	assert.deepEqual(plain(parse({ ...base, hooks: { "tool.call": "closed", "model.request": "open" } }).hooks), {
+		"tool.call": "closed",
+		"model.request": "open",
 	});
 	assert.ok(Object.isFrozen(minimal) && Object.isFrozen(minimal.product));
 });
@@ -86,6 +92,10 @@ test("企业策略：每个字段的拒绝", () => {
 		[{ ...base, plugins: { sign: true } }, /不认识的字段 sign/],
 		[{ ...base, builtins: { disabled: ["nope"] } }, /nope 不是内置功能/],
 		[{ ...base, builtins: { disabled: ["plugins"] } }, /基础功能，不能停用/],
+		[{ ...base, hooks: [] }, /hooks 要是对象/],
+		[{ ...base, hooks: { "login.gate": "open" } }, /不认识的字段 login.gate/],
+		[{ ...base, hooks: { "file.write": "closed" } }, /不认识的字段 file.write/],
+		[{ ...base, hooks: { "tool.call": "deny" } }, /hooks.tool.call 要是 "open" 或 "closed"/],
 	])
 		assert.throws(() => parse(value, extra), message, JSON.stringify(value));
 	assert.throws(() => parsePolicy("{", context), /不是有效的 JSON/);

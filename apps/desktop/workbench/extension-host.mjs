@@ -102,6 +102,7 @@ export async function toolResult(result) {
  * @param {() => void} [options.onPrompts] 扩展追加的系统提示有增减时调用
  * @param {object} [options.gate] 登录关卡（login-gate.mjs）：api.identity 与 api.on("identity") 读它
  * @param {string} [options.login] 策略指定的登录扩展 id：只有它的 api 有 login
+ * @param {object} [options.hooks] 事件与裁决点的登记处（extension-hooks.mjs）：api.on 的其余事件与 api.intercept 登记在这里
  * @param {number} [options.limit] 每个扩展激活的限时（毫秒），测试可调短
  * @returns {object} 扩展宿主
  */
@@ -114,6 +115,7 @@ export function createExtensionHost({
 	onPrompts = () => {},
 	gate,
 	login,
+	hooks,
 	limit = activateLimit,
 }) {
 	// id → { entry, scope, module }，激活成功的扩展。
@@ -256,9 +258,17 @@ export function createExtensionHost({
 			// 当前登录身份（含令牌，扩展调企业服务用）；没有登录要求或未登录时为 undefined。
 			identity: Object.freeze({ current: () => gate?.current() }),
 			on(event, listener) {
-				if (event !== "identity") throw new Error(`不认识的事件 ${event}`);
+				if (event !== "identity") {
+					if (!hooks) throw new Error(`不认识的事件 ${event}`);
+					return own(scope, hooks.on(id, event, listener));
+				}
 				if (typeof listener !== "function") throw new Error("监听要是函数");
 				return own(scope, gate?.subscribe(listener) ?? (() => {}));
+			},
+			// 裁决点：工具调用与模型请求；返回 "allow"、{ deny: 理由 } 或 { ask: 理由 }（见 extension-hooks.mjs）。
+			intercept(point, fn) {
+				if (!hooks) throw new Error(`不认识的裁决点 ${point}`);
+				return own(scope, hooks.intercept(id, point, fn));
 			},
 			// 只有策略指定的登录扩展有 login：别的扩展不能冒充登录结果。
 			...(gate &&

@@ -8,7 +8,9 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 export const policyFile = "enterprise.json";
-const fields = new Set(["product", "extensions", "login", "update", "plugins", "builtins"]);
+const fields = new Set(["product", "extensions", "login", "update", "plugins", "builtins", "hooks"]);
+// 裁决点（与 extension-hooks.mjs 的 hookPoints 一致）：扩展裁决超时或出错时放行（open）还是拒绝（closed）。
+const hookPoints = new Set(["tool.call", "model.request"]);
 const productFields = new Set(["name", "appId", "userDataName", "icon"]);
 // 产品名与资料目录名用作 Windows 目录名与快捷方式名：不含路径分隔符、保留字符与控制字符。
 const displayName = /^[^\\/:*?"<>|\p{Cc}]{1,40}$/u;
@@ -129,6 +131,12 @@ export function parsePolicy(text, { extensions, builtins, hasIcon, ignoreExtra =
 		if (plugins[key] !== undefined && typeof plugins[key] !== "boolean")
 			throw new Error(`plugins.${key} 要是 true 或 false`);
 
+	const hooks = value.hooks ?? {};
+	if (!isObject(hooks)) throw new Error("hooks 要是对象");
+	only(hooks, hookPoints, "hooks ");
+	for (const [point, mode] of Object.entries(hooks))
+		if (mode !== "open" && mode !== "closed") throw new Error(`hooks.${point} 要是 "open" 或 "closed"`);
+
 	const builtin = value.builtins ?? {};
 	if (!isObject(builtin)) throw new Error("builtins 要是对象");
 	only(builtin, new Set(["disabled"]), "builtins ");
@@ -150,6 +158,7 @@ export function parsePolicy(text, { extensions, builtins, hasIcon, ignoreExtra =
 			allowPageCode: plugins.allowPageCode === true,
 		}),
 		builtins: Object.freeze({ disabled: Object.freeze([...new Set(disabled)]) }),
+		hooks: Object.freeze({ ...hooks }),
 	});
 }
 

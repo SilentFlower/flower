@@ -2436,7 +2436,7 @@ function renderApproval(pending) {
 	by("write-cancel-task").textContent = role ? "停止子代理" : "取消任务";
 	// 工作区外的位置用警示底色标出，审批卡只在文件类请求上显示涉及位置，不从命令里猜路径。
 	const place = (file) => {
-		if (pending.remember !== "path") return file;
+		if (!pending.outside) return file;
 		const chip = flowerUI.element("span", "approval-outside", pending.git ? "Git 内部文件" : "工作区外");
 		const cell = flowerUI.element("span", "approval-place");
 		cell.append(chip, flowerUI.element("span", "", file));
@@ -2480,6 +2480,10 @@ function renderApproval(pending) {
 					: `没有放行：${pending.review.reason || "没有给出理由"}`,
 			),
 		]);
+	// 企业策略要求人工确认：写明理由；只能本次允许或拒绝，不给「本会话内」「始终」。
+	if (pending.forced) rows.push(["企业策略", flowerUI.element("span", "approval-review", pending.forced)]);
+	// 记不成规则的操作（没有 remember）同样只给「仅这一次」。
+	by("approval-scope").hidden = Boolean(pending.forced) || !pending.remember;
 	by("write-details").replaceChildren(
 		...rows.flatMap(([label, value]) => {
 			const cell = flowerUI.element("dd");

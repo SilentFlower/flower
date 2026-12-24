@@ -59,7 +59,7 @@ test("示例插件检查通过；打出的包能被安装流程接受，同样�
 
 test("受信扩展示例：检查通过并提醒 main 只在随安装包时生效；不打成插件包，用户安装也会拒绝", async (context) => {
 	const trusted = join(kit, "examples", "trusted-demo");
-	for (const path of [trusted, join(kit, "examples", "login-demo")]) {
+	for (const path of [trusted, join(kit, "examples", "login-demo"), join(kit, "examples", "audit-demo")]) {
 		const result = await check(path);
 		assert.deepEqual(result.errors, []);
 		assert.equal(result.manifest.main, "main.mjs");

@@ -1,6 +1,6 @@
 # 工作台跨层契约索引
 
-> `@flower-ai/flower-desktop` 原 `workbench-contracts.md`（42 个场景）已按功能域无损拆分为以下子文档；按改动模块按需读取。
+> `@flower-ai/flower-desktop` 的跨层契约按功能域分文档；按改动模块按需读取。
 
 | 文档 | 覆盖范围 |
 |------|----------|
@@ -45,7 +45,8 @@
 | [用户插件：插件包、安装与加载](./user-plugins.md) | 插件包清单与接口版本、三步安装与回滚、插件协议与 CSP、安全启动、卸载 |
 | [插件能力层：技能、子代理、MCP、模型预填、配置项与网络请求](./plugin-capabilities.md) | 清单 contributes/network、主进程记录启停与发布闸、来源分层、插件 MCP 目标与 plugin:<id>/<服务> 审批、配置加密、ctx.fetch 逐跳核对 |
 | [企业安装包：策略、必装扩展、登录关卡与企业更新](./enterprise-package.md) | enterprise.json 校验与身份并存、package:enterprise、企业更新频道、插件限制、三条件初始化与阻断页、登录关卡与运行拦截 |
-| [受信扩展：随安装包提供的扩展与主进程接口](./trusted-extensions.md) | resources/extensions 来源、主进程 activate(api)、扩展工具走 MCP 审批（ext:<id> 规则）、系统提示、页面调用、不能停用 |
+| [受信扩展的事件与裁决](./extension-hooks.md) | api.on 事件、api.intercept 工具与模型裁决、策略 hooks |
+| [受信扩展：随安装包提供的扩展与主进程接口](./trusted-extensions.md) | resources/extensions、主进程 activate(api)、扩展工具走 MCP 审批（ext:<id>）、系统提示、页面调用 |
 | [侧栏入口、工作区分组与首页标签](./sidebar-home-and-workspaces.md) | 常驻搜索筛选、`sessionList` 折叠、`carryPrompt` 与无工作区先选再发 |
 | [侧栏会话时间、归档与免打扰](./sidebar-time-archive-dnd.md) | `createdAt`/`activeAt` 日期分组、归档与撤销、免打扰提醒策略 |
 | [目录型技能、范围同步与「/」菜单](./skills-and-slash-menu.md) | 个人/工作区/伙伴目录型技能、覆盖优先级、导入导出与「/」菜单 |

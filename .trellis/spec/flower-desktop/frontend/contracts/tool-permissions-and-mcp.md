@@ -4,7 +4,7 @@
 
 ### 1. Scope / Trigger
 
-- 触发：改动 `permissions.mjs`、`permission-rules.mjs`、`auto-review.mjs`、`mcp.mjs`，Main 的 `authorizeTool` / `approvalRequest` / `permissionDecision` / `reviewTool` / `reviewTarget` / `rememberedRule` / `reconsiderApprovals` / `set-write-mode` / `set-auto-review` / `mcpTools` / `callMcp` / `warmMcp`，worker 的 `requestApproval` / `hostCall` / `mcpCatalog` / `mcpTool`，Host 的 `approval` / `mcp-*` 帧，审批卡（`renderer.js` 的 `renderApproval`）、`tool-review` 帧，或 `ui/tool-settings.js`。
+- 触发：改动 `permissions.mjs`、`permission-rules.mjs`、`auto-review.mjs`、`mcp.mjs`，Main 的 `authorizeVerdict` / `approvalRequest` / `permissionDecision` / `reviewTool` / `reviewTarget` / `rememberedRule` / `reconsiderApprovals` / `set-write-mode` / `set-auto-review` / `mcpTools` / `callMcp` / `warmMcp`，worker 的 `requestApproval` / `hostCall` / `mcpCatalog` / `mcpTool`，Host 的 `approval` / `mcp-*` 帧，审批卡（`renderer.js` 的 `renderApproval`）、`tool-review` 帧，或 `ui/tool-settings.js`。
 - 权限只是审批关口，不是系统沙箱：命令或 MCP 工具获批后能做什么不受 Flower 限制。密钥与 OAuth 令牌只在 Main 中解密。
 
 ### 2. Signatures
@@ -31,7 +31,7 @@ evaluatePermission({ mode, request, rules, sessionAllows, inside, home }) // →
 // preload
 decideApproval(id, "once"|"session"|"always"|"deny", prefixLength?) // 命令前缀只传词数；复合命令忽略
 setWriteMode(session, mode) // 运行中也可调用；保存后按新档位重新裁决本会话（含子代理）等待中的审批
-// 审批卡数据：remember: "prefix"|"command"|"path"|"workspace"|"host"|"tool"（记住方式，恒有值）；prefix、prefixes 只在 remember === "prefix" 时下发
+// 审批卡数据：remember: "prefix"|"command"|"path"|"workspace"|"host"|"tool"（记住方式；记不成规则或企业要求确认时为空，只给「仅这一次」）；outside：工作区外或 Git 内部的固定位置；prefix、prefixes 只在 remember === "prefix" 时下发
 listPermissionRules() / addPermissionRule(workspaceId, { category, match, decision: "deny" }) / deletePermissionRule(workspaceId, id)
 listMcpServers() /* → { servers } */ / saveMcpServer(input) / addMcpJson(text) / deleteMcpServer(id) / toggleMcpServer(id, enabled) / refreshMcpServer(id)
 importMcpPreview() / importMcp([{ app, name, as? }]) / workspaceMcp(session) / trustWorkspaceMcp(session, sha256)
@@ -77,7 +77,7 @@ isGitInternal(path) // 任一段为 .git（不分大小写）
   - 含 `;`、`&&`、`||`、`|`、重定向、换行、反引号、`$(` 的命令不匹配前缀允许规则。拒绝规则只按前缀，对每一段都生效。
   - 规则文件不升版本：降级到不认识新形状的旧版时，旧版把整份规则文件判为无法读取（降级为询问）；会话允许项（`workbench.json` 的 `toolAllows`）中不认识的形状被静默丢弃。
   - 文件损坏时 `list` 抛错，Main 把非读取的放行降级为询问，不能当作没有拒绝规则。
-- 审批卡：所有审批都提供「仅这一次 / 本会话内 / 始终」，记住方式由 `rememberedRule(request, workspace, prefixLength)` 决定：简单命令按卡片选的前缀（`prefix`），复合命令按完整命令（`command`），工作区外的读写按第一个工作区外路径（`path`），工作区内写入按 `workspace`，MCP 按服务与工具（`tool`）。界面无法传入词数以外的规则内容。允许规则只能来自审批卡，规则页只添加拒绝规则（显示「完整命令」时只显示首行，悬停看全文），且只列出已登记（收到过消息）的工作区。
+- 审批卡：审批提供「仅这一次 / 本会话内 / 始终」（记不成规则的，如前缀里有超过 200 字的词，只给「仅这一次」），记住方式由 `rememberedRule(request, workspace, prefixLength)` 决定：简单命令按卡片选的前缀（`prefix`），复合命令按完整命令（`command`），工作区外的读写按第一个工作区外路径（`path`），工作区内写入按 `workspace`，MCP 按服务与工具（`tool`）。界面无法传入词数以外的规则内容。允许规则只能来自审批卡，规则页只添加拒绝规则（显示「完整命令」时只显示首行，悬停看全文），且只列出已登记（收到过消息）的工作区。
 - 运行中切换权限：`set-write-mode` 不再因 `sessionBusy` / `subagentsBusy` 拒绝。每次工具调用都按父会话当时的 `writeMode` 裁决，所以改动从下一个操作起生效，运行中的命令不中断。保存成功后 `reconsiderApprovals(owner)` 对 `prompt.session === owner.id` 的每个等待项重跑 `permissionDecision`，结果不是 `ask` 就以该结果结束等待（完全访问放行、只读返回 `read`、命中拒绝规则 `deny`），裁决出错按继续等待处理。渲染层切到「完全访问」先在菜单内确认；`state().writeModeBusy` 仍保留，供「重新回答」说明禁用原因。
 - MCP 在 Main 中运行：
   - 全局服务保存在 `mcp-servers.json`，`secret`（环境变量、请求头、clientSecret）与 `oauth` 用 `safeStorage` 加密，加密不可用时拒绝保存。

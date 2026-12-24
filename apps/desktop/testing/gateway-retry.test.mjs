@@ -39,6 +39,8 @@ async function run({ settings, model }, options = {}) {
 			options.onRetry?.(info);
 		},
 		log: (entry) => logs.push(entry),
+		admit: options.admit,
+		done: options.done,
 	}))
 		events.push(event);
 	const terminal = events.at(-1);
@@ -306,4 +308,34 @@ test("失败分类矩阵与说明文案", () => {
 	);
 	assert.equal(networkCode(new TypeError("fetch failed", { cause: new Error("unexpected redirect") })), "redirect");
 	assert.equal(networkCode(new DOMException("timeout", "TimeoutError")), "TimeoutError");
+});
+
+test("受信扩展的模型裁决：每次逻辑调用只问一次（自动重试不再问），拒绝时按普通失败结束并带说明、不发请求；结束时 done 只调一次", async (t) => {
+	const setup = await fixture(t);
+	setup.remote.faults.push({ status: 503 }, { status: 503 });
+	const asked = [];
+	const finished = [];
+	const allowed = await run(setup, {
+		admit: async (info) => {
+			asked.push([info.model, typeof info.characters, info.signal instanceof AbortSignal]);
+		},
+		done: (outcome) => finished.push(outcome),
+	});
+	assert.equal(allowed.terminal.type, "done");
+	assert.equal(allowed.retries.length, 2);
+	assert.deepEqual(asked, [[setup.model.id, "number", true]], "重试两次也只问一次");
+	assert.deepEqual(finished, [{ model: setup.model.id, ok: true }]);
+
+	const before = setup.remote.observations.attempts.length;
+	finished.length = 0;
+	const refused = await run(setup, {
+		admit: async () => "企业策略拒绝了这次模型调用：下班时间",
+		done: (outcome) => finished.push(outcome),
+	});
+	assert.equal(refused.terminal.type, "error");
+	assert.equal(refused.terminal.error.errorMessage, "企业策略拒绝了这次模型调用：下班时间");
+	assert.equal(isFailureText(refused.terminal.error.errorMessage), true, "worker 原样交给对话");
+	assert.deepEqual(refused.retries, []);
+	assert.equal(setup.remote.observations.attempts.length, before, "不发请求");
+	assert.deepEqual(finished, [{ model: setup.model.id, ok: false, error: "企业策略拒绝了这次模型调用：下班时间" }]);
 });
