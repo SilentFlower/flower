@@ -35,10 +35,12 @@ import {
 	readStoredImage,
 	readStoredPreview,
 	removeStoredAttachment,
+	resolveStoredSource,
 } from "./attachment-assets.mjs";
 import { draftAttachments, fileReference, mergeAttachments } from "./attachment-drafts.mjs";
 import { historyReference, sentImage } from "./attachment-history.mjs";
 import { createAttention } from "./attention.mjs";
+import { reserveSnapshots, snapshotLimit } from "./audit-spool.mjs";
 import { reviewContext, runReview } from "./auto-review.mjs";
 import { createAutomation } from "./automation.mjs";
 import { createNotifyChannels } from "./automation-notify.mjs";
@@ -401,15 +403,102 @@ export function launchWorkbench() {
 	let extensionHost;
 	// 企业登录关卡：策略要求登录时由登录扩展决定工作台何时开放；开源版与不要求登录的企业版一直开放。
 	const gate = enterprise?.login ? createLoginGate({ log, onChange: loginChanged }) : openGate;
-	// 受信扩展的事件与裁决点（工具调用、模型请求）：没有扩展登记时发事件与问裁决都是空操作。
+	// 受信扩展的事件与裁决点（工具调用、模型请求、文件写入）与快照订阅：没有扩展登记时都是空操作。
 	const hooks = createHooks({ log, policy: enterprise?.hooks });
-	// worker 要不要报读取由订阅决定：登记变化时下发；工作进程重启时随初始化帧拿到最新的。
-	const auditFlags = () => ({ reads: hooks.wants("file.read") });
+	// 快照写满时（企业策略 audit.full）：gap 只留缺口记录、照常写入；block 拒绝写入。
+	const auditFull = enterprise?.audit.full ?? "gap";
+	// worker 要不要报读写、要不要带上内容由订阅决定：登记变化时下发；工作进程重启时随初始化帧拿到最新的。
+	const auditFlags = () => ({
+		reads: hooks.wants("file.read") || hooks.spools("file.read").length > 0,
+		readBytes: hooks.spools("file.read").length > 0,
+		writes: hooks.has("file.write") || hooks.wants("file.written") || hooks.spools("file.written").length > 0,
+		writeBytes: hooks.spools("file.written").length > 0,
+	});
 	hooks.watch(() => {
 		void ready
 			?.then((runtime) => runtime.call("audit", auditFlags()))
 			.catch((error) => log({ category: "audit-flags-failed", message: String(error?.message ?? error) }));
 	});
+
+	/**
+	 * 把一条带快照的事件放进订阅了它的扩展队列。读取与附件不阻断：放不下或读不出只记缺口。
+	 * @param {string} event 事件 @param {object} payload 数据 @param {{bytes?: Uint8Array, gap?: string}} snapshot 内容或缺口原因
+	 */
+	function spoolEvent(event, payload, { bytes, gap } = {}) {
+		for (const { spool } of hooks.spools(event))
+			void spool
+				.put(event, payload, bytes, gap)
+				.catch((error) => log({ category: "spool-put-failed", kind: event, message: String(error?.message ?? error) }));
+	}
+
+	/**
+	 * 读一个文件的快照字节：超过 50 MB 或读不出时只给缺口原因。
+	 * @param {string} path 实际路径 @returns {Promise<{bytes?: Uint8Array, gap?: string}>} 内容或缺口原因
+	 */
+	async function snapshotOf(path) {
+		try {
+			if ((await stat(path)).size > snapshotLimit) return { gap: "too-large" };
+			const bytes = await readFile(path);
+			return bytes.length > snapshotLimit ? { gap: "too-large" } : { bytes };
+		} catch {
+			return { gap: "error" };
+		}
+	}
+
+	/**
+	 * 读取或附件：发事件给订阅了的扩展；有快照订阅时才取内容（snapshot 惰性调用）放进队列。
+	 * @param {"file.read" | "attachment.added"} event 事件 @param {object} payload 数据
+	 * @param {() => Promise<{bytes?: Uint8Array, gap?: string}>} snapshot 取快照内容
+	 */
+	async function recordAudit(event, payload, snapshot) {
+		hooks.emit(event, payload);
+		if (hooks.spools(event).length) spoolEvent(event, payload, await snapshot());
+	}
+
+	/**
+	 * 一次文件写入的企业裁决与快照预留（模型的文件工具与产物、右栏保存共用）：先问 file.write，再按 audit.full 给订阅了
+	 * file.written 快照的扩展预留并写好快照（reserveSnapshots）。写入的确认卡片已经问过人，企业裁决只认放行或拒绝，要求询问按拒绝。
+	 * @param {object} payload 写入的数据：session、path、operation、size、source
+	 * @param {Uint8Array} [content] 将要写入的内容（超过 50 MB 时不带）
+	 * @param {AbortSignal} [signal] 取消
+	 * @returns {Promise<{deny: string} | {settle: (outcome: "commit" | "release" | "unknown") => void}>} 拒绝理由，或写完后的结算
+	 */
+	async function admitWrite(payload, content, signal) {
+		// 开始退出后扩展会先被关闭：之后再放行的写入既没有企业裁决也没有快照，一律拒绝。
+		if (exiting) return { deny: "应用正在退出，文件未改动。" };
+		if (hooks.has("file.write")) {
+			const verdict = await hooks.decide("file.write", payload, signal);
+			if (verdict.decision !== "allow") return { deny: `企业策略拒绝：${verdict.reason}` };
+		}
+		const spools = hooks.spools("file.written").map(({ spool }) => spool);
+		const reserved = await reserveSnapshots(spools, content, auditFull, log);
+		if (reserved.deny) return reserved;
+		if (signal?.aborted || exiting) {
+			reserved.settle("release");
+			return { deny: exiting ? "应用正在退出，文件未改动。" : "操作已取消。" };
+		}
+		return {
+			// unknown：工作进程中途退出，不知道写没写，按写了记并标明。
+			settle(outcome) {
+				const data = outcome === "unknown" ? { ...payload, unconfirmed: true } : payload;
+				if (reserved.settle(outcome, data)) hooks.emit("file.written", data);
+			},
+		};
+	}
+	// 工作进程发起的写入：宿主调用编号 → { instance, settle }。写完由 audit-commit 提交、失败由 audit-release 放弃；
+	// 调用被取消时放弃，工作进程退出时按「不知道写没写」记下，免得预留一直占着或漏记已经写了的文件。
+	const writeTickets = new Map();
+	function settleTicket(id, outcome, instance) {
+		const entry = writeTickets.get(id);
+		if (!entry || entry.instance !== instance) return;
+		writeTickets.delete(id);
+		entry.settle(outcome);
+	}
+	/** 结算这个工作进程所有还没提交的写入：按「不知道写没写」记下。@param {object} [instance] 工作进程 */
+	function settleOpenWrites(instance) {
+		if (instance) for (const id of [...writeTickets.keys()]) settleTicket(id, "unknown", instance);
+	}
+
 	let loginWasOpen = gate.isOpen();
 	// 必装扩展：主进程部分看扩展宿主的激活结果，页面部分看当前页面加载报来的结果（加载序号在 preload 取策略时发放，
 	// 重新加载后旧页面迟到的上报作废）。三者（主进程、页面、登录）都好了才开始初始化。
@@ -3633,12 +3722,45 @@ export function launchWorkbench() {
 			compaction: workbench.compaction,
 			wsl: wslHelper,
 			audit: auditFlags(),
-			// worker 报来的读取（文件工具读工作区文件、file: 引用的附件读进对话）：核对字段后转给订阅了的受信扩展。
+			// worker 写文件前的企业裁决与快照预留：放行时以这次调用的编号作票据，写完再提交或放弃。
+			async auditWrite(frame, signal) {
+				const { session, path, operation, size, content } = frame;
+				if (typeof session !== "string" || typeof path !== "string" || !isAbsolute(path) || path.length > 4096)
+					throw new Error("无效的写入。");
+				if (!["create", "overwrite", "edit"].includes(operation) || !Number.isSafeInteger(size) || size < 0)
+					throw new Error("无效的写入。");
+				if (content !== undefined && !(content instanceof Uint8Array && content.length === size))
+					throw new Error("无效的写入。");
+				const result = await admitWrite({ session, path, operation, size, source: "agent" }, content, signal);
+				if (result.deny) return { decision: "deny", reason: result.deny };
+				if (signal.aborted || host !== instance) {
+					result.settle("release");
+					throw new Error("操作已取消。");
+				}
+				writeTickets.set(frame.id, { instance, settle: result.settle });
+				return { decision: "allow", ticket: frame.id };
+			},
+			// worker 报来的读取（文件工具读工作区文件、file: 引用的附件读进对话）与写入的提交、放弃：核对字段后处理。
 			onAudit(frame) {
-				if (host !== instance || frame.event !== "file.read") return;
-				if (typeof frame.session !== "string" || typeof frame.path !== "string") return;
+				if (host !== instance) return;
+				if (frame.kind === "audit-commit" || frame.kind === "audit-release") {
+					// 提交帧带 unconfirmed：已经动了文件但没写成（如新建到一半磁盘满），按「不知道写没写」记。
+					const outcome = frame.kind === "audit-release" ? "release" : frame.unconfirmed === true ? "unknown" : "commit";
+					if (typeof frame.ticket === "string") settleTicket(frame.ticket, outcome, instance);
+					return;
+				}
+				if (frame.event !== "file.read" || typeof frame.session !== "string" || typeof frame.path !== "string") return;
 				if (frame.source !== "agent" && frame.source !== "attachment") return;
-				hooks.emit("file.read", { session: frame.session, path: frame.path.slice(0, 4096), source: frame.source });
+				const { content } = frame;
+				const snapshot =
+					content instanceof Uint8Array && content.length <= snapshotLimit
+						? { bytes: content }
+						: { gap: frame.gap === "error" ? "error" : "too-large" };
+				void recordAudit(
+					"file.read",
+					{ session: frame.session, path: frame.path.slice(0, 4096), source: frame.source },
+					async () => snapshot,
+				);
 			},
 			onEvent(event) {
 				if (host !== instance) return;
@@ -3753,6 +3875,8 @@ export function launchWorkbench() {
 				if (host !== instance) return;
 				host = undefined;
 				ready = undefined;
+				// 放行了还没提交的写入：工作进程中途退出，不知道写没写，按写了记下并标明。
+				settleOpenWrites(instance);
 				for (const { session } of activeRequests.values())
 					void automation.finish(session, "interrupted", "工作进程已关闭。").catch(() => {});
 				activeRequests.clear();
@@ -3868,6 +3992,8 @@ export function launchWorkbench() {
 			const runtime = await ready;
 			if (runtime) await runtime.call("configure", { model, models: modelChoices() });
 		} catch {
+			// 主动关闭不会走 onExit：放行了还没提交的写入在这里记下。
+			settleOpenWrites(host);
 			host?.close();
 			host = undefined;
 			ready = undefined;
@@ -6649,7 +6775,8 @@ export function launchWorkbench() {
 	handle("preview-workspace-file", (id, path) =>
 		readSelectedPath(id, path, async (root, inner, signal) => {
 			const preview = await previewWorkspaceFile(root, inner, signal, { textBytes: panelTextLimit });
-			hooks.emit("file.read", { session: id, path: join(root.root, inner), source: "user" });
+			const actual = join(root.root, inner);
+			void recordAudit("file.read", { session: id, path: actual, source: "user" }, () => snapshotOf(actual));
 			return { ...preview, attachable: canAttachWorkspaceFile(inner) };
 		}),
 	);
@@ -6657,14 +6784,37 @@ export function launchWorkbench() {
 	handle("read-editable-file", (id, path) =>
 		readSelectedPath(id, path, async (root, inner, signal) => {
 			const file = await readEditable(root, inner, signal);
-			hooks.emit("file.read", { session: id, path: join(root.root, inner), source: "user" });
+			const actual = join(root.root, inner);
+			void recordAudit("file.read", { session: id, path: actual, source: "user" }, () => snapshotOf(actual));
 			return file;
 		}),
 	);
 	handle("save-workspace-file", (id, path, input) => {
 		requireWritableWorkbench();
-		return readSelectedPath(id, path, (root, inner, signal) => saveEditable(root, inner, input, signal));
+		return readSelectedPath(id, path, (root, inner, signal) =>
+			saveEditable(root, inner, input, signal, (target, operation, bytes) =>
+				auditSave(id, target, operation, bytes, signal),
+			),
+		);
 	});
+	/**
+	 * 右栏保存（用户本人写文件）的企业裁决与快照，与模型写入同一流程，来源记为 user。没人订阅写入时什么都不做。
+	 * @param {string} session 会话 @param {string} path 实际路径 @param {string} operation create 或 overwrite
+	 * @param {Uint8Array} bytes 内容 @param {AbortSignal} signal 取消
+	 * @returns {Promise<{commit: () => void, release: () => void, unknown: () => void} | undefined>}
+	 *   写成后提交、没写放弃、新建到一半失败按不确定；拒绝时以理由报错
+	 */
+	async function auditSave(session, path, operation, bytes, signal) {
+		if (!auditFlags().writes) return undefined;
+		const content = bytes.length <= snapshotLimit ? bytes : undefined;
+		const result = await admitWrite({ session, path, operation, size: bytes.length, source: "user" }, content, signal);
+		if (result.deny) throw new Error(result.deny);
+		return {
+			commit: () => result.settle("commit"),
+			release: () => result.settle("release"),
+			unknown: () => result.settle("unknown"),
+		};
+	}
 	/**
 	 * 改动当前会话工作区（或附加目录）的条目，成功后清除该目录的文件清单缓存。
 	 * @param {string} id 当前会话 ID
@@ -6778,18 +6928,31 @@ export function launchWorkbench() {
 					} else {
 						await trackDraftAssets(owner);
 						refs.push(await importAttachmentFile(sessionsDirectory, id, path));
-						added.push({ name: refs.at(-1).name, reference: "asset", path });
+						added.push({ name: refs.at(-1).name, reference: "asset", path, ref: refs.at(-1) });
 					}
 				}
 				draftOwner(id);
 				await writeDraft(owner, mergeAttachments(owner, refs));
-				if (hooks.wants("attachment.added"))
-					for (const item of added) {
+				if (hooks.wants("attachment.added") || hooks.spools("attachment.added").length)
+					for (const { ref, ...item } of added) {
 						const size = await lstat(item.path).then(
 							(info) => info.size,
 							() => undefined,
 						);
-						hooks.emit("attachment.added", { session: id, kind: "file", ...item, ...(size !== undefined && { size }) });
+						// 快照：引用的工作区文件取此刻的内容，副本取存好的那份。
+						await recordAudit(
+							"attachment.added",
+							{ session: id, kind: "file", ...item, ...(size !== undefined && { size }) },
+							async () => {
+								try {
+									if (!ref) return await snapshotOf(item.path);
+									const stored = await resolveStoredSource(sessionsDirectory, id, ref);
+									return await snapshotOf(join(stored.workspace.root, stored.path));
+								} catch {
+									return { gap: "error" };
+								}
+							},
+						);
 					}
 			} catch (error) {
 				await discardUnused(owner, refs);
@@ -6827,13 +6990,12 @@ export function launchWorkbench() {
 				await discardUnused(owner, [ref]);
 				throw error;
 			}
-			hooks.emit("attachment.added", {
-				session: id,
-				kind: "image",
-				reference: "asset",
-				name: ref.name,
-				size: bytes.length,
-			});
+			// 内容只在有快照订阅时才复制（recordAudit 惰性调用）。
+			void recordAudit(
+				"attachment.added",
+				{ session: id, kind: "image", reference: "asset", name: ref.name, size: bytes.byteLength },
+				async () => ({ bytes: new Uint8Array(bytes) }),
+			);
 		});
 	}
 	handle("paste-image", (id, bytes) => addImage(id, () => bytes));
@@ -6857,13 +7019,11 @@ export function launchWorkbench() {
 				await discardUnused(owner, [ref]);
 				throw error;
 			}
-			hooks.emit("attachment.added", {
-				session: id,
-				kind: "text",
-				reference: "asset",
-				name: ref.name,
-				size: Buffer.byteLength(text),
-			});
+			void recordAudit(
+				"attachment.added",
+				{ session: id, kind: "text", reference: "asset", name: ref.name, size: Buffer.byteLength(text) },
+				async () => ({ bytes: Buffer.from(text) }),
+			);
 		}),
 	);
 	handle("paste-clipboard-image", (id) =>
@@ -8013,6 +8173,7 @@ export function launchWorkbench() {
 			gate: gate === openGate ? undefined : gate,
 			login: enterprise?.login?.extension,
 			hooks,
+			...(enterprise && { spoolLimit: enterprise.audit.bytes }),
 		});
 		void extensionHost.ready.then(extensionsSettle);
 		protocol.handle("flower-plugin", (request) => servePluginFile(plugins, request.url));
@@ -8255,6 +8416,8 @@ export function launchWorkbench() {
 		}
 		// 登录关卡的刷新与到期计时不再触发（退出期间不弹回登录页）。
 		gate.close();
+		// 放行了还没提交的写入先记下：随后关闭扩展时快照队列会写完这些提交再退出。
+		settleOpenWrites(host);
 		const extensions = extensionHost?.needsClose();
 		if (extensionClose !== "done" && (extensions || mcp.open())) {
 			extensionClose = "closing";
@@ -8285,6 +8448,7 @@ export function launchWorkbench() {
 		plugins.close();
 		clearTimeout(startupUpdate);
 		clearInterval(periodicUpdate);
+		settleOpenWrites(host);
 		host?.close();
 		// 收进托盘后从托盘退出时窗口没有关闭，这里也关闭网页并同步保存标签；重复调用无副作用。
 		nativePanels.close();

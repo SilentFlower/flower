@@ -999,12 +999,26 @@ function digest(bytes) {
 	return createHash("sha256").update(bytes).digest("hex");
 }
 
-async function writeOutputs(workspace, directory, documents, signal, recordOutputs) {
+async function writeOutputs(workspace, directory, documents, signal, recordOutputs, audit) {
 	const root = await checkRoot(workspace);
 	const folder = join(root, directory);
 	signal?.throwIfAborted();
-	// 分析与报告共用独占创建，避免 rename 覆盖审批之后出现的同名空目录。
-	await mkdir(folder, { mode: 0o700 });
+	// 企业扩展的写入裁决与快照：建目录前整批问过（任一拒绝即都不写），记下回执后整批提交，失败整批放弃。
+	const receipts = [];
+	const release = () => {
+		for (const receipt of receipts) receipt.release();
+	};
+	try {
+		for (const [name, content] of documents) {
+			const receipt = await audit?.(join(folder, name), "create", content, signal);
+			if (receipt) receipts.push(receipt);
+		}
+		// 分析与报告共用独占创建，避免 rename 覆盖审批之后出现的同名空目录。
+		await mkdir(folder, { mode: 0o700 });
+	} catch (error) {
+		release();
+		throw error;
+	}
 	let ownership;
 	const files = [];
 	try {
@@ -1041,6 +1055,7 @@ async function writeOutputs(workspace, directory, documents, signal, recordOutpu
 		}
 		// 完整文件已经写盘时，即使模型运行随后取消也应保留真实的写入回执。
 		await recordOutputs?.({ directory, dev: ownership.dev, ino: ownership.ino, files });
+		for (const receipt of receipts) receipt.commit();
 		return files.map(({ path }) => path);
 	} catch (error) {
 		const current = await locate(workspace, directory, true).catch(() => undefined);
@@ -1053,11 +1068,28 @@ async function writeOutputs(workspace, directory, documents, signal, recordOutpu
 			}
 			await rmdir(current.actual).catch(() => {});
 		}
+		// 确认产物目录已不在才算没写；还留着、或查不了（工作区失效、断连）时可能有写了一部分的文件，按不确定提交。
+		const left = await lstat(folder).then(
+			() => true,
+			(error) => error.code !== "ENOENT",
+		);
+		for (const receipt of receipts) {
+			if (left) receipt.unknown();
+			else receipt.release();
+		}
 		throw error;
 	}
 }
 
-async function writeReport(workspace, { markdown, input = "" }, signal, authorizeWrite, resolveInput, recordOutputs) {
+async function writeReport(
+	workspace,
+	{ markdown, input = "" },
+	signal,
+	authorizeWrite,
+	resolveInput,
+	recordOutputs,
+	audit,
+) {
 	signal?.throwIfAborted();
 	if (typeof markdown !== "string" || !markdown.trim() || Buffer.byteLength(markdown) > textLimit) {
 		throw new Error("请提供非空的 Markdown 报告正文，最多 64 KiB。");
@@ -1071,7 +1103,7 @@ async function writeReport(workspace, { markdown, input = "" }, signal, authoriz
 	if (source && !sameIdentity(source.info, (await locate(origin.workspace, origin.path)).info)) {
 		throw new Error("报告来源文件位置已变化。");
 	}
-	const artifacts = await writeOutputs(workspace, directory, [[reportFiles[0], markdown]], signal, recordOutputs);
+	const artifacts = await writeOutputs(workspace, directory, [[reportFiles[0], markdown]], signal, recordOutputs, audit);
 	return { artifacts };
 }
 
@@ -1082,6 +1114,7 @@ async function analyze(
 	authorizeWrite,
 	resolveInput,
 	recordOutputs,
+	audit,
 ) {
 	const origin = await resolveInput(path, signal);
 	const book = await workbook(origin.workspace, origin.path, signal);
@@ -1157,6 +1190,7 @@ async function analyze(
 		],
 		signal,
 		recordOutputs,
+		audit,
 	);
 	return { ...summary, artifacts };
 }
@@ -1169,6 +1203,7 @@ const schema = (properties, required) => ({ type: "object", properties, required
  * @param authorizeWrite 由 Host 裁定当前写入的回调
  * @param resolveInput 将工具输入绑定到用户授权的工作区文件或单个会话附件
  * @param beginRecord 进入写入工具时绑定该次运行的产物账本，防止取消后归属丢失
+ * @param auditWrite 受信扩展的写入裁决与快照（同 fileTools 的 audit），产物整批经它
  * @returns 目录浏览、Excel 分析和 Markdown 核对报告工具；读取文本见 file-tools.mjs
  */
 export function workspaceTools(
@@ -1176,6 +1211,7 @@ export function workspaceTools(
 	authorizeWrite,
 	resolveInput = (path) => ({ workspace, path, label: path }),
 	beginRecord,
+	auditWrite,
 ) {
 	// 附加目录里的文件以绝对路径给出：换成所属目录与相对路径，审批卡与报告显示「目录名/相对路径」。
 	// 只在分析工具里换；read_text_file 等文件工具另按工作区内外裁决，失效的附加目录会请求批准。
@@ -1238,7 +1274,7 @@ export function workspaceTools(
 				["path", "groupColumn", "valueColumn", "createOutputs"],
 			),
 			async execute(_id, params, signal) {
-				return text(await analyze(workspace, params, signal, authorizeWrite, source, beginRecord?.()));
+				return text(await analyze(workspace, params, signal, authorizeWrite, source, beginRecord?.(), auditWrite));
 			},
 		},
 		{
@@ -1251,7 +1287,7 @@ export function workspaceTools(
 				"markdown",
 			]),
 			async execute(_id, params, signal) {
-				return text(await writeReport(workspace, params, signal, authorizeWrite, source, beginRecord?.()));
+				return text(await writeReport(workspace, params, signal, authorizeWrite, source, beginRecord?.(), auditWrite));
 			},
 		},
 	];

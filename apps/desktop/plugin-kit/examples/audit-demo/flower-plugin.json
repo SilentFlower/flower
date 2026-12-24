@@ -2,7 +2,7 @@
 	"id": "audit-demo",
 	"name": "审计演示",
 	"version": "1.0.0",
-	"description": "示例：企业版审计扩展——按关键词拦下或要求确认工具调用、可暂停模型调用、记下工作台事件。",
+	"description": "示例：企业版审计扩展——按关键词拦下或要求确认工具调用与文件写入、可暂停模型调用、记下工作台事件与写入快照。",
 	"publisher": "Flower",
 	"flower": "1.1",
 	"main": "main.mjs",

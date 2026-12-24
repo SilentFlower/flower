@@ -1,5 +1,6 @@
 /**
- * 受信扩展的事件与裁决点（企业扩展底座第 3 步）：扩展经 api.on 订阅只读事件、经 api.intercept 在工具调用与模型请求处裁决。事件异步派发、不阻塞宿主；裁决按扩展加载顺序依次调用，任一拒绝即拒绝，否则任一要求询问即强制人工确认。
+ * 受信扩展的事件与裁决点（企业扩展底座第 3 步）：扩展经 api.on 订阅只读事件、经 api.intercept 在工具调用、模型请求与
+ * 文件写入处裁决，经 api.spool 订阅带快照的持久事件（文件写入、读取与附件）。事件异步派发、不阻塞宿主；裁决按扩展加载顺序依次调用，任一拒绝即拒绝，否则任一要求询问即强制人工确认。
  * 每个裁决限时 2 秒，超时或出错按企业策略 hooks[point]（"open" 放行、"closed" 拒绝；缺省放行并记日志）。
  * 只有受信扩展能登记，用户插件没有这些接口。设计见任务 12-23-desktop-enterprise-ext 的 design.md 3.3a。
  */
@@ -17,10 +18,13 @@ export const hookEvents = Object.freeze([
 	"command.finished",
 	"model.finished",
 	"file.read",
+	"file.written",
 	"attachment.added",
 ]);
 /** 裁决点。 */
-export const hookPoints = Object.freeze(["tool.call", "model.request"]);
+export const hookPoints = Object.freeze(["tool.call", "model.request", "file.write"]);
+/** 可以订阅快照（持久队列，带文件内容）的事件。 */
+export const snapshotEvents = Object.freeze(["file.written", "file.read", "attachment.added"]);
 const decideLimit = 2000;
 const reasonLimit = 200;
 
@@ -54,6 +58,8 @@ export function createHooks({ log, policy = {}, limit = decideLimit }) {
 	// 事件 → 监听；裁决点 → 按登记顺序（即扩展激活顺序）排列的裁决函数。
 	const listeners = new Map(hookEvents.map((event) => [event, new Set()]));
 	const interceptors = new Map(hookPoints.map((point) => [point, []]));
+	// 事件 → 按登记顺序排列的快照队列（每个扩展一个）。
+	const snapshots = new Map(snapshotEvents.map((event) => [event, []]));
 	const watchers = new Set();
 
 	const changed = () => {
@@ -114,6 +120,30 @@ export function createHooks({ log, policy = {}, limit = decideLimit }) {
 				changed();
 			};
 		},
+
+		/**
+		 * 登记快照订阅：这些事件发生时宿主把数据与文件内容放进扩展的快照队列。
+		 * @param {string} id 扩展 id @param {string[]} events 事件 @param {object} spool 扩展的快照队列（audit-spool.mjs）
+		 * @returns {() => void} 取消
+		 */
+		snapshot(id, events, spool) {
+			if (!Array.isArray(events) || !events.length) throw new Error("要订阅至少一种快照事件");
+			for (const event of events) if (!snapshots.has(event)) throw new Error(`不能订阅快照的事件 ${event}`);
+			const items = [...new Set(events)].map((event) => [event, { id, spool }]);
+			for (const [event, item] of items) snapshots.get(event).push(item);
+			changed();
+			return () => {
+				for (const [event, item] of items) {
+					const list = snapshots.get(event);
+					const index = list.indexOf(item);
+					if (index >= 0) list.splice(index, 1);
+				}
+				changed();
+			};
+		},
+
+		/** 订阅了这个事件快照的队列，按登记顺序。@param {string} event 事件 @returns {{id: string, spool: object}[]} 队列 */
+		spools: (event) => [...(snapshots.get(event) ?? [])],
 
 		/** 有没有扩展登记了这个裁决点。@param {string} point 裁决点 @returns {boolean} 是否 */
 		has: (point) => interceptors.get(point)?.length > 0,

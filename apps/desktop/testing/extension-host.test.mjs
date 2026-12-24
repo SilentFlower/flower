@@ -384,3 +384,44 @@ test("事件与裁决经扩展宿主登记到登记处：认不出的事件与�
 	assert.equal(hooks.wants("turn.started"), false);
 	for (const key of ["guardHeard", "guardUnknown"]) delete globalThis[key];
 });
+
+test("快照队列经扩展宿主订阅：放进队列的条目扩展依次取到、确认；重复订阅与认不出的事件报错；关闭后取不到", async (context) => {
+	const { entries, directory } = await fixture(context, {
+		archive: `
+			export async function activate(api) {
+				try { api.spool.next(); } catch (error) { globalThis.archiveEarly = error.message; }
+				try { await api.spool.subscribe(["turn.started"]); } catch (error) { globalThis.archiveBad = error.message; }
+				await api.spool.subscribe(["file.written", "attachment.added"]);
+				try { await api.spool.subscribe(["file.read"]); } catch (error) { globalThis.archiveTwice = error.message; }
+				api.ipc.handle("take", async () => {
+					const item = await api.spool.next();
+					const bytes = await item.read();
+					await api.spool.ack(item.seq);
+					return { event: item.event, path: item.payload.path, text: new TextDecoder().decode(bytes) };
+				});
+			}`,
+	});
+	const hooks = createHooks({ log() {} });
+	const host = createExtensionHost({ entries, directory, log() {}, fetch, safeStorage, hooks, limit: 5000 });
+	await host.ready;
+	assert.equal(host.failure("archive"), undefined);
+	assert.equal(globalThis.archiveEarly, "还没有订阅快照");
+	assert.equal(globalThis.archiveBad, "不能订阅快照的事件 turn.started");
+	assert.equal(globalThis.archiveTwice, "快照已订阅");
+	const [{ id, spool }] = hooks.spools("file.written");
+	assert.equal(id, "archive");
+	assert.equal(hooks.spools("attachment.added").length, 1);
+	await spool.put("file.written", { path: "/工作区/a.txt" }, new TextEncoder().encode("内容"));
+	assert.deepEqual(await host.handler("archive", "take").fn(), {
+		event: "file.written",
+		path: "/工作区/a.txt",
+		text: "内容",
+	});
+	assert.ok(
+		(await readFile(join(directory, "extensions", "archive", "spool", "spool.json"), "utf8")).includes('"items":[]'),
+	);
+	await host.close();
+	assert.equal(hooks.spools("file.written").length, 0, "关闭后撤下");
+	await assert.rejects(spool.next(), /已关闭/);
+	for (const key of ["archiveEarly", "archiveBad", "archiveTwice"]) delete globalThis[key];
+});

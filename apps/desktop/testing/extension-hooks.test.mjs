@@ -117,3 +117,31 @@ test("事件：没人订阅时不派发；派发在下一轮事件循环里、�
 	assert.deepEqual(changes, [true, true, true, true], "订阅与取消都通知");
 	assert.throws(() => hooks.on("x", "file.deleted", () => {}), /不认识的事件 file.deleted/);
 });
+
+test("快照订阅：按登记顺序列出各扩展的队列，认不出的事件报错，取消后撤下并通知观察者", () => {
+	const hooks = createHooks({ log() {} });
+	let changes = 0;
+	hooks.watch(() => changes++);
+	const first = {};
+	const second = {};
+	const off = hooks.snapshot("a", ["file.written", "file.read", "file.read"], first);
+	hooks.snapshot("b", ["file.written"], second);
+	assert.deepEqual(
+		hooks.spools("file.written").map(({ id, spool }) => [id, spool]),
+		[
+			["a", first],
+			["b", second],
+		],
+	);
+	assert.equal(hooks.spools("file.read").length, 1, "同一事件只登记一次");
+	assert.deepEqual(hooks.spools("attachment.added"), []);
+	assert.throws(() => hooks.snapshot("c", ["turn.started"], {}), /不能订阅快照的事件 turn.started/);
+	assert.throws(() => hooks.snapshot("c", [], {}), /至少一种/);
+	off();
+	assert.deepEqual(hooks.spools("file.read"), []);
+	assert.deepEqual(
+		hooks.spools("file.written").map(({ id }) => id),
+		["b"],
+	);
+	assert.equal(changes, 3);
+});

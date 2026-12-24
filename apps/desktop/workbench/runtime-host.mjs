@@ -10,8 +10,10 @@ const protocol = 1;
 /** 管理本机工作台的专用运行时子进程和模型调用 IPC。
  * @param options Electron 启动器、分区、模型代理、模型库描述 models（[{ serviceId, modelId, model }]，子代理角色按所选模型取用）、个人全局指令、随安装包提供的扩展追加的系统提示 extensionInstructions、插件提供的技能与子代理目录 pluginSources（{ skills, agents }）、自动压缩设置 compaction（{ auto, threshold 百分比 }）、WSL 助手程序 wsl（{ amd64, arm64 }，仅 Windows）和事件回调；onRetry 接收带会话与请求归属的自动重试通知，
  * onUsage 接收每次模型调用的用量（带会话、请求与所属轮次 owner，子代理的 owner 是派出它的父轮次），
- * onLog 接收工作进程退出、失去响应与异常的运行日志条目；audit 为受信扩展要不要 worker 报读取（{ reads }，随初始化下发，
- * 之后经 audit 帧更新），onAudit 接收 worker 报来的审计事件（单向帧 audit-event，不回复）；webCall 处理读网页与联网搜索（帧的 op 区分操作）；
+ * onLog 接收工作进程退出、失去响应与异常的运行日志条目；audit 为受信扩展要不要 worker 报读写、带不带内容
+ * （{ reads, readBytes, writes, writeBytes }，随初始化下发，之后经 audit 帧更新），onAudit 接收 worker 报来的审计单向帧
+ * （audit-event 读取、audit-commit / audit-release 写入的提交与放弃；调用被取消时也以 audit-release 告知），
+ * auditWrite 处理写文件前的企业裁决与快照预留（宿主调用 audit-write）；webCall 处理读网页与联网搜索（帧的 op 区分操作）；
  * goalCall 处理目标模式的清单与结束标记；memory 为记忆视图（开关、个人资料与偏好），memoryCall 处理 memory 工具的写入、搜索与读取；
  * delegateCall 处理「交给伙伴」：建立或续用往来记录、提交并等对方做完
  * @returns 启动、请求与关闭操作
@@ -27,8 +29,9 @@ export function createRuntimeHost({
 	memory = { enabled: false },
 	compaction,
 	wsl,
-	audit = { reads: false },
+	audit = { reads: false, readBytes: false, writes: false, writeBytes: false },
 	onAudit,
+	auditWrite,
 	onEvent,
 	onReasoning,
 	onRetry,
@@ -249,6 +252,8 @@ export function createRuntimeHost({
 				onEvent(frame.event);
 				break;
 			case "audit-event":
+			case "audit-commit":
+			case "audit-release":
 				onAudit?.(frame);
 				break;
 			case "reasoning":
@@ -313,8 +318,13 @@ export function createRuntimeHost({
 			case "shell-job":
 				if (typeof frame.id === "string") void hostRequest(frame, "shell-job-result", shellJob);
 				break;
+			case "audit-write":
+				if (typeof frame.id === "string") void hostRequest(frame, "audit-write-result", auditWrite);
+				break;
 			case "cancel-host-call":
 				hostCalls.get(frame.id)?.abort();
+				// 写入放行后才取消的：票据还在 Main，按放弃结算。
+				if (typeof frame.id === "string") onAudit?.({ kind: "audit-release", ticket: frame.id });
 				break;
 		}
 	});

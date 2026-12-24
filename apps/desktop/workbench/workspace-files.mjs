@@ -94,9 +94,11 @@ export async function readEditable(workspace, path, signal) {
  * @param {string} path 工作区相对路径
  * @param {{text: string, hash: string, bom: string, force?: boolean}} input 新内容、打开时的摘要与编码；force 为覆盖
  * @param {AbortSignal} [signal] 取消信号
+ * @param {(path: string, operation: string, bytes: Uint8Array) => Promise<{commit: () => void, release: () => void, unknown: () => void} | undefined>} [audit]
+ *   受信扩展的写入裁决与快照（Main 的 auditSave）
  * @returns {Promise<{hash: string} | {conflict: "changed" | "missing"}>} 新摘要，或冲突原因
  */
-export async function saveEditable(workspace, path, input, signal) {
+export async function saveEditable(workspace, path, input, signal, audit) {
 	const { text, hash, bom, force = false } = input ?? {};
 	if (typeof text !== "string" || typeof hash !== "string" || !["", "utf8", "utf16le"].includes(bom))
 		throw new Error("保存内容无效。");
@@ -113,8 +115,36 @@ export async function saveEditable(workspace, path, input, signal) {
 			return { conflict: "changed" };
 	}
 	signal?.throwIfAborted();
-	if (found) await replaceContent(target, bytes, found.info.mode);
-	else await writeFile(target, bytes, { flag: "wx", flush: true });
+	// 受信扩展的写入裁决与快照：拒绝时抛出理由、文件不动；写成提交，没写放弃。
+	const receipt = await audit?.(target, found ? "overwrite" : "create", bytes);
+	try {
+		// 等裁决的这段时间文件可能被别处改动：按打开时的摘要再核对一次，冲突时不写，交给用户选择覆盖。
+		if (receipt && !force) {
+			const latest = await writableTarget(target);
+			const conflict = !latest
+				? "missing"
+				: latest.info.size > editLimit || digest(await readChecked(latest.actual, latest.info, editLimit, signal)) !== hash
+					? "changed"
+					: undefined;
+			if (conflict) {
+				receipt.release();
+				return { conflict };
+			}
+		}
+	} catch (error) {
+		receipt?.release();
+		throw error;
+	}
+	try {
+		if (found) await replaceContent(target, bytes, found.info.mode);
+		else await writeFile(target, bytes, { flag: "wx", flush: true });
+	} catch (error) {
+		// 覆盖失败时原文件不动；新建到一半失败时文件可能已经生成，按不确定提交。
+		if (!found && error.code !== "EEXIST") receipt?.unknown();
+		else receipt?.release();
+		throw error;
+	}
+	receipt?.commit();
 	return { hash: digest(bytes) };
 }
 

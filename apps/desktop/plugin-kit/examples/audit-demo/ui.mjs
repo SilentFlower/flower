@@ -24,6 +24,7 @@ export function activate(ctx) {
 			block.setAttribute("aria-label", "暂停模型调用");
 			const status = feedback();
 			const list = element("ol", "audit-demo-events");
+			const saved = element("ol", "audit-demo-snapshots");
 			const split = (text) => text.split(/[、,，\s]+/).filter(Boolean);
 			const show = async () => {
 				try {
@@ -31,6 +32,15 @@ export function activate(ctx) {
 					ask.value = rules.ask.join("、");
 					deny.value = rules.deny.join("、");
 					block.checked = rules.blockModels;
+					const kept = await ctx.invoke("snapshots");
+					saved.replaceChildren(
+						...kept
+							.slice(-10)
+							.reverse()
+							.map(({ seq, path, size, gap }) =>
+								element("li", "", `#${seq} ${path} ${gap ? `（缺口：${gap}）` : `${size} 字节`}`),
+							),
+					);
 					const recent = await ctx.invoke("events");
 					list.replaceChildren(
 						...recent
@@ -63,7 +73,7 @@ export function activate(ctx) {
 			const rules = group("规则");
 			rules.rows.append(
 				row("要人工确认", "命令、文件、网址或 MCP 调用里出现时弹确认卡", ask),
-				row("直接拒绝", "出现时拒绝并把理由交给模型", deny),
+				row("直接拒绝", "命令、文件、网址或 MCP 调用里出现时拒绝并把理由交给模型；文件路径里出现时不许写入", deny),
 				row("暂停模型调用", "对话、标题、记忆整理等全部模型调用按失败结束", block),
 				row("", "", save),
 			);
@@ -72,9 +82,12 @@ export function activate(ctx) {
 				button("刷新", () => void show()),
 			);
 			recent.rows.append(list);
+			const snapshots = group("写入快照");
+			snapshots.rows.append(saved);
 			pane.append(
-				heading("审计演示", "示范企业扩展的工具调用与模型调用裁决、工作台事件订阅。"),
+				heading("审计演示", "示范企业扩展的工具调用、模型调用与文件写入裁决，工作台事件与写入快照的订阅。"),
 				rules.node,
+				snapshots.node,
 				recent.node,
 				status.node,
 			);

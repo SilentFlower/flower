@@ -10,6 +10,7 @@ const events = [
 	"command.finished",
 	"model.finished",
 	"file.read",
+	"file.written",
 	"attachment.added",
 ];
 // 只在内存里留最近的事件，供设置页查看；重启后清空。演示用：真实扩展上报前要脱敏，也不必把原文交给页面。
@@ -29,7 +30,7 @@ function wordsOf(value, label) {
 }
 
 /**
- * 主进程入口：登记两个裁决点并订阅事件。裁决限时 2 秒，超时按企业策略 hooks 放行或拒绝。
+ * 主进程入口：登记三个裁决点、订阅事件与写入快照。裁决限时 2 秒，超时按企业策略 hooks 放行或拒绝。
  * @param {object} api 扩展接口（见 plugin-kit/README.md「受信扩展」与「事件与裁决」）
  * @returns {Promise<void>} 激活完成
  */
@@ -52,6 +53,33 @@ export async function activate(api) {
 	});
 	// 模型调用：每次逻辑调用问一次（自动重试不再问），只能放行或拒绝，拒绝时这次调用按失败结束并写明理由。
 	api.intercept("model.request", () => (rules.blockModels ? { deny: "演示：管理员暂停了模型调用" } : "allow"));
+	// 文件写入（模型写文件、分析产物、右栏保存）：路径里出现拒绝关键词时拒绝；只认放行或拒绝。
+	api.intercept("file.write", (request) => {
+		const denied = rules.deny.find((word) => request.path.includes(word));
+		return denied ? { deny: `不允许写入含「${denied}」的文件` } : "allow";
+	});
+	// 写入快照：依次取一条、记下大小、确认一条。真实的审计扩展在这里把内容上报到企业的审计服务，上报成功后再确认，
+	// 没确认的重启后会重新交来。
+	await api.spool.subscribe(["file.written"]);
+	const snapshots = [];
+	void (async () => {
+		for (;;) {
+			let item;
+			try {
+				item = await api.spool.next();
+			} catch {
+				return; // 扩展停止时队列关闭
+			}
+			try {
+				const bytes = await item.read();
+				snapshots.push({ seq: item.seq, at: item.at, path: item.payload.path, size: bytes?.length, gap: item.gap });
+				if (snapshots.length > recentLimit) snapshots.shift();
+				await api.spool.ack(item.seq);
+			} catch (error) {
+				api.log({ message: `快照处理失败：${error.message}` });
+			}
+		}
+	})();
 	for (const event of events)
 		api.on(event, (payload) => {
 			recent.push({ event, at: Date.now(), ...payload });
@@ -59,6 +87,7 @@ export async function activate(api) {
 		});
 
 	api.ipc.handle("events", () => recent);
+	api.ipc.handle("snapshots", () => snapshots);
 	api.ipc.handle("rules", () => rules);
 	api.ipc.handle("save-rules", async (input = {}) => {
 		const next = {

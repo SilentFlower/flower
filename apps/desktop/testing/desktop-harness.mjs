@@ -304,7 +304,11 @@ export async function launchDesktop(root, { version = "test", safeStorage = {} }
 		},
 		utilityProcess: {
 			fork(entry) {
-				const child = fork(bootstrap, [pathToFileURL(entry).href], { stdio: ["ignore", "ignore", "inherit", "ipc"] });
+				// 与 Electron utilityProcess 一样按结构化克隆传帧：写入与读取的快照内容是 Uint8Array。
+				const child = fork(bootstrap, [pathToFileURL(entry).href], {
+					stdio: ["ignore", "ignore", "inherit", "ipc"],
+					serialization: "advanced",
+				});
 				child.postMessage = (message) => {
 					if (holdWorkerCall?.match(message)) {
 						const hold = holdWorkerCall;

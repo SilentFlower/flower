@@ -10,7 +10,7 @@ const read = (name) => readFileSync(new URL(name, kit), "utf8");
 // 已发布的快照：解析后重新序列化的 SHA-256（不受缩进与换行影响）。发布后不再改，新增接口另起下一个版本的快照。
 const published = {
 	"1.0": "171726c5646c66bead70355028f896a499658649329beedbfae25cbad622102e",
-	"1.1": "835f80e658c4eb3ae43b2fe58c046b9c471595202a42c093468518659a489835",
+	1.1: "835f80e658c4eb3ae43b2fe58c046b9c471595202a42c093468518659a489835",
 };
 const snapshots = readdirSync(kit)
 	.map((name) => /^api-(\d+)\.(\d+)\.json$/.exec(name))

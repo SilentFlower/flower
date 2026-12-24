@@ -34,6 +34,7 @@ test("企业策略：合格的策略规范化（缺省值补上，企业版缺�
 		plugins: { allowInstall: false, allowPageCode: false },
 		builtins: { disabled: ["update"] },
 		hooks: {},
+		audit: { bytes: 512 * 1024 * 1024, full: "gap" },
 	});
 	const minimal = parse(
 		{ product: { name: "示例办公", appId: "example.office", userDataName: "Example Office" } },
@@ -45,10 +46,15 @@ test("企业策略：合格的策略规范化（缺省值补上，企业版缺�
 		plugins: { allowInstall: true, allowPageCode: false },
 		builtins: { disabled: [] },
 		hooks: {},
+		audit: { bytes: 512 * 1024 * 1024, full: "gap" },
 	});
-	assert.deepEqual(plain(parse({ ...base, hooks: { "tool.call": "closed", "model.request": "open" } }).hooks), {
-		"tool.call": "closed",
-		"model.request": "open",
+	assert.deepEqual(
+		plain(parse({ ...base, hooks: { "tool.call": "closed", "model.request": "open", "file.write": "closed" } }).hooks),
+		{ "tool.call": "closed", "model.request": "open", "file.write": "closed" },
+	);
+	assert.deepEqual(plain(parse({ ...base, audit: { bytes: 16 * 1024 * 1024, full: "block" } }).audit), {
+		bytes: 16 * 1024 * 1024,
+		full: "block",
 	});
 	assert.ok(Object.isFrozen(minimal) && Object.isFrozen(minimal.product));
 });
@@ -94,7 +100,10 @@ test("企业策略：每个字段的拒绝", () => {
 		[{ ...base, builtins: { disabled: ["plugins"] } }, /基础功能，不能停用/],
 		[{ ...base, hooks: [] }, /hooks 要是对象/],
 		[{ ...base, hooks: { "login.gate": "open" } }, /不认识的字段 login.gate/],
-		[{ ...base, hooks: { "file.write": "closed" } }, /不认识的字段 file.write/],
+		[{ ...base, audit: [] }, /audit 要是对象/],
+		[{ ...base, audit: { bytes: 1024 } }, /audit.bytes 要是不小于/],
+		[{ ...base, audit: { full: "drop" } }, /audit.full 要是 "gap" 或 "block"/],
+		[{ ...base, audit: { keep: 1 } }, /不认识的字段 keep/],
 		[{ ...base, hooks: { "tool.call": "deny" } }, /hooks.tool.call 要是 "open" 或 "closed"/],
 	])
 		assert.throws(() => parse(value, extra), message, JSON.stringify(value));

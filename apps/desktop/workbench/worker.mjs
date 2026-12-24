@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { stat } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import { createAssistantMessageEventStream, PI_AI_VERSION } from "@earendil-works/pi-ai";
@@ -7,6 +7,7 @@ import { CONTEXT_FULL_MESSAGE, createAgentRuntime, RuntimeError } from "@flower-
 import { createAgents, defaultAgentRuntime } from "./agents.mjs";
 import { createQuestionTool } from "./ask-user.mjs";
 import { readStoredEvidence, resolveStoredSource } from "./attachment-assets.mjs";
+import { snapshotLimit } from "./audit-spool.mjs";
 import { browserActions, browserKeys, browserOperations } from "./browser-agent.mjs";
 import { fileTools, toolPath } from "./file-tools.mjs";
 import { createGoalTools, goalApprovedNote, goalPrompt } from "./goal-tools.mjs";
@@ -103,18 +104,73 @@ const thoughtLimit = 4000;
 let personalInstructions = "";
 // 随安装包提供的扩展追加的系统提示（Main 已按每个扩展 4000 字限过）。
 let extensionInstructions = "";
-// 受信扩展是否订阅了文件读取：订阅时读工作区文件后经单向帧 audit-event 报给 Host，没人订阅时不发。
-let audit = { reads: false };
+// 受信扩展订阅了什么：读取（reads）时读工作区文件后经单向帧 audit-event 报给 Host；写入（writes）时写文件前先问 Host；
+// 有快照订阅时（readBytes、writeBytes）随帧带上内容。没人订阅时都不发。
+let audit = { reads: false, readBytes: false, writes: false, writeBytes: false };
 
-/** Host 下发的审计开关。@param {unknown} value 帧里的 audit @returns {{reads: boolean}} 开关 */
-const auditFrom = (value) => ({ reads: value?.reads === true });
+/** Host 下发的审计开关。@param {unknown} value 帧里的 audit @returns {object} 开关 */
+const auditFrom = (value) => ({
+	reads: value?.reads === true,
+	readBytes: value?.readBytes === true,
+	writes: value?.writes === true,
+	writeBytes: value?.writeBytes === true,
+});
+
+/**
+ * 要随帧带上的快照内容：复制一份正好大小的字节（Buffer 可能共用一大块内存，直接传会把别的数据一起传过去）；
+ * 超过 50 MB 不带，Host 记缺口。
+ * @param {Uint8Array} bytes 内容 @returns {Uint8Array | undefined} 副本
+ */
+const snapshotCopy = (bytes) => (bytes.length <= snapshotLimit ? new Uint8Array(bytes) : undefined);
 
 /**
  * 读了工作区里的文件（文件工具读取、file: 引用的附件读进对话）：有人订阅时报给 Host，不等回复。
  * @param {string} session 会话 @param {string} path 实际路径 @param {"agent" | "attachment"} source 来源
+ * @param {Uint8Array} [bytes] 读到的字节（有快照订阅时带上）
+ * @param {"error"} [gap] 快照没读出来（不带内容时 Host 据此区分读不出与超过 50 MB）
  */
-function auditRead(session, path, source) {
-	if (audit.reads) send({ kind: "audit-event", event: "file.read", session, path, source });
+function auditRead(session, path, source, bytes, gap) {
+	if (!audit.reads) return;
+	const content = audit.readBytes && bytes ? snapshotCopy(bytes) : undefined;
+	send({
+		kind: "audit-event",
+		event: "file.read",
+		session,
+		path,
+		source,
+		...(content && { content }),
+		...(gap && { gap }),
+	});
+}
+
+/**
+ * 写文件前问 Host：企业扩展的 file.write 裁决与快照预留。没人订阅写入时什么都不做。
+ * @param {string} session 会话 @param {string} path 实际路径 @param {string} operation create、overwrite 或 edit
+ * @param {Uint8Array | string} bytes 将要写入的内容（产物报告是文字，确认要审计写入后才转字节） @param {AbortSignal} [signal] 取消
+ * @returns {Promise<{commit: () => void, release: () => void, unknown: () => void} | undefined>}
+ *   写成后提交、没写放弃、动了文件却没写成时按不确定提交；拒绝时以理由报错
+ */
+async function auditWrite(session, path, operation, bytes, signal) {
+	if (!audit.writes) return undefined;
+	const data = typeof bytes === "string" ? Buffer.from(bytes) : bytes;
+	const content = audit.writeBytes ? snapshotCopy(data) : undefined;
+	const result = await hostCall(
+		"audit-write",
+		{ session, path, operation, size: data.length, ...(content && { content }) },
+		signal,
+	);
+	if (result?.decision !== "allow") throw new Error(result?.reason ?? "企业策略拒绝了这次写入，文件未改动。");
+	let settled = false;
+	const settle = (kind, unconfirmed) => {
+		if (settled || typeof result.ticket !== "string") return;
+		settled = true;
+		send({ kind, ticket: result.ticket, ...(unconfirmed && { unconfirmed }) });
+	};
+	return {
+		commit: () => settle("audit-commit"),
+		release: () => settle("audit-release"),
+		unknown: () => settle("audit-commit", true),
+	};
 }
 // 记忆视图（开关、个人资料与各范围偏好），由 Host 随初始化与每次变更下发。
 let memoryView = { enabled: false };
@@ -1042,8 +1098,19 @@ async function attachmentContent(session, workspace, refs, signal) {
 				// 附加目录里的文件以绝对路径告诉模型，免得模型按主目录的相对路径再去读取。
 				const { root, path } = splitWorkspacePath(workspace, ref.id.slice(5));
 				const label = root === workspace ? path : join(root.root, ...path.split("/"));
+				const actual = join(root.root, ...path.split("/"));
+				// 快照在解析之前另读一份原始字节（各格式的解析路径不同，拿不到同一份）；没有快照订阅时不读。
+				// 快照读不出只记缺口，不影响附件本身。
+				let bytes;
+				let gap;
+				if (audit.reads && audit.readBytes)
+					try {
+						if ((await stat(actual)).size <= snapshotLimit) bytes = await readFile(actual);
+					} catch {
+						gap = "error";
+					}
 				evidence = await readAttachmentEvidence(root, path, signal, label);
-				auditRead(session, join(root.root, ...path.split("/")), "attachment");
+				auditRead(session, actual, "attachment", bytes, gap);
 			} else {
 				throw new Error("这份附件已失效，请重新添加。");
 			}
@@ -1269,13 +1336,15 @@ function init(frame) {
 								})
 							);
 						},
+						(path, operation, bytes, signal) => auditWrite(scope.sessionId, path, operation, bytes, signal),
 					),
 					...fileTools({
 						workspace,
 						home: homedir(),
 						approve,
 						resolveInput,
-						onRead: (path) => auditRead(scope.sessionId, path, "agent"),
+						onRead: (path, bytes) => auditRead(scope.sessionId, path, "agent", bytes),
+						audit: (path, operation, bytes, signal) => auditWrite(scope.sessionId, path, operation, bytes, signal),
 						track() {
 							const request = ledgerRequest();
 							return (
@@ -1674,6 +1743,7 @@ port.on("message", async ({ data: frame }) => {
 			"goal-result",
 			"memory-result",
 			"delegate-result",
+			"audit-write-result",
 		].includes(frame.type)
 	) {
 		hostCalls.get(frame.id)?.(frame);
@@ -1735,7 +1805,10 @@ port.on("message", async ({ data: frame }) => {
 					// 详情卡据此提示本会话实际附加了哪些口径。
 					value = usage && {
 						...usage,
-						instructions: { personal: Boolean(personalInstructions), workspace: notes && { truncated: notes.truncated } },
+						instructions: {
+							personal: Boolean(personalInstructions),
+							...(notes && { workspace: { truncated: notes.truncated } }),
+						},
 					};
 					break;
 				}

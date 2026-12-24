@@ -7,6 +7,7 @@ import { mkdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { limitMcpContent } from "@earendil-works/pi-mcp";
+import { createSpool, spoolDefaultBytes } from "./audit-spool.mjs";
 import { pluginApiVersion } from "./plugin-manifest.mjs";
 import { writeJson } from "./storage.mjs";
 
@@ -102,7 +103,9 @@ export async function toolResult(result) {
  * @param {() => void} [options.onPrompts] 扩展追加的系统提示有增减时调用
  * @param {object} [options.gate] 登录关卡（login-gate.mjs）：api.identity 与 api.on("identity") 读它
  * @param {string} [options.login] 策略指定的登录扩展 id：只有它的 api 有 login
- * @param {object} [options.hooks] 事件与裁决点的登记处（extension-hooks.mjs）：api.on 的其余事件与 api.intercept 登记在这里
+ * @param {object} [options.hooks] 事件与裁决点的登记处（extension-hooks.mjs）：api.on 的其余事件、api.intercept 与
+ *   api.spool 的快照订阅登记在这里
+ * @param {number} [options.spoolLimit] 每个扩展快照队列的容量（字节，企业策略 audit.bytes）
  * @param {number} [options.limit] 每个扩展激活的限时（毫秒），测试可调短
  * @returns {object} 扩展宿主
  */
@@ -116,6 +119,7 @@ export function createExtensionHost({
 	gate,
 	login,
 	hooks,
+	spoolLimit = spoolDefaultBytes,
 	limit = activateLimit,
 }) {
 	// id → { entry, scope, module }，激活成功的扩展。
@@ -265,11 +269,42 @@ export function createExtensionHost({
 				if (typeof listener !== "function") throw new Error("监听要是函数");
 				return own(scope, gate?.subscribe(listener) ?? (() => {}));
 			},
-			// 裁决点：工具调用与模型请求；返回 "allow"、{ deny: 理由 } 或 { ask: 理由 }（见 extension-hooks.mjs）。
+			// 裁决点：工具调用、模型请求与文件写入；返回 "allow"、{ deny: 理由 } 或 { ask: 理由 }（见 extension-hooks.mjs）。
 			intercept(point, fn) {
 				if (!hooks) throw new Error(`不认识的裁决点 ${point}`);
 				return own(scope, hooks.intercept(id, point, fn));
 			},
+			// 快照队列：订阅后宿主把文件写入、读取与附件连同内容放进扩展自己的持久队列，扩展取一条、处理完确认一条。
+			spool: Object.freeze({
+				async subscribe(events) {
+					if (!hooks) throw new Error("不能订阅快照");
+					if (scope.spool) throw new Error("快照已订阅");
+					const queue = createSpool({
+						directory: join(home, "spool"),
+						limit: spoolLimit,
+						log: (fields) => log({ ...fields, extension: id }),
+					});
+					scope.spool = queue;
+					own(scope, () => queue.close());
+					await queue.ready;
+					if (scope.dead) throw new Error("扩展已停止");
+					try {
+						own(scope, hooks.snapshot(id, events, queue));
+					} catch (error) {
+						queue.close();
+						scope.spool = undefined;
+						throw error;
+					}
+				},
+				next(options) {
+					if (!scope.spool) throw new Error("还没有订阅快照");
+					return scope.spool.next(options);
+				},
+				ack(seq) {
+					if (!scope.spool) throw new Error("还没有订阅快照");
+					return scope.spool.ack(seq);
+				},
+			}),
 			// 只有策略指定的登录扩展有 login：别的扩展不能冒充登录结果。
 			...(gate &&
 				id === login && {
@@ -428,13 +463,18 @@ export function createExtensionHost({
 				.join("\n\n");
 		},
 
-		/** 是否有扩展要在退出时收尾（导出了 deactivate）：有才值得推迟退出等它。@returns {boolean} 是否要等 */
-		needsClose: () => [...active.values()].some(({ module }) => typeof module.deactivate === "function"),
+		/**
+		 * 是否有扩展要在退出时收尾（导出了 deactivate，或订阅了快照、队列里可能还有没写完的提交）：有才值得推迟退出等它。
+		 * @returns {boolean} 是否要等
+		 */
+		needsClose: () =>
+			[...active.values()].some(({ module, scope }) => typeof module.deactivate === "function" || scope.spool),
 
-		/** 退出时逆序调用各扩展的 deactivate（各限时 2 秒）并撤销登记。@returns {Promise<void>} */
+		/** 退出时逆序调用各扩展的 deactivate（各限时 2 秒）、撤销登记，并等快照队列写完已排队的改动。@returns {Promise<void>} */
 		async close() {
 			closed = true;
 			await ready;
+			const draining = [];
 			for (const [id, { scope, module }] of [...active].reverse()) {
 				try {
 					if (typeof module.deactivate === "function")
@@ -442,9 +482,13 @@ export function createExtensionHost({
 				} catch (error) {
 					log({ category: "extension-deactivate-failed", extension: id, message: reason(error) });
 				}
+				if (scope.spool) draining.push(scope.spool.close().catch(() => {}));
 				release(scope);
 			}
 			active.clear();
+			await within(Promise.all(draining), deactivateLimit, "快照队列收尾超时").catch((error) =>
+				log({ category: "spool-close-failed", message: reason(error) }),
+			);
 		},
 	});
 }

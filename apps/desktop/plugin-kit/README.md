@@ -227,8 +227,9 @@ export function activate(ctx) {
 | `api.prompts.add(text)` | 给系统提示追加一段说明（每个扩展合计 4000 字），从下一轮起生效 |
 | `api.identity.current()` | 企业版登录后的当前身份 `{ user, token?, expiresAt? }`（含令牌，调企业服务用），未登录或没有登录要求时为 `undefined` |
 | `api.on("identity", fn)` | 身份变化（登录、刷新、退出、到期）时调 `fn(identity)`，退出后为 `undefined` |
-| `api.on(event, fn)` | 订阅工作台事件（会话、每轮对话、工具、审批、命令、模型调用、读取与附件），见下文「事件与裁决」 |
-| `api.intercept(point, fn)` | 在工具调用（`tool.call`）与模型请求（`model.request`）发生前放行、拒绝或要求人工确认，见下文「事件与裁决」 |
+| `api.on(event, fn)` | 订阅工作台事件（会话、每轮对话、工具、审批、命令、模型调用、读取、写入与附件），见下文「事件与裁决」 |
+| `api.intercept(point, fn)` | 在工具调用（`tool.call`）、模型请求（`model.request`）与文件写入（`file.write`）发生前把关，见下文「事件与裁决」 |
+| `api.spool.subscribe(events)`、`next({ signal })`、`ack(seq)` | 订阅写入、读取与附件的快照（连同文件内容的持久队列），见下文「快照」 |
 | `api.login.provide({ signIn, refresh?, signOut? })`、`api.login.complete(identity)` | **只有企业策略 `login.extension` 指定的扩展有 `api.login`**，见下文「登录扩展」 |
 
 `tools.register`、`prompts.add`、`ipc.handle`、`on`、`intercept`、`login.provide` 都返回注销函数；`activate` 出错或超时时 Flower 撤销这个扩展已登记的全部内容，页面部分也不加载。
@@ -247,7 +248,7 @@ export function activate(ctx) {
 
 ### 事件与裁决
 
-审计、合规类扩展用 `api.on` 记下员工在工作台里做了什么，用 `api.intercept` 在动作发生前把关。示例见 [examples/audit-demo](./examples/audit-demo/)：按关键词拒绝或要求确认工具调用，可暂停模型调用，设置页列出最近的事件。
+审计、合规类扩展用 `api.on` 记下员工在工作台里做了什么，用 `api.intercept` 在动作发生前把关。示例见 [examples/audit-demo](./examples/audit-demo/)：按关键词拒绝或要求确认工具调用、拒绝写入，可暂停模型调用，留存写入快照，设置页列出最近的事件与快照。
 
 事件都带 `session`（会话 id）；`fn(payload)` 拿到冻结的副本，在下一轮事件循环里调用，不阻塞 Flower，出错只记日志。没有扩展订阅的事件不产生。事件里没有登录令牌与模型服务密钥，但命令、网址与 MCP 参数是原文，可能含模型写进去的凭据：保存或上报前由扩展按企业要求脱敏。
 
@@ -260,12 +261,51 @@ export function activate(ctx) {
 | `command.finished` | `command`、`status`（`exited`、`failed`、`stopped`、`timed-out`）、`exitCode?`、`background`；后台命令在真正退出时才发。命令改动的文件没有文件事件 |
 | `model.finished` | `kind`（`chat` 对话、`summary` 压缩、`review` AI 审核、`division` 群聊分工、`memory` 记忆整理、`search` 搜索、`test` 设置页测试、`title` 标题）、`model`、`ok`、`error?` |
 | `file.read` | `path`（绝对路径）、`source`：`agent`（文件工具读工作区内的文件）、`attachment`（发送时读入的文件附件）、`user`（右栏预览或打开编辑） |
+| `file.written` | `path`、`operation`（`create`、`overwrite`、`edit`）、`size`、`source`：`agent`（文件工具与分析产物）、`user`（右栏保存）；写成之后才发。工作进程中途退出、不知道写没写时带 `unconfirmed: true` |
 | `attachment.added` | `kind`（`file`、`image`、`text`）、`reference`（`file` 引用工作区文件、`asset` 存一份副本）、`name`、`path?`、`size?` |
 
 `api.intercept(point, fn)` 的 `fn(ctx, signal)` 返回 `"allow"`（或不返回）、`{ deny: 理由 }` 或 `{ ask: 理由 }`，可以是异步。多个扩展按加载顺序依次问：任一拒绝即拒绝，不再问后面的；否则任一要求确认即出卡；都放行才放行。**每个裁决限时 2 秒**，超时或出错按企业策略 `hooks`（见下文）放行或拒绝，`signal` 随之中止；返回认不出的值按放行并记日志。理由最多 200 字。
 
 - `tool.call`：需要授权的操作才问——写入、工作区外读取、命令、MCP 与扩展工具、网站访问与浏览器操作（工作区内读取不经授权，只有 `file.read` 事件）。`ctx` 是审批请求：`category`（`write`、`read`、`command`、`mcp`、`web`、`browser`）及对应的 `file`、`paths`、`operation`、`preview`、`command`、`server`、`mcpTool`、`args`、`url`、`host`、`action`，另有 `session` 与 `workspace`。Flower 自己的硬拒绝（凭据保护、拒绝规则、只读限制）在先，扩展只能收紧、不能替它们放行。拒绝时理由以「企业策略拒绝：…」交回模型；**要求确认时一定出卡**：卡片写明理由，不经权限规则、会话允许与 AI 审核放行，切到完全访问也不自动放行，只能「本次允许」或「拒绝」，不能记住。
+- `file.write`：模型的文件工具与分析产物（在写入审批之后）、右栏保存时问。`ctx` 是 `{ session, path, operation, size, source }`，不含内容（要看内容用快照）。只认放行或拒绝，`ask` 按拒绝（写入卡片已经问过人）；拒绝时文件不动，模型收到「企业策略拒绝：理由」，右栏保存提示同样的话。分析产物整批问，任一拒绝都不写。
 - `model.request`：每次逻辑调用问一次，自动重试与搜索降级不再问。`ctx` 是 `{ kind, session?, model, characters }`（`characters` 为本次请求的文字长度，不含正文）。只认放行或拒绝，`ask` 按拒绝；拒绝时这次调用按失败结束，对话里写明「企业策略拒绝了这次模型调用：理由」。
+
+### 快照
+
+审计要留存文件内容时，在 `activate` 里调一次 `await api.spool.subscribe(["file.written", "file.read", "attachment.added"])`（选需要的几种）。Flower 把这些事件连同内容放进扩展自己的持久队列（扩展数据目录下的 `spool/`），扩展依次取、处理完再确认：
+
+```js
+export async function activate(api) {
+	await api.spool.subscribe(["file.written"]);
+	// 取用循环放到后台：activate 要在 10 秒内返回。
+	void (async () => {
+		for (;;) {
+			let item;
+			try {
+				item = await api.spool.next(); // { seq, event, at, payload, size?, gap?, read() }
+			} catch {
+				return; // 扩展停止，队列关闭
+			}
+			// 上报成功才确认（确认后删掉）；失败隔一会儿重试同一条，保持顺序。
+			for (;;) {
+				try {
+					await upload(item.payload, await item.read()); // read() 交回 Uint8Array；有 gap 时为 undefined
+					await api.spool.ack(item.seq);
+					break;
+				} catch (error) {
+					api.log({ message: `上报失败：${error.message}` });
+					await new Promise((resolve) => setTimeout(resolve, 30_000));
+				}
+			}
+		}
+	})();
+}
+```
+
+- 内容：写入是将要写进文件的字节（写成后才入队，之后文件再改也不变）；文件工具的读取是实际读到的字节；附件读入与右栏打开是读入那一刻另读的原始字节；附件是存好的副本或引用的工作区文件此刻的内容。
+- 没确认的条目重启后从最旧一条重新交来；扩展停止时 `next()` 以「快照队列已关闭」结束。
+- 每个扩展的队列容量按企业策略 `audit.bytes`（缺省 512 MB），单个快照最多 50 MB。留不下时条目照样入队、没有内容，`gap` 写明原因：`full`（队列满）、`too-large`（超过 50 MB）、`error`（写盘失败）。写入遇到这种情况时按策略 `audit.full`：`gap`（缺省）照常写，`block` 拒绝这次写入、文件不动；读取与附件从不因此被拦。
+- 队列满了就是扩展没及时确认：上报失败要重试，别一直不确认。
 
 ### 企业安装包
 
@@ -285,7 +325,8 @@ npm run package:enterprise -w @flower-ai/flower-desktop -- <开源载荷目录> 
 | `update` | `{ manifestUrl }`：企业自己的 `https` 更新清单地址（文件名 `flower-desktop-update.json`，跳转与下载只认同源）；不写时不检查更新，更新页写明由管理员发布 |
 | `plugins` | `allowInstall`（缺省 `true`）为 `false` 时员工不能装插件、已装的不加载；`allowPageCode`（企业版缺省 `false`）为 `false` 时员工自装插件只加载样式与皮肤，不运行页面代码 |
 | `builtins` | `{ disabled: [id…] }`：强制停用的内置功能（基础功能不能停用），员工不能打开 |
-| `hooks` | `{ "tool.call": "open" \| "closed", "model.request": … }`：扩展裁决超时或出错时放行（`open`，缺省）还是拒绝（`closed`，理由「企业策略检查未完成」） |
+| `hooks` | `{ "tool.call": "open" \| "closed", "model.request": …, "file.write": … }`：扩展裁决超时或出错时放行（`open`，缺省）还是拒绝（`closed`，理由「企业策略检查未完成」） |
+| `audit` | `{ bytes, full }`：每个扩展快照队列的容量（字节，缺省 512 MB，至少 16 MB）与写满时的处理（`"gap"` 缺省、`"block"`），见上文「快照」 |
 
 开发时设 `FLOWER_ENTERPRISE_DIR` 指向放 `enterprise.json` 的目录（安装包里不认）；策略文件不合格时 Flower 提示原因后退出，不会以开源版身份运行。
 

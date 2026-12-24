@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { rmSync } from "node:fs";
-import { access, cp, mkdir, rm, writeFile } from "node:fs/promises";
+import { access, cp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { setTimeout } from "node:timers/promises";
@@ -11,7 +11,8 @@ import { chooseFolder } from "./workspace-chip.mjs";
 // 事件与裁决验收（企业扩展底座第 3a 步）：把审计演示扩展放进候选包 resources/extensions，在它的设置页填关键词：
 // 命令含确认关键词时出审批卡，卡上「企业策略」一行写明理由、没有记住范围，切到完全访问也不放行，允许一次后照常运行；
 // 含拒绝关键词时不出卡，回复里写明「企业策略拒绝」；勾选暂停模型调用后发消息，这一轮失败并写明企业理由；
-// 设置页「最近的事件」列出轮次、工具、审批、命令、模型与读取事件。全程没有页面错误与页面安全策略报错。结束时删除放进去的扩展。
+// 模型写文件照常写成、「写入快照」列出这次写入（3b）；路径含拒绝关键词的右栏保存被拒、文件不生成；
+// 设置页「最近的事件」列出轮次、工具、审批、命令、模型、读取与写入事件。全程没有页面错误与页面安全策略报错。结束时删除放进去的扩展。
 // 用法：verify-audit-windows.mjs <EXE> <新证据目录> <Playwright> [plugin-kit 目录]
 const [exeArg, evidenceArg, toolingArg, kitArg] = process.argv.slice(2);
 assert(
@@ -141,6 +142,8 @@ try {
 			const prompt = textOf(messages.findLast(({ role }) => role === "user"));
 			const command = /跑：(.+)$/.exec(prompt)?.[1];
 			if (command) return { toolCall: { name: "run_command", args: { command } } };
+			const write = /写：(\S+)｜(.+)/.exec(prompt);
+			if (write) return { toolCall: { name: "write_file", args: { path: write[1], content: write[2] } } };
 			const path = /读：(\S+)/.exec(prompt)?.[1];
 			if (path) return { toolCall: { name: "read_text_file", args: { path } } };
 			return { text: "好的。" };
@@ -209,6 +212,27 @@ try {
 	result = await send("读：README.md");
 	assert.match(result.row.text, /客户名单/);
 
+	// 写入：模型写文件照常写成，审计演示收下快照；路径含拒绝关键词的右栏保存被拒、文件不生成。
+	result = await send("写：笔记.txt｜第一版");
+	assert.equal(result.row.status, "succeeded");
+	assert.equal(await readFile(join(workspace, "笔记.txt"), "utf8"), "第一版");
+	await assert.rejects(
+		page.evaluate(
+			(id) => window.flower.saveWorkspaceFile(id, "删除清单.txt", { text: "x", hash: "", bom: "", force: true }),
+			await selected(),
+		),
+		/不允许写入含「删除」的文件/,
+	);
+	await assert.rejects(access(join(workspace, "删除清单.txt")), { code: "ENOENT" });
+	const note = join(workspace, "笔记.txt").toLowerCase();
+	await until(
+		async () =>
+			(await invoke("snapshots")).some(
+				({ path, size }) => path.toLowerCase() === note && size === Buffer.byteLength("第一版"),
+			),
+		"写入快照",
+	);
+
 	// 暂停模型调用：这一轮失败，失败说明写明企业理由。
 	await saveRules({ ask: "导出", deny: "删除", block: true });
 	await closeSettings();
@@ -233,6 +257,7 @@ try {
 		"command.finished",
 		"model.finished",
 		"file.read",
+		"file.written",
 	];
 	const events = await until(async () => {
 		const recent = await invoke("events");
@@ -242,11 +267,18 @@ try {
 	assert.ok(of("approval.decided").some(({ by, decision }) => by === "user" && decision === "allow"));
 	assert.ok(of("approval.decided").some(({ by, decision }) => by === "hook" && decision === "deny"));
 	assert.ok(of("command.finished").some(({ command, exitCode }) => command === "echo 导出" && exitCode === 0));
-	assert.ok(of("file.read").some(({ source, path }) => source === "agent" && path.toLowerCase() === join(workspace, "README.md").toLowerCase()));
+	assert.ok(
+		of("file.read").some(
+			({ source, path }) => source === "agent" && path.toLowerCase() === join(workspace, "README.md").toLowerCase(),
+		),
+	);
 	assert.ok(of("model.finished").some(({ ok, error }) => !ok && /企业策略拒绝了这次模型调用/.test(error ?? "")));
 	await page.getByRole("button", { name: "刷新", exact: true }).click();
 	await until(async () => /turn\.finished/.test(await page.locator(".audit-demo-events").innerText()), "设置页列出事件");
 	await shot("05-events");
+	await until(async () => /笔记\.txt/.test(await page.locator(".audit-demo-snapshots").innerText()), "设置页列出快照");
+	await page.locator(".audit-demo-snapshots").scrollIntoViewIfNeeded();
+	await shot("06-snapshots");
 
 	assert.deepEqual(errors, []);
 	assert.deepEqual(blocked, [], "页面安全策略没有拦下任何加载");

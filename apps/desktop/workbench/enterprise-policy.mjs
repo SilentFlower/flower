@@ -6,11 +6,14 @@
  */
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { spoolDefaultBytes } from "./audit-spool.mjs";
 
 export const policyFile = "enterprise.json";
-const fields = new Set(["product", "extensions", "login", "update", "plugins", "builtins", "hooks"]);
+const fields = new Set(["product", "extensions", "login", "update", "plugins", "builtins", "hooks", "audit"]);
 // 裁决点（与 extension-hooks.mjs 的 hookPoints 一致）：扩展裁决超时或出错时放行（open）还是拒绝（closed）。
-const hookPoints = new Set(["tool.call", "model.request"]);
+const hookPoints = new Set(["tool.call", "model.request", "file.write"]);
+// 审计快照队列的容量下限：太小时几次写入就满，不是有意义的设置。
+const auditMinimum = 16 * 1024 * 1024;
 const productFields = new Set(["name", "appId", "userDataName", "icon"]);
 // 产品名与资料目录名用作 Windows 目录名与快捷方式名：不含路径分隔符、保留字符与控制字符。
 const displayName = /^[^\\/:*?"<>|\p{Cc}]{1,40}$/u;
@@ -137,6 +140,14 @@ export function parsePolicy(text, { extensions, builtins, hasIcon, ignoreExtra =
 	for (const [point, mode] of Object.entries(hooks))
 		if (mode !== "open" && mode !== "closed") throw new Error(`hooks.${point} 要是 "open" 或 "closed"`);
 
+	const audit = value.audit ?? {};
+	if (!isObject(audit)) throw new Error("audit 要是对象");
+	only(audit, new Set(["bytes", "full"]), "audit ");
+	if (audit.bytes !== undefined && !(Number.isSafeInteger(audit.bytes) && audit.bytes >= auditMinimum))
+		throw new Error(`audit.bytes 要是不小于 ${auditMinimum} 的整数（字节）`);
+	if (audit.full !== undefined && audit.full !== "gap" && audit.full !== "block")
+		throw new Error('audit.full 要是 "gap" 或 "block"');
+
 	const builtin = value.builtins ?? {};
 	if (!isObject(builtin)) throw new Error("builtins 要是对象");
 	only(builtin, new Set(["disabled"]), "builtins ");
@@ -159,6 +170,8 @@ export function parsePolicy(text, { extensions, builtins, hasIcon, ignoreExtra =
 		}),
 		builtins: Object.freeze({ disabled: Object.freeze([...new Set(disabled)]) }),
 		hooks: Object.freeze({ ...hooks }),
+		// 每个扩展的快照队列容量与写满时的处理：gap 只留缺口记录照常写，block 拒绝写入。
+		audit: Object.freeze({ bytes: audit.bytes ?? spoolDefaultBytes, full: audit.full ?? "gap" }),
 	});
 }
 

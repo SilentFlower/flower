@@ -529,11 +529,15 @@ export async function* matchFiles({ scope, pattern, flags, glob, home, budget, s
  * @param {(request: object, signal?: AbortSignal) => Promise<string>} options.approve 请求裁决，返回 allow、deny 或 read
  * @param {(path: string, signal?: AbortSignal) => Promise<object>} options.resolveInput 把附件编号解析为存储位置
  * @param {() => object | undefined} options.track 进入写入工具时绑定本轮文件变更账本，运行已结束时为空
- * @param {(path: string) => void} [options.onRead] 读完工作区里的文件后调用（受信扩展的 file.read），对话附件不算
+ * @param {(path: string, bytes: Uint8Array) => void} [options.onRead] 读完工作区里的文件后调用（受信扩展的 file.read），
+ *   带实际读到的字节；对话附件不算
+ * @param {(path: string, operation: string, bytes: Uint8Array, signal?: AbortSignal) => Promise<{commit: () => void, release: () => void, unknown: () => void} | undefined>} [options.audit]
+ *   写入获批后、核对内容之前调用（受信扩展的 file.write 裁决与快照）：拒绝时抛出理由；写成后 commit，没写 release，
+ *   新建到一半失败（文件可能已生成）unknown
  * @param {number} [options.searchTime] 搜索与查找的时间上限（毫秒），测试可调低
  * @returns {object[]} pi AgentTool
  */
-export function fileTools({ workspace, home, approve, resolveInput, track, onRead, searchTime = scanTime }) {
+export function fileTools({ workspace, home, approve, resolveInput, track, onRead, audit, searchTime = scanTime }) {
 	/** 路径所在的附加目录；目录已移动或删除时为空，按工作区外处理。 */
 	async function liveFolder(path) {
 		const root = workspaceRootOf(workspace, path);
@@ -592,23 +596,36 @@ export function fileTools({ workspace, home, approve, resolveInput, track, onRea
 		signal?.throwIfAborted();
 		if (decision === "read") throw new Error("当前会话为只读，不能修改文件。");
 		if (decision !== "allow") throw new Error("本次修改未经批准，文件未改动。");
-		// 审批期间文件可能被用户或命令改动，按审批时的内容核对后再写。
-		const latest = await writableTarget(target);
-		if (Boolean(latest) !== Boolean(current)) throw new Error("审批期间文件被新建或删除，未写入。请重新读取后再试。");
-		if (latest && digest(await readChecked(latest.actual, latest.info, textFileLimit, signal)) !== digest(before))
-			throw new Error("审批期间文件被修改，未写入。请重新读取后再试。");
-		const entry = await ledger.prepare({ path: target, file, before });
+		// 企业扩展的写入裁决与快照预留：放行后才核对内容并写入；写成即提交（之后账本出错不影响审计），没写就放弃。
+		const receipt = await audit?.(target, operation, bytes, signal);
 		try {
-			if (current) await replaceContent(target, bytes, current.info.mode);
-			else {
-				await mkdir(dirname(target), { recursive: true });
-				await writeFile(target, bytes, { flag: "wx", flush: true });
+			// 审批期间文件可能被用户或命令改动，按审批时的内容核对后再写。
+			const latest = await writableTarget(target);
+			if (Boolean(latest) !== Boolean(current)) throw new Error("审批期间文件被新建或删除，未写入。请重新读取后再试。");
+			if (latest && digest(await readChecked(latest.actual, latest.info, textFileLimit, signal)) !== digest(before))
+				throw new Error("审批期间文件被修改，未写入。请重新读取后再试。");
+			const entry = await ledger.prepare({ path: target, file, before });
+			let creating = false;
+			try {
+				// 覆盖先写临时文件再原子替换，失败时原文件不动；新建直接写目标，失败时文件可能已经生成。
+				if (current) await replaceContent(target, bytes, current.info.mode);
+				else {
+					await mkdir(dirname(target), { recursive: true });
+					creating = true;
+					await writeFile(target, bytes, { flag: "wx", flush: true });
+				}
+			} catch (error) {
+				await ledger.discard(entry).catch(() => {});
+				// 新建到一半失败（磁盘满、刷盘失败）：按不确定提交，不能当没写放掉；目标已存在（EEXIST）时没动它。
+				if (creating && error.code !== "EEXIST") receipt?.unknown();
+				throw error;
 			}
+			receipt?.commit();
+			await ledger.commit(entry, bytes);
 		} catch (error) {
-			await ledger.discard(entry).catch(() => {});
+			receipt?.release();
 			throw error;
 		}
-		await ledger.commit(entry, bytes);
 		return file;
 	}
 
@@ -642,9 +659,10 @@ export function fileTools({ workspace, home, approve, resolveInput, track, onRea
 					const actual = await workspaceEntryPath(origin.workspace, origin.path);
 					found = { actual, info: await stat(actual) };
 				}
-				const decoded = decodeText(await readChecked(found.actual, found.info, textFileLimit, signal));
+				const raw = await readChecked(found.actual, found.info, textFileLimit, signal);
+				const decoded = decodeText(raw);
 				if (!decoded) throw new Error(binaryHint);
-				if (origin.workspace === workspace) onRead?.(found.actual);
+				if (origin.workspace === workspace) onRead?.(found.actual, raw);
 				const lines = decoded.text.replace(/\r?\n$/, "").split(/\r?\n/);
 				if (!decoded.text) return text("（空文件）");
 				if (offset > lines.length) throw new Error(`offset 超出文件行数（共 ${lines.length} 行）。`);
