@@ -5,6 +5,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { packageEnterprise } from "../scripts/package-enterprise.mjs";
+import { devPackageFile, devToolsKey, isDevPackage } from "../workbench/dev-package.mjs";
 
 const demo = fileURLToPath(new URL("../plugin-kit/examples/trusted-demo/", import.meta.url));
 const exists = (path) =>
@@ -73,6 +74,26 @@ test("企业打包：载荷、策略、随包扩展与企业图标组合成企�
 		JSON.stringify(marker),
 		"开源载荷不动",
 	);
+});
+
+test("企业开发包：--dev 只多放开发包标记，正式包没有；标记让开发者工具可用，按键只认 F12 与 Ctrl+Shift+I", async (t) => {
+	const { payload, source, output } = await fixture(t);
+	const runtime = async () => {};
+	await packageEnterprise({ payload, source, output, runtime });
+	assert.equal(isDevPackage({ packaged: true, resources: join(output, "resources") }), false, "正式包不带标记");
+	const dev = `${output}-dev`;
+	t.after(() => rm(dev, { recursive: true, force: true }));
+	await packageEnterprise({ payload, source, output: dev, dev: true, runtime });
+	assert.ok((await lstat(join(dev, "resources", devPackageFile))).isFile());
+	assert.equal(isDevPackage({ packaged: true, resources: join(dev, "resources") }), true);
+	// 未打包（开发与测试）只认环境变量，不看 resources。
+	assert.equal(isDevPackage({ packaged: false, resources: join(dev, "resources"), env: {} }), false);
+	assert.equal(isDevPackage({ packaged: false, env: { FLOWER_DEV_PACKAGE: "1" } }), true);
+	assert.equal(devToolsKey({ type: "keyDown", key: "F12" }), true);
+	assert.equal(devToolsKey({ type: "keyDown", key: "I", control: true, shift: true }), true);
+	assert.equal(devToolsKey({ type: "keyDown", key: "i", meta: true, alt: true }), true);
+	assert.equal(devToolsKey({ type: "keyDown", key: "i", control: true }), false);
+	assert.equal(devToolsKey({ type: "keyUp", key: "F12" }), false);
 });
 
 test("企业打包：输出要是与输入互不包含的新目录；载荷要是正式频道；扩展与策略不合格时不建输出；中途失败只删本次的输出", async (t) => {

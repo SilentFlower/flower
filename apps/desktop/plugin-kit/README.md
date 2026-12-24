@@ -236,6 +236,8 @@ export function activate(ctx) {
 
 `tools.register`、`prompts.add`、`ipc.handle`、`on`、`intercept`、`login.provide` 都返回注销函数；`activate` 出错或超时时 Flower 撤销这个扩展已登记的全部内容，页面部分也不加载。
 
+调试随包扩展：用 `npm run package:enterprise -- <开源载荷目录> <企业目录> <新输出目录> --dev` 打企业开发包，运行时按 F12 或 Ctrl+Shift+I 打开开发者工具看页面部分的控制台与报错；之后改了扩展，只要把扩展文件夹覆盖到开发包的 `resources/extensions/<id>/` 再重启即可，不用重新打包。主进程部分的 `api.log` 写进 Flower 运行日志。**开发包不要发给员工**，正式包不带 `--dev`。
+
 页面调用不是身份边界：同一页面里的其他插件代码也能直接调到 `api.ipc.handle` 登记的方法。涉及业务数据或账号的操作在主进程里自行核对，不要只靠「页面是我自己的」。企业版缺省不加载员工自装插件的页面代码（见下文 `allowPageCode`），页面里只剩随包扩展与 Flower 自己的代码。
 
 ### 登录扩展

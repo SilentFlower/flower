@@ -40,6 +40,7 @@ description: 为 Flower 桌面版开发、联调、检查、打包与验收插�
 - 插件自带的 MCP 程序要零依赖或打包成单文件（插件包不带 `node_modules`）；令牌等敏感值写成 `secret` 配置项，经 `${setting:键}` 交给程序或请求头，不写死在包里。
 - 设置页、整页里有编辑内容时实现 `dirty()`，用户离开或停用插件前会被询问。
 - 界面文字用中文、口吻与 Flower 一致；按钮、图标与设置页的标题、分组、设置行、状态行用 `ctx.components`，与 Flower 的观感保持一致，不自己仿写 Flower 的类名。
+- 调试受信扩展：`package:enterprise … --dev` 打企业开发包（F12 开开发者工具），之后改扩展只覆盖开发包的 `resources/extensions/<id>/` 再重启，不用重新打包；开发包不发给员工。
 - 受信扩展的主进程入口与 Flower 同进程：不做同步阻塞的重活，工具 `run` 尊重取消信号；页面调用不是身份边界，涉及业务数据的操作在主进程核对。
 - 事件与裁决：`api.on` 的监听异步调用、拿冻结副本，不要指望它影响 Flower；`api.intercept` 的裁决限时 2 秒（超时按策略 `hooks` 放行或拒绝），要快（查企业服务也要在 2 秒内回来）、尊重 `signal`。`ask` 只对 `tool.call` 有效（一定出卡、只能本次允许或拒绝），对 `model.request`、`file.write` 按拒绝；事件里没有工具输出与模型正文。快照队列处理完再 `ack`，上报失败重试、别一直不确认（队列满了按策略 `audit.full` 留缺口或拦下写入）；`next()` 的循环里自己接住错误，未接住的会落在主进程里。
 - 登录扩展：持久凭证自己用 `api.secrets` 存，Flower 只在内存里持有身份；登录界面的提交调用登记时带 `{ gate: true }`（只有它们在登录前可用），校验成功后调 `api.login.complete`；`signIn`、`refresh`、`signOut` 各限时 10 秒，尊重 `signal`。

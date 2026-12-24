@@ -62,6 +62,7 @@ import {
 	electronReleaseFetch,
 } from "./desktop-update.mjs";
 import { bundledMacUpdateChannel, createMacDesktopUpdater } from "./desktop-update-macos.mjs";
+import { devToolsKey, isDevPackage } from "./dev-package.mjs";
 import { diagnosticBundle, diagnosticText } from "./diagnostics.mjs";
 import { readPolicy } from "./enterprise-policy.mjs";
 import { createHooks } from "./extension-hooks.mjs";
@@ -337,6 +338,8 @@ export function launchWorkbench() {
 	const bundledDirectory = app.isPackaged
 		? join(process.resourcesPath, "extensions")
 		: process.env.FLOWER_EXTENSIONS_DIR || undefined;
+	// 企业开发包（package:enterprise --dev）：F12 或 Ctrl+Shift+I 打开开发者工具，调试随包扩展的页面部分；正式包不给。
+	const devPackage = isDevPackage({ packaged: app.isPackaged, resources: process.resourcesPath, env: process.env });
 	// 企业策略（resources/enterprise.json；开发与测试经 FLOWER_ENTERPRISE_DIR，打包后忽略）：产品名、应用标识、资料目录、
 	// 更新地址与插件限制。没有这个文件是开源版；有但不合格时提示后退出，企业包不能以开源版身份运行。
 	let enterprise;
@@ -4299,9 +4302,9 @@ export function launchWorkbench() {
 		if (canceled || !filePaths[0]) return undefined;
 		return plugins.prepareDev(filePaths[0]);
 	});
-	// 开发者工具只在加载了开发中的插件时提供，给插件作者看控制台与报错。
+	// 开发者工具只在加载了开发中的插件或企业开发包里提供，给插件与扩展作者看控制台与报错。
 	handle("plugins-devtools", () => {
-		if (plugins.list().some((plugin) => plugin.dev)) window.webContents.openDevTools({ mode: "detach" });
+		if (devPackage || plugins.list().some((plugin) => plugin.dev)) window.webContents.openDevTools({ mode: "detach" });
 	});
 	// 插件能力（技能、子代理、MCP）的生效时点：开发中插件提交即生效；正式安装在确认（finalize）后换成新版本，回滚恢复旧版本。
 	handle("plugin-install-commit", async (token) => {
@@ -8371,6 +8374,12 @@ export function launchWorkbench() {
 			},
 		});
 		window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+		if (devPackage)
+			window.webContents.on("before-input-event", (event, input) => {
+				if (!devToolsKey(input)) return;
+				event.preventDefault();
+				window.webContents.toggleDevTools();
+			});
 		window.webContents.on("render-process-gone", (_event, details) => {
 			log({ category: "renderer-gone", reason: details?.reason, exitCode: details?.exitCode });
 			pluginRequests.abort(new Set());
