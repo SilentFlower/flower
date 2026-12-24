@@ -32,6 +32,15 @@ assert.equal((await stat(archive)).size, feed.size);
 const requests = [];
 const resumeTransfer = Promise.withResolvers();
 
+/** 轮询到条件成立：page.waitForFunction 遇到异步条件时把返回的 Promise 当作已成立，只取一次值、不会真等。 */
+async function until(check, message, ms = 20000) {
+	const deadline = Date.now() + ms;
+	while (!(await check())) {
+		if (Date.now() > deadline) throw new Error(message);
+		await delay(100);
+	}
+}
+
 /** 分段发送并留出回报间隔，确保回环网络足够快时也能操作下载中的页面。 */
 async function* archiveChunks() {
 	const split = Math.floor(feed.size / 3);
@@ -65,10 +74,10 @@ async function boot(version) {
 	});
 	const page = await app.firstWindow();
 	page.setDefaultTimeout(20000);
-	await page.waitForFunction(async (v) => {
-		const s = await window.flower?.state();
-		return s?.ready && s.version === v;
-	}, version);
+	await until(async () => {
+		const s = await page.evaluate(() => window.flower?.state());
+		return s?.ready && s.version === version;
+	}, `${version} 的工作台未就绪`);
 	return page;
 }
 
@@ -81,7 +90,7 @@ try {
 	const note = "Windows 跨版本升级的资料回读";
 	await page.locator("#instructions-text").fill(note);
 	await page.locator("#instructions-form [type=submit]").click();
-	await page.waitForFunction(async (text) => (await window.flower.state()).instructions === text, note);
+	await until(async () => (await page.evaluate(() => window.flower.state())).instructions === note, "说明未保存");
 	await page.locator("#settings-close-dialog").click();
 	const badge = page.locator("#desktop-update-ready");
 	await badge.filter({ hasText: /下载更新 [1-9]\d?%/ }).waitFor();
@@ -114,7 +123,10 @@ try {
 	);
 	await page.locator("#desktop-update-schedule").waitFor({ timeout: 180000 });
 	await page.locator("#desktop-update-schedule").click();
-	await page.waitForFunction(async () => (await window.flower.state()).desktopUpdate.scheduled);
+	await until(
+		async () => (await page.evaluate(() => window.flower.state())).desktopUpdate.scheduled,
+		"未排定退出时安装",
+	);
 	assert.equal(await current(), before);
 	await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].close());
 	assert.equal(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].isVisible()), false);

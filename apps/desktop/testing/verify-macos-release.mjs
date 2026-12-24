@@ -5,6 +5,7 @@ import { createReadStream } from "node:fs";
 import { access, mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import { _electron as electron } from "playwright-core";
 import { macSigningEnvironment, verifyMacApplicationSignature } from "../scripts/macos-signing.mjs";
@@ -41,6 +42,14 @@ async function sha256(path) {
 	const hash = createHash("sha256");
 	for await (const data of createReadStream(path)) hash.update(data);
 	return hash.digest("hex");
+}
+// 轮询到条件成立：page.waitForFunction 遇到异步条件时把返回的 Promise 当作已成立，只取一次值、不会真等。
+async function until(check, message, ms = 20000) {
+	const deadline = Date.now() + ms;
+	while (!(await check())) {
+		if (Date.now() > deadline) throw new Error(message);
+		await delay(100);
+	}
 }
 
 const zip = join(output, names.zip);
@@ -142,7 +151,7 @@ try {
 		assert.equal(await realFs(installed.profile), await realFs(profile));
 		const page = await app.firstWindow({ timeout: 20000 });
 		page.setDefaultTimeout(20000);
-		await page.waitForFunction(async () => (await window.flower?.state())?.ready, undefined, { polling: 100 });
+		await until(async () => (await page.evaluate(() => window.flower?.state()))?.ready, "工作台未就绪");
 		const feedUrl = await app.evaluate(({ autoUpdater }) => autoUpdater.getFeedURL());
 		assert.equal(feedUrl || "", expectedUpdate.url?.href ?? "");
 		const update = await page.evaluate(() => window.flower.desktopUpdateState());
@@ -197,15 +206,12 @@ try {
 		session,
 		prompt,
 	});
-	await page.waitForFunction(
-		async ({ session, requestId, reply }) => {
-			const history = await window.flower.history(session);
-			return history.some(
-				(entry) => entry.requestId === requestId && entry.status === "succeeded" && entry.text === reply,
-			);
-		},
-		{ session, requestId: sent.requestId, reply },
-	);
+	await until(async () => {
+		const history = await page.evaluate((id) => window.flower.history(id), session);
+		return history.some(
+			(entry) => entry.requestId === sent.requestId && entry.status === "succeeded" && entry.text === reply,
+		);
+	}, "回环模型的回复未完成");
 	assert.equal(fixture.observations.model[0]?.model, "local-test");
 	await app.close();
 	app = undefined;

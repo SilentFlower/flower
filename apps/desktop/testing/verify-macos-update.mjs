@@ -46,6 +46,14 @@ const readPlist = (name) =>
 		encoding: "utf8",
 		stdio: ["ignore", "pipe", "pipe"],
 	}).trim();
+// 轮询到条件成立：page.waitForFunction 遇到异步条件时把返回的 Promise 当作已成立，只取一次值、不会真等。
+async function until(check, message, ms = 30000) {
+	const deadline = Date.now() + ms;
+	while (!(await check())) {
+		if (Date.now() > deadline) throw new Error(message);
+		await delay(100);
+	}
+}
 const requests = [];
 const server = createServer((request, response) => {
 	requests.push(request.url);
@@ -88,20 +96,22 @@ try {
 		});
 	electronApp = await launch();
 	const page = await electronApp.firstWindow();
-	await page.waitForFunction(async () => (await window.flower?.state())?.ready, undefined, { polling: 100 });
+	await until(async () => (await page.evaluate(() => window.flower?.state()))?.ready, "工作台未就绪");
 	const note = "Mac 升级验收：金额保留两位小数。";
 	await page.evaluate((text) => window.flower.saveInstructions(text), note);
 	const nativeFeed = await electronApp.evaluate(({ autoUpdater }) => autoUpdater.getFeedURL());
 	assert.equal(nativeFeed, config.url.href);
 	await page.evaluate(() => window.flower.checkDesktopUpdate());
-	await page.waitForFunction(
-		async ({ latest, previous }) => {
-			const state = await window.flower.desktopUpdateState();
+	await until(
+		async () => {
+			const state = await page.evaluate(() => window.flower.desktopUpdateState());
 			if (state.phase === "error") throw new Error(state.error);
-			return state.phase === "ready" && state.version === latest && state.currentVersion === previous && state.canRestart;
+			return (
+				state.phase === "ready" && state.version === version && state.currentVersion === oldVersion && state.canRestart
+			);
 		},
-		{ latest: version, previous: oldVersion },
-		{ polling: 180, timeout: 180000 },
+		"更新未下载就绪",
+		180000,
 	);
 	assert(requests.includes(config.url.pathname) && requests.includes(`/${newer.zip}`));
 	await electronApp.close();
@@ -126,14 +136,10 @@ try {
 	assert.equal(after.fingerprint, before.fingerprint, "两个 QA 版本须使用同一 Developer ID 证书。");
 	electronApp = await launch();
 	const upgraded = await electronApp.firstWindow();
-	await upgraded.waitForFunction(
-		async (expected) => {
-			const state = await window.flower?.state();
-			return state?.ready && state.version === expected;
-		},
-		version,
-		{ polling: 100 },
-	);
+	await until(async () => {
+		const state = await upgraded.evaluate(() => window.flower?.state());
+		return state?.ready && state.version === version;
+	}, "升级后的工作台未就绪");
 	assert.equal(await upgraded.evaluate(async () => (await window.flower.state()).instructions), note);
 	console.log(
 		JSON.stringify({

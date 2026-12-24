@@ -121,7 +121,7 @@ try {
 		await client.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].close());
 		assert.equal(await visible(), false);
 	};
-	await page.waitForFunction(async () => (await window.flower?.state())?.ready);
+	await until(async () => (await page.evaluate(() => window.flower?.state()))?.ready, "工作台未就绪");
 	assert.equal((await page.evaluate(() => window.flower.desktopUpdateState())).trayAvailable, true);
 	await client.evaluate(({ dialog }, dir) => {
 		dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [dir] });
