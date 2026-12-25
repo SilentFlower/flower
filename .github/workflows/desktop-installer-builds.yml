@@ -65,6 +65,8 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: 制作安装 EXE 并验收真实安装、启动和卸载
         shell: pwsh
+        # 平时约 70 秒。卡住时让这一步先超时失败：等到作业超时被取消，日志与向导截图都留不下来。
+        timeout-minutes: 10
         run: |
           $out = Join-Path $env:RUNNER_TEMP installers
           ./apps/desktop/installer/build-windows.ps1 -Version $env:VERSION -Downloads (Join-Path $env:RUNNER_TEMP downloads) -BuildDir (Join-Path $env:RUNNER_TEMP build) -Output $out

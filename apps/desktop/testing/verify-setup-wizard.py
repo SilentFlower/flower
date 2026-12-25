@@ -27,6 +27,8 @@ visible = native(user, "IsWindowVisible", W.BOOL, W.HWND)
 enabled = native(user, "IsWindowEnabled", W.BOOL, W.HWND)
 class_name = native(user, "GetClassNameW", C.c_int, W.HWND, W.LPWSTR, C.c_int)
 send = native(user, "SendMessageW", C.c_ssize_t, W.HWND, W.UINT, W.WPARAM, W.LPARAM)
+send_timeout = native(user, "SendMessageTimeoutW", C.c_ssize_t, W.HWND, W.UINT, W.WPARAM, W.LPARAM, W.UINT, W.UINT,
+                      C.POINTER(C.c_size_t))
 post = native(user, "PostMessageW", W.BOOL, W.HWND, W.UINT, W.WPARAM, W.LPARAM)
 get_rect = native(user, "GetWindowRect", W.BOOL, W.HWND, C.POINTER(W.RECT))
 native(user, "SetProcessDPIAware", W.BOOL)()
@@ -42,7 +44,9 @@ def controls(parent=None):
             kind = C.create_unicode_buffer(96)
             class_name(hwnd, kind, len(kind))
             label = C.create_unicode_buffer(512)
-            send(hwnd, 0x000D, len(label), C.addressof(label))
+            # 遍历的是整个桌面：只要有一个程序的窗口不响应，SendMessageW 就会一直等下去，wait 的期限也跟着失效。
+            # 限时 1 秒读标题（对方挂起时立即放弃），读不到就当没有标题。
+            send_timeout(hwnd, 0x000D, len(label), C.addressof(label), 0x0002, 1000, C.byref(C.c_size_t()))
             rows.append((hwnd, kind.value, label.value))
         return True
 
