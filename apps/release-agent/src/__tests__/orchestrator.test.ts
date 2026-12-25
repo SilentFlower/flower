@@ -7199,6 +7199,33 @@ describe("编排", () => {
 			expect(gitlab.issueLabels).toContainEqual({ project: "g/workorders", iid: 588, labels: ["₆🚀 已上线"] });
 			expect(state(2)?.status).toBe("done");
 		});
+
+		it("最新 prod 流水线尚未生成子流水线或无匹配 job 时,availableJobs 在窗口内顺延取最近可用流水线", async () => {
+			// 最新流水线仍在跑 plan-pipeline(尚未生成下游子流水线)
+			gitlab.pipelines.push({ id: 900, sha: "prod-plan-running", status: "running" });
+			// 次新流水线有子流水线但不含匹配 deployJobPattern 的 job
+			gitlab.pipelines.push({ id: 899, sha: "prod-non-deploy", status: "success" });
+			gitlab.children.set(899, 8991);
+			gitlab.jobs.set(8991, [{ id: 8992, name: "lint-only", stage: "test", status: "success" }]);
+
+			const orch = orchestrator();
+			await openAndAnalyze(orch);
+
+			expect(state(1)?.jobs.all).toEqual(["deploy-submit-a", "deploy-submit-b"]);
+			expect(state(1)?.jobs.selected).toEqual(["deploy-submit-a"]);
+		});
+
+		it("连续超过 5 条 prod 流水线均无 deploy job 时停止顺延,避免无限回扫", async () => {
+			for (let offset = 1; offset <= 5; offset++) {
+				gitlab.pipelines.push({ id: 900 + offset, sha: `prod-empty-${offset}`, status: "running" });
+			}
+
+			const orch = orchestrator();
+			await openAndAnalyze(orch);
+
+			expect(state(1)?.jobs.all).toEqual([]);
+			expect(state(1)?.jobs.selected).toEqual([]);
+		});
 	});
 });
 

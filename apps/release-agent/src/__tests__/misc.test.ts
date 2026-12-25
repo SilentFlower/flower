@@ -428,4 +428,71 @@ describe("GitLab 客户端 retryJob / getJobTrace", () => {
 		expect(trace).toBe("xxxxno route to host");
 		expect(trace.length).toBe(20);
 	});
+
+	it("listPipelines 过滤同源分支 MR 流水线、子流水线与非目标 ref,保留 push/web 等目标分支顶层流水线", async () => {
+		let requestedUrl = "";
+		const pipelineServer = createServer((req, res) => {
+			requestedUrl = req.url ?? "";
+			res.writeHead(200, { "Content-Type": "application/json" });
+			res.end(
+				JSON.stringify([
+					{
+						id: 44094,
+						sha: "sha-prod",
+						status: "success",
+						ref: "refs/merge-requests/1755/head",
+						source: "merge_request_event",
+					},
+					{
+						id: 44093,
+						sha: "sha-prod",
+						status: "success",
+						ref: "prod",
+						source: "merge_request_event",
+					},
+					{
+						id: 44092,
+						sha: "sha-prod",
+						status: "manual",
+						ref: "prod",
+						source: "parent_pipeline",
+					},
+					{
+						id: 44091,
+						sha: "sha-prod",
+						status: "running",
+						ref: "prod",
+						source: "web",
+					},
+					{
+						id: 44090,
+						sha: "sha-null",
+						status: "success",
+						ref: null,
+						source: "push",
+					},
+					{
+						id: 44089,
+						sha: "sha-prod",
+						status: "running",
+						ref: "prod",
+						source: "push",
+					},
+				]),
+			);
+		});
+		await new Promise<void>((done) => pipelineServer.listen(0, "127.0.0.1", done));
+		try {
+			const url = `http://127.0.0.1:${(pipelineServer.address() as AddressInfo).port}`;
+			const client = createReleaseGitlab(url, "tok-test");
+			const pipelines = await client.listPipelines("g/app", "prod");
+			expect(requestedUrl).toBe("/api/v4/projects/g%2Fapp/pipelines?ref=prod&order_by=id&sort=desc&per_page=50");
+			expect(pipelines).toEqual([
+				{ id: 44091, sha: "sha-prod", status: "running" },
+				{ id: 44089, sha: "sha-prod", status: "running" },
+			]);
+		} finally {
+			pipelineServer.close();
+		}
+	});
 });

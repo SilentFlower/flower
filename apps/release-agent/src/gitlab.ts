@@ -75,7 +75,7 @@ export interface ReleaseGitlab {
 	 * @returns 合并提交 sha
 	 */
 	mergeMergeRequest(project: string, iid: number, sha: string): Promise<string>;
-	/** 按 id 倒序列出指定分支的流水线 */
+	/** 按 id 倒序列出指定分支的顶层分支流水线(自动过滤源分支同名的 MR 流水线与子流水线) */
 	listPipelines(project: string, ref: string): Promise<Pipeline[]>;
 	/** 父流水线触发的第一条子流水线 id */
 	getDownstreamPipelineId(project: string, pipelineId: number): Promise<number | undefined>;
@@ -93,6 +93,9 @@ export interface ReleaseGitlab {
 }
 
 type FetchLike = typeof fetch;
+
+/** 非目标分支顶层流水线来源(GitLab 按 ref 查询时会把源分支同名的 MR 流水线一并返回) */
+const NON_BRANCH_PIPELINE_SOURCES = new Set(["merge_request_event", "external_pull_request_event", "parent_pipeline"]);
 
 /**
  * 创建 GitLab 客户端
@@ -187,16 +190,22 @@ export function createReleaseGitlab(host: string, token: string, fetchImpl: Fetc
 			return merged.mergeCommitSha;
 		},
 		async listPipelines(project, ref) {
-			const params = new URLSearchParams({ ref, order_by: "id", sort: "desc", per_page: "20" });
+			const params = new URLSearchParams({ ref, order_by: "id", sort: "desc", per_page: "50" });
 			const data = await request("GET", `${projectPath(project)}/pipelines?${params}`);
-			return asArray(data, "pipelines").map((item) => {
+			const pipelines: Pipeline[] = [];
+			for (const item of asArray(data, "pipelines")) {
 				const record = asRecord(item, "pipeline");
-				return {
+				// GitLab GET /pipelines?ref=<branch> 会附带源分支为该分支的 MR 流水线(ref 为 refs/merge-requests/<iid>/head,source 为 merge_request_event);
+				// 不在查询参数里写死 source=push,避免漏掉 web/api/schedule 等合法分支流水线,改在结果侧按 ref 与 source 过滤
+				if (record.ref !== undefined && record.ref !== ref) continue;
+				if (typeof record.source === "string" && NON_BRANCH_PIPELINE_SOURCES.has(record.source)) continue;
+				pipelines.push({
 					id: asNumber(record.id, "pipeline.id"),
 					sha: asString(record.sha, "pipeline.sha"),
 					status: asString(record.status, "pipeline.status"),
-				};
-			});
+				});
+			}
+			return pipelines;
 		},
 		async getDownstreamPipelineId(project, pipelineId) {
 			const data = await request("GET", `${projectPath(project)}/pipelines/${pipelineId}/bridges`);

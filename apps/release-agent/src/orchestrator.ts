@@ -231,6 +231,8 @@ const MAX_STRATEGY_SWITCH_ATTEMPTS = 2;
 const DEFAULT_FAILED_VISIBLE_MS = 7 * 24 * 60 * 60 * 1000;
 /** 上线终态单轮顺手清理最多处理的既有 Spec 文件数 */
 const MAX_SPEC_TIDY_FILES = 3;
+/** 发现仓库可上线 job 时最多顺延检查的近期目标分支流水线条数(规避最新一条尚未拉起子流水线的空窗) */
+const MAX_JOB_DISCOVERY_PIPELINES = 5;
 
 const DEFAULT_TIMINGS: Timings = {
 	pollMs: 30_000,
@@ -6310,10 +6312,22 @@ export class Orchestrator {
 		return input.sessionId && !input.withinSessionLane ? this.sessionLaneOf(input.sessionId).push(run) : run();
 	}
 
+	/**
+	 * 从目标分支最近的顶层流水线里发现可上线的 deploy job 列表
+	 *
+	 * 只看第一条会在最新流水线刚触发(plan-pipeline 尚未拉起子流水线)或被取消/跳过时误判为无 job,
+	 * 因此在有限窗口内顺延读取最近一条能解析出 deploy job 的子流水线。
+	 *
+	 * @param project 受管项目配置
+	 * @returns 去重排序后的可上线 job 名列表
+	 */
 	private async availableJobs(project: ProjectConfig): Promise<string[]> {
-		const [pipeline] = await this.deps.gitlab.listPipelines(project.path, project.targetBranch);
-		if (!pipeline) return [];
-		return deployJobNames(await this.childJobs(project, pipeline.id), project.deployJobPattern);
+		const pipelines = await this.deps.gitlab.listPipelines(project.path, project.targetBranch);
+		for (const pipeline of pipelines.slice(0, MAX_JOB_DISCOVERY_PIPELINES)) {
+			const jobs = deployJobNames(await this.childJobs(project, pipeline.id), project.deployJobPattern);
+			if (jobs.length > 0) return jobs;
+		}
+		return [];
 	}
 
 	private async childJobs(project: ProjectConfig, pipelineId: number): Promise<Job[]> {
