@@ -38,11 +38,10 @@ test("比较：先比开源版本，相同时比构建号，不带构建号的�
 test("打包后的完整版本：构建标记是程序版本本身或带构建号时用它，读不到、对不上时用程序版本", async (t) => {
 	const directory = await mkdtemp(join(tmpdir(), "flower-version-"));
 	t.after(() => rm(directory, { recursive: true, force: true }));
-	const executable = join(directory, "Flower Desktop.exe");
-	assert.equal(packagedVersion(executable, "0.1.21"), "0.1.21", "没有标记");
+	assert.equal(packagedVersion(directory, "0.1.21"), "0.1.21", "没有标记");
 	const marker = (value) => writeFile(join(directory, "flower-desktop-build.json"), value);
 	await marker("不是 JSON");
-	assert.equal(packagedVersion(executable, "0.1.21"), "0.1.21");
+	assert.equal(packagedVersion(directory, "0.1.21"), "0.1.21");
 	for (const [version, expected] of [
 		["0.1.21-2", "0.1.21-2"],
 		["0.1.21", "0.1.21"],
@@ -52,8 +51,8 @@ test("打包后的完整版本：构建标记是程序版本本身或带构建�
 		[21, "0.1.21"],
 	]) {
 		await marker(JSON.stringify({ version }));
-		assert.equal(packagedVersion(executable, "0.1.21"), expected, String(version));
+		assert.equal(packagedVersion(directory, "0.1.21"), expected, String(version));
 	}
 	await marker("null");
-	assert.equal(packagedVersion(executable, "0.1.21"), "0.1.21");
+	assert.equal(packagedVersion(directory, "0.1.21"), "0.1.21");
 });

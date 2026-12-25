@@ -28,7 +28,8 @@ const maxExpanded = 2 * 1024 ** 3;
 const maxFileSize = 512 * 1024 ** 2;
 const maxArchive = 1024 ** 3;
 const noFollow = process.platform === "win32" ? 0 : constants.O_NOFOLLOW | constants.O_NONBLOCK;
-const openZip = promisify(yauzl.fromRandomAccessReader);
+// openZip、ZipReader、nextEntry、openEntry、openRegular、readText、hashFile 与 Mac 更新安装（mac-update-install.mjs）共用。
+export const openZip = promisify(yauzl.fromRandomAccessReader);
 const preparedVersions = new WeakMap();
 
 function validVersion(version) {
@@ -66,7 +67,8 @@ function sameFile(first, second) {
 	);
 }
 
-async function openRegular(path, limit, minimum = 0) {
+/** 打开普通文件（不跟随链接、不收硬链接），核对大小在范围内。@param {string} path 路径 @param {number} limit 上限 @param {number} [minimum] 下限 @returns {Promise<{handle: import("node:fs/promises").FileHandle, before: import("node:fs").BigIntStats}>} 句柄与打开前的状态 */
+export async function openRegular(path, limit, minimum = 0) {
 	const before = await lstat(path, { bigint: true });
 	if (!before.isFile() || before.size < BigInt(minimum) || before.size > BigInt(limit) || before.nlink !== 1n) {
 		throw new Error("Flower Desktop 更新文件类型或大小无效。");
@@ -81,7 +83,8 @@ async function openRegular(path, limit, minimum = 0) {
 	}
 }
 
-async function readText(path, limit) {
+/** 读取不超过 limit 字节的普通文本文件。@param {string} path 路径 @param {number} limit 上限 @returns {Promise<string>} UTF-8 文本 */
+export async function readText(path, limit) {
 	const { handle, before } = await openRegular(path, limit);
 	try {
 		const buffer = Buffer.alloc(Number(before.size));
@@ -223,8 +226,8 @@ async function* readChunks(handle, start, end, signal) {
 	}
 }
 
-// 摘要核对和解压共享同一个文件句柄，避免路径替换让两步读到不同文件。
-class ZipReader extends yauzl.RandomAccessReader {
+/** 摘要核对和解压共享同一个文件句柄，避免路径替换让两步读到不同文件。 */
+export class ZipReader extends yauzl.RandomAccessReader {
 	constructor(handle) {
 		super();
 		this.handle = handle;
@@ -246,7 +249,8 @@ function validPart(part) {
 	);
 }
 
-function nextEntry(zip) {
+/** 读下一个 zip 条目。@param {object} zip yauzl 的 ZipFile（lazyEntries）@returns {Promise<object | undefined>} 条目，读完时没有 */
+export function nextEntry(zip) {
 	return new Promise((resolveEntry, rejectEntry) => {
 		function cleanup() {
 			zip.off("entry", entry);
@@ -328,13 +332,15 @@ async function archivePlan(zip, signal) {
 	return entries;
 }
 
-async function hashFile(handle, size, signal) {
+/** 句柄前 size 字节的 SHA-256。@param {import("node:fs/promises").FileHandle} handle 句柄 @param {number} size 字节数 @param {AbortSignal} [signal] 取消信号 @returns {Promise<string>} 十六进制摘要 */
+export async function hashFile(handle, size, signal) {
 	const hash = createHash("sha256");
 	for await (const chunk of readChunks(handle, 0, size, signal)) hash.update(chunk);
 	return hash.digest("hex");
 }
 
-function openEntry(zip, entry) {
+/** 打开 zip 条目的内容流。@param {object} zip yauzl 的 ZipFile @param {object} entry 条目 @returns {Promise<import("node:stream").Readable>} 解压后的内容 */
+export function openEntry(zip, entry) {
 	return new Promise((resolveEntry, rejectEntry) => {
 		zip.openReadStream(entry, (error, stream) => (error ? rejectEntry(error) : resolveEntry(stream)));
 	});

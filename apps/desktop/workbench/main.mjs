@@ -75,6 +75,7 @@ import { createGroupChat } from "./group-chat.mjs";
 import { finalReply, judgeInput, judgePrompt, parseJudgement } from "./group-turns.mjs";
 import { createLocalExtensions, readLocalExtensionPackage } from "./local-extensions.mjs";
 import { createLoginGate, openGate } from "./login-gate.mjs";
+import { findMacInstallation, stageMacVersion, startMacUpdate } from "./mac-update-install.mjs";
 import { createMcpManager } from "./mcp.mjs";
 import { createMemory, modelRef, redact } from "./memory.mjs";
 import {
@@ -360,16 +361,24 @@ export function launchWorkbench() {
 		return;
 	}
 	if (enterprise) useProductName(enterprise.product.name, enterprise.product.shortName);
-	// 企业重打的包（package:enterprise --build）程序里仍是开源版本，完整版本（0.1.21-2）在可执行文件旁的构建标记里：
-	// 便携安装的版本目录、更新比较、页面与诊断显示都用它。
+	// 企业重打的包（--build）程序里仍是开源版本，完整版本（0.1.21-2）在构建标记里（Windows 在可执行文件旁，
+	// Mac 在 Contents/Resources）：便携安装的版本目录、更新比较、页面与诊断显示都用它。
 	const appVersion =
-		packagedWindows && enterprise ? packagedVersion(process.execPath, app.getVersion()) : app.getVersion();
+		enterprise && app.isPackaged && (packagedWindows || macOS)
+			? packagedVersion(packagedWindows ? dirname(process.execPath) : process.resourcesPath, app.getVersion())
+			: app.getVersion();
 	// Windows 通知、任务栏分组与固定按应用标识归属，标识不得含空格；企业包用自己的标识，与开源版各自独立。
 	const windowsAppId = enterprise?.product.appId ?? "Flower.Desktop.Open";
 	// 企业版的更新只来自策略里的地址（不读包内频道文件），没有地址时不检查更新、由管理员发布。
+	// Mac 企业包读同目录下按芯片命名的清单，由 mac-update-install.mjs 换版，不走 Squirrel（要正式签名）。
 	const updateChannel = enterprise
 		? enterprise.update &&
-			desktopUpdateChannel({ id: "enterprise", manifestUrl: enterprise.update.manifestUrl, appId: windowsAppId })
+			desktopUpdateChannel({
+				id: "enterprise",
+				manifestUrl: enterprise.update.manifestUrl,
+				appId: windowsAppId,
+				...(macOS && { platform: `darwin-${process.arch}` }),
+			})
 		: macOS
 			? bundledMacUpdateChannel(process.arch)
 			: bundledUpdateChannel();
@@ -552,6 +561,8 @@ export function launchWorkbench() {
 	let updateRestarting = false;
 	let handingOffUpdate = false;
 	let macRestartHandoff = false;
+	// Squirrel（开源 Mac）自己关窗并重启；企业 Mac 与 Windows 一样先退出，再在 will-quit 交给换版脚本或启动器。
+	let nativeMacUpdater = false;
 	let window;
 	let host;
 	let ready;
@@ -1130,7 +1141,8 @@ export function launchWorkbench() {
 			channel: updateChannel?.id ?? (enterprise ? "enterprise" : "stable"),
 			// 企业版没有配置更新地址：新版本由管理员发布，更新页如实说明。
 			...(enterprise && !updateChannel && { managed: true }),
-			...(macOS && { installPolicy: "on-exit" }),
+			// 开源 Mac 由原生更新器在退出时安装；企业 Mac 与 Windows 一样由员工选择安装时机。
+			...(macOS && !enterprise && { installPolicy: "on-exit" }),
 			scheduled: false,
 			canRestart: false,
 		};
@@ -7770,7 +7782,7 @@ export function launchWorkbench() {
 			if (!desktopUpdater) return updateState();
 			const result = desktopUpdater.restart();
 			updateRestarting = true;
-			if (macOS) {
+			if (nativeMacUpdater) {
 				// 等待已有资料写入结束，再让 Electron 原生更新器关闭窗口和重新启动。
 				setImmediate(() => {
 					void writes.then(() => desktopUpdater.onQuit());
@@ -8372,6 +8384,16 @@ export function launchWorkbench() {
 			packagedWindows && installChannel
 				? await findPortableInstallation(process.execPath, appVersion, installChannel, enterprise?.product.appId)
 				: undefined;
+		const macInstallation =
+			macOS && app.isPackaged && updateChannel?.id === "enterprise"
+				? await findMacInstallation({
+						executable: process.execPath,
+						version: appVersion,
+						appId: enterprise.product.appId,
+						userData: app.getPath("userData"),
+						name: brand.product,
+					})
+				: undefined;
 		if (exiting) return;
 		window = new BrowserWindow({
 			title: brand.product,
@@ -8553,9 +8575,29 @@ export function launchWorkbench() {
 							}
 						: undefined,
 			});
+		} else if (macInstallation) {
+			desktopUpdater = createDesktopUpdater({
+				config: updateChannel,
+				version: appVersion,
+				executable: process.execPath,
+				userData: app.getPath("userData"),
+				directory,
+				available: true,
+				findInstallation: () => macInstallation,
+				stage: stageMacVersion,
+				startInstall: startMacUpdate,
+				notify: announceUpdate,
+				busy: updateBusy,
+				storage: safeStorage,
+				fetcher: async (url, options) => {
+					const { net } = await import("electron");
+					return electronReleaseFetch((request) => net.request(request))(url, options);
+				},
+			});
 		} else if (macOS && app.isPackaged && updateChannel) {
 			const { autoUpdater } = await import("electron");
 			if (exiting) return;
+			nativeMacUpdater = true;
 			desktopUpdater = createMacDesktopUpdater({
 				native: autoUpdater,
 				config: updateChannel,

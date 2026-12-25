@@ -152,6 +152,73 @@ test("企业频道：策略里的 https 清单要写明这个企业包，只跟�
 	assert.equal(reopened.wantsInstall(), true);
 });
 
+test("企业 Mac 频道：读策略地址同目录下按芯片命名的清单，清单与更新包都要是这个平台的；回执恢复照样核对", async (t) => {
+	const manifestUrl = "https://updates.example.com/office/flower-desktop-update.json";
+	const config = desktopUpdateChannel({
+		id: "enterprise",
+		manifestUrl,
+		appId: "example.office",
+		platform: "darwin-arm64",
+	});
+	assert.equal(config.url.href, "https://updates.example.com/office/flower-desktop-update-darwin-arm64.json");
+	assert.equal(config.platform, "darwin-arm64");
+	assert.equal(
+		desktopUpdateChannel({ id: "enterprise", manifestUrl, appId: "example.office", platform: "win32-x64" }).url.href,
+		manifestUrl,
+		"Windows 仍读策略地址本身",
+	);
+	assert.throws(
+		() => desktopUpdateChannel({ id: "enterprise", manifestUrl, appId: "example.office", platform: "linux-x64" }),
+		/频道/,
+	);
+	const mac = {
+		...manifest,
+		channel: "enterprise",
+		enterprise: "example.office",
+		platform: "darwin-arm64",
+		download: "Flower-Desktop-1.0.1-darwin-arm64.zip",
+	};
+	let body = { ...mac, platform: "win32-x64", download: manifest.download };
+	const fetcher = async (url) => {
+		if (url.href === config.url.href) return Response.json(body);
+		assert.equal(url.href, new URL(mac.download, config.url).href);
+		return new Response(archive);
+	};
+	const { launch, staged } = await host(t, config);
+	const updater = launch({ fetcher });
+	assert.match((await updater.check()).error, /清单/, "Windows 的清单不认");
+	body = { ...mac, platform: "darwin-x64", download: "Flower-Desktop-1.0.1-darwin-x64.zip" };
+	assert.match((await updater.check()).error, /清单/, "另一种芯片的清单不认");
+	body = { ...mac, download: "Flower-Desktop-1.0.1-win32-x64.zip" };
+	assert.match((await updater.check()).error, /清单/, "包名与平台对不上不认");
+	body = mac;
+	assert.equal((await updater.check()).phase, "ready");
+	await updater.schedule(true);
+	const reopened = launch({ fetcher });
+	await reopened.check();
+	assert.equal(reopened.state().phase, "ready");
+	assert.deepEqual(staged, ["1.0.1", "1.0.1"]);
+	assert.equal(reopened.wantsInstall(), true, "退出时安装的安排从回执恢复，不是重新下载");
+});
+
+test("认出了安装却换不了时不检查更新，更新页显示原因", async (t) => {
+	const config = desktopUpdateChannel({
+		id: "enterprise",
+		manifestUrl: "https://updates.example.com/office/flower-desktop-update.json",
+		appId: "example.office",
+		platform: "darwin-x64",
+	});
+	const { launch } = await host(t, config);
+	const updater = launch({
+		findInstallation: async () => ({ unavailable: "请先把示例拖进「应用程序」文件夹，再从那里打开。" }),
+		fetcher: async () => assert.fail("换不了时不联网"),
+	});
+	const state = await updater.check();
+	assert.equal(state.phase, "unavailable");
+	assert.match(state.error, /拖进「应用程序」/);
+	assert.equal(updater.wantsInstall(), false);
+});
+
 test("企业构建号：开源版本相同时比构建号，旧的与相同的不下载；缓存清理认带构建号的更新包", async (t) => {
 	const config = desktopUpdateChannel({
 		id: "enterprise",

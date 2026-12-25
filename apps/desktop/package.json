@@ -12,6 +12,7 @@
 		"build:wsl-helper": "node scripts/build-wsl-helper.mjs",
 		"package:windows": "node scripts/package-windows.mjs",
 		"package:enterprise": "node scripts/package-enterprise.mjs",
+		"package:enterprise-mac": "node scripts/package-enterprise-mac.mjs",
 		"release:windows": "node scripts/release-windows.mjs",
 		"release:macos": "node scripts/release-macos.mjs",
 		"test": "node --test testing/*.test.mjs testing/preview/demo.test.mjs"

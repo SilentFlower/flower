@@ -1,9 +1,9 @@
 /**
- * Windows 版本号：开源版是「主.次.修订」；企业在开源版本不变时重打的包带构建号「主.次.修订-构建号」（2～9999）。
+ * 桌面端版本号：开源版是「主.次.修订」；企业在开源版本不变时重打的包带构建号「主.次.修订-构建号」（2～9999）。
  * 更新判断、便携安装与打包共用；启动器（PortableLauncher.cs）与安装器（windows.iss）按同样的顺序比较。
  */
 import { readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 
 // 不收 -0、-1：-1 与不带构建号比较相等，却是另一个版本目录。
 export const versionPattern = /^(0|[1-9]\d{0,7})\.(0|[1-9]\d{0,7})\.(0|[1-9]\d{0,7})(?:-([2-9]|[1-9]\d{1,3}))?$/;
@@ -28,13 +28,14 @@ export function newerVersion(version, current) {
 }
 
 /**
- * 打包后程序的完整版本。企业重打的包不改 app.asar，程序里的版本仍是开源版本，构建号只写在可执行文件旁的构建标记里。
- * @param {string} executable 当前可执行文件 @param {string} appVersion 程序里的版本（app.getVersion()）
+ * 打包后程序的完整版本。企业重打的包不改 app.asar，程序里的版本仍是开源版本，构建号只写在构建标记里
+ * （Windows 在可执行文件旁，Mac 在应用的 Contents/Resources）。
+ * @param {string} directory 构建标记所在目录 @param {string} appVersion 程序里的版本（app.getVersion()）
  * @returns {string} 标记里的版本是 appVersion 本身或 appVersion-构建号时用它；读不到或对不上时用 appVersion
  */
-export function packagedVersion(executable, appVersion) {
+export function packagedVersion(directory, appVersion) {
 	try {
-		const { version } = JSON.parse(readFileSync(join(dirname(executable), "flower-desktop-build.json"), "utf8"));
+		const { version } = JSON.parse(readFileSync(join(directory, "flower-desktop-build.json"), "utf8"));
 		if (typeof version === "string" && versionPattern.test(version) && version.split("-")[0] === appVersion)
 			return version;
 	} catch {

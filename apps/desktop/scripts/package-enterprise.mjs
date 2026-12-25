@@ -30,10 +30,59 @@ function within(child, parent) {
 }
 
 /** 已有的普通目录的真实路径。@param {string} path 路径 @param {string} label 说明 @returns {Promise<string>} 真实路径 */
-async function directory(path, label) {
+export async function directory(path, label) {
 	const info = await lstat(path).catch(() => undefined);
 	assert(info?.isDirectory(), `${label}要是实际存在的目录：${path}`);
 	return realpath(path);
+}
+
+/**
+ * 新输出目录的完整路径：上级目录要已存在，自己不能已存在，也不能与输入目录互相包含。
+ * @param {string} output 输出目录 @param {string[]} inputs 输入目录（真实路径）
+ * @returns {Promise<string>} 输出目录
+ */
+export async function outputTarget(output, inputs) {
+	const target = join(await realpath(dirname(resolve(output))), basename(resolve(output)));
+	for (const input of inputs)
+		assert(!within(target, input) && !within(input, target), "输出目录要与开源载荷、企业目录互不包含");
+	assert(
+		await access(target).then(
+			() => false,
+			() => true,
+		),
+		`输出目录要是新目录：${target}`,
+	);
+	return target;
+}
+
+/**
+ * 校验企业目录（Windows 与 Mac 企业打包共用）：随包扩展同受信扩展的启动校验（清单、链接、限额、不与内置重名），
+ * 插件接口版本按载荷的核对；策略与头像同启动时的检查。
+ * @param {string} sourceDir 企业目录（真实路径） @param {string} pluginApiVersion 载荷的插件接口版本
+ * @returns {Promise<{extensions: object[], text: string, policy: object}>} 随包扩展、策略原文与规范化后的策略
+ */
+export async function readEnterpriseSource(sourceDir, pluginApiVersion) {
+	const builtins = builtinPlugins(fileURLToPath(new URL("../workbench/ui/plugins/", import.meta.url)));
+	const extensions = await readBundledExtensions(join(sourceDir, "extensions"), builtins.keys());
+	for (const entry of extensions) {
+		assert(!entry.error, `扩展 ${entry.id}：${entry.error}`);
+		const problem = apiProblem(entry.manifest.flower, pluginApiVersion);
+		assert(!problem, `扩展 ${entry.id}：${problem}`);
+	}
+	const text = await readFile(join(sourceDir, policyFile), "utf8");
+	let policy;
+	try {
+		policy = parsePolicy(text, {
+			extensions: extensions.map(({ id }) => id),
+			builtins,
+			hasFile: (name) => lstatSync(join(sourceDir, name), { throwIfNoEntry: false })?.isFile() === true,
+		});
+		// 头像与启动时同一套检查（类型、大小、不经过链接），不合格的不打进包里。
+		if (policy.product.avatar) readAvatar(sourceDir, policy.product.avatar);
+	} catch (error) {
+		throw new Error(`${join(sourceDir, policyFile)} 无效：${error.message}`);
+	}
+	return { extensions, text, policy };
 }
 
 /**
@@ -46,16 +95,7 @@ export async function packageEnterprise({ payload, source, output, dev = false, 
 	assert(build === undefined || (Number.isInteger(build) && build >= 2 && build <= 9999), "构建号要是 2～9999 的整数");
 	const payloadDir = await directory(resolve(payload), "开源载荷");
 	const sourceDir = await directory(resolve(source), "企业目录");
-	const target = join(await realpath(dirname(resolve(output))), basename(resolve(output)));
-	for (const input of [payloadDir, sourceDir])
-		assert(!within(target, input) && !within(input, target), "输出目录要与开源载荷、企业目录互不包含");
-	assert(
-		await access(target).then(
-			() => false,
-			() => true,
-		),
-		`输出目录要是新目录：${target}`,
-	);
+	const target = await outputTarget(output, [payloadDir, sourceDir]);
 
 	const marker = JSON.parse(await readFile(join(payloadDir, buildMarker), "utf8"));
 	assert(
@@ -81,27 +121,7 @@ export async function packageEnterprise({ payload, source, output, dev = false, 
 			`开源载荷里已经有 ${file}`,
 		);
 
-	// 随包扩展：同受信扩展的启动校验（清单、链接、限额、不与内置重名），插件接口版本按载荷的核对。
-	const builtins = builtinPlugins(fileURLToPath(new URL("../workbench/ui/plugins/", import.meta.url)));
-	const extensions = await readBundledExtensions(join(sourceDir, "extensions"), builtins.keys());
-	for (const entry of extensions) {
-		assert(!entry.error, `扩展 ${entry.id}：${entry.error}`);
-		const problem = apiProblem(entry.manifest.flower, marker.pluginApiVersion);
-		assert(!problem, `扩展 ${entry.id}：${problem}`);
-	}
-	const text = await readFile(join(sourceDir, policyFile), "utf8");
-	let policy;
-	try {
-		policy = parsePolicy(text, {
-			extensions: extensions.map(({ id }) => id),
-			builtins,
-			hasFile: (name) => lstatSync(join(sourceDir, name), { throwIfNoEntry: false })?.isFile() === true,
-		});
-		// 头像与启动时同一套检查（类型、大小、不经过链接），不合格的不打进包里。
-		if (policy.product.avatar) readAvatar(sourceDir, policy.product.avatar);
-	} catch (error) {
-		throw new Error(`${join(sourceDir, policyFile)} 无效：${error.message}`);
-	}
+	const { extensions, text, policy } = await readEnterpriseSource(sourceDir, marker.pluginApiVersion);
 
 	await mkdir(target);
 	try {

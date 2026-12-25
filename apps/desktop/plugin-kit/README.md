@@ -352,14 +352,24 @@ export async function activate(api) {
 npm run package:enterprise -w @flower-ai/flower-desktop -- <开源载荷目录> <企业目录> <新输出目录> [--build <N>]
 ```
 
-之后照常用 `release:windows` 出便携包与更新清单、`installer/build-windows.ps1` 出安装器。开源版本没变、企业改了扩展或策略要重打时加 `--build 2`、`3`…（2～9999）：版本号记为 `0.1.21-2` 这样的「开源版本-构建号」，员工覆盖安装新安装器或自动更新时认它是新版本，旧包也不能覆盖新包；同一开源版本第一次打包不带。`enterprise.json`：
+之后照常用 `release:windows` 出便携包与更新清单、`installer/build-windows.ps1` 出安装器。
+
+Mac 企业包用开源版本页的 Mac 免费分发版（`Flower-Desktop-<版本>-darwin-<arm64|x64>-manual.dmg`）组合，在 Linux 或 macOS 上运行，需要 7-Zip（`7zz`）与 [rcodesign](https://github.com/indygreg/apple-platform-rs)（按 `FLOWER_7ZIP`、`FLOWER_RCODESIGN` 或 PATH 查找）：
+
+```sh
+npm run package:enterprise-mac -w @flower-ai/flower-desktop -- --dmg <DMG> --arch arm64|x64 --version <开源版本> <企业目录> <新输出目录> [--build <N>] [--notes <更新说明文件>]
+```
+
+它把应用改名为产品名、应用标识换成 `appId`（应用内部名字与可执行文件名不变，Electron 按它们找辅助进程），放进企业内容后重做临时签名，输出 `Flower-Desktop-<版本>-darwin-<架构>.zip`（首次安装与自动更新共用）与 `flower-desktop-update-darwin-<架构>.json`，与 Windows 的 `flower-desktop-update.json` 放在同一目录发布。没有苹果开发者证书：员工首次打开要在「系统设置 › 隐私与安全性」点「仍要打开」；应用要放在有写权限的目录（一般是「应用程序」）才能自动更新，换不了时更新页说明原因，员工下载新版手动替换。
+
+开源版本没变、企业改了扩展或策略要重打时加 `--build 2`、`3`…（2～9999）：版本号记为 `0.1.21-2` 这样的「开源版本-构建号」，员工覆盖安装新安装器或自动更新时认它是新版本，旧包也不能覆盖新包；同一开源版本第一次打包不带。`enterprise.json`：
 
 | 字段 | 作用 |
 | --- | --- |
-| `product` | `name`（产品名，1～40 字）、`appId`（如 `example.office`，不能用开源版的标识）、`userDataName`（资料目录名）、`icon`（企业目录里的 `.ico`）。企业包靠这几项与开源版并存：开始菜单、任务栏、资料目录与安装目录各自独立。可选 `shortName`（助手的名字，1～12 字）：回复署名、首页字标、界面里称呼助手的地方与 AI 的自我介绍都用它；可选 `avatar`（企业目录里的 `.svg` 或 `.png`，不超过 64 KB）：回复署名、首页、推理强度滑块的头像。可执行文件名、`FLOWER.md` 等外部认的名字不变 |
+| `product` | `name`（产品名，1～40 字）、`appId`（如 `example.office`，不能用开源版的标识）、`userDataName`（资料目录名）、`icon`（企业目录里的 `.ico`）。企业包靠这几项与开源版并存：开始菜单、任务栏、资料目录与安装目录各自独立。可选 `shortName`（助手的名字，1～12 字）：回复署名、首页字标、界面里称呼助手的地方与 AI 的自我介绍都用它；可选 `avatar`（企业目录里的 `.svg` 或 `.png`，不超过 64 KB）：回复署名、首页、推理强度滑块的头像。可选 `macIcon`（企业目录里的 `.icns`，不超过 1 MB）：Mac 企业包的应用图标。可执行文件名、`FLOWER.md` 等外部认的名字不变 |
 | `extensions` | `[{ id, required? }]`，与 `extensions/` 下的文件夹一一对应，顺序即加载顺序。**必装扩展的主进程或页面部分加载失败时停在阻断页**（重试、导出诊断、退出），工作台不开放 |
 | `login` | `{ extension }`：登录扩展的 id，见上文 |
-| `update` | `{ manifestUrl }`：企业自己的 `https` 更新清单地址（文件名 `flower-desktop-update.json`，跳转与下载只认同源）；不写时不检查更新，更新页写明由管理员发布 |
+| `update` | `{ manifestUrl }`：企业自己的 `https` 更新清单地址（文件名 `flower-desktop-update.json`，跳转与下载只认同源；Mac 读同目录下的 `flower-desktop-update-darwin-<架构>.json`）；不写时不检查更新，更新页写明由管理员发布 |
 | `plugins` | `allowInstall`（缺省 `true`）为 `false` 时员工不能装插件、已装的不加载；`allowPageCode`（企业版缺省 `false`）为 `false` 时员工自装插件只加载样式与皮肤，不运行页面代码 |
 | `models` | `{ allowCustom }`（缺省 `true`）为 `false` 时只用随包扩展提供的托管模型服务：「添加服务商」不显示，员工不能新建或修改自建服务，已有的自建服务不显示也不能用（选了它的伙伴、子代理等按「模型不见了」回退，没有可用的托管服务时就没有可用模型）；自建服务的设置留在本机，策略放开后回来 |
 | `appearance` | `{ skin }`：员工没选过皮肤时用的皮肤 id（一般是随包扩展的 `themes` 登记的），扩展加载后换上；员工在外观页主动选过的（含「默认」）以员工为准；没主动选过的员工跟着策略走（企业换了或撤销默认皮肤，下次启动随之改变）；扩展加载失败时暂用「默认」、不算员工选过 |

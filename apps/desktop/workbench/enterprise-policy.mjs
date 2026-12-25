@@ -25,7 +25,7 @@ const fields = new Set([
 const hookPoints = new Set(["tool.call", "model.request", "file.write"]);
 // 审计快照队列的容量下限：太小时几次写入就满，不是有意义的设置。
 const auditMinimum = 16 * 1024 * 1024;
-const productFields = new Set(["name", "appId", "userDataName", "icon", "shortName", "avatar"]);
+const productFields = new Set(["name", "appId", "userDataName", "icon", "macIcon", "shortName", "avatar"]);
 // 助手的名字（界面称呼、回复署名、AI 的自我介绍）：1～12 字，不含控制字符。
 const shortNamePattern = /^[^\p{Cc}]{1,12}$/u;
 // 助手头像：企业目录里的 SVG 或 PNG，页面经 blob 地址显示（CSP 的 img-src 放行 blob:，SVG 当图片不执行脚本）。
@@ -97,6 +97,13 @@ export function parsePolicy(text, { extensions, builtins, hasFile, ignoreExtra =
 		if (typeof icon !== "string" || !/^[\w.-]{1,64}\.ico$/i.test(icon) || icon.startsWith("."))
 			throw new Error("product.icon 要是企业目录里的 .ico 文件名");
 		if (hasFile && !hasFile(icon)) throw new Error(`企业目录里没有图标 ${icon}`);
+	}
+	// Mac 应用图标（Mac 企业打包换掉开源图标）：启动时不用，只核对写法。
+	const macIcon = value.product.macIcon;
+	if (macIcon !== undefined) {
+		if (typeof macIcon !== "string" || !/^[\w.-]{1,64}\.icns$/i.test(macIcon) || macIcon.startsWith("."))
+			throw new Error("product.macIcon 要是企业目录里的 .icns 文件名");
+		if (hasFile && !hasFile(macIcon)) throw new Error(`企业目录里没有 Mac 图标 ${macIcon}`);
 	}
 	const shortName = value.product.shortName;
 	if (
@@ -209,6 +216,7 @@ export function parsePolicy(text, { extensions, builtins, hasFile, ignoreExtra =
 			appId,
 			userDataName,
 			...(icon && { icon }),
+			...(macIcon && { macIcon }),
 			...(shortName && { shortName }),
 			...(avatar && { avatar }),
 		}),

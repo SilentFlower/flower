@@ -14,16 +14,27 @@ const digestPattern = /^[a-f\d]{64}$/;
 const maxArchive = 1024 ** 3;
 const maxManifest = 32 * 1024;
 const product = "Flower Desktop";
-const platform = "win32-x64";
+const windowsPlatform = "win32-x64";
+// 企业频道的平台：Windows 读策略里的清单地址本身，Mac 读同目录下按平台命名的清单（策略只写一个地址）。
+const enterprisePlatforms = new Set([windowsPlatform, "darwin-arm64", "darwin-x64"]);
+/** 频道对应的平台，只有企业 Mac 频道写明。@param {{platform?: string}} config 频道 @returns {string} 平台 */
+const platformOf = (config) => config.platform ?? windowsPlatform;
 const networkError = "暂时无法连接更新频道。可继续使用当前版本，稍后重试。";
 
 /** 从包内配置确定更新频道。正式包使用固定的 GitHub Release；企业包用策略里的 https 清单地址（只认同源制品与跳转）。
- * @param config 构建写入应用包内的配置，或企业策略给出的 { id: "enterprise", manifestUrl, appId }
- * @returns 频道和固定清单地址（企业频道另带应用标识，清单与更新包都要对得上）
+ * @param config 构建写入应用包内的配置，或企业策略给出的 { id: "enterprise", manifestUrl, appId, platform? }
+ *   （platform 缺省 win32-x64；darwin-arm64、darwin-x64 读同目录的 flower-desktop-update-<平台>.json）
+ * @returns 频道和固定清单地址（企业频道另带应用标识与平台，清单与更新包都要对得上）
  */
 export function desktopUpdateChannel(config = { id: "stable" }) {
 	if (config?.id === "stable") return { id: "stable", url: new URL(manifestName, releaseRoot) };
-	if (config?.id === "enterprise" && typeof config.manifestUrl === "string" && typeof config.appId === "string") {
+	const platform = config?.platform ?? windowsPlatform;
+	if (
+		config?.id === "enterprise" &&
+		typeof config.manifestUrl === "string" &&
+		typeof config.appId === "string" &&
+		enterprisePlatforms.has(platform)
+	) {
 		const url = URL.parse(config.manifestUrl);
 		if (
 			url?.protocol === "https:" &&
@@ -34,7 +45,9 @@ export function desktopUpdateChannel(config = { id: "stable" }) {
 			!url.hash &&
 			config.appId
 		)
-			return { id: "enterprise", url, appId: config.appId };
+			return platform === windowsPlatform
+				? { id: "enterprise", url, appId: config.appId }
+				: { id: "enterprise", url: new URL(`flower-desktop-update-${platform}.json`, url), appId: config.appId, platform };
 	}
 	if (config?.id === "qa" && typeof config.manifestUrl === "string") {
 		const url = URL.parse(config.manifestUrl);
@@ -106,6 +119,7 @@ export function electronReleaseFetch(request) {
 
 function candidateOf(config, manifest) {
 	const version = manifest?.version;
+	const platform = platformOf(config);
 	if (
 		manifest?.product !== product ||
 		manifest.platform !== platform ||
@@ -115,7 +129,7 @@ function candidateOf(config, manifest) {
 		typeof version !== "string" ||
 		version !== version.trim() ||
 		!versionPattern.test(version) ||
-		manifest.download !== `Flower-Desktop-${version}-win32-x64.zip` ||
+		manifest.download !== `Flower-Desktop-${version}-${platform}.zip` ||
 		typeof manifest.sha256 !== "string" ||
 		manifest.sha256.length !== 64 ||
 		!digestPattern.test(manifest.sha256) ||
@@ -379,7 +393,7 @@ export function createDesktopUpdater({
 				JSON.stringify({
 					manifest: {
 						product,
-						platform,
+						platform: platformOf(config),
 						version: candidate.version,
 						download: candidate.download,
 						channel: candidate.channel,
@@ -399,7 +413,12 @@ export function createDesktopUpdater({
 		? (async () => {
 				try {
 					installation = await findInstallation(executable, version, config.id, config.appId);
-					if (!installation) return publish("unavailable");
+					// 认出了安装却换不了（Mac 包没拖进「应用程序」、没有写权限等）：不检查更新，更新页显示原因。
+					if (!installation || installation.unavailable) {
+						const reason = installation?.unavailable;
+						installation = undefined;
+						return publish("unavailable", reason);
+					}
 					await mkdir(folder, { recursive: true, mode: 0o700 });
 					if (!(await lstat(folder)).isDirectory()) throw new Error("本机更新缓存目录位置已变化。");
 					const failure = join(installation.root, "last-update-error.txt");
