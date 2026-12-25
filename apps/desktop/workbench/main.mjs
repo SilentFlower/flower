@@ -2491,11 +2491,16 @@ export function launchWorkbench() {
 
 	// AI 自动审核放行过的调用：会话（群里为成员的隐藏会话）ID → 调用键。只在内存中，重启后重新审核。
 	const reviewedCalls = new Map();
-	/** 同一会话内识别同一次调用：命令按全文，MCP 按服务、工具与参数。@param {object} request 审批请求 @returns {string} 调用键 */
-	const reviewKey = (request) =>
-		request.category === "command"
-			? `command:${request.command}`
-			: `mcp:${request.server}/${request.mcpTool}:${request.args}`;
+	/**
+	 * 同一会话内识别同一次调用：命令按全文，MCP 按服务、工具与参数，网页按完整网址。
+	 * 网页不按网站复用：路径与参数都能把数据带出去，同一网站还可能有打开即退出登录、确认操作的链接。
+	 * @param {object} request 审批请求 @returns {string} 调用键
+	 */
+	const reviewKey = (request) => {
+		if (request.category === "command") return `command:${request.command}`;
+		if (request.category === "mcp") return `mcp:${request.server}/${request.mcpTool}:${request.args}`;
+		return `web:${request.url}`;
+	};
 
 	/**
 	 * 审核用的模型：设置里另选的模型 → 会话实际用的模型（伙伴、群成员的固定模型）→ 当前模型。
@@ -2513,7 +2518,7 @@ export function launchWorkbench() {
 	}
 
 	/**
-	 * 交给模型审核一次命令或 MCP 调用：带上运行环境、工作区与用户最近一条消息，关闭推理，20 秒超时，随请求取消。
+	 * 交给模型审核一次命令、MCP 调用或打开网页：带上运行环境、工作区与用户最近一条消息，关闭推理，20 秒超时，随请求取消。
 	 * 用量只计入按天统计（同自动标题）。
 	 * @param {object} owner 父会话或群成员
 	 * @param {object} request 审批请求
@@ -3529,8 +3534,8 @@ export function launchWorkbench() {
 			if (decision === "deny" || decision === "read") return decided(decision, "permission", reason);
 		}
 		if (decision !== "ask" && !forced) return decided(decision, "permission", reason);
-		// 自动编辑下看不出是否只读的命令与 MCP 调用先交给模型审核：放行就直接运行，否则照常出卡并写明原因。
-		// 工作区外与 .git（outside）、规则读不出、网站等其它询问不经过审核；AI 只能放行，不替用户拒绝。
+		// 自动编辑下看不出是否只读的命令、MCP 调用与打开新网站先交给模型审核：放行就直接运行，否则照常出卡并写明原因。
+		// 工作区外与 .git（outside）、规则读不出等其它询问不经过审核；AI 只能放行，不替用户拒绝。
 		// 企业要求确认的（forced）不交 AI 审核，也不用本会话审核放行过的记录。
 		let review;
 		if (
@@ -3538,7 +3543,7 @@ export function launchWorkbench() {
 			reason === "mode" &&
 			owner.writeMode === "auto" &&
 			workbench.autoReview.enabled &&
-			(request.category === "command" || request.category === "mcp")
+			["command", "mcp", "web"].includes(request.category)
 		) {
 			const key = reviewKey(request);
 			const reviewed = reviewedCalls.get(owner.id);
@@ -3570,8 +3575,13 @@ export function launchWorkbench() {
 				if (signal.aborted || !isCurrentRun(frame)) return { decision: "deny" };
 				if (current.decision === "deny" || current.decision === "read")
 					return decided(current.decision, "permission", current.reason);
-				reviewedCalls.set(owner.id, new Set([...(reviewed ?? []), key].slice(-200)));
-				return mark(review.reason);
+				// 只读档读网页仍是询问，不会走到上面的拒绝：仍在自动编辑、仍开着审核时才按审核结果放行，否则照常出卡。
+				const still = current.reason === "mode" && owner.writeMode === "auto" && workbench.autoReview.enabled;
+				if (current.decision === "allow" || still) {
+					reviewedCalls.set(owner.id, new Set([...(reviewed ?? []), key].slice(-200)));
+					return mark(review.reason);
+				}
+				review = undefined;
 			}
 		}
 		if (signal.aborted || !isCurrentRun(frame) || approvals.has(id) || !window || window.isDestroyed())
@@ -3889,8 +3899,17 @@ export function launchWorkbench() {
 					if (first) promoteDraft(first.owner, first.input);
 				}
 				const added = type === "queued" && !activeRequests.has(requestId);
+				// 从接受到开始之间要存盘、核对权限和准备工具；超过 1 秒记下耗时，便于排查「一直没开始」。
+				const queuedAt = type === "started" ? activeRequests.get(requestId)?.queuedAt : undefined;
+				if (event.at - queuedAt >= 1000) log({ category: "prepare-slow", durationMs: event.at - queuedAt });
 				if (added || type === "started")
-					activeRequests.set(requestId, { session, runId, running: type === "started", ...(parent && { parent }) });
+					activeRequests.set(requestId, {
+						session,
+						runId,
+						running: type === "started",
+						...(added && { queuedAt: event.at }),
+						...(parent && { parent }),
+					});
 				if (type === "cancelling") {
 					const active = activeRequests.get(requestId);
 					if (active) active.running = false;

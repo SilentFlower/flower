@@ -805,7 +805,7 @@
 			// 默认开启。
 			window.flowerUI.customized(by("auto-review-title"), !review.enabled, () => {
 				reviewToggle.setAttribute("aria-checked", "true");
-				void saveReview({ enabled: true }, "已恢复默认，自动编辑下的命令先由 AI 审核。");
+				void saveReview({ enabled: true }, "已恢复默认，自动编辑下的命令与打开网站先由 AI 审核。");
 			});
 			const options = [new Option("跟随当前对话的模型", "")];
 			for (const service of state.modelServices ?? [])
@@ -833,7 +833,7 @@
 			const enabled = reviewToggle.getAttribute("aria-checked") === "true";
 			void saveReview(
 				{ enabled },
-				enabled ? "已保存，自动编辑下的命令先由 AI 审核。" : "已保存，自动编辑下的命令照旧先问你。",
+				enabled ? "已保存，自动编辑下的命令与打开网站先由 AI 审核。" : "已保存，自动编辑下的命令与打开网站照旧先问你。",
 			);
 		});
 		reviewModel.addEventListener("change", () => {

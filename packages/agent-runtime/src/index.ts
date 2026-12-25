@@ -280,6 +280,9 @@ export function createAgentRuntime(options: RuntimeOptions): AgentRuntime {
 	};
 }
 
+/** 流式正文两次存盘的最短间隔，毫秒。 */
+const textSaveInterval = 500;
+
 /** 一个分区内串行提交快照，独立分区可以并行运行。 */
 class SessionRunner {
 	private tail = Promise.resolve();
@@ -294,6 +297,8 @@ class SessionRunner {
 	private pending = 0;
 	/** 最近一次进入完全空闲状态的时刻（毫秒时间戳）。 */
 	private idleSince?: number;
+	/** 正文已发给观察者、还没落盘时的存盘计时；任何一次提交都会带上最新正文并取消它。 */
+	private textTimer?: ReturnType<typeof setTimeout>;
 	/** 子会话本轮由父会话协调器提供的工具（如汇报），父会话每次取得子会话时设置。 */
 	parentTools?: () => readonly AgentTool[];
 
@@ -772,6 +777,42 @@ class SessionRunner {
 		return snapshot;
 	}
 
+	/**
+	 * 接收一片正文：先改内存并通知观察者，存盘合并到至多每 textSaveInterval 一次。
+	 * 逐片整份写盘时，输出速度会被磁盘与会话长度限制，界面看到的字越积越晚；代价是进程异常退出时最多丢这段间隔内的正文。
+	 * 只在串行区内调用，所以可以原地修改快照：对外交出的快照都是拷贝。
+	 * @param snapshot 当前快照
+	 * @param record 当前快照里的请求记录
+	 * @param delta 本片正文
+	 */
+	private appendText(snapshot: SessionSnapshot, record: RequestRecord, delta: string): void {
+		record.text += delta;
+		const parent = this.scope.parent;
+		const event: RuntimeEvent = {
+			type: "text_delta",
+			delta,
+			sessionId: this.scope.sessionId,
+			requestId: record.requestId,
+			runId: record.runId,
+			sequence: ++snapshot.lastSequence,
+			at: Date.now(),
+			...(parent && { parent }),
+		};
+		this.textTimer ??= setTimeout(() => {
+			this.background(
+				this.serialize(async () => {
+					// 排队期间已有提交带走了正文（计时已清）时不再重复写。
+					if (this.textTimer && this.snapshot) await this.commit(this.snapshot, []);
+				}),
+			);
+		}, textSaveInterval);
+		try {
+			this.observers.get(record.requestId)?.(structuredClone(event));
+		} catch {
+			// 与 commit 相同：事件接收端故障不影响运行。
+		}
+	}
+
 	private async commit(snapshot: SessionSnapshot, notifications: readonly Notification[]): Promise<void> {
 		const at = Date.now();
 		for (const [request, body] of notifications) {
@@ -795,6 +836,9 @@ class SessionRunner {
 		} catch {
 			throw new RuntimeError("storage", "无法提交会话记录");
 		}
+		// 写成后才取消待执行的正文存盘：如取消运行时提交失败，运行还在继续，已显示的正文仍要按时落盘。
+		clearTimeout(this.textTimer);
+		this.textTimer = undefined;
 		this.snapshot = snapshot;
 		for (const event of events) {
 			try {
@@ -1044,9 +1088,13 @@ class SessionRunner {
 
 		await this.serialize(async () => {
 			if (!this.snapshot || this.active?.runId !== runId) return;
+			if (body.type === "text_delta") {
+				const current = requireRequest(this.snapshot.requests.find((entry) => entry.runId === runId));
+				this.appendText(this.snapshot, current, body.delta);
+				return;
+			}
 			const snapshot = structuredClone(this.snapshot);
 			const record = requireRequest(snapshot.requests.find((entry) => entry.runId === runId));
-			if (body.type === "text_delta") record.text += body.delta;
 			if (steer) {
 				const delivered: SteerRecord = { ...steer, at: Date.now(), textOffset: record.text.length };
 				record.steers = [...(record.steers ?? []), delivered];

@@ -81,6 +81,8 @@ function createHarness(options: {
 	canAuthorize?: (scope: SessionScope) => boolean;
 	shouldFailSave?: (scope: SessionScope, snapshot: SessionSnapshot) => boolean;
 	emitDelta?: boolean;
+	/** 正文输出后、结束前等待：用来停在运行中途，等到正文的定时存盘。 */
+	afterDelta?: (signal?: AbortSignal) => Promise<void>;
 }) {
 	const data = new Map<string, SessionSnapshot>();
 	const loadCounts = new Map<string, number>();
@@ -157,6 +159,7 @@ function createHarness(options: {
 							stream.push({ type: "text_start", contentIndex: 0, partial: message });
 							stream.push({ type: "text_delta", contentIndex: 0, delta, partial: message });
 							stream.push({ type: "text_end", contentIndex: 0, content: delta, partial: message });
+							await options.afterDelta?.(streamOptions?.signal);
 						}
 						stream.push({ type: "done", reason: stopReason, message });
 						stream.end();
@@ -424,6 +427,11 @@ describe("空闲会话内存驱逐", () => {
 		const harness = createHarness({
 			sessionCache: { maxIdleSessions: 0 },
 			emitDelta: true,
+			// 正文合并存盘：模型停在中途，直到定时存盘失败中止运行。
+			afterDelta: async (signal) => {
+				if (!failDeltaSave || signal?.aborted) return;
+				await new Promise<void>((done) => signal?.addEventListener("abort", () => done(), { once: true }));
+			},
 			shouldFailSave: (_scope, snapshot) => {
 				const latest = snapshot.requests.at(-1);
 				// 仅在流式正文落盘时模拟瞬态存储故障，入队和启动已成功提交
@@ -435,7 +443,7 @@ describe("空闲会话内存驱逐", () => {
 
 		// 等待后台故障落定：访问应持续报 storage 错误，不能被 maxIdleSessions=0 自动静默清除
 		let faulted = false;
-		for (let attempt = 0; attempt < 40; attempt += 1) {
+		for (let attempt = 0; attempt < 200; attempt += 1) {
 			try {
 				await harness.client.getSession("fault-s");
 			} catch (error) {

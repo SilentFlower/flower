@@ -2323,7 +2323,7 @@ function syncWriteControls(next) {
 	by("write-mode-auto-note").textContent =
 		next.autoReview?.enabled === false
 			? "工作区内的文件改动自动允许，命令先问你"
-			: "工作区内的文件改动自动允许，命令先由 AI 审核，拿不准再问你";
+			: "工作区内的文件改动自动允许，命令与打开网站先由 AI 审核，拿不准再问你";
 	const waiting = next.approval ? (next.approvalCount ?? 1) : 0;
 	by("write-mode-scope").textContent = next.selected
 		? `任务运行中也能切换，从下一个操作起生效。${waiting ? `等你批准的 ${waiting} 个请求会按新权限重新判断。` : ""}`
@@ -2672,6 +2672,7 @@ function applyEvent(record, event) {
 	switch (event.type) {
 		case "queued":
 			record.status = "queued";
+			record.position = event.position;
 			break;
 		case "started":
 			record.status = "running";

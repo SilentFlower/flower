@@ -10,6 +10,8 @@ const fields = new Set([
 	"host",
 	"status",
 	"durationMs",
+	"firstMs",
+	"stallMs",
 	"attempt",
 	"retries",
 	"delayMs",

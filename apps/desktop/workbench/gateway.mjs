@@ -314,6 +314,9 @@ export function openModelStream({
 			let failure;
 			let published = false;
 			let outputAt;
+			// 输出中途最长的停顿：用来分清「吐字卡顿」是模型服务断续还是本机处理慢。
+			let eventAt;
+			let stallMs = 0;
 			let pending = [];
 			try {
 				for await (const event of attemptOnce(streamSimple, probe, idle, attemptSignal, searching)) {
@@ -329,7 +332,10 @@ export function openModelStream({
 					for (const item of pending) publish(item);
 					pending = [];
 					published = true;
-					outputAt ??= Date.now();
+					const now = Date.now();
+					outputAt ??= now;
+					stallMs = Math.max(stallMs, now - (eventAt ?? now));
+					eventAt = now;
 					if (event.type === "done") report(event.message, outputAt);
 					publish(event);
 					if (event.type === "done" && rejected) {
@@ -344,6 +350,8 @@ export function openModelStream({
 							attempt: attempt + 1,
 							status: probe.status,
 							durationMs: Date.now() - started,
+							firstMs: outputAt - started,
+							stallMs,
 							outcome: "ok",
 							retries: attempt,
 						});

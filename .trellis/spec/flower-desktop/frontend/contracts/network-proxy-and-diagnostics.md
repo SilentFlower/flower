@@ -66,7 +66,7 @@ createNativePanelHost({ ..., proxy: () => proxyConfig(proxy) }) // 返回对象�
 createRunLog({ directory, maxBytes = 5 MiB, keepDays = 7, now, home }) // → { directory, write(entry), files(), flush() }
 redact(text, home)
 // 行：{ t, p: "main"|"host"|"worker", c: <类别>, ...白名单字段 }
-// 白名单：host status durationMs attempt retries delayMs kind code purpose outcome mode channel server transport exitCode reason message version platform arch electron chrome node
+// 白名单：host status durationMs firstMs stallMs attempt retries delayMs kind code purpose outcome mode channel server transport exitCode reason message version platform arch electron chrome node
 // 类别：app-start model-attempt model-retry model-failed proxy-changed proxy-failed mcp-failed update-failed worker-exit worker-timeout worker-error renderer-gone
 // worker → Host：{ kind: "log", category: "worker-error", code?, message? }（其他类别丢弃）
 diagnosticText(info, home) / diagnosticBundle(text, logs)
@@ -94,7 +94,7 @@ diagnosticText(info, home) / diagnosticBundle(text, logs)
 
 ### 5. Scenarios and Examples
 
-- Normal：一次 503 后成功，日志为 `model-retry`（attempt 1、status 503、delayMs、durationMs）与 `model-attempt`（retries 1、status 200、durationMs）。
+- Normal：一次 503 后成功，日志为 `model-retry`（attempt 1、status 503、delayMs、durationMs）与 `model-attempt`（retries 1、status 200、durationMs；`firstMs` 为首个内容的等待，`stallMs` 为输出中途最长的停顿，用来区分模型服务断续与本机处理慢）。请求从接受到开始超过 1 秒时另记 `prepare-slow`（durationMs）。
 - Base：没有日志文件时导出，日志段落为「（暂无）」。
 - Incorrect use：网址规则匹配到 `[^\s"'<>]+`，「手动（http://127.0.0.1:7890）」中的全角括号被算进网址，解析失败后整段变成 `[url]`。
 - Correct handling：网址止于全角标点（`　-〿`、`＀-￯`），路径中的中文仍属于网址并被去掉。

@@ -148,3 +148,19 @@ test("思考段：本次运行记下时长的写「思考 N 秒」，没有时�
 	assert.deepEqual(labels, ["思考 2 秒", "思考"]);
 	assert.match(steps.node.querySelector("summary").textContent, /思考 2 段$/);
 });
+
+test("运行中的思考：滚动显示去掉空行的原文，标签每秒走动，展开是原样；结束后藏起并停掉计时", () => {
+	const { agentUI, document, intervals, tick, now } = load();
+	const thought = agentUI.thinking();
+	document.body.append(thought.node);
+	const detail = "First, read the file.\n\nThen compare";
+	thought.update("First, read the file.", detail, now() - 2000);
+	assert.equal(thought.node.querySelector(".reasoning-label").textContent, "思考中 2 秒");
+	assert.equal(thought.node.querySelector(".reasoning-line").textContent, "First, read the file.\nThen compare");
+	assert.equal(thought.node.querySelector(".reasoning-text").textContent, detail);
+	tick(3000);
+	assert.equal(thought.node.querySelector(".reasoning-label").textContent, "思考中 5 秒");
+	thought.update("");
+	assert.equal(thought.node.hasAttribute("hidden"), true);
+	assert.equal(intervals.size, 0);
+});

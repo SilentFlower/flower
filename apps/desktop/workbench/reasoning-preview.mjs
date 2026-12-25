@@ -20,10 +20,10 @@ export function latestSentence(text, limit = 120) {
 /**
  * 按会话累积推理分片，节流后输出最新一句。只在内存中保存末尾 2 KiB。
  * @param {(session: string, sentence: string, detail: string) => void} publish 输出最新一句与这一段推理的末尾原文
- * @param {number} interval 两次输出的最短间隔，毫秒
+ * @param {number} interval 两次输出的最短间隔，毫秒；缺省每秒 4 次，看上去连续又不频繁重排
  * @returns {{push(session: string, delta: string): void, clear(session: string): void}} 累积与清理接口
  */
-export function createReasoningPreview(publish, interval = 1000) {
+export function createReasoningPreview(publish, interval = 250) {
 	const entries = new Map();
 	function flush(session) {
 		const entry = entries.get(session);
@@ -31,8 +31,9 @@ export function createReasoningPreview(publish, interval = 1000) {
 		entry.timer = undefined;
 		entry.sentAt = Date.now();
 		const sentence = latestSentence(entry.text);
-		if (sentence && sentence !== entry.sent) {
-			entry.sent = sentence;
+		// 原文有变化就输出：界面滚动显示原文，只等下一句完整的话会像停住。
+		if (sentence && entry.text !== entry.sent) {
+			entry.sent = entry.text;
 			publish(session, sentence, entry.text);
 		}
 	}

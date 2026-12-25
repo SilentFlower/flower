@@ -5,7 +5,8 @@
 ### 1. Scope / Trigger
 
 - 触发：需要让宿主看到新的运行信息（工具目标、耗时、推理、进度等），或给 `RequestRecord` 增加字段。
-- 约束来源：`SessionRunner.commit` 对每个通知都先 `store.save` 整份会话快照（含全部 messages），再按序通知观察者。Desktop 的 store 每次写临时文件并 `flush` 后改名，流式输出时每个 `text_delta` 都会触发一次整份写入。
+- 约束来源：`SessionRunner.commit` 对每个通知都先 `store.save` 整份会话快照（含全部 messages），再按序通知观察者。Desktop 的 store 每次写临时文件并 `flush` 后改名，开销随会话长度增长。
+- 唯一例外是 `text_delta`（`appendText`）：先改内存、立即通知，存盘合并到至多每 500 毫秒一次；任何一次 `commit` 都带上最新正文并取消待执行的存盘。逐片整份写盘会让输出速度受磁盘限制（1 MB 会话、每秒 200 片时最后一片晚 6 秒）。代价是进程异常退出最多丢这段间隔内的正文；定时存盘失败与其它存盘失败一样中止运行。
 
 ### 2. Signatures
 
@@ -27,7 +28,7 @@ SessionGrant 公共部分 += describeTool?(toolName: string, args: unknown): str
 
 ```js
 // Desktop worker 的瞬时旁路（不经运行时）
-send({ kind: "reasoning", sessionId, requestId, text }); // text ≤ 120 字符，节流 1 秒
+send({ kind: "reasoning", sessionId, requestId, text }); // text ≤ 120 字符，节流 250 毫秒
 ```
 
 ### 3. Contracts
@@ -50,7 +51,7 @@ send({ kind: "reasoning", sessionId, requestId, text }); // text ≤ 120 字符�
 
 ### 5. Good / Base / Bad Cases
 
-- Good：工具步骤与起止时间随已有事件落盘，重启后宿主从 `history` 读回摘要；推理每秒最多一条旁路帧，`lastSequence` 等于运行时事件数。
+- Good：工具步骤与起止时间随已有事件落盘，重启后宿主从 `history` 读回摘要；推理每 250 毫秒最多一条旁路帧，`lastSequence` 等于运行时事件数。
 - Base：宿主不提供描述，只看到工具名与状态。
 - Bad：把 `thinking_delta` 做成新的 `RuntimeEvent` 并 `commit`，每个推理分片都整份写一次会话文件，且双宿主测试的事件序列断言失效。
 
@@ -58,6 +59,7 @@ send({ kind: "reasoning", sessionId, requestId, text }); // text ≤ 120 字符�
 
 - `packages/agent-runtime/test/context-window.test.ts`「工具步骤与起止时间」：断言目标截断到 120 字符、描述抛错时无 `target`、`steps[].endedAt >= startedAt`、`started`/`terminal` 事件的 `at` 等于记录的 `startedAt`/`endedAt`、所有事件都有数字 `at`；无钩子时仍记录步骤。
 - `test/dual-host.test.ts`：事件类型序列保持 `queued, started, tool_started, tool_result, text_delta…, terminal`。
+- `packages/agent-runtime/test/context-window.test.ts`「流式正文存盘」：慢盘下不逐片写、序号连续、终态含全文；模型停在中途时已输出的正文按间隔落盘；定时存盘失败即报故障。
 - Desktop `testing/reasoning-preview.test.mjs`：经真实 worker 子进程，断言推理帧按节流送达、`saved.lastSequence === events.length`、历史不含推理文本。
 - Desktop `testing/context-continuity.test.mjs`：重启后历史行的 `steps` 目标为附件名。
 

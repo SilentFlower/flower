@@ -11,17 +11,18 @@
 ```js
 // worker → Host → Main → 渲染层（瞬时，不经共享核心提交）
 { kind: "reasoning", sessionId, requestId, text /* 最新一句，≤120 */, detail /* 这一段推理末尾原文，≤2048 */, parent?: { sessionId, childId } }
-createReasoningPreview(publish /* (session, sentence, detail) */, interval = 1000)
+createReasoningPreview(publish /* (session, sentence, detail) */, interval = 250)
 // history 行（父会话与子会话相同）
 thoughts?: { after: number /* 其前已有的工具调用次数 */, text: string /* ≤4000，超出加「…」 */ }[]
 ```
 
 ### 3. Contracts
 
-- 分段：worker 收到模型 `thinking_start` 或 `text_delta` 时清理该会话的累积，`detail` 只含正在进行的一段。
+- 分段：worker 收到模型 `thinking_start`、`text_delta` 或 `toolcall_start` 时清理该会话的累积，`detail` 只含正在进行的一段。
 - 归属：Main 先查 `activeRequests.get(requestId)`，`session` 与帧一致且带 `parent` 时附 `parent` 转发；否则只转发侧栏会话的帧。子会话不在侧栏，缺少这一步推理会被丢弃。
 - 渲染层：带 `parent` 的帧写入子代理条目（卡片第二行「思考：…」）并交给右栏记录；主会话帧写 `record.reasoning` / `record.thinking`，运行中有正文时也显示。`applyEvent` 在 `text_delta`、`tool_started` 时调用 `settleThought`：把非空 `thinking` 以 `{ after: steps.length, text, ms? }` 追加到 `record.thoughts`，再清空预览；`ms` 从这一段收到第一句推理算到收起。终态后历史行的 `thoughts` 整体替换内存中的段落，`withThoughtTimes` 按段序号（`after` 相同）把本次运行记下的 `ms` 并回去（`thoughtTimes` 按请求记，最多 500 个，后台会话时间线被清掉后仍在）。
 - 历史：`thoughts` 取请求 `userMessageIndex` 到下一个更大的 `userMessageIndex` 之间助手消息的 `thinking` 部分，按 `toolCall` 计数定位。没有 `userMessageIndex` 的请求（失败、取消、旧记录）为空，不输出字段。上下文压缩只写检查点，不改写 `messages`，位置保持有效。
+- 运行中：原文有变化就送出（不等下一句完整）。`agentUI.thinking().update(sentence, detail, since)` 折叠时在三行窗口里贴底显示去掉空行的原文，标签「思考中 N 秒」与步骤计时共用计时器，展开看原样；子代理与往来记录不传 `since`，不显示秒数。`queued` 且 `position` 不大于 1 时状态写「正在准备」，前面真有请求才写「已排队」。
 - 展示：`toolSteps.update(steps, record, waiting)` 按 `timeline()` 把思考插在 `after` 指向的步骤之前，位置按 `record.steps` 全量换算，被隐藏的步骤不影响顺序；相邻同类同状态步骤合为一行，思考把前后步骤隔开。思考行标题有 `ms` 时为「思考 N 秒」，否则「思考」。运行中标题后显示已用时间（自 `startedAt`，所有步骤列表共用一个每秒计时器，只刷新显示中的 `.step-clock`；结束、节点移出页面或藏起即注销（藏起期间可能收不到终态），重新显示时视图重绘再登记，回到会话时渲染层重绘一次；没有登记项时停掉），展开区只列最近 5 行并注明前面还有几项（只裁展示）；结束后列出全部，折叠标题格式不变。变化判断只用段数、末段长度与各段时长，不对原文做 JSON 序列化。
 
 ### 4. Validation & Error Matrix

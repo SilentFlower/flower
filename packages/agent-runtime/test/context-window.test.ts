@@ -11,7 +11,7 @@ import {
 	type SessionSnapshot,
 	type SessionStore,
 } from "@flower-ai/agent-runtime";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 const model: Model<Api> = {
 	id: "controlled",
@@ -613,6 +613,131 @@ describe("工具步骤与起止时间", () => {
 			["read_a", undefined],
 			["read_b", undefined],
 		]);
+	});
+});
+
+describe("流式正文存盘", () => {
+	/** 逐片输出正文，每片之间让出事件循环；gate 在中途停住，便于核对定时存盘。 */
+	function chunked(chunks: string[], gate?: Promise<void>): StreamFn {
+		return () => {
+			const output = createAssistantMessageEventStream();
+			const message: AssistantMessage = {
+				role: "assistant",
+				api: model.api,
+				provider: model.provider,
+				model: model.id,
+				timestamp: Date.now(),
+				content: [{ type: "text", text: chunks.join("") }],
+				stopReason: "stop",
+				usage: {
+					input: 0,
+					output: 0,
+					cacheRead: 0,
+					cacheWrite: 0,
+					totalTokens: 0,
+					cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+				},
+			};
+			void (async () => {
+				output.push({ type: "start", partial: { ...message, content: [] } });
+				for (const delta of chunks) {
+					output.push({ type: "text_delta", contentIndex: 0, delta, partial: message });
+					await new Promise((resolve) => setImmediate(resolve));
+				}
+				await gate;
+				output.push({ type: "done", reason: "stop", message });
+				output.end(message);
+			})();
+			return output;
+		};
+	}
+
+	/** 记录每次存盘的正文；delay 模拟慢盘。 */
+	function recorded(delay = 0) {
+		const store = memory();
+		const saves: string[] = [];
+		return {
+			saves,
+			store: {
+				load: store.load,
+				async save(scope, snapshot) {
+					if (delay) await new Promise((resolve) => setTimeout(resolve, delay));
+					saves.push(snapshot.requests.at(-1)?.text ?? "");
+					await store.save(scope, snapshot);
+				},
+			} satisfies SessionStore,
+		};
+	}
+
+	it("不逐片写盘，慢盘也不拖慢正文事件；终态存盘含全文且序号连续", async () => {
+		const chunks = Array.from({ length: 200 }, (_, index) => `${index},`);
+		const { store, saves } = recorded(20);
+		const host = fixture(store, chunked(chunks));
+		const end = await host.submit("输出很多字");
+		expect(end).toMatchObject({ status: "succeeded" });
+		const deltas = host.events.filter((event) => event.type === "text_delta");
+		expect(deltas.map((event) => event.type === "text_delta" && event.delta).join("")).toBe(chunks.join(""));
+		expect(host.events.map(({ sequence }) => sequence)).toEqual(host.events.map((_, index) => index + 1));
+		expect(saves.length).toBeLessThan(10);
+		expect(saves.at(-1)).toBe(chunks.join(""));
+	});
+
+	it("模型停在中途时，已输出的正文在间隔后落盘", async () => {
+		let release = () => {};
+		const gate = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		const { store, saves } = recorded();
+		const host = fixture(store, chunked(["前半", "后半"], gate));
+		const done = host.submit("停一下");
+		await vi.waitFor(() => expect(saves.at(-1)).toBe("前半后半"), 3000);
+		expect(host.events.at(-1)?.type).toBe("text_delta");
+		release();
+		await done;
+	});
+
+	it("取消时提交失败，已显示的正文仍按时落盘", async () => {
+		let release = () => {};
+		const gate = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		const base = recorded();
+		const store: SessionStore = {
+			load: base.store.load,
+			async save(scope, snapshot) {
+				if (snapshot.requests.at(-1)?.status === "cancelling") throw new Error("瞬态故障");
+				await base.store.save(scope, snapshot);
+			},
+		};
+		const host = fixture(store, chunked(["已显示"], gate));
+		const done = host.submit("取消失败");
+		await vi.waitFor(() => expect(host.events.at(-1)?.type).toBe("text_delta"));
+		await expect(host.client.cancelRunning(session, host.events.at(-1)?.runId ?? "")).rejects.toThrow();
+		expect(base.saves.at(-1)).toBe("");
+		await vi.waitFor(() => expect(base.saves.at(-1)).toBe("已显示"), 3000);
+		release();
+		await done;
+	});
+
+	it("定时存盘失败时中止运行，与其它存盘失败一致", async () => {
+		const base = memory();
+		const host = fixture(
+			{
+				load: base.load,
+				async save(scope, snapshot) {
+					if (snapshot.requests.at(-1)?.text) throw new Error("磁盘已满");
+					await base.save(scope, snapshot);
+				},
+			},
+			(current, context, options) => {
+				const stopped = new Promise<void>((resolve) => options?.signal?.addEventListener("abort", () => resolve()));
+				return chunked(["一段"], stopped)(current, context, options);
+			},
+		);
+		await host.client.submit(session, "写不进去");
+		await vi.waitFor(async () => {
+			await expect(host.client.getSession(session)).rejects.toThrow("会话执行状态未能提交");
+		}, 3000);
 	});
 });
 

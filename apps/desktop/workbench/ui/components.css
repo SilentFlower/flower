@@ -495,7 +495,7 @@
 		background-position: 0 0;
 	}
 }
-/* 运行中的思考：标签与最新一句占一行，展开看这一段推理原文。 */
+/* 运行中的思考：标签一行，下面三行窗口贴底滚动显示原文，展开看这一段推理原文。 */
 .reasoning-preview {
 	/* 回复是网格布局，不设最小宽度时一整行不换行的思考会把会话区撑出横向滚动。 */
 	min-width: 0;
@@ -506,8 +506,9 @@
 }
 .reasoning-preview > summary {
 	display: flex;
+	flex-wrap: wrap;
 	align-items: baseline;
-	gap: 6px;
+	gap: 4px 6px;
 	min-width: 0;
 	cursor: pointer;
 	list-style: none;
@@ -517,6 +518,7 @@
 }
 .reasoning-preview > summary::after {
 	content: "›";
+	order: 1;
 	flex: none;
 	transition: transform var(--motion-fast) ease;
 }
@@ -530,14 +532,31 @@
 }
 .reasoning-label {
 	flex: none;
+	font-variant-numeric: tabular-nums;
 	color: var(--accent);
 	font-weight: 550;
 }
+/* 内容贴着窗口底部，新文字把旧文字顶上去，上沿淡出；没有新文字时保持原样。 */
 .reasoning-line {
+	display: flex;
+	flex: 1 0 100%;
+	flex-direction: column;
+	justify-content: flex-end;
+	order: 2;
+	box-sizing: border-box;
 	min-width: 0;
+	max-height: calc(3 * 1.65em);
+	padding-inline-start: 12px;
 	overflow: hidden;
-	text-overflow: ellipsis;
-	white-space: nowrap;
+	border-inline-start: 2px solid var(--line);
+	line-height: 1.65;
+	/* 从底部量起，只有满三行时最上面一行才淡出。 */
+	mask-image: linear-gradient(to top, #000 calc(2 * 1.65em), transparent calc(3.4 * 1.65em));
+}
+.reasoning-tail {
+	flex: none;
+	overflow-wrap: anywhere;
+	white-space: pre-line;
 }
 .reasoning-text {
 	margin: 6px 0 2px 4px;

@@ -741,7 +741,7 @@
 								<p class="feedback" id="permission-status" role="status"></p>
 								<section class="settings-group auto-review" data-part="settings-group" aria-labelledby="auto-review-title">
 									<div class="settings-group-head"><h3 id="auto-review-title">AI 自动审核</h3><span id="auto-review-toggle-slot"></span></div>
-									<p class="auto-review-note">自动编辑下，看不出是否只读的命令和 MCP 调用先交给模型审核，模型认为安全就直接运行，拿不准再问你；工作区外的文件、.git 和网站仍然先问你。关闭后命令照旧先问你。</p>
+									<p class="auto-review-note">自动编辑下，看不出是否只读的命令、MCP 调用和打开新网站先交给模型审核，模型认为安全就直接放行，拿不准再问你；工作区外的文件和 .git 仍然先问你。关闭后这些都照旧先问你。</p>
 									<label class="settings-field" for="auto-review-model">审核用的模型<select id="auto-review-model"></select></label>
 									<p class="auto-review-note" id="auto-review-missing" hidden>所选模型已不存在，改用当前对话的模型审核。</p>
 									<p class="feedback" id="auto-review-status" role="status"></p>
@@ -1456,7 +1456,7 @@ description: 汇总本周进展与下周计划。用户要写周报时使用。
 		</div>
 		<div class="write-mode-options">
 			<button class="button" type="button" data-write-mode="read"><svg class="icon mode-glyph" aria-hidden="true"><use href="#icon-eye"/></svg><span class="mode-text"><span class="mode-label">只读</span><small>只浏览和读取，不做任何修改</small></span><svg class="icon mode-check" aria-hidden="true"><use href="#icon-check"/></svg></button>
-			<button class="button" type="button" data-write-mode="auto"><svg class="icon mode-glyph" aria-hidden="true"><use href="#icon-pencil"/></svg><span class="mode-text"><span class="mode-label">自动编辑</span><small id="write-mode-auto-note">工作区内的文件改动自动允许，命令先由 AI 审核，拿不准再问你</small></span><svg class="icon mode-check" aria-hidden="true"><use href="#icon-check"/></svg></button>
+			<button class="button" type="button" data-write-mode="auto"><svg class="icon mode-glyph" aria-hidden="true"><use href="#icon-pencil"/></svg><span class="mode-text"><span class="mode-label">自动编辑</span><small id="write-mode-auto-note">工作区内的文件改动自动允许，命令与打开网站先由 AI 审核，拿不准再问你</small></span><svg class="icon mode-check" aria-hidden="true"><use href="#icon-check"/></svg></button>
 			<button class="button" type="button" data-write-mode="full"><svg class="icon mode-glyph" aria-hidden="true"><use href="#icon-unlock"/></svg><span class="mode-text"><span class="mode-label">完全访问</span><small>所有操作自动允许，命令不受 <span data-brand-name>Flower</span> 限制</small></span><svg class="icon mode-check" aria-hidden="true"><use href="#icon-check"/></svg></button>
 		</div>
 		<div class="write-mode-confirm" id="write-mode-confirm" hidden>

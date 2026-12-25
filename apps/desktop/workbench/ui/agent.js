@@ -1662,25 +1662,42 @@ window.agentUI = (() => {
 	}
 
 	/**
-	 * 运行中的思考：「思考中」标签加最新一句，展开可看这一段推理的原文。只在内存中，不随历史保存。
-	 * @returns {{node: HTMLElement, update(sentence: string, detail?: string): void}} 节点与更新接口
+	 * 运行中的思考：「思考中 N 秒」与滚动显示的最近三行原文，展开可看这一段推理的原文。只在内存中，不随历史保存。
+	 * @returns {{node: HTMLElement, update(sentence: string, detail?: string, since?: number): void}} 节点与更新接口，since 为这一段思考的开始时刻
 	 */
 	function thinking() {
 		const node = element("details", "reasoning-preview");
 		node.dataset.part = "thinking";
 		const summary = element("summary");
+		const label = element("span", "reasoning-label", "思考中");
+		// 原文每秒更新数次，不做实时播报（读屏会被打断不停）；标题行的状态已播报「正在思考」。
 		const line = element("span", "reasoning-line");
-		line.setAttribute("aria-live", "polite");
-		summary.append(element("span", "reasoning-label", "思考中"), line);
+		const tail = element("span", "reasoning-tail");
+		line.append(tail);
+		summary.append(label, line);
+		let started;
+		// 与步骤计时共用每秒计时器：模型停顿、没有新文字时秒数仍在走。
+		const clock = {
+			node: label,
+			show() {
+				const text = started ? `思考中 ${duration(Date.now() - started)}` : "思考中";
+				if (label.textContent !== text) label.textContent = text;
+			},
+		};
 		const body = element("div", "reasoning-text");
 		node.append(summary, body);
 		node.hidden = true;
 		return {
 			node,
-			update(sentence, detail) {
+			update(sentence, detail, since) {
 				node.toggleAttribute("hidden", !sentence);
-				if (line.textContent !== sentence) line.textContent = sentence;
+				started = sentence ? since : undefined;
+				clock.show();
+				watchClock(clock, Boolean(started));
 				const text = detail?.trim() || sentence;
+				// 空行在三行的窗口里只占地方，折叠显示时去掉；展开看到的是原样。
+				const compact = text.replace(/\n\s*\n/g, "\n");
+				if (tail.textContent !== compact) tail.textContent = compact;
 				if (body.textContent !== text) body.textContent = text;
 			},
 		};
@@ -2235,7 +2252,9 @@ window.agentUI = (() => {
 				if (record.agent) agentTag.textContent = `@${record.agent.label}`;
 				if (input.textContent !== (record.input ?? "")) input.textContent = record.input ?? "";
 				showFiles(record.attachments ?? (record.file ? [{ id: `file:${record.file}`, name: record.file }] : []));
-				const state = states[record.status] ?? record.status;
+				// 前面没有别的请求时不是排队，是在存盘、核对权限和准备工具。
+				const preparing = record.status === "queued" && !(record.position > 1);
+				const state = preparing ? "正在准备" : (states[record.status] ?? record.status);
 				// 首个正文或工具步骤到达前给出等待提示，避免用户以为没有响应。
 				const awaitingAnswer = record.status === "running" && record.awaitingAnswer;
 				const waiting = record.status === "running" && !awaitingAnswer && !record.text && !record.steps?.length;
@@ -2251,11 +2270,11 @@ window.agentUI = (() => {
 				const shown = awaitingAnswer ? "awaiting-answer" : retrying ? "retrying" : record.status;
 				if (status.dataset.state !== shown) status.dataset.state = shown;
 				// 重试等待用提醒色显示倒计时，不叠加首包前的扫光。
-				status.toggleAttribute("data-thinking", waiting && !retrying);
+				status.toggleAttribute("data-thinking", preparing || (waiting && !retrying));
 				showUsage(record.usage ?? record.archivedUsage, !record.usage);
 				showSearch(record.usage?.search);
 				const reasoning = record.status === "running" && !awaitingAnswer ? (record.reasoning ?? "") : "";
-				thought.update(reasoning, record.thinking);
+				thought.update(reasoning, record.thinking, record.thinkingSince);
 				cancel.toggleAttribute("hidden", awaitingAnswer || !["queued", "running"].includes(record.status));
 				const unfinished =
 					["failed", "cancelled", "interrupted", "denied"].includes(record.status) && Boolean(record.input);

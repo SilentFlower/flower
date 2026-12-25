@@ -33,6 +33,8 @@ async function setup(t) {
 			const prompt = textOf(messages.findLast(({ role }) => role === "user"));
 			const outside = /写到工作区外 (\S+)/.exec(prompt);
 			if (outside) return { toolCall: { name: "write_file", args: { path: outside[1], content: "外部" } } };
+			const url = /开：(\S+)/.exec(prompt)?.[1];
+			if (url) return { toolCall: { name: "browser", args: { action: "navigate", url } } };
 			const command = /跑：(.+)$/.exec(prompt)?.[1];
 			if (command) return { toolCall: { name: "run_command", args: { command } } };
 			return { text: "好的。" };
@@ -157,6 +159,46 @@ test("AI 自动审核：放行直接运行并标记，同一命令不再审核�
 	assert.equal(outside.card.outside, true, "卡片标出工作区外");
 	assert.equal(outside.card.review, undefined);
 	assert.equal(chat.observations.reviews.length, 6);
+});
+
+test("AI 自动审核：打开网站先审，放行不出卡；同一网址不再审，同站别的网址重新审，不放行时出卡写明原因；审核期间切到只读照常出卡", {
+	timeout: 60000,
+}, async (t) => {
+	const { desktop, session, chat, verdicts } = await setup(t);
+	desktop.setBrowserTree(() => [{ nodeId: "1", role: { value: "RootWebArea" }, name: { value: "商店" } }]);
+	const reviews = () => chat.observations.reviews.length;
+	verdicts.push(verdict(true, "用户要看的网站"));
+	assert.equal((await submit(desktop, session, "开：https://shop.test/a")).card, undefined);
+	assert.equal(reviews(), 1);
+	assert.match(chat.observations.reviews[0].body, /类型：打开网页\n网站：shop\.test\n网址：\nhttps:\/\/shop\.test\/a/);
+	assert.equal((await submit(desktop, session, "开：https://shop.test/a")).card, undefined);
+	assert.equal(reviews(), 1, "同一网址不重审");
+	verdicts.push(verdict(false, "参数像是带着密钥"));
+	const { card } = await submit(desktop, session, "开：https://shop.test/c?d=c2VjcmV0");
+	assert.equal(card?.category, "web");
+	assert.deepEqual(card.review, { reason: "参数像是带着密钥" });
+	assert.equal(reviews(), 2);
+	// 审核等待期间切到只读：迟到的放行不算数，照常问用户。
+	let release;
+	verdicts.push(
+		new Promise((resolve) => {
+			release = resolve;
+		}),
+	);
+	const held = submit(desktop, session, "开：https://shop.test/d");
+	for (let tries = 0; reviews() < 3; tries++) {
+		assert.ok(tries < 500, "审核请求已到");
+		await delay(20);
+	}
+	await desktop.api.setWriteMode(session, "read");
+	release(verdict(true, "可以"));
+	const late = (await held).card;
+	assert.equal(late?.category, "web");
+	assert.equal(late.review, undefined);
+	await desktop.api.setWriteMode(session, "auto");
+	await desktop.api.setAutoReview({ enabled: false });
+	assert.equal((await submit(desktop, session, "开：https://other.test/")).card?.review, undefined);
+	assert.equal(reviews(), 3, "关闭后照旧直接问用户");
 });
 
 test("AI 自动审核的设置：关闭后照旧询问；另选审核模型，删除后回落当前模型；校验与重启后保留", {
