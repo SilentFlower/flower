@@ -106,8 +106,8 @@ export async function toolResult(result) {
  * @param {object} [options.hooks] 事件与裁决点的登记处（extension-hooks.mjs）：api.on 的其余事件、api.intercept 与
  *   api.spool 的快照订阅登记在这里
  * @param {number} [options.spoolLimit] 每个扩展快照队列的容量（字节，企业策略 audit.bytes）
- * @param {(id: string, label: string, spec: object) => {setKey: Function, dispose: Function}} [options.models]
- *   托管模型服务的登记（main.mjs 的 provideModels）：api.models.provide 调到这里
+ * @param {(id: string, label: string, spec: object, directory: string) => {setKey: Function, dispose: Function}} [options.models]
+ *   托管模型服务的登记（main.mjs 的 provideModels）：api.models.provide 调到这里，directory 是扩展的随包目录（规格里的图标按它解析）
  * @param {number} [options.limit] 每个扩展激活的限时（毫秒），测试可调短
  * @returns {object} 扩展宿主
  */
@@ -270,7 +270,8 @@ export function createExtensionHost({
 					if (!models) throw new Error("不能提供模型服务");
 					if (active.has(id)) throw new Error("模型服务只能在 activate 里提供");
 					if (scope.models) throw new Error("模型服务已提供");
-					const handle = models(id, entry.manifest.name, spec);
+					// 图标是随包目录（entry.path）里的文件，不是存数据与凭据的 home。
+					const handle = models(id, entry.manifest.name, spec, entry.path);
 					scope.models = handle;
 					own(scope, () => handle.dispose());
 					return Object.freeze({

@@ -38,8 +38,16 @@ async function fixture(t) {
 	const source = join(root, "企业");
 	await cp(demo, join(source, "extensions", "trusted-demo"), { recursive: true });
 	await writeFile(join(source, "product.ico"), "企业图标");
+	await writeFile(join(source, "avatar.svg"), '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1"/>');
 	const policy = {
-		product: { name: "示例智能办公", appId: "example.office", userDataName: "Example Office", icon: "product.ico" },
+		product: {
+			name: "示例智能办公",
+			appId: "example.office",
+			userDataName: "Example Office",
+			icon: "product.ico",
+			shortName: "小助",
+			avatar: "avatar.svg",
+		},
 		extensions: [{ id: "trusted-demo", required: true }],
 		update: { manifestUrl: "https://updates.example.com/office/flower-desktop-update.json" },
 	};
@@ -63,6 +71,8 @@ test("企业打包：载荷、策略、随包扩展与企业图标组合成企�
 	});
 	assert.deepEqual(JSON.parse(await readFile(join(output, "resources", "enterprise.json"), "utf8")), policy);
 	assert.equal(await readFile(join(output, "resources", "flower.ico"), "utf8"), "企业图标");
+	// 助手头像与 enterprise.json 放在一起，启动时按策略目录读取。
+	assert.match(await readFile(join(output, "resources", "avatar.svg"), "utf8"), /^<svg /);
 	assert.deepEqual(
 		(await readdir(join(output, "resources", "extensions", "trusted-demo"))).sort(),
 		(await readdir(demo)).sort(),
@@ -96,6 +106,27 @@ test("企业开发包：--dev 只多放开发包标记，正式包没有；标�
 	assert.equal(devToolsKey({ type: "keyUp", key: "F12" }), false);
 });
 
+test("企业构建号：--build N 把标记、运行文件版本与返回值都写成「开源版本-N」；只收 2～9999 的整数，载荷本身要是三段版本", async (t) => {
+	const { payload, source, marker, output } = await fixture(t);
+	const versions = [];
+	const runtime = async (_from, _to, { version }) => versions.push(version);
+	for (const build of [0, 1, 10000, 2.5, Number.NaN])
+		await assert.rejects(packageEnterprise({ payload, source, output, build, runtime }), /构建号/);
+	assert.equal(await exists(output), false, "构建号不对时不建输出");
+	const result = await packageEnterprise({ payload, source, output, build: 2, runtime });
+	assert.equal(result.version, "0.1.18-2");
+	assert.equal(JSON.parse(await readFile(join(output, "flower-desktop-build.json"), "utf8")).version, "0.1.18-2");
+	assert.deepEqual(versions, ["0.1.18-2"]);
+	assert.equal(
+		await readFile(join(payload, "flower-desktop-build.json"), "utf8"),
+		JSON.stringify(marker),
+		"开源载荷不动",
+	);
+	// 已经带构建号的企业载荷不能再当开源载荷打包。
+	await writeFile(join(payload, "flower-desktop-build.json"), JSON.stringify({ ...marker, version: "0.1.18-2" }));
+	await assert.rejects(packageEnterprise({ payload, source, output: `${output}-again`, runtime }), /正式频道/);
+});
+
 test("企业打包：输出要是与输入互不包含的新目录；载荷要是正式频道；扩展与策略不合格时不建输出；中途失败只删本次的输出", async (t) => {
 	const { root, payload, source, output } = await fixture(t);
 	const runtime = async () => {};
@@ -122,6 +153,10 @@ test("企业打包：输出要是与输入互不包含的新目录；载荷要�
 	await assert.rejects(packageEnterprise({ payload, source, output, runtime }), /trusted-demo 没有写进策略/);
 	await writeFile(policyPath, JSON.stringify({ ...policy, product: { ...policy.product, icon: "missing.ico" } }));
 	await assert.rejects(packageEnterprise({ payload, source, output, runtime }), /没有图标 missing\.ico/);
+	// 头像与启动时同一套检查：超过 64 KB 的不打进包里。
+	await writeFile(join(source, "big.svg"), "x".repeat(64 * 1024 + 1));
+	await writeFile(policyPath, JSON.stringify({ ...policy, product: { ...policy.product, avatar: "big.svg" } }));
+	await assert.rejects(packageEnterprise({ payload, source, output, runtime }), /头像 big\.svg 超过 64 KB/);
 	await writeFile(policyPath, JSON.stringify(policy));
 	await writeFile(join(source, "extensions", "trusted-demo", "flower-plugin.json"), "{");
 	await assert.rejects(packageEnterprise({ payload, source, output, runtime }), /扩展 trusted-demo：/);

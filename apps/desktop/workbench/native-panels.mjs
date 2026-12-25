@@ -138,7 +138,7 @@ async function openPty(workspace, size) {
 	try {
 		({ spawn } = await import("node-pty"));
 	} catch {
-		throw new Error("当前应用缺少原生终端组件。请使用完整的 Flower Desktop 安装包。");
+		throw new Error("当前应用缺少原生终端组件。请使用完整的安装包。");
 	}
 	if (process.platform !== "win32") {
 		return spawn("/bin/sh", ["-i"], { ...size, name: "xterm-256color", cwd, env });

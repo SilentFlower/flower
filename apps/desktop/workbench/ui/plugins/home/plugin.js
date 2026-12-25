@@ -79,7 +79,7 @@ window.flowerPlugins.define({
 		let picks = pick();
 		ctx.views.replace({
 			view: "home",
-			render({ connected }) {
+			render({ connected, allowCustom }) {
 				const root = element("div", "home-view");
 				const list = element("div", "home-suggestion-list");
 				const show = () =>
@@ -118,13 +118,21 @@ window.flowerPlugins.define({
 				if (!connected) {
 					const card = element("div", "home-connect");
 					const copy = element("div", "home-connect-copy");
+					// 企业策略只允许公司提供的模型服务时（视图数据 allowCustom 为假），员工不能添加服务商：只说明登录后可用。
+					const managedOnly = allowCustom === false;
 					copy.append(
-						element("strong", "", "连接模型服务"),
-						element("span", "", "填好服务商地址与 API Key，就能开始让 Flower 干活。"),
+						element("strong", "", managedOnly ? "模型服务暂不可用" : "连接模型服务"),
+						element(
+							"span",
+							"",
+							managedOnly
+								? "公司提供的模型服务登录后即可使用；已登录时请稍后再试。"
+								: "填好服务商地址与 API Key，就能开始干活。",
+						),
 					);
 					card.append(
 						copy,
-						button("连接模型服务", () => ctx.actions.openSettings("models"), "primary"),
+						button(managedOnly ? "查看模型服务" : "连接模型服务", () => ctx.actions.openSettings("models"), "primary"),
 					);
 					root.append(card);
 				}

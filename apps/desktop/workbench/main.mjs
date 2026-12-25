@@ -62,9 +62,10 @@ import {
 	electronReleaseFetch,
 } from "./desktop-update.mjs";
 import { bundledMacUpdateChannel, createMacDesktopUpdater } from "./desktop-update-macos.mjs";
+import { packagedVersion } from "./desktop-version.mjs";
 import { devToolsKey, isDevPackage } from "./dev-package.mjs";
 import { diagnosticBundle, diagnosticText } from "./diagnostics.mjs";
-import { readPolicy } from "./enterprise-policy.mjs";
+import { readAvatar, readPolicy } from "./enterprise-policy.mjs";
 import { createHooks } from "./extension-hooks.mjs";
 import { createExtensionHost } from "./extension-host.mjs";
 import { acceptedFirst, finishFirstIntent, recoverFirstSessions, saveFirstIntent } from "./first-session.mjs";
@@ -88,6 +89,7 @@ import {
 import { policyDeniedText } from "./model-failure.mjs";
 import {
 	addModels,
+	customServices,
 	describeEffortPreset,
 	findService,
 	keyValue,
@@ -343,17 +345,25 @@ export function launchWorkbench() {
 	// 企业策略（resources/enterprise.json；开发与测试经 FLOWER_ENTERPRISE_DIR，打包后忽略）：产品名、应用标识、资料目录、
 	// 更新地址与插件限制。没有这个文件是开源版；有但不合格时提示后退出，企业包不能以开源版身份运行。
 	let enterprise;
+	// 策略里的助手头像（读策略时一并读出，读不到与策略无效同样处理），首帧前经 flower:policy 交给页面。
+	let avatar;
 	try {
-		enterprise = readPolicy(app.isPackaged ? process.resourcesPath : process.env.FLOWER_ENTERPRISE_DIR, {
+		const policyDirectory = app.isPackaged ? process.resourcesPath : process.env.FLOWER_ENTERPRISE_DIR;
+		enterprise = readPolicy(policyDirectory, {
 			extensions: bundledDirectory,
 			builtins: fileURLToPath(new URL("./ui/plugins/", import.meta.url)),
 		});
+		if (enterprise?.product.avatar) avatar = readAvatar(policyDirectory, enterprise.product.avatar);
 	} catch (error) {
 		dialog.showErrorBox(brand.product, error.message);
 		app.exit(1);
 		return;
 	}
-	if (enterprise) useProductName(enterprise.product.name);
+	if (enterprise) useProductName(enterprise.product.name, enterprise.product.shortName);
+	// 企业重打的包（package:enterprise --build）程序里仍是开源版本，完整版本（0.1.21-2）在可执行文件旁的构建标记里：
+	// 便携安装的版本目录、更新比较、页面与诊断显示都用它。
+	const appVersion =
+		packagedWindows && enterprise ? packagedVersion(process.execPath, app.getVersion()) : app.getVersion();
 	// Windows 通知、任务栏分组与固定按应用标识归属，标识不得含空格；企业包用自己的标识，与开源版各自独立。
 	const windowsAppId = enterprise?.product.appId ?? "Flower.Desktop.Open";
 	// 企业版的更新只来自策略里的地址（不读包内频道文件），没有地址时不检查更新、由管理员发布。
@@ -572,6 +582,11 @@ export function launchWorkbench() {
 	// 受信扩展提供的托管模型服务：扩展 id → { spec, key, label }。Key 只在这里与内存里的服务库，不写盘；
 	// 每次给 library 赋值都经 adoptLibrary 合进来，改库途中换了 Key 也不会被改库前算好的结果盖掉。
 	const managedModels = new Map();
+	// 企业策略 models.allowCustom 为 false 时只用托管服务（启动时定，运行中不变）：library 里没有自建服务，按服务 ID 的引用
+	// （当前服务、伙伴、子代理、联网搜索、自动审核）都找不到它们。读库时分出的自建记录（含加密凭据）留在 hiddenServices，
+	// 每次写盘原样带回、策略放开后回来；隐藏期间它们不能被修改，读库时的这一份一直有效。
+	const allowCustomModels = enterprise?.models.allowCustom !== false;
+	let hiddenServices = [];
 	let libraryLoaded = false;
 	let modelRevision = 0;
 	let runtimeRevision = 0;
@@ -1111,7 +1126,7 @@ export function launchWorkbench() {
 	function updateState() {
 		const state = desktopUpdater?.state() ?? {
 			phase: "unavailable",
-			currentVersion: app.getVersion(),
+			currentVersion: appVersion,
 			channel: updateChannel?.id ?? (enterprise ? "enterprise" : "stable"),
 			// 企业版没有配置更新地址：新版本由管理员发布，更新页如实说明。
 			...(enterprise && !updateChannel && { managed: true }),
@@ -1410,7 +1425,7 @@ export function launchWorkbench() {
 		const fixed = partnerTarget(partnerOf(draft ?? workbench.sessions.find(({ id }) => id === workbench.selected)));
 		return {
 			ready: initialized,
-			version: app.getVersion(),
+			version: appVersion,
 			desktopUpdate: updateState(),
 			model: model?.id ?? "",
 			modelRevision,
@@ -1693,7 +1708,9 @@ export function launchWorkbench() {
 		try {
 			// 扩展都激活完才读库：托管服务按扩展本次的提供合并，先读会把还没来得及提供的托管记录当作已移除。
 			await extensionHost?.ready.catch(() => {});
-			library = adoptLibrary(await loadModelLibrary(settingsPath, safeStorage), true);
+			const stored = await loadModelLibrary(settingsPath, safeStorage);
+			if (!allowCustomModels) hiddenServices = customServices(stored);
+			library = adoptLibrary(stored, true);
 			libraryLoaded = true;
 			refreshModel();
 			if (settings?.keyUnavailable) gatewayError = keyProblem("无法解密已保存的 API Key。请在模型设置中重新输入或清除。");
@@ -1953,7 +1970,7 @@ export function launchWorkbench() {
 		if (partners.get(id)) return;
 		throw new Error(
 			partners.unavailable()
-				? "伙伴资料暂时无法读取，不能由伙伴执行；重启 Flower 后再试。"
+				? "伙伴资料暂时无法读取，不能由伙伴执行；重启应用后再试。"
 				: "执行这项自动化的伙伴已删除，请重新选择。",
 		);
 	}
@@ -3801,6 +3818,7 @@ export function launchWorkbench() {
 			fork: utilityProcess.fork,
 			directory,
 			model,
+			assistant: brand.name,
 			models: modelChoices(),
 			instructions: workbench.instructions,
 			extensionInstructions: extensionHost?.prompts() ?? "",
@@ -4078,12 +4096,12 @@ export function launchWorkbench() {
 	}
 
 	/**
-	 * 给 library 赋值前合进受信扩展的托管服务（见 managedModels）。
+	 * 给 library 赋值前合进受信扩展的托管服务（见 managedModels），并按企业策略去掉自建服务：策略允许的服务集合只在这里构建。
 	 * @param {object} next 服务库 @param {boolean} [select] 读库与托管 Key 到位时为真：当前服务不可用就改用托管服务
 	 * @returns {object} 合并后的服务库
 	 */
 	function adoptLibrary(next, select = false) {
-		return mergeManaged(next, managedModels, { select });
+		return mergeManaged(next, managedModels, { select, allowCustom: allowCustomModels });
 	}
 
 	/**
@@ -4100,10 +4118,11 @@ export function launchWorkbench() {
 	 * 之后换 Key 立即合进内存的服务库。Key 不写盘，也不经 requireModelChange：服务规格不变，网关下次请求就用新 Key，
 	 * 退出登录清空后进行中的运行的下一次模型调用会失败，不会再用上一位员工的额度。
 	 * @param {string} id 扩展 id @param {string} label 扩展名称（设置页显示「由 … 提供」） @param {unknown} spec 规格
+	 * @param {string} directory 扩展的随包目录：规格里的图标在这里同步校验，不合格时抛给 api.models.provide（扩展激活失败）
 	 * @returns {{setKey: (key?: string) => void, dispose: () => void}} 给出或清空 Key、撤下
 	 */
-	function provideModels(id, label, spec) {
-		const entry = { spec: parseManagedSpec(spec), label };
+	function provideModels(id, label, spec, directory) {
+		const entry = { spec: parseManagedSpec(spec, directory), label };
 		managedModels.set(id, entry);
 		return {
 			setKey(key) {
@@ -4155,7 +4174,7 @@ export function launchWorkbench() {
 		const active = findService(next);
 		const discovered = catalogFor(active);
 		if (discovered) next = rememberModelEffortCatalog(next, active.id, discovered);
-		await writeModelLibrary(settingsPath, next);
+		await writeModelLibrary(settingsPath, next, hiddenServices);
 		library = adoptLibrary(next);
 		for (const service of library.services) {
 			if (!catalogFor(service)) modelCatalogs.delete(service.id);
@@ -4212,15 +4231,17 @@ export function launchWorkbench() {
 	ipcMain.on("flower:plugins-safe", (event) => {
 		event.returnValue = Boolean(window && event.sender === window.webContents && pluginStartup.safe);
 	});
-	// 首帧前 preload 同步取企业策略里页面要用的部分：产品名、能否装插件与加载插件页面代码、强制停用的内置功能。
-	// 开源版交出开源缺省值（能装插件、能加载页面代码、没有强制停用）。
+	// 首帧前 preload 同步取企业策略里页面要用的部分：产品名、助手名字与头像、能否装插件与加载插件页面代码、能否用自建模型服务、
+	// 默认皮肤、强制停用的内置功能。开源版交出开源缺省值（能装插件、能加载页面代码、能用自建模型服务、没有默认皮肤与强制停用）。
 	ipcMain.on("flower:policy", (event) => {
 		event.returnValue =
 			window && event.sender === window.webContents
 				? {
-						brand: { product: brand.product },
+						brand: { product: brand.product, name: brand.name, ...(avatar && { avatar }) },
 						enterprise: Boolean(enterprise),
 						plugins: enterprise?.plugins ?? { allowInstall: true, allowPageCode: true },
+						models: enterprise?.models ?? { allowCustom: true },
+						appearance: enterprise?.appearance ?? {},
 						disabled: enterprise?.builtins.disabled ?? [],
 						// 有关卡（要登录或有必装扩展）时页面一开始就盖上遮罩，等主进程给出状态，工作台不闪现。
 						gate: Boolean(enterprise?.login || requiredExtensions.length),
@@ -4289,7 +4310,7 @@ export function launchWorkbench() {
 		const { canceled, filePaths } = await dialog.showOpenDialog(window, {
 			title: "选择插件包",
 			properties: ["openFile"],
-			filters: [{ name: "Flower 插件", extensions: ["flower-plugin"] }],
+			filters: [{ name: "插件包", extensions: ["flower-plugin"] }],
 		});
 		if (canceled || !filePaths[0]) return undefined;
 		return plugins.prepare(filePaths[0]);
@@ -4520,7 +4541,7 @@ export function launchWorkbench() {
 			) {
 				const next = rememberModelEffortCatalog(library, configured.id, levels);
 				if (next !== library) {
-					await writeModelLibrary(settingsPath, next);
+					await writeModelLibrary(settingsPath, next, hiddenServices);
 					library = adoptLibrary(next);
 				}
 				if (levels.size) {
@@ -4594,7 +4615,7 @@ export function launchWorkbench() {
 	/** 诊断页与导出文件共用的版本、平台、代理和配置摘要。@returns {Promise<object>} 诊断数据与脱敏后的文字 */
 	async function diagnosticInfo() {
 		const info = {
-			version: app.getVersion(),
+			version: appVersion,
 			channel: enterprise ? "enterprise" : (updateChannel?.id ?? "stable"),
 			platform: process.platform,
 			arch: process.arch,
@@ -4646,7 +4667,7 @@ export function launchWorkbench() {
 			.join("-");
 		const { canceled, filePath } = await dialog.showSaveDialog(window, {
 			title: "导出诊断文件",
-			defaultPath: `Flower 诊断 ${day}.txt`,
+			defaultPath: `${brand.product} 诊断 ${day}.txt`,
 			filters: [{ name: "文本文件", extensions: ["txt"] }],
 		});
 		if (canceled || !filePath) return false;
@@ -5115,7 +5136,7 @@ export function launchWorkbench() {
 			defaultPath = await wslHome(options.wsl);
 		}
 		const selection = await dialog.showOpenDialog(window, {
-			title: "选择 Flower 工作区",
+			title: "选择工作区",
 			defaultPath,
 			properties: ["openDirectory"],
 		});
@@ -7688,7 +7709,7 @@ export function launchWorkbench() {
 			.slice(0, 56);
 		const { canceled, filePath } = await dialog.showSaveDialog(window, {
 			title: "导出会话 HTML",
-			defaultPath: `Flower - ${safe || "会话"}.html`,
+			defaultPath: `${brand.product} - ${safe || "会话"}.html`,
 			filters: [{ name: "HTML 文档", extensions: ["html"] }],
 		});
 		if (canceled || !filePath) return false;
@@ -8274,7 +8295,7 @@ export function launchWorkbench() {
 		}
 		log({
 			category: "app-start",
-			version: app.getVersion(),
+			version: appVersion,
 			channel: updateChannel?.id ?? "stable",
 			platform: process.platform,
 			arch: process.arch,
@@ -8349,7 +8370,7 @@ export function launchWorkbench() {
 		const installChannel = enterprise ? "enterprise" : updateChannel?.id;
 		const installation =
 			packagedWindows && installChannel
-				? await findPortableInstallation(process.execPath, app.getVersion(), installChannel, enterprise?.product.appId)
+				? await findPortableInstallation(process.execPath, appVersion, installChannel, enterprise?.product.appId)
 				: undefined;
 		if (exiting) return;
 		window = new BrowserWindow({
@@ -8514,7 +8535,7 @@ export function launchWorkbench() {
 		if (updateChannel && app.isPackaged && process.platform === "win32" && process.arch === "x64") {
 			desktopUpdater = createDesktopUpdater({
 				config: updateChannel,
-				version: app.getVersion(),
+				version: appVersion,
 				executable: process.execPath,
 				userData: app.getPath("userData"),
 				directory,

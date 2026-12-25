@@ -1,7 +1,8 @@
 /**
  * 替换类视图：插件可替换首页建议区（home）、新对话的标识区（empty）、侧栏会话行的内容（session-row）、
  * 助手消息头的署名（message-header），以及企业版关卡里的登录界面（login，只收策略指定的登录扩展）。外层元素、事件与标记由内核保留，插件的 render(data) 拿到与内置实现相同的数据，
- * 返回内容元素；同一视图后登记的生效，注销或渲染出错时露出下面一层，全部注销时恢复内置内容。
+ * 返回内容元素；同一视图后登记的生效，注销、渲染出错或返回 null（这份数据不替换，如伙伴的新对话）时露出下面一层，
+ * 全部注销时恢复内置内容。
  * 首页与标识区是页面上的单个视图位，数据由拥有它的模块经 refresh 交来；会话行与消息头是逐项的视图，
  * 由生成它们的模块在内容或 version 变化时调用 fill，登记变化时经 watch 通知它们重画。
  */
@@ -10,7 +11,7 @@
 	const slots = new Map(
 		[
 			// 首页建议区：内置内容也是一个插件（ui/plugins/home），停用后这里为空。
-			["home", "home-suggestions", { connected: true }],
+			["home", "home-suggestions", { connected: true, allowCustom: true }],
 			// 新对话的标识区：内置内容是页面里的头像与字标、伙伴介绍和自定义标题。
 			["empty", "empty", { partner: null, title: "" }],
 			// 企业版登录界面（ui/kernel/gate.js 的遮罩里）：内置内容是「没有提供登录界面」的说明。
@@ -23,7 +24,7 @@
 	for (const { container } of slots.values()) container.classList.add("view-slot");
 
 	/**
-	 * 用最上面一层的内容替换宿主里的内置内容；出错的层跳过并告警，都不可用时露出内置内容。
+	 * 用最上面一层的内容替换宿主里的内置内容；返回 null 的层安静跳过，出错的层跳过并告警，都不可用时露出内置内容。
 	 * @param {HTMLElement} host 宿主（外层元素）
 	 * @param {string} name 视图名
 	 * @param {object[]} layers 登记的各层
@@ -37,7 +38,9 @@
 		for (const layer of [...layers].reverse()) {
 			try {
 				const content = layer.render(data);
-				if (content?.nodeType !== 1) throw new Error("render 要返回一个元素");
+				// 只有 null 表示这份数据不替换；漏写 return 得到的 undefined 照常告警，方便插件作者发现。
+				if (content === null) continue;
+				if (content?.nodeType !== 1) throw new Error("render 要返回一个元素或 null");
 				// 外壳不参与排版（display: contents），内容按宿主原有的版式排布；用 span 以便放进按钮。
 				const holder = element("span", "view-replacement");
 				holder.dataset.view = name;

@@ -6,7 +6,7 @@
 import { modelApiNames } from "./ui/model-apis.mjs";
 
 /** 宿主提供的插件接口版本：新增扩展点升次版本，改名或删除升主版本。 */
-export const pluginApiVersion = "1.2";
+export const pluginApiVersion = "1.3";
 export const manifestName = "flower-plugin.json";
 export const manifestLimit = 64 * 1024;
 /** 单个插件包的限额：文件数、解压后总大小、单文件大小。 */
@@ -106,8 +106,8 @@ export function apiProblem(wanted, host = pluginApiVersion) {
 	const [major, minor] = wanted.split(".").map(Number);
 	const [hostMajor, hostMinor] = host.split(".").map(Number);
 	if (major > hostMajor || (major === hostMajor && minor > hostMinor))
-		return `插件需要插件接口 ${wanted}，当前 Flower 是 ${host}，请先更新 Flower`;
-	if (major < hostMajor) return `插件按旧版插件接口 ${wanted} 编写，当前 Flower 是 ${host}，需要插件作者更新`;
+		return `插件需要插件接口 ${wanted}，当前是 ${host}，请先更新应用`;
+	if (major < hostMajor) return `插件按旧版插件接口 ${wanted} 编写，当前是 ${host}，需要插件作者更新`;
 	return undefined;
 }
 
@@ -290,7 +290,7 @@ export function parseManifest(text, { has, hasDir = () => false, builtins = [], 
 	}
 	if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error(`${manifestName} 要是一个对象`);
 	for (const key of Object.keys(value)) {
-		if (futureFields.has(key)) throw new Error(`当前 Flower 还不支持清单字段 ${key}，请更新 Flower`);
+		if (futureFields.has(key)) throw new Error(`当前版本还不支持清单字段 ${key}，请更新应用`);
 		if (!fields.has(key)) throw new Error(`清单里有不认识的字段 ${key}`);
 	}
 	const { id, version, flower } = value;

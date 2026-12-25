@@ -59,7 +59,7 @@ export function createQuestionTool(ask) {
 		name: "ask_user_question",
 		label: "向用户提问",
 		description:
-			"任务确实需要用户作决定时，在当前 Flower 对话请求选择。每题给可直接理解的简洁选项，用户可跳过。不要索取密码或密钥；选择不构成工作区写入审批。",
+			"任务确实需要用户作决定时，在当前对话里请用户选择。每题给可直接理解的简洁选项，用户可跳过。不要索取密码或密钥；选择不构成工作区写入审批。",
 		executionMode: "sequential",
 		parameters: {
 			type: "object",

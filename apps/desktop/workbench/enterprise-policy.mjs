@@ -1,20 +1,41 @@
 /**
- * 企业策略 enterprise.json：企业安装包的产品身份、随包扩展清单、登录扩展、更新地址、插件限制与强制停用的内置功能。
+ * 企业策略 enterprise.json：企业安装包的产品身份、随包扩展清单、登录扩展、更新地址、插件限制、模型服务限制、默认皮肤与强制停用的内置功能。
  * 打包时（scripts/package-enterprise.mjs）与启动时（main.mjs launchWorkbench）用同一份校验；没有这个文件就是开源版。
  * 企业包靠不同的产品名、应用标识、资料目录与安装目录与开源版并存；可执行文件名与便携安装标记不随企业变（程序间认的名字）。
  * 设计见任务 12-23-desktop-enterprise-ext 的 design.md 3.2。
  */
-import { readdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { lstatSync, readdirSync, readFileSync } from "node:fs";
+import { extname, join } from "node:path";
 import { spoolDefaultBytes } from "./audit-spool.mjs";
 
 export const policyFile = "enterprise.json";
-const fields = new Set(["product", "extensions", "login", "update", "plugins", "builtins", "hooks", "audit"]);
+const fields = new Set([
+	"product",
+	"extensions",
+	"login",
+	"update",
+	"plugins",
+	"models",
+	"appearance",
+	"builtins",
+	"hooks",
+	"audit",
+]);
 // 裁决点（与 extension-hooks.mjs 的 hookPoints 一致）：扩展裁决超时或出错时放行（open）还是拒绝（closed）。
 const hookPoints = new Set(["tool.call", "model.request", "file.write"]);
 // 审计快照队列的容量下限：太小时几次写入就满，不是有意义的设置。
 const auditMinimum = 16 * 1024 * 1024;
-const productFields = new Set(["name", "appId", "userDataName", "icon"]);
+const productFields = new Set(["name", "appId", "userDataName", "icon", "shortName", "avatar"]);
+// 助手的名字（界面称呼、回复署名、AI 的自我介绍）：1～12 字，不含控制字符。
+const shortNamePattern = /^[^\p{Cc}]{1,12}$/u;
+// 助手头像：企业目录里的 SVG 或 PNG，页面经 blob 地址显示（CSP 的 img-src 放行 blob:，SVG 当图片不执行脚本）。
+const avatarTypes = new Map([
+	[".svg", "image/svg+xml"],
+	[".png", "image/png"],
+]);
+const avatarLimit = 64 * 1024;
+// 皮肤 id 的写法与页面登记皮肤时相同（theme-preload.js 的 normalizeSkin）。
+const skinId = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 // 产品名与资料目录名用作 Windows 目录名与快捷方式名：不含路径分隔符、保留字符与控制字符。
 const displayName = /^[^\\/:*?"<>|\p{Cc}]{1,40}$/u;
 const appIdPattern = /^[a-z0-9]+(\.[a-z0-9-]+)+$/;
@@ -47,12 +68,12 @@ function nameOf(value, label) {
 /**
  * 校验企业策略。
  * @param {string} text enterprise.json 的内容
- * @param {{extensions: string[], builtins: Map<string, boolean>, hasIcon?: (name: string) => boolean, ignoreExtra?: boolean}} context
- *   随包扩展目录名（顺序不论）、内置插件 id → 是否基础插件；打包时另给图标是否存在；ignoreExtra 为真时（启动）
+ * @param {{extensions: string[], builtins: Map<string, boolean>, hasFile?: (name: string) => boolean, ignoreExtra?: boolean}} context
+ *   随包扩展目录名（顺序不论）、内置插件 id → 是否基础插件；打包时另给企业目录里的文件（图标、头像）是否存在；ignoreExtra 为真时（启动）
  *   不追究策略没列的目录（同版本覆盖安装留下的旧扩展，启动时不加载它们）
  * @returns {Readonly<object>} 规范化后的策略（缺省值已补上）
  */
-export function parsePolicy(text, { extensions, builtins, hasIcon, ignoreExtra = false }) {
+export function parsePolicy(text, { extensions, builtins, hasFile, ignoreExtra = false }) {
 	let value;
 	try {
 		value = JSON.parse(text);
@@ -75,7 +96,19 @@ export function parsePolicy(text, { extensions, builtins, hasIcon, ignoreExtra =
 	if (icon !== undefined) {
 		if (typeof icon !== "string" || !/^[\w.-]{1,64}\.ico$/i.test(icon) || icon.startsWith("."))
 			throw new Error("product.icon 要是企业目录里的 .ico 文件名");
-		if (hasIcon && !hasIcon(icon)) throw new Error(`企业目录里没有图标 ${icon}`);
+		if (hasFile && !hasFile(icon)) throw new Error(`企业目录里没有图标 ${icon}`);
+	}
+	const shortName = value.product.shortName;
+	if (
+		shortName !== undefined &&
+		(typeof shortName !== "string" || shortName !== shortName.trim() || !shortNamePattern.test(shortName))
+	)
+		throw new Error("product.shortName 要是 1～12 字，首尾不留空白，不含控制字符");
+	const avatar = value.product.avatar;
+	if (avatar !== undefined) {
+		if (typeof avatar !== "string" || !/^[\w.-]{1,64}$/.test(avatar) || avatar.startsWith(".") || !avatarTypes.has(extname(avatar).toLowerCase()))
+			throw new Error("product.avatar 要是企业目录里的 .svg 或 .png 文件名");
+		if (hasFile && !hasFile(avatar)) throw new Error(`企业目录里没有头像 ${avatar}`);
 	}
 
 	const listed = value.extensions ?? [];
@@ -134,6 +167,18 @@ export function parsePolicy(text, { extensions, builtins, hasIcon, ignoreExtra =
 		if (plugins[key] !== undefined && typeof plugins[key] !== "boolean")
 			throw new Error(`plugins.${key} 要是 true 或 false`);
 
+	const models = value.models ?? {};
+	if (!isObject(models)) throw new Error("models 要是对象");
+	only(models, new Set(["allowCustom"]), "models ");
+	if (models.allowCustom !== undefined && typeof models.allowCustom !== "boolean")
+		throw new Error("models.allowCustom 要是 true 或 false");
+
+	const appearance = value.appearance ?? {};
+	if (!isObject(appearance)) throw new Error("appearance 要是对象");
+	only(appearance, new Set(["skin"]), "appearance ");
+	if (appearance.skin !== undefined && (typeof appearance.skin !== "string" || !skinId.test(appearance.skin)))
+		throw new Error("appearance.skin 要是皮肤 id：小写字母、数字、点、下划线与连字符，最长 64 个字符");
+
 	const hooks = value.hooks ?? {};
 	if (!isObject(hooks)) throw new Error("hooks 要是对象");
 	only(hooks, hookPoints, "hooks ");
@@ -159,7 +204,14 @@ export function parsePolicy(text, { extensions, builtins, hasIcon, ignoreExtra =
 	}
 
 	return Object.freeze({
-		product: Object.freeze({ name, appId, userDataName, ...(icon && { icon }) }),
+		product: Object.freeze({
+			name,
+			appId,
+			userDataName,
+			...(icon && { icon }),
+			...(shortName && { shortName }),
+			...(avatar && { avatar }),
+		}),
 		extensions: Object.freeze(entries),
 		...(login && { login }),
 		...(update && { update }),
@@ -168,6 +220,10 @@ export function parsePolicy(text, { extensions, builtins, hasIcon, ignoreExtra =
 			allowInstall: plugins.allowInstall !== false,
 			allowPageCode: plugins.allowPageCode === true,
 		}),
+		// allowCustom 为 false 时只用随包扩展提供的托管模型服务：员工不能新建、修改自建服务，已有的自建服务不显示也不能用。
+		models: Object.freeze({ allowCustom: models.allowCustom !== false }),
+		// 员工没选过皮肤时用的皮肤（随包扩展登记的皮肤 id）；员工在外观页主动选过的以员工为准。
+		appearance: Object.freeze({ ...(appearance.skin && { skin: appearance.skin }) }),
 		builtins: Object.freeze({ disabled: Object.freeze([...new Set(disabled)]) }),
 		hooks: Object.freeze({ ...hooks }),
 		// 每个扩展的快照队列容量与写满时的处理：gap 只留缺口记录照常写，block 拒绝写入。
@@ -218,4 +274,18 @@ export function readPolicy(directory, paths) {
 	} catch (error) {
 		throw new Error(`${path} 无效：${error.message}`);
 	}
+}
+
+/**
+ * 读出策略里的助手头像：企业目录里的普通文件（不跟随链接）、类型由扩展名定、不超过 64 KB。启动与打包同一套检查，
+ * 读不到或不合格时抛错（启动时提示后退出，与策略无效相同）。
+ * @param {string} directory 企业目录（安装包的 resources）@param {string} name 策略里的 product.avatar
+ * @returns {{type: string, bytes: Uint8Array}} 类型与内容
+ */
+export function readAvatar(directory, name) {
+	const path = join(directory, name);
+	const info = lstatSync(path, { throwIfNoEntry: false });
+	if (!info?.isFile()) throw new Error(`企业目录里没有头像 ${name}`);
+	if (info.size > avatarLimit) throw new Error(`头像 ${name} 超过 64 KB`);
+	return { type: avatarTypes.get(extname(name).toLowerCase()), bytes: new Uint8Array(readFileSync(path)) };
 }

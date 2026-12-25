@@ -8,7 +8,7 @@ import { reasoningLevels } from "./model-library.mjs";
 const protocol = 1;
 
 /** 管理本机工作台的专用运行时子进程和模型调用 IPC。
- * @param options Electron 启动器、分区、模型代理、模型库描述 models（[{ serviceId, modelId, model }]，子代理角色按所选模型取用）、个人全局指令、随安装包提供的扩展追加的系统提示 extensionInstructions、插件提供的技能与子代理目录 pluginSources（{ skills, agents }）、自动压缩设置 compaction（{ auto, threshold 百分比 }）、WSL 助手程序 wsl（{ amd64, arm64 }，仅 Windows）和事件回调；onRetry 接收带会话与请求归属的自动重试通知，
+ * @param options Electron 启动器、分区、模型代理、助手名字 assistant（系统提示里的自称，企业版按策略换）、模型库描述 models（[{ serviceId, modelId, model }]，子代理角色按所选模型取用）、个人全局指令、随安装包提供的扩展追加的系统提示 extensionInstructions、插件提供的技能与子代理目录 pluginSources（{ skills, agents }）、自动压缩设置 compaction（{ auto, threshold 百分比 }）、WSL 助手程序 wsl（{ amd64, arm64 }，仅 Windows）和事件回调；onRetry 接收带会话与请求归属的自动重试通知，
  * onUsage 接收每次模型调用的用量（带会话、请求与所属轮次 owner，子代理的 owner 是派出它的父轮次），
  * onLog 接收工作进程退出、失去响应与异常的运行日志条目；audit 为受信扩展要不要 worker 报读写、带不带内容
  * （{ reads, readBytes, writes, writeBytes }，随初始化下发，之后经 audit 帧更新），onAudit 接收 worker 报来的审计单向帧
@@ -22,6 +22,7 @@ export function createRuntimeHost({
 	fork,
 	directory,
 	model,
+	assistant = "Flower",
 	models = [],
 	instructions = "",
 	extensionInstructions = "",
@@ -345,6 +346,7 @@ export function createRuntimeHost({
 		ready: call("init", {
 			directory: join(directory, "sessions"),
 			model,
+			assistant,
 			models,
 			instructions,
 			extensionInstructions,

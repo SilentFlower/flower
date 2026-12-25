@@ -38,7 +38,7 @@ window.flowerUI = (() => {
 	/** 创建与助手姓名并列展示的装饰头像。@param {string} size 尺寸类 @returns {HTMLImageElement} 助手头像 */
 	function mark(size = "") {
 		const node = element("img", `flower ${size}`.trim());
-		node.src = "./ui/flower-avatar.webp";
+		node.src = window.flowerBrand.avatar;
 		node.alt = "";
 		node.decoding = "async";
 		return node;

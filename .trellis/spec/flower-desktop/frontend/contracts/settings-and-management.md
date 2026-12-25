@@ -28,7 +28,7 @@ crumbs(nav, [{ text, go? }])                          // 最后一项为当前�
 ### 3. Contracts
 
 - 模型库：
-  - `publicService(service).models[]` 带 `context`（`describeContextWindow(id, contextWindow)` 的结果）与 `pricing`（`describePrice(baseUrl, id, price)` 的结果），只用于展示，不写入 `model.json`；逐字比较持久化记录的测试（含 Windows 脚本 `verify-model-presets-windows.mjs` 的 `savedModels`）要先去掉这两项。
+  - `publicService(service).models[]` 带 `context`（`describeContextWindow(model)` 的结果）与 `pricing`（`describePrice(baseUrl, model)` 的结果，都按模型条目解析目录 ID），只用于展示，不写入 `model.json`；逐字比较持久化记录的测试（含 Windows 脚本 `verify-model-presets-windows.mjs` 的 `savedModels`）要先去掉这两项。
   - 删除当前模型改选同服务的下一个，删最后一个取前一个；当前服务商不变。
   - 删除当前服务商时 `activeId` 移到下一个，删最后一个取前一个；Main 同时丢弃该服务的 `modelCatalogs` 缓存，写盘后不再含其地址与加密 Key。
   - `addModels` 去首尾空白、去重并跳过已有 ID；全部已有时返回原服务库；不改当前模型，服务原本没有模型时选第一个；不改 `activeId`。

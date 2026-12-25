@@ -1,8 +1,10 @@
 /**
  * 企业打包：把开源版的 Windows 版本载荷、企业的随包扩展与策略组合成企业载荷，不改开源版程序。
- * 用法：npm run package:enterprise -w @flower-ai/flower-desktop -- <开源载荷目录> <企业目录> <新输出目录> [--dev]
+ * 用法：npm run package:enterprise -w @flower-ai/flower-desktop -- <开源载荷目录> <企业目录> <新输出目录> [--dev] [--build <N>]
  * --dev 打企业开发包：多放一个标记，允许打开开发者工具调试随包扩展（见 workbench/dev-package.mjs），不要发给员工。
- * 企业目录里放 enterprise.json、extensions/<id>/（与策略的 extensions 一一对应）和策略里的图标。
+ * --build 企业构建号（2～9999）：开源版本不变、企业重打时版本号记为「开源版本-N」（0.1.21-2），
+ *   安装器与自动更新据此认出是更新的版本；同一开源版本第一次打包不带。
+ * 企业目录里放 enterprise.json、extensions/<id>/（与策略的 extensions 一一对应）和策略里的图标与助手头像。
  * 之后照常用 release:windows 出企业便携包与更新清单，installer/build-windows.ps1 出企业安装器。
  * 用与载荷同一版本的打包工具：内置插件清单（扩展不能与之重名、哪些基础功能不能停用）按工具自带的源码核对。
  * 设计见任务 12-23-desktop-enterprise-ext 的 design.md 3.2。
@@ -12,8 +14,9 @@ import { lstatSync } from "node:fs";
 import { access, cp, lstat, mkdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { parseArgs } from "node:util";
 import { devPackageFile } from "../workbench/dev-package.mjs";
-import { builtinPlugins, parsePolicy, policyFile } from "../workbench/enterprise-policy.mjs";
+import { builtinPlugins, parsePolicy, policyFile, readAvatar } from "../workbench/enterprise-policy.mjs";
 import { apiProblem } from "../workbench/plugin-manifest.mjs";
 import { readBundledExtensions } from "../workbench/plugin-store.mjs";
 import { buildMarker, platform, product, releaseVersion } from "./windows-release-contract.mjs";
@@ -35,11 +38,12 @@ async function directory(path, label) {
 
 /**
  * 组合企业载荷。失败时只删除本次创建的输出目录，不碰已有目录。
- * @param {{payload: string, source: string, output: string, dev?: boolean, runtime?: typeof writeRuntime}} options
- *   开源载荷目录、企业目录、新输出目录；dev 打开发包；runtime 改写可执行文件的图标与产品名（测试可替换）
- * @returns {Promise<{version: string, policy: object}>} 版本与规范化后的策略
+ * @param {{payload: string, source: string, output: string, dev?: boolean, build?: number, runtime?: typeof writeRuntime}} options
+ *   开源载荷目录、企业目录、新输出目录；dev 打开发包；build 企业构建号；runtime 改写可执行文件的图标与产品名（测试可替换）
+ * @returns {Promise<{version: string, policy: object}>} 企业包的完整版本（带构建号时是「开源版本-N」）与规范化后的策略
  */
-export async function packageEnterprise({ payload, source, output, dev = false, runtime = writeRuntime }) {
+export async function packageEnterprise({ payload, source, output, dev = false, build, runtime = writeRuntime }) {
+	assert(build === undefined || (Number.isInteger(build) && build >= 2 && build <= 9999), "构建号要是 2～9999 的整数");
 	const payloadDir = await directory(resolve(payload), "开源载荷");
 	const sourceDir = await directory(resolve(source), "企业目录");
 	const target = join(await realpath(dirname(resolve(output))), basename(resolve(output)));
@@ -63,6 +67,7 @@ export async function packageEnterprise({ payload, source, output, dev = false, 
 			typeof marker.pluginApiVersion === "string",
 		"开源载荷的标记无效：要用 package:windows 生成的正式频道载荷",
 	);
+	const version = build === undefined ? marker.version : `${marker.version}-${build}`;
 	for (const file of [`${product}.exe`, "resources/app.asar", "resources/flower.ico"]) {
 		const info = await lstat(join(payloadDir, file)).catch(() => undefined);
 		assert(info?.isFile() && info.size > 0, `开源载荷缺少 ${file}`);
@@ -90,8 +95,10 @@ export async function packageEnterprise({ payload, source, output, dev = false, 
 		policy = parsePolicy(text, {
 			extensions: extensions.map(({ id }) => id),
 			builtins,
-			hasIcon: (name) => lstatSync(join(sourceDir, name), { throwIfNoEntry: false })?.isFile() === true,
+			hasFile: (name) => lstatSync(join(sourceDir, name), { throwIfNoEntry: false })?.isFile() === true,
 		});
+		// 头像与启动时同一套检查（类型、大小、不经过链接），不合格的不打进包里。
+		if (policy.product.avatar) readAvatar(sourceDir, policy.product.avatar);
 	} catch (error) {
 		throw new Error(`${join(sourceDir, policyFile)} 无效：${error.message}`);
 	}
@@ -104,13 +111,15 @@ export async function packageEnterprise({ payload, source, output, dev = false, 
 		for (const { id } of extensions)
 			await cp(join(sourceDir, "extensions", id), join(resources, "extensions", id), { recursive: true });
 		if (policy.product.icon) await cp(join(sourceDir, policy.product.icon), join(resources, "flower.ico"));
+		// 头像与 enterprise.json 放在一起：启动时按策略目录读取（开发时同 FLOWER_ENTERPRISE_DIR）。
+		if (policy.product.avatar) await cp(join(sourceDir, policy.product.avatar), join(resources, policy.product.avatar));
 		if (dev) await writeFile(join(resources, devPackageFile), "企业开发包：允许打开开发者工具，不要发给员工。\n");
 		// 运行文件的图标与版本信息里的产品名换成企业的；文件名不变（启动器与更新安装按它找程序）。
 		const exe = join(target, `${product}.exe`);
 		await runtime(exe, exe, {
 			icon: join(resources, "flower.ico"),
 			product: policy.product.name,
-			version: marker.version,
+			version,
 		});
 		// product 仍是内部产品标识；频道与应用标识让启动器、更新安装与安装器认出这是哪个企业包。
 		await writeFile(
@@ -118,7 +127,7 @@ export async function packageEnterprise({ payload, source, output, dev = false, 
 			JSON.stringify({
 				product,
 				platform,
-				version: marker.version,
+				version,
 				channel: "enterprise",
 				pluginApiVersion: marker.pluginApiVersion,
 				enterprise: { name: policy.product.name, appId: policy.product.appId },
@@ -128,14 +137,20 @@ export async function packageEnterprise({ payload, source, output, dev = false, 
 		await rm(target, { recursive: true, force: true });
 		throw error;
 	}
-	return { version: marker.version, policy };
+	return { version, policy };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-	const args = process.argv.slice(2);
-	const dev = args.includes("--dev");
-	const [payload, source, output, ...rest] = args.filter((arg) => arg !== "--dev");
-	assert(output && !rest.length, "用法：package:enterprise -- <开源载荷目录> <企业目录> <新输出目录> [--dev]");
-	const { version, policy } = await packageEnterprise({ payload, source, output, dev });
-	console.log(`企业${dev ? "开发包" : "载荷"} ${policy.product.name} ${version} 已生成 ${resolve(output)}`);
+	const { values, positionals } = parseArgs({
+		allowPositionals: true,
+		options: { dev: { type: "boolean", default: false }, build: { type: "string" } },
+	});
+	const [payload, source, output, ...rest] = positionals;
+	assert(
+		output && !rest.length,
+		"用法：package:enterprise -- <开源载荷目录> <企业目录> <新输出目录> [--dev] [--build <N>]",
+	);
+	const build = values.build === undefined ? undefined : Number(values.build);
+	const { version, policy } = await packageEnterprise({ payload, source, output, dev: values.dev, build });
+	console.log(`企业${values.dev ? "开发包" : "载荷"} ${policy.product.name} ${version} 已生成 ${resolve(output)}`);
 }

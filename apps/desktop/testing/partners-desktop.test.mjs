@@ -56,7 +56,7 @@ test("伙伴资料读不出时，状态带原因、侧栏列表为空", async (t
 	});
 	const state = await desktop.state((current) => current.ready);
 	assert.deepEqual(state.partners, []);
-	assert.equal(state.partnersUnavailable, "伙伴资料暂时无法读取，为免覆盖，本次不能修改；重启 Flower 后再试。");
+	assert.equal(state.partnersUnavailable, "伙伴资料暂时无法读取，为免覆盖，本次不能修改；重启应用后再试。");
 	await assert.rejects(
 		desktop.api.savePartner({
 			name: "测试",

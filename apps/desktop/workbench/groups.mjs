@@ -11,7 +11,7 @@ const statuses = new Set(["running", "spoke", "failed", "stopped", "interrupted"
 const ends = new Set(["quiet", "limit", "stopped", "plan-done"]);
 const planStatuses = new Set(["draft", "running", "paused", "done", "stopped", "revised", "cancelled"]);
 const stepStatuses = new Set(["pending", "running", "done", "failed", "skipped", "stopped", "interrupted"]);
-const unavailableText = "群聊记录暂时无法读取，为免覆盖，本次不能修改；重启 Flower 后再试。";
+const unavailableText = "群聊记录暂时无法读取，为免覆盖，本次不能修改；重启应用后再试。";
 const chars = (value) => [...value].length;
 
 /**

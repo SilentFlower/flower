@@ -233,10 +233,10 @@ export function createMemory(directory, { now = Date.now, log = () => {} } = {})
 	let closed = false;
 	// memory.json 读不出（如 Windows 上被短暂占用）或格式未知时为真：本次按关闭处理且不写盘，免得缺省值覆盖已保存的内容。
 	let unavailable = false;
-	const unavailableText = "记忆文件暂时无法读取，为免覆盖已保存的内容，本次不带入记忆，也不能修改；重启 Flower 后再试。";
+	const unavailableText = "记忆文件暂时无法读取，为免覆盖已保存的内容，本次不带入记忆，也不能修改；重启应用后再试。";
 	// memory-partners.json 读不出或格式未知时为真：只停用伙伴笔记，偏好与摘要照常。
 	let notesUnavailable = false;
-	const notesUnavailableText = "伙伴笔记暂时无法读取，本次不能修改；重启 Flower 后再试。";
+	const notesUnavailableText = "伙伴笔记暂时无法读取，本次不能修改；重启应用后再试。";
 	// 笔记的旧版本也另存：笔记文件同样按已知字段重建，放进去会在回退旧版后被旧版写盘丢掉。
 	const historyLocation = join(directory, "memory-partner-history.json");
 	// 各位伙伴的旧版本 [{ id, at, reason, entry?, entries }]，最新的在前。
@@ -245,7 +245,7 @@ export function createMemory(directory, { now = Date.now, log = () => {} } = {})
 	let historyChanged = false;
 	// 历史文件读不出或格式未知时为真：会丢内容的改动（编辑、删除、清空、恢复、整理）一律暂停，新增照常。
 	let historyUnavailable = false;
-	const historyUnavailableText = "笔记的版本历史暂时无法读取，为免改动后找不回，本次不能修改；重启 Flower 后再试。";
+	const historyUnavailableText = "笔记的版本历史暂时无法读取，为免改动后找不回，本次不能修改；重启应用后再试。";
 
 	/**
 	 * 读取记忆文件：不存在时为空；内容损坏时改名备份后按空处理；其余读取错误抛出，调用方不得写回。

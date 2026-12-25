@@ -2,7 +2,8 @@
 param([Parameter(Mandatory)][string]$Version, [Parameter(Mandatory)][string]$Downloads,
       [Parameter(Mandatory)][string]$BuildDir, [Parameter(Mandatory)][string]$Output)
 $ErrorActionPreference = 'Stop'
-if ($Version -notmatch '^(0|[1-9][0-9]{0,7})\.(0|[1-9][0-9]{0,7})\.(0|[1-9][0-9]{0,7})$') { throw '无效版本号' }
+# 企业在开源版本不变时重打的包带构建号（0.1.21-2，见 package-enterprise.mjs --build）。
+if ($Version -notmatch '^(0|[1-9][0-9]{0,7})\.(0|[1-9][0-9]{0,7})\.(0|[1-9][0-9]{0,7})(-([2-9]|[1-9][0-9]{1,3}))?$') { throw '无效版本号' }
 $portable = "Flower-Desktop-$Version-win32-x64-portable.zip"
 $zip = Join-Path $Downloads $portable
 $hash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()

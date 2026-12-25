@@ -25,9 +25,10 @@ const svg = (body, root = 'viewBox="0 0 16 16"') => `<svg xmlns="http://www.w3.o
  * @param {boolean} [options.ready] 页面是否已加载完（加载完才同步窗口外观）
  * @param {Record<string, string>} [options.computed] 样式表里的变量取值，行内值优先
  * @param {boolean} [options.safe] 是否为安全启动（上次加载插件卡死或崩溃）
+ * @param {object} [options.policy] 企业策略里页面要用的部分（如 { appearance: { skin } }）
  * @returns {object} 主题入口、行内变量与各种记录
  */
-function start({ storage = {}, ready = false, computed = {}, safe = false } = {}) {
+function start({ storage = {}, ready = false, computed = {}, safe = false, policy } = {}) {
 	const store = new Map(Object.entries(storage));
 	const style = new Map();
 	const root = {
@@ -86,7 +87,7 @@ function start({ storage = {}, ready = false, computed = {}, safe = false } = {}
 			removeItem: (key) => store.delete(key),
 		},
 		flowerTokens: tokens,
-		flower: { setWindowTheme: async (theme) => sent.push(theme), plugins: { safe } },
+		flower: { setWindowTheme: async (theme) => sent.push(theme), plugins: { safe }, ...(policy && { policy }) },
 		dispatchEvent: (event) => events.push(event.type),
 	};
 	runInNewContext(source, {
@@ -328,7 +329,7 @@ test("皮肤样式表加载失败或皮肤被注销时回落 Flower", () => {
 	theme.use("paper");
 	dispose();
 	assert.equal(theme.skin, "flower");
-	assert.deepEqual(plain(theme.skins), [{ id: "flower", name: "Flower" }]);
+	assert.deepEqual(plain(theme.skins), [{ id: "flower", name: "默认" }]);
 });
 
 test("窗口外观按实际颜色组合同步：同为深色的两款皮肤互切也会同步，预览强调色不重复发送", async () => {
@@ -448,4 +449,83 @@ test("同 id 的皮肤升级后按新定义换图标，插件图标的增减不�
 	// 缺命名空间的 SVG 登记即失败，下面一层的合法图标不受影响。
 	assert.throws(() => theme.replaceIcon("plus", '<svg viewBox="0 0 16 16"><path/></svg>'), /未通过校验/);
 	assert.match(symbol.innerHTML, /<rect/);
+});
+
+test("企业默认皮肤：没选过时扩展登记后换上并记快照；扩展没登记的自动回落不算员工选过；员工主动选「默认」后重启仍是默认", () => {
+	const policy = { appearance: { skin: "brand" } };
+	const brand = { id: "brand", name: "品牌", tokens: { light: { "--accent": "#a3202a" }, dark: {} } };
+	const restart = (previous) => start({ storage: Object.fromEntries(previous.store), policy });
+
+	// 新装：首帧是内置皮肤（外观页叫「默认」），随包扩展登记后换上企业皮肤。
+	const first = start({ policy });
+	assert.equal(first.theme.skin, "flower");
+	assert.equal(first.theme.skins.find(({ id }) => id === "flower").name, "默认");
+	first.theme.register(brand);
+	first.theme.settle();
+	assert.equal(first.theme.skin, "brand");
+
+	// 重启后首帧就是企业皮肤；这次扩展没登记：回落默认皮肤但不记成员工的选择，扩展修好后又换回企业皮肤。
+	const broken = restart(first);
+	assert.equal(broken.theme.skin, "brand");
+	broken.theme.settle();
+	assert.equal(broken.theme.skin, "flower");
+	const repaired = restart(broken);
+	repaired.theme.register(brand);
+	repaired.theme.settle();
+	assert.equal(repaired.theme.skin, "brand");
+
+	// 员工在外观页选「默认」：重启后仍是默认，扩展登记后也不换。
+	repaired.theme.use("flower");
+	const chosen = restart(repaired);
+	chosen.theme.register(brand);
+	chosen.theme.settle();
+	assert.equal(chosen.theme.skin, "flower");
+
+	// 企业皮肤还没登记时就确认「默认」（当前显示的就是它）：同样算数。
+	const early = start({ policy });
+	early.theme.use("flower");
+	early.theme.register(brand);
+	early.theme.settle();
+	assert.equal(early.theme.skin, "flower");
+
+	// 开源版（没有默认皮肤）：选「默认」照旧不留快照。
+	const open = start();
+	open.theme.register(brand);
+	open.theme.use("brand");
+	open.theme.use("flower");
+	assert.equal(open.store.has("flower.desktop.skin.v1"), false);
+});
+
+test("企业默认皮肤跟着策略走：自动套上的在策略换皮肤或撤销后不再沿用；员工主动选的不受策略变化影响", () => {
+	const skinA = { id: "brand-a", name: "甲", tokens: { light: {}, dark: {} } };
+	const skinB = { id: "brand-b", name: "乙", tokens: { light: {}, dark: {} } };
+	const boot = (previous, skin) =>
+		start({ storage: Object.fromEntries(previous?.store ?? []), ...(skin && { policy: { appearance: { skin } } }) });
+	const settle = (page) => {
+		page.theme.register(skinA);
+		page.theme.register(skinB);
+		page.theme.settle();
+		return page.theme.skin;
+	};
+
+	// 策略默认甲，员工没选过：自动套上甲；企业改成乙后重启，换成乙。
+	const first = boot(undefined, "brand-a");
+	assert.equal(settle(first), "brand-a");
+	const changed = boot(first, "brand-b");
+	assert.equal(changed.theme.skin, "flower", "旧的自动快照不再当首帧");
+	assert.equal(settle(changed), "brand-b");
+
+	// 企业撤销默认皮肤：回到内置皮肤，不再沿用自动套上的乙。
+	const revoked = boot(changed);
+	assert.equal(revoked.theme.skin, "flower");
+	assert.equal(settle(revoked), "flower");
+	assert.equal(revoked.store.has("flower.desktop.skin.v1"), false);
+
+	// 员工主动选了甲：之后企业撤销默认皮肤也仍是甲。
+	const chosen = boot(undefined, "brand-b");
+	settle(chosen);
+	chosen.theme.use("brand-a");
+	const later = boot(chosen);
+	assert.equal(later.theme.skin, "brand-a");
+	assert.equal(settle(later), "brand-a");
 });

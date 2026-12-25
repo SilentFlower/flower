@@ -8,7 +8,7 @@
 window.flowerPlugins = (() => {
 	const storageKey = "flower.desktop.plugins.v1";
 	// 插件接口版本，与主进程 plugin-manifest.mjs 的 pluginApiVersion 一致。
-	const apiVersion = "1.2";
+	const apiVersion = "1.3";
 	const pluginId = /^[a-z0-9][a-z0-9-]{0,63}$/;
 	const loadLimit = 5000;
 	const definitions = new Map();

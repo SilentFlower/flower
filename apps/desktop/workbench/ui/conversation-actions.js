@@ -663,7 +663,8 @@ window.flowerConversationActions = (() => {
 			if (reminder.dataset.mode === "updated") store(noticeKey);
 			else store(dismissedKey, `${reminder.dataset.mode}:${state?.version}`);
 			reminder.hidden = true;
-			by("theme-open").focus({ preventScroll: true });
+			// 企业要求登录时设置行并进了员工行（#theme-open 隐藏），焦点落到员工行。
+			(by("theme-open").hidden ? by("sidebar-user") : by("theme-open")).focus({ preventScroll: true });
 		});
 		check.addEventListener("click", () => void run(() => ui.checkDesktopUpdate()));
 		restart.addEventListener("click", () => void run(() => ui.restartDesktopUpdate()));

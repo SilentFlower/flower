@@ -12,7 +12,7 @@
 | 手工运行 `workflow_dispatch` | 输入 `version`，默认 `0.0.1` | 预演指定版本，制品保存在该次运行 |
 | 向开源仓库推送 `flower-desktop-vX.Y.Z` 标签 | 从标签提取 `X.Y.Z` | 通过选定平台验收后发布版本页并推进稳定频道 |
 
-版本号的每一段为 1 到 8 位十进制数字，允许单独的 `0`。带前导零或预发布后缀的值会在构建前被拒绝。桌面标签独立于 npm Changesets。发布器按远端标签解析出的完整提交 SHA 核对本次构建。[工作流定义](../../../../.github/workflows/desktop-release.yml)
+版本号的每一段为 1 到 8 位十进制数字，允许单独的 `0`。带前导零或预发布后缀的值会在构建前被拒绝（企业重打包的构建号 `X.Y.Z-N` 只由 `package:enterprise --build` 产生，见 [企业安装包](./contracts/enterprise-package.md)）。桌面标签独立于 npm Changesets。发布器按远端标签解析出的完整提交 SHA 核对本次构建。[工作流定义](../../../../.github/workflows/desktop-release.yml)
 
 ## 构建与签名
 

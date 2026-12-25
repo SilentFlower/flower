@@ -17,6 +17,9 @@ import { runInNewContext } from "node:vm";
 export async function launchDesktop(root, { version = "test", safeStorage = {} } = {}) {
 	const profile = join(root, "profile");
 	const handlers = new Map();
+	// Main 登记的同步 IPC 监听（ipcMain.on，如首帧前 preload 取的企业策略）与自定义协议（如插件协议 flower-plugin）。
+	const listeners = new Map();
+	const protocols = new Map();
 	const updates = [];
 	const children = new Set();
 	// 一次性的工作进程调用故障：返回错误文字时该帧不送达，Main 收到同名错误响应。
@@ -136,8 +139,11 @@ export async function launchDesktop(root, { version = "test", safeStorage = {} }
 				sender.emit("dom-ready");
 			}
 		},
-		ipcMain: { handle: (name, action) => handlers.set(name, action), on() {} },
-		protocol: { registerSchemesAsPrivileged() {}, handle() {} },
+		ipcMain: {
+			handle: (name, action) => handlers.set(name, action),
+			on: (name, listener) => listeners.set(name, listener),
+		},
+		protocol: { registerSchemesAsPrivileged() {}, handle: (scheme, handler) => protocols.set(scheme, handler) },
 		ClipboardItem: FixtureClipboardItem,
 		clipboard: {
 			async writeText(text) {
@@ -490,6 +496,19 @@ export async function launchDesktop(root, { version = "test", safeStorage = {} }
 				if (Date.now() > deadline) throw new Error("等待工作台状态超时");
 				await delay(20);
 			}
+		},
+		/**
+		 * 按页面发出时的样子调 Main 的同步 IPC 监听，返回它交回的值（preload 只在启动替身时求值一次，取不到 Main 的值）。
+		 * @param {string} channel 通道 @returns {unknown} event.returnValue
+		 */
+		sendSync(channel) {
+			const event = { sender };
+			listeners.get(channel)(event);
+			return event.returnValue;
+		},
+		/** 经 Main 登记的自定义协议读取地址，如插件协议里随包扩展的文件。@param {string} url 地址 @returns {Promise<Response>} 响应 */
+		fetchProtocol(url) {
+			return protocols.get(new URL(url).protocol.slice(0, -1))({ url });
 		},
 		/** 模拟用户关闭主窗口；有未完成任务时 Main 会弹出关闭确认，答案用 confirm 预设。 */
 		requestClose() {

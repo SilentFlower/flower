@@ -3,13 +3,13 @@ import { createReadStream, readFileSync } from "node:fs";
 import { lstat, mkdir, open, readdir, readFile, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { Readable } from "node:stream";
+import { newerVersion, versionPattern } from "./desktop-version.mjs";
 import { findPortableInstallation, stagePortableVersion, startPortableUpdate } from "./portable-update-install.mjs";
 import { readJson, writeJson } from "./storage.mjs";
 
 const releaseRoot = "https://github.com/SilentFlower/flower/releases/download/flower-desktop-stable/";
 const manifestName = "flower-desktop-update.json";
 const assetHosts = new Set(["release-assets.githubusercontent.com", "objects.githubusercontent.com"]);
-const versionPattern = /^(0|[1-9]\d{0,7})\.(0|[1-9]\d{0,7})\.(0|[1-9]\d{0,7})$/;
 const digestPattern = /^[a-f\d]{64}$/;
 const maxArchive = 1024 ** 3;
 const maxManifest = 32 * 1024;
@@ -102,14 +102,6 @@ export function electronReleaseFetch(request) {
 			connection.end();
 		});
 	};
-}
-
-function after(version, current) {
-	const proposed = versionPattern.exec(version)?.slice(1).map(Number);
-	const installed = versionPattern.exec(current)?.slice(1).map(Number);
-	if (!proposed || !installed) return false;
-	const different = proposed.findIndex((part, index) => part !== installed[index]);
-	return different >= 0 && proposed[different] > installed[different];
 }
 
 function candidateOf(config, manifest) {
@@ -323,7 +315,8 @@ async function downloadArchive(config, candidate, folder, signal, fetcher, progr
 async function pruneCache(folder, keep) {
 	const files = await readdir(folder, { withFileTypes: true });
 	const stale = files.filter(
-		(entry) => entry.isFile() && /^\d+\.\d+\.\d+-[a-f\d]{64}\.zip(?:\.part)?$/.test(entry.name) && entry.name !== keep,
+		(entry) =>
+			entry.isFile() && /^\d+\.\d+\.\d+(?:-\d+)?-[a-f\d]{64}\.zip(?:\.part)?$/.test(entry.name) && entry.name !== keep,
 	);
 	await Promise.allSettled(stale.map(({ name }) => rm(join(folder, name), { force: true })));
 }
@@ -427,7 +420,7 @@ export function createDesktopUpdater({
 					const { sealed } = await readJson(receipt);
 					const stored = JSON.parse(storage.decryptString(Buffer.from(sealed, "base64")));
 					const candidate = candidateOf(config, stored.manifest);
-					if (!after(candidate.version, version)) {
+					if (!newerVersion(candidate.version, version)) {
 						await rm(receipt, { force: true });
 						await pruneCache(folder);
 						return;
@@ -457,7 +450,7 @@ export function createDesktopUpdater({
 				const signal = AbortSignal.any([cancellation.signal, AbortSignal.timeout(10000)]);
 				const manifest = await readManifest(config, signal, fetcher);
 				const candidate = manifest === undefined ? undefined : candidateOf(config, manifest);
-				if (!candidate || !after(candidate.version, version)) {
+				if (!candidate || !newerVersion(candidate.version, version)) {
 					current = prepared = received = undefined;
 					scheduled = false;
 					await rm(receipt, { force: true });

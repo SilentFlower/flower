@@ -4,7 +4,7 @@
 
 ### 1. Scope / Trigger
 
-- 触发：改动 `extension-host.mjs`、`plugin-store.mjs` 的 `readBundledExtensions` 与随包来源、`plugin-manifest.mjs` 的 `trusted`/`main`、`main.mjs` 里的 `bundledDirectory`、`extension-invoke`、`mcpTools`/`callMcp`/`approvalRequest` 的 `x:` 分支与 `pushInstructions`，`ui/kernel/plugins.js`/`external.js` 的 `bundled`，「插件」页的「随安装包提供」组，`plugin-kit/examples/trusted-demo`；托管模型服务改动 `extension-host.mjs` 的 `api.models`、`model-library.mjs` 的 `parseManagedSpec`/`mergeManaged`/`requireUnmanaged`、`main.mjs` 的 `managedModels`/`provideModels`/`syncManaged`/`adoptLibrary`、`renderer.js` 的托管服务行。
+- 触发：改动 `extension-host.mjs`、`plugin-store.mjs` 的 `readBundledExtensions` 与随包来源、`plugin-manifest.mjs` 的 `trusted`/`main`、`main.mjs` 里的 `bundledDirectory`、`extension-invoke`、`mcpTools`/`callMcp`/`approvalRequest` 的 `x:` 分支与 `pushInstructions`，`ui/kernel/plugins.js`/`external.js` 的 `bundled`，「插件」页的「随安装包提供」组，`plugin-kit/examples/trusted-demo`；托管模型服务改动 `extension-host.mjs` 的 `api.models`、`model-library.mjs` 的 `parseManagedSpec`/`mergeManaged`/`requireEditable`/`publicService`、`model-settings.mjs` 的 `catalogIdOf`、`main.mjs` 的 `managedModels`/`provideModels`/`syncManaged`/`adoptLibrary`、`renderer.js` 的托管服务行与 `modelIcon`。
 - 为什么要 code-spec：受信扩展跨四层（插件存储、主进程宿主、worker 工具与系统提示、页面内核），复用 MCP 的工具路径与用户插件的协议；任一层把它当成普通插件或普通 MCP 服务，就会出现能被停用、规则串用或页面拿到主进程入口的问题。上位设计见任务 12-23-desktop-enterprise-ext。
 
 ### 2. Signatures
@@ -26,7 +26,8 @@
 - 企业开发包：`package:enterprise --dev` 在 `resources/` 放 `flower-dev-package` 标记（`dev-package.mjs`），带它的包 F12/Ctrl+Shift+I 切换开发者工具、`plugins-devtools` 放行；正式包不带。只放宽开发者工具：页面本就不是身份边界，员工在界面上能做的事不因此增加。
 - 页面调用不是身份边界：同页的其他插件代码也能调 `window.flower.extensions.invoke`；敏感操作由扩展在主进程核对。非 `gate` 的调用等工作台初始化且登录关卡开放，`gate` 的只等扩展激活（登录界面的提交靠它）。
 
-- **托管模型服务**（插件接口 1.2）：`api.models.provide(spec)` 只在 `activate` 里、每个扩展一次，返回 `{ setKey(key?) }`；模型库里是 `id: "ext:<扩展 id>"`、`managed` 的普通服务记录，规格每次启动按扩展覆盖、保留员工选的模型与档位。**Key 只在 `managedModels` 与内存服务库里，不写盘**（`writeModelLibrary` 去掉 `apiKey`/`managedBy`），没有 Key 时按 `keyUnavailable` 不可用。为什么每次给 `library` 赋值都经 `adoptLibrary`：扩展激活早于读库，且 `applyLibrary` 在写盘的 `await` 期间可能换 Key，按赋值时的 `managedModels` 重新合并才不会被改库前算好的结果盖掉。读库前等 `extensionHost.ready`（单扩展激活限时 10 秒，无循环等待），本次没提供的托管记录去掉、引用按「模型不见了」回退。`mergeManaged` 的 `select` 只在读库与 Key 到位时给：员工刚建、还没加模型的自建服务也是「不可用」，每次改库都改选会让它加不了第一个模型。员工只能选用：`save-model`/`delete-model`/`delete-service`/`add-models` 与 `choose-model` 列表外的模型由 `model-library.mjs` 拒绝，`choose-model-service` 拒绝无 Key 的托管服务，`list-models` 只回扩展列出的（不按某位员工的 Key 去发现）；删除当前服务时接替项跳过无 Key 的托管服务。
+- **托管模型服务**（插件接口 1.2；`icon`、`description`、`catalog`、`effort` 1.3）：`api.models.provide(spec)` 只在 `activate` 里、每个扩展一次，返回 `{ setKey(key?) }`；模型库里是 `id: "ext:<扩展 id>"`、`managed` 的普通服务记录，规格每次启动按扩展覆盖、保留员工选的模型与档位。**Key 只在 `managedModels` 与内存服务库里，不写盘**（`writeModelLibrary` 去掉 `apiKey`/`managedBy`/`icon`/`description`），没有 Key 时按 `keyUnavailable` 不可用。为什么每次给 `library` 赋值都经 `adoptLibrary`：扩展激活早于读库，且 `applyLibrary` 在写盘的 `await` 期间可能换 Key，按赋值时的 `managedModels` 重新合并才不会被改库前算好的结果盖掉。读库前等 `extensionHost.ready`（单扩展激活限时 10 秒，无循环等待），本次没提供的托管记录去掉、引用按「模型不见了」回退。`mergeManaged` 的 `select` 只在读库与 Key 到位时给：员工刚建、还没加模型的自建服务也是「不可用」，每次改库都改选会让它加不了第一个模型。员工只能选用：`save-model`/`delete-model`/`delete-service`/`add-models` 与 `choose-model` 列表外的模型由 `model-library.mjs` 拒绝，`choose-model-service` 拒绝无 Key 的托管服务，`list-models` 只回扩展列出的（不按某位员工的 Key 去发现）；删除当前服务时接替项跳过无 Key 的托管服务。
+- **托管服务的展示与目录模型**（1.3）：`icon` 是随包目录（`entry.path`，不是存数据的 `home`）里的相对路径，`parseManagedSpec(spec, directory)` 在 `provide` 同步段按 `servePluginFile` 的同一套规则校验（`validPackagePath`、`.svg`/`.png`、逐段 `lstat` 无链接、普通文件 ≤ 64 KB），登记时通过的页面里一定取得到；`publicService` 给 `flower-plugin://<扩展 id>/bundled/<逐段编码路径>`（随包项不看标识；CSP 的 `img-src` 不放行 `data:`），服务行、它的模型行、模型选择与输入框模型图标用它（伙伴固定的模型除外）。`description` 1～80 字，服务行显示「说明 · N 个模型 · 可用/登录后可用」。模型 `catalog` 只收本接口识别能力用的目录（Chat Completions 是 `inputKinds`/`sdkModels` 的三家，其他接口是 `nativeModels` 里同接口的那家；别家目录的 ID 取得到上下文却取不到输入与档位，纯文字模型会被当成能收图片），随条目写盘（读盘时已下架的静默去掉）；模型 `effort` 是员工没选过时的默认档，`parseManagedSpec` 按该模型的推荐档位（`describeEffortPreset`）校验，存为条目的 `defaultEffort`、不写盘，员工选的仍在 `effort`；按 ID 查目录处（上下文与输出上限、输入、`nativeModel`、`recommendation`/`capability`/`runtimeSelection`、价格）都经 `catalogIdOf(model)` 按模型条目解析，只影响这一个服务的这一个模型，条目写的 `contextWindow`/`maxTokens`/`input` 优先，请求仍发 `model.id`。不进全局别名表：同名模型会串到别的服务，扩展重载还会改别人的行为。
 
 ### 4. Validation & Error Matrix
 
@@ -38,13 +39,13 @@
 | 系统不支持加密时 `secrets.set` | 抛「本机无法加密保存」 |
 | 工具 `run` 抛错 | 按工具错误（`isError`）交回模型；运行已取消时原样抛出 |
 | 调用未登记的页面方法或失败扩展的方法 | 页面收到「扩展「<id>」没有页面调用「<name>」」 |
-| `api.models.provide` 规格不合格、重复提供、激活后才提供；`setKey` 给的 Key 不合格 | 抛错（在 `activate` 里即激活失败）；修改托管服务的 IPC 抛「由扩展提供，不能修改」 |
+| `api.models.provide` 规格不合格（含图标越界、经过链接、类型或大小不对，说明超长，`catalog` 不是本接口识别的目录模型）、重复提供、激活后才提供；`setKey` 给的 Key 不合格 | 抛错（在 `activate` 里即激活失败，必装扩展进阻断页）；修改托管服务的 IPC 抛「由扩展提供，不能修改」 |
 
 ### 5. Tests
 
 - `testing/extension-host.test.mjs`：激活成功、抛错、超时与迟到登记、没导出；工具描述与结果转换（只保留文字、抛错转 `isError`）；页面调用与 `gate`；提示增减与撤销；存储与密钥加密；各项登记校验；`close` 调 `deactivate` 并清空。
 - `testing/plugin-store.test.mjs`：`trusted` 与 `main`；`readBundledExtensions` 的各类出错；随包项列出、解析、协议读取、拒卸、保留 id、排在用户插件前。
-- `testing/model-library.test.mjs`：托管规格校验、合并与覆盖（保留选择）、去掉未提供与旧版丢了标记的记录、`select` 的改选与不改选、员工改动被拒、写盘不含 Key、删除当前服务的接替项。
-- `testing/managed-models-desktop.test.mjs`：真实 Main——首次登录不丢自建服务、IPC 拒绝、模型发现只给扩展列出的、请求带扩展的 Key、无 Key 的托管服务不能设为当前、退出后不可用（换人部分见 [企业安装包](./enterprise-package.md)）。
+- `testing/model-library.test.mjs`：托管规格校验（图标越界、链接、类型与大小，说明，`catalog`）、合并与覆盖（保留选择）、去掉未提供与旧版丢了标记的记录、`select` 的改选与不改选、员工改动被拒、写盘不含 Key 与图标说明；`catalog` 后上下文 1M、输出 384K、档位与 DeepSeek 关闭方式且请求仍发原 ID、同名模型在别的服务不受影响；删除当前服务的接替项。
+- `testing/managed-models-desktop.test.mjs`：真实 Main——首次登录不丢自建服务、IPC 拒绝、模型发现只给扩展列出的、请求带扩展的 Key、无 Key 的托管服务不能设为当前、退出后不可用；图标经插件协议读到、说明进快照；图标不合格的必装扩展进阻断页（换人与只用托管服务见 [企业安装包](./enterprise-package.md)）。
 - `testing/extensions-desktop.test.mjs`：真实 Main 与 worker 加载示例扩展——失败扩展标红、页面调用与密钥、工具走 AI 审核与审批卡（`server`/`serverLabel`）、「始终允许」按 `ext:<id>` 记住后不再问、系统提示进对话、只读档不提供。
 - `testing/plugin-external.test.mjs`、`testing/ui-plugins.test.mjs`、`testing/plugin-kit.test.mjs`：页面侧安全启动仍加载、锁定与 `invoke`；「插件」页分组；示例检查与 `pack` 拒绝。

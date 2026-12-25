@@ -38,7 +38,7 @@ wslDistros() → string[]                                           // 不是 Wi
   - 「伙伴」分组 `#sidebar-partner-group`（见「伙伴：目录、伙伴对话、模型与笔记」）；
   - 列表标题（`#view-sessions` / `#view-workspaces` 文字页签，`aria-pressed`，选中项 600 字重加 `::after` 强调色短线，`.sidebar-view` 无底色；排序、定位、全部折叠）；
   - 列表、`#archived-entry`；
-  - `#theme-open`（头像、「设置」、只写版本号的 `#desktop-version`；齿轮只在窄侧栏显示）。
+  - `#theme-open`（头像、「设置」、只写版本号的 `#desktop-version`；齿轮只在窄侧栏显示）。企业要求登录且已登录时它隐藏，由员工行带版本号、菜单里有「设置」（见 [企业安装包](./enterprise-package.md)）。
 
   没有 `#sidebar-view`、`#session-search-toggle`、`#sidebar-tools`、`#assistant-home`、`#session-filter` 弹层。
 - 搜索与筛选：

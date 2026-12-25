@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { builtinPlugins, parsePolicy, readPolicy } from "../workbench/enterprise-policy.mjs";
+import { builtinPlugins, parsePolicy, readAvatar, readPolicy } from "../workbench/enterprise-policy.mjs";
 
 const builtins = new Map([
 	["update", false],
@@ -18,11 +18,15 @@ const base = {
 	plugins: { allowInstall: false },
 	builtins: { disabled: ["update"] },
 };
-const context = { extensions: ["trusted-demo", "login-demo"], builtins, hasIcon: (name) => name === "product.ico" };
+const context = {
+	extensions: ["trusted-demo", "login-demo"],
+	builtins,
+	hasFile: (name) => name === "product.ico" || name === "avatar.svg",
+};
 const parse = (value, extra = {}) => parsePolicy(JSON.stringify(value), { ...context, ...extra });
 const plain = (value) => JSON.parse(JSON.stringify(value));
 
-test("企业策略：合格的策略规范化（缺省值补上，企业版缺省不加载用户插件的页面代码）", () => {
+test("企业策略：合格的策略规范化（缺省值补上，企业版缺省不加载用户插件的页面代码、照常能用自建模型服务）", () => {
 	assert.deepEqual(plain(parse(base)), {
 		product: { name: "示例智能办公", appId: "example.office", userDataName: "Example Office", icon: "product.ico" },
 		extensions: [
@@ -32,6 +36,8 @@ test("企业策略：合格的策略规范化（缺省值补上，企业版缺�
 		login: { extension: "login-demo" },
 		update: { manifestUrl: "https://updates.example.com/office/flower-desktop-update.json" },
 		plugins: { allowInstall: false, allowPageCode: false },
+		models: { allowCustom: true },
+		appearance: {},
 		builtins: { disabled: ["update"] },
 		hooks: {},
 		audit: { bytes: 512 * 1024 * 1024, full: "gap" },
@@ -44,6 +50,8 @@ test("企业策略：合格的策略规范化（缺省值补上，企业版缺�
 		product: { name: "示例办公", appId: "example.office", userDataName: "Example Office" },
 		extensions: [],
 		plugins: { allowInstall: true, allowPageCode: false },
+		models: { allowCustom: true },
+		appearance: {},
 		builtins: { disabled: [] },
 		hooks: {},
 		audit: { bytes: 512 * 1024 * 1024, full: "gap" },
@@ -56,7 +64,18 @@ test("企业策略：合格的策略规范化（缺省值补上，企业版缺�
 		bytes: 16 * 1024 * 1024,
 		full: "block",
 	});
-	assert.ok(Object.isFrozen(minimal) && Object.isFrozen(minimal.product));
+	// 只用托管模型服务：只有明确写 false 才关掉自建服务。
+	assert.deepEqual(plain(parse({ ...base, models: { allowCustom: false } }).models), { allowCustom: false });
+	assert.deepEqual(plain(parse({ ...base, models: {} }).models), { allowCustom: true });
+	// 品牌：助手名字、头像（企业目录里的文件名）与默认皮肤原样保留。
+	const branded = parse({
+		...base,
+		product: { ...base.product, shortName: "小助", avatar: "avatar.svg" },
+		appearance: { skin: "example.office" },
+	});
+	assert.deepEqual([branded.product.shortName, branded.product.avatar], ["小助", "avatar.svg"]);
+	assert.deepEqual(plain(branded.appearance), { skin: "example.office" });
+	assert.ok(Object.isFrozen(minimal) && Object.isFrozen(minimal.product) && Object.isFrozen(minimal.models));
 });
 
 test("企业策略：每个字段的拒绝", () => {
@@ -84,6 +103,19 @@ test("企业策略：每个字段的拒绝", () => {
 		[product({ icon: "product.png" }), /product.icon/],
 		[product({ icon: "missing.ico" }), /没有图标 missing.ico/],
 		[product({ color: "red" }), /不认识的字段 color/],
+		[product({ shortName: "" }), /product.shortName/],
+		[product({ shortName: " 小助" }), /product.shortName/],
+		[product({ shortName: "长".repeat(13) }), /product.shortName/],
+		[product({ shortName: "小\n助" }), /product.shortName/],
+		[product({ shortName: 1 }), /product.shortName/],
+		[product({ avatar: "../avatar.svg" }), /product.avatar/],
+		[product({ avatar: "avatar.gif" }), /product.avatar/],
+		[product({ avatar: ".avatar.svg" }), /product.avatar/],
+		[product({ avatar: "missing.svg" }), /没有头像 missing.svg/],
+		[{ ...base, appearance: [] }, /appearance 要是对象/],
+		[{ ...base, appearance: { skin: "Office" } }, /appearance.skin 要是皮肤 id/],
+		[{ ...base, appearance: { skin: 1 } }, /appearance.skin 要是皮肤 id/],
+		[{ ...base, appearance: { accent: "red" } }, /不认识的字段 accent/],
 		[{ ...base, extensions: {} }, /extensions 要是列表/],
 		[{ ...base, extensions: [{ id: "Login" }] }, /id 无效/],
 		[{ ...base, extensions: [{ id: "login-demo" }, { id: "login-demo" }] }, /重复/],
@@ -96,6 +128,9 @@ test("企业策略：每个字段的拒绝", () => {
 		[{ ...base, update: { manifestUrl: "https://updates.example.com/flower-desktop-update.json?x=1" } }, /查询/],
 		[{ ...base, plugins: { allowInstall: "no" } }, /plugins.allowInstall/],
 		[{ ...base, plugins: { sign: true } }, /不认识的字段 sign/],
+		[{ ...base, models: [] }, /models 要是对象/],
+		[{ ...base, models: { allowCustom: "no" } }, /models.allowCustom 要是 true 或 false/],
+		[{ ...base, models: { presets: false } }, /不认识的字段 presets/],
 		[{ ...base, builtins: { disabled: ["nope"] } }, /nope 不是内置功能/],
 		[{ ...base, builtins: { disabled: ["plugins"] } }, /基础功能，不能停用/],
 		[{ ...base, hooks: [] }, /hooks 要是对象/],
@@ -167,4 +202,22 @@ test("企业策略：真实内置插件里基础功能与可停用的分得出�
 	assert.equal(real.get("models"), true);
 	assert.equal(real.get("update"), false);
 	assert.equal(real.get("web"), false);
+});
+
+test("企业策略：助手头像按策略目录读取——普通文件、SVG 或 PNG、不超过 64 KB，链接与超限都拒绝", async (t) => {
+	const root = await mkdtemp(join(tmpdir(), "flower-avatar-"));
+	t.after(() => rm(root, { recursive: true, force: true }));
+	const svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1"/>';
+	await writeFile(join(root, "avatar.svg"), svg);
+	await writeFile(join(root, "avatar.png"), Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+	assert.deepEqual(
+		{ ...readAvatar(root, "avatar.svg"), bytes: Buffer.from(readAvatar(root, "avatar.svg").bytes).toString() },
+		{ type: "image/svg+xml", bytes: svg },
+	);
+	assert.equal(readAvatar(root, "avatar.png").type, "image/png");
+	assert.throws(() => readAvatar(root, "missing.svg"), /没有头像 missing.svg/);
+	await writeFile(join(root, "big.svg"), "x".repeat(64 * 1024 + 1));
+	assert.throws(() => readAvatar(root, "big.svg"), /超过 64 KB/);
+	await symlink(join(root, "avatar.svg"), join(root, "linked.svg"));
+	assert.throws(() => readAvatar(root, "linked.svg"), /没有头像 linked.svg/);
 });

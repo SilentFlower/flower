@@ -624,7 +624,7 @@ export function createSkills({ directory, builtin = defaultBuiltin, log = () => 
 			...publicSkill(entry),
 			body: entry.body ?? "",
 			files: entry.directory && !entry.error ? await listFiles(entry.directory) : [],
-			location: entry.place === "builtin" ? "随 Flower 提供" : entry.directory,
+			location: entry.place === "builtin" ? "随应用提供" : entry.directory,
 		};
 	}
 
@@ -771,7 +771,7 @@ export function createSkills({ directory, builtin = defaultBuiltin, log = () => 
 	async function resyncEntry(index, stored) {
 		const entry = await loadStored(stored);
 		const source = await readSkillSource(stored.origin.path).catch((error) => {
-			if (error.code === "ENOENT") throw new Error(`来源已不存在：${stored.origin.path}，已保留 Flower 里的副本。`);
+			if (error.code === "ENOENT") throw new Error(`来源已不存在：${stored.origin.path}，已保留应用里的副本。`);
 			throw error;
 		});
 		await personalConflict(index, source.id, stored.folder);
@@ -990,7 +990,7 @@ export function createSkills({ directory, builtin = defaultBuiltin, log = () => 
 				const entry = await find(workspace, ref, index);
 				if (entry.place === "plugin") throw new Error("插件提供的技能随插件卸载，请到「插件」页操作。");
 				if (entry.place !== "personal" && entry.place !== "stored")
-					throw new Error("工作区 .claude/skills 与内置技能不能在 Flower 里删除，可以停用。");
+					throw new Error("工作区 .claude/skills 与内置技能不能在这里删除，可以停用。");
 				index.skills = index.skills.filter(({ folder }) => folder !== entry.key);
 				await rm(entry.directory, { recursive: true, force: true });
 			});

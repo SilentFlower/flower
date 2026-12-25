@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { channelType, createNotifyChannels, noticeBody } from "../workbench/automation-notify.mjs";
+import { useProductName } from "../workbench/brand.mjs";
 
 /** 可用的 safeStorage 替身：密文是十六进制，磁盘上看不到原文。 */
 const vault = {
@@ -231,6 +232,15 @@ test("消息格式：企业微信 markdown 与飞书卡片，超长时按码点�
 	assert(dingSize <= 20000 && dingSize > 19900, String(dingSize));
 	assert(ding.markdown.text.isWellFormed());
 	assert(ding.markdown.text.endsWith(`完整内容请在 Flower 中查看。${footer}`));
+
+	// 企业版按策略换了助手名字：落款与截断提示用到时读名字（模块加载早于 Main 换名字）。
+	useProductName("示例工作台", "小助");
+	try {
+		assert(noticeBody("dingtalk", notice(), { now }).markdown.text.endsWith("\n\n——来自 小助 自动化"));
+		assert(noticeBody("dingtalk", notice({ text: long }), { now }).markdown.text.includes("完整内容请在 小助 中查看。"));
+	} finally {
+		useProductName("Flower Desktop", "Flower");
+	}
 });
 
 test("钉钉：加签拼在地址上，密钥加密保存、编辑留空沿用，列表取 access_token 末 4 位", async (t) => {

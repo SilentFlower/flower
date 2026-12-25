@@ -112,6 +112,11 @@
 	height: 14px;
 }
 
+/* 上面的 display 会盖过 hidden 属性：托管服务不能增减模型，按钮须真正隐藏。 */
+#settings-add-model[hidden] {
+	display: none;
+}
+
 #settings-model-cards {
 	display: grid;
 	gap: 1px;

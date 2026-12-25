@@ -165,11 +165,11 @@ test("内置、个人与工作区合并：工作区覆盖个人，停用与无�
 	);
 	await agents.update(workspace, "builtin:worker", { model: null });
 	assert.equal((await agents.list(workspace)).agents.find(({ ref }) => ref === "builtin:worker").model, undefined);
-	// 个人与工作区角色不能在 Flower 里编辑。
-	await assert.rejects(agents.update(workspace, created.ref, { model: null }), /不能在 Flower 里编辑/);
-	await assert.rejects(agents.update(workspace, "project:code-reviewer.md", { model: null }), /不能在 Flower 里编辑/);
-	await assert.rejects(agents.remove(workspace, "builtin:worker"), /不能在 Flower 里删除/);
-	await assert.rejects(agents.remove(workspace, "project:code-reviewer.md"), /不能在 Flower 里删除/);
+	// 个人与工作区角色不能在这里编辑。
+	await assert.rejects(agents.update(workspace, created.ref, { model: null }), /不能在这里编辑/);
+	await assert.rejects(agents.update(workspace, "project:code-reviewer.md", { model: null }), /不能在这里编辑/);
+	await assert.rejects(agents.remove(workspace, "builtin:worker"), /不能在这里删除/);
+	await assert.rejects(agents.remove(workspace, "project:code-reviewer.md"), /不能在这里删除/);
 	await agents.remove(workspace, created.ref);
 	assert.ok(!(await agents.list(workspace)).agents.some(({ ref }) => ref === created.ref));
 });

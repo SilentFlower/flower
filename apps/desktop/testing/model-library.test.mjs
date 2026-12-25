@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -7,6 +7,7 @@ import { getBuiltinModel } from "@earendil-works/pi-ai/providers/all";
 import { listAvailableModels, openModelStream } from "../workbench/gateway.mjs";
 import {
 	addModels,
+	customServices,
 	describeEffortPreset,
 	findService,
 	loadModelLibrary,
@@ -754,4 +755,282 @@ test("删除当前自建服务时，接替的当前服务跳过还没拿到 Key 
 	// 顺序：自建（当前）、已登录托管、未登录托管；把未登录的挪到自建后面，相邻接替会选中它。
 	const ordered = { ...merged, services: [merged.services[0], merged.services[2], merged.services[1]] };
 	assert.equal(removeService(ordered, own.activeId).activeId, "ext:ready");
+});
+
+test("托管服务规格：图标是扩展随包目录里不超过 64 KB 的 SVG 或 PNG，越界、链接、类型与大小不对都拒绝；说明 1～80 字；catalog 只认内置目录里的模型；图标与说明进摘要不写盘", async (t) => {
+	const root = await mkdtemp(join(tmpdir(), "flower-model-spec-"));
+	t.after(() => rm(root, { recursive: true, force: true }));
+	const directory = join(root, "office");
+	await mkdir(join(directory, "assets"), { recursive: true });
+	await mkdir(join(directory, "folder.svg"));
+	await mkdir(join(root, "outside"));
+	await writeFile(join(directory, "icon.svg"), '<svg xmlns="http://www.w3.org/2000/svg"/>');
+	await writeFile(join(directory, "assets", "服务 标志.PNG"), Buffer.alloc(64 * 1024));
+	await writeFile(join(directory, "big.png"), Buffer.alloc(64 * 1024 + 1));
+	await writeFile(join(directory, "icon.gif"), "GIF89a");
+	await writeFile(join(root, "secret.svg"), "<svg/>");
+	await writeFile(join(root, "outside", "icon.svg"), "<svg/>");
+	// 经链接指到包外的目录：逐段检查时就拒绝，不看链接指向哪里。
+	await symlink(join(root, "outside"), join(directory, "linked"), "junction");
+	const base = { name: "示例业务模型", baseUrl: "https://models.example.com/v1", models: [{ id: "office-flash" }] };
+	const spec = parseManagedSpec({ ...base, icon: "icon.svg", description: "  企业托管模型，登录即用  " }, directory);
+	assert.deepEqual([spec.icon, spec.description], ["icon.svg", "企业托管模型，登录即用"]);
+	assert.equal(parseManagedSpec({ ...base, icon: "assets/服务 标志.PNG" }, directory).icon, "assets/服务 标志.PNG");
+	assert.deepEqual(Object.keys(parseManagedSpec(base, directory)), ["name", "baseUrl", "api", "models"]);
+	for (const [icon, message] of [
+		["../secret.svg", /icon 要是/],
+		["/secret.svg", /icon 要是/],
+		["assets\\服务 标志.PNG", /icon 要是/],
+		["icon.gif", /icon 要是/],
+		[42, /icon 要是/],
+		["missing.svg", /没有图标「missing.svg」/],
+		["linked/icon.svg", /经过了链接/],
+		["folder.svg", /不是文件/],
+		["big.png", /超过 64 KB/],
+	])
+		assert.throws(() => parseManagedSpec({ ...base, icon }, directory), message, String(icon));
+	// 没有随包目录时图标无从解析。
+	assert.throws(() => parseManagedSpec({ ...base, icon: "icon.svg" }), /icon 要是/);
+	for (const description of ["", "   ", "长".repeat(81), "第一行\n第二行", 7])
+		assert.throws(() => parseManagedSpec({ ...base, description }), /description/, JSON.stringify(description));
+	assert.equal(parseManagedSpec({ ...base, description: "长".repeat(80) }).description.length, 80);
+	// glm-4.7 在 pi 目录里，但 Chat Completions 只按 Anthropic、DeepSeek、OpenAI 的目录识别输入与推理档位；
+	// 其他接口只认同接口官方服务商的目录。
+	for (const [catalog, api] of [
+		["deepseek-unknown"],
+		["deepseek/deepseek-flash"],
+		[""],
+		[1],
+		["glm-4.7"],
+		["deepseek-flash", "anthropic-messages"],
+	])
+		assert.throws(
+			() => parseManagedSpec({ ...base, api, models: [{ id: "gw-flash", catalog }] }),
+			/模型「gw-flash」的 catalog 不是本接口能识别的内置目录模型 ID/,
+			String(catalog),
+		);
+	assert.equal(
+		parseManagedSpec({ ...base, api: "anthropic-messages", models: [{ id: "gw-c", catalog: "claude-sonnet-4-5" }] })
+			.models[0].catalog,
+		"claude-sonnet-4-5",
+	);
+
+	// 摘要带插件协议地址（逐段编码）与说明；自建服务没有这两项；写盘不写图标与说明，catalog 随模型条目写盘。
+	const marked = parseManagedSpec(
+		{
+			...base,
+			icon: "assets/服务 标志.PNG",
+			description: "企业托管模型",
+			models: [{ id: "gw-flash", catalog: "deepseek-flash" }],
+		},
+		directory,
+	);
+	const own = updateService(empty, { baseUrl: "https://own.example.com/v1", modelId: "own-model" }, safeStorage);
+	const library = mergeManaged(own, new Map([["office", { spec: marked, label: "示例企业", key: "sk-a" }]]));
+	const summary = publicService(findService(library, "ext:office"));
+	assert.equal(summary.icon, "flower-plugin://office/bundled/assets/%E6%9C%8D%E5%8A%A1%20%E6%A0%87%E5%BF%97.PNG");
+	assert.equal(summary.description, "企业托管模型");
+	assert.deepEqual(
+		[publicService(findService(library)).icon, publicService(findService(library)).description],
+		[undefined, undefined],
+	);
+	const path = join(root, "model.json");
+	await writeModelLibrary(path, library);
+	const stored = JSON.parse(await readFile(path, "utf8")).services.find(({ id }) => id === "ext:office");
+	assert.deepEqual(
+		[stored.icon, stored.description, stored.models[0].catalog],
+		[undefined, undefined, "deepseek-flash"],
+	);
+	assert.equal(findService(await loadModelLibrary(path, safeStorage), "ext:office").models[0].catalog, "deepseek-flash");
+});
+
+test("托管模型的 catalog 只作用于所属条目：按 DeepSeek 目录取上下文、输出上限、档位与关闭思考的方式，请求仍发原 ID；别的服务里的同名模型不受影响", async (t) => {
+	const remote = await startMockModel({ model: "gw-flash", apiKey: "sk-a" });
+	t.after(() => remote.close());
+	const spec = parseManagedSpec({
+		name: "示例网关",
+		baseUrl: remote.baseUrl,
+		models: [
+			{ id: "gw-flash", catalog: "deepseek-flash" },
+			// 条目里写了的上下文、输出与输入以条目为准，其余仍按目录。
+			{ id: "gw-lite", catalog: "deepseek-flash", contextWindow: 65536, maxTokens: 8192, input: ["text"] },
+		],
+	});
+	// 员工另有一个服务，里面也有叫 gw-flash 的模型（没有 catalog）。
+	const other = updateService(empty, { baseUrl: remote.baseUrl, modelId: "gw-flash", apiKey: "sk-a" }, safeStorage);
+	const provided = new Map([["gateway", { spec, label: "示例企业", key: "sk-a" }]]);
+	const library = { ...mergeManaged(other, provided), activeId: "ext:gateway" };
+	const managed = publicService(findService(library));
+	assert.deepEqual(managed.context, { limit: 1000000, source: "catalog" });
+	assert.deepEqual(managed.models[0].output, { limit: 384000, source: "catalog" });
+	assert.deepEqual(managed.available, ["off", "low", "high", "max"]);
+	assert.deepEqual(
+		[managed.models[1].context, managed.models[1].output],
+		[
+			{ limit: 65536, source: "custom" },
+			{ limit: 8192, source: "custom" },
+		],
+	);
+	const lite = runtimeSelection(findService(selectModel(library, "gw-lite"))).model;
+	assert.deepEqual([lite.contextWindow, lite.maxTokens, lite.input], [65536, 8192, ["text"]]);
+	const flash = runtimeSelection(findService(library)).model;
+	assert.deepEqual([flash.id, flash.contextWindow, flash.maxTokens], ["gw-flash", 1000000, 384000]);
+	assert.deepEqual(flash.input, ["text", "image"], "输入按 deepseek-flash 的目录条目");
+
+	const otherSummary = publicService(findService(library, other.activeId));
+	assert.deepEqual(otherSummary.context, { limit: 32768, source: "fallback" });
+	assert.deepEqual(otherSummary.models[0].output, { limit: 4096, source: "fallback" });
+	assert.deepEqual(otherSummary.available, []);
+
+	async function fields(current) {
+		const settings = findService(current);
+		let sent;
+		let terminal;
+		for await (const event of openModelStream({
+			settings,
+			...runtimeSelection(settings),
+			context: { messages: [{ role: "user", content: "你好", timestamp: Date.now() }] },
+			signal: new AbortController().signal,
+			fetcher(input, options) {
+				const body = JSON.parse(options.body);
+				sent = { model: body.model, reasoning: body.reasoning_effort, thinking: body.thinking };
+				return fetch(input, options);
+			},
+		}))
+			terminal = event;
+		assert.equal(terminal?.type, "done");
+		return sent;
+	}
+	// 档位「关」（未选过时落到最左档）：不是 DeepSeek 官方地址也按 DeepSeek 的 thinking.type 关闭，模型 ID 仍是网关的 gw-flash。
+	assert.equal(managed.effort, "off");
+	assert.deepEqual(await fields(library), { model: "gw-flash", reasoning: undefined, thinking: { type: "disabled" } });
+	assert.deepEqual(await fields(setModelEffort(library, "high")), {
+		model: "gw-flash",
+		reasoning: "high",
+		thinking: undefined,
+	});
+	// 同名的自建模型照旧：不认识的模型不带推理字段。
+	assert.deepEqual(await fields(other), { model: "gw-flash", reasoning: undefined, thinking: undefined });
+});
+
+test("托管模型的默认档：员工没选过时用扩展声明的档位，选过后以员工为准；默认档不写盘；写错的档位在提供时报错", async (t) => {
+	const root = await mkdtemp(join(tmpdir(), "flower-model-managed-effort-"));
+	t.after(() => rm(root, { recursive: true, force: true }));
+	const base = { name: "示例网关", baseUrl: "https://models.example.com/v1" };
+	// deepseek-flash 的档位是关、低、高、最高：没有「中」；不认识的模型没有档位，写了默认档也报错。
+	for (const model of [
+		{ id: "gw-flash", catalog: "deepseek-flash", effort: "medium" },
+		{ id: "gw-flash", catalog: "deepseek-flash", effort: "highest" },
+		{ id: "gw-plain", effort: "high" },
+	])
+		assert.throws(() => parseManagedSpec({ ...base, models: [model] }), /effort 要是它支持的推理档位/, model.effort);
+	const spec = parseManagedSpec({
+		...base,
+		models: [
+			{ id: "gw-flash", catalog: "deepseek-flash", effort: "high" },
+			{ id: "gw-pro", catalog: "deepseek-v4-pro" },
+		],
+	});
+	const provided = new Map([["gateway", { spec, label: "示例企业", key: "sk-a" }]]);
+	const library = mergeManaged(empty, provided, { select: true });
+	const summary = publicService(findService(library));
+	assert.deepEqual([summary.effort, summary.defaultEffort], ["high", "high"]);
+	assert.equal(runtimeSelection(findService(library)).reasoning, "high");
+	// 没声明默认档的模型照旧落到最左档。
+	const pro = publicService(findService(selectModel(library, "gw-pro")));
+	assert.deepEqual([pro.effort, pro.defaultEffort], ["off", "off"]);
+
+	// 员工选了「关」：以员工为准，重启（扩展重新提供、按上次的库合并）后仍是「关」，默认档不变。
+	const chosen = setModelEffort(library, "off");
+	const path = join(root, "model.json");
+	await writeModelLibrary(path, chosen);
+	assert.equal(JSON.stringify(JSON.parse(await readFile(path, "utf8"))).includes("defaultEffort"), false);
+	const reopened = mergeManaged(await loadModelLibrary(path, safeStorage), provided, { select: true });
+	const after = publicService(findService(reopened));
+	assert.deepEqual([after.effort, after.defaultEffort], ["off", "high"]);
+});
+
+test("企业策略只允许托管服务：自建服务不在服务库里，增删改一律拒绝；回退与改选只在托管服务里挑，Key 晚到也不回落自建；写盘带回隐藏的自建记录与加密 Key", async (t) => {
+	const root = await mkdtemp(join(tmpdir(), "flower-model-managed-only-"));
+	t.after(() => rm(root, { recursive: true, force: true }));
+	const path = join(root, "model.json");
+	const spec = parseManagedSpec({
+		name: "示例业务模型",
+		baseUrl: "https://models.example.com/v1",
+		models: [{ id: "office-flash" }, { id: "office-pro", catalog: "deepseek-v4-pro" }],
+	});
+	// 装企业版之前员工自建、正在用的服务。
+	const own = updateService(
+		empty,
+		{ baseUrl: "https://own.example.com/v1", modelId: "own-model", apiKey: "sk-own" },
+		safeStorage,
+	);
+	await writeModelLibrary(path, own);
+	const stored = await loadModelLibrary(path, safeStorage);
+	const hidden = customServices(stored);
+	assert.deepEqual(
+		hidden.map(({ id }) => id),
+		[own.activeId],
+	);
+	// 没有托管服务时也不回落：服务库是空的。
+	assert.deepEqual(mergeManaged(stored, new Map(), { select: true, allowCustom: false }).services, []);
+
+	// 托管 Key 还没到：当前的自建服务找不到，也不改用它，没有当前模型。
+	const waiting = mergeManaged(stored, new Map([["office", { spec, label: "示例企业" }]]), {
+		select: true,
+		allowCustom: false,
+	});
+	assert.deepEqual(
+		waiting.services.map(({ id }) => id),
+		["ext:office"],
+	);
+	assert.equal(findService(waiting), undefined);
+	assert.equal(findService(waiting, own.activeId), undefined);
+	assert.deepEqual(runtimeSelection(findService(waiting)), {});
+	// Key 晚到：改用托管服务。
+	const provided = new Map([["office", { spec, label: "示例企业", key: "sk-a" }]]);
+	let library = mergeManaged(waiting, provided, { select: true, allowCustom: false });
+	assert.equal(library.activeId, "ext:office");
+	assert.equal(runtimeSelection(findService(library)).model.id, "office-flash");
+
+	// 自建服务的新建、修改、增删模型与删除都拒绝（被隐藏的也一样，不说「已变化」）；托管服务照旧「由扩展提供」。
+	const denied = /企业策略只允许使用公司提供的模型服务/;
+	assert.throws(
+		() => updateService(library, { serviceId: "", baseUrl: "https://new.example.com/v1", modelId: "x" }, safeStorage),
+		denied,
+	);
+	assert.throws(
+		() =>
+			updateService(
+				library,
+				{ serviceId: own.activeId, baseUrl: "https://own.example.com/v1", modelId: "y" },
+				safeStorage,
+			),
+		denied,
+	);
+	assert.throws(() => addModels(library, own.activeId, ["more"]), denied);
+	assert.throws(() => removeModel(library, own.activeId, "own-model"), denied);
+	assert.throws(() => removeService(library, own.activeId), denied);
+	assert.throws(() => removeService(library, "ext:office"), /由扩展提供/);
+	assert.throws(() => addModels(library, "ext:office", ["office-max"]), /由扩展提供/);
+
+	// 切换托管模型与档位后写盘：隐藏的自建记录与加密 Key 原样还在（不写托管 Key），策略放开后回来。
+	library = mergeManaged(selectModel(library, "office-pro"), provided, { allowCustom: false });
+	library = mergeManaged(setModelEffort(library, "high"), provided, { allowCustom: false });
+	await writeModelLibrary(path, library, hidden);
+	const text = await readFile(path, "utf8");
+	assert.equal(
+		JSON.parse(text).services.find(({ id }) => id === own.activeId).encryptedKey,
+		findService(own).encryptedKey,
+	);
+	assert.doesNotMatch(text, /sk-a/);
+	const reread = await loadModelLibrary(path, safeStorage);
+	assert.equal(findService(reread, own.activeId).apiKey, "sk-own");
+	const relaxed = mergeManaged(reread, provided);
+	assert.deepEqual(
+		relaxed.services.map(({ id }) => id),
+		["ext:office", own.activeId],
+	);
+	assert.equal(relaxed.managedOnly, undefined);
+	assert.equal(findService(relaxed).models.find(({ id }) => id === "office-pro").effort, "high");
 });

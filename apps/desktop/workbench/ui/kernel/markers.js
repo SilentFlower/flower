@@ -1,7 +1,8 @@
 /**
  * 区域与部件标记清单（插件接口）：插件样式表经 [data-region="…"] 与 [data-part="…"] 定位界面，
  * 不依赖类名与元素层级。部件可带 data-id（哪个按钮、页签）与 data-role（消息是用户还是助手）；轮次带 data-status（回复状态）；
- * 被插件替换的零件带 data-part-replaced（零件名）。
+ * 被插件替换的零件带 data-part-replaced（零件名）；当前项（当前会话行、当前模型）带 aria-current="true"；
+ * 整个界面（app 区域）带 data-sidebar（侧栏 expanded 或 collapsed）。
  * 改名或删除属于不兼容变更。
  */
 window.flowerMarkers = Object.freeze({
@@ -25,6 +26,7 @@ window.flowerMarkers = Object.freeze({
 		"toast",
 		"overlay",
 		"plugin",
+		"model-picker",
 	]),
 	parts: Object.freeze([
 		"composer-input",
@@ -53,5 +55,16 @@ window.flowerMarkers = Object.freeze({
 		"thinking",
 		"step-list",
 		"toast-item",
+		"effort-label",
+		"effort-track",
+		"effort-rail",
+		"effort-fill",
+		"effort-stops",
+		"effort-knob",
+		"sidebar-top",
+		"sidebar-footer",
+		"sidebar-user",
+		"sidebar-user-mark",
+		"sidebar-user-name",
 	]),
 });

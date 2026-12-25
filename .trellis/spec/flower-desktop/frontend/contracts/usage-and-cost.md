@@ -12,7 +12,7 @@
 ```js
 // model-settings.mjs
 parsePrice(value)                    // { currency, input, output, cacheRead } 字符串或数字 → { currency, input, output, cacheRead? } | undefined（三项都空）
-describePrice(baseUrl, id, price)    // → { source: "custom"|"catalog", currency, input, output, cacheRead, cacheWrite, tiers?, provider? } | undefined
+describePrice(baseUrl, model)        // model = { id, catalog?, price? } → { source: "custom"|"catalog", currency, input, output, cacheRead, cacheWrite, tiers?, provider? } | undefined
 currentPrice(config)                 // 当前模型的 describePrice
 // gateway.mjs
 openModelStream({ …, purpose, onUsage })  // 每次调用的终态前调用一次 onUsage({ purpose, usage, outputMs, search? })；search 见「联网」
@@ -32,7 +32,7 @@ usageStats(range)                     // IPC "usage-stats"
 ### 3. Contracts
 
 - 单价：`model.json` 模型条目可选 `price: { currency: "USD"|"CNY", input, output, cacheRead? }`（每百万 tokens），三项都空时不写。
-  - 解析顺序：手动 → 按完整地址、再按主机对上 pi 目录中服务商模型的 `baseUrl`（先原 ID 再 `catalogModelId` 别名）→ 官方服务商固定顺序（`anthropic`、`openai`、`google`、`deepseek`、`moonshotai`…）→ 没有。聚合与转售服务只在地址命中时采用；输入、输出都为 0 的标价视为没有单价。
+  - 解析顺序：手动 → 按完整地址、再按主机对上 pi 目录中服务商模型的 `baseUrl`（先原 ID 再条目的目录 ID `catalogIdOf`：托管模型声明的 `catalog`，否则已知别名）→ 官方服务商固定顺序（`anthropic`、`openai`、`google`、`deepseek`、`moonshotai`…）→ 没有。聚合与转售服务只在地址命中时采用；输入、输出都为 0 的标价视为没有单价。
   - 手动单价的 `cacheRead` 缺省、`cacheWrite` 都按 `input`。`describeModel` 的 `cost` 用解析结果，没有时四项为 0；pi 据此算 `usage.cost.total`，币种由 Main 的 `usageSource()` 在打开流时记下。
 - 采集：每次调用产出 `done`，或最终 `error`（含停止、上下文超长）时，先 `onUsage` 再转发终态；被放弃重试的尝试不计。`outputMs` 从首个非 `bufferable` 事件算到结束。
 - 归属 `owner`：顶层会话为 `{ session, requestId }`；子会话复用写入账本的 `ledgerRequest`，换成父会话派出它的请求；手动压缩与自动标题没有 `owner`，只计入统计。Main 在 `sessionId !== owner.session` 时计为 `subagentCalls`；伙伴之间的往来记录（`owner` 换成发起方这一轮）除外，它本身的调用只计入 `calls`，它派出的子代理照常计为子代理（见「伙伴之间当场委派」）。

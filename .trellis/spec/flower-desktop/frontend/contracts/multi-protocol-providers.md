@@ -18,7 +18,7 @@ export const modelApis = Object.keys(modelApiNames)
 export function parseModelApi(value) // 空 → "openai-completions"
 export function sdkBaseUrl(api, baseUrl) // → 传给 pi 的地址
 export function parseMaxTokens(value) // "" / undefined → undefined（自动识别）
-export function describeMaxTokens(id, override) // → { limit, source: "custom" | "catalog" | "fallback" }
+export function describeMaxTokens(model) // model = { id, catalog?, maxTokens? } → { limit, source: "custom" | "catalog" | "fallback" }
 export function describeModel(config) // → { api, provider, baseUrl: sdkBaseUrl(api, config.baseUrl), contextWindow, maxTokens, ... }
 // gateway.mjs
 const adapters // api → () => import("@earendil-works/pi-ai/api/<api>")，首次用到时才加载
@@ -43,7 +43,7 @@ saveModel({ serviceId, revision, name, api, baseUrl, modelId, ..., capability: {
 
 - 鉴权（`authorize`，模型列表与对话共用）：先删除 `authorization`、`x-api-key`、`x-goog-api-key`；无 Key 到此为止，不带任何鉴权头。Anthropic 设 `x-api-key`，Gemini 设 `x-goog-api-key`；只有官方主机（`api.anthropic.com`、`generativelanguage.googleapis.com`）只带这一个，其他地址另带 `Authorization: Bearer`（国内 Anthropic 兼容地址多按 Bearer 鉴权）。两种 OpenAI 接口只带 Bearer。
 - `describeModel` 的 `provider`：Chat Completions 为 `"flower-local"`（已有会话按同一模型续接）；其他接口为 `` `flower-${service.id}` ``。pi 只在 `provider`、`api`、模型都相同时回放思考签名，换服务后旧签名不会发给新服务；跨接口续接由 pi 转换工具调用与思考内容。
-- 输出上限：`describeMaxTokens` 手填优先；否则取 pi 目录中同 ID 的 `maxTokens`，未限定 ID 在多个服务商标值不同时取最小值（`describeContextWindow` 同理）；目录没有为 4096（如 `claude-sonnet-5-5`、`gpt-5.2` 128000，`deepseek-v4-pro` 384000）。网关按 `min(请求的 maxTokens, model.maxTokens)` 发送；对话请求的 `maxTokens` 由运行时 `budgets` 给出，不超过上下文窗口的五分之一，所以 `gpt-5.2`（400K 窗口）实际发 80000，`claude-sonnet-5-5`（1M 窗口）发 128000。
+- 输出上限：`describeMaxTokens` 手填优先；否则按 `catalogIdOf(model)`（托管模型声明的 `catalog`，否则已知别名）取 pi 目录的 `maxTokens`，未限定 ID 在多个服务商标值不同时取最小值（`describeContextWindow` 同理）；目录没有为 4096（如 `claude-sonnet-5-5`、`gpt-5.2` 128000，`deepseek-v4-pro` 384000）。网关按 `min(请求的 maxTokens, model.maxTokens)` 发送；对话请求的 `maxTokens` 由运行时 `budgets` 给出，不超过上下文窗口的五分之一，所以 `gpt-5.2`（400K 窗口）实际发 80000，`claude-sonnet-5-5`（1M 窗口）发 128000。
 - `openModelStream` 发送前核对 `model.api === parseModelApi(settings.api)`、`model.baseUrl === sdkBaseUrl(api, settings.baseUrl)`、`model.id === settings.modelId`。
 - Main：`catalogFor(service)` 只在 `baseUrl`、`encryptedKey`、`api` 都与读取时相同时返回服务声明的档位。`model-effort-preset(id, value, api)`：`api` 缺省或与已保存相同时按已保存服务推荐；不同时按 `{ ...configured, api, verifiedEffort: undefined }` 与空目录推荐。
 - `updateService`：`api` 缺省沿用原值；地址不变时保留 Key；接口变化时与换凭据一样丢弃 `verifiedEffort`，自动档位条目重置为 `"default"`。

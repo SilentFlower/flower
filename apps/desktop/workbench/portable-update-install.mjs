@@ -9,6 +9,7 @@ import { setTimeout } from "node:timers/promises";
 import { promisify } from "node:util";
 import { crc32 } from "node:zlib";
 import yauzl from "yauzl";
+import { newerVersion, versionPattern } from "./desktop-version.mjs";
 
 // 安装目录中的 app.asar 是待校验的二进制文件，必须使用绕过 Electron 虚拟目录的文件 API。
 const installFs = process.versions.electron ? createRequire(import.meta.url)("original-fs") : fs;
@@ -21,7 +22,6 @@ const platform = "win32-x64";
 const buildMarker = "flower-desktop-build.json";
 const managedMarker = ".flower-desktop-managed";
 const managedIdentity = "flower-desktop-portable-1";
-const versionPattern = /^(0|[1-9]\d{0,7})\.(0|[1-9]\d{0,7})\.(0|[1-9]\d{0,7})$/;
 const digestPattern = /^[a-f0-9]{64}$/;
 const maxEntries = 4096;
 const maxExpanded = 2 * 1024 ** 3;
@@ -33,13 +33,6 @@ const preparedVersions = new WeakMap();
 
 function validVersion(version) {
 	return typeof version === "string" && version === version.trim() && versionPattern.test(version);
-}
-
-function newerThan(version, installed) {
-	const before = installed.split(".").map(Number);
-	const after = version.split(".").map(Number);
-	const firstDifference = before.findIndex((value, index) => value !== after[index]);
-	return firstDifference >= 0 && after[firstDifference] > before[firstDifference];
 }
 
 function validChannel(channel) {
@@ -208,7 +201,7 @@ function checkCandidate(installation, candidate) {
 		!validChannel(candidate.channel) ||
 		candidate.channel !== installation.channel ||
 		candidate.enterprise !== installation.appId ||
-		!newerThan(candidate.version, installation.version) ||
+		!newerVersion(candidate.version, installation.version) ||
 		typeof candidate.digest !== "string" ||
 		!digestPattern.test(candidate.digest) ||
 		!Number.isSafeInteger(candidate.size) ||

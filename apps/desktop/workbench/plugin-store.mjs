@@ -559,7 +559,7 @@ export function createPluginStore({
 				if (!(error instanceof SyntaxError)) {
 					// 读文件出错（不是内容坏了）：保留全部安装目录，本次不加载也不改写，重启后再读。
 					log({ category: "plugin-index-unreadable", message: String(error?.message ?? error) });
-					blocked = "插件记录暂时读不了，本次没有加载外部插件，请重启 Flower 后再试";
+					blocked = "插件记录暂时读不了，本次没有加载外部插件，请重启应用后再试";
 					return { safe, notices: [`${blocked}。`] };
 				}
 				// 入口文件内容坏了：留一份给排查，按没有插件启动（安装目录随后被当作残留清理）。

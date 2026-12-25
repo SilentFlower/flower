@@ -16,7 +16,7 @@ const templates = new Set(["review", "test", "docs", "research"]);
 const idPattern = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/;
 const imagePattern = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}-\d{1,16}\.png$/;
 const pngSignature = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
-const unavailableText = "伙伴资料暂时无法读取，为免覆盖，本次不能修改；重启 Flower 后再试。";
+const unavailableText = "伙伴资料暂时无法读取，为免覆盖，本次不能修改；重启应用后再试。";
 
 /** 内置头像的编号，图片在 `ui/partner-avatars/<编号>.webp`；a01–a04 给四个模板，其余供新建时挑选。 */
 export const avatarPresets = Object.freeze(

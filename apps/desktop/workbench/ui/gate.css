@@ -79,7 +79,7 @@
 	color: var(--accent);
 	font-size: var(--text-xs);
 }
-#sidebar-user > :last-child {
+#sidebar-user-name {
 	flex: 1;
 	min-width: 0;
 	overflow: hidden;
@@ -89,6 +89,11 @@
 .sidebar-user[hidden] {
 	display: none;
 }
-.workbench[data-sidebar="collapsed"] #sidebar-user > :last-child {
+/* 折叠时只剩员工标记：版本号随 .settings-version 隐藏。 */
+.workbench[data-sidebar="collapsed"] #sidebar-user-name {
+	display: none;
+}
+/* 企业要求登录时员工行带版本号、菜单里有「设置」，设置行不再显示。 */
+.sidebar-footer[data-account="merged"] #theme-open {
 	display: none;
 }

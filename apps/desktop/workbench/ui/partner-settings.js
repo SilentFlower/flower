@@ -264,7 +264,7 @@
 			by("partner-persona-count").textContent = `${[...persona.value].length} / 4000 字`;
 			by("partner-write-hint").textContent =
 				writeMode.value === "full"
-					? "新开的对话里所有操作自动允许，命令不受 Flower 限制。"
+					? `新开的对话里所有操作自动允许，命令不受 ${window.flowerBrand.name} 限制。`
 					: "新开和它的对话按这一档，对话里仍可临时切换。";
 		}
 

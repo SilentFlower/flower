@@ -8,12 +8,12 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import {
 	buildMarker,
+	buildVersion,
 	feedName,
 	managedIdentity,
 	managedMarker,
 	platform,
 	product,
-	releaseVersion,
 } from "./windows-release-contract.mjs";
 
 const { values, positionals } = parseArgs({ allowPositionals: true, options: { notes: { type: "string" } } });
@@ -42,7 +42,7 @@ assert(
 	marker?.product === product &&
 		marker.platform === platform &&
 		typeof version === "string" &&
-		releaseVersion.test(version) &&
+		buildVersion.test(version) &&
 		(channel === "stable" || channel === "qa" || channel === "enterprise"),
 	"版本载荷的产品、平台、版本号或频道标记无效",
 );

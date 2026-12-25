@@ -175,6 +175,14 @@ begin
   end;
 end;
 
+{ 版本号「主.次.修订」或企业重打的「主.次.修订-构建号」：构建号当第四段比，不带构建号时第四段是 0，
+  顺序与启动器、工作台一致（0.1.21 < 0.1.21-2 < 0.1.22）。 }
+function ParseVersion(Value: String; var Version: Int64): Boolean;
+begin
+  StringChangeEx(Value, '-', '.', True);
+  Result := StrToVersion(Value, Version);
+end;
+
 { 新目录、空目录和经过核验的原安装目录均可用于安装。 }
 function DirectoryIssue(const Root: String): String;
 var
@@ -200,8 +208,8 @@ begin
     Exit;
   end;
   if not LoadStringFromFile(AddBackslash(Root) + 'current.txt', Current) or
-     not StrToVersion(Trim(String(Current)), ExistingVersion) or
-     not StrToVersion('{#Version}', InstallingVersion) or
+     not ParseVersion(Trim(String(Current)), ExistingVersion) or
+     not ParseVersion('{#Version}', InstallingVersion) or
      not FileExists(AddBackslash(Root) + 'Flower Desktop.exe') then begin
     Result := CustomMessage('InvalidVersion');
     Exit;
@@ -251,7 +259,7 @@ begin
   if FindFirst(Root + '\*', Entry) then try
     repeat
       Dir := Root + '\' + Entry.Name;
-      if ((Entry.Attributes and $410) = $10) and StrToVersion(Entry.Name, Version) and
+      if ((Entry.Attributes and $410) = $10) and ParseVersion(Entry.Name, Version) and
          FileExists(Dir + '\Flower Desktop.exe') and
          LoadStringFromFile(Dir + '\flower-desktop-build.json', Marker) and
          (Pos('"product":"Flower Desktop"', String(Marker)) > 0) and

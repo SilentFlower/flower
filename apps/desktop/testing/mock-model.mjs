@@ -53,6 +53,8 @@ export async function startMockModel({
 		discovery: [],
 		attempts: [],
 		requestFields: [],
+		// 每次对话请求的系统提示（核对 AI 的自称等）。
+		systems: [],
 		tools: [],
 		interrupted: 0,
 		titles: [],
@@ -230,6 +232,7 @@ export async function startMockModel({
 				hasAnthropicHeaders: Boolean(req.headers["anthropic-version"] || req.headers["x-api-key"]),
 				tokenMatches,
 			});
+			observations.systems.push(typeof system === "string" ? system : "");
 			// 每次请求声明的工具名，用于核对只读会话的工具集。
 			observations.tools.push((input.tools ?? []).map((tool) => tool.function?.name));
 			observations.attempts.push({

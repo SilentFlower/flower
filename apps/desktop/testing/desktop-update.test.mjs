@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { EventEmitter, once } from "node:events";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -22,14 +22,14 @@ const manifest = {
 	notes: "中文版本说明",
 };
 
-async function host(t, config, overrides = {}) {
+async function host(t, config, overrides = {}, current = "1.0.0") {
 	const directory = await mkdtemp(join(tmpdir(), "flower-update-"));
 	t.after(() => rm(directory, { force: true, recursive: true }));
 	const phases = [];
 	const staged = [];
 	const handoff = [];
 	const profile = join(directory, "隔离资料");
-	const installation = { root: directory, version: "1.0.0", channel: config.id };
+	const installation = { root: directory, version: current, channel: config.id };
 	const launch = (options = {}) => {
 		const updater = createDesktopUpdater({
 			available: true,
@@ -61,7 +61,7 @@ async function host(t, config, overrides = {}) {
 		t.after(updater.stop);
 		return updater;
 	};
-	return { launch, phases, staged, handoff, profile };
+	return { launch, phases, staged, handoff, profile, directory };
 }
 
 async function serve(t, serveRequest) {
@@ -150,6 +150,58 @@ test("企业频道：策略里的 https 清单要写明这个企业包，只跟�
 	assert.equal(reopened.state().phase, "ready");
 	assert.deepEqual(staged, ["1.0.1", "1.0.1"]);
 	assert.equal(reopened.wantsInstall(), true);
+});
+
+test("企业构建号：开源版本相同时比构建号，旧的与相同的不下载；缓存清理认带构建号的更新包", async (t) => {
+	const config = desktopUpdateChannel({
+		id: "enterprise",
+		manifestUrl: "https://updates.example.com/office/flower-desktop-update.json",
+		appId: "example.office",
+	});
+	let body;
+	let downloads = 0;
+	const fetcher = async (url) => {
+		if (url.href === config.url.href) return Response.json(body);
+		downloads++;
+		return new Response(archive);
+	};
+	const rebuilt = (version) => ({
+		...manifest,
+		channel: "enterprise",
+		enterprise: "example.office",
+		version,
+		download: `Flower-Desktop-${version}-win32-x64.zip`,
+	});
+	const first = await host(t, config);
+	body = rebuilt("1.0.0-2");
+	const updater = first.launch({ fetcher });
+	assert.equal((await updater.check()).phase, "ready", "1.0.0 → 1.0.0-2");
+	assert.deepEqual(first.staged, ["1.0.0-2"]);
+	await updater.schedule(true);
+	// 重启后从加密回执恢复：带构建号的版本按同样的比较认作更新，沿用缓存的更新包、仍在退出时安装（恢复失败会重新下载、不再安排安装）。
+	const reopened = first.launch({ fetcher });
+	await reopened.check();
+	assert.equal(reopened.state().phase, "ready");
+	assert.deepEqual(first.staged, ["1.0.0-2", "1.0.0-2"]);
+	assert.equal(reopened.wantsInstall(), true);
+	assert.equal(downloads, 1);
+
+	const second = await host(t, config, {}, "1.0.0-3");
+	const current = second.launch({ fetcher });
+	assert.equal(current.state().currentVersion, "1.0.0-3");
+	const stale = join(second.directory, "updates", `1.0.0-2-${manifest.sha256}.zip`);
+	await mkdir(join(second.directory, "updates"), { recursive: true });
+	await writeFile(stale, archive);
+	for (const version of ["1.0.0-2", "1.0.0", "1.0.0-3"]) {
+		body = rebuilt(version);
+		assert.equal((await current.check()).phase, "current", version);
+	}
+	await assert.rejects(lstat(stale), { code: "ENOENT" }, "用不上的带构建号更新包清掉");
+	body = rebuilt("1.0.0-1");
+	assert.match((await current.check()).error, /清单/, "构建号 1 无效");
+	body = rebuilt("1.0.1");
+	assert.equal((await current.check()).phase, "ready", "开源版本更新时不看构建号");
+	assert.deepEqual(second.staged, ["1.0.1"]);
 });
 
 test("正式清单尚未发布显示中立状态，区分失联和制品缺失", async (t) => {

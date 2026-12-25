@@ -44,7 +44,7 @@ window.flowerPlugins.define({
 				parts.length && `包含：${parts.join("、")}。`,
 				ai.length && `给 AI 加：${ai.join("；")}。`,
 				commands.length &&
-					`会在本机运行程序：${list(commands.map((server) => `${server.name}（${server.command}）`))}。程序与 Flower 有同样的权限，能读写本机文件、联网。`,
+					`会在本机运行程序：${list(commands.map((server) => `${server.name}（${server.command}）`))}。程序与本应用有同样的权限，能读写本机文件、联网。`,
 				c.network && `可以访问：${list(c.network)}。`,
 				c.models && `模型服务商预填：${list(c.models)}（在「模型」里选它添加，添加后归你所有）。`,
 				c.settings && `配置项：${list(c.settings)}（装好后在本页「配置」里填写）。`,

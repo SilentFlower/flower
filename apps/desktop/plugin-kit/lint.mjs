@@ -16,6 +16,10 @@ const publicAttributes = new Set([
 	"data-status",
 	"data-scheme",
 	"data-part-replaced",
+	// 当前项（当前会话行、当前模型）：皮肤按它画选中态，1.3 起。
+	"aria-current",
+	// 侧栏展开或折叠（挂在 app 区域上）：皮肤据此收起侧栏里自己加的内容，1.3 起。
+	"data-sidebar",
 ]);
 const uncomment = (css) => css.replace(/\/\*[\s\S]*?\*\//g, "");
 

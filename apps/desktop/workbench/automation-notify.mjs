@@ -8,9 +8,10 @@ const statusNames = { succeeded: "已完成", failed: "失败", denied: "已拒�
 const wecomLimit = 4096;
 const feishuLimit = 20000;
 const dingtalkLimit = 20000;
-const truncated = "\n\n……内容过长，完整内容请在 Flower 中查看。";
-// 钉钉消息固定落款：机器人用「自定义关键词」时，把关键词设为 Flower 就能收到。
-const dingtalkFooter = "\n\n——来自 Flower 自动化";
+// 截断提示与钉钉落款带助手名字（企业版按策略换），用到时才读：模块加载早于 Main 按策略换名字。
+const truncated = () => `\n\n……内容过长，完整内容请在 ${brand.name} 中查看。`;
+// 钉钉消息固定落款：机器人用「自定义关键词」时，把关键词设为助手名字（开源版是 Flower）就能收到。
+const dingtalkFooter = () => `\n\n——来自 ${brand.name} 自动化`;
 const loopback = new Set(["127.0.0.1", "localhost", "[::1]"]);
 const platformErrors = {
 	wecom: {
@@ -37,7 +38,7 @@ const platformErrors = {
 // 钉钉的加签、关键词、IP 白名单校验未通过都返回 310000，只能按 errmsg 区分；errmsg 有中文和英文两种写法。
 const dingtalkGuards = [
 	[/签名|sign/i, "加签校验失败，请检查加签密钥；密钥无误时检查本机时间是否准确。"],
-	[/关键词|keyword/i, "消息不含机器人的关键词：请在钉钉机器人的安全设置里把关键词设为 Flower。"],
+	[/关键词|keyword/i, () => `消息不含机器人的关键词：请在钉钉机器人的安全设置里把关键词设为 ${brand.name}。`],
 	[/白名单|whitelist/i, "本机 IP 不在机器人的 IP 白名单内。"],
 ];
 
@@ -91,10 +92,10 @@ function fitText(text, size, limit) {
 	let high = points.length;
 	while (low < high) {
 		const middle = Math.ceil((low + high) / 2);
-		if (size(points.slice(0, middle).join("") + truncated) <= limit) low = middle;
+		if (size(points.slice(0, middle).join("") + truncated()) <= limit) low = middle;
 		else high = middle - 1;
 	}
-	return points.slice(0, low).join("") + truncated;
+	return points.slice(0, low).join("") + truncated();
 }
 
 /**
@@ -117,7 +118,7 @@ export function noticeBody(type, notice, { secret, now }) {
 		const title = `${notice.title} · ${status}`;
 		// 钉钉 Markdown 对单个换行的处理不稳定，段落之间一律空一行；截断提示在落款之前，落款始终保留。
 		const head = `#### ${title}\n\n> 工作区：${notice.workspace}\n\n> 开始：${startText(notice.at)}\n\n`;
-		const build = (body) => ({ msgtype: "markdown", markdown: { title, text: head + body + dingtalkFooter } });
+		const build = (body) => ({ msgtype: "markdown", markdown: { title, text: head + body + dingtalkFooter() } });
 		return build(fitText(text, (part) => Buffer.byteLength(JSON.stringify(build(part))), dingtalkLimit));
 	}
 	const template = notice.status === "succeeded" ? "green" : notice.status === "test" ? "grey" : "red";
@@ -257,7 +258,7 @@ export function createNotifyChannels({ path, safeStorage, fetch, clock = Date.no
 		const message = String(feishu ? (reply.msg ?? reply.StatusMessage ?? "") : (reply.errmsg ?? ""));
 		if (type === "dingtalk" && code === 310000) {
 			const guard = dingtalkGuards.find(([pattern]) => pattern.test(message));
-			if (guard) throw new Error(guard[1]);
+			if (guard) throw new Error(typeof guard[1] === "function" ? guard[1]() : guard[1]);
 		}
 		throw new Error(platformErrors[type][code] ?? `${platform}返回错误 ${code}：${message.slice(0, 120)}`);
 	}

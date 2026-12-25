@@ -41,7 +41,7 @@ const exists = (path) =>
 	);
 
 test("清单校验：字段白名单、以后才支持的字段、id、版本、接口版本、包内路径与皮肤", () => {
-	assert.equal(pluginApiVersion, "1.2");
+	assert.equal(pluginApiVersion, "1.3");
 	const ok = parse(
 		{ styles: ["a.css"], themes: [{ id: "dusk", tokens: { light: { "--canvas": "#fff" } }, css: "t.css" }] },
 		["ui.mjs", "a.css", "t.css"],
@@ -49,7 +49,7 @@ test("清单校验：字段白名单、以后才支持的字段、id、版本、
 	assert.equal(ok.renderer, "ui.mjs");
 	assert.deepEqual(ok.styles, ["a.css"]);
 	assert.equal(ok.themes[0].name, "dusk");
-	assert.throws(() => parse({ process: "server.mjs" }), /还不支持清单字段 process.*更新 Flower/);
+	assert.throws(() => parse({ process: "server.mjs" }), /还不支持清单字段 process.*更新应用/);
 	// 主进程入口只给随安装包提供的扩展：用户插件拒装，受信扩展须是包里的 .mjs。
 	assert.throws(() => parse({ main: "main.mjs" }, ["ui.mjs", "main.mjs"]), /只有随安装包提供的扩展可以用 main/);
 	const trusted = (fields, files) =>
@@ -61,13 +61,14 @@ test("清单校验：字段白名单、以后才支持的字段、id、版本、
 	assert.throws(() => parse({ id: "Hello" }), /id 只能用/);
 	assert.throws(() => parse({ id: "models" }, ["ui.mjs"], ["models"]), /与内置插件或随安装包提供的扩展重名/);
 	assert.throws(() => parse({ version: "1.0" }), /三段数字/);
-	// 同一主版本里次版本不高于宿主的都能装：按 1.0、1.1 写的插件在 1.2 上照常可用。
+	// 同一主版本里次版本不高于宿主的都能装：按 1.0、1.1、1.2 写的插件在 1.3 上照常可用。
 	assert.equal(parse({ flower: "1.0" }).flower, "1.0");
 	assert.equal(parse({ flower: "1.1" }).flower, "1.1");
 	assert.equal(parse({ flower: "1.2" }).flower, "1.2");
-	assert.throws(() => parse({ flower: "1.3" }), /需要插件接口 1\.3.*请先更新 Flower/);
-	assert.throws(() => parse({ flower: "2.0" }), /请先更新 Flower/);
-	assert.equal(apiProblem("0.9"), "插件按旧版插件接口 0.9 编写，当前 Flower 是 1.2，需要插件作者更新");
+	assert.equal(parse({ flower: "1.3" }).flower, "1.3");
+	assert.throws(() => parse({ flower: "1.4" }), /需要插件接口 1\.4.*请先更新应用/);
+	assert.throws(() => parse({ flower: "2.0" }), /请先更新应用/);
+	assert.equal(apiProblem("0.9"), "插件按旧版插件接口 0.9 编写，当前是 1.3，需要插件作者更新");
 	assert.throws(() => parse({ renderer: "../ui.mjs" }), /不是合法的包内路径/);
 	assert.throws(() => parse({ renderer: "C:/ui.mjs" }), /不是合法的包内路径/);
 	assert.throws(() => parse({ renderer: "lib/ui.mjs" }), /找不到入口模块/);
@@ -484,7 +485,7 @@ test("入口文件暂时读不了（不是内容坏了）：保留全部安装�
 	await mkdir(join(root, "plugins.json"));
 	const busy = open();
 	const result = await busy.start();
-	assert.deepEqual(result.notices, ["插件记录暂时读不了，本次没有加载外部插件，请重启 Flower 后再试。"]);
+	assert.deepEqual(result.notices, ["插件记录暂时读不了，本次没有加载外部插件，请重启应用后再试。"]);
 	assert.deepEqual(busy.list(), []);
 	assert.equal(await exists(join(root, "hello", stamp)), true, "安装目录不被当作残留清理");
 	await assert.rejects(busy.prepare(await pack()), /暂时读不了/);

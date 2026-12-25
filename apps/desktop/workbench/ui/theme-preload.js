@@ -8,6 +8,8 @@ window.flowerTheme = (() => {
 	const legacyKey = "flower.desktop.appearance.v1";
 	// 当前皮肤的快照。首帧前插件还没激活，只能按上次的快照套用变量、样式表与图标。
 	const skinKey = "flower.desktop.skin.v1";
+	// 快照是按企业默认皮肤自动套上的（值为当时策略里的皮肤 id）：员工没主动选过，下次启动跟着当前策略走。
+	const policyKey = "flower.desktop.skin.policy";
 	// 第一项为默认强调色。
 	const presets = [
 		["花红", "#c8304f"],
@@ -28,7 +30,10 @@ window.flowerTheme = (() => {
 	});
 	// 外观页的三种颜色各自对应的变量。
 	const colorNames = Object.freeze({ accent: "--accent", success: "--good", danger: "--danger" });
-	const flower = Object.freeze({ id: "flower", name: "Flower", tokens: Object.freeze({ light: {}, dark: {} }) });
+	// 内置皮肤叫「默认」而不是产品名：企业版换了助手名字后，皮肤列表里不出现开源版的品牌，也不与企业皮肤重名。
+	const flower = Object.freeze({ id: "flower", name: "默认", tokens: Object.freeze({ light: {}, dark: {} }) });
+	// 企业策略的默认皮肤（appearance.skin）：员工没选过皮肤时用它，员工在外观页主动选过的（含内置皮肤）以员工为准。
+	const policySkin = window.flower?.policy?.appearance?.skin;
 	const skins = new Map([[flower.id, flower]]);
 	// 皮肤图标只收纯图形元素；脚本、样式、外部内容与事件属性一律拒绝。
 	const iconElements = new Set([
@@ -58,6 +63,8 @@ window.flowerTheme = (() => {
 	let skin = flower;
 	// 安全启动时没套用的外部插件皮肤快照：恢复加载插件后该皮肤登记了就换回，没登记也不清快照。
 	let held;
+	// 暂存的是企业默认皮肤（不是安全启动暂存的员工快照）：换上后记成「按策略自动套上」。
+	let heldByPolicy = false;
 	let saved = { mode: base.mode, overrides: {}, title: base.title, prompt: base.prompt };
 	let active = saved;
 	let written = new Set();
@@ -400,14 +407,24 @@ window.flowerTheme = (() => {
 		document.head.append(next);
 	}
 
-	/** 换成指定皮肤并更新快照。快照写不进去时只影响下次启动的首帧。@param {object} next 皮肤 */
-	function choose(next) {
-		// 用户或插件换了皮肤，安全启动时暂存的快照就作废了。
+	/**
+	 * 换成指定皮肤并更新快照。快照写不进去时只影响下次启动的首帧。
+	 * @param {object} next 皮肤 @param {boolean} [chosen] 员工在外观页主动选的（不是皮肤没登记时的自动回落）
+	 * @param {boolean} [byPolicy] 按企业默认皮肤自动套上的
+	 */
+	function choose(next, chosen = false, byPolicy = false) {
+		// 用户或插件换了皮肤，暂存的快照（安全启动或企业默认皮肤）就作废了。
 		held = undefined;
+		heldByPolicy = false;
 		skin = next;
 		try {
-			if (next === flower) window.localStorage.removeItem(skinKey);
+			// 有企业默认皮肤时，员工主动选内置皮肤也写快照，免得下次启动又换回默认皮肤；皮肤没登记的自动回落照旧清掉快照，
+			// 扩展修好后下次启动重新按策略暂存，而不是一次故障就让默认皮肤永久失效。
+			if (next === flower && !(chosen && policySkin)) window.localStorage.removeItem(skinKey);
 			else window.localStorage.setItem(skinKey, JSON.stringify(next));
+			// 自动套上的快照跟着策略走（企业换了或撤销默认皮肤时不再沿用），员工主动选过的以员工为准。
+			if (byPolicy) window.localStorage.setItem(policyKey, next.id);
+			else if (chosen || next === flower) window.localStorage.removeItem(policyKey);
 		} catch {
 			console.warn("皮肤快照保存失败，下次启动的首帧先按 Flower 显示");
 		}
@@ -456,11 +473,12 @@ window.flowerTheme = (() => {
 		};
 	}
 
-	/** 换成已登记的皮肤。@param {string} id 皮肤 id @returns {void} */
+	/** 换成已登记的皮肤（员工在外观页的选择）。@param {string} id 皮肤 id @returns {void} */
 	function use(id) {
 		const next = skins.get(id);
 		if (!next) throw new Error(`没有登记皮肤「${id}」`);
-		if (next !== skin) choose(next);
+		// 有暂存的皮肤（安全启动或企业默认皮肤还没登记）时，选当前显示的皮肤也算数：清掉暂存、记下选择。
+		if (next !== skin || held) choose(next, true);
 	}
 
 	/**
@@ -472,12 +490,11 @@ window.flowerTheme = (() => {
 		if (held) {
 			const restored = skins.get(held.id);
 			if (!restored) return;
-			held = undefined;
-			choose(restored);
+			choose(restored, false, heldByPolicy);
 			return;
 		}
 		const registered = skins.get(skin.id);
-		if (!registered) console.warn(`皮肤「${skin.id}」没有登记，改用 Flower`);
+		if (!registered) console.warn(`皮肤「${skin.id}」没有登记，改用默认皮肤`);
 		if (registered !== skin) choose(registered ?? flower);
 	}
 
@@ -507,9 +524,26 @@ window.flowerTheme = (() => {
 	try {
 		const snapshot = window.localStorage.getItem(skinKey);
 		const value = snapshot && normalizeSkin(JSON.parse(snapshot));
+		const automatic = window.localStorage.getItem(policyKey);
+		// 快照是按企业默认皮肤自动套上的，而策略已换成别的或撤销：不再沿用，按当前策略重新暂存（撤销时用内置皮肤）。
+		if (value && automatic === value.id && automatic !== policySkin) {
+			window.localStorage.removeItem(skinKey);
+			window.localStorage.removeItem(policyKey);
+			if (policySkin) {
+				held = { id: policySkin };
+				heldByPolicy = true;
+			}
+		}
+		// 员工主动选过内置皮肤（只在有企业默认皮肤时才记）：用内置皮肤本身，settle 时不再改选。
+		else if (value?.id === flower.id) skin = flower;
 		// 安全启动（上次加载插件卡死或崩溃）时不套外部插件的皮肤，界面保证可用；快照留着，正常启动后恢复。
-		if (value?.external && window.flower?.plugins?.safe) held = value;
+		else if (value?.external && window.flower?.plugins?.safe) held = value;
 		else if (value) skin = value;
+		// 没选过皮肤：暂存企业默认皮肤，随包扩展登记后由 settle 换上（首次启动的首帧是内置皮肤）。
+		else if (policySkin) {
+			held = { id: policySkin };
+			heldByPolicy = true;
+		}
 	} catch {
 		// 快照损坏时按 Flower 显示并清掉它。
 		try {

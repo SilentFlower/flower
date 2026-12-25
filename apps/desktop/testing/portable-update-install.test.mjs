@@ -28,23 +28,23 @@ function windowsExecutable(id, machine = 0x8664) {
 	return Buffer.concat([header, Buffer.from(id)]);
 }
 
-async function fixture(context) {
+async function fixture(context, version = oldVersion) {
 	const base = await mkdtemp(join(await realpath(tmpdir()), "flower-stage-"));
 	context.after(() => rm(base, { recursive: true, force: true }));
 	const root = join(base, "Portable Flower");
-	const current = join(root, "versions", oldVersion);
+	const current = join(root, "versions", version);
 	await mkdir(join(current, "resources"), { recursive: true });
 	await Promise.all([
 		writeFile(join(root, executable), "MZ root"),
 		writeFile(join(root, ".flower-desktop-managed"), "flower-desktop-portable-1\n"),
-		writeFile(join(root, "current.txt"), `${oldVersion}\n`),
+		writeFile(join(root, "current.txt"), `${version}\n`),
 		writeFile(join(current, executable), windowsExecutable("current")),
 		writeFile(join(current, "resources", "app.asar"), "old archive"),
-		writeFile(join(current, markerName), JSON.stringify(validMarker(oldVersion))),
+		writeFile(join(current, markerName), JSON.stringify(validMarker(version))),
 	]);
 	const running = join(current, executable);
-	const installation = await findPortableInstallation(running, oldVersion, "qa");
-	assert.deepEqual(installation, { root, version: oldVersion, channel: "qa" });
+	const installation = await findPortableInstallation(running, version, "qa");
+	assert.deepEqual(installation, { root, version, channel: "qa" });
 	return { base, root, installation, running, destination: join(root, "versions", newVersion) };
 }
 
@@ -265,4 +265,30 @@ test("企业安装：频道为 enterprise 且带应用标识；更新清单与�
 		}),
 		/与清单不符/,
 	);
+});
+
+test("企业构建号：认 versions/<版本-构建号>/ 的便携安装，更新到更大的构建号，相同或更旧的不收", async (context) => {
+	const installed = "0.1.1-2";
+	const company = (version) => ({
+		...validMarker(version),
+		channel: "enterprise",
+		enterprise: { name: "示例智能办公", appId: "example.office" },
+	});
+	const { base, root, running } = await fixture(context, installed);
+	await writeFile(join(root, "versions", installed, markerName), JSON.stringify(company(installed)));
+	assert.equal(await findPortableInstallation(running, "0.1.1", "enterprise", "example.office"), undefined);
+	const installation = await findPortableInstallation(running, installed, "enterprise", "example.office");
+	assert.deepEqual(installation, { root, version: installed, channel: "enterprise", appId: "example.office" });
+
+	const rebuilt = "0.1.1-3";
+	const { zipFile, candidate } = await release(base, (zip) => zip.file(markerName, JSON.stringify(company(rebuilt))));
+	const wanted = { ...candidate, version: rebuilt, channel: "enterprise", enterprise: "example.office" };
+	for (const version of ["0.1.1", "0.1.1-2", "0.1.0-9"])
+		await assert.rejects(
+			stagePortableVersion(installation, zipFile, { ...wanted, version }),
+			/更新清单的版本、频道或校验信息无效/,
+			version,
+		);
+	assert.equal(await stagePortableVersion(installation, zipFile, wanted), join(root, "versions", rebuilt));
+	assert.equal(await readFile(join(root, "current.txt"), "utf8"), `${installed}\n`, "准备好之前不切换");
 });

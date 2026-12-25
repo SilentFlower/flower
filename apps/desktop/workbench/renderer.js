@@ -48,6 +48,11 @@ const workbench = by("workbench");
 document.title = window.flowerBrand.product;
 by("home-wordmark").textContent = window.flowerBrand.name.toUpperCase();
 by("home-wordmark").setAttribute("aria-label", window.flowerBrand.name);
+// 静态文案里称呼助手的地方与内置吉祥物（首页、设置行、推理强度滑块）跟品牌走：企业版按策略换名字与头像。
+for (const node of document.querySelectorAll("[data-brand-name]")) node.textContent = window.flowerBrand.name;
+for (const node of document.querySelectorAll("[data-brand-avatar]")) node.src = window.flowerBrand.avatar;
+// 更新提醒的标识是应用图标；企业版的图标是 .ico、页面显示不了，配了助手头像时改用头像。
+if (window.flower?.policy?.brand?.avatar) document.querySelector(".update-reminder-mark").src = window.flowerBrand.avatar;
 const management = window.flowerManagement;
 const sidebarPreference = "flower.desktop.sidebar.collapsed";
 const sidebarViewPreference = "flower.desktop.sidebar.view";
@@ -203,7 +208,7 @@ function openSidebarMenu(type, key, trigger) {
 					by("sidebar-detail").textContent = rename
 						? ""
 						: space
-							? `从 Flower 移除「${label}」及其 ${members.length} 条会话${archived ? `（含 ${archived} 条已归档）` : ""}${groupCount ? `、${groupCount} 个群聊` : ""}。磁盘上的工作区文件会保留。`
+							? `从 ${window.flowerBrand.product} 移除「${label}」及其 ${members.length} 条会话${archived ? `（含 ${archived} 条已归档）` : ""}${groupCount ? `、${groupCount} 个群聊` : ""}。磁盘上的工作区文件会保留。`
 							: `将删除「${label}」的聊天记录和附件副本，删除后无法恢复。`;
 					const field = by("sidebar-name");
 					field.hidden = field.disabled = !rename;
@@ -274,24 +279,39 @@ function menuNavigation(event) {
 }
 sidebarOptions.addEventListener("keydown", menuNavigation);
 // 企业版登录后在侧栏底部显示当前用户，菜单里退出登录（退出后回到登录界面，进行中的运行照常收尾）。
+// 企业要求登录时员工行与设置行合成一行（员工标记、姓名与版本号）：设置行隐藏，「设置」挪进员工菜单。
 const sidebarUser = by("sidebar-user");
 window.flowerGate.subscribe((user) => {
 	sidebarUser.hidden = !user;
 	by("sidebar-user-name").textContent = user?.name ?? "";
 	by("sidebar-user-mark").textContent = user ? [...user.name.trim()][0] : "";
 	sidebarUser.title = user ? `当前用户：${user.name}` : "";
+	const merged = Boolean(window.flower.policy?.login && user);
+	if (merged) sidebarUser.parentElement.dataset.account = "merged";
+	else delete sidebarUser.parentElement.dataset.account;
+	by("theme-open").hidden = merged;
 });
 sidebarUser.addEventListener("click", () => {
-	const signOut = flowerUI.button(
+	const item = (title, run) => {
+		const control = flowerUI.button(
+			title,
+			() => {
+				sidebarOptions.hidePopover();
+				run();
+			},
+			"sidebar-menu-item",
+		);
+		control.setAttribute("role", "menuitem");
+		return control;
+	};
+	const signOut = item(
 		"退出登录",
-		() => {
-			sidebarOptions.hidePopover();
-			void window.flowerGate.signOut().catch((error) => toast(modelError(error, "退出登录未完成"), { tone: "error" }));
-		},
-		"sidebar-menu-item",
+		() =>
+			void window.flowerGate.signOut().catch((error) => toast(modelError(error, "退出登录未完成"), { tone: "error" })),
 	);
-	signOut.setAttribute("role", "menuitem");
-	sidebarOptions.replaceChildren(signOut);
+	// 「设置」与点设置行同一路径（快捷键也点它），设置行隐藏时焦点回到员工行（见 settingsOpener）。
+	const settings = by("theme-open").hidden ? [item("设置", () => by("theme-open").click())] : [];
+	sidebarOptions.replaceChildren(...settings, signOut);
 	showMenu(sidebarOptions, sidebarUser);
 });
 const queueOptions = by("queue-options");
@@ -1892,6 +1912,8 @@ function refreshHomeViews() {
 	const title = by("empty-title");
 	window.flowerViews.refresh("home", {
 		connected: !state || Boolean(state.model && !state.modelSettings?.keyUnavailable),
+		// 企业策略只允许公司提供的模型服务时为假：没有模型时不引导员工去添加服务商。
+		allowCustom: window.flower.policy?.models?.allowCustom !== false,
 	});
 	window.flowerViews.refresh("empty", { partner, title: title.hidden ? "" : title.textContent });
 }
@@ -2089,6 +2111,7 @@ function update(next) {
 	// 首次就绪时读一次 WSL 发行版：没有工作区时，装了 WSL 也要先弹出工作区菜单。
 	if (!wasReady && next.ready) void refreshWslDistros();
 	by("desktop-version").textContent = next.version ?? "";
+	by("sidebar-user-version").textContent = next.version ?? "";
 	by("theme-open").setAttribute(
 		"aria-label",
 		next.version ? `本机工作台，版本 ${next.version}，应用设置` : "本机工作台，应用设置",
@@ -2125,12 +2148,14 @@ function update(next) {
 	by("model-picker-open").title = modelLabel;
 	by("model-picker-open").setAttribute("aria-label", modelLabel);
 	const icon = by("composer-model-icon");
-	icon.replaceChildren(modelIcon(modelName));
+	// 伙伴固定的模型可能在别的服务商，只有当前服务的模型用它的服务图标。
+	const modelService = next.partnerModel ? undefined : next.modelSettings;
+	icon.replaceChildren(modelIcon(modelName, modelService));
 	icon.hidden = !modelName;
 	by("composer-effort").textContent = effortText;
 	by("composer-effort").hidden = !effortText;
 	by("effort-model-name").textContent = modelName ?? "";
-	by("effort-model-icon").replaceChildren(modelIcon(modelName));
+	by("effort-model-icon").replaceChildren(modelIcon(modelName, modelService));
 	if (!effortSaving) syncEffort();
 	syncPickerControls();
 	by("gateway-notice").hidden = !next.gatewayError;
@@ -2516,7 +2541,7 @@ function renderApproval(pending) {
 	// 权限只是审批关口：命令获批后能做什么不受 Flower 限制，命令造成的改动也不能从变更卡撤销；
 	// 网址本身就会发给对方网站，网页里的指令也可能诱导模型把资料拼进网址；读网页与 Agent 打开网页都带着右栏浏览器的登录。
 	const limits = {
-		command: "命令获批后能做什么不受 Flower 限制，它造成的文件改动不能撤销。",
+		command: `命令获批后能做什么不受 ${window.flowerBrand.name} 限制，它造成的文件改动不能撤销。`,
 		web: "会带上右栏浏览器里的登录状态，网址也会发给这个网站。只允许你信任的网站，留意网址里是否带有你的资料。",
 	};
 	const limit = by("write-approval-limit");
@@ -2945,11 +2970,18 @@ function receiveSubagentReasoning(message) {
 	if (message.parent.sessionId === session) renderRequests();
 }
 
-function modelIcon(id = "") {
+/**
+ * 模型图标：托管服务给了服务图标（插件协议地址）时用它，同时用于该服务的模型；否则按模型 ID 取内置图标。
+ * @param {string} [id] 模型 ID @param {object} [service] 模型所属服务的摘要 @returns {HTMLImageElement} 图标
+ */
+function modelIcon(id = "", service) {
 	const icon = flowerUI.element("img", "model-mark");
-	const { family, file } = window.flowerModelIcons.match(id);
-	icon.dataset.family = family;
-	icon.src = `./ui/models/${file}`;
+	if (service?.icon) icon.src = service.icon;
+	else {
+		const { family, file } = window.flowerModelIcons.match(id);
+		icon.dataset.family = family;
+		icon.src = `./ui/models/${file}`;
+	}
 	icon.alt = "";
 	icon.draggable = false;
 	return icon;
@@ -2957,6 +2989,11 @@ function modelIcon(id = "") {
 
 function effortOptions() {
 	return state?.modelSettings?.available ?? [];
+}
+
+/** 「恢复默认档位」回到的滑杆位置：托管模型是扩展声明的默认档，其余为最左档。@returns {string} 滑杆值 */
+function defaultEffortValue() {
+	return String(Math.max(0, effortOptions().indexOf(state?.modelSettings?.defaultEffort)));
 }
 
 function paintEffort(hop = false) {
@@ -2983,7 +3020,7 @@ function paintEffort(hop = false) {
 	}
 	lastEffortPosition = position;
 	by("effort-label").textContent = value;
-	by("effort-reset").disabled = range.disabled || range.value === "0";
+	by("effort-reset").disabled = range.disabled || range.value === defaultEffortValue();
 }
 
 function syncEffort() {
@@ -3039,9 +3076,9 @@ async function saveEffort(effort) {
 by("effort-range").addEventListener("input", () => paintEffort(true));
 by("effort-range").addEventListener("change", (event) => void saveEffort(effortOptions()[Number(event.target.value)]));
 by("effort-reset").addEventListener("click", () => {
-	by("effort-range").value = "0";
+	by("effort-range").value = defaultEffortValue();
 	paintEffort(true);
-	void saveEffort(effortOptions()[0]);
+	void saveEffort(effortOptions()[Number(by("effort-range").value)]);
 	by("effort-range").focus();
 });
 by("effort-models").addEventListener("click", () => showPickerPage(false, true));
@@ -3060,7 +3097,7 @@ function syncPickerControls() {
 	by("picker-service").disabled = busy;
 	if (busy) pickerService.close();
 	by("effort-range").disabled = Boolean(state?.modelBusy || choosingModel || state?.modelSettings?.keyUnavailable);
-	by("effort-reset").disabled = by("effort-range").disabled || by("effort-range").value === "0";
+	by("effort-reset").disabled = by("effort-range").disabled || by("effort-range").value === defaultEffortValue();
 	for (const id of ["save-settings", "settings-add-service"]) by(id).disabled = busy || settingsSaving;
 	// 只剩一个时停用的删除项由菜单在打开时决定，这里只按运行状态停用行内按钮。
 	for (const button of by("model-providers").querySelectorAll("button")) button.disabled = busy || settingsSaving;
@@ -3075,7 +3112,7 @@ function showModelChoices(ids, current) {
 	const rows = [...new Set(current ? [current, ...ids] : ids)].map((id) => {
 		const row = flowerUI.element("li");
 		const button = flowerUI.button(id, () => void chooseModel(id), "model-option");
-		button.prepend(modelIcon(id));
+		button.prepend(modelIcon(id, state?.modelSettings));
 		button.title = id;
 		button.setAttribute("aria-label", id);
 		if (id === current) button.setAttribute("aria-current", "true");
@@ -3474,9 +3511,11 @@ function fillCompaction(compaction = compactionDefaults) {
 function providerMeta(service) {
 	const address = URL.parse(service.baseUrl);
 	const host = address ? `${address.host}${address.pathname.replace(/\/$/, "")}` : service.baseUrl;
-	// 托管服务的 Key 由扩展在登录后给出，员工看到的是能不能用，不是 Key 的保存状态。
-	if (service.managed)
-		return `由 ${service.managed} 提供 · ${host} · ${service.models.length} 个模型 · ${service.hasKey ? "可用" : "登录后可用"}`;
+	// 托管服务的 Key 由扩展在登录后给出，员工看到的是能不能用，不是 Key 的保存状态；扩展给了说明时用它取代「由谁提供 · 地址」。
+	if (service.managed) {
+		const source = service.description ?? `由 ${service.managed} 提供 · ${host}`;
+		return `${source} · ${service.models.length} 个模型 · ${service.hasKey ? "可用" : "登录后可用"}`;
+	}
 	const key = service.keyUnavailable ? "Key 无法解密" : service.hasKey ? "Key 已保存" : "无 Key";
 	// 缺省的 Chat Completions 不写，其他接口在开头标明。
 	const api = apiShortNames[service.api];
@@ -3537,7 +3576,7 @@ function providerRow(service, snapshot) {
 	const row = flowerUI.element("div", "provider-row");
 	row.dataset.service = service.id;
 	const mark = flowerUI.element("span", "provider-mark");
-	mark.append(modelIcon(service.modelId));
+	mark.append(modelIcon(service.modelId, service));
 	const copy = flowerUI.element("div", "provider-copy");
 	copy.append(flowerUI.element("strong", "", service.name), flowerUI.element("span", "", providerMeta(service)));
 	const end = flowerUI.element("div", "provider-end");
@@ -3615,7 +3654,7 @@ function modelBlock(service, snapshot) {
 			const meta = flowerUI.element("span", "model-row-meta", modelMeta(model));
 			meta.id = `model-row-meta-${index}`;
 			main.setAttribute("aria-describedby", meta.id);
-			main.append(modelIcon(model.id), flowerUI.element("span", "model-row-name", model.id), meta);
+			main.append(modelIcon(model.id, service), flowerUI.element("span", "model-row-name", model.id), meta);
 			item.append(main);
 			if (current) item.append(flowerUI.element("span", "management-badge provider-current", "当前"));
 			if (service.managed) return item;
@@ -3741,7 +3780,7 @@ function showSettingsEditor(kind, saved, id) {
  * @param {string} kind 编辑器类型 @returns {void}
  */
 function renderServicePresets(kind) {
-	const presets = kind === "setup" ? window.flowerExternal.models() : [];
+	const presets = kind === "setup" && allowCustomModels ? window.flowerExternal.models() : [];
 	by("service-presets").hidden = !presets.length;
 	by("service-preset-list").replaceChildren(
 		...presets.map((preset) => {
@@ -3833,9 +3872,12 @@ by("compaction-threshold").addEventListener("input", () => {
 });
 by("compaction-threshold").addEventListener("change", () => void saveCompaction());
 
+// 企业策略只允许托管模型服务时不能添加服务商：隐藏入口与插件预填项，首次进入模型页也不弹新建表单（新建会被主进程拒绝）。
+const allowCustomModels = window.flower.policy?.models?.allowCustom !== false;
+by("settings-add-service").hidden = !allowCustomModels;
 const modelPage = by("model-dialog");
 modelPage.addEventListener("managemententer", () => {
-	if (state?.modelSettings) renderModelOverview();
+	if (state?.modelSettings || !allowCustomModels) renderModelOverview();
 	else showSettingsEditor("setup");
 });
 modelPage.addEventListener("managementleave", () => {
@@ -3920,7 +3962,9 @@ by("instructions-form").addEventListener("submit", async (event) => {
 	}
 });
 by("settings").addEventListener("click", () => openModelSettings(by("model-picker-open")));
-by("theme-open").addEventListener("click", () => openModelSettings(by("theme-open")));
+/** 设置页关闭后焦点回到哪里：设置行并进员工行（#theme-open 隐藏）时回到员工行。@returns {HTMLElement} 入口 */
+const settingsOpener = () => (by("theme-open").hidden ? sidebarUser : by("theme-open"));
+by("theme-open").addEventListener("click", () => openModelSettings(settingsOpener()));
 by("settings-add-service").addEventListener("click", () => showSettingsEditor("setup"));
 by("model-id").addEventListener("input", () => {
 	// 手动输入模型名时放弃多选，按单个模型添加。

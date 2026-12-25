@@ -154,11 +154,11 @@ test("接口：按服务保存，缺省不写盘，地址按接口换算，按�
 });
 
 test("输出上限：目录取保守值、手填优先、清空回到自动识别；Chat Completions 请求体只变 max_completion_tokens", async (t) => {
-	assert.deepEqual(describeMaxTokens("claude-sonnet-5-5"), { limit: 128000, source: "catalog" });
-	assert.deepEqual(describeMaxTokens("anthropic/claude-sonnet-5.5"), { limit: 128000, source: "catalog" });
-	assert.deepEqual(describeMaxTokens("gemini-2.5-pro"), { limit: 65536, source: "catalog" });
-	assert.deepEqual(describeMaxTokens("unknown-local"), { limit: 4096, source: "fallback" });
-	assert.deepEqual(describeMaxTokens("unknown-local", 8192), { limit: 8192, source: "custom" });
+	assert.deepEqual(describeMaxTokens({ id: "claude-sonnet-5-5" }), { limit: 128000, source: "catalog" });
+	assert.deepEqual(describeMaxTokens({ id: "anthropic/claude-sonnet-5.5" }), { limit: 128000, source: "catalog" });
+	assert.deepEqual(describeMaxTokens({ id: "gemini-2.5-pro" }), { limit: 65536, source: "catalog" });
+	assert.deepEqual(describeMaxTokens({ id: "unknown-local" }), { limit: 4096, source: "fallback" });
+	assert.deepEqual(describeMaxTokens({ id: "unknown-local", maxTokens: 8192 }), { limit: 8192, source: "custom" });
 	assert.equal(parseMaxTokens(""), undefined);
 	assert.equal(parseMaxTokens("8192"), 8192);
 	for (const bad of ["255", "1000001", 2.5, "abc"])

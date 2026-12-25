@@ -22,7 +22,7 @@ const exitReasons = new Map([
 		91,
 		"发行版里无法换算 Windows 路径，可能在 /etc/wsl.conf 关闭了 Windows 盘自动挂载（[automount] enabled=false）。打开后执行 wsl --shutdown 重启 WSL。",
 	],
-	[92, "发行版里看不到 Flower 的安装目录，Windows 盘没有挂载或挂载位置不对。请检查 /etc/wsl.conf 的 [automount]。"],
+	[92, "发行版里看不到应用的安装目录，Windows 盘没有挂载或挂载位置不对。请检查 /etc/wsl.conf 的 [automount]。"],
 	[
 		126,
 		"Windows 盘以 noexec 挂载，助手无法运行。请去掉 /etc/wsl.conf 中 [automount] options 的 noexec，再执行 wsl --shutdown 重启 WSL。",
@@ -140,7 +140,7 @@ export function createWslHelpers({
 		try {
 			await Promise.all([binaries.amd64, binaries.arm64].map((file) => access(file)));
 		} catch {
-			throw new WslUnavailable("没有找到 WSL 助手程序，安装包可能不完整，请重新安装 Flower。");
+			throw new WslUnavailable("没有找到 WSL 助手程序，安装包可能不完整，请重新安装应用。");
 		}
 		const child = launch(state.distro, binaries);
 		const pending = new Map();

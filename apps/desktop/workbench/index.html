@@ -145,7 +145,7 @@
 		<symbol id="icon-send" viewBox="0 0 24 24"><path d="M20.5 3.5 3.5 10.6l6.8 3.1 3.1 6.8z"/><path d="m10.3 13.7 4.6-4.6"/></symbol>
 		<symbol id="icon-settings" viewBox="0 0 24 24"><path d="m9 3-.6 2.1-2 .9-2-.5-1.5 2.6 1.5 1.6v2.6l-1.5 1.6 1.5 2.6 2-.5 2 .9L9 19h3l.6-2.1 2-.9 2 .5 1.5-2.6-1.5-1.6v-2.6L18.1 8l-1.5-2.6-2 .5-2-.9L12 3z" transform="translate(1.5 1)"/><circle cx="12" cy="12" r="2.7"/></symbol>
 		<symbol id="icon-chevron" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
-		<symbol id="effort-petal" viewBox="0 0 18 18">
+		<symbol id="icon-effort-petal" viewBox="0 0 18 18">
 			<path fill="currentColor" d="M3.7 15.4C2.1 12.1 2.3 5.6 6.2 2.9c1.6-1.1 3.4-1.4 4.5-1.1l.4 3 2.8-1.6c1.5 1.2 1.8 3.1 1.1 5.3-1.1 3.8-5.8 6.5-11.3 6.9Z"/>
 			<path fill="#a83d59" opacity=".4" d="M3.7 15.4c4.2-2.1 7.3-6.4 7.4-10.6.8 4.2-1.7 8.3-7.4 10.6Z"/>
 		</symbol>
@@ -198,7 +198,7 @@
 	</svg>
 	<main id="workbench" class="workbench" data-region="app" data-home="true">
 		<aside class="sidebar" data-region="sidebar" aria-label="工作区与会话">
-			<div class="sidebar-top">
+			<div class="sidebar-top" data-part="sidebar-top">
 				<button class="button icon-button" id="sidebar-toggle" type="button" aria-label="折叠侧栏" title="折叠侧栏" aria-expanded="true" aria-controls="sidebar-main"><svg class="icon" aria-hidden="true"><use href="#icon-sidebar"/></svg></button>
 				<div class="sidebar-history" role="group" aria-label="访问历史">
 					<button class="button icon-button" id="sidebar-back" type="button" aria-label="后退" title="后退" disabled><svg class="icon" aria-hidden="true"><use href="#icon-back"/></svg></button>
@@ -273,7 +273,7 @@
 				</div>
 				<div class="settings-search-results" id="settings-search-results" aria-label="设置搜索结果" hidden></div>
 			</nav>
-			<div class="sidebar-footer">
+			<div class="sidebar-footer" data-part="sidebar-footer">
 				<section class="update-reminder" id="update-reminder" aria-labelledby="update-reminder-title" hidden>
 					<button class="button quiet update-reminder-close" id="update-reminder-close" type="button" aria-label="关闭更新提醒" title="关闭"><svg class="icon" aria-hidden="true"><use href="#icon-panel-close"/></svg></button>
 					<img src="./ui/flower-icon.png" class="update-reminder-mark" width="30" height="30" alt="">
@@ -283,9 +283,9 @@
 					<button class="button quiet update-reminder-link" id="update-reminder-notes" type="button" aria-haspopup="dialog" aria-controls="update-notes-dialog">查看更新公告</button>
 					<button class="button primary update-reminder-action" id="update-reminder-action" type="button">立即重启</button>
 				</section>
-				<button class="button quiet sidebar-user" id="sidebar-user" type="button" aria-haspopup="menu" hidden><span class="sidebar-user-mark" id="sidebar-user-mark" aria-hidden="true"></span><span id="sidebar-user-name"></span></button>
+				<button class="button quiet sidebar-user" id="sidebar-user" data-part="sidebar-user" type="button" aria-haspopup="menu" hidden><span class="sidebar-user-mark" id="sidebar-user-mark" data-part="sidebar-user-mark" aria-hidden="true"></span><span id="sidebar-user-name" data-part="sidebar-user-name"></span><small class="settings-version" id="sidebar-user-version"></small></button>
 				<button class="button quiet" id="theme-open" type="button" aria-controls="management-page" aria-label="本机工作台，应用设置" title="应用设置">
-					<img src="./ui/flower-avatar.webp" class="settings-avatar" width="22" height="22" alt="">
+					<img src="./ui/flower-avatar.webp" class="settings-avatar" data-brand-avatar width="22" height="22" alt="">
 					<span class="settings-label">设置</span>
 					<small class="settings-version" id="desktop-version"></small>
 					<svg class="icon" aria-hidden="true"><use href="#icon-settings"/></svg>
@@ -328,7 +328,7 @@
 					<button type="button" class="button icon-button back-to-bottom" id="back-to-bottom" aria-label="回到底部" title="回到底部" hidden><svg class="icon" aria-hidden="true"><use href="#icon-up"/></svg><span class="back-to-bottom-label">新消息</span></button>
 					<section class="home-brand" id="empty" data-region="home" aria-labelledby="home-wordmark">
 						<div class="home-identity">
-							<img src="./ui/flower-avatar.webp" class="home-avatar" width="46" height="46" alt="">
+							<img src="./ui/flower-avatar.webp" class="home-avatar" data-brand-avatar width="46" height="46" alt="">
 							<h1 class="home-wordmark" id="home-wordmark" data-part="home-title" aria-label="Flower">FLOWER</h1>
 						</div>
 						<div class="home-partner" id="home-partner" hidden>
@@ -372,7 +372,7 @@
 					<section class="ask-user" hidden id="ask-user" aria-labelledby="ask-user-title">
 						<header class="ask-user-header">
 							<svg class="icon" aria-hidden="true"><use href="#icon-question-choice"/></svg>
-							<h2 id="ask-user-title">Flower 需要你决定</h2>
+							<h2 id="ask-user-title"><span data-brand-name>Flower</span> 需要你决定</h2>
 							<button class="button quiet" id="stop-question" type="button">取消任务</button>
 						</header>
 						<form>
@@ -875,7 +875,7 @@
 										<button type="button" id="notify-url-show" class="button secondary" aria-pressed="false">显示</button>
 									</div>
 									<label class="settings-field" for="notify-secret" id="notify-secret-field"><span id="notify-secret-label">签名密钥（可选）</span><input id="notify-secret" type="password" autocomplete="off" spellcheck="false"></label>
-									<p class="notify-keep" id="notify-dingtalk-hint" hidden>用「自定义关键词」时把关键词设为 Flower。</p>
+									<p class="notify-keep" id="notify-dingtalk-hint" hidden>用「自定义关键词」时把关键词设为 <span data-brand-name>Flower</span>。</p>
 									<p class="notify-keep" id="notify-keep" hidden>地址与密钥留空表示保留原值。</p>
 									<p class="feedback" id="notify-form-status" role="status"></p>
 									<div class="automation-actions notify-form-actions">
@@ -992,7 +992,7 @@
 				<section id="automation-settings" hidden class="management-pane" aria-labelledby="automation-heading">
 					<nav class="management-crumbs" id="automation-crumbs" aria-label="位置" hidden></nav>
 					<header class="management-heading">
-						<div><h2 id="automation-heading" tabindex="-1">自动化</h2><p id="automation-clock-note">按本机时间在 Flower 运行时执行。关闭或休眠期间错过的最近一次会留记录。</p></div>
+						<div><h2 id="automation-heading" tabindex="-1">自动化</h2><p id="automation-clock-note">按本机时间在 <span data-brand-name>Flower</span> 运行时执行。关闭或休眠期间错过的最近一次会留记录。</p></div>
 						<div class="management-actions" id="automation-toolbar">
 							<button type="button" id="automation-tasks" class="button quiet">后台任务</button>
 							<button type="button" id="automation-templates" class="button secondary">从模板新建</button>
@@ -1457,7 +1457,7 @@ description: 汇总本周进展与下周计划。用户要写周报时使用。
 		<div class="write-mode-options">
 			<button class="button" type="button" data-write-mode="read"><svg class="icon mode-glyph" aria-hidden="true"><use href="#icon-eye"/></svg><span class="mode-text"><span class="mode-label">只读</span><small>只浏览和读取，不做任何修改</small></span><svg class="icon mode-check" aria-hidden="true"><use href="#icon-check"/></svg></button>
 			<button class="button" type="button" data-write-mode="auto"><svg class="icon mode-glyph" aria-hidden="true"><use href="#icon-pencil"/></svg><span class="mode-text"><span class="mode-label">自动编辑</span><small id="write-mode-auto-note">工作区内的文件改动自动允许，命令先由 AI 审核，拿不准再问你</small></span><svg class="icon mode-check" aria-hidden="true"><use href="#icon-check"/></svg></button>
-			<button class="button" type="button" data-write-mode="full"><svg class="icon mode-glyph" aria-hidden="true"><use href="#icon-unlock"/></svg><span class="mode-text"><span class="mode-label">完全访问</span><small>所有操作自动允许，命令不受 Flower 限制</small></span><svg class="icon mode-check" aria-hidden="true"><use href="#icon-check"/></svg></button>
+			<button class="button" type="button" data-write-mode="full"><svg class="icon mode-glyph" aria-hidden="true"><use href="#icon-unlock"/></svg><span class="mode-text"><span class="mode-label">完全访问</span><small>所有操作自动允许，命令不受 <span data-brand-name>Flower</span> 限制</small></span><svg class="icon mode-check" aria-hidden="true"><use href="#icon-check"/></svg></button>
 		</div>
 		<div class="write-mode-confirm" id="write-mode-confirm" hidden>
 			<p>完全访问会自动允许所有操作，包括删除文件和工作区外的命令。确认切换？</p>
@@ -1467,32 +1467,32 @@ description: 汇总本周进展与下周计划。用户要写周报时使用。
 			</div>
 		</div>
 	</section>
-	<section id="model-picker" class="model-picker" popover aria-labelledby="model-picker-title" role="dialog">
+	<section id="model-picker" class="model-picker" data-region="model-picker" popover aria-labelledby="model-picker-title" role="dialog">
 		<h2 id="model-picker-title">选择模型</h2>
 		<p id="model-busy" class="feedback" role="status" hidden>运行和排队任务结束后可切换模型。</p>
 		<div id="effort-panel" class="model-picker-page" hidden>
 			<div class="effort-heading">
 				<span id="effort-model-icon"></span>
-				<output id="effort-label" for="effort-range" aria-hidden="true"></output>
+				<output id="effort-label" class="effort-label" data-part="effort-label" for="effort-range" aria-hidden="true"></output>
 				<button id="effort-reset" class="button quiet" type="button" title="恢复默认档位" aria-label="恢复默认档位"><svg class="icon" aria-hidden="true"><use href="#icon-reset"/></svg></button>
 			</div>
 			<div class="effort-model">
 				<button id="effort-models" class="button quiet" type="button" aria-controls="model-list-panel"><span id="effort-model-name"></span><svg class="icon" aria-hidden="true"><use href="#icon-chevron"/></svg></button>
 			</div>
 			<label class="sr-only" for="effort-range">推理强度</label>
-			<div class="effort-track" id="effort-track">
-				<div class="effort-rail" aria-hidden="true">
-					<span class="effort-fill">
-						<svg class="effort-petal" aria-hidden="true"><use href="#effort-petal"/></svg>
-						<svg class="effort-petal" aria-hidden="true"><use href="#effort-petal"/></svg>
-						<svg class="effort-petal" aria-hidden="true"><use href="#effort-petal"/></svg>
-						<svg class="effort-petal" aria-hidden="true"><use href="#effort-petal"/></svg>
-						<svg class="effort-petal" aria-hidden="true"><use href="#effort-petal"/></svg>
+			<div class="effort-track" id="effort-track" data-part="effort-track">
+				<div class="effort-rail" data-part="effort-rail" aria-hidden="true">
+					<span class="effort-fill" data-part="effort-fill">
+						<svg class="effort-petal" aria-hidden="true"><use href="#icon-effort-petal"/></svg>
+						<svg class="effort-petal" aria-hidden="true"><use href="#icon-effort-petal"/></svg>
+						<svg class="effort-petal" aria-hidden="true"><use href="#icon-effort-petal"/></svg>
+						<svg class="effort-petal" aria-hidden="true"><use href="#icon-effort-petal"/></svg>
+						<svg class="effort-petal" aria-hidden="true"><use href="#icon-effort-petal"/></svg>
 					</span>
-					<span class="effort-stops" id="effort-stops"></span>
+					<span class="effort-stops" id="effort-stops" data-part="effort-stops"></span>
 				</div>
 				<div class="effort-motion" aria-hidden="true">
-					<div class="effort-knob"><img id="effort-avatar" src="./ui/flower-avatar.webp" alt="" draggable="false"></div>
+					<div class="effort-knob" data-part="effort-knob"><img id="effort-avatar" class="effort-avatar" src="./ui/flower-avatar.webp" data-brand-avatar alt="" draggable="false"></div>
 				</div>
 				<input id="effort-range" type="range" min="0" max="0" step="1" value="0">
 			</div>

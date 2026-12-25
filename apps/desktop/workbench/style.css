@@ -526,7 +526,8 @@ body:has(#web-mode-picker:popover-open) .web-mode-choice {
 	translate: -50% -50%;
 	transition: left var(--motion-normal) cubic-bezier(0.16, 0.76, 0.34, 1);
 }
-#effort-avatar {
+/* 用类名而不用 ID：皮肤按 [data-part="effort-knob"] img 与 [data-part="effort-label"] 改它们时不必压过 ID 的权重。 */
+.effort-avatar {
 	display: block;
 	width: 100%;
 	height: 100%;
@@ -561,7 +562,7 @@ body:has(#web-mode-picker:popover-open) .web-mode-choice {
 	appearance: none;
 	background: transparent;
 }
-#effort-label {
+.effort-label {
 	display: block;
 	color: var(--ink);
 	font-size: var(--text-m);

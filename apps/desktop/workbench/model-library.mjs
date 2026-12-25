@@ -1,15 +1,18 @@
 import { randomUUID } from "node:crypto";
+import { lstatSync } from "node:fs";
+import { extname, join } from "node:path";
 import { getSupportedThinkingLevels } from "@earendil-works/pi-ai/models";
 import { anthropicProvider } from "@earendil-works/pi-ai/providers/anthropic";
 import { deepseekProvider } from "@earendil-works/pi-ai/providers/deepseek";
 import { googleProvider } from "@earendil-works/pi-ai/providers/google";
 import { openaiProvider } from "@earendil-works/pi-ai/providers/openai";
 import {
-	catalogModelId,
+	catalogIdOf,
 	describeContextWindow,
 	describeMaxTokens,
 	describeModel,
 	describePrice,
+	isCatalogModel,
 	modelApis,
 	normalizeBaseUrl,
 	parseContextWindow,
@@ -19,6 +22,7 @@ import {
 	parsePrice,
 } from "./model-settings.mjs";
 import { nativeSearch, webSearchModes } from "./native-search.mjs";
+import { validPackagePath } from "./plugin-manifest.mjs";
 import { readJson, storageKey, writeJson } from "./storage.mjs";
 
 /** 推理档位全集，按从低到高排列。 */
@@ -50,11 +54,15 @@ const nativeModels = new Map(
 );
 // pi 目录标为可关闭思考、但 Gemini 不接受 thinkingBudget: 0 的模型。
 const geminiAlwaysThinks = new Set(["gemini-2.5-pro"]);
+// 托管服务图标：扩展随包目录里的 SVG 或 PNG，页面经插件协议读取（页面 CSP 的 img-src 不放行 data: 地址）。
+const iconTypes = new Set([".svg", ".png"]);
+const iconLimit = 64 * 1024;
+const customDenied = "企业策略只允许使用公司提供的模型服务。";
 
-/** 查找服务所用接口下的官方目录条目。@param {object} service 服务 @param {string} id 模型 ID @returns {object|undefined} pi 模型 */
-function nativeModel(service, id) {
+/** 查找服务所用接口下的官方目录条目。@param {object} service 服务 @param {object} [model] 模型条目 @returns {object|undefined} pi 模型 */
+function nativeModel(service, model) {
 	const api = parseModelApi(service?.api);
-	return api === modelApis[0] ? undefined : nativeModels.get(api)?.get(catalogModelId(id));
+	return api === modelApis[0] ? undefined : nativeModels.get(api)?.get(catalogIdOf(model));
 }
 
 /** 原生模型可发送的档位。@param {object} service 服务 @param {object} native pi 模型 @returns {string[]} 档位 */
@@ -116,7 +124,46 @@ function modelRecord(input) {
 		...(maxTokens === undefined ? {} : { maxTokens }),
 		...(price === undefined ? {} : { price }),
 		...(kinds && { input: kinds }),
+		// 托管规格的 catalog 由 parseManagedSpec 严格校验；读盘时目录里已没有的（升级后下架）去掉，不让整份模型设置读不出。
+		...(isCatalogModel(input.catalog) && { catalog: input.catalog }),
 	};
+}
+
+/** 托管服务的说明：1～80 字、不含控制字符，去掉首尾空白。@param {unknown} value 原值 @returns {string} 说明 */
+function serviceDescription(value) {
+	const text = typeof value === "string" ? value.trim() : "";
+	if (!text || text.length > 80 || /\p{Cc}/u.test(text))
+		throw new Error("模型服务的 description 要是 1～80 字、不含控制字符的文字。");
+	return text;
+}
+
+/**
+ * 校验托管服务的图标：扩展随包目录（不是存数据与凭据的目录）里的相对路径，.svg 或 .png 的普通文件，不超过 64 KB。
+ * 路径规则同插件包（validPackagePath），沿途不能有链接：与插件协议读取时的检查一致，登记时通过的页面里一定取得到，也读不到目录外。
+ * @param {unknown} path 相对路径 @param {string} [directory] 扩展的随包目录 @returns {string} 相对路径
+ */
+function serviceIcon(path, directory) {
+	if (!directory || !validPackagePath(path) || !iconTypes.has(extname(path).toLowerCase()))
+		throw new Error("模型服务的 icon 要是扩展包里 .svg 或 .png 文件的相对路径。");
+	let current = directory;
+	let info;
+	for (const part of path.split("/")) {
+		current = join(current, part);
+		info = lstatSync(current, { throwIfNoEntry: false });
+		if (!info || info.isSymbolicLink()) throw new Error(`扩展包里没有图标「${path}」，或它经过了链接。`);
+	}
+	if (!info.isFile()) throw new Error(`图标「${path}」不是文件。`);
+	if (info.size > iconLimit) throw new Error(`图标「${path}」超过 ${iconLimit / 1024} KB。`);
+	return path;
+}
+
+/**
+ * 托管服务图标的插件协议地址：随包扩展的文件经 flower-plugin://<扩展 id>/<标识>/<路径> 读取（plugin-store 的 servePluginFile），
+ * 随包扩展不看地址里的标识。
+ * @param {string} extension 扩展 id @param {string} path 包内路径 @returns {string} 地址
+ */
+function iconUrl(extension, path) {
+	return `flower-plugin://${extension}/bundled/${path.split("/").map(encodeURIComponent).join("/")}`;
 }
 
 function serviceName(value, baseUrl) {
@@ -185,17 +232,26 @@ export async function loadModelLibrary(path, safeStorage) {
 	return { activeId: stored.activeId, services };
 }
 
-/** 落盘服务目录与各自的加密凭据。@param {string} path 设置路径 @param {object} library 主进程服务库 @returns {Promise<void>} 写入结果 */
-export function writeModelLibrary(path, library) {
+/**
+ * 落盘服务目录与各自的加密凭据。
+ * @param {string} path 设置路径 @param {object} library 主进程服务库
+ * @param {object[]} [hidden] 企业策略隐藏的自建服务记录（见 customServices）：不在内存服务库里，照原样写回，策略放开后回来
+ * @returns {Promise<void>} 写入结果
+ */
+export function writeModelLibrary(path, library, hidden = []) {
 	return writeJson(path, {
 		version: 2,
 		activeId: library.activeId,
-		// 接口为缺省的 Chat Completions、联网搜索为缺省的 auto 时不写，旧版本读取新文件不受影响。托管服务的扩展名称每次启动由扩展给出，不写。
-		services: library.services.map(({ apiKey, keyUnavailable, managedBy, api, webSearch, ...service }) => ({
-			...service,
-			...(api !== modelApis[0] && { api }),
-			...(webSearch && webSearch !== "auto" && { webSearch }),
-		})),
+		// 接口为缺省的 Chat Completions、联网搜索为缺省的 auto 时不写，旧版本读取新文件不受影响。
+		// 托管服务的扩展名称、图标、说明与模型的默认档每次启动由扩展给出，不写。
+		services: [...library.services, ...hidden].map(
+			({ apiKey, keyUnavailable, managedBy, icon, description, api, webSearch, ...service }) => ({
+				...service,
+				models: service.models.map(({ defaultEffort, ...model }) => model),
+				...(api !== modelApis[0] && { api }),
+				...(webSearch && webSearch !== "auto" && { webSearch }),
+			}),
+		),
 	});
 }
 
@@ -210,20 +266,60 @@ export function managedServiceId(extension) {
 }
 
 /**
- * 校验受信扩展给出的托管服务规格（api.models.provide）。地址规则与员工保存服务商相同。
- * @param {unknown} spec `{ name, baseUrl, api?, models: [{ id, contextWindow?, maxTokens?, input? }] }`
- * @returns {{name: string, baseUrl: string, api: string, models: object[]}} 规范化的规格
+ * 托管记录所属的扩展。用户自建服务的 ID 是 UUID；以 ext: 开头的一定是托管记录（旧版本改写过文件时 managed 标记可能已丢）。
+ * @param {object} service 服务 @returns {string|undefined} 扩展 id，自建服务为空
  */
-export function parseManagedSpec(spec) {
+function managedOwner(service) {
+	return service.managed ?? (service.id.startsWith("ext:") ? service.id.slice(4) : undefined);
+}
+
+/**
+ * 服务库里的自建服务（不是受信扩展提供的）。企业策略只允许托管服务时，读库后留作写盘时原样带回的隐藏记录（见 writeModelLibrary）。
+ * @param {object} library 服务库 @returns {object[]} 自建服务记录（含加密凭据）
+ */
+export function customServices(library) {
+	return library.services.filter((service) => !managedOwner(service));
+}
+
+/**
+ * 校验受信扩展给出的托管服务规格（api.models.provide）。地址规则与员工保存服务商相同。
+ * catalog 让模型按内置目录里的某个模型取上下文、输出上限、输入、推理档位与关闭思考的方式（条目里写了的以条目为准），请求仍发条目的 id。
+ * @param {unknown} spec `{ name, baseUrl, api?, icon?, description?, models: [{ id, catalog?, contextWindow?, maxTokens?, input? }] }`
+ * @param {string} [directory] 扩展的随包目录，icon 按它解析
+ * @returns {{name: string, baseUrl: string, api: string, icon?: string, description?: string, models: object[]}} 规范化的规格
+ */
+export function parseManagedSpec(spec, directory) {
 	if (!spec || typeof spec !== "object") throw new Error("模型服务规格要是对象。");
 	const baseUrl = normalizeBaseUrl(spec.baseUrl);
 	if (!Array.isArray(spec.models) || !spec.models.length || spec.models.length > 50)
 		throw new Error("模型服务要有 1～50 个模型。");
-	const models = spec.models.map(({ id, contextWindow, maxTokens, input } = {}) =>
-		modelRecord({ id, contextWindow, maxTokens, input }),
-	);
+	const api = parseModelApi(spec.api);
+	// catalog 只收本接口识别能力用的那几家目录（与 inputKinds/sdkModels、nativeModels 同源）：别家目录里的 ID
+	// 能取到上下文却取不到输入类型与推理档位，纯文字模型会被当成能收图片，不如直接拒绝。
+	const known = api === modelApis[0] ? inputKinds : nativeModels.get(api);
+	const models = spec.models.map(({ id, catalog, effort, contextWindow, maxTokens, input } = {}) => {
+		const base = modelRecord({ id, contextWindow, maxTokens, input });
+		if (catalog !== undefined && !known?.has(catalog))
+			throw new Error(`模型「${base.id}」的 catalog 不是本接口能识别的内置目录模型 ID。`);
+		const record = catalog === undefined ? base : { ...base, catalog };
+		if (effort === undefined) return record;
+		// 默认档只在员工没选过时生效（见 selection）；写错的档位在提供时就报出来，而不是悄悄落回最左档。
+		const { levels: supported } = describeEffortPreset({ api, baseUrl, models: [record] }, record.id);
+		if (!supported.includes(effort))
+			throw new Error(`模型「${record.id}」的 effort 要是它支持的推理档位：${supported.join("、") || "这个模型没有推理档位"}。`);
+		return { ...record, defaultEffort: effort };
+	});
 	if (new Set(models.map(({ id }) => id)).size !== models.length) throw new Error("模型服务的模型名不能重复。");
-	return { name: serviceName(spec.name ?? "", baseUrl), baseUrl, api: parseModelApi(spec.api), models };
+	const description = spec.description === undefined ? undefined : serviceDescription(spec.description);
+	const icon = spec.icon === undefined ? undefined : serviceIcon(spec.icon, directory);
+	return {
+		name: serviceName(spec.name ?? "", baseUrl),
+		baseUrl,
+		api,
+		...(icon && { icon }),
+		...(description && { description }),
+		models,
+	};
 }
 
 /**
@@ -232,16 +328,16 @@ export function parseManagedSpec(spec) {
  * select 只在读库与托管 Key 到位时给：当前服务不可用时（新装企业版的常态）改用第一个可用的托管服务；当前服务已不存在
  * （托管记录被去掉）时没有可用的托管服务也改用第一个可用的服务。员工自己保存、选用服务时不给：刚建还没加模型的自建服务
  * 也是「不可用」，每次都被换回托管服务就没法给它加第一个模型。当前服务在但不可用时不擅自换成员工别的自建服务。
+ * allowCustom 为 false（企业策略只允许托管服务）时结果里没有自建服务、带 managedOnly：按服务 ID 的引用都找不到自建服务，
+ * 回退与改选也只在托管服务里挑，没有可用的托管服务就没有当前模型（托管 Key 晚到也不回落到自建服务）；自建服务的增删改被拒。
  * @param {object} library 服务库
  * @param {Map<string, {spec: object, key?: string, label: string}>} provided 扩展 id → 规格、Key 与扩展名称
- * @param {{select?: boolean}} [options] 是否按上面的规则改选当前服务
+ * @param {{select?: boolean, allowCustom?: boolean}} [options] 是否按上面的规则改选当前服务；是否允许自建服务
  * @returns {object} 新服务库
  */
-export function mergeManaged(library, provided, { select = false } = {}) {
-	// 用户自建服务的 ID 是 UUID；以 ext: 开头的一定是托管记录（旧版本改写过文件时 managed 标记可能已丢）。
-	const owner = (service) => service.managed ?? (service.id.startsWith("ext:") ? service.id.slice(4) : undefined);
+export function mergeManaged(library, provided, { select = false, allowCustom = true } = {}) {
 	// 开源版与没有托管服务的企业版原样返回：读库与改库的对象身份不变。
-	if (!provided.size && !library.services.some(owner)) return library;
+	if (allowCustom && !provided.size && !library.services.some(managedOwner)) return library;
 	const merged = (extension, previous) => {
 		const { spec, key, label } = provided.get(extension);
 		const models = spec.models.map((model) => {
@@ -258,12 +354,14 @@ export function mergeManaged(library, provided, { select = false } = {}) {
 			models,
 			managed: extension,
 			managedBy: label,
+			...(spec.icon && { icon: spec.icon }),
+			...(spec.description && { description: spec.description }),
 			...(key ? { apiKey: key } : { keyUnavailable: true }),
 		};
 	};
 	const services = library.services.flatMap((service) => {
-		const extension = owner(service);
-		if (!extension) return [service];
+		const extension = managedOwner(service);
+		if (!extension) return allowCustom ? [service] : [];
 		return provided.has(extension) && service.id === managedServiceId(extension) ? [merged(extension, service)] : [];
 	});
 	for (const extension of provided.keys())
@@ -274,7 +372,7 @@ export function mergeManaged(library, provided, { select = false } = {}) {
 		!select || usable(current)
 			? undefined
 			: (services.find((service) => service.managed && usable(service)) ?? (current ? undefined : services.find(usable)));
-	return { activeId: fallback?.id ?? library.activeId, services };
+	return { activeId: fallback?.id ?? library.activeId, services, ...(!allowCustom && { managedOnly: true }) };
 }
 
 /** 保存已加入服务的模型档位。@param {object} library 服务库 @param {string} id 服务 ID @param {Map} catalog 本次服务声明 @returns {object} 更新后的服务库 */
@@ -306,18 +404,23 @@ function offMethod(model, fallback) {
 	return model?.provider === "deepseek" ? "deepseek" : fallback;
 }
 
-function recommendation(service, id, catalog) {
+/**
+ * 模型的推理推荐：服务声明的档位优先，否则按模型条目解析到的目录条目（声明了 catalog 的按它）。
+ * @param {object} service 服务 @param {object} [entry] 模型条目 @param {Map} [catalog] 服务声明 @returns {object} 来源、档位与发送方式
+ */
+function recommendation(service, entry, catalog) {
+	const id = entry?.id;
 	const saved = service?.keyUnavailable ? undefined : service?.verifiedEffort?.models;
 	const declared = catalog ? catalog.get(id) : saved?.find(([modelId]) => modelId === id)?.[1];
 	if (parseModelApi(service?.api) !== modelApis[0]) {
 		// 只有 Responses 的模型列表可能带档位声明；DeepSeek 的 thinking.type 是 Chat Completions 专用字段。
 		// 先于按地址判断 DeepSeek 直连：表单里尚未保存的新服务没有地址。
 		if (declared) return { source: "service", off: "none", levels: declared };
-		const native = nativeModel(service, id);
+		const native = nativeModel(service, entry);
 		if (!native?.reasoning) return { source: "default", levels: [] };
 		return { source: "builtin", native, levels: nativeLevels(service, native) };
 	}
-	const model = sdkModels.get(catalogModelId(id));
+	const model = sdkModels.get(catalogIdOf(entry));
 	const format = deepSeekDirect(service, model) ? "deepseek" : "openai";
 	if (declared) {
 		// DeepSeek 的目录只列思考开启时的 effort。关闭通过单独的 thinking.type 发送。
@@ -332,7 +435,13 @@ function recommendation(service, id, catalog) {
 
 /** 生成模型推理推荐摘要供设置页使用。@param {object} service 已保存服务 @param {string} value 模型名 @param {Map} catalog 服务声明 @returns {object} 来源与推荐档位 */
 export function describeEffortPreset(service, value, catalog) {
-	const { source, levels } = recommendation(service, parseModelId(value), catalog);
+	const id = parseModelId(value);
+	// 表单里还没保存的新服务没有模型列表。
+	const { source, levels } = recommendation(
+		service,
+		service?.models?.find((entry) => entry.id === id) ?? { id },
+		catalog,
+	);
 	return { source, levels };
 }
 
@@ -340,14 +449,14 @@ function capability(service, model, catalog) {
 	if (model?.mode === "none") return {};
 	if (model?.mode === "standard") {
 		if (parseModelApi(service?.api) !== modelApis[0]) return { off: "none", levels: model.levels };
-		const native = sdkModels.get(catalogModelId(model.id));
+		const native = sdkModels.get(catalogIdOf(model));
 		return {
 			format: deepSeekDirect(service, native) ? "deepseek" : "openai",
 			off: offMethod(native, "none"),
 			levels: model.levels,
 		};
 	}
-	return recommendation(service, model?.id, catalog);
+	return recommendation(service, model, catalog);
 }
 
 /**
@@ -367,10 +476,12 @@ function selection(service, catalog, wanted) {
 	const entry = service.models.find(({ id }) => id === service.modelId);
 	const result = capability(service, entry, catalog);
 	const available = result.levels ?? [];
-	// 指定了档位（主代理给子代理选的）就近取用；否则用模型条目存的档位，未选过或已失效的落到最左档：能关闭思考时为关闭，否则为最低档。
+	// 指定了档位（主代理给子代理选的）就近取用；否则用模型条目存的档位，未选过或已失效的落到默认档：
+	// 托管模型按扩展声明的默认档，其余落到最左档（能关闭思考时为关闭，否则为最低档）。
 	const preferred = wanted ? nearestEffort(available, wanted) : entry?.effort;
-	const effort = available.includes(preferred) ? preferred : (available[0] ?? "default");
-	return { ...result, available, effort };
+	const fallback = available.includes(entry?.defaultEffort) ? entry.defaultEffort : available[0];
+	const effort = available.includes(preferred) ? preferred : (fallback ?? "default");
+	return { ...result, available, effort, defaultEffort: fallback };
 }
 
 /** 生成可发送给渲染器的设置摘要。@param {object} service 主进程服务 @param {Map} catalog 服务声明 @returns {object|undefined} 去除凭据的摘要 */
@@ -378,9 +489,9 @@ export function publicService(service, catalog) {
 	if (!service) return;
 	const { id, name, baseUrl, api, webSearch, modelId, models, encryptedKey, keyUnavailable, managed, managedBy } =
 		service;
-	const { available, effort } = selection(service, catalog);
+	const { available, effort, defaultEffort } = selection(service, catalog);
 	const context = modelId
-		? describeContextWindow(modelId, models.find((entry) => entry.id === modelId)?.contextWindow)
+		? describeContextWindow(models.find((entry) => entry.id === modelId) ?? { id: modelId })
 		: undefined;
 	return {
 		id,
@@ -394,35 +505,44 @@ export function publicService(service, catalog) {
 		// context、output 与 pricing 只用于展示，不写入 model.json。
 		models: models.map((entry) => ({
 			...entry,
-			context: describeContextWindow(entry.id, entry.contextWindow),
-			output: describeMaxTokens(entry.id, entry.maxTokens),
-			pricing: describePrice(baseUrl, entry.id, entry.price),
+			context: describeContextWindow(entry),
+			output: describeMaxTokens(entry),
+			pricing: describePrice(baseUrl, entry),
 		})),
 		// 托管服务的 Key 只在内存，有没有看扩展是否已给出。
 		hasKey: Boolean(managed ? service.apiKey : encryptedKey),
 		keyUnavailable,
 		...(managed && { managed: managedBy ?? managed }),
+		// 扩展给的服务图标（设置页与模型选择里该服务及其模型都用它）与说明。
+		...(managed && service.icon && { icon: iconUrl(managed, service.icon) }),
+		...(managed && service.description && { description: service.description }),
 		available,
 		effort,
+		// 「恢复默认档位」回到的档位。
+		defaultEffort,
 		context,
 	};
 }
 
 /**
  * 托管服务（受信扩展提供）的规格由扩展决定，员工只能选用、选模型与档位；编辑、删除、加减模型都在这里拒绝。
- * @param {object|undefined} service 服务
+ * 企业策略只允许托管服务时（服务库带 managedOnly，见 mergeManaged），自建服务的新建与改动也在这里拒绝：
+ * 被隐藏的自建服务不在库里，要改的服务找不到时也按自建服务拒绝，而不是说「已变化」。
+ * @param {object} library 服务库
+ * @param {object|undefined} service 要改的服务，新建时为空
  * @returns {void}
  */
-function requireUnmanaged(service) {
+function requireEditable(library, service) {
 	if (service?.managed) throw new Error(`「${service.name}」由扩展提供，不能修改。`);
+	if (library.managedOnly) throw new Error(customDenied);
 }
 
 /** 保存一个服务并选用它，旧地址凭据仅属于原服务。@param {object} library 服务库 @param {object} input 表单值 @param {object} safeStorage 凭据保护 @returns {object} 新服务库 */
 export function updateService(library, input, safeStorage) {
 	const previousId = input.serviceId === undefined ? library.activeId : input.serviceId;
 	const previous = previousId ? findService(library, previousId) : undefined;
+	requireEditable(library, previous);
 	if (previousId && !previous) throw new Error("模型服务已变化，请重新打开设置。");
-	requireUnmanaged(previous);
 	const baseUrl = normalizeBaseUrl(input.baseUrl);
 	const modelId = input.modelId ? parseModelId(input.modelId) : "";
 	if (modelId === undefined) throw new Error("请输入有效的模型名。");
@@ -503,8 +623,8 @@ function neighbour(items, index) {
  */
 export function removeModel(library, serviceId, modelId) {
 	const service = findService(library, serviceId);
+	requireEditable(library, service);
 	if (!service) throw new Error("模型服务已变化，请重新打开设置。");
-	requireUnmanaged(service);
 	const index = service.models.findIndex(({ id }) => id === modelId);
 	if (index < 0) throw new Error("模型已变化，请重新打开设置。");
 	if (service.models.length === 1) throw new Error("至少保留一个模型。");
@@ -521,8 +641,8 @@ export function removeModel(library, serviceId, modelId) {
  */
 export function removeService(library, serviceId) {
 	const index = library.services.findIndex(({ id }) => id === serviceId);
+	requireEditable(library, library.services[index]);
 	if (index < 0) throw new Error("模型服务已变化，请重新打开设置。");
-	requireUnmanaged(library.services[index]);
 	if (library.services.length === 1) throw new Error("至少保留一个模型服务。");
 	// 接替的当前服务跳过还没拿到 Key 的托管服务（未登录时选了它就没有能用的模型）；都不行时仍按相邻取。
 	const others = library.services.filter((_, position) => position !== index);
@@ -541,8 +661,8 @@ export function removeService(library, serviceId) {
  */
 export function addModels(library, serviceId, ids) {
 	const service = findService(library, serviceId);
+	requireEditable(library, service);
 	if (!service) throw new Error("模型服务已变化，请重新打开设置。");
-	requireUnmanaged(service);
 	const parsed = Array.isArray(ids) && ids.length <= 50 ? ids.map(parseModelId) : [];
 	if (!parsed.length || parsed.includes(undefined)) throw new Error("请选择要添加的模型。");
 	const known = new Set(service.models.map(({ id }) => id));
@@ -584,10 +704,11 @@ export function runtimeSelection(service, catalog, wanted) {
 	const model = describeModel(service);
 	if (!model) return {};
 	const { available, format, off, effort, native } = selection(service, catalog, wanted);
-	const entry = native ?? nativeModel(service, model.id);
+	// 目录按模型条目解析（声明了 catalog 的按它）；发给服务的模型 ID 仍是 model.id，网关按自己的 ID 校验。
+	const record = service.models.find(({ id }) => id === model.id) ?? { id: model.id };
+	const entry = native ?? nativeModel(service, record);
 	// 模型条目声明了输入类型（托管服务由扩展给出）时以它为准；未收录的兼容网关由服务端协商图片输入；已知纯文本模型在发送前提示。
-	const declared = service.models.find(({ id }) => id === model.id)?.input;
-	model.input = declared ?? entry?.input ?? inputKinds.get(catalogModelId(model.id)) ?? ["text", "image"];
+	model.input = record.input ?? entry?.input ?? inputKinds.get(catalogIdOf(record)) ?? ["text", "image"];
 	if (entry) {
 		// 原生条目的请求兼容项（如 Claude 的自适应思考）随模型带上；服务端备用模型会另发 beta 字段，网关多半不支持。
 		const { allowedFallbackModels, ...compat } = entry.compat ?? {};

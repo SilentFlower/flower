@@ -17,7 +17,8 @@ internal static class PortableLauncher
     private const string Identity = "flower-desktop-portable-1";
     private const string UpdateMode = "--flower-apply-update";
     private const int WaitForQuit = 45000;
-    private static readonly Regex VersionPattern = new Regex(@"\A(0|[1-9][0-9]{0,7})\.(0|[1-9][0-9]{0,7})\.(0|[1-9][0-9]{0,7})\z");
+    // 开源版「主.次.修订」；企业在开源版本不变时重打的包带构建号「主.次.修订-构建号」（2～9999），与工作台的 desktop-version.mjs 一致。
+    private static readonly Regex VersionPattern = new Regex(@"\A(0|[1-9][0-9]{0,7})\.(0|[1-9][0-9]{0,7})\.(0|[1-9][0-9]{0,7})(-([2-9]|[1-9][0-9]{1,3}))?\z");
     private static readonly Regex NoncePattern = new Regex(@"\A[0-9a-f]{32}\z");
     private static readonly Encoding Utf8 = new UTF8Encoding(false);
     private static readonly string Root = Path.GetFullPath(AppDomain.CurrentDomain.BaseDirectory).TrimEnd(Path.DirectorySeparatorChar);
@@ -94,7 +95,7 @@ internal static class PortableLauncher
             throw new ArgumentException("更新请求的资料目录无效。");
         var before = InspectVersion(from);
         var after = InspectVersion(to);
-        if (before.Identity() != after.Identity() || new Version(to) <= new Version(from) || ReadPointer("current.txt") != from)
+        if (before.Identity() != after.Identity() || Comparable(to) <= Comparable(from) || ReadPointer("current.txt") != from)
             throw new InvalidOperationException("当前版本或更新渠道已变化，请重新检查更新。");
 
         // 先持有经过核对的父进程句柄，再通知工作台可以退出，避免等错 PID。
@@ -205,6 +206,9 @@ internal static class PortableLauncher
         FileAt(VersionExecutable(version));
         return marker;
     }
+
+    // 构建号当第四段比：不带构建号的第四段未定义、比任何构建号都小，0.1.21 < 0.1.21-2 < 0.1.22，与工作台判断更新的顺序一致。
+    private static Version Comparable(string version) { return new Version(version.Replace('-', '.')); }
 
     private static string VersionExecutable(string version) { return Path.Combine(VersionDirectory(version), Executable); }
     private static string VersionDirectory(string version)

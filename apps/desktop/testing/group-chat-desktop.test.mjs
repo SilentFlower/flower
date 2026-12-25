@@ -308,7 +308,7 @@ test("伙伴群聊：伙伴资料读不出时，群聊写明原因、不能发�
 	);
 	await desktop.restart();
 	const state = await desktop.state((current) => current.ready && current.group);
-	const reason = "伙伴资料暂时无法读取，为免覆盖，本次不能修改；重启 Flower 后再试。";
+	const reason = "伙伴资料暂时无法读取，为免覆盖，本次不能修改；重启应用后再试。";
 	assert.equal(state.partnersUnavailable, reason);
 	assert.equal(state.group.blocked, reason);
 	await assert.rejects(api.sendGroup(group.id, "还在吗"), new RegExp(reason));

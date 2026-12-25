@@ -31,10 +31,28 @@ const currencies = new Set(["USD", "CNY"]);
 export const modelApis = Object.keys(modelApiNames);
 let catalogLimits;
 let catalogPrices;
+let catalogIds;
 
 /** 解析明确已知的兼容模型别名。@param {string} id 网关模型 ID @returns {string} pi 目录 ID */
 export function catalogModelId(id) {
 	return modelAliases.get(id) ?? id;
+}
+
+/**
+ * 模型条目对应的 pi 目录 ID：条目声明了 catalog（托管服务的「等同于目录里的某个模型」）时用它，否则按已知别名解析模型 ID。
+ * catalog 只随所属条目生效：两个服务里同名的模型互不影响，实际请求仍发条目自己的 id。
+ * @param {{id?: string, catalog?: string}} [model] 模型条目 @returns {string|undefined} pi 目录 ID
+ */
+export function catalogIdOf(model) {
+	return model?.catalog ?? catalogModelId(model?.id);
+}
+
+/** 内置 pi 目录里是否有这个模型 ID（不含「服务商/ID」写法）。@param {unknown} id 模型 ID @returns {boolean} 是否收录 */
+export function isCatalogModel(id) {
+	catalogIds ??= new Set(
+		getBuiltinProviders().flatMap((provider) => getBuiltinModels(provider).map((model) => model.id)),
+	);
+	return typeof id === "string" && catalogIds.has(id);
 }
 
 /** 校验用户声明的有效窗口。@param value 模型设置中的窗口大小 @returns {number|undefined} 清空时采用自动识别 */
@@ -77,17 +95,25 @@ function catalogLimit(field) {
 	return catalogLimits[field];
 }
 
-/** 从本地 pi 目录和手动配置解析有效窗口。@param {string} id 模型 ID @param {number} override 手动窗口 @returns {object} 窗口大小及来源 */
-export function describeContextWindow(id, override) {
-	if (override !== undefined) return { limit: override, source: "custom" };
-	const recorded = catalogLimit("contextWindow").get(catalogModelId(id));
+/**
+ * 从本地 pi 目录和手动配置解析有效窗口。
+ * @param {{id: string, catalog?: string, contextWindow?: number}} model 模型条目，contextWindow 为手动窗口
+ * @returns {object} 窗口大小及来源
+ */
+export function describeContextWindow(model) {
+	if (model.contextWindow !== undefined) return { limit: model.contextWindow, source: "custom" };
+	const recorded = catalogLimit("contextWindow").get(catalogIdOf(model));
 	return recorded === undefined ? { limit: 32768, source: "fallback" } : { limit: recorded, source: "catalog" };
 }
 
-/** 从本地 pi 目录和手动配置解析每次请求的输出上限。@param {string} id 模型 ID @param {number} [override] 手动上限 @returns {object} 上限及来源，目录不认识时为 4096 */
-export function describeMaxTokens(id, override) {
-	if (override !== undefined) return { limit: override, source: "custom" };
-	const recorded = catalogLimit("maxTokens").get(catalogModelId(id));
+/**
+ * 从本地 pi 目录和手动配置解析每次请求的输出上限。
+ * @param {{id: string, catalog?: string, maxTokens?: number}} model 模型条目，maxTokens 为手动上限
+ * @returns {object} 上限及来源，目录不认识时为 4096
+ */
+export function describeMaxTokens(model) {
+	if (model.maxTokens !== undefined) return { limit: model.maxTokens, source: "custom" };
+	const recorded = catalogLimit("maxTokens").get(catalogIdOf(model));
 	return recorded === undefined ? { limit: 4096, source: "fallback" } : { limit: recorded, source: "catalog" };
 }
 
@@ -139,11 +165,11 @@ export function parsePrice(value) {
 
 /** 解析模型的单价：手动单价优先，其次按服务地址、官方服务商在本地 pi 目录中识别标价。
  * @param {string} baseUrl 服务地址
- * @param {string} id 模型 ID
- * @param {object} [price] 已校验的手动单价
+ * @param {{id: string, catalog?: string, price?: object}} model 模型条目，price 为已校验的手动单价
  * @returns {object|undefined} 每百万 tokens 的四项单价、币种与来源，识别不到或标价为 0 时为空
  */
-export function describePrice(baseUrl, id, price) {
+export function describePrice(baseUrl, model) {
+	const { price } = model;
 	if (price) {
 		// 兼容服务很少单独公布缓存价：缓存命中留空、缓存写入都按输入单价计算。
 		const { currency, input, output, cacheRead = input } = price;
@@ -177,8 +203,8 @@ export function describePrice(baseUrl, id, price) {
 	} catch {
 		url = undefined;
 	}
-	// 先按原 ID 匹配（如 OpenRouter 的 anthropic/claude-sonnet-5.5），再按已知别名匹配官方 ID。
-	const ids = [id, catalogModelId(id)];
+	// 先按原 ID 匹配（如 OpenRouter 的 anthropic/claude-sonnet-5.5），再按条目的目录 ID（声明的 catalog 或已知别名）匹配官方 ID。
+	const ids = [model.id, catalogIdOf(model)];
 	const lookup = (map, key) => ids.map((each) => map.get(key)?.get(each)).find(Boolean);
 	const hit =
 		(url && (lookup(catalogPrices.byUrl, url.href.replace(/\/+$/, "")) ?? lookup(catalogPrices.byHost, url.host))) ??
@@ -191,8 +217,8 @@ export function describePrice(baseUrl, id, price) {
 /** 解析服务当前模型的单价。@param config 已校验的 Host 设置 @returns {object|undefined} 同 describePrice */
 export function currentPrice(config) {
 	if (!config?.modelId) return undefined;
-	const entry = config.models?.find(({ id }) => id === config.modelId);
-	return describePrice(config.baseUrl, config.modelId, entry?.price);
+	const entry = config.models?.find(({ id }) => id === config.modelId) ?? { id: config.modelId };
+	return describePrice(config.baseUrl, entry);
 }
 
 /** 校验并规范化用户输入的模型服务地址。
@@ -232,7 +258,7 @@ export function parseModelId(value) {
  */
 export function describeModel(config) {
 	if (!config?.modelId || config.keyUnavailable) return undefined;
-	const entry = config.models?.find(({ id }) => id === config.modelId);
+	const entry = config.models?.find(({ id }) => id === config.modelId) ?? { id: config.modelId };
 	const api = parseModelApi(config.api);
 	// pi 按这里的单价计算每次调用的费用，币种随单价来源，由 Main 记账时另行记录。
 	const price = currentPrice(config);
@@ -244,8 +270,8 @@ export function describeModel(config) {
 		// Chat Completions 沿用原名，已有会话的历史仍按同一模型续接。
 		provider: api === modelApis[0] ? "flower-local" : `flower-${config.id}`,
 		baseUrl: sdkBaseUrl(api, config.baseUrl),
-		contextWindow: describeContextWindow(config.modelId, entry?.contextWindow).limit,
-		maxTokens: describeMaxTokens(config.modelId, entry?.maxTokens).limit,
+		contextWindow: describeContextWindow(entry).limit,
+		maxTokens: describeMaxTokens(entry).limit,
 		reasoning: false,
 		input: ["text"],
 		cost: price

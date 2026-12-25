@@ -467,7 +467,7 @@ export function createAgents({ directory, plugins = () => [] }) {
 				...publicAgent(entry),
 				prompt: entry.prompt ?? "",
 				...(builtin && { defaultPrompt: builtin.prompt }),
-				location: entry.place === "builtin" ? "随 Flower 提供" : entry.path,
+				location: entry.place === "builtin" ? "随应用提供" : entry.path,
 			};
 		},
 		/**
@@ -506,7 +506,7 @@ export function createAgents({ directory, plugins = () => [] }) {
 			return modify(async (index) => {
 				const entry = await find(workspace, ref, index);
 				if (entry.place !== "builtin" && entry.place !== "plugin")
-					throw new Error("个人与工作区子代理不能在 Flower 里编辑，可以停用或删除。");
+					throw new Error("个人与工作区子代理不能在这里编辑，可以停用或删除。");
 				const fields = formFields(input);
 				setSetting(index, settingKey(entry, workspace), (setting) => {
 					if (fields.resetPrompt) setting.prompt = undefined;
@@ -541,7 +541,7 @@ export function createAgents({ directory, plugins = () => [] }) {
 				const entry = await find(workspace, ref, index);
 				if (entry.place === "plugin") throw new Error("插件提供的子代理随插件卸载，请到「插件」页操作。");
 				if (entry.place !== "personal")
-					throw new Error("工作区 .claude/agents 与内置子代理不能在 Flower 里删除，可以停用。");
+					throw new Error("工作区 .claude/agents 与内置子代理不能在这里删除，可以停用。");
 				index.personal = index.personal.filter(({ file }) => file !== entry.key);
 				delete index.settings[settingKey(entry)];
 				await rm(entry.path, { force: true });

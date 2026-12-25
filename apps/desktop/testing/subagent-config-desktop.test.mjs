@@ -157,8 +157,8 @@ test("子代理可配置：自定义角色走所选模型与工具范围，中�
 		child.reports.map(({ kind, text }) => [kind, text]),
 		[["question", "notes.txt 缺少日期"]],
 	);
-	// 工作区角色不能在 Flower 里编辑，只能停用。
-	await assert.rejects(api.updateAgent(session, "project:code-reviewer.md", { model: null }), /不能在 Flower 里编辑/);
+	// 工作区角色不能在这里编辑，只能停用。
+	await assert.rejects(api.updateAgent(session, "project:code-reviewer.md", { model: null }), /不能在这里编辑/);
 
 	// 一（续）、内置角色改用快速服务的模型：子代理请求发到快速服务，用量记在快速服务的模型上。
 	const fastModel = { serviceId: fastService.id, modelId: "fast-model" };

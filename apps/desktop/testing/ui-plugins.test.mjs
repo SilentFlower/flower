@@ -3079,3 +3079,36 @@ test("企业关卡遮罩：有关卡的企业版一开始就盖上等待；阻�
 	await window.flowerGate.signOut();
 	assert.equal(calls.at(-1), "signOut");
 });
+
+test("视图替换：render 返回 null 时这份数据不替换，安静露出下一层（伙伴的新对话照旧显示内置标识）", () => {
+	const { window, document, plugins } = workbenchPage();
+	plugins.define({
+		id: "qa-partial",
+		name: "部分替换",
+		apply(ctx) {
+			ctx.views.replace({
+				view: "empty",
+				render: ({ partner }) => (partner ? null : ctx.components.element("p", "qa-partial-mark", "企业标识")),
+			});
+		},
+	});
+	const empty = document.getElementById("empty");
+	assert.equal(empty.querySelector(".qa-partial-mark").textContent, "企业标识");
+	window.flowerViews.refresh("empty", { partner: { name: "小助手" }, title: "" });
+	assert.equal(empty.dataset.viewReplaced, undefined);
+	assert.ok(!empty.querySelector(".qa-partial-mark"));
+	window.flowerViews.refresh("empty", { partner: null, title: "" });
+	assert.equal(empty.querySelector(".qa-partial-mark").textContent, "企业标识");
+});
+
+test("首页连接卡片：企业策略只用公司模型时不引导填服务商与 Key", () => {
+	const opened = [];
+	const { window, document } = workbenchPage({ actions: { openSettings: (id) => opened.push(id) } });
+	// 视图数据带 allowCustom（renderer 按策略 models.allowCustom 给），替换首页的插件拿到的也是它。
+	window.flowerViews.refresh("home", { connected: false, allowCustom: false });
+	const card = document.querySelector("#home-suggestions .home-connect");
+	assert.match(card.textContent, /模型服务暂不可用/);
+	assert.doesNotMatch(card.textContent, /API Key/);
+	card.querySelector(".button").click();
+	assert.deepEqual(opened, ["models"]);
+});
