@@ -1,6 +1,6 @@
 /**
  * 企业策略 enterprise.json：企业安装包的产品身份、随包扩展清单、登录扩展、更新地址、插件限制、模型服务限制、花费的显示币种、
- * 可用的搜索服务、默认皮肤与强制停用的内置功能。
+ * 可用的搜索服务、默认皮肤、强制停用与默认开启的内置功能。
  * 打包时（scripts/package-enterprise.mjs）与启动时（main.mjs launchWorkbench）用同一份校验；没有这个文件就是开源版。
  * 企业包靠不同的产品名、应用标识、资料目录与安装目录与开源版并存；可执行文件名与便携安装标记不随企业变（程序间认的名字）。
  * 设计见任务 12-23-desktop-enterprise-ext 的 design.md 3.2。
@@ -26,9 +26,12 @@ const fields = new Set([
 	"audit",
 ]);
 /**
- * 后来新增的策略字段与它要求的插件接口版本：旧载荷的程序不认识这些字段，会在启动时按「策略无效」退出，打包时先拦下。
+ * 后来新增的策略字段（用点隔开层级）与它要求的插件接口版本：旧载荷的程序不认识这些字段，会在启动时按「策略无效」退出，
+ * 打包时先拦下。
  */
-export const policyFieldApi = Object.freeze({ usage: "1.4", web: "1.4" });
+export const policyFieldApi = Object.freeze({ usage: "1.4", web: "1.4", "builtins.enabled": "1.8" });
+// 开源版默认关闭、要用户自己打开的内置功能：只有它们用得着由企业改成默认开启。
+const offByDefault = new Set(["computer"]);
 // 能限定的搜索服务：内置的各家，加上「让别的模型代搜」（model）。
 const searchIds = new Set([...searchProviders.map(({ id }) => id), "model"]);
 // 裁决点（与 extension-hooks.mjs 的 hookPoints 一致）：扩展裁决超时或出错时放行（open）还是拒绝（closed）。
@@ -234,12 +237,18 @@ export function parsePolicy(text, { extensions, builtins, hasFile, ignoreExtra =
 
 	const builtin = value.builtins ?? {};
 	if (!isObject(builtin)) throw new Error("builtins 要是对象");
-	only(builtin, new Set(["disabled"]), "builtins ");
-	const disabled = builtin.disabled ?? [];
+	only(builtin, new Set(["disabled", "enabled"]), "builtins ");
+	const { disabled = [], enabled = [] } = builtin;
 	if (!Array.isArray(disabled)) throw new Error("builtins.disabled 要是列表");
+	if (!Array.isArray(enabled)) throw new Error("builtins.enabled 要是列表");
 	for (const id of disabled) {
 		if (!builtins.has(id)) throw new Error(`builtins.disabled 里的 ${id} 不是内置功能`);
 		if (builtins.get(id)) throw new Error(`内置功能 ${id} 是基础功能，不能停用`);
+	}
+	for (const id of enabled) {
+		if (!offByDefault.has(id))
+			throw new Error(`builtins.enabled 里的 ${id} 不是默认关闭的内置功能，可以写 ${[...offByDefault].join("、")}`);
+		if (disabled.includes(id)) throw new Error(`内置功能 ${id} 不能既停用又默认开启`);
 	}
 
 	return Object.freeze({
@@ -268,7 +277,11 @@ export function parsePolicy(text, { extensions, builtins, hasFile, ignoreExtra =
 		web: Object.freeze({ ...(web.providers && { providers: Object.freeze([...new Set(web.providers)]) }) }),
 		// 员工没选过皮肤时用的皮肤（随包扩展登记的皮肤 id）；员工在外观页主动选过的以员工为准。
 		appearance: Object.freeze({ ...(appearance.skin && { skin: appearance.skin }) }),
-		builtins: Object.freeze({ disabled: Object.freeze([...new Set(disabled)]) }),
+		// enabled 只是没选过时的缺省值，员工关掉后以员工为准；disabled 才是强制的。
+		builtins: Object.freeze({
+			disabled: Object.freeze([...new Set(disabled)]),
+			enabled: Object.freeze([...new Set(enabled)]),
+		}),
 		hooks: Object.freeze({ ...hooks }),
 		// 每个扩展的快照队列容量与写满时的处理：gap 只留缺口记录照常写，block 拒绝写入。
 		audit: Object.freeze({ bytes: audit.bytes ?? spoolDefaultBytes, full: audit.full ?? "gap" }),

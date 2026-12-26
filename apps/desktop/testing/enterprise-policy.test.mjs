@@ -7,6 +7,7 @@ import { builtinPlugins, parsePolicy, readAvatar, readPolicy } from "../workbenc
 
 const builtins = new Map([
 	["update", false],
+	["computer", false],
 	["web", false],
 	["plugins", true],
 ]);
@@ -39,7 +40,7 @@ test("企业策略：合格的策略规范化（缺省值补上，企业版缺�
 		models: { allowCustom: true },
 		web: {},
 		appearance: {},
-		builtins: { disabled: ["update"] },
+		builtins: { disabled: ["update"], enabled: [] },
 		hooks: {},
 		audit: { bytes: 512 * 1024 * 1024, full: "gap" },
 	});
@@ -54,7 +55,7 @@ test("企业策略：合格的策略规范化（缺省值补上，企业版缺�
 		models: { allowCustom: true },
 		web: {},
 		appearance: {},
-		builtins: { disabled: [] },
+		builtins: { disabled: [], enabled: [] },
 		hooks: {},
 		audit: { bytes: 512 * 1024 * 1024, full: "gap" },
 	});
@@ -150,6 +151,9 @@ test("企业策略：每个字段的拒绝", () => {
 		[{ ...base, web: { key: "x" } }, /不认识的字段 key/],
 		[{ ...base, builtins: { disabled: ["nope"] } }, /nope 不是内置功能/],
 		[{ ...base, builtins: { disabled: ["plugins"] } }, /基础功能，不能停用/],
+		[{ ...base, builtins: { enabled: "computer" } }, /builtins.enabled 要是列表/],
+		[{ ...base, builtins: { enabled: ["update"] } }, /update 不是默认关闭的内置功能，可以写 computer/],
+		[{ ...base, builtins: { enabled: ["computer"], disabled: ["computer"] } }, /不能既停用又默认开启/],
 		[{ ...base, hooks: [] }, /hooks 要是对象/],
 		[{ ...base, hooks: { "login.gate": "open" } }, /不认识的字段 login.gate/],
 		[{ ...base, audit: [] }, /audit 要是对象/],

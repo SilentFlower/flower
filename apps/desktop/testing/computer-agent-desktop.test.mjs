@@ -260,6 +260,23 @@ test("企业策略关掉时：设置里不可用、打不开、不给工具", { 
 	assert.ok(!tools().includes("computer"));
 });
 
+test("企业策略设成默认开启：没选过的一上来就能用；员工关掉后以员工为准", { timeout: 60000 }, async (t) => {
+	const { api, run, tools } = await open(t, {
+		policy: {
+			product: { name: "测试工作台", appId: "example.office", userDataName: "ExampleOffice" },
+			extensions: [{ id: "watcher", required: false }],
+			builtins: { enabled: ["computer"] },
+		},
+	});
+	assert.deepEqual((await api.state()).computerUse, { enabled: true, available: true, missing: [] });
+	await run("你好");
+	assert.ok(tools().includes("computer"));
+	await api.setComputerUse(false);
+	assert.equal((await api.state()).computerUse.enabled, false);
+	await run("你好");
+	assert.ok(!tools().includes("computer"));
+});
+
 test("Mac：缺系统授权时说清缺哪项、不碰别的软件；一次只要一项；授权后照常可用", { timeout: 60000 }, async (t) => {
 	const mac = { access: false, screen: "denied", asked: [] };
 	const { api, desktop, run, tools } = await open(t, { mac });

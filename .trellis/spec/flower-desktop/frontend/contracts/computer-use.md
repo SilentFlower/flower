@@ -5,7 +5,7 @@
 ### 1. Scope / Trigger
 
 - 触发：改动 `computer-agent.mjs`、`computer-host.mjs`、`computer-helper/`（Go）、worker 的 `computerTool` 与 `nextComputers`、Main 的 `computerCall` / `computerOpen` / `submitRun` / `cancelRun` / `authorizeVerdict` 的第三个参数、`set-computer-use`、审批卡的 `computer` 分支，或升级 `@trycua/cua-driver`。
-- 在 Windows x64 与 Mac（arm64、x64）提供，默认关闭。Mac 只在 GitHub 的两种 Mac 机器（macOS 15）上用文本编辑验过截图、读取、填写与保存，没验过的见第 4 节末尾。决定与实测见任务 `12-26-desktop-computer-use`。
+- 在 Windows x64 与 Mac 提供，默认关闭。Mac 只在 GitHub 的两种 Mac 机器（macOS 15）上用文本编辑验过截图、读取、填写与保存，没验过的见第 4 节。决定与实测见任务 `12-26-desktop-computer-use`。
 
 ### 2. Signatures
 
@@ -16,15 +16,15 @@ createComputerAgent({ start, mac?, own, idle, jpeg, started?, ended?, time? }) /
 // computer-host.mjs 的参数：flower-computer.exe 的路径。它按行收发 JSON：
 //   { method: "press" | "choose" | "key", window, role, name, automationId, frame, text?, key?, clicked? } → { done? } | { opened? } | {} | { error }；{ method: "guard", window }
 // worker → Main：hostCall("web", { op: "computer", input, vision, session, workspaceId, requestId, runId })
-// workbench.json：computerUse: { enabled }（缺省 false）；state().computerUse = { enabled, available, missing }（missing：Mac 还缺的系统授权名）
-// 内置插件 ui/plugins/computer（backend）；企业停用：策略 builtins.disabled 含 "computer"
+// workbench.json：computerUse: { enabled }（没选过时开源版为 false）；state().computerUse = { enabled, available, missing }（missing：Mac 还缺的系统授权名）
+// 内置插件 ui/plugins/computer（backend）；企业策略 builtins.disabled 停用、enabled 默认开启
 ```
 
 ### 3. Contracts
 
 - **资格由 Main 在提交时定**（`submitRun` → `computerRuns`）：可用、开关打开、主会话或它的草稿、不是自动化、不是只读档、不是计划消息。worker 只按帧上的 `computer: true` 给工具；Main 每一步再查一次，途中切到只读立即不能用。
 - **不把内容带进裁决请求**：`request` 只有 `category`、`app`（小写程序名）、`operation`、`sensitive`，它会交给企业扩展与审计。窗口标题、控件名、输入的文字只放 `card`。`tool-display.mjs` 的 `describeComputer` 同理只写动作与编号；它在校验参数之前运行，不像编号、地址与按键的值一律不写。
-- **打开开关就是同意**：不逐个软件询问，自动编辑与完全访问都放行，只读档不给。用户的拒绝规则（按小写程序名）与企业的 `tool.call` 照常逐步裁决；被拒绝、或企业登记了 `tool.call` 时，`windows` 列表只给程序名、不给标题。
+- **打开开关就是同意**（企业默认开启的由企业告知）：不逐个软件询问，自动编辑与完全访问都放行，只读档不给。用户的拒绝规则与企业的 `tool.call` 照常逐步裁决；被拒绝、或企业登记了 `tool.call` 时，`windows` 列表只给程序名、不给标题。
 - **它是内置插件，开关以 Main 为准**：在「插件」页的内置功能里启停，启用前先出说明（启用即同意），启用后才有「设置 › 操作电脑」。停用不能只记在页面本机存储里：那样 AI 照样能操作。企业停用同时挡住 Main（`computerAvailable`）与界面。
 - **四类动作每次确认**（`send`、`delete`、`pay`、`install`）：模型标的 `risk` 或 Main 按控件名命中其一就问，走 `forced`，完全访问也问、不能记住。顺序固定为：重读 → 审批 → 等用户停手 → 再重读 → 标题、选中项、输入框的值与控件都没变才派发。控件连同它所在那条记录的文字一起核对（只有一行时也要），不能只认名字或先后次序；分不清就不执行。
 - **自己的窗口不列、不能操作**（`own`）：否则模型能替用户点审批卡上的「允许」。
@@ -46,7 +46,7 @@ createComputerAgent({ start, mac?, own, idle, jpeg, started?, ended?, time? }) /
 - **网页的文字与控件按画面顺序给模型**（`pageFlow`，取自驱动的文本树）：驱动分开给，看不出按钮属于哪一行。同名按钮按它前后的文字认，审批卡也写上前后文字；数目或编号对不上时退回分开列。
 - 只截图时不重读界面：重读会作废模型手上的编号，随后的点击被驱动拒绝。
 - **Excel、WPS 表格的格子不能用 `set_value`**：界面结构读回新值，表格其实没变。要点中、确认选中的就是它、再对窗口打字并回车。
-- 所以写入后一律附新截图并写明「以截图为准」。
+- 写入后一律附新截图并写明「以截图为准」。
 - 点击与按键的结果要写明「画面没变也可能已生效，不要重复」：实测模型会连点三次。
 - 不带控件编号的打字会进当前焦点所在的地方，只有上面表格那条路能用。
 - Mac 的角色名（`AXButton` 等）在读回来时换成 Windows 的叫法，后面的判断只写一遍。密码框只写在 `subrole` 里，所以读取走 `callTool`。

@@ -261,8 +261,10 @@ const storedAutoReview = (value) => {
 	} catch {}
 	return { enabled: value?.enabled !== false, ...(model && { model }) };
 };
-/** 操作电脑：缺省关闭，要用户自己打开。 */
-const storedComputerUse = (value) => ({ enabled: value?.enabled === true });
+/** 操作电脑：没选过时用 fallback（开源版关闭，企业策略可以改成开启），选过的以用户为准。 */
+const storedComputerUse = (value, fallback) => ({
+	enabled: typeof value?.enabled === "boolean" ? value.enabled : fallback,
+});
 /** 自动压缩设置：缺省开启，阈值为占上下文窗口的百分比 50～90，缺省 80。 */
 const storedCompaction = (value) => ({
 	auto: value?.auto !== false,
@@ -543,6 +545,7 @@ export function launchWorkbench() {
 	}
 
 	let loginWasOpen = gate.isOpen();
+	const computerDefault = enterprise?.builtins.enabled.includes("computer") ?? false;
 	// 必装扩展：主进程部分看扩展宿主的激活结果，页面部分看当前页面加载报来的结果（加载序号在 preload 取策略时发放，
 	// 重新加载后旧页面迟到的上报作废）。三者（主进程、页面、登录）都好了才开始初始化。
 	const requiredExtensions = enterprise?.extensions.filter(({ required }) => required).map(({ id }) => id) ?? [];
@@ -585,7 +588,7 @@ export function launchWorkbench() {
 		instructions: "",
 		compaction: storedCompaction(),
 		autoReview: storedAutoReview(),
-		computerUse: storedComputerUse(),
+		computerUse: storedComputerUse(undefined, computerDefault),
 	};
 	let persistedSelection = "";
 	const drafts = new Map();
@@ -1806,7 +1809,7 @@ export function launchWorkbench() {
 				instructions: typeof stored?.instructions === "string" ? stored.instructions.slice(0, 4000) : "",
 				compaction: storedCompaction(stored?.compaction),
 				autoReview: storedAutoReview(stored?.autoReview),
-				computerUse: storedComputerUse(stored?.computerUse),
+				computerUse: storedComputerUse(stored?.computerUse, computerDefault),
 			};
 			persistedSelection = workbench.selected;
 		} catch {

@@ -91,7 +91,7 @@ export async function readEnterpriseSource(sourceDir, pluginApiVersion) {
 	const written = JSON.parse(text);
 	for (const [field, wanted] of Object.entries(policyFieldApi))
 		assert(
-			!Object.hasOwn(written, field) || !apiProblem(wanted, pluginApiVersion),
+			field.split(".").reduce((at, key) => at?.[key], written) === undefined || !apiProblem(wanted, pluginApiVersion),
 			`策略字段 ${field} 要用插件接口 ${wanted} 起的开源载荷，这份载荷是 ${pluginApiVersion}`,
 		);
 	return { extensions, text, policy };
