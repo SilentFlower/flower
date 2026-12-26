@@ -483,7 +483,7 @@ export interface SubjectRuntime {
 	 */
 	getSession(sessionId: string): Promise<SessionSnapshot>;
 
-	/** 估算会话当前模型可见的历史。@param sessionId 本主体会话 @returns 当前窗口与估算，缺少模型时为空 */
+	/** 估算会话当前模型可见的历史，运行中包含本轮已有的消息。@param sessionId 本主体会话 @returns 当前窗口与估算，缺少模型时为空 */
 	getContextUsage(sessionId: string): Promise<RuntimeContextUsage | undefined>;
 
 	/**

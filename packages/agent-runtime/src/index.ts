@@ -103,6 +103,8 @@ interface ActiveRun {
 	runId: string;
 	controller: AbortController;
 	execution?: RuntimeExecution;
+	/** 本轮正在使用的压缩检查点，运行中自动压缩后随之变化；宿主自带执行体时没有。 */
+	checkpoint?: () => ContextCheckpoint | undefined;
 	/** 已排入执行体、尚未送达的插话，顺序与执行体队列一致。 */
 	steering: PendingSteer[];
 	/** 插话按提交顺序逐条排入执行体，附件读取较慢的插话不会被后来者越过。 */
@@ -616,10 +618,12 @@ class SessionRunner {
 		return this.withLease(() =>
 			this.withAccess((snapshot, grant) => {
 				if (!("model" in grant)) return undefined;
+				// 本轮的消息到收尾才写进会话记录；运行中按执行体手上的算，否则占用会停在上一轮结束时。
+				const { execution, checkpoint } = this.active ?? {};
 				return estimateRuntimeUsage(
 					grant.model,
-					snapshot.messages,
-					snapshot.contextCheckpoint,
+					execution?.getMessages().filter((message) => message.role !== "system") ?? snapshot.messages,
+					execution ? checkpoint?.() : snapshot.contextCheckpoint,
 					grant.systemPrompt,
 					grant.tools,
 					grant.compaction,
@@ -960,7 +964,10 @@ class SessionRunner {
 				projection = createContextWindow(grant.streamFn, checkpoint, grant.compaction);
 				execution = createNativeExecution(grant, context, projection.streamFn, tools);
 			}
-			if (this.active?.runId === runId) this.active.execution = execution;
+			if (this.active?.runId === runId) {
+				this.active.execution = execution;
+				this.active.checkpoint = projection?.checkpoint;
+			}
 			if (context.signal.aborted) {
 				status = "cancelled";
 			} else {

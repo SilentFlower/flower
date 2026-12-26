@@ -461,6 +461,42 @@ describe("共享运行时长会话", () => {
 		expect(await line({ auto: false, threshold: 0.5 })).toBeUndefined();
 	});
 
+	it("运行中的占用包含本轮已有的消息，每多一步工具结果就变大，收尾后与会话记录一致", async () => {
+		const usage = async () => (await host.client.getContextUsage(session))?.tokens ?? 0;
+		const seen: number[] = [];
+		const read: AgentTool = {
+			name: "read",
+			label: "读取",
+			description: "读取",
+			parameters: { type: "object", properties: {} } as AgentTool["parameters"],
+			execute: async () => {
+				seen.push(await usage());
+				return { content: [{ type: "text", text: "明细 ".repeat(200) }], details: {} };
+			},
+		};
+		let calls = 0;
+		const host = fixture(
+			memory(),
+			() =>
+				++calls === 1
+					? response([{ type: "text", text: "你好。" }])
+					: calls < 5
+						? response([{ type: "toolCall", id: `call-${calls}`, name: "read", arguments: {} }], "toolUse")
+						: response([{ type: "text", text: "读完了。" }]),
+			[read],
+			{ model: { ...model, contextWindow: 32_768 } },
+		);
+		await host.submit("你好");
+		const before = await usage();
+		expect(await host.submit("读三次")).toMatchObject({ status: "succeeded" });
+		expect(seen).toHaveLength(3);
+		// 第一步时已带上本轮的问题；之后每一步都带上前一步的结果。
+		expect(seen[0]).toBeGreaterThan(before);
+		expect((seen[1] ?? 0) - (seen[0] ?? 0)).toBeGreaterThan(200);
+		expect((seen[2] ?? 0) - (seen[1] ?? 0)).toBeGreaterThan(200);
+		expect(await usage()).toBeGreaterThan(seen[2] ?? 0);
+	});
+
 	it("阈值触发但找不到切点时照常发送本来放得下的请求", async () => {
 		let calls = 0;
 		let summaries = 0;

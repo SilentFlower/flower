@@ -2126,6 +2126,20 @@ async function refreshContextUsage(reset = false) {
 	}
 }
 
+let contextTimer;
+let contextBehind = false;
+/** 运行中随每一步更新占用。工具一步接一步时最多每秒算一次：估算要过一遍整段对话。@returns {void} */
+function refreshContextSoon() {
+	// 正在算的那次可能没赶上这一步，算完再补一次。
+	contextBehind = Boolean(contextTimer);
+	contextTimer ??= setTimeout(async () => {
+		contextBehind = false;
+		await refreshContextUsage();
+		contextTimer = undefined;
+		if (contextBehind) refreshContextSoon();
+	}, 1000);
+}
+
 function update(next) {
 	const old = session;
 	const previous = state;
@@ -2930,7 +2944,10 @@ function receive(event) {
 	};
 	requests.set(event.requestId, record);
 	applyEvent(record, event);
-	if (type === "tool_result") forgetMissingPaths(sessionId);
+	if (type === "tool_result") {
+		forgetMissingPaths(sessionId);
+		if (sessionId === session) refreshContextSoon();
+	}
 	if (type === "terminal") {
 		forgetMissingPaths(sessionId);
 		timeline.active.delete(requestId);
