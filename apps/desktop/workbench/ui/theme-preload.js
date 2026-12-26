@@ -30,10 +30,15 @@ window.flowerTheme = (() => {
 	});
 	// 外观页的三种颜色各自对应的变量。
 	const colorNames = Object.freeze({ accent: "--accent", success: "--good", danger: "--danger" });
-	// 内置皮肤叫「默认」而不是产品名：企业版换了助手名字后，皮肤列表里不出现开源版的品牌，也不与企业皮肤重名。
-	const flower = Object.freeze({ id: "flower", name: "默认", tokens: Object.freeze({ light: {}, dark: {} }) });
 	// 企业策略的默认皮肤（appearance.skin）：员工没选过皮肤时用它，员工在外观页主动选过的（含内置皮肤）以员工为准。
 	const policySkin = window.flower?.policy?.appearance?.skin;
+	// 内置皮肤不用产品名：企业版换了助手名字后，皮肤列表里不出现开源版的品牌。企业指定了默认皮肤时它已不是默认的，
+	// 再叫「默认」会让员工以为选它才是公司的样子，改叫「经典」。
+	const flower = Object.freeze({
+		id: "flower",
+		name: policySkin ? "经典" : "默认",
+		tokens: Object.freeze({ light: {}, dark: {} }),
+	});
 	const skins = new Map([[flower.id, flower]]);
 	// 皮肤图标只收纯图形元素；脚本、样式、外部内容与事件属性一律拒绝。
 	const iconElements = new Set([
@@ -305,13 +310,25 @@ window.flowerTheme = (() => {
 				continue;
 			}
 			replaced.set(symbol.id, { viewBox: symbol.getAttribute("viewBox"), nodes: [...symbol.childNodes] });
-			const group = document.createElementNS("http://www.w3.org/2000/svg", "g");
-			for (const attribute of iconPaint)
-				if (svg.hasAttribute(attribute)) group.setAttribute(attribute, svg.getAttribute(attribute));
-			group.append(...[...svg.childNodes].map((node) => document.importNode(node, true)));
-			symbol.replaceChildren(group);
-			symbol.setAttribute("viewBox", svg.getAttribute("viewBox"));
+			drawIcon(symbol, svg);
 		}
+	}
+
+	/** 把校验过的 SVG 画进精灵里的一个图标。@param {SVGSymbolElement} symbol 精灵图标 @param {SVGSVGElement} svg 图形 @returns {void} */
+	function drawIcon(symbol, svg) {
+		const group = document.createElementNS("http://www.w3.org/2000/svg", "g");
+		for (const attribute of iconPaint)
+			if (svg.hasAttribute(attribute)) group.setAttribute(attribute, svg.getAttribute(attribute));
+		group.append(...[...svg.childNodes].map((node) => document.importNode(node, true)));
+		symbol.replaceChildren(group);
+		symbol.setAttribute("viewBox", svg.getAttribute("viewBox"));
+	}
+
+	/** 登记插件给的图标前校验，免得不合格的 SVG 用上或盖住合法图标。@param {string} name 图标名 @param {unknown} markup SVG 文本 @returns {SVGSVGElement} 图形 */
+	function checkedIcon(name, markup) {
+		const svg = typeof markup === "string" && markup.length <= 20000 ? iconNode(markup) : undefined;
+		if (!svg) throw new Error(`图标 ${name} 的 SVG 未通过校验`);
+		return svg;
 	}
 
 	/** 把实际的会话区底色、正文色与材质告诉 Main：标题栏按钮颜色、窗口底色与下次启动的底色都按它。 */
@@ -455,9 +472,7 @@ window.flowerTheme = (() => {
 	 */
 	function replaceIcon(name, markup) {
 		if (typeof name !== "string" || !/^[a-z0-9-]+$/.test(name)) throw new Error("图标名只能用小写字母、数字与连字符");
-		// 登记时就校验，免得不合格的 SVG 盖住下面一层的合法图标。
-		if (typeof markup !== "string" || markup.length > 20000 || !iconNode(markup))
-			throw new Error(`图标 ${name} 的 SVG 未通过校验`);
+		checkedIcon(name, markup);
 		const entry = { markup };
 		if (!pluginIcons.has(name)) pluginIcons.set(name, []);
 		pluginIcons.get(name).push(entry);
@@ -471,6 +486,22 @@ window.flowerTheme = (() => {
 			iconsVersion++;
 			paintIcons();
 		};
+	}
+
+	/**
+	 * 插件往精灵里加一个自己的图标，用「插件 id:图标名」引用，与内置图标、别的插件都不重名。
+	 * @param {string} plugin 插件 id @param {string} name 图标名 @param {string} markup SVG 文本（校验规则同皮肤图标）
+	 * @returns {() => void} 注销函数
+	 */
+	function addIcon(plugin, name, markup) {
+		if (typeof name !== "string" || !/^[a-z0-9][a-z0-9-]{0,63}$/.test(name))
+			throw new Error("图标名只能用小写字母、数字与连字符");
+		const symbol = document.createElementNS("http://www.w3.org/2000/svg", "symbol");
+		symbol.id = `icon-${plugin}:${name}`;
+		if (document.getElementById(symbol.id)) throw new Error(`图标「${name}」已登记`);
+		drawIcon(symbol, checkedIcon(name, markup));
+		document.querySelector(".icon-definitions").append(symbol);
+		return () => symbol.remove();
 	}
 
 	/** 换成已登记的皮肤（员工在外观页的选择）。@param {string} id 皮肤 id @returns {void} */
@@ -579,6 +610,7 @@ window.flowerTheme = (() => {
 		register,
 		use,
 		replaceIcon,
+		addIcon,
 		mountStyles,
 		settle,
 		get defaults() {

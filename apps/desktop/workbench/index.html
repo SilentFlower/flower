@@ -207,7 +207,7 @@
 				</div>
 			</div>
 			<div class="sidebar-main" id="sidebar-main">
-				<button class="button new-thread" id="new-session" data-part="new-session" type="button" disabled><svg class="icon" aria-hidden="true"><use href="#icon-plus"/></svg>新建会话</button>
+				<button class="button new-thread" id="new-session" data-part="new-session" type="button" disabled><svg class="icon" aria-hidden="true"><use href="#icon-plus"/></svg>新建会话<kbd class="new-thread-key" id="new-session-key" aria-hidden="true"></kbd></button>
 				<div class="sidebar-scroll" id="sidebar-scroll">
 					<section class="interrupted-banner" id="interrupted-banner" aria-labelledby="interrupted-title" hidden>
 						<p id="interrupted-title"></p>
@@ -218,7 +218,7 @@
 						</div>
 					</section>
 					<div class="sidebar-actions" id="session-search-region">
-						<div class="session-search">
+						<div class="session-search" data-part="sidebar-search">
 							<svg class="icon" aria-hidden="true"><use href="#icon-search"/></svg>
 							<label class="sr-only" for="session-search">按名称、工作区或对话内容搜索会话</label>
 							<input id="session-search" type="search" maxlength="180" placeholder="搜索" autocomplete="off">

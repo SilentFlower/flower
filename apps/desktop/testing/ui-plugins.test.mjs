@@ -2689,6 +2689,39 @@ test("「插件」页：随安装包提供的扩展单独一组，写明不能�
 	assert.ok(row.querySelector("[role=switch]").disabled);
 	assert.ok(!row.querySelector("[data-plugin-uninstall]"));
 	assert.ok(!document.getElementById("plugins-installed").querySelector('[data-plugin="corp"]'));
+
+	// 有自己设置页的，卡片与侧栏用同一个图标；没有设置页或没给图标的用通用图标。
+	const mark = (id) => group.querySelector(`[data-plugin="${id}"] .settings-tile use`).getAttribute("href");
+	assert.equal(mark("corp"), "#icon-shield");
+	// 插件自己加的图标，停用时随其他登记一起撤下。
+	const added = [];
+	window.flowerTheme = {
+		addIcon(...entry) {
+			added.push(entry);
+			return () => added.splice(added.indexOf(entry), 1);
+		},
+	};
+	for (const [id, icon] of [
+		["account", "account:user"],
+		["plain", undefined],
+	])
+		await window.flowerPlugins.external({
+			id,
+			name: id,
+			version: "1.0.0",
+			bundled: true,
+			load: async () => (ctx) => {
+				if (icon) ctx.icons.add("user", "<svg/>");
+				ctx.settings.add({ id, title: id, icon, mount() {} });
+			},
+		});
+	assert.equal(document.querySelector('[data-setting="account"] use').getAttribute("href"), "#icon-account:user");
+	assert.deepEqual([mark("account"), mark("plain")], ["#icon-account:user", "#icon-shield"]);
+	assert.deepEqual(added, [["account", "user", "<svg/>"]]);
+	window.flowerPlugins.define({ id: "qa-icon", name: "图标", apply: (ctx) => void ctx.icons.add("star", "<svg/>") });
+	assert.equal(added.length, 2);
+	await window.flowerPlugins.setEnabled("qa-icon", false);
+	assert.deepEqual(added, [["account", "user", "<svg/>"]]);
 });
 
 test("「插件」页：插件程序多次退出被停止时标红说明并给「重新启动」，重新启动后恢复", async () => {

@@ -20,7 +20,7 @@ ctx.sidebar.add({ id, title, icon, order, page? | onClick? })
 ctx.panel.add({ id, title, icon, order, builtin?: true, mount?(el) → { show(context), hide(), release?() → Promise<boolean>, dispose?() } })
 ctx.actions.openPanel(id, context) → Promise<boolean>; ctx.actions.submit(text) → Promise<boolean>; ctx.actions.cancelRun(sessionId, requestId, runId)
 ctx.composer.addButton({ id, title, icon, side: "start"|"end", order, onClick?(button) | render?(el) }); ctx.composer.addMenuItem({ id, label, icon, order, onSelect })
-ctx.overlay.add({ id, render(el) }); ctx.icons.replace(name, svg); ctx.views.replace({ view: "home" | "empty" | "context" | "session-row" | "message-header", render(data) → Element })
+ctx.overlay.add({ id, render(el) }); ctx.icons.add(name, svg); ctx.icons.replace(name, svg); ctx.views.replace({ view: "home" | "empty" | "context" | "session-row" | "message-header", render(data) → Element })
 ctx.messages.addAction(…)、addBlock(…)；ctx.components.heading/group/row/feedback —— 见 [回复扩展与公共部件](./ui-plugin-messages.md)
 ctx.layout.addRegion(…) —— 见 [界面编排](./ui-plugin-layout.md)
 ctx.actions.appendPrompt(text) → boolean
@@ -41,7 +41,8 @@ ctx.on("state"|"session"|"push"|"theme"|"navigate"|"plugins", fn); ctx.storage.g
 - 视图替换（`ui/kernel/views.js`）：视图位 `home`（`#home-suggestions`，数据 `{ connected }`）与 `empty`（`#empty`，数据 `{ partner, title }`），以及 `context`（`#context-body`，上下文详情卡的内容，数据由 `renderer.js` 的 `showContextUsage` 交来；底部说明与「压缩」按钮在替换范围外，插件换不掉），数据由拥有它的模块经 `flowerViews.refresh` 交来；逐项视图 `session-row`（会话行按钮的内容，数据 `{ id, title, indicator, pinned, archived, muted, partner, at, active }`）与 `message-header`（助手消息头的署名 `.message-author`，数据 `{ author }`），生成方在数据或 `flowerViews.version` 变化时调 `fill`，登记变化经 `watch` 通知重画。外层元素、事件与标记由内核保留（会话行的点选、选项菜单与读屏名字照旧，消息头的状态与操作按钮不在替换范围），`render` 的返回元素放进 `display: contents` 的外壳。同一视图后登记的生效，注销或渲染抛错时露出下一层；全部注销时露出内置内容（替换期间内置元素仍在原处只是不显示，旧模块照常按 ID 写入）。首页建议本身是内置插件 `home`（随机 4 条、换一批、「不再显示」即停用本插件并可撤销、没有可用模型时显示连接卡片），停用后建议区为空。
 - `settings.addSection` 只收 `management.js` 的 `extras` 里列出的页面（目前只有 `usage` 的 `#usage-extra`），先 `render` 再挂载，抛错时页面不留空块。整页替换不提供：内置设置页没有对应的公开数据接口，换掉整页等于让插件重写一遍。
 - `appendPrompt` 把文字另起一行接在输入框已有内容之后并记进草稿；超过输入框上限时不加入、提示并返回 `false`。
-- 插件图标（`ctx.icons.replace`）盖在皮肤图标之上，同名后登记的生效，注销后露出下面一层；登记时即按皮肤图标的规则校验，不合格抛错。
+- 插件自己的图标（`ctx.icons.add`，1.6）放进同一个精灵，id 为 `icon-<插件 id>:<图标名>`：冒号不在内置图标名、`replace` 与皮肤图标允许的字符里，三者不会互相覆盖；所有接收图标名的入口都拼 `#icon-<名字>`，不用逐处支持。
+- 插件替换的图标（`ctx.icons.replace`）盖在皮肤图标之上，同名后登记的生效，注销后露出下面一层；登记时即按皮肤图标的规则校验，不合格抛错。
 - `submit` 与发送键共用 `sendPrompt()`，返回是否已提交或已排队；输入框里有用户没发的文字或附件、没有工作区或模型、工作台未就绪、推理强度保存中、首条消息正在发出时直接返回 `false`，不改输入框也不转去配置。
 - 设置导航按 `group`（主栏目在前、系统栏目在分隔线后）与 `order` 排列，按钮带 `data-setting`，ID 为 `settings-<id>`（页面里已有同名元素时不设）；侧栏工具入口 ID 为 `sidebar-<id>`，指向整页的随页面切换标 `aria-current`。
 - 内置页面以 `mount` 交回页面里已有的静态元素；停用后入口与登记撤掉、页面隐藏，元素留在原处（旧模块仍按 ID 写入）。导航按钮等由登记生成的元素可能尚未生成或已移除，旧模块要按 ID 现取并容忍为空，不能在载入时缓存。

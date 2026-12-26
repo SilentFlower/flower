@@ -196,9 +196,10 @@ window.flowerPlugins.define({
 					const head = element("div", "plugin-card-head");
 					const mark = element("span", "settings-tile");
 					if (plugin.enabled && !plugin.error) mark.dataset.tone = "accent";
-					mark.append(
-						icon(kinds.includes("皮肤") ? "sparkle" : kinds.includes("AI 工具") ? "tool" : bundled ? "shield" : "grip"),
-					);
+					// 有自己设置页的与侧栏用同一个图标，几张卡片一眼分得开；没有的按提供什么给。
+					const own = ctx.plugins.icon(plugin.id);
+					const kind = kinds.includes("皮肤") ? "sparkle" : kinds.includes("AI 工具") ? "tool" : bundled ? "shield" : "grip";
+					mark.append(icon(own ?? kind));
 					const label = element("div");
 					const name = element("span", "settings-row-name", `${plugin.name} `);
 					name.append(element("small", "", version));

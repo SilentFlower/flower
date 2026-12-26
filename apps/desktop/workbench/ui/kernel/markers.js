@@ -70,6 +70,7 @@ window.flowerMarkers = Object.freeze({
 		"effort-stops",
 		"effort-knob",
 		"sidebar-top",
+		"sidebar-search",
 		"sidebar-footer",
 		"sidebar-user",
 		"sidebar-user-mark",

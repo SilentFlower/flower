@@ -63,6 +63,7 @@ window.flowerTokens = Object.freeze({
 	"--layout-sidebar-min": "布局 · 侧栏最窄",
 	"--layout-sidebar-max": "布局 · 侧栏最宽",
 	"--layout-thread-width": "布局 · 消息栏宽度",
+	"--layout-home-width": "布局 · 首页输入框与建议的最大宽度",
 	"--layout-message-actions": "布局 · 回复操作的位置（top 在消息头，bottom 在回复末尾）",
 	"--app-wallpaper": "组件 · 窗口背景图（url()，只能是本机文件或包内资源）",
 	"--sidebar-bg": "组件 · 侧栏背景",

@@ -1,6 +1,6 @@
 # Flower 插件作者手册
 
-插件接口 **1.5**（1.0 起稳定，见「1.0 稳定接口」；1.1 新增了企业版登录用的接口，1.2 新增了受信扩展的托管模型服务，1.3 新增了托管服务的图标、说明、目录模型与默认档，企业版的助手名字、头像与默认皮肤，以及模型与推理强度选择器的标记，1.4 新增了上下文详情卡的替换、在用量页加内容与设置页面板的标记，企业版的显示币种与可用搜索服务，1.5 新增了托管模型服务的请求改写）。这份手册是插件接口的唯一说明：清单字段、`ctx` 上的接口、可用的变量与标记、生命周期和限制。写插件时以这里和 `node flower-plugin.mjs list …` 的输出为准，不以 Flower 源码里的内部写法为准。
+插件接口 **1.6**（1.0 起稳定，见「1.0 稳定接口」；1.1 新增了企业版登录用的接口，1.2 新增了受信扩展的托管模型服务，1.3 新增了托管服务的图标、说明、目录模型与默认档，企业版的助手名字、头像与默认皮肤，以及模型与推理强度选择器的标记，1.4 新增了上下文详情卡的替换、在用量页加内容与设置页面板的标记，企业版的显示币种与可用搜索服务，1.5 新增了托管模型服务的请求改写，1.6 新增了插件自己的图标）。这份手册是插件接口的唯一说明：清单字段、`ctx` 上的接口、可用的变量与标记、生命周期和限制。写插件时以这里和 `node flower-plugin.mjs list …` 的输出为准，不以 Flower 源码里的内部写法为准。
 
 ## 能做什么
 
@@ -8,6 +8,7 @@
 | --- | --- |
 | 换一套配色、字号、圆角、布局 | 清单里的 `themes`（皮肤），或代码里 `ctx.theme.register` |
 | 改 Flower 自带界面的样子 | 皮肤样式表或插件样式表，只按 `data-region`、`data-part` 标记选元素 |
+| 用自己的图标 | `ctx.icons.add` |
 | 换图标 | 皮肤的 `icons`，或 `ctx.icons.replace` |
 | 加设置页、整页、侧栏入口、右栏页签 | `ctx.settings.add`、`ctx.pages.add`、`ctx.sidebar.add`、`ctx.panel.add` |
 | 在窗口四边加自己的区域（应用栏、公告条、状态栏） | `ctx.layout.addRegion` |
@@ -143,6 +144,7 @@ export function activate(ctx) {
 - **1.3 新增**：`api.models.provide` 的 `icon`、`description` 与模型的 `catalog`、`effort`（见「托管模型服务」）；企业策略的 `models.allowCustom`、`product.shortName`、`product.avatar` 与 `appearance.skin`（见「企业安装包」）；模型与推理强度选择器的标记（区域 `model-picker`，部件 `effort-label`、`effort-track`、`effort-rail`、`effort-fill`、`effort-stops`、`effort-knob`）、侧栏顶部一排 `sidebar-top`、侧栏底部 `sidebar-footer` 与企业版员工行 `sidebar-user`（`sidebar-user-mark` 员工标记、`sidebar-user-name` 姓名）、可选的 `[aria-current]` 与 `[data-sidebar]`（见「样式与皮肤」）；视图的 `render` 可返回 `null`，`home` 视图数据带 `allowCustom`。用到这几项的扩展写 `"flower": "1.3"`——旧版 Flower 会忽略这些字段，扩展照常运行而图标、说明与模型能力悄悄降级，写了 1.3 打进旧载荷时打包直接失败。
 - **1.4 新增**：`context` 视图（输入框里上下文圆环的详情卡）、`ctx.settings.addSection`（在用量页加内容）；标记：区域 `context` 与部件 `context-amount`、`context-bar`、`context-items`、`context-foot`（详情卡），部件 `settings-panel`（设置页里成块的面板与卡片）、`settings-choice`（单选卡片）、`settings-tabs`（列表上方的筛选）；企业策略的 `usage` 与 `web`（见「企业安装包」）。用到的插件写 `"flower": "1.4"`。
 - **1.5 新增**：`api.models.provide` 的 `request`（发送前改写发往本服务的请求）与模型的 `webSearch`（声明不支持自带搜索），见「托管模型服务」。用到的扩展写 `"flower": "1.5"`——旧版 Flower 会忽略这两项，写了 1.5 打进旧载荷时打包直接失败。
+- **1.6 新增**：`ctx.icons.add`（插件自己的图标，见「入口与 ctx」）；公开变量 `--layout-home-width`（首页输入框与建议的最大宽度）；部件标记 `sidebar-search`（侧栏的搜索框）。用到的插件写 `"flower": "1.6"`。
 
 | 接口 | 说明 |
 | --- | --- |
@@ -171,7 +173,8 @@ export function activate(ctx) {
 | `ctx.notify({ title?, body, session?, page? })` | 发系统通知，返回 `Promise<{ shown, reason? }>`。标题最多 64 字、正文最多 200 字，**系统通知的标题写成「插件名：标题」**。窗口在前台时不发系统通知，改成页面提示条（`reason: "focused"`）；`session` 开了免打扰时不发（`"muted"`）；**每个插件每分钟最多 5 条**（`"limited"`，提示条也算）；系统不支持通知时为 `"unsupported"`。点击回到工作台：给了 `session` 打开这个会话，给了 `page` 打开这个页面（只能是本插件用 `ctx.pages.add`、`ctx.settings.add` 登记的）。会话不存在、页面不是自己的或参数不对时 Promise 被拒绝 |
 | `ctx.tray.add({ id, title, order?, onClick })` | 系统托盘菜单的条目（Windows 版有托盘，其余平台照常登记、不显示）：排在「打开」与「退出」之间，按插件分组、组间有分隔线，标题后标插件名；**每个插件最多 5 条**，标题最多 40 字。点击时先回到工作台再调 `onClick`。停用插件或页面重新加载时撤下 |
 | `ctx.theme.register({ id, name, tokens, css?, icons? })` | 登记皮肤，在外观页「皮肤」里选用 |
-| `ctx.icons.replace(name, svg)` | 替换一个图标（`list icons` 查名字；SVG 要求见「样式与皮肤」） |
+| `ctx.icons.add(name, svg)` | 加一个自己的图标（1.6 起）。之后凡是填图标名的地方（设置页、整页、侧栏入口、按钮、菜单、`ctx.components.icon`）都写 `"<插件 id>:<图标名>"`，如 `"hello:user"`；要先加再用。`name` 用小写字母、数字与连字符；`svg` 是 SVG 文本，要求同皮肤图标（见「样式与皮肤」）。与内置图标统一的画法：`viewBox="0 0 24 24"`，只写线条、不写颜色。图标放在包里时，在入口模块顶层读：`const user = await fetch(new URL("./user.svg", import.meta.url)).then((file) => file.text())` |
+| `ctx.icons.replace(name, svg)` | 替换一个内置图标，用到它的地方都会变（`list icons` 查名字；SVG 要求见「样式与皮肤」） |
 | `ctx.styles.add(href)` | 动态加一张样式表（一般用清单里的 `styles` 即可） |
 | `ctx.on(event, fn)` | 订阅事件：`theme`（换肤或深浅变化）、`navigate`（打开的设置页或整页 id）、`session`（切换到的会话 id）、`plugins`（插件列表变化）、`identity`（企业版登录、换人或退出登录，拿到与 `ctx.identity()` 相同的值，1.1 起） |
 | `ctx.identity()` | 企业版登录后的当前用户 `{ user: { id, name, avatar? } }`（冻结的副本，不含令牌）；没有登录要求或未登录时为 `undefined`。1.1 起 |
@@ -194,7 +197,7 @@ export function activate(ctx) {
 - **选元素**：改 Flower 的界面只用 `[data-region="…"]`、`[data-part="…"]`，可配合 `[data-id]`、`[data-role]`、`[data-status]`（轮次的回复状态，取值同回复按钮的 `status`）、`[data-part-replaced]`（被插件替换的零件，值为零件名）、`[aria-current="true"]`（当前项：当前会话行、当前模型，1.3 起）、`[data-region="app"][data-sidebar="collapsed"]`（侧栏折叠，取值 `expanded` 或 `collapsed`，1.3 起）与元素名；深浅用 `:root[data-scheme="dark"]`。`list markers` 查可用标记。
 - **你自己的元素**：类名、ID 与自定义变量以 `<id>-` 开头（如 `.hello-card`、`--hello-gap`），不会与 Flower 冲突。
 - **变量**：颜色、字号、圆角、间距、布局用公开变量 `var(--canvas)` 等，`list tokens` 查清单与说明。用户在外观里改的强调色总在最上层。
-- **皮肤**：`tokens` 分 `light`、`dark` 两套；浅色代码区要连同 `--code-scheme: light` 一起写。皮肤样式表排在所有样式表最后。同一时间只生效一款皮肤；插件的 `styles` 不管选哪款皮肤都在。内置皮肤在外观页叫「默认」（id `flower`）。
+- **皮肤**：`tokens` 分 `light`、`dark` 两套；浅色代码区要连同 `--code-scheme: light` 一起写。皮肤样式表排在所有样式表最后。同一时间只生效一款皮肤；插件的 `styles` 不管选哪款皮肤都在。内置皮肤在外观页叫「默认」，企业策略指定了默认皮肤时叫「经典」（id 都是 `flower`）。
 - **图标**：SVG 根元素要带 `xmlns="http://www.w3.org/2000/svg"` 与 `viewBox`，只用 `path`、`circle`、`g` 等图形元素，不能有 `style` 属性、事件属性与外部链接，否则不替换。`effort-petal` 是推理强度滑杆里飘动的装饰，填充图形（`fill="currentColor"`）而不是描边。
 - **限制**：不能用 `<style>` 元素和 `style="…"` 属性；代码里改样式用 `element.style.xxx = …` 或切换自己的类名。包里所有 `.css`（含 `@import` 引入的）都按上面的规则检查。
 
@@ -394,7 +397,7 @@ npm run package:enterprise-mac -w @flower-ai/flower-desktop -- --dmg <DMG> --arc
 | `update` | `{ manifestUrl }`：企业自己的 `https` 更新清单地址（文件名 `flower-desktop-update.json`，跳转与下载只认同源；Mac 读同目录下的 `flower-desktop-update-darwin-<架构>.json`）；不写时不检查更新，更新页写明由管理员发布 |
 | `plugins` | `allowInstall`（缺省 `true`）为 `false` 时员工不能装插件、已装的不加载；`allowPageCode`（企业版缺省 `false`）为 `false` 时员工自装插件只加载样式与皮肤，不运行页面代码 |
 | `models` | `{ allowCustom }`（缺省 `true`）为 `false` 时只用随包扩展提供的托管模型服务：「添加服务商」不显示，员工不能新建或修改自建服务，已有的自建服务不显示也不能用（选了它的伙伴、子代理等按「模型不见了」回退，没有可用的托管服务时就没有可用模型）；自建服务的设置留在本机，策略放开后回来 |
-| `appearance` | `{ skin }`：员工没选过皮肤时用的皮肤 id（一般是随包扩展的 `themes` 登记的），扩展加载后换上；员工在外观页主动选过的（含「默认」）以员工为准；没主动选过的员工跟着策略走（企业换了或撤销默认皮肤，下次启动随之改变）；扩展加载失败时暂用「默认」、不算员工选过 |
+| `appearance` | `{ skin }`：员工没选过皮肤时用的皮肤 id（一般是随包扩展的 `themes` 登记的），扩展加载后换上；员工在外观页主动选过的（含内置皮肤，这时叫「经典」）以员工为准；没主动选过的员工跟着策略走（企业换了或撤销默认皮肤，下次启动随之改变）；扩展加载失败时暂用内置皮肤、不算员工选过 |
 | `builtins` | `{ disabled: [id…] }`：强制停用的内置功能（基础功能不能停用），员工不能打开 |
 | `hooks` | `{ "tool.call": "open" \| "closed", "model.request": …, "file.write": … }`：扩展裁决超时或出错时放行（`open`，缺省）还是拒绝（`closed`，理由「企业策略检查未完成」） |
 | `audit` | `{ bytes, full }`：每个扩展快照队列的容量（字节，缺省 512 MB，至少 16 MB）与写满时的处理（`"gap"` 缺省、`"block"`），见上文「快照」 |

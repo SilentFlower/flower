@@ -34,6 +34,7 @@ description: 为 Flower 桌面版开发、联调、检查、打包与验收插�
 ## 实现要点
 
 - 一切登记都经 `ctx`，停用时才会自动撤下；`activate` 同步完成，直接改过页面的要返回收尾函数还原。
+- 图标先查 `list icons`，没有合适的用 `ctx.icons.add` 加自己的（1.6 起），以 `"<插件 id>:<图标名>"` 引用；不要为了自己用去 `replace` 内置图标，别处也会跟着变。
 - 上下文详情卡用 `context` 视图替换，用量页加内容用 `ctx.settings.addSection`（都是 1.4 起）；没有接口的内置设置页只能换样式。
 - 视图替换只想换一部分数据（如伙伴的新对话照旧）时 `render` 返回 `null`（1.3 起）；选中态用 `[aria-current="true"]`（1.3 起）。
 - 改 Flower 界面只按 `data-region`、`data-part` 选元素；自己的类名、ID 与变量以插件 id 开头；配色、字号、圆角用公开变量，深浅两套都要看。

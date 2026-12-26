@@ -8,7 +8,7 @@
 	const top = root.querySelector(".management-top");
 	const closeButton = by("settings-close-dialog");
 	const workflows = workbench.querySelector(".sidebar-workflows");
-	window.flowerUI.softScroll(root);
+	for (const node of [root, sidebarSettings]) window.flowerUI.softScroll(node);
 	// 设置栏目与整页都由插件登记：页面键 → { pane, title, kind: "settings"|"page" }；设置栏目另有侧栏导航按钮。
 	const pages = new Map();
 	const settingsTabs = [];
@@ -306,6 +306,8 @@
 			button,
 			group: item.group === "system" ? "system" : "main",
 			order: Number(item.order) || 0,
+			icon: item.icon,
+			plugin: plugin?.id,
 		};
 		settingsTabs.push(tab);
 		renderSettingsNav();
@@ -371,6 +373,8 @@
 		has: (section) => pages.has(section),
 		/** 登记页面的插件（系统通知只能打开发通知的插件自己的页面）。@param {string} section 页面键 @returns {string | undefined} 插件 id */
 		owner: (section) => pages.get(section)?.plugin,
+		/** 插件的设置页在侧栏里用的图标，「插件」页的卡片沿用它。@param {string} plugin 插件 id @returns {string | undefined} 图标名，没有设置页或没给图标时为空 */
+		iconOf: (plugin) => settingsTabs.find((tab) => tab.plugin === plugin && tab.icon)?.icon,
 		/** 注入工作台的确认框。@param {(title: string, detail: string, apply: string) => Promise<boolean>} confirm 确认函数 @returns {void} */
 		useConfirm(confirm) {
 			ask = confirm;

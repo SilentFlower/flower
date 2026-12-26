@@ -8,7 +8,7 @@
 window.flowerPlugins = (() => {
 	const storageKey = "flower.desktop.plugins.v1";
 	// 插件接口版本，与主进程 plugin-manifest.mjs 的 pluginApiVersion 一致。
-	const apiVersion = "1.5";
+	const apiVersion = "1.6";
 	const pluginId = /^[a-z0-9][a-z0-9-]{0,63}$/;
 	const loadLimit = 5000;
 	const definitions = new Map();
@@ -167,12 +167,17 @@ window.flowerPlugins = (() => {
 				register: (skin) =>
 					own({ dispose: window.flowerTheme.register(plugin.external ? { ...skin, external: true } : skin) }),
 			}),
-			// 替换精灵里的图标，盖在皮肤图标之上；停用插件即恢复。
-			icons: Object.freeze({ replace: (name, svg) => own({ dispose: window.flowerTheme.replaceIcon(name, svg) }) }),
+			// 图标：加自己的（用「插件 id:图标名」引用），或替换精灵里已有的（盖在皮肤图标之上）；停用插件即移除、恢复。
+			icons: Object.freeze({
+				add: (name, svg) => own({ dispose: window.flowerTheme.addIcon(plugin.id, name, svg) }),
+				replace: (name, svg) => own({ dispose: window.flowerTheme.replaceIcon(name, svg) }),
+			}),
 			// 插件管理（「插件」设置页用）：列出插件与启用、停用；安装、卸载等由 ui/kernel/external.js 提供。
 			plugins: Object.freeze({
 				list,
 				setEnabled,
+				// 插件自己的设置页在侧栏里用的图标，没有时为空。
+				icon: (id) => window.flowerManagement?.iconOf(id),
 				safe: () => Boolean(window.flowerExternal?.safe),
 				// 企业策略是否允许员工装插件（开源版总是允许）。
 				allowInstall: () => window.flower?.policy?.plugins?.allowInstall !== false,

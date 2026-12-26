@@ -431,6 +431,32 @@ test("皮肤图标替换精灵里已有的图标，拒绝脚本、事件属性�
 	assert.throws(() => theme.replaceIcon("../x", svg("<path/>")), /图标名/);
 });
 
+test("插件加自己的图标：按「插件 id:图标名」放进精灵，不影响内置与别的插件；换皮肤不丢，注销即移除；重名与不合格的拒绝", () => {
+	const { theme, dom } = start();
+	const user = svg('<circle cx="12" cy="8" r="4"/>', 'viewBox="0 0 24 24" fill="none"');
+	const remove = theme.addIcon("account", "user", user);
+	const other = theme.addIcon("other", "user", svg("<path/>"));
+	const symbol = dom.getElementById("icon-account:user");
+	assert.equal(symbol.parentNode, dom.querySelector(".icon-definitions"));
+	assert.equal(symbol.getAttribute("viewBox"), "0 0 24 24");
+	assert.match(symbol.innerHTML, /^<g fill="none"><circle/);
+	theme.register({ id: "round", icons: { plus: svg("<path/>") } });
+	theme.use("round");
+	theme.use("flower");
+	assert.match(symbol.innerHTML, /<circle/);
+	assert.throws(() => theme.addIcon("account", "user", user), /已登记/);
+	for (const name of ["", "User", "a:b", "../x", undefined])
+		assert.throws(() => theme.addIcon("account", name, user), /图标名/, String(name));
+	for (const markup of [svg("<script>x()</script>"), svg("<path/>", ""), "x".repeat(20001), undefined])
+		assert.throws(() => theme.addIcon("account", "bad", markup), /未通过校验/);
+	assert.equal(dom.getElementById("icon-account:bad"), null, "不合格的不留空图标");
+	remove();
+	assert.equal(dom.getElementById("icon-account:user"), null);
+	assert.ok(dom.getElementById("icon-other:user"));
+	other();
+	theme.addIcon("account", "user", user)();
+});
+
 test("同 id 的皮肤升级后按新定义换图标，插件图标的增减不影响判断；不合格的插件图标登记时就被拒", () => {
 	const snapshot = JSON.stringify({
 		id: "pack",
@@ -451,15 +477,15 @@ test("同 id 的皮肤升级后按新定义换图标，插件图标的增减不�
 	assert.match(symbol.innerHTML, /<rect/);
 });
 
-test("企业默认皮肤：没选过时扩展登记后换上并记快照；扩展没登记的自动回落不算员工选过；员工主动选「默认」后重启仍是默认", () => {
+test("企业默认皮肤：没选过时扩展登记后换上并记快照；扩展没登记的自动回落不算员工选过；员工主动选内置皮肤（这时叫「经典」）后重启仍是它", () => {
 	const policy = { appearance: { skin: "brand" } };
 	const brand = { id: "brand", name: "品牌", tokens: { light: { "--accent": "#a3202a" }, dark: {} } };
 	const restart = (previous) => start({ storage: Object.fromEntries(previous.store), policy });
 
-	// 新装：首帧是内置皮肤（外观页叫「默认」），随包扩展登记后换上企业皮肤。
+	// 新装：首帧是内置皮肤，随包扩展登记后换上企业皮肤；内置皮肤不再是默认的，外观页叫「经典」。
 	const first = start({ policy });
 	assert.equal(first.theme.skin, "flower");
-	assert.equal(first.theme.skins.find(({ id }) => id === "flower").name, "默认");
+	assert.equal(first.theme.skins.find(({ id }) => id === "flower").name, "经典");
 	first.theme.register(brand);
 	first.theme.settle();
 	assert.equal(first.theme.skin, "brand");
@@ -474,14 +500,14 @@ test("企业默认皮肤：没选过时扩展登记后换上并记快照；扩�
 	repaired.theme.settle();
 	assert.equal(repaired.theme.skin, "brand");
 
-	// 员工在外观页选「默认」：重启后仍是默认，扩展登记后也不换。
+	// 员工在外观页选「经典」：重启后仍是它，扩展登记后也不换。
 	repaired.theme.use("flower");
 	const chosen = restart(repaired);
 	chosen.theme.register(brand);
 	chosen.theme.settle();
 	assert.equal(chosen.theme.skin, "flower");
 
-	// 企业皮肤还没登记时就确认「默认」（当前显示的就是它）：同样算数。
+	// 企业皮肤还没登记时就确认「经典」（当前显示的就是它）：同样算数。
 	const early = start({ policy });
 	early.theme.use("flower");
 	early.theme.register(brand);

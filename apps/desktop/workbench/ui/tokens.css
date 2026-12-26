@@ -87,6 +87,7 @@
 	--layout-sidebar-min: 180px;
 	--layout-sidebar-max: 260px;
 	--layout-thread-width: 914px;
+	--layout-home-width: 1080px;
 	/* 回复的复制、重新回答等操作放在消息头（top）还是回复末尾（bottom）。 */
 	--layout-message-actions: top;
 	/* 组件：缺省都引用上面的语义层，皮肤可单独改某个部件。窗口背景图须配合半透明的侧栏与会话区底色才看得见。 */

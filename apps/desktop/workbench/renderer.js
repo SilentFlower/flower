@@ -1758,6 +1758,7 @@ renderShortcutLists();
 // 插件快捷键登记或撤下后重画（「插件」分组）。
 addEventListener("flower-shortcuts", renderShortcutLists);
 by("session-search-key").textContent = shortcuts.keys("search", mac).keys.join(" ");
+by("new-session-key").textContent = shortcuts.keys("new", mac).keys.join(" ");
 for (const [id, name] of [
 	["new-session", "new"],
 	["sidebar-toggle", "sidebar"],

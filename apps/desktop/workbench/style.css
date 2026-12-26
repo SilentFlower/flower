@@ -1076,6 +1076,11 @@ body:has(#web-mode-picker:popover-open) .web-mode-choice {
 	flex: none;
 	margin-block: 4px 1px;
 }
+.new-thread-key {
+	margin-inline-start: auto;
+	color: var(--muted);
+	font: 500 var(--text-xs) / 1 var(--mono);
+}
 /* 新建会话固定在顶部，其余入口和会话列表共用一个滚动区。
    负外边距把滚动条放进侧栏右内边距，内容宽度与新建会话保持一致。 */
 .sidebar-scroll {
@@ -1990,7 +1995,7 @@ body:has(#web-mode-picker:popover-open) .web-mode-choice {
 /* 首页版式只作用于会话区的输入区，群聊面板的输入区不受影响。 */
 .workbench[data-home="true"] .conversation-body .composition {
 	--gutter: clamp(20px, calc(3.51 * var(--layout-vw, 1vw)), 46px);
-	max-width: calc(1080px + 2 * var(--gutter));
+	max-width: calc(var(--layout-home-width) + 2 * var(--gutter));
 	padding-block: clamp(64px, 32vh, 257px) 26px;
 	padding-inline: var(--gutter);
 }
