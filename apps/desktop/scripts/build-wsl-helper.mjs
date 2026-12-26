@@ -9,21 +9,30 @@ const source = fileURLToPath(new URL("../wsl-helper/", import.meta.url));
 export const wslArchitectures = Object.freeze(["amd64", "arm64"]);
 
 /**
- * 编译 WSL 助手的 Linux 静态程序（amd64、arm64 各一个），找不到 Go 1.22 以上时报错，不静默跳过。
+ * 确认有可用的 Go，没有时报错，不静默跳过。
+ * @param {string} name 要编译的程序，写进报错
+ * @returns {void} 低于 1.22 或没装时抛错
+ */
+export function requireGo(name) {
+	let goVersion;
+	try {
+		goVersion = execFileSync("go", ["env", "GOVERSION"], { encoding: "utf8" }).trim();
+	} catch {
+		throw new Error(`编译${name}需要 Go 1.22 以上，请先安装 Go。`);
+	}
+	const [major, minor] = (/^go(\d+)\.(\d+)/.exec(goVersion) ?? []).slice(1).map(Number);
+	if (!(major > 1 || (major === 1 && minor >= 22)))
+		throw new Error(`编译${name}需要 Go 1.22 以上，当前为 ${goVersion}。`);
+}
+
+/**
+ * 编译 WSL 助手的 Linux 静态程序（amd64、arm64 各一个）。
  * @param {string} output 输出目录，生成 flower-wsl-amd64 与 flower-wsl-arm64
  * @param {string} version 写入程序的版本号，诊断页显示
  * @returns {Promise<string[]>} 生成的程序路径
  */
 export async function buildWslHelper(output, version) {
-	let goVersion;
-	try {
-		goVersion = execFileSync("go", ["env", "GOVERSION"], { encoding: "utf8" }).trim();
-	} catch {
-		throw new Error("编译 WSL 助手需要 Go 1.22 以上，请先安装 Go。");
-	}
-	const [major, minor] = (/^go(\d+)\.(\d+)/.exec(goVersion) ?? []).slice(1).map(Number);
-	if (!(major > 1 || (major === 1 && minor >= 22)))
-		throw new Error(`编译 WSL 助手需要 Go 1.22 以上，当前为 ${goVersion}。`);
+	requireGo(" WSL 助手");
 	await mkdir(output, { recursive: true });
 	return wslArchitectures.map((arch) => {
 		const target = resolve(output, `flower-wsl-${arch}`);

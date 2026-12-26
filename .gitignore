@@ -27,6 +27,8 @@ tmp/
 
 # Desktop 开发环境编译的 WSL 助手（打包时另行编译进 resources/wsl）
 apps/desktop/wsl-helper/bin/
+# 操作电脑的网页控件助手（同上，编译进 resources/computer）
+apps/desktop/computer-helper/bin/
 
 # Playwright MCP 临时 snapshot / console log(本地验证用)
 .playwright-mcp/

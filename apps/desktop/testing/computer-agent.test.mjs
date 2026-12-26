@@ -7,6 +7,7 @@ import {
 	computerRisks,
 	createComputerAgent,
 	createComputerDriver,
+	pageFlow,
 } from "../workbench/computer-agent.mjs";
 
 const item = (token, role, name, extra = {}) => ({
@@ -68,6 +69,9 @@ function computer({ own = () => false, idle = () => 60, mac } = {}) {
 		hold: undefined,
 		shortcuts: [],
 		now: 0,
+		flows: {},
+		degraded: "",
+		web: () => ({ done: true }),
 	};
 	const start = () => {
 		state.starts++;
@@ -88,13 +92,18 @@ function computer({ own = () => false, idle = () => 60, mac } = {}) {
 					state.reads++;
 					return {
 						title: state.windows.find(({ id }) => id === args.id).title,
-						elements: state.screens[args.id](),
+						elements: args.tree ? state.screens[args.id]() : [],
 						texts: ["合计 12.50"],
+						flow: args.tree ? state.flows[args.id]?.() : undefined,
 						truncated: false,
-						degraded: "",
+						degraded: state.degraded,
 						image: args.image ? "PNG" : undefined,
 						imageError: args.image ? "" : "capture timed out",
 					};
+				}
+				if (method === "web") {
+					acts.push(["web", args]);
+					return state.web(args);
 				}
 				acts.push([args.tool, args.args]);
 				return state.reply;
@@ -401,6 +410,301 @@ test("驱动拒绝后台操作时如实说明，不改用前台", async () => {
 	await assert.rejects(pc.do({ action: "key", window: "w1", key: "Tab" }), /不接受后台操作这一步/);
 	assert.equal(pc.acts.length, 1, "只试一次");
 	assert.deepEqual(pc.acts[0], ["press_key", { pid: 10, window_id: 100, key: "tab" }]);
+});
+
+test("网页内容的先后顺序：文字与控件按文本树排好；不是网页、数目或编号对不上时不给", () => {
+	const elements = [{ element_index: 3, in_web_content: true }, { element_index: 4 }];
+	const observations = [{ label: "张三" }, { value: "停用" }, {}];
+	const tree_markdown = [
+		'- DataItem "张三"',
+		'  - [3] Button "编辑" [actions=[invoke]]',
+		'  - DataItem "停用"',
+		"  - Group",
+		'  - [4] Button "删除"',
+		"",
+	].join("\n");
+	assert.deepEqual(pageFlow({ tree_markdown, elements, observations }), ["张三", 3, "停用", "", 4]);
+	assert.equal(
+		pageFlow({ tree_markdown, elements: [{ element_index: 3 }, { element_index: 4 }], observations }),
+		undefined,
+	);
+	assert.equal(pageFlow({ tree_markdown, elements, observations: observations.slice(1) }), undefined);
+	assert.equal(pageFlow({ tree_markdown: tree_markdown.replace("[4]", "[5]"), elements, observations }), undefined);
+	assert.equal(pageFlow({ elements, observations }), undefined);
+});
+
+/** 一张网页表格：每行两格文字加一个「移走」，都是平铺的，没有上级；另有下拉框与能滚的网页本身。 */
+function page(names, { version = "s" } = {}) {
+	const web = { web: true, editable: false, scrolls: false, parent: 1 };
+	const at = (index) => ({ x: 10, y: index * 20, w: 40, h: 20 });
+	const box = { ...web, value: "默认", id: "sort", frame: at(2) };
+	const elements = [
+		item(`${version}:1`, "Document", "列表", { scrolls: true }),
+		item(`${version}:2`, "ComboBox", "排序", box),
+		item(`${version}:3`, "ComboBox", "联想", { ...web, editable: true, frame: at(3) }),
+		item(`${version}:4`, "Edit", "搜索", { ...web, frame: at(4) }),
+		...names.map((_, i) => item(`${version}:${10 + i}`, "Button", "移走", { ...web, frame: at(10 + i) })),
+	];
+	return {
+		elements,
+		flow: ["标题", 1, 2, 3, 4, ...names.flatMap((name, i) => [name, "启用", "移走", 10 + i]), "共几条"],
+	};
+}
+/** 打开网页窗口。 */
+async function browse(names, options) {
+	const pc = computer(options);
+	pc.show = (list, extra) => {
+		pc.state.screens[100] = () => page(list, extra).elements;
+		pc.state.flows[100] = () => page(list, extra).flow;
+	};
+	pc.show(names);
+	await pc.do({ action: "windows" });
+	pc.look = async (query) => (await pc.do({ action: "read", window: "w1", ...(query && { query }) })).text;
+	pc.ref = (text, label, index = 0) => [...text.matchAll(new RegExp(`\\[(e\\d+)\\] ${label}`, "g"))][index][1];
+	return pc;
+}
+
+test("网页表格：文字与按钮按画面顺序给出；同名按钮按前后文字认行，审批卡写明是哪一行，那一行换了就不执行", async () => {
+	const pc = await browse(["甲", "乙", "丙"]);
+	const text = await pc.look();
+	assert.match(text, /乙\n启用\n\s*\[e\d+\] Button "移走"\n丙/);
+	assert.equal(text.match(/移走/g).length, 3, "单元格里与按钮重复的文字不另列");
+	const found = await pc.look("乙");
+	assert.match(found, /乙\n启用\n.*Button "移走"/);
+	assert.doesNotMatch(found, /甲|标题\n/);
+
+	// 点之前前面少了一行：分不清哪一行变了，不猜，让模型重新读。
+	pc.show(["乙", "丙"], { version: "t" });
+	await assert.rejects(pc.do({ action: "click", window: "w1", ref: pc.ref(found, "Button", 0) }), /页面已经变了/);
+	assert.deepEqual(pc.acts, []);
+	pc.show(["甲", "乙", "丙"], { version: "t" });
+	await pc.do({ action: "click", window: "w1", ref: pc.ref(await pc.look(), "Button", 1) });
+	const [, press] = pc.acts.pop();
+	assert.deepEqual(press, {
+		method: "press",
+		window: 100,
+		role: "Button",
+		name: "移走",
+		automationId: "",
+		frame: { x: 10, y: 220, w: 40, h: 20 },
+	});
+
+	const ask = (change) => ({
+		gate: {
+			async allow(request) {
+				pc.asked.push(request);
+				if (request.risk) change?.();
+			},
+		},
+	});
+	const remove = async (index) => ({
+		action: "click",
+		window: "w1",
+		ref: pc.ref(await pc.look(), "Button", index),
+		risk: "delete",
+	});
+	await pc.do(await remove(1), ask());
+	assert.equal(pc.asked.at(-1).card.control, "移走（前面是「乙 启用」，后面是「丙 启用」）");
+	assert.equal(pc.acts.splice(0).length, 1);
+	await assert.rejects(
+		pc.do(
+			await remove(1),
+			ask(() => pc.show(["甲", "丁", "丙"])),
+		),
+		/等待确认期间窗口内容变了/,
+	);
+	// 只有一条记录：等待时换成另一条，按钮一模一样也认得出。
+	pc.show(["甲"]);
+	await assert.rejects(
+		pc.do(
+			await remove(0),
+			ask(() => pc.show(["乙"])),
+		),
+		/等待确认期间窗口内容变了/,
+	);
+	assert.deepEqual(pc.acts, []);
+	// 名字离按钮有十几格远也要认得出。
+	const wide = (name) => {
+		const { elements, flow } = page([name]);
+		flow.splice(flow.indexOf(name) + 1, 0, ...Array.from({ length: 14 }, (_, i) => `第 ${i} 格`));
+		pc.state.screens[100] = () => elements;
+		pc.state.flows[100] = () => flow;
+	};
+	wide("甲");
+	await assert.rejects(
+		pc.do(
+			await remove(0),
+			ask(() => wide("乙")),
+		),
+		/等待确认期间窗口内容变了/,
+	);
+	assert.deepEqual(pc.acts, []);
+	// 同意之后助手触发不了、要按新位置点：这时记录换了也不能点。
+	pc.show(["甲"]);
+	pc.state.web = () => {
+		pc.show(["乙"], { version: "t" });
+		return {};
+	};
+	await assert.rejects(pc.do(await remove(0), ask()), /窗口内容变了，没有执行/);
+	assert.deepEqual(
+		pc.acts.map(([kind]) => kind),
+		["web"],
+	);
+	// 普通点击：原来有两行，刷新后只剩另一行，也不能点到剩下的那一行。
+	pc.acts.length = 0;
+	pc.show(["甲", "乙"]);
+	const second = pc.ref(await pc.look(), "Button", 1);
+	pc.show(["甲"], { version: "u" });
+	await assert.rejects(pc.do({ action: "click", window: "w1", ref: second }), /页面已经变了/);
+	assert.deepEqual(pc.acts, []);
+	// 同意之后、改按位置点之前，页面上选中的对象换了：控件一样也不点。
+	pc.show(["甲"]);
+	const chosen = await remove(0);
+	pc.state.web = () => {
+		pc.state.screens[100] = () => page(["甲"]).elements.map((one) => (one.index === 4 ? { ...one, value: "李四" } : one));
+		return {};
+	};
+	await assert.rejects(pc.do(chosen, ask()), /窗口内容变了，没有执行/);
+	assert.deepEqual(
+		pc.acts.map(([kind]) => kind),
+		["web"],
+	);
+});
+
+test("浏览器第一次读取只有它自己的按钮：再读一次才给模型；之后不再多读，读得慢的窗口也不多读", async () => {
+	const pc = await browse(["甲"]);
+	const { elements, flow } = page(["甲"]);
+	let reads = 0;
+	pc.state.screens[100] = () =>
+		reads++ ? elements : elements.map((one) => ({ ...one, web: false, name: "浏览器按钮" }));
+	pc.state.flows[100] = () => (reads > 1 ? flow : undefined);
+	assert.match(await pc.look(), /甲\n启用/);
+	assert.equal(reads, 2);
+	await pc.look();
+	assert.equal(reads, 3);
+
+	const slow = computer();
+	await slow.do({ action: "windows" });
+	let count = 0;
+	slow.state.hold = async (method) => {
+		if (method !== "read") return;
+		count++;
+		slow.state.now += 2500;
+	};
+	await slow.do({ action: "read", window: "w3" });
+	assert.equal(count, 1);
+});
+
+test("网页里的点击直接触发控件；触发不了的重新取位置再点；完全挡住时不做；Mac 仍交给驱动", async () => {
+	const pc = await browse(["甲"]);
+	const click = async (label) => pc.do({ action: "click", window: "w1", ref: pc.ref(await pc.look(), label) });
+	await click("Button");
+	assert.deepEqual(
+		pc.acts.splice(0).map(([kind]) => kind),
+		["web"],
+		"已经触发，不再按坐标点一次",
+	);
+	// 助手把控件滚到了可见处：编号与位置都是新的。
+	pc.state.web = () => {
+		pc.show(["甲"], { version: "u" });
+		return {};
+	};
+	await click('Edit "搜索"');
+	assert.deepEqual(pc.acts.splice(0).at(-1), ["click", { pid: 10, element_token: "u:4" }]);
+	pc.state.web = () => {
+		throw new Error("页面已经变了，找不到这个控件，没有执行。请重新 read。");
+	};
+	await assert.rejects(click("Button"), /找不到这个控件，没有执行/);
+	assert.equal(pc.acts.splice(0).length, 1, "助手没有执行时不改用坐标点");
+	const text = await pc.look();
+	pc.state.degraded = "chromium_occluded_possibly_stale";
+	await assert.rejects(pc.do({ action: "click", window: "w1", ref: pc.ref(text, "Button") }), /完全挡住了.*没有执行/);
+	pc.state.reply = { refused: "background_unavailable: the window is occluded" };
+	await assert.rejects(pc.do({ action: "type", window: "w1", ref: pc.ref(text, "Edit"), text: "x" }), /完全挡住了/);
+
+	const mac = await browse(["甲"], { mac: true });
+	await mac.do({ action: "click", window: "w1", ref: mac.ref(await mac.look(), "Button") });
+	assert.deepEqual(mac.acts, [["click", { pid: 10, element_token: "s:10" }]]);
+});
+
+test("网页下拉框：先点开再选；已经展开的直接选；读不到选项时交代清楚；能打字的照常填写", async () => {
+	const pc = await browse(["甲"]);
+	const choose = async (label, text) =>
+		pc.do({ action: "type", window: "w1", ref: pc.ref(await pc.look(), `ComboBox "${label}"`), text });
+	pc.state.web = ({ clicked }) => (clicked ? { done: true } : {});
+	assert.match((await choose("排序", "从低到高")).text, /^已执行/);
+	assert.deepEqual(
+		pc.acts.splice(0).map(([kind, args]) => [kind, args.method ?? args.element_token, args.text, args.clicked]),
+		[
+			["web", "choose", "从低到高", undefined],
+			["click", "s:2", undefined, undefined],
+			["web", "choose", "从低到高", true],
+		],
+	);
+	pc.state.web = () => ({ done: true });
+	await choose("排序", "从低到高");
+	assert.equal(pc.acts.splice(0).length, 1);
+	pc.state.web = ({ clicked }) => (clicked ? { opened: true } : {});
+	assert.match((await choose("排序", "从低到高")).text, /^已经点开这个下拉框，但里面读不到选项.*还没有选/);
+	pc.acts.length = 0;
+	await choose("联想", "杭州");
+	assert.deepEqual(pc.acts, [["set_value", { pid: 10, element_token: "s:3", value: "杭州" }]]);
+});
+
+test("网页里按键：先点输入框再按；接着按时用户没动过就不再点；按钮、组合键、没指明的不按；写消息的框按回车要确认", async () => {
+	let away = 60;
+	const pc = await browse(["甲"], { idle: () => away });
+	pc.state.web = ({ clicked }) => (clicked ? { done: true } : {});
+	const key = async (name, label = 'Edit "搜索"', options) =>
+		pc.do({ action: "key", window: "w1", key: name, ref: pc.ref(await pc.look(), label) }, options);
+	const kinds = () =>
+		pc.acts.splice(0).map(([kind, args]) => (kind === "web" ? `${args.key}${args.clicked ? "" : "?"}` : kind));
+	await key("ArrowDown");
+	assert.deepEqual(kinds(), ["ArrowDown?", "click", "ArrowDown"]);
+	await key("Enter");
+	assert.deepEqual(kinds(), ["Enter"], "再点一下会把联想列表点没");
+	away = 0;
+	await key("Enter");
+	assert.deepEqual(kinds(), ["Enter?", "click", "Enter"], "用户动过，浏览器可能已经失去激活");
+	away = 60;
+	await pc.do({ action: "click", window: "w1", ref: pc.ref(await pc.look(), "Button") });
+	pc.acts.length = 0;
+	await key("Enter");
+	assert.deepEqual(kinds(), ["Enter?", "click", "Enter"], "中间点过别处");
+	assert.ok(
+		pc.asked.every(({ risk }) => !risk),
+		"搜索框按回车不问",
+	);
+
+	await assert.rejects(key("Enter", "Button"), /只能在输入框上按键，没有执行/);
+	await assert.rejects(key("Ctrl+A"), /不能在后台按组合键，没有执行/);
+	pc.state.reply = { refused: "background_unavailable" };
+	await assert.rejects(pc.do({ action: "key", window: "w1", key: "Enter" }), /指明在哪个输入框/);
+
+	const web = (name) => ({ role: "Edit", name, web: true });
+	const enter = { action: "key", key: "Enter" };
+	assert.equal(computerRisk(enter, "chrome.exe", web("写消息")), "send");
+	assert.equal(computerRisk(enter, "chrome.exe", web(""), "钉钉 https://im.dingtalk.com/"), "send");
+	assert.equal(computerRisk(enter, "chrome.exe", web("搜索联系人"), "收件箱 https://mail.example.com/"), undefined);
+	assert.equal(computerRisk(enter, "chrome.exe", web("姓名"), "用户管理 https://example.com/admin"), undefined);
+	assert.equal(computerRisk({ action: "key", key: "Tab" }, "chrome.exe", web("写消息")), undefined);
+});
+
+test("滚动落在能滚的控件上；只截图时不重读界面，手上的编号仍然有效", async () => {
+	const pc = await browse(["甲"]);
+	const text = await pc.look();
+	const windows = [];
+	pc.state.hold = async (method, args) => void (method === "act" && windows.push(args.window));
+	await pc.do({ action: "scroll", window: "w1", direction: "down" });
+	assert.equal(pc.acts.splice(0)[0][1].element_token, "s:1");
+	assert.deepEqual(windows, [pc.state.windows[0].id], "要告诉子进程是哪个窗口：中途被停掉时靠它恢复");
+	await pc.do({ action: "scroll", window: "w1", direction: "down", ref: pc.ref(await pc.look(), 'ComboBox "排序"') });
+	assert.equal(pc.acts.splice(0)[0][1].element_token, "s:1", "下拉框自己不能滚，滚它所在的网页");
+	const trees = [];
+	pc.state.hold = async (method, args) => void (method === "read" && trees.push(args.tree));
+	await pc.do({ action: "screenshot", window: "w1" });
+	assert.deepEqual(trees, [false]);
+	assert.ok(text);
 });
 
 test("Mac：角色换成同一套叫法，四类动作照样认；组合键用 Cmd；驱动的拒绝换成用户能照做的话", async () => {

@@ -10,6 +10,7 @@
 	"main": "workbench/entry.mjs",
 	"scripts": {
 		"build:wsl-helper": "node scripts/build-wsl-helper.mjs",
+		"build:computer-helper": "node scripts/build-computer-helper.mjs",
 		"package:windows": "node scripts/package-windows.mjs",
 		"package:enterprise": "node scripts/package-enterprise.mjs",
 		"package:enterprise-mac": "node scripts/package-enterprise-mac.mjs",

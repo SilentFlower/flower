@@ -932,11 +932,24 @@ export function launchWorkbench() {
 		[basename(process.execPath), "Flower Desktop", brand.product].map((name) => name.toLowerCase().replace(/\.exe$/, "")),
 	);
 	const stopShortcut = "Control+Alt+Escape";
+	// 触发网页控件的助手（Windows）：安装包里在 resources/computer，开发环境由 npm run build:computer-helper 编译。
+	const computerHelper =
+		process.platform === "win32"
+			? join(
+					app.isPackaged
+						? join(process.resourcesPath, "computer")
+						: fileURLToPath(new URL("../computer-helper/bin/", import.meta.url)),
+					"flower-computer.exe",
+				)
+			: undefined;
 	const computerAgent = createComputerAgent({
 		mac: macOS,
 		start: () =>
 			createComputerDriver((path) =>
-				utilityProcess.fork(fileURLToPath(path), [], { serviceName: "Flower Computer", stdio: "ignore" }),
+				utilityProcess.fork(fileURLToPath(path), computerHelper ? [computerHelper] : [], {
+					serviceName: "Flower Computer",
+					stdio: "ignore",
+				}),
 			),
 		// 自己和其他 Flower 的窗口不给操作：否则 AI 能替用户点审批卡上的「允许」。
 		own: ({ app: name, pid }) => pid === process.pid || ownPrograms.has(name.replace(/\.exe$/, "")),
