@@ -5,7 +5,7 @@
 ### 1. Scope / Trigger
 
 - 触发：改动 `computer-agent.mjs`、`computer-host.mjs`、worker 的 `computerTool` 与 `nextComputers`、Main 的 `computerCall` / `computerOpen` / `submitRun` / `cancelRun` / `authorizeVerdict` 的第三个参数、`set-computer-use`、审批卡的 `computer` 分支，或升级 `@trycua/cua-driver`。
-- 在 Windows x64 与 Mac（arm64、x64）提供，默认关闭。Mac 按驱动源码实现，2026-12-26 时没有在真机上操作过，见第 4 节末尾。决定与实测见 `.trellis/tasks/` 下的 `12-26-desktop-computer-use/design.md`。
+- 在 Windows x64 与 Mac（arm64、x64）提供，默认关闭。Mac 只在 GitHub 的两种 Mac 机器（macOS 15）上用文本编辑验过截图、读取、填写与保存，没验过的见第 4 节末尾。决定与实测见 `.trellis/tasks/` 下的 `12-26-desktop-computer-use/design.md`。
 
 ### 2. Signatures
 
@@ -42,7 +42,7 @@ createComputerAgent({ start, mac?, own, idle, jpeg, started?, ended?, time? }) /
 - Mac 的角色名（`AXButton` 等）在读回来时换成 Windows 的叫法，后面的判断只写一遍。密码框只写在 `subrole` 里，带类型的 `getWindowState` 不给这个字段，所以读取走 `callTool`。
 - Mac 的驱动把 `delete` 当成退格，向后删除是 `forwarddelete`；`set_value` 不认 `delivery_mode`，多带会被拒绝；同一软件开着几个窗口时后台按键会被拒绝，写值与点按钮不受影响。
 - macOS 15 起第一次直接截屏系统会再问一次；驱动缺省发现没问过就跳过截图，嵌入时没有它的命令行，系统永远不会问。`computer-host.mjs` 设 `CUA_DRIVER_ALLOW_CAPTURE_CONSENT_ALERT=1` 让系统弹出那次询问，不能去掉。
-- 没在 Mac 上验证过的：Excel 格子的名字是不是地址（不是时会停在「没能确认选中」，不会误填）、各软件的界面结构是否完整、写值后画面是否真的变。
+- 没在 Mac 上验证过的：用户自己给本应用授权与首次截屏询问的过程（流水线上的授权归启动它的程序）、Excel 格子的名字是不是地址（不是时会停在「没能确认选中」，不会误填）、各软件的界面结构是否完整、写值后画面是否真的变。
 - 只用后台方式（Windows）：补测 28400 次采样，鼠标、系统输入与前台窗口都没变。
 
 ### 5. 打包
