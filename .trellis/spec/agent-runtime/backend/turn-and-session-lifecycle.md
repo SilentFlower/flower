@@ -76,6 +76,7 @@ SubjectRuntime += { evictSession(sessionId: string): Promise<boolean> };
 - 跨多次 `serialize()` 的复合入口（`getSubagent`、`controlSubagent`、`compact`、`steer` 等）通过 `withLease()` 持有租约，期间禁止驱逐。
 - `idleTtlMs` 只使用单个全局扫描定时器并调用 `.unref?.()`，不得阻塞进程退出；未配置时不建定时器。
 - 流式进度落盘 `recordProgress()` 经 `background()` 走统一故障通道，避免 `store.save` 瞬态失败产生未处理拒绝；`run()` 与 `compact()` 在故障退出时仍保证释放 `this.active`。
+- `authorize(scope, access)`：只读会话记录（`getSession`、`listSubagents`、`getSubagent`）时 `access` 为 `"records"`，运行时只用 `workspaceId`，宿主可以不准备工具与提示，但身份、会话与子代理角色的核对不能省。Desktop 据此不扫描工作区：WSL 工作区扫一遍约 0.15 秒，会话操作串行，读历史会排在发消息前面。完整授权的各项读取并行；顶层会话同一条消息「提交」与「开始」两次授权复用 1 秒内的扫描结果，子代理不复用（启动时要按当前角色配置重新核对），`submit` 帧先清掉，技能与 `FLOWER.md` 的改动从下一条消息起生效。
 - 显式 `evictSession(sessionId)` 按主体隔离，先排空 `drainSerialized()` 再尝试先子后父释放；不依赖仍有效的 `authorize`（便于删除会话后清理）；除空闲会话外，允许释放已完全停稳（无在途操作、无活动运行、无活跃子代理）的存储故障会话，下次访问按 `restore()` 崩溃恢复语义从 `SessionStore` 重读。
 
 ### 4. Validation & Error Matrix

@@ -440,9 +440,11 @@ export interface RuntimeOptions {
 	/**
 	 * 按当前身份和会话授权，接收请求和启动运行时分别复核。
 	 * @param scope 所请求的会话分区
+	 * @param access 为 "records" 时只读取会话记录（历史、子代理列表），运行时只用到 workspaceId，
+	 *   宿主可以不准备工具与提示；身份与会话的核对不能省。缺省为完整授权
 	 * @returns 授权能力，拒绝时为空
 	 */
-	authorize(scope: SessionScope): SessionGrant | undefined | Promise<SessionGrant | undefined>;
+	authorize(scope: SessionScope, access?: "records"): SessionGrant | undefined | Promise<SessionGrant | undefined>;
 }
 
 /** 宿主绑定主体后使用的会话端口。 */

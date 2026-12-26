@@ -294,7 +294,7 @@ export function activate(api) {
 | `session.created`、`session.deleted` | 创建时 `workspace`（工作区目录） |
 | `turn.started`、`turn.finished` | `requestId`；子代理的轮次带 `parent`（父会话）；结束时 `status`：`succeeded`、`failed`、`denied`、`cancelled`、`interrupted` |
 | `tool.called`、`tool.finished` | `requestId`、`toolName`、`toolCallId`；调用时可有 `target`（Flower 给出的目标摘要），结束时 `isError`。**不带工具输出** |
-| `approval.decided` | `decision`（`allow`、`deny`、`read`）、`by`（`permission` 权限规则或会话允许、`review` AI 审核、`user` 员工在卡片上选、`hook` 企业裁决、`cancel` 卡片作废）、`reason?`、`request`（与 `tool.call` 相同，不含 `paths` 与 `preview`） |
+| `approval.decided` | `decision`（`allow`、`deny`、`read`）、`by`（`permission` 权限规则、会话允许或不需要审核的已知网址（`reason` 为 `known-link`）、`review` AI 审核、`user` 员工在卡片上选、`hook` 企业裁决、`cancel` 卡片作废）、`reason?`、`request`（与 `tool.call` 相同，不含 `paths` 与 `preview`） |
 | `command.finished` | `command`、`status`（`exited`、`failed`、`stopped`、`timed-out`）、`exitCode?`、`background`；后台命令在真正退出时才发。命令改动的文件没有文件事件 |
 | `model.finished` | `kind`（`chat` 对话、`summary` 压缩、`review` AI 审核、`division` 群聊分工、`memory` 记忆整理、`search` 搜索、`test` 设置页测试、`title` 标题）、`model`、`ok`、`error?` |
 | `file.read` | `path`（绝对路径）、`source`：`agent`（文件工具读工作区内的文件）、`attachment`（发送时读入的文件附件）、`user`（右栏预览或打开编辑） |

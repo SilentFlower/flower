@@ -574,18 +574,20 @@ class SessionRunner {
 	}
 
 	getSession(): Promise<SessionSnapshot> {
-		return this.withLease(() => this.withAccess((snapshot) => snapshot));
+		return this.withLease(() => this.withAccess((snapshot) => snapshot, true, "records"));
 	}
 
 	listSubagents(): Promise<SubagentRecord[]> {
-		return this.withLease(() => this.withAccess((snapshot) => snapshot.subagents ?? []));
+		return this.withLease(() => this.withAccess((snapshot) => snapshot.subagents ?? [], true, "records"));
 	}
 
 	getSubagent(childId: string): Promise<SessionSnapshot> {
 		return this.withLease(async () => {
 			assertPresent(childId);
-			const record = await this.withAccess((snapshot) =>
-				snapshot.subagents?.find((entry) => entry.link.childId === childId),
+			const record = await this.withAccess(
+				(snapshot) => snapshot.subagents?.find((entry) => entry.link.childId === childId),
+				true,
+				"records",
 			);
 			if (!record) throw new RuntimeError("not-found", "当前会话没有这个子代理");
 			return this.child(record.link).getSession();
@@ -705,9 +707,10 @@ class SessionRunner {
 	private withAccess<T>(
 		operation: (snapshot: SessionSnapshot, grant: SessionGrant) => Promise<T> | T,
 		copy = true,
+		access?: "records",
 	): Promise<T> {
 		return this.serialize(async () => {
-			const grant = await this.getGrant();
+			const grant = await this.getGrant(access);
 			if (!grant) throw new RuntimeError("denied", "无会话或工作区权限");
 			const { workspaceId } = grant;
 			this.snapshot ??= await this.restore(workspaceId);
@@ -731,10 +734,10 @@ class SessionRunner {
 		});
 	}
 
-	private async getGrant(): Promise<SessionGrant | undefined> {
+	private async getGrant(access?: "records"): Promise<SessionGrant | undefined> {
 		let grant: SessionGrant | undefined;
 		try {
-			grant = await this.options.authorize(this.scope);
+			grant = await this.options.authorize(this.scope, access);
 		} catch {
 			return undefined;
 		}

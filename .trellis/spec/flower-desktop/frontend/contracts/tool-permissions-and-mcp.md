@@ -55,7 +55,8 @@ isGitInternal(path) // 任一段为 .git（不分大小写）
   5. 本会话允许或工作区允许规则放行；之后自动编辑下请求带 `readOnly: true` 的命令放行（`read-only-command`）。
   6. 按档位默认值裁决：`auto` 放行工作区内写入与网页操作，命令、MCP 与读网页询问；`full` 全部放行；`web` 在 `read`、`auto` 下都是询问；`browser` 与写入同档（`read` → `read`）。
   7. AI 自动审核（Main `authorizeTool`，裁决之后、发审批卡之前）：只处理 `owner.writeMode === "auto"`、`autoReview.enabled`、类别为 `command`（含后台）、`mcp` 或 `web`（读网页与浏览器打开网站的每一跳）、`permissionDecision` 的原因为 `mode` 的询问。`outside`（工作区外、.git 内）、`rules-unavailable`（规则读不出）、凭据（已拒绝）、规则与本会话允许、只读档与完全访问都不经过审核。
-     - 先查内存里的会话放行记录 `reviewedCalls`（键：命令全文，或 MCP 的服务/工具/参数 JSON；网页按完整网址，不按网站复用，因为路径与参数都能把数据带出去）。审核返回后重新裁决，已离开自动编辑或关掉审核时照常出卡；跳转与点击引起的浏览器导航仍不另审，见 browser-agent.md，命中直接放行并发 `tool-review`（理由「本会话已审核放行过同一调用。」）。
+     - 网页先查已知网址（`known-links.mjs`，按父会话记在内存）：用户亲口写的完整网址（只认那一个；只说域名且是常见后缀时认它的 https 首页，免得把 `README.md` 当成网站）、搜索服务返回的网址（本机与内网除外）、已读网页里同源的链接、常用搜索引擎首页与只带搜索词和翻页的结果页。这些不是模型拼的，直接放行（`by: "permission"`，理由 `known-link`），省掉一次几秒的模型调用。用户文字只在 `submitRun` 记，伙伴委派、群里别人的发言与目标续轮不算用户写的，否则可借它们洗白网址。
+     - 再查内存里的会话放行记录 `reviewedCalls`（键：命令全文，或 MCP 的服务/工具/参数 JSON；网页按完整网址，不按网站复用，因为路径与参数都能把数据带出去）。审核返回后重新裁决，已离开自动编辑或关掉审核时照常出卡；跳转与点击引起的浏览器导航仍不另审，见 browser-agent.md，命中直接放行并发 `tool-review`（理由「本会话已审核放行过同一调用。」）。
      - 否则 `reviewTool`：模型按「`autoReview.model`（在模型库中）→ 会话实际模型（`partnerTarget(partnerOf(owner))`，伙伴与群成员的固定模型）→ 当前模型」选；上下文带 `commandScope` 的环境与工作区根、`runtime.call("history", { session: owner.id })` 里最后一条有原话的 `input`；`openModelStream({ purpose: "review", reasoning: undefined, maxTokens: 300 })`，`AbortSignal.any([请求取消, 20 秒])`；用量按 `usageSource` 只计入按天统计。
      - 放行（`allow: true`）：记入 `reviewedCalls`（每会话最多 200 条），有 `toolCallId` 时发 `tool-review`，返回 `allow`。不放行或失败：照常发审批卡，`prompt.review = { reason }` 或 `{ failed: "超时" | "模型出错" | "没有可用的模型" | "无法读懂审核结果" }`。AI 只能放行，不替用户拒绝；审核期间请求取消返回 `deny`。
      - 日志只记 `{ category: "auto-review", kind, decision: "allow" | "ask", failure? }`，不记命令原文。

@@ -73,6 +73,7 @@ import { listAvailableModels, openModelStream } from "./gateway.mjs";
 import { createGoalDriver, restoredGoal, storedGoalDraft } from "./goal-mode.mjs";
 import { createGroupChat } from "./group-chat.mjs";
 import { finalReply, judgeInput, judgePrompt, parseJudgement } from "./group-turns.mjs";
+import { createKnownLinks } from "./known-links.mjs";
 import { createLocalExtensions, readLocalExtensionPackage } from "./local-extensions.mjs";
 import { createLoginGate, openGate } from "./login-gate.mjs";
 import { findMacInstallation, stageMacVersion, startMacUpdate } from "./mac-update-install.mjs";
@@ -1639,6 +1640,9 @@ export function launchWorkbench() {
 	 */
 	async function submitRun(runtime, frame) {
 		if (!gate.isOpen()) throw new Error("请先登录");
+		// 只记用户亲口写的网址：伙伴交来的事、群里别人的发言与目标续轮的提示都不是用户写的，不能借它们放行网址。
+		if (!frame.delegated && !frame.goal?.continued)
+			knownLinks.said(frame.session, frame.group ? frame.group.spoken : frame.input);
 		return runtime.call("submit", frame);
 	}
 
@@ -2491,6 +2495,8 @@ export function launchWorkbench() {
 
 	// AI 自动审核放行过的调用：会话（群里为成员的隐藏会话）ID → 调用键。只在内存中，重启后重新审核。
 	const reviewedCalls = new Map();
+	// 用户给的、搜索与已读网页给出的网址：不是模型拼出来的，打开前不必再请模型审核。
+	const knownLinks = createKnownLinks();
 	/**
 	 * 同一会话内识别同一次调用：命令按全文，MCP 按服务、工具与参数，网页按完整网址。
 	 * 网页不按网站复用：路径与参数都能把数据带出去，同一网站还可能有打开即退出登录、确认操作的链接。
@@ -2765,6 +2771,8 @@ export function launchWorkbench() {
 	 * @returns {Promise<object>} 操作结果
 	 */
 	async function webCall(frame, signal) {
+		// 审批按父会话裁决，子代理读到的网址同样记在父会话。
+		const linkOwner = ({ subagent, session }) => subagent?.parent ?? session;
 		if (frame.op === "fetch") {
 			let hops = 0;
 			const started = Date.now();
@@ -2779,6 +2787,7 @@ export function launchWorkbench() {
 			const ticket = randomUUID();
 			renderTickets.set(ticket, { url: page.url, session: frame.session, expires: now + 60_000 });
 			log({ category: "web-read", host: new URL(page.url).host, bytes: page.body.length, ms: now - started });
+			if (/html/i.test(page.type)) knownLinks.page(linkOwner(frame), page.url, page.body.toString("utf8"));
 			return { url: page.url, type: page.type, body: page.body.toString("base64"), ticket };
 		}
 		if (frame.op === "render") {
@@ -2792,6 +2801,8 @@ export function launchWorkbench() {
 				const result = await webRenderer.render(url, signal);
 				if (!result.redirect) {
 					log({ category: "web-render", host: new URL(url).host, ms: Date.now() - started });
+					// 按渲染后的最终地址换算相对链接，与正文提取一致：页面可能在同站内跳转过。
+					knownLinks.page(linkOwner(frame), result.url, result.html);
 					return result;
 				}
 				const target = new URL(result.redirect);
@@ -2816,6 +2827,10 @@ export function launchWorkbench() {
 				? await modelSearch(delegate, { query: frame.query, freshness: frame.freshness }, signal, owner)
 				: await webSearch.search({ query: frame.query, count: frame.count, freshness: frame.freshness }, signal);
 			log({ category: "web-search", provider: found.provider, count: found.results.length, ms: Date.now() - started });
+			knownLinks.found(
+				linkOwner(frame),
+				found.results.map(({ url }) => url),
+			);
 			return found;
 		}
 		throw new Error("当前应用不支持该操作。");
@@ -3545,6 +3560,8 @@ export function launchWorkbench() {
 			workbench.autoReview.enabled &&
 			["command", "mcp", "web"].includes(request.category)
 		) {
+			if (request.category === "web" && knownLinks.known(owner.id, request.url))
+				return decided("allow", "permission", "known-link");
 			const key = reviewKey(request);
 			const reviewed = reviewedCalls.get(owner.id);
 			// 工具步骤标「AI 已审核」，悬停看理由；MCP 调用没有工具步骤编号时不发。
