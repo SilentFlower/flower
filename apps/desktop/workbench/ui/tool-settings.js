@@ -10,6 +10,7 @@
 		const { element, button, feedback, icon, toggle } = window.flowerUI;
 		const management = window.flowerManagement;
 		const by = (id) => document.getElementById(id);
+		const apple = host.platform === "darwin";
 		const mcpPane = by("mcp-settings");
 		const rulePane = by("permission-settings");
 		const list = by("mcp-list");
@@ -604,9 +605,14 @@
 					? rule.category === "read"
 						? "读取位置"
 						: "写入位置"
-					: { command: "命令前缀", mcp: "MCP 工具", write: "工作区内写入", web: "网站", browser: "网页操作 · 网站" }[
-							rule.category
-						];
+					: {
+							command: "命令前缀",
+							mcp: "MCP 工具",
+							write: "工作区内写入",
+							web: "网站",
+							browser: "网页操作 · 网站",
+							computer: "操作软件",
+						}[rule.category];
 		const matchText = (rule) =>
 			rule.match.command !== undefined
 				? rule.match.command
@@ -619,7 +625,9 @@
 								`${rule.match.server.startsWith("ext:") ? `扩展 ${rule.match.server.slice(4)}` : rule.match.server.startsWith("plugin:") ? `插件 ${rule.match.server.slice(7)}` : rule.match.server} · ${rule.match.tool}`
 							: rule.category === "web" || rule.category === "browser"
 								? rule.match.host
-								: "此工作区内的文件";
+								: rule.category === "computer"
+									? rule.match.app
+									: "此工作区内的文件";
 		// 多行命令只显示首行，悬停看全文。
 		const shortText = (text) => {
 			const [first, ...rest] = text.split(/\r?\n/);
@@ -712,9 +720,14 @@
 			const category = by("permission-category").value;
 			by("permission-match-field").hidden = category === "write";
 			by("permission-match-field").firstChild.textContent =
-				{ mcp: "服务 · 工具", web: "网站", browser: "网站" }[category] ?? "命令前缀";
+				{ mcp: "服务 · 工具", web: "网站", browser: "网站", computer: apple ? "软件名" : "程序名" }[category] ?? "命令前缀";
 			by("permission-match").placeholder =
-				{ mcp: "例如 search · query", web: "例如 example.com", browser: "例如 example.com" }[category] ?? "例如 git push";
+				{
+					mcp: "例如 search · query",
+					web: "例如 example.com",
+					browser: "例如 example.com",
+					computer: apple ? "例如 微信" : "例如 excel.exe",
+				}[category] ?? "例如 git push";
 		}
 
 		by("permission-add").onclick = () => {
@@ -759,7 +772,8 @@
 			} else if (category === "web" || category === "browser") {
 				// 粘贴完整网址时只取网站部分。
 				match = { host: URL.parse(value)?.host || value };
-			} else match = { scope: "workspace" };
+			} else if (category === "computer") match = { app: value };
+			else match = { scope: "workspace" };
 			try {
 				await host.addPermissionRule(by("permission-workspace").value, { category, match, decision: "deny" });
 				by("permission-form").hidden = true;

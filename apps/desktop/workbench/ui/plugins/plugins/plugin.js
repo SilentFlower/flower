@@ -24,6 +24,7 @@ window.flowerPlugins.define({
 			memory: "archive",
 			web: "globe",
 			mcp: "tool",
+			computer: "screen",
 			permissions: "shield",
 			notify: "send",
 			update: "up",
@@ -156,6 +157,11 @@ window.flowerPlugins.define({
 					swap.disabled = plugin.basic || plugin.locked || Boolean(plugin.loading);
 					swap.addEventListener("change", async () => {
 						const wanted = swap.getAttribute("aria-checked") === "true";
+						// 有的功能启用就等于同意它读取内容：先说明，取消则回到原状态。
+						if (wanted && plugin.consent && !(await confirm(`启用「${plugin.name}」？`, plugin.consent, "启用"))) {
+							swap.setAttribute("aria-checked", "false");
+							return;
+						}
 						swap.disabled = true;
 						const done = await ctx.plugins.setEnabled(plugin.id, wanted);
 						if (!done) {

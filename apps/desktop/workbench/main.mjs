@@ -10,18 +10,22 @@ import {
 	BrowserWindow,
 	ClipboardItem,
 	clipboard,
+	desktopCapturer,
 	dialog,
 	session as electronSession,
+	globalShortcut,
 	ipcMain,
 	Menu,
 	Notification,
 	nativeImage,
 	nativeTheme,
 	net,
+	powerMonitor,
 	protocol,
 	safeStorage,
 	screen,
 	shell,
+	systemPreferences,
 	Tray,
 	utilityProcess,
 	WebContentsView,
@@ -53,6 +57,7 @@ import {
 } from "./background-tasks.mjs";
 import { brand, useProductName } from "./brand.mjs";
 import { browserActions, createBrowserAgent } from "./browser-agent.mjs";
+import { computerRisks, createComputerAgent, createComputerDriver } from "./computer-agent.mjs";
 import { contextMenuItems, pluginMenuItems, replyMenuItems, revealLabel } from "./context-menu.mjs";
 import { conversationHtml, conversationMarkdown, exportSelectedSegments, exportTurns } from "./conversation-export.mjs";
 import {
@@ -256,6 +261,8 @@ const storedAutoReview = (value) => {
 	} catch {}
 	return { enabled: value?.enabled !== false, ...(model && { model }) };
 };
+/** 操作电脑：缺省关闭，要用户自己打开。 */
+const storedComputerUse = (value) => ({ enabled: value?.enabled === true });
 /** 自动压缩设置：缺省开启，阈值为占上下文窗口的百分比 50～90，缺省 80。 */
 const storedCompaction = (value) => ({
 	auto: value?.auto !== false,
@@ -578,6 +585,7 @@ export function launchWorkbench() {
 		instructions: "",
 		compaction: storedCompaction(),
 		autoReview: storedAutoReview(),
+		computerUse: storedComputerUse(),
 	};
 	let persistedSelection = "";
 	const drafts = new Map();
@@ -901,6 +909,49 @@ export function launchWorkbench() {
 		load: (record, url) => nativePanels.agentLoad(record, url),
 		dialog: (record, accept, text, origin) => nativePanels.agentDialog(record, accept, text, origin),
 		files: (session, paths) => uploadFiles(session, paths),
+	});
+	// 操作电脑：Windows x64 与 Mac 有驱动；企业策略停用了这个内置功能时，主进程也不提供。
+	const computerAvailable =
+		(macOS || (process.platform === "win32" && process.arch === "x64")) &&
+		!enterprise?.builtins.disabled.includes("computer");
+	/**
+	 * Mac 还没给的系统授权：读和点别的软件要「辅助功能」，窗口标题与截图要「屏幕录制」。
+	 * @returns {string[]} 系统设置里的名字，都给了时为空；Windows 不需要，总是空
+	 */
+	const computerMissing = () =>
+		macOS
+			? [
+					...(systemPreferences.isTrustedAccessibilityClient(false) ? [] : ["辅助功能"]),
+					...(systemPreferences.getMediaAccessStatus("screen") === "granted" ? [] : ["屏幕录制"]),
+				]
+			: [];
+	// 会话最近提交的消息能不能操作电脑（submitRun 定下）。Main 只在会话空闲时把消息交给运行时，所以就是正在运行的那条。
+	const computerRuns = new Set();
+	// Windows 报的是程序文件名，Mac 报的是应用名（企业版换成了产品名），去掉 .exe 后一起认。
+	const ownPrograms = new Set(
+		[basename(process.execPath), "Flower Desktop", brand.product].map((name) => name.toLowerCase().replace(/\.exe$/, "")),
+	);
+	const stopShortcut = "Control+Alt+Escape";
+	const computerAgent = createComputerAgent({
+		mac: macOS,
+		start: () =>
+			createComputerDriver((path) =>
+				utilityProcess.fork(fileURLToPath(path), [], { serviceName: "Flower Computer", stdio: "ignore" }),
+			),
+		// 自己和其他 Flower 的窗口不给操作：否则 AI 能替用户点审批卡上的「允许」。
+		own: ({ app: name, pid }) => pid === process.pid || ownPrograms.has(name.replace(/\.exe$/, "")),
+		idle: () => powerMonitor.getSystemIdleTime(),
+		jpeg: (png) => nativeImage.createFromBuffer(Buffer.from(png, "base64")).toJPEG(70).toString("base64"),
+		// 用户多半正看着别的软件，点不到「停止」：操作期间给一个全局快捷键。被别的软件占用时登记不上，不影响使用。
+		started(runId) {
+			globalShortcut.register(stopShortcut, () => {
+				const [requestId, run] = [...activeRequests].find(([, item]) => item.runId === runId) ?? [];
+				if (!run) return;
+				queue.pause(run.session);
+				void cancelRun(run.session, requestId, runId).catch(() => {});
+			});
+		},
+		ended: () => globalShortcut.unregister(stopShortcut),
 	});
 	// 本次运行内服务商以 400 拒绝过自带搜索字段的服务与模型；地址、接口或联网搜索设置变化后重新尝试，重启后也重新尝试。
 	// 按模型分开记：同一服务里常有的模型能搜、有的不能，一个被拒不该让别的也不搜。
@@ -1489,6 +1540,11 @@ export function launchWorkbench() {
 			instructions: workbench.instructions ?? "",
 			compaction: workbench.compaction,
 			autoReview: autoReviewState(),
+			computerUse: {
+				enabled: workbench.computerUse.enabled,
+				available: computerAvailable,
+				missing: workbench.computerUse.enabled && computerAvailable ? computerMissing() : [],
+			},
 			interrupted: interruptedDismissed
 				? []
 				: workbench.sessions
@@ -1653,8 +1709,19 @@ export function launchWorkbench() {
 		// 只记用户亲口写的网址：伙伴交来的事、群里别人的发言与目标续轮的提示都不是用户写的，不能借它们放行网址。
 		if (!frame.delegated && !frame.goal?.continued)
 			knownLinks.said(frame.session, frame.group ? frame.group.spoken : frame.input);
-		return runtime.call("submit", frame);
+		// 能不能操作电脑在这里定下，worker 只照着给工具；之后每一步仍按当时的开关与权限档再查。
+		// 新对话的第一条消息发出时会话还是草稿，没进列表。群聊成员与伙伴往来两处都没有，不给。
+		const owner = workbench.sessions.find(({ id }) => id === frame.session) ?? drafts.get(frame.session);
+		const computer =
+			Boolean(owner) && !owner.automation && frame.plan !== true && !frame.delegated && computerOpen(owner);
+		if (computer) computerRuns.add(frame.session);
+		else computerRuns.delete(frame.session);
+		return runtime.call("submit", computer ? { ...frame, computer: true } : frame);
 	}
+
+	/** 这个会话此刻能不能操作电脑：功能可用、开关打开、不是只读档。@param {object} owner 会话 @returns {boolean} 能时为 true */
+	const computerOpen = (owner) =>
+		computerAvailable && workbench.computerUse.enabled && (owner.writeMode ?? "auto") !== "read";
 
 	async function loadLocal() {
 		try {
@@ -1726,6 +1793,7 @@ export function launchWorkbench() {
 				instructions: typeof stored?.instructions === "string" ? stored.instructions.slice(0, 4000) : "",
 				compaction: storedCompaction(stored?.compaction),
 				autoReview: storedAutoReview(stored?.autoReview),
+				computerUse: storedComputerUse(stored?.computerUse),
 			};
 			persistedSelection = workbench.selected;
 		} catch {
@@ -2366,6 +2434,8 @@ export function launchWorkbench() {
 	function cancelRun(session, requestId, runId) {
 		const active = activeRequests.get(requestId);
 		if (active?.session === session && active.runId === runId) active.running = false;
+		// 先停手再通知 worker：等它转回取消信号时，等待中的步骤可能已经派发出去。
+		computerAgent.stop(runId);
 		const cancellation = host.call("cancel-running", { session, runId });
 		const matches = (prompt) => prompt.session === session && prompt.runId === runId;
 		dismissApprovals(matches);
@@ -2663,6 +2733,8 @@ export function launchWorkbench() {
 			});
 		if (request.category === "web" || request.category === "browser")
 			return normalizeRule({ category: request.category, match: { host: request.host }, decision: "allow" });
+		if (request.category === "computer")
+			return normalizeRule({ category: "computer", match: { app: request.app }, decision: "allow" });
 		// 工作区外与 .git 内的写入都只记住这一个位置，与 evaluatePermission 的放行条件一致。
 		const outside = request.paths?.find(
 			(path) => !workspaceRootOf(workspace, path) || (request.category === "write" && isGitInternal(path)),
@@ -2674,7 +2746,7 @@ export function launchWorkbench() {
 	/**
 	 * 审批卡说明记住方式用的类别。
 	 * @param {object} rule rememberedRule 给出的规则
-	 * @returns {"prefix" | "command" | "path" | "workspace" | "host" | "tool"} 记住方式
+	 * @returns {"prefix" | "command" | "path" | "workspace" | "host" | "app" | "tool"} 记住方式
 	 */
 	const rememberKind = ({ match }) =>
 		match.prefix
@@ -2687,7 +2759,9 @@ export function launchWorkbench() {
 						? "workspace"
 						: match.host
 							? "host"
-							: "tool";
+							: match.app
+								? "app"
+								: "tool";
 
 	const approvalActions = {
 		read: "读取工作区外的文件",
@@ -2696,6 +2770,7 @@ export function launchWorkbench() {
 		mcp: "调用工具",
 		web: "读取网页",
 		browser: "在网页上操作",
+		computer: "操作电脑上的软件",
 	};
 
 	/**
@@ -2828,6 +2903,7 @@ export function launchWorkbench() {
 				native: nativeOn(settings),
 			};
 		if (frame.op === "browser") return browserCall(frame, signal);
+		if (frame.op === "computer") return computerCall(frame, signal);
 		if (frame.op === "search") {
 			const started = Date.now();
 			const delegate = await webSearch.searchModel();
@@ -3311,6 +3387,57 @@ export function launchWorkbench() {
 	}
 
 	/**
+	 * 操作电脑上的其他软件。只受理提交时给了资格的主会话的当前运行，每一步都按软件裁决。
+	 * 控件名、窗口标题与要输入的文字只放在审批卡里（card），不进裁决请求：请求会交给企业扩展与审计。
+	 * @param {object} frame worker 帧：session、requestId、runId、input（工具参数）、vision（模型能否看图）
+	 * @param {AbortSignal} signal 取消信号
+	 * @returns {Promise<{text: string, image?: string}>} 交给模型的结果
+	 */
+	async function computerCall(frame, signal) {
+		const { session, requestId, runId, workspaceId } = frame;
+		const owner = workbench.sessions.find(({ id }) => id === session);
+		const current = () => isCurrentRun({ session, requestId, runId }) && computerRuns.has(session) && computerOpen(owner);
+		if (frame.subagent || !owner || !current()) throw new Error("现在不能操作电脑：没有打开这个功能，或会话是只读的。");
+		const missing = computerMissing();
+		if (missing.length)
+			throw new Error(
+				`这台 Mac 还没有允许 ${brand.product} 使用「${missing.join("」「")}」。请让用户到「设置 → 操作电脑」点「去授权」，不要重试。`,
+			);
+		return computerAgent.run(
+			runId,
+			frame.input ?? {},
+			{
+				vision: frame.vision === true,
+				current,
+				// 企业扩展要逐步裁决时，列表阶段还不知道它许不许看，先不给标题。
+				known: async (name) =>
+					!hooks.has("tool.call") &&
+					(await permissionDecision(owner, { category: "computer", app: name })).decision === "allow",
+				async allow({ app: name, operation, risk, card }) {
+					const { decision, reason } = await authorizeVerdict(
+						{ session, requestId, runId, workspaceId, id: randomUUID() },
+						signal,
+						{
+							request: { category: "computer", app: name, operation, ...(risk && { sensitive: true }) },
+							card,
+							...(risk && { risk: computerRisks[risk] }),
+						},
+					);
+					if (reason) throw new Error(reason);
+					if (decision === "read") throw new Error("只读会话不能操作电脑。");
+					if (decision !== "allow")
+						throw new Error(
+							risk
+								? `用户没有同意这一步（${computerRisks[risk]}），没有执行。`
+								: `没有允许操作「${name}」，不要再尝试这个软件。`,
+						);
+				},
+			},
+			signal,
+		);
+	}
+
+	/**
 	 * 要上传给网页的文件：只接受会话工作区（含附加目录）内已有的普通文件，换成本机路径。
 	 * 与读取文件同一条边界：凭据位置（.ssh、.aws 等）一律不交给网页。
 	 * @param {string} session 会话 ID
@@ -3512,9 +3639,11 @@ export function launchWorkbench() {
 	 * 企业扩展的 tool.call 裁决（拒绝，或强制人工确认：不被规则、会话允许与 AI 审核放行）→ 权限规则与会话允许 →
 	 * 自动编辑下交 AI 审核 → 出卡。每次的最终裁决发 approval.decided。
 	 * @param {object} frame 审批请求帧 @param {AbortSignal} signal 取消
+	 * @param {{request: object, risk?: string, card?: object}} [own] 只由 Main 自己给（操作电脑）：整理好的请求、每次都要确认的
+	 *   理由、只给审批卡看的内容；worker 发来的帧带不进来
 	 * @returns {Promise<{decision: "allow" | "deny" | "read", reason?: string}>} 裁决；企业拒绝时带交回模型的理由
 	 */
-	async function authorizeVerdict(frame, signal) {
+	async function authorizeVerdict(frame, signal, own) {
 		const { id, session, requestId, runId, workspaceId } = frame;
 		if (signal.aborted || !uid.test(id) || !uid.test(runId) || !isCurrentRun(frame)) return { decision: "deny" };
 		// 子代理以自身运行发起，按派发它的父会话的权限档裁决，审批显示在父会话。
@@ -3525,7 +3654,7 @@ export function launchWorkbench() {
 		// 审批卡把附加目录里的路径显示为「目录名/相对路径」，记住方式也把附加目录当作工作区内。
 		// 与裁决用同一份核对过身份的清单：失效的附加目录里的路径显示为工作区外，「始终」只记住这个位置。
 		const workspace = await liveFolders(owner.workspace);
-		const request = approvalRequest(frame, workspace);
+		const request = own?.request ?? approvalRequest(frame, workspace);
 		if (!request) return { decision: "deny" };
 		const { paths: _paths, preview: _preview, ...summary } = request;
 		// 审批请求发起时的员工：换人登录后作废的卡片（by: cancel）仍记在发起的员工名下。
@@ -3544,7 +3673,7 @@ export function launchWorkbench() {
 		let { decision, reason } = await permissionDecision(owner, request, workspace);
 		// 宿主的硬拒绝（凭据保护、拒绝规则）与只读限制先于企业裁决：企业扩展只能收紧，不能替这些放行。
 		if (decision === "deny" || decision === "read") return decided(decision, "permission", reason);
-		let forced;
+		let forced = own?.risk;
 		if (hooks.has("tool.call")) {
 			const verdict = await hooks.decide(
 				"tool.call",
@@ -3641,6 +3770,9 @@ export function launchWorkbench() {
 			...(review && { review: review.failed ? { failed: review.failed } : { reason: review.reason } }),
 			// 企业策略要求人工确认：卡片写明理由，只给「仅这一次」与「拒绝」。
 			...(forced && { forced }),
+			// 这类操作本身每次都要确认：与企业的理由分开写，企业也要求确认时两条都显示。
+			...(own?.risk && { risk: own.risk }),
+			...(own?.card && { card: own.card }),
 			// 工作区外与 Git 内部的固定位置：卡片用警示底色标出（与能否记住无关）。
 			...(kind === "path" && { outside: true }),
 			...(remember === "prefix" && {
@@ -3946,7 +4078,9 @@ export function launchWorkbench() {
 					workbench.deletions.push(session);
 					void cleanDeleted().catch(() => {});
 				}
+				if (type === "terminal") computerRuns.delete(session);
 				if (type === "terminal" || type === "cancelling") {
+					computerAgent.stop(runId);
 					const matches = (prompt) => prompt.requestId === requestId;
 					dismissApprovals(matches);
 					questions.dismiss(matches);
@@ -4043,6 +4177,9 @@ export function launchWorkbench() {
 				for (const { session } of activeRequests.values())
 					void automation.finish(session, "interrupted", "工作进程已关闭。").catch(() => {});
 				activeRequests.clear();
+				// 不会再有终态来收尾：驱动、快捷键与「正在操作」的占用一并放掉，否则之后的对话都用不了。
+				computerAgent.close();
+				computerRuns.clear();
 				runUsers.clear();
 				// 工作进程已退出，不会再有终态：等待中的往来按中断收尾，计数与暂存一并清空。
 				for (const [requestId, waiting] of delegations)
@@ -4797,6 +4934,27 @@ export function launchWorkbench() {
 			await persistChange(previous);
 		}),
 	);
+	handle("set-computer-use", (enabled) =>
+		serializeTaskChange(async () => {
+			requireWritableWorkbench();
+			if (typeof enabled !== "boolean") throw new Error("无效的操作电脑设置。");
+			if (enabled && !computerAvailable) throw new Error("这台电脑或企业策略不支持操作电脑。");
+			const previous = structuredClone(workbench);
+			workbench.computerUse = { enabled };
+			await persistChange(previous);
+		}),
+	);
+	// 一次只要一项：Mac 同时只弹一个授权框，后一个会被丢掉。先向系统要一次，应用才会出现在那一页的列表里。
+	handle("grant-computer-use", async () => {
+		const [next] = computerMissing();
+		if (!next) return;
+		const access = next === "辅助功能";
+		if (access) systemPreferences.isTrustedAccessibilityClient(true);
+		else await desktopCapturer.getSources({ types: ["screen"], thumbnailSize: { width: 0, height: 0 } }).catch(() => {});
+		await shell.openExternal(
+			`x-apple.systempreferences:com.apple.preference.security?${access ? "Privacy_Accessibility" : "Privacy_ScreenCapture"}`,
+		);
+	});
 	handle("save-instructions", (text) =>
 		serializeTaskChange(async () => {
 			requireWritableWorkbench();
@@ -5062,7 +5220,10 @@ export function launchWorkbench() {
 			entry.finish("deny", "user");
 			return true;
 		}
-		if (entry.forced && choice !== "once") throw new Error("企业策略要求确认的操作只能本次允许或拒绝。");
+		if (entry.forced && choice !== "once")
+			throw new Error(
+				entry.prompt.risk ? "这类操作每次都要确认，只能本次允许或拒绝。" : "企业策略要求确认的操作只能本次允许或拒绝。",
+			);
 		// 放行前按当前权限档再核对一次硬约束：等待钩子或 AI 审核期间切到只读档时，重判那一刻卡片还没登记。
 		const current = await permissionDecision(findOwner(entry.prompt.session), entry.request).catch(() => ({
 			decision: "ask",
@@ -8492,7 +8653,8 @@ export function launchWorkbench() {
 		});
 		window.on("focus", () => {
 			window.flashFrame(false);
-			if (attention.clear(workbench.selected)) announce();
+			// 从系统设置授权回来时，设置里的「还差授权」要跟着变。
+			if (attention.clear(workbench.selected) || (macOS && workbench.computerUse.enabled)) announce();
 		});
 		if (packagedWindows) {
 			const launcher = installation ? join(installation.root, "Flower Desktop.exe") : process.execPath;

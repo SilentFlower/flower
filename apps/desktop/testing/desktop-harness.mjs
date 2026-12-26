@@ -11,10 +11,12 @@ import { runInNewContext } from "node:vm";
 /**
  * 以假 Electron 启动真实 Main 与 preload，模型进程用 Node 子进程模拟 utilityProcess。
  * @param {string} root 测试目录，profile 与工作区都在其中
- * @param {{version?: string, safeStorage?: object}} options 模拟应用安装版本；safeStorage 缺省为不可用，需要保存 API Key 的测试传入替身
+ * @param {{version?: string, safeStorage?: object, computer?: (method: string, args: object) => Promise<object>, mac?: {access: boolean, screen: string}}} options 模拟应用安装版本；
+ *   safeStorage 缺省为不可用，需要保存 API Key 的测试传入替身；computer 代替操作电脑的驱动子进程，给了就按 Windows x64 启动（Linux 没有这个功能）；
+ *   再给 mac 时按 Mac 启动，它是两项系统授权的当前状态，测试可以中途改
  * @returns {Promise<object>} preload 接口、界面收到的消息与重启、关闭操作
  */
-export async function launchDesktop(root, { version = "test", safeStorage = {} } = {}) {
+export async function launchDesktop(root, { version = "test", safeStorage = {}, computer, mac } = {}) {
 	const profile = join(root, "profile");
 	const handlers = new Map();
 	// Main 登记的同步 IPC 监听（ipcMain.on，如首帧前 preload 取的企业策略）与自定义协议（如插件协议 flower-plugin）。
@@ -213,6 +215,22 @@ export async function launchDesktop(root, { version = "test", safeStorage = {} }
 			fetch: () => Promise.reject(new Error("测试环境不应调用 net.fetch")),
 		},
 		safeStorage,
+		// 用户早已停手；快捷键只登记、不触发。
+		powerMonitor: { getSystemIdleTime: () => 60 },
+		globalShortcut: { register: () => true, unregister() {} },
+		systemPreferences: {
+			isTrustedAccessibilityClient(prompt) {
+				if (prompt) mac.asked.push("access");
+				return mac.access;
+			},
+			getMediaAccessStatus: () => mac.screen,
+		},
+		desktopCapturer: {
+			async getSources() {
+				mac.asked.push("screen");
+				return [];
+			},
+		},
 		screen: {
 			getDisplayMatching: () => ({ id: 1, workArea: { x: 0, y: 0, width: 1920, height: 1040 } }),
 			getAllDisplays: () => [{ id: 1, workArea: { x: 0, y: 0, width: 1920, height: 1040 } }],
@@ -310,6 +328,18 @@ export async function launchDesktop(root, { version = "test", safeStorage = {} }
 		},
 		utilityProcess: {
 			fork(entry) {
+				if (computer && entry.endsWith("computer-host.mjs")) {
+					const child = new EventEmitter();
+					child.postMessage = async ({ id, method, args }) => {
+						const reply = await computer(method, args).then(
+							(result) => ({ id, result }),
+							(error) => ({ id, error: error.message }),
+						);
+						child.emit("message", structuredClone(reply));
+					};
+					child.kill = () => child.emit("exit", 0);
+					return child;
+				}
 				// 与 Electron utilityProcess 一样按结构化克隆传帧：写入与读取的快照内容是 Uint8Array。
 				const child = fork(bootstrap, [pathToFileURL(entry).href], {
 					stdio: ["ignore", "ignore", "inherit", "ipc"],
@@ -333,6 +363,9 @@ export async function launchDesktop(root, { version = "test", safeStorage = {} }
 			},
 		},
 		shell: {
+			async openExternal(url) {
+				openedPaths.push(url);
+			},
 			async openPath(path) {
 				openedPaths.push(path);
 				return "";
@@ -349,7 +382,7 @@ export async function launchDesktop(root, { version = "test", safeStorage = {} }
 	const key = randomUUID();
 	const fixture = Symbol.for(`flower.desktop-harness.electron.${key}`);
 	const moduleURL = `data:text/javascript,${encodeURIComponent(
-		`export const {app, BrowserWindow, clipboard, ClipboardItem, dialog, ipcMain, Menu, Notification, nativeImage, nativeTheme, net, protocol, safeStorage, screen, session, shell, Tray, utilityProcess, WebContentsView} = globalThis[Symbol.for(${JSON.stringify(Symbol.keyFor(fixture))})];`,
+		`export const {app, BrowserWindow, clipboard, ClipboardItem, desktopCapturer, dialog, ipcMain, Menu, Notification, nativeImage, nativeTheme, net, powerMonitor, globalShortcut, protocol, safeStorage, screen, session, shell, systemPreferences, Tray, utilityProcess, WebContentsView} = globalThis[Symbol.for(${JSON.stringify(Symbol.keyFor(fixture))})];`,
 	)}`;
 	globalThis[fixture] = electron;
 	const hooks = registerHooks({
@@ -459,7 +492,17 @@ export async function launchDesktop(root, { version = "test", safeStorage = {} }
 			const previous = mainWindow;
 			app.removeAllListeners();
 			handlers.clear();
-			launchWorkbench();
+			// 操作电脑只在 Windows x64 与 Mac 提供，是否可用在启动这一刻定下；只在这次同步调用里换掉平台。
+			const real = ["platform", "arch"].map((key) => [key, Object.getOwnPropertyDescriptor(process, key)]);
+			if (computer) {
+				Object.defineProperty(process, "platform", { ...real[0][1], value: mac ? "darwin" : "win32" });
+				Object.defineProperty(process, "arch", { ...real[1][1], value: "x64" });
+			}
+			try {
+				launchWorkbench();
+			} finally {
+				for (const [key, descriptor] of real) Object.defineProperty(process, key, descriptor);
+			}
 			app.emit("ready");
 			const deadline = Date.now() + 5000;
 			while (mainWindow === previous) {

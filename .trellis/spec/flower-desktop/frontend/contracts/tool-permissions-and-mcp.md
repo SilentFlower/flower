@@ -53,7 +53,7 @@ isGitInternal(path) // 任一段为 .git（不分大小写）
   3. 只读档对写入、命令、MCP、网页操作（`browser`）返回 `read`；读网页（`web`）不在此列，只读档照样按网站询问。
   4. 非完全访问的工作区外操作，以及写入 `.git` 内的文件（`isGitInternal`），都询问；只有覆盖全部这类路径的固定位置允许（本会话或规则，`{ path }`）能放行，其它允许规则（含「允许写入工作区」）不能放宽这一条。
   5. 本会话允许或工作区允许规则放行；之后自动编辑下请求带 `readOnly: true` 的命令放行（`read-only-command`）。
-  6. 按档位默认值裁决：`auto` 放行工作区内写入与网页操作，命令、MCP 与读网页询问；`full` 全部放行；`web` 在 `read`、`auto` 下都是询问；`browser` 与写入同档（`read` → `read`）。
+  6. 按档位默认值裁决：`auto` 放行工作区内写入与网页操作，命令、MCP 与读网页询问；`full` 全部放行；`web` 在 `read`、`auto` 下都是询问；`browser` 与写入同档（`read` → `read`）；`computer` 只读档 `read`，其余放行（开关默认关闭，几类动作另行每次确认），见 [操作电脑](./computer-use.md)。
   7. AI 自动审核（Main `authorizeTool`，裁决之后、发审批卡之前）：只处理 `owner.writeMode === "auto"`、`autoReview.enabled`、类别为 `command`（含后台）、`mcp` 或 `web`（读网页与浏览器打开网站的每一跳）、`permissionDecision` 的原因为 `mode` 的询问。`outside`（工作区外、.git 内）、`rules-unavailable`（规则读不出）、凭据（已拒绝）、规则与本会话允许、只读档与完全访问都不经过审核。
      - 网页先查已知网址（`known-links.mjs`，按父会话记在内存）：用户亲口写的完整网址（只认那一个；只说域名且是常见后缀时认它的 https 首页，免得把 `README.md` 当成网站）、搜索服务返回的网址（本机与内网除外）、已读网页里同源的链接、常用搜索引擎首页与只带搜索词和翻页的结果页。这些不是模型拼的，直接放行（`by: "permission"`，理由 `known-link`），省掉一次几秒的模型调用。用户文字只在 `submitRun` 记，伙伴委派、群里别人的发言与目标续轮不算用户写的，否则可借它们洗白网址。
      - 再查内存里的会话放行记录 `reviewedCalls`（键：命令全文，或 MCP 的服务/工具/参数 JSON；网页按完整网址，不按网站复用，因为路径与参数都能把数据带出去）。审核返回后重新裁决，已离开自动编辑或关掉审核时照常出卡；跳转与点击引起的浏览器导航仍不另审，见 browser-agent.md，命中直接放行并发 `tool-review`（理由「本会话已审核放行过同一调用。」）。

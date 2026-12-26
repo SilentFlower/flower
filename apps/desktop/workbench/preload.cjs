@@ -37,6 +37,8 @@ contextBridge.exposeInMainWorld("flower", {
 	stopMemoryBackfill: () => invoke("memory-stop-backfill"),
 	saveCompaction: (auto, threshold) => invoke("save-compaction", auto, threshold),
 	setAutoReview: (input) => invoke("set-auto-review", input),
+	setComputerUse: (enabled) => invoke("set-computer-use", enabled),
+	grantComputerUse: () => invoke("grant-computer-use"),
 	saveProxy: (mode, url) => invoke("save-proxy", mode, url),
 	diagnostics: () => invoke("diagnostics"),
 	openLogFolder: () => invoke("open-log-folder"),

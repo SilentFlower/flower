@@ -227,6 +227,19 @@ test("网页操作：与写入同档，只读档只能看；按网站记住，�
 	assert.equal(decide("read", click, { rules: [operate] }), "read");
 });
 
+test("操作电脑：只读档不能用，自动编辑与完全访问都不逐个软件询问；按程序名的拒绝规则优先", () => {
+	const read = { category: "computer", app: "excel.exe", operation: "read" };
+	assert.deepEqual(
+		["read", "auto", "full"].map((mode) => decide(mode, read)),
+		["read", "allow", "allow"],
+	);
+	const allow = { category: "computer", match: { app: "excel.exe" }, decision: "allow" };
+	const deny = { ...allow, decision: "deny" };
+	assert.equal(decide("full", read, { rules: [allow, deny] }), "deny");
+	assert.equal(decide("auto", { ...read, app: "dingtalk.exe" }, { rules: [deny] }), "allow");
+	assert.equal(decide("read", read, { rules: [allow] }), "read");
+});
+
 test("只读命令：只在自动编辑下放行，拒绝规则、凭据与只读档仍优先", () => {
 	const look = { category: "command", command: "git status", readOnly: true };
 	assert.deepEqual(evaluatePermission({ mode: "auto", request: look, inside, home }), {

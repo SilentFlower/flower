@@ -1228,7 +1228,7 @@ li[data-state="thought"] > .step-group[open] > summary .step-what {
 	color: var(--muted);
 	font-size: var(--text-s);
 }
-.shortcut-list kbd {
+:is(.shortcut-list, .settings-row-control) kbd {
 	min-width: 26px;
 	padding: 2px 6px;
 	border: 1px solid var(--line);

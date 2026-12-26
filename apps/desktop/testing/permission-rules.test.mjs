@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { createPermissionRules, normalizeRule, webHost } from "../workbench/permission-rules.mjs";
+import { appName, createPermissionRules, normalizeRule, webHost } from "../workbench/permission-rules.mjs";
 
 const workspace = "a".repeat(64);
 const other = "b".repeat(64);
@@ -116,6 +116,19 @@ test("网站规则：主机名按 URL 规范化，允许与拒绝都可保存", 
 	assert.equal(webHost("[::1]:3000"), "[::1]:3000");
 	for (const host of ["", "a b", "x/y", "user@x.com", "x:99999", 7])
 		assert.throws(() => normalizeRule({ category: "web", match: { host }, decision: "allow" }), /无效的权限规则/);
+	// 软件规则按程序文件名，统一小写；路径、没有 .exe 的名字都不收。
+	assert.deepEqual(normalizeRule({ category: "computer", match: { app: "EXCEL.EXE" }, decision: "deny" }), {
+		category: "computer",
+		match: { app: "excel.exe" },
+		decision: "deny",
+	});
+	// Mac 没有 .exe，按应用名收；带路径的仍不收。
+	assert.equal(appName(" Microsoft Excel ", true), "microsoft excel");
+	assert.equal(appName("微信", true), "微信");
+	assert.equal(appName("微信", false), undefined);
+	assert.equal(appName("/Applications/WeChat.app", true), undefined);
+	for (const app of ["excel", "C:\\Office\\excel.exe", ".exe", "", 1])
+		assert.throws(() => normalizeRule({ category: "computer", match: { app }, decision: "deny" }), /无效的权限规则/);
 	assert.deepEqual(normalizeRule({ category: "browser", match: { host: "Shop.Example:443" }, decision: "allow" }), {
 		category: "browser",
 		match: { host: "shop.example:443" },

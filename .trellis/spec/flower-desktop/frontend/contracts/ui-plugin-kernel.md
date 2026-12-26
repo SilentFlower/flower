@@ -32,6 +32,7 @@ ctx.on("state"|"session"|"push"|"theme"|"navigate"|"plugins", fn); ctx.storage.g
 - 激活：`renderer.js` 建好内核动作后、首个状态推送前调用 `activate`，按 `order` 依次 `apply`；`apply` 只支持同步，可返回收尾函数（停用时调用）。用户安装的外部插件经 `external`/`undefine` 登记与撤销，见 [用户插件](./user-plugins.md)。单个插件抛错时回滚它已登记的项、记入 `list()` 的 `error`，其余插件照常。内核启动后再调用 `registry` 报错。
 - 作用域：`ctx` 上的登记与监听都记在插件作用域里，停用时先逐项过 `release()`（设置页、整页正在显示时走管理页的离开确认），任一项返回假即不停用；确认后逆序 `dispose`。重新启用即重新 `apply`，监听只有一份；启用时激活失败则保持停用，`setEnabled` 返回 `false`。
 - 登记项清理不靠插件配合：`mount` 抛错时内核收回空容器；插件的 `dispose` 抛错时，内核负责的容器、导航按钮照常移除。
+- 能力在主进程的内置插件（目前只有 `computer`）写 `backend: { state, set, consent }`：启停只看主进程的状态，`renderer.js` 每次收到工作台状态经 `flowerPlugins.sync` 交来（先让它们跟上再发 `state` 事件）；用不了的不列，`consent` 在启用前给用户确认。它们不进下面的本机名单。
 - 停用状态存 `localStorage["flower.desktop.plugins.v1"]` 的 `disabled`；`basic` 插件不能停用，也不受该记录影响。基础插件：模型与服务商、外观、插件三个设置页，自动化、技能与扩展、伙伴、群聊四个整页（背后有仍在运行的能力或是默认页）。
 - 右栏页签栏由 `panel` 登记生成，页签 ID 为 `panel-<id>`、带 `data-part="panel-tab"`。`builtin: true` 只认 files、git、terminal、browser、tasks、side，内容由右栏模块渲染；subagent、delegate 是任务页签下的伪页签，插件不能占用。停用正在显示的页签后回到文件页签；停用终端页签会结束正在运行的终端。
 - 右栏里一切切换（页签按钮、`openPanel`、文件预览、子代理、委派、追问、Agent 打开网页）都走同一个离开确认：先问正在显示的插件页签的 `release()`，再过文件编辑的保存确认；异步确认期间又切换、收起右栏或换会话，这次切换作废。调用方要等结果，切不过去就不做后续动作（如不把排队消息转为追问）。

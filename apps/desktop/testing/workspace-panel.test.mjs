@@ -596,6 +596,10 @@ test("通过真实 preload 和 Host 处理器限制当前会话，并在重启�
 		Notification: { isSupported: () => false },
 		nativeTheme: { shouldUseDarkColors: false },
 		safeStorage: {},
+		powerMonitor: {},
+		globalShortcut: {},
+		desktopCapturer: {},
+		systemPreferences: {},
 		screen: {
 			getDisplayMatching: () => ({ id: 1, workArea: { x: 0, y: 0, width: 1920, height: 1040 } }),
 			getAllDisplays: () => [{ id: 1, workArea: { x: 0, y: 0, width: 1920, height: 1040 } }],
@@ -606,7 +610,7 @@ test("通过真实 preload 和 Host 处理器限制当前会话，并在重启�
 	};
 	const fixture = Symbol.for("flower.workspace-panel.test.electron");
 	const moduleURL = `data:text/javascript,${encodeURIComponent(
-		`export const {app, BrowserWindow, clipboard, ClipboardItem, dialog, ipcMain, Menu, Notification, nativeImage, nativeTheme, net, protocol, safeStorage, screen, session, shell, Tray, utilityProcess, WebContentsView} = globalThis[Symbol.for(${JSON.stringify(Symbol.keyFor(fixture))})];`,
+		`export const {app, BrowserWindow, clipboard, ClipboardItem, desktopCapturer, dialog, ipcMain, Menu, Notification, nativeImage, nativeTheme, net, powerMonitor, globalShortcut, protocol, safeStorage, screen, session, shell, systemPreferences, Tray, utilityProcess, WebContentsView} = globalThis[Symbol.for(${JSON.stringify(Symbol.keyFor(fixture))})];`,
 	)}`;
 	globalThis[fixture] = electron;
 	const hooks = registerHooks({

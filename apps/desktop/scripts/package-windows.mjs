@@ -99,6 +99,18 @@ try {
 	}
 	const ptyFiles = ["conpty.node", "conpty_console_list.node", "conpty/conpty.dll", "conpty/OpenConsole.exe"];
 	for (const file of ptyFiles) await access(join(pty, file));
+	// 操作电脑的驱动：DLL 由系统按真实路径加载，连同它的 JS 一起放在 ASAR 外（见 workbench/computer-host.mjs）。
+	// @ubjs/node 只用到找文件的 JS，自带的原生程序不用。
+	const computerFiles = [
+		"@trycua/cua-driver/dist/index.js",
+		"@trycua/cua-driver-win32-x64-msvc/cua_driver_sdk.dll",
+		"@trycua/cua-driver-win32-x64-msvc/cua_driver_node_runtime.node",
+		"@trycua/cua-driver-win32-x64-msvc/node-runtime-NOTICE.md",
+		"@ubjs/core/package.json",
+		"@ubjs/node/typescript/dist/resolve-lib.js",
+	];
+	for (const file of computerFiles) await access(join(modules, file));
+	await rm(join(modules, "@ubjs", "node-win32-x64-msvc"), { recursive: true, force: true });
 	const runtimeFiles = {
 		// Chromium 使用阅读器入口，Node 工作者使用 legacy 入口提取附件文字。
 		"pdfjs-dist": [
@@ -187,13 +199,14 @@ try {
 			"asar",
 			"pack",
 			"--unpack-dir",
-			ptyRelative,
+			`{${ptyRelative},node_modules/@trycua,node_modules/@ubjs}`,
 			bundle,
 			join(native, "resources", "app.asar"),
 		],
 		scratch,
 	);
 	for (const file of ptyFiles) await access(join(native, "resources", "app.asar.unpacked", ptyRelative, file));
+	for (const file of computerFiles) await access(join(native, "resources", "app.asar.unpacked", "node_modules", file));
 	const icon = join(native, "resources", "flower.ico");
 	await cp(join(workspace, "installer", "artwork", "flower.ico"), icon);
 	await writeRuntime(join(native, "electron.exe"), join(native, `${product}.exe`), { icon, product, version });

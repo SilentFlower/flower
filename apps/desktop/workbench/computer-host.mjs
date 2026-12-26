@@ -1,0 +1,102 @@
+/**
+ * 操作电脑的驱动子进程（utilityProcess 入口）：加载 Cua Driver，只把 Main 的请求转成驱动调用，没有业务判断。
+ * 单独一个进程：读别的软件的界面可能卡死或崩溃，Main 到时直接结束它，工作台不受影响。
+ * 只用后台方式（background）：不切换前台窗口、不移动鼠标；做不到的由驱动拒绝，不自动改用前台。
+ */
+// 驱动把动态库路径直接交给系统加载，系统读不了 app.asar 里的文件：安装包把它整个放在归档外，从真实目录导入。
+const packed = "/app.asar/";
+const entry = import.meta.url.includes(packed)
+	? new URL("../node_modules/@trycua/cua-driver/dist/index.js", import.meta.url).href.replace(
+			packed,
+			"/app.asar.unpacked/",
+		)
+	: "@trycua/cua-driver";
+const { CuaDriver, ListWindowsInput } = await import(entry);
+
+const driver = CuaDriver.create(undefined);
+
+/** 驱动的 bigint 编号换成数字才能放进 JSON。@param {unknown} value 值 @returns {number | undefined} 数字 */
+const number = (value) => (value === undefined || value === null ? undefined : Number(value));
+
+const methods = {
+	/** 列出桌面上的窗口。@returns {Promise<object[]>} 窗口 */
+	async windows() {
+		const { windows } = await driver.listWindows(ListWindowsInput.new({}));
+		return windows.map((item) => ({
+			pid: item.pid,
+			id: number(item.windowId),
+			app: item.appName,
+			title: item.title,
+			order: number(item.zIndex) ?? -1,
+			visible: item.isOnScreen && item.minimized !== true,
+			width: item.bounds.width,
+			height: item.bounds.height,
+		}));
+	},
+	/**
+	 * 读一个窗口的界面结构，可带截图。密码框的值在这里就去掉，不出子进程。
+	 * 走 callTool 而不是带类型的 getWindowState：Mac 的密码框只写在 subrole 里，后者不给这个字段。
+	 * @param {{pid: number, id: number, tree: boolean, image: boolean}} input 窗口与要读什么
+	 * @returns {Promise<object>} 元素、只读文字与截图（PNG 的 base64）
+	 */
+	async read({ pid, id, tree, image }) {
+		const reply = await driver.callTool(
+			"get_window_state",
+			JSON.stringify({
+				pid,
+				window_id: id,
+				include_accessibility_tree: tree,
+				include_screenshot: image,
+				tree_format: "elements",
+				// 驱动默认只读 1 秒，Excel 读不完（实测约 2.5 秒）。
+				timeout_ms: 5000,
+				max_elements: 2000,
+			}),
+		);
+		if (reply.isError || !reply.structuredJson) throw new Error(reply.text || "没有读到这个窗口。");
+		const state = JSON.parse(reply.structuredJson);
+		return {
+			title: state.window_title ?? "",
+			elements: (state.elements ?? []).map((item) => {
+				const password = item.is_password === true || [item.role, item.subrole].includes("AXSecureTextField");
+				return {
+					token: item.element_token,
+					role: item.role,
+					name: item.label ?? "",
+					value: password ? "" : (item.value ?? ""),
+					id: item.automation_id ?? "",
+					index: item.element_index,
+					parent: item.parent_index,
+					depth: item.depth,
+					enabled: item.enabled !== false,
+					selected: item.selected === true,
+					password,
+				};
+			}),
+			texts: (state.observations ?? []).map((item) => item.label || item.value || ""),
+			truncated: state.truncated === true,
+			degraded: state.degraded === true ? String(state.degraded_reason ?? "") : "",
+			image: reply.images[0]?.dataBase64,
+		};
+	},
+	/**
+	 * 执行一个动作。
+	 * @param {{tool: string, args: object}} input 驱动工具名与参数
+	 * @returns {Promise<{refused?: string, code?: string}>} 被驱动拒绝时带原因与代码
+	 */
+	async act({ tool, args }) {
+		// Mac 的 set_value 本来就只在后台写，不认 delivery_mode，多带会被当成无效参数拒绝。
+		const mode = tool === "set_value" && process.platform === "darwin" ? {} : { delivery_mode: "background" };
+		const reply = await driver.callTool(tool, JSON.stringify({ ...args, ...mode }));
+		return reply.isError ? { refused: String(reply.text ?? "").slice(0, 600), code: reply.errorCode } : {};
+	},
+};
+
+process.parentPort.on("message", async ({ data }) => {
+	const { id, method, args } = data;
+	try {
+		process.parentPort.postMessage({ id, result: await methods[method](args) });
+	} catch (error) {
+		process.parentPort.postMessage({ id, error: String(error?.message ?? error).slice(0, 600) });
+	}
+});

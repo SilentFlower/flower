@@ -1,6 +1,6 @@
 # Flower 插件作者手册
 
-插件接口 **1.6**（1.0 起稳定，见「1.0 稳定接口」；1.1 新增了企业版登录用的接口，1.2 新增了受信扩展的托管模型服务，1.3 新增了托管服务的图标、说明、目录模型与默认档，企业版的助手名字、头像与默认皮肤，以及模型与推理强度选择器的标记，1.4 新增了上下文详情卡的替换、在用量页加内容与设置页面板的标记，企业版的显示币种与可用搜索服务，1.5 新增了托管模型服务的请求改写，1.6 新增了插件自己的图标）。这份手册是插件接口的唯一说明：清单字段、`ctx` 上的接口、可用的变量与标记、生命周期和限制。写插件时以这里和 `node flower-plugin.mjs list …` 的输出为准，不以 Flower 源码里的内部写法为准。
+插件接口 **1.7**（1.0 起稳定，见「1.0 稳定接口」；1.1 新增了企业版登录用的接口，1.2 新增了受信扩展的托管模型服务，1.3 新增了托管服务的图标、说明、目录模型与默认档，企业版的助手名字、头像与默认皮肤，以及模型与推理强度选择器的标记，1.4 新增了上下文详情卡的替换、在用量页加内容与设置页面板的标记，企业版的显示币种与可用搜索服务，1.5 新增了托管模型服务的请求改写，1.6 新增了插件自己的图标，1.7 新增了「操作电脑」的裁决类别）。这份手册是插件接口的唯一说明：清单字段、`ctx` 上的接口、可用的变量与标记、生命周期和限制。写插件时以这里和 `node flower-plugin.mjs list …` 的输出为准，不以 Flower 源码里的内部写法为准。
 
 ## 能做什么
 
@@ -145,6 +145,7 @@ export function activate(ctx) {
 - **1.4 新增**：`context` 视图（输入框里上下文圆环的详情卡）、`ctx.settings.addSection`（在用量页加内容）；标记：区域 `context` 与部件 `context-amount`、`context-bar`、`context-items`、`context-foot`（详情卡），部件 `settings-panel`（设置页里成块的面板与卡片）、`settings-choice`（单选卡片）、`settings-tabs`（列表上方的筛选）；企业策略的 `usage` 与 `web`（见「企业安装包」）。用到的插件写 `"flower": "1.4"`。
 - **1.5 新增**：`api.models.provide` 的 `request`（发送前改写发往本服务的请求）与模型的 `webSearch`（声明不支持自带搜索），见「托管模型服务」。用到的扩展写 `"flower": "1.5"`——旧版 Flower 会忽略这两项，写了 1.5 打进旧载荷时打包直接失败。
 - **1.6 新增**：`ctx.icons.add`（插件自己的图标，见「入口与 ctx」）；公开变量 `--layout-home-width`（首页输入框与建议的最大宽度）；部件标记 `sidebar-search`（侧栏的搜索框）。用到的插件写 `"flower": "1.6"`。
+- **1.7 新增**：内置功能多了「操作电脑」（id `computer`，默认关闭），企业策略可用 `builtins.disabled` 停用；`tool.call` 与 `approval.decided` 多一类 `computer`，只带 `app`（小写程序名，Mac 上是应用名）、`operation`（动作）与 `sensitive`（每次都要用户确认的动作），不带窗口标题、控件名与输入的文字。
 
 | 接口 | 说明 |
 | --- | --- |
@@ -326,7 +327,7 @@ api.models.provide({
 
 `api.intercept(point, fn)` 的 `fn(ctx, signal)` 返回 `"allow"`（或不返回）、`{ deny: 理由 }` 或 `{ ask: 理由 }`，可以是异步。多个扩展按加载顺序依次问：任一拒绝即拒绝，不再问后面的；否则任一要求确认即出卡；都放行才放行。**每个裁决限时 2 秒**，超时或出错按企业策略 `hooks`（见下文）放行或拒绝，`signal` 随之中止；返回认不出的值按放行并记日志。理由最多 200 字。
 
-- `tool.call`：需要授权的操作才问——写入、工作区外读取、命令、MCP 与扩展工具、网站访问与浏览器操作（工作区内读取不经授权，只有 `file.read` 事件）。`ctx` 是审批请求：`category`（`write`、`read`、`command`、`mcp`、`web`、`browser`）及对应的 `file`、`paths`、`operation`、`preview`、`command`、`server`、`mcpTool`、`args`、`url`、`host`、`action`，另有 `session` 与 `workspace`。Flower 自己的硬拒绝（凭据保护、拒绝规则、只读限制）在先，扩展只能收紧、不能替它们放行。拒绝时理由以「企业策略拒绝：…」交回模型；**要求确认时一定出卡**：卡片写明理由，不经权限规则、会话允许与 AI 审核放行，切到完全访问也不自动放行，只能「本次允许」或「拒绝」，不能记住。
+- `tool.call`：需要授权的操作才问——写入、工作区外读取、命令、MCP 与扩展工具、网站访问、浏览器操作与操作电脑（工作区内读取不经授权，只有 `file.read` 事件）。`ctx` 是审批请求：`category`（`write`、`read`、`command`、`mcp`、`web`、`browser`、`computer`）及对应的 `file`、`paths`、`operation`、`preview`、`command`、`server`、`mcpTool`、`args`、`url`、`host`、`action`、`app`、`sensitive`，另有 `session` 与 `workspace`。Flower 自己的硬拒绝（凭据保护、拒绝规则、只读限制）在先，扩展只能收紧、不能替它们放行。拒绝时理由以「企业策略拒绝：…」交回模型；**要求确认时一定出卡**：卡片写明理由，不经权限规则、会话允许与 AI 审核放行，切到完全访问也不自动放行，只能「本次允许」或「拒绝」，不能记住。
 - `file.write`：模型的文件工具与分析产物（在写入审批之后）、右栏保存时问。`ctx` 是 `{ session, path, operation, size, source, user? }`，不含内容（要看内容用快照）。只认放行或拒绝，`ask` 按拒绝（写入卡片已经问过人）；拒绝时文件不动，模型收到「企业策略拒绝：理由」，右栏保存提示同样的话。分析产物整批问，任一拒绝都不写。
 - `model.request`：每次逻辑调用问一次，自动重试与搜索降级不再问。`ctx` 是 `{ kind, session?, model, characters, user? }`（`characters` 为本次请求的文字长度，不含正文）。只认放行或拒绝，`ask` 按拒绝；拒绝时这次调用按失败结束，对话里写明「企业策略拒绝了这次模型调用：理由」。
 
@@ -398,7 +399,7 @@ npm run package:enterprise-mac -w @flower-ai/flower-desktop -- --dmg <DMG> --arc
 | `plugins` | `allowInstall`（缺省 `true`）为 `false` 时员工不能装插件、已装的不加载；`allowPageCode`（企业版缺省 `false`）为 `false` 时员工自装插件只加载样式与皮肤，不运行页面代码 |
 | `models` | `{ allowCustom }`（缺省 `true`）为 `false` 时只用随包扩展提供的托管模型服务：「添加服务商」不显示，员工不能新建或修改自建服务，已有的自建服务不显示也不能用（选了它的伙伴、子代理等按「模型不见了」回退，没有可用的托管服务时就没有可用模型）；自建服务的设置留在本机，策略放开后回来 |
 | `appearance` | `{ skin }`：员工没选过皮肤时用的皮肤 id（一般是随包扩展的 `themes` 登记的），扩展加载后换上；员工在外观页主动选过的（含内置皮肤，这时叫「经典」）以员工为准；没主动选过的员工跟着策略走（企业换了或撤销默认皮肤，下次启动随之改变）；扩展加载失败时暂用内置皮肤、不算员工选过 |
-| `builtins` | `{ disabled: [id…] }`：强制停用的内置功能（基础功能不能停用），员工不能打开 |
+| `builtins` | `{ disabled: [id…] }`：强制停用的内置功能（基础功能不能停用），员工不能打开。写 `"computer"` 即不许用「操作电脑」，主进程也拒绝（1.7 起有这个功能）；只想限制某些软件时用 `tool.call` 按 `app` 拒绝 |
 | `hooks` | `{ "tool.call": "open" \| "closed", "model.request": …, "file.write": … }`：扩展裁决超时或出错时放行（`open`，缺省）还是拒绝（`closed`，理由「企业策略检查未完成」） |
 | `audit` | `{ bytes, full }`：每个扩展快照队列的容量（字节，缺省 512 MB，至少 16 MB）与写满时的处理（`"gap"` 缺省、`"block"`），见上文「快照」 |
 

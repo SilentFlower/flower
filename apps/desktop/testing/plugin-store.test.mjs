@@ -41,7 +41,7 @@ const exists = (path) =>
 	);
 
 test("清单校验：字段白名单、以后才支持的字段、id、版本、接口版本、包内路径与皮肤", () => {
-	assert.equal(pluginApiVersion, "1.6");
+	assert.equal(pluginApiVersion, "1.7");
 	const ok = parse(
 		{ styles: ["a.css"], themes: [{ id: "dusk", tokens: { light: { "--canvas": "#fff" } }, css: "t.css" }] },
 		["ui.mjs", "a.css", "t.css"],
@@ -61,7 +61,7 @@ test("清单校验：字段白名单、以后才支持的字段、id、版本、
 	assert.throws(() => parse({ id: "Hello" }), /id 只能用/);
 	assert.throws(() => parse({ id: "models" }, ["ui.mjs"], ["models"]), /与内置插件或随安装包提供的扩展重名/);
 	assert.throws(() => parse({ version: "1.0" }), /三段数字/);
-	// 同一主版本里次版本不高于宿主的都能装：按 1.0～1.5 写的插件在 1.6 上照常可用。
+	// 同一主版本里次版本不高于宿主的都能装：按 1.0～1.6 写的插件在 1.7 上照常可用。
 	assert.equal(parse({ flower: "1.0" }).flower, "1.0");
 	assert.equal(parse({ flower: "1.1" }).flower, "1.1");
 	assert.equal(parse({ flower: "1.2" }).flower, "1.2");
@@ -69,9 +69,10 @@ test("清单校验：字段白名单、以后才支持的字段、id、版本、
 	assert.equal(parse({ flower: "1.4" }).flower, "1.4");
 	assert.equal(parse({ flower: "1.5" }).flower, "1.5");
 	assert.equal(parse({ flower: "1.6" }).flower, "1.6");
-	assert.throws(() => parse({ flower: "1.7" }), /需要插件接口 1\.7.*请先更新应用/);
+	assert.equal(parse({ flower: "1.7" }).flower, "1.7");
+	assert.throws(() => parse({ flower: "1.8" }), /需要插件接口 1\.8.*请先更新应用/);
 	assert.throws(() => parse({ flower: "2.0" }), /请先更新应用/);
-	assert.equal(apiProblem("0.9"), "插件按旧版插件接口 0.9 编写，当前是 1.6，需要插件作者更新");
+	assert.equal(apiProblem("0.9"), "插件按旧版插件接口 0.9 编写，当前是 1.7，需要插件作者更新");
 	assert.throws(() => parse({ renderer: "../ui.mjs" }), /不是合法的包内路径/);
 	assert.throws(() => parse({ renderer: "C:/ui.mjs" }), /不是合法的包内路径/);
 	assert.throws(() => parse({ renderer: "lib/ui.mjs" }), /找不到入口模块/);

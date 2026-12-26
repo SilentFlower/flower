@@ -107,6 +107,23 @@ try {
 		run("/usr/bin/lipo", [join(pty, name), "-verify_arch", arch === "x64" ? "x86_64" : arch]);
 	}
 
+	// 操作电脑的驱动要成套：本架构的动态库、它自带的 Node 桥、许可说明与桥的脚本部分。
+	const computerNative = `@trycua/cua-driver-darwin-${arch}`;
+	const computerFiles = [
+		"@trycua/cua-driver/dist/index.js",
+		`${computerNative}/libcua_driver_sdk.dylib`,
+		`${computerNative}/cua_driver_node_runtime.node`,
+		`${computerNative}/node-runtime-NOTICE.md`,
+		"@ubjs/core/package.json",
+		"@ubjs/node/typescript/dist/resolve-lib.js",
+	];
+	for (const file of computerFiles) await access(join(modules, file));
+	for (const name of ["libcua_driver_sdk.dylib", "cua_driver_node_runtime.node"]) {
+		run("/usr/bin/lipo", [join(modules, computerNative, name), "-verify_arch", arch === "x64" ? "x86_64" : arch]);
+	}
+	// 驱动只加载自带的桥（按 Electron 的内存限制改过），上游的原生件用不到。
+	await rm(join(modules, "@ubjs", `node-darwin-${arch}`), { recursive: true, force: true });
+
 	const runtimeFiles = {
 		// Chromium 使用阅读器入口，Node 工作者使用 legacy 入口提取附件文字。
 		"pdfjs-dist": [
@@ -243,7 +260,11 @@ try {
 		appVersion: version,
 		buildVersion: version,
 		icon,
-		asar: { unpackDir: ptyRelative, ...(sharedCanvas && { unpack: "*.node" }) },
+		// 系统读不了归档里的动态库：终端与操作电脑的驱动整个放在归档外。
+		asar: {
+			unpackDir: `{${ptyRelative},node_modules/@trycua,node_modules/@ubjs}`,
+			...(sharedCanvas && { unpack: "*.node" }),
+		},
 		prune: false,
 		...(signing && {
 			osxSign: { identity, keychain, continueOnError: false, ...(qa && { timestamp: "none" }) },
@@ -260,6 +281,8 @@ try {
 	const app = join(packed, `${product}.app`);
 	const helper = join(app, "Contents", "Resources", "app.asar.unpacked", ptyRelative, "spawn-helper");
 	await access(helper, 1);
+	const unpacked = join(app, "Contents", "Resources", "app.asar.unpacked", "node_modules");
+	for (const file of computerFiles) await access(join(unpacked, file));
 	if (!signing) run("/usr/bin/codesign", ["--force", "--deep", "--sign", "-", "--timestamp=none", app]);
 	run("/usr/bin/codesign", ["--verify", "--deep", "--strict", app]);
 

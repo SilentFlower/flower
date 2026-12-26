@@ -75,6 +75,8 @@ window.agentUI = (() => {
 		web_search: ["正在联网搜索", "已联网搜索", "联网搜索", "次"],
 		// 浏览器步骤的目标已写明动作，如「打开 example.com」「点击 e12」。
 		browser: ["", "", "操作浏览器", "次"],
+		// 目标只写动作与编号（会进审计），不写窗口标题与输入的文字。
+		computer: ["", "", "操作电脑", "次"],
 		// 命令管理的目标已写明动作，如「读取命令输出 1a2b3c4d」。
 		command_job: ["", "", "操作", "次命令"],
 		ask_user_question: ["提出问题", "已询问", "询问", "组问题"],
@@ -1394,6 +1396,7 @@ window.agentUI = (() => {
 		"read_web_page",
 		"web_search",
 		"browser",
+		"computer",
 		"memory",
 		"ask_partner",
 	]);

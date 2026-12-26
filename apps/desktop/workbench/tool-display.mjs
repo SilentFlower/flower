@@ -43,6 +43,7 @@ export function describeToolCall(toolName, args, attachmentName, labelPath = (pa
 		return shown && (Array.from(shown).length > 80 ? `${Array.from(shown).slice(0, 79).join("")}…` : shown);
 	}
 	if (toolName === "browser") return describeBrowser(args, field);
+	if (toolName === "computer") return describeComputer(args, field);
 	if (toolName === "web_search") {
 		const query = field(args.query);
 		return query && Array.from(query).slice(0, 80).join("");
@@ -130,6 +131,28 @@ function describeBrowser(args, field) {
 	if (args.action === "dialog") return args.accept === true ? "下次对话框选确定" : "对话框恢复取消";
 	if (args.action === "upload") return ref && `上传到 ${ref}`;
 	return { snapshot: "查看页面", back: "后退", screenshot: "截图", tabs: "查看标签", new_tab: "新开标签" }[args.action];
+}
+
+/**
+ * 操作电脑工具的展示目标：只写动作与编号。目标会进审计事件，不带窗口标题、控件名与输入的文字。
+ * @param {object} args 模型给出的参数
+ * @param {(value: unknown) => string | undefined} field 读取非空字符串
+ * @returns {string | undefined} 展示目标
+ */
+function describeComputer(args, field) {
+	// 摘要在校验参数之前就生成：模型可能误把标题、按钮名填进来，不像编号、地址与按键的一律不写。
+	const known = (value, pattern) => (pattern.test(field(value) ?? "") ? ` ${value}` : "");
+	const view = known(args.window, /^w\d{1,6}$/);
+	const target = known(args.ref, /^(?:e\d{1,7}|[A-Z]{1,3}\d{1,7})$/);
+	if (args.action === "windows") return "查看打开的窗口";
+	if (args.action === "read") return `读取窗口${view}`;
+	if (args.action === "screenshot") return `窗口截图${view}`;
+	if (args.action === "click") return `点击${target}`;
+	if (args.action === "type") return `输入到控件${target}`;
+	if (args.action === "key")
+		return `按键${known(args.key, /^(?:Enter|Tab|Escape|Backspace|Delete|Arrow(?:Up|Down|Left|Right)|Page(?:Up|Down)|Home|End|(?:Ctrl|Cmd)\+[ACSVXZ])$/)}`;
+	if (args.action === "scroll") return args.direction === "up" ? "向上滚动" : "向下滚动";
+	return undefined;
 }
 
 /**

@@ -2340,7 +2340,7 @@ function update(next) {
 		void reloadHistory(session);
 	}
 	if (old !== session) window.flowerPlugins.emit("session", session);
-	window.flowerPlugins.emit("state", next);
+	window.flowerPlugins.sync(next);
 }
 
 /** 侧栏顶部的中断横幅：列出上次被中断的会话，可全部继续或忽略。@param {{id: string, title: string}[]} items 中断的会话 @returns {void} */
@@ -2426,6 +2426,7 @@ const approvalTitles = {
 	mcp: "调用 MCP 工具",
 	web: "读取网页",
 	browser: "在网页上操作",
+	computer: "操作电脑上的软件",
 };
 const operationTitles = { edit: "编辑文件", create: "新建文件", overwrite: "覆盖文件" };
 const approvalGlyphs = {
@@ -2435,6 +2436,7 @@ const approvalGlyphs = {
 	mcp: "#icon-tool",
 	web: "#icon-globe",
 	browser: "#icon-globe",
+	computer: "#icon-tool",
 };
 const approvalNouns = {
 	read: "读取工作区外的文件",
@@ -2443,6 +2445,7 @@ const approvalNouns = {
 	mcp: "MCP 工具调用",
 	web: "读取新网站",
 	browser: "在网页上点击和输入",
+	computer: "操作电脑上的软件",
 };
 const scopeButtons = { once: "允许一次", session: "本会话允许", always: "始终允许" };
 // 网站类审批记住的是整个网站，按钮上写明，免得误以为只允许这一个网页。
@@ -2460,6 +2463,8 @@ let approvalPrefix;
 function approvalModeText(pending, mode) {
 	// 改 Git 内部文件在自动编辑下也要确认，写明原因，免得以为档位没生效。
 	if (pending.git) return "改 Git 内部文件（.git 目录）需要你确认：Git 配置与钩子能让之后的 git 命令执行别的程序";
+	// 发给别人、删除、付款、安装：不管哪一档都问，不是档位的缘故。
+	if (pending.risk) return `${pending.risk}：不管哪种权限，每次都先问你`;
 	const name = mode?.querySelector(".mode-label").textContent;
 	const noun = (pending.serverLabel ? `${toolKind(pending)}调用` : approvalNouns[pending.category]) ?? "这次操作";
 	return name ? `当前权限「${name}」下，${noun}需要你确认` : `${noun}需要你确认`;
@@ -2490,6 +2495,7 @@ function approvalRuleText(pending, scope) {
 		workspace: scope === "session" ? "工作区内的文件改动" : "文件改动",
 		tool: `调用「${pending.serverLabel ?? pending.server ?? ""} · ${pending.mcpTool ?? ""}」时`,
 		host: `${pending.category === "browser" ? "在网站上点击和输入" : "读取网站"}「${pending.host ?? ""}」时`,
+		app: `读取和操作「${pending.app ?? ""}」时`,
 	}[pending.remember];
 	return `${where}，${subject}自动允许；${tail}`;
 }
@@ -2506,7 +2512,9 @@ function syncApprovalScope() {
 	by("write-allow").textContent =
 		approval.group && scope === "session"
 			? "本群允许"
-			: ({ web: webScopeButtons, browser: browserScopeButtons }[approval.category] ?? scopeButtons)[scope];
+			: approval.category === "computer" && approval.forced
+				? "允许这一步"
+				: ({ web: webScopeButtons, browser: browserScopeButtons }[approval.category] ?? scopeButtons)[scope];
 }
 
 /**
@@ -2559,6 +2567,12 @@ function renderApproval(pending) {
 		const address = flowerUI.element("code", "approval-command", pending.url ?? "");
 		address.title = pending.url ?? "";
 		rows.push(["网址", address]);
+	} else if (pending.category === "computer") {
+		const { title, control, text } = pending.card ?? {};
+		rows.push(["软件", pending.app ?? ""]);
+		if (title) rows.push(["窗口", title]);
+		if (control) rows.push(["控件", control]);
+		if (text) rows.push(["内容", flowerUI.element("pre", "approval-command", text)]);
 	}
 	// 自动编辑下 AI 审核没有放行，或审核本身失败时，写明原因再交给你决定。
 	if (pending.review)
@@ -2573,7 +2587,9 @@ function renderApproval(pending) {
 			),
 		]);
 	// 企业策略要求人工确认：写明理由；只能本次允许或拒绝，不给「本会话内」「始终」。
-	if (pending.forced) rows.push(["企业策略", flowerUI.element("span", "approval-review", pending.forced)]);
+	// 操作电脑里发送、删除、付款这几类本身就要每次确认，写在副标题里，与企业的理由分开。
+	if (pending.forced && pending.forced !== pending.risk)
+		rows.push(["企业策略", flowerUI.element("span", "approval-review", pending.forced)]);
 	// 记不成规则的操作（没有 remember）同样只给「仅这一次」。
 	by("approval-scope").hidden = Boolean(pending.forced) || !pending.remember;
 	by("write-details").replaceChildren(

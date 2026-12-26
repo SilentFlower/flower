@@ -217,7 +217,7 @@ test("监听出错只记告警；插件存储带前缀；内核启动后才登�
 
 /**
  * 用真实页面结构载入管理页模块与内置插件。
- * @param {{actions?: object, components?: object, scripts?: string[], before?: (window: object) => void}} [extra]
+ * @param {{actions?: object, host?: object, components?: object, scripts?: string[], before?: (window: object) => void}} [extra]
  *   测试要用到的内核动作与公共部件、额外加载的脚本，以及加载脚本前对 window 的准备（如 preload 桥）
  * @returns {object} 页面、内核与管理页入口
  */
@@ -271,6 +271,7 @@ function workbenchPage(extra = {}) {
 	const { flowerPlugins: plugins, flowerUI } = window;
 	plugins.activate({
 		...core,
+		host: { ...core.host, ...extra.host },
 		actions: { ...core.actions, ...extra.actions },
 		components: {
 			element: flowerUI.element,
@@ -279,6 +280,11 @@ function workbenchPage(extra = {}) {
 			button: flowerUI.button,
 			group: flowerUI.group,
 			row: flowerUI.row,
+			heading: flowerUI.heading,
+			feedback() {
+				const node = flowerUI.element("p", "feedback");
+				return { node, show: (text) => (node.textContent = text) };
+			},
 			...extra.components,
 		},
 	});
@@ -337,6 +343,104 @@ test("设置导航、整页与侧栏入口由登记生成：顺序、分组、�
 	assert.equal(await plugins.setEnabled("usage", true), true);
 	assert.equal(nav()[1], "usage");
 	assert.equal(await management.show("usage"), true);
+});
+
+test("操作电脑：开关以主进程为准；用不了时不列；启用前先说明；启用后才有设置页，关掉即收起", async () => {
+	const asked = [];
+	const calls = [];
+	let agree = false;
+	let failing = false;
+	const opened = [];
+	const { document, plugins, management } = workbenchPage({
+		actions: { openSettings: (id) => opened.push(id) },
+		host: {
+			platform: "darwin",
+			async setComputerUse(enabled) {
+				if (failing) throw new Error("磁盘已满");
+				calls.push(enabled);
+			},
+			grantComputerUse: async () => calls.push("grant"),
+		},
+		components: {
+			async confirm(title, detail) {
+				asked.push([title, detail]);
+				return agree;
+			},
+		},
+	});
+	const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+	const push = (computerUse) => plugins.sync({ computerUse });
+	const listed = () => plugins.list().find(({ id }) => id === "computer");
+	const entry = () => document.querySelector('#sidebar-settings [data-setting="computer"]');
+	await management.show("plugins");
+	const swap = () => document.querySelector('.plugin-switch[data-plugin="computer"] .switch');
+	assert.equal(listed(), undefined, "还不知道能不能用时不列");
+	push({ available: false, enabled: false, missing: [] });
+	assert.equal(swap(), null, "这台电脑用不了");
+	push({ available: true, enabled: false, missing: [] });
+	assert.equal(swap().getAttribute("aria-checked"), "false", "默认关闭");
+	assert.equal(entry(), null);
+
+	// 不同意就不启用，也不去动主进程。
+	swap().click();
+	await settle();
+	assert.match(asked[0][0], /启用「操作电脑」/);
+	assert.match(asked[0][1], /所有打开的窗口.*发给模型/s);
+	assert.deepEqual(calls, []);
+	assert.equal(swap().getAttribute("aria-checked"), "false");
+	agree = true;
+	failing = true;
+	swap().click();
+	await settle();
+	assert.equal(swap().getAttribute("aria-checked"), "false", "没存成功就不算启用");
+	assert.equal(entry(), null);
+	failing = false;
+	swap().click();
+	await settle();
+	assert.deepEqual(calls, [true]);
+	assert.equal(swap().getAttribute("aria-checked"), "true");
+	assert.ok(entry());
+
+	// 设置页：Mac 缺授权时才有那一块；拒绝规则跳到权限规则页。
+	push({ available: true, enabled: true, missing: ["辅助功能"] });
+	const access = document.getElementById("computer-access");
+	assert.equal(access.hidden, false);
+	assert.match(access.textContent, /还差：辅助功能/);
+	document.getElementById("computer-grant").click();
+	await settle();
+	assert.equal(calls.at(-1), "grant");
+	push({ available: true, enabled: true, missing: [] });
+	assert.equal(access.hidden, true);
+	const page = access.closest(".management-pane");
+	assert.match(page.textContent, /Control\+Option\+Esc/);
+	[...page.querySelectorAll("button")].find((node) => node.textContent === "管理规则").click();
+	assert.deepEqual(opened, ["permissions"]);
+
+	// 正开着它的设置页时关掉：先离开再收起。主进程那边变了，界面也跟着变。
+	assert.equal(await management.show("computer"), true);
+	assert.equal(await plugins.setEnabled("computer", false), true);
+	assert.equal(calls.at(-1), false);
+	assert.equal(entry(), null);
+	assert.notEqual(management.current(), "computer");
+	push({ available: true, enabled: true, missing: [] });
+	assert.ok(entry());
+	push({ available: true, enabled: false, missing: [] });
+	assert.equal(entry(), null);
+});
+
+test("操作电脑：企业策略停用时列为不能启用，主进程报可用也不激活", async () => {
+	const { document, plugins, management } = workbenchPage({
+		before(window) {
+			window.flower = { policy: { disabled: ["computer"] } };
+		},
+	});
+	plugins.sync({ computerUse: { available: true, enabled: true, missing: [] } });
+	await management.show("plugins");
+	const cell = document.querySelector('.plugin-switch[data-plugin="computer"]');
+	assert.match(cell.textContent, /企业策略停用/);
+	assert.equal(cell.querySelector(".switch").disabled, true);
+	assert.equal(await plugins.setEnabled("computer", true), false);
+	assert.equal(document.querySelector('#sidebar-settings [data-setting="computer"]'), null);
 });
 
 test("设置搜索：按设置项名称与说明找到所在页，只收录看得见的项；外部插件页只按页面名；打开后滚到该项并高亮；Esc 只清空搜索", async () => {

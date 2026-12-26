@@ -15,16 +15,20 @@ export function migrateWriteMode(mode) {
 	return mode === "ask" ? "auto" : mode;
 }
 
-/** 工具类别。读取不经档位限制，其余按档位默认值裁决；web 为读取网页，browser 为在右栏网页上点击与输入，两者都按网站记住。 */
-export const toolCategories = Object.freeze(["read", "write", "command", "mcp", "web", "browser"]);
+/**
+ * 工具类别。读取不经档位限制，其余按档位默认值裁决；web 为读取网页，browser 为在右栏网页上点击与输入，两者都按网站记住；
+ * computer 为读取与操作电脑上的其他软件，按程序名记住。
+ */
+export const toolCategories = Object.freeze(["read", "write", "command", "mcp", "web", "browser", "computer"]);
 
 // 「自动编辑」只放行工作区内写入；命令与 MCP 可能造成工作区外的副作用，仍然询问（只读命令除外，见 readonly-commands.mjs）。
 // 读取网页不改本机，只读档也可以读；但网址本身能把数据带出去，除完全访问外每个网站都先询问。
 // 网页操作与写入同档：打开网站已按 web 审批，自动编辑下在网页上点击、输入直接放行。
+// 操作电脑默认关闭，用户自己打开就是同意，不再逐个软件询问（2026-12-26 用户决定）；有外部后果的几类动作另外每次确认。
 const defaults = {
-	read: { write: "read", command: "read", mcp: "read", web: "ask", browser: "read" },
-	auto: { write: "allow", command: "ask", mcp: "ask", web: "ask", browser: "allow" },
-	full: { write: "allow", command: "allow", mcp: "allow", web: "allow", browser: "allow" },
+	read: { write: "read", command: "read", mcp: "read", web: "ask", browser: "read", computer: "read" },
+	auto: { write: "allow", command: "ask", mcp: "ask", web: "ask", browser: "allow", computer: "allow" },
+	full: { write: "allow", command: "allow", mcp: "allow", web: "allow", browser: "allow", computer: "allow" },
 };
 
 const credentialFolders = /(?:^|\/)\.(?:ssh|aws|gnupg|azure|kube)(?:\/|$)/;
@@ -163,6 +167,7 @@ export function matchesRule(rule, request) {
 	}
 	if (request.category === "web" || request.category === "browser")
 		return typeof rule.match.host === "string" && rule.match.host === request.host;
+	if (request.category === "computer") return typeof rule.match.app === "string" && rule.match.app === request.app;
 	if (request.category === "mcp") return rule.match.server === request.server && rule.match.tool === request.mcpTool;
 	if (request.category === "write") return rule.match.scope === "workspace";
 	if (request.category !== "command" || typeof request.command !== "string") return false;

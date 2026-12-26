@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { access, mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
@@ -9,6 +9,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import { _electron as electron } from "playwright-core";
 import { macSigningEnvironment, verifyMacApplicationSignature } from "../scripts/macos-signing.mjs";
+import { createComputerAgent } from "../workbench/computer-agent.mjs";
 import {
 	macApplicationId,
 	macReleaseFeed,
@@ -71,6 +72,83 @@ let fixture;
 let mounted = false;
 let app;
 
+/**
+ * 操作电脑：用安装包里的驱动真实跑一遍。加载驱动、列出窗口不需要系统授权，必须通过；读写别的软件要
+ * 「辅助功能」和「屏幕录制」，这台机器没给时只写明没有验证，不当作通过。
+ * @returns {Promise<void>} 有授权时，文本编辑里填的内容以存盘后的文件为准
+ */
+async function verifyComputer() {
+	const granted = await app.evaluate(({ app, systemPreferences, utilityProcess }) => {
+		const child = utilityProcess.fork(`${app.getAppPath()}/workbench/computer-host.mjs`, [], { stdio: "ignore" });
+		const pending = new Map();
+		child.on("message", (reply) => pending.get(reply.id)?.(reply));
+		child.on("exit", (code) => {
+			for (const done of pending.values()) done({ error: `驱动子进程退出（${code}）` });
+		});
+		globalThis.flowerComputer = ({ id, method, args }) =>
+			new Promise((resolve) => {
+				pending.set(id, resolve);
+				child.postMessage({ id, method, args });
+			});
+		return {
+			access: systemPreferences.isTrustedAccessibilityClient(false),
+			screen: systemPreferences.getMediaAccessStatus("screen") === "granted",
+		};
+	});
+	let next = 0;
+	const call = async (method, args) => {
+		const { result, error } = await app.evaluate((_electron, frame) => globalThis.flowerComputer(frame), {
+			id: ++next,
+			method,
+			args,
+		});
+		if (error !== undefined) throw new Error(error);
+		return result;
+	};
+	const windows = await call("windows", {});
+	assert(Array.isArray(windows), "驱动没有列出窗口。");
+	console.log(`操作电脑：驱动已加载，列出 ${windows.length} 个窗口；授权 ${JSON.stringify(granted)}。`);
+	if (!granted.access || !granted.screen) {
+		console.log("操作电脑：这台机器没有系统授权，读取与操作没有验证。");
+		return;
+	}
+	// 只用自己打开的文本编辑：已经开着的可能是别人的文档，不碰。
+	if (spawnSync("/usr/bin/pgrep", ["-x", "TextEdit"]).status === 0) {
+		console.log("操作电脑：文本编辑已经开着，读取与操作没有验证。");
+		return;
+	}
+	const file = join(scratch, "computer-check.txt");
+	await writeFile(file, "采购单 24 条\n");
+	run("/usr/bin/open", ["-a", "TextEdit", file]);
+	try {
+		const agent = createComputerAgent({
+			mac: true,
+			start: () => ({ call, kill() {}, dead: () => false }),
+			own: ({ pid }) => pid === app.process().pid,
+			idle: () => 60,
+			jpeg: (png) => png,
+		});
+		const gate = { vision: true, current: () => true, known: async () => true, allow: async () => {} };
+		const act = (input) => agent.run("check", input, gate, new AbortController().signal);
+		let view;
+		await until(async () => {
+			view = /\[(w\d+)\] textedit — computer-check/.exec((await act({ action: "windows" })).text)?.[1];
+			return view;
+		}, "没有找到文本编辑的窗口");
+		const seen = (await act({ action: "read", window: view })).text;
+		const ref = /\[(e\d+)\] Edit [^\n]*采购单 24 条/.exec(seen)?.[1];
+		assert(ref, `没有读到文本编辑里的内容：\n${seen}`);
+		assert((await act({ action: "screenshot", window: view })).image, "没有截到文本编辑的窗口。");
+		const filled = await act({ action: "type", window: view, ref, text: "已核对 24 条" });
+		assert.match(filled.text, /已核对 24 条/);
+		await act({ action: "key", window: view, key: "Cmd+S" });
+		await until(async () => (await readFile(file, "utf8")).trim() === "已核对 24 条", "填写的内容没有存进文件");
+		console.log("操作电脑：文本编辑的读取、截图、填写与保存通过。");
+	} finally {
+		run("/usr/bin/pkill", ["-x", "TextEdit"]);
+	}
+}
+
 try {
 	await Promise.all([mkdir(extracted), mkdir(mount), mkdir(profile), mkdir(workspace)]);
 	await writeFile(join(workspace, filename), fileText);
@@ -109,6 +187,11 @@ try {
 		const helper = join(pty, "spawn-helper");
 		verifyArch(helper);
 		await access(helper, 1);
+		// 操作电脑的驱动：只带本架构的一份，放在归档外。
+		const drivers = join(bundle, "Contents", "Resources", "app.asar.unpacked", "node_modules", "@trycua");
+		assert.deepEqual((await readdir(drivers)).sort(), ["cua-driver", `cua-driver-darwin-${arch}`]);
+		for (const name of ["libcua_driver_sdk.dylib", "cua_driver_node_runtime.node"])
+			verifyArch(join(drivers, `cua-driver-darwin-${arch}`, name));
 		if (channelId === "preview") {
 			run("/usr/bin/codesign", ["--verify", "--deep", "--strict", bundle]);
 		} else {
@@ -197,6 +280,7 @@ try {
 		await realFs(workspace),
 	);
 	await page.evaluate(({ session, terminal }) => window.flower.terminalClose(session, terminal), { session, terminal });
+	await verifyComputer();
 
 	await page.evaluate(
 		(baseUrl) => window.flower.saveModel({ serviceId: "", baseUrl, modelId: "local-test", apiKey: "" }),

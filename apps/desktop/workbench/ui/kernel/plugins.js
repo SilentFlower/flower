@@ -8,7 +8,7 @@
 window.flowerPlugins = (() => {
 	const storageKey = "flower.desktop.plugins.v1";
 	// 插件接口版本，与主进程 plugin-manifest.mjs 的 pluginApiVersion 一致。
-	const apiVersion = "1.6";
+	const apiVersion = "1.7";
 	const pluginId = /^[a-z0-9][a-z0-9-]{0,63}$/;
 	const loadLimit = 5000;
 	const definitions = new Map();
@@ -24,6 +24,8 @@ window.flowerPlugins = (() => {
 	// 内置插件的停用名单（页面本机存储）；外部插件（用户安装与开发中）的启停以主进程为准，记在 externalEnabled。
 	let disabled = new Set();
 	const externalEnabled = new Map();
+	// 能力在主进程的内置插件（backend）：id → { available, enabled }，跟着工作台状态走，本机名单管不住它们。
+	const backends = new Map();
 	try {
 		const saved = JSON.parse(window.localStorage.getItem(storageKey));
 		if (Array.isArray(saved?.disabled)) disabled = new Set(saved.disabled.filter((id) => typeof id === "string"));
@@ -47,7 +49,7 @@ window.flowerPlugins = (() => {
 	const forced = new Set(window.flower?.policy?.disabled ?? []);
 	const isDisabled = (plugin) =>
 		forced.has(plugin.id) ||
-		disabled.has(plugin.id) ||
+		(plugin.backend ? !backends.get(plugin.id)?.enabled : disabled.has(plugin.id)) ||
 		(Boolean(plugin.external) && !plugin.external.bundled && externalEnabled.get(plugin.id) === false);
 
 	function persist() {
@@ -261,10 +263,11 @@ window.flowerPlugins = (() => {
 
 	/**
 	 * 定义一个插件；元数据只在这里写一份。
-	 * @param {{id: string, name: string, basic?: boolean, order?: number, apply: (ctx: object) => void}} plugin basic 为不可停用的基础插件，order 越小越先激活
+	 * @param {{id: string, name: string, basic?: boolean, order?: number, backend?: object, apply: (ctx: object) => void}} plugin basic 为不可停用的基础插件，order 越小越先激活；
+	 *   backend 给能力在主进程的插件用：{ state(工作台状态) → { available, enabled }, set(host, enabled) → Promise, consent? }，启停以主进程为准，consent 是启用前要用户同意的说明
 	 * @returns {void}
 	 */
-	function define({ id, name, basic = false, order = 1000, apply }) {
+	function define({ id, name, basic = false, order = 1000, backend, apply }) {
 		if (typeof id !== "string" || !pluginId.test(id)) throw new Error("插件 id 只能用小写字母、数字与连字符");
 		if (definitions.has(id)) throw new Error(`插件「${id}」已定义`);
 		if (typeof apply !== "function") throw new Error(`插件「${id}」缺少 apply`);
@@ -273,6 +276,7 @@ window.flowerPlugins = (() => {
 			name: String(name || id),
 			basic: Boolean(basic),
 			order: Number(order) || 0,
+			...(backend && { backend: Object.freeze({ ...backend }) }),
 			apply,
 		});
 		definitions.set(id, plugin);
@@ -280,6 +284,36 @@ window.flowerPlugins = (() => {
 			start(plugin);
 			emit("plugins");
 		}
+	}
+
+	/**
+	 * 记下主进程里的启停并照着激活或撤下。同样的状态不重复处理：激活失败的不会每次状态更新都重试。
+	 * @param {object} plugin 带 backend 的内置插件 @param {{available?: boolean, enabled?: boolean}} [state] 主进程的状态
+	 * @returns {boolean} 是否有变化
+	 */
+	function follow(plugin, { available, enabled } = {}) {
+		const next = { available: available === true, enabled: available === true && enabled === true };
+		const before = backends.get(plugin.id);
+		if (before?.available === next.available && before.enabled === next.enabled) return false;
+		backends.set(plugin.id, next);
+		const scope = scopes.get(plugin.id);
+		if (!isDisabled(plugin)) {
+			if (!scope) start(plugin);
+		} else {
+			if (scope) release(scope);
+			scopes.delete(plugin.id);
+			failures.delete(plugin.id);
+		}
+		return true;
+	}
+
+	/** 工作台状态更新：先让 backend 插件跟上，再通知订阅者。@param {object} state 工作台状态 @returns {void} */
+	function sync(state) {
+		const changed = [...definitions.values()].filter(
+			(plugin) => plugin.backend && follow(plugin, plugin.backend.state(state)),
+		);
+		if (changed.length) emit("plugins");
+		emit("state", state);
 	}
 
 	/**
@@ -393,6 +427,19 @@ window.flowerPlugins = (() => {
 	async function setEnabled(id, enabled) {
 		const plugin = definitions.get(id);
 		if (!plugin || plugin.basic || forced.has(id)) return false;
+		if (plugin.backend) {
+			for (const handle of (!enabled && scopes.get(id)?.handles) || [])
+				if (handle.release && !(await handle.release())) return false;
+			try {
+				await plugin.backend.set(core.host, enabled);
+			} catch (error) {
+				console.warn(`插件「${plugin.name}」${enabled ? "启用" : "停用"}没有保存`, error);
+				return false;
+			}
+			follow(plugin, { available: true, enabled });
+			emit("plugins");
+			return !enabled || scopes.has(id);
+		}
 		// 外部插件的启停记在主进程（它的技能、子代理、MCP 与工具据此生效）：写成功才算切换。
 		const hosted = Boolean(plugin.external);
 		if (enabled) {
@@ -462,19 +509,22 @@ window.flowerPlugins = (() => {
 
 	/**
 	 * 列出已定义的插件与状态。
-	 * @returns {{id: string, name: string, basic: boolean, enabled: boolean, locked?: boolean, error?: string, external?: {version: string, dev: boolean, bundled?: true, description: string, kinds: string[]}, loading?: boolean}[]} 按 order 排列，外部插件在后；locked 为企业策略强制停用
+	 * 这台电脑用不了的 backend 插件不列；consent 为启用前要先给用户看的说明。
+	 * @returns {{id: string, name: string, basic: boolean, enabled: boolean, locked?: boolean, consent?: string, error?: string, external?: {version: string, dev: boolean, bundled?: true, description: string, kinds: string[]}, loading?: boolean}[]} 按 order 排列，外部插件在后；locked 为企业策略强制停用
 	 */
 	function list() {
 		return (
 			[...definitions.values()]
+				.filter(({ id, backend }) => !backend || forced.has(id) || backends.get(id)?.available)
 				// 外部插件同为 order 10000，按 id 排；内置插件同 order 时保持定义顺序。
 				.sort((a, b) => a.order - b.order || (a.external && b.external ? (a.id < b.id ? -1 : 1) : 0))
-				.map(({ id, name, basic, external }) => ({
+				.map(({ id, name, basic, backend, external }) => ({
 					id,
 					name,
 					basic,
-					enabled: basic || !isDisabled({ id, external }),
+					enabled: basic || !isDisabled({ id, backend, external }),
 					...(forced.has(id) && { locked: true }),
+					...(backend?.consent && { consent: backend.consent }),
 					...(failures.has(id) && { error: failures.get(id) }),
 					...(external && { external }),
 					...(loading.has(id) && { loading: true }),
@@ -495,6 +545,7 @@ window.flowerPlugins = (() => {
 		setEnabled,
 		list,
 		emit,
+		sync,
 		legacyDisabled,
 		dropLegacy,
 	});

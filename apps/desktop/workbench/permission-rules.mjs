@@ -24,6 +24,19 @@ export function webHost(value) {
 }
 
 /**
+ * 软件规则的程序名，统一小写：Windows 是程序文件名，如 excel.exe；Mac 是应用名，如 microsoft excel、微信。
+ * Windows 上没有 .exe 的名字永远对不上，存下来只会让人以为已经挡住了，所以不收。
+ * @param {unknown} value 程序文件名或应用名
+ * @param {boolean} [mac] 是不是 Mac，缺省按本机
+ * @returns {string | undefined} 规范化后的名字，无效时为空
+ */
+export function appName(value, mac = process.platform === "darwin") {
+	if (!text(value)) return undefined;
+	const valid = mac ? /^[^/:\p{Cc}]{1,100}$/u : /^[^\\/:*?"<>|\p{Cc}]+\.exe$/iu;
+	return valid.test(value.trim()) ? value.trim().toLowerCase() : undefined;
+}
+
+/**
  * 校验并规范化一条规则或会话允许项，只保留已知字段。
  * @param {object} input 待保存的规则
  * @returns {{ category: string, match: object, decision: string }} 规范化后的规则
@@ -52,6 +65,7 @@ export function normalizeRule(input) {
 	if (category === "write" && match?.scope === "workspace") return { category, match: { scope: "workspace" }, decision };
 	if ((category === "web" || category === "browser") && webHost(match?.host))
 		return { category, match: { host: webHost(match.host) }, decision };
+	if (category === "computer" && appName(match?.app)) return { category, match: { app: appName(match.app) }, decision };
 	throw new Error("无效的权限规则。");
 }
 
