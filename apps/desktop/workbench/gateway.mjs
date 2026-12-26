@@ -260,11 +260,20 @@ export function openModelStream({
 	};
 	const attemptOnce = (streamSimple, probe, idle, attemptSignal, searching) =>
 		streamSimple(model, context, {
-			// 自带搜索：发送前加字段，搜索块由 pi 跳过，这里旁路记下搜索词与来源。
-			...(searching && {
-				onPayload: (payload) => withSearch(api, settings.baseUrl, payload),
-				onProviderStreamEvent: (event) => recorder?.event(event),
+			// 自带搜索：发送前加字段，搜索块由 pi 跳过，这里旁路记下搜索词与来源。扩展改写放在最后，看到的就是要发出的内容。
+			...((searching || settings.request) && {
+				onPayload: (payload) => {
+					const catalog = settings.models?.find(({ id }) => id === model.id)?.catalog;
+					const body = searching ? withSearch(api, settings.baseUrl, payload, catalog) : payload;
+					try {
+						return rewriteBody(settings, body, { model: model.id, purpose, search: searching });
+					} catch (error) {
+						probe.rewrite = error.message;
+						throw error;
+					}
+				},
 			}),
+			...(searching && { onProviderStreamEvent: (event) => recorder?.event(event) }),
 			// pi 要求构造客户端时给出非空值。无 Key 时显式省略线上授权头，fetch 包装里再统一清理。
 			apiKey: settings.apiKey ?? "unused",
 			headers: settings.apiKey || !api.startsWith("openai") ? undefined : { authorization: null },
@@ -369,6 +378,12 @@ export function openModelStream({
 				return;
 			}
 			const message = failure.error.errorMessage ?? "";
+			// 扩展改写出错：请求没有发出，重试也一样。排在上下文超长之前判断：扩展的报错里可能正好有那类字样。
+			if (probe.rewrite !== undefined) {
+				log?.({ category: "model-failed", ...entry, kind: "rewrite", retries: attempt, message: probe.rewrite });
+				publish(rewrite(failure, failureText("rewrite")));
+				return;
+			}
 			const code = probe.network ?? probe.streamError ?? errorCode(message);
 			if (!idle.fired && isContextOverflow(failure.error)) {
 				log?.({ category: "model-failed", ...entry, kind: "overflow", retries: attempt, code });
@@ -435,6 +450,34 @@ export function openModelStream({
  */
 function rewrite(failure, errorMessage) {
 	return { type: "error", reason: "error", error: { ...failure.error, stopReason: "error", errorMessage } };
+}
+
+/**
+ * 让提供托管服务的受信扩展在发送前改写请求体（规格里的 request），只用于发往它自己那个服务的请求。
+ * 不许改 model 与 stream：计费、推理档位与流的解析都按原来的走。
+ * @param {object} settings 服务，request 为扩展给的函数
+ * @param {object} body 即将发出的请求体
+ * @param {{model: string, purpose: string, search: boolean}} info 模型、用途与这次要不要自带搜索
+ * @returns {object} 要发出的请求体；扩展没有返回时用原来的（它可以直接改传入的对象）
+ */
+function rewriteBody(settings, body, info) {
+	if (!settings.request) return body;
+	const { model, stream } = body;
+	let returned;
+	try {
+		returned = settings.request(body, Object.freeze(info));
+	} catch (error) {
+		// 报错原文会进运行日志，而它可能抄着对话内容（JSON.parse 会把解析不了的文字写进报错），只留错误类型。
+		throw new Error(`扩展抛出 ${/^\w{1,40}$/.test(error?.name) ? error.name : "错误"}`);
+	}
+	// 写成 async 的：拒收之外还要接住它自己的失败，否则成了主进程的未处理拒绝。
+	if (typeof returned?.then === "function") Promise.resolve(returned).catch(() => {});
+	// 只有没返回才算原地改；null 多半是扩展自己转换失败，按原样发出去会绕过它要做的改写。
+	const next = returned === undefined ? body : returned;
+	if (!next || typeof next !== "object" || Array.isArray(next) || typeof next.then === "function")
+		throw new Error("要同步返回请求体对象");
+	if (next.model !== model || next.stream !== stream) throw new Error("不能改 model 与 stream");
+	return next;
 }
 
 /** 构造没有任何输出的失败消息，用于意外异常时仍给出终态。

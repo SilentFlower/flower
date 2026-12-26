@@ -1,6 +1,6 @@
 # Flower 插件作者手册
 
-插件接口 **1.4**（1.0 起稳定，见「1.0 稳定接口」；1.1 新增了企业版登录用的接口，1.2 新增了受信扩展的托管模型服务，1.3 新增了托管服务的图标、说明、目录模型与默认档，企业版的助手名字、头像与默认皮肤，以及模型与推理强度选择器的标记，1.4 新增了上下文详情卡的替换、在用量页加内容与设置页面板的标记，企业版的显示币种与可用搜索服务）。这份手册是插件接口的唯一说明：清单字段、`ctx` 上的接口、可用的变量与标记、生命周期和限制。写插件时以这里和 `node flower-plugin.mjs list …` 的输出为准，不以 Flower 源码里的内部写法为准。
+插件接口 **1.5**（1.0 起稳定，见「1.0 稳定接口」；1.1 新增了企业版登录用的接口，1.2 新增了受信扩展的托管模型服务，1.3 新增了托管服务的图标、说明、目录模型与默认档，企业版的助手名字、头像与默认皮肤，以及模型与推理强度选择器的标记，1.4 新增了上下文详情卡的替换、在用量页加内容与设置页面板的标记，企业版的显示币种与可用搜索服务，1.5 新增了托管模型服务的请求改写）。这份手册是插件接口的唯一说明：清单字段、`ctx` 上的接口、可用的变量与标记、生命周期和限制。写插件时以这里和 `node flower-plugin.mjs list …` 的输出为准，不以 Flower 源码里的内部写法为准。
 
 ## 能做什么
 
@@ -142,6 +142,7 @@ export function activate(ctx) {
 - **1.2 新增**：受信扩展的 `api.models.provide`（托管模型服务），企业要求登录时事件与快照带 `user`（见「受信扩展」）。页面接口与 1.1 相同；用到托管模型服务的扩展写 `"flower": "1.2"`，打进 1.1 的开源载荷时打包直接失败，不会装上去才报错。
 - **1.3 新增**：`api.models.provide` 的 `icon`、`description` 与模型的 `catalog`、`effort`（见「托管模型服务」）；企业策略的 `models.allowCustom`、`product.shortName`、`product.avatar` 与 `appearance.skin`（见「企业安装包」）；模型与推理强度选择器的标记（区域 `model-picker`，部件 `effort-label`、`effort-track`、`effort-rail`、`effort-fill`、`effort-stops`、`effort-knob`）、侧栏顶部一排 `sidebar-top`、侧栏底部 `sidebar-footer` 与企业版员工行 `sidebar-user`（`sidebar-user-mark` 员工标记、`sidebar-user-name` 姓名）、可选的 `[aria-current]` 与 `[data-sidebar]`（见「样式与皮肤」）；视图的 `render` 可返回 `null`，`home` 视图数据带 `allowCustom`。用到这几项的扩展写 `"flower": "1.3"`——旧版 Flower 会忽略这些字段，扩展照常运行而图标、说明与模型能力悄悄降级，写了 1.3 打进旧载荷时打包直接失败。
 - **1.4 新增**：`context` 视图（输入框里上下文圆环的详情卡）、`ctx.settings.addSection`（在用量页加内容）；标记：区域 `context` 与部件 `context-amount`、`context-bar`、`context-items`、`context-foot`（详情卡），部件 `settings-panel`（设置页里成块的面板与卡片）、`settings-choice`（单选卡片）、`settings-tabs`（列表上方的筛选）；企业策略的 `usage` 与 `web`（见「企业安装包」）。用到的插件写 `"flower": "1.4"`。
+- **1.5 新增**：`api.models.provide` 的 `request`（发送前改写发往本服务的请求）与模型的 `webSearch`（声明不支持自带搜索），见「托管模型服务」。用到的扩展写 `"flower": "1.5"`——旧版 Flower 会忽略这两项，写了 1.5 打进旧载荷时打包直接失败。
 
 | 接口 | 说明 |
 | --- | --- |
@@ -282,6 +283,23 @@ export function activate(api) {
 - `icon`（可选）：扩展包里的 `.svg` 或 `.png`（相对路径，不超过 64 KB，不能越出扩展目录或经过链接），设置页的服务行、它的模型与模型选择里都用它代替按模型名识别的图标。`description`（可选）：1～80 字，显示在服务行，取代「由 … 提供 · 地址」。两项不写进模型设置，每次启动由扩展给出；图标读不到或不合格时 `provide` 抛错（扩展激活失败，必装扩展停在阻断页）。
 - 模型的 `catalog`（可选）：内置模型目录里的模型 ID（如 `deepseek-flash`）。网关用自己的模型名时，让这个模型按目录条目识别上下文、输出上限、输入类型、推理档位与关闭思考的方式（条目里写了的 `contextWindow`、`maxTokens`、`input` 优先），请求里仍发 `id`；只作用于这个服务的这个模型，别的服务里的同名模型不受影响。只收本接口识别能力用的目录：Chat Completions（缺省）是 Anthropic、DeepSeek、OpenAI 三家的目录，其他接口是同接口官方服务商的目录；别的 ID 让规格无效。
 - 模型的 `effort`（可选）：员工没选过档位时用的推理档位，也是「恢复默认档位」回到的档位；员工选过的以员工为准。要是这个模型支持的档位（如 `deepseek-flash` 是 `off`、`low`、`high`、`max`），否则规格无效；不写时按 Flower 的默认（能关闭思考时为关闭，否则为最低档）。不写进模型设置，每次启动由扩展给出。
+- 自带联网搜索：联网方式为「模型自带搜索」时，Flower 按接口给请求加搜索字段；模型名或 `catalog` 含 `deepseek` 的，在 Chat Completions 下用 DeepSeek 的搜索工具。模型的 `webSearch: false`（1.5 起，可选）声明这个模型不支持：请求不带搜索字段，联网设置与输入框写明原因，也不能选它代搜；不写就当作支持，由服务商答复。
+- `request(body, { model, purpose, search })`（1.5 起，可选）：每次请求发出前调用，**只用于发往这个服务的请求**，员工自己添加的服务商不经过它。`body` 是即将发出的 JSON 请求体，搜索字段已经加好；直接改它，或返回新对象。`search` 是这次要不要自带搜索，服务商以 400 拒绝后 Flower 会再发一次，那次为 `false`，不要再加搜索；`purpose` 是用途（`chat` 含代搜与检测，另有 `title`、`summary`、`review`、`division`、`memory`）。要同步返回（不返回表示已直接改好，返回 `null` 算出错），不能改 `model` 与 `stream`；抛错或返回不合格时请求不发出、不重试，对话里写「模型请求没有发出：企业扩展改写请求时出错，请联系管理员。」，运行日志只记错误类型（`kind: "rewrite"`），不记报错原文——`JSON.parse` 这类报错会把对话内容抄进去。要排查，在 `request` 里自己捕获后用 `api.log` 写不含正文的说明。
+
+```js
+api.models.provide({
+	name: "业务模型",
+	baseUrl: "https://models.example.com/v1",
+	models: [{ id: "office-flash" }, { id: "office-pro", webSearch: false }],
+	// 网关有自己的搜索写法：去掉 Flower 加的字段，换成网关认的。
+	request(body, { search }) {
+		if (!search) return body;
+		const { web_search_options, ...rest } = body;
+		return { ...rest, tools: [...(body.tools ?? []), { type: "office_search" }] };
+	},
+});
+```
+
 - **Key 只在内存里**，不写进模型设置；持久凭证由扩展自己用 `api.secrets` 保存，静默登录时再 `setKey`。`setKey()` 不带值即清空，该服务不可用，进行中的运行下一次模型调用会失败。
 - 扩展从安装包移除或激活失败时，它的托管服务在下次启动时消失，选了它的子代理角色、伙伴等按「模型不见了」回退。
 

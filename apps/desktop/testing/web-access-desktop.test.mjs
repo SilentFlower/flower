@@ -354,6 +354,13 @@ test("服务商拒绝自带搜索字段：本轮去掉字段照常回答并提�
 	await ask("再问一次");
 	assert.equal(fixture.observations.requestFields.at(-1).keys.includes("web_search_options"), false);
 	assert.equal(fixture.observations.tools.at(-1).includes("web_search"), false);
+	// 被拒按模型分开记：同一服务里换另一个模型仍然带字段，换回来还是不带。
+	const service = (await api.state()).modelSettings.id;
+	await api.addModels(service, ["another-model"], (await api.state()).modelRevision);
+	await api.chooseModel("another-model", (await api.state()).modelRevision);
+	assert.equal((await api.state()).webSearch.native, true);
+	await api.chooseModel(fixture.modelId, (await api.state()).modelRevision);
+	assert.equal((await api.state()).webSearch.nativeReason, "rejected");
 });
 
 test("模型自带搜索：DeepSeek 模型带上它自己的搜索工具与提示，回复下方记下搜索，检测为已确认；被拒后不再带", async (t) => {

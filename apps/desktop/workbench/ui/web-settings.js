@@ -69,12 +69,27 @@
 		};
 		const chosenModel = () => ({ serviceId: serviceSelect.value, modelId: modelSelect.value });
 
-		/** 按所选服务商列出它的模型，preferred 在其中时选中它。@param {string} [preferred] 要选中的模型 */
+		/** 服务里能代搜的模型：企业扩展声明不支持自带搜索的不列。@param {object} [service] 服务商 @returns {string[]} 模型 */
+		const searchable = (service) =>
+			(service?.models ?? []).filter(({ webSearch }) => webSearch !== false).map(({ id }) => id);
+
+		/** 已保存的代搜模型现在不能代搜了（扩展更新后声明不支持）。@returns {boolean} 是否 */
+		const stale = () => {
+			const service = services.find(({ id }) => id === saved.model?.serviceId);
+			return Boolean(service) && !searchable(service).includes(saved.model.modelId);
+		};
+
+		/**
+		 * 按所选服务商列出它能代搜的模型，preferred 在其中时选中它。
+		 * preferred 已不能代搜时不替用户挑一个：下拉显示换过的模型、实际用的还是旧的，会以为已经能搜。
+		 * @param {string} [preferred] 要选中的模型
+		 */
 		function fillModels(preferred) {
 			const service = services.find(({ id }) => id === serviceSelect.value);
-			const ids = (service?.models ?? []).map(({ id }) => id);
-			modelSelect.replaceChildren(...ids.map((id) => option(id, id)));
-			modelSelect.value = ids.includes(preferred) ? preferred : (service?.modelId ?? ids[0] ?? "");
+			const ids = searchable(service);
+			const lost = preferred !== undefined && ids.length > 0 && !ids.includes(preferred);
+			modelSelect.replaceChildren(...(lost ? [option("", "重新选择模型")] : []), ...ids.map((id) => option(id, id)));
+			modelSelect.value = lost ? "" : ([preferred, service?.modelId].find((id) => ids.includes(id)) ?? ids[0] ?? "");
 			redrawModel();
 		}
 
@@ -94,8 +109,8 @@
 			input.addEventListener("change", () => void choose(id));
 			const marks = element("span", "settings-tags");
 			const using = id === saved.provider;
-			const ready = id === "model" ? Boolean(saved.model) : usable({ id, optional });
-			const missing = id === "model" ? "还没选模型" : "还没填 Key";
+			const ready = id === "model" ? Boolean(saved.model) && !stale() : usable({ id, optional });
+			const missing = id === "model" ? (saved.model ? "要重选模型" : "还没选模型") : "还没填 Key";
 			const state = using ? (ready ? "正在用" : missing) : saved.configured?.[id] ? "已填 Key" : "";
 			if (state) {
 				const mark = element("span", "settings-tag", state);
@@ -166,11 +181,14 @@
 			// 选中伙伴对话时，被拒的可能是伙伴模型所在的服务商，不能写成当前模型的服务商。
 			const partner = (state.draft ?? state.sessions?.find(({ id }) => id === state.selected))?.partner;
 			const rejected = !partner && state.webSearch?.nativeReason === "rejected";
-			const reason = nativeService?.nativeSearch === false ? "off" : rejected ? "rejected" : "";
-			by("web-native-test").hidden = !nativeService?.modelId || reason === "off";
+			const unsupported = nativeService?.models?.find(({ id }) => id === nativeService.modelId)?.webSearch === false;
+			const reason = nativeService?.nativeSearch === false ? "off" : unsupported ? "model" : rejected ? "rejected" : "";
+			by("web-native-test").hidden = !nativeService?.modelId || reason === "off" || reason === "model";
 			if (!nativeService) showNative("warn", "还没有对话模型", "先在「模型与服务商」里添加一个。");
 			else if (reason === "off")
 				showNative("warn", `「${name}」关闭了联网搜索`, "在「模型与服务商」里编辑它可以打开，也可以改用搜索服务。");
+			else if (reason === "model")
+				showNative("warn", `「${nativeService.modelId}」不支持自带搜索`, "换一个支持的模型，或改用搜索服务。");
 			else if (reason === "rejected")
 				showNative("warn", `「${name}」拒绝了搜索工具`, "本次运行不会搜索，可以改用搜索服务。");
 			else showNative("plain", `由「${name}」去搜`, "服务商不支持时这一轮不搜，不会自动换别的方式。可以先试搜一次。");
@@ -183,7 +201,7 @@
 				syncNative(state);
 				// 代搜只列没有关闭联网搜索的服务商；已保存的代搜服务商即使已关闭也保留，免得选择被悄悄换掉。
 				services = (state.modelServices ?? []).filter(
-					({ id, nativeSearch }) => nativeSearch || id === saved.model?.serviceId,
+					(service) => (service.nativeSearch && searchable(service).length) || service.id === saved.model?.serviceId,
 				);
 				serviceSelect.replaceChildren(
 					...services.map(({ id, name, nativeSearch }) => option(id, nativeSearch ? name : `${name}（已关闭联网搜索）`)),
@@ -196,6 +214,8 @@
 				key.value = "";
 				drawProviders();
 				sync();
+				if (chosen === "model" && stale())
+					feedback(status, `原来选的「${saved.model.modelId}」不支持自带搜索，换一个模型并保存后才能搜。`, "error");
 				if (!saved.encryption) feedback(status, "系统加密不可用，无法保存 Key；Tavily 免 Key 模式仍可使用。", "error");
 			} catch (error) {
 				feedback(status, errorMessage(error), "error");

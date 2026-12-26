@@ -110,7 +110,7 @@ import {
 } from "./model-library.mjs";
 import { currentPrice, parseModelApi } from "./model-settings.mjs";
 import { createNativePanelHost } from "./native-panels.mjs";
-import { nativeSearch } from "./native-search.mjs";
+import { modelSearchable, nativeSearch } from "./native-search.mjs";
 import { normalizeProxy, proxyConfig, readProxySetting } from "./network-settings.mjs";
 import { detectEditors, editorLaunch, launchEditor, runnable, runsOnOpen } from "./open-with.mjs";
 import { delegationLimits, delegationReply } from "./partner-delegation.mjs";
@@ -902,10 +902,13 @@ export function launchWorkbench() {
 		dialog: (record, accept, text, origin) => nativePanels.agentDialog(record, accept, text, origin),
 		files: (session, paths) => uploadFiles(session, paths),
 	});
-	// 本次运行内服务商以 400 拒绝过自带搜索字段的服务；地址、接口或联网搜索设置变化后重新尝试，重启后也重新尝试。
+	// 本次运行内服务商以 400 拒绝过自带搜索字段的服务与模型；地址、接口或联网搜索设置变化后重新尝试，重启后也重新尝试。
+	// 按模型分开记：同一服务里常有的模型能搜、有的不能，一个被拒不该让别的也不搜。
 	const searchRejected = new Set();
-	const searchKey = (service) => JSON.stringify([service?.id, service?.baseUrl, service?.api, service?.webSearch]);
-	const searchActive = (service) => nativeSearch(service) && !searchRejected.has(searchKey(service));
+	const searchKey = (service) =>
+		JSON.stringify([service?.id, service?.baseUrl, service?.api, service?.webSearch, service?.modelId]);
+	const searchActive = (service) =>
+		nativeSearch(service) && modelSearchable(service) && !searchRejected.has(searchKey(service));
 	// 只有联网方式为「模型自带搜索」时对话请求才带搜索字段；不支持时不搜索，也不自动改用搜索服务。
 	const nativeOn = (service) => webView.mode === "native" && searchActive(service);
 	// 读网页：正式包在右栏浏览器的分区里经 Chromium 网络栈逐跳请求（跟随代理、带上那里的登录），
@@ -1385,7 +1388,8 @@ export function launchWorkbench() {
 		if (webView.provider !== "model") return undefined;
 		const service = findService(library, webView.model?.serviceId);
 		if (!service) return "deleted";
-		return nativeSearch(service) ? undefined : "disabled";
+		if (!nativeSearch(service)) return "disabled";
+		return modelSearchable(service, webView.model.modelId) ? undefined : "model";
 	}
 
 	/**
@@ -1402,7 +1406,8 @@ export function launchWorkbench() {
 	 * 输入框「联网」的显示数据。
 	 * @returns {{mode: string, service: string, ready: boolean, native: boolean, nativeReason?: string, serviceReason?: string}}
 	 *   联网方式、所选服务名、搜索服务是否可用、当前对话模型此刻是否带搜索字段（含本次运行被服务商拒绝的情况），
-	 *   以及两种方式各自不能用的原因：nativeReason 为 off（服务商设置中关闭）或 rejected（本次运行被拒）
+	 *   以及两种方式各自不能用的原因：nativeReason 为 off（服务商设置中关闭）、model（提供服务的扩展声明这个模型不支持）
+	 *   或 rejected（本次运行被拒）
 	 */
 	function webSearchState() {
 		const delegate = webView.provider === "model" && webView.model;
@@ -1413,7 +1418,11 @@ export function launchWorkbench() {
 		const selected = drafts.get(workbench.selected) ?? workbench.sessions.find(({ id }) => id === workbench.selected);
 		const nativeService = partnerTarget(partnerOf(selected))?.settings ?? settings;
 		const native = Boolean(nativeService) && searchActive(nativeService);
-		const nativeReason = nativeService && !native ? (nativeSearch(nativeService) ? "rejected" : "off") : undefined;
+		let nativeReason;
+		if (nativeService && !native) {
+			if (!nativeSearch(nativeService)) nativeReason = "off";
+			else nativeReason = modelSearchable(nativeService) ? "rejected" : "model";
+		}
 		const serviceReason = searchBlocked();
 		return {
 			mode: webView.mode,

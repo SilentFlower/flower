@@ -738,6 +738,43 @@ test("托管服务：当前服务不存在或不可用时改用第一个可用�
 	assert.equal(findService(kept).modelId, "");
 });
 
+test("托管服务规格：request 要是函数、webSearch 要是布尔；两项每次启动由扩展给出，不写盘，摘要只带模型能否搜索", async (t) => {
+	const root = await mkdtemp(join(tmpdir(), "flower-model-request-"));
+	t.after(() => rm(root, { recursive: true, force: true }));
+	const base = { name: "示例业务模型", baseUrl: "https://models.example.com/v1" };
+	assert.throws(() => parseManagedSpec({ ...base, request: "x", models: [{ id: "a" }] }), /request 要是函数/);
+	assert.throws(() => parseManagedSpec({ ...base, models: [{ id: "a", webSearch: "off" }] }), /webSearch 要是/);
+	const request = (body) => body;
+	const spec = parseManagedSpec({
+		...base,
+		request,
+		models: [
+			{ id: "gw-pro", webSearch: false },
+			{ id: "gw-flash", webSearch: true },
+		],
+	});
+	// 写 true 等于没写：是否真能搜由服务商答复。
+	assert.deepEqual(
+		spec.models.map(({ webSearch }) => webSearch),
+		[false, undefined],
+	);
+	const library = mergeManaged(empty, new Map([["office", { spec, label: "示例企业", key: "sk-a" }]]), { select: true });
+	const service = findService(library, "ext:office");
+	assert.equal(service.request, request);
+	const summary = publicService(service);
+	assert.equal("request" in summary, false, "函数不能进交给界面的数据");
+	assert.equal(summary.models[0].webSearch, false);
+	const path = join(root, "model.json");
+	await writeModelLibrary(path, library);
+	assert.doesNotMatch(await readFile(path, "utf8"), /request|webSearch/);
+	// 扩展更新后不再声明，旧的声明不会从盘上带回来。
+	const next = parseManagedSpec({ ...base, models: [{ id: "gw-pro" }] });
+	const merged = findService(
+		mergeManaged(library, new Map([["office", { spec: next, label: "示例企业", key: "sk-a" }]])),
+	);
+	assert.deepEqual([merged.request, merged.models[0].webSearch], [undefined, undefined]);
+});
+
 test("删除当前自建服务时，接替的当前服务跳过还没拿到 Key 的托管服务", () => {
 	const spec = parseManagedSpec({
 		name: "示例业务模型",

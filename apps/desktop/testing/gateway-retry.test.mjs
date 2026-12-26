@@ -285,7 +285,7 @@ test("失败分类矩阵与说明文案", () => {
 	assert.equal(failureText("timeout", 408), "请求超时，请稍后重试。（HTTP 408）");
 	assert.equal(failureText("network", 200), "无法连接模型服务，请检查网络或代理设置。");
 	assert.equal(failureText("其他"), "模型请求未完成，请重试。");
-	for (const kind of ["auth", "rate", "quota", "unavailable", "network", "timeout", "rejected", "unknown"])
+	for (const kind of ["auth", "rate", "quota", "unavailable", "network", "timeout", "rejected", "rewrite", "unknown"])
 		assert(isFailureText(failureText(kind, 500)), kind);
 	assert(!isFailureText("模型请求未完成"));
 	assert(!isFailureText("Request was aborted"));

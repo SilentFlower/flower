@@ -4,12 +4,14 @@ window.flowerWebMode = (() => {
 	// 两种方式搜不了的原因，与 Main 的 state.webSearch.nativeReason、serviceReason 对应。
 	const nativeNotes = {
 		off: "当前服务商已在服务商设置中关闭联网搜索，这一轮不会搜索",
+		model: "当前模型不支持自带搜索，这一轮不会搜索；可换个模型，或切到搜索服务",
 		rejected: "当前服务商拒绝了搜索工具，本次运行不会搜索；可切到搜索服务",
 	};
 	const serviceNotes = {
 		unconfigured: (name) => `「${name}」还没填 Key，先在联网设置中填写`,
 		deleted: () => "代搜的服务商已删除，去联网设置重新选择",
 		disabled: (name) => `「${name}」的服务商已关闭联网搜索，搜不了`,
+		model: (name) => `「${name}」不支持自带搜索，去联网设置换一个模型`,
 	};
 	const errorMessage = (error) =>
 		String(error?.message ?? error).replace(/^Error invoking remote method '[^']+': (?:Error: )?/, "");

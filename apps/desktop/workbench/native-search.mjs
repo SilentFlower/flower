@@ -33,14 +33,26 @@ export function nativeSearch(service) {
 }
 
 /**
+ * 模型能否用自带联网搜索：只有托管服务的扩展会声明某个模型不支持（条目的 webSearch 为 false），其余都当作能，由服务商答复。
+ * @param {{modelId?: string, models?: {id: string, webSearch?: boolean}[]}} [service] 服务
+ * @param {string} [modelId] 模型，缺省为服务当前的模型
+ * @returns {boolean} 没有声明不支持时为真
+ */
+export function modelSearchable(service, modelId = service?.modelId) {
+	return service?.models?.find(({ id }) => id === modelId)?.webSearch !== false;
+}
+
+/**
  * 按接口往请求体加入搜索字段，返回新的请求体。
  * Chat Completions 下智谱按地址识别；DeepSeek 按模型名识别，经网关接入的也算，追加它自己的搜索工具并在系统提示里写明已开启。
+ * 企业网关可以给模型另起名字（如 xhgj-v1-flash），名字里看不出来时按条目声明的 catalog（等同于目录里的哪个模型）识别。
  * @param {string} api 接口
  * @param {string} baseUrl 服务地址
  * @param {object} payload pi 组好的请求体
+ * @param {string} [catalog] 模型条目声明的目录模型 ID
  * @returns {object} 带搜索字段的请求体
  */
-export function withSearch(api, baseUrl, payload) {
+export function withSearch(api, baseUrl, payload, catalog) {
 	if (api === "anthropic-messages")
 		// 每轮最多搜 5 次：服务端多轮搜索触发 pause_turn 时，pi 会当作正常结束，回复停在半截。
 		return {
@@ -56,7 +68,7 @@ export function withSearch(api, baseUrl, payload) {
 			tools: [...(payload.tools ?? []), { type: "web_search", web_search: { enable: true, search_engine: "search_std" } }],
 		};
 	// DeepSeek Chat 忽略 web_search_options，与搜索工具同时出现还会 400；new-api 原样转发这个工具。
-	if (/deepseek/i.test(payload.model ?? ""))
+	if ([payload.model, catalog].some((id) => /deepseek/i.test(id ?? "")))
 		return {
 			...payload,
 			messages: withSearchHint(payload.messages),

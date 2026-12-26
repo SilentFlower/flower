@@ -247,7 +247,14 @@ test("企业策略只允许托管服务（经真实 Main）：服务图标经插
 				baseUrl: ${JSON.stringify(gateway.baseUrl)},
 				icon: "assets/icon.svg",
 				description: "企业托管模型，登录即用",
-				models: [{ id: "gw-flash", catalog: "deepseek-flash", input: ["text"] }],
+				models: [
+					{ id: "gw-flash", catalog: "deepseek-flash", input: ["text"] },
+					{ id: "gw-pro", webSearch: false },
+				],
+				request(body, { search }) {
+					if (JSON.stringify(body.messages).includes("触发改写失败")) throw new Error("prompt is too long");
+					return { ...body, office_search: search };
+				},
 			});
 			api.login.provide({
 				signIn: async () => {
@@ -336,14 +343,36 @@ test("企业策略只允许托管服务（经真实 Main）：服务图标经插
 	assert.ok(chats.length >= 3, "主会话两次、子代理一次");
 	assert.ok(chats.every(({ model }) => model === "gw-flash"));
 	assert.ok(chats.some(({ thinking }) => thinking === "disabled"));
+	// 自带搜索也按 catalog 认：带 DeepSeek 的搜索工具（没有函数名），不带它会忽略的 web_search_options。
+	assert.ok(chats.every(({ keys }) => !keys.includes("web_search_options")));
+	assert.ok(gateway.observations.tools.some((names) => names.length && names.at(-1) === undefined));
+	// 发往本服务的每个请求（对话、子代理、标题）都经扩展改写。
+	assert.ok(chats.every(({ keys }) => keys.includes("office_search")));
 	assert.ok(gateway.observations.attempts.every(({ tokenMatches }) => tokenMatches));
 	assert.equal(own.observations.attempts.length, 0);
+	// 扩展改写失败：对话里写明原因，不当成上下文超长去压缩重发，也不当成网络问题重试。
+	const sentBefore = gateway.observations.attempts.length;
+	const broken = await api.submit(session, "触发改写失败");
+	const ended = await desktop.event((event) => event.requestId === broken.requestId && event.type === "terminal", 30000);
+	assert.deepEqual(
+		[ended.status, ended.failure.message],
+		["failed", "模型请求没有发出：企业扩展改写请求时出错，请联系管理员。"],
+	);
+	assert.equal(gateway.observations.attempts.length, sentBefore);
 	// 主会话的系统提示按策略的助手名字自称。
 	assert.ok(gateway.observations.systems.some((system) => system.startsWith("你是 小助 桌面 Agent")));
 	assert.ok(!gateway.observations.systems.some((system) => system.includes("Flower")));
 
 	// 三、自建服务的新建、修改、增删模型与删除都被主进程拒绝；也不能设为当前。
 	state = await desktop.state((current) => !current.sessions.find(({ id }) => id === session)?.busy);
+	// 扩展声明不支持自带搜索的模型：切过去就写明原因，换回来恢复。
+	assert.deepEqual([state.webSearch.native, state.webSearch.nativeReason], [true, undefined]);
+	await api.chooseModel("gw-pro", state.modelRevision);
+	state = await api.state();
+	assert.deepEqual([state.webSearch.native, state.webSearch.nativeReason], [false, "model"]);
+	await api.chooseModel("gw-flash", state.modelRevision);
+	state = await api.state();
+	assert.equal(state.webSearch.native, true);
 	const revision = state.modelRevision;
 	const denied = /企业策略只允许使用公司提供的模型服务/;
 	await assert.rejects(api.saveModel({ serviceId: "", baseUrl: own.baseUrl, modelId: "own-model", revision }), denied);

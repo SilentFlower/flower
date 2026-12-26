@@ -453,6 +453,35 @@ test("联网页：只允许代搜且没选过模型时写「还没选模型」�
 	assert.equal(await management.show("usage"), true);
 });
 
+test("联网页：保存过的代搜模型后来不支持自带搜索：标出来要重选，不悄悄换成别的；没动过不问，选好保存才恢复", async () => {
+	const models = [{ id: "m", webSearch: false }, { id: "m2" }];
+	const { by, calls, option, management, window } = await webPage(
+		{ provider: "model", model: { serviceId: "s-1", modelId: "m" } },
+		{ modelServices: [{ id: "s-1", name: "公司模型", nativeSearch: true, modelId: "m2", models }] },
+	);
+	assert.equal(by("web-search-model").value, "");
+	assert.deepEqual(
+		[...by("web-search-model").children].map(({ textContent }) => textContent),
+		["重新选择模型", "m2"],
+	);
+	assert.match(option("model").parentElement.textContent, /要重选模型/);
+	assert.match(by("web-search-status").textContent, /「m」不支持自带搜索/);
+	let asked = 0;
+	management.useConfirm(async () => {
+		asked += 1;
+		return false;
+	});
+	by("web-search-model").value = "m2";
+	assert.equal(await management.leave(false), false);
+	assert.equal(asked, 1, "选了还没保存");
+	by("web-search-form").dispatchEvent(new window.Event("submit"));
+	await settle();
+	assert.deepEqual(plain(calls), [{ provider: "model", model: { serviceId: "s-1", modelId: "m2" } }]);
+	assert.match(option("model").parentElement.textContent, /正在用/);
+	assert.equal(await management.leave(false), true);
+	assert.equal(asked, 1);
+});
+
 test("联网页：企业策略限定服务时只列允许的，不出现「更多服务」", async () => {
 	const { by, option } = await webPage({
 		provider: "baidu",
@@ -473,6 +502,19 @@ test("联网页：当前服务商关闭或拒绝自带搜索时写明原因", as
 	const rejected = await webPage({ mode: "native" }, { webSearch: { native: false, nativeReason: "rejected" } });
 	assert.equal(rejected.by("web-native-title").textContent, "「DeepSeek」拒绝了搜索工具");
 	assert.equal(rejected.by("web-native-test").hidden, false);
+	// 企业扩展声明这个模型不支持：写明是模型的原因，不给试搜。
+	const models = [{ id: "m", webSearch: false }, { id: "m2" }];
+	const unsupported = await webPage(
+		{ mode: "native", provider: "model" },
+		{ modelSettings: { ...service, models }, modelServices: [{ ...service, nativeSearch: true, models }] },
+	);
+	assert.equal(unsupported.by("web-native-title").textContent, "「m」不支持自带搜索");
+	assert.equal(unsupported.by("web-native-test").hidden, true);
+	assert.deepEqual(
+		[...unsupported.by("web-search-model").children].map(({ value }) => value),
+		["m2"],
+		"代搜的下拉不列它",
+	);
 	// 选中伙伴对话时被拒的是伙伴的服务商，不写到当前模型的服务商头上。
 	const partner = await webPage(
 		{ mode: "native" },

@@ -243,11 +243,11 @@ export function writeModelLibrary(path, library, hidden = []) {
 		version: 2,
 		activeId: library.activeId,
 		// 接口为缺省的 Chat Completions、联网搜索为缺省的 auto 时不写，旧版本读取新文件不受影响。
-		// 托管服务的扩展名称、图标、说明与模型的默认档每次启动由扩展给出，不写。
+		// 托管服务的扩展名称、图标、说明、改写请求的函数，与模型的默认档、能否搜索每次启动由扩展给出，不写。
 		services: [...library.services, ...hidden].map(
-			({ apiKey, keyUnavailable, managedBy, icon, description, api, webSearch, ...service }) => ({
+			({ apiKey, keyUnavailable, managedBy, icon, description, request, api, webSearch, ...service }) => ({
 				...service,
-				models: service.models.map(({ defaultEffort, ...model }) => model),
+				models: service.models.map(({ defaultEffort, webSearch: searchable, ...model }) => model),
 				...(api !== modelApis[0] && { api }),
 				...(webSearch && webSearch !== "auto" && { webSearch }),
 			}),
@@ -284,9 +284,10 @@ export function customServices(library) {
 /**
  * 校验受信扩展给出的托管服务规格（api.models.provide）。地址规则与员工保存服务商相同。
  * catalog 让模型按内置目录里的某个模型取上下文、输出上限、输入、推理档位与关闭思考的方式（条目里写了的以条目为准），请求仍发条目的 id。
- * @param {unknown} spec `{ name, baseUrl, api?, icon?, description?, models: [{ id, catalog?, contextWindow?, maxTokens?, input? }] }`
+ * webSearch 为 false 声明这个模型不支持自带联网搜索；request 在发送前改写发往本服务的请求体（见 gateway.mjs 的 rewriteBody）。
+ * @param {unknown} spec `{ name, baseUrl, api?, icon?, description?, request?, models: [{ id, catalog?, webSearch?, contextWindow?, maxTokens?, input? }] }`
  * @param {string} [directory] 扩展的随包目录，icon 按它解析
- * @returns {{name: string, baseUrl: string, api: string, icon?: string, description?: string, models: object[]}} 规范化的规格
+ * @returns {{name: string, baseUrl: string, api: string, icon?: string, description?: string, request?: Function, models: object[]}} 规范化的规格
  */
 export function parseManagedSpec(spec, directory) {
 	if (!spec || typeof spec !== "object") throw new Error("模型服务规格要是对象。");
@@ -297,11 +298,14 @@ export function parseManagedSpec(spec, directory) {
 	// catalog 只收本接口识别能力用的那几家目录（与 inputKinds/sdkModels、nativeModels 同源）：别家目录里的 ID
 	// 能取到上下文却取不到输入类型与推理档位，纯文字模型会被当成能收图片，不如直接拒绝。
 	const known = api === modelApis[0] ? inputKinds : nativeModels.get(api);
-	const models = spec.models.map(({ id, catalog, effort, contextWindow, maxTokens, input } = {}) => {
+	if (spec.request !== undefined && typeof spec.request !== "function") throw new Error("模型服务的 request 要是函数。");
+	const models = spec.models.map(({ id, catalog, effort, webSearch, contextWindow, maxTokens, input } = {}) => {
 		const base = modelRecord({ id, contextWindow, maxTokens, input });
 		if (catalog !== undefined && !known?.has(catalog))
 			throw new Error(`模型「${base.id}」的 catalog 不是本接口能识别的内置目录模型 ID。`);
-		const record = catalog === undefined ? base : { ...base, catalog };
+		if (webSearch !== undefined && typeof webSearch !== "boolean")
+			throw new Error(`模型「${base.id}」的 webSearch 要是 true 或 false。`);
+		const record = { ...base, ...(catalog !== undefined && { catalog }), ...(webSearch === false && { webSearch }) };
 		if (effort === undefined) return record;
 		// 默认档只在员工没选过时生效（见 selection）；写错的档位在提供时就报出来，而不是悄悄落回最左档。
 		const { levels: supported } = describeEffortPreset({ api, baseUrl, models: [record] }, record.id);
@@ -318,6 +322,7 @@ export function parseManagedSpec(spec, directory) {
 		api,
 		...(icon && { icon }),
 		...(description && { description }),
+		...(spec.request && { request: spec.request }),
 		models,
 	};
 }
@@ -356,6 +361,7 @@ export function mergeManaged(library, provided, { select = false, allowCustom = 
 			managedBy: label,
 			...(spec.icon && { icon: spec.icon }),
 			...(spec.description && { description: spec.description }),
+			...(spec.request && { request: spec.request }),
 			...(key ? { apiKey: key } : { keyUnavailable: true }),
 		};
 	};

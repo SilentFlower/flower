@@ -14,6 +14,7 @@ const published = {
 	1.2: "c4eee13b5c7a84683d0ac4e004fbda7aaea9617626206f1a145af14877b24323",
 	1.3: "1e78a9684f98c0bce92b0e3b954d1439884ddeee7b722bbce7430d3c053f3a00",
 	1.4: "418d410389ac7d003db3f1d65f2ee43733eff032220fdca8f8c4366c7586e4ea",
+	1.5: "1331477d863ec270bc1ab335edfb77b3328a863fc388eadf1e499deffe229cbc",
 };
 const snapshots = readdirSync(kit)
 	.map((name) => /^api-(\d+)\.(\d+)\.json$/.exec(name))

@@ -4,7 +4,7 @@ import test from "node:test";
 import { normalizeContext } from "@earendil-works/pi-ai";
 import { openModelStream } from "../workbench/gateway.mjs";
 import { describeModel } from "../workbench/model-settings.mjs";
-import { createSearchRecorder, nativeSearch, withSearch } from "../workbench/native-search.mjs";
+import { createSearchRecorder, modelSearchable, nativeSearch, withSearch } from "../workbench/native-search.mjs";
 
 test("服务商没有关闭联网搜索就算开启：自动与开启相同，不按地址判断", () => {
 	for (const service of [
@@ -45,6 +45,14 @@ test("各接口的搜索字段：追加在原有工具之后，不改动其他�
 		tools,
 		web_search_options: {},
 	});
+});
+
+test("模型能否自带搜索：只有条目写明 webSearch 为 false 才算不支持，缺省看服务当前的模型", () => {
+	const service = { modelId: "pro", models: [{ id: "pro", webSearch: false }, { id: "flash" }] };
+	assert.equal(modelSearchable(service), false);
+	assert.equal(modelSearchable(service, "flash"), true);
+	assert.equal(modelSearchable(service, "没列出的"), true);
+	assert.equal(modelSearchable(undefined), true);
 });
 
 test("DeepSeek：按模型名追加它自己的搜索工具并写明已开启，不带 web_search_options，不改原请求体", () => {
@@ -92,6 +100,15 @@ test("DeepSeek：按模型名追加它自己的搜索工具并写明已开启，
 		withSearch("anthropic-messages", "https://api.deepseek.com/anthropic", { model: "deepseek-flash", messages }),
 		{ model: "deepseek-flash", messages, tools: [{ type: "web_search_20250305", name: "web_search", max_uses: 5 }] },
 	);
+	// 企业网关给模型另起了名字：按条目声明的目录模型认，请求里的模型名不变。
+	const renamed = withSearch(
+		"openai-completions",
+		"https://ai.flower-cli.com/v1",
+		{ model: "gw-flash", messages },
+		"deepseek-flash",
+	);
+	assert.deepEqual([renamed.model, renamed.tools], ["gw-flash", [{ type: "deepseek_web_search" }]]);
+	assert.equal("web_search_options" in renamed, false);
 	assert.deepEqual(withSearch("openai-completions", "https://ai.flower-cli.com/v1", { model: "glm-5", messages }), {
 		model: "glm-5",
 		messages,
@@ -495,4 +512,101 @@ test("网关：Claude 格式带上服务端搜索工具，搜索块被跳过但�
 		queries: ["Flower 发布"],
 		sources: [{ url: "https://r.example/", title: "发布说明" }],
 	});
+});
+
+test("网关：托管服务的扩展在发送前改写请求体，看到的是加好搜索字段的内容；不能改 model 与 stream，出错时不发出也不重试", async (t) => {
+	const { bodies, baseUrl } = await server(t, (input, res) => {
+		if (input.tools?.length && input.messages.at(-1).content.includes("拒绝")) {
+			res.writeHead(400, { "content-type": "application/json" });
+			res.end(JSON.stringify({ error: { message: "unknown tool" } }));
+			return;
+		}
+		chatReply(res, "答复");
+	});
+	const model = describeModel({ baseUrl, modelId: "gw" });
+	const seen = [];
+	const run = (request, options = {}) =>
+		drain({ settings: { name: "公司模型", baseUrl, modelId: "gw", request }, model, ...options });
+	const ask = (content) => ({ messages: [{ role: "user", content, timestamp: Date.now() }] });
+
+	// 直接改传入的对象、不返回，或返回新对象，都算数；搜索与否、用途一并告诉扩展。
+	await run(
+		(body, info) => {
+			seen.push({ info, had: "web_search_options" in body });
+			delete body.web_search_options;
+			body.tools = [{ type: "gw_search" }];
+		},
+		{ search: true },
+	);
+	assert.deepEqual(seen, [{ info: { model: "gw", purpose: "chat", search: true }, had: true }]);
+	let sent = JSON.parse(bodies.at(-1));
+	assert.deepEqual([sent.tools, sent.web_search_options, sent.model], [[{ type: "gw_search" }], undefined, "gw"]);
+	await run((body, { search, purpose }) => ({ ...body, metadata: { search: String(search), purpose } }), {
+		purpose: "summary",
+		search: true,
+	});
+	sent = JSON.parse(bodies.at(-1));
+	assert.deepEqual(sent.metadata, { search: "false", purpose: "summary" });
+
+	// 服务商拒绝搜索后重发的那次 search 为假，扩展据此不再加。
+	let rejected = 0;
+	const events = await run((body, { search }) => (search ? { ...body, tools: [{ type: "gw_search" }] } : body), {
+		search: true,
+		context: ask("拒绝"),
+		onSearchRejected: () => rejected++,
+	});
+	assert.deepEqual([events.at(-1).type, rejected, JSON.parse(bodies.at(-1)).tools], ["done", 1, undefined]);
+
+	const before = bodies.length;
+	const retries = [];
+	const logs = [];
+	const unhandled = [];
+	const caught = (reason) => unhandled.push(reason);
+	process.on("unhandledRejection", caught);
+	t.after(() => process.off("unhandledRejection", caught));
+	for (const [request, message] of [
+		[(body) => ({ ...body, model: "别的模型" }), /不能改 model 与 stream/],
+		[
+			(body) => {
+				body.stream = false;
+			},
+			/不能改 model 与 stream/,
+		],
+		[async (body) => body, /要同步返回请求体对象/],
+		[
+			async () => {
+				throw new Error("异步里读不到配置");
+			},
+			/要同步返回请求体对象/,
+		],
+		[() => null, /要同步返回请求体对象/],
+		[() => "x", /要同步返回请求体对象/],
+		[
+			() => {
+				throw new Error("prompt is too long: 9 tokens > 8 maximum");
+			},
+			/^扩展抛出 Error$/,
+		],
+		[
+			() => {
+				JSON.parse("预算正文：甲方报价 42 万");
+			},
+			/^扩展抛出 SyntaxError$/,
+		],
+	]) {
+		const failed = (await run(request, { onRetry: (info) => retries.push(info), log: (entry) => logs.push(entry) })).at(
+			-1,
+		);
+		// 对话里是固定的一句，不带扩展的原文（里面的字样可能被当成上下文超长）；原因在运行日志里。
+		assert.deepEqual(
+			[failed.type, failed.error.errorMessage],
+			["error", "模型请求没有发出：企业扩展改写请求时出错，请联系管理员。"],
+		);
+		assert.deepEqual([logs.at(-1).category, logs.at(-1).kind], ["model-failed", "rewrite"]);
+		assert.match(logs.at(-1).message, message);
+	}
+	await new Promise((resolve) => setTimeout(resolve, 20));
+	assert.doesNotMatch(JSON.stringify(logs), /预算|报价/, "扩展的报错原文可能抄着对话内容，不进日志");
+	assert.equal(bodies.length, before, "出错时一个请求都不发出");
+	assert.deepEqual([retries, unhandled], [[], []]);
 });
