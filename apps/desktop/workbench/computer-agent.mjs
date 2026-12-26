@@ -388,7 +388,12 @@ export function createComputerAgent({ start, mac = false, own, idle, jpeg, start
 			const shot = input.action === "screenshot";
 			if (shot && !gate.vision) throw new Error("当前模型不能看图，请用 read 读取窗口。");
 			const state = await read(target, { image: shot });
-			if (shot && !state.image) throw new Error("没能截到这个窗口，它可能收起了。请让用户把它露出来，或改用 read。");
+			if (shot && !state.image) {
+				const why = clean(state.imageError, 160);
+				throw new Error(
+					`没能截到这个窗口${why && `（${why}）`}。${mac ? "Mac 第一次截图时会弹出系统询问，请让用户选「允许」后再试。" : ""}窗口收起时也截不到，请让用户把它露出来，或改用 read。`,
+				);
+			}
 			return shot
 				? { text: `「${clean(present.title, 80)}」的截图。`, ...picture(state) }
 				: { text: describe(job, target, state, input.query) };

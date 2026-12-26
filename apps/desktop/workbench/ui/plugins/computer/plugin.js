@@ -54,7 +54,10 @@ window.flowerPlugins.define({
 
 				const use = group("使用");
 				use.rows.append(
-					row("能看到什么", "所有打开的窗口。窗口内容和截图会发给模型，并留在本机的会话记录里。"),
+					row(
+						"能看到什么",
+						`所有打开的窗口。窗口内容和截图会发给模型，并留在本机的会话记录里。${mac ? "第一次截图时 Mac 会再问一次，选「允许」。" : ""}`,
+					),
 					row("每次都先问你", "发给别人、删除、付款、安装软件或改系统设置。其他点击和填写不再询问。"),
 					row("立即停止", "AI 操作时在任何软件里都能按。", element("kbd", "", mac ? "Control+Option+Esc" : "Ctrl+Alt+Esc")),
 					row(

@@ -93,6 +93,7 @@ function computer({ own = () => false, idle = () => 60, mac } = {}) {
 						truncated: false,
 						degraded: "",
 						image: args.image ? "PNG" : undefined,
+						imageError: args.image ? "" : "capture timed out",
 					};
 				}
 				acts.push([args.tool, args.args]);
@@ -474,7 +475,15 @@ test("截不到图时如实说明，不当作截到了", async () => {
 	pc.state.hold = async (method, args) => {
 		if (method === "read") args.image = false;
 	};
-	await assert.rejects(pc.do({ action: "screenshot", window: "w1" }), /没能截到这个窗口/);
+	await assert.rejects(pc.do({ action: "screenshot", window: "w1" }), (error) => {
+		assert.match(error.message, /没能截到这个窗口（capture timed out）/);
+		assert.doesNotMatch(error.message, /Mac/);
+		return true;
+	});
+	const mac = computer({ mac: true });
+	await mac.do({ action: "windows" });
+	mac.state.hold = pc.state.hold;
+	await assert.rejects(mac.do({ action: "screenshot", window: "w1" }), /第一次截图时会弹出系统询问.*选「允许」/);
 });
 
 test("驱动子进程：按编号对应结果；超时与崩溃都结束子进程、等待中的请求失败，之后重新启动", async () => {

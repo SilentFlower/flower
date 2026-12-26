@@ -11,6 +11,9 @@ const entry = import.meta.url.includes(packed)
 			"/app.asar.unpacked/",
 		)
 	: "@trycua/cua-driver";
+// macOS 15 起，软件第一次直接截屏时系统会再问一次。驱动发现还没问过就跳过截图，要用户去跑它自己的命令行；
+// 嵌入时没有那个命令行，系统永远不会问，也就永远截不到。让它照常截，由系统弹出那次询问，用户选过「允许」就不再出现。
+process.env.CUA_DRIVER_ALLOW_CAPTURE_CONSENT_ALERT = "1";
 const { CuaDriver, ListWindowsInput } = await import(entry);
 
 const driver = CuaDriver.create(undefined);
@@ -77,6 +80,8 @@ const methods = {
 			truncated: state.truncated === true,
 			degraded: state.degraded === true ? String(state.degraded_reason ?? "") : "",
 			image: reply.images[0]?.dataBase64,
+			// 没截到的原因：Windows 给文字，Mac 给带 reason 的对象。
+			imageError: String(state.screenshot_error?.reason ?? state.screenshot_error?.code ?? state.screenshot_error ?? ""),
 		};
 	},
 	/**

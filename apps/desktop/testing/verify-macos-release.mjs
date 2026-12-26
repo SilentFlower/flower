@@ -72,9 +72,13 @@ let fixture;
 let mounted = false;
 let app;
 
+/** PNG 的宽高（IHDR 固定在第 16～23 字节）。@param {Buffer} png 图片 @returns {{width: number, height: number}} 宽高 */
+const pngSize = (png) => ({ width: png.readUInt32BE(16), height: png.readUInt32BE(20) });
+
 /**
  * 操作电脑：用安装包里的驱动真实跑一遍。加载驱动、列出窗口不需要系统授权，必须通过；读写别的软件要
- * 「辅助功能」和「屏幕录制」，这台机器没给时只写明没有验证，不当作通过。
+ * 「辅助功能」和「屏幕录制」，这台机器没给时只写明没有验证，不当作通过。流水线上的授权归启动它的程序，
+ * 所以这里验证不了用户自己给本应用授权的过程。
  * @returns {Promise<void>} 有授权时，文本编辑里填的内容以存盘后的文件为准
  */
 async function verifyComputer() {
@@ -130,20 +134,42 @@ async function verifyComputer() {
 		});
 		const gate = { vision: true, current: () => true, known: async () => true, allow: async () => {} };
 		const act = (input) => agent.run("check", input, gate, new AbortController().signal);
+		// 每一步都跑完再汇总：Mac 只能在发布流水线上试，一次要看到全部问题。
+		const failures = [];
+		const step = async (name, check) => {
+			try {
+				await check();
+				console.log(`操作电脑：${name}通过。`);
+			} catch (error) {
+				failures.push(name);
+				console.log(`操作电脑：${name}没有通过：${error.message}`);
+			}
+		};
 		let view;
+		let ref;
 		await until(async () => {
 			view = /\[(w\d+)\] textedit — computer-check/.exec((await act({ action: "windows" })).text)?.[1];
 			return view;
 		}, "没有找到文本编辑的窗口");
-		const seen = (await act({ action: "read", window: view })).text;
-		const ref = /\[(e\d+)\] Edit [^\n]*采购单 24 条/.exec(seen)?.[1];
-		assert(ref, `没有读到文本编辑里的内容：\n${seen}`);
-		assert((await act({ action: "screenshot", window: view })).image, "没有截到文本编辑的窗口。");
-		const filled = await act({ action: "type", window: view, ref, text: "已核对 24 条" });
-		assert.match(filled.text, /已核对 24 条/);
-		await act({ action: "key", window: view, key: "Cmd+S" });
-		await until(async () => (await readFile(file, "utf8")).trim() === "已核对 24 条", "填写的内容没有存进文件");
-		console.log("操作电脑：文本编辑的读取、截图、填写与保存通过。");
+		await step("截图", async () => {
+			const { image } = await act({ action: "screenshot", window: view });
+			const size = pngSize(Buffer.from(image, "base64"));
+			assert(size.width > 100 && size.height > 100, `截图尺寸不对：${JSON.stringify(size)}`);
+		});
+		await step("读取", async () => {
+			const seen = (await act({ action: "read", window: view })).text;
+			ref = /\[(e\d+)\] Edit [^\n]*采购单 24 条/.exec(seen)?.[1];
+			assert(ref, `没有读到文本编辑里的内容：\n${seen}`);
+		});
+		await step("填写", async () => {
+			const filled = await act({ action: "type", window: view, ref, text: "已核对 24 条" });
+			assert.match(filled.text, /已核对 24 条/);
+		});
+		await step("保存", async () => {
+			await act({ action: "key", window: view, key: "Cmd+S" });
+			await until(async () => (await readFile(file, "utf8")).trim() === "已核对 24 条", "填写的内容没有存进文件");
+		});
+		assert.deepEqual(failures, [], "操作电脑有步骤没有通过，原因见上面。");
 	} finally {
 		run("/usr/bin/pkill", ["-x", "TextEdit"]);
 	}
