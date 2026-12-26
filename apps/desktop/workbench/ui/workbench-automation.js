@@ -603,6 +603,7 @@
 				if (!data.plans.length) list.append(element("h3", "management-list-heading", "从模板开始"), ...templateNodes());
 				else list.append(element("h3", "management-list-heading", "计划"));
 				const planRows = element("div", "management-surface automation-rows");
+				planRows.dataset.part = "settings-panel";
 				const now = Date.now();
 				const names = new Map(channels.map(({ id, name }) => [id, name]));
 				for (const plan of data.plans) planRows.append(planRow(plan, data.runs, now, names));
@@ -618,6 +619,7 @@
 						label = day;
 						history.append(element("h4", "automation-day", day));
 						group = element("div", "management-surface automation-rows automation-history-rows");
+						group.dataset.part = "settings-panel";
 						history.append(group);
 					}
 					group.append(runRow(record));
@@ -627,12 +629,12 @@
 			}
 		}
 
-		/** 模板库的两组模板，计划页为空时与「从模板新建」共用。@returns {HTMLElement[]} 节点 */
+		/** 按组排列的模板（内置的，或插件换上的），计划页为空时与「从模板新建」共用。@returns {HTMLElement[]} 节点 */
 		function templateNodes() {
-			return templateGroups.flatMap(({ title, items }) => {
+			let count = 0;
+			return (window.flowerStarters?.automation() ?? templateGroups).flatMap(({ title, items }) => {
 				const grid = element("div", "automation-examples");
-				for (const template of items)
-					grid.append(directoryRow(template.title, template.description, template.icon, () => showPlan(template)));
+				for (const template of items) grid.append(directoryRow(template, String(++count), () => showPlan(template)));
 				return [element("h4", "automation-template-group", title), grid];
 			});
 		}
@@ -666,6 +668,7 @@
 			row.classList.add("automation-plan");
 			row.dataset.plan = plan.id;
 			const mark = element("span", "package-mark");
+			mark.dataset.part = "list-mark";
 			mark.append(executor ? window.flowerPartnerAvatar.node(executor) : icon("clock"));
 			row.prepend(mark);
 			const active = runs.find((record) => record.plan === plan.id && inFlight.has(record.status));
@@ -757,10 +760,14 @@
 			return end < 0 ? line : line.slice(0, end + 1);
 		}
 
-		function directoryRow(title, description, symbol, open) {
+		/** 模板卡片。@param {{title: string, description: string, icon: string}} template 模板 @param {string} id 第几张 @param {() => void} open 选用 @returns {HTMLElement} 卡片 */
+		function directoryRow({ title, description, icon: symbol }, id, open) {
 			const entry = button("", open, "directory-row");
+			entry.dataset.part = "template-card";
+			entry.dataset.id = id;
 			entry.setAttribute("aria-label", title);
 			const mark = element("span", "package-mark");
+			mark.dataset.part = "list-mark";
 			mark.append(icon(symbol));
 			const copy = element("span", "directory-copy");
 			copy.append(element("strong", "", title), element("span", "directory-caption", description));
@@ -770,7 +777,9 @@
 
 		function empty(symbol, title, message) {
 			const node = element("div", "management-empty");
+			node.dataset.part = "empty-state";
 			const mark = element("span", "management-empty-mark");
+			mark.dataset.part = "list-mark";
 			mark.append(icon(symbol));
 			node.append(mark, element("h3", "", title), element("p", "", message));
 			return node;
@@ -1430,6 +1439,13 @@
 		by("extension-workspace").onclick = (event) => pickWorkspace(event.currentTarget);
 		by("automation-new").onclick = () => showPlan();
 		by("automation-templates").onclick = showLibrary;
+		// 模板由插件换上或撤下时，模板库与没有计划的首屏跟着变；打开的表单不动。
+		window.flowerStarters?.watch((kind) => {
+			if (kind !== "automation" || plans.hidden) return;
+			if (!library.hidden) library.replaceChildren(...templateNodes());
+			// 首屏正被模板库或表单盖着也要重画：从面包屑返回时不会再画一遍。
+			void renderPlans();
+		});
 		by("automation-cancel-edit").onclick = backToPlans;
 		by("automation-tasks").onclick = () => {
 			management.leave(false);

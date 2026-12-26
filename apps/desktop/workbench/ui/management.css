@@ -373,7 +373,9 @@
 	min-width: 0;
 }
 
-.management-page :is(#model-form, .automation-form) {
+/* 不写进同一个 :is()：那样整条都按 ID 的权重算，皮肤改不动计划表单。 */
+.management-page #model-form,
+.management-page .automation-form {
 	max-width: 720px;
 }
 

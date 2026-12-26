@@ -82,7 +82,7 @@ automationSettings.openPlan({ plan?: id, partner?: { id, writeMode } }, trigger)
     - 与企业微信同为 `{ errcode, errmsg }`，成功要求 `errcode === 0`。
   - 超长时按码点二分截断回复，接「\n\n……内容过长，完整内容请在 Flower 中查看。」。
 - 渠道存储：`{ version: 1, channels: [{ id, name, type, hint, sealed }] }`，`sealed = base64(safeStorage.encryptString(JSON.stringify({ url, secret? })))`；`hint` 为「主机名 · ••••末 4 位」（企业微信取 `key`，钉钉取 `access_token`，飞书取路径最后一段）。加密可用的判断与模型 Key 相同，`basic_text` 视为不可用。企业微信不保存 `secret`，飞书、钉钉保存，编辑留空沿用。
-- 设置表单：类型单选为企业微信、飞书、钉钉，粘贴 `oapi.dingtalk.com` 地址时自动选中钉钉；密钥字段飞书显示「签名密钥（可选）」、钉钉显示「加签密钥（可选）」（`#notify-secret-label`），钉钉另显示 `#notify-dingtalk-hint`「用「自定义关键词」时把关键词设为 Flower。」。
+- 设置表单：类型单选为钉钉、飞书、企业微信，新建默认钉钉，粘贴官方地址时自动选中对应类型；密钥字段飞书显示「签名密钥（可选）」、钉钉显示「加签密钥（可选）」（`#notify-secret-label`），钉钉另显示 `#notify-dingtalk-hint`「用「自定义关键词」时把关键词设为 Flower。」。
 - 由伙伴执行（2026-12-17）：
   - 启动：`launchAutomation` 在 `automationWorkspace` 之后 `requireExecutor(run.partner)`，失败记这次运行 `failed`（与工作区已移除同一路径）；`addAcceptedSession({ …, automation: true, partner })`。会话带 `partner` 后身份、模型、笔记、专属技能与资料都按伙伴私聊的路径给出（`partnerFrame`、worker 的 `profile.partner`），`subagents` 仍为 `inline`；`submitRequest` 已按 `partnerOf(owner)` 复核计划选的技能。
   - 保存：`save-automation` 在工作区处理之后先 `requireExecutor(input.partner)`，再 `skills.resolve(workspace, skill, undefined, undefined, input.partner)`；`savePlan` 里 `executor` 再核对一次。启用与立即执行由 `executor` 拦下，暂停不核对（删伙伴后仍可暂停）。

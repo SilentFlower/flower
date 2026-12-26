@@ -1,6 +1,6 @@
 (() => {
 	/**
-	 * 设置中的「推送渠道」：企业微信、飞书与钉钉群机器人的添加、编辑、删除与发送测试（R6）。
+	 * 设置中的「推送渠道」：钉钉、飞书与企业微信群机器人的添加、编辑、删除与发送测试（R6）。
 	 * 地址与签名密钥只在 Main 中加密保存和解密，这里只显示打码后的地址。
 	 * @param host 工作台受限接口
 	 * @param actions 确认对话框与弹出菜单
@@ -17,7 +17,7 @@
 		const status = by("notify-status");
 		const formStatus = by("notify-form-status");
 		const url = by("notify-url");
-		const types = { wecom: "企业微信", feishu: "飞书", dingtalk: "钉钉" };
+		const types = { dingtalk: "钉钉", feishu: "飞书", wecom: "企业微信" };
 		// 官方 Webhook 主机名，粘贴地址时自动选中类型；与 Main 的 channelType 相同。
 		const hosts = {
 			"qyapi.weixin.qq.com": "wecom",
@@ -41,7 +41,7 @@
 		let menuTrigger;
 		let revision = 0;
 
-		const typeValue = () => form.querySelector('input[name="notify-type"]:checked')?.value ?? "wecom";
+		const typeValue = () => form.querySelector('input[name="notify-type"]:checked')?.value ?? "dingtalk";
 		const fields = () => JSON.stringify([by("notify-name").value, typeValue(), url.value, by("notify-secret").value]);
 		const values = () => ({
 			name: by("notify-name").value,
@@ -96,7 +96,7 @@
 			by("notify-url-show").setAttribute("aria-pressed", "false");
 			by("notify-url-show").textContent = "显示";
 			by("notify-keep").hidden = !channel;
-			setType(channel?.type ?? "wecom");
+			setType(channel?.type ?? "dingtalk");
 			feedback(formStatus, "");
 			feedback(status, "");
 			list.hidden = true;
@@ -162,6 +162,7 @@
 			const item = element("div", "notify-row");
 			item.dataset.channel = channel.id;
 			const mark = element("span", "package-mark");
+			mark.dataset.part = "list-mark";
 			mark.append(icon("send"));
 			const copy = element("div", "notify-copy");
 			copy.append(element("strong", "", channel.name), element("span", "notify-hint", channel.hint));
@@ -184,17 +185,20 @@
 				if (stamp !== revision || pane.hidden) return;
 				if (!channels.length) {
 					const empty = element("div", "management-empty");
+					empty.dataset.part = "empty-state";
 					const mark = element("span", "management-empty-mark");
+					mark.dataset.part = "list-mark";
 					mark.append(icon("send"));
 					empty.append(
 						mark,
 						element("h3", "", "还没有推送渠道"),
-						element("p", "", "添加企业微信、飞书或钉钉群机器人后，可以在自动化计划里选择推送。"),
+						element("p", "", "添加钉钉、飞书或企业微信群机器人后，可以在自动化计划里选择推送。"),
 					);
 					list.replaceChildren(empty);
 					return;
 				}
 				const rows = element("div", "management-surface notify-rows");
+				rows.dataset.part = "settings-panel";
 				rows.append(...channels.map(row));
 				list.replaceChildren(rows);
 			} catch (error) {

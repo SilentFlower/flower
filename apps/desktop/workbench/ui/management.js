@@ -232,6 +232,15 @@
 		const pane = mounted.element ?? container;
 		if (pane !== container) container.remove();
 		pane.hidden = true;
+		// 皮肤按标记认出是哪一页、页头与面包屑（没有上级时为空，可用 :empty 区分首层与子页）。
+		Object.assign(pane.dataset, { part: "page-body", id });
+		for (const { part, name } of [
+			{ part: "page-header", name: "management-heading" },
+			{ part: "page-crumbs", name: "management-crumbs" },
+		]) {
+			const node = pane.querySelector(`.${name}`);
+			if (node) node.dataset.part = part;
+		}
 		pages.set(id, { pane, title: String(title || id), kind, plugin: plugin?.id });
 		if (mounted.dirty) guard(id, mounted.dirty);
 		return {

@@ -99,6 +99,22 @@ test("静态区域与部件标记在页面上都存在，动态部件由生成�
 		"toast-item",
 		"panel-tab",
 		"home-suggestion",
+		"page-body",
+		"page-header",
+		"page-crumbs",
+		"list-mark",
+		"empty-state",
+		"template-card",
+		"template-note",
+		"partner-row",
+		"partner-name",
+		"partner-stack",
+		"avatar-option",
+		"group-message",
+		"group-avatar",
+		"group-name",
+		"group-plan",
+		"group-member-option",
 	]);
 	for (const region of markers.regions) {
 		if (region === "menu") continue;
@@ -123,6 +139,11 @@ test("静态区域与部件标记在页面上都存在，动态部件由生成�
 		"ui/plugins/home/plugin.js",
 		// 插件的回复按钮由回复扩展的内核生成（主会话、侧边追问与群聊共用）。
 		"ui/kernel/messages.js",
+		"ui/management.js",
+		"ui/partner-settings.js",
+		"ui/workbench-automation.js",
+		"ui/group-chat.js",
+		"ui/group-settings.js",
 	]
 		.map(read)
 		.join("\n");

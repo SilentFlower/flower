@@ -137,6 +137,7 @@
 			fragment.append(element("h4", "permission-decision", title));
 			if (rows.length) {
 				const node = element("ul", "memory-list management-surface");
+				node.dataset.part = "settings-panel";
 				node.append(...rows);
 				fragment.append(node);
 			} else fragment.append(element("p", "memory-note", empty));

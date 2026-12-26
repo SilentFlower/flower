@@ -953,7 +953,11 @@ const sideChat = window.createSideChat(ui, {
 	openSession: openConversation,
 	sessionExists: (id) => Boolean(state?.sessions.some((entry) => entry.id === id)),
 });
-const groupSettings = window.createGroupSettings(ui, { confirm: confirmAction, open: (id) => ui.selectGroup(id) });
+const groupSettings = window.createGroupSettings(ui, {
+	confirm: confirmAction,
+	open: (id) => ui.selectGroup(id),
+	createPartner: (trigger) => partnerSettings.create(trigger),
+});
 const groupPane = window.createGroupChat(ui, {
 	apply: applyEvent,
 	toast,

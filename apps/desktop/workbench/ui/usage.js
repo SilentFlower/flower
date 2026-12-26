@@ -26,8 +26,10 @@
 		function showEmpty(title, text) {
 			const empty = by("usage-empty");
 			const mark = element("span", "management-empty-mark");
+			mark.dataset.part = "list-mark";
 			mark.append(icon("chart"));
 			const box = element("div", "management-empty");
+			box.dataset.part = "empty-state";
 			box.append(mark, element("h3", "", title), element("p", "", text));
 			empty.replaceChildren(box);
 			empty.hidden = false;

@@ -24,9 +24,15 @@
 	height: 56px;
 }
 
-#partner-library .directory-row .partner-avatar {
+.partner-templates .partner-avatar {
 	width: 32px;
 	height: 32px;
+}
+
+/* 模板卡上的小字：新对话能不能改文件。 */
+.partner-template-note {
+	color: var(--muted);
+	font-size: var(--text-xs);
 }
 
 /* 侧栏「伙伴」分组：在「技能与扩展」与会话列表之间，标题行可整组收起，右侧「＋」新建。 */
@@ -274,6 +280,7 @@ body:has(#partner-row-menu:popover-open) .sidebar-partner-more:focus {
 	border-color: var(--accent);
 }
 
+#partner-chat[hidden],
 #partner-notes-clear[hidden] {
 	display: none;
 }

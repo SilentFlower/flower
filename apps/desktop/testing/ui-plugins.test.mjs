@@ -4,6 +4,7 @@ import { runInNewContext } from "node:vm";
 import hljs from "@highlightjs/cdn-assets/highlight.min.js";
 import { parseHTML } from "linkedom";
 import * as marked from "marked";
+import { mentionsOf } from "../workbench/group-turns.mjs";
 import * as flowerMarkdownSyntax from "../workbench/ui/markdown-syntax.mjs";
 import assert from "./dom-assert.mjs";
 
@@ -2133,6 +2134,132 @@ test("群聊与侧边追问：登记按 surfaces 作用（缺省只在主会话�
 		warnings.filter((line) => /出错/.test(line)),
 		[],
 	);
+});
+
+test("群聊点名与空群：读完没有记录时显示成员与用法；点头像在光标处补空格插入点名，主进程认得；退群的伙伴点不了；@ 列表带头像", async () => {
+	const { window, document, settled } = messagePage(["ui/group-chat.js"]);
+	window.flowerPartnerAvatar = {
+		node: ({ id }) => {
+			const node = document.createElement("i");
+			node.dataset.avatar = id;
+			return node;
+		},
+	};
+	window.flowerDrafts = { get: () => "", flush() {}, schedule() {}, save() {}, clear() {} };
+	const prompt = document.getElementById("group-prompt");
+	const intro = document.getElementById("group-intro");
+	const popup = document.getElementById("group-mention-menu");
+	// linkedom 没有弹层与光标接口，按标准行为补上。
+	const matches = popup.matches.bind(popup);
+	popup.matches = (selector) => (selector === ":popover-open" ? popup.dataset.open === "" : matches(selector));
+	popup.showPopover = () => (popup.dataset.open = "");
+	popup.hidePopover = () => delete popup.dataset.open;
+	let text = "";
+	Object.defineProperty(prompt, "value", { get: () => text, set: (value) => (text = value), configurable: true });
+	prompt.setRangeText = (insert, start, end) => {
+		text = text.slice(0, start) + insert + text.slice(end);
+		prompt.selectionStart = prompt.selectionEnd = start + insert.length;
+	};
+	const caret = (value) => {
+		text = value;
+		prompt.selectionStart = prompt.selectionEnd = value.length;
+	};
+	let history = [];
+	let answer;
+	const groupChat = window.createGroupChat(
+		{ groupHistory: () => answer ?? Promise.resolve(history), copyText: async () => {}, openReplyLink: async () => {} },
+		{ apply() {}, toast() {}, errorText: () => "", settings() {} },
+	);
+	const members = [
+		{ id: "pa", name: "代码审查", lane: "lane-a" },
+		{ id: "pb", name: "测试", lane: "lane-b" },
+	];
+	let revision = 1;
+	const sync = async (group = {}) => {
+		groupChat.sync({
+			groups: [{ id: "g1", lanes: ["lane-a", "lane-b"] }],
+			group: { id: "g1", name: "群", leader: "pb", members, revision: revision++, ...group },
+		});
+		await settled();
+		await settled();
+	};
+	// 还没读完时不当成空群。
+	let release;
+	answer = new Promise((resolve) => (release = resolve));
+	await sync();
+	assert.equal(intro.hidden, true);
+	release([]);
+	answer = undefined;
+	await settled();
+	await settled();
+	assert.equal(intro.hidden, false);
+	assert.deepEqual(
+		[...intro.querySelectorAll("button")].map((node) => node.getAttribute("aria-label")),
+		["点名 代码审查", "点名 测试"],
+	);
+	assert.match(intro.textContent, /由测试拆成几步/);
+
+	// 光标前紧挨着字时补一个空格：主进程把紧跟在字母、数字后的 @ 当成邮箱。
+	caret("请");
+	intro.querySelector("button").click();
+	assert.equal(text, "请 @代码审查 ");
+	assert.deepEqual(plain(mentionsOf(text, [{ partner: "pa", name: "代码审查" }])).partners, ["pa"]);
+	caret("");
+	intro.querySelectorAll("button")[1].click();
+	assert.equal(text, "@测试 ");
+
+	// 群聊暂不能发言时说明里的头像点不了，恢复后又能点。
+	const usable = () => [...intro.querySelectorAll("button")].map((node) => !node.disabled);
+	await sync({ blocked: "至少要两位伙伴" });
+	assert.deepEqual(usable(), [false, false]);
+	await sync();
+	assert.deepEqual(usable(), [true, true]);
+
+	// 有发言后收起说明；点发言的头像同样点名，用的是现在的名字。
+	history = [
+		{ id: "m1", kind: "member", requestId: "q1", partner: "pa", name: "旧名字", status: "spoke", text: "好的" },
+		{ id: "m2", kind: "member", requestId: "q2", partner: "gone", name: "已退群", status: "spoke", text: "再见" },
+	];
+	await sync();
+	assert.equal(intro.hidden, true);
+	const face = (id) => document.querySelector(`#group-timeline [data-request="${id}"] [data-part="group-avatar"]`);
+	caret("");
+	face("m1").click();
+	assert.equal(text, "@代码审查 ");
+	assert.equal(face("m1").getAttribute("aria-label"), "点名 代码审查");
+	assert.equal(face("m2").disabled, true);
+	assert.equal(face("m2").getAttribute("aria-label"), "已退群");
+	// 群聊暂不能发言时都点不了。
+	await sync({ blocked: "工作区已移除" });
+	assert.equal(face("m1").disabled, true);
+
+	await sync();
+	caret("@");
+	prompt.dispatchEvent(new window.Event("input", { bubbles: true }));
+	assert.deepEqual(
+		[...popup.querySelectorAll('[role="option"]')].map((node) => [
+			node.textContent,
+			node.querySelector("i")?.dataset.avatar ?? "",
+		]),
+		[
+			["代码审查", "pa"],
+			["测试", "pb"],
+			["所有人", ""],
+		],
+	);
+	// 从列表里选同样补空格，主进程才认得；前面是空白或标点时不多加。
+	for (const [typed, filled] of [
+		["请@测", "请 @测试 "],
+		["请 @测", "请 @测试 "],
+		["好，@测", "好，@测试 "],
+		["@测", "@测试 "],
+	]) {
+		caret(typed);
+		prompt.dispatchEvent(new window.Event("input", { bubbles: true }));
+		popup.querySelector('[role="option"]').click();
+		assert.equal(text, filled);
+		assert.deepEqual(plain(mentionsOf(text, [{ partner: "pb", name: "测试" }])).partners, ["pb"]);
+	}
 });
 
 test("分享勾选：消息编排没放勾选框时，它带着勾选进了隐藏容器，不计入导出", async () => {

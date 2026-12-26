@@ -207,7 +207,7 @@ try {
 	await by("theme-open").click();
 	await page.locator('#sidebar-settings [data-setting="appearance"]').click();
 	await until(() => page.locator(".theme-skins input").count(), "皮肤选项");
-	assert.deepEqual(await page.locator(".theme-skins label").allTextContents(), ["Flower", "清朗", "暖纸", "紧凑"]);
+	assert.deepEqual(await page.locator(".theme-skins label").allTextContents(), ["默认", "清朗", "暖纸", "紧凑"]);
 	await page.locator(".theme-skins").getByText("清朗", { exact: true }).click();
 	await until(async () => (await skin()) === "clear", "外观页换成清朗");
 	await page.locator(".theme-feedback").filter({ hasText: "已换成「清朗」皮肤。" }).waitFor();

@@ -65,6 +65,10 @@
 		let records = new Map();
 		let revision;
 		let reading;
+		// 已读完记录的群：没读完（或读失败）时不当成空群。
+		let loaded;
+		let introKey;
+		const intro = by("group-intro");
 		let frame = 0;
 		let submitting = false;
 		let picks = [];
@@ -116,7 +120,7 @@
 		/** 用户消息：右侧气泡，@ 到的名字高亮。 */
 		function userView(id) {
 			const node = element("article", "task group-user");
-			node.dataset.request = id;
+			Object.assign(node.dataset, { request: id, part: "group-message", role: "user" });
 			const tag = element("span", "group-user-tag");
 			const bubble = element("div", "user-message");
 			const text = element("p", "user-message-text");
@@ -186,9 +190,13 @@
 			const node = element("article", "task group-member");
 			node.dataset.request = id;
 			const reply = element("section", "assistant-message");
+			Object.assign(reply.dataset, { part: "group-message", role: "assistant" });
 			const head = element("header", "assistant-head");
-			const avatar = element("span", "group-member-avatar");
+			// 点头像就在输入框里 @ 这位伙伴，和「@」列表里选它一样。
+			const avatar = button("", () => insertMention(memberName(member?.id)), "quiet group-member-avatar");
+			avatar.dataset.part = "group-avatar";
 			const name = element("h2");
+			name.dataset.part = "group-name";
 			const status = element("span", "status");
 			status.setAttribute("role", "status");
 			let current;
@@ -310,6 +318,14 @@
 						avatar.replaceChildren(window.flowerPartnerAvatar.node({ id: message.partner, avatar: message.avatar }));
 					}
 					if (name.textContent !== message.name) name.textContent = message.name;
+					// 已退群的伙伴、群聊暂不能发言时点了没有意义。
+					const called = group?.blocked ? undefined : memberName(message.partner);
+					if (avatar.disabled !== !called) avatar.disabled = !called;
+					const hint = called ? `@ ${called}` : message.name;
+					if (avatar.title !== hint) {
+						avatar.title = hint;
+						avatar.setAttribute("aria-label", called ? `点名 ${called}` : message.name);
+					}
 					// 说完的才是交接；没做完的（失败、停止、中断）只标第几步。
 					const tag = message.step ? `第 ${message.step.index + 1} 步${message.status === "spoke" ? "交接" : ""}` : "";
 					handoff.textContent = tag;
@@ -359,6 +375,7 @@
 					if (failure.textContent !== (reason ?? "")) failure.textContent = reason ?? "";
 					copy.hidden = message.status !== "spoke";
 					node.dataset.status = message.status;
+					reply.dataset.status = message.status;
 					paintLayout();
 				},
 			};
@@ -395,6 +412,7 @@
 			const node = element("article", "task group-plan");
 			node.dataset.request = id;
 			const card = element("section", "group-plan-card");
+			card.dataset.part = "group-plan";
 			node.append(card);
 			let plan;
 			let key;
@@ -647,9 +665,39 @@
 			syncStatus();
 		}
 
-		/** 读取中且还没有记录时显示「正在读取群聊…」。 */
+		/** 读取中且还没有记录时显示「正在读取群聊…」；读完仍没有记录时显示成员与用法，免得面对一片空白。 */
 		function syncStatus() {
-			by("group-status").hidden = reading === undefined || messages.length > 0;
+			const empty = Boolean(group) && !messages.length;
+			by("group-status").hidden = reading === undefined || !empty;
+			const shown = empty && reading === undefined && loaded === group.id;
+			intro.hidden = !shown;
+			if (shown) paintIntro();
+		}
+
+		/** 空群的说明：成员（点头像即点名）与三句用法，成员、负责人或能不能发言变了才重画。@returns {void} */
+		function paintIntro() {
+			const key = JSON.stringify([
+				group.members.map(({ id, name, avatar }) => [id, name, avatar]),
+				group.leader,
+				group.blocked,
+			]);
+			if (key === introKey) return;
+			introKey = key;
+			const people = element("div", "group-intro-members");
+			for (const member of group.members) {
+				const person = button("", () => insertMention(memberName(member.id)), "quiet group-intro-member");
+				person.setAttribute("aria-label", `点名 ${member.name}`);
+				person.disabled = Boolean(group.blocked);
+				person.append(window.flowerPartnerAvatar.node(member), element("span", "", member.name));
+				people.append(person);
+			}
+			const tips = element("ul", "group-intro-tips");
+			tips.append(
+				element("li", "", "直接说事情，伙伴们会一位一位接话，后说的能看到前面的回答。"),
+				element("li", "", "点头像或输入 @，只让某位伙伴回答。"),
+				element("li", "", `要几位配合完成时，点「安排分工」，由${leaderName()}拆成几步分给大家。`),
+			);
+			intro.replaceChildren(people, tips);
 		}
 
 		/** 重读群聊记录；成员发言带着它 lane 那一轮的历史行，与仍在进行中的本地事件合并。 */
@@ -667,6 +715,7 @@
 					if (!live || !activeStatuses.has(live.status)) records.set(message.requestId, message.record);
 				}
 				messages = next;
+				loaded = id;
 				render();
 				// 有没有计划草稿决定输入框的提示与「安排分工」能否用。
 				syncComposer();
@@ -735,6 +784,9 @@
 			if (turns.textContent !== text) turns.textContent = text;
 		}
 
+		/** 群里这位伙伴现在的名字，已退群时为空。@param {string} [id] 伙伴 ID @returns {string | undefined} 名字 */
+		const memberName = (id) => group?.members.find((member) => member.id === id)?.name;
+
 		const leaderName = () => group?.members.find((member) => member.id === group.leader)?.name ?? "负责人";
 
 		/** 「@」补全：输入框里光标前的 @ 片段匹配成员名字与「所有人」。 */
@@ -743,6 +795,9 @@
 			const found = /@([^\s@]{0,20})$/u.exec(prompt.value.slice(0, caret));
 			return found && { start: found.index, query: found[1].toLocaleLowerCase(), end: caret };
 		}
+
+		/** 点名前要不要补空格：主进程把紧跟在字母、数字后的 @ 当成邮箱（group-turns.mjs 的 mentionsOf）。@param {number} at 插入位置 @returns {string} 空格或空 */
+		const mentionGap = (at) => (/[\p{L}\p{N}_]$/u.test(prompt.value.slice(0, at)) ? " " : "");
 
 		function closeMention() {
 			picks = [];
@@ -762,6 +817,8 @@
 						() => choose(name),
 						`quiet group-mention-option${index === pick ? " active" : ""}`,
 					);
+					const member = group.members.find((item) => item.name === name);
+					if (member) option.prepend(window.flowerPartnerAvatar.node(member));
 					option.setAttribute("role", "option");
 					option.setAttribute("aria-selected", String(index === pick));
 					option.tabIndex = -1;
@@ -779,8 +836,7 @@
 		function choose(name) {
 			const at = mentionAt();
 			if (!at) return closeMention();
-			const insert = `@${name} `;
-			prompt.setRangeText(insert, at.start, at.end, "end");
+			prompt.setRangeText(`${mentionGap(at.start)}@${name} `, at.start, at.end, "end");
 			closeMention();
 			prompt.dispatchEvent(new Event("input", { bubbles: true }));
 			prompt.focus();
@@ -812,13 +868,19 @@
 			if (group) stored.schedule(draftKey(group.id), prompt.value);
 		});
 		prompt.addEventListener("blur", closeMention);
-		by("group-mention-open").onclick = () => {
+		/**
+		 * 在光标处插入点名。
+		 * @param {string} [name] 伙伴名字；不给时只插入「@」并弹出列表 @returns {void}
+		 */
+		function insertMention(name = "") {
+			if (prompt.disabled) return;
 			const caret = prompt.selectionStart ?? prompt.value.length;
-			const before = prompt.value.slice(0, caret);
-			prompt.setRangeText(before && !/\s$/.test(before) ? " @" : "@", caret, prompt.selectionEnd ?? caret, "end");
+			const mark = `${mentionGap(caret)}@${name ? `${name} ` : ""}`;
+			prompt.setRangeText(mark, caret, prompt.selectionEnd ?? caret, "end");
 			prompt.focus();
 			prompt.dispatchEvent(new Event("input", { bubbles: true }));
-		};
+		}
+		by("group-mention-open").onclick = () => insertMention();
 		/** 发出输入框的文字：普通发言或安排分工，成功后清空输入框并滚到底。 */
 		async function submit(action, trigger, fallback) {
 			const original = prompt.value;
@@ -877,6 +939,7 @@
 				messages = [];
 				records = new Map();
 				revision = undefined;
+				loaded = undefined;
 				prompt.value = drafts.get(next.id) ?? stored.get(draftKey(next.id));
 				render();
 				prompt.focus();

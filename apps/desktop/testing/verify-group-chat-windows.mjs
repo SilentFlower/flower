@@ -150,7 +150,9 @@ try {
 	assert.deepEqual(
 		await page
 			.locator("#group-members input:checked")
-			.evaluateAll((inputs) => inputs.map((input) => input.closest("label").textContent.trim())),
+			.evaluateAll((inputs) =>
+				inputs.map((input) => input.closest("label").querySelector(".group-member-name").textContent),
+			),
 		["审查"],
 	);
 	await by("group-cancel").click();
@@ -163,11 +165,25 @@ try {
 	for (const name of ["审查", "测试", "文档"]) await page.locator(".group-member-option", { hasText: name }).click();
 	assert.equal(await by("group-name").getAttribute("placeholder"), "审查、测试、文档");
 	assert.match(await by("group-members-hint").textContent(), /已选 3 位/);
+	// 勾选的先后就是发言顺序，卡片上标数字（卡片本身按侧栏里的先后排）。
+	for (const [index, name] of ["审查", "测试", "文档"].entries())
+		assert.equal(
+			await page.locator(".group-member-option", { hasText: name }).locator(".group-member-order").textContent(),
+			String(index + 1),
+		);
 	await shot("01-新建群聊");
 	await by("group-name").fill("登录页改版");
 	await page.locator("#group-form [type=submit]").click();
 	await by("group-chat").waitFor();
 	await groupRow("登录页改版").waitFor();
+	// 空群列出成员与用法；点头像在光标处点名，紧挨着字时补空格。
+	await by("group-intro").waitFor();
+	assert.equal(await page.locator("#group-intro button").count(), 3);
+	await by("group-prompt").fill("请");
+	await by("group-intro").getByRole("button", { name: "点名 审查", exact: true }).click();
+	assert.equal(await by("group-prompt").inputValue(), "请 @审查 ");
+	await shot("01b-空群说明与点名");
+	await by("group-prompt").fill("");
 	assert.equal(await groupRow("登录页改版").locator(".sidebar-group-count").textContent(), "3");
 	assert.equal(await groupRow("登录页改版").getAttribute("aria-current"), "true");
 	assert.equal(await by("title").textContent(), "登录页改版");

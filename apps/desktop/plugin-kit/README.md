@@ -1,6 +1,6 @@
 # Flower 插件作者手册
 
-插件接口 **1.8**（1.0 起稳定，见「1.0 稳定接口」；1.1 新增了企业版登录用的接口，1.2 新增了受信扩展的托管模型服务，1.3 新增了托管服务的图标、说明、目录模型与默认档，企业版的助手名字、头像与默认皮肤，以及模型与推理强度选择器的标记，1.4 新增了上下文详情卡的替换、在用量页加内容与设置页面板的标记，企业版的显示币种与可用搜索服务，1.5 新增了托管模型服务的请求改写，1.6 新增了插件自己的图标，1.7 新增了「操作电脑」的裁决类别，1.8 新增了企业版默认开启内置功能的策略）。这份手册是插件接口的唯一说明：清单字段、`ctx` 上的接口、可用的变量与标记、生命周期和限制。写插件时以这里和 `node flower-plugin.mjs list …` 的输出为准，不以 Flower 源码里的内部写法为准。
+插件接口 **1.9**（1.0 起稳定，见「1.0 稳定接口」；1.1 新增了企业版登录用的接口，1.2 新增了受信扩展的托管模型服务，1.3 新增了托管服务的图标、说明、目录模型与默认档，企业版的助手名字、头像与默认皮肤，以及模型与推理强度选择器的标记，1.4 新增了上下文详情卡的替换、在用量页加内容与设置页面板的标记，企业版的显示币种与可用搜索服务，1.5 新增了托管模型服务的请求改写，1.6 新增了插件自己的图标，1.7 新增了「操作电脑」的裁决类别，1.8 新增了企业版默认开启内置功能的策略，1.9 新增了伙伴模板、自动化模板与内置头像的替换，以及自动化、伙伴、群聊与设置各页的标记）。这份手册是插件接口的唯一说明：清单字段、`ctx` 上的接口、可用的变量与标记、生命周期和限制。写插件时以这里和 `node flower-plugin.mjs list …` 的输出为准，不以 Flower 源码里的内部写法为准。
 
 ## 能做什么
 
@@ -24,6 +24,7 @@
 | 浮在界面上的挂件 | `ctx.overlay.add` |
 | 在右键菜单、快捷键、系统通知与托盘菜单里加入口 | `ctx.menus.add`、`ctx.shortcuts.add`、`ctx.notify`、`ctx.tray.add` |
 | 换掉首页建议、新对话标识、会话行、消息署名 | `ctx.views.replace` |
+| 换掉「新建伙伴」与自动化模板库里的模板，把内置的伙伴头像换成自己的图 | `ctx.partners.templates`、`ctx.automation.templates`、`ctx.partners.avatars` |
 | 发消息、打开会话或页面、往输入框里加字 | `ctx.actions` |
 | 给 AI 加技能、子代理、MCP 服务（远程或插件自带的程序） | 清单 `contributes` 的 `skills`、`agents`、`mcpServers`，见「给 AI 加能力」 |
 | 给 AI 加工具 | 在页面里执行的用 `ctx.tools.register`；不开界面也要能用的写成插件程序（`mcpServers` 本机命令，配合 `flower-tools.mjs`），见「给 AI 加工具」 |
@@ -147,6 +148,7 @@ export function activate(ctx) {
 - **1.6 新增**：`ctx.icons.add`（插件自己的图标，见「入口与 ctx」）；公开变量 `--layout-home-width`（首页输入框与建议的最大宽度）；部件标记 `sidebar-search`（侧栏的搜索框）。用到的插件写 `"flower": "1.6"`。
 - **1.7 新增**：内置功能多了「操作电脑」（id `computer`，默认关闭），企业策略可用 `builtins.disabled` 停用；`tool.call` 与 `approval.decided` 多一类 `computer`，只带 `app`（小写程序名，Mac 上是应用名）、`operation`（动作）与 `sensitive`（每次都要用户确认的动作），不带窗口标题、控件名与输入的文字。
 - **1.8 新增**：企业策略的 `builtins.enabled`（见「企业安装包」）。页面接口与 1.7 相同。
+- **1.9 新增**：`ctx.partners.templates`、`ctx.partners.avatars`、`ctx.automation.templates`（见下表）；标记：区域 `group`（群聊页）与 `group-composer`（群聊的输入框；里面的部件 `composer-input`、`composer-button`、`send-button` 与主会话同名，`composer` 区域仍只指主会话的输入框），各页共用的部件 `page-body`（设置页与整页的内容，`data-id` 是页的 id）、`page-header`、`page-crumbs`、`settings-form`（整张表单）、`list-mark`（行首图标）、`empty-state`、`template-card`（模板卡，`data-id` 是它在页面上的序号，从 1 开始、自动化的模板跨组连续编号，换了顺序会跟着变）、`template-note`（只读｜可写文件），伙伴的部件 `partner-row`、`partner-name`、`partner-avatar`、`partner-stack`（群的叠放头像）、`partner-identity`（设置里的头像区）、`avatar-option`、`home-partner`（伙伴新对话的头部），群聊的部件 `group-message`（`data-role` 为 `user` 或 `assistant`；成员发言另带 `data-status`：`running`、`spoke`、`stopped`、`failed` 等）、`group-avatar`、`group-name`、`group-plan`、`group-intro`（空群的说明）、`group-member-option`。用到的插件写 `"flower": "1.9"`。
 
 | 接口 | 说明 |
 | --- | --- |
@@ -175,6 +177,9 @@ export function activate(ctx) {
 | `ctx.notify({ title?, body, session?, page? })` | 发系统通知，返回 `Promise<{ shown, reason? }>`。标题最多 64 字、正文最多 200 字，**系统通知的标题写成「插件名：标题」**。窗口在前台时不发系统通知，改成页面提示条（`reason: "focused"`）；`session` 开了免打扰时不发（`"muted"`）；**每个插件每分钟最多 5 条**（`"limited"`，提示条也算）；系统不支持通知时为 `"unsupported"`。点击回到工作台：给了 `session` 打开这个会话，给了 `page` 打开这个页面（只能是本插件用 `ctx.pages.add`、`ctx.settings.add` 登记的）。会话不存在、页面不是自己的或参数不对时 Promise 被拒绝 |
 | `ctx.tray.add({ id, title, order?, onClick })` | 系统托盘菜单的条目（Windows 版有托盘，其余平台照常登记、不显示）：排在「打开」与「退出」之间，按插件分组、组间有分隔线，标题后标插件名；**每个插件最多 5 条**，标题最多 40 字。点击时先回到工作台再调 `onClick`。停用插件或页面重新加载时撤下 |
 | `ctx.theme.register({ id, name, tokens, css?, icons? })` | 登记皮肤，在外观页「皮肤」里选用 |
+| `ctx.partners.templates(list)` | 换掉「新建伙伴」里的模板（1.9 起），「空白伙伴」始终保留。每项 `{ name, description, intro?, persona, writeMode, avatar }`：名字（最多 20 字）、卡片说明（80 字）、简介（80 字）、人设（4000 字）、`"read"`（只读）或 `"auto"`（自动编辑）、内置头像编号 `"a01"`～`"a12"`。1～24 项，**整份替换**内置模板；多个插件登记时后登记的生效，注销露出前一份。模板只预填表单，用户改过再保存；某一项不合格时登记直接报错并写明是第几项 |
+| `ctx.partners.avatars({ a01: url, … })` | 把内置的伙伴头像换成自己的图（1.9 起），只写要换的编号。地址用包里的图片 `new URL("./a01.svg", import.meta.url).href` 或 `blob:` 地址，方形、小图里也认得出。只换图不改编号：**用户已经建好的伙伴会跟着变**，自己上传的头像不变，停用插件即恢复 |
+| `ctx.automation.templates(groups)` | 换掉自动化的模板库（1.9 起），还没有计划时的首屏也用它。每组 `{ title, items }`，每项 `{ title, icon, description, prompt, writeMode, frequency, … }`：`description` 写清楚什么时候执行，`frequency` 为 `"daily"`（带 `time: "09:00"`）、`"weekly"`（带 `time` 与 `weekday`，0 是周日）、`"interval"`（带 `every`，分钟数，可选值同界面上的间隔）或 `"cron"`（带 5 段的 `cron`）。最多 8 组、每组 24 项；替换与报错的规则同 `ctx.partners.templates` |
 | `ctx.icons.add(name, svg)` | 加一个自己的图标（1.6 起）。之后凡是填图标名的地方（设置页、整页、侧栏入口、按钮、菜单、`ctx.components.icon`）都写 `"<插件 id>:<图标名>"`，如 `"hello:user"`；要先加再用。`name` 用小写字母、数字与连字符；`svg` 是 SVG 文本，要求同皮肤图标（见「样式与皮肤」）。与内置图标统一的画法：`viewBox="0 0 24 24"`，只写线条、不写颜色。图标放在包里时，在入口模块顶层读：`const user = await fetch(new URL("./user.svg", import.meta.url)).then((file) => file.text())` |
 | `ctx.icons.replace(name, svg)` | 替换一个内置图标，用到它的地方都会变（`list icons` 查名字；SVG 要求见「样式与皮肤」） |
 | `ctx.styles.add(href)` | 动态加一张样式表（一般用清单里的 `styles` 即可） |

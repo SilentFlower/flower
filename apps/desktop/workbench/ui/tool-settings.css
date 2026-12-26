@@ -33,7 +33,7 @@
 	min-width: 0;
 }
 /* 服务列表：一张底板，行间细线。主按钮覆盖整行打开详情，状态标签与开关在行尾（C1）。 */
-#mcp-list {
+.mcp-list {
 	gap: 0;
 	border: 1px solid var(--line);
 	border-radius: var(--radius-l);
@@ -92,7 +92,7 @@
 	height: 14px;
 	color: var(--muted);
 }
-#mcp-list .management-empty {
+.tool-settings-list .management-empty {
 	border: 0;
 }
 #mcp-title .management-badge {
@@ -186,7 +186,6 @@
 .auto-review {
 	display: grid;
 	gap: 10px;
-	max-width: 720px;
 }
 .auto-review-note {
 	margin: 0;

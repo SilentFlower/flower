@@ -9,11 +9,12 @@
 	 * @param {object} actions 页面回调
 	 * @param {(title: string, detail: string, verb: string, danger?: boolean) => Promise<boolean>} actions.confirm 确认对话框
 	 * @param {(id: string) => Promise<void>} actions.open 打开群聊（保存后进入）
+	 * @param {(trigger?: HTMLElement) => void} actions.createPartner 打开新建伙伴页（伙伴不够建群时）
 	 * @returns {{sync(next: object): void, create(trigger?: HTMLElement, partner?: string): void, edit(id: string, trigger?: HTMLElement): void, clear(group: object): Promise<void>, remove(group: object): Promise<void>}}
 	 *   sync：记下最新状态；create、edit：打开群设置页；clear、remove：确认后清空记录或删除群
 	 */
-	function createGroupSettings(host, { confirm, open }) {
-		const { element, feedback, toggle } = window.flowerUI;
+	function createGroupSettings(host, { confirm, open, createPartner }) {
+		const { button, element, feedback, toggle } = window.flowerUI;
 		const management = window.flowerManagement;
 		const by = (id) => document.getElementById(id);
 		const pane = by("group-settings");
@@ -67,6 +68,11 @@
 			paintLeader(leader.value);
 			name.placeholder = defaultName() || "例如 登录页改版";
 			const count = checked().length;
+			for (const option of members.querySelectorAll(".group-member-option")) {
+				const at = order.indexOf(option.querySelector("input").value);
+				option.querySelector(".group-member-order").textContent = at < 0 ? "" : String(at + 1);
+				option.querySelector(".sr-only").textContent = at < 0 ? "" : `，第 ${at + 1} 位发言`;
+			}
 			by("group-members-hint").textContent =
 				count < 2 || count > 6 ? `已选 ${count} 位，需要 2–6 位伙伴。` : `已选 ${count} 位，按勾选的先后轮流发言。`;
 		}
@@ -82,6 +88,7 @@
 			members.replaceChildren(
 				...ordered.map((partner) => {
 					const option = element("label", "group-member-option");
+					option.dataset.part = "group-member-option";
 					const input = element("input");
 					input.type = "checkbox";
 					input.value = partner.id;
@@ -90,11 +97,29 @@
 						order = input.checked ? [...order, partner.id] : order.filter((id) => id !== partner.id);
 						syncHint();
 					});
-					option.append(input, window.flowerPartnerAvatar.node(partner), element("span", "", partner.name));
+					// 勾选的先后就是发言顺序，用数字标出来。
+					const position = element("span", "group-member-order");
+					position.setAttribute("aria-hidden", "true");
+					option.append(
+						input,
+						window.flowerPartnerAvatar.node(partner),
+						element("span", "group-member-name", partner.name),
+						element("span", "sr-only"),
+						position,
+					);
 					return option;
 				}),
 			);
-			if (!ordered.length) members.append(element("p", "skill-hint", "还没有伙伴，请先在侧栏「伙伴」里新建。"));
+			if (ordered.length < 2) {
+				// 伙伴不够时直接给新建入口，不用退出去找。
+				const short = element("div", "group-members-short");
+				const text = ordered.length ? "只有一位伙伴，至少要两位才能建群。" : "还没有伙伴，至少要两位才能建群。";
+				short.append(
+					element("p", "skill-hint", text),
+					button("新建伙伴", (event) => createPartner(event.currentTarget), "secondary"),
+				);
+				members.append(short);
+			}
 		}
 
 		/** 工作区选项：侧栏里的工作区加「选择文件夹…」；编辑时只显示群的工作区并停用。 */

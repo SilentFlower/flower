@@ -43,6 +43,8 @@
 	<script src="./ui/toast.js" defer></script>
 	<script src="./ui/kernel/plugins.js" defer></script>
 	<script src="./ui/kernel/layout.js" defer></script>
+	<script type="module" src="./ui/schedule-fields.mjs"></script>
+	<script src="./ui/kernel/starters.js" defer></script>
 	<script src="../node_modules/marked/lib/marked.umd.js" defer></script>
 	<script src="../node_modules/@highlightjs/cdn-assets/highlight.min.js" defer></script>
 	<script src="../node_modules/@highlightjs/cdn-assets/languages/powershell.min.js" defer></script>
@@ -334,7 +336,7 @@
 							<img src="./ui/flower-avatar.webp" class="home-avatar" data-brand-avatar width="46" height="46" alt="">
 							<h1 class="home-wordmark" id="home-wordmark" data-part="home-title" aria-label="Flower">FLOWER</h1>
 						</div>
-						<div class="home-partner" id="home-partner" hidden>
+						<div class="home-partner" id="home-partner" data-part="home-partner" hidden>
 							<span class="home-partner-avatar" id="home-partner-avatar"></span>
 							<div class="home-partner-copy"><h1 id="home-partner-name"></h1><p id="home-partner-intro"></p></div>
 						</div>
@@ -439,25 +441,26 @@
 					<div class="home-suggestions" id="home-suggestions" data-part="home-suggestions" role="group" aria-label="任务建议（点击填入输入框）"></div>
 				</div>
 			</div>
-			<section class="group-chat" id="group-chat" aria-label="群聊" hidden>
+			<section class="group-chat" id="group-chat" data-region="group" aria-label="群聊" hidden>
 				<div id="group-scroll" class="thread-scroll group-scroll">
 					<p class="history-status" id="group-status" role="status" hidden>正在读取群聊…</p>
+					<section class="group-intro" id="group-intro" data-part="group-intro" aria-label="群聊用法" hidden></section>
 					<div id="group-timeline" class="timeline group-timeline" aria-label="群聊记录"></div>
 				</div>
 				<div class="composition group-composition" id="group-composition">
 					<button type="button" class="button icon-button back-to-bottom" id="group-bottom" aria-label="回到底部" title="回到底部" hidden><svg class="icon" aria-hidden="true"><use href="#icon-up"/></svg><span class="back-to-bottom-label">新消息</span></button>
 					<p class="group-turns" id="group-turns" role="status" hidden></p>
-					<div class="composer group-composer">
+					<div class="composer group-composer" data-region="group-composer">
 						<label class="sr-only" for="group-prompt">群聊消息</label>
-						<textarea id="group-prompt" rows="1" maxlength="16000" placeholder="在群里说点什么，@ 点名某位伙伴…" aria-describedby="input-hint"></textarea>
+						<textarea id="group-prompt" data-part="composer-input" rows="1" maxlength="16000" placeholder="在群里说点什么，@ 点名某位伙伴…" aria-describedby="input-hint"></textarea>
 						<div class="composer-toolbar">
 							<div class="composer-start">
-								<button class="button icon-button group-mention-open" id="group-mention-open" type="button" aria-label="点名伙伴" title="点名伙伴">@</button>
+								<button class="button icon-button group-mention-open" id="group-mention-open" data-part="composer-button" data-id="mention" type="button" aria-label="点名伙伴" title="点名伙伴">@</button>
 								<span class="group-blocked" id="group-blocked" hidden></span>
 							</div>
 							<div class="composer-end">
-								<button class="button secondary group-divide" id="group-divide" type="button" disabled><svg class="icon" aria-hidden="true"><use href="#icon-checklist"/></svg><span>安排分工</span></button>
-								<button class="button icon-button send" id="group-send" type="button" aria-label="发送" title="发送" disabled><svg class="icon" aria-hidden="true"><use href="#icon-up"/></svg></button>
+								<button class="button secondary group-divide" id="group-divide" data-part="composer-button" data-id="divide" type="button" disabled><svg class="icon" aria-hidden="true"><use href="#icon-checklist"/></svg><span>安排分工</span></button>
+								<button class="button icon-button send" id="group-send" data-part="send-button" type="button" aria-label="发送" title="发送" disabled><svg class="icon" aria-hidden="true"><use href="#icon-up"/></svg></button>
 							</div>
 						</div>
 					</div>
@@ -663,7 +666,7 @@
 						<section class="management-pane" id="instructions-dialog" hidden aria-labelledby="instructions-title">
 							<form id="instructions-form">
 								<header class="management-heading"><div><h2 id="instructions-title" tabindex="-1">全局指令</h2><p>写给模型的长期口径，保存后从下一轮起对本机所有会话生效。</p></div></header>
-								<div class="settings-scroll">
+								<div class="settings-scroll" data-part="settings-form">
 									<label class="settings-field" for="instructions-text">个人全局指令
 										<textarea id="instructions-text" rows="8" maxlength="4000" placeholder="例如：金额保留两位小数；部门名称用全称；结论先写在开头。" aria-describedby="instructions-count instructions-help"></textarea>
 									</label>
@@ -700,7 +703,7 @@
 									<ul class="tool-settings-servers" id="mcp-workspace-servers"></ul>
 									<div class="settings-actions"><button class="button primary" id="mcp-trust" type="button">信任并启用</button></div>
 								</section>
-								<div class="tool-settings-list" id="mcp-list" aria-label="MCP 服务"></div>
+								<div class="tool-settings-list mcp-list" id="mcp-list" data-part="settings-panel" aria-label="MCP 服务"></div>
 								<p class="model-help" id="mcp-tool-count" hidden></p>
 								<section class="tool-settings-block" id="mcp-plugins" hidden aria-labelledby="mcp-plugins-title">
 									<h3 id="mcp-plugins-title">插件提供</h3>
@@ -714,7 +717,7 @@
 										<ul class="tool-settings-tools" id="mcp-detail-tools"></ul>
 									</section>
 								</section>
-								<form class="mcp-form" id="mcp-form" hidden aria-labelledby="mcp-title">
+								<form class="mcp-form" id="mcp-form" data-part="settings-form" hidden aria-labelledby="mcp-title">
 									<div class="settings-field" id="mcp-modes-field">添加方式
 										<div class="settings-segmented" id="mcp-modes" role="radiogroup" aria-label="添加方式">
 											<label><input type="radio" name="mcp-mode" value="json" checked><span>粘贴 JSON</span></label>
@@ -734,7 +737,7 @@
 									<p class="feedback" id="mcp-form-status" role="status"></p>
 									<div class="settings-actions"><button class="button secondary" id="mcp-form-cancel" type="button">取消</button><button class="button primary" type="submit">保存</button></div>
 								</form>
-								<section class="mcp-form" id="mcp-import-panel" hidden aria-labelledby="mcp-title">
+								<section class="mcp-form" id="mcp-import-panel" data-part="settings-form" hidden aria-labelledby="mcp-title">
 									<p class="model-help">读取本机 Claude Code、Claude Desktop 与 Cursor 的 MCP 配置。勾选后导入，重名的服务不会覆盖。</p>
 									<div class="tool-settings-list" id="mcp-import-list"></div>
 									<p class="feedback" id="mcp-import-status" role="status"></p>
@@ -756,7 +759,7 @@
 									<p class="auto-review-note" id="auto-review-missing" hidden>所选模型已不存在，改用当前对话的模型审核。</p>
 									<p class="feedback" id="auto-review-status" role="status"></p>
 								</section>
-								<form class="permission-form" id="permission-form" hidden aria-label="添加拒绝规则">
+								<form class="permission-form" id="permission-form" data-part="settings-form" hidden aria-label="添加拒绝规则">
 									<label class="settings-field" for="permission-workspace">工作区<select id="permission-workspace"></select></label>
 									<label class="settings-field" for="permission-category">类别<select id="permission-category"><option value="command">命令前缀</option><option value="mcp">MCP 工具</option><option value="write">工作区内写入</option><option value="web">网站</option><option value="browser">网页操作</option><option value="computer">操作软件</option></select></label>
 									<label class="settings-field" for="permission-match" id="permission-match-field">命令前缀<input id="permission-match" autocomplete="off" placeholder="例如 git push"></label>
@@ -799,7 +802,7 @@
 								</form>
 								<section class="settings-group" data-part="settings-group" aria-labelledby="memory-entries-title">
 									<div class="settings-group-head"><h3 id="memory-entries-title">偏好与会话摘要</h3><button class="button secondary" id="memory-add" type="button"><svg class="icon" aria-hidden="true"><use href="#icon-plus"/></svg>添加偏好</button></div>
-									<form class="memory-form" id="memory-form" hidden aria-label="编辑偏好">
+									<form class="memory-form" id="memory-form" data-part="settings-form" hidden aria-label="编辑偏好">
 										<label class="settings-field" for="memory-scope">范围<select id="memory-scope"></select></label>
 										<label class="settings-field" for="memory-text">内容<textarea id="memory-text" rows="2" maxlength="200" placeholder="例如：金额用万元，保留两位小数。"></textarea></label>
 										<div class="automation-actions memory-actions"><button class="button secondary" id="memory-form-cancel" type="button">取消</button><button class="button primary" type="submit">保存</button></div>
@@ -873,22 +876,22 @@
 						<section class="management-pane" id="notify-settings" hidden aria-labelledby="notify-title">
 							<nav class="management-crumbs" id="notify-crumbs" aria-label="位置" hidden></nav>
 							<header class="management-heading">
-								<div><h2 id="notify-title" tabindex="-1">推送渠道</h2><p id="notify-intro">自动化计划结束后，把结果发到企业微信、飞书或钉钉群。地址加密保存在本机。</p></div>
+								<div><h2 id="notify-title" tabindex="-1">推送渠道</h2><p id="notify-intro">自动化计划结束后，把结果发到钉钉、飞书或企业微信群。地址加密保存在本机。</p></div>
 								<div class="management-actions" id="notify-actions"><button class="button primary" id="notify-add" type="button"><svg class="icon" aria-hidden="true"><use href="#icon-plus"/></svg>添加渠道</button></div>
 							</header>
 							<div class="settings-scroll">
 								<p class="feedback" id="notify-status" role="status"></p>
 								<div id="notify-list"></div>
-								<form class="notify-form" id="notify-form" hidden aria-labelledby="notify-title">
+								<form class="notify-form" id="notify-form" data-part="settings-form" hidden aria-labelledby="notify-title">
 									<label class="settings-field" for="notify-name">名称<input id="notify-name" maxlength="40" autocomplete="off" required></label>
 									<div class="settings-rows">
 										<div class="settings-row" data-part="settings-row">
 											<div class="settings-row-label"><span class="settings-row-name" id="notify-type-title">类型</span></div>
 											<div class="settings-row-control">
 												<div class="settings-segmented" id="notify-type" role="radiogroup" aria-labelledby="notify-type-title">
-													<label><input type="radio" name="notify-type" value="wecom" checked><span>企业微信</span></label>
+													<label><input type="radio" name="notify-type" value="dingtalk" checked><span>钉钉</span></label>
 													<label><input type="radio" name="notify-type" value="feishu"><span>飞书</span></label>
-													<label><input type="radio" name="notify-type" value="dingtalk"><span>钉钉</span></label>
+													<label><input type="radio" name="notify-type" value="wecom"><span>企业微信</span></label>
 												</div>
 											</div>
 										</div>
@@ -1034,7 +1037,7 @@
 							<section id="automation-history" aria-label="执行记录"></section>
 						</div>
 						<section id="automation-library" hidden aria-label="模板库"></section>
-						<form id="automation-form" class="automation-form" hidden>
+						<form id="automation-form" class="automation-form" data-part="settings-form" hidden>
 							<label class="settings-field" for="automation-name">计划名称<input id="automation-name" maxlength="120" required></label>
 							<div class="automation-line">
 								<label class="settings-field" for="automation-workspace">工作区<select id="automation-workspace" required></select></label>
@@ -1085,7 +1088,7 @@
 									<div class="settings-row-control"><label class="settings-field" for="automation-permission"><select id="automation-permission"><option value="read">只读</option><option value="auto">自动编辑</option><option value="full">完全访问</option></select></label></div>
 								</div>
 								<div class="settings-row" data-part="settings-row">
-									<div class="settings-row-label"><span class="settings-row-name">推送</span><span class="settings-row-hint" id="automation-notify-empty" hidden>在 设置 › 推送渠道 中添加企业微信、飞书或钉钉机器人。</span></div>
+									<div class="settings-row-label"><span class="settings-row-name">推送</span><span class="settings-row-hint" id="automation-notify-empty" hidden>在 设置 › 推送渠道 中添加钉钉、飞书或企业微信机器人。</span></div>
 									<div class="settings-row-control automation-notify-pick">
 										<label class="settings-field" for="automation-notify"><span class="sr-only">推送渠道</span><select id="automation-notify"><option value="">不推送</option></select></label>
 										<div class="settings-segmented" id="automation-notify-when" role="radiogroup" aria-label="推送时机" hidden>
@@ -1240,9 +1243,9 @@
 					<div class="tier3-scroll partner-scroll" id="partner-scroll">
 						<p id="partner-status" class="feedback" role="status"></p>
 						<section id="partner-library" hidden aria-label="模板库"></section>
-						<form id="partner-form" class="partner-form" hidden aria-labelledby="partner-heading">
-							<div class="partner-identity">
-								<span class="partner-avatar partner-avatar-large" id="partner-avatar-preview" aria-hidden="true"></span>
+						<form id="partner-form" class="partner-form" data-part="settings-form" hidden aria-labelledby="partner-heading">
+							<div class="partner-identity" data-part="partner-identity">
+								<span class="partner-avatar partner-avatar-large" id="partner-avatar-preview" data-part="partner-avatar" aria-hidden="true"></span>
 								<div class="partner-avatar-controls">
 									<span class="settings-row-name" id="partner-avatar-label">头像</span>
 									<div class="partner-presets" id="partner-presets" role="radiogroup" aria-labelledby="partner-avatar-label" aria-describedby="partner-avatar-hint"></div>
@@ -1266,11 +1269,12 @@
 							</div>
 							<p class="feedback" id="partner-form-status" role="status"></p>
 							<div class="automation-actions">
+								<button type="button" class="button secondary" id="partner-chat" hidden>开始对话</button>
 								<button type="button" class="button secondary" id="partner-cancel">取消</button>
 								<button type="submit" class="button primary">保存</button>
 							</div>
 						</form>
-						<section id="partner-notes" class="partner-notes" hidden aria-labelledby="partner-notes-title">
+						<section id="partner-notes" class="partner-notes" data-part="settings-group" hidden aria-labelledby="partner-notes-title">
 							<header class="partner-notes-head"><h3 id="partner-notes-title">笔记</h3><span id="partner-notes-meta"></span><button type="button" class="button quiet" id="partner-notes-history" aria-expanded="false" aria-controls="partner-versions">版本历史</button><button type="button" class="button quiet" data-tone="danger" id="partner-notes-clear">清空笔记</button></header>
 							<p class="skill-hint" id="partner-notes-hint"></p>
 							<p class="partner-notes-tidy" id="partner-notes-tidy" hidden><span id="partner-notes-tidy-text"></span><button type="button" class="button secondary" id="partner-notes-undo">撤销整理</button></p>
@@ -1282,7 +1286,7 @@
 							</section>
 							<p class="feedback" id="partner-notes-status" role="status"></p>
 						</section>
-						<section id="partner-skills" class="partner-notes partner-resource" hidden aria-labelledby="partner-skills-title">
+						<section id="partner-skills" class="partner-notes partner-resource" data-part="settings-group" hidden aria-labelledby="partner-skills-title">
 							<header class="partner-notes-head"><h3 id="partner-skills-title">技能</h3><span class="partner-resource-meta" id="partner-skills-meta"></span><button type="button" class="button quiet" id="partner-skill-new">新建技能</button><button type="button" class="button quiet" id="partner-skill-import">从文件夹导入…</button></header>
 							<p class="skill-hint" id="partner-skills-hint">只有它能用，在它的私聊和群聊发言里生效；与本机技能同名时用它自己的。</p>
 							<form id="partner-skill-form" class="partner-skill-form" hidden aria-labelledby="partner-skill-form-title">
@@ -1299,13 +1303,13 @@
 							<div id="partner-skills-list"></div>
 							<p class="feedback" id="partner-skills-status" role="status"></p>
 						</section>
-						<section id="partner-knowledge" class="partner-notes partner-resource" hidden aria-labelledby="partner-knowledge-title">
+						<section id="partner-knowledge" class="partner-notes partner-resource" data-part="settings-group" hidden aria-labelledby="partner-knowledge-title">
 							<header class="partner-notes-head"><h3 id="partner-knowledge-title">参考资料</h3><span class="partner-resource-meta" id="partner-knowledge-meta"></span><button type="button" class="button quiet" id="partner-knowledge-add">添加文件…</button></header>
 							<p class="skill-hint" id="partner-knowledge-hint">Markdown、文本、CSV、PDF、Word、Excel。添加时提取文字另存一份，伙伴按需搜索和读取；原文件改了，点「重新读取」。</p>
 							<div id="partner-knowledge-list"></div>
 							<p class="feedback" id="partner-knowledge-status" role="status"></p>
 						</section>
-						<section id="partner-automations" class="partner-notes partner-resource" hidden aria-labelledby="partner-automations-title">
+						<section id="partner-automations" class="partner-notes partner-resource" data-part="settings-group" hidden aria-labelledby="partner-automations-title">
 							<header class="partner-notes-head"><h3 id="partner-automations-title">自动化</h3><span class="partner-resource-meta" id="partner-automations-meta"></span><button type="button" class="button quiet" id="partner-automation-new">新建自动化</button></header>
 							<p class="skill-hint" id="partner-automations-hint">由它执行时用它的身份、模型、笔记、专属技能和参考资料，运行中可以写它的笔记；启停、立即执行与执行记录在自动化页。</p>
 							<div id="partner-automations-list"></div>
@@ -1318,7 +1322,7 @@
 						<div><h2 id="group-heading" tabindex="-1">新建群聊</h2><p>拉几位伙伴进群，@ 点名或直接说话，伙伴们一位一位接话，后说的能看到前面的回答。没话说的伙伴不会发言，每轮最多聊 3 圈、10 条，之后点「继续讨论」接着聊。每位伙伴按自己的人设、笔记、模型和权限干活。</p></div>
 					</header>
 					<div class="tier3-scroll group-settings-scroll">
-						<form id="group-form" class="partner-form group-form" aria-labelledby="group-heading">
+						<form id="group-form" class="partner-form group-form" data-part="settings-form" aria-labelledby="group-heading">
 							<label class="settings-field" for="group-name">群名<input id="group-name" maxlength="20" autocomplete="off"></label>
 							<div class="settings-rows">
 								<div class="settings-row" data-part="settings-row">

@@ -175,7 +175,9 @@
 			list.replaceChildren();
 			if (!servers.length) {
 				const empty = element("div", "management-empty");
+				empty.dataset.part = "empty-state";
 				const mark = element("span", "management-empty-mark");
+				mark.dataset.part = "list-mark";
 				mark.append(icon("tool"));
 				empty.append(
 					mark,
@@ -191,6 +193,7 @@
 				main.dataset.mcpServer = server.id;
 				main.setAttribute("aria-label", server.name);
 				const mark = element("span", "package-mark");
+				mark.dataset.part = "list-mark";
 				mark.append(icon(server.transport === "http" ? "globe" : "terminal"));
 				const copy = element("span", "directory-copy");
 				copy.append(element("strong", "", server.name), element("span", "directory-caption", serverSummary(server)));
@@ -677,7 +680,9 @@
 				target.replaceChildren();
 				if (!entries.length) {
 					const empty = element("div", "management-empty");
+					empty.dataset.part = "empty-state";
 					const mark = element("span", "management-empty-mark");
+					mark.dataset.part = "list-mark";
 					mark.append(icon("shield"));
 					empty.append(
 						mark,
@@ -700,6 +705,7 @@
 						const name = decision === "allow" ? "允许" : "拒绝";
 						group.append(element("h4", "permission-decision", `${name} ${rules.length}`));
 						const rows = element("ul", "tool-settings-rules management-surface");
+						rows.dataset.part = "settings-panel";
 						rows.dataset.decision = decision;
 						for (const rule of rules) rows.append(ruleRow(entry, rule));
 						group.append(rows);

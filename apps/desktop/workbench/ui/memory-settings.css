@@ -3,7 +3,6 @@
 .memory-form {
 	display: grid;
 	gap: 10px;
-	max-width: 720px;
 }
 
 .memory-note {

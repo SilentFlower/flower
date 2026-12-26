@@ -115,9 +115,67 @@
 	font-weight: 600;
 }
 
-.group-member-avatar {
+/* 成员头像是按钮（点了 @ 这位伙伴），外观仍是一张头像。 */
+.group-member-avatar.button {
 	display: inline-flex;
 	flex: none;
+	min-height: 0;
+	padding: 0;
+	border-radius: var(--radius-full);
+	background: transparent;
+}
+
+.group-member-avatar.button:disabled {
+	opacity: 1;
+	cursor: default;
+}
+
+/* 空群：成员与用法，放在记录区中间偏上；窗口矮时按内容高度滚动。 */
+.group-intro:not([hidden]) {
+	display: grid;
+	align-content: center;
+	justify-items: center;
+	gap: 18px;
+	min-height: 75%;
+	padding: 24px 0;
+}
+
+.group-intro-members {
+	display: flex;
+	flex-wrap: wrap;
+	justify-content: center;
+	gap: 6px 10px;
+}
+
+.group-intro-member.button {
+	display: grid;
+	justify-items: center;
+	gap: 6px;
+	max-width: 120px;
+	padding: 8px 10px;
+	color: var(--ink);
+	font-size: var(--text-s);
+}
+
+.group-intro-member span:last-child {
+	max-width: 100%;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.group-intro-member .partner-avatar {
+	width: 48px;
+	height: 48px;
+}
+
+.group-intro-tips {
+	display: grid;
+	gap: 6px;
+	margin: 0;
+	padding-inline-start: 18px;
+	color: var(--muted);
+	font-size: var(--text-m);
 }
 
 .group-member[data-status="stopped"] .message-text,
@@ -188,8 +246,14 @@
 	max-width: 260px;
 }
 
+.group-mention-option .partner-avatar {
+	width: 18px;
+	height: 18px;
+}
+
 .group-mention-option.button {
 	justify-content: flex-start;
+	gap: 7px;
 	width: 100%;
 }
 
@@ -203,6 +267,10 @@
 	flex: none;
 	align-items: center;
 	gap: 4px;
+}
+
+#title-group-members {
+	display: inline-flex;
 }
 
 .title-group .partner-stack .partner-avatar {
@@ -228,7 +296,7 @@
 
 .group-members {
 	display: grid;
-	grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+	grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
 	gap: 6px;
 }
 
@@ -248,10 +316,30 @@
 	border-color: var(--accent);
 }
 
-.group-member-option span:last-child {
+.group-member-name {
+	flex: 1;
+	min-width: 0;
 	overflow: hidden;
 	text-overflow: ellipsis;
 	white-space: nowrap;
+}
+
+/* 发言顺序：勾选后出现的数字。 */
+.group-member-order {
+	flex: none;
+	min-width: 16px;
+	color: var(--accent);
+	font-size: var(--text-s);
+	font-weight: 650;
+	text-align: center;
+}
+
+.group-members-short {
+	display: flex;
+	flex-wrap: wrap;
+	grid-column: 1 / -1;
+	align-items: center;
+	gap: 6px 12px;
 }
 
 .group-danger {
@@ -320,6 +408,8 @@
 }
 
 .group-divide.button {
+	display: inline-flex;
+	align-items: center;
 	gap: 6px;
 	min-height: var(--control-m);
 	padding: 3px 12px;

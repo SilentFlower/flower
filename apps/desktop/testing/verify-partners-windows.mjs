@@ -244,6 +244,12 @@ try {
 		"调研",
 		"空白伙伴",
 	]);
+	assert.deepEqual(await page.locator('#partner-library [data-part="template-note"]').allTextContents(), [
+		"只读",
+		"可写文件",
+		"可写文件",
+		"只读",
+	]);
 	await page.locator('#partner-library [data-template="review"]').click();
 	await by("partner-form").waitFor();
 	assert.equal(await by("partner-name").inputValue(), "代码审查");
@@ -257,6 +263,7 @@ try {
 	await page.locator("#partner-form-status", { hasText: "已保存「代码审查」" }).waitFor();
 	assert.equal(await by("partner-heading").textContent(), "编辑「代码审查」");
 	await partnerRow("代码审查").waitFor();
+	assert(await by("partner-chat").isVisible(), "新建后没有「开始对话」");
 	assert.equal(await avatarOf(partnerRow("代码审查")), "a01");
 	// 空白新建：缺省头像是第一张没被用过的通用头像 a05；同名被拒；取消回模板库。「＋」是菜单：新建伙伴、新建群聊。
 	await by("partner-add").click();
@@ -266,7 +273,7 @@ try {
 	await page.locator('#partner-library [data-template="blank"]').click();
 	await by("partner-form").waitFor();
 	assert.equal(await avatarOf(by("partner-avatar-preview")), "a05");
-	await page.locator('#partner-presets [data-preset="a08"]').click();
+	await page.locator('#partner-presets button[data-preset="a08"]').click();
 	assert.equal(await avatarOf(by("partner-avatar-preview")), "a08");
 	await by("partner-name").fill("代码审查");
 	await page.locator("#partner-form [type=submit]").click();

@@ -8,6 +8,8 @@
 		const image = document.createElement("img");
 		image.alt = "";
 		image.src = `./ui/partner-avatars/${preset}.webp`;
+		// 插件按编号换图（ui/kernel/starters.js 的样式规则）。
+		image.dataset.preset = preset;
 		return image;
 	}
 
@@ -21,6 +23,7 @@
 	function avatarNode(badge, className = "") {
 		const node = document.createElement("span");
 		node.className = `partner-avatar ${className}`.trim();
+		node.dataset.part = "partner-avatar";
 		node.setAttribute("aria-hidden", "true");
 		if (!badge.avatar.image) {
 			node.append(presetImage(badge.avatar.preset));
@@ -54,6 +57,7 @@
 	function stackNode(badges, className = "") {
 		const node = document.createElement("span");
 		node.className = `partner-stack ${className}`.trim();
+		node.dataset.part = "partner-stack";
 		node.setAttribute("aria-hidden", "true");
 		node.append(...badges.slice(0, 3).map((badge) => avatarNode(badge)));
 		return node;
@@ -172,7 +176,7 @@
 		let unavailable;
 		// 侧栏的群（state.groups），已按最近活动排序。
 		let sidebarGroups = [];
-		// 正在编辑的伙伴，新建时为 undefined；template 为从哪个模板开始。
+		// 正在编辑的伙伴，新建时为 undefined；template 为从哪个模板开始（插件提供的没有编号）。
 		let editing;
 		let template;
 		// 表单里的头像：preset 为内置头像；png 为本次上传、尚未保存的图片；image 为沿用已保存的图片。
@@ -272,7 +276,7 @@
 		function formHeading() {
 			if (editing) setHeading(`编辑「${editing.name}」`);
 			else {
-				const title = templates.find((item) => item.template === template)?.name ?? "空白伙伴";
+				const title = template?.name ?? "空白伙伴";
 				setHeading(title, [{ text: "新建伙伴", go: showLibrary }, { text: title }]);
 			}
 		}
@@ -285,7 +289,7 @@
 		 */
 		function showForm(partner, source) {
 			editing = partner;
-			template = source?.template;
+			template = source;
 			form.reset();
 			const base = partner ?? source;
 			name.value = base?.name ?? "";
@@ -300,6 +304,7 @@
 			syncCount();
 			feedback(formStatus, "");
 			feedback(status, "");
+			by("partner-chat").hidden = true;
 			showView("form");
 			formHeading();
 			showVersions(false);
@@ -309,29 +314,40 @@
 			name.focus();
 		}
 
-		/** 模板库：四个模板加「空白伙伴」。 */
-		function showLibrary() {
-			editing = undefined;
-			template = undefined;
-			showView("library");
-			setHeading("新建伙伴");
-			const grid = element("div", "automation-examples");
-			for (const item of [...templates, undefined]) {
+		/** 画模板库：模板（内置四个，或插件换上的）加「空白伙伴」，卡片上写明新对话能不能改文件。 */
+		function paintLibrary() {
+			const grid = element("div", "automation-examples partner-templates");
+			for (const [index, item] of [...(window.flowerStarters?.partners() ?? templates), undefined].entries()) {
 				const row = button("", () => showForm(undefined, item), "directory-row");
-				row.dataset.template = item?.template ?? "blank";
+				row.dataset.part = "template-card";
+				row.dataset.id = String(index + 1);
+				row.dataset.template = item ? (item.template ?? "") : "blank";
 				const copy = element("span", "directory-copy");
 				copy.append(
 					element("strong", "", item?.name ?? "空白伙伴"),
-					element("span", "", item?.description ?? "自己写名字和人设，挑一张头像"),
+					element("span", "directory-caption", item?.description ?? "自己写名字和人设，挑一张头像"),
 				);
+				if (item) {
+					const note = element("span", "partner-template-note", item.writeMode === "read" ? "只读" : "可写文件");
+					note.dataset.part = "template-note";
+					copy.append(note);
+				}
 				row.append(
-					avatarNode({ id: row.dataset.template, avatar: item?.avatar ?? { preset: defaultPreset() } }),
+					avatarNode({ id: `template-${index}`, avatar: item?.avatar ?? { preset: defaultPreset() } }),
 					copy,
 					icon("forward"),
 				);
 				grid.append(row);
 			}
 			library.replaceChildren(grid);
+		}
+
+		function showLibrary() {
+			editing = undefined;
+			template = undefined;
+			showView("library");
+			setHeading("新建伙伴");
+			paintLibrary();
 			snapshot = fields();
 			library.querySelector("button")?.focus();
 		}
@@ -422,9 +438,17 @@
 			showMenu(menu, trigger);
 		}
 
+		/** 侧栏行里的名字。@param {string} text 伙伴名或群名 @returns {HTMLElement} 名字 */
+		function rowName(text) {
+			const node = element("span", "sidebar-partner-name", text);
+			node.dataset.part = "partner-name";
+			return node;
+		}
+
 		/** 侧栏的伙伴行：点头像与名字打开和它最近的对话，「⋯」有新对话、编辑、删除。 */
 		function sidebarRow(partner, index, current) {
 			const row = element("div", "sidebar-partner");
+			row.dataset.part = "partner-row";
 			row.setAttribute("role", "listitem");
 			row.dataset.partner = partner.id;
 			if (index >= sidebarLimit) row.dataset.extra = "";
@@ -432,7 +456,7 @@
 			const chat = button("", () => void openChat(partner.id, false), "quiet sidebar-partner-open");
 			chat.title = partner.intro ? `${partner.name} · ${partner.intro}` : partner.name;
 			chat.setAttribute("aria-label", `和 ${partner.name} 对话`);
-			chat.append(avatarNode(partner), element("span", "sidebar-partner-name", partner.name));
+			chat.append(avatarNode(partner), rowName(partner.name));
 			const more = button("", () => openMenu(partner, more), "quiet icon-button sidebar-partner-more");
 			more.setAttribute("aria-label", `更多伙伴操作 ${partner.name}`);
 			more.setAttribute("aria-haspopup", "menu");
@@ -444,6 +468,7 @@
 		/** 侧栏的群行：叠放的成员头像、群名、人数与状态点，点了打开群聊，「⋯」有群设置、清空记录、删除群。 */
 		function groupRow(item, current) {
 			const row = element("div", "sidebar-partner sidebar-group");
+			row.dataset.part = "partner-row";
 			row.setAttribute("role", "listitem");
 			row.dataset.group = item.id;
 			if (item.id === current) row.setAttribute("aria-current", "true");
@@ -456,7 +481,7 @@
 			dot.hidden = !dot.dataset.state;
 			chat.append(
 				window.flowerPartnerAvatar.stack(item.members),
-				element("span", "sidebar-partner-name", item.name),
+				rowName(item.name),
 				dot,
 				element("span", "sidebar-group-count", String(item.count)),
 			);
@@ -696,6 +721,7 @@
 				},
 				"quiet partner-preset",
 			);
+			option.dataset.part = "avatar-option";
 			option.dataset.preset = preset;
 			option.setAttribute("role", "radio");
 			option.setAttribute("aria-label", `头像 ${index + 1}`);
@@ -752,6 +778,11 @@
 			sidebarKey = "";
 			paintSidebar(group.dataset.current);
 		};
+		by("partner-chat").onclick = () => editing && void openChat(editing.id, true);
+		// 模板由插件换上或撤下时，正开着的模板库跟着变；打开的表单不动，免得盖掉正在填的内容。
+		window.flowerStarters?.watch((kind) => {
+			if (kind === "partners" && !pane.hidden && !library.hidden) paintLibrary();
+		});
 		// 取消：新建时回模板库，编辑时回工作台；有未保存的修改先确认。
 		by("partner-cancel").onclick = () => void (editing ? management.leave() : management.back(showLibrary));
 		form.addEventListener("submit", async (event) => {
@@ -769,7 +800,7 @@
 					persona: persona.value,
 					writeMode: writeMode.value,
 					model: serviceId ? { serviceId, modelId } : null,
-					...(template && { template }),
+					...(template?.template && { template: template.template }),
 					avatar: avatar.png ? { png: avatar.png } : avatar.image ? { keep: true } : { preset: avatar.preset },
 				});
 				// 保存后留在表单，转为编辑这位伙伴：显示它的笔记，侧栏随状态出现它。
@@ -784,8 +815,12 @@
 				snapshot = fields();
 				feedback(
 					formStatus,
-					created ? `已保存「${saved.name}」。在左侧「伙伴」里点它开始对话。` : `已保存「${saved.name}」。`,
+					created
+						? `已保存「${saved.name}」。可以现在开始对话，也可以继续补充技能和参考资料。`
+						: `已保存「${saved.name}」。`,
 				);
+				// 刚建好的伙伴还没有对话，直接给入口，不用再去侧栏找；接着补充再保存时留着，离开表单才收起。
+				if (created) by("partner-chat").hidden = false;
 			} catch (error) {
 				feedback(formStatus, errorMessage(error), "error");
 			} finally {
