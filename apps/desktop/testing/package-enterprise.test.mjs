@@ -149,6 +149,17 @@ test("企业打包：输出要是与输入互不包含的新目录；载荷要�
 
 	const policyPath = join(source, "enterprise.json");
 	const policy = JSON.parse(await readFile(policyPath, "utf8"));
+	// 旧载荷的程序不认识后来新增的策略字段，会在启动时退出：打包时就拦下，新载荷照常。
+	for (const extra of [{ usage: { currency: "CNY", rate: 7.3 } }, { web: { providers: ["baidu"] } }]) {
+		await writeFile(policyPath, JSON.stringify({ ...policy, ...extra }));
+		await assert.rejects(
+			packageEnterprise({ payload, source, output, runtime }),
+			/策略字段 (usage|web) 要用插件接口 1\.4 起的开源载荷，这份载荷是 1\.0/,
+		);
+		await writeFile(markerPath, JSON.stringify({ ...marker, pluginApiVersion: "1.4" }));
+		await packageEnterprise({ payload, source, output: join(root, Object.keys(extra)[0]), runtime });
+		await writeFile(markerPath, JSON.stringify(marker));
+	}
 	await writeFile(policyPath, JSON.stringify({ ...policy, extensions: [] }));
 	await assert.rejects(packageEnterprise({ payload, source, output, runtime }), /trusted-demo 没有写进策略/);
 	await writeFile(policyPath, JSON.stringify({ ...policy, product: { ...policy.product, icon: "missing.ico" } }));

@@ -69,7 +69,7 @@ export function createContextWindow(stream, initial?: ContextCheckpoint, policy?
 
 ### 3. Contracts
 
-- 触发线：`limit = budgets(model).input` 是硬上限。`auto` 且比例合法时 `trigger = min(limit, floor(window × threshold))`，否则 `trigger = limit`。`size <= trigger` 原样发送；超出时压缩，目标 `floor(min(limit, trigger × 0.92))`，压缩后仍按 `limit` 校验。
+- 触发线：`limit = budgets(model).input` 是硬上限。`auto` 且比例合法时 `trigger = min(limit, floor(window × threshold))`，否则 `trigger = limit`。`size <= trigger` 原样发送；超出时压缩，目标 `floor(min(limit, trigger × 0.92))`，压缩后仍按 `limit` 校验。大输出模型的输入预算常低于设置的比例（窗口 80% 的设置实际约 72% 就触发），所以 `getContextUsage` 另给 `compactAt`（实际触发线，关闭自动压缩时没有），界面标触发位置只用它，不照抄设置值。
 - 阈值触发（`size <= limit`）而 `chooseCut` 找不到切点（小窗口、系统提示占比大）时照常发送，不因设置让本来放得下的请求失败。
 - `auto === false`：`size <= limit` 原样发送；超出 `limit`，或服务报告上下文超长，都以 `ContextWindowError(CONTEXT_FULL_MESSAGE)` 失败，不发摘要请求、不强制压缩。失败说明经 `projection.failure()` 写入 `record.failure.message`。
 - Desktop 网关的请求上限也算「服务报告超长」：一次请求超过 500 条消息或文本超过 1,500,000 字符时 `gateway.mjs` 抛 `code: "context-limit"`，`runtime-host` 回 `overflow`，工作进程以 `exceeds the context window` 结束。工具调用多的长会话因此可能在 token 远未到阈值时就压缩（关闭自动压缩时为「上下文已满」）；上下文圆环只按 token 计，不反映条数。长会话验收要算消息数（每轮 1 条提问 + 1 条回复，每次工具调用再加 2 条）。
@@ -97,5 +97,5 @@ export function createContextWindow(stream, initial?: ContextCheckpoint, policy?
 
 ### 6. Tests Required
 
-- `packages/agent-runtime/test/context-window.test.ts`：阈值 0.5 比缺省更早发出摘要请求，0.95 与 `{ auto: true, threshold: 0.9 }` 与缺省同轮；阈值触发但找不到切点时只调用一次模型、不发摘要；`auto: false` 时超出预算的那一轮不调用模型且失败说明为 `CONTEXT_FULL_MESSAGE`，服务报告超长时只调用一次；`describeFailure` 返回值、抛错、空串、缺省、超长截断与上下文错误优先。
+- `packages/agent-runtime/test/context-window.test.ts`：阈值 0.5 比缺省更早发出摘要请求，0.95 与 `{ auto: true, threshold: 0.9 }` 与缺省同轮；阈值触发但找不到切点时只调用一次模型、不发摘要；`auto: false` 时超出预算的那一轮不调用模型且失败说明为 `CONTEXT_FULL_MESSAGE`，服务报告超长时只调用一次；`describeFailure` 返回值、抛错、空串、缺省、超长截断与上下文错误优先；`compactAt` 随比例与预算取小、关闭时没有。
 - `apps/desktop/testing/reliability-desktop.test.mjs`：关闭后失败事件与历史行带 `contextFull: true`、无摘要请求；开启 50% 后重试先压缩再成功；设置经初始化帧与运行中设置帧两条路径下发。

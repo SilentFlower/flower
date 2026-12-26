@@ -27,7 +27,7 @@
 		return true;
 	}
 
-	/** 从各设置页重建索引：页面、分组标题、设置行与独立的设置字段（如下拉）。@returns {void} */
+	/** 从各设置页重建索引：页面、分组标题、设置行、单选卡片与独立的设置字段（如下拉）。@returns {void} */
 	function rebuild() {
 		entries = [];
 		for (const tab of nav.querySelectorAll("[data-setting]")) {
@@ -35,7 +35,9 @@
 			const pane = by(tab.getAttribute("aria-controls"));
 			entries.push({ id: tab.dataset.setting, page, label: "", hint: "", target: undefined });
 			if (!pane || tab.hasAttribute("data-external")) continue;
-			for (const node of pane.querySelectorAll(".settings-group-head h3, .settings-row, label.settings-field")) {
+			for (const node of pane.querySelectorAll(
+				".settings-group-head h3, .settings-row, .settings-choice, label.settings-field",
+			)) {
 				if (!shown(node, pane)) continue;
 				// 分组标题定位到整个分组；设置字段的标签里还有下拉选项的文字，只取标签自己的文字。
 				const item = node.matches("h3")
@@ -46,15 +48,21 @@
 								hint: text(node.querySelector(".settings-row-hint")),
 								target: node,
 							}
-						: {
-								label: [...node.childNodes]
-									.filter(({ nodeType }) => nodeType === Node.TEXT_NODE)
-									.map(({ textContent }) => textContent)
-									.join("")
-									.trim(),
-								hint: "",
-								target: node,
-							};
+						: node.matches(".settings-choice")
+							? {
+									label: text(node.querySelector("strong")),
+									hint: text(node.querySelector(".settings-choice-hint, .settings-tags")),
+									target: node,
+								}
+							: {
+									label: [...node.childNodes]
+										.filter(({ nodeType }) => nodeType === Node.TEXT_NODE)
+										.map(({ textContent }) => textContent)
+										.join("")
+										.trim(),
+									hint: "",
+									target: node,
+								};
 				if (item.label) entries.push({ id: tab.dataset.setting, page, ...item });
 			}
 		}

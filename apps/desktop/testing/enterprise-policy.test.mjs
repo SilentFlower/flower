@@ -37,6 +37,7 @@ test("企业策略：合格的策略规范化（缺省值补上，企业版缺�
 		update: { manifestUrl: "https://updates.example.com/office/flower-desktop-update.json" },
 		plugins: { allowInstall: false, allowPageCode: false },
 		models: { allowCustom: true },
+		web: {},
 		appearance: {},
 		builtins: { disabled: ["update"] },
 		hooks: {},
@@ -51,6 +52,7 @@ test("企业策略：合格的策略规范化（缺省值补上，企业版缺�
 		extensions: [],
 		plugins: { allowInstall: true, allowPageCode: false },
 		models: { allowCustom: true },
+		web: {},
 		appearance: {},
 		builtins: { disabled: [] },
 		hooks: {},
@@ -67,6 +69,14 @@ test("企业策略：合格的策略规范化（缺省值补上，企业版缺�
 	// 只用托管模型服务：只有明确写 false 才关掉自建服务。
 	assert.deepEqual(plain(parse({ ...base, models: { allowCustom: false } }).models), { allowCustom: false });
 	assert.deepEqual(plain(parse({ ...base, models: {} }).models), { allowCustom: true });
+	// 花费的显示币种与可用的搜索服务：原样保留，重复的服务只留一个。
+	assert.deepEqual(plain(parse({ ...base, usage: { currency: "CNY", rate: 7.3 } }).usage), {
+		currency: "CNY",
+		rate: 7.3,
+	});
+	assert.deepEqual(plain(parse({ ...base, web: { providers: ["baidu", "bocha", "baidu"] } }).web), {
+		providers: ["baidu", "bocha"],
+	});
 	// 品牌：助手名字、头像（企业目录里的文件名）与默认皮肤原样保留。
 	const branded = parse({
 		...base,
@@ -131,6 +141,13 @@ test("企业策略：每个字段的拒绝", () => {
 		[{ ...base, models: [] }, /models 要是对象/],
 		[{ ...base, models: { allowCustom: "no" } }, /models.allowCustom 要是 true 或 false/],
 		[{ ...base, models: { presets: false } }, /不认识的字段 presets/],
+		[{ ...base, usage: "CNY" }, /usage 要是对象/],
+		[{ ...base, usage: { currency: "EUR", rate: 7 } }, /usage.currency 要是 "USD" 或 "CNY"/],
+		[{ ...base, usage: { currency: "CNY" } }, /usage.rate 要是 1 美元折合的人民币/],
+		[{ ...base, usage: { currency: "CNY", rate: 0 } }, /usage.rate/],
+		[{ ...base, web: { providers: [] } }, /web.providers 要是搜索服务的列表，至少一个/],
+		[{ ...base, web: { providers: ["google"] } }, /google 不是搜索服务/],
+		[{ ...base, web: { key: "x" } }, /不认识的字段 key/],
 		[{ ...base, builtins: { disabled: ["nope"] } }, /nope 不是内置功能/],
 		[{ ...base, builtins: { disabled: ["plugins"] } }, /基础功能，不能停用/],
 		[{ ...base, hooks: [] }, /hooks 要是对象/],

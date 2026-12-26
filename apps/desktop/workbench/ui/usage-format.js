@@ -30,11 +30,28 @@ window.flowerUsage = (() => {
 		return `${symbol}${amount.toFixed(digits)}`;
 	}
 
+	/** 企业策略指定的显示币种与汇率（1 美元折合的人民币），开源版没有。@returns {{currency: string, rate: number} | undefined} 设置 */
+	const unified = () => window.flower?.policy?.usage;
+
+	/**
+	 * 要显示的各币种金额，美元在前。企业策略指定了显示币种时全部折算成那一种；记账仍按单价原来的币种，这里只改显示。
+	 * @param {object} costs 币种 → 金额 @returns {{currency: string, amount: number}[]} 金额，没有单价时为空
+	 */
+	function amounts(costs) {
+		const list = Object.entries(costs ?? {})
+			.map(([currency, amount]) => ({ currency, amount }))
+			.sort((left, right) => (order.indexOf(left.currency) + 1 || 9) - (order.indexOf(right.currency) + 1 || 9));
+		const target = unified();
+		if (!target || !list.length) return list;
+		const convert = ({ currency, amount }) =>
+			currency === target.currency ? amount : target.currency === "CNY" ? amount * target.rate : amount / target.rate;
+		return [{ currency: target.currency, amount: list.reduce((sum, item) => sum + convert(item), 0) }];
+	}
+
 	/** 按币种分开的费用，美元在前，用「 + 」连接；没有单价时为空。@param {object} costs 币种 → 金额 @returns {string} 费用 */
 	function costs(costs) {
-		return Object.keys(costs ?? {})
-			.sort((left, right) => (order.indexOf(left) + 1 || 9) - (order.indexOf(right) + 1 || 9))
-			.map((currency) => money(costs[currency], currency))
+		return amounts(costs)
+			.map(({ currency, amount }) => money(amount, currency))
 			.join(" + ");
 	}
 
@@ -71,5 +88,5 @@ window.flowerUsage = (() => {
 		return rows;
 	}
 
-	return { total, exact, tokens, money, costs, speed, summary, details };
+	return { total, exact, tokens, money, unified, amounts, costs, speed, summary, details };
 })();

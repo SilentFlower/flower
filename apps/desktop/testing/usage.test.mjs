@@ -25,8 +25,7 @@ const titleUsage = { prompt_tokens: 50, completion_tokens: 10 };
 // 在独立上下文中创建的数组原型不同，比较前转成本上下文的普通值。
 const plain = (value) => JSON.parse(JSON.stringify(value));
 
-function loadFormat() {
-	const window = {};
+function loadFormat(window = {}) {
 	runInNewContext(readFileSync(new URL("../workbench/ui/usage-format.js", import.meta.url), "utf8"), { window });
 	return window.flowerUsage;
 }
@@ -99,6 +98,21 @@ test("格式化：tokens 按万、亿简写，费用按大小取位数，两种�
 	]);
 	// 服务没有返回用量时不显示。
 	assert.equal(format.summary({ ...legacy, input: 0, output: 0 }), "");
+});
+
+test("企业策略指定显示币种：各处花费合成一种币种，按汇率折算；没有单价的仍为空", () => {
+	const unified = (usage) => loadFormat({ flower: { policy: { usage } } });
+	const yuan = unified({ currency: "CNY", rate: 7.3 });
+	assert.equal(yuan.costs({ USD: 1, CNY: 0.7 }), "¥8.00");
+	assert.equal(yuan.costs({ CNY: 0.7 }), "¥0.700");
+	assert.equal(yuan.costs({}), "");
+	assert.deepEqual(plain(yuan.amounts({ USD: 0.5 })), [{ currency: "CNY", amount: 3.65 }]);
+	assert.equal(unified({ currency: "USD", rate: 7.3 }).costs({ USD: 1, CNY: 7.3 }), "$2.00");
+	// 开源版没有这项策略：两种币种分开。
+	assert.deepEqual(plain(loadFormat().amounts({ CNY: 1, USD: 2 })), [
+		{ currency: "USD", amount: 2 },
+		{ currency: "CNY", amount: 1 },
+	]);
 });
 
 test("账本：按本机日期、服务、模型、币种累加，子代理计入父轮次，删除会话后统计不变，坏文件按空处理", async (t) => {

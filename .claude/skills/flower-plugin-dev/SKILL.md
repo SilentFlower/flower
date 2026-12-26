@@ -29,11 +29,12 @@ description: 为 Flower 桌面版开发、联调、检查、打包与验收插�
 | 企业随安装包提供的扩展（主进程工具、系统提示、页面调用、密钥） | 手册「受信扩展（随安装包提供）」，从 [受信扩展示例](../../../apps/desktop/plugin-kit/examples/trusted-demo/) 起步 |
 | 企业版登录（登录界面、静默登录、令牌刷新、退出登录） | 手册「登录扩展」，从 [演示登录](../../../apps/desktop/plugin-kit/examples/login-demo/) 起步；清单 `flower` 写 1.1 |
 | 企业审计与合规（记下会话、工具、命令、模型调用、读取与写入；在工具调用、模型请求、文件写入前拒绝或要求确认；留存文件内容） | 手册「事件与裁决」「快照」，从 [审计演示](../../../apps/desktop/plugin-kit/examples/audit-demo/) 起步；清单 `flower` 写 1.1 |
-| 企业安装包（产品名、助手名字与头像、默认皮肤、必装扩展、登录、更新地址、插件限制、只用托管模型服务、裁决失败时放行或拒绝） | 手册「企业安装包」，`enterprise.json` 与 `package:enterprise` |
+| 企业安装包（产品名、助手名字与头像、默认皮肤、必装扩展、登录、更新地址、插件限制、只用托管模型服务、花费的显示币种、可用的搜索服务、裁决失败时放行或拒绝） | 手册「企业安装包」，`enterprise.json` 与 `package:enterprise` |
 
 ## 实现要点
 
 - 一切登记都经 `ctx`，停用时才会自动撤下；`activate` 同步完成，直接改过页面的要返回收尾函数还原。
+- 上下文详情卡用 `context` 视图替换，用量页加内容用 `ctx.settings.addSection`（都是 1.4 起）；没有接口的内置设置页只能换样式。
 - 视图替换只想换一部分数据（如伙伴的新对话照旧）时 `render` 返回 `null`（1.3 起）；选中态用 `[aria-current="true"]`（1.3 起）。
 - 改 Flower 界面只按 `data-region`、`data-part` 选元素；自己的类名、ID 与变量以插件 id 开头；配色、字号、圆角用公开变量，深浅两套都要看。
 - 不用内联 `<style>` 与 `style="…"`，不加载远程脚本；远程接口与图片只经 `ctx.fetch`（地址先写进清单 `network`），图片用 blob 地址显示；包内资源用 `new URL("./x", import.meta.url)`。

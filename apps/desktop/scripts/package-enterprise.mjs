@@ -16,7 +16,13 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "nod
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { devPackageFile } from "../workbench/dev-package.mjs";
-import { builtinPlugins, parsePolicy, policyFile, readAvatar } from "../workbench/enterprise-policy.mjs";
+import {
+	builtinPlugins,
+	parsePolicy,
+	policyFieldApi,
+	policyFile,
+	readAvatar,
+} from "../workbench/enterprise-policy.mjs";
 import { apiProblem } from "../workbench/plugin-manifest.mjs";
 import { readBundledExtensions } from "../workbench/plugin-store.mjs";
 import { buildMarker, platform, product, releaseVersion } from "./windows-release-contract.mjs";
@@ -82,6 +88,12 @@ export async function readEnterpriseSource(sourceDir, pluginApiVersion) {
 	} catch (error) {
 		throw new Error(`${join(sourceDir, policyFile)} 无效：${error.message}`);
 	}
+	const written = JSON.parse(text);
+	for (const [field, wanted] of Object.entries(policyFieldApi))
+		assert(
+			!Object.hasOwn(written, field) || !apiProblem(wanted, pluginApiVersion),
+			`策略字段 ${field} 要用插件接口 ${wanted} 起的开源载荷，这份载荷是 ${pluginApiVersion}`,
+		);
 	return { extensions, text, policy };
 }
 

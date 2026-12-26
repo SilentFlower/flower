@@ -28,7 +28,7 @@ export const defaultAgentRuntime = Object.freeze({ maxConcurrent: 4, timeoutMinu
 
 /**
  * 内置角色。说明以中文名开头，模型向用户提及时沿用，不写英文角色名；只有执行角色可以修改文件和运行命令。
- * 只读或可写、联网与 MCP 固定，用户只能停用、改模型、覆盖提示词。
+ * 只读或可写、联网与 MCP 固定，用户只能停用、改模型、覆盖提示词。description 给模型看，summary 是界面上给人看的一句用途。
  */
 export const builtinAgents = Object.freeze([
 	{
@@ -36,6 +36,7 @@ export const builtinAgents = Object.freeze([
 		label: "调研",
 		description:
 			"调研子代理（向用户提及时这样称呼）：只读，查找、搜索并读取工作区文件与对话附件，整理事实与来源，不修改文件、不运行命令",
+		summary: "查找并读取文件、附件和网页，整理事实与来源",
 		prompt:
 			"你的角色是调研：查找、搜索并读取相关文件、工作表和附件，整理事实并列出来源。只读取，不修改文件、不运行命令。",
 		scope: { write: false, web: true, mcp: true },
@@ -45,6 +46,7 @@ export const builtinAgents = Object.freeze([
 		label: "核对",
 		description:
 			"核对子代理（向用户提及时这样称呼）：只读，对照资料与代码核实数据和结论，列出差异、问题和依据，不修改文件、不运行命令",
+		summary: "对照资料核实数据和结论，列出差异与依据",
 		prompt: "你的角色是核对：对照资料逐项核实数据与结论，列出差异、问题及依据。只读取，不修改文件、不运行命令。",
 		scope: { write: false, web: true, mcp: true },
 	},
@@ -53,6 +55,7 @@ export const builtinAgents = Object.freeze([
 		label: "执行",
 		description:
 			"执行子代理（向用户提及时这样称呼）：按任务完成工作，可以编辑文件、运行命令、生成报告或分析表，修改与命令经用户的权限设置审批",
+		summary: "按任务改文件、跑命令、写报告，改动照常按你的权限设置审批",
 		prompt: "你的角色是执行：按任务完成工作，需要时编辑文件、运行命令（如跑测试）或交付报告；修改与命令以用户批准为准。",
 		scope: { write: true, web: true, mcp: true },
 	},
@@ -227,6 +230,7 @@ function publicAgent(entry) {
 		name: entry.name,
 		label: entry.label ?? entry.name,
 		description: entry.description,
+		...(entry.summary && { summary: entry.summary }),
 		place: entry.place,
 		enabled: entry.enabled,
 		scope: entry.scope,
@@ -540,8 +544,7 @@ export function createAgents({ directory, plugins = () => [] }) {
 			return modify(async (index) => {
 				const entry = await find(workspace, ref, index);
 				if (entry.place === "plugin") throw new Error("插件提供的子代理随插件卸载，请到「插件」页操作。");
-				if (entry.place !== "personal")
-					throw new Error("工作区 .claude/agents 与内置子代理不能在这里删除，可以停用。");
+				if (entry.place !== "personal") throw new Error("工作区 .claude/agents 与内置子代理不能在这里删除，可以停用。");
 				index.personal = index.personal.filter(({ file }) => file !== entry.key);
 				delete index.settings[settingKey(entry)];
 				await rm(entry.path, { force: true });

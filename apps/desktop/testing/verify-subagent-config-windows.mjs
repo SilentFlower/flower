@@ -225,7 +225,7 @@ try {
 	await openAgents();
 	for (const label of ["调研", "核对", "执行", "doc-writer", "code-reviewer", "legacy-helper"])
 		await row(label).waitFor();
-	await row("doc-writer").locator(".package-type", { hasText: "工作区子代理" }).waitFor();
+	assert.equal(await row("doc-writer").getAttribute("data-package-place"), "project");
 	await by("extension-import-more").click();
 	await by("skill-new").waitFor();
 	assert.equal(await page.locator("#agent-new").count(), 0);

@@ -195,10 +195,7 @@ try {
 	await send("以后表格加合计行", { action: "save", text: "表格加合计行", evidence: "以后表格加合计行" });
 	assert.match(receipts.at(-1), /未修改记忆：用户本轮没有明确要求记住或忘记/);
 	await until(
-		() =>
-			evaluate(() =>
-				document.getElementById("context-instructions").textContent.includes("已带入记忆（个人资料、3 条偏好）"),
-			),
+		() => evaluate(() => document.getElementById("context-instructions").textContent.includes("记忆个人资料、3 条偏好")),
 		"上下文详情显示已带入记忆",
 	);
 	const page1 = await memoryState();

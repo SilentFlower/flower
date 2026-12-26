@@ -520,8 +520,8 @@ try {
 	assert.deepEqual(await by("extension-filters").getByRole("button").allInnerTexts(), [
 		"全部6",
 		"技能2",
-		"扩展1",
 		"子代理3",
+		"扩展1",
 	]);
 	await by("extension-workspace").click();
 	assert.equal(await by("workspace-menu").getByRole("menuitemradio").count(), 1);

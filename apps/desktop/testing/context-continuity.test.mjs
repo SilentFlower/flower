@@ -192,6 +192,8 @@ test("Desktop 子进程经真实 pi、回环网关和附件，摘要后重启续
 	assert.deepEqual(await restart.host.call("context-usage", { session }), {
 		tokens: (await restart.host.call("context-usage", { session })).tokens,
 		limit: contextWindow,
+		// 窗口留出输出与余量后的输入预算，也是自动压缩的触发线。
+		compactAt: 5162,
 		estimated: true,
 		// 未设置全局指令、工作区没有 FLOWER.md。
 		instructions: { personal: false },

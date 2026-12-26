@@ -36,6 +36,7 @@ const modelChoice = (value) =>
 	value.modelId.length <= 200
 		? { serviceId: value.serviceId, modelId: value.modelId }
 		: undefined;
+const restricted = "企业策略只允许使用指定的搜索服务。";
 const freshnessDays = { day: 1, week: 7, month: 31, year: 365 };
 const bingFreshness = { day: "oneDay", week: "oneWeek", month: "oneMonth", year: "oneYear" };
 
@@ -275,9 +276,15 @@ export async function webSearch({ provider: id, key, query, count = 5, freshness
  * @param {string} options.path 设置文件
  * @param {object} options.safeStorage Electron safeStorage
  * @param {typeof fetch} options.fetch 网络请求（正式包为 net.fetch，跟随代理）
+ * @param {readonly string[]} [options.allowed] 企业策略允许的搜索服务（含代搜的 "model"），缺省不限；
+ *   以前存的服务不在其中时改用允许的，存的 Key 留在文件里不动
  * @returns 设置读写、配置查询、搜索与测试
  */
-export function createWebSearch({ path, safeStorage, fetch }) {
+export function createWebSearch({ path, safeStorage, fetch, allowed }) {
+	// 企业策略限定了搜索服务时，只有这些能选、能存、能搜；没限定时全部可用。
+	const permitted = (id) => !allowed || allowed.includes(id);
+	// 没选过服务，或选的不在允许范围内时用它：开源版是不填 Key 就能用的 Tavily。
+	const fallback = permitted("tavily") ? "tavily" : allowed.find((id) => providers.has(id));
 	let settings;
 	let pending = Promise.resolve();
 	// 与模型 Key 相同：basic_text 后端等于明文，视为不可用。
@@ -293,8 +300,8 @@ export function createWebSearch({ path, safeStorage, fetch }) {
 			stored = undefined;
 		}
 		const model = modelChoice(stored?.model);
-		const provider =
-			providers.has(stored?.provider) || (stored?.provider === "model" && model) ? stored.provider : "tavily";
+		const known = providers.has(stored?.provider) || (stored?.provider === "model" && model);
+		const provider = known && permitted(stored.provider) ? stored.provider : (fallback ?? "model");
 		// 旧版文件没有 mode：存过搜索服务（含代搜）的继续用搜索服务；存的是「关闭」或没有文件时用模型自带搜索，
 		// 旧版「关闭」本来就不影响服务商自带搜索，行为不变。
 		const legacy = stored?.provider === undefined || stored.provider === "off" ? "native" : "service";
@@ -331,9 +338,15 @@ export function createWebSearch({ path, safeStorage, fetch }) {
 		ready: usable(current) !== null,
 		configured: Object.fromEntries(searchProviders.map(({ id }) => [id, Boolean(current.keys[id])])),
 		encryption: sealable(),
+		...(allowed && { providers: [...allowed] }),
 	});
 
 	return {
+		/** 企业策略不允许这个搜索服务时抛错；代搜由 Main 执行，测试前也先过这里。@param {string} provider 服务 @returns {void} */
+		requirePermitted(provider) {
+			if (!permitted(provider)) throw new Error(restricted);
+		},
+
 		/** 设置页与输入框数据：联网方式、所选服务及其是否可用、代搜的服务商与模型，以及各服务是否已填写 Key。 */
 		async view() {
 			return view(await load());
@@ -351,6 +364,7 @@ export function createWebSearch({ path, safeStorage, fetch }) {
 				if (mode === undefined && provider === undefined) throw new Error("请选择联网方式或搜索服务。");
 				if (mode !== undefined && !webModes.includes(mode)) throw new Error("请选择联网方式。");
 				if (provider !== undefined && provider !== "model" && !providers.has(provider)) throw new Error("请选择搜索服务。");
+				if (provider !== undefined && !permitted(provider)) throw new Error(restricted);
 				const next = structuredClone(await load());
 				if (mode !== undefined) next.mode = mode;
 				if (provider === "model") {
@@ -418,6 +432,7 @@ export function createWebSearch({ path, safeStorage, fetch }) {
 		 */
 		async test({ provider, key } = {}, signal) {
 			if (!providers.has(provider)) throw new Error("请选择搜索服务。");
+			if (!permitted(provider)) throw new Error(restricted);
 			const typed = typeof key === "string" && key.trim() ? key.trim() : undefined;
 			const started = Date.now();
 			const results = await webSearch({

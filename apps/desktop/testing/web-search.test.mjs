@@ -248,6 +248,37 @@ test("联网方式：旧文件按所存服务迁移，只改方式时服务与 K
 	assert.equal(JSON.parse(await readFile(fresh.path, "utf8")).keys.exa, sealedKey);
 });
 
+test("企业策略限定搜索服务：只列允许的，别的不能选、不能测；以前选的不在其中时改用允许的，存过的 Key 还在", async (t) => {
+	const directory = await mkdtemp(join(tmpdir(), "flower-web-allowed-"));
+	t.after(() => rm(directory, { recursive: true, force: true }));
+	const path = join(directory, "web-search.json");
+	const fetch = async () => json({});
+	const open = createWebSearch({ path, safeStorage: sealed, fetch });
+	assert.equal((await open.view()).providers, undefined, "开源版不限定，不带这一项");
+	await open.save({ mode: "service", provider: "exa", key: "exa-key" });
+	const limited = createWebSearch({ path, safeStorage: sealed, fetch, allowed: ["baidu", "bocha"] });
+	const view = await limited.view();
+	assert.deepEqual(
+		[view.mode, view.provider, view.ready, view.providers],
+		["service", "baidu", false, ["baidu", "bocha"]],
+	);
+	await assert.rejects(limited.save({ provider: "exa" }), /企业策略只允许使用指定的搜索服务/);
+	await assert.rejects(limited.save({ provider: "model", model: { serviceId: "s", modelId: "m" } }), /企业策略/);
+	await assert.rejects(limited.test({ provider: "exa" }), /企业策略/);
+	assert.throws(() => limited.requirePermitted("model"), /企业策略/, "代搜由 Main 执行，测试前也先过这里");
+	limited.requirePermitted("baidu");
+	assert.equal((await limited.save({ provider: "bocha", key: "k" })).ready, true);
+	assert.ok(JSON.parse(await readFile(path, "utf8")).keys.exa, "策略撤掉后原来的 Key 照常可用");
+	// 只允许代搜、还没选过模型时没有可用的服务，而不是回落到不允许的 Tavily。
+	const delegate = createWebSearch({
+		path: join(directory, "none.json"),
+		safeStorage: sealed,
+		fetch,
+		allowed: ["model"],
+	});
+	assert.deepEqual(await delegate.view().then(({ provider, ready }) => [provider, ready]), ["model", false]);
+});
+
 test("用模型自带搜索：保存服务商与模型，缺少选择时拒绝，可用性与代搜选择随设置变化", async (t) => {
 	const directory = await mkdtemp(join(tmpdir(), "flower-web-model-"));
 	t.after(() => rm(directory, { recursive: true, force: true }));

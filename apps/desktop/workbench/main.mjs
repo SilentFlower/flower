@@ -671,6 +671,7 @@ export function launchWorkbench() {
 		path: join(directory, "web-search.json"),
 		safeStorage,
 		fetch: networkFetch ?? fetch,
+		allowed: enterprise?.web.providers,
 	});
 	// 联网方式与所选服务的缓存：gateway 要同步决定请求是否带搜索字段，state() 也是同步的。启动时读取，保存后更新。
 	let webView = { mode: "native", provider: "tavily", model: null, ready: true };
@@ -4290,6 +4291,8 @@ export function launchWorkbench() {
 						plugins: enterprise?.plugins ?? { allowInstall: true, allowPageCode: true },
 						models: enterprise?.models ?? { allowCustom: true },
 						appearance: enterprise?.appearance ?? {},
+						// 花费统一显示成哪种币种与汇率；没有时按单价原来的币种显示。
+						...(enterprise?.usage && { usage: enterprise.usage }),
 						disabled: enterprise?.builtins.disabled ?? [],
 						// 有关卡（要登录或有必装扩展）时页面一开始就盖上遮罩，等主进程给出状态，工作台不闪现。
 						gate: Boolean(enterprise?.login || requiredExtensions.length),
@@ -6232,6 +6235,7 @@ export function launchWorkbench() {
 	});
 	handle("test-web-search", async (input) => {
 		if (input?.provider !== "model") return webSearch.test(input);
+		webSearch.requirePermitted("model");
 		// 代搜用表单里的服务商与模型，没选时用已保存的。
 		const started = Date.now();
 		const choice = input.model ?? (await webSearch.view()).model;

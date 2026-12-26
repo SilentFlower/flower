@@ -251,8 +251,11 @@ try {
 	await select(sessionA);
 	await skillsPage();
 	const legacyRow = named("weekly-report");
-	assert.equal(await legacyRow.locator(".package-type").textContent(), "工作区技能");
-	await legacyRow.getByText("已启用").waitFor();
+	assert.equal(await legacyRow.getAttribute("data-package-place"), "stored");
+	assert.equal(
+		await by("extension-list").getByRole("switch", { name: "启用 weekly-report" }).getAttribute("aria-checked"),
+		"true",
+	);
 	assert.doesNotMatch(await readFile(join(store, "local-extensions.json"), "utf8"), /weekly-report/);
 	await shot("01-迁移后的旧技能");
 	const run = await evaluate((id) => window.flower.runAutomation(id), planId);
@@ -308,7 +311,7 @@ try {
 	await skillsPage();
 	const projectRow = row("project:qa-report");
 	await projectRow.waitFor();
-	assert.equal(await projectRow.locator(".package-type").textContent(), "工作区技能");
+	assert.equal(await projectRow.getAttribute("data-package-place"), "project");
 	const shadowed = by("extension-list")
 		.locator("[data-package-kind='skill']")
 		.filter({ hasText: "被同名的工作区技能覆盖" });

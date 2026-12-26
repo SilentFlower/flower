@@ -6,7 +6,7 @@
 import { modelApiNames } from "./ui/model-apis.mjs";
 
 /** 宿主提供的插件接口版本：新增扩展点升次版本，改名或删除升主版本。 */
-export const pluginApiVersion = "1.3";
+export const pluginApiVersion = "1.4";
 export const manifestName = "flower-plugin.json";
 export const manifestLimit = 64 * 1024;
 /** 单个插件包的限额：文件数、解压后总大小、单文件大小。 */

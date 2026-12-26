@@ -322,11 +322,11 @@ test("设置导航、整页与侧栏入口由登记生成：顺序、分组、�
 	assert.equal(document.getElementById("sidebar-automation").getAttribute("aria-current"), "page");
 	assert.equal(document.getElementById("usage-settings").hidden, true);
 
-	// 「插件」页列出全部插件，基础插件的开关不可用。
+	// 「插件」页列出全部插件，基础插件不能停用，合在「始终开启」一行里、不给开关。
 	await management.show("plugins");
 	const row = (id) => document.querySelector(`[data-plugin="${id}"]`);
-	assert.equal(row("models").querySelector(".switch").disabled, true);
-	assert.match(row("models").textContent, /基础功能/);
+	assert.ok(!row("models").querySelector(".switch"));
+	assert.match(row("models").parentElement.textContent, /^始终开启：模型与服务商、外观、/);
 	assert.equal(await plugins.setEnabled("usage", false), true);
 	assert.ok(!document.getElementById("settings-usage"));
 	assert.equal(await management.show("usage"), false);

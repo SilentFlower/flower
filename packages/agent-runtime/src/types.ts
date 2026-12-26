@@ -354,6 +354,8 @@ export interface ContextCheckpoint {
 export interface RuntimeContextUsage {
 	tokens: number;
 	limit: number;
+	/** 自动压缩的实际触发线（tokens）：设置的比例与输入预算取小；关闭自动压缩时没有。 */
+	compactAt?: number;
 	estimated: true;
 }
 

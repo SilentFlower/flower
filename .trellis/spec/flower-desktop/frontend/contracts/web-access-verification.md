@@ -60,7 +60,9 @@
   - Tavily 免 Key 头；百度按汉字计宽截断与一天的日期范围；错误翻译；
   - 设置缺省 `{ mode: "native", provider: "tavily", ready: true }`、`search()` 不看联网方式、加密保存、留空保留、`null` 清除后 `ready` 为假、加密不可用、损坏文件为缺省；`save` 的三种拒绝；
   - 联网方式迁移（旧服务、旧代搜、代搜缺选择、旧「关闭」、空文件、已有 `mode`）；没有文件时不写盘；只改方式时服务与已加密的 Key 不变；
-  - `model` 的保存、没传时沿用、传了无效时拒绝且文件不变、`available`/`searchModel` 与缺少选择时服务按 Tavily。
+  - `model` 的保存、没传时沿用、传了无效时拒绝且文件不变、`available`/`searchModel` 与缺少选择时服务按 Tavily；
+  - 企业策略限定服务：不在其中的不能存、不能测，已存的改用允许的且 Key 保留。
+- `testing/settings-pages.test.mjs`：设置页只展开当前方式、常用三家与更多服务、即选即存与先填后存、离开确认、限定服务、自带搜索不可用的原因。
 - `testing/native-search.test.mjs`：不按地址判断，缺省、`auto`、`on` 为开启，`off` 为关闭；各接口字段；四类事件的记录与上限；经 `openModelStream`：摘要请求不加字段且与关闭时逐字节相同、Chat 400 后去字段重试并只通知一次、`searchFallback: false` 时被拒只发 1 次请求并以失败结束、用量带 `search`；Claude 格式的服务端搜索块被跳过而搜索词、来源与次数被记下；DeepSeek：按模型名（大小写不限、不看地址）追加 `deepseek_web_search` 与提示、不带 `web_search_options`、`developer` 角色与无系统消息时的提示位置、不改原请求体、智谱地址优先、Claude 格式与非 DeepSeek 不变，记录器解析 `server_tool_calls`/`usage.server_tool_use` 且读网页不计，经 `openModelStream` 正文不受影响、被拒重发的请求既没有工具也没有提示。
 - `testing/permissions.test.mjs`、`testing/permission-rules.test.mjs`：`web` 的三档默认、按网站的会话允许与规则、拒绝规则在完全访问下生效；`webHost` 规范化；`browser` 的三档默认（`read`、`allow`、`allow`）、与 `web` 规则互不通用、`{ host }` 规则可存。
 - `testing/usage.test.mjs`：`search` 并入本轮、去重、重读后仍在。

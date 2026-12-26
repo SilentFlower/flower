@@ -129,6 +129,19 @@ window.flowerExternal = (() => {
 		return run;
 	}
 
+	/** 清单里写明插件提供什么，「插件」页做成标签。@param {object} [manifest] 插件清单，读取失败的没有 @returns {string[]} 如「皮肤」「AI 工具」 */
+	function kindsOf(manifest) {
+		const given = manifest?.contributes ?? {};
+		return [
+			manifest?.themes?.length && "皮肤",
+			manifest?.renderer && "界面",
+			given.skills && "技能",
+			given.agents && "子代理",
+			given.mcpServers && "AI 工具",
+			given.models && "模型服务",
+		].filter(Boolean);
+	}
+
 	/**
 	 * 在内核里定义一个外部插件：入口模块、样式表与清单里的皮肤都按插件根地址解析，启用时才加载入口模块。
 	 * 包内路径逐段编码后再拼地址，请求的路径与校验过的文件一致。
@@ -147,6 +160,8 @@ window.flowerExternal = (() => {
 				dev: Boolean(entry.dev),
 				bundled: Boolean(entry.bundled),
 				enabled: entry.enabled !== false,
+				description: entry.manifest?.description,
+				kinds: kindsOf(entry.manifest),
 				async load() {
 					if (entry.error) throw new Error(entry.error);
 					const { manifest } = entry;

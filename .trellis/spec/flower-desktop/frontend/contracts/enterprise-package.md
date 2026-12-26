@@ -9,18 +9,18 @@
 
 ### 2. Signatures
 
-- 策略：`readPolicy(dir, { extensions, builtins })`（打包后 `process.resourcesPath`，开发经 `FLOWER_ENTERPRISE_DIR`，打包后忽略）→ 冻结对象或 `undefined`（没有文件 = 开源版）；`parsePolicy(text, { extensions, builtins, hasIcon })` 打包与启动共用。字段：`product{name, appId, userDataName, icon?, macIcon?, shortName?, avatar?}`、`extensions[{id, required}]`、`login?{extension}`、`update?{manifestUrl}`、`plugins{allowInstall=true, allowPageCode=false}`、`models{allowCustom=true}`、`builtins{disabled}`、`hooks{"tool.call"?, "model.request"?, "file.write"?: "open"|"closed"}`（扩展裁决超时或出错时放行还是拒绝）、`audit{bytes=512 MB, full="gap"|"block"}`（快照队列容量与写满时的处理），见 [事件与裁决](./extension-hooks.md)。
+- 策略：`readPolicy(dir, { extensions, builtins })`（打包后 `process.resourcesPath`，开发经 `FLOWER_ENTERPRISE_DIR`，打包后忽略）→ 冻结对象或 `undefined`（没有文件 = 开源版）；`parsePolicy(text, { extensions, builtins, hasIcon })` 打包与启动共用。字段：`product{name, appId, userDataName, icon?, macIcon?, shortName?, avatar?}`、`extensions[{id, required}]`、`login?{extension}`、`update?{manifestUrl}`、`plugins{allowInstall=true, allowPageCode=false}`、`models{allowCustom=true}`、`usage?{currency, rate}`（花费的显示币种，见 [用量与费用](./usage-and-cost.md)）、`web{providers?}`（可用的搜索服务，见 [联网](./web-access.md)）、`builtins{disabled}`、`hooks{"tool.call"?, "model.request"?, "file.write"?: "open"|"closed"}`（扩展裁决超时或出错时放行还是拒绝）、`audit{bytes=512 MB, full="gap"|"block"}`（快照队列容量与写满时的处理），见 [事件与裁决](./extension-hooks.md)。
 - 打包：`packageEnterprise({ payload, source, output, runtime })`；CLI `npm run package:enterprise -- <载荷> <企业目录> <新输出目录>`。标记改为 `{ product: "Flower Desktop", platform, version, channel: "enterprise", pluginApiVersion, enterprise: { name, appId } }`。企业目录校验 `readEnterpriseSource(sourceDir, pluginApiVersion)` 与输出检查 `outputTarget` 两种平台共用。
 - Mac 企业包（打包、更新与换版）：见 [Mac 企业包](./enterprise-mac.md)。
 - 关卡：`createLoginGate({ log, onChange, limit })` → `{ isOpen, view, current, subscribe, provide, start, complete, signOut, close }`；无登录要求时用 `openGate`。扩展宿主多收 `gate`、`login`（登录扩展 id）与 `retry(ids)`，`ready` 是 getter（重试后指向重试）。
-- IPC（都在 `immediateHandlers`）：`gate` → `{ state: "blocked"|"loading"|"checking"|"locked"|"open", problems?, user? }`、`extensions-ready(load, results)`、`extensions-retry`、`gate-sign-out`、`export-diagnostics`、`app-quit`；推送 `{ kind: "gate", gate }`。`flower:policy` 同步返回 `{ brand, enterprise, plugins, models, disabled, gate, login, load }`（开源版 `models` 为 `{ allowCustom: true }`），`load` 每次页面加载递增。
-- 页面：`window.flowerGate`（`state`、`identity`、`subscribe`、`signOut`）；插件 `ctx.identity()`、事件 `identity`、视图 `login`（插件接口 1.1 起，当前快照 `plugin-kit/api-1.3.json`）。
+- IPC（都在 `immediateHandlers`）：`gate` → `{ state: "blocked"|"loading"|"checking"|"locked"|"open", problems?, user? }`、`extensions-ready(load, results)`、`extensions-retry`、`gate-sign-out`、`export-diagnostics`、`app-quit`；推送 `{ kind: "gate", gate }`。`flower:policy` 同步返回 `{ brand, enterprise, plugins, models, usage?, disabled, gate, login, load }`（开源版 `models` 为 `{ allowCustom: true }`），`load` 每次页面加载递增。
+- 页面：`window.flowerGate`（`state`、`identity`、`subscribe`、`signOut`）；插件 `ctx.identity()`、事件 `identity`、视图 `login`（插件接口 1.1 起，当前快照 `plugin-kit/api-1.4.json`）。
 
 ### 3. Contracts
 
 - **能力边界**：企业包要的能力，插件接口与策略给不了时（换掉宿主界面的一块、隐藏某个入口、托管服务的展示信息等），在开源底座补**公开**接口或策略字段：进 `plugin-kit/api-<版本>.json` 冻结清单，手册与本规范同步，开源版照常发版后企业仓库再钉新版本。企业扩展只用公开接口与公开标记（`data-region`、`data-part`），不改宿主 DOM、不依赖未公开的 id 与类名、不伪造请求来源——这些绕法在开源版下一次改界面或接口时会无声失效。新增的接口与字段按通用能力设计，开源版里不出现任何企业标识。
 - **身份与并存**：产品名（`brand.product`）、`AppUserModelId = appId`、资料目录 `appData/<userDataName>`、可执行文件图标与版本信息的产品名、安装器 AppId/名称/目录/快捷方式随企业变；可执行文件名 `Flower Desktop.exe`、标记里的 `product`、启动器常量不变（程序间按它们找彼此）。`appId` 不能是开源标识或以 `flower.` 开头。策略存在但不合格：系统错误框后 `app.exit(1)`，不以开源身份运行。
-- **打包**：输出须是新目录、与两个输入互不包含；载荷须是 `stable` 频道且带 `pluginApiVersion`；扩展按受信清单校验、接口版本按载荷核对；`extensions` 与目录一一对应。失败只删本次的输出。
+- **打包**：输出须是新目录、与两个输入互不包含；载荷须是 `stable` 频道且带 `pluginApiVersion`；扩展按受信清单校验、接口版本按载荷核对；后加的策略字段登记在 `policyFieldApi`（字段 → 所需接口版本），载荷版本不够就拒绝打包——旧程序不认识新字段，装上后会按「策略无效」直接退出；`extensions` 与目录一一对应。失败只删本次的输出。
 - **构建号**：开源版本不变、企业重打时 `package:enterprise --build N`（2～9999）把企业标记的 `version` 写成 `X.Y.Z-N`（同一开源版本第一次打包不带），更新清单、更新包与安装器文件名、版本目录随之带后缀；`app.asar` 不改，主进程在打包后的企业包里按可执行文件旁的标记取完整版本（`desktop-version.mjs` 的 `packagedVersion`，与 `app.getVersion()` 对不上时退回它）用于便携安装、更新与显示。比较先比三段、再比构建号，不带的算 1：工作台 `newerVersion`、启动器 `Comparable`（`-` 换成 `.` 后 `System.Version`）、安装器 `ParseVersion`（换成 `.` 后 `StrToVersion`，第四段缺省 0）三处顺序一致，改一处要同改。`-0`、`-1` 不收（与不带的比较相等却是另一个目录）。0.1.21 之前的启动器与工作台不认后缀，旧安装用新安装器覆盖一次。
 - **启动时的扩展集合**：按策略 `extensions` 的顺序加载；策略没列的目录不加载、记 `extension-ignored`（`readPolicy` 用 `ignoreExtra`，只追究漏装）。安装器同版本覆盖时不删旧文件（`InstallDelete` 在取消或失败时无法恢复），留下的旧扩展因此是惰性的。
 - **更新**：`desktopUpdateChannel({ id: "enterprise", manifestUrl, appId, platform? })` 只由策略构造。`platform` 缺省 `win32-x64`；Mac 企业包传 `darwin-<arch>`，读策略地址同目录的 `flower-desktop-update-<platform>.json`，候选的包名与回执随平台。清单须 `enterprise === appId`，跳转与制品只认同源 https，候选与暂缓回执都带 `enterprise`；便携安装与启动器按「频道 + appId」认身份。没有 `update` 时不建更新器，状态带 `managed: true`（「新版本由管理员发布」）。
@@ -58,4 +58,4 @@
 - `testing/model-library.test.mjs`：`allowCustom: false` 的过滤、写操作拒绝、回退与 Key 晚到不回落、写盘带回隐藏记录。
 - `testing/desktop-update.test.mjs`、`testing/portable-update-install.test.mjs`：企业频道与身份核对、带构建号的版本；`testing/desktop-version.test.mjs`：版本格式、比较顺序与打包后取完整版本。
 - `testing/plugin-store.test.mjs`、`testing/plugin-external.test.mjs`、`testing/ui-plugins.test.mjs`：不许安装、页面代码限制、强制停用、页面上报、关卡遮罩与 `login` 视图限制、身份事件。
-- `testing/plugin-api.test.mjs`：当前版本（1.3）快照与登记摘要。
+- `testing/plugin-api.test.mjs`：当前版本（1.4）快照与登记摘要。

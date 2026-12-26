@@ -1,0 +1,506 @@
+/* 设置页与管理页的面板样式：面板、单选卡片、标签、筛选，以及「技能与扩展」「插件」两页的列表。
+   基础的标题区、分组与设置行在 management.css。 */
+/* 面板下方的操作结果与面板隔开。 */
+:is(.settings-panel, .settings-choices, .settings-group) + .feedback:not(:empty) {
+	margin-top: 8px;
+}
+
+/* 插件在内置设置页里加的内容（ctx.settings.addSection）。 */
+.settings-extra:not(:empty) {
+	display: grid;
+	gap: 12px;
+	margin-top: 12px;
+}
+
+/* 设置页的面板：成块的内容（合计、列表、卡片）共用的外框，内容自己留边距，文字不贴边。 */
+.settings-panel {
+	min-width: 0;
+	border: 1px solid var(--line);
+	border-radius: var(--radius-xl);
+	background: var(--surface);
+	box-shadow: var(--shadow);
+}
+
+/* 面板里的设置行：行自己留左右边距，最后一行不再画线。 */
+.settings-rows.settings-panel {
+	border-top-color: var(--line);
+}
+
+.settings-rows.settings-panel > .settings-row {
+	padding: 13px 18px;
+}
+
+:is(.settings-rows.settings-panel, .plugin-config) > .settings-row:last-child {
+	border-bottom: 0;
+}
+
+/* 分组标题后面的一句说明，紧跟标题而不是排到右侧。 */
+.settings-group-head > small:first-of-type {
+	margin-inline-start: 0;
+	color: var(--muted);
+	font-size: var(--text-s);
+}
+
+/* 图标底块：说明一项设置或一条记录是什么。 */
+.settings-tile {
+	display: grid;
+	flex: none;
+	place-items: center;
+	width: 36px;
+	height: 36px;
+	border-radius: var(--radius-l);
+	background: var(--wash);
+	color: var(--muted);
+}
+
+.settings-tile .icon {
+	width: 17px;
+	height: 17px;
+}
+
+.settings-tile[data-tone="good"] {
+	background: var(--good-tint);
+	color: var(--good);
+}
+
+.settings-tile[data-tone="warn"] {
+	background: var(--warn-tint);
+	color: var(--warn);
+}
+
+.settings-tile[data-tone="accent"],
+.settings-choice:has(input:checked) > .settings-tile {
+	background: var(--accent-tint);
+	color: var(--accent);
+}
+
+/* 小标签：状态、特点、提供什么。 */
+.settings-tags {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 5px;
+}
+
+.settings-tag {
+	padding: 1px 8px;
+	border-radius: var(--radius-full);
+	background: var(--wash);
+	color: var(--muted);
+	font-size: var(--text-xs);
+	line-height: 18px;
+	white-space: nowrap;
+}
+
+.settings-tag[data-tone="good"] {
+	background: var(--good-tint);
+	color: var(--good);
+}
+
+.settings-tag[data-tone="warn"] {
+	background: var(--warn-tint);
+	color: var(--warn);
+}
+
+/* 单选卡片：图标、名称与一句说明，右上角的圆点标出选中的一张。 */
+.settings-choices {
+	display: grid;
+	grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+	gap: 12px;
+}
+
+.settings-choice {
+	position: relative;
+	display: grid;
+	align-content: start;
+	gap: 3px;
+	padding: 15px 16px;
+	cursor: pointer;
+	transition:
+		border-color var(--motion-normal) ease,
+		box-shadow var(--motion-normal) ease;
+}
+
+.settings-choice > input {
+	position: absolute;
+	inset-block-start: 14px;
+	inset-inline-end: 14px;
+	width: 18px;
+	height: 18px;
+	margin: 0;
+	border: 1.5px solid var(--edge);
+	border-radius: 50%;
+	appearance: none;
+	background: var(--surface);
+	cursor: pointer;
+	transition: border var(--motion-fast) ease;
+}
+
+.settings-choice > input:checked {
+	border: 5.5px solid var(--accent);
+}
+
+.settings-choice > .settings-tile {
+	margin-bottom: 9px;
+}
+
+.settings-choice > strong {
+	padding-inline-end: 26px;
+	font-size: var(--text-l);
+	font-weight: 600;
+}
+
+.settings-choice > .settings-tags {
+	margin-top: 4px;
+}
+
+.settings-choice-hint {
+	color: var(--muted);
+	font-size: var(--text-s);
+	line-height: 1.5;
+}
+
+.settings-choice.settings-panel:hover {
+	border-color: var(--edge);
+}
+
+.settings-choice.settings-panel:has(input:checked) {
+	border-color: var(--accent);
+	box-shadow: 0 0 0 1px var(--accent);
+}
+
+.settings-choice:has(input:focus-visible) {
+	outline: 2px solid var(--focus);
+	outline-offset: 2px;
+}
+
+.settings-choice > input:focus-visible {
+	outline: none;
+}
+
+@media (forced-colors: active) {
+	.settings-choice.settings-panel:has(input:checked) {
+		outline: 2px solid Highlight;
+	}
+}
+
+/* 标题右侧的分段选择：按文字宽度排，不拉满整行。 */
+.management-heading > .settings-segmented {
+	flex: none;
+	max-width: 100%;
+}
+
+.management-heading > .settings-segmented span {
+	min-height: var(--control-m);
+	padding-inline: 13px;
+	white-space: nowrap;
+}
+
+/* 分组标题右侧的文字链接（切换视图、换工作区）。 */
+.settings-group-head .button.settings-head-link {
+	min-height: var(--control-s);
+	margin-inline-start: auto;
+	padding: 0 2px;
+	color: var(--accent);
+	font-size: var(--text-s);
+}
+
+/* 列表上方的筛选：药丸形，选中的填实，后面带数量（K1）。 */
+.settings-tabs {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 4px;
+	margin: 0 0 4px;
+}
+
+.settings-tabs .button {
+	min-height: var(--control-m);
+	padding: 2px 12px;
+	border-radius: var(--radius-full);
+	color: var(--muted);
+	font-size: var(--text-m);
+}
+
+.settings-tabs .button[hidden] {
+	display: none;
+}
+
+.settings-tabs .button small {
+	margin-inline-start: 5px;
+	font-size: var(--text-xs);
+	font-variant-numeric: tabular-nums;
+	opacity: 0.75;
+}
+
+.settings-tabs .button[aria-pressed="true"] {
+	background: var(--ink);
+	color: var(--canvas);
+	font-weight: 600;
+}
+
+/* 技能与扩展的列表：每组一块面板，一行里点名称进详情、行尾直接启停；停用的变淡。 */
+.package-group[hidden],
+.package-rows[hidden],
+.package-none[hidden],
+#extension-none[hidden] {
+	display: none;
+}
+
+.package-group {
+	margin-top: 20px;
+}
+
+.package-rows {
+	margin: 0;
+	padding: 0;
+	overflow: hidden;
+	list-style: none;
+}
+
+.package-item {
+	position: relative;
+	display: flex;
+	align-items: center;
+	padding-inline-end: 18px;
+}
+
+.package-item + .package-item {
+	border-top: 1px solid var(--line);
+}
+
+.package-item:hover {
+	background: color-mix(in srgb, var(--hover) 45%, transparent);
+}
+
+.package-item > .directory-row {
+	flex: 1;
+	grid-template-columns: auto minmax(0, 1fr);
+	grid-template-areas: "mark copy";
+	min-width: 0;
+	min-height: 62px;
+	padding: 11px 18px;
+	border-radius: 0;
+}
+
+.package-item > .directory-row:not(:disabled):hover {
+	background: transparent;
+}
+
+.package-item > .directory-row:focus-visible {
+	outline-offset: -2px;
+}
+
+.package-item[data-off] > .directory-row {
+	opacity: 0.55;
+}
+
+.package-item .settings-tile {
+	grid-area: mark;
+}
+
+.package-item .directory-copy {
+	gap: 1px;
+}
+
+.package-title {
+	display: flex;
+	align-items: baseline;
+	gap: 0 8px;
+	min-width: 0;
+}
+
+.management-page .package-title strong {
+	overflow: hidden;
+	font-size: var(--text-l);
+	font-weight: 600;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.package-title .package-type {
+	flex: none;
+	color: var(--muted);
+	font-size: var(--text-s);
+	font-weight: 400;
+}
+
+.package-item .directory-caption {
+	overflow: hidden;
+	font-weight: 400;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.package-item .directory-caption[data-problem] {
+	color: var(--warn);
+}
+
+.package-none {
+	margin: 0;
+	padding: 16px 18px;
+	color: var(--muted);
+	font-size: var(--text-m);
+}
+
+#extension-none {
+	margin-top: 20px;
+}
+
+/* 标题右侧的列表搜索，与侧栏的设置搜索同一外观。 */
+.settings-search.package-search {
+	flex: 0 1 auto;
+	width: 220px;
+	margin: 0;
+}
+
+/* 启停后的「已保存…」排在筛选右侧，不把列表往下推；出错的说明可能很长，仍单独占行。 */
+@container (min-width: 620px) {
+	#extension-scroll {
+		position: relative;
+	}
+
+	#extension-scroll:has(> #extension-catalog:not([hidden])) > #extension-status[data-tone="neutral"] {
+		position: absolute;
+		inset-block-start: 0;
+		inset-inline-end: 0;
+		max-width: 48%;
+		overflow: hidden;
+		line-height: var(--control-m);
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+}
+
+.package-search input::-webkit-search-cancel-button {
+	display: none;
+}
+
+/* 「插件」页：外部插件一张卡片，内置功能一格一个开关。展开的配置占满整行，紧跟在所属的卡片后面。 */
+.plugin-cards {
+	display: grid;
+	grid-auto-flow: dense;
+	grid-template-columns: repeat(auto-fill, minmax(min(280px, 100%), 1fr));
+	gap: 12px;
+}
+
+.plugin-card {
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+	padding: 15px 16px 12px;
+}
+
+.plugin-card-head {
+	display: flex;
+	align-items: center;
+	gap: 12px;
+}
+
+.plugin-card-head > div {
+	flex: 1;
+	display: grid;
+	min-width: 0;
+}
+
+.plugin-card .settings-row-name {
+	overflow-wrap: anywhere;
+	font-size: var(--text-l);
+	font-weight: 600;
+}
+
+.plugin-card .settings-row-name small {
+	margin-inline-start: 2px;
+	color: var(--muted);
+	font-size: var(--text-s);
+	font-weight: 400;
+	font-variant-numeric: tabular-nums;
+}
+
+.plugin-card[data-off] :is(.settings-tile, .settings-row-name, .plugin-card-note) {
+	opacity: 0.6;
+}
+
+.plugin-card-note {
+	display: -webkit-box;
+	margin: 0;
+	overflow: hidden;
+	color: var(--muted);
+	font-size: var(--text-m);
+	-webkit-box-orient: vertical;
+	-webkit-line-clamp: 2;
+}
+
+.plugin-card-foot {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	flex-wrap: wrap;
+	gap: 6px;
+	margin-top: auto;
+}
+
+.plugin-card-actions {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 5px;
+	margin-inline: auto -8px;
+}
+
+.plugin-card-actions .button {
+	min-height: var(--control-s);
+	padding: 0 8px;
+	color: var(--muted);
+	font-size: var(--text-s);
+}
+
+.plugin-notice,
+.plugin-config {
+	grid-column: 1 / -1;
+}
+
+.plugin-notice.settings-row {
+	padding: 13px 18px;
+	border: 1px solid var(--line);
+}
+
+.plugin-config {
+	padding: 4px 18px;
+}
+
+/* 一格一个内置功能；格线是每格右侧与下方 1 像素的投影，最外侧的被面板裁掉。 */
+.plugin-switches {
+	display: grid;
+	grid-template-columns: repeat(auto-fill, minmax(min(200px, 100%), 1fr));
+	overflow: hidden;
+}
+
+.plugin-switch {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	min-height: 50px;
+	padding: 8px 16px;
+	box-shadow: 1px 1px 0 var(--line);
+}
+
+.plugin-switch > .icon {
+	flex: none;
+	width: 16px;
+	height: 16px;
+	color: var(--muted);
+}
+
+.plugin-switch > div {
+	flex: 1;
+	display: grid;
+	min-width: 0;
+}
+
+.plugin-switch .settings-row-name {
+	font-weight: 500;
+}
+
+.plugin-always {
+	margin: 10px 2px 0;
+	color: var(--muted);
+	font-size: var(--text-s);
+}

@@ -8,7 +8,7 @@
 window.flowerPlugins = (() => {
 	const storageKey = "flower.desktop.plugins.v1";
 	// 插件接口版本，与主进程 plugin-manifest.mjs 的 pluginApiVersion 一致。
-	const apiVersion = "1.3";
+	const apiVersion = "1.4";
 	const pluginId = /^[a-z0-9][a-z0-9-]{0,63}$/;
 	const loadLimit = 5000;
 	const definitions = new Map();
@@ -279,10 +279,21 @@ window.flowerPlugins = (() => {
 
 	/**
 	 * 登记一个外部插件（用户安装、开发中的插件或随安装包提供的扩展）。停用中的不加载、不执行任何代码；随安装包提供的不能停用。
-	 * @param {{id: string, name: string, version: string, dev?: boolean, bundled?: boolean, enabled?: boolean, load: () => Promise<(ctx: object) => unknown>}} spec load 加载入口模块并返回 apply(ctx)；enabled 为主进程记录的启停
+	 * @param {{id: string, name: string, version: string, dev?: boolean, bundled?: boolean, enabled?: boolean, description?: string, kinds?: string[], load: () => Promise<(ctx: object) => unknown>}} spec
+	 *   load 加载入口模块并返回 apply(ctx)；enabled 为主进程记录的启停；description 与 kinds（提供什么）只给「插件」页显示
 	 * @returns {Promise<{enabled: boolean, error?: string}>} 是否已激活；激活失败时带原因
 	 */
-	async function external({ id, name, version, dev = false, bundled = false, enabled = true, load }) {
+	async function external({
+		id,
+		name,
+		version,
+		dev = false,
+		bundled = false,
+		enabled = true,
+		description = "",
+		kinds = [],
+		load,
+	}) {
 		if (!core) throw new Error("外部插件须在内核激活后登记");
 		if (typeof id !== "string" || !pluginId.test(id)) throw new Error("插件 id 只能用小写字母、数字与连字符");
 		if (definitions.has(id)) throw new Error(`插件「${id}」已定义`);
@@ -293,7 +304,13 @@ window.flowerPlugins = (() => {
 			// 随安装包提供的扩展由企业管理员决定装哪些，员工不能停用（按基础插件处理，停用名单里的记录忽略）。
 			basic: Boolean(bundled),
 			order: 10000,
-			external: Object.freeze({ version: String(version), dev: Boolean(dev), ...(bundled && { bundled: true }) }),
+			external: Object.freeze({
+				version: String(version),
+				dev: Boolean(dev),
+				...(bundled && { bundled: true }),
+				description: String(description),
+				kinds: Object.freeze([...kinds]),
+			}),
 			load,
 		});
 		definitions.set(id, plugin);
@@ -440,7 +457,7 @@ window.flowerPlugins = (() => {
 
 	/**
 	 * 列出已定义的插件与状态。
-	 * @returns {{id: string, name: string, basic: boolean, enabled: boolean, locked?: boolean, error?: string, external?: {version: string, dev: boolean}, loading?: boolean}[]} 按 order 排列，外部插件在后；locked 为企业策略强制停用
+	 * @returns {{id: string, name: string, basic: boolean, enabled: boolean, locked?: boolean, error?: string, external?: {version: string, dev: boolean, bundled?: true, description: string, kinds: string[]}, loading?: boolean}[]} 按 order 排列，外部插件在后；locked 为企业策略强制停用
 	 */
 	function list() {
 		return (

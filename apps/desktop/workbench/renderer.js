@@ -1234,16 +1234,17 @@ function compactView() {
 	};
 }
 
-/** 同步详情卡的「压缩上下文」。@returns {void} */
+/** 同步详情卡的「压缩」。@returns {void} */
 function syncCompact() {
 	const button = by("context-compact");
 	const { compacting, disabled, title } = compactView();
-	const text = compacting ? "正在压缩… 取消" : "压缩上下文";
+	const text = compacting ? "取消压缩" : "压缩";
 	// 每次重绘都会走到这里，值没变时不写。
 	if (button.textContent !== text) button.textContent = text;
 	button.toggleAttribute("data-compacting", compacting);
 	button.disabled = disabled;
 	if (button.title !== title) button.title = title;
+	showContextHint(compacting);
 }
 
 function matchingSessions(query, hits) {
@@ -2001,6 +2002,33 @@ const placeContextDetail = () => {
 };
 contextMeter.addEventListener("pointerenter", placeContextDetail);
 contextMeter.addEventListener("focusin", placeContextDetail);
+
+/**
+ * 详情卡右上角的一句状态与底部说明：按离自动压缩的触发线还有多远来说，关闭自动压缩时提醒手动压缩。
+ * @param {number} ratio 已用占窗口的比例
+ * @param {number | undefined} line 自动压缩触发线占窗口的比例，关闭自动压缩时没有
+ * @returns {{state: string, tone: "good" | "warn" | "danger", hint: string}} 状态、语气与说明
+ */
+function contextAdvice(ratio, line) {
+	if (line !== undefined && ratio >= line)
+		return { state: "即将自动压缩", tone: "warn", hint: "下次发送时先把前面的对话归纳成摘要，再继续" };
+	if (line !== undefined && ratio >= line - 0.1)
+		return { state: "快到自动压缩了", tone: "warn", hint: "再聊几轮会自动压缩，想换话题可以现在压缩" };
+	if (line !== undefined)
+		return { state: ratio < 0.4 ? "很宽裕" : "还宽裕", tone: "good", hint: "现在不用压缩，快满时会自动处理" };
+	if (ratio >= 0.9) return { state: "快满了", tone: "danger", hint: "自动压缩已关闭，请现在压缩一次再继续" };
+	if (ratio >= 0.7) return { state: "用了大半", tone: "warn", hint: "自动压缩已关闭，可以先压缩一次" };
+	return { state: ratio < 0.4 ? "很宽裕" : "还宽裕", tone: "good", hint: "自动压缩已关闭，快满时请手动压缩" };
+}
+
+let contextHint = "";
+/** 详情卡底部的说明，压缩进行中改写成进度。@param {boolean} compacting 是否正在压缩 @returns {void} */
+function showContextHint(compacting) {
+	const text = compacting ? "正在把前面的对话归纳成摘要…" : contextHint;
+	if (by("context-hint").textContent !== text) by("context-hint").textContent = text;
+}
+
+/** 刷新输入框里的上下文圆环与详情卡。@param {object} [usage] 占用估算，没有时只显示上限 @returns {void} */
 function showContextUsage(usage) {
 	const meter = by("context-meter");
 	const configured = state?.modelSettings?.context;
@@ -2017,28 +2045,66 @@ function showContextUsage(usage) {
 	by("context-ring-value").style.strokeDasharray = `${percent} 100`;
 	by("context-bar-value").style.width = `${percent}%`;
 	by("context-percent").textContent = shortPercent;
-	by("context-amount").textContent = usage
-		? `${compactTokens(usage.tokens)} / ${compactTokens(limit)} · ${Number(percent.toFixed(1))}%`
-		: `上限 ${compactTokens(limit)}`;
+	by("context-amount").textContent = compactTokens(usage ? usage.tokens : limit);
+	by("context-limit").textContent = usage
+		? `/ ${compactTokens(limit)} tokens · ${percent > 0 && percent < 1 ? "不到 1%" : `约 ${Number(percent.toFixed(1))}%`}`
+		: "tokens 可用";
+	// 触发线用运行时算出的实际值：大输出模型的输入预算会比设置的比例更早触发。
+	const line = usage?.compactAt === undefined ? undefined : usage.compactAt / limit;
+	const advice = usage ? contextAdvice(ratio, line) : { state: "", tone: "good", hint: "发出下一条消息后更新占用" };
+	by("context-state").textContent = advice.state;
+	by("context-state").dataset.tone = advice.tone;
+	contextHint = advice.hint;
+	showContextHint(Boolean(state?.compacting));
+	const mark = line === undefined ? 0 : Math.round(line * 100);
+	by("context-detail").style.setProperty("--context-line", `${mark}%`);
+	by("context-bar").toggleAttribute("data-line", mark > 0);
+	by("context-line").textContent = `${mark}% 自动压缩`;
+	by("context-line").hidden = !mark;
 	// 窗口来源对使用者没有意义，只在未识别型号使用兜底窗口时提示上限可能不准。
-	by("context-source").textContent = [
-		usage ? "估算值" : "占用待估算",
-		configured.source === "fallback" ? "未识别型号，上限为兜底值" : "",
-	]
-		.filter(Boolean)
-		.join(" · ");
+	const fallback = configured.source === "fallback";
+	by("context-source").textContent = fallback ? "没认出这个模型，上限按保守值估算。" : "";
+	by("context-source").hidden = !fallback;
 	// 本会话实际附加的口径：个人全局指令、工作区 FLOWER.md 与记忆（个人资料与偏好）。
 	const applied = usage?.instructions;
 	const memory = usage?.memory;
-	const notes = [
-		applied?.personal ? "已应用全局指令" : "",
-		applied?.workspace ? `已读取 FLOWER.md${applied.workspace.truncated ? "（只读取前 8000 字）" : ""}` : "",
-		memory
-			? `已带入记忆（${[memory.profile ? "个人资料" : "", memory.preferences ? `${memory.preferences} 条偏好` : ""].filter(Boolean).join("、")}）`
-			: "",
+	const items = [
+		applied?.personal && { id: "instructions", name: "全局指令", detail: "" },
+		applied?.workspace && {
+			id: "workspace",
+			name: "FLOWER.md",
+			detail: applied.workspace.truncated ? "只读取前 8000 字" : "工作区约定",
+		},
+		memory && {
+			id: "memory",
+			name: "记忆",
+			detail: [memory.profile ? "个人资料" : "", memory.preferences ? `${memory.preferences} 条偏好` : ""]
+				.filter(Boolean)
+				.join("、"),
+		},
 	].filter(Boolean);
-	by("context-instructions").textContent = notes.join(" · ");
-	by("context-instructions").hidden = !notes.length;
+	by("context-instructions").replaceChildren(
+		...items.map(({ name, detail }) => {
+			const item = flowerUI.element("li");
+			item.append(flowerUI.icon("check"), flowerUI.element("strong", "", name));
+			if (detail) item.append(flowerUI.element("span", "", detail));
+			return item;
+		}),
+	);
+	by("context-instructions").hidden = !items.length;
+	// 插件可替换详情卡的内容（views.js 的 context），底部的说明与压缩按钮始终由这里提供。
+	window.flowerViews.refresh("context", {
+		tokens: usage?.tokens ?? null,
+		limit,
+		percent,
+		level: meter.dataset.level,
+		state: advice.state,
+		tone: advice.tone,
+		hint: advice.hint,
+		compactPercent: mark || null,
+		fallback,
+		items,
+	});
 	by("context-usage").setAttribute(
 		"aria-label",
 		usage
@@ -3861,6 +3927,8 @@ async function saveCompaction() {
 		await ui.saveCompaction(auto, Number(by("compaction-threshold").value));
 		flowerUI.feedback(by("compaction-status"), "已保存，从下一轮起生效。");
 		markCompaction();
+		// 上下文详情卡标着触发位置，随设置一起变。
+		void refreshContextUsage();
 	} catch (error) {
 		// 保存失败时 Main 保留原值：控件与「已自定义」按最新状态回到实际生效的值，再显示原因。
 		fillCompaction(state?.compaction);

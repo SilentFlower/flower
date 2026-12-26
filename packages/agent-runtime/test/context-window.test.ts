@@ -443,6 +443,24 @@ describe("共享运行时长会话", () => {
 		expect(await firstSummaryTurn({ auto: true, threshold: 0.9 })).toBe(fallback);
 	});
 
+	it("占用估算带自动压缩的实际触发线：比例与输入预算取小，关闭时没有", async () => {
+		async function line(compaction?: CompactionPolicy) {
+			const host = fixture(
+				memory(),
+				() => response([{ type: "text", text: "好。" }]),
+				[],
+				compaction ? { compaction } : {},
+			);
+			await host.submit("你好");
+			return (await host.client.getContextUsage(session))?.compactAt;
+		}
+		// 2048 的窗口留出输出与余量后，输入预算是 1476。
+		expect(await line()).toBe(1476);
+		expect(await line({ threshold: 0.5 })).toBe(1024);
+		expect(await line({ threshold: 0.9 })).toBe(1476);
+		expect(await line({ auto: false, threshold: 0.5 })).toBeUndefined();
+	});
+
 	it("阈值触发但找不到切点时照常发送本来放得下的请求", async () => {
 		let calls = 0;
 		let summaries = 0;

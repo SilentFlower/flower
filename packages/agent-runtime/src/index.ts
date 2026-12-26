@@ -622,6 +622,7 @@ class SessionRunner {
 					snapshot.contextCheckpoint,
 					grant.systemPrompt,
 					grant.tools,
+					grant.compaction,
 				);
 			}, false),
 		);

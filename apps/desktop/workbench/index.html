@@ -26,6 +26,7 @@
 	<link rel="stylesheet" href="./ui/conversation-actions.css">
 	<link rel="stylesheet" href="./ui/ask-user.css">
 	<link rel="stylesheet" href="./ui/management.css">
+	<link rel="stylesheet" href="./ui/settings-panels.css">
 	<link rel="stylesheet" href="./ui/tool-settings.css">
 	<link rel="stylesheet" href="./ui/usage.css">
 	<link rel="stylesheet" href="./ui/notify-settings.css">
@@ -138,7 +139,7 @@
 		<symbol id="icon-code" viewBox="0 0 24 24"><path d="m8 7-5 5 5 5m8-10 5 5-5 5m-3-14-2 18"/></symbol>
 		<symbol id="icon-terminal" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m7 9 3 3-3 3m6 0h4"/></symbol>
 		<symbol id="icon-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><ellipse cx="12" cy="12" rx="3.4" ry="8"/><path d="M4 12h16"/></symbol>
-		<symbol id="icon-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 7.5V12l3.5 2"/></symbol>
+		<symbol id="icon-globe-off" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M4 12h10M12 4c1.9 2.1 2.9 4.6 3.2 7M8.7 9.6c-.3 3.7.8 7.3 3.3 10.4M4.5 4.5l15 15"/></symbol><symbol id="icon-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 7.5V12l3.5 2"/></symbol>
 		<symbol id="icon-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
 		<symbol id="icon-folder" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z"/></symbol>
 		<symbol id="icon-up" viewBox="0 0 24 24"><path d="M12 19V5m-6 6 6-6 6 6"/></symbol>
@@ -410,13 +411,20 @@
 							</div>
 							<div class="composer-end">
 								<div class="context-meter" id="context-meter" hidden>
-									<button class="button context-ring" id="context-usage" data-part="composer-button" data-id="context" type="button" aria-describedby="context-amount context-source"><svg viewBox="0 0 20 20" aria-hidden="true"><circle class="context-ring-track" cx="10" cy="10" r="7.5"/><circle class="context-ring-value" id="context-ring-value" cx="10" cy="10" r="7.5" pathLength="100"/></svg><span id="context-percent"></span></button>
-									<div class="context-detail" id="context-detail" role="group" aria-label="上下文详情">
-										<div class="context-detail-head"><span>上下文</span><strong id="context-amount"></strong></div>
-										<div class="context-bar" aria-hidden="true"><span id="context-bar-value"></span></div>
-										<p id="context-source"></p>
-										<p id="context-instructions" hidden></p>
-										<button class="button quiet context-compact" id="context-compact" type="button">压缩上下文</button>
+									<button class="button context-ring" id="context-usage" data-part="composer-button" data-id="context" type="button" aria-describedby="context-state context-hint"><svg viewBox="0 0 20 20" aria-hidden="true"><circle class="context-ring-track" cx="10" cy="10" r="7.5"/><circle class="context-ring-value" id="context-ring-value" cx="10" cy="10" r="7.5" pathLength="100"/></svg><span id="context-percent"></span></button>
+									<div class="context-detail" id="context-detail" data-region="context" role="group" aria-label="上下文详情">
+										<div class="context-body" id="context-body">
+											<div class="context-head"><span>上下文</span><strong id="context-state"></strong></div>
+											<p class="context-amount" data-part="context-amount"><strong id="context-amount"></strong><span id="context-limit"></span></p>
+											<div class="context-bar" id="context-bar" data-part="context-bar" aria-hidden="true"><span id="context-bar-value"></span></div>
+											<p class="context-line" id="context-line" hidden></p>
+											<p class="context-source" id="context-source" hidden></p>
+											<ul class="context-items" id="context-instructions" data-part="context-items" aria-label="已带入" hidden></ul>
+										</div>
+										<div class="context-foot" data-part="context-foot">
+											<p id="context-hint"></p>
+											<button class="button secondary context-compact" id="context-compact" type="button">压缩</button>
+										</div>
 									</div>
 								</div>
 								<button class="button model-choice" id="model-picker-open" data-part="composer-button" data-id="model" type="button" popovertarget="model-picker" aria-haspopup="dialog" aria-label="选择模型" disabled><span id="composer-model-icon" hidden></span><span id="model">选择模型</span><span id="composer-effort" hidden></span><svg class="icon" aria-hidden="true"><use href="#icon-chevron"/></svg></button>
@@ -801,48 +809,61 @@
 						</section>
 						<section class="management-pane" id="web-settings" hidden aria-labelledby="web-title">
 							<header class="management-heading">
-								<div><h2 id="web-title" tabindex="-1">联网</h2><p>联网方式在这里或输入框「联网」中切换，缺省用对话模型自带的搜索，不会自动换用其他方式。服务商是否自带搜索在「模型与服务商」中开关。</p></div>
+								<div><h2 id="web-title" tabindex="-1">联网</h2><p>让 <span data-brand-name>Flower</span> 查到最新的信息。这里和输入框的「联网」是同一个设置，从下一轮起生效。</p></div>
 							</header>
 							<div class="settings-scroll">
-								<section class="web-search-form" aria-labelledby="web-mode-heading">
+								<section class="settings-group" data-part="settings-group" aria-labelledby="web-mode-heading">
 									<div class="settings-group-head"><h3 id="web-mode-heading">联网方式</h3></div>
-									<div class="settings-segmented" id="web-mode" role="radiogroup" aria-labelledby="web-mode-heading">
-										<label><input type="radio" name="web-mode" value="native"><span>模型自带搜索</span></label>
-										<label><input type="radio" name="web-mode" value="service"><span>搜索服务</span></label>
-										<label><input type="radio" name="web-mode" value="off"><span>关闭</span></label>
+									<div class="settings-choices" id="web-mode" role="radiogroup" aria-labelledby="web-mode-heading">
+										<label class="settings-panel settings-choice" data-part="settings-choice"><input type="radio" name="web-mode" value="native"><span class="settings-tile"><svg class="icon" aria-hidden="true"><use href="#icon-sparkle"/></svg></span><strong>模型自带搜索</strong><span class="settings-choice-hint">对话模型的服务商去搜，不用另外设置</span></label>
+										<label class="settings-panel settings-choice" data-part="settings-choice"><input type="radio" name="web-mode" value="service"><span class="settings-tile"><svg class="icon" aria-hidden="true"><use href="#icon-search"/></svg></span><strong>搜索服务</strong><span class="settings-choice-hint">用指定的搜索引擎，结果带来源链接</span></label>
+										<label class="settings-panel settings-choice" data-part="settings-choice"><input type="radio" name="web-mode" value="off"><span class="settings-tile"><svg class="icon" aria-hidden="true"><use href="#icon-globe-off"/></svg></span><strong>不联网搜索</strong><span class="settings-choice-hint">只用已有的资料回答，仍可以打开网页</span></label>
 									</div>
-									<p class="web-note" id="web-mode-note"></p>
 									<p class="feedback" id="web-mode-feedback" role="status"></p>
 								</section>
-								<form class="web-search-form" id="web-search-form" aria-labelledby="web-search-title">
-									<div class="settings-group-head"><h3 id="web-search-title">搜索服务</h3></div>
-									<p class="web-note" id="web-search-inactive" hidden>当前联网方式不是「搜索服务」，这里的设置暂不生效。</p>
-									<label class="settings-field" for="web-search-provider">搜索服务<select id="web-search-provider"></select></label>
-									<p class="web-note" id="web-search-note"></p>
-									<div class="web-search-model" id="web-search-model-line" hidden>
-										<label class="settings-field" for="web-search-service">服务商<select id="web-search-service"></select></label>
-										<label class="settings-field" for="web-search-model">模型<select id="web-search-model"></select></label>
+								<section class="settings-group" data-part="settings-group" id="web-native" aria-labelledby="web-native-title" hidden>
+									<div class="settings-panel web-native" data-part="settings-panel">
+										<span class="settings-tile" id="web-native-mark"><svg class="icon" aria-hidden="true"><use href="#icon-check"/></svg></span>
+										<div><strong id="web-native-title"></strong><p class="web-note" id="web-native-note" role="status"></p></div>
+										<button type="button" class="button secondary" id="web-native-test">试搜一次</button>
 									</div>
-									<div class="automation-line" id="web-search-key-line">
-										<label class="settings-field" for="web-search-key"><span id="web-search-key-label">API Key</span><input id="web-search-key" type="password" autocomplete="off" spellcheck="false" maxlength="512"></label>
-										<button type="button" id="web-search-key-show" class="button secondary" aria-pressed="false">显示</button>
+								</section>
+								<form class="settings-group" data-part="settings-group" id="web-search-form" aria-labelledby="web-search-title" hidden>
+									<div class="settings-group-head"><h3 id="web-search-title">用哪个搜索服务</h3></div>
+									<div id="web-search-provider" role="radiogroup" aria-labelledby="web-search-title">
+										<div class="settings-choices" id="web-provider-main"></div>
+										<details class="web-more" id="web-provider-more"><summary><span id="web-provider-count"></span><svg class="icon" aria-hidden="true"><use href="#icon-chevron"/></svg></summary><div class="settings-panel web-provider-rows" id="web-provider-rest" data-part="settings-panel"></div></details>
 									</div>
-									<div class="automation-actions web-search-actions">
-										<button type="button" class="button secondary" id="web-search-clear" hidden>清除 Key</button>
-										<button type="button" class="button secondary" id="web-search-site">打开官网</button>
-										<button type="button" class="button secondary" id="web-search-test">测试</button>
-										<button type="submit" class="button primary" id="web-search-save">保存</button>
+									<div class="settings-panel web-setup" id="web-search-setup" data-part="settings-panel">
+										<div class="web-search-model" id="web-search-model-line" hidden>
+											<label class="settings-field" for="web-search-service">服务商<select id="web-search-service"></select></label>
+											<label class="settings-field" for="web-search-model">模型<select id="web-search-model"></select></label>
+										</div>
+										<div class="web-key" id="web-search-key-line">
+											<div class="web-key-head"><label for="web-search-key" id="web-search-key-label">API Key</label><button type="button" class="button quiet settings-head-link" id="web-search-site">打开官网</button></div>
+											<div class="settings-field web-key-field"><input id="web-search-key" type="password" autocomplete="off" spellcheck="false" maxlength="512" aria-describedby="web-search-note"><button type="button" id="web-search-key-show" class="button quiet" aria-pressed="false">显示</button></div>
+										</div>
+										<p class="web-note" id="web-search-note"></p>
+										<div class="web-setup-foot">
+											<p class="feedback" id="web-search-status" role="status"></p>
+											<button type="button" class="button quiet" id="web-search-clear" hidden>清除 Key</button>
+											<button type="button" class="button secondary" id="web-search-test">测试</button>
+											<button type="submit" class="button primary" id="web-search-save">保存</button>
+										</div>
 									</div>
-									<p class="feedback" id="web-search-status" role="status"></p>
 								</form>
 								<section class="settings-group" data-part="settings-group" aria-labelledby="web-read-title">
-									<div class="settings-group-head"><h3 id="web-read-title">读取网页</h3></div>
-									<p class="web-note">每个网站第一次读取时询问（「完全访问」除外），已允许或拒绝的网站在「权限规则」中管理。网页经本机网络与代理设置获取，带着下面内置浏览器的登录状态：在右栏登录过的网站，读到的是登录后的页面。</p>
-								</section>
-								<section class="settings-group" data-part="settings-group" aria-labelledby="web-browser-title">
-									<div class="settings-group-head"><h3 id="web-browser-title">内置浏览器</h3></div>
-									<p class="web-note">右栏浏览器的登录与浏览数据保存在本机，所有会话共用。Agent 用它打开网站时按网站询问；点击和输入属于「网页操作」，「自动编辑」下不再询问。需要登录的网页由 Agent 请你在右栏自己登录。</p>
-									<div class="automation-actions"><button type="button" class="button secondary" id="web-browser-clear">清除浏览数据</button></div>
+									<div class="settings-group-head"><h3 id="web-read-title">打开网页</h3></div>
+									<div class="settings-rows settings-panel">
+										<div class="settings-row" data-part="settings-row">
+											<div class="settings-row-label"><span class="settings-row-name">打开新网站前</span><span class="settings-row-hint">「自动编辑」下先由 AI 审核，拿不准再问你；「完全访问」不问。始终允许和拒绝的网站在权限规则里管理。</span></div>
+											<div class="settings-row-control"><button type="button" class="button secondary" id="web-rules">管理规则</button></div>
+										</div>
+										<div class="settings-row" data-part="settings-row">
+											<div class="settings-row-label"><span class="settings-row-name">内置浏览器的登录</span><span class="settings-row-hint">登录和浏览数据只存在本机，所有会话共用，读网页时会带上。需要登录的网站，请在右栏浏览器里自己登录。</span></div>
+											<div class="settings-row-control"><button type="button" class="button secondary" id="web-browser-clear">清除浏览数据</button></div>
+										</div>
+									</div>
 									<p class="feedback" id="web-browser-status" role="status"></p>
 								</section>
 							</div>
@@ -911,32 +932,37 @@
 							</section>
 						</section>
 						<section class="management-pane usage-page" id="usage-settings" hidden aria-labelledby="usage-title">
-							<header class="management-heading"><div><h2 id="usage-title" tabindex="-1">用量</h2><p id="usage-since">每次调用模型的 tokens 与费用。</p></div></header>
+							<header class="management-heading">
+								<div><h2 id="usage-title" tabindex="-1">用量</h2><p id="usage-since">每次调用模型的 tokens 与费用。</p></div>
+								<div class="settings-segmented usage-range" id="usage-range" role="radiogroup" aria-label="时间段">
+									<label><input type="radio" name="usage-range" value="today"><span>今天</span></label>
+									<label><input type="radio" name="usage-range" value="7d" checked><span>近 7 天</span></label>
+									<label><input type="radio" name="usage-range" value="30d"><span>近 30 天</span></label>
+									<label><input type="radio" name="usage-range" value="all"><span>全部</span></label>
+								</div>
+							</header>
 							<p class="feedback" id="usage-status" role="status"></p>
-							<div class="settings-segmented usage-range" id="usage-range" role="radiogroup" aria-label="时间段">
-								<label><input type="radio" name="usage-range" value="today"><span>今天</span></label>
-								<label><input type="radio" name="usage-range" value="7d" checked><span>近 7 天</span></label>
-								<label><input type="radio" name="usage-range" value="30d"><span>近 30 天</span></label>
-								<label><input type="radio" name="usage-range" value="all"><span>全部</span></label>
-							</div>
 							<div class="usage-content" id="usage-content">
-								<dl class="usage-totals" id="usage-totals" aria-label="合计"></dl>
+								<dl class="settings-panel usage-totals" id="usage-totals" data-part="settings-panel" aria-label="合计"></dl>
+								<div class="settings-extra" id="usage-extra"></div>
 								<section class="settings-group" data-part="settings-group" id="usage-chart-group" aria-labelledby="usage-chart-title">
-									<div class="settings-group-head"><h3 id="usage-chart-title">每日 tokens</h3></div>
-									<div class="usage-chart" id="usage-chart" role="img"></div>
+									<div class="settings-group-head"><h3 id="usage-chart-title">每天的 tokens</h3></div>
+									<div class="settings-panel usage-chart" id="usage-chart" data-part="settings-panel" role="group" aria-labelledby="usage-chart-title" aria-describedby="usage-chart-summary"></div>
+									<p class="sr-only" id="usage-chart-summary"></p>
 								</section>
 								<section class="settings-group" data-part="settings-group" aria-labelledby="usage-models-title">
-									<div class="settings-group-head"><h3 id="usage-models-title">按模型</h3></div>
-									<div class="usage-table-scroll" id="usage-table-scroll">
+									<div class="settings-group-head"><h3 id="usage-models-title">用在哪些模型</h3><button type="button" class="button quiet settings-head-link" id="usage-view" aria-pressed="false">看明细表</button></div>
+									<ul class="settings-panel usage-shares" id="usage-shares" data-part="settings-panel"></ul>
+									<div class="settings-panel usage-table-scroll" id="usage-table-scroll" data-part="settings-panel" hidden>
 										<table class="usage-table">
-											<thead><tr><th scope="col">模型</th><th scope="col">调用</th><th scope="col">输入</th><th scope="col">输出</th><th scope="col">缓存命中</th><th scope="col">费用</th></tr></thead>
+											<thead><tr><th scope="col">模型</th><th scope="col">调用</th><th scope="col">输入</th><th scope="col">缓存命中</th><th scope="col">输出</th><th scope="col">费用</th></tr></thead>
 											<tbody id="usage-models"></tbody>
 										</table>
 									</div>
 								</section>
 							</div>
-							<div class="usage-empty" id="usage-empty" hidden></div>
-							<p class="usage-note">费用按模型单价计算，自动识别的是公开标价，不含折扣；没有单价的模型只统计 tokens。</p>
+							<div class="settings-panel usage-empty" id="usage-empty" data-part="settings-panel" hidden></div>
+							<p class="usage-note" id="usage-note"></p>
 						</section>
 						<section class="management-pane" id="diagnostics-settings" hidden aria-labelledby="diagnostics-title">
 							<header class="management-heading"><div><h2 id="diagnostics-title" tabindex="-1">诊断</h2><p>排查连接与运行问题时使用。</p></div></header>
@@ -1082,10 +1108,11 @@
 					<header class="management-heading">
 						<div>
 							<h2 id="extension-heading" tabindex="-1">技能与扩展</h2>
-							<p id="extension-intro">个人技能在所有工作区可用，工作区 .claude/skills、.claude/agents 里的技能与子代理自动生效；JSON 扩展按工作区安装。</p>
+							<p id="extension-intro">技能教 <span data-brand-name>Flower</span> 怎么做一件事，子代理帮它分头干活。</p>
 							<p id="extension-description" hidden></p>
 						</div>
 						<div class="management-actions" id="extension-toolbar">
+							<label class="settings-search package-search"><svg class="icon" aria-hidden="true"><use href="#icon-search"/></svg><input id="extension-search" type="search" autocomplete="off" spellcheck="false" placeholder="搜索名称或用途" aria-label="搜索技能与扩展"></label>
 							<div class="split-button" role="group" aria-label="导入">
 								<button type="button" id="extension-install" class="button primary"><svg class="icon" aria-hidden="true"><use href="#icon-plus"/></svg>导入</button>
 								<button type="button" id="extension-import-more" class="button primary split-more" aria-label="更多导入方式" title="更多导入方式" aria-haspopup="menu"><svg class="icon" aria-hidden="true"><use href="#icon-chevron"/></svg></button>
@@ -1093,21 +1120,39 @@
 						</div>
 						<div class="management-actions" id="extension-detail-actions" hidden></div>
 					</header>
-					<button type="button" id="extension-workspace" class="button extension-workspace" aria-haspopup="menu"><svg class="icon" aria-hidden="true"><use href="#icon-folder"/></svg><span id="extension-workspace-label"></span><svg class="icon" aria-hidden="true"><use href="#icon-chevron"/></svg></button>
 					<div class="tier3-scroll automation-scroll" id="extension-scroll">
 						<p id="extension-status" class="feedback" role="status"></p>
 						<div id="extension-catalog">
-							<div id="extension-filters" class="text-tabs" role="group" aria-label="按类型筛选">
+							<div id="extension-filters" class="settings-tabs" data-part="settings-tabs" role="group" aria-label="按类型筛选">
 								<button type="button" class="button" data-package-filter="all" aria-pressed="true">全部<small></small></button>
 								<button type="button" class="button" data-package-filter="skill" aria-pressed="false">技能<small></small></button>
-								<button type="button" class="button" data-package-filter="extension" aria-pressed="false">扩展<small></small></button>
 								<button type="button" class="button" data-package-filter="agent" aria-pressed="false">子代理<small></small></button>
+								<button type="button" class="button" data-package-filter="extension" aria-pressed="false">扩展<small></small></button>
 							</div>
-							<p id="extension-scope-note" class="skill-note" hidden>选择工作区后可看到工作区技能与扩展。</p>
-							<div id="extension-list" class="automation-list management-surface" aria-label="已安装的技能与扩展"></div>
+							<div id="extension-list" role="group" aria-label="已安装的技能与扩展">
+								<section class="package-group" data-package-group="workspace" aria-labelledby="package-group-workspace" hidden>
+									<div class="settings-group-head"><h3 id="package-group-workspace">当前工作区</h3><button type="button" id="extension-workspace" class="button extension-workspace" aria-haspopup="menu"><svg class="icon" aria-hidden="true"><use href="#icon-folder"/></svg><span id="extension-workspace-label"></span><svg class="icon" aria-hidden="true"><use href="#icon-chevron"/></svg></button></div>
+									<ul class="settings-panel package-rows" data-part="settings-panel"></ul>
+									<p id="extension-scope-note" class="settings-panel package-none" data-part="settings-panel" hidden>选择工作区后可看到工作区技能与扩展。</p>
+									<p id="extension-workspace-none" class="settings-panel package-none" data-part="settings-panel" hidden></p>
+								</section>
+								<section class="package-group" data-package-group="personal" aria-labelledby="package-group-personal" hidden>
+									<div class="settings-group-head"><h3 id="package-group-personal">个人</h3><small>所有工作区可用</small></div>
+									<ul class="settings-panel package-rows" data-part="settings-panel"></ul>
+								</section>
+								<section class="package-group" data-package-group="plugin" aria-labelledby="package-group-plugin" hidden>
+									<div class="settings-group-head"><h3 id="package-group-plugin">插件提供</h3><small>随插件启用和停用</small></div>
+									<ul class="settings-panel package-rows" data-part="settings-panel"></ul>
+								</section>
+								<section class="package-group" data-package-group="builtin" aria-labelledby="package-group-builtin" hidden>
+									<div class="settings-group-head"><h3 id="package-group-builtin">内置</h3><small>随应用提供</small></div>
+									<ul class="settings-panel package-rows" data-part="settings-panel"></ul>
+								</section>
+								<div id="extension-none" class="settings-panel" data-part="settings-panel" hidden></div>
+							</div>
 							<section id="agent-runtime" class="settings-group agent-runtime" data-part="settings-group" hidden aria-labelledby="agent-runtime-title">
 								<div class="settings-group-head"><h3 id="agent-runtime-title">运行策略</h3></div>
-								<div class="settings-rows management-surface">
+								<div class="settings-rows settings-panel">
 									<div class="settings-row" data-part="settings-row">
 										<div class="settings-row-label"><label class="settings-row-name" for="agent-concurrent">同时运行</label><span class="settings-row-hint">一个会话里同时运行的子代理，多出的排队等待。</span></div>
 										<div class="settings-row-control"><select id="agent-concurrent"><option value="1">1 个</option><option value="2">2 个</option><option value="3">3 个</option><option value="4">4 个</option></select></div>

@@ -186,6 +186,7 @@
 		const packageCatalog = by("extension-catalog");
 		const filters = [...by("extension-filters").querySelectorAll("[data-package-filter]")];
 		const packageList = by("extension-list");
+		const searchField = by("extension-search");
 		const packageDetail = by("extension-detail");
 		const management = window.flowerManagement;
 		const status = by("automation-status");
@@ -799,25 +800,101 @@
 			return [scope.write ? "可写" : "只读", scope.web && "联网", scope.mcp && "MCP", model].filter(Boolean).join(" · ");
 		}
 
-		/** 子代理行的说明：无法读取、被同名覆盖时写原因，其余写能力与说明。@param {object} item 子代理 @returns {string} 说明 */
-		function agentCaption(item) {
+		/**
+		 * 列表行的一句说明：无法读取、被同名覆盖时写原因，同步来的写来源，其余写用途。
+		 * @param {object} item 技能、子代理或扩展 @returns {string} 说明
+		 */
+		function packageCaption(item) {
 			if (item.error) return `无法读取：${item.error}`;
-			if (item.shadowedBy) return `被同名的${item.shadowedBy === "personal" ? "个人" : "工作区"}子代理覆盖`;
-			return `${agentReach(item)} · ${item.origin ? `${item.origin.source} · ` : ""}${item.description}`;
+			if (item.shadowedBy)
+				return `被同名的${item.shadowedBy === "personal" ? "个人" : "工作区"}${item.kind === "agent" ? "子代理" : "技能"}覆盖`;
+			// 内置子代理的说明是写给模型看的，界面上用另写的一句用途。
+			const purpose = item.summary ?? item.description;
+			return item.origin ? `${item.origin.source} · ${purpose}` : purpose;
 		}
 
-		/** 技能行的说明：无法读取、被同名技能覆盖时写原因，同步来的写来源。@param {object} item 技能 @returns {string} 说明 */
-		function skillCaption(item) {
-			if (item.error) return `无法读取：${item.error}`;
-			if (item.shadowedBy) return `被同名的${item.shadowedBy === "personal" ? "个人" : "工作区"}技能覆盖`;
-			return item.origin ? `${item.origin.source} · ${item.description}` : item.description;
+		/** 名称后的小字：类别，子代理另写能不能改文件、换过的模型（放在哪里由分组说明）。@param {object} item 条目 @returns {string} 如「子代理 · 只读」 */
+		function packageKindText(item) {
+			if (item.kind === "skill") return "技能";
+			if (item.kind !== "agent") return "扩展";
+			const model = item.model && `${item.model.modelId}${item.model.missing ? "（已不存在）" : ""}`;
+			return ["子代理", item.scope?.write ? "可写" : "只读", model].filter(Boolean).join(" · ");
 		}
 
-		function packageBadges(item) {
-			return [
-				badge(typeLabel(item), "", "management-badge package-type"),
-				badge(item.enabled ? "已启用" : "已停用", item.enabled ? "enabled" : "paused"),
-			];
+		/** 启用或停用一项，即改即存。@param {object} item 条目 @param {object} [current] 当前会话 @param {boolean} enabled 是否启用 @returns {Promise<unknown>} 保存完成 */
+		function enablePackage(item, current, enabled) {
+			if (item.kind === "agent") return host.enableAgent(current?.id, item.ref, enabled);
+			if (item.kind === "skill") return host.enableSkill(current?.id, item.ref, enabled);
+			return host.enableLocalExtension(current.id, item.id, enabled);
+		}
+
+		/**
+		 * 一项的启用开关（K3、S5），列表与详情页共用。插件提供的技能随插件启停，开关不可用。
+		 * @param {object} item 条目 @param {object} [current] 当前会话
+		 * @param {() => HTMLElement | null | undefined} successor 保存后列表与详情会重画，取代替它的新开关以便接回焦点
+		 * @returns {HTMLButtonElement} 开关
+		 */
+		function enableSwitch(item, current, successor) {
+			const name = item.kind === "agent" ? item.label : item.name;
+			const control = toggle(`启用 ${name}`, item.enabled);
+			if (item.kind === "skill" && item.place === "plugin") {
+				control.disabled = true;
+				control.title = `随插件「${item.plugin?.name ?? ""}」启用或停用`;
+			}
+			control.addEventListener(
+				"change",
+				() =>
+					void invoke(control, extStatus, async () => {
+						await enablePackage(item, current, !item.enabled);
+						resetExtensionRun();
+						await renderExtensions();
+						feedback(extStatus, `已保存，「${name}」已${item.enabled ? "停用" : "启用"}。`);
+						if (!extensions.hidden) successor()?.focus();
+					}).then(() => {
+						if (control.isConnected) control.setAttribute("aria-checked", String(item.enabled));
+					}),
+			);
+			return control;
+		}
+
+		/** 列表里的一行：点名称进详情，行尾直接启停。@param {object} item 条目 @param {object} [current] 当前会话 @returns {HTMLElement} 列表行 */
+		function packageRow(item, current) {
+			const kind = packageType(item);
+			const key = packageKey(item);
+			const line = element("li", "package-item");
+			line.toggleAttribute("data-off", !item.enabled);
+			const open = button("", () => void openPackage(item, current), "directory-row");
+			open.setAttribute("aria-label", kind === "agent" ? item.label : item.name);
+			open.dataset.extension = key;
+			open.dataset.packageKind = kind;
+			open.dataset.packagePlace = item.place ?? "project";
+			const mark = element("span", "settings-tile");
+			if (kind === "skill") mark.dataset.tone = "accent";
+			mark.append(icon(kind === "skill" ? "sparkle" : kind === "agent" ? "side-chat" : "tool"));
+			const copy = element("span", "directory-copy");
+			const title = element("span", "package-title");
+			title.append(
+				element("strong", "", kind === "agent" ? item.label : item.name),
+				element("small", "package-type", packageKindText(item)),
+			);
+			const caption = element("span", "directory-caption", packageCaption(item));
+			caption.toggleAttribute("data-problem", Boolean(item.error || item.shadowedBy));
+			// 说明在列表里只占一行，悬停看全文，详情页有完整内容。
+			caption.title = caption.textContent;
+			copy.id = `package-meta-${key.replace(/[^\w-]/g, "-")}`;
+			copy.append(title, caption);
+			open.setAttribute("aria-describedby", copy.id);
+			open.append(mark, copy);
+			line.append(
+				open,
+				enableSwitch(item, current, () => packageButton(key)?.parentElement.querySelector(".switch")),
+			);
+			return line;
+		}
+
+		/** 列表里某一项的按钮。@param {string} key 条目标识 @returns {HTMLElement | undefined} 按钮 */
+		function packageButton(key) {
+			return [...packageList.querySelectorAll(".directory-row")].find(({ dataset }) => dataset.extension === key);
 		}
 
 		function clearExtensionResult() {
@@ -855,7 +932,6 @@
 			by("extension-detail-actions").hidden = true;
 			by("extension-intro").hidden = false;
 			by("extension-description").hidden = true;
-			by("extension-workspace").hidden = false;
 			by("extension-heading").textContent = "技能与扩展";
 			management.crumbs(by("extension-crumbs"), []);
 			skillReader.update("");
@@ -989,15 +1065,15 @@
 			by("skill-form").hidden = true;
 			by("agent-form").hidden = true;
 			by("extension-toolbar").hidden = true;
-			by("extension-workspace").hidden = true;
 			by("extension-intro").hidden = true;
 			packageDetail.hidden = false;
 			// 内置子代理显示中文名（调研、核对、执行），其余显示名称。
 			const title = agent ? extension.label : extension.name;
 			management.crumbs(by("extension-crumbs"), [{ text: "技能与扩展", go: leavePackageDetail }, { text: title }]);
 			by("extension-heading").replaceChildren(title, badge(typeLabel(extension), "", "management-badge package-type"));
-			by("extension-description").textContent = extension.description;
-			by("extension-description").hidden = !extension.description;
+			const purpose = extension.summary ?? extension.description;
+			by("extension-description").textContent = purpose;
+			by("extension-description").hidden = !purpose;
 			const identity = by("extension-identity");
 			identity.replaceChildren();
 			if (agent) {
@@ -1075,30 +1151,10 @@
 				run.setAttribute("aria-controls", extForm.id);
 				updateRunToggle(run);
 			}
-			// 启用开关即改即存（K3、S5）。插件提供的技能随插件启停，开关不可用。
-			const enable = toggle(`启用 ${extension.name}`, extension.enabled);
-			enable.id = "extension-detail-toggle";
-			if (skill && extension.place === "plugin") {
-				enable.disabled = true;
-				enable.title = `随插件「${extension.plugin?.name ?? ""}」启用或停用`;
-			}
-			enable.addEventListener(
-				"change",
-				() =>
-					void invoke(enable, extStatus, async () => {
-						await (agent
-							? host.enableAgent(current?.id, extension.ref, !extension.enabled)
-							: skill
-								? host.enableSkill(current?.id, extension.ref, !extension.enabled)
-								: host.enableLocalExtension(current.id, extension.id, !extension.enabled));
-						resetExtensionRun();
-						await renderExtensions();
-						feedback(extStatus, `已保存，「${extension.name}」已${extension.enabled ? "停用" : "启用"}。`);
-						if (!extensions.hidden && detailId === packageKey(extension)) by("extension-detail-toggle")?.focus();
-					}).then(() => {
-						if (enable.isConnected) enable.setAttribute("aria-checked", String(extension.enabled));
-					}),
+			const enable = enableSwitch(extension, current, () =>
+				detailId === packageKey(extension) ? by("extension-detail-toggle") : undefined,
 			);
+			enable.id = "extension-detail-toggle";
 			const enableLabel = element("span", "extension-enable", "启用");
 			enableLabel.setAttribute("aria-hidden", "true");
 			const controls = [enableLabel, enable, run];
@@ -1128,13 +1184,7 @@
 			detailRevision++;
 			packageCatalog.hidden = true;
 			packageDetail.hidden = true;
-			for (const id of [
-				"extension-toolbar",
-				"extension-detail-actions",
-				"extension-workspace",
-				"extension-intro",
-				"extension-description",
-			])
+			for (const id of ["extension-toolbar", "extension-detail-actions", "extension-intro", "extension-description"])
 				by(id).hidden = true;
 			by("extension-heading").textContent = "编辑子代理";
 			management.crumbs(by("extension-crumbs"), [
@@ -1154,13 +1204,7 @@
 			detailRevision++;
 			packageCatalog.hidden = true;
 			packageDetail.hidden = true;
-			for (const id of [
-				"extension-toolbar",
-				"extension-detail-actions",
-				"extension-workspace",
-				"extension-intro",
-				"extension-description",
-			])
+			for (const id of ["extension-toolbar", "extension-detail-actions", "extension-intro", "extension-description"])
 				by(id).hidden = true;
 			const title = skill ? "编辑技能" : "新建技能";
 			by("extension-heading").textContent = title;
@@ -1191,51 +1235,67 @@
 			else by("extension-install").focus();
 		}
 
+		/** 条目放在哪一组：工作区里的技能、子代理与按工作区安装的扩展同在「当前工作区」。@param {object} item 条目 @returns {string} 分组 */
+		function packageGroup(item) {
+			return ["personal", "plugin", "builtin"].includes(item.place) ? item.place : "workspace";
+		}
+
+		/** 读到新的列表之前先收起各组与空状态：分组是页面里的静态结构，只隐藏、不移除。@returns {void} */
+		function clearLibrary() {
+			for (const section of packageList.children) section.hidden = true;
+		}
+
+		/** 按类型筛选与搜索词重画列表。@returns {void} */
 		function drawLibrary() {
-			for (const filter of filters) {
-				filter.setAttribute("aria-pressed", String(filter.dataset.packageFilter === activeFilter));
-				const kind = filter.dataset.packageFilter;
-				// 页签后写数量（K1）。
-				filter.querySelector("small").textContent = String(
-					libraryItems.filter((item) => kind === "all" || packageType(item) === kind).length,
+			const query = searchField.value.trim().toLocaleLowerCase();
+			const matches = (item) =>
+				!query ||
+				[item.name, item.label, item.summary, item.description, item.origin?.source].some((text) =>
+					text?.toLocaleLowerCase().includes(query),
 				);
+			const found = libraryItems.filter(matches);
+			for (const filter of filters) {
+				const kind = filter.dataset.packageFilter;
+				const count = found.filter((item) => kind === "all" || packageType(item) === kind).length;
+				filter.setAttribute("aria-pressed", String(kind === activeFilter));
+				// 页签后写数量（K1）。JSON 扩展用的人少，一个都没装时不占位置，从「导入」里仍能装。
+				filter.querySelector("small").textContent = String(count);
+				filter.hidden =
+					kind === "extension" &&
+					activeFilter !== "extension" &&
+					!libraryItems.some((item) => packageType(item) === "extension");
 			}
 			const current = selected();
-			const items = libraryItems.filter((item) => activeFilter === "all" || packageType(item) === activeFilter);
+			const items = found.filter((item) => activeFilter === "all" || packageType(item) === activeFilter);
 			// 运行策略只在「子代理」筛选下显示，作用于所有会话。
 			by("agent-runtime").hidden = activeFilter !== "agent";
-			packageList.replaceChildren();
-			if (!items.length) {
-				const filtered = activeFilter !== "all" && libraryItems.length > 0;
-				const node =
-					!current && activeFilter === "extension"
-						? empty("folder", "选择工作区", "JSON 扩展按工作区安装。")
-						: empty(
-								"sparkle",
-								filtered ? (activeFilter === "skill" ? "暂无技能" : "暂无扩展") : "暂无技能与扩展",
-								filtered ? "切换到「全部」查看已安装项。" : "可以新建、导入技能或 JSON 扩展。",
-							);
-				// 空状态同样给出格式与示例的入口（K4）。
-				if (!filtered) node.append(button("查看格式与示例", () => by("extension-format-dialog").showModal(), "quiet"));
-				packageList.append(node);
+			for (const section of packageList.querySelectorAll("[data-package-group]")) {
+				const place = section.dataset.packageGroup;
+				const rows = items.filter((item) => packageGroup(item) === place);
+				const list = section.querySelector("ul");
+				list.replaceChildren(...rows.map((item) => packageRow(item, current)));
+				list.hidden = !rows.length;
+				// 「当前工作区」没有内容也留着，换工作区的入口在它的标题里；搜索时只留有结果的组。
+				section.hidden = !rows.length && (place !== "workspace" || Boolean(query));
+				if (place !== "workspace") continue;
+				by("extension-scope-note").hidden = Boolean(current);
+				by("extension-workspace-none").hidden = !current || rows.length > 0;
+				by("extension-workspace-none").textContent = {
+					skill: "这个工作区没有自己的技能。放进 .claude/skills 的技能会自动出现在这里。",
+					agent: "这个工作区没有自己的子代理。放进 .claude/agents 的子代理会自动出现在这里。",
+					extension: "这个工作区还没有安装 JSON 扩展。",
+					all: "这个工作区没有自己的技能与子代理。放进 .claude 的 skills、agents 文件夹会自动出现在这里。",
+				}[activeFilter];
 			}
-			for (const item of items) {
-				const kind = packageType(item);
-				const row = directoryRow(
-					kind === "agent" ? item.label : item.name,
-					kind === "skill" ? skillCaption(item) : kind === "agent" ? agentCaption(item) : item.description,
-					kind === "skill" ? "document" : kind === "agent" ? "side-chat" : "sparkle",
-					() => void openPackage(item, current),
-				);
-				row.dataset.extension = packageKey(item);
-				row.dataset.packageKind = kind;
-				const metadata = element("span", "directory-meta");
-				metadata.id = `package-meta-${packageKey(item).replace(/[^\w-]/g, "-")}`;
-				metadata.append(...packageBadges(item));
-				row.setAttribute("aria-describedby", metadata.id);
-				row.lastElementChild.before(metadata);
-				packageList.append(row);
-			}
+			const none = by("extension-none");
+			none.hidden = items.length > 0 || (!query && activeFilter === "extension");
+			if (none.hidden) return;
+			const node = query
+				? empty("search", "没有找到", "换个词试试，或清空搜索框。")
+				: empty("sparkle", "暂无技能与扩展", "可以新建、导入技能或 JSON 扩展。");
+			// 空状态同样给出格式与示例的入口（K4）。
+			if (!query) node.append(button("查看格式与示例", () => by("extension-format-dialog").showModal(), "quiet"));
+			none.replaceChildren(node);
 		}
 
 		async function renderExtensions() {
@@ -1245,8 +1305,6 @@
 			by("extension-workspace-label").textContent = current?.workspace ?? "选择工作区";
 			workspace.title = current?.path ?? "选择要管理的工作区";
 			workspace.toggleAttribute("data-empty", !current);
-			// 个人与内置技能不需要工作区，导入常驻；JSON 扩展仍按工作区安装。
-			by("extension-scope-note").hidden = Boolean(current);
 			try {
 				const [{ skills: found, notice }, modules, { agents: roles, runtime }] = await Promise.all([
 					host.listSkills(current?.id),
@@ -1274,6 +1332,16 @@
 				drawLibrary();
 			};
 		}
+
+		searchField.addEventListener("input", drawLibrary);
+		searchField.addEventListener("keydown", (event) => {
+			// Esc 先清空搜索，空的时候才照常离开页面。
+			if (event.key !== "Escape" || event.isComposing || !searchField.value) return;
+			event.preventDefault();
+			event.stopPropagation();
+			searchField.value = "";
+			drawLibrary();
+		});
 
 		function backToPlans() {
 			formSnapshot = formFields();
@@ -1303,7 +1371,8 @@
 			for (const filter of filters)
 				filter.setAttribute("aria-pressed", String(filter.dataset.packageFilter === activeFilter));
 			showPackageList();
-			packageList.replaceChildren();
+			searchField.value = "";
+			clearLibrary();
 			feedback(extStatus, "");
 			void renderExtensions();
 		});
@@ -1314,7 +1383,7 @@
 			showPackageList();
 		});
 		function leavePackageDetail() {
-			const row = Array.from(packageList.children).find(({ dataset }) => dataset.extension === detailId);
+			const row = packageButton(detailId);
 			showPackageList();
 			(row ?? by("extension-install")).focus();
 		}
@@ -1430,6 +1499,7 @@
 		});
 		/** 导入后：当前筛选隐藏该类型时回到「全部」，提示跳过的缓存文件。@param {object} installed 导入结果 */
 		async function afterImport(installed) {
+			searchField.value = "";
 			if (activeFilter !== "all" && activeFilter !== packageType(installed)) {
 				activeFilter = "all";
 				if (!fromComposer) savedFilter = activeFilter;
@@ -1484,7 +1554,7 @@
 				if (!extensions.hidden && prior?.id !== current?.id) {
 					showPackageList();
 					libraryItems = [];
-					packageList.replaceChildren();
+					clearLibrary();
 					feedback(extStatus, "");
 					void renderExtensions();
 				}

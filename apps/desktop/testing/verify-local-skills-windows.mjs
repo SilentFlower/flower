@@ -68,7 +68,11 @@ try {
 	await showSkills(page);
 	await page.locator("#extension-install").click();
 	let row = page.locator("[data-extension]").filter({ hasText: "周报核对" });
-	await row.getByText("已启用", { exact: false }).waitFor();
+	await row.waitFor();
+	assert.equal(
+		await page.locator("#extension-list").getByRole("switch", { name: "启用 周报核对" }).getAttribute("aria-checked"),
+		"true",
+	);
 	await row.press("Enter");
 	await page.locator("#extension-skill-text").getByText("WEEKLY-731", { exact: false }).waitFor();
 	await page.screenshot({ path: join(output, "已安装周报技能.png") });

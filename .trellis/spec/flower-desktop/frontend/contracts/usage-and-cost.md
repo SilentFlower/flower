@@ -45,6 +45,8 @@ usageStats(range)                     // IPC "usage-stats"
   - `history` 与 `side-chat-history` 都经 `withUsage` 按 `requestId` 合并 `usage`；worker 另给成功行附 `archivedUsage`（归档消息中的 tokens），渲染层只在没有 `usage` 时用它，并注明「升级前的回答只记录了 tokens。」；
   - `usage` 推送只发给 `workbench.sessions` 或 `workbench.sideChats` 中的会话；渲染层先交给 `sideChat.usage(message)`，返回 false 再更新主会话记录；
   - 标题行「<tokens> tokens · <费用>」，总 tokens = input + cacheRead + cacheWrite + output，为 0 时隐藏。
+- 显示币种：企业策略 `usage: { currency, rate }`（`rate` 为 1 美元折合的人民币）存在时，`flowerUsage.amounts/costs` 把各币种折成一种再显示，回复标题行与统计页同时生效；账本仍按单价原来的币种记，开源版两种币种分开。模型单价本身的说明（自动识别的标价）不折算。
+- 统计页：合计四格（花费、tokens、调用、缓存命中），平均每天按「有记录的天数」与时间段取小；柱状图一个 Tab 停靠点、左右键移动；「用在哪些模型」只有一种币种时按花费占比，否则按 tokens，可切明细表。合计下方 `#usage-extra` 是插件加内容的位置（`ctx.settings.addSection`）。切回窗口时数据没变不重画。
 - 统计：`stats(range)` 返回 `{ since, tokens, costs: [{ currency, amount }], series?, models }`；「今天」没有 `series`，「全部」超过 60 天按月汇总；`models` 按 tokens 从多到少。
 
 ### 4. Validation & Error Matrix
@@ -72,10 +74,11 @@ usageStats(range)                     // IPC "usage-stats"
 
 - `testing/model-library.test.mjs`：手动优先、地址命中（含聚合服务）、官方服务商、零价套餐与地址不命中为空、缓存缺省、写盘与重启、编辑服务商保留、清空回到自动识别，以及上表单价错误。
 - `testing/usage.test.mjs`：
-  - 格式化：9,999 / 1 万 / 1 亿，费用位数与 `<$0.0001`，两种币种，速度千分位，旧回答只两行；
+  - 企业策略的币种折算；格式化：9,999 / 1 万 / 1 亿，费用位数与 `<$0.0001`，两种币种，速度千分位，旧回答只两行；
   - 账本：本机日期分组、按服务模型币种累加、子代理计数、四个时间段与按月汇总、删除后统计不变、迟到用量不建文件、坏文件按空处理；
   - gateway：重试放弃的尝试不计、费用按单价、停止时仍记一次且 `outputMs` 从首段正文算；
   - 经真实 Main：三次调用的推送依次为 1、2、3 次，历史行 `usage` 与推送一致，自动标题与手动压缩只进统计，重启保留，删除会话后统计不变；失败轮次记已完成调用；子代理计入父轮次；侧边追问历史带 `usage` 且收到推送；分叉后复制轮次的 `usage` 与原会话相同、统计不变。
+- `testing/settings-pages.test.mjs`：统计页的平均天数、刻度、占比口径、币种折算、不重画，插件加内容的登记与清理。
 - Windows `verify-usage-windows.mjs`：标题行与浮层、三种单价来源、单价校验、失败轮次、统计页四个时间段与币种分列、重启与删除、升级前的回答、660 像素窄窗无横向溢出。
 
 ---

@@ -260,15 +260,22 @@ try {
 	await by("usage-title").waitFor();
 	const week = await statsText();
 	// 4 轮对话共 11 次调用，其中 10 次带用量，共 1.2 万 tokens；加 1 次自动标题 60。
-	assert.match(week, /tokens\s+1\.2 万\s+12,060/);
-	assert.match(week, /费用（美元）\s+\$0\.0015/);
-	assert.match(week, /费用（人民币）\s+¥0\.011/);
+	assert.match(week, /tokens\s+1\.2 万/);
+	assert.equal(await by("usage-totals").locator(".usage-total").nth(1).getAttribute("title"), "12,060 tokens");
+	assert.match(week, /近 7 天花费\s+\$0\.0015\s*美元\s+¥0\.011\s*人民币/);
+	assert.match(week, /模型调用\s+12 次/);
+	// 美元与人民币并存，占比按 tokens 算。
+	const shares = await by("usage-shares").locator("li").allInnerTexts();
+	assert.equal(shares.length, 2);
+	assert(shares.every((share) => /占 tokens \d+%/.test(share)));
 	assert.match(await by("usage-since").innerText(), /^从 \d{4} 年 \d{1,2} 月 \d{1,2} 日起记录/);
 	assert.equal(await by("usage-chart").locator(".usage-bar").count(), 7);
+	await by("usage-view").click();
 	const rows = await by("usage-models").locator("tr").allInnerTexts();
 	assert.equal(rows.length, 2);
 	assert(rows.some((row) => row.includes("local-test") && row.includes("¥")));
 	assert(rows.some((row) => row.includes("deepseek-flash") && row.includes("$")));
+	await by("usage-view").click();
 	await page.screenshot({ path: join(evidence, "04-统计页-近7天-浅色.png") });
 	await page.locator('#usage-range label:has(input[value="today"])').click();
 	await until(async () => !(await by("usage-chart-group").isVisible()), "今天仍显示柱状图");
@@ -281,7 +288,7 @@ try {
 	await evaluate(() => window.flowerTheme.apply({ ...window.flowerTheme.saved, mode: "light" }));
 	record.week = week;
 	results.push(
-		"统计页：近 7 天合计 12,060 tokens，美元、人民币分列，7 根柱条，按模型 2 行；今天不画柱状图，近 30 天 30 根，全部有柱条",
+		"统计页：近 7 天合计 12,060 tokens，美元、人民币分列，7 根柱条，按模型占比与明细表各 2 行；今天不画柱状图，近 30 天 30 根，全部有柱条",
 	);
 
 	step("阶段 5：删除会话后统计不变，重启后用量与统计保留");

@@ -77,6 +77,12 @@ function budgets(model: Model<Api>) {
 	};
 }
 
+/** 自动压缩的触发线：阈值只能让压缩提前，不能越过输入预算这条硬上限；比例缺省或超出范围时只看硬上限。 */
+function compactionLine({ input, window }: { input: number; window: number }, ratio: number | undefined): number {
+	const valid = typeof ratio === "number" && ratio >= 0.5 && ratio <= 0.9;
+	return valid ? Math.min(input, Math.floor(window * ratio)) : input;
+}
+
 function split(context: TranscriptContext) {
 	return {
 		system: context.messages.filter((message) => message.role === "system"),
@@ -286,7 +292,8 @@ async function summarize(
  * @param checkpoint 已提交的检查点
  * @param systemPrompt 当前提示
  * @param tools 当前授权工具
- * @returns 未发送新请求时的输入占用估算
+ * @param policy 自动压缩设置
+ * @returns 未发送新请求时的输入占用估算；开着自动压缩时带触发线
  */
 export function estimateRuntimeUsage(
 	model: Model<Api>,
@@ -294,13 +301,16 @@ export function estimateRuntimeUsage(
 	checkpoint: ContextCheckpoint | undefined,
 	systemPrompt: string | undefined,
 	tools: readonly AgentTool[],
+	policy?: CompactionPolicy,
 ): RuntimeContextUsage {
 	const context = split(
 		normalizeContext({ messages: modelMessages(history), systemPrompt, tools: tools.map(toToolDeclaration) }),
 	);
+	const budget = budgets(model);
 	return {
 		tokens: tokens(compatibleImages(model, project(context, validCheckpoint(checkpoint, context.body.length)))),
-		limit: budgets(model).window,
+		limit: budget.window,
+		...(policy?.auto !== false && { compactAt: compactionLine(budget, policy?.threshold) }),
 		estimated: true,
 	};
 }
@@ -366,18 +376,17 @@ export function createContextWindow(
 	let checkpoint = initial;
 	let failure: string | undefined;
 	const auto = policy?.auto !== false;
-	const ratio = policy?.threshold;
-	const validRatio = typeof ratio === "number" && ratio >= 0.5 && ratio <= 0.9;
 	const streamFn: StreamFn = (model, input, options) => {
 		const outgoing = createAssistantMessageEventStream();
 		async function prepare(force: boolean): Promise<TranscriptContext> {
 			const context = split(normalizeContext({ messages: compatibleImages(model, input.messages) }));
-			const { input: limit, summary, window } = budgets(model);
+			const budget = budgets(model);
+			const { input: limit, summary } = budget;
 			checkpoint = validCheckpoint(checkpoint, context.body.length);
 			const projected = project(context, checkpoint);
 			const size = tokens(projected);
-			// 阈值只能让压缩提前，不能越过输入预算这条硬上限；关闭自动压缩时只看硬上限。
-			const trigger = auto && validRatio ? Math.min(limit, Math.floor(window * ratio)) : limit;
+			// 关闭自动压缩时只看硬上限。
+			const trigger = auto ? compactionLine(budget, policy?.threshold) : limit;
 			if (!force && size <= trigger) return normalizeContext({ messages: projected });
 			// 关闭自动压缩时不替用户压缩：放得下照常发送，放不下提示上下文已满，由用户手动压缩。
 			if (!auto) throw new ContextWindowError(CONTEXT_FULL_MESSAGE);

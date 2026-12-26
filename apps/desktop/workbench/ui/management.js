@@ -253,7 +253,45 @@
 		};
 	}
 
-	window.flowerPlugins.registry("settings", (item, plugin) => {
+	/**
+	 * 设置页里留给插件加内容的位置：页面键 → 容器。目前只有用量页（企业版放钱包余额等）；
+	 * 内容按 order 排，各自一个容器，注销时只移除自己的。
+	 */
+	const extras = new Map([["usage", { host: by("usage-extra"), sections: [] }]]);
+
+	/**
+	 * 在内置设置页里加一块内容。
+	 * @param {{page: string, id: string, order?: number, render: (el: HTMLElement) => unknown}} item 页面键、本插件内唯一的 id、
+	 *   顺序与填充函数；render 可返回收尾函数
+	 * @param {{id: string}} plugin 登记的插件 @returns {{dispose: () => void}} 注销
+	 */
+	function addSection({ page, id, order, render }, plugin) {
+		const slot = extras.get(page);
+		if (!slot) throw new Error(`设置页「${page}」不能加内容，可以加的有：${[...extras.keys()].join("、")}`);
+		if (typeof id !== "string" || !/^[a-z0-9][a-z0-9-]{0,63}$/.test(id))
+			throw new Error("内容 id 只能用小写字母、数字与连字符");
+		if (typeof render !== "function") throw new Error("加内容要提供 render");
+		if (slot.sections.some((section) => section.plugin === plugin.id && section.id === id))
+			throw new Error(`内容「${id}」已登记`);
+		const node = window.flowerUI.element("div", "settings-extra-item");
+		node.dataset.plugin = plugin.id;
+		// 先填内容再放进页面：render 出错时登记不成立，页面上不留空块。
+		const cleanup = render(node);
+		const section = { plugin: plugin.id, id, order: Number(order) || 0, node };
+		slot.sections.push(section);
+		slot.sections.sort((a, b) => a.order - b.order);
+		slot.host.replaceChildren(...slot.sections.map((entry) => entry.node));
+		return {
+			dispose() {
+				slot.sections.splice(slot.sections.indexOf(section), 1);
+				node.remove();
+				if (typeof cleanup === "function") cleanup();
+			},
+		};
+	}
+
+	/** 登记一个设置栏目：页面与侧栏里的导航按钮。@param {object} item 设置页 @param {object} [plugin] 登记的插件 @returns {{release: Function, dispose: Function}} 释放 */
+	function addSettings(item, plugin) {
 		const page = addPage("settings", item, settings.querySelector(".settings-content"), plugin);
 		const button = navButton(String(item.title || item.id), item.icon ?? "settings");
 		button.dataset.setting = item.id;
@@ -283,7 +321,8 @@
 				}
 			},
 		};
-	});
+	}
+	window.flowerPlugins.registry("settings", { add: addSettings, addSection });
 	window.flowerPlugins.registry("pages", (item, plugin) => {
 		const page = addPage("page", item, root.querySelector(".management-inner"), plugin);
 		return { release: page.release, dispose: page.dispose };

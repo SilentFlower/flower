@@ -2293,14 +2293,14 @@ body:has(#workspace-menu:popover-open) .workspace-chip:not([data-empty]) {
 	right: 0;
 	bottom: calc(100% + 8px);
 	z-index: 20;
-	width: 232px;
-	padding: 10px 12px;
+	width: 292px;
+	overflow: visible;
 	border: 1px solid var(--line);
-	border-radius: var(--radius-m);
+	border-radius: var(--radius-xl);
 	background: var(--surface);
 	box-shadow: var(--shadow-float);
 	color: var(--ink);
-	font-size: var(--text-s);
+	font-size: var(--text-m);
 	line-height: 1.5;
 	opacity: 0;
 	visibility: hidden;
@@ -2324,48 +2324,147 @@ body:has(#workspace-menu:popover-open) .workspace-chip:not([data-empty]) {
 	visibility: visible;
 	transform: none;
 }
-.context-detail-head {
+.context-detail p {
+	margin: 0;
+}
+.context-body {
+	padding: 15px 16px 14px;
+}
+.context-head {
 	display: flex;
-	align-items: baseline;
+	align-items: center;
 	justify-content: space-between;
 	gap: 12px;
-}
-.context-detail-head span,
-.context-detail p {
 	color: var(--muted);
+	font-size: var(--text-s);
 }
-.context-detail-head strong {
+.context-head strong {
+	color: var(--good);
 	font-weight: 600;
-	font-variant-numeric: tabular-nums;
-	white-space: nowrap;
 }
+.context-head strong[data-tone="warn"] {
+	color: var(--warn);
+}
+.context-head strong[data-tone="danger"] {
+	color: var(--danger);
+}
+.context-amount {
+	display: flex;
+	align-items: baseline;
+	flex-wrap: wrap;
+	gap: 0 6px;
+	color: var(--muted);
+	font-size: var(--text-s);
+	font-variant-numeric: tabular-nums;
+}
+.context-detail .context-amount {
+	margin-top: 3px;
+}
+.context-amount strong {
+	color: var(--ink);
+	font-size: 24px;
+	font-weight: 700;
+	line-height: 1.3;
+}
+/* 进度条上的虚线是自动压缩的触发线，位置与下方的文字都取 --context-line。 */
 .context-bar {
-	height: 4px;
-	margin: 8px 0 6px;
-	overflow: hidden;
-	border-radius: 2px;
+	position: relative;
+	height: 8px;
+	margin: 11px 0 0;
+	border-radius: var(--radius-full);
 	background: var(--wash);
 }
 .context-bar span {
 	display: block;
 	width: 0;
+	min-width: 8px;
 	height: 100%;
 	border-radius: inherit;
 	background: var(--meter);
 }
-.context-detail p {
-	margin: 0;
+.context-bar[data-line]::after {
+	content: "";
+	position: absolute;
+	inset: -3px auto -3px var(--context-line);
+	border-inline-start: 1.5px dashed var(--muted);
 }
-.context-detail .context-compact {
-	width: 100%;
-	min-height: 28px;
-	margin-top: 8px;
-	padding: 3px 8px;
-	border: 1px solid var(--line);
-	color: var(--ink);
+/* 触发线在 50%～91% 之间，文字以它居中也不会伸出卡片。 */
+.context-line {
+	position: relative;
+	left: var(--context-line);
+	width: max-content;
+	color: var(--muted);
+	font-size: var(--text-xs);
+	transform: translateX(-50%);
+}
+.context-detail .context-line {
+	margin-top: 5px;
+}
+.context-source {
+	color: var(--muted);
 	font-size: var(--text-s);
 }
-.context-detail .context-compact[data-compacting] {
+.context-detail .context-source {
+	margin-top: 8px;
+}
+.context-items {
+	display: grid;
+	gap: 4px;
+	margin: 11px 0 0;
+	padding: 11px 0 0;
+	border-top: 1px solid var(--line);
+	list-style: none;
+	font-size: var(--text-s);
+}
+.context-items li {
+	display: flex;
+	align-items: center;
+	gap: 7px;
+	min-width: 0;
+}
+.context-items .icon {
+	flex: none;
+	width: 14px;
+	height: 14px;
+	color: var(--good);
+}
+.context-items strong {
+	font-weight: 500;
+}
+.context-items span {
+	min-width: 0;
+	overflow: hidden;
+	color: var(--muted);
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.context-items[hidden],
+.context-detail p[hidden] {
+	display: none;
+}
+.context-foot {
+	display: flex;
+	align-items: center;
+	gap: 12px;
+	padding: 10px 12px 10px 16px;
+	border-top: 1px solid var(--line);
+	border-radius: 0 0 var(--radius-xl) var(--radius-xl);
+	background: color-mix(in srgb, var(--wash) 55%, var(--surface));
+}
+.context-foot p {
+	flex: 1;
+	min-width: 0;
+	color: var(--muted);
+	font-size: var(--text-s);
+	line-height: 1.45;
+}
+.context-foot .button.context-compact {
+	flex: none;
+	min-height: var(--control-m);
+	padding: 2px 12px;
+	font-size: var(--text-s);
+}
+.context-foot .context-compact[data-compacting] {
 	color: var(--accent);
 }
 /* 最近一次压缩的位置：以上对话已归纳为摘要，后续轮次以摘要续接。 */
@@ -3007,9 +3106,6 @@ body:has(#workspace-menu:popover-open) .workspace-chip:not([data-empty]) {
 	color: var(--ink);
 	font: inherit;
 	line-height: 1.6;
-}
-#context-instructions {
-	margin-top: 4px;
 }
 
 /* 插件悬浮层：铺满窗口但不拦点击，插件内容自己定位并接收点击。层级低于输入框的补全列表（4）、上下文详情与提示条，

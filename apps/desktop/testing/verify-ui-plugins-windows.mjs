@@ -260,12 +260,13 @@ try {
 	await until(async () => (await page.evaluate(() => window.qaStates)) > 0, "插件收到状态推送");
 	assert.equal(await page.evaluate(() => localStorage.getItem("flower.plugin.qa-sample.starts")), "1");
 
-	// 「插件」页：坏插件标红，基础插件不能停用。
+	// 「插件」页：坏插件标红；基础插件不能停用，合在「始终开启」一行里、没有开关。
 	await page.locator('#sidebar-settings [data-setting="plugins"]').click();
 	await page.getByRole("heading", { name: "插件" }).waitFor();
 	assert.match(await row("qa-broken").innerText(), /加载失败：验收用的激活失败/);
-	assert.equal(await row("models").locator(".switch").isDisabled(), true);
-	assert.equal(await row("plugins").locator(".switch").isDisabled(), true);
+	assert.match(await page.locator(".plugin-always").innerText(), /^始终开启：模型与服务商、.*插件/);
+	assert.equal(await row("models").locator(".switch").count(), 0);
+	assert.equal(await row("plugins").locator(".switch").count(), 0);
 	await shot("plugins-light");
 
 	// 右栏页签由登记生成：内置页签顺序不变，插件页签按 order 插在中间，追问页签没有追问时隐藏。

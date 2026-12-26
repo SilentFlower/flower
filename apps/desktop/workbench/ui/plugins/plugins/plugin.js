@@ -17,6 +17,24 @@ window.flowerPlugins.define({
 		};
 		const applies = { install: "安装", upgrade: "升级", downgrade: "换成旧版本", reinstall: "重新安装", develop: "加载" };
 
+		// 内置功能的图标，与设置导航、右栏页签一致；没列的用通用图标。
+		const symbols = {
+			usage: "chart",
+			instructions: "checklist",
+			memory: "archive",
+			web: "globe",
+			mcp: "tool",
+			permissions: "shield",
+			notify: "send",
+			update: "up",
+			diagnostics: "document",
+			shortcuts: "keyboard",
+			home: "sparkle",
+			skins: "settings",
+			"panel-git": "git",
+			"panel-terminal": "terminal",
+		};
+
 		/** 插件自带、会在本机运行的程序（MCP 命令）。@param {object} s 安装摘要 @returns {object[]} 程序 */
 		const commandsOf = (s) => (s.contributes?.mcpServers ?? []).filter((server) => server.command);
 		/** 确认按钮是否按危险操作显示：带界面代码、开发中的文件夹或本机程序。@param {object} s 安装摘要 @returns {boolean} 是否危险 */
@@ -75,10 +93,7 @@ window.flowerPlugins.define({
 				const title = element("h2", "", "插件");
 				title.id = "plugins-title";
 				title.tabIndex = -1;
-				intro.append(
-					title,
-					element("p", "", "停用后入口与页面不再显示，下次启动仍保持停用。基础功能背后有仍在运行的能力，不能停用。"),
-				);
+				intro.append(title, element("p", "", "换样子、加功能。停用后入口随之隐藏，下次启动仍保持停用，数据保留。"));
 				const actions = element("div", "management-actions");
 				const develop = button("加载开发中的插件…", () => void installPackage("develop"), "quiet");
 				develop.id = "plugins-develop";
@@ -89,12 +104,19 @@ window.flowerPlugins.define({
 				if (!ctx.plugins.allowInstall()) actions.append(element("p", "settings-row-hint", "企业策略不允许安装插件。"));
 				else actions.append(develop, install);
 				heading.append(intro, actions);
-				const builtin = group("内置");
-				const installed = group("已安装");
+				const installed = group("你安装的");
 				installed.node.id = "plugins-installed";
+				installed.rows.className = "plugin-cards";
 				// 随安装包提供的扩展（企业版由管理员打进安装包）：不能停用或卸载，没有时整组隐藏。
 				const shipped = group("随安装包提供");
 				shipped.node.id = "plugins-bundled";
+				shipped.rows.className = "plugin-cards";
+				const builtin = group("内置功能", element("small", "", "不需要的可以关掉"));
+				builtin.rows.className = "settings-panel plugin-switches";
+				builtin.rows.dataset.part = "settings-panel";
+				// 背后有仍在运行的能力的基础功能不能停用，合成一行说明，不占开关的位置。
+				const always = element("p", "plugin-always");
+				builtin.node.append(always);
 				const feedback = element("p", "feedback");
 				feedback.setAttribute("role", "status");
 				// 已安装的插件与操作结果排在内置列表之前：内置列表很长，装完不用往下翻就能看到。
@@ -128,28 +150,64 @@ window.flowerPlugins.define({
 					else delete feedback.dataset.tone;
 				}
 
-				function row(plugin) {
-					const node = element("div", "settings-row");
-					node.dataset.part = "settings-row";
+				/** 启停开关：没切换成功（离开确认被取消、启用后加载失败）时回到原状态并说明。@param {object} plugin 插件 @returns {HTMLButtonElement} 开关 */
+				function enableSwitch(plugin) {
+					const swap = toggle(`启用「${plugin.name}」`, plugin.enabled);
+					swap.disabled = plugin.basic || plugin.locked || Boolean(plugin.loading);
+					swap.addEventListener("change", async () => {
+						const wanted = swap.getAttribute("aria-checked") === "true";
+						swap.disabled = true;
+						const done = await ctx.plugins.setEnabled(plugin.id, wanted);
+						if (!done) {
+							swap.setAttribute("aria-checked", String(!wanted));
+							swap.disabled = false;
+							say(wanted ? `「${plugin.name}」加载失败，没有启用。` : `「${plugin.name}」仍在使用中，没有停用。`);
+						} else say(`已${wanted ? "启用" : "停用"}「${plugin.name}」。`);
+					});
+					return swap;
+				}
+
+				/** 内置功能的一格：图标、名称与开关，停用、出错时在名称下写明。@param {object} plugin 内置插件 @returns {HTMLElement} 一格 */
+				function cell(plugin) {
+					const node = element("div", "plugin-switch");
 					node.dataset.plugin = plugin.id;
-					const label = element("div", "settings-row-label");
-					const name = element(
-						"span",
-						"settings-row-name",
-						plugin.external ? `${plugin.name} ${plugin.external.version}` : plugin.name,
+					const label = element("div");
+					label.append(element("span", "settings-row-name", plugin.name));
+					const note = plugin.error
+						? `加载失败：${plugin.error}`
+						: plugin.locked
+							? "企业策略停用，不能启用。"
+							: plugin.enabled
+								? ""
+								: "已停用。";
+					if (note) label.append(element("span", "settings-row-hint", note));
+					if (plugin.error) label.lastElementChild.dataset.tone = "danger";
+					node.append(icon(symbols[plugin.id] ?? "grip"), label, enableSwitch(plugin));
+					return node;
+				}
+
+				/** 外部插件的卡片：名称、版本与状态，说明，提供什么，以及配置、卸载等操作。@param {object} plugin 外部插件 @returns {HTMLElement} 卡片 */
+				function card(plugin) {
+					const { version, dev, bundled, description, kinds } = plugin.external;
+					const node = element("div", "settings-panel plugin-card");
+					node.dataset.part = "settings-panel";
+					node.dataset.plugin = plugin.id;
+					node.toggleAttribute("data-off", !plugin.enabled);
+					const head = element("div", "plugin-card-head");
+					const mark = element("span", "settings-tile");
+					if (plugin.enabled && !plugin.error) mark.dataset.tone = "accent";
+					mark.append(
+						icon(kinds.includes("皮肤") ? "sparkle" : kinds.includes("AI 工具") ? "tool" : bundled ? "shield" : "grip"),
 					);
+					const label = element("div");
+					const name = element("span", "settings-row-name", `${plugin.name} `);
+					name.append(element("small", "", version));
 					const state = plugin.loading ? "加载中…" : plugin.enabled ? "已启用。" : "已停用。";
 					const hint = plugin.error
-						? `${plugin.external?.dev ? "开发中 · " : ""}加载失败：${plugin.error}`
-						: plugin.external?.bundled
+						? `${dev ? "开发中 · " : ""}加载失败：${plugin.error}`
+						: bundled
 							? "随安装包提供，不能停用或卸载。"
-							: plugin.basic
-								? "基础功能，不能停用。"
-								: plugin.locked
-									? "企业策略停用，不能启用。"
-									: plugin.external
-										? `${plugin.external.dev ? "开发中" : "未验证"} · ${state}`
-										: state;
+							: `${dev ? "开发中" : "未验证"} · ${state}`;
 					const halted = plugin.enabled && stopped.get(plugin.id);
 					const note = element(
 						"span",
@@ -158,21 +216,18 @@ window.flowerPlugins.define({
 					);
 					if (plugin.error || halted) note.dataset.tone = "danger";
 					label.append(name, note);
-					const control = element("div", "settings-row-control");
-					const swap = toggle(`启用「${plugin.name}」`, plugin.enabled);
-					swap.disabled = plugin.basic || plugin.locked || Boolean(plugin.loading);
-					swap.addEventListener("change", async () => {
-						const wanted = swap.getAttribute("aria-checked") === "true";
-						swap.disabled = true;
-						const done = await ctx.plugins.setEnabled(plugin.id, wanted);
-						// 没切换成功时开关回到原状态：停用被取消（页面有未保存的修改），或启用后加载失败。
-						if (!done) {
-							swap.setAttribute("aria-checked", String(!wanted));
-							swap.disabled = false;
-							say(wanted ? `「${plugin.name}」加载失败，没有启用。` : `「${plugin.name}」仍在使用中，没有停用。`);
-						} else say(`已${wanted ? "启用" : "停用"}「${plugin.name}」。`);
-					});
-					control.append(swap);
+					head.append(mark, label, enableSwitch(plugin));
+					node.append(head);
+					if (description) {
+						const about = element("p", "plugin-card-note", description);
+						// 卡片里最多显示两行，悬停看全文。
+						about.title = description;
+						node.append(about);
+					}
+					const foot = element("div", "plugin-card-foot");
+					const tags = element("div", "settings-tags");
+					tags.append(...kinds.map((kind) => element("span", "settings-tag", kind)));
+					const control = element("div", "plugin-card-actions");
 					if (halted) {
 						const restart = button(
 							"重新启动",
@@ -192,7 +247,7 @@ window.flowerPlugins.define({
 						control.append(restart);
 					}
 					// 配置项只对启用中的插件可填（主进程只认生效的插件），停用期间保留已填的值；随安装包提供的也可以有。
-					if (plugin.external && plugin.enabled && ctx.plugins.settings(plugin.id).length) {
+					if (plugin.enabled && ctx.plugins.settings(plugin.id).length) {
 						const open = configuring?.id === plugin.id;
 						const setup = button(
 							open ? "收起配置" : "配置",
@@ -206,22 +261,20 @@ window.flowerPlugins.define({
 						setup.setAttribute("aria-expanded", String(open));
 						control.append(setup);
 					}
-					if (plugin.external?.dev) {
+					if (dev) {
 						const tools = button("打开开发者工具", () => void ctx.plugins.devtools(), "quiet");
 						tools.dataset.pluginDevtools = plugin.id;
 						control.append(tools);
 					}
-					if (plugin.external && !plugin.external.bundled) {
+					if (!bundled) {
 						// 开发中的插件只移除记录，文件夹不动；已安装的连文件一起删。
-						const verb = plugin.external.dev ? "移除" : "卸载";
+						const verb = dev ? "移除" : "卸载";
 						const remove = button(
 							verb,
 							async () => {
 								const sure = await confirm(
 									`${verb}「${plugin.name}」？`,
-									plugin.external.dev
-										? "只移除，不删除插件文件夹；它保存的本机数据会被删除。"
-										: "插件文件和它保存的本机数据会被删除。",
+									dev ? "只移除，不删除插件文件夹；它保存的本机数据会被删除。" : "插件文件和它保存的本机数据会被删除。",
 									verb,
 									true,
 								);
@@ -238,7 +291,8 @@ window.flowerPlugins.define({
 						remove.dataset.pluginUninstall = plugin.id;
 						control.append(remove);
 					}
-					node.append(label, control);
+					foot.append(tags, control);
+					if (kinds.length || control.childElementCount) node.append(foot);
 					return node;
 				}
 
@@ -247,7 +301,7 @@ window.flowerPlugins.define({
 				 * @param {object} plugin 插件 @returns {HTMLElement} 填写区
 				 */
 				function configPanel(plugin) {
-					const panel = element("div", "plugin-config");
+					const panel = element("div", "settings-panel plugin-config");
 					panel.dataset.pluginConfig = plugin.id;
 					/** 保存一项，成功时返回最新的值。@param {object} setting 配置项 @param {string | boolean} value 新值 @returns {Promise<object | undefined>} 值 */
 					const save = async (setting, value) => {
@@ -337,21 +391,28 @@ window.flowerPlugins.define({
 
 				function render() {
 					const all = ctx.plugins.list();
-					builtin.rows.replaceChildren(...all.filter((plugin) => !plugin.external).map(row));
-					const bundled = all.filter((plugin) => plugin.external?.bundled).map(row);
-					const external = all.filter((plugin) => plugin.external && !plugin.external.bundled).map(row);
+					const own = all.filter((plugin) => !plugin.external);
+					// 基础功能平时只在下面的一行里带过；加载失败时仍单独成格，写明原因。
+					const fixed = own.filter((plugin) => plugin.basic && !plugin.error);
+					builtin.rows.replaceChildren(...own.filter((plugin) => !fixed.includes(plugin)).map(cell));
+					always.replaceChildren(
+						"始终开启：",
+						...fixed.flatMap((plugin, index) => {
+							const name = element("span", "", plugin.name);
+							name.dataset.plugin = plugin.id;
+							return index ? ["、", name] : [name];
+						}),
+					);
+					const bundled = all.filter((plugin) => plugin.external?.bundled).map(card);
+					const external = all.filter((plugin) => plugin.external && !plugin.external.bundled).map(card);
 					// 安全启动时外部插件没有加载，列表里没有它们，给出原因与恢复入口。
 					if (ctx.plugins.safe()) {
-						const notice = element("div", "settings-row");
-						notice.dataset.part = "settings-row";
-						const label = element("div", "settings-row-label");
-						label.append(
-							element("span", "settings-row-name", "本次没有加载外部插件"),
-							element("span", "settings-row-hint", "上次启动加载插件时出错。确认问题插件后可重新加载。"),
+						const notice = settingRow(
+							"本次没有加载外部插件",
+							"上次启动加载插件时出错。确认问题插件后可重新加载。",
+							button("重新加载插件", () => void ctx.plugins.recover(), "secondary"),
 						);
-						const control = element("div", "settings-row-control");
-						control.append(button("重新加载插件", () => void ctx.plugins.recover(), "quiet"));
-						notice.append(label, control);
+						notice.classList.add("settings-panel", "plugin-notice");
 						external.unshift(notice);
 					}
 					// 展开的配置跟在它的插件后面（随安装包提供的或已安装的一组）；插件已停用或卸载时收起。

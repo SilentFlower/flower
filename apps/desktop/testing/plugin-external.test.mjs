@@ -211,7 +211,7 @@ test("外部插件：停用的不加载；启用时才加载且只加载一次�
 		name: "懒加载",
 		basic: false,
 		enabled: false,
-		external: { version: "1.0.0", dev: false },
+		external: { version: "1.0.0", dev: false, description: "", kinds: [] },
 	});
 	assert.equal(await plugins.setEnabled("lazy", true), true);
 	assert.equal(loads, 1);
@@ -817,7 +817,7 @@ test("随安装包提供的扩展：安全启动也加载且不写加载标记�
 		name: "企业扩展",
 		basic: true,
 		enabled: true,
-		external: { version: "1.0.0", dev: false, bundled: true },
+		external: { version: "1.0.0", dev: false, bundled: true, description: "", kinds: ["界面"] },
 	});
 	assert.equal(
 		view.plugins.list().some(({ id }) => id === "hello"),

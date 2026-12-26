@@ -169,7 +169,7 @@ test("脚本里的后门写法只作提醒：工作台全局、按 Flower 的类
 
 test("公开清单直接取自工作台源码：可替换视图、图标、变量与标记", () => {
 	const lists = publicLists();
-	assert.deepEqual(lists.views, ["home", "empty", "login", "session-row", "message-header"]);
+	assert.deepEqual(lists.views, ["home", "empty", "context", "login", "session-row", "message-header"]);
 	assert.ok(lists.icons.includes("sparkle") && lists.icons.includes("plus"));
 	assert.ok("--canvas" in lists.tokens && "--code-scheme" in lists.tokens);
 	assert.ok(lists.markers.parts.includes("message-body"));

@@ -302,7 +302,8 @@ try {
 	await by("extension-install").click();
 	await extRow().waitFor();
 	assert.equal(await filter("全部").getAttribute("aria-pressed"), "true");
-	assert.equal(await skillRow().locator(".package-type").textContent(), "个人技能");
+	assert.equal(await skillRow().locator(".package-type").textContent(), "技能");
+	assert.equal(await skillRow().getAttribute("data-package-place"), "personal");
 	assert.equal(await extRow().locator(".package-type").textContent(), "扩展");
 	await shot("目录-混合列表");
 	await filter("扩展").press("Enter");
@@ -435,10 +436,12 @@ try {
 	await filter("全部").press("Enter");
 	await extRow().waitFor();
 	assert(
-		await page.locator("#extension-list [data-package-kind]").evaluateAll((rows) =>
+		// 窄窗里名称与说明都不压到行尾的开关上。
+		await page.locator("#extension-list .package-item").evaluateAll((rows) =>
 			rows.every((row) => {
-				const [type, status] = [...row.querySelectorAll(".management-badge")].map((badge) => badge.getBoundingClientRect());
-				return type.width > 0 && status.width > 0 && (type.right <= status.left || type.bottom <= status.top);
+				const copy = row.querySelector(".directory-copy").getBoundingClientRect();
+				const control = row.querySelector(".switch").getBoundingClientRect();
+				return copy.width > 0 && control.width > 0 && copy.right <= control.left;
 			}),
 		),
 	);
