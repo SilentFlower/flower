@@ -3,7 +3,13 @@ import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { builtinPlugins, parsePolicy, readAvatar, readPolicy } from "../workbench/enterprise-policy.mjs";
+import {
+	builtinPlugins,
+	checkInstallerCover,
+	parsePolicy,
+	readAvatar,
+	readPolicy,
+} from "../workbench/enterprise-policy.mjs";
 
 const builtins = new Map([
 	["update", false],
@@ -22,7 +28,7 @@ const base = {
 const context = {
 	extensions: ["trusted-demo", "login-demo"],
 	builtins,
-	hasFile: (name) => name === "product.ico" || name === "avatar.svg",
+	hasFile: (name) => ["product.ico", "avatar.svg", "cover.png"].includes(name),
 };
 const parse = (value, extra = {}) => parsePolicy(JSON.stringify(value), { ...context, ...extra });
 const plain = (value) => JSON.parse(JSON.stringify(value));
@@ -86,11 +92,23 @@ test("企业策略：合格的策略规范化（缺省值补上，企业版缺�
 	});
 	assert.deepEqual([branded.product.shortName, branded.product.avatar], ["小助", "avatar.svg"]);
 	assert.deepEqual(plain(branded.appearance), { skin: "example.office" });
+	// 安装界面：写了的原样保留，没写的不补（沿用开源版的）；整段不写时策略里没有这一项。
+	const installer = {
+		cover: "cover.png",
+		coverColor: "#8E1B24",
+		welcome: "报价、对账、合同，交给小助。",
+		publisher: "示例公司",
+		publisherUrl: "https://www.example.com/",
+	};
+	assert.deepEqual(plain(parse({ ...base, installer }).installer), installer);
+	assert.deepEqual(plain(parse({ ...base, installer: { publisher: "示例公司" } }).installer), { publisher: "示例公司" });
+	assert.equal(branded.installer, undefined);
 	assert.ok(Object.isFrozen(minimal) && Object.isFrozen(minimal.product) && Object.isFrozen(minimal.models));
 });
 
 test("企业策略：每个字段的拒绝", () => {
 	const product = (edit) => ({ ...base, product: { ...base.product, ...edit } });
+	const installer = (value) => ({ ...base, installer: value });
 	for (const [value, message, extra] of [
 		[[], /要是一个对象/],
 		[{ ...base, sso: true }, /不认识的字段 sso/],
@@ -123,6 +141,26 @@ test("企业策略：每个字段的拒绝", () => {
 		[product({ avatar: "avatar.gif" }), /product.avatar/],
 		[product({ avatar: ".avatar.svg" }), /product.avatar/],
 		[product({ avatar: "missing.svg" }), /没有头像 missing.svg/],
+		[installer("cover.png"), /installer 要是对象/],
+		[installer({ title: "x" }), /不认识的字段 title/],
+		[installer({ cover: "cover.png" }), /要一起写/],
+		[installer({ coverColor: "#8E1B24" }), /要一起写/],
+		[installer({ cover: "../cover.png", coverColor: "#8E1B24" }), /installer.cover 要是/],
+		[installer({ cover: "cover.jpg", coverColor: "#8E1B24" }), /installer.cover 要是/],
+		[installer({ cover: "missing.png", coverColor: "#8E1B24" }), /没有安装界面图片 missing.png/],
+		[installer({ cover: "cover.png", coverColor: "red" }), /installer.coverColor 要写成/],
+		[installer({ welcome: "" }), /installer.welcome/],
+		[installer({ welcome: "长".repeat(81) }), /installer.welcome/],
+		[installer({ welcome: "第一行\n第二行" }), /installer.welcome/],
+		// 这些字符会截断安装器的命令行参数，或被当成 Inno Setup 的常量与占位。
+		...['"', "\\", "{", "}", "%"].map((mark) => [
+			installer({ publisher: `示例${mark}公司` }),
+			/installer.publisher 要是/,
+		]),
+		[installer({ publisherUrl: "https://www.example.com" }), /就要写 installer.publisher/],
+		[installer({ publisher: "示例公司", publisherUrl: "http://www.example.com" }), /https/],
+		[installer({ publisher: "示例公司", publisherUrl: "https://a:b@example.com" }), /https/],
+		[installer({ publisher: "示例公司", publisherUrl: "https://example.com/?q={app}" }), /https/],
 		[{ ...base, appearance: [] }, /appearance 要是对象/],
 		[{ ...base, appearance: { skin: "Office" } }, /appearance.skin 要是皮肤 id/],
 		[{ ...base, appearance: { skin: 1 } }, /appearance.skin 要是皮肤 id/],
@@ -241,4 +279,32 @@ test("企业策略：助手头像按策略目录读取——普通文件、SVG �
 	assert.throws(() => readAvatar(root, "big.svg"), /超过 64 KB/);
 	await symlink(join(root, "avatar.svg"), join(root, "linked.svg"));
 	assert.throws(() => readAvatar(root, "linked.svg"), /没有头像 linked.svg/);
+});
+
+/** 只有签名与 IHDR 的 PNG 头，够检查宽高用。@param {number} width 宽 @param {number} height 高 @returns {Buffer} 内容 */
+function pngHeader(width, height) {
+	const bytes = Buffer.alloc(33);
+	bytes.write("\x89PNG\r\n\x1a\n\0\0\0\rIHDR", "latin1");
+	bytes.writeUInt32BE(width, 16);
+	bytes.writeUInt32BE(height, 20);
+	return bytes;
+}
+
+test("企业策略：安装界面图片——普通文件、真是 PNG、不超过 1 MB、宽高比接近安装界面左侧区域", async (t) => {
+	const root = await mkdtemp(join(tmpdir(), "flower-cover-"));
+	t.after(() => rm(root, { recursive: true, force: true }));
+	const write = (name, bytes) => writeFile(join(root, name), bytes);
+	await write("cover.png", pngHeader(738, 1413));
+	checkInstallerCover(root, "cover.png");
+	await write("small.png", pngHeader(164, 314));
+	checkInstallerCover(root, "small.png");
+	assert.throws(() => checkInstallerCover(root, "missing.png"), /没有安装界面图片 missing.png/);
+	await symlink(join(root, "cover.png"), join(root, "linked.png"));
+	assert.throws(() => checkInstallerCover(root, "linked.png"), /没有安装界面图片 linked.png/);
+	await write("fake.png", "<svg/>".padEnd(40));
+	assert.throws(() => checkInstallerCover(root, "fake.png"), /不是 PNG/);
+	await write("wide.png", pngHeader(1000, 1000));
+	assert.throws(() => checkInstallerCover(root, "wide.png"), /1000×1000，宽高比要接近 164:314/);
+	await write("big.png", Buffer.concat([pngHeader(738, 1413), Buffer.alloc(1024 * 1024)]));
+	assert.throws(() => checkInstallerCover(root, "big.png"), /超过 1 MB/);
 });

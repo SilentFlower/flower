@@ -1,6 +1,6 @@
 # Flower 插件作者手册
 
-插件接口 **1.9**（1.0 起稳定，见「1.0 稳定接口」；1.1 新增了企业版登录用的接口，1.2 新增了受信扩展的托管模型服务，1.3 新增了托管服务的图标、说明、目录模型与默认档，企业版的助手名字、头像与默认皮肤，以及模型与推理强度选择器的标记，1.4 新增了上下文详情卡的替换、在用量页加内容与设置页面板的标记，企业版的显示币种与可用搜索服务，1.5 新增了托管模型服务的请求改写，1.6 新增了插件自己的图标，1.7 新增了「操作电脑」的裁决类别，1.8 新增了企业版默认开启内置功能的策略，1.9 新增了伙伴模板、自动化模板与内置头像的替换，以及自动化、伙伴、群聊与设置各页的标记）。这份手册是插件接口的唯一说明：清单字段、`ctx` 上的接口、可用的变量与标记、生命周期和限制。写插件时以这里和 `node flower-plugin.mjs list …` 的输出为准，不以 Flower 源码里的内部写法为准。
+插件接口 **1.10**（1.0 起稳定，见「1.0 稳定接口」；1.1 新增了企业版登录用的接口，1.2 新增了受信扩展的托管模型服务，1.3 新增了托管服务的图标、说明、目录模型与默认档，企业版的助手名字、头像与默认皮肤，以及模型与推理强度选择器的标记，1.4 新增了上下文详情卡的替换、在用量页加内容与设置页面板的标记，企业版的显示币种与可用搜索服务，1.5 新增了托管模型服务的请求改写，1.6 新增了插件自己的图标，1.7 新增了「操作电脑」的裁决类别，1.8 新增了企业版默认开启内置功能的策略，1.9 新增了伙伴模板、自动化模板与内置头像的替换，以及自动化、伙伴、群聊与设置各页的标记，1.10 新增了企业版 Windows 安装界面的策略）。这份手册是插件接口的唯一说明：清单字段、`ctx` 上的接口、可用的变量与标记、生命周期和限制。写插件时以这里和 `node flower-plugin.mjs list …` 的输出为准，不以 Flower 源码里的内部写法为准。
 
 ## 能做什么
 
@@ -149,6 +149,7 @@ export function activate(ctx) {
 - **1.7 新增**：内置功能多了「操作电脑」（id `computer`，默认关闭），企业策略可用 `builtins.disabled` 停用；`tool.call` 与 `approval.decided` 多一类 `computer`，只带 `app`（小写程序名，Mac 上是应用名）、`operation`（动作）与 `sensitive`（每次都要用户确认的动作），不带窗口标题、控件名与输入的文字。
 - **1.8 新增**：企业策略的 `builtins.enabled`（见「企业安装包」）。页面接口与 1.7 相同。
 - **1.9 新增**：`ctx.partners.templates`、`ctx.partners.avatars`、`ctx.automation.templates`（见下表）；标记：区域 `group`（群聊页）与 `group-composer`（群聊的输入框；里面的部件 `composer-input`、`composer-button`、`send-button` 与主会话同名，`composer` 区域仍只指主会话的输入框），各页共用的部件 `page-body`（设置页与整页的内容，`data-id` 是页的 id）、`page-header`、`page-crumbs`、`settings-form`（整张表单）、`list-mark`（行首图标）、`empty-state`、`template-card`（模板卡，`data-id` 是它在页面上的序号，从 1 开始、自动化的模板跨组连续编号，换了顺序会跟着变）、`template-note`（只读｜可写文件），伙伴的部件 `partner-row`、`partner-name`、`partner-avatar`、`partner-stack`（群的叠放头像）、`partner-identity`（设置里的头像区）、`avatar-option`、`home-partner`（伙伴新对话的头部），群聊的部件 `group-message`（`data-role` 为 `user` 或 `assistant`；成员发言另带 `data-status`：`running`、`spoke`、`stopped`、`failed` 等）、`group-avatar`、`group-name`、`group-plan`、`group-intro`（空群的说明）、`group-member-option`。用到的插件写 `"flower": "1.9"`。
+- **1.10 新增**：企业策略的 `installer`（见「企业安装包」）。页面接口与 1.9 相同。
 
 | 接口 | 说明 |
 | --- | --- |
@@ -408,6 +409,7 @@ npm run package:enterprise-mac -w @flower-ai/flower-desktop -- --dmg <DMG> --arc
 | `builtins` | `{ disabled: [id…], enabled: [id…] }`。`disabled` 是强制停用的内置功能（基础功能不能停用），员工不能打开；写 `"computer"` 即不许用「操作电脑」，主进程也拒绝（1.7 起有这个功能）；只想限制某些软件时用 `tool.call` 按 `app` 拒绝。`enabled`（1.8 起）把默认关闭的内置功能改成默认开启，目前只能写 `"computer"`：没选过的员工一上来就能用，不会先看到启用前的说明，要由企业自己告知；员工在「插件」页关掉后以员工为准 |
 | `hooks` | `{ "tool.call": "open" \| "closed", "model.request": …, "file.write": … }`：扩展裁决超时或出错时放行（`open`，缺省）还是拒绝（`closed`，理由「企业策略检查未完成」） |
 | `audit` | `{ bytes, full }`：每个扩展快照队列的容量（字节，缺省 512 MB，至少 16 MB）与写满时的处理（`"gap"` 缺省、`"block"`），见上文「快照」 |
+| `installer` | `{ cover, coverColor, welcome, publisher, publisherUrl }`（1.10 起，都可不写，没写的沿用开源版的）：Windows 安装界面。`cover` 是左侧整张图（企业目录里的 `.png`，不超过 1 MB，宽高比接近 164:314，建议 738×1413），`coverColor`（`#RRGGBB`）是图没铺满时露出的底色，两项要一起写；`welcome` 是第一页标题下的一句话（1～80 字，中英文界面都用它）；`publisher`（1～40 字）与 `publisherUrl`（`https`）是 Windows「已安装的应用」里显示的发布者与网址，只写发布者时网址留空。文字里不能有 `" \ { } %`。安装界面在 Flower 启动之前，插件改不了，只能用这里的设置；Mac 企业包没有安装界面，不用这一项 |
 
 开发时设 `FLOWER_ENTERPRISE_DIR` 指向放 `enterprise.json` 的目录（安装包里不认）；策略文件不合格时 Flower 提示原因后退出，不会以开源版身份运行。
 

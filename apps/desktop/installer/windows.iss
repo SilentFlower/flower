@@ -15,12 +15,25 @@
 #ifndef SetupIcon
   #define SetupIcon "artwork\flower.ico"
 #endif
+; 以下几项由企业策略的 installer 覆盖；Welcome 没有缺省值，不给时用 [Messages] 里的开源文案。
+#ifndef Cover
+  #define Cover "artwork\wizard-cover.png"
+#endif
+#ifndef CoverColor
+  #define CoverColor "#382B40"
+#endif
+#ifndef Publisher
+  #define Publisher "SilentFlower"
+#endif
+#ifndef PublisherUrl
+  #define PublisherUrl "https://github.com/SilentFlower/flower"
+#endif
 [Setup]
 AppId={#AppId}
 AppName={#AppName}
 AppVersion={#Version}
-AppPublisher=SilentFlower
-AppPublisherURL=https://github.com/SilentFlower/flower
+AppPublisher={#Publisher}
+AppPublisherURL={#PublisherUrl}
 DefaultDirName={userpf}\{#DirName}
 DisableWelcomePage=no
 DisableDirPage=no
@@ -35,9 +48,9 @@ OutputDir={#OutDir}
 OutputBaseFilename=Flower-Desktop-{#Version}-win32-x64-setup
 UninstallDisplayIcon={app}\Flower Desktop.exe
 SetupIconFile={#SetupIcon}
-WizardImageFile=artwork\wizard-cover.png
+WizardImageFile={#Cover}
 WizardSmallImageFile=artwork\wizard-mark.png
-WizardImageBackColor=#382B40
+WizardImageBackColor={#CoverColor}
 WizardBackColor=#FBFAF7
 WizardSizePercent=140,122
 WizardKeepAspectRatio=yes
@@ -68,8 +81,13 @@ english.ButtonBack=Back
 english.ButtonNext=Continue
 english.WelcomeLabel1=Install {#AppName}
 chinesesimplified.WelcomeLabel1=安装 {#AppName}
+#ifdef Welcome
+english.WelcomeLabel2={#Welcome}
+chinesesimplified.WelcomeLabel2={#Welcome}
+#else
 english.WelcomeLabel2=Set up your desktop workspace. Choose where to install Flower and how to open it.
 chinesesimplified.WelcomeLabel2=选择安装位置和启动方式，开始使用你的桌面工作台。
+#endif
 english.WizardSelectDir=Installation folder
 chinesesimplified.WizardSelectDir=安装位置
 english.SelectDirDesc=Choose where {#AppName} will be installed.

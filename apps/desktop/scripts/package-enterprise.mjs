@@ -4,7 +4,7 @@
  * --dev 打企业开发包：多放一个标记，允许打开开发者工具调试随包扩展（见 workbench/dev-package.mjs），不要发给员工。
  * --build 企业构建号（2～9999）：开源版本不变、企业重打时版本号记为「开源版本-N」（0.1.21-2），
  *   安装器与自动更新据此认出是更新的版本；同一开源版本第一次打包不带。
- * 企业目录里放 enterprise.json、extensions/<id>/（与策略的 extensions 一一对应）和策略里的图标与助手头像。
+ * 企业目录里放 enterprise.json、extensions/<id>/（与策略的 extensions 一一对应）和策略里的图标、助手头像与安装界面图片。
  * 之后照常用 release:windows 出企业便携包与更新清单，installer/build-windows.ps1 出企业安装器。
  * 用与载荷同一版本的打包工具：内置插件清单（扩展不能与之重名、哪些基础功能不能停用）按工具自带的源码核对。
  * 设计见任务 12-23-desktop-enterprise-ext 的 design.md 3.2。
@@ -18,6 +18,8 @@ import { parseArgs } from "node:util";
 import { devPackageFile } from "../workbench/dev-package.mjs";
 import {
 	builtinPlugins,
+	checkInstallerCover,
+	installerCoverFile,
 	parsePolicy,
 	policyFieldApi,
 	policyFile,
@@ -63,7 +65,7 @@ export async function outputTarget(output, inputs) {
 
 /**
  * 校验企业目录（Windows 与 Mac 企业打包共用）：随包扩展同受信扩展的启动校验（清单、链接、限额、不与内置重名），
- * 插件接口版本按载荷的核对；策略与头像同启动时的检查。
+ * 插件接口版本按载荷的核对；策略与头像同启动时的检查，安装界面图片在这里检查。
  * @param {string} sourceDir 企业目录（真实路径） @param {string} pluginApiVersion 载荷的插件接口版本
  * @returns {Promise<{extensions: object[], text: string, policy: object}>} 随包扩展、策略原文与规范化后的策略
  */
@@ -85,6 +87,7 @@ export async function readEnterpriseSource(sourceDir, pluginApiVersion) {
 		});
 		// 头像与启动时同一套检查（类型、大小、不经过链接），不合格的不打进包里。
 		if (policy.product.avatar) readAvatar(sourceDir, policy.product.avatar);
+		if (policy.installer?.cover) checkInstallerCover(sourceDir, policy.installer.cover);
 	} catch (error) {
 		throw new Error(`${join(sourceDir, policyFile)} 无效：${error.message}`);
 	}
@@ -145,6 +148,8 @@ export async function packageEnterprise({ payload, source, output, dev = false, 
 		if (policy.product.icon) await cp(join(sourceDir, policy.product.icon), join(resources, "flower.ico"));
 		// 头像与 enterprise.json 放在一起：启动时按策略目录读取（开发时同 FLOWER_ENTERPRISE_DIR）。
 		if (policy.product.avatar) await cp(join(sourceDir, policy.product.avatar), join(resources, policy.product.avatar));
+		// 安装器只拿得到便携包，左侧图随载荷带过去，用固定文件名。
+		if (policy.installer?.cover) await cp(join(sourceDir, policy.installer.cover), join(resources, installerCoverFile));
 		if (dev) await writeFile(join(resources, devPackageFile), "企业开发包：允许打开开发者工具，不要发给员工。\n");
 		// 运行文件的图标与版本信息里的产品名换成企业的；文件名不变（启动器与更新安装按它找程序）。
 		const exe = join(target, `${product}.exe`);

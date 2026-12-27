@@ -14,6 +14,12 @@ const exists = (path) =>
 		() => false,
 	);
 
+// 安装界面左侧图：只看签名与宽高（738×1413）。
+const cover = Buffer.alloc(33);
+cover.write("\x89PNG\r\n\x1a\n\0\0\0\rIHDR", "latin1");
+cover.writeUInt32BE(738, 16);
+cover.writeUInt32BE(1413, 20);
+
 /**
  * 假的开源载荷与企业目录：载荷有标记、运行文件、app.asar 与图标；企业目录有策略、示例扩展与企业图标。
  * @param {import("node:test").TestContext} t 测试 @returns {Promise<object>} 路径
@@ -149,11 +155,13 @@ test("企业打包：输出要是与输入互不包含的新目录；载荷要�
 
 	const policyPath = join(source, "enterprise.json");
 	const policy = JSON.parse(await readFile(policyPath, "utf8"));
+	await writeFile(join(source, "cover.png"), cover);
 	// 旧载荷的程序不认识后来新增的策略字段，会在启动时退出：打包时就拦下，新载荷照常。
 	for (const [extra, field, wanted] of [
 		[{ usage: { currency: "CNY", rate: 7.3 } }, "usage", "1.4"],
 		[{ web: { providers: ["baidu"] } }, "web", "1.4"],
 		[{ builtins: { enabled: ["computer"] } }, "builtins.enabled", "1.8"],
+		[{ installer: { cover: "cover.png", coverColor: "#8E1B24", publisher: "示例公司" } }, "installer", "1.10"],
 	]) {
 		await writeFile(policyPath, JSON.stringify({ ...policy, ...extra }));
 		await assert.rejects(packageEnterprise({ payload, source, output, runtime }), {
@@ -163,6 +171,12 @@ test("企业打包：输出要是与输入互不包含的新目录；载荷要�
 		await packageEnterprise({ payload, source, output: join(root, field), runtime });
 		await writeFile(markerPath, JSON.stringify(marker));
 	}
+	// 安装界面图片按固定文件名随载荷带给安装器；没写的包里没有这个文件，不是 PNG 的不打进包里。
+	assert.deepEqual(await readFile(join(root, "installer", "resources", "installer-cover.png")), cover);
+	assert.equal(await exists(join(root, "usage", "resources", "installer-cover.png")), false);
+	await writeFile(join(source, "fake.png"), "图片".repeat(20));
+	await writeFile(policyPath, JSON.stringify({ ...policy, installer: { cover: "fake.png", coverColor: "#8E1B24" } }));
+	await assert.rejects(packageEnterprise({ payload, source, output, runtime }), /安装界面图片 fake\.png 不是 PNG/);
 	await writeFile(policyPath, JSON.stringify({ ...policy, extensions: [] }));
 	await assert.rejects(packageEnterprise({ payload, source, output, runtime }), /trusted-demo 没有写进策略/);
 	await writeFile(policyPath, JSON.stringify({ ...policy, product: { ...policy.product, icon: "missing.ico" } }));

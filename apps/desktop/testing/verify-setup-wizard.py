@@ -101,8 +101,8 @@ def screenshot(hwnd, path):
                      + chunk(b"IDAT", zlib.compress(scanlines)) + chunk(b"IEND", b""))
 
 
-def check(setup, output, directory, install):
-    """读取并操作中文向导；完整模式在提供的全新目录安装，预览模式只走到快捷方式页。"""
+def check(setup, output, directory, install, name="Flower"):
+    """读取并操作中文向导；完整模式在提供的全新目录安装，预览模式只走到快捷方式页。name 是窗口标题里的产品名，企业包传自己的。"""
     # Inno 把 ICO 中的各尺寸图像嵌入 EXE 的 RT_ICON 资源。核对真实品牌字节。
     icon_path = Path(__file__).resolve().parents[1] / "installer/artwork/flower.ico"
     if install:
@@ -115,7 +115,7 @@ def check(setup, output, directory, install):
     output.mkdir(parents=True, exist_ok=True)
     proc = subprocess.Popen([str(setup), "/LANG=chinesesimplified", "/NORESTART", "/SP-"])
     try:
-        hwnd = wait(lambda: next((h for h, k, t in controls() if k == "TWizardForm" and "Flower" in t), None), "未找到安装窗口")
+        hwnd = wait(lambda: next((h for h, k, t in controls() if k == "TWizardForm" and name in t), None), "未找到安装窗口")
         def button(title):
             return next((h for h, k, t in controls(hwnd) if "Button" in k and enabled(h) and title in t.replace("&", "")), None)
         def click(title):
@@ -158,5 +158,6 @@ if __name__ == "__main__":
     parser.add_argument("output", type=Path)
     parser.add_argument("directory", type=Path)
     parser.add_argument("--install", action="store_true")
+    parser.add_argument("--name", default="Flower", help="窗口标题里的产品名，企业包传自己的")
     args = parser.parse_args()
-    check(args.setup, args.output, args.directory, args.install)
+    check(args.setup, args.output, args.directory, args.install, args.name)

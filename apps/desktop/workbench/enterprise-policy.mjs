@@ -1,6 +1,6 @@
 /**
  * 企业策略 enterprise.json：企业安装包的产品身份、随包扩展清单、登录扩展、更新地址、插件限制、模型服务限制、花费的显示币种、
- * 可用的搜索服务、默认皮肤、强制停用与默认开启的内置功能。
+ * 可用的搜索服务、默认皮肤、强制停用与默认开启的内置功能，以及 Windows 安装界面的左侧图、欢迎语与发布者。
  * 打包时（scripts/package-enterprise.mjs）与启动时（main.mjs launchWorkbench）用同一份校验；没有这个文件就是开源版。
  * 企业包靠不同的产品名、应用标识、资料目录与安装目录与开源版并存；可执行文件名与便携安装标记不随企业变（程序间认的名字）。
  * 设计见任务 12-23-desktop-enterprise-ext 的 design.md 3.2。
@@ -24,12 +24,18 @@ const fields = new Set([
 	"builtins",
 	"hooks",
 	"audit",
+	"installer",
 ]);
 /**
  * 后来新增的策略字段（用点隔开层级）与它要求的插件接口版本：旧载荷的程序不认识这些字段，会在启动时按「策略无效」退出，
  * 打包时先拦下。
  */
-export const policyFieldApi = Object.freeze({ usage: "1.4", web: "1.4", "builtins.enabled": "1.8" });
+export const policyFieldApi = Object.freeze({
+	usage: "1.4",
+	web: "1.4",
+	"builtins.enabled": "1.8",
+	installer: "1.10",
+});
 // 开源版默认关闭、要用户自己打开的内置功能：只有它们用得着由企业改成默认开启。
 const offByDefault = new Set(["computer"]);
 // 能限定的搜索服务：内置的各家，加上「让别的模型代搜」（model）。
@@ -47,6 +53,13 @@ const avatarTypes = new Map([
 	[".png", "image/png"],
 ]);
 const avatarLimit = 64 * 1024;
+/** 安装界面左侧图在安装包 resources 里的固定文件名：installer/build-windows.ps1 从便携包里按它取图。 */
+export const installerCoverFile = "installer-cover.png";
+const coverLimit = 1024 * 1024;
+// 安装界面左侧区域的宽高（Inno Setup 在 100% 缩放下的尺寸）：图按这个比例铺满，差得多会变形。
+const coverRatio = 164 / 314;
+// 安装界面的文字要经命令行交给 Inno Setup：引号与反斜杠会截断参数，花括号与百分号是它的常量与占位写法。
+const installerUnsafe = /[\p{Cc}"\\{}%]/u;
 // 皮肤 id 的写法与页面登记皮肤时相同（theme-preload.js 的 normalizeSkin）。
 const skinId = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 // 产品名与资料目录名用作 Windows 目录名与快捷方式名：不含路径分隔符、保留字符与控制字符。
@@ -75,6 +88,23 @@ function only(value, allowed, label) {
 function nameOf(value, label) {
 	if (typeof value !== "string" || value !== value.trim() || !displayName.test(value) || value.endsWith("."))
 		throw new Error(`${label} 要是 1～40 字，不含 \\ / : * ? " < > | 等字符`);
+	return value;
+}
+
+/**
+ * 安装界面里的一行文字（可以不写）：首尾不留空白，不含控制字符与会弄坏安装器参数的字符。
+ * @param {unknown} value 原值 @param {string} label 字段 @param {number} limit 字数上限 @returns {string | undefined} 文字
+ */
+function installerText(value, label, limit) {
+	if (value === undefined) return undefined;
+	if (
+		typeof value !== "string" ||
+		!value ||
+		value !== value.trim() ||
+		value.length > limit ||
+		installerUnsafe.test(value)
+	)
+		throw new Error(`${label} 要是 1～${limit} 字的单行文字，不含 " \\ { } %`);
 	return value;
 }
 
@@ -235,6 +265,37 @@ export function parsePolicy(text, { extensions, builtins, hasFile, ignoreExtra =
 	if (audit.full !== undefined && audit.full !== "gap" && audit.full !== "block")
 		throw new Error('audit.full 要是 "gap" 或 "block"');
 
+	let installer;
+	if (value.installer !== undefined) {
+		if (!isObject(value.installer)) throw new Error("installer 要是对象");
+		only(value.installer, new Set(["cover", "coverColor", "welcome", "publisher", "publisherUrl"]), "installer ");
+		const { cover, coverColor, publisherUrl } = value.installer;
+		// 底色在图没铺满时露出来，要与图一起换，否则边上会露出开源版的颜色。
+		if ((cover === undefined) !== (coverColor === undefined))
+			throw new Error("installer.cover 与 installer.coverColor 要一起写");
+		if (cover !== undefined) {
+			if (typeof cover !== "string" || !/^[\w.-]{1,64}\.png$/i.test(cover) || cover.startsWith("."))
+				throw new Error("installer.cover 要是企业目录里的 .png 文件名");
+			if (hasFile && !hasFile(cover)) throw new Error(`企业目录里没有安装界面图片 ${cover}`);
+			if (typeof coverColor !== "string" || !/^#[0-9a-f]{6}$/i.test(coverColor))
+				throw new Error("installer.coverColor 要写成 #RRGGBB");
+		}
+		const welcome = installerText(value.installer.welcome, "installer.welcome", 80);
+		const publisher = installerText(value.installer.publisher, "installer.publisher", 40);
+		if (publisherUrl !== undefined) {
+			const url = typeof publisherUrl === "string" ? URL.parse(publisherUrl) : null;
+			if (url?.protocol !== "https:" || url.username || url.password || installerUnsafe.test(publisherUrl))
+				throw new Error('installer.publisherUrl 要是 https 地址，不带账号，不含 " \\ { } %');
+			if (!publisher) throw new Error("写了 installer.publisherUrl 就要写 installer.publisher");
+		}
+		installer = Object.freeze({
+			...(cover && { cover, coverColor }),
+			...(welcome && { welcome }),
+			...(publisher && { publisher }),
+			...(publisherUrl && { publisherUrl }),
+		});
+	}
+
 	const builtin = value.builtins ?? {};
 	if (!isObject(builtin)) throw new Error("builtins 要是对象");
 	only(builtin, new Set(["disabled", "enabled"]), "builtins ");
@@ -285,6 +346,8 @@ export function parsePolicy(text, { extensions, builtins, hasFile, ignoreExtra =
 		hooks: Object.freeze({ ...hooks }),
 		// 每个扩展的快照队列容量与写满时的处理：gap 只留缺口记录照常写，block 拒绝写入。
 		audit: Object.freeze({ bytes: audit.bytes ?? spoolDefaultBytes, full: audit.full ?? "gap" }),
+		// 只在出安装器时用（installer/build-windows.ps1），程序运行时不看；没写的项沿用开源版的。
+		...(installer && { installer }),
 	});
 }
 
@@ -345,4 +408,28 @@ export function readAvatar(directory, name) {
 	if (!info?.isFile()) throw new Error(`企业目录里没有头像 ${name}`);
 	if (info.size > avatarLimit) throw new Error(`头像 ${name} 超过 64 KB`);
 	return { type: avatarTypes.get(extname(name).toLowerCase()), bytes: new Uint8Array(readFileSync(path)) };
+}
+
+/**
+ * 检查安装界面左侧图：企业目录里的普通文件（不跟随链接）、真是 PNG、不超过 1 MB、宽高比与安装界面左侧区域相差不到 2%。
+ * 只在打包时用；不合格时抛错。
+ * @param {string} directory 企业目录 @param {string} name 策略里的 installer.cover @returns {void}
+ */
+export function checkInstallerCover(directory, name) {
+	const path = join(directory, name);
+	const info = lstatSync(path, { throwIfNoEntry: false });
+	if (!info?.isFile()) throw new Error(`企业目录里没有安装界面图片 ${name}`);
+	if (info.size > coverLimit) throw new Error(`安装界面图片 ${name} 超过 1 MB`);
+	const bytes = readFileSync(path);
+	// PNG 固定以 8 字节签名开头，紧接着是 IHDR 块，宽高在第 16、20 字节。
+	if (
+		bytes.length < 24 ||
+		bytes.toString("latin1", 0, 8) !== "\x89PNG\r\n\x1a\n" ||
+		bytes.toString("latin1", 12, 16) !== "IHDR"
+	)
+		throw new Error(`安装界面图片 ${name} 不是 PNG`);
+	const width = bytes.readUInt32BE(16);
+	const height = bytes.readUInt32BE(20);
+	if (!width || !height || Math.abs(width / height / coverRatio - 1) > 0.02)
+		throw new Error(`安装界面图片 ${name} 是 ${width}×${height}，宽高比要接近 164:314，建议 738×1413`);
 }
