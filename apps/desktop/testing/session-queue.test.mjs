@@ -4,7 +4,7 @@ import test from "node:test";
 import { createSessionQueue, storedQueue } from "../workbench/session-queue.mjs";
 
 /** 用内存记录与可控的运行状态驱动队列，按提交顺序记录发送内容。 */
-function harness() {
+function harness({ gather } = {}) {
 	const id = randomUUID();
 	const record = { id };
 	const sent = [];
@@ -12,12 +12,16 @@ function harness() {
 	const submitted = [];
 	const steered = [];
 	const notices = [];
+	// 让命令交回的运行编号、已取消的运行，以及界面刷新次数。
+	const urged = [];
+	const cancelled = [];
 	let tail = Promise.resolve();
-	const state = { busy: false, run: undefined, failSubmit: undefined, persisted: 0, open: true };
+	const state = { busy: false, run: undefined, failSubmit: undefined, persisted: 0, open: true, changes: 0 };
 	const queue = createSessionQueue({
 		find: (key) => (key === id ? record : undefined),
 		list: () => [record],
 		persist: async () => {
+			if (state.failPersist) throw new Error(state.failPersist);
 			state.persisted++;
 		},
 		submit: async (_key, item) => {
@@ -30,8 +34,16 @@ function harness() {
 			return { requestId: randomUUID(), input: item.input };
 		},
 		steer: async (_key, runId, item) => {
+			await state.reading?.(item);
 			steered.push([runId, item.input]);
 		},
+		urge: (runId) => urged.push([runId, steered.length]),
+		cancel: async (_key, runId) => {
+			if (state.failCancel) throw new Error(state.failCancel);
+			cancelled.push(runId);
+		},
+		changed: () => state.changes++,
+		...(gather !== undefined && { gather }),
 		running: () => state.run,
 		busy: () => state.busy,
 		notify: (_key, text) => notices.push(text),
@@ -49,6 +61,8 @@ function harness() {
 		sent,
 		submitted,
 		steered,
+		urged,
+		cancelled,
 		notices,
 		state,
 		settle: () => tail,
@@ -295,4 +309,126 @@ test("换人登录清掉上一位的排队消息：之后新员工发的消息�
 	await h.queue.accept(h.record, "新员工的问题");
 	await h.settle();
 	assert.deepEqual(h.sent, ["新员工的问题"]);
+});
+
+/** 有一条运行中的请求与两条排队消息。@param {object} [options] 传给 harness @returns {Promise<object>} 队列与两条消息 */
+async function steering(options) {
+	const h = harness(options);
+	await h.queue.accept(h.record, "第一问");
+	await h.queue.accept(h.record, "甲");
+	await h.queue.accept(h.record, "乙");
+	h.state.run = { runId: "run-1" };
+	const [first, second] = storedQueue(h.record);
+	return { h, first, second };
+}
+
+test("插话：点下去立即刷新界面，排入执行体后才让命令交回；连发的等慢的那条一起送", async () => {
+	const { h, first, second } = await steering();
+	let release;
+	h.state.reading = (item) => item.id === second.id && new Promise((resolve) => (release = resolve));
+	const slow = h.queue.steer(h.id, second.id);
+	assert.equal(h.state.changes, 1, "还没排入就先显示插话中");
+	assert.equal(h.queue.view(h.id).items[1].steering, true);
+	assert.equal(h.queue.urgent("run-1"), false, "附件还在读取时不让命令交回");
+	const quick = h.queue.steer(h.id, first.id);
+	await new Promise((resolve) => setImmediate(resolve));
+	assert.equal(h.queue.urgent("run-1"), true);
+	assert.deepEqual(h.urged, [], "另一条还没排入，先等它");
+	release();
+	await Promise.all([slow, quick]);
+	assert.ok(h.urged.length >= 1);
+	for (const [runId, count] of h.urged) assert.deepEqual([runId, count], ["run-1", 2]);
+});
+
+test("插话：另一条迟迟排不进去时不一直等；排入失败恢复原样且不让命令交回", async () => {
+	const { h, first, second } = await steering({ gather: 20 });
+	h.state.reading = (item) => item.id === second.id && new Promise(() => {});
+	void h.queue.steer(h.id, second.id);
+	await h.queue.steer(h.id, first.id);
+	assert.deepEqual(h.urged, [["run-1", 1]]);
+	const failed = await steering();
+	failed.h.state.reading = () => Promise.reject(new Error("附件读不出"));
+	await assert.rejects(failed.h.queue.steer(failed.h.id, failed.first.id), /附件读不出/);
+	assert.equal(failed.h.queue.view(failed.h.id).items[0].steering, false);
+	assert.equal(failed.h.state.changes, 2);
+	assert.deepEqual(failed.h.urged, []);
+});
+
+test("停止并发送：取消当前运行后直接发这一条，不暂停；别的未送达插话留在后面", async () => {
+	const { h, first, second } = await steering();
+	await h.queue.steer(h.id, first.id);
+	await h.queue.sendNow(h.id, second.id);
+	assert.deepEqual(h.cancelled, ["run-1"]);
+	assert.equal(h.queue.view(h.id).items[1].sending, true);
+	await h.finish("run-1");
+	assert.deepEqual(h.sent, ["第一问", "乙"]);
+	assert.deepEqual(h.inputs(), ["甲"]);
+	assert.equal(h.record.queuePaused, undefined);
+	assert.equal(h.queue.view(h.id).items[0].steering, false);
+	assert.deepEqual(h.notices, []);
+	// 意图只用一次：下一轮结束按正常顺序派发。
+	await h.finish("run-2");
+	assert.deepEqual(h.sent, ["第一问", "乙", "甲"]);
+});
+
+test("停止并发送：取消生效前恰好送达的也会重新发出，不会错发别的", async () => {
+	const { h, first } = await steering();
+	await h.queue.steer(h.id, first.id);
+	await h.queue.sendNow(h.id, first.id);
+	h.queue.receive({ type: "steered", sessionId: h.id, steerId: first.id });
+	await h.settle();
+	assert.deepEqual(h.inputs(), ["乙"]);
+	await h.finish("run-1");
+	assert.deepEqual(h.sent, ["第一问", "甲"]);
+	assert.deepEqual(h.inputs(), ["乙"]);
+});
+
+test("停止并发送：保存失败时留在队首并暂停、说明原因，已送达的那条也不丢", async () => {
+	const { h, first } = await steering();
+	await h.queue.steer(h.id, first.id);
+	await h.queue.sendNow(h.id, first.id);
+	h.queue.receive({ type: "steered", sessionId: h.id, steerId: first.id });
+	await h.settle();
+	h.state.failPersist = "磁盘已满";
+	await h.finish("run-1");
+	assert.deepEqual(h.sent, ["第一问"]);
+	assert.deepEqual(h.inputs(), ["甲", "乙"]);
+	assert.equal(h.queue.view(h.id).paused, true);
+	assert.match(h.notices.join(), /没能马上发送.*磁盘已满/);
+	h.state.failPersist = undefined;
+	await h.queue.resume(h.id);
+	await h.settle();
+	assert.deepEqual(h.sent, ["第一问", "甲"]);
+});
+
+test("消息已经发出或插话已经送达，移出队列时写盘失败：不会再发一遍", async () => {
+	const { h, first } = await steering();
+	h.state.failPersist = "磁盘已满";
+	await h.finish("run-1");
+	assert.deepEqual(h.sent, ["第一问", "甲"]);
+	assert.deepEqual(h.inputs(), ["乙"]);
+	h.state.run = { runId: "run-2" };
+	const [second] = storedQueue(h.record);
+	assert.notEqual(second.id, first.id);
+	await h.queue.steer(h.id, second.id);
+	h.queue.receive({ type: "steered", sessionId: h.id, steerId: second.id });
+	await h.settle();
+	await h.finish("run-2");
+	assert.deepEqual(h.sent, ["第一问", "甲"]);
+	assert.deepEqual(h.inputs(), []);
+});
+
+test("停止并发送：取消失败撤回；随后用户按普通停止时照旧暂停", async () => {
+	const { h, first } = await steering();
+	h.state.failCancel = "工作进程已关闭";
+	await assert.rejects(h.queue.sendNow(h.id, first.id), /工作进程已关闭/);
+	assert.equal(h.queue.view(h.id).items[0].sending, undefined);
+	h.state.failCancel = undefined;
+	await h.queue.sendNow(h.id, first.id);
+	h.queue.pause(h.id);
+	await h.finish("run-1");
+	assert.deepEqual(h.sent, ["第一问"]);
+	assert.equal(h.record.queuePaused, true);
+	await assert.rejects(h.queue.sendNow(h.id, first.id), /没有运行中的任务/);
+	await assert.rejects(h.queue.sendNow(h.id, randomUUID()), /已发送或已删除/);
 });

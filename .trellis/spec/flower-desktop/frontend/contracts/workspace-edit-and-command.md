@@ -4,7 +4,7 @@
 
 ### 1. Scope / Trigger
 
-- 触发：改动 `file-tools.mjs`、`shell-runner.mjs`、`turn-changes.mjs` 的文件记录，worker 的 `commandTools` / `ledgerRequest` / `stepWithNote`，Host 的 `shell` / `shell-job` 帧，Main 的 `runShell` / `shellJob` / `closeDetail` / `stop-shell-job`，审批卡的读取与文件写入分支，`ui/turn-changes.js` 的逐个撤销，`ui/background-tasks.js` 的命令行，或步骤的 `note` / `output`。
+- 触发：改动 `file-tools.mjs`、`shell-runner.mjs`、`turn-changes.mjs` 的文件记录，worker 的 `commandTools` / `ledgerRequest` / `stepWithNote`，Host 的 `shell` / `shell-job` 帧，Main 的 `runShell` / `shellJob` / `closeDetail` / `stop-shell-job`，审批卡的读取与文件写入分支，`ui/turn-changes.js` 的逐个撤销，`ui/background-tasks.js` 的命令行、`ui/job-bar.js`、Main 的 `followJobs`，或步骤的 `note` / `output`。
 - 跨越 worker、Host、Main 与渲染层，涉及工作区外读写、子进程生命周期和撤销账本。
 
 ### 2. Signatures
@@ -21,16 +21,18 @@ matchFiles({ scope, pattern, flags, glob?, home, budget, signal?, ranges? }) // 
 // text-codec.mjs（模型工具、右栏预览与右栏编辑共用）
 decodeText(bytes) // → { text, bom: "" | "utf8" | "utf16le", legacy? } | undefined（含 NUL 为二进制）
 encodeText(text, bom) // → Buffer
-// worker：commandTools(session, workspace, link, readOnly) → run_command(command, timeout?, background?) + command_job(action, id?, offset?)
+// worker：commandTools(session, workspace, link, readOnly) → run_command(command, timeout?, background?) + command_job(action, id?, offset?, timeout?)
 // worker → Host → Main（回帧 shell-result / shell-job-result，取消用 cancel-host-call）
 { kind: "approval", category: "read", path }                                     // 工作区外读取
 { kind: "approval", category: "write", operation: "edit"|"create"|"overwrite", path, added, removed, preview } // path 为实际绝对路径
 { kind: "shell", id, session, workspaceId, requestId, runId, toolCallId, command, timeout, background, subagent? } // → { text, isError }
-{ kind: "shell-job", id, session, workspaceId, requestId, runId, action: "list"|"read"|"stop", job?, offset?, subagent? } // → string
+{ kind: "shell-job", id, session, workspaceId, requestId, runId, action: "list"|"read"|"wait"|"stop", job?, offset?, timeout?, subagent? } // → string
 // Main → 渲染层
-{ kind: "tool-output", sessionId, toolCallId, tail /* 最后 6 行，≤600 字 */ }
-// Main：createShellRunner({ directory, onChange, environment? })
-//   → run(spec, signal) / control(session, { action, id, offset }) / rows() / running() / stop(session, id) / stopSession(session) / closeAll()
+{ kind: "tool-output", sessionId, toolCallId, tail /* 最后 6 行，≤600 字 */ }；{ kind: "job-output", session, id, tail }
+// Main：createShellRunner({ directory, onChange, onTail?, urgent?, environment? })
+//   → run(spec, signal) / control(session, { action, id, offset, timeout, runId? }, signal) / rows(session?) / running() / stop(session, id)
+//   / yield(runId) / hasNews(session) / news(session) / tell(ids) / recall(ids) / dismiss(session) / stopSession(session) / closeAll()
+// state().jobs：当前会话运行中的后台命令；提交帧：jobResults（结果摘要）、follow: true（自动接着做的一轮）
 // 账本：beginFileChange(directory, workspace, session, requestId, { path, file, before }) → entry；finishFileChange(entry, after)；discardFileChange(entry)
 // preload：stopShellJob(session, id)；undoTurnChanges(session, request, paths?)；turnRecovery(session, request, location, "open"|"copy")
 // turn-changes.mjs：recoveryRoot(directory /* <资料目录>/sessions */) → <资料目录>/撤销恢复；列表与撤销结果的文件带 recoveryPath（绝对路径），在恢复根下的另带 recovery（本次撤销的目录）
@@ -77,7 +79,14 @@ encodeText(text, bom) // → Buffer
   - 环境变量按终端规则去掉 `ELECTRON_*`、`NODE_OPTIONS`、`NODE_PATH`、`FLOWER_*`。stdin 忽略；POSIX 下 `detached`，按进程组发信号。
   - 前台：默认超时 120 秒，最长 600 秒。返回给模型的输出首尾各约 15 KiB。进程 `exit` 后最多 300 ms 收尾，不等输出管道关闭（命令留下的后台进程会占住管道）。
   - 后台：启动后 3 秒返回编号与已有输出；每个会话最多 8 条运行中的后台命令；内存保留最近 1 MiB 输出，日志最多 16 MiB，`command_job read` 按字节位置读取。
+  - 插话时转后台：`yield(runId)` 让这次主会话运行里的前台命令与 `wait` 先交回，命令继续跑、不重新审批、不受 8 条上限；子代理的不动。超时跟着进程走，转到后台后到点照样结束。
+  - 等待用 `command_job wait`（缺省 300 秒，最长 600），命令结束、到时、插话或取消就返回；取消只结束等待。
   - 执行器创建时删除 `command-output`：命令不跨重启，旧日志已无法读取。
+- 后台命令跑完后自动接着做（`followJobs`）：
+  - 只给用户自己的对话（`followOwner`）。自动化、伙伴往来与群聊成员的结果在那一轮结束时就交出去了，工具返回里也不能写「跑完会自动接着做」，否则模型会提前收工。
+  - 会话空闲、没有排队消息、目标不在进行时才开；最多连续 10 轮（用户发消息后清零），计划模式打开时不开（那一轮能改文件），这两种只提醒。
+  - 「模型已知道结果」（`told`）与「不再自动接着做」（`quiet`）分开记：用户停止过（会话里、右栏、全局快捷键）的只记 `quiet`，结果随下一条消息带上。
+  - 带着结果的那一轮没成功、工作进程退出或被「重新回答」移除时，结果没进上下文，`recall` 还回去并记 `quiet`，不会反复自动重来。还没交出去的结果不随旧记录清理。
 - 收尾：
   - 删除会话时 `stopSession`；从右栏停止、超时、取消时异步结束进程树（Windows `taskkill /T /F`，POSIX 先 SIGTERM，2 秒后 SIGKILL）。
   - `will-quit` 时 `closeAll()` 必须同步完成：Windows 用 `spawnSync taskkill`，POSIX 先 SIGTERM、`Atomics.wait` 最多 0.5 秒再 SIGKILL。
@@ -130,7 +139,9 @@ encodeText(text, bom) // → Buffer
 - `testing/shell-runner.test.mjs`：
   - 三平台启动参数；截断与按字节位置读取。
   - 超时与取消后孙进程退出；后台命令的会话隔离与 8 条上限；`stopSession` 删除日志。
+  - 插话时转后台且超时仍有效、等待、结果的交出与还回。
   - 命令留下后台进程时按时返回；`closeAll` 同步结束忽略 SIGTERM 的进程；启动时清理旧日志。
+- `testing/steer-jobs-desktop.test.mjs`（真实 Main 与 worker）：跑完自动接着做并带上结果；停止过、右栏取消、计划模式不接着做；失败后重试与重新回答仍带结果；压缩期间跑完的在压缩后接着做。
 - `testing/edit-command-desktop.test.mjs`（真实 Main、worker 与回环模型）：
   - 编辑审批与撤销（Main 不弹对话框）；`turnRecovery` 打开与复制记录中的目录，工作区路径与未知操作被拒；自动编辑档的命令审批与始终允许；另一工作区仍询问。
   - 后台服务的读取、右栏行、关窗确认文案（`desktop.requestClose()`）、删除会话后进程结束。

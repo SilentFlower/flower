@@ -838,7 +838,7 @@ try {
 	const steps = running.locator(".step-list > summary");
 	// 运行中的工具步骤默认展开并显示当前动作。
 	assert(await steps.evaluate((node) => node.parentElement.open));
-	assert.match(await steps.innerText(), /^(正在|已执行)/);
+	assert.match(await steps.innerText(), /^(正在|等模型回复)/);
 	await steps.focus();
 	await page.locator("#thread-scroll").evaluate((node) => {
 		node.scrollTop = node.scrollHeight;

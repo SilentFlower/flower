@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="zh-CN">
+	<meta charset="utf-8" />
+	<title>画布</title>
+	<!-- 操作电脑验收用：整块画布没有控件，滑动解锁后才认「淬炼」按钮；收到的真实事件都写进窗口标题。 -->
+	<style>
+		body {
+			margin: 0;
+			background: #222;
+		}
+		canvas {
+			display: block;
+		}
+	</style>
+	<canvas id="game" width="700" height="420" role="img" aria-label="GameCanvas"></canvas>
+	<script>
+		const canvas = document.getElementById("game");
+		const pen = canvas.getContext("2d");
+		const seen = { unlocked: 0, quench: 0, double: 0, right: 0, hold: 0 };
+		let knob = 60;
+		let dragging = false;
+		let pressed = 0;
+		function paint() {
+			pen.fillStyle = "#123";
+			pen.fillRect(0, 0, 700, 420);
+			pen.font = "22px sans-serif";
+			pen.fillStyle = "#4a4";
+			pen.fillRect(250, 120, 200, 60);
+			pen.fillStyle = "#fff";
+			pen.fillText(`淬炼 ${seen.quench}`, 300, 158);
+			pen.fillStyle = "#555";
+			pen.fillRect(50, 320, 400, 60);
+			pen.fillStyle = "#fd5";
+			pen.fillRect(knob - 20, 325, 50, 50);
+			pen.fillText(seen.unlocked ? "已解锁" : "滑动解锁", 480, 358);
+			document.title = `画布 ${JSON.stringify(seen)}`;
+		}
+		canvas.onpointerdown = (event) => {
+			pressed = performance.now();
+			dragging = event.offsetY > 320 && event.offsetX < 120;
+		};
+		canvas.onpointermove = (event) => {
+			if (dragging) knob = Math.min(430, Math.max(60, event.offsetX));
+			paint();
+		};
+		canvas.onpointerup = () => {
+			if (dragging && knob > 400) seen.unlocked++;
+			dragging = false;
+			seen.hold = Math.max(seen.hold, Math.round(performance.now() - pressed));
+			paint();
+		};
+		canvas.onclick = (event) => {
+			const { offsetX: x, offsetY: y } = event;
+			if (seen.unlocked && x > 250 && x < 450 && y > 120 && y < 180) seen.quench++;
+			paint();
+		};
+		canvas.ondblclick = () => {
+			seen.double++;
+			paint();
+		};
+		canvas.oncontextmenu = (event) => {
+			event.preventDefault();
+			seen.right++;
+			paint();
+		};
+		paint();
+	</script>
+</html>

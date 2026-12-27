@@ -4,6 +4,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"errors"
 	"os"
@@ -16,6 +17,7 @@ import (
 // 浏览器不在前台时不理会「展开下拉框」的请求，只认落在上面的点击，所以下拉框要由调用方点开；
 // 点开之后的选项则相反，点不到、只能在这里选。按键同样要先点一下输入框，网页才认为自己有焦点。Clicked 表示已经点过了。
 // guard 记下驱动接下来可能锁住的窗口，见 guarded；Window 为 0 表示用完了。
+// gesture 在画面的某个位置双击、右键、长按或拖动，用于没有控件的画布，见 gesture。
 type Request struct {
 	Method string  `json:"method"`
 	Window uintptr `json:"window"`
@@ -23,6 +25,11 @@ type Request struct {
 	Text    string `json:"text"`
 	Key     string `json:"key"`
 	Clicked bool   `json:"clicked"`
+	Kind    string `json:"kind"`
+	From    Point  `json:"from"`
+	To      Point  `json:"to"`
+	// Duration 是长按或拖动的毫秒数。
+	Duration int `json:"duration"`
 }
 
 // Reply 是一行答复。Done：已经执行；Opened：点开了但下拉框里读不到选项（网页自制的下拉框，选项在别处）；
@@ -281,6 +288,72 @@ func key(request Request) (Reply, error) {
 	return Reply{}, errors.New("点了之后光标不在这个输入框里，没有按键。请让用户自己操作这一步。")
 }
 
+// 按下之后、松开之前各停一下：网页要先收到按下，才把后面的移动算作拖动；到终点马上松开，有的滑块会当成没到。
+const hold = 60 * time.Millisecond
+
+// gone 在上级进程结束（用户按停止、超时、崩溃）后关闭：还没做完的手势要立刻收手。
+var gone = make(chan struct{})
+
+// pause 停一会儿，上级进程结束时提前返回 false。
+func pause(length time.Duration) bool {
+	select {
+	case <-gone:
+		return false
+	case <-time.After(length):
+		return true
+	}
+}
+
+// gesture 直接给窗口投递鼠标消息，不动用户的鼠标，窗口被别的窗口挡住时也有效。
+// 驱动的双击、右键与拖动走系统的触控笔注入，起点被挡住就不行。只认网页类窗口，其他窗口交回给驱动。
+func gesture(request Request) (Reply, error) {
+	if !chromium(request.Window) {
+		return Reply{}, nil
+	}
+	if !usable(request.Window) {
+		return Reply{}, errors.New("这个窗口正开着对话框，点不动，没有执行。请先处理那个对话框。")
+	}
+	from, to := request.From, request.To
+	send := func(message, buttons uintptr, at Point) error { return mouse(request.Window, message, buttons, at) }
+	if err := send(mouseMove, 0, from); err != nil {
+		return Reply{}, err
+	}
+	time.Sleep(hold / 2)
+	var err error
+	switch request.Kind {
+	case "double":
+		err = errors.Join(send(leftDown, leftHeld, from), send(leftUp, 0, from))
+		time.Sleep(hold)
+		err = errors.Join(err, send(leftDouble, leftHeld, from), send(leftUp, 0, from))
+	case "right":
+		err = send(rightDown, rightHeld, from)
+		time.Sleep(hold / 2)
+		err = errors.Join(err, send(rightUp, 0, from))
+	case "hold":
+		err = send(leftDown, leftHeld, from)
+		pause(time.Duration(request.Duration) * time.Millisecond)
+		err = errors.Join(err, send(leftUp, 0, from))
+	case "drag":
+		err = send(leftDown, leftHeld, from)
+		time.Sleep(hold)
+		began, whole := time.Now(), time.Duration(request.Duration)*time.Millisecond
+		for at := from; at != to && pause(stride); {
+			at = along(from, to, time.Since(began), whole)
+			err = errors.Join(err, send(mouseMove, leftHeld, at))
+		}
+		// 用户停下了（到了终点还没松手也算）：回到起点再松手，免得滑到一半就算解锁、拖到半路就放下。
+		if !pause(hold) {
+			to = from
+			err = errors.Join(err, send(mouseMove, leftHeld, to))
+		}
+		// 移动没送到也要松开，不能让网页一直以为按着。
+		err = errors.Join(err, send(leftUp, 0, to))
+	default:
+		return Reply{}, errors.New("不认识的手势。")
+	}
+	return Reply{Done: err == nil}, err
+}
+
 // guarded 是驱动正在操作的窗口。驱动在网页类窗口里填写和滚动时，会先禁用窗口几毫秒到几十毫秒，免得它跳到前台；
 // 这时被停掉（用户按停止、超时、崩溃），窗口就一直点不动、打不了字。本程序比驱动所在的进程多活一会儿，由它恢复。
 // 本来就禁用着的不记：那是软件自己禁用的，比如正开着对话框。
@@ -311,6 +384,9 @@ func handle(line []byte) (Reply, error) {
 		guard(request.Window)
 		return Reply{Done: true}, nil
 	}
+	if request.Method == "gesture" {
+		return gesture(request)
+	}
 	if err := connected(); err != nil {
 		return Reply{}, err
 	}
@@ -331,12 +407,21 @@ func main() {
 	defer restore()
 	// 位置按物理像素算，与驱动一致；否则缩放过的屏幕上对不上。
 	user.NewProc("SetProcessDpiAwarenessContext").Call(^uintptr(3))
-	lines := bufio.NewScanner(os.Stdin)
-	lines.Buffer(nil, 1<<20)
+	requests := make(chan []byte)
+	// 单独读输入：手势做到一半时也要知道上级进程结束了。上级收到答复才发下一条，不会积压。
+	go func() {
+		lines := bufio.NewScanner(os.Stdin)
+		lines.Buffer(nil, 1<<20)
+		for lines.Scan() {
+			requests <- bytes.Clone(lines.Bytes())
+		}
+		close(gone)
+		close(requests)
+	}()
 	replies := json.NewEncoder(os.Stdout)
 	replies.SetEscapeHTML(false)
-	for lines.Scan() {
-		reply, err := handle(lines.Bytes())
+	for line := range requests {
+		reply, err := handle(line)
 		if err != nil {
 			reply = Reply{Error: err.Error()}
 		}

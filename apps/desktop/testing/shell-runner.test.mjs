@@ -17,13 +17,14 @@ const alive = (pid) => {
 	}
 };
 
-async function fixture(t) {
+async function fixture(t, options = {}) {
 	const root = await mkdtemp(join(tmpdir(), "flower-shell-"));
 	const changes = [];
 	const shells = createShellRunner({
 		directory: join(root, "profile"),
 		onChange: (job) => changes.push([job.id, job.status]),
 		environment: { env: { ...process.env, SHELL: "/bin/sh" } },
+		...options,
 	});
 	t.after(async () => {
 		shells.closeAll();
@@ -105,12 +106,13 @@ test("后台命令：启动后返回编号，增量读取，按会话隔离与�
 	const started = await shells.run(
 		spec("echo 已启动; sleep 0.5; echo 第二段; exec sleep 30", {
 			background: true,
+			follow: true,
 			onOutput: (tail) => outputs.push(tail),
 		}),
 	);
 	assert.match(
 		started.text,
-		/^已在后台运行 · 编号 ([\da-f]{8})\n已启动\n第二段\n用 command_job 读取后续输出（offset=\d+）或停止。$/,
+		/^已在后台运行 · 编号 ([\da-f]{8})\n已启动\n第二段\n用 command_job 等它结束（wait）、读取后续输出（offset=\d+）或停止。没有别的事要做时可以直接结束这一轮，跑完会自动把结果交给你接着做。$/,
 	);
 	assert.ok(outputs.some((tail) => tail.includes("已启动")));
 	const id = /编号 ([\da-f]{8})/.exec(started.text)[1];
@@ -126,7 +128,7 @@ test("后台命令：启动后返回编号，增量读取，按会话隔离与�
 	assert.equal(shells.rows()[0].status, "stopped");
 	assert.deepEqual(changes.at(-1), [id, "stopped"]);
 	// 每个会话最多 8 条运行中的后台命令。
-	for (let index = 0; index < 8; index++) await shells.run(spec("exec sleep 30", { background: true }));
+	await Promise.all(Array.from({ length: 8 }, () => shells.run(spec("exec sleep 30", { background: true }))));
 	await assert.rejects(shells.run(spec("exec sleep 30", { background: true })), /最多同时运行 8 条后台命令/);
 	const other = randomUUID();
 	await shells.run({ ...spec("exec sleep 30", { background: true }), session: other });
@@ -137,6 +139,112 @@ test("后台命令：启动后返回编号，增量读取，按会话隔离与�
 	shells.closeAll();
 	for (let index = 0; index < 40 && shells.running(); index++) await delay(100);
 	assert.equal(shells.running(), 0);
+});
+
+test("用户插话：正在等的前台命令转到后台继续跑，原超时仍然有效；子代理的命令不受影响", { skip: !posix }, async (t) => {
+	const tails = [];
+	const { shells, session, spec, changes } = await fixture(t, { onTail: (job, tail) => tails.push([job.id, tail]) });
+	const began = Date.now();
+	const main = shells.run(spec("echo 开始; sleep 1; echo 第二段; exec sleep 30", { runId: "run-1", timeout: 3 }));
+	const child = shells.run(spec("sleep 2; echo 子代理完成"));
+	await delay(500);
+	assert.deepEqual(shells.rows(session), [], "前台命令不列进后台命令行");
+	shells.yield("run-1");
+	const { text, isError } = await main;
+	assert.ok(Date.now() - began < 1500, "插话后立即交回");
+	assert.equal(isError, false);
+	assert.match(text, /^用户插话，命令已转到后台继续运行，没有中断 · 编号 ([\da-f]{8}) · 最多再运行 \d+ 秒\n开始\n/);
+	const id = /编号 ([\da-f]{8})/.exec(text)[1];
+	assert.deepEqual(
+		shells.rows(session).map((row) => [row.id, row.status]),
+		[[id, "running"]],
+	);
+	assert.match((await child).text, /^退出码 0[\s\S]*子代理完成$/, "子代理的命令照常等到结束");
+	// 超时跟着进程走：转到后台后到点照样结束。
+	const ended = await shells.control(session, { action: "wait", id, timeout: 10 });
+	assert.match(ended, /^已超时[\s\S]*第二段/);
+	assert.ok(Date.now() - began < 5000);
+	assert.deepEqual(
+		changes.filter(([job]) => job === id).map(([, status]) => status),
+		["running", "timed-out"],
+	);
+	assert.equal(shells.rows().find((row) => row.id === id).status, "timed_out", "右栏按这个名字显示「已超时」");
+	assert.ok(
+		tails.some(([job, tail]) => job === id && tail.includes("第二段")),
+		"转到后台后有新输出就通知",
+	);
+});
+
+test("插话已经排入后才开始的等待也很快交回；命令恰好结束时按结束返回", { skip: !posix }, async (t) => {
+	const { shells, session, spec } = await fixture(t, { urgent: (runId) => runId === "run-1" });
+	const began = Date.now();
+	const [late, done, other] = await Promise.all([
+		shells.run(spec("exec sleep 30", { runId: "run-1" })),
+		shells.run(spec("sleep 0.3; echo 完", { runId: "run-1" })),
+		shells.run(spec("sleep 4; echo 别的运行", { runId: "run-2" })),
+	]);
+	assert.match(late.text, /^用户插话，命令已转到后台/);
+	assert.match(done.text, /^退出码 0[\s\S]*完$/);
+	assert.match(other.text, /^退出码 0[\s\S]*别的运行$/, "别的运行不受影响");
+	assert.ok(Date.now() - began < 6000);
+	const id = /编号 ([\da-f]{8})/.exec(late.text)[1];
+	const waited = Date.now();
+	assert.match(
+		await shells.control(session, { action: "wait", id, timeout: 60, runId: "run-1" }),
+		/^用户插话，先不等了，命令还在运行/,
+	);
+	assert.ok(Date.now() - waited < 4500);
+});
+
+test("等待后台命令：到时、取消只结束等待；跑完而模型没看到的结果交出去之前一直留着", { skip: !posix }, async (t) => {
+	const { root, shells, session, spec } = await fixture(t);
+	// 命令等到文件出现才结束，不靠时间错开。
+	const until = (name) => `while [ ! -e ${name} ]; do sleep 0.05; done`;
+	const start = async (command, extra) => {
+		const { text } = await shells.run(spec(command, { background: true, runId: "run-1", ...extra }));
+		assert.doesNotMatch(text, /自动/, "不会自动接着做的会话不能让模型提前结束");
+		return /编号 ([\da-f]{8})/.exec(text)[1];
+	};
+	const [seen, unseen, stopped, foreign] = await Promise.all([
+		start(`${until("go")}; echo 看到了`),
+		start(`${until("go")}; echo 没看到; exit 3`),
+		start("exec sleep 30"),
+		start(until("go"), { runId: undefined }),
+	]);
+	assert.match(
+		await shells.control(session, { action: "wait", id: stopped, timeout: 1 }),
+		/^等了 1 秒还没结束，命令还在运行/,
+	);
+	const controller = new AbortController();
+	const cancelled = shells.control(session, { action: "wait", id: stopped, timeout: 60 }, controller.signal);
+	controller.abort();
+	await assert.rejects(cancelled, { name: "AbortError" });
+	assert.equal(shells.running(), 4, "取消等待不停止命令");
+	assert.equal(shells.hasNews(session), false);
+	await writeFile(join(root, "go"), "");
+	assert.match(await shells.control(session, { action: "wait", id: seen, timeout: 10 }), /^退出码 0[\s\S]*看到了/);
+	await shells.control(session, { action: "wait", id: foreign, timeout: 10 });
+	await shells.stop(session, stopped);
+	for (let index = 0; index < 30 && !shells.hasNews(session); index++) await delay(100);
+	const news = shells.news(session);
+	assert.deepEqual(
+		news.map(({ id }) => id),
+		[unseen],
+		"看到过的、用户停止的、子代理的都不算",
+	);
+	assert.match(news[0].text, /^退出码 3[\s\S]*没看到$/);
+	assert.equal(shells.hasNews(session), true, "提交失败时下次还能带上");
+	shells.tell([unseen]);
+	assert.equal(shells.hasNews(session), false);
+	assert.deepEqual(shells.news(session), []);
+	// 带着结果的那一轮没成功：下一条消息再带上，但不为它自动开一轮。
+	shells.recall([unseen]);
+	assert.equal(shells.hasNews(session), false);
+	assert.equal(shells.news(session).length, 1);
+	// 之后又跑了很多条：没交出去的结果不随旧记录清掉。
+	for (let index = 0; index < 8; index++) await Promise.all(Array.from({ length: 5 }, () => shells.run(spec("true"))));
+	assert.equal(shells.news(session).length, 1);
+	assert.equal(shells.rows().length <= 32, true, "旧记录照常清理");
 });
 
 test("命令留下后台进程时前台在主进程退出后返回", { skip: !posix }, async (t) => {

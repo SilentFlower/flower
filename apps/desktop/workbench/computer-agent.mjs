@@ -1,7 +1,26 @@
 import { setTimeout as delay } from "node:timers/promises";
 
 /** computer 工具的动作。 */
-export const computerActions = Object.freeze(["windows", "read", "screenshot", "click", "type", "key", "scroll"]);
+export const computerActions = Object.freeze([
+	"windows",
+	"read",
+	"screenshot",
+	"click",
+	"drag",
+	"type",
+	"key",
+	"scroll",
+]);
+
+/** 按画面位置点击的方式（缺省为单击），用于没有控件的画布。 */
+export const computerClicks = Object.freeze(["double", "right", "hold"]);
+/** 连点的次数与间隔（毫秒）、拖动时长（毫秒）的范围与缺省。 */
+export const computerLimits = Object.freeze({
+	times: 50,
+	every: { min: 300, max: 5000, default: 800 },
+	duration: { min: 200, max: 5000, default: 600 },
+});
+const holdTime = 800;
 
 /**
  * 能按的键：单键与少数组合，名字交给模型，值是驱动的键名与修饰键。带 Windows 键、Alt+F4 等会影响整个桌面的不给。
@@ -145,8 +164,17 @@ export function computerRisk(input, app, target, page = "") {
 			return "send";
 	}
 	const pressed = input.action === "click" || (input.action === "key" && input.key === "Enter");
-	if (!pressed || !target || !buttons.has(target.role)) return undefined;
+	// 拖动不限角色：「滑动付款」是滑块，拖进「废纸篓」是列表项。
+	if (!target || !(input.action === "drag" || (pressed && buttons.has(target.role)))) return undefined;
 	return riskNames.find(([, pattern]) => pattern.test(target.name))?.[0];
+}
+
+const place = /^\s*(\d{1,5})\s*[,，]\s*(\d{1,5})\s*$/;
+
+/** 截图上的位置「x,y」。@param {unknown} value 模型参数 @returns {{x: number, y: number} | undefined} 不像位置时为空 */
+function point(value) {
+	const [, x, y] = (typeof value === "string" && place.exec(value)) || [];
+	return x === undefined ? undefined : { x: Number(x), y: Number(y) };
 }
 
 /**
@@ -156,15 +184,36 @@ export function computerRisk(input, app, target, page = "") {
  * @returns {void} 不合格时抛错
  */
 function checkInput(input, keys) {
-	const { action, window: target, ref, text, key, direction, query, risk } = input;
+	const { action, window: target, ref, text, key, direction, query, risk, at, times, every, kind, duration } = input;
 	if (!computerActions.includes(action)) throw new Error("动作无效。");
 	if (action === "windows") return;
 	if (typeof target !== "string" || !/^w\d+$/.test(target))
 		throw new Error("请用 window 指明窗口编号（如 w1），编号由 windows 列出。");
 	if (ref !== undefined && (typeof ref !== "string" || !(/^e\d+$/.test(ref) || cellAddress.test(ref))))
-		throw new Error("ref 要是最近一次读取里的编号，如 e12。");
-	if ((action === "click" || action === "type") && ref === undefined)
-		throw new Error("请用 ref 指明控件编号，先用 read 读取窗口；表格软件的格子直接写地址，如 D5，不用先点。");
+		throw new Error(
+			`ref 要是最近一次读取里的编号，如 e12。${point(ref) ? '要点画面上的某个位置，请用 at，如 at: "785,478"。' : ""}`,
+		);
+	if (at !== undefined && action !== "click") throw new Error("at 只用于 click；拖动用 drag 的 from 与 to。");
+	if (at !== undefined && ref !== undefined) throw new Error("ref 与 at 只能给一个：有控件编号就用 ref。");
+	if (at !== undefined && !point(at)) throw new Error('at 写最近一次截图上的位置，如 "785,478"。');
+	if ((action === "click" || action === "type") && ref === undefined && at === undefined)
+		throw new Error(
+			`请用 ref 指明控件编号，先用 read 读取窗口；表格软件的格子直接写地址，如 D5，不用先点。${action === "click" ? "画布等没有控件的界面先 screenshot，再用 at 写截图上的位置。" : ""}`,
+		);
+	if (action === "drag" && !(point(input.from) && point(input.to)))
+		throw new Error('拖动要用 from 与 to 写最近一次截图上的起点和终点，如 from: "690,740"、to: "905,740"。');
+	const whole = (value, min, max) => value === undefined || (Number.isInteger(value) && value >= min && value <= max);
+	if ((times !== undefined || every !== undefined || kind !== undefined) && at === undefined)
+		throw new Error("times、every、kind 只能与 at 一起用。");
+	if (kind !== undefined && !computerClicks.includes(kind))
+		throw new Error(`kind 只能是 ${computerClicks.join("、")}，单击不用写。`);
+	if (!whole(times, 1, computerLimits.times)) throw new Error(`times 是 1–${computerLimits.times} 的整数。`);
+	if (!whole(every, computerLimits.every.min, computerLimits.every.max))
+		throw new Error(`every 是 ${computerLimits.every.min}–${computerLimits.every.max} 毫秒。`);
+	if (!whole(duration, computerLimits.duration.min, computerLimits.duration.max))
+		throw new Error(`duration 是 ${computerLimits.duration.min}–${computerLimits.duration.max} 毫秒。`);
+	if (times > 1 && kind !== undefined) throw new Error("连点只支持单击，不能同时给 kind。");
+	if (times > 1 && risk !== undefined) throw new Error("要确认的动作一次只能做一下，不能连点。");
 	if (action === "type" && (typeof text !== "string" || text.length > typeLimit))
 		throw new Error(`请提供要输入的文字（不超过 ${typeLimit} 字）。`);
 	if (action === "key" && !Object.hasOwn(keys, key ?? ""))
@@ -189,6 +238,31 @@ const containers = new Set([
 	"Cell",
 	"Column",
 ]);
+
+// 按位置找控件时跳过的：画布、图片与只作版面的容器。盖住整个页面的画布没有「这一处是什么」可言。
+const surfaces = new Set([...containers, "Document", "Image", "Text"]);
+// 按位置单击时，落在这些控件上就改为触发控件本身，与 ref 点击走同一条路。其余（输入框、滑块等）点在哪有区别，仍按位置点。
+const pressable = new Set([...buttons, "CheckBox", "RadioButton", "TabItem", "ListItem", "TreeItem"]);
+
+/**
+ * 画面上的一处落在哪个控件上：盖住它的、有名字的控件里最小的一个。
+ * @param {object} state 一次读取，bounds 为窗口在屏幕上的位置
+ * @param {{x: number, y: number}} spot 屏幕上的位置
+ * @returns {object | undefined} 控件，画布等没有控件的地方为空
+ */
+function under(state, { x, y }) {
+	const covering = state.elements.filter(
+		({ role, name, frame }) =>
+			frame &&
+			!surfaces.has(role) &&
+			clean(name) &&
+			x >= frame.x &&
+			y >= frame.y &&
+			x < frame.x + frame.w &&
+			y < frame.y + frame.h,
+	);
+	return covering.sort((left, right) => left.frame.w * left.frame.h - right.frame.w * right.frame.h)[0];
+}
 
 // 一条记录的容器：列表、表格、树里的一行。
 const records = new Set(["ListItem", "DataItem", "TreeItem"]);
@@ -333,14 +407,26 @@ export function createComputerDriver(fork) {
  * @param {boolean} [options.mac] 是不是 Mac：决定按键表 @param {(window: {app: string, pid: number}) => boolean} options.own 是不是 Flower 自己的窗口（不列出、不能操作）
  * @param {() => number} options.idle 用户多少秒没动过鼠标键盘
  * @param {(png: string) => string} options.jpeg 截图转 JPEG（都是 base64）
+ * @param {(png: string, points: {x: number, y: number}[]) => object | undefined} [options.crop] 截图上这几处附近的一块与它们在其中的位置，给审批卡看
  * @param {(runId: string) => void} [options.started] 运行第一次用到时通知 @param {() => void} [options.ended] 用完时通知
  * @param {{now: () => number, wait: (ms: number, signal?: AbortSignal) => Promise<void>}} [options.time] 仅供测试替换的时钟
  * @returns {{run: Function, stop: (runId: string) => void, close: () => void}} 执行入口、停止一次运行、全部停下
  */
-export function createComputerAgent({ start, mac = false, own, idle, jpeg, started, ended, time = clock }) {
+export function createComputerAgent({ start, mac = false, own, idle, jpeg, crop, started, ended, time = clock }) {
 	const keys = keyTable(mac);
 	// 正在用电脑的运行：驱动、窗口编号与最近一次读取的控件编号。
 	let active;
+	// 各会话的窗口编号与下一个编号：同一个窗口在会话里编号不变，模型下一轮沿用上一轮的编号也认得。
+	const known = new Map();
+
+	/** 会话的窗口编号，最多记最近 50 个会话。@param {string} [session] 会话 ID @returns {object} 编号表 */
+	function numbering(session = "") {
+		const found = known.get(session) ?? { windows: new Map(), nextWindow: 1, nextRef: 1 };
+		known.delete(session);
+		known.set(session, found);
+		if (known.size > 50) known.delete(known.keys().next().value);
+		return found;
+	}
 
 	/** 停下一次运行，作废它的全部编号。@param {string} runId 运行编号，不是正在用的那个时不动 @returns {void} */
 	function stop(runId) {
@@ -374,7 +460,8 @@ export function createComputerAgent({ start, mac = false, own, idle, jpeg, start
 		if (active && active.runId !== runId) throw new Error("另一个对话正在操作电脑，请等它结束后再试。");
 		if (active?.working) throw new Error("上一步还没有结束，请等它返回后再继续。");
 		if (!active) {
-			active = { runId, windows: new Map(), refs: new Map(), nextWindow: 1, nextRef: 1 };
+			// 截图与控件编号跟着驱动进程走，换了运行就作废；shots 是模型看到的各窗口最近一张截图的大小。
+			active = { runId, numbers: numbering(gate.session), refs: new Map(), shots: new Map() };
 			started?.(runId);
 		}
 		const job = active;
@@ -425,12 +512,13 @@ export function createComputerAgent({ start, mac = false, own, idle, jpeg, start
 		// 免得同一条回复里排在后面的按键照旧发出去。
 		if (job.driver?.dead()) {
 			job.driver = undefined;
-			job.windows.clear();
+			job.numbers.windows.clear();
 			job.refs.clear();
+			job.shots.clear();
 		}
 		if (input.action === "windows") return { text: await listing(job, await list(), gate) };
 
-		const target = job.windows.get(input.window);
+		const target = job.numbers.windows.get(input.window);
 		if (!target) throw new Error("没有这个窗口编号，请先用 windows 列出窗口。");
 		const present = (await list()).find(({ pid, id }) => pid === target.pid && id === target.id);
 		if (!present) throw new Error("这个窗口已经关闭，请重新用 windows 列出窗口。");
@@ -459,11 +547,19 @@ export function createComputerAgent({ start, mac = false, own, idle, jpeg, start
 				);
 			}
 			return shot
-				? { text: `「${clean(present.title, 80)}」的截图。`, ...picture(state) }
+				? { text: `「${clean(present.title, 80)}」的截图。`, ...picture(job, target, state) }
 				: { text: describe(job, target, state, input.query) };
 		}
 
-		const entry = input.ref === undefined ? undefined : resolve(job, target, input.ref);
+		const tools = { call, read, list, desktop, permit, live, signal, gate, present };
+		const spots = input.action === "drag" ? [point(input.from), point(input.to)] : [point(input.at)].filter(Boolean);
+		let entry;
+		if (spots.length) {
+			const aimed = await aim(job, input, target, spots, tools);
+			if (!aimed.entry) return await gesture(job, input, target, spots, aimed, tools);
+			// 落在按钮、链接这类控件上：按控件点，确认与核对都和 ref 点击一样。
+			entry = aimed.entry;
+		} else if (input.ref !== undefined) entry = resolve(job, target, input.ref);
 		if (input.action === "type" && entry.password) throw new Error("这是密码框，请让用户自己输入密码。");
 		if (entry && !entry.enabled) throw new Error("这个控件现在不可用（灰色）。");
 		const risk = computerRisk(input, app, entry, `${present.title} ${entry ? address(entry.from) : ""}`);
@@ -508,23 +604,170 @@ export function createComputerAgent({ start, mac = false, own, idle, jpeg, start
 		let others;
 		try {
 			state = await read(target, { image: gate.vision });
-			others = (await list()).filter(({ pid, id }) => pid === target.pid && id !== target.id);
+			others = await siblings(job, target, list);
 		} catch (error) {
 			live();
-			// 动作已经发出：按普通失败交回去，模型会以为没做而重做一遍（如重复提交）。
-			return {
-				text: `动作已经发出，但没能再读取这个窗口（${clean(error.message, 120)}），不知道结果。不要直接重做，先用 windows 和 read 核实。`,
-			};
+			return { text: unknown(error) };
 		}
-		const extra = others.map((item) => `[${numbered(job, item)}] ${clean(item.title, 80) || "（无标题）"}`).join("；");
 		return {
-			text: [
-				note ?? done(input, gate.vision && Boolean(state.image)),
-				...(extra ? [`同一软件的其他窗口：${extra}`] : []),
-				describe(job, target, state),
-			].join("\n"),
-			...(gate.vision && picture(state)),
+			text: [note ?? done(input, gate.vision && Boolean(state.image)), ...others, describe(job, target, state)].join("\n"),
+			...(gate.vision && picture(job, target, state)),
 		};
+	}
+
+	// 动作已经发出：按普通失败交回去，模型会以为没做而重做一遍（如重复提交）。
+	const unknown = (error) =>
+		`动作已经发出，但没能再读取这个窗口（${clean(error.message, 120)}），不知道结果。不要直接重做，先用 windows 和 read 核实。`;
+
+	/** 同一软件的其他窗口（动作常会弹出新窗口），没有时为空。@returns {Promise<string[]>} 一行说明 */
+	async function siblings(job, target, list) {
+		const others = (await list()).filter(({ pid, id }) => pid === target.pid && id !== target.id);
+		const names = others.map((item) => `[${numbered(job, item)}] ${clean(item.title, 80) || "（无标题）"}`);
+		return names.length ? [`同一软件的其他窗口：${names.join("；")}`] : [];
+	}
+
+	const resized = "窗口的大小在截图之后变了，位置已经对不上，没有执行。请重新 screenshot。";
+
+	/** 截图上的位置换成屏幕上的位置。@param {object} state 刚刚的读取 @param {object} shot 截图 @param {{x: number, y: number}} spot 位置 @returns {{x: number, y: number}} 屏幕像素 */
+	function onScreen(state, shot, { x, y }) {
+		const { bounds } = state;
+		if (!bounds || bounds.width !== shot.bounds?.width || bounds.height !== shot.bounds?.height) throw new Error(resized);
+		return { x: Math.round(bounds.x + x / shot.scale), y: Math.round(bounds.y + y / shot.scale) };
+	}
+
+	/**
+	 * 按画面位置操作之前：核对模型看过的截图还对得上，并看这几处有没有控件。窗口在屏幕上的位置只随截图给出，所以连图一起读。
+	 * @returns {Promise<{entry: object} | {look: () => Promise<object>, view: object}>} 单击落在按钮这类控件上时为那个控件，
+	 * 改按控件点；其余为刚看到的一次与再看一次的方法，按位置操作
+	 */
+	async function aim(job, input, target, spots, { read, desktop, live, signal, gate, present }) {
+		if (!gate.vision) throw new Error("当前模型不能看图，不能按画面位置操作，请用 read 与 ref。");
+		if (!present.visible) throw new Error("窗口收起了，点不到。请让用户先把它露出来。");
+		const shot = job.shots.get(target.id);
+		if (!shot) throw new Error("还没有这个窗口的截图。请先 screenshot，再按截图上的位置操作。");
+		if (spots.some(({ x, y }) => x >= shot.width || y >= shot.height))
+			throw new Error(`位置超出了截图（${shot.width}×${shot.height}），没有执行。`);
+		const look = async () => {
+			const state = await read(target, { image: true });
+			if (state.degraded && state.elements.some(({ web }) => web)) throw new Error(covered);
+			if (!state.image) throw new Error("没能截到这个窗口，没有执行。请让用户把它露出来再试。");
+			const places = spots.map((spot) => onScreen(state, shot, spot));
+			return { state, places, hits: places.map((spot) => under(state, spot)) };
+		};
+		await yielded(target, desktop, signal, live);
+		const view = await look();
+		const [first] = view.hits;
+		const plain = input.action === "click" && !input.kind && !(input.times > 1);
+		if (plain && first && pressable.has(first.role)) return { entry: { ...first, window: target.id, from: view.state } };
+		return { look, view };
+	}
+
+	/**
+	 * 按画面位置单击（可连点）、双击、右键、长按或拖动，用于没有控件的画布与自绘界面。
+	 * 位置上有名字命中四类动作的控件，或模型标明了类别时，照样先问用户。
+	 * @returns {Promise<{text: string, image?: string}>} 交给模型的结果，只附截图，不附界面文字
+	 */
+	async function gesture(job, input, target, spots, { look, view }, tools) {
+		const { call, read, list, desktop, permit, live, signal, gate } = tools;
+		const danger = ({ hits }) => hits.map((hit) => computerRisk(input, target.app, hit)).find(Boolean);
+		// 等待确认期间这几处换了控件、窗口换了内容，就不是用户同意的那一下了。
+		const trace = ({ state, hits }) => {
+			const { print } = fingerprints(state);
+			return JSON.stringify([situation(state), hits.map((hit) => hit && print(hit))]);
+		};
+		const risk = danger(view);
+		if (risk) {
+			if (input.times > 1) throw new Error(`这一处会${computerRisks[risk]}，不能连点，没有执行。`);
+			const names = view.hits.map((hit) => clean(hit?.name)).filter(Boolean);
+			await permit({ control: names.join(" → ") || undefined, picture: crop?.(view.state.image, spots) }, risk);
+			await yielded(target, desktop, signal, live);
+			const after = await look();
+			if (trace(after) !== trace(view)) throw new Error(changed);
+			view = after;
+		}
+		const times = input.times ?? 1;
+		const every = input.every ?? computerLimits.every.default;
+		let count = 0;
+		let halted;
+		while (count < times) {
+			if (count) {
+				// 连点途中每一下都重新看过：冒出要确认的按钮、用户插话或要用这个窗口，都立刻停手。
+				try {
+					if (gate.urgent?.()) halted = "用户插话了";
+					else if (idle() < idleSeconds && (await fronting(target, desktop))) halted = "用户要用这个窗口";
+					else {
+						view = await look();
+						const found = danger(view);
+						if (found) halted = `这一处现在是「${clean(view.hits.find(Boolean)?.name, 40)}」，点了会${computerRisks[found]}`;
+					}
+				} catch (error) {
+					live();
+					halted = clean(error.message, 120);
+				}
+				if (halted) break;
+			}
+			const began = time.now();
+			try {
+				await deliver(input, target, spots, view, { call });
+			} catch (error) {
+				live();
+				if (!count) throw error;
+				halted = clean(error.message, 120);
+				break;
+			}
+			count++;
+			if (times > 1) gate.progress?.(`已点 ${count} / ${times} 下`);
+			if (count < times) await time.wait(Math.max(0, every - (time.now() - began)), signal);
+		}
+		await time.wait(400, signal);
+		const what =
+			input.action === "drag"
+				? `已从 (${input.from}) 拖到 (${input.to})`
+				: `已在 (${input.at}) ${{ double: "双击", right: "点右键", hold: "长按" }[input.kind] ?? "点击"}${times > 1 ? ` ${count} 下` : ""}`;
+		const said = [
+			halted
+				? `${what}，还差 ${times - count} 下没点：${halted}。先处理这件事，不要直接接着点。`
+				: `${what}，已经送达。是否生效以截图为准；画面没有变化也可能已经生效，不要因此重复，拿不准就如实告诉用户。`,
+			"没有附界面文字，要按控件操作时重新 read。",
+		];
+		// 旧编号在重读时已经作废。
+		job.refs.clear();
+		try {
+			const state = await read(target, { image: true, tree: false });
+			return { text: [...said, ...(await siblings(job, target, list))].join("\n"), ...picture(job, target, state) };
+		} catch (error) {
+			live();
+			return { text: `${what}。${unknown(error)}` };
+		}
+	}
+
+	/** 投递一次按位置的操作。单击由驱动投递；其余在网页类窗口由助手投递，窗口被挡住也有效，别的窗口仍交给驱动。 */
+	async function deliver(input, target, spots, { places }, { call }) {
+		const act = (tool, args) => ask(call, target, tool, { window_id: target.id, ...args });
+		const [from, to = from] = spots;
+		if (input.action === "click" && !input.kind) return act("click", from);
+		const duration = input.kind === "hold" ? holdTime : (input.duration ?? computerLimits.duration.default);
+		if (!mac) {
+			const { done } = await call(
+				"web",
+				{
+					method: "gesture",
+					window: target.id,
+					kind: input.action === "drag" ? "drag" : input.kind,
+					from: places[0],
+					to: places.at(-1),
+					duration,
+				},
+				actTimeout,
+			).catch((error) => {
+				if (error.message === "操作超时。") throw new Error(unsure);
+				throw error;
+			});
+			if (done) return;
+		}
+		if (input.kind === "double") return act("click", { ...from, count: 2 });
+		if (input.kind === "right") return act("click", { ...from, button: "right" });
+		return act("drag", { from_x: from.x, from_y: from.y, to_x: to.x, to_y: to.y, duration_ms: duration });
 	}
 
 	/**
@@ -565,16 +808,29 @@ export function createComputerAgent({ start, mac = false, own, idle, jpeg, start
 		return values.slice(0, 6).join("\n");
 	}
 
-	const picture = ({ image }) => (image ? { image: jpeg(image) } : {});
+	/**
+	 * 交给模型的截图，同时记下它的大小：之后按画面位置操作以模型最后看到的这张为准。
+	 * 动作前自己重读的那几张不能算：窗口换了大小时第一次会拒绝，再来一次就会拿旧位置点在新画面上。
+	 */
+	function picture(job, target, { image, shot, bounds }) {
+		if (!image) return {};
+		if (shot) job.shots.set(target.id, { ...shot, bounds });
+		return { image: jpeg(image) };
+	}
+
+	/** 目标软件的窗口是不是在最前面。 */
+	async function fronting(target, desktop) {
+		const windows = (await desktop()).filter(({ visible }) => visible);
+		const front = windows.reduce((top, item) => (item.order > (top?.order ?? -1) ? item : top), undefined);
+		return front?.pid === target.pid;
+	}
 
 	/** 用户正在用目标窗口时先等他停手。 */
 	async function yielded(target, desktop, signal, live) {
 		const deadline = time.now() + yieldLimit;
 		for (;;) {
 			if (idle() >= idleSeconds) return;
-			const windows = (await desktop()).filter(({ visible }) => visible);
-			const front = windows.reduce((top, item) => (item.order > (top?.order ?? -1) ? item : top), undefined);
-			if (front?.pid !== target.pid) return;
+			if (!(await fronting(target, desktop))) return;
 			if (time.now() >= deadline) throw new Error("用户正在用这个窗口，没有执行。请稍后再试，或请用户先切到别的窗口。");
 			await time.wait(500, signal);
 			live();
@@ -656,28 +912,31 @@ export function createComputerAgent({ start, mac = false, own, idle, jpeg, start
 
 	const unsure = "动作超时，可能已经生效。请先重新读取窗口再决定，不要直接重做。";
 
+	/** 请驱动执行一个动作，被拒绝时换成用户能照做的话。 */
+	async function ask(call, target, tool, args) {
+		let reply;
+		try {
+			reply = await call("act", { tool, args: { pid: target.pid, ...args }, window: target.id }, actTimeout);
+		} catch (error) {
+			if (error.message === "操作超时。") throw new Error(unsure);
+			throw error;
+		}
+		if (!reply.refused) return;
+		if (Object.hasOwn(refusals, reply.code ?? "")) throw new Error(`这一步没有执行：${refusals[reply.code]}`);
+		if (/occluded/i.test(reply.refused)) throw new Error(covered);
+		if (/background/i.test(reply.refused))
+			throw new Error(
+				"这个软件不接受后台操作这一步。网页里按键要用 ref 指明在哪个输入框里按；其他情况请改用按钮，或请用户自己完成这一步。",
+			);
+		throw new Error(`这一步没有执行：${clean(reply.refused, 200)}`);
+	}
+
 	/** 按软件选写法并派发动作。@returns {Promise<string | undefined>} 要另外交代给模型的话，没有时用通常的说法 */
 	async function act(input, target, entry, { call, read, signal, page, find }) {
 		const token = entry?.token;
 		const { typing } = target;
 		target.typing = undefined;
-		const send = async (tool, args) => {
-			let reply;
-			try {
-				reply = await call("act", { tool, args: { pid: target.pid, ...args }, window: target.id }, actTimeout);
-			} catch (error) {
-				if (error.message === "操作超时。") throw new Error(unsure);
-				throw error;
-			}
-			if (!reply.refused) return;
-			if (Object.hasOwn(refusals, reply.code ?? "")) throw new Error(`这一步没有执行：${refusals[reply.code]}`);
-			if (/occluded/i.test(reply.refused)) throw new Error(covered);
-			if (/background/i.test(reply.refused))
-				throw new Error(
-					"这个软件不接受后台操作这一步。网页里按键要用 ref 指明在哪个输入框里按；其他情况请改用按钮，或请用户自己完成这一步。",
-				);
-			throw new Error(`这一步没有执行：${clean(reply.refused, 200)}`);
-		};
+		const send = (tool, args) => ask(call, target, tool, args);
 		if (page) return actOnPage(input, target, entry, { call, read, send, find, typing });
 		if (input.action === "click") return send("click", { element_token: token });
 		if (input.action === "scroll") {
@@ -726,11 +985,12 @@ export function createComputerAgent({ start, mac = false, own, idle, jpeg, start
 		}
 	}
 
-	/** 窗口编号：同一个窗口在一次运行里编号不变。 */
-	function numbered(job, item) {
-		for (const [ref, known] of job.windows) if (known.pid === item.pid && known.id === item.id) return ref;
-		const ref = `w${job.nextWindow++}`;
-		job.windows.set(ref, { pid: item.pid, id: item.id, app: item.app });
+	/** 窗口编号：同一个窗口在一个会话里编号不变。系统会把关掉的窗口号给别的软件用，所以连程序名一起认。 */
+	function numbered({ numbers }, item) {
+		for (const [ref, old] of numbers.windows)
+			if (old.pid === item.pid && old.id === item.id && old.app === item.app) return ref;
+		const ref = `w${numbers.nextWindow++}`;
+		numbers.windows.set(ref, { pid: item.pid, id: item.id, app: item.app });
 		return ref;
 	}
 
@@ -753,7 +1013,22 @@ export function createComputerAgent({ start, mac = false, own, idle, jpeg, start
 		return entry;
 	}
 
-	/** 把一次读取整理成文字，并重新编号；旧编号随之作废，编号在一次运行里不重复使用。 */
+	/**
+	 * 浏览器自己的按钮、书签与其他标签在网页前后各占一大段，与任务无关，标签标题里还常有邮箱、文件名：默认只给网页那一段。
+	 * @param {object} state 一次读取 @returns {[number, number] | undefined} 网页内容在顺序里的起止，不是网页时为空
+	 */
+	function pageRange({ flow, elements }) {
+		if (!flow) return undefined;
+		const byIndex = new Map(elements.map((item) => [item.index, item]));
+		const inside = (part) => typeof part === "number" && (byIndex.get(part).web || byIndex.get(part).role === "Document");
+		const from = flow.findIndex(inside);
+		const last = flow.findLastIndex(inside);
+		// 网页最后一段文字在最后一个控件之后：一直算到浏览器的下一个控件为止。
+		const next = flow.findIndex((part, index) => index > last && typeof part === "number");
+		return [from, next < 0 ? flow.length : next];
+	}
+
+	/** 把一次读取整理成文字，并重新编号；旧编号随之作废，编号在一个会话里不重复使用。 */
 	function describe(job, target, state, query) {
 		job.refs.clear();
 		const cells = cellApps.has(target.app);
@@ -783,15 +1058,19 @@ export function createComputerAgent({ start, mac = false, own, idle, jpeg, start
 				return;
 			}
 			if (!name && !value && containers.has(item.role)) return;
-			const ref = `e${job.nextRef++}`;
+			const ref = `e${job.numbers.nextRef++}`;
 			job.refs.set(ref, entry);
 			push(
 				`${"  ".repeat(Math.min(item.depth, 8))}[${ref}] ${item.role}${name ? ` "${name}"` : ""}${value ? ` value="${value}"` : ""}${item.password ? " 密码框" : ""}${item.selected ? " selected" : ""}${item.enabled ? "" : " disabled"}`,
 			);
 		};
+		const range = wanted ? undefined : pageRange(state);
+		const outside = (at) => range && (at < range[0] || at >= range[1]);
+		const folded = state.flow?.some((part, at) => typeof part === "number" && outside(at));
 		if (state.flow) {
 			const byIndex = new Map(state.elements.map((item) => [item.index, item]));
 			for (const [at, part] of state.flow.entries()) {
+				if (outside(at)) continue;
 				if (typeof part === "number") {
 					show(byIndex.get(part));
 					continue;
@@ -811,6 +1090,9 @@ export function createComputerAgent({ start, mac = false, own, idle, jpeg, start
 			...lines,
 			...(lines.length ? [] : [wanted ? "没有找到包含这段文字的控件。" : "没有读到内容。"]),
 			...(cells ? ["空白格子没有列出，要填时 ref 直接写地址，如 D5。"] : []),
+			...(folded
+				? ['只列了网页内容。地址栏、书签、其他标签等浏览器自己的部分没有列出，要用时用 query 找，如 query: "地址"。']
+				: []),
 			...(full || state.truncated ? ["内容太多，没有列完。可用 query 只看包含某段文字的部分。"] : []),
 			...(state.degraded ? ["读到的内容可能不全，也可能是旧的：窗口被完全挡住或收起了，请让用户把它露出来一部分。"] : []),
 		].join("\n");

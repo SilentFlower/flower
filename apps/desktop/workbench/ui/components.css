@@ -883,8 +883,69 @@
 	flex: none;
 	font-variant-numeric: tabular-nums;
 }
-.step-list .step-clock:empty {
+.step-list :is(.step-clock, .step-total, .step-latest):empty {
 	display: none;
+}
+/* 运行中：转动的圆环 + 正在做什么 + 这一步的用时，右端是总步数与总时长；收起时下一行是命令的最新输出。 */
+.step-list[data-running] > summary {
+	display: flex;
+	flex-wrap: wrap;
+}
+.step-spinner {
+	box-sizing: border-box;
+	flex: none;
+	width: 10px;
+	height: 10px;
+	margin-inline-end: 4px;
+	border-radius: 50%;
+}
+.step-spinner[hidden] {
+	display: none;
+}
+.step-list .step-title {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.step-list .step-total {
+	flex: none;
+	margin-inline-start: auto;
+	padding-inline-start: 12px;
+	font-variant-numeric: tabular-nums;
+}
+.step-list .step-latest {
+	order: 1;
+	flex: 1 0 100%;
+	min-width: 0;
+	overflow: hidden;
+	padding-inline-start: 18px;
+	font-family: var(--mono);
+	font-size: var(--text-xs);
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.step-list[open] .step-latest {
+	display: none;
+}
+/* 回复末尾的运行状态。 */
+.reply-live {
+	display: flex;
+	align-items: center;
+	min-width: 0;
+	margin: 6px 0 0;
+	color: var(--muted);
+	font-size: var(--text-s);
+}
+.reply-live[hidden] {
+	display: none;
+}
+.reply-live-text {
+	min-width: 0;
+	overflow: hidden;
+	font-variant-numeric: tabular-nums;
+	text-overflow: ellipsis;
+	white-space: nowrap;
 }
 .step-list ol {
 	margin: 4px 0 2px 4px;

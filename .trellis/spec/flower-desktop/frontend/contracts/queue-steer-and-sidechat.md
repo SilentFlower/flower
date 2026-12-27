@@ -17,8 +17,9 @@ submit(session, input)              // → 运行时请求记录 | { queued: ite
 editQueueItem(session, item, input, keepAttachmentIds) / removeQueueItem(session, item)
 reorderQueue(session, ids) / resumeQueue(session) / holdQueueItem(session, item | null)
 steerQueueItem(session, item)       // 不进入 serializeTaskChange，附件读取可能较慢
+sendQueueItemNow(session, item)     // 「停止并发送」：取消当前运行，终态到达时先发这一条
 // state().queue（仅当前会话）
-{ items: [{ id, input, attachments, steering }], paused, steerable }
+{ items: [{ id, input, attachments, steering, sending? }], paused, steerable }
 ```
 
 ### 3. Contracts
@@ -26,10 +27,13 @@ steerQueueItem(session, item)       // 不进入 serializeTaskChange，附件读
 - 分流：会话空闲、队列空且未暂停才直接提交；否则入队（最多 20 条），附件随消息离开草稿，失败放回草稿。暂停中再次发送即恢复，新消息排队尾。
 - 发送键三态（`agentUI.sendState`，主会话与群聊共用）：输入为空且有可停止的运行时为 `data-state="stop"`（主会话的条件同回复上的「取消任务」：排队或运行中、不是在等回答的那一轮，上下文压缩不算；群聊为进行中），点击即取消；有字时会话忙或队列非空（含取消后暂停）为 `queue`，否则 `send`。回车只发送与入队，输入为空时什么也不做，永远不会停止运行。
 - 输入框草稿（`ui/drafts.js`）：`localStorage["flower.desktop.drafts.v1"]` 按身份存文字——首页 `home`、正式会话与未发送的新会话 `session:<id>`（新会话条目带 `fresh`，转为正式会话时 `adopt` 去掉）、群聊 `group:<id>`；启动时把上次留下的 `fresh` 条目与 `home` 合成一条（取最近写的），首页与本次新开的新会话都显示它，直到用户在其中一处编辑或发出，之后别处没动过的副本去掉。输入 400ms 防抖写入，切换与关窗时立即写入；单条 20000 字、最多 200 条，写满时删最旧的重试一次，仍失败只留内存。提交时先把文字记在本会话名下（受理前退出不丢），发送成功后改为与该会话输入框现在的文字一致（已清空即删除，发送期间又打的字留着）；会话删除或新会话丢弃时清掉它的草稿。附件仍由 Main 保存，技能与点名子代理不进草稿。
+- 消息交出去之后（已提交、插话已送达）移出队列时写盘失败也不放回，否则这一轮结束后会再发一遍。
 - 派发：运行时 `terminal` 事件在 Main 删除活动请求后交给 `queue.receive`，经 `serializeTaskChange` 派发队首。队首发送失败时保留并暂停，发 `{ kind: "notice", tone: "error" }`。
 - 暂停：`cancel` 处理器先同步置 `queuePaused`（保证随后的终态不派发）；工作进程退出 `pauseAll`；启动加载时有队列一律暂停。
 - 编辑暂缓：行内编辑前 `holdQueueItem(item)`，队首正在编辑时不派发；保存（`edit` 内解除）、放弃（`hold(null)`）、切换会话（`selectWorkspaceSession`）或页面 `dom-ready` 时解除并补派发。
 - 插话：`steerQueueItem` 把消息 ID 作为 `steerId` 交给运行时，送达前保留在队列并标 `steering`（只在内存）；`steered` 事件到达时移出队列，Main 给事件附上 `input` / `attachments` 再转发渲染层；运行结束仍未送达的回到队首并暂停。
+- 插话马上送达：运行时只在当前这一步的工具都结束后注入，所以插话排入执行体后 `urge(runId)` 让正在等的命令转到后台先交回（见「工作区编辑与命令工具」）。必须等 `steer` 兑现才让：附件还在读时就让，模型会先走一步。连发的几条等齐再让，最多等 `gather` 毫秒；共享核心设 `steeringMode: "all"` 一起送达。等子代理、MCP、浏览器时不能提前交回，界面给「停止并发送」。
+- 停止并发送：意图 `{ runId, item }` 只在内存、只用一次，必须与终态的 `runId` 相同才生效。终态时把那条放到队首（取消前恰好送达的已移出队列，而取消的运行不进上下文，用留下的副本重发）、不暂停、派发；写盘失败则留在队首、暂停并提示。普通停止、取消失败、工作进程退出都清掉意图。
 - 附件回收：`discardUnused` 的保留集合包含草稿、全部排队消息与历史请求的 `attachments` 及 `steers[].attachments`。
 - worker 对 `RuntimeError` 原样返回说明（如「当前运行已结束，无法插话」），其余异常仍返回固定提示。
 
@@ -53,8 +57,9 @@ steerQueueItem(session, item)       // 不进入 serializeTaskChange，附件读
 
 ### 6. Tests Required
 
-- `testing/session-queue.test.mjs`：直接提交与入队、按序派发、暂停与恢复、发送失败暂停、行内编辑保留位置与附件、重排校验、20 条上限、插话送达移出与未送达回队首、编辑暂缓与解除、`pauseAll`。
+- `testing/session-queue.test.mjs`：直接提交与入队、按序派发、暂停与恢复、发送失败暂停、行内编辑保留位置与附件、重排校验、20 条上限、插话送达移出与未送达回队首、让命令交回的时机、停止并发送、写盘失败不重发、编辑暂缓与解除、`pauseAll`。
 - `testing/queue-side-chat.test.mjs`（真实 Main、preload、worker 与回环模型）：插话送达的 `textOffset`、取消后暂停与继续、编辑暂缓后按改后原文发送、重启后队列保留且暂停。
+- `testing/steer-jobs-desktop.test.mjs`（真实 Main 与 worker）：命令运行中连插两条同时送达、停止并发送。
 - `testing/composer.test.mjs`：发送键三态与空输入回车；`testing/drafts.test.mjs`：防抖与立即写入、重启读回、长度与条数上限、新会话条目启动时并入首页、写满回退。Windows：`testing/verify-ui-pass-windows.mjs`（停止、排队、回车不停止、草稿跨重启），`verify-group-chat-windows.mjs`（群聊停止键）。
 
 ---

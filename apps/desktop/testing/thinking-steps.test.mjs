@@ -32,9 +32,12 @@ function load() {
 	runInNewContext(read("ui/foundation.js"), scope);
 	runInNewContext(read("ui/agent.js"), scope);
 	return {
+		window,
 		agentUI: window.agentUI,
 		document,
 		intervals,
+		/** 再载入一个界面脚本。@param {string} path 相对 workbench 的路径 */
+		run: (path) => runInNewContext(read(path), scope),
 		/** 推进时间并触发一次每秒计时。@param {number} ms 毫秒 */
 		tick(ms) {
 			now += ms;
@@ -59,13 +62,15 @@ test("步骤列表：运行中标题后每秒刷新已用时间、只列最近 5
 	document.body.append(steps.node);
 	const running = [
 		...finished,
-		{ toolCallId: "call-7", toolName: "read_text_file", target: "a/notes.txt", startedAt: 3 },
+		{ toolCallId: "call-7", toolName: "read_text_file", target: "a/notes.txt", startedAt: now() - 3000 },
 	];
-	const record = { status: "running", startedAt: now() - 3000, steps: running };
+	const record = { status: "running", startedAt: now() - 9000, steps: running };
 	steps.update(running, record);
 	const summary = steps.node.querySelector("summary");
 	assert.equal(summary.querySelector(".step-title").textContent, "正在读取 notes.txt");
-	assert.equal(summary.querySelector(".step-clock").textContent, "· 3 秒");
+	assert.equal(summary.querySelector(".step-clock").textContent, "· 3 秒", "写这一步的用时，不是整轮的");
+	assert.equal(summary.querySelector(".step-total").textContent, "共 8 步 · 9 秒");
+	assert.equal(summary.querySelector(".step-spinner").hasAttribute("hidden"), false);
 	const rows = () => [...steps.node.querySelectorAll("ol > li")].map((line) => line.textContent);
 	assert.equal(rows().length, 6);
 	assert.equal(rows()[0], "前面还有 3 项，结束后可查看全部");
@@ -73,6 +78,7 @@ test("步骤列表：运行中标题后每秒刷新已用时间、只列最近 5
 	assert.equal(intervals.size, 1);
 	tick(62_000);
 	assert.equal(summary.querySelector(".step-clock").textContent, "· 1 分 5 秒");
+	assert.equal(summary.querySelector(".step-total").textContent, "共 8 步 · 1 分 11 秒");
 	// 同样内容再次更新不另起计时器。
 	steps.update(running, record);
 	assert.equal(intervals.size, 1);
@@ -81,6 +87,7 @@ test("步骤列表：运行中标题后每秒刷新已用时间、只列最近 5
 	steps.update(done, { ...record, status: "succeeded", endedAt: record.startedAt + 9000, steps: done });
 	assert.equal(intervals.size, 0);
 	assert.equal(summary.querySelector(".step-clock").textContent, "");
+	assert.equal(summary.querySelector(".step-spinner").hasAttribute("hidden"), true);
 	assert.match(summary.textContent, /^已处理 9 秒 · /);
 	// 结束后列出全部；最后一步读完后与前一个已读取的步骤合为一组。
 	assert.equal(rows().length, 7);
@@ -162,5 +169,122 @@ test("运行中的思考：滚动显示去掉空行的原文，标签每秒走�
 	assert.equal(thought.node.querySelector(".reasoning-label").textContent, "思考中 5 秒");
 	thought.update("");
 	assert.equal(thought.node.hasAttribute("hidden"), true);
+	assert.equal(intervals.size, 0);
+});
+
+test("运行状态：两步之间写在等模型并计时，慢了说明；正文输出中写正在回复；思考与停止各有说法", () => {
+	const { agentUI, document, tick, now } = load();
+	const steps = agentUI.toolSteps();
+	document.body.append(steps.node);
+	const text = () => {
+		const [title, clock] = [".step-title", ".step-clock"].map((name) => steps.node.querySelector(name).textContent);
+		return [title, clock].filter(Boolean).join(" ");
+	};
+	const done = [0, 1].map((index) => ({
+		toolCallId: `s${index}`,
+		toolName: "run_command",
+		target: "npm test",
+		startedAt: now() - 8000 + index * 1000,
+		endedAt: now() - 7000 + index * 1000,
+	}));
+	const record = { status: "running", startedAt: now() - 10_000, steps: done };
+	steps.update(done, record);
+	assert.equal(text(), "等模型回复 · 6 秒");
+	assert.equal(steps.node.querySelector(".step-total").textContent, "共 2 步 · 10 秒");
+	// 没有新事件也会随时间换说法。
+	tick(30_000);
+	assert.equal(text(), "等模型回复，这次响应较慢 · 36 秒");
+	steps.update(done, { ...record, textAt: now() });
+	assert.equal(text(), "正在回复");
+	tick(3000);
+	assert.equal(text(), "等模型回复 · 3 秒");
+	steps.update(done, { ...record, thinkingSince: now() - 4000 }, "正在思考");
+	assert.equal(text(), "正在思考 · 4 秒");
+	steps.update(done, { ...record, status: "cancelling" });
+	assert.equal(text(), "正在停止");
+});
+
+test("运行状态：收起时标题下显示命令的最新一行输出，结束后去掉", () => {
+	const { agentUI, document, now } = load();
+	const steps = agentUI.toolSteps();
+	document.body.append(steps.node);
+	const step = { toolCallId: "a", toolName: "run_command", target: "node loop.mjs", startedAt: now() - 2000 };
+	const record = { status: "running", startedAt: now() - 2000, steps: [step] };
+	step.output = "[40] 还差 6448 次\n[45] 还差 6398 次\n";
+	steps.update([step], record);
+	const latest = steps.node.querySelector(".step-latest");
+	assert.equal(latest.textContent, "[45] 还差 6398 次");
+	assert.equal(steps.node.querySelector(".step-total").textContent, "", "只有一步时不重复写合计");
+	const ended = { ...step, endedAt: now(), output: undefined };
+	steps.update([ended], { ...record, steps: [ended] });
+	assert.equal(latest.textContent, "");
+});
+
+test("排队行：插话后按钮换成「插话中」与「停止并发送」，正在停止时不能再操作；不能插话的直接给停止并发送", () => {
+	const { agentUI, document } = load();
+	const root = document.createElement("section");
+	document.body.append(root);
+	const calls = [];
+	const update = agentUI.queueBar(root, {
+		steer: (id) => calls.push(["steer", id]),
+		sendNow: (id) => calls.push(["now", id]),
+	});
+	const item = { id: "a", input: "你点击快速开孔啊。", attachments: [] };
+	const shown = (name) => !root.querySelector(name).hidden;
+	update({ items: [item], paused: false, steerable: true });
+	assert.deepEqual(
+		[shown(".queue-steer:not(.queue-now)"), shown(".queue-now"), shown(".queue-steering")],
+		[true, false, false],
+	);
+	update({ items: [{ ...item, steering: true }], paused: false, steerable: true });
+	assert.deepEqual(
+		[shown(".queue-steer:not(.queue-now)"), shown(".queue-now"), shown(".queue-steering")],
+		[false, true, true],
+	);
+	assert.match(root.querySelector(".queue-steering").textContent, /^插话中/);
+	root.querySelector(".queue-now").click();
+	assert.deepEqual(calls.at(-1), ["now", "a"]);
+	update({ items: [{ ...item, steering: true, sending: true }], paused: false, steerable: true });
+	assert.deepEqual([shown(".queue-now"), shown(".queue-steering")], [false, true]);
+	assert.match(root.querySelector(".queue-steering").textContent, /^正在停止/);
+	assert.equal(root.querySelector(".queue-edit").disabled, true);
+	update({ items: [{ ...item, plan: true }], paused: false, steerable: true });
+	assert.deepEqual([shown(".queue-steer:not(.queue-now)"), shown(".queue-now")], [false, true]);
+	update({ items: [item], paused: false, steerable: false });
+	assert.equal(shown(".queue-now"), false, "没有在运行时没有可停的");
+});
+
+test("会话内的后台命令行：显示命令、用时与最新输出，可停止与查看，结束后收起并停掉计时", () => {
+	const { window, document, intervals, tick, now, run } = load();
+	run("ui/job-bar.js");
+	const root = document.createElement("section");
+	document.body.append(root);
+	const calls = [];
+	const bar = window.createJobBar(root, {
+		stop: (id) => calls.push(["stop", id]),
+		open: (id) => calls.push(["open", id]),
+	});
+	const job = { id: "1a2b3c4d", input: "node loop.mjs", at: now() - 5000, result: "[5]" };
+	bar.update([job]);
+	assert.equal(root.hidden, false);
+	const row = root.querySelector(".job-row");
+	assert.equal(row.querySelector(".job-name").textContent, "node loop.mjs");
+	assert.equal(row.querySelector(".job-time").textContent, "5 秒");
+	assert.equal(row.querySelector(".job-output").textContent, "[5]");
+	bar.output("1a2b3c4d", "[5]\n[10] 还差 7198 次\n");
+	bar.output("ffffffff", "别的命令");
+	tick(1000);
+	assert.equal(row.querySelector(".job-output").textContent, "[10] 还差 7198 次");
+	assert.equal(row.querySelector(".job-time").textContent, "6 秒");
+	bar.update([job]);
+	assert.equal(root.querySelector(".job-row"), row, "状态更新不重建行，免得正要点的按钮被换掉");
+	row.querySelector(".job-stop").click();
+	row.querySelector(".job-open").click();
+	assert.deepEqual(calls, [
+		["stop", "1a2b3c4d"],
+		["open", "1a2b3c4d"],
+	]);
+	bar.update([]);
+	assert.equal(root.hidden, true);
 	assert.equal(intervals.size, 0);
 });

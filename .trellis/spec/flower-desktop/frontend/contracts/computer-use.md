@@ -10,11 +10,13 @@
 ### 2. Signatures
 
 ```js
-computer({ action, window?, ref?, text?, key?, direction?, query?, risk? }) // action 见 computerActions；risk 见 computerRisks
+computer({ action, window?, ref?, text?, key?, direction?, query?, risk?, at?, times?, every?, kind?, from?, to?, duration? })
+// action 见 computerActions；risk 见 computerRisks；at 起的几项按截图位置操作（"x,y"），范围见 computerClicks 与 computerLimits，只给能看图的模型
 createComputerDriver(fork) // → { call(method, args, timeout), kill(), dead() }；method：windows | read | act | web（web 仅 Windows）
-createComputerAgent({ start, mac?, own, idle, jpeg, started?, ended?, time? }) // → { run(runId, input, gate, signal), stop(runId) }
+createComputerAgent({ start, mac?, own, idle, jpeg, crop?, started?, ended?, time? }) // → { run(runId, input, gate, signal), stop(runId) }
 // computer-host.mjs 的参数：flower-computer.exe 的路径。它按行收发 JSON：
 //   { method: "press" | "choose" | "key", window, role, name, automationId, frame, text?, key?, clicked? } → { done? } | { opened? } | {} | { error }；{ method: "guard", window }
+//   { method: "gesture", window, kind: "double" | "right" | "hold" | "drag", from, to, duration } // 屏幕像素；{} 表示不是网页类窗口，改走驱动
 // worker → Main：hostCall("web", { op: "computer", input, vision, session, workspaceId, requestId, runId })
 // workbench.json：computerUse: { enabled }（没选过时开源版为 false）；state().computerUse = { enabled, available, missing }（missing：Mac 还缺的系统授权名）
 // 内置插件 ui/plugins/computer（backend）；企业策略 builtins.disabled 停用、enabled 默认开启
@@ -27,7 +29,13 @@ createComputerAgent({ start, mac?, own, idle, jpeg, started?, ended?, time? }) /
 - **打开开关就是同意**（企业默认开启的由企业告知）：不逐个软件询问，自动编辑与完全访问都放行，只读档不给。用户的拒绝规则与企业的 `tool.call` 照常逐步裁决；被拒绝、或企业登记了 `tool.call` 时，`windows` 列表只给程序名、不给标题。
 - **它是内置插件，开关以 Main 为准**：在「插件」页的内置功能里启停，启用前先出说明（启用即同意），启用后才有「设置 › 操作电脑」。停用不能只记在页面本机存储里：那样 AI 照样能操作。企业停用同时挡住 Main（`computerAvailable`）与界面。
 - **四类动作每次确认**（`send`、`delete`、`pay`、`install`）：模型标的 `risk` 或 Main 按控件名命中其一就问，走 `forced`，完全访问也问、不能记住。顺序固定为：重读 → 审批 → 等用户停手 → 再重读 → 标题、选中项、输入框的值与控件都没变才派发。控件连同它所在那条记录的文字一起核对（只有一行时也要），不能只认名字或先后次序；分不清就不执行。
+- **按截图位置操作**（画布、游戏、自绘界面）：
+  - 位置只对模型最后看到的那张截图有效。基准只在截图交给模型时更新（`picture`）；动作前自己重读的那几张不算，否则窗口换了大小时第一次拒绝、原样再来一次就会点在新画面上。
+  - 单击落在按钮、链接这类控件上时改按控件点，确认与核对都和 `ref` 一样，不能靠写位置绕过。拖动命中四类动作不限角色（「滑动付款」是滑块）。
+  - 画布上的按钮读不到名字，只能靠模型标 `risk`；审批卡因此附这一处的截图（`crop`）。命中四类动作的不能连点。
+  - 连点每一下都重新看过：换了大小、冒出要确认的按钮、用户插话或要用这个窗口，都停手并说明还差几下。
 - **自己的窗口不列、不能操作**（`own`）：否则模型能替用户点审批卡上的「允许」。
+- **编号**：窗口编号按会话保留，下一轮照样认得；控件编号与截图随运行作废，控件编号不重用。
 - **停止**：`cancelRun` 与终态同步调用 `computerAgent.stop(runId)`，直接结束子进程；每次等待之后都经 `live()` 再查。工作进程崩溃时没有终态，`onExit` 里要调 `close()`；终态可能没有运行编号，不能当成「全部停下」。
 - **超时与崩溃**：结束子进程并作废窗口与控件编号，排在后面的调用不会照旧派发。动作已发出、之后读不回来时报告结果未知，不当作失败。
 - **Mac 的系统授权**：读和操作要「辅助功能」，窗口标题与截图要「屏幕录制」，按主程序归属，驱动子进程不能用 `disclaim`。缺一项就整个不用（`computerCall` 直接说明缺哪项）；`grant-computer-use` 一次只要一项，两个系统框同时要会丢掉后一个。Mac 包是临时签名时，每次更新系统都当成新程序，要重新授权。
@@ -40,9 +48,13 @@ createComputerAgent({ start, mac?, own, idle, jpeg, started?, ended?, time? }) /
 - **网页内容（驱动标 `in_web_content`，Windows）不用驱动的点击**：它只按屏幕坐标投递，下拉选项在另一个弹出窗口里点不到；控件滚出可见范围时会点中那个位置上别的东西，都返回成功。改由 `flower-computer.exe` 触发控件自己的默认动作。没有默认动作的（输入框等）滚到可见处再点。
 - **下拉框点开用驱动的点击、选选项用助手**：浏览器不在前台时不理会「展开」请求，只认点击；点开后的选项反过来只能由助手选。验收前先让浏览器失去激活。
 - **网页里按键**（`key`，只限输入框、不含组合键）：先用驱动点一下输入框，再由助手把按键投递给窗口。浏览器失去激活后仍说焦点在原处、却丢掉按键，所以默认每次都先点。网页版聊天与写消息的框按回车算 `send`。
+- **双击、右键、长按、拖动**在网页类窗口由助手直接给窗口投递鼠标消息，部分被挡也有效；驱动走系统的触控笔注入，起点被挡就不行。拖动按实际经过的时间算位置：系统的短暂停顿不准，按步数走会慢近一倍、碰上超时。
+- **手势做到一半上级进程没了**（停止、超时）：助手单独读输入才能马上知道，回到起点再松手。照着做完会替用户解锁或放下，中途松手也可能算滑到了。
+- `window_bounds` 只随带截图的读取给出，换算屏幕位置要在同一次读取里做。
+- `read` 默认只给网页内容，浏览器外壳（标签页、网址、书签）要用 `query` 才给：又长又涉及隐私。
 - 助手必须关掉系统默认的自动取焦点（`put_AutoSetFocus(FALSE)`），否则每一步都把目标切到前台；关不掉就不提供。
 - **驱动在网页类窗口里填写和滚动时会先禁用窗口**（约 5、50 毫秒，防它跳到前台），这时结束子进程，窗口就一直点不动。`act` 先用 `guard` 让助手记下窗口，子进程一没它就恢复；助手必须 `detached` 启动，否则会被系统一起杀掉（实测约一半来不及）。
-- 网页窗口被完全挡住时读到的是旧内容：点击与填写一律不做，请用户露出一部分。
+- 网页窗口被完全挡住时读到的是旧内容：点击、填写与手势一律不做，请用户露出一部分。
 - **网页的文字与控件按画面顺序给模型**（`pageFlow`，取自驱动的文本树）：驱动分开给，看不出按钮属于哪一行。同名按钮按它前后的文字认，审批卡也写上前后文字；数目或编号对不上时退回分开列。
 - 只截图时不重读界面：重读会作废模型手上的编号，随后的点击被驱动拒绝。
 - **Excel、WPS 表格的格子不能用 `set_value`**：界面结构读回新值，表格其实没变。要点中、确认选中的就是它、再对窗口打字并回车。
@@ -52,7 +64,7 @@ createComputerAgent({ start, mac?, own, idle, jpeg, started?, ended?, time? }) /
 - Mac 的角色名（`AXButton` 等）在读回来时换成 Windows 的叫法，后面的判断只写一遍。密码框只写在 `subrole` 里，所以读取走 `callTool`。
 - Mac 的驱动把 `delete` 当成退格，向后删除是 `forwarddelete`；`set_value` 不认 `delivery_mode`，多带会被拒绝；同一软件开着几个窗口时后台按键会被拒绝，写值与点按钮不受影响。
 - macOS 15 起第一次直接截屏系统会再问一次；驱动缺省发现没问过就跳过截图，系统永远不会问。`computer-host.mjs` 设 `CUA_DRIVER_ALLOW_CAPTURE_CONSENT_ALERT=1` 让系统弹出那次询问，不能去掉。
-- 没在 Mac 上验证过的：用户自己授权与首次截屏询问的过程、Excel 格子的名字是不是地址（不是时会停在「没能确认选中」）、各软件的界面结构是否完整、写值后画面是否真的变。
+- 没验证过的：最小化的窗口；Mac 上按位置操作与拖动、用户自己授权与首次截屏询问的过程、Excel 格子的名字是不是地址（不是时会停在「没能确认选中」）、各软件的界面结构是否完整、写值后画面是否真的变。
 - 只用后台方式（Windows）：真实桌面采样，鼠标与前台窗口都没变。
 
 ### 5. 打包
@@ -64,7 +76,8 @@ createComputerAgent({ start, mac?, own, idle, jpeg, started?, ended?, time? }) /
 
 ### 6. Tests
 
-- `testing/computer-agent.test.mjs`：假驱动下的列表、裁决、确认、停止、表格写法、网页的点击与下拉、内容顺序与子进程。
+- `testing/computer-agent.test.mjs`：假驱动下的列表、裁决、确认、停止、表格写法、网页的点击与下拉、内容顺序与子进程；按位置操作的换算、截图基准、改按控件点、连点停手。
 - `computer-helper/match_test.go`（`go test`）：按位置与名字认控件、按文字认选项；接系统的部分只能在 Windows 上实测。
 - `testing/computer-agent-desktop.test.mjs`：真实 Main 与 worker，审批卡、规则、审计载荷、计划与只读、企业策略。`launchDesktop(root, { computer, mac })` 代替驱动子进程，`mac` 给出两项授权的状态并按 Mac 启动。
+- `testing/verify-steer-computer-windows.mjs`：安装包里的画布手势（`fixtures/canvas-gestures.html` 把收到的真实事件写进标题）、插话与后台命令。
 - 实机验收放在私有桌面（`flower-ui-private-desktop.py`）：驱动只看得到那个桌面上的窗口，不弹到用户屏幕、不碰用户的软件。它验证不了「不抢前台」，那一项要在真实桌面上采样。

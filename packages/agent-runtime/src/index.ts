@@ -1191,6 +1191,8 @@ function createNativeExecution(
 		streamFn,
 		convertToLlm: modelMessages,
 		sessionId: context.providerSessionId,
+		// 连发的插话一起送达。默认一步只送一条，后面几条要各等模型走完一步。
+		steeringMode: "all",
 	});
 	return {
 		async prompt(input) {

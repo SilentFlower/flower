@@ -52,7 +52,8 @@ by("home-wordmark").setAttribute("aria-label", window.flowerBrand.name);
 for (const node of document.querySelectorAll("[data-brand-name]")) node.textContent = window.flowerBrand.name;
 for (const node of document.querySelectorAll("[data-brand-avatar]")) node.src = window.flowerBrand.avatar;
 // 更新提醒的标识是应用图标；企业版的图标是 .ico、页面显示不了，配了助手头像时改用头像。
-if (window.flower?.policy?.brand?.avatar) document.querySelector(".update-reminder-mark").src = window.flowerBrand.avatar;
+if (window.flower?.policy?.brand?.avatar)
+	document.querySelector(".update-reminder-mark").src = window.flowerBrand.avatar;
 const management = window.flowerManagement;
 const sidebarPreference = "flower.desktop.sidebar.collapsed";
 const sidebarViewPreference = "flower.desktop.sidebar.view";
@@ -321,6 +322,7 @@ function openQueueMenu(item, trigger, index, count) {
 	const entries = [
 		["up", "上移", index > 0, () => updateQueue.move(item, -1)],
 		["down", "下移", index < count - 1, () => updateQueue.move(item, 1)],
+		["now", "停止并发送", Boolean(state?.queue?.steerable), () => action(() => ui.sendQueueItemNow(session, item))()],
 		["side", "侧边追问", true, () => void sideChat.fromQueue(item, trigger)],
 	];
 	queueOptions.replaceChildren(
@@ -345,6 +347,7 @@ function openQueueMenu(item, trigger, index, count) {
 const updateQueue = agentUI.queueBar(by("queue"), {
 	resume: () => action(() => ui.resumeQueue(session))(),
 	steer: (item) => action(() => ui.steerQueueItem(session, item))(),
+	sendNow: (item) => action(() => ui.sendQueueItemNow(session, item))(),
 	remove: (item) => action(() => ui.removeQueueItem(session, item))(),
 	reorder: (ids) => action(() => ui.reorderQueue(session, ids))(),
 	/** 开始编辑时返回是否成功暂缓；不传 ID 表示结束编辑。 */
@@ -376,6 +379,10 @@ function liveGoal(view) {
 function goalLock(view) {
 	return liveGoal(view) ? "目标进行中：先在目标条上结束当前目标" : "";
 }
+const jobBar = window.createJobBar(by("jobs"), {
+	stop: (id) => action(() => ui.stopShellJob(session, id))(),
+	open: (id) => workspacePanel.showTasks(id),
+});
 // 输入框「联网」：全局联网方式，与设置 › 联网同一个值。
 const updateWebMode = window.flowerWebMode.mount(ui);
 const updateGoal = window.flowerGoals.bar(by("goal-bar"), {
@@ -2298,6 +2305,7 @@ function update(next) {
 	showDraftFiles(selected?.attachments, session);
 	showInterrupted(next.interrupted ?? []);
 	updateQueue(next.queue);
+	jobBar.update(next.jobs ?? []);
 	sideChat.setState(next.draft ? "" : session, next.sideChats, next.runtimeRevision);
 	by("composer-workspace").querySelector("span").textContent = selected ? "切换工作区…" : "选择工作区…";
 	if (old !== session) {
@@ -2473,6 +2481,30 @@ const browserScopeButtons = { once: "允许这一次", session: "本会话内允
 let approvalPrefix;
 
 /**
+ * 操作电脑按画面位置点击时，审批卡上那一处的截图：画布里的按钮读不到名字，只能看图认。拖动标出起点与终点。
+ * @param {{image: string, points: {x: number, y: number}[]}} picture 局部截图（JPEG 的 base64）与位置在图里的比例
+ * @returns {HTMLElement} 截图与标记
+ */
+function spotPicture({ image, points }) {
+	const node = flowerUI.element("figure", "approval-spot");
+	const view = flowerUI.element("img");
+	view.alt = points.length > 1 ? "要拖动的位置" : "要点击的位置";
+	const url = URL.createObjectURL(
+		new Blob([Uint8Array.from(atob(image), (letter) => letter.charCodeAt(0))], { type: "image/jpeg" }),
+	);
+	view.onload = view.onerror = () => URL.revokeObjectURL(url);
+	view.src = url;
+	const marks = points.map(({ x, y }, index) => {
+		const mark = flowerUI.element("span", "approval-spot-mark", points.length > 1 ? ["起", "止"][index] : "");
+		mark.style.left = `${x * 100}%`;
+		mark.style.top = `${y * 100}%`;
+		return mark;
+	});
+	node.append(view, ...marks);
+	return node;
+}
+
+/**
  * 审批卡副标题：说明是哪个权限档要求确认。
  * @param {object} pending 待批操作
  * @param {HTMLElement} [mode] 当前档位的菜单项
@@ -2586,10 +2618,11 @@ function renderApproval(pending) {
 		address.title = pending.url ?? "";
 		rows.push(["网址", address]);
 	} else if (pending.category === "computer") {
-		const { title, control, text } = pending.card ?? {};
+		const { title, control, text, picture } = pending.card ?? {};
 		rows.push(["软件", pending.app ?? ""]);
 		if (title) rows.push(["窗口", title]);
 		if (control) rows.push(["控件", control]);
+		if (picture) rows.push(["位置", spotPicture(picture)]);
 		if (text) rows.push(["内容", flowerUI.element("pre", "approval-command", text)]);
 	}
 	// 自动编辑下 AI 审核没有放行，或审核本身失败时，写明原因再交给你决定。
@@ -2785,6 +2818,8 @@ function applyEvent(record, event) {
 			break;
 		case "text_delta":
 			record.text += event.delta;
+			// 运行状态据此区分「正在回复」与「等模型回复」。
+			record.textAt = Date.now();
 			delete record.retry;
 			settleThought(record);
 			break;
@@ -4679,6 +4714,7 @@ const unsubscribe = ui.subscribe((message) => {
 	else if (message.kind === "model-retry") receiveRetry(message);
 	else if (message.kind === "usage") receiveUsage(message);
 	else if (message.kind === "tool-output") receiveToolOutput(message);
+	else if (message.kind === "job-output") message.session === session && jobBar.output(message.id, message.tail);
 	else if (message.kind === "tool-review") receiveToolReview(message);
 	else if (message.kind === "reply-menu" && menuSelection) {
 		const text = menuSelection;

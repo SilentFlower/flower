@@ -292,6 +292,7 @@ contextBridge.exposeInMainWorld("flower", {
 	reorderQueue: (session, ids) => invoke("reorder-queue", session, ids),
 	resumeQueue: (session) => invoke("resume-queue", session),
 	steerQueueItem: (session, item) => invoke("steer-queue-item", session, item),
+	sendQueueItemNow: (session, item) => invoke("send-queue-item-now", session, item),
 	openSideChat: (session) => invoke("open-side-chat", session),
 	sideChatHistory: (session) => invoke("side-chat-history", session),
 	submitSideChat: (session, input) => invoke("submit-side-chat", session, input),

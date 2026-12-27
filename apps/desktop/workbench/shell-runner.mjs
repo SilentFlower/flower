@@ -3,8 +3,8 @@ import { randomBytes } from "node:crypto";
 import { mkdir, open, rm } from "node:fs/promises";
 import { dirname, join, win32 } from "node:path";
 
-/** 前台命令的默认与最长超时（秒）。 */
-export const commandTimeouts = Object.freeze({ default: 120, max: 600 });
+/** 前台命令的默认与最长超时，以及等待后台命令的默认时长（秒）。 */
+export const commandTimeouts = Object.freeze({ default: 120, max: 600, wait: 300 });
 const bufferLimit = 1024 * 1024;
 const logLimit = 16 * 1024 * 1024;
 const resultLimit = 30 * 1024;
@@ -248,18 +248,63 @@ function seconds(ms) {
  * 在 Main 中运行模型的命令：前台等待结束（超时或取消时结束整个进程树），后台登记后返回，由会话删除或退出应用时收尾。
  * @param {object} options 运行依赖
  * @param {string} options.directory 资料目录，命令输出写在其下 command-output/<会话>/
- * @param {(job: object) => void} [options.onChange] 后台命令状态变化，用于刷新右栏
+ * @param {(job: object) => void} [options.onChange] 后台命令状态变化，用于刷新右栏与会话里的后台命令行
+ * @param {(job: object, tail: string) => void} [options.onTail] 后台命令有新输出，最后几行
+ * @param {(runId: string) => boolean} [options.urgent] 这次运行有没有等着送达的插话：有时只等片刻就把命令转到后台
  * @param {(job: object) => void} [options.onFinish] 命令真正结束时（前台与后台都是，后台命令要等它退出），用于审计事件
  * @param {object} [options.environment] 平台与环境变量，测试可替换
  * @returns {object} 运行、查询、停止与收尾操作
  */
-export function createShellRunner({ directory, onChange = () => {}, onFinish = () => {}, environment = {} }) {
+export function createShellRunner({
+	directory,
+	onChange = () => {},
+	onFinish = () => {},
+	onTail = () => {},
+	urgent = () => false,
+	environment = {},
+}) {
 	const platform = environment.platform ?? process.platform;
 	const env = environment.env ?? process.env;
 	const jobs = new Map();
 	const taskkill = win32.join(env.SystemRoot || "C:\\Windows", "System32", "taskkill.exe");
 	// 命令不跨重启存活，上次运行留下的日志已无法读取，启动时整体清理。
 	const cleared = rm(join(directory, "command-output"), { recursive: true, force: true }).catch(() => {});
+	// 正在等命令的工具调用（运行编号 → 让它交回的函数）。只登记主会话的运行，子代理的等待不受插话影响。
+	const waits = new Map();
+
+	/**
+	 * 等命令结束。用户插话时提前交回，命令照常运行：插话要等这一步的工具都返回才能送到模型。
+	 * @param {object} job 命令
+	 * @param {string} [runId] 发起等待的主会话运行，子代理发起的不填
+	 * @param {{limit?: number, signal?: AbortSignal}} [options] 最多等多少毫秒；取消信号
+	 * @returns {Promise<"ended" | "yielded" | "late">} 命令结束、因插话交回，或到时、取消
+	 */
+	async function settle(job, runId, { limit, signal } = {}) {
+		if (job.status !== "running") return "ended";
+		const timers = [];
+		let release;
+		let stop;
+		const early = new Promise((resolve) => {
+			release = () => resolve("yielded");
+			stop = () => resolve("late");
+		});
+		if (runId) {
+			if (!waits.has(runId)) waits.set(runId, new Set());
+			waits.get(runId).add(release);
+			// 插话已经排入之后才开始的等待（同一条回复里后面的工具）收不到让出通知，这里补上。
+			if (urgent(runId)) timers.push(setTimeout(release, backgroundWait));
+		}
+		if (limit !== undefined) timers.push(setTimeout(stop, limit));
+		signal?.addEventListener("abort", stop, { once: true });
+		try {
+			return await Promise.race([job.done.then(() => "ended"), early]);
+		} finally {
+			for (const timer of timers) clearTimeout(timer);
+			signal?.removeEventListener("abort", stop);
+			waits.get(runId)?.delete(release);
+			if (!waits.get(runId)?.size) waits.delete(runId);
+		}
+	}
 
 	function killTree(job) {
 		const { child } = job;
@@ -286,16 +331,20 @@ export function createShellRunner({ directory, onChange = () => {}, onFinish = (
 		return [...jobs.values()].filter((job) => job.session === session);
 	}
 
-	// 每个会话只保留最近的若干条已结束命令，连同日志文件一起清理更早的。
+	// 主会话的模型放到后台、还没看到结果的命令。子代理的由子代理自己处理。
+	const pendingNews = (job) => job.background && job.runId && !job.told;
+
+	// 每个会话只保留最近的若干条已结束命令，连同日志文件一起清理更早的。结果还没交给模型的不清：
+	// 跑了很久的后台命令按开始时间排在最前，刚结束就会被清掉。
 	function prune(session) {
-		const ended = sessionJobs(session).filter((job) => job.status !== "running");
+		const ended = sessionJobs(session).filter((job) => job.status !== "running" && !pendingNews(job));
 		for (const job of ended.slice(0, Math.max(0, ended.length - keptLimit))) {
 			jobs.delete(job.id);
 			void job.output.close().then(() => rm(job.output.path, { force: true }));
 		}
 	}
 
-	function start({ session, workspace, root, command, background, toolCallId, onOutput, user }) {
+	function start({ session, workspace, root, command, background, toolCallId, onOutput, user, runId }) {
 		if (
 			background &&
 			sessionJobs(session).filter((job) => job.background && job.status === "running").length >= backgroundLimit
@@ -312,6 +361,7 @@ export function createShellRunner({ directory, onChange = () => {}, onFinish = (
 			command,
 			background,
 			toolCallId,
+			...(runId && { runId }),
 			status: "running",
 			startedAt: Date.now(),
 			// 发起的员工（企业要求登录时），随结束回调交回，供审计事件记在发起人名下。
@@ -323,7 +373,9 @@ export function createShellRunner({ directory, onChange = () => {}, onFinish = (
 		job.onOutput = onOutput;
 		const publish = () => {
 			timer = undefined;
-			job.onOutput?.(plain(job.output.tail(2048)).split("\n").slice(-6).join("\n").slice(-600));
+			const tail = plain(job.output.tail(2048)).split("\n").slice(-6).join("\n").slice(-600);
+			job.onOutput?.(tail);
+			if (job.background) onTail(job, tail);
 		};
 		job.done = new Promise((resolve) => {
 			const finish = (status, exitCode, error) => {
@@ -399,7 +451,8 @@ export function createShellRunner({ directory, onChange = () => {}, onFinish = (
 	return {
 		/**
 		 * 运行一条已获批准的命令。
-		 * @param {object} spec 会话（父会话）、工作区、实际根目录、命令、超时（秒）、是否后台、工具调用 ID 与实时输出回调
+		 * @param {object} spec 会话（父会话）、工作区、实际根目录、命令、超时（秒）、是否后台、工具调用 ID、实时输出回调，
+		 * 主会话的运行编号（子代理发起的不填），以及跑完后会不会自动接着做（follow）
 		 * @param {AbortSignal} signal 本轮取消信号；只约束前台命令与后台命令启动后的等待
 		 * @returns {Promise<{text: string, isError: boolean}>} 交给模型的结果
 		 */
@@ -413,20 +466,37 @@ export function createShellRunner({ directory, onChange = () => {}, onFinish = (
 				const { text, to } = await job.output.read(0);
 				if (job.status === "running")
 					return {
-						text: `已在后台运行 · 编号 ${job.id}\n${text.replace(/\n+$/, "") || "（暂无输出）"}\n用 command_job 读取后续输出（offset=${to}）或停止。`,
+						text: `已在后台运行 · 编号 ${job.id}\n${text.replace(/\n+$/, "") || "（暂无输出）"}\n用 command_job 等它结束（wait）、读取后续输出（offset=${to}）或停止。${spec.follow ? "没有别的事要做时可以直接结束这一轮，跑完会自动把结果交给你接着做。" : ""}`,
 						isError: false,
 					};
+				job.told = true;
 				return { text: `${describe(job)}\n${job.output.summary()}`, isError: job.exitCode !== 0 };
 			}
+			// 超时跟着进程走，不跟着这次等待：转到后台后到点照样结束，免得连点之类的脚本一直跑下去。
 			const timeout = setTimeout(() => void halt(job, "timed-out"), spec.timeout * 1000);
+			void job.done.then(() => clearTimeout(timeout));
 			const abort = () => void halt(job, "stopped");
 			signal?.addEventListener("abort", abort, { once: true });
+			let outcome;
 			try {
-				await job.done;
+				outcome = await settle(job, spec.runId);
 			} finally {
-				clearTimeout(timeout);
 				signal?.removeEventListener("abort", abort);
 			}
+			if (outcome === "yielded" && job.status === "running") {
+				// 已经在运行，不再按「后台最多 8 条」拦，也不重新审批。
+				job.background = true;
+				job.onOutput = undefined;
+				onChange(job);
+				const { text, to } = await job.output.read(0);
+				const left = Math.max(1, Math.round((job.startedAt + spec.timeout * 1000 - Date.now()) / 1000));
+				return {
+					text: `用户插话，命令已转到后台继续运行，没有中断 · 编号 ${job.id} · 最多再运行 ${left} 秒\n${text.replace(/\n+$/, "") || "（暂无输出）"}\n先看用户说了什么，再决定用 command_job 等它结束（wait）、读取后续输出（offset=${to}）或停止（stop）。`,
+					isError: false,
+				};
+			}
+			await job.done;
+			job.told = true;
 			const output = job.output.summary();
 			const more =
 				job.output.total > resultLimit
@@ -439,12 +509,14 @@ export function createShellRunner({ directory, onChange = () => {}, onFinish = (
 		},
 
 		/**
-		 * 查看、读取或停止本会话的命令。
+		 * 查看、等待、读取或停止本会话的命令。
 		 * @param {string} session 父会话
-		 * @param {{action: string, id?: string, offset?: number}} control 动作
+		 * @param {{action: string, id?: string, offset?: number, timeout?: number, runId?: string}} control 动作；
+		 * timeout 为 wait 最多等多少秒，runId 为发起的主会话运行（插话时提前交回），子代理发起的不填
+		 * @param {AbortSignal} [signal] 取消信号，只结束等待，不停止命令
 		 * @returns {Promise<string>} 交给模型的结果
 		 */
-		async control(session, { action, id, offset = 0 }) {
+		async control(session, { action, id, offset = 0, timeout = commandTimeouts.wait, runId }, signal) {
 			if (action === "list") {
 				const own = sessionJobs(session);
 				if (!own.length) return "本会话没有命令记录。";
@@ -459,12 +531,18 @@ export function createShellRunner({ directory, onChange = () => {}, onFinish = (
 			if (!job || job.session !== session) throw new Error("本会话没有这个编号的命令，可用 command_job list 查看。");
 			if (action === "stop") {
 				if (job.status !== "running") return `编号 ${job.id} 已经结束：${describe(job)}`;
+				job.told = true;
 				await halt(job, "stopped");
 				return `已停止编号 ${job.id}。`;
 			}
-			if (action !== "read") throw new Error("无效的动作。");
+			if (action !== "read" && action !== "wait") throw new Error("无效的动作。");
+			const outcome = action === "wait" ? await settle(job, runId, { limit: timeout * 1000, signal }) : undefined;
+			signal?.throwIfAborted();
+			if (job.status !== "running") job.told = true;
 			const { text, from, to, skipped } = await job.output.read(offset);
 			const lines = [`${describe(job)} · 输出第 ${from}–${to} 字节，共 ${job.output.total} 字节`];
+			if (outcome === "yielded") lines.unshift("用户插话，先不等了，命令还在运行。先看用户说了什么。");
+			if (outcome === "late") lines.unshift(`等了 ${timeout} 秒还没结束，命令还在运行。`);
 			if (skipped) lines.push(`（前 ${skipped} 字节已从缓冲中丢弃。）`);
 			lines.push(text || "（暂无新输出）");
 			if (to < job.output.total) lines.push(`（还有输出，继续读取请设置 offset 为 ${to}。）`);
@@ -472,12 +550,13 @@ export function createShellRunner({ directory, onChange = () => {}, onFinish = (
 		},
 
 		/**
-		 * 右栏「后台任务」中的后台命令行。
+		 * 右栏「后台任务」与会话输入框上方的后台命令行。
+		 * @param {string} [session] 只要这个会话里正在运行的，缺省为全部
 		 * @returns {object[]} 命令、状态、开始时间与最近一行输出
 		 */
-		rows() {
+		rows(session) {
 			return [...jobs.values()]
-				.filter((job) => job.background)
+				.filter((job) => job.background && (!session || (job.session === session && job.status === "running")))
 				.map((job) => ({
 					id: job.id,
 					kind: "shell",
@@ -485,13 +564,14 @@ export function createShellRunner({ directory, onChange = () => {}, onFinish = (
 					workspaceId: job.workspaceId,
 					input: job.command.replace(/\s+/g, " ").slice(0, 240),
 					result: plain(job.output.tail(1024)).trim().split("\n").at(-1)?.slice(0, 240) ?? "",
+					// 与自动化、子代理的状态同名，右栏按它显示文字。
 					status:
-						job.status === "running"
-							? "running"
-							: job.status === "exited"
-								? job.exitCode === 0
-									? "succeeded"
-									: "failed"
+						job.status === "exited"
+							? job.exitCode === 0
+								? "succeeded"
+								: "failed"
+							: job.status === "timed-out"
+								? "timed_out"
 								: job.status,
 					at: job.startedAt,
 				}));
@@ -511,7 +591,50 @@ export function createShellRunner({ directory, onChange = () => {}, onFinish = (
 		async stop(session, id) {
 			const job = jobs.get(id);
 			if (!job || job.session !== session) throw new Error("命令已不存在，请刷新。");
+			job.told = true;
 			await halt(job, "stopped");
+		},
+
+		/** 让这次运行里正在等命令的工具先交回，命令转到后台继续。@param {string} runId 主会话的运行编号 @returns {void} */
+		yield(runId) {
+			for (const release of [...(waits.get(runId) ?? [])]) release();
+		},
+
+		/**
+		 * 会话里已经结束、模型还不知道结果的后台命令。只看不标记，交给模型后再调 tell，提交失败时下次还能带上。
+		 * @param {string} session 会话 ID
+		 * @returns {{id: string, command: string, text: string}[]} 编号、命令与结果摘要（含最后几行输出）
+		 */
+		news(session) {
+			return sessionJobs(session)
+				.filter((job) => pendingNews(job) && job.status !== "running")
+				.map((job) => ({
+					id: job.id,
+					command: job.command,
+					text: `${describe(job)}\n${plain(job.output.tail(3000)).trim() || "（没有输出）"}`,
+				}));
+		},
+
+		/** 这些结果已经随消息交给模型，不再给出。@param {string[]} ids 命令编号 @returns {void} */
+		tell(ids) {
+			for (const id of ids) if (jobs.has(id)) jobs.get(id).told = true;
+		},
+
+		/**
+		 * 带着这些结果的那一轮没成功或被移除，模型其实不知道：下一条消息再带上，但不为它们自动开一轮（失败时会反复重来）。
+		 * @param {string[]} ids 命令编号
+		 * @returns {void}
+		 */
+		recall(ids) {
+			for (const id of ids) if (jobs.has(id)) Object.assign(jobs.get(id), { told: false, quiet: true });
+		},
+
+		/** 会话里有没有值得自动接着做的结果：命令已经结束、模型还不知道，用户也没停下过。@param {string} session 会话 ID @returns {boolean} 有时为 true */
+		hasNews: (session) => sessionJobs(session).some((job) => pendingNews(job) && !job.quiet && job.status !== "running"),
+
+		/** 用户停止了这一轮：它留下的后台命令跑完后不再自动接着做，结果随下一条消息带上。@param {string} session 会话 ID @returns {void} */
+		dismiss(session) {
+			for (const job of sessionJobs(session)) job.quiet = true;
 		},
 
 		/**

@@ -7,6 +7,7 @@ package main
 import (
 	"errors"
 	"strings"
+	"time"
 )
 
 // Frame 是控件在屏幕上的位置（物理像素）。
@@ -15,6 +16,25 @@ type Frame struct {
 	Y int32 `json:"y"`
 	W int32 `json:"w"`
 	H int32 `json:"h"`
+}
+
+// Point 是屏幕上的一点（物理像素）。
+type Point struct {
+	X int32 `json:"x"`
+	Y int32 `json:"y"`
+}
+
+// stride 是拖动时两次移动的间隔，约一帧。
+const stride = 15 * time.Millisecond
+
+// along 是拖动过了 passed 时鼠标该在的位置，到时间就是终点。
+// 按实际经过的时间算，不按步数：系统的短暂停顿常比要求的久，按步数走 5 秒的拖动实测要近 9 秒，会碰上超时。
+func along(from, to Point, passed, whole time.Duration) Point {
+	if passed >= whole {
+		return to
+	}
+	part := func(a, b int32) int32 { return a + int32(int64(b-a)*int64(passed)/int64(whole)) }
+	return Point{part(from.X, to.X), part(from.Y, to.Y)}
 }
 
 // Target 是要找的控件，取自刚刚那次读取。

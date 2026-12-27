@@ -63,6 +63,9 @@ async function open(t, { policy, mac } = {}) {
 			if (!json) return { text: "好的。" };
 			const results = messages.slice(start + 1).filter(({ role }) => role === "tool");
 			const step = JSON.parse(json).steps[results.length];
+			// 控件编号在会话里不重用，步骤里写控件名，从最近一次读取里取它的编号。
+			if (step?.ref && !/^e\d+$/.test(step.ref))
+				step.ref = new RegExp(`\\[(e\\d+)\\] \\S+ "${step.ref}"`).exec(textOf(results.at(-1)))?.[1];
 			return step ? { toolCall: { name: "computer", args: step } } : { text: `结果：${textOf(results.at(-1))}` };
 		},
 	});
@@ -150,8 +153,8 @@ test("操作电脑：默认关闭；打开后读取与普通点击不问，发�
 		[
 			{ action: "windows" },
 			{ action: "read", window: "w1" },
-			{ action: "click", window: "w1", ref: "e4" },
-			{ action: "click", window: "w1", ref: "e8" },
+			{ action: "click", window: "w1", ref: "表情" },
+			{ action: "click", window: "w1", ref: "发送" },
 		],
 		[
 			async (card) => {
@@ -176,7 +179,7 @@ test("操作电脑：默认关闭；打开后读取与普通点击不问，发�
 	// 上一次同意不管下一次；拒绝就不做，自动编辑下也一样。
 	await api.setWriteMode(session, "auto");
 	const later = await run(
-		[{ action: "windows" }, { action: "read", window: "w1" }, { action: "click", window: "w1", ref: "e3" }],
+		[{ action: "windows" }, { action: "read", window: "w1" }, { action: "click", window: "w1", ref: "发送" }],
 		["deny"],
 	);
 	assert.equal(later.cards.length, 1);
@@ -188,7 +191,7 @@ test("操作电脑：默认关闭；打开后读取与普通点击不问，发�
 	await run([
 		{ action: "windows" },
 		{ action: "read", window: "w1" },
-		{ action: "type", window: "w1", ref: "e2", text: "给客户张三的报价12.80" },
+		{ action: "type", window: "w1", ref: "消息", text: "给客户张三的报价12.80" },
 		{ action: "read", window: "客户张三的群" },
 		{ action: "click", window: "w1", ref: "消息：发送" },
 	]);
@@ -225,7 +228,7 @@ test("操作电脑：默认关闭；打开后读取与普通点击不问，发�
 	assert.ok(!tools().includes("computer"), "计划消息不给");
 	await api.setPlanMode(session, false);
 	const switched = await run(
-		[{ action: "windows" }, { action: "read", window: "w1" }, { action: "click", window: "w1", ref: "e3" }],
+		[{ action: "windows" }, { action: "read", window: "w1" }, { action: "click", window: "w1", ref: "发送" }],
 		[async () => api.setWriteMode(session, "read")],
 	);
 	assert.match(switched.text, /只读|已停止/);
@@ -238,7 +241,7 @@ test("停止任务：等待确认时停下，不再有任何动作", { timeout: 
 	const { api, session, run, acts } = await open(t);
 	await api.setComputerUse(true);
 	const stopped = await run(
-		[{ action: "windows" }, { action: "read", window: "w1" }, { action: "click", window: "w1", ref: "e3" }],
+		[{ action: "windows" }, { action: "read", window: "w1" }, { action: "click", window: "w1", ref: "发送" }],
 		[async (card) => void (await api.cancel(session, card.requestId, card.runId))],
 	);
 	assert.equal(stopped.status, "cancelled");

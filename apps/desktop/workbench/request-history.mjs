@@ -28,6 +28,7 @@ export function createRequestHistory(directory) {
 					...(message.plan === true && { plan: true }),
 					...(message.approve && { approve: message.approve }),
 					...(message.goal && { goal: message.goal }),
+					...(message.follow === true && { follow: true }),
 					...(message.memoryUsed && { memoryUsed: message.memoryUsed }),
 					...(message.delegated && { delegated: message.delegated }),
 				}
@@ -134,7 +135,8 @@ export function createRequestHistory(directory) {
 			const message = saved.get(sessionId)?.messages[requestId];
 			if (message?.group) return typeof message.group.spoken === "string" ? message.group.spoken : undefined;
 			if (message?.delegated) return undefined;
-			if (typeof message?.input !== "string" || message.approve || message.goal?.continued) return undefined;
+			if (typeof message?.input !== "string" || message.approve || message.goal?.continued || message.follow)
+				return undefined;
 			return message.input;
 		},
 	};

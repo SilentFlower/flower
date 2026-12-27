@@ -72,6 +72,9 @@ function computer({ own = () => false, idle = () => 60, mac } = {}) {
 		flows: {},
 		degraded: "",
 		web: () => ({ done: true }),
+		// 窗口在屏幕上的位置；截图缩小一半，所以截图上的 (x, y) 在屏幕上是 (100 + 2x, 50 + 2y)。
+		bounds: { x: 100, y: 50, width: 2000, height: 1000 },
+		progress: [],
 	};
 	const start = () => {
 		state.starts++;
@@ -98,6 +101,11 @@ function computer({ own = () => false, idle = () => 60, mac } = {}) {
 						truncated: false,
 						degraded: state.degraded,
 						image: args.image ? "PNG" : undefined,
+						// 与真实驱动一致：窗口在屏幕上的位置只随截图给出。
+						...(args.image && {
+							bounds: state.bounds,
+							shot: { width: 1000, height: 500, scale: 0.5 },
+						}),
 						imageError: args.image ? "" : "capture timed out",
 					};
 				}
@@ -116,6 +124,7 @@ function computer({ own = () => false, idle = () => 60, mac } = {}) {
 		own: ({ app, pid }) => app === "flower desktop.exe" || own({ app, pid }),
 		idle,
 		jpeg: (png) => `jpeg:${png}`,
+		crop: (png, points) => ({ image: `crop:${png}`, points }),
 		started: (runId) => state.shortcuts.push(["on", runId]),
 		ended: () => state.shortcuts.push(["off"]),
 		time: {
@@ -131,6 +140,8 @@ function computer({ own = () => false, idle = () => 60, mac } = {}) {
 		current: () => true,
 		known: async () => true,
 		allow: async (request) => void asked.push(request),
+		session: "s1",
+		progress: (text) => state.progress.push(text),
 	};
 	const signal = new AbortController().signal;
 	return {
@@ -821,4 +832,277 @@ test("驱动子进程：按编号对应结果；超时与崩溃都结束子进�
 	const waiting = other.call("windows", {}, 1000);
 	crashed.emit("exit", 1);
 	await assert.rejects(waiting, /意外退出/);
+});
+
+/** 一个网页画布窗口：浏览器外壳、整页的画布，与按需加上的控件。 */
+function game(options) {
+	const desk = computer(options);
+	desk.windows.push({
+		pid: 40,
+		id: 400,
+		app: "Chrome.exe",
+		title: "游戏",
+		order: 0,
+		visible: true,
+		width: 2000,
+		height: 1000,
+	});
+	const page = [
+		item("g:1", "Button", "书签 收件箱 a@b.com", { frame: { x: 110, y: 60, w: 80, h: 30 } }),
+		item("g:2", "Document", "游戏", {
+			value: "https://game.test/",
+			scrolls: true,
+			frame: { x: 100, y: 150, w: 2000, h: 900 },
+		}),
+		item("g:3", "Image", "GameCanvas", { web: true, frame: { x: 100, y: 150, w: 2000, h: 900 } }),
+		item("g:4", "TabItem", "收件箱 a@b.com", { frame: { x: 300, y: 50, w: 200, h: 30 } }),
+	];
+	desk.state.extra = [];
+	desk.screens[400] = () => [...page, ...desk.state.extra];
+	desk.state.flows[400] = () => [
+		1,
+		"书签",
+		2,
+		3,
+		"页面上的一句话",
+		...desk.state.extra.map(({ index }) => index),
+		4,
+		"分隔符",
+	];
+	return desk;
+}
+const button = (name, extra = {}) =>
+	item("g:9", "Button", name, { web: true, frame: { x: 1000, y: 500, w: 100, h: 50 }, ...extra });
+
+test("画布上按截图位置点击：先截图才能点；位置原样交给驱动；结果只附截图，不带界面文字", async () => {
+	const desk = game();
+	await desk.do({ action: "windows" });
+	await assert.rejects(desk.do({ action: "click", window: "w4", at: "400,300" }), /还没有这个窗口的截图/);
+	await desk.do({ action: "screenshot", window: "w4" });
+	const { text, image } = await desk.do({ action: "click", window: "w4", at: "400, 300" });
+	assert.deepEqual(desk.acts, [["click", { pid: 40, window_id: 400, x: 400, y: 300 }]]);
+	assert.match(text, /^已在 \(400, 300\) 点击，已经送达/);
+	assert.doesNotMatch(text, /收件箱|GameCanvas/);
+	assert.equal(image, "jpeg:PNG");
+	assert.ok(
+		desk.asked.every(({ risk }) => !risk),
+		"普通点击不问",
+	);
+	await assert.rejects(desk.do({ action: "click", window: "w4", at: "1000,10" }), /超出了截图（1000×500）/);
+	await assert.rejects(
+		desk.do({ action: "click", window: "w4", at: "400,300" }, { gate: { vision: false } }),
+		/不能看图/,
+	);
+	desk.state.bounds = { ...desk.state.bounds, width: 1200 };
+	// 自己重读的截图不能当成模型看过的：原样再来一次照样拒绝，重新 screenshot 之后才行。
+	for (let index = 0; index < 2; index++)
+		await assert.rejects(desk.do({ action: "click", window: "w4", at: "400,300" }), /窗口的大小在截图之后变了/);
+	assert.equal(desk.acts.length, 1);
+	await desk.do({ action: "screenshot", window: "w4" });
+	await desk.do({ action: "click", window: "w4", at: "400,300" });
+	assert.equal(desk.acts.length, 2);
+});
+
+test("按位置单击落在按钮上：改按控件点，名字命中四类动作照样确认，不能靠写位置绕过", async () => {
+	const desk = game();
+	await desk.do({ action: "windows" });
+	await desk.do({ action: "screenshot", window: "w4" });
+	desk.state.extra = [button("查询")];
+	await desk.do({ action: "click", window: "w4", at: "460,230" });
+	assert.deepEqual(
+		desk.acts.map(([kind, { method, name }]) => [kind, method, name]),
+		[["web", "press", "查询"]],
+	);
+	desk.state.extra = [button("确认付款")];
+	await desk.do({ action: "screenshot", window: "w4" });
+	await desk.do({ action: "click", window: "w4", at: "460,230" });
+	assert.deepEqual(desk.asked.at(-1).risk, "pay");
+	assert.equal(desk.asked.at(-1).card.control, "确认付款");
+	// 拒绝时不派发。
+	const refuse = async ({ risk }) => {
+		if (risk) throw new Error("用户没有同意");
+	};
+	const before = desk.acts.length;
+	for (const kind of ["double", "right", "hold", undefined]) {
+		await desk.do({ action: "screenshot", window: "w4" });
+		await assert.rejects(
+			desk.do({ action: "click", window: "w4", at: "460,230", ...(kind && { kind }) }, { gate: { allow: refuse } }),
+			/用户没有同意/,
+		);
+	}
+	await assert.rejects(desk.do({ action: "click", window: "w4", at: "460,230", times: 5 }), /不能连点/);
+	assert.equal(desk.acts.length, before);
+});
+
+test("双击、右键、长按、拖动由助手按屏幕位置投递；助手不管的窗口与 Mac 交给驱动", async () => {
+	const desk = game();
+	await desk.do({ action: "windows" });
+	await desk.do({ action: "screenshot", window: "w4" });
+	for (const kind of ["double", "right", "hold"]) await desk.do({ action: "click", window: "w4", at: "400,300", kind });
+	const { text } = await desk.do({ action: "drag", window: "w4", from: "300,400", to: "500,400" });
+	assert.match(text, /^已从 \(300,400\) 拖到 \(500,400\)/);
+	const at = { x: 900, y: 650 };
+	assert.deepEqual(desk.acts, [
+		["web", { method: "gesture", window: 400, kind: "double", from: at, to: at, duration: 600 }],
+		["web", { method: "gesture", window: 400, kind: "right", from: at, to: at, duration: 600 }],
+		["web", { method: "gesture", window: 400, kind: "hold", from: at, to: at, duration: 800 }],
+		[
+			"web",
+			{ method: "gesture", window: 400, kind: "drag", from: { x: 700, y: 850 }, to: { x: 1100, y: 850 }, duration: 600 },
+		],
+	]);
+	desk.acts.length = 0;
+	desk.state.web = () => ({});
+	const spot = { pid: 40, window_id: 400 };
+	await desk.do({ action: "click", window: "w4", at: "400,300", kind: "double" });
+	await desk.do({ action: "click", window: "w4", at: "400,300", kind: "right" });
+	await desk.do({ action: "drag", window: "w4", from: "300,400", to: "500,400", duration: 900 });
+	assert.deepEqual(
+		desk.acts.filter(([kind]) => kind !== "web"),
+		[
+			["click", { ...spot, x: 400, y: 300, count: 2 }],
+			["click", { ...spot, x: 400, y: 300, button: "right" }],
+			["drag", { ...spot, from_x: 300, from_y: 400, to_x: 500, to_y: 400, duration_ms: 900 }],
+		],
+	);
+	const mac = game({ mac: true });
+	await mac.do({ action: "windows" });
+	await mac.do({ action: "screenshot", window: "w4" });
+	await mac.do({ action: "drag", window: "w4", from: "300,400", to: "500,400" });
+	assert.deepEqual(
+		mac.acts.map(([kind]) => kind),
+		["drag"],
+	);
+});
+
+test("拖动：起点或终点落在付款、删除这类控件上要确认，审批卡附位置截图；等确认时换了控件就不拖", async () => {
+	const desk = game();
+	await desk.do({ action: "windows" });
+	await desk.do({ action: "screenshot", window: "w4" });
+	const drag = { action: "drag", window: "w4", from: "460,230", to: "900,230" };
+	desk.state.extra = [button("滑动付款", { role: "Slider" })];
+	await desk.do(drag);
+	assert.equal(desk.asked.at(-1).risk, "pay");
+	assert.deepEqual(desk.asked.at(-1).card.picture, {
+		image: "crop:PNG",
+		points: [
+			{ x: 460, y: 230 },
+			{ x: 900, y: 230 },
+		],
+	});
+	assert.equal(desk.acts.length, 1);
+	desk.state.extra = [button("废纸篓", { role: "ListItem", frame: { x: 1880, y: 480, w: 60, h: 60 } })];
+	await desk.do(drag);
+	assert.equal(desk.asked.at(-1).risk, "delete", "终点也算");
+	const swap = async ({ risk }) => {
+		if (risk)
+			desk.state.extra = [
+				button("废纸篓", { role: "ListItem", value: "另一条", frame: { x: 1800, y: 480, w: 200, h: 60 }, id: "别的" }),
+			];
+	};
+	await assert.rejects(desk.do(drag, { gate: { allow: swap } }), /等待确认期间窗口内容变了/);
+	assert.equal(desk.acts.length, 2);
+	// 画布里认不出名字的，模型标明类别时同样要确认。
+	desk.state.extra = [];
+	await desk.do({ action: "click", window: "w4", at: "400,300", risk: "pay" });
+	assert.equal(desk.asked.at(-1).risk, "pay");
+	assert.equal(desk.asked.at(-1).card.control, undefined);
+	assert.ok(desk.asked.at(-1).card.picture);
+});
+
+test("连点：按间隔点够次数并报进度；冒出付款按钮、用户插话、用户要用窗口、窗口变了都立刻停手并写明点了几下", async () => {
+	const desk = game();
+	await desk.do({ action: "windows" });
+	await desk.do({ action: "screenshot", window: "w4" });
+	const began = desk.state.now;
+	const many = { action: "click", window: "w4", at: "460,230", times: 5, every: 1000 };
+	assert.match((await desk.do(many)).text, /^已在 \(460,230\) 点击 5 下，已经送达/);
+	assert.equal(desk.acts.length, 5);
+	assert.ok(desk.state.now - began >= 4000);
+	assert.deepEqual(desk.state.progress.at(-1), "已点 5 / 5 下");
+	/** 点到第几下时发生一件事。 */
+	const during = async (count, happen, options) => {
+		desk.acts.length = 0;
+		desk.state.extra = [];
+		desk.state.bounds = { x: 100, y: 50, width: 2000, height: 1000 };
+		await desk.do({ action: "screenshot", window: "w4" });
+		desk.state.hold = async (method) => {
+			if (method === "act" && desk.acts.length === count - 1) await happen();
+		};
+		const { text } = await desk.do(many, options);
+		desk.state.hold = undefined;
+		assert.equal(desk.acts.length, count);
+		return text;
+	};
+	assert.match(
+		await during(1, () => (desk.state.extra = [button("确认付款")])),
+		/^已在 \(460,230\) 点击 1 下，还差 4 下没点：这一处现在是「确认付款」，点了会付款或下单/,
+	);
+	let steered = false;
+	const urgent = { gate: { urgent: () => steered } };
+	assert.match(await during(2, () => (steered = true), urgent), /点击 2 下，还差 3 下没点：用户插话了/);
+	assert.match(
+		await during(3, () => (desk.state.bounds = { ...desk.state.bounds, height: 400 })),
+		/点击 3 下，还差 2 下没点：窗口的大小在截图之后变了/,
+	);
+	let away = 60;
+	const busy = game({ idle: () => away });
+	await busy.do({ action: "windows" });
+	await busy.do({ action: "screenshot", window: "w4" });
+	busy.state.hold = async (method) => {
+		if (method !== "act") return;
+		away = 0;
+		busy.windows.at(-1).order = 9;
+	};
+	assert.match((await busy.do(many)).text, /点击 1 下，还差 4 下没点：用户要用这个窗口/);
+});
+
+test("参数：拿位置当 ref 时指路用 at；连点不能带类别或手势；范围外的次数、间隔、时长不收", async () => {
+	const desk = game();
+	const bad = (input, pattern) => assert.rejects(desk.do({ action: "click", window: "w4", ...input }), pattern);
+	await bad({ ref: "785,478" }, /请用 at，如 at: "785,478"/);
+	await bad({}, /先 screenshot，再用 at/);
+	await bad({ ref: "e1", at: "1,1" }, /只能给一个/);
+	await bad({ at: "左上角" }, /如 "785,478"/);
+	await bad({ ref: "e1", times: 3 }, /只能与 at 一起用/);
+	await bad({ at: "1,1", times: 51 }, /1–50/);
+	await bad({ at: "1,1", times: 2, every: 100 }, /300–5000/);
+	await bad({ at: "1,1", times: 2, risk: "pay" }, /不能连点/);
+	await bad({ at: "1,1", times: 2, kind: "double" }, /只支持单击/);
+	await bad({ at: "1,1", kind: "middle" }, /double、right、hold/);
+	await bad({ action: "drag", from: "1,1" }, /from 与 to/);
+	await bad({ action: "drag", from: "1,1", to: "2,2", duration: 9000 }, /200–5000/);
+	assert.equal(desk.starts, 0);
+});
+
+test("窗口编号跨轮有效：下一轮直接用上一轮的编号；别的会话、换了软件的窗口号不通用", async () => {
+	const desk = game();
+	await desk.do({ action: "windows" });
+	const first = await desk.do({ action: "read", window: "w4" });
+	const last = Number(/\[e(\d+)\](?![\s\S]*\[e)/.exec(first.text)[1]);
+	desk.agent.stop("r1");
+	const next = { runId: "r2" };
+	const { text } = await desk.do({ action: "read", window: "w4" }, next);
+	assert.ok(Number(/\[e(\d+)\]/.exec(text)[1]) > last, "控件编号不重用，上一轮的编号不会指到别的控件");
+	await assert.rejects(desk.do({ action: "click", window: "w4", at: "1,1" }, next), /还没有这个窗口的截图/);
+	desk.agent.stop("r2");
+	await assert.rejects(
+		desk.do({ action: "read", window: "w4" }, { runId: "r3", gate: { session: "s2" } }),
+		/没有这个窗口编号/,
+	);
+	desk.agent.stop("r3");
+	desk.windows.at(-1).app = "Other.exe";
+	assert.match((await desk.do({ action: "windows" }, { runId: "r4" })).text, /\[w5\] other\.exe/);
+});
+
+test("读取浏览器窗口：只列网页内容与网址，书签和其他标签不给，要用时可以找", async () => {
+	const desk = game();
+	await desk.do({ action: "windows" });
+	const { text } = await desk.do({ action: "read", window: "w4" });
+	assert.doesNotMatch(text, /收件箱|a@b\.com|分隔符/);
+	assert.match(text, /Document "游戏" value="https:\/\/game\.test\/"[\s\S]*GameCanvas[\s\S]*页面上的一句话/);
+	assert.match(text, /只列了网页内容/);
+	const found = await desk.do({ action: "read", window: "w4", query: "书签" });
+	assert.match(found.text, /书签 收件箱/);
+	assert.doesNotMatch(found.text, /只列了网页内容/);
 });

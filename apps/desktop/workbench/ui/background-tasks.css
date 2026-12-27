@@ -185,3 +185,76 @@ strong.background-open {
 	font-family: var(--mono);
 	font-size: var(--text-xs);
 }
+
+/* 输入框上方的后台命令：每条一行，圆环 | 命令、用时与最新输出 | 停止。 */
+.job-bar:not([hidden]) {
+	display: grid;
+	gap: 2px;
+	margin-bottom: 6px;
+	padding: 4px 6px;
+	border: 1px solid var(--line);
+	border-radius: var(--radius-l);
+	background: var(--surface);
+	font-size: var(--text-s);
+}
+
+.job-row {
+	display: flex;
+	align-items: center;
+	gap: 4px;
+	min-width: 0;
+	padding-inline-start: 8px;
+}
+
+.button.job-open {
+	display: flex;
+	flex: 1;
+	justify-content: flex-start;
+	gap: 8px;
+	min-width: 0;
+	min-height: 28px;
+	padding: 2px 4px;
+	font-size: inherit;
+	font-weight: 400;
+}
+
+.job-label {
+	flex: none;
+	color: var(--muted);
+}
+
+.job-name,
+.job-output {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.job-name {
+	flex: 0 1 auto;
+	max-width: 45%;
+	color: var(--ink);
+}
+
+.job-time {
+	flex: none;
+	color: var(--muted);
+	font-variant-numeric: tabular-nums;
+}
+
+.job-output {
+	flex: 1 1 0;
+	color: var(--muted);
+	font-family: var(--mono);
+	font-size: var(--text-xs);
+	text-align: start;
+}
+
+.button.job-stop {
+	flex: none;
+	min-height: 28px;
+	padding-block: 2px;
+	color: var(--danger);
+	font-size: inherit;
+}

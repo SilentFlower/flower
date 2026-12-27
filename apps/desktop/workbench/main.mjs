@@ -850,7 +850,12 @@ export function launchWorkbench() {
 	// 模型的命令在 Main 中运行：worker 的环境没有 PATH，后台命令也要跨轮次存活，由 Main 在删除会话和退出时收尾。
 	const shells = createShellRunner({
 		directory,
-		onChange: () => announce(),
+		onChange: (job) => {
+			announce();
+			if (job.status !== "running") followJobs(job.session);
+		},
+		onTail: (job, tail) => send({ kind: "job-output", session: job.session, id: job.id, tail }),
+		urgent: (runId) => queue.urgent(runId),
 		// 命令真正结束（后台命令要等它退出）时告诉订阅了的受信扩展；命令改动的文件没有文件事件（已知缺口）。
 		// 员工取命令启动时记下的：后台命令可能在换人登录之后才退出。
 		onFinish: (job) =>
@@ -934,6 +939,8 @@ export function launchWorkbench() {
 	const ownPrograms = new Set(
 		[basename(process.execPath), "Flower Desktop", brand.product].map((name) => name.toLowerCase().replace(/\.exe$/, "")),
 	);
+	// 后台命令跑完后最多连续自动接着做这么多轮，之后只提醒：没人看着时不一直消耗用量。
+	const followLimit = 10;
 	const stopShortcut = "Control+Alt+Escape";
 	// 触发网页控件的助手（Windows）：安装包里在 resources/computer，开发环境由 npm run build:computer-helper 编译。
 	const computerHelper =
@@ -958,12 +965,29 @@ export function launchWorkbench() {
 		own: ({ app: name, pid }) => pid === process.pid || ownPrograms.has(name.replace(/\.exe$/, "")),
 		idle: () => powerMonitor.getSystemIdleTime(),
 		jpeg: (png) => nativeImage.createFromBuffer(Buffer.from(png, "base64")).toJPEG(70).toString("base64"),
+		// 画布上的按钮读不到名字，审批卡只能让用户看图认：截出这几处附近的一块，标记由界面画。
+		crop(png, points) {
+			const image = nativeImage.createFromBuffer(Buffer.from(png, "base64"));
+			const size = image.getSize();
+			const span = (key, limit, margin) => {
+				const values = points.map((point) => point[key]);
+				const from = Math.max(0, Math.min(...values) - margin);
+				return [from, Math.min(limit, Math.max(...values) + margin) - from];
+			};
+			const [x, width] = span("x", size.width, 180);
+			const [y, height] = span("y", size.height, 90);
+			return {
+				image: image.crop({ x, y, width, height }).toJPEG(80).toString("base64"),
+				points: points.map((point) => ({ x: (point.x - x) / width, y: (point.y - y) / height })),
+			};
+		},
 		// 用户多半正看着别的软件，点不到「停止」：操作期间给一个全局快捷键。被别的软件占用时登记不上，不影响使用。
 		started(runId) {
 			globalShortcut.register(stopShortcut, () => {
 				const [requestId, run] = [...activeRequests].find(([, item]) => item.runId === runId) ?? [];
 				if (!run) return;
 				queue.pause(run.session);
+				shells.dismiss(run.session);
 				void cancelRun(run.session, requestId, runId).catch(() => {});
 			});
 		},
@@ -1090,6 +1114,14 @@ export function launchWorkbench() {
 				...(item.attachments?.length && { attachments: item.attachments }),
 			});
 		},
+		urge: (runId) => shells.yield(runId),
+		cancel(id, runId) {
+			if (!host) throw new Error("工作进程已关闭");
+			const [requestId] = [...activeRequests].find(([, entry]) => entry.session === id && entry.runId === runId) ?? [];
+			if (!requestId) throw new Error("任务已经结束。");
+			return cancelRun(id, requestId, runId);
+		},
+		changed: () => announce(),
 		running: (id) => [...activeRequests.values()].find((entry) => entry.session === id && entry.running && entry.runId),
 		busy: sessionBusy,
 		notify: (id, text) => send({ kind: "notice", session: id, tone: "error", text }),
@@ -1552,6 +1584,8 @@ export function launchWorkbench() {
 			...(partners.unavailable() && { partnersUnavailable: partners.unavailable() }),
 			webSearch: webSearchState(),
 			queue: workbench.selected && !draft ? queue.view(workbench.selected) : undefined,
+			// 当前会话里正在跑的后台命令，显示在输入框上方。
+			jobs: workbench.selected ? shells.rows(workbench.selected) : [],
 			compacting: compacting.has(workbench.selected),
 			instructions: workbench.instructions ?? "",
 			compaction: workbench.compaction,
@@ -1658,6 +1692,7 @@ export function launchWorkbench() {
 			for (const { id } of workbench.sessions) {
 				queue.schedule(id);
 				settleGoal(id);
+				followJobs(id);
 			}
 		loginWasOpen = open;
 		pushGate();
@@ -1691,8 +1726,10 @@ export function launchWorkbench() {
 		void serializeTaskChange(async () => {
 			for (const { record, attachments } of await queue.discardAll()) await discardUnused(record, attachments);
 		}).catch((error) => log({ category: "queue-discard-failed", reason: error.message }));
-		for (const owner of workbench.sessions)
+		for (const owner of workbench.sessions) {
+			shells.dismiss(owner.id);
 			if (owner.goal?.status === "active") goals.control(owner, "pause", "已换成另一位员工登录");
+		}
 		for (const { id } of workbench.groups) groupChat.stop(id);
 		announce();
 	}
@@ -1723,7 +1760,7 @@ export function launchWorkbench() {
 	async function submitRun(runtime, frame) {
 		if (!gate.isOpen()) throw new Error("请先登录");
 		// 只记用户亲口写的网址：伙伴交来的事、群里别人的发言与目标续轮的提示都不是用户写的，不能借它们放行网址。
-		if (!frame.delegated && !frame.goal?.continued)
+		if (!frame.delegated && !frame.goal?.continued && !frame.follow)
 			knownLinks.said(frame.session, frame.group ? frame.group.spoken : frame.input);
 		// 能不能操作电脑在这里定下，worker 只照着给工具；之后每一步仍按当时的开关与权限档再查。
 		// 新对话的第一条消息发出时会话还是草稿，没进列表。群聊成员与伙伴往来两处都没有，不给。
@@ -3423,8 +3460,14 @@ export function launchWorkbench() {
 			runId,
 			frame.input ?? {},
 			{
+				session,
 				vision: frame.vision === true,
 				current,
+				// 连点途中有插话等着送达就停手，进度写到正在进行的步骤上。
+				urgent: () => queue.urgent(runId),
+				progress: (tail) =>
+					typeof frame.toolCallId === "string" &&
+					send({ kind: "tool-output", sessionId: session, toolCallId: frame.toolCallId.slice(0, 200), tail }),
 				// 企业扩展要逐步裁决时，列表阶段还不知道它许不许看，先不给标题。
 				known: async (name) =>
 					!hooks.has("tool.call") &&
@@ -3566,6 +3609,9 @@ export function launchWorkbench() {
 				root: await checkRoot(owner.workspace),
 				command: frame.command,
 				timeout,
+				// 只有主会话自己的命令会因插话转到后台，子代理的不动。
+				...(!frame.subagent && { runId: frame.runId }),
+				follow: !frame.subagent && Boolean(followOwner(owner.id)),
 				background: frame.background === true,
 				toolCallId,
 				// 企业要求登录时记下启动命令的员工，结束事件按它记。
@@ -3577,19 +3623,27 @@ export function launchWorkbench() {
 	}
 
 	/**
-	 * 模型查看、读取或停止本会话的命令。只认当前运行发来的请求，子代理按父会话查找。
+	 * 模型查看、等待、读取或停止本会话的命令。只认当前运行发来的请求，子代理按父会话查找。
 	 * @param {object} frame worker 帧
+	 * @param {AbortSignal} signal 取消信号，只结束等待
 	 * @returns {Promise<string>} 交给模型的结果
 	 */
-	async function shellJob(frame) {
+	async function shellJob(frame, signal) {
 		const owner = findOwner(frame.subagent ? frame.subagent.parent : frame.session);
 		if (!isCurrentRun(frame) || (frame.subagent && activeRequests.get(frame.requestId)?.parent !== owner.id))
 			throw new Error("当前运行已结束。");
-		if (!["list", "read", "stop"].includes(frame.action)) throw new Error("无效的动作。");
+		if (!["list", "read", "wait", "stop"].includes(frame.action)) throw new Error("无效的动作。");
 		if (frame.action !== "list" && (typeof frame.job !== "string" || !/^[a-f\d]{8}$/.test(frame.job)))
 			throw new Error("无效的命令编号。");
 		const offset = Number.isSafeInteger(frame.offset) && frame.offset >= 0 ? frame.offset : 0;
-		return shells.control(owner.id, { action: frame.action, id: frame.job, offset });
+		const timeout = Number.isInteger(frame.timeout)
+			? Math.min(Math.max(frame.timeout, 1), commandTimeouts.max)
+			: commandTimeouts.wait;
+		return shells.control(
+			owner.id,
+			{ action: frame.action, id: frame.job, offset, timeout, ...(!frame.subagent && { runId: frame.runId }) },
+			signal,
+		);
 	}
 
 	/**
@@ -3930,6 +3984,59 @@ export function launchWorkbench() {
 		void serializeTaskChange(() => goals.settle(id)).catch(() => {});
 	}
 
+	// 后台命令跑完后自动接着做的连续次数（会话 ID → 次数），用户发消息后清零。
+	const followed = new Map();
+	// 各轮带给模型的后台命令结果（请求 ID → 命令编号）。没成功的一轮不进上下文，重新回答会移除那一轮，都要把结果还回去。
+	const carried = new Map();
+
+	/** 这一轮带的后台命令结果没进上下文：下一条消息再带上。@param {string} requestId 请求 ID @returns {void} */
+	function returnJobs(requestId) {
+		shells.recall(carried.get(requestId) ?? []);
+		carried.delete(requestId);
+	}
+
+	/**
+	 * 后台命令跑完后会自动接着做的会话：只有用户自己的对话。自动化、伙伴往来与群聊成员的结果在那一轮结束时就交出去了，
+	 * 再开一轮没有人接收，也没有人看着。
+	 * @param {string} id 会话 ID
+	 * @returns {object | undefined} 会话，不会接着做时为空
+	 */
+	function followOwner(id) {
+		return workbench.sessions.find((entry) => entry.id === id && !entry.automation);
+	}
+
+	/**
+	 * 后台命令跑完、这一轮也已经结束时，自动开新一轮把结果交给模型接着做。排队消息与目标续轮先走；
+	 * 连续太多次、计划模式打开着或提交失败时只提醒，结果留着随用户的下一条消息交给模型。
+	 * @param {string} id 会话 ID
+	 * @returns {void}
+	 */
+	function followJobs(id) {
+		if (!shells.hasNews(id)) return;
+		void serializeTaskChange(async () => {
+			const owner = followOwner(id);
+			// 还忙着就不动：模型这一轮里可能自己读到，结束时再来看。目标进行中由下一轮续轮接着做。
+			if (!owner || !gate.isOpen() || sessionBusy(id) || subagentsBusy(id) || storedQueue(owner).length) return;
+			if (owner.goal?.status === "active" || !shells.hasNews(id)) return;
+			const jobs = shells.news(id);
+			const rounds = followed.get(id) ?? 0;
+			const name = jobs[0].command.replace(/\s+/g, " ").slice(0, 40);
+			// 计划模式下用户只想看方案，自动开的这一轮却能改文件，所以也交给用户决定。
+			if (rounds >= followLimit || owner.planMode)
+				return noticeTerminal(id, { status: "succeeded" }, { status: "succeeded", text: `后台命令已结束：${name}` });
+			followed.set(id, rounds + 1);
+			try {
+				await submitRequest(id, { input: "后台命令已结束，请接着做。", follow: jobs });
+			} catch (error) {
+				noticeTerminal(
+					id,
+					{ status: "failed" },
+					{ status: "failed", text: `后台命令已结束，但没能接着做：${error?.message ?? "请稍后重试"}` },
+				);
+			}
+		}).catch(() => {});
+	}
+
 	/**
 	 * 子代理在父会话空闲时结束：父会话标未读并提醒，结果在下次发消息时交给 Flower。
 	 * 父会话仍在运行或目标进行中时由其本轮或下一轮续轮收回结果，不另提醒；用户主动停止的不提醒；父会话免打扰时只标记未读。
@@ -4090,6 +4197,7 @@ export function launchWorkbench() {
 					if (active) active.running = false;
 				}
 				if (type === "terminal") activeRequests.delete(requestId);
+				if (type === "terminal" && event.status !== "succeeded") returnJobs(requestId);
 				if (type === "terminal" && retiredSideChats.delete(session)) {
 					workbench.deletions.push(session);
 					void cleanDeleted().catch(() => {});
@@ -4118,7 +4226,10 @@ export function launchWorkbench() {
 				if (type === "terminal" && !parent && groupChat.groupOfLane(session))
 					void groupChat.settleLane(event).catch((error) => log({ category: "group-turn-failed", reason: error.message }));
 				// 排队消息先派发（queue.receive 已排入串行区），续轮排在它之后再核对是否空闲。
-				if (type === "terminal") settleGoal(parent ?? session);
+				if (type === "terminal") {
+					settleGoal(parent ?? session);
+					followJobs(parent ?? session);
+				}
 				if (type === "terminal" && parent && retiredSubagents.has(parent) && !subagentsBusy(parent))
 					retireSubagents(instance, parent);
 				// 新请求被接受与进入终态计为主会话的最近活动；侧边追问不在会话列表中，由 touchSession 跳过。
@@ -4192,6 +4303,7 @@ export function launchWorkbench() {
 				settleOpenWrites(instance);
 				for (const { session } of activeRequests.values())
 					void automation.finish(session, "interrupted", "工作进程已关闭。").catch(() => {});
+				for (const requestId of activeRequests.keys()) returnJobs(requestId);
 				activeRequests.clear();
 				// 不会再有终态来收尾：驱动、快捷键与「正在操作」的占用一并放掉，否则之后的对话都用不了。
 				computerAgent.close();
@@ -6291,6 +6403,8 @@ export function launchWorkbench() {
 		if (typeof requestId !== "string" || !uid.test(requestId)) throw new Error("无效任务。");
 		const active = activeRequests.get(requestId);
 		if (!host || active?.session !== session) throw new Error("任务已经结束，请刷新。");
+		// 与会话里的「取消任务」一样：留下的后台命令跑完也不再自动接着做。
+		shells.dismiss(session);
 		if (active.runId) return cancelRun(session, requestId, active.runId);
 		return host.call("cancel-queued", { session, requestId });
 	});
@@ -7572,6 +7686,7 @@ export function launchWorkbench() {
 			announce();
 			queue.schedule(id);
 			settleGoal(id);
+			followJobs(id);
 		}
 	});
 	handle("cancel-compact", (id) => {
@@ -7885,6 +8000,7 @@ export function launchWorkbench() {
 			// 先移除再撤销：运行时仍可能拒绝移除（如早期记录缺少本轮位置），此时工作区文件保持原样。
 			const runtime = await getSessionRuntime(id);
 			await runtime.call("remove-last-turn", { session: id, requestId });
+			returnJobs(requestId);
 			interrupted.delete(id);
 			if (undo) {
 				// 撤销只依赖已读到的记录与账本；这一轮已移除，撤销失败时如实计数，照常重答。
@@ -8123,11 +8239,11 @@ export function launchWorkbench() {
 	/**
 	 * 把一条消息直接提交给运行时。会话有目标时附上目标标记与只交给模型的进度说明，提交后登记为目标的一轮。
 	 * @param {string} id 会话 ID
-	 * @param {{input: string, attachments?: object[], skill?: string, plan?: true, approve?: object, agent?: string, continued?: true}} item
-	 * 消息原文、附件、可选技能、计划或批准标记、点名的子代理，以及是否为目标自动续出的一轮
+	 * @param {{input: string, attachments?: object[], skill?: string, plan?: true, approve?: object, agent?: string, continued?: true, follow?: object[]}} item
+	 * 消息原文、附件、可选技能、计划或批准标记、点名的子代理，是否为目标自动续出的一轮，以及后台命令跑完后自动接着做时的结果
 	 * @returns {Promise<object>} 运行时请求记录
 	 */
-	async function submitRequest(id, { input, attachments = [], skill, plan, approve, agent, continued }) {
+	async function submitRequest(id, { input, attachments = [], skill, plan, approve, agent, continued, follow }) {
 		requireWritableWorkbench();
 		if (!model) throw new Error("请先配置模型。");
 		requireImageSupport(attachments, id);
@@ -8136,7 +8252,10 @@ export function launchWorkbench() {
 		if (plan && goals.live(owner)) throw new Error("目标进行中不能发送计划消息，请先结束目标。");
 		const goal = goals.marker(owner, continued === true);
 		if (continued && !goal?.commit) throw new Error("目标已不在进行中。");
+		if (!continued && !follow) followed.delete(id);
 		const runtime = await getSessionRuntime(id);
+		// 跑完了、模型还不知道的后台命令：自动接着做时就是为它们开的这一轮，其他消息也顺带告诉它。
+		const results = follow ?? shells.news(id);
 		const accepted = await submitRun(runtime, {
 			session: id,
 			input,
@@ -8147,7 +8266,14 @@ export function launchWorkbench() {
 			...(agent && { agent }),
 			...(goal && { goal: goal.frame }),
 			...(goal?.note && { goalNote: goal.note }),
+			...(follow && { follow: true }),
+			...(results.length && { jobResults: results.map(({ text }) => text) }),
 		});
+		if (results.length) {
+			const ids = results.map((job) => job.id);
+			carried.set(accepted.requestId, ids);
+			shells.tell(ids);
+		}
 		goal?.commit?.(accepted.requestId);
 		return accepted;
 	}
@@ -8459,6 +8585,11 @@ export function launchWorkbench() {
 		queueOwner(id, itemId);
 		return queue.steer(id, itemId);
 	});
+	// 与插话一样不占用串行队列：排在前面的变更没做完也要能马上停。
+	handle("send-queue-item-now", (id, itemId) => {
+		queueOwner(id, itemId);
+		return queue.sendNow(id, itemId);
+	});
 	handle("restore-request-draft", (id, requestId) =>
 		serializeTaskChange(async () => {
 			const { record, refs } = await retryableRequest(id, requestId);
@@ -8485,8 +8616,9 @@ export function launchWorkbench() {
 		if (delegateOf(id)) return cancelDelegation(requestId);
 		findSession(id);
 		if (!host) throw new Error("工作进程已关闭");
-		// 用户主动停止后队列暂停，避免下一条消息立即开始。
+		// 用户主动停止后队列暂停，避免下一条消息立即开始；留下的后台命令跑完也不再自动接着做。
 		queue.pause(id);
+		shells.dismiss(id);
 		if (runId) return cancelRun(id, requestId, runId);
 		const record = await host.call("cancel-queued", { session: id, requestId });
 		return record.status === "running" && record.runId ? cancelRun(id, requestId, record.runId) : record;

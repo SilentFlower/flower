@@ -144,10 +144,16 @@ function describeComputer(args, field) {
 	const known = (value, pattern) => (pattern.test(field(value) ?? "") ? ` ${value}` : "");
 	const view = known(args.window, /^w\d{1,6}$/);
 	const target = known(args.ref, /^(?:e\d{1,7}|[A-Z]{1,3}\d{1,7})$/);
+	const spot = (value) => (/^\s*\d{1,5}\s*[,，]\s*\d{1,5}\s*$/.test(field(value) ?? "") ? ` (${value.trim()})` : "");
 	if (args.action === "windows") return "查看打开的窗口";
 	if (args.action === "read") return `读取窗口${view}`;
 	if (args.action === "screenshot") return `窗口截图${view}`;
-	if (args.action === "click") return `点击${target}`;
+	if (args.action === "click") {
+		const verb = { double: "双击", right: "右键点击", hold: "长按" }[args.kind] ?? "点击";
+		const times = Number.isInteger(args.times) && args.times > 1 ? ` × ${args.times}` : "";
+		return `${verb}${args.at === undefined ? target : spot(args.at)}${times}`;
+	}
+	if (args.action === "drag") return `拖动${spot(args.from)} →${spot(args.to)}`;
 	if (args.action === "type") return `输入到控件${target}`;
 	if (args.action === "key")
 		return `按键${known(args.key, /^(?:Enter|Tab|Escape|Backspace|Delete|Arrow(?:Up|Down|Left|Right)|Page(?:Up|Down)|Home|End|(?:Ctrl|Cmd)\+[ACSVXZ])$/)}`;
@@ -165,6 +171,7 @@ function describeCommandJob(args, field) {
 	const id = field(args.id) ?? "";
 	if (args.action === "list") return "查看命令";
 	if (args.action === "read") return `读取命令输出 ${id}`.trim();
+	if (args.action === "wait") return `等命令跑完 ${id}`.trim();
 	if (args.action === "stop") return `停止命令 ${id}`.trim();
 	return undefined;
 }

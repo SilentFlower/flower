@@ -91,6 +91,7 @@ var (
 
 	windowEnabled = user.NewProc("IsWindowEnabled")
 	enableWindow  = user.NewProc("EnableWindow")
+	toClient      = user.NewProc("ScreenToClient")
 
 	class    = guid{0xe22ad333, 0xb25f, 0x460c, [8]byte{0x83, 0xd0, 0x05, 0x81, 0x10, 0x73, 0x95, 0xc9}}
 	contract = guid{0x34723aff, 0x0c9d, 0x49d0, [8]byte{0x98, 0x96, 0x7a, 0xb5, 0x2d, 0xf8, 0xcd, 0x8a}}
@@ -218,6 +219,30 @@ func chromium(window uintptr) bool {
 func usable(window uintptr) bool {
 	enabled, _, _ := windowEnabled.Call(window)
 	return enabled != 0
+}
+
+// 鼠标消息与其中表示按键按着的标志。
+const (
+	mouseMove  = 0x0200
+	leftDown   = 0x0201
+	leftUp     = 0x0202
+	leftDouble = 0x0203
+	rightDown  = 0x0204
+	rightUp    = 0x0205
+	leftHeld   = 0x0001
+	rightHeld  = 0x0002
+)
+
+// mouse 给窗口投递一条鼠标消息，位置换成窗口内的坐标。
+func mouse(window, message, buttons uintptr, at Point) error {
+	if ok, _, _ := toClient.Call(window, uintptr(unsafe.Pointer(&at))); ok == 0 {
+		return errors.New("这个窗口已经关闭，没有执行。")
+	}
+	where := uintptr(uint32(uint16(at.Y))<<16 | uint32(uint16(at.X)))
+	if ok, _, _ := post.Call(window, message, buttons, where); ok == 0 {
+		return errors.New("这个窗口不接受后台操作，没有执行。请让用户自己操作这一步。")
+	}
+	return nil
 }
 
 // strike 把一次按下与松开投递给窗口，不经过系统的键盘输入，用户正在打的字不受影响。

@@ -129,6 +129,11 @@ const methods = {
 			truncated: state.truncated === true,
 			degraded: state.degraded === true ? String(state.degraded_reason ?? "") : "",
 			image: reply.images[0]?.dataBase64,
+			// 截图上的位置换算到屏幕要用：窗口在屏幕上的位置（驱动只随截图给）与截图缩小的比例。
+			bounds: state.window_bounds,
+			...(reply.images[0] && {
+				shot: { width: state.screenshot_width, height: state.screenshot_height, scale: state.frame_scale || 1 },
+			}),
 			// 没截到的原因：Windows 给文字，Mac 给带 reason 的对象。
 			imageError: String(state.screenshot_error?.reason ?? state.screenshot_error?.code ?? state.screenshot_error ?? ""),
 		};
@@ -154,7 +159,8 @@ const methods = {
 	/**
 	 * 触发网页类窗口里的控件（仅 Windows）。驱动对它们只会按坐标投递点击：下拉选项在另一个弹出窗口里，点不到；
 	 * 滚出可见范围的控件会点到那个位置上别的东西。
-	 * @param {{method: "press" | "choose" | "key", window: number, role: string, name: string, automationId: string, frame: object, text?: string, key?: string, clicked?: boolean}} request 控件与动作；clicked 为下拉框或输入框已经点过
+	 * gesture 是在画面的某个位置双击、右键、长按或拖动（屏幕像素）；不是网页类窗口时答复为空，由调用方改走驱动。
+	 * @param {{method: "press" | "choose" | "key" | "gesture", window: number, role?: string, name?: string, automationId?: string, frame?: object, text?: string, key?: string, clicked?: boolean, kind?: string, from?: object, to?: object, duration?: number}} request 控件与动作；clicked 为下拉框或输入框已经点过
 	 * @returns {Promise<{done?: boolean, opened?: boolean}>} done 已执行；opened 点开了但读不到选项；都没有时要按位置点，控件已露出来
 	 */
 	async web(request) {

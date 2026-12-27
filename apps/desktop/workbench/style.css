@@ -834,6 +834,36 @@ body:has(#web-mode-picker:popover-open) .web-mode-choice {
 	color: var(--muted);
 }
 /* 编辑审批的改动预览：「- 原内容 / + 新内容」，过长时在卡片内滚动。 */
+/* 操作电脑按位置点击：局部截图上标出要点的地方。 */
+.approval-spot {
+	position: relative;
+	width: fit-content;
+	max-width: 100%;
+	margin: 0;
+	overflow: hidden;
+	border: 1px solid var(--line);
+	border-radius: var(--radius-m);
+}
+.approval-spot img {
+	display: block;
+	max-width: 100%;
+	max-height: 220px;
+}
+.approval-spot-mark {
+	position: absolute;
+	box-sizing: border-box;
+	display: grid;
+	place-items: center;
+	width: 22px;
+	height: 22px;
+	border: 2px solid var(--danger);
+	border-radius: 50%;
+	background: rgb(255 255 255 / 70%);
+	color: var(--danger);
+	font-size: var(--text-xs);
+	line-height: 1;
+	translate: -50% -50%;
+}
 .approval-diff {
 	max-block-size: 220px;
 	margin: 0;
