@@ -111,7 +111,7 @@ test("官方插件的技能标明来自哪个插件，没有能打开的文件�
 	const listed = await find();
 	assert.deepEqual([listed.place, listed.plugin.name, listed.enabled], ["plugin", "Office 文档", true]);
 	assert.equal((await skills.detail(undefined, listed.ref)).location, "随应用提供");
-	await assert.rejects(skills.folder(undefined, listed.ref), /没有本机文件夹/);
+	await assert.rejects(skills.folder(undefined, listed.ref), /不能打开文件夹/);
 	const copied = await skills.copyToPersonal(undefined, listed.ref);
 	assert.equal(copied.skill?.name ?? copied.name, "office-pptx");
 	assert.deepEqual(

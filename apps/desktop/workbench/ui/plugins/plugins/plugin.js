@@ -227,8 +227,9 @@ window.flowerPlugins.define({
 							async () => {
 								control.disabled = true;
 								try {
-									await run();
-									if (done) say(done);
+									const result = await run();
+									const text = typeof done === "function" ? done(result) : done;
+									if (text) say(text);
 								} catch (error) {
 									say(message(error), "danger");
 								} finally {
@@ -245,14 +246,29 @@ window.flowerPlugins.define({
 						() => ctx.host.removeOfficialPlugin(plugin.id),
 						`已删除「${plugin.name}」下载的文件。`,
 					);
+					let skillVersion;
+					const check = act(
+						"检查技能更新",
+						async () => {
+							const before = skillVersion;
+							const { version, error } = await ctx.host.checkOfficialSkills();
+							if (error) throw new Error(error);
+							return version === before ? undefined : version;
+						},
+						(version) => (version ? `技能已换成 ${version}，之后的新对话会用它。` : "技能已是最新。"),
+					);
 					const actions = element("div", "plugin-card-actions");
-					actions.append(retry, remove);
+					actions.append(retry, remove, check);
 					const foot = element("div", "plugin-card-foot");
 					foot.append(actions);
 					node.append(head, element("p", "plugin-card-note", plugin.official.description), bar, foot);
 					return {
 						node,
-						show({ enabled, locked }, { status = "absent", size = 0, received = 0, disk = 0, versions = {}, error } = {}) {
+						show(
+							{ enabled, locked },
+							{ status = "absent", size = 0, received = 0, disk = 0, versions = {}, skills, error } = {},
+						) {
+							skillVersion = skills?.version;
 							const busy = status === "downloading" || status === "installing";
 							const kept = !enabled && (disk > 0 || received > 0);
 							hint.textContent = locked
@@ -269,6 +285,7 @@ window.flowerPlugins.define({
 														...Object.entries(versions).map(
 															([id, version]) => `${plugin.official.components?.[id] ?? id} ${version}`,
 														),
+														...(skills ? [`技能 ${skills.version}`] : []),
 													].join(" · ")
 												: status === "ready"
 													? `已停用，下载的文件占用 ${megabytes(disk)}。`
@@ -284,7 +301,8 @@ window.flowerPlugins.define({
 							bar.value = size ? (received / size) * 100 : 0;
 							retry.hidden = status !== "failed";
 							remove.hidden = !kept;
-							foot.hidden = retry.hidden && remove.hidden;
+							check.hidden = !enabled || !skills?.online;
+							foot.hidden = retry.hidden && remove.hidden && check.hidden;
 						},
 					};
 				}

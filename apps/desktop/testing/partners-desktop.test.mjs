@@ -269,7 +269,12 @@ test("伙伴：从模板建伙伴，开对话带权限档与身份，走伙伴�
 	await until(
 		() => primary.observations.tidy.length === 2 && api.partnerNotes(partner.id).then(({ tidiedAt }) => tidiedAt),
 	);
-	await until(async () => (await api.partnerNotes(helper.id)).tidiedAt);
+	// 整理时间先进内存再存盘，等到存好再重启，否则新实例读到旧的会再整理一次。
+	const notesFile = join(root, "profile", "local-workbench", "memory-partners.json");
+	await until(async () => {
+		const saved = JSON.parse(await readFile(notesFile, "utf8")).partners;
+		return [partner.id, helper.id].every((id) => saved[id].tidiedAt);
+	});
 	assert.deepEqual(
 		(await api.partnerNotes(partner.id)).entries.map(({ entry, text }) => [entry, text]),
 		[

@@ -296,6 +296,11 @@
 		function selected() {
 			return state?.draft ?? state?.sessions?.find(({ id }) => id === state.selected);
 		}
+		/** 技能页对着的会话。直接对话没有可以装东西的工作区，按没选工作区处理，标题里的按钮可以选一个。@returns {object | undefined} 会话 */
+		function libraryOwner() {
+			const current = selected();
+			return current?.direct ? undefined : current;
+		}
 
 		function syncWorkspace(value) {
 			const current = selected();
@@ -952,7 +957,7 @@
 		/** 删除或卸载：先确认再执行，确认框关闭后焦点回到「⋯」，取消时留在详情页。 */
 		function removePackage(extension, current, trigger, verb, detail, remove) {
 			return confirm(`${verb}「${extension.name}」？`, detail, verb, true).then((accepted) => {
-				if (!accepted || selected()?.id !== current?.id) return;
+				if (!accepted || libraryOwner()?.id !== current?.id) return;
 				return invoke(trigger, extStatus, async () => {
 					await remove();
 					if (!extensions.hidden) {
@@ -999,7 +1004,7 @@
 				await renderExtensions();
 				feedback(extStatus, message);
 			};
-			// 内置与官方插件的技能打包在应用里，没有能打开的文件夹。
+			// 内置与官方插件的技能由应用提供，改了也会被换回去，不给打开文件夹；想改就复制一份。
 			const local = extension.place !== "builtin" && !extension.plugin?.official;
 			const usable = !extension.error;
 			return [
@@ -1061,7 +1066,7 @@
 				const detail = await (item.kind === "agent"
 					? host.agentDetail(current?.id, item.ref)
 					: host.skillDetail(current?.id, item.ref));
-				if (stamp !== detailRevision || extensions.hidden || selected()?.id !== current?.id) return;
+				if (stamp !== detailRevision || extensions.hidden || libraryOwner()?.id !== current?.id) return;
 				showPackage(detail, current, focus);
 			} catch (error) {
 				if (stamp === detailRevision) feedback(extStatus, errorMessage(error), "error");
@@ -1132,15 +1137,28 @@
 			const run = button(
 				skill || agent ? "用于本次对话" : "试运行",
 				() => {
-					if (selected()?.id !== current?.id) return;
+					if (libraryOwner()?.id !== current?.id) return;
 					if (agent) {
 						selectAgent({ name: extension.name, label: extension.label, write: extension.scope.write });
 						management.leave(false);
 						by("prompt").focus();
 					} else if (skill) {
-						selectSkill({ id: extension.id, name: extension.name });
-						management.leave(false);
-						by("prompt").focus();
+						void invoke(run, extStatus, async () => {
+							// 按这条对话的清单核对：官方技能会单独更新，这里列的是最新的，已有的对话还用着早一些的；伙伴的专属技能会盖过同名的。
+							const chat = selected()?.id;
+							const found = (await host.composerSkills(chat)).find(({ id }) => id === extension.id);
+							if (selected()?.id !== chat) return;
+							if (!found)
+								throw new Error(
+									extension.plugin?.official
+										? "这条对话用的是早一些的技能版本，没有这个技能，新建对话就能用。"
+										: "技能已停用或安装状态已变化。",
+								);
+							if (found.place !== extension.place) throw new Error("这位伙伴有同名的专属技能，对话里用的是它自己的那一份。");
+							selectSkill({ id: extension.id, name: extension.name });
+							management.leave(false);
+							by("prompt").focus();
+						});
 					} else {
 						const opening = extForm.hidden;
 						// 收起时仅作废这次试运行和它的结果，输入路径仍属于当前详情。
@@ -1153,10 +1171,10 @@
 				},
 				"primary",
 			);
-			// 被覆盖或无法读取的技能与子代理不能选用；还没有会话时先选工作区。
+			// 被覆盖或无法读取的技能与子代理不能选用；直接对话也能用，一条会话都没有时先选工作区。
 			run.disabled =
-				!extension.enabled || ((skill || agent) && (Boolean(extension.shadowedBy || extension.error) || !current));
-			if ((skill || agent) && !current) run.title = "先选择工作区";
+				!extension.enabled || ((skill || agent) && (Boolean(extension.shadowedBy || extension.error) || !selected()));
+			if ((skill || agent) && !selected()) run.title = "先选择工作区";
 			if (!skill && !agent) {
 				run.id = "extension-run-toggle";
 				run.setAttribute("aria-controls", extForm.id);
@@ -1276,7 +1294,7 @@
 					activeFilter !== "extension" &&
 					!libraryItems.some((item) => packageType(item) === "extension");
 			}
-			const current = selected()?.direct ? undefined : selected();
+			const current = libraryOwner();
 			const items = found.filter((item) => activeFilter === "all" || packageType(item) === activeFilter);
 			// 运行策略只在「子代理」筛选下显示，作用于所有会话。
 			by("agent-runtime").hidden = activeFilter !== "agent";
@@ -1311,9 +1329,7 @@
 
 		async function renderExtensions() {
 			const revision = ++extensionRevision;
-			// 直接对话没有可以装东西的工作区，按没选工作区显示，标题里的按钮可以选一个。
-			const owner = selected();
-			const current = owner?.direct ? undefined : owner;
+			const current = libraryOwner();
 			const workspace = by("extension-workspace");
 			by("extension-workspace-label").textContent = current?.workspace ?? "选择工作区";
 			workspace.title = current?.path ?? "选择要管理的工作区";

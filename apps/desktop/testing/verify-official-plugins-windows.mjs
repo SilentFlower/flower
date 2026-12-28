@@ -111,7 +111,7 @@ try {
 	assert.equal(ranges.length, 1, "应从断开处继续一次");
 	await shot("4-已启用");
 	const folder = join(profile, "components");
-	assert.deepEqual((await readdir(folder)).sort(), ["office-view-1.0.0", "python-1.0.0"]);
+	assert.deepEqual((await readdir(folder)).sort(), ["office-view-1.0.0", "python-1.0.0", "skills"]);
 	for (const id of ["office-view", "python"])
 		assert.deepEqual(
 			await readFile(join(folder, `${id}-1.0.0`, "程序", "数据.bin")),
@@ -125,7 +125,7 @@ try {
 	await shot("5-已停用");
 	await card().getByRole("button", { name: "删除已下载的文件" }).click();
 	await hint("未启用，启用后下载约 12 MB");
-	assert.deepEqual(await readdir(folder), []);
+	assert.deepEqual(await readdir(folder), ["skills"]);
 	console.log("官方插件：失败重试、进度、停用续传、中文与生僻字目录、重启保留、删除，全部通过。");
 } catch (error) {
 	await shot("失败现场").catch(() => {});

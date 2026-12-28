@@ -540,10 +540,14 @@ async function libraryPage(workspaces) {
 	window.createSkillEditor = () => ({ dirty: () => false, edit() {} });
 	window.createAgentEditor = () => ({ dirty: () => false, edit() {}, showRuntime() {} });
 	const enabled = [];
+	const calls = [];
+	// 当前对话能选用的技能。
+	const usable = [{ id: "report", place: "personal" }];
 	const own = [
 		{
 			kind: "skill",
 			ref: "personal:report",
+			id: "report",
 			name: "报价核对",
 			description: "比对多家报价",
 			place: "personal",
@@ -593,19 +597,39 @@ async function libraryPage(workspaces) {
 			listSkills: async (id) => plain({ skills: [...(workspaces[id?.slice(2)] ?? []), ...own] }),
 			listLocalExtensions: async () => [],
 			listAgents: async () => ({ agents, runtime: {} }),
+			async skillDetail(id, ref) {
+				calls.push(["detail", id, ref]);
+				return plain({ ...own.find((item) => item.ref === ref), body: "正文", location: "位置", files: [] });
+			},
+			removeSkill: async (id, ref) => calls.push(["remove", id, ref]),
+			composerSkills: async () => usable,
 			enableSkill: async (_id, ref, on) => {
 				enabled.push([ref, on]);
 				const item = [...own, ...Object.values(workspaces).flat()].find((entry) => entry.ref === ref);
 				item.enabled = on;
 			},
 		},
-		{ confirm: async () => true, showMenu() {}, menuNavigation() {}, pickWorkspace() {} },
+		{
+			confirm: async () => true,
+			showMenu() {},
+			menuNavigation() {},
+			pickWorkspace() {},
+			selectSkill: ({ id }) => calls.push(["use", id]),
+		},
 	);
 	const open = async (id) => {
 		settings.sync({ sessions: Object.keys(workspaces).map(session), selected: `s-${id}` });
 		await settle();
 	};
-	return { ...built, enabled, open };
+	/** 换到一条不选工作区的直接对话。 */
+	const openDirect = async () => {
+		settings.sync({
+			sessions: [{ id: "s-direct", workspaceId: "0", workspace: "对话", direct: true }],
+			selected: "s-direct",
+		});
+		await settle();
+	};
+	return { ...built, own, usable, enabled, calls, open, openDirect };
 }
 
 test("技能与扩展：按放在哪里分组，名称后写类别、说明用给人看的一句；没装 JSON 扩展时不列这个筛选；换工作区照常重画", async () => {
@@ -642,6 +666,54 @@ test("技能与扩展：按放在哪里分组，名称后写类别、说明用�
 	assert.match(by("extension-workspace-none").textContent, /这个工作区没有自己的技能与子代理/);
 	await open("a");
 	assert.deepEqual(groups().workspace, ["check"]);
+});
+
+test("技能与扩展：直接对话里按没选工作区显示，照样能打开详情、用于本次对话与删除", async () => {
+	const { by, document, management, own, usable, calls, openDirect } = await libraryPage({});
+	const plugin = { id: "flower-office", name: "Office 文档", official: true };
+	own.push({ ...own[0], ref: "plugin:deck", id: "deck", name: "deck", place: "plugin", plugin });
+	// linkedom 没有弹出层。
+	by("extension-package-menu").hidePopover = () => {};
+	await openDirect();
+	await management.show("extensions");
+	await settle();
+	assert.equal(by("extension-workspace-label").textContent, "选择工作区");
+	const open = async (ref = "personal:report") => {
+		document.querySelector(`[data-extension="${ref}"]`).click();
+		await settle();
+		assert.equal(by("extension-detail").hidden, false, "点开后是详情");
+	};
+	const press = async (root, text) => {
+		const target = [...root.querySelectorAll("button")].find((node) => node.textContent === text);
+		// linkedom 的点击不看按钮能不能用。
+		assert.equal(target.disabled, false, text);
+		target.click();
+		await settle();
+	};
+	await open();
+	assert.match(by("extension-heading").textContent, /^报价核对/);
+	document.querySelector("#extension-detail-actions .row-more").click();
+	await press(by("extension-package-menu"), "删除");
+	assert.deepEqual(calls, [
+		["detail", undefined, "personal:report"],
+		["remove", undefined, "personal:report"],
+	]);
+	await open();
+	await press(by("extension-detail-actions"), "用于本次对话");
+	assert.deepEqual(calls.at(-1), ["use", "report"]);
+	// 官方技能会单独更新：这条对话用的那一版里没有后来新增的，当场说明，不等发送时才失败。
+	await management.show("extensions");
+	await settle();
+	await open("plugin:deck");
+	await press(by("extension-detail-actions"), "用于本次对话");
+	assert.match(by("extension-status").textContent, /新建对话就能用/);
+	assert.equal(calls.at(-1)[0], "detail");
+	usable.push({ id: "deck", place: "partner" });
+	await press(by("extension-detail-actions"), "用于本次对话");
+	assert.match(by("extension-status").textContent, /伙伴有同名的专属技能/);
+	usable.at(-1).place = "plugin";
+	await press(by("extension-detail-actions"), "用于本次对话");
+	assert.deepEqual(calls.at(-1), ["use", "deck"]);
 });
 
 test("技能与扩展：行尾直接启停；搜索按名称与说明筛，没有结果时说明，Esc 先清空搜索", async () => {

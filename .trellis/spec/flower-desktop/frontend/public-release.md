@@ -13,6 +13,8 @@
 | 向开源仓库推送 `flower-desktop-vX.Y.Z` 标签 | 从标签提取 `X.Y.Z` | 通过选定平台验收后发布版本页（预发布）并推进**测试版**频道 |
 | 推送 `flower-desktop-promote-vX.Y.Z` 标签（或手工运行「转为稳定版」） | 从标签提取 `X.Y.Z` | 从版本页取原制品核对后推进**稳定**频道，不重新构建 |
 
+「Office 文档」的技能不随应用版本发布，另用 `flower-office-skills-*` 标签，见 [技能单独更新](./contracts/official-skills.md)。
+
 版本号的每一段为 1 到 8 位十进制数字，允许单独的 `0`。带前导零或预发布后缀的值会在构建前被拒绝（企业重打包的构建号 `X.Y.Z-N` 只由 `package:enterprise --build` 产生，见 [企业安装包](./contracts/enterprise-package.md)）。桌面标签独立于 npm Changesets。发布器按远端标签解析出的完整提交 SHA 核对本次构建。[工作流定义](../../../../.github/workflows/desktop-release.yml)
 
 ## 构建与签名

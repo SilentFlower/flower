@@ -41,6 +41,7 @@ contextBridge.exposeInMainWorld("flower", {
 	grantComputerUse: () => invoke("grant-computer-use"),
 	setOfficialPlugin: (id, enabled) => invoke("set-official-plugin", id, enabled),
 	retryOfficialPlugin: (id) => invoke("retry-official-plugin", id),
+	checkOfficialSkills: () => invoke("check-official-skills"),
 	removeOfficialPlugin: (id) => invoke("remove-official-plugin", id),
 	saveProxy: (mode, url) => invoke("save-proxy", mode, url),
 	diagnostics: () => invoke("diagnostics"),

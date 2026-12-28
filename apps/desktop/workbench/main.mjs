@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createPublicKey, randomUUID } from "node:crypto";
 import { mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { lstat, mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { release, tmpdir } from "node:os";
@@ -123,6 +123,7 @@ import { createNativePanelHost } from "./native-panels.mjs";
 import { modelSearchable, nativeSearch, searchByTool } from "./native-search.mjs";
 import { normalizeProxy, proxyConfig, readProxySetting } from "./network-settings.mjs";
 import { componentRoot, createOfficialPlugins, officialPlugins } from "./official-plugins.mjs";
+import { createSkillUpdates } from "./official-skills.mjs";
 import { detectEditors, editorLaunch, launchEditor, runnable, runsOnOpen } from "./open-with.mjs";
 import { delegationLimits, delegationReply } from "./partner-delegation.mjs";
 import { createKnowledge } from "./partner-knowledge.mjs";
@@ -275,12 +276,24 @@ const storedAutoReview = (value) => {
 	} catch {}
 	return { enabled: value?.enabled !== false, ...(model && { model }) };
 };
-/** 操作电脑：没选过时用 fallback（开源版关闭，企业策略可以改成开启），选过的以用户为准。 */
 /** 用户对官方插件的启停选择，没选过的不记（按缺省算）。@param {unknown} value 存过的内容 @returns {Record<string, boolean>} 插件 id → 是否启用 */
 const storedOfficialPlugins = (value) =>
 	Object.fromEntries(
 		Object.keys(officialPlugins).flatMap((id) => (typeof value?.[id] === "boolean" ? [[id, value[id]]] : [])),
 	);
+/**
+ * 官方技能验签用的公钥。
+ * @param {string} [given] 开发时指定的公钥（PEM） @returns {object | undefined} 公钥；包里没有时为空，只用自带的技能
+ */
+function skillKey(given) {
+	try {
+		return createPublicKey(given ?? readFileSync(new URL("./official-skills/signing-key.pem", import.meta.url), "utf8"));
+	} catch (error) {
+		if (error.code === "ENOENT") return undefined;
+		throw error;
+	}
+}
+/** 操作电脑：没选过时用 fallback（开源版关闭，企业策略可以改成开启），选过的以用户为准。 */
 const storedComputerUse = (value, fallback) => ({
 	enabled: typeof value?.enabled === "boolean" ? value.enabled : fallback,
 });
@@ -289,6 +302,12 @@ const storedCompaction = (value) => ({
 	auto: value?.auto !== false,
 	threshold: Number.isInteger(value?.threshold) && value.threshold >= 50 && value.threshold <= 90 ? value.threshold : 80,
 });
+/**
+ * 各对话用的官方技能版本，已经删除的对话去掉。
+ * @param {unknown} value 存过的内容 @param {string[]} known 还在的会话（含群成员与往来记录） @returns {Record<string, string>} 会话 ID → 版本
+ */
+const storedSkillVersions = (value, known) =>
+	Object.fromEntries(known.flatMap((id) => (typeof value?.[id] === "string" ? [[id, value[id]]] : [])));
 // 会话允许项只保留可识别的允许规则，旧会话没有此字段。
 const storedAllows = (items) => {
 	if (!Array.isArray(items)) return undefined;
@@ -624,24 +643,53 @@ export function launchWorkbench() {
 		(!app.isPackaged || devPackage) && process.env.FLOWER_COMPONENTS
 			? JSON.parse(readFileSync(process.env.FLOWER_COMPONENTS, "utf8"))
 			: undefined;
+	const componentCatalog =
+		componentOverride?.components ?? JSON.parse(readFileSync(new URL("./components.json", import.meta.url), "utf8"));
+	const componentSource = componentOverride
+		? { id: "qa", url: new URL(componentOverride.baseUrl) }
+		: enterprise?.components
+			? { id: "enterprise", url: new URL(enterprise.components.baseUrl) }
+			: { id: "stable", url: new URL(componentRoot) };
+	// 与应用更新相同，经 Electron 网络栈走系统代理与证书；开发用的本机地址直接请求。
+	const componentFetch = componentOverride
+		? undefined
+		: async (url, options) => {
+				const { net } = await import("electron");
+				return electronReleaseFetch((request) => net.request(request))(url, options);
+			};
 	const official = createOfficialPlugins({
 		directory: join(app.getPath("userData"), "components"),
-		catalog:
-			componentOverride?.components ?? JSON.parse(readFileSync(new URL("./components.json", import.meta.url), "utf8")),
-		source: componentOverride
-			? { id: "qa", url: new URL(componentOverride.baseUrl) }
-			: enterprise?.components
-				? { id: "enterprise", url: new URL(enterprise.components.baseUrl) }
-				: { id: "stable", url: new URL(componentRoot) },
-		// 与应用更新相同，经 Electron 网络栈走系统代理与证书；开发用的本机地址直接请求。
-		fetcher: componentOverride
-			? undefined
-			: async (url, options) => {
-					const { net } = await import("electron");
-					return electronReleaseFetch((request) => net.request(request))(url, options);
-				},
+		catalog: componentCatalog,
+		source: componentSource,
+		fetcher: componentFetch,
 		disabled: enterprise?.builtins.disabled,
 		enabled: (id) => workbench.officialPlugins[id] ?? enterprise?.builtins.enabled.includes(id) ?? false,
+		changed: () => announce(),
+		log,
+	});
+	// 「Office 文档」的技能单独更新：随包一份，线上有更合适的签名版本就用线上的。
+	const officeId = "flower-office";
+	/** 技能与工具此刻是否提供给 AI。没启用过也算：AI 要先看到它们，才知道可以请用户启用；用户亲手停用后才撤下。@returns {boolean} 是否 */
+	const officeOffered = () => Object.hasOwn(official.state(), officeId) && workbench.officialPlugins[officeId] !== false;
+	/** 各官方插件的状态，「Office 文档」另带技能版本。@returns {Record<string, object>} 插件 id → 状态 */
+	const officialState = () =>
+		Object.fromEntries(
+			Object.entries(official.state()).map(([id, view]) => [
+				id,
+				id === officeId ? { ...view, skills: skillUpdates.state() } : view,
+			]),
+		);
+	const skillUpdates = createSkillUpdates({
+		plugin: officeId,
+		bundled: fileURLToPath(new URL(`./official-skills/${officeId}/`, import.meta.url)),
+		directory: join(app.getPath("userData"), "components", "skills"),
+		appVersion,
+		components: Object.fromEntries(Object.entries(componentCatalog).map(([id, { version }]) => [id, version])),
+		publicKey: skillKey(componentOverride?.skillKey),
+		source: componentSource,
+		fetcher: componentFetch,
+		track: () => updateState().track ?? "stable",
+		enabled: officeOffered,
 		changed: () => announce(),
 		log,
 	});
@@ -660,6 +708,7 @@ export function launchWorkbench() {
 	// 问过要不要启用「Office 文档」、用户没同意的会话：这次运行期间不再问。
 	const officeDeclined = new Set();
 	let startupComponents;
+	let skillTimer;
 	let persistedSelection = "";
 	const drafts = new Map();
 	const draftAssetIntents = new Set();
@@ -807,13 +856,11 @@ export function launchWorkbench() {
 
 	/**
 	 * 插件提供的技能与子代理目录，Main 与 worker 的技能、子代理各按这一层合并。
-	 * 官方插件「Office 文档」没启用过也算在内：AI 要先看到它的技能与工具，才知道可以请用户启用；用户亲手停用后才撤下。
 	 * @returns {{skills: {id: string, name: string, path: string, official?: true}[], agents: {id: string, name: string, path: string}[], documents: boolean}}
-	 *   目录；documents 为能不能用「Office 文档」，official 标出打包在应用里的技能
+	 *   目录；documents 为能不能用「Office 文档」，official 标出由应用提供的技能，目录为新对话会用的那一版
 	 */
 	function pluginSourceLists() {
-		const documents =
-			Object.hasOwn(official.state(), "flower-office") && workbench.officialPlugins["flower-office"] !== false;
+		const documents = officeOffered();
 		const lists = { skills: [], agents: [], documents };
 		for (const plugin of livePlugins())
 			for (const kind of ["skills", "agents"]) {
@@ -822,12 +869,7 @@ export function launchWorkbench() {
 			}
 		// 排在用户的插件后面：同名时用用户的。
 		if (documents)
-			lists.skills.push({
-				id: "flower-office",
-				name: "Office 文档",
-				path: fileURLToPath(new URL("./official-skills/flower-office/", import.meta.url)),
-				official: true,
-			});
+			lists.skills.push({ id: officeId, name: "Office 文档", path: skillUpdates.resolve().path, official: true });
 		return lists;
 	}
 
@@ -1138,7 +1180,7 @@ export function launchWorkbench() {
 		badge: partnerBadge,
 		async submit(lane, { input, spoken, division, ...frame }) {
 			const runtime = await prepare();
-			await runtime.call("register", laneRegistration(lane, frame));
+			await registerSession(runtime, laneRegistration(lane, frame));
 			// 负责人拟分工按计划消息只读运行，worker 据 group.division 换用「提交分工」工具与分工说明。
 			return submitRun(runtime, {
 				session: lane,
@@ -1776,7 +1818,7 @@ export function launchWorkbench() {
 				available: computerAvailable,
 				missing: workbench.computerUse.enabled && computerAvailable ? computerMissing() : [],
 			},
-			officialPlugins: official.state(),
+			officialPlugins: officialState(),
 			interrupted: interruptedDismissed
 				? []
 				: workbench.sessions
@@ -2042,6 +2084,10 @@ export function launchWorkbench() {
 				officialPlugins: storedOfficialPlugins(stored?.officialPlugins),
 				...(customDirectFolder && { directFolder: customDirectFolder }),
 				...(typeof stored?.homeWorkspace === "string" && { homeWorkspace: stored.homeWorkspace }),
+				skillVersions: storedSkillVersions(stored?.skillVersions, [
+					...sessions.flatMap((entry) => [entry.id, ...(entry.delegates ?? []).map(({ session }) => session)]),
+					...groups.flatMap(({ members }) => members.map(({ lane }) => lane)),
+				]),
 			};
 			persistedSelection = workbench.selected;
 		} catch {
@@ -2106,7 +2152,11 @@ export function launchWorkbench() {
 			.catch(() => {});
 		automationTimer = setInterval(() => void automation.tick().catch(() => {}), 10_000).unref();
 		// 已启用但文件还不全（企业默认启用、上次没下完、换了新版本）：错开启动时的磁盘与网络，过一会儿在后台补下。
-		startupComponents = setTimeout(() => official.sync(), 15_000).unref();
+		startupComponents = setTimeout(() => {
+			official.sync();
+			void skillUpdates.check();
+		}, 15_000).unref();
+		skillTimer = setInterval(() => void skillUpdates.check(), 4 * 60 * 60 * 1000).unref();
 		announce();
 		// 工作台就绪后在后台扫描记录文件：识别中断，并按请求时间回填升级前会话的时间、补回未及保存的最近活动。
 		// 处理器等待的初始化不包含这一步，不拖慢首次交互。
@@ -2734,7 +2784,7 @@ export function launchWorkbench() {
 			const runtime = await prepare();
 			const registration = delegateRegistration(thread.session, owner, partner, frame.requestId);
 			threadFrames.set(thread.session, registration);
-			await runtime.call("register", registration);
+			await registerSession(runtime, registration);
 			signal.throwIfAborted();
 			accepted = await submitRun(runtime, {
 				session: thread.session,
@@ -3921,6 +3971,8 @@ export function launchWorkbench() {
 			workbench.officialPlugins = { ...workbench.officialPlugins, [id]: enabled };
 			await persistChange(previous);
 			official.sync();
+			// 启用时看看有没有新技能；停用时停下正在进行的检查。
+			void skillUpdates.check();
 		});
 		// 插件带的技能与工具随启停增减，下一轮生效。
 		await refreshPlugins();
@@ -5033,12 +5085,42 @@ export function launchWorkbench() {
 		});
 	}
 
+	/** 按哪条对话记技能版本：侧边追问跟着主对话。@param {string} session 会话 ID @returns {string} 会话 ID */
+	const skillOwner = (session) => workbench.sideChats.find(({ id }) => id === session)?.parent ?? session;
+	/**
+	 * 这条对话该用哪一版官方技能：第一次用到时定下，之后不换；那一版作废或用不了时给当前最新的。
+	 * @param {string} session 会话 ID（含侧边追问、群成员与往来记录） @returns {{version: string, path: string}} 版本与目录
+	 */
+	const sessionSkills = (session) => skillUpdates.resolve(workbench.skillVersions?.[skillOwner(session)]);
+	/** 交给技能模块的目录。@param {string} session 会话 ID @returns {Record<string, string>} 插件 id → 目录 */
+	const skillFolders = (session) => ({ [officeId]: sessionSkills(session).path });
+
+	// 本次运行已经登记过的官方技能。
+	const boundSkills = new Map();
+	/**
+	 * 把会话登记到工作进程，一并带上它的官方技能目录。
+	 * 看历史也会登记：会话正在跑时沿用已给的目录，中途换掉会让这一轮已选用的技能核对不上；作废引起的更换等下一次提交。
+	 * 只剩后台子代理在跑时照常换：父会话能接着发消息，不能再给它作废的那版；子代理没有选用的技能要核对。
+	 * @param {object} runtime 运行时 @param {{session: string}} frame 登记内容 @returns {Promise<void>} 已登记
+	 */
+	async function registerSession(runtime, frame) {
+		const { session } = frame;
+		let bound = boundSkills.get(session);
+		if (!bound || !sessionBusy(session)) {
+			bound = sessionSkills(session);
+			boundSkills.set(session, bound);
+			// 随下一次保存落盘，重启后还是这一版。
+			workbench.skillVersions = { ...workbench.skillVersions, [skillOwner(session)]: bound.version };
+		}
+		await runtime.call("register", { ...frame, skillFolders: { [officeId]: bound.path } });
+	}
+
 	async function getSessionRuntime(id) {
 		const session = findSession(id);
 		const runtime = await prepare();
 		// 普通会话开放全部子代理方式；自动化计划无人值守，不开放后台方式。
 		// 每次都带上当前的附加目录，worker 以同一工作区 ID 覆盖旧值，增减从下一轮起反映到模型。
-		await runtime.call("register", {
+		await registerSession(runtime, {
 			session: id,
 			workspace: withFolders(session.workspace),
 			subagents: session.automation ? "inline" : "full",
@@ -5465,7 +5547,7 @@ export function launchWorkbench() {
 								active: service.id === library.activeId,
 							})),
 							mcp: await mcp.list().catch(() => []),
-							official: official.state(),
+							official: officialState(),
 						}
 					: { startup: startupStage() }),
 			},
@@ -5766,6 +5848,8 @@ export function launchWorkbench() {
 	);
 	handle("set-official-plugin", setOfficialPlugin);
 	handle("retry-official-plugin", (id) => official.retry(id));
+	/** 手动检查「Office 文档」的技能更新。@returns {Promise<{version: string, error?: string}>} 检查后的状态 */
+	handle("check-official-skills", () => skillUpdates.check());
 	// 与启停排同一个队：删到一半又启用时，先删完再重新下载。
 	handle("remove-official-plugin", (id) => serializeTaskChange(() => official.remove(id)));
 	// 一次只要一项：Mac 同时只弹一个授权框，后一个会被丢掉。先向系统要一次，应用才会出现在那一页的列表里。
@@ -6816,8 +6900,8 @@ export function launchWorkbench() {
 		if (id !== workbench.selected) throw new Error("会话已切换，请在当前会话操作。");
 		const runtime = await prepare();
 		for (const { partner, session } of owner.delegates ?? []) {
-			await runtime.call(
-				"register",
+			await registerSession(
+				runtime,
 				threadFrames.get(session) ?? {
 					session,
 					workspace: withFolders(owner.workspace),
@@ -6854,7 +6938,7 @@ export function launchWorkbench() {
 			const frame = groupChat.laneFrame(lane);
 			if (!lanes.has(lane) || !frame) continue;
 			const runtime = await prepare();
-			await runtime.call("register", laneRegistration(lane, frame));
+			await registerSession(runtime, laneRegistration(lane, frame));
 			for (const row of await runtime.call("history", { session: lane }).catch(() => [])) rows.set(row.requestId, row);
 		}
 		return messages.map((message) =>
@@ -6924,7 +7008,7 @@ export function launchWorkbench() {
 	/** 侧边追问以只读权限登记到运行时。@param {object} side 侧边追问记录 @returns {Promise<object>} 运行时 */
 	async function getSideRuntime(side) {
 		const runtime = await prepare();
-		await runtime.call("register", { session: side.id, workspace: withFolders(side.workspace), readOnly: true });
+		await registerSession(runtime, { session: side.id, workspace: withFolders(side.workspace), readOnly: true });
 		return runtime;
 	}
 	/**
@@ -7467,7 +7551,11 @@ export function launchWorkbench() {
 	// 伙伴对话的「/」菜单另有它的专属技能。
 	handle("composer-skills", (id) =>
 		skillScope(id, (workspace) =>
-			skills.available(workspace, id == null ? undefined : partnerOf(drafts.get(id) ?? findSession(id))?.id),
+			skills.available(
+				workspace,
+				id == null ? undefined : partnerOf(drafts.get(id) ?? findSession(id))?.id,
+				id == null ? undefined : skillFolders(id),
+			),
 		),
 	);
 	handle("import-skill-folder", (id) =>
@@ -7511,7 +7599,7 @@ export function launchWorkbench() {
 	handle("copy-skill-to-personal", (id, ref) =>
 		skillScope(id, async (workspace) => {
 			requireWritableWorkbench();
-			if (!workspace) throw new Error("请先选择工作区。");
+			// 插件提供的技能与工作区无关，直接对话里也能复制。
 			return (await skills.copyToPersonal(workspace, ref)).skill;
 		}),
 	);
@@ -8695,6 +8783,9 @@ export function launchWorkbench() {
 				// 直接对话沿用原来的文件夹与附加目录，不再另起名字。
 				...(owner.workspace.direct && { placed: true, ...(owner.folders && { folders: owner.folders }) }),
 			};
+			// 分叉与改写接着原来的对话，技能也还是那一版；改写首条消息时下面直接按新会话提交，所以要在这之前。
+			if (workbench.skillVersions?.[owner.id])
+				workbench.skillVersions = { ...workbench.skillVersions, [nextId]: workbench.skillVersions[owner.id] };
 			let copies;
 			try {
 				if (scratch) await saveFirstIntent(sessionsDirectory, scratch);
@@ -8810,7 +8901,7 @@ export function launchWorkbench() {
 			const refs = record.attachments ?? (typeof original?.file === "string" ? [fileReference(original.file)] : []);
 			if (skill) {
 				try {
-					await skills.resolve(owner.workspace, skill, signal, undefined, partnerOf(owner)?.id);
+					await skills.resolve(owner.workspace, skill, signal, undefined, partnerOf(owner)?.id, skillFolders(owner.id));
 				} catch {
 					throw new Error("这一轮使用的技能已停用或卸载，无法按原技能重新回答。");
 				}
@@ -8973,6 +9064,7 @@ export function launchWorkbench() {
 	handle("set-update-track", (track) => {
 		if (!desktopUpdater?.setTrack) throw new Error("这个安装包不支持切换更新渠道。");
 		desktopUpdater.setTrack(track);
+		void skillUpdates.check();
 		return updateState();
 	});
 	/**
@@ -9168,7 +9260,7 @@ export function launchWorkbench() {
 		}
 		await saveFirstIntent(sessionsDirectory, owner);
 		const runtime = await prepare();
-		await runtime.call("register", {
+		await registerSession(runtime, {
 			session: id,
 			workspace: withFolders(workspace),
 			subagents: "full",
@@ -9232,7 +9324,14 @@ export function launchWorkbench() {
 			if (!model) throw new Error("请先配置模型。");
 			const owner = draftOwner(id);
 			if (skill !== undefined)
-				await skills.resolve(owner.workspace, skill, workspaceSelection.signal, undefined, partnerOf(owner)?.id);
+				await skills.resolve(
+					owner.workspace,
+					skill,
+					workspaceSelection.signal,
+					undefined,
+					partnerOf(owner)?.id,
+					skillFolders(owner.id),
+				);
 			const refs = draftAttachments(owner);
 			requireImageSupport(refs, id);
 			// 卡片上的修改意见按计划消息发出，开关已关时重新打开；其余消息随开关。
@@ -9923,6 +10022,7 @@ export function launchWorkbench() {
 		memory.close();
 		plugins.close();
 		clearTimeout(startupComponents);
+		clearInterval(skillTimer);
 		official.close();
 		clearTimeout(startupUpdate);
 		clearInterval(periodicUpdate);

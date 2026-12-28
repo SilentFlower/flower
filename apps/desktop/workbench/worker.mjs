@@ -256,7 +256,7 @@ async function workspaceScan(scope, owner, workspace) {
 		hostCall("web", { op: "config", session: owner, workspaceId: workspace.id }).catch(() => ({})),
 		// 扩展注册不可读时仍保留工作区的内置工具。
 		extensions.tools(workspace).catch(() => []),
-		skills.tools(workspace, partner).catch(() => []),
+		skills.tools(workspace, partner, skillFolders.get(owner)).catch(() => []),
 		knowledge.tools(partner).catch(() => []),
 		workspaceInstructions(workspace),
 	]);
@@ -462,6 +462,8 @@ let extensions;
 let skills;
 // 插件提供的技能与子代理目录（Main 经 init 与 plugin-sources 帧交来），技能与子代理各按这一层合并，从下一轮生效。
 let pluginSources = { skills: [], agents: [] };
+// 会话 ID → { 插件 id: 技能目录 }：官方技能会单独更新，进行中的对话用它原来那一版，由 Main 在登记时定。
+const skillFolders = new Map();
 let knowledge;
 let agents;
 let model;
@@ -1160,7 +1162,8 @@ async function withSelectedSkill(session, workspace, context, options) {
 	const selected = run && requestHistory.selectedSkill(session, run.requestId);
 	if (!selected) return context;
 	const partner = sessionProfiles.get(session)?.partner?.id;
-	const skill = await skills.resolve(workspace, selected.id, options?.signal, selected.token, partner);
+	const folders = skillFolders.get(session);
+	const skill = await skills.resolve(workspace, selected.id, options?.signal, selected.token, partner, folders);
 	if (options?.purpose === "summary") return context;
 	// 固定在这一轮首条用户消息。工具循环和插话不能把技能挪到其他消息。
 	run.skillMessage ??= context.messages.findLast(({ role }) => role === "user");
@@ -1992,6 +1995,7 @@ port.on("message", async ({ data: frame }) => {
 						throw new Error("会话工作区已绑定");
 					sessions.set(frame.session, frame.workspace);
 					if (frame.readOnly === true) readOnlySessions.add(frame.session);
+					if (frame.skillFolders) skillFolders.set(frame.session, frame.skillFolders);
 					if (frame.subagents === "full" || frame.subagents === "inline") subagentScopes.set(frame.session, frame.subagents);
 					{
 						const profile = partnerProfile(frame);
@@ -2049,6 +2053,7 @@ port.on("message", async ({ data: frame }) => {
 								undefined,
 								undefined,
 								sessionProfiles.get(frame.session)?.partner?.id,
+								skillFolders.get(frame.session),
 							);
 							skill = { id: selected.id, token: selected.token };
 						} catch {

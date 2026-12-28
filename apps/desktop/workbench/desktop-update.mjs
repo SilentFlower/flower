@@ -184,7 +184,8 @@ function archiveUrl(config, candidate) {
 
 /**
  * 请求发行文件，跳转只认同一来源：正式频道限 GitHub 发行附件，企业频道限同源。更新与官方插件的组件共用。
- * @param {{id: string, url: URL, offline?: string, missing?: string}} config 频道与它的根地址；offline、missing 为连不上与文件不存在时的说明
+ * @param {{id: string, url: URL, offline?: string, missing?: string, optional?: boolean}} config 频道与它的根地址；offline、missing 为连不上与文件不存在时的说明，
+ *   optional 为 url 指向的文件可以还没发布（验收频道缺省要求它存在）
  * @param {URL} requested 要取的地址
  * @param {AbortSignal} signal 取消信号
  * @param {Function} fetcher 网络请求
@@ -229,7 +230,8 @@ export async function releaseFetch(config, requested, signal, fetcher, range) {
 		await response.body?.cancel().catch(() => {});
 		if (response.status === 404) {
 			// 清单还没发布：正式频道、企业频道与各测试版清单都按「暂无更新」处理。
-			if ((config.id !== "qa" || config.track === "beta") && url.href === config.url.href) return undefined;
+			if ((config.id !== "qa" || config.track === "beta" || config.optional) && url.href === config.url.href)
+				return undefined;
 			throw new Error(
 				requested.href === config.url.href
 					? "更新清单暂时不可用，请稍后重试。"
@@ -242,12 +244,12 @@ export async function releaseFetch(config, requested, signal, fetcher, range) {
 }
 
 /**
- * 取一份 JSON 文件。
- * @param {object} config 频道 @param {URL} url 地址 @param {number} limit 字节上限
+ * 取一份不大的文字文件。更新清单、更新日志与官方技能共用。
+ * @param {object} config 频道，同 releaseFetch @param {URL} url 地址 @param {number} limit 字节上限
  * @param {AbortSignal} signal 取消信号 @param {Function} fetcher 网络请求
- * @returns {Promise<unknown>} 内容；更新清单还没发布时为空
+ * @returns {Promise<string | undefined>} 内容；config.url 指向的文件还没发布时为空。读不完整或超过上限时抛错
  */
-async function readRemote(config, url, limit, signal, fetcher) {
+export async function fetchText(config, url, limit, signal, fetcher) {
 	const response = await releaseFetch(config, url, signal, fetcher);
 	if (!response) return undefined;
 	const reader = response.body.getReader();
@@ -261,12 +263,28 @@ async function readRemote(config, url, limit, signal, fetcher) {
 			if (size > limit) throw new Error();
 			chunks.push(value);
 		}
-		return JSON.parse(Buffer.concat(chunks, size).toString("utf8"));
+		return Buffer.concat(chunks, size).toString("utf8");
 	} catch {
 		throw new Error("无法读取更新清单。");
 	} finally {
 		await reader.cancel().catch(() => {});
 		reader.releaseLock();
+	}
+}
+
+/**
+ * 取一份 JSON 文件。
+ * @param {object} config 频道 @param {URL} url 地址 @param {number} limit 字节上限
+ * @param {AbortSignal} signal 取消信号 @param {Function} fetcher 网络请求
+ * @returns {Promise<unknown>} 内容；更新清单还没发布时为空
+ */
+async function readRemote(config, url, limit, signal, fetcher) {
+	const text = await fetchText(config, url, limit, signal, fetcher);
+	if (text === undefined) return undefined;
+	try {
+		return JSON.parse(text);
+	} catch {
+		throw new Error("无法读取更新清单。");
 	}
 }
 

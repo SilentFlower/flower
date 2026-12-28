@@ -33,6 +33,7 @@
 | [推理档位与关闭思考请求字段](./reasoning-effort.md) | Anthropic / Gemini / Responses 推理档位与关闭思考请求字段映射 |
 | [重新回答与全局快捷键](./regenerate-and-shortcuts.md) | `regenerate-turn` 先移除再撤销、失败并入草稿、`flowerShortcuts` 与 inert 守卫 |
 | [官方插件](./official-plugins.md) | 安装包外另下载的能力（Office 文档）：组件清单、续传与核对、启停与删除、企业下载地址 |
+| [官方插件的技能单独更新](./official-skills.md) | 签名清单、选版与作废、一条对话定下一版不换、发布动作 |
 | [看文档画面](./document-view.md) | `view_document`：PPT、Word、PDF、Excel 转成图片给模型看，没启用时询问、组件进程与打组件 |
 | [制作和修改文档](./office-python.md) | `prepare_python`、插件技能 `office-pptx`、三种命令环境的写法与审批边界 |
 | [对话附件](./attachments.md) | 任何文件都能当附件、批量加入部分失败、文档文字提取与接着读、读不懂时的说明、分叉时改写附件引用 |

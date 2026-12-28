@@ -40,6 +40,21 @@ macOS 免费分发版提供 `*-darwin-arm64-manual.dmg`（Apple Silicon）和 `*
 | `APPLE_ID` | Apple 公证账号 |
 | `APPLE_APP_SPECIFIC_PASSWORD` | 公证账号的应用专用密码 |
 
+## 只更新「Office 文档」的技能
+
+技能是给 AI 看的说明和脚本，可以不发应用新版单独更新，用户已有的对话继续用原来那一版。
+
+1. 改 `workbench/official-skills/flower-office/` 里的内容，把同目录 `release.json` 的 `version` 换成新的；用到了新版应用才有的工具时同时提高 `minApp`。提交并推送。
+2. 推标签。先发到测试版，用着没问题再转成稳定版；发现问题就作废，用户下次检查时退回别的版本：
+
+   ```sh
+   git push origin <提交SHA>:refs/tags/flower-office-skills-publish-v1.1.0
+   git push origin <提交SHA>:refs/tags/flower-office-skills-promote-v1.1.0
+   git push origin <提交SHA>:refs/tags/flower-office-skills-revoke-v1.1.0
+   ```
+
+第一次使用前要生成一次签名密钥：在 `apps/desktop` 运行 `node scripts/skills-feed.mjs new-key`，私钥直接存进仓库的流水线密钥 `FLOWER_SKILL_SIGNING_KEY`，公钥文件随应用发版。没有公钥的安装包只用自带的技能。规则见[技能单独更新](../../.trellis/spec/flower-desktop/frontend/contracts/official-skills.md)。
+
 ## 更新与重试
 
 更新说明写在 `apps/desktop/release-notes/X.Y.Z.txt`：第一行写日期，`新功能`、`改进`、`修复`、`仅测试版` 各自单独成行作标题，下面每行一条。`仅测试版` 写只影响测试版用户的改动，合并成稳定版说明时会去掉。发行作业把它放进更新清单和更新日志，用户在「应用更新」里阅读。

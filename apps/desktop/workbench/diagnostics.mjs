@@ -67,13 +67,13 @@ export function diagnosticText(info, home) {
 		`日志目录：${info.logDirectory}`,
 		`网络代理：${proxy}`,
 	];
-	for (const [id, { enabled, status, versions, error }] of Object.entries(info.official ?? {}))
+	for (const [id, { enabled, status, versions, skills, error }] of Object.entries(info.official ?? {}))
 		lines.push(
 			`官方插件 ${id}：${enabled ? "已启用" : "未启用"}，${officialStates[status] ?? status}${error ? `（${error}）` : ""}，组件 ${Object.entries(
 				versions,
 			)
 				.map(([name, version]) => `${name} ${version}`)
-				.join("、")}`,
+				.join("、")}${skills ? `，技能 ${skills.version}${skills.error ? `（${skills.error}）` : ""}` : ""}`,
 		);
 	if (info.compaction)
 		lines.push(`自动压缩：${info.compaction.auto ? `开启，上下文达到 ${info.compaction.threshold}% 时触发` : "关闭"}`);

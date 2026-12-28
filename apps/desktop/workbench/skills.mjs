@@ -263,7 +263,7 @@ export function commandPath(directory, root = "") {
 	return drive && wslRoot.test(root) ? `/mnt/${drive[1].toLowerCase()}/${drive[2].replaceAll("\\", "/")}` : directory;
 }
 
-/** 技能是不是打包在应用里（内置的，或官方插件的）：没有能打开、能运行脚本的本机文件夹。@param {object} entry 技能条目 @returns {boolean} 是否 */
+/** 技能是不是由应用提供（内置的，或官方插件的）：技能页不给打开文件夹。@param {object} entry 技能条目 @returns {boolean} 是否 */
 const packaged = (entry) => entry.place === "builtin" || entry.plugin?.official === true;
 
 /**
@@ -273,7 +273,7 @@ const packaged = (entry) => entry.place === "builtin" || entry.plugin?.official 
  * @returns {string | undefined} 技能目录，内置技能没有
  */
 function location(entry, workspace) {
-	if (packaged(entry)) return undefined;
+	if (entry.place === "builtin") return undefined;
 	if (entry.place === "project") return `.claude/skills/${entry.key}`;
 	return commandPath(entry.directory, workspace?.root);
 }
@@ -526,15 +526,17 @@ export function createSkills({ directory, builtin = defaultBuiltin, log = () => 
 	/**
 	 * 已启用插件提供的技能：每个插件的 contributes.skills 目录下，一个子目录一项（与 .claude/skills 同格式）。
 	 * 只读：随插件启用生效、停用即消失，不能在 Flower 里编辑、停用或删除。令牌随正文变，插件升级后旧的选择失效。
+	 * @param {Record<string, string>} [folders] 插件 id → 改用的目录：官方技能会单独更新，进行中的对话仍用它原来那一版
 	 * @returns {Promise<object[]>} 内部条目
 	 */
-	async function pluginSkills() {
+	async function pluginSkills(folders) {
 		const found = [];
 		for (const source of plugins()) {
-			const names = await readdir(source.path, { withFileTypes: true }).catch(() => []);
+			const path = folders?.[source.id] ?? source.path;
+			const names = await readdir(path, { withFileTypes: true }).catch(() => []);
 			for (const item of names.filter((name) => name.isDirectory()).sort((a, b) => (a.name < b.name ? -1 : 1))) {
 				const key = `${source.id}/${item.name}`;
-				const folder = join(source.path, item.name);
+				const folder = join(path, item.name);
 				const base = { place: "plugin", key, id: item.name, name: item.name, description: "", directory: folder };
 				const plugin = { id: source.id, name: source.name, ...(source.official && { official: true }) };
 				try {
@@ -570,9 +572,10 @@ export function createSkills({ directory, builtin = defaultBuiltin, log = () => 
 	 * @param {object} [workspace] 已批准的工作区，缺省时只有个人与内置技能
 	 * @param {object} [index] 已读取的技能记录
 	 * @param {string} [partner] 伙伴对话所属的伙伴：它的专属技能排在最前，同名时胜出
+	 * @param {Record<string, string>} [folders] 这条对话改用的插件技能目录，见 pluginSkills
 	 * @returns {Promise<object[]>} 内部条目
 	 */
-	async function catalog(workspace, index, partner) {
+	async function catalog(workspace, index, partner, folders) {
 		index ??= await readIndex();
 		if (workspace) await checkRoot(workspace);
 		// 专属技能记录读不出时当作没有，本机技能照常。
@@ -586,7 +589,7 @@ export function createSkills({ directory, builtin = defaultBuiltin, log = () => 
 			...(workspace ? await projectSkills(workspace, index.disabled[workspace.id] ?? []) : []),
 			...stored.filter(({ place }) => place === "personal"),
 			// 覆盖顺序：工作区 > 个人 > 插件 > 内置。
-			...(await pluginSkills()),
+			...(await pluginSkills(folders)),
 			...(await builtinSkills(index.disabled.builtin ?? [])),
 		];
 		const winners = new Map();
@@ -633,9 +636,9 @@ export function createSkills({ directory, builtin = defaultBuiltin, log = () => 
 		};
 	}
 
-	async function resolveSkill(workspace, id, signal, token, partner) {
+	async function resolveSkill(workspace, id, signal, token, partner, folders) {
 		signal?.throwIfAborted();
-		const entry = effective(await catalog(workspace, undefined, partner)).find((item) => item.id === id);
+		const entry = effective(await catalog(workspace, undefined, partner, folders)).find((item) => item.id === id);
 		if (!entry || (token && entry.token !== token)) throw new Error("技能已停用或安装状态已变化。");
 		return entry;
 	}
@@ -813,10 +816,11 @@ export function createSkills({ directory, builtin = defaultBuiltin, log = () => 
 		 * 生效且启用的技能，供「/」菜单与自动化计划选择。
 		 * @param {object} [workspace] 当前工作区
 		 * @param {string} [partner] 伙伴对话所属的伙伴，带上它的专属技能
+		 * @param {Record<string, string>} [folders] 这条对话改用的插件技能目录
 		 * @returns {Promise<{ id: string, name: string, description: string, place: string }[]>} 可选技能
 		 */
-		async available(workspace, partner) {
-			return effective(await catalog(workspace, undefined, partner)).map(({ id, name, description, place }) => ({
+		async available(workspace, partner, folders) {
+			return effective(await catalog(workspace, undefined, partner, folders)).map(({ id, name, description, place }) => ({
 				id,
 				name,
 				description,
@@ -840,7 +844,7 @@ export function createSkills({ directory, builtin = defaultBuiltin, log = () => 
 		 */
 		async folder(workspace, ref) {
 			const entry = await find(workspace, ref);
-			if (packaged(entry)) throw new Error("随应用提供的技能没有本机文件夹。");
+			if (packaged(entry)) throw new Error("随应用提供的技能不能打开文件夹，可以先复制为个人技能。");
 			return entry.directory;
 		},
 		/**
@@ -850,10 +854,11 @@ export function createSkills({ directory, builtin = defaultBuiltin, log = () => 
 		 * @param {AbortSignal} [signal] 取消信号
 		 * @param {string} [token] 提交时绑定的令牌
 		 * @param {string} [partner] 伙伴对话所属的伙伴，它的专属技能也可选
+		 * @param {Record<string, string>} [folders] 这条对话改用的插件技能目录
 		 * @returns {Promise<object>} 名称、说明、正文、目录位置、附带文件与令牌
 		 */
-		async resolve(workspace, id, signal, token, partner) {
-			const entry = await resolveSkill(workspace, id, signal, token, partner);
+		async resolve(workspace, id, signal, token, partner, folders) {
+			const entry = await resolveSkill(workspace, id, signal, token, partner, folders);
 			const files = entry.directory ? (await listFiles(entry.directory)).slice(0, promptFiles) : [];
 			signal?.throwIfAborted();
 			return {
@@ -870,10 +875,11 @@ export function createSkills({ directory, builtin = defaultBuiltin, log = () => 
 		 * 给模型的「读取技能」工具：说明里列出生效技能，按需读取正文与附带文件。没有生效技能时不注册。
 		 * @param {object} workspace 当前会话授权的工作区
 		 * @param {string} [partner] 伙伴对话所属的伙伴：它的专属技能排在清单最前，同名时取专属的
+		 * @param {Record<string, string>} [folders] 这条对话改用的插件技能目录
 		 * @returns {Promise<object[]>} pi 工具，零或一个
 		 */
-		async tools(workspace, partner) {
-			const active = effective(await catalog(workspace, undefined, partner));
+		async tools(workspace, partner, folders) {
+			const active = effective(await catalog(workspace, undefined, partner, folders));
 			if (!active.length) return [];
 			const listed = active
 				.slice(0, toolSkills)
@@ -895,7 +901,7 @@ export function createSkills({ directory, builtin = defaultBuiltin, log = () => 
 						additionalProperties: false,
 					},
 					async execute(_invocation, params, signal) {
-						const entry = await resolveSkill(workspace, params?.skill, signal, undefined, partner);
+						const entry = await resolveSkill(workspace, params?.skill, signal, undefined, partner, folders);
 						if (params?.path !== undefined) {
 							const text = await assetText(entry, params.path);
 							return { content: [{ type: "text", text }], details: { skill: entry.id, path: params.path } };
@@ -1002,8 +1008,8 @@ export function createSkills({ directory, builtin = defaultBuiltin, log = () => 
 			});
 		},
 		/**
-		 * 把工作区技能复制为个人技能。
-		 * @param {object} workspace 当前工作区
+		 * 把工作区或插件的技能复制为个人技能。
+		 * @param {object} [workspace] 当前工作区；复制插件的技能时可以没有
 		 * @param {string} ref 技能引用
 		 * @returns {Promise<{ skill: object, skipped: number }>} 安装结果
 		 */
@@ -1012,11 +1018,6 @@ export function createSkills({ directory, builtin = defaultBuiltin, log = () => 
 			if (entry.place !== "project" && entry.place !== "stored" && entry.place !== "plugin")
 				throw new Error("只能复制工作区或插件提供的技能。");
 			if (entry.error) throw new Error(entry.error);
-			// 打包在 app.asar 里的只有一份 SKILL.md，按应用文件读取：导入用的核对（打开后比对文件身份）在包里不成立。
-			if (packaged(entry)) {
-				const markdown = await readFile(join(entry.directory, skillFile), "utf8");
-				return install("personal", { id: entry.id, name: entry.name, description: entry.description, markdown });
-			}
 			return install("personal", await readSkillSource(entry.directory));
 		},
 		resync,

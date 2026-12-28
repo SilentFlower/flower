@@ -434,6 +434,7 @@ test("操作电脑：开关以主进程为准；用不了时不列；启用前�
 test("官方插件：单独一组；启用即开始下载，进度原地更新，失败可重试，停用后可删除文件；用不了的整组不显示", async () => {
 	const calls = [];
 	let failing = false;
+	let checked = { version: "1.0.0" };
 	// 与真实页面一样，激活时还没有工作台状态。
 	let latest;
 	const { document, plugins, management } = workbenchPage({
@@ -445,6 +446,7 @@ test("官方插件：单独一组；启用即开始下载，进度原地更新�
 				if (failing) throw new Error("Error invoking remote method 'x': Error: 文件正在使用，没有删完。");
 				calls.push(["remove", id]);
 			},
+			checkOfficialSkills: async () => checked,
 		},
 	});
 	const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
@@ -502,13 +504,32 @@ test("官方插件：单独一组；启用即开始下载，进度原地更新�
 	push({ enabled: true, status: "ready", received: 110 * mb, disk: 300 * mb });
 	assert.match(hint.textContent, /^已启用 · 转图片 0\.2\.5-2 · Python 3\.12\.14$/);
 	assert.equal(action("删除已下载的文件").hidden, true, "启用中不能删");
+
+	// 技能单独更新：写明版本；包里没有验签公钥时不能检查，不给按钮。
+	const feedback = () => group.closest(".management-pane").querySelector(".feedback").textContent;
+	const ready = { enabled: true, status: "ready", received: 110 * mb, disk: 300 * mb };
+	push({ ...ready, skills: { version: "1.0.0", online: false } });
+	assert.match(hint.textContent, / · Python 3\.12\.14 · 技能 1\.0\.0$/);
+	assert.equal(action("检查技能更新").hidden, true);
+	push({ ...ready, skills: { version: "1.0.0", online: true } });
+	assert.equal(action("检查技能更新").hidden, false);
+	for (const [answer, text] of [
+		[{ version: "1.0.0" }, /^技能已是最新/],
+		[{ version: "1.1.0" }, /^技能已换成 1\.1\.0，之后的新对话会用它/],
+		[{ version: "1.0.0", error: "连不上下载地址，继续用本机已有的技能。" }, /^连不上下载地址/],
+	]) {
+		checked = answer;
+		action("检查技能更新").click();
+		await settle();
+		assert.match(feedback(), text);
+	}
 	push({ enabled: false, status: "ready", received: 110 * mb, disk: 300 * mb });
 	assert.equal(swap.getAttribute("aria-checked"), "false");
 	assert.match(hint.textContent, /已停用，下载的文件占用 300 MB/);
 	failing = true;
 	action("删除已下载的文件").click();
 	await settle();
-	assert.match(group.closest(".management-pane").querySelector(".feedback").textContent, /^文件正在使用，没有删完/);
+	assert.match(feedback(), /^文件正在使用，没有删完/);
 	failing = false;
 	action("删除已下载的文件").click();
 	await settle();

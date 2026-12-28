@@ -57,12 +57,12 @@ test("官方插件：经真实主进程启用后下载，选择与文件重启�
 	await api.setOfficialPlugin("flower-office", true);
 	await desktop.state(({ officialPlugins }) => officialPlugins["flower-office"].status === "ready");
 	const folder = join(root, "profile", "components");
-	assert.deepEqual((await readdir(folder)).sort(), ["office-view-1.0.0", "python-1.0.0"]);
+	assert.deepEqual((await readdir(folder)).sort(), ["office-view-1.0.0", "python-1.0.0", "skills"]);
 	const saved = JSON.parse(await readFile(join(root, "profile", "local-workbench", "workbench.json"), "utf8"));
 	assert.deepEqual(saved.officialPlugins, { "flower-office": true });
 	assert.match(
 		(await api.diagnostics()).text,
-		/官方插件 flower-office：已启用，已装好，组件 office-view 1\.0\.0、python 1\.0\.0/,
+		/官方插件 flower-office：已启用，已装好，组件 office-view 1\.0\.0、python 1\.0\.0，技能 \d+\.\d+\.\d+/,
 	);
 
 	await desktop.restart();
@@ -73,9 +73,9 @@ test("官方插件：经真实主进程启用后下载，选择与文件重启�
 	await api.setOfficialPlugin("flower-office", false);
 	await Promise.all([api.removeOfficialPlugin("flower-office"), api.setOfficialPlugin("flower-office", true)]);
 	await desktop.state(({ officialPlugins }) => officialPlugins["flower-office"].status === "ready");
-	assert.deepEqual((await readdir(folder)).sort(), ["office-view-1.0.0", "python-1.0.0"]);
+	assert.deepEqual((await readdir(folder)).sort(), ["office-view-1.0.0", "python-1.0.0", "skills"]);
 	await api.setOfficialPlugin("flower-office", false);
 	await api.removeOfficialPlugin("flower-office");
-	assert.deepEqual(await readdir(folder), []);
+	assert.deepEqual(await readdir(folder), ["skills"], "技能只有几份文字，不算下载的组件，留着");
 	assert.equal((await office()).disk, 0);
 });

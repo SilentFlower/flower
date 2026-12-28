@@ -1,0 +1,45 @@
+name: Flower Desktop 技能发布
+
+# 「Office 文档」的技能单独发布，不用发应用新版。推标签触发：
+#   flower-office-skills-publish-v1.1.0   把这个提交里的技能发到测试版（版本写在 official-skills/flower-office/release.json）
+#   flower-office-skills-promote-v1.1.0   转成稳定版
+#   flower-office-skills-revoke-v1.1.0    作废，用户下次检查时退回别的版本
+on:
+  push:
+    tags: ['flower-office-skills-*-v*']
+
+permissions:
+  contents: write
+
+# 三个动作改的是同一份文件，逐个来。默认只留一个在等的，后来的会把等着的撤回顶掉，所以要排队。
+concurrency:
+  group: flower-office-skills
+  queue: max
+
+jobs:
+  skills:
+    if: github.repository == 'SilentFlower/flower'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '22'
+          cache: npm
+      - name: 检查技能与发布脚本
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm exec -- tsc --build packages/agent-runtime
+          node --test apps/desktop/testing/official-skills.test.mjs apps/desktop/testing/skills-feed.test.mjs
+          python3 -m unittest discover -s apps/desktop/testing -p test_desktop_skills.py
+      - name: 签名并更新线上文件
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FLOWER_SKILL_SIGNING_KEY: ${{ secrets.FLOWER_SKILL_SIGNING_KEY }}
+        run: |
+          set -eu
+          rest="${GITHUB_REF_NAME#flower-office-skills-}"
+          python3 apps/desktop/scripts/publish-skills.py "${rest%%-v*}" "${rest#*-v}"
