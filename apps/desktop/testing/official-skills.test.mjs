@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { generateKeyPairSync } from "node:crypto";
+import { createPublicKey, generateKeyPairSync } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -71,6 +72,10 @@ test("随包的技能合规：版本与最低应用版本写在 release.json，�
 	const source = readSource(fileURLToPath(new URL("../workbench/official-skills/flower-office/", import.meta.url)));
 	assert.match(source.version, /^\d+\.\d+\.\d+$/);
 	assert.ok(source.files["office-pptx/SKILL.md"]);
+	// 随包的验签公钥：换成别的就收不到之后的更新，误放私钥等于公开它。
+	const pem = readFileSync(new URL("../workbench/official-skills/signing-key.pem", import.meta.url), "utf8");
+	assert.match(pem, /^-----BEGIN PUBLIC KEY-----\n[\w+/=]+\n-----END PUBLIC KEY-----\n$/);
+	assert.equal(createPublicKey(pem).asymmetricKeyType, "ed25519");
 	const files = (value) => release("1.1.0", "0.1.31", { files: value });
 	const ok = { "a/SKILL.md": skill("好") };
 	assert.ok(checkRelease(files(ok)));
