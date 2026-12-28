@@ -263,6 +263,9 @@ export function commandPath(directory, root = "") {
 	return drive && wslRoot.test(root) ? `/mnt/${drive[1].toLowerCase()}/${drive[2].replaceAll("\\", "/")}` : directory;
 }
 
+/** 技能是不是打包在应用里（内置的，或官方插件的）：没有能打开、能运行脚本的本机文件夹。@param {object} entry 技能条目 @returns {boolean} 是否 */
+const packaged = (entry) => entry.place === "builtin" || entry.plugin?.official === true;
+
 /**
  * 技能目录给模型看的写法：工作区技能写相对工作区根目录的路径（命令在根目录运行），其余按命令环境换算。
  * @param {object} entry 技能条目
@@ -270,7 +273,7 @@ export function commandPath(directory, root = "") {
  * @returns {string | undefined} 技能目录，内置技能没有
  */
 function location(entry, workspace) {
-	if (entry.place === "builtin") return undefined;
+	if (packaged(entry)) return undefined;
 	if (entry.place === "project") return `.claude/skills/${entry.key}`;
 	return commandPath(entry.directory, workspace?.root);
 }
@@ -287,7 +290,7 @@ function publicSkill(entry) {
 		...(entry.shadowedBy && { shadowedBy: entry.shadowedBy }),
 		...(entry.origin && { origin: { source: entry.origin.source } }),
 		// 插件提供的技能带上插件 id 与名称（不用 origin：origin 表示从 Claude Code 同步、可重新同步）。
-		...(entry.plugin && { plugin: { id: entry.plugin.id, name: entry.plugin.name } }),
+		...(entry.plugin && { plugin: entry.plugin }),
 		...(entry.error && { error: entry.error }),
 	};
 }
@@ -531,7 +534,7 @@ export function createSkills({ directory, builtin = defaultBuiltin, log = () => 
 				const key = `${source.id}/${item.name}`;
 				const folder = join(source.path, item.name);
 				const base = { place: "plugin", key, id: item.name, name: item.name, description: "", directory: folder };
-				const plugin = { id: source.id, name: source.name };
+				const plugin = { id: source.id, name: source.name, ...(source.official && { official: true }) };
 				try {
 					const text = await readFile(join(folder, skillFile), "utf8");
 					const token = createHash("sha256").update(`plugin:${key}:${text}`).digest("hex").slice(0, 32);
@@ -624,7 +627,7 @@ export function createSkills({ directory, builtin = defaultBuiltin, log = () => 
 			...publicSkill(entry),
 			body: entry.body ?? "",
 			files: entry.directory && !entry.error ? await listFiles(entry.directory) : [],
-			location: entry.place === "builtin" ? "随应用提供" : entry.directory,
+			location: packaged(entry) ? "随应用提供" : entry.directory,
 		};
 	}
 
@@ -834,7 +837,7 @@ export function createSkills({ directory, builtin = defaultBuiltin, log = () => 
 		 */
 		async folder(workspace, ref) {
 			const entry = await find(workspace, ref);
-			if (entry.place === "builtin") throw new Error("内置技能没有本机文件夹。");
+			if (packaged(entry)) throw new Error("随应用提供的技能没有本机文件夹。");
 			return entry.directory;
 		},
 		/**
@@ -1006,6 +1009,11 @@ export function createSkills({ directory, builtin = defaultBuiltin, log = () => 
 			if (entry.place !== "project" && entry.place !== "stored" && entry.place !== "plugin")
 				throw new Error("只能复制工作区或插件提供的技能。");
 			if (entry.error) throw new Error(entry.error);
+			// 打包在 app.asar 里的只有一份 SKILL.md，按应用文件读取：导入用的核对（打开后比对文件身份）在包里不成立。
+			if (packaged(entry)) {
+				const markdown = await readFile(join(entry.directory, skillFile), "utf8");
+				return install("personal", { id: entry.id, name: entry.name, description: entry.description, markdown });
+			}
 			return install("personal", await readSkillSource(entry.directory));
 		},
 		resync,

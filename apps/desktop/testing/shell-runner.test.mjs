@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
-import { createShellRunner, shellLaunch } from "../workbench/shell-runner.mjs";
+import { createShellRunner, programCommand, shellLaunch } from "../workbench/shell-runner.mjs";
 
 const posix = process.platform !== "win32";
 const alive = (pid) => {
@@ -291,4 +291,18 @@ test("启动时清理上次运行留下的命令日志，新命令照常记录",
 	await assert.rejects(readdir(stale), { code: "ENOENT" });
 	const id = /编号 ([\da-f]{8})/.exec(result.text)[1];
 	assert.match(await readFile(join(root, "profile", "command-output", session, `${id}.log`), "utf8"), /新输出/);
+});
+
+test("程序的命令写法：PowerShell 用 & 调用，WSL 换成 Linux 路径，单引号不会断开", () => {
+	const windows = "C:\\Users\\O'Neil $x\\python.exe";
+	assert.equal(programCommand("D:\\资料", windows, "win32"), "& 'C:\\Users\\O''Neil $x\\python.exe'");
+	assert.equal(
+		programCommand("\\\\wsl.localhost\\ubuntu\\home", windows, "win32"),
+		"'/mnt/c/Users/O'\\''Neil $x/python.exe'",
+	);
+	assert.equal(programCommand("\\\\wsl.localhost\\ubuntu\\home", "\\\\server\\share\\python.exe", "win32"), undefined);
+	assert.equal(
+		programCommand("/Users/我", "/Users/我/Library/bin/python3", "darwin"),
+		"'/Users/我/Library/bin/python3'",
+	);
 });

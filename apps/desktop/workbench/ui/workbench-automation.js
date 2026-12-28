@@ -819,7 +819,8 @@
 				return `被同名的${item.shadowedBy === "personal" ? "个人" : "工作区"}${item.kind === "agent" ? "子代理" : "技能"}覆盖`;
 			// 内置子代理的说明是写给模型看的，界面上用另写的一句用途。
 			const purpose = item.summary ?? item.description;
-			return item.origin ? `${item.origin.source} · ${purpose}` : purpose;
+			const from = item.origin?.source ?? item.plugin?.name;
+			return from ? `${from} · ${purpose}` : purpose;
 		}
 
 		/** 名称后的小字：类别，子代理另写能不能改文件、换过的模型（放在哪里由分组说明）。@param {object} item 条目 @returns {string} 如「子代理 · 只读」 */
@@ -998,10 +999,11 @@
 				await renderExtensions();
 				feedback(extStatus, message);
 			};
-			const local = extension.place !== "builtin";
+			// 内置与官方插件的技能打包在应用里，没有能打开的文件夹。
+			const local = extension.place !== "builtin" && !extension.plugin?.official;
 			const usable = !extension.error;
 			return [
-				// 插件提供的技能只读：可以打开文件夹查看、复制为个人技能后再改。
+				// 插件提供的技能只读：可以打开文件夹查看（官方插件的除外）、复制为个人技能后再改。
 				local && extension.place !== "plugin" && usable && ["编辑", () => showSkillForm(extension)],
 				local && ["打开文件夹", () => invoke(trigger, extStatus, () => host.openSkillFolder(current?.id, extension.ref))],
 				(extension.place === "project" || extension.place === "stored" || extension.place === "plugin") &&

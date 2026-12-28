@@ -1,4 +1,8 @@
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { once } from "node:events";
 import { mkdir, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
 import { join } from "node:path";
 
 // 按真实组件的命令行约定出结果；要做什么写在「文档」内容里（JSON），免得测试依赖上百 MB 的真实引擎。
@@ -50,4 +54,40 @@ export async function writeOfficeView(folder) {
 	await mkdir(lib, { recursive: true });
 	await writeFile(join(lib, "cli.js"), cli);
 	await writeFile(join(lib, "package.json"), '{ "type": "module" }');
+}
+
+const platform = `${process.platform}-${process.arch}`;
+
+/**
+ * 打好两个假组件，经回环服务器下载。python 组件里的 python3 只回显收到的参数与脚本内容。
+ * @param {string} root 放组件与清单的目录
+ * @returns {Promise<{server: object, file: string}>} 服务器与清单文件（交给 FLOWER_COMPONENTS）
+ */
+export async function serveComponents(root) {
+	const archives = new Map();
+	const components = {};
+	for (const id of ["office-view", "python"]) {
+		const source = join(root, "源", id);
+		await mkdir(source, { recursive: true });
+		await writeFile(join(source, "run"), id);
+		if (id === "office-view") await writeOfficeView(source);
+		else {
+			await mkdir(join(source, "python", "bin"), { recursive: true });
+			const script = '#!/bin/sh\necho "假的 Python：$*"\ncat "$4"\n';
+			await writeFile(join(source, "python", "bin", "python3"), script, { mode: 0o755 });
+		}
+		const bytes = execFileSync("tar", ["-czf", "-", "-C", source, "."]);
+		const name = `${id}-1.0.0.tar.gz`;
+		archives.set(`/${name}`, bytes);
+		const sha256 = createHash("sha256").update(bytes).digest("hex");
+		const file = { name, size: bytes.length, sha256, disk: 100, check: { run: id.length } };
+		components[id] = { version: "1.0.0", files: { [platform]: file } };
+	}
+	const server = createServer((request, response) => {
+		response.writeHead(200).end(archives.get(request.url));
+	}).listen(0, "127.0.0.1");
+	await once(server, "listening");
+	const file = join(root, "components.json");
+	await writeFile(file, JSON.stringify({ baseUrl: `http://127.0.0.1:${server.address().port}/`, components }));
+	return { server, file };
 }

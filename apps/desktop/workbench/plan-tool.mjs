@@ -7,7 +7,14 @@ export const planToolName = "submit_plan";
 /** 批准消息在对话里显示的原话。 */
 export const approvedInput = "已批准计划，开始执行";
 /** 计划请求里不提供给模型的工具：写入、命令与报告产物。 */
-export const planHiddenTools = Object.freeze(["edit_file", "write_file", "write_report", "run_command", "command_job"]);
+export const planHiddenTools = Object.freeze([
+	"edit_file",
+	"write_file",
+	"write_report",
+	"run_command",
+	"command_job",
+	"prepare_python",
+]);
 /** 计划请求追加在系统提示末尾的说明。 */
 export const planPrompt =
 	"当前是计划模式：先只读调研，不修改文件、不运行命令。弄清任务后用 submit_plan 提交一份 Markdown 计划，写明目标、步骤、涉及的文件、风险与待确认点；提交后本轮结束，等用户审阅。用户只是提问、不需要改动时直接回答，不提交计划。可派调研或核对子代理，不能派执行子代理。";

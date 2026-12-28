@@ -15,13 +15,13 @@ fileTools({ …, view?: { prepare(toolCallId, signal), render({ name, title, byt
 // worker → Main：web 帧 op "document-prepare" { toolCallId }；op "document-view" { input, bytes: Uint8Array }
 createDocumentViewer({ directory, jpeg, environment, log?, execPath?, timeout? })
   → { render({ engine: () => 目录, name, title, bytes, pages?, sheet?, range? }, signal) → { text, images: [{ label, data: base64 JPEG }] }, close() → Promise | undefined }
-// init 帧 documentView: boolean：这台电脑有没有组件
+// 插件目录帧的 documents: boolean：这台电脑有组件，且用户没有亲手停用（见 office-python.md）
 ```
 
 ### 3. Contracts
 
 - **属于读取**：路径解析、工作区外的批准、凭据位置与 `file.read` 审计和 `read_text_file` 走同一个 `locate`；只读档、计划消息、侧边追问与子代理都能用。实测转图片时不会去取文档里的外链图片，升级组件后要重测，否则不能再算读取。
-- **只给能看图的模型**，且这台电脑有组件（企业停用时没有）。
+- **只给能看图的模型**，且这台电脑有组件（企业停用时没有）、用户没有亲手停用插件。
 - **worker 读文件，Main 只收字节**：Main 不按 worker 给的路径读用户文件，读到的就是批准的那份。
 - **先认文件再问**：文件不存在、格式不对时不弹提问、不下载。
 - **没启用时问一次**：由 Main 发提问卡，写明还要下载多少；用户没同意，这个会话在本次运行期间不再问。看不到提问卡的地方（侧边追问、子代理、群聊、伙伴往来、自动化、没有窗口）不问，直接说明没有启用。

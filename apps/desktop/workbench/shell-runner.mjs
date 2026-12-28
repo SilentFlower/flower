@@ -75,6 +75,22 @@ export function commandPath(root, folder, platform = process.platform) {
 }
 
 /**
+ * 运行本机某个程序的命令写法，后面直接接参数：PowerShell 要用 & 调用带引号的路径；WSL 工作区里写它在 Linux 下的路径。
+ * 路径一律用单引号，里面的 $ 等字符不会被展开。
+ * @param {string} root 工作区根目录
+ * @param {string} program 程序的本机绝对路径
+ * @param {string} [platform] 平台
+ * @returns {string | undefined} 命令开头，命令环境里访问不到这个程序时为空
+ */
+export function programCommand(root, program, platform = process.platform) {
+	const path = commandPath(root, program, platform);
+	if (!path) return undefined;
+	return platform === "win32" && !wslRoot.test(root)
+		? `& '${path.replaceAll("'", "''")}'`
+		: `'${path.replaceAll("'", "'\\''")}'`;
+}
+
+/**
  * 命令环境里的工作区范围，供只读命令判定核对路径：Windows 本机工作区按 PowerShell 语法，其余按 posix shell；
  * 起始目录与工作区、附加目录都换成命令里的写法（WSL 用 Linux 路径），命令环境里访问不到的附加目录不计入。
  * @param {string} root 工作区根目录

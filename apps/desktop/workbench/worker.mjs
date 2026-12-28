@@ -186,8 +186,6 @@ async function auditWrite(session, path, operation, bytes, signal) {
 let memoryView = { enabled: false };
 // 自动压缩设置；Main 未下发时为 undefined，沿用运行时原有的触发线。
 let compactionPolicy;
-// 这台电脑能不能看文档画面（官方插件「Office 文档」有没有对应的组件），能时给看图的模型提供 view_document。
-let documentView = false;
 
 /**
  * 把 Main 下发的压缩设置换算为运行时策略：阈值为 50～90 的百分比整数，换成比例。
@@ -892,6 +890,23 @@ function commandTools(session, workspace, link, readOnly, planned) {
 				return { content: [{ type: "text", text: result.text }], details: {}, ...(result.isError && { isError: true }) };
 			},
 		},
+		...(pluginSources.documents
+			? [
+					{
+						name: "prepare_python",
+						label: "准备 Python",
+						executionMode: "sequential",
+						description:
+							"取得随「Office 文档」插件提供的 Python 的运行写法，用来写脚本制作或修改 PPT、Word、Excel（带 python-pptx、python-docx、openpyxl、XlsxWriter、Pillow、lxml）。不要另找系统里的 Python 或安装包。做 PPT 前先读 office-pptx 技能。",
+						parameters: { type: "object", properties: {}, additionalProperties: false },
+						async execute(toolCallId, _args, signal) {
+							if (await planned()) throw new Error("计划模式下不能制作文档。");
+							const result = await call("web", { op: "document-python", toolCallId }, signal);
+							return { content: [{ type: "text", text: result }], details: {} };
+						},
+					},
+				]
+			: []),
 		job,
 	];
 }
@@ -1321,15 +1336,16 @@ function rememberAttachments(session, refs) {
 }
 
 /**
- * 整理 Main 交来的插件目录：只收 { id, name, path } 都是文字的项。
- * @param {unknown} value 帧里的 pluginSources @returns {{skills: object[], agents: object[]}} 目录
+ * 整理 Main 交来的插件目录：只收 { id, name, path } 都是文字的项。documents 表示官方插件「Office 文档」可用或可以去启用，
+ * 这时才给 view_document（只给看图的模型）与 prepare_python。
+ * @param {unknown} value 帧里的 pluginSources @returns {{skills: object[], agents: object[], documents: boolean}} 目录
  */
 function sourcesFrom(value) {
 	const list = (items) =>
 		(Array.isArray(items) ? items : [])
 			.filter((item) => ["id", "name", "path"].every((key) => typeof item?.[key] === "string"))
-			.map(({ id, name, path }) => ({ id, name, path }));
-	return { skills: list(value?.skills), agents: list(value?.agents) };
+			.map(({ id, name, path, official }) => ({ id, name, path, ...(official === true && { official }) }));
+	return { skills: list(value?.skills), agents: list(value?.agents), documents: value?.documents === true };
 }
 
 function init(frame) {
@@ -1342,7 +1358,6 @@ function init(frame) {
 	audit = auditFrom(frame.audit);
 	memoryView = memoryFrom(frame.memory);
 	compactionPolicy = compactionFrom(frame.compaction);
-	documentView = frame.documentView === true;
 	sessionsDirectory = frame.directory;
 	if (typeof frame.assistant === "string" && frame.assistant.trim())
 		basePrompt = basePromptOf(frame.assistant.trim().slice(0, 40));
@@ -1526,7 +1541,7 @@ function init(frame) {
 						approve,
 						resolveInput,
 						view:
-							documentView && (choice?.model ?? model).input?.includes("image")
+							pluginSources.documents && (choice?.model ?? model).input?.includes("image")
 								? documentViewer(scope.sessionId, workspace.id, scope.parent)
 								: undefined,
 						onRead: (path, bytes) => auditRead(scope.sessionId, path, "agent", bytes),

@@ -101,6 +101,27 @@ test("文件夹技能装为个人技能：跳过缓存与链接，各工作区�
 	assert.ok(!(await skills.list(workspace)).some(({ id }) => id === "dws"));
 });
 
+test("官方插件的技能标明来自哪个插件，没有能打开的文件夹，可以复制为个人技能；同名时用用户自己的", async (t) => {
+	const root = await mkdtemp(join(tmpdir(), "flower-official-skill-"));
+	t.after(() => rm(root, { recursive: true, force: true }));
+	const path = fileURLToPath(new URL("../workbench/official-skills/flower-office/", import.meta.url));
+	let sources = [{ id: "flower-office", name: "Office 文档", path, official: true }];
+	const skills = createSkills({ directory: root, plugins: () => sources });
+	const find = async () => (await skills.list()).find(({ id }) => id === "office-pptx");
+	const listed = await find();
+	assert.deepEqual([listed.place, listed.plugin.name, listed.enabled], ["plugin", "Office 文档", true]);
+	assert.equal((await skills.detail(undefined, listed.ref)).location, "随应用提供");
+	await assert.rejects(skills.folder(undefined, listed.ref), /没有本机文件夹/);
+	const copied = await skills.copyToPersonal(undefined, listed.ref);
+	assert.equal(copied.skill?.name ?? copied.name, "office-pptx");
+	assert.deepEqual(
+		(await skills.available()).filter(({ id }) => id === "office-pptx").map(({ place }) => place),
+		["personal"],
+	);
+	sources = [];
+	assert.equal((await find()).place, "personal", "插件停用后只剩复制出来的");
+});
+
 test("单个 Markdown 导入、超限与无效技能", async (t) => {
 	const { temporary, profile } = await setup(t);
 	const single = join(temporary, "周报.md");

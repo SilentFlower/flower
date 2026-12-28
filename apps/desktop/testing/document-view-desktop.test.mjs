@@ -1,42 +1,11 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { createHash } from "node:crypto";
-import { once } from "node:events";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
-import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { launchDesktop } from "./desktop-harness.mjs";
 import { startMockModel } from "./mock-model.mjs";
-import { writeOfficeView } from "./office-view-fixture.mjs";
-
-const platform = `${process.platform}-${process.arch}`;
-
-/** 打好两个假组件，经回环服务器下载。@param {string} root 目录 @returns {Promise<{server: object, file: string}>} 服务器与清单文件 */
-async function serveComponents(root) {
-	const archives = new Map();
-	const components = {};
-	for (const id of ["office-view", "python"]) {
-		const source = join(root, "源", id);
-		await mkdir(source, { recursive: true });
-		await writeFile(join(source, "run"), id);
-		if (id === "office-view") await writeOfficeView(source);
-		const bytes = execFileSync("tar", ["-czf", "-", "-C", source, "."]);
-		const name = `${id}-1.0.0.tar.gz`;
-		archives.set(`/${name}`, bytes);
-		const sha256 = createHash("sha256").update(bytes).digest("hex");
-		const file = { name, size: bytes.length, sha256, disk: 100, check: { run: id.length } };
-		components[id] = { version: "1.0.0", files: { [platform]: file } };
-	}
-	const server = createServer((request, response) => {
-		response.writeHead(200).end(archives.get(request.url));
-	}).listen(0, "127.0.0.1");
-	await once(server, "listening");
-	const file = join(root, "components.json");
-	await writeFile(file, JSON.stringify({ baseUrl: `http://127.0.0.1:${server.address().port}/`, components }));
-	return { server, file };
-}
+import { serveComponents } from "./office-view-fixture.mjs";
 
 test("AI 看文档画面：没启用时问一次，同意后下载并交出图片；只读与计划能用，不能看图的模型没有", {
 	timeout: 60_000,
@@ -103,8 +72,8 @@ test("AI 看文档画面：没启用时问一次，同意后下载并交出图�
 	const declined = await run(session, "看看 宣传.pptx", [[1]]);
 	assert.match(declined.asked.question, /「Office 文档」，需要先下载约 1 MB，只下载一次。要启用吗？/);
 	assert.deepEqual(declined.asked.options, ["启用并下载", "这次不用"]);
-	assert.match(declined.text, /没有启用，看不了画面.*设置 → 插件/);
-	assert.match((await run(session, "再看看 宣传.pptx")).text, /没有启用，看不了画面/);
+	assert.match(declined.text, /没有启用，用户可以在「设置 → 插件」里启用它。现在看不了画面/);
+	assert.match((await run(session, "再看看 宣传.pptx")).text, /现在看不了画面/);
 	assert.equal((await office()).enabled, false);
 
 	// 另一个对话里同意：下载完直接给出图片。

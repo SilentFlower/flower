@@ -150,7 +150,7 @@ import { copySessionPrefix, planSessionRevision, revisionPaths } from "./session
 import { interruptedTurns, searchableTurns, searchSnippets } from "./session-search.mjs";
 import { reconcileTimes, requestSpan } from "./session-times.mjs";
 import { conversationContext, firstMessageContext, generateTitle, placeholderTitle } from "./session-title.mjs";
-import { commandScope, commandTimeouts, createShellRunner } from "./shell-runner.mjs";
+import { commandScope, commandTimeouts, createShellRunner, programCommand } from "./shell-runner.mjs";
 import { claudeSkillSources, sourceKey, sourceLabel, syncPreview } from "./skill-sources.mjs";
 import { createSkills, readSkillSource } from "./skills.mjs";
 import { readJson, writeJson } from "./storage.mjs";
@@ -786,15 +786,27 @@ export function launchWorkbench() {
 
 	/**
 	 * 插件提供的技能与子代理目录，Main 与 worker 的技能、子代理各按这一层合并。
-	 * @returns {{skills: {id: string, name: string, path: string}[], agents: {id: string, name: string, path: string}[]}} 目录
+	 * 官方插件「Office 文档」没启用过也算在内：AI 要先看到它的技能与工具，才知道可以请用户启用；用户亲手停用后才撤下。
+	 * @returns {{skills: {id: string, name: string, path: string, official?: true}[], agents: {id: string, name: string, path: string}[], documents: boolean}}
+	 *   目录；documents 为能不能用「Office 文档」，official 标出打包在应用里的技能
 	 */
 	function pluginSourceLists() {
-		const lists = { skills: [], agents: [] };
+		const documents =
+			Object.hasOwn(official.state(), "flower-office") && workbench.officialPlugins["flower-office"] !== false;
+		const lists = { skills: [], agents: [], documents };
 		for (const plugin of livePlugins())
 			for (const kind of ["skills", "agents"]) {
 				const folder = plugin.manifest.contributes?.[kind];
 				if (folder) lists[kind].push({ id: plugin.id, name: plugin.name, path: join(plugin.path, ...folder.split("/")) });
 			}
+		// 排在用户的插件后面：同名时用用户的。
+		if (documents)
+			lists.skills.push({
+				id: "flower-office",
+				name: "Office 文档",
+				path: fileURLToPath(new URL("./official-skills/flower-office/", import.meta.url)),
+				official: true,
+			});
 		return lists;
 	}
 
@@ -3035,16 +3047,17 @@ export function launchWorkbench() {
 		}
 		if (frame.op === "browser") return browserCall(frame, signal);
 		if (frame.op === "computer") return computerCall(frame, signal);
-		if (frame.op === "document-prepare") return prepareOffice(frame, signal);
+		if (frame.op === "document-prepare") return prepareOffice(frame, officeUses.view, signal);
 		if (frame.op === "document-view") {
 			const engine = () => {
 				const folder = official.paths("flower-office")?.["office-view"];
-				if (!folder) throw new Error(officeMissing);
+				if (!folder) throw new Error(officeUses.view.missing);
 				return folder;
 			};
 			if (!(frame.bytes instanceof Uint8Array) || typeof frame.input?.name !== "string") throw new Error("无效的文档。");
 			return documentViewer.render({ ...frame.input, engine, bytes: frame.bytes }, signal);
 		}
+		if (frame.op === "document-python") return preparePython(frame, signal);
 		if (frame.op === "search") {
 			const started = Date.now();
 			// 带 model 的是对话模型自己的自带搜索，否则按设置里的搜索服务（可能是指定模型代搜）。
@@ -3534,28 +3547,41 @@ export function launchWorkbench() {
 		);
 	}
 
-	const officeMissing =
-		"「Office 文档」插件没有启用，看不了画面。用户可以在「设置 → 插件」里启用它；只读文字用 read_text_file，不需要这个插件。";
+	const officeHint = "「Office 文档」插件没有启用，用户可以在「设置 → 插件」里启用它。";
+	/** 用到「Office 文档」插件的事：purpose 写在提问里，missing 是没启用时交给模型的说明。 */
+	const officeUses = {
+		view: {
+			purpose: "看文档的画面",
+			missing: `${officeHint}现在看不了画面；只读文字用 read_text_file，不需要这个插件。`,
+		},
+		python: {
+			purpose: "制作和修改文档",
+			missing: `${officeHint}现在做不了文档，不要改用系统里的 Python 或安装别的包，向用户说明。`,
+		},
+	};
 
 	/**
 	 * 备好「Office 文档」插件：没启用时在当前对话里问一次用户，正在下载时等它下完，进度写到正在进行的步骤上。
 	 * 看不到提问卡的地方（侧边追问、子代理、群聊、伙伴往来、自动化、没有窗口）不问，直接说明没有启用。
 	 * @param {object} frame worker 帧：session、requestId、runId、toolCallId
+	 * @param {{purpose: string, missing: string}} use 用来做什么（officeUses 的一项）
 	 * @param {AbortSignal} signal 取消信号；取消只停止等待，已同意的下载继续
 	 * @returns {Promise<true>} 组件已可用，否则抛错说明
 	 */
-	async function prepareOffice(frame, signal) {
+	async function prepareOffice(frame, { purpose, missing }, signal) {
 		const id = "flower-office";
 		const { session, requestId, runId, toolCallId } = frame;
 		const current = () => official.state()[id];
-		if (!current()) throw new Error("这台电脑用不了「Office 文档」插件，看不了画面。");
+		if (!current()) throw new Error("这台电脑用不了「Office 文档」插件。");
 		if (!current().enabled) {
 			const owner = !frame.subagent && workbench.sessions.find((entry) => entry.id === session);
-			if (!owner || owner.automation || officeDeclined.has(session) || !window || window.isDestroyed())
-				throw new Error(officeMissing);
+			// 用户亲手停用的不再问；这一轮里停用时工具还在，也走到这里。
+			const stopped = workbench.officialPlugins[id] === false;
+			if (stopped || !owner || owner.automation || officeDeclined.has(session) || !window || window.isDestroyed())
+				throw new Error(missing);
 			const { size, received } = current();
 			const rest = Math.ceil((size - received) / 1024 / 1024);
-			const question = `看文档的画面要用官方插件「Office 文档」${rest ? `，需要先下载约 ${rest} MB，只下载一次` : ""}。要启用吗？`;
+			const question = `${purpose}要用官方插件「Office 文档」${rest ? `，需要先下载约 ${rest} MB，只下载一次` : ""}。要启用吗？`;
 			const answer = await questions.request(
 				{
 					id: randomUUID(),
@@ -3569,7 +3595,7 @@ export function launchWorkbench() {
 			signal.throwIfAborted();
 			if (answer?.[0]?.[0] !== 0) {
 				if (answer !== undefined) officeDeclined.add(session);
-				throw new Error(officeMissing);
+				throw new Error(missing);
 			}
 			await setOfficialPlugin(id, true);
 		}
@@ -3579,7 +3605,7 @@ export function launchWorkbench() {
 		for (;;) {
 			const { enabled, status, size, received, error } = current();
 			if (status === "ready" && enabled) return true;
-			if (!enabled) throw new Error(officeMissing);
+			if (!enabled) throw new Error(missing);
 			if (status === "failed")
 				throw new Error(`「Office 文档」插件没有下载成功：${error}用户可以在「设置 → 插件」里重新下载。`);
 			if (typeof toolCallId === "string")
@@ -3597,13 +3623,40 @@ export function launchWorkbench() {
 	}
 
 	/**
+	 * 备好制作文档用的 Python，告诉模型怎么运行。这里只给写法，运行仍是 run_command，照常审批。
+	 * @param {object} frame worker 帧 @param {AbortSignal} signal 取消信号
+	 * @returns {Promise<string>} 给模型的说明
+	 */
+	async function preparePython(frame, signal) {
+		const owner = findOwner(frame.subagent ? frame.subagent.parent : frame.session);
+		if ((owner.writeMode ?? "auto") === "read") throw new Error("当前会话为只读，不能制作文档。");
+		await prepareOffice(frame, officeUses.python, signal);
+		const folder = official.paths("flower-office")?.python;
+		if (!folder) throw new Error(officeUses.python.missing);
+		const { root } = owner.workspace;
+		const windows = process.platform === "win32";
+		const program = programCommand(root, join(folder, "python", ...(windows ? ["python.exe"] : ["bin", "python3"])));
+		if (!program) throw new Error("这个工作区的命令环境访问不到组件里的 Python，做不了文档。");
+		// WSL 工作区用的也是 Windows 版 Python：工作目录会换算过去，脚本里写死的 Linux 绝对路径不会。
+		const wsl = windows && !program.startsWith("&");
+		return [
+			"把脚本写进工作区，用 run_command 在工作区根目录运行（-I 与 -X utf8 要保留）：",
+			`${program} -I -X utf8 脚本.py`,
+			wsl
+				? "这是 Windows 版 Python：脚本里只用相对工作区的路径；工作区外的文件（如对话附件）先用 cp 复制进工作区。"
+				: "脚本里的路径相对工作区，也可以用绝对路径（如对话附件给出的路径，只读，结果另存到工作区）。",
+			...(wsl ? ["报「Exec format error」时，是这个发行版关掉了 Windows 互操作，请向用户说明，不要另装 Python。"] : []),
+		].join("\n");
+	}
+
+	/**
 	 * 启用或停用官方插件：先存好再动下载，启用即开始，停用即停下，已收到的部分留着。
 	 * @param {string} id 插件 id
 	 * @param {boolean} enabled 是否启用
 	 * @returns {Promise<void>} 已保存
 	 */
-	function setOfficialPlugin(id, enabled) {
-		return serializeTaskChange(async () => {
+	async function setOfficialPlugin(id, enabled) {
+		await serializeTaskChange(async () => {
 			requireWritableWorkbench();
 			if (typeof enabled !== "boolean") throw new Error("无效的插件设置。");
 			if (!Object.hasOwn(official.state(), id)) throw new Error("这台电脑或企业策略不支持这个插件。");
@@ -3612,6 +3665,8 @@ export function launchWorkbench() {
 			await persistChange(previous);
 			official.sync();
 		});
+		// 插件带的技能与工具随启停增减，下一轮生效。
+		await refreshPlugins();
 	}
 
 	/**
@@ -4318,7 +4373,6 @@ export function launchWorkbench() {
 			memory: memory.view(),
 			compaction: workbench.compaction,
 			wsl: wslHelper,
-			documentView: Object.hasOwn(official.state(), "flower-office"),
 			audit: auditFlags(),
 			// worker 写文件前的企业裁决与快照预留：放行时以这次调用的编号作票据，写完再提交或放弃。
 			async auditWrite(frame, signal) {
