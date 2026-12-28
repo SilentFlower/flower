@@ -53,8 +53,10 @@
 			// 范围只在新建时选择；没有工作区时只能存为个人技能。
 			by("skill-scope-row").hidden = Boolean(skill);
 			const workspace = form.querySelector('input[name="skill-scope"][value="workspace"]');
-			workspace.disabled = !selected();
-			workspace.closest("label").title = selected() ? "" : "先选择工作区";
+			// 直接对话没有可以装东西的工作区。
+			const usable = Boolean(selected()) && !selected().direct;
+			workspace.disabled = !usable;
+			workspace.closest("label").title = usable ? "" : "先选择工作区";
 			syncScope();
 			feedback(status, "");
 			form.hidden = false;

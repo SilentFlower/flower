@@ -47,10 +47,10 @@ cmd.exe /c "python D:\…\flower-ui-private-desktop.py D:\…\run.log cmd /c D:\
 - [Windows 专项验收：伙伴 / 群聊 / 审批 / 自动审核 / 分工](./windows-verification-partners.md)
 - [Windows 验收排查与已知漂移矩阵](./windows-verification-pitfalls.md)
 
-- 首页选工作区的两个入口都会因装了 WSL 先弹菜单，脚本统一用 `testing/workspace-chip.mjs`：
-  - 点 `#workspace` 用 `chooseFolder(page)`：弹出菜单就点「选择其他文件夹…」（有没有工作区都一样）。
-  - 点发送用 `clickSend(page)`：只在菜单里只有「选择其他文件夹…」与 WSL 项（没有工作区）时接着点「选择其他文件夹…」；列出已有工作区的菜单留给脚本自己断言（如 `verify-sidebar-home-windows.mjs` 的「选好工作区后接着发送这条消息」）。
-  - 0.1.13 初版只改了点 `#workspace` 的脚本，`verify-right-panel-windows.mjs` 等没有工作区就点发送的脚本卡在菜单上，「等待超时：首条会话」。
+- 新装的应用停在「直接对话」，直接点发送会把文件写进这台电脑真实的「文档」。脚本统一用 `testing/workspace-chip.mjs`：
+  - 点 `#workspace` 用 `chooseFolder(page)`：在菜单里点「选择其他文件夹…」。
+  - 点发送用 `clickSend(page)`：停在直接对话时先选好文件夹再发。
+  - 验收直接对话本身时在主进程 `app.setPath("documents", <证据目录>)`（`verify-direct-chat-windows.mjs`）。
 - 覆盖技能慢读取的界面行为（占位行、读取中按 Esc、读完补入）时，在主进程给 `flower:composer-skills` 的处理器加固定延迟（`verify-slash-instant-windows.mjs` 为 2 秒）：WSL 助手可用后，WSL 工作区读技能只要一百多毫秒，不再触发这些分支。
 - 需要真实外部服务凭据的验收（如钉钉群机器人，`verify-dingtalk-notify-windows.mjs`）：
   - 凭据由用户提供，放在仓库外的 JSON 文件（`D:\FlowerSidebar-QA\dingtalk-robot.json`，`{ url, secret }`），作为脚本参数传入，不写进任务文件、规范和提交。

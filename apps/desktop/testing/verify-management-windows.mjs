@@ -179,7 +179,7 @@ try {
 	app = undefined;
 	await boot();
 	const state = await page.evaluate(() => window.flower.state());
-	assert.equal(state.workspaces.length, 1);
+	assert.equal(state.workspaces.filter(({ direct }) => !direct).length, 1);
 	assert.equal(state.sessions.length, 1);
 	assert.equal(state.sessions[0].id, state.selected);
 	await assert.rejects(stat(assets), { code: "ENOENT" });

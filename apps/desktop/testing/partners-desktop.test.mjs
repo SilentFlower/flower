@@ -144,11 +144,16 @@ test("伙伴：从模板建伙伴，开对话带权限档与身份，走伙伴�
 		[["小审", 0, 0]],
 	);
 
-	// 二、还没有任何会话：「对话」要先选工作区，选好直接开这位伙伴的草稿，权限档为伙伴的「只读」。
-	assert.deepEqual(await api.openPartnerChat(partner.id), { needWorkspace: true });
+	// 二、还没有任何会话：「对话」直接开这位伙伴的直接对话，不要求先选工作区；再选工作区也还是这位伙伴，权限档为伙伴的「只读」。
+	const direct = await api.openPartnerChat(partner.id);
+	let state = await api.state();
+	assert.deepEqual(
+		[state.selected, state.draft.direct, state.draft.partner.name, state.writeMode],
+		[direct.session, true, "小审", "read"],
+	);
 	desktop.choose(workspace);
 	const session = await api.chooseWorkspace({ partner: partner.id });
-	let state = await api.state();
+	state = await api.state();
 	assert.deepEqual([state.selected, state.writeMode, state.draft.partner.name], [session, "read", "小审"]);
 	// 侧栏分组的数据：摘要、简介与内置头像。
 	assert.deepEqual(

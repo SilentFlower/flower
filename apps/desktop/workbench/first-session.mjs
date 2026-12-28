@@ -24,12 +24,19 @@ async function directoryInfo(path) {
 /** 登记临时附件归属或首发意图，供两次原子写入之间的恢复使用。
  * @param {string} directory 本机会话目录
  * @param {object} owner 草稿的本机归属
- * @returns {Promise<void>} 只落盘目录、权限与所属伙伴
+ * @returns {Promise<void>} 只落盘目录、权限、所属伙伴与直接对话的附加目录
  */
-export async function saveFirstIntent(directory, { id, workspace, writeMode, partner }) {
+export async function saveFirstIntent(directory, { id, workspace, writeMode, partner, folders }) {
 	await directoryInfo(directory);
 	await directoryInfo(intentDirectory(directory));
-	await writeJson(markerPath(directory, id), { id, workspace, writeMode, ...(partner && { partner }) });
+	await writeJson(markerPath(directory, id), {
+		id,
+		workspace,
+		writeMode,
+		...(partner && { partner }),
+		// 直接对话的附加目录记在会话上，恢复时要一起带回来。
+		...(folders && { folders }),
+	});
 }
 
 /** 从实际落盘快照核对首条请求是否已被运行时接受。

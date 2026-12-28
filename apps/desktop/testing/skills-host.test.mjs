@@ -81,7 +81,7 @@ test("技能经真实 Main 与工作进程：旧技能迁移后计划照常运�
 	t.after(async () => {
 		await desktop.close();
 		await fixture.close();
-		await rm(root, { recursive: true, force: true });
+		await rm(root, { recursive: true, force: true, maxRetries: 3 });
 	});
 	const { api } = desktop;
 	await desktop.state((state) => state.ready);

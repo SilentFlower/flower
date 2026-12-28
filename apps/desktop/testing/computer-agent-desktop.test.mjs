@@ -208,7 +208,7 @@ test("操作电脑：默认关闭；打开后读取与普通点击不问，发�
 	);
 
 	// 拒绝规则：列表里没有标题，也不能读。
-	const { workspaceId } = (await api.state()).workspaces[0];
+	const { workspaceId } = (await api.state()).workspaces.find(({ direct }) => !direct);
 	await api.addPermissionRule(workspaceId, {
 		category: "computer",
 		match: { app: "DingTalk.exe" },

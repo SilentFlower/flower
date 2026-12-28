@@ -171,17 +171,19 @@ function openSidebarMenu(type, key, trigger) {
 	const options = [
 		...(space ? [["create", "plus", "新建会话"]] : []),
 		["pin", "pin", item.pinned ? "取消置顶" : "置顶"],
-		["rename", "pencil", "重命名"],
-		...(space ? [["add-folder", "folder", "添加目录…"]] : []),
+		...(space && item.direct ? [] : [["rename", "pencil", "重命名"]]),
+		...(space && !item.direct ? [["add-folder", "folder", "添加目录…"]] : []),
 		...(space
 			? []
 			: [
 					["ai-rename", "sparkle", "用 AI 重命名"],
 					["mute", "mute", item.muted ? "取消免打扰" : "免打扰"],
 					["archive", "archive", item.archived ? "取消归档" : "归档"],
+					...(item.direct ? [["open-folder", "folder", "打开文件夹"]] : []),
 					...(diagnostics.available() ? [["diagnostics", "report", "导出诊断包…"]] : []),
 				]),
-		["delete", "trash", space ? "移除工作区" : "删除会话"],
+		// 「对话」一组固定存在，不能移除。
+		...(space && item.direct ? [] : [["delete", "trash", space ? "移除工作区" : "删除会话"]]),
 	];
 	sidebarOptions.replaceChildren(
 		...options.map(([operation, glyph, title]) => {
@@ -205,6 +207,7 @@ function openSidebarMenu(type, key, trigger) {
 						})();
 					if (operation === "ai-rename") return renameWithAI(key);
 					if (operation === "diagnostics") return diagnostics.open(key);
+					if (operation === "open-folder") return action(() => ui.openDirectSessionFolder(key))();
 					sidebarEdit = { type, key, operation, members: members.length, trigger };
 					const rename = operation === "rename";
 					by("sidebar-dialog-title").textContent = rename ? `重命名${noun}` : title;
@@ -213,6 +216,8 @@ function openSidebarMenu(type, key, trigger) {
 						: space
 							? `从 ${window.flowerBrand.product} 移除「${label}」及其 ${members.length} 条会话${archived ? `（含 ${archived} 条已归档）` : ""}${groupCount ? `、${groupCount} 个群聊` : ""}。磁盘上的工作区文件会保留。`
 							: `将删除「${label}」的聊天记录和附件副本，删除后无法恢复。`;
+					by("sidebar-files").hidden = true;
+					if (operation === "delete" && item.direct) void describeFiles(sidebarEdit);
 					const field = by("sidebar-name");
 					field.hidden = field.disabled = !rename;
 					field.value = label;
@@ -393,6 +398,18 @@ const updateGoal = window.flowerGoals.bar(by("goal-bar"), {
 	confirm: confirmAction,
 	markdown: (target) => window.flowerMarkdown.view(target, (url) => action(() => ui.openReplyLink(url))()),
 });
+/**
+ * 删除直接对话时写明它做出的文件在哪里：缺省留着，只有它自己在用这个文件夹时可以勾选一起移到回收站。
+ * @param {object} edit 打开弹窗时的操作 @returns {Promise<void>}
+ */
+async function describeFiles(edit) {
+	const found = await ui.directSessionFolder(edit.key).catch(() => undefined);
+	if (sidebarEdit !== edit || !sidebarDialog.open || !found?.exists) return;
+	by("sidebar-files").hidden = false;
+	by("sidebar-files-path").textContent = `它做出的文件会留在 ${found.path}`;
+	by("sidebar-files-trash").checked = false;
+	by("sidebar-files-trash").parentElement.hidden = !found.recyclable;
+}
 by("sidebar-cancel").onclick = () => sidebarDialog.close();
 sidebarDialog.addEventListener("close", () => {
 	const trigger = sidebarEdit?.trigger;
@@ -402,7 +419,8 @@ sidebarDialog.addEventListener("close", () => {
 by("sidebar-dialog-form").addEventListener("submit", (event) => {
 	event.preventDefault();
 	const { type, key, operation, members } = sidebarEdit;
-	const value = operation === "rename" ? by("sidebar-name").value.trim() : members;
+	const trash = type === "session" && !by("sidebar-files").hidden && by("sidebar-files-trash").checked;
+	const value = operation === "rename" ? by("sidebar-name").value.trim() : trash ? { trash } : members;
 	if (operation === "rename" && !value) return by("sidebar-name").focus();
 	sidebarDialog.close();
 	void action(() => ui.manageSidebar(type, key, operation, value))();
@@ -414,6 +432,7 @@ const workspacePanel = window.createWorkspacePanel(ui, {
 	confirm: confirmAction,
 	choose: chooseAction,
 	toast,
+	pickWorkspace: (trigger) => openWorkspaceMenu(false, trigger),
 });
 workbench.addEventListener("managementchange", ({ detail }) => {
 	workspacePanel.setSuspended(Boolean(detail));
@@ -474,6 +493,7 @@ const automationSettings = window.createAutomationSettings(ui, {
 });
 const toolSettings = window.createToolSettings(ui, { confirm: confirmAction, menus: { showMenu, menuNavigation } });
 const diagnostics = window.createDiagnostics(ui, { notify: toast });
+window.createDirectSettings(ui);
 window.createUsagePage(ui);
 window.createNotifySettings(ui, { confirm: confirmAction, showMenu, menuNavigation });
 window.createWebSettings(ui, { confirm: confirmAction });
@@ -483,13 +503,12 @@ const partnerSettings = window.createPartnerSettings(ui, {
 	showMenu,
 	menuNavigation,
 	services: () => state?.modelServices ?? [],
-	// 侧栏点伙伴打开和它最近的那条，「新对话」另开一条；没有可用的工作区时先选文件夹。
+	// 侧栏点伙伴打开和它最近的那条，「新对话」另开一条。
 	// 经 goToConversation 先确认右栏与管理页未保存的编辑，确认后才让 Main 选中会话或草稿。
 	openChat: (id, fresh) =>
 		action(() =>
 			goToConversation(async () => {
-				const opened = await ui.openPartnerChat(id, { fresh });
-				if (opened.needWorkspace) await ui.chooseWorkspace({ partner: id });
+				await ui.openPartnerChat(id, { fresh });
 			}),
 		)(),
 	run: (perform) => action(perform)(),
@@ -1327,7 +1346,7 @@ function renderSessionFilter() {
 	for (const chip of filterRow.querySelectorAll("[data-status]"))
 		chip.setAttribute("aria-pressed", String(chip.dataset.status === sessionFilter.status));
 	const space = state?.workspaces.find(({ workspaceId }) => workspaceId === sessionFilter.workspace);
-	by("session-workspace-filter-label").textContent = space ? space.workspace || space.path : "所有工作区";
+	by("session-workspace-filter-label").textContent = space ? flowerUI.workspaceName(space) : "所有工作区";
 	workspaceFilter.title = space ? space.path : "按工作区筛选";
 	workspaceFilter.toggleAttribute("data-active", Boolean(space));
 	const active = Boolean(searchInput.value.trim() || sessionFilter.status || sessionFilter.workspace);
@@ -1355,6 +1374,8 @@ function renderSessions() {
 		.filter(
 			(space) =>
 				(!sessionFilter.workspace || space.workspaceId === sessionFilter.workspace) &&
+				// 还没有直接对话时不多出一个空的「对话」组。
+				(!space.direct || matches.has(space.workspaceId)) &&
 				// 按状态筛选时只保留有匹配会话的工作区；否则工作区名或路径命中关键字也算匹配
 				(matches.has(space.workspaceId) ||
 					(!sessionFilter.status &&
@@ -1480,6 +1501,8 @@ function openFilters(open) {
  */
 function currentRoots(next = state) {
 	const owner = currentOwner(next);
+	// 直接对话的附加目录记在自己身上，不与别的对话共用。
+	if (owner?.direct) return owner.folders;
 	return next?.workspaces?.find(({ workspaceId }) => workspaceId === owner?.workspaceId)?.folders ?? [];
 }
 
@@ -1492,15 +1515,15 @@ function currentOwner(next = state) {
 	return next?.draft ?? next?.sessions?.find(({ id }) => id === session);
 }
 
-function workspaceBusy(next, space) {
-	if (!space) return false;
+function workspaceBusy(next, owner) {
+	if (!owner) return false;
 	const running = ({ busy, indicator }) => busy || indicator === "running" || indicator === "approval";
+	// 直接对话的编号都一样，只看用同一个文件夹的；群不会与它们共用文件夹。
+	const same = (item) => item?.workspaceId === owner.workspaceId && (!owner.direct || item.path === owner.path);
 	return (
-		next.sessions.some((item) => item.workspaceId === space && running(item)) ||
-		next.sideChats.some(
-			({ parent, busy }) => busy && next.sessions.find(({ id }) => id === parent)?.workspaceId === space,
-		) ||
-		(next.groups ?? []).some((item) => item.workspaceId === space && item.busy)
+		next.sessions.some((item) => same(item) && running(item)) ||
+		next.sideChats.some(({ parent, busy }) => busy && same(next.sessions.find(({ id }) => id === parent))) ||
+		(next.groups ?? []).some((item) => same(item) && item.busy)
 	);
 }
 
@@ -1683,7 +1706,8 @@ filterRow.addEventListener("click", (event) => {
 workspaceFilter.addEventListener("click", () => {
 	const options = [{ workspaceId: "", workspace: "所有工作区", path: "" }, ...(state?.workspaces ?? [])];
 	sidebarOptions.replaceChildren(
-		...options.map(({ workspaceId, workspace, path }) => {
+		...options.map((space) => {
+			const { workspaceId, path } = space;
 			const control = flowerUI.button(
 				"",
 				() => {
@@ -1697,7 +1721,7 @@ workspaceFilter.addEventListener("click", () => {
 			control.setAttribute("role", "menuitemradio");
 			control.setAttribute("aria-checked", String(workspaceId === sessionFilter.workspace));
 			if (path) control.title = path;
-			control.append(flowerUI.icon("check"), document.createTextNode(workspace || path));
+			control.append(flowerUI.icon("check"), document.createTextNode(flowerUI.workspaceName(space)));
 			return control;
 		}),
 	);
@@ -2205,7 +2229,7 @@ function update(next) {
 		for (const id of timelines.keys()) if (!live.has(id)) timelines.delete(id);
 	}
 	if (next.ready) rememberVisit();
-	// 首次就绪时读一次 WSL 发行版：没有工作区时，装了 WSL 也要先弹出工作区菜单。
+	// 首次就绪时读一次 WSL 发行版，工作区菜单第一次打开就有 WSL 项。
 	if (!wasReady && next.ready) void refreshWslDistros();
 	by("desktop-version").textContent = next.version ?? "";
 	by("sidebar-user-version").textContent = next.version ?? "";
@@ -2261,7 +2285,7 @@ function update(next) {
 	const selected = next.draft ?? next.sessions.find(({ id }) => id === session);
 	workspacePanel.setSession(selected, next.ready);
 	workspacePanel.setRoots(currentRoots(next));
-	workspacePanel.setWorkspaceBusy(workspaceBusy(next, selected?.workspaceId));
+	workspacePanel.setWorkspaceBusy(workspaceBusy(next, selected));
 	workspacePanel.refreshTasks();
 	automationSettings.sync(next);
 	toolSettings.sync(next);
@@ -2312,7 +2336,11 @@ function update(next) {
 	updateQueue(next.queue);
 	jobBar.update(next.jobs ?? []);
 	sideChat.setState(next.draft ? "" : session, next.sideChats, next.runtimeRevision);
-	by("composer-workspace").querySelector("span").textContent = selected ? "切换工作区…" : "选择工作区…";
+	by("composer-workspace").querySelector("span").textContent =
+		selected && !selected.direct ? "切换工作区…" : "选择工作区…";
+	by("composer-add-folder").querySelector("span").textContent = selected?.direct
+		? "添加文件夹到这条对话…"
+		: "添加目录到工作区…";
 	if (old !== session) {
 		const prompt = by("prompt");
 		if (old === "" || transientIds.includes(old) || next.sessions.some((item) => item.id === old))
@@ -4324,9 +4352,15 @@ function syncWorkspaceChip(next) {
 	const draft = next.draft;
 	workspaceChip.hidden = Boolean(session) && !draft;
 	workspaceChip.toggleAttribute("data-empty", !draft);
-	by("workspace-label").textContent = draft ? draft.workspace : "选择工作区";
-	workspaceChip.title = draft ? draft.path : "选择这次会话使用的文件夹";
-	workspaceChip.setAttribute("aria-label", draft ? `工作区：${draft.workspace}，点击切换` : "选择工作区");
+	const name = draft ? flowerUI.workspaceName(draft) : "选择工作区";
+	by("workspace-label").textContent = name;
+	workspaceChip.querySelector("use").setAttribute("href", draft?.direct ? "#icon-side-chat" : "#icon-folder");
+	workspaceChip.title = !draft
+		? "选择这次会话使用的文件夹"
+		: draft.direct
+			? "不用选文件夹就能聊。要处理某个文件夹里的文件，点这里选它"
+			: draft.path;
+	workspaceChip.setAttribute("aria-label", draft ? `工作区：${name}，点击切换` : name);
 }
 /**
  * 换到所选工作区的新草稿，未指定时打开文件夹对话框；输入框文字随之带过去，需要时接着发送。
@@ -4372,13 +4406,16 @@ const refreshWslDistros = () =>
 		() => false,
 	);
 /**
- * 工作区菜单项：置顶的在前，最后是「选择其他文件夹…」，装了 WSL 时再加「选择 WSL 文件夹…」。首页工作区标签与技能页共用。
+ * 工作区菜单项：直接对话在最前，置顶的其次，最后是「选择其他文件夹…」，装了 WSL 时再加「选择 WSL 文件夹…」。首页工作区标签与技能页共用。
+ * @param {object[]} listed 要列出的工作区
  * @param {string | undefined} current 当前工作区 ID，打勾
  * @param {(workspaceId: string | undefined, wsl?: string) => void} pick 选择回调，「选择其他文件夹…」传 undefined，WSL 项另传发行版
  * @returns {HTMLElement[]} 菜单项
  */
-function workspaceMenuItems(current, pick) {
-	const spaces = [...(state?.workspaces ?? [])].sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)));
+function workspaceMenuItems(listed, current, pick) {
+	// 直接对话总在第一项，置顶的其次。
+	const rank = (space) => (space.direct ? 2 : space.pinned ? 1 : 0);
+	const spaces = [...listed].sort((a, b) => rank(b) - rank(a));
 	const folder = (label, wsl) => {
 		const control = flowerUI.button("", () => pick(undefined, wsl), "workspace-menu-item");
 		control.setAttribute("role", "menuitem");
@@ -4390,17 +4427,18 @@ function workspaceMenuItems(current, pick) {
 		folder(wslDistros.length > 1 ? `选择 WSL 文件夹（${distro}）…` : "选择 WSL 文件夹…", distro),
 	);
 	return [
-		...spaces.map(({ workspaceId, workspace, path, pinned }) => {
+		...spaces.map((space) => {
+			const { workspaceId, path, pinned, direct } = space;
 			const control = flowerUI.button("", () => pick(workspaceId), "workspace-menu-item");
 			control.setAttribute("role", "menuitemradio");
 			control.setAttribute("aria-checked", String(workspaceId === current));
-			control.title = path;
+			control.title = direct ? "不选文件夹，做出的文件放在这条对话自己的文件夹里" : path;
 			// 路径过长时省略开头，保留能区分同名目录的末尾；bdi 让盘符与分隔符按原顺序显示。
 			const location = flowerUI.element("span", "workspace-menu-path");
-			location.append(flowerUI.element("bdi", "", path));
+			location.append(flowerUI.element("bdi", "", direct ? "不选文件夹" : path));
 			control.append(
-				flowerUI.icon(pinned ? "pin" : "folder"),
-				flowerUI.element("span", "workspace-menu-name", workspace || path),
+				flowerUI.icon(direct ? "side-chat" : pinned ? "pin" : "folder"),
+				flowerUI.element("span", "workspace-menu-name", flowerUI.workspaceName(space)),
 				location,
 			);
 			if (workspaceId === current) control.append(flowerUI.icon("check"));
@@ -4412,7 +4450,8 @@ function workspaceMenuItems(current, pick) {
 	];
 }
 /**
- * 打开工作区菜单；一个工作区都没有时直接打开文件夹对话框。选定后与首页标签相同：在该工作区新建草稿并选中。
+ * 打开工作区菜单。选定后与首页标签相同：在该工作区新建草稿并选中。
+ * 从 Git、技能与扩展打开时要的是真实的文件夹，不列「直接对话」；这时一个工作区都没有又没装 WSL，就直接打开文件夹对话框。
  * @param {boolean} sendAfter 选定后是否接着发送
  * @param {HTMLElement} trigger 菜单锚点，缺省为首页工作区标签
  * @returns {void}
@@ -4423,8 +4462,8 @@ function openWorkspaceMenu(sendAfter, trigger = workspaceChip) {
 		trigger.focus({ preventScroll: true });
 		void action(() => switchWorkspace(workspaceId, sendAfter, wsl))();
 	};
-	// 一个工作区都没有时直接打开对话框；装了 WSL 时仍弹菜单，让用户能从 WSL 主目录开始选。
-	if (!state?.workspaces?.length && !wslDistros.length) return pick(undefined);
+	const listed = (state?.workspaces ?? []).filter(({ direct }) => trigger === workspaceChip || !direct);
+	if (!listed.length && !wslDistros.length) return pick(undefined);
 	const owner = state.draft ?? state.sessions.find(({ id }) => id === session);
 	const notes = [
 		sendAfter && "选好工作区后接着发送这条消息",
@@ -4433,7 +4472,7 @@ function openWorkspaceMenu(sendAfter, trigger = workspaceChip) {
 	const fill = () =>
 		workspaceMenu.replaceChildren(
 			...notes.map((text) => flowerUI.element("p", "workspace-menu-note", text)),
-			...workspaceMenuItems(trigger === workspaceChip ? state.draft?.workspaceId : owner?.workspaceId, pick),
+			...workspaceMenuItems(listed, trigger === workspaceChip ? state.draft?.workspaceId : owner?.workspaceId, pick),
 		);
 	fill();
 	// 插件编排输入框时可能没放工作区按钮（ui/kernel/slots.js），菜单改为贴着输入框打开。
@@ -4469,6 +4508,11 @@ addMenu.addEventListener("click", (event) => {
 	void action(async () => {
 		if (item.id === "composer-local-extensions") return automationSettings.openExtensions(addTrigger);
 		if (item.id === "composer-workspace") return switchWorkspace(undefined, false);
+		if (item.id === "composer-add-folder") {
+			const added = await ui.addWorkspaceFolder({ session });
+			if (added) toast("已添加，下一条消息起 AI 就能读写它。");
+			return;
+		}
 		const id = session || (await ui.chooseWorkspace());
 		if (!id) return;
 		if (item.id === "file") return ui.chooseFile(id);

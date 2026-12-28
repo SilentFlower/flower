@@ -63,7 +63,7 @@ compactedBefore: boolean; compactedAfter: boolean; compactedBy?: "auto" | "manua
 ### 2. Signatures
 
 ```js
-manageSidebar("session", id, "delete")          // 渲染层先经 #sidebar-dialog 确认
+manageSidebar("session", id, "delete")          // 渲染层先经 #sidebar-dialog 确认；直接对话可带 { trash: true }，见 direct-chat.md
 manageSidebar("workspace", id, "delete", count) // count 须等于当前成员数
 ```
 

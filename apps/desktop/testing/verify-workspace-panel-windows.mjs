@@ -98,7 +98,7 @@ try {
 	}
 	await checkToggle();
 	await by("workspace-panel-toggle").click();
-	await by("panel-content").getByRole("button", { name: "选择工作区" }).click();
+	await chooseFolder(page);
 	// 本脚本覆盖「逐级浏览」：文件页默认树形，先切换；树形由 verify-right-panel-windows.mjs 覆盖。
 	await by("panel-file-view").waitFor();
 	if ((await by("panel-file-view").getAttribute("aria-label")) === "改为逐级浏览") await by("panel-file-view").click();

@@ -66,6 +66,7 @@
 	<script src="./ui/workbench-automation.js" defer></script>
 	<script src="./ui/tool-settings.js" defer></script>
 	<script src="./ui/diagnostics.js" defer></script>
+	<script src="./ui/direct-settings.js" defer></script>
 	<script src="./ui/usage-format.js" defer></script>
 	<script src="./ui/usage.js" defer></script>
 	<script src="./ui/notify-settings.js" defer></script>
@@ -107,6 +108,7 @@
 	<script src="./ui/plugins/appearance/plugin.js" defer></script>
 	<script src="./ui/plugins/skins/plugin.js" defer></script>
 	<script src="./ui/plugins/instructions/plugin.js" defer></script>
+	<script src="./ui/plugins/direct/plugin.js" defer></script>
 	<script src="./ui/plugins/memory/plugin.js" defer></script>
 	<script src="./ui/plugins/web/plugin.js" defer></script>
 	<script src="./ui/plugins/mcp/plugin.js" defer></script>
@@ -686,6 +688,22 @@
 								</div>
 								<footer class="settings-actions"><button class="button secondary" id="instructions-cancel" type="button">取消</button><button class="button primary" type="submit">保存</button></footer>
 							</form>
+						</section>
+						<section class="management-pane" id="direct-settings" hidden aria-labelledby="direct-title">
+							<header class="management-heading"><div><h2 id="direct-title" tabindex="-1">直接对话</h2><p>不选工作区也能聊、能让 AI 做文件。每条对话用自己的文件夹，写出第一个文件时才建立，互不影响。</p></div></header>
+							<div class="settings-scroll">
+								<section class="settings-group" data-part="settings-group">
+									<div class="settings-group-head"><h3>文件放在哪里</h3></div>
+									<div class="settings-rows">
+										<div class="settings-row" data-part="settings-row">
+											<div class="settings-row-label"><span class="settings-row-name" id="direct-folder-title">位置</span><span class="settings-row-hint diagnostics-path" id="direct-folder-path"></span></div>
+											<div class="settings-row-control"><button class="button secondary" id="direct-folder-open" type="button">打开</button><button class="button secondary" id="direct-folder-choose" type="button">更改…</button></div>
+										</div>
+									</div>
+									<p class="model-help" id="direct-folder-note">按日期和对话名分文件夹。改了位置只影响之后的新对话，已有的文件不动。「文档」开了网盘同步时，这些文件也会一起同步。</p>
+									<p class="feedback" id="direct-folder-status" role="status"></p>
+								</section>
+							</div>
 						</section>
 						<section class="management-pane" id="mcp-settings" hidden aria-labelledby="mcp-title">
 							<nav class="management-crumbs" id="mcp-crumbs" aria-label="位置" hidden></nav>
@@ -1513,6 +1531,10 @@ description: 汇总本周进展与下周计划。用户要写周报时使用。
 		<form id="sidebar-dialog-form">
 			<h2 id="sidebar-dialog-title"></h2>
 			<p id="sidebar-detail"></p>
+			<div class="sidebar-files" id="sidebar-files" hidden>
+				<p id="sidebar-files-path"></p>
+				<label class="tier3-check"><input id="sidebar-files-trash" type="checkbox"><span>一并移到回收站</span></label>
+			</div>
 			<input id="sidebar-name" aria-label="名称" maxlength="120" required>
 			<footer><button class="button secondary" id="sidebar-cancel" type="button">取消</button><button class="button primary" id="sidebar-apply" type="submit"></button></footer>
 		</form>
@@ -1530,6 +1552,7 @@ description: 汇总本周进展与下周计划。用户要写周报时使用。
 		<button class="button" id="paste-clipboard-image" type="button" role="menuitem"><svg class="icon" aria-hidden="true"><use href="#icon-image"/></svg>粘贴剪贴板图片</button>
 		<button class="button" id="composer-local-extensions" type="button" role="menuitem"><svg class="icon" aria-hidden="true"><use href="#icon-document"/></svg>使用技能…</button>
 		<hr>
+		<button class="button" id="composer-add-folder" type="button" role="menuitem"><svg class="icon" aria-hidden="true"><use href="#icon-folder"/></svg><span>添加文件夹到这条对话…</span></button>
 		<button class="button" id="composer-workspace" type="button" role="menuitem"><svg class="icon" aria-hidden="true"><use href="#icon-forward"/></svg><span>选择工作区…</span></button>
 	</div>
 	<section id="web-mode-picker" class="write-mode-picker web-mode-picker" popover role="dialog" aria-labelledby="web-mode-title" aria-describedby="web-mode-scope">

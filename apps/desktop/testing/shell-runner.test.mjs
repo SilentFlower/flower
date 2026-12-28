@@ -51,7 +51,9 @@ test("启动方式：PowerShell 统一 UTF-8 并按最后一条语句给退出�
 	assert.equal(windows.file, "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe");
 	assert.deepEqual(windows.args.slice(0, 4), ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command"]);
 	assert.match(windows.args[4], /^\[Console\]::OutputEncoding = \[System\.Text\.UTF8Encoding\]::new\(\$false\)$/m);
-	assert.match(windows.args[4], /\necho "你好"\nif \(\$\?\) \{ exit 0 \}/);
+	assert.match(windows.args[4], /\necho "你好"\n\$Host\.SetShouldExit\(\$\(if \(\$\?\) \{ 0 \}/);
+	// 当场 exit 会丢掉 Select-Object 这类按表格显示的输出。
+	assert.doesNotMatch(windows.args[4], /\bexit\b/);
 	assert.equal(windows.cwd, "C:\\Users\\a\\proj");
 	const wsl = shellLaunch("\\\\wsl.localhost\\Ubuntu\\home\\a\\proj", "npm test", { platform: "win32", env: {} });
 	assert.equal(wsl.file, "C:\\Windows\\System32\\wsl.exe");

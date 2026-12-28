@@ -130,7 +130,7 @@
 				? [[editing.workspaceId, editing.workspace]]
 				: [
 						...(spaces.length ? [] : [["", "请选择工作区"]]),
-						...spaces.map((item) => [item.workspaceId, item.workspace]),
+						...spaces.map((item) => [item.workspaceId, window.flowerUI.workspaceName(item)]),
 						[pickValue, "选择文件夹…"],
 					];
 			workspace.replaceChildren(

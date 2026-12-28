@@ -296,6 +296,8 @@ export function createAgents({ directory, plugins = () => [] }) {
 	const projectCache = new Map();
 
 	async function projectAgents(workspace) {
+		// 直接对话的文件夹只放这条对话的文件，没有项目配置；编号也是全部直接对话共用的，不能按它缓存或启停。
+		if (workspace.direct) return [];
 		let base;
 		try {
 			base = await workspaceDirectory(workspace, ".claude/agents");

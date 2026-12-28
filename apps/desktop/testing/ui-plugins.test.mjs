@@ -304,6 +304,7 @@ test("设置导航、整页与侧栏入口由登记生成：顺序、分组、�
 		"usage",
 		"appearance",
 		"instructions",
+		"direct",
 		"memory",
 		"web",
 		"mcp",

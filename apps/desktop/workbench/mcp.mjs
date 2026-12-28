@@ -444,6 +444,8 @@ export function createMcpManager({
 
 	/** 读取工作区根目录的 `.mcp.json`，不启动任何服务。 */
 	async function workspaceFile(workspace) {
+		// 直接对话的文件夹不是项目，AI 写在里面的 .mcp.json 不当作配置；信任按编号记，它的编号又是共用的。
+		if (workspace.direct) return { exists: false };
 		let bytes;
 		try {
 			bytes = await readFile(join(workspace.root, ".mcp.json"));

@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, rmdir, unlink } from "node:fs";
 import { basename, extname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { checkRoot } from "./workspace.mjs";
+import { ensureRoot } from "./workspace.mjs";
 
 const terminalOutputLimit = 256 * 1024;
 const windowChange = "工作区已切换，请重新打开工具。";
@@ -130,7 +130,7 @@ function terminalSize(cols, rows) {
 }
 
 async function openPty(workspace, size) {
-	const cwd = await checkRoot(workspace);
+	const cwd = await ensureRoot(workspace);
 	const env = Object.fromEntries(
 		Object.entries(process.env).filter(([key]) => !/^(?:ELECTRON_|NODE_OPTIONS$|NODE_PATH$|FLOWER_)/i.test(key)),
 	);
@@ -198,7 +198,7 @@ function layoutBounds(host, value) {
  * @param {object} options 主窗口、当前选择、工作区复核、事件通道、当前代理配置 proxy 与测试替身；
  *   store 为标签记录的读写（异步 read、同步 writeSync），known 判断会话是否仍存在；
  *   downloadFolder 给出会话的下载文件夹 { directory, label? }（label 为结果里显示的相对位置），没有时不保存下载；
- *   beforeClear 在清空分区前停下也用这个分区的其他网页（读网页的隐藏窗口）
+ *   beforeClear 在清空分区前停下也用这个分区的其他网页（读网页的隐藏窗口）；released 在终端关闭后调用，参数为它所在的工作区
  * @returns {object} 原生面板动作、标签、Agent 取用网页、代理变更、清除数据与关闭入口
  */
 export function createNativePanelHost({
@@ -213,6 +213,7 @@ export function createNativePanelHost({
 	known = () => true,
 	downloadFolder = () => undefined,
 	beforeClear = () => {},
+	released = () => {},
 }) {
 	let epoch = 0;
 	let openingTerminal = 0;
@@ -260,6 +261,7 @@ export function createNativePanelHost({
 				// 进程可能刚退出。面板已解除绑定。
 			}
 		}
+		released(old.workspace);
 	}
 
 	function terminalEvent(record, payload) {
@@ -285,7 +287,8 @@ export function createNativePanelHost({
 		if (record?.session !== session || record.id !== id) return undefined;
 		const workspace = await associate(session);
 		requireCurrent(session);
-		if (record === terminal && record.workspaceId === workspace.id) return record;
+		if (record === terminal && record.workspace.id === workspace.id && record.workspace.root === workspace.root)
+			return record;
 	}
 
 	function desktopWindow() {
@@ -1122,7 +1125,7 @@ export function createNativePanelHost({
 			const record = {
 				id: randomUUID(),
 				session,
-				workspaceId: workspace.id,
+				workspace,
 				pty,
 				data: "",
 				overflow: false,
@@ -1157,6 +1160,8 @@ export function createNativePanelHost({
 			const record = await terminalOwner(session, id);
 			record?.pty.resize(size.cols, size.rows);
 		},
+		/** 终端是不是开在这个目录里。@param {string} root 工作区目录 @returns {boolean} 是否 */
+		terminalIn: (root) => terminal?.workspace.root === root,
 		async terminalClose(session, id) {
 			if (id === undefined) {
 				requireCurrent(session);

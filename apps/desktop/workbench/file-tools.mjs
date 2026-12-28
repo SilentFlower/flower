@@ -623,6 +623,7 @@ export function fileTools({
 		const root = await checkRoot(workspace);
 		const target = input ? toolPath(root, input) : root;
 		const found = await existing(target);
+		if (!found && workspace.direct && samePath(target, root)) return undefined;
 		if (!found) throw new Error(`位置不存在：${input}`);
 		await allowRead(found.actual, signal);
 		const folder = await liveFolder(found.actual);
@@ -630,9 +631,9 @@ export function fileTools({
 		return folder ? { ...(await searchScope(folder, found)), folder: true } : searchScope(workspace, found);
 	}
 
-	/** 搜索起点：给了 path 时只有它；没给时依次为主目录与仍然有效的各附加目录。 */
+	/** 搜索起点：给了 path 时只有它；没给时依次为主目录与仍然有效的各附加目录。直接对话还没有文件夹时没有主目录这一处。 */
 	async function searchStarts(input, signal) {
-		const starts = [await searchStart(input, signal)];
+		const starts = [await searchStart(input, signal)].filter(Boolean);
 		if (input) return starts;
 		for (const folder of workspaceRoots(workspace).slice(1)) {
 			const real = await checkRoot(folder).catch(() => undefined);

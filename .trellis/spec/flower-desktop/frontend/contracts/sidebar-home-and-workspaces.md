@@ -21,7 +21,7 @@ workspaceLocation(entry, entries) // → "" | "…\\项目甲"：只有同名工
 localStorage["flower.desktop.sidebar.folded"] = JSON.stringify(string[]) // 写入前过滤已不存在的工作区
 localStorage["flower.desktop.sidebar.view"] = "session" | "workspace"   // 沿用
 // renderer.js
-openWorkspaceMenu(sendAfter: boolean) // 没有工作区且没有 WSL 发行版时直接 chooseWorkspace()
+openWorkspaceMenu(sendAfter: boolean, trigger?) // 首页标签第一项是「直接对话」；从 Git、技能页打开时不列它，一个工作区都没有又没 WSL 时直接 chooseWorkspace()
 switchWorkspace(workspaceId?: string, sendAfter: boolean, wsl?: string) // 无 ID 时打开文件夹对话框，wsl 为起始发行版
 // preload → Main
 chooseWorkspace(options?: { wsl?: string }) → 草稿 ID | undefined // wsl 须在 wslDistros() 中，对话框起点为 wslHome(wsl)
@@ -65,20 +65,16 @@ wslDistros() → string[]                                           // 不是 Wi
   - 展开、没有会话、且不在搜索时显示 `.workspace-group-empty`。
 - 首页工作区标签：
   - `#workspace` 只在 `!session || state.draft` 时显示；
-  - 没有草稿时带 `data-empty`，文字为「选择工作区」；
-  - 菜单置顶在前，路径从开头省略（`direction: rtl` 加 `bdi`），与标签左对齐；
+  - 新用户停在「直接对话」（见 [直接对话](./direct-chat.md)），之后沿用上次用的；
+  - 菜单「直接对话」在最前，置顶其次，路径从开头省略（`direction: rtl` 加 `bdi`），与标签左对齐；
   - 当前草稿带附件时提示「附件不会带到新工作区」。
   - 「选择其他文件夹…」之后，装了 WSL 时再列 WSL 项：只有一个发行版为「选择 WSL 文件夹…」，多个时每个一项「选择 WSL 文件夹（<名称>）…」。对话框从该发行版默认用户的主目录打开（`printenv HOME`，查不到时为发行版根目录）：Windows 文件夹对话框的左栏只展开起始位置所在的分支，从本地目录打开时几乎找不到 WSL。
   - 发行版在状态首次就绪时读一次（Main 初始化完成前读不到），之后每次打开菜单在后台重读，有变化且菜单还开着时重绘。
-  - 没有工作区时：装了 WSL 也先弹菜单（只有「选择其他文件夹…」与 WSL 项，没有分隔线）；没装 WSL 时直接打开对话框。
 - 文字转移：
   - `switchWorkspace` 只在首页或未发送草稿时置 `carryPrompt`；
   - `update()` 在切到新建草稿时，`(old === "" || carryPrompt) && created` 才把输入框文字搬过去，用后清除；
   - 「+」菜单的「切换工作区…」走同一函数。
-- 发送：
-  - 没有选中会话时调用 `openWorkspaceMenu(true)`；
-  - 选定后先用 `ui.state()` 补同步，再 `by("send").click()` 走原首发流程，所以只产生一条会话；
-  - 取消对话框或 Esc 关闭菜单时不发送，文字不动。
+- 发送不再要求先选工作区；取消对话框或 Esc 关闭菜单时文字不动。
 
 ### 4. Validation & Error Matrix
 
@@ -93,7 +89,7 @@ wslDistros() → string[]                                           // 不是 Wi
 ### 5. Scenarios and Examples
 
 - Normal：首页写好文字，标签选「合同」，文字仍在、侧栏不新增会话；发送后会话归入「合同」。
-- Base：首次启动没有任何工作区、没装 WSL，按发送直接打开文件夹对话框；选定后这条消息直接发出。装了 WSL 时先弹菜单，选「选择 WSL 文件夹…」，对话框从 `\\wsl.localhost\ubuntu\root` 打开。
+- Base：首次启动按发送直接发出，没有对话框。装了 WSL 时菜单有「选择 WSL 文件夹…」，对话框从 `\\wsl.localhost\ubuntu\root` 打开。
 - Incorrect use：渲染层加载时就调用 `wslDistros()`。Main 还在初始化，调用失败，第一次打开菜单没有 WSL 项。
 - Correct handling：状态首次就绪时读，打开菜单时后台重读并在有变化时重绘。
 - Incorrect use：筛选行在 `pointerdown` 时就收起。列表随之上移，Windows 在抬起时才判定点击和右键菜单，结果落到另一行（`verify-sidebar-sessions-windows.mjs` 右键会话不出菜单）。
@@ -114,8 +110,8 @@ wslDistros() → string[]                                           // 不是 Wi
   - 分组路径、对齐、空组与「+」新建、折叠计数与读屏名称、重启保持；
   - 窄侧栏；
   - 工作区标签切换带文字；
-  - 无工作区发送；
+  - 先写好再选工作区、回到首页沿用上次的工作区；
   - 建议卡片与字标；
-- Windows 脚本点 `#workspace` 选文件夹时用 `testing/workspace-chip.mjs` 的 `chooseFolder(page)`：弹出菜单时接着点「选择其他文件夹…」。装了 WSL 的机器上，没有工作区也会弹菜单。
+- Windows 脚本点 `#workspace` 选文件夹时用 `testing/workspace-chip.mjs` 的 `chooseFolder(page)`。
 - Windows `verify-wsl-accel-windows.mjs` 阶段 6：新资料目录弹出菜单、两项文字、WSL 项的对话框起点与选回后进入草稿。
   - 深浅截图。

@@ -38,7 +38,11 @@ test("临时草稿首发接受后才创建会话，失败和并发保留归属�
 	assert.equal(initial.draft.id, id);
 	assert.equal(initial.draft.path, dir);
 	assert.equal(initial.sessions.length, 0);
-	assert.equal(initial.workspaces.length, 0);
+	// 列表里只有固定的「直接对话」，刚选的文件夹要等第一条消息发出才登记。
+	assert.deepEqual(
+		initial.workspaces.map(({ direct }) => direct),
+		[true],
+	);
 	assert.equal(await api.chooseWorkspace(), id);
 	assert((await api.workspaceFiles(id, "本地")).includes("本地.txt"));
 	await api.setWriteMode(id, "read");

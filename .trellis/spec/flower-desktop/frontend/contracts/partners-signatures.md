@@ -43,7 +43,7 @@ register 帧 += { partner?: { id, name, intro, persona }, modelRef?: { serviceId
 listPartners() → { partners: PublicPartner[], memory: { enabled }, unavailable? }
 savePartner({ id?, name, intro, persona, writeMode, model: ref | null, template?, avatar: { preset } | { png } | { keep: true } }) → PublicPartner
 removePartner(id) → 同 listPartners / pickPartnerAvatar() → { png } | undefined / partnerAvatar(id) → Uint8Array | undefined
-openPartnerChat(id, { fresh?, workspaceId? }) → { session } | { needWorkspace: true }
+openPartnerChat(id, { fresh?, workspaceId? }) → { session }
 chooseWorkspace({ partner }) → 草稿 ID   // 「对话」没有可用工作区时；{ carry: true } 为伙伴草稿换工作区
 manageSidebar("workspace", id, "create", "carry")                       // 首页工作区标签换工作区时保留伙伴
 partnerNotes(id) / savePartnerNote(id, { entry?, text }) / deletePartnerNote(id, entry) / clearPartnerNotes(id) → notes(id)

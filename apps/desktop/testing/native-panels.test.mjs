@@ -40,10 +40,12 @@ test("终端绑定当前工作区、转发多轮输入和 Ctrl+C，换会话时�
 	const outbound = [];
 	const pty = ptyFixture();
 	const workspace = { id: "目录甲", root: "D:\\甲" };
+	const released = [];
 	const host = createNativePanelHost({
 		current: (id) => id === owner,
 		associate: async () => workspace,
 		send: (message) => outbound.push(message),
+		released: (space) => released.push(space),
 		spawnTerminal: async (provided, dimensions) => {
 			assert.equal(provided, workspace);
 			assert.deepEqual(dimensions, { cols: 80, rows: 24 });
@@ -66,9 +68,11 @@ test("终端绑定当前工作区、转发多轮输入和 Ctrl+C，换会话时�
 	assert.deepEqual(outbound, [
 		{ kind: "native-panel", panel: "terminal", type: "output", session: owner, id, data: "第一段第二段" },
 	]);
+	assert.deepEqual([host.terminalIn("D:\\甲"), released], [true, []]);
 	owner = "会话乙";
 	host.close();
 	assert.equal(pty.killed, true);
+	assert.deepEqual([host.terminalIn("D:\\甲"), released], [false, [workspace]]);
 	await assert.rejects(host.terminalInput(owner, id, "echo 旧进程\r"), /终端已关闭/);
 	pty.events.emit("output", "过期事件");
 	await delay(35);

@@ -16,6 +16,7 @@
 | [记忆、偏好与会话摘要（校验矩阵与测试）](./memory-verification.md) | 记忆工具、自动归纳与摘要整理的错误矩阵、场景与测试清单 |
 | [记忆、偏好与会话摘要（契约与签名）](./memory.md) | 资料与偏好、`memory` 工具、自动归纳、本次用到的记忆与整理以前会话契约 |
 | [模型请求重试、空闲超时与失败分类](./model-retry-and-errors.md) | 正文前重试、空闲超时、`model-retry` 帧与失败分类落盘 |
+| [直接对话：不选工作区也能用](./direct-chat.md) | 每条对话自己的文件夹、共用编号的比较与缓存、备用位置、清理与回收站 |
 | [多目录工作区与附加目录权限](./multi-dir-workspace.md) | 附加目录管理、工作区路径解析与跨目录权限边界 |
 | [多协议服务商接口与鉴权](./multi-protocol-providers.md) | 多协议接口、地址规范、鉴权方式与输出上限 |
 | [网络代理、运行日志与诊断导出](./network-proxy-and-diagnostics.md) | `network.json`/`net.fetch`/代理与运行日志脱敏、诊断导出 |
@@ -55,7 +56,7 @@
 | [Mac 企业包](./enterprise-mac.md) | Linux 组包与 Mac 换版 |
 | [受信扩展的事件与裁决](./extension-hooks.md)、[审计快照队列](./audit-spool.md) | api.on 事件、api.intercept 裁决、api.spool 快照 |
 | [受信扩展：随安装包提供的扩展与主进程接口](./trusted-extensions.md) | resources/extensions、主进程 activate(api)、扩展工具走 MCP 审批（ext:<id>）、系统提示、页面调用 |
-| [侧栏入口、工作区分组与首页标签](./sidebar-home-and-workspaces.md) | 常驻搜索筛选、`sessionList` 折叠、`carryPrompt` 与无工作区先选再发 |
+| [侧栏入口、工作区分组与首页标签](./sidebar-home-and-workspaces.md) | 常驻搜索筛选、`sessionList` 折叠、`carryPrompt` 与工作区菜单 |
 | [侧栏会话时间、归档与免打扰](./sidebar-time-archive-dnd.md) | `createdAt`/`activeAt` 日期分组、归档与撤销、免打扰提醒策略 |
 | [目录型技能、范围同步与「/」菜单](./skills-and-slash-menu.md) | 个人/工作区/伙伴目录型技能、覆盖优先级、导入导出与「/」菜单 |
 | [子代理可配置角色与工作流](./subagents-configurable.md) | 个人与工作区角色目录、模型覆写、点名、汇报与工作流 |

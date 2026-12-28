@@ -7,6 +7,8 @@ import {
 	panelTextLimit,
 	previewWorkspaceFile,
 	readWorkspaceBounded,
+	samePath,
+	unopened,
 	workspaceDirectory,
 } from "./workspace.mjs";
 
@@ -142,6 +144,7 @@ async function repository(workspace, signal, repo = "", { network = false, filte
  * @param workspace 工作区身份 @param signal 取消读取信号 @returns 以 / 分隔的相对路径，不在 Git 仓库中时为 null
  */
 export async function trackedFiles(workspace, signal) {
+	if (await unopened(workspace)) return null;
 	const { run } = await repository(workspace, signal, "", { filters: false });
 	const output = await run(["ls-files", "--cached", "--others", "--exclude-standard", "-z"]);
 	return output === null ? null : output.split("\0").filter(Boolean);
@@ -152,6 +155,7 @@ export async function trackedFiles(workspace, signal) {
  * @returns 分支、上游与领先落后数，以及按来源分开的文件
  */
 export async function gitChanges(workspace, signal, repo = "") {
+	if (await unopened(workspace)) return { repository: false };
 	const target = await repository(workspace, signal, repo);
 	const prefix = await gitScope(target, workspace, Boolean(repo));
 	if (prefix === undefined) return { repository: false };
@@ -225,9 +229,14 @@ async function gitScope(repository, workspace, required = true) {
 	// Git 配置或 .git 指针能指定另一个工作树。Git 找到的范围必须与用户所选目录身份一致。
 	const root = resolve(topPath, prefix);
 	await checkRoot(workspace);
-	await checkRoot({ ...workspace, root }).catch(() => {
-		throw new Error("Git 工作树与已授权的工作区不一致。");
-	});
+	// 直接对话按路径认，checkRoot 比不出换了位置，直接比字面。
+	const own = workspace.direct
+		? samePath(root, workspace.root)
+		: await checkRoot({ ...workspace, root }).then(
+				() => true,
+				() => false,
+			);
+	if (!own) throw new Error("Git 工作树与已授权的工作区不一致。");
 	return prefix;
 }
 
@@ -236,6 +245,7 @@ async function gitScope(repository, workspace, required = true) {
  * @returns 仓库清单（相对工作区的目录、类型、分支、领先落后、变更数、子模块是否有新提交）与是否截断
  */
 export async function gitRepositories(workspace, signal) {
+	if (await unopened(workspace)) return { repositories: [], truncated: false };
 	const own = await repository(workspace, signal);
 	const prefix = await gitScope(own, workspace, false);
 	const found = [];

@@ -154,6 +154,13 @@
 			line.dataset.error = String(error);
 		}
 
+		/** 目录里没有可显示的内容时的说明；直接对话还没做出文件时，说明会放在哪里。@param {boolean} top 是不是最上一级 @returns {string} 说明 */
+		function emptyText(top) {
+			return selected?.direct && top
+				? "这条对话还没有文件。做出的文件会放在它自己的文件夹里，位置在「设置 › 直接对话」里看。"
+				: "这个目录没有可显示的文件。";
+		}
+
 		/** 在状态行末尾放一个操作按钮，下一次 status() 时随文字一起清除。 */
 		function statusAction(label, action) {
 			by("panel-status").append(" ", button(label, action, "quiet panel-status-action"));
@@ -1130,7 +1137,7 @@
 			const owner = selected;
 			const run = async () => {
 				try {
-					await host.removeWorkspaceFolder(owner.workspaceId, path.slice(1));
+					await host.removeWorkspaceFolder(owner.workspaceId, path.slice(1), owner.id);
 				} catch (error) {
 					menus.toast(message(error), { tone: "error" });
 				}
@@ -1170,7 +1177,7 @@
 				if (entry.name === restoreName) restore = row.firstChild;
 			}
 			content.replaceChildren(list);
-			if (!entries.size && (folders.length || !roots.length)) status("这个目录没有可显示的文件。");
+			if (!entries.size && (folders.length || !roots.length)) status(emptyText(!folders.length));
 			if (result.truncated && result.entries.length) {
 				const more = button("显示更多", () => void load(undefined, true), "quiet panel-more");
 				content.append(more);
@@ -1309,7 +1316,7 @@
 			content.replaceChildren(tree);
 			if (roots.length) status();
 			else if (root?.error) status(root.error, true);
-			else if (root && !root.loading && !root.entries.length) status("这个目录没有可显示的文件。");
+			else if (root && !root.loading && !root.entries.length) status(emptyText(true));
 			if (focused && treeFocus)
 				tree.querySelector(`.panel-file-row[data-path="${CSS.escape(treeFocus)}"]`)?.focus({ preventScroll: true });
 		}
@@ -1985,7 +1992,11 @@
 				host.gitSync(selected.id, gitRepo).catch((error) => ({ error: message(error) })),
 			]);
 			if (stamp !== revision) return;
-			if (!result.repository) return status("当前工作区不在 Git 仓库中。");
+			if (!result.repository) {
+				if (!selected.direct) return status("当前工作区不在 Git 仓库中。");
+				status("直接对话没有代码仓库。要用 Git，请选一个工作区，或把仓库所在的文件夹加进这条对话。");
+				return statusAction("选择工作区…", (event) => menus.pickWorkspace(event.currentTarget));
+			}
 			status();
 			gitState = sync.error ? undefined : sync;
 			gitLocation(result, sync);

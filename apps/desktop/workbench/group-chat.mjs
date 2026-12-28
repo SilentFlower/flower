@@ -52,6 +52,8 @@ function storedGroup(value) {
 		id: value.id,
 		name: value.name,
 		workspace: value.workspace,
+		// 直接对话的附加目录记在群上，读盘时由 Main 核对。
+		...(Array.isArray(value.folders) && { folders: value.folders }),
 		members,
 		...(uid.test(value.leader) && { leader: value.leader }),
 		// 自动安排分工缺省为开，只记关掉的。

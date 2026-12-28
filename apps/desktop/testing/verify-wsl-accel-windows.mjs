@@ -340,7 +340,7 @@ try {
 
 	step("阶段 6：新资料目录也弹出工作区菜单，WSL 项从主目录打开");
 	await launch(join(evidence, "新资料目录"));
-	assert.equal((await state()).workspaces.length, 0);
+	assert.equal((await state()).workspaces.filter(({ direct }) => !direct).length, 0);
 	// 发行版在状态首次就绪后读取；读到之前点标签会直接打开对话框（替身返回取消），读到后弹出菜单。
 	const items = await until(async () => {
 		await by("workspace").click();

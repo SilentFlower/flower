@@ -2,7 +2,7 @@
   "id": "12-28-desktop-chat-no-workspace",
   "name": "desktop-chat-no-workspace",
   "title": "桌面版：不选工作区也能直接对话",
-  "status": "in_progress",
+  "status": "completed",
   "createdAt": "2026-12-28",
-  "completedAt": null
+  "completedAt": "2026-12-28"
 }

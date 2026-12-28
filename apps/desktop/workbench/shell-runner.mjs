@@ -2,6 +2,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { mkdir, open, rm } from "node:fs/promises";
 import { dirname, join, win32 } from "node:path";
+import { samePath } from "./workspace.mjs";
 
 /** 前台命令的默认与最长超时，以及等待后台命令的默认时长（秒）。 */
 export const commandTimeouts = Object.freeze({ default: 120, max: 600, wait: 300 });
@@ -40,7 +41,8 @@ function powershellScript(command) {
 		"$PSDefaultParameterValues['Out-File:Encoding'] = 'utf8'",
 		"$global:LASTEXITCODE = 0",
 		command,
-		"if ($?) { exit 0 } elseif ($global:LASTEXITCODE) { exit $global:LASTEXITCODE } else { exit 1 }",
+		// 不能用 exit：Select-Object 等按表格显示的对象要到脚本结束才输出，当场退出会让整段输出丢掉。
+		"$Host.SetShouldExit($(if ($?) { 0 } elseif ($global:LASTEXITCODE) { $global:LASTEXITCODE } else { 1 }))",
 	].join("\n");
 }
 
@@ -374,6 +376,7 @@ export function createShellRunner({
 			id,
 			session,
 			workspaceId: workspace.id,
+			root,
 			command,
 			background,
 			toolCallId,
@@ -651,6 +654,14 @@ export function createShellRunner({
 		/** 用户停止了这一轮：它留下的后台命令跑完后不再自动接着做，结果随下一条消息带上。@param {string} session 会话 ID @returns {void} */
 		dismiss(session) {
 			for (const job of sessionJobs(session)) job.quiet = true;
+		},
+
+		/** 这个目录里还有没有命令在跑，不论是哪个会话启动的。@param {string} root 工作区目录 @returns {boolean} 是否有 */
+		runningIn: (root) => [...jobs.values()].some((job) => job.status === "running" && samePath(job.root, root)),
+
+		/** 停下这个目录里的全部命令，等它们退出。@param {string} root 工作区目录 @returns {Promise<void>} 都已退出 */
+		async stopIn(root) {
+			await Promise.all([...jobs.values()].filter((job) => samePath(job.root, root)).map((job) => halt(job, "stopped")));
 		},
 
 		/**

@@ -8,9 +8,11 @@ import { matchFiles, readChecked, replaceContent, searchScope, writableTarget } 
 import { decodeText, encodeText } from "./text-codec.mjs";
 import {
 	checkRoot,
+	ensureRoot,
 	joinWorkspacePath,
 	panelTextLimit,
 	rankPaths,
+	unopened,
 	workspaceDirectory,
 	workspaceEntryPath,
 	workspacePathLabel,
@@ -159,6 +161,7 @@ export async function saveEditable(workspace, path, input, signal, audit) {
  */
 export async function createEntry(workspace, directory, name, kind) {
 	if (kind !== "file" && kind !== "directory") throw new Error("类型无效。");
+	if (directory === ".") await ensureRoot(workspace);
 	const parent = await workspaceDirectory(workspace, directory);
 	const clean = entryName(name);
 	const path = childPath(directory, clean);
@@ -275,6 +278,7 @@ export async function searchWorkspace(workspace, input, { home, signal, names, s
 	const scopes = [];
 	for (const folder of workspaceRoots(workspace)) {
 		// 主目录失效时照常报错；附加目录失效（移动、删除）时跳过，其余目录照常搜索。
+		if (await unopened(folder)) continue;
 		const root = folder === workspace ? await checkRoot(workspace) : await checkRoot(folder).catch(() => undefined);
 		if (root) scopes.push([folder, await searchScope(folder, { actual: root, info: await stat(root) })]);
 	}

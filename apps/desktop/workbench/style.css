@@ -2690,6 +2690,21 @@ body:has(#workspace-menu:popover-open) .workspace-chip:not([data-empty]) {
 #confirm-detail {
 	white-space: pre-line;
 }
+.sidebar-files {
+	display: grid;
+	gap: 8px;
+	color: var(--muted);
+	font-size: var(--text-m);
+	overflow-wrap: anywhere;
+}
+.sidebar-files[hidden],
+.sidebar-files .tier3-check[hidden] {
+	display: none;
+}
+.sidebar-files p {
+	margin: 0;
+}
+
 #sidebar-detail:empty {
 	display: none;
 }

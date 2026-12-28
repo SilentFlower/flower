@@ -272,7 +272,9 @@ test("伙伴群聊：建群、点名与轮流、接力、权限与审批、笔�
 	assert.deepEqual(await api.groupHistory(created.id), []);
 	await api.removeGroup(created.id);
 	state = await api.state();
-	assert.deepEqual([state.groups, state.group, state.selected], [[], undefined, ""]);
+	// 删掉正开着的群后没有别的会话可看，停在一条新对话的草稿上，仍是这个工作区。
+	assert.deepEqual([state.groups, state.group, state.selected], [[], undefined, state.draft.id]);
+	assert.equal(state.draft.path, workspace);
 	assert.equal((await api.partnerNotes(writer.id)).entries.length, 1);
 	const files = await until(async () => {
 		const names = await readdir(join(root, "profile", "local-workbench", "sessions")).catch(() => []);

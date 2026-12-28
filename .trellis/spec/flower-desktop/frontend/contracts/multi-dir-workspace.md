@@ -5,7 +5,7 @@
 ### 1. Scope / Trigger
 
 - 触发：改动 `workbench.workspaces[i].folders` 的读写，Main 的 `withFolders` / `liveFolders` / `readSelectedPath` / `gitTarget` / `allFiles`、`add-workspace-folder` / `remove-workspace-folder`，`workspace.mjs` 的 `workspaceRoots` / `splitWorkspacePath` / `joinWorkspacePath` / `workspaceRootOf` / `workspaceLabel` / `workspacePathLabel` / `folderTarget` / `approveFolder` / `labelFolders`，worker 的 `folderNotes` / `folderPathLabel`，或右栏的 `setRoots` / `rootLabel`。
-- 附加目录挂在工作区上（侧栏分组），该工作区下全部会话、侧边追问、子代理与自动化共用。主目录决定工作区 ID、侧栏分组、命令工作目录、终端、`FLOWER.md`、`.mcp.json`、本地扩展与技能；附加目录不读取这些配置。
+- 附加目录挂在工作区上（侧栏分组），该工作区下全部会话、侧边追问、子代理与自动化共用；[直接对话](./direct-chat.md)的记在各自的对话上（`folderHolders`）。主目录决定工作区 ID、侧栏分组、命令工作目录、终端、`FLOWER.md`、`.mcp.json`、本地扩展与技能；附加目录不读取这些配置。
 
 ### 2. Signatures
 
@@ -16,7 +16,7 @@
 workspaces[i].folders: [{ id, label, path }]   // label 由 labelFolders 算好：同名时为「上级目录名/目录名」
 // preload
 addWorkspaceFolder({ workspaceId } | { session })   // → { id } | undefined（取消选择）；session 须为当前会话，草稿的工作区随之登记
-removeWorkspaceFolder(workspaceId, folderId)          // 只解除关联，不动文件与权限规则
+removeWorkspaceFolder(workspaceId, folderId, session) // 只解除关联，不动文件与权限规则
 // 工作区路径（右栏、附件引用 file:<路径>、@ 补全、Git 的 repo 参数）
 "src/a.js"            // 主目录内，不变
 ":<folder.id>"        // 附加目录本身（拆分后相对路径为 "."；Git 的 repo 为 ""）
@@ -31,7 +31,7 @@ approvals.set(id, { prompt, request, workspace, finish }) // decide-approval 用
 
 ### 3. Contracts
 
-- 附加目录只登记在 `workbench.workspaces`，会话里保存的 `workspace` 不含它们；用时 `withFolders` 按工作区 ID 现查。添加后权限立即生效；模型从下一次 `register`（下一轮）起看到。
+- 会话里保存的 `workspace` 不含附加目录，用时 `withFolders` 现查。添加后权限立即生效；模型从下一次 `register`（下一轮）起看到。
 - 权限：`inside(path)` 为「路径位于任一目录内」，但只认 `liveFolders` 核对身份通过的附加目录。`authorizeTool` 先算一份 `liveFolders`，交给 `approvalRequest`（`file` 用 `workspaceLabel`）、`permissionDecision` 与 `rememberedRule`，并存进审批项。失效目录里的路径因此显示为工作区外，「始终」记为 `{ path }`。附加目录内的写入记为 `{ scope: "workspace" }`。
 - 交给模型的路径：主目录内为相对路径，附加目录内为绝对路径（`displayPath` 不变）。只在给用户看的位置显示「目录名/相对路径」：审批卡、工具步骤标题（`describeToolCall` 的第 4 个参数 `labelPath`）、「本轮改动」（`label` 与右栏可打开的 `open`）。附件说明（`readAttachmentEvidence` 的 `label`）对附加目录里的文件写绝对路径。
 - 系统提示有附加目录时追加一段「附加目录：…」，每项 `- <label>：<root>`；命令环境不同时附「（命令中用 <commandPath>）」或「（命令环境中无法访问）」。`commandPath` 规则：
@@ -89,7 +89,6 @@ approvals.set(id, { prompt, request, workspace, finish }) // decide-approval 用
   - 附件说明为绝对路径；系统提示列出附加目录、附加目录的 `FLOWER.md` 不生效；
   - 自动编辑不询问；附加目录被换成另一个后读写按工作区外询问，审批卡 `file` 为绝对路径、`remember === "path"`，等批准时不能移除附加目录；
   - `inspect_excel` 读附加目录的工作簿；同一工作区的新会话与自动化同样生效；
-  - 目录被换成同名的另一个目录后，读写审批卡的 `file` 为绝对路径、`remember === "path"`；
   - 运行中移除被拒；重启后保持；移除后按工作区外询问。
 - Windows `verify-multi-root-windows.mjs`：
   - 右栏与侧栏添加、多根树与逐级浏览、附加目录里编辑新建改名搜索、@ 补全；

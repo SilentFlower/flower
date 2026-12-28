@@ -521,7 +521,7 @@ try {
 		await window.flower.saveGroup({
 			name: "长对话群",
 			members: state.partners.slice(0, 2).map(({ id }) => id),
-			workspaceId: state.workspaces[0].workspaceId,
+			workspaceId: state.workspaces.find(({ direct }) => !direct).workspaceId,
 		});
 	});
 	await open("长会话", rounds);

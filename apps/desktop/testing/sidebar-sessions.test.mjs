@@ -51,7 +51,8 @@ async function setup(t) {
 		for (const resolve of held.values()) resolve();
 		await desktop.close();
 		await fixture.close();
-		await rm(root, { recursive: true, force: true });
+		// 退出后记忆摘要可能还差最后一次落盘，目录删到一半又多出文件时重试。
+		await rm(root, { recursive: true, force: true, maxRetries: 3 });
 	});
 	await desktop.state((state) => state.ready);
 	await desktop.api.saveModel({

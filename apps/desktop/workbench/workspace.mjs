@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { lstat, mkdir, open, opendir, readdir, realpath, rename, rm, rmdir, stat } from "node:fs/promises";
-import { basename, extname, isAbsolute, join, posix, relative, resolve, sep, win32 } from "node:path";
+import { basename, dirname, extname, isAbsolute, join, posix, relative, resolve, sep, win32 } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { attachmentTextLimit, clipAttachmentText, loadWorkbook } from "./attachment-reader.mjs";
 import { previewDelimitedTable, previewDocx } from "./document-preview.mjs";
@@ -165,8 +165,67 @@ export async function approveWorkspace(path) {
 	return { id: storageKey(identity), root, name: basename(root), dev: info.dev, ino: info.ino };
 }
 
-/** 复核用户授权的目录身份。@param workspace 已批准工作区 @returns 真实目录路径 */
+/**
+ * 复核直接对话的文件夹：它写出第一个文件时才建立，没有事先记下的身份，只按路径认。
+ * 还没建立时核对最近的已有上级，中间哪一级被换成链接都不认，免得写到别处。
+ * @param {{root: string}} workspace 直接对话的工作区 @returns {Promise<string>} 登记的路径
+ */
+async function checkDirect({ root }) {
+	let path = root;
+	for (;;) {
+		const real = await realpath(path).catch((error) => {
+			if (error.code !== "ENOENT") throw error;
+		});
+		if (real !== undefined) {
+			if (!samePath(real, path) || !(await stat(real)).isDirectory())
+				throw new Error("这条对话的文件夹位置已变化，请新建对话。");
+			return path === root ? real : root;
+		}
+		const parent = dirname(path);
+		if (parent === path) throw new Error("这条对话的文件夹所在的磁盘不在了。");
+		path = parent;
+	}
+}
+
+/**
+ * 直接对话的文件夹是不是还没建立，读取按空的处理。
+ * @param {object} workspace 已批准工作区 @returns {Promise<boolean>} 普通工作区恒为 false
+ */
+export async function unopened(workspace) {
+	if (!workspace.direct) return false;
+	await checkDirect(workspace);
+	return stat(workspace.root).then(
+		() => false,
+		() => true,
+	);
+}
+
+/**
+ * 需要目录确实存在时（命令、终端、新建条目）用：直接对话的文件夹还没有就建出来，其余与 checkRoot 相同。
+ * @param {object} workspace 已批准工作区 @returns {Promise<string>} 真实目录路径
+ */
+export async function ensureRoot(workspace) {
+	if (workspace.direct) {
+		const root = await checkDirect(workspace);
+		await mkdir(root, { recursive: true }).catch((error) => {
+			throw new Error(`无法建立这条对话的文件夹（${error.code}）：${root}。可以在设置 › 直接对话里换个位置，再新建对话。`);
+		});
+	}
+	return checkRoot(workspace);
+}
+
+/**
+ * 两个会话是不是在同一个目录里干活：直接对话的编号都一样，要再比文件夹。
+ * @param {object} left 工作区 @param {object} right 工作区 @returns {boolean} 是否相同
+ */
+export const sameWorkspace = (left, right) => left.id === right.id && (!left.direct || samePath(left.root, right.root));
+
+/** 按目录缓存时的键：直接对话的编号都一样，用文件夹路径。@param {object} workspace 工作区或附加目录 @returns {string} 键 */
+export const workspaceKey = (workspace) => (workspace.direct ? workspace.root : workspace.id);
+
+/** 复核用户授权的目录身份。@param workspace 已批准工作区 @returns 真实目录路径；直接对话的文件夹可能还没建立 */
 export async function checkRoot(workspace) {
+	if (workspace.direct) return checkDirect(workspace);
 	const real = await realpath(workspace.root);
 	const info = await stat(real);
 	if (
@@ -469,6 +528,7 @@ async function existingFiles(workspace, names, limit = names.length, signal) {
 }
 
 async function walkFiles(workspace, signal) {
+	if (await unopened(workspace)) return [];
 	const root = await checkRoot(workspace);
 	const files = [];
 	let level = [[root, ""]];
@@ -687,6 +747,7 @@ function visibleEntry(item) {
 export async function listWorkspaceEntries(workspace, directory, offset = 0, signal) {
 	if (!Number.isSafeInteger(offset) || offset < 0) throw new Error("目录分页偏移必须是非负安全整数。");
 	signal?.throwIfAborted();
+	if (directory === "." && (await unopened(workspace))) return { entries: [], truncated: false };
 	const entries = [];
 	const visible = (item) => {
 		if (visibleEntry(item)) entries.push({ name: item.name, kind: item.isDirectory() ? "directory" : "file" });
@@ -951,6 +1012,7 @@ async function writeOutputs(workspace, directory, documents, signal, recordOutpu
 			const receipt = await audit?.(join(folder, name), "create", content, signal);
 			if (receipt) receipts.push(receipt);
 		}
+		await ensureRoot(workspace);
 		// 分析与报告共用独占创建，避免 rename 覆盖审批之后出现的同名空目录。
 		await mkdir(folder, { mode: 0o700 });
 	} catch (error) {
@@ -1167,6 +1229,7 @@ export function workspaceTools(
 			async execute(_id, { directory }, signal) {
 				signal?.throwIfAborted();
 				const target = folderTarget(workspace, directory) ?? { root: workspace, path: directory };
+				if (target.path === "." && (await unopened(target.root))) return text("这条对话还没有文件。");
 				const { actual } = await locate(target.root, target.path, true);
 				const entries = await readdir(actual, { withFileTypes: true });
 				return text(

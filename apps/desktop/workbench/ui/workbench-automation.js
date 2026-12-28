@@ -304,8 +304,8 @@
 			const desired = value ?? (spaces.value || current?.workspaceId);
 			spaces.replaceChildren(new Option("请选择工作区", ""));
 			for (const workspace of choices) {
-				const choice = new Option(workspace.workspace, workspace.workspaceId);
-				choice.title = workspace.path;
+				const choice = new Option(window.flowerUI.workspaceName(workspace), workspace.workspaceId);
+				choice.title = workspace.direct ? "每次运行各用一个新文件夹" : workspace.path;
 				spaces.append(choice);
 			}
 			spaces.value = choices.some(({ workspaceId }) => workspaceId === desired) ? desired : "";
@@ -651,8 +651,8 @@
 		 * @returns {HTMLElement} 行
 		 */
 		function planRow(plan, runs, now, channels) {
-			const name =
-				state?.workspaces?.find(({ workspaceId }) => workspaceId === plan.workspaceId)?.workspace ?? "工作区已移除";
+			const space = state?.workspaces?.find(({ workspaceId }) => workspaceId === plan.workspaceId);
+			const name = space ? window.flowerUI.workspaceName(space) : "工作区已移除";
 			const last = runs.find((record) => record.plan === plan.id);
 			const upcoming = plan.next ? `下次 ${whenText(plan.next, now)}` : "不会再执行";
 			// 由伙伴执行时写执行者；删除伙伴后计划暂停，改选执行者才能再启用。
@@ -1276,7 +1276,7 @@
 					activeFilter !== "extension" &&
 					!libraryItems.some((item) => packageType(item) === "extension");
 			}
-			const current = selected();
+			const current = selected()?.direct ? undefined : selected();
 			const items = found.filter((item) => activeFilter === "all" || packageType(item) === activeFilter);
 			// 运行策略只在「子代理」筛选下显示，作用于所有会话。
 			by("agent-runtime").hidden = activeFilter !== "agent";
@@ -1311,7 +1311,9 @@
 
 		async function renderExtensions() {
 			const revision = ++extensionRevision;
-			const current = selected();
+			// 直接对话没有可以装东西的工作区，按没选工作区显示，标题里的按钮可以选一个。
+			const owner = selected();
+			const current = owner?.direct ? undefined : owner;
 			const workspace = by("extension-workspace");
 			by("extension-workspace-label").textContent = current?.workspace ?? "选择工作区";
 			workspace.title = current?.path ?? "选择要管理的工作区";

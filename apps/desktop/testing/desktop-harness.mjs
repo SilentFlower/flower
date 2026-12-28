@@ -1,7 +1,7 @@
 import { fork } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { EventEmitter, once } from "node:events";
-import { readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { registerHooks } from "node:module";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -64,6 +64,9 @@ export async function launchDesktop(root, { version = "test", safeStorage = {}, 
 	let savePath;
 	let dialogAnswer = 0;
 	let reloads = 0;
+	// 系统登记的「文档」：直接对话的文件放在它下面。
+	const documents = join(root, "文档");
+	await mkdir(documents, { recursive: true });
 	const bootstrap = join(root, "utility-shim.mjs");
 	await writeFile(
 		bootstrap,
@@ -82,7 +85,7 @@ export async function launchDesktop(root, { version = "test", safeStorage = {}, 
 	let requeued;
 	const app = Object.assign(new EventEmitter(), {
 		commandLine: { hasSwitch: (name) => name === "user-data-dir", appendSwitch() {} },
-		getPath: (name) => (name === "logs" ? join(profile, "logs") : profile),
+		getPath: (name) => (name === "logs" ? join(profile, "logs") : name === "documents" ? documents : profile),
 		getVersion: () => version,
 		setAppUserModelId() {},
 		setAppLogsPath() {},

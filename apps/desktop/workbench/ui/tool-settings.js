@@ -740,21 +740,21 @@
 			const workspaces = state?.workspaces ?? [];
 			by("permission-workspace").replaceChildren(
 				...workspaces.map((item) => {
-					const option = element("option", "", item.workspace);
+					const option = element("option", "", window.flowerUI.workspaceName(item));
 					option.value = item.workspaceId;
 					option.title = item.path;
 					return option;
 				}),
 			);
 			const current = selected();
-			const known = workspaces.find((item) => item.path === current?.path);
+			const known = workspaces.find((item) => item.workspaceId === current?.workspaceId);
 			if (known) by("permission-workspace").value = known.workspaceId;
 			by("permission-form").reset();
 			if (known) by("permission-workspace").value = known.workspaceId;
 			redraw.workspace();
 			redraw.category();
 			syncRuleField();
-			feedback(by("permission-form-status"), workspaces.length ? "" : "先在一个工作区里发送过消息，才能为它添加规则。");
+			feedback(by("permission-form-status"), "");
 			by("permission-form").hidden = false;
 			ruleSnapshot = ruleFields();
 			by("permission-workspace").focus();

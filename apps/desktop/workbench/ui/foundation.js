@@ -196,5 +196,27 @@ window.flowerUI = (() => {
 		return root ? root.label + path.slice(match[0].length) : path;
 	}
 
-	return { element, button, icon, mark, heading, group, row, customized, feedback, softScroll, toggle, rootLabel };
+	/**
+	 * 选工作区的菜单与下拉里的名字：不选工作区的那一项写「直接对话」（侧栏分组里叫「对话」）。
+	 * @param {{workspace: string, path: string, direct?: boolean}} space 工作区 @returns {string} 名字
+	 */
+	function workspaceName({ workspace, path, direct }) {
+		return direct ? "直接对话" : workspace || path;
+	}
+
+	return {
+		element,
+		button,
+		icon,
+		mark,
+		heading,
+		group,
+		row,
+		customized,
+		feedback,
+		softScroll,
+		toggle,
+		rootLabel,
+		workspaceName,
+	};
 })();

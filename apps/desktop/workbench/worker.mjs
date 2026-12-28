@@ -48,6 +48,7 @@ import {
 	readAttachmentEvidence,
 	splitWorkspacePath,
 	workspaceEntryPath,
+	workspaceKey,
 	workspaceLabel,
 	workspaceTools,
 } from "./workspace.mjs";
@@ -212,11 +213,11 @@ async function workspaceInstructions(workspace) {
 	try {
 		info = await stat(await workspaceEntryPath(workspace, "FLOWER.md"));
 	} catch {
-		workspaceNotes.delete(workspace.id);
+		workspaceNotes.delete(workspaceKey(workspace));
 		return;
 	}
 	if (!info.isFile()) return;
-	const cached = workspaceNotes.get(workspace.id);
+	const cached = workspaceNotes.get(workspaceKey(workspace));
 	if (cached?.mtimeMs === info.mtimeMs && cached.size === info.size) return cached.value;
 	let value;
 	try {
@@ -227,7 +228,7 @@ async function workspaceInstructions(workspace) {
 	} catch {
 		value = undefined;
 	}
-	workspaceNotes.set(workspace.id, { mtimeMs: info.mtimeMs, size: info.size, value });
+	workspaceNotes.set(workspaceKey(workspace), { mtimeMs: info.mtimeMs, size: info.size, value });
 	return value;
 }
 
@@ -352,15 +353,23 @@ function composePrompt(
 }
 
 /**
- * 系统提示中的附加目录段：工具用目录的本机路径，命令环境不同时另给命令中的写法。没有附加目录时为空。
+ * 系统提示中的工作区段：直接对话说明它的文件夹从哪来、怎么加别的文件夹；附加目录给出本机路径，命令环境不同时另给命令中的写法。
+ * 普通工作区没有附加目录时为空。
  * @param {object} workspace 带 folders（含 label）的工作区
  * @param {boolean} readOnly 是否不提供命令
  * @returns {string[]} 提示行
  */
 function folderNotes(workspace, readOnly) {
 	const folders = workspace.folders ?? [];
-	if (!folders.length) return [];
+	const direct = workspace.direct
+		? [
+				"这是没有选工作区的直接对话：工作区是专为它准备的文件夹，只放这条对话的文件，一开始是空的，写出第一个文件时才建立。做出给用户用的文件后，写明文件名。",
+				"用户提到电脑里别的文件夹时：只看几个文件可以按绝对路径直接读（会先问用户）；要反复读写那个文件夹，就告诉用户点输入框左边的「+」，选「添加文件夹到这条对话…」，不用重开对话。",
+			]
+		: [];
+	if (!folders.length) return direct;
 	return [
+		...direct,
 		"附加目录：以下目录与工作区同等对待（权限相同），其中的文件用绝对路径访问。命令的工作目录仍是工作区根。",
 		...folders.map((folder) => {
 			const command = readOnly ? folder.root : commandPath(workspace.root, folder.root);

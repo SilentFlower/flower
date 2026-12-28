@@ -6,6 +6,7 @@ import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { setTimeout } from "node:timers/promises";
 import { startMockModel } from "./mock-model.mjs";
+import { chooseFolder } from "./workspace-chip.mjs";
 
 const [productArg, evidenceArg, toolingArg, bookArg, captureArg] = process.argv.slice(2);
 assert(
@@ -220,11 +221,10 @@ try {
 	assert(await add.evaluate((node) => node === document.activeElement));
 	const send = page.locator("#send");
 	const arrow = send.locator("use");
-	const chooseLabel = "提交任务（先选择工作区）";
 	const modelLabel = "提交任务（先配置模型）";
 	assert(await send.isDisabled());
 	assert.equal(await arrow.getAttribute("href"), "#icon-up");
-	assert.equal(await send.getAttribute("title"), chooseLabel);
+	assert.equal(await send.getAttribute("title"), modelLabel);
 	const composer = page.locator("#composer");
 	const homeLayout = await composer.evaluate((node) => {
 		const rect = node.getBoundingClientRect();
@@ -445,31 +445,32 @@ try {
 	await page.locator("#prompt").fill("   ");
 	assert(await send.isDisabled());
 	assert.equal(await current.evaluate(() => globalThis.flowerQA.directoryPicks), 0);
-	await current.evaluate(() => {
-		globalThis.flowerQA.cancelDirectory = true;
-	});
 	await page.locator("#prompt").fill(task);
-	assert.equal(await send.getAttribute("aria-label"), chooseLabel);
+	assert.equal(await send.getAttribute("aria-label"), modelLabel);
 	await page.locator("#model-picker-open").press("Tab");
 	assert(
 		await send.evaluate((button) => button.matches(":focus-visible") && getComputedStyle(button).outlineStyle !== "none"),
 	);
+	// 不用先选文件夹：还没有模型时直接进入模型设置，关掉后回到草稿。
 	await send.press("Enter");
+	await page.locator("#model-dialog").waitFor();
+	assert.equal(await current.evaluate(() => globalThis.flowerQA.directoryPicks), 0);
+	await page.locator("#settings-close-dialog").click();
+	await page.locator("#model-dialog").waitFor({ state: "hidden" });
+	assert.equal(await page.locator("#prompt").inputValue(), task);
+	// 选工作区：取消时文字留着、还是直接对话；选定后文字带过去。
+	await current.evaluate(() => {
+		globalThis.flowerQA.cancelDirectory = true;
+	});
+	await chooseFolder(page);
 	await wait(() => current.evaluate(() => globalThis.flowerQA.directoryPicks === 1));
 	assert.equal(await page.locator("#prompt").inputValue(), task);
 	assert.equal(await page.locator("#sessions .session-row").count(), 0);
 	await current.evaluate(() => {
 		globalThis.flowerQA.cancelDirectory = false;
 	});
-	// 还没有任何工作区时发送直接打开目录对话框；选定后接着发送，没有模型就进入模型设置，关掉后回到草稿。
-	await send.click();
-	await page.locator("#model-dialog").waitFor();
-	await page.locator("#settings-close-dialog").click();
-	await page.locator("#model-dialog").waitFor({ state: "hidden" });
-	await page.waitForFunction(
-		(label) => document.querySelector("#send").getAttribute("aria-label") === label,
-		modelLabel,
-	);
+	await chooseFolder(page);
+	await wait(() => page.evaluate(() => window.flower.state().then(({ draft }) => draft && !draft.direct)));
 	assert.equal(await arrow.getAttribute("href"), "#icon-up");
 	assert.equal(await send.getAttribute("title"), modelLabel);
 	assert.equal(await page.locator("#prompt").inputValue(), task);

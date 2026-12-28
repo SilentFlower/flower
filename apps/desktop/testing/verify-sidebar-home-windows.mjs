@@ -279,10 +279,10 @@ try {
 	results.push(`「会话 | 工作区」为文字页签，选中项加粗、短线为强调色 ${accent}`);
 	results.push("搜索平时是一行「搜索 Ctrl K」，无边框、无底色、无筛选按钮");
 
-	// 二、首页：空工作区标签、字标字体、四列建议卡片只填入不发送。
+	// 二、首页：工作区标签停在「直接对话」、字标字体、四列建议卡片只填入不发送。
 	assert(await chip().isVisible());
-	assert.equal(await chip().getAttribute("data-empty"), "");
-	assert.equal(await by("workspace-label").textContent(), "选择工作区");
+	assert.equal(await chip().getAttribute("data-empty"), null);
+	assert.equal(await by("workspace-label").textContent(), "直接对话");
 	const brand = await by("home-wordmark").evaluate((node) => ({
 		family: getComputedStyle(node).fontFamily,
 		transform: getComputedStyle(node).transform,
@@ -311,18 +311,20 @@ try {
 	await shot("首页-未选工作区");
 	results.push(`首页字标 ${brand.family.split(",")[0]}、无压缩；建议为一行四张卡片，点击只填入`);
 
-	// 三、还没有任何工作区时发送：直接打开目录对话框；取消保留文字，选定后这条消息直接发出。
+	// 三、先写好再选工作区：取消对话框文字留着、还是直接对话；选定后文字带过去，发出只有一条会话。
 	await by("prompt").fill("整理第三季度报表");
-	await clickSend(page);
-	await until(async () => (await qa()).picks === 1, "首次发送打开目录对话框");
+	await chip().click();
+	await otherFolder().click();
+	await until(async () => (await qa()).picks === 1, "打开目录对话框");
 	assert.equal(await by("prompt").inputValue(), "整理第三季度报表");
-	assert.equal((await state()).sessions.length, 0);
-	await pickFolder(ws.orders);
+	assert.equal((await state()).draft.direct, true);
+	await switchFolder(ws.orders);
+	assert.equal(await by("prompt").inputValue(), "整理第三季度报表");
 	await clickSend(page);
 	await settled("整理第三季度报表", 1);
 	assert.equal((await qa()).picks, 2);
 	assert.equal((await state()).sessions.length, 1);
-	results.push("没有工作区时发送：取消对话框不发送、文字保留；选定目录后只按一次即发出，只有一条会话");
+	results.push("写好后再选工作区：取消对话框文字保留；选定目录后文字带过去，发出只有一条会话");
 
 	// 四、顶栏「工作区 / 标题」；会话里不显示工作区标签。
 	assert(await by("title-workspace").isVisible());
@@ -519,30 +521,31 @@ try {
 	await by("sidebar-toggle").click();
 	results.push("窄侧栏显示自动化、技能与扩展与设置图标");
 
-	// 十一、不带工作区的首页按发送：展开工作区菜单并注明；关闭不发送，选定后直接发出。
+	// 十一、回到首页：新对话沿用上次用的工作区，不用再选；菜单第一项是「直接对话」，换到已有的工作区不打开对话框。
 	await page.evaluate(() => window.flower.selectSession(""));
-	await until(async () => (await chip().getAttribute("data-empty")) === "", "回到不带工作区的首页");
+	await until(async () => (await state()).draft && !(await state()).draft.direct, "回到沿用工作区的首页");
 	const before = (await state()).sessions.length;
 	const picks = (await qa()).picks;
 	await by("prompt").fill("汇总回款数据");
-	await clickSend(page);
+	await chip().click();
 	await by("workspace-menu").waitFor();
-	assert.equal(await by("workspace-menu").locator(".workspace-menu-note").textContent(), "选好工作区后接着发送这条消息");
-	await shot("发送时选工作区");
+	assert.equal(await by("workspace-menu").locator(".workspace-menu-name").first().textContent(), "直接对话");
+	await shot("首页工作区菜单");
 	await page.keyboard.press("Escape");
 	await by("workspace-menu").waitFor({ state: "hidden" });
 	assert.equal(await by("prompt").inputValue(), "汇总回款数据");
-	assert.equal((await state()).sessions.length, before);
-	await clickSend(page);
+	await chip().click();
 	await by("workspace-menu")
 		.locator(".workspace-menu-item")
 		.filter({ has: page.locator(".workspace-menu-name", { hasText: "订单分析" }) })
 		.click();
+	await until(async () => (await by("workspace-label").textContent()) === "订单分析", "换到订单分析");
+	await clickSend(page);
 	await settled("汇总回款数据", 1);
 	assert.equal((await state()).sessions.length, before + 1);
 	assert.equal((await state()).selected, await sessionId("汇总回款数据"));
 	assert.equal((await qa()).picks, picks);
-	results.push("不带工作区的首页按发送先展开菜单；Esc 关闭不发送，选「订单分析」后直接发出，只多一条会话");
+	results.push("回到首页沿用上次的工作区；菜单第一项是「直接对话」，换到「订单分析」后发出，只多一条会话");
 
 	// 十二、深色主题截图。
 	await page.evaluate(() => window.flowerTheme.apply({ ...window.flowerTheme.saved, mode: "dark" }));
@@ -551,7 +554,7 @@ try {
 	await by("view-sessions").click();
 	await shot("侧栏会话-深色");
 	await page.evaluate(() => window.flower.selectSession(""));
-	await until(async () => (await chip().getAttribute("data-empty")) === "", "深色首页");
+	await until(async () => Boolean((await state()).draft), "深色首页");
 	await shot("首页-深色");
 	await page.evaluate(() => window.flowerTheme.apply({ ...window.flowerTheme.saved, mode: "light" }));
 	await shot("首页-浅色");

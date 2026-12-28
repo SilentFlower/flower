@@ -468,6 +468,8 @@ export function createSkills({ directory, builtin = defaultBuiltin, log = () => 
 	const projectCache = new Map();
 
 	async function projectSkills(workspace, disabled) {
+		// 直接对话的文件夹只放这条对话的文件，没有项目配置；编号也是全部直接对话共用的，不能按它缓存或启停。
+		if (workspace.direct) return [];
 		let base;
 		try {
 			base = await workspaceDirectory(workspace, ".claude/skills");
@@ -713,6 +715,7 @@ export function createSkills({ directory, builtin = defaultBuiltin, log = () => 
 				index.skills.push(entry);
 				return { skill: publicSkill(await loadStored(entry)), skipped: source.skipped ?? 0 };
 			});
+		if (target.direct) throw new Error("直接对话没有工作区，请装为个人技能，或先选择工作区。");
 		return modify(async (index) => {
 			const rootPath = await checkRoot(target);
 			const existing = (await catalog(target, index)).filter(({ place }) => place === "stored" || place === "project");
