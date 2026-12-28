@@ -1036,20 +1036,41 @@
 			});
 		}
 
-		/** 确认后移到回收站。@param {string} path 工作区相对路径 @param {boolean} directory 是否为文件夹 @returns {Promise<void>} */
+		/**
+		 * 确认永久删除。
+		 * @param {string} name 名称 @param {boolean} directory 是否为文件夹 @param {string} reason 为什么不能移到回收站
+		 * @returns {Promise<boolean>} 用户是否确认
+		 */
+		const confirmPermanent = (name, directory, reason) =>
+			menus.confirm(
+				`永久删除「${name}」？`,
+				`${reason}${directory ? "文件夹及其中的内容" : "文件"}删除后无法恢复。`,
+				"永久删除",
+				true,
+			);
+
+		/** 确认后移到回收站；没有回收站时确认后永久删除。@param {string} path 工作区相对路径 @param {boolean} directory 是否为文件夹 @returns {Promise<void>} */
 		async function removeAt(path, directory) {
 			if (!selected) return;
 			const owner = selected.id;
 			const name = path.slice(path.lastIndexOf("/") + 1);
-			const confirmed = await menus.confirm(
-				`删除「${name}」？`,
-				directory ? "文件夹及其中的内容将移到回收站。" : "文件将移到回收站。",
-				"删除",
-				true,
-			);
-			if (!confirmed || selected?.id !== owner) return;
+			const current = () => selected?.id === owner;
 			try {
-				await host.trashWorkspaceEntry(owner, path);
+				const recyclable = await host.workspaceEntryRecyclable(owner, path);
+				if (!current()) return;
+				const confirmed = await (recyclable
+					? menus.confirm(
+							`删除「${name}」？`,
+							directory ? "文件夹及其中的内容将移到回收站。" : "文件将移到回收站。",
+							"删除",
+							true,
+						)
+					: confirmPermanent(name, directory, "WSL 与网络位置里的文件没有回收站。"));
+				if (!confirmed || !current()) return;
+				if (!(await host.trashWorkspaceEntry(owner, path, !recyclable))) {
+					if (!current() || !(await confirmPermanent(name, directory, "系统没能把它移到回收站。")) || !current()) return;
+					await host.trashWorkspaceEntry(owner, path, true);
+				}
 			} catch (error) {
 				// 状态行在文件树末尾，列表长时看不到；用工作台的提示条说明。
 				return menus.toast(message(error), { tone: "error" });

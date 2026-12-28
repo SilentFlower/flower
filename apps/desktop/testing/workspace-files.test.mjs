@@ -6,8 +6,10 @@ import test from "node:test";
 import { approveWorkspace, previewWorkspaceFile } from "../workbench/workspace.mjs";
 import {
 	createEntry,
+	deleteEntry,
 	entryName,
 	readEditable,
+	recyclable,
 	renameEntry,
 	saveEditable,
 	searchWorkspace,
@@ -138,20 +140,40 @@ test("名称校验与新建、改名、移到回收站", async (t) => {
 	await assert.rejects(renameEntry(workspace, ".", "x"), /不能重命名工作区本身/);
 
 	const trashed = [];
-	await trashEntry(workspace, "资料/定稿.MD", async (path) => trashed.push(path));
+	assert.equal(await trashEntry(workspace, "资料/定稿.MD", async (path) => trashed.push(path)), true);
 	assert.equal(trashed.length, 1);
 	assert.ok(trashed[0].endsWith(join("资料", "定稿.MD")));
-	await assert.rejects(
-		trashEntry(workspace, "资料/说明.md", async () => {
-			throw new Error("Failed to move item to trash");
-		}),
-		/无法移到回收站，请在系统的文件管理器中删除。/,
-	);
+	const refuse = async () => {
+		throw new Error("Failed to move item to trash");
+	};
+	assert.equal(await trashEntry(workspace, "资料/说明.md", refuse), false, "移不了时交给界面再问，不自行永久删除");
 	assert.ok(await stat(join(workspace.root, "资料", "说明.md")));
 	await assert.rejects(
 		trashEntry(workspace, ".", async () => {}),
 		/不能删除工作区本身/,
 	);
+});
+
+test("永久删除：连同文件夹内容一起删，不碰软链接指向的内容；WSL 与网络共享没有回收站", async (t) => {
+	const { workspace, file } = await fixture(t);
+	const outside = join(workspace.root, "..", "外部");
+	await mkdir(outside);
+	await writeFile(join(outside, "别删.txt"), "保留");
+	await mkdir(join(workspace.root, "资料", "子"), { recursive: true });
+	await file("资料/子/a.txt", "a");
+	await symlink(outside, join(workspace.root, "资料", "链接目录"));
+	await symlink(join(outside, "不存在"), join(workspace.root, "资料", "断链"));
+	assert.equal(await deleteEntry(workspace, "资料"), true);
+	await assert.rejects(stat(join(workspace.root, "资料")), /ENOENT/);
+	assert.equal(await readFile(join(outside, "别删.txt"), "utf8"), "保留");
+	await assert.rejects(deleteEntry(workspace, "."), /不能删除工作区本身/);
+	await assert.rejects(deleteEntry(workspace, "../外部"), /路径|目录|文件/);
+	assert.ok(await stat(outside));
+
+	assert.equal(recyclable(workspace), true);
+	assert.equal(recyclable({ root: "C:\\项目" }), true);
+	for (const root of ["\\\\wsl.localhost\\Ubuntu\\home\\me", "\\\\server\\共享"])
+		assert.equal(recyclable({ root }), false);
 });
 
 test("搜索：字面与正则、大小写、文件筛选、跳过规则、命中范围、500 处上限与文件名匹配", async (t) => {

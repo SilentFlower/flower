@@ -7,7 +7,7 @@ import { setTimeout } from "node:timers/promises";
 import { startMockModel } from "./mock-model.mjs";
 
 // 文件面板增强的 Windows 实机验收：右栏文件页的编辑（编码与换行符、离开确认、冲突）、旧编码与大文件只读、
-// 新建、改名、移到回收站、全文搜索、只读权限档下照常可用、深色与窄窗；可选第四个参数为 WSL 工作区，核对回收站失败时的说明。
+// 新建、改名、移到回收站、全文搜索、只读权限档下照常可用、深色与窄窗；可选第四个参数为 WSL 工作区，核对没有回收站时的永久删除。
 const [productArg, evidenceArg, toolingArg, wslArg] = process.argv.slice(2);
 assert(
 	process.platform === "win32" && toolingArg,
@@ -618,27 +618,39 @@ try {
 		await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1282, 801));
 		const wsl = await evaluate(() => window.flower.chooseWorkspace());
 		await until(async () => (await state()).selected === wsl, "选中 WSL 工作区");
-		// 移不到回收站时文件会留下，每次用不同的名称。
-		const name = `回收站测试-${Date.now()}.txt`;
-		await evaluate(([id, file]) => window.flower.createWorkspaceEntry(id, ".", file, "file"), [wsl, name]);
+		const name = `永久 删除-${Date.now()}`;
+		const linux = (path) => path.replace(/^\\\\[^\\]+\\[^\\]+/, "").replaceAll("\\", "/");
+		const wslRun = (...args) =>
+			execFileSync("wsl.exe", ["--distribution", wslArg.split("\\")[3], "--exec", ...args], { encoding: "utf8" });
+		const root = linux(wslArg);
+		// 文件夹里带一个指向外部的链接和一个断掉的链接：外部内容要留着，断链不能让删除停在一半。
+		wslRun("mkdir", "-p", `${root}/${name}/子`, `${root}/${name}-外部`);
+		wslRun("touch", `${root}/${name}/子/a.txt`, `${root}/${name}-外部/别删.txt`, `${root}/${name}.txt`);
+		wslRun("ln", "-s", `${root}/${name}-外部`, `${root}/${name}/链接`);
+		wslRun("ln", "-s", "/不存在", `${root}/${name}/断链`);
 		if (!(await by("workspace-panel").isVisible())) await by("workspace-panel-toggle").click();
 		await by("panel-refresh").click();
 		await row(name).waitFor();
 		await app.evaluate(() => {
 			globalThis.panelQA.pick = "删除";
 		});
-		await row(name).click({ button: "right" });
-		await confirmDialog("删除");
-		const outcome = await until(async () => {
-			if (!(await row(name).count())) return "已移到回收站";
-			const toast = page.locator("#toasts", { hasText: "无法移到回收站" });
-			return (await toast.isVisible()) && (await toast.innerText()).trim();
-		}, "删除结果");
-		console.log(`WSL 删除：${outcome}`);
-		assert.match(outcome, /已移到回收站|无法移到回收站，请在系统的文件管理器中删除。/);
-		if (outcome !== "已移到回收站") await readFile(join(wslArg, name));
-		await shot("13-WSL-删除失败提示");
-		results.push(`WSL 工作区经右键删除：${outcome}${outcome === "已移到回收站" ? "" : "（提示条显示，文件仍在）"}`);
+		await row(`${name}.txt`).click({ button: "right" });
+		await page.locator("#confirm-dialog", { hasText: "没有回收站" }).waitFor();
+		await shot("13-WSL-永久删除确认");
+		await confirmDialog("取消");
+		assert(wslRun("ls", root).includes(`${name}.txt`), "取消后文件仍在");
+		for (const target of [`${name}.txt`, name]) {
+			await row(target).click({ button: "right" });
+			const asked = await confirmDialog("永久删除");
+			assert.match(asked, /删除后无法恢复/);
+			await until(async () => !(await row(target).count()), `删除 ${target}`);
+		}
+		const left = wslRun("ls", root).split("\n");
+		assert(!left.includes(name) && !left.includes(`${name}.txt`), "文件与文件夹都已删除");
+		assert.equal(wslRun("ls", `${root}/${name}-外部`).trim(), "别删.txt");
+		await shot("14-WSL-删除后");
+		wslRun("rm", "-rf", "--", `${root}/${name}-外部`);
+		results.push("WSL 工作区：说明没有回收站，取消不删；确认后文件与带链接的文件夹都删干净，链接指向的内容保留");
 	}
 
 	await writeFile(join(evidence, "文件面板验收.json"), `${JSON.stringify({ results }, null, "\t")}\n`);

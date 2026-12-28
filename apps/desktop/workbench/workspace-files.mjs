@@ -2,7 +2,7 @@
 // 路径一律是工作区相对路径，经 workspace.mjs 的校验拒绝越界与链接；编码与写入沿用模型文件工具的同一套规则。
 
 import { createHash } from "node:crypto";
-import { lstat, mkdir, rename, stat, writeFile } from "node:fs/promises";
+import { lstat, mkdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { matchFiles, readChecked, replaceContent, searchScope, writableTarget } from "./file-tools.mjs";
 import { decodeText, encodeText } from "./text-codec.mjs";
@@ -16,6 +16,7 @@ import {
 	workspacePathLabel,
 	workspaceRoots,
 } from "./workspace.mjs";
+import { wslLocation, wslRemove } from "./wsl-helper.mjs";
 
 /** 可在右栏编辑的文件上限，与右栏文本预览相同。 */
 export const editLimit = panelTextLimit;
@@ -197,20 +198,50 @@ export async function renameEntry(workspace, path, name) {
 }
 
 /**
- * 把文件或文件夹移到系统回收站。移不了时说明原因，不改为永久删除。
+ * 这个目录里的文件能不能移到回收站。Windows 的回收站不收「\\」开头的位置：WSL 与网络共享。
+ * @param {object} workspace 已批准工作区
+ * @returns {boolean} 一定不收时为假；为真时仍可能移不成，以 trashEntry 的结果为准
+ */
+export function recyclable(workspace) {
+	return !workspace.root.startsWith("\\\\");
+}
+
+/**
+ * 把文件或文件夹移到系统回收站。移不了时不改为永久删除，由界面再问用户一次。
  * @param {object} workspace 已批准工作区
  * @param {string} path 工作区相对路径，不能是工作区本身
  * @param {(path: string) => Promise<void>} trash 系统回收站操作（Electron shell.trashItem）
- * @returns {Promise<void>}
+ * @returns {Promise<boolean>} 是否移到了回收站，为假时文件仍在原处
  */
 export async function trashEntry(workspace, path, trash) {
 	if (path === ".") throw new Error("不能删除工作区本身。");
 	const actual = await workspaceEntryPath(workspace, path);
 	try {
 		await trash(actual);
+		return true;
 	} catch {
-		throw new Error("无法移到回收站，请在系统的文件管理器中删除。");
+		return false;
 	}
+}
+
+/**
+ * 永久删除文件或文件夹，不能恢复。只在用户确认过「无法恢复」后调用。
+ * @param {object} workspace 已批准工作区
+ * @param {string} path 工作区相对路径，不能是工作区本身
+ * @returns {Promise<boolean>} 删除后为真
+ */
+export async function deleteEntry(workspace, path) {
+	if (path === ".") throw new Error("不能删除工作区本身。");
+	const actual = await workspaceEntryPath(workspace, path);
+	const wsl = wslLocation(actual);
+	await (wsl ? wslRemove(wsl) : rm(actual, { recursive: true })).catch(() => {});
+	// 以文件还在不在为准：删到一半失败、或 rm 没找到对应名称时都不能当作删掉了。
+	const remains = await lstat(actual).then(
+		() => true,
+		({ code }) => code !== "ENOENT",
+	);
+	if (remains) throw new Error("没有删完，文件可能正在使用，或没有删除权限。请关闭使用它的程序后重试。");
+	return true;
 }
 
 /**

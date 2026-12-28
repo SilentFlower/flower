@@ -39,7 +39,8 @@ readEditable / saveEditable / createEntry / renameEntry / trashEntry(workspace, 
   - 关窗：非托盘隐藏的关闭中，`pendingWork()` 或 `unsavedEdit` 任一存在即确认；只有未保存修改时为「「<文件名>」有未保存的修改」/「关闭后修改会丢失。」，按钮仍为「仍然关闭」「取消」。
 - 名称：`entryName` 在所有平台套用 Windows 规则（`/` `\`、`.` `..`、`:*?"<>|`、控制字符、末尾的点或空格、保留设备名、255 字符），与 `workspace.mjs` 的 `relativeParts` 一致；已有文件的名称按原样校验，不去空白。
 - 改名：目标已存在时，只有 `lstat` 的 dev 与 ino 都与原条目相同（不区分大小写的文件系统上只改大小写）才放行；WSL UNC 路径 dev 为 0、ino 仍各不相同，判断成立。
-- 删除：只走 `shell.trashItem`，失败报「无法移到回收站，请在系统的文件管理器中删除。」，不改为永久删除；渲染层用工作台提示条（`toast`）说明，因为状态行在文件树末尾，列表长时看不到。WSL 工作区（`\\wsl.localhost\…`）实测移不到回收站。
+- 删除：默认走 `shell.trashItem`。Windows 的回收站不收 `\\` 开头的位置（WSL、网络共享），`workspaceEntryRecyclable` 为假时直接问「永久删除」；其他位置移不成时 `trashEntry` 返回 `false`，渲染层再问一次。用户确认「无法恢复」后才传 `permanent`，Main 不自行永久删除。
+- 永久删除：WSL 里用 `wsl.exe --exec rm -rf --`，从 Windows 一侧用 `fs.rm` 会卡在断掉的软链接上只删一半。删完文件还在就用提示条（`toast`）报错：状态行在文件树末尾，不容易看到。
 - 新建、改名、删除成功或失败后都清除该工作区的 `fileLists`（@ 补全与搜索文件名共用的 30 秒缓存）。
 - 右键菜单：`edit === true` 时在「复制路径」之后加分隔线与「新建文件」「新建文件夹」（文件行由渲染层换成所在目录），非 `.` 另有「重命名」「删除」；`edit` 缺省时与改动前相同，会话区路径链接的菜单不带这些项。
 - 搜索：
@@ -76,6 +77,6 @@ readEditable / saveEditable / createEntry / renameEntry / trashEntry(workspace, 
 
 ### 6. Tests Required
 
-- `testing/workspace-files.test.mjs`：BOM + CRLF 与 UTF-16LE 往返的字节、GBK / 二进制 / 超过 1 MiB 只读、`changed` / `missing` 与 `force`、链接与越界、名称矩阵、重名与大小写改名、回收站失败说明且原文件仍在、搜索（字面与正则、大小写、glob、`.gitignore`、`node_modules`、二进制、同行多段范围、500 上限、300 字截断后的范围、文件名匹配、超时与取消）、预览的 GB18030 / UTF-16LE / 截断 UTF-8。
+- `testing/workspace-files.test.mjs`：BOM + CRLF 与 UTF-16LE 往返的字节、GBK / 二进制 / 超过 1 MiB 只读、`changed` / `missing` 与 `force`、链接与越界、名称矩阵、重名与大小写改名、移不到回收站时返回 `false` 且原文件仍在、永久删除不碰软链接指向的内容、搜索（字面与正则、大小写、glob、`.gitignore`、`node_modules`、二进制、同行多段范围、500 上限、300 字截断后的范围、文件名匹配、超时与取消）、预览的 GB18030 / UTF-16LE / 截断 UTF-8。
 - `testing/file-panel-host.test.mjs`（真实 Main、preload、worker，harness 记录 `Menu.buildFromTemplate` 与 `shell.trashItem`）：只读档下面板操作可用；新建改名删除后 @ 补全立即变化；模型 `edit_file` 后保存为 `changed`，本轮改动只有模型改的文件；目录、文件、`.` 的菜单项与选择；非当前会话与越界被拒；关窗确认文案与清除后不再询问。
-- Windows `verify-file-panel-windows.mjs`：编码与换行字节、离开确认（返回、Git 页、收起右栏、侧栏换会话、退出应用）、冲突三种选择、GBK 与大文件只读、工具条与右键新建（含文件行）、F2 与 Delete、系统回收站核对、搜索（长文件树下无效正则的说明在视野内）、只读档、660 深色、WSL 删除的提示条。右键菜单项变化时同步 `verify-right-panel-windows.mjs` 的文件行菜单断言。
+- Windows `verify-file-panel-windows.mjs`：编码与换行字节、离开确认（返回、Git 页、收起右栏、侧栏换会话、退出应用）、冲突三种选择、GBK 与大文件只读、工具条与右键新建（含文件行）、F2 与 Delete、系统回收站核对、搜索（长文件树下无效正则的说明在视野内）、只读档、660 深色、WSL 没有回收站时的永久删除（取消不删、带断链的文件夹删干净、链接指向的内容保留）。右键菜单项变化时同步 `verify-right-panel-windows.mjs` 的文件行菜单断言。

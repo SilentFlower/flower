@@ -198,7 +198,9 @@ import {
 } from "./workspace.mjs";
 import {
 	createEntry,
+	deleteEntry,
 	readEditable,
+	recyclable,
 	renameEntry,
 	saveEditable,
 	searchWorkspace,
@@ -7594,8 +7596,12 @@ export function launchWorkbench() {
 	handle("rename-workspace-entry", (id, path, name) =>
 		changeEntries(id, path, (root, inner) => renameEntry(root, inner, name)),
 	);
-	handle("trash-workspace-entry", (id, path) =>
-		changeEntries(id, path, (root, inner) => trashEntry(root, inner, (actual) => shell.trashItem(actual))),
+	handle("workspace-entry-recyclable", (id, path) => readSelectedPath(id, path, (root) => recyclable(root)));
+	// permanent 只在用户确认过「无法恢复」后由界面传入。
+	handle("trash-workspace-entry", (id, path, permanent) =>
+		changeEntries(id, path, (root, inner) =>
+			permanent === true ? deleteEntry(root, inner) : trashEntry(root, inner, (actual) => shell.trashItem(actual)),
+		),
 	);
 	handle("search-workspace", (id, input) =>
 		readSelectedWorkspace(id, async (workspace, signal) => {

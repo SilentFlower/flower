@@ -67,10 +67,17 @@ test("右栏文件操作：真实 Main 与 preload 下编辑、冲突、新建�
 	assert.deepEqual(await api.renameWorkspaceEntry(session, "计划.md", "方案.md"), { path: "方案.md" });
 	assert.deepEqual(await api.workspaceFiles(session, "计划"), []);
 	assert.deepEqual(await api.workspaceFiles(session, "方案"), ["方案.md"]);
-	await api.trashWorkspaceEntry(session, "方案.md");
+	assert.equal(await api.workspaceEntryRecyclable(session, "方案.md"), true);
+	assert.equal(await api.trashWorkspaceEntry(session, "方案.md"), true);
 	assert.equal(desktop.trashedPaths.length, 1);
 	await assert.rejects(stat(join(workspace, "方案.md")), /ENOENT/);
 	assert.deepEqual(await api.workspaceFiles(session, "方案"), []);
+	// 永久删除不经过回收站，只在界面确认过后传入。
+	await api.createWorkspaceEntry(session, ".", "临时.md", "file");
+	assert.equal(await api.trashWorkspaceEntry(session, "临时.md", true), true);
+	assert.equal(desktop.trashedPaths.length, 1);
+	await assert.rejects(stat(join(workspace, "临时.md")), /ENOENT/);
+	assert.deepEqual(await api.workspaceFiles(session, "临时"), []);
 
 	// 搜索：内容命中带范围，文件名与 @ 补全同序。
 	const found = await api.searchWorkspace(session, { query: "待办" });

@@ -101,6 +101,19 @@ export function wslLocation(path) {
 	if (match) return { distro: match[1], linux: match[2].replaceAll("\\", "/") || "/" };
 }
 
+/**
+ * 在 WSL 里永久删除文件或文件夹。从 Windows 一侧逐个删会卡在断掉的软链接上，只删掉一半；rm 只删链接本身，不会删到链接指向的内容。
+ * @param {{ distro: string, linux: string }} location wslLocation 的结果
+ * @returns {Promise<void>}
+ */
+export async function wslRemove({ distro, linux }) {
+	// --exec 不经 shell，名称里的空格、$ 与引号原样传入。大文件夹要删几分钟。
+	await run(wslExe(), ["--distribution", distro, "--exec", "rm", "-rf", "--", linux], {
+		timeout: 10 * 60_000,
+		windowsHide: true,
+	});
+}
+
 function launchHelper(distro, binaries) {
 	return spawn(
 		wslExe(),

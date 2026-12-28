@@ -236,7 +236,8 @@ contextBridge.exposeInMainWorld("flower", {
 	createWorkspaceEntry: (session, directory, name, kind) =>
 		invoke("create-workspace-entry", session, directory, name, kind),
 	renameWorkspaceEntry: (session, path, name) => invoke("rename-workspace-entry", session, path, name),
-	trashWorkspaceEntry: (session, path) => invoke("trash-workspace-entry", session, path),
+	workspaceEntryRecyclable: (session, path) => invoke("workspace-entry-recyclable", session, path),
+	trashWorkspaceEntry: (session, path, permanent) => invoke("trash-workspace-entry", session, path, permanent),
 	searchWorkspace: (session, input) => invoke("search-workspace", session, input),
 	setUnsavedEdit: (name) => invoke("unsaved-edit", name),
 	showPathMenu: (session, path, preview, edit, extras) => invoke("show-path-menu", session, path, preview, edit, extras),
