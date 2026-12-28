@@ -94,8 +94,8 @@ def publish(directory, version, manual_mac, revision="", portable=""):
         raise ValueError("无效的桌面版本")
     tag = "flower-desktop-v" + version
     item = api("releases/tags/" + tag)
-    if item["draft"] or item["prerelease"] or item["tag_name"] != tag:
-        raise ValueError("仅支持已公开的正式版本")
+    if item["draft"] or item["tag_name"] != tag:
+        raise ValueError("仅支持已公开的版本")
     known = release_assets(item["id"])
     prefix = f"Flower-Desktop-{version}-"
     if portable and known.get(prefix + "win32-x64-portable.zip", {}).get("digest") != "sha256:" + portable:

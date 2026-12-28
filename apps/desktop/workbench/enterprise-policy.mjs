@@ -37,6 +37,7 @@ export const policyFieldApi = Object.freeze({
 	"builtins.enabled": "1.8",
 	installer: "1.10",
 	components: "1.11",
+	"update.betaManifestUrl": "1.11",
 });
 /** 后来新增的内置功能与它要求的插件接口版本：旧载荷里没有这个功能，策略写了它的 id 同样按无效退出。 */
 export const policyBuiltinApi = Object.freeze({ "flower-office": "1.11" });
@@ -205,18 +206,25 @@ export function parsePolicy(text, { extensions, builtins, hasFile, ignoreExtra =
 	let update;
 	if (value.update !== undefined) {
 		if (!isObject(value.update)) throw new Error("update 要是对象");
-		only(value.update, new Set(["manifestUrl"]), "update ");
-		const url = URL.parse(value.update.manifestUrl ?? "");
-		if (
-			url?.protocol !== "https:" ||
-			url.username ||
-			url.password ||
-			url.search ||
-			url.hash ||
-			!url.pathname.endsWith(`/${updateName}`)
-		)
-			throw new Error(`update.manifestUrl 要是 https 地址，不带账号、查询与片段，文件名为 ${updateName}`);
-		update = Object.freeze({ manifestUrl: url.href });
+		only(value.update, new Set(["manifestUrl", "betaManifestUrl"]), "update ");
+		const manifest = (field) => {
+			const url = URL.parse(value.update[field] ?? "");
+			if (
+				url?.protocol !== "https:" ||
+				url.username ||
+				url.password ||
+				url.search ||
+				url.hash ||
+				!url.pathname.endsWith(`/${updateName}`)
+			)
+				throw new Error(`update.${field} 要是 https 地址，不带账号、查询与片段，文件名为 ${updateName}`);
+			return url.href;
+		};
+		const manifestUrl = manifest("manifestUrl");
+		// 测试版清单可选；没写时应用里没有渠道选择。
+		const betaManifestUrl = value.update.betaManifestUrl === undefined ? undefined : manifest("betaManifestUrl");
+		if (betaManifestUrl === manifestUrl) throw new Error("update.betaManifestUrl 不能与 manifestUrl 相同");
+		update = Object.freeze({ manifestUrl, ...(betaManifestUrl && { betaManifestUrl }) });
 	}
 
 	// 官方插件要下载的组件放在企业自己的地址上：文件由应用内置的 SHA-256 锁定，换地址换不了内容。

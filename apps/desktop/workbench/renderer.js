@@ -51,9 +51,9 @@ by("home-wordmark").setAttribute("aria-label", window.flowerBrand.name);
 // 静态文案里称呼助手的地方与内置吉祥物（首页、设置行、推理强度滑块）跟品牌走：企业版按策略换名字与头像。
 for (const node of document.querySelectorAll("[data-brand-name]")) node.textContent = window.flowerBrand.name;
 for (const node of document.querySelectorAll("[data-brand-avatar]")) node.src = window.flowerBrand.avatar;
-// 更新提醒的标识是应用图标；企业版的图标是 .ico、页面显示不了，配了助手头像时改用头像。
+// 更新提醒与更新页的标识是应用图标；企业版的图标是 .ico、页面显示不了，配了助手头像时改用头像。
 if (window.flower?.policy?.brand?.avatar)
-	document.querySelector(".update-reminder-mark").src = window.flowerBrand.avatar;
+	for (const node of document.querySelectorAll("[data-brand-mark]")) node.src = window.flowerBrand.avatar;
 const management = window.flowerManagement;
 const sidebarPreference = "flower.desktop.sidebar.collapsed";
 const sidebarViewPreference = "flower.desktop.sidebar.view";
@@ -950,6 +950,7 @@ function chooseAction(title, detail, { apply, alternate }) {
 	return openConfirm(title, detail, apply, { alternate });
 }
 management.useConfirm(confirmAction);
+const syncUpdate = window.flowerUpdates.mount({ ui, confirm: confirmAction });
 const sideChat = window.createSideChat(ui, {
 	panel: workspacePanel,
 	menus: { showMenu, menuNavigation },
@@ -2156,7 +2157,7 @@ function update(next) {
 	const previous = state;
 	const wasReady = state?.ready;
 	state = next;
-	conversationActions.syncUpdate(next.desktopUpdate);
+	syncUpdate(next.desktopUpdate);
 	model = next.model;
 	// 选中群时会话区按没有选中会话处理，群聊面板盖在会话区上。
 	session = next.group ? "" : next.selected;
@@ -4692,7 +4693,7 @@ void window.flowerExternal.start({ toast });
 const unsubscribe = ui.subscribe((message) => {
 	window.flowerPlugins.emit("push", message);
 	if (message.kind === "state") update(message.state);
-	else if (message.kind === "desktop-update") conversationActions.syncUpdate(message.update);
+	else if (message.kind === "desktop-update") syncUpdate(message.update);
 	else if (message.kind === "open-update") management.show("update");
 	else if (message.kind === "update-ready" && management.current() !== "update") {
 		toast(`${window.flowerBrand.name} ${message.version} 已下载，可以安装了。`, {

@@ -7,6 +7,7 @@ import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { packager } from "@electron/packager";
+import { changelogText, readNotes } from "../workbench/changelog.mjs";
 import {
 	macApplicationId,
 	macReleaseFeed,
@@ -195,6 +196,10 @@ try {
 		filter: (path) => !path.endsWith(".test.mjs"),
 	});
 	await writeFile(join(bundle, "workbench", "update-channel.json"), JSON.stringify(channel));
+	await writeFile(
+		join(bundle, "workbench", "changelog.json"),
+		changelogText(readNotes(join(desktop, "release-notes"), version)),
+	);
 
 	const iconset = join(scratch, "Flower.iconset");
 	const icon = join(scratch, "Flower.icns");

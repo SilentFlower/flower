@@ -269,7 +269,8 @@ jobs:
           pattern: desktop-*
           path: ${{ runner.temp }}/release-assets
           merge-multiple: true
-      - name: 发布源码标签对应版本并推进稳定频道
+      # 先进测试版频道，版本页为预发布；转稳定版见 desktop-promote.yml。
+      - name: 发布源码标签对应版本并推进测试版频道
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.version.outputs.number }}

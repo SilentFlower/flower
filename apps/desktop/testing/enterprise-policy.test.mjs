@@ -176,6 +176,12 @@ test("企业策略：每个字段的拒绝", () => {
 		[{ ...base, update: { manifestUrl: "https://updates.example.com/feed.json" } }, /文件名/],
 		[{ ...base, update: { manifestUrl: "https://a:b@updates.example.com/flower-desktop-update.json" } }, /账号/],
 		[{ ...base, update: { manifestUrl: "https://updates.example.com/flower-desktop-update.json?x=1" } }, /查询/],
+		[
+			{ ...base, update: { ...base.update, betaManifestUrl: "http://updates.example.com/beta/x.json" } },
+			/betaManifestUrl .*https/,
+		],
+		[{ ...base, update: { ...base.update, betaManifestUrl: base.update.manifestUrl } }, /不能与 manifestUrl 相同/],
+		[{ ...base, update: { betaManifestUrl: base.update.manifestUrl } }, /update\.manifestUrl/],
 		[{ ...base, plugins: { allowInstall: "no" } }, /plugins.allowInstall/],
 		[{ ...base, plugins: { sign: true } }, /不认识的字段 sign/],
 		[{ ...base, models: [] }, /models 要是对象/],

@@ -39,6 +39,7 @@
 | [右栏仓库参数、打开方式与 Monaco 查看](./right-panel-monaco-and-openwith.md) | Git `repo` 参数、差异全文、`open-with`、1 MiB 文本预览、Monaco 内嵌页与终端 |
 | [正文索引、会话搜索与删除确认](./session-search-and-lifecycle.md) | 正文全文索引、会话搜索、中断恢复与删除会话先确认 |
 | [会话标题、全局指令与统一扩展目录](./session-titles-and-instructions.md) | 会话自动标题与 AI 重命名、全局指令与 FLOWER.md、主区工具与统一技能扩展目录 |
+| [更新渠道与更新日志](./update-tracks.md) | 稳定版/测试版只决定读哪份清单、切换同步完成、回执分文件、不降级、日志合并与测试版判断 |
 | [设置与管理页交互](./settings-and-management.md) | 模型库增删、`flowerManagement` 离开确认、即改即存与 Ctrl+K |
 | [界面变量、区域标记、公共样式与主题服务](./ui-tokens-and-markers.md) | 皮肤可覆盖的公开变量与区域、部件标记清单，写死值守卫，危险样式与菜单统一外观；皮肤登记、层叠与快照回落，窗口底色同步，侧栏换边 |
 | [渲染层插件内核与登记入口](./ui-plugin-kernel.md) | 插件定义与激活、出错隔离、作用域与停用确认，设置栏目、整页与侧栏入口由登记生成，内置插件守卫 |

@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
+import { changelogText, readNotes } from "../workbench/changelog.mjs";
 import { pluginApiVersion } from "../workbench/plugin-manifest.mjs";
 import { buildComputerHelper } from "./build-computer-helper.mjs";
 import { buildWslHelper } from "./build-wsl-helper.mjs";
@@ -184,6 +185,10 @@ try {
 		filter: (path) => !path.endsWith(".test.mjs"),
 	});
 	await writeFile(join(bundle, "workbench", "update-channel.json"), JSON.stringify(channel));
+	await writeFile(
+		join(bundle, "workbench", "changelog.json"),
+		changelogText(readNotes(join(workspace, "release-notes"), version)),
+	);
 	await mkdir(native);
 	if (process.platform === "win32") run("tar.exe", ["-xf", zip, "-C", native], scratch);
 	else run("unzip", ["-q", zip, "-d", native], scratch);

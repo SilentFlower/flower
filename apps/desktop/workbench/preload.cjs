@@ -286,6 +286,8 @@ contextBridge.exposeInMainWorld("flower", {
 	desktopUpdateState: () => invoke("desktop-update-state"),
 	checkDesktopUpdate: () => invoke("check-desktop-update"),
 	restartDesktopUpdate: () => invoke("restart-desktop-update"),
+	setUpdateTrack: (track) => invoke("set-update-track", track),
+	desktopChangelog: (options) => invoke("desktop-changelog", options),
 	scheduleDesktopUpdate: (enabled) => invoke("schedule-desktop-update", enabled),
 	openReplyLink: (url) => invoke("open-reply-link", url),
 	submit: (session, input, first, skill, options) => invoke("submit", session, input, first, skill, options),

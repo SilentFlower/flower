@@ -146,7 +146,8 @@ async function boot() {
 			window.settingsViolations.push(`${event.violatedDirective} ${event.blockedURI}`),
 		);
 	});
-	await page.waitForFunction(() => !document.querySelector("#new-session").disabled);
+	// 重启后页面可能还没载入完，按钮不存在时继续等。
+	await page.waitForFunction(() => document.querySelector("#new-session")?.disabled === false);
 	await size(1280, 800);
 }
 
@@ -516,10 +517,10 @@ try {
 	});
 	await by("extension-install").click();
 	await by("extension-list").getByRole("button", { name: "提取核对项", exact: true }).waitFor();
-	// 技能含内置的「skill-creator」；子代理为内置的调研、核对、执行。
+	// 技能含内置的「skill-creator」与「Office 文档」插件的「office-pptx」（没亲手停用就列出）；子代理为内置的调研、核对、执行。
 	assert.deepEqual(await by("extension-filters").getByRole("button").allInnerTexts(), [
-		"全部6",
-		"技能2",
+		"全部7",
+		"技能3",
 		"子代理3",
 		"扩展1",
 	]);
@@ -563,18 +564,21 @@ try {
 	assert.match(await by("diagnostics-log-path").evaluate((node) => getComputedStyle(node).fontFamily), /JetBrains Mono/);
 	await shot("13-诊断");
 	await settings("update");
-	assert(await by("desktop-update").locator(".settings-row").first().isVisible());
+	assert(await by("desktop-update").locator(".update-card").isVisible());
 	assert.match(await by("desktop-update-version").innerText(), /^Flower Desktop /);
-	// 更新就绪：主进程推一份带 6 条说明的就绪状态。按钮与「更新状态」对齐在说明上方；说明分条、标题加粗，
-	// 超过 3 条先收起，「展开全部」后 6 条都在。重启后这份模拟状态随之消失，不影响后面的步骤。
-	const notes = [
-		"伙伴：侧栏新增「伙伴」分组。伙伴是常驻的 AI 同事，可以从模板或空白新建，设名字、头像、简介、人设，以及新对话用的权限和模型。",
-		"群聊：「＋」菜单可新建群聊，选工作区和 2–6 位伙伴。@ 点名只让被点的回答，不点名时伙伴们按顺序接话，没话说的不发言。",
-		"分工：群聊输入框旁的「安排分工」把任务交给负责人，负责人先只读调研，拆成 1–6 步、每步一位伙伴，出一张计划卡。",
-		"权限：「自动编辑」下，看文件、搜索、git 查看类的命令不再逐条审批，判断不了的照旧询问。",
-		"子代理：「子代理」页不再新建、编辑个人和工作区角色。",
-		"其他：侧栏会话行尾显示最近时间。",
-	].join("\n");
+	// 更新记录来自随应用带的日志，断网也能看；点一版打开更新日志。
+	const history = by("desktop-update-history-list").locator("button");
+	await history.first().waitFor();
+	const version = await history.first().locator("strong").innerText();
+	await history.first().click();
+	await by("update-notes-title").filter({ hasText: version }).waitFor();
+	await by("update-notes-dialog").evaluate((dialog) =>
+		Promise.all(dialog.getAnimations({ subtree: true }).map((animation) => animation.finished)),
+	);
+	assert((await by("update-notes-body").locator(".changelog-items li").count()) > 0);
+	await shot("14-更新日志");
+	await by("update-notes-dialog").getByRole("button", { name: "关闭", exact: true }).click();
+	// 更新就绪：主进程推一份模拟的就绪状态，操作按钮在新版本说明上方。重启后这份状态随之消失，不影响后面的步骤。
 	await app.evaluate(
 		({ BrowserWindow }, update) => {
 			BrowserWindow.getAllWindows()[0].webContents.send("flower:update", { kind: "desktop-update", update });
@@ -584,27 +588,16 @@ try {
 			currentVersion: "0.1.14",
 			version: "0.1.15",
 			channel: "stable",
-			notes,
 			scheduled: false,
 			canRestart: true,
 		},
 	);
 	await by("desktop-update-restart").waitFor();
 	const restartBox = await by("desktop-update-restart").boundingBox();
-	const notesBox = await by("desktop-update-notes").boundingBox();
-	assert(restartBox.y + restartBox.height <= notesBox.y, "按钮在说明上方");
-	const items = by("desktop-update-notes").locator("li");
-	assert.equal(await items.count(), 6);
-	assert.equal(await items.first().locator("strong").innerText(), "伙伴");
-	assert.equal(await items.nth(2).isVisible(), true);
-	assert.equal(await items.nth(3).isVisible(), false);
-	assert.equal(await by("desktop-update-notes-toggle").innerText(), "展开全部");
-	await shot("14-更新就绪收起");
-	await by("desktop-update-notes-toggle").click();
-	assert.equal(await items.nth(5).isVisible(), true);
-	assert.equal(await by("desktop-update-notes-toggle").innerText(), "收起");
-	assert.equal(await by("desktop-update-notes-toggle").getAttribute("aria-expanded"), "true");
-	await shot("14-更新就绪展开");
+	const candidateBox = await by("desktop-update-candidate").boundingBox();
+	assert(restartBox.y + restartBox.height <= candidateBox.y, "按钮在新版本说明上方");
+	assert.equal(await by("desktop-update-release").innerText(), "新版本 0.1.15");
+	await shot("14-更新就绪");
 	await settings("shortcuts");
 	assert.deepEqual(await by("shortcut-settings-list").locator("h3").allInnerTexts(), ["全局", "输入框", "右栏"]);
 	const listed = await by("shortcut-settings-list").locator("dt").allInnerTexts();

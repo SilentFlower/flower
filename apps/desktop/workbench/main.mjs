@@ -58,6 +58,7 @@ import {
 } from "./background-tasks.mjs";
 import { brand, useProductName } from "./brand.mjs";
 import { browserActions, createBrowserAgent } from "./browser-agent.mjs";
+import { changelogView, createChangelog } from "./changelog.mjs";
 import { computerRisks, createComputerAgent, createComputerDriver } from "./computer-agent.mjs";
 import { contextMenuItems, pluginMenuItems, replyMenuItems, revealLabel } from "./context-menu.mjs";
 import { conversationHtml, conversationMarkdown, exportSelectedSegments, exportTurns } from "./conversation-export.mjs";
@@ -394,7 +395,7 @@ export function launchWorkbench() {
 		? enterprise.update &&
 			desktopUpdateChannel({
 				id: "enterprise",
-				manifestUrl: enterprise.update.manifestUrl,
+				...enterprise.update,
 				appId: windowsAppId,
 				...(macOS && { platform: `darwin-${process.arch}` }),
 			})
@@ -1317,6 +1318,20 @@ export function launchWorkbench() {
 		const turns = await usage.requests(id);
 		return rows.map((row) => (turns[row.requestId] ? { ...row, usage: turns[row.requestId] } : row));
 	}
+	// 更新日志：开源版随应用带一份，断网也能看；企业版只用企业自己的线上日志，不混进开源版的说明。
+	const changelog = createChangelog({
+		...(!enterprise && {
+			bundled: fileURLToPath(new URL("./changelog.json", import.meta.url)),
+			notes: fileURLToPath(new URL("../release-notes/", import.meta.url)),
+		}),
+		cache: join(directory, "updates", "changelog.json"),
+	});
+	/** 收下每次检查更新后取到的线上日志；它可能比清单晚到，页面与测试版标记随之刷新。@param {unknown} data 日志文件内容 @returns {Promise<void>} */
+	async function receiveChangelog(data) {
+		await changelog.update(data);
+		send({ kind: "desktop-update", update: updateState() });
+	}
+	/** 更新页、侧栏与诊断共用的更新状态；beta 为真表示当前版本还没发过稳定版，log 变了表示更新日志有新内容。@returns {object} 状态 */
 	function updateState() {
 		const state = desktopUpdater?.state() ?? {
 			phase: "unavailable",
@@ -1329,7 +1344,12 @@ export function launchWorkbench() {
 			scheduled: false,
 			canRestart: false,
 		};
-		return tray ? { ...state, trayAvailable: true } : state;
+		return {
+			...state,
+			log: changelog.revision(),
+			...(changelog.isBeta(appVersion) && { beta: true }),
+			...(tray && { trayAvailable: true }),
+		};
 	}
 	function updateBusy() {
 		return !initialized || pendingWork() > 0;
@@ -5192,6 +5212,7 @@ export function launchWorkbench() {
 		const text = diagnosticText(
 			{
 				...info,
+				update: updateState(),
 				generatedAt: new Date().toISOString(),
 				...(initialized
 					? {
@@ -8382,6 +8403,27 @@ export function launchWorkbench() {
 		void desktopUpdater?.check();
 		return updateState();
 	});
+	handle("set-update-track", (track) => {
+		if (!desktopUpdater?.setTrack) throw new Error("这个安装包不支持切换更新渠道。");
+		desktopUpdater.setTrack(track);
+		return updateState();
+	});
+	/**
+	 * 更新日志。since 与 notes 给「已更新到」提醒用：从哪一版更新来的、当时清单里的说明，另给出这段改动 updated。
+	 * 说明一律来自随包或线上日志，日志里没有这一版时才用清单里的。
+	 */
+	handle("desktop-changelog", ({ since, notes: known } = {}) => {
+		const { version, notes, track } = updateState();
+		const entries = changelog.entries();
+		const view = (current, target) => changelogView({ entries, current, target, track });
+		const updated =
+			typeof since === "string" && view(since, { version: appVersion, notes: typeof known === "string" ? known : "" });
+		return {
+			...view(appVersion, version && { version, notes: notes ?? "" }),
+			latest: changelog.latest(),
+			...(updated?.pending && { updated: updated.pending }),
+		};
+	});
 	handle("schedule-desktop-update", (enabled) =>
 		serializeTaskChange(() => desktopUpdater?.schedule(enabled) ?? updateState()),
 	);
@@ -9191,6 +9233,7 @@ export function launchWorkbench() {
 				notify: announceUpdate,
 				busy: updateBusy,
 				storage: safeStorage,
+				changelog: receiveChangelog,
 				// 正式与企业频道经 Electron 网络栈（系统代理与证书）；QA 的回环地址直接请求。
 				fetcher:
 					updateChannel.id !== "qa"
@@ -9214,6 +9257,7 @@ export function launchWorkbench() {
 				notify: announceUpdate,
 				busy: updateBusy,
 				storage: safeStorage,
+				changelog: receiveChangelog,
 				fetcher: async (url, options) => {
 					const { net } = await import("electron");
 					return electronReleaseFetch((request) => net.request(request))(url, options);

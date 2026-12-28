@@ -2,7 +2,7 @@
 
 维护发布流程时，标签、三端验收、稳定频道和故障恢复遵循[桌面发版规范](../../.trellis/spec/flower-desktop/frontend/public-release.md)。
 
-Windows x64 首次安装可下载 `*-win32-x64-setup.exe`，安装向导支持自选空文件夹或已有的 Flower Desktop 安装目录，默认勾选创建桌面快捷方式。也可从开始菜单启动。便携用户可下载 `*-win32-x64-portable.zip`，完整解压后双击顶层的 `Flower Desktop.exe`。两种安装方式使用同一个 Windows 稳定更新频道。
+Windows x64 首次安装可下载 `*-win32-x64-setup.exe`，安装向导支持自选空文件夹或已有的 Flower Desktop 安装目录，默认勾选创建桌面快捷方式。也可从开始菜单启动。便携用户可下载 `*-win32-x64-portable.zip`，完整解压后双击顶层的 `Flower Desktop.exe`。两种安装方式使用同一套更新频道，默认收稳定版，可在「设置 › 应用更新」换到测试版。
 
 Windows 从 0.1.6 起，点窗口右上角的 × 会将工作台收到系统托盘。后台任务继续执行。单击通知区域里的 Flower 图标可以恢复窗口，右键选择「退出 Flower」可以结束程序。已安排在退出时安装的更新会在这一步应用。
 
@@ -23,7 +23,14 @@ macOS 免费分发版提供 `*-darwin-arm64-manual.dmg`（Apple Silicon）和 `*
    git push origin refs/tags/flower-desktop-v0.1.5
    ```
 
-4. 在 Actions 核对本轮选定的平台均通过后，工作流发布对应标签的版本页，附上首装包、更新 ZIP 和 `SHA256SUMS.txt`。首次发布会另外建立固定的 `flower-desktop-stable` Release。版本页的更新 ZIP 可恢复单个版本的稳定频道投放。
+4. 在 Actions 核对本轮选定的平台均通过后，工作流发布对应标签的版本页，附上首装包、更新 ZIP 和 `SHA256SUMS.txt`。版本页此时是预发布，只有选了测试版的用户会收到。首次发布会另外建立固定的 `flower-desktop-beta` 与 `flower-desktop-stable` Release。版本页的更新 ZIP 可恢复单个版本的频道投放。
+5. 测试版用着没问题，再把它转为稳定版。转正用的是同一份安装包，不重新构建：
+
+   ```sh
+   git push origin <同一个提交SHA>:refs/tags/flower-desktop-promote-v0.1.5
+   ```
+
+   工作流进入默认分支后，也可在 Actions 的「Flower Desktop 转为稳定版」手工运行。中间有几个测试版没转正也没关系，稳定版的更新说明会合并它与上一个稳定版之间的全部改动。
 
 | Secret | 用途 |
 | --- | --- |
@@ -35,13 +42,23 @@ macOS 免费分发版提供 `*-darwin-arm64-manual.dmg`（Apple Silicon）和 `*
 
 ## 更新与重试
 
-Windows 版本的更新说明可写在 `apps/desktop/release-notes/X.Y.Z.txt`。发行作业将对应版本的文字放入稳定清单，旧客户端可在「应用更新」中阅读。
+更新说明写在 `apps/desktop/release-notes/X.Y.Z.txt`：第一行写日期，`新功能`、`改进`、`修复`、`仅测试版` 各自单独成行作标题，下面每行一条。`仅测试版` 写只影响测试版用户的改动，合并成稳定版说明时会去掉。发行作业把它放进更新清单和更新日志，用户在「应用更新」里阅读。
 
-Windows 首装 ZIP 含顶层启动器、版本指针及运行目录。稳定频道的 Windows 更新 ZIP 只含一个版本的载荷。0.1.4 客户端继续读取 `flower-desktop-stable/flower-desktop-update.json`。应用自动下载校验，用户可立即重启或安排退出安装。流水线从首装 ZIP 启动真实程序；另一个并行作业用两个回环版本演练旧应用后台下载、退出安装和重开资料，两者都通过才进入汇总核验。
+```text
+2026-12-28
+新功能
+更新渠道：可以在稳定版和测试版之间切换。
+修复
+删除：WSL 里的文件可以从右栏删除了。
+仅测试版
+启动：修好上一个测试版的闪退。
+```
+
+Windows 首装 ZIP 含顶层启动器、版本指针及运行目录。频道里的 Windows 更新 ZIP 只含一个版本的载荷。0.1.4 客户端继续读取 `flower-desktop-stable/flower-desktop-update.json`。应用自动下载校验，用户可立即重启或安排退出安装。流水线从首装 ZIP 启动真实程序；另一个并行作业用两个回环版本演练旧应用后台下载、退出安装和重开资料，两者都通过才进入汇总核验。
 
 Mac 的 DMG 用于首次安装。应用内由 Electron 的原生 Squirrel 更新器按架构读取 `flower-desktop-mac-arm64.json` 或 `flower-desktop-mac-x64.json`，下载同一架构且签名匹配的应用 ZIP。正式标签构建会校验签名、公证票据，另以隔离身份演练两版签名应用的真实升级。原生更新就绪后，可立即重启或在正常退出时应用。
 
-本轮平台制品以及汇总核验全部成功后才进入发布作业。版本化更新包先上传并核对远端摘要，再逐个替换本轮平台的频道清单。Windows 单独发布时只推进 `flower-desktop-update.json`。若中途出错，在同一标签上重新运行失败作业即可。已发布版本作为重试时的制品来源；更高版本已经到达稳定频道后，较旧版本的发布会被拒绝。稳定 Release 的清单需要可编辑，仓库开启强制不可变 Release 前需先迁移固定频道地址。
+本轮平台制品以及汇总核验全部成功后才进入发布作业。版本化更新包先上传并核对远端摘要，再逐个替换本轮平台的频道清单。Windows 单独发布时只推进 `flower-desktop-update.json`。若中途出错，在同一标签上重新运行失败作业即可。已发布版本作为重试时的制品来源；更高版本已经到达频道后，较旧版本的发布与转正会被拒绝。稳定 Release 的清单需要可编辑，仓库开启强制不可变 Release 前需先迁移固定频道地址。
 
 ## 补发首装包
 

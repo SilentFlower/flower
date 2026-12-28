@@ -280,6 +280,7 @@ test("正式清单尚未发布显示中立状态，区分失联和制品缺失",
 		fetcher: async (url) => {
 			requests.push(url.href);
 			if (mode === "offline") throw new Error("连接失败");
+			if (mode === "published" && url.href.endsWith(".zip")) return new Response(archive);
 			if (mode === "unpublished" || url.href !== config.url.href) return new Response(null, { status: 404 });
 			return Response.json({ ...manifest, channel: "stable" });
 		},
@@ -293,6 +294,14 @@ test("正式清单尚未发布显示中立状态，区分失联和制品缺失",
 	assert.match((await updater.check()).error, /无法连接/);
 	mode = "assetMissing";
 	assert.match((await updater.check()).error, /制品暂时不可用/);
+	// 发布器换清单时会短暂取不到：已备好的更新与退出时安装的安排都留着。
+	mode = "published";
+	assert.equal((await updater.check()).phase, "ready");
+	await updater.schedule(true);
+	mode = "unpublished";
+	const kept = await updater.check();
+	assert.deepEqual([kept.phase, kept.version, kept.scheduled], ["ready", "1.0.1", true]);
+	assert.equal(updater.wantsInstall(), true);
 });
 
 test("系统代理传输暴露手动跳转和续传响应，超时会取消请求", async () => {
@@ -454,6 +463,141 @@ test("助手交接失败后恢复已准备版本并撤销旧的退出安排", as
 	assert.equal(reopened.wantsInstall(), false);
 	await reopened.onQuit();
 	assert.deepEqual(handoff, []);
+});
+
+/** 两个渠道各一份清单的回环下载源；versions 可随时改，hold 为真时制品请求停住不回。 */
+async function tracks(t, versions) {
+	const requests = [];
+	const waiting = [];
+	const release = () => {
+		for (const send of waiting.splice(0)) send();
+	};
+	const source = { versions, requests, hold: false, release };
+	source.config = await serve(t, (request, response) => {
+		requests.push(request.url);
+		const track = request.url.startsWith("/beta/") ? "beta" : "stable";
+		const version = source.versions[track];
+		if (request.url.endsWith(".json")) {
+			if (request.url.includes("changelog"))
+				return response.end(JSON.stringify({ product: "Flower Desktop", versions: [] }));
+			if (!version) return response.writeHead(404).end();
+			const download = `Flower-Desktop-${version}-win32-x64.zip`;
+			return response.end(JSON.stringify({ ...manifest, version, download, notes: track }));
+		}
+		if (!source.hold) return response.end(archive);
+		waiting.push(() => response.end(archive));
+	});
+	t.after(source.release);
+	return source;
+}
+const settled = async (updater, check) => {
+	const deadline = Date.now() + 5000;
+	while (!check(updater.state())) {
+		assert(Date.now() < deadline, `状态没有到位：${JSON.stringify(updater.state())}`);
+		await new Promise((resolve) => setTimeout(resolve, 5));
+	}
+	return updater.state();
+};
+
+test("更新渠道：缺省稳定版；切到测试版立即检查并记住，切回后留在当前版本并说明，稳定版追上后照常更新", async (t) => {
+	const source = await tracks(t, { stable: "1.0.0" });
+	const logs = [];
+	const host1 = await host(t, source.config, { changelog: async (data) => logs.push(data) });
+	const updater = host1.launch();
+	assert.deepEqual([updater.state().track, updater.state().tracks], ["stable", ["stable", "beta"]]);
+	assert.equal((await updater.check()).phase, "current");
+	assert.equal(logs.length, 1, "每次检查后另取更新日志");
+	assert(updater.state().checkedAt > 0);
+
+	updater.setTrack("beta");
+	assert.equal((await settled(updater, ({ phase }) => phase === "unpublished")).track, "beta", "测试版还没有发布");
+	source.versions = { stable: "1.0.0", beta: "1.0.3" };
+	const ready = await updater.check();
+	assert.deepEqual([ready.phase, ready.version, ready.notes], ["ready", "1.0.3", "beta"]);
+	assert(source.requests.includes("/beta/Flower-Desktop-1.0.3-win32-x64.zip"));
+	assert.equal(host1.launch().state().track, "beta", "重启后仍是测试版");
+
+	// 装上 1.0.3 后切回稳定版：不降级，写明稳定版到哪了。
+	const installed = await host(t, source.config, {}, "1.0.3");
+	const after = installed.launch();
+	after.setTrack("beta");
+	await settled(after, ({ phase }) => phase === "current");
+	assert.equal(after.state().ahead, undefined);
+	after.setTrack("stable");
+	assert.equal((await settled(after, ({ phase }) => phase === "current")).ahead, "1.0.0");
+	source.versions.stable = "1.0.4";
+	const next = await after.check();
+	assert.deepEqual([next.phase, next.version, next.ahead], ["ready", "1.0.4", undefined]);
+
+	assert.throws(() => after.setTrack("nightly"), /不支持切换/);
+	const plain = await host(t, { ...source.config, beta: undefined });
+	assert.equal(plain.launch().state().tracks, undefined, "没有测试版清单时没得选");
+	assert.throws(() => plain.launch().setTrack("beta"), /不支持切换/);
+});
+
+test("切换渠道立刻作废旧渠道的安装安排：下载中、已安排退出安装、启动恢复途中都不会装上", async (t) => {
+	const source = await tracks(t, { stable: "1.0.0", beta: "1.0.3" });
+	const { launch, handoff, directory } = await host(t, source.config);
+	const updater = launch();
+	updater.setTrack("beta");
+	await settled(updater, ({ phase }) => phase === "ready");
+	await updater.schedule(true);
+	assert(updater.wantsInstall());
+	// 旧版应用读 ready.json：测试版的回执不能放在那里。
+	await assert.rejects(lstat(join(directory, "updates", "ready.json")), /ENOENT/);
+	await lstat(join(directory, "updates", "ready-beta.json"));
+
+	// 启动时正在恢复这份安排，用户马上切回稳定版。
+	let staging;
+	const entered = new Promise((resolve) => {
+		staging = resolve;
+	});
+	let finish;
+	const restoring = launch({
+		stage: () =>
+			new Promise((resolve) => {
+				finish = resolve;
+				staging();
+			}),
+	});
+	await entered;
+	restoring.setTrack("stable");
+	assert.equal(restoring.wantsInstall(), false);
+	finish();
+	assert.equal((await settled(restoring, ({ phase }) => phase === "current")).scheduled, false);
+	await assert.rejects(lstat(join(directory, "updates", "ready-beta.json")), /ENOENT/);
+	await restoring.onQuit();
+	assert.deepEqual(handoff, []);
+	assert.equal(launch().state().track, "stable", "切换当时就已写盘");
+
+	// 下载到一半切换：旧下载收尾后不改状态。
+	source.hold = true;
+	restoring.setTrack("beta");
+	await settled(restoring, ({ phase }) => phase === "downloading");
+	restoring.setTrack("stable");
+	source.release();
+	const state = await settled(restoring, ({ phase }) => phase === "current");
+	assert.deepEqual([state.track, state.version, restoring.wantsInstall()], ["stable", undefined, false]);
+});
+
+test("两个渠道是同一版本时不重新下载；渠道设置写不进去时什么都不变", async (t) => {
+	const source = await tracks(t, { stable: "1.0.3", beta: "1.0.3" });
+	const { launch, directory } = await host(t, source.config);
+	const updater = launch();
+	assert.equal((await updater.check()).phase, "ready");
+	const downloads = () => source.requests.filter((url) => url.endsWith(".zip")).length;
+	assert.equal(downloads(), 1);
+	updater.setTrack("beta");
+	await settled(updater, ({ phase }) => phase === "ready");
+	assert.equal(downloads(), 1);
+
+	await updater.schedule(true);
+	await rm(join(directory, "update-track.json"));
+	await mkdir(join(directory, "update-track.json", "占位"), { recursive: true });
+	assert.throws(() => updater.setTrack("stable"), /没能保存更新渠道/);
+	assert.deepEqual([updater.state().track, updater.wantsInstall()], ["beta", true]);
+	updater.restart();
+	assert.throws(() => updater.setTrack("stable"), /正在安装更新/);
 });
 
 test("旧平铺或开发入口通过受限 preload 返回迁移状态", async (t) => {

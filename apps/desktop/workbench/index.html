@@ -24,6 +24,7 @@
 	<link rel="stylesheet" href="./ui/subagents.css">
 	<link rel="stylesheet" href="./ui/partner-delegation.css">
 	<link rel="stylesheet" href="./ui/conversation-actions.css">
+	<link rel="stylesheet" href="./ui/updates.css">
 	<link rel="stylesheet" href="./ui/ask-user.css">
 	<link rel="stylesheet" href="./ui/management.css">
 	<link rel="stylesheet" href="./ui/settings-panels.css">
@@ -89,6 +90,7 @@
 	<script src="./ui/subagents.js" defer></script>
 	<script src="./ui/partner-delegation.js" defer></script>
 	<script src="./ui/conversation-actions.js" defer></script>
+	<script src="./ui/updates.js" defer></script>
 	<script src="./ui/shortcuts.js" defer></script>
 	<script src="./ui/model-icons.js" defer></script>
 	<script type="module" src="./ui/model-apis.mjs"></script>
@@ -283,18 +285,18 @@
 			<div class="sidebar-footer" data-part="sidebar-footer">
 				<section class="update-reminder" id="update-reminder" aria-labelledby="update-reminder-title" hidden>
 					<button class="button quiet update-reminder-close" id="update-reminder-close" type="button" aria-label="关闭更新提醒" title="关闭"><svg class="icon" aria-hidden="true"><use href="#icon-panel-close"/></svg></button>
-					<img src="./ui/flower-icon.png" class="update-reminder-mark" width="30" height="30" alt="">
+					<img src="./ui/flower-icon.png" class="update-reminder-mark" data-brand-mark width="30" height="30" alt="">
 					<h2 id="update-reminder-title"></h2>
 					<p id="update-reminder-detail"></p>
 					<progress class="update-reminder-progress" id="update-reminder-progress" max="100" aria-label="更新下载进度" hidden></progress>
-					<button class="button quiet update-reminder-link" id="update-reminder-notes" type="button" aria-haspopup="dialog" aria-controls="update-notes-dialog">查看更新公告</button>
+					<button class="button quiet update-reminder-link" id="update-reminder-notes" type="button" aria-haspopup="dialog" aria-controls="update-notes-dialog">查看更新内容</button>
 					<button class="button primary update-reminder-action" id="update-reminder-action" type="button">立即重启</button>
 				</section>
 				<button class="button quiet sidebar-user" id="sidebar-user" data-part="sidebar-user" type="button" aria-haspopup="menu" hidden><span class="sidebar-user-mark" id="sidebar-user-mark" data-part="sidebar-user-mark" aria-hidden="true"></span><span id="sidebar-user-name" data-part="sidebar-user-name"></span><small class="settings-version" id="sidebar-user-version"></small></button>
 				<button class="button quiet" id="theme-open" type="button" aria-controls="management-page" aria-label="本机工作台，应用设置" title="应用设置">
 					<img src="./ui/flower-avatar.webp" class="settings-avatar" data-brand-avatar width="22" height="22" alt="">
 					<span class="settings-label">设置</span>
-					<small class="settings-version" id="desktop-version"></small>
+					<small class="settings-version"><span id="desktop-version"></span><span id="desktop-version-beta" hidden> 测试版</span></small>
 					<svg class="icon" aria-hidden="true"><use href="#icon-settings"/></svg>
 				</button>
 			</div>
@@ -917,26 +919,40 @@
 						</section>
 						<section class="management-pane" id="desktop-update" hidden aria-labelledby="desktop-update-title">
 							<header class="management-heading"><div><h2 id="desktop-update-title" tabindex="-1">应用更新</h2><p>新版本在后台下载，可以选择退出时更新或立即重启更新。</p></div></header>
-							<section class="settings-group" data-part="settings-group" aria-label="版本与更新">
-								<div class="settings-rows">
-									<div class="settings-row" data-part="settings-row">
-										<div class="settings-row-label"><span class="settings-row-name">当前版本</span><span class="settings-row-hint" id="desktop-update-version"></span></div>
-										<div class="settings-row-control"><button type="button" class="button secondary" id="desktop-update-check">检查更新</button></div>
+							<section class="update-card" aria-label="当前版本">
+								<div class="update-now">
+									<img src="./ui/flower-icon.png" data-brand-mark width="40" height="40" alt="">
+									<div class="update-now-text">
+										<p class="update-now-version"><span id="desktop-update-version"></span><span class="update-tag" id="desktop-update-beta" hidden>测试版</span></p>
+										<p class="feedback" id="desktop-update-feedback" role="status"></p>
+										<small id="desktop-update-checked"></small>
 									</div>
-									<div class="settings-row desktop-update-state" data-part="settings-row">
-										<div class="settings-row-label">
-											<span class="settings-row-name">更新状态</span>
-											<p class="feedback settings-row-hint" id="desktop-update-feedback" role="status"></p>
-											<div id="desktop-update-transfer" hidden><progress id="desktop-update-progress" max="100" aria-label="更新下载进度"></progress><span id="desktop-update-transfer-label" aria-hidden="true"></span></div>
-											<p class="settings-row-hint" id="desktop-update-schedule-note" hidden></p>
-										</div>
-										<div class="settings-row-control">
-											<button type="button" class="button secondary" id="desktop-update-schedule" hidden>退出时更新</button>
-											<button type="button" class="button primary" id="desktop-update-restart" hidden>立即重启更新</button>
-										</div>
-										<div id="desktop-update-candidate" class="update-candidate" hidden><strong id="desktop-update-release"></strong><ul id="desktop-update-notes" class="update-notes" hidden></ul><button type="button" class="button quiet update-notes-toggle" id="desktop-update-notes-toggle" aria-controls="desktop-update-notes" aria-expanded="false" hidden>展开全部</button></div>
+									<div class="update-now-actions">
+										<button type="button" class="button secondary" id="desktop-update-check">检查更新</button>
+										<button type="button" class="button secondary" id="desktop-update-download" hidden>打开下载页面</button>
+										<button type="button" class="button secondary" id="desktop-update-schedule" hidden>退出时更新</button>
+										<button type="button" class="button primary" id="desktop-update-restart" hidden>立即重启更新</button>
 									</div>
+									<div id="desktop-update-transfer" hidden><progress id="desktop-update-progress" max="100" aria-label="更新下载进度"></progress><span id="desktop-update-transfer-label" aria-hidden="true"></span></div>
+									<p id="desktop-update-schedule-note" hidden></p>
 								</div>
+								<div class="update-candidate" id="desktop-update-candidate" hidden>
+									<p class="update-candidate-head"><strong id="desktop-update-release"></strong><small id="desktop-update-release-meta"></small></p>
+									<div id="desktop-update-notes"></div>
+									<button type="button" class="button quiet" id="desktop-update-notes-open" aria-haspopup="dialog" aria-controls="update-notes-dialog">查看更新内容</button>
+								</div>
+							</section>
+							<section class="settings-group" data-part="settings-group" id="desktop-update-track" aria-labelledby="desktop-update-track-title" hidden>
+								<div class="settings-group-head"><h3 id="desktop-update-track-title">更新渠道</h3></div>
+								<div class="update-tracks" role="radiogroup" aria-labelledby="desktop-update-track-title">
+									<label class="update-track"><input type="radio" name="update-track" value="stable"><strong>稳定版</strong><small class="update-track-latest"></small><span class="update-track-hint">更新少，都先经过测试版验证。</span></label>
+									<label class="update-track"><input type="radio" name="update-track" value="beta"><strong>测试版</strong><small class="update-track-latest"></small><span class="update-track-hint">更新勤，先用上新功能，也可能遇到问题。</span></label>
+								</div>
+							</section>
+							<section class="settings-group" data-part="settings-group" id="desktop-update-history" aria-labelledby="desktop-update-history-title" hidden>
+								<div class="settings-group-head"><h3 id="desktop-update-history-title">更新记录</h3></div>
+								<div class="update-history-list" id="desktop-update-history-list"></div>
+								<button type="button" class="button quiet" id="desktop-update-history-more" hidden>显示更早的版本</button>
 							</section>
 						</section>
 						<section class="management-pane usage-page" id="usage-settings" hidden aria-labelledby="usage-title">
@@ -1459,11 +1475,11 @@ description: 汇总本周进展与下周计划。用户要写周报时使用。
 	</dialog>
 	<dialog data-region="dialog" id="update-notes-dialog" class="flower-settings tier3-dialog" aria-labelledby="update-notes-title">
 		<form method="dialog">
-			<header class="tier3-heading"><h2 id="update-notes-title"></h2><p id="update-notes-meta"></p></header>
-			<div class="tier3-scroll update-notes-body" id="update-notes-body"></div>
+			<header class="tier3-heading"><h2 id="update-notes-title"></h2><p id="update-notes-meta"></p><div class="changelog-versions" id="update-notes-versions" role="group" aria-label="按版本查看" hidden></div></header>
+			<div class="tier3-scroll changelog-body" id="update-notes-body"></div>
 			<footer class="settings-actions">
 				<button type="submit" class="button secondary" value="close">关闭</button>
-				<button type="button" class="button primary" id="update-notes-action">立即重启</button>
+				<button type="button" class="button primary" id="update-notes-action" hidden>立即重启</button>
 			</footer>
 		</form>
 	</dialog>

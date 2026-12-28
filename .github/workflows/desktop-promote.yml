@@ -1,0 +1,43 @@
+name: Flower Desktop 转为稳定版
+
+# 把已经发到测试版的版本转成稳定版：从版本页取原制品，只切换稳定频道的清单，不重新构建。
+# 平时推 flower-desktop-promote-vX.Y.Z 标签触发；工作流进入默认分支后也可在 Actions 页面手工运行。
+on:
+  push:
+    tags: ['flower-desktop-promote-v*']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: '要转为稳定版的版本号，须已发布到测试版'
+        required: true
+
+permissions:
+  contents: write
+
+# 与发行工作流的 publish 作业同组：两边都会改更新日志，不能同时进行。
+concurrency:
+  group: flower-desktop-stable
+  cancel-in-progress: false
+
+jobs:
+  promote:
+    if: github.repository == 'SilentFlower/flower'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: 核对制品并切换稳定频道
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT: ${{ inputs.version }}
+        run: |
+          set -eu
+          case "$GITHUB_EVENT_NAME" in
+            push) version="${GITHUB_REF_NAME#flower-desktop-promote-v}" ;;
+            workflow_dispatch) version="$INPUT" ;;
+          esac
+          # 平台范围以那个版本发布时的工作流为准。
+          target=$(git fetch -q --depth 1 origin "refs/tags/flower-desktop-v$version" && git show FETCH_HEAD:.github/workflows/desktop-release.yml | sed -n 's/^  RELEASE_TARGET: //p')
+          python3 apps/desktop/scripts/publish-desktop.py --promote --target "$target" "$version"

@@ -3,6 +3,7 @@ import hashlib
 import importlib.util
 import json
 import plistlib
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -14,15 +15,115 @@ release = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(release)
 
 
+class Hub:
+    """内存里的 GitHub 仓库，接住发布器的全部 gh 调用。fail_at 为第几次写操作时断线（已写入的保留）。"""
+
+    def __init__(self):
+        self.releases, self.serial, self.writes, self.fail_at, self.log = {}, 0, 0, None, []
+
+    def write(self, label):
+        self.writes += 1
+        self.log.append(label)
+        if self.writes == self.fail_at:
+            raise RuntimeError("模拟断线：" + label)
+
+    def add(self, tag, name, data):
+        self.serial += 1
+        self.releases[tag]["files"][name] = {"id": self.serial, "data": data}
+
+    def files(self, tag):
+        return {name: item["data"] for name, item in self.releases[tag]["files"].items()} if tag in self.releases else {}
+
+    def view(self, item):
+        return {key: item[key] for key in ("id", "tag_name", "draft", "prerelease")}
+
+    def gh(self, *args, missing_ok=False):
+        args = [str(value) for value in args]
+        return self.api(args, missing_ok) if args[0] == "api" else self.command(args)
+
+    def api(self, args, missing_ok):
+        path = args[1].removeprefix(f"repos/{release.REPO}/")
+        fields = dict(value.split("=", 1) for flag, value in zip(args, args[1:]) if flag in ("-f", "-F"))
+        if path.startswith("commits/"):
+            return json.dumps({"sha": "3" * 40})
+        if path == "releases" and "POST" in args:
+            self.serial += 1
+            self.releases[fields["tag_name"]] = {"id": self.serial, "tag_name": fields["tag_name"], "draft": True,
+                                                 "prerelease": False, "latest": False, "files": {}}
+            self.write("创建草稿 " + fields["tag_name"])
+            return json.dumps(self.view(self.releases[fields["tag_name"]]))
+        if path.startswith("releases/tags/"):
+            item = self.releases.get(path.removeprefix("releases/tags/"))
+            if item and not item["draft"]:
+                return json.dumps(self.view(item))
+            assert missing_ok
+            return None
+        if path.startswith("releases?"):
+            return json.dumps([[self.view(item) for item in self.releases.values()]])
+        if match := re.fullmatch(r"releases/(\d+)/assets\?per_page=100", path):
+            item = next(item for item in self.releases.values() if item["id"] == int(match[1]))
+            return json.dumps([[{"id": f["id"], "name": name, "state": "uploaded", "size": len(f["data"]),
+                                 "digest": "sha256:" + hashlib.sha256(f["data"]).hexdigest()}
+                                for name, f in item["files"].items()]])
+        number = int(path.removeprefix("releases/assets/"))
+        files, name = next((item["files"], name) for item in self.releases.values()
+                           for name, f in item["files"].items() if f["id"] == number)
+        if "DELETE" in args:
+            del files[name]
+        else:
+            assert fields["name"] not in files, "改名时目标已存在"
+            files[fields["name"]] = files.pop(name)
+        self.write(f"改动附件 {name}")
+        return "{}"
+
+    def command(self, args):
+        action, tag = args[1], args[2]
+        item = self.releases[tag]
+        if action == "upload":
+            for path in args[3:args.index("--repo")]:
+                if path != "--clobber":
+                    assert "--clobber" in args or Path(path).name not in item["files"]
+                    self.add(tag, Path(path).name, Path(path).read_bytes())
+                    self.write(f"上传 {tag} {Path(path).name}")
+        elif action == "download":
+            folder = Path(args[args.index("--dir") + 1])
+            wanted = args[args.index("--pattern") + 1] if "--pattern" in args else None
+            for name, file in item["files"].items():
+                if wanted in (None, name):
+                    (folder / name).write_bytes(file["data"])
+        else:
+            item["draft"] = item["draft"] and "--draft=false" not in args
+            item["prerelease"] = "--prerelease" in args or (item["prerelease"] and "--prerelease=false" not in args)
+            if "--latest" in args:
+                for other in self.releases.values():
+                    other["latest"] = other is item
+            self.write("公开 " + tag)
+        return ""
+
+    def feed(self, tag):
+        return json.loads(self.files(tag)[release.FEED])
+
+    def stable(self):
+        """日志里各版本是否发过稳定版。"""
+        return {v["version"]: v["stable"] for v in json.loads(self.files(release.STABLE)[release.CHANGELOG])["versions"]}
+
+
 class ReleaseTests(unittest.TestCase):
-    """用小型真实 ZIP 与模拟的 Release 资产验证发布顺序和恢复边界。"""
+    """用小型真实 ZIP 与内存里的仓库验证发布顺序和恢复边界。"""
 
     def setUp(self):
         self.scratch = tempfile.TemporaryDirectory()
         self.addCleanup(self.scratch.cleanup)
-        self.root = Path(self.scratch.name)
-        self.version = "1.10.3"
-        self.prefix = "Flower-Desktop-1.10.3-"
+        self.root = Path(self.scratch.name) / "assets"
+        self.build("1.10.3")
+
+    def build(self, version):
+        """生成一个版本的全部制品。"""
+        self.root.mkdir(exist_ok=True)
+        for old in self.root.iterdir():
+            old.unlink()
+        self.version = version
+        self.prefix = f"Flower-Desktop-{version}-"
         self.win = self.prefix + "win32-x64.zip"
         base = {"product": "Flower Desktop", "version": self.version, "platform": "win32-x64", "channel": "stable"}
         # 包内标记另带插件接口版本（package-windows 写入，企业组包据此核对扩展）；更新清单里没有这一项。
@@ -103,35 +204,6 @@ class ReleaseTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "应用身份"):
             release.validate(self.root, self.version, stable=True)
 
-    def test_downgrade_blocked_before_upload_even_if_manifest_was_being_rotated(self):
-        sha = "3" * 40
-        prior = self.root / "previous"
-        prior.write_text(json.dumps({"version": "1.11.0"}))
-        with patch.object(release, "api", return_value={"sha": sha}), patch.object(release, "release", return_value={"id": 7}), \
-                patch.object(release, "assets", return_value={release.FEED + ".previous": {"id": 11}}), \
-                patch.object(release, "download", return_value=prior), patch.object(release, "gh") as gh:
-            with self.assertRaisesRegex(ValueError, "拒绝降到"):
-                release.publish(self.root, self.version, sha)
-            gh.assert_not_called()
-
-    def test_first_upload_uses_draft_from_creation_response(self):
-        sha = "3" * 40
-        draft = {"id": 19, "draft": True}
-        tag = release.TAG_PREFIX + self.version
-        # 模拟刚创建的草稿暂时仍查不到，首次上传和附件核验须使用创建响应。
-        with patch.object(release, "release", side_effect=[None, None, None, draft]) as lookup, \
-                patch.object(release, "api", side_effect=[{"sha": sha}, draft]) as api, \
-                patch.object(release.time, "sleep") as sleep, \
-                patch.object(release, "gh") as gh, \
-                patch.object(release, "assets", side_effect=RuntimeError("测试停在草稿附件核验")) as assets:
-            with self.assertRaisesRegex(RuntimeError, "草稿附件核验"):
-                release.publish(self.root, self.version, sha, target="windows")
-            self.assertEqual([call.args[0] for call in lookup.call_args_list], [release.STABLE, tag, tag, tag])
-            sleep.assert_called_once_with(1)
-            self.assertIn(f"tag_name={tag}", api.call_args.args)
-            self.assertEqual(gh.call_args.args[:3], ("release", "upload", tag))
-            assets.assert_called_once_with(draft)
-
     def test_manifest_restored_on_failure_and_retry_can_promote(self):
         old = {"id": 10, "digest": "sha256:old"}
         new = {"id": 11, "digest": "sha256:new"}
@@ -159,6 +231,151 @@ class ReleaseTests(unittest.TestCase):
             release.advance_feed(item, release.FEED, new, "new")
             release.advance_feed(item, release.FEED, new, "new")
             self.assertEqual(remote, {release.FEED: new, release.FEED + ".previous": old})
+
+    def repository(self):
+        """一个已经发过 1.10.2 稳定版、还没有测试版频道与更新日志的仓库，说明目录另备。"""
+        hub = Hub()
+        hub.releases[release.STABLE] = {"id": 1, "tag_name": release.STABLE, "draft": False, "prerelease": False,
+                                        "latest": False, "files": {}}
+        hub.serial = 1
+        hub.add(release.STABLE, release.FEED, json.dumps({"version": "1.10.2"}).encode())
+        desktop = Path(self.scratch.name) / "desktop"
+        notes = desktop / "release-notes"
+        notes.mkdir(parents=True, exist_ok=True)
+        for version, text in {"1.10.1": "修复很早的问题。", "1.10.2": "日志：旧写法", "1.10.3": "新功能\n渠道：能选测试版",
+                              "1.10.4": "修复\n启动：更快\n仅测试版\n修好 1.10.3 的闪退"}.items():
+            (notes / f"{version}.txt").write_text(text)
+        real = release.DESKTOP
+        run = release.subprocess.run
+        # 命令行用真的，只把说明目录换成夹具的。
+        call = lambda command, **options: run([value.replace(str(desktop), str(real)) if value.endswith(".mjs") else value
+                                               for value in command], **options)
+        for name, value in {"gh": hub.gh, "DESKTOP": desktop}.items():
+            patcher = patch.object(release, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        patcher = patch.object(release.subprocess, "run", call)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return hub
+
+    def publish(self, version):
+        self.build(version)
+        release.publish(self.root, version, "3" * 40, target="windows")
+
+    def test_tag_goes_to_beta_then_promote_switches_the_same_bytes_to_stable(self):
+        hub = self.repository()
+        self.publish("1.10.3")
+        page = hub.releases[release.TAG_PREFIX + "1.10.3"]
+        self.assertEqual((page["draft"], page["prerelease"], page["latest"]), (False, True, False))
+        self.assertEqual(hub.feed(release.STABLE)["version"], "1.10.2", "稳定版用户看不到")
+        self.assertEqual(hub.feed(release.BETA)["version"], "1.10.3")
+        self.assertEqual(hub.stable(), {"1.10.3": False, "1.10.2": True, "1.10.1": True}, "首次由说明目录生成")
+        self.publish("1.10.4")
+        release.promote("1.10.4", target="windows")
+        stable, beta = hub.feed(release.STABLE), hub.feed(release.BETA)
+        self.assertEqual(stable.pop("notes"), "新功能\n渠道：能选测试版\n修复\n启动：更快", "并入没转正的 1.10.3，略去仅测试版")
+        beta.pop("notes", None)
+        self.assertEqual(stable, beta, "同一份制品")
+        archive = "Flower-Desktop-1.10.4-win32-x64.zip"
+        self.assertEqual(hub.files(release.STABLE)[archive], hub.files(release.BETA)[archive])
+        self.assertEqual(hub.stable(), {"1.10.4": True, "1.10.3": False, "1.10.2": True, "1.10.1": True})
+        page = hub.releases[release.TAG_PREFIX + "1.10.4"]
+        self.assertEqual((page["prerelease"], page["latest"]), (False, True))
+        before = {tag: hub.files(tag) for tag in hub.releases}
+        release.promote("1.10.4", target="windows")
+        self.publish("1.10.4")
+        self.assertEqual({tag: hub.files(tag) for tag in hub.releases}, before, "重跑什么都不变，也不会改回测试版")
+        self.build("1.10.3")
+        writes = hub.writes
+        with self.assertRaisesRegex(ValueError, "拒绝降到"):
+            release.publish(self.root, "1.10.3", "3" * 40, target="windows")
+        with self.assertRaisesRegex(ValueError, "拒绝降到"):
+            release.promote("1.10.3", target="windows")
+        self.assertEqual(hub.writes, writes, "拒绝之前没有写过任何东西")
+
+    def test_any_interruption_can_be_rerun_to_the_same_result(self):
+        def flow(hub, fail_at=None):
+            hub.fail_at = fail_at
+            interrupted = False
+            for step in (lambda: self.publish("1.10.3"), lambda: self.publish("1.10.4"),
+                         lambda: release.promote("1.10.4", target="windows")):
+                try:
+                    step()
+                except RuntimeError:
+                    interrupted = True
+                    step()
+            return interrupted
+
+        def result(hub):
+            return {tag: ({k: v for k, v in hub.files(tag).items() if ".next-" not in k}, item["draft"], item["prerelease"],
+                          item["latest"]) for tag, item in hub.releases.items()}
+
+        # 每次重建的 ZIP 字节相同，中断后重跑的结果才可以逐字节比较。
+        with patch("zipfile.time.localtime", return_value=(2026, 12, 28, 0, 0, 0, 0, 0, 0)):
+            clean = self.repository()
+            flow(clean)
+            expected = result(clean)
+            for fail_at in range(1, clean.writes + 1):
+                hub = Hub()
+                hub.releases = {release.STABLE: {**clean.releases[release.STABLE], "files": {}}}
+                hub.serial = 1
+                hub.add(release.STABLE, release.FEED, json.dumps({"version": "1.10.2"}).encode())
+                with self.subTest(fail_at=fail_at), patch.object(release, "gh", hub.gh):
+                    self.assertTrue(flow(hub, fail_at))
+                    actual = result(hub)
+                    # 改名中断后重试时备份会是同一份内容或上一份，不影响应用读取。
+                    for files in (actual, expected):
+                        for tag in files:
+                            for name in [name for name in files[tag][0] if name.endswith(".previous")]:
+                                del files[tag][0][name]
+                    self.assertEqual(actual, expected, hub.log[fail_at - 1])
+
+    def test_version_that_never_reached_beta_cannot_be_promoted(self):
+        # 1.10.3 的更新包没传上测试版频道就断了，随后 1.10.4 正常发布：没人用过的 1.10.3 不能转正。
+        hub = self.repository()
+        real = hub.gh
+
+        def cut(*args, **options):
+            if args[:3] == ("release", "upload", release.BETA):
+                raise RuntimeError("断线")
+            return real(*args, **options)
+
+        with patch.object(release, "gh", cut), self.assertRaisesRegex(RuntimeError, "断线"):
+            self.publish("1.10.3")
+        self.publish("1.10.4")
+        self.assertEqual(hub.stable(), {"1.10.4": False, "1.10.2": True, "1.10.1": True})
+        with self.assertRaises(release.subprocess.CalledProcessError):
+            release.promote("1.10.3", target="windows")
+        self.assertEqual(hub.feed(release.STABLE)["version"], "1.10.2")
+
+    def test_next_release_logs_a_beta_that_broke_off_before_logging(self):
+        # 1.10.3 的清单已经切换、日志没登记就断了；直接发 1.10.4 时一并补上，转正的说明不漏它的改动。
+        hub = self.repository()
+        with patch.object(release, "changelog", side_effect=RuntimeError("断线")), self.assertRaisesRegex(RuntimeError, "断线"):
+            self.publish("1.10.3")
+        self.assertEqual(hub.feed(release.BETA)["version"], "1.10.3")
+        self.assertNotIn(release.CHANGELOG, hub.files(release.STABLE))
+        self.publish("1.10.4")
+        self.assertEqual(hub.stable(), {"1.10.4": False, "1.10.3": False, "1.10.2": True, "1.10.1": True})
+        release.promote("1.10.4", target="windows")
+        self.assertIn("渠道：能选测试版", hub.feed(release.STABLE)["notes"])
+
+    def test_promote_requires_a_finished_beta(self):
+        hub = self.repository()
+        with self.assertRaisesRegex(ValueError, "还没有公开"):
+            release.promote("1.10.3", target="windows")
+        self.publish("1.10.3")
+        del hub.releases[release.BETA]["files"][release.FEED]
+        with self.assertRaisesRegex(ValueError, "没有清单"):
+            release.promote("1.10.3", target="windows")
+        hub.add(release.BETA, release.FEED, json.dumps({"version": "1.10.2"}).encode())
+        with self.assertRaisesRegex(ValueError, "还没有发布完成"):
+            release.promote("1.10.3", target="windows")
+        hub.add(release.BETA, release.FEED, json.dumps({"version": "1.10.3", "sha256": "0" * 64}).encode())
+        with self.assertRaisesRegex(ValueError, "还没有发布完成"):
+            release.promote("1.10.3", target="windows")
+        self.assertEqual(hub.feed(release.STABLE)["version"], "1.10.2")
 
 
 if __name__ == "__main__":

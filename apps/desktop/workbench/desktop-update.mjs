@@ -1,14 +1,18 @@
-import { readFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { lstat, mkdir, readdir, readFile, rm } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { Readable } from "node:stream";
+import { changelogLimit } from "./changelog.mjs";
 import { newerVersion, versionPattern } from "./desktop-version.mjs";
 import { downloadFile, trustedFile } from "./download.mjs";
 import { findPortableInstallation, stagePortableVersion, startPortableUpdate } from "./portable-update-install.mjs";
 import { readJson, writeJson } from "./storage.mjs";
 
-const releaseRoot = "https://github.com/SilentFlower/flower/releases/download/flower-desktop-stable/";
+const releases = "https://github.com/SilentFlower/flower/releases/download/";
+const releaseRoot = `${releases}flower-desktop-stable/`;
+const betaRoot = `${releases}flower-desktop-beta/`;
 const manifestName = "flower-desktop-update.json";
+const changelogName = "flower-desktop-changelog.json";
 const assetHosts = new Set(["release-assets.githubusercontent.com", "objects.githubusercontent.com"]);
 const digestPattern = /^[a-f\d]{64}$/;
 const maxArchive = 1024 ** 3;
@@ -22,32 +26,52 @@ const platformOf = (config) => config.platform ?? windowsPlatform;
 const networkError = "暂时无法连接更新频道。可继续使用当前版本，稍后重试。";
 
 /** 从包内配置确定更新频道。正式包使用固定的 GitHub Release；企业包用策略里的 https 清单地址（只认同源制品与跳转）。
- * @param config 构建写入应用包内的配置，或企业策略给出的 { id: "enterprise", manifestUrl, appId, platform? }
+ * @param config 构建写入应用包内的配置，或企业策略给出的 { id: "enterprise", manifestUrl, betaManifestUrl?, appId, platform? }
  *   （platform 缺省 win32-x64；darwin-arm64、darwin-x64 读同目录的 flower-desktop-update-<平台>.json）
- * @returns 频道和固定清单地址（企业频道另带应用标识与平台，清单与更新包都要对得上）
+ * @returns 频道、稳定版清单地址 url、测试版清单地址 beta（企业没配时没有）与更新日志地址 changelog
+ *   （企业频道另带应用标识与平台，清单与更新包都要对得上）。测试版与稳定版是同一个包，只是读的清单不同
  */
 export function desktopUpdateChannel(config = { id: "stable" }) {
-	if (config?.id === "stable") return { id: "stable", url: new URL(manifestName, releaseRoot) };
+	if (config?.id === "stable")
+		return {
+			id: "stable",
+			url: new URL(manifestName, releaseRoot),
+			beta: new URL(manifestName, betaRoot),
+			changelog: new URL(changelogName, releaseRoot),
+		};
 	const platform = config?.platform ?? windowsPlatform;
 	if (
 		config?.id === "enterprise" &&
 		typeof config.manifestUrl === "string" &&
 		typeof config.appId === "string" &&
+		config.appId &&
 		enterprisePlatforms.has(platform)
 	) {
-		const url = URL.parse(config.manifestUrl);
-		if (
-			url?.protocol === "https:" &&
-			url.pathname.endsWith(`/${manifestName}`) &&
-			!url.username &&
-			!url.password &&
-			!url.search &&
-			!url.hash &&
-			config.appId
-		)
-			return platform === windowsPlatform
-				? { id: "enterprise", url, appId: config.appId }
-				: { id: "enterprise", url: new URL(`flower-desktop-update-${platform}.json`, url), appId: config.appId, platform };
+		/** 企业策略里的清单地址；Mac 换成同目录下按芯片命名的那份。 */
+		const manifest = (address) => {
+			const url = URL.parse(address);
+			if (
+				url?.protocol !== "https:" ||
+				!url.pathname.endsWith(`/${manifestName}`) ||
+				url.username ||
+				url.password ||
+				url.search ||
+				url.hash
+			)
+				return undefined;
+			return platform === windowsPlatform ? url : new URL(`flower-desktop-update-${platform}.json`, url);
+		};
+		const url = manifest(config.manifestUrl);
+		const beta = config.betaManifestUrl === undefined ? undefined : manifest(config.betaManifestUrl);
+		if (url && (beta || config.betaManifestUrl === undefined))
+			return {
+				id: "enterprise",
+				url,
+				...(beta && { beta }),
+				changelog: new URL(changelogName, url),
+				appId: config.appId,
+				...(platform !== windowsPlatform && { platform }),
+			};
 	}
 	if (config?.id === "qa" && typeof config.manifestUrl === "string") {
 		const url = URL.parse(config.manifestUrl);
@@ -61,7 +85,12 @@ export function desktopUpdateChannel(config = { id: "stable" }) {
 			!url.search &&
 			!url.hash
 		)
-			return { id: "qa", url };
+			return {
+				id: "qa",
+				url,
+				beta: new URL(`beta/${manifestName}`, url),
+				changelog: new URL(changelogName, url),
+			};
 	}
 	throw new Error("安装包的更新频道配置无效。");
 }
@@ -199,8 +228,8 @@ export async function releaseFetch(config, requested, signal, fetcher, range) {
 		if ((response.ok && response.body) || (range && response.status === 416)) return response;
 		await response.body?.cancel().catch(() => {});
 		if (response.status === 404) {
-			// 清单还没发布：正式频道与企业频道都按「暂无更新」处理。
-			if (config.id !== "qa" && url.href === config.url.href) return undefined;
+			// 清单还没发布：正式频道、企业频道与各测试版清单都按「暂无更新」处理。
+			if ((config.id !== "qa" || config.track === "beta") && url.href === config.url.href) return undefined;
 			throw new Error(
 				requested.href === config.url.href
 					? "更新清单暂时不可用，请稍后重试。"
@@ -212,8 +241,14 @@ export async function releaseFetch(config, requested, signal, fetcher, range) {
 	throw new Error("下载地址跳转次数过多。");
 }
 
-async function readManifest(config, signal, fetcher) {
-	const response = await releaseFetch(config, config.url, signal, fetcher);
+/**
+ * 取一份 JSON 文件。
+ * @param {object} config 频道 @param {URL} url 地址 @param {number} limit 字节上限
+ * @param {AbortSignal} signal 取消信号 @param {Function} fetcher 网络请求
+ * @returns {Promise<unknown>} 内容；更新清单还没发布时为空
+ */
+async function readRemote(config, url, limit, signal, fetcher) {
+	const response = await releaseFetch(config, url, signal, fetcher);
 	if (!response) return undefined;
 	const reader = response.body.getReader();
 	try {
@@ -223,7 +258,7 @@ async function readManifest(config, signal, fetcher) {
 			const { done, value } = await reader.read();
 			if (done) break;
 			size += value.byteLength;
-			if (size > maxManifest) throw new Error();
+			if (size > limit) throw new Error();
 			chunks.push(value);
 		}
 		return JSON.parse(Buffer.concat(chunks, size).toString("utf8"));
@@ -236,7 +271,9 @@ async function readManifest(config, signal, fetcher) {
 }
 
 const archiveName = ({ version, digest }) => `${version}-${digest}.zip`;
-const receiptName = "ready.json";
+// 回执按渠道分文件：同一资料目录里打开 0.1.30 及以前的应用时，它只认 ready.json，不会恢复出测试版更新。
+const receiptNames = { stable: "ready.json", beta: "ready-beta.json" };
+const trackName = "update-track.json";
 
 /** 下载一个版本的更新包，断开后从断开处继续。@returns {Promise<string>} 核对过摘要的更新包 */
 function downloadArchive(config, candidate, folder, signal, fetcher, progress) {
@@ -260,9 +297,9 @@ async function pruneCache(folder, keep) {
 	await Promise.allSettled(stale.map(({ name }) => rm(join(folder, name), { force: true })));
 }
 
-/** 管理应用固定更新源、下载进度、待安装版本与用户的退出选择。
- * @param options 当前版本、安装归属、缓存和宿主生命周期入口
- * @returns 状态、检查、安装选择及退出处理入口
+/** 管理应用固定更新源、更新渠道、下载进度、待安装版本与用户的退出选择。
+ * @param options 当前版本、安装归属、缓存和宿主生命周期入口；changelog 在每次检查后收到线上更新日志的内容
+ * @returns 状态、检查、渠道与安装选择及退出处理入口
  */
 export function createDesktopUpdater({
 	config,
@@ -278,6 +315,7 @@ export function createDesktopUpdater({
 	findInstallation = findPortableInstallation,
 	stage = stagePortableVersion,
 	startInstall = startPortableUpdate,
+	changelog,
 }) {
 	let phase = available ? "idle" : "unavailable";
 	let installation;
@@ -290,14 +328,26 @@ export function createDesktopUpdater({
 	let received;
 	let error;
 	let installFailure;
+	let checkedAt;
+	let ahead;
 	const cancellation = new AbortController();
 	const folder = join(directory, "updates");
-	const receipt = join(folder, receiptName);
+	const trackFile = join(directory, trackName);
+	let track = readTrack();
+	// 切换渠道后，旧渠道还没做完的恢复、检查与下载作废：它们异步返回后不再写状态。
+	let operation = new AbortController();
+	const receipt = () => join(folder, receiptNames[track]);
+	/** 所选渠道的清单与下载地址。 */
+	const feed = () => (track === "beta" ? { ...config, url: config.beta, track } : config);
 	const canSeal = () => storage?.isEncryptionAvailable?.() === true;
 	const state = () => ({
 		phase,
 		currentVersion: version,
 		channel: config.id,
+		track,
+		...(config.beta && { tracks: ["stable", "beta"] }),
+		...(checkedAt && { checkedAt }),
+		...(ahead && { ahead }),
 		...(current && { version: current.version, notes: current.notes, size: current.size }),
 		...(received !== undefined && { received }),
 		...(error && { error }),
@@ -308,6 +358,16 @@ export function createDesktopUpdater({
 		phase = next;
 		error = problem;
 		notify();
+	}
+
+	/** 上次选的渠道；没选过、读不出或现在没有测试版时为稳定版。@returns {"stable" | "beta"} 渠道 */
+	function readTrack() {
+		if (!config.beta) return "stable";
+		try {
+			return JSON.parse(readFileSync(trackFile, "utf8")).track === "beta" ? "beta" : "stable";
+		} catch {
+			return "stable";
+		}
 	}
 
 	async function saveReceipt() {
@@ -331,11 +391,12 @@ export function createDesktopUpdater({
 				}),
 			)
 			.toString("base64");
-		await writeJson(receipt, { sealed });
+		await writeJson(receipt(), { sealed });
 	}
 
 	const init = available
 		? (async () => {
+				const { signal } = operation;
 				try {
 					installation = await findInstallation(executable, version, config.id, config.appId);
 					// 认出了安装却换不了（Mac 包没拖进「应用程序」、没有写权限等）：不检查更新，更新页显示原因。
@@ -357,28 +418,33 @@ export function createDesktopUpdater({
 						installFailure ||= "上次更新未能交给启动器。可继续使用当前版本并重试。";
 						await rm(failedStart, { force: true }).catch(() => {});
 					}
-					if (!canSeal() || !(await trustedFile(receipt))) {
+					const saved = await trustedFile(receipt());
+					if (signal.aborted) return;
+					if (!canSeal() || !saved) {
 						if (installFailure) publish("error", installFailure);
 						return;
 					}
-					const { sealed } = await readJson(receipt);
+					const { sealed } = await readJson(receipt());
 					const stored = JSON.parse(storage.decryptString(Buffer.from(sealed, "base64")));
 					const candidate = candidateOf(config, stored.manifest);
+					if (signal.aborted) return;
 					if (!newerVersion(candidate.version, version)) {
-						await rm(receipt, { force: true });
+						await rm(receipt(), { force: true });
 						await pruneCache(folder);
 						return;
 					}
 					const archive = join(folder, archiveName(candidate));
-					await stage(installation, archive, candidate, cancellation.signal);
+					await stage(installation, archive, candidate, AbortSignal.any([cancellation.signal, signal]));
+					if (signal.aborted) return;
 					current = candidate;
 					prepared = candidate;
 					scheduled = !installFailure && stored.scheduled === true;
 					if (installFailure) await saveReceipt();
+					if (signal.aborted) return;
 					publish("ready", installFailure);
 				} catch {
-					if (cancellation.signal.aborted) return;
-					await rm(receipt, { force: true }).catch(() => {});
+					if (cancellation.signal.aborted || signal.aborted) return;
+					await rm(receipt(), { force: true }).catch(() => {});
 					publish("error", "无法恢复本机更新，请重新检查。");
 				}
 			})()
@@ -388,18 +454,32 @@ export function createDesktopUpdater({
 		await init;
 		if (!installation || stopping || restart) return state();
 		if (checking) return checking;
+		const own = operation.signal;
+		const source = feed();
 		checking = (async () => {
 			try {
 				publish("checking");
-				const signal = AbortSignal.any([cancellation.signal, AbortSignal.timeout(10000)]);
-				const manifest = await readManifest(config, signal, fetcher);
+				const signal = AbortSignal.any([cancellation.signal, own, AbortSignal.timeout(10000)]);
+				void readChangelog(source, own);
+				const manifest = await readRemote(source, source.url, maxManifest, signal, fetcher);
 				const candidate = manifest === undefined ? undefined : candidateOf(config, manifest);
-				if (!candidate || !newerVersion(candidate.version, version)) {
+				own.throwIfAborted();
+				checkedAt = Date.now();
+				if (candidate) ahead = newerVersion(version, candidate.version) ? candidate.version : undefined;
+				if (!candidate) {
+					// 发布器换清单时会短暂取不到，不能据此撤掉已备好的更新与用户的安装安排，缓存也留着。
+					current = prepared;
+					received = prepared?.size;
+					publish(prepared ? "ready" : "unpublished", prepared && installFailure);
+					return state();
+				}
+				if (!newerVersion(candidate.version, version)) {
 					current = prepared = received = undefined;
 					scheduled = false;
-					await rm(receipt, { force: true });
+					await rm(receipt(), { force: true });
 					await pruneCache(folder);
-					publish(candidate ? "current" : "unpublished");
+					own.throwIfAborted();
+					publish("current");
 					return state();
 				}
 				if (prepared?.digest === candidate.digest && prepared.version === candidate.version) {
@@ -410,21 +490,24 @@ export function createDesktopUpdater({
 				current = candidate;
 				received = 0;
 				publish("downloading");
-				const downloadSignal = AbortSignal.any([cancellation.signal, AbortSignal.timeout(12 * 60_000)]);
-				const archive = await downloadArchive(config, candidate, folder, downloadSignal, fetcher, (bytes) => {
+				const downloadSignal = AbortSignal.any([cancellation.signal, own, AbortSignal.timeout(12 * 60_000)]);
+				const archive = await downloadArchive(source, candidate, folder, downloadSignal, fetcher, (bytes) => {
+					if (own.aborted) return;
 					received = bytes;
 					notify();
 				});
 				await stage(installation, archive, candidate, downloadSignal);
+				own.throwIfAborted();
 				prepared = candidate;
 				installFailure = undefined;
 				received = candidate.size;
 				scheduled = false;
 				await saveReceipt();
 				await pruneCache(folder, archiveName(candidate));
+				own.throwIfAborted();
 				publish("ready");
 			} catch (problem) {
-				if (!cancellation.signal.aborted) {
+				if (!cancellation.signal.aborted && !own.aborted) {
 					if (prepared) {
 						current = prepared;
 						received = current.size;
@@ -439,9 +522,61 @@ export function createDesktopUpdater({
 		return checking;
 	}
 
+	/** 取线上更新日志交给宿主。取不到时不影响检查更新，界面用已有的内容。@param {object} source 所选渠道 @param {AbortSignal} own 所属操作 */
+	async function readChangelog(source, own) {
+		if (!changelog || !config.changelog) return;
+		try {
+			const signal = AbortSignal.any([cancellation.signal, own, AbortSignal.timeout(15000)]);
+			await changelog(await readRemote(source, config.changelog, changelogLimit, signal, fetcher));
+		} catch {
+			// 离线或还没有日志文件。
+		}
+	}
+
+	/**
+	 * 切换更新渠道。写设置、删回执、清掉旧渠道的安装安排在同一步同步完成，切换后立刻退出应用也不会装旧渠道的包。
+	 * 不降级：切回稳定版时留在当前版本，等稳定版超过它。
+	 * @param {"stable" | "beta"} next 渠道
+	 * @returns {object} 切换后的状态；随后在后台按新渠道检查
+	 */
+	function setTrack(next) {
+		if (!config.beta || !["stable", "beta"].includes(next)) throw new Error("这个安装包不支持切换更新渠道。");
+		if (next === track) return state();
+		if (restart || stopping) throw new Error("正在安装更新，稍后再切换。");
+		const temporary = `${trackFile}.tmp`;
+		try {
+			mkdirSync(dirname(trackFile), { recursive: true, mode: 0o700 });
+			writeFileSync(temporary, JSON.stringify({ track: next }), { mode: 0o600 });
+			renameSync(temporary, trackFile);
+		} catch {
+			throw new Error("没能保存更新渠道，请重试。");
+		}
+		for (const name of Object.values(receiptNames)) {
+			try {
+				rmSync(join(folder, name), { force: true });
+			} catch {
+				// 删不掉的回执属于另一个渠道，或在下次检查时按当前版本重写。
+			}
+		}
+		operation.abort();
+		operation = new AbortController();
+		track = next;
+		current = prepared = received = checkedAt = ahead = installFailure = undefined;
+		scheduled = false;
+		if (phase !== "unavailable") {
+			const previous = checking;
+			publish("checking");
+			void Promise.resolve(previous)
+				.then(() => init)
+				.then(check);
+		}
+		return state();
+	}
+
 	return {
 		state,
 		check,
+		setTrack,
 		async schedule(value) {
 			if (typeof value !== "boolean" || phase !== "ready" || !prepared) throw new Error("新版尚未准备好。");
 			const previous = scheduled;

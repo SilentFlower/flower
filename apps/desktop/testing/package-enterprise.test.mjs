@@ -162,6 +162,16 @@ test("企业打包：输出要是与输入互不包含的新目录；载荷要�
 		[{ web: { providers: ["baidu"] } }, "web", "1.4"],
 		[{ builtins: { enabled: ["computer"] } }, "builtins.enabled", "1.8"],
 		[{ components: { baseUrl: "https://files.example.com/office/" } }, "components", "1.11"],
+		[
+			{
+				update: {
+					...policy.update,
+					betaManifestUrl: "https://updates.example.com/office/beta/flower-desktop-update.json",
+				},
+			},
+			"update.betaManifestUrl",
+			"1.11",
+		],
 		[{ installer: { cover: "cover.png", coverColor: "#8E1B24", publisher: "示例公司" } }, "installer", "1.10"],
 	]) {
 		await writeFile(policyPath, JSON.stringify({ ...policy, ...extra }));

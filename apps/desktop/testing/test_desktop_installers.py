@@ -103,7 +103,7 @@ class InstallerTests(unittest.TestCase):
 
     def test_draft_is_not_modified(self):
         with patch.object(installers, "api", return_value={"draft": True}), patch.object(installers, "gh") as gh:
-            with self.assertRaisesRegex(ValueError, "正式版本"):
+            with self.assertRaisesRegex(ValueError, "已公开的版本"):
                 installers.publish(Path("."), "0.1.5", True)
             gh.assert_not_called()
 

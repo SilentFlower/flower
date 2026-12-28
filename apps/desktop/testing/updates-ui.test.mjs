@@ -1,0 +1,277 @@
+import { readFileSync } from "node:fs";
+import test from "node:test";
+import { runInNewContext } from "node:vm";
+import { parseHTML } from "linkedom";
+import { changelogView } from "../workbench/changelog.mjs";
+import assert from "./dom-assert.mjs";
+
+const read = (path) => readFileSync(new URL(`../workbench/${path}`, import.meta.url), "utf8");
+const settled = () => new Promise((resolve) => setImmediate(resolve));
+const entries = [
+	{ version: "0.1.34", date: "2027-01-05", stable: true, notes: "修复\n删除：WSL 里的文件能删了\n启动：更快" },
+	{ version: "0.1.33", date: "2027-01-03", stable: false, notes: "新功能\n渠道：可以选测试版" },
+	{ version: "0.1.32", date: "2027-01-02", stable: true, notes: "改进\n日志：<b>分组</b>显示" },
+	{ version: "0.1.30", date: "2026-12-28", stable: true, notes: "修复消息发两遍的问题。" },
+];
+
+/** 真实页面加更新脚本；bridge 记录调用，answers 依次回答确认框。 */
+function page({ view, answers = [], stored = {} } = {}) {
+	const { window, document } = parseHTML(read("index.html"));
+	const store = new Map(Object.entries(stored));
+	window.localStorage = {
+		getItem: (key) => store.get(key) ?? null,
+		setItem: (key, value) => store.set(key, String(value)),
+		removeItem: (key) => store.delete(key),
+	};
+	const prototype = window.HTMLElement.prototype;
+	prototype.showModal = function () {
+		this.setAttribute("open", "");
+	};
+	prototype.close = function () {
+		this.removeAttribute("open");
+		this.dispatchEvent(new window.Event("close"));
+	};
+	prototype.checkVisibility = () => true;
+	window.flowerManagement = { show() {} };
+	const scope = { window, document, Intl, Event: window.Event, queueMicrotask, ResizeObserver: undefined };
+	for (const path of ["ui/kernel/brand.js", "ui/foundation.js", "ui/updates.js"]) runInNewContext(read(path), scope);
+	const calls = [];
+	const asked = [];
+	const record =
+		(name) =>
+		async (...args) => {
+			calls.push([name, ...args]);
+			return undefined;
+		};
+	const ui = {
+		desktopChangelog: async (options) => {
+			calls.push(["changelog", options]);
+			return typeof view === "function" ? view(options) : view;
+		},
+		setUpdateTrack: record("track"),
+		checkDesktopUpdate: record("check"),
+		restartDesktopUpdate: record("restart"),
+		scheduleDesktopUpdate: record("schedule"),
+		desktopUpdateState: record("state"),
+		openReplyLink: record("open"),
+	};
+	const sync = window.flowerUpdates.mount({
+		ui,
+		confirm: async (...args) => {
+			asked.push(args);
+			return answers.shift() ?? false;
+		},
+	});
+	const by = (id) => document.getElementById(id);
+	by("desktop-update").hidden = false;
+	return { window, document, by, sync, calls, asked, store };
+}
+const base = { channel: "stable", tracks: ["stable", "beta"], scheduled: false, canRestart: false };
+
+test("更新页：版本、测试版标记、状态与上次检查；新版本露出前三条要点；两个渠道写明最新版本；更新记录可展开", async () => {
+	const target = { version: "0.1.34", notes: "" };
+	const view = {
+		...changelogView({ entries, current: "0.1.30", target, track: "beta" }),
+		latest: { stable: "0.1.32", beta: "0.1.34" },
+	};
+	const { by, sync, document } = page({ view });
+	sync({
+		...base,
+		phase: "ready",
+		currentVersion: "0.1.30",
+		track: "beta",
+		beta: true,
+		version: "0.1.34",
+		size: 3 * 1048576,
+		checkedAt: Date.now(),
+		canRestart: true,
+	});
+	await settled();
+	assert.equal(by("desktop-update-version").textContent, "Flower Desktop 0.1.30");
+	assert.deepEqual([by("desktop-update-beta").hidden, by("desktop-version-beta").hidden], [false, false]);
+	assert.match(by("desktop-update-checked").textContent, /^上次检查：/);
+	assert.equal(by("desktop-update-release").textContent, "新版本 0.1.34");
+	assert.deepEqual(
+		[...by("desktop-update-notes").querySelectorAll("strong")].map((node) => node.textContent),
+		["渠道", "日志", "删除"],
+	);
+	assert.equal(by("desktop-update-notes-open").textContent, "查看全部 4 条更新内容");
+	assert.deepEqual(
+		[...document.querySelectorAll(".update-track-latest")].map((node) => node.textContent),
+		["最新 0.1.32", "最新 0.1.34"],
+	);
+	assert.deepEqual([by("desktop-update-restart").hidden, by("desktop-update-schedule").hidden], [false, false]);
+	const rows = by("desktop-update-history-list").children;
+	assert.equal(rows.length, 1);
+	assert.match(rows[0].textContent, /0\.1\.30.*修复消息发两遍.*2026 年 12 月 28 日/);
+	assert.equal(by("desktop-update-history-more").hidden, true);
+});
+
+test("更新状态的说明：切回稳定版后写明不退回；测试版还没发布；没有测试版的安装包不显示渠道", async () => {
+	const { by, sync } = page({ view: { history: [] } });
+	const text = () => by("desktop-update-feedback").textContent;
+	sync({ ...base, phase: "current", currentVersion: "0.1.33", track: "stable", ahead: "0.1.32" });
+	assert.equal(text(), "当前版本比稳定版的 0.1.32 新。不会退回旧版本，等稳定版超过它后再更新。");
+	sync({ ...base, phase: "current", currentVersion: "0.1.33", track: "beta" });
+	assert.equal(text(), "当前已是最新的测试版。");
+	sync({ ...base, phase: "unpublished", currentVersion: "0.1.33", track: "beta" });
+	assert.equal(text(), "测试版还没有发布。");
+	assert.equal(by("desktop-update-track").hidden, false);
+	sync({ ...base, tracks: undefined, phase: "current", currentVersion: "0.1.33", track: "stable" });
+	assert.equal(text(), "当前已是最新版本。");
+	assert.equal(by("desktop-update-track").hidden, true);
+	sync({ ...base, tracks: undefined, phase: "unavailable", currentVersion: "0.1.33", managed: true });
+	assert.equal(text(), "新版本由管理员发布，这里不检查更新。");
+	await settled();
+	assert.equal(by("desktop-update-history").hidden, true, "没有日志时不留空的更新记录");
+});
+
+test("日志弹窗的「立即重启」只在看可更新的新版本且已就绪时出现，关掉提醒卡也一样", async () => {
+	const target = { version: "0.1.34", notes: "" };
+	const { by, sync } = page({ view: changelogView({ entries, current: "0.1.32", target, track: "stable" }) });
+	const state = { ...base, currentVersion: "0.1.32", track: "stable" };
+	sync({ ...state, phase: "current" });
+	await settled();
+	by("desktop-update-history-list").firstElementChild.click();
+	assert.equal(by("update-notes-action").hidden, true, "没有更新时");
+	sync({ ...state, phase: "ready", version: "0.1.34", canRestart: true });
+	await settled();
+	assert.equal(by("update-notes-action").hidden, true, "正在看旧版本");
+	by("update-reminder-close").click();
+	by("desktop-update-notes-open").click();
+	assert.deepEqual([by("update-notes-action").hidden, by("update-notes-action").disabled], [false, false]);
+	sync({ ...state, phase: "ready", version: "0.1.34", canRestart: false });
+	assert.equal(by("update-notes-action").disabled, true, "有任务在处理");
+});
+
+test("线上日志比清单晚到时重取一次；状态没变时不重取", async () => {
+	let view = { history: [], latest: {} };
+	const { sync, calls, document } = page({ view: () => view });
+	const state = { ...base, phase: "current", currentVersion: "0.1.33", track: "beta", checkedAt: 1 };
+	const reads = () => calls.filter(([name]) => name === "changelog").length;
+	sync({ ...state, log: 0 });
+	await settled();
+	sync({ ...state, log: 0 });
+	assert.equal(reads(), 1);
+	view = { history: [], latest: { stable: "0.1.32", beta: "0.1.33" } };
+	sync({ ...state, log: 1 });
+	await settled();
+	assert.equal(reads(), 2);
+	assert.equal(document.querySelector(".update-track-latest").textContent, "最新 0.1.32");
+});
+
+test("手动安装的 Mac 包：写明不会自动更新，给出下载页面，不标成验收包", async () => {
+	const { by, sync, calls } = page({ view: { history: [] } });
+	const state = { ...base, tracks: undefined, currentVersion: "0.1.33", channel: "qa", installPolicy: "on-exit" };
+	sync({ ...state, phase: "unavailable" });
+	assert.equal(by("desktop-update-version").textContent, "Flower Desktop 0.1.33");
+	assert.match(by("desktop-update-feedback").textContent, /不会自动更新.*下载页面/);
+	assert.deepEqual([by("desktop-update-download").hidden, by("desktop-update-check").hidden], [false, true]);
+	by("desktop-update-download").click();
+	await settled();
+	assert.deepEqual(calls.at(-1), ["open", "https://github.com/SilentFlower/flower/releases"]);
+	sync({ ...state, phase: "current" });
+	assert.equal(by("desktop-update-download").hidden, true);
+});
+
+test("切换渠道：换到测试版先说明，取消时选项退回；换回稳定版不再问", async () => {
+	const { window, document, by, sync, calls, asked } = page({ view: { history: [] }, answers: [false, true] });
+	const state = { ...base, phase: "current", currentVersion: "0.1.30" };
+	sync({ ...state, track: "stable" });
+	const [stable, beta] = document.querySelectorAll("#desktop-update-track input");
+	const pick = async (input) => {
+		for (const other of [stable, beta]) other.checked = other === input;
+		input.dispatchEvent(new window.Event("change"));
+		await settled();
+	};
+	await pick(beta);
+	assert.match(asked[0].join(), /换到测试版？.*不会退回旧版本/);
+	assert.deepEqual([stable.checked, beta.checked], [true, false]);
+	const tracks = () => calls.filter(([name]) => name === "track");
+	assert.deepEqual(tracks(), []);
+	await pick(beta);
+	assert.deepEqual(tracks(), [["track", "beta"]]);
+	sync({ ...state, track: "beta" });
+	await pick(stable);
+	assert.equal(asked.length, 2);
+	assert.deepEqual(tracks().at(-1), ["track", "stable"]);
+	assert.equal(by("desktop-update-track").hidden, false);
+});
+
+test("更新日志弹窗：跳过几版时先看合并的，能只看一版；内容当文字显示；取不到时说明原因并能重试", async () => {
+	let broken = false;
+	const target = { version: "0.1.34", notes: "" };
+	const { window, by, sync, document } = page({
+		view: () => {
+			if (broken) throw new Error("Error invoking remote method 'x': Error: 请先登录");
+			return { ...changelogView({ entries, current: "0.1.30", target, track: "beta" }), latest: {} };
+		},
+	});
+	sync({ ...base, phase: "ready", currentVersion: "0.1.30", track: "beta", version: "0.1.34", canRestart: true });
+	await settled();
+	const click = async (node) => {
+		node.dispatchEvent(new window.Event("click"));
+		await settled();
+		await settled();
+	};
+	await click(by("desktop-update-notes-open"));
+	const kinds = () => [...by("update-notes-body").querySelectorAll(".changelog-kind")].map((node) => node.textContent);
+	const versions = () => [...by("update-notes-versions").children];
+	assert(by("update-notes-dialog").hasAttribute("open"));
+	assert.equal(by("update-notes-title").textContent, "Flower 0.1.34");
+	assert.equal(by("update-notes-meta").textContent, "从 0.1.30 起，合并 3 个版本的更新");
+	assert.deepEqual(kinds(), ["新功能", "改进", "修复"]);
+	assert.deepEqual(
+		versions().map((node) => [node.textContent, node.getAttribute("aria-pressed")]),
+		[
+			["全部", "true"],
+			["0.1.34", "false"],
+			["0.1.33", "false"],
+			["0.1.32", "false"],
+		],
+	);
+	assert.equal(by("update-notes-body").querySelector("b"), null);
+	assert.match(by("update-notes-body").textContent, /<b>分组<\/b>显示/);
+	await click(versions()[2]);
+	assert.deepEqual(kinds(), ["新功能"]);
+	assert.equal(by("update-notes-meta").textContent, "测试版2027 年 1 月 3 日");
+
+	by("update-notes-dialog").close();
+	await click(document.querySelector(".update-history-row"));
+	assert.equal(by("update-notes-title").textContent, "Flower 0.1.30");
+	assert.equal(by("update-notes-versions").hidden, true);
+	broken = true;
+	await click(document.querySelector(".update-history-row"));
+	assert.match(by("update-notes-body").textContent, /请先登录/);
+	broken = false;
+	await click(by("update-notes-body").querySelector("button"));
+	assert.deepEqual(kinds(), ["修复"]);
+});
+
+test("更新完成后的提醒：记得从哪一版来，日志给出这一段的改动；旧版本留下的记录照样能看", async () => {
+	const key = "flower.desktop.update.notice";
+	const first = page({ view: { history: [] } });
+	first.sync({ ...base, phase: "ready", currentVersion: "0.1.30", track: "stable", version: "0.1.34", notes: "说明" });
+	assert.deepEqual(JSON.parse(first.store.get(key)), { version: "0.1.34", notes: "说明", from: "0.1.30" });
+
+	const updated = changelogView({
+		entries,
+		current: "0.1.30",
+		target: { version: "0.1.34", notes: "" },
+		track: "stable",
+	}).pending;
+	const { window, by, sync, calls } = page({
+		stored: { [key]: first.store.get(key) },
+		view: { ...changelogView({ entries, current: "0.1.34", track: "stable" }), updated, latest: {} },
+	});
+	sync({ ...base, phase: "current", currentVersion: "0.1.34", track: "stable" });
+	assert.equal(by("update-reminder-title").textContent, "已更新到 0.1.34");
+	by("update-reminder-notes").dispatchEvent(new window.Event("click"));
+	await settled();
+	await settled();
+	assert.equal(JSON.stringify(calls.at(-1)), JSON.stringify(["changelog", { since: "0.1.30", notes: "说明" }]));
+	assert.equal(by("update-notes-meta").textContent, "从 0.1.30 起，合并 2 个版本的更新");
+	by("update-reminder-close").dispatchEvent(new window.Event("click"));
+	assert.equal(first.store.has(key), true);
+	assert.equal(by("update-reminder").hidden, true);
+});

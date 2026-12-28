@@ -1,4 +1,8 @@
-"""验证桌面发行制品，并用 GitHub CLI 发布版本和推进公开更新频道。"""
+"""验证桌面发行制品，并用 GitHub CLI 发布版本和推进公开更新频道。
+
+标签发布的版本先进测试版频道（版本页为预发布）；确认没问题后用 --promote 转成稳定版。两个频道用的是同一份制品，
+转正只切换稳定频道的清单，不重新构建。
+"""
 import argparse
 import hashlib
 import json
@@ -12,6 +16,9 @@ from zipfile import ZipFile
 
 REPO = "SilentFlower/flower"
 STABLE = "flower-desktop-stable"
+BETA = "flower-desktop-beta"
+CHANGELOG = "flower-desktop-changelog.json"
+DESKTOP = Path(__file__).resolve().parents[1]
 TAG_PREFIX = "flower-desktop-v"
 FEED = "flower-desktop-update.json"
 VERSION = r"(?:0|[1-9][0-9]{0,7})\.(?:0|[1-9][0-9]{0,7})\.(?:0|[1-9][0-9]{0,7})"
@@ -174,29 +181,86 @@ def advance_feed(item, name, staged, sha):
         raise
 
 
-def publish(directory, version, commit, target="all"):
-    """发布标签选定的平台制品，再推进这些平台的稳定清单。"""
+def changelog(*args):
+    """调用 scripts/changelog.mjs 登记或转正一个版本，返回它打印的合并说明。"""
+    script = DESKTOP / "scripts" / "changelog.mjs"
+    return subprocess.run(["node", str(script), *map(str, args)], check=True, stdout=subprocess.PIPE, text=True).stdout
+
+
+def feed_version(name, content):
+    return content["version" if name == FEED else "currentRelease"]
+
+
+def fetch_json(tag, known, name, directory):
+    """取频道里的清单或日志。上次改名中断时正式名称缺失，改读 .previous；两者都没有才算没有。"""
+    for existing in (name, name + ".previous"):
+        if existing in known:
+            return download(tag, existing, directory)
+    return None
+
+
+def replace_files(tag, item, files, scratch):
+    """逐个切换频道里固定名称的文件：先全部上传校验，再改名。内容没变的跳过。"""
+    known = assets(item)
+    staged = []
+    for path in files:
+        sha = digest(path)
+        if known.get(path.name, {}).get("digest") == "sha256:" + sha:
+            continue
+        copy = scratch / f"{path.name}.next-{sha[:16]}"
+        copy.write_bytes(path.read_bytes())
+        staged.append((path.name, ensure_asset(tag, item, known, copy, sha), sha))
+    for name, asset, sha in staged:
+        advance_feed(item, name, asset, sha)
+    final = assets(item)
+    for path in files:
+        require(final.get(path.name, {}).get("digest") == "sha256:" + digest(path), f"{tag} 复核失败：{path.name}")
+
+
+def channel(tag, title, body, commit):
+    """取固定频道的 Release，没有时创建草稿。"""
+    return release(tag) or create_draft(tag, commit, title, body)
+
+
+def open_channel(tag, item):
+    if item["draft"]:
+        gh("release", "edit", tag, "--draft=false", "--latest=false", "--repo", REPO)
+
+
+def verified_release(tag, item, version, target, directory):
+    """取回已公开版本页的原制品并逐个核对摘要。签名及公证会使重建包的字节不同，版本页是之后每一步的唯一来源。"""
+    gh("release", "download", tag, "--repo", REPO, "--dir", directory)
     binaries, updates, feeds = validate(directory, version, stable=True, target=target)
+    originals = assets(item)
+    for name in binaries + feeds:
+        require(originals[name].get("digest") == "sha256:" + digest(directory / name), f"版本附件摘要不符：{name}")
+    return updates, feeds
+
+
+def publish(directory, version, commit, target="all"):
+    """发布标签选定的平台制品（预发布），再推进测试版频道并登记更新日志。"""
+    binaries, _, feeds = validate(directory, version, stable=True, target=target)
     tag = TAG_PREFIX + version
     require(re.fullmatch(r"[a-f0-9]{40}", commit) and api(f"commits/{tag}")["sha"] == commit,
             "远程版本标签与本次构建提交不一致")
-    stable = release(STABLE)
+    stable, beta = release(STABLE), release(BETA)
     with tempfile.TemporaryDirectory(prefix="flower-release-") as tmp:
         scratch = Path(tmp)
-        stable_assets = assets(stable) if stable else {}
-        for name in feeds:
-            for existing in (name, name + ".previous"):
-                if existing not in stable_assets:
+        stable_assets, beta_assets = (assets(item) if item else {} for item in (stable, beta))
+        current = {}
+        for item_tag, known in ((STABLE, stable_assets), (BETA, beta_assets)):
+            for existing in (FEED, FEED + ".previous"):
+                if existing not in known:
                     continue
-                prior = json.loads(download(STABLE, existing, scratch).read_bytes())
-                prior_version = prior["version" if name == FEED else "currentRelease"]
-                require(semver(version) >= semver(prior_version), f"稳定频道已在 {prior_version}，拒绝降到 {version}")
+                prior = feed_version(FEED, json.loads(download(item_tag, existing, scratch).read_bytes()))
+                current.setdefault(item_tag, prior)
+                require(semver(version) >= semver(prior), f"频道 {item_tag} 已在 {prior}，拒绝降到 {version}")
         tagged = release(tag)
         if not tagged:
             notes = "Windows x64 首次安装请下载 portable.zip，完整解压后打开顶层的 Flower Desktop.exe。"
             if target == "all":
                 notes += "macOS 首次安装请选择对应处理器的 DMG。"
-            notes += "已安装的工作台从稳定频道自动检查更新。"
+            notes += "已安装的工作台会按所选的更新渠道自动检查更新。"
             tagged = create_draft(tag, commit, f"Flower Desktop {version}", notes)
         canonical = scratch / "version"
         canonical.mkdir()
@@ -208,47 +272,93 @@ def publish(directory, version, commit, target="all"):
             originals = assets(tagged)
             for name, sha in sums.items():
                 require(originals[name].get("digest") == "sha256:" + sha, f"草稿附件摘要不符：{name}")
-            gh("release", "edit", tag, "--draft=false", "--latest", "--repo", REPO)
+            gh("release", "edit", tag, "--draft=false", "--prerelease", "--latest=false", "--repo", REPO)
             canonical = directory
         else:
-            # 签名及公证会使重建包的字节不同。已公开的版本是后续渠道重试的唯一来源。
-            gh("release", "download", tag, "--repo", REPO, "--dir", canonical)
-            validate(canonical, version, stable=True, target=target)
-            originals = assets(tagged)
-            for name in binaries + feeds:
-                require(originals[name].get("digest") == "sha256:" + digest(canonical / name), f"版本附件摘要不符：{name}")
-        if not stable:
-            stable = create_draft(STABLE, commit, "Flower Desktop 稳定更新频道",
-                                  "此频道为已安装的 Flower Desktop 提供更新。首次安装请从对应版本的 Release 下载。")
+            verified_release(tag, tagged, version, target, canonical)
+        # Mac 清单里写死了稳定频道的下载地址，测试版只推进 Windows。
+        beta = beta or channel(BETA, "Flower Desktop 测试版更新频道",
+                               "此频道为选了测试版的 Flower Desktop 提供更新。首次安装请从对应版本的 Release 下载。", commit)
+        archive = canonical / f"Flower-Desktop-{version}-win32-x64.zip"
+        ensure_asset(BETA, beta, assets(beta), archive, digest(archive))
+        replace_files(BETA, beta, [canonical / FEED], scratch)
+        open_channel(BETA, beta)
+        # 更新日志放在稳定频道，两个频道的应用读同一份。清单切换完才登记：转正只认日志里有的版本，
+        # 提前登记会让中途失败、没人用过的版本也能转正。应用在这之间看到新版本时，先用清单里的说明。
+        stable = stable or channel(STABLE, "Flower Desktop 稳定更新频道",
+                                   "此频道为已安装的 Flower Desktop 提供更新。首次安装请从对应版本的 Release 下载。", commit)
+        log = scratch / CHANGELOG
+        saved = fetch_json(STABLE, stable_assets, CHANGELOG, scratch)
+        if saved and saved != log:
+            log.write_bytes(saved.read_bytes())
+        through = ["--stable-through", current[STABLE]] if STABLE in current else []
+        logged = {entry["version"] for entry in json.loads(log.read_bytes())["versions"]} if saved else set()
+        # 上一个测试版可能断在切换清单之后、登记日志之前：它已经有人在用，又不能再重跑，这次一并补上。
+        if current.get(BETA, version) not in logged | {version}:
+            changelog("publish", log, current[BETA], DESKTOP / "release-notes", *through)
+        changelog("publish", log, version, DESKTOP / "release-notes", *through)
+        replace_files(STABLE, stable, [log], scratch)
+        open_channel(STABLE, stable)
+
+
+def promote(version, target="all"):
+    """把已在测试版频道的版本转成稳定版：同一份制品，清单说明换成与上一个稳定版以来的合并说明。可重复执行。"""
+    semver(version)
+    tag = TAG_PREFIX + version
+    tagged, stable, beta = release(tag), release(STABLE), release(BETA)
+    require(tagged and not tagged["draft"], f"版本页 {tag} 还没有公开")
+    require(stable and beta, "更新频道还没有建立，请先发布测试版")
+    with tempfile.TemporaryDirectory(prefix="flower-promote-") as tmp:
+        scratch = Path(tmp)
+        stable_assets, beta_assets = assets(stable), assets(beta)
+        canonical = scratch / "version"
+        canonical.mkdir()
+        updates, feeds = verified_release(tag, tagged, version, target, canonical)
+        latest = fetch_json(BETA, beta_assets, FEED, scratch)
+        require(latest, "测试版频道没有清单，请先重跑这个版本的发布作业")
+        latest = json.loads(latest.read_bytes())
+        released = json.loads((canonical / FEED).read_bytes())
+        require(semver(latest["version"]) >= semver(version) and
+                (latest["version"] != version or latest["sha256"] == released["sha256"]),
+                f"测试版频道在 {latest['version']}，{version} 还没有发布完成，请先重跑它的发布作业")
+        for name in feeds:
+            prior = fetch_json(STABLE, stable_assets, name, scratch)
+            if prior:
+                prior = feed_version(name, json.loads(prior.read_bytes()))
+                require(semver(version) >= semver(prior), f"稳定频道已在 {prior}，拒绝降到 {version}")
+        log = scratch / CHANGELOG
+        saved = fetch_json(STABLE, stable_assets, CHANGELOG, scratch)
+        require(saved, "没有更新日志，请先重跑这个版本的发布作业")
+        if saved != log:
+            log.write_bytes(saved.read_bytes())
+        released["notes"] = changelog("promote", log, version)
+        # 0.1.30 及以前的应用读这份清单，字段与上限都不能变。
+        (canonical / FEED).write_text(json.dumps(released, ensure_ascii=False, indent=2) + "\n")
+        require((canonical / FEED).stat().st_size <= 32 * 1024, "稳定清单超过 32 KB，旧版应用读不了")
         known = assets(stable)
         for name in updates:
             ensure_asset(STABLE, stable, known, canonical / name, digest(canonical / name))
-        staged = {}
-        for name in feeds:
-            sha = digest(canonical / name)
-            if known.get(name, {}).get("digest") == "sha256:" + sha:
-                continue
-            path = scratch / f"{name}.next-{sha[:16]}"
-            path.write_bytes((canonical / name).read_bytes())
-            staged[name] = (ensure_asset(STABLE, stable, known, path, sha), sha)
-        for name, (asset, sha) in staged.items():
-            advance_feed(stable, name, asset, sha)
-        if stable["draft"]:
-            gh("release", "edit", STABLE, "--draft=false", "--latest=false", "--repo", REPO)
-        final = assets(stable)
-        for name in feeds + updates:
-            require(final[name].get("digest") == "sha256:" + digest(canonical / name), f"稳定频道复核失败：{name}")
+        replace_files(STABLE, stable, [canonical / name for name in feeds], scratch)
+        replace_files(STABLE, stable, [log], scratch)
+        gh("release", "edit", tag, "--prerelease=false", "--latest", "--repo", REPO)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("directory", type=Path)
+    parser.add_argument("directory", type=Path, nargs="?")
     parser.add_argument("version")
     parser.add_argument("--target", choices=["all", "windows"], default="all", help="标签选定的发行平台范围")
-    parser.add_argument("--publish-commit", help="将已验证制品发布到此标签提交")
+    action = parser.add_mutually_exclusive_group()
+    action.add_argument("--publish-commit", help="将已验证制品发布到此标签提交，并推进测试版频道")
+    action.add_argument("--promote", action="store_true", help="把已在测试版频道的版本转成稳定版")
     args = parser.parse_args()
-    if args.publish_commit:
-        publish(args.directory, args.version, args.publish_commit, target=args.target)
+    require(args.promote or args.directory, "需要制品目录")
+    if args.promote:
+        promote(args.version, target=args.target)
+        print(f"Flower Desktop {args.version} 已转为稳定版（{args.target}）。")
     else:
-        validate(args.directory, args.version, target=args.target)
-    print(f"Flower Desktop {args.version} 发行制品已核对（{args.target}）。")
+        if args.publish_commit:
+            publish(args.directory, args.version, args.publish_commit, target=args.target)
+        else:
+            validate(args.directory, args.version, target=args.target)
+        print(f"Flower Desktop {args.version} 发行制品已核对（{args.target}）。")

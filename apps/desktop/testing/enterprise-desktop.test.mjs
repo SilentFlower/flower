@@ -115,7 +115,7 @@ test("登录关卡经真实 Main：未登录时不初始化、页面调用与非
 	assert.equal(await api.exportDiagnostics(), join(root, "诊断.txt"));
 	const exported = await readFile(join(root, "诊断.txt"), "utf8");
 	assert.match(exported, /^示例智能办公 诊断信息/);
-	assert.match(exported, /（enterprise 渠道）/);
+	assert.match(exported, /（enterprise，更新渠道：稳定版）/);
 	assert.match(exported, /工作台尚未初始化：等待登录/);
 
 	assert.equal(await api.extensions.invoke("login-demo", "sign-in", ["张三"]), true);

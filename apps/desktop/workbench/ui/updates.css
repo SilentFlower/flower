@@ -1,0 +1,359 @@
+/* 应用更新页与更新日志弹窗。 */
+#desktop-update [hidden],
+#update-notes-dialog [hidden] {
+	display: none;
+}
+.update-tag {
+	display: inline-flex;
+	align-items: center;
+	padding: 1px 7px;
+	border-radius: var(--radius-full);
+	background: var(--warn-tint);
+	color: var(--warn);
+	font-size: var(--text-xs);
+	font-weight: 600;
+	line-height: 1.6;
+	white-space: nowrap;
+}
+/* 当前版本卡：左边图标，中间版本与状态，右边操作；新版本接在下面，同一张卡里。 */
+.update-card {
+	display: grid;
+	margin-top: 6px;
+	border: 1px solid var(--line);
+	border-radius: var(--radius-xl);
+	background: var(--surface);
+	overflow: hidden;
+}
+.update-now {
+	display: grid;
+	grid-template-columns: auto minmax(0, 1fr) auto;
+	align-items: center;
+	gap: 12px 14px;
+	padding: 16px 18px;
+}
+.update-now > img {
+	width: 40px;
+	height: 40px;
+	border-radius: var(--radius-l);
+}
+.update-now-text {
+	display: grid;
+	gap: 2px;
+	min-width: 0;
+}
+.update-now-version {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 4px 8px;
+	font-size: var(--text-xl);
+	font-weight: 650;
+}
+.update-now-text .feedback {
+	font-size: var(--text-s);
+	line-height: 1.6;
+}
+.update-now-text small,
+.update-candidate-head small {
+	color: var(--muted);
+	font-size: var(--text-xs);
+}
+.update-now-text small:empty {
+	display: none;
+}
+.update-now-actions {
+	display: flex;
+	flex-wrap: wrap;
+	justify-content: flex-end;
+	gap: 8px;
+}
+.update-now > :is(#desktop-update-transfer, #desktop-update-schedule-note) {
+	grid-column: 2 / -1;
+}
+#desktop-update-schedule-note {
+	color: var(--muted);
+	font-size: var(--text-s);
+}
+.update-candidate {
+	display: grid;
+	gap: 10px;
+	padding: 14px 18px 12px;
+	border-top: 1px solid var(--line);
+	background: var(--wash);
+}
+.update-candidate-head {
+	display: flex;
+	align-items: baseline;
+	flex-wrap: wrap;
+	gap: 4px 10px;
+}
+.update-candidate > .button {
+	justify-self: start;
+	min-height: var(--control-m);
+	padding-inline: 0;
+	color: var(--accent);
+	font-size: var(--text-s);
+}
+.update-candidate > .button:hover {
+	background: transparent;
+	text-decoration: underline;
+	text-underline-offset: 3px;
+}
+/* 渠道：两张并排的单选卡，窄时上下排。 */
+.update-tracks {
+	display: grid;
+	grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr));
+	gap: 10px;
+}
+.update-track {
+	display: grid;
+	grid-template-columns: auto minmax(0, 1fr) auto;
+	gap: 2px 10px;
+	padding: 12px 14px;
+	border: 1px solid var(--line);
+	border-radius: var(--radius-l);
+	background: var(--surface);
+	cursor: pointer;
+}
+.update-track:hover {
+	border-color: var(--edge);
+}
+.update-track:has(:checked) {
+	border-color: var(--accent);
+	background: color-mix(in srgb, var(--accent-tint) 45%, var(--surface));
+}
+.update-track:has(:focus-visible) {
+	outline: 2px solid var(--focus);
+	outline-offset: 2px;
+}
+.update-track:has(:disabled) {
+	cursor: default;
+	opacity: 0.6;
+}
+.update-track input {
+	margin: 3px 0 0;
+	accent-color: var(--accent);
+	outline: none;
+}
+.update-track strong {
+	font-weight: 600;
+}
+.update-track-latest {
+	color: var(--muted);
+	font-size: var(--text-xs);
+	line-height: 1.8;
+}
+.update-track-hint {
+	grid-column: 2 / -1;
+	color: var(--muted);
+	font-size: var(--text-s);
+	line-height: 1.55;
+}
+/* 更新记录：一版一行，整行可点。 */
+.update-history-list {
+	display: grid;
+	border-top: 1px solid var(--line);
+}
+.update-history-row {
+	display: grid;
+	grid-template-columns: minmax(92px, auto) minmax(0, 1fr) auto;
+	align-items: center;
+	gap: 14px;
+	min-height: 40px;
+	padding: 6px 8px;
+	border: 0;
+	border-bottom: 1px solid var(--line);
+	background: transparent;
+	color: inherit;
+	font: inherit;
+	text-align: start;
+	cursor: pointer;
+}
+.update-history-row:hover {
+	background: var(--hover);
+}
+.update-history-row:focus-visible {
+	outline: 2px solid var(--focus);
+	outline-offset: -2px;
+}
+.update-history-version {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	font-variant-numeric: tabular-nums;
+}
+.update-history-version strong {
+	font-weight: 600;
+}
+.update-history-summary {
+	overflow: hidden;
+	color: var(--muted);
+	font-size: var(--text-s);
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.update-history-date {
+	color: var(--muted);
+	font-size: var(--text-xs);
+	white-space: nowrap;
+}
+#desktop-update-history-more {
+	min-height: var(--control-m);
+	margin-top: 6px;
+	color: var(--muted);
+	font-size: var(--text-s);
+}
+/* 更新内容：按类别分组，类别是带色点的小标题，每条短标题在上、说明在下。 */
+.changelog-group {
+	display: grid;
+	gap: 6px;
+	--kind: var(--muted);
+}
+.changelog-group[data-kind="added"] {
+	--kind: var(--accent);
+}
+.changelog-group[data-kind="changed"] {
+	--kind: var(--tone-word);
+}
+.changelog-group[data-kind="fixed"] {
+	--kind: var(--good);
+}
+.changelog-group[data-kind="beta"] {
+	--kind: var(--warn);
+}
+.changelog-kind {
+	display: flex;
+	align-items: center;
+	gap: 7px;
+	margin: 0;
+	color: var(--kind);
+	font-size: var(--text-s);
+	font-weight: 650;
+}
+.changelog-kind::before {
+	content: "";
+	width: 7px;
+	height: 7px;
+	border-radius: var(--radius-full);
+	background: currentColor;
+}
+.changelog-items {
+	display: grid;
+	gap: 9px;
+	margin: 0;
+	padding: 0 0 0 14px;
+	list-style: none;
+	line-height: 1.65;
+}
+.changelog-items li {
+	display: grid;
+	min-width: 0;
+	overflow-wrap: anywhere;
+}
+.changelog-items strong {
+	font-weight: 600;
+}
+.changelog-items strong + span {
+	color: var(--muted);
+}
+/* 更新页里只露几条要点，说明各占一行。 */
+.update-candidate .changelog-group {
+	gap: 3px;
+}
+.update-candidate .changelog-group + .changelog-group {
+	margin-top: 9px;
+}
+.update-candidate .changelog-items {
+	gap: 3px;
+}
+.update-candidate .changelog-items li {
+	grid-template-columns: fit-content(40%) minmax(0, 1fr);
+	gap: 10px;
+}
+.update-candidate .changelog-items li > span {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.update-candidate .changelog-items li > span:only-child {
+	grid-column: 1 / -1;
+}
+#update-notes-dialog {
+	width: min(600px, calc(100vw - 30px));
+}
+#update-notes-meta {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 8px;
+}
+#update-notes-meta:empty {
+	display: none;
+}
+.changelog-versions {
+	display: flex;
+	gap: 6px;
+	margin-top: 6px;
+	padding-bottom: 2px;
+	overflow-x: auto;
+}
+.changelog-version {
+	flex: none;
+	min-height: var(--control-s);
+	padding: 1px 10px;
+	border: 1px solid var(--line);
+	border-radius: var(--radius-full);
+	background: transparent;
+	color: var(--muted);
+	font: inherit;
+	font-size: var(--text-s);
+	font-variant-numeric: tabular-nums;
+	cursor: pointer;
+}
+.changelog-version:hover {
+	color: var(--ink);
+	border-color: var(--edge);
+}
+.changelog-version[aria-pressed="true"] {
+	border-color: var(--ink);
+	background: var(--ink);
+	color: var(--surface);
+}
+.changelog-version:focus-visible {
+	outline: 2px solid var(--focus);
+	outline-offset: 1px;
+}
+.changelog-body {
+	gap: 20px;
+	min-height: 160px;
+	padding: 18px 20px 22px;
+}
+.changelog-empty {
+	display: grid;
+	justify-items: center;
+	align-content: center;
+	gap: 10px;
+	color: var(--muted);
+}
+@container (max-width: 470px) {
+	.update-now {
+		grid-template-columns: auto minmax(0, 1fr);
+	}
+	.update-now > * {
+		grid-column: 2 / -1;
+	}
+	.update-now > img {
+		grid-column: 1;
+	}
+	.update-now-actions {
+		justify-content: flex-start;
+	}
+	.update-history-row {
+		grid-template-columns: minmax(0, 1fr) auto;
+		gap: 2px 12px;
+	}
+	.update-history-summary {
+		grid-row: 2;
+		grid-column: 1 / -1;
+	}
+}

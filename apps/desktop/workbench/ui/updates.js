@@ -1,0 +1,548 @@
+/**
+ * 应用更新：设置里的更新页、侧栏底部的提醒卡、顶栏进度徽标与更新日志弹窗。四处共用同一份更新状态。
+ * 更新日志由 Main 按渠道合并好交来（见 changelog.mjs），这里只负责显示，内容一律当文字处理。
+ */
+window.flowerUpdates = (() => {
+	const by = (id) => document.getElementById(id);
+	const { element, feedback, softScroll } = window.flowerUI;
+	const descriptions = {
+		unavailable: `当前是旧版便携应用。请改用最新版 ${window.flowerBrand.product} 启动器，原有工作台资料会继续使用。`,
+		idle: "应用会在后台检查并下载更新。",
+		checking: "正在检查更新…",
+		downloading: "正在后台下载更新。你可以继续使用工作台。",
+		ready: "更新已就绪。你可以选择何时安装。",
+		error: "更新失败，请重试。",
+		installing: "正在安装更新…",
+	};
+	const trackNames = { stable: "稳定版", beta: "测试版" };
+	// 手动安装的 Mac 包没有自动更新，只能从这里下载新版本。
+	const downloadPage = "https://github.com/SilentFlower/flower/releases";
+	const megabytes = new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 1 });
+	const clock = new Intl.DateTimeFormat("zh-CN", {
+		month: "numeric",
+		day: "numeric",
+		hour: "2-digit",
+		minute: "2-digit",
+	});
+	const noticeKey = "flower.desktop.update.notice";
+	const dismissedKey = "flower.desktop.update.dismissed";
+	/** 更新页里新版本先露出几条要点，更新记录先列几版。 */
+	const highlightCount = 3;
+	const historyCount = 5;
+
+	const report = (error) =>
+		error?.message?.replace(/^Error invoking remote method '[^']+': Error: /, "") ?? "操作未完成。";
+	const showText = (node, value) => {
+		if (node.textContent !== value) node.textContent = value;
+	};
+	/** 「2026-12-28」写成「2026 年 12 月 28 日」。@param {string} [date] 日期 @returns {string} 文字，没有日期时为空 */
+	const dateText = (date) => (date ? date.replace(/^(\d+)-0?(\d+)-0?(\d+)$/, "$1 年 $2 月 $3 日") : "");
+	const betaTag = () => element("span", "update-tag", "测试版");
+
+	/**
+	 * 分组的更新内容。
+	 * @param {{title: string, items: {title?: string, text: string}[]}[]} groups 分组
+	 * @returns {HTMLElement[]} 各分组
+	 */
+	function groupViews(groups) {
+		return groups.map(({ title, items }) => {
+			const section = element("section", "changelog-group");
+			section.dataset.kind = { 新功能: "added", 改进: "changed", 修复: "fixed", 仅测试版: "beta" }[title] ?? "other";
+			const list = element("ul", "changelog-items");
+			list.append(
+				...items.map((item) => {
+					const row = element("li");
+					if (item.title) row.append(element("strong", "", item.title));
+					row.append(element("span", "", item.text));
+					return row;
+				}),
+			);
+			section.append(element("h3", "changelog-kind", title), list);
+			return section;
+		});
+	}
+
+	/** 前几条要点，跨分组取。@param {object[]} groups 分组 @returns {object[]} 只含前几条的分组 */
+	function highlights(groups) {
+		let left = highlightCount;
+		return groups
+			.map(({ title, items }) => {
+				const kept = items.slice(0, left);
+				left -= kept.length;
+				return { title, items: kept };
+			})
+			.filter(({ items }) => items.length);
+	}
+
+	/** 一个版本的一句概括：各条短标题，没有短标题时取第一条。@param {object[]} groups 分组 @returns {string} 概括 */
+	function summary(groups) {
+		const items = groups.flatMap(({ items }) => items);
+		const titles = [...new Set(items.map(({ title }) => title).filter(Boolean))];
+		return titles.length ? titles.join("、") : (items[0]?.text ?? "没有写更新说明");
+	}
+
+	const stored = (key) => {
+		try {
+			return window.localStorage.getItem(key);
+		} catch {
+			return null;
+		}
+	};
+	const store = (key, value) => {
+		try {
+			if (value === undefined) window.localStorage.removeItem(key);
+			else window.localStorage.setItem(key, value);
+		} catch {
+			// 存不下时本次会话照常提醒，只是下次启动不记得。
+		}
+	};
+	const notice = () => {
+		try {
+			return JSON.parse(stored(noticeKey) ?? "null");
+		} catch {
+			return null;
+		}
+	};
+
+	/**
+	 * 接上页面里的更新控件。
+	 * @param {{ui: object, confirm: (title: string, detail: string, apply: string) => Promise<boolean>}} options 桥接接口与确认框
+	 * @returns {(state: object) => void} 收到新的更新状态时调用
+	 */
+	function mount({ ui, confirm }) {
+		const panel = by("desktop-update");
+		const badge = by("desktop-update-ready");
+		const badgeLabel = by("desktop-update-label");
+		const miniProgress = by("desktop-update-mini-progress");
+		const title = by("desktop-update-title");
+		const status = by("desktop-update-feedback");
+		const candidate = by("desktop-update-candidate");
+		const transfer = by("desktop-update-transfer");
+		const progress = by("desktop-update-progress");
+		const scheduleNote = by("desktop-update-schedule-note");
+		const check = by("desktop-update-check");
+		const download = by("desktop-update-download");
+		const schedule = by("desktop-update-schedule");
+		const restart = by("desktop-update-restart");
+		const trackGroup = by("desktop-update-track");
+		const trackInputs = [...trackGroup.querySelectorAll("input")];
+		const historyGroup = by("desktop-update-history");
+		const historyMore = by("desktop-update-history-more");
+		const reminder = by("update-reminder");
+		const reminderProgress = by("update-reminder-progress");
+		const reminderNotes = by("update-reminder-notes");
+		const reminderAction = by("update-reminder-action");
+		const notesDialog = by("update-notes-dialog");
+		const notesBody = by("update-notes-body");
+		const notesVersions = by("update-notes-versions");
+		const notesAction = by("update-notes-action");
+		let state;
+		let pending = false;
+		let actionError = "";
+		/** 当前版本、新版本、渠道变了或收到线上日志才重取更新日志；取到之前页面不显示要点与记录。 */
+		let logKey;
+		let log;
+		let historyOpen = false;
+		let notesOpener;
+		/** 日志弹窗正在看可更新到的新版本，而不是历史或刚更新完的内容。 */
+		let notesPending = false;
+		softScroll(notesBody);
+
+		/** 更新页用的日志，状态没变时不重取。@returns {void} */
+		function refreshLog() {
+			const { currentVersion, version, track, log: revision } = state;
+			const key = [currentVersion, version, track, revision].join("|");
+			if (key === logKey) return;
+			logKey = key;
+			void ui.desktopChangelog().then(
+				(view) => {
+					if (logKey !== key) return;
+					log = view;
+					renderLog();
+				},
+				() => {
+					// 取不到时不显示要点与记录；点「查看更新内容」会说明原因并可重试。
+					if (logKey === key) logKey = undefined;
+				},
+			);
+		}
+
+		/** 新版本要点、两个渠道的最新版本与更新记录。@returns {void} */
+		function renderLog() {
+			by("desktop-update-notes").replaceChildren(...groupViews(highlights(log?.pending?.groups ?? [])));
+			const total = (log?.pending?.groups ?? []).reduce((count, { items }) => count + items.length, 0);
+			showText(by("desktop-update-notes-open"), total > highlightCount ? `查看全部 ${total} 条更新内容` : "查看更新内容");
+			for (const input of trackInputs) {
+				const latest = log?.latest?.[input.value];
+				showText(input.parentElement.querySelector(".update-track-latest"), latest ? `最新 ${latest}` : "");
+			}
+			const history = log?.history ?? [];
+			historyGroup.hidden = !history.length;
+			historyMore.hidden = historyOpen || history.length <= historyCount;
+			by("desktop-update-history-list").replaceChildren(
+				...history.slice(0, historyOpen ? undefined : historyCount).map(({ version, date, beta, groups }) => {
+					const row = element("button", "update-history-row");
+					row.type = "button";
+					row.setAttribute("aria-haspopup", "dialog");
+					const name = element("span", "update-history-version");
+					name.append(element("strong", "", version), ...(beta ? [betaTag()] : []));
+					row.append(
+						name,
+						element("span", "update-history-summary", summary(groups)),
+						element("small", "update-history-date", dateText(date)),
+					);
+					row.addEventListener("click", () => openNotes({ version }, row));
+					return row;
+				}),
+			);
+		}
+
+		/**
+		 * 按更新阶段画提醒卡。关闭按「阶段:版本」记录，关掉下载提醒不影响之后的就绪提醒。
+		 * @param {number} [percent] 下载百分比，未知时为空
+		 * @param {boolean} preparing 字节已收齐、正在校验准备
+		 * @returns {void}
+		 */
+		function renderReminder(percent, preparing) {
+			const { phase, currentVersion, version, notes, scheduled, canRestart, installPolicy, error } = state ?? {};
+			const found = Boolean(version);
+			// 重启后更新服务不再保留这一版的说明，也不知道是从哪一版更新来的，就绪时先存下。
+			if (phase === "ready" && found && notice()?.version !== version)
+				store(noticeKey, JSON.stringify({ version, notes: notes ?? "", from: currentVersion }));
+			const saved = notice();
+			const mode =
+				found && phase === "ready"
+					? "ready"
+					: found && phase === "downloading"
+						? "downloading"
+						: found && phase === "error"
+							? "interrupted"
+							: saved?.version && saved.version === currentVersion
+								? "updated"
+								: "";
+			const show = Boolean(mode) && (mode === "updated" || stored(dismissedKey) !== `${mode}:${version}`);
+			reminder.hidden = !show;
+			if (!show) return;
+			reminder.dataset.mode = mode;
+			const nativeExit = installPolicy === "on-exit";
+			const titles = {
+				downloading: `发现新版本 ${version}`,
+				interrupted: `新版本 ${version} 下载中断`,
+				ready: `新版本 ${version} 已就绪`,
+				updated: `已更新到 ${currentVersion}`,
+			};
+			const details = {
+				downloading: preparing
+					? "下载完成，正在准备安装…"
+					: percent === undefined
+						? "正在后台下载，可以继续使用"
+						: `正在后台下载 ${percent}%`,
+				interrupted: actionError || error || "请检查网络后重试",
+				// 上次安装失败时，更新服务带着失败原因重新进入就绪，先说明原因再提示重启。
+				ready:
+					actionError ||
+					error ||
+					(nativeExit
+						? "退出应用后自动安装"
+						: canRestart === false
+							? "任务结束后即可重启更新"
+							: scheduled
+								? "已安排退出时更新，也可以现在重启"
+								: "重启以应用更新"),
+				updated: "新版本已经可以使用",
+			};
+			showText(by("update-reminder-title"), titles[mode]);
+			const detail = by("update-reminder-detail");
+			showText(detail, details[mode]);
+			detail.dataset.tone = mode === "interrupted" || (mode === "ready" && (actionError || error)) ? "error" : "neutral";
+			reminderProgress.hidden = mode !== "downloading";
+			if (mode === "downloading") {
+				if (percent === undefined || preparing) reminderProgress.removeAttribute("value");
+				else reminderProgress.value = percent;
+			}
+			// 就绪时立即重启，中断时重试；下载中与已更新没有操作。
+			reminderAction.hidden = !(mode === "interrupted" || (mode === "ready" && !nativeExit));
+			showText(reminderAction, mode === "interrupted" ? "重试" : "立即重启");
+			reminderAction.disabled = pending || (mode === "ready" && canRestart === false);
+		}
+
+		/** 日志弹窗里的「立即重启」：只在看可更新到的新版本、且已就绪时给。@returns {void} */
+		function renderNotesAction() {
+			const { phase, canRestart, installPolicy } = state ?? {};
+			notesAction.hidden = !notesPending || phase !== "ready" || installPolicy === "on-exit";
+			notesAction.disabled = pending || canRestart === false;
+		}
+
+		/**
+		 * 打开更新日志。
+		 * @param {{version?: string, updated?: boolean}} what version 为历史里的一版；updated 为刚更新完，看从上一版到现在的改动；都不给时看可更新到的新版本
+		 * @param {HTMLElement} opener 关闭后焦点回到这里
+		 * @returns {void}
+		 */
+		function openNotes(what, opener) {
+			notesOpener = opener;
+			notesPending = !what.version && !what.updated;
+			renderNotesAction();
+			const name = window.flowerBrand.name;
+			showText(by("update-notes-title"), what.version ? `${name} ${what.version}` : "更新内容");
+			by("update-notes-meta").replaceChildren();
+			notesVersions.hidden = true;
+			notesBody.replaceChildren(element("p", "changelog-empty", "正在读取更新日志…"));
+			if (!notesDialog.open) notesDialog.showModal();
+			const saved = what.updated ? notice() : undefined;
+			void ui
+				.desktopChangelog(saved && { since: saved.from ?? state.currentVersion, notes: saved.notes })
+				.then((view) => showNotes(what, view))
+				.catch((error) => {
+					const retry = element("button", "button secondary", "重试");
+					retry.type = "button";
+					retry.addEventListener("click", () => openNotes(what, opener));
+					const box = element("div", "changelog-empty");
+					box.append(element("p", "", report(error)), retry);
+					notesBody.replaceChildren(box);
+				});
+		}
+
+		/** 画出取到的日志。@param {object} what 看哪一版，同 openNotes @param {object} view Main 合并好的日志 @returns {void} */
+		function showNotes(what, view) {
+			const name = window.flowerBrand.name;
+			const meta = by("update-notes-meta");
+			const single = (release) => {
+				showText(by("update-notes-title"), `${name} ${release.version}`);
+				meta.replaceChildren(...(release.beta ? [betaTag()] : []), dateText(release.date));
+			};
+			const body = (groups) => {
+				notesBody.replaceChildren(
+					...(groups.length ? groupViews(groups) : [element("p", "changelog-empty", "这个版本没有写更新说明。")]),
+				);
+				notesBody.scrollTop = 0;
+			};
+			const range = what.version ? undefined : what.updated ? view.updated : view.pending;
+			const releases = range?.releases ?? [];
+			if (releases.length < 2) {
+				const release = releases[0] ??
+					view.history.find(({ version }) => version === (what.version ?? state.currentVersion)) ?? {
+						version: what.version ?? state.currentVersion,
+						groups: [],
+					};
+				single(release);
+				body(range?.groups ?? release.groups);
+				return;
+			}
+			// 跳过几版时先看合并后的全部，也能只看其中一版。
+			const choose = (button, show) => {
+				for (const other of notesVersions.children) other.setAttribute("aria-pressed", String(other === button));
+				show();
+			};
+			const choice = (label, show) => {
+				const button = element("button", "changelog-version", label);
+				button.type = "button";
+				button.addEventListener("click", () => choose(button, show));
+				return button;
+			};
+			const all = () => {
+				showText(by("update-notes-title"), `${name} ${range.to}`);
+				meta.replaceChildren(`从 ${range.from} 起，合并 ${releases.length} 个版本的更新`);
+				body(range.groups);
+			};
+			notesVersions.replaceChildren(
+				choice("全部", all),
+				...releases.map((release) =>
+					choice(release.version, () => {
+						single(release);
+						body(release.groups);
+					}),
+				),
+			);
+			notesVersions.hidden = false;
+			choose(notesVersions.firstElementChild, all);
+		}
+
+		/** 状态说明，按优先级取第一条。@param {boolean} preparing 字节已收齐 @returns {string} 说明 */
+		function message(preparing) {
+			const { phase, error, track, ahead, installPolicy, managed } = state;
+			if (actionError || error) return actionError || error;
+			if (phase === "unavailable" && installPolicy === "on-exit")
+				return "这个安装包不会自动更新。新版本请到下载页面获取，下载后替换原来的应用。";
+			// 企业版没有配置更新地址：不检查更新，新版本由管理员发布。
+			if (phase === "unavailable" && managed) return "新版本由管理员发布，这里不检查更新。";
+			if (preparing) return "下载完成，正在准备安装…";
+			if (phase === "unpublished") return track === "beta" ? "测试版还没有发布。" : "当前频道尚未发布更新。";
+			if (phase === "current") {
+				if (ahead)
+					return `当前版本比${trackNames[track]}的 ${ahead} 新。不会退回旧版本，等${trackNames[track]}超过它后再更新。`;
+				return state.tracks ? `当前已是最新的${trackNames[track]}。` : "当前已是最新版本。";
+			}
+			return descriptions[phase] ?? "正在读取更新状态…";
+		}
+
+		function render() {
+			const { phase, currentVersion, version, channel, received, size, scheduled, canRestart, error, installPolicy } =
+				state ?? {};
+			const nativeExit = installPolicy === "on-exit";
+			const manual = nativeExit && phase === "unavailable";
+			const ready = phase === "ready";
+			const downloading = phase === "downloading";
+			const interrupted = phase === "error" && Boolean(version);
+			const knownSize = Number.isFinite(received) && Number.isFinite(size) && size > 0;
+			const percent = knownSize ? Math.floor((100 * Math.min(size, Math.max(0, received))) / size) : undefined;
+			// 字节收齐后仍须校验和准备安装，只有 ready 才能向用户提供安装操作。
+			const preparing = downloading && percent === 100;
+			const label = ready ? "更新就绪" : interrupted ? "更新中断" : preparing ? "正在准备更新" : "正在下载更新";
+			badge.hidden = !(ready || downloading || interrupted);
+			badge.dataset.phase = phase ?? "";
+			showText(badgeLabel, downloading && !preparing && knownSize ? `下载更新 ${percent}%` : label);
+			badge.title = `${version ? `${window.flowerBrand.name} ${version} · ` : ""}${label}，查看应用更新`;
+			miniProgress.hidden = !downloading;
+			if (downloading) {
+				for (const bar of [miniProgress, progress]) {
+					if (percent === undefined) bar.removeAttribute("value");
+					else bar.value = percent;
+				}
+			}
+			// 「应用更新」导航按钮由插件登记生成，可能尚未登记或已停用，每次按 ID 现取。
+			by("settings-update")?.classList.toggle("has-desktop-update", ready || downloading || interrupted);
+			by("desktop-version-beta").hidden = !state?.beta;
+			renderReminder(percent, preparing);
+			renderNotesAction();
+			if (panel.hidden) return;
+
+			showText(
+				by("desktop-update-version"),
+				currentVersion
+					? `${window.flowerBrand.product} ${currentVersion}${channel === "qa" && !manual ? "（验收包）" : ""}`
+					: "",
+			);
+			by("desktop-update-beta").hidden = !state?.beta;
+			feedback(status, state ? message(preparing) : "正在读取更新状态…", actionError || error ? "error" : "neutral");
+			showText(
+				by("desktop-update-checked"),
+				state?.checkedAt && !["checking", "installing"].includes(phase) ? `上次检查：${clock.format(state.checkedAt)}` : "",
+			);
+			candidate.hidden = !version;
+			showText(by("desktop-update-release"), version ? `新版本 ${version}` : "");
+			showText(
+				by("desktop-update-release-meta"),
+				[dateText(log?.pending?.releases[0]?.date), size && `${megabytes.format(size / 1048576)} MB`]
+					.filter(Boolean)
+					.join(" · "),
+			);
+			transfer.hidden = !downloading;
+			if (downloading)
+				showText(
+					by("desktop-update-transfer-label"),
+					knownSize ? `${megabytes.format(received / 1048576)} / ${megabytes.format(size / 1048576)} MiB · ${percent}%` : "",
+				);
+			check.hidden = (ready && (nativeExit || !error)) || phase === "installing" || phase === "unavailable";
+			download.hidden = !manual;
+			check.disabled = pending || !phase || phase === "checking" || downloading;
+			check.textContent = error || phase === "error" ? "重试" : "检查更新";
+			restart.hidden = !ready;
+			schedule.hidden = !ready || nativeExit;
+			schedule.disabled = pending;
+			restart.disabled = pending || canRestart === false;
+			schedule.textContent = scheduled ? "取消退出时更新" : "退出时更新";
+			const reminders = [
+				nativeExit
+					? "正常退出应用后将自动安装。"
+					: scheduled &&
+						(state.trayAvailable
+							? `在系统托盘中右键选择「退出 ${window.flowerBrand.product}」后安装。`
+							: "已安排在你退出应用时安装。"),
+				canRestart === false && "工作台有任务正在处理，结束后可立即重启更新。",
+			].filter(Boolean);
+			scheduleNote.hidden = !ready || !reminders.length;
+			showText(scheduleNote, reminders.join(" "));
+			trackGroup.hidden = !state?.tracks || phase === "unavailable";
+			for (const input of trackInputs) {
+				input.checked = input.value === state?.track;
+				input.disabled = pending || phase === "installing";
+			}
+			const active = document.activeElement;
+			if ([check, schedule, restart].includes(active) && active.hidden) title.focus();
+			if (state) refreshLog();
+		}
+
+		function sync(next) {
+			if (!next?.phase) return;
+			state = next;
+			render();
+		}
+
+		async function run(action) {
+			if (pending) return;
+			pending = true;
+			actionError = "";
+			const previous = state;
+			render();
+			try {
+				const result = await action();
+				// 命令发出之后的主进程通知可能更新了进度或任务状态，优先采用通知。
+				if (state === previous) sync(result);
+			} catch (error) {
+				actionError = report(error);
+			} finally {
+				pending = false;
+				render();
+			}
+		}
+
+		/** 切换渠道；换到测试版前先说明，取消时选项退回原处。@param {"stable" | "beta"} track 渠道 @returns {Promise<void>} */
+		async function changeTrack(track) {
+			const accepted =
+				track !== "beta" ||
+				(await confirm(
+					"换到测试版？",
+					"测试版更新更勤，能先用上新功能，也可能遇到问题。之后可以随时换回稳定版；换回时不会退回旧版本，等稳定版超过它再更新。",
+					"换到测试版",
+				));
+			if (accepted) await run(() => ui.setUpdateTrack(track));
+			else render();
+		}
+
+		panel.addEventListener("managemententer", () => {
+			actionError = "";
+			historyOpen = false;
+			render();
+			if (log) renderLog();
+			if (!state) void run(() => ui.desktopUpdateState());
+		});
+		badge.addEventListener("click", () => window.flowerManagement.show("update", badge));
+		reminderAction.addEventListener(
+			"click",
+			() =>
+				void run(() => (reminder.dataset.mode === "interrupted" ? ui.checkDesktopUpdate() : ui.restartDesktopUpdate())),
+		);
+		reminderNotes.addEventListener("click", () =>
+			openNotes({ updated: reminder.dataset.mode === "updated" }, reminderNotes),
+		);
+		by("desktop-update-notes-open").addEventListener("click", (event) => openNotes({}, event.currentTarget));
+		historyMore.addEventListener("click", () => {
+			historyOpen = true;
+			renderLog();
+			by("desktop-update-history-list").children[historyCount]?.focus();
+		});
+		for (const input of trackInputs) input.addEventListener("change", () => void changeTrack(input.value));
+		notesDialog.addEventListener("close", () => {
+			if (notesOpener?.isConnected && notesOpener.checkVisibility()) notesOpener.focus({ preventScroll: true });
+		});
+		notesAction.addEventListener("click", () => {
+			notesDialog.close();
+			void run(() => ui.restartDesktopUpdate());
+		});
+		// 关闭只针对这一版的这一阶段，顶部徽标仍在；「已更新到」看过即清除。
+		by("update-reminder-close").addEventListener("click", () => {
+			if (reminder.dataset.mode === "updated") store(noticeKey);
+			else store(dismissedKey, `${reminder.dataset.mode}:${state?.version}`);
+			reminder.hidden = true;
+			// 企业要求登录时设置行并进了员工行（#theme-open 隐藏），焦点落到员工行。
+			(by("theme-open").hidden ? by("sidebar-user") : by("theme-open")).focus({ preventScroll: true });
+		});
+		check.addEventListener("click", () => void run(() => ui.checkDesktopUpdate()));
+		download.addEventListener("click", () => void run(() => ui.openReplyLink(downloadPage)));
+		restart.addEventListener("click", () => void run(() => ui.restartDesktopUpdate()));
+		schedule.addEventListener("click", () => void run(() => ui.scheduleDesktopUpdate(!state?.scheduled)));
+		return sync;
+	}
+	return { mount };
+})();
