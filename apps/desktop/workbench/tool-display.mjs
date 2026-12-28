@@ -104,8 +104,10 @@ export function describeToolCall(toolName, args, attachmentName, labelPath = (pa
 		return name && (task ? `${name}：${Array.from(task).slice(0, 60).join("")}` : name);
 	}
 	const target = display(field(args.path));
-	const sheet = toolName === "analyze_excel" ? field(args.sheet) : undefined;
-	return target && sheet ? `${target} · ${sheet}` : target;
+	// 看画面时写明看的是哪几页或哪张表。
+	const pages = toolName === "view_document" && field(args.pages) ? `第 ${field(args.pages)} 页` : undefined;
+	const part = pages ?? (["analyze_excel", "view_document"].includes(toolName) ? field(args.sheet) : undefined);
+	return target && part ? `${target} · ${part}` : target;
 }
 
 /**

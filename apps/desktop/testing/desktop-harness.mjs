@@ -197,12 +197,13 @@ export async function launchDesktop(root, { version = "test", safeStorage = {}, 
 			}
 		},
 		nativeImage: {
-			// 不解码：尺寸记为 1×1，裁剪与缩放原样返回，toPNG 给回原字节。
+			// 不解码：尺寸记为 1×1，裁剪与缩放原样返回，toPNG、toJPEG 给回原字节。
 			createFromBuffer: (buffer) => {
 				const image = {
 					isEmpty: () => !buffer.length,
 					getSize: () => ({ width: 1, height: 1 }),
 					toPNG: () => Buffer.from(buffer),
+					toJPEG: () => Buffer.from(buffer),
 				};
 				image.crop = () => image;
 				image.resize = () => image;

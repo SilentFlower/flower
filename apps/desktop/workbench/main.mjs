@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { lstat, mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
-import { release } from "node:os";
+import { release, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { normalizeContext, PI_AI_VERSION } from "@earendil-works/pi-ai";
 import {
@@ -70,6 +71,7 @@ import { bundledMacUpdateChannel, createMacDesktopUpdater } from "./desktop-upda
 import { packagedVersion } from "./desktop-version.mjs";
 import { devToolsKey, isDevPackage } from "./dev-package.mjs";
 import { diagnosticBundle, diagnosticText } from "./diagnostics.mjs";
+import { createDocumentViewer } from "./document-view.mjs";
 import { readAvatar, readPolicy } from "./enterprise-policy.mjs";
 import { createHooks } from "./extension-hooks.mjs";
 import { createExtensionHost } from "./extension-host.mjs";
@@ -622,6 +624,20 @@ export function launchWorkbench() {
 		changed: () => announce(),
 		log,
 	});
+	const documentViewer = createDocumentViewer({
+		directory: tmpdir(),
+		// 宽 1280 时幻灯片里的小字还看得清；竖版页面按高度限制，免得一页占太多上下文。
+		jpeg(png) {
+			const image = nativeImage.createFromBuffer(png);
+			const { width, height } = image.getSize();
+			const scale = Math.min(1, 1280 / width, 1800 / height);
+			return image.resize({ width: Math.round(width * scale), quality: "best" }).toJPEG(80);
+		},
+		environment: () => pluginEnvironment(),
+		log,
+	});
+	// 问过要不要启用「Office 文档」、用户没同意的会话：这次运行期间不再问。
+	const officeDeclined = new Set();
 	let startupComponents;
 	let persistedSelection = "";
 	const drafts = new Map();
@@ -3019,6 +3035,16 @@ export function launchWorkbench() {
 		}
 		if (frame.op === "browser") return browserCall(frame, signal);
 		if (frame.op === "computer") return computerCall(frame, signal);
+		if (frame.op === "document-prepare") return prepareOffice(frame, signal);
+		if (frame.op === "document-view") {
+			const engine = () => {
+				const folder = official.paths("flower-office")?.["office-view"];
+				if (!folder) throw new Error(officeMissing);
+				return folder;
+			};
+			if (!(frame.bytes instanceof Uint8Array) || typeof frame.input?.name !== "string") throw new Error("无效的文档。");
+			return documentViewer.render({ ...frame.input, engine, bytes: frame.bytes }, signal);
+		}
 		if (frame.op === "search") {
 			const started = Date.now();
 			// 带 model 的是对话模型自己的自带搜索，否则按设置里的搜索服务（可能是指定模型代搜）。
@@ -3506,6 +3532,86 @@ export function launchWorkbench() {
 			},
 			signal,
 		);
+	}
+
+	const officeMissing =
+		"「Office 文档」插件没有启用，看不了画面。用户可以在「设置 → 插件」里启用它；只读文字用 read_text_file，不需要这个插件。";
+
+	/**
+	 * 备好「Office 文档」插件：没启用时在当前对话里问一次用户，正在下载时等它下完，进度写到正在进行的步骤上。
+	 * 看不到提问卡的地方（侧边追问、子代理、群聊、伙伴往来、自动化、没有窗口）不问，直接说明没有启用。
+	 * @param {object} frame worker 帧：session、requestId、runId、toolCallId
+	 * @param {AbortSignal} signal 取消信号；取消只停止等待，已同意的下载继续
+	 * @returns {Promise<true>} 组件已可用，否则抛错说明
+	 */
+	async function prepareOffice(frame, signal) {
+		const id = "flower-office";
+		const { session, requestId, runId, toolCallId } = frame;
+		const current = () => official.state()[id];
+		if (!current()) throw new Error("这台电脑用不了「Office 文档」插件，看不了画面。");
+		if (!current().enabled) {
+			const owner = !frame.subagent && workbench.sessions.find((entry) => entry.id === session);
+			if (!owner || owner.automation || officeDeclined.has(session) || !window || window.isDestroyed())
+				throw new Error(officeMissing);
+			const { size, received } = current();
+			const rest = Math.ceil((size - received) / 1024 / 1024);
+			const question = `看文档的画面要用官方插件「Office 文档」${rest ? `，需要先下载约 ${rest} MB，只下载一次` : ""}。要启用吗？`;
+			const answer = await questions.request(
+				{
+					id: randomUUID(),
+					session,
+					requestId,
+					runId,
+					questions: [{ question, options: [rest ? "启用并下载" : "启用", "这次不用"] }],
+				},
+				signal,
+			);
+			signal.throwIfAborted();
+			if (answer?.[0]?.[0] !== 0) {
+				if (answer !== undefined) officeDeclined.add(session);
+				throw new Error(officeMissing);
+			}
+			await setOfficialPlugin(id, true);
+		}
+		// 上次没下成的再试一次：可能当时没联网。还没开始的（刚启动）也从这里开始。
+		if (current().status === "failed") official.retry(id);
+		else official.sync();
+		for (;;) {
+			const { enabled, status, size, received, error } = current();
+			if (status === "ready" && enabled) return true;
+			if (!enabled) throw new Error(officeMissing);
+			if (status === "failed")
+				throw new Error(`「Office 文档」插件没有下载成功：${error}用户可以在「设置 → 插件」里重新下载。`);
+			if (typeof toolCallId === "string")
+				send({
+					kind: "tool-output",
+					sessionId: session,
+					toolCallId: toolCallId.slice(0, 200),
+					tail:
+						status === "installing"
+							? "正在安装「Office 文档」插件…"
+							: `正在下载「Office 文档」插件 ${Math.floor((received / size) * 100)}%`,
+				});
+			await delay(500, undefined, { signal });
+		}
+	}
+
+	/**
+	 * 启用或停用官方插件：先存好再动下载，启用即开始，停用即停下，已收到的部分留着。
+	 * @param {string} id 插件 id
+	 * @param {boolean} enabled 是否启用
+	 * @returns {Promise<void>} 已保存
+	 */
+	function setOfficialPlugin(id, enabled) {
+		return serializeTaskChange(async () => {
+			requireWritableWorkbench();
+			if (typeof enabled !== "boolean") throw new Error("无效的插件设置。");
+			if (!Object.hasOwn(official.state(), id)) throw new Error("这台电脑或企业策略不支持这个插件。");
+			const previous = structuredClone(workbench);
+			workbench.officialPlugins = { ...workbench.officialPlugins, [id]: enabled };
+			await persistChange(previous);
+			official.sync();
+		});
 	}
 
 	/**
@@ -4212,6 +4318,7 @@ export function launchWorkbench() {
 			memory: memory.view(),
 			compaction: workbench.compaction,
 			wsl: wslHelper,
+			documentView: Object.hasOwn(official.state(), "flower-office"),
 			audit: auditFlags(),
 			// worker 写文件前的企业裁决与快照预留：放行时以这次调用的编号作票据，写完再提交或放弃。
 			async auditWrite(frame, signal) {
@@ -5145,20 +5252,10 @@ export function launchWorkbench() {
 			await persistChange(previous);
 		}),
 	);
-	handle("set-official-plugin", (id, enabled) =>
-		serializeTaskChange(async () => {
-			requireWritableWorkbench();
-			if (typeof enabled !== "boolean") throw new Error("无效的插件设置。");
-			if (!Object.hasOwn(official.state(), id)) throw new Error("这台电脑或企业策略不支持这个插件。");
-			const previous = structuredClone(workbench);
-			workbench.officialPlugins = { ...workbench.officialPlugins, [id]: enabled };
-			await persistChange(previous);
-			// 存好之后才动下载：启用即开始，停用即停下，已收到的部分留着。
-			official.sync();
-		}),
-	);
+	handle("set-official-plugin", setOfficialPlugin);
 	handle("retry-official-plugin", (id) => official.retry(id));
-	handle("remove-official-plugin", (id) => official.remove(id));
+	// 与启停排同一个队：删到一半又启用时，先删完再重新下载。
+	handle("remove-official-plugin", (id) => serializeTaskChange(() => official.remove(id)));
 	// 一次只要一项：Mac 同时只弹一个授权框，后一个会被丢掉。先向系统要一次，应用才会出现在那一页的列表里。
 	handle("grant-computer-use", async () => {
 		const [next] = computerMissing();
@@ -9095,7 +9192,7 @@ export function launchWorkbench() {
 		// 原生更新器关闭最后一个窗口后仍需安排重新启动。
 		if (!macRestartHandoff) app.quit();
 	});
-	// 退出收尾（受信扩展的 deactivate、MCP 服务与插件程序）：undefined 未开始，"closing" 收尾中，"done" 已结束（或不需要）。
+	// 退出收尾（受信扩展的 deactivate、MCP 服务与插件程序、正在看的文档）：undefined 未开始，"closing" 收尾中，"done" 已结束（或不需要）。
 	let extensionClose;
 	app.on("will-quit", (event) => {
 		// 受信扩展有收尾（deactivate，可能要保存状态或断开业务连接）时先等它们（各限时 2 秒）；MCP 服务与插件程序等它们关完
@@ -9110,14 +9207,19 @@ export function launchWorkbench() {
 		// 放行了还没提交的写入先记下：随后关闭扩展时快照队列会写完这些提交再退出。
 		settleOpenWrites(host);
 		const extensions = extensionHost?.needsClose();
-		if (extensionClose !== "done" && (extensions || mcp.open())) {
+		// 正在看的文档：结束转图片的进程并删掉文件副本，不留在临时目录里。
+		const viewing = documentViewer.close();
+		if (extensionClose !== "done" && (extensions || mcp.open() || viewing)) {
 			extensionClose = "closing";
 			// 等待期间自动化与后台整理不再开始新的运行（它们的 available() 看 exiting）。
 			exiting = true;
 			event.preventDefault();
 			void Promise.all([
 				extensions ? extensionHost.close().catch(() => {}) : undefined,
-				Promise.race([mcp.closeAll().catch(() => {}), new Promise((resolve) => setTimeout(resolve, 3000))]),
+				Promise.race([
+					Promise.all([mcp.closeAll().catch(() => {}), viewing]),
+					new Promise((resolve) => setTimeout(resolve, 3000)),
+				]),
 			]).finally(() => {
 				extensionClose = "done";
 				// 收尾可能在本次 will-quit 返回时的微任务里就结束了：那时 Electron 还没清掉「正在退出」标记，

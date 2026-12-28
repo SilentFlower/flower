@@ -83,5 +83,6 @@
 
 ### 8. 实现进度
 
-- 2026-12-28 第 ① 步（附件与读文字）已实现并测试，未提交；契约见活规范「对话附件」（`contracts/attachments.md`）。
-- 2026-12-28 「官方插件」一组与下载管理已实现，未提交；契约见活规范「官方插件」（`contracts/official-plugins.md`）。组件清单 `components.json` 现在是空的，所以「Office 文档」还不显示；下一步打好各平台的组件并接上看画面时填入。Windows 已用模拟组件实测，Mac 未真机验证。
+- 2026-12-28 第 ① 步（附件与读文字）已提交（`241034e7`）；契约见活规范「对话附件」（`contracts/attachments.md`）。
+- 2026-12-28 「官方插件」一组与下载管理已提交（`241034e7`）；契约见活规范「官方插件」（`contracts/official-plugins.md`）。组件清单 `components.json` 现在是空的，所以「Office 文档」还不显示；下一步打好各平台的组件并接上看画面时填入。Windows 已用模拟组件实测，Mac 未真机验证。
+- 2026-12-28 第 ② 步（看画面）已实现，契约见活规范「看文档画面」（`contracts/document-view.md`）。与上文不同的地方：Excel 另加 `sheet` 与 `range`（组件不能按页看表格）；Windows 组件里带上微软 VC++ 运行库（引擎依赖它，不是每台电脑都有）；文件字节由 worker 读好交给 Main，Main 不按路径读。三个平台的组件已打好（Windows 104 MB，Apple 芯片 105 MB，Intel 104 MB），Windows 用真实组件实测通过，Mac 只核对了签名与内容、未真机验证。`components.json` 仍为空：等第 ③ 步做完、组件上传后再填，免得卡片先出现却做不了 PPT。

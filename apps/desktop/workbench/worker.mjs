@@ -186,6 +186,8 @@ async function auditWrite(session, path, operation, bytes, signal) {
 let memoryView = { enabled: false };
 // 自动压缩设置；Main 未下发时为 undefined，沿用运行时原有的触发线。
 let compactionPolicy;
+// 这台电脑能不能看文档画面（官方插件「Office 文档」有没有对应的组件），能时给看图的模型提供 view_document。
+let documentView = false;
 
 /**
  * 把 Main 下发的压缩设置换算为运行时策略：阈值为 50～90 的百分比整数，换成比例。
@@ -680,6 +682,29 @@ function webTools(session, workspaceId, link, { read, search, model }) {
 				]
 			: []),
 	];
+}
+
+/**
+ * 看文档画面的两步，都由 Main 完成：先备好组件（没启用时在当前对话里问用户，正在下载时等它下完），再交出文件内容转成图片。
+ * 文件由 worker 按读取权限读好再交过去，Main 不按路径读用户的文件。
+ * @param {string} session 发起调用的会话或子会话
+ * @param {string} workspaceId 工作区 ID
+ * @param {object} [link] 子会话与父会话的关联
+ * @returns {{prepare: Function, render: Function}} 交给 fileTools 的 view
+ */
+function documentViewer(session, workspaceId, link) {
+	const subagent = link && { parent: link.sessionId, childId: link.childId, role: link.role };
+	const call = (op, fields, signal) => {
+		const run = running.get(session);
+		if (!run) throw new Error("当前运行已结束。");
+		const frame = { session, workspaceId, requestId: run.requestId, runId: run.runId, op, ...fields };
+		return hostCall("web", { ...frame, ...(subagent && { subagent }) }, signal);
+	};
+	return {
+		prepare: (toolCallId, signal) => call("document-prepare", { toolCallId }, signal),
+		// 复制一份再发：小文件的 Buffer 与别的内容共用一块内存，直接发会把整块都带过去。
+		render: ({ bytes, ...input }, signal) => call("document-view", { input, bytes: new Uint8Array(bytes) }, signal),
+	};
 }
 
 /**
@@ -1317,6 +1342,7 @@ function init(frame) {
 	audit = auditFrom(frame.audit);
 	memoryView = memoryFrom(frame.memory);
 	compactionPolicy = compactionFrom(frame.compaction);
+	documentView = frame.documentView === true;
 	sessionsDirectory = frame.directory;
 	if (typeof frame.assistant === "string" && frame.assistant.trim())
 		basePrompt = basePromptOf(frame.assistant.trim().slice(0, 40));
@@ -1499,6 +1525,10 @@ function init(frame) {
 						home: homedir(),
 						approve,
 						resolveInput,
+						view:
+							documentView && (choice?.model ?? model).input?.includes("image")
+								? documentViewer(scope.sessionId, workspace.id, scope.parent)
+								: undefined,
 						onRead: (path, bytes) => auditRead(scope.sessionId, path, "agent", bytes),
 						audit: (path, operation, bytes, signal) => auditWrite(scope.sessionId, path, operation, bytes, signal),
 						track() {

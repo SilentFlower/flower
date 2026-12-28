@@ -65,6 +65,11 @@ test("官方插件：经真实主进程启用后下载，选择与文件重启�
 	await desktop.state(({ ready }) => ready);
 	assert.deepEqual([(await office()).enabled, (await office()).status], [true, "ready"]);
 	await assert.rejects(api.removeOfficialPlugin("flower-office"), /请先停用/);
+	// 删到一半又启用：删完后重新下载，不会停在「已启用却没有文件」。
+	await api.setOfficialPlugin("flower-office", false);
+	await Promise.all([api.removeOfficialPlugin("flower-office"), api.setOfficialPlugin("flower-office", true)]);
+	await desktop.state(({ officialPlugins }) => officialPlugins["flower-office"].status === "ready");
+	assert.deepEqual((await readdir(folder)).sort(), ["office-view-1.0.0", "python-1.0.0"]);
 	await api.setOfficialPlugin("flower-office", false);
 	await api.removeOfficialPlugin("flower-office");
 	assert.deepEqual(await readdir(folder), []);

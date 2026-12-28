@@ -62,6 +62,7 @@ window.agentUI = (() => {
 	const toolActions = {
 		list_workspace: ["正在查看", "已查看", "查看", "个目录"],
 		read_text_file: ["正在读取", "已读取", "读取", "个文件"],
+		view_document: ["正在查看画面", "已查看画面", "查看", "份文档的画面"],
 		inspect_excel: ["正在检查", "已检查", "检查", "个工作簿"],
 		analyze_excel: ["正在分析", "已分析", "分析", "个工作簿"],
 		write_report: ["正在写入", "已写入", "写入", "份报告"],

@@ -12,7 +12,7 @@
 ```js
 // worker：file-tools.mjs
 fileTools({ workspace, home, approve, resolveInput, track, searchTime? })
-  // → read_text_file(path, offset?, limit?) / search_files(pattern, path?, glob?, ignoreCase?, context?, limit?)
+  // → read_text_file(path, offset?, limit?) / view_document（有 view 时，见 document-view.md）/ search_files(pattern, path?, glob?, ignoreCase?, context?, limit?)
   //   / find_files(pattern, path?, limit?) / edit_file(path, edits[{ oldText, newText }]) / write_file(path, content)
 toolPath(root, input) / displayPath(workspace, path) / globRegex(glob, fold?) / replaceContent(target, bytes, mode)
 readChecked(actual, info, limit, signal?) / writableTarget(target) // 右栏保存复用的读取核对与写入目标核对

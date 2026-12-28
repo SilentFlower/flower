@@ -67,6 +67,7 @@ async function extract(archive, folder, signal) {
  * @param {() => void} options.changed 状态变化时调用
  * @param {(entry: {category: string, message: string}) => void} [options.log] 记录失败原因
  * @param {string} [options.platform] 平台，如 win32-x64
+ * @param {number} [options.timeout] 一个组件的下载时间上限（毫秒），测试可调低
  * @returns {object} state、sync、retry、remove、paths 与 close
  */
 export function createOfficialPlugins({
@@ -79,6 +80,7 @@ export function createOfficialPlugins({
 	changed,
 	log = () => {},
 	platform = `${process.platform}-${process.arch}`,
+	timeout = downloadTimeout,
 }) {
 	const origin = {
 		...source,
@@ -140,16 +142,18 @@ export function createOfficialPlugins({
 		const { bavail, bsize } = await statfs(directory);
 		const wanted = component.size + component.disk;
 		if (bavail * bsize < wanted) throw new Error(`磁盘空间不够，需要约 ${Math.ceil(wanted / 1024 / 1024)} MB。`);
+		// 时限也要管住网络请求：连接不断、数据不来时，不会一直停在下载中。
+		const limited = AbortSignal.any([signal, AbortSignal.timeout(timeout)]);
 		const archive = await downloadFile({
 			path: join(directory, component.name),
 			size: component.size,
 			digest: component.sha256,
 			request: async (offset) => {
-				const response = await releaseFetch(origin, new URL(component.name, origin.url), signal, fetcher, offset);
+				const response = await releaseFetch(origin, new URL(component.name, origin.url), limited, fetcher, offset);
 				if (!response) throw new Error(origin.missing);
 				return response;
 			},
-			signal: AbortSignal.any([signal, AbortSignal.timeout(downloadTimeout)]),
+			signal: limited,
 			progress(received) {
 				component.received = received;
 				// 进度随整份工作台状态推送，不必每个数据块都推。
@@ -312,10 +316,11 @@ export function createOfficialPlugins({
 			return Object.fromEntries(parts.map((component) => [component.id, component.folder]));
 		},
 
-		/** 退出时停下下载，已收到的部分留着下次继续。@returns {void} */
+		/** 退出时停下下载，已收到的部分留着下次继续。@returns {Promise<void> | undefined} 正在进行的下载放开文件后完成，没有时为空 */
 		close() {
 			closed = true;
 			active?.controller.abort();
+			return active?.done;
 		},
 	};
 }

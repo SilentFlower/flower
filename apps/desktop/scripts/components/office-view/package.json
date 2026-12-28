@@ -1,0 +1,9 @@
+{
+	"name": "flower-component-office-view",
+	"private": true,
+	"description": "「Office 文档」插件的转图片组件，由 scripts/build-components.mjs 按同目录的锁文件安装后打包",
+	"license": "MPL-2.0",
+	"dependencies": {
+		"@deepseek-ai/libreoffice-kit": "0.2.5"
+	}
+}

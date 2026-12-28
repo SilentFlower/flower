@@ -3,6 +3,7 @@ import { chmod, mkdir, open, readFile, realpath, rm, stat, writeFile } from "nod
 import { basename, dirname, join, relative, resolve, sep, win32 } from "node:path";
 import { Worker } from "node:worker_threads";
 import { clipAttachmentText } from "./attachment-reader.mjs";
+import { isViewable } from "./document-view.mjs";
 import { documentFileLimit, documentText, isDocument } from "./office-text.mjs";
 import { isCredentialPath } from "./permissions.mjs";
 import { replaceFile } from "./storage.mjs";
@@ -564,10 +565,22 @@ export async function* matchFiles({ scope, pattern, flags, glob, home, budget, s
  * @param {(path: string, operation: string, bytes: Uint8Array, signal?: AbortSignal) => Promise<{commit: () => void, release: () => void, unknown: () => void} | undefined>} [options.audit]
  *   写入获批后、核对内容之前调用（受信扩展的 file.write 裁决与快照）：拒绝时抛出理由；写成后 commit，没写 release，
  *   新建到一半失败（文件可能已生成）unknown
+ * @param {{prepare: (toolCallId: string, signal?: AbortSignal) => Promise<unknown>, render: (input: object, signal?: AbortSignal) => Promise<{text: string, images: {label: string, data: string}[]}>}} [options.view]
+ *   看文档画面的能力（在 Main）：prepare 备好组件，没启用时问用户；模型不能看图或这台电脑用不了时不给，也就没有这个工具
  * @param {number} [options.searchTime] 搜索与查找的时间上限（毫秒），测试可调低
  * @returns {object[]} pi AgentTool
  */
-export function fileTools({ workspace, home, approve, resolveInput, track, onRead, audit, searchTime = scanTime }) {
+export function fileTools({
+	workspace,
+	home,
+	approve,
+	resolveInput,
+	track,
+	onRead,
+	audit,
+	view,
+	searchTime = scanTime,
+}) {
 	/** 路径所在的附加目录；目录已移动或删除时为空，按工作区外处理。 */
 	async function liveFolder(path) {
 		const root = workspaceRootOf(workspace, path);
@@ -585,6 +598,25 @@ export function fileTools({ workspace, home, approve, resolveInput, track, onRea
 		const decision = await approve({ category: "read", path }, signal);
 		signal?.throwIfAborted();
 		if (decision !== "allow") throw new Error("读取工作区外的位置未经批准。");
+	}
+
+	/**
+	 * 找到要读的文件：工作区外的先取得批准；对话附件保存在会话资料目录，已随会话授权。
+	 * @param {string} path 模型给出的路径或附件编号
+	 * @param {AbortSignal} [signal] 取消信号
+	 * @returns {Promise<{actual: string, info: import("node:fs").Stats, label: string, attachment: boolean}>} 实际文件与显示的名字
+	 */
+	async function locate(path, signal) {
+		const origin = await resolveInput(path, signal);
+		if (origin.workspace !== workspace) {
+			const actual = await workspaceEntryPath(origin.workspace, origin.path);
+			return { actual, info: await stat(actual), label: origin.label, attachment: true };
+		}
+		const found = await existing(toolPath(await checkRoot(workspace), path));
+		if (!found) throw new Error(`文件不存在：${path}`);
+		if (!found.info.isFile()) throw new Error("这是目录，请用 list_workspace 或 find_files 查看。");
+		await allowRead(found.actual, signal);
+		return { ...found, label: path, attachment: false };
 	}
 
 	async function searchStart(input, signal) {
@@ -676,24 +708,12 @@ export function fileTools({ workspace, home, approve, resolveInput, track, onRea
 				additionalProperties: false,
 			},
 			async execute(_id, { path, offset = 1, limit = defaultLines }, signal) {
-				const origin = await resolveInput(path, signal);
-				let found;
-				if (origin.workspace === workspace) {
-					const target = toolPath(await checkRoot(workspace), path);
-					found = await existing(target);
-					if (!found) throw new Error(`文件不存在：${path}`);
-					if (!found.info.isFile()) throw new Error("这是目录，请用 list_workspace 或 find_files 查看。");
-					await allowRead(found.actual, signal);
-				} else {
-					// 对话附件保存在会话资料目录，已随会话授权。
-					const actual = await workspaceEntryPath(origin.workspace, origin.path);
-					found = { actual, info: await stat(actual) };
-				}
+				const found = await locate(path, signal);
 				const document = isDocument(found.actual);
 				const raw = await readChecked(found.actual, found.info, document ? documentFileLimit : textFileLimit, signal);
 				const decoded = document ? undefined : decodeText(raw);
 				if (!document && !decoded) throw new Error(binaryHint);
-				if (origin.workspace === workspace) onRead?.(found.actual, raw);
+				if (!found.attachment) onRead?.(found.actual, raw);
 				const { lines, truncated } = document
 					? await documentLines(found.actual, found.info, raw, signal)
 					: { lines: decoded.text.replace(/\r?\n$/, "").split(/\r?\n/) };
@@ -717,6 +737,48 @@ export function fileTools({ workspace, home, approve, resolveInput, track, onRea
 				return text([rows.join("\n"), ...notes].join("\n"));
 			},
 		},
+		...(view
+			? [
+					{
+						name: "view_document",
+						label: "查看画面",
+						// 没启用时要问用户，同时来两个只能显示一张提问卡。
+						executionMode: "sequential",
+						description:
+							'把文档转成图片来看版式、图片与图表。PPT、Word、PDF 用 pages 选页，如 "1,3-5"，一次最多 6 页，缺省前 3 页；Excel 用 sheet 写工作表名、range 写区域（缺省 A1:P40）。path 写法同 read_text_file；只要文字时用 read_text_file。',
+						parameters: {
+							type: "object",
+							properties: {
+								path: { type: "string", minLength: 1, maxLength: 4096 },
+								pages: { type: "string", maxLength: 100 },
+								sheet: { type: "string", maxLength: 100 },
+								range: { type: "string", maxLength: 40 },
+							},
+							required: ["path"],
+							additionalProperties: false,
+						},
+						async execute(toolCallId, { path, ...wanted }, signal) {
+							const found = await locate(path, signal);
+							if (!isViewable(found.actual)) throw new Error("只能看 PPT、Word、Excel 与 PDF 的画面。");
+							await view.prepare(toolCallId, signal);
+							const bytes = await readChecked(found.actual, found.info, documentFileLimit, signal);
+							if (!found.attachment) onRead?.(found.actual, bytes);
+							const input = { ...wanted, name: basename(found.actual), title: found.label, bytes };
+							const { text: note, images } = await view.render(input, signal);
+							return {
+								content: [
+									{ type: "text", text: note },
+									...images.flatMap(({ label: name, data }) => [
+										{ type: "text", text: name },
+										{ type: "image", mimeType: "image/jpeg", data },
+									]),
+								],
+								details: {},
+							};
+						},
+					},
+				]
+			: []),
 		{
 			name: "search_files",
 			label: "搜索内容",

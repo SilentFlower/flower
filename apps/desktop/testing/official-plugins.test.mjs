@@ -153,13 +153,36 @@ test("下载中停用会停下，再启用（包括重启后）从断开处继�
 	const stopped = await until(plugins, ({ status, received }) => status === "absent" && received === half);
 	assert.equal(stopped.error, undefined, "主动停下不算失败");
 	hold = false;
+	await plugins.close();
 	on["flower-office"] = true;
 	const again = open();
 	assert.equal(again.state()["flower-office"].received, half, "重启后仍知道下了多少");
 	again.sync();
 	await until(again, ({ status }) => status === "ready");
 	assert.equal(requests.filter(([, range]) => range === `bytes=${half}-`).length, 1);
-	plugins.close();
+});
+
+test("连接不断、数据不来时到时限停下，能从断开处重试", async (t) => {
+	let stall = true;
+	const { on, open, until, requests } = await fixture(t, {
+		handle(_request, response, body) {
+			if (!stall) return false;
+			response.writeHead(200);
+			response.write(body.subarray(0, 1000));
+			return true;
+		},
+	});
+	on["flower-office"] = true;
+	const plugins = open({ timeout: 400 });
+	plugins.sync();
+	const failed = await until(plugins, ({ status }) => status === "failed");
+	assert.match(failed.error, /重试会从断开处继续/);
+	await plugins.close();
+	stall = false;
+	const again = open();
+	again.sync();
+	await until(again, ({ status }) => status === "ready");
+	assert(requests.some(([, range]) => range === "bytes=1000-"));
 });
 
 test("内容对不上、服务器没有文件、缺关键文件时报中文原因，不留半个目录，可以重试", async (t) => {
@@ -183,6 +206,7 @@ test("内容对不上、服务器没有文件、缺关键文件时报中文原�
 	assert.match(logs[0].message, /^office-view：/);
 
 	// 压缩包本身对得上，但关键文件大小不对（如被安全软件处理过）。
+	await plugins.close();
 	mode = "";
 	const file = catalog["office-view"].files[platform];
 	const good = file.check["bin/run"];
@@ -191,6 +215,7 @@ test("内容对不上、服务器没有文件、缺关键文件时报中文原�
 	strict.sync();
 	assert.match((await until(strict, ({ status }) => status === "failed")).error, /内容不完整/);
 	assert.equal(existsSync(join(directory, "office-view-1.2.0")), false);
+	await strict.close();
 	file.check = { "bin/run": good };
 	const fixed = open();
 	fixed.sync();

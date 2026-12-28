@@ -14,7 +14,7 @@
 officialPlugins = { "flower-office": ["office-view", "python"] }               // 插件 → 组件，组件可共用
 // components.json：组件 id → { version, files: { "<平台>-<架构>": { name, size, sha256, disk, check: { "相对路径": 字节数 } } } }
 createOfficialPlugins({ directory, catalog, source, fetcher?, disabled?, enabled, changed, log?, platform? })
-  → { state(), sync(), retry(id), remove(id), paths(id) → { 组件 id: 目录 } | undefined, close() }
+  → { state(), sync(), retry(id), remove(id), paths(id) → { 组件 id: 目录 } | undefined, close() → Promise | undefined }
 downloadFile({ path, size, digest, request, signal, progress, label })  // download.mjs，应用更新共用
 // state().officialPlugins.<id> = { available, enabled, status: absent|downloading|installing|ready|failed, size, received, disk, error? }
 // workbench.json：officialPlugins: { "flower-office"?: boolean }，没选过的不写
@@ -24,12 +24,12 @@ downloadFile({ path, size, digest, request, signal, progress, label })  // downl
 
 - **id 带 `flower-` 前缀**：内置插件 id 不能与外部插件重名，新增一个常见名字（如 `office`）会让用户或企业已有的同名插件升级后加载失败，必装扩展则停在阻断页。
 - **清单决定有没有**：`components.json` 没有本平台的全部组件时，插件不出现（`state()` 里没有它）；企业 `builtins.disabled` 同样去掉，界面另列为锁定。
-- **启停以主进程为准**：先存 `workbench.json` 再 `sync()`。启用即开始下载，卡片上已写明大小，不再弹确认；停用立即停下，已收到的留在 `.part`，下次从断开处继续，停下不算失败。
+- **启停以主进程为准**：先存 `workbench.json` 再 `sync()`。启用即开始下载，卡片上已写明大小，不再弹确认；停用立即停下，已收到的留在 `.part`，下次从断开处继续，停下不算失败。删除与启停排同一个队，删到一半又启用时先删完再重新下载。
 - **装好才算有**：核对大小与 SHA-256 → 解到 `.staging-*` → 核对 `check` 里的关键文件 → 改名为 `<组件>-<版本>/`，改名是唯一的完成点。`paths()` 每次使用前重新核对关键文件（杀毒软件可能事后删掉其中的程序），不完整就当没有。
 - **解压不传路径参数**：用系统自带的 `tar`，压缩包走标准输入、目标目录走工作目录。Windows 的 `tar.exe` 按系统代码页读参数，资料目录带生僻字时会失败；用 `tar` 是为了保住 Mac 的软链接与可执行权限。
-- **一次只下一个组件**；启动后 15 秒再补下还缺的（企业默认启用、没下完、换了版本），失败留到下次启动或用户点「重新下载」。
+- **一次只下一个组件**，每个限时 30 分钟，时限同时管住网络请求（连接不断、数据不来也会停）；启动后 15 秒再补下还缺的（企业默认启用、没下完、换了版本），失败留到下次启动或用户点「重新下载」。
 - **清理**：只删 `.staging-*` 与「组件名-数字开头」的旧版本；删除已下载的文件要先停用，别的启用中的插件还要用的组件保留。
-- **来源**：开源版为 GitHub 固定发行，企业为 `components.baseUrl`（https 目录、只认同源跳转）。内容由应用内置的 SHA-256 锁定，换地址换不了内容。`FLOWER_COMPONENTS`（`{ baseUrl, components }` 的文件路径）只在未打包与企业开发包里认。
+- **来源**：开源版为 GitHub 固定发行，企业为 `components.baseUrl`（https 目录、只认同源跳转）。内容由应用内置的 SHA-256 锁定，换地址换不了内容。`FLOWER_COMPONENTS`（`{ baseUrl, components }` 的文件路径）只在未打包与企业开发包里认。组件怎么打、什么时候填清单见 [看文档画面](./document-view.md)。
 - **企业策略按接口版本拦**：`components` 与 `builtins` 里的 `flower-office` 都要求载荷接口 1.11（`policyFieldApi`、`policyBuiltinApi`），旧载荷不认识它们、启动会按策略无效退出。
 - **界面**：卡片只建一次、原地更新；页面激活时还没有工作台状态，读 `ctx.state()` 要允许为空，否则整个「插件」页加载失败。
 
