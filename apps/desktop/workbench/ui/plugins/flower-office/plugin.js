@@ -7,7 +7,12 @@ window.flowerPlugins.define({
 	backend: {
 		state: ({ officialPlugins }) => officialPlugins?.["flower-office"],
 		set: (host, enabled) => host.setOfficialPlugin("flower-office", enabled),
-		official: { icon: "document", description: "让 AI 看到 PPT 的画面，并制作和修改 PPT。读取文档里的文字不需要它。" },
+		official: {
+			icon: "document",
+			description: "让 AI 看到 PPT 的画面，并制作和修改 PPT。读取文档里的文字不需要它。",
+			// 组件 id → 卡片上的叫法，和版本号一起显示，用户报问题时说得清用的是哪一版。
+			components: { "office-view": "转图片", python: "Python" },
+		},
 	},
 	apply() {},
 });

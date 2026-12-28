@@ -5199,6 +5199,7 @@ export function launchWorkbench() {
 								active: service.id === library.activeId,
 							})),
 							mcp: await mcp.list().catch(() => []),
+							official: official.state(),
 						}
 					: { startup: startupStage() }),
 			},

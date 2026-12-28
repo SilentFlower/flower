@@ -3,6 +3,9 @@
  * 上游文件都按锁定的地址与摘要取，不改动其中的程序：改了签名就失效，Apple 芯片会拒绝运行。
  * 同样的输入打出逐字节相同的压缩包，别人可以重打一遍来核对。产物上传到发行地址后，把 components.json 放进 workbench/。
  *
+ * 重新发一版：改 components/sources.json 里的 version。换了上游就写上游的版本；上游没变、只改了打包内容时在后面加「-2」「-3」。
+ * 发过的文件不能替换，没更新应用的人还在用。用户更新应用后，启用中的插件会自动换成新组件。
+ *
  * 用法：node scripts/build-components.mjs <新的输出目录> [--cache <下载缓存目录>]（要在 Linux 上运行，用到 GNU tar、gzip 与 unzip）
  */
 import assert from "node:assert/strict";

@@ -1,1 +1,73 @@
-{}
+{
+	"office-view": {
+		"version": "0.2.5",
+		"files": {
+			"win32-x64": {
+				"name": "office-view-0.2.5-win32-x64.tar.gz",
+				"size": 75861779,
+				"sha256": "42a99940218342a6086100c4b79ac142ebb817e141917cf0c0ab1d8706126fc5",
+				"disk": 216878012,
+				"check": {
+					"node_modules/@deepseek-ai/libreoffice-kit/lib/cli.js": 99599,
+					"node_modules/@koromix/koffi-win32-x64/win32_x64/koffi.node": 1042944,
+					"node_modules/@deepseek-ai/libreoffice-kit-win32-x64/bin/dsoffice.exe": 185900032,
+					"node_modules/@deepseek-ai/libreoffice-kit-win32-x64/bin/msvcp140.dll": 643512,
+					"node_modules/@deepseek-ai/libreoffice-kit-win32-x64/bin/vcruntime140.dll": 178616
+				}
+			},
+			"darwin-arm64": {
+				"name": "office-view-0.2.5-darwin-arm64.tar.gz",
+				"size": 71259808,
+				"sha256": "5252b5309ab2467641a9539af3e110461560bb97bb16bc28148ea9b52f82c4cc",
+				"disk": 178135350,
+				"check": {
+					"node_modules/@deepseek-ai/libreoffice-kit/lib/cli.js": 99599,
+					"node_modules/@deepseek-ai/libreoffice-kit-darwin-arm64/bin/dsoffice": 148186144
+				}
+			},
+			"darwin-x64": {
+				"name": "office-view-0.2.5-darwin-x64.tar.gz",
+				"size": 73604203,
+				"sha256": "f81d70174459618331aaac2c389858a0b304845b429ffab153e67033455ac1a8",
+				"disk": 186319060,
+				"check": {
+					"node_modules/@deepseek-ai/libreoffice-kit/lib/cli.js": 99599,
+					"node_modules/@deepseek-ai/libreoffice-kit-darwin-x64/bin/dsoffice": 156013680
+				}
+			}
+		}
+	},
+	"python": {
+		"version": "3.12.14",
+		"files": {
+			"win32-x64": {
+				"name": "python-3.12.14-win32-x64.tar.gz",
+				"size": 33466442,
+				"sha256": "b5b6a7dd239e76f4b94759fe382a0ac5412564b1f1daabdf4e9ddfbd2229eac8",
+				"disk": 91830932,
+				"check": {
+					"python/python.exe": 91648,
+					"python/python312.dll": 6969856
+				}
+			},
+			"darwin-arm64": {
+				"name": "python-3.12.14-darwin-arm64.tar.gz",
+				"size": 38705135,
+				"sha256": "790836f845f0736b0bd1c848b2e838d564a09263ff3b570f95c85786aa761aa2",
+				"disk": 103112154,
+				"check": {
+					"python/bin/python3.12": 18057968
+				}
+			},
+			"darwin-x64": {
+				"name": "python-3.12.14-darwin-x64.tar.gz",
+				"size": 35062779,
+				"sha256": "8bbf481e161ef65ea1569b72731efeb46ff021490c9def4c9ce7f64cbdab54c4",
+				"disk": 95733334,
+				"check": {
+					"python/bin/python3.12": 18495872
+				}
+			}
+		}
+	}
+}

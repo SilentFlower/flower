@@ -100,6 +100,7 @@ test("启用才下载：逐个下好两个组件，保住软链接与可执行�
 		size,
 		received: 0,
 		disk: 0,
+		versions: { "office-view": "1.2.0", python: "1.2.0" },
 	});
 	assert.deepEqual(requests, [], "没启用时不联网");
 	assert.equal(plugins.paths("flower-office"), undefined);
@@ -228,6 +229,30 @@ test("内容对不上、服务器没有文件、缺关键文件时报中文原�
 	fixed.sync();
 	await until(fixed, ({ status }) => status === "ready");
 	assert.throws(() => plugins.retry("其他"), /没有这个官方插件/);
+});
+
+test("应用换了组件清单：启用中的自动下新版、删旧版，没变的组件不重下；上游版本不变时可以加「-2」重发", async (t) => {
+	const { directory, open, catalog, on, until, requests, served } = await fixture(t);
+	on["flower-office"] = true;
+	const before = open();
+	before.sync();
+	await until(before, ({ status }) => status === "ready");
+	await before.close();
+	const file = catalog["office-view"].files[platform];
+	const name = `office-view-1.2.0-2-${platform}.tar.gz`;
+	served.set(`/files/${name}`, served.get(`/files/${file.name}`));
+	const updated = { ...catalog, "office-view": { version: "1.2.0-2", files: { [platform]: { ...file, name } } } };
+	requests.length = 0;
+	const after = open({ catalog: updated });
+	assert.equal(after.paths("flower-office"), undefined, "新版下好之前不拿旧的顶替");
+	after.sync();
+	const ready = await until(after, ({ status }) => status === "ready");
+	assert.deepEqual(ready.versions, { "office-view": "1.2.0-2", python: "1.2.0" });
+	assert.deepEqual((await readdir(directory)).sort(), ["office-view-1.2.0-2", "python-1.2.0"]);
+	assert.deepEqual(
+		requests.map(([url]) => url),
+		[`/files/${name}`],
+	);
 });
 
 test("清掉旧版本与中断留下的临时目录，不碰名字相近的别的内容；没有本平台文件或企业停用时不提供", async (t) => {

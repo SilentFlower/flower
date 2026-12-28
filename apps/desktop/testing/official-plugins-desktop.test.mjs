@@ -60,6 +60,10 @@ test("官方插件：经真实主进程启用后下载，选择与文件重启�
 	assert.deepEqual((await readdir(folder)).sort(), ["office-view-1.0.0", "python-1.0.0"]);
 	const saved = JSON.parse(await readFile(join(root, "profile", "local-workbench", "workbench.json"), "utf8"));
 	assert.deepEqual(saved.officialPlugins, { "flower-office": true });
+	assert.match(
+		(await api.diagnostics()).text,
+		/官方插件 flower-office：已启用，已装好，组件 office-view 1\.0\.0、python 1\.0\.0/,
+	);
 
 	await desktop.restart();
 	await desktop.state(({ ready }) => ready);

@@ -15,6 +15,14 @@ const mcpStates = {
 	disabled: "已停用",
 };
 
+const officialStates = {
+	absent: "没有下载",
+	downloading: "下载中",
+	installing: "安装中",
+	ready: "已装好",
+	failed: "下载失败",
+};
+
 /**
  * 生成可复制、可导出的诊断信息，整体经运行日志的脱敏规则处理。
  * @param {object} info 诊断数据
@@ -33,6 +41,7 @@ const mcpStates = {
  * @param {{auto: boolean, threshold: number}} [info.compaction] 自动压缩设置
  * @param {object[]} [info.services] 模型服务（publicService 的结果，active 标记当前服务）；工作台没初始化时没有
  * @param {object[]} [info.mcp] MCP 服务（管理器 list 的结果）；工作台没初始化时没有
+ * @param {Record<string, object>} [info.official] 官方插件（createOfficialPlugins 的 state 结果）；工作台没初始化时没有
  * @param {string} [info.startup] 工作台没初始化时停在哪一步（企业阻断页、登录关卡）
  * @param {string} [home] 用户主目录，替换为 ~
  * @returns {string} 多行诊断信息
@@ -57,6 +66,14 @@ export function diagnosticText(info, home) {
 		`日志目录：${info.logDirectory}`,
 		`网络代理：${proxy}`,
 	];
+	for (const [id, { enabled, status, versions, error }] of Object.entries(info.official ?? {}))
+		lines.push(
+			`官方插件 ${id}：${enabled ? "已启用" : "未启用"}，${officialStates[status] ?? status}${error ? `（${error}）` : ""}，组件 ${Object.entries(
+				versions,
+			)
+				.map(([name, version]) => `${name} ${version}`)
+				.join("、")}`,
+		);
 	if (info.compaction)
 		lines.push(`自动压缩：${info.compaction.auto ? `开启，上下文达到 ${info.compaction.threshold}% 时触发` : "关闭"}`);
 	if (info.startup) {

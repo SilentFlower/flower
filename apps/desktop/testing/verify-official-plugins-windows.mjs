@@ -107,7 +107,7 @@ try {
 	await card().locator(".switch").click();
 	await hint("未启用，启用后下载约");
 	await card().locator(".switch").click();
-	await hint("已启用。");
+	await hint("已启用 · 转图片 1.0.0 · Python 1.0.0");
 	assert.equal(ranges.length, 1, "应从断开处继续一次");
 	await shot("4-已启用");
 	const folder = join(profile, "components");
@@ -119,7 +119,7 @@ try {
 		);
 	await application.close();
 	await boot();
-	await hint("已启用。");
+	await hint("已启用 · 转图片 1.0.0 · Python 1.0.0");
 	await card().locator(".switch").click();
 	await hint("已停用，下载的文件占用 12 MB。");
 	await shot("5-已停用");

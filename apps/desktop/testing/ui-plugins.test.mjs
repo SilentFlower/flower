@@ -452,7 +452,16 @@ test("官方插件：单独一组；启用即开始下载，进度原地更新�
 	const push = (office) => {
 		latest = {
 			officialPlugins: office
-				? { "flower-office": { available: true, size: 110 * mb, received: 0, disk: 0, ...office } }
+				? {
+						"flower-office": {
+							available: true,
+							size: 110 * mb,
+							received: 0,
+							disk: 0,
+							versions: { "office-view": "0.2.5-2", python: "3.12.14" },
+							...office,
+						},
+					}
 				: {},
 		};
 		plugins.sync(latest);
@@ -490,7 +499,7 @@ test("官方插件：单独一组；启用即开始下载，进度原地更新�
 	assert.deepEqual(calls.at(-1), ["retry", "flower-office"]);
 
 	push({ enabled: true, status: "ready", received: 110 * mb, disk: 300 * mb });
-	assert.match(hint.textContent, /已启用/);
+	assert.match(hint.textContent, /^已启用 · 转图片 0\.2\.5-2 · Python 3\.12\.14$/);
 	assert.equal(action("删除已下载的文件").hidden, true, "启用中不能删");
 	push({ enabled: false, status: "ready", received: 110 * mb, disk: 300 * mb });
 	assert.equal(swap.getAttribute("aria-checked"), "false");

@@ -60,7 +60,27 @@ test("打组件：来源都有地址与摘要，转图片组件的版本与锁�
 		assert.match(sha256, /^[a-f\d]{64}$/);
 	}
 	const { packages } = await read("office-view/package-lock.json");
-	assert.equal(packages["node_modules/@deepseek-ai/libreoffice-kit"].version, sources["office-view"].version);
+	// 上游没变、只重打一次时版本后面带「-2」。
+	const upstream = ({ version }) => /^(\d+(?:\.\d+)+)(?:-\d+)?$/.exec(version)?.[1];
+	assert.equal(packages["node_modules/@deepseek-ai/libreoffice-kit"].version, upstream(sources["office-view"]));
+	for (const { archive } of Object.values(python.platforms))
+		assert(archive.url.includes(`cpython-${upstream(python)}%2B`));
 	for (const [name, { integrity }] of Object.entries(packages)) assert(!name || integrity, name);
 	assert.deepEqual([...officialPlugins["flower-office"]].sort(), Object.keys(sources).sort());
+});
+
+test("应用内置的组件清单：三个平台齐全，版本与配方一致，文件名带版本号", async () => {
+	const read = async (path) => JSON.parse(await readFile(new URL(path, import.meta.url), "utf8"));
+	const catalog = await read("../workbench/components.json");
+	const sources = await read("../scripts/components/sources.json");
+	assert.deepEqual(Object.keys(catalog).sort(), Object.keys(sources).sort());
+	for (const [id, { version, files }] of Object.entries(catalog)) {
+		assert.equal(version, sources[id].version, "改了配方要重打、换版本号、先上传再填清单");
+		assert.deepEqual(Object.keys(files).sort(), ["darwin-arm64", "darwin-x64", "win32-x64"]);
+		for (const [platform, { name, size, sha256, disk, check }] of Object.entries(files)) {
+			assert.equal(name, `${id}-${version}-${platform}.tar.gz`);
+			assert.match(sha256, /^[a-f\d]{64}$/);
+			assert(size > 0 && disk > size && Object.keys(check).length > 0);
+		}
+	}
 });

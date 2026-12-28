@@ -91,7 +91,14 @@ export function createOfficialPlugins({
 	for (const [id, { version, files }] of Object.entries(catalog)) {
 		const file = files[platform];
 		if (file)
-			components.set(id, { id, ...file, folder: join(directory, `${id}-${version}`), state: "absent", received: 0 });
+			components.set(id, {
+				id,
+				version,
+				...file,
+				folder: join(directory, `${id}-${version}`),
+				state: "absent",
+				received: 0,
+			});
 	}
 	/** 这台电脑能用的官方插件：每个组件都有对应平台的文件，且企业没有停用。 */
 	const available = Object.keys(officialPlugins).filter(
@@ -227,8 +234,8 @@ export function createOfficialPlugins({
 	return {
 		/**
 		 * 各官方插件的状态，给「插件」页显示；这台电脑用不了的不列。
-		 * @returns {Record<string, {available: true, enabled: boolean, status: "absent" | "downloading" | "installing" | "ready" | "failed", size: number, received: number, disk: number, error?: string}>}
-		 *   size 与 received 为全部组件的下载字节数（含没下完的），disk 为已装好的组件占用的字节数
+		 * @returns {Record<string, {available: true, enabled: boolean, status: "absent" | "downloading" | "installing" | "ready" | "failed", size: number, received: number, disk: number, versions: Record<string, string>, error?: string}>}
+		 *   size 与 received 为全部组件的下载字节数（含没下完的），disk 为已装好的组件占用的字节数，versions 为这版应用要用的各组件版本
 		 */
 		state() {
 			const sum = (items, value) => items.reduce((total, item) => total + value(item), 0);
@@ -255,6 +262,7 @@ export function createOfficialPlugins({
 							size: sum(parts, ({ size }) => size),
 							received: sum(parts, ({ state, size, received }) => (["ready", "installing"].includes(state) ? size : received)),
 							disk: sum(parts, ({ state, disk }) => (state === "ready" ? disk : 0)),
+							versions: Object.fromEntries(parts.map(({ id: name, version }) => [name, version])),
 							...(status === "failed" && { error: failed.error }),
 						},
 					];

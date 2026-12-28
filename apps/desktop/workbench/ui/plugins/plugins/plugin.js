@@ -252,7 +252,7 @@ window.flowerPlugins.define({
 					node.append(head, element("p", "plugin-card-note", plugin.official.description), bar, foot);
 					return {
 						node,
-						show({ enabled, locked }, { status = "absent", size = 0, received = 0, disk = 0, error } = {}) {
+						show({ enabled, locked }, { status = "absent", size = 0, received = 0, disk = 0, versions = {}, error } = {}) {
 							const busy = status === "downloading" || status === "installing";
 							const kept = !enabled && (disk > 0 || received > 0);
 							hint.textContent = locked
@@ -264,7 +264,12 @@ window.flowerPlugins.define({
 										: status === "installing"
 											? "正在安装…"
 											: enabled
-												? "已启用。"
+												? [
+														"已启用",
+														...Object.entries(versions).map(
+															([id, version]) => `${plugin.official.components?.[id] ?? id} ${version}`,
+														),
+													].join(" · ")
 												: status === "ready"
 													? `已停用，下载的文件占用 ${megabytes(disk)}。`
 													: `未启用，启用后下载约 ${megabytes(size - received)}。`;
