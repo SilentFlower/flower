@@ -1,0 +1,69 @@
+/* 设置中的「诊断」：遇到问题的入口、检查结果、网络代理、版本与日志；以及导出诊断包的弹窗。 */
+.diagnostics-facts {
+	display: grid;
+	grid-template-columns: max-content minmax(0, 1fr);
+	gap: 6px 16px;
+	margin: 0;
+	padding: 10px 0;
+	border-top: 1px solid var(--line);
+	border-bottom: 1px solid var(--line);
+	font-size: var(--text-m);
+}
+.diagnostics-path {
+	font-family: var(--mono);
+	font-size: var(--text-s);
+}
+#diagnostics-status:not(:empty) {
+	margin-bottom: 4px;
+}
+.diagnostics-facts dt {
+	color: var(--muted);
+}
+.diagnostics-facts dd {
+	margin: 0;
+	overflow-wrap: anywhere;
+}
+#diagnostics-checks[data-busy] {
+	opacity: 0.6;
+}
+#diagnostics-wsl > .settings-row:first-child {
+	border-top: 0;
+}
+.diagnostics-includes {
+	display: grid;
+	gap: 7px;
+	margin: 0;
+	padding: 11px 13px;
+	border: 1px solid var(--line);
+	border-radius: var(--radius-m);
+	font-size: var(--text-m);
+}
+.diagnostics-includes legend {
+	padding: 0 4px;
+	color: var(--muted);
+	font-size: var(--text-s);
+}
+.diagnostics-includes p,
+.diagnostics-includes .tier3-check {
+	display: grid;
+	grid-template-columns: 16px minmax(0, 1fr);
+	align-items: center;
+	gap: 8px;
+	margin: 0;
+}
+.diagnostics-includes .icon {
+	width: 15px;
+	height: 15px;
+	color: var(--good);
+}
+.diagnostics-includes input {
+	margin: 0;
+}
+.diagnostics-includes [hidden] {
+	display: none;
+}
+.diagnostics-privacy {
+	color: var(--muted);
+	font-size: var(--text-s);
+	line-height: 1.6;
+}

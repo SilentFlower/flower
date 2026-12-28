@@ -2099,7 +2099,9 @@ window.agentUI = (() => {
 		// 关闭自动压缩后上下文已满：失败说明下方给出手动压缩入口，可用性与上下文详情卡的按钮一致。
 		const compactRow = element("div", "message-error-actions");
 		const compactFull = button("压缩上下文", () => actions.compact?.run(), "secondary");
-		compactRow.append(compactFull);
+		// 出错或中断的一轮：直接导出这条对话的诊断包，不用再去设置里选。
+		const diagnose = button("导出诊断包", () => actions.diagnose.run(), "quiet");
+		compactRow.append(compactFull, diagnose);
 		const steps = toolSteps();
 		const deliveries = deliverables(
 			(path) => actions.open(id, path),
@@ -2404,7 +2406,11 @@ window.agentUI = (() => {
 				failure.toggleAttribute("hidden", !record.failure);
 				if (failure.textContent !== (record.failure ?? "")) failure.textContent = record.failure ?? "";
 				const contextFull = Boolean(actions.compact) && record.status === "failed" && Boolean(record.contextFull);
-				compactRow.toggleAttribute("hidden", !contextFull);
+				const broken =
+					["failed", "interrupted"].includes(record.status) && !contextFull && Boolean(actions.diagnose?.available());
+				compactFull.toggleAttribute("hidden", !contextFull);
+				diagnose.toggleAttribute("hidden", !broken);
+				compactRow.toggleAttribute("hidden", !contextFull && !broken);
 				if (contextFull) {
 					const view = actions.compact.view();
 					compactFull.disabled = view.disabled;

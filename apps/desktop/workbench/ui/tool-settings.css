@@ -2,6 +2,8 @@
 #mcp-settings .settings-scroll,
 #permission-settings .settings-scroll {
 	display: grid;
+	/* 列宽不随内容撑开：工作区路径很长时省略，不让整页横向滚动。 */
+	grid-template-columns: minmax(0, 1fr);
 	gap: 14px;
 }
 #mcp-workspace.is-subpage,
@@ -200,6 +202,10 @@
 .permission-workspace + .permission-workspace {
 	margin-top: 22px;
 }
+.permission-workspace .settings-group-head h3 {
+	flex: none;
+	max-width: 60%;
+}
 .permission-root {
 	min-width: 0;
 	overflow: hidden;
@@ -364,17 +370,6 @@
 	outline: 2px solid var(--focus);
 	outline-offset: 2px;
 }
-/* 设置中的「诊断」：版本信息为两列清单，网络代理与运行日志为设置行；手动代理时才显示地址行（D1）。 */
-.diagnostics-facts {
-	display: grid;
-	grid-template-columns: max-content minmax(0, 1fr);
-	gap: 6px 16px;
-	margin: 0;
-	padding: 10px 0;
-	border-top: 1px solid var(--line);
-	border-bottom: 1px solid var(--line);
-	font-size: var(--text-m);
-}
 .settings-group-head .button {
 	display: inline-flex;
 	align-items: center;
@@ -387,10 +382,6 @@
 	width: 14px;
 	height: 14px;
 }
-.diagnostics-path {
-	font-family: var(--mono);
-	font-size: var(--text-s);
-}
 .settings-field.proxy-url-control {
 	display: flex;
 	align-items: center;
@@ -399,16 +390,6 @@
 .proxy-url-control input {
 	width: min(260px, 100%);
 	--settings-field-height: 32px;
-}
-#diagnostics-status:not(:empty) {
-	margin-bottom: 4px;
-}
-.diagnostics-facts dt {
-	color: var(--muted);
-}
-.diagnostics-facts dd {
-	margin: 0;
-	overflow-wrap: anywhere;
 }
 #proxy-url-field[hidden] {
 	display: none;

@@ -29,6 +29,7 @@
 	<link rel="stylesheet" href="./ui/management.css">
 	<link rel="stylesheet" href="./ui/settings-panels.css">
 	<link rel="stylesheet" href="./ui/tool-settings.css">
+	<link rel="stylesheet" href="./ui/diagnostics.css">
 	<link rel="stylesheet" href="./ui/usage.css">
 	<link rel="stylesheet" href="./ui/notify-settings.css">
 	<link rel="stylesheet" href="./ui/web-settings.css">
@@ -989,15 +990,21 @@
 							<p class="usage-note" id="usage-note"></p>
 						</section>
 						<section class="management-pane" id="diagnostics-settings" hidden aria-labelledby="diagnostics-title">
-							<header class="management-heading"><div><h2 id="diagnostics-title" tabindex="-1">诊断</h2><p>排查连接与运行问题时使用。</p></div></header>
+							<header class="management-heading"><div><h2 id="diagnostics-title" tabindex="-1">诊断</h2><p>先看看是哪里连不上；解决不了，就把出问题的对话打包发给开发者。</p></div></header>
 							<p class="feedback" id="diagnostics-status" role="status"></p>
-							<section class="settings-group" data-part="settings-group" aria-labelledby="diagnostics-version-title">
-								<div class="settings-group-head"><h3 id="diagnostics-version-title">版本信息</h3><button class="button quiet" id="diagnostics-copy" type="button"><svg class="icon" aria-hidden="true"><use href="#icon-copy"/></svg>复制诊断信息</button></div>
-								<dl class="diagnostics-facts" id="diagnostics-facts"></dl>
+							<section class="settings-group" data-part="settings-group" aria-labelledby="diagnostics-report-title">
+								<div class="settings-group-head"><h3 id="diagnostics-report-title">遇到问题</h3></div>
+								<div class="settings-rows">
+									<div class="settings-row" data-part="settings-row">
+										<div class="settings-row-label"><span class="settings-row-name">导出诊断包</span><span class="settings-row-hint">选中出问题的那条对话，写一句怎么了，连同日志保存成一个压缩包，由你自己发给开发者。不会自动上传。</span></div>
+										<div class="settings-row-control"><button class="button primary" id="diagnostics-report" type="button" aria-haspopup="dialog" aria-controls="diagnostics-dialog">导出…</button></div>
+									</div>
+								</div>
 							</section>
-							<section class="settings-group" data-part="settings-group" id="diagnostics-wsl" aria-labelledby="diagnostics-wsl-title" hidden>
-								<div class="settings-group-head"><h3 id="diagnostics-wsl-title">WSL 加速</h3></div>
-								<div class="settings-rows" id="diagnostics-wsl-rows"></div>
+							<section class="settings-group" data-part="settings-group" aria-labelledby="diagnostics-checks-title">
+								<div class="settings-group-head"><h3 id="diagnostics-checks-title">检查结果</h3><button class="button quiet" id="diagnostics-recheck" type="button"><svg class="icon" aria-hidden="true"><use href="#icon-reset"/></svg>重新检查</button></div>
+								<div class="settings-rows" id="diagnostics-checks" aria-live="polite"></div>
+								<div class="settings-rows" id="diagnostics-wsl" role="group" aria-label="WSL 加速" hidden></div>
 							</section>
 							<form class="settings-group" data-part="settings-group" id="proxy-form" aria-labelledby="proxy-title">
 								<div class="settings-group-head"><h3 id="proxy-title">网络代理</h3></div>
@@ -1019,16 +1026,13 @@
 								</div>
 								<p class="feedback" id="proxy-status" role="status"></p>
 							</form>
-							<section class="settings-group" data-part="settings-group" aria-labelledby="diagnostics-log-title">
-								<div class="settings-group-head"><h3 id="diagnostics-log-title">运行日志</h3></div>
+							<section class="settings-group" data-part="settings-group" aria-labelledby="diagnostics-version-title">
+								<div class="settings-group-head"><h3 id="diagnostics-version-title">版本与日志</h3><button class="button quiet" id="diagnostics-copy" type="button"><svg class="icon" aria-hidden="true"><use href="#icon-copy"/></svg>复制诊断信息</button></div>
+								<dl class="diagnostics-facts" id="diagnostics-facts"></dl>
 								<div class="settings-rows">
 									<div class="settings-row" data-part="settings-row">
-										<div class="settings-row-label"><span class="settings-row-name">日志目录</span><span class="settings-row-hint diagnostics-path" id="diagnostics-log-path"></span></div>
+										<div class="settings-row-label"><span class="settings-row-name">日志目录</span><span class="settings-row-hint diagnostics-path" id="diagnostics-log-path"></span><span class="settings-row-hint">保存 7 天，只记请求状态与错误类别，不含对话内容、附件与密钥。</span></div>
 										<div class="settings-row-control"><button class="button secondary" id="diagnostics-open-logs" type="button">打开</button></div>
-									</div>
-									<div class="settings-row" data-part="settings-row">
-										<div class="settings-row-label"><span class="settings-row-name">导出诊断文件</span><span class="settings-row-hint">日志保存在本机 7 天，只记录请求状态与错误类别，不含对话内容、附件与密钥。导出的文件包含诊断信息与这些日志，不含会话记录。</span></div>
-										<div class="settings-row-control"><button class="button secondary" id="diagnostics-export" type="button">导出</button></div>
 									</div>
 								</div>
 							</section>
@@ -1473,6 +1477,28 @@ description: 汇总本周进展与下周计划。用户要写周报时使用。
 			</footer>
 		</form>
 	</dialog>
+	<dialog data-region="dialog" id="diagnostics-dialog" class="flower-settings tier3-dialog" aria-labelledby="diagnostics-dialog-title">
+		<form id="diagnostics-form">
+			<header class="tier3-heading"><h2 id="diagnostics-dialog-title" tabindex="-1">导出诊断包</h2><p>保存成一个压缩包，由你自己发给开发者，不会自动上传。</p></header>
+			<div class="tier3-scroll">
+				<label class="settings-field" for="diagnostics-session">出问题的对话<select id="diagnostics-session"></select></label>
+				<label class="settings-field" for="diagnostics-note">怎么了（可以不填）<textarea id="diagnostics-note" rows="3" maxlength="4000" placeholder="例如：说要去查资料就停住了，等了很久也没有下文"></textarea></label>
+				<fieldset class="diagnostics-includes" id="diagnostics-includes">
+					<legend>包里有什么</legend>
+					<p data-included><svg class="icon" aria-hidden="true"><use href="#icon-check"/></svg><span>版本、配置摘要与最近 7 天的日志</span></p>
+					<p id="diagnostics-conversation"><svg class="icon" aria-hidden="true"><use href="#icon-check"/></svg><span></span></p>
+					<label class="tier3-check" id="diagnostics-attachments-row"><input id="diagnostics-attachments" type="checkbox"><span></span></label>
+				</fieldset>
+				<p class="diagnostics-privacy" id="diagnostics-privacy">对话里有你和 AI 说的话、AI 读过的文件内容与命令输出。保存过的密钥会去掉，姓名和业务内容不会打码，发出去之前可以先点「查看内容」。</p>
+				<p class="feedback" id="diagnostics-feedback" role="status"></p>
+			</div>
+			<footer class="settings-actions">
+				<button type="button" class="button secondary" id="diagnostics-cancel">取消</button>
+				<button type="button" class="button secondary" id="diagnostics-view">查看内容</button>
+				<button type="submit" class="button primary" id="diagnostics-save">保存…</button>
+			</footer>
+		</form>
+	</dialog>
 	<dialog data-region="dialog" id="update-notes-dialog" class="flower-settings tier3-dialog" aria-labelledby="update-notes-title">
 		<form method="dialog">
 			<header class="tier3-heading"><h2 id="update-notes-title"></h2><p id="update-notes-meta"></p><div class="changelog-versions" id="update-notes-versions" role="group" aria-label="按版本查看" hidden></div></header>
@@ -1595,11 +1621,13 @@ description: 汇总本周进展与下周计划。用户要写周报时使用。
 		<button type="button" class="button quiet" role="menuitem" data-share="html">导出 HTML…</button>
 		<button type="button" class="button quiet" role="menuitem" data-share="markdown">复制为 Markdown</button>
 		<button type="button" class="button quiet" role="menuitem" data-share="image">选择消息复制为图片…</button>
+		<button type="button" class="button quiet" role="menuitem" data-share="diagnostics" data-diagnostics>导出诊断包…</button>
 	</div>
 	<div class="tier3-menu" id="turn-revision-menu" data-region="menu" popover role="menu" aria-label="消息修订">
 		<button type="button" class="button quiet" role="menuitem" data-revision="edit">编辑重发…</button>
 		<button type="button" class="button quiet" role="menuitem" data-revision="rewind">回到此处…</button>
 		<button type="button" class="button quiet" role="menuitem" data-revision="fork">从此处分叉…</button>
+		<button type="button" class="button quiet" role="menuitem" data-revision="diagnostics" data-diagnostics>回答有问题，导出诊断包…</button>
 	</div>
 	<dialog data-region="dialog" class="flower-settings tier3-dialog" id="turn-revision" aria-labelledby="turn-revision-title">
 		<form id="turn-revision-form">

@@ -143,13 +143,14 @@ test("重试等待期间停止：本次以取消结束，不再发起新的请�
 	const setup = await fixture(t);
 	setup.remote.faults.push({ status: 503 });
 	const controller = new AbortController();
-	const { retries, terminal } = await run(setup, {
+	const { retries, logs, terminal } = await run(setup, {
 		signal: controller.signal,
 		policy: { ...fast, delays: [500] },
 		onRetry: () => setTimeout(() => controller.abort(), 20),
 	});
 	assert.equal(retries.length, 1);
 	assert.equal(terminal.reason, "aborted");
+	assert.deepEqual([logs.at(-1).category, logs.at(-1).outcome], ["model-stopped", "aborted"], "每种结局都要有一行日志");
 	await new Promise((resolve) => setTimeout(resolve, 700));
 	assert.equal(setup.remote.observations.arrivals.length, 1);
 });
@@ -191,16 +192,19 @@ test("用户中止正在输出的回复时原样转发取消", async (t) => {
 	setup.remote.faults.push({ slow: { chunks: 20, gapMs: 50 } });
 	const controller = new AbortController();
 	const events = [];
+	const logs = [];
 	for await (const event of openModelStream({
 		...setup,
 		context: { messages: [{ role: "user", content: "可靠性用例", timestamp: Date.now() }] },
 		signal: controller.signal,
 		policy: fast,
+		log: (entry) => logs.push(entry),
 	})) {
 		events.push(event);
 		if (event.type === "text_delta" && event.delta === "片段2。") controller.abort();
 	}
 	assert.equal(events.at(-1).reason, "aborted");
+	assert.deepEqual([logs.at(-1).category, logs.at(-1).outcome], ["model-stopped", "aborted"]);
 	assert.equal(setup.remote.observations.arrivals.length, 1);
 });
 
@@ -336,6 +340,7 @@ test("受信扩展的模型裁决：每次逻辑调用只问一次（自动重�
 	assert.equal(refused.terminal.error.errorMessage, "企业策略拒绝了这次模型调用：下班时间");
 	assert.equal(isFailureText(refused.terminal.error.errorMessage), true, "worker 原样交给对话");
 	assert.deepEqual(refused.retries, []);
+	assert.deepEqual([refused.logs.at(-1).category, refused.logs.at(-1).outcome], ["model-stopped", "refused"]);
 	assert.equal(setup.remote.observations.attempts.length, before, "不发请求");
 	assert.deepEqual(finished, [{ model: setup.model.id, ok: false, error: "企业策略拒绝了这次模型调用：下班时间" }]);
 });

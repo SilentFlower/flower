@@ -161,6 +161,7 @@ test("扩展接口的校验：页面调用名、工具名与全名长度、重�
 				await api.secrets.set("token", "s3cret");
 				globalThis.secret = await api.secrets.get("token");
 				globalThis.sealedBeforeDelete = await (await import("node:fs/promises")).readFile(api.storage.path + "/secrets.json", "utf8");
+				await api.secrets.set("kept", "kept-secret");
 				await api.secrets.delete("token");
 				globalThis.deleted = await api.secrets.get("token");
 				globalThis.problems = problems;
@@ -191,7 +192,18 @@ test("扩展接口的校验：页面调用名、工具名与全名长度、重�
 	const after = JSON.parse(
 		await readFile(join(directory, "extensions", "a-long-extension-name-for-tools", "secrets.json"), "utf8"),
 	);
-	assert.deepEqual(after, {});
+	assert.deepEqual(Object.keys(after), ["kept"]);
+	// 应用重启后扩展还没存取过密钥：诊断包脱敏仍要认得存着的那些。
+	const restarted = createExtensionHost({
+		entries: [{ ...entries[0], path: join(directory, "没有") }],
+		directory,
+		log() {},
+		fetch,
+		safeStorage,
+		limit: 2000,
+	});
+	await restarted.ready;
+	assert.deepEqual(await restarted.secrets(), ["kept-secret"]);
 	assert.equal(host.needsClose(), false);
 	await host.close();
 

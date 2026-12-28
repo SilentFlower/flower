@@ -564,7 +564,7 @@ test("设置搜索：按设置项名称与说明找到所在页，只收录看�
 	assert.deepEqual(search("HTTP 代理地址"), []);
 	assert.equal(results.textContent, "没有找到相关设置");
 	// 页面名匹配页面本身，排在该页的设置项之前。
-	assert.deepEqual(search("诊断").slice(0, 2), ["诊断", "诊断 › 导出诊断文件"]);
+	assert.deepEqual(search("诊断").slice(0, 2), ["诊断", "诊断 › 导出诊断包"]);
 	// 外部插件的设置页登记时就生成了设置行，也只按页面名查找。
 	await plugins.external({
 		id: "qa-outside",

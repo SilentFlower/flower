@@ -19,6 +19,7 @@
 | [多目录工作区与附加目录权限](./multi-dir-workspace.md) | 附加目录管理、工作区路径解析与跨目录权限边界 |
 | [多协议服务商接口与鉴权](./multi-protocol-providers.md) | 多协议接口、地址规范、鉴权方式与输出上限 |
 | [网络代理、运行日志与诊断导出](./network-proxy-and-diagnostics.md) | `network.json`/`net.fetch`/代理与运行日志脱敏、诊断导出 |
+| [诊断包：带上原始对话](./diagnostic-pack.md) | 调用记录、整理与脱敏、可疑处判断、导出弹窗与开发者展开命令；新增保存密钥的地方要登记 |
 | [伙伴之间当场委派](./partner-delegation.md) | 交给伙伴工具、往来记录、往来卡片与审批归属 |
 | [伙伴群聊与轮流发言](./partner-group-chat.md) | 群组、成员隐藏会话、轮流发言与群聊面板 |
 | [伙伴群聊分工（校验矩阵与测试）](./partner-group-division-verification.md) | 群聊分工错误矩阵、典型场景与桌面/Windows 测试清单 |

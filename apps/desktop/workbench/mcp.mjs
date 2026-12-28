@@ -487,6 +487,34 @@ export function createMcpManager({
 	}
 
 	return {
+		/**
+		 * 各服务保存着的密钥原文，只给诊断包脱敏用：环境变量与请求头的值（含展开 ${VAR} 后实际发出的）、客户端密钥与登录令牌。
+		 * 解不开的跳过；工作区配置只看已信任的，没信任的不会被连接。
+		 * @param {object[]} workspaces 已授权的工作区 @returns {Promise<string[]>} 密钥
+		 */
+		async secrets(workspaces) {
+			const found = [];
+			const collect = (secret) => {
+				// 「Bearer 令牌」这样的请求头，令牌单独出现时也要认得。
+				for (const value of [...Object.values(secret?.env ?? {}), ...Object.values(secret?.headers ?? {})])
+					found.push(value, expand(value), ...expand(value).split(/\s+/));
+				if (secret?.clientSecret) found.push(secret.clientSecret);
+			};
+			for (const server of await readServers().catch(() => [])) {
+				try {
+					collect(secretOf(server));
+					const { tokens, ...rest } = open(server.oauth) ?? {};
+					found.push(tokens?.access_token, tokens?.refresh_token, tokens?.id_token, rest.clientInformation?.client_secret);
+				} catch {
+					// 换了电脑或账户，本来就解不开。
+				}
+			}
+			for (const target of pluginServers()) collect(target.secret);
+			for (const workspace of workspaces)
+				for (const target of await workspaceTargets(workspace).catch(() => [])) collect(target.secret);
+			return found.filter((value) => typeof value === "string");
+		},
+
 		/** 全局服务列表，含连接状态与工具。 */
 		async list() {
 			return (await readServers()).map(publicServer);

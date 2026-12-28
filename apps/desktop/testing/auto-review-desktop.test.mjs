@@ -38,7 +38,9 @@ async function setup(t) {
 			// 「自拼：」后面不写协议，网址由模型拼出来，不算用户给的。
 			const built = /自拼：(\S+)/.exec(prompt)?.[1];
 			if (built) return { toolCall: { name: "browser", args: { action: "navigate", url: `https://${built}` } } };
-			const command = /跑：(.+)$/.exec(prompt)?.[1];
+			const task = /^派：(.+)$/.exec(prompt)?.[1];
+			if (task) return { toolCall: { name: "subagent", args: { agent: "worker", task, title: "跑命令" } } };
+			const command = /跑：(.+)$/m.exec(prompt)?.[1];
 			if (command) return { toolCall: { name: "run_command", args: { command } } };
 			return { text: "好的。" };
 		},
@@ -93,7 +95,7 @@ async function submit(desktop, session, text) {
 test("AI 自动审核：放行直接运行并标记，同一命令不再审核；不放行、读不懂、出错与超时都转给你，卡上写明原因", {
 	timeout: 90000,
 }, async (t) => {
-	const { desktop, session, chat, audit, verdicts } = await setup(t);
+	const { desktop, session, chat, audit, verdicts, profile } = await setup(t);
 	const { api } = desktop;
 	assert.deepEqual((await api.state()).autoReview, { enabled: true, model: null, missing: false });
 
@@ -119,6 +121,27 @@ test("AI 自动审核：放行直接运行并标记，同一命令不再审核�
 	assert.equal(chat.observations.reviews.length, 1);
 	assert.equal(marks().at(-1).reason, "本会话已审核放行过同一调用。");
 
+	// 子代理的命令：审批与放行记录归父会话，审核的调用记录写在子代理自己名下，导出诊断包时配得上它的那一轮。
+	verdicts.push(verdict(true, "只打印"));
+	const sent = await submit(desktop, session, "派：跑：node -p 21*2");
+	assert.equal(sent.card, undefined);
+	assert.equal(chat.observations.reviews.length, 2);
+	const records = async (id) =>
+		(await readFile(join(profile, "sessions", "trace", `${id}.jsonl`), "utf8"))
+			.trim()
+			.split("\n")
+			.map((line) => JSON.parse(line))
+			.filter(({ purpose }) => purpose === "review");
+	const snapshot = JSON.parse(await readFile(join(profile, "sessions", `${session}.json`), "utf8"));
+	const child = snapshot.subagents[0].link.childId;
+	const childRequests = JSON.parse(await readFile(join(profile, "sessions", `${child}.json`), "utf8")).requests;
+	assert.deepEqual(
+		(await records(child)).map(({ request }) => request),
+		[childRequests[0].requestId],
+	);
+	assert.equal((await records(session)).length, 1, "父会话只有它自己那次审核");
+	chat.observations.reviews.length = 1;
+
 	// 审核要等模型回复：期间切到只读，审核放行也不运行，按只读结束、不标「AI 已审核」。
 	let release;
 	verdicts.push(
@@ -137,7 +160,7 @@ test("AI 自动审核：放行直接运行并标记，同一命令不再审核�
 	assert.equal((await heldEnd).status, "succeeded");
 	assert.equal((await api.state()).approval, undefined);
 	assert.doesNotMatch((await api.history(session)).at(-1).text, /424242/, "命令没有运行");
-	assert.equal(marks().length, 2);
+	assert.equal(marks().length, 3);
 	await api.setWriteMode(session, "auto");
 
 	// 不放行、读不懂、服务出错、超时：照旧出卡，卡上写明理由或失败原因。

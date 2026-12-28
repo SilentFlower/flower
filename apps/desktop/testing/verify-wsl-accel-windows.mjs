@@ -146,8 +146,8 @@ async function diagnosticsRow(expected) {
 	const row = await until(
 		() =>
 			evaluate((name) => {
-				for (const item of document.querySelectorAll("#diagnostics-wsl-rows .settings-row"))
-					if (item.querySelector(".settings-row-name").textContent.toLowerCase() === name.toLowerCase())
+				for (const item of document.querySelectorAll("#diagnostics-wsl .settings-row"))
+					if (item.querySelector(".settings-row-name").textContent.toLowerCase() === `wsl 加速 · ${name.toLowerCase()}`)
 						return {
 							badge: item.querySelector(".management-badge").textContent,
 							hint: item.querySelector(".settings-row-hint").textContent,

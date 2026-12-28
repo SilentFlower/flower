@@ -2,7 +2,7 @@
   "id": "12-28-desktop-diagnostics-session",
   "name": "desktop-diagnostics-session",
   "title": "桌面版：诊断能带上原始对话，导出一个包就能查问题",
-  "status": "in_progress",
+  "status": "completed",
   "createdAt": "2026-12-28",
-  "completedAt": null
+  "completedAt": "2026-12-28"
 }

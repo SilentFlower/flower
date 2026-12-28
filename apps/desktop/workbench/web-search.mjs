@@ -342,6 +342,24 @@ export function createWebSearch({ path, safeStorage, fetch, allowed }) {
 	});
 
 	return {
+		/** 所选搜索服务的接口地址（协议与主机），诊断页看能不能连上用；代搜没有。@returns {Promise<string | undefined>} 地址 */
+		async origin() {
+			const { provider } = await load();
+			return requests[provider] && new URL(requests[provider]({ query: "", count: 1, key: "" }).url).origin;
+		},
+
+		/** 各搜索服务保存着的 Key 原文，只给诊断包脱敏用；解不开的跳过。@returns {Promise<string[]>} Key */
+		async secrets() {
+			const current = await load();
+			return searchProviders.flatMap(({ id }) => {
+				try {
+					return keyOf(current, id) ?? [];
+				} catch {
+					return [];
+				}
+			});
+		},
+
 		/** 企业策略不允许这个搜索服务时抛错；代搜由 Main 执行，测试前也先过这里。@param {string} provider 服务 @returns {void} */
 		requirePermitted(provider) {
 			if (!permitted(provider)) throw new Error(restricted);

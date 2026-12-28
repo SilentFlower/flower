@@ -72,6 +72,12 @@ export function createPluginConfig({ directory, safeStorage, log = () => {} }) {
 			for (const id of names) if (pluginIdPattern.test(id)) cache.set(id, await load(id));
 		},
 
+		/** 各插件填过的密钥原文，只给诊断包脱敏用。@returns {string[]} 密钥 */
+		secrets: () =>
+			[...cache.values()].flatMap(({ values, sealed }) =>
+				Object.keys(sealed).flatMap((key) => (typeof values[key] === "string" ? [values[key]] : [])),
+			),
+
 		/**
 		 * 主进程用的配置值（secret 已解密，只在内存里）。
 		 * @param {string} id 插件 id @returns {Record<string, string | boolean>} 值

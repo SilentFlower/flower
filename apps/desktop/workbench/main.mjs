@@ -5,7 +5,7 @@ import { release, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { normalizeContext, PI_AI_VERSION } from "@earendil-works/pi-ai";
+import { getCurrentTools, normalizeContext, PI_AI_VERSION } from "@earendil-works/pi-ai";
 import {
 	app,
 	BrowserWindow,
@@ -71,6 +71,7 @@ import {
 import { bundledMacUpdateChannel, createMacDesktopUpdater } from "./desktop-update-macos.mjs";
 import { packagedVersion } from "./desktop-version.mjs";
 import { devToolsKey, isDevPackage } from "./dev-package.mjs";
+import { createDiagnosticPacks } from "./diagnostic-packs.mjs";
 import { diagnosticBundle, diagnosticText } from "./diagnostics.mjs";
 import { createDocumentViewer } from "./document-view.mjs";
 import { readAvatar, readPolicy } from "./enterprise-policy.mjs";
@@ -96,7 +97,7 @@ import {
 	summaryRequest,
 	tidyNotes,
 } from "./memory-summary.mjs";
-import { policyDeniedText } from "./model-failure.mjs";
+import { policyDeniedText, retryPolicy } from "./model-failure.mjs";
 import {
 	addModels,
 	customServices,
@@ -151,6 +152,7 @@ import { copySessionPrefix, planSessionRevision, revisionPaths } from "./session
 import { interruptedTurns, searchableTurns, searchSnippets } from "./session-search.mjs";
 import { reconcileTimes, requestSpan } from "./session-times.mjs";
 import { conversationContext, firstMessageContext, generateTitle, placeholderTitle } from "./session-title.mjs";
+import { createSessionTrace } from "./session-trace.mjs";
 import { commandScope, commandTimeouts, createShellRunner, programCommand } from "./shell-runner.mjs";
 import { claudeSkillSources, sourceKey, sourceLabel, syncPreview } from "./skill-sources.mjs";
 import { createSkills, readSkillSource } from "./skills.mjs";
@@ -1158,6 +1160,7 @@ export function launchWorkbench() {
 		sessionsDirectory,
 		onError: (path) => log({ category: "usage-storage", reason: basename(path) }),
 	});
+	const trace = createSessionTrace({ directory: sessionsDirectory, home: app.getPath("home") });
 	let lastAttachmentDirectory;
 	// 侧栏扩展前后的窗口外框。open 为 false 表示最大化期间已收起，退出最大化后再还原。
 	let panelExpansion;
@@ -1286,6 +1289,47 @@ export function launchWorkbench() {
 				}
 			}),
 		);
+	}
+
+	/**
+	 * 属于某条对话的模型调用用的日志回调：写运行日志时带上对话与轮次，另记进这条对话自己的调用记录。
+	 * @param {string} [session] 会话 ID @param {string} [request] 请求 ID
+	 * @param {string} [purpose] 代搜与自动审核改写用途，免得和主回复混在一起
+	 * @returns {(entry: object) => void} 日志回调
+	 */
+	function sessionLog(session, request, purpose) {
+		if (typeof session !== "string") return log;
+		return (entry) => {
+			const line = { ...entry, session, ...(request && { request }), ...(purpose && { purpose }) };
+			log(line);
+			trace.add(session, line);
+		};
+	}
+
+	/**
+	 * 记下这条对话这次调用用的配置，诊断包据此说明当时是什么版本、模型与权限。子代理与往来记录沿用归属对话的权限档。
+	 * @param {string} session 会话 ID @param {string} [requestId] 请求 ID
+	 * @param {{settings: object, model: object, reasoning?: string}} target 服务、模型与档位 @param {object[]} [tools] 这次给模型的工具
+	 * @returns {void}
+	 */
+	function traceSetup(session, requestId, target, tools = []) {
+		const root = activeRequests.get(requestId)?.parent ?? session;
+		let mode = "read";
+		try {
+			if (!workbench.sideChats.some(({ id }) => id === root)) mode = findOwner(root).writeMode;
+		} catch {
+			mode = undefined;
+		}
+		trace.setup(session, {
+			version: appVersion,
+			service: target.settings?.name,
+			model: target.model?.id,
+			api: target.settings?.api,
+			effort: target.reasoning ?? "off",
+			mode,
+			tools: tools.map(({ name }) => name),
+			skills: tools.find(({ name }) => name === "skill")?.parameters?.properties?.skill?.enum ?? [],
+		});
 	}
 
 	/**
@@ -2044,7 +2088,7 @@ export function launchWorkbench() {
 		const info = await stat(file).catch(() => undefined);
 		if (!info) {
 			bodyIndex.delete(id);
-			return { turns: [], tasks: [], subagents: [], span: {} };
+			return { turns: [], tasks: [], subagents: [], span: {}, failed: false };
 		}
 		const cached = bodyIndex.get(id);
 		if (cached?.mtimeMs === info.mtimeMs && cached.size === info.size) return cached;
@@ -2056,6 +2100,7 @@ export function launchWorkbench() {
 			tasks: summarizeBackground(snapshot),
 			subagents: summarizeSubagents(snapshot),
 			span: requestSpan(snapshot),
+			failed: ["failed", "interrupted"].includes(snapshot?.requests?.at(-1)?.status),
 		};
 		bodyIndex.set(id, entry);
 		return entry;
@@ -2766,9 +2811,10 @@ export function launchWorkbench() {
 	 * @param {object} request 审批请求
 	 * @param {object} workspace 已核对身份的工作区
 	 * @param {AbortSignal} signal 请求取消信号
+	 * @param {{session: string, requestId: string}} caller 实际发起调用的会话（子代理为子会话）与请求，写进日志与调用记录
 	 * @returns {Promise<{allow: boolean, reason: string} | {failed: string}>} 审核结果，或失败原因
 	 */
-	async function reviewTool(owner, request, workspace, signal) {
+	async function reviewTool(owner, request, workspace, signal, caller) {
 		const target = reviewTarget(owner);
 		if (!target) return { failed: "没有可用的模型" };
 		const scope = commandScope(
@@ -2803,7 +2849,7 @@ export function launchWorkbench() {
 				onUsage: (info) => {
 					if (!exiting) recordUsage({ ...info, ...source });
 				},
-				log,
+				log: sessionLog(caller.session, caller.requestId),
 			});
 		try {
 			return await runReview(
@@ -3087,15 +3133,20 @@ export function launchWorkbench() {
 			// 代搜的模型调用计入发起搜索的轮次；子代理的轮次不在父会话账本中，只计入统计。
 			const owner = frame.subagent ? undefined : { session: frame.session, requestId: frame.requestId };
 			const found = delegate
-				? await modelSearch(
-						delegate,
-						{ query: frame.query, freshness: frame.freshness },
-						signal,
+				? await modelSearch(delegate, { query: frame.query, freshness: frame.freshness }, signal, {
 						owner,
-						frame.model && rejectSearch,
-					)
+						caller: frame,
+						...(frame.model && { onRejected: rejectSearch }),
+					})
 				: await webSearch.search({ query: frame.query, count: frame.count, freshness: frame.freshness }, signal);
-			log({ category: "web-search", provider: found.provider, count: found.results.length, ms: Date.now() - started });
+			log({
+				category: "web-search",
+				session: frame.session,
+				request: frame.requestId,
+				provider: found.provider,
+				count: found.results.length,
+				ms: Date.now() - started,
+			});
 			knownLinks.found(
 				linkOwner(frame),
 				found.results.map(({ url }) => url),
@@ -3779,11 +3830,13 @@ export function launchWorkbench() {
 	 * @param {{serviceId: string, modelId: string}} choice 选定的服务商与模型
 	 * @param {{query: string, freshness?: string}} input 搜索输入
 	 * @param {AbortSignal} signal 取消信号
-	 * @param {{session: string, requestId: string}} [owner] 计入的轮次；设置页测试与子代理为空，只计入统计
-	 * @param {(service: object) => void} [onRejected] 搜的是对话模型自己时给出：服务商拒绝搜索字段时调用
+	 * @param {object} [options] 归属与回调，设置页测试时为空
+	 * @param {{session: string, requestId: string}} [options.owner] 计入的轮次；子代理为空，只计入统计
+	 * @param {{session: string, requestId: string}} [options.caller] 实际发起搜索的会话（子代理为子会话）与请求，写进日志与调用记录
+	 * @param {(service: object) => void} [options.onRejected] 搜的是对话模型自己时给出：服务商拒绝搜索字段时调用
 	 * @returns {Promise<{provider: string, results: object[], summary: string}>} 服务名、来源与摘要
 	 */
-	async function modelSearch(choice, { query, freshness }, signal, owner, onRejected) {
+	async function modelSearch(choice, { query, freshness }, signal, { owner, caller, onRejected } = {}) {
 		const saved = choice?.serviceId ? findService(library, choice.serviceId) : undefined;
 		if (!saved?.models.some(({ id }) => id === choice.modelId))
 			throw new Error("用于搜索的服务商或模型已不存在，请在设置 › 联网 重新选择。");
@@ -3822,7 +3875,7 @@ export function launchWorkbench() {
 					searched = info.search;
 					recordUsage({ ...info, ...source, ...(owner && { owner, sessionId: owner.session }) });
 				},
-				log,
+				log: sessionLog(caller?.session, caller?.requestId, "search"),
 			});
 			for await (const event of stream) {
 				if (event.type === "error") {
@@ -4050,12 +4103,14 @@ export function launchWorkbench() {
 				return decided("allow", "review", reasonText);
 			};
 			if (reviewed?.has(key)) return mark("本会话已审核放行过同一调用。");
-			review = await reviewTool(owner, request, workspace, signal).catch(() =>
+			review = await reviewTool(owner, request, workspace, signal, { session, requestId }).catch(() =>
 				signal.aborted ? undefined : { failed: "模型出错" },
 			);
 			if (!review || signal.aborted || !isCurrentRun(frame)) return { decision: "deny" };
 			log({
 				category: "auto-review",
+				session,
+				request: requestId,
 				kind: request.category,
 				decision: review.allow ? "allow" : "ask",
 				...(review.failed && { failure: review.failed }),
@@ -4448,7 +4503,8 @@ export function launchWorkbench() {
 				const added = type === "queued" && !activeRequests.has(requestId);
 				// 从接受到开始之间要存盘、核对权限和准备工具；超过 1 秒记下耗时，便于排查「一直没开始」。
 				const queuedAt = type === "started" ? activeRequests.get(requestId)?.queuedAt : undefined;
-				if (event.at - queuedAt >= 1000) log({ category: "prepare-slow", durationMs: event.at - queuedAt });
+				if (event.at - queuedAt >= 1000)
+					log({ category: "prepare-slow", session, request: requestId, durationMs: event.at - queuedAt });
 				if (added || type === "started")
 					activeRequests.set(requestId, {
 						session,
@@ -4624,6 +4680,8 @@ export function launchWorkbench() {
 						: { settings, model, reasoning };
 				const service = target.settings;
 				const source = usageSource(service, target.model);
+				if (typeof session === "string" && !reasoningOff)
+					traceSetup(session, requestId, target, getCurrentTools(context?.messages ?? []));
 				return openModelStream({
 					...modelHooks(purpose === "summary" ? "summary" : "chat", session),
 					settings: service,
@@ -4639,7 +4697,7 @@ export function launchWorkbench() {
 					onSearchRejected: () => rejectSearch(service),
 					onRetry,
 					onUsage: onUsage && ((info) => onUsage({ ...info, ...source })),
-					log,
+					log: sessionLog(session, requestId),
 				});
 			},
 			authorizeTool: authorizeVerdict,
@@ -5264,6 +5322,197 @@ export function launchWorkbench() {
 			throw error;
 		});
 		return filePath;
+	});
+	const packs = createDiagnosticPacks({
+		directory: join(directory, "diagnostics"),
+		fork: (path) => utilityProcess.fork(fileURLToPath(path), [], { serviceName: "Flower Diagnostics", stdio: "ignore" }),
+	});
+	// 上次异常退出时留下的准备好的文件夹：里面有对话内容，启动时清掉。
+	void packs.discard();
+
+	/**
+	 * 导出一条对话要带上的全部记录：它自己、子代理、侧边追问，以及它交给伙伴的往来（连同对方派出的子代理）。
+	 * @param {string} [id] 会话 ID，没选对话时为空
+	 * @returns {Promise<{id: string, relation: string, title: string}[]>} 记录，第一条是选中的对话
+	 */
+	async function packSessions(id) {
+		if (id === undefined) return [];
+		const owner = workbench.sessions.find((entry) => entry.id === id);
+		if (!owner) throw new Error("这条对话已经不在了，请重新选择。");
+		const children = async (parent) => {
+			const snapshot = await readJson(join(sessionsDirectory, `${parent}.json`)).catch(() => undefined);
+			return (snapshot?.subagents ?? []).map(({ link, title }) => ({
+				id: link.childId,
+				relation: "子代理",
+				title: title || link.role,
+			}));
+		};
+		const side = workbench.sideChats.find(({ parent }) => parent === id);
+		const found = [{ id, relation: "对话", title: owner.title }, ...(await children(id))];
+		if (side) found.push({ id: side.id, relation: "侧边追问", title: owner.title });
+		for (const { session, partner } of owner.delegates ?? [])
+			found.push(
+				{ id: session, relation: "交给伙伴", title: partners.get(partner)?.name ?? "已删除的伙伴" },
+				...(await children(session)),
+			);
+		return found;
+	}
+
+	/** 应用里存着的全部密钥原文，只在内存里交给子进程抹掉用。@returns {Promise<string[]>} 密钥 */
+	async function storedSecrets() {
+		const parts = await Promise.all([
+			library.services.map(({ apiKey }) => apiKey),
+			mcp.secrets(workbench.workspaces.map(({ workspace }) => workspace)),
+			webSearch.secrets(),
+			notify.secrets(),
+			pluginConfig.secrets(),
+			extensionHost?.secrets() ?? [],
+		]);
+		return [...new Set(parts.flat())].filter((value) => typeof value === "string" && value);
+	}
+
+	/** 可以导出的对话，最近活动的在前，最多 200 条；从某条对话打开时一定包含它。最近 30 条另读最后一轮是不是没做完。 */
+	handle("diagnostic-sessions", async (wanted) => {
+		const listed = workbench.sessions
+			.map(({ id, title, activeAt, createdAt }) => ({ id, title, at: activeAt ?? createdAt }))
+			.sort((left, right) => (right.at ?? 0) - (left.at ?? 0))
+			.filter(({ id }, index) => index < 200 || id === wanted);
+		for (const [index, entry] of listed.entries())
+			if ((index < 30 || entry.id === wanted) && (await indexedSession(entry.id)).failed) entry.failed = true;
+		return listed;
+	});
+	handle("diagnostic-contents", async (id) =>
+		packs.contents({ directory: sessionsDirectory, sessions: await packSessions(id) }),
+	);
+	handle("prepare-diagnostic-pack", async ({ session, note = "", attachments = false } = {}) => {
+		if (typeof note !== "string" || note.length > 4000) throw new Error("问题描述最多 4000 字。");
+		return packs.prepare(async () => {
+			const sessions = await packSessions(session);
+			const [{ text }, secrets] = await Promise.all([diagnosticInfo(), storedSecrets()]);
+			await Promise.all([runLog.flush(), trace.flush()]);
+			return {
+				directory: sessionsDirectory,
+				sessions,
+				text,
+				logs: await runLog.files(),
+				note,
+				attachments: attachments === true,
+				secrets,
+				home: app.getPath("home"),
+				product: brand.product,
+				version: appVersion,
+			};
+		});
+	});
+	handle("open-diagnostic-pack", async (id) => {
+		if (await shell.openPath(packs.folder(id))) throw new Error("无法打开这个文件夹。");
+	});
+	handle("save-diagnostic-pack", async (id) => {
+		packs.folder(id);
+		const now = new Date();
+		const part = (value) => String(value).padStart(2, "0");
+		const stamp = `${now.getFullYear()}${part(now.getMonth() + 1)}${part(now.getDate())}-${part(now.getHours())}${part(now.getMinutes())}`;
+		const { canceled, filePath } = await dialog.showSaveDialog(window, {
+			title: "保存诊断包",
+			defaultPath: `${brand.product} 诊断 ${stamp}.zip`,
+			filters: [{ name: "压缩包", extensions: ["zip"] }],
+		});
+		if (canceled || !filePath) return false;
+		await packs.save(id, filePath);
+		return filePath;
+	});
+	handle("discard-diagnostic-pack", () => packs.discard());
+
+	/** 模型服务此刻能不能用：读一次模型列表，不重试、不花 tokens。@returns {Promise<object>} 状态与说明 */
+	async function checkModel() {
+		if (!settings) return { state: "error", detail: "还没有设置模型服务。" };
+		const name = `${settings.name} · ${settings.modelId || "未选择模型"}`;
+		const problem = keyProblem("保存的 API Key 解不开，请在模型设置里重新填写。");
+		if (problem) return { state: "error", detail: problem };
+		if (settings.managed) return { state: "ok", detail: `${name}，由企业提供。` };
+		const started = Date.now();
+		try {
+			const ids = await listAvailableModels(settings, networkFetch, undefined, {
+				log,
+				policy: { ...retryPolicy, delays: [] },
+			});
+			const spent = `${((Date.now() - started) / 1000).toFixed(1)} 秒`;
+			return ids.includes(settings.modelId)
+				? { state: "ok", detail: `${name}，连接正常（${spent}）。` }
+				: { state: "warn", detail: `能连上 ${settings.name}（${spent}），但它的模型列表里没有 ${settings.modelId}。` };
+		} catch (error) {
+			// 有的服务不提供模型列表，对话照样能用。
+			const unsupported = /未提供模型列表/.test(error.message);
+			return { state: unsupported ? "warn" : "error", detail: `${settings.name}：${error.message}` };
+		}
+	}
+	/** 联网此刻能不能用：按当前方式说明；用搜索服务时看能不能连上它的接口，不带 Key、不搜索。@returns {Promise<object>} 状态与说明 */
+	async function checkWeb() {
+		const { mode, service, nativeReason, serviceReason } = webSearchState();
+		if (mode === "off") return { state: "off", detail: "联网搜索已关闭。" };
+		if (mode === "native")
+			return nativeReason
+				? { state: "warn", detail: "当前模型不支持自带搜索，可以在设置 › 联网改用搜索服务。" }
+				: { state: "ok", detail: "用对话模型自带的搜索。" };
+		const reasons = {
+			unconfigured: "还没有设置好，请到设置 › 联网填写。",
+			deleted: "用来代搜的服务商已经删除，请重新选择。",
+			disabled: "用来代搜的服务商关闭了自带搜索。",
+			model: "用来代搜的模型不支持自带搜索。",
+		};
+		if (serviceReason) return { state: "error", detail: `${service}：${reasons[serviceReason]}` };
+		const origin = await webSearch.origin();
+		if (!origin) return { state: "ok", detail: `用 ${service} 代搜。` };
+		try {
+			const response = await networkFetch(origin, {
+				method: "HEAD",
+				credentials: "omit",
+				redirect: "manual",
+				signal: AbortSignal.timeout(8000),
+			});
+			await response.body?.cancel().catch(() => {});
+			return { state: "ok", detail: `${service}，能连上。` };
+		} catch {
+			return { state: "error", detail: `连不上 ${service}（${new URL(origin).host}），请检查网络或代理。` };
+		}
+	}
+	/** 诊断页的检查结果：各项互不影响，一项出错只影响它自己。 */
+	handle("diagnostic-checks", async () => {
+		const guard = async (id, name, task) => {
+			try {
+				return { id, name, ...(await task()) };
+			} catch (error) {
+				return { id, name, state: "error", detail: String(error?.message ?? error) };
+			}
+		};
+		const mcpNames = { failed: "连接失败", "needs-login": "需要登录", stopped: "已停止" };
+		return Promise.all([
+			guard("model", "模型服务", checkModel),
+			guard("web", "联网", checkWeb),
+			guard("mcp", "MCP 服务", async () => {
+				const servers = (await mcp.list()).filter(({ enabled }) => enabled);
+				if (!servers.length) return { state: "off", detail: "没有启用的服务。" };
+				const broken = servers.filter(({ status }) => mcpNames[status]);
+				return broken.length
+					? {
+							state: "error",
+							detail: broken
+								.map(({ name, status, error }) => `${name}：${mcpNames[status]}${error ? `，${error}` : ""}`)
+								.join("；"),
+						}
+					: { state: "ok", detail: `已启用 ${servers.length} 个，没有报错。` };
+			}),
+			guard("official", "官方插件", () => {
+				const rows = Object.values(official.state());
+				const broken = rows.find(({ enabled, status }) => enabled && status === "failed");
+				if (broken) return { state: "error", detail: `Office 文档：${broken.error ?? "下载失败"}` };
+				if (rows.some(({ enabled, status }) => enabled && status !== "ready"))
+					return { state: "warn", detail: "Office 文档：正在下载。" };
+				return rows.some(({ enabled }) => enabled)
+					? { state: "ok", detail: "Office 文档：已装好。" }
+					: { state: "off", detail: "没有启用。" };
+			}),
+		]);
 	});
 	handle("save-proxy", (mode, url) => {
 		// 串行保存，连续切换时写入与生效的顺序一致。
@@ -6052,6 +6301,7 @@ export function launchWorkbench() {
 			await rm(join(sessionsDirectory, `${id}.json`), { force: true });
 			// 每轮用量随会话删除，按天的统计保留。
 			await usage.remove([id]);
+			await trace.remove([id]);
 			if (info) await rm(join(assets, id), { recursive: true, force: true, maxRetries: 2 });
 			if (ledger) await rm(join(changes, id), { recursive: true, force: true, maxRetries: 2 });
 		}
@@ -8164,6 +8414,11 @@ export function launchWorkbench() {
 					nextId,
 					copies.snapshot.requests.map(({ requestId }) => requestId),
 				);
+				await trace.copy(
+					id,
+					nextId,
+					copies.snapshot.requests.map(({ requestId }) => requestId),
+				);
 				const previous = structuredClone(workbench);
 				const title = owner.title;
 				if (mode === "rewind") owner.title = `${Array.from(title).slice(0, 48).join("")} · 回退前`;
@@ -8182,6 +8437,7 @@ export function launchWorkbench() {
 					rm(recordPath, { force: true }),
 					rm(assetsPath, { recursive: true, force: true }),
 					usage.remove([nextId]),
+					trace.remove([nextId]),
 				]);
 				if (scratch) await finishFirstIntent(sessionsDirectory, nextId).catch(() => {});
 				throw error;
@@ -9297,7 +9553,7 @@ export function launchWorkbench() {
 		// 原生更新器关闭最后一个窗口后仍需安排重新启动。
 		if (!macRestartHandoff) app.quit();
 	});
-	// 退出收尾（受信扩展的 deactivate、MCP 服务与插件程序、正在看的文档）：undefined 未开始，"closing" 收尾中，"done" 已结束（或不需要）。
+	// 退出收尾（受信扩展的 deactivate、MCP 服务与插件程序、正在看的文档、准备好的诊断包）：undefined 未开始，"closing" 收尾中，"done" 已结束（或不需要）。
 	let extensionClose;
 	app.on("will-quit", (event) => {
 		// 受信扩展有收尾（deactivate，可能要保存状态或断开业务连接）时先等它们（各限时 2 秒）；MCP 服务与插件程序等它们关完
@@ -9314,7 +9570,9 @@ export function launchWorkbench() {
 		const extensions = extensionHost?.needsClose();
 		// 正在看的文档：结束转图片的进程并删掉文件副本，不留在临时目录里。
 		const viewing = documentViewer.close();
-		if (extensionClose !== "done" && (extensions || mcp.open() || viewing)) {
+		// 准备好的诊断包里有对话内容：停下还在整理的子进程，删掉文件夹。
+		const packing = packs.close();
+		if (extensionClose !== "done" && (extensions || mcp.open() || viewing || packing)) {
 			extensionClose = "closing";
 			// 等待期间自动化与后台整理不再开始新的运行（它们的 available() 看 exiting）。
 			exiting = true;
@@ -9322,7 +9580,7 @@ export function launchWorkbench() {
 			void Promise.all([
 				extensions ? extensionHost.close().catch(() => {}) : undefined,
 				Promise.race([
-					Promise.all([mcp.closeAll().catch(() => {}), viewing]),
+					Promise.all([mcp.closeAll().catch(() => {}), viewing, packing]),
 					new Promise((resolve) => setTimeout(resolve, 3000)),
 				]),
 			]).finally(() => {

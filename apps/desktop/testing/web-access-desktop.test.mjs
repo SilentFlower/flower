@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -540,7 +540,9 @@ test("指定模型代搜：对话模型调用 web_search 时由 Claude 格式的
 		attachmentReply(messages) {
 			const last = messages.at(-1);
 			if (last.role === "tool") return { text: `工具结果：${textOf(last)}` };
-			return { toolCall: { name: "web_search", args: { query: textOf(last).trim() } } };
+			const query = textOf(last).trim();
+			if (query === "派人去搜") return { toolCall: { name: "subagent", args: { agent: "scout", task: "子代理的搜索" } } };
+			return { toolCall: { name: "web_search", args: { query } } };
 		},
 	});
 	// Claude 格式的代搜模型：带 web_search_20250305 且允许搜索时先回服务端搜索块，再回整理文字。
@@ -668,6 +670,20 @@ test("指定模型代搜：对话模型调用 web_search 时由 Claude 格式的
 		sources: [{ title: "Flower 发布说明", url: "https://r.example/flower" }],
 	});
 	assert.ok(row.usage.models.includes("deepseek-flash"));
+	// 子代理的搜索：代搜的调用记录写在子代理自己名下，不混进父会话。
+	await ask("派人去搜");
+	const sessions = join(root, "profile", "local-workbench", "sessions");
+	const searches = async (id) =>
+		(await readFile(join(sessions, "trace", `${id}.jsonl`), "utf8"))
+			.trim()
+			.split("\n")
+			.map((line) => JSON.parse(line))
+			.filter(({ purpose }) => purpose === "search")
+			.map(({ request }) => request);
+	const child = JSON.parse(await readFile(join(sessions, `${session}.json`), "utf8")).subagents[0].link.childId;
+	const [run] = JSON.parse(await readFile(join(sessions, `${child}.json`), "utf8")).requests;
+	assert.deepEqual(await searches(child), [run.requestId]);
+	assert.deepEqual(await searches(session), [row.requestId]);
 	searching = false;
 	const failed = await ask("再搜一次");
 	assert.match(failed.text, /所选模型没有进行联网搜索，请在服务商设置里「检测」确认它支持自带搜索。/);

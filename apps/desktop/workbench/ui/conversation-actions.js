@@ -140,7 +140,7 @@ window.flowerConversationActions = (() => {
 	 * @param options 当前会话、草稿恢复及工作台反馈接口
 	 * @returns 时间线使用的菜单及选择同步入口
 	 */
-	function mount({ ui, getSession, showMenu, menuNavigation, notify, restoreDraft }) {
+	function mount({ ui, getSession, showMenu, menuNavigation, notify, restoreDraft, diagnostics }) {
 		const menu = by("conversation-actions");
 		const share = by("conversation-actions-open");
 		const timeline = by("timeline");
@@ -194,13 +194,21 @@ window.flowerConversationActions = (() => {
 			syncSelection();
 		}
 
-		share.addEventListener("click", () => showMenu(menu, share));
+		/** 「诊断」插件停用时收起菜单里的导出诊断包。@param {HTMLElement} target 菜单 @returns {void} */
+		const syncDiagnostics = (target) => {
+			target.querySelector("[data-diagnostics]").hidden = !diagnostics?.available();
+		};
+		share.addEventListener("click", () => {
+			syncDiagnostics(menu);
+			showMenu(menu, share);
+		});
 		menu.addEventListener("keydown", menuNavigation);
 		menu.addEventListener("click", async (event) => {
 			const operation = event.target.closest("button")?.dataset.share;
 			if (!operation) return;
 			menu.hidePopover();
 			const session = getSession();
+			if (operation === "diagnostics") return diagnostics.open(session);
 			try {
 				if (operation === "image") {
 					selectMessages(true);
@@ -243,6 +251,10 @@ window.flowerConversationActions = (() => {
 		revisionMenu.addEventListener("keydown", menuNavigation);
 		revisionMenu.addEventListener("click", async (event) => {
 			const mode = event.target.closest("button")?.dataset.revision;
+			if (mode === "diagnostics") {
+				revisionMenu.hidePopover();
+				return diagnostics.open(getSession());
+			}
 			if (!modes[mode] || !revision || revisionBusy) return;
 			const current = { ...revision, mode };
 			revision = current;
@@ -325,6 +337,7 @@ window.flowerConversationActions = (() => {
 				if (!session) return;
 				opener = trigger;
 				revision = { session, requestId };
+				syncDiagnostics(revisionMenu);
 				showMenu(revisionMenu, trigger);
 			},
 		};

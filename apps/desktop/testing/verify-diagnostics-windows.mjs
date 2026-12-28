@@ -5,6 +5,7 @@ import { createRequire } from "node:module";
 import { createServer } from "node:net";
 import { join, resolve } from "node:path";
 import { setTimeout } from "node:timers/promises";
+import { openDiagnostics } from "../scripts/open-diagnostics.mjs";
 import { startMockModel } from "./mock-model.mjs";
 import { clickSend } from "./workspace-chip.mjs";
 
@@ -130,7 +131,7 @@ async function boot() {
 			};
 			clipboard.writeText = (text) => qa.copied.push(text);
 		},
-		{ root: workspace, exported: join(evidence, "诊断导出.txt") },
+		{ root: workspace, exported: join(evidence, "诊断导出.zip") },
 	);
 	await page.waitForFunction(() => window.flower && document.querySelector("#prompt"));
 }
@@ -232,23 +233,29 @@ try {
 		"诊断页显示 Electron、Chromium、Node 版本与日志目录；打开日志目录调用系统打开该目录；复制的诊断信息不含密钥",
 	);
 
-	step("阶段 4：导出诊断文件");
-	await by("diagnostics-export").click();
-	await by("diagnostics-status").filter({ hasText: "已导出到" }).waitFor();
-	const exported = await readFile(join(evidence, "诊断导出.txt"), "utf8");
-	assert.match(exported, /^Flower Desktop 诊断信息/);
-	assert.match(exported, /===== 运行日志 flower-desktop\.log =====/);
-	for (const secret of secrets) assert(!exported.includes(secret), `诊断文件含有 ${secret}`);
-	assert(!exported.includes("已记录。"), "诊断文件含有回复正文");
-	await by("diagnostics-export").click();
-	await by("diagnostics-status").filter({ hasText: "目标文件已存在" }).waitFor();
+	step("阶段 4：导出不带对话的诊断包（带对话的见 verify-diagnostic-pack-windows.mjs）");
+	await by("diagnostics-report").click();
+	await by("diagnostics-session-choice").click();
+	await by("diagnostics-session-choice-options").getByRole("option", { name: "不带对话，只有日志与配置" }).click();
+	await by("diagnostics-save").click();
+	await by("diagnostics-dialog").waitFor({ state: "hidden" });
+	const { manifest } = await openDiagnostics(join(evidence, "诊断导出.zip"), join(evidence, "诊断导出"));
+	assert.deepEqual(manifest.sessions, []);
+	const exported = await readFile(join(evidence, "诊断导出", "说明.md"), "utf8");
+	const exportedLogs = await readFile(join(evidence, "诊断导出", "日志", "flower-desktop.log"), "utf8");
+	assert.match(exported, /Flower Desktop 诊断信息/);
+	assert.match(exportedLogs, /"c":"model-attempt"/);
+	for (const text of [exported, exportedLogs]) {
+		for (const secret of secrets) assert(!text.includes(secret), `诊断包含有 ${secret}`);
+		assert(!text.includes("已记录。"), "诊断包含有回复正文");
+	}
 	// 下一阶段起不使用代理，重启后核对保留。
 	// 「不使用代理」即改即存，没有保存按钮。
 	await by("proxy-mode").getByText("不使用代理", { exact: true }).click();
 	await by("proxy-status").filter({ hasText: "已保存" }).waitFor();
 	assert(await by("proxy-url-field").isHidden());
 	await by("settings-close-dialog").click();
-	results.push("导出的诊断文件含诊断信息与日志段落，不含会话正文与密钥；同名再次导出提示目标文件已存在");
+	results.push("不带对话的诊断包含诊断信息与日志，不含会话正文与密钥");
 
 	step("阶段 5：自动压缩阈值 50%");
 	await evaluate(

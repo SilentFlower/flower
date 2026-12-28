@@ -264,6 +264,17 @@ export function createNotifyChannels({ path, safeStorage, fetch, clock = Date.no
 	}
 
 	return {
+		/** 各渠道的推送地址与加签密钥原文，只给诊断包脱敏用；解不开的跳过。@returns {Promise<string[]>} 密钥 */
+		async secrets() {
+			return (await load()).flatMap((channel) => {
+				try {
+					const { url, secret } = open(channel);
+					return [url, secret].filter(Boolean);
+				} catch {
+					return [];
+				}
+			});
+		},
 		/** @returns {Promise<{id: string, name: string, type: string, hint: string}[]>} 不含地址与密钥 */
 		async list() {
 			return (await load()).map(({ id, name, type, hint }) => ({ id, name, type, hint }));

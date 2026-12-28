@@ -165,6 +165,7 @@ test("设置：缺省为模型自带搜索、服务为 Tavily 免 Key，Key 加�
 		ready: true,
 	});
 	assert.equal(await search.available(), "tavily");
+	assert.equal(await search.origin(), "https://api.tavily.com", "检查的是接口，不是官网");
 	// 搜索不看联网方式：是否提供 web_search 在授权时决定，一轮中途切换方式不影响这一轮已有的搜索。
 	assert.equal((await search.search({ query: "flower" })).provider, "Tavily");
 	assert.equal(calls.length, 1);
@@ -178,6 +179,7 @@ test("设置：缺省为模型自带搜索、服务为 Tavily 免 Key，Key 加�
 	await search.save({ provider: "baidu", key: "" });
 	const found = await search.search({ query: "flower" });
 	assert.equal(found.provider, "百度千帆");
+	assert.equal(await search.origin(), "https://qianfan.baidubce.com");
 	assert.equal(calls.at(-1).headers.authorization, "Bearer secret-key");
 	assert.deepEqual(await search.test({ provider: "baidu" }).then(({ count }) => count), 1);
 	await search.save({ provider: "baidu", key: null });

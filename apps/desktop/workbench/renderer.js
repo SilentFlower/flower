@@ -179,6 +179,7 @@ function openSidebarMenu(type, key, trigger) {
 					["ai-rename", "sparkle", "用 AI 重命名"],
 					["mute", "mute", item.muted ? "取消免打扰" : "免打扰"],
 					["archive", "archive", item.archived ? "取消归档" : "归档"],
+					...(diagnostics.available() ? [["diagnostics", "report", "导出诊断包…"]] : []),
 				]),
 		["delete", "trash", space ? "移除工作区" : "删除会话"],
 	];
@@ -203,6 +204,7 @@ function openSidebarMenu(type, key, trigger) {
 								});
 						})();
 					if (operation === "ai-rename") return renameWithAI(key);
+					if (operation === "diagnostics") return diagnostics.open(key);
 					sidebarEdit = { type, key, operation, members: members.length, trigger };
 					const rename = operation === "rename";
 					by("sidebar-dialog-title").textContent = rename ? `重命名${noun}` : title;
@@ -471,7 +473,7 @@ const automationSettings = window.createAutomationSettings(ui, {
 	pickWorkspace: (trigger) => openWorkspaceMenu(false, trigger),
 });
 const toolSettings = window.createToolSettings(ui, { confirm: confirmAction, menus: { showMenu, menuNavigation } });
-window.createDiagnostics(ui);
+const diagnostics = window.createDiagnostics(ui, { notify: toast });
 window.createUsagePage(ui);
 window.createNotifySettings(ui, { confirm: confirmAction, showMenu, menuNavigation });
 window.createWebSettings(ui, { confirm: confirmAction });
@@ -676,6 +678,7 @@ const conversationActions = window.flowerConversationActions.mount({
 	menuNavigation,
 	notify: toast,
 	restoreDraft,
+	diagnostics,
 });
 
 const thread = agentUI.thread(
@@ -722,6 +725,7 @@ const thread = agentUI.thread(
 		// 主会话的回复开启插件扩展（ctx.messages）：插件的回复按钮与按语言渲染的代码块；群聊与侧边追问不开启。
 		extensions: { session: () => session },
 		compact: { run: () => compactCurrentContext(), view: compactView },
+		diagnose: { run: () => diagnostics.open(session), available: diagnostics.available },
 		plans: {
 			approve: async (requestId, toolCallId) => {
 				const selected = session;

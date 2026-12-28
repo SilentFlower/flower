@@ -225,6 +225,7 @@ export function openModelStream({
 		textLength > 1_500_000 ||
 		imageCharacters > 32 * 1024 * 1024
 	) {
+		log?.({ category: "model-stopped", purpose, outcome: "context-limit" });
 		throw Object.assign(new Error("会话上下文超出模型请求限制。"), { code: "context-limit" });
 	}
 	const allowed = requestTarget(settings);
@@ -305,6 +306,7 @@ export function openModelStream({
 		// 返回拒绝说明时按普通失败结束这次调用。
 		const refused = await admit?.({ model: model.id, characters: textLength, signal });
 		if (refused) {
+			log?.({ category: "model-stopped", purpose, host, outcome: "refused" });
 			publish({ type: "error", reason: "error", error: failedMessage(model, refused) });
 			return;
 		}
@@ -362,6 +364,7 @@ export function openModelStream({
 							firstMs: outputAt - started,
 							stallMs,
 							outcome: "ok",
+							stop: event.reason,
 							retries: attempt,
 						});
 						return;
@@ -373,6 +376,7 @@ export function openModelStream({
 			if (!failure) return;
 			const entry = { purpose, host, attempt: attempt + 1, status: probe.status, durationMs: Date.now() - started };
 			if (signal?.aborted) {
+				log?.({ category: "model-stopped", ...entry, outcome: "aborted", retries: attempt });
 				report(failure.error, outputAt);
 				publish(failure);
 				return;
@@ -420,6 +424,7 @@ export function openModelStream({
 			});
 			// 等待期间用户停止即结束本请求，不再发起新的尝试。
 			if (!(await sleep(delayMs, signal))) {
+				log?.({ category: "model-stopped", ...entry, outcome: "aborted", retries: attempt });
 				publish({
 					type: "error",
 					reason: "aborted",
@@ -429,7 +434,8 @@ export function openModelStream({
 			}
 		}
 	})()
-		.catch(() => {
+		.catch((error) => {
+			log?.({ category: "model-failed", purpose, host, kind: "unknown", message: String(error?.message ?? error) });
 			publish({ type: "error", reason: "error", error: failedMessage(model, failureText("unknown")) });
 		})
 		.finally(() => {

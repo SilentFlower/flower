@@ -66,7 +66,7 @@ createNativePanelHost({ ..., proxy: () => proxyConfig(proxy) }) // 返回对象�
 createRunLog({ directory, maxBytes = 5 MiB, keepDays = 7, now, home }) // → { directory, write(entry), files(), flush() }
 redact(text, home)
 // 行：{ t, p: "main"|"host"|"worker", c: <类别>, ...白名单字段 }
-// 白名单：host status durationMs firstMs stallMs attempt retries delayMs kind code purpose outcome mode channel server transport exitCode reason message version platform arch electron chrome node
+// 白名单：session request stop host status durationMs firstMs stallMs attempt retries delayMs kind code purpose outcome mode channel server transport exitCode reason message version platform arch electron chrome node
 // 类别：app-start model-attempt model-retry model-failed proxy-changed proxy-failed mcp-failed update-failed worker-exit worker-timeout worker-error renderer-gone
 // worker → Host：{ kind: "log", category: "worker-error", code?, message? }（其他类别丢弃）
 diagnosticText(info, home) / diagnosticBundle(text, logs)
@@ -77,10 +77,11 @@ diagnosticText(info, home) / diagnosticBundle(text, logs)
 ### 3. Contracts
 
 - 位置：`launchWorkbench` 设定 userData 后 `app.setAppLogsPath()`，Windows/Linux 为 `<userData>/logs`，macOS 为 `~/Library/Logs/<应用名>`。当前文件 `flower-desktop.log`；写入后会超过上限时改名为 `flower-desktop-YYYYMMDD-HHmmss-SSS.log`。创建时与每次轮转后删除修改时间早于 7 天的 `flower-desktop*.log`。写入串行，任何文件错误静默。
-- 内容：只记元数据。字符串经 `redact`（网址只留协议与主机，止于全角标点；`Bearer`、`sk-`、JWT、`api_key`/`token`/`password` 等键值与 32 位以上长串换成 `[redacted]`；主目录换成 `~`）并截断到 300 字符。模型错误只记 gateway 提取的错误码与连接错误码；MCP 连接失败不含 stdio 的 stderr。
-- 诊断页另有「WSL 加速」一组（`wsl-acceleration`），见「WSL 助手」。
+- 内容：只记元数据。字符串经 `redact`（网址只留协议与主机，止于全角标点；`Authorization` 与 `Cookie` 请求头整段、`sk-`、JWT、`api_key`/`token`/`password` 等键值（值带引号时取到引号为止）与 32 位以上长串换成 `[redacted]`；主目录换成 `~`）并截断到 300 字符。模型错误只记 gateway 提取的错误码与连接错误码；MCP 连接失败不含 stdio 的 stderr。
+- 诊断页的「检查结果」含 WSL 加速（`wsl-acceleration`，见「WSL 助手」）；导出改为诊断包，见 [诊断包](./diagnostic-pack.md)。
+- 属于某条对话的模型调用带 `session` 与 `request`，据此从日志对到轮次；编号带横线，不会被长串规则抹掉。
 - 诊断信息：版本与平台、代理、压缩设置、模型服务（名称、主机、模型、上下文窗口、Key 是否设置）、MCP 服务（名称、HTTP 主机或命令文件名、状态），整体再经 `redact`。不含会话、Key、请求头、环境变量值与命令参数。
-- 导出：保存对话框（默认「Flower 诊断 YYYY-MM-DD.txt」）→ `flush` → 诊断信息 + 各日志文件原文（按时间先后，以文件名为段落标题），`flag: "wx"`。
+- 文本导出（只给企业阻断页与登录页，那时读不到对话）：保存对话框（默认「Flower 诊断 YYYY-MM-DD.txt」）→ `flush` → 诊断信息 + 各日志文件原文（按时间先后，以文件名为段落标题），`flag: "wx"`。
 
 ### 4. Validation & Error Matrix
 
@@ -98,7 +99,6 @@ diagnosticText(info, home) / diagnosticBundle(text, logs)
 - Base：没有日志文件时导出，日志段落为「（暂无）」。
 - Incorrect use：网址规则匹配到 `[^\s"'<>]+`，「手动（http://127.0.0.1:7890）」中的全角括号被算进网址，解析失败后整段变成 `[url]`。
 - Correct handling：网址止于全角标点（`　-〿`、`＀-￯`），路径中的中文仍属于网址并被去掉。
-- Incorrect use：Bearer 与键值两条规则叠加，「Authorization: Bearer xxx」变成「Authorization: [redacted] [redacted]」。Correct handling：键值规则跳过 `Bearer` 与已替换的值。
 
 ### 6. Tests Required
 

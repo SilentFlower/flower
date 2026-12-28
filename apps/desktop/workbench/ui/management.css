@@ -703,6 +703,11 @@
 	background: color-mix(in srgb, var(--danger) 10%, var(--surface));
 }
 
+.management-badge[data-state="warning"] {
+	color: var(--warn);
+	background: var(--warn-tint);
+}
+
 .management-badge.package-type {
 	color: var(--ink);
 	background: transparent;

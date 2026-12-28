@@ -130,6 +130,8 @@ export function createExtensionHost({
 	const failures = new Map();
 	// 页面调用：`${id}\n${name}` → { fn, gate }；工具：key x:<id> → name → 登记项；系统提示：登记项列表。
 	const handlers = new Map();
+	// 扩展这次运行里存取过的密钥原文，只在内存，给诊断包脱敏用。
+	const secretValues = new Set();
 	const tools = new Map();
 	const prompts = [];
 	let closed = false;
@@ -217,12 +219,15 @@ export function createExtensionHost({
 				async get(name) {
 					const sealed = (await secrets.read())[key(name)];
 					if (typeof sealed !== "string") return undefined;
-					return safeStorage.decryptString(Buffer.from(sealed, "base64"));
+					const value = safeStorage.decryptString(Buffer.from(sealed, "base64"));
+					secretValues.add(value);
+					return value;
 				},
 				async set(name, value) {
 					const field = key(name);
 					if (typeof value !== "string") throw new Error("密钥要是文字");
 					if (!safeStorage.isEncryptionAvailable()) throw new Error("本机无法加密保存");
+					secretValues.add(value);
 					const sealed = safeStorage.encryptString(value).toString("base64");
 					await secrets.update((data) => ({ ...data, [field]: sealed }));
 				},
@@ -474,6 +479,24 @@ export function createExtensionHost({
 				result = { content: [{ type: "text", text: reason(error) }], isError: true };
 			}
 			return toolResult(result);
+		},
+
+		/** 扩展保存着的与这次运行里存取过的密钥原文，只给诊断包脱敏用；解不开的跳过。@returns {Promise<string[]>} 密钥 */
+		async secrets() {
+			const found = new Set(secretValues);
+			for (const { id } of entries) {
+				const stored = await jsonFile(join(directory, "extensions", id, "secrets.json"))
+					.read()
+					.catch(() => ({}));
+				for (const sealed of Object.values(stored)) {
+					try {
+						found.add(safeStorage.decryptString(Buffer.from(sealed, "base64")));
+					} catch {
+						// 换了电脑或账户，本来就解不开。
+					}
+				}
+			}
+			return [...found];
 		},
 
 		/** 扩展追加的系统提示，按加载顺序拼接。@returns {string} 提示 */
