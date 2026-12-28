@@ -43,9 +43,37 @@ export function modelSearchable(service, modelId = service?.modelId) {
 }
 
 /**
+ * 是否为经 Chat Completions 接入的 DeepSeek 模型：看模型名或条目声明的 catalog；智谱地址优先按智谱处理。
+ * @param {string} [api] 接口，缺省为 Chat Completions
+ * @param {string} baseUrl 服务地址
+ * @param {(string | undefined)[]} ids 模型名与目录模型 ID
+ * @returns {boolean} 是否为 DeepSeek
+ */
+function deepseekChat(api, baseUrl, ids) {
+	return (
+		(api ?? "openai-completions") === "openai-completions" &&
+		URL.parse(baseUrl)?.host !== "open.bigmodel.cn" &&
+		ids.some((id) => /deepseek/i.test(id ?? ""))
+	);
+}
+
+/**
+ * 自带搜索是否改由 Flower 的 web_search 工具发起、另发一次只搜索的请求，而不是夹在对话请求里。
+ * DeepSeek 的搜索工具与函数工具放在同一请求时，模型说完「我去查」后搜索可能没有执行，响应却以 stop 正常结束，
+ * 运行循环分辨不出来，这一轮就停在半路；单独发起时没搜成是一次失败的工具调用，模型会接着处理。
+ * @param {{api?: string, baseUrl?: string, modelId?: string, models?: {id: string, catalog?: string}[]}} [service] 服务
+ * @returns {boolean} 是否由工具发起
+ */
+export function searchByTool(service) {
+	if (!service) return false;
+	const catalog = service.models?.find(({ id }) => id === service.modelId)?.catalog;
+	return deepseekChat(service.api, service.baseUrl, [service.modelId, catalog]);
+}
+
+/**
  * 按接口往请求体加入搜索字段，返回新的请求体。
  * Chat Completions 下智谱按地址识别；DeepSeek 按模型名识别，经网关接入的也算，追加它自己的搜索工具并在系统提示里写明已开启。
- * 企业网关可以给模型另起名字（如 xhgj-v1-flash），名字里看不出来时按条目声明的 catalog（等同于目录里的哪个模型）识别。
+ * 企业网关可以给模型另起名字（如 gw-flash），名字里看不出来时按条目声明的 catalog（等同于目录里的哪个模型）识别。
  * @param {string} api 接口
  * @param {string} baseUrl 服务地址
  * @param {object} payload pi 组好的请求体
@@ -68,7 +96,7 @@ export function withSearch(api, baseUrl, payload, catalog) {
 			tools: [...(payload.tools ?? []), { type: "web_search", web_search: { enable: true, search_engine: "search_std" } }],
 		};
 	// DeepSeek Chat 忽略 web_search_options，与搜索工具同时出现还会 400；new-api 原样转发这个工具。
-	if ([payload.model, catalog].some((id) => /deepseek/i.test(id ?? "")))
+	if (deepseekChat(api, baseUrl, [payload.model, catalog]))
 		return {
 			...payload,
 			messages: withSearchHint(payload.messages),
@@ -157,7 +185,8 @@ export function createSearchRecorder() {
 			// DeepSeek 在最后一块给出全部步骤；读网页（open_page）不算搜索，引用会出现在 annotations 里。
 			for (const step of Array.isArray(delta?.server_tool_calls) ? delta.server_tool_calls : [])
 				for (const call of Array.isArray(step?.calls) ? step.calls : []) {
-					if (call?.action?.type !== "search") continue;
+					// 响应结束时还没有结果的调用标为 failed：没有真的搜到，不能记成搜索过。
+					if (call?.action?.type !== "search" || call.status === "failed") continue;
 					calls++;
 					for (const query of Array.isArray(call.action.queries) ? call.action.queries : []) addQuery(query);
 					for (const item of Array.isArray(call.sources) ? call.sources : []) addSource(item?.url, item?.title);

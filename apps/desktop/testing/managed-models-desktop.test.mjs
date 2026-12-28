@@ -222,6 +222,9 @@ test("企业策略只允许托管服务（经真实 Main）：服务图标经插
 		attachmentReply(messages) {
 			const system = text(messages.find(({ role }) => role === "system" || role === "developer") ?? {});
 			if (system.includes(childMarker)) return { text: "子代理完成。" };
+			// 单独发起的搜索：夹具不回服务端搜索记录，即没有搜成。
+			if (system.includes("你是联网搜索助手")) return { text: "我先搜索一下。" };
+			if (text(messages.at(-1)).includes("联网查")) return { toolCall: { name: "web_search", args: { query: "清单" } } };
 			return messages.at(-1).role === "tool"
 				? { text: "已核对。" }
 				: { toolCall: { name: "subagent", args: { agent: "reviewer", task: "核对清单" } } };
@@ -343,9 +346,21 @@ test("企业策略只允许托管服务（经真实 Main）：服务图标经插
 	assert.ok(chats.length >= 3, "主会话两次、子代理一次");
 	assert.ok(chats.every(({ model }) => model === "gw-flash"));
 	assert.ok(chats.some(({ thinking }) => thinking === "disabled"));
-	// 自带搜索也按 catalog 认：带 DeepSeek 的搜索工具（没有函数名），不带它会忽略的 web_search_options。
+	// 自带搜索也按 catalog 认：给 web_search 工具，对话请求不夹带 DeepSeek 的搜索工具（没有函数名）与 web_search_options。
 	assert.ok(chats.every(({ keys }) => !keys.includes("web_search_options")));
-	assert.ok(gateway.observations.tools.some((names) => names.length && names.at(-1) === undefined));
+	assert.ok(gateway.observations.tools.some((names) => names.includes("web_search")));
+	assert.ok(gateway.observations.tools.every((names) => !names.includes(undefined)));
+	// 调用后用托管服务自己的模型与 Key 另发只搜索的请求；没搜成时重试一次，这一轮照样做完。
+	const beforeSearch = gateway.observations.tools.length;
+	const lookup = await api.submit(session, "联网查一下");
+	const looked = await desktop.event(
+		(event) => event.requestId === lookup.requestId && event.type === "terminal",
+		30000,
+	);
+	assert.equal(looked.status, "succeeded", looked.failure?.message);
+	const only = gateway.observations.tools.slice(beforeSearch).filter((names) => names.includes(undefined));
+	assert.deepEqual(only, [[undefined], [undefined]]);
+	assert.ok(gateway.observations.requestFields.slice(beforeSearch).every(({ model }) => model === "gw-flash"));
 	// 发往本服务的每个请求（对话、子代理、标题）都经扩展改写。
 	assert.ok(chats.every(({ keys }) => keys.includes("office_search")));
 	assert.ok(gateway.observations.attempts.every(({ tokenMatches }) => tokenMatches));
@@ -388,7 +403,10 @@ test("企业策略只允许托管服务（经真实 Main）：服务图标经插
 	assert.deepEqual(pagePolicy.models, { allowCustom: false });
 	assert.deepEqual(pagePolicy.appearance, { skin: "office-skin" });
 	assert.deepEqual(
-		{ ...pagePolicy.brand, avatar: { ...pagePolicy.brand.avatar, bytes: Buffer.from(pagePolicy.brand.avatar.bytes).toString() } },
+		{
+			...pagePolicy.brand,
+			avatar: { ...pagePolicy.brand.avatar, bytes: Buffer.from(pagePolicy.brand.avatar.bytes).toString() },
+		},
 		{ product: product.name, name: "小助", avatar: { type: "image/svg+xml", bytes: avatar } },
 	);
 

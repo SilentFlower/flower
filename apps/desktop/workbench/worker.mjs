@@ -590,10 +590,11 @@ const webReader = createWebReader();
  * @param {string} session 发起调用的会话或子会话
  * @param {string} workspaceId 工作区 ID
  * @param {object} [link] 子会话与父会话的关联
- * @param {{read: boolean, search: boolean}} offer 是否提供 read_web_page 与 web_search
+ * @param {{read: boolean, search: boolean, model?: {serviceId: string, modelId: string}}} offer 是否提供 read_web_page 与 web_search；
+ *   model 为自带搜索由工具发起的对话模型，搜索时带回 Main，缺省走设置里的搜索服务
  * @returns {object[]} pi AgentTool
  */
-function webTools(session, workspaceId, link, { read, search }) {
+function webTools(session, workspaceId, link, { read, search, model }) {
 	const subagent = link && { parent: link.sessionId, childId: link.childId, role: link.role };
 	const call = (op, fields, signal) => {
 		const run = running.get(session);
@@ -656,7 +657,11 @@ function webTools(session, workspaceId, link, { read, search }) {
 							additionalProperties: false,
 						},
 						async execute(_toolCallId, { query, count, freshness }, signal) {
-							const { provider, results, summary } = await call("search", { query, count, freshness }, signal);
+							const { provider, results, summary } = await call(
+								"search",
+								{ query, count, freshness, ...(model && { model }) },
+								signal,
+							);
 							const lines = results.map((item, index) => {
 								const detail = [item.date, item.snippet].filter(Boolean).join(" · ");
 								return [`${index + 1}. ${item.title}`, `   ${item.url}`, ...(detail ? [`   ${detail}`] : [])].join("\n");
@@ -1363,8 +1368,13 @@ function init(frame) {
 					? []
 					: scan.mcp.filter((tool) => !readOnly || tool.readOnly);
 			const mcpLabels = new Map(mcp.map((tool) => [tool.toolName, `${tool.server} · ${tool.tool}`]));
-			// 联网方式不是「搜索服务」、或所选服务没填 Key 时不提供 web_search，查询失败按没有搜索处理。
-			const { web } = scan;
+			// 联网方式不是「搜索服务」、或所选服务没填 Key 时不提供 web_search，查询失败按没有搜索处理；
+			// 自带搜索由工具发起的模型（DeepSeek）例外。角色或伙伴固定了别的模型时，按那个模型再问一次。
+			const web = route.ref
+				? await hostCall("web", { op: "config", session: owner, workspaceId: workspace.id, modelRef: route.ref }).catch(
+						() => ({}),
+					)
+				: scan.web;
 			const side = readOnlySessions.has(owner);
 			const planned = () => planRun(scope);
 			// 授权在请求开始前取得。Main 只在会话空闲时把消息交给运行时，正要开始的就是最近提交的那条，
@@ -1536,6 +1546,7 @@ function init(frame) {
 							: webTools(scope.sessionId, workspace.id, scope.parent, {
 									read: !side,
 									search: Boolean(web?.provider) && !web?.native,
+									model: web?.model,
 								}),
 						// 一个会话一个网页：子代理并行操作会互相打乱页面，侧边追问没有审批卡，群聊成员与往来记录不在当前会话里，都不提供。
 						scope.parent || side || profile?.group || delegated

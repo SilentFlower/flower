@@ -115,7 +115,7 @@ import {
 } from "./model-library.mjs";
 import { currentPrice, parseModelApi } from "./model-settings.mjs";
 import { createNativePanelHost } from "./native-panels.mjs";
-import { modelSearchable, nativeSearch } from "./native-search.mjs";
+import { modelSearchable, nativeSearch, searchByTool } from "./native-search.mjs";
 import { normalizeProxy, proxyConfig, readProxySetting } from "./network-settings.mjs";
 import { detectEditors, editorLaunch, launchEditor, runnable, runsOnOpen } from "./open-with.mjs";
 import { delegationLimits, delegationReply } from "./partner-delegation.mjs";
@@ -1002,6 +1002,22 @@ export function launchWorkbench() {
 		nativeSearch(service) && modelSearchable(service) && !searchRejected.has(searchKey(service));
 	// 只有联网方式为「模型自带搜索」时对话请求才带搜索字段；不支持时不搜索，也不自动改用搜索服务。
 	const nativeOn = (service) => webView.mode === "native" && searchActive(service);
+	/**
+	 * 服务商以 400 拒绝自带搜索后，本次运行不再对这个模型使用，并提示一次。
+	 * @param {object} service 被拒的服务，modelId 为所用模型
+	 * @returns {void}
+	 */
+	const rejectSearch = (service) => {
+		if (searchRejected.has(searchKey(service))) return;
+		searchRejected.add(searchKey(service));
+		send({
+			kind: "notice",
+			tone: "neutral",
+			text: `「${service.name}」不支持自带联网搜索，本轮没有联网搜索。需要时可在输入框「联网」切到搜索服务。`,
+		});
+		// 输入框的「联网」随即显示当前模型不支持。
+		announce();
+	};
 	// 读网页：正式包在右栏浏览器的分区里经 Chromium 网络栈逐跳请求（跟随代理、带上那里的登录），
 	// 开发与测试环境用 Node fetch（不带登录）；正文要靠脚本生成的页面在同一分区的隐藏窗口中渲染。
 	const browserSession = () => nativePanels.browserSession();
@@ -2950,20 +2966,36 @@ export function launchWorkbench() {
 			throw new Error("跳转次数过多。");
 		}
 		// 每次授权时查询：联网方式不是搜索服务、或所选服务不可用时不提供 web_search。
-		if (frame.op === "config")
+		// 自带搜索由工具发起的模型例外：给 web_search，并交回 model，搜索时原样带来，一轮中途切换模型或联网方式不影响这一轮。
+		if (frame.op === "config") {
+			const service = frame.modelRef ? modelFor(frame.modelRef).settings : settings;
+			if (nativeOn(service) && searchByTool(service))
+				return {
+					provider: `${service.name} · ${service.modelId}`,
+					native: false,
+					model: { serviceId: service.id, modelId: service.modelId },
+				};
 			return {
 				provider: webView.mode === "service" && !searchBlocked() ? await webSearch.available() : null,
-				native: nativeOn(settings),
+				native: nativeOn(service),
 			};
+		}
 		if (frame.op === "browser") return browserCall(frame, signal);
 		if (frame.op === "computer") return computerCall(frame, signal);
 		if (frame.op === "search") {
 			const started = Date.now();
-			const delegate = await webSearch.searchModel();
+			// 带 model 的是对话模型自己的自带搜索，否则按设置里的搜索服务（可能是指定模型代搜）。
+			const delegate = frame.model ?? (await webSearch.searchModel());
 			// 代搜的模型调用计入发起搜索的轮次；子代理的轮次不在父会话账本中，只计入统计。
 			const owner = frame.subagent ? undefined : { session: frame.session, requestId: frame.requestId };
 			const found = delegate
-				? await modelSearch(delegate, { query: frame.query, freshness: frame.freshness }, signal, owner)
+				? await modelSearch(
+						delegate,
+						{ query: frame.query, freshness: frame.freshness },
+						signal,
+						owner,
+						frame.model && rejectSearch,
+					)
 				: await webSearch.search({ query: frame.query, count: frame.count, freshness: frame.freshness }, signal);
 			log({ category: "web-search", provider: found.provider, count: found.results.length, ms: Date.now() - started });
 			knownLinks.found(
@@ -3521,15 +3553,17 @@ export function launchWorkbench() {
 	}
 
 	/**
-	 * 「用模型自带搜索」：用设置里选定的服务商与模型带上自带搜索字段搜一次，返回来源与它整理的摘要。
-	 * 只有服务商事件里确有搜索记录才算搜到，不把模型自身知识当作搜索结果。
+	 * 用指定的服务商与模型带上自带搜索字段单独搜一次，返回来源与它整理的摘要：设置里的「指定模型代搜」，
+	 * 以及自带搜索由工具发起的对话模型（见 searchByTool）都走这里。
+	 * 只有服务商事件里确有搜索记录才算搜到，不把模型自身知识当作搜索结果；没搜成时再试一次。
 	 * @param {{serviceId: string, modelId: string}} choice 选定的服务商与模型
 	 * @param {{query: string, freshness?: string}} input 搜索输入
 	 * @param {AbortSignal} signal 取消信号
 	 * @param {{session: string, requestId: string}} [owner] 计入的轮次；设置页测试与子代理为空，只计入统计
+	 * @param {(service: object) => void} [onRejected] 搜的是对话模型自己时给出：服务商拒绝搜索字段时调用
 	 * @returns {Promise<{provider: string, results: object[], summary: string}>} 服务名、来源与摘要
 	 */
-	async function modelSearch(choice, { query, freshness }, signal, owner) {
+	async function modelSearch(choice, { query, freshness }, signal, owner, onRejected) {
 		const saved = choice?.serviceId ? findService(library, choice.serviceId) : undefined;
 		if (!saved?.models.some(({ id }) => id === choice.modelId))
 			throw new Error("用于搜索的服务商或模型已不存在，请在设置 › 联网 重新选择。");
@@ -3543,38 +3577,49 @@ export function launchWorkbench() {
 		let searched;
 		let rejected = false;
 		let message;
-		const stream = openModelStream({
-			...modelHooks("search"),
-			settings: service,
-			model: selected,
-			context: normalizeContext({
-				systemPrompt:
-					"你是联网搜索助手。先用 web_search 搜索用户给出的内容，再只依据搜索结果作答：列出最相关的几条结果（标题、网址、发布日期、一两句要点），最后用两三句话概括。不要编造搜索结果里没有的内容。",
-				messages: [{ role: "user", content: recency ? `${text}（只要${recency}内的结果）` : text, timestamp: Date.now() }],
-			}),
-			signal,
-			maxTokens: 1500,
-			fetcher: networkFetch,
-			purpose: "chat",
-			search: true,
-			searchFallback: false,
-			onSearchRejected: () => {
-				rejected = true;
-			},
-			onUsage: (info) => {
-				searched = info.search;
-				recordUsage({ ...info, ...source, ...(owner && { owner, sessionId: owner.session }) });
-			},
-			log,
-		});
-		for await (const event of stream) {
-			if (event.type === "error")
-				throw new Error(
-					rejected ? "所选模型的服务商不支持自带联网搜索。" : event.error?.errorMessage || "搜索模型请求失败。",
-				);
-			if (event.type === "done") message = event.message;
+		// 服务商偶尔收下搜索工具却没有执行，响应照样正常结束：再试一次，仍没搜成才报错。
+		for (let attempt = 0; attempt < 2 && !searched; attempt++) {
+			if (attempt) log({ category: "web-search-retry", provider: saved.name, model: choice.modelId });
+			const stream = openModelStream({
+				...modelHooks("search"),
+				settings: service,
+				model: selected,
+				context: normalizeContext({
+					systemPrompt:
+						"你是联网搜索助手。先用 web_search 搜索用户给出的内容，再只依据搜索结果作答：列出最相关的几条结果（标题、网址、发布日期、一两句要点），最后用两三句话概括。不要编造搜索结果里没有的内容。",
+					messages: [{ role: "user", content: recency ? `${text}（只要${recency}内的结果）` : text, timestamp: Date.now() }],
+				}),
+				signal,
+				maxTokens: 1500,
+				fetcher: networkFetch,
+				purpose: "chat",
+				search: true,
+				searchFallback: false,
+				onSearchRejected: () => {
+					rejected = true;
+				},
+				onUsage: (info) => {
+					searched = info.search;
+					recordUsage({ ...info, ...source, ...(owner && { owner, sessionId: owner.session }) });
+				},
+				log,
+			});
+			for await (const event of stream) {
+				if (event.type === "error") {
+					if (rejected) onRejected?.(service);
+					throw new Error(
+						rejected ? "所选模型的服务商不支持自带联网搜索。" : event.error?.errorMessage || "搜索模型请求失败。",
+					);
+				}
+				if (event.type === "done") message = event.message;
+			}
 		}
-		if (!searched) throw new Error("所选模型没有进行联网搜索，请在服务商设置里「检测」确认它支持自带搜索。");
+		if (!searched)
+			throw new Error(
+				onRejected
+					? "这次联网搜索没有搜成（已重试一次）。可以换个说法再搜；仍不行就如实告诉用户没有搜到，不要编造内容或来源。"
+					: "所选模型没有进行联网搜索，请在服务商设置里「检测」确认它支持自带搜索。",
+			);
 		const summary = (message?.content ?? [])
 			.flatMap((part) => (part.type === "text" ? [part.text] : []))
 			.join("\n")
@@ -4369,18 +4414,9 @@ export function launchWorkbench() {
 					maxTokens,
 					fetcher: networkFetch,
 					purpose,
-					search: !offline && nativeOn(service),
-					onSearchRejected: () => {
-						if (searchRejected.has(searchKey(service))) return;
-						searchRejected.add(searchKey(service));
-						send({
-							kind: "notice",
-							tone: "neutral",
-							text: `「${service.name}」不支持自带联网搜索，本轮没有联网搜索。需要时可在输入框「联网」切到搜索服务。`,
-						});
-						// 输入框的「联网」随即显示当前模型不支持。
-						announce();
-					},
+					// 由 web_search 工具发起的（见 searchByTool）不再夹在对话请求里。
+					search: !offline && nativeOn(service) && !searchByTool(service),
+					onSearchRejected: () => rejectSearch(service),
 					onRetry,
 					onUsage: onUsage && ((info) => onUsage({ ...info, ...source })),
 					log,

@@ -4,7 +4,13 @@ import test from "node:test";
 import { normalizeContext } from "@earendil-works/pi-ai";
 import { openModelStream } from "../workbench/gateway.mjs";
 import { describeModel } from "../workbench/model-settings.mjs";
-import { createSearchRecorder, modelSearchable, nativeSearch, withSearch } from "../workbench/native-search.mjs";
+import {
+	createSearchRecorder,
+	modelSearchable,
+	nativeSearch,
+	searchByTool,
+	withSearch,
+} from "../workbench/native-search.mjs";
 
 test("服务商没有关闭联网搜索就算开启：自动与开启相同，不按地址判断", () => {
 	for (const service of [
@@ -165,6 +171,27 @@ test("DeepSeek：从 server_tool_calls 与 usage.server_tool_use 记下搜索，
 			{ url: "https://w.example/hz", title: "杭州天气" },
 		],
 	});
+});
+
+test("DeepSeek：没有结果的搜索（failed）不记成搜索过", () => {
+	const recorder = createSearchRecorder();
+	const call = { type: "deepseek_web_search", action: { type: "search", queries: ["杭州 天气"] }, status: "failed" };
+	recorder.event({
+		choices: [{ index: 0, delta: { server_tool_calls: [{ index: 0, calls: [call] }] }, finish_reason: "stop" }],
+	});
+	assert.equal(recorder.result(), undefined);
+});
+
+test("由工具发起自带搜索：只有 Chat Completions 的 DeepSeek 模型，网关另起的名字按 catalog 认", () => {
+	const gateway = "https://ai.flower-cli.com/v1";
+	const renamed = { baseUrl: gateway, modelId: "gw-flash", models: [{ id: "gw-flash", catalog: "deepseek-flash" }] };
+	assert.equal(searchByTool({ baseUrl: gateway, modelId: "DeepSeek-V4-Flash" }), true);
+	assert.equal(searchByTool({ ...renamed, api: "openai-completions" }), true);
+	assert.equal(searchByTool({ baseUrl: gateway, modelId: "glm-5" }), false);
+	assert.equal(searchByTool({ baseUrl: "https://open.bigmodel.cn/api/paas/v4", modelId: "deepseek-x" }), false);
+	const claude = { api: "anthropic-messages", baseUrl: "https://api.deepseek.com/anthropic", modelId: "deepseek-flash" };
+	assert.equal(searchByTool(claude), false);
+	assert.equal(searchByTool(undefined), false);
 });
 
 test("记录搜索：Claude 格式、Responses、Gemini 与 Chat 注解；搜索词与来源去重并有上限", () => {
