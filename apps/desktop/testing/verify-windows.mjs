@@ -108,7 +108,8 @@ async function prepareDialogs() {
 	);
 }
 async function ready(page) {
-	await page.waitForFunction(() => !document.querySelector("#model-picker-open").disabled);
+	// 刚启动时页面可能还没载入完，元素不在。
+	await page.waitForFunction(() => document.querySelector("#model-picker-open")?.disabled === false);
 }
 
 async function captureNative(name) {
@@ -183,14 +184,16 @@ try {
 			reservedWidth: innerWidth - (area?.width ?? innerWidth),
 			noOverflow: document.documentElement.scrollWidth === innerWidth,
 			draggable: getComputedStyle(heading).getPropertyValue("-webkit-app-region").trim(),
-			homeTitlebarClear: title.hidden,
+			// 打开就停在直接对话的新会话。
+			homeTitle: !title.hidden && title.textContent,
 			titlebarBottom: heading.getBoundingClientRect().bottom,
 			conversationTop: conversation.top,
 			modelInTitlebar: Boolean(heading.querySelector("#model-picker-open")),
 		};
 	});
 	assert(chrome.visible && chrome.height >= 44 && chrome.height <= 46 && chrome.reservedWidth >= 120);
-	assert(chrome.noOverflow && chrome.draggable === "drag" && chrome.homeTitlebarClear);
+	assert(chrome.noOverflow && chrome.draggable === "drag");
+	assert.equal(chrome.homeTitle, "新会话");
 	assert.equal(chrome.modelInTitlebar, false);
 	assert.equal(chrome.conversationTop, chrome.titlebarBottom);
 	results.push("Windows 原生控制与会话标题同排，模型入口位于输入卡");
@@ -285,7 +288,8 @@ try {
 	assert.match(await page.locator("#prompt").inputValue(), /^保留这份草稿。\n请.+。$/);
 	assert.equal(await page.evaluate(() => document.activeElement.id), "prompt");
 	assert.equal(fixture.observations.model.length, 0);
-	assert.equal((await page.evaluate(() => window.flower.state())).selected, "");
+	const { draft: opening, sessions: none } = await page.evaluate(() => window.flower.state());
+	assert.deepEqual([opening.direct, none.length], [true, 0], "还没发送，停在直接对话的草稿");
 	await page.screenshot({ path: join(evidence, "首页建议填入.png") });
 	await page.locator("#prompt").fill("");
 	await current.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(660, 615));
@@ -424,7 +428,7 @@ try {
 	assert.equal(await page.locator("#empty-title").textContent(), titleText);
 	assert.equal(await page.locator("#prompt").getAttribute("placeholder"), promptText);
 	assert(await page.locator("#home-wordmark").isVisible());
-	assert(await page.locator("#title").isHidden());
+	assert.equal(await page.locator("#title").textContent(), "新会话");
 	assert.equal(
 		await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--accent").trim()),
 		"#24a98a",
@@ -494,8 +498,8 @@ try {
 	assert.equal(await current.evaluate(() => globalThis.flowerQA.directoryPicks), 2);
 	results.push("新建暂不出现在侧栏，保留原草稿。重复新建空白草稿只聚焦输入框");
 	assert(await page.locator("#empty").isVisible());
-	await suggestion.press("Enter");
-	assert.equal(await page.locator("#prompt").inputValue(), addition);
+	await cards.first().press("Enter");
+	assert.match(await page.locator("#prompt").inputValue(), /^请.+。$/);
 	assert.equal(fixture.observations.model.length, 0);
 	await page.locator("#prompt").fill("第二条会话草稿");
 	const expectVisit = async (id, draft) => {
