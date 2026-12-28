@@ -132,7 +132,10 @@ test("真实桌面通过安全前缀分叉、编辑重发和回退，区分单�
 	assert.match(forkContext, /第一个提问|历史附件原文/);
 	assert(!forkContext.includes("第二个提问"));
 	assert(forkContext.includes(forkHistory[0].attachments[0].id.slice(6)));
+	// 附件的编号与副本路径都换成新会话自己的，不指向原会话的文件夹。
 	assert(!forkContext.includes(fid.id.slice(6)));
+	assert(forkContext.includes(join("attachment-assets", fork, forkHistory[0].attachments[0].id.slice(6))));
+	assert(!forkContext.includes(join("attachment-assets", original)));
 	assert.equal(forkHistory[0].text, history[0].text);
 
 	await api.selectSession(original);

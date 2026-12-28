@@ -105,6 +105,10 @@ window.flowerPlugins.define({
 				if (!ctx.plugins.allowInstall()) actions.append(element("p", "settings-row-hint", "企业策略不允许安装插件。"));
 				else actions.append(develop, install);
 				heading.append(intro, actions);
+				// 官方插件：要另外下载文件的能力。安装包里没有这些文件，启用时才下载。
+				const official = group("官方插件", element("small", "", "启用后才下载，不占安装包大小"));
+				official.node.id = "plugins-official";
+				official.rows.className = "plugin-cards";
 				const installed = group("你安装的");
 				installed.node.id = "plugins-installed";
 				installed.rows.className = "plugin-cards";
@@ -121,7 +125,7 @@ window.flowerPlugins.define({
 				const feedback = element("p", "feedback");
 				feedback.setAttribute("role", "status");
 				// 已安装的插件与操作结果排在内置列表之前：内置列表很长，装完不用往下翻就能看到。
-				pane.append(heading, shipped.node, installed.node, feedback, builtin.node);
+				pane.append(heading, official.node, shipped.node, installed.node, feedback, builtin.node);
 
 				// 展开着「配置」的插件：重画列表时沿用同一个填写区，正在输入的内容不丢。
 				let configuring;
@@ -168,7 +172,9 @@ window.flowerPlugins.define({
 							swap.setAttribute("aria-checked", String(!wanted));
 							swap.disabled = false;
 							say(wanted ? `「${plugin.name}」加载失败，没有启用。` : `「${plugin.name}」仍在使用中，没有停用。`);
-						} else say(`已${wanted ? "启用" : "停用"}「${plugin.name}」。`);
+						}
+						// 官方插件启用后还要下载，能不能用以卡片上的状态为准，不另说「已启用」。
+						else say(plugin.official ? "" : `已${wanted ? "启用" : "停用"}「${plugin.name}」。`);
 					});
 					return swap;
 				}
@@ -190,6 +196,114 @@ window.flowerPlugins.define({
 					if (plugin.error) label.lastElementChild.dataset.tone = "danger";
 					node.append(icon(symbols[plugin.id] ?? "grip"), label, enableSwitch(plugin));
 					return node;
+				}
+
+				/** 下载大小的显示文字。@param {number} bytes 字节数 @returns {string} 如「110 MB」 */
+				const megabytes = (bytes) => `${Math.max(1, Math.round(bytes / 1024 / 1024))} MB`;
+
+				/**
+				 * 官方插件的卡片：说明、下载进度、重试与删除文件。只建一次，之后原地更新：下载中每秒都有新进度，重建会丢掉焦点。
+				 * @param {object} plugin 官方插件 @returns {{node: HTMLElement, show: (plugin: object, state?: object) => void}} 卡片与更新函数
+				 */
+				function officialCard(plugin) {
+					const node = element("div", "settings-panel plugin-card");
+					node.dataset.part = "settings-panel";
+					node.dataset.plugin = plugin.id;
+					const head = element("div", "plugin-card-head");
+					const mark = element("span", "settings-tile");
+					mark.append(icon(plugin.official.icon));
+					const label = element("div");
+					const hint = element("span", "settings-row-hint");
+					label.append(element("span", "settings-row-name", plugin.name), hint);
+					const swap = enableSwitch(plugin);
+					head.append(mark, label, swap);
+					const bar = element("progress", "plugin-card-progress");
+					bar.max = 100;
+					bar.setAttribute("aria-label", `「${plugin.name}」下载进度`);
+					/** 操作按钮：执行期间不能再点，出错时说明原因。 */
+					const act = (text, run, done) => {
+						const control = button(
+							text,
+							async () => {
+								control.disabled = true;
+								try {
+									await run();
+									if (done) say(done);
+								} catch (error) {
+									say(message(error), "danger");
+								} finally {
+									control.disabled = false;
+								}
+							},
+							"quiet",
+						);
+						return control;
+					};
+					const retry = act("重新下载", () => ctx.host.retryOfficialPlugin(plugin.id));
+					const remove = act(
+						"删除已下载的文件",
+						() => ctx.host.removeOfficialPlugin(plugin.id),
+						`已删除「${plugin.name}」下载的文件。`,
+					);
+					const actions = element("div", "plugin-card-actions");
+					actions.append(retry, remove);
+					const foot = element("div", "plugin-card-foot");
+					foot.append(actions);
+					node.append(head, element("p", "plugin-card-note", plugin.official.description), bar, foot);
+					return {
+						node,
+						show({ enabled, locked }, { status = "absent", size = 0, received = 0, disk = 0, error } = {}) {
+							const busy = status === "downloading" || status === "installing";
+							const kept = !enabled && (disk > 0 || received > 0);
+							hint.textContent = locked
+								? "企业策略停用，不能启用。"
+								: status === "failed"
+									? `没有下载好：${error}`
+									: status === "downloading"
+										? `正在下载 ${megabytes(received)} / ${megabytes(size)}`
+										: status === "installing"
+											? "正在安装…"
+											: enabled
+												? "已启用。"
+												: status === "ready"
+													? `已停用，下载的文件占用 ${megabytes(disk)}。`
+													: `未启用，启用后下载约 ${megabytes(size - received)}。`;
+							if (status === "failed") hint.dataset.tone = "danger";
+							else delete hint.dataset.tone;
+							node.toggleAttribute("data-off", !enabled);
+							if (status === "ready" && enabled) mark.dataset.tone = "accent";
+							else delete mark.dataset.tone;
+							swap.setAttribute("aria-checked", String(enabled));
+							swap.disabled = Boolean(locked);
+							bar.hidden = !busy;
+							bar.value = size ? (received / size) * 100 : 0;
+							retry.hidden = status !== "failed";
+							remove.hidden = !kept;
+							foot.hidden = retry.hidden && remove.hidden;
+						},
+					};
+				}
+
+				const officialCards = new Map();
+				/** 更新官方插件一组；这台电脑没有可用的就整组不显示。@param {object[]} all 全部插件 @returns {void} */
+				function renderOfficial(all) {
+					const rows = all.filter((plugin) => plugin.official);
+					// 页面在收到第一份工作台状态之前就会画一次。
+					const states = ctx.state()?.officialPlugins ?? {};
+					for (const plugin of rows) {
+						if (!officialCards.has(plugin.id)) {
+							const card = officialCard(plugin);
+							officialCards.set(plugin.id, card);
+							official.rows.append(card.node);
+						}
+						officialCards.get(plugin.id).show(plugin, states[plugin.id]);
+					}
+					for (const [id, { node }] of officialCards)
+						if (!rows.some((plugin) => plugin.id === id)) {
+							node.remove();
+							officialCards.delete(id);
+						}
+					official.node.hidden = !rows.length;
 				}
 
 				/** 外部插件的卡片：名称、版本与状态，说明，提供什么，以及配置、卸载等操作。@param {object} plugin 外部插件 @returns {HTMLElement} 卡片 */
@@ -398,7 +512,8 @@ window.flowerPlugins.define({
 
 				function render() {
 					const all = ctx.plugins.list();
-					const own = all.filter((plugin) => !plugin.external);
+					renderOfficial(all);
+					const own = all.filter((plugin) => !plugin.external && !plugin.official);
 					// 基础功能平时只在下面的一行里带过；加载失败时仍单独成格，写明原因。
 					const fixed = own.filter((plugin) => plugin.basic && !plugin.error);
 					builtin.rows.replaceChildren(...own.filter((plugin) => !fixed.includes(plugin)).map(cell));
@@ -480,6 +595,7 @@ window.flowerPlugins.define({
 				ctx.on("plugins", render);
 				void loadPrograms();
 				ctx.on("state", (state) => {
+					renderOfficial(ctx.plugins.list());
 					if (state?.mcpRevision === programsRevision) return;
 					programsRevision = state?.mcpRevision;
 					void loadPrograms();

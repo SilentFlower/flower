@@ -59,21 +59,21 @@ export async function trackedFiles(workspace, signal)
 
 ### 1. Scope / Trigger
 
-- 触发：改动 `workspace-files` IPC、`workspace.mjs` 的 `workspaceFiles` / `rankWorkspaceFiles`，或 `agentUI.mentionPicker`。
+- 触发：改动 `workspace-files` IPC、`workspace.mjs` 的 `workspaceFiles` / `rankPaths`，或 `agentUI.mentionPicker`。
 
 ### 2. Signatures
 
 ```js
 workspaceFiles(session, query)                       // preload → Main，readSelectedWorkspace 限当前会话
 export async function workspaceFiles(workspace, signal, listFiles) // Git 清单优先，失败或 null 时遍历
-export function rankWorkspaceFiles(files, query, limit = 50)
+export function rankPaths(files, query, limit = 50, display)
 ```
 
 ### 3. Contracts
 
 - 清单与回复路径核对共用 `workspaceFiles`；Main 按工作区缓存 30 秒，避免逐字查询都调用 Git 或遍历。
 - Git 清单（`trackedFiles`）用 `repository(..., { filters: false })`，不先读过滤器配置：`ls-files` 不读文件内容、不会调用过滤器，WSL 工作区每条 Git 命令都要启动一次 `wsl.exe`（约 0.2 秒）。遍历在 WSL 工作区经助手逐层列目录，见「WSL 助手」。
-- 只返回 `canAttachWorkspaceFile` 为真的文件；排序依次为文件名前缀、文件名包含、路径包含，同级按路径长度再按 `zh-CN`。
+- 不按文件类型筛选（任何文件都能当附件，见 [对话附件](./attachments.md)）；排序依次为文件名前缀、文件名包含、路径包含，同级按路径长度再按 `zh-CN`。
 - 渲染层：`@` 位于行首或空白后才触发，查询不含空白与 `@`；输入法组合中不触发；列表打开时在捕获阶段截获 ↑/↓/Enter/Tab/Esc 并 `stopImmediatePropagation`，不触发历史召回与发送；确认后删除 `@查询` 再调用 `referenceFile`。可点名的子代理排在文件前（分组「子代理」「文件」），选中走点名，见「子代理可配置」。
 
 ### 4. Validation & Error Matrix
@@ -92,9 +92,9 @@ export function rankWorkspaceFiles(files, query, limit = 50)
 
 ### 6. Tests Required
 
-- `testing/workspace-panel.test.mjs`：`rankWorkspaceFiles` 排序、过滤与上限、查询校验。
+- `testing/workspace-panel.test.mjs`：`rankPaths` 排序与上限、查询校验。
 - `testing/composer.test.mjs`：`mentionQuery` 的行首、空白与邮箱地址判定。
-- `testing/queue-side-chat.test.mjs`：经真实 Main 只返回可加入对话的文件。
+- `testing/queue-side-chat.test.mjs`：经真实 Main 列出当前会话工作区的文件，不按类型筛选。
 
 ---
 

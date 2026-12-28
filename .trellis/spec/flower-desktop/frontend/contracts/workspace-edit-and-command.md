@@ -48,6 +48,7 @@ encodeText(text, bom) // → Buffer
 - 读取：
   - 二进制（含 NUL）拒绝。识别 UTF-8 BOM 与 UTF-16LE BOM；不是合法 UTF-8 时按 GB18030 只读。
   - 带 6 位行号，单次最多 2000 行或 64 KiB，超长行截到 2000 字。
+  - Word、PowerPoint、Excel（新版格式）与 PDF 返回提取出的文字，原文件上限 100 MiB，过长的段落折行而不截断，见 [对话附件](./attachments.md)。
   - 对话附件按 `resolveInput` 读，不经审批。
   - 本地扩展用 `readWorkspaceText`：只读相对路径、固定扩展名、64 KiB，不得改用通用读取。
 - 编辑：

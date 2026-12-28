@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import test from "node:test";
+import JSZip from "jszip";
 import { fileTools, globRegex, toolPath } from "../workbench/file-tools.mjs";
 import {
 	beginFileChange,
@@ -70,6 +71,34 @@ test("读取：带行号分页，二进制与凭据位置拒绝，GB18030 文本
 	await symlink(join(root, "outside.txt"), join(location, "link.txt"));
 	await assert.rejects(run("read_text_file", { path: "link.txt" }), /未经批准/);
 	assert.equal(requests.at(-1).path, join(root, "outside.txt"));
+});
+
+test("读取文档：分页读到最后，过长的段落折行不丢内容，改动后重新提取，不能按文本编辑", async (t) => {
+	const { run, location } = await fixture(t);
+	const save = async (...paragraphs) => {
+		const zip = new JSZip();
+		zip.file(
+			"word/document.xml",
+			`<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>${paragraphs.map((value) => `<w:p><w:r><w:t>${value}</w:t></w:r></w:p>`).join("")}</w:body></w:document>`,
+		);
+		await writeFile(join(location, "说明.docx"), await zip.generateAsync({ type: "nodebuffer" }));
+	};
+	await save("开头", `${"长".repeat(4500)}段尾`, "最后一段");
+	const first = await run("read_text_file", { path: "说明.docx", limit: 2 });
+	assert.match(first, /1\t开头\n {5}2\t长{2000}\n（共 5 行，已显示第 1–2 行；继续读取请设置 offset 为 3。）$/);
+	assert.match(await run("read_text_file", { path: "说明.docx", offset: 4 }), /4\t长{500}段尾\n {5}5\t最后一段$/);
+	await assert.rejects(
+		run("edit_file", { path: "说明.docx", edits: [{ oldText: "开头", newText: "改" }] }),
+		/二进制文件/,
+	);
+	await save("改过的内容");
+	assert.match(await run("read_text_file", { path: "说明.docx" }), /1\t改过的内容$/);
+	await save();
+	assert.equal(await run("read_text_file", { path: "说明.docx" }), "（没有可提取的文字）");
+	await writeFile(join(location, "旧版.ppt"), Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0, 0]));
+	await assert.rejects(run("read_text_file", { path: "旧版.ppt" }), /二进制文件/);
+	await writeFile(join(location, "坏.pptx"), "不是压缩包");
+	await assert.rejects(run("read_text_file", { path: "坏.pptx" }), /已损坏、加了密码/);
 });
 
 test("搜索与查找：正则与上下文，跳过 .git、node_modules、.gitignore 与二进制文件", async (t) => {

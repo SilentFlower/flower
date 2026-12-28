@@ -161,6 +161,7 @@ test("企业打包：输出要是与输入互不包含的新目录；载荷要�
 		[{ usage: { currency: "CNY", rate: 7.3 } }, "usage", "1.4"],
 		[{ web: { providers: ["baidu"] } }, "web", "1.4"],
 		[{ builtins: { enabled: ["computer"] } }, "builtins.enabled", "1.8"],
+		[{ components: { baseUrl: "https://files.example.com/office/" } }, "components", "1.11"],
 		[{ installer: { cover: "cover.png", coverColor: "#8E1B24", publisher: "示例公司" } }, "installer", "1.10"],
 	]) {
 		await writeFile(policyPath, JSON.stringify({ ...policy, ...extra }));
@@ -169,6 +170,18 @@ test("企业打包：输出要是与输入互不包含的新目录；载荷要�
 		});
 		await writeFile(markerPath, JSON.stringify({ ...marker, pluginApiVersion: wanted }));
 		await packageEnterprise({ payload, source, output: join(root, field), runtime });
+		await writeFile(markerPath, JSON.stringify(marker));
+	}
+	// 后来新增的内置功能也一样：旧载荷不认识它的 id。
+	for (const [index, builtins] of [{ enabled: ["flower-office"] }, { disabled: ["flower-office"] }].entries()) {
+		await writeFile(policyPath, JSON.stringify({ ...policy, builtins }));
+		await writeFile(markerPath, JSON.stringify({ ...marker, pluginApiVersion: "1.10" }));
+		await assert.rejects(
+			packageEnterprise({ payload, source, output, runtime }),
+			/builtins 里的 flower-office 要用插件接口 1\.11/,
+		);
+		await writeFile(markerPath, JSON.stringify({ ...marker, pluginApiVersion: "1.11" }));
+		await packageEnterprise({ payload, source, output: join(root, `office-${index}`), runtime });
 		await writeFile(markerPath, JSON.stringify(marker));
 	}
 	// 安装界面图片按固定文件名随载荷带给安装器；没写的包里没有这个文件，不是 PNG 的不打进包里。

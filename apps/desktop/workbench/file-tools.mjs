@@ -2,6 +2,8 @@ import { createHash, randomUUID } from "node:crypto";
 import { chmod, mkdir, open, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, join, relative, resolve, sep, win32 } from "node:path";
 import { Worker } from "node:worker_threads";
+import { clipAttachmentText } from "./attachment-reader.mjs";
+import { documentFileLimit, documentText, isDocument } from "./office-text.mjs";
 import { isCredentialPath } from "./permissions.mjs";
 import { replaceFile } from "./storage.mjs";
 import { decodeText, encodeText } from "./text-codec.mjs";
@@ -149,8 +151,36 @@ const ignored = (rules, path, directory) => {
 };
 
 const digest = (bytes) => createHash("sha256").update(bytes).digest("hex");
-const binaryHint =
-	"这是二进制文件（如 PDF、Office 文档、图片或压缩包），不能按文本读取。工作簿请用 inspect_excel；PDF、Word 请让用户作为对话附件提供。";
+const binaryHint = "这是二进制文件（如图片、压缩包或旧版 Office 文档），不能按文本读写。";
+
+// 最近一次提取的文档：翻页时不重复解析。只留一份，免得几份长文档一直占着内存。
+let recentDocument;
+
+/**
+ * 提取文档的文字并分行，过长的段落折成多行，免得行尾读不到。
+ * @param {string} actual 实际路径
+ * @param {import("node:fs").Stats} info 读取时的文件信息
+ * @param {Buffer} bytes 文件内容
+ * @param {AbortSignal} [signal] 取消信号
+ * @returns {Promise<{lines: string[], truncated: boolean}>} 各行文字与是否没有提取完
+ */
+async function documentLines(actual, info, bytes, signal) {
+	const key = JSON.stringify([actual, info.ino, info.size, info.mtimeMs]);
+	if (recentDocument?.key === key) return recentDocument;
+	const { text: content, truncated } = await documentText(bytes, actual, signal);
+	const lines = content.split(/\r?\n/).flatMap((line) => {
+		const parts = [];
+		let rest = line;
+		do {
+			const part = clipAttachmentText(rest, lineWidth);
+			parts.push(part);
+			rest = rest.slice(part.length);
+		} while (rest);
+		return parts;
+	});
+	recentDocument = { key, lines, truncated };
+	return recentDocument;
+}
 
 async function existing(path) {
 	try {
@@ -634,7 +664,7 @@ export function fileTools({ workspace, home, approve, resolveInput, track, onRea
 			name: "read_text_file",
 			label: "读取文件",
 			description:
-				"读取文本文件，返回带行号的内容（行号仅供定位，不属于文件内容）。路径相对工作区，也可用绝对路径；对话附件用 attachment: 编号。大文件用 offset（起始行，从 1 开始）和 limit（行数）分段读取。",
+				"读取文本文件，或 Word（.docx）、PowerPoint（.pptx）、Excel（.xlsx）与 PDF 里的文字，返回带行号的内容（行号仅供定位，不属于文件内容）。路径相对工作区，也可用绝对路径；对话附件用 attachment: 编号。大文件用 offset（起始行，从 1 开始）和 limit（行数）分段读取。",
 			parameters: {
 				type: "object",
 				properties: {
@@ -659,12 +689,15 @@ export function fileTools({ workspace, home, approve, resolveInput, track, onRea
 					const actual = await workspaceEntryPath(origin.workspace, origin.path);
 					found = { actual, info: await stat(actual) };
 				}
-				const raw = await readChecked(found.actual, found.info, textFileLimit, signal);
-				const decoded = decodeText(raw);
-				if (!decoded) throw new Error(binaryHint);
+				const document = isDocument(found.actual);
+				const raw = await readChecked(found.actual, found.info, document ? documentFileLimit : textFileLimit, signal);
+				const decoded = document ? undefined : decodeText(raw);
+				if (!document && !decoded) throw new Error(binaryHint);
 				if (origin.workspace === workspace) onRead?.(found.actual, raw);
-				const lines = decoded.text.replace(/\r?\n$/, "").split(/\r?\n/);
-				if (!decoded.text) return text("（空文件）");
+				const { lines, truncated } = document
+					? await documentLines(found.actual, found.info, raw, signal)
+					: { lines: decoded.text.replace(/\r?\n$/, "").split(/\r?\n/) };
+				if (lines.length === 1 && !lines[0]) return text(document ? "（没有可提取的文字）" : "（空文件）");
 				if (offset > lines.length) throw new Error(`offset 超出文件行数（共 ${lines.length} 行）。`);
 				const rows = [];
 				let size = 0;
@@ -677,9 +710,10 @@ export function fileTools({ workspace, home, approve, resolveInput, track, onRea
 					rows.push(row);
 				}
 				const notes = [];
-				if (decoded.legacy) notes.push("（文件不是 UTF-8 编码，已按 GB18030 读取。）");
+				if (decoded?.legacy) notes.push("（文件不是 UTF-8 编码，已按 GB18030 读取。）");
 				if (index < lines.length)
 					notes.push(`（共 ${lines.length} 行，已显示第 ${offset}–${index} 行；继续读取请设置 offset 为 ${index + 1}。）`);
+				else if (truncated) notes.push("（文档太长，只提取到这里，后面的内容没有读到。）");
 				return text([rows.join("\n"), ...notes].join("\n"));
 			},
 		},

@@ -223,8 +223,8 @@ test("Desktop 子进程经真实 pi、回环网关和附件，摘要后重启续
 	const readAgain = await Promise.all(
 		original.attachments.map((ref) => readStoredEvidence(join(directory, "sessions"), session, ref)),
 	);
-	assert.match(readAgain[0][0].text, /第 2 页\nQuote amount 537/);
-	assert.match(readAgain[1][0].text, /行 7｜B7="500"/);
+	assert.match(readAgain[0].evidence[0].text, /第 2 页\nQuote amount 537/);
+	assert.match(readAgain[1].evidence[0].text, /行 7｜B7="500"/);
 	assert.equal(approvals.length, 1);
 	await restart.stop();
 

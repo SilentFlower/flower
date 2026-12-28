@@ -1,9 +1,9 @@
-import { createHash } from "node:crypto";
-import { createReadStream, readFileSync } from "node:fs";
-import { lstat, mkdir, open, readdir, readFile, rename, rm } from "node:fs/promises";
+import { readFileSync } from "node:fs";
+import { lstat, mkdir, readdir, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import { newerVersion, versionPattern } from "./desktop-version.mjs";
+import { downloadFile, trustedFile } from "./download.mjs";
 import { findPortableInstallation, stagePortableVersion, startPortableUpdate } from "./portable-update-install.mjs";
 import { readJson, writeJson } from "./storage.mjs";
 
@@ -153,7 +153,16 @@ function archiveUrl(config, candidate) {
 	return new URL(candidate.download, config.url);
 }
 
-async function releaseFetch(config, requested, signal, fetcher, range) {
+/**
+ * 请求发行文件，跳转只认同一来源：正式频道限 GitHub 发行附件，企业频道限同源。更新与官方插件的组件共用。
+ * @param {{id: string, url: URL, offline?: string, missing?: string}} config 频道与它的根地址；offline、missing 为连不上与文件不存在时的说明
+ * @param {URL} requested 要取的地址
+ * @param {AbortSignal} signal 取消信号
+ * @param {Function} fetcher 网络请求
+ * @param {number} [range] 从第几个字节接着取
+ * @returns {Promise<Response | undefined>} 响应；更新清单还没发布时为空
+ */
+export async function releaseFetch(config, requested, signal, fetcher, range) {
 	let url = requested;
 	for (let redirect = 0; redirect < 4; redirect++) {
 		let response;
@@ -162,7 +171,7 @@ async function releaseFetch(config, requested, signal, fetcher, range) {
 			if (range) headers.range = `bytes=${range}-`;
 			response = await fetcher(url, { headers, redirect: "manual", signal, credentials: "omit" });
 		} catch {
-			throw new Error(networkError);
+			throw new Error(config.offline ?? networkError);
 		}
 		if (response.status >= 300 && response.status < 400 && response.headers.has("location")) {
 			const next = URL.parse(response.headers.get("location"), url);
@@ -183,7 +192,7 @@ async function releaseFetch(config, requested, signal, fetcher, range) {
 						!next.username &&
 						!next.password &&
 						!next.hash;
-			if (!trusted) throw new Error("更新地址跳转到了未经信任的来源。");
+			if (!trusted) throw new Error("下载地址跳转到了未经信任的来源。");
 			url = next;
 			continue;
 		}
@@ -193,12 +202,14 @@ async function releaseFetch(config, requested, signal, fetcher, range) {
 			// 清单还没发布：正式频道与企业频道都按「暂无更新」处理。
 			if (config.id !== "qa" && url.href === config.url.href) return undefined;
 			throw new Error(
-				requested.href === config.url.href ? "更新清单暂时不可用，请稍后重试。" : "更新制品暂时不可用，请稍后重试。",
+				requested.href === config.url.href
+					? "更新清单暂时不可用，请稍后重试。"
+					: (config.missing ?? "更新制品暂时不可用，请稍后重试。"),
 			);
 		}
-		throw new Error(networkError);
+		throw new Error(config.offline ?? networkError);
 	}
-	throw new Error("更新地址跳转次数过多。");
+	throw new Error("下载地址跳转次数过多。");
 }
 
 async function readManifest(config, signal, fetcher) {
@@ -224,106 +235,20 @@ async function readManifest(config, signal, fetcher) {
 	}
 }
 
-async function statIfPresent(path) {
-	return lstat(path).catch((error) => {
-		if (error.code !== "ENOENT") throw error;
-	});
-}
-
-async function trustedFile(path) {
-	const info = await statIfPresent(path);
-	if (info && !info.isFile()) throw new Error("本机更新缓存位置已变化。");
-	return info;
-}
-
-async function verifyDownload(path, candidate, signal) {
-	const file = await trustedFile(path);
-	if (!file || file.size !== candidate.size) return false;
-	const digest = createHash("sha256");
-	for await (const chunk of createReadStream(path, { signal })) digest.update(chunk);
-	return digest.digest("hex") === candidate.digest;
-}
-
 const archiveName = ({ version, digest }) => `${version}-${digest}.zip`;
 const receiptName = "ready.json";
 
-async function downloadArchive(config, candidate, folder, signal, fetcher, progress) {
-	const final = join(folder, archiveName(candidate));
-	const partial = `${final}.part`;
-	if (await verifyDownload(final, candidate, signal)) return final;
-	await rm(final, { force: true });
-	const saved = await trustedFile(partial);
-	let offset = saved?.size ?? 0;
-	if (offset >= candidate.size) {
-		if (await verifyDownload(partial, candidate, signal)) {
-			await rename(partial, final);
-			return final;
-		}
-		await rm(partial, { force: true });
-		offset = 0;
-	}
-	const url = archiveUrl(config, candidate);
-	let response = await releaseFetch(config, url, signal, fetcher, offset);
-	if (
-		offset &&
-		(response.status === 416 ||
-			(response.status === 206 &&
-				response.headers.get("content-range") !== `bytes ${offset}-${candidate.size - 1}/${candidate.size}`))
-	) {
-		await response.body?.cancel().catch(() => {});
-		await rm(partial, { force: true });
-		offset = 0;
-		response = await releaseFetch(config, url, signal, fetcher);
-	}
-	const reader = response.body.getReader();
-	let handle;
-	try {
-		const range = response.headers.get("content-range");
-		const resumed =
-			offset > 0 && response.status === 206 && range === `bytes ${offset}-${candidate.size - 1}/${candidate.size}`;
-		if (!resumed && response.status !== 200) throw new Error("下载服务器返回了无效的续传范围。");
-		const before = await trustedFile(partial);
-		if (resumed && before?.size !== offset) throw new Error("本机续传文件已变化。");
-		handle = await open(partial, before ? "r+" : "wx", 0o600);
-		const opened = await handle.stat();
-		if (before && (opened.dev !== before.dev || opened.ino !== before.ino || opened.size !== before.size))
-			throw new Error("本机更新缓存位置已变化。");
-		if (!resumed) {
-			await handle.truncate(0);
-			offset = 0;
-		}
-		progress(offset);
-		let lastProgress = 0;
-		while (true) {
-			const { done, value } = await reader.read();
-			if (done) break;
-			if (offset + value.byteLength > candidate.size) throw new Error("更新文件大小与发行清单不符。");
-			// 断线时保留已写入的字节。续传前重新核对位置，最终对完整 ZIP 校验摘要。
-			let written = 0;
-			while (written < value.byteLength) {
-				const result = await handle.write(value, written, value.byteLength - written, offset + written);
-				if (!result.bytesWritten) throw new Error("无法继续写入更新缓存。");
-				written += result.bytesWritten;
-			}
-			offset += value.byteLength;
-			const now = Date.now();
-			if (offset === candidate.size || now - lastProgress >= 160) {
-				progress(offset);
-				lastProgress = now;
-			}
-		}
-		await handle.sync();
-	} finally {
-		await Promise.allSettled([reader.cancel(), handle?.close()]);
-		reader.releaseLock();
-	}
-	if (offset !== candidate.size) throw new Error("更新下载未完成，可重新检查并续传。");
-	if (!(await verifyDownload(partial, candidate, signal))) {
-		await rm(partial, { force: true });
-		throw new Error("更新文件的 SHA-256 校验失败。");
-	}
-	await rename(partial, final);
-	return final;
+/** 下载一个版本的更新包，断开后从断开处继续。@returns {Promise<string>} 核对过摘要的更新包 */
+function downloadArchive(config, candidate, folder, signal, fetcher, progress) {
+	return downloadFile({
+		path: join(folder, archiveName(candidate)),
+		size: candidate.size,
+		digest: candidate.digest,
+		request: (offset) => releaseFetch(config, archiveUrl(config, candidate), signal, fetcher, offset),
+		signal,
+		progress,
+		label: "更新",
+	});
 }
 
 async function pruneCache(folder, keep) {

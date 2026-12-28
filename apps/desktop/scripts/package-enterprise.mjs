@@ -21,6 +21,7 @@ import {
 	checkInstallerCover,
 	installerCoverFile,
 	parsePolicy,
+	policyBuiltinApi,
 	policyFieldApi,
 	policyFile,
 	readAvatar,
@@ -96,6 +97,11 @@ export async function readEnterpriseSource(sourceDir, pluginApiVersion) {
 		assert(
 			field.split(".").reduce((at, key) => at?.[key], written) === undefined || !apiProblem(wanted, pluginApiVersion),
 			`策略字段 ${field} 要用插件接口 ${wanted} 起的开源载荷，这份载荷是 ${pluginApiVersion}`,
+		);
+	for (const [id, wanted] of Object.entries(policyBuiltinApi))
+		assert(
+			![...policy.builtins.enabled, ...policy.builtins.disabled].includes(id) || !apiProblem(wanted, pluginApiVersion),
+			`策略 builtins 里的 ${id} 要用插件接口 ${wanted} 起的开源载荷，这份载荷是 ${pluginApiVersion}`,
 		);
 	return { extensions, text, policy };
 }

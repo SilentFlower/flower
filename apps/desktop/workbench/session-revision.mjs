@@ -91,8 +91,14 @@ export async function copySessionPrefix(directory, source, destination, snapshot
 		}
 		if (message.role === "user") {
 			for (const part of message.content.slice(1)) {
-				if (part.type === "text" && /^对话附件：[^\n]*；文件工具使用引用 attachment:[a-f\d]{64}。$/u.test(part.text))
-					part.text = rebind(part.text);
+				if (
+					part.type === "text" &&
+					/^对话附件：[^\n]*；文件工具使用引用 attachment:[a-f\d]{64}(?:；命令中用 [^\n]*)?。$/u.test(part.text)
+				)
+					// 副本路径里含来源会话与旧编号，一并换掉，免得新会话读到原会话的文件夹。
+					part.text = part.text
+						.replaceAll(source, destination)
+						.replace(/\b[a-f\d]{64}\b/g, (id) => messageRefs.get(id) ?? id);
 			}
 		}
 	}

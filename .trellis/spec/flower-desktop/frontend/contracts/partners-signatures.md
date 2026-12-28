@@ -64,7 +64,7 @@ tools(partner?) → [] | [{ name: "knowledge", label: "查阅参考资料", para
 extractText(path, signal?, limit?) → { type, text }
 // 读取函数的可选上限（缺省即附件与预览原值）
 pdfEvidence(bytes, signal, { pages = 24, chars = 24*1024, timeout = 12_000 }?) / workbookEvidence(book, signal, { sheets = 8, rows = 64, cells = 24, cellText = 256, chars = 24*1024 }?)
-previewDocx(bytes, signal, { paragraphs = 200, chars = 64*1024, xml = 4 MiB }?) / workspace.mjs 的 loadWorkbook(bytes, signal)（checkZip 后 ExcelJS 载入）
+previewDocx(bytes, signal, { paragraphs = 200, chars = 64*1024, xml = 4 MiB }?) / attachment-reader.mjs 的 loadWorkbook(bytes, signal)（checkZip 后 ExcelJS 载入）
 // preload → Main（都先核对伙伴存在，写操作先 requireWritableWorkbench）
 partnerSkills(id) / partnerSkillDetail(id, ref) / createPartnerSkill(id, input) / importPartnerSkill(id) / updatePartnerSkill(id, ref, input)
 enablePartnerSkill(id, ref, enabled) / removePartnerSkill(id, ref) / openPartnerSkillFolder(id, ref)

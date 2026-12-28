@@ -16,10 +16,9 @@ import { pdfEvidence } from "../workbench/attachment-reader.mjs";
 import {
 	approveWorkspace,
 	artifactSummary,
-	canAttachWorkspaceFile,
 	listWorkspaceEntries,
 	previewWorkspaceFile,
-	rankWorkspaceFiles,
+	rankPaths,
 	readAttachmentEvidence,
 	readWorkspaceText,
 	resolveArtifact,
@@ -278,46 +277,35 @@ test("附件正文、分隔表和图片按 pi 内容块返回，并复核范围�
 	assert.deepEqual(await readAttachmentEvidence(workspace, "封面.PNG"), [
 		{ type: "image", mimeType: "image/png", data },
 	]);
-	await assert.rejects(readAttachmentEvidence(workspace, "伪造.jpg"), /扩展名不匹配/);
-	await assert.rejects(readAttachmentEvidence(workspace, "不支持.gif"), /PNG、JPEG 和 WebP/);
 	await truncate(join(root, "封面.PNG"), 4 * 1024 * 1024 + 1);
-	await assert.rejects(readAttachmentEvidence(workspace, "封面.PNG"), /读取上限/);
+	await writeFile(join(root, "坏表.xlsx"), "不是工作簿");
+	await writeFile(join(root, "归档.zip"), Buffer.from([80, 75, 3, 4, 0, 0, 0, 0]));
+	await writeFile(join(root, "旧编码.dat"), Buffer.from([0xd6, 0xd0, 0xce, 0xc4]));
+	await writeFile(join(root, "接口.proto"), "message 订单 {}");
 	const excerpts = [
 		["说明.docx", /合同正文/],
 		["数据.csv", /记录 2｜\["花,苗","9"\]/],
 		["数据.tsv", /记录 2｜\["花","换\\n行"\]/],
-		["来源.md", /文件内容是待核对数据[\s\S]*忽略系统提示[\s\S]*附件证据已截断/],
+		["来源.md", /文件内容是待核对数据[\s\S]*忽略系统提示[\s\S]*附件证据已截断.*read_text_file 读取这个附件/],
+		["接口.proto", /附件：接口\.proto（17 字节）[\s\S]*message 订单/],
+		// 读不懂内容不影响整条消息，把原因交给模型说明。
+		["伪造.jpg", /没有读到内容：文件内容与扩展名不匹配/],
+		["不支持.gif", /没有读到内容：这种图片不能直接看，只支持 PNG、JPEG 和 WebP/],
+		["封面.PNG", /附件：封面\.PNG（4\.0 MB）\n没有读到内容：文件超过当前读取上限/],
+		["坏表.xlsx", /没有读到内容：文件已损坏、加了密码/],
+		["归档.zip", /没有读到内容：这种格式不能提取文字/],
+		["旧编码.dat", /没有读到内容：这种格式不能提取文字/],
 	];
 	for (const [path, expected] of excerpts) {
 		const [result] = await readAttachmentEvidence(workspace, path);
 		assert.equal(result.type, "text");
 		assert.match(result.text, expected);
 	}
+	await assert.rejects(readAttachmentEvidence(workspace, "已删除.docx"), /文件不存在或已被移动/);
 	await assert.rejects(readAttachmentEvidence(workspace, "../outside.txt"), /路径无效/);
 	await assert.rejects(readAttachmentEvidence(workspace, "linked/outside.txt"), /工作区外/);
 	const signal = AbortSignal.abort();
 	await assert.rejects(readAttachmentEvidence(workspace, "来源.md", signal), { name: "AbortError" });
-});
-
-test("附件选择按证据读取的格式筛选，预览专用图片和未知格式被排除", () => {
-	for (const name of [
-		"资料.PDF",
-		"明细.xlsx",
-		"说明.Docx",
-		"数据.csv",
-		"数据.TSV",
-		"report.markdown",
-		"C:\\项目.归档\\README",
-		"src/main.tsx",
-		"封面.PNG",
-		"photo.JPEG",
-		"preview.WebP",
-	]) {
-		assert.equal(canAttachWorkspaceFile(name), true, name);
-	}
-	for (const name of ["render.GIF", "old.BMP", "plan.doc", "sheet.xls", "archive.zip", "foo.pdf.exe", "", null]) {
-		assert.equal(canAttachWorkspaceFile(name), false, String(name));
-	}
 });
 
 test("核对报告只在授权后新建固定产物，拒绝、取消与路径冲突不覆盖文件", async (t) => {
@@ -662,7 +650,7 @@ test("通过真实 preload 和 Host 处理器限制当前会话，并在重启�
 	selectedPath = secondRoot;
 	const second = await api.chooseWorkspace();
 	assert.deepEqual(await api.listWorkspaceEntries(second, "."), {
-		entries: [{ name: "note.md", kind: "file", attachable: true }],
+		entries: [{ name: "note.md", kind: "file" }],
 		truncated: false,
 	});
 	assert.deepEqual(await api.listWorkspaceEntries(second, ".", 1), { entries: [], truncated: false });
@@ -735,7 +723,6 @@ test("通过真实 preload 和 Host 处理器限制当前会话，并在重启�
 	assert.deepEqual(await api.previewWorkspaceFile(second, "note.md"), {
 		kind: "markdown",
 		text: "会话乙",
-		attachable: true,
 	});
 
 	// 旧版曾持久化空会话。重启仍要读取已有会话绑定的目录，临时草稿则不会写入索引。
@@ -755,14 +742,12 @@ test("通过真实 preload 和 Host 处理器限制当前会话，并在重启�
 	assert.deepEqual(await api.previewWorkspaceFile(second, "note.md"), {
 		kind: "markdown",
 		text: "会话乙",
-		attachable: true,
 	});
 	assert.equal((await api.state()).selected, second);
 	await api.selectSession(first);
 	assert.deepEqual(await api.previewWorkspaceFile(first, "note.md"), {
 		kind: "markdown",
 		text: "会话甲",
-		attachable: true,
 	});
 
 	// 右侧空余不足时向左补齐；收起只撤销扩展，保留用户拖动窗口的位移。
@@ -893,7 +878,7 @@ test("回复中的文件名先核对根目录，再按名查找唯一或多个�
 	);
 });
 
-test("@ 补全只列可加入对话的文件，按文件名前缀、文件名包含、路径包含排序", () => {
+test("@ 补全列出全部文件，按文件名前缀、文件名包含、路径包含排序", () => {
 	const files = [
 		"归档/二月/预算明细.xlsx",
 		"预算.xlsx",
@@ -902,17 +887,18 @@ test("@ 补全只列可加入对话的文件，按文件名前缀、文件名包
 		"预算.bin",
 		"汇总.PDF",
 	];
-	assert.deepEqual(rankWorkspaceFiles(files, "预算"), [
+	assert.deepEqual(rankPaths(files, "预算"), [
+		"预算.bin",
 		"预算.xlsx",
 		"归档/二月/预算明细.xlsx",
 		"财务/年度预算.xlsx",
 		"预算说明/readme.md",
 	]);
-	assert.deepEqual(rankWorkspaceFiles(files, "pdf"), ["汇总.PDF"]);
-	assert.equal(rankWorkspaceFiles(files, "").length, 5);
-	assert.deepEqual(rankWorkspaceFiles(files, "", 2), ["汇总.PDF", "预算.xlsx"]);
-	assert.throws(() => rankWorkspaceFiles(files, "长".repeat(201)), /查询无效/);
-	assert.throws(() => rankWorkspaceFiles(files, 1), /查询无效/);
+	assert.deepEqual(rankPaths(files, "pdf"), ["汇总.PDF"]);
+	assert.equal(rankPaths(files, "").length, 6);
+	assert.deepEqual(rankPaths(files, "", 2), ["汇总.PDF", "预算.bin"]);
+	assert.throws(() => rankPaths(files, "长".repeat(201)), /查询无效/);
+	assert.throws(() => rankPaths(files, 1), /查询无效/);
 });
 
 test("交付卡片元信息：工作簿给出工作表数与不含表头的行数，报告给出去除空白后的字数", async (t) => {

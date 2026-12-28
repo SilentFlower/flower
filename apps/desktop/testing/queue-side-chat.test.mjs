@@ -62,8 +62,8 @@ test("排队、插话、暂停继续与侧边追问经真实 Main、worker 与�
 	await writeFile(join(workspace, "预算.bin"), "");
 	desktop.choose(workspace);
 	const id = await api.chooseWorkspace();
-	// @ 补全只读当前会话工作区，只列可加入对话的文件。
-	assert.deepEqual(await api.workspaceFiles(id, "预算"), ["财务/预算.xlsx"]);
+	// @ 补全只读当前会话工作区，不按文件类型筛选。
+	assert.deepEqual(await api.workspaceFiles(id, "预算"), ["预算.bin", "财务/预算.xlsx"]);
 	await assert.rejects(api.workspaceFiles(id, 3), /查询无效/);
 	const terminal = (requestId) => desktop.event((event) => event.requestId === requestId && event.type === "terminal");
 

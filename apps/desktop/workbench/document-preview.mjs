@@ -151,7 +151,14 @@ export async function previewDocx(
 	return wordParagraphs(decodeDocumentText(xml, false, true), SaxesParser, paragraphs, chars);
 }
 
-function decodeDocumentText(bytes, truncated, fatal = false) {
+/**
+ * 按 BOM 识别编码并解码文档里的文字，没有 BOM 时按 UTF-8。
+ * @param {Uint8Array} bytes 字节
+ * @param {boolean} truncated 是否只有开头，末尾可能是半个字符
+ * @param {boolean} [fatal] 遇到非法字节时是否抛错
+ * @returns {string} 文字
+ */
+export function decodeDocumentText(bytes, truncated, fatal = false) {
 	const bom = bytes[0] * 256 + bytes[1];
 	const encoding = bom === 0xfffe ? "utf-16le" : bom === 0xfeff ? "utf-16be" : "utf-8";
 	return new TextDecoder(encoding, { fatal }).decode(bytes, { stream: truncated });

@@ -33,6 +33,66 @@ export function clipAttachmentText(value, limit) {
 	return value.slice(0, last >= 0xd800 && last <= 0xdbff ? limit - 1 : limit);
 }
 
+async function checkZip(bytes, signal) {
+	const { default: zip } = await import("yauzl");
+	const limit = 96 * 1024 * 1024;
+	await new Promise((resolve, reject) => {
+		zip.fromBuffer(bytes, { lazyEntries: true }, (error, file) => {
+			if (error) {
+				reject(error);
+				return;
+			}
+			let declared = 0;
+			let consumed = 0;
+			file.on("error", reject);
+			file.on("end", resolve);
+			file.on("entry", (entry) => {
+				declared += entry.uncompressedSize;
+				if (
+					signal?.aborted ||
+					file.entryCount > 2000 ||
+					declared > limit ||
+					/(^|\/)vbaProject\.bin$/i.test(entry.fileName)
+				) {
+					file.close();
+					reject(new Error("Excel 文件超出安全解析范围"));
+					return;
+				}
+				// 先流式检查实际解压量，避免解析器按不可信的 zip 元数据分配内存。
+				file.openReadStream(entry, async (error, stream) => {
+					try {
+						if (error) throw error;
+						for await (const chunk of stream) {
+							signal?.throwIfAborted();
+							consumed += chunk.length;
+							if (consumed > limit) throw new Error("Excel 解压内容超过解析上限");
+						}
+						file.readEntry();
+					} catch (failure) {
+						file.close();
+						reject(failure);
+					}
+				});
+			});
+			file.readEntry();
+		});
+	});
+}
+
+/** 先按条目数与解压大小核对 ZIP，再用 ExcelJS 载入工作簿，防止压缩炸弹。
+ * @param bytes .xlsx 文件字节
+ * @param signal 取消信号
+ * @returns ExcelJS 工作簿
+ */
+export async function loadWorkbook(bytes, signal) {
+	await checkZip(bytes, signal);
+	const { default: Excel } = await import("exceljs");
+	const book = new Excel.Workbook();
+	await book.xlsx.load(bytes);
+	signal?.throwIfAborted();
+	return book;
+}
+
 /** 按工作表和实际单元格地址生成工作簿证据。
  * @param book 已通过大小及 ZIP 校验的 ExcelJS 工作簿
  * @param signal 当前任务的取消信号

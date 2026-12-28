@@ -281,7 +281,7 @@ try {
 		session,
 		filename,
 	});
-	assert.deepEqual(preview, { kind: "markdown", text: fileText, attachable: true });
+	assert.deepEqual(preview, { kind: "markdown", text: fileText });
 	const terminal = await page.evaluate(async (session) => {
 		window.macTerminalOutput = "";
 		window.flower.subscribe((frame) => {

@@ -8,7 +8,7 @@
 window.flowerPlugins = (() => {
 	const storageKey = "flower.desktop.plugins.v1";
 	// 插件接口版本，与主进程 plugin-manifest.mjs 的 pluginApiVersion 一致。
-	const apiVersion = "1.10";
+	const apiVersion = "1.11";
 	const pluginId = /^[a-z0-9][a-z0-9-]{0,63}$/;
 	const loadLimit = 5000;
 	const definitions = new Map();
@@ -264,7 +264,8 @@ window.flowerPlugins = (() => {
 	/**
 	 * 定义一个插件；元数据只在这里写一份。
 	 * @param {{id: string, name: string, basic?: boolean, order?: number, backend?: object, apply: (ctx: object) => void}} plugin basic 为不可停用的基础插件，order 越小越先激活；
-	 *   backend 给能力在主进程的插件用：{ state(工作台状态) → { available, enabled }, set(host, enabled) → Promise, consent? }，启停以主进程为准，consent 是启用前要用户同意的说明
+	 *   backend 给能力在主进程的插件用：{ state(工作台状态) → { available, enabled }, set(host, enabled) → Promise, consent?, official? }，启停以主进程为准，consent 是启用前要用户同意的说明，
+	 *   official 给要另外下载文件的官方插件用：{ icon, description }，单独列在「插件」页的「官方插件」里
 	 * @returns {void}
 	 */
 	function define({ id, name, basic = false, order = 1000, backend, apply }) {
@@ -509,8 +510,8 @@ window.flowerPlugins = (() => {
 
 	/**
 	 * 列出已定义的插件与状态。
-	 * 这台电脑用不了的 backend 插件不列；consent 为启用前要先给用户看的说明。
-	 * @returns {{id: string, name: string, basic: boolean, enabled: boolean, locked?: boolean, consent?: string, error?: string, external?: {version: string, dev: boolean, bundled?: true, description: string, kinds: string[]}, loading?: boolean}[]} 按 order 排列，外部插件在后；locked 为企业策略强制停用
+	 * 这台电脑用不了的 backend 插件不列；consent 为启用前要先给用户看的说明，official 为官方插件的图标与说明。
+	 * @returns {{id: string, name: string, basic: boolean, enabled: boolean, locked?: boolean, consent?: string, official?: {icon: string, description: string}, error?: string, external?: {version: string, dev: boolean, bundled?: true, description: string, kinds: string[]}, loading?: boolean}[]} 按 order 排列，外部插件在后；locked 为企业策略强制停用
 	 */
 	function list() {
 		return (
@@ -525,6 +526,7 @@ window.flowerPlugins = (() => {
 					enabled: basic || !isDisabled({ id, backend, external }),
 					...(forced.has(id) && { locked: true }),
 					...(backend?.consent && { consent: backend.consent }),
+					...(backend?.official && { official: backend.official }),
 					...(failures.has(id) && { error: failures.get(id) }),
 					...(external && { external }),
 					...(loading.has(id) && { loading: true }),

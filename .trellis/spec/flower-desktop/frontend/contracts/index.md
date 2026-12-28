@@ -30,6 +30,8 @@
 | [本机排队插话与侧边追问会话](./queue-steer-and-sidechat.md) | 运行中本机排队消息与插话（steer）、侧边追问会话 |
 | [推理档位与关闭思考请求字段](./reasoning-effort.md) | Anthropic / Gemini / Responses 推理档位与关闭思考请求字段映射 |
 | [重新回答与全局快捷键](./regenerate-and-shortcuts.md) | `regenerate-turn` 先移除再撤销、失败并入草稿、`flowerShortcuts` 与 inert 守卫 |
+| [官方插件](./official-plugins.md) | 安装包外另下载的能力（Office 文档）：组件清单、续传与核对、启停与删除、企业下载地址 |
+| [对话附件](./attachments.md) | 任何文件都能当附件、批量加入部分失败、文档文字提取与接着读、读不懂时的说明、分叉时改写附件引用 |
 | [回复路径核对、@ 补全与交付卡片](./reply-paths-and-mentions.md) | 回复路径核对 IPC、输入框 @ 文件补全清单、交付卡片元信息 |
 | [右栏文件编辑、目录操作与全文搜索](./right-panel-editor-and-search.md) | 右栏文件在线编辑保存、新建/改名/删除与全文搜索 |
 | [右栏仓库参数、打开方式与 Monaco 查看](./right-panel-monaco-and-openwith.md) | Git `repo` 参数、差异全文、`open-with`、1 MiB 文本预览、Monaco 内嵌页与终端 |

@@ -2,20 +2,18 @@ import { createHash } from "node:crypto";
 import { constants } from "node:fs";
 import { lstat, mkdir, mkdtemp, open, readdir, realpath, rename, rm, rmdir, unlink, writeFile } from "node:fs/promises";
 import { basename, isAbsolute, join, resolve, win32 } from "node:path";
-import {
-	approveWorkspace,
-	canAttachWorkspaceFile,
-	previewWorkspaceFile,
-	readAttachmentEvidence,
-} from "./workspace.mjs";
+import { documentFileLimit } from "./office-text.mjs";
+import { approveWorkspace, previewWorkspaceFile, readAttachmentEvidence } from "./workspace.mjs";
 
 const sessionPattern = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i;
 const assetPattern = /^asset:([a-f\d]{64})$/;
-const fileLimit = 16 * 1024 * 1024;
 const imageLimit = 4 * 1024 * 1024;
 const pastedTextLimit = 1024 * 1024;
 const imageFilename = /\.(png|jpe?g|jpe|jfif|webp)$/i;
 const readFlags = process.platform === "win32" ? "r" : constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
+
+/** 副本大小上限：图片要直接发给模型，其他文件只在读取时取文字。@param {string} name 文件名 @returns {number} 字节数 */
+const storedLimit = (name) => (imageFilename.test(name) ? imageLimit : documentFileLimit);
 
 function sessionId(session) {
 	if (typeof session !== "string" || !sessionPattern.test(session)) throw new Error("附件会话标识无效。");
@@ -60,7 +58,7 @@ async function readSelectedFile(path, limit, signal) {
 	signal?.throwIfAborted();
 	const before = await lstat(path);
 	if (!before.isFile()) throw new Error("只能导入或读取普通文件。");
-	if (before.size > limit) throw new Error("附件超过读取上限。");
+	if (before.size > limit) throw new Error(`文件超过 ${limit / 1024 / 1024} MiB 的读取上限。`);
 	const actual = await realpath(path);
 	const handle = await open(actual, readFlags);
 	try {
@@ -118,14 +116,13 @@ async function storedFile(directory, session, ref, signal) {
 	const token = typeof ref?.id === "string" ? assetPattern.exec(ref.id)?.[1] : undefined;
 	if (!token) throw new Error("附件引用无效。");
 	const name = safeName(ref.name);
-	if (!canAttachWorkspaceFile(name)) throw new Error("附件引用的文件格式无效。");
 	const ownerFolder = await sessionFolder(directory, owner);
 	const workspace = await ownDirectory(join(ownerFolder.root, token));
 	const entries = await readdir(workspace.root, { withFileTypes: true });
 	if (entries.length !== 1 || entries[0].name !== name || !entries[0].isFile())
 		throw new Error("附件引用与快照不匹配。");
 	const path = join(workspace.root, name);
-	const { bytes, info } = await readSelectedFile(path, imageFilename.test(name) ? imageLimit : fileLimit, signal);
+	const { bytes, info } = await readSelectedFile(path, storedLimit(name), signal);
 	if (makeRef(owner, name, bytes).id !== ref.id) throw new Error("附件引用与快照不匹配。");
 	return { workspace, name, path, info };
 }
@@ -136,18 +133,18 @@ async function confirmStoredFile({ workspace, path, info }) {
 }
 
 async function storeFile(directory, session, name, bytes, expectedMime) {
-	if (!canAttachWorkspaceFile(name)) throw new Error("该文件格式暂不支持作为附件。");
 	const ref = makeRef(session, name, bytes);
 	const owner = await sessionFolder(directory, session, true);
 	const target = join(owner.root, ref.id.slice("asset:".length));
 	const temporary = await mkdtemp(join(owner.root, ".import-"));
 	try {
 		await writeFile(join(temporary, name), bytes, { flag: "wx", mode: 0o600, flush: true });
-		const preview = await previewWorkspaceFile(await ownDirectory(temporary), name);
-		if (expectedMime && (preview.kind !== "image" || preview.mime !== expectedMime)) {
-			throw new Error("截图内容不是有效的 PNG 图片。");
+		// 图片会原样发给模型，先核对内容；其他文件不解析，内容损坏也照样保存，由读取时说明。
+		if (imageFilename.test(name)) {
+			const { mime } = await previewWorkspaceFile(await ownDirectory(temporary), name);
+			if (expectedMime && mime !== expectedMime) throw new Error("截图内容不是有效的 PNG 图片。");
+			if (bytes.length > imageLimit) throw new Error("附件图片超过 4 MiB。");
 		}
-		if (preview.kind === "image" && bytes.length > imageLimit) throw new Error("附件图片超过 4 MiB。");
 		if (!sameIdentity(owner, await sessionFolder(directory, session))) throw new Error("附件目录位置已变化。");
 		// 完整写入并校验后再公布 ID。并发导入同一快照时复用已经存在的记录。
 		try {
@@ -171,7 +168,7 @@ async function storeFile(directory, session, name, bytes, expectedMime) {
  */
 export async function copyStoredAttachment(directory, source, destination, ref) {
 	const stored = await storedFile(directory, source, ref);
-	const { bytes } = await readSelectedFile(stored.path, imageFilename.test(stored.name) ? imageLimit : fileLimit);
+	const { bytes } = await readSelectedFile(stored.path, storedLimit(stored.name));
 	await confirmStoredFile(stored);
 	if (makeRef(sessionId(source), stored.name, bytes).id !== ref.id) throw new Error("附件快照已变化。");
 	return storeFile(directory, sessionId(destination), stored.name, bytes);
@@ -189,8 +186,7 @@ export async function importAttachmentFile(directory, session, absolutePath) {
 		throw new Error("请选择一个本机文件。");
 	}
 	const name = safeName(basename(absolutePath));
-	if (!canAttachWorkspaceFile(name)) throw new Error("该文件格式暂不支持作为附件。");
-	const { bytes } = await readSelectedFile(absolutePath, imageFilename.test(name) ? imageLimit : fileLimit);
+	const { bytes } = await readSelectedFile(absolutePath, storedLimit(name));
 	return storeFile(directory, owner, name, bytes);
 }
 
@@ -233,14 +229,14 @@ export async function importAttachmentText(directory, session, text, displayName
  * @param session 当前会话 UUID
  * @param ref 导入时返回的 {id, name}
  * @param signal 当前任务取消信号
- * @returns 可交给 pi 的附件内容块
+ * @returns evidence 为可交给 pi 的附件内容块，path 为副本的本机路径
  */
 export async function readStoredEvidence(directory, session, ref, signal) {
 	const stored = await storedFile(directory, session, ref, signal);
 	const evidence = await readAttachmentEvidence(stored.workspace, stored.name, signal);
 	await confirmStoredFile(stored);
 	signal?.throwIfAborted();
-	return evidence;
+	return { evidence, path: stored.path };
 }
 
 /** 为 worker 的全量读取工具解析单个附件的内部快照。

@@ -14,6 +14,7 @@ import {
 const builtins = new Map([
 	["update", false],
 	["computer", false],
+	["flower-office", false],
 	["web", false],
 	["plugins", true],
 ]);
@@ -190,8 +191,13 @@ test("企业策略：每个字段的拒绝", () => {
 		[{ ...base, builtins: { disabled: ["nope"] } }, /nope 不是内置功能/],
 		[{ ...base, builtins: { disabled: ["plugins"] } }, /基础功能，不能停用/],
 		[{ ...base, builtins: { enabled: "computer" } }, /builtins.enabled 要是列表/],
-		[{ ...base, builtins: { enabled: ["update"] } }, /update 不是默认关闭的内置功能，可以写 computer/],
+		[{ ...base, builtins: { enabled: ["update"] } }, /update 不是默认关闭的内置功能，可以写 computer、flower-office/],
 		[{ ...base, builtins: { enabled: ["computer"], disabled: ["computer"] } }, /不能既停用又默认开启/],
+		[{ ...base, components: "https://files.example.com/" }, /components 要是对象/],
+		[{ ...base, components: { baseUrl: "http://files.example.com/office/" } }, /components\.baseUrl 要是 https 目录地址/],
+		[{ ...base, components: { baseUrl: "https://files.example.com/office" } }, /以 \/ 结尾/],
+		[{ ...base, components: { baseUrl: "https://me:secret@files.example.com/" } }, /不带账号/],
+		[{ ...base, components: { baseUrl: "https://files.example.com/", preload: true } }, /components .*preload/],
 		[{ ...base, hooks: [] }, /hooks 要是对象/],
 		[{ ...base, hooks: { "login.gate": "open" } }, /不认识的字段 login.gate/],
 		[{ ...base, audit: [] }, /audit 要是对象/],

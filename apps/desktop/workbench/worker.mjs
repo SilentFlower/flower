@@ -1232,9 +1232,14 @@ async function attachmentContent(session, workspace, refs, signal) {
 		let evidence;
 		try {
 			if (ref.id.startsWith("asset:")) {
-				const alias = ref.id.replace("asset:", "attachment:");
-				evidence = await readStoredEvidence(sessionsDirectory, session, ref, signal);
-				blocks.push({ type: "text", text: `对话附件：${ref.name}；文件工具使用引用 ${alias}。` });
+				const stored = await readStoredEvidence(sessionsDirectory, session, ref, signal);
+				evidence = stored.evidence;
+				// 这一行由 Flower 生成，分叉会话时按固定格式改写编号与路径（见 session-revision.mjs），改措辞要同步那里。
+				const path = commandPath(workspace.root, stored.path);
+				blocks.push({
+					type: "text",
+					text: `对话附件：${ref.name}；文件工具使用引用 ${ref.id.replace("asset:", "attachment:")}${path ? `；命令中用 ${path}，只读，要修改时在工作区另存一份` : ""}。`,
+				});
 			} else if (ref.id.startsWith("file:")) {
 				// 附加目录里的文件以绝对路径告诉模型，免得模型按主目录的相对路径再去读取。
 				const { root, path } = splitWorkspacePath(workspace, ref.id.slice(5));

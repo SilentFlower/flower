@@ -53,9 +53,11 @@ test("外部文件仅复制所选项，同名同内容并发去重，原文件�
 	await writeFile(path, "产品,金额\n花盆,99\n");
 	const updated = await importAttachmentFile(directory, session, path);
 	assert.notEqual(updated.id, first.id);
-	const [oldEvidence] = await readStoredEvidence(directory, session, first);
+	const {
+		evidence: [oldEvidence],
+	} = await readStoredEvidence(directory, session, first);
 	assert.match(oldEvidence.text, /记录 2｜\["花盆","13"\]/);
-	assert.match((await readStoredEvidence(directory, session, updated))[0].text, /"99"/);
+	assert.match((await readStoredEvidence(directory, session, updated)).evidence[0].text, /"99"/);
 	await assert.rejects(readStoredImage(directory, session, first), /不是可预览的图片/);
 	await assert.rejects(readStoredEvidence(directory, session, first, AbortSignal.abort()), { name: "AbortError" });
 });
@@ -103,7 +105,7 @@ test("PNG 快照跨进程读取，引用绑定会话和文件名并可定点删�
 	const code = `
 		const { readStoredEvidence } = await import(${JSON.stringify(moduleURL)});
 		const [directory, session, ref] = process.argv.slice(1);
-		process.stdout.write(JSON.stringify(await readStoredEvidence(directory, session, JSON.parse(ref))));
+		process.stdout.write(JSON.stringify((await readStoredEvidence(directory, session, JSON.parse(ref))).evidence));
 	`;
 	const reloaded = execFileSync(
 		process.execPath,
@@ -119,7 +121,7 @@ test("PNG 快照跨进程读取，引用绑定会话和文件名并可定点删�
 	assert.deepEqual(await readStoredImage(directory, other, otherRef), stored);
 });
 
-test("导入拒绝超限、无效类型和链接，伪造的存储记录无法在另一会话读取", async (t) => {
+test("导入不挑格式，拒绝超限、文件夹和链接，伪造的存储记录无法在另一会话读取", async (t) => {
 	const { root, directory, session } = await fixture(t);
 	const path = join(root, "源文件.txt");
 	await writeFile(path, "只核对这份资料");
@@ -127,14 +129,24 @@ test("导入拒绝超限、无效类型和链接，伪造的存储记录无法�
 	await mkdir(join(root, "文件夹.txt"));
 	await symlink(path, join(root, "链接.txt"));
 	await assert.rejects(importAttachmentFile(directory, session, "源文件.txt"), /本机文件/);
-	await assert.rejects(importAttachmentFile(directory, session, join(root, "归档.zip")), /不支持/);
 	await assert.rejects(importAttachmentFile(directory, session, join(root, "文件夹.txt")), /普通文件/);
 	await assert.rejects(importAttachmentFile(directory, session, join(root, "链接.txt")), /普通文件/);
 	await assert.rejects(importAttachmentImage(directory, session, Buffer.from("无效截图"), "截图"), /扩展名不匹配/);
 	await assert.rejects(importAttachmentImage(directory, session, Buffer.alloc(4 * 1024 * 1024 + 1)), /4 MiB/);
 	assert.deepEqual(await readdir(join(directory, "attachment-assets", session)), []);
+	// 读不懂或已损坏的文件照样保存，进入对话时给出文件名、位置与原因。
+	await writeFile(join(root, "损坏.docx"), "不是压缩包");
+	for (const [name, reason] of [
+		["归档.zip", /测试/],
+		["损坏.docx", /没有读到内容：文件已损坏/],
+	]) {
+		const kept = await importAttachmentFile(directory, session, join(root, name));
+		const { evidence, path: copy } = await readStoredEvidence(directory, session, kept);
+		assert.match(evidence[0].text, reason);
+		assert.equal(copy, join(directory, "attachment-assets", session, kept.id.slice(6), name));
+	}
 	const ref = await importAttachmentFile(directory, session, path);
-	await truncate(path, 16 * 1024 * 1024 + 1);
+	await truncate(path, 100 * 1024 * 1024 + 1);
 	await assert.rejects(importAttachmentFile(directory, session, path), /读取上限/);
 	const assets = join(directory, "attachment-assets");
 	const other = randomUUID();
@@ -144,7 +156,7 @@ test("导入拒绝超限、无效类型和链接，伪造的存储记录无法�
 	const alias = randomUUID();
 	await symlink(join(assets, session), join(assets, alias), "junction");
 	await assert.rejects(readStoredEvidence(directory, alias, ref), /附件目录无效/);
-	assert.match((await readStoredEvidence(directory, session, ref))[0].text, /只核对这份资料/);
+	assert.match((await readStoredEvidence(directory, session, ref)).evidence[0].text, /只核对这份资料/);
 });
 
 test("长粘贴保存为文本附件，模型证据包含原文", async (t) => {
@@ -155,7 +167,7 @@ test("长粘贴保存为文本附件，模型证据包含原文", async (t) => {
 	const ref = await importAttachmentText(directory, session, text, "粘贴的文本（25 行）.txt");
 	assert.equal(ref.name, "粘贴的文本（25 行）.txt");
 	assert.deepEqual(await importAttachmentText(directory, session, text, "粘贴的文本（25 行）.txt"), ref);
-	const evidence = await readStoredEvidence(directory, session, ref);
+	const { evidence } = await readStoredEvidence(directory, session, ref);
 	assert.match(evidence.map(({ text: part }) => part).join("\n"), /订单 25｜金额 240/);
 	await assert.rejects(importAttachmentText(directory, session, "\n ", "空.txt"), /为空/);
 });

@@ -20,6 +20,7 @@ const published = {
 	1.8: "542114782728058b6c756f710b24323dbd600b8e232eadfa7dcb60346fe85e8c",
 	1.9: "09944165025d2cfb7c02a5de86d49aac150001b3ecdc5dd7b457f1a03d8deaf5",
 	"1.10": "8d12eebf78af8d08302e9206a3f27e8cccf4893946f3c35f245f18319cd3d5ec",
+	1.11: "f5e7038b7f5e87ef6ef2af38a0270a57ddb05553fe36f49035c574c1d3ae7c34",
 };
 const snapshots = readdirSync(kit)
 	.map((name) => /^api-(\d+)\.(\d+)\.json$/.exec(name))

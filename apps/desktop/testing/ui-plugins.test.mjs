@@ -272,6 +272,7 @@ function workbenchPage(extra = {}) {
 	const { flowerPlugins: plugins, flowerUI } = window;
 	plugins.activate({
 		...core,
+		...(extra.state && { state: extra.state }),
 		host: { ...core.host, ...extra.host },
 		actions: { ...core.actions, ...extra.actions },
 		components: {
@@ -427,6 +428,81 @@ test("操作电脑：开关以主进程为准；用不了时不列；启用前�
 	assert.ok(entry());
 	push({ available: true, enabled: false, missing: [] });
 	assert.equal(entry(), null);
+});
+
+test("官方插件：单独一组；启用即开始下载，进度原地更新，失败可重试，停用后可删除文件；用不了的整组不显示", async () => {
+	const calls = [];
+	let failing = false;
+	// 与真实页面一样，激活时还没有工作台状态。
+	let latest;
+	const { document, plugins, management } = workbenchPage({
+		state: () => latest,
+		host: {
+			setOfficialPlugin: async (id, enabled) => calls.push([id, enabled]),
+			retryOfficialPlugin: async (id) => calls.push(["retry", id]),
+			async removeOfficialPlugin(id) {
+				if (failing) throw new Error("Error invoking remote method 'x': Error: 文件正在使用，没有删完。");
+				calls.push(["remove", id]);
+			},
+		},
+	});
+	const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+	const mb = 1024 * 1024;
+
+	const push = (office) => {
+		latest = {
+			officialPlugins: office
+				? { "flower-office": { available: true, size: 110 * mb, received: 0, disk: 0, ...office } }
+				: {},
+		};
+		plugins.sync(latest);
+	};
+	await management.show("plugins");
+	const group = document.getElementById("plugins-official");
+	push();
+	assert.equal(group.hidden, true, "这台电脑用不了时整组不显示");
+	push({ enabled: false, status: "absent" });
+	assert.equal(group.hidden, false);
+	const card = group.querySelector('[data-plugin="flower-office"]');
+	const [hint, swap, bar] = [".settings-row-hint", ".switch", "progress"].map((selector) =>
+		card.querySelector(selector),
+	);
+	const action = (text) => [...card.querySelectorAll("button")].find((node) => node.textContent === text);
+	assert.match(hint.textContent, /未启用，启用后下载约 110 MB/);
+	assert.equal(document.querySelector('.plugin-switch[data-plugin="flower-office"]'), null, "不再列进内置功能");
+	assert.deepEqual([bar.hidden, action("重新下载").hidden, action("删除已下载的文件").hidden], [true, true, true]);
+
+	swap.click();
+	await settle();
+	assert.deepEqual(calls, [["flower-office", true]]);
+	push({ enabled: true, status: "downloading", received: 44 * mb });
+	assert.match(hint.textContent, /正在下载 44 MB \/ 110 MB/);
+	assert.deepEqual([bar.hidden, Number(bar.value)], [false, 40]);
+	assert.equal(group.querySelector('[data-plugin="flower-office"]'), card, "进度更新不重建卡片");
+	push({ enabled: true, status: "installing", received: 110 * mb });
+	assert.match(hint.textContent, /正在安装/);
+
+	push({ enabled: true, status: "failed", error: "连不上下载地址，请检查网络后重试。" });
+	assert.match(hint.textContent, /没有下载好：连不上下载地址/);
+	assert.equal(hint.dataset.tone, "danger");
+	action("重新下载").click();
+	await settle();
+	assert.deepEqual(calls.at(-1), ["retry", "flower-office"]);
+
+	push({ enabled: true, status: "ready", received: 110 * mb, disk: 300 * mb });
+	assert.match(hint.textContent, /已启用/);
+	assert.equal(action("删除已下载的文件").hidden, true, "启用中不能删");
+	push({ enabled: false, status: "ready", received: 110 * mb, disk: 300 * mb });
+	assert.equal(swap.getAttribute("aria-checked"), "false");
+	assert.match(hint.textContent, /已停用，下载的文件占用 300 MB/);
+	failing = true;
+	action("删除已下载的文件").click();
+	await settle();
+	assert.match(group.closest(".management-pane").querySelector(".feedback").textContent, /^文件正在使用，没有删完/);
+	failing = false;
+	action("删除已下载的文件").click();
+	await settle();
+	assert.deepEqual(calls.at(-1), ["remove", "flower-office"]);
 });
 
 test("操作电脑：企业策略停用时列为不能启用，主进程报可用也不激活", async () => {

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdirSync, readdirSync, renameSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { lstat, mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { release } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
@@ -41,7 +41,7 @@ import {
 	removeStoredAttachment,
 	resolveStoredSource,
 } from "./attachment-assets.mjs";
-import { draftAttachments, fileReference, mergeAttachments } from "./attachment-drafts.mjs";
+import { attachmentLimit, draftAttachments, fileReference, mergeAttachments } from "./attachment-drafts.mjs";
 import { historyReference, sentImage } from "./attachment-history.mjs";
 import { createAttention } from "./attention.mjs";
 import { reserveSnapshots, snapshotLimit } from "./audit-spool.mjs";
@@ -117,6 +117,7 @@ import { currentPrice, parseModelApi } from "./model-settings.mjs";
 import { createNativePanelHost } from "./native-panels.mjs";
 import { modelSearchable, nativeSearch, searchByTool } from "./native-search.mjs";
 import { normalizeProxy, proxyConfig, readProxySetting } from "./network-settings.mjs";
+import { componentRoot, createOfficialPlugins, officialPlugins } from "./official-plugins.mjs";
 import { detectEditors, editorLaunch, launchEditor, runnable, runsOnOpen } from "./open-with.mjs";
 import { delegationLimits, delegationReply } from "./partner-delegation.mjs";
 import { createKnowledge } from "./partner-knowledge.mjs";
@@ -172,7 +173,6 @@ import {
 	approveFolder,
 	approveWorkspace,
 	artifactSummary,
-	canAttachWorkspaceFile,
 	checkRoot,
 	folderLimit,
 	joinWorkspacePath,
@@ -180,7 +180,7 @@ import {
 	listWorkspaceEntries,
 	panelTextLimit,
 	previewWorkspaceFile,
-	rankWorkspaceFiles,
+	rankPaths,
 	reportFiles,
 	resolveArtifact,
 	resolveMentionedPaths,
@@ -262,6 +262,11 @@ const storedAutoReview = (value) => {
 	return { enabled: value?.enabled !== false, ...(model && { model }) };
 };
 /** 操作电脑：没选过时用 fallback（开源版关闭，企业策略可以改成开启），选过的以用户为准。 */
+/** 用户对官方插件的启停选择，没选过的不记（按缺省算）。@param {unknown} value 存过的内容 @returns {Record<string, boolean>} 插件 id → 是否启用 */
+const storedOfficialPlugins = (value) =>
+	Object.fromEntries(
+		Object.keys(officialPlugins).flatMap((id) => (typeof value?.[id] === "boolean" ? [[id, value[id]]] : [])),
+	);
 const storedComputerUse = (value, fallback) => ({
 	enabled: typeof value?.enabled === "boolean" ? value.enabled : fallback,
 });
@@ -589,7 +594,35 @@ export function launchWorkbench() {
 		compaction: storedCompaction(),
 		autoReview: storedAutoReview(),
 		computerUse: storedComputerUse(undefined, computerDefault),
+		officialPlugins: storedOfficialPlugins(),
 	};
+	// 官方插件（安装包之外另下载的能力）。开发与企业开发包可用 FLOWER_COMPONENTS 指定清单文件（{ baseUrl, components }），正式包不认。
+	const componentOverride =
+		(!app.isPackaged || devPackage) && process.env.FLOWER_COMPONENTS
+			? JSON.parse(readFileSync(process.env.FLOWER_COMPONENTS, "utf8"))
+			: undefined;
+	const official = createOfficialPlugins({
+		directory: join(app.getPath("userData"), "components"),
+		catalog:
+			componentOverride?.components ?? JSON.parse(readFileSync(new URL("./components.json", import.meta.url), "utf8")),
+		source: componentOverride
+			? { id: "qa", url: new URL(componentOverride.baseUrl) }
+			: enterprise?.components
+				? { id: "enterprise", url: new URL(enterprise.components.baseUrl) }
+				: { id: "stable", url: new URL(componentRoot) },
+		// 与应用更新相同，经 Electron 网络栈走系统代理与证书；开发用的本机地址直接请求。
+		fetcher: componentOverride
+			? undefined
+			: async (url, options) => {
+					const { net } = await import("electron");
+					return electronReleaseFetch((request) => net.request(request))(url, options);
+				},
+		disabled: enterprise?.builtins.disabled,
+		enabled: (id) => workbench.officialPlugins[id] ?? enterprise?.builtins.enabled.includes(id) ?? false,
+		changed: () => announce(),
+		log,
+	});
+	let startupComponents;
 	let persistedSelection = "";
 	const drafts = new Map();
 	const draftAssetIntents = new Set();
@@ -1611,6 +1644,7 @@ export function launchWorkbench() {
 				available: computerAvailable,
 				missing: workbench.computerUse.enabled && computerAvailable ? computerMissing() : [],
 			},
+			officialPlugins: official.state(),
 			interrupted: interruptedDismissed
 				? []
 				: workbench.sessions
@@ -1863,6 +1897,7 @@ export function launchWorkbench() {
 				compaction: storedCompaction(stored?.compaction),
 				autoReview: storedAutoReview(stored?.autoReview),
 				computerUse: storedComputerUse(stored?.computerUse, computerDefault),
+				officialPlugins: storedOfficialPlugins(stored?.officialPlugins),
 			};
 			persistedSelection = workbench.selected;
 		} catch {
@@ -1924,6 +1959,8 @@ export function launchWorkbench() {
 			.then(() => schedulePrune())
 			.catch(() => {});
 		automationTimer = setInterval(() => void automation.tick().catch(() => {}), 10_000).unref();
+		// 已启用但文件还不全（企业默认启用、上次没下完、换了新版本）：错开启动时的磁盘与网络，过一会儿在后台补下。
+		startupComponents = setTimeout(() => official.sync(), 15_000).unref();
 		announce();
 		// 工作台就绪后在后台扫描记录文件：识别中断，并按请求时间回填升级前会话的时间、补回未及保存的最近活动。
 		// 处理器等待的初始化不包含这一步，不拖慢首次交互。
@@ -5108,6 +5145,20 @@ export function launchWorkbench() {
 			await persistChange(previous);
 		}),
 	);
+	handle("set-official-plugin", (id, enabled) =>
+		serializeTaskChange(async () => {
+			requireWritableWorkbench();
+			if (typeof enabled !== "boolean") throw new Error("无效的插件设置。");
+			if (!Object.hasOwn(official.state(), id)) throw new Error("这台电脑或企业策略不支持这个插件。");
+			const previous = structuredClone(workbench);
+			workbench.officialPlugins = { ...workbench.officialPlugins, [id]: enabled };
+			await persistChange(previous);
+			// 存好之后才动下载：启用即开始，停用即停下，已收到的部分留着。
+			official.sync();
+		}),
+	);
+	handle("retry-official-plugin", (id) => official.retry(id));
+	handle("remove-official-plugin", (id) => official.remove(id));
 	// 一次只要一项：Mac 同时只弹一个授权框，后一个会被丢掉。先向系统要一次，应用才会出现在那一页的列表里。
 	handle("grant-computer-use", async () => {
 		const [next] = computerMissing();
@@ -7158,16 +7209,7 @@ export function launchWorkbench() {
 		readSelectedWorkspace(id, (workspace, signal) => extensions.run(workspace, extension, path, signal)),
 	);
 	handle("list-workspace-entries", (id, directory, offset) =>
-		readSelectedPath(id, directory, async (root, path, signal) => {
-			const page = await listWorkspaceEntries(root, path, offset, signal);
-			return {
-				...page,
-				entries: page.entries.map((entry) => ({
-					...entry,
-					attachable: entry.kind === "file" && canAttachWorkspaceFile(entry.name),
-				})),
-			};
-		}),
+		readSelectedPath(id, directory, (root, path, signal) => listWorkspaceEntries(root, path, offset, signal)),
 	);
 	/**
 	 * 用编辑器、默认程序或资源管理器打开工作区内的文件或目录。
@@ -7329,9 +7371,7 @@ export function launchWorkbench() {
 	handle("workspace-files", (id, query) =>
 		readSelectedWorkspace(id, async (workspace, signal) => {
 			if (typeof query !== "string" || query.length > 200) throw new Error("查询无效");
-			return rankWorkspaceFiles(await allFiles(workspace, signal), query, undefined, (path) =>
-				workspacePathLabel(workspace, path),
-			);
+			return rankPaths(await allFiles(workspace, signal), query, undefined, (path) => workspacePathLabel(workspace, path));
 		}),
 	);
 	// 右栏打开与预览是用户本人读文件：读成功后告诉订阅了 file.read 的受信扩展。
@@ -7340,7 +7380,7 @@ export function launchWorkbench() {
 			const preview = await previewWorkspaceFile(root, inner, signal, { textBytes: panelTextLimit });
 			const actual = join(root.root, inner);
 			void recordAudit("file.read", { session: id, path: actual, source: "user" }, () => snapshotOf(actual));
-			return { ...preview, attachable: canAttachWorkspaceFile(inner) };
+			return preview;
 		}),
 	);
 	// 右栏的编辑、新建、改名、删除是用户本人的操作，不经模型的权限裁决；改动目录后 @ 补全的清单缓存随之失效。
@@ -7472,30 +7512,52 @@ export function launchWorkbench() {
 	function addPaths(id, paths, fromPanel = false) {
 		return serializeTaskChange(async () => {
 			const owner = draftOwner(id);
-			if (!Array.isArray(paths) || paths.length > 8) throw new Error("每条消息最多添加 8 个附件。");
+			if (!Array.isArray(paths)) throw new Error("文件路径无效。");
 			const workspace = withFolders(owner.workspace);
+			const known = new Set(draftAttachments(owner).map((ref) => ref.id));
 			const refs = [];
+			// 一个文件加不了不影响其他文件：能加的照常加入，剩下的在最后一起说明。
+			const failed = [];
+			let extra = 0;
 			// 加入成功后报给订阅了 attachment.added 的受信扩展：file: 是工作区里的文件（带实际路径），其余是存好的副本。
 			const added = [];
 			try {
-				for (const path of paths) {
-					if (typeof path !== "string" || !path || path.length > 4096) throw new Error("文件路径无效。");
-					if (!canAttachWorkspaceFile(path)) throw new Error(`暂不支持将「${basename(path)}」作为模型附件。`);
-					// 右栏给出工作区路径，拖入与选择给出本机路径；主目录与附加目录里的文件都按引用加入，不复制。
-					const target = fromPanel ? splitWorkspacePath(workspace, path) : undefined;
-					const root = target?.root ?? workspaceRootOf(workspace, path);
-					if (root) {
-						const relative = await approveFile(root, target ? resolve(root.root, target.path) : path);
-						refs.push(fileReference(joinWorkspacePath(workspace, root, relative)));
-						added.push({ name: refs.at(-1).name, reference: "file", path: resolve(root.root, relative) });
-					} else {
-						await trackDraftAssets(owner);
-						refs.push(await importAttachmentFile(sessionsDirectory, id, path));
-						added.push({ name: refs.at(-1).name, reference: "asset", path, ref: refs.at(-1) });
+				for (const path of new Set(paths)) {
+					if (known.size >= attachmentLimit) {
+						extra++;
+						continue;
+					}
+					try {
+						if (typeof path !== "string" || !path || path.length > 4096) throw new Error("文件路径无效。");
+						// 右栏给出工作区路径，拖入与选择给出本机路径；主目录与附加目录里的文件都按引用加入，不复制。
+						const target = fromPanel ? splitWorkspacePath(workspace, path) : undefined;
+						const root = target?.root ?? workspaceRootOf(workspace, path);
+						let ref;
+						let item;
+						if (root) {
+							const relative = await approveFile(root, target ? resolve(root.root, target.path) : path);
+							ref = fileReference(joinWorkspacePath(workspace, root, relative));
+							item = { name: ref.name, reference: "file", path: resolve(root.root, relative) };
+						} else {
+							await trackDraftAssets(owner);
+							ref = await importAttachmentFile(sessionsDirectory, id, path);
+							item = { name: ref.name, reference: "asset", path, ref };
+						}
+						if (known.has(ref.id)) continue;
+						known.add(ref.id);
+						refs.push(ref);
+						added.push(item);
+					} catch (error) {
+						// 读写磁盘的报错（带 syscall）是英文，路径里又常有中文，不能只看有没有汉字。
+						const reason =
+							!error.syscall && /\p{Script=Han}/u.test(error.message)
+								? error.message
+								: "读不了这个文件，请检查它是否还在、是否有权限。";
+						failed.push(`「${typeof path === "string" ? basename(path) : "文件"}」没有加入：${reason.replace(/。$/, "")}。`);
 					}
 				}
 				draftOwner(id);
-				await writeDraft(owner, mergeAttachments(owner, refs));
+				if (refs.length) await writeDraft(owner, mergeAttachments(owner, refs));
 				if (hooks.wants("attachment.added") || hooks.spools("attachment.added").length)
 					for (const { ref, ...item } of added) {
 						const size = await lstat(item.path).then(
@@ -7521,6 +7583,16 @@ export function launchWorkbench() {
 				await discardUnused(owner, refs);
 				throw error;
 			}
+			if (!failed.length && !extra) return;
+			// 能加的已经写入草稿，这里用报错把没加入的告诉界面，三个入口都按错误提示显示。
+			throw new Error(
+				[
+					...(refs.length ? [`已加入 ${refs.length} 个文件。`] : []),
+					...failed.slice(0, 3),
+					...(failed.length > 3 ? [`另有 ${failed.length - 3} 个文件也没有加入。`] : []),
+					...(extra ? [`每条消息最多添加 ${attachmentLimit} 个附件，有 ${extra} 个没有加入。`] : []),
+				].join(""),
+			);
 		});
 	}
 	handle("choose-file", async (id) => {
@@ -7531,8 +7603,8 @@ export function launchWorkbench() {
 			properties: ["openFile", "multiSelections"],
 		});
 		if (!selection.canceled && selection.filePaths.length) {
-			await addPaths(id, selection.filePaths);
 			lastAttachmentDirectory = dirname(selection.filePaths[0]);
+			await addPaths(id, selection.filePaths);
 		}
 	});
 	handle("drop-files", (id, paths) => addPaths(id, paths));
@@ -7567,7 +7639,7 @@ export function launchWorkbench() {
 			const owner = draftOwner(id);
 			if (typeof text !== "string") throw new Error("粘贴的文本无效。");
 			const drafted = draftAttachments(owner);
-			if (drafted.length >= 8) throw new Error("每条消息最多添加 8 个附件。");
+			if (drafted.length >= attachmentLimit) throw new Error(`每条消息最多添加 ${attachmentLimit} 个附件。`);
 			// 以行数命名便于辨认；同名时编号，避免模型按名称引用时出现歧义。
 			const lines = text.split(/\r\n|\r|\n/).length;
 			const names = new Set(drafted.map(({ name }) => name));
@@ -9065,6 +9137,8 @@ export function launchWorkbench() {
 		tidies.close();
 		memory.close();
 		plugins.close();
+		clearTimeout(startupComponents);
+		official.close();
 		clearTimeout(startupUpdate);
 		clearInterval(periodicUpdate);
 		settleOpenWrites(host);

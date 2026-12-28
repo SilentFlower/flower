@@ -429,6 +429,11 @@
 	-webkit-line-clamp: 2;
 }
 
+.plugin-card-progress {
+	width: 100%;
+	height: 4px;
+}
+
 .plugin-card-foot {
 	display: flex;
 	align-items: center;

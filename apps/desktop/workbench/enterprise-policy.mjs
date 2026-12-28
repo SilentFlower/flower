@@ -16,6 +16,7 @@ const fields = new Set([
 	"extensions",
 	"login",
 	"update",
+	"components",
 	"plugins",
 	"models",
 	"usage",
@@ -35,9 +36,12 @@ export const policyFieldApi = Object.freeze({
 	web: "1.4",
 	"builtins.enabled": "1.8",
 	installer: "1.10",
+	components: "1.11",
 });
+/** 后来新增的内置功能与它要求的插件接口版本：旧载荷里没有这个功能，策略写了它的 id 同样按无效退出。 */
+export const policyBuiltinApi = Object.freeze({ "flower-office": "1.11" });
 // 开源版默认关闭、要用户自己打开的内置功能：只有它们用得着由企业改成默认开启。
-const offByDefault = new Set(["computer"]);
+const offByDefault = new Set(["computer", "flower-office"]);
 // 能限定的搜索服务：内置的各家，加上「让别的模型代搜」（model）。
 const searchIds = new Set([...searchProviders.map(({ id }) => id), "model"]);
 // 裁决点（与 extension-hooks.mjs 的 hookPoints 一致）：扩展裁决超时或出错时放行（open）还是拒绝（closed）。
@@ -156,7 +160,12 @@ export function parsePolicy(text, { extensions, builtins, hasFile, ignoreExtra =
 		throw new Error("product.shortName 要是 1～12 字，首尾不留空白，不含控制字符");
 	const avatar = value.product.avatar;
 	if (avatar !== undefined) {
-		if (typeof avatar !== "string" || !/^[\w.-]{1,64}$/.test(avatar) || avatar.startsWith(".") || !avatarTypes.has(extname(avatar).toLowerCase()))
+		if (
+			typeof avatar !== "string" ||
+			!/^[\w.-]{1,64}$/.test(avatar) ||
+			avatar.startsWith(".") ||
+			!avatarTypes.has(extname(avatar).toLowerCase())
+		)
 			throw new Error("product.avatar 要是企业目录里的 .svg 或 .png 文件名");
 		if (hasFile && !hasFile(avatar)) throw new Error(`企业目录里没有头像 ${avatar}`);
 	}
@@ -208,6 +217,24 @@ export function parsePolicy(text, { extensions, builtins, hasFile, ignoreExtra =
 		)
 			throw new Error(`update.manifestUrl 要是 https 地址，不带账号、查询与片段，文件名为 ${updateName}`);
 		update = Object.freeze({ manifestUrl: url.href });
+	}
+
+	// 官方插件要下载的组件放在企业自己的地址上：文件由应用内置的 SHA-256 锁定，换地址换不了内容。
+	let components;
+	if (value.components !== undefined) {
+		if (!isObject(value.components)) throw new Error("components 要是对象");
+		only(value.components, new Set(["baseUrl"]), "components ");
+		const url = URL.parse(value.components.baseUrl ?? "");
+		if (
+			url?.protocol !== "https:" ||
+			url.username ||
+			url.password ||
+			url.search ||
+			url.hash ||
+			!url.pathname.endsWith("/")
+		)
+			throw new Error("components.baseUrl 要是 https 目录地址，以 / 结尾，不带账号、查询与片段");
+		components = Object.freeze({ baseUrl: url.href });
 	}
 
 	const plugins = value.plugins ?? {};
@@ -325,6 +352,7 @@ export function parsePolicy(text, { extensions, builtins, hasFile, ignoreExtra =
 		extensions: Object.freeze(entries),
 		...(login && { login }),
 		...(update && { update }),
+		...(components && { components }),
 		// 企业版缺省不加载用户插件的页面代码：页面里只剩随包扩展与内置代码，扩展的页面调用才不会被第三方代码冒用。
 		plugins: Object.freeze({
 			allowInstall: plugins.allowInstall !== false,

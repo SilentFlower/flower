@@ -1,11 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { lstat, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { basename, extname, isAbsolute, join } from "node:path";
-import { clipAttachmentText, pdfEvidence, workbookEvidence } from "./attachment-reader.mjs";
+import { clipAttachmentText, loadWorkbook, pdfEvidence, workbookEvidence } from "./attachment-reader.mjs";
 import { previewDocx } from "./document-preview.mjs";
 import { readJson, writeJson } from "./storage.mjs";
 import { decodeText } from "./text-codec.mjs";
-import { loadWorkbook } from "./workspace.mjs";
 
 // 每位伙伴最多 20 份、合计 100 万字（按 UTF-16 长度计，中文一个字算 1）；最多 30 位伙伴。
 const documentLimit = 20;

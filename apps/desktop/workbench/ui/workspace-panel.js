@@ -809,7 +809,7 @@
 
 		/**
 		 * 文件行：树形与逐级浏览共用，带右键菜单、拖到输入框与「+」加入对话。
-		 * @param {{name: string, kind: string, attachable?: boolean}} entry 目录项
+		 * @param {{name: string, kind: string}} entry 目录项
 		 * @param {string} path 工作区相对路径
 		 * @param {number} [depth] 树形中的层级，逐级浏览时省略
 		 * @returns {HTMLLIElement} 列表项
@@ -868,8 +868,8 @@
 					})
 					.catch(() => {});
 			});
-			if (entry.attachable) {
-				// 可加入对话的文件行可以拖到输入框，效果与「+」相同。
+			if (!directory) {
+				// 文件行可以拖到输入框，效果与「+」相同。
 				control.draggable = true;
 				control.addEventListener("dragstart", (event) => {
 					event.dataTransfer.setData("application/x-flower-path", path);
@@ -2224,7 +2224,7 @@
 				if (stamp !== revision) return;
 				status();
 				if (file) {
-					previewAdd.hidden = Boolean(attachment) || !result.attachable;
+					previewAdd.hidden = Boolean(attachment);
 					previewAdd.dataset.path = path;
 					updateReference(previewAdd);
 					renderPreview(result, stamp);
