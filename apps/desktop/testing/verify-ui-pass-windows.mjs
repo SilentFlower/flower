@@ -136,7 +136,7 @@ try {
 	await by("prompt").press("Enter");
 	await setTimeout(800);
 	assert.equal(await sendState(), "stop", "空输入回车后仍在运行");
-	assert.match(await lastStatus(), /正在思考|运行中/);
+	assert.match(await lastStatus(), /等模型回复|正在思考|运行中/);
 	await by("prompt").fill("排队的话");
 	assert.equal(await sendState(), "queue");
 	assert.equal(await by("send").getAttribute("title"), "加入队列（当前任务结束后发送）");

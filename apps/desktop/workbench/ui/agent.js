@@ -1486,6 +1486,8 @@ window.agentUI = (() => {
 	const replyPause = 2000;
 	// 等模型回复超过这么久时说明是模型慢，免得以为卡住了。
 	const slowReply = 30_000;
+	// 首包前等过这么久才写出时长：平时一两秒就有，写了反而闪一下。
+	const quietWait = 10_000;
 
 	/**
 	 * 运行中此刻在做什么、从什么时候开始。两步之间也要写明在等什么：只写「已执行几步」看起来像做完了。
@@ -1927,6 +1929,22 @@ window.agentUI = (() => {
 		usage.addEventListener("focusin", placeUsage);
 		let usageKey;
 		let record;
+		const waitText = () =>
+			Date.now() - (record.startedAt ?? Number.POSITIVE_INFINITY) > slowReply ? "等模型回复，这次响应较慢" : "等模型回复";
+		// 首包前的标题行每秒刷新等了多久。时长放在属性里由样式显示：状态文字会被读屏播报，不能每秒变一次。
+		const waitClock = {
+			node: status,
+			show() {
+				const counting = clocks.has(waitClock);
+				const spent = counting ? Date.now() - record.startedAt : 0;
+				const waited = spent > quietWait ? duration(spent) : "";
+				if ((status.dataset.waited ?? "") !== waited) {
+					if (waited) status.dataset.waited = waited;
+					else delete status.dataset.waited;
+				}
+				if (counting && status.textContent !== waitText()) status.textContent = waitText();
+			},
+		};
 		const cancel = button("取消任务", () => actions.cancel(id, record.runId), "quiet cancel-task");
 		const copy = button("", () => actions.copy(id), "quiet copy-reply");
 		copy.title = "复制回复原文";
@@ -2373,9 +2391,14 @@ window.agentUI = (() => {
 					: retrying
 						? retryLabel(record.retry, Date.now())
 						: waiting
-							? "正在思考"
+							? // 收到推理原文才算在思考：关闭思考时，或模型不给原文时，这里只知道还在等。
+								record.reasoning
+								? "正在思考"
+								: waitText()
 							: state;
 				if (status.textContent !== label) status.textContent = label;
+				watchClock(waitClock, waiting && !retrying && !record.reasoning && Boolean(record.startedAt));
+				waitClock.show();
 				const shown = awaitingAnswer ? "awaiting-answer" : retrying ? "retrying" : record.status;
 				if (status.dataset.state !== shown) status.dataset.state = shown;
 				// 重试等待用提醒色显示倒计时，不叠加首包前的扫光。

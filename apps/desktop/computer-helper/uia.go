@@ -210,9 +210,7 @@ func releaseAll(items []*object) {
 
 // chromium 判断窗口是不是浏览器内核自己的顶层窗口：只有它会把投递来的按键交给网页。
 func chromium(window uintptr) bool {
-	var name [64]uint16
-	size, _, _ := className.Call(window, uintptr(unsafe.Pointer(&name[0])), uintptr(len(name)))
-	return strings.HasPrefix(syscall.UTF16ToString(name[:size]), "Chrome_WidgetWin_")
+	return strings.HasPrefix(named(window), "Chrome_WidgetWin_")
 }
 
 // usable 判断窗口现在收不收鼠标和键盘。

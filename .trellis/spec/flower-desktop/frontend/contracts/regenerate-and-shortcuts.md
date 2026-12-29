@@ -44,6 +44,7 @@ render(container, mac) // <dl class="shortcut-list">，帮助对话框与设置�
   8. `submitRequest` 原样重发（会话空闲，不经本机队列）。
 - 不可逆的文件撤销必须排在运行时确认移除之后（Check-All FBK-001）。
 - 重发失败：读回会话文件，请求数已回到移除前（新请求已落盘）时直接返回，不放回草稿；否则用 `mergeAttachments(owner, refs)` 把原附件并入草稿已有附件（超过 8 个或保存失败时 `restored: false`），渲染层把输入框已有文字接在原问题之后，都不覆盖用户未发送的内容（Check-All FBK-002）。
+- **重试**（`retry-request` → `{ record }` 或 `{ removed, record?, draft?, restored?, reason? }`）：最后一轮什么都没做过时在原处重来，同样先 `remove-last-turn` 再重发（两者共用 `resend`）；能不能去掉由运行时核对，桌面不另写判断。被拒绝的（做过操作、有插话、后面又有新一轮）与会话忙、有排队时另起一轮，原记录留着。界面由 `replaceTurn` 统一并入时间线。
 - 存储：`request-history.mjs` 的 `save` 接受请求数减一，并只保留仍在 `snapshot.requests` 中的 `desktopMessages`；其余减少与没有待登记原话的追加仍抛「无法关联桌面请求与原始输入」。
 - 渲染层：`message().update(record, last)` 由 `thread.update` 传入是否为最后一轮；按钮只在 `last && status === "succeeded" && input` 时显示，`actions.regenerate.view()` 依据 `state.compacting`、`state.writeModeBusy`（运行中或子代理未结束）、`state.queue.items.length` 禁用并给出 `title`；状态重绘条件含这三项的变化。`thread.update` 删除不在本次列表中的 view。`timelineFor` 建 `removed` 集合，重答后记入被移除的请求，`reloadHistory` 合并时跳过这些行：合并会保留「时间线有、读回历史没有」的条目，读取早于移除时旧轮次会被带回。
 - 快捷键：Windows 只认 Ctrl、macOS 只认 Cmd（macOS 的 Ctrl 组合交还给文本框）；输入法组字、`repeat`、`defaultPrevented`、Alt 不命中，Shift 只认插件快捷键（见 `ui-plugin-entries.md`）；`dialog[open]` 时不执行。动作复用现有按钮：`#new-session`、`#sidebar-toggle`、`#theme-open` 位于 `[inert]` 中或禁用时不执行；`search` 在侧栏 `inert` 时不执行；`panel` 在右栏已打开时点 `#workspace-panel-close`（开关在会话区内，抽屉或放大时会话区 `inert`），未打开且开关不可见时不执行。执行了才 `preventDefault()`。焦点在终端 iframe 或浏览器视图时按键到不了主文档，Main 不另拦截。启动时按平台写 `aria-keyshortcuts`。

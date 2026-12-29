@@ -75,6 +75,7 @@ const methods = {
 			title: item.title,
 			order: number(item.zIndex) ?? -1,
 			visible: item.isOnScreen && item.minimized !== true,
+			minimized: item.minimized === true,
 			width: item.bounds.width,
 			height: item.bounds.height,
 		}));
@@ -82,10 +83,13 @@ const methods = {
 	/**
 	 * 读一个窗口的界面结构，可带截图。密码框的值在这里就去掉，不出子进程。
 	 * 走 callTool 而不是带类型的 getWindowState：Mac 的密码框只写在 subrole 里，后者不给这个字段。
+	 * Windows 上先请助手让窗口能在后台读：最小化的不激活地还原到最后面，被挡住的网页类窗口恢复画面。助手起不来时照常读。
 	 * @param {{pid: number, id: number, tree: boolean, image: boolean}} input 窗口与要读什么
 	 * @returns {Promise<object>} 元素、只读文字、网页内容的先后顺序与截图（PNG 的 base64）
 	 */
 	async read({ pid, id, tree, image }) {
+		const woken = process.argv[2] ? await ask({ method: "wake", window: id }).catch(() => undefined) : undefined;
+		const began = Date.now();
 		const reply = await driver.callTool(
 			"get_window_state",
 			JSON.stringify({
@@ -128,6 +132,11 @@ const methods = {
 			flow: pageFlow(state),
 			truncated: state.truncated === true,
 			degraded: state.degraded === true ? String(state.degraded_reason ?? "") : "",
+			// 驱动只看窗口有没有被盖住就说内容可能是旧的；画面已经恢复时内容是新的。
+			awake: woken?.asleep !== true && woken !== undefined,
+			restored: woken?.restored === true,
+			// 读取本身用的毫秒数，不含上面唤醒窗口的时间：唤醒要零点几秒到一秒，算进去会把网页类窗口当成读得慢的软件。
+			took: Date.now() - began,
 			image: reply.images[0]?.dataBase64,
 			// 截图上的位置换算到屏幕要用：窗口在屏幕上的位置（驱动只随截图给）与截图缩小的比例。
 			bounds: state.window_bounds,
@@ -159,9 +168,10 @@ const methods = {
 	/**
 	 * 触发网页类窗口里的控件（仅 Windows）。驱动对它们只会按坐标投递点击：下拉选项在另一个弹出窗口里，点不到；
 	 * 滚出可见范围的控件会点到那个位置上别的东西。
-	 * gesture 是在画面的某个位置双击、右键、长按或拖动（屏幕像素）；不是网页类窗口时答复为空，由调用方改走驱动。
-	 * @param {{method: "press" | "choose" | "key" | "gesture", window: number, role?: string, name?: string, automationId?: string, frame?: object, text?: string, key?: string, clicked?: boolean, kind?: string, from?: object, to?: object, duration?: number}} request 控件与动作；clicked 为下拉框或输入框已经点过
-	 * @returns {Promise<{done?: boolean, opened?: boolean}>} done 已执行；opened 点开了但读不到选项；都没有时要按位置点，控件已露出来
+	 * gesture 是在画面的某个位置单击、双击、右键、长按或拖动（屏幕像素）；不是网页类窗口时答复为空，由调用方改走驱动。
+	 * fill 填写被完全挡住的窗口里的输入框：驱动这时一律拒绝。
+	 * @param {{method: "press" | "choose" | "key" | "gesture" | "fill", window: number, role?: string, name?: string, automationId?: string, frame?: object, text?: string, key?: string, clicked?: boolean, kind?: string, from?: object, to?: object, duration?: number}} request 控件与动作；clicked 为下拉框或输入框已经点过
+	 * @returns {Promise<{done?: boolean, opened?: boolean, menu?: boolean}>} done 已执行；menu 右键弹出了浏览器自带的菜单、已经收起；opened 点开了但读不到选项；都没有时要按位置点，控件已露出来
 	 */
 	async web(request) {
 		if (!process.argv[2]) throw new Error("网页里的这一步没有执行：缺少操作网页的助手程序。");

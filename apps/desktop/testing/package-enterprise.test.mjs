@@ -182,6 +182,15 @@ test("企业打包：输出要是与输入互不包含的新目录；载荷要�
 		await packageEnterprise({ payload, source, output: join(root, field), runtime });
 		await writeFile(markerPath, JSON.stringify(marker));
 	}
+	// 老字段里后来加的一项：认识 usage 的载荷不一定认识 points。
+	const usage = { currency: "CNY", rate: 7.3, points: { name: "积分", per: 100 } };
+	await writeFile(policyPath, JSON.stringify({ ...policy, usage }));
+	await writeFile(markerPath, JSON.stringify({ ...marker, pluginApiVersion: "1.11" }));
+	await assert.rejects(
+		packageEnterprise({ payload, source, output, runtime }),
+		/策略字段 usage\.points 要用插件接口 1\.12/,
+	);
+	await writeFile(markerPath, JSON.stringify(marker));
 	// 后来新增的内置功能也一样：旧载荷不认识它的 id。
 	for (const [index, builtins] of [{ enabled: ["flower-office"] }, { disabled: ["flower-office"] }].entries()) {
 		await writeFile(policyPath, JSON.stringify({ ...policy, builtins }));

@@ -443,7 +443,17 @@ export function createDesktopUpdater({
 						return;
 					}
 					const { sealed } = await readJson(receipt());
-					const stored = JSON.parse(storage.decryptString(Buffer.from(sealed, "base64")));
+					let text;
+					try {
+						text = storage.decryptString(Buffer.from(sealed, "base64"));
+					} catch {
+						// 回执是换存法之前写的（Mac 见 local-secrets.mjs），或换了系统账户：当作没下载过，重新检查就行，不报错。
+						await rm(receipt(), { force: true });
+						await pruneCache(folder);
+						if (installFailure) publish("error", installFailure);
+						return;
+					}
+					const stored = JSON.parse(text);
 					const candidate = candidateOf(config, stored.manifest);
 					if (signal.aborted) return;
 					if (!newerVersion(candidate.version, version)) {

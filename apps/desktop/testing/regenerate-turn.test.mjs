@@ -235,3 +235,97 @@ test("移除被拒时不撤销文件；移除后重发失败时原问题与附�
 		["草稿附件.txt", "原附件.txt"],
 	);
 });
+
+test("重试：没做过操作的最后一轮在原处重来；做过操作的、后面又有新一轮的另起一轮，原记录留着", {
+	timeout: 60000,
+}, async (t) => {
+	const root = await mkdtemp(join(tmpdir(), "flower-retry-"));
+	const workspace = join(root, "工作区");
+	const attachment = join(root, "资料.txt");
+	await mkdir(workspace);
+	await writeFile(attachment, "附件内容");
+	let hold = new Promise(() => {});
+	const fixture = await startMockModel({
+		async attachmentReply(messages) {
+			const current = messages.findLast(({ role }) => role === "user")?.content;
+			const input = typeof current === "string" ? current : current[0].text;
+			if (input === "写报告" && messages.at(-1).role !== "tool") return { markdown: "# 报告\n\n写到一半。" };
+			await hold;
+			return { text: `已回复 ${input}` };
+		},
+	});
+	const desktop = await launchDesktop(root);
+	const { api } = desktop;
+	t.after(async () => {
+		await desktop.close();
+		await fixture.close();
+		await rm(root, { recursive: true, force: true, maxRetries: 3 });
+	});
+	const finish = async (run, status) => {
+		const event = await desktop.event((item) => item.type === "terminal" && item.requestId === run.requestId);
+		assert.equal(event.status, status, event.failure?.message);
+	};
+	const cancel = async (run) => {
+		const { runId } = await desktop.event((item) => item.type === "started" && item.requestId === run.requestId);
+		await api.cancel(session, run.requestId, runId);
+		await finish(run, "cancelled");
+	};
+	const rows = async () =>
+		(await api.history(session)).map(({ requestId, input, status }) => [requestId, input, status]);
+	await desktop.state((s) => s.ready);
+	await api.saveModel({ serviceId: "", name: "本机回环", baseUrl: fixture.baseUrl, modelId: "local-test", apiKey: "" });
+	desktop.choose(workspace);
+	const session = await api.chooseWorkspace();
+
+	desktop.choose(attachment);
+	await api.chooseFile(session);
+	const stuck = await api.submit(session, "你是什么模型？");
+	await cancel(stuck);
+	hold = undefined;
+	const again = await api.retryRequest(session, stuck.requestId);
+	assert.equal(again.removed, stuck.requestId);
+	assert.deepEqual(
+		again.record.attachments.map(({ name }) => name),
+		["资料.txt"],
+	);
+	await finish(again.record, "succeeded");
+	assert.deepEqual(await rows(), [[again.record.requestId, "你是什么模型？", "succeeded"]]);
+
+	// 后面又有新一轮的：去掉它会改动中间的历史，另起一轮。
+	hold = new Promise(() => {});
+	const older = await api.submit(session, "旧问题");
+	await cancel(older);
+	hold = undefined;
+	await finish(await api.submit(session, "新问题"), "succeeded");
+	const appended = await api.retryRequest(session, older.requestId);
+	assert.equal(appended.removed, undefined);
+	await finish(appended.record, "succeeded");
+	assert.deepEqual(
+		(await rows()).map(([, input, status]) => `${input}:${status}`),
+		["你是什么模型？:succeeded", "旧问题:cancelled", "新问题:succeeded", "旧问题:succeeded"],
+	);
+
+	// 写过文件的：原记录与产物都要留着。
+	hold = new Promise(() => {});
+	const wrote = await api.submit(session, "写报告");
+	await desktop.event((item) => item.type === "tool_result" && item.requestId === wrote.requestId);
+	await cancel(wrote);
+	hold = undefined;
+	const second = await api.retryRequest(session, wrote.requestId);
+	assert.equal(second.removed, undefined);
+	await finish(second.record, "succeeded");
+	const kept = (await api.history(session)).find(({ requestId }) => requestId === wrote.requestId);
+	assert.equal(kept.artifacts.length, 1);
+
+	// 没能重新发出：原问题与附件回到草稿，并说明原因。
+	hold = new Promise(() => {});
+	const lost = await api.submit(session, "再问一次");
+	await cancel(lost);
+	desktop.failNextWorkerCall((frame) => (frame.type === "submit" ? "工作进程已退出" : undefined));
+	const failed = await api.retryRequest(session, lost.requestId);
+	assert.deepEqual(
+		[failed.removed, failed.draft, failed.restored, failed.record],
+		[lost.requestId, "再问一次", true, undefined],
+	);
+	assert.match(failed.reason, /工作进程已退出/);
+});

@@ -597,6 +597,8 @@ window.flowerTheme = (() => {
 	}
 	active = saved;
 	paint();
+	// 企业版：页面里写死的是开源版的首页，扩展加载完才换成企业的。准备好之前只显示底色（ui/gate.css），再一次露出来。
+	if (window.flower?.policy?.brand) document.documentElement.dataset.starting = "";
 	// 页面加载完按解析出的实际颜色再画一次；核对快照（settle）等外部插件加载完再做。
 	document.addEventListener("DOMContentLoaded", () => paint(), { once: true });
 	system.addEventListener("change", () => {
@@ -613,6 +615,10 @@ window.flowerTheme = (() => {
 		addIcon,
 		mountStyles,
 		settle,
+		/** 企业版准备好了，露出工作台。@returns {void} */
+		reveal() {
+			delete document.documentElement.dataset.starting;
+		},
 		get defaults() {
 			return defaults();
 		},

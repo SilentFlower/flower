@@ -278,7 +278,7 @@ test("自动压缩设置：关闭时上下文已满不压缩并标记，开启 5
 
 	await api.saveCompaction(true, 50);
 	assert.deepEqual((await api.state()).compaction, { auto: true, threshold: 50 });
-	const retried = await api.retryRequest(id, failed.requestId);
+	const { record: retried } = await api.retryRequest(id, failed.requestId);
 	const terminal = await desktop.event((event) => event.requestId === retried.requestId && event.type === "terminal");
 	assert.equal(terminal.status, "succeeded", terminal.failure?.message);
 	assert(summaries > 0, "开启后应先压缩再发送");

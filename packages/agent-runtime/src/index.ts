@@ -552,8 +552,14 @@ class SessionRunner {
 					throw new RuntimeError("invalid-input", "子代理尚未结束，结束后再重新回答");
 				}
 				const record = snapshot.requests.at(-1);
-				if (record?.requestId !== requestId || record.status !== "succeeded") {
+				if (record?.requestId !== requestId || !(record.status === "succeeded" || untouched(record))) {
 					throw new RuntimeError("invalid-input", "只能重新回答最后一轮成功的回答");
+				}
+				if (record.status !== "succeeded") {
+					// 未完成的一轮没有进入模型消息，也没留下工具回执：去掉请求记录就回到了提问之前。
+					snapshot.requests.pop();
+					await this.commit(snapshot, []);
+					return structuredClone(record);
 				}
 				const index = userMessageIndex(snapshot.messages, record);
 				if (index < 0) throw new RuntimeError("invalid-input", "这一轮的上下文位置无法核对，请改用「编辑重发」");
@@ -1238,6 +1244,20 @@ function userMessageIndex(messages: readonly AgentMessage[], record: RequestReco
 		message?.role === "user" && "flowerRequestId" in message && message.flowerRequestId === record.requestId;
 	const index = record.userMessageIndex ?? messages.findIndex(owns);
 	return owns(messages[index]) ? index : -1;
+}
+
+/**
+ * 判断未完成的一轮是否什么都没做过：没有开始过工具，也没有插话。做过操作的要留着记录，插话是用户说过的话，都不能去掉。
+ * @param record 请求记录
+ * @returns 可以整轮去掉时为真
+ */
+function untouched(record: RequestRecord): boolean {
+	return (
+		["failed", "cancelled", "interrupted", "denied"].includes(record.status) &&
+		!record.toolResults.length &&
+		!record.steps?.length &&
+		!record.steers?.length
+	);
 }
 
 function queued(requests: RequestRecord[]): RequestRecord[] {

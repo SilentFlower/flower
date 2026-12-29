@@ -1097,7 +1097,6 @@ describe("移除最后一轮", () => {
 		const failed = await host.client.submit(session, "失败的提问");
 		expect(await host.result(failed.requestId)).toMatchObject({ status: "failed" });
 		await expect(host.client.removeLastTurn(session, first.requestId)).rejects.toThrow("只能重新回答最后一轮成功的回答");
-		await expect(host.client.removeLastTurn(session, failed.requestId)).rejects.toThrow("只能重新回答最后一轮成功的回答");
 
 		const held = numbered(new Promise<void>((resolve) => (release = resolve)));
 		const busy = fixture(memory(), held.streamFn);
@@ -1125,6 +1124,48 @@ describe("移除最后一轮", () => {
 			}),
 		}).bindSubject(subject, () => undefined);
 		await expect(client.removeLastTurn(session, first.requestId)).rejects.toThrow("当前宿主不支持移除对话");
+	});
+
+	it("没做过操作的未完成轮次也能移除，前文与检查点不变；开始过工具或有插话的保留", async () => {
+		const store = memory();
+		const run = numbered();
+		const host = fixture(store, run.streamFn);
+		await host.submit("第一问");
+		expect(await host.client.compact(session)).toBe(true);
+		const before = await host.client.getSession(session);
+		const failed = await host.client.submit(session, "失败的提问");
+		expect(await host.result(failed.requestId)).toMatchObject({ status: "failed" });
+		const events = host.events.length;
+		const { version, lastSequence } = await host.client.getSession(session);
+		expect(await host.client.removeLastTurn(session, failed.requestId)).toMatchObject({
+			requestId: failed.requestId,
+			status: "failed",
+		});
+		expect(host.events).toHaveLength(events);
+		expect(await host.client.getSession(session)).toEqual({ ...before, version, lastSequence });
+		expect(await host.submit("第二问")).toMatchObject({ status: "succeeded" });
+		expect(run.calls.at(-1)?.body).not.toContain("失败的提问");
+
+		const step = { toolName: "write_file", toolCallId: "call-1" };
+		for (const [name, change] of [
+			["开始过工具", { steps: [step] }],
+			["留有工具结果", { toolResults: [{ ...step, text: ["已写入"], isError: false }] }],
+			["有插话", { steers: [{ steerId: "s1", input: "换个写法", status: "delivered" }] }],
+		] as const) {
+			const again = await host.client.submit(session, "失败的提问");
+			await host.result(again.requestId);
+			const stored = await store.load(scope);
+			if (!stored) throw new Error("会话未保存");
+			Object.assign(stored.requests.at(-1) ?? {}, change);
+			await store.save(scope, stored);
+			const restarted = fixture(store, numbered().streamFn);
+			await expect(restarted.client.removeLastTurn(session, again.requestId), name).rejects.toThrow(
+				"只能重新回答最后一轮成功的回答",
+			);
+			// 恢复成没做过操作的，下一种情况从同样的会话开始。
+			Object.assign(stored.requests.at(-1) ?? {}, { steps: undefined, toolResults: [], steers: undefined });
+			await store.save(scope, stored);
+		}
 	});
 
 	it("检查点已包含这一轮时删除，只覆盖前文时保留", async () => {

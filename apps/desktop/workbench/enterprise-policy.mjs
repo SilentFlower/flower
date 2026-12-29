@@ -38,6 +38,7 @@ export const policyFieldApi = Object.freeze({
 	installer: "1.10",
 	components: "1.11",
 	"update.betaManifestUrl": "1.11",
+	"usage.points": "1.12",
 });
 /** 后来新增的内置功能与它要求的插件接口版本：旧载荷里没有这个功能，策略写了它的 id 同样按无效退出。 */
 export const policyBuiltinApi = Object.freeze({ "flower-office": "1.11" });
@@ -261,12 +262,24 @@ export function parsePolicy(text, { extensions, builtins, hasFile, ignoreExtra =
 	let usage;
 	if (value.usage !== undefined) {
 		if (!isObject(value.usage)) throw new Error("usage 要是对象");
-		only(value.usage, new Set(["currency", "rate"]), "usage ");
-		const { currency, rate } = value.usage;
+		only(value.usage, new Set(["currency", "rate", "points"]), "usage ");
+		const { currency, rate, points } = value.usage;
 		if (currency !== "USD" && currency !== "CNY") throw new Error('usage.currency 要是 "USD" 或 "CNY"');
 		if (typeof rate !== "number" || !(rate >= 0.01 && rate <= 1000))
 			throw new Error("usage.rate 要是 1 美元折合的人民币，0.01 到 1000 之间的数字");
-		usage = Object.freeze({ currency, rate });
+		if (points !== undefined) {
+			if (!isObject(points)) throw new Error("usage.points 要是对象");
+			only(points, new Set(["name", "per"]), "usage.points ");
+			if (typeof points.name !== "string" || !/^[^\p{Cc}\s]{1,6}$/u.test(points.name))
+				throw new Error("usage.points.name 要是 1～6 个字，如「积分」");
+			if (typeof points.per !== "number" || !(points.per >= 0.01 && points.per <= 100_000))
+				throw new Error("usage.points.per 要是 1 个 currency 折合多少，0.01 到 100000 之间的数字");
+		}
+		usage = Object.freeze({
+			currency,
+			rate,
+			...(points && { points: Object.freeze({ name: points.name, per: points.per }) }),
+		});
 	}
 
 	const web = value.web ?? {};
@@ -369,6 +382,7 @@ export function parsePolicy(text, { extensions, builtins, hasFile, ignoreExtra =
 		// allowCustom 为 false 时只用随包扩展提供的托管模型服务：员工不能新建、修改自建服务，已有的自建服务不显示也不能用。
 		models: Object.freeze({ allowCustom: models.allowCustom !== false }),
 		// 花费统一折算成这一种币种显示（rate 为 1 美元折合的人民币），记账不变；没有时美元、人民币分开显示。
+		// 有 points 时再换成企业自己的积分显示（per 为 1 个 currency 折合多少）。
 		...(usage && { usage }),
 		// 只列出、只允许使用这些搜索服务；没有时全部可用。
 		web: Object.freeze({ ...(web.providers && { providers: Object.freeze([...new Set(web.providers)]) }) }),

@@ -170,8 +170,9 @@ export async function launchDesktop(root, { version = "test", safeStorage = {}, 
 			},
 		},
 		dialog: {
-			showMessageBox: async (_window, options) => {
-				prompts.push(options);
+			// 窗口还没建时不带窗口参数。
+			showMessageBox: async (...args) => {
+				prompts.push(args.at(-1));
 				return { response: dialogAnswer };
 			},
 			// choose 可给一个路径，或给多个路径（多选对话框）。

@@ -13,6 +13,8 @@ window.flowerExternal = (() => {
 	let migrated = false;
 	// 本页已把随安装包提供的扩展的结果报给主进程。
 	let reported = false;
+	// 本页第一次加载已经结束（含失败）。
+	let loaded = false;
 	let queue = Promise.resolve();
 	let notify = () => {};
 	const message = (error) =>
@@ -247,7 +249,14 @@ window.flowerExternal = (() => {
 			report(outcomes);
 			if (marked) await host.loading(false).catch((error) => console.warn("插件加载标记清除失败", error));
 			window.flowerTheme.settle();
+			loaded = true;
+			reveal();
 		}
+	}
+
+	/** 随包扩展加载完、关卡也开放了，才露出企业版的工作台：早一步会闪出开源版的首页。@returns {void} */
+	function reveal() {
+		if (loaded && window.flowerGate.state() === "open") window.flowerTheme.reveal();
 	}
 
 	/**
@@ -418,6 +427,7 @@ window.flowerExternal = (() => {
 	}
 
 	return Object.freeze({
+		reveal,
 		start,
 		install,
 		uninstall,

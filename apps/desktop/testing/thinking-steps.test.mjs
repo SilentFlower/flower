@@ -204,6 +204,39 @@ test("运行状态：两步之间写在等模型并计时，慢了说明；正�
 	assert.equal(text(), "正在停止");
 });
 
+test("首包前的状态：没收到推理原文时写「等模型回复」，关闭思考也不会写成在思考；等久了写出时长；收到原文才写「正在思考」", () => {
+	const { window, agentUI, document, run, now, tick } = load();
+	run("ui/usage-format.js");
+	window.flowerMarkdown = { view: () => ({ update() {}, flush() {}, dispose() {} }) };
+	window.flowerAttachments = { view: () => Object.assign(() => {}, { dispose() {} }) };
+	window.flowerBrand = { avatar: "", name: "Flower" };
+	const scroll = document.createElement("div");
+	const root = document.createElement("div");
+	scroll.append(root);
+	document.body.append(scroll);
+	const thread = agentUI.thread(root, scroll, {}, document.createElement("button"));
+	const record = { requestId: "a", status: "running", input: "你好", steps: [] };
+	thread.update([record]);
+	const status = root.querySelector(".status");
+	assert.equal(status.textContent, "等模型回复");
+	assert.equal(status.hasAttribute("data-thinking"), true, "等待时仍有扫光");
+	const started = { ...record, startedAt: now() - 3000 };
+	thread.update([started]);
+	assert.equal(status.dataset.waited, undefined, "平时一两秒就有，不写时长");
+	tick(9000);
+	assert.deepEqual([status.textContent, status.dataset.waited], ["等模型回复", "12 秒"]);
+	tick(28_000);
+	assert.deepEqual([status.textContent, status.dataset.waited], ["等模型回复，这次响应较慢", "40 秒"]);
+	thread.update([{ ...started, retry: { attempt: 1, reason: "timeout", until: now() + 2000 } }]);
+	assert.equal(status.dataset.waited, undefined, "重试倒计时自己写着时间");
+	thread.update([{ ...started, status: "cancelled" }]);
+	assert.deepEqual([status.textContent, status.dataset.waited], ["已取消", undefined]);
+	thread.update([{ ...record, reasoning: "先看问题。", thinking: "先看问题。" }]);
+	assert.equal(status.textContent, "正在思考");
+	thread.update([{ ...record, text: "你好" }]);
+	assert.equal(status.textContent, "运行中");
+});
+
 test("运行状态：收起时标题下显示命令的最新一行输出，结束后去掉", () => {
 	const { agentUI, document, now } = load();
 	const steps = agentUI.toolSteps();

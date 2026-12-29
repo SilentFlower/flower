@@ -23,6 +23,22 @@
 .gate::backdrop {
 	background: var(--canvas);
 }
+/* 企业版启动：准备好之前只显示底色，脚本中途出错时过一会儿照样露出来。用透明而不是隐藏：输入框要能先拿到焦点。 */
+:root[data-starting] body {
+	background: var(--canvas);
+}
+:root[data-starting] body > :not(.gate) {
+	opacity: 0;
+	animation: gate-late 0s 10s forwards;
+}
+:root[data-starting] .gate[open] {
+	animation: none;
+}
+@keyframes gate-late {
+	to {
+		opacity: 1;
+	}
+}
 .gate-body {
 	display: flex;
 	flex-direction: column;
@@ -65,6 +81,11 @@
 }
 :is(.gate-problems, .gate-login, .gate-actions)[hidden] {
 	display: none;
+}
+/* 平时一会儿就好，等久了才说在等什么，免得一闪而过。 */
+.gate:is([data-state="loading"], [data-state="checking"]) .gate-body {
+	opacity: 0;
+	animation: gate-late 0s 0.8s forwards;
 }
 
 /* 侧栏底部的当前用户（企业版登录后）：同设置行的版式，名字首字当头像。 */

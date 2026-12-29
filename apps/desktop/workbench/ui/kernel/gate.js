@@ -30,6 +30,7 @@
 		view = next;
 		const workbench = by("workbench");
 		if (next.state === "open") {
+			window.flowerExternal?.reveal();
 			if (dialog.open) dialog.close();
 			delete workbench.dataset.gate;
 		} else {
@@ -57,6 +58,7 @@
 			actions.hidden = !blocked && !stuck;
 			retry.hidden = !blocked;
 			if (!blocked) window.flowerUI.feedback(feedback, "");
+			dialog.dataset.state = next.state;
 			workbench.dataset.gate = next.state;
 			if (!dialog.open) dialog.showModal();
 		}

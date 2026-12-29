@@ -199,6 +199,21 @@ test("企业 Mac 频道：读策略地址同目录下按芯片命名的清单，
 	assert.equal(reopened.state().phase, "ready");
 	assert.deepEqual(staged, ["1.0.1", "1.0.1"]);
 	assert.equal(reopened.wantsInstall(), true, "退出时安装的安排从回执恢复，不是重新下载");
+	// 更新后换了加密的存法，上一版写的回执解不开：不报错，照常重新检查。
+	const phases = [];
+	const changed = launch({
+		fetcher,
+		notify: () => phases.push(changed.state().phase),
+		storage: {
+			isEncryptionAvailable: () => true,
+			encryptString: (text) => Buffer.from(`新${text}`),
+			decryptString() {
+				throw new Error("解不开");
+			},
+		},
+	});
+	assert.equal((await changed.check()).phase, "ready");
+	assert.ok(!phases.includes("error"), phases.join("、"));
 });
 
 test("认出了安装却换不了时不检查更新，更新页显示原因", async (t) => {
@@ -440,6 +455,35 @@ test("失败清单、摘要、降级及退出取消均保留当前版", async (t
 	assert.equal(updater.restart().phase, "installing");
 	await updater.onQuit();
 	assert.deepEqual(handoff, [{ version: "1.0.1", restart: true, userData: profile }]);
+});
+
+test("回执解不开时，上次没装成的原因照样告诉用户", async (t) => {
+	const config = await serve(t, (req, res) => {
+		if (req.url === "/flower-desktop-update.json") return res.end(JSON.stringify(manifest));
+		res.end(archive);
+	});
+	const { launch } = await host(t, config);
+	const first = launch({
+		startInstall: async () => {
+			throw new Error("测试助手未准备好");
+		},
+	});
+	await first.check();
+	await first.schedule(true);
+	await assert.rejects(first.onQuit(), /测试助手/);
+	const errors = [];
+	const changed = launch({
+		notify: () => errors.push(changed.state().error),
+		storage: {
+			isEncryptionAvailable: () => true,
+			encryptString: (text) => Buffer.from(text),
+			decryptString() {
+				throw new Error("解不开");
+			},
+		},
+	});
+	await changed.check();
+	assert.ok(errors.some((text) => /上次更新未能交给启动器/.test(text)));
 });
 
 test("助手交接失败后恢复已准备版本并撤销旧的退出安排", async (t) => {

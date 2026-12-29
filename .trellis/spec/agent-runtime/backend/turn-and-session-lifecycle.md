@@ -18,7 +18,7 @@ export function checkpointWithin(history: readonly AgentMessage[], checkpoint?: 
 
 ### 3. Contracts
 
-- 在 `withAccess` 串行区内校验并提交：只对原生 `model` 授权；`this.active`（运行中或压缩中）与 `queued` 请求、未结束的子代理都拒绝；最后一条请求必须是传入的 `requestId` 且为 `succeeded`。
+- 在 `withAccess` 串行区内校验并提交：只对原生 `model` 授权；`this.active`（运行中或压缩中）与 `queued` 请求、未结束的子代理都拒绝；最后一条请求必须是传入的 `requestId`，且为 `succeeded`，或未完成（`failed`/`cancelled`/`interrupted`/`denied`）又什么都没做过：没有 `steps`、`toolResults` 与 `steers`（`untouched`）。后一种没有进入 `messages`，只去掉请求记录。做过操作的要留着工具回执给模型核对，插话是用户说过的话，都拒绝。
 - 本轮提问位置：`record.userMessageIndex ?? messages.findIndex(flowerRequestId === requestId)`，该位置的消息必须是带同一 `flowerRequestId` 的 user 消息，否则拒绝。
 - 提交内容：`requests.pop()`；`messages = messages.slice(0, index)`。本轮开头送入的子代理结果在提问之前，属于更早派出的子代理，随前文保留。
 - 检查点：`checkpointWithin(截断后的 messages, 原检查点)` 按截断后归一化正文长度重验 `through`。超出时删除 `contextCheckpoint`：摘要已归纳了被删的内容，留着会在新消息补齐长度后重新生效，把旧回答带回上下文。完整消息仍在，之后按自动压缩或手动压缩重建。
@@ -32,7 +32,7 @@ export function checkpointWithin(history: readonly AgentMessage[], checkpoint?: 
 | `createExecution` 授权 | `RuntimeError("invalid-input", "当前宿主不支持移除对话")` |
 | 有活动运行、压缩或排队请求 | `RuntimeError("invalid-input", "会话正在运行，结束后再重新回答")` |
 | 有未结束的子代理 | `RuntimeError("invalid-input", "子代理尚未结束，结束后再重新回答")` |
-| 目标不是最后一条请求、不是 `succeeded`、或会话为空 | `RuntimeError("invalid-input", "只能重新回答最后一轮成功的回答")` |
+| 目标不是最后一条请求、未完成但做过操作或有插话、或会话为空 | `RuntimeError("invalid-input", "只能重新回答最后一轮成功的回答")` |
 | 定位不到本轮提问（早期记录既无 `userMessageIndex` 也无 `flowerRequestId`） | `RuntimeError("invalid-input", "这一轮的上下文位置无法核对，请改用「编辑重发」")` |
 
 ### 5. Scenarios and Examples
@@ -47,7 +47,8 @@ export function checkpointWithin(history: readonly AgentMessage[], checkpoint?: 
 
 - `packages/agent-runtime/test/context-window.test.ts`「移除最后一轮」：
   - 移除后状态回到上一轮结束时、不发事件、`lastSequence` 不变，重发同一问题时上下文不含旧回答；
-  - 非最后一轮与失败轮拒绝，运行中与排队时拒绝，`createExecution` 拒绝；
+  - 没做过操作的未完成轮次能移除、前文与检查点不变，开始过工具或有插话的拒绝；
+  - 非最后一轮拒绝，运行中与排队时拒绝，`createExecution` 拒绝；
   - 检查点覆盖这一轮时删除，只覆盖前文时保留；
   - 本轮子代理置为已送达，更早轮次的未送达结果不变。
 

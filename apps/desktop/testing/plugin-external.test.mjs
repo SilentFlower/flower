@@ -52,7 +52,13 @@ function page({ listed = { safe: false, notices: [], plugins: [] }, stored = {},
 		settle() {
 			theme.settled++;
 		},
+		revealed: 0,
+		reveal() {
+			theme.revealed++;
+		},
 	};
+	// 开源版一直开放；企业版的关卡由主进程推进。
+	const gate = { state: "open" };
 	const host = {
 		// 页面报给主进程的随包扩展结果（加载序号与各扩展的结果）。
 		reports: [],
@@ -123,6 +129,7 @@ function page({ listed = { safe: false, notices: [], plugins: [] }, stored = {},
 		},
 		addEventListener() {},
 		flowerTheme: theme,
+		flowerGate: { state: () => gate.state },
 		flower: {
 			plugins: host,
 			policy,
@@ -162,6 +169,7 @@ function page({ listed = { safe: false, notices: [], plugins: [] }, stored = {},
 		external: window.flowerExternal,
 		host,
 		theme,
+		gate,
 		skins,
 		calls,
 		store,
@@ -268,6 +276,26 @@ test("撤销定义：释放登记、保留停用状态给新定义；卸载成�
 	assert.equal(await plugins.undefine("models"), false, "内置插件不能撤销定义");
 });
 
+test("企业版等扩展加载完、关卡也开放了才露出工作台，两者谁先到都一样；加载失败也会露出来", async () => {
+	const early = page({ listed: { safe: false, plugins: [entry()] } });
+	early.external.reveal();
+	assert.equal(early.theme.revealed, 0, "关卡先开放：扩展还没加载完");
+	await early.external.start({ toast() {} });
+	assert.equal(early.theme.revealed, 1);
+
+	const waiting = page({ listed: { safe: false, plugins: [entry()] } });
+	waiting.gate.state = "checking";
+	await waiting.external.start({ toast() {} });
+	assert.equal(waiting.theme.revealed, 0, "还在登录");
+	waiting.gate.state = "open";
+	waiting.external.reveal();
+	assert.equal(waiting.theme.revealed, 1);
+
+	const failing = page({ listed: undefined });
+	await failing.external.start({ toast() {} });
+	assert.equal(failing.theme.revealed, 1);
+});
+
 test("加载外部插件：逐个定义、加载期间留标记、结束后核对皮肤；坏插件只标红自己；样式表插在皮肤样式表前", async () => {
 	const listed = {
 		safe: false,
@@ -278,7 +306,7 @@ test("加载外部插件：逐个定义、加载期间留标记、结束后核�
 	const toasts = [];
 	await external.start({ toast: (text, options) => toasts.push({ text, options }) });
 	assert.deepEqual(plain(calls), [["migrateDisabled", []], ["list"], ["loading", true], ["loading", false]]);
-	assert.equal(theme.settled, 1);
+	assert.deepEqual([theme.settled, theme.revealed], [1, 1]);
 	assert.deepEqual(
 		toasts.map(({ text }) => text),
 		["上次升级「问候」没有完成，已保留 1.0.0。"],

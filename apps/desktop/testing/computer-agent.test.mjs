@@ -71,6 +71,10 @@ function computer({ own = () => false, idle = () => 60, mac } = {}) {
 		now: 0,
 		flows: {},
 		degraded: "",
+		awake: false,
+		// 读取本身用的毫秒数。
+		took: 200,
+		restored: 0,
 		web: () => ({ done: true }),
 		// 窗口在屏幕上的位置；截图缩小一半，所以截图上的 (x, y) 在屏幕上是 (100 + 2x, 50 + 2y)。
 		bounds: { x: 100, y: 50, width: 2000, height: 1000 },
@@ -100,6 +104,10 @@ function computer({ own = () => false, idle = () => 60, mac } = {}) {
 						flow: args.tree ? state.flows[args.id]?.() : undefined,
 						truncated: false,
 						degraded: state.degraded,
+						awake: state.awake,
+						// 只有真的还原的那一次才报。
+						restored: state.restored-- > 0,
+						took: state.took,
 						image: args.image ? "PNG" : undefined,
 						// 与真实驱动一致：窗口在屏幕上的位置只随截图给出。
 						...(args.image && {
@@ -589,6 +597,10 @@ test("浏览器第一次读取只有它自己的按钮：再读一次才给模�
 	pc.state.screens[100] = () =>
 		reads++ ? elements : elements.map((one) => ({ ...one, web: false, name: "浏览器按钮" }));
 	pc.state.flows[100] = () => (reads > 1 ? flow : undefined);
+	// 窗口被挡住时要先唤醒，电脑忙时能花一秒多：这不算读得慢，照样再读一次。
+	pc.state.hold = async (method) => {
+		if (method === "read") pc.state.now += 1500;
+	};
 	assert.match(await pc.look(), /甲\n启用/);
 	assert.equal(reads, 2);
 	await pc.look();
@@ -600,8 +612,8 @@ test("浏览器第一次读取只有它自己的按钮：再读一次才给模�
 	slow.state.hold = async (method) => {
 		if (method !== "read") return;
 		count++;
-		slow.state.now += 2500;
 	};
+	slow.state.took = 2500;
 	await slow.do({ action: "read", window: "w3" });
 	assert.equal(count, 1);
 });
@@ -631,11 +643,143 @@ test("网页里的点击直接触发控件；触发不了的重新取位置再�
 	pc.state.degraded = "chromium_occluded_possibly_stale";
 	await assert.rejects(pc.do({ action: "click", window: "w1", ref: pc.ref(text, "Button") }), /完全挡住了.*没有执行/);
 	pc.state.reply = { refused: "background_unavailable: the window is occluded" };
+	pc.state.web = () => ({});
 	await assert.rejects(pc.do({ action: "type", window: "w1", ref: pc.ref(text, "Edit"), text: "x" }), /完全挡住了/);
 
 	const mac = await browse(["甲"], { mac: true });
 	await mac.do({ action: "click", window: "w1", ref: mac.ref(await mac.look(), "Button") });
 	assert.deepEqual(mac.acts, [["click", { pid: 10, element_token: "s:10" }]]);
+});
+
+test("网页标题开头的未读数与「新消息」自己变时照样点得到；其余部分变了就是换了内容，不点", async () => {
+	const pc = await browse(["甲"]);
+	const at = (title) => {
+		const { elements } = page(["甲"]);
+		elements[0] = { ...elements[0], name: title };
+		pc.state.screens[100] = () => elements;
+	};
+	for (const [before, after] of [
+		["聊天", "【新消息】聊天"],
+		["(3) 收件箱", "(12+) 收件箱"],
+		["群聊", "【2条未读】群聊"],
+		["您好", "【您有新消息】您好"],
+	]) {
+		at(before);
+		const ref = pc.ref(await pc.look(), "Button");
+		at(after);
+		await pc.do({ action: "click", window: "w1", ref });
+		assert.equal(pc.acts.splice(0).length, 1, after);
+	}
+	// 同一网址里换了客户：按钮一模一样，只有标题看得出来。
+	for (const [before, after] of [
+		["客户甲", "客户乙"],
+		["【客户甲】资料", "【客户乙】资料"],
+		["订单 1001", "订单 1002"],
+		["【付款通知】模板", "【发货通知】模板"],
+		["[1001] 工单", "[1002] 工单"],
+	]) {
+		at(before);
+		const ref = pc.ref(await pc.look(), "Button");
+		at(after);
+		await assert.rejects(pc.do({ action: "click", window: "w1", ref }), /页面已经变了/, after);
+	}
+	assert.deepEqual(pc.acts, []);
+});
+
+test("要按位置点的控件与别的按钮叠在一起：不管大小都不点，说清楚是谁；它里面的一部分、它所在的那一行不算", async () => {
+	const pc = await browse(["甲"]);
+	pc.state.web = ({ clicked }) => (clicked ? { done: true } : {});
+	const over = (extra) => {
+		const { elements } = page(["甲"]);
+		pc.state.screens[100] = () => [...elements, item("s:20", "Button", "提交订单", { web: true, parent: 1, ...extra })];
+	};
+	const [small, large] = [
+		{ x: 25, y: 45, w: 10, h: 10 },
+		{ x: 0, y: 0, w: 900, h: 300 },
+	];
+	const choose = async () =>
+		pc.do({ action: "type", window: "w1", ref: pc.ref(await pc.look(), 'ComboBox "排序"'), text: "从低到高" });
+	const kinds = () => pc.acts.splice(0).map(([kind]) => kind);
+	for (const frame of [small, large]) {
+		over({ frame });
+		await assert.rejects(choose(), /和页面上的「提交订单」叠在一起，点下去可能点到它，没有执行/);
+		assert.deepEqual(kinds(), ["web"]);
+	}
+	over({ frame: small, parent: 2, name: "展开" });
+	await choose();
+	assert.deepEqual(kinds(), ["web", "click", "web"]);
+	const { elements } = page(["甲"]);
+	const row = item("s:21", "ListItem", "第一行", { web: true, parent: 1, frame: large });
+	pc.state.screens[100] = () => [row, ...elements.map((one) => (one.index === 2 ? { ...one, parent: 21 } : one))];
+	await choose();
+	assert.deepEqual(kinds(), ["web", "click", "web"]);
+});
+
+test("窗口被完全挡住但画面已恢复：不再请用户露出来；驱动不肯点、不肯填的改由助手做，助手也没做才报挡住", async () => {
+	const pc = await browse(["甲"]);
+	pc.state.degraded = "chromium_occluded_possibly_stale: this window is occluded";
+	pc.state.awake = true;
+	pc.state.reply = { refused: "background_unavailable: the window is occluded" };
+	pc.state.web = ({ method }) => (method === "press" ? {} : { done: true });
+	const text = await pc.look();
+	assert.doesNotMatch(text, /挡住/);
+	const kinds = () => pc.acts.splice(0).map(([kind, args]) => [kind, args.method ?? args.element_token, args.kind]);
+	// 控件要按位置点：驱动拒绝后点它的正中。
+	await pc.do({ action: "click", window: "w1", ref: pc.ref(text, 'Edit "搜索"') });
+	assert.deepEqual(pc.acts.at(-1)[1], {
+		window: 100,
+		method: "gesture",
+		kind: "click",
+		from: { x: 30, y: 90 },
+		to: { x: 30, y: 90 },
+		duration: 0,
+	});
+	assert.deepEqual(kinds(), [
+		["web", "press", undefined],
+		["click", "s:4", undefined],
+		["web", "gesture", "click"],
+	]);
+	await pc.do({ action: "type", window: "w1", ref: pc.ref(await pc.look(), 'Edit "搜索"'), text: "水泵" });
+	const { frame, ...filled } = pc.acts.at(-1)[1];
+	assert.deepEqual(filled, { window: 100, method: "fill", role: "Edit", name: "搜索", automationId: "", text: "水泵" });
+	assert.ok(frame);
+	assert.deepEqual(
+		kinds().map(([kind]) => kind),
+		["set_value", "web"],
+	);
+	// 画布上的单击同样改由助手按屏幕位置点。
+	await pc.do({ action: "screenshot", window: "w1" });
+	await pc.do({ action: "click", window: "w1", at: "400,300" });
+	assert.deepEqual(pc.acts.at(-1)[1].from, { x: 900, y: 650 });
+	assert.deepEqual(kinds(), [
+		["click", undefined, undefined],
+		["web", "gesture", "click"],
+	]);
+	pc.state.web = () => ({});
+	await assert.rejects(pc.do({ action: "click", window: "w1", at: "400,300" }), /完全挡住了/);
+	// 别的原因读不全时照旧提醒。
+	pc.state.degraded = "uia_timeout";
+	assert.match(await pc.look(), /读到的内容可能不全/);
+});
+
+test("最小化的窗口：Windows 上照常读和操作，还原的那一步交代一次；Mac 上仍请用户露出来", async () => {
+	const minimize = (pc) => Object.assign(pc.state.windows[0], { visible: false, minimized: true });
+	const pc = computer();
+	minimize(pc);
+	assert.match((await pc.do({ action: "windows" })).text, /form\.exe — 采购单 - 张三（最小化）\n/);
+	pc.state.restored = 1;
+	const first = await pc.do({ action: "screenshot", window: "w1" });
+	assert.match(first.text, /原来是最小化的，已在后台还原.*任务结束后会自动收回去/);
+	assert.equal(first.image, "jpeg:PNG");
+	const next = await pc.do({ action: "click", window: "w1", at: "400,300" });
+	assert.doesNotMatch(next.text, /原来是最小化的/);
+	assert.equal(pc.acts.length, 1);
+
+	const mac = computer({ mac: true });
+	minimize(mac);
+	assert.match((await mac.do({ action: "windows" })).text, /（最小化或不可见）/);
+	await mac.do({ action: "screenshot", window: "w1" });
+	await assert.rejects(mac.do({ action: "click", window: "w1", at: "400,300" }), /窗口收起了，点不到/);
 });
 
 test("网页下拉框：先点开再选；已经展开的直接选；读不到选项时交代清楚；能打字的照常填写", async () => {
@@ -951,6 +1095,10 @@ test("双击、右键、长按、拖动由助手按屏幕位置投递；助手�
 			{ method: "gesture", window: 400, kind: "drag", from: { x: 700, y: 850 }, to: { x: 1100, y: 850 }, duration: 600 },
 		],
 	]);
+	// 用户正在用同一个浏览器：自带菜单会收走用户的按键，助手收起后要告诉模型换个办法。
+	desk.state.web = () => ({ done: true, menu: true });
+	const menu = await desk.do({ action: "click", window: "w4", at: "400,300", kind: "right" });
+	assert.match(menu.text, /已经收起，不要再点右键/);
 	desk.acts.length = 0;
 	desk.state.web = () => ({});
 	const spot = { pid: 40, window_id: 400 };

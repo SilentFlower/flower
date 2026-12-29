@@ -17,7 +17,8 @@ import (
 // 浏览器不在前台时不理会「展开下拉框」的请求，只认落在上面的点击，所以下拉框要由调用方点开；
 // 点开之后的选项则相反，点不到、只能在这里选。按键同样要先点一下输入框，网页才认为自己有焦点。Clicked 表示已经点过了。
 // guard 记下驱动接下来可能锁住的窗口，见 guarded；Window 为 0 表示用完了。
-// gesture 在画面的某个位置双击、右键、长按或拖动，用于没有控件的画布，见 gesture。
+// gesture 在画面的某个位置单击、双击、右键、长按或拖动，用于没有控件的画布，见 gesture。
+// wake 让最小化或被完全挡住的窗口能在后台读和操作，见 wake；fill 填写被完全挡住的窗口里的输入框。
 type Request struct {
 	Method string  `json:"method"`
 	Window uintptr `json:"window"`
@@ -33,11 +34,15 @@ type Request struct {
 }
 
 // Reply 是一行答复。Done：已经执行；Opened：点开了但下拉框里读不到选项（网页自制的下拉框，选项在别处）；
-// 都没有时要调用方按画面位置点（下拉框、输入框等），控件已经露出来。
+// 都没有时要调用方按画面位置点（下拉框、输入框等），控件已经露出来。Restored 与 Asleep 只用于 wake。
+// Menu 只用于右键：弹出了浏览器自带的菜单、已经收起，见 dismiss。
 type Reply struct {
-	Done   bool   `json:"done,omitempty"`
-	Opened bool   `json:"opened,omitempty"`
-	Error  string `json:"error,omitempty"`
+	Done     bool   `json:"done,omitempty"`
+	Opened   bool   `json:"opened,omitempty"`
+	Restored bool   `json:"restored,omitempty"`
+	Asleep   bool   `json:"asleep,omitempty"`
+	Menu     bool   `json:"menu,omitempty"`
+	Error    string `json:"error,omitempty"`
 }
 
 var kinds = map[string]int32{
@@ -294,6 +299,8 @@ const hold = 60 * time.Millisecond
 // gone 在上级进程结束（用户按停止、超时、崩溃）后关闭：还没做完的手势要立刻收手。
 var gone = make(chan struct{})
 
+var errDialog = errors.New("这个窗口正开着对话框，点不动，没有执行。请先处理那个对话框。")
+
 // pause 停一会儿，上级进程结束时提前返回 false。
 func pause(length time.Duration) bool {
 	select {
@@ -311,31 +318,48 @@ func gesture(request Request) (Reply, error) {
 		return Reply{}, nil
 	}
 	if !usable(request.Window) {
-		return Reply{}, errors.New("这个窗口正开着对话框，点不动，没有执行。请先处理那个对话框。")
+		return Reply{}, errDialog
+	}
+	// 单击只在驱动说窗口被完全挡住时才走这里，见 fill。
+	if request.Kind == "click" && asleep(request.Window) {
+		return Reply{}, errAsleep
 	}
 	from, to := request.From, request.To
 	send := func(message, buttons uintptr, at Point) error { return mouse(request.Window, message, buttons, at) }
+	press := func(message, buttons uintptr) error {
+		return calmly(request.Window, func() error {
+			// 真正按下前再看一眼：窗口没响应时激活它会卡住，双击的两下之间也有间隔，这期间用户按了停止就不能再点。
+			select {
+			case <-gone:
+				return errors.New("已经停止，没有执行。")
+			default:
+				return send(message, buttons, from)
+			}
+		})
+	}
 	if err := send(mouseMove, 0, from); err != nil {
 		return Reply{}, err
 	}
 	time.Sleep(hold / 2)
 	var err error
+	var reply Reply
 	switch request.Kind {
+	case "click":
+		err = errors.Join(press(leftDown, leftHeld), send(leftUp, 0, from))
 	case "double":
-		err = errors.Join(send(leftDown, leftHeld, from), send(leftUp, 0, from))
+		err = errors.Join(press(leftDown, leftHeld), send(leftUp, 0, from))
 		time.Sleep(hold)
-		err = errors.Join(err, send(leftDouble, leftHeld, from), send(leftUp, 0, from))
+		err = errors.Join(err, press(leftDouble, leftHeld), send(leftUp, 0, from))
 	case "right":
-		err = send(rightDown, rightHeld, from)
-		time.Sleep(hold / 2)
-		err = errors.Join(err, send(rightUp, 0, from))
+		busy := shared(request.Window)
+		err = errors.Join(press(rightDown, rightHeld), send(rightUp, 0, from))
+		reply.Menu = busy && dismiss(request.Window)
 	case "hold":
-		err = send(leftDown, leftHeld, from)
+		err = press(leftDown, leftHeld)
 		pause(time.Duration(request.Duration) * time.Millisecond)
 		err = errors.Join(err, send(leftUp, 0, from))
 	case "drag":
-		err = send(leftDown, leftHeld, from)
-		time.Sleep(hold)
+		err = press(leftDown, leftHeld)
 		began, whole := time.Now(), time.Duration(request.Duration)*time.Millisecond
 		for at := from; at != to && pause(stride); {
 			at = along(from, to, time.Since(began), whole)
@@ -351,7 +375,8 @@ func gesture(request Request) (Reply, error) {
 	default:
 		return Reply{}, errors.New("不认识的手势。")
 	}
-	return Reply{Done: err == nil}, err
+	reply.Done = err == nil
+	return reply, err
 }
 
 // guarded 是驱动正在操作的窗口。驱动在网页类窗口里填写和滚动时，会先禁用窗口几毫秒到几十毫秒，免得它跳到前台；
@@ -384,6 +409,9 @@ func handle(line []byte) (Reply, error) {
 		guard(request.Window)
 		return Reply{Done: true}, nil
 	}
+	if request.Method == "wake" {
+		return wake(request.Window), nil
+	}
 	if request.Method == "gesture" {
 		return gesture(request)
 	}
@@ -397,6 +425,8 @@ func handle(line []byte) (Reply, error) {
 		return choose(request)
 	case "key":
 		return key(request)
+	case "fill":
+		return fill(request)
 	}
 	return Reply{}, errors.New("不认识的请求。")
 }
@@ -404,6 +434,7 @@ func handle(line []byte) (Reply, error) {
 // main 按行收请求、按行答复；上级进程结束后读到结尾，随之退出。
 func main() {
 	runtime.LockOSThread()
+	defer tuck()
 	defer restore()
 	// 位置按物理像素算，与驱动一致；否则缩放过的屏幕上对不上。
 	user.NewProc("SetProcessDpiAwarenessContext").Call(^uintptr(3))

@@ -55,7 +55,7 @@ async function setup(t, options = {}) {
 	t.after(async () => {
 		await desktop.close();
 		await fixture.close();
-		await rm(root, { recursive: true, force: true });
+		await rm(root, { recursive: true, force: true, maxRetries: 3 });
 	});
 	const { api } = desktop;
 	await desktop.state((state) => state.ready);

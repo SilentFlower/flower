@@ -20,6 +20,8 @@ const storedDrafts = window.flowerDrafts;
 // 重启带回的首页与新会话文字：首页与本次新开的新会话都显示它，直到用户在其中一处编辑或发出，之后只归那一处。
 let homeDraft = storedDrafts.get("home");
 const timelines = new Map();
+// 正在重试的请求。
+const retrying = new Set();
 // 本次运行里各段思考用了多久（按请求与段序号，最多记 500 个请求），只用于显示「思考 N 秒」：
 // 历史不存时长，终态重读历史时并回去；后台会话的时间线被清掉后回来也还在；重启后没有。
 const thoughtTimes = new Map();
@@ -852,36 +854,9 @@ const thread = agentUI.thread(
 					const result = await ui.regenerateTurn(selected, id);
 					// 用户在文件改动弹窗中取消。
 					if (!result) return;
-					const timeline = timelines.get(selected);
-					if (timeline) {
-						// 历史读取可能早于移除，合并时不能把旧的一轮带回来。
-						timeline.removed.add(result.removed);
-						timeline.requests.delete(result.removed);
-						const { record } = result;
-						if (record) {
-							const current = timeline.requests.get(record.requestId);
-							// 事件可能先于返回值建好占位记录，原话与附件以返回值为准，运行进度以事件为准。
-							timeline.requests.set(record.requestId, {
-								...record,
-								...current,
-								input: record.input,
-								attachments: record.attachments,
-								steps: current?.steps ?? [],
-							});
-						}
-					}
+					replaceTurn(selected, result);
 					if (result.undone) forgetMissingPaths(selected);
-					if (result.draft) {
-						// 输入框里尚未发送的文字接在原问题之后，不被覆盖。
-						const pending = session === selected ? by("prompt").value : (drafts.get(selected) ?? "");
-						restoreDraft(selected, pending.trim() ? `${result.draft}\n\n${pending}` : result.draft);
-						toast(
-							result.restored
-								? "旧回答已移除，但新的提问未能发出，原问题与附件已放回输入框。"
-								: "旧回答已移除，但新的提问未能发出，原问题已放回输入框；原附件超过上限或未能保存，需要重新添加。",
-							{ tone: "error" },
-						);
-					} else if (result.undone || result.unresolved)
+					if (!result.draft && (result.undone || result.unresolved))
 						toast(
 							result.unresolved
 								? `已撤销 ${result.undone} 个文件，${result.unresolved} 个文件未能撤销，已保留。`
@@ -892,20 +867,18 @@ const thread = agentUI.thread(
 		},
 		retry: (id) =>
 			action(async () => {
-				const selected = session;
-				const original = timelines.get(selected)?.requests.get(id);
-				const record = await ui.retryRequest(selected, id);
-				const timeline = timelines.get(selected);
-				if (!timeline || record.queued) return;
-				const current = timeline.requests.get(record.requestId);
-				timeline.requests.set(record.requestId, {
-					...record,
-					...current,
-					input: record.input ?? original?.input,
-					attachments: record.attachments,
-					steps: current?.steps ?? [],
-				});
-				if (session === selected) renderRequests(true);
+				// 连点两下只算一次：否则同一件事会做两遍，或者第二下报「只能重试未完成的请求」。
+				if (retrying.has(id)) return;
+				retrying.add(id);
+				try {
+					const selected = session;
+					const result = await ui.retryRequest(selected, id);
+					if (result.record?.queued) return;
+					replaceTurn(selected, result);
+					if (session === selected) renderRequests(true);
+				} finally {
+					retrying.delete(id);
+				}
 			})(),
 		edit: (id) =>
 			action(async () => {
@@ -1247,6 +1220,42 @@ function renderRequests(follow = false, touched) {
  * 上下文详情卡与「上下文已满」提示共用。
  * @returns {{compacting: boolean, disabled: boolean, title: string}} 是否压缩中、是否停用与说明
  */
+/**
+ * 把重新回答或重试的结果并入时间线：移除的旧一轮不再显示，新的一轮补在末尾；没能发出时原问题放回输入框并说明原因。
+ * @param {string} selected 会话 ID
+ * @param {{removed?: string, record?: object, draft?: string, restored?: boolean, reason?: string}} result Main 的答复
+ * @returns {void}
+ */
+function replaceTurn(selected, { removed, record, draft, restored, reason }) {
+	const timeline = timelines.get(selected);
+	if (timeline && removed) {
+		// 历史读取可能早于移除，合并时不能把旧的一轮带回来。
+		timeline.removed.add(removed);
+		timeline.requests.delete(removed);
+	}
+	if (timeline && record) {
+		const current = timeline.requests.get(record.requestId);
+		// 事件可能先于返回值建好占位记录，原话与附件以返回值为准，运行进度以事件为准。
+		timeline.requests.set(record.requestId, {
+			...record,
+			...current,
+			input: record.input,
+			attachments: record.attachments,
+			steps: current?.steps ?? [],
+		});
+	}
+	if (!draft) return;
+	// 输入框里尚未发送的文字接在原问题之后，不被覆盖。
+	const pending = session === selected ? by("prompt").value : (drafts.get(selected) ?? "");
+	restoreDraft(selected, pending.trim() ? `${draft}\n\n${pending}` : draft);
+	toast(
+		`没能重新发出：${reason} ${
+			restored ? "原问题与附件已放回输入框。" : "原问题已放回输入框；原附件超过上限或未能保存，需要重新添加。"
+		}`,
+		{ tone: "error" },
+	);
+}
+
 /**
  * 「重新回答」的可用性：会话运行中、子代理未结束、正在压缩或本机队列还有消息时禁用并说明原因。
  * @returns {{disabled: boolean, title: string}} 按钮状态与提示

@@ -33,6 +33,9 @@
   - 有企业更新地址时建通用更新器（`findInstallation: () => macInstallation`），开源 Mac 仍走 Squirrel。
   - 「立即重启」只有 Squirrel（`nativeMacUpdater`）走 `onQuit` 交接，其它一律 `app.quit()`，在 `will-quit` 交接一次。
   - 企业版回退状态不带 `installPolicy: "on-exit"`（那是 Squirrel 的说法）。
+- **密钥不进系统钥匙串**（`workbench/local-secrets.mjs`，开源 Mac 版同样）：钥匙串按签名认程序，没有 Team ID 的包（临时签名、自签名都算）每次更新都被当成新程序，要重新输开机密码，取消就读不出登录凭据。主进程一律用 `vault`，Mac 上是 `local-workbench/secrets.key`（0600）加密，别处是 `safeStorage`；新代码不要直接用 `safeStorage`，碰一下就会弹系统框。
+  - 旧密文由 `adoptKeychain` 在第一次读取之前搬完，搬之前先向用户说明；新增存密文的文件不用加进去，它只搬以前的。用户拒绝系统弹框时（`isEncryptionAvailable()` 为假）整个停下、下次再问；钥匙串打开了仍解不开的只跳过那一条并改掉标记，不再为它问。
+  - 代价是整个资料目录被拷走时解得开；有了开发者证书可以换回。
 - **找安装**：可执行文件要是 `<应用>.app/Contents/MacOS/Flower Desktop`，标记的版本、频道、平台与 `appId` 都要对上。下列情况返回原因，更新器 `publish("unavailable", 原因)` 不联网：
   - 路径含 `/AppTranslocation/`（没拖进「应用程序」）；
   - 应用所在目录不可写；
@@ -70,4 +73,5 @@
   - 暂存的摘要与条目检查；
   - 换版脚本用 `/bin/sh` 实跑（换版、还原、超时）。
 - `testing/desktop-update.test.mjs`：Mac 频道地址与平台核对，`unavailable` 原因。
-- 未覆盖，需要真机：临时签名的放行与启动、「App 管理」对换版的拦截、更新后钥匙串与系统权限是否要重新授权。
+- `testing/local-secrets.test.mjs`：加解密、密钥文件损坏与读不了、搬迁、跳过与拒绝、按 Mac 启动。
+- 未覆盖，需要真机：临时签名的放行与启动、「App 管理」对换版的拦截、更新后系统权限是否要重新授权、旧密钥从钥匙串搬出来的过程。

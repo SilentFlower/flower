@@ -179,6 +179,25 @@ test("用量页：美元与人民币并存时分两行、占比改按 tokens；�
 	assert.match(unified.by("usage-totals").firstElementChild.textContent, /按 1 美元 = 7\.3 元折算/);
 	assert.deepEqual(shares(unified), ["1 万 tokens，占花费 91%", "3 万 tokens，占花费 9%"]);
 	assert.doesNotMatch(unified.document.getElementById("usage-settings").textContent, /\$/);
+	// 企业用积分时不出现金额，占比不变。
+	const usage = { currency: "CNY", rate: 7.3, points: { name: "积分", per: 100 } };
+	const scored = await usagePage(stats, { usage });
+	assert.deepEqual(spent(scored), ["800 积分"]);
+	assert.match(scored.by("usage-totals").firstElementChild.textContent, /按模型单价估算/);
+	assert.doesNotMatch(
+		scored.document.getElementById("usage-settings").textContent,
+		/100 积分| = /,
+		"换算比例不给用户看",
+	);
+	assert.deepEqual(shares(scored), shares(unified));
+	assert.doesNotMatch(scored.document.getElementById("usage-settings").textContent, /[$¥]/);
+	const { money, costs } = scored.window.flowerUsage;
+	assert.deepEqual(
+		[0, 0.004, 0.126, 3.24, 1234.5].map((amount) => money(amount, "积分")),
+		["0 积分", "<0.01 积分", "0.13 积分", "3.2 积分", "1,235 积分"],
+	);
+	assert.equal(costs({ USD: 0.01 }), "7.3 积分");
+	assert.equal(money(0.5, "USD"), "$0.500", "模型单价的说明仍按标价");
 });
 
 test("用量页：切回窗口而数据没变时不重画，正在看的柱条与焦点不丢", async () => {

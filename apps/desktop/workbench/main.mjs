@@ -85,6 +85,7 @@ import { createGroupChat } from "./group-chat.mjs";
 import { finalReply, judgeInput, judgePrompt, parseJudgement } from "./group-turns.mjs";
 import { createKnownLinks } from "./known-links.mjs";
 import { createLocalExtensions, readLocalExtensionPackage } from "./local-extensions.mjs";
+import { adoptKeychain, createLocalSecrets } from "./local-secrets.mjs";
 import { createLoginGate, openGate } from "./login-gate.mjs";
 import { findMacInstallation, stageMacVersion, startMacUpdate } from "./mac-update-install.mjs";
 import { createMcpManager } from "./mcp.mjs";
@@ -498,6 +499,8 @@ export function launchWorkbench() {
 	const log = (entry) => runLog.write(entry);
 
 	const directory = join(app.getPath("userData"), "local-workbench");
+	// 各种密钥的加解密：Mac 不用系统钥匙串，原因见 local-secrets.mjs。
+	const vault = macOS ? createLocalSecrets(directory) : safeStorage;
 	// 用户插件：目录与协议在创建窗口前就绪；内置插件的 id 外部插件不能占用。
 	const plugins = createPluginStore({
 		directory,
@@ -799,7 +802,7 @@ export function launchWorkbench() {
 	});
 	const extensions = createLocalExtensions(directory);
 	// 插件的配置项值（启动时读入并解密到内存）；插件提供的技能、子代理与 MCP 只在「已发布」时生效（见 pluginsPublished）。
-	const pluginConfig = createPluginConfig({ directory, safeStorage, log });
+	const pluginConfig = createPluginConfig({ directory, safeStorage: vault, log });
 	const skills = createSkills({ directory, log, plugins: () => pluginSourceLists().skills });
 	const knowledge = createKnowledge(directory, { log });
 	const agents = createAgents({ directory, plugins: () => pluginSourceLists().agents });
@@ -831,13 +834,13 @@ export function launchWorkbench() {
 	const networkFetch = app.isPackaged ? (input, init) => net.fetch(input, init) : undefined;
 	const notify = createNotifyChannels({
 		path: join(directory, "notify-channels.json"),
-		safeStorage,
+		safeStorage: vault,
 		fetch: networkFetch ?? fetch,
 	});
 	// 联网方式与模型的 web_search 工具所用的搜索服务，Key 加密保存。
 	const webSearch = createWebSearch({
 		path: join(directory, "web-search.json"),
-		safeStorage,
+		safeStorage: vault,
 		fetch: networkFetch ?? fetch,
 		allowed: enterprise?.web.providers,
 	});
@@ -849,7 +852,7 @@ export function launchWorkbench() {
 	let mcpRevision = 0;
 	const mcp = createMcpManager({
 		directory,
-		safeStorage,
+		safeStorage: vault,
 		openExternal: (url) => shell.openExternal(url),
 		fetch: networkFetch,
 		home: app.getPath("home"),
@@ -1341,6 +1344,21 @@ export function launchWorkbench() {
 		announce,
 		open: () => gate.isOpen(),
 	});
+
+	/** 系统要开机密码之前先说明为什么、以后还会不会问。@returns {Promise<boolean>} 继续搬为真，跳过为假 */
+	async function explainKeychain() {
+		const { response } = await dialog.showMessageBox({
+			type: "info",
+			buttons: ["继续", "跳过，稍后重新登录"],
+			defaultId: 0,
+			cancelId: 1,
+			noLink: true,
+			message: "系统马上会问你要一次密码",
+			detail:
+				"登录信息和你填过的密钥以前存在 Mac 的钥匙串里，每次更新系统都会再问一遍。这次取出来改存在本机，以后更新不再问。\n\n系统弹框出现后，请输入这台 Mac 的登录密码，再点「允许」。",
+		});
+		return response === 0;
+	}
 
 	function catalogFor(service) {
 		const saved = modelCatalogs.get(service?.id);
@@ -2147,7 +2165,7 @@ export function launchWorkbench() {
 		try {
 			// 扩展都激活完才读库：托管服务按扩展本次的提供合并，先读会把还没来得及提供的托管记录当作已移除。
 			await extensionHost?.ready.catch(() => {});
-			const stored = await loadModelLibrary(settingsPath, safeStorage);
+			const stored = await loadModelLibrary(settingsPath, vault);
 			if (!allowCustomModels) hiddenServices = customServices(stored);
 			library = adoptLibrary(stored, true);
 			libraryLoaded = true;
@@ -5520,7 +5538,7 @@ export function launchWorkbench() {
 	handle("save-model", (input) =>
 		serializeTaskChange(() => {
 			requireModelChange(input?.revision ?? modelRevision);
-			return applyLibrary(updateService(library, input, safeStorage));
+			return applyLibrary(updateService(library, input, vault));
 		}),
 	);
 	handle("list-models", async (id, revision) => {
@@ -9242,32 +9260,45 @@ export function launchWorkbench() {
 			}
 			// 这一轮已不在会话中，账本无处再用；清理失败不影响重答。
 			await discardTurnChanges(sessionsDirectory, id, requestId).catch(() => {});
-			try {
-				return {
-					removed: requestId,
-					record: await submitRequest(id, { input, attachments: refs, skill, plan, approve, agent }),
-					undone,
-					unresolved,
-				};
-			} catch {
-				// 响应可能在新请求落盘后才丢失：已接收时以记录为准，避免用户再发一次。
-				const latest = await readJson(join(sessionsDirectory, `${id}.json`)).catch(() => undefined);
-				if (latest?.requests.length === snapshot.requests.length && latest.requests.at(-1)?.requestId !== requestId)
-					return { removed: requestId, undone, unresolved };
-				// 旧回答已移除，原话与附件并入草稿，可直接再发；不覆盖用户尚未发送的附件，超过上限或保存失败时如实返回。
-				let restored = true;
-				if (refs.length) {
-					try {
-						const current = findSession(id);
-						await writeDraft(current, mergeAttachments(current, refs));
-					} catch {
-						restored = false;
-					}
-				}
-				return { removed: requestId, draft: input, restored, undone, unresolved };
-			}
+			const resent = await resend(id, requestId, snapshot.requests.length, {
+				input,
+				attachments: refs,
+				skill,
+				plan,
+				approve,
+				agent,
+			});
+			return { ...resent, undone, unresolved };
 		}),
 	);
+
+	/**
+	 * 移除最后一轮之后按原样重发，用于重新回答与原处重试。
+	 * @param {string} id 会话 ID @param {string} removed 已移除的请求 ID @param {number} count 移除前的请求数
+	 * @param {object} item 原话、附件与各项标记，见 submitRequest
+	 * @returns {Promise<{removed: string, record?: object, draft?: string, restored?: boolean, reason?: string}>} 新请求；
+	 *   没发出去时原话在 draft、原因在 reason，附件已并入草稿（放不下时 restored 为 false）
+	 */
+	async function resend(id, removed, count, item) {
+		try {
+			return { removed, record: await submitRequest(id, item) };
+		} catch (error) {
+			// 响应可能在新请求落盘后才丢失：已接收时以记录为准，避免用户再发一次。
+			const latest = await readJson(join(sessionsDirectory, `${id}.json`)).catch(() => undefined);
+			if (latest?.requests.length === count && latest.requests.at(-1)?.requestId !== removed) return { removed };
+			// 旧的一轮已移除，原话与附件并入草稿，可直接再发；不覆盖用户尚未发送的附件，超过上限或保存失败时如实返回。
+			let restored = true;
+			if (item.attachments.length) {
+				try {
+					const current = findSession(id);
+					await writeDraft(current, mergeAttachments(current, item.attachments));
+				} catch {
+					restored = false;
+				}
+			}
+			return { removed, draft: item.input, restored, reason: error.message };
+		}
+	}
 
 	handle("copy-session-markdown", async (id) => {
 		const { owner, snapshot } = await selectedSnapshot(id);
@@ -9395,7 +9426,7 @@ export function launchWorkbench() {
 	 * 读取当前会话中可重试的请求。只允许未完成且未进入模型上下文的请求。
 	 * @param {string} id 会话 ID
 	 * @param {string} requestId 请求 ID
-	 * @returns {Promise<{runtime: object, record: object, refs: object[]}>} 运行时、历史行与原附件
+	 * @returns {Promise<{runtime: object, record: object, refs: object[], count: number}>} 运行时、历史行、原附件与会话的轮数
 	 */
 	async function retryableRequest(id, requestId) {
 		if (typeof requestId !== "string" || !uid.test(requestId)) throw new Error("无效请求标识");
@@ -9409,7 +9440,7 @@ export function launchWorkbench() {
 	 * 读取会话中可重新发送的未完成请求及其原附件。
 	 * @param {string} id 会话 ID
 	 * @param {string} [requestId] 请求 ID，缺省时取最后一条
-	 * @returns {Promise<{runtime: object, record: object, refs: object[]}>} 运行时、历史行与原附件
+	 * @returns {Promise<{runtime: object, record: object, refs: object[], count: number}>} 运行时、历史行、原附件与会话的轮数
 	 */
 	async function unfinishedRequest(id, requestId) {
 		const runtime = await getSessionRuntime(id);
@@ -9420,7 +9451,7 @@ export function launchWorkbench() {
 		// 早期记录只有单个工作区文件字段，按同样的引用格式恢复。
 		const refs = record.attachments?.length ? record.attachments : record.file ? [fileReference(record.file)] : [];
 		const usable = record.earlier ? earlierRefs(withFolders(findSession(id).workspace), refs) : refs;
-		return { runtime, record, refs: usable };
+		return { runtime, record, refs: usable, count: rows.length };
 	}
 
 	/** 以当前模型设置打开标题请求：关闭推理并限定输出，不占用会话运行。@param {object} context 模型上下文 @param {AbortSignal} signal 超时信号 @returns {AsyncIterable<object>} 模型事件 */
@@ -9731,16 +9762,31 @@ export function launchWorkbench() {
 	);
 	handle("retry-request", (id, requestId) =>
 		serializeTaskChange(async () => {
-			const { record, refs } = await retryableRequest(id, requestId);
+			const { runtime, record, refs, count } = await retryableRequest(id, requestId);
 			if (!model) throw new Error("请先配置模型。");
 			requireImageSupport(refs, id);
-			// 以原输入和原附件新建一轮，原记录保留在历史中，当前草稿不受影响；会话忙时排队。计划与批准标记沿用原请求。
+			const owner = findSession(id);
+			// 计划与批准标记沿用原请求，当前草稿不受影响。
+			const marks = { plan: record.plan, approve: record.approve, agent: record.agent?.name };
 			interrupted.delete(id);
-			return queue.accept(findSession(id), record.input, refs, record.skill, {
-				plan: record.plan,
-				approve: record.approve,
-				agent: record.agent?.name,
-			});
+			// 什么都没做过的最后一轮在原处重来。能不能去掉由运行时核对：做过操作的、后面又有新一轮的会被拒绝。
+			if (!sessionBusy(id) && !storedQueue(owner).length && !owner.queuePaused && !subagentsBusy(id)) {
+				const removed = await runtime.call("remove-last-turn", { session: id, requestId }).then(
+					() => true,
+					() => false,
+				);
+				if (removed) {
+					returnJobs(requestId);
+					return resend(id, requestId, count, {
+						input: record.input,
+						attachments: refs,
+						skill: record.skill,
+						...marks,
+					});
+				}
+			}
+			// 其余的以原输入和原附件新建一轮，原记录留在历史中，免得丢了它做过什么；会话忙时排队。
+			return { record: await queue.accept(owner, record.input, refs, record.skill, marks) };
 		}),
 	);
 	handle("search-sessions", async (query) => {
@@ -9945,6 +9991,11 @@ export function launchWorkbench() {
 		} catch (error) {
 			log({ category: "extension-read-failed", message: String(error?.message ?? error) });
 		}
+		// 以前存在钥匙串里的密钥要在第一次读取之前搬完。
+		if (macOS)
+			await adoptKeychain({ directory, storage: vault, keychain: safeStorage, confirm: explainKeychain, log }).catch(
+				(error) => log({ category: "keychain-adopt-failed", message: String(error?.message ?? error) }),
+			);
 		// 插件配置项的值要在算插件 MCP 目标之前读进内存。
 		await pluginConfig
 			.start()
@@ -9970,7 +10021,7 @@ export function launchWorkbench() {
 			directory,
 			log,
 			fetch: networkFetch ?? fetch,
-			safeStorage,
+			safeStorage: vault,
 			// 工作进程正在重启时送不到也无妨：新的工作进程在初始化帧里拿到最新的提示。
 			onPrompts: () =>
 				void pushInstructions().catch((error) =>
@@ -10185,7 +10236,7 @@ export function launchWorkbench() {
 				findInstallation: () => installation,
 				notify: announceUpdate,
 				busy: updateBusy,
-				storage: safeStorage,
+				storage: vault,
 				changelog: receiveChangelog,
 				// 正式与企业频道经 Electron 网络栈（系统代理与证书）；QA 的回环地址直接请求。
 				fetcher:
@@ -10209,7 +10260,7 @@ export function launchWorkbench() {
 				startInstall: startMacUpdate,
 				notify: announceUpdate,
 				busy: updateBusy,
-				storage: safeStorage,
+				storage: vault,
 				changelog: receiveChangelog,
 				fetcher: async (url, options) => {
 					const { net } = await import("electron");

@@ -82,6 +82,8 @@ test("企业策略：合格的策略规范化（缺省值补上，企业版缺�
 		currency: "CNY",
 		rate: 7.3,
 	});
+	const points = { name: "积分", per: 100 };
+	assert.deepEqual(plain(parse({ ...base, usage: { currency: "CNY", rate: 7.3, points } }).usage).points, points);
 	assert.deepEqual(plain(parse({ ...base, web: { providers: ["baidu", "bocha", "baidu"] } }).web), {
 		providers: ["baidu", "bocha"],
 	});
@@ -191,6 +193,8 @@ test("企业策略：每个字段的拒绝", () => {
 		[{ ...base, usage: { currency: "EUR", rate: 7 } }, /usage.currency 要是 "USD" 或 "CNY"/],
 		[{ ...base, usage: { currency: "CNY" } }, /usage.rate 要是 1 美元折合的人民币/],
 		[{ ...base, usage: { currency: "CNY", rate: 0 } }, /usage.rate/],
+		[{ ...base, usage: { currency: "CNY", rate: 7.3, points: { name: "", per: 100 } } }, /usage.points.name/],
+		[{ ...base, usage: { currency: "CNY", rate: 7.3, points: { name: "积分", per: 0 } } }, /usage.points.per/],
 		[{ ...base, web: { providers: [] } }, /web.providers 要是搜索服务的列表，至少一个/],
 		[{ ...base, web: { providers: ["google"] } }, /google 不是搜索服务/],
 		[{ ...base, web: { key: "x" } }, /不认识的字段 key/],

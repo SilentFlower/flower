@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="zh-CN">
+	<meta charset="utf-8" />
+	<title>后台窗口验收</title>
+	<!-- 操作电脑验收用：窗口被挡住或最小化时照样能读和操作。页面状态与收到的真实操作都写进窗口标题。 -->
+	<style>
+		body {
+			height: 2000px;
+			margin: 0;
+			font: 16px sans-serif;
+		}
+		canvas {
+			position: absolute;
+			top: 40px;
+			left: 300px;
+		}
+	</style>
+	<button type="button" id="add">加一</button>
+	<input id="note" aria-label="备注" />
+	<select id="sort" aria-label="排序">
+		<option>默认</option>
+		<option>价格</option>
+		<option>销量</option>
+	</select>
+	<canvas id="board" width="200" height="80" role="img" aria-label="画布"></canvas>
+	<script>
+		const by = (id) => document.getElementById(id);
+		const pen = by("board").getContext("2d");
+		const seen = { added: 0, painted: 0 };
+		pen.strokeRect(0, 0, 200, 80);
+		by("add").onclick = () => seen.added++;
+		by("board").onclick = () => pen.fillRect(0, 0, 20 * ++seen.painted, 80);
+		// 只在真的有变化时标题才变：动作前会按标题核对还是不是同一个页面。
+		setInterval(() => {
+			const facts = { ...seen, page: document.visibilityState, note: by("note").value, sort: by("sort").value };
+			document.title = `后台窗口验收 ${JSON.stringify(facts)}`;
+		}, 100);
+	</script>
+</html>

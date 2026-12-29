@@ -535,8 +535,9 @@ body:has(#web-mode-picker:popover-open) .web-mode-choice {
 	border-radius: 50%;
 	object-fit: cover;
 }
-.effort-track:has(#effort-range:disabled) .effort-motion {
-	opacity: 0.65;
+/* 整条一起变淡：只淡滑块时，后面的填充色会从头像里透出来。 */
+.effort-track:has(#effort-range:disabled) {
+	opacity: 0.55;
 }
 #effort-range {
 	position: absolute;
@@ -550,7 +551,6 @@ body:has(#web-mode-picker:popover-open) .web-mode-choice {
 }
 #effort-range:disabled {
 	cursor: default;
-	opacity: 0.65;
 }
 #effort-range:focus-visible {
 	outline: 2px solid var(--focus);

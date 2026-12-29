@@ -88,7 +88,9 @@
 				!costs.length
 					? "用到的模型都没有单价"
 					: unified
-						? `按 1 美元 = ${unified.rate} 元折算`
+						? unified.points
+							? "按模型单价估算"
+							: `按 1 美元 = ${unified.rate} 元折算`
 						: "按公开标价或手动单价估算",
 			);
 			spent.toggleAttribute("data-split", costs.length > 1);

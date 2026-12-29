@@ -210,7 +210,7 @@ test("接着做的那一轮失败：不反复自动重来，重试与重新回�
 	assert.equal(failed.status, "failed");
 	await delay(600);
 	assert.equal((await api.history(id)).length, 2, "失败后不再自动开一轮");
-	const retried = await api.retryRequest(id, failed.requestId);
+	const { record: retried } = await api.retryRequest(id, failed.requestId);
 	assert.equal((await ended(desktop, retried.requestId)).status, "succeeded");
 	assert.match(textOf(requests.at(-1).at(-1)), results);
 	const again = await api.regenerateTurn(id, retried.requestId);

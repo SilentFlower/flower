@@ -7,3 +7,6 @@
 # picking either side (task state lives in task.json, not index.md). See
 # .trellis/spec/cli/backend/directory-structure.md for details.
 .trellis/workspace/*/journal-*.md merge=union
+
+# 自带技能要逐字节一致：桌面版按内容判断要不要重新写入，Windows 构建机换成 CRLF 会让它每次都以为内容变了。
+apps/desktop/workbench/official-skills/** text eol=lf

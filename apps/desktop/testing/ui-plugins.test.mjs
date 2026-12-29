@@ -3364,6 +3364,7 @@ test("企业关卡遮罩：有关卡的企业版一开始就盖上等待；阻�
 	const calls = [];
 	let push;
 	let answer;
+	let revealed = 0;
 	const { window, document, plugins } = workbenchPage({
 		scripts: ["ui/kernel/brand.js", "ui/kernel/gate.js"],
 		before(window) {
@@ -3385,6 +3386,7 @@ test("企业关卡遮罩：有关卡的企业版一开始就盖上等待；阻�
 				extensions: { retry: async () => calls.push("retry") },
 				exportDiagnostics: async () => "D:\\诊断.txt",
 			};
+			window.flowerExternal = { reveal: () => revealed++ };
 		},
 	});
 	const settle = () => new Promise((resolve) => setImmediate(resolve));
@@ -3435,7 +3437,9 @@ test("企业关卡遮罩：有关卡的企业版一开始就盖上等待；阻�
 
 	const users = [];
 	window.flowerGate.subscribe((user) => users.push(user?.name));
+	assert.equal(revealed, 0, "没开放前不露出工作台");
 	push({ kind: "gate", gate: { state: "open", user: { id: "u1", name: "张三" } } });
+	assert.equal(revealed, 1);
 	assert.deepEqual([dialog.open, workbench.dataset.gate], [false, undefined]);
 	assert.deepEqual(JSON.parse(JSON.stringify(seen[0]())), { user: { id: "u1", name: "张三" } });
 	push({ kind: "gate", gate: { state: "open", user: { id: "u1", name: "张三" } } });

@@ -458,6 +458,11 @@
 .status[data-state="cancelling"] {
 	color: var(--accent);
 }
+/* 等首包等得久时写出等了多久。 */
+.status[data-waited]::after {
+	content: " · " attr(data-waited);
+	font-variant-numeric: tabular-nums;
+}
 .status[data-state="succeeded"] {
 	color: var(--good);
 }

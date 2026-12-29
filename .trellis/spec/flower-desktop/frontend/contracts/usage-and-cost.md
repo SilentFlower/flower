@@ -45,7 +45,7 @@ usageStats(range)                     // IPC "usage-stats"
   - `history` 与 `side-chat-history` 都经 `withUsage` 按 `requestId` 合并 `usage`；worker 另给成功行附 `archivedUsage`（归档消息中的 tokens），渲染层只在没有 `usage` 时用它，并注明「升级前的回答只记录了 tokens。」；
   - `usage` 推送只发给 `workbench.sessions` 或 `workbench.sideChats` 中的会话；渲染层先交给 `sideChat.usage(message)`，返回 false 再更新主会话记录；
   - 标题行「<tokens> tokens · <费用>」，总 tokens = input + cacheRead + cacheWrite + output，为 0 时隐藏。
-- 显示币种：企业策略 `usage: { currency, rate }`（`rate` 为 1 美元折合的人民币）存在时，`flowerUsage.amounts/costs` 把各币种折成一种再显示，回复标题行与统计页同时生效；账本仍按单价原来的币种记，开源版两种币种分开。模型单价本身的说明（自动识别的标价）不折算。
+- 显示币种：企业策略 `usage: { currency, rate }`（`rate` 为 1 美元折合的人民币）存在时，`flowerUsage.amounts/costs` 把各币种折成一种再显示，回复标题行与统计页同时生效；可选 `points: { name, per }` 再换成企业的积分（`per` 为 1 个 `currency` 折合多少），界面不再出现金额，也不写换算比例；账本仍按单价原来的币种记，开源版两种币种分开。模型单价本身的说明（自动识别的标价）不折算。
 - 统计页：合计四格（花费、tokens、调用、缓存命中），平均每天按「有记录的天数」与时间段取小；柱状图一个 Tab 停靠点、左右键移动；「用在哪些模型」只有一种币种时按花费占比，否则按 tokens，可切明细表。合计下方 `#usage-extra` 是插件加内容的位置（`ctx.settings.addSection`）。切回窗口时数据没变不重画。
 - 统计：`stats(range)` 返回 `{ since, tokens, costs: [{ currency, amount }], series?, models }`；「今天」没有 `series`，「全部」超过 60 天按月汇总；`models` 按 tokens 从多到少。
 

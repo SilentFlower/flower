@@ -1,6 +1,6 @@
 # Flower 插件作者手册
 
-插件接口 **1.11**（1.0 起稳定，见「1.0 稳定接口」；1.1 新增了企业版登录用的接口，1.2 新增了受信扩展的托管模型服务，1.3 新增了托管服务的图标、说明、目录模型与默认档，企业版的助手名字、头像与默认皮肤，以及模型与推理强度选择器的标记，1.4 新增了上下文详情卡的替换、在用量页加内容与设置页面板的标记，企业版的显示币种与可用搜索服务，1.5 新增了托管模型服务的请求改写，1.6 新增了插件自己的图标，1.7 新增了「操作电脑」的裁决类别，1.8 新增了企业版默认开启内置功能的策略，1.9 新增了伙伴模板、自动化模板与内置头像的替换，以及自动化、伙伴、群聊与设置各页的标记，1.10 新增了企业版 Windows 安装界面的策略，1.11 新增了官方插件「Office 文档」与它的企业下载地址）。这份手册是插件接口的唯一说明：清单字段、`ctx` 上的接口、可用的变量与标记、生命周期和限制。写插件时以这里和 `node flower-plugin.mjs list …` 的输出为准，不以 Flower 源码里的内部写法为准。
+插件接口 **1.12**（1.0 起稳定，见「1.0 稳定接口」；1.1 新增了企业版登录用的接口，1.2 新增了受信扩展的托管模型服务，1.3 新增了托管服务的图标、说明、目录模型与默认档，企业版的助手名字、头像与默认皮肤，以及模型与推理强度选择器的标记，1.4 新增了上下文详情卡的替换、在用量页加内容与设置页面板的标记，企业版的显示币种与可用搜索服务，1.5 新增了托管模型服务的请求改写，1.6 新增了插件自己的图标，1.7 新增了「操作电脑」的裁决类别，1.8 新增了企业版默认开启内置功能的策略，1.9 新增了伙伴模板、自动化模板与内置头像的替换，以及自动化、伙伴、群聊与设置各页的标记，1.10 新增了企业版 Windows 安装界面的策略，1.11 新增了官方插件「Office 文档」与它的企业下载地址，1.12 新增了企业版用积分显示花费的策略）。这份手册是插件接口的唯一说明：清单字段、`ctx` 上的接口、可用的变量与标记、生命周期和限制。写插件时以这里和 `node flower-plugin.mjs list …` 的输出为准，不以 Flower 源码里的内部写法为准。
 
 ## 能做什么
 
@@ -151,6 +151,7 @@ export function activate(ctx) {
 - **1.9 新增**：`ctx.partners.templates`、`ctx.partners.avatars`、`ctx.automation.templates`（见下表）；标记：区域 `group`（群聊页）与 `group-composer`（群聊的输入框；里面的部件 `composer-input`、`composer-button`、`send-button` 与主会话同名，`composer` 区域仍只指主会话的输入框），各页共用的部件 `page-body`（设置页与整页的内容，`data-id` 是页的 id）、`page-header`、`page-crumbs`、`settings-form`（整张表单）、`list-mark`（行首图标）、`empty-state`、`template-card`（模板卡，`data-id` 是它在页面上的序号，从 1 开始、自动化的模板跨组连续编号，换了顺序会跟着变）、`template-note`（只读｜可写文件），伙伴的部件 `partner-row`、`partner-name`、`partner-avatar`、`partner-stack`（群的叠放头像）、`partner-identity`（设置里的头像区）、`avatar-option`、`home-partner`（伙伴新对话的头部），群聊的部件 `group-message`（`data-role` 为 `user` 或 `assistant`；成员发言另带 `data-status`：`running`、`spoke`、`stopped`、`failed` 等）、`group-avatar`、`group-name`、`group-plan`、`group-intro`（空群的说明）、`group-member-option`。用到的插件写 `"flower": "1.9"`。
 - **1.10 新增**：企业策略的 `installer`（见「企业安装包」）。页面接口与 1.9 相同。
 - **1.11 新增**：官方插件「Office 文档」（id `flower-office`，默认关闭，启用时才下载文件），企业策略可用 `builtins` 停用或默认启用；企业策略的 `components` 与 `update.betaManifestUrl`（见「企业安装包」）。页面接口与 1.10 相同。
+- **1.12 新增**：企业策略的 `usage.points`（见「企业安装包」）。页面接口与 1.11 相同。
 
 | 接口 | 说明 |
 | --- | --- |
@@ -401,7 +402,7 @@ npm run package:enterprise-mac -w @flower-ai/flower-desktop -- --dmg <DMG> --arc
 | `product` | `name`（产品名，1～40 字）、`appId`（如 `example.office`，不能用开源版的标识）、`userDataName`（资料目录名）、`icon`（企业目录里的 `.ico`）。企业包靠这几项与开源版并存：开始菜单、任务栏、资料目录与安装目录各自独立。可选 `shortName`（助手的名字，1～12 字）：回复署名、首页字标、界面里称呼助手的地方与 AI 的自我介绍都用它；可选 `avatar`（企业目录里的 `.svg` 或 `.png`，不超过 64 KB）：回复署名、首页、推理强度滑块的头像。可选 `macIcon`（企业目录里的 `.icns`，不超过 1 MB）：Mac 企业包的应用图标。可执行文件名、`FLOWER.md` 等外部认的名字不变 |
 | `extensions` | `[{ id, required? }]`，与 `extensions/` 下的文件夹一一对应，顺序即加载顺序。**必装扩展的主进程或页面部分加载失败时停在阻断页**（重试、导出诊断、退出），工作台不开放 |
 | `login` | `{ extension }`：登录扩展的 id，见上文 |
-| `usage` | `{ currency, rate }`（1.4 起）：花费统一折算成 `currency`（`"CNY"` 或 `"USD"`）显示，`rate` 为 1 美元折合的人民币，如 `7.3`。回复的用量与用量页都按它显示，用量页写明汇率；记账仍按单价原来的币种，改汇率后以前的花费一并按新汇率显示。不写时美元、人民币分开显示 |
+| `usage` | `{ currency, rate }`（1.4 起）：花费统一折算成 `currency`（`"CNY"` 或 `"USD"`）显示，`rate` 为 1 美元折合的人民币，如 `7.3`。回复的用量与用量页都按它显示，用量页写明汇率；记账仍按单价原来的币种，改汇率后以前的花费一并按新汇率显示。不写时美元、人民币分开显示。可选 `points: { name, per }`（1.12 起）：再换成企业自己的积分显示，`name` 为 1～6 个字，`per` 为 1 个 `currency` 折合多少，如 `{ "name": "积分", "per": 100 }`，界面不写换算比例 |
 | `web` | `{ providers }`（1.4 起）：设置 › 联网里只列出、也只允许使用这些搜索服务，至少一个：`baidu`、`bocha`、`zhipu`、`langsearch`、`tavily`、`exa`、`brave`，以及 `model`（让别的模型代搜）。员工以前选了别的服务时改用列表里的，存过的 Key 不删 |
 | `update` | `{ manifestUrl, betaManifestUrl }`：`manifestUrl` 是企业自己的 `https` 更新清单地址（文件名 `flower-desktop-update.json`，跳转与下载只认同源；Mac 读同目录下的 `flower-desktop-update-darwin-<架构>.json`）；不写时不检查更新，更新页写明由管理员发布。可选 `betaManifestUrl`（1.11 起）：测试版清单，规则相同、不能与 `manifestUrl` 相同，写了员工才能在更新页选「测试版」。`manifestUrl` 同目录可放更新日志 `flower-desktop-changelog.json`，更新页按版本显示每次改了什么 |
 | `components` | `{ baseUrl }`（1.11 起）：官方插件要下载的文件所在的 `https` 目录地址，以 `/` 结尾，跳转只认同源；不写时用开源版的发行地址。文件名与内容须与开源版发布的一致：应用按内置的 SHA-256 核对，换不了内容 |

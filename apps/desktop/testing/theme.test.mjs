@@ -126,6 +126,14 @@ test("主题草稿可还原；保存后首页文案与外观跨启动恢复", ()
 	assert.equal(next.theme.saved.success, "#237854");
 });
 
+test("企业版从首帧起只显示底色，准备好后露出来；开源版不受影响", () => {
+	assert.equal(start().root.dataset.starting, undefined);
+	const { theme, root } = start({ policy: { brand: { product: "示例智能办公" } } });
+	assert.equal(root.dataset.starting, "");
+	theme.reveal();
+	assert.equal(root.dataset.starting, undefined);
+});
+
 test("跟随系统即时响应，极端配色保持可见，无效字段逐项恢复默认", () => {
 	const { theme, style, media, root } = start();
 	theme.apply({ ...theme.saved, accent: "#ffffff" });
