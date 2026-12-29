@@ -1,8 +1,6 @@
 # Flower Desktop 开源发版规范
 
-本规范约定 `SilentFlower/flower` 如何把一个源码提交发布为 Windows x64、Apple Silicon 和 Intel Mac 三个平台的正式版本，以及已安装的客户端如何找到对应更新。维护者打标签和配置凭据的具体步骤见[发行操作说明](../../../../apps/desktop/RELEASE.md)。
-
-工作流的 `RELEASE_TARGET` 与源码标签一同固定。0.1.5 采用 `windows`，只推进 Windows x64 的稳定更新。免费 Mac DMG 使用手动安装渠道。`all` 表示同时投放 Windows 和两种 Mac 架构，并启用 Apple 签名和公证验收。
+`SilentFlower/flower` 的 `RELEASE_TARGET` 随源码标签固定。`windows` 只更新 Windows x64，免费 Mac DMG 手动安装。`all` 同时投放 Windows 和两种 Mac 架构，要求 Apple 签名和公证。[发版操作与凭据](../../../../apps/desktop/RELEASE.md)
 
 ## 触发与版本
 
@@ -15,13 +13,13 @@
 
 「Office 文档」的技能不随应用版本发布，另用 `flower-office-skills-*` 标签，见 [技能单独更新](./contracts/official-skills.md)。
 
-版本号的每一段为 1 到 8 位十进制数字，允许单独的 `0`。带前导零或预发布后缀的值会在构建前被拒绝（企业重打包的构建号 `X.Y.Z-N` 只由 `package:enterprise --build` 产生，见 [企业安装包](./contracts/enterprise-package.md)）。桌面标签独立于 npm Changesets。发布器按远端标签解析出的完整提交 SHA 核对本次构建。[工作流定义](../../../../.github/workflows/desktop-release.yml)
+版本号三段各 1 到 8 位数字，禁止前导零。企业构建号只由[企业组包](./contracts/enterprise-package.md)生成。桌面标签独立于 npm Changesets，发布器校验远端标签的完整提交 SHA。[工作流定义](../../../../.github/workflows/desktop-release.yml)
 
 ## 构建与签名
 
-Windows x64 在 `windows-2022` 构建，Mac arm64 和 x64 分别在 `macos-15` 和 `macos-15-intel` 原生构建（`macos-15` 常排不上队，15 分钟没分到机器就自动取消，重跑失败作业即可，不影响已发布的 Windows）。`release-macos.mjs` 也能在 Linux 上出临时签名的更新 ZIP：打包工具在非 macOS 上不写 app.asar 的校验摘要，脚本自己补上再整包重签，改打包参数时两边都要对一遍。三个作业从根锁文件安装依赖，构建共享运行时，并使用 Desktop 的 `config.electronVersion` 打包。Windows 的两个作业（正式包与更新实测 QA 包）另用 `actions/setup-go`（`go-version-file: apps/desktop/wsl-helper/go.mod`，`cache: false`）：`package-windows.mjs` 编译 WSL 助手的 linux/amd64、arm64 静态程序放进 `resources/wsl/`，找不到 Go 时打包失败；`release-windows.mjs` 要求载荷含这两个程序，便携 ZIP、更新包与安装器都随目录带上。Mac 包不带助手。
+Windows 与两种 Mac 从根锁文件安装依赖，构建共享运行时，使用 Desktop 的 `config.electronVersion`。Windows 正式包与 QA 包按 `apps/desktop/wsl-helper/go.mod` 安装 Go，必须携带两种架构的 Linux 助手。Mac 包无需助手。Linux 组装 Mac 更新 ZIP 时，`release-macos.mjs` 补写 app.asar 校验摘要并整包重签，改打包参数要和原生路径一起验证。
 
-Mac 预演使用独立的 `.preview` 应用身份，客户端更新功能关闭。正式标签构建设置 `FLOWER_MAC_REQUIRE_SIGNING=1`，使用 Developer ID Application 签名并完成 Apple 公证。证书来自 `MAC_CERTIFICATE_P12` 和 `MAC_CERTIFICATE_PASSWORD`，团队和公证账号来自 `APPLE_TEAM_ID`、`APPLE_ID`、`APPLE_APP_SPECIFIC_PASSWORD`。签名升级演练使用独立的 `.qa` 身份和回环地址。正式客户端使用 `com.silentflower.flower-desktop`。[签名策略](../../../../apps/desktop/scripts/macos-signing.mjs)
+Mac 预演用独立的 `.preview` 身份并关闭更新。签名升级演练用 `.qa` 和回环地址。正式 Mac 渠道使用 `com.silentflower.flower-desktop`，要求 Developer ID Application 签名和 Apple 公证。签名凭据只交给托管签名作业。[签名策略](../../../../apps/desktop/scripts/macos-signing.mjs)
 
 ## 制品和客户端协议
 
@@ -60,7 +58,7 @@ Mac 预演使用独立的 `.preview` 应用身份，客户端更新功能关闭�
 
 - **Windows** 从首装 ZIP 解压并启动顶层入口，核对实际窗口所属版本。并行作业 `windows-update` 另打两个 QA 版本，用回环清单演练 `0.0.1 → 0.0.2`，验证后台下载、正常退出安装、版本指针和新版读回旧设置；`verify` 要求它与主包作业都成功。[首装验收](../../../../apps/desktop/testing/verify-release-windows.ps1) · [升级验收](../../../../apps/desktop/testing/verify-windows-update.mjs)
 - **两种 Mac** 分别挂载 DMG 并与 ZIP 中的应用核对架构、版本和资源，启动对应架构的应用。正式标签另验签名、公证票据和两个签名 QA 版本的原位升级，验证升级后可读回旧设置。[制品验收](../../../../apps/desktop/testing/verify-macos-release.mjs) · [升级验收](../../../../apps/desktop/testing/verify-macos-update.mjs)
-- **汇总核验** 在仓库根目录执行下面两条命令。`ASSETS_DIR` 指向本轮平台的制品目录，`VERSION` 填对应版本号。第二条命令只读校验本地制品，`RELEASE_TARGET` 填本轮工作流的 `windows` 或 `all`。
+- **汇总核验** 在仓库根目录指定制品目录、版本和本轮发布平台，执行只读校验。
 
   ```sh
   python3 -m unittest discover -s apps/desktop/testing -p 'test_desktop_release.py'
@@ -70,10 +68,10 @@ Mac 预演使用独立的 `.preview` 应用身份，客户端更新功能关闭�
 
 ## 首装 EXE 和手动更新的 Mac DMG
 
-正式标签与手动预演在 `version` 之后即调用可复用的 [安装包构建工作流](../../../../.github/workflows/desktop-installer-builds.yml)：`installer-macos` 从源码标签与 Windows 主包同时组包（仅 `RELEASE_TARGET=windows` 时的免费手动 DMG），`installer-windows` 在主包完成后用同一次运行的 `desktop-windows-x64` 制品（`source: run`）。`publish` 不依赖这些作业，安装包失败不阻断稳定频道。正式标签的 `installers-publish` 在版本页公开且安装包验收通过后上架：以 `publish.py --portable-sha` 要求本次便携 ZIP 的 SHA-256 等于版本页 `…-win32-x64-portable.zip` 附件的 `digest`，不一致（如版本页公开后重跑重建出不同字节）时拒绝并提示用 `flower-desktop-installers-vX.Y.Z` 补发。PR 预演不构建安装包。
+[安装包构建](../../../../.github/workflows/desktop-installer-builds.yml)与主发布分开。免费 DMG 在 `RELEASE_TARGET=windows` 时与主包并行，从原始源码构建并在对应架构验收。Windows 安装器等本轮便携包就绪。主工作流的 PR 预演跳过安装包，安装器 PR 使用固定样本。手动预演只生成制品。
 
-历史版本使用 `flower-desktop-installers-vX.Y.Z` 补发，由 [安装包工作流](../../../../.github/workflows/desktop-installers.yml) 以 `source: release` 调用同一构建工作流。Windows 安装器输入为版本页的便携 ZIP 和原始 SHA-256，用户级安装后复用同一顶层启动器和更新指针。验收在真实向导中填写自选目录，核对多尺寸品牌图标、桌面及开始菜单入口、取消桌面快捷方式、防止降级，以及卸载时保留自选目录中的其他文件。两种 Mac 架构从原始源码标签分别组包、临时签名，在各自 runner 验收应用启动、终端与工作区，分发文件名带 `-manual.dmg`，应用内自动更新关闭。
+免费 ARM64 默认用托管机。仅本仓库的发行和补发标签、`v2` 手动预演可按开关使用一次性 Mac mini。每次尝试使用独立标签。公开库的外部 PR 必须逐次审批，调度条件无法约束 PR 自身修改的工作流。[启用、验收和回退](../../../../apps/desktop/RELEASE.md#用-mac-mini-验收免费-apple-芯片安装包)
 
-补发选定的全部附件及 `INSTALLER-SHA256SUMS.txt`，保留同名已发布制品作为重试依据。发布器只更新对应版本页，原有 `SHA256SUMS.txt` 和稳定频道独立。
+`publish` 独立推进测试版。上架安装包要等版本页公开及各安装包验收通过，`publish.py --portable-sha` 核对便携包与版本页摘要。重建字节不同或 mini 离线时，等主发布成功再走[补发](../../../../.github/workflows/desktop-installers.yml)，从公开版本页取便携包。重试保留同名已发布附件，以 `INSTALLER-SHA256SUMS.txt` 单列安装包摘要。
 
 Windows 向导修订标签 `flower-desktop-setup-vX.Y.Z-rN` 只构建并验收 Windows 安装器。修订文件及独立 SHA-256 附加到原版本页，并更新主下载入口；更早的修订禁止覆盖已公开的较新入口。

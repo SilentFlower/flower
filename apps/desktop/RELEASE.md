@@ -12,6 +12,17 @@ macOS 免费分发版提供 `*-darwin-arm64-manual.dmg`（Apple Silicon）和 `*
 
 提交针对开源 `v2` 或 `main` 的 Desktop 或共享核心 PR 后，GitHub Actions 按该提交工作流的 `RELEASE_TARGET` 选择平台。`windows` 只构建 Windows x64，`all` 另构建两种原生 Mac 架构。工作流进入默认分支后，还可在 Actions 的「Flower Desktop 发行」页面用 Run workflow 填写预演版本。成功后在该次运行的 Artifacts 获取本轮平台的制品。Mac 预演具有独立应用身份，正式更新使用 Developer ID 签名的应用。
 
+### 用 Mac mini 验收免费 Apple 芯片安装包
+
+默认使用 GitHub 托管机。仅在本仓库推送发行或安装包补发标签，以及从 `v2` 手动预演时，可以把免费 ARM64 DMG 交给 mini。Intel、正式签名和 PR 继续走托管机。
+
+1. 公开仓库须将外部贡献者的工作流设为每次审批。检查待批准的工作流和实际检出代码，运行期间暂停批准外部 PR。标签只用于调度，PR 可以修改工作流。
+2. 用独立普通账户登录 mini 桌面，确认网络和 Git 正常，退出“文本编辑”。构建账户只放构建所需的文件。每次作业使用新目录，账户中的缓存仍会保留。
+3. 触发前把仓库 Actions 变量 `FLOWER_MAC_MINI` 设为 `true`。在作业排队后核对调用工作流、事件、分支或标签和提交。补发时还要核对原始发行标签的源码。按 ARM64 作业实际请求的唯一标签 `flower-mini-<run_id>-<run_attempt>` 启动一次性 runner，随后关闭开关。重跑时重新核对标签。中断后检查本轮注册和临时目录已清理。
+4. 预演检查制品 `installer-darwin-arm64` 和验收日志。另核对“操作电脑”的截图、读取、填写、保存四项。缺少辅助功能、屏幕录制授权或文本编辑已打开时，这四项会跳过，须标明覆盖缺口。
+
+mini 离线时，已排队的作业会继续等待。关闭开关后可重新发起手动预演。正式发行要等原运行的 `publish` 成功后再取消排队，通过 `flower-desktop-installers-vX.Y.Z` 补发安装包。手动预演只生成制品。
+
 ## 发布一个版本
 
 1. 将要发布的 Desktop、共享核心和工作流组成一个已推送的开源提交。版本号采用递增的三段数字。核对准备发布的 SHA，与 PR/预演验收的内容一致。

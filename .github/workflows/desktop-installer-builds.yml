@@ -93,7 +93,14 @@ jobs:
         include:
           - {arch: arm64, runner: macos-15}
           - {arch: x64, runner: macos-15-intel}
-    runs-on: ${{ matrix.runner }}
+    # 标签按运行和重试次数隔离。公开仓库还需逐次审批外部 PR，并在注册前核对排队作业。
+    runs-on: >-
+      ${{ matrix.arch == 'arm64' && github.repository == 'SilentFlower/flower' &&
+      vars.FLOWER_MAC_MINI == 'true' &&
+      ((github.event_name == 'push' &&
+      (startsWith(github.ref, 'refs/tags/flower-desktop-v') || startsWith(github.ref, 'refs/tags/flower-desktop-installers-v'))) ||
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/v2')) &&
+      format('flower-mini-{0}-{1}', github.run_id, github.run_attempt) || matrix.runner }}
     timeout-minutes: 35
     env:
       VERSION: ${{ inputs.version }}
