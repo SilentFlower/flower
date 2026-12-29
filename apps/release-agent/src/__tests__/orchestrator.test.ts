@@ -4811,6 +4811,170 @@ describe("编排", () => {
 			expect(gitlab.merges).toEqual([{ iid: 1, sha: "sha1" }]);
 			expect(gitlab.plays).toEqual(["deploy-submit-a"]);
 			expect(state(1)?.status).toBe("done");
+			expect(state(1)?.waivedBlocks).toBeUndefined();
+		});
+
+		it("合并前拦截后复盘仅只读不开放写 spec;豁免后持久化同提交豁免事实并透传到合并前/部署前,同提交重查保留且新提交自动作废,人工驳回保留复盘写权限", async () => {
+			expect(SYSTEM_PROMPT).toContain("业务审核/策略/模型的误判、误放或召回率边界权衡不拦截");
+			const agent = scriptedAgent(calls);
+			const preMergePrompts: string[] = [];
+			const preDeployPrompts: string[] = [];
+			const retroRecords: Array<{ prompt: string; tools: string[] }> = [];
+			let preMergeCount = 0;
+
+			const orch = orchestrator(fakeSandbox(), undefined, {
+				runStage: async (run) => {
+					const tool = (name: string) => run.tools.find((item) => item.name === name);
+					if (run.session.stage === "pre-merge") {
+						preMergePrompts.push(run.prompt);
+						preMergeCount += 1;
+						if (preMergeCount === 1) {
+							await tool("release_block")?.execute("blk-cfg", { reason: "生产审核规则已启用,边界场景可能误放" });
+							return;
+						}
+					}
+					if (run.session.stage === "pre-deploy") {
+						preDeployPrompts.push(run.prompt);
+					}
+					if (run.session.stage === "retro") {
+						retroRecords.push({ prompt: run.prompt, tools: run.tools.map((item) => item.name) });
+						return;
+					}
+					if (run.session.stage === "chat") {
+						if (run.session.role === "approver") {
+							await tool("release_clear_block")?.execute("clr-cfg", { reason: "风险可控,允许带规则直接上线" });
+						}
+						await tool("release_reply")?.execute("r-cfg", { message: "已豁免" });
+						return;
+					}
+					await agent(run);
+				},
+			});
+
+			await openAndAnalyze(orch);
+			await tickAs(orch, 1, AUTHOR, "confirm", true);
+			await tickAs(orch, 1, APPROVER, "approve", true);
+
+			// 1. pre-merge 拦截触发的 retro 仅只读:不开放 release_update_spec,保留只读体检/查询工具并明确只读任务提示
+			expect(state(1)?.status).toBe("blocked");
+			expect(retroRecords).toHaveLength(1);
+			expect(retroRecords[0]?.tools).not.toContain("release_update_spec");
+			expect(retroRecords[0]?.tools).toContain("release_lint_specs");
+			expect(retroRecords[0]?.prompt).toContain("不开放 `release_update_spec` 写权限");
+
+			// 2. 审批人豁免非硬拦截:即使 analysis.checks 无 block 项,也持久化原拦截原因与豁免理由
+			await orch.onNoteEvent(notePayload(1, APPROVER, "/ra 这个边界风险可接受,带规则直接上"), "waive-1");
+			await orch.idle();
+			expect(state(1)?.status).toBe("pending_approval");
+			expect(state(1)?.waivedBlocks).toEqual([
+				expect.objectContaining({
+					actorName: "审批人",
+					sha: "sha1",
+					reason: "风险可控,允许带规则直接上线",
+					blockedReason: "生产审核规则已启用,边界场景可能误放",
+				}),
+			]);
+
+			// 3. 同一 SHA 审批人重新批准:pre-merge 与 pre-deploy 均收到同提交豁免事实与遵守规则,终态 done 后自动清空
+			await tickAs(orch, 1, APPROVER, "approve", true);
+			expect(preMergePrompts).toHaveLength(2);
+			expect(preMergePrompts[1]).toContain(
+				"!1 审批人已豁免非硬拦截(审批人):风险可控,允许带规则直接上线(原拦截:生产审核规则已启用,边界场景可能误放)",
+			);
+			expect(preMergePrompts[1]).toContain("不得再以同一非硬风险理由重复标记 level=block 或调用 release_block");
+			expect(preDeployPrompts).toHaveLength(1);
+			expect(preDeployPrompts[0]).toContain("!1 审批人已豁免非硬拦截(审批人):风险可控,允许带规则直接上线");
+			expect(state(1)?.status).toBe("done");
+			expect(state(1)?.waivedBlocks).toBeUndefined();
+
+			// 4. 新 MR 验证:同提交重查保留并向 analyze 注入豁免事实,推新提交 sha-p2 自动作废豁免;审批人驳回的 retro 仍开放写 spec
+			gitlab.mrs.set(2, {
+				iid: 2,
+				title: "feat: 策略边界校验",
+				description: "上线后验证",
+				state: "opened",
+				draft: false,
+				sourceBranch: "feat/policy",
+				targetBranch: "prod",
+				sha: "sha-p1",
+				authorId: AUTHOR,
+				authorName: "作者",
+				webUrl: "https://gitlab.example.com/mr/2",
+				labels: [],
+				detailedMergeStatus: "mergeable",
+				mergeCommitSha: undefined,
+			});
+			const mr2AnalyzePrompts: string[] = [];
+			const mr2RetroTools: string[][] = [];
+			let blockMr2Analyze = true;
+			let chatAction: "clear" | "recheck" = "clear";
+			const orch2 = orchestrator(fakeSandbox(), undefined, {
+				runStage: async (run) => {
+					const tool = (name: string) => run.tools.find((item) => item.name === name);
+					if (run.session.stage === "analyze") {
+						mr2AnalyzePrompts.push(run.prompt);
+						await tool("release_report_analysis")?.execute("an-2", {
+							summary: "策略调整",
+							jobs: [{ name: "deploy-submit-a", recommended: true, reason: "改动服务 A" }],
+							checks: blockMr2Analyze ? [{ level: "block", text: "策略边界需确认" }] : [{ level: "ok", text: "通过" }],
+							risks: [],
+							postActions: [],
+						});
+						blockMr2Analyze = false;
+						return;
+					}
+					if (run.session.stage === "retro") {
+						mr2RetroTools.push(run.tools.map((item) => item.name));
+						return;
+					}
+					if (run.session.stage === "chat") {
+						if (chatAction === "clear") {
+							await tool("release_clear_block")?.execute("clr-2", { reason: "策略边界已接受" });
+						} else {
+							await tool("release_recheck")?.execute("recheck-2", { reason: "同提交复查" });
+						}
+						await tool("release_reply")?.execute("r-2", { message: "已处理" });
+						return;
+					}
+					await agent(run);
+				},
+			});
+
+			await orch2.onMergeRequestEvent(mrPayload(2, AUTHOR, { action: "open" }), "mr2-open");
+			await orch2.idle();
+			expect(state(2)?.status).toBe("blocked");
+
+			chatAction = "clear";
+			await orch2.onNoteEvent(notePayload(2, APPROVER, "/ra 接受该边界,豁免放行"), "mr2-waive");
+			await orch2.idle();
+			expect(state(2)?.status).toBe("pending_confirm");
+			expect(state(2)?.waivedBlocks).toEqual([
+				expect.objectContaining({ sha: "sha-p1", reason: "策略边界已接受", blockedReason: "策略边界需确认" }),
+			]);
+
+			// 同 SHA 触发重新分析:analyze 收到同提交豁免事实,且分析完成后仍保留同提交 waivedBlocks
+			chatAction = "recheck";
+			await orch2.onNoteEvent(notePayload(2, APPROVER, "/ra 同提交重查一次"), "mr2-recheck");
+			await orch2.idle();
+			expect(mr2AnalyzePrompts).toHaveLength(2);
+			expect(mr2AnalyzePrompts[1]).toContain("!2 审批人已豁免非硬拦截(审批人):策略边界已接受(原拦截:策略边界需确认)");
+			expect(state(2)?.waivedBlocks).toEqual([
+				expect.objectContaining({ sha: "sha-p1", reason: "策略边界已接受", blockedReason: "策略边界需确认" }),
+			]);
+
+			// 推新提交 sha-p2:旧 SHA 豁免彻底作废,既不传入 analyze 也不保留在状态里
+			gitlab.mr(2).sha = "sha-p2";
+			await orch2.onMergeRequestEvent(mrPayload(2, AUTHOR, { oldrev: "sha-p1" }), "mr2-new-sha");
+			await orch2.idle();
+			expect(mr2AnalyzePrompts).toHaveLength(3);
+			expect(mr2AnalyzePrompts[2]).not.toContain("!2 审批人已豁免非硬拦截");
+			expect(state(2)?.waivedBlocks).toBeUndefined();
+
+			// 审批人驳回触发的 retro 仍保有 release_update_spec 写权限
+			await tickAs(orch2, 2, AUTHOR, "confirm", true);
+			await tickAs(orch2, 2, APPROVER, "reject", true);
+			expect(state(2)?.status).toBe("rejected");
+			expect(mr2RetroTools.at(-1)).toContain("release_update_spec");
 		});
 
 		it.each(["sha1", "old"])("豁免旧版拦截面板时清掉残留批准，只保留有效确认（%s）", async (confirmedSha) => {

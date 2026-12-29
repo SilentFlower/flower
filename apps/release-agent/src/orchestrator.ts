@@ -93,6 +93,7 @@ import {
 	setTick,
 	shortTime,
 	type WaitCondition,
+	type WaivedBlockRecord,
 } from "./panel.js";
 import type { FileReleaseArchive } from "./release-archive.js";
 import type { Sandbox } from "./sandbox/client.js";
@@ -200,6 +201,20 @@ const WAIT_COMMAND_TIMEOUT_SECONDS = 120;
 const evidenceContext = new AsyncLocalStorage<{ sessionId: string; toolCallId: string }>();
 /** 网页「追查原因」要定位依据的状态 */
 const EVIDENCE_STATUS = new Set<ReleaseStatus>(["blocked", "failed", "deferred"]);
+/** 同提交非硬拦截豁免记录仍需保留的活跃状态(进入观察/终态/驳回或换 SHA 时由 stamp 自动清空) */
+const WAIVED_BLOCK_ACTIVE_STATUSES: ReadonlySet<ReleaseStatus> = new Set([
+	"pending_confirm",
+	"pending_approval",
+	"queued",
+	"merging",
+	"deploying",
+	"deferred",
+	"blocked",
+]);
+/** 单张 MR 同提交最多保留的非硬拦截豁免条数,避免签名面板体积膨胀 */
+const MAX_WAIVED_BLOCKS = 5;
+/** 分析阶段存在拦截项时的默认结果行文案(用于识别并避免当成具体拦截理由重复记录) */
+const GENERIC_ANALYZE_BLOCK_RESULT = "上线前检查未通过,修复后推新提交会重新分析,也可在面板勾「重新检查」";
 /** 调用时记录依据的工具:执行期间可能把状态写成拦截、失败或推迟的都在内(分析带拦截项、合并被拒、点 job 失败) */
 const EVIDENCE_TOOLS = new Set([
 	"release_report_analysis",
@@ -332,6 +347,8 @@ interface RetroContext {
 	/** 多 MR 合批失败复盘时的批次 ID 与成员顺序 */
 	batchId?: string;
 	batchIids?: number[];
+	/** 是否允许该次复盘写回 spec;默认 true,自动拦截触发的复盘置 false 防未经确认固化偏差 */
+	allowSpecWrite?: boolean;
 }
 
 /** 批次里的一单 */
@@ -1013,6 +1030,7 @@ export class Orchestrator {
 		const allJobs = await this.availableJobs(project);
 		const paths = await this.changedPaths(ref, iid);
 		const crossFacts = await this.crossRepoActiveFacts(project, mr);
+		const waivedFacts = waivedBlockFacts(mr, existing);
 		const hadSession = Boolean(existing?.sessionId ?? this.mrSessions.get(key));
 		const targetSessionId = this.sessionIdFor(project.path, iid, existing);
 		let report: AnalysisReport | undefined;
@@ -1022,7 +1040,7 @@ export class Orchestrator {
 			mr,
 			{ all: allJobs, selected: [] },
 			paths,
-			crossFacts,
+			[...waivedFacts, ...crossFacts],
 			{
 				reportAnalysis: async (value) => {
 					validateReportedJobs(value, allJobs, { allowEmpty: false });
@@ -1070,6 +1088,10 @@ export class Orchestrator {
 					: previous?.analyzedSha === mr.sha && previous.dependsOn?.length
 						? previous.dependsOn
 						: dependsOn;
+			const preservedWaivers =
+				previous?.analyzedSha === mr.sha && previous.status !== "rejected" && previous.waivedBlocks?.length
+					? previous.waivedBlocks.filter((item) => item.sha === mr.sha)
+					: undefined;
 			const state: PanelState = {
 				v: 1,
 				status: blocked ? "blocked" : "pending_confirm",
@@ -1079,6 +1101,7 @@ export class Orchestrator {
 				jobs: { all: allJobs, selected },
 				...(mergeOnly ? { mergeOnly: true } : {}),
 				...(finalDependsOn.length > 0 ? { dependsOn: finalDependsOn } : {}),
+				...(preservedWaivers && preservedWaivers.length > 0 ? { waivedBlocks: preservedWaivers } : {}),
 				analysis: {
 					summary: report?.summary ?? "agent 未给出分析,请作者和审批人人工判断要上的 job。",
 					reasons,
@@ -1087,11 +1110,7 @@ export class Orchestrator {
 					postActions: report?.postActions ?? [],
 				},
 				notified: [],
-				result: resultLine(
-					now,
-					blocked ? "⛔" : "🔍",
-					blocked ? "上线前检查未通过,修复后推新提交会重新分析,也可在面板勾「重新检查」" : "已完成分析,请作者确认",
-				),
+				result: resultLine(now, blocked ? "⛔" : "🔍", blocked ? GENERIC_ANALYZE_BLOCK_RESULT : "已完成分析,请作者确认"),
 				sequence: (previous?.sequence ?? 0) + 1,
 			};
 			await this.persist(project, fresh, state, blocked ? "blocked" : "confirm");
@@ -3965,7 +3984,8 @@ export class Orchestrator {
 			"blocked",
 			[reason],
 		);
-		this.enqueueRetro({ project, iid: mr.iid, what: `上线被拦截:${reason}` });
+		// 自动拦截尚未经审批人确认是否成立,复盘仅做只读根因还原与建议,禁止无人值守改写 spec
+		this.enqueueRetro({ project, iid: mr.iid, what: `上线被拦截:${reason}`, allowSpecWrite: false });
 	}
 
 	/**
@@ -4197,7 +4217,7 @@ export class Orchestrator {
 	private stamp(previous: PanelState | undefined, next: PanelState): PanelState {
 		const at = this.now().toISOString();
 		const since = previous?.status === next.status ? (next.since ?? previous.since ?? at) : at;
-		const { evidence, recovery, resumed, waitDeps, retryPackageOnDeploy, ...rest } = next;
+		const { evidence, recovery, resumed, waivedBlocks, waitDeps, retryPackageOnDeploy, ...rest } = next;
 		const cleanedRecovery = next.status === "deferred" && recovery ? compactText(recovery) : "";
 		const keepWaitDeps = next.status === "deferred" && waitDeps && waitDeps.length > 0 ? waitDeps : undefined;
 		// 审批人提前恢复指令只在 queued/merging/deploying 阶段保留,离开执行态即清空,避免旧豁免串到后续推迟或新周期
@@ -4205,6 +4225,11 @@ export class Orchestrator {
 			resumed && (next.status === "queued" || next.status === "merging" || next.status === "deploying")
 				? resumed
 				: undefined;
+		// 同提交非硬拦截豁免仅在活跃上线前/部署前状态保留,新提交(analyzedSha 变化)或进入终态/驳回时自动清空
+		const keepWaivedBlocks =
+			waivedBlocks && WAIVED_BLOCK_ACTIVE_STATUSES.has(next.status)
+				? waivedBlocks.filter((item) => item.sha === next.analyzedSha).slice(-MAX_WAIVED_BLOCKS)
+				: [];
 		// 打包重跑标记只在 deploying 期间有效,离开部署态自动清空,防止串到后续失败/恢复周期
 		const keepRetryPackage = retryPackageOnDeploy && next.status === "deploying" ? true : undefined;
 		const base = {
@@ -4212,6 +4237,7 @@ export class Orchestrator {
 			...(keepWaitDeps ? { waitDeps: keepWaitDeps } : {}),
 			...(cleanedRecovery ? { recovery: cleanedRecovery } : {}),
 			...(keepResumed ? { resumed: keepResumed } : {}),
+			...(keepWaivedBlocks.length > 0 ? { waivedBlocks: keepWaivedBlocks } : {}),
 			...(keepRetryPackage ? { retryPackageOnDeploy: true } : {}),
 		};
 		if (!EVIDENCE_STATUS.has(next.status)) return { ...base, since };
@@ -5068,6 +5094,10 @@ export class Orchestrator {
 			// 对话重上报显式传 mergeOnly=true 时清空已选 job 并切换模式,避免错误沿用旧的 previous.jobs.selected
 			const nextSelected = mergeOnly ? [] : selected.length > 0 ? selected : (previous?.jobs.selected ?? []);
 			const nextMergeOnly = mergeOnly ? true : nextSelected.length > 0 ? undefined : previous?.mergeOnly;
+			const preservedWaivers =
+				previous?.analyzedSha === fresh.sha && previous.status !== "rejected" && previous.waivedBlocks?.length
+					? previous.waivedBlocks.filter((item) => item.sha === fresh.sha)
+					: undefined;
 			const nextState: PanelState = {
 				v: 1,
 				status: blocked ? "blocked" : "pending_confirm",
@@ -5076,6 +5106,7 @@ export class Orchestrator {
 				jobs: { all: allJobs, selected: nextSelected },
 				...(nextMergeOnly ? { mergeOnly: true } : {}),
 				...(nextDeps && nextDeps.length > 0 ? { dependsOn: nextDeps } : {}),
+				...(preservedWaivers && preservedWaivers.length > 0 ? { waivedBlocks: preservedWaivers } : {}),
 				analysis: {
 					summary: report.summary,
 					reasons,
@@ -5132,8 +5163,19 @@ export class Orchestrator {
 			}
 
 			const now = this.now().toISOString();
+			const cleanReason = compactText(reason) || "审批人已接受对应非硬风险";
+			const blockedReason = extractBlockedReason(state);
+			const waivedBlocks = mergeWaivedBlocks(state.waivedBlocks, {
+				actorName,
+				at: now,
+				sha: mr.sha,
+				reason: cleanReason,
+				...(blockedReason ? { blockedReason } : {}),
+			});
 			const checks: CheckItem[] = state.analysis.checks.map((check) =>
-				check.level === "block" ? { level: "warn", text: `${check.text} [审批人 ${actorName} 已豁免:${reason}]` } : check,
+				check.level === "block"
+					? { level: "warn", text: `${check.text} [审批人 ${actorName} 已豁免:${cleanReason}]` }
+					: check,
 			);
 			const keepConfirmed = Boolean(
 				state.confirmed && state.confirmed.sha === mr.sha && (state.jobs.selected.length > 0 || state.mergeOnly),
@@ -5147,17 +5189,18 @@ export class Orchestrator {
 				confirmed: keepConfirmed ? state.confirmed : undefined,
 				approved: undefined,
 				evidence: undefined,
+				waivedBlocks,
 				analysis: { ...state.analysis, checks },
 				notified: state.notified.filter((key) => key !== notifyKey),
 				result: resultLine(
 					now,
 					"✅",
-					`审批人 ${actorName} 已豁免非硬拦截(${reason}),${keepConfirmed ? "等待审批" : "请作者确认"}`,
+					`审批人 ${actorName} 已豁免非硬拦截(${cleanReason}),${keepConfirmed ? "等待审批" : "请作者确认"}`,
 				),
 				sequence: state.sequence + 1,
 			};
 			await this.persist(project, mr, next, notifyKey);
-			return `已豁免非硬拦截,状态已流转到${keepConfirmed ? "待审批" : "待确认"}(真实合并仍需走审批签字)`;
+			return `已豁免非硬拦截并记入当前提交豁免记录,状态已流转到${keepConfirmed ? "待审批" : "待确认"}(真实合并仍需走审批签字)`;
 		});
 	}
 
@@ -5656,6 +5699,7 @@ export class Orchestrator {
 							batchId,
 							batchIids: iids,
 							batchContext: { batchId, members: iids },
+							allowSpecWrite: context.allowSpecWrite,
 						},
 					);
 					return;
@@ -5677,6 +5721,7 @@ export class Orchestrator {
 				{
 					sessionId: this.sessionIdFor(context.project.path, mr.iid, state),
 					continuingSession: hadSession,
+					allowSpecWrite: context.allowSpecWrite,
 				},
 			);
 		});
@@ -5761,6 +5806,7 @@ export class Orchestrator {
 			batchIids?: number[];
 			batchContext?: { batchId: string; members: number[] };
 			mergeOnly?: boolean;
+			allowSpecWrite?: boolean;
 		} = {},
 	): Promise<{ evidence?: { sessionId: string; toolCallId: string }; sessionId?: string; text?: string }> {
 		const config = this.deps.config();
@@ -5792,14 +5838,15 @@ export class Orchestrator {
 			// spec 仓库不可用不阻断上线,agent 按通用判断处理
 			console.warn("[release-agent] 读取 spec 失败:", error instanceof Error ? error.message : error);
 		}
+		const allowRetroSpecWrite = stage === "retro" && options.allowSpecWrite !== false;
 		const specBundle = this.buildSpecHandlers({
 			project,
 			mr,
 			allowLint: stage === "retro",
-			allowWrite: stage === "retro",
+			allowWrite: allowRetroSpecWrite,
 			allowArchive: false,
 			// 无人值守复盘写 Spec 受 features.execute 热重载开关约束,防止切回只读试运行后继续推送
-			requireExecute: stage === "retro",
+			requireExecute: allowRetroSpecWrite,
 		});
 		const mergedHandlers: StageHandlers = { ...specBundle.handlers, ...handlers };
 		const brief = (item: MergeRequest) => ({
@@ -5826,6 +5873,7 @@ export class Orchestrator {
 			continuingSession: options.continuingSession,
 			previousAnalyzedSha: options.previousAnalyzedSha,
 			batchContext: options.batchContext,
+			retroReadOnly: stage === "retro" && !allowRetroSpecWrite,
 		});
 		return this.executeStageRun({
 			stage,
@@ -7151,6 +7199,59 @@ function validateReportedJobs(report: AnalysisReport, allJobs: string[], options
 }
 
 /**
+ * 从被拦截状态中提取原拦截原因(优先取分析检查里的 block 项,其次剥离结果行前缀)
+ *
+ * @param state 处于 blocked 状态的面板状态
+ * @returns 提取到的原拦截原因;无法提取或仅为默认引导文案时返回 undefined
+ */
+function extractBlockedReason(state: PanelState): string | undefined {
+	const blockTexts = state.analysis.checks
+		.filter((check) => check.level === "block")
+		.map((check) => compactText(check.text))
+		.filter(Boolean);
+	if (blockTexts.length > 0) return blockTexts.join("；");
+	const matched = /^⛔\s+\d{2}-\d{2} \d{2}:\d{2} · ([\s\S]*)$/.exec(state.result || "");
+	const plain = compactText(matched?.[1] ?? "");
+	if (!plain || plain === GENERIC_ANALYZE_BLOCK_RESULT) return undefined;
+	return plain;
+}
+
+/**
+ * 合并并去重同一提交的非硬拦截豁免记录(仅保留同 SHA 且上限为 MAX_WAIVED_BLOCKS)
+ *
+ * @param existing 原状态中的豁免列表
+ * @param next 新增的豁免记录
+ * @returns 合并后的同提交豁免列表
+ */
+function mergeWaivedBlocks(
+	existing: readonly WaivedBlockRecord[] | undefined,
+	next: WaivedBlockRecord,
+): WaivedBlockRecord[] {
+	const sameSha = (existing ?? []).filter(
+		(item) =>
+			item.sha === next.sha && !(item.reason === next.reason && (item.blockedReason ?? "") === (next.blockedReason ?? "")),
+	);
+	return [...sameSha, next].slice(-MAX_WAIVED_BLOCKS);
+}
+
+/**
+ * 把同提交有效的审批人非硬拦截豁免转成阶段已知事实
+ *
+ * @param mr 当前 MR(提供 iid 与源分支 SHA)
+ * @param state 当前面板状态
+ * @returns 同 SHA 生效的豁免事实列表
+ */
+function waivedBlockFacts({ iid, sha }: Pick<MergeRequest, "iid" | "sha">, state: PanelState | undefined): string[] {
+	if (!state || !sha || sha !== state.analyzedSha || !state.waivedBlocks?.length) return [];
+	return state.waivedBlocks
+		.filter((item) => item.sha === sha)
+		.map(
+			(item) =>
+				`!${iid} 审批人已豁免非硬拦截(${item.actorName}):${item.reason}${item.blockedReason ? `(原拦截:${item.blockedReason})` : ""}`,
+		);
+}
+
+/**
  * 把一单分析时的结论转成阶段事实
  *
  * 面板在交给 agent 前会从描述里去掉,分析发现的前置条件(如生产 DDL)和风险只记在状态里,
@@ -7180,6 +7281,7 @@ function analysisFacts({ iid, sha }: MergeRequest, state: PanelState): string[] 
 					`!${iid} 审批人恢复放行(${state.resumed.actorName}):${state.resumed.reason}${state.resumed.waivedDeps?.length ? `(已豁免前置单:${state.resumed.waivedDeps.join("、")})` : ""}`,
 				]
 			: [];
+	const waivedFacts = waivedBlockFacts({ iid, sha }, state);
 	const rolloutFacts: string[] = [];
 	if (state.rollout?.strategy) {
 		const s = state.rollout.strategy;
@@ -7206,6 +7308,7 @@ function analysisFacts({ iid, sha }: MergeRequest, state: PanelState): string[] 
 				]
 			: []),
 		...resumedFact,
+		...waivedFacts,
 		...depFacts,
 		...rolloutFacts,
 		...state.analysis.checks

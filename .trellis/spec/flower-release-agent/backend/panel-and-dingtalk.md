@@ -23,7 +23,7 @@ decide(state: PanelState | undefined, event: PanelEvent, context: DecideContext)
 - 重新检查:`RECHECK_STATUSES = {blocked, rejected}` 且没有 `mergeCommitSha` 时才渲染 `ra:recheck`,并且总是渲染为未勾选(一次性动作);`blocked` 时允许 MR 作者、白名单成员与审批人勾选,`rejected` 时仅允许审批人勾选。`decide` 对审批人的勾选返回 `{kind: "analyze", result, recheck: true}`,对 `blocked` 状态作者/白名单的勾选返回 `{kind: "analyze", result, force: true}`(不带 `recheck`,避免分析期间审批人驳回时被覆盖);编排层把 `force` / `recheck` 分别记进 `forceAnalysis` / `recheckRequested` 后排分析。`analyze` 写回时,同一 `analyzedSha` 的 `rejected` 只有带 `recheck` 才被新分析覆盖(`blocked` 本来就会被覆盖)。推迟不在内:到点会自动重新检查,手动重查会与它并发。
 - 勾选差异以本服务最近写入的状态为基准(缓存 → 改动前描述里的有效标记 → 当前描述),不以事件前描述为基准。
 - 授权:确认 / 改 job 只认 `event.actorId === mr.authorId` 或 `config.confirmers` 里的人;批准 / 驳回 / `rejected` 状态重新检查只认 `config.approvers`;`blocked` 状态重新检查认 MR 作者、`config.confirmers` 与 `config.approvers`;机器人自身事件(`config.gitlab.botUserId`)直接丢弃;`X-Gitlab-Event-UUID` 去重。
-- 合并前 `block()` 清除 `approved` 和批次信息。`guardedClearBlock()` 豁免时也清除旧面板残留的 `approved`。确认对应当前 SHA 且已选 job 时保留 `confirmed` 并转到 `pending_approval`，否则清除确认并转到 `pending_confirm`。豁免后须重新批准。
+- 合并前 `block()` 清除 `approved` 和批次信息，其触发的自动复盘仅只读不开放写 spec。`guardedClearBlock()` 豁免时也清除旧面板残留的 `approved`，并把同提交豁免记录（含原拦截原因与豁免理由）持久化到 `PanelState.waivedBlocks`（仅同 SHA 活跃态保留，新提交或终态自动清空）。确认对应当前 SHA 且已选 job 时保留 `confirmed` 并转到 `pending_approval`，否则清除确认并转到 `pending_confirm`。豁免后须重新批准。
 - 签名密钥 `RELEASE_STATE_KEY` 只在主容器。
 - `persist` 写回前重新读取 MR 描述与标签,只替换面板部分;配置了 `statusUrl` 时,面板首行附带 `· [查看值班台](<statusUrl>/#mr/<短仓库名>_<iid>)`,未配置时不附带。
 

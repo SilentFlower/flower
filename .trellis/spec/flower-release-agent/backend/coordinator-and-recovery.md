@@ -67,7 +67,8 @@ shutdown(graceMs?: number): Promise<void>;
   - 身份仅信任 GitLab Webhook `user.id` 与钉钉 Stream `senderStaffId`（经 `config.members` 映射）；钉钉群消息先立刻回执 200 OK 再异步处理，群聊只放行 `config.dingtalkApp.openConversationId`；
   - GitLab 仅响应非系统 MR 评论且显式包含 `/ra`、`/release-agent`、`@上线助手`、`@release-agent` 或 `@<botUsername>`，忽略机器人自身；
   - 分级工具边界：`member` 仅 `release_reply`；`author`/`confirmer` 仅只读追问、补充分析、`blocked` 状态触发完整重跑（`release_recheck`，同提交 `rejected` 仍由代码守卫拒绝）与新提交复查（**代码守卫仍禁止在同一 SHA 上借 `release_report_analysis` 直接解除 `blocked` 状态**）；`approver` 额外可调用 `release_clear_block`（豁免非硬拦截）、`rejected` 状态 `release_recheck`、`release_resume`、`release_defer*`、`release_wait_until`、`release_update_spec`；**任何角色在对话轮次均绝不注入 `release_merge` 与 `release_play_jobs`**；
-  - `guardedClearBlock` 硬守卫：复核 MR 为 `opened`、非草稿、`mr.sha === state.analyzedSha`、未合入 `test` 分支、无合并冲突，任一硬规则失败即拒；通过后把原 `block` 项降级为带 `[审批人 <姓名> 已豁免]` 的 `warn` 并流转到 `pending_confirm` / `pending_approval`；
+  - `guardedClearBlock` 硬守卫：复核 MR 为 `opened`、非草稿、`mr.sha === state.analyzedSha`、未合入 `test` 分支、无合并冲突，任一硬规则失败即拒；通过后把原 `block` 项降级为带 `[审批人 <姓名> 已豁免]` 的 `warn`，并将同提交豁免记录写入签名字段 `PanelState.waivedBlocks`（含原拦截原因与豁免理由，同 SHA 上限 5 条，经 `analysisFacts` / `analyze` 透传至同提交后续阶段并约束不得以同一非硬风险重复拦截，新提交或离开活跃态时由 `stamp` 自动清空），再流转到 `pending_confirm` / `pending_approval`；
+  - `block()` 触发的自动拦截复盘（`retro`）仅开放只读诊断与 `release_lint_specs`，关闭 `release_update_spec` 写权限，避免未经审批人确认的自动拦截将偏差写入规范（审批人驳回与上线失败的复盘保留写权限）；
   - 运行中 `steer` 插话：仅允许向 `analyze`/`observe`（作者/白名单/审批人）、`retro`（**仅审批人**，避免低权限角色借插话触达 `release_update_spec`）或同级/低级 `chat` 轮次插话，**绝不向 `pre-merge` / `pre-deploy` 轮次插话**。
 - **值班台可观测**：
   - `status-page.ts` 按文件 `mtimeMs` + `ActivityHub` 运行事件实时失效持久会话摘要缓存；新增 `GET /api/sessions/<id>/subagents/<childId>` 只读接口，同样执行归属校验、`redactMrDescriptions`、`maskSensitive` 与 4000 字工具结果截断。

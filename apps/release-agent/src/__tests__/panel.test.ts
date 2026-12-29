@@ -385,4 +385,22 @@ describe("跨仓前置依赖渲染与解析", () => {
 		);
 		expect(readState(conflictedRendered, KEY)?.rollout).toEqual(conflicted.rollout);
 	});
+
+	it("支持签名往返保留同提交非硬拦截豁免记录 waivedBlocks", () => {
+		const state = sampleState({
+			status: "pending_approval",
+			analyzedSha: "sha1",
+			waivedBlocks: [
+				{
+					actorName: "审批人",
+					at: "2026-12-29T07:00:00.000Z",
+					sha: "sha1",
+					reason: "可接受窄边界风险,带配置直接上线",
+					blockedReason: "生产审核规则已启用",
+				},
+			],
+		});
+		const rendered = renderPanel(state, { authorName: "甲", executeEnabled: true }, KEY);
+		expect(readState(rendered, KEY)?.waivedBlocks).toEqual(state.waivedBlocks);
+	});
 });

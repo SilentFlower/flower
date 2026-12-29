@@ -140,6 +140,18 @@ export interface RolloutRecord {
 	strategy?: RolloutStrategyRecord | undefined;
 }
 
+/** 经核验的审批人豁免非硬规则拦截记录(绑定源提交 SHA,避免同提交后续阶段以同一非硬风险重复拦截) */
+export interface WaivedBlockRecord {
+	actorName: string;
+	at: string;
+	/** 豁免时对应的源分支 HEAD SHA;源分支有新提交时自动失效 */
+	sha: string;
+	/** 审批人豁免理由 */
+	reason: string;
+	/** 被豁免时的原拦截原因(若有) */
+	blockedReason?: string;
+}
+
 /** 面板状态(签名后写入 MR 描述) */
 export interface PanelState {
 	v: 1;
@@ -178,6 +190,8 @@ export interface PanelState {
 		/** 审批人提前恢复时明确豁免的前置单键(`project#iid`),避免合并前守卫重复推迟 */
 		waivedDeps?: string[];
 	};
+	/** 经核验的审批人豁免非硬规则拦截记录(同 SHA 有效,供后续阶段遵守;新提交或离开活跃上线态时自动清空) */
+	waivedBlocks?: WaivedBlockRecord[];
 	/** 滚动发布卡 Pending 自动处理记录(PRD R18);重启后据此续判并确保恢复原策略 */
 	rollout?: RolloutRecord;
 	/** 当前还能点的钉钉卡片;状态离开卡片对应阶段时由服务更新卡片并清空 */

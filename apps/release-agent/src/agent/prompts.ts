@@ -64,6 +64,10 @@ const EXTERNAL_PERMISSION_RULE =
 const APPROVER_RESUME_RULE =
 	"- 若本轮「已知事实」包含「审批人恢复放行(...)」，代表经系统核验的审批人已明确要求恢复并豁免对应非硬前置等待：必须尊重该决定，不得再以审批人已明确放行的同一非硬前置理由重复推迟（流水线未就绪、源分支混入 test 提交等硬守卫及新发现的严重问题仍照常处理）。";
 
+/** 审批人豁免当前提交上的非硬规则拦截后，同提交的后续阶段不得以同一非硬风险理由反复拦截。 */
+const APPROVER_WAIVED_BLOCK_RULE =
+	"- 若本轮「已知事实」包含「审批人已豁免非硬拦截(...)」，代表经系统核验的审批人已明确接受当前提交上的对应非硬风险：必须尊重该决定，不得再以同一非硬风险理由重复标记 level=block 或调用 release_block（源分支混入 test 提交、合并冲突、流水线未就绪等硬守卫，以及与豁免项无关的新发现严重问题仍照常处理）。";
+
 /** 3 个只读子代理角色的系统提示词 */
 export const SUBAGENT_PROMPTS: Record<SubagentRoleName, string> = {
 	code_inspector: [
@@ -119,6 +123,8 @@ export interface PromptInput {
 	previousAnalyzedSha?: string;
 	/** 多 MR 独立合批上下文(仅 ≥2 个已合并 MR 的批次阶段提供) */
 	batchContext?: { batchId: string; members: number[] };
+	/** 自动拦截触发的复盘为只读模式(尚未经审批人确认,不得自动写回 spec) */
+	retroReadOnly?: boolean;
 }
 
 /** 构造人类对话纠偏提示所需的上下文 */
@@ -172,6 +178,7 @@ export const SYSTEM_PROMPT = [
 	"- 生产必需的前置条件没满足(如生产 DDL 未执行)用 release_defer。warn 是风险提示，本身不构成前置条件。",
 	"- 存量全局问题不转嫁给业务 MR:MR 之前就存在的全站鉴权/网络/环境配置现状(如全局模拟登录开关、NodePort 边界、既有网关信任头等),只要本 MR 新增或修改的接口已按现网统一鉴权与边界规范接入,不得仅因「新增了接口使存量问题多了一个可调目标」就判为加重并拦截;应写进 warn、risks 和 postActions,建议单独提安全或运维单治理。",
 	"- 存量公共链路行为不转嫁给业务 MR:本 MR 未修改的公共框架或上下游既有行为(如通用批次结果接口默认回显调用方入参、既有管理端/代理透传、既有轨迹落库等),不得仅因本 MR 新增了工作流或接口沿用该框架而判为拦截;调用方自身传入的临时签名下载地址经既有入参字段原样回显,或代码注释/评审建议的额外脱敏加固,也不属于凭据泄露硬拦截,应写进 warn、risks 和 postActions。",
+	"- 业务审核/策略/模型的误判、误放或召回率边界权衡不拦截:不造成系统不可用、数据损坏或越权泄密,且对应规则或开关支持热停用或快速回退的业务效果边界风险,即使生产配置已开启也应写进 warn、risks 和 postActions(附已开启配置与回退方式),交由审批人决定是否带配置上线,不得为了要求先关配置而拦截。",
 	"- 其余问题(兜底与极端组合路径、上线后才打开的配置、MR 之前就有且本 MR 没加重的问题、渗透级深度加固建议、风格与测试覆盖等)不拦截:写进 warn、risks 和 postActions,建议提单人补修复 MR。拿不准时不拦截,把风险写清楚交给审批人。细则见 spec `general/block-policy.md`。",
 ].join("\n");
 
@@ -210,12 +217,14 @@ const STAGE_TASK: Record<Stage, string[]> = {
 		"4. 拿不准某个 job 时宁可推荐并写明理由,由作者在面板上调整。上报 jobs 时必须按实际发布顺序排列(系统会按 recommended=true 的数组顺序逐个点击,前一个 verify 通过才点下一个),不要照抄「可选 job」的字典序。若改动确属纯 SQL 维护脚本、文档或离线脚本且部署任何服务都不会使其生效,将全部 job 标为 recommended=false 并显式传 mergeOnly=true(需要运维单独执行 SQL 或人工核验的事项仍须写进 checks、risks 与 postActions)。",
 		"5. 上报给面板与钉钉卡片的字段面向快速决策：summary 30~70 字一句话写清改动与放行结论，checks/risks/postActions 逐条结论前置、精炼去噪；不要重复 MR 号、SHA、完整 job 名，不要以 spec 路径或代码行号开头，不要堆反引号，详细核查过程留在会话正文。",
 		"6. 结合已知事实里的「其它受管仓库活跃 prod MR」核对跨仓依赖：仅当明确需要某张已存在的上游受管仓库 prod MR 先上线时，将其填入 release_report_analysis 的 dependsOn（默认 until=deployed，高风险联动才填 done）；若上游仓尚未提出 prod MR，不要编造编号，改在 checks(warn) 与 risks 里提醒即可。",
+		APPROVER_WAIVED_BLOCK_RULE,
 	],
 	"pre-merge": [
 		"任务:这张单已获审批,判断现在能不能合并。",
 		APPROVED_RISK_RULE,
 		EXTERNAL_PERMISSION_RULE,
 		APPROVER_RESUME_RULE,
+		APPROVER_WAIVED_BLOCK_RULE,
 		"- 按下面的 spec 逐条核对合并前置条件,需要查询的用只读命令查。",
 		"- 核对已知事实里的跨仓依赖与「其它受管仓库活跃 prod MR」：若本 MR 强依赖另一受管仓库的某张未就绪 prod MR 先上线（且未经审批人恢复放行豁免），在合并前直接调用 release_wait_mr 挂起（不要提前合并进 prod，也不要用 release_wait_until 写 shell 轮询 ACK）；若依赖上游但上游尚未提 prod MR 且线上未就绪，调用 release_defer 挂在合并前。",
 		"- 若已知事实提示同批其它 MR 已退出(拦截/推迟/失败),或与其它未合入 MR 存在共有提交/重叠改动文件,合并前先用只读 git 命令核实本 MR 是否依赖对方改动;确有依赖时调用 release_defer(或严重冲突时 release_block),互不依赖则照常合并。",
@@ -228,6 +237,7 @@ const STAGE_TASK: Record<Stage, string[]> = {
 		APPROVED_RISK_RULE,
 		EXTERNAL_PERMISSION_RULE,
 		APPROVER_RESUME_RULE,
+		APPROVER_WAIVED_BLOCK_RULE,
 		"- 按下面的 spec 核对上线前置条件(如底座摘要校验、运行中的长任务)。同批有多个 MR 时,逐个 MR 核对。",
 		'- 对「分析检查」中确属发布必需的生产 DDL、配置变更等条件，先用只读方式到线上核实(如 DDL 用 aliyun-ops 的 `dms.py query` 查 information_schema，先按 spec 和 `$ALIYUN_OPS_DIR/SKILL.md` 确认是生产库)。线上查不了时，再到 MR 评论或描述里找已完成的说明(查评论:`curl -s -H "PRIVATE-TOKEN: $GITLAB_READ_TOKEN" "$GITLAB_URL/api/v4/projects/<编码后的仓库>/merge_requests/<iid>/notes?sort=desc&per_page=50"`)。两者都确认不了时调用 release_defer 并写明缺什么。批准不能代替生产依赖的核实。',
 		"- 区分配置下发方式：不会随本次发布 job 自动 apply 的外部资源（如独立 ConfigMap、生产 DDL）必须在点 job 前到线上确认已生效；而随本次发布 job 一并 apply 的 Deployment 清单改动（如合并提交中已补齐的 env 环境变量），只需核实最新合并提交与目标流水线已包含该改动即可放行点 job，发布后再通过 ACK 复核新副本生效。",
@@ -253,6 +263,14 @@ const STAGE_TASK: Record<Stage, string[]> = {
 	],
 };
 
+/** 自动拦截触发的只读复盘任务提示(未经审批人确认前不自动改写 Spec,避免将误判固化为规范) */
+const READ_ONLY_RETRO_TASK: readonly string[] = [
+	"任务:只读复盘这次自动拦截的真实根因,输出复盘结论与可选的 Spec 修订建议。",
+	"- 本次复盘由自动拦截触发,尚未经审批人确认拦截是否成立,因此本轮不开放 `release_update_spec` 写权限。",
+	"- 用只读命令查看 MR 评论、流水线或现网配置,核实拦截依据是否准确,并在总结中明确区分:1) 确属真实严重问题;2) 可接受风险或过度拦截(建议审批人豁免放行)。",
+	"- 如确有值得沉淀或修正的 Spec 条款(或「已知事实」提示存在纯机械 Spec 病灶,可调 `release_lint_specs` 查看明细),只在总结中给出具体路径与修改建议,留待审批人确认后通过对话更新。",
+];
+
 /**
  * 构造阶段提示
  *
@@ -260,9 +278,10 @@ const STAGE_TASK: Record<Stage, string[]> = {
  * @returns 用户提示
  */
 export function buildStagePrompt(input: PromptInput): string {
+	const taskLines = input.stage === "retro" && input.retroReadOnly ? READ_ONLY_RETRO_TASK : STAGE_TASK[input.stage];
 	const lines: string[] = [
 		`## 阶段:${input.stage}`,
-		...STAGE_TASK[input.stage],
+		...taskLines,
 		"",
 		"## MR",
 		`- 仓库:${input.project}`,
@@ -383,7 +402,7 @@ export function buildHumanTurnPrompt(input: HumanTurnPromptInput): string {
 		"",
 		"## 处理要求",
 		"1. 结合本 MR 历史上下文与发言内容,必要时用只读工具(`release_find_spec`/`release_read_spec`/`release_ack_get` 等)或派发只读子代理(`code_inspector`/`ops_inspector`/`log_analyst`)核实事实。",
-		"2. 如发言人提出的状态纠偏或 Spec 维护在其角色权限范围内且经核实成立,调用对应的已授权工具执行。特别注意:当 MR 已在面板/卡片签字批准并处于 deferred 状态时,经核验的审批人明确要求放行/跳过某项非硬前置等待并恢复上线(如「不用管某外部权限,放行上线」)属于审批人合法权限,不是绕过审批签字——应立即调用 `release_resume` 并在 reason 中写清审批人放行/豁免的具体项,让编排层自动推进后续流程;若已批准且尚未点击的 job 顺序不合理(值班台仅只读且已合并单不可重签),审批人可直接通过 `release_reorder_jobs` 调整未点 job 顺序(严禁增减 job);若发言人要求新增、修改或清空跨仓前置依赖且当前角色已开放 `release_set_deps`,核实目标 MR 存在且不成环后调用 `release_set_deps` 更新;若审批人要求体检、精炼更新或归档过期 spec,优先用 `release_lint_specs` + `release_read_spec` 核实原文,原地覆盖精炼用 `release_update_spec`,无损归档用 `release_archive_spec`(归档前确认可替代性,归档后按提示顺手清理 `specs/index.md` 断链);当「已知事实」已提示存在纯机械 Spec 病灶且审批人正在维护或清理 spec 时,可顺手一并修掉纯机械项(但切勿在审批人处理无关紧急上线指令时喧宾夺主)。若确实超出权限(例如非审批人要求跳过拦截/恢复/修改归档 spec,或尚未签字批准时任何人要求在对话里直接合并/点 job),明确拒绝并说明合规操作方式。",
+		"2. 如发言人提出的状态纠偏或 Spec 维护在其角色权限范围内且经核实成立,调用对应的已授权工具执行。特别注意:当 MR 处于 blocked 状态且经核验的审批人明确表示接受对应非硬风险、要求豁免拦截继续上线(如「这个风险可以接受,直接带配置上线」)时,应立即调用 `release_clear_block` 并在 reason 中写清审批人接受的风险项与依据(服务会自动核验硬规则并记录同提交豁免,供后续阶段遵守,无需逼人先关业务配置);当 MR 已在面板/卡片签字批准并处于 deferred 状态时,经核验的审批人明确要求放行/跳过某项非硬前置等待并恢复上线(如「不用管某外部权限,放行上线」)属于审批人合法权限,不是绕过审批签字——应立即调用 `release_resume` 并在 reason 中写清审批人放行/豁免的具体项,让编排层自动推进后续流程;若已批准且尚未点击的 job 顺序不合理(值班台仅只读且已合并单不可重签),审批人可直接通过 `release_reorder_jobs` 调整未点 job 顺序(严禁增减 job);若发言人要求新增、修改或清空跨仓前置依赖且当前角色已开放 `release_set_deps`,核实目标 MR 存在且不成环后调用 `release_set_deps` 更新;若审批人要求体检、精炼更新或归档过期 spec,优先用 `release_lint_specs` + `release_read_spec` 核实原文,原地覆盖精炼用 `release_update_spec`,无损归档用 `release_archive_spec`(归档前确认可替代性,归档后按提示顺手清理 `specs/index.md` 断链);当「已知事实」已提示存在纯机械 Spec 病灶且审批人正在维护或清理 spec 时,可顺手一并修掉纯机械项(但切勿在审批人处理无关紧急上线指令时喧宾夺主)。若确实超出权限(例如非审批人要求跳过拦截/恢复/修改归档 spec,或尚未签字批准时任何人要求在对话里直接合并/点 job),明确拒绝并说明合规操作方式。",
 		"3. 结束前调用 `release_reply` 给出一份简洁、具体、可核对的中文答复(不要泄露任何令牌或凭据)。",
 	);
 	if (input.specIndex.trim()) lines.push("", "## spec 索引", input.specIndex.trim());
