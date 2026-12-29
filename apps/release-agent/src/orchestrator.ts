@@ -56,6 +56,7 @@ import {
 	type RepoRef,
 	repoDir,
 	shellQuote,
+	verifyJobName,
 } from "./checks.js";
 import {
 	LABEL_COLORS,
@@ -238,6 +239,11 @@ const DEP_ABNORMAL_STATUSES: ReadonlySet<ReleaseStatus> = new Set(["failed", "bl
 const MAX_DEFER_HOURS = 72;
 /** 单个打包 job 遇到瞬态基础设施错误时最多自动重试次数 */
 const MAX_TRANSIENT_PACKAGE_RETRIES = 2;
+/** 登记了滚动发布自愈的只读 deploy-verify job 在确认现网慢退出或新版已就绪时最多自动重跑次数 */
+const MAX_ROLLOUT_VERIFY_RETRIES = 2;
+
+/** 热切为只读试运行模式(features.execute=false)时由写守卫抛出,供部署循环区分只读暂停与真实点击失败 */
+class ReadOnlyExecutionError extends Error {}
 /** 滚动发布卡 Pending 时自动切换临时策略(maxSurge=0/maxUnavailable=1)的固定目标值 */
 const TEMPORARY_ROLLOUT_STRATEGY: RollingUpdateStrategy = { maxSurge: 0, maxUnavailable: 1 };
 /** 单轮 waitForDeploy 内策略切换最多尝试次数(覆盖 Workbench 瞬态失败与 WAL 后重启补齐) */
@@ -414,8 +420,8 @@ export class Orchestrator {
 	private readonly mrSessions = new Map<string, string>();
 	/** 内存缓存多 MR 合批独立会话 ID,键为 `${project}::${batchId}::${iids.join(",")}` */
 	private readonly batchSessions = new Map<string, string>();
-	/** 当前正在运行的主会话元信息(sessionId → stage/role),用于判断 steer 安全边界 */
-	private readonly activeTurns = new Map<string, { stage: string; role?: HumanActorRole }>();
+	/** 当前正在运行的主会话元信息(sessionId → stage/role/readOnly),用于判断 steer 安全边界 */
+	private readonly activeTurns = new Map<string, { stage: string; role?: HumanActorRole; readOnly?: boolean }>();
 	/** 运行中 steer 插话后挂载的回传回调,待本轮结束后把最新结论同步回原渠道 */
 	private readonly steeredRelays = new Map<string, Array<(text: string) => Promise<void>>>();
 	/** 最近写过的上线单快照内容,键同 states;内容没变不重复写文件 */
@@ -1092,10 +1098,18 @@ export class Orchestrator {
 				previous?.analyzedSha === mr.sha && previous.status !== "rejected" && previous.waivedBlocks?.length
 					? previous.waivedBlocks.filter((item) => item.sha === mr.sha)
 					: undefined;
+			const blockedReason = blocked
+				? checks
+						.filter((check) => check.level === "block")
+						.map((check) => compactText(check.text))
+						.filter(Boolean)
+						.join("；")
+				: "";
 			const state: PanelState = {
 				v: 1,
 				status: blocked ? "blocked" : "pending_confirm",
 				...(blocked && evidence ? { evidence } : {}),
+				...(blockedReason ? { blockedReason } : {}),
 				sessionId,
 				analyzedSha: mr.sha,
 				jobs: { all: allJobs, selected },
@@ -1968,6 +1982,7 @@ export class Orchestrator {
 					result.kind === "failed"
 						? [
 								`部署失败的 job:${result.jobs.map((job) => `${job.name}(id ${job.id})`).join("、")}`,
+								...(result.retryNote ? [result.retryNote] : []),
 								...(result.restoreWarning ? [`⚠️ 自动恢复原滚动策略失败:${result.restoreWarning},请人工核对并恢复`] : []),
 							]
 						: [result.reason ?? `部署超时:${last} 的 verify job 在时限内没有完成`];
@@ -1980,15 +1995,20 @@ export class Orchestrator {
 			jobs = batchJobs(state);
 			const next = jobs.find((job) => !played.includes(job));
 			if (!next) break;
+			// 热切为只读试运行时立即停止继续点击后续 job,保留部署态交人工处理
+			if (!this.deps.config().features.execute) return;
 			const ready = await this.waitForPackage(project, shas, [next], { iids, allowInitialManualRetry });
 			allowInitialManualRetry = false;
 			if (ready !== true) {
 				await this.fail(project, iids, ready, undefined, undefined, { onlyWhenDeploying: true });
 				return;
 			}
+			if (!this.deps.config().features.execute) return;
 			try {
 				await this.guardedPlay(project, iids);
 			} catch (error) {
+				// guardedPlay 查询流水线期间若热切为只读试运行,保留 deploying 暂停态而不误判为点击失败
+				if (error instanceof ReadOnlyExecutionError || !this.deps.config().features.execute) return;
 				await this.fail(
 					project,
 					iids,
@@ -2142,6 +2162,9 @@ export class Orchestrator {
 		if (ready.kind === "waiting") throw new Error("最新流水线尚未打包完成,请调用 release_defer 稍后重试");
 		if (ready.kind === "failed") throw new Error(`流水线不可用:${ready.reason}`);
 		const job = latestJobsByName(jobs).find((item) => item.name === next) as Job;
+		if (!this.deps.config().features.execute) {
+			throw new ReadOnlyExecutionError("当前处于只读试运行模式(features.execute=false),已阻断点击上线 job");
+		}
 		if (job.status === "manual") await this.deps.gitlab.playJob(project.path, job.id);
 		const position = `${selected.indexOf(next) + 1}/${selected.length}`;
 		const nextPlayed = { ...reconciled.played, [next]: job.id };
@@ -2390,7 +2413,7 @@ export class Orchestrator {
 		batch?: { iids: number[]; shas: string[] },
 	): Promise<
 		| { kind: "done" }
-		| { kind: "failed"; jobs: Job[]; restoreWarning?: string }
+		| { kind: "failed"; jobs: Job[]; restoreWarning?: string; retryNote?: string }
 		| { kind: "timeout"; reason?: string }
 		| { kind: "aborted" }
 	> {
@@ -2404,6 +2427,10 @@ export class Orchestrator {
 		let lastAssessment: RolloutAssessment | undefined;
 		let lastProgressMessage: string | undefined;
 		const tracker = { switchAttempts: 0, observedTemporary: false, switchFailed: false };
+		const verifyNames = new Set(jobs.map(verifyJobName).filter((name, index) => name !== jobs[index]));
+		const verifyRetries = new Map<string, number>();
+		const retriedVerifyJobIds = new Set<number>();
+		let pendingRetriedCheck = false;
 
 		// 重启携带未恢复临时策略、存在历史 rollout 记录(如 !1155)或人工触发「重试上线」重进部署(含跨点 job 重启)时,
 		// 首轮即锁定新版就绪守卫,绝不因首轮 Workbench 瞬态超时或重建间隙提前 fail-open 跳过自愈
@@ -2430,13 +2457,113 @@ export class Orchestrator {
 			}
 		}
 
-		while (this.now().getTime() <= deadline) {
+		while (this.now().getTime() <= deadline || pendingRetriedCheck) {
+			const finalRetriedCheck = pendingRetriedCheck;
+			pendingRetriedCheck = false;
 			const childJobs = await this.childJobs(project, pipelineId);
 			const result = deployState(childJobs, jobs);
 			if (result.kind === "failed") {
+				const failedJobs = latestJobsByName(childJobs).filter((job) => result.jobs.includes(job.name));
+				let failedSnapshot: RolloutSnapshot | undefined;
+				let retryNote: string | undefined;
+				const canAttemptVerifyRetry =
+					Boolean(rollout && this.deps.ack && this.deps.config().features.execute) &&
+					failedJobs.length > 0 &&
+					failedJobs.every(
+						(job) =>
+							verifyNames.has(job.name) &&
+							job.status === "failed" &&
+							!retriedVerifyJobIds.has(job.id) &&
+							(verifyRetries.get(job.name) ?? 0) < MAX_ROLLOUT_VERIFY_RETRIES,
+					);
+				if (canAttemptVerifyRetry && rollout && this.deps.ack) {
+					try {
+						failedSnapshot = await this.deps.ack.rolloutSnapshot(rollout.entry.namespace, rollout.entry.deployment);
+					} catch (error) {
+						console.warn(
+							`[release-agent] 校验失败后读取 ${rollout.entry.namespace}/${rollout.entry.deployment} 滚动现场失败,跳过自动重跑校验:`,
+							error instanceof Error ? error.message : error,
+						);
+					}
+					const retryPlan = failedSnapshot
+						? planRolloutVerifyRetry({
+								deployment: rollout.entry.deployment,
+								replicas: failedSnapshot.replicas,
+								pods: failedSnapshot.pods,
+								marker: rollout.marker,
+							})
+						: undefined;
+					if (retryPlan) {
+						// 重跑前复核批次仍处于 deploying、未临近超时且未热切为只读试运行,避免覆盖审批人手动中止或跳过策略恢复
+						let members: BatchMember[] | undefined;
+						try {
+							members = await this.loadMembers(project, rollout.iids);
+						} catch (error) {
+							retryNote = `检测到 ${rollout.entry.namespace}/${rollout.entry.deployment} ${retryPlan.reason},但重跑前复核批次状态失败:${error instanceof Error ? error.message : String(error)}`;
+							console.warn(`[release-agent] ${project.path} ${retryNote}`);
+						}
+						if (members) {
+							if (members.some((member) => member.state.status !== "deploying")) {
+								await this.restoreRolloutStrategyIfNeeded(project, rollout, "上线状态已变更", {
+									preloadedSnapshot: failedSnapshot,
+									clearIfUnapplied: tracker.switchFailed && !tracker.observedTemporary,
+								});
+								return { kind: "aborted" };
+							}
+							const nowMs = this.now().getTime();
+							const hasRetryWindow = nowMs < deadline && nowMs + this.timings.pollMs <= deadline;
+							if (!hasRetryWindow) {
+								retryNote = `检测到 ${rollout.entry.namespace}/${rollout.entry.deployment} ${retryPlan.reason},但已接近部署等待上限,跳过自动重跑只读校验`;
+								console.info(`[release-agent] ${project.path} ${retryNote}`);
+							} else if (this.deps.config().features.execute) {
+								let allRetried = true;
+								for (const failedJob of failedJobs) {
+									const nextAttempt = (verifyRetries.get(failedJob.name) ?? 0) + 1;
+									try {
+										const retried = await this.deps.gitlab.retryJob(project.path, failedJob.id);
+										verifyRetries.set(failedJob.name, nextAttempt);
+										retriedVerifyJobIds.add(failedJob.id);
+										confirmedInProgress = true;
+										lastAssessment = retryPlan.assessment;
+										const progress = `部署校验 ${failedJob.name}(#${failedJob.id}) 提前失败,ACK 核实 ${rollout.entry.namespace}/${rollout.entry.deployment} ${retryPlan.reason},已自动重跑只读校验(第 ${nextAttempt}/${MAX_ROLLOUT_VERIFY_RETRIES} 次,新 job #${retried.id})`;
+										console.info(`[release-agent] ${project.path} ${progress}`);
+										lastProgressMessage = progress;
+										await this.updateDeployProgress(project, rollout.iids, progress);
+									} catch (error) {
+										allRetried = false;
+										retryNote = `检测到 ${rollout.entry.namespace}/${rollout.entry.deployment} ${retryPlan.reason},但自动重跑只读 ${failedJob.name} 失败:${error instanceof Error ? error.message : String(error)}`;
+										console.warn(`[release-agent] ${project.path} ${retryNote}`);
+										break;
+									}
+								}
+								if (allRetried) {
+									// 按剩余部署预算收敛休眠时长,并保留一次兜底核对,防止重跑接口及面板写回耗时导致休眠越过 deadline 漏查重跑结果
+									pendingRetriedCheck = true;
+									const remainingMs = deadline - this.now().getTime();
+									const sleepMs = Math.min(this.timings.pollMs, Math.max(0, remainingMs));
+									if (sleepMs > 0) await this.sleep(sleepMs);
+									continue;
+								}
+							}
+						}
+					}
+				}
+				if (!retryNote) {
+					const retriedItems = failedJobs
+						.map((job) => ({ name: job.name, count: verifyRetries.get(job.name) ?? 0 }))
+						.filter((item) => item.count > 0);
+					if (retriedItems.length > 0) {
+						const summary = retriedItems.map((item) => `${item.name} 已自动重跑 ${item.count} 次仍失败`).join("、");
+						const reachedLimit = retriedItems.every((item) => item.count >= MAX_ROLLOUT_VERIFY_RETRIES);
+						retryNote = reachedLimit
+							? `只读校验自愈重试已达上限(${summary})`
+							: `只读校验自动重跑已停止(${summary},当前状态不再满足安全重跑条件)`;
+					}
+				}
 				let restoreWarning: string | undefined;
 				if (rollout && this.deps.ack) {
 					const restored = await this.restoreRolloutStrategyIfNeeded(project, rollout, "部署校验失败", {
+						...(failedSnapshot ? { preloadedSnapshot: failedSnapshot } : {}),
 						clearIfUnapplied: tracker.switchFailed && !tracker.observedTemporary,
 					});
 					if (restored.kind === "failed" || restored.kind === "skipped_readonly") {
@@ -2445,7 +2572,8 @@ export class Orchestrator {
 				}
 				return {
 					kind: "failed",
-					jobs: latestJobsByName(childJobs).filter((job) => result.jobs.includes(job.name)),
+					jobs: failedJobs,
+					...(retryNote ? { retryNote } : {}),
 					...(restoreWarning ? { restoreWarning } : {}),
 				};
 			}
@@ -2550,6 +2678,7 @@ export class Orchestrator {
 					return { kind: "aborted" };
 				}
 			}
+			if (finalRetriedCheck && this.now().getTime() >= deadline) break;
 			await this.sleep(this.timings.pollMs);
 		}
 
@@ -3970,15 +4099,17 @@ export class Orchestrator {
 	}
 
 	private async block(project: ProjectConfig, mr: MergeRequest, reason: string): Promise<void> {
+		const cleanReason = compactText(reason);
 		await this.update(
 			project,
 			mr.iid,
 			(current) => ({
 				...current,
 				status: "blocked",
-				// 拦截结束本次批准，保留作者确认供豁免时按当前提交复核。
+				// 拦截结束本次批准，保留作者确认供豁免时按当前提交复核；同时固化原始拦截原因防止后续作者补充分析覆写 result 丢失。
 				approved: undefined,
 				batch: undefined,
+				...(cleanReason ? { blockedReason: cleanReason } : {}),
 				result: resultLine(this.now().toISOString(), "⛔", reason),
 			}),
 			"blocked",
@@ -4217,8 +4348,9 @@ export class Orchestrator {
 	private stamp(previous: PanelState | undefined, next: PanelState): PanelState {
 		const at = this.now().toISOString();
 		const since = previous?.status === next.status ? (next.since ?? previous.since ?? at) : at;
-		const { evidence, recovery, resumed, waivedBlocks, waitDeps, retryPackageOnDeploy, ...rest } = next;
+		const { evidence, recovery, resumed, blockedReason, waivedBlocks, waitDeps, retryPackageOnDeploy, ...rest } = next;
 		const cleanedRecovery = next.status === "deferred" && recovery ? compactText(recovery) : "";
+		const keepBlockedReason = next.status === "blocked" && blockedReason ? compactText(blockedReason) : "";
 		const keepWaitDeps = next.status === "deferred" && waitDeps && waitDeps.length > 0 ? waitDeps : undefined;
 		// 审批人提前恢复指令只在 queued/merging/deploying 阶段保留,离开执行态即清空,避免旧豁免串到后续推迟或新周期
 		const keepResumed =
@@ -4237,6 +4369,7 @@ export class Orchestrator {
 			...(keepWaitDeps ? { waitDeps: keepWaitDeps } : {}),
 			...(cleanedRecovery ? { recovery: cleanedRecovery } : {}),
 			...(keepResumed ? { resumed: keepResumed } : {}),
+			...(keepBlockedReason ? { blockedReason: keepBlockedReason } : {}),
 			...(keepWaivedBlocks.length > 0 ? { waivedBlocks: keepWaivedBlocks } : {}),
 			...(keepRetryPackage ? { retryPackageOnDeploy: true } : {}),
 		};
@@ -5069,13 +5202,15 @@ export class Orchestrator {
 				(reportedDeps?.length ?? 0) === 0 &&
 				depWarnings.length > 0;
 			const nextDeps = reportedDeps !== undefined && !allReportedInvalid ? reportedDeps : previous?.dependsOn;
-			// 代码守卫:同一提交处于已拦截状态时,作者/白名单不能借重新上报绕过拦截
+			// 代码守卫:同一提交处于已拦截状态时,作者/白名单不能借重新上报绕过拦截,且保留原始拦截原因供审批人后续豁免引用
 			if (previous?.status === "blocked" && previous.analyzedSha === fresh.sha && actorRole !== "approver") {
 				const existingBlocks = previous.analysis.checks.filter((check) => check.level === "block");
 				const mergedChecks = checks.some((check) => check.level === "block") ? checks : [...existingBlocks, ...checks];
+				const preservedBlockedReason = extractBlockedReason(previous);
 				await this.persist(project, fresh, {
 					...previous,
 					sessionId,
+					...(preservedBlockedReason ? { blockedReason: preservedBlockedReason } : {}),
 					...(nextDeps && nextDeps.length > 0 ? { dependsOn: nextDeps } : { dependsOn: undefined }),
 					analysis: {
 						summary: report.summary,
@@ -5091,6 +5226,13 @@ export class Orchestrator {
 			}
 
 			const blocked = checks.some((check) => check.level === "block");
+			const blockedReason = blocked
+				? checks
+						.filter((check) => check.level === "block")
+						.map((check) => compactText(check.text))
+						.filter(Boolean)
+						.join("；")
+				: "";
 			// 对话重上报显式传 mergeOnly=true 时清空已选 job 并切换模式,避免错误沿用旧的 previous.jobs.selected
 			const nextSelected = mergeOnly ? [] : selected.length > 0 ? selected : (previous?.jobs.selected ?? []);
 			const nextMergeOnly = mergeOnly ? true : nextSelected.length > 0 ? undefined : previous?.mergeOnly;
@@ -5101,6 +5243,7 @@ export class Orchestrator {
 			const nextState: PanelState = {
 				v: 1,
 				status: blocked ? "blocked" : "pending_confirm",
+				...(blockedReason ? { blockedReason } : {}),
 				sessionId,
 				analyzedSha: fresh.sha,
 				jobs: { all: allJobs, selected: nextSelected },
@@ -5856,6 +5999,7 @@ export class Orchestrator {
 			webUrl: item.webUrl,
 			description: extractPanel(item.description).rest,
 		});
+		const retroReadOnly = stage === "retro" && !allowRetroSpecWrite;
 		const prompt = buildStagePrompt({
 			stage,
 			project: project.path,
@@ -5873,7 +6017,7 @@ export class Orchestrator {
 			continuingSession: options.continuingSession,
 			previousAnalyzedSha: options.previousAnalyzedSha,
 			batchContext: options.batchContext,
-			retroReadOnly: stage === "retro" && !allowRetroSpecWrite,
+			retroReadOnly,
 		});
 		return this.executeStageRun({
 			stage,
@@ -5886,6 +6030,7 @@ export class Orchestrator {
 			batchId: options.batchId,
 			batchIids: options.batchIids,
 			trigger: "stage",
+			readOnly: retroReadOnly,
 			onRetry: specBundle.resetReadCoverage,
 		});
 	}
@@ -6232,6 +6377,8 @@ export class Orchestrator {
 		includeAck?: boolean;
 		/** 是否允许本轮派发只读子代理,默认 true;纯 spec-tidy 会话显式关闭 */
 		enableSubagents?: boolean;
+		/** 自动拦截触发的只读复盘置 true,禁止审批人对话通过 steer 注入而跳过独立授权对话(如 release_clear_block) */
+		readOnly?: boolean;
 		/** 无副作用瞬态重试前触发的重置钩子(如清空 readCoverage 避免跨会话盲覆) */
 		onRetry?: () => void;
 	}): Promise<{ evidence?: { sessionId: string; toolCallId: string }; sessionId?: string; text?: string }> {
@@ -6289,7 +6436,13 @@ export class Orchestrator {
 			);
 
 			const trackId = input.sessionId;
-			if (trackId) this.activeTurns.set(trackId, { stage: input.stage, role: input.role });
+			if (trackId) {
+				this.activeTurns.set(trackId, {
+					stage: input.stage,
+					role: input.role,
+					...(input.readOnly ? { readOnly: true } : {}),
+				});
+			}
 			try {
 				for (let attempt = 0; attempt < 2; attempt++) {
 					try {
@@ -6624,6 +6777,69 @@ export function assessRolloutStatus(input: {
 	return { state: "in_progress", replicas: input.replicas, newReady, newPending, oldDeleting, oldRunning };
 }
 
+/** 命中这些容器终止/等待原因的新版 Pod 属于确定性故障,禁止自动重跑部署校验 */
+const UNHEALTHY_NEW_POD_REASON =
+	/:(?:CrashLoopBackOff|ImagePullBackOff|ErrImagePull|CreateContainerConfigError|CreateContainerError|InvalidImageName|OOMKilled|RunContainerError|ContainerCannotRun|Error)(?:\b|$)/i;
+
+/** 滚动发布只读校验失败后的自愈重跑判定结果 */
+export interface RolloutVerifyRetryPlan {
+	/** 触发自动重跑只读校验的现网事实说明 */
+	reason: string;
+	/** 本次评估得到的滚动状态 */
+	assessment: RolloutAssessment;
+}
+
+/**
+ * 判断登记了滚动发布自愈的部署在 deploy-verify 失败时,是否可安全自动重跑只读校验
+ *
+ * 仅当新版活跃 Pod 零重启、无崩溃/拉镜像异常,且满足以下三类健康推进状态之一时才允许重跑:
+ * 1) 新版副本已全量就绪(校验窗口刚好早于就绪结束);
+ * 2) 仍有旧 Pod 处于 deleting 优雅排空(如长任务排空晚于发布网关单次超时);
+ * 3) 旧 Pod 已全部退出、无新 Pod 卡 Pending 且已有至少 1 个新版 Pod 就绪(其余新版 Pod 正完成启动或 minReadySeconds)。
+ * 纯容量死锁(无退出中旧 Pod 且新 Pod Pending)或新版崩溃/重启一律返回 undefined,绝不掩盖真实故障。
+ *
+ * @param input Deployment 名称、期望副本数、命名空间 Pod 摘要与新版本提交标记
+ * @returns 可重跑时返回原因与滚动评估;否则返回 undefined
+ */
+export function planRolloutVerifyRetry(input: {
+	deployment: string;
+	replicas: number;
+	pods: PodSummary[];
+	marker: string;
+}): RolloutVerifyRetryPlan | undefined {
+	if (input.replicas <= 0) return undefined;
+	const owner = deploymentOwnerPattern(input.deployment);
+	const own = input.pods.filter((pod) => pod.owner !== undefined && owner.test(pod.owner));
+	const isNew = (pod: PodSummary) => pod.images.some((image) => image.includes(input.marker));
+	const newActive = own.filter((pod) => isNew(pod) && !pod.deleting);
+	const hasUnhealthyNew = newActive.some(
+		(pod) =>
+			pod.restarts > 0 || pod.phase === "Failed" || pod.reasons.some((reason) => UNHEALTHY_NEW_POD_REASON.test(reason)),
+	);
+	if (hasUnhealthyNew) return undefined;
+	const assessment = assessRolloutStatus(input);
+	if (assessment.state === "complete") {
+		return {
+			assessment,
+			reason: `新版副本已 ${assessment.newReady}/${assessment.replicas} 就绪`,
+		};
+	}
+	if (assessment.state !== "in_progress") return undefined;
+	if (assessment.oldDeleting > 0) {
+		return {
+			assessment,
+			reason: `旧 Pod 仍在优雅退出(${assessment.oldDeleting} 个),滚动尚未完成`,
+		};
+	}
+	if (assessment.oldRunning === 0 && assessment.newPending === 0 && assessment.newReady > 0) {
+		return {
+			assessment,
+			reason: `旧 Pod 已退完,新版副本启动就绪中(${assessment.newReady}/${assessment.replicas})`,
+		};
+	}
+	return undefined;
+}
+
 function formatRolloutCounters(assessment: RolloutAssessment): string {
 	const parts: string[] = [];
 	if (assessment.oldDeleting > 0) parts.push(`旧 Pod 优雅退出中 ${assessment.oldDeleting} 个`);
@@ -6909,10 +7125,14 @@ export function nextStep(
  * 绝不向带有写执行工具的 pre-merge / pre-deploy 阶段插话,也不允许低权限角色向高权限对话插话,
  * 避免通过插话干扰关键执行步骤或越权复用高权限工具。
  */
-function canSteerActiveTurn(active: { stage: string; role?: HumanActorRole }, actorRole: HumanActorRole): boolean {
+function canSteerActiveTurn(
+	active: { stage: string; role?: HumanActorRole; readOnly?: boolean },
+	actorRole: HumanActorRole,
+): boolean {
 	if (active.stage === "pre-merge" || active.stage === "pre-deploy") return false;
-	// retro 持有 release_update_spec 写权限,仅审批人可直接插话,作者/确认人消息走独立对话接受角色权限隔离
-	if (active.stage === "retro") return actorRole === "approver";
+	// 自动拦截触发的只读 retro 不持有 release_clear_block 等状态工具,审批人消息必须排队进入独立授权对话,绝不走 steer 吞掉
+	// 可写 retro 持有 release_update_spec 写权限,仅审批人可直接插话,作者/确认人消息走独立对话接受角色权限隔离
+	if (active.stage === "retro") return !active.readOnly && actorRole === "approver";
 	if (active.stage === "chat") {
 		if (!active.role) return actorRole === "approver";
 		return roleRank(actorRole) >= roleRank(active.role);
@@ -7205,6 +7425,8 @@ function validateReportedJobs(report: AnalysisReport, allJobs: string[], options
  * @returns 提取到的原拦截原因;无法提取或仅为默认引导文案时返回 undefined
  */
 function extractBlockedReason(state: PanelState): string | undefined {
+	const structured = state.blockedReason ? compactText(state.blockedReason) : "";
+	if (structured) return structured;
 	const blockTexts = state.analysis.checks
 		.filter((check) => check.level === "block")
 		.map((check) => compactText(check.text))

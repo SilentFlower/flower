@@ -35,6 +35,7 @@ import {
 	Orchestrator,
 	type OrchestratorDeps,
 	planRolloutStrategySwitch,
+	planRolloutVerifyRetry,
 	type ReleaseOverview,
 	reconcileBatchMembers,
 	type SpecSource,
@@ -2392,6 +2393,743 @@ describe("编排", () => {
 			expect(observePrompts.some((p) => p.includes("滚动策略自愈(ai-acme-workflow)") && p.includes("恢复为 1/0"))).toBe(
 				true,
 			);
+		});
+
+		it("planRolloutVerifyRetry 精准识别慢退出/启动中/已全量就绪,拒绝纯容量死锁与异常新版 Pod", () => {
+			// 1. 新版已全量 2/2 Ready 且零重启 → 允许重跑只读 verify
+			expect(
+				planRolloutVerifyRetry({
+					deployment: "ai-acme-workflow",
+					replicas: 2,
+					marker: "merge-2",
+					pods: [
+						pod("new-1", "ai-acme-workflow-7c9d", "merge-2", "Running", "2026-12-11T01:55:00Z"),
+						pod("new-2", "ai-acme-workflow-7c9d", "merge-2", "Running", "2026-12-11T01:57:00Z"),
+					],
+				})?.reason,
+			).toContain("2/2 就绪");
+
+			// 2. 旧 Pod 仍在 deleting 优雅排空,新 Pod 正常等待资源释放 → 允许重跑只读 verify
+			expect(
+				planRolloutVerifyRetry({
+					deployment: "ai-acme-workflow",
+					replicas: 2,
+					marker: "merge-2",
+					pods: [
+						pod("new-1", "ai-acme-workflow-7c9d", "merge-2", "Running", "2026-12-11T01:55:00Z"),
+						pod("old-2", "ai-acme-workflow-5b6f", "aaaaaaaa", "Running", "2026-12-10T09:10:00Z", {
+							deleting: true,
+							ready: "0/1",
+						}),
+						pod("new-2", "ai-acme-workflow-7c9d", "merge-2", "Pending", "2026-12-11T01:58:00Z"),
+					],
+				})?.reason,
+			).toContain("旧 Pod 仍在优雅退出");
+
+			// 3. 旧 Pod 已全部退完、至少 1 个新版已就绪且其余新版已调度启动中(无 Pending/无重启) → 允许重跑只读 verify
+			expect(
+				planRolloutVerifyRetry({
+					deployment: "ai-acme-workflow",
+					replicas: 2,
+					marker: "merge-2",
+					pods: [
+						pod("new-1", "ai-acme-workflow-7c9d", "merge-2", "Running", "2026-12-11T01:55:00Z"),
+						pod("new-2", "ai-acme-workflow-7c9d", "merge-2", "Running", "2026-12-11T01:58:00Z", {
+							ready: "0/1",
+							reasons: ["ContainersReady:ContainersNotReady"],
+						}),
+					],
+				})?.reason,
+			).toContain("旧 Pod 已退完,新版副本启动就绪中(1/2)");
+
+			// 反例 A: 纯容量死锁(无 deleting 旧 Pod 且新 Pod 卡 Pending) → 绝不重试
+			expect(
+				planRolloutVerifyRetry({
+					deployment: "ai-acme-workflow",
+					replicas: 2,
+					marker: "merge-2",
+					pods: [
+						pod("old-1", "ai-acme-workflow-5b6f", "aaaaaaaa", "Running", "2026-12-10T09:00:00Z"),
+						pod("old-2", "ai-acme-workflow-5b6f", "aaaaaaaa", "Running", "2026-12-10T09:10:00Z"),
+						pod("new-1", "ai-acme-workflow-7c9d", "merge-2", "Pending", "2026-12-11T01:55:00Z"),
+					],
+				}),
+			).toBeUndefined();
+
+			// 反例 B: 新版 Pod 已有重启或崩溃/镜像拉取失败,即便旧 Pod 正在退出也绝不重试
+			expect(
+				planRolloutVerifyRetry({
+					deployment: "ai-acme-workflow",
+					replicas: 2,
+					marker: "merge-2",
+					pods: [
+						pod("new-1", "ai-acme-workflow-7c9d", "merge-2", "Running", "2026-12-11T01:55:00Z", { restarts: 1 }),
+						pod("old-2", "ai-acme-workflow-5b6f", "aaaaaaaa", "Running", "2026-12-10T09:10:00Z", {
+							deleting: true,
+							ready: "0/1",
+						}),
+					],
+				}),
+			).toBeUndefined();
+			expect(
+				planRolloutVerifyRetry({
+					deployment: "ai-acme-workflow",
+					replicas: 2,
+					marker: "merge-2",
+					pods: [
+						pod("new-1", "ai-acme-workflow-7c9d", "merge-2", "Running", "2026-12-11T01:55:00Z"),
+						pod("new-2", "ai-acme-workflow-7c9d", "merge-2", "Running", "2026-12-11T01:58:00Z", {
+							ready: "0/1",
+							reasons: ["ai-acme-workflow:CrashLoopBackOff"],
+						}),
+					],
+				}),
+			).toBeUndefined();
+
+			// 反例 C: 没有任何新版就绪(newReady=0)且仍有旧 Pod Running → 绝不重试
+			expect(
+				planRolloutVerifyRetry({
+					deployment: "ai-acme-workflow",
+					replicas: 2,
+					marker: "merge-2",
+					pods: [
+						pod("old-2", "ai-acme-workflow-5b6f", "aaaaaaaa", "Running", "2026-12-10T09:10:00Z"),
+						pod("new-1", "ai-acme-workflow-7c9d", "merge-2", "Running", "2026-12-11T01:55:00Z", { ready: "0/1" }),
+					],
+				}),
+			).toBeUndefined();
+		});
+
+		it("集成回归 7(只读 deploy-verify 自愈):旧 Pod 慢排空致 verify 提前失败时保留 0/1 并自动重跑校验成功;崩溃/超上限/submit 失败/canceled 不误重试", async () => {
+			// 7a: 复现 !1187 —— 切 0/1 后,旧 Pod 2 优雅排空期间 verify 提前失败 → 保留 0/1 并自动重跑只读 verify → 排空完成 2/2 就绪并恢复 1/0 → done
+			config = recovery("deploy-submit-a");
+			gitlab.verifyDelayPolls = 2;
+			gitlab.verifyFails.add("deploy-verify-a");
+			let clock = NOW;
+			let verifyRetryCount = 0;
+			gitlab.retryHandler = (job, jobs) => {
+				verifyRetryCount++;
+				const retried = { id: 950 + verifyRetryCount, name: job.name, stage: job.stage, status: "success" };
+				jobs.push(retried);
+				return retried;
+			};
+			customSnapshot = async () => {
+				if (strategyCalls.length === 0) {
+					return {
+						replicas: 2,
+						strategy: liveStrategy,
+						pods: [
+							pod("old-1", "ai-acme-workflow-5b6f", "aaaaaaaa", "Running", "2026-12-10T09:00:00Z"),
+							pod("old-2", "ai-acme-workflow-5b6f", "aaaaaaaa", "Running", "2026-12-10T09:10:00Z"),
+							pod("new-1", "ai-acme-workflow-7c9d", "merge-2", "Pending", "2026-12-11T01:55:00Z"),
+						],
+					};
+				}
+				if (verifyRetryCount === 0) {
+					// verify 失败瞬间:old-2 正在 deleting 优雅排空,new-1 已 Ready,new-2 Pending 等资源释放
+					return {
+						replicas: 2,
+						strategy: liveStrategy,
+						pods: [
+							pod("new-1", "ai-acme-workflow-7c9d", "merge-2", "Running", "2026-12-11T01:55:00Z"),
+							pod("old-2", "ai-acme-workflow-5b6f", "aaaaaaaa", "Running", "2026-12-10T09:10:00Z", {
+								deleting: true,
+								ready: "0/1",
+							}),
+							pod("new-2", "ai-acme-workflow-7c9d", "merge-2", "Pending", "2026-12-11T01:58:00Z"),
+						],
+					};
+				}
+				return {
+					replicas: 2,
+					strategy: liveStrategy,
+					pods: [
+						pod("new-1", "ai-acme-workflow-7c9d", "merge-2", "Running", "2026-12-11T01:55:00Z"),
+						pod("new-2", "ai-acme-workflow-7c9d", "merge-2", "Running", "2026-12-11T01:58:00Z"),
+					],
+				};
+			};
+			await run({
+				now: () => new Date(clock),
+				sleep: async () => {
+					clock += 60_000;
+				},
+				timings: { pollMs: 60_000, packageTimeoutMs: 600_000, deployTimeoutMs: 20 * 60_000 },
+			});
+			expect(gitlab.retries.map((item) => item.name)).toEqual(["deploy-verify-a"]);
+			expect(gitlab.plays).toEqual(["deploy-submit-a"]);
+			expect(strategyCalls).toEqual([
+				{ namespace: "acme-ai", deployment: "ai-acme-workflow", maxSurge: 0, maxUnavailable: 1 },
+				{ namespace: "acme-ai", deployment: "ai-acme-workflow", maxSurge: 1, maxUnavailable: 0 },
+			]);
+			expect(state(2)?.status).toBe("done");
+			expect(state(2)?.rollout?.strategy?.restoredAt).toBeDefined();
+
+			// 7b: 连续自动重跑 2 次只读 verify 仍失败 → 达上限后停止重试、恢复 1/0 并带出重试次数进入诊断失败
+			gitlab.retries = [];
+			gitlab.plays = [];
+			snapshots = 0;
+			strategyCalls = [];
+			liveStrategy = { type: "RollingUpdate", maxSurge: 1, maxUnavailable: 0 };
+			verifyRetryCount = 0;
+			gitlab.verifyDelayPolls = 2;
+			gitlab.verifyFails.add("deploy-verify-a");
+			gitlab.retryHandler = (job, jobs) => {
+				verifyRetryCount++;
+				const retried = { id: 970 + verifyRetryCount, name: job.name, stage: job.stage, status: "failed" };
+				jobs.push(retried);
+				return retried;
+			};
+			gitlab.mrs.set(2, {
+				...structuredClone(gitlab.mr(2)),
+				state: "opened",
+				sha: "sha-7b",
+				mergeCommitSha: undefined,
+				description: renderPanel(
+					sampleState({
+						status: "queued",
+						analyzedSha: "sha-7b",
+						confirmed: { userId: AUTHOR, at: "2026-12-11T01:00:00.000Z", sha: "sha-7b" },
+						approved: { userId: APPROVER, at: "2026-12-11T01:00:00.000Z", sha: "sha-7b", eventUuid: "e-7b" },
+					}),
+					{ authorName: "作者", executeEnabled: true },
+					KEY,
+				),
+				labels: [config.labels.in_progress],
+			});
+			const observe7bPrompts: string[] = [];
+			customSnapshot = async () => {
+				if (strategyCalls.length === 0) {
+					return {
+						replicas: 2,
+						strategy: liveStrategy,
+						pods: [
+							pod("old-1", "ai-acme-workflow-5b6f", "aaaaaaaa", "Running", "2026-12-10T09:00:00Z"),
+							pod("old-2", "ai-acme-workflow-5b6f", "aaaaaaaa", "Running", "2026-12-10T09:10:00Z"),
+							pod("new-1", "ai-acme-workflow-7c9d", "merge-2", "Pending", "2026-12-11T01:55:00Z"),
+						],
+					};
+				}
+				return {
+					replicas: 2,
+					strategy: liveStrategy,
+					pods: [
+						pod("new-1", "ai-acme-workflow-7c9d", "merge-2", "Running", "2026-12-11T01:55:00Z"),
+						pod("new-2", "ai-acme-workflow-7c9d", "merge-2", "Running", "2026-12-11T01:58:00Z"),
+					],
+				};
+			};
+			clock = NOW;
+			await run({
+				now: () => new Date(clock),
+				sleep: async () => {
+					clock += 60_000;
+				},
+				timings: { pollMs: 60_000, packageTimeoutMs: 600_000, deployTimeoutMs: 20 * 60_000 },
+				runStage: async (stageRun) => {
+					if (stageRun.session.stage === "observe") observe7bPrompts.push(stageRun.prompt);
+					await scriptedAgent(calls)(stageRun);
+				},
+			});
+			expect(gitlab.retries.map((item) => item.name)).toEqual(["deploy-verify-a", "deploy-verify-a"]);
+			expect(state(2)?.status).toBe("failed");
+			expect(liveStrategy).toEqual({ type: "RollingUpdate", maxSurge: 1, maxUnavailable: 0 });
+			expect(
+				observe7bPrompts.some((p) => p.includes("只读校验自愈重试已达上限(deploy-verify-a 已自动重跑 2 次仍失败)")),
+			).toBe(true);
+
+			// 7c: deploy-verify 被人工 canceled → 即便 ACK 现网 2/2 健康就绪也绝不自动重试,且在查 ACK 前直接拒绝
+			gitlab.retries = [];
+			gitlab.verifyFails.clear();
+			gitlab.verifyDelayPolls = 0;
+			gitlab.retryHandler = undefined;
+			snapshots = 0;
+			strategyCalls = [];
+			liveStrategy = { type: "RollingUpdate", maxSurge: 1, maxUnavailable: 0 };
+			customSnapshot = async () => ({
+				replicas: 2,
+				strategy: liveStrategy,
+				pods: [
+					pod("new-1", "ai-acme-workflow-7c9d", "merge-2", "Running", "2026-12-11T01:55:00Z"),
+					pod("new-2", "ai-acme-workflow-7c9d", "merge-2", "Running", "2026-12-11T01:58:00Z"),
+				],
+			});
+			const origPlay = gitlab.playJob.bind(gitlab);
+			gitlab.playJob = async (p, jid) => {
+				const played = await origPlay(p, jid);
+				for (const list of gitlab.jobs.values()) {
+					const v = list.find((item) => item.name === "deploy-verify-a");
+					if (v) v.status = "canceled";
+				}
+				return played;
+			};
+			gitlab.mrs.set(2, {
+				...structuredClone(gitlab.mr(2)),
+				state: "opened",
+				sha: "sha-7c",
+				mergeCommitSha: undefined,
+				description: renderPanel(
+					sampleState({
+						status: "queued",
+						analyzedSha: "sha-7c",
+						confirmed: { userId: AUTHOR, at: "2026-12-11T01:00:00.000Z", sha: "sha-7c" },
+						approved: { userId: APPROVER, at: "2026-12-11T01:00:00.000Z", sha: "sha-7c", eventUuid: "e-7c" },
+					}),
+					{ authorName: "作者", executeEnabled: true },
+					KEY,
+				),
+				labels: [config.labels.in_progress],
+			});
+			await run();
+			gitlab.playJob = origPlay;
+			expect(snapshots).toBe(0);
+			expect(gitlab.retries).toEqual([]);
+			expect(state(2)?.status).toBe("failed");
+
+			// 7d: deploy-submit-a 本身失败(非 verify 失败) → 即便 ACK 现网 2/2 健康就绪也绝不自动重试,且在查 ACK 前直接拒绝
+			gitlab.retries = [];
+			snapshots = 0;
+			strategyCalls = [];
+			liveStrategy = { type: "RollingUpdate", maxSurge: 1, maxUnavailable: 0 };
+			gitlab.playJob = async (p, jid) => {
+				const played = await origPlay(p, jid);
+				for (const list of gitlab.jobs.values()) {
+					const s = list.find((item) => item.name === "deploy-submit-a");
+					if (s) s.status = "failed";
+				}
+				return played;
+			};
+			gitlab.mrs.set(2, {
+				...structuredClone(gitlab.mr(2)),
+				state: "opened",
+				sha: "sha-7d",
+				mergeCommitSha: undefined,
+				description: renderPanel(
+					sampleState({
+						status: "queued",
+						analyzedSha: "sha-7d",
+						confirmed: { userId: AUTHOR, at: "2026-12-11T01:00:00.000Z", sha: "sha-7d" },
+						approved: { userId: APPROVER, at: "2026-12-11T01:00:00.000Z", sha: "sha-7d", eventUuid: "e-7d" },
+					}),
+					{ authorName: "作者", executeEnabled: true },
+					KEY,
+				),
+				labels: [config.labels.in_progress],
+			});
+			await run();
+			gitlab.playJob = origPlay;
+			expect(snapshots).toBe(0);
+			expect(gitlab.retries).toEqual([]);
+			expect(state(2)?.status).toBe("failed");
+		});
+
+		it("红队回归(P1-1/P1-2/P1-3/P2-1):热切只读不点后续 job、重跑前异常仍恢复策略、临近超时跳过重跑、未达上限提前停止不误报", async () => {
+			// A(P1-1): 多 job 批 [deploy-submit-a, deploy-submit-b],在 A 等待期间热切 features.execute=false 且无待恢复策略 → 不点 B
+			config = recovery("deploy-submit-a");
+			gitlab.retries = [];
+			gitlab.plays = [];
+			gitlab.verifyFails.clear();
+			gitlab.verifyDelayPolls = 1;
+			snapshots = 0;
+			strategyCalls = [];
+			liveStrategy = { type: "RollingUpdate", maxSurge: 1, maxUnavailable: 0 };
+			customSnapshot = async () => {
+				config = { ...config, features: { execute: false } };
+				return {
+					replicas: 2,
+					strategy: liveStrategy,
+					pods: [
+						pod("new-1", "ai-acme-workflow-7c9d", "merge-2", "Running", "2026-12-11T01:55:00Z"),
+						pod("new-2", "ai-acme-workflow-7c9d", "merge-2", "Running", "2026-12-11T01:58:00Z"),
+					],
+				};
+			};
+			gitlab.mrs.set(2, {
+				...structuredClone(gitlab.mr(2)),
+				state: "opened",
+				sha: "sha-rt-a",
+				mergeCommitSha: undefined,
+				description: renderPanel(
+					sampleState({
+						status: "queued",
+						analyzedSha: "sha-rt-a",
+						jobs: { all: ["deploy-submit-a", "deploy-submit-b"], selected: ["deploy-submit-a", "deploy-submit-b"] },
+						confirmed: { userId: AUTHOR, at: "2026-12-11T01:00:00.000Z", sha: "sha-rt-a" },
+						approved: { userId: APPROVER, at: "2026-12-11T01:00:00.000Z", sha: "sha-rt-a", eventUuid: "e-rt-a" },
+					}),
+					{ authorName: "作者", executeEnabled: true },
+					KEY,
+				),
+				labels: [config.labels.in_progress],
+			});
+			await run();
+			expect(gitlab.plays).toEqual(["deploy-submit-a"]);
+			expect(state(2)?.status).toBe("deploying");
+
+			// B(P1-2): 已切 0/1 后 verify 失败且 ACK 健康,重跑前 loadMembers 遇一次 GitLab 异常 → 不逃出异常,立即恢复 1/0 并带诊断失败收口
+			config = recovery("deploy-submit-a");
+			gitlab.retries = [];
+			gitlab.plays = [];
+			gitlab.verifyDelayPolls = 2;
+			gitlab.verifyFails.add("deploy-verify-a");
+			snapshots = 0;
+			strategyCalls = [];
+			liveStrategy = { type: "RollingUpdate", maxSurge: 1, maxUnavailable: 0 };
+			let failLoadMembersOnce = false;
+			const origGetMr = gitlab.getMergeRequest.bind(gitlab);
+			gitlab.getMergeRequest = async (p, iid) => {
+				if (failLoadMembersOnce) {
+					failLoadMembersOnce = false;
+					throw new Error("GitLab 502 temporary");
+				}
+				return origGetMr(p, iid);
+			};
+			customSnapshot = async () => {
+				if (strategyCalls.length === 0) {
+					return {
+						replicas: 2,
+						strategy: liveStrategy,
+						pods: [
+							pod("old-1", "ai-acme-workflow-5b6f", "aaaaaaaa", "Running", "2026-12-10T09:00:00Z"),
+							pod("old-2", "ai-acme-workflow-5b6f", "aaaaaaaa", "Running", "2026-12-10T09:10:00Z"),
+							pod("new-1", "ai-acme-workflow-7c9d", "merge-2", "Pending", "2026-12-11T01:55:00Z"),
+						],
+					};
+				}
+				failLoadMembersOnce = true;
+				return {
+					replicas: 2,
+					strategy: liveStrategy,
+					pods: [
+						pod("new-1", "ai-acme-workflow-7c9d", "merge-2", "Running", "2026-12-11T01:55:00Z"),
+						pod("new-2", "ai-acme-workflow-7c9d", "merge-2", "Running", "2026-12-11T01:58:00Z"),
+					],
+				};
+			};
+			gitlab.mrs.set(2, {
+				...structuredClone(gitlab.mr(2)),
+				state: "opened",
+				sha: "sha-rt-b",
+				mergeCommitSha: undefined,
+				description: renderPanel(
+					sampleState({
+						status: "queued",
+						analyzedSha: "sha-rt-b",
+						confirmed: { userId: AUTHOR, at: "2026-12-11T01:00:00.000Z", sha: "sha-rt-b" },
+						approved: { userId: APPROVER, at: "2026-12-11T01:00:00.000Z", sha: "sha-rt-b", eventUuid: "e-rt-b" },
+					}),
+					{ authorName: "作者", executeEnabled: true },
+					KEY,
+				),
+				labels: [config.labels.in_progress],
+			});
+			let clock = NOW;
+			const warnB = vi.spyOn(console, "warn").mockImplementation(() => {});
+			const observeBPrompts: string[] = [];
+			await run({
+				now: () => new Date(clock),
+				sleep: async () => {
+					clock += 60_000;
+				},
+				timings: { pollMs: 60_000, packageTimeoutMs: 600_000, deployTimeoutMs: 20 * 60_000 },
+				runStage: async (stageRun) => {
+					if (stageRun.session.stage === "observe") observeBPrompts.push(stageRun.prompt);
+					await scriptedAgent(calls)(stageRun);
+				},
+			});
+			gitlab.getMergeRequest = origGetMr;
+			warnB.mockRestore();
+			expect(gitlab.retries).toEqual([]);
+			expect(strategyCalls).toEqual([
+				{ namespace: "acme-ai", deployment: "ai-acme-workflow", maxSurge: 0, maxUnavailable: 1 },
+				{ namespace: "acme-ai", deployment: "ai-acme-workflow", maxSurge: 1, maxUnavailable: 0 },
+			]);
+			expect(liveStrategy).toEqual({ type: "RollingUpdate", maxSurge: 1, maxUnavailable: 0 });
+			expect(state(2)?.status).toBe("failed");
+			expect(observeBPrompts.some((p) => p.includes("重跑前复核批次状态失败:GitLab 502 temporary"))).toBe(true);
+
+			// C(P1-3): 最后一次轮询时 verify 失败且 ACK 健康,但剩余时间不足一个 pollMs → 跳过重跑,不拉起孤儿 verify job,恢复 1/0
+			config = recovery("deploy-submit-a");
+			gitlab.retries = [];
+			gitlab.plays = [];
+			gitlab.verifyDelayPolls = 2;
+			gitlab.verifyFails.add("deploy-verify-a");
+			snapshots = 0;
+			strategyCalls = [];
+			liveStrategy = { type: "RollingUpdate", maxSurge: 1, maxUnavailable: 0 };
+			clock = NOW;
+			customSnapshot = async () => {
+				if (strategyCalls.length === 0) {
+					return {
+						replicas: 2,
+						strategy: liveStrategy,
+						pods: [
+							pod("old-1", "ai-acme-workflow-5b6f", "aaaaaaaa", "Running", "2026-12-10T09:00:00Z"),
+							pod("old-2", "ai-acme-workflow-5b6f", "aaaaaaaa", "Running", "2026-12-10T09:10:00Z"),
+							pod("new-1", "ai-acme-workflow-7c9d", "merge-2", "Pending", "2026-12-11T01:55:00Z"),
+						],
+					};
+				}
+				// 模拟 ACK 查询耗尽剩余时间,当前已临近部署 deadline
+				clock = NOW + 2 * 60_000 - 10_000;
+				return {
+					replicas: 2,
+					strategy: liveStrategy,
+					pods: [
+						pod("new-1", "ai-acme-workflow-7c9d", "merge-2", "Running", "2026-12-11T01:55:00Z"),
+						pod("new-2", "ai-acme-workflow-7c9d", "merge-2", "Running", "2026-12-11T01:58:00Z"),
+					],
+				};
+			};
+			gitlab.mrs.set(2, {
+				...structuredClone(gitlab.mr(2)),
+				state: "opened",
+				sha: "sha-rt-c",
+				mergeCommitSha: undefined,
+				description: renderPanel(
+					sampleState({
+						status: "queued",
+						analyzedSha: "sha-rt-c",
+						confirmed: { userId: AUTHOR, at: "2026-12-11T01:00:00.000Z", sha: "sha-rt-c" },
+						approved: { userId: APPROVER, at: "2026-12-11T01:00:00.000Z", sha: "sha-rt-c", eventUuid: "e-rt-c" },
+					}),
+					{ authorName: "作者", executeEnabled: true },
+					KEY,
+				),
+				labels: [config.labels.in_progress],
+			});
+			const observeCPrompts: string[] = [];
+			await run({
+				now: () => new Date(clock),
+				sleep: async () => {
+					clock += 60_000;
+				},
+				timings: { pollMs: 60_000, packageTimeoutMs: 600_000, deployTimeoutMs: 2 * 60_000 },
+				runStage: async (stageRun) => {
+					if (stageRun.session.stage === "observe") observeCPrompts.push(stageRun.prompt);
+					await scriptedAgent(calls)(stageRun);
+				},
+			});
+			expect(gitlab.retries).toEqual([]);
+			expect(liveStrategy).toEqual({ type: "RollingUpdate", maxSurge: 1, maxUnavailable: 0 });
+			expect(state(2)?.status).toBe("failed");
+			expect(observeCPrompts.some((p) => p.includes("已接近部署等待上限,跳过自动重跑只读校验"))).toBe(true);
+
+			// D(P2-1): 第 1 次自动重跑失败后新版 Pod 发生重启(不再健康) → 提前停止重试,诊断不误报「已达上限」
+			config = recovery("deploy-submit-a");
+			gitlab.retries = [];
+			gitlab.plays = [];
+			gitlab.verifyDelayPolls = 2;
+			gitlab.verifyFails.add("deploy-verify-a");
+			snapshots = 0;
+			strategyCalls = [];
+			liveStrategy = { type: "RollingUpdate", maxSurge: 1, maxUnavailable: 0 };
+			let dRetries = 0;
+			gitlab.retryHandler = (job, jobs) => {
+				dRetries++;
+				const retried = { id: 990 + dRetries, name: job.name, stage: job.stage, status: "failed" };
+				jobs.push(retried);
+				return retried;
+			};
+			customSnapshot = async () => {
+				if (strategyCalls.length === 0) {
+					return {
+						replicas: 2,
+						strategy: liveStrategy,
+						pods: [
+							pod("old-1", "ai-acme-workflow-5b6f", "aaaaaaaa", "Running", "2026-12-10T09:00:00Z"),
+							pod("old-2", "ai-acme-workflow-5b6f", "aaaaaaaa", "Running", "2026-12-10T09:10:00Z"),
+							pod("new-1", "ai-acme-workflow-7c9d", "merge-2", "Pending", "2026-12-11T01:55:00Z"),
+						],
+					};
+				}
+				if (dRetries === 0) {
+					return {
+						replicas: 2,
+						strategy: liveStrategy,
+						pods: [
+							pod("new-1", "ai-acme-workflow-7c9d", "merge-2", "Running", "2026-12-11T01:55:00Z"),
+							pod("old-2", "ai-acme-workflow-5b6f", "aaaaaaaa", "Running", "2026-12-10T09:10:00Z", {
+								deleting: true,
+								ready: "0/1",
+							}),
+							pod("new-2", "ai-acme-workflow-7c9d", "merge-2", "Pending", "2026-12-11T01:58:00Z"),
+						],
+					};
+				}
+				return {
+					replicas: 2,
+					strategy: liveStrategy,
+					pods: [
+						pod("new-1", "ai-acme-workflow-7c9d", "merge-2", "Running", "2026-12-11T01:55:00Z", { restarts: 1 }),
+						pod("new-2", "ai-acme-workflow-7c9d", "merge-2", "Running", "2026-12-11T01:58:00Z"),
+					],
+				};
+			};
+			gitlab.mrs.set(2, {
+				...structuredClone(gitlab.mr(2)),
+				state: "opened",
+				sha: "sha-rt-d",
+				mergeCommitSha: undefined,
+				description: renderPanel(
+					sampleState({
+						status: "queued",
+						analyzedSha: "sha-rt-d",
+						confirmed: { userId: AUTHOR, at: "2026-12-11T01:00:00.000Z", sha: "sha-rt-d" },
+						approved: { userId: APPROVER, at: "2026-12-11T01:00:00.000Z", sha: "sha-rt-d", eventUuid: "e-rt-d" },
+					}),
+					{ authorName: "作者", executeEnabled: true },
+					KEY,
+				),
+				labels: [config.labels.in_progress],
+			});
+			clock = NOW;
+			const observeDPrompts: string[] = [];
+			await run({
+				now: () => new Date(clock),
+				sleep: async () => {
+					clock += 60_000;
+				},
+				timings: { pollMs: 60_000, packageTimeoutMs: 600_000, deployTimeoutMs: 20 * 60_000 },
+				runStage: async (stageRun) => {
+					if (stageRun.session.stage === "observe") observeDPrompts.push(stageRun.prompt);
+					await scriptedAgent(calls)(stageRun);
+				},
+			});
+			expect(gitlab.retries.map((item) => item.name)).toEqual(["deploy-verify-a"]);
+			expect(liveStrategy).toEqual({ type: "RollingUpdate", maxSurge: 1, maxUnavailable: 0 });
+			expect(state(2)?.status).toBe("failed");
+			expect(
+				observeDPrompts.some(
+					(p) =>
+						p.includes("只读校验自动重跑已停止(deploy-verify-a 已自动重跑 1 次仍失败,当前状态不再满足安全重跑条件)") &&
+						!p.includes("已达上限"),
+				),
+			).toBe(true);
+
+			// E(第 2 轮 P1-1): 在 guardedPlay 查询流水线准备点第二个 job(B)的窗口内热切 execute=false → 不点 B 且保留 deploying 暂停态(不误判 failed)
+			config = recovery("deploy-submit-a");
+			gitlab.retries = [];
+			gitlab.plays = [];
+			gitlab.verifyFails.clear();
+			gitlab.verifyDelayPolls = 0;
+			gitlab.retryHandler = undefined;
+			snapshots = 0;
+			strategyCalls = [];
+			liveStrategy = { type: "RollingUpdate", maxSurge: 1, maxUnavailable: 0 };
+			customSnapshot = async () => ({
+				replicas: 2,
+				strategy: liveStrategy,
+				pods: [
+					pod("new-1", "ai-acme-workflow-7c9d", "merge-2", "Running", "2026-12-11T01:55:00Z"),
+					pod("new-2", "ai-acme-workflow-7c9d", "merge-2", "Running", "2026-12-11T01:58:00Z"),
+				],
+			});
+			const origListJobs = gitlab.listPipelineJobs.bind(gitlab);
+			let afterReadyListCalls = 0;
+			let hotDisabledInGuardedPlay = false;
+			gitlab.listPipelineJobs = async (p, pid) => {
+				const list = await origListJobs(p, pid);
+				// 第 1 次为 waitForPackage(B),第 2 次已进入 guardedPlay(B) 内部查询,在此时热切只读可精准命中 guardedPlay 的 ReadOnlyExecutionError
+				if (
+					gitlab.plays.includes("deploy-submit-a") &&
+					snapshots >= 1 &&
+					list.some((j) => j.name === "deploy-verify-a" && j.status === "success")
+				) {
+					afterReadyListCalls++;
+					if (afterReadyListCalls === 2) {
+						hotDisabledInGuardedPlay = true;
+						config = { ...config, features: { execute: false } };
+					}
+				}
+				return list;
+			};
+			gitlab.mrs.set(2, {
+				...structuredClone(gitlab.mr(2)),
+				state: "opened",
+				sha: "sha-rt-e",
+				mergeCommitSha: undefined,
+				description: renderPanel(
+					sampleState({
+						status: "queued",
+						analyzedSha: "sha-rt-e",
+						jobs: { all: ["deploy-submit-a", "deploy-submit-b"], selected: ["deploy-submit-a", "deploy-submit-b"] },
+						confirmed: { userId: AUTHOR, at: "2026-12-11T01:00:00.000Z", sha: "sha-rt-e" },
+						approved: { userId: APPROVER, at: "2026-12-11T01:00:00.000Z", sha: "sha-rt-e", eventUuid: "e-rt-e" },
+					}),
+					{ authorName: "作者", executeEnabled: true },
+					KEY,
+				),
+				labels: [config.labels.in_progress],
+			});
+			await run();
+			gitlab.listPipelineJobs = origListJobs;
+			expect(hotDisabledInGuardedPlay).toBe(true);
+			expect(gitlab.plays).toEqual(["deploy-submit-a"]);
+			expect(state(2)?.status).toBe("deploying");
+
+			// F(第 2 轮 P1-3): 重跑前剩余 35s(pollMs=30s),retryJob 耗时 6s 后仅剩 29s → 休眠收敛为 29s 并核对重跑成功结果,不越界误报超时
+			config = recovery("deploy-submit-a");
+			gitlab.retries = [];
+			gitlab.plays = [];
+			gitlab.verifyDelayPolls = 1;
+			gitlab.verifyFails.add("deploy-verify-a");
+			snapshots = 0;
+			strategyCalls = [];
+			liveStrategy = { type: "RollingUpdate", maxSurge: 1, maxUnavailable: 0 };
+			const sleepCalls: number[] = [];
+			clock = NOW;
+			let fRetried = false;
+			gitlab.retryHandler = (job, jobs) => {
+				fRetried = true;
+				// 模拟重跑接口及面板写回耗时 6s,剩余时间从 35s 降至 29s(< pollMs 30s)
+				clock += 6_000;
+				const retried = { id: 995, name: job.name, stage: job.stage, status: "success" };
+				jobs.push(retried);
+				return retried;
+			};
+			customSnapshot = async () => {
+				if (!fRetried) {
+					// 模拟首轮 verify 失败时距离 deadline(60s) 恰好还剩 35s
+					clock = NOW + 25_000;
+				}
+				return {
+					replicas: 2,
+					strategy: liveStrategy,
+					pods: [
+						pod("new-1", "ai-acme-workflow-7c9d", "merge-2", "Running", "2026-12-11T01:55:00Z"),
+						pod("new-2", "ai-acme-workflow-7c9d", "merge-2", "Running", "2026-12-11T01:58:00Z"),
+					],
+				};
+			};
+			gitlab.mrs.set(2, {
+				...structuredClone(gitlab.mr(2)),
+				state: "opened",
+				sha: "sha-rt-f",
+				mergeCommitSha: undefined,
+				description: renderPanel(
+					sampleState({
+						status: "queued",
+						analyzedSha: "sha-rt-f",
+						confirmed: { userId: AUTHOR, at: "2026-12-11T01:00:00.000Z", sha: "sha-rt-f" },
+						approved: { userId: APPROVER, at: "2026-12-11T01:00:00.000Z", sha: "sha-rt-f", eventUuid: "e-rt-f" },
+					}),
+					{ authorName: "作者", executeEnabled: true },
+					KEY,
+				),
+				labels: [config.labels.in_progress],
+			});
+			await run({
+				now: () => new Date(clock),
+				sleep: async (ms) => {
+					sleepCalls.push(ms);
+					clock += ms;
+				},
+				timings: { pollMs: 30_000, packageTimeoutMs: 600_000, deployTimeoutMs: 60_000 },
+			});
+			expect(gitlab.retries.map((item) => item.name)).toEqual(["deploy-verify-a"]);
+			expect(sleepCalls).toContain(29_000);
+			expect(state(2)?.status).toBe("done");
 		});
 	});
 
@@ -4975,6 +5713,110 @@ describe("编排", () => {
 			await tickAs(orch2, 2, APPROVER, "reject", true);
 			expect(state(2)?.status).toBe("rejected");
 			expect(mr2RetroTools.at(-1)).toContain("release_update_spec");
+		});
+
+		it("红队回归(P1-4/P1-5):只读复盘期间审批人豁免指令不被 steer 吞掉;作者补充分析不覆写原始拦截原因", async () => {
+			const agent = scriptedAgent(calls);
+			const activeSessions = new Set<string>();
+			const steered: Array<{ sid: string; text: string }> = [];
+			let retroStartedResolve!: () => void;
+			const retroStarted = new Promise<void>((resolve) => {
+				retroStartedResolve = resolve;
+			});
+			let releaseRetro!: () => void;
+			const retroGate = new Promise<void>((resolve) => {
+				releaseRetro = resolve;
+			});
+			const chatToolsSeen: string[][] = [];
+
+			const orch = orchestrator(fakeSandbox(), undefined, {
+				runStage: async (run) => {
+					const sid = run.session.sessionId ?? "s-rt-p14";
+					run.onBegin?.(sid);
+					const tool = (name: string) => run.tools.find((item) => item.name === name);
+					if (run.session.stage === "pre-merge") {
+						await tool("release_block")?.execute("blk-p14", { reason: "生产视觉水印规则已启用" });
+						return { sessionId: sid, requestId: "req-pm", text: "blocked" };
+					}
+					if (run.session.stage === "retro") {
+						activeSessions.add(sid);
+						retroStartedResolve();
+						await retroGate;
+						activeSessions.delete(sid);
+						return { sessionId: sid, requestId: "req-retro", text: "retro done" };
+					}
+					if (run.session.stage === "chat") {
+						chatToolsSeen.push(run.tools.map((item) => item.name));
+						if (run.session.role === "author") {
+							// P1-5: 作者补充分析且上报无 block 项,触发代码守卫覆写 result,但不得丢掉原拦截原因
+							await tool("release_report_analysis")?.execute("rep-au", {
+								summary: "作者补充说明",
+								jobs: [{ name: "deploy-submit-a", recommended: true, reason: "改动 A" }],
+								checks: [{ level: "ok", text: "补充完成" }],
+								risks: [],
+								postActions: [],
+							});
+							await tool("release_reply")?.execute("r-au", { message: "已补充" });
+							return { sessionId: sid, requestId: "req-chat-au", text: "ok" };
+						}
+						if (run.session.role === "approver") {
+							await tool("release_clear_block")?.execute("clr-ap", { reason: "审批人接受该窄边界风险" });
+							await tool("release_reply")?.execute("r-ap", { message: "已豁免" });
+							return { sessionId: sid, requestId: "req-chat-ap", text: "ok" };
+						}
+					}
+					await agent(run);
+					return { sessionId: sid, requestId: "req-def", text: "ok" };
+				},
+				runtime: {
+					isActive: (sid) => activeSessions.has(sid),
+					steer: async (sid, text) => {
+						if (!activeSessions.has(sid)) return false;
+						steered.push({ sid, text });
+						return true;
+					},
+					shutdown: async () => {},
+				},
+			});
+
+			await openAndAnalyze(orch);
+			await tickAs(orch, 1, AUTHOR, "confirm", true);
+			// 直接投递 approve 事件而不先 idle(),以便卡在只读 retro 运行中验证 P1-4
+			const mr1 = gitlab.mr(1);
+			const prevDesc = mr1.description;
+			mr1.description = tick(prevDesc, "approve", true);
+			await orch.onMergeRequestEvent(
+				mrPayload(1, APPROVER, { previous: prevDesc, current: mr1.description }),
+				"evt-p14-approve",
+			);
+			await retroStarted;
+			expect(state(1)?.status).toBe("blocked");
+			expect(state(1)?.blockedReason).toBe("生产视觉水印规则已启用");
+
+			// P1-4 & P1-5: 在只读 retro 运行期间,先由作者发补充分析,再由审批人发豁免指令 → 均不走 steer 吞掉,依次进入独立授权 chat
+			const authorNote = orch.onNoteEvent(notePayload(1, AUTHOR, "/ra 补充说明背景"), "evt-p15-author");
+			const approverNote = orch.onNoteEvent(notePayload(1, APPROVER, "/ra 风险可接受,豁免放行"), "evt-p14-approver");
+			// 稍等一个微任务确认 handleHumanTurn 已经过 steer 判定分支且未触发 steer
+			await Promise.resolve();
+			await Promise.resolve();
+			expect(steered).toEqual([]);
+
+			releaseRetro();
+			await Promise.all([authorNote, approverNote]);
+			await orch.idle();
+
+			expect(steered).toEqual([]);
+			expect(chatToolsSeen.some((tools) => tools.includes("release_clear_block"))).toBe(true);
+			expect(state(1)?.status).toBe("pending_approval");
+			expect(state(1)?.blockedReason).toBeUndefined();
+			expect(state(1)?.waivedBlocks).toEqual([
+				expect.objectContaining({
+					actorName: "审批人",
+					sha: "sha1",
+					reason: "审批人接受该窄边界风险",
+					blockedReason: "生产视觉水印规则已启用",
+				}),
+			]);
 		});
 
 		it.each(["sha1", "old"])("豁免旧版拦截面板时清掉残留批准，只保留有效确认（%s）", async (confirmedSha) => {

@@ -67,8 +67,8 @@ shutdown(graceMs?: number): Promise<void>;
   - 身份仅信任 GitLab Webhook `user.id` 与钉钉 Stream `senderStaffId`（经 `config.members` 映射）；钉钉群消息先立刻回执 200 OK 再异步处理，群聊只放行 `config.dingtalkApp.openConversationId`；
   - GitLab 仅响应非系统 MR 评论且显式包含 `/ra`、`/release-agent`、`@上线助手`、`@release-agent` 或 `@<botUsername>`，忽略机器人自身；
   - 分级工具边界：`member` 仅 `release_reply`；`author`/`confirmer` 仅只读追问、补充分析、`blocked` 状态触发完整重跑（`release_recheck`，同提交 `rejected` 仍由代码守卫拒绝）与新提交复查（**代码守卫仍禁止在同一 SHA 上借 `release_report_analysis` 直接解除 `blocked` 状态**）；`approver` 额外可调用 `release_clear_block`（豁免非硬拦截）、`rejected` 状态 `release_recheck`、`release_resume`、`release_defer*`、`release_wait_until`、`release_update_spec`；**任何角色在对话轮次均绝不注入 `release_merge` 与 `release_play_jobs`**；
-  - `guardedClearBlock` 硬守卫：复核 MR 为 `opened`、非草稿、`mr.sha === state.analyzedSha`、未合入 `test` 分支、无合并冲突，任一硬规则失败即拒；通过后把原 `block` 项降级为带 `[审批人 <姓名> 已豁免]` 的 `warn`，并将同提交豁免记录写入签名字段 `PanelState.waivedBlocks`（含原拦截原因与豁免理由，同 SHA 上限 5 条，经 `analysisFacts` / `analyze` 透传至同提交后续阶段并约束不得以同一非硬风险重复拦截，新提交或离开活跃态时由 `stamp` 自动清空），再流转到 `pending_confirm` / `pending_approval`；
-  - `block()` 触发的自动拦截复盘（`retro`）仅开放只读诊断与 `release_lint_specs`，关闭 `release_update_spec` 写权限，避免未经审批人确认的自动拦截将偏差写入规范（审批人驳回与上线失败的复盘保留写权限）；
+  - `guardedClearBlock` 硬守卫：复核 MR 为 `opened`、非草稿、`mr.sha === state.analyzedSha`、未合入 `test` 分支、无合并冲突，任一硬规则失败即拒；通过后把原 `block` 项降级为带 `[审批人 <姓名> 已豁免]` 的 `warn`，并将同提交豁免记录写入签名字段 `PanelState.waivedBlocks`（优先取结构化 `PanelState.blockedReason` 避免作者补充分析覆写 `result` 丢失原原因，离开 `blocked` 时自动清空 `blockedReason`；同 SHA 上限 5 条，经 `analysisFacts` / `analyze` 透传至同提交后续阶段并约束不得以同一非硬风险重复拦截，新提交或离开活跃态时由 `stamp` 自动清空），再流转到 `pending_confirm` / `pending_approval`；
+  - `block()` 触发的自动拦截复盘（`retro`）仅开放只读诊断与 `release_lint_specs`，关闭 `release_update_spec` 写权限，且标记为只读轮次**禁止任何角色（含审批人）走 `steer` 插话**，确保审批人在复盘期间发来的豁免指令排队进入独立授权对话执行 `release_clear_block`（审批人驳回与上线失败的可写复盘保留原权限）；
   - 运行中 `steer` 插话：仅允许向 `analyze`/`observe`（作者/白名单/审批人）、`retro`（**仅审批人**，避免低权限角色借插话触达 `release_update_spec`）或同级/低级 `chat` 轮次插话，**绝不向 `pre-merge` / `pre-deploy` 轮次插话**。
 - **值班台可观测**：
   - `status-page.ts` 按文件 `mtimeMs` + `ActivityHub` 运行事件实时失效持久会话摘要缓存；新增 `GET /api/sessions/<id>/subagents/<childId>` 只读接口，同样执行归属校验、`redactMrDescriptions`、`maskSensitive` 与 4000 字工具结果截断。
@@ -117,9 +117,10 @@ Timings.failedVisibleMs: number; // 默认 7 天(7 * 24 * 60 * 60 * 1000)
 - **近 7 天已合并失败单可见性与会话历史归类**:
   - `overview()` 与 `resolveDingtalkTarget()` 查询已合并 MR 时,除 `config.labels.in_progress` 外同时查询 `config.labels.failed`(按 `iid` 去重);全量写入 30 天快照(`archive`),仅 `state.since` 距今不超过 `timings.failedVisibleMs`(或历史无 `since`)的合并失败单留在 `overview()` 返回列表中(`current: true` → 值班台左侧「需要处理」);超过 7 天仅留归档快照,不长期占位;
   - 前端 `ui/assets/app.js` 新增 `isPrimaryReleaseSession` / `isReleaseFailedSession` / `historyStatus`:关联上线单 `status === "failed"`(或 `"blocked"`)的代表会话即使 `r.evidence` 为空(确定性代码失败或硬规则拦截)也显示红色 `上线失败`(或 `MR 已拦截`)标签;上线单最终为 `failed` 且会话本身已结束(`s.status === "done"`)的代表会话在状态列展示红色 `上线失败` 徽标,并在 30 天统计柱状图和状态筛选中归入 `failed` 桶,不改动 `/api/state` 既有 `SessionSummary.status` 契约。
-- **打包阶段瞬态自愈**:
+- **打包阶段瞬态自愈与滚动只读校验自愈**：
   - `waitForPackage` 检测到 `package`/`build` 阶段 `failedJob.status === "failed"` 且 `!retriedJobIds.has(failedJob.id)` 时,读取 `getJobTrace` 并经 `isTransientPackageError`(末尾 8000 字去 ANSI 后匹配网络、镜像仓、502/503/504/429、Runner 系统故障等瞬态模式)判定;命中才调用 `retryJob`,单个 job 名每轮最多自动重试 `MAX_TRANSIENT_PACKAGE_RETRIES = 2` 次,并同步更新部署中批次面板进度;
-  - 编译/单测失败、`getJobTrace` 异常、`canceled` 状态、或超过 2 次仍失败时立即停止并收口 `failed`;绝不自动重试非幂等的 `deploy-submit-*` job。
+  - 编译/单测失败、`getJobTrace` 异常、`canceled` 状态、或超过 2 次仍失败时立即停止并收口 `failed`;绝不自动重试非幂等的 `deploy-submit-*` job;
+  - `waitForDeploy` 对已登记 `rolloutRecovery` 且配置了 ACK 的组件，当且仅当失败项全部为只读 `deploy-verify-*`（`status === "failed"`，排除 `canceled` 与任何 `deploy-submit-*`）时，先查 ACK 并经 `planRolloutVerifyRetry` 核实：新版活跃 Pod 零重启且无崩溃/拉镜像异常，且处于「新版已全量就绪」「旧 Pod 仍在 `deleting: true` 优雅排空」或「旧 Pod 已退完、无新 Pod Pending 且已有新版副本就绪启动中」之一，同时复核批次仍在 `deploying` 且 `features.execute=true` 后，自动 `retryJob` 重跑只读 `deploy-verify-*`（单 job 名每轮上限 `MAX_ROLLOUT_VERIFY_RETRIES = 2` 次）并保留临时 `0/1` 策略继续等待收敛，纯容量死锁或新版崩溃立即恢复策略并报失败。
 - **受鉴权的「重试上线」与「标记已人工处理」**:
   - 值班台 `/` 保持无登录只读,不新增写端点;已合并且已批准的 `failed` 单在 MR 面板渲染 `ra:retry-deploy`(非 `mergeOnly` 时展示)与 `ra:resolve-failed`;
   - `retryDeploy`(面板或 `release_retry_deploy`):仅允许 **MR 作者、白名单成员、审批人** 触发,严禁同次改选 `jobs.selected` / `mergeOnly` / `dependsOn`;同批失败成员统一切回 `deploying`、清掉 `"failed"` 通知去重键并标记 `retryPackageOnDeploy: true`;经 `childJobs` 核验后**严守保留所有未明确失败的 `played` / `playedPipelines` 记录**(绝不重复点击已成功的 `deploy-submit-*`),仅清理明确 `failed`/`canceled` 的 submit 记录;进入 `waitForPackage` 时 `allowInitialManualRetry` 允许对当前失败的每个打包 job 主动 `retryJob` 1 次(不限日志特征),随后回到常规瞬态保护;

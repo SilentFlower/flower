@@ -190,6 +190,8 @@ export interface PanelState {
 		/** 审批人提前恢复时明确豁免的前置单键(`project#iid`),避免合并前守卫重复推迟 */
 		waivedDeps?: string[];
 	};
+	/** 拦截期间保留的结构化原始拦截原因(离开 blocked 状态时清空,避免被作者补充分析覆写 result 丢失) */
+	blockedReason?: string;
 	/** 经核验的审批人豁免非硬规则拦截记录(同 SHA 有效,供后续阶段遵守;新提交或离开活跃上线态时自动清空) */
 	waivedBlocks?: WaivedBlockRecord[];
 	/** 滚动发布卡 Pending 自动处理记录(PRD R18);重启后据此续判并确保恢复原策略 */
