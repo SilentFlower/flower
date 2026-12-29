@@ -40,6 +40,17 @@ macOS 免费分发版提供 `*-darwin-arm64-manual.dmg`（Apple Silicon）和 `*
 | `APPLE_ID` | Apple 公证账号 |
 | `APPLE_APP_SPECIFIC_PASSWORD` | 公证账号的应用专用密码 |
 
+## 在 Linux（WSL）上打 Mac 包
+
+GitHub 的 Apple 芯片构建机常排不上队。Mac 的原生组件都是 npm 上现成的，不用编译，所以更新 ZIP 也能在 Linux 上打，内容与 macOS 上打的相同，只是签名数据不同。限临时签名，不能正式签名、公证，也不出 DMG；没有真的启动过应用，验收仍要在对应架构的 Mac 上跑 `testing/verify-macos-release.mjs`。
+
+```sh
+# 在要发的标签上，先在仓库根 npm ci 并构建 agent-runtime；两种架构可以同时打
+FLOWER_RCODESIGN=<rcodesign 路径> node scripts/release-macos.mjs --version 0.1.33 --arch arm64 --output /绝对/新目录 --electron-zips <目录>
+```
+
+`--electron-zips` 放事先下载好的 `electron-v<版本>-darwin-<架构>.zip`，按 Electron 官方 `SHASUMS256.txt` 核对过再用；不给时从 GitHub 下载。
+
 ## 只更新「Office 文档」的技能
 
 技能是给 AI 看的说明和脚本，可以不发应用新版单独更新，用户已有的对话继续用原来那一版。

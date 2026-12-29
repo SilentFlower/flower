@@ -1,7 +1,28 @@
+/**
+ * 打一个架构的 Mac 包。原生组件都是 npm 上现成的，不用编译，打包的机器不必与目标架构相同。
+ * - macOS：DMG、更新 ZIP 与更新清单；配了证书时正式签名并公证。
+ * - Linux（WSL）：更新 ZIP 与更新清单，只做临时签名（rcodesign，按 FLOWER_RCODESIGN 或 PATH 查找），不出 DMG。
+ * 真正启动应用的验收仍要在对应架构的 Mac 上跑 testing/verify-macos-release.mjs。
+ * 用法：node scripts/release-macos.mjs --version <版本> --arch arm64|x64 --output <全新绝对目录> [--notes <文件>] [--qa-source <地址>] [--electron-zips <目录>]
+ * --electron-zips 放着核对过校验和的 electron-v<版本>-darwin-<架构>.zip；没给时由打包工具从 GitHub 下载。
+ */
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
-import { access, chmod, cp, mkdir, mkdtemp, readdir, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { createHash, randomUUID } from "node:crypto";
+import {
+	access,
+	chmod,
+	cp,
+	mkdir,
+	mkdtemp,
+	open,
+	readdir,
+	readFile,
+	rename,
+	rm,
+	symlink,
+	writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -14,6 +35,7 @@ import {
 	macReleaseNames,
 	macUpdateChannel,
 } from "../workbench/desktop-update-macos.mjs";
+import { macExecutableArch } from "../workbench/mac-update-install.mjs";
 import { macSigningPolicy } from "./macos-signing.mjs";
 import { monacoResources, pruneMonaco } from "./monaco-runtime.mjs";
 
@@ -23,16 +45,19 @@ const { values } = parseArgs({
 		arch: { type: "string" },
 		output: { type: "string" },
 		notes: { type: "string" },
+		"electron-zips": { type: "string" },
 		"qa-source": { type: "string" },
 	},
 });
 const { version, arch, output } = values;
 const names = macReleaseNames(version, arch);
 assert(output && isAbsolute(output), "请指定 --output <全新绝对目录>。");
-assert(process.platform === "darwin" && process.arch === arch, "请使用与 --arch 匹配的原生 macOS Node 运行。");
+const onMac = process.platform === "darwin";
+assert(onMac || process.platform === "linux", "Mac 包要在 macOS 或 Linux（WSL）上打。");
 
 const qa = values["qa-source"];
 const { id, signing, notarize } = macSigningPolicy(process.env, qa !== undefined);
+assert(onMac || !signing, "正式签名与公证只能在 macOS 上做。");
 const {
 	MAC_CERTIFICATE_P12: certificate,
 	MAC_CERTIFICATE_PASSWORD: certificatePassword,
@@ -64,6 +89,40 @@ function secureRun(label, command, args) {
 	}
 }
 
+/**
+ * 把 app.asar 的校验摘要写进 Electron 主框架，应用被改动过就不启动。打包工具只在 macOS 上写（要重新签名），这里随后会整包重签。
+ * 算法与位置同 @electron/packager 的 setIntegrityDigest：标记之后依次是「已启用」、版本 1 与摘要。
+ * @param {string} app 应用目录 @returns {Promise<void>}
+ */
+async function embedIntegrityDigest(app) {
+	const info = await readFile(join(app, "Contents", "Info.plist"), "utf8");
+	const entry =
+		/<key>ElectronAsarIntegrity<\/key>\s*<dict>\s*<key>([^<]+)<\/key>\s*<dict>\s*<key>algorithm<\/key>\s*<string>([^<]+)<\/string>\s*<key>hash<\/key>\s*<string>([^<]+)<\/string>\s*<\/dict>\s*<\/dict>/.exec(
+			info,
+		);
+	assert(entry, "Info.plist 里没有 app.asar 的校验信息。");
+	const digest = createHash("sha256").update(entry.slice(1).join("")).digest();
+	const marker = Buffer.from("AGbevlPCksUGKNL8TSn7wGmJEuJsXb2A");
+	const path = join(
+		app,
+		"Contents",
+		"Frameworks",
+		"Electron Framework.framework",
+		"Versions",
+		"A",
+		"Electron Framework",
+	);
+	const binary = await readFile(path);
+	const at = binary.indexOf(marker);
+	assert(at > 0 && binary.indexOf(marker, at + 1) < 0, "Electron 主框架里要恰好有一处摘要标记。");
+	const file = await open(path, "r+");
+	try {
+		await file.write(Buffer.concat([Buffer.from([1, 1]), digest]), 0, 34, at + marker.length);
+	} finally {
+		await file.close();
+	}
+}
+
 await mkdir(dirname(output), { recursive: true });
 await mkdir(output);
 let scratch;
@@ -91,6 +150,9 @@ try {
 			"--no-audit",
 			"--no-fund",
 			"--prefer-offline",
+			// 原生组件按目标架构取，不看打包的机器。
+			"--os=darwin",
+			`--cpu=${arch}`,
 		],
 		install,
 	);
@@ -105,7 +167,7 @@ try {
 	const pty = join(prebuilds, ptyTarget);
 	await chmod(join(pty, "spawn-helper"), 0o755);
 	for (const name of ["pty.node", "spawn-helper"]) {
-		run("/usr/bin/lipo", [join(pty, name), "-verify_arch", arch === "x64" ? "x86_64" : arch]);
+		assert.equal(await macExecutableArch(join(pty, name)), arch, `${name} 不是 ${arch}`);
 	}
 
 	// 操作电脑的驱动要成套：本架构的动态库、它自带的 Node 桥、许可说明与桥的脚本部分。
@@ -120,7 +182,7 @@ try {
 	];
 	for (const file of computerFiles) await access(join(modules, file));
 	for (const name of ["libcua_driver_sdk.dylib", "cua_driver_node_runtime.node"]) {
-		run("/usr/bin/lipo", [join(modules, computerNative, name), "-verify_arch", arch === "x64" ? "x86_64" : arch]);
+		assert.equal(await macExecutableArch(join(modules, computerNative, name)), arch, `${name} 不是 ${arch}`);
 	}
 	// 驱动只加载自带的桥（按 Electron 的内存限制改过），上游的原生件用不到。
 	await rm(join(modules, "@ubjs", `node-darwin-${arch}`), { recursive: true, force: true });
@@ -201,19 +263,6 @@ try {
 		changelogText(readNotes(join(desktop, "release-notes"), version)),
 	);
 
-	const iconset = join(scratch, "Flower.iconset");
-	const icon = join(scratch, "Flower.icns");
-	const source = join(desktop, "workbench", "ui", "flower-icon.png");
-	await mkdir(iconset);
-	for (const size of [16, 32, 128, 256, 512]) {
-		for (const scale of [1, 2]) {
-			const pixels = String(size * scale);
-			const name = `icon_${size}x${size}${scale === 2 ? "@2x" : ""}.png`;
-			run("/usr/bin/sips", ["-z", pixels, pixels, source, "--out", join(iconset, name)]);
-		}
-	}
-	run("/usr/bin/iconutil", ["-c", "icns", "-o", icon, iconset]);
-
 	let identity;
 	if (signing) {
 		const file = join(scratch, "flower.p12");
@@ -256,15 +305,18 @@ try {
 	const [packed] = await packager({
 		dir: bundle,
 		out: join(scratch, "packed"),
+		// 缺省的临时目录是共用的，两个架构同时打会互相清掉。
+		tmpdir: join(scratch, "template"),
 		platform: "darwin",
 		arch,
 		electronVersion,
+		...(values["electron-zips"] && { electronZipDir: resolve(values["electron-zips"]) }),
 		name: product,
 		executableName: product,
 		appBundleId: macApplicationId(channel.id),
 		appVersion: version,
 		buildVersion: version,
-		icon,
+		icon: join(desktop, "installer", "flower-icon.icns"),
 		// 系统读不了归档里的动态库：终端与操作电脑的驱动整个放在归档外。
 		asar: {
 			unpackDir: `{${ptyRelative},node_modules/@trycua,node_modules/@ubjs}`,
@@ -288,11 +340,18 @@ try {
 	await access(helper, 1);
 	const unpacked = join(app, "Contents", "Resources", "app.asar.unpacked", "node_modules");
 	for (const file of computerFiles) await access(join(unpacked, file));
-	if (!signing) run("/usr/bin/codesign", ["--force", "--deep", "--sign", "-", "--timestamp=none", app]);
-	run("/usr/bin/codesign", ["--verify", "--deep", "--strict", app]);
+	if (onMac) {
+		if (!signing) run("/usr/bin/codesign", ["--force", "--deep", "--sign", "-", "--timestamp=none", app]);
+		run("/usr/bin/codesign", ["--verify", "--deep", "--strict", app]);
+	} else {
+		await embedIntegrityDigest(app);
+		run(process.env.FLOWER_RCODESIGN || "rcodesign", ["sign", app]);
+	}
 
 	const makeZip = (destination) =>
-		run("/usr/bin/ditto", ["-c", "-k", "--sequesterRsrc", "--keepParent", app, destination]);
+		onMac
+			? run("/usr/bin/ditto", ["-c", "-k", "--sequesterRsrc", "--keepParent", app, destination])
+			: run("python3", ["-I", join(desktop, "scripts", "mac-archive.py"), app, destination]);
 	function notarizeAndStaple(source, staple) {
 		const result = JSON.parse(
 			secureRun("Apple 公证提交失败，请检查公证账号和网络。", "/usr/bin/xcrun", [
@@ -321,18 +380,19 @@ try {
 		await rm(submission);
 	}
 
-	const zip = join(output, names.zip);
-	const dmg = join(output, names.dmg);
-	makeZip(zip);
-	const disk = join(scratch, "disk");
-	await mkdir(disk);
-	run("/usr/bin/ditto", [app, join(disk, `${product}.app`)]);
-	await symlink("/Applications", join(disk, "Applications"));
-	run("/usr/bin/hdiutil", ["create", "-volname", product, "-srcfolder", disk, "-format", "UDZO", dmg]);
-	if (signing) {
-		run("/usr/bin/codesign", ["--sign", identity, "--keychain", keychain, qa ? "--timestamp=none" : "--timestamp", dmg]);
-		run("/usr/bin/codesign", ["--verify", "--strict", dmg]);
-		if (notarize) notarizeAndStaple(dmg, dmg);
+	makeZip(join(output, names.zip));
+	if (onMac) {
+		const dmg = join(output, names.dmg);
+		const disk = join(scratch, "disk");
+		await mkdir(disk);
+		run("/usr/bin/ditto", [app, join(disk, `${product}.app`)]);
+		await symlink("/Applications", join(disk, "Applications"));
+		run("/usr/bin/hdiutil", ["create", "-volname", product, "-srcfolder", disk, "-format", "UDZO", dmg]);
+		if (signing) {
+			run("/usr/bin/codesign", ["--sign", identity, "--keychain", keychain, qa ? "--timestamp=none" : "--timestamp", dmg]);
+			run("/usr/bin/codesign", ["--verify", "--strict", dmg]);
+			if (notarize) notarizeAndStaple(dmg, dmg);
+		}
 	}
 	const feed = macReleaseFeed({ version, arch, config: channel, notes });
 	await writeFile(join(output, names.feed), `${JSON.stringify(feed, null, 2)}\n`);
