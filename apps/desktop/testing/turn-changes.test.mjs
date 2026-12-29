@@ -6,13 +6,22 @@ import { dirname, join } from "node:path";
 import test from "node:test";
 import Excel from "exceljs";
 import {
+	beginFileChange,
+	finishFileChange,
 	listTurnChanges,
 	recordedTurnChangeIds,
 	recordTurnChanges,
 	turnArtifacts,
 	undoTurnChanges,
 } from "../workbench/turn-changes.mjs";
-import { approveWorkspace, workspaceTools } from "../workbench/workspace.mjs";
+import {
+	approveWorkspace,
+	earlierCount,
+	earlierPrefix,
+	earlierRefs,
+	labelFolders,
+	workspaceTools,
+} from "../workbench/workspace.mjs";
 import { launchDesktop } from "./desktop-harness.mjs";
 import { startMockModel } from "./mock-model.mjs";
 
@@ -197,4 +206,87 @@ test("真实 worker 写后失败仍可从账本回读，Main 按所选会话、�
 	await assert.rejects(() => current.turnRecovery(session, requestId, undone.recoveryPath, "open"), /恢复位置无效/);
 	assert.equal((await current.turnChanges(session, requestId)).files[0].status, "undone");
 	await assert.rejects(readFile(join(workspace.root, change.path)), { code: "ENOENT" });
+});
+
+test("移到工作区的对话：原来的文件夹在工作区里面时，改动卡与产物仍指原来的文件，撤销不碰工作区里的同名文件", async (t) => {
+	const root = await mkdtemp(join(tmpdir(), "flower-moved-changes-"));
+	t.after(() => rm(root, { recursive: true, force: true }));
+	const project = join(root, "项目");
+	const old = join(project, "对话", "周报");
+	await mkdir(old, { recursive: true });
+	const directory = join(root, "sessions");
+	const [session, request] = [randomUUID(), randomUUID()];
+	const from = { id: "d".repeat(64), direct: true, root: old, name: "周报" };
+	const own = await approveWorkspace(old);
+
+	// 移动前：在原来的文件夹里写了一个文件，生成了一份报告。
+	const entry = await beginFileChange(directory, from, session, request, {
+		path: join(old, "报告.md"),
+		file: "报告.md",
+	});
+	await writeFile(join(old, "报告.md"), "原来的");
+	await finishFileChange(entry, Buffer.from("原来的"));
+	const tools = workspaceTools(
+		from,
+		() => "allow",
+		undefined,
+		() => (receipt) => recordTurnChanges(directory, from, session, request, receipt),
+	);
+	const report = tools.find(({ name }) => name === "write_report");
+	await report.execute("call", { markdown: "# 核对\n\n内容" });
+
+	// 移动后：工作区根下有同名文件。
+	await writeFile(join(project, "报告.md"), "工作区的");
+	const target = await approveWorkspace(project);
+	const inside = { ...target, from: { ...from, at: Date.now() + 1, folder: own }, folders: [] };
+	assert.equal(earlierPrefix(inside), "对话/周报/");
+	assert.deepEqual(earlierRefs(inside, [{ id: "file:报告.md", name: "报告.md" }]), [
+		{ id: "file:对话/周报/报告.md", name: "报告.md" },
+	]);
+	const files = await listTurnChanges(directory, inside, session, request);
+	const [document, change] = [files.find(({ kind }) => !kind), files.find(({ kind }) => kind)];
+	assert.deepEqual([change.open, change.label, change.status], ["对话/周报/报告.md", "对话/周报/报告.md", "ready"]);
+	assert.match(document.path, /^Flower-分析-/);
+	assert.equal(document.status, "ready");
+	const { undone } = await undoTurnChanges(directory, inside, session, request);
+	assert.equal(undone, 2);
+	await assert.rejects(readFile(join(old, "报告.md")), { code: "ENOENT" });
+	await assert.rejects(readFile(join(old, ...document.path.split("/"))), { code: "ENOENT" });
+	assert.equal(await readFile(join(project, "报告.md"), "utf8"), "工作区的");
+
+	// 原来的文件夹在别处：作为附加目录打开；去掉以后明确说找不到。
+	const elsewhere = await mkdtemp(join(root, "别处-"));
+	const other = await approveWorkspace(elsewhere);
+	const apart = { ...other, from: inside.from, folders: labelFolders(other, [own]) };
+	assert.equal(earlierPrefix(apart), `:${own.id}/`);
+	assert.throws(
+		() => earlierRefs({ ...apart, folders: [] }, [{ id: "file:报告.md", name: "报告.md" }]),
+		/报告\.md.*找不到/,
+	);
+	const kept = [
+		{ id: "asset:1", name: "图" },
+		{ id: `file::${own.id}/甲.txt`, name: "甲.txt" },
+	];
+	assert.deepEqual(earlierRefs(apart, kept), kept);
+
+	// 加过的目录后来就是工作区本身，或在工作区里面：不再单独列出，附件换成工作区里的路径。
+	const added = { ...inside, from: { ...inside.from, folders: [{ ...target }, own] } };
+	assert.deepEqual(
+		earlierRefs(added, [
+			{ id: `file::${target.id}/报告.md`, name: "报告.md" },
+			{ id: `file::${own.id}/子/甲.txt`, name: "甲.txt" },
+		]).map(({ id }) => id),
+		["file:报告.md", "file:对话/周报/子/甲.txt"],
+	);
+	assert.throws(() => earlierRefs(added, [{ id: `file::${"e".repeat(64)}/乙.txt`, name: "乙.txt" }]), /乙\.txt.*找不到/);
+});
+
+test("移动前有几轮：看时刻也看最后一轮的编号；没跑起来的、最后一轮被重新回答的都算得对", () => {
+	const from = { at: 100, last: "c" };
+	const row = (requestId, startedAt, endedAt) => ({ requestId, startedAt, endedAt });
+	assert.equal(earlierCount([row("a", 1), row("b", 2)], undefined), 0);
+	assert.equal(earlierCount([row("a", 1), row("b"), row("c"), row("d", 120)], from), 3, "最后一轮没跑起来");
+	assert.equal(earlierCount([row("a", 1), row("b", 2), row("e", 120)], from), 2, "最后一轮已被重新回答换掉");
+	assert.equal(earlierCount([row("a", 120)], { at: 100 }), 0);
+	assert.equal(earlierCount([], from), 0);
 });

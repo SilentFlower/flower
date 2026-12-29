@@ -1,6 +1,6 @@
 import { createPublicKey, randomUUID } from "node:crypto";
 import { mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { lstat, mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { release, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -181,15 +181,22 @@ import {
 	approveWorkspace,
 	artifactSummary,
 	checkRoot,
+	directoryIdentity,
+	earlierCount,
+	earlierPrefix,
+	earlierRefs,
 	ensureRoot,
 	folderLimit,
+	isGeneratedOutput,
 	isWorkspacePath,
 	joinWorkspacePath,
 	labelFolders,
 	listWorkspaceEntries,
 	panelTextLimit,
+	plainWorkspace,
 	previewWorkspaceFile,
 	rankPaths,
+	recordId,
 	reportFiles,
 	resolveArtifact,
 	resolveMentionedPaths,
@@ -267,6 +274,37 @@ const storedFolders = (items) => {
 		.slice(0, folderLimit)
 		.map(({ id, root, name, dev, ino }) => ({ id, root, name, dev, ino }));
 	return folders.length ? folders : undefined;
+};
+/**
+ * 会话保存的工作区。从直接对话移过来的带着来历（见 move-session），字段不完整时去掉。
+ * @param {object} workspace 保存的工作区 @returns {object} 工作区
+ */
+const storedWorkspace = (workspace) => {
+	const { from } = workspace;
+	const plain = plainWorkspace(workspace);
+	if (
+		from?.id !== directId ||
+		typeof from.root !== "string" ||
+		typeof from.name !== "string" ||
+		!Number.isFinite(from.at)
+	)
+		return plain;
+	const [folder] = storedFolders([from.folder]) ?? [];
+	const folders = storedFolders(from.folders);
+	return {
+		...plain,
+		from: {
+			id: directId,
+			direct: true,
+			root: from.root,
+			name: from.name,
+			...(Number.isFinite(from.dev) && Number.isFinite(from.ino) && { dev: from.dev, ino: from.ino }),
+			at: from.at,
+			...(typeof from.last === "string" && { last: from.last }),
+			...(folder && { folder }),
+			...(folders && { folders }),
+		},
+	};
 };
 /** AI 自动审核设置：缺省开启、跟随当前对话的模型；model 为模型库引用，无效时按跟随处理。 */
 const storedAutoReview = (value) => {
@@ -1522,6 +1560,11 @@ export function launchWorkbench() {
 				workbench.workspaces.find((item) => item.workspace.id === owner.workspace.id)?.title ?? owner.workspace.name,
 			path: owner.workspace.root,
 			...(owner.workspace.direct && { direct: true, folders: publicFolders(owner.workspace) }),
+			// 移过来的对话有自己的附加目录；moved 供界面按原文件夹解析移动前回复里的路径。
+			...(owner.workspace.from && {
+				folders: publicFolders(owner.workspace),
+				moved: { path: owner.workspace.from.root, prefix: earlierPrefix(withFolders(owner.workspace)) },
+			}),
 			attachments: draftAttachments(owner),
 			...(partner && { partner: partnerBadge(partner) }),
 		};
@@ -2008,13 +2051,15 @@ export function launchWorkbench() {
 	async function loadLocal() {
 		try {
 			const stored = await readJson(workbenchPath);
-			const sessions = (stored?.sessions ?? []).filter(
-				({ id, workspace, title }) =>
-					uid.test(id) &&
-					typeof workspace?.root === "string" &&
-					typeof workspace?.id === "string" &&
-					typeof title === "string",
-			);
+			const sessions = (stored?.sessions ?? [])
+				.filter(
+					({ id, workspace, title }) =>
+						uid.test(id) &&
+						typeof workspace?.root === "string" &&
+						typeof workspace?.id === "string" &&
+						typeof title === "string",
+				)
+				.map((entry) => ({ ...entry, workspace: storedWorkspace(entry.workspace) }));
 			// 旧格式只在会话上保存目录。单独登记后，空工作区仍然能创建新会话。
 			const spaces = new Map();
 			for (const item of stored?.workspaces ?? []) {
@@ -2032,7 +2077,8 @@ export function launchWorkbench() {
 			customDirectFolder = typeof stored?.directFolder === "string" ? stored.directFolder : undefined;
 			spaces.set(directId, { ...directSpace(), ...(spaces.get(directId)?.pinned && { pinned: true }) });
 			for (const { workspace } of sessions) {
-				if (!spaces.has(workspace.id)) spaces.set(workspace.id, { workspace, title: workspace.name });
+				if (!spaces.has(workspace.id))
+					spaces.set(workspace.id, { workspace: plainWorkspace(workspace), title: workspace.name });
 			}
 			// 每个主会话最多一个侧边追问；主会话已不存在的侧边追问记录一并清理。
 			const sideChats = [];
@@ -2042,7 +2088,12 @@ export function launchWorkbench() {
 					continue;
 				const parent = sessions.find((entry) => entry.id === side.parent);
 				if (parent?.workspace.id === side.workspace.id && !sideChats.some((entry) => entry.parent === side.parent))
-					sideChats.push({ id: side.id, parent: side.parent, workspace: side.workspace, turns: Number(side.turns) || 0 });
+					sideChats.push({
+						id: side.id,
+						parent: side.parent,
+						workspace: storedWorkspace(side.workspace),
+						turns: Number(side.turns) || 0,
+					});
 				else orphans.push(side.id);
 			}
 			const groups = groupChat.restore(stored?.groups);
@@ -2242,7 +2293,7 @@ export function launchWorkbench() {
 					[...activeRequests].filter(([, request]) => request.session === id).map(([request]) => request),
 				);
 				const merged = mergeBackground(tasks, storedQueue(owner), {
-					workspaceId: workspace.id,
+					workspaceId: recordId(workspace),
 					active,
 					approvals: awaiting,
 					questions: questionSessions.has(id),
@@ -2420,7 +2471,7 @@ export function launchWorkbench() {
 
 	async function recoverAutomation(run) {
 		const owner = workbench.sessions.find(({ id }) => id === run.id);
-		if (!owner || owner.workspace.id !== run.workspaceId) return undefined;
+		if (!owner || recordId(owner.workspace) !== run.workspaceId) return undefined;
 		const { tasks } = await indexedSession(run.id);
 		const record = tasks.find(
 			(task) => task.workspaceId === run.workspaceId && (!run.request || task.id === run.request),
@@ -2437,12 +2488,17 @@ export function launchWorkbench() {
 		if (workbench.selected === id) return;
 		// 行内编辑只发生在当前会话，切走后不再暂缓其队列。
 		if (workbench.selected) queue.release(workbench.selected);
+		leaveWorkspace();
+		workbench.selected = id;
+		warmMcp(drafts.get(id) ?? workbench.sessions.find((item) => item.id === id));
+	}
+
+	/** 右栏要换工作区了（切换会话，或把当前对话移到别的工作区）：结束终端，作废还没读完的旧内容。@returns {void} */
+	function leaveWorkspace() {
 		// 终端随会话结束；网页留在后台，Agent 照常操作，切回时继续显示。
 		nativePanels.switchSession();
 		workspaceSelection.abort(new Error("会话已切换，请重新读取工作区。"));
 		workspaceSelection = new AbortController();
-		workbench.selected = id;
-		warmMcp(drafts.get(id) ?? workbench.sessions.find((item) => item.id === id));
 	}
 
 	async function readSelectedWorkspace(id, read) {
@@ -2459,12 +2515,21 @@ export function launchWorkbench() {
 
 	/**
 	 * 工作区及其当前的附加目录（带显示名）。附加目录只登记在 workbench.workspaces，会话里保存的工作区不含它们，用时现查。
+	 * 从直接对话移过来的，另加它原来的文件夹与自己加过的目录：只对这条对话有效，工作区里别的对话看不到。
 	 * @param {object} workspace 会话的工作区（主目录）
 	 * @returns {object} 带 folders 的工作区，未登记时 folders 为空
 	 */
 	function withFolders(workspace) {
-		return { ...workspace, folders: labelFolders(workspace, folderHolders(workspace)[0]?.folders ?? []) };
+		const folders = [...(folderHolders(workspace)[0]?.folders ?? [])];
+		// 已经在工作区或别的目录里面的不重复列；包含工作区的上级目录留着，否则移动后反而读不到旁边的文件。
+		for (const folder of ownFolders(workspace))
+			if (![workspace, ...folders].some((root) => samePath(root.root, folder.root) || isWorkspacePath(root, folder.root)))
+				folders.push(folder);
+		return { ...workspace, folders: labelFolders(workspace, folders) };
 	}
+
+	/** 移过来的对话自己带着的目录：原来的文件夹（有文件才有）与它加过的。@param {object} workspace 会话的工作区 @returns {object[]} 目录 */
+	const ownFolders = ({ from }) => (from ? [...(from.folder ? [from.folder] : []), ...(from.folders ?? [])] : []);
 
 	/**
 	 * 记着附加目录的地方：普通工作区是侧栏里的那一项；直接对话是用这个文件夹的会话、草稿与群（分叉出来的与原会话同一个文件夹）。
@@ -2489,7 +2554,7 @@ export function launchWorkbench() {
 	const spaceTitle = ({ workspace, title }) => (workspace.direct ? "直接对话" : title || workspace.name);
 
 	/** 新开一条对话用的工作区：直接对话每条一个文件夹，普通工作区不变。@param {object} workspace 沿用谁的 @returns {object} 工作区 */
-	const freshWorkspace = (workspace) => (workspace.direct ? directFolders.draft() : workspace);
+	const freshWorkspace = (workspace) => (workspace.direct ? directFolders.draft() : plainWorkspace(workspace));
 
 	/** 新对话缺省的工作区：上次用的；没有记录时老用户用第一个工作区，新用户直接对话。@returns {object} 工作区 */
 	function homeWorkspace() {
@@ -2499,8 +2564,13 @@ export function launchWorkbench() {
 		return found?.workspace ?? directFolders.draft();
 	}
 
-	/** 某个位置是不是已经给了别的直接对话，对方可能还没写过文件。@param {string} root 位置 @returns {boolean} 是否 */
-	const directTaken = (root) => folderHolders({ direct: true, root }).length > 0;
+	/** 某个位置是不是已经给了别的直接对话，对方可能还没写过文件，也可能已经移到工作区。@param {string} root 位置 @returns {boolean} 是否 */
+	const directTaken = (root) =>
+		folderHolders({ direct: true, root }).length > 0 ||
+		workbench.sessions.some(({ workspace: { from } }) => from && samePath(from.root, root));
+
+	/** 对话自己的文件夹：直接对话的，或移到工作区之前的那个。@param {object} owner 会话 @returns {object | undefined} 工作区，没有时为空 */
+	const ownPlace = ({ workspace }) => (workspace.direct ? workspace : workspace.from);
 
 	/**
 	 * 给一条新的直接对话定下文件夹，不建立。换到备用位置时告诉用户文件实际在哪里，同一个原因每次运行只说一次。
@@ -2565,8 +2635,8 @@ export function launchWorkbench() {
 	 * @param {object} owner 会话 @returns {Promise<string | undefined>} 文件夹，不能时为空
 	 */
 	async function recyclableFolder(owner) {
-		const { workspace } = owner;
-		if (!workspace.direct || workspace.dev === undefined) return undefined;
+		const workspace = ownPlace(owner);
+		if (workspace?.dev === undefined) return undefined;
 		const info = await checkRoot(workspace)
 			.then((root) => stat(root))
 			.catch(() => undefined);
@@ -2574,7 +2644,12 @@ export function launchWorkbench() {
 		const others = [
 			...workbench.workspaces.filter((item) => !item.workspace.direct),
 			...[...drafts.values(), ...workbench.sessions, ...workbench.groups].filter((item) => item !== owner),
-		].flatMap((item) => [item.workspace, ...(item.folders ?? [])]);
+		].flatMap((item) => [
+			item.workspace,
+			...(item.workspace.from ? [item.workspace.from] : []),
+			...ownFolders(item.workspace),
+			...(item.folders ?? []),
+		]);
 		const overlaps = ({ root }) =>
 			samePath(root, workspace.root) || isWorkspacePath({ root }, workspace.root) || isWorkspacePath(workspace, root);
 		return others.some(overlaps) ? undefined : workspace.root;
@@ -2608,13 +2683,31 @@ export function launchWorkbench() {
 	 */
 	function readSelectedPath(id, path, read) {
 		return readSelectedWorkspace(id, async (workspace, signal) => {
-			const { root, path: inner } = splitWorkspacePath(workspace, path);
+			const { root, path: inner } = splitWorkspacePath(workspace, await artifactPath(workspace, path));
 			if (root !== workspace)
 				await checkRoot(root).catch(() => {
 					throw new Error("找不到这个目录。");
 				});
 			return read(root, inner, signal, workspace);
 		});
+	}
+
+	/**
+	 * 分析产物现在的位置。移到工作区之前生成的留在原来的文件夹；它的文件夹名全局唯一，工作区里没有就到那里找，不会认错。
+	 * @param {object} workspace 带 folders 的会话工作区 @param {string} path 工作区路径 @returns {Promise<string>} 工作区路径
+	 */
+	async function artifactPath(workspace, path) {
+		if (!isGeneratedOutput(path) || (await artifactHome(workspace, path)) === workspace) return path;
+		return `${earlierPrefix(workspace) ?? ""}${path}`;
+	}
+
+	/** 分析产物在哪个文件夹里，见 artifactPath。@param {object} workspace 会话工作区 @param {string} path 产物相对路径 @returns {Promise<object>} 工作区 */
+	async function artifactHome(workspace, path) {
+		if (!workspace.from) return workspace;
+		return resolveArtifact(workspace, path).then(
+			() => workspace,
+			() => workspace.from,
+		);
 	}
 
 	/**
@@ -2705,6 +2798,10 @@ export function launchWorkbench() {
 			(owner) => sameWorkspace(owner.workspace, workspace) && (sessionBusy(owner.id) || subagentsBusy(owner.id)),
 		);
 	}
+
+	/** 撤销这条对话的改动会不会碰到正在用的文件：移过来的对话，原来的文件夹里可能还有别的对话在跑。@param {object} owner 会话 @returns {boolean} 是否 */
+	const turnBusy = ({ workspace }) =>
+		workspaceBusy(workspace) || Boolean(workspace.from && workspaceBusy(workspace.from));
 
 	/** @returns {{id: string, workspace: object}[]} 群聊成员的隐藏会话及其工作区，工作区忙碌判断用 */
 	function laneEntries() {
@@ -6262,20 +6359,8 @@ export function launchWorkbench() {
 		const { signal } = workspaceSelection;
 		const draft = drafts.get(workbench.selected);
 		const current = draft ?? workbench.sessions.find(({ id }) => id === workbench.selected) ?? workbench.sessions[0];
-		let defaultPath = current?.workspace.direct ? undefined : current?.workspace.root;
-		if (options?.wsl !== undefined) {
-			// 只接受本机现有的发行版名称，不把任意文字交给 wsl.exe。
-			if (typeof options.wsl !== "string" || !(await wslDistros()).includes(options.wsl))
-				throw new Error("找不到这个 WSL 发行版，请确认它已安装。");
-			defaultPath = await wslHome(options.wsl);
-		}
-		const selection = await dialog.showOpenDialog(window, {
-			title: "选择工作区",
-			defaultPath,
-			properties: ["openDirectory"],
-		});
-		if (selection.canceled || !selection.filePaths[0]) return;
-		const workspace = await approveWorkspace(selection.filePaths[0]).catch(directoryError);
+		const workspace = await pickWorkspace(options?.wsl, current?.workspace.direct ? undefined : current?.workspace.root);
+		if (!workspace) return;
 		return serializeTaskChange(() => {
 			signal.throwIfAborted();
 			const current = drafts.get(workbench.selected);
@@ -6290,6 +6375,127 @@ export function launchWorkbench() {
 			return enterDraft(workspace, selectedWriteMode(), options?.carry === true ? current?.partner : undefined);
 		});
 	});
+
+	/**
+	 * 打开文件夹对话框选一个工作区。
+	 * @param {string} [wsl] 从这个 WSL 发行版的主目录打开 @param {string} [defaultPath] 否则从这里打开
+	 * @returns {Promise<object | undefined>} 工作区，取消时为空
+	 */
+	async function pickWorkspace(wsl, defaultPath) {
+		if (wsl !== undefined) {
+			// 只接受本机现有的发行版名称，不把任意文字交给 wsl.exe。
+			if (typeof wsl !== "string" || !(await wslDistros()).includes(wsl))
+				throw new Error("找不到这个 WSL 发行版，请确认它已安装。");
+			defaultPath = await wslHome(wsl);
+		}
+		const selection = await dialog.showOpenDialog(window, {
+			title: "选择工作区",
+			defaultPath,
+			properties: ["openDirectory"],
+		});
+		if (selection.canceled || !selection.filePaths[0]) return undefined;
+		return approveWorkspace(selection.filePaths[0]).catch(directoryError);
+	}
+
+	/**
+	 * 移动对话之前要先停下的事：移动会换掉它干活的目录，正在跑的任务与命令还在原来的目录里。
+	 * @param {object} owner 会话 @returns {string | undefined} 说明，可以移动时为空
+	 */
+	function moveBlocker(owner) {
+		const threads = (owner.delegates ?? []).map(({ session }) => session);
+		if (sessionBusy(owner.id) || storedQueue(owner).length || owner.goal?.status === "active")
+			return "请先等这条对话正在运行或排队的任务结束，再移动。";
+		if (subagentsBusy(owner.id)) return "请先停止或等待此会话的子代理结束。";
+		if (workbench.sideChats.some(({ id, parent }) => parent === owner.id && sessionBusy(id)))
+			return "请先等侧边追问回答完，再移动。";
+		if (threads.some((id) => sessionBusy(id) || subagentsBusy(id))) return "请先等伙伴处理完，再移动。";
+		if ([owner.id, ...threads].some((id) => shells.rows(id).length)) return "请先停止此会话的后台命令。";
+		return undefined;
+	}
+
+	/**
+	 * 把一条直接对话移到工作区：还是同一条对话，下一条消息起在工作区里做。
+	 * 会话记录、改动账本一个字不改，只在工作台记录里换掉工作区并记下从哪来，一次写完，不会停在移了一半的状态。
+	 * 已有的文件留在原处，作为只对这条对话有效的附加目录。
+	 * @param {string} id 会话
+	 * @param {{workspaceId: string} | {wsl?: string}} place 已登记的工作区；没给时打开文件夹对话框（可从某个 WSL 发行版开始）
+	 * @returns {Promise<string | undefined>} 工作区的名字，取消选择时为空
+	 */
+	handle("move-session", async (id, place) => {
+		requireWritableWorkbench();
+		if (findSession(id).workspace.direct !== true) throw new Error("这条对话已经在工作区里了。");
+		const picked = place?.workspaceId === undefined ? await pickWorkspace(place?.wsl) : undefined;
+		if (place?.workspaceId === undefined && !picked) return undefined;
+		return serializeTaskChange(async () => {
+			requireWritableWorkbench();
+			const owner = findSession(id);
+			const old = owner.workspace;
+			if (!old.direct) throw new Error("这条对话已经在工作区里了。");
+			const wanted = picked?.id ?? place.workspaceId;
+			const space = workbench.workspaces.find(({ workspace }) => !workspace.direct && workspace.id === wanted);
+			const target = space?.workspace ?? picked;
+			if (!target) throw new Error("工作区已移除。");
+			await checkRoot(target).catch(() => {
+				throw new Error("找不到这个工作区的文件夹，请确认它还在原来的位置。");
+			});
+			if (samePath(old.root, target.root) || isWorkspacePath(old, target.root))
+				throw new Error("这是某条对话自己的文件夹，请选别的位置。");
+			const snapshot = await readJson(join(sessionsDirectory, `${id}.json`));
+			// 只聊过天的没有文件夹；命令留下的空文件夹也不用带着。以前有过、现在不见的照样记着，放回来就能接着用。
+			// 其它读不到的情况（磁盘不在、没有权限）不移：当成空的移过去，以前的文件就再也打不开了。
+			const used = await (async () => {
+				if (await unopened(old)) return old.dev === undefined ? undefined : directoryIdentity(old.root, old);
+				return (await readdir(old.root)).length ? approveWorkspace(old.root) : undefined;
+			})().catch(() => {
+				throw new Error(`现在读不到这条对话原来的文件夹，请确认能打开它以后再移：${old.root}`);
+			});
+			const { dev: _dev, ino: _ino, ...origin } = old;
+			const last = snapshot?.requests.at(-1)?.requestId;
+			const moved = {
+				...plainWorkspace(target),
+				from: {
+					...origin,
+					...(used && { dev: used.dev, ino: used.ino, folder: used }),
+					at: Date.now(),
+					...(last && { last }),
+					...(owner.folders?.length && { folders: owner.folders }),
+				},
+			};
+			// 放在各处读取之后：从这里到换掉工作区没有等待，中间不会又跑起来。
+			const blocker = moveBlocker(owner);
+			if (blocker) throw new Error(blocker);
+			// 还没发出的附件引用的是原文件夹里的相对路径，现在就换算好。
+			const drafted = earlierRefs(withFolders(moved), draftAttachments(owner));
+			const previous = structuredClone(workbench);
+			if (!space) workbench.workspaces.unshift({ workspace: target, title: target.name });
+			rebind(owner, moved);
+			delete owner.folders;
+			delete owner.file;
+			if (drafted.length) owner.attachments = drafted;
+			await persistChange(previous);
+			// 往来登记过的是原来的工作区，下次交给伙伴时按现在的重新登记。
+			for (const { session } of owner.delegates ?? []) threadFrames.delete(session);
+			if (workbench.selected === id) {
+				leaveWorkspace();
+				warmMcp(owner);
+				announce();
+			}
+			tidyDirect(old);
+			await moveSummary(id, old.id, target.id).catch((error) =>
+				log({ category: "memory-move-failed", reason: error.message }),
+			);
+			return space?.title ?? target.name;
+		});
+	});
+
+	/** 对话的记忆摘要跟着换到新工作区，别的直接对话不再搜到它。@param {string} id 会话 @param {string} from 原工作区编号 @param {string} to 新工作区编号 @returns {Promise<void>} */
+	async function moveSummary(id, from, to) {
+		const summary = await memory.summary(from, id);
+		if (!summary?.content) return;
+		const { title, content, through } = summary;
+		if (await memory.putSummary(to, id, { title, content, through }, Date.now())) await memory.deleteSummary(from, id);
+		send({ kind: "memory-changed" });
+	}
 
 	/**
 	 * 把读取所选目录时的系统错误换成说明。
@@ -6315,7 +6521,8 @@ export function launchWorkbench() {
 		if (typeof target?.workspaceId === "string")
 			base = workbench.workspaces.find((item) => item.workspace.id === target.workspaceId)?.workspace;
 		else if (typeof target?.session === "string" && target.session === workbench.selected)
-			base = selectedOwner(target.session).workspace;
+			// 加到工作区上，全部对话共用；这条对话自己带着的目录不算在内。
+			base = plainWorkspace(selectedOwner(target.session).workspace);
 		// 「对话」一组不是文件夹：附加目录加在某条对话上。
 		if (!base || (base.direct && target.workspaceId !== undefined)) throw new Error("请选择已授权的工作区。");
 		const home = app.getPath("home");
@@ -6353,12 +6560,40 @@ export function launchWorkbench() {
 			let base = workbench.workspaces.find((item) => item.workspace.id === workspaceId)?.workspace;
 			if (base?.direct) base = session === workbench.selected ? selectedOwner(session).workspace : undefined;
 			const holders = base ? folderHolders(base) : [];
-			if (!holders[0]?.folders?.some((folder) => folder.id === folderId)) throw new Error("这个目录已不在工作区中。");
+			if (!holders[0]?.folders?.some((folder) => folder.id === folderId)) {
+				if (session && session === workbench.selected && (await dropOwnFolder(selectedOwner(session), folderId))) return;
+				throw new Error("这个目录已不在工作区中。");
+			}
 			if (workspaceBusy(base)) throw new Error("请等待此工作区中的任务结束。");
 			await saveFolders(structuredClone(workbench), holders, (folders) => folders.filter(({ id }) => id !== folderId));
 			fileLists.delete(folderId);
 		}),
 	);
+
+	/**
+	 * 从移过来的对话去掉它自己带着的一个目录，不动磁盘上的文件。
+	 * @param {object} owner 会话 @param {string} folderId 目录 ID @returns {Promise<boolean>} 有没有这个目录
+	 */
+	async function dropOwnFolder(owner, folderId) {
+		const { from } = owner.workspace;
+		if (!ownFolders(owner.workspace).some(({ id }) => id === folderId)) return false;
+		if (workspaceBusy(owner.workspace)) throw new Error("请等待此工作区中的任务结束。");
+		const { folder, folders = [], ...rest } = from;
+		const kept = folders.filter(({ id }) => id !== folderId);
+		const previous = structuredClone(workbench);
+		rebind(owner, {
+			...owner.workspace,
+			from: { ...rest, ...(folder && folder.id !== folderId && { folder }), ...(kept.length && { folders: kept }) },
+		});
+		await persistChange(previous);
+		return true;
+	}
+
+	/** 换掉一条对话的工作区，侧边追问跟着换。@param {object} owner 会话 @param {object} workspace 工作区 @returns {void} */
+	function rebind(owner, workspace) {
+		owner.workspace = workspace;
+		for (const side of workbench.sideChats) if (side.parent === owner.id) side.workspace = workspace;
+	}
 
 	/**
 	 * 改附加目录并保存。草稿不在工作台记录里，persistChange 还原不到，保存失败时在这里还原，免得没存下的目录照样给了 AI。
@@ -6421,7 +6656,7 @@ export function launchWorkbench() {
 	function addAcceptedSession(owner) {
 		if (!workbench.workspaces.some((item) => item.workspace.id === owner.workspace.id)) {
 			const { workspace } = owner;
-			workbench.workspaces.unshift({ workspace, title: workspace.name });
+			workbench.workspaces.unshift({ workspace: plainWorkspace(workspace), title: workspace.name });
 		}
 		owner.createdAt ??= Date.now();
 		owner.activeAt = Math.max(owner.activeAt ?? 0, owner.createdAt);
@@ -6731,7 +6966,7 @@ export function launchWorkbench() {
 				await shells.stopIn(recycled);
 				await recycleFolder(recycled);
 				await directFolders.prune({ root: recycled }, true);
-			} else if (operation === "delete") for (const entry of members) tidyDirect(entry.workspace);
+			} else if (operation === "delete") for (const entry of members) tidyDirect(ownPlace(entry));
 		}),
 	);
 
@@ -6753,10 +6988,11 @@ export function launchWorkbench() {
 	/** 删除确认框要写明的文件位置。@returns {Promise<{path: string, exists: boolean, recyclable: boolean} | undefined>} 不是直接对话时为空 */
 	handle("direct-session-folder", async (id) => {
 		const owner = findSession(id);
-		if (!owner.workspace.direct) return undefined;
+		const place = ownPlace(owner);
+		if (!place) return undefined;
 		return {
-			path: owner.workspace.root,
-			exists: !(await unopened(owner.workspace).catch(() => true)),
+			path: place.root,
+			exists: !(await unopened(place).catch(() => true)),
 			recyclable: Boolean(await recyclableFolder(owner)),
 		};
 	});
@@ -8156,9 +8392,27 @@ export function launchWorkbench() {
 		Menu.buildFromTemplate(replyMenuItems((choice) => send({ kind: "reply-menu", choice }), extras)).popup({ window });
 	});
 	handle("resolve-reply-paths", (id, paths) =>
-		readSelectedWorkspace(id, (workspace, signal) =>
-			resolveMentionedPaths(workspace, paths, signal, () => trackedFiles(workspace, signal)),
-		),
+		readSelectedWorkspace(id, async (workspace, signal) => {
+			const find = (root, list) => resolveMentionedPaths(root, list, signal, () => trackedFiles(root, signal));
+			// 移到工作区之前的回复，界面给出的路径带着原文件夹的前缀，到那个目录里核对。
+			const own = (path) => typeof path === "string" && path.startsWith(":");
+			if (!Array.isArray(paths) || !paths.some(own)) return find(workspace, paths);
+			const results = await find(
+				workspace,
+				paths.map((path) => (own(path) ? "" : path)),
+			);
+			for (const [index, path] of paths.entries()) {
+				if (!own(path)) continue;
+				const { root, path: inner } = splitWorkspacePath(workspace, path);
+				const [found] = await find(root, [inner]).catch(() => [{}]);
+				const back = (item) => joinWorkspacePath(workspace, root, item);
+				results[index] = {
+					...(found.path && { path: back(found.path) }),
+					...(found.candidates && { candidates: found.candidates.map(back) }),
+				};
+			}
+			return results;
+		}),
 	);
 	// @ 补全逐字查询，同一工作区的文件清单缓存 30 秒，避免每次按键都遍历或调用 Git。
 	const fileLists = new Map();
@@ -8555,9 +8809,11 @@ export function launchWorkbench() {
 				({ ref, record } = historyReference(snapshot, requestId, key));
 			}
 			if (!ref) throw new Error("没有找到这个附件。");
-			// 工作区文件引用可能位于附加目录（「:<目录 ID>/…」）。
+			// 工作区文件引用可能位于附加目录（「:<目录 ID>/…」）；移到工作区之前那几轮的在原来的文件夹里。
+			const earlier = record && snapshot.requests.indexOf(record) < earlierCount(snapshot.requests, workspace.from);
 			const filePreview = () => {
-				const { root, path } = splitWorkspacePath(workspace, ref.id.slice(5));
+				const [shown] = earlier ? earlierRefs(workspace, [ref]) : [ref];
+				const { root, path } = splitWorkspacePath(workspace, shown.id.slice(5));
 				return previewWorkspaceFile(root, path, signal);
 			};
 			if (!imageOnly) {
@@ -8655,8 +8911,8 @@ export function launchWorkbench() {
 		signal.throwIfAborted();
 		if (
 			snapshot &&
-			((snapshot.workspaceId ?? snapshot.requests[0]?.workspaceId) !== owner.workspace.id ||
-				snapshot.requests.some(({ workspaceId }) => workspaceId !== owner.workspace.id))
+			((snapshot.workspaceId ?? snapshot.requests[0]?.workspaceId) !== recordId(owner.workspace) ||
+				snapshot.requests.some(({ workspaceId }) => workspaceId !== recordId(owner.workspace)))
 		)
 			throw new Error("会话与工作区归属不一致。");
 		return { owner, snapshot, signal };
@@ -8666,7 +8922,7 @@ export function launchWorkbench() {
 		if (!uid.test(requestId)) throw new Error("无效的消息。");
 		const view = await selectedSnapshot(id);
 		const record = view.snapshot?.requests.find((row) => row.requestId === requestId);
-		if (!record || record.workspaceId !== view.owner.workspace.id) throw new Error("消息不属于当前工作区。");
+		if (!record || record.workspaceId !== recordId(view.owner.workspace)) throw new Error("消息不属于当前工作区。");
 		return { ...view, record };
 	}
 
@@ -8680,7 +8936,7 @@ export function launchWorkbench() {
 			turnArtifacts(record),
 		);
 		signal.throwIfAborted();
-		return { files, canUndo: owner.writeMode !== "read" && !workspaceBusy(owner.workspace) };
+		return { files, canUndo: owner.writeMode !== "read" && !turnBusy(owner) };
 	});
 	handle("undo-turn-changes", (id, requestId, paths) =>
 		serializeTaskChange(async () => {
@@ -8692,7 +8948,7 @@ export function launchWorkbench() {
 				throw new Error("撤销文件范围无效。");
 			const { owner, record, signal } = await ownedTurn(id, requestId);
 			if (owner.writeMode === "read") throw new Error("只读会话不能撤销工作区文件。");
-			if (workspaceBusy(owner.workspace)) throw new Error("请等待此工作区中的任务结束。");
+			if (turnBusy(owner)) throw new Error("请等待此工作区中的任务结束。");
 			const artifacts = turnArtifacts(record);
 			const files = await listTurnChanges(sessionsDirectory, withFolders(owner.workspace), id, requestId, artifacts);
 			// 卡片上逐个撤销时只处理所选文件。
@@ -8757,7 +9013,7 @@ export function launchWorkbench() {
 			canUndo:
 				mode === "rewind" &&
 				owner.writeMode !== "read" &&
-				!workspaceBusy(owner.workspace) &&
+				!turnBusy(owner) &&
 				files.some(({ status }) => status === "ready"),
 		};
 	});
@@ -8774,7 +9030,7 @@ export function launchWorkbench() {
 				undoPaths.some((path) => typeof path !== "string" || path.length > 1024)
 			)
 				throw new Error("撤销文件范围无效，请重新预览。");
-			if (undoPaths.length && (mode !== "rewind" || owner.writeMode === "read" || workspaceBusy(owner.workspace)))
+			if (undoPaths.length && (mode !== "rewind" || owner.writeMode === "read" || turnBusy(owner)))
 				throw new Error("当前权限或工作区状态不允许撤销文件。");
 			const nextId = randomUUID();
 			const [recordPath, assetsPath] = revisionPaths(sessionsDirectory, nextId);
@@ -8795,6 +9051,8 @@ export function launchWorkbench() {
 			try {
 				if (scratch) await saveFirstIntent(sessionsDirectory, scratch);
 				copies = await copySessionPrefix(sessionsDirectory, id, nextId, snapshot, plan, mode);
+				if (plan.count < earlierCount(snapshot.requests, owner.workspace.from))
+					copies.attachments = earlierRefs(withFolders(owner.workspace), copies.attachments);
 				if (mode === "edit") requireImageSupport(copies.attachments, owner.id);
 				signal.throwIfAborted();
 				if (scratch) {
@@ -8903,7 +9161,18 @@ export function launchWorkbench() {
 			const plan = original?.plan === true;
 			const approve = original?.approve;
 			const agent = original?.agent?.name;
-			const refs = record.attachments ?? (typeof original?.file === "string" ? [fileReference(original.file)] : []);
+			const sent = record.attachments ?? (typeof original?.file === "string" ? [fileReference(original.file)] : []);
+			// 移到工作区之前的一轮，附件与改过的文件都在原来的文件夹里。
+			const earlier = snapshot.requests.indexOf(record) < earlierCount(snapshot.requests, owner.workspace.from);
+			const refs = earlier ? earlierRefs(withFolders(owner.workspace), sent) : sent;
+			// 附件已经不在了的，在移除旧回答之前就报错。
+			for (const ref of refs) {
+				if (!ref.id.startsWith("file:")) continue;
+				const { root, path } = splitWorkspacePath(withFolders(owner.workspace), ref.id.slice(5));
+				await workspaceFilePath(root, path).catch(() => {
+					throw new Error(`读不到附件「${ref.name}」，请确认它还在原来的位置，再重新回答。`);
+				});
+			}
 			if (skill) {
 				try {
 					await skills.resolve(owner.workspace, skill, signal, undefined, partnerOf(owner)?.id, skillFolders(owner.id));
@@ -8925,7 +9194,7 @@ export function launchWorkbench() {
 				const reason =
 					owner.writeMode === "read"
 						? "只读会话不能撤销工作区文件，只能保留改动重新回答。"
-						: workspaceBusy(owner.workspace)
+						: turnBusy(owner)
 							? "此工作区中有任务在运行，暂不能撤销，只能保留改动重新回答。"
 							: "";
 				const kept = files.filter(({ status }) => !["ready", "undone", "missing"].includes(status)).length;
@@ -8936,7 +9205,7 @@ export function launchWorkbench() {
 					cancelId: 0,
 					message: "这一轮回答改动过工作区文件，重新回答前如何处理？",
 					detail: [
-						`工作区：${owner.workspace.root}`,
+						earlier ? `这条对话原来的文件夹：${owner.workspace.from.root}` : `工作区：${owner.workspace.root}`,
 						`${ready.slice(0, 10).join("\n")}${ready.length > 10 ? `\n另有 ${ready.length - 10} 个文件` : ""}`,
 						...(kept ? [`另有 ${kept} 个文件之后被修改或无法撤销，将保留。`] : []),
 						reason ||
@@ -9150,7 +9419,8 @@ export function launchWorkbench() {
 			throw new Error("只能重试或编辑未完成的请求。");
 		// 早期记录只有单个工作区文件字段，按同样的引用格式恢复。
 		const refs = record.attachments?.length ? record.attachments : record.file ? [fileReference(record.file)] : [];
-		return { runtime, record, refs };
+		const usable = record.earlier ? earlierRefs(withFolders(findSession(id).workspace), refs) : refs;
+		return { runtime, record, refs: usable };
 	}
 
 	/** 以当前模型设置打开标题请求：关闭推理并限定输出，不占用会话运行。@param {object} context 模型上下文 @param {AbortSignal} signal 超时信号 @returns {AsyncIterable<object>} 模型事件 */
@@ -9615,12 +9885,14 @@ export function launchWorkbench() {
 	const artifactInfos = new Map();
 	handle("artifact-info", (id, path) =>
 		readSelectedWorkspace(id, async (workspace, signal) => {
-			const file = await resolveArtifact(workspace, path);
+			// 只认固定格式的产物路径；移到工作区之前生成的在原来的文件夹里。
+			const home = await artifactHome(workspace, path);
+			const file = await resolveArtifact(home, path);
 			const info = await stat(file);
-			const key = JSON.stringify([workspace.id, path]);
+			const key = JSON.stringify([workspaceKey(home), path]);
 			const cached = artifactInfos.get(key);
 			if (cached?.mtimeMs === info.mtimeMs && cached.size === info.size) return cached.summary;
-			const summary = await artifactSummary(workspace, path, signal);
+			const summary = await artifactSummary(home, path, signal);
 			artifactInfos.set(key, { mtimeMs: info.mtimeMs, size: info.size, summary });
 			return summary;
 		}),
@@ -9630,7 +9902,8 @@ export function launchWorkbench() {
 		const history = await runtime.call("history", { session: id });
 		if (!history.find((entry) => entry.requestId === requestId)?.artifacts.includes(path))
 			throw new Error("产物不属于当前会话");
-		const file = await resolveArtifact(findSession(id).workspace, path);
+		const { workspace } = findSession(id);
+		const file = await resolveArtifact(await artifactHome(workspace, path), path);
 		const error = await shell.openPath(file);
 		if (error) throw new Error(`系统无法打开 ${basename(file)}`);
 	});

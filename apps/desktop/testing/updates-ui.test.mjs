@@ -33,7 +33,7 @@ function page({ view, answers = [], stored = {} } = {}) {
 	};
 	prototype.checkVisibility = () => true;
 	window.flowerManagement = { show() {} };
-	const scope = { window, document, Intl, Event: window.Event, queueMicrotask, ResizeObserver: undefined };
+	const scope = { window, document, Intl, Event: window.Event, queueMicrotask, setTimeout, ResizeObserver: undefined };
 	for (const path of ["ui/kernel/brand.js", "ui/foundation.js", "ui/updates.js"]) runInNewContext(read(path), scope);
 	const calls = [];
 	const asked = [];
@@ -111,7 +111,7 @@ test("更新状态的说明：切回稳定版后写明不退回；测试版还�
 	const { by, sync } = page({ view: { history: [] } });
 	const text = () => by("desktop-update-feedback").textContent;
 	sync({ ...base, phase: "current", currentVersion: "0.1.33", track: "stable", ahead: "0.1.32" });
-	assert.equal(text(), "当前版本比稳定版的 0.1.32 新。不会退回旧版本，等稳定版超过它后再更新。");
+	assert.equal(text(), "这一版比稳定版的 0.1.32 新，先继续用；稳定版出了更高的版本会自动换过去。");
 	sync({ ...base, phase: "current", currentVersion: "0.1.33", track: "beta" });
 	assert.equal(text(), "当前已是最新的测试版。");
 	sync({ ...base, phase: "unpublished", currentVersion: "0.1.33", track: "beta" });
@@ -124,6 +124,48 @@ test("更新状态的说明：切回稳定版后写明不退回；测试版还�
 	assert.equal(text(), "新版本由管理员发布，这里不检查更新。");
 	await settled();
 	assert.equal(by("desktop-update-history").hidden, true, "没有日志时不留空的更新记录");
+});
+
+test("重新检查时版面不动：说明与上次检查原样留着，按钮写「正在检查…」；换了渠道就不沿用旧说明", async (t) => {
+	t.mock.timers.enable({ apis: ["setTimeout"] });
+	const { by, sync, calls, window } = page({
+		view: () => changelogView({ entries, current: "0.1.33", track: "stable" }),
+	});
+	const now = { ...base, currentVersion: "0.1.33", track: "stable", ahead: "0.1.32", checkedAt: Date.now() };
+	const look = () => ["feedback", "checked", "check"].map((id) => by(`desktop-update-${id}`).textContent);
+	sync({ ...now, phase: "current" });
+	const [said, checked] = look();
+	assert.deepEqual(look(), [said, checked, "检查更新"]);
+	by("desktop-update-check").dispatchEvent(new window.Event("click"));
+	sync({ ...now, phase: "checking" });
+	assert.deepEqual(look(), [said, checked, "正在检查…"]);
+	// 查完得很快时按钮也要停一会儿，看得出查过了。
+	sync({ ...now, phase: "current" });
+	await settled();
+	assert.deepEqual(look(), [said, checked, "正在检查…"]);
+	assert.equal(by("desktop-update-check").disabled, true);
+	t.mock.timers.tick(600);
+	await settled();
+	await settled();
+	assert.deepEqual(look(), [said, checked, "检查更新"]);
+	assert.equal(by("desktop-update-check").disabled, false);
+	assert.equal(calls.filter(([name]) => name === "check").length, 1);
+	const [row] = by("desktop-update-history-list").children;
+	assert(row);
+	sync({ ...now, phase: "current", log: 2 });
+	await settled();
+	assert.equal(by("desktop-update-history-list").children[0], row, "日志重取后内容没变就不重画");
+
+	sync({ ...now, phase: "checking", track: "beta", ahead: undefined, checkedAt: undefined });
+	assert.deepEqual(look(), ["正在检查更新…", "", "正在检查…"]);
+	assert.equal(by("desktop-update").hasAttribute("data-checking"), true, "占住「上次检查」那一行");
+	sync({ ...now, phase: "error", error: "连不上", track: "beta" });
+	sync({ ...now, phase: "checking", track: "beta" });
+	assert.equal(look()[0], "正在检查更新…", "出错后重试时不留着旧的错误");
+	// Mac 原生更新的状态没有渠道，首次检查与失败重试也照常画出来。
+	for (const phase of ["idle", "checking", "error", "checking"])
+		sync({ ...now, tracks: undefined, track: undefined, ahead: undefined, phase, error: undefined });
+	assert.equal(look()[0], "正在检查更新…");
 });
 
 test("日志弹窗的「立即重启」只在看可更新的新版本且已就绪时出现，关掉提醒卡也一样", async () => {
@@ -185,7 +227,7 @@ test("切换渠道：换到测试版先说明，取消时选项退回；换回�
 		await settled();
 	};
 	await pick(beta);
-	assert.match(asked[0].join(), /换到测试版？.*不会退回旧版本/);
+	assert.match(asked[0].join(), /换到测试版？.*先继续用手上这一版/);
 	assert.deepEqual([stable.checked, beta.checked], [true, false]);
 	const tracks = () => calls.filter(([name]) => name === "track");
 	assert.deepEqual(tracks(), []);

@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { migrateWriteMode, permissionModes } from "./permissions.mjs";
 import { placeholderTitle } from "./session-title.mjs";
 import { readJson, writeJson } from "./storage.mjs";
+import { recordId } from "./workspace.mjs";
 
 const idPattern = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/;
 const writeModes = new Set(permissionModes);
@@ -56,8 +57,8 @@ export async function acceptedFirst(directory, { id, workspace }) {
 	const first = snapshot?.requests?.[0];
 	if (
 		snapshot?.version !== 1 ||
-		snapshot.workspaceId !== workspace.id ||
-		first?.workspaceId !== workspace.id ||
+		snapshot.workspaceId !== recordId(workspace) ||
+		first?.workspaceId !== recordId(workspace) ||
 		!idPattern.test(first.requestId) ||
 		typeof first.input !== "string"
 	) {

@@ -80,6 +80,7 @@ contextBridge.exposeInMainWorld("flower", {
 	removeWorkspaceFolder: (workspaceId, folderId, session) =>
 		invoke("remove-workspace-folder", workspaceId, folderId, session),
 	directSessionFolder: (id) => invoke("direct-session-folder", id),
+	moveSession: (id, place) => invoke("move-session", id, place),
 	openDirectSessionFolder: (id) => invoke("open-direct-session-folder", id),
 	directFolder: () => invoke("direct-folder"),
 	chooseDirectFolder: () => invoke("choose-direct-folder"),

@@ -43,9 +43,11 @@ import {
 } from "./turn-changes.mjs";
 import { createWebReader } from "./web-read.mjs";
 import {
+	earlierCount,
 	folderTarget,
 	previewWorkspaceFile,
 	readAttachmentEvidence,
+	recordId,
 	splitWorkspacePath,
 	workspaceEntryPath,
 	workspaceKey,
@@ -368,8 +370,14 @@ function folderNotes(workspace, readOnly) {
 			]
 		: [];
 	if (!folders.length) return direct;
+	const former = workspace.from?.folder && folders.some(({ id }) => id === workspace.from.folder.id);
 	return [
 		...direct,
+		...(former
+			? [
+					`这条对话原来没有选工作区，在 ${workspace.from.root} 里做事，后来才移到现在的工作区。移过来之前的消息里，相对路径都指那个文件夹里的文件，要用它们时写绝对路径；从现在起，相对路径与命令都以现在的工作区为准。`,
+				]
+			: []),
 		"附加目录：以下目录与工作区同等对待（权限相同），其中的文件用绝对路径访问。命令的工作目录仍是工作区根。",
 		...folders.map((folder) => {
 			const command = readOnly ? folder.root : commandPath(workspace.root, folder.root);
@@ -1398,7 +1406,7 @@ function init(frame) {
 					if (!roles.some(({ name }) => name === scope.parent.role)) return undefined;
 				}
 				return {
-					workspaceId: workspace.id,
+					workspaceId: recordId(workspace),
 					createExecution() {
 						throw new Error("请先配置模型。");
 					},
@@ -1498,7 +1506,7 @@ function init(frame) {
 				return { ...source, label: ref.name };
 			};
 			return {
-				workspaceId: workspace.id,
+				workspaceId: recordId(workspace),
 				model: choice?.model ?? model,
 				async streamFn(current, context, options) {
 					const projected = await withSelectedSkill(scope.sessionId, workspace, context, options);
@@ -1796,16 +1804,18 @@ async function approvalTarget(session, target) {
  * 把会话或子会话快照映射为界面历史行。
  * @param {string} session 快照所属的会话 ID
  * @param {object} snapshot 运行时快照
+ * @param {string} [owner] 登记着工作区的会话（子会话用主会话的），据此标出移到工作区之前的轮次
  * @returns {Promise<object[]>} 历史行
  */
-async function historyRows(session, snapshot) {
+async function historyRows(session, snapshot, owner = session) {
 	const mark = compactionMark(snapshot);
 	const plansOf = planStates(planTurns(session, snapshot));
 	const changed = await recordedTurnChangeIds(sessionsDirectory, session);
 	const children = new Set((snapshot.subagents ?? []).map(({ link }) => link.childId));
 	const thoughtsOf = requestThoughts(snapshot);
 	const usageOf = requestUsage(snapshot);
-	return snapshot.requests.map((record) => {
+	const earlier = earlierCount(snapshot.requests, sessions.get(owner)?.from);
+	return snapshot.requests.map((record, position) => {
 		const thoughts = thoughtsOf(record);
 		const archivedUsage = usageOf(record);
 		const artifacts = turnArtifacts(record);
@@ -1848,6 +1858,7 @@ async function historyRows(session, snapshot) {
 			failure: record.failure?.message,
 			...(record.failure?.message === CONTEXT_FULL_MESSAGE && { contextFull: true }),
 			artifacts,
+			...(position < earlier && { earlier: true }),
 			hasTurnChanges: changed.has(requestId),
 			steps: (record.steps ?? []).map((step) => stepWithNote(step, record.toolResults ?? [])),
 			steers: (record.steers ?? []).map(({ steerId, input, attachments, textOffset }) => ({
@@ -1991,7 +2002,8 @@ port.on("message", async ({ data: frame }) => {
 				throw new Error("无效会话");
 			switch (frame.type) {
 				case "register":
-					if (sessions.has(frame.session) && sessionWorkspaceId(frame.session) !== frame.workspace?.id)
+					// 直接对话移到工作区后记录里的归属不变，只有工作的目录换了。
+					if (sessions.has(frame.session) && recordId(sessions.get(frame.session)) !== recordId(frame.workspace))
 						throw new Error("会话工作区已绑定");
 					sessions.set(frame.session, frame.workspace);
 					if (frame.readOnly === true) readOnlySessions.add(frame.session);
@@ -2012,7 +2024,7 @@ port.on("message", async ({ data: frame }) => {
 				case "subagent-history":
 					if (typeof frame.child !== "string" || !/^[a-f\d-]{36}$/.test(frame.child))
 						throw new RuntimeError("invalid-input", "无效的子代理。");
-					value = await historyRows(frame.child, await runtime.getSubagent(frame.session, frame.child));
+					value = await historyRows(frame.child, await runtime.getSubagent(frame.session, frame.child), frame.session);
 					break;
 				case "subagent-control":
 					value = (await runtime.controlSubagent(frame.session, subagentControl(frame.control))).map((record) =>
@@ -2178,7 +2190,3 @@ port.on("message", async ({ data: frame }) => {
 		send({ kind: "response", id: frame.id, error: message });
 	}
 });
-
-function sessionWorkspaceId(id) {
-	return sessions.get(id)?.id;
-}

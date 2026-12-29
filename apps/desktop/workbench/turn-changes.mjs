@@ -74,6 +74,13 @@ async function ledgerEntries(path) {
 	}
 }
 
+/**
+ * 记录是不是这条对话写的：写入时的工作区就是现在的，或者是它移过来之前的那个文件夹。
+ * @param {{workspaceId: string}} record 账本记录 @param {object} workspace 会话的工作区 @returns {boolean} 是否
+ */
+const recordedIn = (record, workspace) =>
+	record.workspaceId === workspace.id || (workspace.from !== undefined && record.workspaceId === workspace.from.id);
+
 async function recordedGroups(directory, workspace, session, requestId) {
 	const folder = requestLedger(directory, session, requestId);
 	const entries = await ledgerEntries(folder);
@@ -84,7 +91,7 @@ async function recordedGroups(directory, workspace, session, requestId) {
 		const record = await readJson(path);
 		if (!record) continue;
 		if (
-			record.workspaceId !== workspace.id ||
+			!recordedIn(record, workspace) ||
 			!validOutputReceipt(record.receipt) ||
 			entry.name !== `${record.receipt.directory.slice("Flower-分析-".length)}.json`
 		) {
@@ -204,7 +211,7 @@ async function fileRecords(folder, workspace) {
 		const record = await readJson(path);
 		if (!record) continue;
 		if (
-			record.workspaceId !== workspace.id ||
+			!recordedIn(record, workspace) ||
 			!["edit", "create"].includes(record.kind) ||
 			typeof record.path !== "string" ||
 			!isAbsolute(record.path) ||
@@ -292,27 +299,29 @@ async function changeFiles(directory, workspace, session, requestId, artifacts, 
 	const root = await checkRoot(workspace);
 	const recoveries = recoveryRoot(directory);
 	// 旧记录的恢复位置是工作区相对路径，分析产物组至今仍在工作区内，显示时都换成绝对路径。
-	const located = (path) => path && (isAbsolute(path) ? path : join(root, ...path.split("/")));
+	const located = (path, base = root) => path && (isAbsolute(path) ? path : join(base, ...path.split("/")));
 	const groups = await recordedGroups(directory, workspace, session, requestId);
 	const files = new Map();
 	let undone = 0;
 	for (const path of artifacts) if (isGeneratedOutput(path)) files.set(path, { path, status: "legacy" });
 	for (const { path: ledgerPath, record } of groups) {
 		const { receipt } = record;
+		// 移到工作区之前生成的产物留在原来的文件夹，核对与撤销都在那里做。
+		const home = record.workspaceId === workspace.id ? workspace : workspace.from;
 		const confirmed = allowed === true || (allowed && receipt.files.every(({ path }) => allowed.has(path)));
-		let result = await inspectGeneratedOutputs(workspace, receipt, record.recovery);
+		let result = await inspectGeneratedOutputs(home, receipt, record.recovery);
 		if (confirmed && !record.undoneAt && result.status === "ready") {
 			const recovery = `.flower-撤销-${randomUUID()}`;
 			// 在移动前保存恢复位置，崩溃重启能区分已经移动和仍可重试的产物组。
 			await writeJson(ledgerPath, { ...record, recovery });
-			result = await undoGeneratedOutputs(workspace, receipt, recovery);
+			result = await undoGeneratedOutputs(home, receipt, recovery);
 			if (result.moved) {
 				undone += receipt.files.length;
 				await writeJson(ledgerPath, { ...record, recovery, undoneAt: Date.now() });
 			}
 		}
 		for (const { path } of receipt.files) {
-			const recoveryPath = located(result.recoveryPath);
+			const recoveryPath = located(result.recoveryPath, home.root);
 			const status = record.undoneAt ? "undone" : result.status;
 			files.set(path, recoveryPath ? { path, status, recoveryPath } : { path, status });
 		}
@@ -324,14 +333,19 @@ async function changeFiles(directory, workspace, session, requestId, artifacts, 
 	for (const { path: ledgerPath, record } of await fileRecords(folder, workspace)) {
 		let result = await inspectFileChange(record);
 		// 附加目录里的改动：账本记的是绝对路径，列表另给「目录名/相对路径」与右栏可打开的工作区路径。
-		const extra = folderTarget(workspace, record.path);
+		// 移到工作区之前的改动记的是原文件夹里的相对路径，同样按绝对路径重算，否则会打开工作区里的同名文件。
+		const extra =
+			folderTarget(workspace, record.path) ??
+			(record.workspaceId !== workspace.id && isWorkspacePath(workspace, record.path)
+				? { root: workspace, path: workspaceLabel(workspace, record.path) }
+				: undefined);
 		if (result.status === "ready" && (allowed === true || allowed?.has(record.file))) {
 			if (!recovery) {
 				recovery = join(recoveries, recoveryName());
 				await mkdir(recovery, { recursive: true, mode: 0o700 });
 			}
 			let name = isWorkspacePath(workspace, record.path)
-				? record.file
+				? (extra?.path ?? record.file)
 				: extra
 					? `附加目录/${extra.root.label ?? extra.root.name}/${extra.path}`
 					: `工作区外/${basename(record.path)}`;
@@ -359,7 +373,9 @@ async function changeFiles(directory, workspace, session, requestId, artifacts, 
 			...(recoveryPath && { recoveryPath }),
 			// 本次撤销的恢复目录：界面据此提供「打开恢复位置」「复制路径」，Main 只认这里列出的目录。
 			...(operation && { recovery: operation }),
-			...(!isWorkspacePath(workspace, record.path) && !extra && { outside: true }),
+			// 账本里是相对路径的，原来在已经去掉的文件夹里：写出完整位置，免得看成工作区里的同名文件。
+			...(!isWorkspacePath(workspace, record.path) &&
+				!extra && { outside: true, ...(!isAbsolute(record.file) && { label: record.path }) }),
 		});
 	}
 	// 一个文件也没撤销时不留下空的恢复目录。

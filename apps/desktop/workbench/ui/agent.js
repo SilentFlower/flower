@@ -2018,12 +2018,17 @@ window.agentUI = (() => {
 		const live = liveLine();
 		const text = element("div", "message-text markdown-reply");
 		text.dataset.part = "message-body";
+		// 移到工作区之前的回复，里面的路径要按原来的文件夹认。
+		const paths = actions.paths && {
+			...actions.paths,
+			resolve: (value) => actions.paths.resolve(value, record?.earlier),
+		};
 		/**
 		 * 一段回复正文的视图：开启扩展时可由插件替换（ctx.messages.replace），接口与 Markdown 视图相同。
 		 * @param {HTMLElement} root 正文元素 @param {number} segment 第几段（0 为首段） @returns {object} 视图
 		 */
 		const bodyView = (root, segment) => {
-			const view = window.flowerMarkdown.view(root, actions.openLink, actions.paths, extensions?.blocks);
+			const view = window.flowerMarkdown.view(root, actions.openLink, paths, extensions?.blocks);
 			return extensions ? extensions.body(root, view, { reply: replyInfo, segment, openLink: actions.openLink }) : view;
 		};
 		const markdown = bodyView(text, 0);
@@ -2120,7 +2125,7 @@ window.agentUI = (() => {
 			actions.plans &&
 			window.flowerPlans.card({
 				...actions.plans,
-				markdown: (target) => window.flowerMarkdown.view(target, actions.openLink, actions.paths),
+				markdown: (target) => window.flowerMarkdown.view(target, actions.openLink, paths),
 			});
 		// 服务商自带的联网搜索不经工具步骤，在正文下方显示次数，展开看搜索词与来源。
 		const searchRow = element("details", "turn-search");

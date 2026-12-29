@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { access, mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readdir, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import test from "node:test";
@@ -496,4 +496,239 @@ test("删群聊、移除群所在的工作区时，停下成员留在后台的�
 	const own = await serve(workspaceId, "项目群");
 	await api.manageSidebar("workspace", workspaceId, "delete", 0);
 	await until(() => !alive(own.pid), "移除工作区后命令停下");
+});
+
+test("移到工作区：同一条对话接着在工作区里做；原来的文件只归它用，历史、附件与撤销都不会碰到工作区里的同名文件；重启、分叉照常", {
+	timeout: 120_000,
+}, async (t) => {
+	const { root, desktop, api, ask, session, systems, profile } = await setup(t);
+	const project = join(root, "项目");
+	const data = join(root, "数据");
+	for (const path of [project, data]) await mkdir(path);
+	for (const name of ["报告.txt", "附件.txt"]) await writeFile(join(project, name), `工作区的${name}`);
+	await writeFile(join(data, "表.txt"), "数据-哨兵");
+
+	const first = (await api.state()).selected;
+	// 文件夹按第一句话命名，不能含「写：」，否则模拟模型会把附件说明里的路径当成指令。
+	await ask(first, "起草一份报告");
+	await ask(first, "写：报告.txt=原来的报告");
+	const { path } = await session(first);
+	await writeFile(join(path, "附件.txt"), "原来的附件");
+	desktop.choose(data);
+	const extra = await api.addWorkspaceFolder({ session: first });
+	await api.referenceFile(first, "附件.txt");
+	await ask(first, "看看附件");
+
+	// 选文件夹时取消，什么都不变。
+	desktop.choose(undefined);
+	assert.equal(await api.moveSession(first, {}), undefined);
+	assert.equal((await session(first)).direct, true);
+	desktop.choose(project);
+	assert.equal(await api.moveSession(first, {}), "项目");
+	const moved = await session(first);
+	assert.equal(moved.path, project);
+	assert.equal(moved.direct, undefined);
+	const [own, added] = moved.folders;
+	assert.deepEqual([own.path, added.path, added.id], [path, data, extra.id]);
+	assert.deepEqual(moved.moved, { path, prefix: `:${own.id}/` });
+	const space = (await api.state()).workspaces.find(({ workspaceId }) => workspaceId === moved.workspaceId);
+	assert.deepEqual([space.workspace, space.folders], ["项目", []], "工作区上没有多出这条对话的文件夹");
+	await assert.rejects(api.moveSession(first, { workspaceId: moved.workspaceId }), /已经在工作区里/);
+
+	// 历史分得清哪几轮在原来的文件夹。
+	const rows = await api.history(first);
+	assert.deepEqual(
+		rows.map(({ earlier }) => earlier),
+		[true, true, true],
+	);
+	const [change] = (await api.turnChanges(first, rows[1].requestId)).files;
+	assert.deepEqual([change.path, change.open, change.status], ["报告.txt", `:${own.id}/报告.txt`, "ready"]);
+	const sent = rows[2].attachments[0];
+	assert.match((await api.previewAttachment(first, rows[2].requestId, sent.id)).text, /原来的附件/);
+	assert.deepEqual(await api.resolveReplyPaths(first, [`:${own.id}/报告.txt`, "报告.txt", `:${own.id}/没有.txt`]), [
+		{ path: `:${own.id}/报告.txt` },
+		{ path: "报告.txt" },
+		{},
+	]);
+
+	// 编辑重发、重新回答移动前的那一轮：给模型的还是原来那份附件。
+	const messages = async (id) =>
+		(await readFile(join(profile, "sessions", `${id}.json`), "utf8")).split('"messages"').at(-1);
+	const edited = await forked(api, first, "edit", "换个问法");
+	await until(async () => (await api.history(edited)).at(-1)?.status === "succeeded", "编辑重发答完");
+	assert.match(await messages(edited), /原来的附件/);
+	assert.doesNotMatch(await messages(edited), /工作区的附件/);
+	await api.manageSidebar("session", edited, "delete");
+	await api.selectSession(first);
+	const again = await api.regenerateTurn(first, rows[2].requestId);
+	await desktop.event((event) => event.requestId === again.record.requestId && event.type === "terminal", 30000);
+	assert.match(await messages(first), /原来的附件/);
+	assert.doesNotMatch(await messages(first), /工作区的附件/);
+
+	// 接着聊：相对路径与命令都在工作区里，原来的文件按绝对路径直接能写，不询问。
+	assert.match(await ask(first, "读：报告.txt"), /工作区的报告/);
+	assert.match(systems.at(-1), /原来没有选工作区/);
+	assert.match(systems.at(-1), new RegExp(`附加目录[\\s\\S]*${path}[\\s\\S]*${data}`));
+	await ask(first, `写：${join(path, "补充.txt")}=补充`);
+	assert.equal(await readFile(join(path, "补充.txt"), "utf8"), "补充");
+	await ask(first, "写：新稿.txt=新稿");
+	assert.equal(await readFile(join(project, "新稿.txt"), "utf8"), "新稿");
+	assert.equal((await api.history(first)).at(-1).earlier, undefined);
+
+	// 撤销移动前写的文件，工作区里的同名文件不动。
+	await api.undoTurnChanges(first, rows[1].requestId, ["报告.txt"]);
+	await gone(join(path, "报告.txt"));
+	assert.equal(await readFile(join(project, "报告.txt"), "utf8"), "工作区的报告.txt");
+
+	// 侧边追问、分叉、重启都还能用；从它新建的对话不带原来的文件夹。
+	await api.openSideChat(first);
+	const fresh = await api.newSession(first);
+	const { draft } = await api.state();
+	assert.deepEqual([draft.path, draft.folders, draft.moved], [project, undefined, undefined]);
+	await ask(fresh, "你好");
+	assert.doesNotMatch(systems.at(-1), /附加目录/);
+	await api.selectSession(first);
+	const fork = await forked(api, first);
+	assert.deepEqual((await session(fork)).moved, moved.moved);
+	await desktop.restart();
+	await desktop.state((state) => state.ready);
+	await api.selectSession(first);
+	assert.equal((await session(first)).path, project);
+	assert.equal((await api.history(first))[0].earlier, true);
+	assert.deepEqual(await api.sideChatHistory(first), []);
+	assert.match(await ask(first, `读：${join(data, "表.txt")}`), /数据-哨兵/);
+	await api.selectSession(fork);
+	assert.match(await ask(fork, "读：报告.txt"), /工作区的报告/);
+
+	// 删除时照样说明原来的文件夹；它自己带着的目录可以单独去掉。
+	await api.manageSidebar("session", fork, "delete");
+	assert.deepEqual(await api.directSessionFolder(first), { path, exists: true, recyclable: true });
+	await api.selectSession(first);
+	await api.removeWorkspaceFolder(moved.workspaceId, own.id, first);
+	assert.deepEqual(
+		(await session(first)).folders.map(({ id }) => id),
+		[extra.id],
+	);
+	const shown = (await api.history(first))[2];
+	await assert.rejects(api.previewAttachment(first, shown.requestId, shown.attachments[0].id), /已不在工作区/);
+	const [outside] = (await api.turnChanges(first, rows[1].requestId)).files;
+	assert.equal(outside.open, undefined, "去掉以后不会改去打开工作区里的同名文件");
+	assert.deepEqual([outside.outside, outside.label], [true, join(path, "报告.txt")], "写出完整位置");
+	await api.manageSidebar("session", first, "delete", { trash: true });
+	await gone(path);
+	assert.equal(await readFile(join(project, "新稿.txt"), "utf8"), "新稿");
+});
+
+test("移到工作区：还在忙时不能移；没存下就完全保持原样；同名的新对话不会用到它原来的文件夹；只聊过天的不多出文件夹", {
+	timeout: 90_000,
+}, async (t) => {
+	const { root, desktop, api, ask, session, profile } = await setup(t);
+	const project = join(root, "项目");
+	await mkdir(project);
+	const first = (await api.state()).selected;
+	await api.setWriteMode(first, "full");
+	await ask(first, "写：稿.txt=甲");
+	const { path } = await session(first);
+	await ask(first, "后台：sleep 60");
+	desktop.choose(project);
+	await assert.rejects(api.moveSession(first, {}), /后台命令/);
+	assert.equal((await session(first)).direct, true);
+	const command = (await api.backgroundTasks()).find(({ kind }) => kind === "shell");
+	await api.stopShellJob(first, command.id);
+
+	const store = join(profile, "workbench.json");
+	const kept = await readFile(store);
+	await rm(store);
+	await mkdir(join(store, "占住"), { recursive: true });
+	desktop.choose(project);
+	await assert.rejects(api.moveSession(first, {}));
+	assert.deepEqual([(await session(first)).path, (await session(first)).direct], [path, true]);
+	assert.equal((await api.state()).workspaces.length, 1, "也不登记工作区");
+	await rm(store, { recursive: true });
+	await writeFile(store, kept);
+	assert.match(await ask(first, "读：稿.txt"), /甲/);
+
+	// 移走后把原来的文件夹删掉，说法相同的新对话也不会落到同一个位置。
+	desktop.choose(project);
+	await api.moveSession(first, {});
+	await rm(path, { recursive: true });
+	await api.selectSession(first);
+	const { workspaces } = await api.state();
+	const second = await api.manageSidebar("workspace", workspaces[0].workspaceId, "create");
+	await ask(second, "写：稿.txt=甲");
+	assert.notEqual((await session(second)).path, path);
+
+	// 原来的文件夹读不到时不移，不能当成没有文件。
+	const { path: blocked } = await session(second);
+	await rename(blocked, `${blocked}-拔掉`);
+	await symlink(project, blocked, process.platform === "win32" ? "junction" : "dir");
+	await assert.rejects(api.moveSession(second, { workspaceId: (await session(first)).workspaceId }), /读不到/);
+	assert.deepEqual([(await session(second)).path, (await session(second)).direct], [blocked, true]);
+	// 以前有过、现在不见的照样记着，放回来接着能用。
+	await rm(blocked);
+	await api.moveSession(second, { workspaceId: (await session(first)).workspaceId });
+	assert.deepEqual(
+		(await session(second)).folders.map((folder) => folder.path),
+		[blocked],
+	);
+	await rename(`${blocked}-拔掉`, blocked);
+	await api.selectSession(second);
+	const [{ requestId: wrote }] = await api.history(second);
+	const [{ open }] = (await api.turnChanges(second, wrote)).files;
+	assert.equal((await api.previewWorkspaceFile(second, open)).text, "甲");
+
+	const third = await api.manageSidebar("workspace", workspaces[0].workspaceId, "create");
+	await ask(third, "你好");
+	assert.equal(await api.moveSession(third, { workspaceId: (await session(first)).workspaceId }), "项目");
+	assert.deepEqual((await session(third)).folders, []);
+	assert.match(await ask(third, "写：你好.txt=好"), /结果/);
+	assert.equal(await readFile(join(project, "你好.txt"), "utf8"), "好");
+});
+
+test("移到它自己加过的文件夹：重新回答照样读到那份附件；附件所在的目录移除后，重新回答在动旧回答之前就报错", {
+	timeout: 60_000,
+}, async (t) => {
+	const { root, desktop, api, ask, session, profile } = await setup(t);
+	const [data, spare] = [join(root, "数据"), join(root, "备用")];
+	for (const path of [data, spare]) await mkdir(path);
+	await writeFile(join(data, "表.txt"), "数据-哨兵");
+	await writeFile(join(spare, "单.txt"), "备用-哨兵");
+	const id = (await api.state()).selected;
+	await ask(id, "你好");
+	desktop.choose(data);
+	const own = await api.addWorkspaceFolder({ session: id });
+	desktop.choose(spare);
+	const extra = await api.addWorkspaceFolder({ session: id });
+	await api.referenceFile(id, `:${own.id}/表.txt`);
+	await ask(id, "看看表");
+	await api.referenceFile(id, `:${own.id}/表.txt`);
+	desktop.choose(data);
+	assert.equal(await api.moveSession(id, {}), "数据");
+	const moved = await session(id);
+	assert.deepEqual([moved.path, moved.folders.map(({ path }) => path)], [data, [spare]]);
+	assert.deepEqual(
+		moved.attachments.map(({ id: ref }) => ref),
+		["file:表.txt"],
+		"还没发出的附件也换算好",
+	);
+	const record = join(profile, "sessions", `${id}.json`);
+	const before = (await api.history(id)).at(-1);
+	assert.match((await api.previewAttachment(id, before.requestId, before.attachments[0].id)).text, /数据-哨兵/);
+	const again = await api.regenerateTurn(id, before.requestId);
+	const done = await desktop.event(
+		(event) => event.requestId === again.record.requestId && event.type === "terminal",
+		30000,
+	);
+	assert.equal(done.status, "succeeded");
+	assert.match((await readFile(record, "utf8")).split('"messages"').at(-1), /数据-哨兵/);
+
+	await api.referenceFile(id, `:${extra.id}/单.txt`);
+	await ask(id, "看看单");
+	const last = (await api.history(id)).at(-1);
+	await rename(spare, `${spare}-拔掉`);
+	await assert.rejects(api.regenerateTurn(id, last.requestId), /读不到附件「单\.txt」/);
+	await rename(`${spare}-拔掉`, spare);
+	await api.removeWorkspaceFolder(moved.workspaceId, extra.id, id);
+	await assert.rejects(api.regenerateTurn(id, last.requestId), /已不在工作区/);
+	assert.deepEqual((await api.history(id)).at(-1), last, "旧回答还在");
 });

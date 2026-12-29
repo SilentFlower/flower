@@ -179,7 +179,12 @@ function openSidebarMenu(type, key, trigger) {
 					["ai-rename", "sparkle", "用 AI 重命名"],
 					["mute", "mute", item.muted ? "取消免打扰" : "免打扰"],
 					["archive", "archive", item.archived ? "取消归档" : "归档"],
-					...(item.direct ? [["open-folder", "folder", "打开文件夹"]] : []),
+					...(item.direct
+						? [
+								["move", "forward", "移到工作区…"],
+								["open-folder", "folder", "打开文件夹"],
+							]
+						: []),
 					...(diagnostics.available() ? [["diagnostics", "report", "导出诊断包…"]] : []),
 				]),
 		// 「对话」一组固定存在，不能移除。
@@ -208,6 +213,7 @@ function openSidebarMenu(type, key, trigger) {
 					if (operation === "ai-rename") return renameWithAI(key);
 					if (operation === "diagnostics") return diagnostics.open(key);
 					if (operation === "open-folder") return action(() => ui.openDirectSessionFolder(key))();
+					if (operation === "move") return openWorkspaceMenu(false, trigger, { id: key, asked: true });
 					sidebarEdit = { type, key, operation, members: members.length, trigger };
 					const rename = operation === "rename";
 					by("sidebar-dialog-title").textContent = rename ? `重命名${noun}` : title;
@@ -217,7 +223,7 @@ function openSidebarMenu(type, key, trigger) {
 							? `从 ${window.flowerBrand.product} 移除「${label}」及其 ${members.length} 条会话${archived ? `（含 ${archived} 条已归档）` : ""}${groupCount ? `、${groupCount} 个群聊` : ""}。磁盘上的工作区文件会保留。`
 							: `将删除「${label}」的聊天记录和附件副本，删除后无法恢复。`;
 					by("sidebar-files").hidden = true;
-					if (operation === "delete" && item.direct) void describeFiles(sidebarEdit);
+					if (operation === "delete" && (item.direct || item.moved)) void describeFiles(sidebarEdit);
 					const field = by("sidebar-name");
 					field.hidden = field.disabled = !rename;
 					field.value = label;
@@ -432,7 +438,7 @@ const workspacePanel = window.createWorkspacePanel(ui, {
 	confirm: confirmAction,
 	choose: chooseAction,
 	toast,
-	pickWorkspace: (trigger) => openWorkspaceMenu(false, trigger),
+	pickWorkspace: (trigger) => openWorkspaceMenu(false, trigger, movable()),
 });
 workbench.addEventListener("managementchange", ({ detail }) => {
 	workspacePanel.setSuspended(Boolean(detail));
@@ -705,7 +711,14 @@ const thread = agentUI.thread(
 	by("thread-scroll"),
 	{
 		paths: {
-			resolve: (text) => flowerMarkdown.workspacePath(state?.sessions.find((entry) => entry.id === session)?.path, text),
+			// 移到工作区之前的回复，路径按原来的文件夹认；那个文件夹已经不在这条对话里时不做成链接，免得打开工作区里的同名文件。
+			resolve(text, earlier) {
+				const owner = state?.sessions.find((entry) => entry.id === session);
+				if (!earlier || !owner?.moved) return flowerMarkdown.workspacePath(owner?.path, text);
+				const { path, prefix } = owner.moved;
+				const inner = prefix && flowerMarkdown.workspacePath(path, text);
+				return inner && `${prefix}${inner}`;
+			},
 			check: checkReplyPath,
 			open: (path, trigger) => workspacePanel.preview(path, trigger, checkReplyPath(path).candidates),
 			menu(path, trigger) {
@@ -1501,8 +1514,8 @@ function openFilters(open) {
  */
 function currentRoots(next = state) {
 	const owner = currentOwner(next);
-	// 直接对话的附加目录记在自己身上，不与别的对话共用。
-	if (owner?.direct) return owner.folders;
+	// 直接对话的附加目录记在自己身上，不与别的对话共用；移到工作区的另带着原来的文件夹，清单里两样都有。
+	if (owner?.folders) return owner.folders;
 	return next?.workspaces?.find(({ workspaceId }) => workspaceId === owner?.workspaceId)?.folders ?? [];
 }
 
@@ -2203,6 +2216,7 @@ function update(next) {
 	const accepted = previous?.draft?.id === session && !next.draft && next.sessions.some(({ id }) => id === session);
 	window.flowerImages.setSession(session);
 	const runtimeExited = previous && next.runtimeRevision !== previous.runtimeRevision;
+	let relocated = false;
 	if (runtimeExited) {
 		// 工作进程退出时没有终态事件。保留的会话由恢复后的持久化记录核对状态。
 		for (const timeline of timelines.values()) {
@@ -2227,6 +2241,17 @@ function update(next) {
 			if (!live.has(id)) storedDrafts.clear(draftKey(id));
 		for (const id of draftSkills.keys()) if (!live.has(id)) draftSkills.delete(id);
 		for (const id of timelines.keys()) if (!live.has(id)) timelines.delete(id);
+	}
+	// 刚移到工作区的对话：历史里的路径、图片都要按新位置重新认，已经画出来的整条重画。
+	for (const { id } of next.sessions.filter(({ moved }) => moved)) {
+		const before = previous?.sessions.find((entry) => entry.id === id);
+		if (!before || before.moved) continue;
+		timelines.delete(id);
+		for (const [key, { owner }] of replyPaths) if (owner === id) replyPaths.delete(key);
+		releaseReplyImages(id);
+		if (id !== session || old !== session) continue;
+		thread.reset(id, id);
+		relocated = true;
 	}
 	if (next.ready) rememberVisit();
 	// 首次就绪时读一次 WSL 发行版，工作区菜单第一次打开就有 WSL 项。
@@ -2336,8 +2361,11 @@ function update(next) {
 	updateQueue(next.queue);
 	jobBar.update(next.jobs ?? []);
 	sideChat.setState(next.draft ? "" : session, next.sideChats, next.runtimeRevision);
-	by("composer-workspace").querySelector("span").textContent =
-		selected && !selected.direct ? "切换工作区…" : "选择工作区…";
+	by("composer-workspace").querySelector("span").textContent = movable()
+		? "移到工作区…"
+		: selected && !selected.direct
+			? "切换工作区…"
+			: "选择工作区…";
 	by("composer-add-folder").querySelector("span").textContent = selected?.direct
 		? "添加文件夹到这条对话…"
 		: "添加目录到工作区…";
@@ -2394,7 +2422,7 @@ function update(next) {
 	}
 	// 目标自动续出的一轮由 Main 提交，界面没有原话；轮数变化时重读历史，续轮分隔随即出现。
 	const goalRound = old === session && (next.goal?.goal?.rounds ?? 0) > (previous?.goal?.goal?.rounds ?? 0);
-	if (accepted || old !== session || runtimeExited || (!wasReady && next.ready) || goalRound) {
+	if (accepted || old !== session || runtimeExited || (!wasReady && next.ready) || goalRound || relocated) {
 		pruneTimelines();
 		void reloadHistory(session);
 	}
@@ -4449,30 +4477,69 @@ function workspaceMenuItems(listed, current, pick) {
 		...wsl,
 	];
 }
+/** 当前是已经发过消息的直接对话时，在里面选工作区是把它移过去。@returns {{id: string} | undefined} 要移的对话，其它情况为空 */
+function movable() {
+	const owner = state?.draft ? undefined : state?.sessions.find(({ id }) => id === session);
+	return owner?.direct ? { id: owner.id } : undefined;
+}
 /**
- * 打开工作区菜单。选定后与首页标签相同：在该工作区新建草稿并选中。
+ * 把一条直接对话移到工作区。先说明会变什么；从对话里点「选择工作区」的人可能只是想在那里另开一条，所以给出这个选择。
+ * @param {{id: string, asked?: boolean}} moving 要移的对话；asked 为用户点的就是「移到工作区」，不再问要不要另开
+ * @param {string | undefined} workspaceId 已有工作区，未指定时打开文件夹对话框
+ * @param {string} [wsl] 打开对话框时从这个 WSL 发行版的主目录开始
+ * @returns {Promise<void>} 完成
+ */
+async function moveConversation({ id, asked }, workspaceId, wsl) {
+	// 改到一半的内容只记着相对路径，移过去后会存到工作区的同名文件里。
+	if (workspacePanel.hasDraft(id))
+		throw new Error("这条对话里有改到一半、还没保存的文件。先打开它的右栏保存或放弃，再移动。");
+	const space = state.workspaces.find((entry) => entry.workspaceId === workspaceId);
+	const place = space ? `「${space.workspace}」` : "别的文件夹";
+	const choice = await openConfirm(
+		`把这条对话移到${place}？`,
+		`${space ? "" : "接下来选一个文件夹。"}下一条消息起就在${space ? place : "那里"}做事，用它的说明、技能和权限规则。之前做出的文件留在原处，AI 仍能读写。移过去后不能再移回来。`,
+		"移过去",
+		asked ? {} : { alternate: "在那里新开对话" },
+	);
+	if (choice === "cancel") return;
+	if (choice === "alternate") return switchWorkspace(workspaceId, false, wsl);
+	// 右栏正在编辑的是原文件夹里的文件：先存好或放弃，不然移过去后会存到工作区的同名文件里。
+	if (id === session && !(await workspacePanel.release())) return;
+	const name = await ui.moveSession(id, workspaceId ? { workspaceId } : { ...(wsl !== undefined && { wsl }) });
+	if (name) toast(`已移到「${name}」，接着聊就行。`);
+}
+/**
+ * 打开工作区菜单。选定后与首页标签相同：在该工作区新建草稿并选中；给了 moving 时改为把那条对话移过去。
  * 从 Git、技能与扩展打开时要的是真实的文件夹，不列「直接对话」；这时一个工作区都没有又没装 WSL，就直接打开文件夹对话框。
  * @param {boolean} sendAfter 选定后是否接着发送
  * @param {HTMLElement} trigger 菜单锚点，缺省为首页工作区标签
+ * @param {{id: string, asked?: boolean}} [moving] 要移到所选工作区的直接对话
  * @returns {void}
  */
-function openWorkspaceMenu(sendAfter, trigger = workspaceChip) {
+function openWorkspaceMenu(sendAfter, trigger = workspaceChip, moving) {
 	const pick = (workspaceId, wsl) => {
-		workspaceMenu.hidePopover();
+		if (workspaceMenu.matches(":popover-open")) workspaceMenu.hidePopover();
 		trigger.focus({ preventScroll: true });
-		void action(() => switchWorkspace(workspaceId, sendAfter, wsl))();
+		void action(() =>
+			moving ? moveConversation(moving, workspaceId, wsl) : switchWorkspace(workspaceId, sendAfter, wsl),
+		)();
 	};
 	const listed = (state?.workspaces ?? []).filter(({ direct }) => trigger === workspaceChip || !direct);
 	if (!listed.length && !wslDistros.length) return pick(undefined);
 	const owner = state.draft ?? state.sessions.find(({ id }) => id === session);
 	const notes = [
 		sendAfter && "选好工作区后接着发送这条消息",
+		moving && "移到哪个工作区",
 		trigger === workspaceChip && state?.draft?.attachments?.length && "附件不会带到新工作区",
 	].filter(Boolean);
 	const fill = () =>
 		workspaceMenu.replaceChildren(
 			...notes.map((text) => flowerUI.element("p", "workspace-menu-note", text)),
-			...workspaceMenuItems(listed, trigger === workspaceChip ? state.draft?.workspaceId : owner?.workspaceId, pick),
+			...workspaceMenuItems(
+				listed,
+				moving ? undefined : trigger === workspaceChip ? state.draft?.workspaceId : owner?.workspaceId,
+				pick,
+			),
 		);
 	fill();
 	// 插件编排输入框时可能没放工作区按钮（ui/kernel/slots.js），菜单改为贴着输入框打开。
@@ -4507,7 +4574,10 @@ addMenu.addEventListener("click", (event) => {
 	addTrigger.focus({ preventScroll: true });
 	void action(async () => {
 		if (item.id === "composer-local-extensions") return automationSettings.openExtensions(addTrigger);
-		if (item.id === "composer-workspace") return switchWorkspace(undefined, false);
+		if (item.id === "composer-workspace") {
+			const moving = movable();
+			return moving ? openWorkspaceMenu(false, addTrigger, moving) : switchWorkspace(undefined, false);
+		}
 		if (item.id === "composer-add-folder") {
 			const added = await ui.addWorkspaceFolder({ session });
 			if (added) toast("已添加，下一条消息起 AI 就能读写它。");

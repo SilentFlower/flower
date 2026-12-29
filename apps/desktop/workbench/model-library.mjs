@@ -310,7 +310,9 @@ export function parseManagedSpec(spec, directory) {
 		// 默认档只在员工没选过时生效（见 selection）；写错的档位在提供时就报出来，而不是悄悄落回最左档。
 		const { levels: supported } = describeEffortPreset({ api, baseUrl, models: [record] }, record.id);
 		if (!supported.includes(effort))
-			throw new Error(`模型「${record.id}」的 effort 要是它支持的推理档位：${supported.join("、") || "这个模型没有推理档位"}。`);
+			throw new Error(
+				`模型「${record.id}」的 effort 要是它支持的推理档位：${supported.join("、") || "这个模型没有推理档位"}。`,
+			);
 		return { ...record, defaultEffort: effort };
 	});
 	if (new Set(models.map(({ id }) => id)).size !== models.length) throw new Error("模型服务的模型名不能重复。");

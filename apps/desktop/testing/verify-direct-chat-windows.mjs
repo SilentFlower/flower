@@ -1,6 +1,7 @@
 /**
  * 直接对话的 Windows 实机验收：全新资料打开就能打字发送、没有选文件夹的窗口；写文件、跑命令、点开路径与文件夹；
- * 中途加文件夹；侧栏「对话」一组；换到工作区再换回来；删除时一并移到回收站（真的移，只有一个小文件夹）；设置页。
+ * 中途加文件夹；侧栏「对话」一组；换到工作区再换回来；删除时一并移到回收站（真的移，只有一个小文件夹）；设置页；
+ * 已经聊过的对话移到工作区。
  * 用法：verify-direct-chat-windows.mjs <EXE> <新证据目录> <Playwright>
  * 「文档」换成证据目录里的文件夹，不碰这台电脑真实的「文档」。
  */
@@ -338,7 +339,98 @@ try {
 	await by("permission-add").click();
 	assert.equal(await by("permission-workspace").evaluate((node) => node.selectedOptions[0].textContent), "直接对话");
 
-	step("10. 重开：对话、文件与文件夹都还在");
+	step("10. 移到工作区：「+」里选、确认后还是同一条对话；原来的文件点得开，不会认成工作区里的同名文件");
+	await by("settings-close-dialog").click();
+	await newSession();
+	const trip = await ask("行程安排");
+	await ask("写：说明.txt=对话里的");
+	// 移动前就展开着改动卡：移过去后要按新位置重画，点它不能打开工作区里的同名文件。
+	const changes = page.locator(".task").nth(1).locator("details.turn-changes");
+	const card = changes.getByRole("button", { name: "说明.txt", exact: true });
+	await changes.locator("summary").click();
+	await card.waitFor();
+	await by("composer-add").click();
+	assert.equal(await by("composer-workspace").innerText(), "移到工作区…");
+	await by("composer-workspace").click();
+	assert(!(await by("workspace-menu").locator(".workspace-menu-name").allInnerTexts()).includes("直接对话"));
+	await settle("workspace-menu");
+	await shot("15-移到哪个工作区");
+	const target = by("workspace-menu").locator(".workspace-menu-item").filter({ hasText: "订单项目" }).first();
+	await target.click();
+	await by("confirm-dialog").waitFor();
+	assert.equal(await by("confirm-title").innerText(), "把这条对话移到「订单项目」？");
+	assert.equal(await by("confirm-alternate").innerText(), "在那里新开对话");
+	await settle("confirm-dialog");
+	await shot("16-移动确认");
+	await page.keyboard.press("Escape");
+	assert.equal((await state()).sessions.find(({ id }) => id === trip.id).direct, true, "取消后不变");
+	await (await sessionRow(trip.id)).click({ button: "right" });
+	await by("sidebar-options").getByRole("menuitem", { name: "移到工作区…" }).click();
+	await target.click();
+	await by("confirm-dialog").waitFor();
+	assert.equal(await by("confirm-alternate").isVisible(), false, "菜单里点的就是移动，不再问要不要新开");
+	await by("confirm-apply").click();
+	const landed = await until(
+		async () => (await state()).sessions.find(({ id, moved: from }) => id === trip.id && from),
+		"移过去",
+	);
+	assert.equal(landed.path, workspace);
+	assert.equal((await state()).selected, trip.id, "还停在这条对话");
+	await page.locator(".task").nth(1).waitFor();
+	await by("title-workspace").filter({ hasText: "订单项目" }).waitFor();
+	await until(async () => {
+		if (!(await card.isVisible())) await changes.locator("summary").click({ timeout: 1000 });
+		return card.isVisible();
+	}, "改动卡重新画好");
+	await card.click();
+	await by("panel-content").getByText("对话里的").waitFor();
+	await shot("17-原来的文件");
+	await by("workspace-panel-close").click();
+	await ask("读：说明.txt");
+	assert.match(await lastReply().innerText(), /工作区里的/);
+	await (await sessionRow(trip.id)).click({ button: "right" });
+	assert(!(await optionNames()).some((name) => /移到工作区|打开文件夹/.test(name)));
+	await page.keyboard.press("Escape");
+	await shot("18-接着在工作区里做");
+
+	// 改到一半就切走，再从侧栏移它：先请用户处理，不会把没存的内容存到工作区的同名文件里。
+	const chats = (await state()).workspaces.find(({ direct }) => direct).workspaceId;
+	await page.evaluate((id) => window.flower.manageSidebar("workspace", id, "create"), chats);
+	await until(async () => (await state()).draft?.direct, "新的直接对话");
+	const draft = await ask("出差准备");
+	await ask("写：清单.txt=一样的");
+	await changes.locator("summary").click();
+	await changes.getByRole("button", { name: "清单.txt", exact: true }).click();
+	const viewer = () => page.frames().find((frame) => frame.url().includes("code-viewer.html"));
+	const text = () =>
+		viewer()?.evaluate(() => {
+			const { editor } = window.monaco ?? {};
+			const item = editor?.getEditors().find((entry) => entry.getContainerDomNode().closest("#code"));
+			return item && !item.getOption(editor.EditorOption.readOnly) ? item.getValue() : undefined;
+		});
+	await by("panel-edit").click();
+	await until(async () => (await text()) === "一样的", "可以编辑");
+	await viewer().evaluate(() => {
+		const item = window.monaco.editor.getEditors().find((entry) => entry.getContainerDomNode().closest("#code"));
+		item.executeEdits("qa", [{ range: item.getModel().getFullModelRange(), text: "改过的" }]);
+	});
+	await until(async () => (await by("panel-location").getAttribute("data-dirty")) === "true", "记下没存");
+	const visit = (id) => page.evaluate((next) => window.flower.selectSession(next), id);
+	await visit(trip.id);
+	await by("title-workspace").filter({ hasText: "订单项目" }).waitFor();
+	await (await sessionRow(draft.id)).click({ button: "right" });
+	await by("sidebar-options").getByRole("menuitem", { name: "移到工作区…" }).click();
+	await target.click();
+	await page.getByText("还没保存的文件").waitFor();
+	await shot("19-有没存的先不移");
+	assert.equal((await state()).sessions.find(({ id }) => id === draft.id).direct, true);
+	await visit(draft.id);
+	await until(async () => (await text()) === "改过的", "没存的内容还在");
+	await by("panel-save").click();
+	await until(async () => (await readFile(join(draft.path, "清单.txt"), "utf8")) === "改过的", "存回原来的文件夹");
+	await by("workspace-panel-close").click();
+
+	step("11. 重开：对话、文件与文件夹都还在");
 	const listed = (await state()).sessions.map(({ id }) => id);
 	await shutdown();
 	await boot();

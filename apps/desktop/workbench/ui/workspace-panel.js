@@ -2770,6 +2770,8 @@
 			},
 			/** 处理主进程的当前工具事件。@param event 宿主事件 @returns 无 */
 			receiveNative: native.receive,
+			/** 会话是否留着改到一半的文件（切走时没来得及确认，回到它的右栏才恢复）。@param {string} id 会话 @returns {boolean} 有没有 */
+			hasDraft: (id) => draft?.session === id,
 			/** 绑定当前会话并清除上一会话的目录和预览。@param {object} next 当前选中会话 @param {boolean} initialized 工作台就绪状态 @returns {void} */
 			setSession(next, initialized) {
 				const ids = new Set((next?.attachments ?? []).map((ref) => ref.id));
@@ -2777,7 +2779,9 @@
 					attached = ids;
 					for (const add of panel.querySelectorAll(".panel-add, #panel-reference:not([hidden])")) updateReference(add);
 				}
-				if (selected?.id === next?.id && ready === initialized) {
+				// 直接对话移到了工作区：还是同一条对话，但文件全换了，与换会话一样从头来。
+				const relocated = selected?.id === next?.id && !selected?.moved && Boolean(next?.moved);
+				if (selected?.id === next?.id && ready === initialized && !relocated) {
 					if (selected?.workspace !== next?.workspace) {
 						selected = next;
 						breadcrumbs();

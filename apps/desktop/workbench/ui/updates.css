@@ -61,6 +61,15 @@
 .update-now-text small:empty {
 	display: none;
 }
+/* 换渠道后还没有「上次检查」，检查期间先占住这一行，查完补上时下面的内容不跳。 */
+#desktop-update[data-checking] .update-now-text small:empty {
+	display: block;
+	min-height: 1lh;
+}
+/* 「检查更新」与「正在检查…」一样宽，左边的说明不会因此重新换行。 */
+#desktop-update-check {
+	min-width: 7.5em;
+}
 .update-now-actions {
 	display: flex;
 	flex-wrap: wrap;

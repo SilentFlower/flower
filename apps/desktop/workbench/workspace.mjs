@@ -161,8 +161,16 @@ export async function approveWorkspace(path) {
 	const root = await realpath(path);
 	const info = await stat(root);
 	if (!info.isDirectory() || samePath(resolve(root, ".."), root)) throw new Error("请选一个具体的工作目录");
-	const identity = [info.dev, info.ino, process.platform === "win32" ? root.toLowerCase() : root];
-	return { id: storageKey(identity), root, name: basename(root), dev: info.dev, ino: info.ino };
+	return directoryIdentity(root, info);
+}
+
+/**
+ * 目录登记用的身份。
+ * @param {string} root 实际路径 @param {{dev: number, ino: number}} info 文件系统身份 @returns {object} 工作区或附加目录
+ */
+export function directoryIdentity(root, { dev, ino }) {
+	const identity = [dev, ino, process.platform === "win32" ? root.toLowerCase() : root];
+	return { id: storageKey(identity), root, name: basename(root), dev, ino };
 }
 
 /**
@@ -222,6 +230,37 @@ export const sameWorkspace = (left, right) => left.id === right.id && (!left.dir
 
 /** 按目录缓存时的键：直接对话的编号都一样，用文件夹路径。@param {object} workspace 工作区或附加目录 @returns {string} 键 */
 export const workspaceKey = (workspace) => (workspace.direct ? workspace.root : workspace.id);
+
+/**
+ * 会话记录里的归属编号。记录里每一轮都存着它，一条对话从头到尾不变：直接对话移到工作区后仍是原来的编号。
+ * 只用来和会话记录比较；权限、记忆、技能按现在的工作区编号。
+ * @param {object} workspace 会话的工作区 @returns {string} 编号
+ */
+export const recordId = (workspace) => workspace.from?.id ?? workspace.id;
+
+/**
+ * 去掉对话自己的来历，得到能给别的对话或侧栏用的工作区。带着它新建对话，会把原文件夹的权限一起带过去。
+ * @param {object} workspace 会话的工作区 @returns {object} 工作区
+ */
+export function plainWorkspace(workspace) {
+	const { from: _from, ...plain } = workspace;
+	return plain;
+}
+
+/**
+ * 移过工作区的对话里，开头有多少轮是在原文件夹里做的。
+ * 编号与时刻一起看：排队时被中断的一轮没有时刻，移动前的最后一轮也可能已被重新回答移除。
+ * @param {{requestId: string, startedAt?: number, endedAt?: number}[]} requests 按顺序的各轮
+ * @param {{at: number, last?: string}} [from] 会话工作区的来历 @returns {number} 轮数
+ */
+export function earlierCount(requests, from) {
+	if (!from) return 0;
+	return (
+		requests.findLastIndex(
+			({ requestId, startedAt, endedAt }) => requestId === from.last || (startedAt ?? endedAt ?? Infinity) < from.at,
+		) + 1
+	);
+}
 
 /** 复核用户授权的目录身份。@param workspace 已批准工作区 @returns 真实目录路径；直接对话的文件夹可能还没建立 */
 export async function checkRoot(workspace) {
@@ -306,6 +345,46 @@ export function joinWorkspacePath(workspace, root, path) {
 export function workspaceRootOf(workspace, path) {
 	if (typeof path !== "string" || !isAbsolute(path)) return undefined;
 	return workspaceRoots(workspace).find((root) => samePath(path, root.root) || isChild(root.root, path));
+}
+
+/**
+ * 本机绝对路径在工作区里的写法。
+ * @param {object} workspace 带 folders 的工作区 @param {string} path 本机绝对路径 @returns {string | undefined} 工作区路径，不在任何目录内时为空
+ */
+function workspacePathOf(workspace, path) {
+	const root = workspaceRootOf(workspace, path);
+	if (!root) return undefined;
+	const inner = samePath(path, root.root) ? "." : workspaceRelative(root.root, path).split(sep).join("/");
+	return joinWorkspacePath(workspace, root, inner);
+}
+
+/**
+ * 移过工作区的对话，原文件夹里的相对路径加上它才能在现在的工作区里打开。
+ * @param {object} workspace 会话的工作区，带 folders
+ * @returns {string | undefined} 「:<目录 ID>/」，原文件夹在工作区里面时是相对前缀；原文件夹没有文件或已移除时为空
+ */
+export function earlierPrefix(workspace) {
+	const path = workspace.from && workspacePathOf(workspace, workspace.from.root);
+	return path && `${path}/`;
+}
+
+/**
+ * 换算移动前一轮里的工作区文件附件；其余附件原样。找不到原来的位置时报错，不去读现在工作区里的同名文件。
+ * @param {object} workspace 会话的工作区，带 folders
+ * @param {{id: string, name: string}[]} refs 那一轮的附件 @returns {{id: string, name: string}[]} 现在能用的引用
+ */
+export function earlierRefs(workspace, refs) {
+	return refs.map((ref) => {
+		if (!ref.id.startsWith("file:")) return ref;
+		const path = ref.id.slice(5);
+		const [, added, inner = "."] = folderPath.exec(path) ?? [];
+		if (added && workspace.folders.some(({ id }) => id === added)) return ref;
+		// 加过的目录可能就是现在的工作区或在它里面，这时不再单独列出：按它的位置找，编号已经认不出来了。
+		const root = added ? workspace.from.folders?.find(({ id }) => id === added)?.root : workspace.from.root;
+		const now = root && workspacePathOf(workspace, join(root, ...(added ? inner : path).split("/")));
+		if (!now) throw new Error(`「${ref.name}」在这条对话原来的文件夹里，现在找不到了，请重新添加。`);
+		return { ...ref, id: `file:${now}` };
+	});
 }
 
 /**

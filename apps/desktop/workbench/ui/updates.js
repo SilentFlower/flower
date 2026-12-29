@@ -139,6 +139,11 @@ window.flowerUpdates = (() => {
 		let state;
 		let pending = false;
 		let actionError = "";
+		// 手动检查至少显示这么久「正在检查…」：多数检查一两百毫秒就回来，按钮一闪而过看不出查过没有。
+		const checkShown = 600;
+		let manualCheck = false;
+		// 上一次查完的说明。重新检查期间原样留着，卡片的高度不变，下面的内容不会上下跳。
+		let lastResult;
 		/** 当前版本、新版本、渠道变了或收到线上日志才重取更新日志；取到之前页面不显示要点与记录。 */
 		let logKey;
 		let log;
@@ -157,6 +162,8 @@ window.flowerUpdates = (() => {
 			void ui.desktopChangelog().then(
 				(view) => {
 					if (logKey !== key) return;
+					// 每次检查都会重取日志：内容没变就不重画，免得闪一下，也不丢焦点。
+					if (JSON.stringify(view) === JSON.stringify(log)) return;
 					log = view;
 					renderLog();
 				},
@@ -370,7 +377,7 @@ window.flowerUpdates = (() => {
 			if (phase === "unpublished") return track === "beta" ? "测试版还没有发布。" : "当前频道尚未发布更新。";
 			if (phase === "current") {
 				if (ahead)
-					return `当前版本比${trackNames[track]}的 ${ahead} 新。不会退回旧版本，等${trackNames[track]}超过它后再更新。`;
+					return `这一版比${trackNames[track]}的 ${ahead} 新，先继续用；${trackNames[track]}出了更高的版本会自动换过去。`;
 				return state.tracks ? `当前已是最新的${trackNames[track]}。` : "当前已是最新版本。";
 			}
 			return descriptions[phase] ?? "正在读取更新状态…";
@@ -414,10 +421,19 @@ window.flowerUpdates = (() => {
 					: "",
 			);
 			by("desktop-update-beta").hidden = !state?.beta;
-			feedback(status, state ? message(preparing) : "正在读取更新状态…", actionError || error ? "error" : "neutral");
+			const checking = phase === "checking" || manualCheck;
+			const kept =
+				phase === "checking" && !actionError && lastResult && lastResult.track === state.track
+					? lastResult.text
+					: undefined;
+			const said = state ? (kept ?? message(preparing)) : "正在读取更新状态…";
+			feedback(status, said, actionError || error ? "error" : "neutral");
+			if (state && phase !== "checking")
+				lastResult = phase === "current" || phase === "unpublished" ? { track: state.track, text: said } : undefined;
+			panel.toggleAttribute("data-checking", phase === "checking");
 			showText(
 				by("desktop-update-checked"),
-				state?.checkedAt && !["checking", "installing"].includes(phase) ? `上次检查：${clock.format(state.checkedAt)}` : "",
+				state?.checkedAt && phase !== "installing" ? `上次检查：${clock.format(state.checkedAt)}` : "",
 			);
 			candidate.hidden = !version;
 			showText(by("desktop-update-release"), version ? `新版本 ${version}` : "");
@@ -436,7 +452,7 @@ window.flowerUpdates = (() => {
 			check.hidden = (ready && (nativeExit || !error)) || phase === "installing" || phase === "unavailable";
 			download.hidden = !manual;
 			check.disabled = pending || !phase || phase === "checking" || downloading;
-			check.textContent = error || phase === "error" ? "重试" : "检查更新";
+			check.textContent = checking ? "正在检查…" : error || phase === "error" ? "重试" : "检查更新";
 			restart.hidden = !ready;
 			schedule.hidden = !ready || nativeExit;
 			schedule.disabled = pending;
@@ -493,7 +509,7 @@ window.flowerUpdates = (() => {
 				track !== "beta" ||
 				(await confirm(
 					"换到测试版？",
-					"测试版更新更勤，能先用上新功能，也可能遇到问题。之后可以随时换回稳定版；换回时不会退回旧版本，等稳定版超过它再更新。",
+					"测试版更新更勤，能先用上新功能，也可能遇到问题。随时可以换回稳定版：换回后先继续用手上这一版，等稳定版出了更高的版本再自动换过去。",
 					"换到测试版",
 				));
 			if (accepted) await run(() => ui.setUpdateTrack(track));
@@ -538,7 +554,18 @@ window.flowerUpdates = (() => {
 			// 企业要求登录时设置行并进了员工行（#theme-open 隐藏），焦点落到员工行。
 			(by("theme-open").hidden ? by("sidebar-user") : by("theme-open")).focus({ preventScroll: true });
 		});
-		check.addEventListener("click", () => void run(() => ui.checkDesktopUpdate()));
+		check.addEventListener("click", async () => {
+			manualCheck = true;
+			await run(async () => {
+				const [result] = await Promise.all([
+					ui.checkDesktopUpdate(),
+					new Promise((resolve) => setTimeout(resolve, checkShown)),
+				]);
+				return result;
+			});
+			manualCheck = false;
+			render();
+		});
 		download.addEventListener("click", () => void run(() => ui.openReplyLink(downloadPage)));
 		restart.addEventListener("click", () => void run(() => ui.restartDesktopUpdate()));
 		schedule.addEventListener("click", () => void run(() => ui.scheduleDesktopUpdate(!state?.scheduled)));

@@ -14,21 +14,23 @@ window.flowerConversationActions = (() => {
 		legacy: "已有产物",
 	};
 
-	function revisionFile({ path, status }) {
+	function revisionFile({ path: recorded, label, status }) {
+		// 附加目录里的，以及移到工作区之前改的：写明在哪个文件夹，不然会以为是工作区里的同名文件。
+		const path = label ?? recorded;
 		const row = element("li", "tier3-file");
 		const details = element("details");
 		const summary = element("summary", "tier3-file-summary");
 		summary.title = path;
 		const boundary = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
-		const label = element("span", "tier3-file-label");
+		const title = element("span", "tier3-file-label");
 		const name = path.slice(boundary + 1);
-		label.append(
+		title.append(
 			element("strong", "tier3-file-name", name),
 			element("small", "tier3-file-directory", boundary < 0 ? "工作区根目录" : path.slice(0, boundary)),
 		);
 		const hint = element("span", "tier3-file-hint");
 		hint.append(element("small", "tier3-file-state", fileStates[status] ?? ""), icon("chevron"));
-		summary.append(label, hint);
+		summary.append(title, hint);
 		const fullPath = element("p", "tier3-file-full-path", path);
 		details.append(summary, fullPath);
 		row.append(details);
