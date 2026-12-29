@@ -64,7 +64,13 @@
 			const facts = [
 				[
 					"应用版本",
-					`${info.version}（${{ stable: "正式版", qa: "验收包", enterprise: "企业版" }[info.channel] ?? info.channel}）`,
+					`${info.label}（${[
+						{ stable: "开源版", qa: "验收包", enterprise: "企业版" }[info.channel] ?? info.channel,
+						info.label !== info.version && `包 ${info.version}`,
+						info.base && `基于 ${info.base}`,
+					]
+						.filter(Boolean)
+						.join("，")}）`,
 				],
 				["平台", `${info.platform} ${info.arch}`],
 				["系统版本", info.system],

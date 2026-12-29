@@ -288,6 +288,15 @@ async function readRemote(config, url, limit, signal, fetcher) {
 	}
 }
 
+/**
+ * 取线上更新日志。
+ * @param {object} config 频道，要有 changelog 地址 @param {AbortSignal} signal 取消信号 @param {Function} fetcher 网络请求
+ * @returns {Promise<unknown>} 日志内容，格式由 changelog.mjs 核对；取不到时抛错
+ */
+export function fetchChangelog(config, signal, fetcher) {
+	return readRemote(config, config.changelog, changelogLimit, signal, fetcher);
+}
+
 const archiveName = ({ version, digest }) => `${version}-${digest}.zip`;
 // 回执按渠道分文件：同一资料目录里打开 0.1.30 及以前的应用时，它只认 ready.json，不会恢复出测试版更新。
 const receiptNames = { stable: "ready.json", beta: "ready-beta.json" };
@@ -555,7 +564,7 @@ export function createDesktopUpdater({
 		if (!changelog || !config.changelog) return;
 		try {
 			const signal = AbortSignal.any([cancellation.signal, own, AbortSignal.timeout(15000)]);
-			await changelog(await readRemote(source, config.changelog, changelogLimit, signal, fetcher));
+			await changelog(await fetchChangelog(source, signal, fetcher));
 		} catch {
 			// 离线或还没有日志文件。
 		}

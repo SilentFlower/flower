@@ -2,6 +2,9 @@
 
 标签发布的版本先进测试版频道（版本页为预发布）；确认没问题后用 --promote 转成稳定版。两个频道用的是同一份制品，
 转正只切换稳定频道的清单，不重新构建。
+
+命令行收的是包里的版本（0.2.0-2），标签、版本页标题写给人看的样子（0.2.0-beta.2，转正后标题为 0.2.0），
+两种写法的对应见 workbench/desktop-version.mjs。
 """
 import argparse
 import hashlib
@@ -21,7 +24,7 @@ CHANGELOG = "flower-desktop-changelog.json"
 DESKTOP = Path(__file__).resolve().parents[1]
 TAG_PREFIX = "flower-desktop-v"
 FEED = "flower-desktop-update.json"
-VERSION = r"(?:0|[1-9][0-9]{0,7})\.(?:0|[1-9][0-9]{0,7})\.(?:0|[1-9][0-9]{0,7})"
+VERSION = r"(?:0|[1-9][0-9]{0,7})\.(?:0|[1-9][0-9]{0,7})\.(?:0|[1-9][0-9]{0,7})(?:-(?:[2-9]|[1-9][0-9]{1,3}))?"
 
 
 def require(condition, message):
@@ -30,8 +33,23 @@ def require(condition, message):
 
 
 def semver(version):
+    """比较用的四段数字，第四段是第几次打包，不带的是第 1 次。"""
     require(isinstance(version, str) and re.fullmatch(VERSION, version), f"无效的桌面版本 {version}")
-    return tuple(map(int, version.split(".")))
+    number, _, build = version.partition("-")
+    return (*map(int, number.split(".")), int(build or 1))
+
+
+def label(version, stable=False):
+    """给人看的写法：0.2.0-2 是 0.2.0-beta.2，转正后是 0.2.0。0.2.0 之前的版本没有后缀。"""
+    number = semver(version)
+    if number < (0, 2):
+        return version
+    released = version.partition("-")[0]
+    return released if stable else f"{released}-beta.{number[3]}"
+
+
+def tag_of(version):
+    return TAG_PREFIX + label(version)
 
 
 def digest(path):
@@ -240,7 +258,7 @@ def verified_release(tag, item, version, target, directory):
 def publish(directory, version, commit, target="all"):
     """发布标签选定的平台制品（预发布），再推进测试版频道并登记更新日志。"""
     binaries, _, feeds = validate(directory, version, stable=True, target=target)
-    tag = TAG_PREFIX + version
+    tag = tag_of(version)
     require(re.fullmatch(r"[a-f0-9]{40}", commit) and api(f"commits/{tag}")["sha"] == commit,
             "远程版本标签与本次构建提交不一致")
     stable, beta = release(STABLE), release(BETA)
@@ -255,13 +273,17 @@ def publish(directory, version, commit, target="all"):
                 prior = feed_version(FEED, json.loads(download(item_tag, existing, scratch).read_bytes()))
                 current.setdefault(item_tag, prior)
                 require(semver(version) >= semver(prior), f"频道 {item_tag} 已在 {prior}，拒绝降到 {version}")
+        # 转正用的是测试过的包：同一个号转过以后再发，就会有两个不同的包都叫 0.2.0。
+        released = current.get(STABLE, version)
+        require(released == version or semver(released)[:3] != semver(version)[:3],
+                f"{label(version, stable=True)} 已经是稳定版，测试版要用更高的号")
         tagged = release(tag)
         if not tagged:
             notes = "Windows x64 首次安装请下载 portable.zip，完整解压后打开顶层的 Flower Desktop.exe。"
             if target == "all":
                 notes += "macOS 首次安装请选择对应处理器的 DMG。"
             notes += "已安装的工作台会按所选的更新渠道自动检查更新。"
-            tagged = create_draft(tag, commit, f"Flower Desktop {version}", notes)
+            tagged = create_draft(tag, commit, f"Flower Desktop {label(version)}", notes)
         canonical = scratch / "version"
         canonical.mkdir()
         if tagged["draft"]:
@@ -303,8 +325,7 @@ def publish(directory, version, commit, target="all"):
 
 def promote(version, target="all"):
     """把已在测试版频道的版本转成稳定版：同一份制品，清单说明换成与上一个稳定版以来的合并说明。可重复执行。"""
-    semver(version)
-    tag = TAG_PREFIX + version
+    tag = tag_of(version)
     tagged, stable, beta = release(tag), release(STABLE), release(BETA)
     require(tagged and not tagged["draft"], f"版本页 {tag} 还没有公开")
     require(stable and beta, "更新频道还没有建立，请先发布测试版")
@@ -321,6 +342,9 @@ def promote(version, target="all"):
         require(semver(latest["version"]) >= semver(version) and
                 (latest["version"] != version or latest["sha256"] == released["sha256"]),
                 f"测试版频道在 {latest['version']}，{version} 还没有发布完成，请先重跑它的发布作业")
+        # 新的测试版换了清单、还没登记日志就断了时，日志认不出它：只看日志会把旧的那个转正，用着新测试版的人就收不到了。
+        require(latest["version"] == version or semver(latest["version"])[:3] != semver(version)[:3],
+                f"最新的测试版是 {label(latest['version'])}，不能转 {label(version)}")
         for name in feeds:
             prior = fetch_json(STABLE, stable_assets, name, scratch)
             if prior:
@@ -340,7 +364,9 @@ def promote(version, target="all"):
             ensure_asset(STABLE, stable, known, canonical / name, digest(canonical / name))
         replace_files(STABLE, stable, [canonical / name for name in feeds], scratch)
         replace_files(STABLE, stable, [log], scratch)
-        gh("release", "edit", tag, "--prerelease=false", "--latest", "--repo", REPO)
+        # 标签名仍是第几个测试版，标题换成稳定版的写法。
+        gh("release", "edit", tag, "--title", f"Flower Desktop {label(version, stable=True)}", "--prerelease=false",
+           "--latest", "--repo", REPO)
 
 
 if __name__ == "__main__":

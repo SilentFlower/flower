@@ -22,6 +22,7 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       number: ${{ steps.source.outputs.number }}
+      label: ${{ steps.source.outputs.label }}
       sha: ${{ steps.source.outputs.sha }}
       mac: ${{ steps.source.outputs.mac }}
       revision: ${{ steps.source.outputs.revision }}
@@ -40,23 +41,24 @@ jobs:
           revision=
           if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
             # 首个带公开便携包的版本是固定的跨平台首装验收样本。
-            VERSION=0.1.5
+            LABEL=0.1.5
             MANUAL_MAC=true
           elif [[ "$GITHUB_REF_NAME" == flower-desktop-setup-v* ]]; then
             value="${GITHUB_REF_NAME#flower-desktop-setup-v}"
-            VERSION="${value%-r*}"
+            LABEL="${value%-r*}"
             revision="${value##*-r}"
             [[ "$revision" =~ ^[1-9][0-9]{0,5}$ ]]
             MANUAL_MAC=false
           else
-            VERSION="${GITHUB_REF_NAME#flower-desktop-installers-v}"
+            LABEL="${GITHUB_REF_NAME#flower-desktop-installers-v}"
             MANUAL_MAC=true
           fi
-          [[ "$VERSION" =~ ^(0|[1-9][0-9]{0,7})\.(0|[1-9][0-9]{0,7})\.(0|[1-9][0-9]{0,7})$ ]]
-          tag="flower-desktop-v$VERSION"
+          VERSION=$(node apps/desktop/scripts/version.mjs "$LABEL")
+          tag="flower-desktop-v$LABEL"
           gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" | jq -e --arg tag "$tag" '.tag_name==$tag and (.draft|not)'
           sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/$tag" --jq .sha)
           echo "number=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "label=$LABEL" >> "$GITHUB_OUTPUT"
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
           echo "mac=$MANUAL_MAC" >> "$GITHUB_OUTPUT"
           echo "revision=$revision" >> "$GITHUB_OUTPUT"
@@ -66,6 +68,7 @@ jobs:
     uses: ./.github/workflows/desktop-installer-builds.yml
     with:
       version: ${{ needs.version.outputs.number }}
+      label: ${{ needs.version.outputs.label }}
       sha: ${{ needs.version.outputs.sha }}
       platform: all
       manual_mac: ${{ needs.version.outputs.mac == 'true' }}
@@ -96,6 +99,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.version.outputs.number }}
+          LABEL: ${{ needs.version.outputs.label }}
           MANUAL_MAC: ${{ needs.version.outputs.mac }}
           REVISION: ${{ needs.version.outputs.revision }}
-        run: python3 apps/desktop/installer/publish.py "$RUNNER_TEMP/installers" "$VERSION" "$MANUAL_MAC" "$REVISION"
+        run: python3 apps/desktop/installer/publish.py "$RUNNER_TEMP/installers" "$VERSION" "$LABEL" "$MANUAL_MAC" "$REVISION"

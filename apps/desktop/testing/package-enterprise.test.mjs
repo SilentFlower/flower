@@ -72,6 +72,7 @@ test("企业打包：载荷、策略、随包扩展与企业图标组合成企�
 	assert.equal(result.policy.product.appId, "example.office");
 	assert.deepEqual(JSON.parse(await readFile(join(output, "flower-desktop-build.json"), "utf8")), {
 		...marker,
+		base: marker.version,
 		channel: "enterprise",
 		enterprise: { name: "示例智能办公", appId: "example.office" },
 	});
@@ -112,25 +113,32 @@ test("企业开发包：--dev 只多放开发包标记，正式包没有；标�
 	assert.equal(devToolsKey({ type: "keyUp", key: "F12" }), false);
 });
 
-test("企业构建号：--build N 把标记、运行文件版本与返回值都写成「开源版本-N」；只收 2～9999 的整数，载荷本身要是三段版本", async (t) => {
+test("企业自己的版本：两种写法都收，标记、运行文件与返回值都用它，另写明所用的开源版本；开源 0.2.0 之前的载荷不能用", async (t) => {
 	const { payload, source, marker, output } = await fixture(t);
 	const versions = [];
 	const runtime = async (_from, _to, { version }) => versions.push(version);
-	for (const build of [0, 1, 10000, 2.5, Number.NaN])
-		await assert.rejects(packageEnterprise({ payload, source, output, build, runtime }), /构建号/);
-	assert.equal(await exists(output), false, "构建号不对时不建输出");
-	const result = await packageEnterprise({ payload, source, output, build: 2, runtime });
-	assert.equal(result.version, "0.1.18-2");
-	assert.equal(JSON.parse(await readFile(join(output, "flower-desktop-build.json"), "utf8")).version, "0.1.18-2");
-	assert.deepEqual(versions, ["0.1.18-2"]);
-	assert.equal(
-		await readFile(join(payload, "flower-desktop-build.json"), "utf8"),
-		JSON.stringify(marker),
-		"开源载荷不动",
-	);
-	// 已经带构建号的企业载荷不能再当开源载荷打包。
-	await writeFile(join(payload, "flower-desktop-build.json"), JSON.stringify({ ...marker, version: "0.1.18-2" }));
-	await assert.rejects(packageEnterprise({ payload, source, output: `${output}-again`, runtime }), /正式频道/);
+	const path = join(payload, "flower-desktop-build.json");
+	await assert.rejects(packageEnterprise({ payload, source, output, release: "1.0.0-beta.1", runtime }), /0\.2\.0 起/);
+	// 开源的第 3 个测试版也能拿来打包。
+	const open = JSON.stringify({ ...marker, version: "0.2.0-3" });
+	await writeFile(path, open);
+	for (const release of ["1.0", "1.0.0-beta.0", "1.0.0-1", "v1.0.0", ""])
+		await assert.rejects(packageEnterprise({ payload, source, output, release, runtime }), /1\.0\.0-beta\.2/);
+	assert.equal(await exists(output), false, "版本不对时不建输出");
+	const packed = async (release, version) => {
+		const target = `${output}-${version}`;
+		const result = await packageEnterprise({ payload, source, output: target, release, runtime });
+		const written = JSON.parse(await readFile(join(target, "flower-desktop-build.json"), "utf8"));
+		assert.deepEqual(
+			[result.version, versions.at(-1), written.version, written.base],
+			[version, version, version, "0.2.0-3"],
+		);
+	};
+	await packed("1.0.0-beta.1", "1.0.0");
+	await packed("1.0.0-beta.2", "1.0.0-2");
+	await packed("1.0.0-4", "1.0.0-4");
+	await packed(undefined, "0.2.0-3");
+	assert.equal(await readFile(path, "utf8"), open, "开源载荷不动");
 });
 
 test("企业打包：输出要是与输入互不包含的新目录；载荷要是正式频道；扩展与策略不合格时不建输出；中途失败只删本次的输出", async (t) => {

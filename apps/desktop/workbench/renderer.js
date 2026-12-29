@@ -2265,12 +2265,6 @@ function update(next) {
 	if (next.ready) rememberVisit();
 	// 首次就绪时读一次 WSL 发行版，工作区菜单第一次打开就有 WSL 项。
 	if (!wasReady && next.ready) void refreshWslDistros();
-	by("desktop-version").textContent = next.version ?? "";
-	by("sidebar-user-version").textContent = next.version ?? "";
-	by("theme-open").setAttribute(
-		"aria-label",
-		next.version ? `本机工作台，版本 ${next.version}，应用设置` : "本机工作台，应用设置",
-	);
 	for (const id of ["workspace", "composer-add", "new-session", "model-picker-open", "write-mode-open"])
 		by(id).disabled = !next.ready;
 	// 固定了模型的伙伴对话不能在输入框换模型，要去伙伴页改。

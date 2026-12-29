@@ -382,7 +382,7 @@ export async function activate(api) {
 企业安装包 = 开源版的 Windows 载荷 + 企业目录（`enterprise.json`、`extensions/<id>/` 与图标），不改开源版程序：
 
 ```sh
-npm run package:enterprise -w @flower-ai/flower-desktop -- <开源载荷目录> <企业目录> <新输出目录> [--build <N>]
+npm run package:enterprise -w @flower-ai/flower-desktop -- <开源载荷目录> <企业目录> <新输出目录> [--release <企业版本>]
 ```
 
 之后照常用 `release:windows` 出便携包与更新清单、`installer/build-windows.ps1` 出安装器。
@@ -390,12 +390,20 @@ npm run package:enterprise -w @flower-ai/flower-desktop -- <开源载荷目录> 
 Mac 企业包用开源版本页的 Mac 免费分发版（`Flower-Desktop-<版本>-darwin-<arm64|x64>-manual.dmg`）组合，在 Linux 或 macOS 上运行，需要 7-Zip（`7zz`）与 [rcodesign](https://github.com/indygreg/apple-platform-rs)（按 `FLOWER_7ZIP`、`FLOWER_RCODESIGN` 或 PATH 查找）：
 
 ```sh
-npm run package:enterprise-mac -w @flower-ai/flower-desktop -- --dmg <DMG> --arch arm64|x64 --version <开源版本> <企业目录> <新输出目录> [--build <N>] [--notes <更新说明文件>]
+npm run package:enterprise-mac -w @flower-ai/flower-desktop -- --dmg <DMG> --arch arm64|x64 --version <开源版本> <企业目录> <新输出目录> [--release <企业版本>] [--notes <更新说明文件>]
 ```
 
 它把应用改名为产品名、应用标识换成 `appId`（应用内部名字与可执行文件名不变，Electron 按它们找辅助进程），放进企业内容后重做临时签名，输出 `Flower-Desktop-<版本>-darwin-<架构>.zip`（首次安装与自动更新共用）与 `flower-desktop-update-darwin-<架构>.json`，与 Windows 的 `flower-desktop-update.json` 放在同一目录发布。没有苹果开发者证书：员工首次打开要在「系统设置 › 隐私与安全性」点「仍要打开」；应用要放在有写权限的目录（一般是「应用程序」）才能自动更新，换不了时更新页说明原因，员工下载新版手动替换。
 
-开源版本没变、企业改了扩展或策略要重打时加 `--build 2`、`3`…（2～9999）：版本号记为 `0.1.21-2` 这样的「开源版本-构建号」，员工覆盖安装新安装器或自动更新时认它是新版本，旧包也不能覆盖新包；同一开源版本第一次打包不带。`enterprise.json`：
+企业包用自己的版本号，与开源版本无关（开源载荷要 0.2.0 起）：
+
+- `--release 1.0.0-beta.1` 是 1.0.0 的第 1 个测试版，再打一次用 `-beta.2`（N 最大 9999）。界面显示 `1.0.0-beta.2`；转成稳定版后，同一个包显示 `1.0.0`。
+- 文件名、清单和安装目录里写成 `1.0.0`、`1.0.0-2`，不带 `-beta`。稳定版还是测试版由更新日志 `flower-desktop-changelog.json` 的 `stable` 决定；没有日志时显示 `1.0.0 (2)`。
+- 每次发给员工的版本都要比上一次大，旧包不能覆盖新包。1.0.0 转成稳定版以后，下一个测试版从 `1.0.1-beta.1` 或更高开始。
+- 应用更新页和诊断会写明「基于 Flower <开源版本>」。
+- 不给 `--release` 时版本与开源版相同。
+
+`enterprise.json`：
 
 | 字段 | 作用 |
 | --- | --- |

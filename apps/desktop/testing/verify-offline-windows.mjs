@@ -149,7 +149,7 @@ async function verify() {
 	assert.deepEqual(appearance, {
 		entry: "应用设置",
 		enabled: true,
-		version: state.version,
+		version: state.desktopUpdate.currentLabel,
 		mode: "system",
 		accent: "#c8304f",
 	});

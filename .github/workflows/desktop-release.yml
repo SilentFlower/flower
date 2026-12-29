@@ -28,9 +28,14 @@ jobs:
   version:
     runs-on: ubuntu-24.04
     outputs:
+      # number 是包里的版本（0.2.0-2），制品、清单与比较用；label 是给人看的写法（0.2.0-beta.2），标签、版本页与说明文件用。
       number: ${{ steps.version.outputs.number }}
+      label: ${{ steps.version.outputs.label }}
       target: ${{ steps.version.outputs.target }}
     steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
       - name: 解析标签或预演版本
         id: version
         shell: bash
@@ -39,13 +44,14 @@ jobs:
         run: |
           set -eu
           case "$GITHUB_EVENT_NAME" in
-            push) value="${GITHUB_REF_NAME#flower-desktop-v}" ;;
-            workflow_dispatch) value="$PREVIEW" ;;
-            pull_request) value=0.0.1 ;;
+            push) label="${GITHUB_REF_NAME#flower-desktop-v}" ;;
+            workflow_dispatch) label="$PREVIEW" ;;
+            pull_request) label=0.0.1 ;;
           esac
-          [[ "$value" =~ ^(0|[1-9][0-9]{0,7})\.(0|[1-9][0-9]{0,7})\.(0|[1-9][0-9]{0,7})$ ]]
+          number=$(node apps/desktop/scripts/version.mjs "$label")
           [[ "$RELEASE_TARGET" == windows || "$RELEASE_TARGET" == all ]]
-          echo "number=$value" >> "$GITHUB_OUTPUT"
+          echo "number=$number" >> "$GITHUB_OUTPUT"
+          echo "label=$label" >> "$GITHUB_OUTPUT"
           echo "target=$RELEASE_TARGET" >> "$GITHUB_OUTPUT"
 
   windows:
@@ -54,6 +60,7 @@ jobs:
     timeout-minutes: 40
     env:
       VERSION: ${{ needs.version.outputs.number }}
+      LABEL: ${{ needs.version.outputs.label }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -89,7 +96,7 @@ jobs:
           $flat = Join-Path $env:RUNNER_TEMP flat
           node apps/desktop/scripts/package-windows.mjs (Join-Path $downloads $zip) (Join-Path $downloads SHASUMS256.txt) $flat --version $env:VERSION
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $notesFile = Join-Path apps/desktop/release-notes "$env:VERSION.txt"
+          $notesFile = Join-Path apps/desktop/release-notes "$env:LABEL.txt"
           $notesArgs = @()
           if (Test-Path -LiteralPath $notesFile -PathType Leaf) { $notesArgs = @('--notes', $notesFile) }
           node apps/desktop/scripts/release-windows.mjs $flat (Join-Path $env:RUNNER_TEMP windows-release) @notesArgs
@@ -285,6 +292,7 @@ jobs:
     uses: ./.github/workflows/desktop-installer-builds.yml
     with:
       version: ${{ needs.version.outputs.number }}
+      label: ${{ needs.version.outputs.label }}
       sha: ${{ github.sha }}
       platform: macos
       manual_mac: true
@@ -296,6 +304,7 @@ jobs:
     uses: ./.github/workflows/desktop-installer-builds.yml
     with:
       version: ${{ needs.version.outputs.number }}
+      label: ${{ needs.version.outputs.label }}
       sha: ${{ github.sha }}
       platform: windows
       manual_mac: false
@@ -330,9 +339,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.version.outputs.number }}
+          LABEL: ${{ needs.version.outputs.label }}
           MANUAL_MAC: ${{ needs.version.outputs.target == 'windows' }}
         run: |
           set -eu
           python3 -m unittest discover -s apps/desktop/testing -p test_desktop_installers.py
           portable=$(sha256sum "$RUNNER_TEMP/run-release/Flower-Desktop-$VERSION-win32-x64-portable.zip" | cut -d' ' -f1)
-          python3 apps/desktop/installer/publish.py "$RUNNER_TEMP/installers" "$VERSION" "$MANUAL_MAC" --portable-sha "$portable"
+          python3 apps/desktop/installer/publish.py "$RUNNER_TEMP/installers" "$VERSION" "$LABEL" "$MANUAL_MAC" --portable-sha "$portable"

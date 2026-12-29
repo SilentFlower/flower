@@ -67,6 +67,7 @@ import {
 	createDesktopUpdater,
 	desktopUpdateChannel,
 	electronReleaseFetch,
+	fetchChangelog,
 } from "./desktop-update.mjs";
 import { bundledMacUpdateChannel, createMacDesktopUpdater } from "./desktop-update-macos.mjs";
 import { packagedVersion } from "./desktop-version.mjs";
@@ -448,8 +449,8 @@ export function launchWorkbench() {
 		return;
 	}
 	if (enterprise) useProductName(enterprise.product.name, enterprise.product.shortName);
-	// 企业重打的包（--build）程序里仍是开源版本，完整版本（0.1.21-2）在构建标记里（Windows 在可执行文件旁，
-	// Mac 在 Contents/Resources）：便携安装的版本目录、更新比较、页面与诊断显示都用它。
+	// 企业包程序里是所用的开源版本，企业自己的版本在构建标记里（Windows 在可执行文件旁，Mac 在 Contents/Resources）：
+	// 便携安装的版本目录、更新比较、页面与诊断显示都用它；和开源版的能力有关的（技能的最低版本）仍看 app.getVersion()。
 	const appVersion =
 		enterprise && app.isPackaged && (packagedWindows || macOS)
 			? packagedVersion(packagedWindows ? dirname(process.execPath) : process.resourcesPath, app.getVersion())
@@ -724,7 +725,7 @@ export function launchWorkbench() {
 		plugin: officeId,
 		bundled: fileURLToPath(new URL(`./official-skills/${officeId}/`, import.meta.url)),
 		directory: join(app.getPath("userData"), "components", "skills"),
-		appVersion,
+		appVersion: app.getVersion(),
 		components: Object.fromEntries(Object.entries(componentCatalog).map(([id, { version }]) => [id, version])),
 		publicKey: skillKey(componentOverride?.skillKey),
 		source: componentSource,
@@ -1500,7 +1501,11 @@ export function launchWorkbench() {
 		await changelog.update(data);
 		send({ kind: "desktop-update", update: updateState() });
 	}
-	/** 更新页、侧栏与诊断共用的更新状态；beta 为真表示当前版本还没发过稳定版，log 变了表示更新日志有新内容。@returns {object} 状态 */
+	/**
+	 * 更新页、侧栏与诊断共用的更新状态；beta 为真表示当前版本还没发过稳定版，log 变了表示更新日志有新内容。
+	 * currentLabel、label、ahead 是给人看的写法，当键和比较用 currentVersion、version；base 为企业包所用的开源产品与版本，页面直接显示。
+	 * @returns {object} 状态
+	 */
 	function updateState() {
 		const state = desktopUpdater?.state() ?? {
 			phase: "unavailable",
@@ -1513,8 +1518,15 @@ export function launchWorkbench() {
 			scheduled: false,
 			canRestart: false,
 		};
+		// 日志里还没有的新版本按所选的渠道算。
+		const onStable = state.track !== "beta";
 		return {
 			...state,
+			// 没有更新地址的包没有测试版一说，也永远取不到日志。
+			currentLabel: changelog.label(appVersion, updateChannel ? undefined : true),
+			...(state.version && { label: changelog.label(state.version, onStable) }),
+			...(state.ahead && { ahead: changelog.label(state.ahead, onStable) }),
+			...(appVersion !== app.getVersion() && { base: `Flower ${app.getVersion()}` }),
 			log: changelog.revision(),
 			...(changelog.isBeta(appVersion) && { beta: true }),
 			...(tray && { trayAvailable: true }),
@@ -1536,11 +1548,11 @@ export function launchWorkbench() {
 		if (!window || window.isDestroyed()) return;
 		if (tray && (!window.isVisible() || window.isMinimized())) {
 			if (Notification.isSupported()) {
-				showNotice(`${brand.product} 更新就绪`, `版本 ${update.version} 已下载，点击选择安装时间。`, () =>
+				showNotice(`${brand.product} 更新就绪`, `版本 ${update.label} 已下载，点击选择安装时间。`, () =>
 					send({ kind: "open-update" }),
 				);
 			}
-		} else send({ kind: "update-ready", version: update.version });
+		} else send({ kind: "update-ready", version: update.label });
 	}
 	function pendingWork() {
 		return (
@@ -5635,8 +5647,11 @@ export function launchWorkbench() {
 	);
 	/** 诊断页与导出文件共用的版本、平台、代理和配置摘要。@returns {Promise<object>} 诊断数据与脱敏后的文字 */
 	async function diagnosticInfo() {
+		const { currentLabel: label, base } = updateState();
 		const info = {
 			version: appVersion,
+			label,
+			...(base && { base }),
 			channel: enterprise ? "enterprise" : (updateChannel?.id ?? "stable"),
 			platform: process.platform,
 			arch: process.arch,
@@ -10288,7 +10303,17 @@ export function launchWorkbench() {
 			announce();
 		}
 		if (desktopUpdater) {
-			const check = () => void desktopUpdater.check();
+			// 开源 Mac 的原生更新器不读更新日志：有没有转成稳定版只有线上知道，另取一次。
+			const openMac = nativeMacUpdater && desktopUpdateChannel({ id: "stable" });
+			const readLog = async () => {
+				const { net } = await import("electron");
+				const fetcher = electronReleaseFetch((request) => net.request(request));
+				await receiveChangelog(await fetchChangelog(openMac, AbortSignal.timeout(15000), fetcher));
+			};
+			const check = () => {
+				void desktopUpdater.check();
+				if (openMac) void readLog().catch(() => {});
+			};
 			startupUpdate = setTimeout(check, 1500).unref();
 			periodicUpdate = setInterval(check, 4 * 60 * 60 * 1000).unref();
 		}

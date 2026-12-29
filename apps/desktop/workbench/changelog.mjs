@@ -7,7 +7,7 @@
  */
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { newerVersion, versionPattern } from "./desktop-version.mjs";
+import { newerVersion, parseLabel, sameRelease, versionLabel, versionPattern } from "./desktop-version.mjs";
 import { writeJson } from "./storage.mjs";
 
 const product = "Flower Desktop";
@@ -115,11 +115,14 @@ export const changelogText = (entries) =>
 
 /**
  * 登记一个版本；已有时更新说明，但发过稳定版的记录不会改回去（重跑旧标签时）。
+ * 同一个号转过稳定版以后不收别的包：转正用的是测试过的那个包，再收一个就会有两个不同的包都叫 1.0.0。
  * @param {object[]} entries 现有日志项
  * @param {{version: string, notes: string, stable: boolean}} entry 新版本，日期取自说明第一行
  * @returns {object[]} 新的日志项
  */
 export function addEntry(entries, { version, notes, stable }) {
+	if (entries.some((entry) => entry.stable && entry.version !== version && sameRelease(entry.version, version)))
+		throw new Error(`${versionLabel(version, true)} 已经转过稳定版，测试版要用更高的号。`);
 	const known = entries.find((entry) => entry.version === version);
 	const { date } = parseNotes(notes);
 	const added = { version, ...(date && { date }), stable: stable || known?.stable === true, notes: notes.trim() };
@@ -127,14 +130,18 @@ export function addEntry(entries, { version, notes, stable }) {
 }
 
 /**
- * 把一个测试版登记为稳定版。
+ * 把一个测试版登记为稳定版。只能转这个号最新的那个测试版：否则用着更新的测试版的人换回稳定版后收不到它。
+ * 转过以后这个号不再登记别的包（见 addEntry），重跑已经转过的不受影响。
  * @param {object[]} entries 现有日志项
  * @param {string} version 要转正的版本
  * @returns {{entries: object[], notes: string}} 新的日志项，与上一个稳定版以来合并的说明（只由版本号与日志决定，重跑结果相同）
  */
 export function promoteEntry(entries, version) {
 	const target = entries.find((entry) => entry.version === version);
-	if (!target) throw new Error(`更新日志里没有 ${version}，请先发布到测试版。`);
+	if (!target) throw new Error(`更新日志里没有 ${versionLabel(version, false)}，请先发布到测试版。`);
+	const [latest] = entries.filter((entry) => sameRelease(entry.version, version)).sort(newestFirst);
+	if (!target.stable && latest !== target)
+		throw new Error(`最新的测试版是 ${versionLabel(latest.version, false)}，不能转 ${versionLabel(version, false)}。`);
 	const previous = [...entries]
 		.sort(newestFirst)
 		.find((entry) => entry.stable !== false && newerVersion(version, entry.version));
@@ -165,7 +172,7 @@ export function combineEntries(bundled, online) {
  * @param {{version: string, notes: string}} [options.target] 可更新到的版本与清单里的说明；日志里还没有它时用清单的
  * @param {"stable" | "beta"} options.track 更新渠道
  * @returns {{pending?: {from: string, to: string, groups: object[], releases: object[]}, history: object[]}}
- *   pending 为从当前版本更新会得到的改动，history 为当前与以前的版本；每个版本为 { version, date?, beta, groups }
+ *   pending 为从当前版本更新会得到的改动，history 为当前与以前的版本；每个版本为 { version, label, date?, beta, groups }，label 与 from、to 是给人看的写法
  */
 export function changelogView({ entries, current, target, track }) {
 	const beta = track === "beta";
@@ -179,6 +186,7 @@ export function changelogView({ entries, current, target, track }) {
 			beta ? entries : entries.filter(({ version }) => !newerVersion(version, floor)),
 		);
 	}
+	const label = (version) => versionLabel(version, known.find((entry) => entry.version === version)?.stable);
 	/** 只取条件内的版本，把没列出的并进比它新的下一个。 */
 	const releases = (included) => {
 		const list = [];
@@ -188,6 +196,7 @@ export function changelogView({ entries, current, target, track }) {
 		}
 		return list.map((sources) => ({
 			version: sources[0].version,
+			label: label(sources[0].version),
 			...(sources[0].date && { date: sources[0].date }),
 			beta: sources[0].stable === false,
 			groups: mergeGroups(sources, beta),
@@ -200,8 +209,8 @@ export function changelogView({ entries, current, target, track }) {
 	return {
 		...(pending && {
 			pending: {
-				from: current,
-				to: target.version,
+				from: label(current),
+				to: label(target.version),
 				groups: mergeGroups(known.filter(pending), beta),
 				releases: releases(pending),
 			},
@@ -212,17 +221,18 @@ export function changelogView({ entries, current, target, track }) {
 
 /**
  * 从 release-notes 目录读出各版本的说明。
- * @param {string} directory 目录，每个版本一个「<版本>.txt」
+ * @param {string} directory 目录，每个版本一个「<版本>.txt」，版本写成 0.2.0-beta.1 这样（见 parseLabel）
  * @param {string} [through] 只取不高于它的版本
  * @returns {{version: string, date?: string, notes: string}[]} 日志项，新版本在前；不含有没有发过稳定版
  */
 export function readNotes(directory, through) {
 	return readdirSync(directory)
-		.filter((name) => name.endsWith(".txt") && versionPattern.test(name.slice(0, -4)))
-		.map((name) => {
+		.flatMap((name) => {
+			const version = name.endsWith(".txt") && parseLabel(name.slice(0, -4));
+			if (!version) return [];
 			const notes = readFileSync(join(directory, name), "utf8").trim();
 			const { date } = parseNotes(notes);
-			return { version: name.slice(0, -4), ...(date && { date }), notes };
+			return [{ version, ...(date && { date }), notes }];
 		})
 		.filter(({ version }) => through === undefined || !newerVersion(version, through))
 		.sort(newestFirst);
@@ -234,8 +244,8 @@ export function readNotes(directory, through) {
  * @param {string} options.bundled 随应用带的日志文件（打包时由 release-notes 生成）
  * @param {string} options.notes 没有随包文件时（开发环境）改读的 release-notes 目录
  * @param {string} options.cache 线上日志的缓存文件
- * @returns {{entries: () => object[], revision: () => number, latest: () => {stable?: string, beta?: string}, isBeta: (version: string) => boolean, update: (data: unknown) => Promise<void>}}
- *   entries 为合并后的日志项；revision 为本次运行收下线上日志的次数，页面据此重取；latest 为线上日志里两个渠道各自最新的版本；isBeta 为这个版本是否还没发过稳定版，线上日志里没有它时算不是；update 收下线上内容，格式不对时报错且保留原有的
+ * @returns {{entries: () => object[], revision: () => number, latest: () => {stable?: string, beta?: string}, isBeta: (version: string) => boolean, label: (version: string, stable?: boolean) => string, update: (data: unknown) => Promise<void>}}
+ *   entries 为合并后的日志项；revision 为本次运行收下线上日志的次数，页面据此重取；latest 为线上日志里两个渠道各自最新的版本，给人看的写法；isBeta 为这个版本是否还没发过稳定版，线上日志里没有它时算不是；label 为给人看的写法，线上日志里没有它时按 stable；update 收下线上内容，格式不对时报错且保留原有的
  */
 export function createChangelog({ bundled, notes, cache }) {
 	const read = (load) => {
@@ -250,14 +260,17 @@ export function createChangelog({ bundled, notes, cache }) {
 	if (!own.length) own = read(() => readNotes(notes));
 	let online = read(file(cache));
 	let revision = 0;
+	const recorded = (version) => online.find((entry) => entry.version === version)?.stable;
+	const label = (version, stable) => versionLabel(version, recorded(version) ?? stable);
 	return {
 		entries: () => combineEntries(own, online),
 		revision: () => revision,
-		latest: () => ({
-			stable: online.find(({ stable }) => stable !== false)?.version,
-			beta: online[0]?.version,
-		}),
-		isBeta: (version) => online.find((entry) => entry.version === version)?.stable === false,
+		latest() {
+			const released = online.find(({ stable }) => stable !== false);
+			return { stable: released && label(released.version), beta: online[0] && label(online[0].version) };
+		},
+		isBeta: (version) => recorded(version) === false,
+		label,
 		async update(data) {
 			online = changelogEntries(data);
 			revision++;

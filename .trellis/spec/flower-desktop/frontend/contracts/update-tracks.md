@@ -21,7 +21,9 @@ triggers: [更新渠道, 测试版, beta, 更新日志, 应用更新]
 
 - `desktopUpdateChannel(config)`：在原返回值上带 `changelog`（稳定清单同目录的 `flower-desktop-changelog.json`）与可选 `beta`。没有 `beta` 时没有渠道可选，其余行为不变。
 - 更新器：`state()` 带 `track`、`tracks?`、`checkedAt`、`ahead?`；`setTrack(track)` 切换。IPC `set-update-track`、`desktop-changelog({ since?, notes? })` → `{ pending?, history, latest, updated? }`。
-- 说明写法 `release-notes/<版本>.txt`：首行日期 `YYYY-MM-DD`；`新功能`、`改进`、`修复`、`仅测试版` 单独成行作分组标题，其后每行一条。没有分组标题的旧文件照样能读。
+- 给人看的版本：状态的 `currentLabel`、`label`、`ahead`，日志视图每版的 `label` 与 `pending.from`、`pending.to`；`version`、`currentVersion` 仍是包里的写法，只用来比较和找文件。写法见 [开源发版](../public-release.md)。
+- `versionLabel(version, stable)`、`parseLabel(label)`、`sameRelease(left, right)` 在 `desktop-version.mjs`，页面不自己拼版本。
+- 说明写法 `release-notes/<版本>.txt`（文件名如 `0.2.0-beta.1.txt`）：首行日期 `YYYY-MM-DD`；`新功能`、`改进`、`修复`、`仅测试版` 单独成行作分组标题，其后每行一条。没有分组标题的旧文件照样能读。
 - 日志文件：`{ product, versions: [{ version, date?, stable, notes }] }`，新的在前，上限 1 MB。解析与合并只在 `workbench/changelog.mjs`；Python 发布器与企业脚本通过 `scripts/changelog.mjs` 调用，不另写解析。
 
 ### 4. Contracts
@@ -35,9 +37,10 @@ triggers: [更新渠道, 测试版, beta, 更新日志, 应用更新]
 - **清单 404 不撤掉已备好的更新**：发布器换清单时会短暂取不到，这时保留回执、缓存与「退出时安装」的安排；没有已备好的才按「还没有发布」处理。
 - 状态里的 `log` 是本次运行收下线上日志的次数。日志可能比清单晚到，页面靠它重取；不要只按版本号判断要不要重取。
 - 日志里还没有新版本时用清单的说明。稳定清单的说明已经合并过中间的测试版，不能再与本机日志里那几版合并。
-- **哪一版算测试版**只看日志里该版本的 `stable`：为 `false` 才标。没有记录或没取到日志时不标，避免断网时把正式版标错。侧栏、更新页、诊断共用 `updateState().beta`。
+- **哪一版算测试版**只看日志里该版本的 `stable`：为 `false` 才标。没有记录或没取到日志时不标，版本写成 `1.0.0 (2)`，既不冒充稳定版，也不把正式版标错。侧栏、更新页、诊断共用 `updateState().beta`。
 - 日志取不到、格式不对、超过上限时保留已有内容，不影响检查更新。在线内容覆盖随包内容；企业版不带随包日志，免得混进开源版的说明：企业没发布过日志时，更新页就没有「更新记录」。
 - **日志里有的版本一定发到过测试版**：发布器先切换测试版清单、再登记日志，转正只认日志里有的版本。
+- 一个号只有一个转正的包：`addEntry` 拒绝登记已经转正过的号的别的包，`promoteEntry` 只转这个号最新的测试版；重跑已经转过的照常。发布脚本要在传文件、换清单之前先试登记一次。
 - 稳定版的说明合并它与上一个稳定版之间的全部改动，去掉「仅测试版」；测试版按每一版显示。
 - 日志与说明只作文字显示（`textContent`），不解析 HTML。
 - 企业策略 `update.betaManifestUrl`（接口 1.11 起）可选，规则同 `manifestUrl` 且不能与它相同；没写就没有渠道选择。
@@ -51,7 +54,7 @@ triggers: [更新渠道, 测试版, beta, 更新日志, 应用更新]
 | 下载途中切换 | 中止下载，按新渠道重新检查 |
 | 已安排退出时安装，切换后立刻退出 | 不安装 |
 | 换回稳定版，当前更新 | 留在当前版本，写明稳定版是哪一版 |
-| 开源 Mac | 没有渠道选择；手动 DMG 写明不会自动更新，并给出下载页面 |
+| 开源 Mac | 没有渠道选择；原生更新器不带日志，主进程启动后和每 4 小时另取一次，用来认出测试版；手动 DMG 写明不会自动更新，并给出下载页面 |
 
 ### 6. Tests Required
 

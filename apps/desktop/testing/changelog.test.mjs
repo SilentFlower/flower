@@ -137,6 +137,17 @@ test("登记与转正：重跑不改回测试版，合并的说明只由版本�
 	assert.equal(addEntry(first.entries, { version: "0.1.34", notes: entries[0].notes, stable: false })[0].stable, true);
 	assert.throws(() => promoteEntry(entries, "0.1.40"), /请先发布到测试版/);
 
+	// 同一个号只能转一次，而且只能转最新的那个测试版。
+	const betas = ["1.0.0-3", "1.0.0-2", "1.0.0"].map((version) => ({ version, stable: false, notes: version }));
+	assert.throws(() => promoteEntry(betas, "1.0.0-2"), /最新的测试版是 1\.0\.0-beta\.3，不能转 1\.0\.0-beta\.2/);
+	const done = promoteEntry([...betas, ...entries], "1.0.0-3");
+	assert.equal(done.notes, "1.0.0-3\n1.0.0-2\n1.0.0");
+	assert.deepEqual(promoteEntry(done.entries, "1.0.0-3"), done);
+	const add = (version) => addEntry(done.entries, { version, notes: version, stable: false });
+	assert.throws(() => add("1.0.0-4"), /1\.0\.0 已经转过稳定版，测试版要用更高的号/);
+	assert.deepEqual(add("1.0.0-3"), done.entries, "重跑已经转过的那一版不受影响");
+	assert.equal(add("1.0.1")[0].version, "1.0.1");
+
 	const long = Array.from({ length: 200 }, (_, index) => `第${index}条：${"字".repeat(40)}`).join("\n");
 	const merged = mergeNotes([{ notes: `新功能\n${long}` }]);
 	assert(merged.length <= notesLimit);
@@ -162,6 +173,14 @@ test("日志文件核对格式，随包与线上合并；只有线上写明没�
 	await writeFile(join(notes, "0.1.33.txt"), entries[1].notes);
 	await writeFile(join(notes, "0.1.35.txt"), "以后的版本");
 	await writeFile(join(notes, "说明.txt"), "不是版本");
+	// 带后缀的按标签写法起名；写成包里的样子或漏了后缀的不认。
+	for (const name of ["0.2.0-beta.1", "0.2.0-beta.2", "0.2.0-2", "0.2.1"])
+		await writeFile(join(notes, `${name}.txt`), name);
+	assert.deepEqual(
+		readNotes(notes).map(({ version }) => version),
+		["0.2.0-2", "0.2.0", "0.1.35", "0.1.33"],
+	);
+	for (const name of ["0.2.0-beta.1", "0.2.0-beta.2", "0.2.0-2", "0.2.1"]) await rm(join(notes, `${name}.txt`));
 	assert.deepEqual(
 		readNotes(notes, "0.1.34").map(({ version }) => version),
 		["0.1.33"],
@@ -175,6 +194,21 @@ test("日志文件核对格式，随包与线上合并；只有线上写明没�
 	assert.equal(store.isBeta("0.1.33"), true);
 	assert.equal(store.isBeta("0.1.34"), false);
 	assert.deepEqual(store.latest(), { stable: "0.1.34", beta: "0.1.34" });
+	assert.equal(store.label("1.0.0-2"), "1.0.0 (2)", "日志里没有它时不冒充稳定版");
+	assert.equal(store.label("1.0.0-2", false), "1.0.0-beta.2", "刚发现的新版本按所选的渠道算");
+	const suffixed = [
+		{ version: "1.0.1", stable: false, notes: "" },
+		{ version: "1.0.0-2", stable: true, notes: "" },
+		{ version: "1.0.0", stable: false, notes: "" },
+	];
+	await store.update({ product: "Flower Desktop", versions: suffixed });
+	assert.deepEqual(store.latest(), { stable: "1.0.0", beta: "1.0.1-beta.1" });
+	assert.deepEqual(
+		["1.0.0", "1.0.0-2"].map((version) => store.label(version, true)),
+		["1.0.0-beta.1", "1.0.0"],
+		"以线上为准",
+	);
+	await store.update(data);
 	assert.deepEqual(
 		store.entries().map(({ version }) => version),
 		["0.1.35", "0.1.34", "0.1.33", "0.1.32", "0.1.30"],

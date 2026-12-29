@@ -9,9 +9,9 @@
 
 ### 2. Signatures
 
-- 打包：`packageEnterpriseMac({ dmg, arch, version, source, output, build?, notes?, tools })`
+- 打包：`packageEnterpriseMac({ dmg, arch, version, source, output, release?, notes?, tools })`
   - `tools.extract`/`sign` 缺省为 `7zz x -snl`、`rcodesign sign`，按 `FLOWER_7ZIP`/`FLOWER_RCODESIGN` 或 PATH 查找。
-  - CLI：`npm run package:enterprise-mac -- --dmg … --arch arm64|x64 --version <开源版本> <企业目录> <新输出目录> [--build N] [--notes 文件]`。
+  - CLI：`npm run package:enterprise-mac -- --dmg … --arch arm64|x64 --version <开源版本> <企业目录> <新输出目录> [--release 企业版本] [--notes 文件]`。
   - 输出 `Flower-Desktop-<版本>-darwin-<arch>.zip` 与 `flower-desktop-update-darwin-<arch>.json`，清单字段同 Windows 清单。
   - 企业目录校验（`readEnterpriseSource`）与输出检查（`outputTarget`）和 Windows 共用。
 - 更新：
@@ -22,7 +22,7 @@
 
 ### 3. Contracts
 
-- **载荷**：开源版本页的 `*-darwin-<arch>-manual.dmg`。`CFBundleIdentifier` 是开源标识（含 `.preview`），`CFBundleShortVersionString` 等于 `--version`，主程序 Mach-O 架构等于 `--arch`。DMG 里没有构建标记，所以接口版本用同版本工具源码的 `pluginApiVersion`，企业侧保证源码 ref 与载荷同版本。
+- **载荷**：开源版本页的 `*-darwin-<arch>-manual.dmg`。`CFBundleIdentifier` 是开源标识（含 `.preview`），`CFBundleShortVersionString` 等于 `--version`，主程序 Mach-O 架构等于 `--arch`。组合后的 `CFBundleShortVersionString` 是企业版本去掉 `-N`（转正后同一个包仍对），程序读的是标记，规则同 [Windows 企业包](./enterprise-package.md)。DMG 里没有构建标记，所以接口版本用同版本工具源码的 `pluginApiVersion`，企业侧保证源码 ref 与载荷同版本。
 - **身份**：
   - **`CFBundleName`、`CFBundleExecutable`、辅助程序目录与可执行文件名一律不改**。Electron 按主包未本地化的 `CFBundleName` 找 `<名字> Helper*.app/Contents/MacOS/<同名>`，找不到就 `LOG(FATAL)`。打包前后各断言一次四个 Helper 都在。
   - 只改外层目录名、`CFBundleDisplayName`、主包 `CFBundleIdentifier`（换成 `appId`）与辅助程序标识（开源前缀整体换成 `appId`）。菜单栏名字靠每个 `*.lproj/InfoPlist.strings`（UTF-16 带 BOM）。
@@ -66,7 +66,7 @@
 - `testing/package-enterprise-mac.test.mjs`：
   - 改名与标识、内部名字不变；
   - `InfoPlist.strings`、图标、标记；
-  - zip 里的链接与权限位、构建号；
+  - zip 里的链接与权限位、企业版本与 `base`；
   - 版本、芯片、标识不符时拒绝。
 - `testing/mac-update-install.test.mjs`：
   - 找安装、给出原因与清理；

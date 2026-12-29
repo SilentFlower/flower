@@ -36,8 +36,10 @@ function page(overrides = {}) {
 	const calls = [];
 	const host = {
 		diagnostics: async () => ({
-			version: "0.1.31",
-			channel: "stable",
+			version: "1.0.0-2",
+			label: "1.0.0-beta.2",
+			base: "Flower 0.2.0-3",
+			channel: "enterprise",
 			platform: "win32",
 			arch: "x64",
 			logDirectory: "D:\\logs",
@@ -119,7 +121,7 @@ test("诊断页：进入时检查一次，各项给出结论与原因，WSL 加�
 		]),
 	);
 	assert.match(JSON.stringify(rows(by("diagnostics-wsl"))), /WSL 加速 · Ubuntu.*启动不了。现已退回逐个读取.*不可用/);
-	assert.match(by("diagnostics-facts").textContent, /0\.1\.31（正式版）/);
+	assert.match(by("diagnostics-facts").textContent, /1\.0\.0-beta\.2（企业版，包 1\.0\.0-2，基于 Flower 0\.2\.0-3）/);
 	answer = new Error("Error invoking remote method 'x': Error: 出错了");
 	by("diagnostics-recheck").click();
 	await settled();

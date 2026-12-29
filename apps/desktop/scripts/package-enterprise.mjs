@@ -1,9 +1,9 @@
 /**
  * 企业打包：把开源版的 Windows 版本载荷、企业的随包扩展与策略组合成企业载荷，不改开源版程序。
- * 用法：npm run package:enterprise -w @flower-ai/flower-desktop -- <开源载荷目录> <企业目录> <新输出目录> [--dev] [--build <N>]
+ * 用法：npm run package:enterprise -w @flower-ai/flower-desktop -- <开源载荷目录> <企业目录> <新输出目录> [--dev] [--release <企业版本>]
  * --dev 打企业开发包：多放一个标记，允许打开开发者工具调试随包扩展（见 workbench/dev-package.mjs），不要发给员工。
- * --build 企业构建号（2～9999）：开源版本不变、企业重打时版本号记为「开源版本-N」（0.1.21-2），
- *   安装器与自动更新据此认出是更新的版本；同一开源版本第一次打包不带。
+ * --release 企业自己的版本，与开源版本无关：1.0.0-beta.2 是 1.0.0 的第 2 个测试版，也可以直接写包里的样子 1.0.0-2。
+ *   不给时与开源版本相同。安装器与自动更新按它比新旧，每次发出去的都要比上一次大。
  * 企业目录里放 enterprise.json、extensions/<id>/（与策略的 extensions 一一对应）和策略里的图标、助手头像与安装界面图片。
  * 之后照常用 release:windows 出企业便携包与更新清单，installer/build-windows.ps1 出企业安装器。
  * 用与载荷同一版本的打包工具：内置插件清单（扩展不能与之重名、哪些基础功能不能停用）按工具自带的源码核对。
@@ -15,6 +15,7 @@ import { access, cp, lstat, mkdir, readFile, realpath, rm, writeFile } from "nod
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
+import { newerVersion, parseLabel } from "../workbench/desktop-version.mjs";
 import { devPackageFile } from "../workbench/dev-package.mjs";
 import {
 	builtinPlugins,
@@ -28,8 +29,22 @@ import {
 } from "../workbench/enterprise-policy.mjs";
 import { apiProblem } from "../workbench/plugin-manifest.mjs";
 import { readBundledExtensions } from "../workbench/plugin-store.mjs";
-import { buildMarker, platform, product, releaseVersion } from "./windows-release-contract.mjs";
+import { buildMarker, platform, product, versionPattern } from "./windows-release-contract.mjs";
 import { writeRuntime } from "./windows-runtime.mjs";
+
+/**
+ * 企业包的版本。
+ * @param {string} [release] 企业给的版本，两种写法都收 @param {string} base 开源版本
+ * @returns {string} 包里的版本；没给时与开源版本相同
+ */
+export function enterpriseVersion(release, base) {
+	if (release === undefined) return base;
+	// 更早的程序只认和自己相同的版本，打出来的包认不出自己装在哪，再也收不到更新。
+	assert(!newerVersion("0.2.0", base), `开源 ${base} 还不支持企业自己的版本号，要 0.2.0 起的载荷`);
+	const version = parseLabel(release) ?? release;
+	assert(versionPattern.test(version), "企业版本要写成 1.0.0-beta.2（或包里的 1.0.0-2）");
+	return version;
+}
 
 /** child 是否在 parent 里面（含相同）。@param {string} child 路径 @param {string} parent 路径 @returns {boolean} 是否 */
 function within(child, parent) {
@@ -108,12 +123,11 @@ export async function readEnterpriseSource(sourceDir, pluginApiVersion) {
 
 /**
  * 组合企业载荷。失败时只删除本次创建的输出目录，不碰已有目录。
- * @param {{payload: string, source: string, output: string, dev?: boolean, build?: number, runtime?: typeof writeRuntime}} options
- *   开源载荷目录、企业目录、新输出目录；dev 打开发包；build 企业构建号；runtime 改写可执行文件的图标与产品名（测试可替换）
- * @returns {Promise<{version: string, policy: object}>} 企业包的完整版本（带构建号时是「开源版本-N」）与规范化后的策略
+ * @param {{payload: string, source: string, output: string, dev?: boolean, release?: string, runtime?: typeof writeRuntime}} options
+ *   开源载荷目录、企业目录、新输出目录；dev 打开发包；release 企业自己的版本，不给时与开源版本相同；runtime 改写可执行文件的图标与产品名（测试可替换）
+ * @returns {Promise<{version: string, policy: object}>} 企业包的版本与规范化后的策略
  */
-export async function packageEnterprise({ payload, source, output, dev = false, build, runtime = writeRuntime }) {
-	assert(build === undefined || (Number.isInteger(build) && build >= 2 && build <= 9999), "构建号要是 2～9999 的整数");
+export async function packageEnterprise({ payload, source, output, dev = false, release, runtime = writeRuntime }) {
 	const payloadDir = await directory(resolve(payload), "开源载荷");
 	const sourceDir = await directory(resolve(source), "企业目录");
 	const target = await outputTarget(output, [payloadDir, sourceDir]);
@@ -123,12 +137,12 @@ export async function packageEnterprise({ payload, source, output, dev = false, 
 		marker?.product === product &&
 			marker.platform === platform &&
 			typeof marker.version === "string" &&
-			releaseVersion.test(marker.version) &&
+			versionPattern.test(marker.version) &&
 			marker.channel === "stable" &&
 			typeof marker.pluginApiVersion === "string",
 		"开源载荷的标记无效：要用 package:windows 生成的正式频道载荷",
 	);
-	const version = build === undefined ? marker.version : `${marker.version}-${build}`;
+	const version = enterpriseVersion(release, marker.version);
 	for (const file of [`${product}.exe`, "resources/app.asar", "resources/flower.ico"]) {
 		const info = await lstat(join(payloadDir, file)).catch(() => undefined);
 		assert(info?.isFile() && info.size > 0, `开源载荷缺少 ${file}`);
@@ -171,6 +185,8 @@ export async function packageEnterprise({ payload, source, output, dev = false, 
 				product,
 				platform,
 				version,
+				// 所用的开源版本：程序启动时据此认出这份标记是和它一起打包的。
+				base: marker.version,
 				channel: "enterprise",
 				pluginApiVersion: marker.pluginApiVersion,
 				enterprise: { name: policy.product.name, appId: policy.product.appId },
@@ -186,14 +202,13 @@ export async function packageEnterprise({ payload, source, output, dev = false, 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
 	const { values, positionals } = parseArgs({
 		allowPositionals: true,
-		options: { dev: { type: "boolean", default: false }, build: { type: "string" } },
+		options: { dev: { type: "boolean", default: false }, release: { type: "string" } },
 	});
 	const [payload, source, output, ...rest] = positionals;
 	assert(
 		output && !rest.length,
-		"用法：package:enterprise -- <开源载荷目录> <企业目录> <新输出目录> [--dev] [--build <N>]",
+		"用法：package:enterprise -- <开源载荷目录> <企业目录> <新输出目录> [--dev] [--release <企业版本>]",
 	);
-	const build = values.build === undefined ? undefined : Number(values.build);
-	const { version, policy } = await packageEnterprise({ payload, source, output, dev: values.dev, build });
+	const { version, policy } = await packageEnterprise({ payload, source, output, ...values });
 	console.log(`企业${values.dev ? "开发包" : "载荷"} ${policy.product.name} ${version} 已生成 ${resolve(output)}`);
 }

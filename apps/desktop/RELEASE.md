@@ -21,24 +21,33 @@ macOS 免费分发版提供 `*-darwin-arm64-manual.dmg`（Apple Silicon）和 `*
 - 调度程序定期更新 `FLOWER_MAC_MINI_READY_AT`。托管机在分配前检查时间，缺失、异常或已满 3 分钟时改用 `macos-15`。检测到繁忙或桌面不可用时，调度程序将该记录置零。状态传播有延迟，已分配的作业会继续等待原机器。若仅重跑失败作业且复用了上轮的在线判定，则使用托管机。
 - 预演检查 `installer-darwin-arm64` 和验收日志。另核对“操作电脑”的截图、读取、填写、保存四项。缺少辅助功能或屏幕录制授权，或“文本编辑”已经打开时，须注明这些项目跳过。
 
-已排队的作业若遇 mini 离线，可恢复同一台机器接单。需要改用托管机时，清空开关后重新发起预演。正式发行先等原运行的 `publish` 成功再取消排队，通过 `flower-desktop-installers-vX.Y.Z` 补发安装包。手动预演只生成制品。
+已排队的作业若遇 mini 离线，可恢复同一台机器接单。需要改用托管机时，清空开关后重新发起预演。正式发行先等原运行的 `publish` 成功再取消排队，通过 `flower-desktop-installers-vX.Y.Z-beta.N` 补发安装包。手动预演只生成制品。
 
 ## 发布一个版本
 
-1. 将要发布的 Desktop、共享核心和工作流组成一个已推送的开源提交。版本号采用递增的三段数字。核对准备发布的 SHA，与 PR/预演验收的内容一致。
+每次先发测试版，试好了把同一个包转成稳定版。版本这样写：
+
+| 写在哪里 | 第 1 个测试版 | 第 2 个测试版 | 转正以后 |
+| --- | --- | --- | --- |
+| 标签、版本页、说明文件名、界面 | `0.2.0-beta.1` | `0.2.0-beta.2` | `0.2.0`（标签和说明文件名不变） |
+| 安装包文件名、清单、安装目录 | `0.2.0` | `0.2.0-2` | 不变，用的是同一个包 |
+
+测试多少次都不占稳定版的号。`0.2.0` 转正以后，下一个测试版从 `0.2.1-beta.1` 或 `0.3.0-beta.1` 开始，不能再发 `0.2.0-beta.N`。0.1.34 及更早的版本照原来的写法。
+
+1. 将要发布的 Desktop、共享核心和工作流组成一个已推送的开源提交，写好 `release-notes/<版本>.txt`。核对准备发布的 SHA，与 PR/预演验收的内容一致。
 2. 仅当 `RELEASE_TARGET=all` 时，在 **SilentFlower/flower** 的 Settings → Secrets and variables → Actions 配置下表五个仓库 Secrets，供正式 Mac 组包使用。保管好证书和私钥；它们用于后续版本的签名验证。Windows 作业使用 GitHub 自带的运行令牌。
-3. 在目标提交打上 `flower-desktop-vX.Y.Z` 标签，然后推送该标签。下面的版本号仅作示例。
+3. 在目标提交打上 `flower-desktop-vX.Y.Z-beta.N` 标签，然后推送该标签。下面的版本号仅作示例。
 
    ```sh
-   git tag -a flower-desktop-v0.1.5 <已核实的提交SHA> -m "Flower Desktop 0.1.5"
-   git push origin refs/tags/flower-desktop-v0.1.5
+   git tag -a flower-desktop-v0.2.0-beta.1 <已核实的提交SHA> -m "Flower Desktop 0.2.0-beta.1"
+   git push origin refs/tags/flower-desktop-v0.2.0-beta.1
    ```
 
 4. 在 Actions 核对本轮选定的平台均通过后，工作流发布对应标签的版本页，附上首装包、更新 ZIP 和 `SHA256SUMS.txt`。版本页此时是预发布，只有选了测试版的用户会收到。首次发布会另外建立固定的 `flower-desktop-beta` 与 `flower-desktop-stable` Release。版本页的更新 ZIP 可恢复单个版本的频道投放。
-5. 测试版用着没问题，再把它转为稳定版。转正用的是同一份安装包，不重新构建：
+5. 测试版用着没问题，再把它转为稳定版。只能转最新的那个测试版，用的是同一份安装包，不重新构建：
 
    ```sh
-   git push origin <同一个提交SHA>:refs/tags/flower-desktop-promote-v0.1.5
+   git push origin <同一个提交SHA>:refs/tags/flower-desktop-promote-v0.2.0-beta.1
    ```
 
    工作流进入默认分支后，也可在 Actions 的「Flower Desktop 转为稳定版」手工运行。中间有几个测试版没转正也没关系，稳定版的更新说明会合并它与上一个稳定版之间的全部改动。
@@ -79,7 +88,7 @@ FLOWER_RCODESIGN=<rcodesign 路径> node scripts/release-macos.mjs --version 0.1
 
 ## 更新与重试
 
-更新说明写在 `apps/desktop/release-notes/X.Y.Z.txt`：第一行写日期，`新功能`、`改进`、`修复`、`仅测试版` 各自单独成行作标题，下面每行一条。`仅测试版` 写只影响测试版用户的改动，合并成稳定版说明时会去掉。发行作业把它放进更新清单和更新日志，用户在「应用更新」里阅读。
+更新说明写在 `apps/desktop/release-notes/X.Y.Z-beta.N.txt`，每个测试版一份：第一个写这一版的全部改动，后面的只写比上一个测试版多了什么。转正时自动合并，不用另写。第一行写日期，`新功能`、`改进`、`修复`、`仅测试版` 各自单独成行作标题，下面每行一条。`仅测试版` 写只影响测试版用户的改动，合并成稳定版说明时会去掉。发行作业把它放进更新清单和更新日志，用户在「应用更新」里阅读。
 
 ```text
 2026-12-28
@@ -99,6 +108,6 @@ Mac 的 DMG 用于首次安装。应用内由 Electron 的原生 Squirrel 更新
 
 ## 补发首装包
 
-正式标签的安装包不等版本页公开：两种免费 Mac DMG 从原始源码标签与 Windows 主包同时构建，Windows EXE 在主包完成后用本次运行的便携 ZIP 制作，各自完成原有验收。版本页公开后，上架作业先核对本次便携 ZIP 与版本页公开的摘要一致，再附加安装包；不一致时拒绝上架，改用补发标签。安装包失败不影响稳定频道。手动预演（`workflow_dispatch`）同样构建并验收安装包，但不上架。已开启正式 Mac 更新的版本只补 Windows EXE。对历史版本可推送 `flower-desktop-installers-vX.Y.Z` 补发，首装包摘要另列于 `INSTALLER-SHA256SUMS.txt`。现有版本标签及更新清单继续使用原有内容。只修订 Windows 安装界面时使用 `flower-desktop-setup-vX.Y.Z-rN`：版本页将主下载链接指向通过验收的 `setup-rN.exe`，并附独立 `.sha256` 文件。
+正式标签的安装包不等版本页公开：两种免费 Mac DMG 从原始源码标签与 Windows 主包同时构建，Windows EXE 在主包完成后用本次运行的便携 ZIP 制作，各自完成原有验收。版本页公开后，上架作业先核对本次便携 ZIP 与版本页公开的摘要一致，再附加安装包；不一致时拒绝上架，改用补发标签。安装包失败不影响稳定频道。手动预演（`workflow_dispatch`）同样构建并验收安装包，但不上架。已开启正式 Mac 更新的版本只补 Windows EXE。对历史版本可推送 `flower-desktop-installers-vX.Y.Z-beta.N` 补发（0.1.34 及更早的写 `vX.Y.Z`），首装包摘要另列于 `INSTALLER-SHA256SUMS.txt`。现有版本标签及更新清单继续使用原有内容。只修订 Windows 安装界面时使用 `flower-desktop-setup-vX.Y.Z-beta.N-rM`：版本页将主下载链接指向通过验收的 `setup-rM.exe`，并附独立 `.sha256` 文件。
 
 npm 库继续使用仓根的 Changesets 流程。桌面应用的版本由标签传给打包程序。

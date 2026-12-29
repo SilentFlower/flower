@@ -1,25 +1,18 @@
 import { readFileSync } from "node:fs";
+import { newerVersion, versionPattern } from "./desktop-version.mjs";
 
 const macBundleId = "com.silentflower.flower-desktop";
 const stableRoot = "https://github.com/SilentFlower/flower/releases/download/flower-desktop-stable/";
 const architectures = new Set(["arm64", "x64"]);
-const versionPattern = /^(0|[1-9]\d{0,7})\.(0|[1-9]\d{0,7})\.(0|[1-9]\d{0,7})$/;
 
 /** 为原生更新和缓存指定正式或隔离应用身份。@param {string} channel 包内频道 @returns {string} Bundle ID */
 export function macApplicationId(channel) {
 	return channel === "stable" ? macBundleId : `${macBundleId}.${channel}`;
 }
 
-/** 解析用于组包和验证的三段式版本。@param {string} version 产品版本 @returns {number[] | undefined} 版本段 */
-export function macVersion(version) {
-	return typeof version === "string" && version === version.trim()
-		? versionPattern.exec(version)?.slice(1).map(Number)
-		: undefined;
-}
-
 /** 统一组包和更新端使用的 macOS 资产名。@param {string} version 产品版本 @param {string} arch 目标架构 @returns {object} 文件名 */
 export function macReleaseNames(version, arch) {
-	if (!macVersion(version) || !architectures.has(arch)) throw new Error("macOS 版本或架构无效。");
+	if (!versionPattern.test(version) || !architectures.has(arch)) throw new Error("macOS 版本或架构无效。");
 	const stem = `Flower-Desktop-${version}-darwin-${arch}`;
 	return { dmg: `${stem}.dmg`, zip: `${stem}.zip`, feed: `flower-desktop-mac-${arch}.json` };
 }
@@ -67,14 +60,6 @@ export function macReleaseFeed({ version, arch, config, notes = "", date = new D
 		url: new URL(zip, channel.url ?? stableRoot).href,
 	};
 	return { currentRelease: version, releases: [{ version, updateTo }] };
-}
-
-function isNewer(candidate, current) {
-	const left = macVersion(candidate);
-	const right = macVersion(current);
-	if (!left || !right) return false;
-	const first = left.findIndex((part, index) => part !== right[index]);
-	return first >= 0 && left[first] > right[first];
 }
 
 /** 将 Electron 的 Squirrel.Mac 状态与退出交接接入工作台。@param {object} options 原生更新器、构建配置与任务门禁 @returns {object} 工作台更新接口 */
@@ -125,7 +110,7 @@ export function createMacDesktopUpdater({ native, config, version, notify, busy,
 			// Electron 的 JS 事件包含 event，底层桥接也存在直接传递说明字符串的形态。
 			const [notes, candidateVersion, , url] = typeof args[0] === "string" ? args : args.slice(1);
 			if (
-				!isNewer(candidateVersion, version) ||
+				!newerVersion(candidateVersion, version) ||
 				url !== new URL(macReleaseNames(candidateVersion, config.arch).zip, config.url).href
 			) {
 				publish("error", "macOS 更新版本或制品地址无效。");

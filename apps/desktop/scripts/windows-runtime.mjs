@@ -19,8 +19,9 @@ export async function writeRuntime(source, target, { icon, product, version }) {
 	Resource.IconGroupEntry.replaceIconsForResource(resources.entries, groups[0].id, groups[0].lang, icons);
 	const [info] = Resource.VersionInfo.fromEntries(resources.entries);
 	assert(info, "运行文件缺少版本资源");
-	// PE 的数字版本每段只容纳 16 位，完整产品版本始终写入显示字符串。
-	if (version.split(".").every((part) => Number(part) <= 65535)) info.setProductVersion(version);
+	// PE 的数字版本是四段，-N 当第四段；每段只容纳 16 位，完整产品版本始终写入显示字符串。
+	const digits = version.replace("-", ".");
+	if (digits.split(".").every((part) => Number(part) <= 65535)) info.setProductVersion(digits);
 	// 可执行文件名不随企业产品名变（启动器与更新安装按它找程序），OriginalFilename 保持一致。
 	for (const language of info.getAllLanguagesForStringValues()) {
 		info.setStringValues(language, {

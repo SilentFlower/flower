@@ -339,7 +339,9 @@ try {
 	await themeButton.press("Enter");
 	await page.locator("#settings-appearance").press("Enter");
 	await themeDialog.waitFor();
-	const desktopVersion = await page.evaluate(() => window.flower.state().then(({ version }) => version));
+	const desktopVersion = await page.evaluate(() =>
+		window.flower.state().then(({ desktopUpdate }) => desktopUpdate.currentLabel),
+	);
 	assert.match(desktopVersion, /^\d+\.\d+\.\d+/);
 	assert.equal(await page.locator("#desktop-version").textContent(), desktopVersion);
 	assert.equal(await themeButton.getAttribute("aria-label"), `本机工作台，版本 ${desktopVersion}，应用设置`);

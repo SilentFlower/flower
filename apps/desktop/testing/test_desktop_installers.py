@@ -48,8 +48,8 @@ class InstallerTests(unittest.TestCase):
             root = Path(temp)
             for name in names:
                 (root / name).write_bytes(b"new " + name.encode())
-            installers.publish(root, version, True)
-            installers.publish(root, version, True)
+            installers.publish(root, version, version, True)
+            installers.publish(root, version, version, True)
             self.assertEqual(uploaded, names[1:] + [installers.SUMS])
             expected = "".join(f"{hashlib.sha256(remote[n]).hexdigest()}  {n}\n" for n in sorted(names))
             self.assertEqual(remote[installers.SUMS].decode(), expected)
@@ -69,7 +69,7 @@ class InstallerTests(unittest.TestCase):
                 patch.object(installers, "upload", side_effect=lambda tag, rid, path, old: installers.sha(path)) as uploaded:
             folder = Path(tmp)
             (folder / (prefix + ".exe")).write_bytes(b"windows")
-            installers.publish(folder, "0.1.5", False, "2")
+            installers.publish(folder, "0.1.5", "0.1.5", False, "2")
             self.assertEqual([c.args[2].name for c in uploaded.call_args_list], [prefix + "-r2.exe", prefix + "-r2.exe.sha256"])
             self.assertIn("- macOS：原有下载", api.call_args.args[-1])
             self.assertIn(prefix + "-r2.exe", api.call_args.args[-1])
@@ -78,33 +78,35 @@ class InstallerTests(unittest.TestCase):
             (folder / (prefix + ".exe")).write_bytes(b"previous")
             known[prefix + "-r3.exe"] = {"id": 3}
             with self.assertRaisesRegex(ValueError, "更新"):
-                installers.publish(folder, "0.1.5", False, "2")
+                installers.publish(folder, "0.1.5", "0.1.5", False, "2")
 
     def test_portable_digest_must_match_public_release(self):
-        version = "0.1.8"
-        tag = "flower-desktop-v" + version
+        # 附件按包里的版本命名，版本页按标签写法找。
+        version, label = "0.2.0-2", "0.2.0-beta.2"
+        tag = "flower-desktop-v" + label
         portable = f"Flower-Desktop-{version}-win32-x64-portable.zip"
         setup = f"Flower-Desktop-{version}-win32-x64-setup.exe"
         public = hashlib.sha256(b"public portable").hexdigest()
         item = {"id": 2, "tag_name": tag, "draft": False, "prerelease": False, "body": ""}
         known = {portable: {"state": "uploaded", "size": 15, "digest": "sha256:" + public}}
-        with tempfile.TemporaryDirectory() as temp, patch.object(installers, "api", return_value=item), \
+        with tempfile.TemporaryDirectory() as temp, patch.object(installers, "api", return_value=item) as api, \
                 patch.object(installers, "release_assets", return_value=known), \
                 patch.object(installers, "upload", side_effect=lambda tag, rid, path, old: installers.sha(path)) as uploaded:
             root = Path(temp)
             (root / setup).write_bytes(b"setup")
             # 版本页公开后重跑时重建的便携包字节不同：拒绝上架，不上传任何文件。
             rebuilt = hashlib.sha256(b"rebuilt portable").hexdigest()
-            with self.assertRaisesRegex(ValueError, f"flower-desktop-installers-v{version}"):
-                installers.publish(root, version, False, portable=rebuilt)
+            with self.assertRaisesRegex(ValueError, f"flower-desktop-installers-v{label} 补发"):
+                installers.publish(root, version, label, False, portable=rebuilt)
             uploaded.assert_not_called()
-            installers.publish(root, version, False, portable=public)
+            installers.publish(root, version, label, False, portable=public)
             self.assertEqual([c.args[2].name for c in uploaded.call_args_list], [setup, installers.SUMS])
+            self.assertEqual(api.call_args_list[0].args[0], "releases/tags/" + tag)
 
     def test_draft_is_not_modified(self):
         with patch.object(installers, "api", return_value={"draft": True}), patch.object(installers, "gh") as gh:
             with self.assertRaisesRegex(ValueError, "已公开的版本"):
-                installers.publish(Path("."), "0.1.5", True)
+                installers.publish(Path("."), "0.1.5", "0.1.5", True)
             gh.assert_not_called()
 
 

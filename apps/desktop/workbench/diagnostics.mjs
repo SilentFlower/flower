@@ -27,7 +27,7 @@ const officialStates = {
  * 生成可复制、可导出的诊断信息，整体经运行日志的脱敏规则处理。
  * @param {object} info 诊断数据
  * @param {string} info.generatedAt 生成时间
- * @param {string} info.version 应用版本
+ * @param {string} info.version 包里的版本 @param {string} info.label 给人看的版本 @param {string} [info.base] 企业包所用的开源产品与版本
  * @param {string} info.channel 产品线：stable、qa 或 enterprise
  * @param {{track?: string, beta?: boolean}} [info.update] 更新状态：选的更新渠道、当前版本是不是测试版
  * @param {string} info.platform 平台
@@ -53,7 +53,14 @@ export function diagnosticText(info, home) {
 	const lines = [
 		`${brand.product} 诊断信息`,
 		`生成时间：${info.generatedAt}`,
-		`应用版本：${info.version}${info.update?.beta ? " 测试版" : ""}（${info.channel}，更新渠道：${info.update?.track === "beta" ? "测试版" : "稳定版"}）`,
+		`应用版本：${info.label}${info.update?.beta ? " 测试版" : ""}（${[
+			info.channel,
+			info.label !== info.version && `包 ${info.version}`,
+			info.base && `基于 ${info.base}`,
+			`更新渠道：${info.update?.track === "beta" ? "测试版" : "稳定版"}`,
+		]
+			.filter(Boolean)
+			.join("，")}）`,
 		`平台：${info.platform} ${info.arch}${info.system ? `，系统版本 ${info.system}` : ""}`,
 		`运行环境：${[
 			["Electron", info.electron],

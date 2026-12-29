@@ -5,6 +5,11 @@ on:
   workflow_call:
     inputs:
       version:
+        description: 包里的版本，如 0.2.0-2
+        required: true
+        type: string
+      label:
+        description: 标签用的写法，如 0.2.0-beta.2
         required: true
         type: string
       sha:
@@ -33,6 +38,7 @@ jobs:
     timeout-minutes: 25
     env:
       VERSION: ${{ inputs.version }}
+      LABEL: ${{ inputs.label }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -58,7 +64,7 @@ jobs:
             $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $downloads $portable)).Hash.ToLowerInvariant()
             Set-Content -LiteralPath (Join-Path $downloads SHA256SUMS.txt) -Value "$hash  $portable" -NoNewline
           } else {
-            gh release download "flower-desktop-v$env:VERSION" --repo $env:GITHUB_REPOSITORY -p '*-win32-x64-portable.zip' -p SHA256SUMS.txt --dir $downloads
+            gh release download "flower-desktop-v$env:LABEL" --repo $env:GITHUB_REPOSITORY -p '*-win32-x64-portable.zip' -p SHA256SUMS.txt --dir $downloads
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
           }
           gh release download is-7_1_1 --repo jrsoftware/issrc -p innosetup-7.1.1-x64.exe --dir $downloads

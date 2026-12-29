@@ -2,7 +2,7 @@
  * Mac 企业打包：把开源版 Mac 免费分发版（临时签名的 DMG）与企业的随包扩展、策略组合成企业 Mac 包，重新做临时签名，
  * 出 zip（首装与自动更新共用）与更新清单。Linux 与 macOS 都能跑，不改开源版程序（app.asar 原样）。
  * 用法：node scripts/package-enterprise-mac.mjs --dmg <免费分发版 DMG> --arch arm64|x64 --version <开源版本>
- *   <企业目录> <新输出目录> [--build <N>] [--notes <更新说明文件>]
+ *   <企业目录> <新输出目录> [--release <企业版本>] [--notes <更新说明文件>]
  * 要 7-Zip（7zz，解 DMG）与 rcodesign（临时签名），按 FLOWER_7ZIP、FLOWER_RCODESIGN 或 PATH 查找。
  * 用与载荷同一版本的打包工具：DMG 里没有构建标记，插件接口版本按工具自带的源码核对；--version 与 DMG 的版本要一致。
  * 输出 Flower-Desktop-<版本>-darwin-<架构>.zip 与 flower-desktop-update-darwin-<架构>.json（与 Windows 清单同目录发布）。
@@ -16,11 +16,12 @@ import { tmpdir } from "node:os";
 import { extname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
-import { macApplicationId, macVersion } from "../workbench/desktop-update-macos.mjs";
+import { macApplicationId } from "../workbench/desktop-update-macos.mjs";
+import { versionPattern } from "../workbench/desktop-version.mjs";
 import { policyFile } from "../workbench/enterprise-policy.mjs";
 import { macExecutableArch } from "../workbench/mac-update-install.mjs";
 import { pluginApiVersion } from "../workbench/plugin-manifest.mjs";
-import { directory, outputTarget, readEnterpriseSource } from "./package-enterprise.mjs";
+import { directory, enterpriseVersion, outputTarget, readEnterpriseSource } from "./package-enterprise.mjs";
 
 const product = "Flower Desktop";
 const buildMarker = "flower-desktop-build.json";
@@ -83,10 +84,10 @@ async function assertHelpers(contents) {
 
 /**
  * 组合企业 Mac 包。失败时只删除本次创建的输出目录与临时目录。
- * @param {{dmg: string, arch: "arm64" | "x64", version: string, source: string, output: string, build?: number, notes?: string,
+ * @param {{dmg: string, arch: "arm64" | "x64", version: string, source: string, output: string, release?: string, notes?: string,
  *   tools?: {extract: (dmg: string, into: string) => unknown, sign: (app: string) => unknown}}} options
- *   免费分发版 DMG、架构、开源版本（与 DMG 一致）、企业目录、新输出目录；build 企业构建号；notes 更新说明；tools 解包与签名（测试可替换）
- * @returns {Promise<{version: string, policy: object, zip: string, manifest: string}>} 完整版本、规范化后的策略、zip 与清单路径
+ *   免费分发版 DMG、架构、开源版本（与 DMG 一致）、企业目录、新输出目录；release 企业自己的版本（见 package-enterprise.mjs）；notes 更新说明；tools 解包与签名（测试可替换）
+ * @returns {Promise<{version: string, policy: object, zip: string, manifest: string}>} 企业包的版本、规范化后的策略、zip 与清单路径
  */
 export async function packageEnterpriseMac({
 	dmg,
@@ -94,13 +95,13 @@ export async function packageEnterpriseMac({
 	version,
 	source,
 	output,
-	build,
+	release,
 	notes = "",
 	tools = defaultTools,
 }) {
 	assert(arch === "arm64" || arch === "x64", "--arch 要是 arm64 或 x64");
-	assert(macVersion(version), "--version 要是开源发行版本（如 0.1.22）");
-	assert(build === undefined || (Number.isInteger(build) && build >= 2 && build <= 9999), "构建号要是 2～9999 的整数");
+	assert(versionPattern.test(version), "--version 要是开源发行版本（如 0.2.0 或 0.2.0-2）");
+	const fullVersion = enterpriseVersion(release, version);
 	assert(typeof notes === "string" && notes.length <= 4000, "更新说明限 4000 字符");
 	const dmgPath = await realpath(resolve(dmg));
 	assert((await lstat(dmgPath)).isFile(), `DMG 要是文件：${dmgPath}`);
@@ -112,7 +113,6 @@ export async function packageEnterpriseMac({
 		const info = await lstat(join(sourceDir, macIcon));
 		assert(info.isFile() && info.size > 0 && info.size <= macIconLimit, `Mac 图标 ${macIcon} 要是不超过 1 MB 的文件`);
 	}
-	const fullVersion = build === undefined ? version : `${version}-${build}`;
 	const platform = `darwin-${arch}`;
 
 	await mkdir(target);
@@ -149,6 +149,8 @@ export async function packageEnterpriseMac({
 		// 改身份：应用标识与显示名换成企业的；辅助程序的标识按开源前缀整体替换（.helper 后缀保留）。
 		info = withPlistValue(info, "CFBundleIdentifier", appId);
 		info = withPlistValue(info, "CFBundleDisplayName", name);
+		// 访达「显示简介」里看到的版本：只写到第三段，同一个包转成稳定版后也对。程序自己不读它。
+		info = withPlistValue(info, "CFBundleShortVersionString", fullVersion.split("-")[0]);
 		await writeFile(infoPath, info);
 		for (const helper of helpers) {
 			const path = join(contents, "Frameworks", `${helper}.app`, "Contents", "Info.plist");
@@ -177,6 +179,7 @@ export async function packageEnterpriseMac({
 				product,
 				platform,
 				version: fullVersion,
+				base: version,
 				channel: "enterprise",
 				pluginApiVersion,
 				enterprise: { name, appId },
@@ -220,14 +223,14 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
 			dmg: { type: "string" },
 			arch: { type: "string" },
 			version: { type: "string" },
-			build: { type: "string" },
+			release: { type: "string" },
 			notes: { type: "string" },
 		},
 	});
 	const [source, output, ...rest] = positionals;
 	assert(
 		values.dmg && values.arch && values.version && output && !rest.length,
-		"用法：package-enterprise-mac.mjs --dmg <DMG> --arch arm64|x64 --version <开源版本> <企业目录> <新输出目录> [--build <N>] [--notes <文件>]",
+		"用法：package-enterprise-mac.mjs --dmg <DMG> --arch arm64|x64 --version <开源版本> <企业目录> <新输出目录> [--release <企业版本>] [--notes <文件>]",
 	);
 	const result = await packageEnterpriseMac({
 		dmg: values.dmg,
@@ -235,7 +238,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
 		version: values.version,
 		source,
 		output,
-		build: values.build === undefined ? undefined : Number(values.build),
+		release: values.release,
 		notes: values.notes ? (await readFile(resolve(values.notes), "utf8")).trim() : "",
 	});
 	console.log(`企业 Mac 包 ${result.policy.product.name} ${result.version}（${values.arch}）已生成 ${resolve(output)}`);

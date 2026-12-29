@@ -12,7 +12,7 @@ import { pluginApiVersion } from "../workbench/plugin-manifest.mjs";
 import { buildComputerHelper } from "./build-computer-helper.mjs";
 import { buildWslHelper } from "./build-wsl-helper.mjs";
 import { monacoResources, pruneMonaco } from "./monaco-runtime.mjs";
-import { buildMarker, packChannel, platform, product, releaseVersion } from "./windows-release-contract.mjs";
+import { buildMarker, packChannel, platform, product, versionPattern } from "./windows-release-contract.mjs";
 import { writeRuntime } from "./windows-runtime.mjs";
 
 const { values, positionals } = parseArgs({
@@ -34,7 +34,7 @@ const application = await readJson(join(workspace, "package.json"));
 const { electronVersion } = application.config;
 const distro = `electron-v${electronVersion}-win32-x64.zip`;
 const version = values.version ?? application.version;
-assert(releaseVersion.test(version), "产品版本应使用三段数字版本号");
+assert(versionPattern.test(version), "版本要写成包里的样子：0.2.0 或 0.2.0-2（第 2 个测试版）");
 const channel = packChannel(values["qa-source"]);
 const checkedSum = (await readFile(resolve(sumsArg), "utf8"))
 	.split(/\r?\n/)

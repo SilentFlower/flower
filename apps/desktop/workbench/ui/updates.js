@@ -187,18 +187,18 @@ window.flowerUpdates = (() => {
 			historyGroup.hidden = !history.length;
 			historyMore.hidden = historyOpen || history.length <= historyCount;
 			by("desktop-update-history-list").replaceChildren(
-				...history.slice(0, historyOpen ? undefined : historyCount).map(({ version, date, beta, groups }) => {
+				...history.slice(0, historyOpen ? undefined : historyCount).map(({ version, label, date, beta, groups }) => {
 					const row = element("button", "update-history-row");
 					row.type = "button";
 					row.setAttribute("aria-haspopup", "dialog");
 					const name = element("span", "update-history-version");
-					name.append(element("strong", "", version), ...(beta ? [betaTag()] : []));
+					name.append(element("strong", "", label), ...(beta ? [betaTag()] : []));
 					row.append(
 						name,
 						element("span", "update-history-summary", summary(groups)),
 						element("small", "update-history-date", dateText(date)),
 					);
-					row.addEventListener("click", () => openNotes({ version }, row));
+					row.addEventListener("click", () => openNotes({ version, label }, row));
 					return row;
 				}),
 			);
@@ -211,7 +211,8 @@ window.flowerUpdates = (() => {
 		 * @returns {void}
 		 */
 		function renderReminder(percent, preparing) {
-			const { phase, currentVersion, version, notes, scheduled, canRestart, installPolicy, error } = state ?? {};
+			const { phase, currentVersion, currentLabel, version, label, notes, scheduled, canRestart, installPolicy, error } =
+				state ?? {};
 			const found = Boolean(version);
 			// 重启后更新服务不再保留这一版的说明，也不知道是从哪一版更新来的，就绪时先存下。
 			if (phase === "ready" && found && notice()?.version !== version)
@@ -233,10 +234,10 @@ window.flowerUpdates = (() => {
 			reminder.dataset.mode = mode;
 			const nativeExit = installPolicy === "on-exit";
 			const titles = {
-				downloading: `发现新版本 ${version}`,
-				interrupted: `新版本 ${version} 下载中断`,
-				ready: `新版本 ${version} 已就绪`,
-				updated: `已更新到 ${currentVersion}`,
+				downloading: `发现新版本 ${label}`,
+				interrupted: `新版本 ${label} 下载中断`,
+				ready: `新版本 ${label} 已就绪`,
+				updated: `已更新到 ${currentLabel}`,
 			};
 			const details = {
 				downloading: preparing
@@ -282,7 +283,7 @@ window.flowerUpdates = (() => {
 
 		/**
 		 * 打开更新日志。
-		 * @param {{version?: string, updated?: boolean}} what version 为历史里的一版；updated 为刚更新完，看从上一版到现在的改动；都不给时看可更新到的新版本
+		 * @param {{version?: string, label?: string, updated?: boolean}} what version 为历史里的一版，label 是它给人看的写法；updated 为刚更新完，看从上一版到现在的改动；都不给时看可更新到的新版本
 		 * @param {HTMLElement} opener 关闭后焦点回到这里
 		 * @returns {void}
 		 */
@@ -291,7 +292,7 @@ window.flowerUpdates = (() => {
 			notesPending = !what.version && !what.updated;
 			renderNotesAction();
 			const name = window.flowerBrand.name;
-			showText(by("update-notes-title"), what.version ? `${name} ${what.version}` : "更新内容");
+			showText(by("update-notes-title"), what.version ? `${name} ${what.label}` : "更新内容");
 			by("update-notes-meta").replaceChildren();
 			notesVersions.hidden = true;
 			notesBody.replaceChildren(element("p", "changelog-empty", "正在读取更新日志…"));
@@ -315,7 +316,7 @@ window.flowerUpdates = (() => {
 			const name = window.flowerBrand.name;
 			const meta = by("update-notes-meta");
 			const single = (release) => {
-				showText(by("update-notes-title"), `${name} ${release.version}`);
+				showText(by("update-notes-title"), `${name} ${release.label}`);
 				meta.replaceChildren(...(release.beta ? [betaTag()] : []), dateText(release.date));
 			};
 			const body = (groups) => {
@@ -329,7 +330,7 @@ window.flowerUpdates = (() => {
 			if (releases.length < 2) {
 				const release = releases[0] ??
 					view.history.find(({ version }) => version === (what.version ?? state.currentVersion)) ?? {
-						version: what.version ?? state.currentVersion,
+						label: what.label ?? state.currentLabel,
 						groups: [],
 					};
 				single(release);
@@ -355,7 +356,7 @@ window.flowerUpdates = (() => {
 			notesVersions.replaceChildren(
 				choice("全部", all),
 				...releases.map((release) =>
-					choice(release.version, () => {
+					choice(release.label, () => {
 						single(release);
 						body(release.groups);
 					}),
@@ -384,7 +385,7 @@ window.flowerUpdates = (() => {
 		}
 
 		function render() {
-			const { phase, currentVersion, version, channel, received, size, scheduled, canRestart, error, installPolicy } =
+			const { phase, currentLabel, version, channel, received, size, scheduled, canRestart, error, installPolicy, base } =
 				state ?? {};
 			const nativeExit = installPolicy === "on-exit";
 			const manual = nativeExit && phase === "unavailable";
@@ -399,7 +400,7 @@ window.flowerUpdates = (() => {
 			badge.hidden = !(ready || downloading || interrupted);
 			badge.dataset.phase = phase ?? "";
 			showText(badgeLabel, downloading && !preparing && knownSize ? `下载更新 ${percent}%` : label);
-			badge.title = `${version ? `${window.flowerBrand.name} ${version} · ` : ""}${label}，查看应用更新`;
+			badge.title = `${version ? `${window.flowerBrand.name} ${state.label} · ` : ""}${label}，查看应用更新`;
 			miniProgress.hidden = !downloading;
 			if (downloading) {
 				for (const bar of [miniProgress, progress]) {
@@ -409,6 +410,12 @@ window.flowerUpdates = (() => {
 			}
 			// 「应用更新」导航按钮由插件登记生成，可能尚未登记或已停用，每次按 ID 现取。
 			by("settings-update")?.classList.toggle("has-desktop-update", ready || downloading || interrupted);
+			// 侧栏的版本号也在这里写：取到线上日志才知道是不是测试版，那时只有更新状态会变。
+			for (const id of ["desktop-version", "sidebar-user-version"]) showText(by(id), currentLabel ?? "");
+			by("theme-open").setAttribute(
+				"aria-label",
+				currentLabel ? `本机工作台，版本 ${currentLabel}，应用设置` : "本机工作台，应用设置",
+			);
 			by("desktop-version-beta").hidden = !state?.beta;
 			renderReminder(percent, preparing);
 			renderNotesAction();
@@ -416,11 +423,13 @@ window.flowerUpdates = (() => {
 
 			showText(
 				by("desktop-update-version"),
-				currentVersion
-					? `${window.flowerBrand.product} ${currentVersion}${channel === "qa" && !manual ? "（验收包）" : ""}`
+				currentLabel
+					? `${window.flowerBrand.product} ${currentLabel}${channel === "qa" && !manual ? "（验收包）" : ""}`
 					: "",
 			);
 			by("desktop-update-beta").hidden = !state?.beta;
+			// 企业版有自己的版本号，写明用的是哪个开源版本；第几次打包只有排查问题时才用得上，见诊断。
+			showText(by("desktop-update-base"), base ? `基于 ${base.split("-")[0]}` : "");
 			const checking = phase === "checking" || manualCheck;
 			const kept =
 				phase === "checking" && !actionError && lastResult && lastResult.track === state.track
@@ -436,7 +445,7 @@ window.flowerUpdates = (() => {
 				state?.checkedAt && phase !== "installing" ? `上次检查：${clock.format(state.checkedAt)}` : "",
 			);
 			candidate.hidden = !version;
-			showText(by("desktop-update-release"), version ? `新版本 ${version}` : "");
+			showText(by("desktop-update-release"), version ? `新版本 ${state.label}` : "");
 			showText(
 				by("desktop-update-release-meta"),
 				[dateText(log?.pending?.releases[0]?.date), size && `${megabytes.format(size / 1048576)} MB`]

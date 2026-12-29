@@ -28,10 +28,12 @@
 #ifndef PublisherUrl
   #define PublisherUrl "https://github.com/SilentFlower/flower"
 #endif
+; 给人看的版本只写到第三段：同一个安装程序会从测试版原样转成稳定版，不能写死是第几个测试版。
+#define ShownVersion Copy(Version, 1, Pos("-", Version + "-") - 1)
 [Setup]
 AppId={#AppId}
 AppName={#AppName}
-AppVersion={#Version}
+AppVersion={#ShownVersion}
 AppPublisher={#Publisher}
 AppPublisherURL={#PublisherUrl}
 DefaultDirName={userpf}\{#DirName}
@@ -193,7 +195,7 @@ begin
   end;
 end;
 
-{ 版本号「主.次.修订」或企业重打的「主.次.修订-构建号」：构建号当第四段比，不带构建号时第四段是 0，
+{ 版本号「主.次.修订」或「主.次.修订-N」：N 当第四段比，不带 N 时第四段是 0，
   顺序与启动器、工作台一致（0.1.21 < 0.1.21-2 < 0.1.22）。 }
 function ParseVersion(Value: String; var Version: Int64): Boolean;
 begin
@@ -335,7 +337,7 @@ begin
   WizardForm.FilenameLabel.Visible := False;
   VersionLabel := TNewStaticText.Create(WizardForm);
   VersionLabel.Parent := WizardForm;
-  VersionLabel.Caption := 'Windows x64   ·   {#Version}';
+  VersionLabel.Caption := 'Windows x64   ·   {#ShownVersion}';
   VersionLabel.Font.Size := 9;
   VersionLabel.Font.Color := $6B616A;
   VersionLabel.Left := ScaleX(18);

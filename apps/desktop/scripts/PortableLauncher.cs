@@ -17,7 +17,7 @@ internal static class PortableLauncher
     private const string Identity = "flower-desktop-portable-1";
     private const string UpdateMode = "--flower-apply-update";
     private const int WaitForQuit = 45000;
-    // 开源版「主.次.修订」；企业在开源版本不变时重打的包带构建号「主.次.修订-构建号」（2～9999），与工作台的 desktop-version.mjs 一致。
+    // 「主.次.修订」是这个号的第 1 次打包，「主.次.修订-N」（2～9999）是第 N 次，与工作台的 desktop-version.mjs 一致。
     private static readonly Regex VersionPattern = new Regex(@"\A(0|[1-9][0-9]{0,7})\.(0|[1-9][0-9]{0,7})\.(0|[1-9][0-9]{0,7})(-([2-9]|[1-9][0-9]{1,3}))?\z");
     private static readonly Regex NoncePattern = new Regex(@"\A[0-9a-f]{32}\z");
     private static readonly Encoding Utf8 = new UTF8Encoding(false);
@@ -207,7 +207,7 @@ internal static class PortableLauncher
         return marker;
     }
 
-    // 构建号当第四段比：不带构建号的第四段未定义、比任何构建号都小，0.1.21 < 0.1.21-2 < 0.1.22，与工作台判断更新的顺序一致。
+    // 第几次打包当第四段比：不带的第四段未定义、比带的都小，0.1.21 < 0.1.21-2 < 0.1.22，与工作台判断更新的顺序一致。
     private static Version Comparable(string version) { return new Version(version.Replace('-', '.')); }
 
     private static string VersionExecutable(string version) { return Path.Combine(VersionDirectory(version), Executable); }

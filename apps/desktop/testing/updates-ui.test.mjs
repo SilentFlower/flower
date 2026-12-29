@@ -64,7 +64,10 @@ function page({ view, answers = [], stored = {} } = {}) {
 	});
 	const by = (id) => document.getElementById(id);
 	by("desktop-update").hidden = false;
-	return { window, document, by, sync, calls, asked, store };
+	// 主进程总会给出给人看的写法；0.2.0 之前的版本两种写法相同。
+	const labelled = (state) =>
+		sync({ currentLabel: state.currentVersion, ...(state.version && { label: state.version }), ...state });
+	return { window, document, by, sync: labelled, calls, asked, store };
 }
 const base = { channel: "stable", tracks: ["stable", "beta"], scheduled: false, canRestart: false };
 
@@ -316,4 +319,52 @@ test("更新完成后的提醒：记得从哪一版来，日志给出这一段�
 	by("update-reminder-close").dispatchEvent(new window.Event("click"));
 	assert.equal(first.store.has(key), true);
 	assert.equal(by("update-reminder").hidden, true);
+});
+
+test("带后缀的版本：侧栏、更新页、提醒与更新记录都用给人看的写法，写明所用的开源版本；转正后只换显示", async () => {
+	const log = (stable) => [
+		{ version: "1.0.0-3", stable: false, notes: "修复\n丙：三" },
+		{ version: "1.0.0-2", stable, notes: "修复\n乙：二" },
+		{ version: "1.0.0", stable: false, notes: "新功能\n甲：一" },
+	];
+	const target = { version: "1.0.0-3", notes: "" };
+	let view = { ...changelogView({ entries: log(false), current: "1.0.0", target, track: "beta" }), latest: {} };
+	const { window, by, sync } = page({ view: () => view });
+	const state = { ...base, channel: "enterprise", currentVersion: "1.0.0", track: "beta", base: "Flower 0.2.0-4" };
+	sync({
+		...state,
+		phase: "ready",
+		currentLabel: "1.0.0-beta.1",
+		version: "1.0.0-3",
+		label: "1.0.0-beta.3",
+		beta: true,
+	});
+	await settled();
+	const texts = (...ids) => ids.map((id) => by(id).textContent);
+	assert.deepEqual(texts("desktop-version", "sidebar-user-version"), ["1.0.0-beta.1", "1.0.0-beta.1"]);
+	assert.match(by("theme-open").getAttribute("aria-label"), /版本 1\.0\.0-beta\.1/);
+	assert.deepEqual(
+		texts("desktop-update-version", "desktop-update-base", "desktop-update-release", "update-reminder-title"),
+		["Flower Desktop 1.0.0-beta.1", "基于 Flower 0.2.0", "新版本 1.0.0-beta.3", "新版本 1.0.0-beta.3 已就绪"],
+	);
+	by("desktop-update-notes-open").dispatchEvent(new window.Event("click"));
+	await settled();
+	await settled();
+	assert.equal(by("update-notes-title").textContent, "Flower 1.0.0-beta.3");
+	assert.equal(by("update-notes-meta").textContent, "从 1.0.0-beta.1 起，合并 2 个版本的更新");
+	assert.deepEqual(
+		[...by("update-notes-versions").children].map((node) => node.textContent),
+		["全部", "1.0.0-beta.3", "1.0.0-beta.2"],
+	);
+
+	// 手上的第 2 个测试版转成了稳定版：程序没换，取到日志后显示就变了。
+	view = { ...changelogView({ entries: log(true).slice(1), current: "1.0.0-2", track: "stable" }), latest: {} };
+	sync({ ...state, phase: "current", track: "stable", currentVersion: "1.0.0-2", currentLabel: "1.0.0", log: 2 });
+	await settled();
+	assert.deepEqual(texts("desktop-version", "desktop-update-version"), ["1.0.0", "Flower Desktop 1.0.0"]);
+	assert.deepEqual([by("desktop-version-beta").hidden, by("desktop-update-beta").hidden], [true, true]);
+	assert.deepEqual(
+		[...by("desktop-update-history-list").querySelectorAll("strong")].map((node) => node.textContent),
+		["1.0.0"],
+	);
 });

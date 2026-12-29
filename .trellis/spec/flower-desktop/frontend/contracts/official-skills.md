@@ -39,7 +39,7 @@ createSkillUpdates({ plugin, bundled, directory, appVersion, components, publicK
 
 ### 4. 发布
 
-- 改完 `official-skills/flower-office/` 就换 `release.json` 的 `version`；用到新的工具或组件时同时提高 `minApp` / `needs`。随应用发布的那一份就是它，不必另外发。
+- 改完 `official-skills/flower-office/` 就换 `release.json` 的 `version`；用到新的工具或组件时同时提高 `minApp` / `needs`。`minApp` 比的是开源版本（包里的写法），企业包也按 `app.getVersion()` 比，不看企业自己的版本。随应用发布的那一份就是它，不必另外发。
 - 推标签 `flower-office-skills-publish-v<版本>` 发到测试版，`-promote-` 转成稳定版（原样照抄，不重新读仓库），`-revoke-` 两边作废。只随应用发过的版本也能作废，标签要打在带着那一版的提交上（脚本核对仓库里的版本号，防止写错）。作废过的版本号不能再用。
 - 三个动作排队执行（`queue: max`，缺省的排队会让后来的顶掉等着的撤回）。中断后重跑同一个任务，结果逐字节相同。
 - 签名私钥只在流水线密钥 `FLOWER_SKILL_SIGNING_KEY` 里，由 `node scripts/skills-feed.mjs new-key` 生成并直接存入。换公钥要随应用发版，旧应用从此收不到新技能，一直用手上的。

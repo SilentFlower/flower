@@ -49,7 +49,7 @@ class Hub:
         if path == "releases" and "POST" in args:
             self.serial += 1
             self.releases[fields["tag_name"]] = {"id": self.serial, "tag_name": fields["tag_name"], "draft": True,
-                                                 "prerelease": False, "latest": False, "files": {}}
+                                                 "prerelease": False, "latest": False, "title": fields["name"], "files": {}}
             self.write("创建草稿 " + fields["tag_name"])
             return json.dumps(self.view(self.releases[fields["tag_name"]]))
         if path.startswith("releases/tags/"):
@@ -94,6 +94,8 @@ class Hub:
         else:
             item["draft"] = item["draft"] and "--draft=false" not in args
             item["prerelease"] = "--prerelease" in args or (item["prerelease"] and "--prerelease=false" not in args)
+            if "--title" in args:
+                item["title"] = args[args.index("--title") + 1]
             if "--latest" in args:
                 for other in self.releases.values():
                     other["latest"] = other is item
@@ -115,7 +117,7 @@ class ReleaseTests(unittest.TestCase):
         self.scratch = tempfile.TemporaryDirectory()
         self.addCleanup(self.scratch.cleanup)
         self.root = Path(self.scratch.name) / "assets"
-        self.build("1.10.3")
+        self.build("0.1.103")
 
     def build(self, version):
         """生成一个版本的全部制品。"""
@@ -233,17 +235,19 @@ class ReleaseTests(unittest.TestCase):
             self.assertEqual(remote, {release.FEED: new, release.FEED + ".previous": old})
 
     def repository(self):
-        """一个已经发过 1.10.2 稳定版、还没有测试版频道与更新日志的仓库，说明目录另备。"""
+        """一个已经发过 0.1.102 稳定版、还没有测试版频道与更新日志的仓库，说明目录另备。"""
         hub = Hub()
         hub.releases[release.STABLE] = {"id": 1, "tag_name": release.STABLE, "draft": False, "prerelease": False,
                                         "latest": False, "files": {}}
         hub.serial = 1
-        hub.add(release.STABLE, release.FEED, json.dumps({"version": "1.10.2"}).encode())
+        hub.add(release.STABLE, release.FEED, json.dumps({"version": "0.1.102"}).encode())
         desktop = Path(self.scratch.name) / "desktop"
         notes = desktop / "release-notes"
         notes.mkdir(parents=True, exist_ok=True)
-        for version, text in {"1.10.1": "修复很早的问题。", "1.10.2": "日志：旧写法", "1.10.3": "新功能\n渠道：能选测试版",
-                              "1.10.4": "修复\n启动：更快\n仅测试版\n修好 1.10.3 的闪退"}.items():
+        for version, text in {"0.1.101": "修复很早的问题。", "0.1.102": "日志：旧写法", "0.1.103": "新功能\n渠道：能选测试版",
+                              "0.1.104": "修复\n启动：更快\n仅测试版\n修好 0.1.103 的闪退",
+                              "0.2.0-beta.1": "新功能\n甲：一", "0.2.0-beta.2": "修复\n乙：二", "0.2.0-beta.3": "丙：三",
+                              "0.2.1-beta.1": "丁：四"}.items():
             (notes / f"{version}.txt").write_text(text)
         real = release.DESKTOP
         run = release.subprocess.run
@@ -265,41 +269,80 @@ class ReleaseTests(unittest.TestCase):
 
     def test_tag_goes_to_beta_then_promote_switches_the_same_bytes_to_stable(self):
         hub = self.repository()
-        self.publish("1.10.3")
-        page = hub.releases[release.TAG_PREFIX + "1.10.3"]
+        self.publish("0.1.103")
+        page = hub.releases[release.TAG_PREFIX + "0.1.103"]
         self.assertEqual((page["draft"], page["prerelease"], page["latest"]), (False, True, False))
-        self.assertEqual(hub.feed(release.STABLE)["version"], "1.10.2", "稳定版用户看不到")
-        self.assertEqual(hub.feed(release.BETA)["version"], "1.10.3")
-        self.assertEqual(hub.stable(), {"1.10.3": False, "1.10.2": True, "1.10.1": True}, "首次由说明目录生成")
-        self.publish("1.10.4")
-        release.promote("1.10.4", target="windows")
+        self.assertEqual(hub.feed(release.STABLE)["version"], "0.1.102", "稳定版用户看不到")
+        self.assertEqual(hub.feed(release.BETA)["version"], "0.1.103")
+        self.assertEqual(hub.stable(), {"0.1.103": False, "0.1.102": True, "0.1.101": True}, "首次由说明目录生成")
+        self.publish("0.1.104")
+        release.promote("0.1.104", target="windows")
         stable, beta = hub.feed(release.STABLE), hub.feed(release.BETA)
-        self.assertEqual(stable.pop("notes"), "新功能\n渠道：能选测试版\n修复\n启动：更快", "并入没转正的 1.10.3，略去仅测试版")
+        self.assertEqual(stable.pop("notes"), "新功能\n渠道：能选测试版\n修复\n启动：更快", "并入没转正的 0.1.103，略去仅测试版")
         beta.pop("notes", None)
         self.assertEqual(stable, beta, "同一份制品")
-        archive = "Flower-Desktop-1.10.4-win32-x64.zip"
+        archive = "Flower-Desktop-0.1.104-win32-x64.zip"
         self.assertEqual(hub.files(release.STABLE)[archive], hub.files(release.BETA)[archive])
-        self.assertEqual(hub.stable(), {"1.10.4": True, "1.10.3": False, "1.10.2": True, "1.10.1": True})
-        page = hub.releases[release.TAG_PREFIX + "1.10.4"]
+        self.assertEqual(hub.stable(), {"0.1.104": True, "0.1.103": False, "0.1.102": True, "0.1.101": True})
+        page = hub.releases[release.TAG_PREFIX + "0.1.104"]
         self.assertEqual((page["prerelease"], page["latest"]), (False, True))
         before = {tag: hub.files(tag) for tag in hub.releases}
-        release.promote("1.10.4", target="windows")
-        self.publish("1.10.4")
+        release.promote("0.1.104", target="windows")
+        self.publish("0.1.104")
         self.assertEqual({tag: hub.files(tag) for tag in hub.releases}, before, "重跑什么都不变，也不会改回测试版")
-        self.build("1.10.3")
+        self.build("0.1.103")
         writes = hub.writes
         with self.assertRaisesRegex(ValueError, "拒绝降到"):
-            release.publish(self.root, "1.10.3", "3" * 40, target="windows")
+            release.publish(self.root, "0.1.103", "3" * 40, target="windows")
         with self.assertRaisesRegex(ValueError, "拒绝降到"):
-            release.promote("1.10.3", target="windows")
+            release.promote("0.1.103", target="windows")
         self.assertEqual(hub.writes, writes, "拒绝之前没有写过任何东西")
+
+    def test_suffixed_betas_share_one_number_and_only_the_last_becomes_stable(self):
+        hub = self.repository()
+        self.publish("0.2.0")
+        self.publish("0.2.0-2")
+        page = hub.releases["flower-desktop-v0.2.0-beta.2"]
+        self.assertEqual((page["title"], page["prerelease"]), ("Flower Desktop 0.2.0-beta.2", True))
+        self.assertEqual(hub.releases["flower-desktop-v0.2.0-beta.1"]["title"], "Flower Desktop 0.2.0-beta.1")
+        self.assertEqual(hub.feed(release.BETA)["version"], "0.2.0-2", "清单与文件名写包里的版本，旧客户端认得")
+        writes = hub.writes
+        with self.assertRaisesRegex(ValueError, "最新的测试版是 0.2.0-beta.2"):
+            release.promote("0.2.0", target="windows")
+        self.assertEqual((hub.writes, hub.feed(release.STABLE)["version"]), (writes, "0.1.102"), "有更新的测试版时不能转旧的")
+        release.promote("0.2.0-2", target="windows")
+        self.assertEqual((page["title"], page["prerelease"], page["latest"]), ("Flower Desktop 0.2.0", False, True))
+        self.assertEqual(hub.feed(release.STABLE)["version"], "0.2.0-2", "用的是测试过的包")
+        self.assertEqual(hub.feed(release.STABLE)["notes"], "新功能\n甲：一\n修复\n乙：二")
+        release.promote("0.2.0-2", target="windows")
+        self.publish("0.2.0-2")
+        writes = hub.writes
+        with self.assertRaisesRegex(ValueError, "0.2.0 已经是稳定版"):
+            self.publish("0.2.0-3")
+        self.assertEqual(hub.writes, writes, "拒绝之前没有写过任何东西")
+        self.publish("0.2.1")
+        self.assertIn("flower-desktop-v0.2.1-beta.1", hub.releases)
+
+    def test_older_beta_stays_beta_while_the_next_one_is_half_published(self):
+        # 第 2 个测试版换了清单、还没登记日志就断了：日志里最新的仍是第 1 个，但已经有人用上第 2 个，不能把第 1 个转正。
+        hub = self.repository()
+        self.publish("0.2.0")
+        with patch.object(release, "changelog", side_effect=RuntimeError("断线")), self.assertRaisesRegex(RuntimeError, "断线"):
+            self.publish("0.2.0-2")
+        writes = hub.writes
+        with self.assertRaisesRegex(ValueError, "最新的测试版是 0.2.0-beta.2，不能转 0.2.0-beta.1"):
+            release.promote("0.2.0", target="windows")
+        self.assertEqual(hub.writes, writes, "拒绝之前没有写过任何东西")
+        self.publish("0.2.0-2")
+        release.promote("0.2.0-2", target="windows")
+        self.assertEqual(hub.feed(release.STABLE)["version"], "0.2.0-2")
 
     def test_any_interruption_can_be_rerun_to_the_same_result(self):
         def flow(hub, fail_at=None):
             hub.fail_at = fail_at
             interrupted = False
-            for step in (lambda: self.publish("1.10.3"), lambda: self.publish("1.10.4"),
-                         lambda: release.promote("1.10.4", target="windows")):
+            for step in (lambda: self.publish("0.1.103"), lambda: self.publish("0.1.104"),
+                         lambda: release.promote("0.1.104", target="windows")):
                 try:
                     step()
                 except RuntimeError:
@@ -320,7 +363,7 @@ class ReleaseTests(unittest.TestCase):
                 hub = Hub()
                 hub.releases = {release.STABLE: {**clean.releases[release.STABLE], "files": {}}}
                 hub.serial = 1
-                hub.add(release.STABLE, release.FEED, json.dumps({"version": "1.10.2"}).encode())
+                hub.add(release.STABLE, release.FEED, json.dumps({"version": "0.1.102"}).encode())
                 with self.subTest(fail_at=fail_at), patch.object(release, "gh", hub.gh):
                     self.assertTrue(flow(hub, fail_at))
                     actual = result(hub)
@@ -332,7 +375,7 @@ class ReleaseTests(unittest.TestCase):
                     self.assertEqual(actual, expected, hub.log[fail_at - 1])
 
     def test_version_that_never_reached_beta_cannot_be_promoted(self):
-        # 1.10.3 的更新包没传上测试版频道就断了，随后 1.10.4 正常发布：没人用过的 1.10.3 不能转正。
+        # 0.1.103 的更新包没传上测试版频道就断了，随后 0.1.104 正常发布：没人用过的 0.1.103 不能转正。
         hub = self.repository()
         real = hub.gh
 
@@ -342,40 +385,40 @@ class ReleaseTests(unittest.TestCase):
             return real(*args, **options)
 
         with patch.object(release, "gh", cut), self.assertRaisesRegex(RuntimeError, "断线"):
-            self.publish("1.10.3")
-        self.publish("1.10.4")
-        self.assertEqual(hub.stable(), {"1.10.4": False, "1.10.2": True, "1.10.1": True})
+            self.publish("0.1.103")
+        self.publish("0.1.104")
+        self.assertEqual(hub.stable(), {"0.1.104": False, "0.1.102": True, "0.1.101": True})
         with self.assertRaises(release.subprocess.CalledProcessError):
-            release.promote("1.10.3", target="windows")
-        self.assertEqual(hub.feed(release.STABLE)["version"], "1.10.2")
+            release.promote("0.1.103", target="windows")
+        self.assertEqual(hub.feed(release.STABLE)["version"], "0.1.102")
 
     def test_next_release_logs_a_beta_that_broke_off_before_logging(self):
-        # 1.10.3 的清单已经切换、日志没登记就断了；直接发 1.10.4 时一并补上，转正的说明不漏它的改动。
+        # 0.1.103 的清单已经切换、日志没登记就断了；直接发 0.1.104 时一并补上，转正的说明不漏它的改动。
         hub = self.repository()
         with patch.object(release, "changelog", side_effect=RuntimeError("断线")), self.assertRaisesRegex(RuntimeError, "断线"):
-            self.publish("1.10.3")
-        self.assertEqual(hub.feed(release.BETA)["version"], "1.10.3")
+            self.publish("0.1.103")
+        self.assertEqual(hub.feed(release.BETA)["version"], "0.1.103")
         self.assertNotIn(release.CHANGELOG, hub.files(release.STABLE))
-        self.publish("1.10.4")
-        self.assertEqual(hub.stable(), {"1.10.4": False, "1.10.3": False, "1.10.2": True, "1.10.1": True})
-        release.promote("1.10.4", target="windows")
+        self.publish("0.1.104")
+        self.assertEqual(hub.stable(), {"0.1.104": False, "0.1.103": False, "0.1.102": True, "0.1.101": True})
+        release.promote("0.1.104", target="windows")
         self.assertIn("渠道：能选测试版", hub.feed(release.STABLE)["notes"])
 
     def test_promote_requires_a_finished_beta(self):
         hub = self.repository()
         with self.assertRaisesRegex(ValueError, "还没有公开"):
-            release.promote("1.10.3", target="windows")
-        self.publish("1.10.3")
+            release.promote("0.1.103", target="windows")
+        self.publish("0.1.103")
         del hub.releases[release.BETA]["files"][release.FEED]
         with self.assertRaisesRegex(ValueError, "没有清单"):
-            release.promote("1.10.3", target="windows")
-        hub.add(release.BETA, release.FEED, json.dumps({"version": "1.10.2"}).encode())
+            release.promote("0.1.103", target="windows")
+        hub.add(release.BETA, release.FEED, json.dumps({"version": "0.1.102"}).encode())
         with self.assertRaisesRegex(ValueError, "还没有发布完成"):
-            release.promote("1.10.3", target="windows")
-        hub.add(release.BETA, release.FEED, json.dumps({"version": "1.10.3", "sha256": "0" * 64}).encode())
+            release.promote("0.1.103", target="windows")
+        hub.add(release.BETA, release.FEED, json.dumps({"version": "0.1.103", "sha256": "0" * 64}).encode())
         with self.assertRaisesRegex(ValueError, "还没有发布完成"):
-            release.promote("1.10.3", target="windows")
-        self.assertEqual(hub.feed(release.STABLE)["version"], "1.10.2")
+            release.promote("0.1.103", target="windows")
+        self.assertEqual(hub.feed(release.STABLE)["version"], "0.1.102")
 
 
 if __name__ == "__main__":

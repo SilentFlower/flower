@@ -19,7 +19,7 @@ import { chooseFolder } from "./workspace-chip.mjs";
 //    重启后静默登录；有效期调成 2 分钟且刷新失败时到期回到登录界面。
 // 3. 阻断页：必装的登录扩展主进程入口抛错时停在阻断页，能导出诊断；修好后「重试」恢复。
 // 4. 企业更新：别的企业的清单按无效报错、不下载；换成本企业的清单后下载、退出时安装，新版本仍是企业版，显示完整版本。
-//    新版可以是同一开源载荷带构建号重打的企业包（package:enterprise --build 2，0.1.21 → 0.1.21-2）。
+//    新版可以用同一开源载荷再打一次，只把企业版本加大（package:enterprise --release 1.0.0-beta.2）。
 // 全程没有页面错误与页面安全策略报错。改动过的扩展入口在 finally 里还原。
 // 用法：verify-enterprise-windows.mjs <企业受管理安装目录> <企业新版更新目录> <开源候选 EXE> <新证据目录> <Playwright> <证书目录>
 const [rootArg, updatesArg, openArg, evidenceArg, toolingArg, certArg] = process.argv.slice(2);
@@ -343,9 +343,12 @@ try {
 	await until(async () => (await stateOf(enterprise.page)).ready, "新版本静默登录并初始化", 30_000);
 	assert.equal((await stateOf(enterprise.page)).version, feed.version);
 	assert.equal(await enterprise.page.title(), policy.product.name, "更新后仍是企业版");
-	// 企业重打的包（如 0.1.21-2）程序里仍是开源版本：更新状态与侧栏显示的都是完整版本，同一份清单不再算更新。
+	// 企业包程序里是开源版本：更新状态与侧栏都要用企业自己的版本，同一份清单不再算更新。
 	assert.equal((await stateOf(enterprise.page)).desktopUpdate.currentVersion, feed.version);
-	assert.equal(await enterprise.page.locator("#desktop-version").textContent(), feed.version);
+	assert.equal(
+		await enterprise.page.locator("#desktop-version").textContent(),
+		(await stateOf(enterprise.page)).desktopUpdate.currentLabel,
+	);
 	await enterprise.page.evaluate(() => window.flower.checkDesktopUpdate());
 	await until(async () => (await stateOf(enterprise.page)).desktopUpdate?.phase === "current", "更新后已是最新", 60_000);
 	await shot(enterprise.page, "09-updated");

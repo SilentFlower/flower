@@ -157,6 +157,7 @@ test("Mac 企业打包：换外层名、显示名与应用标识，保留内部�
 		product: "Flower Desktop",
 		platform: "darwin-arm64",
 		version: "0.1.22",
+		base: "0.1.22",
 		channel: "enterprise",
 		pluginApiVersion,
 		enterprise: { name: "示例智能办公", appId: "example.office" },
@@ -177,18 +178,21 @@ test("Mac 企业打包：换外层名、显示名与应用标识，保留内部�
 	assert.equal(entries.get(`${top}/Contents/Resources/app.asar`).mode & 0o111, 0);
 });
 
-test("Mac 企业打包：构建号进版本与文件名", { skip }, async (t) => {
-	const { dmg, source, tools, output } = await fixture(t, { arch: "x64" });
-	const result = await packageEnterpriseMac({ dmg, arch: "x64", version: "0.1.22", build: 3, source, output, tools });
-	assert.equal(result.version, "0.1.22-3");
+test("Mac 企业打包：企业自己的版本进标记、清单与文件名，访达里只写到第三段；另写明所用的开源版本", {
+	skip,
+}, async (t) => {
+	const { dmg, source, tools, output } = await fixture(t, { arch: "x64", version: "0.2.0-2" });
+	const options = { dmg, arch: "x64", version: "0.2.0-2", release: "1.0.0-beta.3", source, output, tools };
+	const result = await packageEnterpriseMac(options);
+	assert.equal(result.version, "1.0.0-3");
 	const manifest = JSON.parse(await readFile(join(output, "flower-desktop-update-darwin-x64.json"), "utf8"));
-	assert.equal(manifest.version, "0.1.22-3");
-	assert.equal(manifest.download, "Flower-Desktop-0.1.22-3-darwin-x64.zip");
+	assert.equal(manifest.version, "1.0.0-3");
+	assert.equal(manifest.download, "Flower-Desktop-1.0.0-3-darwin-x64.zip");
 	const entries = await readZip(join(output, manifest.download));
-	assert.equal(
-		JSON.parse(entries.get("示例智能办公.app/Contents/Resources/flower-desktop-build.json").content).version,
-		"0.1.22-3",
-	);
+	const contents = (path) => entries.get(`示例智能办公.app/Contents/${path}`).content.toString("utf8");
+	const { version, base } = JSON.parse(contents("Resources/flower-desktop-build.json"));
+	assert.deepEqual([version, base], ["1.0.0-3", "0.2.0-2"]);
+	assert.match(contents("Info.plist"), /<key>CFBundleShortVersionString<\/key>\s*<string>1\.0\.0<\/string>/);
 });
 
 test("Mac 企业打包：版本、架构或应用标识对不上的 DMG 拒绝，不留输出目录", { skip }, async (t) => {

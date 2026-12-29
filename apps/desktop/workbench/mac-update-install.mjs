@@ -115,7 +115,7 @@ async function sameBuild(app, { platform, version, appId }) {
 /**
  * 认出正在运行、可以自动更新的 Mac 企业包。
  * @param {{executable: string, version: string, appId: string, userData: string, name: string}} options
- *   当前可执行文件、完整版本（带构建号）、企业应用标识、资料目录与产品名（提示里用）
+ *   当前可执行文件、包里的版本（见 desktop-version.mjs）、企业应用标识、资料目录与产品名（提示里用）
  * @returns {Promise<{app: string, root: string, version: string, channel: "enterprise", appId: string, platform: string}
  *   | {unavailable: string}>} 可更新的安装；换不了时给出原因（更新页显示）
  */
