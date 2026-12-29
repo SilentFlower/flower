@@ -70,7 +70,7 @@ Mac 预演用独立的 `.preview` 身份并关闭更新。签名升级演练用 
 
 [安装包构建](../../../../.github/workflows/desktop-installer-builds.yml)与主发布分开。免费 DMG 在 `RELEASE_TARGET=windows` 时与主包并行，从原始源码构建并在对应架构验收。Windows 安装器等本轮便携包就绪。主工作流的 PR 预演跳过安装包，安装器 PR 使用固定样本。手动预演只生成制品。
 
-免费 ARM64 默认用托管机。仅本仓库的发行和补发标签、`v2` 手动预演可按开关使用一次性 Mac mini。每次尝试使用独立标签。公开库的外部 PR 必须逐次审批，调度条件无法约束 PR 自身修改的工作流。[启用、验收和回退](../../../../apps/desktop/RELEASE.md#用-mac-mini-验收免费-apple-芯片安装包)
+免费 ARM64 默认优先使用独立 Mac mini。仅仓库所有者的发行、补发标签与 `v2` 预演可启用。托管机核对开关和在线时间，过期时用托管机。mini 在本机分离调度授权和单作业构建账户。公开库的外部 PR 必须逐次审批，调度标签无法限制 PR 改写工作流。[启用、验收和回退](../../../../apps/desktop/RELEASE.md#mac-mini-自动构建免费-apple-芯片安装包)
 
 `publish` 独立推进测试版。上架安装包要等版本页公开及各安装包验收通过，`publish.py --portable-sha` 核对便携包与版本页摘要。重建字节不同或 mini 离线时，等主发布成功再走[补发](../../../../.github/workflows/desktop-installers.yml)，从公开版本页取便携包。重试保留同名已发布附件，以 `INSTALLER-SHA256SUMS.txt` 单列安装包摘要。
 
