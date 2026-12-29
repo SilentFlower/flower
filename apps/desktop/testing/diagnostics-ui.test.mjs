@@ -32,31 +32,6 @@ function page(overrides = {}) {
 		},
 	});
 	prototype.checkVisibility = () => true;
-	// linkedom 的下拉框不能按值选中：补上浏览器的行为，换掉选项后没选中的取第一项。
-	const picked = new WeakMap();
-	Object.defineProperty(document.getElementById("diagnostics-session"), "value", {
-		get() {
-			const options = [...this.querySelectorAll("option")];
-			const chosen = options.find((option) => option === picked.get(this)) ?? options[0];
-			return chosen?.getAttribute("value") ?? "";
-		},
-		set(value) {
-			picked.set(
-				this,
-				[...this.querySelectorAll("option")].find((option) => (option.getAttribute("value") ?? "") === value),
-			);
-		},
-	});
-	// linkedom 没有 options 与 option.label，主题下拉照着它们画选项。
-	Object.defineProperty(document.getElementById("diagnostics-session"), "options", {
-		get() {
-			return [...this.querySelectorAll("option")].map((option) => ({
-				value: option.getAttribute("value") ?? "",
-				label: option.textContent,
-				title: "",
-			}));
-		},
-	});
 	window.flowerManagement = { guard() {} };
 	const calls = [];
 	const host = {
@@ -77,12 +52,12 @@ function page(overrides = {}) {
 				{ id: "b", title: "较早的", at: Date.parse("2026-12-27T10:00:00Z") },
 			];
 		},
-		diagnosticContents: async (id) => {
-			calls.push(["contents", id]);
+		diagnosticContents: async (ids) => {
+			calls.push(["contents", ...ids]);
 			return {
-				turns: 3,
-				bytes: 2_097_152,
-				attachments: id === "a" ? [{ name: "合同.txt", size: 1024 }, { name: "表.csv" }] : [],
+				turns: 3 * ids.length,
+				bytes: 2_097_152 * ids.length,
+				attachments: ids.includes("a") ? [{ name: "合同.txt", size: 1024 }, { name: "表.csv" }] : [],
 			};
 		},
 		prepareDiagnosticPack: async (options) => {
@@ -106,8 +81,17 @@ function page(overrides = {}) {
 	const diagnostics = window.createDiagnostics(host, { notify: (text) => notes.push(text) });
 	const by = (id) => document.getElementById(id);
 	const submit = () => by("diagnostics-form").dispatchEvent(new window.Event("submit", { cancelable: true }));
-	const change = (id) => by(id).dispatchEvent(new window.Event("change", { bubbles: true }));
-	return { window, document, by, calls, notes, diagnostics, submit, change };
+	const boxes = () => [...by("diagnostics-session-list").querySelectorAll("input")];
+	/** 勾上的对话。 */
+	const picked = () => boxes().flatMap((box) => (box.checked ? [box.value] : []));
+	/** 勾上或取消一条对话。 */
+	const toggle = async (id) => {
+		const box = boxes().find(({ value }) => value === id);
+		box.checked = !box.checked;
+		box.dispatchEvent(new window.Event("change", { bubbles: true }));
+		await settled();
+	};
+	return { window, document, by, calls, notes, diagnostics, submit, boxes, picked, toggle };
 }
 
 test("诊断页：进入时检查一次，各项给出结论与原因，WSL 加速并在一起，能重新检查；检查失败时说明", async () => {
@@ -143,14 +127,16 @@ test("诊断页：进入时检查一次，各项给出结论与原因，WSL 加�
 	assert.equal(by("diagnostics-recheck").disabled, false);
 });
 
-test("导出：默认选最近一条并写明大小，附件不勾选；看过之后没改就保存同一份，改了描述重新准备；关掉后清理", async () => {
-	const { by, calls, notes, diagnostics, submit, change } = page();
+test("导出：默认勾最近一条并写明大小，附件不勾选；看过之后没改就保存同一份，改了描述重新准备；关掉后清理", async () => {
+	const { by, calls, notes, diagnostics, submit, picked, toggle } = page();
 	by("diagnostics-report").click();
 	await settled();
 	assert.equal(by("diagnostics-dialog").open, true);
-	assert.equal(by("diagnostics-session").value, "a");
-	assert.match(by("diagnostics-session").querySelector("option").textContent, /^最近的 · .* · 最后一轮没有完成$/);
-	assert.match(by("diagnostics-conversation").textContent, /3 轮，2\.0 MB/);
+	assert.deepEqual(picked(), ["a"]);
+	assert.match(by("diagnostics-session-list").children[0].textContent, /^最近的最后一轮没有完成 · /);
+	assert.equal(by("diagnostics-count").textContent, "已选 1 条");
+	assert.equal(by("diagnostics-filter").hidden, true, "只有几条时不用搜索");
+	assert.match(by("diagnostics-conversation").textContent, /对话原文，含子代理与侧边追问（3 轮，2\.0 MB）/);
 	assert.equal(by("diagnostics-attachments").checked, false);
 	assert.match(by("diagnostics-attachments-row").textContent, /1 个附件，1 KB）；原样带上，里面的密钥不会去掉/);
 	by("diagnostics-view").click();
@@ -165,38 +151,83 @@ test("导出：默认选最近一条并写明大小，附件不勾选；看过�
 		[false, "诊断包已保存到 D:\\诊断.zip", "discard"],
 	);
 
-	// 从某条对话进来直接选好；改描述后重新准备；不带对话时不问附件。
+	// 从某条对话进来直接勾好、排在最前；改描述后重新准备；不带对话时不问附件。
 	diagnostics.open("b");
 	await settled();
-	assert.equal(by("diagnostics-session").value, "b");
+	assert.deepEqual(picked(), ["b"]);
 	assert.deepEqual(calls.findLast(([name]) => name === "sessions")[1], "b", "列表里一定要有它，所以带上编号去取");
-	assert.match(by("diagnostics-session-choice").textContent, /较早的/);
+	assert.match(by("diagnostics-session-list").children[0].textContent, /^较早的/);
 	assert.equal(by("diagnostics-attachments-row").hidden, true);
 	by("diagnostics-note").value = " 停住了 ";
 	by("diagnostics-view").click();
 	await settled();
 	assert.equal(
 		JSON.stringify(calls.findLast(([name]) => name === "prepare")[1]),
-		JSON.stringify({ session: "b", note: "停住了", attachments: false }),
+		JSON.stringify({ sessions: ["b"], note: "停住了", attachments: false }),
 	);
-	by("diagnostics-session").value = "";
-	change("diagnostics-session");
+	// 再勾一条：大小合在一起写，附件一起问，导出的是两条。
+	await toggle("a");
+	assert.deepEqual(
+		calls.findLast(([name]) => name === "contents"),
+		["contents", "b", "a"],
+	);
+	assert.equal(by("diagnostics-count").textContent, "已选 2 条");
+	assert.match(by("diagnostics-conversation").textContent, /2 条对话的原文，含子代理与侧边追问（6 轮，4\.0 MB）/);
+	assert.equal(by("diagnostics-attachments-row").hidden, false);
+	by("diagnostics-view").click();
 	await settled();
+	assert.equal(JSON.stringify(calls.findLast(([name]) => name === "prepare")[1].sessions), JSON.stringify(["b", "a"]));
+	await toggle("a");
+	await toggle("b");
+	assert.equal(by("diagnostics-count").textContent, "没有选，只带日志与配置");
 	assert.deepEqual([by("diagnostics-conversation").hidden, by("diagnostics-privacy").hidden], [true, true]);
 	submit();
 	await settled();
 	assert.equal(
 		JSON.stringify(calls.findLast(([name]) => name === "prepare")[1]),
-		JSON.stringify({ note: "停住了", attachments: false }),
+		JSON.stringify({ sessions: [], note: "停住了", attachments: false }),
 	);
 });
 
+test("对话多时能按标题搜索，勾上的不受影响；最多 20 条；搜索框里回车不会直接保存", async () => {
+	const { window, by, calls, diagnostics, boxes, picked, toggle } = page({
+		diagnosticSessions: async () =>
+			Array.from({ length: 30 }, (_, index) => ({ id: `s${index}`, title: `报表 ${index}` })),
+	});
+	diagnostics.open();
+	await settled();
+	const filter = by("diagnostics-filter");
+	assert.equal(filter.hidden, false);
+	const type = (value) => {
+		filter.value = value;
+		filter.dispatchEvent(new window.Event("input"));
+	};
+	const shown = () => [...by("diagnostics-session-list").children].filter(({ hidden }) => !hidden).length;
+	type("报表 2");
+	assert.equal(shown(), 11);
+	await toggle("s21");
+	assert.deepEqual(picked(), ["s0", "s21"]);
+	const press = (key) => {
+		const event = Object.assign(new window.Event("keydown", { bubbles: true, cancelable: true }), { key });
+		filter.dispatchEvent(event);
+		return event.defaultPrevented;
+	};
+	assert.equal(press("Enter"), true);
+	assert.equal(calls.filter(([name]) => name === "prepare").length, 0);
+	assert.equal(press("Escape"), true);
+	assert.deepEqual([filter.value, shown(), press("Escape")], ["", 30, false], "清空后再按才关弹窗");
+	for (const { value } of boxes().slice(1, 19)) await toggle(value);
+	assert.equal(picked().length, 20);
+	await toggle("s29");
+	assert.equal(picked().length, 20);
+	assert.equal(by("diagnostics-feedback").textContent, "一次最多带 20 条对话。");
+});
+
 test("从已经删除的对话打开：不换成别的对话，写明并请用户重新选", async () => {
-	const { by, calls, diagnostics } = page();
+	const { by, calls, diagnostics, picked } = page();
 	diagnostics.open("gone");
 	await settled();
-	assert.equal(by("diagnostics-session").value, "");
-	assert.match(by("diagnostics-session-choice").textContent, /不带对话/);
+	assert.deepEqual(picked(), []);
 	assert.equal(by("diagnostics-feedback").textContent, "这条对话已经不在了，请重新选择。");
 	assert.equal(calls.filter(([name]) => name === "contents").length, 0);
 });
@@ -208,7 +239,7 @@ test("关掉再从别的对话打开：上一次还没返回的列表与整理�
 		{ id: "b", title: "乙", at: 1 },
 	];
 	let slow = true;
-	const { by, calls, diagnostics, submit } = page({
+	const { by, calls, diagnostics, submit, picked } = page({
 		diagnosticSessions: () =>
 			slow ? new Promise((resolve) => waiting.push(() => resolve(list))) : Promise.resolve(list),
 	});
@@ -217,13 +248,13 @@ test("关掉再从别的对话打开：上一次还没返回的列表与整理�
 	slow = false;
 	diagnostics.open("b");
 	await settled();
-	assert.equal(by("diagnostics-session").value, "b");
+	assert.deepEqual(picked(), ["b"]);
 	waiting[0]();
 	await settled();
-	assert.equal(by("diagnostics-session").value, "b");
+	assert.deepEqual(picked(), ["b"]);
 	submit();
 	await settled();
-	assert.equal(calls.find(([name]) => name === "prepare")[1].session, "b");
+	assert.equal(calls.find(([name]) => name === "prepare")[1].sessions.join(), "b");
 });
 
 test("取消保存框留在弹窗里；出错写在弹窗里、按钮恢复可用；「诊断」插件停用后入口不可用", async () => {

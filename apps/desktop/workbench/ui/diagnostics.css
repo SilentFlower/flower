@@ -62,6 +62,58 @@
 .diagnostics-includes [hidden] {
 	display: none;
 }
+.diagnostics-sessions {
+	min-width: 0;
+	margin: 0;
+	padding: 0;
+	border: 0;
+}
+.diagnostics-sessions legend {
+	display: flex;
+	justify-content: space-between;
+	gap: 12px;
+	width: 100%;
+	margin-bottom: 6px;
+	padding: 0;
+}
+#diagnostics-count {
+	font-size: var(--text-s);
+}
+#diagnostics-session-list {
+	max-height: 172px;
+	overflow-y: auto;
+	padding: 4px;
+	border: 1px solid var(--edge);
+	border-radius: var(--radius-m);
+	background: var(--canvas);
+	color: var(--ink);
+}
+#diagnostics-session-list:empty {
+	display: none;
+}
+#diagnostics-session-list .tier3-check:not([hidden]) {
+	display: grid;
+	grid-template-columns: 16px minmax(0, 1fr) max-content;
+	align-items: center;
+	gap: 8px;
+	padding: 6px 8px;
+	border-radius: var(--radius-s);
+}
+#diagnostics-session-list .tier3-check:hover {
+	background: var(--hover);
+}
+#diagnostics-session-list input {
+	margin: 0;
+}
+#diagnostics-session-list span {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+#diagnostics-session-list small {
+	color: var(--muted);
+	font-size: var(--text-s);
+}
 .diagnostics-privacy {
 	color: var(--muted);
 	font-size: var(--text-s);

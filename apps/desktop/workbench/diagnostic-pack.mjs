@@ -25,6 +25,8 @@ const defaultLimits = Object.freeze({
 	turns: 30,
 	readme: 2 * mega,
 });
+/** 用户选中的对话的关系名，其余记录都附属于它们。 */
+const chosenRelation = "对话";
 /** 诊断包格式版本，开发者命令据此判断能不能读。 */
 export const packFormat = 1;
 
@@ -234,14 +236,14 @@ const fileName = (name) =>
 
 /**
  * 导出弹窗要显示的数量与大小，不写任何文件。
- * @param {{directory: string, sessions: {id: string}[]}} job 会话目录与要带的对话
- * @returns {Promise<{turns: number, bytes: number, attachments: {name: string, size?: number}[]}>} 主对话轮数、对话总大小与附件清单
+ * @param {{directory: string, sessions: {id: string, relation: string}[]}} job 会话目录与要带的对话
+ * @returns {Promise<{turns: number, bytes: number, attachments: {name: string, size?: number}[]}>} 选中的对话一共几轮、全部记录的大小与附件清单
  */
 export async function packContents({ directory, sessions }) {
 	let bytes = 0;
 	let turns = 0;
 	const attachments = [];
-	for (const [index, { id }] of sessions.entries()) {
+	for (const { id, relation } of sessions) {
 		const text = await readText(join(directory, `${id}.json`)).catch(() => "");
 		bytes += Buffer.byteLength(text);
 		let snapshot;
@@ -250,7 +252,7 @@ export async function packContents({ directory, sessions }) {
 		} catch {
 			continue;
 		}
-		if (!index) turns = snapshot.requests?.length ?? 0;
+		if (relation === chosenRelation) turns += snapshot.requests?.length ?? 0;
 		for (const ref of attachmentsOf(snapshot)) {
 			const size = await storedFile(directory, id, ref)
 				.then((path) => stat(path))
@@ -274,7 +276,8 @@ async function storedFile(directory, id, ref) {
  * @param {object} job 主进程给出的数据
  * @param {string} job.folder 要新建的文件夹
  * @param {string} job.directory 会话目录
- * @param {{id: string, relation: string, title: string}[]} job.sessions 要带的对话，第一条是用户选的，其余为子代理、侧边追问与往来记录；为空时只有日志与配置
+ * @param {{id: string, relation: string, title: string, owner?: number}[]} job.sessions 要带的对话：用户选的各条在前，其余为它们的子代理、侧边追问与往来记录，
+ *   owner 为属于第几条；为空时只有日志与配置
  * @param {string} job.text 诊断信息文字 @param {string[]} job.logs 日志文件，旧的在前
  * @param {string} [job.note] 用户写的问题描述 @param {boolean} [job.attachments] 带上附件原文件
  * @param {string[]} [job.secrets] 要抹掉的密钥原文 @param {string} [job.home] 主目录
@@ -302,9 +305,14 @@ export async function preparePack(job) {
 	const attached = [];
 	let total = 0;
 	let attachedBytes = 0;
+	const chosen = sessions.filter(({ relation }) => relation === chosenRelation).length;
+	// 选得越多每条写得越短，说明文件不至于被截掉中间；完整的时间线由开发者命令展开。
+	const turns = Math.max(5, Math.floor(limits.turns / Math.max(1, chosen)));
 
-	for (const [position, { id, relation, title }] of sessions.entries()) {
+	for (const [position, { id, relation, title, owner }] of sessions.entries()) {
 		const label = `${pad(position + 1)}-${relation}`;
+		const main = relation === chosenRelation;
+		const belongs = chosen > 1 && owner !== undefined && `${pad(owner + 1)}-${chosenRelation}`;
 		let snapshot;
 		try {
 			snapshot = JSON.parse(await readFile(join(directory, `${id}.json`), "utf8"));
@@ -329,7 +337,7 @@ export async function preparePack(job) {
 		let content = JSON.stringify(cleaned, null, "\t");
 		// 时间线按最完整的一份写，对话原文超过上限时再逐级缩短。
 		const trace = cleanLines(await readText(join(directory, "trace", `${id}.jsonl`)).catch(() => ""), clean);
-		const timeline = sessionTimeline({ snapshot: cleaned, trace, recent: position ? 5 : limits.turns });
+		const timeline = sessionTimeline({ snapshot: cleaned, trace, recent: main ? turns : 5 });
 		for (const limit of limits.textSteps.slice(1)) {
 			if (Buffer.byteLength(content) <= limits.session) break;
 			cleaned = shorten(cleaned, limit);
@@ -354,12 +362,13 @@ export async function preparePack(job) {
 			relation,
 			title: clean(title),
 			file: `对话/${label}.json`,
+			...(belongs && { owner: belongs }),
 			...(trace && { calls: `对话/${label}.调用.jsonl` }),
 		});
-		for (const finding of timeline.findings) findings.push({ label: position ? label : "", ...finding });
+		for (const finding of timeline.findings) findings.push({ label: main && chosen === 1 ? "" : label, ...finding });
 		sections.push(
 			"",
-			`## 时间线：${position ? `${relation}「${clean(title)}」` : clean(title)}`,
+			`## 时间线：${main && chosen === 1 ? clean(title) : `${main ? label : relation}「${clean(title)}」`}${belongs ? `（属于 ${belongs}）` : ""}`,
 			"",
 			`共 ${timeline.turns} 轮，原始记录见 对话/${label}.json`,
 			...timeline.lines,
@@ -406,7 +415,7 @@ export async function preparePack(job) {
 		logged += await write(`日志/${basename(path)}`, content);
 		own.unshift(...content.split("\n").filter((line) => [...related].some((id) => line.includes(id))));
 	}
-	if (own.length) await write("日志/这条对话.log", `${own.join("\n")}\n`);
+	if (own.length) await write("日志/所选对话.log", `${own.join("\n")}\n`);
 	await write("诊断信息.txt", `${clean(text)}\n`);
 	await write(
 		"清单.json",

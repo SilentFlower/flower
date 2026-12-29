@@ -56,7 +56,7 @@ export async function openDiagnostics(archive, folder) {
 		`问题描述：${manifest.note || "（没有填写）"}`,
 	];
 	const known = new Set(await readdir(join(root, "对话")).catch(() => []));
-	for (const { relation, title, file, calls } of manifest.sessions) {
+	for (const { relation, title, file, calls, owner } of manifest.sessions) {
 		const name = String(file).slice("对话/".length);
 		if (!known.has(name)) continue;
 		const snapshot = JSON.parse(await readFile(join(root, "对话", name), "utf8"));
@@ -64,7 +64,7 @@ export async function openDiagnostics(archive, folder) {
 			? await readFile(join(root, "对话", String(calls).slice("对话/".length)), "utf8")
 			: "";
 		const view = sessionTimeline({ snapshot, trace, limits: { text: 20_000, tool: 20_000 } });
-		sections.push("", `## ${relation}「${title}」（${name}）`, ...view.lines);
+		sections.push("", `## ${relation}「${title}」（${name}${owner ? `，属于 ${owner}` : ""}）`, ...view.lines);
 		findings.push(...view.findings.map(({ turn, text }) => `${name} 第 ${turn} 轮：${text}`));
 	}
 	await writeFile(join(root, "时间线.md"), `${sections.join("\n")}\n`, { flag: "wx" });

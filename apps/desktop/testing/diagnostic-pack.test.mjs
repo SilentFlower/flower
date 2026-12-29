@@ -149,7 +149,7 @@ test("默认的诊断包：密钥、主目录、附件正文、记忆与图片�
 			"对话/01-对话.调用.jsonl",
 			"对话/02-子代理.json",
 			"日志/flower-desktop.log",
-			"日志/这条对话.log",
+			"日志/所选对话.log",
 			"清单.json",
 			"诊断信息.txt",
 			"说明.md",
@@ -173,7 +173,7 @@ test("默认的诊断包：密钥、主目录、附件正文、记忆与图片�
 		/## 可疑处\n\n- 第 1 轮：模型说完接下来要做的事就停了[\s\S]*- 02-子代理 第 1 轮：失败：模型出错/,
 	);
 	assert.match(all["说明.md"], /合同\.txt（1 KB）：没有勾选，没有带上[\s\S]*数据\.csv：工作区里的文件，没有带上/);
-	assert.equal(all["日志/这条对话.log"].trim().split("\n").length, 1);
+	assert.equal(all["日志/所选对话.log"].trim().split("\n").length, 1);
 	const { attachments, turns } = await packContents(job);
 	assert.equal(turns, 1);
 	assert.deepEqual(
@@ -238,6 +238,48 @@ test("超过上限时先缩短段落、再去掉旧消息与旧日志，并写�
 		bare.files.map(({ name }) => name).sort(),
 		["日志/flower-desktop.log", "清单.json", "诊断信息.txt", "说明.md"].sort(),
 	);
+});
+
+test("一次导出多条：选中的排在前面，附属记录写明属于哪条；可疑处都带编号；装不下时先省略附属的", async (t) => {
+	const { root, job } = await fixture(t);
+	const second = "33333333-3333-4333-8333-333333333333";
+	await writeFile(
+		join(job.directory, `${second}.json`),
+		JSON.stringify({
+			requests: [
+				{ requestId: "s1", status: "failed", input: "第二件事", text: "", toolResults: [], failure: { message: "超时" } },
+			],
+			messages: [],
+		}),
+	);
+	const [first, helper] = job.sessions;
+	const sessions = [first, { id: second, relation: "对话", title: "另一件事" }, { ...helper, owner: 0 }];
+	assert.equal((await packContents({ ...job, sessions })).turns, 2, "两条选中的对话的轮数加在一起");
+	const folder = join(root, "包");
+	await preparePack({ ...job, sessions, folder });
+	const all = await contents(folder);
+	assert.deepEqual(
+		JSON.parse(all["清单.json"]).sessions.map(({ file, owner }) => [file, owner]),
+		[
+			["对话/01-对话.json", undefined],
+			["对话/02-对话.json", undefined],
+			["对话/03-子代理.json", "01-对话"],
+		],
+	);
+	const readme = all["说明.md"];
+	assert.match(readme, /- 01-对话 第 1 轮：[\s\S]*- 02-对话 第 1 轮：失败：超时[\s\S]*- 03-子代理 第 1 轮：失败/);
+	assert.match(readme, /## 时间线：02-对话「另一件事」[\s\S]*## 时间线：子代理「调研」（属于 01-对话）/);
+	const target = join(root, "诊断.zip");
+	await zipPack({ folder, target, temporary: `${target}.tmp` });
+	const opened = join(root, "展开");
+	await openDiagnostics(target, opened);
+	assert.match(await readFile(join(opened, "时间线.md"), "utf8"), /## 子代理「调研」（03-子代理\.json，属于 01-对话）/);
+
+	const size = (name) => Buffer.byteLength(all[name]);
+	const limits = { sessions: size("对话/01-对话.json") + size("对话/02-对话.json") };
+	const { omitted } = await preparePack({ ...job, sessions, folder: join(root, "小包"), limits });
+	assert.deepEqual(omitted.length, 1);
+	assert.match(omitted[0], /^03-子代理「调研」：全部对话超过/);
 });
 
 test("脱敏：太短的密钥不替换，网址里编码过的密钥也认得", () => {

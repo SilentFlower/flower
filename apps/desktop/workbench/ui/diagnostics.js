@@ -204,15 +204,18 @@
 
 		// 导出弹窗。准备好的一份只在选项没变时沿用，改了对话、描述或附件就重新准备。
 		const dialog = by("diagnostics-dialog");
-		const picker = by("diagnostics-session");
+		const picker = by("diagnostics-sessions");
+		const list = by("diagnostics-session-list");
+		const filter = by("diagnostics-filter");
 		const note = by("diagnostics-note");
 		const attachments = by("diagnostics-attachments");
 		const attachmentsRow = by("diagnostics-attachments-row");
 		const conversation = by("diagnostics-conversation");
 		const message = by("diagnostics-feedback");
-		const redrawPicker = window.flowerSelect.mirror(picker, "出问题的对话");
-		const pickerButton = by("diagnostics-session-choice");
-		const controls = [by("diagnostics-view"), by("diagnostics-save"), pickerButton, note, attachments];
+		const controls = [by("diagnostics-view"), by("diagnostics-save"), picker, note, attachments];
+		// 与主进程的上限一致；不到这么多条时不用搜索。
+		const most = 20;
+		const searchable = 8;
 		let prepared;
 		let busy = false;
 		let reading;
@@ -220,26 +223,51 @@
 		// 弹窗这一次打开的标记，关掉就换：上一次打开时还没返回的结果不能改到这一次的选择上，否则会导出别的对话。
 		let session;
 
-		const options = () => ({
-			...(picker.value && { session: picker.value }),
-			note: note.value.trim(),
-			attachments: Boolean(picker.value) && attachments.checked,
-		});
+		/** 勾上的对话，按列表里的顺序。@returns {string[]} 会话 ID */
+		const chosen = () => [...list.querySelectorAll("input")].filter(({ checked }) => checked).map(({ value }) => value);
+		const options = () => {
+			const sessions = chosen();
+			return { sessions, note: note.value.trim(), attachments: sessions.length > 0 && attachments.checked };
+		};
 
-		/** 读选中对话的轮数与大小，写进清单。@returns {Promise<void>} */
+		/** 列表里的一条对话。@param {object} item 对话 @param {boolean} checked 是否先勾上 @returns {HTMLElement} 一行 */
+		function sessionRow({ id, title, at, failed }, checked) {
+			const box = element("input");
+			box.type = "checkbox";
+			box.value = id;
+			box.checked = checked;
+			const when = at
+				? new Date(at).toLocaleString("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })
+				: "";
+			const name = element("span", "", title);
+			name.title = title;
+			const row = element("label", "tier3-check");
+			row.append(box, name, element("small", "", [failed && "最后一轮没有完成", when].filter(Boolean).join(" · ")));
+			return row;
+		}
+
+		/** 按搜索框里的字筛选，勾上的不受影响。@returns {void} */
+		function narrow() {
+			const wanted = filter.value.trim().toLowerCase();
+			for (const row of list.children) row.hidden = !row.children[1].textContent.toLowerCase().includes(wanted);
+		}
+
+		/** 写明选了几条，并读它们的轮数与大小写进清单。@returns {Promise<void>} */
 		async function describe() {
 			const own = Symbol();
 			reading = own;
-			const id = picker.value;
-			conversation.hidden = attachmentsRow.hidden = by("diagnostics-privacy").hidden = !id;
+			const ids = chosen();
+			by("diagnostics-count").textContent = ids.length ? `已选 ${ids.length} 条` : "没有选，只带日志与配置";
+			conversation.hidden = attachmentsRow.hidden = by("diagnostics-privacy").hidden = !ids.length;
 			attachments.checked = false;
-			if (!id) return;
-			conversation.lastElementChild.textContent = "对话原文，含子代理与侧边追问";
+			if (!ids.length) return;
+			const text = `${ids.length > 1 ? `${ids.length} 条对话的原文` : "对话原文"}，含子代理与侧边追问`;
+			conversation.lastElementChild.textContent = text;
 			attachmentsRow.hidden = true;
 			try {
-				const { turns, bytes, attachments: files } = await host.diagnosticContents(id);
+				const { turns, bytes, attachments: files } = await host.diagnosticContents(ids);
 				if (reading !== own) return;
-				conversation.lastElementChild.textContent = `对话原文，含子代理与侧边追问（${turns} 轮，${sizeText(bytes)}）`;
+				conversation.lastElementChild.textContent = `${text}（${turns} 轮，${sizeText(bytes)}）`;
 				const kept = files.filter(({ size }) => size !== undefined);
 				attachmentsRow.hidden = !kept.length;
 				attachmentsRow.lastElementChild.textContent = `附件原文件与图片（${kept.length} 个附件，${sizeText(kept.reduce((sum, { size }) => sum + size, 0))}）；原样带上，里面的密钥不会去掉。不勾选时只列名称`;
@@ -299,9 +327,20 @@
 				notify(`诊断包已保存到 ${path}`);
 			});
 		});
-		picker.addEventListener("change", () => {
-			feedback(message, "");
+		list.addEventListener("change", ({ target }) => {
+			const full = chosen().length > most;
+			if (full) target.checked = false;
+			feedback(message, full ? `一次最多带 ${most} 条对话。` : "", "error");
 			void describe();
+		});
+		filter.addEventListener("input", narrow);
+		filter.addEventListener("keydown", (event) => {
+			// 回车不直接保存；Esc 先清空搜索，空的时候才关弹窗。
+			if (event.key !== "Enter" && (event.key !== "Escape" || !filter.value)) return;
+			event.preventDefault();
+			if (event.key === "Enter" || event.isComposing) return;
+			filter.value = "";
+			narrow();
 		});
 		by("diagnostics-cancel").onclick = () => dialog.close();
 		dialog.addEventListener("close", () => {
@@ -314,7 +353,7 @@
 
 		/**
 		 * 打开导出弹窗。
-		 * @param {string} [wanted] 先选好的对话，不给时选最近活动的一条；已经删除时不换成别的，请用户重新选
+		 * @param {string} [wanted] 先勾上的对话，不给时勾最近活动的一条；已经删除时不换成别的，请用户重新选
 		 * @returns {Promise<void>}
 		 */
 		async function open(wanted) {
@@ -323,35 +362,25 @@
 			opener = document.activeElement;
 			feedback(message, "");
 			note.value = "";
-			const none = element("option", "", "不带对话，只有日志与配置");
-			none.value = "";
-			picker.replaceChildren(none);
-			redrawPicker();
+			list.replaceChildren();
+			filter.value = "";
+			filter.hidden = true;
 			dialog.showModal();
 			try {
 				const listed = await host.diagnosticSessions(wanted);
 				if (session !== own) return;
-				picker.replaceChildren(
-					...listed.map(({ id, title, at, failed }) => {
-						const when = at
-							? new Date(at).toLocaleString("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })
-							: "";
-						const option = element("option", "", [title, when, failed && "最后一轮没有完成"].filter(Boolean).join(" · "));
-						option.value = id;
-						return option;
-					}),
-					none,
-				);
-				const found = !wanted || listed.some(({ id }) => id === wanted);
-				picker.value = found ? (wanted ?? listed[0]?.id ?? "") : "";
-				if (!found) feedback(message, "这条对话已经不在了，请重新选择。", "error");
-				redrawPicker();
+				const first = listed.find(({ id }) => id === (wanted ?? listed[0]?.id));
+				// 先勾上的排在最前，不用滚动去找。
+				if (first) list.append(sessionRow(first, true));
+				list.append(...listed.filter((item) => item !== first).map((item) => sessionRow(item, false)));
+				filter.hidden = listed.length <= searchable;
+				if (wanted && !first) feedback(message, "这条对话已经不在了，请重新选择。", "error");
 			} catch (error) {
 				if (session !== own) return;
 				feedback(message, errorMessage(error), "error");
 			}
 			await describe();
-			if (session === own) (picker.value === wanted ? note : pickerButton).focus();
+			if (session === own) (wanted && chosen().length ? note : (list.querySelector("input") ?? note)).focus();
 		}
 		return {
 			open: (session) => void open(session),

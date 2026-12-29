@@ -107,7 +107,11 @@ try {
 	await shot("1-出错的回复");
 	await button.last().click();
 	await by("diagnostics-conversation").filter({ hasText: "2 轮" }).waitFor();
-	assert.equal(await by("diagnostics-session").inputValue(), session);
+	const chosen = () =>
+		by("diagnostics-session-list")
+			.locator("input:checked")
+			.evaluateAll((boxes) => boxes.map(({ value }) => value));
+	assert.deepEqual(await chosen(), [session]);
 	await settle("diagnostics-dialog");
 	await by("diagnostics-note").fill("说要去查就停住了");
 	await shot("2-导出弹窗");
@@ -197,9 +201,26 @@ try {
 	snapshot.desktopMessages = prompts;
 	await writeFile(file, JSON.stringify(snapshot));
 	console.log(`大对话 ${((await stat(file)).size / 1048576).toFixed(0)} MB`);
+	// 再添十几条较早的对话，看列表滚动、搜索与多选。
+	const book = join(sessions, "..", "workbench.json");
+	const saved = JSON.parse(await readFile(book, "utf8"));
+	const source = saved.sessions.find(({ id }) => id === session);
+	for (let extra = 0; extra < 14; extra++) {
+		const id = `00000000-0000-4000-9000-${String(extra).padStart(12, "0")}`;
+		const at = source.createdAt - (extra + 1) * 3_600_000;
+		saved.sessions.push({
+			...source,
+			id,
+			title: `核对第 ${extra + 1} 批订单的收货地址与付款方式`,
+			createdAt: at,
+			activeAt: at,
+		});
+		await writeFile(join(sessions, `${id}.json`), JSON.stringify({ ...snapshot, requests: [], messages: [] }));
+	}
+	await writeFile(book, JSON.stringify(saved));
 	await boot();
 	const started = Date.now();
-	const preparing = page.evaluate((id) => window.flower.prepareDiagnosticPack({ session: id }), session);
+	const preparing = page.evaluate((id) => window.flower.prepareDiagnosticPack({ sessions: [id] }), session);
 	let slowest = 0;
 	let done = false;
 	preparing.then(
@@ -241,10 +262,26 @@ try {
 	await by("diagnostics-conversation").filter({ hasText: "300 轮" }).waitFor();
 	await settle("diagnostics-dialog");
 	await shot("6-导出弹窗-深色窄窗");
-	await by("diagnostics-session-choice").click();
-	await by("diagnostics-session-choice-options").getByRole("option", { name: "不带对话，只有日志与配置" }).waitFor();
-	await shot("7-选择对话");
-	await by("diagnostics-session-choice-options").getByRole("option").first().click();
+	// 取消勾选就是不带对话，勾回来照常写明轮数。
+	const row = by("diagnostics-session-list").getByRole("checkbox").first();
+	await row.click();
+	await by("diagnostics-count").filter({ hasText: "没有选，只带日志与配置" }).waitFor();
+	assert(await by("diagnostics-conversation").isHidden());
+	await shot("7-没有选对话");
+	await row.click();
+	await by("diagnostics-conversation").filter({ hasText: "300 轮" }).waitFor();
+	// 搜索后再勾两条：一共三条，合在一起写明。
+	await by("diagnostics-filter").fill("第 1");
+	const shown = by("diagnostics-session-list").getByRole("checkbox");
+	assert.equal(await shown.count(), 6, "第 1 批与第 10～14 批");
+	await shown.nth(0).check();
+	await shown.nth(3).check();
+	await by("diagnostics-filter").fill("");
+	await by("diagnostics-count").filter({ hasText: "已选 3 条" }).waitFor();
+	await by("diagnostics-conversation").filter({ hasText: "3 条对话的原文" }).filter({ hasText: "300 轮" }).waitFor();
+	await shot("8-选三条");
+	const list = await by("diagnostics-session-list").evaluate((node) => [node.scrollWidth, node.clientWidth]);
+	assert(list[0] <= list[1], `对话列表横向溢出 ${list}`);
 
 	// 整理途中、压缩途中退出应用：都不留下写了一半的对话内容。
 	const working = join(sessions, "..", "diagnostics");
@@ -268,12 +305,12 @@ try {
 		console.log(`${when}退出：${Date.now() - from} 毫秒，没有残留`);
 	};
 	await page.evaluate((id) => {
-		window.flower.prepareDiagnosticPack({ session: id }).catch(() => {});
+		window.flower.prepareDiagnosticPack({ sessions: [id] }).catch(() => {});
 	}, session);
 	while (!(await exists(working))) await delay(20);
 	await leave("整理途中");
 	await boot();
-	const again = await page.evaluate((id) => window.flower.prepareDiagnosticPack({ session: id }), session);
+	const again = await page.evaluate((id) => window.flower.prepareDiagnosticPack({ sessions: [id] }), session);
 	await page.evaluate((id) => {
 		window.flower.saveDiagnosticPack(id).catch(() => {});
 	}, again.id);

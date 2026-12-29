@@ -69,11 +69,11 @@ test("选一条对话导出：包里能看出哪一轮说完就停、哪一轮�
 	const sessions = await api.diagnosticSessions();
 	assert.equal(sessions[0].id, id);
 	assert.equal(sessions[0].failed, true);
-	const contents = await api.diagnosticContents(id);
+	const contents = await api.diagnosticContents([id]);
 	assert.equal(contents.turns, 2);
 	assert.equal(contents.attachments.length, 1);
 
-	const pack = await api.prepareDiagnosticPack({ session: id, note: "说到一半停了" });
+	const pack = await api.prepareDiagnosticPack({ sessions: [id], note: "说到一半停了" });
 	assert.deepEqual(pack.omitted, []);
 	await api.openDiagnosticPack(pack.id);
 	const folder = desktop.openedPaths.at(-1);
@@ -92,7 +92,7 @@ test("选一条对话导出：包里能看出哪一轮说完就停、哪一轮�
 		/当时的配置：版本 test，回环夹具 \/ local-test（openai-completions），思考 off，权限 自动编辑，工具 [1-9]\d* 个/,
 	);
 	assert.match(timeline, /回复请求失败（[^）]*HTTP 401/);
-	const lines = (await read("日志/这条对话.log"))
+	const lines = (await read("日志/所选对话.log"))
 		.trim()
 		.split("\n")
 		.map((line) => JSON.parse(line));
@@ -109,7 +109,22 @@ test("选一条对话导出：包里能看出哪一轮说完就停、哪一轮�
 	await api.discardDiagnosticPack();
 	await assert.rejects(readdir(folder), { code: "ENOENT" });
 	await assert.rejects(api.saveDiagnosticPack(pack.id), /重新准备/);
-	await assert.rejects(api.prepareDiagnosticPack({ session: "11111111-1111-4111-8111-111111111111" }), /已经不在了/);
+	await assert.rejects(
+		api.prepareDiagnosticPack({ sessions: [id, "11111111-1111-4111-8111-111111111111"] }),
+		/已经不在了/,
+	);
+	await assert.rejects(api.prepareDiagnosticPack({ sessions: Array(21).fill(id) }), /最多带 20 条/);
+	// 两条一起：编号按选的次序，同一条选两遍只带一份。
+	const other = await api.newSession(id);
+	const { requestId } = await api.submit(other, "另一件事");
+	await desktop.event((event) => event.requestId === requestId && event.type === "terminal", 30000);
+	assert.equal((await api.diagnosticContents([id, other])).turns, 3);
+	const both = await api.prepareDiagnosticPack({ sessions: [other, id, other] });
+	assert.deepEqual(
+		both.files.flatMap(({ name }) => /^对话\/(\d\d-[^.]+)\.json$/.exec(name)?.[1] ?? []),
+		["01-对话", "02-对话"],
+	);
+	await api.manageSidebar("session", other, "delete");
 	// 不带对话：只有日志与配置。
 	const bare = await api.prepareDiagnosticPack({});
 	assert(!bare.files.some(({ name }) => name.startsWith("对话/")));

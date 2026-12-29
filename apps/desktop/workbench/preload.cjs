@@ -49,7 +49,7 @@ contextBridge.exposeInMainWorld("flower", {
 	exportDiagnostics: () => invoke("export-diagnostics"),
 	diagnosticChecks: () => invoke("diagnostic-checks"),
 	diagnosticSessions: (wanted) => invoke("diagnostic-sessions", wanted),
-	diagnosticContents: (session) => invoke("diagnostic-contents", session),
+	diagnosticContents: (sessions) => invoke("diagnostic-contents", sessions),
 	prepareDiagnosticPack: (options) => invoke("prepare-diagnostic-pack", options),
 	openDiagnosticPack: (id) => invoke("open-diagnostic-pack", id),
 	saveDiagnosticPack: (id) => invoke("save-diagnostic-pack", id),

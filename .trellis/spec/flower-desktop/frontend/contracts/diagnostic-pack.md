@@ -15,8 +15,8 @@ triggers: [诊断包, 诊断, 导出对话, 排查问题, 用户反馈]
 
 - `sessions/trace/<会话>.jsonl`：`{ t, setup: { version, service, model, api, effort, mode, tools, skills } }`（变了才写）与 `{ t, c, request, purpose, stop?, … }`（每次模型调用的每种结局）。`createSessionTrace` → `setup`、`add`、`copy`、`remove`、`flush`。
 - `preparePack(job)` 写脱敏后的文件夹，`zipPack({ folder, target, temporary })` 压缩；都在子进程 `diagnostic-host.mjs` 里跑，`createDiagnosticPacks` 管启动、超时与清理。
-- IPC：`diagnostic-checks`、`diagnostic-sessions`、`diagnostic-contents`、`prepare-diagnostic-pack`、`open-diagnostic-pack`、`save-diagnostic-pack`、`discard-diagnostic-pack`。
-- 包内：`说明.md`、`诊断信息.txt`、`清单.json`（`format` 为格式版本）、`对话/NN-关系.json`、`对话/NN-关系.调用.jsonl`、`日志/*.log`、`日志/这条对话.log`、`附件/*`。
+- IPC：`diagnostic-checks`、`diagnostic-sessions`、`diagnostic-contents(ids)`、`prepare-diagnostic-pack({ sessions, note, attachments })`、`open-diagnostic-pack`、`save-diagnostic-pack`、`discard-diagnostic-pack`。
+- 包内：`说明.md`、`诊断信息.txt`、`清单.json`（`format` 为格式版本）、`对话/NN-关系.json`、`对话/NN-关系.调用.jsonl`、`日志/*.log`、`日志/所选对话.log`、`附件/*`。
 - 开发者：`node apps/desktop/scripts/open-diagnostics.mjs <包.zip> [新目录]` → `时间线.md` 与终端里的可疑处。
 
 ### 3. Contracts
@@ -36,7 +36,8 @@ triggers: [诊断包, 诊断, 导出对话, 排查问题, 用户反馈]
 - 阻断页与登录页仍用 `export-diagnostics` 的文本：那时读不到对话。
 - 子进程最多 3 分钟；同时只做一件，新的来了停下旧的。准备好的文件夹只留最近一份，关弹窗、启动与退出时清空 `diagnostics/`。清理排在子进程退出之后；收集数据途中被取消的那次不再往下走；压缩的临时路径由主进程给出，子进程被结束时由主进程删，`close()` 要等到它删完。
 - 弹窗每次打开换一个标记，上一次打开时还没返回的列表与整理结果一律丢弃，否则会导出别的对话。
-- 联网检查探测的是搜索服务的**接口主机**，不是官网。从某条对话打开弹窗时列表一定包含它，已删除时请用户重选，不自动换成别的对话。
+- **一次最多选 20 条对话**，界面与主进程都限制。选中的排在最前，按顺序装、装不下的整份略去，所以先保住选中的，再轮到它们的子代理与侧边追问；附属记录用 `owner` 写明属于第几条，选了多条时说明与可疑处都带编号，否则分不清是哪一条的问题。
+- 联网检查探测的是搜索服务的**接口主机**，不是官网。从某条对话打开弹窗时列表一定包含它并先勾上，已删除时请用户重选，不自动换成别的对话。
 
 ### 4. Validation & Error Matrix
 
@@ -54,4 +55,4 @@ triggers: [诊断包, 诊断, 导出对话, 排查问题, 用户反馈]
 - `testing/diagnostic-pack.test.mjs`：密钥、主目录、附件正文、记忆、图片都搜不到；预览与压缩一致；上限；展开与越界。
 - `testing/diagnostic-timeline.test.mjs`：各类可疑处与不误报。`testing/session-trace.test.mjs`：记录、复制、删除与脱敏规则。
 - `testing/diagnostics-desktop.test.mjs`：真实主进程里从日志对到对话与轮次。`testing/diagnostics-ui.test.mjs`：诊断页与弹窗。
-- Windows `testing/verify-diagnostic-pack-windows.mjs`：三处入口、清理、约 60 MB 对话整理期间主进程仍能及时回应、窄窗。
+- Windows `testing/verify-diagnostic-pack-windows.mjs`：三处入口、搜索与多选、清理、约 60 MB 对话整理期间主进程仍能及时回应、窄窗。

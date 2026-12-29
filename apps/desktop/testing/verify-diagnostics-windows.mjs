@@ -235,8 +235,8 @@ try {
 
 	step("阶段 4：导出不带对话的诊断包（带对话的见 verify-diagnostic-pack-windows.mjs）");
 	await by("diagnostics-report").click();
-	await by("diagnostics-session-choice").click();
-	await by("diagnostics-session-choice-options").getByRole("option", { name: "不带对话，只有日志与配置" }).click();
+	for (const box of await by("diagnostics-session-list").locator("input:checked").all()) await box.click();
+	await by("diagnostics-count").filter({ hasText: "没有选" }).waitFor();
 	await by("diagnostics-save").click();
 	await by("diagnostics-dialog").waitFor({ state: "hidden" });
 	const { manifest } = await openDiagnostics(join(evidence, "诊断导出.zip"), join(evidence, "诊断导出"));

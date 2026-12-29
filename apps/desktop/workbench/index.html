@@ -1499,7 +1499,11 @@ description: 汇总本周进展与下周计划。用户要写周报时使用。
 		<form id="diagnostics-form">
 			<header class="tier3-heading"><h2 id="diagnostics-dialog-title" tabindex="-1">导出诊断包</h2><p>保存成一个压缩包，由你自己发给开发者，不会自动上传。</p></header>
 			<div class="tier3-scroll">
-				<label class="settings-field" for="diagnostics-session">出问题的对话<select id="diagnostics-session"></select></label>
+				<fieldset class="settings-field diagnostics-sessions" id="diagnostics-sessions">
+					<legend>出问题的对话<span id="diagnostics-count" role="status"></span></legend>
+					<input id="diagnostics-filter" type="search" placeholder="搜索对话标题" aria-label="搜索对话标题" autocomplete="off" spellcheck="false" hidden>
+					<div id="diagnostics-session-list"></div>
+				</fieldset>
 				<label class="settings-field" for="diagnostics-note">怎么了（可以不填）<textarea id="diagnostics-note" rows="3" maxlength="4000" placeholder="例如：说要去查资料就停住了，等了很久也没有下文"></textarea></label>
 				<fieldset class="diagnostics-includes" id="diagnostics-includes">
 					<legend>包里有什么</legend>

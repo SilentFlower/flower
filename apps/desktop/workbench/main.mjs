@@ -5598,14 +5598,15 @@ export function launchWorkbench() {
 	void packs.discard();
 
 	/**
-	 * 导出一条对话要带上的全部记录：它自己、子代理、侧边追问，以及它交给伙伴的往来（连同对方派出的子代理）。
-	 * @param {string} [id] 会话 ID，没选对话时为空
-	 * @returns {Promise<{id: string, relation: string, title: string}[]>} 记录，第一条是选中的对话
+	 * 导出对话要带上的全部记录：选中的各条排在前面，后面是它们的子代理、侧边追问，以及交给伙伴的往来（连同对方派出的子代理）。
+	 * 太大装不下时从后往前省略，选中的先留下。
+	 * @param {string[]} [ids] 选中的会话 ID，可以为空
+	 * @returns {Promise<{id: string, relation: string, title: string, owner?: number}[]>} 记录；owner 为它属于第几条选中的对话，从 0 数
 	 */
-	async function packSessions(id) {
-		if (id === undefined) return [];
-		const owner = workbench.sessions.find((entry) => entry.id === id);
-		if (!owner) throw new Error("这条对话已经不在了，请重新选择。");
+	async function packSessions(ids = []) {
+		if (!Array.isArray(ids) || ids.length > 20) throw new Error("一次最多带 20 条对话。");
+		const chosen = [...new Set(ids)].map((id) => workbench.sessions.find((entry) => entry.id === id));
+		if (chosen.includes(undefined)) throw new Error("选中的对话已经不在了，请重新选择。");
 		const children = async (parent) => {
 			const snapshot = await readJson(join(sessionsDirectory, `${parent}.json`)).catch(() => undefined);
 			return (snapshot?.subagents ?? []).map(({ link, title }) => ({
@@ -5614,14 +5615,18 @@ export function launchWorkbench() {
 				title: title || link.role,
 			}));
 		};
-		const side = workbench.sideChats.find(({ parent }) => parent === id);
-		const found = [{ id, relation: "对话", title: owner.title }, ...(await children(id))];
-		if (side) found.push({ id: side.id, relation: "侧边追问", title: owner.title });
-		for (const { session, partner } of owner.delegates ?? [])
-			found.push(
-				{ id: session, relation: "交给伙伴", title: partners.get(partner)?.name ?? "已删除的伙伴" },
-				...(await children(session)),
-			);
+		const found = chosen.map(({ id, title }) => ({ id, relation: "对话", title }));
+		for (const [index, { id, title, delegates }] of chosen.entries()) {
+			const related = await children(id);
+			const side = workbench.sideChats.find(({ parent }) => parent === id);
+			if (side) related.push({ id: side.id, relation: "侧边追问", title });
+			for (const { session, partner } of delegates ?? [])
+				related.push(
+					{ id: session, relation: "交给伙伴", title: partners.get(partner)?.name ?? "已删除的伙伴" },
+					...(await children(session)),
+				);
+			found.push(...related.map((entry) => ({ ...entry, owner: index })));
+		}
 		return found;
 	}
 
@@ -5648,13 +5653,13 @@ export function launchWorkbench() {
 			if ((index < 30 || entry.id === wanted) && (await indexedSession(entry.id)).failed) entry.failed = true;
 		return listed;
 	});
-	handle("diagnostic-contents", async (id) =>
-		packs.contents({ directory: sessionsDirectory, sessions: await packSessions(id) }),
+	handle("diagnostic-contents", async (ids) =>
+		packs.contents({ directory: sessionsDirectory, sessions: await packSessions(ids) }),
 	);
-	handle("prepare-diagnostic-pack", async ({ session, note = "", attachments = false } = {}) => {
+	handle("prepare-diagnostic-pack", async ({ sessions: chosen, note = "", attachments = false } = {}) => {
 		if (typeof note !== "string" || note.length > 4000) throw new Error("问题描述最多 4000 字。");
 		return packs.prepare(async () => {
-			const sessions = await packSessions(session);
+			const sessions = await packSessions(chosen);
 			const [{ text }, secrets] = await Promise.all([diagnosticInfo(), storedSecrets()]);
 			await Promise.all([runLog.flush(), trace.flush()]);
 			return {
