@@ -98,10 +98,15 @@
 	max-height: min(680px, calc(100dvh - 65px));
 	padding: 0;
 }
+/* 内容按弹窗边框以内的高度收缩、只在中间一栏滚动；再写一遍最大高度会多出上下边框，整个弹窗就多一条滚动条。 */
+.tier3-dialog[open] {
+	display: flex;
+	flex-direction: column;
+}
 .tier3-dialog form {
 	display: flex;
 	flex-direction: column;
-	max-height: inherit;
+	min-height: 0;
 }
 .tier3-heading {
 	display: grid;

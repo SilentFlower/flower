@@ -1486,7 +1486,7 @@ description: 汇总本周进展与下周计划。用户要写周报时使用。
 			</footer>
 		</form>
 	</dialog>
-	<dialog data-region="dialog" id="shortcut-dialog" class="flower-settings tier3-dialog" aria-labelledby="shortcut-title">
+	<dialog data-region="dialog" id="shortcut-dialog" class="flower-settings tier3-dialog" closedby="any" aria-labelledby="shortcut-title">
 		<form method="dialog">
 			<header class="tier3-heading"><h2 id="shortcut-title">快捷键</h2><p>焦点在输入框中同样可用；焦点在右栏终端或内置浏览器时，按键交给它们。</p></header>
 			<div class="tier3-scroll" id="shortcut-dialog-list"></div>
@@ -1521,7 +1521,7 @@ description: 汇总本周进展与下周计划。用户要写周报时使用。
 			</footer>
 		</form>
 	</dialog>
-	<dialog data-region="dialog" id="update-notes-dialog" class="flower-settings tier3-dialog" aria-labelledby="update-notes-title">
+	<dialog data-region="dialog" id="update-notes-dialog" class="flower-settings tier3-dialog" closedby="any" aria-labelledby="update-notes-title">
 		<form method="dialog">
 			<header class="tier3-heading"><h2 id="update-notes-title"></h2><p id="update-notes-meta"></p><div class="changelog-versions" id="update-notes-versions" role="group" aria-label="按版本查看" hidden></div></header>
 			<div class="tier3-scroll changelog-body" id="update-notes-body"></div>
