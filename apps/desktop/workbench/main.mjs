@@ -1570,11 +1570,15 @@ export function launchWorkbench() {
 		if (!window || window.isDestroyed()) return;
 		if (tray && (!window.isVisible() || window.isMinimized())) {
 			if (Notification.isSupported()) {
-				showNotice(`${brand.product} 更新就绪`, `版本 ${update.label} 已下载，点击选择安装时间。`, () =>
-					send({ kind: "open-update" }),
+				showNotice(
+					update.returning ? `${brand.product} 可以装回稳定版` : `${brand.product} 更新就绪`,
+					update.returning
+						? `稳定版 ${update.label} 已下载，点击后重启装回。`
+						: `版本 ${update.label} 已下载，点击选择安装时间。`,
+					() => send({ kind: "open-update" }),
 				);
 			}
-		} else send({ kind: "update-ready", version: update.label });
+		} else send({ kind: "update-ready", version: update.label, returning: update.returning });
 	}
 	function pendingWork() {
 		return (
@@ -9737,6 +9741,11 @@ export function launchWorkbench() {
 		void skillUpdates.check();
 		return updateState();
 	});
+	handle("return-to-stable", () => {
+		if (!desktopUpdater?.returnToStable) throw new Error("这个安装包不支持装回稳定版。");
+		desktopUpdater.returnToStable();
+		return updateState();
+	});
 	/**
 	 * 更新日志。since 与 notes 给「已更新到」提醒用：从哪一版更新来的、当时清单里的说明，另给出这段改动 updated。
 	 * 说明一律来自随包或线上日志，日志里没有这一版时才用清单里的。
@@ -10633,6 +10642,7 @@ export function launchWorkbench() {
 				directory,
 				available: true,
 				findInstallation: () => installation,
+				relaunch: (options) => app.relaunch(options),
 				notify: announceUpdate,
 				busy: updateBusy,
 				storage: vault,

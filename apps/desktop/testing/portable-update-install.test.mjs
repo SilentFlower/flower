@@ -234,6 +234,35 @@ sleep 1
 	assert.equal(await readFile(join(root, "current.txt"), "utf8"), `${oldVersion}\n`);
 });
 
+test("装回稳定版：只收更低的版本；不经启动器的更新助手，先记上一版再换启动指针，退出后重新打开启动器", {
+	skip: process.platform === "win32",
+}, async (context) => {
+	// 正在用的比稳定版高：旧启动器的更新助手会拒绝，所以只能换它平常打开时读的指针。
+	const { base, root, installation } = await fixture(context, "0.9.0");
+	const { zipFile, candidate } = await release(base);
+	await assert.rejects(stagePortableVersion(installation, zipFile, candidate), /清单/, "没有用户要求时不降级");
+	const back = { ...candidate, returning: true };
+	await stagePortableVersion(installation, zipFile, back);
+	const launched = [];
+	const options = { restart: true, userData: base, relaunch: (options) => launched.push(options) };
+	await assert.rejects(startPortableUpdate(installation, candidate, options), /清单/);
+	assert.equal(await readFile(join(root, "current.txt"), "utf8"), "0.9.0\n");
+	await startPortableUpdate(installation, back, options);
+	assert.equal(await readFile(join(root, "current.txt"), "utf8"), `${newVersion}\n`);
+	assert.equal(await readFile(join(root, "previous.txt"), "utf8"), "0.9.0\n", "稳定版起不来时启动器按它换回来");
+	assert.deepEqual(launched, [{ execPath: join(root, executable), args: [`--user-data-dir=${base}`] }]);
+	assert.deepEqual(
+		(await readdir(root)).filter((name) => name.startsWith(".current") || name.startsWith(".previous")),
+		[],
+	);
+
+	// 已经在更低或相同的版本上：标记也不放行。
+	const lower = await fixture(context);
+	await assert.rejects(stagePortableVersion(lower.installation, zipFile, back), /清单/);
+	const same = await fixture(context, newVersion);
+	await assert.rejects(stagePortableVersion(same.installation, zipFile, back), /清单/);
+});
+
 test("企业安装：频道为 enterprise 且带应用标识；更新清单与更新包里的应用标识都要与当前安装一致", async (context) => {
 	const { base, root, running, destination } = await fixture(context);
 	const company = (version, appId = "example.office") => ({

@@ -124,6 +124,7 @@ window.flowerUpdates = (() => {
 		const download = by("desktop-update-download");
 		const schedule = by("desktop-update-schedule");
 		const restart = by("desktop-update-restart");
+		const back = by("desktop-update-return");
 		const trackGroup = by("desktop-update-track");
 		const trackInputs = [...trackGroup.querySelectorAll("input")];
 		const historyGroup = by("desktop-update-history");
@@ -211,11 +212,22 @@ window.flowerUpdates = (() => {
 		 * @returns {void}
 		 */
 		function renderReminder(percent, preparing) {
-			const { phase, currentVersion, currentLabel, version, label, notes, scheduled, canRestart, installPolicy, error } =
-				state ?? {};
+			const {
+				phase,
+				currentVersion,
+				currentLabel,
+				version,
+				label,
+				notes,
+				scheduled,
+				canRestart,
+				installPolicy,
+				error,
+				returning,
+			} = state ?? {};
 			const found = Boolean(version);
 			// 重启后更新服务不再保留这一版的说明，也不知道是从哪一版更新来的，就绪时先存下。
-			if (phase === "ready" && found && notice()?.version !== version)
+			if (phase === "ready" && found && !returning && notice()?.version !== version)
 				store(noticeKey, JSON.stringify({ version, notes: notes ?? "", from: currentVersion }));
 			const saved = notice();
 			const mode =
@@ -234,9 +246,9 @@ window.flowerUpdates = (() => {
 			reminder.dataset.mode = mode;
 			const nativeExit = installPolicy === "on-exit";
 			const titles = {
-				downloading: `发现新版本 ${label}`,
-				interrupted: `新版本 ${label} 下载中断`,
-				ready: `新版本 ${label} 已就绪`,
+				downloading: returning ? `正在下载稳定版 ${label}` : `发现新版本 ${label}`,
+				interrupted: returning ? `稳定版 ${label} 下载中断` : `新版本 ${label} 下载中断`,
+				ready: returning ? `稳定版 ${label} 已备好` : `新版本 ${label} 已就绪`,
 				updated: `已更新到 ${currentLabel}`,
 			};
 			const details = {
@@ -253,13 +265,17 @@ window.flowerUpdates = (() => {
 					(nativeExit
 						? "退出应用后自动安装"
 						: canRestart === false
-							? "任务结束后即可重启更新"
-							: scheduled
-								? "已安排退出时更新，也可以现在重启"
-								: "重启以应用更新"),
+							? `任务结束后即可重启${returning ? "装回" : "更新"}`
+							: returning
+								? "重启后装回稳定版"
+								: scheduled
+									? "已安排退出时更新，也可以现在重启"
+									: "重启以应用更新"),
 				updated: "新版本已经可以使用",
 			};
 			showText(by("update-reminder-title"), titles[mode]);
+			// 装回的是以前的版本，没有新内容可看。
+			reminderNotes.hidden = returning === true;
 			const detail = by("update-reminder-detail");
 			showText(detail, details[mode]);
 			detail.dataset.tone = mode === "interrupted" || (mode === "ready" && (actionError || error)) ? "error" : "neutral";
@@ -366,9 +382,21 @@ window.flowerUpdates = (() => {
 			choose(notesVersions.firstElementChild, all);
 		}
 
+		/** 没有要装的更新时，说清现在是哪一版、和所选渠道差在哪。@returns {string} 说明 */
+		function standing() {
+			const { track, ahead, beta, currentLabel, tracks } = state;
+			if (ahead && track === "stable" && tracks)
+				return `现在仍是${beta ? "测试版 " : " "}${currentLabel}，稳定版是 ${ahead}。可以现在装回，也可以继续用，稳定版追上后会自动按它更新。`;
+			if (ahead)
+				return `这一版比${trackNames[track]}的 ${ahead} 新，先继续用；${trackNames[track]}出了更高的版本会自动换过去。`;
+			return tracks ? `当前已是最新的${trackNames[track]}。` : "当前已是最新版本。";
+		}
+
 		/** 状态说明，按优先级取第一条。@param {boolean} preparing 字节已收齐 @returns {string} 说明 */
 		function message(preparing) {
-			const { phase, error, track, ahead, installPolicy, managed } = state;
+			const { phase, error, track, installPolicy, managed, returning, label } = state;
+			// 换版没成又回到这一版：只写启动器留下的原因看不出现在是哪一版，后面接着说清楚。
+			if (error && !actionError && phase === "current") return `上次换版没成功：${error}${standing()}`;
 			if (actionError || error) return actionError || error;
 			if (phase === "unavailable" && installPolicy === "on-exit")
 				return "这个安装包不会自动更新。新版本请到下载页面获取，下载后替换原来的应用。";
@@ -376,17 +404,28 @@ window.flowerUpdates = (() => {
 			if (phase === "unavailable" && managed) return "新版本由管理员发布，这里不检查更新。";
 			if (preparing) return "下载完成，正在准备安装…";
 			if (phase === "unpublished") return track === "beta" ? "测试版还没有发布。" : "当前频道尚未发布更新。";
-			if (phase === "current") {
-				if (ahead)
-					return `这一版比${trackNames[track]}的 ${ahead} 新，先继续用；${trackNames[track]}出了更高的版本会自动换过去。`;
-				return state.tracks ? `当前已是最新的${trackNames[track]}。` : "当前已是最新版本。";
-			}
+			if (phase === "current") return standing();
+			if (returning && phase === "downloading") return `正在后台下载稳定版 ${label}。你可以继续使用工作台。`;
+			if (returning && phase === "ready") return `稳定版 ${label} 已备好，重启后装回。不重启就继续用这一版。`;
+			if (returning && phase === "installing") return "正在装回稳定版…";
 			return descriptions[phase] ?? "正在读取更新状态…";
 		}
 
 		function render() {
-			const { phase, currentLabel, version, channel, received, size, scheduled, canRestart, error, installPolicy, base } =
-				state ?? {};
+			const {
+				phase,
+				currentLabel,
+				version,
+				channel,
+				received,
+				size,
+				scheduled,
+				canRestart,
+				error,
+				installPolicy,
+				base,
+				returning,
+			} = state ?? {};
 			const nativeExit = installPolicy === "on-exit";
 			const manual = nativeExit && phase === "unavailable";
 			const ready = phase === "ready";
@@ -396,10 +435,20 @@ window.flowerUpdates = (() => {
 			const percent = knownSize ? Math.floor((100 * Math.min(size, Math.max(0, received))) / size) : undefined;
 			// 字节收齐后仍须校验和准备安装，只有 ready 才能向用户提供安装操作。
 			const preparing = downloading && percent === 100;
-			const label = ready ? "更新就绪" : interrupted ? "更新中断" : preparing ? "正在准备更新" : "正在下载更新";
+			// 装回稳定版走同样的下载与重启流程，只是说法不同。
+			const noun = returning ? "稳定版" : "更新";
+			const label = ready
+				? returning
+					? "稳定版已备好"
+					: "更新就绪"
+				: interrupted
+					? `${returning ? "装回" : "更新"}中断`
+					: preparing
+						? `正在准备${noun}`
+						: `正在下载${noun}`;
 			badge.hidden = !(ready || downloading || interrupted);
 			badge.dataset.phase = phase ?? "";
-			showText(badgeLabel, downloading && !preparing && knownSize ? `下载更新 ${percent}%` : label);
+			showText(badgeLabel, downloading && !preparing && knownSize ? `下载${noun} ${percent}%` : label);
 			badge.title = `${version ? `${window.flowerBrand.name} ${state.label} · ` : ""}${label}，查看应用更新`;
 			miniProgress.hidden = !downloading;
 			if (downloading) {
@@ -444,7 +493,7 @@ window.flowerUpdates = (() => {
 				by("desktop-update-checked"),
 				state?.checkedAt && phase !== "installing" ? `上次检查：${clock.format(state.checkedAt)}` : "",
 			);
-			candidate.hidden = !version;
+			candidate.hidden = !version || returning === true;
 			showText(by("desktop-update-release"), version ? `新版本 ${state.label}` : "");
 			showText(
 				by("desktop-update-release-meta"),
@@ -461,9 +510,22 @@ window.flowerUpdates = (() => {
 			check.hidden = (ready && (nativeExit || !error)) || phase === "installing" || phase === "unavailable";
 			download.hidden = !manual;
 			check.disabled = pending || !phase || phase === "checking" || downloading;
-			check.textContent = checking ? "正在检查…" : error || phase === "error" ? "重试" : "检查更新";
+			check.textContent = checking
+				? "正在检查…"
+				: (error && phase !== "current") || phase === "error"
+					? "重试"
+					: "检查更新";
+			back.hidden = !(
+				state?.tracks &&
+				state.track === "stable" &&
+				state.ahead &&
+				(phase === "current" || phase === "checking")
+			);
+			back.disabled = pending || phase !== "current";
+			back.textContent = `装回稳定版 ${state?.ahead ?? ""}`;
 			restart.hidden = !ready;
-			schedule.hidden = !ready || nativeExit;
+			restart.textContent = returning ? "重启并装回" : "立即重启更新";
+			schedule.hidden = !ready || nativeExit || returning === true;
 			schedule.disabled = pending;
 			restart.disabled = pending || canRestart === false;
 			schedule.textContent = scheduled ? "取消退出时更新" : "退出时更新";
@@ -474,7 +536,7 @@ window.flowerUpdates = (() => {
 						(state.trayAvailable
 							? `在系统托盘中右键选择「退出 ${window.flowerBrand.product}」后安装。`
 							: "已安排在你退出应用时安装。"),
-				canRestart === false && "工作台有任务正在处理，结束后可立即重启更新。",
+				canRestart === false && `工作台有任务正在处理，结束后${returning ? "才能重启装回" : "可立即重启更新"}。`,
 			].filter(Boolean);
 			scheduleNote.hidden = !ready || !reminders.length;
 			showText(scheduleNote, reminders.join(" "));
@@ -484,7 +546,7 @@ window.flowerUpdates = (() => {
 				input.disabled = pending || phase === "installing";
 			}
 			const active = document.activeElement;
-			if ([check, schedule, restart].includes(active) && active.hidden) title.focus();
+			if ([check, schedule, restart, back].includes(active) && active.hidden) title.focus();
 			if (state) refreshLog();
 		}
 
@@ -518,11 +580,30 @@ window.flowerUpdates = (() => {
 				track !== "beta" ||
 				(await confirm(
 					"换到测试版？",
-					"测试版更新更勤，能先用上新功能，也可能遇到问题。随时可以换回稳定版：换回后先继续用手上这一版，等稳定版出了更高的版本再自动换过去。",
+					"测试版更新更勤，能先用上新功能，也可能遇到问题。随时可以换回稳定版：可以马上装回，也可以先用着这一版，等稳定版追上。",
 					"换到测试版",
 				));
 			if (accepted) await run(() => ui.setUpdateTrack(track));
 			else render();
+		}
+
+		/** 重试上次没做成的：装回稳定版时接着装回，其余重新检查。@returns {Promise<object>} 状态 */
+		const retry = () => (state?.returning ? ui.returnToStable() : ui.checkDesktopUpdate());
+
+		/** 装回稳定版：先说明会怎样，确认后在后台下载，由用户再点重启。@returns {Promise<void>} */
+		async function goBack() {
+			const { ahead } = state;
+			// 0.1.33 及更早的 Mac 版从系统钥匙串读密钥，读不了后来改存的本机密钥文件。
+			const keys =
+				window.flower?.platform === "darwin" && /^0\.1\.([0-2]?\d|3[0-3])(-|$)/.test(ahead)
+					? "这台 Mac 装回后要重新登录，自己填的模型 Key 和 MCP 密钥也要重填。"
+					: "";
+			const accepted = await confirm(
+				`装回稳定版 ${ahead}？`,
+				`对话、设置和文件都保留，测试版才有的功能会消失。${keys}下载好以后，由你选什么时候重启。`,
+				"装回稳定版",
+			);
+			if (accepted) await run(() => ui.returnToStable());
 		}
 
 		panel.addEventListener("managemententer", () => {
@@ -535,8 +616,7 @@ window.flowerUpdates = (() => {
 		badge.addEventListener("click", () => window.flowerManagement.show("update", badge));
 		reminderAction.addEventListener(
 			"click",
-			() =>
-				void run(() => (reminder.dataset.mode === "interrupted" ? ui.checkDesktopUpdate() : ui.restartDesktopUpdate())),
+			() => void run(() => (reminder.dataset.mode === "interrupted" ? retry() : ui.restartDesktopUpdate())),
 		);
 		reminderNotes.addEventListener("click", () =>
 			openNotes({ updated: reminder.dataset.mode === "updated" }, reminderNotes),
@@ -566,10 +646,7 @@ window.flowerUpdates = (() => {
 		check.addEventListener("click", async () => {
 			manualCheck = true;
 			await run(async () => {
-				const [result] = await Promise.all([
-					ui.checkDesktopUpdate(),
-					new Promise((resolve) => setTimeout(resolve, checkShown)),
-				]);
+				const [result] = await Promise.all([retry(), new Promise((resolve) => setTimeout(resolve, checkShown))]);
 				return result;
 			});
 			manualCheck = false;
@@ -577,6 +654,7 @@ window.flowerUpdates = (() => {
 		});
 		download.addEventListener("click", () => void run(() => ui.openReplyLink(downloadPage)));
 		restart.addEventListener("click", () => void run(() => ui.restartDesktopUpdate()));
+		back.addEventListener("click", () => void goBack());
 		schedule.addEventListener("click", () => void run(() => ui.scheduleDesktopUpdate(!state?.scheduled)));
 		return sync;
 	}

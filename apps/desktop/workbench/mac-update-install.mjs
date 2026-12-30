@@ -165,13 +165,19 @@ export async function findMacInstallation({ executable, version, appId, userData
 	return { app, root, version, channel: "enterprise", appId, platform };
 }
 
+/**
+ * 核对候选版本与当前安装是否相配。平时只收更高的版本；returning 由更新器在用户要求装回稳定版时加上
+ * （清单里带不进来），这时反过来只收更低的。
+ * @param {object} installation 当前安装 @param {object} candidate 候选版本 @returns {void}
+ */
 function checkCandidate(installation, candidate) {
+	const [higher, lower] = candidate?.returning ? [installation, candidate] : [candidate, installation];
 	if (
 		!validVersion(installation?.version) ||
 		!validVersion(candidate?.version) ||
 		candidate.channel !== "enterprise" ||
 		candidate.enterprise !== installation.appId ||
-		!newerVersion(candidate.version, installation.version) ||
+		!newerVersion(higher.version, lower.version) ||
 		typeof candidate.digest !== "string" ||
 		!digestPattern.test(candidate.digest) ||
 		!Number.isSafeInteger(candidate.size) ||

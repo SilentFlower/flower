@@ -197,14 +197,20 @@ export async function findPortableInstallation(executable, version, channel, app
 	}
 }
 
+/**
+ * 核对候选版本与当前安装是否相配。平时只收更高的版本；returning 由更新器在用户要求装回稳定版时加上
+ * （清单里带不进来），这时反过来只收更低的。
+ * @param {object} installation 当前便携安装 @param {object} candidate 候选版本 @returns {void}
+ */
 function checkCandidate(installation, candidate) {
+	const [higher, lower] = candidate?.returning ? [installation, candidate] : [candidate, installation];
 	if (
 		!validVersion(installation.version) ||
 		!validVersion(candidate?.version) ||
 		!validChannel(candidate.channel) ||
 		candidate.channel !== installation.channel ||
 		candidate.enterprise !== installation.appId ||
-		!newerVersion(candidate.version, installation.version) ||
+		!newerVersion(higher.version, lower.version) ||
 		typeof candidate.digest !== "string" ||
 		!digestPattern.test(candidate.digest) ||
 		!Number.isSafeInteger(candidate.size) ||
@@ -474,14 +480,28 @@ export async function stagePortableVersion(installation, archivePath, candidate,
 	}
 }
 
+/** 换启动指针：写好临时文件并落盘再改名，中途断电也不会留下半截指针。@param {string} root 安装目录 @param {string} name 指针文件 @param {string} version 版本 @returns {Promise<void>} */
+async function writePointer(root, name, version) {
+	const temporary = join(root, `.${name}-${randomBytes(8).toString("hex")}`);
+	const handle = await open(temporary, "wx", 0o644);
+	try {
+		await handle.writeFile(`${version}\n`);
+		await handle.sync();
+	} finally {
+		await handle.close();
+	}
+	await rename(temporary, join(root, name));
+}
+
 /**
  * 启动独立助手并等候其确认绑定了当前进程，调用方收到成功后可退出。
  * @param {{root: string, version: string, channel: string}} installation 当前便携安装
  * @param {{version: string, digest: string, size: number, channel: string}} candidate 已复核的待启用版本
- * @param {{restart: boolean, userData: string}} options 更新后是否重启及要沿用的资料目录
- * @returns {Promise<void>} 助手已准备好接管的确认
+ * @param {{restart: boolean, userData: string, relaunch?: (options: {execPath: string, args: string[]}) => void}} options
+ *   更新后是否重启、要沿用的资料目录；relaunch 在本进程退出后打开指定程序，装回稳定版时用
+ * @returns {Promise<void>} 可以退出了：助手已准备好接管，或启动指针已经换好
  */
-export async function startPortableUpdate(installation, candidate, { restart, userData }) {
+export async function startPortableUpdate(installation, candidate, { restart, userData, relaunch }) {
 	checkCandidate(installation, candidate);
 	const prepared = preparedVersions.get(installation);
 	if (
@@ -499,6 +519,17 @@ export async function startPortableUpdate(installation, candidate, { restart, us
 	await verifyIdentity(target, candidate.version, candidate.channel, installation.appId);
 	if ((await verifyTree(target, prepared.plan, prepared.files, AbortSignal.timeout(90000))) !== prepared.plan.size) {
 		throw new Error("已准备的更新缺少清单文件。");
+	}
+	if (candidate.returning) {
+		// 启动器的更新助手只收更高的版本，而它只在安装时放下、更新换不掉，所以装回低版本不经过它：这里换好启动指针，
+		// 退出后再像平常一样打开启动器。先记上一版再换当前版，稳定版起不来时启动器会自己换回来。
+		await writePointer(installation.root, "previous.txt", installation.version);
+		await writePointer(installation.root, "current.txt", candidate.version);
+		relaunch({
+			execPath: join(installation.root, executableName),
+			args: [`--user-data-dir=${await realpath(userData)}`],
+		});
+		return;
 	}
 	const nonce = randomBytes(16).toString("hex");
 	const acknowledgement = join(installation.root, `.flower-update-${nonce}.ready`);

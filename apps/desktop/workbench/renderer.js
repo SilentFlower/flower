@@ -4870,7 +4870,10 @@ const unsubscribe = ui.subscribe((message) => {
 	else if (message.kind === "desktop-update") syncUpdate(message.update);
 	else if (message.kind === "open-update") management.show("update");
 	else if (message.kind === "update-ready" && management.current() !== "update") {
-		toast(`${window.flowerBrand.name} ${message.version} 已下载，可以安装了。`, {
+		const ready = message.returning
+			? `稳定版 ${message.version} 已备好，重启后装回。`
+			: `${window.flowerBrand.name} ${message.version} 已下载，可以安装了。`;
+		toast(ready, {
 			action: { label: "查看更新", run: () => management.show("update") },
 		});
 	} else if (message.kind === "native-panel") workspacePanel.receiveNative(message);

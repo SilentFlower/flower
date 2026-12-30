@@ -1,21 +1,24 @@
 /**
- * 更新渠道的 Windows 实机验收：稳定版 → 测试版 → 切回稳定版（不退回旧版本）→ 稳定版追上。
- * 用法：<0.0.1 的安装目录> <0.0.2 的更新目录> <0.0.3 的更新目录> <打包时的回环清单地址> <新的证据目录> [Playwright 目录]
- * 三个包都用 package-windows.mjs --qa-source 与 release-windows.mjs 生成；应用只访问本机服务。
+ * 更新渠道的 Windows 实机验收：稳定版 → 测试版 → 切回稳定版（先留在测试版）→ 装回稳定版 → 再升测试版 → 稳定版追上；
+ * 另核对装回的稳定版起不来时，启动器自己换回测试版并说明原因。
+ * 用法：<0.0.1 的安装目录> <0.0.1 的更新目录> <0.0.2 的更新目录> <0.0.3 的更新目录> <打包时的回环清单地址> <新的证据目录> [Playwright 目录]
+ * 三个包都用 package-windows.mjs --qa-source 与 release-windows.mjs 生成；0.0.1 用当前稳定版的源码打，才测得到已经装出去的
+ * 启动器和旧版读新版的资料。应用只访问本机服务。
  */
 import assert from "node:assert/strict";
+import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import { createReadStream } from "node:fs";
-import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { setTimeout as delay } from "node:timers/promises";
 
-const [rootArg, betaArg, nextArg, source, evidenceArg, tooling] = process.argv.slice(2);
-assert(process.platform === "win32" && evidenceArg, "参数为安装目录、两个更新目录、回环清单地址和新的证据目录");
+const [rootArg, oldArg, betaArg, nextArg, source, evidenceArg, tooling] = process.argv.slice(2);
+assert(process.platform === "win32" && evidenceArg, "参数为安装目录、三个更新目录、回环清单地址和新的证据目录");
 const { _electron: electron } = createRequire(tooling ? join(resolve(tooling), "package.json") : import.meta.url)(
 	tooling ? "playwright" : "playwright-core",
 );
@@ -28,8 +31,10 @@ const feedOf = async (folder) =>
 const beta = await feedOf(betaArg);
 const next = await feedOf(nextArg);
 const before = (await readFile(join(root, "current.txt"), "utf8")).trim();
-const old = { ...beta, version: before, download: `Flower-Desktop-${before}-win32-x64.zip` };
+const old = await feedOf(oldArg);
+assert.equal(old.version, before, "安装目录与第一个更新目录要是同一版");
 const archives = new Map([
+	[old.download, join(resolve(oldArg), old.download)],
 	[beta.download, join(resolve(betaArg), beta.download)],
 	[next.download, join(resolve(nextArg), next.download)],
 ]);
@@ -61,7 +66,8 @@ const server = createServer(async (request, response) => {
 		);
 	if (name === "flower-desktop-update.json") return response.end(JSON.stringify(feeds[track]));
 	if (!archives.has(name)) return response.writeHead(404).end();
-	response.writeHead(200, { "content-length": feeds[track].size });
+	const { size } = [old, beta, next].find(({ download }) => download === name);
+	response.writeHead(200, { "content-length": size });
 	await pipeline(createReadStream(archives.get(name)), response).catch(() => response.destroy());
 });
 const zips = () => requests.filter((url) => url.endsWith(".zip"));
@@ -104,19 +110,48 @@ async function quit() {
 	await closed;
 	app = undefined;
 }
+/** 从这个安装目录启动、用这份资料的主进程（不含子进程）。@returns {{pid: number, path: string}[]} 进程 */
+function running() {
+	const script =
+		"Get-CimInstance Win32_Process -Filter \"Name='Flower Desktop.exe'\" | Select-Object ProcessId,ExecutablePath,CommandLine | ConvertTo-Json -Compress";
+	const text = execFileSync("powershell.exe", ["-NoProfile", "-Command", script], { encoding: "utf8" }).trim();
+	return (text ? [JSON.parse(text)].flat() : [])
+		.filter(
+			({ ExecutablePath: path, CommandLine: line }) =>
+				path?.toLowerCase().startsWith(join(root, "versions").toLowerCase()) &&
+				// 系统给的临时目录可能是 8.3 短路径，应用重启时展开成长路径：按目录名认。
+				line?.includes(basename(profile)) &&
+				!line.includes("--type="),
+		)
+		.map(({ ProcessId: pid, ExecutablePath: path }) => ({ pid, path }));
+}
+/** 等应用自己重新打开成某一版，再结束它，交还给 Playwright 打开。@param {string} version 版本 */
+async function reopened(version) {
+	const path = join(root, "versions", version, "Flower Desktop.exe").toLowerCase();
+	const found = await until(() => running().find((item) => item.path.toLowerCase() === path), `没有自己打开 ${version}`);
+	// 让它启动完、资料写稳再结束；只结束刚核对过路径与资料目录的这一个。
+	await delay(6000);
+	assert.deepEqual(
+		running().map((item) => item.pid),
+		[found.pid],
+		"只有这一版在运行，没有退出",
+	);
+	execFileSync("taskkill", ["/PID", String(found.pid), "/T", "/F"], { stdio: "ignore" });
+	await until(() => running().length === 0, "没有结束");
+}
 const status = (text) => by("desktop-update-feedback").filter({ hasText: text }).waitFor({ timeout: 120_000 });
 const pick = (track) => page.locator(`#desktop-update-track input[value="${track}"]`).click();
 const kinds = () => by("update-notes-body").locator(".changelog-kind").allInnerTexts();
 /** 等弹窗的出现动画放完，截图才是最后的样子。 */
-const settled = () =>
-	by("update-notes-dialog").evaluate((dialog) =>
+const settled = (id = "update-notes-dialog") =>
+	by(id).evaluate((dialog) =>
 		Promise.all(dialog.getAnimations({ subtree: true }).map((animation) => animation.finished)),
 	);
 const watchdog = globalThis.setTimeout(() => {
 	console.error("验收超时");
 	app?.process().kill();
 	process.exit(2);
-}, 540_000);
+}, 1_200_000);
 
 try {
 	server.listen(Number(origin.port), origin.hostname);
@@ -175,9 +210,88 @@ try {
 		.filter({ hasText: `已更新到 ${beta.version}` })
 		.waitFor({ state: "attached" });
 	await shot("5-装上测试版");
+	await page.evaluate(() => window.flower.saveCompaction(true, 60));
 	await pick("stable");
-	await status(`当前版本比稳定版的 ${before} 新`);
-	await shot("6-换回稳定版不退回");
+	await status(`现在仍是测试版 ${beta.version}，稳定版是 ${before}`);
+	await shot("6-换回稳定版先留在测试版");
+
+	// 装回稳定版：先问，取消不变；确认后下载更低的版本，由用户再点重启。
+	const back = () => by("desktop-update-return");
+	assert.equal(await back().innerText(), `装回稳定版 ${before}`);
+	await back().click();
+	await settled("confirm-dialog");
+	await shot("6a-装回稳定版确认");
+	await by("confirm-dialog").getByRole("button", { name: "取消", exact: true }).click();
+	const fetched = zips().length;
+	await delay(500);
+	assert.equal(zips().length, fetched, "取消后不下载");
+	await back().click();
+	await by("confirm-dialog").getByRole("button", { name: "装回稳定版", exact: true }).click();
+	await by("desktop-update-restart").filter({ hasText: "重启并装回" }).waitFor({ timeout: 180_000 });
+	assert.equal(await by("desktop-update-schedule").isVisible(), false, "不能等退出时再装");
+	assert.equal(await by("desktop-update-candidate").isVisible(), false);
+	await shot("6b-稳定版已备好");
+	// 备好了但主动退出：不换版。
+	await quit();
+	await delay(2000);
+	assert.equal(await current(), beta.version, "主动退出不会顺带装回");
+
+	/** 从测试版装回稳定版，直到启动器打开结果。 */
+	const goBack = async () => {
+		await boot(beta.version);
+		await back().waitFor();
+		await back().click();
+		await by("confirm-dialog").getByRole("button", { name: "装回稳定版", exact: true }).click();
+		await by("desktop-update-restart").waitFor({ timeout: 180_000 });
+		const closed = app.waitForEvent("close", { timeout: 65_000 });
+		await by("desktop-update-restart").click();
+		await closed;
+		app = undefined;
+	};
+	const pointer = async (name) => (await readFile(join(root, name), "utf8")).trim();
+	await goBack();
+	await reopened(before);
+	assert.deepEqual([await current(), await pointer("previous.txt")], [before, beta.version]);
+	await boot(before);
+	await status("当前已是最新的稳定版");
+	assert.equal((await update()).track, "stable");
+	const kept = await page.evaluate(async () => (await window.flower.state()).compaction);
+	assert.deepEqual(kept, { auto: true, threshold: 60 }, "测试版里改的设置还在");
+	await shot("6c-已装回稳定版");
+	console.log("装回稳定版：确认、下载、重启、指针与资料都对");
+
+	// 再升到测试版：装回不影响以后换渠道。
+	const upgrade = async () => {
+		await pick("beta");
+		await by("confirm-dialog").getByRole("button", { name: "换到测试版", exact: true }).click();
+		await by("desktop-update-restart").waitFor({ timeout: 180_000 });
+		await by("desktop-update-schedule").click();
+		await until(async () => (await update()).scheduled, "没有安排退出时更新");
+		await quit();
+		await until(async () => (await current()) === beta.version, "测试版没有装上");
+	};
+	await upgrade();
+
+	// 装回的稳定版打不开：启动器按上一版换回测试版，更新页留着原因。
+	await boot(beta.version);
+	await pick("stable");
+	await quit();
+	await goBack();
+	await reopened(before);
+	const asar = join(root, "versions", before, "resources", "app.asar");
+	await rename(asar, `${asar}.bak`);
+	spawn(join(root, "Flower Desktop.exe"), [`--user-data-dir=${profile}`], { detached: true, stdio: "ignore" }).unref();
+	await reopened(beta.version);
+	assert.equal(await current(), beta.version, "启动器换回测试版");
+	await rename(`${asar}.bak`, asar);
+	console.log("稳定版起不来：启动器自己换回测试版");
+	// 原因文件已被刚才那次启动读走，这里照样写一份，看页面在自动检查以后还留着它。
+	await writeFile(join(root, "last-update-error.txt"), "当前版本启动失败，已恢复上一版。");
+	await boot(beta.version);
+	await until(async () => (await update()).checkedAt, "没有自动检查");
+	await status(`上次换版没成功：当前版本启动失败，已恢复上一版。现在仍是测试版 ${beta.version}`);
+	assert.equal(await back().isVisible(), true, "可以再试一次");
+	await shot("6d-换回后说明原因");
 
 	// 稳定版追上：转正的版本带合并说明。
 	online.push(next.version);
@@ -212,7 +326,7 @@ try {
 	await by("desktop-update-history-list").locator("button").first().click();
 	await settled();
 	await shot("9-历史日志-深色窄窗");
-	console.log("更新渠道：切换、换回不退回、立即退出不误装、稳定版追上、日志与标记，全部通过。");
+	console.log("更新渠道：切换、立即退出不误装、装回稳定版、起不来自动换回、稳定版追上、日志与标记，全部通过。");
 } catch (error) {
 	console.error(error);
 	await page?.screenshot({ path: join(evidence, "失败.png") }).catch(() => {});

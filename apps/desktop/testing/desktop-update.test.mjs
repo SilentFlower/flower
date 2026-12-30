@@ -579,6 +579,140 @@ test("更新渠道：缺省稳定版；切到测试版立即检查并记住，�
 	assert.throws(() => plain.launch().setTrack("beta"), /不支持切换/);
 });
 
+test("装回稳定版：点了才下载更低的版本，备好后由用户重启；不留回执、不能等退出时装，再检查也保持", async (t) => {
+	const source = await tracks(t, { stable: "1.0.0", beta: "1.0.3" });
+	let working = false;
+	const relaunch = () => {};
+	const { launch, handoff, staged, phases, directory } = await host(
+		t,
+		source.config,
+		{ busy: () => working, relaunch },
+		"1.0.3",
+	);
+	const updater = launch();
+	assert.throws(() => updater.returnToStable(), /不需要装回/, "还没查过，不知道稳定版是哪一版");
+	assert.equal((await updater.check()).ahead, "1.0.0");
+	assert.deepEqual(staged, [], "没点之前不下载");
+
+	assert.equal(updater.returnToStable().phase, "checking");
+	const ready = await settled(updater, ({ phase }) => phase === "ready");
+	assert.deepEqual([ready.version, ready.returning, ready.ahead, staged], ["1.0.0", true, "1.0.0", ["1.0.0"]]);
+	assert(phases.some(({ phase, returning }) => phase === "downloading" && returning));
+	// 退回只在这一次运行里有效：没有回执，也不能安排退出时安装；用户主动退出不会顺带换版。
+	await assert.rejects(lstat(join(directory, "updates", "ready.json")), /ENOENT/);
+	await assert.rejects(updater.schedule(true), /现在重启/);
+	assert.equal(updater.wantsInstall(), false);
+	assert.equal((await launch().check()).phase, "current", "重新打开还是当前版本");
+
+	// 后台定时检查不会把备好的撤掉，也不重新下载。
+	const again = await updater.check();
+	assert.deepEqual([again.phase, again.returning, staged.length], ["ready", true, 1]);
+	working = true;
+	assert.throws(() => updater.restart(), /有任务正在处理/);
+	working = false;
+	updater.restart();
+	updater.cancelRestart();
+	assert.equal(updater.state().phase, "ready", "关窗时点了取消，还能再点");
+	updater.restart();
+	await updater.onQuit();
+	assert.deepEqual(handoff, [{ version: "1.0.0", restart: true, userData: join(directory, "隔离资料"), relaunch }]);
+});
+
+test("备好装回后稳定版换了：旧的那个不能再装，新的下载失败也不退回去；稳定版追上时按普通更新", async (t) => {
+	const source = await tracks(t, { stable: "1.0.0", beta: "1.0.3" });
+	let broken = false;
+	const { launch } = await host(
+		t,
+		source.config,
+		{
+			stage: async () => {
+				if (broken) throw new Error("更新包 SHA-256 校验失败。");
+			},
+		},
+		"1.0.3",
+	);
+	const updater = launch();
+	const prepare = async () => {
+		await updater.check();
+		updater.returnToStable();
+		await settled(updater, ({ phase }) => phase === "ready");
+	};
+	await prepare();
+	broken = true;
+	source.versions.stable = "1.0.1";
+	const older = await updater.check();
+	assert.deepEqual([older.phase, older.version, older.returning, older.ahead], ["error", "1.0.1", true, "1.0.1"]);
+	assert.throws(() => updater.restart(), /尚未准备好/);
+	broken = false;
+	updater.returnToStable();
+	assert.equal((await settled(updater, ({ phase }) => phase === "ready")).version, "1.0.1", "重试装回的是新的稳定版");
+
+	broken = true;
+	source.versions.stable = "1.0.4";
+	const newer = await updater.check();
+	assert.deepEqual([newer.phase, newer.version, newer.returning, newer.ahead], ["error", "1.0.4", undefined, undefined]);
+	assert.throws(() => updater.restart(), /尚未准备好/);
+	broken = false;
+	const caught = await updater.check();
+	assert.deepEqual([caught.phase, caught.version, caught.returning], ["ready", "1.0.4", undefined]);
+	await updater.schedule(true);
+	assert.equal(updater.wantsInstall(), true);
+});
+
+test("装回稳定版途中换渠道就作废；测试版渠道、没有测试版的包都不能装回；下载失败留在原版并能重来", async (t) => {
+	const source = await tracks(t, { stable: "1.0.0", beta: "1.0.3" });
+	const { launch, handoff } = await host(t, source.config, {}, "1.0.3");
+	const updater = launch();
+	await updater.check();
+	source.hold = true;
+	updater.returnToStable();
+	await settled(updater, ({ phase }) => phase === "downloading");
+	updater.setTrack("beta");
+	source.hold = false;
+	source.release();
+	const beta = await settled(updater, ({ phase }) => phase === "current");
+	assert.deepEqual([beta.version, beta.returning, updater.wantsInstall()], [undefined, undefined, false]);
+	assert.throws(() => updater.returnToStable(), /不需要装回/);
+
+	const single = await host(t, { ...source.config, beta: undefined }, {}, "1.0.3");
+	const plain = single.launch();
+	assert.equal((await plain.check()).ahead, "1.0.0");
+	assert.throws(() => plain.returnToStable(), /不需要装回/);
+
+	let broken = true;
+	const retry = await host(
+		t,
+		source.config,
+		{
+			stage: async () => {
+				if (broken) throw new Error("更新包 SHA-256 校验失败。");
+			},
+		},
+		"1.0.3",
+	);
+	const failing = retry.launch();
+	await failing.check();
+	failing.returnToStable();
+	const failed = await settled(failing, ({ phase }) => phase === "error");
+	assert.deepEqual([failed.error, failed.returning], ["更新包 SHA-256 校验失败。", true]);
+	broken = false;
+	failing.returnToStable();
+	assert.equal((await settled(failing, ({ phase }) => phase === "ready")).version, "1.0.0");
+	assert.deepEqual(handoff, []);
+});
+
+test("换版没成又回到原来这一版：失败原因留到用户重试，不被启动后的自动检查盖掉", async (t) => {
+	const source = await tracks(t, { stable: "1.0.0", beta: "1.0.3" });
+	const { launch, directory } = await host(t, source.config, {}, "1.0.3");
+	await writeFile(join(directory, "last-update-error.txt"), "当前版本启动失败，已恢复上一版。");
+	const updater = launch();
+	const state = await updater.check();
+	assert.deepEqual([state.phase, state.ahead, state.error], ["current", "1.0.0", "当前版本启动失败，已恢复上一版。"]);
+	assert.equal((await updater.check()).error, "当前版本启动失败，已恢复上一版。");
+	updater.returnToStable();
+	assert.equal((await settled(updater, ({ phase }) => phase === "ready")).error, undefined);
+});
+
 test("切换渠道立刻作废旧渠道的安装安排：下载中、已安排退出安装、启动恢复途中都不会装上", async (t) => {
 	const source = await tracks(t, { stable: "1.0.0", beta: "1.0.3" });
 	const { launch, handoff, directory } = await host(t, source.config);

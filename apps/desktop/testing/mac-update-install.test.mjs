@@ -176,6 +176,13 @@ test("准备新版：核对摘要后按版本解到同目录的暂存里，保�
 	assert.equal(await stageMacVersion(installation, next.zip, next.candidate), join(staging, "0.1.24", `${name}.app`));
 	assert.equal(await exists(join(staged, "Contents", "Resources", "flower-desktop-build.json")), true);
 
+	// 用户要求装回稳定版时反过来：只收更低的，更高的带了标记也不收。
+	const older = await release(root, "0.1.21");
+	await assert.rejects(stageMacVersion(installation, older.zip, older.candidate), /清单/);
+	const back = { ...older.candidate, returning: true };
+	assert.equal(await stageMacVersion(installation, older.zip, back), join(staging, "0.1.21", `${name}.app`));
+	await assert.rejects(stageMacVersion(installation, next.zip, { ...next.candidate, returning: true }), /清单/);
+
 	// 清单信息本身不对：大小不符、不比当前新、别的企业包，都拒绝。
 	await assert.rejects(stageMacVersion(installation, first.zip, { ...first.candidate, size: first.candidate.size + 1 }));
 	await assert.rejects(stageMacVersion(installation, first.zip, { ...first.candidate, version: "0.1.22" }), /清单/);

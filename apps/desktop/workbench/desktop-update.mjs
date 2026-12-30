@@ -325,7 +325,8 @@ async function pruneCache(folder, keep) {
 }
 
 /** 管理应用固定更新源、更新渠道、下载进度、待安装版本与用户的退出选择。
- * @param options 当前版本、安装归属、缓存和宿主生命周期入口；changelog 在每次检查后收到线上更新日志的内容
+ * @param options 当前版本、安装归属、缓存和宿主生命周期入口；changelog 在每次检查后收到线上更新日志的内容；
+ *   relaunch 在本进程退出后打开指定程序（Electron 的 app.relaunch），Windows 装回稳定版时用
  * @returns 状态、检查、渠道与安装选择及退出处理入口
  */
 export function createDesktopUpdater({
@@ -342,6 +343,7 @@ export function createDesktopUpdater({
 	findInstallation = findPortableInstallation,
 	stage = stagePortableVersion,
 	startInstall = startPortableUpdate,
+	relaunch,
 	changelog,
 }) {
 	let phase = available ? "idle" : "unavailable";
@@ -376,6 +378,7 @@ export function createDesktopUpdater({
 		...(checkedAt && { checkedAt }),
 		...(ahead && { ahead }),
 		...(current && { version: current.version, notes: current.notes, size: current.size }),
+		...(current?.returning && { returning: true }),
 		...(received !== undefined && { received }),
 		...(error && { error }),
 		scheduled,
@@ -398,7 +401,8 @@ export function createDesktopUpdater({
 	}
 
 	async function saveReceipt() {
-		if (!canSeal() || !prepared) return;
+		// 装回稳定版只在这一次运行里有效：不留回执，下次启动仍是当前版本。
+		if (!canSeal() || !prepared || prepared.returning) return;
 		const candidate = prepared;
 		const sealed = storage
 			.encryptString(
@@ -487,7 +491,12 @@ export function createDesktopUpdater({
 			})()
 		: Promise.resolve();
 
-	async function check() {
+	/**
+	 * 按所选渠道检查，有要装的就下载并备好。
+	 * @param {boolean} [returning] 是否收比当前更低的版本：只有用户要求装回稳定版时才收，已经备好的那次再检查时保持
+	 * @returns {Promise<object>} 状态
+	 */
+	async function check(returning = prepared?.returning === true) {
 		await init;
 		if (!installation || stopping || restart) return state();
 		if (checking) return checking;
@@ -499,27 +508,33 @@ export function createDesktopUpdater({
 				const signal = AbortSignal.any([cancellation.signal, own, AbortSignal.timeout(10000)]);
 				void readChangelog(source, own);
 				const manifest = await readRemote(source, source.url, maxManifest, signal, fetcher);
-				const candidate = manifest === undefined ? undefined : candidateOf(config, manifest);
+				const found = manifest === undefined ? undefined : candidateOf(config, manifest);
 				own.throwIfAborted();
 				checkedAt = Date.now();
-				if (candidate) ahead = newerVersion(version, candidate.version) ? candidate.version : undefined;
-				if (!candidate) {
+				if (found) ahead = newerVersion(version, found.version) ? found.version : undefined;
+				if (!found) {
 					// 发布器换清单时会短暂取不到，不能据此撤掉已备好的更新与用户的安装安排，缓存也留着。
 					current = prepared;
 					received = prepared?.size;
 					publish(prepared ? "ready" : "unpublished", prepared && installFailure);
 					return state();
 				}
-				if (!newerVersion(candidate.version, version)) {
+				// 标记只在这里加，清单里带不进来；安装模块按它只收更低的版本。
+				const candidate = returning && ahead ? { ...found, returning: true } : found;
+				if (!candidate.returning && !newerVersion(candidate.version, version)) {
 					current = prepared = received = undefined;
 					scheduled = false;
 					await rm(receipt(), { force: true });
 					await pruneCache(folder);
 					own.throwIfAborted();
-					publish("current");
+					// 上次换版失败的原因留着：启动后马上会自动检查一次，不能把它盖掉。
+					publish("current", installFailure);
 					return state();
 				}
-				if (prepared?.digest === candidate.digest && prepared.version === candidate.version) {
+				const same = prepared?.digest === candidate.digest && prepared.version === candidate.version;
+				// 备好要装回的已经不是现在的稳定版：撤掉它，免得新的下载失败时又退回去让用户装。
+				if (prepared?.returning && !same) prepared = undefined;
+				if (same) {
 					current = candidate;
 					publish("ready", installFailure);
 					return state();
@@ -572,7 +587,7 @@ export function createDesktopUpdater({
 
 	/**
 	 * 切换更新渠道。写设置、删回执、清掉旧渠道的安装安排在同一步同步完成，切换后立刻退出应用也不会装旧渠道的包。
-	 * 不降级：切回稳定版时留在当前版本，等稳定版超过它。
+	 * 不自动降级：切回稳定版时留在当前版本，等稳定版超过它，或由用户点「装回稳定版」（returnToStable）。
 	 * @param {"stable" | "beta"} next 渠道
 	 * @returns {object} 切换后的状态；随后在后台按新渠道检查
 	 */
@@ -610,12 +625,30 @@ export function createDesktopUpdater({
 		return state();
 	}
 
+	/**
+	 * 装回比当前更低的稳定版：下载并备好，用户再点重启才换。只在用着稳定版渠道、当前版本更高时可用。
+	 * @returns {object} 状态；随后在后台下载
+	 */
+	function returnToStable() {
+		if (!config.beta || track !== "stable" || !ahead) throw new Error("现在不需要装回稳定版。");
+		if (restart || stopping) throw new Error("正在安装更新，稍后再试。");
+		const own = operation;
+		installFailure = undefined;
+		// 正在进行的检查先收尾，再按「收低版本」重查一次；期间换了渠道就作废。
+		const previous = checking;
+		publish("checking");
+		void Promise.resolve(previous).then(() => own === operation && check(true));
+		return state();
+	}
+
 	return {
 		state,
-		check,
+		check: () => check(),
 		setTrack,
+		returnToStable,
 		async schedule(value) {
 			if (typeof value !== "boolean" || phase !== "ready" || !prepared) throw new Error("新版尚未准备好。");
+			if (prepared.returning) throw new Error("装回稳定版要现在重启，不能等退出时再装。");
 			const previous = scheduled;
 			scheduled = value;
 			try {
@@ -647,7 +680,7 @@ export function createDesktopUpdater({
 			stopping = true;
 			cancellation.abort();
 			try {
-				await startInstall(installation, prepared, { restart, userData });
+				await startInstall(installation, prepared, { restart, userData, ...(relaunch && { relaunch }) });
 			} catch (problem) {
 				scheduled = false;
 				await saveReceipt().catch(() => {});

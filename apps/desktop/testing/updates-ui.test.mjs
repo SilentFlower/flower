@@ -49,6 +49,7 @@ function page({ view, answers = [], stored = {} } = {}) {
 			return typeof view === "function" ? view(options) : view;
 		},
 		setUpdateTrack: record("track"),
+		returnToStable: record("return"),
 		checkDesktopUpdate: record("check"),
 		restartDesktopUpdate: record("restart"),
 		scheduleDesktopUpdate: record("schedule"),
@@ -110,11 +111,17 @@ test("更新页：版本、测试版标记、状态与上次检查；新版本�
 	assert.equal(by("desktop-update-history-more").hidden, true);
 });
 
-test("更新状态的说明：切回稳定版后写明不退回；测试版还没发布；没有测试版的安装包不显示渠道", async () => {
+test("更新状态的说明：切回稳定版后写明还在用哪一版；测试版还没发布；没有测试版的安装包不显示渠道", async () => {
 	const { by, sync } = page({ view: { history: [] } });
 	const text = () => by("desktop-update-feedback").textContent;
 	sync({ ...base, phase: "current", currentVersion: "0.1.33", track: "stable", ahead: "0.1.32" });
-	assert.equal(text(), "这一版比稳定版的 0.1.32 新，先继续用；稳定版出了更高的版本会自动换过去。");
+	assert.equal(text(), "现在仍是 0.1.33，稳定版是 0.1.32。可以现在装回，也可以继续用，稳定版追上后会自动按它更新。");
+	sync({ ...base, phase: "current", currentVersion: "0.1.33", track: "stable", ahead: "0.1.32", beta: true });
+	assert.match(text(), /^现在仍是测试版 0\.1\.33，稳定版是 0\.1\.32。/);
+	// 比测试版还新、或没有渠道可选时没有装回这一说。
+	sync({ ...base, phase: "current", currentVersion: "0.1.33", track: "beta", ahead: "0.1.32" });
+	assert.match(text(), /这一版比测试版的 0\.1\.32 新，先继续用/);
+	assert.equal(by("desktop-update-return").hidden, true);
 	sync({ ...base, phase: "current", currentVersion: "0.1.33", track: "beta" });
 	assert.equal(text(), "当前已是最新的测试版。");
 	sync({ ...base, phase: "unpublished", currentVersion: "0.1.33", track: "beta" });
@@ -230,7 +237,7 @@ test("切换渠道：换到测试版先说明，取消时选项退回；换回�
 		await settled();
 	};
 	await pick(beta);
-	assert.match(asked[0].join(), /换到测试版？.*先继续用手上这一版/);
+	assert.match(asked[0].join(), /换到测试版？.*可以马上装回/);
 	assert.deepEqual([stable.checked, beta.checked], [true, false]);
 	const tracks = () => calls.filter(([name]) => name === "track");
 	assert.deepEqual(tracks(), []);
@@ -241,6 +248,72 @@ test("切换渠道：换到测试版先说明，取消时选项退回；换回�
 	assert.equal(asked.length, 2);
 	assert.deepEqual(tracks().at(-1), ["track", "stable"]);
 	assert.equal(by("desktop-update-track").hidden, false);
+});
+
+test("装回稳定版：确认后才开始；下载、备好、失败重试与提醒卡都写「装回」，不当成新版本，也不留「已更新到」", async () => {
+	const { window, by, sync, calls, asked, store } = page({ view: { history: [] }, answers: [false, true] });
+	const names = () => calls.map(([name]) => name).filter((name) => name !== "changelog");
+	const click = async (id) => {
+		by(id).dispatchEvent(new window.Event("click"));
+		await settled();
+	};
+	const state = { ...base, currentVersion: "0.2.0-2", currentLabel: "0.2.0-beta.2", track: "stable", ahead: "0.1.32" };
+	sync({ ...state, phase: "current", beta: true });
+	const back = by("desktop-update-return");
+	assert.deepEqual([back.hidden, back.disabled, back.textContent], [false, false, "装回稳定版 0.1.32"]);
+	await click("desktop-update-return");
+	assert.match(asked[0].join(), /装回稳定版 0\.1\.32？.*对话、设置和文件都保留.*由你选什么时候重启/);
+	assert.doesNotMatch(asked[0].join(), /重新登录/);
+	assert.deepEqual(names(), [], "点了取消什么都不做");
+	await click("desktop-update-return");
+	assert.deepEqual(names(), ["return"]);
+	sync({ ...state, phase: "checking", beta: true });
+	assert.deepEqual([back.hidden, back.disabled], [false, true]);
+
+	const going = { ...state, version: "0.1.32", returning: true, size: 100 };
+	sync({ ...going, phase: "downloading", received: 40 });
+	assert.equal(by("desktop-update-feedback").textContent, "正在后台下载稳定版 0.1.32。你可以继续使用工作台。");
+	assert.equal(by("desktop-update-label").textContent, "下载稳定版 40%");
+	assert.equal(by("update-reminder-title").textContent, "正在下载稳定版 0.1.32");
+	assert.equal(by("desktop-update-candidate").hidden, true, "以前的版本不当成新版本介绍");
+	assert.equal(back.hidden, true);
+
+	sync({ ...going, phase: "error", error: "网络不可用" });
+	assert.equal(by("desktop-update-check").textContent, "重试");
+	by("update-reminder-action").dispatchEvent(new window.Event("click"));
+	await settled();
+	assert.deepEqual(names(), ["return", "return"], "重试接着装回，不是重新检查更新");
+
+	sync({ ...going, phase: "ready", canRestart: true });
+	assert.equal(by("desktop-update-feedback").textContent, "稳定版 0.1.32 已备好，重启后装回。不重启就继续用这一版。");
+	assert.deepEqual(
+		[by("desktop-update-restart").textContent, by("desktop-update-restart").hidden, by("desktop-update-schedule").hidden],
+		["重启并装回", false, true],
+	);
+	assert.equal(by("update-reminder-detail").textContent, "重启后装回稳定版");
+	assert.equal(by("update-reminder-notes").hidden, true);
+	assert.equal(store.has("flower.desktop.update.notice"), false);
+	await click("desktop-update-restart");
+	assert.equal(names().at(-1), "restart");
+
+	// 装回的那一版起不来、又回到这一版：原因和现在是哪一版都要说，按钮还在。
+	sync({ ...state, phase: "current", beta: true, error: "当前版本启动失败，已恢复上一版。" });
+	assert.match(
+		by("desktop-update-feedback").textContent,
+		/^上次换版没成功：当前版本启动失败，已恢复上一版。现在仍是测试版 0\.2\.0-beta\.2，稳定版是 0\.1\.32。/,
+	);
+	assert.deepEqual([back.hidden, by("desktop-update-check").textContent], [false, "检查更新"]);
+
+	// 0.1.33 及更早的 Mac 版读不了后来的密钥存法，先说清楚。
+	window.flower = { platform: "darwin" };
+	sync({ ...state, phase: "current", beta: true });
+	await click("desktop-update-return");
+	assert.match(asked.at(-1).join(), /装回后要重新登录.*MCP 密钥也要重填/);
+	for (const ahead of ["0.1.34", "0.2.0"]) {
+		sync({ ...state, phase: "current", ahead });
+		await click("desktop-update-return");
+		assert.doesNotMatch(asked.at(-1).join(), /重新登录/, ahead);
+	}
 });
 
 test("更新日志弹窗：跳过几版时先看合并的，能只看一版；内容当文字显示；取不到时说明原因并能重试", async () => {
