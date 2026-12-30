@@ -205,6 +205,7 @@ export function createWslHelpers({
 			child.once("error", (error) => resolve({ error }));
 			child.once("exit", (code) => resolve({ code }));
 		});
+		const drained = new Promise((resolve) => child.once("close", resolve));
 		void exited.then(() => {
 			for (const waiter of pending.values()) {
 				waiter.done();
@@ -227,6 +228,9 @@ export function createWslHelpers({
 		if (outcome.value) return { helper, ...outcome.value };
 		child.kill();
 		const exit = await exited;
+		// 进程退出时输出可能还没读完，而 wsl.exe 的错误提示就在输出里。别的进程还占着管道时不会读完，最多等半秒。
+		if (!outcome.timeout && !exit.error)
+			await Promise.race([drained, new Promise((resolve) => setTimeout(resolve, 500))]);
 		throw new WslUnavailable(
 			outcome.timeout
 				? `WSL 助手 ${Math.ceil(start / 1000)} 秒内没有响应，发行版可能启动过慢或卡住。`

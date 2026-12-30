@@ -113,7 +113,8 @@ test("启动失败按退出码给出原因，60 秒内不再启动；没有程�
 	assert.equal(await helpers.batch("list", ["/"]), undefined);
 	assert.equal(launch.launched.length, 1);
 
-	const noisy = launcher(["/bin/sh", "-c", "echo 不存在具有所提供名称的分发。; exit 1"]);
+	// 输出可能在进程退出以后才读到：故意晚 50 毫秒，原因也不能丢。
+	const noisy = launcher(["/bin/sh", "-c", "(sleep 0.05; echo 不存在具有所提供名称的分发。) & exit 1"]);
 	const other = createWslHelpers({ binaries: binaries(), spawn: noisy.spawn, location: identity });
 	t.after(() => other.close());
 	await assert.rejects(other.request("Test", "hello", {}), /发行版无法启动 WSL 助手：不存在具有所提供名称的分发。/);
