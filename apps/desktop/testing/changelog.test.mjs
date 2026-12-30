@@ -203,6 +203,9 @@ test("日志文件核对格式，随包与线上合并；只有线上写明没�
 	];
 	await store.update({ product: "Flower Desktop", versions: suffixed });
 	assert.deepEqual(store.latest(), { stable: "1.0.0", beta: "1.0.1-beta.1" });
+	assert.equal(store.latest("1.0.1").behind, true, "用着比稳定版新的测试版");
+	assert.equal(store.latest("1.0.0-2").behind, undefined, "测试版已经转正，是同一个包");
+	assert.equal(store.latest("1.0.0").behind, undefined, "稳定版更高时直接更新过去");
 	assert.deepEqual(
 		["1.0.0", "1.0.0-2"].map((version) => store.label(version, true)),
 		["1.0.0-beta.1", "1.0.0"],

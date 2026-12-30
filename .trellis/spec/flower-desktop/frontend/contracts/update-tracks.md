@@ -20,7 +20,7 @@ triggers: [更新渠道, 测试版, beta, 更新日志, 应用更新]
 ### 3. Signatures
 
 - `desktopUpdateChannel(config)`：在原返回值上带 `changelog`（稳定清单同目录的 `flower-desktop-changelog.json`）与可选 `beta`。没有 `beta` 时没有渠道可选，其余行为不变。
-- 更新器：`state()` 带 `track`、`tracks?`、`checkedAt`、`ahead?`、`returning?`；`setTrack(track)` 切换，`returnToStable()` 装回更低的稳定版。IPC `set-update-track`、`return-to-stable`、`desktop-changelog({ since?, notes? })` → `{ pending?, history, latest, updated? }`。
+- 更新器：`state()` 带 `track`、`tracks?`、`checkedAt`、`ahead?`、`returning?`；`setTrack(track, returning?)` 切换，`returning` 为换到稳定版后马上备好更低的稳定版；`returnToStable()` 是已经在稳定版渠道时装回。IPC `set-update-track(track, returning?)`、`return-to-stable`、`desktop-changelog({ since?, notes? })` → `{ pending?, history, latest, updated? }`，`latest.behind` 为当前版本比稳定版新。
 - 给人看的版本：状态的 `currentLabel`、`label`、`ahead`，日志视图每版的 `label` 与 `pending.from`、`pending.to`；`version`、`currentVersion` 仍是包里的写法，只用来比较和找文件。写法见 [开源发版](../public-release.md)。
 - `versionLabel(version, stable)`、`parseLabel(label)`、`sameRelease(left, right)` 在 `desktop-version.mjs`，页面不自己拼版本。
 - 说明写法 `release-notes/<版本>.txt`（文件名如 `0.2.0-beta.1.txt`）：首行日期 `YYYY-MM-DD`；`新功能`、`改进`、`修复`、`仅测试版` 单独成行作分组标题，其后每行一条。没有分组标题的旧文件照样能读。
@@ -32,8 +32,10 @@ triggers: [更新渠道, 测试版, beta, 更新日志, 应用更新]
 - 恢复、检查、下载每次异步返回后先核对自己那次操作是否仍有效，已作废的不写状态、不写回执。
 - **回执按渠道分文件**：稳定版 `ready.json`（格式不变），测试版 `ready-beta.json`。同一资料目录里打开旧版应用时，它只认 `ready.json`，不会装上测试版。
 - 切换时不删已下载的压缩包：下一次检查发现候选不同才清掉，两个渠道恰好是同一版时不用重下。
-- **不自动降级**：换回稳定版后，当前版本比稳定版新就留在原版，只给 `ahead`，界面写明「现在仍是测试版 X，稳定版是 Y」，并给「装回稳定版」。选项已经跳到稳定版，不写明就会被当成没切成功。
-- **装回稳定版要用户点两次**：点「装回」并确认后才下载，备好后停在 `ready`，再由用户点「重启并装回」走普通的 `restart()`。不能下载完就重启：几分钟里用户可能已经开始新任务或正在退出。
+- **点「稳定版」就是要换回去**：当前版本比稳定版新时先确认，确认后换渠道并直接下载稳定版，取消则留在测试版。不要做成「先切渠道、再另点一次装回」，选项跳了而程序没变会被当成没切成功；也不给「等它追上」的第三个选项，不想换点取消即可。
+- **不自动降级**：没经过这次确认的（备好后没重启就关了应用、AI 代改设置、没取到线上日志、旧版本切过来的），留在当前版本，写明「现在仍是测试版 X，稳定版是 Y」并给「装回稳定版」。
+- **换版一定由用户点「重启并装回」**：备好后停在 `ready`，走普通的 `restart()`。不能下载完就重启：几分钟里用户可能已经开始新任务或正在退出。
+- 换渠道时带的 `returning` 只对那一次切换有效：等待期间又换了渠道就作废，否则会在另一个渠道上收低版本。
 - 更低的版本只在候选带 `returning` 时放行，这个标记由更新器在用户要求时加上，清单里带不进来；带了它就只收更低的。候选带它时不写回执、不能安排退出时安装，重新打开应用就作废。
 - **Windows 装回不能走启动器的更新助手**：`PortableLauncher.cs` 的 `ApplyUpdate` 只收更高的版本，启动器又只在安装时放下、更新换不掉。做法是应用自己先写 `previous.txt`、再写 `current.txt`，用 `app.relaunch` 等本进程退出后打开启动器；稳定版起不来时，启动器按 `previous.txt` 换回来。Mac 照旧用换版脚本。
 - **测试版写的资料，当时的稳定版必须能打开**：装回不备份、不恢复，全靠这一条。发测试版前跑 `node testing/verify-return-data.mjs <当前稳定版标签>`；确实要改成旧版读不了的格式时，那次改动自己带上装回的处理办法。
@@ -58,7 +60,7 @@ triggers: [更新渠道, 测试版, beta, 更新日志, 应用更新]
 | 设置文件损坏、写着 `beta` 但当前没有测试版地址 | 按稳定版 |
 | 下载途中切换 | 中止下载，按新渠道重新检查 |
 | 已安排退出时安装，切换后立刻退出 | 不安装 |
-| 换回稳定版，当前更新 | 留在当前版本，写明稳定版是哪一版，可以装回 |
+| 用着更新的测试版时换回稳定版 | 先确认；确认后下载稳定版，备好等用户重启。取消时渠道不变、不下载 |
 | 在测试版渠道、没有渠道可选、还没查过或稳定版不比当前低时装回 | 报「现在不需要装回稳定版。」 |
 | 装回下载途中换渠道、备好后主动退出 | 作废，仍是当前版本 |
 | 有任务在跑时重启装回 | 报「有任务正在处理…」，备好的留着 |
@@ -71,4 +73,4 @@ triggers: [更新渠道, 测试版, beta, 更新日志, 应用更新]
 - `testing/portable-update-install.test.mjs`、`testing/mac-update-install.test.mjs`：平时拒绝更低的版本，带标记只收更低的；Windows 的指针顺序与重新打开。
 - `testing/changelog.test.mjs`：新旧写法、合并、略去「仅测试版」、跨版本区间、测试版判断。
 - `testing/updates-ui.test.mjs`：更新页各状态、切换确认、日志弹窗。
-- Windows：`testing/verify-update-tracks-windows.mjs` 用三个 QA 包（0.0.1 用当前稳定版的源码打）走「稳定 → 测试 → 切回 → 装回稳定 → 再升测试 → 稳定追上」，核对换回后立刻退出不会装上测试版、装回后的指针与资料、稳定版起不来时启动器自己换回。
+- Windows：`testing/verify-update-tracks-windows.mjs` 用三个 QA 包（0.0.1 用当前稳定版的源码打）走「稳定 → 测试 → 换回稳定 → 再升测试 → 稳定追上」，核对换回后立刻退出不会装上测试版、取消不变、备好没重启时仍可装回、装回后的指针与资料、稳定版起不来时启动器自己换回。

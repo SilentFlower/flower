@@ -1,5 +1,5 @@
 /**
- * 更新渠道的 Windows 实机验收：稳定版 → 测试版 → 切回稳定版（先留在测试版）→ 装回稳定版 → 再升测试版 → 稳定版追上；
+ * 更新渠道的 Windows 实机验收：稳定版 → 测试版 → 换回稳定版（确认后下载，没重启时仍可装回）→ 再升测试版 → 稳定版追上；
  * 另核对装回的稳定版起不来时，启动器自己换回测试版并说明原因。
  * 用法：<0.0.1 的安装目录> <0.0.1 的更新目录> <0.0.2 的更新目录> <0.0.3 的更新目录> <打包时的回环清单地址> <新的证据目录> [Playwright 目录]
  * 三个包都用 package-windows.mjs --qa-source 与 release-windows.mjs 生成；0.0.1 用当前稳定版的源码打，才测得到已经装出去的
@@ -211,45 +211,50 @@ try {
 		.waitFor({ state: "attached" });
 	await shot("5-装上测试版");
 	await page.evaluate(() => window.flower.saveCompaction(true, 60));
-	await pick("stable");
-	await status(`现在仍是测试版 ${beta.version}，稳定版是 ${before}`);
-	await shot("6-换回稳定版先留在测试版");
-
-	// 装回稳定版：先问，取消不变；确认后下载更低的版本，由用户再点重启。
-	const back = () => by("desktop-update-return");
-	assert.equal(await back().innerText(), `装回稳定版 ${before}`);
-	await back().click();
-	await settled("confirm-dialog");
-	await shot("6a-装回稳定版确认");
-	await by("confirm-dialog").getByRole("button", { name: "取消", exact: true }).click();
-	const fetched = zips().length;
-	await delay(500);
-	assert.equal(zips().length, fetched, "取消后不下载");
-	await back().click();
-	await by("confirm-dialog").getByRole("button", { name: "装回稳定版", exact: true }).click();
-	await by("desktop-update-restart").filter({ hasText: "重启并装回" }).waitFor({ timeout: 180_000 });
-	assert.equal(await by("desktop-update-schedule").isVisible(), false, "不能等退出时再装");
-	assert.equal(await by("desktop-update-candidate").isVisible(), false);
-	await shot("6b-稳定版已备好");
-	// 备好了但主动退出：不换版。
-	await quit();
-	await delay(2000);
-	assert.equal(await current(), beta.version, "主动退出不会顺带装回");
-
-	/** 从测试版装回稳定版，直到启动器打开结果。 */
-	const goBack = async () => {
-		await boot(beta.version);
-		await back().waitFor();
-		await back().click();
-		await by("confirm-dialog").getByRole("button", { name: "装回稳定版", exact: true }).click();
-		await by("desktop-update-restart").waitFor({ timeout: 180_000 });
+	const answer = (name) => by("confirm-dialog").getByRole("button", { name, exact: true }).click();
+	const ready = () => by("desktop-update-restart").filter({ hasText: "重启并装回" }).waitFor({ timeout: 180_000 });
+	/** 点「重启并装回」，等这个窗口关掉。 */
+	const restartBack = async () => {
 		const closed = app.waitForEvent("close", { timeout: 65_000 });
 		await by("desktop-update-restart").click();
 		await closed;
 		app = undefined;
 	};
+	/** 用着更新的测试版时点「稳定版」。要等页面知道稳定版比它低，才会先问再装回。 */
+	const pickStable = async () => {
+		await page.locator(".update-track-latest", { hasText: `最新 ${before}` }).waitFor();
+		await pick("stable");
+		await settled("confirm-dialog");
+	};
+
+	// 点「稳定版」先问：取消时渠道不变、不下载；确认后下载更低的版本，由用户再点重启。
+	await pickStable();
+	await shot("6-换回稳定版确认");
+	const fetched = zips().length;
+	await answer("取消");
+	await delay(500);
+	assert.deepEqual([(await update()).track, zips().length], ["beta", fetched], "取消后仍是测试版渠道，不下载");
+	await pickStable();
+	await answer("换回稳定版");
+	await ready();
+	assert.equal((await update()).track, "stable");
+	assert.equal(await by("desktop-update-schedule").isVisible(), false, "不能等退出时再装");
+	assert.equal(await by("desktop-update-candidate").isVisible(), false);
+	await shot("6a-稳定版已备好");
+	// 备好了但主动退出：不换版。再打开时渠道是稳定版、程序仍是测试版，写明并给「装回稳定版」。
+	await quit();
+	await delay(2000);
+	assert.equal(await current(), beta.version, "主动退出不会顺带装回");
+	await boot(beta.version);
+	await status(`现在仍是测试版 ${beta.version}，稳定版是 ${before}`);
+	const back = () => by("desktop-update-return");
+	assert.equal(await back().innerText(), `装回稳定版 ${before}`);
+	await shot("6b-没重启时仍可装回");
+	await back().click();
+	await answer("装回稳定版");
+	await ready();
+	await restartBack();
 	const pointer = async (name) => (await readFile(join(root, name), "utf8")).trim();
-	await goBack();
 	await reopened(before);
 	assert.deepEqual([await current(), await pointer("previous.txt")], [before, beta.version]);
 	await boot(before);
@@ -274,9 +279,10 @@ try {
 
 	// 装回的稳定版打不开：启动器按上一版换回测试版，更新页留着原因。
 	await boot(beta.version);
-	await pick("stable");
-	await quit();
-	await goBack();
+	await pickStable();
+	await answer("换回稳定版");
+	await ready();
+	await restartBack();
 	await reopened(before);
 	const asar = join(root, "versions", before, "resources", "app.asar");
 	await rename(asar, `${asar}.bak`);

@@ -618,6 +618,24 @@ test("装回稳定版：点了才下载更低的版本，备好后由用户重�
 	assert.deepEqual(handoff, [{ version: "1.0.0", restart: true, userData: join(directory, "隔离资料"), relaunch }]);
 });
 
+test("换到稳定版时选了现在装回：查完直接下载备好；紧接着又换渠道时，这个选择不带到别的渠道", async (t) => {
+	const source = await tracks(t, { stable: "1.0.0", beta: "1.0.2" });
+	const { launch, staged } = await host(t, source.config, {}, "1.0.3");
+	const updater = launch();
+	updater.setTrack("beta");
+	assert.equal((await settled(updater, ({ phase }) => phase === "current")).ahead, "1.0.2");
+	updater.setTrack("stable", true);
+	const ready = await settled(updater, ({ phase }) => phase === "ready");
+	assert.deepEqual([ready.version, ready.returning, ready.track, staged], ["1.0.0", true, "stable", ["1.0.0"]]);
+
+	updater.setTrack("beta");
+	await settled(updater, ({ phase }) => phase === "current");
+	updater.setTrack("stable", true);
+	updater.setTrack("beta");
+	const back = await settled(updater, ({ phase, track }) => track === "beta" && phase === "current");
+	assert.deepEqual([back.returning, back.ahead, staged], [undefined, "1.0.2", ["1.0.0"]], "没有去装更低的测试版");
+});
+
 test("备好装回后稳定版换了：旧的那个不能再装，新的下载失败也不退回去；稳定版追上时按普通更新", async (t) => {
 	const source = await tracks(t, { stable: "1.0.0", beta: "1.0.3" });
 	let broken = false;

@@ -302,7 +302,7 @@ contextBridge.exposeInMainWorld("flower", {
 	desktopUpdateState: () => invoke("desktop-update-state"),
 	checkDesktopUpdate: () => invoke("check-desktop-update"),
 	restartDesktopUpdate: () => invoke("restart-desktop-update"),
-	setUpdateTrack: (track) => invoke("set-update-track", track),
+	setUpdateTrack: (track, returning) => invoke("set-update-track", track, returning),
 	returnToStable: () => invoke("return-to-stable"),
 	desktopChangelog: (options) => invoke("desktop-changelog", options),
 	scheduleDesktopUpdate: (enabled) => invoke("schedule-desktop-update", enabled),

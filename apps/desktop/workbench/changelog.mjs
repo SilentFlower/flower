@@ -244,8 +244,8 @@ export function readNotes(directory, through) {
  * @param {string} options.bundled 随应用带的日志文件（打包时由 release-notes 生成）
  * @param {string} options.notes 没有随包文件时（开发环境）改读的 release-notes 目录
  * @param {string} options.cache 线上日志的缓存文件
- * @returns {{entries: () => object[], revision: () => number, latest: () => {stable?: string, beta?: string}, isBeta: (version: string) => boolean, label: (version: string, stable?: boolean) => string, update: (data: unknown) => Promise<void>}}
- *   entries 为合并后的日志项；revision 为本次运行收下线上日志的次数，页面据此重取；latest 为线上日志里两个渠道各自最新的版本，给人看的写法；isBeta 为这个版本是否还没发过稳定版，线上日志里没有它时算不是；label 为给人看的写法，线上日志里没有它时按 stable；update 收下线上内容，格式不对时报错且保留原有的
+ * @returns {{entries: () => object[], revision: () => number, latest: (current?: string) => {stable?: string, beta?: string, behind?: true}, isBeta: (version: string) => boolean, label: (version: string, stable?: boolean) => string, update: (data: unknown) => Promise<void>}}
+ *   entries 为合并后的日志项；revision 为本次运行收下线上日志的次数，页面据此重取；latest 为线上日志里两个渠道各自最新的版本，给人看的写法，给了 current 时另用 behind 说明稳定版比它低；isBeta 为这个版本是否还没发过稳定版，线上日志里没有它时算不是；label 为给人看的写法，线上日志里没有它时按 stable；update 收下线上内容，格式不对时报错且保留原有的
  */
 export function createChangelog({ bundled, notes, cache }) {
 	const read = (load) => {
@@ -265,9 +265,13 @@ export function createChangelog({ bundled, notes, cache }) {
 	return {
 		entries: () => combineEntries(own, online),
 		revision: () => revision,
-		latest() {
+		latest(current) {
 			const released = online.find(({ stable }) => stable !== false);
-			return { stable: released && label(released.version), beta: online[0] && label(online[0].version) };
+			return {
+				stable: released && label(released.version),
+				beta: online[0] && label(online[0].version),
+				...(released && current && newerVersion(current, released.version) && { behind: true }),
+			};
 		},
 		isBeta: (version) => recorded(version) === false,
 		label,

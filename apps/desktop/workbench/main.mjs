@@ -9735,9 +9735,9 @@ export function launchWorkbench() {
 		void desktopUpdater?.check();
 		return updateState();
 	});
-	const setUpdateTrack = handle("set-update-track", (track) => {
+	const setUpdateTrack = handle("set-update-track", (track, returning) => {
 		if (!desktopUpdater?.setTrack) throw new Error("这个安装包不支持切换更新渠道。");
-		desktopUpdater.setTrack(track);
+		desktopUpdater.setTrack(track, returning === true);
 		void skillUpdates.check();
 		return updateState();
 	});
@@ -9758,7 +9758,7 @@ export function launchWorkbench() {
 			typeof since === "string" && view(since, { version: appVersion, notes: typeof known === "string" ? known : "" });
 		return {
 			...view(appVersion, version && { version, notes: notes ?? "" }),
-			latest: changelog.latest(),
+			latest: changelog.latest(appVersion),
 			...(updated?.pending && { updated: updated.pending }),
 		};
 	});

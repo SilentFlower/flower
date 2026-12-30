@@ -587,11 +587,12 @@ export function createDesktopUpdater({
 
 	/**
 	 * 切换更新渠道。写设置、删回执、清掉旧渠道的安装安排在同一步同步完成，切换后立刻退出应用也不会装旧渠道的包。
-	 * 不自动降级：切回稳定版时留在当前版本，等稳定版超过它，或由用户点「装回稳定版」（returnToStable）。
+	 * 不自动降级：切回稳定版时留在当前版本，等稳定版超过它；用户选了现在装回（returning），或之后点「装回稳定版」（returnToStable）才降。
 	 * @param {"stable" | "beta"} next 渠道
+	 * @param {boolean} [returning] 换到稳定版后马上下载并备好更低的稳定版，由用户再点重启
 	 * @returns {object} 切换后的状态；随后在后台按新渠道检查
 	 */
-	function setTrack(next) {
+	function setTrack(next, returning = false) {
 		if (!config.beta || !["stable", "beta"].includes(next)) throw new Error("这个安装包不支持切换更新渠道。");
 		if (next === track) return state();
 		if (restart || stopping) throw new Error("正在安装更新，稍后再切换。");
@@ -611,7 +612,8 @@ export function createDesktopUpdater({
 			}
 		}
 		operation.abort();
-		operation = new AbortController();
+		const own = new AbortController();
+		operation = own;
 		track = next;
 		current = prepared = received = checkedAt = ahead = installFailure = undefined;
 		scheduled = false;
@@ -620,7 +622,8 @@ export function createDesktopUpdater({
 			publish("checking");
 			void Promise.resolve(previous)
 				.then(() => init)
-				.then(check);
+				// 等待期间又换了渠道时，这次「收低版本」的要求作废，不能用到另一个渠道上。
+				.then(() => check(returning && next === "stable" && own === operation));
 		}
 		return state();
 	}

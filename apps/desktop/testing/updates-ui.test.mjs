@@ -115,7 +115,7 @@ test("更新状态的说明：切回稳定版后写明还在用哪一版；测�
 	const { by, sync } = page({ view: { history: [] } });
 	const text = () => by("desktop-update-feedback").textContent;
 	sync({ ...base, phase: "current", currentVersion: "0.1.33", track: "stable", ahead: "0.1.32" });
-	assert.equal(text(), "现在仍是 0.1.33，稳定版是 0.1.32。可以现在装回，也可以继续用，稳定版追上后会自动按它更新。");
+	assert.equal(text(), "现在仍是 0.1.33，稳定版是 0.1.32。稳定版追上后会自动更新，也可以现在就装回。");
 	sync({ ...base, phase: "current", currentVersion: "0.1.33", track: "stable", ahead: "0.1.32", beta: true });
 	assert.match(text(), /^现在仍是测试版 0\.1\.33，稳定版是 0\.1\.32。/);
 	// 比测试版还新、或没有渠道可选时没有装回这一说。
@@ -226,7 +226,7 @@ test("手动安装的 Mac 包：写明不会自动更新，给出下载页面，
 	assert.equal(by("desktop-update-download").hidden, true);
 });
 
-test("切换渠道：换到测试版先说明，取消时选项退回；换回稳定版不再问", async () => {
+test("切换渠道：换到测试版先说明，取消时选项退回；不比稳定版新时，换回稳定版不用问", async () => {
 	const { window, document, by, sync, calls, asked } = page({ view: { history: [] }, answers: [false, true] });
 	const state = { ...base, phase: "current", currentVersion: "0.1.30" };
 	sync({ ...state, track: "stable" });
@@ -237,17 +237,51 @@ test("切换渠道：换到测试版先说明，取消时选项退回；换回�
 		await settled();
 	};
 	await pick(beta);
-	assert.match(asked[0].join(), /换到测试版？.*可以马上装回/);
+	assert.match(asked[0].join(), /换到测试版？.*随时可以换回稳定版/);
 	assert.deepEqual([stable.checked, beta.checked], [true, false]);
 	const tracks = () => calls.filter(([name]) => name === "track");
 	assert.deepEqual(tracks(), []);
 	await pick(beta);
-	assert.deepEqual(tracks(), [["track", "beta"]]);
+	assert.deepEqual(tracks(), [["track", "beta", false]]);
 	sync({ ...state, track: "beta" });
 	await pick(stable);
 	assert.equal(asked.length, 2);
-	assert.deepEqual(tracks().at(-1), ["track", "stable"]);
+	assert.deepEqual(tracks().at(-1), ["track", "stable", false]);
 	assert.equal(by("desktop-update-track").hidden, false);
+});
+
+test("用着更新的测试版时点「稳定版」：确认后换渠道并开始装回，取消时选项退回测试版", async (t) => {
+	const { window, document, sync, calls, asked } = page({
+		view: { history: [], latest: { stable: "0.1.32", beta: "0.2.0-beta.2", behind: true } },
+		answers: [false, true, true],
+	});
+	const state = { ...base, phase: "current", currentVersion: "0.2.0-2", currentLabel: "0.2.0-beta.2", beta: true };
+	const [stable, beta] = document.querySelectorAll("#desktop-update-track input");
+	const tracks = () => calls.filter(([name]) => name === "track");
+	const pickStable = async () => {
+		sync({ ...state, track: "beta" });
+		await settled();
+		beta.checked = false;
+		stable.checked = true;
+		stable.dispatchEvent(new window.Event("change"));
+		await settled();
+	};
+	await pickStable();
+	assert.deepEqual(asked[0], [
+		"换回稳定版 0.1.32？",
+		"对话、设置和文件都保留，测试版才有的功能会消失。下载好以后，由你选什么时候重启。",
+		"换回稳定版",
+	]);
+	assert.deepEqual([stable.checked, beta.checked, tracks()], [false, true, []], "取消后什么都不变");
+	await pickStable();
+	assert.deepEqual(tracks(), [["track", "stable", true]]);
+	// linkedom 的 window 会写到全局，用完要清掉，免得后面的测试也当成 Mac。
+	window.flower = { platform: "darwin" };
+	t.after(() => {
+		delete window.flower;
+	});
+	await pickStable();
+	assert.match(asked.at(-1)[1], /装回后要重新登录/);
 });
 
 test("装回稳定版：确认后才开始；下载、备好、失败重试与提醒卡都写「装回」，不当成新版本，也不留「已更新到」", async () => {

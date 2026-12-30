@@ -386,7 +386,7 @@ window.flowerUpdates = (() => {
 		function standing() {
 			const { track, ahead, beta, currentLabel, tracks } = state;
 			if (ahead && track === "stable" && tracks)
-				return `现在仍是${beta ? "测试版 " : " "}${currentLabel}，稳定版是 ${ahead}。可以现在装回，也可以继续用，稳定版追上后会自动按它更新。`;
+				return `现在仍是${beta ? "测试版 " : " "}${currentLabel}，稳定版是 ${ahead}。稳定版追上后会自动更新，也可以现在就装回。`;
 			if (ahead)
 				return `这一版比${trackNames[track]}的 ${ahead} 新，先继续用；${trackNames[track]}出了更高的版本会自动换过去。`;
 			return tracks ? `当前已是最新的${trackNames[track]}。` : "当前已是最新版本。";
@@ -574,16 +574,30 @@ window.flowerUpdates = (() => {
 			}
 		}
 
-		/** 切换渠道；换到测试版前先说明，取消时选项退回原处。@param {"stable" | "beta"} track 渠道 @returns {Promise<void>} */
+		/** 装回稳定版会怎样。@param {string} version 稳定版的版本 @returns {string} 说明 */
+		function returnEffects(version) {
+			// 0.1.33 及更早的 Mac 版从系统钥匙串读密钥，读不了后来改存的本机密钥文件。
+			const keys =
+				window.flower?.platform === "darwin" && /^0\.1\.([0-2]?\d|3[0-3])(-|$)/.test(version)
+					? "这台 Mac 装回后要重新登录，自己填的模型 Key 和 MCP 密钥也要重填。"
+					: "";
+			return `对话、设置和文件都保留，测试版才有的功能会消失。${keys}下载好以后，由你选什么时候重启。`;
+		}
+
+		/** 切换渠道，先说明会怎样，取消时选项退回原处。@param {"stable" | "beta"} track 渠道 @returns {Promise<void>} */
 		async function changeTrack(track) {
-			const accepted =
-				track !== "beta" ||
-				(await confirm(
-					"换到测试版？",
-					"测试版更新更勤，能先用上新功能，也可能遇到问题。随时可以换回稳定版：可以马上装回，也可以先用着这一版，等稳定版追上。",
-					"换到测试版",
-				));
-			if (accepted) await run(() => ui.setUpdateTrack(track));
+			const { stable, behind } = log?.latest ?? {};
+			// 用着更新的测试版时，只换更新来源、程序不变，会被当成没切成功：确认后直接开始装回。
+			const returning = track === "stable" && behind === true;
+			const accepted = returning
+				? await confirm(`换回稳定版 ${stable}？`, returnEffects(stable), "换回稳定版")
+				: track === "stable" ||
+					(await confirm(
+						"换到测试版？",
+						"测试版更新更勤，能先用上新功能，也可能遇到问题。随时可以换回稳定版，对话、设置和文件都保留。",
+						"换到测试版",
+					));
+			if (accepted) await run(() => ui.setUpdateTrack(track, returning));
 			else render();
 		}
 
@@ -593,17 +607,7 @@ window.flowerUpdates = (() => {
 		/** 装回稳定版：先说明会怎样，确认后在后台下载，由用户再点重启。@returns {Promise<void>} */
 		async function goBack() {
 			const { ahead } = state;
-			// 0.1.33 及更早的 Mac 版从系统钥匙串读密钥，读不了后来改存的本机密钥文件。
-			const keys =
-				window.flower?.platform === "darwin" && /^0\.1\.([0-2]?\d|3[0-3])(-|$)/.test(ahead)
-					? "这台 Mac 装回后要重新登录，自己填的模型 Key 和 MCP 密钥也要重填。"
-					: "";
-			const accepted = await confirm(
-				`装回稳定版 ${ahead}？`,
-				`对话、设置和文件都保留，测试版才有的功能会消失。${keys}下载好以后，由你选什么时候重启。`,
-				"装回稳定版",
-			);
-			if (accepted) await run(() => ui.returnToStable());
+			if (await confirm(`装回稳定版 ${ahead}？`, returnEffects(ahead), "装回稳定版")) await run(() => ui.returnToStable());
 		}
 
 		panel.addEventListener("managemententer", () => {
