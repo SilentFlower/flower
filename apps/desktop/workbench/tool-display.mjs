@@ -44,6 +44,7 @@ export function describeToolCall(toolName, args, attachmentName, labelPath = (pa
 	}
 	if (toolName === "browser") return describeBrowser(args, field);
 	if (toolName === "computer") return describeComputer(args, field);
+	if (toolName === "app") return describeApp(args, field);
 	if (toolName === "web_search") {
 		const query = field(args.query);
 		return query && Array.from(query).slice(0, 80).join("");
@@ -132,7 +133,32 @@ function describeBrowser(args, field) {
 	if (args.action === "close_tab") return field(args.tab) && `关闭 ${field(args.tab)}`;
 	if (args.action === "dialog") return args.accept === true ? "下次对话框选确定" : "对话框恢复取消";
 	if (args.action === "upload") return ref && `上传到 ${ref}`;
+	if (args.action === "script") return "运行脚本";
 	return { snapshot: "查看页面", back: "后退", screenshot: "截图", tabs: "查看标签", new_tab: "新开标签" }[args.action];
+}
+
+/**
+ * 应用自管理工具的展示目标：只写动作与标题，不写任务原文与设置的内容。
+ * @param {object} args 模型给出的参数
+ * @param {(value: unknown) => string | undefined} field 读取非空字符串
+ * @returns {string | undefined} 展示目标
+ */
+function describeApp(args, field) {
+	const brief = (value) => (field(value) ? ` · ${Array.from(field(value)).slice(0, 40).join("")}` : "");
+	const names = {
+		status: "查看应用状态",
+		automations: "查看定时任务",
+		save_automation: "保存定时任务",
+		pause: "暂停定时任务",
+		resume: "恢复定时任务",
+		run: "立即运行定时任务",
+		remove: "删除定时任务",
+		set: "改设置",
+		plugin: "启停插件",
+	};
+	const name = Object.hasOwn(names, args.action) ? names[args.action] : undefined;
+	if (args.action === "save_automation") return `${name}${brief(args.automation?.title)}`;
+	return name && `${name}${args.action === "set" ? brief(args.key) : args.action === "plugin" ? brief(args.id) : ""}`;
 }
 
 /**

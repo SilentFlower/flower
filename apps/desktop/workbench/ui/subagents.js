@@ -236,13 +236,11 @@ window.flowerSubagents = (() => {
 		input.append(element("span", "steer-label", "续跑"), inputText);
 		const steps = window.agentUI.toolSteps();
 		const steers = element("div", "subagent-steers");
-		// 工具之间模型在思考时显示最新一句推理，让运行中的记录不像停住。
-		const thought = window.agentUI.thinking();
 		const text = element("div", "message-text markdown-reply");
 		const markdown = window.flowerMarkdown.view(text, actions.openLink);
 		const failure = element("p", "message-text message-error");
 		const files = element("div", "subagent-files-block");
-		node.append(input, steps.node, steers, text, thought.node, failure, files);
+		node.append(input, steps.node, steers, text, failure, files);
 		let steerKey = "";
 		let fileKey = "";
 		return {
@@ -252,9 +250,7 @@ window.flowerSubagents = (() => {
 				// 第一轮的输入就是任务原文，已在顶部显示。
 				input.hidden = index === 0;
 				if (index > 0) inputText.textContent = resumeNote(record.input ?? "");
-				const reasoning = record.status === "running" ? (record.reasoning ?? "") : "";
-				steps.update(record.steps ?? [], record, reasoning ? "正在思考" : undefined);
-				thought.update(reasoning, record.thinking);
+				steps.update(record.steps ?? [], record, record.status === "running" && record.reasoning ? "正在思考" : undefined);
 				const nextSteers = JSON.stringify((record.steers ?? []).map(({ input }) => input));
 				if (nextSteers !== steerKey) {
 					steerKey = nextSteers;

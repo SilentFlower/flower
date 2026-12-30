@@ -1675,7 +1675,7 @@ test("消息编排：零件放进插件版式且留在提问与回复容器里�
 	assert.ok(stash.querySelector('[data-part="message-author"]'), "消息头里没单独放的署名随消息头隐藏");
 	assert.deepEqual(
 		[...prompt("r1").querySelector(".qa-ask").children].map((child) => child.className),
-		["tier3-select-message", "user-message-text"],
+		["tier3-select-message", "user-message-body"],
 	);
 	assert.deepEqual(
 		[...prompt("r1").querySelector(":scope > .message-stash").children].map((child) => child.className),
@@ -1694,7 +1694,7 @@ test("消息编排：零件放进插件版式且留在提问与回复容器里�
 		connected: true,
 	});
 
-	// 流式输出与插话：内核照常原地更新，插话段插在正文组里、思考仍在最后；不逐帧重排。
+	// 流式输出与插话：内核照常原地更新，插话段插在正文组里、进展仍在最后；不逐帧重排。
 	const before = calls.length;
 	record = { ...record, text: "第一段继续" };
 	show();
@@ -1704,7 +1704,7 @@ test("消息编排：零件放进插件版式且留在提问与回复容器里�
 	const content = card.querySelector('[data-part="message-content"]');
 	assert.deepEqual(
 		[...content.children].map((child) => child.className),
-		["tier3-share-piece", "steer-message tier3-share-piece", "tier3-share-piece", "reasoning-preview", "reply-live"],
+		["tier3-share-piece", "steer-message tier3-share-piece", "tier3-share-piece", "reply-live"],
 	);
 	assert.equal(content.querySelectorAll('[data-part="message-body"]')[1].textContent.trim(), "第二段");
 	assert.equal(card.querySelector('[data-part="message-status"]').textContent, "运行中");

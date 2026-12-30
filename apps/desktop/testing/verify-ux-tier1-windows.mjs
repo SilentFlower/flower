@@ -29,7 +29,11 @@ await writeFile(
 	),
 );
 
-const pastedLines = Array.from({ length: 25 }, (_, index) => `粘贴第 ${index + 1} 行｜金额 ${index * 10}`);
+// 超过 1 万字才转为附件。
+const pastedLines = Array.from(
+	{ length: 25 },
+	(_, index) => `粘贴第 ${index + 1} 行｜金额 ${index * 10}${"｜备注".repeat(150)}`,
+);
 const seen = { pasted: false, cancelRuns: 0 };
 const fixture = await startMockModel({
 	attachmentReply(messages) {
@@ -162,14 +166,14 @@ try {
 	await page.waitForFunction((id) => document.querySelector("#model").textContent === id, fixture.modelId);
 	if (!(await page.locator(".task").count())) await clickSend(page);
 	const first = task("读取说明");
-	await first.locator(".reasoning-preview").filter({ hasText: "先读取说明文件，确认行动项。" }).waitFor();
+	await first.locator('[data-part="thinking"]').filter({ hasText: "先读取说明文件，确认行动项。" }).waitFor();
 	await page.screenshot({ path: join(evidence, "运行中推理.png") });
 	await first.locator('.status[data-state="succeeded"]').waitFor();
 	const summary = await first.locator(".step-list > summary").innerText();
 	// 思考原文随历史保存，折叠标题同时计入思考段数。
 	assert.match(summary, /^已处理 \d+ 秒 · 读取 1 个文件、思考 1 段$/);
 	assert.equal(await first.locator(".step-list").evaluate((node) => node.open), false);
-	assert.equal(await first.locator(".reasoning-preview").isHidden(), true);
+	assert.equal(await first.locator('[data-part="thinking"]').count(), 0);
 	results.push(`运行中显示最新一句推理，结束后折叠为「${summary}」`);
 
 	// 回复中的路径与图片
@@ -221,7 +225,7 @@ try {
 	await send("总结粘贴的内容");
 	await task("总结粘贴的内容").locator('.status[data-state="succeeded"]').waitFor();
 	assert(seen.pasted, "模型请求缺少粘贴附件的正文");
-	results.push("↑/Esc 召回并恢复草稿；25 行粘贴转为附件并进入模型请求");
+	results.push("↑/Esc 召回并恢复草稿；1 万字以上的粘贴转为附件并进入模型请求");
 
 	// 运行中关窗确认、取消后重试与编辑
 	step("运行中关窗确认、取消后重试与编辑");

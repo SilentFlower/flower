@@ -217,11 +217,10 @@ window.flowerDelegations = (() => {
 		const text = element("p", "delegation-ask-text");
 		ask.append(label, text);
 		const steps = window.agentUI.toolSteps();
-		const thought = window.agentUI.thinking();
 		const reply = element("div", "message-text markdown-reply");
 		const markdown = window.flowerMarkdown.view(reply, actions.openLink);
 		const failure = element("p", "message-text message-error");
-		node.append(ask, steps.node, thought.node, reply, failure);
+		node.append(ask, steps.node, reply, failure);
 		return {
 			node,
 			update(record, name) {
@@ -230,9 +229,7 @@ window.flowerDelegations = (() => {
 				const by = record.delegated?.by ?? window.flowerBrand.name;
 				label.textContent = `${by}${/[A-Za-z0-9]$/.test(by) ? " " : ""}交给${name}`;
 				text.textContent = record.input ?? "";
-				const reasoning = record.status === "running" ? (record.reasoning ?? "") : "";
-				steps.update(record.steps ?? [], record, reasoning ? "正在思考" : undefined);
-				thought.update(reasoning, record.thinking);
+				steps.update(record.steps ?? [], record, record.status === "running" && record.reasoning ? "正在思考" : undefined);
 				markdown.update(record.text ?? "");
 				reply.hidden = !record.text;
 				const failed =

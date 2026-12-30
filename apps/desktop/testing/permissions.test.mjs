@@ -225,6 +225,13 @@ test("网页操作：与写入同档，只读档只能看；按网站记住，�
 	// 拒绝规则在完全访问下也生效；只读档不因允许规则放行。
 	assert.equal(decide("full", click, { rules: [{ ...operate, decision: "deny" }] }), "deny");
 	assert.equal(decide("read", click, { rules: [operate] }), "read");
+	// 在网页里运行脚本与点击、输入同一规则。
+	const script = { ...click, action: "运行脚本", script: { code: "1", files: [] } };
+	assert.deepEqual(
+		["read", "auto", "full"].map((mode) => decide(mode, script)),
+		["read", "allow", "allow"],
+	);
+	assert.equal(decide("full", script, { rules: [{ ...operate, decision: "deny" }] }), "deny");
 });
 
 test("操作电脑：只读档不能用，自动编辑与完全访问都不逐个软件询问；按程序名的拒绝规则优先", () => {

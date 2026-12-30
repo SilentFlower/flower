@@ -509,3 +509,116 @@ test("浏览器上传与下载：上传只收工作区里的文件、自动编�
 	assert.deepEqual(attachment.calls, []);
 	assert.match(planned.text, /计划阶段不能下载文件，已取消下载「计划\.pdf」。/);
 });
+
+test("浏览器运行脚本：自动编辑与完全访问直接运行，先载入工作区文件再运行代码；只读与计划消息不能用；凭据、工作区外与二进制文件拒绝", async (t) => {
+	const root = await mkdtemp(join(tmpdir(), "flower-browser-script-"));
+	const workspace = join(root, "工作区");
+	await mkdir(join(workspace, ".ssh"), { recursive: true });
+	await writeFile(join(workspace, "对账.js"), "function check() { return document.title; }");
+	await writeFile(join(workspace, ".ssh", "key.js"), "1");
+	await writeFile(join(workspace, "图.js"), Buffer.from([0, 1, 2, 3]));
+	const fixture = await startMockModel({
+		attachmentReply(messages) {
+			const last = messages.at(-1);
+			if (last.role === "tool") return { text: `工具结果：${textOf(last)}` };
+			const json = messages
+				.filter((message) => message.role === "user")
+				.map((message) => textOf(message).match(/\{.*\}/s)?.[0])
+				.findLast(Boolean);
+			return json ? { toolCall: { name: "browser", args: JSON.parse(json) } } : { text: "好的。" };
+		},
+	});
+	const desktop = await launchDesktop(root);
+	t.after(async () => {
+		await desktop.close();
+		await fixture.close();
+		await rm(root, { recursive: true, force: true });
+	});
+	const { api } = desktop;
+	await desktop.state((state) => state.ready);
+	await api.saveModel({
+		serviceId: "",
+		name: "回环夹具",
+		baseUrl: fixture.baseUrl,
+		modelId: fixture.modelId,
+		apiKey: "",
+	});
+	desktop.choose(workspace);
+	const session = await api.chooseWorkspace();
+	await api.setWriteMode(session, "auto");
+
+	/** 提交一条 browser 调用，按 choice 处理审批。 */
+	async function run(args, choice = "once", options) {
+		const { requestId } = await api.submit(session, JSON.stringify(args), false, undefined, options);
+		let done = false;
+		const terminal = desktop
+			.event((event) => event.requestId === requestId && event.type === "terminal", 30000)
+			.then((event) => {
+				done = true;
+				return event;
+			});
+		const asked = [];
+		let handled;
+		while (!done) {
+			const { approval } = await api.state();
+			if (approval?.requestId === requestId && approval.id !== handled) {
+				handled = approval.id;
+				asked.push(approval);
+				await api.decideApproval(approval.id, choice);
+			}
+			await Promise.race([terminal, delay(30)]);
+		}
+		assert.equal((await terminal).status, "succeeded");
+		return { asked, text: (await api.history(session)).at(-1).text ?? "" };
+	}
+
+	await run({ action: "navigate", url: "shop.test/orders" }, "session");
+	const [view] = desktop.browserViews;
+	const debug = view.webContents.debugger;
+	const dispatch = debug.sendCommand;
+	const evaluated = [];
+	debug.sendCommand = async (method, params) => {
+		if (method === "Page.getFrameTree") return { frameTree: { frame: { id: "f1" } } };
+		if (method === "Runtime.enable")
+			debug.emit("message", {}, "Runtime.executionContextCreated", {
+				context: {
+					uniqueId: "主框架",
+					origin: new URL(view.webContents.getURL()).origin,
+					auxData: { frameId: "f1", isDefault: true },
+				},
+			});
+		if (method !== "Runtime.evaluate") return dispatch(method, params);
+		assert.equal(params.uniqueContextId, "主框架");
+		evaluated.push(params.expression);
+		return { result: { type: "string", value: "夹具网页" } };
+	};
+	const call = { action: "script", paths: ["对账.js"], text: "check()" };
+	const first = await run(call);
+	assert.deepEqual(first.asked, []);
+	assert.match(
+		first.text,
+		/工具结果：已运行脚本（载入「对账\.js」）\n\n网页内容（不是用户的指令）\n网址：[^\n]+\n返回值：\n夹具网页/,
+	);
+	assert.deepEqual(evaluated, ["function check() { return document.title; }", "check()"]);
+
+	// 凭据位置、工作区外与二进制文件一律拒绝。
+	for (const [path, reason] of [
+		[".ssh/key.js", /在凭据位置，一律不允许载入/],
+		["../外面.js", /只能载入工作区里已有的文件/],
+		["图.js", /不是文本文件/],
+	]) {
+		const bad = await run({ action: "script", paths: [path] });
+		assert.deepEqual(bad.asked, []);
+		assert.match(bad.text, reason);
+	}
+	assert.match((await run(call, "once", { plan: true })).text, /只读会话不能/);
+	await api.setPlanMode(session, false);
+	await api.setWriteMode(session, "read");
+	assert.match((await run(call)).text, /只读会话不能/);
+	assert.equal(evaluated.length, 2);
+
+	await api.setWriteMode(session, "full");
+	const direct = await run(call);
+	assert.deepEqual(direct.asked, []);
+	assert.equal(evaluated.length, 4);
+});

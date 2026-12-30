@@ -1,8 +1,16 @@
 (() => {
 	const { element, icon, button } = window.flowerUI;
 
-	/** 在草稿和已发送消息中使用相同的文件标签。@param root 标签容器 @param remove 可选的草稿移除回调 @param request 历史请求标识 @param preview 打开右栏的回调 @returns 更新附件列表的方法 */
-	function view(root, remove, request, preview) {
+	/** 是不是粘贴的长文字存成的附件，名字由主进程定（attachment-drafts.mjs 的 pastedTextName）。@param ref 附件引用 @returns 是否 */
+	const pasted = (ref) => ref.id.startsWith("asset:") && /^粘贴的文本.*\.txt$/.test(ref.name);
+
+	/**
+	 * 在草稿和已发送消息中使用相同的文件标签。
+	 * @param root 标签容器 @param remove 可选的草稿移除回调 @param request 历史请求标识 @param preview 打开右栏的回调
+	 * @param restore 可选，把粘贴的长文字放回输入框的回调
+	 * @returns 更新附件列表的方法
+	 */
+	function view(root, remove, request, preview, restore) {
 		let previous;
 		let releases = [];
 		function dispose() {
@@ -43,6 +51,11 @@
 						open.setAttribute("aria-label", `预览附件：${ref.name}`);
 						open.append(badge, name);
 						chip.append(open);
+					}
+					if (restore && pasted(ref)) {
+						const control = button("放回输入框", () => restore(ref), "chip-restore");
+						control.title = "改成直接写在输入框里，不作为附件";
+						chip.append(control);
 					}
 					if (remove) {
 						const control = button("", () => remove(ref.id), "chip-remove");
@@ -86,14 +99,14 @@
 	}
 
 	/**
-	 * 判断粘贴的文本是否应转为附件：超过 2000 字或 20 行，或粘贴后会超出输入框上限。
+	 * 判断粘贴的文本是否应转为附件：超过 1 万字，或粘贴后会超出输入框上限。再短的直接进输入框，能看能改。
 	 * @param {string} text 粘贴的文本
 	 * @param {HTMLTextAreaElement | undefined} input 接收粘贴的输入框
 	 * @returns {boolean} 是否转为附件
 	 */
 	function longPaste(text, input) {
 		if (!text) return false;
-		if (text.length > 2000 || text.split(/\r\n|\r|\n/).length > 20) return true;
+		if (text.length > 10_000) return true;
 		// 输入框的 maxlength 会静默截断，替换选区后仍超限时同样转为附件。
 		if (!input || !(input.maxLength > 0)) return false;
 		return input.value.length - (input.selectionEnd - input.selectionStart) + text.length > input.maxLength;

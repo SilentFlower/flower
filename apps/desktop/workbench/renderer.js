@@ -544,7 +544,31 @@ const showDraftFiles = window.flowerAttachments.view(
 	(key) => action(() => ui.removeAttachment(session, key))(),
 	undefined,
 	workspacePanel.previewAttachment,
+	(ref) => action(() => restorePasted(session, ref))(),
 );
+
+/**
+ * 把粘贴成附件的长文字放回输入框，放得下才移除附件。
+ * @param {string} id 会话 ID
+ * @param {{id: string, name: string}} ref 附件
+ * @returns {Promise<void>}
+ */
+async function restorePasted(id, ref) {
+	const prompt = by("prompt");
+	const { text = "", truncated } = await ui.previewAttachment(id, null, ref.id);
+	if (session !== id) return;
+	const full = `这段文字放回去会超过输入框的 ${prompt.maxLength} 字上限，请作为附件发送。`;
+	if (truncated) throw new Error(full);
+	if (appendPrompt(text, full)) await ui.removeAttachment(id, ref.id);
+}
+
+/** 当前会话还没发出的附件。@returns {object[]} 附件引用 */
+function draftFiles() {
+	// 首个状态推来之前也会调用，那时没有会话。
+	if (!state || !session) return [];
+	const owner = state.draft?.id === session ? state.draft : state.sessions.find(({ id }) => id === session);
+	return owner?.attachments ?? [];
+}
 
 window.flowerAttachments.bind(by("composer"), ui, () => session || ui.chooseWorkspace(), action);
 // 回复中的工作区图片按会话缓存，流式更新重建节点时同步填回，避免反复读取和闪烁。
@@ -1947,7 +1971,7 @@ document.addEventListener("pointerdown", hideSessionHints, true);
  * @param {string} text 要加入的文字
  * @returns {boolean} 是否已加入；超过输入框长度上限时不加入并提示
  */
-function appendPrompt(text) {
+function appendPrompt(text, full = "草稿已达长度上限，无法加入建议。") {
 	const prompt = by("prompt");
 	const value = String(text ?? "");
 	if (!value) return false;
@@ -1960,7 +1984,7 @@ function appendPrompt(text) {
 		keepDraft(session, next, true);
 		syncSend();
 		flowerUI.feedback(by("feedback"), "");
-	} else flowerUI.feedback(by("feedback"), "草稿已达长度上限，无法加入建议。", "error");
+	} else flowerUI.feedback(by("feedback"), full, "error");
 	prompt.focus();
 	return fits;
 }
@@ -2517,6 +2541,7 @@ const approvalTitles = {
 	web: "读取网页",
 	browser: "在网页上操作",
 	computer: "操作电脑上的软件",
+	app: "调整应用",
 };
 const operationTitles = { edit: "编辑文件", create: "新建文件", overwrite: "覆盖文件" };
 const approvalGlyphs = {
@@ -2527,6 +2552,7 @@ const approvalGlyphs = {
 	web: "#icon-globe",
 	browser: "#icon-globe",
 	computer: "#icon-tool",
+	app: "#icon-settings",
 };
 const approvalNouns = {
 	read: "读取工作区外的文件",
@@ -2628,7 +2654,9 @@ function syncApprovalScope() {
 			? "本群允许"
 			: approval.category === "computer" && approval.forced
 				? "允许这一步"
-				: ({ web: webScopeButtons, browser: browserScopeButtons }[approval.category] ?? scopeButtons)[scope];
+				: approval.category === "app"
+					? "确认"
+					: ({ web: webScopeButtons, browser: browserScopeButtons }[approval.category] ?? scopeButtons)[scope];
 }
 
 /**
@@ -2640,6 +2668,8 @@ function renderApproval(pending) {
 	const role = pending.subagent && flowerSubagents.roleName(pending.subagent.role);
 	// 扩展工具按 MCP 工具裁决（category 为 mcp），只有它带 serverLabel，标题与说明改称「扩展工具」。
 	const action =
+		(pending.script && "在网页里运行脚本") ??
+		(pending.category === "app" ? pending.action : undefined) ??
 		operationTitles[pending.operation] ??
 		(pending.serverLabel ? `调用${toolKind(pending)}` : approvalTitles[pending.category]) ??
 		"继续";
@@ -2656,7 +2686,8 @@ function renderApproval(pending) {
 		cell.append(chip, flowerUI.element("span", "", file));
 		return cell;
 	};
-	const rows = [["工作区", pending.workspace ?? ""]];
+	// 调整应用自己不落在哪个工作区；定时任务的工作区由明细写出。
+	const rows = pending.category === "app" ? [] : [["工作区", pending.workspace ?? ""]];
 	if (pending.category === "write" && pending.operation) {
 		rows.push(["文件", place(pending.file ?? "")]);
 		rows.push(["改动", `+${pending.added ?? 0} −${pending.removed ?? 0} 行`]);
@@ -2677,10 +2708,29 @@ function renderApproval(pending) {
 		if (pending.args) rows.push(["参数", flowerUI.element("code", "approval-command", pending.args)]);
 	} else if (pending.category === "web" || pending.category === "browser") {
 		rows.push(["网站", pending.host ?? ""]);
-		if (pending.category === "browser") rows.push(["操作", pending.action ?? ""]);
+		if (pending.script) {
+			const { code, files } = pending.script;
+			if (files.length) {
+				const list = flowerUI.element("ul");
+				list.append(
+					...files.map(({ name, size }) =>
+						flowerUI.element("li", "", `${name}（${Math.max(1, Math.round(size / 1024))} KB）`),
+					),
+				);
+				rows.push(["载入文件", list]);
+			}
+			if (code) rows.push(["脚本", flowerUI.element("pre", "approval-command", code)]);
+		} else if (pending.category === "browser") rows.push(["操作", pending.action ?? ""]);
 		const address = flowerUI.element("code", "approval-command", pending.url ?? "");
 		address.title = pending.url ?? "";
 		rows.push(["网址", address]);
+	} else if (pending.category === "app") {
+		// 任务原文、全局指令可能有很多行，照原样显示。
+		for (const [label, value] of pending.card?.rows ?? [])
+			rows.push([
+				label,
+				value.includes("\n") || value.length > 60 ? flowerUI.element("pre", "approval-command", value) : value,
+			]);
 	} else if (pending.category === "computer") {
 		const { title, control, text, picture } = pending.card ?? {};
 		rows.push(["软件", pending.app ?? ""]);
@@ -2742,9 +2792,12 @@ function renderApproval(pending) {
 		command: `命令获批后能做什么不受 ${window.flowerBrand.name} 限制，它造成的文件改动不能撤销。`,
 		web: "会带上右栏浏览器里的登录状态，网址也会发给这个网站。只允许你信任的网站，留意网址里是否带有你的资料。",
 	};
+	const note = pending.script
+		? "脚本以你在这个网站的登录身份运行，能看到和提交你在这个网站上能做的任何事。看不懂或没让它这么做时请拒绝。"
+		: limits[pending.category];
 	const limit = by("write-approval-limit");
-	limit.hidden = !limits[pending.category];
-	limit.textContent = limits[pending.category] ?? "";
+	limit.hidden = !note;
+	limit.textContent = note ?? "";
 	syncApprovalScope();
 }
 
@@ -2837,8 +2890,10 @@ function syncSend() {
 	const send = by("send");
 	const text = by("prompt").value;
 	const selected = state?.sessions.find(({ id }) => id === session);
+	const files = draftFiles().length;
 	const mode = agentUI.sendState({
 		text,
+		files,
 		running: Boolean(session && cancellableRun()),
 		busy: Boolean(selected?.busy || state?.queue?.items.length),
 	});
@@ -2855,7 +2910,8 @@ function syncSend() {
 						? "提交任务（先选择模型）"
 						: "提交任务（先配置模型）";
 	agentUI.paintSend(send, mode, label);
-	send.disabled = mode !== "stop" && (!state?.ready || firstSending.has(session) || effortSaving || !text.trim());
+	send.disabled =
+		mode !== "stop" && (!state?.ready || firstSending.has(session) || effortSaving || (!text.trim() && !files));
 }
 
 /**
@@ -4676,7 +4732,7 @@ async function sendPrompt() {
 	const selected = session;
 	const prompt = by("prompt");
 	const text = prompt.value;
-	if (!text.trim() || firstSending.has(selected)) return false;
+	if ((!text.trim() && !draftFiles().length) || firstSending.has(selected)) return false;
 	// 还没有工作区：先在工作区标签处选，选定后接着发送这条消息。
 	if (!selected) {
 		openWorkspaceMenu(true);
@@ -4766,10 +4822,7 @@ window.flowerPlugins.activate({
 		async submit(text) {
 			const prompt = by("prompt");
 			// 用户已有没发的文字或附件时不提交（附件会随这条消息一起发出）。
-			const pending =
-				(state?.draft?.id === session && state.draft.attachments?.length) ||
-				state?.sessions.find(({ id }) => id === session)?.attachments?.length;
-			if (prompt.value.trim() || pending || !String(text ?? "").trim()) return false;
+			if (prompt.value.trim() || draftFiles().length || !String(text ?? "").trim()) return false;
 			// 与发送键的可用条件一致：工作台就绪、推理强度不在保存中。
 			if (!session || !model || !state?.ready || effortSaving || firstSending.has(session)) return false;
 			prompt.value = String(text);
@@ -4782,7 +4835,7 @@ window.flowerPlugins.activate({
 			}
 		},
 		cancelRun: (sessionId, requestId, runId) => void action(() => ui.cancel(sessionId, requestId, runId))(),
-		appendPrompt,
+		appendPrompt: (text) => appendPrompt(text),
 	}),
 	components: Object.freeze({
 		element: flowerUI.element,
@@ -4824,6 +4877,11 @@ const unsubscribe = ui.subscribe((message) => {
 	else if (message.kind === "automation-changed") {
 		workspacePanel.refreshTasks();
 		automationSettings.refresh();
+	} else if (message.kind === "theme-mode") {
+		window.flowerTheme.save({ ...window.flowerTheme.saved, mode: message.mode });
+	} else if (message.kind === "app-plugin") {
+		// 对话里确认过的启停，与插件页的开关走同一路径；结果由主进程看自己的记录有没有变。
+		void window.flowerPlugins.setEnabled(message.id, message.enabled);
 	} else if (message.kind === "memory-changed") {
 		memorySettings.changed();
 		void refreshContextUsage();

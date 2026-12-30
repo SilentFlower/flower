@@ -79,6 +79,8 @@ window.agentUI = (() => {
 		browser: ["", "", "操作浏览器", "次"],
 		// 目标只写动作与编号（会进审计），不写窗口标题与输入的文字。
 		computer: ["", "", "操作电脑", "次"],
+		// 查看或调整应用自己，目标已写明动作，如「查看定时任务」「改设置 · theme」。
+		app: ["", "", "查看或调整应用", "次"],
 		// 命令管理的目标已写明动作，如「读取命令输出 1a2b3c4d」。
 		command_job: ["", "", "操作", "次命令"],
 		ask_user_question: ["提出问题", "已询问", "询问", "组问题"],
@@ -632,18 +634,19 @@ window.agentUI = (() => {
 			)
 				return;
 			event.preventDefault();
-			// 输入为空时回车什么也不做：发送键这时可能是停止键，回车永远不会停止运行。
-			if (!event.repeat && !submit.disabled && input.value.trim()) submit.click();
+			// 没写字也没附件时回车什么也不做：发送键这时可能是停止键，回车永远不会停止运行。
+			const ready = input.value.trim() || submit.dataset.state !== "stop";
+			if (!event.repeat && !submit.disabled && ready) submit.click();
 		});
 	}
 
 	/**
-	 * 发送键的状态：输入为空且有可停止的运行时是停止；有字时会话忙或队列里还有消息是排队，否则是发送。
-	 * @param {{text: string, running: boolean, busy: boolean}} view 输入框文字、有没有可停止的运行、会话是否忙
+	 * 发送键的状态：没有要发的（文字或附件）且有可停止的运行时是停止；有要发的时会话忙或队列里还有消息是排队，否则是发送。
+	 * @param {{text: string, files?: number, running: boolean, busy: boolean}} view 输入框文字、附件数、有没有可停止的运行、会话是否忙
 	 * @returns {"stop" | "queue" | "send"} 状态
 	 */
-	function sendState({ text, running, busy }) {
-		if (!text.trim()) return running ? "stop" : "send";
+	function sendState({ text, files = 0, running, busy }) {
+		if (!text.trim() && !files) return running ? "stop" : "send";
 		return busy ? "queue" : "send";
 	}
 
@@ -1405,6 +1408,7 @@ window.agentUI = (() => {
 		"web_search",
 		"browser",
 		"computer",
+		"app",
 		"memory",
 		"ask_partner",
 	]);
@@ -1486,6 +1490,8 @@ window.agentUI = (() => {
 	const replyPause = 2000;
 	// 等模型回复超过这么久时说明是模型慢，免得以为卡住了。
 	const slowReply = 30_000;
+	// 提问超过这么多字或行时先收起，免得粘贴的一大段把回复挤到几屏以外。
+	const longInput = { chars: 800, lines: 16 };
 	// 首包前等过这么久才写出时长：平时一两秒就有，写了反而闪一下。
 	const quietWait = 10_000;
 
@@ -1539,6 +1545,36 @@ window.agentUI = (() => {
 		// 运行中的步骤、请求与说法，每秒据此刷新标题；不在运行时为空。
 		let live;
 		const expanded = new Set();
+		// 正在进行的这一段思考：列表最后一行，只占一行写最新一句，展开看原文。节点留着原地更新，想完后由「思考 N 秒」那一行接替。
+		const thinking = element("li");
+		thinking.dataset.state = "thinking";
+		thinking.dataset.part = "thinking";
+		const sentence = element("span", "step-what");
+		const thought = element("div", "step-thought-text");
+		let thinkingAt;
+
+		/**
+		 * 更新正在进行的思考。原文每秒变几次，只改文字，不重画列表。
+		 * @param {object} record 所属请求，reasoning 为最新一句，thinking 为这一段原文
+		 * @param {number | undefined} index 它在列表里的行序号；没在思考时为空
+		 * @returns {void}
+		 */
+		function showThinking(record, index) {
+			if (index === undefined) {
+				thinkingAt = undefined;
+				thinking.remove();
+				return;
+			}
+			if (thinkingAt !== index) {
+				// 按行序号记展开状态，想完换成普通的思考行后仍是展开的。
+				thinkingAt = index;
+				thinking.replaceChildren(fold(index, [element("span", "step-label", "思考中"), sentence], thought));
+			}
+			if (thinking.parentNode !== list || thinking.nextSibling) list.append(thinking);
+			if (sentence.textContent !== record.reasoning) sentence.textContent = record.reasoning;
+			const text = record.thinking?.trim() || record.reasoning;
+			if (thought.textContent !== text) thought.textContent = text;
+		}
 
 		/** 刷新此刻在做什么、这一步的用时与合计。@returns {void} */
 		function showClock() {
@@ -1588,6 +1624,7 @@ window.agentUI = (() => {
 			update(steps, record, waiting) {
 				const thoughts = record.thoughts ?? [];
 				const running = activeStatuses.has(record.status);
+				const reasoning = record.status === "running" && !record.awaitingAnswer && Boolean(record.reasoning);
 				// 计时在判断是否重绘之前处理：视图移出页面后计时已停，重新挂上时即使内容没变也要接着走。
 				runClock(running && record.startedAt ? { steps, record, waiting } : undefined);
 				// 思考原文可能很长，只用段数、末段长度与各段时长判断是否变化。
@@ -1600,10 +1637,14 @@ window.agentUI = (() => {
 					thoughts.length,
 					thoughts.at(-1)?.text.length,
 					thoughts.map(({ ms }) => ms ?? 0),
+					reasoning,
 				]);
-				if (previous === key) return;
+				if (previous === key) {
+					if (reasoning) showThinking(record, thinkingAt);
+					return;
+				}
 				previous = key;
-				node.hidden = steps.length === 0 && thoughts.length === 0;
+				node.hidden = steps.length === 0 && thoughts.length === 0 && !reasoning;
 				// 只在运行与结束之间切换时改变展开状态，保留用户手动展开或收起的选择。
 				if (active !== running) node.open = running;
 				active = running;
@@ -1618,7 +1659,9 @@ window.agentUI = (() => {
 					title.textContent = `${label} · ${counts.filter(Boolean).join("、")}`;
 				}
 				const rows = timeline(steps, thoughts, record.steps ?? steps, running);
-				const skipped = running ? Math.max(0, rows.length - recentRows) : 0;
+				// 正在进行的思考和「前面还有几项」都算一行：满了以后总行数不变，步骤框不会忽高忽低。
+				const lines = rows.length + (reasoning ? 1 : 0);
+				const skipped = running && lines > recentRows ? lines - recentRows + 1 : 0;
 				list.replaceChildren(
 					...(skipped ? [element("li", "step-more", `前面还有 ${skipped} 项，结束后可查看全部`)] : []),
 					...rows.slice(skipped).map((item, offset) => {
@@ -1671,6 +1714,7 @@ window.agentUI = (() => {
 						return line;
 					}),
 				);
+				showThinking(record, reasoning ? rows.length : undefined);
 			},
 		};
 
@@ -1763,48 +1807,6 @@ window.agentUI = (() => {
 		};
 	}
 
-	/**
-	 * 运行中的思考：「思考中 N 秒」与滚动显示的最近三行原文，展开可看这一段推理的原文。只在内存中，不随历史保存。
-	 * @returns {{node: HTMLElement, update(sentence: string, detail?: string, since?: number): void}} 节点与更新接口，since 为这一段思考的开始时刻
-	 */
-	function thinking() {
-		const node = element("details", "reasoning-preview");
-		node.dataset.part = "thinking";
-		const summary = element("summary");
-		const label = element("span", "reasoning-label", "思考中");
-		// 原文每秒更新数次，不做实时播报（读屏会被打断不停）；标题行的状态已播报「正在思考」。
-		const line = element("span", "reasoning-line");
-		const tail = element("span", "reasoning-tail");
-		line.append(tail);
-		summary.append(label, line);
-		let started;
-		// 与步骤计时共用每秒计时器：模型停顿、没有新文字时秒数仍在走。
-		const clock = {
-			node: label,
-			show() {
-				const text = started ? `思考中 ${duration(Date.now() - started)}` : "思考中";
-				if (label.textContent !== text) label.textContent = text;
-			},
-		};
-		const body = element("div", "reasoning-text");
-		node.append(summary, body);
-		node.hidden = true;
-		return {
-			node,
-			update(sentence, detail, since) {
-				node.toggleAttribute("hidden", !sentence);
-				started = sentence ? since : undefined;
-				clock.show();
-				watchClock(clock, Boolean(started));
-				const text = detail?.trim() || sentence;
-				// 空行在三行的窗口里只占地方，折叠显示时去掉；展开看到的是原样。
-				const compact = text.replace(/\n\s*\n/g, "\n");
-				if (tail.textContent !== compact) tail.textContent = compact;
-				if (body.textContent !== text) body.textContent = text;
-			},
-		};
-	}
-
 	/** 交付卡片的元信息文案。@param {object} [summary] 宿主返回的元信息 @returns {string} 如「2 个工作表 · 1,024 行」 */
 	function artifactMeta(summary) {
 		if (summary?.kind === "xlsx") return `${summary.sheets} 个工作表 · ${summary.rows.toLocaleString("zh-CN")} 行`;
@@ -1890,6 +1892,17 @@ window.agentUI = (() => {
 		goalDivider.append(element("span", "compaction-label"));
 		goalDivider.hidden = true;
 		const input = element("p", "user-message-text");
+		// 正文与「展开全文」成组：消息编排按整组移动，插件的版式里也能展开。
+		const inputGroup = element("div", "user-message-body");
+		const unfold = button("展开全文", () => foldInput(!input.hasAttribute("data-folded")), "quiet user-message-unfold");
+		unfold.hidden = true;
+		inputGroup.append(input, unfold);
+		/** 收起或展开提问正文。@param {boolean} folded 是否收起 @returns {void} */
+		const foldInput = (folded) => {
+			input.toggleAttribute("data-folded", folded);
+			unfold.textContent = folded ? "展开全文" : "收起";
+			unfold.setAttribute("aria-expanded", String(!folded));
+		};
 		const file = element("div", "message-file file-chips");
 		const showFiles = window.flowerAttachments.view(file, undefined, id, actions.previewAttachment);
 		const copyInput = button("", () => actions.copyInput(id), "quiet copy-reply copy-input");
@@ -2031,8 +2044,6 @@ window.agentUI = (() => {
 			pluginActions.push(...extensions.actions.buttons(replyInfo(), replyInfo));
 			cancel.before(...pluginActions);
 		};
-		// 推理只是运行中的瞬时提示，放在回复末尾当前进展的位置，单独成行避免挤压状态与操作按钮。
-		const thought = thinking();
 		const live = liveLine();
 		const text = element("div", "message-text markdown-reply");
 		text.dataset.part = "message-body";
@@ -2168,7 +2179,7 @@ window.agentUI = (() => {
 		const changes = actions.turnChanges && window.flowerTurnChanges.card(actions.turnChanges);
 		// 内置版式：各层的父元素与子元素按顺序。先照它搭好，消息编排变化时照它放回（插件按钮与插话段取当前的）。
 		const promptHomes = () => [
-			[prompt, [tags, input, file, copyInput, selectInput]],
+			[prompt, [tags, inputGroup, file, copyInput, selectInput]],
 			[tags, [planTag, agentTag]],
 		];
 		const replyHomes = () => [
@@ -2188,13 +2199,13 @@ window.agentUI = (() => {
 			[head, [signature, status, usage, buttons]],
 			[buttons, [...pluginActions, cancel, retry, edit, regenerate, revise, copy]],
 			[stepGroup, stepNodes],
-			[content, [firstReply, ...segments.flatMap(({ bubble, response }) => [bubble, response]), thought.node, live.node]],
+			[content, [firstReply, ...segments.flatMap(({ bubble, response }) => [bubble, response]), live.node]],
 			[failureGroup, [failure, compactRow]],
 			[details, [searchRow, memoryRow]],
 		];
 		for (const [parent, children] of [...promptHomes(), ...replyHomes()]) parent.append(...children);
 		// 主会话的消息编排（ctx.messages.layout）交给插件的零件：都是 Flower 的元素，插件只移动，内核照常原地更新。
-		const promptParts = Object.freeze({ tags, text: input, files: file, copy: copyInput, select: selectInput });
+		const promptParts = Object.freeze({ tags, text: inputGroup, files: file, copy: copyInput, select: selectInput });
 		const replyParts = Object.freeze({
 			header: head,
 			author: signature,
@@ -2377,7 +2388,13 @@ window.agentUI = (() => {
 				planTag.toggleAttribute("hidden", !record.plan);
 				agentTag.toggleAttribute("hidden", !record.agent);
 				if (record.agent) agentTag.textContent = `@${record.agent.label}`;
-				if (input.textContent !== (record.input ?? "")) input.textContent = record.input ?? "";
+				const said = record.input ?? "";
+				if (input.textContent !== said) {
+					input.textContent = said;
+					const long = said.length > longInput.chars || said.split("\n").length > longInput.lines;
+					unfold.hidden = !long;
+					foldInput(long);
+				}
 				showFiles(record.attachments ?? (record.file ? [{ id: `file:${record.file}`, name: record.file }] : []));
 				// 前面没有别的请求时不是排队，是在存盘、核对权限和准备工具。
 				const preparing = record.status === "queued" && !(record.position > 1);
@@ -2406,7 +2423,6 @@ window.agentUI = (() => {
 				showUsage(record.usage ?? record.archivedUsage, !record.usage);
 				showSearch(record.usage?.search);
 				const reasoning = record.status === "running" && !awaitingAnswer ? (record.reasoning ?? "") : "";
-				thought.update(reasoning, record.thinking, record.thinkingSince);
 				cancel.toggleAttribute("hidden", awaitingAnswer || !["queued", "running"].includes(record.status));
 				const unfinished =
 					["failed", "cancelled", "interrupted", "denied"].includes(record.status) && Boolean(record.input);
@@ -2459,15 +2475,11 @@ window.agentUI = (() => {
 					? "等待子代理回报"
 					: (awaiting ?? (reasoning ? "正在思考" : undefined));
 				steps.update(listed, record, pausing);
-				// 思考原文自己就在末尾显示，不再重复；重试等待与待回答由标题行说明。
+				// 重试等待与待回答由标题行说明。
 				live.update(
 					listed,
 					record,
-					record.status === "running" &&
-						!awaitingAnswer &&
-						!retrying &&
-						!reasoning &&
-						Boolean(record.text || record.steers?.length),
+					record.status === "running" && !awaitingAnswer && !retrying && Boolean(record.text || record.steers?.length),
 					pausing,
 				);
 				deliveries.update(record.artifacts ?? []);
@@ -3004,7 +3016,6 @@ window.agentUI = (() => {
 		thread,
 		toolSteps,
 		markReviewed,
-		thinking,
 		stepProgress,
 		duration,
 		watchClock,

@@ -14,11 +14,18 @@ const commandTimeout = 15000;
 const dialogMark = "⁣flower-dialog⁣";
 const dialogTypes = new Set(["alert", "confirm", "prompt"]);
 
-/** 发一条 CDP 命令，最多等 15 秒。@param {object} cdp webContents.debugger @param {string} method 方法 @param {object} [params] 参数 @returns {Promise<object>} 结果 */
-function command(cdp, method, params) {
+/**
+ * 发一条 CDP 命令，到时没有结果就报错。
+ * @param {object} cdp webContents.debugger
+ * @param {string} method 方法
+ * @param {object} [params] 参数
+ * @param {number} [wait] 最多等多久，毫秒；运行脚本这类本来就慢的命令由调用方放宽
+ * @returns {Promise<object>} 结果
+ */
+function command(cdp, method, params, wait = commandTimeout) {
 	let timer;
 	const timeout = new Promise((_resolve, reject) => {
-		timer = setTimeout(() => reject(new Error("网页没有响应，请稍后重试。")), commandTimeout);
+		timer = setTimeout(() => reject(new Error("网页没有响应，请稍后重试。")), wait);
 	});
 	return Promise.race([cdp.sendCommand(method, params), timeout]).finally(() => clearTimeout(timer));
 }
@@ -393,9 +400,11 @@ export function createNativePanelHost({
 			if (method === "Page.javascriptDialogOpening") dialogOpened(record, params);
 			// Agent 操作期间截住的文件选择框（Page.setInterceptFileChooserDialog），upload 据此写入文件。
 			if (method === "Page.fileChooserOpened") record.chooser = params;
+			// Agent 运行脚本前开启 Runtime，浏览器逐个报出网页现有的执行环境，脚本据此只在获批的那个网页里运行。
+			if (method === "Runtime.executionContextCreated") record.contexts?.push(params.context);
 		};
 		const connection = {
-			async send(method, params) {
+			async send(method, params, wait) {
 				await ready;
 				const domain = method.slice(0, method.indexOf("."));
 				if (["DOM", "Accessibility"].includes(domain) && !enabled.has(domain)) {
@@ -405,7 +414,7 @@ export function createNativePanelHost({
 					enabling.catch(() => enabled.delete(domain));
 				}
 				await enabled.get(domain);
-				return command(cdp, method, params);
+				return command(cdp, method, params, wait);
 			},
 			/** 主动断开；只作用于这条连接，已被新连接取代时不动新连接。 */
 			close() {

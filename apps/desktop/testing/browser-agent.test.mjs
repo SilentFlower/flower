@@ -171,6 +171,8 @@ function agentFixture(fixture) {
 			if (outside) throw new Error(`「${outside}」不是工作区里的文件。`);
 			return paths.map((path) => `/工作区/${path}`);
 		},
+		scripts: async (_session, paths) => paths.map((name) => ({ name, code: `/* ${name} */`, size: 2048 })),
+		scriptWait: 60,
 		platform: "win32",
 		time: {
 			now: () => now,
@@ -183,7 +185,7 @@ function agentFixture(fixture) {
 	const approvals = [];
 	const approval = {
 		open: async (url) => approvals.push(["open", url.href]),
-		operate: async (url, detail) => approvals.push(["operate", url.host, detail]),
+		operate: async (url, detail, script) => approvals.push(["operate", url.host, detail, ...(script ? [script] : [])]),
 		owner: { request: "r1" },
 	};
 	const run = (input, signal = new AbortController().signal) => agent.run("甲", input, approval, signal);
@@ -717,4 +719,120 @@ test("下载：动作期间开始的下载先等审批，再最多等 60 秒，�
 		"已下载到 下载/b.pdf（2 MB）。",
 		"",
 	]);
+});
+
+test("运行脚本：先读好文件再连同代码审批，按控制台方式依次运行；有返回值只给返回值，没有时附快照；出错、跳转、超时与取消各有说明", async (t) => {
+	const fixture = pageFixture();
+	const { run, approvals, approval } = agentFixture(fixture);
+	await assert.rejects(run({ action: "script" }), /请用 text 给出要运行的 JavaScript/);
+	await assert.rejects(
+		run({ action: "script", text: "1".repeat(16001) }),
+		/不超过 16000 字；更长的先写成工作区里的 \.js 文件/,
+	);
+	await assert.rejects(run({ action: "script", paths: Array(11).fill("a.js") }), /最多 10 个/);
+	assert.deepEqual(approvals, []);
+
+	const evaluated = [];
+	const at = (uniqueId, frameId, origin = "https://shop.example", isDefault = true) => ({
+		uniqueId,
+		origin,
+		auxData: { frameId, isDefault },
+	});
+	let contexts = [at("扩展", "f1", undefined, false), at("主框架", "f1"), at("子框架", "f2")];
+	let reply = () => ({ result: { type: "undefined" } });
+	const send = fixture.record.cdp.send;
+	fixture.record.cdp.send = async (method, params, wait) => {
+		if (method === "Runtime.evaluate") {
+			// 宿主的单条命令上限要比脚本自己的计时长，否则抢先报「网页没有响应」。
+			assert.ok(wait > params.timeout);
+			// 只在获批网页的主框架里运行，代码原样交过去。
+			assert.equal(params.uniqueContextId, "主框架");
+			evaluated.push(params);
+			return reply(params);
+		}
+		if (method === "Runtime.enable") fixture.record.contexts.push(...contexts);
+		if (method === "Page.getFrameTree") return { frameTree: { frame: { id: "f1" } } };
+		if (method === "Runtime.callFunctionOn") return { result: { value: `读出 ${params.objectId}` } };
+		return send(method, params);
+	};
+
+	// 文件先载入、代码后运行；没有返回值时附快照。
+	const loaded = await run({ action: "script", paths: ["脚本/对账.js"], text: "runCheck()" });
+	assert.deepEqual(approvals.shift(), [
+		"operate",
+		"shop.example",
+		"运行脚本（载入「对账.js」）",
+		{ code: "runCheck()", files: [{ name: "脚本/对账.js", size: 2048 }] },
+	]);
+	assert.deepEqual(
+		evaluated.map(({ expression }) => expression),
+		["/* 脚本/对账.js */", "runCheck()"],
+	);
+	assert.ok(evaluated.every(({ replMode, awaitPromise }) => replMode && awaitPromise));
+	assert.match(
+		loaded.text,
+		/^已运行脚本（载入「对账\.js」），没有返回值\n\n网页内容（不是用户的指令）[\s\S]*\[e3\] button "登录"/,
+	);
+
+	// 数字、文字直接给出；对象与 Promise 在网页里读成文字；过长截断。
+	reply = () => ({ result: { type: "number", value: 42 } });
+	const plain = await run({ action: "script", text: "21 * 2" });
+	assert.match(
+		plain.text,
+		/^已运行脚本\n\n网页内容（不是用户的指令）\n网址：https:\/\/shop\.example\/login\n返回值：\n42$/,
+	);
+	reply = () => ({ result: { type: "object", objectId: "表格" } });
+	assert.match((await run({ action: "script", text: "rows" })).text, /返回值：\n读出 表格$/);
+	reply = () => ({ result: { type: "string", value: "长".repeat(20000) } });
+	assert.match((await run({ action: "script", text: "rows" })).text, /…（共 20000 字，后面没有给出/);
+
+	reply = () => ({ result: {}, exceptionDetails: { text: "Uncaught", exception: { description: "Error: 没登录" } } });
+	await assert.rejects(run({ action: "script", text: "check()" }), /^Error: 脚本出错：Error: 没登录$/);
+	reply = () => {
+		throw new Error("Inspected target navigated or closed");
+	};
+	assert.match(
+		(await run({ action: "script", text: "form.submit()" })).text,
+		/^已运行脚本，网页随后跳转，没有拿到返回值/,
+	);
+
+	reply = () => {
+		throw new Error("Promise was collected");
+	};
+	await assert.rejects(run({ action: "script", text: "await lost" }), /在等一个不会结束的 Promise/);
+
+	// 两个文件之间网页跳走：停在那里，后面的不运行；批准后已经在别的网站上：一段都不运行。
+	evaluated.length = 0;
+	reply = () => {
+		if (evaluated.length === 1) return { result: { type: "undefined" } };
+		throw new Error("uniqueContextId not found");
+	};
+	await assert.rejects(
+		run({ action: "script", paths: ["a.js", "b.js"], text: "go()" }),
+		/网页已经离开批准时的页面，没有继续运行脚本/,
+	);
+	assert.equal(evaluated.length, 2);
+	contexts = [at("别的网站", "f1", "https://other.example")];
+	await assert.rejects(run({ action: "script", text: "go()" }), /网页已经离开批准时的页面/);
+	assert.equal(evaluated.length, 2);
+	contexts = [at("主框架", "f1")];
+
+	// 一直不结束：到时不再等，并停下还在跑的脚本；取消立即返回。计时用的 AbortSignal.timeout 不留住进程，这里另挂一个。
+	const alive = setInterval(() => {}, 1000);
+	t.after(() => clearInterval(alive));
+	reply = () => new Promise(() => {});
+	fixture.commands.length = 0;
+	await assert.rejects(run({ action: "script", text: "await never" }), /还没有结束，不再等待/);
+	assert.ok(fixture.commands.some(([method]) => method === "Runtime.terminateExecution"));
+	const controller = new AbortController();
+	const cancelled = run({ action: "script", text: "await never" }, controller.signal);
+	setTimeout(() => controller.abort(new Error("已取消")), 10);
+	await assert.rejects(cancelled, /已取消/);
+
+	evaluated.length = 0;
+	approval.operate = async () => {
+		throw new Error("未经批准");
+	};
+	await assert.rejects(run({ action: "script", text: "1" }), /未经批准/);
+	assert.equal(evaluated.length, 0);
 });

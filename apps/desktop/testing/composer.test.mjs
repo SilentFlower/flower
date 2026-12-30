@@ -42,6 +42,9 @@ test("发送键：空输入且有可停止的运行时是停止，有字时会�
 	// 取消后暂停的队列：没有运行但队列还有消息，有字时仍入队。
 	assert.equal(sendState({ text: "接着", running: false, busy: true }), "queue");
 	assert.equal(sendState({ text: "你好", running: false, busy: false }), "send");
+	// 只有附件也算有要发的。
+	assert.equal(sendState({ text: "", files: 1, running: false, busy: false }), "send");
+	assert.equal(sendState({ text: " ", files: 2, running: true, busy: true }), "queue");
 
 	const handlers = {};
 	const input = { value: "", addEventListener: (name, callback) => (handlers[name] = callback) };
@@ -73,7 +76,18 @@ test("发送键：空输入且有可停止的运行时是停止，有字时会�
 	assert.equal(clicks, 1);
 });
 
-test("长粘贴按字数、行数与输入框上限转为附件", () => {
+test("还没发出的附件：首个状态到来之前为空（那时会话与草稿都没有，发送键已经在算），之后取当前会话或草稿的", () => {
+	const source = readFileSync(new URL("../workbench/renderer.js", import.meta.url), "utf8");
+	const body = /^function draftFiles\(\) \{[\s\S]*?^\}/m.exec(source)[0];
+	const files = (state, session) => new Function("state", "session", `${body}\nreturn draftFiles();`)(state, session);
+	assert.deepEqual(files(undefined, undefined), []);
+	assert.deepEqual(files({ sessions: [] }, undefined), []);
+	assert.deepEqual(files({ sessions: [{ id: "a", attachments: [1] }], draft: { id: "b", attachments: [2] } }, "b"), [2]);
+	assert.deepEqual(files({ sessions: [{ id: "a", attachments: [1] }, { id: "c" }] }, "a"), [1]);
+	assert.deepEqual(files({ sessions: [{ id: "a", attachments: [1] }, { id: "c" }] }, "c"), []);
+});
+
+test("长粘贴：1 万字以内直接进输入框（多少行都行），更长或放不下时转为附件", () => {
 	const { longPaste } = load("attachments.js").flowerAttachments;
 	const field = (value = "", start = value.length, end = start) => ({
 		value,
@@ -81,10 +95,9 @@ test("长粘贴按字数、行数与输入框上限转为附件", () => {
 		selectionEnd: end,
 		maxLength: 16000,
 	});
-	assert.equal(longPaste("字".repeat(2000), field()), false);
-	assert.equal(longPaste("字".repeat(2001), field()), true);
-	assert.equal(longPaste(Array(20).fill("行").join("\n"), field()), false);
-	assert.equal(longPaste(Array(21).fill("行").join("\r\n"), field()), true);
+	assert.equal(longPaste("字".repeat(10_000), field()), false);
+	assert.equal(longPaste("字".repeat(10_001), field()), true);
+	assert.equal(longPaste(Array(300).fill("行").join("\r\n"), field()), false);
 	assert.equal(longPaste("字".repeat(1000), field("草".repeat(15000))), false);
 	assert.equal(longPaste("字".repeat(1000), field("草".repeat(15001))), true);
 	// 替换选区后不超限时仍直接粘贴。

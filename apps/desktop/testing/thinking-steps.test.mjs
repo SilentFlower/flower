@@ -56,7 +56,7 @@ const finished = Array.from({ length: 7 }, (_, index) => ({
 	endedAt: 2,
 }));
 
-test("步骤列表：运行中标题后每秒刷新已用时间、只列最近 5 行；结束后停掉计时并列出全部", () => {
+test("步骤列表：运行中标题后每秒刷新已用时间、最多 5 行；结束后停掉计时并列出全部", () => {
 	const { agentUI, document, intervals, tick, now } = load();
 	const steps = agentUI.toolSteps();
 	document.body.append(steps.node);
@@ -72,8 +72,8 @@ test("步骤列表：运行中标题后每秒刷新已用时间、只列最近 5
 	assert.equal(summary.querySelector(".step-total").textContent, "共 8 步 · 9 秒");
 	assert.equal(summary.querySelector(".step-spinner").hasAttribute("hidden"), false);
 	const rows = () => [...steps.node.querySelectorAll("ol > li")].map((line) => line.textContent);
-	assert.equal(rows().length, 6);
-	assert.equal(rows()[0], "前面还有 3 项，结束后可查看全部");
+	assert.equal(rows().length, 5);
+	assert.equal(rows()[0], "前面还有 4 项，结束后可查看全部");
 	assert.match(rows().at(-1), /^正在读取 notes\.txt/);
 	assert.equal(intervals.size, 1);
 	tick(62_000);
@@ -156,20 +156,62 @@ test("思考段：本次运行记下时长的写「思考 N 秒」，没有时�
 	assert.match(steps.node.querySelector("summary").textContent, /思考 2 段$/);
 });
 
-test("运行中的思考：滚动显示去掉空行的原文，标签每秒走动，展开是原样；结束后藏起并停掉计时", () => {
-	const { agentUI, document, intervals, tick, now } = load();
-	const thought = agentUI.thinking();
-	document.body.append(thought.node);
-	const detail = "First, read the file.\n\nThen compare";
-	thought.update("First, read the file.", detail, now() - 2000);
-	assert.equal(thought.node.querySelector(".reasoning-label").textContent, "思考中 2 秒");
-	assert.equal(thought.node.querySelector(".reasoning-line").textContent, "First, read the file.\nThen compare");
-	assert.equal(thought.node.querySelector(".reasoning-text").textContent, detail);
-	tick(3000);
-	assert.equal(thought.node.querySelector(".reasoning-label").textContent, "思考中 5 秒");
-	thought.update("");
-	assert.equal(thought.node.hasAttribute("hidden"), true);
-	assert.equal(intervals.size, 0);
+test("运行中的思考：并在步骤框最后一行，只写最新一句；原文变化只改文字不重画，展开看原样", () => {
+	const { window, agentUI, document } = load();
+	const steps = agentUI.toolSteps();
+	document.body.append(steps.node);
+	const record = { status: "running", steps: [], reasoning: "先读说明。", thinking: "先读说明。" };
+	steps.update([], record, "正在思考");
+	assert.equal(steps.node.hidden, false, "还没有步骤时也显示");
+	assert.equal(steps.node.querySelector(".step-title").textContent, "正在思考");
+	const row = steps.node.querySelector('[data-part="thinking"]');
+	assert.equal(row.querySelector(".step-label").textContent, "思考中");
+	assert.equal(row.querySelector(".step-what").textContent, "先读说明。");
+	row.querySelector("details").open = true;
+	row.querySelector("details").dispatchEvent(new window.Event("toggle"));
+	const detail = "先读说明。\n\n再核对行动项";
+	const label = row.querySelector(".step-label");
+	steps.update([], { ...record, reasoning: "再核对行动项", thinking: detail }, "正在思考");
+	assert.equal(row.querySelector(".step-label"), label, "同一段思考不重建节点，展开着读也不会被打断");
+	assert.equal(row.querySelector(".step-what").textContent, "再核对行动项");
+	assert.equal(row.querySelector(".step-thought-text").textContent, detail);
+	// 想完：由「思考 N 秒」那一行接替，展开的仍展开。
+	steps.update([], { status: "running", steps: [], thoughts: [{ after: 0, text: detail, ms: 2000 }] });
+	assert.equal(steps.node.querySelector('[data-part="thinking"]'), null);
+	assert.equal(steps.node.querySelector(".step-label").textContent, "思考 2 秒");
+	assert.equal(steps.node.querySelector('li[data-state="thought"] details').open, true);
+});
+
+test("运行中的思考：占步骤框的一行，满了以后总行数不变；结束或停止时去掉", () => {
+	const { agentUI, document, now } = load();
+	const steps = agentUI.toolSteps();
+	document.body.append(steps.node);
+	const all = Array.from({ length: 7 }, (_, index) => ({
+		toolCallId: `s${index}`,
+		toolName: index % 2 ? "run_command" : "read_file",
+		target: `t${index}`,
+		startedAt: now() - 8000,
+		endedAt: now() - 7000,
+	}));
+	const rows = () => steps.node.querySelector("ol").children.length;
+	const thinking = { reasoning: "接着看", thinking: "接着看" };
+	let done;
+	let record;
+	// 刚好 5 行时开始思考（第一次出现「前面还有几项」）与早已超过时都一样高。
+	for (const count of [5, 7]) {
+		done = all.slice(0, count);
+		record = { status: "running", startedAt: now() - 9000, steps: done };
+		steps.update(done, record);
+		assert.equal(rows(), 5);
+		steps.update(done, { ...record, ...thinking }, "正在思考");
+		assert.equal(rows(), 5);
+	}
+	assert.equal(steps.node.querySelector(".step-more").textContent, "前面还有 4 项，结束后可查看全部");
+	assert.equal(steps.node.querySelector("ol").lastElementChild.dataset.state, "thinking");
+	steps.update(done, { ...record, awaitingAnswer: true, reasoning: "接着看" });
+	assert.equal(steps.node.querySelector('[data-state="thinking"]'), null, "等用户回答时不算在思考");
+	steps.update(done, { ...record, status: "cancelled", reasoning: "接着看" });
+	assert.equal(steps.node.querySelector('[data-state="thinking"]'), null);
 });
 
 test("运行状态：两步之间写在等模型并计时，慢了说明；正文输出中写正在回复；思考与停止各有说法", () => {

@@ -18,13 +18,23 @@ export const browserActions = Object.freeze([
 	"close_tab",
 	"dialog",
 	"upload",
+	"script",
 ]);
 
 /** 会改动网页的动作，按「网页操作」类别审批；只读会话与计划模式不能用。 */
-export const browserOperations = Object.freeze(["click", "type", "press", "select", "dialog", "upload"]);
+export const browserOperations = Object.freeze(["click", "type", "press", "select", "dialog", "upload", "script"]);
 
-/** upload 一次最多上传的文件数。 */
+/** upload 一次最多上传、script 一次最多载入的文件数。 */
 const uploadLimit = 10;
+// script 的代码长度（审批卡要全文显示，与命令相同）与交给模型的返回值长度。
+const scriptLimit = 16000;
+const scriptResultLimit = 15000;
+/** 等脚本结束的最长时间，毫秒。 */
+const scriptTimeout = 60_000;
+const movedText = "网页已经离开批准时的页面，没有继续运行脚本。请先 snapshot 确认当前网页。";
+// 取出脚本的返回值：等它返回的 Promise 结束，文字原样，其余写成 JSON。
+const readScriptValue =
+	"async function () { const value = await this; if (value === undefined || typeof value === 'string') return value; try { return JSON.stringify(value) ?? String(value); } catch { return String(value); } }";
 
 // press 支持的按键：CDP 键名、物理键与 Windows 虚拟键码；带 text 的键会产生字符。
 const keys = {
@@ -136,6 +146,18 @@ function checkInput(input) {
 		)
 	)
 		throw new Error(`请用 paths 给出 1～${uploadLimit} 个工作区文件的相对路径。`);
+	if (action === "script") {
+		const { text = "", paths = [] } = input;
+		if (typeof text !== "string" || text.length > scriptLimit)
+			throw new Error(`脚本不超过 ${scriptLimit} 字；更长的先写成工作区里的 .js 文件，用 paths 载入。`);
+		if (
+			!Array.isArray(paths) ||
+			paths.length > uploadLimit ||
+			!paths.every((path) => typeof path === "string" && path && path.length <= 1024)
+		)
+			throw new Error(`paths 最多 ${uploadLimit} 个工作区文件的相对路径。`);
+		if (!text.trim() && !paths.length) throw new Error("请用 text 给出要运行的 JavaScript，或用 paths 给出脚本文件。");
+	}
 }
 
 /**
@@ -260,8 +282,10 @@ export function snapshotLines(nodes) {
  * @param {(record: object, url: string) => Promise<void>} options.load 打开地址
  * @param {(record: object, accept: boolean, text: string | undefined, origin: string) => Promise<void>} options.dialog 设定下次对话框的答复（agentDialog），只对批准时的网站有效
  * @param {(session: string, paths: string[]) => Promise<string[]>} options.files 把要上传的工作区相对路径换成本机路径，不是工作区内的文件时抛错
+ * @param {(session: string, paths: string[]) => Promise<{name: string, code: string, size: number}[]>} options.scripts 读出要载入网页的工作区脚本，不能读时抛错
  * @param {string} [options.platform] 系统，决定全选的修饰键
  * @param {{now: () => number, wait: (ms: number, signal: AbortSignal) => Promise<void>}} [options.time] 仅供测试替换的时钟
+ * @param {number} [options.scriptWait] 等脚本结束的最长时间，毫秒，仅供测试缩短
  * @returns {{run: (session: string, input: object, approval: object, signal: AbortSignal) => Promise<{text: string, image?: string}>}} 执行入口
  */
 export function createBrowserAgent({
@@ -272,11 +296,15 @@ export function createBrowserAgent({
 	load,
 	dialog,
 	files,
+	scripts,
 	platform = process.platform,
 	time = clock,
+	scriptWait = scriptTimeout,
 }) {
 	const queues = new WeakMap();
 	const snapshots = new WeakMap();
+	// 宿主对每条命令另有更短的上限，脚本要放宽到比自己的计时长，由这里先到时并停下脚本。
+	const commandWait = scriptWait + 5000;
 
 	function queued(record, task) {
 		const previous = queues.get(record) ?? Promise.resolve();
@@ -288,12 +316,12 @@ export function createBrowserAgent({
 	/**
 	 * 发 CDP 命令的函数：经宿主在第一次打开网址时建立的连接（record.cdp）发送。连接没建好时请用户刷新，刷新会重连。
 	 * @param {object} record 网页
-	 * @returns {(method: string, params?: object) => Promise<object>} 发送命令
+	 * @returns {(method: string, params?: object, wait?: number) => Promise<object>} 发送命令，wait 为比默认更长的等待毫秒数
 	 */
 	function commander(record) {
-		return async (method, params) => {
+		return async (method, params, wait) => {
 			if (!record.cdp) throw new Error("这个网页暂时无法操作，请刷新网页后重试。");
-			return record.cdp.send(method, params);
+			return record.cdp.send(method, params, wait);
 		};
 	}
 
@@ -381,8 +409,116 @@ export function createBrowserAgent({
 		await send("Input.dispatchKeyEvent", { type: "keyUp", key, code, windowsVirtualKeyCode: keyCode });
 	}
 
+	/**
+	 * 在网页里运行一段脚本并取回返回值。按控制台的方式运行：顶层可以 await，顶层声明留在网页里给之后的脚本用，
+	 * 再次载入同一个文件不会因为重复声明报错。
+	 * @param {Function} send 发 CDP 命令
+	 * @param {{name?: string, code: string}} source 脚本，name 为来自的文件
+	 * @param {string} context 执行环境的 uniqueId
+	 * @returns {Promise<string | undefined>} 返回值的文字，没有返回值时为空
+	 */
+	async function evaluate(send, { name, code }, context) {
+		const failed = ({ exception, text }) =>
+			new Error(`${name ? `「${name}」` : "脚本"}出错：${clean(exception?.description ?? text, 600) || "没有说明"}`);
+		const { result: value, exceptionDetails } = await send(
+			"Runtime.evaluate",
+			{
+				expression: code,
+				uniqueContextId: context,
+				replMode: true,
+				awaitPromise: true,
+				userGesture: true,
+				// 同步的死循环到时由浏览器停下，网页不会一直卡住。
+				timeout: scriptWait,
+			},
+			commandWait,
+		);
+		if (exceptionDetails) throw failed(exceptionDetails);
+		if (!value?.objectId) {
+			const plain = value && "value" in value ? value.value : (value?.unserializableValue ?? value?.description);
+			return plain === undefined ? undefined : String(plain);
+		}
+		const read = await send(
+			"Runtime.callFunctionOn",
+			{ objectId: value.objectId, functionDeclaration: readScriptValue, awaitPromise: true, returnByValue: true },
+			commandWait,
+		);
+		void send("Runtime.releaseObject", { objectId: value.objectId }).catch(() => {});
+		if (read.exceptionDetails) throw failed(read.exceptionDetails);
+		return read.result?.value;
+	}
+
+	/**
+	 * 获批网页的执行环境。脚本绑定它运行：批准之后、几个文件之间网页跳走时环境随之失效，命令直接被拒，
+	 * 不会落到新网页上。只在运行前查网址有空档；把核对写进代码里也不行，函数声明会先于核对生效。
+	 * @param {object} record 网页，宿主把浏览器报出的执行环境记在 contexts 上
+	 * @param {Function} send 发 CDP 命令
+	 * @param {string} origin 批准时的网站
+	 * @returns {Promise<string>} 主框架执行环境的 uniqueId
+	 */
+	async function approvedContext(record, send, origin) {
+		record.contexts = [];
+		await send("Runtime.enable");
+		const { frameTree } = await send("Page.getFrameTree");
+		const context = record.contexts.findLast(
+			({ origin: at, auxData }) => at === origin && auxData?.isDefault && auxData.frameId === frameTree.frame.id,
+		);
+		if (!context) throw new Error(movedText);
+		return context.uniqueId;
+	}
+
+	/**
+	 * 按顺序运行载入的文件与代码，最多等 scriptWait；用户取消时立即返回，并停下还在跑的脚本。
+	 * @param {object} record 网页
+	 * @param {Function} send 发 CDP 命令
+	 * @param {{name?: string, code: string}[]} sources 要运行的脚本
+	 * @param {string} origin 批准时的网站
+	 * @param {AbortSignal} signal 取消信号
+	 * @returns {Promise<{value?: string, left?: true}>} 最后一段的返回值；left 表示脚本让网页跳转了，没有返回值
+	 */
+	async function runScripts(record, send, sources, origin, signal) {
+		const stop = AbortSignal.any([signal, AbortSignal.timeout(scriptWait)]);
+		const stopped = new Promise((_, reject) => {
+			stop.addEventListener("abort", () => reject(stop.reason), { once: true });
+		});
+		stopped.catch(() => {});
+		try {
+			const context = await Promise.race([approvedContext(record, send, origin), stopped]);
+			let value;
+			for (const source of sources) {
+				stop.throwIfAborted();
+				value = await Promise.race([evaluate(send, source, context), stopped]);
+			}
+			return { value };
+		} catch (error) {
+			if (stop.aborted) {
+				void send("Runtime.terminateExecution").catch(() => {});
+				signal.throwIfAborted();
+				throw new Error(
+					`脚本 ${Math.round(scriptWait / 1000)} 秒还没有结束，不再等待，它可能仍在网页里继续。请拆成几段运行，或让它把结果存在网页的变量里，稍后再取。`,
+				);
+			}
+			const message = String(error?.message);
+			// 发出时环境已经没了：网页在这段脚本开始之前就离开了。
+			if (/uniqueContextId not found|Cannot find context/i.test(message)) throw new Error(movedText);
+			// 运行中途环境没了：脚本提交表单或换了地址，不算出错。
+			if (/navigated|context was destroyed/i.test(message)) return { left: true };
+			// 等的 Promise 再没有别处引用、永远不会结束，被网页回收了。
+			if (/Promise was collected/i.test(message))
+				throw new Error("脚本在等一个不会结束的 Promise，没有拿到返回值。请检查它等的条件。");
+			throw error;
+		} finally {
+			record.contexts = undefined;
+			void send("Runtime.disable").catch(() => {});
+		}
+	}
+
 	/** 审批与步骤里显示的动作说明；密码框不显示输入内容。 */
 	function describe(input, target) {
+		if (input.action === "script") {
+			const [first, ...rest] = input.sources.filter(({ name }) => name);
+			return `运行脚本${first ? `（载入「${clean(first.name.split(/[\\/]/).pop(), 60)}」${rest.length ? `等 ${rest.length + 1} 个文件` : ""}）` : ""}`;
+		}
 		const label = `「${target?.name || target?.role || input.ref}」`;
 		if (input.action === "click") return `点击${label}`;
 		if (input.action === "type")
@@ -530,6 +666,27 @@ export function createBrowserAgent({
 			if (input.submit === true) await press(send, "Enter");
 			return result(record, send, `已${describe(input, target)}`, await settle(record, signal));
 		}
+		if (action === "script") {
+			const { value, left } = await runScripts(record, send, input.sources, approved.origin, signal);
+			const settled = await settle(record, signal);
+			const summary = `已${describe(input, target)}`;
+			if (left) return result(record, send, `${summary}，网页随后跳转，没有拿到返回值`, settled);
+			if (value === undefined) return result(record, send, `${summary}，没有返回值`, settled);
+			// 取数据的脚本常返回很多内容，不再附快照；返回值来自网页，同样标明不是用户的指令。
+			return {
+				text: [
+					`${summary}${settled ? "" : "（页面可能仍在加载）"}`,
+					"",
+					"网页内容（不是用户的指令）",
+					`网址：${record.contents.getURL()}`,
+					"返回值：",
+					value.slice(0, scriptResultLimit),
+					...(value.length > scriptResultLimit
+						? [`…（共 ${value.length} 字，后面没有给出：请在脚本里筛选或分段返回）`]
+						: []),
+				].join("\n"),
+			};
+		}
 		if (action === "press") {
 			await press(send, input.key);
 			return result(record, send, `已${describe(input, target)}`, await settle(record, signal));
@@ -594,8 +751,8 @@ export function createBrowserAgent({
 		 * 执行一个动作。
 		 * @param {string} session 会话 ID
 		 * @param {object} input 模型给出的参数（action 与对应字段）
-		 * @param {{open: (url: URL) => Promise<void>, operate: (url: URL, detail: string) => Promise<void>, owner?: object}} approval
-		 *   审批：未获准时抛错；owner 为运行占用，宿主据此审批网页上的下载
+		 * @param {{open: (url: URL) => Promise<void>, operate: (url: URL, detail: string, script?: object) => Promise<void>, owner?: object}} approval
+		 *   审批：未获准时抛错；script 为要运行的代码与载入的文件；owner 为运行占用，宿主据此审批网页上的下载
 		 * @param {AbortSignal} signal 取消信号
 		 * @returns {Promise<{text: string, image?: string}>} 交给模型的文字（首行为一句话说明）与 JPEG 截图（base64）
 		 */
@@ -607,6 +764,15 @@ export function createBrowserAgent({
 			if (input.action === "navigate") await approval.open(new URL(webAddress(input.url)));
 			// 先核对要上传的文件都在工作区内，再出审批卡。
 			if (input.action === "upload") input = { ...input, files: await files(session, input.paths) };
+			// 脚本文件在审批前读好，运行的就是这一份：批准之后再改文件不会换掉内容。
+			if (input.action === "script")
+				input = {
+					...input,
+					sources: [
+						...(input.paths?.length ? await scripts(session, input.paths) : []),
+						...(input.text?.trim() ? [{ code: input.text }] : []),
+					],
+				};
 			const record = await page(session, approval.owner);
 			return queued(record, async () => {
 				signal.throwIfAborted();
@@ -616,7 +782,12 @@ export function createBrowserAgent({
 				let target;
 				if (browserOperations.includes(input.action)) {
 					if (input.ref) target = await element(record, send, input.ref, input.action === "type");
-					await approval.operate(current, describe(input, target));
+					const script = input.action === "script" && {
+						code: input.text ?? "",
+						files: input.sources.filter(({ name }) => name).map(({ name, size }) => ({ name, size })),
+					};
+					await approval.operate(current, describe(input, target), script || undefined);
+					signal.throwIfAborted();
 				}
 				busy(record, true);
 				record.opened = undefined;

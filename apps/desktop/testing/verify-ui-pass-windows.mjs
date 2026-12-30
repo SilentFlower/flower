@@ -7,7 +7,7 @@ import { startMockModel } from "./mock-model.mjs";
 import { chooseFolder } from "./workspace-chip.mjs";
 
 // UI 调整第 ③ 步体验项验收：发送键三态（输入为空且有运行时是停止、有字时排队、空输入回车不停止）、
-// 思考折叠为「思考 N 秒」（重启后只写「思考」）、步骤运行中计时并只列最近 5 行、旧轮次的消息操作悬停才显示、
+// 思考折叠为「思考 N 秒」（重启后只写「思考」）、步骤运行中计时并最多列 5 行、旧轮次的消息操作悬停才显示、
 // 首页建议（随机 4 条、换一批、不再显示与撤销）、Ctrl+1～9 切换会话与按住显示序号、草稿跨重启保留（正式会话的草稿、新会话的草稿关窗前立即写入）。用法：verify-ui-pass-windows.mjs <EXE> <新证据目录> <Playwright>
 const [exeArg, evidenceArg, toolingArg] = process.argv.slice(2);
 assert(process.platform === "win32" && toolingArg, "用法：verify-ui-pass-windows.mjs <EXE> <新证据目录> <Playwright>");
@@ -149,7 +149,7 @@ try {
 	assert.equal(await by("send").isDisabled(), true);
 	results.push("运行中空输入的发送键为停止键（回车不停止），有字时为排队，点停止后这一轮已取消、发送键回到发送");
 
-	// 三、思考与步骤：思考结束折叠为「思考 N 秒」（终态重读历史后仍在）；运行中标题后有走动的计时、只列最近 5 行，结束后列出全部。
+	// 三、思考与步骤：思考结束折叠为「思考 N 秒」（终态重读历史后仍在）；运行中标题后有走动的计时、最多 5 行，结束后列出全部。
 	await by("prompt").fill("请想一想");
 	await by("send").click();
 	const thinking = page.locator("#timeline > .task").last();
@@ -161,7 +161,7 @@ try {
 	await by("send").click();
 	const walking = page.locator("#timeline > .task").last();
 	await walking.locator(".step-more").waitFor({ timeout: 60000 });
-	assert.equal(await walking.locator(".step-list > ol > li").count(), 6);
+	assert.equal(await walking.locator(".step-list > ol > li").count(), 5);
 	const clock = walking.locator(".step-clock");
 	const before = await clock.textContent();
 	await setTimeout(2200);
@@ -173,7 +173,7 @@ try {
 	assert.equal(await walking.locator(".step-more").count(), 0);
 	assert.equal(await walking.locator(".step-list > ol > li").count(), 7);
 	results.push(
-		`思考结束显示「${thoughtLabel}」；运行中标题后计时每秒走动、只列最近 5 行并注明前面还有几项，结束后列出全部 7 行`,
+		`思考结束显示「${thoughtLabel}」；运行中标题后计时每秒走动、最多 5 行并注明前面还有几项，结束后列出全部 7 行`,
 	);
 
 	// 四、消息操作：旧轮次的复制等按钮悬停这条回复时才出现，最后一轮常显。

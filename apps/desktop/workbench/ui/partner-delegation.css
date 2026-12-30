@@ -200,10 +200,6 @@
 	margin-top: 8px;
 }
 
-.delegation-round .reasoning-preview {
-	margin: 6px 0 0;
-}
-
 /* 窄窗：「查看过程」与停止换到下一行，卡片内不出现横向滚动。 */
 @media (max-width: 660px) {
 	.delegation-row {

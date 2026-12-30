@@ -106,3 +106,51 @@ test("任何文件都能加入对话：部分失败不影响其余，只读会�
 	assert(results.length > 1);
 	assert.match(results.at(-1), /第40张$/);
 });
+
+test("只有附件没写字也能发送：补一句固定的话，附件照常交给模型；粘贴的长文字按开头给会话起名", {
+	timeout: 60_000,
+}, async (t) => {
+	const root = await mkdtemp(join(tmpdir(), "flower-attachment-only-"));
+	const workspace = join(root, "工作区");
+	await mkdir(workspace);
+	await writeFile(join(workspace, "报价单.txt"), "单价 100 元");
+	const prompts = [];
+	const model = await startMockModel({
+		attachmentReply(messages) {
+			prompts.push(JSON.stringify(messages.at(-1).content));
+			return { text: "看过了。" };
+		},
+	});
+	t.after(() => model.close());
+	const desktop = await launchDesktop(root);
+	t.after(async () => {
+		await desktop.close();
+		await rm(root, { recursive: true, force: true });
+	});
+	const { api } = desktop;
+	await desktop.state(({ ready }) => ready);
+	await api.saveModel({ serviceId: "", baseUrl: model.baseUrl, modelId: "local-test", apiKey: "" });
+	desktop.choose(workspace);
+	const session = await api.chooseWorkspace();
+	await assert.rejects(api.submit(session, "  ", true), /请输入任务说明或添加附件/);
+
+	const pasted = `核对下面的合同条款\n${"甲方应当按期付款。\n".repeat(1500)}`;
+	await api.pasteText(session, pasted);
+	const finish = (requestId) =>
+		desktop.event((event) => event.requestId === requestId && event.type === "terminal" && event.status === "succeeded");
+	const first = await api.submit(session, "", true);
+	await finish(first.requestId);
+	assert.equal(first.input, "请看附件内容。");
+	assert.match(prompts.at(-1), /核对下面的合同条款/);
+	const titled = (await api.state()).sessions.find(({ id }) => id === session);
+	// 夹具模型把收到的命名内容前加「标题·」返回：起名看的是粘贴的开头，不是补的那句。
+	assert.match(titled.title, /核对下面的合同条款/);
+
+	// 已有会话里同样可以；重试与编辑按补的这句走，不需要另外处理。
+	await api.referenceFile(session, "报价单.txt");
+	const second = await api.submit(session, "");
+	await finish(second.requestId);
+	assert.equal(second.input, "请看附件内容。");
+	assert.match(prompts.at(-1), /单价 100 元/);
+	assert.deepEqual((await api.state()).sessions.find(({ id }) => id === session).attachments ?? [], []);
+});

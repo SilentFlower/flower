@@ -32,6 +32,18 @@ import {
 	WebContentsView,
 } from "electron";
 import { createAgents } from "./agents.mjs";
+import {
+	appActions,
+	appSettings,
+	automationFields,
+	automationRows,
+	automationsText,
+	checkPlanMode,
+	findPlan,
+	parseSetting,
+	settingText,
+	statusText,
+} from "./app-control.mjs";
 import { createQuestionBroker } from "./ask-user.mjs";
 import {
 	importAttachmentFile,
@@ -42,7 +54,15 @@ import {
 	removeStoredAttachment,
 	resolveStoredSource,
 } from "./attachment-assets.mjs";
-import { attachmentLimit, draftAttachments, fileReference, mergeAttachments } from "./attachment-drafts.mjs";
+import {
+	attachmentLimit,
+	attachmentWords,
+	draftAttachments,
+	fileReference,
+	isPastedText,
+	mergeAttachments,
+	pastedTextName,
+} from "./attachment-drafts.mjs";
 import { historyReference, sentImage } from "./attachment-history.mjs";
 import { createAttention } from "./attention.mjs";
 import { reserveSnapshots, snapshotLimit } from "./audit-spool.mjs";
@@ -161,6 +181,7 @@ import { commandScope, commandTimeouts, createShellRunner, programCommand } from
 import { claudeSkillSources, sourceKey, sourceLabel, syncPreview } from "./skill-sources.mjs";
 import { createSkills, readSkillSource } from "./skills.mjs";
 import { readJson, writeJson } from "./storage.mjs";
+import { decodeText } from "./text-codec.mjs";
 import { discardTurnChanges, listTurnChanges, recoveryRoot, turnArtifacts, undoTurnChanges } from "./turn-changes.mjs";
 import { createUsageLedger } from "./usage-ledger.mjs";
 import { chromiumRequest, fetchWebPage, nodeRequest } from "./web-fetch.mjs";
@@ -1094,6 +1115,7 @@ export function launchWorkbench() {
 		load: (record, url) => nativePanels.agentLoad(record, url),
 		dialog: (record, accept, text, origin) => nativePanels.agentDialog(record, accept, text, origin),
 		files: (session, paths) => uploadFiles(session, paths),
+		scripts: (session, paths) => scriptFiles(session, paths),
 	});
 	// 操作电脑：Windows x64 与 Mac 有驱动；企业策略停用了这个内置功能时，主进程也不提供。
 	const computerAvailable =
@@ -3018,7 +3040,7 @@ export function launchWorkbench() {
 				return undefined;
 			if (frame.category === "web") return { category: "web", host, url };
 			if (typeof frame.action !== "string" || !frame.action || frame.action.length > 300) return undefined;
-			return { category: "browser", host, url, action: frame.action };
+			return { category: "browser", host, url, action: frame.action, ...(frame.script && { script: frame.script }) };
 		}
 		if (frame.category === "mcp") {
 			// 扩展工具按 ext:<扩展 id> 裁决与记住规则（MCP 服务名不能含冒号，不会与同名服务串用），审批卡显示扩展名称。
@@ -3334,6 +3356,7 @@ export function launchWorkbench() {
 		web: "读取网页",
 		browser: "在网页上操作",
 		computer: "操作电脑上的软件",
+		app: "调整应用",
 	};
 
 	/**
@@ -3476,6 +3499,7 @@ export function launchWorkbench() {
 		}
 		if (frame.op === "browser") return browserCall(frame, signal);
 		if (frame.op === "computer") return computerCall(frame, signal);
+		if (frame.op === "app") return appCall(frame, signal);
 		if (frame.op === "document-prepare") return prepareOffice(frame, officeUses.view, signal);
 		if (frame.op === "document-view") {
 			const engine = () => {
@@ -3967,18 +3991,308 @@ export function launchWorkbench() {
 						),
 				},
 				open: (url) => authorizeWeb(frame, url, true, signal),
-				operate: async (url, action) => {
+				operate: async (url, action, script) => {
 					const { decision, reason } = await authorizeVerdict(
-						{ ...frame, category: "browser", host: url.host, url: url.href, action },
+						{ ...frame, category: "browser", host: url.host, url: url.href, action, script },
 						signal,
 					);
 					if (reason) throw new Error(reason);
 					if (decision === "read") throw new Error("只读会话不能在网页上点击或输入。");
-					if (decision !== "allow") throw new Error(`在 ${url.host} 上的操作未经批准。`);
+					if (decision !== "allow")
+						throw new Error(
+							script
+								? `在 ${url.host} 上运行脚本未经批准。能用 click、type 等动作完成的改用它们，否则向用户说明。`
+								: `在 ${url.host} 上的操作未经批准。`,
+						);
 				},
 			},
 			signal,
 		);
+	}
+
+	const disabledBuiltins = () => enterprise?.builtins.disabled ?? [];
+
+	/**
+	 * 应用设置的当前值，键见 app-control.mjs 的 appSettings；这台电脑或企业策略用不了的不给。
+	 * @param {object} owner 当前对话
+	 * @returns {Record<string, unknown>} 当前值
+	 */
+	function appSettingValues(owner) {
+		const off = disabledBuiltins();
+		return {
+			mode: owner.writeMode,
+			...(!off.includes("web") && { web: webView?.mode ?? "native" }),
+			auto_review: workbench.autoReview.enabled,
+			...(computerAvailable && { computer: workbench.computerUse.enabled }),
+			...(!off.includes("memory") && { memory: memory.settings().enabled }),
+			compaction: workbench.compaction.auto ? workbench.compaction.threshold : "off",
+			theme: readWindowState(windowThemePath)?.mode ?? "system",
+			...(desktopUpdater?.setTrack && { update_track: updateState().track === "beta" ? "beta" : "stable" }),
+			instructions: workbench.instructions,
+		};
+	}
+
+	/**
+	 * 保存一项应用设置，走设置页的同一个保存函数。
+	 * @param {object} owner 当前对话
+	 * @param {string} key 设置名
+	 * @param {string | boolean | number} value 已校验的值
+	 * @returns {Promise<unknown>} 已保存
+	 */
+	async function applyAppSetting(owner, key, value) {
+		if (key === "mode") return changeWriteMode(owner.id, value);
+		if (key === "web") return setWebMode(value);
+		if (key === "auto_review") return setAutoReview({ enabled: value });
+		if (key === "computer") return setComputerUse(value);
+		if (key === "memory") return setMemoryEnabled(value);
+		if (key === "compaction")
+			return saveCompaction(value !== "off", value === "off" ? workbench.compaction.threshold : value);
+		if (key === "update_track") return setUpdateTrack(value);
+		if (key === "instructions") return saveInstructions(value);
+		// 外观存在页面里，交给页面改。
+		send({ kind: "theme-mode", mode: value });
+	}
+
+	const officialNames = { "flower-office": "Office 文档" };
+
+	/**
+	 * 能由对话启停的插件与 MCP 服务：官方插件、已安装的外部插件、全局 MCP 服务；公司随安装包提供的只列出、不能停用。
+	 * @returns {Promise<{id: string, name: string, enabled: boolean, note?: string, set?: (enabled: boolean) => Promise<string | undefined>}[]>}
+	 *   set 完成后可带一句补充说明
+	 */
+	async function appPlugins() {
+		const downloads = official.state();
+		let servers = [];
+		let broken;
+		try {
+			servers = await mcp.list();
+		} catch (error) {
+			broken = error.message;
+		}
+		return [
+			...Object.entries(downloads).map(([id, { enabled, status, size, received }]) => ({
+				id,
+				name: `官方插件「${officialNames[id] ?? id}」`,
+				enabled,
+				...(enabled && status !== "ready" && { note: status === "failed" ? "下载失败" : "还没下载完" }),
+				async set(next) {
+					await setOfficialPlugin(id, next);
+					const rest = Math.ceil((size - (received ?? 0)) / 1024 / 1024);
+					if (next && status !== "ready" && rest > 0) return `正在下载，约 ${rest} MB，下载完从下一条消息起可用。`;
+				},
+			})),
+			...plugins.list().map(({ id, name, enabled, bundled, error }) => ({
+				id,
+				name: `插件「${name}」`,
+				enabled,
+				...(bundled ? { note: "随安装包提供，不能停用" } : error && { note: "有错误" }),
+				// 插件的界面部分由页面装卸，页面装好后才写回主进程，所以等到主进程的记录变了才算完成。
+				...(!bundled && {
+					async set(next) {
+						send({ kind: "app-plugin", id, enabled: next });
+						for (let waited = 0; waited < 10_000; waited += 100) {
+							if (plugins.list().find((plugin) => plugin.id === id)?.enabled === next) return;
+							await delay(100);
+						}
+						throw new Error("插件没有切换成功，请用户在「设置 → 插件」里查看原因。");
+					},
+				}),
+			})),
+			...servers.map(({ id, name, enabled, status }) => ({
+				id: `mcp:${name}`,
+				name: `MCP 服务「${name}」`,
+				enabled,
+				...(enabled && status === "failed" && { note: "连接失败" }),
+				set: async (next) => void (await mcp.toggle(id, next)),
+			})),
+			...(broken ? [{ id: "mcp", name: "MCP 服务", enabled: false, note: `列表读不出来：${broken}` }] : []),
+		];
+	}
+
+	/**
+	 * 整理模型要做的一处改动：先校验完，再给出确认卡的说明、明细与批准后要做的事。
+	 * @param {object} owner 当前对话
+	 * @param {object} input app 工具的参数
+	 * @returns {Promise<{action: string, rows: [string, string][], apply: () => Promise<string>}>} 改动
+	 */
+	async function appChange(owner, input) {
+		const { action } = input;
+		if (action === "set") {
+			const value = parseSetting(input.key, input.value);
+			const current = appSettingValues(owner);
+			if (!Object.hasOwn(current, input.key)) throw new Error("这台电脑或企业策略不支持这项设置。");
+			const { name } = appSettings[input.key];
+			const label = name.replace(/（.*$/s, "");
+			if (current[input.key] === value)
+				throw new Error(`「${label}」已经是「${settingText(input.key, value)}」，不用改。`);
+			return {
+				action: `修改设置「${label}」`,
+				rows: [
+					["现在", settingText(input.key, current[input.key])],
+					["改成", settingText(input.key, value)],
+				],
+				async apply() {
+					await applyAppSetting(owner, input.key, value);
+					return `已把「${label}」改成「${settingText(input.key, value)}」。${input.key === "instructions" || input.key === "computer" ? "从下一条消息起生效。" : ""}`;
+				},
+			};
+		}
+		if (action === "plugin") {
+			const list = await appPlugins();
+			// MCP 列表读不出来时给出原因，不说成没有这个服务。
+			const found =
+				list.find(({ id }) => id === input.id) ??
+				(String(input.id).startsWith("mcp:") ? list.find(({ id }) => id === "mcp") : undefined);
+			if (!found) throw new Error("没有找到这个插件，id 见 status。");
+			if (!found.set) throw new Error(`${found.name}不能在这里启停：${found.note}。`);
+			if (!["true", "false"].includes(input.value)) throw new Error("请用 value 给出 true（启用）或 false（停用）。");
+			const next = input.value === "true";
+			if (found.enabled === next) throw new Error(`${found.name}已经${next ? "启用" : "停用"}了。`);
+			return {
+				action: `${next ? "启用" : "停用"}${found.name}`,
+				rows: [],
+				apply: async () => `已${next ? "启用" : "停用"}${found.name}。${(await found.set(next)) ?? ""}`,
+			};
+		}
+		const { plans } = await automation.view();
+		// 等确认期间用户可能在自动化页改了这项任务、或调低了对话权限：批准的是卡片上那份，变了就不做。
+		const unchanged = async (plan) => {
+			const now = (await automation.view()).plans.find(({ id }) => id === plan.id);
+			const content = ({ next: _next, ...rest }) => JSON.stringify(rest);
+			if (!now || content(now) !== content(plan))
+				throw new Error(`等待确认期间「${plan.title}」被改过或删除了，没有执行。请重新查看后再试。`);
+		};
+		if (action === "save_automation") {
+			const prior = input.id === undefined ? undefined : findPlan(plans, input.id);
+			if (!prior && !workbench.workspaces.some(({ workspace }) => workspace.id === owner.workspace.id))
+				throw new Error("这段对话没有工作区，定时任务要放在工作区里。请用户先把对话移到一个工作区，或到「自动化」页新建。");
+			const channels = await notify.list();
+			const fields = automationFields(input.automation, prior, {
+				workspaceId: owner.workspace.id,
+				mode: owner.writeMode,
+				partner: partnerOf(owner)?.id,
+				channels,
+			});
+			// 出卡之前校验完：用户点了确认才说填错，等于白问一次。
+			const checked = automation.check(fields);
+			const { workspace } = automationWorkspace(checked.workspaceId);
+			return {
+				action: `${prior ? "修改" : "新建"}定时任务「${checked.title}」`,
+				rows: automationRows(checked, {
+					workspace: workspace.name,
+					partner: partners.get(checked.partner)?.name,
+					channel: channels.find(({ id }) => id === checked.notify?.channel)?.name,
+					times: automation.preview(checked),
+				}),
+				async apply() {
+					const id = await saveAutomation(prior?.id, checked, async () => {
+						checkPlanMode(checked.writeMode, owner.writeMode);
+						if (prior) await unchanged(prior);
+					});
+					const [next] = automation.preview(checked);
+					const when =
+						prior?.enabled === false
+							? "它现在是暂停状态，恢复后才会执行。"
+							: `下次执行 ${new Date(next).toLocaleString("zh-CN", { hour12: false })}，应用开着才会执行。`;
+					return `已${prior ? "修改" : "新建"}定时任务「${checked.title}」（编号 ${id.slice(0, 8)}）。${when}`;
+				},
+			};
+		}
+		const plan = findPlan(plans, input.id);
+		const [verb, act] = {
+			pause: ["暂停", () => automation.enable(plan.id, false)],
+			resume: ["恢复", () => automation.enable(plan.id, true)],
+			run: ["立即运行", () => automation.runNow(plan.id)],
+			remove: ["删除", () => automation.remove(plan.id)],
+		}[action];
+		// 恢复与立即运行会让它按自己的权限执行；暂停、删除不会。
+		const executes = action === "resume" || action === "run";
+		if (executes) checkPlanMode(plan.writeMode, owner.writeMode);
+		return {
+			action: `${verb}定时任务「${plan.title}」`,
+			rows: automationRows(plan, {
+				workspace:
+					workbench.workspaces.find(({ workspace }) => workspace.id === plan.workspaceId)?.workspace.name ?? "已移除",
+				partner: partners.get(plan.partner)?.name,
+				times: automation.preview(plan),
+			}).filter(([label]) => label !== "接下来" || action === "resume"),
+			async apply() {
+				requireWritableWorkbench();
+				// 与改权限、保存计划排同一个队：先点的先生效，不会拿旧权限通过检查。
+				await serializeTaskChange(async () => {
+					if (executes) checkPlanMode(plan.writeMode, owner.writeMode);
+					await unchanged(plan);
+					await act();
+				});
+				return `已${verb}定时任务「${plan.title}」。${action === "run" ? "它在自己的新对话里执行，结果稍后用 automations 查看。" : ""}`;
+			},
+		};
+	}
+
+	/**
+	 * 模型查看或调整应用自己。只受理用户自己的对话；改动每次都弹卡片，哪种权限都一样。
+	 * 计划消息与正在自动执行的定时任务只能查看：后者没有人看着，也免得任务自己再建任务。
+	 * @param {object} frame worker 帧：session、requestId、runId、workspaceId、input（工具参数）、planned（计划消息）
+	 * @param {AbortSignal} signal 取消信号
+	 * @returns {Promise<string>} 交给模型的文字
+	 */
+	async function appCall(frame, signal) {
+		const { session, requestId, runId, workspaceId, input } = frame;
+		const owner = workbench.sessions.find(({ id }) => id === session);
+		if (frame.subagent || !owner) throw new Error("只有主会话可以查看和调整应用。");
+		if (!isCurrentRun(frame)) throw new Error("当前运行已结束。");
+		if (!input || !appActions.includes(input.action)) throw new Error("无效的操作。");
+		if (input.action === "status") {
+			const { plans } = await automation.view();
+			const update = updateState();
+			return statusText({
+				app: {
+					product: brand.product,
+					version: update.currentLabel ?? update.currentVersion,
+					platform: `${{ win32: "Windows", darwin: "macOS" }[process.platform] ?? process.platform} ${process.arch}`,
+					update: update.version
+						? `有新版本 ${update.label ?? update.version}，在设置 → 应用更新里安装。`
+						: "没有发现新版本。",
+				},
+				session: {
+					workspace: owner.workspace.direct ? "没有（直接对话）" : owner.workspace.name,
+					// 伙伴固定了模型时它用自己的。
+					model: partnerTarget(partnerOf(owner))?.ref.modelId ?? settings?.modelId ?? "未设置",
+				},
+				settings: appSettingValues(owner),
+				plugins: await appPlugins(),
+				automations: plans.length,
+				disabled: disabledBuiltins(),
+			});
+		}
+		const unattended = automation.running(owner.id);
+		if (input.action === "automations") {
+			const { plans, runs } = await automation.view();
+			// 定时任务自己在跑时没人看着，只给它同一个工作区的，别的工作区的任务内容不带进去。
+			const shown = unattended ? plans.filter((plan) => plan.workspaceId === owner.workspace.id) : plans;
+			return automationsText(
+				{ plans: shown, runs },
+				{
+					workspaces: new Map(workbench.workspaces.map(({ workspace }) => [workspace.id, workspace.name])),
+					partners: new Map(partners.list().map(({ id, name }) => [id, name])),
+					channels: await notify.list(),
+					...(input.id !== undefined && { id: input.id }),
+				},
+			);
+		}
+		if (frame.planned) throw new Error("计划模式下只能查看，不能改应用的设置和定时任务。");
+		if (unattended) throw new Error("定时任务自己运行时只能查看，不能改设置和定时任务。");
+		const change = await appChange(owner, input);
+		const { decision, reason } = await authorizeVerdict(
+			{ session, requestId, runId, workspaceId, id: randomUUID() },
+			signal,
+			// 任务原文、指令全文只给卡片看，不进裁决请求与审计。
+			{ request: { category: "app", action: change.action }, risk: "调整应用自己", card: { rows: change.rows } },
+		);
+		if (reason) throw new Error(reason);
+		if (decision !== "allow") throw new Error(`用户没有同意「${change.action}」，没有改动。`);
+		signal.throwIfAborted();
+		return change.apply();
 	}
 
 	const officeHint = "「Office 文档」插件没有启用，用户可以在「设置 → 插件」里启用它。";
@@ -4163,13 +4477,14 @@ export function launchWorkbench() {
 	}
 
 	/**
-	 * 要上传给网页的文件：只接受会话工作区（含附加目录）内已有的普通文件，换成本机路径。
+	 * 要交给网页的文件：只接受会话工作区（含附加目录）内已有的普通文件，换成本机路径。
 	 * 与读取文件同一条边界：凭据位置（.ssh、.aws 等）一律不交给网页。
 	 * @param {string} session 会话 ID
 	 * @param {string[]} paths 工作区相对路径（附加目录内为「:<目录 ID>/…」）
+	 * @param {string} [verb] 报错里的说法，上传或载入
 	 * @returns {Promise<string[]>} 本机路径
 	 */
-	async function uploadFiles(session, paths) {
+	async function uploadFiles(session, paths, verb = "上传") {
 		const workspace = await liveFolders(findSession(session).workspace);
 		return Promise.all(
 			paths.map(async (path) => {
@@ -4178,10 +4493,30 @@ export function launchWorkbench() {
 					const { root, path: inner } = splitWorkspacePath(workspace, path);
 					actual = await workspaceFilePath(root, inner);
 				} catch {
-					throw new Error(`「${path}」不是工作区里的文件。只能上传工作区里已有的文件，路径相对工作区。`);
+					throw new Error(`「${path}」不是工作区里的文件。只能${verb}工作区里已有的文件，路径相对工作区。`);
 				}
-				if (isCredentialPath(actual, app.getPath("home"))) throw new Error(`「${path}」在凭据位置，一律不允许上传。`);
+				if (isCredentialPath(actual, app.getPath("home"))) throw new Error(`「${path}」在凭据位置，一律不允许${verb}。`);
 				return actual;
+			}),
+		);
+	}
+
+	/**
+	 * 要载入网页运行的脚本文件，边界与上传相同，读出全文。
+	 * @param {string} session 会话 ID
+	 * @param {string[]} paths 工作区相对路径
+	 * @returns {Promise<{name: string, code: string, size: number}[]>} 文件名、内容与字节数
+	 */
+	async function scriptFiles(session, paths) {
+		const files = await uploadFiles(session, paths, "载入");
+		return Promise.all(
+			files.map(async (file, index) => {
+				const name = paths[index];
+				const { size } = await stat(file);
+				if (size > 1024 * 1024) throw new Error(`「${name}」超过 1 MB，不能载入网页运行。`);
+				const decoded = decodeText(await readFile(file));
+				if (!decoded) throw new Error(`「${name}」不是文本文件，不能载入网页运行。`);
+				return { name, code: decoded.text, size };
 			}),
 		);
 	}
@@ -5210,6 +5545,7 @@ export function launchWorkbench() {
 			}
 			return action(...args);
 		});
+		return action;
 	}
 
 	/** 按哪条对话记技能版本：侧边追问跟着主对话。@param {string} session 会话 ID @returns {string} 会话 ID */
@@ -5937,7 +6273,7 @@ export function launchWorkbench() {
 		proxySaving = task.catch(() => {});
 		return task;
 	});
-	handle("save-compaction", (auto, threshold) =>
+	const saveCompaction = handle("save-compaction", (auto, threshold) =>
 		serializeTaskChange(async () => {
 			requireWritableWorkbench();
 			if (typeof auto !== "boolean") throw new Error("无效的自动压缩设置。");
@@ -5951,7 +6287,7 @@ export function launchWorkbench() {
 			if (runtime) await runtime.call("compaction", { auto, threshold });
 		}),
 	);
-	handle("set-auto-review", (input) =>
+	const setAutoReview = handle("set-auto-review", (input) =>
 		serializeTaskChange(async () => {
 			requireWritableWorkbench();
 			const next = { ...workbench.autoReview };
@@ -5971,7 +6307,7 @@ export function launchWorkbench() {
 			await persistChange(previous);
 		}),
 	);
-	handle("set-computer-use", (enabled) =>
+	const setComputerUse = handle("set-computer-use", (enabled) =>
 		serializeTaskChange(async () => {
 			requireWritableWorkbench();
 			if (typeof enabled !== "boolean") throw new Error("无效的操作电脑设置。");
@@ -5998,7 +6334,7 @@ export function launchWorkbench() {
 			`x-apple.systempreferences:com.apple.preference.security?${access ? "Privacy_Accessibility" : "Privacy_ScreenCapture"}`,
 		);
 	});
-	handle("save-instructions", (text) =>
+	const saveInstructions = handle("save-instructions", (text) =>
 		serializeTaskChange(async () => {
 			requireWritableWorkbench();
 			if (typeof text !== "string" || text.length > 4000) throw new Error("全局指令最多 4000 字。");
@@ -6078,7 +6414,7 @@ export function launchWorkbench() {
 		return workspaceId;
 	};
 	handle("memory-state", memoryPage);
-	handle("memory-set-enabled", async (enabled) => {
+	const setMemoryEnabled = handle("memory-set-enabled", async (enabled) => {
 		const page = await changeMemory(async () => {
 			await memory.setEnabled(enabled);
 			if (enabled === false) stopBackfill();
@@ -6143,10 +6479,19 @@ export function launchWorkbench() {
 			stopBackfill();
 		}),
 	);
-	handle("set-write-mode", (session, mode) =>
-		serializeTaskChange(async () => {
+	handle("set-write-mode", (session, mode) => changeWriteMode(session, mode, true));
+
+	/**
+	 * 改一个对话的权限档，没有对话时改新对话的默认档。
+	 * @param {string} session 会话 ID，首页为空文字
+	 * @param {string} mode 新档位
+	 * @param {boolean} [shown] 来自页面的选择：排到它时对话已经切走就不改
+	 * @returns {Promise<void>} 已保存
+	 */
+	function changeWriteMode(session, mode, shown = false) {
+		return serializeTaskChange(async () => {
 			requireWritableWorkbench();
-			if (session !== workbench.selected || !writeModes.has(mode)) throw new Error("无效的会话权限选择。");
+			if ((shown && session !== workbench.selected) || !writeModes.has(mode)) throw new Error("无效的会话权限选择。");
 			// 运行中也可切换：每次工具调用都按父会话当时的档位裁决，改动从下一个操作起生效，正在运行的命令不受影响。
 			const draft = drafts.get(session);
 			if (draft) {
@@ -6166,8 +6511,8 @@ export function launchWorkbench() {
 				throw error;
 			}
 			if (session) await reconsiderApprovals(owner);
-		}),
-	);
+		});
+	}
 
 	handle("set-plan-mode", (session, on) =>
 		serializeTaskChange(() => {
@@ -7603,9 +7948,19 @@ export function launchWorkbench() {
 		// 由伙伴执行时同它私聊的「/」菜单：本机技能加它的专属技能；伙伴已删除时只列本机技能。
 		return (await skills.available(workspace, partners.get(partner)?.id)).map(({ id, name }) => ({ id, name }));
 	});
-	handle("save-automation", (id, input) => {
+	handle("save-automation", (id, input) => saveAutomation(id, input));
+
+	/**
+	 * 保存定时任务，自动化页与对话里的确认卡共用。
+	 * @param {string | undefined} id 计划编号，新建时为空
+	 * @param {object} input 计划字段
+	 * @param {() => Promise<void>} [guard] 排到这次保存时、写入之前再核对一次，抛错就不保存
+	 * @returns {Promise<string>} 计划编号
+	 */
+	function saveAutomation(id, input, guard) {
 		requireWritableWorkbench();
 		return serializeTaskChange(async () => {
+			await guard?.();
 			const draft = drafts.get(workbench.selected);
 			if (
 				draft?.workspace.id === input?.workspaceId &&
@@ -7631,7 +7986,7 @@ export function launchWorkbench() {
 				throw new Error("推送渠道已删除，请重新选择。");
 			return automation.savePlan(id, input);
 		});
-	});
+	}
 	handle("enable-automation", (id, enabled) => {
 		requireWritableWorkbench();
 		return automation.enable(id, enabled);
@@ -7664,7 +8019,7 @@ export function launchWorkbench() {
 	handle("test-notify-channel", (id, input) => notify.test(id ?? undefined, input ?? undefined));
 	handle("web-search-settings", () => webSearch.view());
 	// 输入框与设置页的「联网方式」：全局一个，下一次授权起生效。
-	handle("set-web-mode", async (mode) => {
+	const setWebMode = handle("set-web-mode", async (mode) => {
 		requireWritableWorkbench();
 		webView = await webSearch.save({ mode });
 		announce();
@@ -8763,13 +9118,8 @@ export function launchWorkbench() {
 			if (typeof text !== "string") throw new Error("粘贴的文本无效。");
 			const drafted = draftAttachments(owner);
 			if (drafted.length >= attachmentLimit) throw new Error(`每条消息最多添加 ${attachmentLimit} 个附件。`);
-			// 以行数命名便于辨认；同名时编号，避免模型按名称引用时出现歧义。
-			const lines = text.split(/\r\n|\r|\n/).length;
-			const names = new Set(drafted.map(({ name }) => name));
-			let name = `粘贴的文本（${lines} 行）.txt`;
-			for (let number = 2; names.has(name); number++) name = `粘贴的文本 ${number}（${lines} 行）.txt`;
 			await trackDraftAssets(owner);
-			const ref = await importAttachmentText(sessionsDirectory, id, text, name);
+			const ref = await importAttachmentText(sessionsDirectory, id, text, pastedTextName(text, drafted));
 			try {
 				draftOwner(id);
 				await writeDraft(owner, mergeAttachments(owner, [ref]));
@@ -9381,7 +9731,7 @@ export function launchWorkbench() {
 		void desktopUpdater?.check();
 		return updateState();
 	});
-	handle("set-update-track", (track) => {
+	const setUpdateTrack = handle("set-update-track", (track) => {
 		if (!desktopUpdater?.setTrack) throw new Error("这个安装包不支持切换更新渠道。");
 		desktopUpdater.setTrack(track);
 		void skillUpdates.check();
@@ -9566,11 +9916,39 @@ export function launchWorkbench() {
 		return accepted;
 	}
 
-	async function submitFirst(owner, input, attachments, skill, plan, agent) {
+	/**
+	 * 只发了附件时给会话起名的依据：粘贴的长文字取开头，其余取文件名。
+	 * @param {string} id 会话 ID
+	 * @param {{id: string, name: string}[]} refs 这条消息的附件
+	 * @returns {Promise<string>} 起名用的文字
+	 */
+	async function attachmentNaming(id, refs) {
+		if (isPastedText(refs[0])) {
+			// 读不出来不影响发送，退回文件名。
+			const { text = "" } = await readStoredPreview(sessionsDirectory, id, refs[0], workspaceSelection.signal).catch(
+				() => ({}),
+			);
+			if (text.trim()) return text.trim().slice(0, 400);
+		}
+		return refs.map(({ name }) => name).join("、");
+	}
+
+	/**
+	 * 发出草稿的第一条消息，草稿随之成为正式会话。
+	 * @param {object} owner 草稿
+	 * @param {string} input 消息文字
+	 * @param {object[]} attachments 附件
+	 * @param {string} [skill] 选用的技能
+	 * @param {boolean} [plan] 是否为计划消息
+	 * @param {string} [agent] 点名的子代理
+	 * @param {string} [naming] 给会话和文件夹起名的依据，缺省为消息文字
+	 * @returns {Promise<object>} 请求记录
+	 */
+	async function submitFirst(owner, input, attachments, skill, plan, agent, naming = input) {
 		const { id } = owner;
 		// 直接对话到这时才按首条消息定下文件夹，之后重试、恢复与分叉都沿用。
 		if (owner.workspace.direct && !owner.placed) {
-			owner.workspace = await placeDirect(placeholderTitle(input), id);
+			owner.workspace = await placeDirect(placeholderTitle(naming), id);
 			owner.placed = true;
 		}
 		const { workspace } = owner;
@@ -9612,7 +9990,7 @@ export function launchWorkbench() {
 			}
 		}
 		goal?.commit?.(first.requestId);
-		promoteDraft(owner, first.input);
+		promoteDraft(owner, naming);
 		try {
 			await record();
 			await finishFirstIntent(sessionsDirectory, id).catch(() => {});
@@ -9621,7 +9999,7 @@ export function launchWorkbench() {
 			announce();
 			send({ kind: "notice", session: id, tone: "error", text: "消息已发送。会话列表暂未保存，重开时可恢复。" });
 		}
-		suggestFirstTitle(owner, first.input, placeholderTitle(first.input));
+		suggestFirstTitle(owner, naming, placeholderTitle(naming));
 		return first;
 	}
 
@@ -9639,11 +10017,17 @@ export function launchWorkbench() {
 			throw new Error("无效的提交选项。");
 		if (draft) firstSends.set(id, { owner: draft, input: text });
 		return serializeTaskChange(async () => {
-			if (typeof text !== "string" || !text.trim() || text.length > 16000) {
-				throw new Error("请输入有效任务说明，最多 16000 字符");
-			}
+			if (typeof text !== "string" || text.length > 16000) throw new Error("请输入有效任务说明，最多 16000 字符");
 			if (!model) throw new Error("请先配置模型。");
 			const owner = draftOwner(id);
+			const refs = draftAttachments(owner);
+			// 只有附件也能发：消息用固定的一句，起名看附件。目标除外——它每轮都要带着，附件压缩后就看不到了。
+			const written = text.trim() !== "";
+			if (!written && !refs.length) throw new Error("请输入任务说明或添加附件。");
+			if (!written && owner.goalDraft) throw new Error("设为目标时，请写明要做到什么。");
+			const input = written ? text : attachmentWords;
+			const naming = written ? text : await attachmentNaming(id, refs);
+			if (draft) firstSends.set(id, { owner: draft, input: naming });
 			if (skill !== undefined)
 				await skills.resolve(
 					owner.workspace,
@@ -9653,7 +10037,6 @@ export function launchWorkbench() {
 					partnerOf(owner)?.id,
 					skillFolders(owner.id),
 				);
-			const refs = draftAttachments(owner);
 			requireImageSupport(refs, id);
 			// 卡片上的修改意见按计划消息发出，开关已关时重新打开；其余消息随开关。
 			if (options?.plan && !owner.planMode) await changePlanMode(owner, true);
@@ -9677,7 +10060,7 @@ export function launchWorkbench() {
 			};
 			if (draft) {
 				try {
-					return await submitFirst(owner, text, refs, skill, plan, agent);
+					return await submitFirst(owner, input, refs, skill, plan, agent, naming);
 				} catch (error) {
 					restoreGoal();
 					throw error;
@@ -9688,13 +10071,13 @@ export function launchWorkbench() {
 			let record;
 			try {
 				interrupted.delete(id);
-				record = await queue.accept(owner, text, refs, skill, { plan, agent });
+				record = await queue.accept(owner, input, refs, skill, { plan, agent });
 			} catch (error) {
 				restoreGoal();
 				if (refs.length) await writeDraft(owner, refs);
 				throw error;
 			}
-			if (owner.titlePending) await startAutoTitle(owner, text);
+			if (owner.titlePending) await startAutoTitle(owner, naming);
 			return record;
 		}).finally(() => firstSends.delete(id));
 	});

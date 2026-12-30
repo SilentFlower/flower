@@ -214,8 +214,7 @@
 .subagent-composer[hidden],
 .subagent-round-input[hidden],
 .subagent-round .message-text[hidden],
-.subagent-round .message-error[hidden],
-.subagent-round .reasoning-preview[hidden] {
+.subagent-round .message-error[hidden] {
 	display: none;
 }
 
@@ -453,10 +452,6 @@
 
 .subagent-round .message-text {
 	margin-top: 8px;
-}
-
-.subagent-round .reasoning-preview {
-	margin: 6px 0 0;
 }
 
 .subagent-round-input,

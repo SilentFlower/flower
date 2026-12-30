@@ -211,7 +211,7 @@ try {
 	await by("prompt").fill("");
 
 	// 粘贴长文本变成附件，附件显示在输入框顶部（插件没放附件区也看得见）。
-	const lines = Array.from({ length: 25 }, (_, index) => `第 ${index + 1} 行资料`);
+	const lines = Array.from({ length: 25 }, (_, index) => `第 ${index + 1} 行资料${"，补充说明".repeat(100)}`);
 	await by("prompt").evaluate((node, text) => {
 		const data = new DataTransfer();
 		data.setData("text/plain", text);

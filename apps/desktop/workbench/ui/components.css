@@ -371,6 +371,18 @@
 	width: 12px;
 	height: 12px;
 }
+/* 粘贴的长文字多一个「放回输入框」，标签跟着放宽。 */
+.file-chip:has(.chip-restore) {
+	max-width: min(290px, 100%);
+}
+.button.chip-restore {
+	flex: none;
+	min-height: var(--control-s);
+	padding: 0 5px;
+	border-radius: var(--radius-s);
+	color: var(--accent);
+	font-size: var(--text-s);
+}
 #composer[data-drag="true"] {
 	position: relative;
 	outline: 2px dashed var(--focus);
@@ -409,6 +421,23 @@
 	background: var(--message-user-bg);
 	white-space: pre-wrap;
 	overflow-wrap: anywhere;
+}
+.user-message-body {
+	display: grid;
+	justify-items: end;
+	gap: 2px;
+	min-width: 0;
+}
+/* 收起的长提问只留开头几行，下沿淡出表示还有。 */
+.user-message-text[data-folded] {
+	max-height: calc(10 * 1.65em);
+	overflow: hidden;
+	mask-image: linear-gradient(to bottom, #000 75%, transparent);
+}
+.button.user-message-unfold {
+	min-height: var(--control-s);
+	padding: 0 8px;
+	font-size: var(--text-s);
 }
 .message-file {
 	justify-content: end;
@@ -498,93 +527,6 @@
 	25%,
 	to {
 		background-position: 0 0;
-	}
-}
-/* 运行中的思考：标签一行，下面三行窗口贴底滚动显示原文，展开看这一段推理原文。 */
-.reasoning-preview {
-	/* 回复是网格布局，不设最小宽度时一整行不换行的思考会把会话区撑出横向滚动。 */
-	min-width: 0;
-	max-width: 100%;
-	margin: 6px 0 0;
-	color: var(--muted);
-	font-size: var(--text-s);
-}
-.reasoning-preview > summary {
-	display: flex;
-	flex-wrap: wrap;
-	align-items: baseline;
-	gap: 4px 6px;
-	min-width: 0;
-	cursor: pointer;
-	list-style: none;
-}
-.reasoning-preview > summary::-webkit-details-marker {
-	display: none;
-}
-.reasoning-preview > summary::after {
-	content: "›";
-	order: 1;
-	flex: none;
-	transition: transform var(--motion-fast) ease;
-}
-.reasoning-preview[open] > summary::after {
-	transform: rotate(90deg);
-}
-.reasoning-preview > summary:focus-visible {
-	outline: 2px solid var(--focus);
-	outline-offset: 2px;
-	border-radius: var(--radius-s);
-}
-.reasoning-label {
-	flex: none;
-	font-variant-numeric: tabular-nums;
-	color: var(--accent);
-	font-weight: 550;
-}
-/* 内容贴着窗口底部，新文字把旧文字顶上去，上沿淡出；没有新文字时保持原样。 */
-.reasoning-line {
-	display: flex;
-	flex: 1 0 100%;
-	flex-direction: column;
-	justify-content: flex-end;
-	order: 2;
-	box-sizing: border-box;
-	min-width: 0;
-	max-height: calc(3 * 1.65em);
-	padding-inline-start: 12px;
-	overflow: hidden;
-	border-inline-start: 2px solid var(--line);
-	line-height: 1.65;
-	/* 从底部量起，只有满三行时最上面一行才淡出。 */
-	mask-image: linear-gradient(to top, #000 calc(2 * 1.65em), transparent calc(3.4 * 1.65em));
-}
-.reasoning-tail {
-	flex: none;
-	overflow-wrap: anywhere;
-	white-space: pre-line;
-}
-.reasoning-text {
-	margin: 6px 0 2px 4px;
-	padding: 0 0 0 12px;
-	border-inline-start: 2px solid var(--line);
-	line-height: 1.65;
-	overflow-wrap: anywhere;
-	white-space: pre-wrap;
-}
-.reasoning-preview[open] .reasoning-line {
-	display: none;
-}
-@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
-	.reasoning-label {
-		background: linear-gradient(90deg, var(--accent) 35%, var(--muted) 50%, var(--accent) 65%) 0 0 / 300% 100%;
-		background-clip: text;
-		color: transparent;
-		animation: status-thinking 4s linear infinite;
-	}
-}
-@media (prefers-reduced-motion: reduce) {
-	.reasoning-preview > summary::after {
-		transition: none;
 	}
 }
 .cancel-task {
@@ -1054,8 +996,20 @@
 	overflow-wrap: anywhere;
 	white-space: pre-wrap;
 }
-li[data-state="thought"] > .step-group[open] > summary .step-what {
+li:is([data-state="thought"], [data-state="thinking"]) > .step-group[open] > summary .step-what {
 	display: none;
+}
+/* 正在进行的思考：只有标签着色，最新一句只占一行，超出省略，步骤框高度不变。 */
+.step-list li[data-state="thinking"] .step-label {
+	color: var(--accent);
+}
+@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+	.step-list li[data-state="thinking"] .step-label {
+		background: linear-gradient(90deg, var(--accent) 35%, var(--muted) 50%, var(--accent) 65%) 0 0 / 300% 100%;
+		background-clip: text;
+		color: transparent;
+		animation: status-thinking 4s linear infinite;
+	}
 }
 .step-group ul {
 	margin: 2px 0 2px 2px;

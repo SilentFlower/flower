@@ -248,6 +248,17 @@ export function createAutomation({
 			await drain();
 		},
 		drain,
+		/**
+		 * 按保存的规则校验计划字段，不保存。
+		 * @param {object} input 计划字段
+		 * @returns {object} 规范化后的字段；无效时抛出与保存相同的错误
+		 */
+		check(input) {
+			const fields = planInput(input, clock());
+			workspace(fields.workspaceId);
+			if (fields.partner) executor(fields.partner);
+			return fields;
+		},
 		async savePlan(id, input) {
 			const fields = planInput(input, clock());
 			workspace(fields.workspaceId);

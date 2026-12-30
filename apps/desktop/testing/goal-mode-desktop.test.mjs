@@ -40,7 +40,7 @@ test("目标模式：开关发出目标后自动续轮到标完成，tokens 预�
 	t.after(async () => {
 		await desktop.close();
 		await fixture.close();
-		await rm(root, { recursive: true, force: true });
+		await rm(root, { recursive: true, force: true, maxRetries: 3 });
 	});
 	const { api } = desktop;
 	await desktop.state((state) => state.ready);
