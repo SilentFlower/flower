@@ -41,7 +41,7 @@ test("扩展宿主：依次激活，工具同 MCP 描述、结果转模型内容
 					inputSchema: { type: "object", properties: { q: { type: "string" } } },
 					run: async ({ q }, { session, workspace }) => q === "boom" ? Promise.reject(new Error("业务系统不可用")) : q === "long" ? Promise.reject(new Error("错".repeat(30000))) : \`\${q}|\${session}|\${workspace}\` });
 				api.tools.register({ name: "raw", description: "原样", run: () => ({ content: [{ type: "text", text: "甲" }, { type: "image", data: "x" }], isError: true }) });
-				api.ipc.handle("echo", (value) => ({ value, id: api.id }));
+				api.ipc.handle("echo", (value) => ({ value, id: api.id, app: api.appVersion }));
 				api.ipc.handle("login", () => "ok", { gate: true });
 				api.prompts.add("  遇到订单问题先查询。 ");
 				// 激活还没结束：提示登记了但还不能对会话可见。
@@ -69,6 +69,7 @@ test("扩展宿主：依次激活，工具同 MCP 描述、结果转模型内容
 	const host = createExtensionHost({
 		entries,
 		directory,
+		appVersion: "1.0.0-2",
 		log: (entry) => {
 			logs.push(entry);
 		},
@@ -115,7 +116,7 @@ test("扩展宿主：依次激活，工具同 MCP 描述、结果转模型内容
 	});
 	await assert.rejects(host.call("x:bad", "half", {}, { signal }), /已不可用/);
 
-	assert.deepEqual(await host.handler("good", "echo").fn(3), { value: 3, id: "good" });
+	assert.deepEqual(await host.handler("good", "echo").fn(3), { value: 3, id: "good", app: "1.0.0-2" });
 	assert.equal(host.handler("good", "echo").gate, false);
 	assert.equal(host.handler("good", "login").gate, true);
 	assert.equal(host.handler("bad", "echo"), undefined);

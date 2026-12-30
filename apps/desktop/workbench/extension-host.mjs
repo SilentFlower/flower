@@ -97,6 +97,7 @@ export async function toolResult(result) {
  * @param {object} options 选项
  * @param {{id: string, path: string, manifest?: object, error?: string}[]} options.entries 随安装包提供的扩展（按加载顺序）
  * @param {string} options.directory 本机资料目录（local-workbench），扩展数据放在其下 extensions/<id>/
+ * @param {string} options.appVersion 这个安装包的版本（包里的写法；企业包是企业自己的版本），原样给扩展的 api.appVersion
  * @param {(entry: object) => void} options.log 运行日志
  * @param {typeof fetch} options.fetch 主进程的网络请求（打包后经 Electron 网络栈、跟随代理）
  * @param {{isEncryptionAvailable: () => boolean, encryptString: (text: string) => Buffer, decryptString: (data: Buffer) => string}} options.safeStorage 系统加密
@@ -114,6 +115,7 @@ export async function toolResult(result) {
 export function createExtensionHost({
 	entries,
 	directory,
+	appVersion,
 	log,
 	fetch,
 	safeStorage,
@@ -185,6 +187,7 @@ export function createExtensionHost({
 		return Object.freeze({
 			id,
 			apiVersion: pluginApiVersion,
+			appVersion,
 			log(fields) {
 				const extra = typeof fields === "string" ? { message: fields } : { ...fields };
 				log({ ...extra, category: "extension", extension: id });

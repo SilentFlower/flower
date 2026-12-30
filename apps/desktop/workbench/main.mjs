@@ -10417,6 +10417,7 @@ export function launchWorkbench() {
 		extensionHost = createExtensionHost({
 			entries: bundled,
 			directory,
+			appVersion,
 			log,
 			fetch: networkFetch ?? fetch,
 			safeStorage: vault,

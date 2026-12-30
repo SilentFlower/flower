@@ -43,6 +43,7 @@ test("事件与裁决经真实 Main 与 worker：企业要求确认的命令不�
 				return "allow";
 			});
 			api.ipc.handle("pending", () => pending);
+			api.ipc.handle("version", () => api.appVersion);
 		}`,
 	);
 	process.env.FLOWER_EXTENSIONS_DIR = extensions;
@@ -73,6 +74,8 @@ test("事件与裁决经真实 Main 与 worker：企业要求确认的命令不�
 	const session = await api.chooseWorkspace();
 	const invoke = (name, ...args) => api.extensions.invoke("audit-demo", name, args);
 	await invoke("save-rules", { ask: ["导出"], deny: ["删除"], blockModels: false });
+	// 扩展读到的是正在运行的这一版（夹具的应用版本是 test）：审计按它记下每条操作来自哪个版本。
+	assert.equal(await api.extensions.invoke("slow-guard", "version", []), "test");
 
 	/** 发一条消息并等终态；出现本轮的审批卡时交给 answer。@returns {Promise<{terminal: object, cards: object[]}>} */
 	async function run(text, answer) {
