@@ -108,7 +108,7 @@ export async function packageEnterpriseMac({
 	const sourceDir = await directory(resolve(source), "企业目录");
 	const target = await outputTarget(output, [dmgPath, sourceDir]);
 	const { extensions, text, policy } = await readEnterpriseSource(sourceDir, pluginApiVersion);
-	const { name, appId, macIcon, avatar } = policy.product;
+	const { name, formerNames, appId, macIcon, avatar } = policy.product;
 	if (macIcon) {
 		const info = await lstat(join(sourceDir, macIcon));
 		assert(info.isFile() && info.size > 0 && info.size <= macIconLimit, `Mac 图标 ${macIcon} 要是不超过 1 MB 的文件`);
@@ -148,7 +148,9 @@ export async function packageEnterpriseMac({
 
 		// 改身份：应用标识与显示名换成企业的；辅助程序的标识按开源前缀整体替换（.helper 后缀保留）。
 		info = withPlistValue(info, "CFBundleIdentifier", appId);
-		info = withPlistValue(info, "CFBundleDisplayName", name);
+		// 访达拿这里登记的名字和实际文件名比，相同才显示 InfoPlist.strings 里的产品名，不同就显示文件名。自动更新不改文件名：
+		// 改过产品名时登记旧名，改名前装的文件名对得上，显示新名；新装的文件名本来就是新名。
+		info = withPlistValue(info, "CFBundleDisplayName", formerNames?.[0] ?? name);
 		// 访达「显示简介」里看到的版本：只写到第三段，同一个包转成稳定版后也对。程序自己不读它。
 		info = withPlistValue(info, "CFBundleShortVersionString", fullVersion.split("-")[0]);
 		await writeFile(infoPath, info);

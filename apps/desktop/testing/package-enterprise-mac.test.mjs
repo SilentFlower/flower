@@ -146,7 +146,10 @@ test("Mac 企业打包：换外层名、显示名与应用标识，保留内部�
 	for (const locale of ["en.lproj", "zh_CN.lproj"]) {
 		const strings = entries.get(`${top}/Contents/Resources/${locale}/InfoPlist.strings`).content;
 		assert.deepEqual([...strings.subarray(0, 2)], [0xff, 0xfe], "UTF-16 带 BOM");
-		assert.match(strings.toString("utf16le"), /"CFBundleName" = "示例智能办公";/);
+		assert.match(
+			strings.toString("utf16le"),
+			/"CFBundleName" = "示例智能办公";\n"CFBundleDisplayName" = "示例智能办公";/,
+		);
 	}
 	assert.deepEqual(JSON.parse(text("Contents/Resources/enterprise.json")), policy);
 	assert.ok(entries.has(`${top}/Contents/Resources/extensions/trusted-demo/flower-plugin.json`));
@@ -176,6 +179,19 @@ test("Mac 企业打包：换外层名、显示名与应用标识，保留内部�
 		0o111,
 	);
 	assert.equal(entries.get(`${top}/Contents/Resources/app.asar`).mode & 0o111, 0);
+});
+
+test("Mac 企业打包：改过产品名时登记旧名，改名前装的在访达里也显示新名；文件名与本地化的名字都是新名", {
+	skip,
+}, async (t) => {
+	const { dmg, source, policy, tools, output } = await fixture(t);
+	const renamed = { ...policy, product: { ...policy.product, formerNames: ["示例工作台", "更早的名字"] } };
+	await writeFile(join(source, "enterprise.json"), JSON.stringify(renamed));
+	await packageEnterpriseMac({ dmg, arch: "arm64", version: "0.1.22", source, output, notes: "", tools });
+	const entries = await readZip(join(output, "Flower-Desktop-0.1.22-darwin-arm64.zip"));
+	const text = (path, encoding) => entries.get(`示例智能办公.app/Contents/${path}`).content.toString(encoding);
+	assert.match(text("Info.plist", "utf8"), /<key>CFBundleDisplayName<\/key>\s*<string>示例工作台<\/string>/);
+	assert.match(text("Resources/zh_CN.lproj/InfoPlist.strings", "utf16le"), /"CFBundleDisplayName" = "示例智能办公";/);
 });
 
 test("Mac 企业打包：企业自己的版本进标记、清单与文件名，访达里只写到第三段；另写明所用的开源版本", {

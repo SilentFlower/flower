@@ -25,6 +25,7 @@
 - **载荷**：开源版本页的 `*-darwin-<arch>-manual.dmg`。`CFBundleIdentifier` 是开源标识（含 `.preview`），`CFBundleShortVersionString` 等于 `--version`，主程序 Mach-O 架构等于 `--arch`。组合后的 `CFBundleShortVersionString` 是企业版本去掉 `-N`（转正后同一个包仍对），程序读的是标记，规则同 [Windows 企业包](./enterprise-package.md)。DMG 里没有构建标记，所以接口版本用同版本工具源码的 `pluginApiVersion`，企业侧保证源码 ref 与载荷同版本。
 - **身份**：
   - **`CFBundleName`、`CFBundleExecutable`、辅助程序目录与可执行文件名一律不改**。Electron 按主包未本地化的 `CFBundleName` 找 `<名字> Helper*.app/Contents/MacOS/<同名>`，找不到就 `LOG(FATAL)`。打包前后各断言一次四个 Helper 都在。
+  - `CFBundleDisplayName` 登记的是「文件名应该叫什么」：访达只在它与实际文件名相同时才显示 `InfoPlist.strings` 里的名字，否则显示文件名（2026-12-30 在 macOS 26.2 实测）。自动更新不改文件名，所以写了 `product.formerNames` 时登记第一个旧名：改名前装的显示新名，新装的文件名本来就是新名。
   - 只改外层目录名、`CFBundleDisplayName`、主包 `CFBundleIdentifier`（换成 `appId`）与辅助程序标识（开源前缀整体换成 `appId`）。菜单栏名字靠每个 `*.lproj/InfoPlist.strings`（UTF-16 带 BOM）。
   - plist 只按键替换，每个键要恰好命中一次。
 - **企业内容**：`Contents/Resources/` 下放 `enterprise.json`、`extensions/`、头像，标记为 `flower-desktop-build.json`（platform `darwin-<arch>`）。`product.macIcon` 覆盖 `CFBundleIconFile` 指向的图标。改完后 `rcodesign` 递归重做临时签名，不带 entitlements，与开源免费版一致。
