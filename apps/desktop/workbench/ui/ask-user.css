@@ -144,6 +144,49 @@
 .ask-user-label {
 	min-width: 0;
 }
+/* 选项框的最后一行：自己写回答或加备注，图标与上面的序号对齐，写长了自动增高。 */
+.ask-user-own {
+	display: flex;
+	align-items: flex-start;
+	gap: 10px;
+	min-width: 0;
+	padding: 8px 12px;
+	border-block-start: 1px solid var(--line);
+	cursor: text;
+}
+.ask-user-own:focus-within {
+	outline: 2px solid var(--focus);
+	outline-offset: -2px;
+	border-end-start-radius: var(--radius-m);
+	border-end-end-radius: var(--radius-m);
+}
+.ask-user-own .icon {
+	flex: none;
+	inline-size: 14px;
+	block-size: 14px;
+	margin: 5px;
+	color: var(--muted);
+}
+.ask-user-own:has(textarea:not(:placeholder-shown)) .icon {
+	color: var(--accent);
+}
+.ask-user-own textarea {
+	flex: 1;
+	min-width: 0;
+	max-block-size: 120px;
+	padding: 2px 0;
+	resize: none;
+	field-sizing: content;
+	outline: none;
+	border: 0;
+	background: transparent;
+	color: var(--ink);
+	font: var(--text-l) / 20px var(--body);
+	overflow-wrap: anywhere;
+}
+.ask-user-own textarea::placeholder {
+	color: var(--muted);
+}
 .ask-user-actions {
 	display: flex;
 	align-items: center;
@@ -161,7 +204,7 @@
 .ask-user-actions .button {
 	min-height: var(--control-m);
 }
-/* 一道单选题点选即回答，不需要提交按钮。 */
+/* 一道单选题点选即回答，不需要提交按钮；写了字才出现（ui/ask-user.js 去掉 data-quick）。 */
 .ask-user[data-quick] #answer-question {
 	display: none;
 }

@@ -106,7 +106,7 @@ async function make(workspace, name) {
 		async () => {
 			const { question, approval } = await state();
 			if (question?.requestId === requestId)
-				await page.evaluate((id) => window.flower.answerQuestion(id, [[0]]), question.id);
+				await page.evaluate((id) => window.flower.answerQuestion(id, [{ selected: [0] }]), question.id);
 			if (approval?.requestId === requestId) {
 				approvals.push(approval.category);
 				if (approval.category === "command") await page.screenshot({ path: join(evidence, `${name}-审批.png`) });

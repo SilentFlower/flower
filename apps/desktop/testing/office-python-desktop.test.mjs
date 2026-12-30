@@ -63,7 +63,7 @@ test("AI 制作 PPT：询问并备好 Python，运行脚本仍要审批；只读
 	const run = await submit("做 PPT");
 	const { question } = await desktop.state((state) => state.question?.requestId === run.requestId);
 	assert.match(question.questions[0].question, /^制作和修改文档要用官方插件「Office 文档」，需要先下载约 1 MB/);
-	await api.answerQuestion(question.id, [[0]]);
+	await api.answerQuestion(question.id, [{ selected: [0] }]);
 	const { approval } = await desktop.state((state) => state.approval?.requestId === run.requestId);
 	assert.equal(approval.category, "command");
 	await api.decideApproval(approval.id, "once");

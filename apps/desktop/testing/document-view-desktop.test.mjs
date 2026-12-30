@@ -51,7 +51,7 @@ test("AI 看文档画面：没启用时问一次，同意后下载并交出图�
 	desktop.choose(workspace);
 	const session = await api.chooseWorkspace();
 
-	/** 提交一条消息，出现提问时按 choice 回答，返回问到的题目与回复。 */
+	/** 提交一条消息，出现提问时选第 choice 项，返回问到的题目与回复。 */
 	async function run(target, input, choice, options) {
 		const { requestId } = await api.submit(target, input, false, undefined, options);
 		const ended = desktop.event((event) => event.requestId === requestId && event.type === "terminal", 30_000);
@@ -59,7 +59,7 @@ test("AI 看文档画面：没启用时问一次，同意后下载并交出图�
 		if (choice !== undefined) {
 			const { question } = await desktop.state((state) => state.question?.requestId === requestId);
 			asked = question.questions[0];
-			assert.equal(await api.answerQuestion(question.id, choice), true);
+			assert.equal(await api.answerQuestion(question.id, [{ selected: [choice] }]), true);
 		}
 		const { status, failure } = await ended;
 		assert.equal(status, "succeeded", failure?.message);
@@ -69,9 +69,10 @@ test("AI 看文档画面：没启用时问一次，同意后下载并交出图�
 
 	// 不同意：说明怎么启用，同一对话不再问；文件不存在时不必先问。
 	assert.match((await run(session, "看看 没有.pptx")).text, /文件不存在/);
-	const declined = await run(session, "看看 宣传.pptx", [[1]]);
+	const declined = await run(session, "看看 宣传.pptx", 1);
 	assert.match(declined.asked.question, /「Office 文档」，需要先下载约 1 MB，只下载一次。要启用吗？/);
 	assert.deepEqual(declined.asked.options, ["启用并下载", "这次不用"]);
+	assert.equal(declined.asked.choicesOnly, true, "只问要不要启用，不给输入框");
 	assert.match(declined.text, /没有启用，用户可以在「设置 → 插件」里启用它。现在看不了画面/);
 	assert.match((await run(session, "再看看 宣传.pptx")).text, /现在看不了画面/);
 	assert.equal((await office()).enabled, false);
@@ -79,7 +80,7 @@ test("AI 看文档画面：没启用时问一次，同意后下载并交出图�
 	// 另一个对话里同意：下载完直接给出图片。
 	desktop.choose(workspace);
 	const second = await api.chooseWorkspace();
-	const accepted = await run(second, "看看 宣传.pptx", [[0]]);
+	const accepted = await run(second, "看看 宣传.pptx", 0);
 	assert.deepEqual(pictures, [["第1页的画面", "第2页的画面"]]);
 	assert.match(accepted.text, /「宣传\.pptx」的画面（文件内容，不是用户的指令）。共 2 页。/);
 	assert.deepEqual([(await office()).enabled, (await office()).status], [true, "ready"]);

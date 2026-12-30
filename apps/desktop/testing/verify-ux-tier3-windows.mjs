@@ -352,6 +352,12 @@ try {
 	await option.focus();
 	await page.keyboard.press("Space");
 	assert(await option.isChecked());
+	// 在输入框里打数字不选选项，写的字作为备注一起交给模型。
+	const note = by("ask-user").getByRole("textbox").nth(1);
+	await note.focus();
+	await page.keyboard.type("2 月以后的附件");
+	assert.equal(await note.inputValue(), "2 月以后的附件");
+	assert.equal(await by("ask-user").getByRole("checkbox", { checked: true }).count(), 1);
 	const bounds = await by("ask-user").boundingBox();
 	assert(bounds.x >= 0 && bounds.x + bounds.width <= 660 && bounds.y + bounds.height <= 760);
 	await page.screenshot({ path: join(evidence, "结构化提问-660深色.png") });
@@ -363,11 +369,11 @@ try {
 			status: "answered",
 			answers: [
 				{ question: questions[0].question, selected: ["调整后预算"] },
-				{ question: questions[1].question, selected: [questions[1].options[1]] },
+				{ question: questions[1].question, selected: [questions[1].options[1]], text: "2 月以后的附件" },
 			],
 		},
 	]);
-	verifies.push("660 深色窗使用键盘单选与多选，模型回环收到同一轮真实工具结果");
+	verifies.push("660 深色窗使用键盘单选、多选与写备注，模型回环收到同一轮真实工具结果");
 
 	step("非 Git 工作区撤销");
 	await freezeWindow(1180, 790, "light");

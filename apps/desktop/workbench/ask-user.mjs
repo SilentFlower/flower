@@ -3,6 +3,8 @@ const questionLimit = 4;
 const optionLimit = 6;
 const questionLength = 360;
 const optionLength = 120;
+// 与提问卡输入框的 maxlength 一致（ui/ask-user.js）。
+const answerLength = 4000;
 
 function questionText(value, limit) {
 	if (typeof value !== "string" || !value.trim() || value.length > limit) throw new Error("提问文字为空或超出长度。");
@@ -22,36 +24,52 @@ function checkedQuestions(items) {
 			throw new Error("每个问题应提供 2 至 6 个选项，并明确是否允许多选。");
 		const options = Array.from(item.options, (value) => questionText(value, optionLength));
 		if (new Set(options).size !== options.length) throw new Error("同一个问题的选项不能重复。");
-		return { question: questionText(item.question, questionLength), options, multiple: item.multiple === true };
+		return {
+			question: questionText(item.question, questionLength),
+			options,
+			multiple: item.multiple === true,
+			// 宿主自己问的「启用或不启用」只认选项，写了字也没有人读，提问卡不给输入框。
+			...(item.choicesOnly === true && { choicesOnly: true }),
+		};
 	});
 }
 
+/**
+ * 核对用户的回答并换成给模型的结果。
+ * @param {object[]} questions checkedQuestions 核对过的题目
+ * @param {null | {selected: number[], text?: string}[]} selection 逐题的选项索引与自己写的字，null 为跳过
+ * @returns {object} 工具结果；没选选项时 text 是用户自己的回答，选了时是对所选项的备注
+ */
 function questionResult(questions, selection) {
 	if (selection === null) return { status: "skipped" };
 	if (!Array.isArray(selection) || selection.length !== questions.length)
 		throw new Error("请回答每个问题，或跳过本次提问。");
-	const answers = questions.map(({ question, options, multiple }, index) => {
-		const values = selection[index];
+	const answers = questions.map(({ question, options, multiple, choicesOnly }, index) => {
+		const { selected: values, text: written = "" } = selection[index] ?? {};
+		if (typeof written !== "string" || written.length > answerLength || (choicesOnly && written))
+			throw new Error("自己写的回答无效或超出长度。");
+		const text = written.trim();
 		if (
 			!Array.isArray(values) ||
-			!values.length ||
+			(!values.length && !text) ||
 			values.length > (multiple ? options.length : 1) ||
 			new Set(values).size !== values.length
 		)
-			throw new Error("请为每个问题选择有效选项。");
+			throw new Error("请为每个问题选择有效选项，或写下自己的回答。");
 		return {
 			question,
 			selected: Array.from(values, (value) => {
 				if (!Number.isSafeInteger(value) || value < 0 || value >= options.length) throw new Error("提问包含无效选项。");
 				return options[value];
 			}),
+			...(text && { text }),
 		};
 	});
 	return { status: "answered", answers };
 }
 
 /** 创建可在真实 pi 工具循环中等待用户选择的提问工具。
- * @param {Function} ask 向桌面宿主请求选项索引，取消时返回 undefined
+ * @param {Function} ask 向桌面宿主请求逐题的选项索引与自己写的字，取消时返回 undefined
  * @returns {object} pi 工具声明和执行器
  */
 export function createQuestionTool(ask) {
@@ -59,7 +77,7 @@ export function createQuestionTool(ask) {
 		name: "ask_user_question",
 		label: "向用户提问",
 		description:
-			"任务确实需要用户作决定时，在当前对话里请用户选择。每题给可直接理解的简洁选项，用户可跳过。不要索取密码或密钥；选择不构成工作区写入审批。",
+			"任务确实需要用户作决定时，在当前对话里请用户选择。每题给可直接理解的简洁选项，用户可跳过。每题自带输入框，不要列「其他」。结果的 text 是用户写的：没选选项时是回答，选了时是备注。不要索取密码或密钥；回答不构成工作区写入审批。",
 		executionMode: "sequential",
 		parameters: {
 			type: "object",

@@ -4341,12 +4341,12 @@ export function launchWorkbench() {
 					session,
 					requestId,
 					runId,
-					questions: [{ question, options: [rest ? "启用并下载" : "启用", "这次不用"] }],
+					questions: [{ question, options: [rest ? "启用并下载" : "启用", "这次不用"], choicesOnly: true }],
 				},
 				signal,
 			);
 			signal.throwIfAborted();
-			if (answer?.[0]?.[0] !== 0) {
+			if (answer?.[0]?.selected[0] !== 0) {
 				if (answer !== undefined) officeDeclined.add(session);
 				throw new Error(missing);
 			}

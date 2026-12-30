@@ -129,7 +129,7 @@ try {
 	const { question } = await state();
 	console.log(question.questions[0].question);
 	const started = Date.now();
-	await page.evaluate((id) => window.flower.answerQuestion(id, [[0]]), question.id);
+	await page.evaluate((id) => window.flower.answerQuestion(id, [{ selected: [0] }]), question.id);
 	await delay(1200);
 	await shot("2-下载安装中");
 	const first = await finished("第 3 页");
