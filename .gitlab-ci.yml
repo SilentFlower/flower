@@ -1,0 +1,35 @@
+# 私有镜像只接收受保护分支上的明确请求。同步代码和标签不会触发第二次发版。
+workflow:
+  rules:
+    - if: '$CI_PROJECT_VISIBILITY == "private" && $CI_COMMIT_BRANCH == "v2" && $CI_COMMIT_REF_PROTECTED == "true" && ($CI_PIPELINE_SOURCE == "api" || $CI_PIPELINE_SOURCE == "web")'
+
+variables:
+  GIT_DEPTH: "0"
+  DESKTOP_LABEL:
+    value: "0.0.1"
+    description: "预演或本次发行的标签版本，例如 0.2.0-beta.3"
+
+.desktop:
+  timeout: 40m
+  artifacts:
+    when: always
+    expire_in: 2 days
+    paths:
+      - desktop-result/*.json
+      - desktop-environment.json
+
+desktop-windows:
+  extends: .desktop
+  tags: [flower-desktop-windows]
+  resource_group: desktop-windows
+  script:
+    - python apps/desktop/ci/worker.py
+
+desktop-mac:
+  extends: .desktop
+  tags: [flower-desktop-mac]
+  resource_group: desktop-mac
+  script:
+    - python3 apps/desktop/ci/worker.py
+  after_script:
+    - python3 apps/desktop/ci/worker.py release-lock

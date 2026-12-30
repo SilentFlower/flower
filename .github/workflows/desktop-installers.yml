@@ -6,7 +6,10 @@ on:
     paths:
       - '.github/workflows/desktop-installers.yml'
       - '.github/workflows/desktop-installer-builds.yml'
+      - '.github/workflows/desktop-observe.yml'
+      - 'apps/desktop/testing/test_desktop_routes.py'
       - 'apps/desktop/installer/**'
+      - 'apps/desktop/ci/**'
       - 'apps/desktop/testing/verify-setup-windows.ps1'
       - 'apps/desktop/testing/verify-setup-wizard.py'
       - 'apps/desktop/testing/test_desktop_installers.py'
@@ -16,11 +19,14 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   version:
     runs-on: ubuntu-24.04
     outputs:
+      standby: ${{ steps.route.outputs.standby }}
+      mini: ${{ steps.route.outputs.mini }}
       number: ${{ steps.source.outputs.number }}
       label: ${{ steps.source.outputs.label }}
       sha: ${{ steps.source.outputs.sha }}
@@ -62,24 +68,73 @@ jobs:
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
           echo "mac=$MANUAL_MAC" >> "$GITHUB_OUTPUT"
           echo "revision=$revision" >> "$GITHUB_OUTPUT"
+      - name: 检查路由、接管和产物来源
+        run: python3 -m unittest discover -s apps/desktop/testing -p test_desktop_routes.py
+      - id: route
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STANDBY: ${{ vars.FLOWER_WINDOWS_STANDBY }}
+        run: python3 apps/desktop/ci/route.py plan
 
-  builds:
+  installer-macos:
     needs: version
+    if: needs.version.outputs.mac == 'true'
     uses: ./.github/workflows/desktop-installer-builds.yml
     with:
       version: ${{ needs.version.outputs.number }}
       label: ${{ needs.version.outputs.label }}
       sha: ${{ needs.version.outputs.sha }}
-      platform: all
-      manual_mac: ${{ needs.version.outputs.mac == 'true' }}
+      platform: macos
+      manual_mac: true
+      allow_mini: ${{ needs.version.outputs.mini == 'true' }}
       source: release
 
+  installer-windows:
+    needs: version
+    uses: ./.github/workflows/desktop-installer-builds.yml
+    with:
+      version: ${{ needs.version.outputs.number }}
+      label: ${{ needs.version.outputs.label }}
+      sha: ${{ github.sha }}
+      platform: windows
+      manual_mac: false
+      source: release
+
+  # 观察任务与候选独立。公共机失联时，发布无需等待其作业超时。
+  windows-watch:
+    needs: version
+    uses: ./.github/workflows/desktop-observe.yml
+    with:
+      phase: watch
+      mode: ${{ needs.version.outputs.standby == 'true' && 'github' || 'github-only' }}
+
+  windows-backup:
+    needs: [version, windows-watch]
+    if: needs.windows-watch.outputs.result == 'backup' && needs.version.outputs.standby == 'true' && github.actor == 'SilentFlower' && github.triggering_actor == 'SilentFlower' && github.repository == 'SilentFlower/flower' && github.event_name != 'pull_request'
+    uses: ./.github/workflows/desktop-installer-builds.yml
+    with:
+      platform: windows
+      manual_mac: false
+      standby: true
+      sha: ${{ github.sha }}
+      source: release
+      version: ${{ needs.version.outputs.number }}
+      label: ${{ needs.version.outputs.label }}
+
+  windows-select:
+    needs: windows-watch
+    uses: ./.github/workflows/desktop-observe.yml
+    with:
+      phase: select
+      mode: github
+      previous: ${{ needs.windows-watch.outputs.result }}
+
   publish:
-    needs: [version, builds]
-    # 可复用工作流的结果汇总了其中全部作业：Windows 与所需的 macOS 都通过时才为 success。
+    needs: [version, windows-select, installer-macos]
     if: >-
       ${{ !cancelled() && github.event_name != 'pull_request' && github.repository == 'SilentFlower/flower' &&
-      needs.version.result == 'success' && needs.builds.result == 'success' }}
+      needs.version.result == 'success' && needs.windows-select.result == 'success' &&
+      (needs.version.outputs.mac == 'false' || needs.installer-macos.result == 'success') }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -90,9 +145,15 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+      - name: 只取选定的 Windows 候选
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          pattern: installer-*
+          name: ${{ needs.windows-select.outputs.artifact }}
+          path: ${{ runner.temp }}/installers
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        if: needs.installer-macos.result == 'success'
+        with:
+          pattern: installer-darwin-*
           path: ${{ runner.temp }}/installers
           merge-multiple: true
       - name: 向版本页添加安装程序、校验值和使用说明

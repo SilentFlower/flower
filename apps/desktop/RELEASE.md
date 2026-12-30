@@ -12,9 +12,25 @@ macOS 免费分发版提供 `*-darwin-arm64-manual.dmg`（Apple Silicon）和 `*
 
 提交针对开源 `v2` 或 `main` 的 Desktop 或共享核心 PR 后，GitHub Actions 按该提交工作流的 `RELEASE_TARGET` 选择平台。`windows` 只构建 Windows x64，`all` 另构建两种原生 Mac 架构。工作流进入默认分支后，还可在 Actions 的「Flower Desktop 发行」页面用 Run workflow 填写预演版本。成功后在该次运行的 Artifacts 获取本轮平台的制品。Mac 预演具有独立应用身份，正式更新使用 Developer ID 签名的应用。
 
+### 双通道构建
+
+**日常内网构建**在 GitLab 私有镜像从受保护的 `v2` 运行流水线，填写 `DESKTOP_LABEL`，默认预演版本为 `0.0.1`。Windows 生成主包、升级包和首装 EXE，Mac 依次生成两种架构的免费 DMG。作业制品里的 JSON 记录源码 SHA、作业编号和文件摘要。实际文件在该项目通用包仓库 `flower-desktop-ci/<作业编号>`。包按项目保留策略管理。推送代码或标签不会自动启动内网构建。
+
+**GitHub 发布**沿用发行、补发和修订标签，仍由原发布作业上架。手工预演可勾选 `hosted_only`，也可在附注标签说明中单独写一行 `flower-build=github-only`，全程使用托管机。工作流进入默认分支前可用 `flower-desktop-preview-v0.0.1` 标签做仅托管预演。外部 PR 固定使用托管机。两个平台各自发起、各自保存产物。
+
+**Windows 备用机**直接从 GitHub 接收首装 EXE 作业。公共机排队或步骤状态连续 6 分钟未变时派一单，进度变化重新计时。接口报错重置计时，公共机明确失败或取消会结束观察。备用机每 135 秒查一次队列，使用同一便携 ZIP 和相同的安装验收。两份候选分别上传，发布只取本次尝试中先观察到的合格结果，同时通过时优先公共机。迟到的任务仍会影响整次运行的状态。重试请重跑整个工作流。
+
+#### 构建机配置
+
+- GitLab 的两个项目 Runner 要锁定到本项目、限受保护引用且只接带标签的作业。Windows 标签为 `flower-desktop-windows`，Mac 为 `flower-desktop-mac`。沿用已登录桌面。Windows 已有 Flower 进程、安装记录或快捷方式时会停止验收。Mac 与现有 GitHub 调度共享 `~/flower-ci/.active`，Intel 版本使用 Rosetta。
+- 在每台机器设置 `FLOWER_CI_CACHE`。将 npm 缓存指向其中的 `npm` 目录，使用官方源，在干净工作区按目标平台执行 `npm ci --ignore-scripts --no-audit --no-fund --os=darwin --cpu=x64` 等命令，覆盖 darwin-arm64、darwin-x64 和 win32-x64。另在空目录用同一缓存执行 `npm exec --yes --package=@electron/asar@4.3.2 -- asar --version`。将各平台 Electron ZIP 和原始 SHASUMS256.txt 放在缓存根目录。依赖变动后先更新缓存。
+- Mac 在缓存中准备 `node-arm64/bin`、`node-x64/bin` 两套 Node 22。Windows 需要 Git、Node 22、Go、Python、PowerShell 7 和缓存中的 `innosetup-7.1.1-x64.exe`。Windows 登录账户的 `%LOCALAPPDATA%\FlowerDesktopCI` 下由两条通道共用 `desktop.lock`，工具缓存用 `tools`。
+- 在该目录的 `github` 子目录中注册仅有 `flower-windows-standby` 标签的仓库 Runner。通过受信维护渠道把 `ci/standby.py` 和 `ci/guard.ps1` 复制到父目录，登录时只启动 `python standby.py`。接单程序验证所有者、工作流与队列，启动单次监听，钩子校验运行、尝试和提交。空闲时每天短暂连接以保留注册，其余时间 GitHub 显示离线。检查 `standby.status` 确认轮询时间。
+- 公开仓库须逐次审批外部贡献者工作流，接单时暂停批准外部 PR。核准后设置仓库变量 `FLOWER_WINDOWS_STANDBY=auto`，清空可停用新派单。登录账户持有本机文件访问权，仅允许可信的发行源码在该桌面执行。
+
 ### Mac mini 自动构建免费 Apple 芯片安装包
 
-仓库 Actions 变量 `FLOWER_MAC_MINI=auto` 时，仓库所有者推送发行或安装包补发标签、从 `v2` 手工预演，免费 ARM64 DMG 都优先由 mini 构建。Intel、正式签名和 PR 使用托管机。清空开关即可让新运行都走托管机。旧标签按各自提交里的工作流执行。
+在 GitHub 构建中，仓库 Actions 变量 `FLOWER_MAC_MINI=auto` 时，仓库所有者推送发行或安装包补发标签、从 `v2` 手工预演，免费 ARM64 DMG 都优先由 mini 构建。Intel、正式签名和 PR 使用托管机。清空开关即可让新运行都走托管机。旧标签按各自提交里的工作流执行。
 
 - mini 的管理账户登录后自动启动调度程序和本机代理。保留该会话，切换到专用普通账户并完成桌面设置。代理、调度、构建和上传都在 mini 上运行。管理账户保存 GitHub 授权，构建账户只接收单次配置。
 - 公开仓库须对外部贡献者的工作流逐次审批，构建期间暂停批准外部 PR。调度程序核对调用工作流、触发人、引用和排队作业，补发还核对原始发行源码。标签只用于调度，每次尝试使用独立的 `flower-mini-<run_id>-<run_attempt>`。作业结束清理临时目录，用户缓存会保留。维护时按 GitHub 官方发布版本一起更新本机 Runner 压缩包和校验摘要。

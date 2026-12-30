@@ -1,0 +1,33 @@
+name: Flower Desktop 构建选择
+on:
+  workflow_call:
+    inputs:
+      phase: {type: string, required: true}
+      mode: {type: string, required: true}
+      previous: {type: string, required: false}
+    outputs:
+      result:
+        value: ${{ jobs.observe.outputs.result }}
+      artifact:
+        value: ${{ jobs.observe.outputs.artifact }}
+permissions:
+  contents: read
+  actions: read
+jobs:
+  observe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    outputs:
+      result: ${{ steps.choice.outputs.result }}
+      artifact: ${{ steps.choice.outputs.artifact }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - id: choice
+        env:
+          BUILD_MODE: ${{ inputs.mode }}
+          PHASE: ${{ inputs.phase }}
+          PREVIOUS: ${{ inputs.previous }}
+          GH_TOKEN: ${{ github.token }}
+        run: python3 apps/desktop/ci/route.py "$PHASE"

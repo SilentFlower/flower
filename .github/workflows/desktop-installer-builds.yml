@@ -20,6 +20,12 @@ on:
         description: all、windows 或 macos
         required: true
         type: string
+      standby:
+        type: boolean
+        default: false
+      allow_mini:
+        type: boolean
+        default: false
       manual_mac:
         required: true
         type: boolean
@@ -34,7 +40,7 @@ permissions:
 jobs:
   windows:
     if: inputs.platform == 'all' || inputs.platform == 'windows'
-    runs-on: windows-2022
+    runs-on: ${{ inputs.standby && 'flower-windows-standby' || 'windows-2022' }}
     timeout-minutes: 25
     env:
       VERSION: ${{ inputs.version }}
@@ -43,6 +49,10 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+      - name: 检查备用机登录桌面和原有安装
+        if: inputs.standby
+        shell: pwsh
+        run: ./apps/desktop/ci/check-desktop.ps1
       - name: 取本次运行的便携包
         if: inputs.source == 'run'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
@@ -63,30 +73,46 @@ jobs:
             Copy-Item -LiteralPath (Join-Path $env:RUNNER_TEMP "run-release/$portable") -Destination $downloads
             $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $downloads $portable)).Hash.ToLowerInvariant()
             Set-Content -LiteralPath (Join-Path $downloads SHA256SUMS.txt) -Value "$hash  $portable" -NoNewline
+          } elseif ($env:FLOWER_CI_CACHE) {
+            # 备用机从公开版本页取固定文件，制作步骤继续逐个核对摘要。
+            $base = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/flower-desktop-v$env:LABEL"
+            foreach ($file in @($portable, 'SHA256SUMS.txt')) {
+              Invoke-WebRequest "$base/$file" -OutFile (Join-Path $downloads $file) -MaximumRetryCount 2
+            }
           } else {
             gh release download "flower-desktop-v$env:LABEL" --repo $env:GITHUB_REPOSITORY -p '*-win32-x64-portable.zip' -p SHA256SUMS.txt --dir $downloads
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
           }
+          if ($env:FLOWER_CI_CACHE) {
+            Copy-Item -LiteralPath (Join-Path $env:FLOWER_CI_CACHE 'innosetup-7.1.1-x64.exe') -Destination $downloads
+            exit 0
+          }
           gh release download is-7_1_1 --repo jrsoftware/issrc -p innosetup-7.1.1-x64.exe --dir $downloads
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-      - name: 制作安装 EXE 并验收真实安装、启动和卸载
+      - name: 制作安装 EXE
         shell: pwsh
         # 平时约 70 秒。卡住时让这一步先超时失败：等到作业超时被取消，日志与向导截图都留不下来。
         timeout-minutes: 10
         run: |
           $out = Join-Path $env:RUNNER_TEMP installers
           ./apps/desktop/installer/build-windows.ps1 -Version $env:VERSION -Downloads (Join-Path $env:RUNNER_TEMP downloads) -BuildDir (Join-Path $env:RUNNER_TEMP build) -Output $out
+      - name: 验收 Windows 安装、启动和卸载
+        shell: pwsh
+        timeout-minutes: 10
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP installers
+          if ($env:FLOWER_CI_CACHE) { ./apps/desktop/ci/check-desktop.ps1 }
           ./apps/desktop/testing/verify-setup-windows.ps1 -Version $env:VERSION -Setup (Join-Path $out "Flower-Desktop-$env:VERSION-win32-x64-setup.exe")
       - name: 保存 Windows 原生向导截图
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && !inputs.standby }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: windows-wizard-screenshots
+          name: windows-wizard-screenshots-${{ inputs.standby && 'backup' || 'primary' }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/wizard-evidence/*.png
           if-no-files-found: warn
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: installer-win32-x64
+          name: candidate-${{ inputs.standby && 'backup' || 'primary' }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/installers/*.exe
           if-no-files-found: error
           compression-level: 0
@@ -104,7 +130,7 @@ jobs:
         name: 检查专用构建机是否可用
         env:
           ELIGIBLE: >-
-            ${{ github.repository == 'SilentFlower/flower' && vars.FLOWER_MAC_MINI == 'auto' &&
+            ${{ inputs.allow_mini && github.repository == 'SilentFlower/flower' && vars.FLOWER_MAC_MINI == 'auto' &&
             github.actor == 'SilentFlower' && github.triggering_actor == 'SilentFlower' &&
             ((github.event_name == 'push' &&
             (startsWith(github.ref, 'refs/tags/flower-desktop-v') || startsWith(github.ref, 'refs/tags/flower-desktop-installers-v'))) ||
@@ -145,12 +171,15 @@ jobs:
           node-version: '22'
           architecture: ${{ matrix.arch }}
           cache: npm
-      - name: 生成临时签名 DMG 并验证对应架构的实际应用
+      - name: 生成临时签名 DMG
         run: |
           npm ci --ignore-scripts --no-fund --no-audit
           npm exec -- tsc --build packages/agent-runtime
           out="$RUNNER_TEMP/manual-mac"
           node apps/desktop/scripts/release-macos.mjs --version "$VERSION" --arch "$ARCH" --output "$out"
+      - name: 启动并验收对应架构的应用
+        run: |
+          out="$RUNNER_TEMP/manual-mac"
           node apps/desktop/testing/verify-macos-release.mjs --version "$VERSION" --arch "$ARCH" --output "$out"
           mv "$out/Flower-Desktop-$VERSION-darwin-$ARCH.dmg" "$out/Flower-Desktop-$VERSION-darwin-$ARCH-manual.dmg"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7

@@ -1,7 +1,17 @@
 # 用真实向导安装到自选目录，同时核对默认目录、两个快捷方式、防降级和卸载边界。
 param([Parameter(Mandatory)][string]$Version, [Parameter(Mandatory)][string]$Setup)
 $ErrorActionPreference = 'Stop'
-$folder = Join-Path $env:RUNNER_TEMP ('Flower 安装验收 ' + [guid]::NewGuid())
+$id = [guid]::NewGuid()
+$base = $env:RUNNER_TEMP
+if ($env:FLOWER_CI_CACHE) {
+    # 常驻桌面的卸载器须跨作业保留，以便异常终止后在下一轮清场。
+    & "$PSScriptRoot/../ci/check-desktop.ps1"
+    $base = Join-Path $env:LOCALAPPDATA 'FlowerDesktopCI'
+    $journal = Join-Path $base 'verify-install.json'
+    $record = @{ id = $id.ToString() }
+    $record | ConvertTo-Json | Set-Content -LiteralPath $journal
+}
+$folder = Join-Path $base ('Flower 安装验收 ' + $id)
 $root = [IO.Path]::GetFullPath((Join-Path $folder '应用程序/Flower Desktop'))
 $profile = Join-Path $folder '使用者资料'
 $default = Join-Path $env:LOCALAPPDATA 'Programs/Flower Desktop'
@@ -53,7 +63,7 @@ try {
     if (!$process.WaitForExit(1500)) {
         $process.Refresh()
         if ($process.MainWindowHandle -ne 0) { throw '关窗后仍显示工作台' }
-        # 新版本关窗后驻留托盘；这里只回收隔离账户下本次安装启动的进程。
+        # 新版本关窗后驻留托盘；这里只回收本次安装启动的进程。
         $process.Kill()
         if (!$process.WaitForExit(8000)) { throw '未能回收测试进程' }
     }
@@ -67,10 +77,16 @@ try {
     Uninstall $root
     if ((Test-Path $entry) -or (Test-Path $menu) -or !(Test-Path $keep) -or !(Test-Path $profile)) { throw '自选目录卸载边界有误' }
     if ((Run-Installer $Setup $custom) -eq 0 -or (Get-Content -Raw $keep) -ne 'keep') { throw '误接管已有其他文件的目录' }
+    if ($env:FLOWER_CI_CACHE) {
+        $created = New-Item -ItemType Directory -Path $default
+        $record.created = $created.CreationTimeUtc.Ticks.ToString()
+        $record | ConvertTo-Json | Set-Content -LiteralPath $journal
+    }
     if ((Run-Installer $Setup ('/DIR="' + $default + '" /TASKS=""')) -ne 0 -or (Test-Path $desktop)) { throw '默认目录或取消快捷方式异常' }
     Uninstall $default
     Write-Output "Windows $Version 品牌向导、自选目录、快捷方式、防降级及卸载全部通过"
 } finally {
     if ($process -and !$process.HasExited) { $process.Kill() }
+    if ($env:FLOWER_CI_CACHE) { & "$PSScriptRoot/../ci/check-desktop.ps1" }
     Remove-Item -LiteralPath $folder -Recurse -Force -ErrorAction SilentlyContinue
 }
