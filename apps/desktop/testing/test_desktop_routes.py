@@ -1,6 +1,7 @@
 """在可推进的虚拟时钟下检查桌面双通道、候选竞选和制品交接。"""
 import os
 from pathlib import Path
+import re
 import sys
 import tempfile
 import unittest
@@ -41,19 +42,33 @@ class DesktopRoutes(unittest.TestCase):
 
     def test_eligible(self):
         """只允许所有者指定的预演或发行使用公司机器。"""
-        self.assertEqual(route.plan(BASE), (True, True))
-        self.assertEqual(route.plan(dict(BASE, STANDBY="")), (False, True))
+        self.assertEqual(route.plan(BASE), (True, True, True))
+        self.assertEqual(route.plan(dict(BASE, STANDBY="")), (True, False, True))
         for override in (dict(GITHUB_EVENT_NAME="pull_request"), dict(GITHUB_TRIGGERING_ACTOR="someone"),
                          dict(GITHUB_REF="refs/heads/test"), dict(GITHUB_REPOSITORY="fork/flower"),
                          dict(HOSTED_ONLY="true")):
-            self.assertEqual(route.plan({**BASE, **override}), (False, False))
+            self.assertEqual(route.plan({**BASE, **override}), (True, False, False))
 
     def test_tag_scope(self):
-        """只使用公共机的配置随本次标签传递。"""
-        env = dict(BASE, GITHUB_EVENT_NAME="push", GITHUB_REF="refs/tags/flower-desktop-v0.2.0-beta.3")
-        with patch.object(route, "api", side_effect=[{"object": dict(type="tag", sha="1")},
-                                                     {"message": "发版\nflower-build=github-only\n"}]):
-            self.assertEqual(route.plan(env), (False, False))
+        """发行标签写明了才在 GitHub 构建，补发和预演标签本身就是构建请求，只用公共机的配置随本次标签传递。"""
+        def check(name, message, **override):
+            """推送标签 name 时的计划，message 为附注说明，None 表示轻量标签。"""
+            tag = {"git/ref/tags/" + name: {"object": dict(type="commit" if message is None else "tag", sha="1")},
+                   "git/tags/1": {"message": message}}
+            env = dict(BASE, GITHUB_EVENT_NAME="push", GITHUB_REF="refs/tags/" + name, **override)
+            with patch.object(route, "api", side_effect=tag.__getitem__):
+                return route.plan(env)
+        release = "flower-desktop-v0.2.0-beta.3"
+        for message in (None, "Flower Desktop 0.2.0-beta.3\n", "说明里提到 flower-build=github 不算\n"):
+            self.assertEqual(check(release, message), (False, False, False))
+        self.assertEqual(check(release, "发版\n\nflower-build=github\n"), (True, True, True))
+        self.assertEqual(check(release, "发版\n\nflower-build=github-only\n"), (True, False, False))
+        self.assertEqual(check(release, "发版\n\nflower-build=github\n", GITHUB_ACTOR="someone"), (True, False, False))
+        with self.assertRaisesRegex(ValueError, "githb"):
+            check(release, "发版\nflower-build=githb\n")
+        self.assertEqual(check("flower-desktop-installers-v0.2.0-beta.3", None), (True, True, True))
+        self.assertEqual(check("flower-desktop-setup-v0.2.0-beta.3-r1", "flower-build=github-only"), (True, False, False))
+        self.assertEqual(check("flower-desktop-preview-v0.0.1", None), (True, False, False))
 
     def test_stall_resets_on_progress(self):
         """进度变化时重置计时，第一次失败必须保留。"""
@@ -145,6 +160,15 @@ class DesktopRoutes(unittest.TestCase):
         build = (root / ".github/workflows/desktop-installer-builds.yml").read_text(encoding="utf8")
         self.assertIn(standby.LABEL, build)
         self.assertIn("candidate-${{ inputs.standby && 'backup' || 'primary' }}-${{ github.run_attempt }}", build)
+
+    def test_release_tag_gate(self):
+        """最先开工的作业都看是否构建的结论，其余作业等它们成功，标签没写明时一个都不会跑。"""
+        text = (CI.parents[2] / ".github/workflows/desktop-release.yml").read_text(encoding="utf8")
+        jobs = dict(re.findall(r"(?ms)^  ([a-z-]+):\n(.*?)(?=^  (?:#|[a-z-]+:\n)|\Z)", text.split("\njobs:\n")[1]))
+        first = [name for name, body in jobs.items() if re.search(r"(?m)^    needs: version$", body)]
+        self.assertEqual(sorted(first), ["installer-macos", "macos", "windows", "windows-update"])
+        for name in first:
+            self.assertRegex(jobs[name], r"(?m)^    if: .*needs\.version\.outputs\.build == 'true'")
 
     def test_first_verified_artifact(self):
         """主机与备用的独立终态不会互相覆盖。"""

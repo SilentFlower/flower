@@ -14,9 +14,19 @@ macOS 免费分发版提供 `*-darwin-arm64-manual.dmg`（Apple Silicon）和 `*
 
 ### 双通道构建
 
-**日常内网构建**在 GitLab 私有镜像从受保护的 `v2` 运行流水线，填写 `DESKTOP_LABEL`，默认预演版本为 `0.0.1`。Windows 生成主包、升级包和首装 EXE，Mac 依次生成两种架构的免费 DMG。作业制品里的 JSON 记录源码 SHA、作业编号和文件摘要。实际文件在该项目通用包仓库 `flower-desktop-ci/<作业编号>`。包按项目保留策略管理。推送代码或标签不会自动启动内网构建。
+平时每个版本只在内网构建一次，成品传到 GitHub 上架。GitHub 构建留作备用，要在标签说明里写明才会启动。
 
-**GitHub 发布**沿用发行、补发和修订标签，仍由原发布作业上架。手工预演可勾选 `hosted_only`，也可在附注标签说明中单独写一行 `flower-build=github-only`，全程使用托管机。工作流进入默认分支前可用 `flower-desktop-preview-v0.0.1` 标签做仅托管预演。外部 PR 固定使用托管机。两个平台各自发起、各自保存产物。
+**内网构建**在 GitLab 私有镜像从受保护的 `v2` 运行流水线，填写 `DESKTOP_LABEL`，默认预演版本为 `0.0.1`。Windows 生成主包、升级包和首装 EXE，Mac 依次生成两种架构的免费 DMG。作业制品里的 JSON 记录源码 SHA、作业编号和文件摘要。实际文件在该项目通用包仓库 `flower-desktop-ci/<作业编号>`。包按项目保留策略管理。推送代码或标签不会自动启动内网构建。内网构建机不登录 GitHub，由维护者在同时连得上两边的电脑上取回成品，核对来源提交、版本与 SHA-256 后上架：
+
+```sh
+# 主包目录只放便携 ZIP、更新 ZIP 与 flower-desktop-update.json，安装包目录只放安装 EXE 与两个 -manual.dmg；脚本用要发的标签里的那一份
+python3 apps/desktop/scripts/publish-desktop.py <主包目录> 0.2.0-3 --target windows --publish-commit <标签的提交SHA>
+python3 apps/desktop/installer/publish.py <安装包目录> 0.2.0-3 0.2.0-beta.3 true --portable-sha <便携 ZIP 的 SHA-256>
+```
+
+两条命令中断了都可以原样重跑。上架期间不要同时转稳定版，两边都会改写更新日志。
+
+**GitHub 构建**在内网构建机用不了、或 `RELEASE_TARGET=all` 需要正式签名时使用：打附注标签，说明里单独写一行 `flower-build=github`，由原发布作业构建并上架。写成 `flower-build=github-only` 则全程使用托管机。没写的发行标签只在 Actions 留下一次很快结束的运行，不构建也不上架。标签已经推了才想改走 GitHub，而版本页还没建时，删掉 GitHub 上的这个标签，写上这一行重新推。补发、修订和预演标签本身就是构建请求，不用写。手工预演可勾选 `hosted_only`。工作流进入默认分支前可用 `flower-desktop-preview-v0.0.1` 标签做仅托管预演。外部 PR 固定使用托管机。两个平台各自发起、各自保存产物。
 
 **Windows 备用机**直接从 GitHub 接收首装 EXE 作业。公共机排队或步骤状态连续 6 分钟未变时派一单，进度变化重新计时。接口报错重置计时，公共机明确失败或取消会结束观察。备用机每 135 秒查一次队列，使用同一便携 ZIP 和相同的安装验收。两份候选分别上传，发布只取本次尝试中先观察到的合格结果，同时通过时优先公共机。迟到的任务仍会影响整次运行的状态。重试请重跑整个工作流。
 
@@ -30,7 +40,7 @@ macOS 免费分发版提供 `*-darwin-arm64-manual.dmg`（Apple Silicon）和 `*
 
 ### Mac mini 自动构建免费 Apple 芯片安装包
 
-在 GitHub 构建中，仓库 Actions 变量 `FLOWER_MAC_MINI=auto` 时，仓库所有者推送发行或安装包补发标签、从 `v2` 手工预演，免费 ARM64 DMG 都优先由 mini 构建。Intel、正式签名和 PR 使用托管机。清空开关即可让新运行都走托管机。旧标签按各自提交里的工作流执行。
+在 GitHub 构建中，仓库 Actions 变量 `FLOWER_MAC_MINI=auto` 时，仓库所有者推送写明 `flower-build=github` 的发行标签或安装包补发标签、从 `v2` 手工预演，免费 ARM64 DMG 都优先由 mini 构建。Intel、正式签名和 PR 使用托管机。清空开关即可让新运行都走托管机。旧标签按各自提交里的工作流执行。
 
 - mini 的管理账户登录后自动启动调度程序和本机代理。保留该会话，切换到专用普通账户并完成桌面设置。代理、调度、构建和上传都在 mini 上运行。管理账户保存 GitHub 授权，构建账户只接收单次配置。
 - 公开仓库须对外部贡献者的工作流逐次审批，构建期间暂停批准外部 PR。调度程序核对调用工作流、触发人、引用和排队作业，补发还核对原始发行源码。标签只用于调度，每次尝试使用独立的 `flower-mini-<run_id>-<run_attempt>`。作业结束清理临时目录，用户缓存会保留。维护时按 GitHub 官方发布版本一起更新本机 Runner 压缩包和校验摘要。
@@ -50,16 +60,16 @@ macOS 免费分发版提供 `*-darwin-arm64-manual.dmg`（Apple Silicon）和 `*
 
 测试多少次都不占稳定版的号。`0.2.0` 转正以后，下一个测试版从 `0.2.1-beta.1` 或 `0.3.0-beta.1` 开始，不能再发 `0.2.0-beta.N`。0.1.34 及更早的版本照原来的写法。
 
-1. 将要发布的 Desktop、共享核心和工作流组成一个已推送的开源提交，写好 `release-notes/<版本>.txt`。核对准备发布的 SHA，与 PR/预演验收的内容一致。
+1. 将要发布的 Desktop、共享核心和工作流组成一个已推送的开源提交，写好 `release-notes/<版本>.txt`。在内网从这个提交运行流水线，`DESKTOP_LABEL` 填要发的版本，两个平台都通过。
 2. 仅当 `RELEASE_TARGET=all` 时，在 **SilentFlower/flower** 的 Settings → Secrets and variables → Actions 配置下表五个仓库 Secrets，供正式 Mac 组包使用。保管好证书和私钥；它们用于后续版本的签名验证。Windows 作业使用 GitHub 自带的运行令牌。
-3. 在目标提交打上 `flower-desktop-vX.Y.Z-beta.N` 标签，然后推送该标签。下面的版本号仅作示例。
+3. 在内网验收过的同一个提交打上 `flower-desktop-vX.Y.Z-beta.N` 标签，然后推送该标签。下面的版本号仅作示例。要由 GitHub 构建时加 `-m "flower-build=github"`。
 
    ```sh
    git tag -a flower-desktop-v0.2.0-beta.1 <已核实的提交SHA> -m "Flower Desktop 0.2.0-beta.1"
    git push origin refs/tags/flower-desktop-v0.2.0-beta.1
    ```
 
-4. 在 Actions 核对本轮选定的平台均通过后，工作流发布对应标签的版本页，附上首装包、更新 ZIP 和 `SHA256SUMS.txt`。版本页此时是预发布，只有选了测试版的用户会收到。首次发布会另外建立固定的 `flower-desktop-beta` 与 `flower-desktop-stable` Release。版本页的更新 ZIP 可恢复单个版本的频道投放。
+4. 把内网成品传到 GitHub（见[双通道构建](#双通道构建)），或等 GitHub 构建的工作流上架。对应标签的版本页会附上首装包、更新 ZIP 和 `SHA256SUMS.txt`。版本页此时是预发布，只有选了测试版的用户会收到。首次发布会另外建立固定的 `flower-desktop-beta` 与 `flower-desktop-stable` Release。版本页的更新 ZIP 可恢复单个版本的频道投放。
 5. 测试版用着没问题，再把它转为稳定版。只能转最新的那个测试版，用的是同一份安装包，不重新构建：
 
    ```sh
@@ -124,6 +134,6 @@ Mac 的 DMG 用于首次安装。应用内由 Electron 的原生 Squirrel 更新
 
 ## 补发首装包
 
-正式标签的安装包不等版本页公开：两种免费 Mac DMG 从原始源码标签与 Windows 主包同时构建，Windows EXE 在主包完成后用本次运行的便携 ZIP 制作，各自完成原有验收。版本页公开后，上架作业先核对本次便携 ZIP 与版本页公开的摘要一致，再附加安装包；不一致时拒绝上架，改用补发标签。安装包失败不影响稳定频道。手动预演（`workflow_dispatch`）同样构建并验收安装包，但不上架。已开启正式 Mac 更新的版本只补 Windows EXE。对历史版本可推送 `flower-desktop-installers-vX.Y.Z-beta.N` 补发（0.1.34 及更早的写 `vX.Y.Z`），首装包摘要另列于 `INSTALLER-SHA256SUMS.txt`。现有版本标签及更新清单继续使用原有内容。只修订 Windows 安装界面时使用 `flower-desktop-setup-vX.Y.Z-beta.N-rM`：版本页将主下载链接指向通过验收的 `setup-rM.exe`，并附独立 `.sha256` 文件。
+由 GitHub 构建时，正式标签的安装包不等版本页公开：两种免费 Mac DMG 从原始源码标签与 Windows 主包同时构建，Windows EXE 在主包完成后用本次运行的便携 ZIP 制作，各自完成原有验收。版本页公开后，上架作业先核对本次便携 ZIP 与版本页公开的摘要一致，再附加安装包；不一致时拒绝上架，改用补发标签。安装包失败不影响稳定频道。手动预演（`workflow_dispatch`）同样构建并验收安装包，但不上架。已开启正式 Mac 更新的版本只补 Windows EXE。对历史版本可推送 `flower-desktop-installers-vX.Y.Z-beta.N` 补发（0.1.34 及更早的写 `vX.Y.Z`），首装包摘要另列于 `INSTALLER-SHA256SUMS.txt`。现有版本标签及更新清单继续使用原有内容。只修订 Windows 安装界面时使用 `flower-desktop-setup-vX.Y.Z-beta.N-rM`：版本页将主下载链接指向通过验收的 `setup-rM.exe`，并附独立 `.sha256` 文件。
 
 npm 库继续使用仓根的 Changesets 流程。桌面应用的版本由标签传给打包程序。

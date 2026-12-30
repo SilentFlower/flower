@@ -2,6 +2,7 @@ name: Flower Desktop 发行
 
 on:
   push:
+    # 发行标签平时只标记源码，成品由维护者从内网上传。标签说明写了 flower-build=github 才在这里构建发布，见 ci/route.py。
     tags: ['flower-desktop-v*', 'flower-desktop-preview-v*']
   pull_request:
     branches: [main, v2]
@@ -33,6 +34,7 @@ jobs:
   version:
     runs-on: ubuntu-24.04
     outputs:
+      build: ${{ steps.route.outputs.build }}
       standby: ${{ steps.route.outputs.standby }}
       mini: ${{ steps.route.outputs.mini }}
       # number 是包里的版本（0.2.0-2），制品、清单与比较用；label 是给人看的写法（0.2.0-beta.2），标签、版本页与说明文件用。
@@ -71,6 +73,7 @@ jobs:
 
   windows:
     needs: version
+    if: needs.version.outputs.build == 'true'
     runs-on: windows-2022
     timeout-minutes: 40
     env:
@@ -132,6 +135,7 @@ jobs:
   windows-update:
     # 更新实测另打 0.0.1、0.0.2 两个 QA 包，不依赖本次正式包，与主包并行以缩短发版关键路径；仍是 verify 的前置条件。
     needs: version
+    if: needs.version.outputs.build == 'true'
     runs-on: windows-2022
     timeout-minutes: 40
     steps:
@@ -185,7 +189,7 @@ jobs:
 
   macos:
     needs: version
-    if: needs.version.outputs.target == 'all'
+    if: needs.version.outputs.build == 'true' && needs.version.outputs.target == 'all'
     strategy:
       fail-fast: false
       matrix:
@@ -303,7 +307,7 @@ jobs:
   # 上架作业在版本页公开后执行。publish 不依赖这些作业，安装包失败不影响稳定频道。
   installer-macos:
     needs: version
-    if: github.event_name != 'pull_request' && needs.version.outputs.target == 'windows'
+    if: github.event_name != 'pull_request' && needs.version.outputs.build == 'true' && needs.version.outputs.target == 'windows'
     uses: ./.github/workflows/desktop-installer-builds.yml
     with:
       version: ${{ needs.version.outputs.number }}

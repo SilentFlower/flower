@@ -8,7 +8,8 @@
 | --- | --- | --- |
 | 向 `main` 或 `v2` 提 PR，变动涉及 Desktop、共享运行时、根锁文件或桌面发行工作流 | 固定预演版本 `0.0.1` | 在 Actions 提供本轮平台的构建制品 |
 | 手工运行 `workflow_dispatch` | 输入 `version`，写法同标签，默认 `0.0.1` | 预演指定版本，制品保存在该次运行 |
-| 向开源仓库推送 `flower-desktop-vX.Y.Z-beta.N` 标签 | 从标签提取 `X.Y.Z-beta.N` | 通过选定平台验收后发布版本页（预发布）并推进**测试版**频道 |
+| 向开源仓库推送 `flower-desktop-vX.Y.Z-beta.N` 标签 | 从标签提取 `X.Y.Z-beta.N` | 只标记源码。内网成品由维护者上架，发布版本页（预发布）并推进**测试版**频道 |
+| 同上，附注说明单独有一行 `flower-build=github` 或 `github-only` | 同上 | 备用：在 GitHub 构建，通过选定平台验收后由工作流上架 |
 | 推送 `flower-desktop-promote-vX.Y.Z-beta.N` 标签（或手工运行「转为稳定版」） | 从标签提取要转正的那个测试版 | 从版本页取原制品核对后推进**稳定**频道，不重新构建 |
 
 「Office 文档」的技能不随应用版本发布，另用 `flower-office-skills-*` 标签，见 [技能单独更新](./contracts/official-skills.md)。
@@ -42,7 +43,7 @@ Mac 预演用独立的 `.preview` 身份并关闭更新。签名升级演练用 
 
 ## 发布顺序与完成条件
 
-1. `verify` 按目标平台核对全部制品。仅 GitHub 上架。正式发行和转正共用 `flower-desktop-stable` 并发组，防止更新日志互相覆盖及迟到版本降级。
+1. 上架前按目标平台核对全部制品：内网成品由 `publish-desktop.py` 核对，GitHub 构建的由 `verify` 作业核对。更新源只在 GitHub Releases。GitHub 上的发行和转正共用 `flower-desktop-stable` 并发组，防止更新日志互相覆盖及迟到版本降级。本机上架不受它保护，期间不要转正。
 2. 测试版先在版本草稿上传已核验包和 SHA256SUMS.txt，核对远端摘要后公开为预发布。再上传频道包，逐个切换变更清单，留存 .previous。版本页、频道清单及其目标摘要一致后登记测试版。
 3. 转正只用最新测试版的原包，核对频道和日志，先切稳定清单，再将日志标记为稳定，最后将预发布设为最新正式版。[发布器及恢复逻辑](../../../../apps/desktop/scripts/publish-desktop.py)
 
@@ -62,21 +63,15 @@ Mac 预演用独立的 `.preview` 身份并关闭更新。签名升级演练用 
 
 - **Windows** 从首装 ZIP 解压并启动顶层入口，核对实际窗口所属版本。并行作业 `windows-update` 另打两个 QA 版本，用回环清单演练 `0.0.1 → 0.0.2`，验证后台下载、正常退出安装、版本指针和新版读回旧设置；`verify` 要求它与主包作业都成功。[首装验收](../../../../apps/desktop/testing/verify-release-windows.ps1) · [升级验收](../../../../apps/desktop/testing/verify-windows-update.mjs)
 - **两种 Mac** 分别挂载 DMG 并与 ZIP 中的应用核对架构、版本和资源，启动对应架构的应用。正式标签另验签名、公证票据和两个签名 QA 版本的原位升级，验证升级后可读回旧设置。[制品验收](../../../../apps/desktop/testing/verify-macos-release.mjs) · [升级验收](../../../../apps/desktop/testing/verify-macos-update.mjs)
-- **汇总核验** 在仓库根目录指定制品目录、版本和本轮发布平台，执行只读校验。
-
-  ```sh
-  python3 -m unittest discover -s apps/desktop/testing -p 'test_desktop_release.py'
-  python3 apps/desktop/scripts/publish-desktop.py "$ASSETS_DIR" "$VERSION" --target "$RELEASE_TARGET"
-  ```
-
+- **汇总核验** `publish-desktop.py <制品目录> <包里的版本> --target <平台>` 不带 `--publish-commit` 时只读校验，内网成品上架前先跑一遍。契约由 `test_desktop_release.py` 守住。
 
 ## 首装 EXE 和手动更新的 Mac DMG
 
 [安装包构建](../../../../.github/workflows/desktop-installer-builds.yml)与主发布分开。免费 DMG 在 `RELEASE_TARGET=windows` 时与主包并行，从原始源码构建并在对应架构验收。Windows 安装器等本轮便携包就绪。主工作流的 PR 预演跳过安装包，安装器 PR 使用固定样本。手动预演只生成制品。
 
-[双通道构建](../../../../apps/desktop/RELEASE.md#双通道构建)分别发起。内网仅从私库受保护 v2 离线构建和验收，按作业归档。GitHub 独立上架。受信任的 GitHub 公共 Windows 首装作业停滞时，公司 Windows 直接从 GitHub 接收备用任务。PR 固定托管。两条通道在每台机器上互斥，保留已有安装及快捷方式。
+[双通道构建](../../../../apps/desktop/RELEASE.md#双通道构建)分别发起，同一个版本只从一条通道上架：两边打出的包字节不同，先公开的为准。内网仅从私库受保护 v2 离线构建和验收，按作业归档，构建机不持有 GitHub 凭据。发行标签是否在 GitHub 构建只由 [`ci/route.py`](../../../../apps/desktop/ci/route.py) 判断，新增直接依赖 `version` 的作业要带上它的 `build` 结论。受信任的 GitHub 公共 Windows 首装作业停滞时，公司 Windows 直接从 GitHub 接收备用任务。PR 固定托管。两条通道在每台机器上互斥，保留已有安装及快捷方式。
 
-[免费 ARM64 构建](../../../../apps/desktop/RELEASE.md#mac-mini-自动构建免费-apple-芯片安装包)优先在线 mini，仅限所有者的发行、补发标签和 v2 预演。公开仓库须逐次审批外部 PR，调度标签本身无法限制工作流。
+[免费 ARM64 构建](../../../../apps/desktop/RELEASE.md#mac-mini-自动构建免费-apple-芯片安装包)优先在线 mini，仅限所有者写明在 GitHub 构建的发行标签、补发标签和 v2 预演。公开仓库须逐次审批外部 PR，调度标签本身无法限制工作流。
 
 候选制品只按选择作业输出的名称取用。接管沿用同一便携包，发布前 `publish.py --portable-sha` 比对公开版本。同版已公开附件优先。主包已发布而安装器需要重建时走[补发](../../../../.github/workflows/desktop-installers.yml)，以 INSTALLER-SHA256SUMS.txt 单列安装包摘要。
 
