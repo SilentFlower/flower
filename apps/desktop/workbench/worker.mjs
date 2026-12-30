@@ -1739,21 +1739,28 @@ function turnMessages(snapshot) {
 }
 
 /**
- * 每轮的思考原文：取本轮助手消息里的推理，记下其前已有几次工具调用，界面据此插在步骤之间。
+ * 每轮的思考原文：取本轮助手消息里的推理，记下其前已有几次工具调用、几条插话，界面据此插在步骤之间。
  * @param {object} snapshot 运行时快照
- * @returns {(record: object) => {after: number, text: string}[]} 按请求取思考
+ * @returns {(record: object) => {after: number, text: string, steers?: number}[]} 按请求取思考
  */
 function requestThoughts(snapshot) {
 	const messagesOf = turnMessages(snapshot);
 	return (record) => {
 		const thoughts = [];
 		let calls = 0;
+		// 一轮中间的用户消息就是送达的插话。
+		let steers = 0;
 		for (const message of messagesOf(record)) {
+			if (message.role === "user") steers++;
 			if (message.role !== "assistant" || !Array.isArray(message.content)) continue;
 			for (const part of message.content) {
 				const text = part.type === "thinking" ? part.thinking?.trim() : "";
 				if (text)
-					thoughts.push({ after: calls, text: text.length > thoughtLimit ? `${text.slice(0, thoughtLimit)}…` : text });
+					thoughts.push({
+						after: calls,
+						text: text.length > thoughtLimit ? `${text.slice(0, thoughtLimit)}…` : text,
+						...(steers && { steers }),
+					});
 				if (part.type === "toolCall") calls++;
 			}
 		}
@@ -1885,10 +1892,11 @@ async function historyRows(session, snapshot, owner = session) {
 			...(position < earlier && { earlier: true }),
 			hasTurnChanges: changed.has(requestId),
 			steps: (record.steps ?? []).map((step) => stepWithNote(step, record.toolResults ?? [])),
-			steers: (record.steers ?? []).map(({ steerId, input, attachments, textOffset }) => ({
+			steers: (record.steers ?? []).map(({ steerId, input, attachments, at, textOffset }) => ({
 				steerId,
 				input,
 				attachments: attachments ?? [],
+				at,
 				textOffset,
 			})),
 			startedAt: record.startedAt,

@@ -61,6 +61,7 @@ window.flowerMarkers = Object.freeze({
 		"message-content",
 		"message-steps",
 		"message-body",
+		"message-steer",
 		"message-block",
 		"thinking",
 		"step-list",

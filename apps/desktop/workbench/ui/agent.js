@@ -1764,6 +1764,36 @@ window.agentUI = (() => {
 		return items;
 	}
 
+	/**
+	 * 把一轮按插话分成几段：每条插话送达以后开始的步骤与思考归下一段，各段自己计时，前面几段都算做完了。
+	 * 步骤按开始时刻分；拿不到送达时刻时全部留在第一段。
+	 * @param {object} record 请求记录
+	 * @returns {object[]} 各段的请求记录，比插话多一段；没有插话时就是原来的记录
+	 */
+	function stretches(record) {
+		const steers = record.steers ?? [];
+		if (!steers.length) return [record];
+		const all = record.steps ?? [];
+		let from = 0;
+		return [undefined, ...steers].map((steer, index) => {
+			const next = steers[index];
+			const cut = next ? all.findIndex(({ startedAt }) => startedAt >= next.at) : -1;
+			const start = from;
+			from = cut < 0 ? all.length : Math.max(start, cut);
+			return {
+				...record,
+				steps: all.slice(start, from),
+				thoughts: (record.thoughts ?? [])
+					.filter((item) => (item.steers ?? 0) === index)
+					.map((item) => ({ ...item, after: item.after - start })),
+				startedAt: steer?.at ?? record.startedAt,
+				// 「已带入子代理结果」说的是整轮开头，只在第一段。
+				...(index && { subagentResults: undefined }),
+				...(next && { status: "succeeded", endedAt: next.at, reasoning: "", thinking: "" }),
+			};
+		});
+	}
+
 	/** 组内名称：重名的目标（如多个 src）带上一级目录以便区分。@param {object[]} steps 组内步骤 @returns {string[]} 名称 */
 	function groupNames(steps) {
 		const names = steps.map(targetName);
@@ -2064,7 +2094,19 @@ window.agentUI = (() => {
 		const firstReply = element("div", "tier3-share-piece");
 		const selectReply = shareCheckbox("reply", 0, "选择助手回复");
 		firstReply.append(text, selectReply);
-		// 每条插话后接一段回复正文，按送达时的正文位置切分。
+		/**
+		 * 一段回复的执行过程：工具步骤，以及紧随其后的子代理与伙伴往来卡片。第一段在正文之前，每条插话之后另有一段。
+		 * 派发本身不列为步骤：子代理与交给伙伴的调用都由卡片展示。
+		 * @returns {object} 各部分与按显示顺序的节点
+		 */
+		const work = () => {
+			const steps = toolSteps();
+			const subagents = actions.subagents && window.flowerSubagents.card(actions.subagents);
+			const delegations = actions.delegations && window.flowerDelegations.card(actions.delegations);
+			const nodes = [steps.node, subagents?.node, delegations?.node].filter(Boolean);
+			return { steps, subagents, delegations, nodes, empty: () => nodes.every(({ hidden }) => hidden) };
+		};
+		// 每条插话后接它之后的执行过程与一段回复正文，正文按送达时的位置切分。
 		const segments = [];
 		const extensionEntry = {
 			host: node,
@@ -2096,26 +2138,32 @@ window.agentUI = (() => {
 			selectReply.toggleAttribute("hidden", !canSelect || !first);
 			while (segments.length < steers.length) {
 				const index = segments.length;
+				// 一整行，气泡在里面靠右：给回复加框的皮肤按这一行把框断开。
+				const row = element("div", "steer-row");
+				row.dataset.part = "message-steer";
 				const bubble = element("div", "steer-message tier3-share-piece");
 				const words = element("p", "steer-text");
 				const files = element("div", "message-file file-chips");
 				const showFiles = window.flowerAttachments.view(files, undefined, id, actions.previewAttachment);
 				const chooseSteer = shareCheckbox("steer", index, `选择第 ${index + 1} 条插话`);
 				bubble.append(element("span", "steer-label", "插话"), words, files, chooseSteer);
+				row.append(bubble);
+				const later = work();
 				const body = element("div", "message-text markdown-reply");
 				body.dataset.part = "message-body";
 				const view = bodyView(body, index + 1);
 				const response = element("div", "tier3-share-piece");
 				const chooseReply = shareCheckbox("reply", index + 1, `选择第 ${index + 1} 条插话后的回复`);
 				response.append(body, chooseReply);
-				(segments.at(-1)?.response ?? firstReply).after(bubble, response);
-				segments.push({ bubble, words, showFiles, response, view, chooseSteer, chooseReply });
+				(segments.at(-1)?.response ?? firstReply).after(row, ...later.nodes, response);
+				segments.push({ row, words, showFiles, work: later, response, view, chooseSteer, chooseReply });
 			}
 			while (segments.length > steers.length) {
 				const last = segments.pop();
 				last.showFiles.dispose();
 				last.view.dispose?.();
-				last.bubble.remove();
+				last.row.remove();
+				for (const node of last.work.nodes) node.remove();
 				last.response.remove();
 			}
 			for (const [index, steer] of steers.entries()) {
@@ -2136,19 +2184,18 @@ window.agentUI = (() => {
 		// 出错或中断的一轮：直接导出这条对话的诊断包，不用再去设置里选。
 		const diagnose = button("导出诊断包", () => actions.diagnose.run(), "quiet");
 		compactRow.append(compactFull, diagnose);
-		const steps = toolSteps();
+		// 子代理带入结果的标签在回复头下方，其余执行过程跟在后面。
+		const first = work();
+		const { subagents, delegations } = first;
 		const deliveries = deliverables(
 			(path) => actions.open(id, path),
 			actions.preview,
 			actions.paths?.menu,
 			actions.artifactInfo,
 		);
-		// 子代理卡片紧随派发它的工具步骤；带入结果的标签在回复头下方。交给伙伴的往来卡片同样紧随工具步骤。
-		const subagents = actions.subagents && window.flowerSubagents.card(actions.subagents);
-		const delegations = actions.delegations && window.flowerDelegations.card(actions.delegations);
 		const stepGroup = element("div", "message-steps");
 		stepGroup.dataset.part = "message-steps";
-		const stepNodes = [subagents?.delivered, steps.node, subagents?.node, delegations?.node].filter(Boolean);
+		const stepNodes = [subagents?.delivered, ...first.nodes].filter(Boolean);
 		// 计划审阅卡紧随正文；内容来自会话历史，运行中不显示。
 		const plans =
 			actions.plans &&
@@ -2170,7 +2217,7 @@ window.agentUI = (() => {
 		memoryRow.append(memorySummary, memoryBody);
 		memoryRow.hidden = true;
 		let memoryKey = "";
-		// 正文（插话后的回复段插在上一段之后，思考始终留在最后一段正文下方）、失败说明与压缩入口、搜索与记忆各成一组，
+		// 正文（插话连同它之后的步骤与回复段插在上一段之后，进展始终留在最后）、失败说明与压缩入口、搜索与记忆各成一组，
 		// 消息编排整组移动；包裹在内置版式里不参与排版。
 		const content = element("div", "message-content");
 		content.dataset.part = "message-content";
@@ -2199,7 +2246,7 @@ window.agentUI = (() => {
 			[head, [signature, status, usage, buttons]],
 			[buttons, [...pluginActions, cancel, retry, edit, regenerate, revise, copy]],
 			[stepGroup, stepNodes],
-			[content, [firstReply, ...segments.flatMap(({ bubble, response }) => [bubble, response]), live.node]],
+			[content, [firstReply, ...segments.flatMap(({ row, work, response }) => [row, ...work.nodes, response]), live.node]],
 			[failureGroup, [failure, compactRow]],
 			[details, [searchRow, memoryRow]],
 		];
@@ -2341,6 +2388,28 @@ window.agentUI = (() => {
 			} else parts.push(element("p", "turn-search-queries", "服务商没有返回来源链接。"));
 			searchBody.replaceChildren(...parts);
 		}
+		/**
+		 * 标出每条插话上下有没有内容，加框的皮肤据此不画空框：above、below 为紧接着另一条插话，
+		 * last 为回复到此为止（如刚插话就取消）。
+		 * @returns {void}
+		 */
+		function markSteers() {
+			const empty = ({ work, response }) => work.empty() && response.hidden;
+			const rest = [live.node, plans?.node, failure, compactRow, searchRow, memoryRow, deliveries.node, changes?.node];
+			for (const [index, segment] of segments.entries()) {
+				const final = index === segments.length - 1;
+				const status = [
+					index && empty(segments[index - 1]) ? "above" : "",
+					empty(segment) && !final ? "below" : "",
+					empty(segment) && final && rest.every((part) => !part || part.hidden) ? "last" : "",
+				]
+					.filter(Boolean)
+					.join(" ");
+				if ((segment.row.dataset.status ?? "") === status) continue;
+				if (status) segment.row.dataset.status = status;
+				else delete segment.row.dataset.status;
+			}
+		}
 		return {
 			node,
 			reply: text,
@@ -2468,25 +2537,35 @@ window.agentUI = (() => {
 					(toolName === "subagent" && dispatched.has(toolCallId)) || (Boolean(delegations) && toolName === "ask_partner");
 				const awaiting =
 					delegations && window.flowerDelegations.waiting(record.steps ?? [], actions.delegations.partners());
-				const listed = (record.steps ?? []).filter(
-					(step) => !card(step) && (step.toolName !== "ask_user_question" || step.endedAt),
-				);
+				const listed = (steps) =>
+					(steps ?? []).filter((step) => !card(step) && (step.toolName !== "ask_user_question" || step.endedAt));
 				const pausing = record.steps?.some((step) => step.toolName === "subagent" && card(step) && !step.endedAt)
 					? "等待子代理回报"
 					: (awaiting ?? (reasoning ? "正在思考" : undefined));
-				steps.update(listed, record, pausing);
-				// 重试等待与待回答由标题行说明。
+				// 插话之后的步骤与派出去的子代理、伙伴列在那条插话下面；正在进行的步骤只会在最后一段。
+				const parts = stretches(record);
+				const works = [first, ...segments.map((segment) => segment.work)];
+				for (const [index, part] of parts.entries()) {
+					const { steps, subagents, delegations } = works[index];
+					steps.update(listed(part.steps), part, index === parts.length - 1 ? pausing : undefined);
+					subagents?.update(part);
+					delegations?.update(part);
+				}
+				const tail = segments.at(-1);
+				// 重试等待与待回答由标题行说明。插话之后紧跟着步骤框、还没有正文时，框里已写明在做什么，不再重复。
 				live.update(
-					listed,
-					record,
-					record.status === "running" && !awaitingAnswer && !retrying && Boolean(record.text || record.steers?.length),
+					listed(parts.at(-1).steps),
+					parts.at(-1),
+					record.status === "running" &&
+						!awaitingAnswer &&
+						!retrying &&
+						Boolean(tail ? !tail.response.hidden || tail.work.steps.node.hidden : record.text),
 					pausing,
 				);
 				deliveries.update(record.artifacts ?? []);
 				plans?.update(record);
-				subagents?.update(record);
-				delegations?.update(record);
 				changes?.update(record);
+				if (tail) markSteers();
 				paintLayout();
 			},
 		};

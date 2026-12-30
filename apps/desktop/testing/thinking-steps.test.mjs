@@ -279,6 +279,172 @@ test("首包前的状态：没收到推理原文时写「等模型回复」，�
 	assert.equal(status.textContent, "运行中");
 });
 
+test("插话之后的步骤与思考列在那条插话下面，前一段收成一行；之后没有内容时标出来，拿不到送达时刻时步骤不分", () => {
+	const { window, agentUI, document, tick, now } = load();
+	window.flowerMarkdown = { view: () => ({ update() {}, flush() {}, dispose() {} }) };
+	window.flowerAttachments = { view: () => Object.assign(() => {}, { dispose() {} }) };
+	window.flowerBrand = { avatar: "", name: "Flower" };
+	const scroll = document.createElement("div");
+	const root = document.createElement("div");
+	scroll.append(root);
+	document.body.append(scroll);
+	const thread = agentUI.thread(root, scroll, {}, document.createElement("button"));
+	const began = now();
+	const read = (name, from, to) => ({
+		toolCallId: name,
+		toolName: "read_text_file",
+		target: name,
+		startedAt: began + from,
+		...(to && { endedAt: began + to }),
+	});
+	const lists = () => [...root.querySelectorAll(".step-list")];
+	const row = () => root.querySelector('[data-part="message-steer"]');
+	const live = () => root.querySelector(".reply-live");
+	const steer = { input: "只看差异大的", at: began + 4000, textOffset: 3 };
+	const record = {
+		requestId: "a",
+		status: "running",
+		input: "核对",
+		text: "读完了",
+		startedAt: began,
+		thoughts: [{ after: 0, text: "先读报价" }],
+		steps: [read("甲.xlsx", 1000, 2000)],
+	};
+	thread.update([record]);
+	assert.equal(lists().length, 1);
+	assert.equal(live().hidden, false);
+
+	// 刚送达：前一段按送达时刻收尾并收起，后面还没有步骤，由末尾那一行说明在等。
+	tick(6000);
+	thread.update([{ ...record, steers: [steer] }]);
+	assert.equal(lists().length, 2);
+	assert.equal(lists()[0].open, false);
+	assert.equal(lists()[0].querySelector(".step-title").textContent, "已处理 4 秒 · 读取 1 个文件、思考 1 段");
+	assert.equal(lists()[1].hidden, true);
+	assert.equal(live().hidden, false);
+	assert.equal(live().textContent, "等模型回复 · 2 秒", "从插话送达起算");
+	assert.equal(row().dataset.status, undefined);
+
+	// 之后的步骤与思考只进第二段；框里写着在做什么，末尾不重复。
+	const next = {
+		...record,
+		steers: [steer],
+		thoughts: [...record.thoughts, { after: 1, text: "只留 5% 以上", steers: 1 }],
+		steps: [...record.steps, read("乙.xlsx", 4000)],
+	};
+	thread.update([next]);
+	assert.match(lists()[0].textContent, /甲\.xlsx/);
+	assert.doesNotMatch(lists()[0].textContent, /乙\.xlsx|只留/);
+	assert.equal(lists()[1].hidden, false);
+	assert.deepEqual(
+		[...lists()[1].querySelectorAll(":scope > ol > li")].map(({ dataset }) => dataset.state),
+		["thought", "running"],
+		"思考排在它之后的步骤前面",
+	);
+	assert.ok(row().nextElementSibling === lists()[1], "步骤框紧跟在插话后面");
+	assert.equal(live().hidden, true);
+
+	// 结束：各段写自己的用时。
+	const ended = { ...next, status: "succeeded", endedAt: began + 9000, text: "读完了好的" };
+	thread.update([{ ...ended, steps: [record.steps[0], read("乙.xlsx", 4000, 8000)] }]);
+	assert.equal(lists()[1].querySelector(".step-title").textContent, "已处理 5 秒 · 读取 1 个文件、思考 1 段");
+	assert.equal(row().dataset.status, undefined);
+
+	// 刚插话就取消：后面什么都没有。
+	thread.update([{ ...record, status: "cancelled", endedAt: began + 5000, steers: [steer] }]);
+	assert.equal(row().dataset.status, "last");
+	// 连着两条：中间没有内容，各自标出挨着的那一边。
+	thread.update([{ ...next, steers: [steer, { ...steer, input: "金额用万元" }], thoughts: record.thoughts }]);
+	assert.deepEqual(
+		[...root.querySelectorAll('[data-part="message-steer"]')].map(({ dataset }) => dataset.status),
+		["below", "above"],
+	);
+	assert.equal(lists()[1].hidden, true);
+	assert.match(lists()[2].textContent, /乙\.xlsx/, "步骤归最后一条");
+	// 没有送达时刻：步骤都留在第一段。
+	thread.update([{ ...ended, steers: [{ ...steer, at: undefined }], thoughts: [] }]);
+	assert.match(lists()[0].textContent, /甲\.xlsx[\s\S]*乙\.xlsx/);
+	assert.equal(lists()[1].hidden, true);
+	assert.equal(row().dataset.status, undefined, "后面还有正文");
+});
+
+test("子代理与伙伴往来的卡片按派出它的时候归段：插话之前派出的留在上面并照常更新，之后的在插话下面", () => {
+	const { window, agentUI, document, run, now } = load();
+	window.flowerMarkdown = { view: () => ({ update() {}, flush() {}, dispose() {} }) };
+	window.flowerAttachments = { view: () => Object.assign(() => {}, { dispose() {} }) };
+	window.flowerBrand = { avatar: "", name: "Flower" };
+	run("ui/subagents.js");
+	run("ui/partner-delegation.js");
+	const began = now();
+	const child = (name, status) => ({
+		childId: name,
+		toolCallId: `派${name}`,
+		role: "research",
+		name,
+		task: name,
+		status,
+	});
+	let rows = [child("甲", "running")];
+	const scroll = document.createElement("div");
+	const root = document.createElement("div");
+	scroll.append(root);
+	document.body.append(scroll);
+	const actions = {
+		subagents: { rows: () => rows, progress: () => "", startedAt: () => began, open() {}, control() {} },
+		delegations: { partners: () => [], open() {}, stop() {} },
+	};
+	const thread = agentUI.thread(root, scroll, actions, document.createElement("button"));
+	const call = (toolCallId, toolName, from, target) => ({
+		toolCallId,
+		toolName,
+		target,
+		startedAt: began + from,
+		endedAt: began + from + 100,
+	});
+	const record = {
+		requestId: "a",
+		status: "running",
+		input: "核对",
+		text: "",
+		startedAt: began,
+		steps: [call("派甲", "subagent", 1000)],
+		subagentResults: ["甲"],
+	};
+	thread.update([record]);
+	const cards = (name) => [...root.querySelectorAll(name)].map((node) => (node.hidden ? "" : node.textContent));
+	assert.match(cards(".subagent-card")[0], /甲/);
+
+	rows = [child("甲", "succeeded"), child("乙", "running")];
+	thread.update([
+		{
+			...record,
+			steers: [{ input: "再查一下乙", at: began + 4000, textOffset: 0 }],
+			steps: [...record.steps, call("派乙", "subagent", 5000), call("问", "ask_partner", 6000, "小林：看看口径")],
+		},
+	]);
+	const [before, after] = cards(".subagent-card");
+	assert.match(before, /甲/);
+	assert.match(before, /已完成/, "插话之后才结束的，仍在原来那张上更新");
+	assert.doesNotMatch(before, /乙/);
+	assert.match(after, /乙/);
+	assert.doesNotMatch(after, /甲/);
+	assert.deepEqual(
+		cards(".delegation-card").map((text) => text.includes("小林")),
+		[false, true],
+	);
+	const row = root.querySelector('[data-part="message-steer"]');
+	assert.equal(row.dataset.status, undefined, "下面有卡片，不算没有内容");
+	assert.deepEqual(
+		[...row.parentElement.children].slice(1).map(({ className }) => className),
+		["steer-row", "step-list", "subagent-card", "delegation-card", "tier3-share-piece", "reply-live"],
+	);
+	assert.deepEqual(
+		[...root.querySelectorAll(".subagent-delivered")].map(({ hidden }) => hidden),
+		[false],
+		"带入结果的标签只在开头",
+	);
+});
+
 test("运行状态：收起时标题下显示命令的最新一行输出，结束后去掉", () => {
 	const { agentUI, document, now } = load();
 	const steps = agentUI.toolSteps();

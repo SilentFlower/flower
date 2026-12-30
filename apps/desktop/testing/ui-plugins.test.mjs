@@ -1704,7 +1704,7 @@ test("消息编排：零件放进插件版式且留在提问与回复容器里�
 	const content = card.querySelector('[data-part="message-content"]');
 	assert.deepEqual(
 		[...content.children].map((child) => child.className),
-		["tier3-share-piece", "steer-message tier3-share-piece", "tier3-share-piece", "reply-live"],
+		["tier3-share-piece", "steer-row", "step-list", "tier3-share-piece", "reply-live"],
 	);
 	assert.equal(content.querySelectorAll('[data-part="message-body"]')[1].textContent.trim(), "第二段");
 	assert.equal(card.querySelector('[data-part="message-status"]').textContent, "运行中");

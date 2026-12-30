@@ -19,7 +19,7 @@ flowerUI.button(text, click, "quiet danger") // variant 里的 danger 不作类�
 
 - 变量分刻度（字号 `--text-2xs…2xl`、圆角 `--radius-s/m/l/xl/full`、控件高度 `--control-s/m/l` 即 24/28/32、`--field-height`、动效 `--motion-*`）、语义（颜色、字体、阴影）、布局（`--layout-sidebar-min/max`、`--layout-thread-width`、`--layout-home-width`、`--layout-message-actions`）与组件（侧栏、标题栏、会话行、输入框、用户消息、按钮、菜单）四类；组件变量缺省引用语义层。深色只在 `ui/theme.css` 覆盖清单内的语义变量。`--titlebar-height`、`--brand-end` 是内部变量，不进清单。
 - 代码区深浅 `--code-scheme`（默认 `dark`）：代码块与外观预览的 `color-scheme` 取它，`code-highlight.css` 的 `light-dark()` 随之取色；终端 16 色（`native-panels.js`）与源码查看器（`code-viewer.js` 的 Monaco 基底与语法色）也按它取深色或浅色一组。新增读 `--code-*` 的原生视图要一并按它取色。皮肤把 `--code-bg` 改浅时必须同时设 `light`。
-- 布局开关变量（`--layout-sidebar-side`、`--layout-message-actions`）的样式只写在 `@container style(--变量: 值)` 里，放在被覆盖规则所在文件的末尾。`--layout-message-actions: bottom` 让消息头不成盒（`display: contents`），回复操作按 DOM 顺序（与键盘顺序一致）连同用量排到回复末尾，并总是另起一行（插话刚送达、正文未到时也不挤进气泡那行）；插话气泡仍收窄靠右。用量明细向上浮出（向下会把最后一轮的滚动区撑出空白），悬停或聚焦时 `agent.js` 量到滚动区顶部放不下就标 `data-below` 改向下。只改排列，DOM 与读屏顺序不变；插件编排过的回复（`.message-arranged`）不套用。
+- 布局开关变量（`--layout-sidebar-side`、`--layout-message-actions`）的样式只写在 `@container style(--变量: 值)` 里，放在被覆盖规则所在文件的末尾。`--layout-message-actions: bottom` 让消息头不成盒（`display: contents`），回复操作按 DOM 顺序（与键盘顺序一致）连同用量排到回复末尾，并总是另起一行。用量明细向上浮出（向下会把最后一轮的滚动区撑出空白），悬停或聚焦时 `agent.js` 量到滚动区顶部放不下就标 `data-below` 改向下。只改排列，DOM 与读屏顺序不变；插件编排过的回复（`.message-arranged`）不套用。
 - 组件变量要真能调动：内边距不能把变量撑住（会话行上下只留 2px，行高由 `--session-row-height` 决定）；打了公开标记的元素，内核样式不用 ID 选择器，否则皮肤样式表压不过。
 - 样式表不写死颜色、18px 以下字号、4/6/8/12px 与药丸圆角：一律用变量（推理花瓣装饰、PDF 白纸、`code-highlight.css` 与两个独立内嵌页除外）。间距不变量化，疏密靠组件变量（会话行、菜单条目、控件高度）。
 - 按钮类控件高度只用三档 `--control-*`；整行、头像、输入框与工具条不套这三档。

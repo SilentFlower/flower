@@ -2944,6 +2944,8 @@ function applyEvent(record, event) {
 			settleThought(record);
 			break;
 		case "steered":
+			// 还没收起的思考是插话之前的。
+			settleThought(record);
 			// 送达位置以此刻已收到的正文长度为准，终态后由历史记录校正。
 			record.steers = [
 				...(record.steers ?? []),
@@ -2951,6 +2953,7 @@ function applyEvent(record, event) {
 					steerId: event.steerId,
 					input: event.input ?? "",
 					attachments: event.attachments ?? [],
+					at: event.at,
 					textOffset: record.text.length,
 				},
 			];
@@ -2993,7 +2996,11 @@ function settleThought(record) {
 	const text = record.thinking?.trim();
 	if (text) {
 		const ms = record.thinkingSince ? Date.now() - record.thinkingSince : undefined;
-		record.thoughts = [...(record.thoughts ?? []), { after: record.steps.length, text, ...(ms && { ms }) }];
+		const steers = record.steers?.length;
+		record.thoughts = [
+			...(record.thoughts ?? []),
+			{ after: record.steps.length, text, ...(steers && { steers }), ...(ms && { ms }) },
+		];
 		thoughtTimes.delete(record.requestId);
 		thoughtTimes.set(
 			record.requestId,

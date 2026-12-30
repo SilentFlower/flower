@@ -32,6 +32,8 @@ sendQueueItemNow(session, item)     // 「停止并发送」：取消当前运�
 - 暂停：`cancel` 处理器先同步置 `queuePaused`（保证随后的终态不派发）；工作进程退出 `pauseAll`；启动加载时有队列一律暂停。
 - 编辑暂缓：行内编辑前 `holdQueueItem(item)`，队首正在编辑时不派发；保存（`edit` 内解除）、放弃（`hold(null)`）、切换会话（`selectWorkspaceSession`）或页面 `dom-ready` 时解除并补派发。
 - 插话：`steerQueueItem` 把消息 ID 作为 `steerId` 交给运行时，送达前保留在队列并标 `steering`（只在内存）；`steered` 事件到达时移出队列，Main 给事件附上 `input` / `attachments` 再转发渲染层；运行结束仍未送达的回到队首并暂停。
+- 插话的显示：回复仍是一个容器，插话是正文组里的一整行 `message-steer`，气泡与提问同样式；它之后的步骤、思考、子代理与伙伴卡片、正文跟在下面（`agent.js` 的 `stretches` 与 `work`）。步骤按 `startedAt >= steers[].at` 分，思考按 `thoughts[].steers`（其前已送达几条）分，实时与历史都要带这两个字段，否则结束后重读历史时会换位置。子代理与伙伴卡片按派出它的那次调用归段，后台子代理之后的进展仍在原来那张上。
+- 不把回复拆成多个容器：插件编排、分享勾选、右键菜单、选区工具条都认这一个容器。给回复加框的皮肤按 `message-steer` 画断口，`data-status` 的 `above`/`below`/`last` 说明哪一边没有内容。
 - 插话马上送达：运行时只在当前这一步的工具都结束后注入，所以插话排入执行体后 `urge(runId)` 让正在等的命令转到后台先交回（见「工作区编辑与命令工具」）。必须等 `steer` 兑现才让：附件还在读时就让，模型会先走一步。连发的几条等齐再让，最多等 `gather` 毫秒；共享核心设 `steeringMode: "all"` 一起送达。等子代理、MCP、浏览器时不能提前交回，界面给「停止并发送」。
 - 停止并发送：意图 `{ runId, item }` 只在内存、只用一次，必须与终态的 `runId` 相同才生效。终态时把那条放到队首（取消前恰好送达的已移出队列，而取消的运行不进上下文，用留下的副本重发）、不暂停、派发；写盘失败则留在队首、暂停并提示。普通停止、取消失败、工作进程退出都清掉意图。
 - 附件回收：`discardUnused` 的保留集合包含草稿、全部排队消息与历史请求的 `attachments` 及 `steers[].attachments`。

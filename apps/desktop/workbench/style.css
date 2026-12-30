@@ -2950,7 +2950,11 @@ body:has(#workspace-menu:popover-open) .workspace-chip:not([data-empty]) {
 	justify-content: flex-end;
 	gap: 6px;
 }
-/* 插话：在回复中送达的位置显示用户补充的要求。 */
+/* 插话：在回复中送达的位置显示用户补充的要求，气泡与提问一样，上方小字写明是插话。 */
+.steer-row {
+	display: grid;
+	min-width: 0;
+}
 .steer-message {
 	justify-self: end;
 	display: grid;
@@ -2965,9 +2969,9 @@ body:has(#workspace-menu:popover-open) .workspace-chip:not([data-empty]) {
 }
 .steer-text {
 	margin: 0;
-	padding: 7px 12px;
-	border-radius: var(--radius-l);
-	background: var(--wash);
+	padding: 9px 14px;
+	border-radius: var(--message-user-radius);
+	background: var(--message-user-bg);
 	white-space: pre-wrap;
 	overflow-wrap: anywhere;
 }

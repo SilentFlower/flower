@@ -60,7 +60,9 @@ test("前台命令运行中连插两条：立刻显示插话中，命令转到�
 	const { desktop, api, id, requests } = await setup(t, (messages) => {
 		const last = messages.at(-1);
 		if (last.role === "tool") return { text: "没有插话" };
-		return textOf(last).includes("开始") ? command({ command: quiet, timeout: 60 }) : { text: "看到插话了" };
+		return textOf(last).includes("开始")
+			? { ...command({ command: quiet, timeout: 60 }), reasoning: ["先跑起来"] }
+			: { text: "看到插话了", reasoning: ["按插话改"] };
 	});
 	await api.setWriteMode(id, "full");
 	const first = await api.submit(id, "开始");
@@ -86,6 +88,14 @@ test("前台命令运行中连插两条：立刻显示插话中，命令转到�
 		row.steers.map(({ input }) => input),
 		["两个窗口一起来", "都开到五孔"],
 	);
+	// 界面按这两样把步骤与思考分到插话前后。
+	assert.ok(row.steers.every(({ at }) => at >= row.steps[0].endedAt));
+	assert.deepEqual(row.thoughts, [
+		{ after: 0, text: "先跑起来" },
+		{ after: 1, text: "按插话改", steers: 2 },
+	]);
+	const live = desktop.updates.filter(({ event }) => event?.type === "steered");
+	assert.ok(live.length === 2 && live.every(({ event }) => event.at >= row.steps[0].endedAt), "实时事件也带送达时刻");
 	// 用户从会话里停掉：不会再自动开一轮。
 	await api.stopShellJob(id, state.jobs[0].id);
 	await desktop.state((current) => !current.jobs.length);

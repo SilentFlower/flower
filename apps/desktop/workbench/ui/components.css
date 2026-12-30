@@ -1307,12 +1307,7 @@ li:is([data-state="thought"], [data-state="thinking"]) > .step-group[open] > sum
 	.assistant-message:not(.message-arranged) .assistant-head > .turn-usage {
 		order: 2;
 	}
-	/* 插话气泡在回复里仍按内容收窄、靠右。 */
-	.assistant-message:not(.message-arranged) .message-content > .steer-message {
-		flex: 0 1 auto;
-		margin-inline-start: auto;
-	}
-	/* 操作总是另起一行：插话刚送达、后面的正文还没到时，也不挤进气泡那一行。 */
+	/* 操作总是另起一行，不挤进上一行。 */
 	.assistant-message:not(.message-arranged)::after {
 		content: "";
 		flex: 1 0 100%;
