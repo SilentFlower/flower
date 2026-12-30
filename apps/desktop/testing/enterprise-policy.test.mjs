@@ -51,6 +51,8 @@ test("企业策略：合格的策略规范化（缺省值补上，企业版缺�
 		hooks: {},
 		audit: { bytes: 512 * 1024 * 1024, full: "gap" },
 	});
+	const renamed = parse({ ...base, product: { ...base.product, formerNames: ["示例工作台"] } });
+	assert.deepEqual(plain(renamed).product, { ...base.product, formerNames: ["示例工作台"] });
 	const minimal = parse(
 		{ product: { name: "示例办公", appId: "example.office", userDataName: "Example Office" } },
 		{ extensions: [] },
@@ -144,6 +146,10 @@ test("企业策略：每个字段的拒绝", () => {
 		[product({ avatar: "avatar.gif" }), /product.avatar/],
 		[product({ avatar: ".avatar.svg" }), /product.avatar/],
 		[product({ avatar: "missing.svg" }), /没有头像 missing.svg/],
+		[{ ...base, product: { ...base.product, formerNames: "旧名" } }, /formerNames 要是 1～8 个/],
+		[{ ...base, product: { ...base.product, formerNames: [] } }, /formerNames 要是 1～8 个/],
+		[{ ...base, product: { ...base.product, formerNames: ["旧名", "a/b"] } }, /formerNames 第 2 项/],
+		[{ ...base, product: { ...base.product, formerNames: [base.product.name] } }, /不能有现在的产品名/],
 		[installer("cover.png"), /installer 要是对象/],
 		[installer({ title: "x" }), /不认识的字段 title/],
 		[installer({ cover: "cover.png" }), /要一起写/],

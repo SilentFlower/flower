@@ -34,6 +34,7 @@ cmd.exe /c "python D:\…\flower-ui-private-desktop.py D:\…\run.log cmd /c D:\
 - 读 Monaco 内容与样式时用 `page.frames().find((frame) => frame.url().includes("code-viewer.html"))`，在该帧里经 `window.monaco.editor.getEditors()` 取模型语言、文本和选项；底色读 `.monaco-editor-background` 的计算样式。主文档的 CSP 拦截在 `boot()` 里用 `securitypolicyviolation` 监听记录，结尾断言为空。
 - MCP OAuth 登录验收用 `shell.openExternal` 替身代替系统浏览器：`fetch(url, { redirect: "manual" })` 取授权地址的跳转，再请求响应头 `location`，把授权码送回应用的回环回调。授权服务用 `fixtures/mcp-oauth-server.mjs`（自动同意，`observed.codes` 记换码次数）。见 `verify-general-agent-windows.mjs`。
 - 图片剪贴板验收使用独立 Window Station。Electron 45.3.2 主进程用 `clipboard.write([new ClipboardItem({ "image/png": blob })])` 写入，按 `clipboard.read()` 返回条目的 `types` 及 `getType()` 读回。系统读写保留原始方法，测试直接回读实际 PNG。系统文本读写等待 `readText()`、`writeText()` 的 Promise。
+- 用真实资料打开测试包给人看时，只要弹过系统通知，开始菜单里同名的快捷方式就会指向测试包。看完要指回原来安装的启动入口。快捷方式的整理用 `testing/verify-shortcuts-windows.mjs <企业包安装目录>` 验收，桌面与开始菜单是临时目录。
 - 自动更新验收用 `package:windows --version <版本> --qa-source <回环清单>` 和 `release:windows` 生成两个完整版本。每个安装场景使用独立的受管理目录和资料目录。Playwright 可连接 `install/versions/<版本>/Flower Desktop.exe`，恢复启动从 `install/Flower Desktop.exe` 进入。回环清单的端口写死在包里，选 32768 以下的：WSL 用镜像网络时占着它自己的临时端口段（32768 起），Windows 上绑定会报 `EADDRINUSE`，却查不到谁在用。检查 `current.txt`、真实新进程的路径和版本，以及原会话正文。配置正式包时省略 `--qa-source`。
 - 验收退出时更新须先模拟用户取消关闭，核对旧进程和启动指针。真正退出后验证已切换指针，随后手动双击根入口打开新版。验收立即重启须检查进行中任务门禁、旧进程实际结束、独立助手启动新版和原资料恢复。
 - 所有 `page.evaluate`/`app.evaluate` 读取都包一层超时（脚本用 20 秒）；`until()` 轮询有上限。

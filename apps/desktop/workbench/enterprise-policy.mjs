@@ -39,6 +39,7 @@ export const policyFieldApi = Object.freeze({
 	components: "1.11",
 	"update.betaManifestUrl": "1.11",
 	"usage.points": "1.12",
+	"product.formerNames": "1.15",
 });
 /** 后来新增的内置功能与它要求的插件接口版本：旧载荷里没有这个功能，策略写了它的 id 同样按无效退出。 */
 export const policyBuiltinApi = Object.freeze({ "flower-office": "1.11" });
@@ -50,7 +51,16 @@ const searchIds = new Set([...searchProviders.map(({ id }) => id), "model"]);
 const hookPoints = new Set(["tool.call", "model.request", "file.write"]);
 // 审计快照队列的容量下限：太小时几次写入就满，不是有意义的设置。
 const auditMinimum = 16 * 1024 * 1024;
-const productFields = new Set(["name", "appId", "userDataName", "icon", "macIcon", "shortName", "avatar"]);
+const productFields = new Set([
+	"name",
+	"formerNames",
+	"appId",
+	"userDataName",
+	"icon",
+	"macIcon",
+	"shortName",
+	"avatar",
+]);
 // 助手的名字（界面称呼、回复署名、AI 的自我介绍）：1～12 字，不含控制字符。
 const shortNamePattern = /^[^\p{Cc}]{1,12}$/u;
 // 助手头像：企业目录里的 SVG 或 PNG，页面经 blob 地址显示（CSP 的 img-src 放行 blob:，SVG 当图片不执行脚本）。
@@ -135,6 +145,15 @@ export function parsePolicy(text, { extensions, builtins, hasFile, ignoreExtra =
 	if (!isObject(value.product)) throw new Error("缺少 product");
 	only(value.product, productFields, "product ");
 	const name = nameOf(value.product.name, "product.name");
+	// 以前的产品名：改名前装的员工，快捷方式还叫旧名字，应用据此认出来改掉。
+	const formerNames = value.product.formerNames;
+	if (formerNames !== undefined) {
+		if (!Array.isArray(formerNames) || !formerNames.length || formerNames.length > 8)
+			throw new Error("product.formerNames 要是 1～8 个以前的产品名");
+		for (const [index, former] of formerNames.entries())
+			if (nameOf(former, `product.formerNames 第 ${index + 1} 项`) === name)
+				throw new Error("product.formerNames 不能有现在的产品名");
+	}
 	const userDataName = nameOf(value.product.userDataName, "product.userDataName");
 	const appId = value.product.appId;
 	if (typeof appId !== "string" || !appIdPattern.test(appId) || appId.length > 64)
@@ -363,6 +382,7 @@ export function parsePolicy(text, { extensions, builtins, hasFile, ignoreExtra =
 	return Object.freeze({
 		product: Object.freeze({
 			name,
+			...(formerNames && { formerNames: Object.freeze([...formerNames]) }),
 			appId,
 			userDataName,
 			...(icon && { icon }),

@@ -1,5 +1,5 @@
 import { createPublicKey, randomUUID } from "node:crypto";
-import { mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { lstat, mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { release, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
@@ -197,6 +197,7 @@ import {
 	windowTheme,
 	writeWindowState,
 } from "./window-state.mjs";
+import { repairShortcuts } from "./windows-shortcuts.mjs";
 import {
 	analysisFiles,
 	approveFile,
@@ -10473,6 +10474,30 @@ export function launchWorkbench() {
 					})
 				: undefined;
 		if (exiting) return;
+		if (installation) {
+			const links = {
+				read: (path) => (existsSync(path) ? shell.readShortcutLink(path) : undefined),
+				update: (path, options) => {
+					if (!shell.writeShortcutLink(path, "update", options)) throw new Error("写入快捷方式失败");
+				},
+				rename: renameSync,
+				remove: rmSync,
+			};
+			const tidyShortcuts = () => {
+				const programs = join(app.getPath("appData"), "Microsoft", "Windows", "Start Menu", "Programs");
+				for (const folder of [app.getPath("desktop"), programs]) {
+					try {
+						const formerNames = enterprise?.product.formerNames ?? [];
+						repairShortcuts({ root: installation.root, folder, name: brand.product, formerNames, links });
+					} catch (error) {
+						// 快捷方式改不了（没有权限、正被占用）不影响使用，下次启动或退出时再试。
+						log({ category: "shortcuts-failed", message: String(error?.message ?? error) });
+					}
+				}
+			};
+			tidyShortcuts();
+			app.once("quit", tidyShortcuts);
+		}
 		window = new BrowserWindow({
 			title: brand.product,
 			icon,
