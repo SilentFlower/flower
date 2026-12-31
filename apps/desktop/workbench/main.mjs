@@ -170,6 +170,7 @@ import { createPageTools } from "./plugin-tools.mjs";
 import { findPortableInstallation, prunePortableVersions } from "./portable-update-install.mjs";
 import { findPowerShell } from "./powershell.mjs";
 import { readOnlyCommand } from "./readonly-commands.mjs";
+import { currentRoots, mergeRenamedUsage, migrateProfile, useProfileAliases } from "./rename-migration.mjs";
 import { createRunLog } from "./run-log.mjs";
 import { createRuntimeHost } from "./runtime-host.mjs";
 import { createSessionQueue, storedQueue } from "./session-queue.mjs";
@@ -493,15 +494,27 @@ export function launchWorkbench() {
 		: macOS
 			? bundledMacUpdateChannel(process.arch)
 			: bundledUpdateChannel();
+	// 企业改过资料目录名时，以前的位置（过渡用，见 rename-migration.mjs）。
+	const formerProfiles = (enterprise?.product.formerUserDataNames ?? []).map((name) =>
+		join(app.getPath("appData"), name),
+	);
+	let profileProblem;
 	if (!app.commandLine.hasSwitch("user-data-dir")) {
-		const profile = join(
+		const named = join(
 			app.getPath("appData"),
 			enterprise?.product.userDataName ??
 				(updateChannel?.id === "qa" ? "Flower Desktop Update QA" : "Flower Desktop Open"),
 		);
+		const { profile, problem } = migrateProfile(named, formerProfiles);
+		profileProblem = problem;
 		mkdirSync(profile, { recursive: true });
 		app.setPath("userData", profile);
 	}
+	if (formerProfiles.length)
+		useProfileAliases(app.getPath("userData"), [
+			join(app.getPath("appData"), enterprise.product.userDataName),
+			...formerProfiles,
+		]);
 	if (process.platform === "win32") app.setAppUserModelId(windowsAppId);
 	// WSL 助手：Main 与 worker 各用一个。安装包里在 resources/wsl，开发环境由 npm run build:wsl-helper 编译到 wsl-helper/bin。
 	const wslHelper =
@@ -521,6 +534,7 @@ export function launchWorkbench() {
 	app.setAppLogsPath();
 	const runLog = createRunLog({ directory: app.getPath("logs"), home: app.getPath("home") });
 	const log = (entry) => runLog.write(entry);
+	if (profileProblem) log({ category: "profile-move-failed", reason: profileProblem });
 	// 显卡、网络等 Chromium 子进程退出：窗口白屏时页面进程往往还在，只有这里能看出是显卡进程崩溃或被安全软件拦下。
 	// 显卡进程在 ready 之前就启动，所以在这里登记。Flower 自己派生的进程（NodeService）不记：对话的工作进程另有 worker-exit，
 	// 操作电脑与整理诊断包的进程用完会主动结束，出错时由各自的功能提示。
@@ -1320,6 +1334,9 @@ export function launchWorkbench() {
 		directory,
 		sessionsDirectory,
 		onError: (path) => log({ category: "usage-storage", reason: basename(path) }),
+		...(enterprise?.product.formerNames && {
+			adopt: (data) => mergeRenamedUsage(data, enterprise.product.formerNames, brand.product),
+		}),
 	});
 	const trace = createSessionTrace({ directory: sessionsDirectory, home: app.getPath("home") });
 	let lastAttachmentDirectory;
@@ -2136,7 +2153,7 @@ export function launchWorkbench() {
 
 	async function loadLocal() {
 		try {
-			const stored = await readJson(workbenchPath);
+			const stored = currentRoots(await readJson(workbenchPath));
 			const sessions = (stored?.sessions ?? [])
 				.filter(
 					({ id, workspace, title }) =>

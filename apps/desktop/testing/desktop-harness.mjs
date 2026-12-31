@@ -11,13 +11,14 @@ import { runInNewContext } from "node:vm";
 /**
  * 以假 Electron 启动真实 Main 与 preload，模型进程用 Node 子进程模拟 utilityProcess。
  * @param {string} root 测试目录，profile 与工作区都在其中
- * @param {{version?: string, safeStorage?: object, computer?: (method: string, args: object) => Promise<object>, mac?: {access: boolean, screen: string}}} options 模拟应用安装版本；
+ * @param {{version?: string, safeStorage?: object, appData?: string, computer?: (method: string, args: object) => Promise<object>, mac?: {access: boolean, screen: string}}} options 模拟应用安装版本；
  *   safeStorage 缺省为不可用，需要保存 API Key 的测试传入替身；computer 代替操作电脑的驱动子进程，给了就按 Windows x64 启动（Linux 没有这个功能）；
+ *   给 appData 时像平常从图标打开那样启动（不带 --user-data-dir），资料目录由 Main 在它下面自己定；
  *   再给 mac 时按 Mac 启动，它是两项系统授权的当前状态，测试可以中途改
  * @returns {Promise<object>} preload 接口、界面收到的消息与重启、关闭操作
  */
-export async function launchDesktop(root, { version = "test", safeStorage = {}, computer, mac } = {}) {
-	const profile = join(root, "profile");
+export async function launchDesktop(root, { version = "test", safeStorage = {}, appData, computer, mac } = {}) {
+	let profile = join(root, "profile");
 	const handlers = new Map();
 	// Main 登记的同步 IPC 监听（ipcMain.on，如首帧前 preload 取的企业策略）与自定义协议（如插件协议 flower-plugin）。
 	const listeners = new Map();
@@ -84,8 +85,11 @@ export async function launchDesktop(root, { version = "test", safeStorage = {}, 
 	// Main 拦下退出后由 app.quit 重新触发时通知 stopChildren（见下）。
 	let requeued;
 	const app = Object.assign(new EventEmitter(), {
-		commandLine: { hasSwitch: (name) => name === "user-data-dir", appendSwitch() {} },
-		getPath: (name) => (name === "logs" ? join(profile, "logs") : name === "documents" ? documents : profile),
+		commandLine: { hasSwitch: (name) => name === "user-data-dir" && !appData, appendSwitch() {} },
+		getPath: (name) => ({ logs: join(profile, "logs"), documents, ...(appData && { appData }) })[name] ?? profile,
+		setPath: (name, path) => {
+			if (name === "userData") profile = path;
+		},
 		getVersion: () => version,
 		setAppUserModelId() {},
 		setAppLogsPath() {},

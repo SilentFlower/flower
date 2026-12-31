@@ -10,6 +10,7 @@ import { promisify } from "node:util";
 import { crc32 } from "node:zlib";
 import yauzl from "yauzl";
 import { newerVersion, versionPattern } from "./desktop-version.mjs";
+import { profileForReturn } from "./rename-migration.mjs";
 
 // 安装目录中的 app.asar 是待校验的二进制文件，必须使用绕过 Electron 虚拟目录的文件 API。
 const installFs = process.versions.electron ? createRequire(import.meta.url)("original-fs") : fs;
@@ -571,11 +572,12 @@ export async function startPortableUpdate(installation, candidate, { restart, us
 	if (candidate.returning) {
 		// 启动器的更新助手只收更高的版本，而它只在安装时放下、更新换不掉，所以装回低版本不经过它：这里换好启动指针，
 		// 退出后再像平常一样打开启动器。先记上一版再换当前版，稳定版起不来时启动器会自己换回来。
+		const profile = profileForReturn(join(target, "resources"), userData);
 		await writePointer(installation.root, "previous.txt", installation.version);
 		await writePointer(installation.root, "current.txt", candidate.version);
 		relaunch({
 			execPath: join(installation.root, executableName),
-			args: [`--user-data-dir=${await realpath(userData)}`],
+			args: [`--user-data-dir=${profile}`],
 		});
 		return;
 	}

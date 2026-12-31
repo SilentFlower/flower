@@ -40,6 +40,7 @@ export const policyFieldApi = Object.freeze({
 	"update.betaManifestUrl": "1.11",
 	"usage.points": "1.12",
 	"product.formerNames": "1.15",
+	"product.formerUserDataNames": "1.17",
 });
 /** 后来新增的内置功能与它要求的插件接口版本：旧载荷里没有这个功能，策略写了它的 id 同样按无效退出。 */
 export const policyBuiltinApi = Object.freeze({ "flower-office": "1.11" });
@@ -56,6 +57,7 @@ const productFields = new Set([
 	"formerNames",
 	"appId",
 	"userDataName",
+	"formerUserDataNames",
 	"icon",
 	"macIcon",
 	"shortName",
@@ -125,6 +127,22 @@ function installerText(value, label, limit) {
 }
 
 /**
+ * 以前用过的名字，改名后过渡用。目录名不分大小写，只差大小写的也算同一个。
+ * @param {object} product 策略的 product @param {string} key 字段 @param {string} current 现在的名字 @param {string} label 提示里的叫法
+ * @returns {readonly string[] | undefined} 以前的名字，没写时没有
+ */
+function formerList(product, key, current, label) {
+	const names = product[key];
+	if (names === undefined) return undefined;
+	if (!Array.isArray(names) || !names.length || names.length > 8)
+		throw new Error(`product.${key} 要是 1～8 个以前的${label}`);
+	for (const [index, former] of names.entries())
+		if (nameOf(former, `product.${key} 第 ${index + 1} 项`).toLowerCase() === current.toLowerCase())
+			throw new Error(`product.${key} 不能有现在的${label}`);
+	return Object.freeze([...names]);
+}
+
+/**
  * 校验企业策略。
  * @param {string} text enterprise.json 的内容
  * @param {{extensions: string[], builtins: Map<string, boolean>, hasFile?: (name: string) => boolean, ignoreExtra?: boolean}} context
@@ -146,15 +164,10 @@ export function parsePolicy(text, { extensions, builtins, hasFile, ignoreExtra =
 	only(value.product, productFields, "product ");
 	const name = nameOf(value.product.name, "product.name");
 	// 以前的产品名：改名前装的员工，快捷方式还叫旧名字，应用据此认出来改掉。
-	const formerNames = value.product.formerNames;
-	if (formerNames !== undefined) {
-		if (!Array.isArray(formerNames) || !formerNames.length || formerNames.length > 8)
-			throw new Error("product.formerNames 要是 1～8 个以前的产品名");
-		for (const [index, former] of formerNames.entries())
-			if (nameOf(former, `product.formerNames 第 ${index + 1} 项`) === name)
-				throw new Error("product.formerNames 不能有现在的产品名");
-	}
+	const formerNames = formerList(value.product, "formerNames", name, "产品名");
 	const userDataName = nameOf(value.product.userDataName, "product.userDataName");
+	// 以前的资料目录名：应用启动时把旧目录改成现在的名字，登录与对话都接过来。
+	const formerUserDataNames = formerList(value.product, "formerUserDataNames", userDataName, "资料目录名");
 	const appId = value.product.appId;
 	if (typeof appId !== "string" || !appIdPattern.test(appId) || appId.length > 64)
 		throw new Error("product.appId 要像 example.office：小写字母、数字，用点分段，最长 64 个字符");
@@ -382,9 +395,10 @@ export function parsePolicy(text, { extensions, builtins, hasFile, ignoreExtra =
 	return Object.freeze({
 		product: Object.freeze({
 			name,
-			...(formerNames && { formerNames: Object.freeze([...formerNames]) }),
+			...(formerNames && { formerNames }),
 			appId,
 			userDataName,
+			...(formerUserDataNames && { formerUserDataNames }),
 			...(icon && { icon }),
 			...(macIcon && { macIcon }),
 			...(shortName && { shortName }),

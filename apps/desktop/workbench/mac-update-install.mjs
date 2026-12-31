@@ -21,6 +21,7 @@ import {
 	readText,
 	ZipReader,
 } from "./portable-update-install.mjs";
+import { profileForReturn } from "./rename-migration.mjs";
 
 // 应用里的 app.asar 是普通文件，要用绕过 Electron 虚拟目录的文件 API 解压、删除。
 const installFs = process.versions.electron ? createRequire(import.meta.url)("original-fs") : fs;
@@ -378,10 +379,10 @@ export async function stageMacVersion(installation, archivePath, candidate, sign
  * 写出一次性换版脚本并分离启动，调用方随后退出；脚本等本进程退出后才动应用。
  * @param {{app: string, root: string, version: string, appId: string, platform: string}} installation 当前安装
  * @param {{version: string, digest: string, size: number, channel: string, enterprise: string}} candidate 已暂存的版本
- * @param {{restart: boolean}} options 换版后是否重新打开
+ * @param {{restart: boolean, userData?: string}} options 换版后是否重新打开；正在用的资料目录，装回旧版时要让它认得
  * @returns {Promise<void>} 脚本已启动
  */
-export async function startMacUpdate(installation, candidate, { restart }) {
+export async function startMacUpdate(installation, candidate, { restart, userData }) {
 	checkCandidate(installation, candidate);
 	const prepared = preparedVersions.get(installation);
 	if (
@@ -392,6 +393,8 @@ export async function startMacUpdate(installation, candidate, { restart }) {
 	)
 		throw new Error("新版尚未通过本机安装复核。");
 	await verifyStaged(prepared.staged, installation, candidate);
+	// 换版后旧版按自己的资料目录名打开，先让那个名字指向现在的资料；建不成就不换，留在当前版本。
+	if (candidate.returning) profileForReturn(join(prepared.staged, "Contents", "Resources"), userData);
 	const script = join(installation.root, "apply-update.sh");
 	await writeFile(script, macSwapScript, { mode: 0o700 });
 	await chmod(script, 0o700);

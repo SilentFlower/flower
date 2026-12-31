@@ -52,11 +52,11 @@ function mergeSearch(turn, search) {
  * 模型用量账本：按天汇总的统计与按会话保存的每轮用量。
  * 统计写在 `<资料目录>/usage.json`，删除会话不影响；每轮用量写在 `sessions/usage/<会话>.json`，随会话删除。
  * 每次记账后立即写盘，同一文件串行写入；文件损坏时按空账本处理并调用 onError。
- * @param {{directory: string, sessionsDirectory: string, now?: () => number, onError?: (path: string) => void}} options
- * 资料目录、会话目录、可替换的时钟与读写失败回调
+ * @param {{directory: string, sessionsDirectory: string, now?: () => number, onError?: (path: string) => void, adopt?: (data: object) => object}} options
+ * 资料目录、会话目录、可替换的时钟、读写失败回调，以及读入统计后先整理一遍的函数（企业改名时合并旧名字）
  * @returns 记账、读取每轮用量与统计、删除会话及等待写盘的入口
  */
-export function createUsageLedger({ directory, sessionsDirectory, now = Date.now, onError }) {
+export function createUsageLedger({ directory, sessionsDirectory, now = Date.now, onError, adopt = (data) => data }) {
 	const statsPath = join(directory, "usage.json");
 	const sessionPath = (id) => join(sessionsDirectory, "usage", `${id}.json`);
 	let statsData;
@@ -81,7 +81,7 @@ export function createUsageLedger({ directory, sessionsDirectory, now = Date.now
 			statsPath,
 			(stored) => stored?.version === 1 && stored.days && typeof stored.days === "object",
 			() => ({ version: 1, days: {} }),
-		);
+		).then(adopt);
 		return statsData;
 	}
 

@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { lstat, mkdir, readdir, readFile, rename, rm, rmdir, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
 import { replaceContent, textFileLimit } from "./file-tools.mjs";
+import { currentPath } from "./rename-migration.mjs";
 import { readJson, writeJson } from "./storage.mjs";
 import {
 	checkRoot,
@@ -332,23 +333,25 @@ async function changeFiles(directory, workspace, session, requestId, artifacts, 
 	const taken = new Set();
 	for (const { path: ledgerPath, record } of await fileRecords(folder, workspace)) {
 		let result = await inspectFileChange(record);
+		// 资料目录改过名时，备用位置里的文件按现在的路径判断归属；账本与快照按原来的路径取名，record.path 不换。
+		const place = currentPath(record.path);
 		// 附加目录里的改动：账本记的是绝对路径，列表另给「目录名/相对路径」与右栏可打开的工作区路径。
 		// 移到工作区之前的改动记的是原文件夹里的相对路径，同样按绝对路径重算，否则会打开工作区里的同名文件。
 		const extra =
-			folderTarget(workspace, record.path) ??
-			(record.workspaceId !== workspace.id && isWorkspacePath(workspace, record.path)
-				? { root: workspace, path: workspaceLabel(workspace, record.path) }
+			folderTarget(workspace, place) ??
+			(record.workspaceId !== workspace.id && isWorkspacePath(workspace, place)
+				? { root: workspace, path: workspaceLabel(workspace, place) }
 				: undefined);
 		if (result.status === "ready" && (allowed === true || allowed?.has(record.file))) {
 			if (!recovery) {
 				recovery = join(recoveries, recoveryName());
 				await mkdir(recovery, { recursive: true, mode: 0o700 });
 			}
-			let name = isWorkspacePath(workspace, record.path)
+			let name = isWorkspacePath(workspace, place)
 				? (extra?.path ?? record.file)
 				: extra
 					? `附加目录/${extra.root.label ?? extra.root.name}/${extra.path}`
-					: `工作区外/${basename(record.path)}`;
+					: `工作区外/${basename(place)}`;
 			for (let index = 2; taken.has(name.toLowerCase()); index++)
 				name = name.replace(/(?:-\d+)?(\.[^./]*)?$/, `-${index}$1`);
 			taken.add(name.toLowerCase());
@@ -360,12 +363,12 @@ async function changeFiles(directory, workspace, session, requestId, artifacts, 
 				await writeJson(ledgerPath, { ...record, recovery: recoveryPath, undoneAt: Date.now() });
 			} else await writeJson(ledgerPath, record);
 		}
-		const recoveryPath = located(result.recoveryPath);
+		const recoveryPath = currentPath(located(result.recoveryPath));
 		const operation = recoveryOf(recoveries, recoveryPath);
 		files.set(record.file, {
 			path: record.file,
 			...(extra && {
-				label: workspaceLabel(workspace, record.path),
+				label: workspaceLabel(workspace, place),
 				open: joinWorkspacePath(workspace, extra.root, extra.path),
 			}),
 			kind: record.kind,
@@ -374,8 +377,8 @@ async function changeFiles(directory, workspace, session, requestId, artifacts, 
 			// 本次撤销的恢复目录：界面据此提供「打开恢复位置」「复制路径」，Main 只认这里列出的目录。
 			...(operation && { recovery: operation }),
 			// 账本里是相对路径的，原来在已经去掉的文件夹里：写出完整位置，免得看成工作区里的同名文件。
-			...(!isWorkspacePath(workspace, record.path) &&
-				!extra && { outside: true, ...(!isAbsolute(record.file) && { label: record.path }) }),
+			...(!isWorkspacePath(workspace, place) &&
+				!extra && { outside: true, ...(!isAbsolute(record.file) && { label: place }) }),
 		});
 	}
 	// 一个文件也没撤销时不留下空的恢复目录。

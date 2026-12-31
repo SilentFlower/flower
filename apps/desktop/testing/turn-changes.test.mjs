@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import Excel from "exceljs";
+import { useProfileAliases } from "../workbench/rename-migration.mjs";
 import {
 	beginFileChange,
 	finishFileChange,
@@ -289,4 +290,53 @@ test("移动前有几轮：看时刻也看最后一轮的编号；没跑起来�
 	assert.equal(earlierCount([row("a", 1), row("b", 2), row("e", 120)], from), 2, "最后一轮已被重新回答换掉");
 	assert.equal(earlierCount([row("a", 120)], { at: 100 }), 0);
 	assert.equal(earlierCount([], from), 0);
+});
+
+test("资料目录改过名：以前撤销留下的恢复位置照样列出、能打开，账本文件不改写", async (t) => {
+	const { root, workspace, args } = await fixture(t);
+	t.after(() => useProfileAliases("", []));
+	// 会话目录是「资料目录/sessions」，恢复目录在它旁边。
+	const file = join(workspace.root, "说明.md");
+	const entry = await beginFileChange(...args, { path: file, file: "说明.md" });
+	await writeFile(file, "AI 写的");
+	await finishFileChange(entry, Buffer.from("AI 写的"));
+	const [undone] = (await undoTurnChanges(...args)).files;
+	assert.equal(undone.status, "undone");
+
+	const moved = `${root}-改名后`;
+	const profile = join(moved, "资料");
+	t.after(() => rm(moved, { recursive: true, force: true }));
+	await mkdir(profile, { recursive: true });
+	for (const name of ["sessions", "撤销恢复"]) await rename(join(root, name), join(profile, name));
+	const now = [join(profile, "sessions"), ...args.slice(1)];
+	assert.equal((await listTurnChanges(...now))[0].recovery, undefined, "不换算时认不出恢复位置");
+	const ledger = entry.recordPath.replace(root, profile);
+	const before = await readFile(ledger, "utf8");
+	useProfileAliases(profile, [root]);
+	const [listed] = await listTurnChanges(...now);
+	assert.equal(listed.recovery, undone.recovery.replace(root, profile));
+	assert.equal(await readFile(listed.recoveryPath, "utf8"), "AI 写的");
+	assert.equal(await readFile(ledger, "utf8"), before);
+});
+
+test("资料目录改过名：备用位置里的旧改动仍算工作区里的文件，还能撤销", async (t) => {
+	const { root, workspace, args } = await fixture(t);
+	t.after(() => useProfileAliases("", []));
+	const file = join(workspace.root, "说明.md");
+	const entry = await beginFileChange(...args, { path: file, file: "说明.md" });
+	await writeFile(file, "AI 写的");
+	await finishFileChange(entry, Buffer.from("AI 写的"));
+	const moved = `${root}-改名后`;
+	t.after(() => rm(moved, { recursive: true, force: true }));
+	await rename(root, moved);
+	await symlink(moved, root, "junction");
+	useProfileAliases(moved, [root]);
+	const now = [join(moved, "sessions"), { ...workspace, root: join(moved, "工作区") }, ...args.slice(2)];
+	const [listed] = await listTurnChanges(...now);
+	assert.equal(listed.status, "ready");
+	assert.equal(listed.outside, undefined);
+	const { files, undone } = await undoTurnChanges(...now);
+	assert.equal(undone, 1);
+	assert.equal(await readFile(files[0].recoveryPath, "utf8"), "AI 写的");
+	assert.ok(files[0].recoveryPath.startsWith(join(moved, "撤销恢复")));
 });

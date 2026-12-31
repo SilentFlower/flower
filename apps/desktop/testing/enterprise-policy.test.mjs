@@ -53,6 +53,8 @@ test("企业策略：合格的策略规范化（缺省值补上，企业版缺�
 	});
 	const renamed = parse({ ...base, product: { ...base.product, formerNames: ["示例工作台"] } });
 	assert.deepEqual(plain(renamed).product, { ...base.product, formerNames: ["示例工作台"] });
+	const moved = { ...base.product, formerUserDataNames: ["OldOffice"] };
+	assert.deepEqual(plain(parse({ ...base, product: moved })).product, moved);
 	const minimal = parse(
 		{ product: { name: "示例办公", appId: "example.office", userDataName: "Example Office" } },
 		{ extensions: [] },
@@ -150,6 +152,11 @@ test("企业策略：每个字段的拒绝", () => {
 		[{ ...base, product: { ...base.product, formerNames: [] } }, /formerNames 要是 1～8 个/],
 		[{ ...base, product: { ...base.product, formerNames: ["旧名", "a/b"] } }, /formerNames 第 2 项/],
 		[{ ...base, product: { ...base.product, formerNames: [base.product.name] } }, /不能有现在的产品名/],
+		[{ ...base, product: { ...base.product, formerUserDataNames: ["../外面"] } }, /formerUserDataNames 第 1 项/],
+		[
+			{ ...base, product: { ...base.product, formerUserDataNames: [base.product.userDataName.toUpperCase()] } },
+			/不能有现在的资料目录名/,
+		],
 		[installer("cover.png"), /installer 要是对象/],
 		[installer({ title: "x" }), /不认识的字段 title/],
 		[installer({ cover: "cover.png" }), /要一起写/],

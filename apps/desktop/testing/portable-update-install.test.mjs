@@ -14,6 +14,7 @@ import {
 	stagePortableVersion,
 	startPortableUpdate,
 } from "../workbench/portable-update-install.mjs";
+import { useProfileAliases } from "../workbench/rename-migration.mjs";
 
 const oldVersion = "0.1.0";
 const newVersion = "0.1.1";
@@ -258,6 +259,27 @@ test("装回稳定版：只收更低的版本；不经启动器的更新助手�
 		(await readdir(root)).filter((name) => name.startsWith(".current") || name.startsWith(".previous")),
 		[],
 	);
+
+	// 改过资料目录名：旧版的名字下是另一份资料时不换指针；换成指向现在的资料后按旧版的名字传。
+	const renamed = await fixture(context, "0.9.0");
+	const profile = join(renamed.base, "newWork");
+	const former = join(renamed.base, "OldOffice");
+	const older = await release(renamed.base, (zip) =>
+		zip.file("resources/enterprise.json", JSON.stringify({ product: { userDataName: "OldOffice" } })),
+	);
+	const wanted = { ...older.candidate, returning: true };
+	await stagePortableVersion(renamed.installation, older.zipFile, wanted);
+	for (const path of [profile, former]) await mkdir(path);
+	context.after(() => useProfileAliases("", []));
+	useProfileAliases(profile, [former]);
+	const again = { ...options, userData: profile };
+	await assert.rejects(startPortableUpdate(renamed.installation, wanted, again), /另一份资料/);
+	assert.equal(await readFile(join(renamed.root, "current.txt"), "utf8"), "0.9.0\n");
+	assert.equal(launched.length, 1);
+	await rm(former, { recursive: true });
+	await startPortableUpdate(renamed.installation, wanted, again);
+	assert.equal(await realpath(former), profile);
+	assert.deepEqual(launched[1].args, [`--user-data-dir=${former}`]);
 
 	// 已经在更低或相同的版本上：标记也不放行。
 	const lower = await fixture(context);

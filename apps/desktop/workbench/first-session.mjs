@@ -1,6 +1,7 @@
 import { lstat, readdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { migrateWriteMode, permissionModes } from "./permissions.mjs";
+import { currentRoots } from "./rename-migration.mjs";
 import { placeholderTitle } from "./session-title.mjs";
 import { readJson, writeJson } from "./storage.mjs";
 import { recordId } from "./workspace.mjs";
@@ -99,7 +100,7 @@ export async function recoverFirstSessions(directory, known) {
 				await finishFirstIntent(directory, id);
 				continue;
 			}
-			const marker = await readJson(markerPath(directory, id));
+			const marker = currentRoots(await readJson(markerPath(directory, id)));
 			// 已删除的「请求批准」读为自动编辑。
 			if (marker) marker.writeMode = migrateWriteMode(marker.writeMode);
 			if (
