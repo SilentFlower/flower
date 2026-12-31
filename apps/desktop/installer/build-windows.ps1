@@ -19,7 +19,7 @@ $setup = Start-Process $compilerInstaller -ArgumentList "/VERYSILENT /SUPPRESSMS
 if ($setup.ExitCode) { throw "编译工具安装失败 $($setup.ExitCode)" }
 [IO.Compression.ZipFile]::ExtractToDirectory($zip, $payload)
 if ((Get-Content -LiteralPath (Join-Path $payload current.txt) -Raw).Trim() -cne $Version) { throw '便携包版本指针与标签不符' }
-# 企业载荷（resources/enterprise.json）：安装器 AppId、产品名、安装目录、快捷方式的 AppUserModelID 与安装器图标用企业的，
+# 企业载荷（resources/enterprise.json）：安装器 AppId、产品名、安装目录与启动入口（都用资料目录名，路径里不带产品名）、快捷方式的 AppUserModelID 与安装器图标用企业的，
 # 与开源版并存；策略写了 installer 时，左侧图与底色、欢迎语、发布者也用企业的。没有策略或没写的项用 windows.iss 里的开源缺省值。
 $identity = @()
 $resources = Join-Path $payload "versions\$Version\resources"
@@ -27,9 +27,11 @@ $policyPath = Join-Path $resources 'enterprise.json'
 if (Test-Path -LiteralPath $policyPath) {
   $policy = Get-Content -LiteralPath $policyPath -Raw -Encoding UTF8 | ConvertFrom-Json
   $product = $policy.product
-  if ($product.appId -cnotmatch '^[a-z0-9]+(\.[a-z0-9-]+)+$' -or $product.name -match '["\\/:*?<>|]') { throw '企业策略的产品身份无效' }
+  if ($product.appId -cnotmatch '^[a-z0-9]+(\.[a-z0-9-]+)+$' -or $product.name -match '["\\/:*?<>|]' -or
+      $product.userDataName -notmatch '^[^"\\/:*?<>|{}%]+$') { throw '企业策略的产品身份无效' }
   $identity = @('/DEnterprise=1', "/DAppId=$($product.appId)", "/DAppName=$($product.name)",
-    "/DAppUserModelId=$($product.appId)", "/DDirName=$($product.name)", "/DSetupIcon=$(Join-Path $resources 'flower.ico')")
+    "/DAppUserModelId=$($product.appId)", "/DDirName=$($product.userDataName)", "/DLauncher=$($product.userDataName).exe",
+    "/DSetupIcon=$(Join-Path $resources 'flower.ico')")
   $installer = $policy.installer
   # 打包时已按同样规则校验；这里再拦一次会截断命令行参数或被 Inno Setup 当成常量的字符。
   foreach ($text in $installer.welcome, $installer.publisher, $installer.publisherUrl, $installer.coverColor) {

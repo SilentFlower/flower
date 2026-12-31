@@ -10,6 +10,17 @@ import { win32 } from "node:path";
 const executable = "Flower Desktop.exe";
 
 /**
+ * 这个安装的启动入口：企业安装包另放一个用资料目录名起名的（如 officeWork.exe），有它就用它。
+ * 原名的一直都在，旧版只认原名；没重新安装过的安装也只有原名的。
+ * @param {string} root 安装目录 @param {string | undefined} name 企业的资料目录名 @param {(path: string) => boolean} exists 文件在不在
+ * @returns {string} 启动入口
+ */
+export function launcherIn(root, name, exists) {
+	const named = name && win32.join(root, `${name}.exe`);
+	return named && exists(named) ? named : win32.join(root, executable);
+}
+
+/**
  * 过渡用：把一个旧名字的快捷方式改成现在的名字。
  * @param {string} old 旧名字的文件 @param {string} path 现在的文件 @param {(link: object) => boolean} owned 是否指向这个安装 @param {object} links 见 repairShortcuts
  * @returns {boolean} 是否改了
@@ -27,19 +38,19 @@ function renameFormer(old, path, owned, links) {
 /**
  * 整理一个文件夹里属于这个安装的快捷方式。别的安装、用户自己起的名字都不碰；没有的不新建，用户可能是特意删掉的。
  * @param {object} options 选项
- * @param {string} options.root 安装目录，启动入口在它下面，各版本在 versions 里 @param {string} options.folder 桌面或开始菜单
+ * @param {string} options.root 安装目录，各版本在它下面的 versions 里 @param {string} options.launcher 启动入口，见 launcherIn @param {string} options.folder 桌面或开始菜单
  * @param {string} options.name 产品名，也是快捷方式的名字 @param {readonly string[]} options.formerNames 以前的产品名
  * @param {{read: (path: string) => {target: string} | undefined, update: (path: string, options: object) => void, rename: (from: string, to: string) => void, remove: (path: string) => void}} options.links
  *   读写快捷方式：read 没有这个文件时返回 undefined；update 只改给出的几项，其余（如通知要用的标识）保留
  * @returns {number} 改了几处
  */
-export function repairShortcuts({ root, folder, name, formerNames, links }) {
-	const launcher = win32.join(root, executable);
+export function repairShortcuts({ root, launcher, folder, name, formerNames, links }) {
 	const same = (left, right) => win32.normalize(left).toLowerCase() === win32.normalize(right).toLowerCase();
-	/** 是否指向这个安装：启动入口，或 versions 下某一版的程序。 */
+	/** 是否指向这个安装：启动入口（两个名字都算），或 versions 下某一版的程序。 */
 	const owned = (link) =>
 		Boolean(link?.target) &&
 		(same(link.target, launcher) ||
+			same(link.target, win32.join(root, executable)) ||
 			(same(win32.basename(link.target), executable) &&
 				same(win32.dirname(win32.dirname(link.target)), win32.join(root, "versions"))));
 	const path = win32.join(folder, `${name}.lnk`);

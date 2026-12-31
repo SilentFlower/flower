@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { repairShortcuts } from "../workbench/windows-shortcuts.mjs";
+import { launcherIn, repairShortcuts } from "../workbench/windows-shortcuts.mjs";
 
 const root = "C:\\Users\\me\\AppData\\Local\\Programs\\示例工作台";
 const launcher = `${root}\\Flower Desktop.exe`;
@@ -19,7 +19,15 @@ function repair(files, options = {}) {
 		},
 		remove: (path) => store.delete(path),
 	};
-	const changed = repairShortcuts({ root, folder, name: "示例办公", formerNames: ["示例工作台"], links, ...options });
+	const changed = repairShortcuts({
+		root,
+		launcher,
+		folder,
+		name: "示例办公",
+		formerNames: ["示例工作台"],
+		links,
+		...options,
+	});
 	return { changed, left: Object.fromEntries([...store].map(([path, link]) => [path.split("\\").at(-1), link])) };
 }
 
@@ -54,4 +62,24 @@ test("快捷方式：重新安装后新旧各一个时删掉旧的；指向别�
 	const both = repair({ 示例工作台: ours, 示例办公: taken });
 	assert.deepEqual(both, { changed: 0, left: { "示例工作台.lnk": ours, "示例办公.lnk": taken } }, "新名字被占用");
 	assert.deepEqual(repair({ 小示: ours }), { changed: 0, left: { "小示.lnk": ours } });
+});
+
+test("启动入口：装过新安装包的用企业自己名字的，没有时用原名；还指着原名的快捷方式改过去", () => {
+	const named = `${root}\\officeWork.exe`;
+	assert.equal(
+		launcherIn(root, "officeWork", (path) => path === named),
+		named,
+	);
+	assert.equal(
+		launcherIn(root, "officeWork", () => false),
+		launcher,
+	);
+	assert.equal(
+		launcherIn(root, undefined, () => true),
+		launcher,
+		"开源版",
+	);
+	const { changed, left } = repair({ 示例办公: { target: launcher } }, { launcher: named });
+	assert.deepEqual([changed, left["示例办公.lnk"].target], [1, named]);
+	assert.equal(repair({ 示例办公: { target: named } }, { launcher: named }).changed, 0);
 });

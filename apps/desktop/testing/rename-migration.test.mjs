@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
+import { existsSync } from "node:fs";
 import {
 	lstat,
 	mkdir,
@@ -17,6 +18,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import {
 	currentPath,
 	currentRoots,
@@ -292,9 +294,12 @@ test("改名前装的员工更新后平常打开：对话、模型 Key 与用量
 	desktop.choose(workspace);
 	const id = await api.chooseWorkspace();
 	await ask(api, id, "改名前的提问");
+	// 用量在终态之后才落盘，机器忙时要等一会儿。
+	const usagePath = join(appData, "OldOffice", "local-workbench", "usage.json");
+	for (let wait = 0; wait < 100 && !existsSync(usagePath); wait++) await delay(50);
 	await desktop.close();
 	assert.deepEqual(await readdir(appData), ["OldOffice"]);
-	const usage = JSON.parse(await readFile(join(appData, "OldOffice", "local-workbench", "usage.json"), "utf8"));
+	const usage = JSON.parse(await readFile(usagePath, "utf8"));
 	const calls = Object.values(usage.days)
 		.flatMap(Object.values)
 		.reduce((total, entry) => total + entry.calls, 0);

@@ -48,12 +48,15 @@ assert(
 );
 // 企业载荷（package-enterprise.mjs 生成）：标记里的应用标识与载荷里的策略一致，更新清单写明是哪个企业包。
 const enterprise = channel === "enterprise" ? marker.enterprise?.appId : undefined;
+// 企业包另放一个自己名字的启动入口，与安装目录、资料目录同名；原名的照样放，旧版本换版与装回只认原名。
+let launcherName;
 if (channel === "enterprise") {
 	const policy = JSON.parse(await readFile(join(payload, "resources", "enterprise.json"), "utf8"));
 	assert(
 		typeof enterprise === "string" && enterprise && policy?.product?.appId === enterprise,
 		"企业载荷的应用标识与 resources/enterprise.json 不一致",
 	);
+	launcherName = policy.product.userDataName;
 }
 for (const file of [
 	`${product}.exe`,
@@ -113,6 +116,8 @@ try {
 	await writeFile(join(managed, "current.txt"), `${version}\n`);
 	await cp(join(payload, "使用说明.txt"), join(managed, "使用说明.txt"));
 	compileLauncher(join(managed, `${product}.exe`));
+	if (launcherName && launcherName !== product)
+		await cp(join(managed, `${product}.exe`), join(managed, `${launcherName}.exe`));
 
 	const download = `Flower-Desktop-${version}-${platform}.zip`;
 	const archive = join(updates, download);

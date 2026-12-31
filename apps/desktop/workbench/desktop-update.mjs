@@ -167,9 +167,19 @@ function candidateOf(config, manifest) {
 		manifest.size > maxArchive
 	)
 		throw new Error("更新清单的产品、版本、平台或制品校验信息无效。");
+	const setup = manifest.setup;
 	return {
 		version,
 		channel: config.id,
+		// 同版本的安装程序，只在要换安装目录时用；写得不对就当没有，照常用更新包。
+		...(typeof setup?.download === "string" &&
+			/^[^\\/:?#%]{1,120}\.exe$/.test(setup.download) &&
+			digestPattern.test(setup.sha256) &&
+			Number.isSafeInteger(setup.size) &&
+			setup.size > 0 &&
+			setup.size <= maxArchive && {
+				setup: { download: setup.download, digest: setup.sha256, size: setup.size },
+			}),
 		...(config.id === "enterprise" && { enterprise: config.appId }),
 		download: manifest.download,
 		digest: manifest.sha256,
@@ -178,8 +188,11 @@ function candidateOf(config, manifest) {
 	};
 }
 
+/** 这个候选要下载的文件：平常是更新包，要换安装目录时是安装程序。@param {object} candidate 候选 @returns {{download: string, digest: string, size: number}} 文件 */
+const fileOf = (candidate) => candidate.installer ?? candidate;
+
 function archiveUrl(config, candidate) {
-	return new URL(candidate.download, config.url);
+	return new URL(fileOf(candidate).download, config.url);
 }
 
 /**
@@ -297,7 +310,8 @@ export function fetchChangelog(config, signal, fetcher) {
 	return readRemote(config, config.changelog, changelogLimit, signal, fetcher);
 }
 
-const archiveName = ({ version, digest }) => `${version}-${digest}.zip`;
+const archiveName = (candidate) =>
+	`${candidate.version}-${fileOf(candidate).digest}.${candidate.installer ? "exe" : "zip"}`;
 // 回执按渠道分文件：同一资料目录里打开 0.1.30 及以前的应用时，它只认 ready.json，不会恢复出测试版更新。
 const receiptNames = { stable: "ready.json", beta: "ready-beta.json" };
 const trackName = "update-track.json";
@@ -306,8 +320,8 @@ const trackName = "update-track.json";
 function downloadArchive(config, candidate, folder, signal, fetcher, progress) {
 	return downloadFile({
 		path: join(folder, archiveName(candidate)),
-		size: candidate.size,
-		digest: candidate.digest,
+		size: fileOf(candidate).size,
+		digest: fileOf(candidate).digest,
 		request: (offset) => releaseFetch(config, archiveUrl(config, candidate), signal, fetcher, offset),
 		signal,
 		progress,
@@ -319,7 +333,9 @@ async function pruneCache(folder, keep) {
 	const files = await readdir(folder, { withFileTypes: true });
 	const stale = files.filter(
 		(entry) =>
-			entry.isFile() && /^\d+\.\d+\.\d+(?:-\d+)?-[a-f\d]{64}\.zip(?:\.part)?$/.test(entry.name) && entry.name !== keep,
+			entry.isFile() &&
+			/^\d+\.\d+\.\d+(?:-\d+)?-[a-f\d]{64}\.(?:zip|exe)(?:\.part)?$/.test(entry.name) &&
+			entry.name !== keep,
 	);
 	await Promise.allSettled(stale.map(({ name }) => rm(join(folder, name), { force: true })));
 }
@@ -327,7 +343,8 @@ async function pruneCache(folder, keep) {
 /** 管理应用固定更新源、更新渠道、下载进度、待安装版本与用户的退出选择。
  * @param options 当前版本、安装归属、缓存和宿主生命周期入口；changelog 在每次检查后收到线上更新日志的内容；
  *   relaunch 在本进程退出后打开指定程序（Electron 的 app.relaunch），Windows 装回稳定版时用；
- *   prune 在检查完成后清理旧版本（参数为当前安装与备好待装的版本），没有旧版本可清的平台不传
+ *   prune 在检查完成后清理旧版本（参数为当前安装与备好待装的版本），没有旧版本可清的平台不传；
+ *   relocation 为要换安装目录时的几个动作（见 install-relocation.mjs），不用换时不传
  * @returns 状态、检查、渠道与安装选择及退出处理入口
  */
 export function createDesktopUpdater({
@@ -346,6 +363,7 @@ export function createDesktopUpdater({
 	startInstall = startPortableUpdate,
 	relaunch,
 	prune,
+	relocation,
 	changelog,
 }) {
 	let phase = available ? "idle" : "unavailable";
@@ -380,7 +398,7 @@ export function createDesktopUpdater({
 		...(config.beta && { tracks: ["stable", "beta"] }),
 		...(checkedAt && { checkedAt }),
 		...(ahead && { ahead }),
-		...(current && { version: current.version, notes: current.notes, size: current.size }),
+		...(current && { version: current.version, notes: current.notes, size: fileOf(current).size }),
 		...(current?.returning && { returning: true }),
 		...(received !== undefined && { received }),
 		...(error && { error }),
@@ -420,13 +438,28 @@ export function createDesktopUpdater({
 						sha256: candidate.digest,
 						size: candidate.size,
 						notes: candidate.notes,
+						...(candidate.setup && {
+							setup: {
+								download: candidate.setup.download,
+								sha256: candidate.setup.digest,
+								size: candidate.setup.size,
+							},
+						}),
 					},
+					...(candidate.installer && { installer: true }),
 					scheduled,
 				}),
 			)
 			.toString("base64");
 		await writeJson(receipt(), { sealed });
 	}
+
+	/** 要换安装目录时，这次改用安装程序。@param {object} candidate 候选 @returns {object} 候选，要用安装程序时带 installer */
+	const choose = (candidate) =>
+		relocation?.wants(candidate) ? { ...candidate, installer: candidate.setup } : candidate;
+	/** 备好下载的文件：更新包解到版本目录，安装程序只核对。@param {object} candidate 候选 @param {string} file 文件 @param {AbortSignal} signal 取消 @returns {Promise<unknown>} 备好了 */
+	const place = (candidate, file, signal) =>
+		candidate.installer ? relocation.stage(candidate, file, signal) : stage(installation, file, candidate, signal);
 
 	const init = available
 		? (async () => {
@@ -470,15 +503,22 @@ export function createDesktopUpdater({
 						return;
 					}
 					const stored = JSON.parse(text);
-					const candidate = candidateOf(config, stored.manifest);
+					const found = candidateOf(config, stored.manifest);
 					if (signal.aborted) return;
+					// 备好的是安装程序，现在却不该用它了（这一版没装成过）：当作没下载过，接下来的检查会改下更新包。
+					if (stored.installer === true && !relocation?.wants(found)) {
+						await rm(receipt(), { force: true });
+						if (installFailure) publish("error", installFailure);
+						return;
+					}
+					const candidate = stored.installer === true ? { ...found, installer: found.setup } : found;
 					if (!newerVersion(candidate.version, version)) {
 						await rm(receipt(), { force: true });
 						await pruneCache(folder);
 						return;
 					}
 					const archive = join(folder, archiveName(candidate));
-					await stage(installation, archive, candidate, AbortSignal.any([cancellation.signal, signal]));
+					await place(candidate, archive, AbortSignal.any([cancellation.signal, signal]));
 					if (signal.aborted) return;
 					current = candidate;
 					prepared = candidate;
@@ -503,6 +543,8 @@ export function createDesktopUpdater({
 		await init;
 		if (!installation || stopping || restart) return state();
 		if (checking) return checking;
+		if (await superseded()) return state();
+		if (checking) return checking;
 		const own = operation.signal;
 		const source = feed();
 		checking = (async () => {
@@ -518,12 +560,12 @@ export function createDesktopUpdater({
 				if (!found) {
 					// 发布器换清单时会短暂取不到，不能据此撤掉已备好的更新与用户的安装安排，缓存也留着。
 					current = prepared;
-					received = prepared?.size;
+					received = prepared && fileOf(prepared).size;
 					publish(prepared ? "ready" : "unpublished", prepared && installFailure);
 					return state();
 				}
 				// 标记只在这里加，清单里带不进来；安装模块按它只收更低的版本。
-				const candidate = returning && ahead ? { ...found, returning: true } : found;
+				let candidate = returning && ahead ? { ...found, returning: true } : choose(found);
 				if (!candidate.returning && !newerVersion(candidate.version, version)) {
 					current = prepared = received = undefined;
 					scheduled = false;
@@ -534,7 +576,7 @@ export function createDesktopUpdater({
 					publish("current", installFailure);
 					return state();
 				}
-				const same = prepared?.digest === candidate.digest && prepared.version === candidate.version;
+				const same = prepared?.version === candidate.version && fileOf(prepared).digest === fileOf(candidate).digest;
 				// 备好要装回的已经不是现在的稳定版：撤掉它，免得新的下载失败时又退回去让用户装。
 				if (prepared?.returning && !same) prepared = undefined;
 				if (same) {
@@ -546,18 +588,30 @@ export function createDesktopUpdater({
 				received = 0;
 				publish("downloading");
 				const downloadSignal = AbortSignal.any([cancellation.signal, own, AbortSignal.timeout(12 * 60_000)]);
-				const archive = await downloadArchive(source, candidate, folder, downloadSignal, fetcher, (bytes) => {
-					if (own.aborted) return;
-					received = bytes;
-					notify();
+				const fetchAndPlace = async () => {
+					const archive = await downloadArchive(source, candidate, folder, downloadSignal, fetcher, (bytes) => {
+						if (own.aborted) return;
+						received = bytes;
+						notify();
+					});
+					// 上次检查后的清理可能还没删完，要装的恰好是被清掉的版本时会撞在一起。
+					await pruning;
+					await place(candidate, archive, downloadSignal);
+				};
+				await fetchAndPlace().catch((problem) => {
+					if (!candidate.installer || cancellation.signal.aborted || own.aborted) throw problem;
+					// 安装程序下不下来（公司网络可能只拦 EXE）：马上改用更新包，安装目录下次再换。
+					relocation.skip(candidate.version);
+					// 一直不给数据、等到超时的，留给下一次检查去下更新包。
+					if (downloadSignal.aborted) throw problem;
+					current = candidate = found;
+					received = 0;
+					return fetchAndPlace();
 				});
-				// 上次检查后的清理可能还没删完，要装的恰好是被清掉的版本时会撞在一起。
-				await pruning;
-				await stage(installation, archive, candidate, downloadSignal);
 				own.throwIfAborted();
 				prepared = candidate;
 				installFailure = undefined;
-				received = candidate.size;
+				received = fileOf(candidate).size;
 				scheduled = false;
 				await saveReceipt();
 				await pruneCache(folder, archiveName(candidate));
@@ -567,7 +621,7 @@ export function createDesktopUpdater({
 				if (!cancellation.signal.aborted && !own.aborted) {
 					if (prepared) {
 						current = prepared;
-						received = current.size;
+						received = fileOf(current).size;
 					}
 					publish(prepared ? "ready" : "error", problem.message || networkError);
 				}
@@ -578,6 +632,15 @@ export function createDesktopUpdater({
 			tidy();
 		});
 		return checking;
+	}
+
+	/** 装到新目录的途中又打开了旧应用，现在新的已经装好：旧的不再更新自己，说明怎么打开新的。@returns {Promise<boolean>} 是否如此 */
+	async function superseded() {
+		if (!(await relocation?.moved())) return false;
+		current = prepared = received = ahead = undefined;
+		scheduled = false;
+		publish("unavailable", "新版已经装好，退出后重新打开就能用。");
+		return true;
 	}
 
 	/** 检查有了结果就在后台清理旧版本，不拖住检查；没查成时不清。@returns {void} */
@@ -698,8 +761,14 @@ export function createDesktopUpdater({
 			if (!installation || !prepared || (!restart && !scheduled)) return;
 			stopping = true;
 			cancellation.abort();
+			// 备好以后新的才装完：旧安装不用再动，下次打开就是新的；要重启的照样重新打开，旧的会转去新的。
+			if (await relocation?.moved()) {
+				if (restart) relaunch?.({});
+				return;
+			}
 			try {
-				await startInstall(installation, prepared, { restart, userData, ...(relaunch && { relaunch }) });
+				if (prepared.installer) await relocation.install(prepared, join(folder, archiveName(prepared)), { restart });
+				else await startInstall(installation, prepared, { restart, userData, ...(relaunch && { relaunch }) });
 			} catch (problem) {
 				scheduled = false;
 				await saveReceipt().catch(() => {});

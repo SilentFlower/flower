@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import test from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import { createDesktopUpdater, desktopUpdateChannel, electronReleaseFetch } from "../workbench/desktop-update.mjs";
 import { launchDesktop } from "./desktop-harness.mjs";
 
@@ -498,6 +499,136 @@ test("检查有了结果才清理旧版本，不拖住检查；要装的新版�
 	await new Promise(setImmediate);
 	assert.deepEqual(steps.slice(1), [["pruned"], ["stage", "1.0.1"], ["prune", "1.0.0", "1.0.1"]]);
 	finish();
+});
+
+test("要换安装目录时改用同版本的安装程序：只下它一个，重启恢复后照样，退出时交给它；清单没带或不要时照常用更新包", async (t) => {
+	const installer = Buffer.alloc(200, 7);
+	const setup = {
+		download: "示例办公-1.0.1-安装程序.exe",
+		sha256: createHash("sha256").update(installer).digest("hex"),
+		size: installer.length,
+	};
+	let online = { ...manifest, setup };
+	const asked = [];
+	let blocked = false;
+	let silent = false;
+	const config = await serve(t, (request, response) => {
+		const name = decodeURIComponent(request.url.slice(1));
+		if (name.endsWith(".json")) return response.end(JSON.stringify(online));
+		asked.push(name);
+		if (blocked && name === setup.download) return response.writeHead(403).end();
+		if (silent && name === setup.download) return;
+		response.end(name === setup.download ? installer : archive);
+	});
+	const calls = [];
+	let wanted = true;
+	let moved = false;
+	const skipped = new Set();
+	const relocation = {
+		wants: (candidate) => wanted && Boolean(candidate.setup) && !skipped.has(candidate.version),
+		skip: (version) => skipped.add(version),
+		moved: async () => moved,
+		stage: async (candidate, file) => {
+			assert.deepEqual(await readFile(file), installer);
+			calls.push(["stage", candidate.version]);
+		},
+		install: async (candidate, file, plan) => {
+			assert.deepEqual(await readFile(file), installer);
+			calls.push(["install", candidate.version, plan]);
+		},
+	};
+	const { launch, staged, handoff } = await host(t, config, { relocation });
+	const updater = launch();
+	assert.equal((await updater.check()).phase, "ready");
+	assert.equal(updater.state().size, installer.length);
+	assert.deepEqual(asked, [setup.download]);
+	assert.deepEqual(staged, [], "没有往旧目录放新版本");
+	await updater.schedule(true);
+
+	const reopened = launch();
+	await reopened.check();
+	assert.equal(reopened.state().phase, "ready");
+	assert.deepEqual(asked, [setup.download], "恢复后不重下");
+	await reopened.onQuit();
+	assert.deepEqual(calls, [
+		["stage", "1.0.1"],
+		["stage", "1.0.1"],
+		["install", "1.0.1", { restart: false }],
+	]);
+	assert.deepEqual(handoff, []);
+
+	// 这一版没装成过（不再要）：备好的安装程序作废、不报错，改下更新包。
+	wanted = false;
+	const fallback = launch();
+	assert.equal((await fallback.check()).phase, "ready");
+	assert.equal(fallback.state().error, undefined);
+	assert.deepEqual([asked.at(-1), staged], [manifest.download, ["1.0.1"]]);
+
+	// 公司网络拦下安装程序：当次就改用更新包。
+	wanted = true;
+	blocked = true;
+	const filtered = await host(t, config, { relocation });
+	const around = filtered.launch();
+	assert.equal((await around.check()).phase, "ready");
+	assert.equal(around.state().size, archive.length);
+	assert.deepEqual([...skipped], ["1.0.1"]);
+	assert.deepEqual(filtered.staged, ["1.0.1"]);
+
+	// 备好以后，新目录里的已经装好：旧应用不再装，也不再检查。
+	moved = true;
+	await around.schedule(true);
+	await around.onQuit();
+	assert.deepEqual(filtered.handoff, []);
+	// 点的是重启：照样重新打开，由旧应用转去新的。
+	const opened = [];
+	moved = false;
+	const restarting = filtered.launch({ relaunch: (options) => opened.push(options) });
+	await restarting.check();
+	restarting.restart();
+	moved = true;
+	await restarting.onQuit();
+	assert.deepEqual([opened, filtered.handoff], [[{}], []]);
+	const stale = filtered.launch();
+	assert.deepEqual(
+		[(await stale.check()).phase, stale.state().error],
+		["unavailable", "新版已经装好，退出后重新打开就能用。"],
+	);
+	assert.equal(stale.wantsInstall(), false);
+	moved = false;
+	skipped.clear();
+	blocked = false;
+
+	// 网关对安装程序一直不给数据：等到超时，下一次检查改下更新包，不会每次都卡在这里。
+	const timeout = AbortSignal.timeout;
+	const expired = new AbortController();
+	t.mock.method(AbortSignal, "timeout", (ms) => (ms > 60_000 ? expired.signal : timeout.call(AbortSignal, ms)));
+	silent = true;
+	const stuck = await host(t, config, { relocation });
+	const waiting = stuck.launch();
+	const first = waiting.check();
+	while (asked.at(-1) !== setup.download) await delay(10);
+	expired.abort(new Error("超时"));
+	assert.equal((await first).phase, "error");
+	t.mock.restoreAll();
+	assert.equal((await waiting.check()).phase, "ready");
+	assert.deepEqual(stuck.staged, ["1.0.1"]);
+	skipped.clear();
+	silent = false;
+
+	// 写得不对的当没有，更新照常。
+	wanted = true;
+	for (const broken of [
+		{ ...setup, download: "../外面.exe" },
+		{ ...setup, download: "https://example.org/a.exe" },
+		{ ...setup, sha256: "abc" },
+		{ ...setup, size: 0 },
+	]) {
+		online = { ...manifest, setup: broken };
+		const other = await host(t, config, { relocation });
+		const next = other.launch();
+		assert.equal((await next.check()).phase, "ready");
+		assert.deepEqual(other.staged, ["1.0.1"]);
+	}
 });
 
 test("回执解不开时，上次没装成的原因照样告诉用户", async (t) => {

@@ -148,7 +148,11 @@ internal static class PortableLauncher
         }
         catch
         {
-            if (!File.Exists(Path.Combine(Root, "previous.txt"))) throw;
+            if (!File.Exists(Path.Combine(Root, "previous.txt")))
+            {
+                if (!LaunchFormer(args)) throw;
+                return;
+            }
             var previous = ReadPointer("previous.txt");
             if (previous == current) throw;
             // 只有切换助手会记录上一版。换指针前已经核对两个版本属于同一渠道。
@@ -157,6 +161,26 @@ internal static class PortableLauncher
             ReportUpdateFailure(new InvalidOperationException("当前版本启动失败，已恢复上一版。"));
             Launch(previous, args, false);
         }
+    }
+
+    /// <summary>
+    /// 刚从别的安装目录搬来、新版却起不来时，退回旧的安装。图标已经指向这里，所以每次都退；
+    /// 旧的只转来一次（install-relocation.mjs 的 handOver），不会来回转。新的真正打开过后，记录由它删掉。
+    /// </summary>
+    /// <param name="args">用户启动参数。</param>
+    /// <returns>有旧的安装可退为 true。</returns>
+    private static bool LaunchFormer(string[] args)
+    {
+        var note = Path.Combine(Root, "relocated-from.txt");
+        if (!File.Exists(note)) return false;
+        var former = Path.GetFullPath(ReadText(note, 4096).Trim());
+        var entry = Path.Combine(former, Executable);
+        if (!File.Exists(entry) || !File.Exists(Path.Combine(former, ".flower-desktop-managed"))) return false;
+        var start = new ProcessStartInfo(entry, string.Join(" ", args.Select(Quote)));
+        start.WorkingDirectory = former;
+        start.UseShellExecute = false;
+        using (Process.Start(start)) { }
+        return true;
     }
 
     private static void Launch(string version, string[] args, bool checkStartup)

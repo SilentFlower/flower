@@ -29,7 +29,8 @@ const maxExpanded = 2 * 1024 ** 3;
 const maxFileSize = 512 * 1024 ** 2;
 const maxArchive = 1024 ** 3;
 const noFollow = process.platform === "win32" ? 0 : constants.O_NOFOLLOW | constants.O_NONBLOCK;
-// openZip、ZipReader、nextEntry、openEntry、openRegular、readText、hashFile 与 Mac 更新安装（mac-update-install.mjs）共用。
+// openZip、ZipReader、nextEntry、openEntry、openRegular、readText、hashFile 与 Mac 更新安装（mac-update-install.mjs）共用；
+// openRegular、readText、hashFile、samePath 另给 install-relocation.mjs 用。
 export const openZip = promisify(yauzl.fromRandomAccessReader);
 const preparedVersions = new WeakMap();
 
@@ -48,7 +49,8 @@ function validAppId(channel, appId) {
 		: appId === undefined;
 }
 
-function samePath(first, second) {
+/** 两个路径是否同一个位置，Windows 不分大小写。@param {string} first 路径 @param {string} second 路径 @returns {boolean} 是否相同 */
+export function samePath(first, second) {
 	return process.platform === "win32" ? first.toUpperCase() === second.toUpperCase() : first === second;
 }
 
@@ -481,52 +483,88 @@ export async function stagePortableVersion(installation, archivePath, candidate,
 	}
 }
 
+/** 这个文件夹是不是便携安装。@param {string} root 文件夹 @returns {Promise<boolean>} 是否带安装标记 */
+export async function managedFolder(root) {
+	return (await readText(join(root, managedMarker), 100).catch(() => "")).trimEnd() === managedIdentity;
+}
+
+/**
+ * 删掉一个安装里的版本目录。认不出是这个产品的不碰，还在运行的不删；没解完的 .prepare-* 与没删完的 .remove-* 一并清掉。
+ * @param {{root: string, channel: string, appId?: string}} installation 安装 @param {Set<string | undefined>} kept 要留下的版本
+ * @param {{all?: boolean}} [options] all 为真时有一个还在运行就都不删
+ * @returns {Promise<string[] | undefined>} 删掉的版本；all 时有没删成的为空
+ */
+export async function removeVersions({ root, channel, appId }, kept, { all = false } = {}) {
+	const doomed = [];
+	let failed = false;
+	const entries = await readdir(join(root, "versions"), { withFileTypes: true }).catch((error) => {
+		if (all && error.code === "ENOENT") return [];
+		throw error;
+	});
+	for (const entry of entries) {
+		// 链接不算目录，不会跟过去删别处的文件。
+		if (!entry.isDirectory()) continue;
+		const path = join(root, "versions", entry.name);
+		if (/^\.(?:prepare|remove)-/.test(entry.name)) {
+			doomed.push({ path });
+			continue;
+		}
+		if (kept.has(entry.name) || !validVersion(entry.name)) continue;
+		try {
+			const marker = JSON.parse(await readText(join(path, buildMarker), 8192));
+			if (
+				marker?.product !== product ||
+				marker.platform !== platform ||
+				marker.version !== entry.name ||
+				marker.channel !== channel ||
+				marker.enterprise?.appId !== appId
+			)
+				continue;
+		} catch {
+			// 没有标记或读不出：不是我们的，或下次再看。
+			continue;
+		}
+		try {
+			// Windows 上程序运行时所在目录照样能改名，要靠程序文件能不能写来认（运行中的打不开）。
+			const program = await open(join(path, executableName), "r+");
+			await program.close();
+			doomed.push({ path, version: entry.name });
+		} catch {
+			failed = true;
+		}
+	}
+	if (all && failed) return undefined;
+	const removed = [];
+	for (const { path, version } of doomed) {
+		try {
+			// 先改名再删：删到一半退出也不会留下看着完整、其实缺文件的版本。
+			const leaving = version ? join(root, "versions", `.remove-${version}`) : path;
+			if (version) {
+				await rename(path, leaving);
+				removed.push(version);
+			}
+			await rm(leaving, { recursive: true, force: true, maxRetries: 3 });
+		} catch {
+			// 被占用：下次再删。
+			failed = true;
+		}
+	}
+	return all && failed ? undefined : removed;
+}
+
 /**
  * 删掉不再需要的旧版本，每个约 570 MB。保留正在运行的、上一个（新版起不来时启动器按 previous.txt 换回它）和备好待装的；
- * 装回稳定版会重新下载，不靠留着的旧版本。认不出是这个安装的目录不碰。
- * 不能与 stagePortableVersion 同时进行：没解完的 .prepare-* 也在这里清掉。
+ * 装回稳定版会重新下载，不靠留着的旧版本。不能与 stagePortableVersion 同时进行。
  * @param {{root: string, version: string, channel: string, appId?: string}} installation 当前便携安装
  * @param {string} [ready] 备好待装的版本 @returns {Promise<string[]>} 这次删掉的版本
  */
 export async function prunePortableVersions(installation, ready) {
-	const { root, version, channel, appId } = installation;
+	const { root, version } = installation;
 	await verifyCurrent(installation);
 	const pointer = join(root, "previous.txt");
 	// 读不出上一个版本时整个不清，免得删掉启动器要换回的那一个。
 	const previous = (await exists(pointer)) ? (await readText(pointer, 100)).trimEnd() : undefined;
-	const kept = new Set([version, previous, ready]);
-	const removed = [];
-	for (const entry of await readdir(join(root, "versions"), { withFileTypes: true })) {
-		// 链接不算目录，不会跟过去删别处的文件。
-		if (!entry.isDirectory()) continue;
-		let path = join(root, "versions", entry.name);
-		try {
-			if (!/^\.(?:prepare|remove)-/.test(entry.name)) {
-				if (kept.has(entry.name) || !validVersion(entry.name)) continue;
-				const marker = JSON.parse(await readText(join(path, buildMarker), 8192));
-				if (
-					marker?.product !== product ||
-					marker.platform !== platform ||
-					marker.version !== entry.name ||
-					marker.channel !== channel ||
-					marker.enterprise?.appId !== appId
-				)
-					continue;
-				// 还在运行的不删。Windows 上程序运行时所在目录照样能改名，要靠程序文件能不能写来认（运行中的打不开）。
-				const program = await open(join(path, executableName), "r+");
-				await program.close();
-				// 先改名再删：删到一半退出也不会留下看着完整、其实缺文件的版本。
-				const doomed = join(root, "versions", `.remove-${entry.name}`);
-				await rename(path, doomed);
-				path = doomed;
-				removed.push(entry.name);
-			}
-			await rm(path, { recursive: true, force: true, maxRetries: 3 });
-		} catch {
-			// 还在运行、被占用、没有标记或缺主程序：跳过，下次检查更新后再试。
-		}
-	}
-	return removed;
+	return removeVersions(installation, new Set([version, previous, ready]));
 }
 
 /** 换启动指针：写好临时文件并落盘再改名，中途断电也不会留下半截指针。@param {string} root 安装目录 @param {string} name 指针文件 @param {string} version 版本 @returns {Promise<void>} */

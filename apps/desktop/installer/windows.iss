@@ -12,6 +12,10 @@
 #ifndef DirName
   #define DirName "Flower Desktop"
 #endif
+; 启动入口的文件名。企业包另放一个自己名字的，快捷方式都指向它；原名的一份照样装，旧版本只认原名。
+#ifndef Launcher
+  #define Launcher "Flower Desktop.exe"
+#endif
 #ifndef SetupIcon
   #define SetupIcon "artwork\flower.ico"
 #endif
@@ -48,7 +52,7 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 OutputDir={#OutDir}
 OutputBaseFilename=Flower-Desktop-{#Version}-win32-x64-setup
-UninstallDisplayIcon={app}\Flower Desktop.exe
+UninstallDisplayIcon={app}\{#Launcher}
 SetupIconFile={#SetupIcon}
 WizardImageFile={#Cover}
 WizardSmallImageFile=artwork\wizard-mark.png
@@ -137,22 +141,28 @@ Name: "desktopicon"; Description: "{cm:DesktopTask}"
 [Files]
 Source: "{#Payload}\versions\{#Version}\*"; DestDir: "{app}\versions\{#Version}"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "{#Payload}\Flower Desktop.exe"; DestDir: "{app}"; Flags: ignoreversion
+#if Launcher != "Flower Desktop.exe"
+Source: "{#Payload}\{#Launcher}"; DestDir: "{app}"; Flags: ignoreversion
+#endif
 Source: "{#Payload}\.flower-desktop-managed"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Payload}\使用说明.txt"; DestDir: "{app}"; Flags: ignoreversion
 ; 最后发布版本指针，使稳定启动器始终指向已安装的完整载荷。
 Source: "{#Payload}\current.txt"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
-Name: "{userdesktop}\{#AppName}"; Filename: "{app}\Flower Desktop.exe"; AppUserModelID: "{#AppUserModelId}"; IconFilename: "{app}\Flower Desktop.exe"; Tasks: desktopicon
-Name: "{userprograms}\{#AppName}"; Filename: "{app}\Flower Desktop.exe"; AppUserModelID: "{#AppUserModelId}"; IconFilename: "{app}\Flower Desktop.exe"
+Name: "{userdesktop}\{#AppName}"; Filename: "{app}\{#Launcher}"; AppUserModelID: "{#AppUserModelId}"; IconFilename: "{app}\{#Launcher}"; Tasks: desktopicon
+Name: "{userprograms}\{#AppName}"; Filename: "{app}\{#Launcher}"; AppUserModelID: "{#AppUserModelId}"; IconFilename: "{app}\{#Launcher}"
 
 [Run]
-Filename: "{app}\Flower Desktop.exe"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\{#Launcher}"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags: nowait postinstall skipifsilent
+; 应用换安装目录时静默运行本程序（workbench/install-relocation.mjs），装好后由这里打开新的应用。
+Filename: "{app}\{#Launcher}"; Parameters: "{code:RelaunchParameters}"; Flags: nowait; Check: ShouldRelaunch
 
 [UninstallDelete]
 ; 只清除程序生成的指针文件，版本目录按安装身份单独处理。
 Type: files; Name: "{app}\previous.txt"
 Type: files; Name: "{app}\last-update-error.txt"
+Type: files; Name: "{app}\relocated-from.txt"
 
 [Code]
 var
@@ -387,12 +397,32 @@ begin
   end;
 end;
 
+{ 应用换安装目录时传 /RELAUNCH=1；另指了资料目录的用 /PROFILE 带过来；/FROM 是旧的安装目录。 }
+function ShouldRelaunch: Boolean;
+begin
+  Result := ExpandConstant('{param:RELAUNCH|0}') = '1';
+end;
+
+function RelaunchParameters(Param: String): String;
+begin
+  Result := ExpandConstant('{param:PROFILE|}');
+  if Result <> '' then Result := '"--user-data-dir=' + Result + '"';
+end;
+
 { 重新安装时取消快捷方式，只移除仍指向本安装目录的入口。 }
 procedure CurStepChanged(CurStep: TSetupStep);
 var
   Link: String;
   Shell, Folder, Shortcut: Variant;
+  Target: String;
+  From: TArrayOfString;
 begin
+  { 记下从哪里搬来的：新装的起不来时，启动入口据此退回旧的安装（PortableLauncher.cs）。 }
+  if (CurStep = ssPostInstall) and (ExpandConstant('{param:FROM|}') <> '') then begin
+    SetArrayLength(From, 1);
+    From[0] := ExpandConstant('{param:FROM|}');
+    SaveStringsToUTF8FileWithoutBOM(ExpandConstant('{app}\relocated-from.txt'), From, False);
+  end;
   if (CurStep <> ssPostInstall) or WizardIsTaskSelected('desktopicon') then Exit;
   Link := ExpandConstant('{userdesktop}\{#AppName}.lnk');
   if not FileExists(Link) then Exit;
@@ -401,8 +431,9 @@ begin
     Shell := CreateOleObject('Shell.Application');
     Folder := Shell.Namespace(ExtractFileDir(Link));
     Shortcut := Folder.ParseName(ExtractFileName(Link));
-    if CompareText(Shortcut.ExtendedProperty('System.Link.TargetParsingPath'),
-       ExpandConstant('{app}\Flower Desktop.exe')) = 0 then
+    Target := Shortcut.ExtendedProperty('System.Link.TargetParsingPath');
+    if (CompareText(Target, ExpandConstant('{app}\{#Launcher}')) = 0) or
+       (CompareText(Target, ExpandConstant('{app}\Flower Desktop.exe')) = 0) then
       DeleteFile(Link);
   except
     Log('无法核实桌面快捷方式，保留原文件。');

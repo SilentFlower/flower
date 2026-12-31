@@ -104,6 +104,7 @@ import { listAvailableModels, openModelStream } from "./gateway.mjs";
 import { createGoalDriver, restoredGoal, storedGoalDraft } from "./goal-mode.mjs";
 import { createGroupChat } from "./group-chat.mjs";
 import { finalReply, judgeInput, judgePrompt, parseJudgement } from "./group-turns.mjs";
+import { createRelocation, finishRelocation, handOver } from "./install-relocation.mjs";
 import { createKnownLinks } from "./known-links.mjs";
 import { createLocalExtensions, readLocalExtensionPackage } from "./local-extensions.mjs";
 import { adoptKeychain, createLocalSecrets } from "./local-secrets.mjs";
@@ -199,7 +200,7 @@ import {
 	windowTheme,
 	writeWindowState,
 } from "./window-state.mjs";
-import { repairShortcuts } from "./windows-shortcuts.mjs";
+import { launcherIn, repairShortcuts } from "./windows-shortcuts.mjs";
 import {
 	analysisFiles,
 	approveFile,
@@ -498,23 +499,27 @@ export function launchWorkbench() {
 	const formerProfiles = (enterprise?.product.formerUserDataNames ?? []).map((name) =>
 		join(app.getPath("appData"), name),
 	);
-	let profileProblem;
-	if (!app.commandLine.hasSwitch("user-data-dir")) {
-		const named = join(
+	const namedProfile = () =>
+		join(
 			app.getPath("appData"),
 			enterprise?.product.userDataName ??
 				(updateChannel?.id === "qa" ? "Flower Desktop Update QA" : "Flower Desktop Open"),
 		);
-		const { profile, problem } = migrateProfile(named, formerProfiles);
+	let profileProblem;
+	if (!app.commandLine.hasSwitch("user-data-dir")) {
+		const { profile, problem } = migrateProfile(namedProfile(), formerProfiles);
 		profileProblem = problem;
 		mkdirSync(profile, { recursive: true });
 		app.setPath("userData", profile);
 	}
-	if (formerProfiles.length)
-		useProfileAliases(app.getPath("userData"), [
-			join(app.getPath("appData"), enterprise.product.userDataName),
-			...formerProfiles,
-		]);
+	if (formerProfiles.length) useProfileAliases(app.getPath("userData"), [namedProfile(), ...formerProfiles]);
+	// 另指了资料目录（验收、隔离运行）时，重新打开要带上它；更新后那次重启也带着，但指的就是平常那一份。
+	const isolatedProfile =
+		enterprise &&
+		app.commandLine.hasSwitch("user-data-dir") &&
+		![namedProfile(), ...formerProfiles].some((path) => samePath(path, app.getPath("userData")))
+			? app.getPath("userData")
+			: undefined;
 	if (process.platform === "win32") app.setAppUserModelId(windowsAppId);
 	// WSL 助手：Main 与 worker 各用一个。安装包里在 resources/wsl，开发环境由 npm run build:wsl-helper 编译到 wsl-helper/bin。
 	const wslHelper =
@@ -10418,6 +10423,22 @@ export function launchWorkbench() {
 		},
 	]);
 	app.once("ready", async () => {
+		// 过渡用：安装目录搬走以后，从任务栏固定的旧图标打开的还是旧安装，转去打开新的。
+		if (packagedWindows && enterprise) {
+			const root = dirname(dirname(dirname(process.execPath)));
+			const { appId, userDataName } = enterprise.product;
+			const moved = await handOver({ root, channel: "enterprise", appId }, join(directory, "updates")).catch(
+				() => undefined,
+			);
+			if (moved) {
+				app.relaunch({
+					execPath: launcherIn(moved.root, userDataName, existsSync),
+					args: isolatedProfile ? [`--user-data-dir=${isolatedProfile}`] : [],
+				});
+				app.exit(0);
+				return;
+			}
+		}
 		// 代理须在 MCP 预热、更新检查与模型请求之前生效；失败时保持 Chromium 默认，即跟随系统。
 		proxy = readProxySetting(networkPath);
 		try {
@@ -10521,6 +10542,11 @@ export function launchWorkbench() {
 					})
 				: undefined;
 		if (exiting) return;
+		// 过渡用：从旧安装目录搬过来后的收尾，页面出来以后做一次。
+		let settleRelocation;
+		const launcher = installation
+			? launcherIn(installation.root, enterprise?.product.userDataName, existsSync)
+			: process.execPath;
 		if (installation) {
 			const links = {
 				read: (path) => (existsSync(path) ? shell.readShortcutLink(path) : undefined),
@@ -10530,12 +10556,13 @@ export function launchWorkbench() {
 				rename: renameSync,
 				remove: rmSync,
 			};
+			const microsoft = join(app.getPath("appData"), "Microsoft");
+			const folders = [app.getPath("desktop"), join(microsoft, "Windows", "Start Menu", "Programs")];
 			const tidyShortcuts = () => {
-				const programs = join(app.getPath("appData"), "Microsoft", "Windows", "Start Menu", "Programs");
-				for (const folder of [app.getPath("desktop"), programs]) {
+				for (const folder of folders) {
 					try {
 						const formerNames = enterprise?.product.formerNames ?? [];
-						repairShortcuts({ root: installation.root, folder, name: brand.product, formerNames, links });
+						repairShortcuts({ root: installation.root, launcher, folder, name: brand.product, formerNames, links });
 					} catch (error) {
 						// 快捷方式改不了（没有权限、正被占用）不影响使用，下次启动或退出时再试。
 						log({ category: "shortcuts-failed", message: String(error?.message ?? error) });
@@ -10544,6 +10571,18 @@ export function launchWorkbench() {
 			};
 			tidyShortcuts();
 			app.once("quit", tidyShortcuts);
+			// 把还指着旧目录的图标（含任务栏固定的）改过来，再清掉旧目录。
+			const pinned = join(microsoft, "Internet Explorer", "Quick Launch", "User Pinned", "TaskBar");
+			settleRelocation = () =>
+				finishRelocation({
+					installation,
+					directory: join(directory, "updates"),
+					launcher,
+					folders: [...folders, pinned],
+					links,
+				})
+					.then(tidyShortcuts)
+					.catch((error) => log({ category: "relocate-failed", message: String(error?.message ?? error) }));
 		}
 		window = new BrowserWindow({
 			title: brand.product,
@@ -10616,7 +10655,6 @@ export function launchWorkbench() {
 			if (attention.clear(workbench.selected) || (macOS && workbench.computerUse.enabled)) announce();
 		});
 		if (packagedWindows) {
-			const launcher = installation ? join(installation.root, "Flower Desktop.exe") : process.execPath;
 			window.setAppDetails({
 				appId: windowsAppId,
 				appIconPath: launcher,
@@ -10710,6 +10748,9 @@ export function launchWorkbench() {
 		});
 		window.webContents.on("dom-ready", () => {
 			if (window.webContents.mainFrame?.url !== page.href) return;
+			// 页面出来了才算搬成：在这之前旧安装一直留着，新的起不来还能用旧的。
+			void settleRelocation?.();
+			settleRelocation = undefined;
 			// 页面重新加载后不再有进行中的行内编辑。
 			queue.release();
 			// 重新加载的页面从收起状态开始，先撤销上一页留下的侧栏扩展。
@@ -10735,6 +10776,22 @@ export function launchWorkbench() {
 				findInstallation: () => installation,
 				relaunch: (options) => app.relaunch(options),
 				prune: prunePortableVersions,
+				// 过渡用：改名前装的，安装目录还叫旧产品名，下一次更新换到新目录。
+				...(installation &&
+					enterprise?.product.formerNames && {
+						relocation: createRelocation({
+							installation,
+							programs: join(process.env.LOCALAPPDATA ?? join(app.getPath("home"), "AppData", "Local"), "Programs"),
+							folder: enterprise.product.userDataName,
+							names: [...enterprise.product.formerNames, brand.product],
+							directory: join(directory, "updates"),
+							desktopIcon: () =>
+								[brand.product, ...enterprise.product.formerNames].some((name) =>
+									existsSync(join(app.getPath("desktop"), `${name}.lnk`)),
+								),
+							profile: isolatedProfile,
+						}),
+					}),
 				notify: announceUpdate,
 				busy: updateBusy,
 				storage: vault,
