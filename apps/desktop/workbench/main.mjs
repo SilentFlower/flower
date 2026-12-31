@@ -536,7 +536,10 @@ export function launchWorkbench() {
 		return;
 	}
 	// 运行日志：Windows 与 Linux 在资料目录的 logs 下，macOS 在 ~/Library/Logs/<应用名>。
-	app.setAppLogsPath();
+	// Mac 企业包的应用名改不了（Electron 靠它找助手程序），另指到自己的名字下，免得和开源版的日志混在一起。
+	if (macOS && enterprise)
+		app.setAppLogsPath(join(app.getPath("home"), "Library", "Logs", enterprise.product.userDataName));
+	else app.setAppLogsPath();
 	const runLog = createRunLog({ directory: app.getPath("logs"), home: app.getPath("home") });
 	const log = (entry) => runLog.write(entry);
 	if (profileProblem) log({ category: "profile-move-failed", reason: profileProblem });

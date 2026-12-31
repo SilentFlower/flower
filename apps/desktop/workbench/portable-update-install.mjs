@@ -483,6 +483,9 @@ export async function stagePortableVersion(installation, archivePath, candidate,
 	}
 }
 
+/** 删掉整个文件夹。Electron 平常的 fs 把里面的 app.asar 当成文件夹，删不掉，要用没改过的。@param {string} path 文件夹 @returns {Promise<void>} 删完 */
+export const removeFolder = (path) => rm(path, { recursive: true, force: true, maxRetries: 3 });
+
 /** 这个文件夹是不是便携安装。@param {string} root 文件夹 @returns {Promise<boolean>} 是否带安装标记 */
 export async function managedFolder(root) {
 	return (await readText(join(root, managedMarker), 100).catch(() => "")).trimEnd() === managedIdentity;

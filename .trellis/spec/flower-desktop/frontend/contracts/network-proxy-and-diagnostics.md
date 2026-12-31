@@ -76,7 +76,7 @@ diagnosticText(info, home) / diagnosticBundle(text, logs)
 
 ### 3. Contracts
 
-- 位置：`launchWorkbench` 设定 userData 后 `app.setAppLogsPath()`，Windows/Linux 为 `<userData>/logs`，macOS 为 `~/Library/Logs/<应用名>`。当前文件 `flower-desktop.log`；写入后会超过上限时改名为 `flower-desktop-YYYYMMDD-HHmmss-SSS.log`。创建时与每次轮转后删除修改时间早于 7 天的 `flower-desktop*.log`。写入串行，任何文件错误静默。
+- 位置：`launchWorkbench` 设定 userData 后 `app.setAppLogsPath()`，Windows/Linux 为 `<userData>/logs`，macOS 为 `~/Library/Logs/<应用名>`，企业包为 `~/Library/Logs/<userDataName>`（应用名改不了，默认会和开源版混在一起）。当前文件 `flower-desktop.log`；写入后会超过上限时改名为 `flower-desktop-YYYYMMDD-HHmmss-SSS.log`。创建时与每次轮转后删除修改时间早于 7 天的 `flower-desktop*.log`。写入串行，任何文件错误静默。
 - 内容：只记元数据。字符串经 `redact`（网址只留协议与主机，止于全角标点；`Authorization` 与 `Cookie` 请求头整段、`sk-`、JWT、`api_key`/`token`/`password` 等键值（值带引号时取到引号为止）与 32 位以上长串换成 `[redacted]`；主目录换成 `~`）并截断到 300 字符。模型错误只记 gateway 提取的错误码与连接错误码；MCP 连接失败不含 stdio 的 stderr。
 - 诊断页的「检查结果」含 WSL 加速（`wsl-acceleration`，见「WSL 助手」）；导出改为诊断包，见 [诊断包](./diagnostic-pack.md)。
 - 白屏排查：`renderer-gone` 只说明页面进程没了；`process-gone` 是显卡、网络等 Chromium 子进程退出（`kind` 为进程类型，启动失败时 `code` 为 Windows 错误码），须在 `ready` 前登记，正常退出与 Flower 自己派生的进程（`node.mojom.NodeService`，对话的工作进程另有 `worker-exit`）不记；`page-failed` 只记主框架、不记网址，-3（被新的加载取代）不算；`page-unresponsive` 之后没有 `page-responsive` 说明一直没恢复。正常启动只有 `app-start` 一行，不能据此判断启动卡住。

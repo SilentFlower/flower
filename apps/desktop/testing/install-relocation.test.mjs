@@ -208,9 +208,19 @@ test("收尾：旧目录的图标都改到新入口，再清掉应用自己的�
 	]);
 	for (const name of [...store.keys(), "不是快捷方式.txt"]) await writeFile(join(shortcuts, name), "");
 	const nameOf = (path) => path.slice(shortcuts.length + 1);
+	// 任务栏固定的「此电脑」没有目标文件，Electron 读它会抛错；内容里有旧目录名字的才当成自己的。
+	const unreadable = new Map([
+		["此电脑.lnk", "::{20D04FE0-3AEA-1069-A2D8-08002B30309D}"],
+		["坏的.lnk", old],
+	]);
+	const unread = (name) => writeFile(join(shortcuts, name), Buffer.from(unreadable.get(name), "utf16le"));
+	await unread("此电脑.lnk");
 	let broken = true;
 	const links = {
-		read: (path) => store.get(nameOf(path)),
+		read(path) {
+			if (unreadable.has(nameOf(path))) throw new Error("Failed to read shortcut link");
+			return store.get(nameOf(path));
+		},
 		update(path, change) {
 			if (broken && nameOf(path) === "某一版.lnk") throw new Error("正被占用");
 			store.set(nameOf(path), { ...store.get(nameOf(path)), ...change });
@@ -230,7 +240,11 @@ test("收尾：旧目录的图标都改到新入口，再清掉应用自己的�
 	await assert.rejects(finish(), /占用/);
 	assert.equal((await readdir(join(old, "versions"))).length, 2, "图标没改完时不删旧目录");
 	broken = false;
-	assert.equal(await finish(), true);
+	await unread("坏的.lnk");
+	await assert.rejects(finish(), /Failed to read/);
+	assert.equal((await readdir(join(old, "versions"))).length, 2, "可能是自己的图标读不出时不删旧目录");
+	await rm(join(shortcuts, "坏的.lnk"));
+	assert.equal(await finish(), true, "读不出「此电脑」不挡清理");
 	const now = { target: launcher, cwd: target, icon: launcher, iconIndex: 0 };
 	assert.deepEqual(store.get("固定的.lnk"), { ...now, toast: 1 });
 	assert.deepEqual([store.get("某一版.lnk"), store.get("新名字.lnk")], [now, now]);

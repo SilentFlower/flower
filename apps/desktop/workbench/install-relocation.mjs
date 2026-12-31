@@ -6,13 +6,14 @@
  */
 import { spawn } from "node:child_process";
 import { lstatSync, readdirSync, readFileSync, rmSync } from "node:fs";
-import { readdir, rm, rmdir } from "node:fs/promises";
+import { readdir, readFile, rm, rmdir } from "node:fs/promises";
 import { basename, join } from "node:path";
 import {
 	findPortableInstallation,
 	hashFile,
 	managedFolder,
 	openRegular,
+	removeFolder,
 	removeVersions,
 	samePath,
 } from "./portable-update-install.mjs";
@@ -62,6 +63,21 @@ const listFolder = (folder) =>
 		if (error.code === "ENOENT") return [];
 		throw error;
 	});
+
+/**
+ * 一个快捷方式指向哪里。固定在任务栏的「此电脑」这类没有目标文件的，Electron 会读不出：只要内容里没有旧目录的名字就跳过，
+ * 否则有这种图标的电脑永远清不掉旧目录；有的才抛错，留到下次。
+ * @param {{read: Function}} links 读写快捷方式 @param {string} path 快捷方式 @param {string} from 旧安装目录 @returns {Promise<string | undefined>} 目标
+ */
+async function targetOf(links, path, from) {
+	try {
+		return links.read(path)?.target;
+	} catch (error) {
+		// 快捷方式里的各级文件夹名按 UTF-16 存。
+		if ((await readFile(path)).includes(Buffer.from(basename(from), "utf16le"))) throw error;
+		return undefined;
+	}
+}
 
 /** 记下搬家的进展。@param {string} directory 更新缓存目录 @param {object} attempt 记录 @returns {Promise<void>} 写好 */
 const note = (directory, attempt) => writeJson(join(directory, "relocate.json"), attempt);
@@ -133,9 +149,10 @@ export function createRelocation({
 			// 备好之后可能过了几天，运行前再核对一遍。
 			await verify(file, candidate.installer);
 			if (!usable(target, directory)) throw new Error("新的安装位置已有其他文件。");
-			// 装完过、只是起不来的不能先删：图标已经指向那里，靠它的启动入口退回旧的，这次再装不成就都点不开了。直接覆盖。
-			if (!versionIn(target)) await rm(target, { recursive: true, force: true });
+			// 先记下再动手：后面哪一步失败，这一版下次都改走更新包，不会每次退出都卡在这里。
 			await note(directory, { version: candidate.version, from: root, target });
+			// 装完过、只是起不来的不能先删：图标已经指向那里，靠它的启动入口退回旧的，这次再装不成就都点不开了。直接覆盖。
+			if (!versionIn(target)) await removeFolder(target);
 			const child = start(
 				file,
 				[
@@ -211,7 +228,7 @@ export async function finishRelocation({ installation, directory, launcher, fold
 			for (const name of await listFolder(folder)) {
 				if (!name.toLowerCase().endsWith(".lnk")) continue;
 				const path = join(folder, name);
-				const target = links.read(path)?.target;
+				const target = await targetOf(links, path, from);
 				if (
 					target?.toLowerCase().startsWith(inside) &&
 					programs.some((name) => target.toLowerCase().endsWith(`\\${name.toLowerCase()}`))
