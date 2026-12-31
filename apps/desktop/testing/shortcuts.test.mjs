@@ -105,7 +105,8 @@ test("快捷键清单分「全局」「输入框」「右栏」三组，按平�
 			listed.find((entry) => entry.group === group).items.find((item) => item.label === label).combos;
 		assert.deepEqual(combos("全局", "打开设置"), [[mac ? "⌘" : "Ctrl", ","]]);
 		assert.deepEqual(combos("全局", "切到侧栏第 1～9 个会话（按住片刻显示序号）"), [[mac ? "⌘" : "Ctrl", "1…9"]]);
-		assert.deepEqual(combos("输入框", "发送"), [["Enter"]]);
+		assert.deepEqual(combos("输入框", "发送；运行中直接插话"), [["Enter"]]);
+		assert.deepEqual(combos("输入框", "运行中排到下一轮"), [[mac ? "⌘" : "Ctrl", mac ? "Return" : "Enter"]]);
 		assert.deepEqual(combos("输入框", "调整排队消息的顺序"), [
 			[mac ? "⌥" : "Alt", "↑"],
 			[mac ? "⌥" : "Alt", "↓"],

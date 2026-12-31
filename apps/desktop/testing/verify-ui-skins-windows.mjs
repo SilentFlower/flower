@@ -267,12 +267,7 @@ try {
 	await slow.locator('[data-part="message-status"][data-state="running"]').waitFor();
 	await by("prompt").fill("慢：改成二月");
 	await by("send").click();
-	await page
-		.locator("#queue .queue-item")
-		.filter({ hasText: "慢：改成二月" })
-		.getByRole("button", { name: "插话" })
-		.click();
-	await slow.locator(".steer-message").waitFor({ timeout: 30000 });
+	await slow.locator(".steer-row:not(.steer-waiting)").waitFor({ timeout: 30000 });
 	const steer = await slow.evaluate((turn) => {
 		const reply = turn.querySelector('[data-part="message"][data-role="assistant"]');
 		const box = reply.getBoundingClientRect();

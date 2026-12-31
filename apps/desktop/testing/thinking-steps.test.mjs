@@ -368,6 +368,212 @@ test("插话之后的步骤与思考列在那条插话下面，前一段收成�
 	assert.equal(row().dataset.status, undefined, "后面还有正文");
 });
 
+/** 载入会话组件并建一条时间线，正文视图直接写原文。@returns {object} 页面、时间线更新与取节点的方法 */
+function timelineOf(actions = {}) {
+	const page = load();
+	const { window, document, agentUI } = page;
+	window.flowerMarkdown = {
+		view: (root) => ({
+			update(source) {
+				if (root.textContent !== source) root.textContent = source;
+			},
+			flush() {},
+			dispose() {},
+		}),
+	};
+	window.flowerAttachments = { view: () => Object.assign(() => {}, { dispose() {} }) };
+	window.flowerBrand = { avatar: "", name: "Flower" };
+	const scroll = document.createElement("div");
+	const root = document.createElement("div");
+	scroll.append(root);
+	document.body.append(scroll);
+	const thread = agentUI.thread(root, scroll, actions, document.createElement("button"));
+	const command = (id, from, to, textOffset, label) => ({
+		toolCallId: id,
+		toolName: "run_command",
+		target: `cat ${id}\n| head`,
+		...(label && { label }),
+		startedAt: page.now() + from,
+		...(to && { endedAt: page.now() + to }),
+		...(textOffset !== undefined && { textOffset }),
+	});
+	return {
+		...page,
+		root,
+		thread,
+		command,
+		show: (...records) => thread.update(records),
+		/** 过程里看得见的各节，按显示顺序：进展写原文，步骤写标题。@param {Element} box 过程 @returns {string[]} 各节 */
+		pieces: (box) =>
+			[...box.querySelector(".step-process-body").children].map((node) =>
+				node.dataset.part === "message-progress" ? node.textContent : `[${node.querySelector(".step-title").textContent}]`,
+			),
+		box: (index = 0) => root.querySelectorAll(".step-process")[index],
+		body: (index = 0) => root.querySelectorAll('[data-part="message-body"]')[index].textContent,
+		live: () => root.querySelector(".reply-live"),
+	};
+}
+
+test("进展：运行中与步骤按先后平铺，末尾写正在做什么与整轮合计；完成后收成一行，只留答复", () => {
+	const { show, pieces, box, body, live, root, command, now, tick } = timelineOf();
+	const first = "我先看报错。";
+	const second = "\n\n配置没问题，接着查网络。";
+	const began = now();
+	const base = { requestId: "a", status: "running", input: "看看", startedAt: began, thoughts: [] };
+	const steps = [command("a", 0, 1000, first.length), command("b", 1000, 2000, first.length, "核对配置")];
+
+	// 还没动手：先显示在正文里。
+	show({ ...base, text: first, steps: [] });
+	assert.equal(body(), first);
+	assert.equal(box().hasAttribute("hidden"), true);
+	// 开始用工具：就地变成进展。
+	show({ ...base, text: first, steps });
+	assert.deepEqual(pieces(box()), [first, "[运行 2 条命令]"]);
+	assert.equal(body(), "");
+	assert.equal(root.querySelector('[data-part="step-list"]').hidden, true, "原来的步骤框让位");
+	const text = first + second;
+	const running = [...steps, command("c", 5000, undefined, text.length, "抓包看网关")];
+	tick(8000);
+	show({ ...base, text, steps: running });
+	assert.deepEqual(pieces(box()), [first, "[运行 2 条命令]", second.trim(), "[运行 1 条命令]"]);
+	assert.deepEqual(
+		[...box().querySelectorAll(".step-brief")].map(({ open }) => Boolean(open)),
+		[false, false],
+		"夹在中间的步骤先收起",
+	);
+	assert.equal(box().querySelector("summary").hasAttribute("hidden"), true, "平铺时没有总标题");
+	assert.equal(box().dataset.part, undefined, "平铺时皮肤不加框");
+	assert.equal(live().querySelector(".reply-live-text").textContent, "正在抓包看网关");
+	assert.equal(live().querySelector(".reply-live-clock").textContent, " · 3 秒");
+	assert.equal(live().querySelector(".reply-live-total").textContent, "共 3 步 · 8 秒");
+
+	// 完成：收成一行，下面只留答复。
+	const done = running.map((step) => ({ ...step, endedAt: step.endedAt ?? began + 9000 }));
+	show({ ...base, status: "succeeded", endedAt: began + 10_000, text: `${text}\n\n是机房拦的。`, steps: done });
+	assert.equal(box().open, false);
+	assert.equal(box().dataset.part, "step-list");
+	assert.equal(box().querySelector("summary").textContent, "已处理 10 秒 · 2 条进展、3 步");
+	assert.equal(body(), "是机房拦的。");
+	assert.equal(live().hidden, true);
+	// 用户展开后再更新不会被收回去。
+	box().open = true;
+	show({ ...base, status: "succeeded", endedAt: began + 10_000, text: `${text}\n\n是机房拦的。`, steps: done });
+	assert.equal(box().open, true);
+});
+
+test("进展：取消与失败的保持展开；没说过话的、没记下位置的旧记录照旧是一个步骤框加正文", () => {
+	const { show, pieces, box, body, root, command, now } = timelineOf();
+	const said = "先看一下。";
+	const base = { requestId: "a", input: "看看", startedAt: now(), endedAt: now() + 3000, thoughts: [] };
+	show({ ...base, status: "cancelled", text: said, steps: [command("a", 0, 1000, said.length)] });
+	assert.equal(box().open, true);
+	assert.deepEqual(pieces(box()), [said, "[运行 1 条命令]"]);
+	assert.equal(box().querySelector("summary").textContent, "已取消，耗时 3 秒 · 1 条进展、1 步");
+
+	const list = (id) =>
+		root.querySelector(`[data-request="${id}"] [data-part="step-list"]`) ??
+		root.lastElementChild.querySelector('[data-part="step-list"]');
+	for (const steps of [[command("b", 0, 1000, 0)], [command("b", 0, 1000)]]) {
+		show({ ...base, requestId: "b", status: "succeeded", text: "先看一下。看完了。", steps });
+		assert.equal(box().hasAttribute("hidden"), true);
+		assert.equal(list("b").querySelector(".step-title").textContent, "已处理 3 秒 · 运行 1 条命令");
+		assert.equal(body(), "先看一下。看完了。");
+	}
+});
+
+test("进展：插话前后各自切分，答复从最后一次工具调用之后算起；插话前的那段运行中不收", () => {
+	const { show, pieces, box, body, root, command, now, live } = timelineOf();
+	const began = now();
+	const one = "查配置。";
+	const two = "\n\n看到新截图了，继续查。";
+	const steers = [{ steerId: "s", input: "完全请求不了", at: began + 3000, textOffset: one.length }];
+	const steps = [command("a", 0, 2000, one.length), command("b", 4000, undefined, (one + two).length)];
+	const running = { requestId: "a", status: "running", input: "看看", startedAt: began, thoughts: [], steers, steps };
+	show({ ...running, text: one + two });
+	assert.deepEqual(pieces(box(0)), [one, "[运行 1 条命令]"]);
+	assert.equal(box(0).querySelector("summary").hasAttribute("hidden"), true);
+	assert.deepEqual(pieces(box(1)), [two.trim(), "[运行 1 条命令]"]);
+	assert.match(live().textContent, /共 2 步/);
+	const done = [steps[0], { ...steps[1], endedAt: began + 6000 }];
+	show({ ...running, status: "succeeded", endedAt: began + 7000, steps: done, text: `${one}${two}\n\n结论。` });
+	assert.deepEqual(
+		[0, 1].map((index) => box(index).querySelector("summary").textContent),
+		["已处理 3 秒 · 1 条进展、1 步", "已处理 4 秒 · 1 条进展、1 步"],
+	);
+	assert.deepEqual([body(0), body(1)], ["", "结论。"]);
+	assert.equal(root.querySelectorAll('[data-part="message-steer"]').length, 1);
+});
+
+test("命令步骤：标题写模型给的说明，点开是命令原文；带说明的不合并，没有说明的写命令本身", () => {
+	const { agentUI, document, now } = load();
+	const steps = agentUI.toolSteps();
+	document.body.append(steps.node);
+	const step = (id, extra) => ({
+		toolCallId: id,
+		toolName: "run_command",
+		startedAt: now(),
+		endedAt: now() + 1,
+		...extra,
+	});
+	const list = [
+		step("a", { target: "git log -3\n  --stat", label: "查看最近三次提交" }),
+		step("b", { target: "git status", label: "看有没有没提交的" }),
+		step("c", { target: "npm test" }),
+		step("d", { target: "npm run\nlint" }),
+	];
+	steps.update(list.slice(0, 3), { status: "succeeded", steps: list, startedAt: now(), endedAt: now() + 5 });
+	const lines = () => [...steps.node.querySelectorAll(":scope > ol > li")];
+	assert.deepEqual(
+		lines().map((line) => line.querySelector(".step-what").textContent),
+		["查看最近三次提交", "看有没有没提交的", "已运行 npm test"],
+	);
+	assert.equal(lines()[0].querySelector(".step-command").textContent, "git log -3\n  --stat");
+	assert.equal(lines()[2].querySelector(".step-command"), null, "一行放得下的不用点开");
+	steps.update([list[3]], { status: "succeeded", steps: [list[3]], startedAt: now(), endedAt: now() + 5 });
+	assert.equal(lines()[0].querySelector(".step-what").textContent, "已运行 npm run lint");
+	assert.equal(lines()[0].querySelector(".step-command").textContent, "npm run\nlint");
+	assert.equal(agentUI.stepProgress({ ...list[0], endedAt: undefined }), "正在查看最近三次提交");
+	assert.equal(agentUI.stepProgress({ ...list[0], endedAt: undefined, label: "正在抓包" }), "正在抓包");
+});
+
+test("还没送达的插话：排在回复末尾，可停止并发送；送达后由正式的那一条接替，不重复", () => {
+	const calls = [];
+	const { show, root, now } = timelineOf({ steerNow: (id) => calls.push(id) });
+	const base = {
+		requestId: "a",
+		status: "running",
+		input: "看看",
+		text: "在查。",
+		startedAt: now(),
+		steps: [],
+		thoughts: [],
+	};
+	const item = (id, input, extra) => ({ id, input, attachments: [], steering: true, ...extra });
+	const rows = () => [...root.querySelectorAll('[data-part="message-steer"]')];
+	const words = () =>
+		rows().map(
+			(row) => `${row.querySelector(".steer-label").textContent}：${row.querySelector(".steer-text").textContent}`,
+		);
+	show({ ...base, waitingSteers: [item("s1", "先别删"), item("s2", "只看看")] });
+	assert.deepEqual(words(), ["插话 · 等这一步结束：先别删", "插话 · 等这一步结束：只看看"]);
+	assert.deepEqual(
+		rows().map(({ dataset }) => dataset.status),
+		["below", "above last"],
+	);
+	assert.ok(rows()[0].previousElementSibling === root.querySelector(".reply-live"), "在运行状态那一行下面");
+	rows()[1].querySelector(".steer-now").click();
+	assert.deepEqual(calls, ["s2"]);
+	show({ ...base, waitingSteers: [item("s2", "只看看", { sending: true })] });
+	assert.deepEqual(words(), ["正在停止，马上发送…：只看看"]);
+	assert.equal(rows()[0].querySelector(".steer-now").hasAttribute("hidden"), true);
+	// 送达事件先到、排队还没移走。
+	const steers = [{ steerId: "s2", input: "只看看", at: now(), textOffset: 3 }];
+	show({ ...base, steers, waitingSteers: [item("s2", "只看看")] });
+	assert.deepEqual(words(), ["插话：只看看"]);
+	show({ ...base, steers });
+	assert.equal(rows().length, 1);
+});
+
 test("子代理与伙伴往来的卡片按派出它的时候归段：插话之前派出的留在上面并照常更新，之后的在插话下面", () => {
 	const { window, agentUI, document, run, now } = load();
 	window.flowerMarkdown = { view: () => ({ update() {}, flush() {}, dispose() {} }) };
@@ -436,7 +642,7 @@ test("子代理与伙伴往来的卡片按派出它的时候归段：插话之�
 	assert.equal(row.dataset.status, undefined, "下面有卡片，不算没有内容");
 	assert.deepEqual(
 		[...row.parentElement.children].slice(1).map(({ className }) => className),
-		["steer-row", "step-list", "subagent-card", "delegation-card", "tier3-share-piece", "reply-live"],
+		["steer-row", "step-list", "step-process", "subagent-card", "delegation-card", "tier3-share-piece", "reply-live"],
 	);
 	assert.deepEqual(
 		[...root.querySelectorAll(".subagent-delivered")].map(({ hidden }) => hidden),

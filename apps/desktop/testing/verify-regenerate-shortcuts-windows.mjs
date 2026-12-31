@@ -164,7 +164,7 @@ try {
 		},
 		{ profile, workspace },
 	);
-	await page.waitForFunction(() => !document.querySelector("#model-picker-open").disabled);
+	await page.waitForFunction(() => document.querySelector("#model-picker-open")?.disabled === false);
 	assert.equal(await page.evaluate(() => window.flower.platform), "win32");
 	await by("theme-open").click();
 	await by("service-name").fill("本地验收模型");
@@ -278,7 +278,10 @@ try {
 	await send("长任务");
 	await until(async () => (await lastTask().getAttribute("data-status")) === "running", "长任务运行");
 	assert.equal(await page.locator("#timeline .regenerate-turn:visible").count(), 0);
-	const queued = await page.evaluate((id) => window.flower.submit(id, "排队消息"), session);
+	const queued = await page.evaluate(
+		(id) => window.flower.submit(id, "排队消息", false, undefined, { later: true }),
+		session,
+	);
 	assert(queued.queued);
 	await page.evaluate(({ id, item }) => window.flower.holdQueueItem(id, item), { id: session, item: queued.queued });
 	longGate.resolve();
@@ -301,7 +304,7 @@ try {
 	});
 	page = await app.firstWindow();
 	page.setDefaultTimeout(15000);
-	await page.waitForFunction(() => !document.querySelector("#model-picker-open").disabled);
+	await page.waitForFunction(() => document.querySelector("#model-picker-open")?.disabled === false);
 	await until(async () => (await state()).selected === session, "重启后回到验收会话");
 	assert.deepEqual(
 		(await history(session)).map(({ requestId }) => requestId),

@@ -29,15 +29,22 @@ test("子代理工具写明派发数量或标题，控制动作写明操作", ()
 	assert.equal(describeToolCall("subagent", { action: "unknown" }, names), undefined);
 });
 
-test("命令、搜索与命令管理写明内容，长命令截断", () => {
-	assert.equal(describeToolCall("run_command", { command: "npm   test\n -- --watch" }, names), "npm test -- --watch");
-	assert.equal(
-		describeToolCall("run_command", { command: "npm run dev", background: true }, names),
-		"后台：npm run dev",
+test("命令、搜索与命令管理写明内容；命令保留换行，带模型写的一句说明", () => {
+	assert.deepEqual(
+		describeToolCall("run_command", { command: " cd src\nnpm test ", description: " 跑一遍\n单测 " }, names),
+		{ target: "cd src\nnpm test", label: "跑一遍 单测" },
 	);
-	const long = describeToolCall("run_command", { command: "x".repeat(200) }, names);
-	assert.equal(Array.from(long).length, 120);
-	assert.ok(long.endsWith("…"));
+	assert.deepEqual(
+		describeToolCall("run_command", { command: "npm run dev", background: true, description: "" }, names),
+		{
+			target: "后台：npm run dev",
+		},
+	);
+	const long = describeToolCall("run_command", { command: "x".repeat(2000), background: true }, names).target;
+	assert.ok(Array.from(long).length <= 1000 && long.endsWith("…"), "不超过运行时保留的 1000 字，截断时看得出");
+	assert.equal(describeToolCall("run_command", { description: "只有说明" }, names), undefined);
+	const wordy = describeToolCall("run_command", { command: "ls", description: "长".repeat(200) }, names);
+	assert.equal(wordy.label, "长".repeat(60));
 	assert.equal(
 		describeToolCall("search_files", { pattern: "TODO", path: "src", glob: "*.ts" }, names),
 		"TODO · src · *.ts",

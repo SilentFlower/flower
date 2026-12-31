@@ -57,7 +57,7 @@ test("渲染中文强调、嵌套列表、引用、代码和 GFM 表格", () => 
 	assert.match(html, /<blockquote>\s*<p>使用 <code>notes\.txt<\/code>/);
 	assert.match(
 		html,
-		/<div class="code-block"><div class="code-header"><span class="code-language">text<\/span><button type="button" class="code-copy" data-code-copy><svg class="icon" aria-hidden="true"><use href="#icon-copy"\/><\/svg><span>复制<\/span><\/button><\/div><pre class="soft-scroll"[^>]*><code class="hljs language-text">&lt;代码&gt;&amp;<\/code><\/pre><\/div>/,
+		/<div class="code-block" data-kind="text"><div class="code-header"><span class="code-language">text<\/span><button type="button" class="code-copy" data-code-copy><svg class="icon" aria-hidden="true"><use href="#icon-copy"\/><\/svg><span>复制<\/span><\/button><\/div><pre class="soft-scroll"[^>]*><code class="hljs language-text">&lt;代码&gt;&amp;<\/code><\/pre><\/div>/,
 	);
 	assert.match(html, /<div class="markdown-table-scroll soft-scroll"[^>]*><table>/);
 	assert.match(render("首段\n\n等待 **半个"), /<p>等待 \*\*半个<\/p>/);
@@ -219,6 +219,35 @@ test("代码块按标注语言高亮，标题栏显示原始标记，复制按�
 	const long = `let a = 1;\n`.repeat(flowerMarkdownSyntax.HIGHLIGHT_LIMIT / 10);
 	assert.doesNotMatch(render(`\`\`\`js\n${long}\`\`\``), /hljs-/);
 	assert.match(render(`\`\`\`js\n${long.slice(0, 2000)}\`\`\``), /hljs-/);
+});
+
+test("文稿卡片：邮件、文稿与带主题行的纯文本按正文显示，复制到的是原文；没标语言的文字换行，代码不受影响", () => {
+	const block = (source) => {
+		const { document } = parseHTML(`<main>${render(source)}</main>`);
+		const node = document.querySelector(".code-block");
+		return {
+			kind: node.dataset.kind,
+			title: node.querySelector(".code-language").textContent,
+			text: node.querySelector("pre > code").textContent,
+			bold: node.querySelector("strong")?.textContent,
+			html: node.innerHTML,
+		};
+	};
+	const mail = "Subject: Outage <now>\n\nHello & hi,";
+	const fence = (lang, text) => `\`\`\`${lang}\n${text}\n\`\`\``;
+	for (const lang of ["邮件", "email", "Email", "text", ""]) {
+		const shown = block(fence(lang, mail));
+		assert.deepEqual([shown.kind, shown.title, shown.text.trimEnd()], ["draft", "邮件", mail], lang);
+		assert.equal(shown.bold, "Subject: Outage <now>");
+	}
+	assert.deepEqual(
+		["文稿", "draft"].map((lang) => block(fence(lang, "各位同事：\n明天停电。")).title),
+		["文稿", "文稿"],
+	);
+	assert.equal(block(fence("邮件", "主题：周报\n正文")).bold, "主题：周报");
+	assert.deepEqual([block(fence("text", "┌──┐\n└──┘")).kind, block(fence("", "普通输出")).kind], ["text", "text"]);
+	const code = block(fence("yaml", "subject: 不是邮件"));
+	assert.deepEqual([code.kind, code.bold], [undefined, undefined]);
 });
 
 test("同一原文两次渲染输出一致，流式更新不会反复替换节点", () => {

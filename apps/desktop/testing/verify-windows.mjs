@@ -762,7 +762,7 @@ try {
 	await page.screenshot({ path: join(evidence, "返回运行中的会话.png") });
 	results.push("切到其他会话再后退时，恢复运行状态、已流出的消息和原草稿");
 	await input.fill("排队取消验证");
-	await send.click();
+	await input.press("Control+Enter");
 	const queued = page.locator("#queue .queue-item").filter({ hasText: "排队取消验证" });
 	await queued.waitFor();
 	await openPicker(page);

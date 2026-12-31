@@ -595,9 +595,10 @@ window.agentUI = (() => {
 	 * @param {HTMLTextAreaElement} input 输入框
 	 * @param {HTMLButtonElement} submit 提交按钮
 	 * @param {() => string[]} [history] 当前会话已发输入，旧到新
+	 * @param {() => void} [later] 按 Ctrl/⌘ + 回车时的另一种发法（排到下一轮），没有时这组按键不处理
 	 * @returns {void}
 	 */
-	function bindComposer(input, submit, history) {
+	function bindComposer(input, submit, history, later) {
 		const recall = inputRecall();
 		let composing = false;
 		input.addEventListener("compositionstart", () => {
@@ -626,8 +627,7 @@ window.agentUI = (() => {
 				event.key !== "Enter" ||
 				event.shiftKey ||
 				event.altKey ||
-				event.ctrlKey ||
-				event.metaKey ||
+				((event.ctrlKey || event.metaKey) && !later) ||
 				event.isComposing ||
 				composing ||
 				event.keyCode === 229
@@ -636,18 +636,21 @@ window.agentUI = (() => {
 			event.preventDefault();
 			// 没写字也没附件时回车什么也不做：发送键这时可能是停止键，回车永远不会停止运行。
 			const ready = input.value.trim() || submit.dataset.state !== "stop";
-			if (!event.repeat && !submit.disabled && ready) submit.click();
+			if (event.repeat || submit.disabled || !ready) return;
+			if (event.ctrlKey || event.metaKey) later();
+			else submit.click();
 		});
 	}
 
 	/**
-	 * 发送键的状态：没有要发的（文字或附件）且有可停止的运行时是停止；有要发的时会话忙或队列里还有消息是排队，否则是发送。
-	 * @param {{text: string, files?: number, running: boolean, busy: boolean}} view 输入框文字、附件数、有没有可停止的运行、会话是否忙
+	 * 发送键的状态：没有要发的（文字或附件）且有可停止的运行时是停止；有要发的时，能直接插进正在进行的回复就是发送，
+	 * 会话忙或队列里还有消息是排队，否则是发送。
+	 * @param {{text: string, files?: number, running: boolean, busy: boolean, steer?: boolean}} view 输入框文字、附件数、有没有可停止的运行、会话是否忙、现在发送会不会直接插话
 	 * @returns {"stop" | "queue" | "send"} 状态
 	 */
-	function sendState({ text, files = 0, running, busy }) {
+	function sendState({ text, files = 0, running, busy, steer = false }) {
 		if (!text.trim() && !files) return running ? "stop" : "send";
-		return busy ? "queue" : "send";
+		return busy && !steer ? "queue" : "send";
 	}
 
 	/**
@@ -1413,12 +1416,25 @@ window.agentUI = (() => {
 		"ask_partner",
 	]);
 	/** 展示用目标只保留最后一级，完整路径放在悬停提示。@param {object} step 工具步骤 @returns {string} 目标名 */
-	const targetName = ({ toolName, target }) =>
-		plainTargets.has(toolName) ? (target ?? "") : (target?.split("/").at(-1) ?? "");
+	const targetName = ({ toolName, target }) => {
+		if (!plainTargets.has(toolName)) return target?.split("/").at(-1) ?? "";
+		// 命令的目标是带换行的原文，标题里压成一行；完整的点开看。
+		return toolName === "run_command" ? (target ?? "").replace(/\s+/g, " ").slice(0, 200) : (target ?? "");
+	};
+
+	/**
+	 * 一步的一句话：模型写了说明的用说明，否则是动作加目标。
+	 * @param {object} step 工具步骤 @param {string} verb 动作 @param {boolean} running 是否正在进行
+	 * @returns {string} 如「正在查看最近三次提交」「已读取 notes.txt」
+	 */
+	const stepWords = (step, verb, running) => {
+		if (!step.label) return `${verb} ${targetName(step)}`.trim();
+		return running && !step.label.startsWith("正在") ? `正在${step.label}` : step.label;
+	};
 
 	/** 步骤的一句话，如「正在读取 notes.txt」，已结束的为「已读取 notes.txt」。@param {object} step 工具步骤 @returns {string} 文案 */
 	const stepProgress = (step) =>
-		`${(toolActions[step.toolName] ?? otherAction)[step.endedAt ? 1 : 0]} ${targetName(step)}`.trim();
+		stepWords(step, (toolActions[step.toolName] ?? otherAction)[step.endedAt ? 1 : 0], !step.endedAt);
 
 	// 运行中展开区最多列出的行数（只裁展示，计数、合并与思考的位置仍按全部步骤）。
 	const recentRows = 5;
@@ -1506,7 +1522,7 @@ window.agentUI = (() => {
 		const current = steps.findLast(({ endedAt }) => !endedAt);
 		if (current) {
 			const [doing] = toolActions[current.toolName] ?? otherAction;
-			return { text: `${doing} ${targetName(current)}`.trim(), since: current.startedAt };
+			return { text: stepWords(current, doing, true), since: current.startedAt };
 		}
 		// 本轮的全部步骤（含不在这里列出的，如提问）都算：等的是最后一件事之后的回复。
 		const since = Math.max(
@@ -1523,11 +1539,14 @@ window.agentUI = (() => {
 
 	/**
 	 * 渲染工具步骤与思考：运行中展开显示当前动作、这一步的用时、总步数与最近几行，结束后折叠为耗时与动作计数。
+	 * @param {{brief?: boolean}} [options] brief 为夹在两条进展之间的一段：始终先收起，标题只写做了几步，不计时，展开列出全部
 	 * @returns {object} 节点与更新接口
 	 */
-	function toolSteps() {
+	function toolSteps({ brief = false } = {}) {
 		const node = element("details", "step-list");
-		node.dataset.part = "step-list";
+		// 夹在进展之间的不带公开标记：给执行过程加框的皮肤框住的是外面那一层，里面再框会一层套一层。
+		if (brief) node.classList.add("step-brief");
+		else node.dataset.part = "step-list";
 		const summary = element("summary");
 		const title = element("span", "step-title");
 		const clock = element("span", "step-clock");
@@ -1626,7 +1645,7 @@ window.agentUI = (() => {
 				const running = activeStatuses.has(record.status);
 				const reasoning = record.status === "running" && !record.awaitingAnswer && Boolean(record.reasoning);
 				// 计时在判断是否重绘之前处理：视图移出页面后计时已停，重新挂上时即使内容没变也要接着走。
-				runClock(running && record.startedAt ? { steps, record, waiting } : undefined);
+				runClock(running && !brief && record.startedAt ? { steps, record, waiting } : undefined);
 				// 思考原文可能很长，只用段数、末段长度与各段时长判断是否变化。
 				const key = JSON.stringify([
 					steps,
@@ -1646,22 +1665,20 @@ window.agentUI = (() => {
 				previous = key;
 				node.hidden = steps.length === 0 && thoughts.length === 0 && !reasoning;
 				// 只在运行与结束之间切换时改变展开状态，保留用户手动展开或收起的选择。
-				if (active !== running) node.open = running;
+				if (!brief && active !== running) node.open = running;
 				active = running;
-				if (running) {
+				if (brief) title.textContent = stepCounts(steps) || `思考 ${Math.max(thoughts.length, 1)} 段`;
+				else if (running) {
 					// 还没有开始时刻（排队中）时不计时，只写说法。
 					if (!live) title.textContent = activity(steps, record, waiting).text;
 				} else {
-					const ending = endings[record.status] ?? "已结束";
-					const spent = record.startedAt && record.endedAt ? ` ${duration(record.endedAt - record.startedAt)}` : "";
-					const label = ending.endsWith("耗时") && !spent ? ending.slice(0, -3) : `${ending}${spent}`;
 					const counts = [stepCounts(steps), thoughts.length ? `思考 ${thoughts.length} 段` : ""];
-					title.textContent = `${label} · ${counts.filter(Boolean).join("、")}`;
+					title.textContent = `${endingLabel(record)} · ${counts.filter(Boolean).join("、")}`;
 				}
 				const rows = timeline(steps, thoughts, record.steps ?? steps, running);
 				// 正在进行的思考和「前面还有几项」都算一行：满了以后总行数不变，步骤框不会忽高忽低。
 				const lines = rows.length + (reasoning ? 1 : 0);
-				const skipped = running && lines > recentRows ? lines - recentRows + 1 : 0;
+				const skipped = running && !brief && lines > recentRows ? lines - recentRows + 1 : 0;
 				list.replaceChildren(
 					...(skipped ? [element("li", "step-more", `前面还有 ${skipped} 项，结束后可查看全部`)] : []),
 					...rows.slice(skipped).map((item, offset) => {
@@ -1683,12 +1700,17 @@ window.agentUI = (() => {
 						const status = element("span", "step-state", stepStates[state] ?? "");
 						if (item.steps.length === 1) {
 							const [step] = item.steps;
-							const what = element("span", "step-what", `${verb} ${targetName(step)}`.trim());
-							if (step.target) what.title = step.target;
+							const what = element("span", "step-what", stepWords(step, verb, state === "running"));
+							// 标题写的是说明，或原文有好几行、放不下时，点开看命令原文。
+							const folded =
+								step.toolName === "run_command" && step.target && (step.label || step.target !== targetName(step));
+							if (step.target && !folded) what.title = step.target;
 							// 命令步骤写明退出码与用时，运行中显示最后几行输出。
 							if (step.note) status.textContent = [status.textContent, step.note].filter(Boolean).join(" · ");
 							// 自动编辑下由 AI 审核放行的命令与 MCP 调用，悬停看理由；只在本次运行中显示。
-							line.append(...[what, reviewedTag(step), status].filter(Boolean));
+							const head = [what, reviewedTag(step), status].filter(Boolean);
+							if (folded) line.append(fold(index, head, element("pre", "step-command", step.target)));
+							else line.append(...head);
 							if (step.output && state === "running") line.append(element("pre", "step-output", step.output));
 							return line;
 						}
@@ -1715,6 +1737,12 @@ window.agentUI = (() => {
 					}),
 				);
 				showThinking(record, reasoning ? rows.length : undefined);
+			},
+			/** 这一段改由进展视图显示：藏起并停掉计时。@returns {void} */
+			clear() {
+				runClock(undefined);
+				previous = "";
+				node.hidden = true;
 			},
 		};
 
@@ -1757,7 +1785,9 @@ window.agentUI = (() => {
 			while (next < thoughts.length && thoughts[next].after <= position) items.push({ thought: thoughts[next++] });
 			const state = step.endedAt ? (step.isError ? "error" : "done") : running ? "running" : "stopped";
 			const last = items.at(-1);
-			if (last && !last.thought && last.toolName === step.toolName && last.state === state) last.steps.push(step);
+			// 带说明的命令各占一行：合成一组后说明会挤在标题里，看不出每条做了什么。
+			const alike = last && !last.thought && last.toolName === step.toolName && last.state === state;
+			if (alike && !step.label && !last.steps[0].label) last.steps.push(step);
 			else items.push({ toolName: step.toolName, state, steps: [step] });
 		}
 		while (next < thoughts.length) items.push({ thought: thoughts[next++] });
@@ -1794,6 +1824,137 @@ window.agentUI = (() => {
 		});
 	}
 
+	/**
+	 * 插话把回复正文切在哪几处，按先后不倒退。
+	 * @param {object[]} steers 插话 @param {string} full 回复全文 @returns {number[]} 与插话一一对应的位置，拿不到的算在末尾
+	 */
+	function steerCuts(steers, full) {
+		let last = 0;
+		return steers.map(({ textOffset }) => {
+			last = Math.min(Math.max(last, Number.isSafeInteger(textOffset) ? textOffset : full.length), full.length);
+			return last;
+		});
+	}
+
+	/**
+	 * 把一段回复按先后切开：中途说的话与前后的步骤交替排，最后一次工具调用之后的文字是这一段的答复。
+	 * 步骤没有记下位置的旧记录切不开，全部文字都算答复，照旧显示。
+	 * @param {object} part 这一段的请求记录 @param {string} full 回复全文 @param {number} from 这一段正文的起点 @param {number} to 终点
+	 * @returns {{pieces: ({text: string} | {steps: object[], start: number})[], told: number, answer: string}}
+	 *   过程各节（start 为第一步在这一段里的序号）、进展条数与答复
+	 */
+	function splitWork(part, full, from, to) {
+		const pieces = [];
+		let cursor = from;
+		let told = 0;
+		let block;
+		for (const [index, step] of (part.steps ?? []).entries()) {
+			const at = Number.isSafeInteger(step.textOffset) ? Math.min(Math.max(step.textOffset, cursor), to) : cursor;
+			const text = full.slice(cursor, at).trim();
+			if (text) {
+				pieces.push({ text });
+				told++;
+				block = undefined;
+				cursor = at;
+			}
+			if (!block) {
+				block = { steps: [], start: index };
+				pieces.push(block);
+			}
+			block.steps.push(step);
+		}
+		return { pieces, told, answer: full.slice(cursor, to).replace(/^\n+/, "") };
+	}
+
+	/**
+	 * 有进展的一段执行过程：运行中按先后平铺进展与收起的步骤；整轮完成后收成一行，点开看全部。
+	 * 没完成的（取消、失败）保持展开，已经说过的看得到。
+	 * @param {(root: HTMLElement) => object} markdown 建立一条进展的正文视图
+	 * @returns {{node: HTMLElement, update: Function, dispose(): void}} 节点与更新接口
+	 */
+	function workLog(markdown) {
+		const node = element("details", "step-process");
+		node.hidden = true;
+		node.open = true;
+		const summary = element("summary");
+		const title = element("span", "step-title");
+		summary.append(title);
+		const body = element("div", "step-process-body");
+		node.append(summary, body);
+		const shown = [];
+		let state;
+		const drop = ({ node: old, view }) => {
+			view.dispose?.();
+			old.remove();
+		};
+		const make = (told) => {
+			if (!told) {
+				const steps = toolSteps({ brief: true });
+				return { told, node: steps.node, view: steps };
+			}
+			const words = element("div", "message-text markdown-reply message-progress");
+			words.dataset.part = "message-progress";
+			return { told, node: words, view: markdown(words) };
+		};
+		return {
+			node,
+			/**
+			 * @param {object[]} pieces 过程各节，没有时藏起 @param {object} part 这一段的请求记录 @param {(steps: object[]) => object[]} listed 去掉由卡片展示的步骤
+			 * @param {string} status 整轮的状态 @param {number} told 进展条数
+			 */
+			update(pieces, part, listed, status, told) {
+				node.toggleAttribute("hidden", !pieces.length);
+				for (const [index, piece] of pieces.entries()) {
+					const words = piece.text !== undefined;
+					if (shown[index] && shown[index].told !== words) shown.splice(index).forEach(drop);
+					if (!shown[index]) {
+						shown.push(make(words));
+						body.append(shown[index].node);
+					}
+					if (words) {
+						shown[index].view.update(piece.text, true);
+						continue;
+					}
+					const last = !pieces.slice(index + 1).some(({ steps }) => steps);
+					const end = last ? Number.POSITIVE_INFINITY : piece.start + piece.steps.length;
+					shown[index].view.update(listed(piece.steps), {
+						...part,
+						steps: piece.steps,
+						thoughts: (part.thoughts ?? [])
+							.filter(({ after }) => after >= piece.start && after < end)
+							.map((item) => ({ ...item, after: item.after - piece.start })),
+						// 正在进行的思考只跟在最后一节步骤后面；后面已经又说了话时由末尾那一行写明。
+						...(index < pieces.length - 1 && { reasoning: "", thinking: "" }),
+					});
+				}
+				shown.splice(pieces.length).forEach(drop);
+				if (!pieces.length) return;
+				const finished = !activeStatuses.has(status);
+				if (state !== status) {
+					state = status;
+					// 只在状态变化时收放，之后用户自己展开或收起的不动。
+					node.open = status !== "succeeded";
+					summary.toggleAttribute("hidden", !finished);
+					// 平铺时不带标记：给执行过程加框的皮肤只框收成一行之后的。
+					if (finished) node.dataset.part = "step-list";
+					else delete node.dataset.part;
+				}
+				if (!finished) return;
+				const count = listed(part.steps).length;
+				const text = `${endingLabel(part)} · ${told} 条进展${count ? `、${count} 步` : ""}`;
+				if (title.textContent !== text) title.textContent = text;
+			},
+			dispose: () => shown.splice(0).forEach(drop),
+		};
+	}
+
+	/** 结束后的说法与用时。@param {object} record 请求记录 @returns {string} 如「已处理 9 分 44 秒」 */
+	function endingLabel(record) {
+		const ending = endings[record.status] ?? "已结束";
+		const spent = record.startedAt && record.endedAt ? ` ${duration(record.endedAt - record.startedAt)}` : "";
+		return ending.endsWith("耗时") && !spent ? ending.slice(0, -3) : `${ending}${spent}`;
+	}
+
 	/** 组内名称：重名的目标（如多个 src）带上一级目录以便区分。@param {object[]} steps 组内步骤 @returns {string[]} 名称 */
 	function groupNames(steps) {
 		const names = steps.map(targetName);
@@ -1805,31 +1966,39 @@ window.agentUI = (() => {
 
 	/**
 	 * 回复末尾的运行状态：上面已有正文或插话时，执行过程那一行离得远，在读到的最后一行也写明在做什么。
-	 * @returns {{node: HTMLElement, update(steps: object[], record: object, on: boolean, waiting?: string): void}} 节点与更新接口
+	 * @returns {{node: HTMLElement, update(steps: object[], record: object, on: boolean, waiting?: string, total?: {steps: number, since?: number}): void}}
+	 *   节点与更新接口，total 为整轮的步数与开始时刻：有进展时步骤都收起了，总数写在这一行右端
 	 */
 	function liveLine() {
 		const node = element("p", "reply-live");
 		const spinner = element("span", "session-indicator step-spinner");
 		spinner.dataset.indicator = "running";
 		const label = element("span", "reply-live-text");
+		const spent = element("span", "reply-live-clock");
+		const sum = element("span", "reply-live-total");
 		// 标题行的状态已播报「运行中」，这里每秒在变，不再读一遍。
 		node.setAttribute("aria-hidden", "true");
-		node.append(spinner, label);
+		node.append(spinner, label, spent, sum);
 		node.hidden = true;
 		let current;
+		let whole;
 		const clock = {
 			node,
 			show() {
 				if (!current) return;
 				const { text, since } = activity(...current);
-				const line = since ? `${text} · ${duration(Date.now() - since)}` : text;
-				if (label.textContent !== line) label.textContent = line;
+				if (label.textContent !== text) label.textContent = text;
+				const time = since ? ` · ${duration(Date.now() - since)}` : "";
+				if (spent.textContent !== time) spent.textContent = time;
+				const count = whole?.steps && whole.since ? `共 ${whole.steps} 步 · ${duration(Date.now() - whole.since)}` : "";
+				if (sum.textContent !== count) sum.textContent = count;
 			},
 		};
 		return {
 			node,
-			update(steps, record, on, waiting) {
+			update(steps, record, on, waiting, total) {
 				current = on ? [steps, record, waiting] : undefined;
+				whole = total;
 				node.toggleAttribute("hidden", !on);
 				clock.show();
 				watchClock(clock, on);
@@ -2101,10 +2270,11 @@ window.agentUI = (() => {
 		 */
 		const work = () => {
 			const steps = toolSteps();
+			const log = workLog((root) => window.flowerMarkdown.view(root, actions.openLink, paths));
 			const subagents = actions.subagents && window.flowerSubagents.card(actions.subagents);
 			const delegations = actions.delegations && window.flowerDelegations.card(actions.delegations);
-			const nodes = [steps.node, subagents?.node, delegations?.node].filter(Boolean);
-			return { steps, subagents, delegations, nodes, empty: () => nodes.every(({ hidden }) => hidden) };
+			const nodes = [steps.node, log.node, subagents?.node, delegations?.node].filter(Boolean);
+			return { steps, log, subagents, delegations, nodes, empty: () => nodes.every(({ hidden }) => hidden) };
 		};
 		// 每条插话后接它之后的执行过程与一段回复正文，正文按送达时的位置切分。
 		const segments = [];
@@ -2122,20 +2292,14 @@ window.agentUI = (() => {
 			watchExtensions();
 		}
 		/**
-		 * 按插话切分并显示回复正文。
-		 * @param {object[]} steers 插话 @param {string} full 回复全文 @param {boolean} canSelect 能否勾选分享
-		 * @param {boolean} done 回复是否已完成（插件代码块按它画最终结果）
+		 * 显示插话与各段的答复。
+		 * @param {object[]} steers 插话 @param {{answer: string, whole: boolean}[]} replies 各段的答复，比插话多一段；whole 为这一段（含进展）有没有正文
+		 * @param {boolean} canSelect 能否勾选分享 @param {boolean} done 回复是否已完成（插件代码块按它画最终结果）
 		 */
-		function showSteers(steers, full, canSelect, done) {
-			let lastCut = 0;
-			const cuts = steers.map(({ textOffset }) => {
-				lastCut = Math.min(Math.max(lastCut, Number.isSafeInteger(textOffset) ? textOffset : full.length), full.length);
-				return lastCut;
-			});
-			const first = full.slice(0, cuts[0] ?? full.length);
-			markdown.update(first, done);
-			// 流式输出时每帧都会走到这里，显隐没变时不写。
-			selectReply.toggleAttribute("hidden", !canSelect || !first);
+		function showSteers(steers, replies, canSelect, done) {
+			markdown.update(replies[0].answer, done);
+			// 流式输出时每帧都会走到这里，显隐没变时不写。勾选的是整段（导出也带进展），只有进展没有答复时也能选。
+			selectReply.toggleAttribute("hidden", !canSelect || !replies[0].whole);
 			while (segments.length < steers.length) {
 				const index = segments.length;
 				// 一整行，气泡在里面靠右：给回复加框的皮肤按这一行把框断开。
@@ -2162,6 +2326,7 @@ window.agentUI = (() => {
 				const last = segments.pop();
 				last.showFiles.dispose();
 				last.view.dispose?.();
+				last.work.log.dispose();
 				last.row.remove();
 				for (const node of last.work.nodes) node.remove();
 				last.response.remove();
@@ -2170,11 +2335,58 @@ window.agentUI = (() => {
 				const segment = segments[index];
 				if (segment.words.textContent !== steer.input) segment.words.textContent = steer.input;
 				segment.showFiles(steer.attachments ?? []);
-				const part = full.slice(cuts[index], cuts[index + 1] ?? full.length);
-				segment.view.update(part, done);
-				segment.response.toggleAttribute("hidden", !part);
+				const { answer, whole } = replies[index + 1];
+				segment.view.update(answer, done);
+				segment.response.toggleAttribute("hidden", !answer && !(canSelect && whole));
 				segment.chooseSteer.toggleAttribute("hidden", !canSelect || !steer.input);
-				segment.chooseReply.toggleAttribute("hidden", !canSelect || !part);
+				segment.chooseReply.toggleAttribute("hidden", !canSelect || !whole);
+			}
+		}
+		// 已经发出、还没送达的插话：排在末尾那行状态下面，送达后由正式的那一段接替。
+		const waiting = new Map();
+		/**
+		 * 显示还没送达的插话。
+		 * @param {{id: string, input: string, attachments: object[], sending?: boolean}[]} items 正在插话的消息
+		 * @returns {void}
+		 */
+		function showWaiting(items) {
+			for (const [key, { row, showFiles }] of waiting) {
+				if (items.some((item) => item.id === key)) continue;
+				showFiles.dispose();
+				row.remove();
+				waiting.delete(key);
+			}
+			for (const [index, item] of items.entries()) {
+				if (!waiting.has(item.id)) {
+					const row = element("div", "steer-row steer-waiting");
+					row.dataset.part = "message-steer";
+					const bubble = element("div", "steer-message");
+					const label = element("span", "steer-label");
+					const now = button("停止并发送", () => actions.steerNow(item.id), "quiet steer-now");
+					now.title = "停止正在进行的这一轮，马上发送这一条";
+					const head = element("div", "steer-head");
+					head.append(label, now);
+					const words = element("p", "steer-text");
+					const files = element("div", "message-file file-chips");
+					bubble.append(head, words, files);
+					row.append(bubble);
+					([...waiting.values()].at(-1)?.row ?? live.node).after(row);
+					waiting.set(item.id, {
+						row,
+						label,
+						now,
+						words,
+						// 送达前附件归这条排队消息，不归正在进行的这一轮。
+						showFiles: window.flowerAttachments.view(files, undefined, item.id, actions.previewAttachment),
+					});
+				}
+				const { row, label, now, words, showFiles } = waiting.get(item.id);
+				const text = item.sending ? "正在停止，马上发送…" : "插话 · 等这一步结束";
+				if (label.textContent !== text) label.textContent = text;
+				now.toggleAttribute("hidden", Boolean(item.sending) || !actions.steerNow);
+				if (words.textContent !== item.input) words.textContent = item.input;
+				showFiles(item.attachments ?? []);
+				row.dataset.status = [index ? "above" : "", index < items.length - 1 ? "below" : "last"].filter(Boolean).join(" ");
 			}
 		}
 		const failure = element("p", "message-text message-error");
@@ -2246,7 +2458,15 @@ window.agentUI = (() => {
 			[head, [signature, status, usage, buttons]],
 			[buttons, [...pluginActions, cancel, retry, edit, regenerate, revise, copy]],
 			[stepGroup, stepNodes],
-			[content, [firstReply, ...segments.flatMap(({ row, work, response }) => [row, ...work.nodes, response]), live.node]],
+			[
+				content,
+				[
+					firstReply,
+					...segments.flatMap(({ row, work, response }) => [row, ...work.nodes, response]),
+					live.node,
+					...[...waiting.values()].map(({ row }) => row),
+				],
+			],
 			[failureGroup, [failure, compactRow]],
 			[details, [searchRow, memoryRow]],
 		];
@@ -2397,7 +2617,7 @@ window.agentUI = (() => {
 			const empty = ({ work, response }) => work.empty() && response.hidden;
 			const rest = [live.node, plans?.node, failure, compactRow, searchRow, memoryRow, deliveries.node, changes?.node];
 			for (const [index, segment] of segments.entries()) {
-				const final = index === segments.length - 1;
+				const final = index === segments.length - 1 && !waiting.size;
 				const status = [
 					index && empty(segments[index - 1]) ? "above" : "",
 					empty(segment) && !final ? "below" : "",
@@ -2416,10 +2636,13 @@ window.agentUI = (() => {
 			dispose() {
 				showFiles.dispose();
 				markdown.dispose?.();
+				first.log.dispose();
 				for (const segment of segments) {
 					segment.showFiles.dispose();
 					segment.view.dispose?.();
+					segment.work.log.dispose();
 				}
+				showWaiting([]);
 				signatures.delete(signatureEntry);
 				extended.delete(extensionEntry);
 			},
@@ -2515,7 +2738,18 @@ window.agentUI = (() => {
 				}
 				const canSelect = Boolean(actions.revise) && finished;
 				selectInput.toggleAttribute("hidden", !canSelect || !record.input);
-				showSteers(record.steers ?? [], record.text ?? "", canSelect, finished);
+				// 插话之后的步骤与派出去的子代理、伙伴列在那条插话下面；正在进行的步骤只会在最后一段。
+				const parts = stretches(record);
+				const full = record.text ?? "";
+				const cuts = steerCuts(record.steers ?? [], full);
+				const flows = parts.map((part, index) => {
+					const [from, to] = [index ? cuts[index - 1] : 0, cuts[index] ?? full.length];
+					return { ...splitWork(part, full, from, to), whole: Boolean(full.slice(from, to).trim()) };
+				});
+				showSteers(record.steers ?? [], flows, canSelect, finished);
+				// 送达的那一刻排队里可能还没移走，同一条不显示两遍。
+				const delivered = new Set((record.steers ?? []).map(({ steerId }) => steerId));
+				showWaiting((record.waitingSteers ?? []).filter((item) => !delivered.has(item.id)));
 				failure.toggleAttribute("hidden", !record.failure);
 				if (failure.textContent !== (record.failure ?? "")) failure.textContent = record.failure ?? "";
 				const contextFull = Boolean(actions.compact) && record.status === "failed" && Boolean(record.contextFull);
@@ -2542,25 +2776,28 @@ window.agentUI = (() => {
 				const pausing = record.steps?.some((step) => step.toolName === "subagent" && card(step) && !step.endedAt)
 					? "等待子代理回报"
 					: (awaiting ?? (reasoning ? "正在思考" : undefined));
-				// 插话之后的步骤与派出去的子代理、伙伴列在那条插话下面；正在进行的步骤只会在最后一段。
-				const parts = stretches(record);
 				const works = [first, ...segments.map((segment) => segment.work)];
 				for (const [index, part] of parts.entries()) {
-					const { steps, subagents, delegations } = works[index];
-					steps.update(listed(part.steps), part, index === parts.length - 1 ? pausing : undefined);
+					const { steps, log, subagents, delegations } = works[index];
+					// 中途说过话的按先后排成进展；没说过的（含没记下位置的旧记录）照旧是一个步骤框。
+					const { pieces, told } = flows[index];
+					if (told) steps.clear();
+					else steps.update(listed(part.steps), part, index === parts.length - 1 ? pausing : undefined);
+					log.update(told ? pieces : [], part, listed, record.status, told);
 					subagents?.update(part);
 					delegations?.update(part);
 				}
 				const tail = segments.at(-1);
-				// 重试等待与待回答由标题行说明。插话之后紧跟着步骤框、还没有正文时，框里已写明在做什么，不再重复。
+				// 重试等待与待回答由标题行说明。插话之后紧跟着步骤框、还没有正文时，框里已写明在做什么，不再重复；有进展时步骤都收起了，总要写。
 				live.update(
 					listed(parts.at(-1).steps),
 					parts.at(-1),
 					record.status === "running" &&
 						!awaitingAnswer &&
 						!retrying &&
-						Boolean(tail ? !tail.response.hidden || tail.work.steps.node.hidden : record.text),
+						Boolean(flows.at(-1).told || (tail ? !tail.response.hidden || tail.work.steps.node.hidden : record.text)),
 					pausing,
+					flows.some(({ told }) => told) ? { steps: listed(record.steps).length, since: record.startedAt } : undefined,
 				);
 				deliveries.update(record.artifacts ?? []);
 				plans?.update(record);
@@ -3075,6 +3312,12 @@ window.agentUI = (() => {
 				const view = views.get(requestId);
 				if (!view || !scroll.getClientRects().length) return false;
 				pending = undefined;
+				// 命中的是收起来的进展：先展开，否则高亮了也看不见。
+				const needle = query?.toLocaleLowerCase();
+				for (const box of needle ? view.node.querySelectorAll(".step-process:not([open])") : []) {
+					const words = [...box.querySelectorAll(".message-progress")];
+					if (words.some((node) => node.textContent.toLocaleLowerCase().includes(needle))) box.open = true;
+				}
 				scrollToTurn(scroll, view.node, () => {
 					stick = false;
 				});

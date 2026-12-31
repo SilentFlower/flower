@@ -181,7 +181,7 @@ test("工作台接上了插入入口：发送键每次更新都核对，提交�
 	const renderer = readFileSync(new URL("../workbench/renderer.js", import.meta.url), "utf8");
 	const body = (name) => renderer.slice(renderer.indexOf(name), renderer.indexOf("\n}\n", renderer.indexOf(name)));
 	assert.match(body("function syncSend()"), /promptInsert\.check\(\)/);
-	const send = body("async function sendPrompt()");
+	const send = body("async function sendPrompt(");
 	assert.ok(send.indexOf("promptInsert.stop()") > 0);
 	assert.ok(send.indexOf("promptInsert.stop()") < send.indexOf("await ui.submit("), "要在等待受理之前停手");
 	assert.match(renderer, /insertPrompt: \(\) => promptInsert\.open\(\)/);

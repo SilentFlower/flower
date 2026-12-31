@@ -66,7 +66,7 @@ async function boot() {
 		},
 		{ profile, work, notes },
 	);
-	await page.waitForFunction(() => !document.querySelector("#model-picker-open").disabled);
+	await page.waitForFunction(() => document.querySelector("#model-picker-open")?.disabled === false);
 }
 
 async function close() {
@@ -448,7 +448,8 @@ try {
 	await running.getByText("准备处理").waitFor();
 	const queueInput = "延续刚才的会话：等待排队约束验证";
 	const requestsBeforeRemoval = a.observations.attempts.length;
-	await send(queueInput);
+	await by("prompt").fill(queueInput);
+	await by("prompt").press("Control+Enter");
 	const queued = by("queue").locator(".queue-item").filter({ hasText: queueInput });
 	await queued.waitFor();
 	const itemId = await queued.getAttribute("data-id");

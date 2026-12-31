@@ -136,7 +136,7 @@ try {
 	assert.deepEqual(await picker.locator(".mode-label").allInnerTexts(), ["只读", "自动编辑", "完全访问"]);
 	assert.equal(
 		await picker.locator('[data-write-mode="auto"] small').innerText(),
-		"工作区内的文件改动自动允许，命令先由 AI 审核，拿不准再问你",
+		"工作区内的文件改动自动允许，命令与打开网站先由 AI 审核，拿不准再问你",
 	);
 	await shot("01-档位菜单");
 	await page.keyboard.press("Escape");

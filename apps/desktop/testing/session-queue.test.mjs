@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import { createSessionQueue, storedQueue } from "../workbench/session-queue.mjs";
 
 /** 用内存记录与可控的运行状态驱动队列，按提交顺序记录发送内容。 */
@@ -185,7 +186,7 @@ test("行内编辑保持位置，只保留指定附件；重排要求同一组�
 	await assert.rejects(h.queue.accept(h.record, "第 21 条"), /最多 20 条/);
 });
 
-test("插话送达后移出队列并附上原文；运行在送达前结束时回到队首并暂停", async () => {
+test("插话送达后移出队列并附上原文；运行在送达前结束时排到队首，马上作为下一轮发出", async () => {
 	const h = harness();
 	h.state.busy = true;
 	await h.queue.accept(h.record, "甲");
@@ -205,13 +206,106 @@ test("插话送达后移出队列并附上原文；运行在送达前结束时�
 	await h.settle();
 	assert.deepEqual(h.inputs(), ["甲"]);
 
-	await h.queue.steer(h.id, first.id);
+	await h.queue.accept(h.record, "丙");
+	const [, last] = h.queue.view(h.id).items;
+	await h.queue.steer(h.id, last.id);
 	await h.finish("run-1");
-	assert.deepEqual(h.inputs(), ["甲"]);
-	assert.equal(h.queue.view(h.id).paused, true);
-	assert.equal(h.queue.view(h.id).items[0].steering, false);
-	assert.deepEqual(h.notices, ["插话未能送达，已放回队首并暂停队列。"]);
-	assert.deepEqual(h.sent, []);
+	assert.deepEqual([h.sent, h.inputs()], [["丙"], ["甲"]], "没送达的先发，只发一次");
+	assert.deepEqual([h.queue.view(h.id).paused, h.notices], [false, []]);
+	await h.finish("run-2");
+	assert.deepEqual([h.sent, h.inputs()], [["丙", "甲"], []]);
+});
+
+test("直接插话：运行中发的先落盘再插进这一轮，不管前面排着几条；没有运行中的请求时照常排队", async () => {
+	const h = harness();
+	h.state.busy = true;
+	await h.queue.accept(h.record, "压缩中发的", [], undefined, { steer: true });
+	assert.deepEqual(h.steered, [], "压缩、还没开始时没有可插的运行");
+	h.state.run = { runId: "run-1" };
+	await h.queue.accept(h.record, "排到下一轮的");
+	assert.deepEqual(h.steered, [], "没要求插话的不插");
+	const before = h.state.persisted;
+	const { queued } = await h.queue.accept(h.record, "先别删", [], undefined, { steer: true });
+	assert.equal(h.state.persisted, before + 1, "已经落盘");
+	await delay();
+	assert.deepEqual(h.steered, [["run-1", "先别删"]]);
+	assert.deepEqual(
+		h.queue.view(h.id).items.map(({ input, steering }) => [input, steering]),
+		[
+			["压缩中发的", false],
+			["排到下一轮的", false],
+			["先别删", true],
+		],
+	);
+	assert.equal(h.queue.receive({ type: "steered", sessionId: h.id, steerId: queued }).input, "先别删");
+	await h.settle();
+	await h.finish("run-1");
+	await h.finish("run-2");
+	assert.deepEqual(h.sent, ["压缩中发的", "排到下一轮的"], "送达的不再发");
+});
+
+test("直接插话：没排进去（运行刚好结束）时不报错，留在队列里按顺序发；终态先到的只发一次", async () => {
+	const h = harness();
+	h.state.busy = true;
+	h.state.run = { runId: "run-1" };
+	const reading = Promise.withResolvers();
+	h.state.reading = () => reading.promise;
+	await h.queue.accept(h.record, "补一句", [], undefined, { steer: true });
+	await h.finish("run-1");
+	assert.deepEqual(h.sent, ["补一句"]);
+	reading.reject(new Error("当前运行已结束，无法插话"));
+	await delay();
+	await h.settle();
+	assert.deepEqual([h.sent, h.inputs(), h.notices], [["补一句"], [], []]);
+
+	const late = harness();
+	late.state.busy = true;
+	late.state.run = { runId: "run-1" };
+	late.state.reading = async () => {
+		throw new Error("当前运行已结束，无法插话");
+	};
+	await late.queue.accept(late.record, "再补一句", [], undefined, { steer: true });
+	await delay();
+	assert.equal(late.queue.view(late.id).items[0].steering, false);
+	await late.finish("run-1");
+	assert.deepEqual([late.sent, late.notices], [["再补一句"], []]);
+});
+
+test("直接插话：用户点停止时没送达的留在队里并暂停；受理途中（存附件时）点的停止同样算数", async () => {
+	const h = harness();
+	h.state.busy = true;
+	h.state.run = { runId: "run-1" };
+	await h.queue.accept(h.record, "补一句", [], undefined, { steer: true });
+	h.queue.pause(h.id);
+	await h.finish("run-1");
+	assert.deepEqual([h.sent, h.inputs(), h.queue.view(h.id).paused], [[], ["补一句"], true]);
+
+	// 开始受理时取一次停止次数，附件还在存，用户点了停止，这一轮也结束了。
+	const later = harness();
+	later.state.busy = true;
+	later.state.run = { runId: "run-1" };
+	const stops = later.queue.stops(later.id);
+	later.queue.pause(later.id);
+	await later.finish("run-1");
+	await later.queue.accept(later.record, "带附件的", [{ id: "file:a.md", name: "a.md" }], undefined, {
+		steer: true,
+		stops,
+	});
+	await later.settle();
+	assert.deepEqual([later.sent, later.steered, later.queue.view(later.id).paused], [[], [], true]);
+	// 停止之后才发的不受影响，队列随之恢复。
+	await later.queue.accept(later.record, "继续吧", [], undefined, { steer: true, stops: later.queue.stops(later.id) });
+	await later.settle();
+	assert.deepEqual(later.sent, ["带附件的"]);
+});
+
+test("直接插话：落盘失败时不插话，报错交给界面把文字放回输入框", async () => {
+	const h = harness();
+	h.state.busy = true;
+	h.state.run = { runId: "run-1" };
+	h.state.failPersist = "磁盘已满";
+	await assert.rejects(h.queue.accept(h.record, "补一句", [], undefined, { steer: true }), /磁盘已满/);
+	assert.deepEqual([h.steered, h.inputs()], [[], []]);
 });
 
 test("计划与批准标记随排队保存和派发；两种消息都不能插话，批准消息不能编辑", async () => {

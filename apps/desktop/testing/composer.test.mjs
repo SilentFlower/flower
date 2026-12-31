@@ -45,6 +45,9 @@ test("发送键：空输入且有可停止的运行时是停止，有字时会�
 	// 只有附件也算有要发的。
 	assert.equal(sendState({ text: "", files: 1, running: false, busy: false }), "send");
 	assert.equal(sendState({ text: " ", files: 2, running: true, busy: true }), "queue");
+	// 能直接插进正在进行的回复时是发送；没有要发的仍是停止。
+	assert.equal(sendState({ text: "先别删", running: true, busy: true, steer: true }), "send");
+	assert.equal(sendState({ text: "", running: true, busy: true, steer: true }), "stop");
 
 	const handlers = {};
 	const input = { value: "", addEventListener: (name, callback) => (handlers[name] = callback) };
@@ -74,6 +77,22 @@ test("发送键：空输入且有可停止的运行时是停止，有字时会�
 	enter({ repeat: true });
 	enter({ shiftKey: true });
 	assert.equal(clicks, 1);
+	// 没有第二种发法的输入框（群聊、侧边追问）：Ctrl + 回车照旧不处理。
+	assert.equal(enter({ ctrlKey: true }).prevented, false);
+
+	let laters = 0;
+	bindComposer(input, submit, undefined, () => laters++);
+	assert.equal(enter({ ctrlKey: true }).prevented, true);
+	enter({ metaKey: true });
+	enter({ ctrlKey: true, repeat: true });
+	enter({ ctrlKey: true, isComposing: true });
+	assert.deepEqual([laters, clicks], [2, 1], "只走另一种发法，不点发送键");
+	enter();
+	assert.deepEqual([laters, clicks], [2, 2]);
+	submit.dataset.state = "stop";
+	input.value = "";
+	enter({ ctrlKey: true });
+	assert.equal(laters, 2, "没有要发的什么也不做");
 });
 
 test("还没发出的附件：首个状态到来之前为空（那时会话与草稿都没有，发送键已经在算），之后取当前会话或草稿的", () => {

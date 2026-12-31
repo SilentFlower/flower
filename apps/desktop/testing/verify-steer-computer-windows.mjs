@@ -60,6 +60,10 @@ const model = await startMockModel({
 			await setTimeout(5000);
 			return { text: "看到你的插话了，命令还在后台跑。" };
 		}
+		if (prompt.includes("慢慢想")) {
+			await setTimeout(8000);
+			return { text: "想好了。" };
+		}
 		if (prompt.includes("跑一小会儿") && !results.length)
 			return {
 				toolCall: { name: "run_command", args: { command: "Start-Sleep -Seconds 6; '点完了'", background: true } },
@@ -167,7 +171,7 @@ try {
 	await send("跑循环");
 	const running = turn();
 	await until(
-		async () => /正在运行 node loop\.mjs/.test(await running.locator(".step-title").textContent()),
+		async () => /正在运行 node loop\.mjs/.test(await running.locator(".step-list .step-title").first().textContent()),
 		"状态行写正在运行",
 	);
 	await running.locator(".step-list > summary").click();
@@ -175,9 +179,9 @@ try {
 	assert.match(await running.locator(".step-clock").textContent(), /^· \d+ 秒$/);
 	await shot("1-运行中收起");
 	await send("两个窗口一起来");
-	await by("queue").getByRole("button", { name: "插话", exact: true }).click();
 	const clicked = Date.now();
-	await until(async () => !(await by("queue").isVisible()), "插话送达后移出队列", 5000);
+	await running.locator(".steer-row:not(.steer-waiting)").waitFor({ timeout: 5000 });
+	assert.equal(await by("queue").isVisible(), false, "插话不在排队栏里再列一遍");
 	const delivered = Date.now() - clicked;
 	assert.ok(delivered < 3000, `插话 ${delivered} 毫秒送达`);
 	await until(() => by("jobs").locator(".job-row").isVisible(), "会话里出现后台命令行");
@@ -208,8 +212,12 @@ try {
 
 	// 三、停止并发送：立刻换成那一条。
 	await send("跑循环");
-	await until(async () => /正在运行/.test(await turn().locator(".step-title").textContent()), "第二次循环在跑");
-	await send("先做这个");
+	await until(
+		async () => /正在运行/.test(await turn().locator(".step-list .step-title").first().textContent()),
+		"第二次循环在跑",
+	);
+	await by("prompt").fill("先做这个");
+	await by("prompt").press("Control+Enter");
 	await by("queue").getByRole("button", { name: "更多操作" }).click();
 	await shot("5-停止并发送");
 	await page.getByRole("menuitem", { name: "停止并发送" }).click();
@@ -217,6 +225,22 @@ try {
 	assert.match(await turn().textContent(), /先做这个[\s\S]*好的/);
 	assert.equal(await by("queue").isVisible(), false);
 	results.push("停止并发送后当前一轮停下，那一条马上发出");
+
+	// 模型还在回复时插话送不进去：气泡挂在回复末尾等着，等久了可以直接停止并发送。
+	await send("慢慢想");
+	await turn().locator('.status[data-state="running"]').waitFor();
+	await send("换成这件");
+	const waiting = page.locator(".steer-waiting", { hasText: "换成这件" });
+	await waiting.waitFor({ timeout: 2000 });
+	assert.equal(await by("queue").isVisible(), false, "等待送达的插话不在排队栏里再列一遍");
+	const now = waiting.getByRole("button", { name: "停止并发送", exact: true });
+	await until(async () => (await now.evaluate((node) => getComputedStyle(node).visibility)) === "visible", "按钮出现");
+	await shot("5-等待送达的插话");
+	await now.click();
+	await finished(6);
+	assert.match(await turn().textContent(), /换成这件[\s\S]*好的/);
+	assert.equal(await waiting.count(), 0);
+	results.push("等待送达的插话显示在回复末尾，点停止并发送后马上作为下一轮发出");
 
 	// 四、操作画布：滑动解锁、连点、长按，标明付款的一下出审批卡并附位置截图。
 	await page.evaluate(() => window.flower.setComputerUse(true));
@@ -247,7 +271,7 @@ try {
 	assert.equal(await spot.locator(".approval-spot-mark").count(), 1);
 	await shot("7-审批卡位置截图");
 	await by("write-deny").click();
-	await finished(6);
+	await finished(7);
 	const history = await page.evaluate((id) => window.flower.history(id), session);
 	assert.deepEqual(
 		history.at(-1).steps.map(({ target, isError }) => [target.replace(/ w\d+$/, ""), Boolean(isError)]),

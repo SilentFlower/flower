@@ -61,7 +61,7 @@ async function boot() {
 		},
 		{ profile, workspace },
 	);
-	await page.waitForFunction(() => !document.querySelector("#write-mode-open").disabled);
+	await page.waitForFunction(() => document.querySelector("#write-mode-open")?.disabled === false);
 }
 
 async function close() {
@@ -146,7 +146,7 @@ try {
 	assert.deepEqual(await menu.locator(".mode-label").allInnerTexts(), ["只读", "自动编辑", "完全访问"]);
 	assert.equal(
 		await menu.locator('[data-write-mode="auto"] small').innerText(),
-		"工作区内的文件改动自动允许，命令先由 AI 审核，拿不准再问你",
+		"工作区内的文件改动自动允许，命令与打开网站先由 AI 审核，拿不准再问你",
 	);
 	assert.equal(await page.locator("#write-mode-open").getAttribute("aria-label"), "权限：自动编辑");
 	await page.screenshot({ path: join(evidence, "权限菜单-浅色.png") });
@@ -204,12 +204,15 @@ try {
 
 	const cancelling = await submit("取消待审批命令");
 	const cancellingApproval = await pendingApproval();
-	const waiting = await page.evaluate((selected) => window.flower.submit(selected, "权限验收排队任务"), session);
+	const waiting = await page.evaluate(
+		(selected) => window.flower.submit(selected, "权限验收排队任务", false, undefined, { later: true }),
+		session,
+	);
 	// 运行中也能切换权限：切到同样需要询问的档位时，等待中的审批保持不变。
 	const mode = (await state()).writeMode;
 	await page.evaluate(({ selected, mode }) => window.flower.setWriteMode(selected, mode), { selected: session, mode });
 	assert.equal((await pendingApproval()).id, cancellingApproval.id);
-	// 第二档起运行中发送的消息排在本机队列（返回 { queued }），从队列移除而不是取消运行时请求。
+	// 排到下一轮的消息在本机队列（返回 { queued }），从队列移除而不是取消运行时请求。
 	assert.ok(waiting.queued, JSON.stringify(waiting));
 	await page.evaluate(({ session, item }) => window.flower.removeQueueItem(session, item), {
 		session,

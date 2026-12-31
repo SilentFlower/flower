@@ -173,3 +173,13 @@ th,td{border:1px solid var(--line);padding:5px 9px}blockquote{padding-left:12px;
 .math{overflow-x:auto}
 ${highlightStyle}</style><main><header><small>${brand.product}</small><h1>${escapeHtml(title)}</h1></header>${sections.join("\n")}</main></html>`;
 }
+
+/**
+ * 一轮回复最后的答复：最后一次插话与最后一次工具调用之后的文字。更正之前的结论与中间的进展不带。
+ * @param {{text: string, steers?: {textOffset?: number}[], steps?: {textOffset?: number}[]}} record 历史行
+ * @returns {string} 答复；没有答复（如中途取消）或旧记录没记下位置时为全部文字
+ */
+export function finalAnswer({ text, steers = [], steps = [] }) {
+	const from = Math.max(0, ...[steers.at(-1), steps.at(-1)].map((item) => item?.textOffset ?? 0));
+	return text.slice(from).trim() || text;
+}

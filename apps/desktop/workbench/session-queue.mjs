@@ -76,6 +76,8 @@ export function createSessionQueue({
 	const intents = new Map();
 	// 界面正在行内编辑的消息（会话 ID → 消息 ID），编辑结束前不派发，避免把修改前的原文发出。
 	const editing = new Map();
+	// 用户点停止的次数（会话 ID → 次数）：消息受理要先存附件，这期间点了停止的，受理时按停止处理。
+	const stops = new Map();
 
 	function owner(id) {
 		const found = find(id);
@@ -136,6 +138,45 @@ export function createSessionQueue({
 		void serialize(() => dispatch(id)).catch(() => {});
 	}
 
+	/**
+	 * 把排队消息作为插话送入当前运行。送达前保留在队列中。
+	 * @param {string} id 会话 ID
+	 * @param {string} itemId 排队消息 ID
+	 * @returns {Promise<void>}
+	 */
+	async function deliver(id, itemId) {
+		const record = owner(id);
+		const current = item(record, itemId);
+		if (current.skill) throw new Error("选用技能的消息会单独运行，无法作为插话发送。");
+		// 插话会并进正在进行的另一种运行：计划消息可能被直接执行，批准消息拿不到计划全文。
+		if (current.plan) throw new Error("计划模式的消息会单独运行，无法作为插话发送。");
+		if (current.approve) throw new Error("批准计划的消息会单独运行，无法作为插话发送。");
+		if (current.agent) throw new Error("点名子代理的消息会单独运行，无法作为插话发送。");
+		const run = running(id);
+		if (!run) throw new Error("当前没有运行中的任务，无法插话。");
+		const entry = { session: id, runId: run.runId, queued: false };
+		steering.set(itemId, entry);
+		changed();
+		try {
+			entry.sending = Promise.resolve(steer(id, run.runId, current));
+			await entry.sending;
+		} catch (error) {
+			if (steering.get(itemId) === entry) steering.delete(itemId);
+			changed();
+			throw error;
+		}
+		entry.queued = true;
+		// 连发的几条一起送：同一次运行里还有没排入的，稍等它有结果再让命令交回。
+		const others = [...steering.values()].filter(({ runId, queued }) => runId === run.runId && !queued);
+		if (others.length) {
+			let timer;
+			const late = new Promise((resolve) => (timer = setTimeout(resolve, gather)));
+			await Promise.race([Promise.allSettled(others.map(({ sending }) => sending)), late]);
+			clearTimeout(timer);
+		}
+		if (steering.get(itemId) === entry) urge(run.runId);
+	}
+
 	return {
 		/**
 		 * 会话空闲且队列为空时直接提交，否则加入队尾；暂停中的队列随之恢复。
@@ -143,11 +184,11 @@ export function createSessionQueue({
 		 * @param {string} input 消息原文
 		 * @param {object[]} attachments 附件引用
 		 * @param {string} [skill] 本次技能
-		 * @param {{plan?: true, approve?: {requestId: string, toolCallId: string}, agent?: string}} [marks]
-		 *   计划消息或批准消息的标记与点名的子代理，发出时确定
+		 * @param {{plan?: true, approve?: {requestId: string, toolCallId: string}, agent?: string, steer?: boolean, stops?: number}} [marks]
+		 *   计划消息或批准消息的标记与点名的子代理，发出时确定；steer 为直接插进正在进行的这一轮，stops 为开始受理时的停止次数
 		 * @returns {Promise<object>} 运行时请求记录，或 {queued: 排队消息 ID}
 		 */
-		async accept(record, input, attachments = [], skill, { plan, approve, agent } = {}) {
+		async accept(record, input, attachments = [], skill, { plan, approve, agent, steer: direct, stops: seen } = {}) {
 			validInput(input);
 			const queue = storedQueue(record);
 			const marks = {
@@ -155,7 +196,9 @@ export function createSessionQueue({
 				...(approve && { approve }),
 				...(typeof agent === "string" && agent && { agent }),
 			};
-			if (!busy(record.id) && !queue.length && !record.queuePaused)
+			// 受理途中用户点了停止：那时队列里还没有这一条，停止管不到它，在这里按暂停入队。
+			const stopped = seen !== undefined && seen !== (stops.get(record.id) ?? 0);
+			if (!stopped && !busy(record.id) && !queue.length && !record.queuePaused)
 				return submit(record.id, { input, attachments, skill, ...marks });
 			if (queue.length >= queueLimit) throw new Error(`排队消息最多 ${queueLimit} 条，请等待当前任务结束。`);
 			const queued = {
@@ -166,8 +209,11 @@ export function createSessionQueue({
 				...marks,
 				createdAt: Date.now(),
 			};
-			await save(record, [...queue, queued], false);
+			await save(record, [...queue, queued], stopped);
+			if (stopped) return { queued: queued.id };
 			if (!busy(record.id)) schedule(record.id);
+			// 先落盘再插话：进程这时退出也不丢。不等它排入，附件读得慢时不挡别的操作；没插成的留在队列里照常发。
+			else if (direct && running(record.id)) void deliver(record.id, queued.id).catch(() => {});
 			return { queued: queued.id };
 		},
 		/**
@@ -276,50 +322,16 @@ export function createSessionQueue({
 		},
 		/** 用户停止运行时暂停队列。先同步置位，确保随后到达的终态不会派发。@param {string} id 会话 ID @returns {void} */
 		pause(id) {
+			stops.set(id, (stops.get(id) ?? 0) + 1);
 			const record = find(id);
 			intents.delete(id);
 			if (!record || !storedQueue(record).length || record.queuePaused) return;
 			record.queuePaused = true;
 			void persist().catch(() => {});
 		},
-		/**
-		 * 把排队消息作为插话送入当前运行。送达前保留在队列中。
-		 * @param {string} id 会话 ID
-		 * @param {string} itemId 排队消息 ID
-		 * @returns {Promise<void>}
-		 */
-		async steer(id, itemId) {
-			const record = owner(id);
-			const current = item(record, itemId);
-			if (current.skill) throw new Error("选用技能的消息会单独运行，无法作为插话发送。");
-			// 插话会并进正在进行的另一种运行：计划消息可能被直接执行，批准消息拿不到计划全文。
-			if (current.plan) throw new Error("计划模式的消息会单独运行，无法作为插话发送。");
-			if (current.approve) throw new Error("批准计划的消息会单独运行，无法作为插话发送。");
-			if (current.agent) throw new Error("点名子代理的消息会单独运行，无法作为插话发送。");
-			const run = running(id);
-			if (!run) throw new Error("当前没有运行中的任务，无法插话。");
-			const entry = { session: id, runId: run.runId, queued: false };
-			steering.set(itemId, entry);
-			changed();
-			try {
-				entry.sending = Promise.resolve(steer(id, run.runId, current));
-				await entry.sending;
-			} catch (error) {
-				if (steering.get(itemId) === entry) steering.delete(itemId);
-				changed();
-				throw error;
-			}
-			entry.queued = true;
-			// 连发的几条一起送：同一次运行里还有没排入的，稍等它有结果再让命令交回。
-			const others = [...steering.values()].filter(({ runId, queued }) => runId === run.runId && !queued);
-			if (others.length) {
-				let timer;
-				const late = new Promise((resolve) => (timer = setTimeout(resolve, gather)));
-				await Promise.race([Promise.allSettled(others.map(({ sending }) => sending)), late]);
-				clearTimeout(timer);
-			}
-			if (steering.get(itemId) === entry) urge(run.runId);
-		},
+		steer: deliver,
+		/** 用户到现在为止点停止的次数，开始受理消息时取一次交给 accept。@param {string} id 会话 ID @returns {number} 次数 */
+		stops: (id) => stops.get(id) ?? 0,
 		/** 这次运行有没有已排入、还没送达的插话：有时新开始的等待也要尽快交回。@param {string} runId 运行编号 @returns {boolean} 有时为 true */
 		urgent: (runId) => [...steering.values()].some((entry) => entry.runId === runId && entry.queued),
 		/**
@@ -349,7 +361,7 @@ export function createSessionQueue({
 			}
 		},
 		/**
-		 * 处理运行事件：插话送达后移出队列，运行结束时未送达的插话回到队首并暂停，然后派发下一条。
+		 * 处理运行事件：插话送达后移出队列；运行结束时还没送达的插话排到队首，没有被用户停止时马上作为下一轮发出。
 		 * @param {object} event 运行时事件
 		 * @returns {{input: string, attachments?: object[]} | undefined} steered 事件对应的插话原文
 		 */
@@ -395,12 +407,13 @@ export function createSessionQueue({
 				void serialize(async () => {
 					const keys = new Set(returned.map(([key]) => key));
 					const queue = storedQueue(record);
+					// 暂停与否照旧：用户点停止时已经先置位，那时不自动发。顺序没存成也照常发，只是排在原来的位置。
 					await save(
 						record,
 						[...queue.filter(({ id: key }) => keys.has(key)), ...queue.filter(({ id: key }) => !keys.has(key))],
-						true,
-					);
-					notify(id, "插话未能送达，已放回队首并暂停队列。");
+						record.queuePaused,
+					).catch(() => {});
+					await dispatch(id);
 				}).catch(() => {});
 				return;
 			}

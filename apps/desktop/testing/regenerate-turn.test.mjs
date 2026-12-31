@@ -131,7 +131,7 @@ test("重新回答在原会话替换最后一轮，带原附件与技能，按�
 	const running = await api.submit(session, "长任务");
 	while (!received.some(({ input }) => input === "长任务")) await new Promise((resolve) => setTimeout(resolve, 10));
 	await assert.rejects(api.regenerateTurn(session, undone.record.requestId), /最后一轮成功/);
-	const { queued } = await api.submit(session, "排队消息");
+	const { queued } = await api.submit(session, "排队消息", false, undefined, { later: true });
 	await api.holdQueueItem(session, queued);
 	release();
 	await finish(running);

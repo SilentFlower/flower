@@ -158,7 +158,7 @@ export function activate(ctx) {
 - **1.15 新增**：企业策略的 `product.formerNames`（见「企业安装包」）。页面接口与 1.14 相同。
 - **1.16 新增**：部件标记 `message-steer`（回复里的一条插话，占一整行、气泡在里面靠右）。给回复加框的皮肤按它把框断开，让插话像提问一样单独成行。`data-status` 写明上下有没有内容，用 `~=` 匹配：`above`、`below` 是紧接着另一条插话，`last` 是回复到此为止（如刚插话就取消），这些地方不用再画框。用到的插件写 `"flower": "1.16"`。
 - **1.17 新增**：企业策略的 `product.formerUserDataNames`（见「企业安装包」）。页面接口与 1.16 相同。
-- **1.18 新增**：`ctx.actions.insertPrompt()`（往输入框插入会变的文字），受信扩展清单的 `microphone`（见「受信扩展」）；公开变量 `--layout-home-top`（首页内容离顶部的距离，标题区比内置的高时调小，免得整体偏低）。
+- **1.18 新增**：`ctx.actions.insertPrompt()`（往输入框插入会变的文字），受信扩展清单的 `microphone`（见「受信扩展」）；公开变量 `--layout-home-top`（首页内容离顶部的距离，标题区比内置的高时调小，免得整体偏低）。部件标记 `message-progress`（过程中说的一条进展）：运行中按先后与步骤交替平铺，整轮完成后连同步骤收进 `step-list`；`message-body` 与 `ctx.messages.replace` 拿到的是最后的答复，没有进展的回复与以前一样。
 
 | 接口 | 说明 |
 | --- | --- |

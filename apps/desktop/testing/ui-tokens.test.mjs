@@ -94,6 +94,7 @@ test("静态区域与部件标记在页面上都存在，动态部件由生成�
 		"message-steps",
 		"message-body",
 		"message-steer",
+		"message-progress",
 		"message-block",
 		"thinking",
 		"step-list",

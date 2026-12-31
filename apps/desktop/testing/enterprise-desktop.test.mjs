@@ -135,7 +135,7 @@ test("登录关卡经真实 Main：未登录时不初始化、页面调用与非
 	desktop.choose(workspace);
 	const id = await api.chooseWorkspace();
 	const first = await api.submit(id, "慢：第一问");
-	const second = await api.submit(id, "第二问");
+	const second = await api.submit(id, "第二问", false, undefined, { later: true });
 	assert.ok(first.requestId && second.queued);
 
 	// 退出登录：进行中的运行照常收尾，队首不派发，也不把队列写成暂停。

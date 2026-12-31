@@ -273,12 +273,9 @@ try {
 	assert.deepEqual(await arranged("慢：核对二月预算"), cardShape);
 	await by("prompt").fill("慢：改成二月");
 	await by("prompt").press("Enter");
-	await page
-		.locator("#queue .queue-item")
-		.filter({ hasText: "慢：改成二月" })
-		.getByRole("button", { name: "插话" })
-		.click();
-	await slow.locator(".qa-messages-main [data-part='message-content'] .steer-message").waitFor({ timeout: 30000 });
+	await slow
+		.locator(".qa-messages-main [data-part='message-content'] .steer-row:not(.steer-waiting)")
+		.waitFor({ timeout: 30000 });
 	await shot("messages-steer");
 	await finished("慢：核对二月预算");
 	await until(

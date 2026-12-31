@@ -132,18 +132,28 @@ try {
 
 	step("排队与插话");
 	await task("慢：核对二月预算").locator('.status[data-state="running"]').waitFor();
-	await send("补充三月的数据");
-	await send("改成二月");
-	await page.locator("#queue .queue-item").nth(1).waitFor();
+	// Ctrl + 回车排到下一轮；直接回车插进正在进行的这一轮。
+	await page.locator("#prompt").fill("补充三月的数据");
+	await page.locator("#prompt").press("Control+Enter");
+	await page.locator("#queue .queue-item").waitFor();
 	assert.equal(await page.locator(".task").count(), 1, "排队消息不应出现在时间线");
 	await page.screenshot({ path: join(evidence, "排队.png") });
-	await page.locator("#queue .queue-item").filter({ hasText: "改成二月" }).getByRole("button", { name: "插话" }).click();
-	await task("慢：核对二月预算").locator(".steer-message").filter({ hasText: "改成二月" }).waitFor({ timeout: 20000 });
+	await page.locator("#prompt").fill("改成二月");
+	await page.locator("#prompt").press("Enter");
+	// 模型还在回复，插话要等它说完：气泡马上挂在回复末尾，不在排队栏里再列一遍。
+	const waiting = task("慢：核对二月预算").locator(".steer-waiting");
+	await waiting.filter({ hasText: "改成二月" }).waitFor({ timeout: 2000 });
+	assert.equal(await page.locator("#queue .queue-item").count(), 1);
+	await page.screenshot({ path: join(evidence, "插话等待.png") });
+	await task("慢：核对二月预算")
+		.locator(".steer-row:not(.steer-waiting)")
+		.filter({ hasText: "改成二月" })
+		.waitFor({ timeout: 20000 });
 	await task("慢：核对二月预算").locator('.status[data-state="succeeded"]').waitFor({ timeout: 20000 });
 	await task("补充三月的数据").locator('.status[data-state="succeeded"]').waitFor({ timeout: 20000 });
 	assert.equal(await page.locator("#queue").isHidden(), true);
 	await page.screenshot({ path: join(evidence, "插话气泡.png") });
-	results.push("运行中发送的消息排在输入框上方；插话送达后以气泡显示在回复中，队首随后自动发送");
+	results.push("运行中 Ctrl + 回车的消息排在输入框上方；直接回车的插话以气泡显示在回复中，队首随后自动发送");
 
 	step("回复选区右键菜单");
 	const reply = task("慢：核对二月预算").locator(".markdown-reply p").first();

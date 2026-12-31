@@ -2,9 +2,9 @@ const snippetRadius = 30;
 const unfinished = new Set(["interrupted", "queued", "running", "cancelling"]);
 
 /**
- * 从会话记录文件中取出可搜索的轮次：提问取桌面保存的原话，回复取正文，不含工具结果。
+ * 从会话记录文件中取出可搜索的轮次：提问取桌面保存的原话，插话取原文，回复取正文，不含工具结果。
  * @param {object | undefined} snapshot 会话记录文件内容
- * @returns {{requestId: string, input: string, text: string, status: string}[]} 轮次
+ * @returns {{requestId: string, input: string, steers: string[], text: string, status: string}[]} 轮次
  */
 export function searchableTurns(snapshot) {
 	const messages = snapshot?.desktopMessages ?? {};
@@ -12,6 +12,9 @@ export function searchableTurns(snapshot) {
 		requestId: record.requestId,
 		input:
 			typeof messages[record.requestId]?.input === "string" ? messages[record.requestId].input : (record.input ?? ""),
+		steers: (Array.isArray(record.steers) ? record.steers : [])
+			.map(({ input }) => input)
+			.filter((input) => typeof input === "string"),
 		text: typeof record.text === "string" ? record.text : "",
 		status: record.status,
 	}));
@@ -29,8 +32,9 @@ export function searchSnippets(turns, query, limit = 3) {
 	const snippets = [];
 	const tidy = (value) => value.replace(/\s+/g, " ");
 	for (const turn of turns) {
-		for (const field of ["input", "text"]) {
-			const value = turn[field];
+		// 插话也是用户说的，与提问同类。
+		const said = (turn.steers ?? []).map((value) => ["input", value]);
+		for (const [field, value] of [["input", turn.input], ...said, ["text", turn.text]]) {
 			const lower = value.toLocaleLowerCase();
 			// 小写化改变长度的罕见字符无法回映原文位置，跳过该字段。
 			if (lower.length !== value.length) continue;

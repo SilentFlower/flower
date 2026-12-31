@@ -69,8 +69,9 @@ test("前台命令运行中连插两条：立刻显示插话中，命令转到�
 	const tool = await desktop.event((event) => event.type === "tool_started");
 	assert.equal(tool.toolName, "run_command");
 	await delay(400);
-	const one = await api.submit(id, "两个窗口一起来");
-	const two = await api.submit(id, "都开到五孔");
+	// 先排到下一轮，再同时点「插话」：几条一起排入时要一起送达。
+	const one = await api.submit(id, "两个窗口一起来", false, undefined, { later: true });
+	const two = await api.submit(id, "都开到五孔", false, undefined, { later: true });
 	await Promise.all([api.steerQueueItem(id, one.queued), api.steerQueueItem(id, two.queued)]);
 	const began = Date.now();
 	const terminal = await desktop.event((event) => event.requestId === first.requestId && event.type === "terminal");
@@ -112,8 +113,8 @@ test("停止并发送：当前这一轮停下，那一条马上成为新的一�
 	await api.setWriteMode(id, "full");
 	const first = await api.submit(id, "开始");
 	await desktop.event((event) => event.type === "tool_started");
-	await api.submit(id, "排在前面的");
-	const urgent = await api.submit(id, "先做这个");
+	await api.submit(id, "排在前面的", false, undefined, { later: true });
+	const urgent = await api.submit(id, "先做这个", false, undefined, { later: true });
 	await api.sendQueueItemNow(id, urgent.queued);
 	const terminal = await desktop.event((event) => event.requestId === first.requestId && event.type === "terminal");
 	assert.equal(terminal.status, "cancelled");

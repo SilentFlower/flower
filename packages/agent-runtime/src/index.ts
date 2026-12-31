@@ -47,6 +47,7 @@ import type {
 	SubagentPolicy,
 	SubagentRecord,
 	TerminalStatus,
+	ToolDescription,
 	ToolStep,
 } from "./types.js";
 
@@ -88,6 +89,7 @@ export type {
 	SubagentStatus,
 	SubjectRuntime,
 	TerminalStatus,
+	ToolDescription,
 	ToolResult,
 	ToolStep,
 } from "./types.js";
@@ -111,6 +113,8 @@ interface ActiveRun {
 	steerTail: Promise<void>;
 	/** 本轮请求自身的用户消息是否已开始。 */
 	prompted: boolean;
+	/** 新一条助手消息已开始、还没收到它的正文：第一片正文前要与前面的正文隔开。 */
+	fresh?: boolean;
 }
 
 const DEFAULT_MAX_IDLE_SESSIONS = 256;
@@ -1069,10 +1073,15 @@ class SessionRunner {
 	private async recordProgress(
 		runId: string,
 		event: AgentEvent,
-		describe: (toolName: string, args: unknown) => string | undefined,
+		describe: (toolName: string, args: unknown) => string | ToolDescription | undefined,
 	): Promise<void> {
 		let body: EventBody;
 		let steer: PendingSteer | undefined;
+		let lead = false;
+		if (event.type === "message_start" && event.message.role === "assistant") {
+			if (this.active?.runId === runId) this.active.fresh = true;
+			return;
+		}
 		if (event.type === "message_start" && event.message.role === "user") {
 			const active = this.active;
 			if (active?.runId !== runId) return;
@@ -1087,10 +1096,22 @@ class SessionRunner {
 			if (!steer) return;
 			body = { type: "steered", steerId: steer.steerId };
 		} else if (event.type === "message_update" && event.assistantMessageEvent.type === "text_delta") {
+			// 空片不算开始：分隔要跟着真正的第一片正文走。
+			if (!event.assistantMessageEvent.delta) return;
+			if (this.active?.runId === runId) {
+				lead = this.active.fresh === true;
+				this.active.fresh = false;
+			}
 			body = { type: "text_delta", delta: event.assistantMessageEvent.delta };
 		} else if (event.type === "tool_execution_start") {
-			const target = toolTarget(describe, event.toolName, event.args);
-			body = { type: "tool_started", toolName: event.toolName, toolCallId: event.toolCallId, ...(target && { target }) };
+			body = {
+				type: "tool_started",
+				toolName: event.toolName,
+				toolCallId: event.toolCallId,
+				...toolDescription(describe, event.toolName, event.args),
+				// 排队落盘前的正文都会先写进记录，长度在串行区内才准，这里先占位。
+				textOffset: 0,
+			};
 		} else if (event.type === "tool_execution_end") {
 			body = {
 				type: "tool_result",
@@ -1107,7 +1128,9 @@ class SessionRunner {
 			if (!this.snapshot || this.active?.runId !== runId) return;
 			if (body.type === "text_delta") {
 				const current = requireRequest(this.snapshot.requests.find((entry) => entry.runId === runId));
-				this.appendText(this.snapshot, current, body.delta);
+				// 几条助手消息的正文首尾相接，不隔开时前一句会和后一句连成一段。隔开的空行写进事件，观察者拼出来的与存盘一致。
+				const apart = lead && current.text && !current.text.endsWith("\n") ? "\n\n" : "";
+				this.appendText(this.snapshot, current, `${apart}${body.delta}`);
 				return;
 			}
 			const snapshot = structuredClone(this.snapshot);
@@ -1117,8 +1140,9 @@ class SessionRunner {
 				record.steers = [...(record.steers ?? []), delivered];
 			}
 			if (body.type === "tool_started") {
-				const step: ToolStep = { toolCallId: body.toolCallId, toolName: body.toolName, startedAt: Date.now() };
-				if (body.target) step.target = body.target;
+				body.textOffset = record.text.length;
+				const { type: _type, ...described } = body;
+				const step: ToolStep = { ...described, startedAt: Date.now() };
 				record.steps = [...(record.steps ?? []), step];
 			}
 			if (body.type === "tool_result") {
@@ -1265,27 +1289,31 @@ function queued(requests: RequestRecord[]): RequestRecord[] {
 }
 
 /**
- * 调用宿主钩子生成工具的展示目标。
+ * 取得宿主对一次工具调用的描述，去掉首尾空白并限长。
  * @param describe 宿主提供的描述函数
  * @param toolName 工具名
- * @param args 模型给出的工具参数
- * @returns 截断后的目标；宿主异常或返回空值时为 undefined
+ * @param args 工具参数
+ * @returns 展示目标与一句说明，没有的缺省
  */
-function toolTarget(
-	describe: (toolName: string, args: unknown) => string | undefined,
+function toolDescription(
+	describe: (toolName: string, args: unknown) => string | ToolDescription | undefined,
 	toolName: string,
 	args: unknown,
-): string | undefined {
-	let target: unknown;
+): ToolDescription {
+	let described: unknown;
 	try {
-		target = describe(toolName, args);
+		described = describe(toolName, args);
 	} catch {
 		// 展示目标只是辅助信息，宿主描述失败不能中断工具执行记录。
-		return undefined;
+		return {};
 	}
-	if (typeof target !== "string") return undefined;
-	const trimmed = target.trim();
-	return trimmed ? Array.from(trimmed).slice(0, 120).join("") : undefined;
+	const { target, label } = (
+		typeof described === "object" && described !== null ? described : { target: described }
+	) as Record<string, unknown>;
+	const brief = (value: unknown, limit: number) =>
+		typeof value === "string" ? Array.from(value.trim()).slice(0, limit).join("") : "";
+	const [shown, note] = [brief(target, 1000), brief(label, 120)];
+	return { ...(shown && { target: shown }), ...(note && { label: note }) };
 }
 
 /**

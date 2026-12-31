@@ -21,7 +21,7 @@ compactedBefore: boolean; compactedAfter: boolean; compactedBy?: "auto" | "manua
 
 ### 3. Contracts
 
-- 正文索引按记录文件 `mtimeMs` 与 `size` 复用，只含提问原话（`desktopMessages`）与回复正文，不含工具结果；只遍历 `workbench.sessions`，侧边追问不入结果。查询去空白后不足 2 个码点返回空；每会话最多 3 条片段，最多 50 个会话。
+- 正文索引按记录文件 `mtimeMs` 与 `size` 复用，只含提问原话（`desktopMessages`）、插话原文（按 `input` 命中）与回复正文，不含工具结果；只遍历 `workbench.sessions`，侧边追问不入结果。查询去空白后不足 2 个码点返回空；每会话最多 3 条片段，最多 50 个会话。
 - 中断识别在 `loadLocal` 宣告就绪后后台执行，不放进处理器等待的初始化；最后一条请求为 `interrupted`、`queued`、`running` 或 `cancelling` 即中断。提交、重试、继续或删除该会话时移出；忽略只影响本次运行的横幅。
 - 「全部继续」逐个取最后一条未完成请求，以原输入与原附件重新发送；会话有保留的排队消息时插到队首再恢复队列，保证先续跑中断的任务。
 - 压缩期间 `sessionBusy` 为真：新消息排队、模型设置不可改；结束后补派发队列。
@@ -47,7 +47,7 @@ compactedBefore: boolean; compactedAfter: boolean; compactedBy?: "auto" | "manua
 
 ### 6. Tests Required
 
-- `testing/session-search.test.mjs`：原话优先、片段截取与省略号、大小写、上限、中断判定。
+- `testing/session-search.test.mjs`：原话优先、插话命中、片段截取与省略号、大小写、上限、中断判定。
 - `testing/queue-side-chat.test.mjs`：正文命中与片段字段、单字不搜、侧边追问不被搜到、删除后不命中；运行中拒绝压缩、手动压缩与分隔位置、不重复压缩；重启后的中断横幅、忽略、全部继续的执行顺序。
 - `testing/context-continuity.test.mjs`：自动压缩后历史中只有一处压缩标记，`compactedBy` 为 `auto`；`queue-side-chat.test.mjs` 手动压缩后为 `manual`。
 - `testing/request-history.test.mjs`：`compactionMark` 旧轮次跳过与方式带出。

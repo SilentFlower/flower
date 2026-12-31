@@ -115,6 +115,29 @@ window.flowerMarkdown = (() => {
 	const highlight = (text, info) =>
 		cached(highlights, `${info ?? ""}\0${text}`, () => syntax.highlightCode(window.hljs, text, info));
 
+	/** 围栏后的第一个词，小写。@param {string} [lang] 围栏标注 @returns {string} 语言名，没有时为空 */
+	const fenceOf = (lang) => (lang ?? "").match(/^\S*/)[0].toLowerCase();
+	const drafts = new Map([
+		["邮件", "邮件"],
+		["email", "邮件"],
+		["文稿", "文稿"],
+		["draft", "文稿"],
+	]);
+	const plainText = new Set(["", "text", "txt", "plaintext", "markdown"]);
+	/**
+	 * 代码块是不是写给用户直接拿去用的文稿：看语言名；没标语言的看首行是不是邮件主题。
+	 * @param {string} text 原文 @param {string} [lang] 围栏标注 @returns {string | undefined} 标题「邮件」或「文稿」，不是时为空
+	 */
+	function draftKind(text, lang) {
+		const fence = fenceOf(lang);
+		if (drafts.has(fence)) return drafts.get(fence);
+		return plainText.has(fence) && /^\s*(?:subject\s*:|主题\s*[:：])/i.test(text) ? "邮件" : undefined;
+	}
+
+	/** 文稿正文：原样转义，邮件的主题行加粗；复制取的是文字，不受影响。@param {string} text 原文 @returns {string} HTML */
+	const draftHtml = (text) =>
+		escapeText(text).replace(/^(\s*)((?:subject\s*:|主题\s*[:：])[^\n]*)/i, "$1<strong>$2</strong>");
+
 	function mathHtml({ tex, source, display, block }) {
 		const attributes = `data-tex="${escapeText(tex)}" data-source="${escapeText(source)}"${display ? " data-display" : ""}`;
 		// 解析后由 KaTeX 绘制；绘制前、出错或缺少 KaTeX 时显示原文。
@@ -184,15 +207,19 @@ window.flowerMarkdown = (() => {
 			},
 			code({ text, lang }) {
 				sawCode = true;
-				const { label, language, html } = highlight(text, lang);
+				const draft = draftKind(text, lang);
+				// 文稿不高亮：按正文显示，标题写「邮件」「文稿」。
+				const { label, language, html } = draft ? { label: draft, html: draftHtml(text) } : highlight(text, lang);
 				// 未标注语言的输出块也给出标题，免得整条标题栏只有「复制」。
 				const name = `<span class="code-language">${label ? escapeText(label) : "文本"}</span>`;
 				const type = language ? ` class="hljs language-${escapeText(language)}"` : "";
 				// 代码块与宽表格直接带上细滚动条样式，悬停显示滑块，流式重渲染时节点保持一致。
-				const block = `<div class="code-block"><div class="code-header">${name}<button type="button" class="code-copy" data-code-copy><svg class="icon" aria-hidden="true"><use href="#icon-copy"/></svg><span>复制</span></button></div><pre class="soft-scroll" tabindex="0" aria-label="代码块"><code${type}>${html ?? escapeText(text)}</code></pre></div>`;
+				// 文稿与没标语言的文字自动换行；真正的代码、字符画照旧横向滚动。
+				const kind = draft ? ' data-kind="draft"' : plainText.has(fenceOf(lang)) ? ' data-kind="text"' : "";
+				const block = `<div class="code-block"${kind}><div class="code-header">${name}<button type="button" class="code-copy" data-code-copy><svg class="icon" aria-hidden="true"><use href="#icon-copy"/></svg><span>复制</span></button></div><pre class="soft-scroll" tabindex="0" aria-label="${draft ?? "代码块"}"><code${type}>${html ?? escapeText(text)}</code></pre></div>`;
 				// 插件登记了的语言：输出占位，原文与状态写在属性上，解析后交给插件渲染；占位里先放普通代码块，
 				// 插件渲染出错时照常显示。语言即围栏后的第一个词。
-				const fence = (lang ?? "").match(/^\S*/)[0].toLowerCase();
+				const fence = fenceOf(lang);
 				if (fence && blockSource?.find(fence)) {
 					sawBlock = true;
 					return `<div class="message-block" data-part="message-block" data-block="${escapeText(fence)}" data-source="${escapeText(text)}" data-state="${blockState}">${block}</div>\n`;

@@ -757,6 +757,41 @@
 	white-space: pre;
 	overflow-wrap: normal;
 }
+/* 文稿（邮件、通知、文案）与没标语言的文字自动换行。字符画靠等宽对齐，只在放不下时才折行。 */
+.markdown-reply .code-block[data-kind] pre {
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+/* 文稿不是代码：用卡片底色与正文字体，跟随应用深浅色。 */
+.markdown-reply .code-block[data-kind="draft"] {
+	color-scheme: inherit;
+	border-color: var(--line);
+	border-radius: var(--radius-l);
+	background: var(--canvas);
+	color: var(--ink);
+}
+.markdown-reply .code-block[data-kind="draft"] .code-header {
+	padding: 5px 8px 5px 16px;
+	border-block-end: 1px solid var(--line);
+	color: var(--muted);
+}
+.markdown-reply .code-block[data-kind="draft"] .code-language {
+	font-family: inherit;
+}
+.markdown-reply .code-block[data-kind="draft"] .code-copy:hover {
+	background: var(--wash);
+	color: var(--ink);
+}
+.markdown-reply .code-block[data-kind="draft"] .code-copy[data-done] {
+	color: var(--good);
+}
+.markdown-reply .code-block[data-kind="draft"] pre {
+	padding: 14px 16px 16px;
+}
+.markdown-reply .code-block[data-kind="draft"] :is(pre, pre > code) {
+	font: inherit;
+	line-height: 1.7;
+}
 /* 公式：块级公式过宽时横向滚动；上下间距交给回复的段间距，不用 KaTeX 自带的外边距。 */
 .markdown-reply .math-block {
 	overflow-x: auto;
@@ -874,6 +909,68 @@
 .step-list[open] .step-latest {
 	display: none;
 }
+/* 有进展的执行过程：运行中进展与收起的步骤按先后平铺；整轮完成后收成一行，点开看全部。 */
+.step-process {
+	min-width: 0;
+}
+.step-process[hidden],
+.step-process > summary[hidden] {
+	display: none;
+}
+.step-process > summary {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	max-width: 100%;
+	padding: 2px 0;
+	border-radius: var(--radius-s);
+	color: var(--muted);
+	font-size: var(--text-s);
+	cursor: pointer;
+	list-style: none;
+}
+.step-process > summary::-webkit-details-marker {
+	display: none;
+}
+.step-process > summary::after {
+	content: "›";
+	flex: none;
+	transition: transform var(--motion-fast) ease;
+}
+.step-process[open] > summary::after {
+	transform: rotate(90deg);
+}
+.step-process > summary:hover {
+	color: var(--ink);
+}
+.step-process > summary:focus-visible {
+	outline: 2px solid var(--focus);
+	outline-offset: 2px;
+}
+.step-process-body {
+	display: grid;
+	gap: 10px;
+	min-width: 0;
+}
+.step-process > summary:not([hidden]) + .step-process-body {
+	margin-block: 8px 2px;
+}
+.step-brief {
+	width: 100%;
+}
+/* 命令原文：点开说明后显示，保留换行。 */
+.step-command {
+	max-block-size: 16em;
+	margin: 4px 0 6px;
+	padding: 6px 10px;
+	overflow: auto;
+	border-radius: var(--radius-m);
+	background: var(--wash);
+	color: var(--ink);
+	font: var(--text-s) / 1.6 var(--mono);
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
 /* 回复末尾的运行状态。 */
 .reply-live {
 	display: flex;
@@ -889,9 +986,23 @@
 .reply-live-text {
 	min-width: 0;
 	overflow: hidden;
-	font-variant-numeric: tabular-nums;
+	color: var(--ink);
 	text-overflow: ellipsis;
 	white-space: nowrap;
+}
+.reply-live-clock {
+	flex: none;
+	font-variant-numeric: tabular-nums;
+	white-space: pre;
+}
+.reply-live-total {
+	flex: none;
+	margin-inline-start: auto;
+	padding-inline-start: 12px;
+	font-variant-numeric: tabular-nums;
+}
+.reply-live-total:empty {
+	display: none;
 }
 .step-list ol {
 	margin: 4px 0 2px 4px;

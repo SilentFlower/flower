@@ -203,7 +203,7 @@ async function boot() {
 		},
 		{ profile, workspace, savePath },
 	);
-	await page.waitForFunction(() => !document.querySelector("#model-picker-open").disabled);
+	await page.waitForFunction(() => document.querySelector("#model-picker-open")?.disabled === false);
 	// 正式包从应用本地 node_modules 同步加载全部渲染库，共享模块先于 markdown.js 就绪。
 	assert.deepEqual(
 		await page.evaluate(() => [

@@ -21,7 +21,7 @@ matchFiles({ scope, pattern, flags, glob?, home, budget, signal?, ranges? }) // 
 // text-codec.mjs（模型工具、右栏预览与右栏编辑共用）
 decodeText(bytes) // → { text, bom: "" | "utf8" | "utf16le", legacy? } | undefined（含 NUL 为二进制）
 encodeText(text, bom) // → Buffer
-// worker：commandTools(session, workspace, link, readOnly) → run_command(command, timeout?, background?) + command_job(action, id?, offset?, timeout?)
+// worker：commandTools(session, workspace, link, readOnly) → run_command(command, description, timeout?, background?) + command_job(action, id?, offset?, timeout?)
 // worker → Host → Main（回帧 shell-result / shell-job-result，取消用 cancel-host-call）
 { kind: "approval", category: "read", path }                                     // 工作区外读取
 { kind: "approval", category: "write", operation: "edit"|"create"|"overwrite", path, added, removed, preview } // path 为实际绝对路径
@@ -101,6 +101,7 @@ encodeText(text, bom) // → Buffer
   - `tool-output` 写到运行中步骤的 `output`，`tool_result` 时清除。
   - `run_command` 步骤的 `note` 在运行中取 `tool_result.text[0]` 第一行，在历史中由 worker 的 `stepWithNote` 补上。
   - 命令、搜索与命令管理的展示目标不按 `/` 截取最后一级。
+  - `description` 是模型写的一句说明（≤60 字）：只用在步骤显示，不进审批卡、AI 审核与审计。`prepareArguments` 缺了补空、长了截短，不让这一步失败；空的显示命令原文。命令目标保留换行、最长约 990 字，标题行由界面压成一行。
 
 ### 4. Validation & Error Matrix
 

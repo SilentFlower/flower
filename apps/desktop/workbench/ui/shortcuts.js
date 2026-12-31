@@ -89,7 +89,8 @@ window.flowerShortcuts = (() => {
 		{
 			group: "输入框",
 			items: [
-				{ label: "发送", combos: [["Enter"]] },
+				{ label: "发送；运行中直接插话", combos: [["Enter"]] },
+				{ label: "运行中排到下一轮", combos: [["mod", "Enter"]] },
 				{ label: "换行", combos: [["Shift", "Enter"]] },
 				{ label: "召回本会话已发的输入", combos: [["↑"], ["↓"]] },
 				{ label: "召回后恢复原来的草稿", combos: [["Esc"]] },

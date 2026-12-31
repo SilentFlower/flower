@@ -631,7 +631,7 @@ describe("工具步骤与起止时间", () => {
 			describeTool(toolName, args) {
 				described.push(args);
 				if (toolName === "read_b") throw new Error("描述失败");
-				return `  ${"长".repeat(130)}  `;
+				return { target: `  ${"长".repeat(1100)}  `, label: `  ${"说".repeat(130)}  ` };
 			},
 		});
 		expect(await host.submit("读取两个工作簿")).toMatchObject({ status: "succeeded" });
@@ -642,16 +642,20 @@ describe("工具步骤与起止时间", () => {
 		expect(first).toMatchObject({
 			toolCallId: "call_read_a",
 			toolName: "read_a",
-			target: "长".repeat(120),
+			target: "长".repeat(1000),
+			label: "说".repeat(120),
+			textOffset: 0,
 			isError: false,
 		});
 		expect(second).toMatchObject({ toolCallId: "call_read_b", toolName: "read_b", isError: true });
 		expect(second).not.toHaveProperty("target");
+		expect(second).not.toHaveProperty("label");
 		for (const step of record?.steps ?? []) expect(step.endedAt).toBeGreaterThanOrEqual(step.startedAt);
 		expect(record?.startedAt).toEqual(expect.any(Number));
 		expect(record?.endedAt).toBeGreaterThanOrEqual(record?.startedAt ?? Number.POSITIVE_INFINITY);
 		const started = host.events.filter((event) => event.type === "tool_started");
-		expect(started.map((event) => "target" in event && event.target)).toEqual(["长".repeat(120), false]);
+		expect(started.map((event) => "target" in event && event.target)).toEqual(["长".repeat(1000), false]);
+		expect(started.map((event) => "label" in event && event.label)).toEqual(["说".repeat(120), false]);
 		expect(host.events.every(({ at }) => typeof at === "number")).toBe(true);
 		const started_ = host.events.find((event) => event.type === "started");
 		const ended = host.events.find((event) => event.type === "terminal");
@@ -671,18 +675,22 @@ describe("工具步骤与起止时间", () => {
 });
 
 describe("流式正文存盘", () => {
-	/** 逐片输出正文，每片之间让出事件循环；gate 在中途停住，便于核对定时存盘。 */
-	function chunked(chunks: string[], gate?: Promise<void>): StreamFn {
+	/** 逐片输出正文，每片之间让出事件循环；gate 在中途停住，便于核对定时存盘；call 为正文之后接着调用的工具编号。 */
+	function chunked(chunks: string[], gate?: Promise<void>, call?: string): StreamFn {
 		return () => {
 			const output = createAssistantMessageEventStream();
+			const reason = call ? "toolUse" : "stop";
 			const message: AssistantMessage = {
 				role: "assistant",
 				api: model.api,
 				provider: model.provider,
 				model: model.id,
 				timestamp: Date.now(),
-				content: [{ type: "text", text: chunks.join("") }],
-				stopReason: "stop",
+				content: [
+					...(chunks.length ? [{ type: "text" as const, text: chunks.join("") }] : []),
+					...(call ? [{ type: "toolCall" as const, id: call, name: "look", arguments: {} }] : []),
+				],
+				stopReason: reason,
 				usage: {
 					input: 0,
 					output: 0,
@@ -699,12 +707,40 @@ describe("流式正文存盘", () => {
 					await new Promise((resolve) => setImmediate(resolve));
 				}
 				await gate;
-				output.push({ type: "done", reason: "stop", message });
+				output.push({ type: "done", reason, message });
 				output.end(message);
 			})();
 			return output;
 		};
 	}
+
+	it("几条助手消息的正文之间隔一个空行：没有正文的不隔，已经换行的不再加，空片不算开始", async () => {
+		const replies = [
+			chunked(["先看", "表。"], undefined, "a"),
+			chunked([], undefined, "b"),
+			chunked(["", "对上", "了。\n"], undefined, "c"),
+			chunked(["结论。"]),
+		];
+		const look = {
+			name: "look",
+			label: "look",
+			description: "look",
+			parameters: { type: "object", properties: {} },
+			execute: async () => ({ content: [{ type: "text" as const, text: "看到了" }], details: {} }),
+		};
+		const host = fixture(memory(), (...args) => (replies.shift() ?? chunked([]))(...args), [look]);
+		expect(await host.submit("核对")).toMatchObject({ status: "succeeded" });
+		const [record] = (await host.client.getSession(session)).requests;
+		expect(record?.text).toBe("先看表。\n\n对上了。\n结论。");
+		const said = (record?.steps ?? []).map(({ textOffset }) => record?.text.slice(0, textOffset));
+		expect(said).toEqual(["先看表。", "先看表。", "先看表。\n\n对上了。\n"]);
+		// 观察者按事件拼出来的正文、步骤位置与存盘的一致，空片不发事件。
+		const deltas = host.events.flatMap((event) => (event.type === "text_delta" ? [event.delta] : []));
+		expect(deltas.join("")).toBe(record?.text);
+		expect(deltas).not.toContain("");
+		const offsets = host.events.flatMap((event) => (event.type === "tool_started" ? [event.textOffset] : []));
+		expect(offsets).toEqual(record?.steps?.map(({ textOffset }) => textOffset));
+	});
 
 	/** 记录每次存盘的正文；delay 模拟慢盘。 */
 	function recorded(delay = 0) {
@@ -897,7 +933,12 @@ describe("运行中插话", () => {
 				textOffset: "开始核对。".length,
 			},
 		]);
-		expect(record?.text).toBe("开始核对。已按二月核对。");
+		expect(record?.text).toBe("开始核对。\n\n已按二月核对。");
+		// 步骤记下开始时说到哪，界面据此把话与步骤按先后排开；事件与存盘一致。
+		expect(record?.steps?.map(({ textOffset }) => textOffset)).toEqual(["开始核对。".length]);
+		expect(host.events.find(({ type }) => type === "tool_started")).toMatchObject({ textOffset: "开始核对。".length });
+		const heard = host.events.map((event) => (event.type === "text_delta" ? event.delta : "")).join("");
+		expect(heard).toBe(record?.text);
 		expect(record?.userMessageIndex).toBe(0);
 		expect(snapshot.messages.filter(({ role }) => role === "user")).toHaveLength(2);
 		await expect(host.client.steer(session, runId, "steer-2", "已结束")).rejects.toThrow("运行已结束");

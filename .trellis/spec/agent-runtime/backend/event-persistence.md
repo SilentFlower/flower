@@ -15,15 +15,17 @@
 export interface ToolStep {
 	toolCallId: string;
 	toolName: string;
-	target?: string;     // 宿主描述，最长 120 字符
+	target?: string;     // 宿主描述的目标，最长 1000 字符
+	label?: string;      // 宿主给的一句说明，最长 120 字符
+	textOffset?: number; // 开始时回复正文的长度；早期记录缺省
 	startedAt: number;   // 毫秒
 	endedAt?: number;    // 收到工具结果后填写
 	isError?: boolean;
 }
 RequestRecord += { steps?: ToolStep[]; startedAt?: number; endedAt?: number };
 RuntimeEvent 公共头 += { at: number };            // commit 时刻
-tool_started += { target?: string };
-SessionGrant 公共部分 += describeTool?(toolName: string, args: unknown): string | undefined;
+tool_started += { target?: string; label?: string; textOffset: number };
+SessionGrant 公共部分 += describeTool?(toolName: string, args: unknown): string | ToolDescription | undefined; // { target?, label? }
 ```
 
 ```js
@@ -34,8 +36,10 @@ send({ kind: "reasoning", sessionId, requestId, text }); // text ≤ 120 字符�
 ### 3. Contracts
 
 - 需要持久化的信息挂在已有的提交上：`started` 写 `startedAt`，终态写 `endedAt`（都在 `commit` 内与事件同批），`tool_started`/`tool_result` 在 `recordProgress` 里改 `record.steps`。不为它们新增提交。
-- 不保存工具参数原文。`write_report.markdown` 等参数可达 64 KiB，只保存宿主描述出的短目标。
-- `describeTool` 在 `tool_execution_start` 时同步调用；抛错、返回非字符串或空串视为无目标；结果截断到 120 字符。需要附件名等异步才能查到的信息，宿主应提前缓存（Desktop 在读取附件和读取历史时登记 `asset:` 编号与名称）。
+- 不保存工具参数原文。`write_report.markdown` 等参数可达 64 KiB，只保存宿主描述出的目标。上限放到 1000 字是为了让命令点开能看到原文；要短的宿主自己截（Desktop 发审计事件时压成一行、120 字）。
+- `textOffset` 在串行区内按 `record.text.length` 取，与 `steered` 的同义，宿主据此把步骤与中途说的话按先后排开。
+- 一轮里有几条助手消息时，新一条的第一片非空正文前，已有正文又不以换行结尾就补一个空行。空行写进 `text_delta.delta`，观察者拼出来的与存盘一致；空分片不发事件，也不算这条消息的第一片。
+- `describeTool` 在 `tool_execution_start` 时同步调用，返回字符串等同只给 `target`；抛错、类型不对或空串视为没有；`target` 截到 1000 字符，`label` 截到 120 字符。`label` 可以来自模型，只用于展示，不作审批与审计依据。需要附件名等异步才能查到的信息，宿主应提前缓存（Desktop 在读取附件和读取历史时登记 `asset:` 编号与名称）。
 - 只用于展示、不必重启后保留的信息（推理分片、进度句子）不得进入 `recordProgress`/`commit`，由宿主在模型流旁路处理：Desktop worker 按会话绑定 `streamFn`，在 `model-event` 中截取 `thinking_delta`，节流后直接发给 Host。摘要请求（`purpose: "summary"`）不旁路。
 - 早期快照没有新字段：宿主读取时把 `steps` 视为空数组，缺少起止时间时不显示耗时。
 
@@ -44,8 +48,8 @@ send({ kind: "reasoning", sessionId, requestId, text }); // text ≤ 120 字符�
 | 条件 | 行为 |
 |---|---|
 | 宿主未提供 `describeTool` | 照常记录步骤，`target` 缺省 |
-| `describeTool` 抛错或返回非字符串 | 步骤无目标，工具执行与事件不受影响 |
-| 目标超过 120 字符 | 按字符截断 |
+| `describeTool` 抛错或返回的类型不对 | 步骤无目标与说明，工具执行与事件不受影响 |
+| 目标超过 1000 字符、说明超过 120 字符 | 按字符截断 |
 | 重启时补记的中断（`restore`） | 不发事件，`endedAt` 保持缺省，未完成步骤无 `endedAt` |
 | 取消排队中的请求 | 有 `endedAt`，没有 `startedAt` |
 
@@ -57,7 +61,7 @@ send({ kind: "reasoning", sessionId, requestId, text }); // text ≤ 120 字符�
 
 ### 6. Tests Required
 
-- `packages/agent-runtime/test/context-window.test.ts`「工具步骤与起止时间」：断言目标截断到 120 字符、描述抛错时无 `target`、`steps[].endedAt >= startedAt`、`started`/`terminal` 事件的 `at` 等于记录的 `startedAt`/`endedAt`、所有事件都有数字 `at`；无钩子时仍记录步骤。
+- `packages/agent-runtime/test/context-window.test.ts`「工具步骤与起止时间」：断言目标与说明各自截断、描述抛错时两者都没有、`textOffset` 与事件一致、相邻两条助手消息的正文之间有空行、`steps[].endedAt >= startedAt`、`started`/`terminal` 事件的 `at` 等于记录的 `startedAt`/`endedAt`、所有事件都有数字 `at`；无钩子时仍记录步骤。
 - `test/dual-host.test.ts`：事件类型序列保持 `queued, started, tool_started, tool_result, text_delta…, terminal`。
 - `packages/agent-runtime/test/context-window.test.ts`「流式正文存盘」：慢盘下不逐片写、序号连续、终态含全文；模型停在中途时已输出的正文按间隔落盘；定时存盘失败即报故障。
 - Desktop `testing/reasoning-preview.test.mjs`：经真实 worker 子进程，断言推理帧按节流送达、`saved.lastSequence === events.length`、历史不含推理文本。

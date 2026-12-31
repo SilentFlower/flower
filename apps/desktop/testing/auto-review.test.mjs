@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { parseReview, reviewContext, reviewSystemPrompt, runReview } from "../workbench/auto-review.mjs";
+import { parseReview, reviewContext, reviewSystemPrompt, runReview, spokenWords } from "../workbench/auto-review.mjs";
 
 const text = (context) =>
 	context.messages.map(({ content }) => (typeof content === "string" ? content : "")).join("\n");
@@ -45,6 +45,24 @@ test("审核上下文：MCP 写服务、工具与参数；超长内容与用户�
 	assert.match(longBody, /x{4000}…/);
 	assert.doesNotMatch(longBody, /x{4001}/);
 	assert.match(longBody, /字{2000}…/);
+});
+
+test("审核依据带上过程中的插话，按先后排；超长时先截原话，后说的不丢", () => {
+	assert.equal(spokenWords(undefined), undefined);
+	assert.equal(spokenWords({ input: "清理旧文件" }), "清理旧文件");
+	assert.equal(
+		spokenWords({ input: " 清理旧文件 ", steers: [{ input: "先别删，只看看" }, { input: " " }, { input: "看 logs" }] }),
+		"清理旧文件\n【过程中补充 1】先别删，只看看\n【过程中补充 2】看 logs",
+	);
+	const long = spokenWords({ input: "长".repeat(5000), steers: [{ input: "先别删" }] });
+	assert.ok([...long].length <= 2000 && long.endsWith("先别删"));
+	const { messages } = reviewContext({
+		request: { category: "command", command: "rm a" },
+		shell: "bash",
+		roots: ["/w"],
+		userText: long,
+	});
+	assert.match(messages.at(-1).content, /【过程中补充 1】先别删\n<\/user_request>/);
 });
 
 test("解析审核结果：纯 JSON 与围栏 JSON，理由折叠空白并截到 120 字；不合格返回空", () => {

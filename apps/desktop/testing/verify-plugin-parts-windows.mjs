@@ -8,7 +8,7 @@ import { chooseFolder } from "./workspace-chip.mjs";
 
 // 零件替换验收（界面开放二期第 1 步）：开发中的测试插件把输入区换成自己的文本框（带字数）、发送键换成文字、回复正文按原文显示。
 // 核对：Flower 的输入框看不见但仍是文字来源，聚焦时转给插件编辑器；「@」补全工作区文件并变成附件、「/」菜单随光标移出移回关上再打开；
-// 组字期间回车不发送；粘贴长文本变成附件；回车发送、运行中发送键写「停止」、有字时写「排队」并进入排队；↑ 召回上一条；
+// 组字期间回车不发送；粘贴长文本变成附件；回车发送、运行中发送键写「停止」、有字时写「发送」、Ctrl + 回车进入排队；↑ 召回上一条；
 // 回复正文按原文显示（不渲染 Markdown），输出中与完成后各看一次；切换会话后编辑器显示该会话的草稿；
 // 停用插件后输入框、发送键与回复正文都回到 Flower 自带的。全程没有页面错误与页面安全策略报错。浅色、深色各截替换后的界面。
 // 用法：verify-plugin-parts-windows.mjs <EXE> <新证据目录> <Playwright>
@@ -283,7 +283,7 @@ try {
 	}, lines.join("\r\n"));
 	await by("attachment").getByText("粘贴的文本（25 行）.txt").waitFor();
 
-	// 回车发送；运行中发送键写「停止」，有字时写「排队」并进入排队。
+	// 回车发送；运行中发送键写「停止」，有字时写「发送」（直接插话），Ctrl + 回车进入排队。
 	await editor().fill("整理一下资料");
 	await until(() => by("send").isEnabled(), "可以发送");
 	await editor().press("Enter");
@@ -295,8 +295,8 @@ try {
 	assert.equal(await body.locator("strong").count(), 0);
 	await shot("parts-streaming");
 	await editor().fill("再补一句");
-	await until(async () => (await sendLabel()) === "排队", "有字时发送键写「排队」");
-	await editor().press("Enter");
+	await until(async () => (await sendLabel()) === "发送", "有字时发送键写「发送」");
+	await editor().press("Control+Enter");
 	await until(() => by("queue").isVisible(), "排队");
 	await until(async () => (await replies()) >= 2, "排队的一条也发出", 30000);
 	await until(async () => (await sendLabel()) === "发送", "运行结束", 30000);

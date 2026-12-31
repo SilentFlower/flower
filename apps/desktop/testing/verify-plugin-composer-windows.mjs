@@ -221,13 +221,13 @@ try {
 	assert.equal(await visible("attachment"), true);
 	await shot("composer-attachment");
 
-	// 回车发送；运行中再发一条进入排队；结束后排队的发出。
+	// 回车发送；运行中 Ctrl + 回车再发一条进入排队；结束后排队的发出。
 	await by("prompt").fill("整理一下资料");
 	await until(() => by("send").isEnabled(), "可以发送");
 	await by("prompt").press("Enter");
 	await until(async () => (await by("send").getAttribute("data-state")) === "stop", "运行中发送键变为停止");
 	await by("prompt").fill("再补一句");
-	await by("prompt").press("Enter");
+	await by("prompt").press("Control+Enter");
 	await until(() => by("queue").isVisible(), "排队");
 	await shot("composer-queue");
 	await until(

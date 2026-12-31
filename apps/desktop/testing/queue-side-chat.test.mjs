@@ -73,17 +73,23 @@ test("排队、插话、暂停继续与侧边追问经真实 Main、worker 与�
 	// 空闲时直接提交；运行中再发的消息进入队列，不出现在运行时请求中。
 	const first = await api.submit(id, "慢：第一问");
 	assert.ok(first.requestId);
-	const second = await api.submit(id, "第二问");
+	// 运行中直接发的插进这一轮；选了「排到下一轮」的留在队列里。
+	await desktop.event((event) => event.requestId === first.requestId && event.type === "started");
+	const second = await api.submit(id, "第二问", false, undefined, { later: true });
 	const steer = await api.submit(id, "改成二月");
+	await assert.rejects(api.submit(id, "x", false, undefined, { later: "是" }), /无效的提交选项/);
 	assert.ok(second.queued && steer.queued);
 	let state = await desktop.state((current) => current.queue?.steerable);
 	await assert.rejects(api.compactContext(id), /会话正在运行/);
 	assert.deepEqual(
-		state.queue.items.map(({ input }) => input),
-		["第二问", "改成二月"],
+		state.queue.items.map(({ input, steering }) => [input, steering]),
+		[
+			["第二问", false],
+			["改成二月", true],
+		],
 	);
 	assert.equal(state.sessions.find((entry) => entry.id === id).busy, true);
-	await api.steerQueueItem(id, steer.queued);
+	await assert.rejects(api.steerQueueItem(id, steer.queued), /正在插话/);
 	firstReply.resolve();
 	const steered = await desktop.event((event) => event.type === "steered");
 	assert.equal(steered.steerId, steer.queued);
@@ -106,7 +112,7 @@ test("排队、插话、暂停继续与侧边追问经真实 Main、worker 与�
 
 	// 用户停止运行后队列暂停，点继续后发送队首。
 	const third = await api.submit(id, "慢：第三问");
-	const fourth = await api.submit(id, "第四问");
+	const fourth = await api.submit(id, "第四问", false, undefined, { later: true });
 	assert.ok(fourth.queued);
 	const running = await desktop.event((event) => event.requestId === third.requestId && event.type === "started");
 	await api.cancel(id, third.requestId, running.runId);
@@ -186,7 +192,7 @@ test("排队、插话、暂停继续与侧边追问经真实 Main、worker 与�
 		duringFile.messages.some((message) => text(message).includes("慢：编辑期间运行")),
 		false,
 	);
-	const toSide = await api.submit(id, "侧边：转过去的问题");
+	const toSide = await api.submit(id, "侧边：转过去的问题", false, undefined, { later: true });
 	assert.equal((await api.queueToSideChat(id, toSide.queued)).dropped, 0);
 	assert.equal((await api.state()).queue.items.length, 0);
 	for (let tries = 0; ; tries++) {
@@ -196,7 +202,7 @@ test("排队、插话、暂停继续与侧边追问经真实 Main、worker 与�
 		await delay(50);
 	}
 	await api.closeSideChat(id);
-	const pending = await api.submit(id, "待修改的原文");
+	const pending = await api.submit(id, "待修改的原文", false, undefined, { later: true });
 	await api.holdQueueItem(id, pending.queued);
 	editingReply.resolve();
 	assert.equal((await terminal(held.requestId)).status, "succeeded");
@@ -215,7 +221,7 @@ test("排队、插话、暂停继续与侧边追问经真实 Main、worker 与�
 
 	// 重启后排队消息保留并暂停。
 	const fifth = await api.submit(id, "慢：第五问");
-	await api.submit(id, "第六问");
+	await api.submit(id, "第六问", false, undefined, { later: true });
 	await desktop.event((event) => event.requestId === fifth.requestId && event.type === "started");
 	await desktop.restart();
 	interruptedReply.resolve();

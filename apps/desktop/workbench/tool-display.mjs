@@ -1,4 +1,6 @@
 const attachmentPattern = /^attachment:[a-f\d]{64}$/;
+/** 命令说明最多的字数，工具参数与步骤显示共用。 */
+export const commandNoteLimit = 60;
 
 /**
  * 长路径保留末尾的目录与文件名，超出时以省略号开头。
@@ -19,7 +21,7 @@ export function shortPath(path, limit = 120) {
  * @param {unknown} args 模型给出的工具参数
  * @param {(id: string) => string | undefined} attachmentName 按 asset: 编号查附件名
  * @param {(path: string) => string} [labelPath] 把附加目录内的绝对路径换成「目录名/相对路径」
- * @returns {string | undefined} 工作区相对路径、附件名，或无目标
+ * @returns {string | {target?: string, label?: string} | undefined} 工作区相对路径、附件名，或无目标；命令另带模型写的一句说明
  */
 export function describeToolCall(toolName, args, attachmentName, labelPath = (path) => path) {
 	if (!args || typeof args !== "object") return undefined;
@@ -31,10 +33,15 @@ export function describeToolCall(toolName, args, attachmentName, labelPath = (pa
 	};
 	if (toolName === "subagent") return describeSubagent(args, field);
 	if (toolName === "run_command") {
-		const command = field(args.command)?.replace(/\s+/g, " ");
+		// 保留换行：点开步骤要看得到完整命令，标题行由界面压成一行。更长的以审批卡与命令输出文件为准。
+		const command = field(args.command);
 		if (!command) return undefined;
-		const shown = Array.from(command).length > 120 ? `${Array.from(command).slice(0, 119).join("")}…` : command;
-		return args.background === true ? `后台：${shown}` : shown;
+		const shown = Array.from(command).length > 990 ? `${Array.from(command).slice(0, 989).join("")}…` : command;
+		// 说明是模型写的，只用在步骤显示，不进审批、审核与审计。这里拿到的是还没校正过的参数，写长了自己截。
+		const label = Array.from(field(args.description)?.replace(/\s+/g, " ") ?? "")
+			.slice(0, commandNoteLimit)
+			.join("");
+		return { target: args.background === true ? `后台：${shown}` : shown, ...(label && { label }) };
 	}
 	if (toolName === "command_job") return describeCommandJob(args, field);
 	if (toolName === "read_web_page") {

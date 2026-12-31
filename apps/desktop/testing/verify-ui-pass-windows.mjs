@@ -6,7 +6,7 @@ import { setTimeout } from "node:timers/promises";
 import { startMockModel } from "./mock-model.mjs";
 import { chooseFolder } from "./workspace-chip.mjs";
 
-// UI 调整第 ③ 步体验项验收：发送键三态（输入为空且有运行时是停止、有字时排队、空输入回车不停止）、
+// UI 调整第 ③ 步体验项验收：发送键三态（输入为空且有运行时是停止、有字时直接插话、空输入回车不停止）、
 // 思考折叠为「思考 N 秒」（重启后只写「思考」）、步骤运行中计时并最多列 5 行、旧轮次的消息操作悬停才显示、
 // 首页建议（随机 4 条、换一批、不再显示与撤销）、Ctrl+1～9 切换会话与按住显示序号、草稿跨重启保留（正式会话的草稿、新会话的草稿关窗前立即写入）。用法：verify-ui-pass-windows.mjs <EXE> <新证据目录> <Playwright>
 const [exeArg, evidenceArg, toolingArg] = process.argv.slice(2);
@@ -125,7 +125,7 @@ try {
 	await by("send").click();
 	await page.getByText("收到。").first().waitFor({ timeout: 60000 });
 
-	// 一、运行中：空输入时发送键是停止键；回车不停止；有字时排队；点停止即取消。
+	// 一、运行中：空输入时发送键是停止键；回车不停止；有字时直接插话；点停止即取消。
 	await by("prompt").fill("请等一等再回答");
 	await by("send").click();
 	await until(async () => (await sendState()) === "stop", "运行中发送键变为停止");
@@ -137,17 +137,21 @@ try {
 	await setTimeout(800);
 	assert.equal(await sendState(), "stop", "空输入回车后仍在运行");
 	assert.match(await lastStatus(), /等模型回复|正在思考|运行中/);
-	await by("prompt").fill("排队的话");
-	assert.equal(await sendState(), "queue");
-	assert.equal(await by("send").getAttribute("title"), "加入队列（当前任务结束后发送）");
+	await by("prompt").fill("插话的话");
+	assert.equal(await sendState(), "send");
+	assert.equal(await by("send").getAttribute("title"), "直接插话（Ctrl + 回车排到下一轮）");
+	assert.equal(await by("steer-hint").isVisible(), true, "有字时写明两种发法");
 	assert.equal(await by("send").locator("use").getAttribute("href"), "#icon-up");
 	await by("prompt").fill("");
 	assert.equal(await sendState(), "stop");
+	assert.equal(await by("steer-hint").isVisible(), false);
 	await by("send").click();
 	await until(async () => (await lastStatus()) === "已取消", "点停止后这一轮已取消");
 	await until(async () => (await sendState()) === "send", "取消后发送键回到发送");
 	assert.equal(await by("send").isDisabled(), true);
-	results.push("运行中空输入的发送键为停止键（回车不停止），有字时为排队，点停止后这一轮已取消、发送键回到发送");
+	results.push(
+		"运行中空输入的发送键为停止键（回车不停止），有字时为直接插话并写明两种发法，点停止后这一轮已取消、发送键回到发送",
+	);
 
 	// 三、思考与步骤：思考结束折叠为「思考 N 秒」（终态重读历史后仍在）；运行中标题后有走动的计时、最多 5 行，结束后列出全部。
 	await by("prompt").fill("请想一想");

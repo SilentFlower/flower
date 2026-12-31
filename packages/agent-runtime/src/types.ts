@@ -163,12 +163,12 @@ export interface CompactionPolicy {
 export type SessionGrant = {
 	readonly workspaceId: string;
 	/**
-	 * 为工具调用生成简短的展示目标，例如文件名。异常或非字符串结果视为无目标。
+	 * 描述一次工具调用：展示目标（例如文件名）与可选的一句说明。异常或类型不对视为没有。
 	 * @param toolName 工具名
 	 * @param args 模型给出的工具参数
-	 * @returns 展示目标，最长保留 120 字符
+	 * @returns 字符串等同只给展示目标；长度上限见 ToolDescription
 	 */
-	describeTool?(toolName: string, args: unknown): string | undefined;
+	describeTool?(toolName: string, args: unknown): string | ToolDescription | undefined;
 	/** 开启子代理。子会话的授权中声明此项不生效，子代理不能再派子代理。 */
 	readonly subagents?: SubagentPolicy;
 } & (
@@ -254,12 +254,24 @@ export interface ToolResult {
 	isError: boolean;
 }
 
+/** 宿主对一次工具调用的描述。 */
+export interface ToolDescription {
+	/** 展示目标，例如文件名或命令原文，最多保留 1000 字。 */
+	target?: string;
+	/** 给用户看的一句说明，最多保留 120 字。只用于展示，不作为审批依据。 */
+	label?: string;
+}
+
 /** 一次工具调用的展示摘要。不保存工具参数原文，避免大参数进入会话记录。 */
 export interface ToolStep {
 	toolCallId: string;
 	toolName: string;
 	/** 宿主给出的展示目标，例如文件名。 */
 	target?: string;
+	/** 宿主给出的一句说明，例如这条命令要做什么。 */
+	label?: string;
+	/** 开始时回复正文的长度，宿主据此把步骤与中途说的话按先后排开；早期记录缺省。 */
+	textOffset?: number;
 	/** 开始时刻，毫秒时间戳。 */
 	startedAt: number;
 	/** 结束时刻，未收到工具结果时缺省。 */
@@ -412,7 +424,15 @@ export type RuntimeEvent = {
 	| { type: "started" }
 	| { type: "cancelling" }
 	| { type: "text_delta"; delta: string }
-	| { type: "tool_started"; toolName: string; toolCallId: string; target?: string }
+	| {
+			type: "tool_started";
+			toolName: string;
+			toolCallId: string;
+			target?: string;
+			label?: string;
+			/** 开始时回复正文的长度，与步骤记录里的相同。 */
+			textOffset: number;
+	  }
 	| { type: "steered"; steerId: string }
 	| ({ type: "tool_result" } & ToolResult)
 	| { type: "terminal"; status: TerminalStatus; failure?: RuntimeFailure }

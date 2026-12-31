@@ -10,6 +10,7 @@ test("可搜索轮次取桌面原话与回复正文，不含工具结果", () =>
 				input: "trim 后的输入",
 				text: "回复甲",
 				status: "succeeded",
+				steers: [{ steerId: "s", input: "改查二月" }],
 				toolResults: [{ text: ["工具结果"] }],
 			},
 			{ requestId: "b", input: "旧记录", status: "interrupted" },
@@ -17,10 +18,14 @@ test("可搜索轮次取桌面原话与回复正文，不含工具结果", () =>
 		desktopMessages: { a: { input: "  原话\n第二行" } },
 	});
 	assert.deepEqual(turns, [
-		{ requestId: "a", input: "  原话\n第二行", text: "回复甲", status: "succeeded" },
-		{ requestId: "b", input: "旧记录", text: "", status: "interrupted" },
+		{ requestId: "a", input: "  原话\n第二行", steers: ["改查二月"], text: "回复甲", status: "succeeded" },
+		{ requestId: "b", input: "旧记录", steers: [], text: "", status: "interrupted" },
 	]);
 	assert.deepEqual(searchableTurns(undefined), []);
+	// 插话是用户说的，命中后与提问同类。
+	assert.deepEqual(searchSnippets(turns, "二月"), [
+		{ requestId: "a", field: "input", before: "改查", match: "二月", after: "" },
+	]);
 });
 
 test("命中片段不区分大小写，前后各约 30 字，空白折叠，超长时加省略号，最多 3 条", () => {

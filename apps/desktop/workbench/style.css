@@ -1860,7 +1860,7 @@ body:has(#web-mode-picker:popover-open) .web-mode-choice {
 	flex: none;
 	position: relative;
 	max-width: calc(var(--layout-thread-width) + 20px + 2 * (var(--gutter) - 10px));
-	padding-block: 5px 14px;
+	padding-block: 5px 20px;
 	padding-inline: calc(var(--gutter) - 10px);
 }
 @container (max-width: 699px) {
@@ -2974,6 +2974,40 @@ body:has(#workspace-menu:popover-open) .workspace-chip:not([data-empty]) {
 	background: var(--message-user-bg);
 	white-space: pre-wrap;
 	overflow-wrap: anywhere;
+}
+/* 还没送达的插话：气泡淡一些，写明在等什么。多数一两秒就送达，「停止并发送」晚一点才出现，免得一闪而过。 */
+.steer-waiting .steer-text {
+	opacity: 0.7;
+}
+.steer-head {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+}
+.steer-head .steer-now {
+	min-height: 0;
+	padding: 0 4px;
+	color: var(--accent);
+	font-size: var(--text-s);
+	animation: steer-now 0.2s 1.5s both;
+}
+@keyframes steer-now {
+	from {
+		visibility: hidden;
+		opacity: 0;
+	}
+}
+/* 两种发法的提示：放在输入框下方原有的留白里，不占版面。 */
+.steer-hint:not([hidden]) {
+	position: absolute;
+	inset-inline-end: var(--gutter);
+	bottom: 2px;
+	margin: 0;
+	color: var(--muted);
+	font-size: var(--text-xs);
+	line-height: 14px;
+	white-space: nowrap;
+	pointer-events: none;
 }
 /* 回复选区工具条：浮在选区末端上方，按下按钮不清除选区。 */
 .selection-actions:not([hidden]) {

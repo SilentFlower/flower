@@ -230,7 +230,7 @@ try {
 	await page.locator("#write-approval").waitFor();
 	const queuedText = "权限验收读取文本排队";
 	await draft().fill(queuedText);
-	await clickSend(page);
+	await draft().press("Control+Enter");
 	const queued = page.locator("#queue .queue-item").filter({ hasText: queuedText });
 	await queued.waitFor();
 	await draft().fill("切换期间一直保留的草稿");

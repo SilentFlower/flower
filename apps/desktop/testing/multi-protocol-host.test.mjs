@@ -95,7 +95,7 @@ test("真实 Main：旧服务仍为 Chat Completions；Anthropic 读取列表、
 	const turn = await api.submit(session, "读一下 a.txt", true);
 	assert.equal((await terminal(turn.requestId)).status, "succeeded");
 	let history = await api.history(session);
-	assert.equal(history.at(-1).text, "我来读取。文件里写着你好。");
+	assert.equal(history.at(-1).text, "我来读取。\n\n文件里写着你好。");
 	const [call, answer] = mock.observations.requests.filter((request) => request.api === "anthropic");
 	assert.equal(call.body.max_tokens, 128000);
 	assert.match(JSON.stringify(answer.body), /你好，多协议。/);

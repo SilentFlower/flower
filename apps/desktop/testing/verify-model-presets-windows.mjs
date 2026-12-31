@@ -73,7 +73,7 @@ async function boot() {
 		},
 		{ profile, workspace },
 	);
-	await page.waitForFunction(() => !document.querySelector("#model-picker-open").disabled);
+	await page.waitForFunction(() => document.querySelector("#model-picker-open")?.disabled === false);
 	await size(1282);
 }
 

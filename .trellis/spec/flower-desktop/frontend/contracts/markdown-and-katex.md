@@ -29,6 +29,7 @@ mathExtensions(render)          // → [mathBlock, mathInline]；render({ tex, s
 - 公式分词（渲染层与导出共用）：块级 `$$…$$`、`\[…\]` 从行首开始，结尾分隔符后只能是行尾，内容不跨空行；段内只认 `$$…$$`（显示公式）、`\(…\)`、`$…$`。`$…$` 要求开头 `$` 后不是空白、结尾 `$` 前不是空白且其后不是数字。段内的 `\[1\]` 是 Markdown 转义的方括号，保持普通文字。
 - KaTeX 只用 `katex.render` 经 CSSOM 写样式，绘制到 `template.content` 的占位节点上，然后再 `updateBlocks`。CSP 的 `style-src 'self'` 会拦截 `renderToString` 经 innerHTML 写入的 `style` 属性，导致竖排塌缩。绘制结果确定，流式更新时 `isEqualNode` 相等，节点不会被替换。先绘制到临时 span，出错时占位保留原文；`katex.render` 会先清空目标节点。
 - 缓存：高亮结果按字符计容量（键与结果合计 1,000,000 字符），公式节点按 500 条，命中时移到末尾。正在输出的代码块每帧都会产生新键，不能只按条数限制。补载库完成后清空两个缓存。
+- 文稿卡片：语言名为 `邮件`/`email`/`文稿`/`draft`，或没标语言（含 text、markdown）而首行是 `Subject:`/`主题：` 的代码块带 `data-kind="draft"`，标题写「邮件」或「文稿」，用正文字体、跟随应用深浅色、不高亮，主题行加粗。没标语言的其余文字带 `data-kind="text"`；两种都自动换行，其他代码照旧横向滚动。复制取 `textContent`，加粗不影响。模型写什么语言名由 `basePromptOf` 规定。插件登记了的语言仍交给插件渲染。
 - 复制按钮走根节点点击委托，要求 `event.isTrusted`，调用 `window.flower.copyText(pre > code 的 textContent)`。按钮显示「已复制」或「复制失败」，1.5 秒后恢复。标题栏设 `user-select: none`。
 - `updateBlocks` 替换 `.code-block` 时，把旧 `pre.scrollLeft` 写回新节点。`.markdown-reply pre` 设 `margin: 0`，块间距由 `.markdown-reply > :not(:first-child)` 统一控制。
 - 复制为图片：`imageText` 先把 `[data-source]` 的文字换成原文，再删除全部 `.code-header`（列表与引用中的代码块也要处理）。

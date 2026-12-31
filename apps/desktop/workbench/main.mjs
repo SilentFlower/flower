@@ -69,7 +69,7 @@ import {
 import { historyReference, sentImage } from "./attachment-history.mjs";
 import { createAttention } from "./attention.mjs";
 import { reserveSnapshots, snapshotLimit } from "./audit-spool.mjs";
-import { reviewContext, runReview } from "./auto-review.mjs";
+import { reviewContext, runReview, spokenWords } from "./auto-review.mjs";
 import { createAutomation } from "./automation.mjs";
 import { createNotifyChannels } from "./automation-notify.mjs";
 import {
@@ -84,7 +84,13 @@ import { browserActions, createBrowserAgent } from "./browser-agent.mjs";
 import { changelogView, createChangelog } from "./changelog.mjs";
 import { computerRisks, createComputerAgent, createComputerDriver } from "./computer-agent.mjs";
 import { contextMenuItems, pluginMenuItems, replyMenuItems, revealLabel } from "./context-menu.mjs";
-import { conversationHtml, conversationMarkdown, exportSelectedSegments, exportTurns } from "./conversation-export.mjs";
+import {
+	conversationHtml,
+	conversationMarkdown,
+	exportSelectedSegments,
+	exportTurns,
+	finalAnswer,
+} from "./conversation-export.mjs";
 import {
 	bundledUpdateChannel,
 	createDesktopUpdater,
@@ -1456,6 +1462,8 @@ export function launchWorkbench() {
 		submit: submitRequest,
 		steer: (id, runId, item) => {
 			if (!host) throw new Error("工作进程已关闭");
+			// 插话也是用户亲口说的：里面的网址与直接提交的一样，打开时不用再问。
+			knownLinks.said(id, item.input);
 			return host.call("steer", {
 				session: id,
 				runId,
@@ -3333,7 +3341,7 @@ export function launchWorkbench() {
 	}
 
 	/**
-	 * 交给模型审核一次命令、MCP 调用或打开网页：带上运行环境、工作区与用户最近一条消息，关闭推理，20 秒超时，随请求取消。
+	 * 交给模型审核一次命令、MCP 调用或打开网页：带上运行环境、工作区与用户最近一条消息（含过程中的插话），关闭推理，20 秒超时，随请求取消。
 	 * 用量只计入按天统计（同自动标题）。
 	 * @param {object} owner 父会话或群成员
 	 * @param {object} request 审批请求
@@ -3360,7 +3368,7 @@ export function launchWorkbench() {
 		// 用户最近一条消息作为判断依据；子代理按父会话，群成员按它的隐藏会话。
 		const runtime = await ready?.catch(() => undefined);
 		const rows = runtime ? await runtime.call("history", { session: owner.id }).catch(() => []) : [];
-		const userText = rows.findLast((row) => typeof row.input === "string" && row.input.trim())?.input;
+		const userText = spokenWords(rows.findLast((row) => typeof row.input === "string" && row.input.trim()));
 		const timeout = AbortSignal.timeout(20000);
 		const source = usageSource(target.settings, target.model);
 		const open = (context, abort) =>
@@ -4847,7 +4855,10 @@ export function launchWorkbench() {
 				...base,
 				toolName: event.toolName,
 				toolCallId: event.toolCallId,
-				...(event.target !== undefined && { target: event.target }),
+				// 步骤里存的是带换行的命令原文；审计要的是摘要，压成一行、最多 120 字。
+				...(event.target !== undefined && {
+					target: Array.from(event.target.replace(/\s+/g, " ")).slice(0, 120).join(""),
+				}),
 			});
 		else if (event.type === "tool_result")
 			hooks.emit("tool.finished", {
@@ -9364,9 +9375,13 @@ export function launchWorkbench() {
 				ref = draftAttachments(drafts.get(id) ?? findSession(id)).find((item) => item.id === key);
 			} else {
 				if (!uid.test(requestId)) throw new Error("无效的消息。");
-				findSession(id);
-				snapshot = await imageSnapshot(id);
-				({ ref, record } = historyReference(snapshot, requestId, key));
+				// 还没送达的插话显示在对话里，附件这时只在排队消息上。
+				const waiting = storedQueue(findSession(id)).find((item) => item.id === requestId);
+				if (waiting) ref = waiting.attachments?.find((item) => item.id === key);
+				else {
+					snapshot = await imageSnapshot(id);
+					({ ref, record } = historyReference(snapshot, requestId, key));
+				}
 			}
 			if (!ref) throw new Error("没有找到这个附件。");
 			// 工作区文件引用可能位于附加目录（「:<目录 ID>/…」）；移到工作区之前那几轮的在原来的文件夹里。
@@ -9459,7 +9474,7 @@ export function launchWorkbench() {
 		const history = await runtime.call("history", { session: id });
 		const record = history.find((entry) => entry.requestId === requestId);
 		if (!record?.text) throw new Error("回复原文暂不可用。");
-		return clipboard.writeText(record.text);
+		return clipboard.writeText(finalAnswer(record));
 	});
 	handle("open-reply-link", (value) => shell.openExternal(replyLink(value).href));
 
@@ -10192,12 +10207,14 @@ export function launchWorkbench() {
 			options !== undefined &&
 			(options === null ||
 				typeof options !== "object" ||
-				Object.keys(options).some((key) => key !== "plan" && key !== "agent") ||
+				Object.keys(options).some((key) => !["plan", "agent", "later"].includes(key)) ||
 				(options.plan !== undefined && options.plan !== true) ||
+				(options.later !== undefined && options.later !== true) ||
 				(options.agent !== undefined && (typeof options.agent !== "string" || !options.agent || options.agent.length > 64)))
 		)
 			throw new Error("无效的提交选项。");
 		if (draft) firstSends.set(id, { owner: draft, input: text });
+		const stops = queue.stops(id);
 		return serializeTaskChange(async () => {
 			if (typeof text !== "string" || text.length > 16000) throw new Error("请输入有效任务说明，最多 16000 字符");
 			if (!model) throw new Error("请先配置模型。");
@@ -10253,7 +10270,9 @@ export function launchWorkbench() {
 			let record;
 			try {
 				interrupted.delete(id);
-				record = await queue.accept(owner, input, refs, skill, { plan, agent });
+				// 运行中直接发的插进正在进行的这一轮；目标的第一轮要单独运行，带技能、计划与点名的由队列各自发出。
+				const steer = !options?.later && !drafted && !skill && !plan && !agent;
+				record = await queue.accept(owner, input, refs, skill, { plan, agent, steer, stops });
 			} catch (error) {
 				restoreGoal();
 				if (refs.length) await writeDraft(owner, refs);

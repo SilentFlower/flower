@@ -364,7 +364,12 @@ const updateQueue = agentUI.queueBar(by("queue"), {
 	steer: (item) => action(() => ui.steerQueueItem(session, item))(),
 	sendNow: (item) => action(() => ui.sendQueueItemNow(session, item))(),
 	remove: (item) => action(() => ui.removeQueueItem(session, item))(),
-	reorder: (ids) => action(() => ui.reorderQueue(session, ids))(),
+	// 显示在回复末尾的插话也还在队列里，顺序里要带上，否则对不上当前队列。
+	reorder: (ids) =>
+		action(() => {
+			const rest = state?.queue?.items.map(({ id }) => id).filter((id) => !ids.includes(id)) ?? [];
+			return ui.reorderQueue(session, [...rest, ...ids]);
+		})(),
 	/** 开始编辑时返回是否成功暂缓；不传 ID 表示结束编辑。 */
 	async hold(item) {
 		try {
@@ -855,11 +860,14 @@ const thread = agentUI.thread(
 			preview: (path, trigger) => workspacePanel.preview(path, trigger),
 		},
 		openLink: (url) => action(() => ui.openReplyLink(url))(),
+		/** 还没送达的插话改为停止这一轮并马上发送。@param {string} item 排队消息 ID @returns {void} */
+		steerNow: (item) => action(() => ui.sendQueueItemNow(session, item))(),
 		// 「本次用到的记忆」里读过的以前会话。
 		openSession: openConversation,
 		sessionExists: (id) => Boolean(state?.sessions.some((entry) => entry.id === id)),
 		copy: (id) =>
 			action(async () => {
+				// 只复制最后的答复，中间的进展不带；全文在导出里。
 				await ui.copyReply(session, id);
 				toast("已复制回复原文。");
 			})(),
@@ -1046,14 +1054,19 @@ by("timeline").addEventListener("contextmenu", (event) => {
 	);
 });
 for (const node of document.querySelectorAll("[data-flower]")) node.append(flowerUI.mark(node.dataset.flower));
-agentUI.bindComposer(by("prompt"), by("send"), () => {
-	const inputs = [];
-	for (const { input } of timelines.get(session)?.requests.values() ?? []) {
-		// 连续重复的提问只保留一次，翻找时不原地停留。
-		if (input && input !== inputs.at(-1)) inputs.push(input);
-	}
-	return inputs;
-});
+agentUI.bindComposer(
+	by("prompt"),
+	by("send"),
+	() => {
+		const inputs = [];
+		for (const { input } of timelines.get(session)?.requests.values() ?? []) {
+			// 连续重复的提问只保留一次，翻找时不原地停留。
+			if (input && input !== inputs.at(-1)) inputs.push(input);
+		}
+		return inputs;
+	},
+	() => action(() => sendPrompt(true))(),
+);
 
 /** 用 AI 给会话起名，侧栏菜单与「/rename」共用。@param {string} id 会话 ID @returns {Promise<void>} */
 function renameWithAI(id) {
@@ -1190,6 +1203,35 @@ function invalidateHistory(timeline) {
 }
 
 /**
+ * 正在插话、还没送达的消息，以及它们要显示在哪一轮的末尾。那一轮还没读出来（刚切到这个会话）时没有地方挂，照旧列在排队栏。
+ * @returns {{requestId?: string, items: object[]}} 所在的一轮与消息
+ */
+function steeringItems() {
+	const items = state?.queue?.items.filter(({ steering }) => steering) ?? [];
+	const run =
+		items.length &&
+		[...(timelines.get(session)?.requests.values() ?? [])].findLast(({ status }) =>
+			["running", "cancelling"].includes(status),
+		);
+	return run ? { requestId: run.requestId, items } : { items: [] };
+}
+
+/**
+ * 排队消息的先后与插话状态：直接插话先入队、再改成正在插话，条数不变，只比条数会漏掉这一次重绘，气泡就画不出来。
+ * @param {object | undefined} next 状态快照
+ * @returns {string} 用来比较的键
+ */
+const queueKey = (next) =>
+	(next?.queue?.items ?? []).map(({ id, steering, sending }) => `${id}:${steering}:${sending}`).join();
+
+/** 刷新排队栏：已经显示在回复末尾的插话不再列一遍。@returns {void} */
+function showQueue() {
+	const shown = new Set(steeringItems().items.map(({ id }) => id));
+	const queue = state?.queue;
+	updateQueue(queue && shown.size ? { ...queue, items: queue.items.filter(({ id }) => !shown.has(id)) } : queue);
+}
+
+/**
  * 重绘当前会话的消息与相关状态。
  * @param {boolean} [follow] 是否强制贴底
  * @param {Set<string>} [touched] 只更新这些请求（流式合并帧），缺省时全部更新
@@ -1218,13 +1260,22 @@ function renderRequests(follow = false, touched) {
 	);
 	const rows = timeline?.requests.values() ?? [];
 	const pendingQuestion = state?.question?.requestId;
+	const steering = steeringItems();
 	thread.update(
-		pendingQuestion
-			? Array.from(rows, (row) => (row.requestId === pendingQuestion ? { ...row, awaitingAnswer: true } : row))
+		pendingQuestion || steering.items.length
+			? Array.from(rows, (row) => {
+					const awaitingAnswer = row.requestId === pendingQuestion;
+					const waitingSteers = row.requestId === steering.requestId ? steering.items : undefined;
+					return awaitingAnswer || waitingSteers
+						? { ...row, ...(awaitingAnswer && { awaitingAnswer }), ...(waitingSteers && { waitingSteers }) }
+						: row;
+				})
 			: rows,
 		follow,
 		touched,
 	);
+	// 流式输出只动正文；挂得上插话的那一轮出现或消失时，排队栏要跟着少列或多列几条。
+	if (!touched) showQueue();
 	conversationActions.sync(
 		session,
 		!home &&
@@ -1853,6 +1904,7 @@ renderShortcutLists();
 addEventListener("flower-shortcuts", renderShortcutLists);
 by("session-search-key").textContent = shortcuts.keys("search", mac).keys.join(" ");
 by("new-session-key").textContent = shortcuts.keys("new", mac).keys.join(" ");
+by("steer-hint").textContent = `回车：直接插话　·　${mac ? "⌘" : "Ctrl"} + 回车：排到下一轮`;
 for (const [id, name] of [
 	["new-session", "new"],
 	["sidebar-toggle", "sidebar"],
@@ -2404,7 +2456,7 @@ function update(next) {
 	syncWorkspaceChip(next);
 	showDraftFiles(selected?.attachments, session);
 	showInterrupted(next.interrupted ?? []);
-	updateQueue(next.queue);
+	showQueue();
 	jobBar.update(next.jobs ?? []);
 	sideChat.setState(next.draft ? "" : session, next.sideChats, next.runtimeRevision);
 	by("composer-workspace").querySelector("span").textContent = movable()
@@ -2451,7 +2503,7 @@ function update(next) {
 				next.compacting !== previous?.compacting ||
 				next.writeModeBusy !== previous?.writeModeBusy ||
 				next.writeMode !== previous?.writeMode ||
-				(next.queue?.items.length ?? 0) !== (previous?.queue?.items.length ?? 0)))
+				queueKey(next) !== queueKey(previous)))
 	)
 		renderRequests();
 	syncSend();
@@ -2905,6 +2957,19 @@ function cancellableRun() {
 		({ requestId, status }) => (status === "queued" || status === "running") && requestId !== question,
 	);
 }
+/**
+ * 现在发送会不会直接插进正在进行的回复：与 Main 的判断一致，选了技能、点名子代理、计划与设为目标的消息要单独成一轮。
+ * @returns {boolean} 会时为 true
+ */
+function steersNow() {
+	return Boolean(
+		state?.queue?.steerable &&
+			!draftSkills.get(session) &&
+			!draftAgents.get(session) &&
+			!state.planMode &&
+			!state.goal?.draft,
+	);
+}
 function syncSend() {
 	// 输入框的每条改动都会走到这里：插件正在插入的文字若已不是它写成的样子，马上让它停手。
 	promptInsert.check();
@@ -2912,12 +2977,16 @@ function syncSend() {
 	const text = by("prompt").value;
 	const selected = state?.sessions.find(({ id }) => id === session);
 	const files = draftFiles().length;
+	const steer = steersNow();
 	const mode = agentUI.sendState({
 		text,
 		files,
 		running: Boolean(session && cancellableRun()),
 		busy: Boolean(selected?.busy || state?.queue?.items.length),
+		steer,
 	});
+	// 有字、又能直接插话时写明两种发法；浮在输入框下方的留白里，出现与消失都不挪动输入框。
+	by("steer-hint").toggleAttribute("hidden", !steer || mode !== "send");
 	const label =
 		mode === "stop"
 			? "停止任务"
@@ -2926,7 +2995,9 @@ function syncSend() {
 				: model
 					? mode === "queue"
 						? "加入队列（当前任务结束后发送）"
-						: "提交任务"
+						: steer && mode === "send"
+							? `直接插话（${mac ? "⌘" : "Ctrl"} + 回车排到下一轮）`
+							: "提交任务"
 					: state?.modelSettings && !state.modelSettings.keyUnavailable
 						? "提交任务（先选择模型）"
 						: "提交任务（先配置模型）";
@@ -2986,6 +3057,9 @@ function applyEvent(record, event) {
 				toolCallId: event.toolCallId,
 				toolName: event.toolName,
 				target: event.target,
+				label: event.label,
+				// 与插话一样以此刻已收到的正文为准，终态后由历史记录校正。
+				textOffset: record.text.length,
 				startedAt: event.at,
 			});
 			break;
@@ -3095,6 +3169,7 @@ function receiveSubagent(event) {
 			startedAt: subagentSteps.get(child)?.startedAt,
 			toolName: event.toolName,
 			target: event.target,
+			label: event.label,
 		});
 	if (type === "tool_result") {
 		const step = subagentSteps.get(child);
@@ -4754,9 +4829,11 @@ function showAccepted(selected, record) {
 }
 /**
  * 发送输入框里的文字（发送键与插件的 submit 共用）。没有工作区或模型时转去选择或设置，不算受理。
+ * 运行中发送默认直接插进正在进行的回复，能不能插由 Main 判断。
+ * @param {boolean} [later] 排到下一轮，不插话
  * @returns {Promise<boolean>} 已提交或已排队为 true；没发出（空输入、转去配置、发送失败）为 false
  */
-async function sendPrompt() {
+async function sendPrompt(later = false) {
 	const selected = session;
 	const prompt = by("prompt");
 	const text = prompt.value;
@@ -4786,7 +4863,8 @@ async function sendPrompt() {
 	const skill = draftSkills.get(selected);
 	const agent = draftAgents.get(selected);
 	try {
-		const record = await ui.submit(selected, text, first, skill?.id, agent ? { agent: agent.name } : undefined);
+		const options = { ...(agent && { agent: agent.name }), ...(later && { later: true }) };
+		const record = await ui.submit(selected, text, first, skill?.id, Object.keys(options).length ? options : undefined);
 		if (draftSkills.get(selected) === skill) draftSkills.delete(selected);
 		if (draftAgents.get(selected) === agent) draftAgents.delete(selected);
 		if (selected === session) renderDraftSkill();
@@ -4845,9 +4923,9 @@ window.flowerPlugins.activate({
 		openPage: (id) => management.show(id),
 		openPanel: (id, context) => workspacePanel.open(id, context),
 		/**
-		 * 在当前会话提交一段文字，与用户发送相同（排队与插话规则不变）。输入框里有用户没发的内容、没有工作区或模型、
+		 * 在当前会话提交一段文字，与用户发送相同（运行中直接插话，不能插话时排队）。输入框里有用户没发的内容、没有工作区或模型、
 		 * 首条消息正在发出时不提交，也不替用户转去选择或设置。
-		 * @param {string} text 要提交的文字 @returns {Promise<boolean>} 已提交或已排队为 true
+		 * @param {string} text 要提交的文字 @returns {Promise<boolean>} 已提交、已插话或已排队为 true
 		 */
 		async submit(text) {
 			const prompt = by("prompt");

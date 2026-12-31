@@ -288,8 +288,11 @@ export async function startMockModel({
 					if (index) await setTimeout(answer.reasoningDelay ?? 0);
 					sse({ role: "assistant", reasoning_content: chunk });
 				}
-				if (answer.toolCall) tool(answer.toolCall.name, answer.toolCall.args);
-				else if (answer.markdown) tool("write_report", { markdown: answer.markdown, input: answer.source });
+				if (answer.toolCall) {
+					// 边说边做：同一条消息里先有正文，再调用工具。
+					if (answer.text) sse({ role: "assistant", content: answer.text });
+					tool(answer.toolCall.name, answer.toolCall.args);
+				} else if (answer.markdown) tool("write_report", { markdown: answer.markdown, input: answer.source });
 				else if (answer.chunks) {
 					// 正文分多个分片输出，用于核对跨分片的处理（如回复末尾的隐藏标记）。
 					for (const [index, chunk] of answer.chunks.entries())
