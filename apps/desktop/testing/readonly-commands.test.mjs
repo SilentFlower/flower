@@ -340,6 +340,12 @@ test("PowerShell：查看类命令放行，变量、脚本块、调用运算符�
 		"Invoke-Expression 'rm a'",
 		"Start-Process notepad",
 		"ls || rm a",
+		// PowerShell 把弯引号也当引号：下面三条里的 rm 都会真的执行。
+		"echo 'a’; rm a; echo ‘b'",
+		'echo "a”; rm a; echo “b"',
+		"echo „a'; rm a; echo 'b„",
+		"Get-Content –Path:C:\\Windows\\win.ini",
+		"Get-Content a.txt\u3000b.txt",
 		"ls `\n rm a",
 		"Get-Content a.txt # comment",
 		"Get-ChildItem .*",

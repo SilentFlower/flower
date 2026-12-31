@@ -462,9 +462,11 @@ function redirectTarget(command, from) {
 /**
  * 按 PowerShell 语法切成各段的词。分隔只认 ; | 与换行；重定向只认 2>&1。
  * 变量、子表达式、脚本块、类型字面量、数组、调用运算符、点源、转义符与注释都返回空。
+ * PowerShell 把弯引号也当引号（'a’ 就结束了），看着在引号里的分号其实会断开命令，出现就返回空。
  * @returns {string[][] | undefined} 各段的词
  */
 function powershellSegments(command) {
+	if (/[\u2018-\u201e]/.test(command)) return undefined;
 	const segments = [];
 	let tokens = [];
 	let current = "";
@@ -519,7 +521,8 @@ function powershellSegments(command) {
 			current = "";
 			started = false;
 			index += 2;
-		} else if ("$`(){}[]@&<#".includes(character)) {
+		} else if ("$`(){}[]@&<#".includes(character) || /[\u2013-\u2015\u0085]|[^\S \t]/.test(character)) {
+			// 长横线等同于参数前的「-」，全角空格等也会分词：引号外出现时切出来的词与实际不同。
 			return undefined;
 		} else {
 			current += character;
