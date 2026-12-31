@@ -2,7 +2,7 @@
   "id": "12-27-desktop-steer-and-computer-ux",
   "name": "desktop-steer-and-computer-ux",
   "title": "桌面版：插话即时送达、后台命令可见、运行状态与操作电脑坐标点击",
-  "status": "in_progress",
+  "status": "completed",
   "createdAt": "2026-12-27",
-  "completedAt": null
+  "completedAt": "2026-12-31"
 }
