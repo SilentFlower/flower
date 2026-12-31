@@ -44,6 +44,7 @@ contextBridge.exposeInMainWorld("flower", {
 	checkOfficialSkills: () => invoke("check-official-skills"),
 	removeOfficialPlugin: (id) => invoke("remove-official-plugin", id),
 	saveProxy: (mode, url) => invoke("save-proxy", mode, url),
+	saveGraphics: (enabled) => invoke("save-graphics", enabled),
 	diagnostics: () => invoke("diagnostics"),
 	openLogFolder: () => invoke("open-log-folder"),
 	exportDiagnostics: () => invoke("export-diagnostics"),
@@ -333,3 +334,30 @@ contextBridge.exposeInMainWorld("flower", {
 		return () => ipcRenderer.removeListener("flower:update", listener);
 	},
 });
+
+// 显卡卡住时窗口一直空白：画出第一批画面之前，每秒告诉 Main 页面在不在跑、看不看得见，由 Main 判断（见 graphics.mjs）。
+if (process.platform === "win32") {
+	let loaded = false;
+	let frames = 0;
+	let reported = 0;
+	const report = () => {
+		// 电脑很慢时画面也在一帧一帧地出，不是卡住。
+		const drawing = frames > reported;
+		reported = frames;
+		ipcRenderer.send("flower:frame", !loaded ? "loading" : drawing ? "drawing" : document.visibilityState);
+	};
+	const timer = setInterval(report, 1000);
+	globalThis.addEventListener("DOMContentLoaded", () => {
+		loaded = true;
+		document.addEventListener("visibilitychange", report);
+		// 画满 10 帧才算，只有开头一两帧可能是还没轮到显卡。正常不到 0.2 秒。
+		const next = () => {
+			frames += 1;
+			if (frames < 10) return requestAnimationFrame(next);
+			clearInterval(timer);
+			document.removeEventListener("visibilitychange", report);
+			ipcRenderer.send("flower:frame", "painted");
+		};
+		requestAnimationFrame(next);
+	});
+}

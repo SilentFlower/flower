@@ -39,6 +39,7 @@ const officialStates = {
  * @param {string} info.pi pi 版本
  * @param {string} info.logDirectory 日志目录
  * @param {{mode: string, url?: string}} info.proxy 代理设置
+ * @param {{enabled: boolean, active: boolean, auto: boolean}} [info.graphics] 显卡加速，只有 Windows 有
  * @param {{auto: boolean, threshold: number}} [info.compaction] 自动压缩设置
  * @param {object[]} [info.services] 模型服务（publicService 的结果，active 标记当前服务）；工作台没初始化时没有
  * @param {object[]} [info.mcp] MCP 服务（管理器 list 的结果）；工作台没初始化时没有
@@ -73,6 +74,13 @@ export function diagnosticText(info, home) {
 			.join("，")}`,
 		`日志目录：${info.logDirectory}`,
 		`网络代理：${proxy}`,
+		...(info.graphics
+			? [
+					`显卡加速：${info.graphics.enabled ? "开启" : info.graphics.auto ? "关闭（画不出画面时自动关的）" : "关闭"}${
+						info.graphics.active === info.graphics.enabled ? "" : `，这次运行${info.graphics.active ? "用着" : "没用"}`
+					}`,
+				]
+			: []),
 	];
 	for (const [id, { enabled, status, versions, skills, error }] of Object.entries(info.official ?? {}))
 		lines.push(

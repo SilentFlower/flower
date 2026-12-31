@@ -283,3 +283,44 @@ test("取消保存框留在弹窗里；出错写在弹窗里、按钮恢复可�
 	document.body.append(entry);
 	assert.equal(diagnostics.available(), true);
 });
+
+test("显卡加速：没有这一项时整组隐藏；自动关掉的写明原因；改了提示重新打开，没保存成选项退回", async () => {
+	let graphics;
+	const saved = [];
+	let failing = false;
+	const { window, by } = page({
+		diagnostics: async () => ({ label: "1", version: "1", proxy: { mode: "system" }, ...(graphics && { graphics }) }),
+		saveGraphics: async (enabled) => {
+			if (failing) throw new Error("写不进去");
+			saved.push(enabled);
+			graphics = { enabled, active: false, auto: false };
+			return graphics;
+		},
+	});
+	const enter = async () => {
+		by("diagnostics-settings").dispatchEvent(new window.Event("managemententer"));
+		await settled();
+	};
+	const inputs = () => [...by("graphics-mode").querySelectorAll("input")];
+	const picked = () => inputs().find(({ checked }) => checked)?.value;
+	const choose = async (value) => {
+		for (const input of inputs()) input.checked = input.value === value;
+		inputs()
+			.find((input) => input.value === value)
+			.dispatchEvent(new window.Event("change", { bubbles: true }));
+		await settled();
+	};
+	await enter();
+	assert.equal(by("graphics-group").hidden, true);
+	graphics = { enabled: false, active: false, auto: true };
+	await enter();
+	assert.deepEqual([by("graphics-group").hidden, picked(), by("graphics-status").textContent], [false, "off", ""]);
+	assert.match(by("graphics-hint").textContent, /已自动关闭/);
+	await choose("on");
+	assert.deepEqual([saved, picked()], [[true], "on"]);
+	assert.match(by("graphics-status").textContent, /重新打开.+后生效/);
+	assert.doesNotMatch(by("graphics-hint").textContent, /已自动关闭/);
+	failing = true;
+	await choose("off");
+	assert.deepEqual([picked(), by("graphics-status").textContent], ["on", "写不进去"]);
+});

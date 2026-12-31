@@ -67,7 +67,7 @@ createRunLog({ directory, maxBytes = 5 MiB, keepDays = 7, now, home }) // → { 
 redact(text, home)
 // 行：{ t, p: "main"|"host"|"worker", c: <类别>, ...白名单字段 }
 // 白名单：session request stop host status durationMs firstMs stallMs attempt retries delayMs kind code purpose outcome mode channel server transport exitCode reason message version platform arch electron chrome node
-// 类别：app-start model-attempt model-retry model-failed proxy-changed proxy-failed mcp-failed update-failed worker-exit worker-timeout worker-error renderer-gone process-gone page-failed preload-failed page-unresponsive page-responsive
+// 类别：app-start model-attempt model-retry model-failed proxy-changed proxy-failed mcp-failed update-failed worker-exit worker-timeout worker-error renderer-gone process-gone page-failed preload-failed page-unresponsive page-responsive graphics-fallback graphics-blank graphics-changed
 // worker → Host：{ kind: "log", category: "worker-error", code?, message? }（其他类别丢弃）
 diagnosticText(info, home) / diagnosticBundle(text, logs)
 // preload：diagnostics() → { version, channel, platform, arch, system, electron, chrome, node, pi, logDirectory, proxy, text }
@@ -80,6 +80,12 @@ diagnosticText(info, home) / diagnosticBundle(text, logs)
 - 内容：只记元数据。字符串经 `redact`（网址只留协议与主机，止于全角标点；`Authorization` 与 `Cookie` 请求头整段、`sk-`、JWT、`api_key`/`token`/`password` 等键值（值带引号时取到引号为止）与 32 位以上长串换成 `[redacted]`；主目录换成 `~`）并截断到 300 字符。模型错误只记 gateway 提取的错误码与连接错误码；MCP 连接失败不含 stdio 的 stderr。
 - 诊断页的「检查结果」含 WSL 加速（`wsl-acceleration`，见「WSL 助手」）；导出改为诊断包，见 [诊断包](./diagnostic-pack.md)。
 - 白屏排查：`renderer-gone` 只说明页面进程没了；`process-gone` 是显卡、网络等 Chromium 子进程退出（`kind` 为进程类型，启动失败时 `code` 为 Windows 错误码），须在 `ready` 前登记，正常退出与 Flower 自己派生的进程（`node.mojom.NodeService`，对话的工作进程另有 `worker-exit`）不记；`page-failed` 只记主框架、不记网址，-3（被新的加载取代）不算；`page-unresponsive` 之后没有 `page-responsive` 说明一直没恢复。正常启动只有 `app-start` 一行，不能据此判断启动卡住。
+- 显卡卡住（只有 Windows，`workbench/graphics.mjs`）：
+  - 画出 10 帧之前，页面每秒报一次状态，由主进程判断。看得见却 20 秒没有新的一帧（`no-frame`），或 20 秒一句不回（`no-answer`），才算卡住。加载慢、画得慢、最小化、锁屏都不算；画面出来以后再卡住也不管。
+  - 不能只靠页面自己判断：显卡主线程卡住时页面脚本整个停住，日志里只有 `page-unresponsive`，没有 `process-gone`。也不能拿 `unresponsive` 当依据，它分不清是慢还是卡住。
+  - 判定后记到 `graphics.json`，加 `--disable-gpu` 重新打开一次（`graphics-fallback`）。关了加速还是没画面就改回来，这个版本不再试（`graphics-blank`）。记不下来时不重开，免得反复重启。
+  - 退出前先结束显卡进程：它卡住时 `window.destroy()` 会让主进程一直等下去。另开线程，5 秒后还没退完就直接结束自己。
+  - 管不到的情形：显卡进程在建窗口之前就卡住时，主进程也停在那里，只能手动加 `--disable-gpu`。
 - 属于某条对话的模型调用带 `session` 与 `request`，据此从日志对到轮次；编号带横线，不会被长串规则抹掉。
 - 诊断信息：版本与平台、代理、压缩设置、模型服务（名称、主机、模型、上下文窗口、Key 是否设置）、MCP 服务（名称、HTTP 主机或命令文件名、状态），整体再经 `redact`。不含会话、Key、请求头、环境变量值与命令参数。
 - 文本导出（只给企业阻断页与登录页，那时读不到对话）：保存对话框（默认「Flower 诊断 YYYY-MM-DD.txt」）→ `flush` → 诊断信息 + 各日志文件原文（按时间先后，以文件名为段落标题），`flag: "wx"`。

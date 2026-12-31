@@ -5,6 +5,7 @@ import { release, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import { Worker } from "node:worker_threads";
 import { getCurrentTools, normalizeContext, PI_AI_VERSION } from "@earendil-works/pi-ai";
 import {
 	app,
@@ -102,6 +103,7 @@ import { createExtensionHost } from "./extension-host.mjs";
 import { acceptedFirst, finishFirstIntent, recoverFirstSessions, saveFirstIntent } from "./first-session.mjs";
 import { listAvailableModels, openModelStream } from "./gateway.mjs";
 import { createGoalDriver, restoredGoal, storedGoalDraft } from "./goal-mode.mjs";
+import { createGraphics, watchFirstFrame } from "./graphics.mjs";
 import { createGroupChat } from "./group-chat.mjs";
 import { finalReply, judgeInput, judgePrompt, parseJudgement } from "./group-turns.mjs";
 import { createRelocation, finishRelocation, handOver } from "./install-relocation.mjs";
@@ -559,6 +561,16 @@ export function launchWorkbench() {
 	});
 
 	const directory = join(app.getPath("userData"), "local-workbench");
+	// 显卡一用就卡住的电脑改由 CPU 绘制，要赶在 ready 之前关。
+	const graphics =
+		process.platform === "win32"
+			? createGraphics({
+					path: join(directory, "graphics.json"),
+					version: appVersion,
+					switches: app.commandLine,
+					log: (entry) => log(entry),
+				})
+			: undefined;
 	// 各种密钥的加解密：Mac 不用系统钥匙串，原因见 local-secrets.mjs。
 	const vault = macOS ? createLocalSecrets(directory) : safeStorage;
 	// 用户插件：目录与协议在创建窗口前就绪；内置插件的 id 外部插件不能占用。
@@ -6058,6 +6070,7 @@ export function launchWorkbench() {
 			pi: PI_AI_VERSION,
 			logDirectory: runLog.directory,
 			proxy,
+			...(graphics && { graphics: graphics.state() }),
 		};
 		// 阻断页与登录关卡期间工作台没有初始化：不读模型服务与 MCP（还没加载），写明停在哪一步。
 		const text = diagnosticText(
@@ -6311,6 +6324,10 @@ export function launchWorkbench() {
 					: { state: "off", detail: "没有启用。" };
 			}),
 		]);
+	});
+	handle("save-graphics", (enabled) => {
+		if (!graphics || typeof enabled !== "boolean") throw new Error("无效的显卡加速设置。");
+		return graphics.save(enabled);
 	});
 	handle("save-proxy", (mode, url) => {
 		// 串行保存，连续切换时写入与生效的顺序一致。
@@ -10635,10 +10652,47 @@ export function launchWorkbench() {
 		window.webContents.on("preload-error", (_event, _path, error) => {
 			log({ category: "preload-failed", message: String(error?.message ?? error) });
 		});
+		/** 一直画不出画面：关掉显卡加速重新打开一次。@param {string} reason 怎么看出来的 @returns {void} */
+		const blankWindow = (reason) => {
+			if (!graphics?.blank(reason)) return;
+			const reopen = async () => {
+				// 后面万一只能强行结束，原因也已经在日志里。
+				await runLog.flush();
+				if (exiting || window.isDestroyed()) return;
+				// 定时任务可能已经在后台跑，等它们做完。
+				if (pendingWork()) return void setTimeout(reopen, 5000);
+				if (installation) app.relaunch({ execPath: launcher, args: process.argv.slice(1) });
+				else app.relaunch();
+				quitRequested = closeConfirmed = true;
+				// 关窗口时主进程要等显卡进程答话，它卡住时整个应用跟着卡死，先结束它。
+				for (const { type, pid } of app.getAppMetrics())
+					if (type === "GPU")
+						try {
+							process.kill(pid, "SIGKILL");
+						} catch {}
+				// 结束不了的，5 秒后直接结束自己，重新打开的那一份正等着这个进程退出。主线程卡住时定时器不走，所以放在另一个线程。
+				if (packagedWindows) new Worker(`setTimeout(() => process.kill(${process.pid}, "SIGKILL"), 5000)`, { eval: true });
+				// 页面可能已经不回应，正常关窗会一直等它。
+				window.destroy();
+			};
+			void reopen();
+		};
 		let stalledAt;
 		window.webContents.on("unresponsive", () => {
 			stalledAt = Date.now();
 			log({ category: "page-unresponsive" });
+		});
+		const firstFrame =
+			graphics &&
+			watchFirstFrame({
+				shown: () => !window.isDestroyed() && window.isVisible() && !window.isMinimized(),
+				blank: blankWindow,
+			});
+		ipcMain.on("flower:frame", (event, state) => {
+			if (!firstFrame || event.sender !== window?.webContents) return;
+			if (state !== "painted") return firstFrame.heard(state);
+			firstFrame.stop();
+			if (graphics.painted()) send({ kind: "graphics-off" });
 		});
 		// 恢复时记下卡了多久；只有 page-unresponsive 没有这一行，说明一直没恢复。
 		window.webContents.on("responsive", () => {

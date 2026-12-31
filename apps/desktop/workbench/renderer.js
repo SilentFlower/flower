@@ -4883,6 +4883,10 @@ const unsubscribe = ui.subscribe((message) => {
 		toast(ready, {
 			action: { label: "查看更新", run: () => management.show("update") },
 		});
+	} else if (message.kind === "graphics-off") {
+		toast("这台电脑的显卡画不出窗口，已改用 CPU 绘制，功能不受影响。", {
+			action: { label: "查看设置", run: () => management.show("diagnostics") },
+		});
 	} else if (message.kind === "native-panel") workspacePanel.receiveNative(message);
 	else if (message.kind === "automation-changed") {
 		workspacePanel.refreshTasks();

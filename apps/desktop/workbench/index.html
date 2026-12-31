@@ -1045,6 +1045,21 @@
 								</div>
 								<p class="feedback" id="proxy-status" role="status"></p>
 							</form>
+							<section class="settings-group" data-part="settings-group" id="graphics-group" aria-labelledby="graphics-title" hidden>
+								<div class="settings-group-head"><h3 id="graphics-title">画面</h3></div>
+								<div class="settings-rows">
+									<div class="settings-row" data-part="settings-row">
+										<div class="settings-row-label"><span class="settings-row-name" id="graphics-mode-title">显卡加速</span><span class="settings-row-hint" id="graphics-hint"></span></div>
+										<div class="settings-row-control">
+											<div class="settings-segmented" id="graphics-mode" role="radiogroup" aria-labelledby="graphics-mode-title" aria-describedby="graphics-hint">
+												<label><input type="radio" name="graphics-mode" value="on" checked><span>开启</span></label>
+												<label><input type="radio" name="graphics-mode" value="off"><span>关闭</span></label>
+											</div>
+										</div>
+									</div>
+								</div>
+								<p class="feedback" id="graphics-status" role="status"></p>
+							</section>
 							<section class="settings-group" data-part="settings-group" aria-labelledby="diagnostics-version-title">
 								<div class="settings-group-head"><h3 id="diagnostics-version-title">版本与日志</h3><button class="button quiet" id="diagnostics-copy" type="button"><svg class="icon" aria-hidden="true"><use href="#icon-copy"/></svg>复制诊断信息</button></div>
 								<dl class="diagnostics-facts" id="diagnostics-facts"></dl>

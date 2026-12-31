@@ -5,7 +5,7 @@
 		bytes < megabyte ? `${Math.max(1, Math.round(bytes / 1024))} KB` : `${(bytes / megabyte).toFixed(1)} MB`;
 
 	/**
-	 * 设置中的「诊断」：导出诊断包、检查结果（装了 WSL 时含加速状态）、网络代理、版本与日志。进入栏目时向 Main 读取最新信息并检查一次。
+	 * 设置中的「诊断」：导出诊断包、检查结果（装了 WSL 时含加速状态）、网络代理、显卡加速（只有 Windows）、版本与日志。进入栏目时向 Main 读取最新信息并检查一次。
 	 * 代理选「跟随系统」「不使用代理」时即改即存；选「手动」时出现地址行，点「保存」前不改变当前生效的设置，
 	 * 此时离开栏目先确认（S5）。
 	 * @param host 工作台受限接口
@@ -88,6 +88,26 @@
 			by("proxy-url").value = savedUrl;
 			pick(savedMode);
 			markProxy();
+			renderGraphics(info.graphics);
+		}
+
+		/**
+		 * 显卡加速一行：没有这一项（不是 Windows）时整组隐藏；改了要重新打开才生效。
+		 * @param {{enabled: boolean, active: boolean, auto: boolean} | undefined} graphics 保存的设置、这次运行实际用没用、是不是自动关的
+		 * @returns {void}
+		 */
+		function renderGraphics(graphics) {
+			by("graphics-group").hidden = !graphics;
+			if (!graphics) return;
+			for (const input of by("graphics-mode").querySelectorAll("input"))
+				input.checked = (input.value === "on") === graphics.enabled;
+			by("graphics-hint").textContent = graphics.auto
+				? "上次打开时显卡画不出窗口，已自动关闭，画面改由 CPU 绘制，功能不受影响。更新显卡驱动后可以再开启。"
+				: "窗口空白、花屏时可以关闭，画面改由 CPU 绘制，功能不受影响。";
+			feedback(
+				by("graphics-status"),
+				graphics.enabled === graphics.active ? "" : `重新打开${window.flowerBrand?.name ?? "应用"}后生效。`,
+			);
 		}
 
 		/**
@@ -179,6 +199,17 @@
 			feedback(proxyStatus, "");
 			if (mode() === "manual") by("proxy-url").focus();
 			else if (mode() !== savedMode) void saveProxy();
+		});
+		by("graphics-mode").addEventListener("change", async (event) => {
+			const enabled = event.target.value === "on";
+			try {
+				renderGraphics(await host.saveGraphics(enabled));
+			} catch (error) {
+				// 没保存成：选项回到原来的。
+				for (const input of by("graphics-mode").querySelectorAll("input"))
+					input.checked = (input.value === "on") !== enabled;
+				feedback(by("graphics-status"), errorMessage(error), "error");
+			}
 		});
 		form.addEventListener("submit", (event) => {
 			event.preventDefault();

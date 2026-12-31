@@ -59,6 +59,8 @@ export async function launchDesktop(root, { version = "test", safeStorage = {}, 
 	const revealedPaths = [];
 	let browserTree = () => [];
 	let focused = true;
+	// app.relaunch 收到的参数，按调用顺序记录。
+	const relaunches = [];
 	let sender;
 	let mainWindow;
 	let selectedPath;
@@ -94,6 +96,8 @@ export async function launchDesktop(root, { version = "test", safeStorage = {}, 
 		setAppUserModelId() {},
 		setAppLogsPath() {},
 		requestSingleInstanceLock: () => true,
+		relaunch: (options) => relaunches.push(options),
+		getAppMetrics: () => [],
 		// 真实的 app.quit 会重新走一遍退出流程；Main 等受信扩展与 MCP 收尾后据此再次退出。
 		quit: () => {
 			const settle = requeued;
@@ -129,8 +133,14 @@ export async function launchDesktop(root, { version = "test", safeStorage = {}, 
 				getZoomFactor: () => 1,
 				session: { setPermissionRequestHandler() {} },
 			});
-			isDestroyed = () => false;
+			destroyed = false;
+			isDestroyed = () => this.destroyed;
+			destroy() {
+				this.destroyed = true;
+			}
 			isFocused = () => focused;
+			// 替身没有真的窗口。
+			isVisible = () => false;
 			contentView = { addChildView() {}, removeChildView() {} };
 			getContentSize = () => [1282, 801];
 			flashFrame(value) {
@@ -553,12 +563,16 @@ export async function launchDesktop(root, { version = "test", safeStorage = {}, 
 		},
 		/**
 		 * 按页面发出时的样子调 Main 的同步 IPC 监听，返回它交回的值（preload 只在启动替身时求值一次，取不到 Main 的值）。
-		 * @param {string} channel 通道 @returns {unknown} event.returnValue
+		 * @param {string} channel 通道 @param {unknown[]} args 随消息带的值 @returns {unknown} event.returnValue
 		 */
-		sendSync(channel) {
+		sendSync(channel, ...args) {
 			const event = { sender };
-			listeners.get(channel)(event);
+			listeners.get(channel)(event, ...args);
 			return event.returnValue;
+		},
+		/** app.relaunch 收到的参数。@returns {object[]} 按调用顺序 */
+		get relaunches() {
+			return relaunches;
 		},
 		/** 经 Main 登记的自定义协议读取地址，如插件协议里随包扩展的文件。@param {string} url 地址 @returns {Promise<Response>} 响应 */
 		fetchProtocol(url) {
