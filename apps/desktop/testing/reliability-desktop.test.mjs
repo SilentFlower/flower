@@ -289,3 +289,53 @@ test("自动压缩设置：关闭时上下文已满不压缩并标记，开启 5
 	const stored = JSON.parse(await readFile(join(root, "profile", "local-workbench", "workbench.json"), "utf8"));
 	assert.deepEqual(stored.compaction, { auto: true, threshold: 50 });
 });
+
+test("白屏能从运行日志查原因：显卡进程崩溃、页面打不开、预加载出错与卡死各记一行", { timeout: 60000 }, async (t) => {
+	const root = await mkdtemp(join(tmpdir(), "flower-blank-"));
+	const desktop = await launchDesktop(root, { safeStorage });
+	t.after(async () => {
+		await desktop.close();
+		await rm(root, { recursive: true, force: true });
+	});
+	const { app, window } = desktop;
+	const gone = (details) => app.emit("child-process-gone", {}, details);
+	gone({ type: "GPU", name: "GPU", reason: "crashed", exitCode: -1073741819 });
+	gone({ type: "GPU", name: "GPU", reason: "launch-failed", exitCode: 18, systemErrorCode: 5 });
+	// 正常退出与 Flower 自己派生的进程不记。
+	gone({ type: "Utility", name: "Audio Service", reason: "clean-exit", exitCode: 0 });
+	gone({ type: "Utility", serviceName: "node.mojom.NodeService", reason: "killed", exitCode: 1 });
+	const { webContents } = window;
+	const url = "file:///C:/secret-folder/index.html";
+	webContents.emit("did-fail-load", {}, -6, "ERR_FILE_NOT_FOUND", url, true);
+	// 被新的加载取代与子框架的失败不记。
+	webContents.emit("did-fail-load", {}, -3, "ERR_ABORTED", url, true);
+	webContents.emit("did-fail-load", {}, -6, "ERR_FILE_NOT_FOUND", url, false);
+	webContents.emit("preload-error", {}, "C:/secret-folder/preload.cjs", new Error("flower is not defined"));
+	// 没有卡住过时的 responsive 不记。
+	webContents.emit("responsive");
+	webContents.emit("unresponsive");
+	webContents.emit("responsive");
+
+	const categories = ["process-gone", "page-failed", "preload-failed", "page-unresponsive", "page-responsive"];
+	const deadline = Date.now() + 5000;
+	let log = await logLines(root);
+	while (!log.lines.some(({ c }) => c === "page-responsive")) {
+		assert(Date.now() < deadline, "运行日志缺少页面恢复记录");
+		await delay(20);
+		log = await logLines(root);
+	}
+	const lines = log.lines.filter(({ c }) => categories.includes(c));
+	assert(Number.isFinite(lines.at(-1).durationMs));
+	assert.deepEqual(
+		lines.map(({ t: _time, p: _process, durationMs: _duration, ...line }) => line),
+		[
+			{ c: "process-gone", kind: "GPU", message: "GPU", reason: "crashed", exitCode: -1073741819 },
+			{ c: "process-gone", kind: "GPU", message: "GPU", reason: "launch-failed", exitCode: 18, code: 5 },
+			{ c: "page-failed", code: -6, message: "ERR_FILE_NOT_FOUND" },
+			{ c: "preload-failed", message: "flower is not defined" },
+			{ c: "page-unresponsive" },
+			{ c: "page-responsive" },
+		],
+	);
+	assert.doesNotMatch(log.text, /secret-folder/);
+});

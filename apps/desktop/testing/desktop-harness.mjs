@@ -480,6 +480,8 @@ export async function launchDesktop(root, { version = "test", safeStorage = {}, 
 		save(path) {
 			savePath = path;
 		},
+		/** 假 app，测试经它发出 child-process-gone 等应用事件。@returns {EventEmitter} 应用替身 */
+		app,
 		/** 当前主窗口（假 BrowserWindow）。@returns {object} 窗口替身 */
 		get window() {
 			return mainWindow;

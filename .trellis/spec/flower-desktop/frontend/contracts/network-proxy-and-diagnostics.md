@@ -67,7 +67,7 @@ createRunLog({ directory, maxBytes = 5 MiB, keepDays = 7, now, home }) // → { 
 redact(text, home)
 // 行：{ t, p: "main"|"host"|"worker", c: <类别>, ...白名单字段 }
 // 白名单：session request stop host status durationMs firstMs stallMs attempt retries delayMs kind code purpose outcome mode channel server transport exitCode reason message version platform arch electron chrome node
-// 类别：app-start model-attempt model-retry model-failed proxy-changed proxy-failed mcp-failed update-failed worker-exit worker-timeout worker-error renderer-gone
+// 类别：app-start model-attempt model-retry model-failed proxy-changed proxy-failed mcp-failed update-failed worker-exit worker-timeout worker-error renderer-gone process-gone page-failed preload-failed page-unresponsive page-responsive
 // worker → Host：{ kind: "log", category: "worker-error", code?, message? }（其他类别丢弃）
 diagnosticText(info, home) / diagnosticBundle(text, logs)
 // preload：diagnostics() → { version, channel, platform, arch, system, electron, chrome, node, pi, logDirectory, proxy, text }
@@ -79,6 +79,7 @@ diagnosticText(info, home) / diagnosticBundle(text, logs)
 - 位置：`launchWorkbench` 设定 userData 后 `app.setAppLogsPath()`，Windows/Linux 为 `<userData>/logs`，macOS 为 `~/Library/Logs/<应用名>`。当前文件 `flower-desktop.log`；写入后会超过上限时改名为 `flower-desktop-YYYYMMDD-HHmmss-SSS.log`。创建时与每次轮转后删除修改时间早于 7 天的 `flower-desktop*.log`。写入串行，任何文件错误静默。
 - 内容：只记元数据。字符串经 `redact`（网址只留协议与主机，止于全角标点；`Authorization` 与 `Cookie` 请求头整段、`sk-`、JWT、`api_key`/`token`/`password` 等键值（值带引号时取到引号为止）与 32 位以上长串换成 `[redacted]`；主目录换成 `~`）并截断到 300 字符。模型错误只记 gateway 提取的错误码与连接错误码；MCP 连接失败不含 stdio 的 stderr。
 - 诊断页的「检查结果」含 WSL 加速（`wsl-acceleration`，见「WSL 助手」）；导出改为诊断包，见 [诊断包](./diagnostic-pack.md)。
+- 白屏排查：`renderer-gone` 只说明页面进程没了；`process-gone` 是显卡、网络等 Chromium 子进程退出（`kind` 为进程类型，启动失败时 `code` 为 Windows 错误码），须在 `ready` 前登记，正常退出与 Flower 自己派生的进程（`node.mojom.NodeService`，对话的工作进程另有 `worker-exit`）不记；`page-failed` 只记主框架、不记网址，-3（被新的加载取代）不算；`page-unresponsive` 之后没有 `page-responsive` 说明一直没恢复。正常启动只有 `app-start` 一行，不能据此判断启动卡住。
 - 属于某条对话的模型调用带 `session` 与 `request`，据此从日志对到轮次；编号带横线，不会被长串规则抹掉。
 - 诊断信息：版本与平台、代理、压缩设置、模型服务（名称、主机、模型、上下文窗口、Key 是否设置）、MCP 服务（名称、HTTP 主机或命令文件名、状态），整体再经 `redact`。不含会话、Key、请求头、环境变量值与命令参数。
 - 文本导出（只给企业阻断页与登录页，那时读不到对话）：保存对话框（默认「Flower 诊断 YYYY-MM-DD.txt」）→ `flush` → 诊断信息 + 各日志文件原文（按时间先后，以文件名为段落标题），`flag: "wx"`。
@@ -103,5 +104,5 @@ diagnosticText(info, home) / diagnosticBundle(text, logs)
 ### 6. Tests Required
 
 - `testing/run-log.test.mjs`：行格式与白名单、脱敏规则逐条、按 `maxBytes` 轮转且每个文件不超过上限、注入 `now` 与 `utimes` 的 7 天清理、目录不可写不抛错。
-- `testing/reliability-desktop.test.mjs`：日志含 `app-start`，重试场景的行与 `durationMs`，不含提问原文、回复、API Key 与 Base URL 路径；诊断信息与导出文件不含 Key、MCP 地址令牌、请求头与会话正文；同名导出报错、取消返回 `false`；`openLogFolder` 打开日志目录。
+- `testing/reliability-desktop.test.mjs`：日志含 `app-start`，白屏的五个类别与各自不记的情形、不含网址与路径，重试场景的行与 `durationMs`，不含提问原文、回复、API Key 与 Base URL 路径；诊断信息与导出文件不含 Key、MCP 地址令牌、请求头与会话正文；同名导出报错、取消返回 `false`；`openLogFolder` 打开日志目录。
 - Windows `verify-diagnostics-windows.mjs`：日志位置、清理与轮转、字段与脱敏、诊断页版本与三个按钮（替身记录 `shell.openPath` 与剪贴板，不影响用户桌面）、导出、阈值 50% 与关闭自动压缩后的手动压缩入口、重启保留、660 像素无横向溢出。

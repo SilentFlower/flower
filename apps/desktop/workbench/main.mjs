@@ -521,6 +521,20 @@ export function launchWorkbench() {
 	app.setAppLogsPath();
 	const runLog = createRunLog({ directory: app.getPath("logs"), home: app.getPath("home") });
 	const log = (entry) => runLog.write(entry);
+	// 显卡、网络等 Chromium 子进程退出：窗口白屏时页面进程往往还在，只有这里能看出是显卡进程崩溃或被安全软件拦下。
+	// 显卡进程在 ready 之前就启动，所以在这里登记。Flower 自己派生的进程（NodeService）不记：对话的工作进程另有 worker-exit，
+	// 操作电脑与整理诊断包的进程用完会主动结束，出错时由各自的功能提示。
+	app.on("child-process-gone", (_event, details) => {
+		if (details.reason === "clean-exit" || details.serviceName === "node.mojom.NodeService") return;
+		log({
+			category: "process-gone",
+			kind: details.type,
+			message: details.name,
+			reason: details.reason,
+			exitCode: details.exitCode,
+			code: details.systemErrorCode,
+		});
+	});
 
 	const directory = join(app.getPath("userData"), "local-workbench");
 	// 各种密钥的加解密：Mac 不用系统钥匙串，原因见 local-secrets.mjs。
@@ -10553,6 +10567,25 @@ export function launchWorkbench() {
 				if (host && running && pending.has(session)) void cancelRun(session, requestId, runId).catch(() => {});
 			}
 			questions.dismiss();
+		});
+		// 页面没打开、预加载脚本出错与页面卡死都不会触发 render-process-gone，单独记下，白屏时才查得到原因。
+		window.webContents.on("did-fail-load", (_event, code, description, _url, mainFrame) => {
+			// -3 是被新的加载取代（如重新加载），不算失败。
+			if (mainFrame && code !== -3) log({ category: "page-failed", code, message: description });
+		});
+		window.webContents.on("preload-error", (_event, _path, error) => {
+			log({ category: "preload-failed", message: String(error?.message ?? error) });
+		});
+		let stalledAt;
+		window.webContents.on("unresponsive", () => {
+			stalledAt = Date.now();
+			log({ category: "page-unresponsive" });
+		});
+		// 恢复时记下卡了多久；只有 page-unresponsive 没有这一行，说明一直没恢复。
+		window.webContents.on("responsive", () => {
+			if (stalledAt === undefined) return;
+			log({ category: "page-responsive", durationMs: Date.now() - stalledAt });
+			stalledAt = undefined;
 		});
 		window.on("closed", () => {
 			pluginRequests.abort(new Set());
