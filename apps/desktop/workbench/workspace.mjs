@@ -612,7 +612,8 @@ async function walkFiles(workspace, signal) {
 	const files = [];
 	let level = [[root, ""]];
 	let seen = 0;
-	// 广度优先，先列出靠近根目录的文件；与文件面板一样跳过隐藏与链接条目，并限制总量和深度。
+	// 广度优先，先列出靠近根目录的文件；跳过链接，并限制总量和深度。
+	// 点开头的在文件树里列出，这里仍跳过：.venv、.cache 这类目录动辄上万个文件，会把限额占满，真正要找的反而列不出来。
 	// 逐层列目录：WSL 工作区一层一次请求助手，层内按原队列顺序处理，截断点与逐个访问相同。
 	while (level.length && seen < walkLimit) {
 		const next = [];
@@ -626,7 +627,7 @@ async function walkFiles(workspace, signal) {
 			for await (const item of entries) {
 				signal?.throwIfAborted();
 				if (++seen > walkLimit) break;
-				if (!visibleEntry(item) || item.name === "node_modules") continue;
+				if (!visibleEntry(item) || item.name.startsWith(".") || item.name === "node_modules") continue;
 				const path = prefix ? `${prefix}/${item.name}` : item.name;
 				if (item.isFile()) files.push(path);
 				else if (path.split("/").length < walkDepth) next.push([join(directory, item.name), path]);
@@ -812,8 +813,11 @@ async function workbook(workspace, path, signal) {
 	return loadWorkbook(bytes, signal);
 }
 
+// 与 VS Code 默认隐藏的相同：版本库的内部数据，以及系统自己生成的文件。其余点开头的（.github、.gitignore、.env）照常列出。
+const hiddenEntries = new Set([".git", ".svn", ".hg", ".DS_Store", "Thumbs.db"]);
+
 function visibleEntry(item) {
-	return !item.name.startsWith(".") && !item.isSymbolicLink() && (item.isFile() || item.isDirectory());
+	return !hiddenEntries.has(item.name) && !item.isSymbolicLink() && (item.isFile() || item.isDirectory());
 }
 
 /** 按需读取一个已授权目录，先排列目录，再按名称排列文件。
@@ -897,6 +901,20 @@ function wholeUtf8(bytes) {
 	return bytes;
 }
 
+/**
+ * 把认不出格式的文件当文本读。只认 UTF-8 与 UTF-16，旧编码不猜，免得把二进制当成乱码交出去。
+ * @param {object} workspace 已授权的工作区
+ * @param {string} path 工作区相对路径
+ * @param {number} limit 读取上限（字节）
+ * @param {AbortSignal} [signal] 取消信号
+ * @returns {Promise<{text: string, truncated: boolean} | undefined>} 文本，不是文本时为空
+ */
+async function unknownText(workspace, path, limit, signal) {
+	const { bytes, truncated } = await readBounded(workspace, path, limit, signal, { prefix: true });
+	const decoded = decodeText(truncated ? wholeUtf8(bytes) : bytes);
+	return decoded && !decoded.legacy ? { text: decoded.text, truncated } : undefined;
+}
+
 /** 只读预览当前工作区内受支持的文件。
  * @param workspace 会话已批准的工作区
  * @param path 工作区相对文件路径
@@ -932,6 +950,11 @@ export async function previewWorkspaceFile(workspace, path, signal, { textBytes 
 		const book = await workbook(workspace, path, signal);
 		const sheets = book.worksheets.slice(0, 8).map((sheet) => ({ name: sheet.name, rows: sampleRows(sheet, 20, 12) }));
 		preview = { kind: "workbook", sheets };
+	} else if (win32.basename(path).startsWith(".")) {
+		// 点开头的多是配置文件（.gitignore、.npmrc、.env.local），名字列不完，按内容判断：是文本就照文本显示。
+		const plain = await unknownText(workspace, path, textBytes, signal);
+		preview = plain ? { kind: "text", text: plain.text } : { kind: "unsupported" };
+		if (plain?.truncated) preview.truncated = true;
 	} else {
 		await locate(workspace, path);
 		preview = { kind: "unsupported" };
@@ -962,11 +985,10 @@ async function attachmentSample(workspace, path, signal) {
 		return documentText(bytes, path, signal, { sample: true });
 	}
 	if (kind === "unsupported") {
-		// 没见过的扩展名也可能是文本：能按 UTF-8 或 UTF-16 读出来就给，旧编码不猜，免得把二进制当成乱码交出去。
-		const { bytes, truncated } = await readBounded(workspace, path, textLimit, signal, { prefix: true });
-		const decoded = decodeText(truncated ? wholeUtf8(bytes) : bytes);
-		if (!decoded || decoded.legacy) throw new Error("这种格式不能提取文字。");
-		return { text: decoded.text, truncated };
+		// 没见过的扩展名也可能是文本，读得出来就给。
+		const plain = await unknownText(workspace, path, textLimit, signal);
+		if (!plain) throw new Error("这种格式不能提取文字。");
+		return plain;
 	}
 	const preview = await previewWorkspaceFile(workspace, path, signal);
 	if (preview.kind !== "table") return preview;

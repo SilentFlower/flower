@@ -58,7 +58,12 @@ test("浏览单层目录并预览授权工作区的原文与有界 Excel 样本"
 	await writeFile(join(root, "b.txt"), "正文\n");
 	await writeFile(join(root, "笔记", "a.MD"), "# 标题\n\n**原文**");
 	await writeFile(join(root, "a.bin"), "无须读取");
-	await writeFile(join(root, ".hidden.txt"), "隐藏");
+	// 点开头的照常列出，只藏版本库内部数据与系统生成的文件。
+	await mkdir(join(root, ".trellis"));
+	await mkdir(join(root, ".git"));
+	await writeFile(join(root, ".gitignore"), "dist/\n");
+	await writeFile(join(root, ".DS_Store"), "");
+	await writeFile(join(root, "Thumbs.db"), "");
 	await writeFile(join(root, "exact.txt"), Buffer.alloc(64 * 1024, 65));
 	await writeFile(join(root, "invalid.xlsx"), "无效的工作簿");
 	const book = new Excel.Workbook();
@@ -72,8 +77,8 @@ test("浏览单层目录并预览授权工作区的原文与有界 Excel 样本"
 	const { entries, truncated } = await listWorkspaceEntries(workspace, ".");
 	assert.equal(truncated, false);
 	assert.deepEqual(
-		entries.slice(0, 2),
-		["空目录", "笔记"]
+		entries.slice(0, 3),
+		[".trellis", "空目录", "笔记"]
 			.sort((a, b) => a.localeCompare(b))
 			.map((name) => ({
 				name,
@@ -81,9 +86,13 @@ test("浏览单层目录并预览授权工作区的原文与有界 Excel 样本"
 			})),
 	);
 	assert.deepEqual(
-		entries.slice(2).map(({ name }) => name),
-		["a.bin", "b.txt", "exact.txt", "invalid.xlsx", "样本.xlsx"].sort((a, b) => a.localeCompare(b)),
+		entries.slice(3).map(({ name }) => name),
+		[".gitignore", "a.bin", "b.txt", "exact.txt", "invalid.xlsx", "样本.xlsx"].sort((a, b) => a.localeCompare(b)),
 	);
+	// 模型的查看目录工具与文件树列出的相同。
+	const tool = workspaceTools(workspace).find(({ name }) => name === "list_workspace");
+	const seen = JSON.parse((await tool.execute("list", { directory: "." })).content[0].text);
+	assert.deepEqual(seen.map(({ name }) => name).sort(), entries.map(({ name }) => name).sort());
 	assert.deepEqual(await listWorkspaceEntries(workspace, "空目录"), { entries: [], truncated: false });
 	assert.deepEqual(await listWorkspaceEntries(workspace, "笔记"), {
 		entries: [{ name: "a.MD", kind: "file" }],
@@ -102,6 +111,35 @@ test("浏览单层目录并预览授权工作区的原文与有界 Excel 样本"
 	assert.equal(preview.sheets[0].rows.length, 20);
 	assert.equal(preview.sheets[0].rows.flat().includes("样本以外"), false);
 	assert.deepEqual(preview.sheets[1].rows, []);
+});
+
+test("点开头、认不出扩展名的文件按内容判断：文本照常预览，二进制与旧编码不当文本", async (t) => {
+	const root = await temporaryDirectory(t);
+	const limit = 64 * 1024;
+	await writeFile(join(root, ".gitignore"), "dist/\n");
+	await writeFile(join(root, ".env.local"), "名称=小仙\n");
+	await writeFile(join(root, ".空文件"), "");
+	await writeFile(join(root, ".utf16"), Buffer.from("\ufeff内容", "utf16le"));
+	await writeFile(join(root, ".长文件"), "花".repeat(limit));
+	await writeFile(join(root, ".cache.bin"), Buffer.from([1, 0, 2, 0]));
+	await writeFile(join(root, ".gbk"), Buffer.from([0xb4, 0xfd, 0xb0, 0xec]));
+	await writeFile(join(root, ".说明.md"), "# 标题\n");
+	const workspace = await approveWorkspace(root);
+	const preview = (name) => previewWorkspaceFile(workspace, name);
+	assert.deepEqual(await preview(".gitignore"), { kind: "text", text: "dist/\n" });
+	assert.deepEqual(await preview(".env.local"), { kind: "text", text: "名称=小仙\n" });
+	assert.deepEqual(await preview(".空文件"), { kind: "text", text: "" });
+	assert.deepEqual(await preview(".utf16"), { kind: "text", text: "内容" });
+	// 截断处切在一个字中间时去掉半个字，不能因此认成二进制。
+	assert.deepEqual(await preview(".长文件"), {
+		kind: "text",
+		text: "花".repeat(Math.floor(limit / 3)),
+		truncated: true,
+	});
+	assert.deepEqual(await preview(".cache.bin"), { kind: "unsupported" });
+	assert.deepEqual(await preview(".gbk"), { kind: "unsupported" });
+	assert.deepEqual(await preview(".说明.md"), { kind: "markdown", text: "# 标题\n" });
+	await assert.rejects(preview(".不存在"), /^Error: 文件不存在或已被移动$/);
 });
 
 test("大文本和 Markdown 仅预览开头，保留完整 UTF-8 字符和 Agent 上限", async (t) => {
@@ -484,7 +522,7 @@ test("用可见条目偏移稳定分页，拒绝非法偏移，模型工具仍�
 	const folder = join(root, "folder");
 	await mkdir(folder);
 	await symlink(folder, join(root, "000-link"), "junction");
-	await writeFile(join(root, ".hidden.txt"), "");
+	await writeFile(join(root, ".DS_Store"), "");
 	const files = Array.from({ length: 321 }, (_, i) => `entry-${String(i).padStart(3, "0")}.txt`);
 	await Promise.all([...files].reverse().map((name) => writeFile(join(root, name), "")));
 	const workspace = await approveWorkspace(root);
@@ -833,7 +871,7 @@ test("回复中的文件名先核对根目录，再按名查找唯一或多个�
 	await writeFile(join(root, ".隐藏", "汇总.xlsx"), "隐藏");
 	await writeFile(join(root, "node_modules", "包", "说明.md"), "依赖");
 	const workspace = await approveWorkspace(root);
-	// 非 Git 目录遍历可见条目，跳过隐藏目录与 node_modules。
+	// 非 Git 目录逐层遍历，跳过点开头的目录与 node_modules。
 	assert.deepEqual(
 		await resolveMentionedPaths(workspace, [
 			"根.md",

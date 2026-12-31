@@ -999,7 +999,6 @@
 					const { path } = await host.createWorkspaceEntry(owner, directory, name, kind);
 					if (directory !== ".") expanded.add(directory);
 					if (kind === "directory") return afterChange(path);
-					// 以点开头的文件不在文件树中显示，仍会打开编辑。
 					if (fileView === "tree") {
 						treeScroll = view.scrollTop;
 						treeFocus = path;

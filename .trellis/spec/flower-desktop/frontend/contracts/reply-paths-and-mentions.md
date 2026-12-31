@@ -26,7 +26,7 @@ export async function trackedFiles(workspace, signal)
 
 - 请求：`paths` 为字符串数组，最多 64 项，每项是 `flowerMarkdown.workspacePath` 产出的 `/` 分隔相对路径。
 - 响应：与输入一一对应。`{ path }` 实际文件（可能不同于输入，例如 `brief.md` → `<workspace>/.trellis/tasks/<task>/brief.md`）；`{ candidates }` 2～20 个同名文件，按长度再按 `zh-CN` 排序；`{}` 不存在或路径无效。
-- 查找：先 `locate` 原路径；不存在时以 `/${path}` 为后缀匹配清单。清单优先用 `listFiles()`（Git，含隐藏目录、排除忽略文件），返回 null 或抛错时遍历可见条目（跳过点开头、链接和 `node_modules`，最多 20000 项、深度 12）。每个匹配再经 `locate` 复核。Windows 本机目录不区分大小写，WSL 共享目录区分。
+- 查找：先 `locate` 原路径；不存在时以 `/${path}` 为后缀匹配清单。清单优先用 `listFiles()`（Git，含隐藏目录、排除忽略文件），返回 null 或抛错时逐层遍历（跳过点开头、链接和 `node_modules`，最多 20000 项、深度 12；文件树会列出点开头的，这里不列，免得 `.venv`、`.cache` 占满限额）。每个匹配再经 `locate` 复核。Windows 本机目录不区分大小写，WSL 共享目录区分。
 - 渲染状态（`paths.check` 返回）：`pending` 输出普通 `<code data-path-pending>`（外观与代码一致，不可点）；`file` 与 `choices` 输出 `data-workspace-path`，`choices` 的 title 为「工作区中有 N 个同名文件」；`missing` 输出普通代码，Markdown 链接只留文字。
 - 缓存：键为 `[session, path]`。该会话的 `tool_result` 与 `terminal` 事件丢弃 `missing`、`choices` **以及尚无结果的在途条目**，只保留 `file`。
 

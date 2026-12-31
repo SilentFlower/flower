@@ -31,6 +31,7 @@ readEditable / saveEditable / createEntry / renameEntry / trashEntry(workspace, 
 
 ### 3. Contracts
 
+- 文件树（`listWorkspaceEntries`）与模型的 `list_workspace` 列出同样的条目：点开头的照常列出，只藏 `hiddenEntries` 里的五个名字（与 VS Code 默认隐藏的相同）和链接。认不出扩展名的点开头文件按内容判断能不能预览（`unknownText`），不维护名字清单。
 - 编辑：
   - 只编辑 1 MiB 以内、`decodeText` 不为 `legacy` 的文本；保存按原 `bom` 用 `encodeText` 写回，已有文件经 `replaceContent`（同目录临时文件后原子替换，保留权限位）。换行符由 Monaco 模型保持：全文统一的 LF / CRLF 原样，混用的按多数统一。
   - 保存前重读并比较 SHA-256：不同为 `changed`，已不存在为 `missing`，都不写入；`force: true` 覆盖或用 `wx` 重建。上级目录已不存在时报「文件所在的文件夹已不存在。」。

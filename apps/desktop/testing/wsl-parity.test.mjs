@@ -224,6 +224,10 @@ test("@ 补全遍历、文件树与回复路径核对结果相同", async (t) =>
 	}));
 	assert.deepEqual(helper, direct);
 	assert.ok(operations.includes("list") && operations.includes("resolve"));
+	// 文件树列出点开头的条目，遍历清单不列。
+	const shown = helper.root.entries.map(({ name }) => name);
+	assert.ok([".claude", ".hidden", ".env", ".gitignore"].every((name) => shown.includes(name)));
+	assert.ok(!helper.files.some((path) => path.startsWith(".")));
 	assert.deepEqual(direct.mentions.slice(0, 4), [
 		{ path: "README.md" },
 		{ path: "src/app.js" },
