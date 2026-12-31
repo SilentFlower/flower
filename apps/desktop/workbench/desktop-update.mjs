@@ -326,7 +326,8 @@ async function pruneCache(folder, keep) {
 
 /** 管理应用固定更新源、更新渠道、下载进度、待安装版本与用户的退出选择。
  * @param options 当前版本、安装归属、缓存和宿主生命周期入口；changelog 在每次检查后收到线上更新日志的内容；
- *   relaunch 在本进程退出后打开指定程序（Electron 的 app.relaunch），Windows 装回稳定版时用
+ *   relaunch 在本进程退出后打开指定程序（Electron 的 app.relaunch），Windows 装回稳定版时用；
+ *   prune 在检查完成后清理旧版本（参数为当前安装与备好待装的版本），没有旧版本可清的平台不传
  * @returns 状态、检查、渠道与安装选择及退出处理入口
  */
 export function createDesktopUpdater({
@@ -344,11 +345,13 @@ export function createDesktopUpdater({
 	stage = stagePortableVersion,
 	startInstall = startPortableUpdate,
 	relaunch,
+	prune,
 	changelog,
 }) {
 	let phase = available ? "idle" : "unavailable";
 	let installation;
 	let checking;
+	let pruning;
 	let stopping = false;
 	let prepared;
 	let scheduled = false;
@@ -548,6 +551,8 @@ export function createDesktopUpdater({
 					received = bytes;
 					notify();
 				});
+				// 上次检查后的清理可能还没删完，要装的恰好是被清掉的版本时会撞在一起。
+				await pruning;
 				await stage(installation, archive, candidate, downloadSignal);
 				own.throwIfAborted();
 				prepared = candidate;
@@ -570,8 +575,19 @@ export function createDesktopUpdater({
 			return state();
 		})().finally(() => {
 			checking = undefined;
+			tidy();
 		});
 		return checking;
+	}
+
+	/** 检查有了结果就在后台清理旧版本，不拖住检查；没查成时不清。@returns {void} */
+	function tidy() {
+		if (!prune || pruning || stopping || restart || !["current", "ready"].includes(phase)) return;
+		pruning = Promise.resolve(prune(installation, prepared?.version))
+			.catch(() => {})
+			.finally(() => {
+				pruning = undefined;
+			});
 	}
 
 	/** 取线上更新日志交给宿主。取不到时不影响检查更新，界面用已有的内容。@param {object} source 所选渠道 @param {AbortSignal} own 所属操作 */

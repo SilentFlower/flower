@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmod, mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { once } from "node:events";
+import { chmod, copyFile, mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -8,6 +10,7 @@ import { setTimeout } from "node:timers/promises";
 import JSZip from "jszip";
 import {
 	findPortableInstallation,
+	prunePortableVersions,
 	stagePortableVersion,
 	startPortableUpdate,
 } from "../workbench/portable-update-install.mjs";
@@ -261,6 +264,74 @@ test("装回稳定版：只收更低的版本；不经启动器的更新助手�
 	await assert.rejects(stagePortableVersion(lower.installation, zipFile, back), /清单/);
 	const same = await fixture(context, newVersion);
 	await assert.rejects(stagePortableVersion(same.installation, zipFile, back), /清单/);
+});
+
+test("清理旧版本：留下正在用的、上一个和备好待装的；别的产品、认不出的和用户放的都不碰，断在中间的下次接着删", async (context) => {
+	const { base, root, installation } = await fixture(context, "1.0.5");
+	const versions = join(root, "versions");
+	const place = async (name, marker = validMarker(name)) => {
+		await mkdir(join(versions, name, "resources"), { recursive: true });
+		await writeFile(join(versions, name, "resources", "app.asar"), "archive");
+		await writeFile(join(versions, name, executable), windowsExecutable(name));
+		if (marker) await writeFile(join(versions, name, markerName), JSON.stringify(marker));
+	};
+	for (const name of ["0.9.0", "1.0.3", "1.0.4", "1.0.5-2", "1.0.6"]) await place(name);
+	await place("1.0.1", { ...validMarker("1.0.1"), channel: "stable" });
+	await place("1.0.2", null);
+	await place("0.8.0", { ...validMarker("0.8.0"), version: "0.7.0" });
+	await place("我的备份", validMarker("我的备份"));
+	// 上次更新或清理断在中间留下的。
+	await place(".prepare-ab12", null);
+	await place(".remove-0.1.0", null);
+	await writeFile(join(versions, "保留我的文件.txt"), "用户的文件");
+	// 链接不跟过去：外面的目录即使带着像样的标记也不删。
+	const outside = join(base, "外面");
+	await mkdir(outside);
+	await writeFile(join(outside, markerName), JSON.stringify(validMarker("0.5.0")));
+	await symlink(outside, join(versions, "0.5.0"), "junction");
+	await writeFile(join(root, "previous.txt"), "1.0.4\n");
+
+	assert.deepEqual((await prunePortableVersions(installation, "1.0.6")).sort(), ["0.9.0", "1.0.3", "1.0.5-2"]);
+	const left = ["0.5.0", "0.8.0", "1.0.1", "1.0.2", "1.0.4", "1.0.5", "1.0.6", "保留我的文件.txt", "我的备份"];
+	assert.deepEqual((await readdir(versions)).sort(), left);
+	assert.deepEqual(await readdir(outside), [markerName]);
+	// 没有待装的版本时，之前备好的也不再需要。
+	assert.deepEqual(await prunePortableVersions(installation), ["1.0.6"]);
+	assert.deepEqual(await prunePortableVersions(installation), []);
+});
+
+// 只有 Windows 拦住对运行中程序的写入，而便携安装也只在 Windows 上有。
+test("清理旧版本：还在运行的旧版一个文件都不动，退出后下次再清", {
+	skip: process.platform !== "win32",
+}, async (context) => {
+	const { root, installation } = await fixture(context, "1.0.5");
+	const old = join(root, "versions", "1.0.3");
+	await mkdir(old);
+	await writeFile(join(old, markerName), JSON.stringify(validMarker("1.0.3")));
+	const program = join(old, executable);
+	await copyFile(process.execPath, program);
+	await chmod(program, 0o755);
+	const running = spawn(program, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
+	context.after(() => running.kill());
+	await once(running, "spawn");
+	assert.deepEqual(await prunePortableVersions(installation), []);
+	assert.deepEqual((await readdir(old)).sort(), [executable, markerName].sort());
+	running.kill();
+	await once(running, "exit");
+	assert.deepEqual(await prunePortableVersions(installation), ["1.0.3"]);
+});
+
+test("清理旧版本：读不出上一个版本，或当前安装对不上启动指针时，什么都不删", async (context) => {
+	const { root, installation } = await fixture(context, "1.0.5");
+	const old = join(root, "versions", "1.0.4");
+	await mkdir(old);
+	await writeFile(join(old, markerName), JSON.stringify(validMarker("1.0.4")));
+	await mkdir(join(root, "previous.txt"));
+	await assert.rejects(prunePortableVersions(installation));
+	await rm(join(root, "previous.txt"), { recursive: true });
+	await writeFile(join(root, "current.txt"), "1.0.4\n");
+	await assert.rejects(prunePortableVersions(installation), /指针/);
+	assert.deepEqual(await readdir(old), [markerName]);
 });
 
 test("企业安装：频道为 enterprise 且带应用标识；更新清单与更新包里的应用标识都要与当前安装一致", async (context) => {

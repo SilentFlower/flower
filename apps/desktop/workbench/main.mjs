@@ -167,7 +167,7 @@ import { createPluginEntries, trayTemplate } from "./plugin-entries.mjs";
 import { createPluginRequests, electronHop, nodeHop } from "./plugin-fetch.mjs";
 import { createPluginStore, readBundledExtensions, servePluginFile } from "./plugin-store.mjs";
 import { createPageTools } from "./plugin-tools.mjs";
-import { findPortableInstallation } from "./portable-update-install.mjs";
+import { findPortableInstallation, prunePortableVersions } from "./portable-update-install.mjs";
 import { findPowerShell } from "./powershell.mjs";
 import { readOnlyCommand } from "./readonly-commands.mjs";
 import { createRunLog } from "./run-log.mjs";
@@ -10717,6 +10717,7 @@ export function launchWorkbench() {
 				available: true,
 				findInstallation: () => installation,
 				relaunch: (options) => app.relaunch(options),
+				prune: prunePortableVersions,
 				notify: announceUpdate,
 				busy: updateBusy,
 				storage: vault,

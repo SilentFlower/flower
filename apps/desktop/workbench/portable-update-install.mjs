@@ -480,6 +480,54 @@ export async function stagePortableVersion(installation, archivePath, candidate,
 	}
 }
 
+/**
+ * 删掉不再需要的旧版本，每个约 570 MB。保留正在运行的、上一个（新版起不来时启动器按 previous.txt 换回它）和备好待装的；
+ * 装回稳定版会重新下载，不靠留着的旧版本。认不出是这个安装的目录不碰。
+ * 不能与 stagePortableVersion 同时进行：没解完的 .prepare-* 也在这里清掉。
+ * @param {{root: string, version: string, channel: string, appId?: string}} installation 当前便携安装
+ * @param {string} [ready] 备好待装的版本 @returns {Promise<string[]>} 这次删掉的版本
+ */
+export async function prunePortableVersions(installation, ready) {
+	const { root, version, channel, appId } = installation;
+	await verifyCurrent(installation);
+	const pointer = join(root, "previous.txt");
+	// 读不出上一个版本时整个不清，免得删掉启动器要换回的那一个。
+	const previous = (await exists(pointer)) ? (await readText(pointer, 100)).trimEnd() : undefined;
+	const kept = new Set([version, previous, ready]);
+	const removed = [];
+	for (const entry of await readdir(join(root, "versions"), { withFileTypes: true })) {
+		// 链接不算目录，不会跟过去删别处的文件。
+		if (!entry.isDirectory()) continue;
+		let path = join(root, "versions", entry.name);
+		try {
+			if (!/^\.(?:prepare|remove)-/.test(entry.name)) {
+				if (kept.has(entry.name) || !validVersion(entry.name)) continue;
+				const marker = JSON.parse(await readText(join(path, buildMarker), 8192));
+				if (
+					marker?.product !== product ||
+					marker.platform !== platform ||
+					marker.version !== entry.name ||
+					marker.channel !== channel ||
+					marker.enterprise?.appId !== appId
+				)
+					continue;
+				// 还在运行的不删。Windows 上程序运行时所在目录照样能改名，要靠程序文件能不能写来认（运行中的打不开）。
+				const program = await open(join(path, executableName), "r+");
+				await program.close();
+				// 先改名再删：删到一半退出也不会留下看着完整、其实缺文件的版本。
+				const doomed = join(root, "versions", `.remove-${entry.name}`);
+				await rename(path, doomed);
+				path = doomed;
+				removed.push(entry.name);
+			}
+			await rm(path, { recursive: true, force: true, maxRetries: 3 });
+		} catch {
+			// 还在运行、被占用、没有标记或缺主程序：跳过，下次检查更新后再试。
+		}
+	}
+	return removed;
+}
+
 /** 换启动指针：写好临时文件并落盘再改名，中途断电也不会留下半截指针。@param {string} root 安装目录 @param {string} name 指针文件 @param {string} version 版本 @returns {Promise<void>} */
 async function writePointer(root, name, version) {
 	const temporary = join(root, `.${name}-${randomBytes(8).toString("hex")}`);

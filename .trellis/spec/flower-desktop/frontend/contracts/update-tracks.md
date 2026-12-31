@@ -39,6 +39,7 @@ triggers: [更新渠道, 测试版, beta, 更新日志, 应用更新]
 - 更低的版本只在候选带 `returning` 时放行，这个标记由更新器在用户要求时加上，清单里带不进来；带了它就只收更低的。候选带它时不写回执、不能安排退出时安装，重新打开应用就作废。
 - **Windows 装回不能走启动器的更新助手**：`PortableLauncher.cs` 的 `ApplyUpdate` 只收更高的版本，启动器又只在安装时放下、更新换不掉。做法是应用自己先写 `previous.txt`、再写 `current.txt`，用 `app.relaunch` 等本进程退出后打开启动器；稳定版起不来时，启动器按 `previous.txt` 换回来。Mac 照旧用换版脚本。
 - **测试版写的资料，当时的稳定版必须能打开**：装回不备份、不恢复，全靠这一条。发测试版前跑 `node testing/verify-return-data.mjs <当前稳定版标签>`；确实要改成旧版读不了的格式时，那次改动自己带上装回的处理办法。
+- **旧版本自动清理**（`prunePortableVersions`，仅 Windows，每个约 570 MB）：检查有结果后在后台清。留正在运行的、`previous.txt` 指向的和备好待装的；读不出 `previous.txt` 就不清。放新版本（`stage`）前等它结束。还在运行的靠主程序能不能写来认：Windows 上运行中的程序不挡目录改名（实测）。
 - 换版失败的原因（`last-update-error.txt`）读出后留到用户重试或换渠道：启动后 1.5 秒会自动检查，不能被它盖掉。
 - **重新检查时版面不动**：说明与「上次检查」留着上次的，按钮写「正在检查…」至少 600 毫秒；换了渠道或上次出错的不留。Mac 原生更新的状态没有 `track`，界面取值前要先判断有没有上次结果。
 - **清单 404 不撤掉已备好的更新**：发布器换清单时会短暂取不到，这时保留回执、缓存与「退出时安装」的安排；没有已备好的才按「还没有发布」处理。
@@ -69,8 +70,8 @@ triggers: [更新渠道, 测试版, beta, 更新日志, 应用更新]
 
 ### 6. Tests Required
 
-- `testing/desktop-update.test.mjs`：切换、下载中切换、恢复途中切换、写失败、回执分文件、同版本不重下、`ahead`、装回稳定版、失败原因留住。
-- `testing/portable-update-install.test.mjs`、`testing/mac-update-install.test.mjs`：平时拒绝更低的版本，带标记只收更低的；Windows 的指针顺序与重新打开。
+- `testing/desktop-update.test.mjs`：切换、下载中切换、恢复途中切换、写失败、回执分文件、同版本不重下、`ahead`、装回稳定版、失败原因留住、旧版本清理的时机。
+- `testing/portable-update-install.test.mjs`、`testing/mac-update-install.test.mjs`：平时拒绝更低的版本，带标记只收更低的；Windows 的指针顺序与重新打开；旧版本清理的去留与断点。
 - `testing/changelog.test.mjs`：新旧写法、合并、略去「仅测试版」、跨版本区间、测试版判断。
 - `testing/updates-ui.test.mjs`：更新页各状态、切换确认、日志弹窗。
 - Windows：`testing/verify-update-tracks-windows.mjs` 用三个 QA 包（0.0.1 用当前稳定版的源码打）走「稳定 → 测试 → 换回稳定 → 再升测试 → 稳定追上」，核对换回后立刻退出不会装上测试版、取消不变、备好没重启时仍可装回、装回后的指针与资料、稳定版起不来时启动器自己换回。

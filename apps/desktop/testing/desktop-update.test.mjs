@@ -457,6 +457,49 @@ test("失败清单、摘要、降级及退出取消均保留当前版", async (t
 	assert.deepEqual(handoff, [{ version: "1.0.1", restart: true, userData: profile }]);
 });
 
+test("检查有了结果才清理旧版本，不拖住检查；要装的新版等清理结束再放进去，没查成时不清", async (t) => {
+	let online = "1.0.0";
+	let broken = true;
+	const config = await serve(t, (request, response) => {
+		if (broken) return response.writeHead(500).end();
+		if (request.url.endsWith(".zip")) return response.end(archive);
+		response.end(JSON.stringify({ ...manifest, version: online, download: `Flower-Desktop-${online}-win32-x64.zip` }));
+	});
+	const steps = [];
+	let finish;
+	const { launch } = await host(t, config, {
+		prune: (installation, ready) => {
+			steps.push(["prune", installation.version, ready]);
+			return new Promise((resolve) => {
+				finish = () => {
+					steps.push(["pruned"]);
+					resolve([]);
+				};
+			});
+		},
+		stage: async (_installation, _zip, candidate) => void steps.push(["stage", candidate.version]),
+	});
+	const updater = launch();
+	assert.equal((await updater.check()).phase, "error");
+	assert.deepEqual(steps, []);
+
+	broken = false;
+	assert.equal((await updater.check()).phase, "current", "清理没做完时检查已经有结果");
+	await new Promise(setImmediate);
+	assert.deepEqual(steps, [["prune", "1.0.0", undefined]]);
+
+	online = "1.0.1";
+	const next = updater.check();
+	while (updater.state().received !== archive.length) await new Promise((resolve) => setTimeout(resolve, 5));
+	await new Promise((resolve) => setTimeout(resolve, 50));
+	assert.equal(steps.length, 1, "清理结束前不放新版本");
+	finish();
+	assert.equal((await next).phase, "ready");
+	await new Promise(setImmediate);
+	assert.deepEqual(steps.slice(1), [["pruned"], ["stage", "1.0.1"], ["prune", "1.0.0", "1.0.1"]]);
+	finish();
+});
+
 test("回执解不开时，上次没装成的原因照样告诉用户", async (t) => {
 	const config = await serve(t, (req, res) => {
 		if (req.url === "/flower-desktop-update.json") return res.end(JSON.stringify(manifest));
