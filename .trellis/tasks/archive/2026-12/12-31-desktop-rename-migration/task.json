@@ -2,7 +2,7 @@
   "id": "12-31-desktop-rename-migration",
   "name": "desktop-rename-migration",
   "title": "企业改名后的迁移：资料目录、安装目录、对话文件夹与显示名（过渡用）",
-  "status": "in_progress",
+  "status": "completed",
   "createdAt": "2026-12-31",
-  "completedAt": null
+  "completedAt": "2026-12-31"
 }
