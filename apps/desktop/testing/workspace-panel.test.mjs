@@ -584,7 +584,7 @@ test("通过真实 preload 和 Host 处理器限制当前会话，并在重启�
 		Notification: { isSupported: () => false },
 		nativeTheme: { shouldUseDarkColors: false },
 		safeStorage: {},
-		powerMonitor: {},
+		powerMonitor: new EventEmitter(),
 		globalShortcut: {},
 		desktopCapturer: {},
 		systemPreferences: {},

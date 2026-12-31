@@ -1,3 +1,4 @@
+import { appendFileSync, mkdirSync } from "node:fs";
 import { appendFile, mkdir, readdir, rename, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
 
@@ -37,6 +38,18 @@ const fields = new Set([
 	"electron",
 	"chrome",
 	"node",
+	// 应用自身的运行记录（app-events.mjs）：哪种窗口、哪个页面调用、出错位置、重复次数，启动时的显卡、内存与屏幕，上次怎么退出、从哪版来。
+	"window",
+	"action",
+	"where",
+	"count",
+	"graphics",
+	"gpu",
+	"system",
+	"memoryMb",
+	"displays",
+	"previous",
+	"from",
 ]);
 
 /**
@@ -47,12 +60,14 @@ const fields = new Set([
  * @param {number} [options.keepDays] 保留天数，按文件修改时间清理
  * @param {() => number} [options.now] 当前时间
  * @param {string} [options.home] 用户主目录，日志中替换为 ~
- * @returns {{directory: string, write: (entry: object) => void, files: () => Promise<string[]>, flush: () => Promise<void>}}
- * 日志目录、写入一条（category 为类别，process 为进程，缺省 main）、按时间先后列出日志文件、等待已排队的写入完成
+ * @returns {{directory: string, write: (entry: object) => void, last: (entry: object) => void, files: () => Promise<string[]>, flush: () => Promise<void>}}
+ * 日志目录、写入一条（category 为类别，process 为进程，缺省 main）、马上写完一条（退出或崩溃前）、按时间先后列出日志文件、等待已排队的写入完成
  */
 export function createRunLog({ directory, maxBytes = 5 * 1024 * 1024, keepDays = 7, now = Date.now, home }) {
 	const path = join(directory, current);
 	let size;
+	// 排着队还没开始写的行。
+	const waiting = new Set();
 	// 首次写入前建目录、读当前大小并清理过期文件。
 	let queue = mkdir(directory, { recursive: true })
 		.then(() => prune())
@@ -91,8 +106,18 @@ export function createRunLog({ directory, maxBytes = 5 * 1024 * 1024, keepDays =
 	return {
 		directory,
 		write(entry) {
-			const line = `${JSON.stringify(logRecord(entry, now(), home))}\n`;
-			queue = queue.then(() => append(line)).catch(() => {});
+			const item = { line: `${JSON.stringify(logRecord(entry, now(), home))}\n` };
+			waiting.add(item);
+			// last 已经替它写掉的不再写。
+			queue = queue.then(() => waiting.delete(item) && append(item.line)).catch(() => {});
+		},
+		last(entry) {
+			const lines = [...waiting].map(({ line }) => line);
+			waiting.clear();
+			try {
+				mkdirSync(directory, { recursive: true });
+				appendFileSync(path, `${lines.join("")}${JSON.stringify(logRecord(entry, now(), home))}\n`);
+			} catch {}
 		},
 		async files() {
 			await queue;

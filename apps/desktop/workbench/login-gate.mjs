@@ -102,8 +102,13 @@ export function createLoginGate({ log, onChange, limit = callLimit }) {
 		timers.clear();
 	}
 
-	/** 切换状态：旧代次的进行中调用与计时作废，开放且有到期时间时排好刷新与到期。 */
-	function set(next, value) {
+	/**
+	 * 切换状态：旧代次的进行中调用与计时作废，开放且有到期时间时排好刷新与到期。
+	 * @param {"locked" | "open"} next 新状态 @param {object} [value] 身份
+	 * @param {"silent" | "interactive" | "sign-out"} [reason] 怎么来的，记进日志；刷新与到期不写，另有各自的记录
+	 */
+	function set(next, value, reason) {
+		if (reason) log({ category: "login", outcome: next, reason });
 		generation++;
 		clearTimers();
 		const before = identity;
@@ -199,8 +204,8 @@ export function createLoginGate({ log, onChange, limit = callLimit }) {
 				try {
 					const result = await call((signal) => provider.signIn({ silent: true, signal }));
 					if (turn !== generation) return;
-					if (result === undefined) set("locked");
-					else set("open", identityOf(result));
+					if (result === undefined) set("locked", undefined, "silent");
+					else set("open", identityOf(result), "silent");
 				} catch (error) {
 					if (turn !== generation) return;
 					log({ category: "login-silent-failed", message: String(error?.message ?? error) });
@@ -219,7 +224,7 @@ export function createLoginGate({ log, onChange, limit = callLimit }) {
 		complete(value) {
 			const next = identityOf(value);
 			if (state === "open") return false;
-			set("open", next);
+			set("open", next, "interactive");
 			return true;
 		},
 
@@ -230,7 +235,7 @@ export function createLoginGate({ log, onChange, limit = callLimit }) {
 		async signOut() {
 			if (state !== "open") return;
 			const previous = identity;
-			set("locked");
+			set("locked", undefined, "sign-out");
 			if (!provider?.signOut) return;
 			try {
 				await call(() => provider.signOut(previous));

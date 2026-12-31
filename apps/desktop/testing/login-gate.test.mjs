@@ -70,7 +70,9 @@ test("登录关卡：静默登录拿到身份即开放，拿不到、出错或�
 		await gate.start();
 		assert.deepEqual(views, [{ state: "locked" }]);
 		assert.equal(gate.current(), undefined);
-		if (logs.length) assert.equal(logs[0].category, "login-silent-failed");
+		const [{ category, ...entry }] = logs;
+		if (category === "login") assert.deepEqual(entry, { outcome: "locked", reason: "silent" });
+		else assert.equal(category, "login-silent-failed");
 	}
 	{
 		const { gate, views } = setup({ limit: 20 });

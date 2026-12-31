@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { existsSync } from "node:fs";
 import {
 	lstat,
 	mkdir,
@@ -294,16 +293,17 @@ test("改名前装的员工更新后平常打开：对话、模型 Key 与用量
 	desktop.choose(workspace);
 	const id = await api.chooseWorkspace();
 	await ask(api, id, "改名前的提问");
-	// 用量在终态之后才落盘，机器忙时要等一会儿。
 	const usagePath = join(appData, "OldOffice", "local-workbench", "usage.json");
-	for (let wait = 0; wait < 100 && !existsSync(usagePath); wait++) await delay(50);
+	const recorded = async () =>
+		Object.values(JSON.parse(await readFile(usagePath, "utf8")).days)
+			.flatMap(Object.values)
+			.reduce((total, entry) => total + entry.calls, 0);
+	// 对话与自动起标题各记一次，都在终态之后才落盘，机器忙时要等一会儿。
+	for (let wait = 0; wait < 100 && (await recorded().catch(() => 0)) < 2; wait++) await delay(50);
 	await desktop.close();
 	assert.deepEqual(await readdir(appData), ["OldOffice"]);
-	const usage = JSON.parse(await readFile(usagePath, "utf8"));
-	const calls = Object.values(usage.days)
-		.flatMap(Object.values)
-		.reduce((total, entry) => total + entry.calls, 0);
-	assert.ok(calls > 0);
+	const calls = await recorded();
+	assert.equal(calls, 2);
 
 	api = await open({
 		name: "示例办公",

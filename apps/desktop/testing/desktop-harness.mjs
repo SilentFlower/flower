@@ -98,6 +98,10 @@ export async function launchDesktop(root, { version = "test", safeStorage = {}, 
 		requestSingleInstanceLock: () => true,
 		relaunch: (options) => relaunches.push(options),
 		getAppMetrics: () => [],
+		getGPUInfo: async () => ({
+			gpuDevice: Array(2).fill({ vendorId: 0x8086, deviceId: 0x9a49, active: true }),
+		}),
+		getGPUFeatureStatus: () => ({ gpu_compositing: "enabled" }),
 		// 真实的 app.quit 会重新走一遍退出流程；Main 等受信扩展与 MCP 收尾后据此再次退出。
 		quit: () => {
 			const settle = requeued;
@@ -113,6 +117,7 @@ export async function launchDesktop(root, { version = "test", safeStorage = {}, 
 				super();
 				// 创建参数与之后改过的窗口底色，供窗口外观测试核对。
 				this.options = options;
+				app.emit("web-contents-created", {}, this.webContents);
 			}
 			// 依次记下窗口外观调用（标题栏按钮、材质、底色），核对顺序与取值。
 			appearance = [];
@@ -235,7 +240,7 @@ export async function launchDesktop(root, { version = "test", safeStorage = {}, 
 		},
 		safeStorage,
 		// 用户早已停手；快捷键只登记、不触发。
-		powerMonitor: { getSystemIdleTime: () => 60 },
+		powerMonitor: Object.assign(new EventEmitter(), { getSystemIdleTime: () => 60 }),
 		globalShortcut: { register: () => true, unregister() {} },
 		systemPreferences: {
 			isTrustedAccessibilityClient(prompt) {
@@ -252,7 +257,14 @@ export async function launchDesktop(root, { version = "test", safeStorage = {}, 
 		},
 		screen: {
 			getDisplayMatching: () => ({ id: 1, workArea: { x: 0, y: 0, width: 1920, height: 1040 } }),
-			getAllDisplays: () => [{ id: 1, workArea: { x: 0, y: 0, width: 1920, height: 1040 } }],
+			getAllDisplays: () => [
+				{
+					id: 1,
+					size: { width: 1920, height: 1080 },
+					scaleFactor: 1.5,
+					workArea: { x: 0, y: 0, width: 1920, height: 1040 },
+				},
+			],
 		},
 		session: {
 			defaultSession: {

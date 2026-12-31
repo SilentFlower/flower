@@ -3433,7 +3433,11 @@ test("企业关卡遮罩：有关卡的企业版一开始就盖上等待；阻�
 	assert.match(plugins.list().find(({ id }) => id === "other").error, /只有企业策略指定的登录扩展/);
 	await settle();
 	assert.equal(document.querySelector("#gate-login .qa-login").textContent, "示例智能办公 账号");
-	assert.equal(shown("gate-actions"), false, "有登录界面时不显示导出与退出");
+	assert.deepEqual(
+		[shown("gate-actions"), shown("gate-export"), shown("gate-retry"), shown("gate-quit")],
+		[true, true, false, false],
+		"有登录界面时只留导出诊断：登录不上也要能把日志发出来",
+	);
 
 	const users = [];
 	window.flowerGate.subscribe((user) => users.push(user?.name));

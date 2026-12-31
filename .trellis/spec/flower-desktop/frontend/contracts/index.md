@@ -20,6 +20,7 @@
 | [直接对话：不选工作区也能用](./direct-chat.md) | 每条对话自己的文件夹、共用编号的比较与缓存、备用位置、清理与回收站 |
 | [多目录工作区与附加目录权限](./multi-dir-workspace.md) | 附加目录管理、工作区路径解析与跨目录权限边界 |
 | [多协议服务商接口与鉴权](./multi-protocol-providers.md) | 多协议接口、地址规范、鉴权方式与输出上限 |
+| [应用自身的运行记录](./app-events.md) | 白屏、闪退、点了没反应时怎么看日志；`app-events.mjs` 的统一记录点、显卡卡住的自动处理 |
 | [网络代理、运行日志与诊断导出](./network-proxy-and-diagnostics.md) | `network.json`/`net.fetch`/代理与运行日志脱敏、诊断导出 |
 | [诊断包：带上原始对话](./diagnostic-pack.md) | 调用记录、整理与脱敏、可疑处判断、导出弹窗与开发者展开命令；新增保存密钥的地方要登记 |
 | [伙伴之间当场委派](./partner-delegation.md) | 交给伙伴工具、往来记录、往来卡片与审批归属 |

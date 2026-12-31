@@ -1,7 +1,7 @@
 import { createPublicKey, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { lstat, mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
-import { release, tmpdir } from "node:os";
+import { release, tmpdir, totalmem } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
@@ -45,6 +45,7 @@ import {
 	settingText,
 	statusText,
 } from "./app-control.mjs";
+import { createRepeats, errorFields, openRunRecord, watchContents, watchErrors, watchStalls } from "./app-events.mjs";
 import { createQuestionBroker } from "./ask-user.mjs";
 import {
 	importAttachmentFile,
@@ -103,7 +104,7 @@ import { createExtensionHost } from "./extension-host.mjs";
 import { acceptedFirst, finishFirstIntent, recoverFirstSessions, saveFirstIntent } from "./first-session.mjs";
 import { listAvailableModels, openModelStream } from "./gateway.mjs";
 import { createGoalDriver, restoredGoal, storedGoalDraft } from "./goal-mode.mjs";
-import { createGraphics, watchFirstFrame } from "./graphics.mjs";
+import { createGraphics, graphicsLabel, watchFirstFrame } from "./graphics.mjs";
 import { createGroupChat } from "./group-chat.mjs";
 import { finalReply, judgeInput, judgePrompt, parseJudgement } from "./group-turns.mjs";
 import { createRelocation, finishRelocation, handOver } from "./install-relocation.mjs";
@@ -144,7 +145,7 @@ import {
 	writeModelLibrary,
 } from "./model-library.mjs";
 import { currentPrice, parseModelApi } from "./model-settings.mjs";
-import { createNativePanelHost } from "./native-panels.mjs";
+import { browserPartition, createNativePanelHost } from "./native-panels.mjs";
 import { modelSearchable, nativeSearch, searchByTool } from "./native-search.mjs";
 import { normalizeProxy, proxyConfig, readProxySetting } from "./network-settings.mjs";
 import { componentRoot, createOfficialPlugins, officialPlugins } from "./official-plugins.mjs";
@@ -508,8 +509,11 @@ export function launchWorkbench() {
 				(updateChannel?.id === "qa" ? "Flower Desktop Update QA" : "Flower Desktop Open"),
 		);
 	let profileProblem;
+	let profileMoved = false;
 	if (!app.commandLine.hasSwitch("user-data-dir")) {
+		const waiting = !existsSync(namedProfile()) && formerProfiles.some((path) => existsSync(path));
 		const { profile, problem } = migrateProfile(namedProfile(), formerProfiles);
+		profileMoved = waiting && profile === namedProfile();
 		profileProblem = problem;
 		mkdirSync(profile, { recursive: true });
 		app.setPath("userData", profile);
@@ -543,8 +547,67 @@ export function launchWorkbench() {
 		app.setAppLogsPath(join(app.getPath("home"), "Library", "Logs", enterprise.product.userDataName));
 	else app.setAppLogsPath();
 	const runLog = createRunLog({ directory: app.getPath("logs"), home: app.getPath("home") });
-	const log = (entry) => runLog.write(entry);
+	let exited = false;
+	// 记完退出就不再写：之后工作进程、显卡进程陆续结束都是退出带出来的，会让人以为出了错。
+	const log = (entry) => {
+		if (!exited) runLog.write(entry);
+	};
 	if (profileProblem) log({ category: "profile-move-failed", reason: profileProblem });
+	if (profileMoved) log({ category: "profile-moved" });
+	// 应用自身的运行记录，见 app-events.mjs。反复出现的报错合并着写。
+	const repeats = createRepeats(log);
+	const stopErrors = watchErrors(process, { log: repeats.log, last: runLog.last });
+	watchContents(app, {
+		log: repeats.log,
+		describe: (contents) =>
+			contents === window?.webContents
+				? "main"
+				: contents.session === electronSession.fromPartition(browserPartition)
+					? "web"
+					: "popup",
+		leaving: () => exiting || quitRequested,
+	});
+	let stalls;
+	/** 从进程启动算起过了多久。@returns {number} 毫秒 */
+	const sinceStart = () => Math.round(process.uptime() * 1000);
+	// 退出的原因，没有特别说明的是用户关掉的。
+	let exitReason = "quit";
+	/** 记下这次是正常退出的，最多记一次。@returns {void} */
+	const recordExit = () => {
+		if (exited) return;
+		stopErrors();
+		stalls?.stop();
+		repeats.close();
+		exited = true;
+		runLog.last({ category: "app-exit", reason: exitReason, durationMs: sinceStart() });
+		runRecord.close();
+	};
+	app.once("quit", recordExit);
+	/** 记下显卡、内存与屏幕：别人的电脑上出问题，先要知道这些。@returns {Promise<void>} */
+	const recordHardware = async () => {
+		const displays = screen
+			.getAllDisplays()
+			.map(({ size, scaleFactor }) => `${size?.width}x${size?.height}@${scaleFactor}`)
+			.join(" ");
+		// 显卡卡住时一直读不出来，其余的照记。
+		const info = await Promise.race([app.getGPUInfo("basic").catch(() => undefined), delay(5000)]);
+		const hex = (value) =>
+			Number(value ?? 0)
+				.toString(16)
+				.padStart(4, "0");
+		// 接几个屏幕同一块显卡就报几次，只留一个。
+		const gpu = new Set(
+			(info?.gpuDevice ?? []).map(
+				({ vendorId, deviceId, active }) => `${hex(vendorId)}:${hex(deviceId)}${active ? "*" : ""}`,
+			),
+		);
+		log({
+			category: "hardware",
+			memoryMb: Math.round(totalmem() / 1024 ** 2),
+			displays,
+			gpu: [...gpu].join(" ") || "unknown",
+		});
+	};
 	// 显卡、网络等 Chromium 子进程退出：窗口白屏时页面进程往往还在，只有这里能看出是显卡进程崩溃或被安全软件拦下。
 	// 显卡进程在 ready 之前就启动，所以在这里登记。Flower 自己派生的进程（NodeService）不记：对话的工作进程另有 worker-exit，
 	// 操作电脑与整理诊断包的进程用完会主动结束，出错时由各自的功能提示。
@@ -561,6 +624,7 @@ export function launchWorkbench() {
 	});
 
 	const directory = join(app.getPath("userData"), "local-workbench");
+	const runRecord = openRunRecord(join(directory, "last-run.json"), appVersion);
 	// 显卡一用就卡住的电脑改由 CPU 绘制，要赶在 ready 之前关。
 	const graphics =
 		process.platform === "win32"
@@ -610,7 +674,10 @@ export function launchWorkbench() {
 	hooks.watch(() => {
 		void ready
 			?.then((runtime) => runtime.call("audit", auditFlags()))
-			.catch((error) => log({ category: "audit-flags-failed", message: String(error?.message ?? error) }));
+			// 退出时扩展陆续注销，工作进程已经关了，送不到是正常的。
+			.catch(
+				(error) => exiting || repeats.log({ category: "audit-flags-failed", message: String(error?.message ?? error) }),
+			);
 	});
 
 	/**
@@ -1341,6 +1408,7 @@ export function launchWorkbench() {
 	const notices = new Set();
 	let notifiedUpdateVersion;
 	let updateFailure;
+	let updatePhase;
 	let tray;
 	let quitRequested = false;
 	let closeConfirmed = false;
@@ -1630,6 +1698,10 @@ export function launchWorkbench() {
 		if (update.phase === "error" && updateFailure !== update.error)
 			log({ category: "update-failed", channel: update.channel, message: update.error });
 		updateFailure = update.phase === "error" ? update.error : undefined;
+		// 走到哪一步各记一次；平常的检查没有新版，不记。
+		if (update.phase !== updatePhase && ["downloading", "ready", "installing"].includes(update.phase))
+			log({ category: "update", outcome: update.phase, version: update.version, channel: update.channel });
+		updatePhase = update.phase;
 		if (exiting || update.phase !== "ready" || !update.version || notifiedUpdateVersion === update.version) return;
 		notifiedUpdateVersion = update.version;
 		if (!window || window.isDestroyed()) return;
@@ -2317,6 +2389,7 @@ export function launchWorkbench() {
 			},
 		);
 		initialized = true;
+		log({ category: "workbench-ready", durationMs: sinceStart() });
 		// 没有选中的会话时直接停在新对话，不用先选文件夹就能打字。
 		if (!workbenchError && !workbench.selected) selectWorkspaceSession("");
 		warmMcp(workbench.sessions.find((item) => item.id === workbench.selected));
@@ -5615,9 +5688,21 @@ export function launchWorkbench() {
 				// 初始化之后再次关上（退出登录、身份到期）：只开放立即处理器与标了 gate 的扩展调用。
 				if (!gate.isOpen()) throw new Error("请先登录");
 			}
-			return action(...args);
+			return noted(name, () => action(...args));
 		});
 		return action;
+	}
+	/**
+	 * 执行一次页面调用，失败时记下是哪个操作、什么原因：用户看到的报错在日志里都找得到。取消的不算失败。
+	 * @param {string} name 操作 @param {() => unknown} run 执行 @returns {Promise<unknown>} 执行结果
+	 */
+	async function noted(name, run) {
+		try {
+			return await run();
+		} catch (error) {
+			if (error?.name !== "AbortError") repeats.log({ category: "call-failed", action: name, ...errorFields(error) });
+			throw error;
+		}
 	}
 
 	/** 按哪条对话记技能版本：侧边追问跟着主对话。@param {string} session 会话 ID @returns {string} 会话 ID */
@@ -5744,7 +5829,7 @@ export function launchWorkbench() {
 			if (!currentWindow(event)) throw new Error("窗口来源无效");
 			if (!gate.isOpen()) throw new Error("请先登录");
 		}
-		return handler.fn(...(Array.isArray(args) ? args : []));
+		return noted(`${id}/${name}`, () => handler.fn(...(Array.isArray(args) ? args : [])));
 	});
 	handle("plugins-loading", (on) => plugins.loading(on === true));
 	handle("plugin-install", async () => {
@@ -10451,6 +10536,7 @@ export function launchWorkbench() {
 				() => undefined,
 			);
 			if (moved) {
+				exitReason = "relocated";
 				app.relaunch({
 					execPath: launcherIn(moved.root, userDataName, existsSync),
 					args: isolatedProfile ? [`--user-data-dir=${isolatedProfile}`] : [],
@@ -10476,6 +10562,15 @@ export function launchWorkbench() {
 			chrome: process.versions.chrome,
 			node: process.versions.node,
 			mode: proxy.mode,
+			system: process.getSystemVersion?.() ?? release(),
+			...(graphics && { graphics: graphicsLabel(graphics.state()) }),
+			...runRecord.fields,
+		});
+		stalls = watchStalls(log);
+		powerMonitor.on("suspend", () => log({ category: "system-suspend" }));
+		powerMonitor.on("resume", () => {
+			stalls.resumed();
+			log({ category: "system-resume" });
 		});
 		// 插件入口与安全启动判定要在页面加载前就绪：页面激活内置插件后马上来取，首帧也要知道是否跳过插件皮肤。
 		let bundled = [];
@@ -10593,6 +10688,7 @@ export function launchWorkbench() {
 			app.once("quit", tidyShortcuts);
 			// 把还指着旧目录的图标（含任务栏固定的）改过来，再清掉旧目录。
 			const pinned = join(microsoft, "Internet Explorer", "Quick Launch", "User Pinned", "TaskBar");
+			const moving = existsSync(join(directory, "updates", "relocate.json"));
 			settleRelocation = () =>
 				finishRelocation({
 					installation,
@@ -10601,7 +10697,10 @@ export function launchWorkbench() {
 					folders: [...folders, pinned],
 					links,
 				})
-					.then(tidyShortcuts)
+					.then((done) => {
+						if (moving) log({ category: "relocated", outcome: done ? "done" : "old-in-use" });
+						tidyShortcuts();
+					})
 					.catch((error) => log({ category: "relocate-failed", message: String(error?.message ?? error) }));
 		}
 		window = new BrowserWindow({
@@ -10632,8 +10731,10 @@ export function launchWorkbench() {
 				event.preventDefault();
 				window.webContents.toggleDevTools();
 			});
-		window.webContents.on("render-process-gone", (_event, details) => {
-			log({ category: "renderer-gone", reason: details?.reason, exitCode: details?.exitCode });
+		log({ category: "window-created", durationMs: sinceStart() });
+		void recordHardware().catch(() => {});
+		// 打不开、卡住、进程没了都由 watchContents 记，这里只做善后。
+		window.webContents.on("render-process-gone", () => {
 			pluginRequests.abort(new Set());
 			resetPageState();
 			nativePanels.close();
@@ -10643,14 +10744,6 @@ export function launchWorkbench() {
 				if (host && running && pending.has(session)) void cancelRun(session, requestId, runId).catch(() => {});
 			}
 			questions.dismiss();
-		});
-		// 页面没打开、预加载脚本出错与页面卡死都不会触发 render-process-gone，单独记下，白屏时才查得到原因。
-		window.webContents.on("did-fail-load", (_event, code, description, _url, mainFrame) => {
-			// -3 是被新的加载取代（如重新加载），不算失败。
-			if (mainFrame && code !== -3) log({ category: "page-failed", code, message: description });
-		});
-		window.webContents.on("preload-error", (_event, _path, error) => {
-			log({ category: "preload-failed", message: String(error?.message ?? error) });
 		});
 		/** 一直画不出画面：关掉显卡加速重新打开一次。@param {string} reason 怎么看出来的 @returns {void} */
 		const blankWindow = (reason) => {
@@ -10664,6 +10757,7 @@ export function launchWorkbench() {
 				if (installation) app.relaunch({ execPath: launcher, args: process.argv.slice(1) });
 				else app.relaunch();
 				quitRequested = closeConfirmed = true;
+				exitReason = "graphics";
 				// 关窗口时主进程要等显卡进程答话，它卡住时整个应用跟着卡死，先结束它。
 				for (const { type, pid } of app.getAppMetrics())
 					if (type === "GPU")
@@ -10672,16 +10766,13 @@ export function launchWorkbench() {
 						} catch {}
 				// 结束不了的，5 秒后直接结束自己，重新打开的那一份正等着这个进程退出。主线程卡住时定时器不走，所以放在另一个线程。
 				if (packagedWindows) new Worker(`setTimeout(() => process.kill(${process.pid}, "SIGKILL"), 5000)`, { eval: true });
+				// 下面可能只能强行结束，先记好退出。
+				recordExit();
 				// 页面可能已经不回应，正常关窗会一直等它。
 				window.destroy();
 			};
 			void reopen();
 		};
-		let stalledAt;
-		window.webContents.on("unresponsive", () => {
-			stalledAt = Date.now();
-			log({ category: "page-unresponsive" });
-		});
 		const firstFrame =
 			graphics &&
 			watchFirstFrame({
@@ -10692,13 +10783,13 @@ export function launchWorkbench() {
 			if (!firstFrame || event.sender !== window?.webContents) return;
 			if (state !== "painted") return firstFrame.heard(state);
 			firstFrame.stop();
+			// graphics 为 Chromium 实际在用什么画，和设置对不上时说明它自己退回了 CPU。
+			log({
+				category: "first-frame",
+				graphics: app.getGPUFeatureStatus().gpu_compositing,
+				durationMs: sinceStart(),
+			});
 			if (graphics.painted()) send({ kind: "graphics-off" });
-		});
-		// 恢复时记下卡了多久；只有 page-unresponsive 没有这一行，说明一直没恢复。
-		window.webContents.on("responsive", () => {
-			if (stalledAt === undefined) return;
-			log({ category: "page-responsive", durationMs: Date.now() - stalledAt });
-			stalledAt = undefined;
 		});
 		window.on("closed", () => {
 			pluginRequests.abort(new Set());
@@ -10736,6 +10827,9 @@ export function launchWorkbench() {
 			window.on("session-end", () => {
 				quitRequested = closeConfirmed = true;
 				saveWindowState();
+				// 注销或关机，之后不一定还有机会写。
+				exitReason = "session-end";
+				recordExit();
 			});
 		}
 		window.on("close", (event) => {
@@ -10832,7 +10926,14 @@ export function launchWorkbench() {
 				available: true,
 				findInstallation: () => installation,
 				relaunch: (options) => app.relaunch(options),
-				prune: prunePortableVersions,
+				prune: async (...args) => {
+					try {
+						const removed = await prunePortableVersions(...args);
+						if (removed?.length) log({ category: "versions-pruned", message: removed.join("、") });
+					} catch (error) {
+						log({ category: "versions-prune-failed", ...errorFields(error) });
+					}
+				},
 				// 过渡用：改名前装的，安装目录还叫旧产品名，下一次更新换到新目录。
 				...(installation &&
 					enterprise?.product.formerNames && {
@@ -10993,8 +11094,10 @@ export function launchWorkbench() {
 		}
 		if (!desktopUpdater?.wantsInstall()) {
 			desktopUpdater?.stop();
+			recordExit();
 			return;
 		}
+		exitReason = "update";
 		// 只有关闭确认通过、全部窗口关闭后才允许启动更新器。
 		event.preventDefault();
 		handingOffUpdate = true;

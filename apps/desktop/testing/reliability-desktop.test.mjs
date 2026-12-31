@@ -327,14 +327,14 @@ test("白屏能从运行日志查原因：显卡进程崩溃、页面打不开�
 	const lines = log.lines.filter(({ c }) => categories.includes(c));
 	assert(Number.isFinite(lines.at(-1).durationMs));
 	assert.deepEqual(
-		lines.map(({ t: _time, p: _process, durationMs: _duration, ...line }) => line),
+		lines.map(({ t: _time, p: _process, durationMs: _duration, where: _where, ...line }) => line),
 		[
 			{ c: "process-gone", kind: "GPU", message: "GPU", reason: "crashed", exitCode: -1073741819 },
 			{ c: "process-gone", kind: "GPU", message: "GPU", reason: "launch-failed", exitCode: 18, code: 5 },
-			{ c: "page-failed", code: -6, message: "ERR_FILE_NOT_FOUND" },
-			{ c: "preload-failed", message: "flower is not defined" },
-			{ c: "page-unresponsive" },
-			{ c: "page-responsive" },
+			{ c: "page-failed", window: "main", code: -6, message: "ERR_FILE_NOT_FOUND" },
+			{ c: "preload-failed", window: "main", message: "flower is not defined" },
+			{ c: "page-unresponsive", window: "main" },
+			{ c: "page-responsive", window: "main" },
 		],
 	);
 	assert.doesNotMatch(log.text, /secret-folder/);

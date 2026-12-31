@@ -27,6 +27,16 @@ function readRecord(path) {
 }
 
 /**
+ * 启动日志里怎么写这次用没用显卡加速。
+ * @param {{enabled: boolean, active: boolean, auto: boolean}} state createGraphics 的状态
+ * @returns {"on" | "off-auto" | "off-user" | "off-switch"} 开着；画不出画面时自动关的；用户在设置里关的；启动参数里带着 --disable-gpu
+ */
+export function graphicsLabel({ enabled, active, auto }) {
+	if (active) return "on";
+	return enabled ? "off-switch" : auto ? "off-auto" : "off-user";
+}
+
+/**
  * 读出设置并在需要时关掉显卡加速。要在 Electron 就绪之前调用，之后再加启动参数就不起作用了。
  * @param {object} options 选项
  * @param {string} options.path graphics.json 路径 @param {string} options.version 应用版本

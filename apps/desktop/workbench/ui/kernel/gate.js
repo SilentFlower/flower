@@ -13,6 +13,7 @@
 	const login = by("gate-login");
 	const actions = by("gate-actions");
 	const retry = by("gate-retry");
+	const quit = by("gate-quit");
 	const feedback = by("gate-feedback");
 	const host = window.flower.gate;
 	const listeners = new Set();
@@ -53,10 +54,10 @@
 			);
 			problems.hidden = !blocked;
 			login.hidden = !locked;
-			// 登录扩展没有提供登录界面时也要能导出诊断、退出。
-			const stuck = locked && !login.dataset.viewReplaced;
-			actions.hidden = !blocked && !stuck;
+			// 登录不上时也要能导出诊断：这时进不了设置里的诊断页。登录扩展没有提供登录界面时另给「退出」。
+			actions.hidden = !blocked && !locked;
 			retry.hidden = !blocked;
+			quit.hidden = locked && Boolean(login.dataset.viewReplaced);
 			if (!blocked) window.flowerUI.feedback(feedback, "");
 			dialog.dataset.state = next.state;
 			workbench.dataset.gate = next.state;
@@ -110,10 +111,10 @@
 			if (path) window.flowerUI.feedback(feedback, `已导出到 ${path}`);
 		}),
 	);
-	by("gate-quit").addEventListener("click", run(host.quit));
+	quit.addEventListener("click", run(host.quit));
 
 	// 登录界面的视图位：数据是产品名，登录扩展的 render 可用来写标题。登录扩展的页面部分晚于关卡状态到达时，
-	// 登记或注销后按当前状态重画（有没有登录界面决定是否显示「导出诊断」「退出」）。
+	// 登记或注销后按当前状态重画（有没有登录界面决定是否显示「退出」）。
 	window.flowerViews.refresh("login", { product: window.flowerBrand.product });
 	new MutationObserver(() => apply(view)).observe(login, { attributes: true, attributeFilter: ["data-view-replaced"] });
 	// 有关卡的企业版先盖上遮罩，等主进程给出状态（工作台不闪现）；开源版不盖。

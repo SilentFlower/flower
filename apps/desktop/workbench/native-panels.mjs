@@ -6,7 +6,8 @@ import { ensureRoot } from "./workspace.mjs";
 
 const terminalOutputLimit = 256 * 1024;
 const windowChange = "工作区已切换，请重新打开工具。";
-const browserPartition = "persist:flower-browser";
+/** 右栏网页与 AI 读网页共用的分区。 */
+export const browserPartition = "persist:flower-browser";
 // 从未显示过的后台网页按这个尺寸排版。
 const defaultPageSize = { width: 1280, height: 800 };
 const commandTimeout = 15000;
