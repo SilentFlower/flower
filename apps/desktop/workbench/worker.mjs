@@ -186,6 +186,11 @@ async function auditWrite(session, path, operation, bytes, signal) {
 		unknown: () => settle("audit-commit", true),
 	};
 }
+// Windows 本机工作区的命令用的 PowerShell 7 的版本，写进系统提示；为空时是系统自带的 5.1。
+let powershell;
+/** @param {unknown} value Main 下发的版本 @returns {string | undefined} 形如 7.7.1 的版本号 */
+const versionFrom = (value) =>
+	typeof value === "string" && /^\d+(?:\.\d+){1,3}[\w.-]{0,20}$/.test(value) ? value : undefined;
 // 记忆视图（开关、个人资料与各范围偏好），由 Host 随初始化与每次变更下发。
 let memoryView = { enabled: false };
 // 自动压缩设置；Main 未下发时为 undefined，沿用运行时原有的触发线。
@@ -1396,6 +1401,7 @@ function init(frame) {
 	extensionInstructions =
 		typeof frame.extensionInstructions === "string" ? frame.extensionInstructions.slice(0, 32000) : "";
 	audit = auditFrom(frame.audit);
+	powershell = versionFrom(frame.powershell);
 	memoryView = memoryFrom(frame.memory);
 	compactionPolicy = compactionFrom(frame.compaction);
 	sessionsDirectory = frame.directory;
@@ -1665,7 +1671,7 @@ function init(frame) {
 					readOnly,
 					scan.notes,
 					role,
-					readOnly || planGrant ? undefined : shellName(workspace.root),
+					readOnly || planGrant ? undefined : shellName(workspace.root, { powershell }),
 					folderNotes(workspace, readOnly || planGrant),
 					divisionGrant ? "division" : planGrant,
 					goalGrant?.objective,
@@ -2026,6 +2032,7 @@ port.on("message", async ({ data: frame }) => {
 			personalInstructions = typeof frame.text === "string" ? frame.text.slice(0, 4000) : "";
 			extensionInstructions = typeof frame.extensions === "string" ? frame.extensions.slice(0, 32000) : "";
 		} else if (frame.type === "audit" && runtime) audit = auditFrom(frame);
+		else if (frame.type === "powershell" && runtime) powershell = versionFrom(frame.version);
 		else if (frame.type === "compaction" && runtime) compactionPolicy = compactionFrom(frame);
 		else if (frame.type === "memory" && runtime) memoryView = memoryFrom(frame.view);
 		else if (frame.type === "web-cache") webReader.clear();

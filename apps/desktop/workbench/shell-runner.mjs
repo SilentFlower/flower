@@ -2,6 +2,8 @@ import { spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { mkdir, open, rm } from "node:fs/promises";
 import { dirname, join, win32 } from "node:path";
+import { powershellEnv, powershellGuide, powershellHint, powershellScript } from "./powershell.mjs";
+import { decodeMixed } from "./text-codec.mjs";
 import { samePath } from "./workspace.mjs";
 
 /** 前台命令的默认与最长超时，以及等待后台命令的默认时长（秒）。 */
@@ -22,40 +24,23 @@ const wslRoot = /^\\\\(?:wsl\$|wsl\.localhost)\\([^\\]+)(.*)$/i;
 /**
  * 把命令输出整理成模型可读的文字：去掉终端颜色控制符，回车改为换行。
  * @param {Buffer} bytes 原始输出
+ * @param {boolean} [mixed] 输出里可能混有 GBK（Windows 本机命令）
  * @returns {string} 文字
  */
-function plain(bytes) {
-	return bytes.toString("utf8").replace(ansi, "").replace(/\r\n?/g, "\n");
+function plain(bytes, mixed = false) {
+	return (mixed ? decodeMixed(bytes) : bytes.toString("utf8")).replace(ansi, "").replace(/\r\n?/g, "\n");
 }
 
 /**
- * PowerShell 5.1 的执行脚本：输出统一为 UTF-8；退出码按最后一条语句：成功为 0，原生命令失败取其退出码，其余失败为 1。
- * @param {string} command 模型给出的命令
- * @returns {string} 脚本
- */
-function powershellScript(command) {
-	return [
-		"$ProgressPreference = 'SilentlyContinue'",
-		"[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)",
-		"$OutputEncoding = [System.Text.UTF8Encoding]::new($false)",
-		"$PSDefaultParameterValues['Out-File:Encoding'] = 'utf8'",
-		"$global:LASTEXITCODE = 0",
-		command,
-		// 不能用 exit：Select-Object 等按表格显示的对象要到脚本结束才输出，当场退出会让整段输出丢掉。
-		"$Host.SetShouldExit($(if ($?) { 0 } elseif ($global:LASTEXITCODE) { $global:LASTEXITCODE } else { 1 }))",
-	].join("\n");
-}
-
-/**
- * 命令环境的名称，写入系统提示，让模型按对应语法书写命令。
+ * 命令环境的说明，写入系统提示，让模型按对应语法书写命令。
  * @param {string} root 工作区根目录
- * @param {string} [platform] 平台
- * @returns {string} 名称
+ * @param {{platform?: string, powershell?: string}} [environment] 平台；PowerShell 7 的版本，没有时用系统自带的 5.1
+ * @returns {string} 说明
  */
-export function shellName(root, platform = process.platform) {
+export function shellName(root, { platform = process.platform, powershell } = {}) {
 	if (platform !== "win32") return "sh 兼容的登录 shell（zsh 或 bash）";
 	const wsl = wslRoot.exec(root);
-	return wsl ? `WSL（${wsl[1]}）中的 bash` : "Windows PowerShell 5.1";
+	return wsl ? `WSL（${wsl[1]}）中的 bash` : powershellGuide(powershell);
 }
 
 /**
@@ -110,14 +95,14 @@ export function commandScope(root, folders = [], platform = process.platform) {
 }
 
 /**
- * 按工作区选择命令的启动方式：Windows 本机工作区用 PowerShell 5.1，WSL 工作区在对应发行版的 Linux 路径执行，
+ * 按工作区选择命令的启动方式：Windows 本机工作区用 PowerShell 7，没有时用系统自带的 5.1；WSL 工作区在对应发行版的 Linux 路径执行，
  * 其余平台用登录 shell（zsh、bash 读取各自的登录配置，取得 Homebrew 等加入的 PATH）。
  * @param {string} root 工作区实际根目录
  * @param {string} command 命令
- * @param {object} [environment] 平台与环境变量，测试可替换
- * @returns {{file: string, args: string[], cwd: string}} 启动参数
+ * @param {object} [environment] 平台与环境变量，测试可替换；powershell 为找到的 PowerShell 7（见 findPowerShell）
+ * @returns {{file: string, args: string[], cwd: string, env?: object}} 启动参数；env 为要另加的环境变量，只有 PowerShell 有
  */
-export function shellLaunch(root, command, { platform = process.platform, env = process.env } = {}) {
+export function shellLaunch(root, command, { platform = process.platform, env = process.env, powershell } = {}) {
 	if (platform === "win32") {
 		const system = win32.join(env.SystemRoot || "C:\\Windows", "System32");
 		const wsl = wslRoot.exec(root);
@@ -142,9 +127,10 @@ export function shellLaunch(root, command, { platform = process.platform, env = 
 			};
 		}
 		return {
-			file: win32.join(system, "WindowsPowerShell", "v1.0", "powershell.exe"),
-			args: ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", powershellScript(command)],
+			file: powershell?.file ?? win32.join(system, "WindowsPowerShell", "v1.0", "powershell.exe"),
+			args: ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", powershellScript(command, !powershell)],
 			cwd: root,
+			env: powershellEnv(env),
 		};
 	}
 	const shell = /\/(?:ba|z)?sh$/.test(env.SHELL ?? "") ? env.SHELL : "/bin/sh";
@@ -169,9 +155,11 @@ class Output {
 	/**
 	 * @param {string} path 日志文件路径
 	 * @param {Promise<void>} ready 上次运行的日志清理完成后才创建日志
+	 * @param {boolean} mixed 输出里可能混有 GBK（Windows 本机命令）
 	 */
-	constructor(path, ready) {
+	constructor(path, ready, mixed) {
 		this.path = path;
+		this.mixed = mixed;
 		this.chunks = [];
 		this.size = 0;
 		this.total = 0;
@@ -224,7 +212,7 @@ class Output {
 			const file = await open(this.path, "r").catch(() => undefined);
 			try {
 				const { bytesRead } = (await file?.read(buffer, 0, length, start)) ?? { bytesRead: 0 };
-				return { text: plain(buffer.subarray(0, bytesRead)), from: start, to: start + bytesRead, skipped: 0 };
+				return { text: plain(buffer.subarray(0, bytesRead), this.mixed), from: start, to: start + bytesRead, skipped: 0 };
 			} finally {
 				await file?.close();
 			}
@@ -232,15 +220,15 @@ class Output {
 		const from = Math.max(start, memory);
 		const all = Buffer.concat(this.chunks).subarray(from - memory);
 		const part = all.subarray(0, resultLimit);
-		return { text: plain(part), from, to: from + part.length, skipped: from - start };
+		return { text: plain(part, this.mixed), from, to: from + part.length, skipped: from - start };
 	}
 
 	/** @returns {string} 交给模型的输出：过长时保留首尾，中间注明省略量 */
 	summary() {
-		if (this.total <= resultLimit) return plain(Buffer.concat(this.chunks)).replace(/\n+$/, "");
+		if (this.total <= resultLimit) return plain(Buffer.concat(this.chunks), this.mixed).replace(/\n+$/, "");
 		const tail = this.tail(resultLimit / 2);
 		const omitted = this.total - this.head.length - tail.length;
-		return `${plain(this.head)}\n…（中间 ${Math.ceil(omitted / 1024)} KiB 已省略）…\n${plain(tail).replace(/\n+$/, "")}`;
+		return `${plain(this.head, this.mixed)}\n…（中间 ${Math.ceil(omitted / 1024)} KiB 已省略）…\n${plain(tail, this.mixed).replace(/\n+$/, "")}`;
 	}
 
 	async close() {
@@ -270,6 +258,7 @@ function seconds(ms) {
  * @param {(job: object, tail: string) => void} [options.onTail] 后台命令有新输出，最后几行
  * @param {(runId: string) => boolean} [options.urgent] 这次运行有没有等着送达的插话：有时只等片刻就把命令转到后台
  * @param {(job: object) => void} [options.onFinish] 命令真正结束时（前台与后台都是，后台命令要等它退出），用于审计事件
+ * @param {Promise<{file: string, version: string} | undefined>} [options.powershell] 正在找的 PowerShell 7，没找到时用系统自带的 5.1
  * @param {object} [options.environment] 平台与环境变量，测试可替换
  * @returns {object} 运行、查询、停止与收尾操作
  */
@@ -279,6 +268,7 @@ export function createShellRunner({
 	onFinish = () => {},
 	onTail = () => {},
 	urgent = () => false,
+	powershell,
 	environment = {},
 }) {
 	const platform = environment.platform ?? process.platform;
@@ -362,7 +352,7 @@ export function createShellRunner({
 		}
 	}
 
-	function start({ session, workspace, root, command, background, toolCallId, onOutput, user, runId }) {
+	function start({ session, workspace, root, command, background, toolCallId, onOutput, user, runId }, seven) {
 		if (
 			background &&
 			sessionJobs(session).filter((job) => job.background && job.status === "running").length >= backgroundLimit
@@ -371,7 +361,9 @@ export function createShellRunner({
 		let id;
 		do id = randomBytes(4).toString("hex");
 		while (jobs.has(id));
-		const launch = shellLaunch(root, command, { platform, env });
+		const launch = shellLaunch(root, command, { platform, env, powershell: seven });
+		// 只有 PowerShell 另加环境变量：输出可能混有 GBK，写错时也要给提示。
+		const native = Boolean(launch.env);
 		const job = {
 			id,
 			session,
@@ -380,19 +372,20 @@ export function createShellRunner({
 			command,
 			background,
 			toolCallId,
+			...(native && { native }),
 			...(runId && { runId }),
 			status: "running",
 			startedAt: Date.now(),
 			// 发起的员工（企业要求登录时），随结束回调交回，供审计事件记在发起人名下。
 			...(user && { user }),
-			output: new Output(join(directory, "command-output", session, `${id}.log`), cleared),
+			output: new Output(join(directory, "command-output", session, `${id}.log`), cleared, native),
 		};
 		jobs.set(id, job);
 		let timer;
 		job.onOutput = onOutput;
 		const publish = () => {
 			timer = undefined;
-			const tail = plain(job.output.tail(2048)).split("\n").slice(-6).join("\n").slice(-600);
+			const tail = plain(job.output.tail(2048), native).split("\n").slice(-6).join("\n").slice(-600);
 			job.onOutput?.(tail);
 			if (job.background) onTail(job, tail);
 		};
@@ -418,7 +411,7 @@ export function createShellRunner({
 			try {
 				job.child = spawn(launch.file, launch.args, {
 					cwd: launch.cwd,
-					env: commandEnv(env),
+					env: { ...commandEnv(env), ...launch.env },
 					stdio: ["ignore", "pipe", "pipe"],
 					windowsHide: true,
 					// POSIX 下单独成组，结束时向整组发信号，连同命令派生的子进程一起结束。
@@ -467,6 +460,13 @@ export function createShellRunner({
 		return `退出码 ${job.exitCode ?? job.error ?? "未知"} · 用时 ${spent} · 编号 ${job.id}`;
 	}
 
+	/** 命令结束后的输出；按 Bash 习惯写错时在末尾附一句 PowerShell 的写法。@param {object} job 命令 @returns {string} 交给模型的文字 */
+	function result(job) {
+		const output = job.output.summary();
+		const hint = job.native && powershellHint(job.command, output);
+		return `${output || "（没有输出）"}${hint ? `\n提示：${hint}` : ""}`;
+	}
+
 	return {
 		/**
 		 * 运行一条已获批准的命令。
@@ -476,8 +476,9 @@ export function createShellRunner({
 		 * @returns {Promise<{text: string, isError: boolean}>} 交给模型的结果
 		 */
 		async run(spec, signal) {
+			const seven = await powershell;
 			signal?.throwIfAborted();
-			const job = start(spec);
+			const job = start(spec, seven);
 			if (spec.background) {
 				await Promise.race([job.done, new Promise((resolve) => setTimeout(resolve, backgroundWait).unref())]);
 				// 工具调用结束后不再推送实时输出，后续输出由模型或右栏按需读取。
@@ -489,7 +490,7 @@ export function createShellRunner({
 						isError: false,
 					};
 				job.told = true;
-				return { text: `${describe(job)}\n${job.output.summary()}`, isError: job.exitCode !== 0 };
+				return { text: `${describe(job)}\n${result(job)}`, isError: job.exitCode !== 0 };
 			}
 			// 超时跟着进程走，不跟着这次等待：转到后台后到点照样结束，免得连点之类的脚本一直跑下去。
 			const timeout = setTimeout(() => void halt(job, "timed-out"), spec.timeout * 1000);
@@ -516,13 +517,12 @@ export function createShellRunner({
 			}
 			await job.done;
 			job.told = true;
-			const output = job.output.summary();
 			const more =
 				job.output.total > resultLimit
 					? `\n（完整输出共 ${Math.ceil(job.output.total / 1024)} KiB，可用 command_job 按 offset 读取编号 ${job.id}。）`
 					: "";
 			return {
-				text: `${describe(job)}\n${output || "（没有输出）"}${more}`,
+				text: `${describe(job)}\n${result(job)}${more}`,
 				isError: job.status !== "exited" || job.exitCode !== 0,
 			};
 		},
@@ -582,7 +582,7 @@ export function createShellRunner({
 					session: job.session,
 					workspaceId: job.workspaceId,
 					input: job.command.replace(/\s+/g, " ").slice(0, 240),
-					result: plain(job.output.tail(1024)).trim().split("\n").at(-1)?.slice(0, 240) ?? "",
+					result: plain(job.output.tail(1024), job.native).trim().split("\n").at(-1)?.slice(0, 240) ?? "",
 					// 与自动化、子代理的状态同名，右栏按它显示文字。
 					status:
 						job.status === "exited"

@@ -15,7 +15,8 @@ const protocol = 1;
  * （audit-event 读取、audit-commit / audit-release 写入的提交与放弃；调用被取消时也以 audit-release 告知），
  * auditWrite 处理写文件前的企业裁决与快照预留（宿主调用 audit-write）；webCall 处理读网页与联网搜索（帧的 op 区分操作）；
  * goalCall 处理目标模式的清单与结束标记；memory 为记忆视图（开关、个人资料与偏好），memoryCall 处理 memory 工具的写入、搜索与读取；
- * delegateCall 处理「交给伙伴」：建立或续用往来记录、提交并等对方做完
+ * delegateCall 处理「交给伙伴」：建立或续用往来记录、提交并等对方做完；
+ * powershell 为电脑上 PowerShell 7 的版本（仅 Windows，没有时为空），写进系统提示，晚找到时经 powershell 帧补发
  * @returns 启动、请求与关闭操作
  */
 export function createRuntimeHost({
@@ -31,6 +32,7 @@ export function createRuntimeHost({
 	compaction,
 	wsl,
 	audit = { reads: false, readBytes: false, writes: false, writeBytes: false },
+	powershell,
 	onAudit,
 	auditWrite,
 	onEvent,
@@ -355,6 +357,7 @@ export function createRuntimeHost({
 			compaction,
 			wsl,
 			audit,
+			powershell,
 		}),
 	};
 }

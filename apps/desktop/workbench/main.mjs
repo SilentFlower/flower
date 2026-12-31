@@ -168,6 +168,7 @@ import { createPluginRequests, electronHop, nodeHop } from "./plugin-fetch.mjs";
 import { createPluginStore, readBundledExtensions, servePluginFile } from "./plugin-store.mjs";
 import { createPageTools } from "./plugin-tools.mjs";
 import { findPortableInstallation } from "./portable-update-install.mjs";
+import { findPowerShell } from "./powershell.mjs";
 import { readOnlyCommand } from "./readonly-commands.mjs";
 import { createRunLog } from "./run-log.mjs";
 import { createRuntimeHost } from "./runtime-host.mjs";
@@ -1035,9 +1036,21 @@ export function launchWorkbench() {
 		mcpRevision += 1;
 		announce();
 	}
+	// Windows 本机工作区的命令优先用电脑上装的 PowerShell 7，没有时用系统自带的 5.1；找的时候不拖慢启动，第一条消息会等它找完。
+	let powershellVersion;
+	const powershell = process.platform === "win32" ? findPowerShell().catch(() => undefined) : undefined;
+	const powershellReady = powershell?.then(async (found) => {
+		log({ category: "powershell", version: found?.version ?? "5.1" });
+		if (!found) return;
+		powershellVersion = found.version;
+		// 工作进程可能已经先启动了：补一次，系统提示里写的版本才和实际运行的一致。
+		const runtime = await ready?.catch(() => undefined);
+		if (runtime) await runtime.call("powershell", { version: found.version }).catch(() => {});
+	});
 	// 模型的命令在 Main 中运行：worker 的环境没有 PATH，后台命令也要跨轮次存活，由 Main 在删除会话和退出时收尾。
 	const shells = createShellRunner({
 		directory,
+		powershell,
 		onChange: (job) => {
 			announce();
 			if (job.status !== "running") {
@@ -2098,6 +2111,8 @@ export function launchWorkbench() {
 			Boolean(owner) && !owner.automation && frame.plan !== true && !frame.delegated && computerOpen(owner);
 		if (computer) computerRuns.add(frame.session);
 		else computerRuns.delete(frame.session);
+		// 系统提示在这一轮开始时就写定：刚打开就发消息时，要等查清用哪个 PowerShell，写的版本才和实际运行的一致。
+		await powershellReady;
 		return runtime.call("submit", computer ? { ...frame, computer: true } : frame);
 	}
 
@@ -5154,6 +5169,7 @@ export function launchWorkbench() {
 			compaction: workbench.compaction,
 			wsl: wslHelper,
 			audit: auditFlags(),
+			powershell: powershellVersion,
 			// worker 写文件前的企业裁决与快照预留：放行时以这次调用的编号作票据，写完再提交或放弃。
 			async auditWrite(frame, signal) {
 				const { session, path, operation, size, content } = frame;

@@ -74,7 +74,7 @@ encodeText(text, bom) // → Buffer
   - 由 Main 先 `authorizeTool({ ...frame, category: "command" })`，再交给执行器。
   - 命令归属父会话（子代理也一样），`toolCallId` 用于实时输出。帧自身的 `id` 用来对应回帧，命令编号放在 `job` 字段，同名会覆盖回帧 ID。
   - 启动方式：
-    - Windows 本机：`powershell.exe -NoLogo -NoProfile -NonInteractive -Command <脚本>`。脚本设 UTF-8 输出与 `Out-File` 编码，退出码按最后一条语句。
+    - Windows 本机：优先 PowerShell 7，没有时用自带的 5.1，见 [Windows 本机命令](./powershell-commands.md)。
     - WSL：`wsl.exe --distribution <d> --cd <linux> --exec sh -c '…bash -lc "$1" | sh -lc "$1"' sh <命令>`。
     - 其他平台：`$SHELL -lc`，只认 zsh、bash、sh。
   - 环境变量按终端规则去掉 `ELECTRON_*`、`NODE_OPTIONS`、`NODE_PATH`、`FLOWER_*`。stdin 忽略；POSIX 下 `detached`，按进程组发信号。
