@@ -13,7 +13,7 @@
 | Worker | `workbench/worker.mjs` | 装配共享运行时、工作区工具与附件读取；推理预览等瞬时信息在此旁路 |
 | Renderer | `workbench/renderer.js`、`workbench/ui/*.js` | 界面与交互；组件目录见 [workbench/ui/README.md](../../../../apps/desktop/workbench/ui/README.md) |
 
-渲染层的权限请求一律被拒绝，CSP 只允许 `self` 与 `blob:` 图片：剪贴板、通知、右键菜单、文件定位都经 Main IPC 完成，图片用 blob URL 显示。
+渲染层的权限请求默认一律拒绝，唯一例外是随安装包提供的扩展声明了麦克风时的「只要声音」请求（见 [受信扩展](./contracts/trusted-extensions.md)）；CSP 只允许 `self` 与 `blob:` 图片：剪贴板、通知、右键菜单、文件定位都经 Main IPC 完成，图片用 blob URL 显示。
 
 ---
 

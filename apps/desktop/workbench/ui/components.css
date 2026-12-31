@@ -255,7 +255,6 @@
 	background: transparent;
 	color: var(--ink);
 	font: var(--text-l) / 20px var(--body);
-	scrollbar-width: thin;
 }
 .composer textarea::placeholder {
 	color: var(--muted);

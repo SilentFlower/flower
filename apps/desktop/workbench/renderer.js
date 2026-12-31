@@ -1468,7 +1468,15 @@ function setSidebarView(grouped) {
 }
 
 const sidebarScroll = by("sidebar-scroll");
-for (const node of [sidebarScroll, by("thread-scroll")]) flowerUI.softScroll(node);
+for (const node of [
+	sidebarScroll,
+	by("thread-scroll"),
+	by("conversation-body"),
+	by("prompt"),
+	by("group-prompt"),
+	by("side-chat-prompt"),
+])
+	flowerUI.softScroll(node);
 
 function collapseSidebar(collapsed) {
 	workbench.dataset.sidebar = collapsed ? "collapsed" : "expanded";
@@ -1966,6 +1974,17 @@ window.addEventListener("keyup", (event) => {
 window.addEventListener("blur", hideSessionHints);
 // 按住 Ctrl 时用鼠标操作（如折叠分组）即收起，免得序号停在旧的行上。
 document.addEventListener("pointerdown", hideSessionHints, true);
+/** 插件往输入框插入会变的文字（ctx.actions.insertPrompt）：写入后与用户打字一样存草稿、更新发送键。 */
+const promptInsert = window.flowerPromptInsert({
+	prompt: by("prompt"),
+	// 群聊盖着输入框，各群的会话标识又都是空的；首条消息等受理时输入框随后会被清空。这两种时候都不能写。
+	session: () => (state?.group || firstSending.has(session) ? null : session),
+	changed(text) {
+		if (session !== undefined) keepDraft(session, text, true);
+		syncSend();
+	},
+});
+
 /**
  * 把一段文字接在输入框已有内容之后（另起一行），光标移到末尾；首页建议与插件共用。
  * @param {string} text 要加入的文字
@@ -2887,6 +2906,8 @@ function cancellableRun() {
 	);
 }
 function syncSend() {
+	// 输入框的每条改动都会走到这里：插件正在插入的文字若已不是它写成的样子，马上让它停手。
+	promptInsert.check();
 	const send = by("send");
 	const text = by("prompt").value;
 	const selected = state?.sessions.find(({ id }) => id === session);
@@ -4751,6 +4772,8 @@ async function sendPrompt() {
 		else openModelSettings(by("send"), true);
 		return false;
 	}
+	// 首条消息受理前还留在输入框里，迟到的识别结果不能再往里写，否则发完会剩下半句草稿。
+	promptInsert.stop();
 	// 受理前这段文字仍记在本会话名下，没受理就退出也不丢。
 	keepDraft(selected, text);
 	const first = state?.draft?.id === selected;
@@ -4843,6 +4866,7 @@ window.flowerPlugins.activate({
 		},
 		cancelRun: (sessionId, requestId, runId) => void action(() => ui.cancel(sessionId, requestId, runId))(),
 		appendPrompt: (text) => appendPrompt(text),
+		insertPrompt: () => promptInsert.open(),
 	}),
 	components: Object.freeze({
 		element: flowerUI.element,

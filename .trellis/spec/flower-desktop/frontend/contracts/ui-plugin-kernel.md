@@ -24,6 +24,7 @@ ctx.overlay.add({ id, render(el) }); ctx.icons.add(name, svg); ctx.icons.replace
 ctx.messages.addAction(…)、addBlock(…)；ctx.components.heading/group/row/feedback —— 见 [回复扩展与公共部件](./ui-plugin-messages.md)
 ctx.layout.addRegion(…) —— 见 [界面编排](./ui-plugin-layout.md)
 ctx.actions.appendPrompt(text) → boolean
+ctx.actions.insertPrompt() → { set(text) → boolean, close({ keep = true }), signal }   // 1.18
 ctx.on("state"|"session"|"push"|"theme"|"navigate"|"plugins", fn); ctx.storage.get/set/remove; ctx.actions; ctx.components; ctx.theme.register
 ```
 
@@ -42,6 +43,7 @@ ctx.on("state"|"session"|"push"|"theme"|"navigate"|"plugins", fn); ctx.storage.g
 - 视图替换（`ui/kernel/views.js`）：视图位 `home`（`#home-suggestions`，数据 `{ connected }`）与 `empty`（`#empty`，数据 `{ partner, title }`），以及 `context`（`#context-body`，上下文详情卡的内容，数据由 `renderer.js` 的 `showContextUsage` 交来；底部说明与「压缩」按钮在替换范围外，插件换不掉），数据由拥有它的模块经 `flowerViews.refresh` 交来；逐项视图 `session-row`（会话行按钮的内容，数据 `{ id, title, indicator, pinned, archived, muted, partner, at, active }`）与 `message-header`（助手消息头的署名 `.message-author`，数据 `{ author }`），生成方在数据或 `flowerViews.version` 变化时调 `fill`，登记变化经 `watch` 通知重画。外层元素、事件与标记由内核保留（会话行的点选、选项菜单与读屏名字照旧，消息头的状态与操作按钮不在替换范围），`render` 的返回元素放进 `display: contents` 的外壳。同一视图后登记的生效，注销或渲染抛错时露出下一层；全部注销时露出内置内容（替换期间内置元素仍在原处只是不显示，旧模块照常按 ID 写入）。首页建议本身是内置插件 `home`（随机 4 条、换一批、「不再显示」即停用本插件并可撤销、没有可用模型时显示连接卡片），停用后建议区为空。
 - `settings.addSection` 只收 `management.js` 的 `extras` 里列出的页面（目前只有 `usage` 的 `#usage-extra`），先 `render` 再挂载，抛错时页面不留空块。整页替换不提供：内置设置页没有对应的公开数据接口，换掉整页等于让插件重写一遍。
 - `appendPrompt` 把文字另起一行接在输入框已有内容之后并记进草稿；超过输入框上限时不加入、提示并返回 `false`。
+- `insertPrompt`（`ui/prompt-insert.js`）在光标处反复替换同一段文字，同一时刻只有一个。作废判断只有两处：`syncSend()` 开头比对「会话 + 全文是否还是它写成的样子」，`sendPrompt()` 等受理之前直接停手。比对全文而不监听 `input`：恢复草稿、追加建议、切会话这些程序写入不触发 `input`，漏掉时迟到的文字会盖掉别人的内容或写进别的会话；因此新增写输入框的路径都要照旧调 `syncSend()`。打开着群聊（各群会话标识都是空的）或首条消息等受理时返回一开始就 `aborted` 的句柄。插在末尾时跟着滚到最新一行（程序写入不会让输入框自己滚动），用户往上翻着看时不拉回来。它放在 `ctx.actions`，不走 `ctx.composer` 的登记：登记机制会把返回值换成注销函数。
 - 插件自己的图标（`ctx.icons.add`，1.6）放进同一个精灵，id 为 `icon-<插件 id>:<图标名>`：冒号不在内置图标名、`replace` 与皮肤图标允许的字符里，三者不会互相覆盖；所有接收图标名的入口都拼 `#icon-<名字>`，不用逐处支持。
 - 插件替换的图标（`ctx.icons.replace`）盖在皮肤图标之上，同名后登记的生效，注销后露出下面一层；登记时即按皮肤图标的规则校验，不合格抛错。
 - 起步内容（`ui/kernel/starters.js`，1.9）：伙伴与自动化模板整份替换、后登记的生效，注销露出下面一层或内置的；登记时就按主进程的同一套上限与 `scheduleFields()` 核对，出错写明第几项，权限只收 `read`、`auto`（模板不能替用户预选完全访问）。模板只预填表单，已打开的表单不随登记变化，页面被模板库或表单盖着时也要重画。内置头像只换图、不开放新编号：`img[data-preset]` 经构造样式表按编号换 `content`，已保存的伙伴不用迁移，停用即恢复；地址只收 `flower-plugin:` 与 `blob:`，登记时就拒绝页面 CSP 不放行的远程图片。

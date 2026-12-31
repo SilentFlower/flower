@@ -502,6 +502,12 @@ export function createExtensionHost({
 			return [...found];
 		},
 
+		/**
+		 * 是否有扩展要用麦克风：清单声明了 microphone 且主进程部分激活成功。
+		 * @returns {boolean} 是否允许页面取麦克风
+		 */
+		microphone: () => [...active.values()].some(({ entry }) => entry.manifest.microphone === true),
+
 		/** 扩展追加的系统提示，按加载顺序拼接。@returns {string} 提示 */
 		prompts() {
 			return prompts

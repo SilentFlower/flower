@@ -10534,6 +10534,24 @@ export function launchWorkbench() {
 		if (error) throw new Error(`系统无法打开 ${basename(file)}`);
 	});
 
+	/**
+	 * 页面的权限请求：一律拒绝，只有随安装包提供的扩展声明了麦克风时放行主文档的「只要声音」请求（带摄像头的不放行）。
+	 * macOS 另要用户在系统里同意；等待期间页面可能已重新加载，同意后再核对一次。
+	 * @param {object} contents 请求方 @param {string} permission 权限名 @param {{isMainFrame?: boolean, mediaTypes?: string[]}} [details] 详情
+	 * @returns {Promise<boolean>} 是否放行
+	 */
+	async function allowMicrophone(contents, permission, details) {
+		if (permission !== "media" || details?.isMainFrame !== true || details.mediaTypes?.join() !== "audio") return false;
+		const allowed = () =>
+			Boolean(window && !window.isDestroyed()) &&
+			contents === window.webContents &&
+			contents.mainFrame?.url === page.href &&
+			extensionHost?.microphone() === true;
+		if (!allowed()) return false;
+		if (macOS && !(await systemPreferences.askForMediaAccess("microphone"))) return false;
+		return allowed();
+	}
+
 	app.commandLine.appendSwitch("disable-background-networking");
 	// 插件页面代码与资源经专用协议读取：标准协议才能解析包内相对地址，跨源加载模块需要 corsEnabled。
 	protocol.registerSchemesAsPrivileged([
@@ -10929,7 +10947,10 @@ export function launchWorkbench() {
 			maybeInitialize();
 			announce();
 		});
-		window.webContents.session.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
+		window.webContents.session.setPermissionRequestHandler(
+			(contents, permission, callback, details) =>
+				void allowMicrophone(contents, permission, details).then(callback, () => callback(false)),
+		);
 		void window.loadFile(fileURLToPath(page));
 		if (updateChannel && app.isPackaged && process.platform === "win32" && process.arch === "x64") {
 			desktopUpdater = createDesktopUpdater({

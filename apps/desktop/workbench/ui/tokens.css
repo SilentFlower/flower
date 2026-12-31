@@ -88,6 +88,8 @@
 	--layout-sidebar-max: 260px;
 	--layout-thread-width: 914px;
 	--layout-home-width: 1080px;
+	/* 首页内容离顶部多远：缺省按开源版较矮的标题定，标题区更高的皮肤要自己调小，不然整体偏低。窄窗口另有固定值。 */
+	--layout-home-top: clamp(64px, 32vh, 257px);
 	/* 回复的复制、重新回答等操作放在消息头（top）还是回复末尾（bottom）。 */
 	--layout-message-actions: top;
 	/* 组件：缺省都引用上面的语义层，皮肤可单独改某个部件。窗口背景图须配合半透明的侧栏与会话区底色才看得见。 */

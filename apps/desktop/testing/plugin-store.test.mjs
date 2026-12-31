@@ -41,7 +41,7 @@ const exists = (path) =>
 	);
 
 test("清单校验：字段白名单、以后才支持的字段、id、版本、接口版本、包内路径与皮肤", () => {
-	assert.equal(pluginApiVersion, "1.17");
+	assert.equal(pluginApiVersion, "1.18");
 	const ok = parse(
 		{ styles: ["a.css"], themes: [{ id: "dusk", tokens: { light: { "--canvas": "#fff" } }, css: "t.css" }] },
 		["ui.mjs", "a.css", "t.css"],
@@ -57,6 +57,15 @@ test("清单校验：字段白名单、以后才支持的字段、id、版本、
 	assert.equal(trusted({ main: "main.mjs", renderer: undefined }, ["main.mjs"]).main, "main.mjs");
 	assert.throws(() => trusted({ main: "main.js" }, ["ui.mjs", "main.js"]), /主进程入口「main.js」不是合法的包内路径/);
 	assert.throws(() => trusted({ main: "lib/main.mjs" }, ["ui.mjs"]), /找不到主进程入口/);
+	const listening = { main: "main.mjs", renderer: undefined, microphone: true };
+	assert.equal(trusted(listening, ["main.mjs"]).microphone, true);
+	assert.equal("microphone" in trusted({ main: "main.mjs" }, ["ui.mjs", "main.mjs"]), false);
+	assert.throws(() => trusted({ ...listening, microphone: false }, ["main.mjs"]), /microphone 只能写 true/);
+	assert.throws(() => trusted({ microphone: true }, ["ui.mjs"]), /要有 main/);
+	assert.throws(
+		() => parseManifest(manifest({ microphone: true }), { has: () => true }),
+		/只有随安装包提供的扩展可以用 microphone/,
+	);
 	assert.throws(() => parse({ extra: 1 }), /不认识的字段 extra/);
 	assert.throws(() => parse({ id: "Hello" }), /id 只能用/);
 	assert.throws(() => parse({ id: "models" }, ["ui.mjs"], ["models"]), /与内置插件或随安装包提供的扩展重名/);
@@ -76,9 +85,9 @@ test("清单校验：字段白名单、以后才支持的字段、id、版本、
 	assert.equal(parse({ flower: "1.10" }).flower, "1.10");
 	assert.match(apiProblem("1.10", "1.9"), /需要插件接口 1\.10.*请先更新应用/);
 	assert.equal(parse({ flower: "1.11" }).flower, "1.11");
-	assert.throws(() => parse({ flower: "1.18" }), /需要插件接口 1\.18.*请先更新应用/);
+	assert.throws(() => parse({ flower: "1.19" }), /需要插件接口 1\.19.*请先更新应用/);
 	assert.throws(() => parse({ flower: "2.0" }), /请先更新应用/);
-	assert.equal(apiProblem("0.9"), "插件按旧版插件接口 0.9 编写，当前是 1.17，需要插件作者更新");
+	assert.equal(apiProblem("0.9"), "插件按旧版插件接口 0.9 编写，当前是 1.18，需要插件作者更新");
 	assert.throws(() => parse({ renderer: "../ui.mjs" }), /不是合法的包内路径/);
 	assert.throws(() => parse({ renderer: "C:/ui.mjs" }), /不是合法的包内路径/);
 	assert.throws(() => parse({ renderer: "lib/ui.mjs" }), /找不到入口模块/);

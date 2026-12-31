@@ -6,7 +6,7 @@
 import { modelApiNames } from "./ui/model-apis.mjs";
 
 /** 宿主提供的插件接口版本：新增扩展点升次版本，改名或删除升主版本。 */
-export const pluginApiVersion = "1.17";
+export const pluginApiVersion = "1.18";
 export const manifestName = "flower-plugin.json";
 export const manifestLimit = 64 * 1024;
 /** 单个插件包的限额：文件数、解压后总大小、单文件大小。 */
@@ -24,6 +24,7 @@ const fields = new Set([
 	"publisher",
 	"flower",
 	"main",
+	"microphone",
 	"renderer",
 	"styles",
 	"themes",
@@ -277,7 +278,7 @@ function parseContributes(value, has, hasDir) {
  * @param {Iterable<string>} [options.builtins] 内置插件与随安装包提供的扩展的 id，外部插件不能重名
  * @param {boolean} [options.trusted] 是否随安装包提供（受信扩展）：只有受信扩展可以用主进程入口 main
  * @param {(path: string) => boolean} [options.hasDir] 包里是否有这个目录（contributes 的技能与子代理目录）
- * @returns {{id: string, name: string, version: string, description?: string, publisher?: string, flower: string, main?: string, renderer?: string, styles: string[], themes: object[]}} 清单
+ * @returns {{id: string, name: string, version: string, description?: string, publisher?: string, flower: string, main?: string, microphone?: true, renderer?: string, styles: string[], themes: object[]}} 清单
  */
 export function parseManifest(text, { has, hasDir = () => false, builtins = [], trusted = false }) {
 	if (typeof text !== "string" || Buffer.byteLength(text) > manifestLimit)
@@ -311,6 +312,11 @@ export function parseManifest(text, { has, hasDir = () => false, builtins = [], 
 	// 主进程入口在 Flower 主程序里以本机全部权限运行，只给随安装包提供的扩展；用户安装的插件拒装并说明。
 	if (value.main !== undefined && !trusted) throw new Error("只有随安装包提供的扩展可以用 main（主进程入口）");
 	const main = value.main === undefined ? undefined : file(value.main, "主进程入口", /\.mjs$/i);
+	// 页面里的代码同权，放开麦克风就是整个页面都能用，所以只认随安装包提供、员工不能替换的扩展。
+	if (value.microphone !== undefined && !trusted) throw new Error("只有随安装包提供的扩展可以用 microphone（麦克风）");
+	if (value.microphone !== undefined && value.microphone !== true)
+		throw new Error("microphone 只能写 true，不用麦克风时去掉这一项");
+	if (value.microphone && !main) throw new Error("用 microphone 的扩展要有 main（主进程入口）");
 	const renderer = value.renderer === undefined ? undefined : file(value.renderer, "入口模块", /\.m?js$/i);
 	if (value.styles !== undefined && !Array.isArray(value.styles)) throw new Error("styles 要是样式表路径的列表");
 	const styles = (value.styles ?? []).map((path) => file(path, "样式表", /\.css$/i));
@@ -359,6 +365,7 @@ export function parseManifest(text, { has, hasDir = () => false, builtins = [], 
 		...(publisher && { publisher }),
 		flower,
 		...(main && { main }),
+		...(value.microphone && { microphone: true }),
 		...(renderer && { renderer }),
 		styles: Object.freeze(styles),
 		themes: Object.freeze(themes),

@@ -2026,7 +2026,7 @@ body:has(#web-mode-picker:popover-open) .web-mode-choice {
 .workbench[data-home="true"] .conversation-body .composition {
 	--gutter: clamp(20px, calc(3.51 * var(--layout-vw, 1vw)), 46px);
 	max-width: calc(var(--layout-home-width) + 2 * var(--gutter));
-	padding-block: clamp(64px, 32vh, 257px) 26px;
+	padding-block: var(--layout-home-top) 26px;
 	padding-inline: var(--gutter);
 }
 .home-brand {

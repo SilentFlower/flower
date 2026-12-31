@@ -11,7 +11,7 @@ import { runInNewContext } from "node:vm";
 /**
  * 以假 Electron 启动真实 Main 与 preload，模型进程用 Node 子进程模拟 utilityProcess。
  * @param {string} root 测试目录，profile 与工作区都在其中
- * @param {{version?: string, safeStorage?: object, appData?: string, computer?: (method: string, args: object) => Promise<object>, mac?: {access: boolean, screen: string}}} options 模拟应用安装版本；
+ * @param {{version?: string, safeStorage?: object, appData?: string, computer?: (method: string, args: object) => Promise<object>, mac?: {access: boolean, screen: string, microphone?: boolean}}} options 模拟应用安装版本；
  *   safeStorage 缺省为不可用，需要保存 API Key 的测试传入替身；computer 代替操作电脑的驱动子进程，给了就按 Windows x64 启动（Linux 没有这个功能）；
  *   给 appData 时像平常从图标打开那样启动（不带 --user-data-dir），资料目录由 Main 在它下面自己定；
  *   再给 mac 时按 Mac 启动，它是两项系统授权的当前状态，测试可以中途改
@@ -43,6 +43,8 @@ export async function launchDesktop(root, { version = "test", safeStorage = {}, 
 	const prompts = [];
 	// 默认会话收到的代理配置，按调用顺序记录。
 	const proxies = [];
+	// 主窗口的权限请求处理函数，测试经 permission() 模拟页面请求权限。
+	let permissionHandler;
 	// shell.openPath 打开过的路径；shell.trashItem 移到回收站的路径（替身直接删除）。
 	const openedPaths = [];
 	const trashedPaths = [];
@@ -136,7 +138,11 @@ export async function launchDesktop(root, { version = "test", safeStorage = {}, 
 				reload: () => reloads++,
 				setWindowOpenHandler() {},
 				getZoomFactor: () => 1,
-				session: { setPermissionRequestHandler() {} },
+				session: {
+					setPermissionRequestHandler(handler) {
+						permissionHandler = handler;
+					},
+				},
 			});
 			destroyed = false;
 			isDestroyed = () => this.destroyed;
@@ -248,6 +254,10 @@ export async function launchDesktop(root, { version = "test", safeStorage = {}, 
 				return mac.access;
 			},
 			getMediaAccessStatus: () => mac.screen,
+			async askForMediaAccess(kind) {
+				mac.asked.push(kind);
+				return mac.microphone === true;
+			},
 		},
 		desktopCapturer: {
 			async getSources() {
@@ -515,6 +525,13 @@ export async function launchDesktop(root, { version = "test", safeStorage = {}, 
 		get window() {
 			return mainWindow;
 		},
+		/**
+		 * 模拟页面请求权限（getUserMedia、通知等）。
+		 * @param {string} name 权限名 @param {object} [details] 请求详情 @param {object} [contents] 请求方，缺省为主窗口页面
+		 * @returns {Promise<boolean>} Main 是否放行
+		 */
+		permission: (name, details, contents = sender) =>
+			new Promise((resolve) => permissionHandler(contents, name, resolve, details)),
 		/** 主窗口重新加载的次数。@returns {number} 次数 */
 		get reloads() {
 			return reloads;

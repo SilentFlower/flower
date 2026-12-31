@@ -1,6 +1,6 @@
 # Flower 插件作者手册
 
-插件接口 **1.17**（1.0 起稳定，见「1.0 稳定接口」；1.1 新增了企业版登录用的接口，1.2 新增了受信扩展的托管模型服务，1.3 新增了托管服务的图标、说明、目录模型与默认档，企业版的助手名字、头像与默认皮肤，以及模型与推理强度选择器的标记，1.4 新增了上下文详情卡的替换、在用量页加内容与设置页面板的标记，企业版的显示币种与可用搜索服务，1.5 新增了托管模型服务的请求改写，1.6 新增了插件自己的图标，1.7 新增了「操作电脑」的裁决类别，1.8 新增了企业版默认开启内置功能的策略，1.9 新增了伙伴模板、自动化模板与内置头像的替换，以及自动化、伙伴、群聊与设置各页的标记，1.10 新增了企业版 Windows 安装界面的策略，1.11 新增了官方插件「Office 文档」与它的企业下载地址，1.12 新增了企业版用积分显示花费的策略，1.13 新增了「调整应用自己」的裁决类别，1.14 新增了受信扩展读应用版本，1.15 新增了企业版改名后更正快捷方式的策略，1.16 新增了插话那一行的标记，1.17 新增了企业版改资料目录名的策略）。这份手册是插件接口的唯一说明：清单字段、`ctx` 上的接口、可用的变量与标记、生命周期和限制。写插件时以这里和 `node flower-plugin.mjs list …` 的输出为准，不以 Flower 源码里的内部写法为准。
+插件接口 **1.18**（1.0 起稳定，见「1.0 稳定接口」；1.1 新增了企业版登录用的接口，1.2 新增了受信扩展的托管模型服务，1.3 新增了托管服务的图标、说明、目录模型与默认档，企业版的助手名字、头像与默认皮肤，以及模型与推理强度选择器的标记，1.4 新增了上下文详情卡的替换、在用量页加内容与设置页面板的标记，企业版的显示币种与可用搜索服务，1.5 新增了托管模型服务的请求改写，1.6 新增了插件自己的图标，1.7 新增了「操作电脑」的裁决类别，1.8 新增了企业版默认开启内置功能的策略，1.9 新增了伙伴模板、自动化模板与内置头像的替换，以及自动化、伙伴、群聊与设置各页的标记，1.10 新增了企业版 Windows 安装界面的策略，1.11 新增了官方插件「Office 文档」与它的企业下载地址，1.12 新增了企业版用积分显示花费的策略，1.13 新增了「调整应用自己」的裁决类别，1.14 新增了受信扩展读应用版本，1.15 新增了企业版改名后更正快捷方式的策略，1.16 新增了插话那一行的标记，1.17 新增了企业版改资料目录名的策略）。这份手册是插件接口的唯一说明：清单字段、`ctx` 上的接口、可用的变量与标记、生命周期和限制。写插件时以这里和 `node flower-plugin.mjs list …` 的输出为准，不以 Flower 源码里的内部写法为准。
 
 ## 能做什么
 
@@ -62,6 +62,7 @@
 | `version` | 三段数字 `x.y.z`。同一 `id` 装更高版本即升级 |
 | `flower` | 需要的插件接口版本 `主.次`：主版本须与 Flower 相同、次版本不高于 Flower |
 | `main` | 仅随安装包提供的扩展可用。主进程入口（`.mjs`），导出 `activate(api)`，见「受信扩展」 |
+| `microphone` | 仅随安装包提供的扩展可用，且要有 `main`。写 `true` 后页面可以用 `getUserMedia({ audio })` 取麦克风，见「受信扩展」（1.18 起） |
 | `renderer` | 可选。入口模块（`.mjs` 或 `.js`），导出 `activate(ctx)` |
 | `styles` | 可选。插件启用期间始终加载的样式表 |
 | `themes` | 可选。不需要代码的皮肤：`tokens.light`/`tokens.dark` 只认公开变量，`css` 是皮肤样式表，`icons` 是「图标名: SVG 文本」 |
@@ -157,6 +158,7 @@ export function activate(ctx) {
 - **1.15 新增**：企业策略的 `product.formerNames`（见「企业安装包」）。页面接口与 1.14 相同。
 - **1.16 新增**：部件标记 `message-steer`（回复里的一条插话，占一整行、气泡在里面靠右）。给回复加框的皮肤按它把框断开，让插话像提问一样单独成行。`data-status` 写明上下有没有内容，用 `~=` 匹配：`above`、`below` 是紧接着另一条插话，`last` 是回复到此为止（如刚插话就取消），这些地方不用再画框。用到的插件写 `"flower": "1.16"`。
 - **1.17 新增**：企业策略的 `product.formerUserDataNames`（见「企业安装包」）。页面接口与 1.16 相同。
+- **1.18 新增**：`ctx.actions.insertPrompt()`（往输入框插入会变的文字），受信扩展清单的 `microphone`（见「受信扩展」）；公开变量 `--layout-home-top`（首页内容离顶部的距离，标题区比内置的高时调小，免得整体偏低）。
 
 | 接口 | 说明 |
 | --- | --- |
@@ -200,6 +202,7 @@ export function activate(ctx) {
 | `ctx.actions.openSession(id)`、`newSession()`、`openSettings(id)`、`openPage(id)`、`openPanel(id, context)` | 打开会话、新会话、设置页、整页、右栏页签 |
 | `ctx.actions.cancelRun(sessionId, turnId, runId?)` | 停下一轮回复，与点「停止」相同：`turnId` 是回复按钮、消息编排与右键菜单拿到的那一轮，`runId` 可省（排队中的直接取消，运行中的停下当前这次）；之后这个会话的排队暂停 |
 | `ctx.actions.appendPrompt(text)` | 把文字接在输入框内容之后，超长时返回 `false` |
+| `ctx.actions.insertPrompt()` | 在光标处开始插入一段**会变的文字**（如边说边出的识别结果，1.18 起），返回 `{ set(text), close({ keep }), signal }`。`set` 把这一段整个换成新文字，返回是否写入；`close()` 结束并留下文字，`close({ keep: false })` 撤掉这一段。用户改了输入框、切换会话、消息已发送、超过长度上限或又开始了一次新的插入时**立即作废**：`signal`（`AbortSignal`）触发，之后 `set` 返回 `false`，已写入的文字留着。占着麦克风等资源时要监听 `signal` 马上释放，不要等下一次 `set`。打开着群聊、或首条消息还在等受理时不能插入，返回的 `signal.aborted` 一开始就是 `true`，先看它再打开麦克风 |
 | `ctx.actions.submit(text)` | 像用户一样发送，返回 `Promise<boolean>`（要 `await`）；输入框里有没发的内容、没有工作区或模型时为 `false` |
 | `ctx.components.element(tag, className, text)`、`button(text, onClick, variant)`、`icon(name)`、`toggle(label, checked)` | 与 Flower 一致的元素、按钮、图标与开关 |
 | `ctx.components.heading(title, description, ...actions)`、`group(title, ...actions)`、`row(name, hint, ...controls)`、`feedback()` | 与 Flower 设置页一致的标题区、设置分组（返回 `{ node, rows }`，设置行放进 `rows`，`actions` 在小标题右侧）、设置行（`name`、`hint` 传文字或元素，要随时改的提示传自己的元素）与状态行（返回 `{ node, show(text, tone) }`，`tone` 为 `"error"` 时显示为错误，没内容时不占位） |
@@ -258,6 +261,8 @@ export function activate(ctx) {
 | `api.models.provide({ name, baseUrl, api?, icon?, description?, models })` | 提供一个托管模型服务，返回 `{ setKey(key?) }`，见下文「托管模型服务」 |
 
 `tools.register`、`prompts.add`、`ipc.handle`、`on`、`intercept`、`login.provide` 都返回注销函数；`activate` 出错或超时时 Flower 撤销这个扩展已登记的全部内容，页面部分也不加载。
+
+**麦克风**（1.18 起）：清单写 `"microphone": true` 且主进程部分激活成功后，页面主文档可以用 `navigator.mediaDevices.getUserMedia({ audio })` 取麦克风；带摄像头的请求与其他权限仍一律拒绝。macOS 第一次用时系统会询问用户。放行的是整个页面而不是单个扩展（同页代码本就同权）；用完要停掉音轨，系统的录音提示才会消失。页面不能直连外部，声音经 `ctx.invoke` 交给主进程部分处理。
 
 调试随包扩展：用 `npm run package:enterprise -- <开源载荷目录> <企业目录> <新输出目录> --dev` 打企业开发包，运行时按 F12 或 Ctrl+Shift+I 打开开发者工具看页面部分的控制台与报错；之后改了扩展，只要把扩展文件夹覆盖到开发包的 `resources/extensions/<id>/` 再重启即可，不用重新打包。主进程部分的 `api.log` 写进 Flower 运行日志。**开发包不要发给员工**，正式包不带 `--dev`。
 
