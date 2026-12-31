@@ -15,7 +15,7 @@ triggers: [应用自管理, 自己改设置, 对话里建定时任务, app 工�
 
 ```js
 app({ action, id?, key?, value?, automation? })   // 只给主会话与伙伴对话
-// action：status、automations（只看）；save_automation、pause、resume、run、remove；set；plugin
+// action：status、updates、automations（只看）；save_automation、pause、resume、run、remove；set；plugin
 // worker → Main：hostCall("web", { op: "app", session, workspaceId, requestId, runId, input, planned })
 // 审批请求 { category: "app", action /* 一句话 */ }，明细在 card.rows: [名称, 内容][]
 ```
@@ -31,9 +31,10 @@ app({ action, id?, key?, value?, automation? })   // 只给主会话与伙伴对
 - 用户在对话里能看到全部工作区的定时任务；任务自己无人看管地运行时只给同一工作区的。
 - 保存一律走设置页、自动化页的同一个处理函数（`handle()` 返回它登记的函数）。外观与外部插件的界面部分在页面里：Main 发 `theme-mode`、`app-plugin`，外部插件等到主进程的记录变了才算成功。
 - 任务原文与全局指令只放卡片，不进裁决请求、审计与步骤标题。
+- 用户问「最近更新了什么」走 `updates`：与更新页同一份日志（`changelogView`，随应用带的加线上取回的），断网也有。不放进 `status`，免得每次看设置都带上几千字。
 - 字段格式只在 `automations`、`status` 的返回里给，工具说明只写用途：它每条消息都占用上下文，受 `context-continuity` 小窗口夹具约束。
 
 ### 4. Tests Required
 
-- `testing/app-control.test.mjs`：设置校验、状态与任务文字、字段合并与权限上限。
+- `testing/app-control.test.mjs`：设置校验、状态、更新内容与任务文字、字段合并与权限上限。
 - `testing/app-control-desktop.test.mjs`：真实 Main 与 worker——三档出卡、不能记住、拒绝不改、计划消息与自动执行中只看、子代理与侧边追问没有这个工具。

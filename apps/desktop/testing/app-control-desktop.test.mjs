@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -31,7 +31,17 @@ async function open(t) {
 			return json ? { toolCall: { name: "app", args: JSON.parse(json) } } : { text: "好的。" };
 		},
 	});
-	const desktop = await launchDesktop(root);
+	const updates = join(root, "profile", "local-workbench", "updates");
+	await mkdir(updates, { recursive: true });
+	const notes = "2026-12-30\n修复\n登录：不再要求重新登录";
+	await writeFile(
+		join(updates, "changelog.json"),
+		JSON.stringify({
+			product: "Flower Desktop",
+			versions: [{ version: "0.9.0", date: "2026-12-30", stable: true, notes }],
+		}),
+	);
+	const desktop = await launchDesktop(root, { version: "0.9.0" });
 	t.after(async () => {
 		await desktop.close();
 		await fixture.close();
@@ -83,6 +93,11 @@ test("应用自管理：查看不问；改设置三档都弹卡、不能记住�
 	assert.deepEqual(status.cards, []);
 	assert.match(status.text, /本对话：工作区 工作区；模型 local-test/);
 	assert.match(status.text, /- mode：本对话权限，现在是「自动编辑」/);
+	// 问「最近更新了什么」：读本机的更新日志，不问、不上网。
+	const updates = await run({ action: "updates" });
+	assert.deepEqual(updates.cards, []);
+	assert.match(updates.text, /现在用的是 Flower.* 0\.9\.0。没有发现新版本。/);
+	assert.match(updates.text, /以下是各版本改了什么[\s\S]+（现在用的，2026-12-30）\n修复：\n- 登录：不再要求重新登录/);
 
 	const refused = await run({ action: "set", key: "auto_review", value: "false" }, async (card) => {
 		assert.deepEqual([card.category, card.action, card.remember], ["app", "修改设置「AI 审核」", undefined]);

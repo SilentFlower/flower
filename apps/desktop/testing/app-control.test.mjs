@@ -9,6 +9,7 @@ import {
 	scheduleText,
 	settingText,
 	statusText,
+	updatesText,
 } from "../workbench/app-control.mjs";
 
 const plan = {
@@ -61,6 +62,44 @@ test("应用状态：写明当前值与可选项、能启停的插件；停用�
 	assert.match(text, /自动化（侧栏）/);
 	assert.doesNotMatch(text, /设置 → 记忆/);
 	assert.doesNotMatch(text, /- theme/, "没给的设置不列出");
+});
+
+test("更新内容：按更新日志列出各版本，标出现在用的和能更新到的；太多时只给最近的；没有日志时照实说", () => {
+	const app = { product: "小仙办公", version: "1.0.1-beta.2", update: "没有发现新版本。" };
+	const releases = (count) =>
+		Array.from({ length: count }, (_, index) => ({
+			version: `1.0.${count - index}`,
+			label: `1.0.${count - index}`,
+			date: "2026-12-31",
+			groups: [{ title: "改进", items: [{ title: "登录", text: `第 ${count - index} 版` }, { text: "没有短标题的" }] }],
+		}));
+	const text = updatesText({ app, current: "1.0.2", history: releases(2) });
+	assert.match(text, /^现在用的是 小仙办公 1\.0\.1-beta\.2。没有发现新版本。/);
+	assert.match(
+		text,
+		/1\.0\.2（现在用的，2026-12-31）\n改进：\n- 登录：第 2 版\n- 没有短标题的\n\n1\.0\.1（2026-12-31）/,
+	);
+	assert.match(text, /没写的不要猜，也不用上网搜/);
+	assert.doesNotMatch(text, /会得到/);
+
+	const pending = { to: "1.0.3", groups: [{ title: "新功能", items: [{ text: "语音输入" }] }] };
+	assert.match(
+		updatesText({ app, current: "1.0.2", pending, history: releases(1) }),
+		/更新到 1\.0\.3 会得到：\n新功能：\n- 语音输入/,
+	);
+
+	const many = updatesText({ app, current: "1.0.200", history: releases(200) });
+	assert.ok(many.length < 3400, `${many.length} 字`);
+	assert.match(many, /第 200 版/);
+	assert.doesNotMatch(many, /第 1 版/);
+	assert.match(many, /更早的在设置 → 应用更新的更新日志里。$/);
+	const [huge] = releases(1);
+	huge.groups[0].items = [{ text: "长".repeat(9000) }];
+	assert.match(updatesText({ app, current: "1.0.1", history: [huge] }), /长{100}…/);
+
+	const none = updatesText({ app, current: "1.0.1", history: [] });
+	assert.match(none, /还没有更新日志/);
+	assert.doesNotMatch(none, /更早的/);
 });
 
 test("定时任务：列出时间、下次与最近结果；带编号给任务原文；编号要够长且唯一", () => {

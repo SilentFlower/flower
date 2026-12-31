@@ -147,6 +147,7 @@ function describeApp(args, field) {
 	const brief = (value) => (field(value) ? ` · ${Array.from(field(value)).slice(0, 40).join("")}` : "");
 	const names = {
 		status: "查看应用状态",
+		updates: "查看更新内容",
 		automations: "查看定时任务",
 		save_automation: "保存定时任务",
 		pause: "暂停定时任务",

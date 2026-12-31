@@ -44,6 +44,7 @@ import {
 	parseSetting,
 	settingText,
 	statusText,
+	updatesText,
 } from "./app-control.mjs";
 import { createRepeats, errorFields, openRunRecord, watchContents, watchErrors, watchStalls } from "./app-events.mjs";
 import { createQuestionBroker } from "./ask-user.mjs";
@@ -4386,17 +4387,31 @@ export function launchWorkbench() {
 		if (frame.subagent || !owner) throw new Error("只有主会话可以查看和调整应用。");
 		if (!isCurrentRun(frame)) throw new Error("当前运行已结束。");
 		if (!input || !appActions.includes(input.action)) throw new Error("无效的操作。");
+		const update = updateState();
+		const about = {
+			product: brand.product,
+			version: update.currentLabel ?? update.currentVersion,
+			update: update.version
+				? `有新版本 ${update.label ?? update.version}，在设置 → 应用更新里安装。`
+				: "没有发现新版本。",
+		};
+		if (input.action === "updates")
+			return updatesText({
+				app: about,
+				current: appVersion,
+				...changelogView({
+					entries: changelog.entries(),
+					current: appVersion,
+					target: update.version && { version: update.version, notes: update.notes ?? "" },
+					track: update.track,
+				}),
+			});
 		if (input.action === "status") {
 			const { plans } = await automation.view();
-			const update = updateState();
 			return statusText({
 				app: {
-					product: brand.product,
-					version: update.currentLabel ?? update.currentVersion,
+					...about,
 					platform: `${{ win32: "Windows", darwin: "macOS" }[process.platform] ?? process.platform} ${process.arch}`,
-					update: update.version
-						? `有新版本 ${update.label ?? update.version}，在设置 → 应用更新里安装。`
-						: "没有发现新版本。",
 				},
 				session: {
 					workspace: owner.workspace.direct ? "没有（直接对话）" : owner.workspace.name,

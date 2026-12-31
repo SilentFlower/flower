@@ -6,7 +6,7 @@
 
 export const appToolName = "app";
 /** 只查看、不出确认卡的动作。 */
-export const appViews = Object.freeze(["status", "automations"]);
+export const appViews = Object.freeze(["status", "updates", "automations"]);
 /** app 工具的全部动作。 */
 export const appActions = Object.freeze([
 	...appViews,
@@ -37,6 +37,8 @@ const runNames = {
 };
 const instructionsLimit = 4000;
 const resultLimit = 1200;
+// 更新内容最多给这么多字，约八到十个版本；更早的让用户在应用里看。
+const updatesLimit = 3000;
 
 /** 可调的设置：名称与可选值；没有 choices 的由 parseSetting 单独校验。顺序就是列出的顺序。 */
 export const appSettings = Object.freeze({
@@ -166,6 +168,36 @@ export function statusText({ app, session, settings, plugins, automations, disab
 		"",
 		"密钥、登录、代理和推送地址由用户在设置里自己处理，这里看不到也改不了。",
 	].join("\n");
+}
+
+/**
+ * 最近几版改了什么，交给模型的文字。内容来自随应用带的和线上取回的更新日志，断网也有。
+ * @param {object} options 选项
+ * @param {{product: string, version: string, update: string}} options.app 应用：产品名、版本的显示写法、有没有新版
+ * @param {string} options.current 当前版本，标出是哪一项
+ * @param {{to: string, groups: object[]}} [options.pending] 可更新到的版本与会得到的改动 @param {object[]} options.history 当前与以前的版本，新的在前（见 changelogView）
+ * @returns {string} 文字
+ */
+export function updatesText({ app, current, pending, history }) {
+	const changes = (groups) =>
+		groups.flatMap(({ title, items }) => [
+			`${title}：`,
+			...items.map((item) => `- ${item.title ? `${item.title}：` : ""}${item.text}`),
+		]);
+	const parts = [`现在用的是 ${app.product} ${app.version}。${app.update}`];
+	if (pending) parts.push([`更新到 ${pending.to} 会得到：`, ...changes(pending.groups)].join("\n"));
+	if (!history.length) return [...parts, "这台电脑上还没有更新日志，联网后会自动取回。"].join("\n\n");
+	parts.push("以下是各版本改了什么，新的在前。按用户问的范围挑着说，没写的不要猜，也不用上网搜：");
+	let left = updatesLimit;
+	for (const { version, label, date, groups } of history) {
+		const notes = [version === current && "现在用的", date].filter(Boolean).join("，");
+		const text = [`${label}${notes ? `（${notes}）` : ""}`, ...changes(groups)].join("\n");
+		// 至少给出最新的一版。
+		if (text.length > left && left < updatesLimit) break;
+		parts.push(clip(text, updatesLimit));
+		left -= text.length;
+	}
+	return [...parts, "更早的在设置 → 应用更新的更新日志里。"].join("\n\n");
 }
 
 /**
@@ -315,7 +347,7 @@ export function createAppTool(call) {
 		name: appToolName,
 		label: "应用",
 		description:
-			"查看和调整这个应用自己。用户问你能做什么、设置在哪、插件或定时任务怎么样，或让你改设置、建定时任务时用。status 看设置、插件与功能入口；automations 看定时任务与填写方法；save_automation、pause、resume、run、remove（带 id）管理定时任务；set（key、value）改设置；plugin（id、value）启停插件。改动会弹卡片确认，不用另外询问。",
+			"查看和调整这个应用自己。用户问你能做什么、最近更新了什么、设置在哪、插件或定时任务怎么样，或让你改设置、建定时任务时用。status 看设置、插件与功能入口；updates 看各版本更新了什么；automations 看定时任务与填写方法；save_automation、pause、resume、run、remove（带 id）管理定时任务；set（key、value）改设置；plugin（id、value）启停插件。改动会弹卡片确认，不用另外询问。",
 		executionMode: "sequential",
 		parameters: {
 			type: "object",
