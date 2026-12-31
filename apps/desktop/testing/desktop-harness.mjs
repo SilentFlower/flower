@@ -416,6 +416,9 @@ export async function launchDesktop(root, { version = "test", safeStorage = {}, 
 	const preload = await readFile(new URL("../workbench/preload.cjs", import.meta.url), "utf8");
 	runInNewContext(preload, {
 		process: { platform: process.platform },
+		// 在 Windows 上跑时预加载脚本会定时报画面，这里没有真的窗口，不报（见 graphics.test.mjs）。
+		setInterval() {},
+		addEventListener() {},
 		require: () => ({
 			contextBridge: {
 				exposeInMainWorld(_name, value) {
