@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { cp, lstat, mkdir, readdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, join, relative, resolve, sep, win32 } from "node:path";
 import { fileURLToPath } from "node:url";
-import { parseArgs } from "node:util";
+import { parseArgs, promisify } from "node:util";
 import {
 	buildMarker,
 	feedName,
@@ -16,9 +16,16 @@ import {
 	versionPattern,
 } from "./windows-release-contract.mjs";
 
-const { values, positionals } = parseArgs({ allowPositionals: true, options: { notes: { type: "string" } } });
+const { values, positionals } = parseArgs({
+	allowPositionals: true,
+	// --sample：只用来演练升级的包，不出首装压缩包。
+	options: { notes: { type: "string" }, sample: { type: "boolean", default: false } },
+});
 const [payloadArg, outputArg] = positionals;
-assert(positionals.length === 2, "用法：release:windows -- <平铺版本目录> <新发行目录> [--notes <更新说明文件>]");
+assert(
+	positionals.length === 2,
+	"用法：release:windows -- <平铺版本目录> <新发行目录> [--notes <更新说明文件>] [--sample]",
+);
 assert((await lstat(resolve(payloadArg))).isDirectory(), "平铺版本必须是实际目录");
 const payload = await realpath(resolve(payloadArg));
 const outputPath = resolve(outputArg);
@@ -48,6 +55,7 @@ assert(
 );
 // 企业载荷（package-enterprise.mjs 生成）：标记里的应用标识与载荷里的策略一致，更新清单写明是哪个企业包。
 const enterprise = channel === "enterprise" ? marker.enterprise?.appId : undefined;
+assert(!values.sample || channel === "qa", "--sample 只用于演练包，正式包要带首装压缩包");
 // 企业包另放一个自己名字的启动入口，与安装目录、资料目录同名；原名的照样放，旧版本换版与装回只认原名。
 let launcherName;
 if (channel === "enterprise") {
@@ -123,10 +131,12 @@ try {
 	const archive = join(updates, download);
 	const zipScript = fileURLToPath(new URL("./windows-archive.py", import.meta.url));
 	const zip = (directory, file) =>
-		execFileSync(nativeWindows ? "python" : "python3", [zipScript, directory, file], { stdio: "inherit" });
-	zip(payload, archive);
+		promisify(execFile)(nativeWindows ? "python" : "python3", [zipScript, directory, file]);
 	// 首装压缩包保留顶层启动器和版本指针，用户以后可沿用同一入口安装更新。
-	zip(managed, join(updates, `Flower-Desktop-${version}-${platform}-portable.zip`));
+	const portable = join(updates, `Flower-Desktop-${version}-${platform}-portable.zip`);
+	// 两份各压各的，一起压省一半时间。都结束了再往下走，免得一份出错时清理撞上另一份还在写。
+	const zipped = await Promise.allSettled([zip(payload, archive), ...(values.sample ? [] : [zip(managed, portable)])]);
+	for (const { reason } of zipped) if (reason) throw reason;
 	const { size } = await stat(archive);
 	assert(size <= 1024 ** 3, "更新包超过 1 GiB");
 	const digest = createHash("sha256");

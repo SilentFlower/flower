@@ -181,7 +181,7 @@ jobs:
             $out = Join-Path $env:RUNNER_TEMP "qa-release-$v"
             node apps/desktop/scripts/package-windows.mjs (Join-Path $downloads "electron-v$electron-win32-x64.zip") (Join-Path $downloads SHASUMS256.txt) $flat --version $v --qa-source $source
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            node apps/desktop/scripts/release-windows.mjs $flat $out
+            node apps/desktop/scripts/release-windows.mjs $flat $out --sample
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             Remove-Item -LiteralPath $flat -Recurse -Force
           }

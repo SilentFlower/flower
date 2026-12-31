@@ -16,7 +16,7 @@
 		"package:enterprise-mac": "node scripts/package-enterprise-mac.mjs",
 		"release:windows": "node scripts/release-windows.mjs",
 		"release:macos": "node scripts/release-macos.mjs",
-		"test": "node --test testing/*.test.mjs testing/preview/demo.test.mjs"
+		"test": "node testing/run-all.mjs"
 	},
 	"dependencies": {
 		"@earendil-works/pi-ai": "1.6.0",

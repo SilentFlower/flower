@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 
 # 嵌入式 Windows Python 默认不把脚本目录放进模块路径。
@@ -187,8 +188,9 @@ def build():
             release(lock, env["CI_JOB_ID"])
     files = {file.relative_to(result).as_posix(): digest(file) for file in result.glob("*/*")}
     # 大包单独存放，流水线制品只携带摘要和来源，避免默认制品大小限制。
-    for name in files:
-        upload(package(env["CI_JOB_ID"], Path(name).name), result / name)
+    # 几个大包同时传；有一个没传成，取结果时就抛错。
+    with ThreadPoolExecutor(3) as pool:
+        list(pool.map(lambda name: upload(package(env["CI_JOB_ID"], Path(name).name), result / name), files))
     manifest = dict(sha=sha, label=label, job=env["CI_JOB_ID"], files=files)
     (result / (env["CI_JOB_NAME"] + ".json")).write_text(json.dumps(manifest))
     return 0
