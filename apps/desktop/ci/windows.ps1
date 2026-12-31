@@ -25,13 +25,16 @@ try {
   $listener.Stop()
   $source = "http://127.0.0.1:$port/flower-desktop-update.json"
   # 两个演练包同时打。正式包已经先打过一遍，npx 的 asar 与 Go 的缓存都建好了，不会两边同时去建。哪个出错都会让整个脚本停下。
+  # 并行块里写到错误输出的字（npm 的提示）会被当成错误，所以并进普通输出；两边交错着打印，每行带上版本。
+  [Console]::OutputEncoding = [Text.Encoding]::UTF8
   '0.0.1','0.0.2' | ForEach-Object -ThrottleLimit 2 -Parallel {
     $ErrorActionPreference = 'Stop'
     $PSNativeCommandUseErrorActionPreference = $true
-    $flat = Join-Path $env:RUNNER_TEMP "qa-flat-$_"
-    $out = Join-Path $env:RUNNER_TEMP "qa-release-$_"
-    node apps/desktop/scripts/package-windows.mjs $using:Electron $using:Sums $flat --version $_ --qa-source $using:source
-    node apps/desktop/scripts/release-windows.mjs $flat $out --sample
+    $v = $_
+    $flat = Join-Path $env:RUNNER_TEMP "qa-flat-$v"
+    $out = Join-Path $env:RUNNER_TEMP "qa-release-$v"
+    node apps/desktop/scripts/package-windows.mjs $using:Electron $using:Sums $flat --version $v --qa-source $using:source 2>&1 | ForEach-Object { "[$v] $_" }
+    node apps/desktop/scripts/release-windows.mjs $flat $out --sample 2>&1 | ForEach-Object { "[$v] $_" }
     Remove-Item -LiteralPath $flat -Recurse -Force
   }
   node apps/desktop/testing/verify-windows-update.mjs (Join-Path $env:RUNNER_TEMP qa-release-0.0.1/install) (Join-Path $env:RUNNER_TEMP qa-release-0.0.2/updates) $source
