@@ -193,6 +193,7 @@
 /* 计划消息的提问气泡与排队项标出方式。 */
 .user-message-mode,
 .user-message-agent,
+.user-message-voice,
 .queue-mode {
 	flex: none;
 	padding: 1px 6px;
@@ -207,6 +208,7 @@
 
 .user-message-mode[hidden],
 .user-message-agent[hidden],
+.user-message-voice[hidden],
 .queue-mode[hidden] {
 	display: none;
 }

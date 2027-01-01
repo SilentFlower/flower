@@ -1203,6 +1203,16 @@ function invalidateHistory(timeline) {
 }
 
 /**
+ * 会话的历史在页面之外变了（扩展补记、派活）：正打开的马上重读，其他的下次打开时重读。
+ * @param {string} id 会话 @returns {void}
+ */
+function historyChanged(id) {
+	const timeline = timelines.get(id);
+	if (timeline) invalidateHistory(timeline);
+	if (id === session) void reloadHistory(id);
+}
+
+/**
  * 正在插话、还没送达的消息，以及它们要显示在哪一轮的末尾。那一轮还没读出来（刚切到这个会话）时没有地方挂，照旧列在排队栏。
  * @returns {{requestId?: string, items: object[]}} 所在的一轮与消息
  */
@@ -3196,6 +3206,8 @@ function receive(event) {
 	if (type === "terminal" && !timelines.has(sessionId)) return;
 	const timeline = timelineFor(sessionId);
 	const { requests } = timeline;
+	// 不是这个页面提交的一轮（排队的发出去了、扩展派的活）：事件里没有原话，读一次历史补上。
+	const unseen = type === "queued" && !requests.has(requestId) && !timeline.submitting && !timeline.reading;
 	if (type !== "terminal") timeline.active.add(requestId);
 	const record = requests.get(event.requestId) ?? {
 		input: "",
@@ -3219,6 +3231,7 @@ function receive(event) {
 		if (sessionId === session) void reloadHistory(sessionId);
 		if (sessionId === session) void refreshContextUsage();
 	}
+	if (unseen) historyChanged(sessionId);
 	if (sessionId === session) {
 		// 同一绘制帧内的分片共用一次排版，完整原文仍逐片追加。
 		if (type === "text_delta") renderSoon(requestId);
@@ -5010,6 +5023,7 @@ const unsubscribe = ui.subscribe((message) => {
 	else if (message.kind === "model-retry") receiveRetry(message);
 	else if (message.kind === "usage") receiveUsage(message);
 	else if (message.kind === "tool-output") receiveToolOutput(message);
+	else if (message.kind === "history-changed") historyChanged(message.session);
 	else if (message.kind === "job-output") message.session === session && jobBar.output(message.id, message.tail);
 	else if (message.kind === "tool-review") receiveToolReview(message);
 	else if (message.kind === "reply-menu" && menuSelection) {

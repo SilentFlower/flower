@@ -25,7 +25,7 @@
 | Guide | 说明 |
 |-------|------|
 | [Event Persistence](./event-persistence.md) | 每个运行事件整份落盘；新增持久化字段随既有事件提交，瞬时展示信息走宿主旁路；运行中插话（`steer`） |
-| [Turn & Session Lifecycle](./turn-and-session-lifecycle.md) | 移除最后一轮（`removeLastTurn`，检查点重验与子代理送达标记）；空闲会话内存驱逐与故障缓存清理（`sessionCache` / `evictSession`） |
+| [Turn & Session Lifecycle](./turn-and-session-lifecycle.md) | 移除最后一轮（`removeLastTurn`，检查点重验与子代理送达标记）；补记一轮已完成的问答（`appendTurn`）；空闲会话内存驱逐与故障缓存清理（`sessionCache` / `evictSession`） |
 | [Context Compaction](./context-compaction.md) | 手动压缩（`compact`）与宿主自动压缩策略、检查点重验及失败说明钩子 |
 | [Subagents](./subagents.md) | 宿主开启子代理的声明、上限、子会话授权、结果送达、生命周期与事件区分 |
 

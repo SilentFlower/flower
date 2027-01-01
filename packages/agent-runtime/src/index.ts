@@ -28,6 +28,7 @@ import {
 import type {
 	AgentRuntime,
 	ContextCheckpoint,
+	RecordedTurn,
 	RequestRecord,
 	RuntimeAttachment,
 	RuntimeContextUsage,
@@ -60,6 +61,7 @@ export type {
 	ContextCheckpoint,
 	ExternalOperation,
 	FailureCode,
+	RecordedTurn,
 	RequestRecord,
 	RequestStatus,
 	RuntimeAttachment,
@@ -276,6 +278,7 @@ export function createAgentRuntime(options: RuntimeOptions): AgentRuntime {
 				steer: (sessionId, runId, steerId, input, attachments) =>
 					getRunner(sessionId).steer(runId, steerId, input, attachments),
 				compact: (sessionId, signal) => getRunner(sessionId).compact(signal),
+				appendTurn: (sessionId, turn) => getRunner(sessionId).appendTurn(turn),
 				removeLastTurn: (sessionId, requestId) => getRunner(sessionId).removeLastTurn(requestId),
 				listSubagents: (sessionId) => getRunner(sessionId).listSubagents(),
 				getSubagent: (sessionId, childId) => getRunner(sessionId).getSubagent(childId),
@@ -540,6 +543,57 @@ class SessionRunner {
 				throw new RuntimeError("agent-error", failure instanceof Error ? failure.message : "会话摘要未完成");
 			}
 			return changed;
+		});
+	}
+
+	appendTurn({ input, text, startedAt, endedAt }: RecordedTurn): Promise<RequestRecord> {
+		return this.withLease(async () => {
+			assertPresent(input);
+			assertPresent(text);
+			if (!Number.isSafeInteger(startedAt) || !Number.isSafeInteger(endedAt) || startedAt < 0 || endedAt < startedAt) {
+				throw new RuntimeError("invalid-input", "起止时刻无效");
+			}
+			return this.withAccess(async (snapshot, grant) => {
+				// 宿主自带执行体的消息格式由它自己定，补进去的不一定认得。
+				if (!("model" in grant)) throw new RuntimeError("invalid-input", "当前宿主不支持补记对话");
+				if (this.active || queued(snapshot.requests).length) {
+					throw new RuntimeError("invalid-input", "会话正在运行，结束后再补记");
+				}
+				const requestId = randomUUID();
+				const record: RequestRecord = {
+					requestId,
+					workspaceId: snapshot.workspaceId,
+					input,
+					status: "succeeded",
+					text,
+					toolResults: [],
+					// 与真正跑过的一轮一样记下位置：移除这一轮、分叉与压缩分隔都按它定位。
+					userMessageIndex: snapshot.messages.length,
+					startedAt,
+					endedAt,
+				};
+				const { api, provider, id: model } = grant.model;
+				const none = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+				const question = {
+					role: "user" as const,
+					content: [{ type: "text" as const, text: input }],
+					timestamp: startedAt,
+					flowerRequestId: requestId,
+				};
+				snapshot.requests.push(record);
+				snapshot.messages.push(question, {
+					role: "assistant",
+					content: [{ type: "text", text }],
+					api,
+					provider,
+					model,
+					usage: { ...none, totalTokens: 0, cost: { ...none, total: 0 } },
+					stopReason: "stop",
+					timestamp: endedAt,
+				});
+				await this.commit(snapshot, []);
+				return structuredClone(record);
+			});
 		});
 	}
 

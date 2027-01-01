@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
 	createSummaryQueue,
+	finishedTurns,
 	learnMarker,
 	learnRequest,
 	parseLearned,
@@ -16,6 +17,21 @@ test("摘要请求带出这次涉及轮次的用户原话：全文取全部、�
 	assert.deepEqual(summaryRequest({ title: "t", turns, floor: 0 }).inputs, ["先做 A", "再做 B"]);
 	const previous = { content: "旧摘要", through: { requestId: "r1", endedAt: 10 } };
 	assert.deepEqual(summaryRequest({ title: "t", turns, previous, floor: 10 }).inputs, ["再做 B"]);
+});
+
+test("通话里交来的事：归纳偏好只认用户亲口说过的，不认通话模型整理的说明；什么都没说过的不带", () => {
+	const request = (requestId, endedAt) => ({ requestId, input: "", text: "好的", status: "succeeded", endedAt });
+	const turns = finishedTurns({
+		requests: [request("r1", 10), request("r2", 20), request("r3", 30)],
+		desktopMessages: {
+			r1: { input: "做一份报表，以后金额都用万元", spoken: { call: "c", said: "做一份报表" } },
+			r2: { input: "核对一遍", spoken: { call: "c", said: "" } },
+			r3: { input: "键盘写的" },
+		},
+	});
+	const { inputs, context } = summaryRequest({ title: "t", turns, floor: 0 });
+	assert.deepEqual(inputs, ["做一份报表", "键盘写的"]);
+	assert.match(context.messages.at(-1).content, /以后金额都用万元/, "摘要照旧按任务说明写");
 });
 
 test("归纳请求：原话每条截 2000 字、合计截 8000 字留最近的，打码，已有偏好带编号与范围，声明是数据", () => {

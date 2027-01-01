@@ -1087,6 +1087,100 @@ describe("手动压缩", () => {
 	});
 });
 
+describe("补记一轮问答", () => {
+	/** 按次数编号作答，摘要请求返回固定检查点；记录每次请求的上下文。 */
+	function answering(hold?: Promise<void>) {
+		const calls: string[] = [];
+		const streamFn: StreamFn = async (_model, context) => {
+			calls.push(JSON.stringify(context.messages.filter(({ role }) => role !== "system")));
+			if (summary(context.messages)) return response([{ type: "text", text: "检查点：聊过天气" }]);
+			await hold;
+			return response([{ type: "text", text: `第 ${calls.length} 次回答` }]);
+		};
+		return { calls, streamFn };
+	}
+	const spoken = { input: "今天天气怎么样", text: "晴，二十度。", startedAt: 1000, endedAt: 4000 };
+
+	it("空会话也能补记；不调模型、不发事件，之后的请求按先后看得到，重启后仍在", async () => {
+		const run = answering();
+		const store = memory();
+		const host = fixture(store, run.streamFn);
+		const record = await host.client.appendTurn(session, spoken);
+		expect(record).toMatchObject({ ...spoken, status: "succeeded", userMessageIndex: 0 });
+		expect(run.calls).toHaveLength(0);
+		expect(host.events).toHaveLength(0);
+		await host.submit("那要带伞吗");
+		await host.client.appendTurn(session, { ...spoken, input: "再见", text: "再见。" });
+		await host.submit("我说了几句");
+		const context = JSON.parse(run.calls.at(-1) ?? "[]") as { role: string; content: string | { text: string }[] }[];
+		expect(
+			context.map(({ role, content }) => [
+				role,
+				typeof content === "string" ? content : content.map(({ text }) => text).join(""),
+			]),
+		).toEqual([
+			["user", "今天天气怎么样"],
+			["assistant", "晴，二十度。"],
+			["user", "那要带伞吗"],
+			["assistant", "第 1 次回答"],
+			["user", "再见"],
+			["assistant", "再见。"],
+			["user", "我说了几句"],
+		]);
+		const restarted = fixture(store, run.streamFn);
+		const saved = await restarted.client.getSession(session);
+		expect(saved.requests.map(({ input, status, userMessageIndex }) => [input, status, userMessageIndex])).toEqual([
+			["今天天气怎么样", "succeeded", 0],
+			["那要带伞吗", "succeeded", 2],
+			["再见", "succeeded", 4],
+			["我说了几句", "succeeded", 6],
+		]);
+	});
+
+	it("补记的一轮可以移除后重新回答，也会归纳进摘要", async () => {
+		const run = answering();
+		const host = fixture(memory(), run.streamFn);
+		await host.submit("第一问");
+		const { requestId } = await host.client.appendTurn(session, spoken);
+		expect(await host.client.compact(session)).toBe(true);
+		expect(run.calls.at(-1)).toContain("今天天气怎么样");
+		expect(await host.client.removeLastTurn(session, requestId)).toMatchObject({ input: spoken.input });
+		const after = await host.client.getSession(session);
+		expect(after.messages).toHaveLength(2);
+		expect(after.contextCheckpoint).toBeUndefined();
+	});
+
+	it("运行中、文字为空、时刻不对或宿主执行体不支持时拒绝，会话不变", async () => {
+		let release = () => {};
+		const run = answering(
+			new Promise<void>((resolve) => {
+				release = resolve;
+			}),
+		);
+		const host = fixture(memory(), run.streamFn);
+		const { requestId } = await host.client.submit(session, "长任务");
+		await expect(host.client.appendTurn(session, spoken)).rejects.toMatchObject({ code: "invalid-input" });
+		release();
+		await host.result(requestId);
+		for (const wrong of [{ input: "" }, { text: " " }, { endedAt: 999 }, { startedAt: Number.NaN }])
+			await expect(host.client.appendTurn(session, { ...spoken, ...wrong })).rejects.toMatchObject({
+				code: "invalid-input",
+			});
+		expect((await host.client.getSession(session)).requests).toHaveLength(1);
+		const custom = createAgentRuntime({
+			host: "enterprise-node",
+			store: memory(),
+			authorize: async () => ({
+				workspaceId: "workspace-a",
+				createExecution: () => {
+					throw new Error("不应启动执行体");
+				},
+			}),
+		}).bindSubject(subject, () => {});
+		await expect(custom.appendTurn(session, spoken)).rejects.toMatchObject({ code: "invalid-input" });
+	});
+});
+
 describe("移除最后一轮", () => {
 	/** 普通回答按调用次数编号，摘要请求返回固定检查点；「长任务」等到 hold 兑现才回答；记录每次请求的完整上下文。 */
 	function numbered(hold?: Promise<void>) {

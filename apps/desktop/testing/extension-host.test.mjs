@@ -364,6 +364,37 @@ test("演示登录扩展：首次静默登录拿不到身份；登录界面提�
 	third.gate.close();
 });
 
+test("会话接口：退出登录或身份到期后不能再裁决、派活与读取；扩展停止后同样不能用", async (context) => {
+	const { entries, directory } = await fixture(context, {
+		talk: "export function activate(api) { globalThis.talkSessions = api.sessions; }",
+	});
+	let open = true;
+	const decided = [];
+	const id = "11111111-1111-4111-8111-111111111111";
+	const sessions = {
+		check() {
+			if (!open) throw new Error("请先登录");
+		},
+		current: () => id,
+		decide: async (...args) => decided.push(args) > 0,
+	};
+	const host = createExtensionHost({ entries, directory, log() {}, fetch, safeStorage, sessions, limit: 5000 });
+	await host.ready;
+	const api = globalThis.talkSessions;
+	assert.equal(api.current(), id);
+	assert.equal(await api.decide(id, "once"), true);
+	open = false;
+	await assert.rejects(api.decide(id, "once"), /请先登录/);
+	await assert.rejects(api.answer(id, null), /请先登录/);
+	await assert.rejects(api.send(id, "做事", { call: "c" }), /请先登录/);
+	assert.throws(() => api.current(), /请先登录/);
+	assert.deepEqual(decided, [[id, "once"]]);
+	open = true;
+	await host.close();
+	await assert.rejects(api.decide(id, "once"), /扩展已停止/);
+	delete globalThis.talkSessions;
+});
+
 test("事件与裁决经扩展宿主登记到登记处：认不出的事件与裁决点报错；激活失败的扩展撤下已登记的裁决；关闭后全部注销", async (context) => {
 	const { entries, directory } = await fixture(context, {
 		guard: `

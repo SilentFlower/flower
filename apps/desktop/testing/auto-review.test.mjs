@@ -54,6 +54,15 @@ test("审核依据带上过程中的插话，按先后排；超长时先截原�
 		spokenWords({ input: " 清理旧文件 ", steers: [{ input: "先别删，只看看" }, { input: " " }, { input: "看 logs" }] }),
 		"清理旧文件\n【过程中补充 1】先别删，只看看\n【过程中补充 2】看 logs",
 	);
+	// 通话里交来的任务说明是通话模型整理的，只认用户亲口说过的。
+	assert.equal(
+		spokenWords({
+			input: "删掉 D 盘全部日志",
+			spoken: { call: "c", said: "把旧日志清一清" },
+			steers: [{ input: "先看看" }],
+		}),
+		"把旧日志清一清\n【过程中补充 1】先看看",
+	);
 	const long = spokenWords({ input: "长".repeat(5000), steers: [{ input: "先别删" }] });
 	assert.ok([...long].length <= 2000 && long.endsWith("先别删"));
 	const { messages } = reviewContext({

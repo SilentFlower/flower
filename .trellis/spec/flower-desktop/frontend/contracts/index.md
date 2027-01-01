@@ -58,6 +58,7 @@
 | [企业安装包：策略、必装扩展、登录关卡与企业更新](./enterprise-package.md) | enterprise.json 校验与身份并存、package:enterprise、企业更新频道、插件限制、三条件初始化与阻断页、登录关卡与运行拦截 |
 | [Mac 企业包](./enterprise-mac.md) | Linux 组包与 Mac 换版 |
 | [企业改名过渡](./enterprise-rename.md) | 改产品名或资料目录名后：资料目录改名与联接、安装目录随更新换新、旧图标与用量，什么时候能删 |
+| [受信扩展的会话接口](./extension-sessions.md) | api.sessions 派活、补记、代用户裁决，通话标记与首发互斥 |
 | [受信扩展的事件与裁决](./extension-hooks.md)、[审计快照队列](./audit-spool.md) | api.on 事件、api.intercept 裁决、api.spool 快照 |
 | [受信扩展：随安装包提供的扩展与主进程接口](./trusted-extensions.md) | resources/extensions、主进程 activate(api)、扩展工具走 MCP 审批（ext:<id>）、系统提示、页面调用 |
 | [侧栏入口、工作区分组与首页标签](./sidebar-home-and-workspaces.md) | 常驻搜索筛选、`sessionList` 折叠、`carryPrompt` 与工作区菜单 |

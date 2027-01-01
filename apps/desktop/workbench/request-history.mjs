@@ -31,8 +31,33 @@ export function createRequestHistory(directory) {
 					...(message.follow === true && { follow: true }),
 					...(message.memoryUsed && { memoryUsed: message.memoryUsed }),
 					...(message.delegated && { delegated: message.delegated }),
+					...(message.spoken && { spoken: message.spoken }),
 				}
 			: record;
+	}
+
+	/**
+	 * 让一次写入带上它的桌面原话：同一会话依次进行，写入期间落盘的那条新请求就是它。
+	 * @param {string} sessionId 会话 @param {object} stored 存进桌面原话的内容 @param {() => Promise<object>} write 写入，返回请求记录
+	 * @returns {Promise<object>} 带原话的请求记录
+	 */
+	async function linked(sessionId, stored, write) {
+		const previous = submissionTails.get(sessionId) ?? Promise.resolve();
+		const submitted = previous.then(async () => {
+			pending.set(sessionId, stored);
+			try {
+				return display(sessionId, await write());
+			} finally {
+				pending.delete(sessionId);
+			}
+		});
+		const tail = submitted.catch(() => {});
+		submissionTails.set(sessionId, tail);
+		try {
+			return await submitted;
+		} finally {
+			if (submissionTails.get(sessionId) === tail) submissionTails.delete(sessionId);
+		}
 	}
 
 	return {
@@ -57,35 +82,38 @@ export function createRequestHistory(directory) {
 					const message = pending.get(sessionId);
 					const request = snapshot.requests.at(-1);
 					// 核心只追加请求或移除最后一轮。当前提交串行到入队落盘，状态更新和恢复沿用已保存的请求数。
-					if (!message || count !== before.count + 1 || request.status !== "queued")
+					// 补记的一轮一写进来就是成功的，只有带通话标记的原话才认。
+					const expected = message?.reply ? "succeeded" : "queued";
+					if (!message || count !== before.count + 1 || request.status !== expected)
 						throw new Error("无法关联桌面请求与原始输入");
-					messages = { ...messages, [request.requestId]: message };
+					const { reply: _reply, ...original } = message;
+					messages = { ...messages, [request.requestId]: original };
 				}
 				await writeJson(join(directory, `${sessionId}.json`), { ...snapshot, desktopMessages: messages });
 				saved.set(sessionId, { count, messages });
 			},
 		},
-		async submit(sessionId, message, enqueue) {
-			const previous = submissionTails.get(sessionId) ?? Promise.resolve();
+		submit(sessionId, message, enqueue) {
 			// note 只拼进交给运行时的提示（如批准时的计划全文），不存进桌面原话。
 			const { note, ...stored } = message;
-			const submitted = previous.then(async () => {
-				pending.set(sessionId, stored);
-				try {
-					const { input, file } = stored;
-					const prompt = input.trim() + (file ? attachmentHint + JSON.stringify(file) : "") + (note ? `\n\n${note}` : "");
-					return display(sessionId, await enqueue(prompt));
-				} finally {
-					pending.delete(sessionId);
-				}
-			});
-			const tail = submitted.catch(() => {});
-			submissionTails.set(sessionId, tail);
-			try {
-				return await submitted;
-			} finally {
-				if (submissionTails.get(sessionId) === tail) submissionTails.delete(sessionId);
-			}
+			const { input, file } = stored;
+			const prompt = input.trim() + (file ? attachmentHint + JSON.stringify(file) : "") + (note ? `\n\n${note}` : "");
+			return linked(sessionId, stored, () => enqueue(prompt));
+		},
+		/**
+		 * 补记一轮已经完成的问答（语音通话里直接答完的），原话带通话标记。排过队的一并记下排队编号，供 recorded 核对。
+		 * @param {string} sessionId 会话 @param {{input: string, spoken: {call: string, said: string}, item?: string}} message 用户的话、通话标记与排队编号
+		 * @param {() => Promise<object>} append 写进运行时，返回请求记录 @returns {Promise<object>} 带原话的请求记录
+		 */
+		append(sessionId, message, append) {
+			return linked(sessionId, { ...message, reply: true }, append);
+		},
+		/**
+		 * 排队的补记是不是已经写进会话了：写完还没来得及回话工作进程就退出的，重来时不能再写一遍。
+		 * @param {string} sessionId 会话，要先读进来 @param {string} item 排队编号 @returns {string | undefined} 它成了哪一轮
+		 */
+		recorded(sessionId, item) {
+			return Object.entries(saved.get(sessionId)?.messages ?? {}).find(([, message]) => message.item === item)?.[0];
 		},
 		display,
 		/**
@@ -126,7 +154,8 @@ export function createRequestHistory(directory) {
 		},
 		/**
 		 * 此次请求里用户亲口输入的原话。目标续轮与批准计划的原话由程序合成，不算用户说的，返回空；
-		 * 群聊成员的原文拼了别人的发言，只取其中用户亲口说的部分；往来记录交来的事是发起方写的，返回空。
+		 * 群聊成员的原文拼了别人的发言，只取其中用户亲口说的部分；往来记录交来的事是发起方写的，返回空；
+		 * 通话里交来的任务说明是通话模型整理的，只取用户这次通话里说过的话。
 		 * @param {string} sessionId 当前会话
 		 * @param {string} requestId 本次请求
 		 * @returns {string | undefined} 原话
@@ -134,6 +163,7 @@ export function createRequestHistory(directory) {
 		spokenInput(sessionId, requestId) {
 			const message = saved.get(sessionId)?.messages[requestId];
 			if (message?.group) return typeof message.group.spoken === "string" ? message.group.spoken : undefined;
+			if (message?.spoken) return message.spoken.said || undefined;
 			if (message?.delegated) return undefined;
 			if (typeof message?.input !== "string" || message.approve || message.goal?.continued || message.follow)
 				return undefined;

@@ -158,7 +158,7 @@ export function activate(ctx) {
 - **1.15 新增**：企业策略的 `product.formerNames`（见「企业安装包」）。页面接口与 1.14 相同。
 - **1.16 新增**：部件标记 `message-steer`（回复里的一条插话，占一整行、气泡在里面靠右）。给回复加框的皮肤按它把框断开，让插话像提问一样单独成行。`data-status` 写明上下有没有内容，用 `~=` 匹配：`above`、`below` 是紧接着另一条插话，`last` 是回复到此为止（如刚插话就取消），这些地方不用再画框。用到的插件写 `"flower": "1.16"`。
 - **1.17 新增**：企业策略的 `product.formerUserDataNames`（见「企业安装包」）。页面接口与 1.16 相同。
-- **1.18 新增**：`ctx.actions.insertPrompt()`（往输入框插入会变的文字），受信扩展清单的 `microphone`（见「受信扩展」）；公开变量 `--layout-home-top`（首页内容离顶部的距离，标题区比内置的高时调小，免得整体偏低）。部件标记 `message-progress`（过程中说的一条进展）：运行中按先后与步骤交替平铺，整轮完成后连同步骤收进 `step-list`；`message-body` 与 `ctx.messages.replace` 拿到的是最后的答复，没有进展的回复与以前一样。
+- **1.18 新增**：`ctx.actions.insertPrompt()`（往输入框插入会变的文字），受信扩展清单的 `microphone`、`api.sessions` 与事件 `attention.needed`（见「受信扩展」）；公开变量 `--layout-home-top`（首页内容离顶部的距离，标题区比内置的高时调小，免得整体偏低）。部件标记 `message-progress`（过程中说的一条进展）：运行中按先后与步骤交替平铺，整轮完成后连同步骤收进 `step-list`；`message-body` 与 `ctx.messages.replace` 拿到的是最后的答复，没有进展的回复与以前一样。
 
 | 接口 | 说明 |
 | --- | --- |
@@ -257,12 +257,30 @@ export function activate(ctx) {
 | `api.on(event, fn)` | 订阅工作台事件（会话、每轮对话、工具、审批、命令、模型调用、读取、写入与附件），见下文「事件与裁决」 |
 | `api.intercept(point, fn)` | 在工具调用（`tool.call`）、模型请求（`model.request`）与文件写入（`file.write`）发生前把关，见下文「事件与裁决」 |
 | `api.spool.subscribe(events)`、`next({ signal })`、`ack(seq)` | 订阅写入、读取与附件的快照（连同文件内容的持久队列），见下文「快照」 |
+| `api.sessions` | 往指定会话派活、补记一问一答、读结果、代用户裁决正在等人的卡片（1.18 起），见下文「会话」 |
 | `api.login.provide({ signIn, refresh?, signOut? })`、`api.login.complete(identity)` | **只有企业策略 `login.extension` 指定的扩展有 `api.login`**，见下文「登录扩展」 |
 | `api.models.provide({ name, baseUrl, api?, icon?, description?, models })` | 提供一个托管模型服务，返回 `{ setKey(key?) }`，见下文「托管模型服务」 |
 
 `tools.register`、`prompts.add`、`ipc.handle`、`on`、`intercept`、`login.provide` 都返回注销函数；`activate` 出错或超时时 Flower 撤销这个扩展已登记的全部内容，页面部分也不加载。
 
 **麦克风**（1.18 起）：清单写 `"microphone": true` 且主进程部分激活成功后，页面主文档可以用 `navigator.mediaDevices.getUserMedia({ audio })` 取麦克风；带摄像头的请求与其他权限仍一律拒绝。macOS 第一次用时系统会询问用户。放行的是整个页面而不是单个扩展（同页代码本就同权）；用完要停掉音轨，系统的录音提示才会消失。页面不能直连外部，声音经 `ctx.invoke` 交给主进程部分处理。
+
+**会话**（1.18 起）：`api.sessions` 给实时语音通话这类扩展用。闲聊由扩展自己答完再补记进会话，要动手的事交给会话里的 AI 做。都不要求停在那个会话，不碰输入框与还没发出的附件；群聊与侧边追问不支持。退出登录或身份到期后各方法都报「请先登录」。
+
+| 方法 | 作用 |
+| --- | --- |
+| `current()` | 当前会话的 id（还没发过消息的新对话也有），停在群聊时为 `undefined` |
+| `recent(id, limit)` | 最近做完的几轮 `[{ input, text }]`，最多 10 轮，`text` 是最后的答复 |
+| `send(id, text, { call, said })` | 派一件事，返回 `{ requestId }`，会话忙时排队、返回 `{ queued }`（开始时 `turn.started` 带同一个 `queued`）。`call` 是这次通话的编号；**`said` 是用户在通话里亲口说过的话**：任务说明多半是模型整理的，网址能不能直接打开、「记住」算不算数都只看 `said`。计划模式开着时按计划消息发；目标开着时报错，请用户先关掉 |
+| `record(id, { input, text, startedAt, endedAt, call })` | 补记已经答完的一问一答，不调模型，之后的对话看得到。会话忙时按说话的先后排着，不显示在排队栏，用户停下任务也照常写进去 |
+| `reply(id, requestId)` | 某一轮的 `{ status, text, failure? }`，没有这一轮时为 `undefined` |
+| `cancel(id, target)` | 停下某一轮（请求编号）或撤掉还在排队的一条（排队编号），返回有没有停下。只停这一件，用户自己发的照常接着做 |
+| `pending(id)` | 正在等人的那张卡，没有时为 `undefined`：`{ kind: "approval", id, category, … }`（字段同 `tool.call` 的请求，没有 `paths`）、`{ kind: "question", id, questions }`、`{ kind: "plan", requestId, toolCallId, title, body }` |
+| `decide(cardId, "once" \| "deny")` | 代用户批准这一次或拒绝，返回有没有生效。没有「本会话」与「始终」；放行前照样按当前权限重判，切成只读后不会放行。审计里记 `by: "voice"` |
+| `answer(cardId, selection)` | 回答提问：逐题 `{ selected: [选项序号], text? }`，`null` 为跳过 |
+| `approvePlan(id, requestId, toolCallId)` | 批准计划并接着执行，返回同 `send` |
+
+通话里的提问在对话里标「语音」，同一个 `call` 的第一轮前写这次通话多长。**代用户裁决前要让用户听清楚批准的是什么，并确实听到用户的答复**；扩展与 Flower 同等权限，Flower 核对不了用户有没有说过。
 
 调试随包扩展：用 `npm run package:enterprise -- <开源载荷目录> <企业目录> <新输出目录> --dev` 打企业开发包，运行时按 F12 或 Ctrl+Shift+I 打开开发者工具看页面部分的控制台与报错；之后改了扩展，只要把扩展文件夹覆盖到开发包的 `resources/extensions/<id>/` 再重启即可，不用重新打包。主进程部分的 `api.log` 写进 Flower 运行日志。**开发包不要发给员工**，正式包不带 `--dev`。
 
@@ -336,9 +354,10 @@ api.models.provide({
 | 事件 | 其余数据 |
 | --- | --- |
 | `session.created`、`session.deleted` | 创建时 `workspace`（工作区目录） |
-| `turn.started`、`turn.finished` | `requestId`；子代理的轮次带 `parent`（父会话）；结束时 `status`：`succeeded`、`failed`、`denied`、`cancelled`、`interrupted` |
+| `turn.started`、`turn.finished` | `requestId`；子代理的轮次带 `parent`（父会话）；排过队的一轮开始时带 `queued`（排队编号，1.18 起）；结束时 `status`：`succeeded`、`failed`、`denied`、`cancelled`、`interrupted` |
 | `tool.called`、`tool.finished` | `requestId`、`toolName`、`toolCallId`；调用时可有 `target`（Flower 给出的目标摘要），结束时 `isError`。**不带工具输出** |
-| `approval.decided` | `decision`（`allow`、`deny`、`read`）、`by`（`permission` 权限规则、会话允许或不需要审核的已知网址（`reason` 为 `known-link`）、`review` AI 审核、`user` 员工在卡片上选、`hook` 企业裁决、`cancel` 卡片作废）、`reason?`、`request`（与 `tool.call` 相同，不含 `paths` 与 `preview`） |
+| `approval.decided` | `decision`（`allow`、`deny`、`read`）、`by`（`permission` 权限规则、会话允许或不需要审核的已知网址（`reason` 为 `known-link`）、`review` AI 审核、`user` 员工在卡片上选、`voice` 扩展经 `api.sessions` 代员工选（1.18 起）、`hook` 企业裁决、`cancel` 卡片作废）、`reason?`、`request`（与 `tool.call` 相同，不含 `paths` 与 `preview`） |
+| `attention.needed` | `requestId`、`kind`（`approval` 等批准、`question` 等回答）：有卡片在等人，`session` 是卡片所在的会话（1.18 起）。计划写好了没有单独的事件，看 `turn.finished` 之后的 `api.sessions.pending()` |
 | `command.finished` | `command`、`status`（`exited`、`failed`、`stopped`、`timed-out`）、`exitCode?`、`background`；后台命令在真正退出时才发。命令改动的文件没有文件事件 |
 | `model.finished` | `kind`（`chat` 对话、`summary` 压缩、`review` AI 审核、`division` 群聊分工、`memory` 记忆整理、`search` 搜索、`test` 设置页测试、`title` 标题）、`model`、`ok`、`error?` |
 | `file.read` | `path`（绝对路径）、`source`：`agent`（文件工具读工作区内的文件）、`attachment`（发送时读入的文件附件）、`user`（右栏预览或打开编辑） |

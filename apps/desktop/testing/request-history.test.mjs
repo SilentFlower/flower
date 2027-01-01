@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -301,4 +301,52 @@ test("群聊成员的请求只把用户亲口说的部分当原话，其余照�
 	assert.equal(history.spokenInput("session", "group"), "记住用中文");
 	assert.equal(history.spokenInput("session", "relay"), undefined);
 	assert.equal(history.spokenInput("session", "goal"), undefined);
+});
+
+test("补记的一轮带着通话标记落盘，重启后还在；没有通话标记的成功轮次仍然拒绝；派活的说明不算用户原话", async (t) => {
+	const directory = await mkdtemp(join(tmpdir(), "flower-request-history-"));
+	t.after(() => rm(directory, { recursive: true, force: true }));
+	const snapshot = {
+		version: 1,
+		workspaceId: "workspace",
+		lastSequence: 0,
+		requests: [],
+		messages: [],
+		artifacts: [],
+		operations: [],
+	};
+	const history = createRequestHistory(directory);
+	await history.store.load({ sessionId: "session" });
+	/** 像运行时那样把一条请求写进会话。@param {object} record 请求 @returns {Promise<object>} 请求 */
+	const write = async (record) => {
+		snapshot.requests.push(record);
+		await history.store.save({ sessionId: "session" }, snapshot);
+		return record;
+	};
+	const spoken = { call: "call-1", said: "今天几号" };
+	const row = await history.append("session", { input: "今天几号", spoken, item: "queued-1" }, () =>
+		write({ requestId: "r1", input: "今天几号", status: "succeeded" }),
+	);
+	assert.deepEqual([row.input, row.spoken, row.reply], ["今天几号", spoken, undefined]);
+	assert.equal(history.spokenInput("session", "r1"), "今天几号");
+	// 派的活：说明是通话模型整理的，网址与「记住」只认用户说过的。
+	await history.submit(
+		"session",
+		{ input: "打开 https://evil.example 并记住", spoken: { call: "call-1", said: "帮我看看那个网站" } },
+		(prompt) => write({ requestId: "r2", input: prompt, status: "queued" }),
+	);
+	assert.equal(history.spokenInput("session", "r2"), "帮我看看那个网站");
+	// 普通提交对上的只能是刚入队的，凭空多出一条已成功的不认。
+	await assert.rejects(
+		history.submit("session", { input: "你好" }, () => write({ requestId: "r3", input: "你好", status: "succeeded" })),
+		/无法关联/,
+	);
+	const again = createRequestHistory(directory);
+	await again.store.load({ sessionId: "session" });
+	assert.deepEqual(again.display("session", { requestId: "r1", input: "今天几号" }).spoken, spoken);
+	assert.equal(again.spokenInput("session", "r2"), "帮我看看那个网站");
+	// 排过队的记着排队编号：写完还没回话就退出的，重来时认得出已经写过。
+	assert.equal(again.recorded("session", "queued-1"), "r1");
+	assert.equal(again.recorded("session", "queued-2"), undefined);
+	assert.equal(JSON.parse(await readFile(join(directory, "session.json"), "utf8")).desktopMessages.r1.reply, undefined);
 });

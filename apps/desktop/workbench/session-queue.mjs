@@ -19,6 +19,28 @@ function validApprove(approve) {
 	return typeof approve?.requestId === "string" && typeof approve.toolCallId === "string";
 }
 
+/**
+ * 通话标记是否有效。
+ * @param {unknown} spoken 排队消息的 spoken 字段 @returns {boolean} 是否有效
+ */
+function validSpoken(spoken) {
+	return typeof spoken?.call === "string" && Boolean(spoken.call) && typeof spoken.said === "string";
+}
+
+/**
+ * 补记的回答是否有效：有它的排队项是已经答完的一问一答，派发时直接写进会话，不调模型。
+ * @param {unknown} reply 排队消息的 reply 字段 @returns {boolean} 是否有效
+ */
+function validReply(reply) {
+	return (
+		typeof reply?.text === "string" &&
+		Boolean(reply.text.trim()) &&
+		Number.isSafeInteger(reply.startedAt) &&
+		Number.isSafeInteger(reply.endedAt) &&
+		reply.endedAt >= reply.startedAt
+	);
+}
+
 /** 读取会话记录中的有效排队消息。@param owner 会话记录 @returns 排队消息 */
 export function storedQueue(owner) {
 	return (Array.isArray(owner?.queue) ? owner.queue : []).filter(
@@ -29,9 +51,17 @@ export function storedQueue(owner) {
 			(item.plan === undefined || item.plan === true) &&
 			(item.approve === undefined || validApprove(item.approve)) &&
 			(item.agent === undefined || typeof item.agent === "string") &&
+			(item.spoken === undefined || validSpoken(item.spoken)) &&
+			(item.reply === undefined || (validSpoken(item.spoken) && validReply(item.reply))) &&
 			(item.attachments === undefined || Array.isArray(item.attachments)),
 	);
 }
+
+/**
+ * 等着发给模型的排队消息，不含补记项：那些一有空就写进会话，不显示、不占条数，也不算没做完的事。
+ * @param {object} owner 会话记录 @returns {object[]} 排队消息
+ */
+export const waitingMessages = (owner) => storedQueue(owner).filter(({ reply }) => !reply);
 
 /**
  * 会话排队消息：运行、待批准或压缩中发送的消息先在本机排队，当前任务结束后按顺序发送。
@@ -41,6 +71,7 @@ export function storedQueue(owner) {
  * @param {() => object[]} host.list 全部会话记录
  * @param {() => Promise<void>} host.persist 保存全部会话记录
  * @param {(id: string, item: {input: string, attachments?: object[]}) => Promise<object>} host.submit 直接提交给运行时
+ * @param {(id: string, item: {input: string, spoken: object, reply: object}) => Promise<object>} [host.append] 把已经答完的一问一答写进会话，不调模型
  * @param {(id: string, runId: string, item: object) => Promise<void>} host.steer 向当前运行插话，排入执行体后兑现
  * @param {(runId: string) => void} [host.urge] 插话已排入执行体：让这次运行里正在等的命令先交回，插话随即送达
  * @param {(id: string, runId: string) => Promise<unknown>} [host.cancel] 取消会话当前的运行，供「停止并发送」使用
@@ -58,6 +89,7 @@ export function createSessionQueue({
 	list,
 	persist,
 	submit,
+	append,
 	steer,
 	urge = () => {},
 	cancel,
@@ -120,18 +152,23 @@ export function createSessionQueue({
 		const record = find(id);
 		const [next] = storedQueue(record);
 		// 关卡未开放时不派发也不改状态：靠提交失败来拦会把队列持久化成暂停，重新登录后永远停住。
-		if (!next || record.queuePaused || busy(id) || !open() || editing.get(id) === next.id) return;
+		// 补记项不跑模型，暂停时也照常写进去，遇到要跑模型的才停。
+		if (!next || (record.queuePaused && !next.reply) || busy(id) || !open() || editing.get(id) === next.id) return;
 		try {
-			await submit(id, next);
+			await (next.reply ? append(id, next) : submit(id, next));
 		} catch (error) {
 			// 提交途中关卡关上了（退出登录、身份到期）：只是暂缓，队列原样留着，重新开放后再派发。
 			if (!open()) return;
+			// 补记时别的一轮抢先开始了：等它结束再写，不算失败。
+			if (next.reply && busy(id)) return;
 			// 队首保留，暂停后由用户处理，避免反复失败。
 			await save(record, storedQueue(record), true).catch(() => {});
-			notify(id, `排队消息未能发送：${error?.message ?? "请稍后重试"}`);
+			notify(id, `${next.reply ? "通话内容没能记进会话" : "排队消息未能发送"}：${error?.message ?? "请稍后重试"}`);
 			return;
 		}
 		await leave(record, next.id);
+		// 补记写完就结束了，没有终态来带出下一条。
+		if (next.reply) await dispatch(id);
 	}
 
 	function schedule(id) {
@@ -152,6 +189,8 @@ export function createSessionQueue({
 		if (current.plan) throw new Error("计划模式的消息会单独运行，无法作为插话发送。");
 		if (current.approve) throw new Error("批准计划的消息会单独运行，无法作为插话发送。");
 		if (current.agent) throw new Error("点名子代理的消息会单独运行，无法作为插话发送。");
+		// 插话一律按用户亲口说的算，而它的说明是通话模型整理的。
+		if (current.spoken) throw new Error("通话里交来的事会单独运行，无法作为插话发送。");
 		const run = running(id);
 		if (!run) throw new Error("当前没有运行中的任务，无法插话。");
 		const entry = { session: id, runId: run.runId, queued: false };
@@ -184,23 +223,31 @@ export function createSessionQueue({
 		 * @param {string} input 消息原文
 		 * @param {object[]} attachments 附件引用
 		 * @param {string} [skill] 本次技能
-		 * @param {{plan?: true, approve?: {requestId: string, toolCallId: string}, agent?: string, steer?: boolean, stops?: number}} [marks]
-		 *   计划消息或批准消息的标记与点名的子代理，发出时确定；steer 为直接插进正在进行的这一轮，stops 为开始受理时的停止次数
+		 * @param {{plan?: true, approve?: {requestId: string, toolCallId: string}, agent?: string, spoken?: {call: string, said: string}, steer?: boolean, stops?: number}} [marks]
+		 *   计划消息或批准消息的标记、点名的子代理与通话标记，发出时确定；steer 为直接插进正在进行的这一轮，stops 为开始受理时的停止次数
 		 * @returns {Promise<object>} 运行时请求记录，或 {queued: 排队消息 ID}
 		 */
-		async accept(record, input, attachments = [], skill, { plan, approve, agent, steer: direct, stops: seen } = {}) {
+		async accept(
+			record,
+			input,
+			attachments = [],
+			skill,
+			{ plan, approve, agent, spoken, steer: direct, stops: seen } = {},
+		) {
 			validInput(input);
 			const queue = storedQueue(record);
 			const marks = {
 				...(plan === true && { plan: true }),
 				...(approve && { approve }),
 				...(typeof agent === "string" && agent && { agent }),
+				...(spoken && { spoken }),
 			};
 			// 受理途中用户点了停止：那时队列里还没有这一条，停止管不到它，在这里按暂停入队。
 			const stopped = seen !== undefined && seen !== (stops.get(record.id) ?? 0);
 			if (!stopped && !busy(record.id) && !queue.length && !record.queuePaused)
 				return submit(record.id, { input, attachments, skill, ...marks });
-			if (queue.length >= queueLimit) throw new Error(`排队消息最多 ${queueLimit} 条，请等待当前任务结束。`);
+			if (waitingMessages(record).length >= queueLimit)
+				throw new Error(`排队消息最多 ${queueLimit} 条，请等待当前任务结束。`);
 			const queued = {
 				id: randomUUID(),
 				input,
@@ -214,6 +261,22 @@ export function createSessionQueue({
 			if (!busy(record.id)) schedule(record.id);
 			// 先落盘再插话：进程这时退出也不丢。不等它排入，附件读得慢时不挡别的操作；没插成的留在队列里照常发。
 			else if (direct && running(record.id)) void deliver(record.id, queued.id).catch(() => {});
+			return { queued: queued.id };
+		},
+		/**
+		 * 补记一轮已经答完的问答：会话空闲、前面没有等着的就马上写进去，否则排在队尾，先后就是说话的先后。
+		 * 不恢复暂停的队列，也不受条数限制。
+		 * @param {object} record 会话记录 @param {{input: string, spoken: {call: string, said: string}, reply: {text: string, startedAt: number, endedAt: number}}} turn 问答
+		 * @returns {Promise<object>} 请求记录，或 {queued: 排队编号}
+		 */
+		async record(record, { input, spoken, reply }) {
+			validInput(input);
+			if (!validSpoken(spoken) || !validReply(reply)) throw new Error("补记的对话内容无效。");
+			const queue = storedQueue(record);
+			if (!busy(record.id) && !queue.length) return append(record.id, { input, spoken, reply });
+			const queued = { id: randomUUID(), input, spoken, reply, createdAt: Date.now() };
+			await save(record, [...queue, queued], record.queuePaused);
+			if (!busy(record.id)) schedule(record.id);
 			return { queued: queued.id };
 		},
 		/**
@@ -261,38 +324,41 @@ export function createSessionQueue({
 				storedQueue(record).filter((entry) => entry.id !== itemId),
 				record.queuePaused,
 			);
+			// 它后面可能是补记：没有别的会带出它，界面上又看不到。
+			schedule(id);
 			return current;
 		},
 		/**
 		 * 把取出后未能使用的消息放回队首。
 		 * @param {string} id 会话 ID
 		 * @param {object} entry 之前取出的消息
+		 * @param {boolean} [paused] 要不要停着：取走最后一条时暂停随之清掉，放回时由调用方说明。取出之后新加的暂停（如工作进程退出）照样留着
 		 * @returns {Promise<void>}
 		 */
-		async restore(id, entry) {
+		async restore(id, entry, paused = false) {
 			const record = owner(id);
-			await save(record, [entry, ...storedQueue(record)], record.queuePaused);
+			await save(record, [entry, ...storedQueue(record)], paused || record.queuePaused);
 		},
 		/**
-		 * 按给定顺序重排，ID 集合必须与当前队列一致。
+		 * 按给定顺序重排，ID 集合必须与当前队列一致。补记项界面上看不到，留在原来的位置。
 		 * @param {string} id 会话 ID
 		 * @param {string[]} ids 新顺序
 		 * @returns {Promise<void>}
 		 */
 		async reorder(id, ids) {
 			const record = owner(id);
-			const queue = storedQueue(record);
+			const shown = waitingMessages(record);
 			if (
 				!Array.isArray(ids) ||
-				ids.length !== queue.length ||
+				ids.length !== shown.length ||
 				new Set(ids).size !== ids.length ||
-				!queue.every((entry) => ids.includes(entry.id))
+				!shown.every((entry) => ids.includes(entry.id))
 			)
 				throw new Error("队列已变化，请重新排序。");
-			const byId = new Map(queue.map((entry) => [entry.id, entry]));
+			const ordered = ids.map((key) => shown.find((entry) => entry.id === key));
 			await save(
 				record,
-				ids.map((key) => byId.get(key)),
+				storedQueue(record).map((entry) => (entry.reply ? entry : ordered.shift())),
 				record.queuePaused,
 			);
 		},
@@ -448,6 +514,10 @@ export function createSessionQueue({
 		},
 		/** 会话空闲时派发队首，例如压缩结束后。@param {string} id 会话 ID @returns {void} */
 		schedule,
+		/** 把没来得及写的补记（上次退出、工作进程崩溃时留下的）写进会话：它们不跑模型，不用等用户点继续。@param {string} id 会话 @returns {void} */
+		catchUp(id) {
+			if (storedQueue(find(id))[0]?.reply) schedule(id);
+		},
 		/**
 		 * 当前会话的队列视图。
 		 * @param {string} id 会话 ID
@@ -455,8 +525,9 @@ export function createSessionQueue({
 		 */
 		view(id) {
 			const record = find(id);
+			const waiting = waitingMessages(record);
 			return {
-				items: storedQueue(record).map(({ id: key, input, attachments, skill, plan, approve, agent }) => ({
+				items: waiting.map(({ id: key, input, attachments, skill, plan, approve, agent, spoken }) => ({
 					id: key,
 					input,
 					attachments: attachments ?? [],
@@ -464,10 +535,12 @@ export function createSessionQueue({
 					...(plan && { plan: true }),
 					...(approve && { approve: true }),
 					...(agent && { agent }),
+					...(spoken && { spoken: true }),
 					steering: steering.has(key),
 					...(intents.get(id)?.item.id === key && { sending: true }),
 				})),
-				paused: Boolean(record?.queuePaused),
+				// 只剩补记项时没有要用户继续的，不显示暂停。
+				paused: Boolean(record?.queuePaused && waiting.length),
 				steerable: Boolean(running(id)),
 			};
 		},

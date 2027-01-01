@@ -146,7 +146,7 @@ export function createQuestionBroker({ selected, isCurrent, changed, notify, own
 				entries.set(id, { prompt, finish });
 				signal.addEventListener("abort", abort, { once: true });
 				changed();
-				notify(session);
+				notify(session, prompt);
 			});
 		},
 		current() {
@@ -155,9 +155,19 @@ export function createQuestionBroker({ selected, isCurrent, changed, notify, own
 		sessions() {
 			return new Set(Array.from(entries.values(), ({ prompt }) => prompt.session));
 		},
-		answer(id, selection) {
+		/** 某个界面（会话或群）正在等的提问。@param {string} target 会话或群 @returns {object | undefined} 提问 */
+		waiting(target) {
+			return Array.from(entries.values()).find(({ prompt }) => owner(prompt.session) === target)?.prompt;
+		},
+		/**
+		 * 回答一次提问。
+		 * @param {string} id 提问编号 @param {unknown} selection 逐题的选择，null 为跳过
+		 * @param {{anywhere?: boolean}} [options] anywhere 为不要求停在那个会话（扩展代用户回答），界面上点的只认当前会话
+		 * @returns {boolean} 有没有生效
+		 */
+		answer(id, selection, { anywhere = false } = {}) {
 			const entry = entries.get(id);
-			if (!entry || owner(entry.prompt.session) !== selected()) return false;
+			if (!entry || (!anywhere && owner(entry.prompt.session) !== selected())) return false;
 			if (!isCurrent(entry.prompt)) {
 				entry.finish();
 				return false;

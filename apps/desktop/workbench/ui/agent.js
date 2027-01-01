@@ -860,9 +860,9 @@ window.agentUI = (() => {
 					// 点名子代理的消息写上所点角色，与计划、批准一样单独成一轮。
 					entry.mode.textContent = item.approve
 						? "批准计划"
-						: [item.plan && "计划", item.agent && `@${item.agent}`].filter(Boolean).join(" · ");
-					entry.mode.hidden = !item.approve && !item.plan && !item.agent;
-					const alone = Boolean(item.skill || item.plan || item.approve || item.agent);
+						: [item.spoken && "语音", item.plan && "计划", item.agent && `@${item.agent}`].filter(Boolean).join(" · ");
+					entry.mode.hidden = !entry.mode.textContent;
+					const alone = Boolean(item.skill || item.plan || item.approve || item.agent || item.spoken);
 					entry.steer.hidden = item.steering || item.sending || !view.steerable || alone;
 					entry.now.hidden = item.sending || !view.steerable || !(item.steering || alone);
 					// 批准消息的原话固定，计划全文在发出时附上，不能编辑。
@@ -1367,6 +1367,28 @@ window.agentUI = (() => {
 		const minutes = Math.floor(seconds / 60);
 		if (minutes < 60) return seconds % 60 ? `${minutes} 分 ${seconds % 60} 秒` : `${minutes} 分`;
 		return minutes % 60 ? `${Math.floor(minutes / 60)} 小时 ${minutes % 60} 分` : `${Math.floor(minutes / 60)} 小时`;
+	}
+
+	/**
+	 * 每次语音通话从什么时候到什么时候，记在它的第一轮上。
+	 * @param {object[]} records 按先后排的请求记录
+	 * @returns {Map<string, {from: number, to: number, talked: boolean}>} 通话第一轮的请求 ID → 起止时刻，talked 为有说完的一问一答
+	 */
+	function callSpans(records) {
+		const spans = new Map();
+		const firsts = new Map();
+		for (const { requestId, spoken, runId, startedAt, endedAt } of records) {
+			if (!spoken || !startedAt) continue;
+			// 交给它做的事常常挂断以后才做完，只算到开始；补记的一问一答（没有运行编号）算到说完。
+			const to = runId ? startedAt : endedAt;
+			const span = spans.get(firsts.get(spoken.call));
+			if (span) Object.assign(span, { to: Math.max(span.to, to), talked: span.talked || !runId });
+			else {
+				firsts.set(spoken.call, requestId);
+				spans.set(requestId, { from: startedAt, to, talked: !runId });
+			}
+		}
+		return spans;
 	}
 
 	// 自动重试前的失败原因，与 Main 的失败类别对应。
@@ -2085,11 +2107,18 @@ window.agentUI = (() => {
 		const planTag = element("span", "user-message-mode", "计划");
 		// 另用一个类：计划标签的「.user-message-mode」在验收脚本里按唯一元素定位。
 		const agentTag = element("span", "user-message-agent");
+		// 实时语音通话里说的（或由它交来的事）标「语音」。
+		const voiceTag = element("span", "user-message-voice", "语音");
 		// 目标自动续出的一轮不显示成用户气泡，只留一行分隔写明轮次。
 		const goalDivider = element("p", "compaction-divider goal-divider");
 		goalDivider.setAttribute("role", "separator");
 		goalDivider.append(element("span", "compaction-label"));
 		goalDivider.hidden = true;
+		// 同一次通话的第一轮前写明这次通话有多长，通话里的几轮由此归在一起。
+		const callDivider = element("p", "compaction-divider goal-divider call-divider");
+		callDivider.setAttribute("role", "separator");
+		callDivider.append(element("span", "compaction-label"));
+		callDivider.hidden = true;
 		const input = element("p", "user-message-text");
 		// 正文与「展开全文」成组：消息编排按整组移动，插件的版式里也能展开。
 		const inputGroup = element("div", "user-message-body");
@@ -2439,7 +2468,7 @@ window.agentUI = (() => {
 		// 内置版式：各层的父元素与子元素按顺序。先照它搭好，消息编排变化时照它放回（插件按钮与插话段取当前的）。
 		const promptHomes = () => [
 			[prompt, [tags, inputGroup, file, copyInput, selectInput]],
-			[tags, [planTag, agentTag]],
+			[tags, [voiceTag, planTag, agentTag]],
 		];
 		const replyHomes = () => [
 			[
@@ -2520,7 +2549,7 @@ window.agentUI = (() => {
 			divider.hidden = true;
 			return divider;
 		});
-		node.append(compactedBefore, goalDivider, prompt, reply, compactedAfter);
+		node.append(compactedBefore, goalDivider, callDivider, prompt, reply, compactedAfter);
 		/**
 		 * 刷新标题行的用量与明细浮层；用量不变时不重建节点。
 		 * @param {object|undefined} used 本轮累计用量，或升级前回答的归档 tokens
@@ -2652,7 +2681,7 @@ window.agentUI = (() => {
 				for (const segment of segments) segment.view.flush();
 			},
 			/** @param {object} next 请求记录 @param {boolean} [last] 是否为会话最后一轮 */
-			update(next, last = false) {
+			update(next, last = false, call) {
 				record = next;
 				// 移出页面期间被注销的，重新显示后的这次更新里补回。
 				signatures.add(signatureEntry);
@@ -2677,6 +2706,13 @@ window.agentUI = (() => {
 					if (goalDivider.firstChild.textContent !== label) goalDivider.firstChild.textContent = label;
 				}
 				prompt.toggleAttribute("hidden", !record.input || continued);
+				callDivider.toggleAttribute("hidden", !call);
+				if (call) {
+					// 只派了活、没有说完的一问一答时量不出多长：后一件的开始时刻里有等前一件做完的时间。
+					const label = call.talked ? `语音通话 ${duration(call.to - call.from)}` : "语音通话";
+					if (callDivider.firstChild.textContent !== label) callDivider.firstChild.textContent = label;
+				}
+				voiceTag.toggleAttribute("hidden", !record.spoken);
 				planTag.toggleAttribute("hidden", !record.plan);
 				agentTag.toggleAttribute("hidden", !record.agent);
 				if (record.agent) agentTag.textContent = `@${record.agent.label}`;
@@ -3257,6 +3293,7 @@ window.agentUI = (() => {
 				const follow = forceFollow || overflow <= 0 || (offset > 0 && stick) || (settle && stick);
 				let cursor = root.firstElementChild;
 				const list = [...records];
+				const calls = callSpans(list);
 				const last = list.at(-1)?.requestId;
 				const fresh = [];
 				for (const [index, record] of list.entries()) {
@@ -3267,7 +3304,7 @@ window.agentUI = (() => {
 					if (created) fresh.push(view);
 					// 「是否最后一轮」决定重新回答等按钮，最后一轮换了人时新旧两轮都要更新。
 					if (!touched || created || touched.has(requestId) || requestId === last || requestId === lastId)
-						view.update(record, index === list.length - 1);
+						view.update(record, index === list.length - 1, calls.get(requestId));
 					if (view.node !== cursor) root.insertBefore(view.node, cursor);
 					cursor = view.node.nextElementSibling;
 				}

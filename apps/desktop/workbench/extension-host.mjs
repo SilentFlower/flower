@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { limitMcpContent } from "@earendil-works/pi-mcp";
 import { createSpool, spoolDefaultBytes } from "./audit-spool.mjs";
+import { extensionSessions } from "./extension-sessions.mjs";
 import { pluginApiVersion } from "./plugin-manifest.mjs";
 import { writeJson } from "./storage.mjs";
 
@@ -109,6 +110,7 @@ export async function toolResult(result) {
  * @param {number} [options.spoolLimit] 每个扩展快照队列的容量（字节，企业策略 audit.bytes）
  * @param {(id: string, label: string, spec: object, directory: string) => {setKey: Function, dispose: Function}} [options.models]
  *   托管模型服务的登记（main.mjs 的 provideModels）：api.models.provide 调到这里，directory 是扩展的随包目录（规格里的图标按它解析）
+ * @param {object} [options.sessions] 会话能力（extension-sessions.mjs 的 host）：api.sessions 调到这里
  * @param {number} [options.limit] 每个扩展激活的限时（毫秒），测试可调短
  * @returns {object} 扩展宿主
  */
@@ -125,6 +127,7 @@ export function createExtensionHost({
 	hooks,
 	spoolLimit = spoolDefaultBytes,
 	models,
+	sessions,
 	limit = activateLimit,
 }) {
 	// id → { entry, scope, module }，激活成功的扩展。
@@ -333,6 +336,13 @@ export function createExtensionHost({
 					if (!scope.spool) throw new Error("还没有订阅快照");
 					return scope.spool.ack(seq);
 				},
+			}),
+			// 会话：派活、补记、读结果与代用户裁决，给实时语音通话这类扩展用。
+			...(sessions && {
+				sessions: extensionSessions(sessions, () => {
+					if (scope.dead) throw new Error("扩展已停止");
+					sessions.check();
+				}),
 			}),
 			// 只有策略指定的登录扩展有 login：别的扩展不能冒充登录结果。
 			...(gate &&

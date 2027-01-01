@@ -61,4 +61,16 @@ test("最后一条请求为中断，或记录文件仍停在排队、运行中�
 		assert.equal(interruptedTurns([turn("succeeded"), turn(status)]), true);
 	assert.equal(interruptedTurns([turn("interrupted"), turn("succeeded")]), false);
 	assert.equal(interruptedTurns([]), false);
+	// 重启后补记会排到被中断的那一轮后面，不算做过新的一轮；派的活做完了才算。
+	const spoken = { call: "c", said: "几点了" };
+	const turns = (runId) =>
+		searchableTurns({
+			requests: [
+				{ requestId: "r1", status: "interrupted", runId: "run-1" },
+				{ requestId: "r2", status: "succeeded", ...(runId && { runId }) },
+			],
+			desktopMessages: { r2: { input: "几点了", spoken } },
+		});
+	assert.equal(interruptedTurns(turns()), true);
+	assert.equal(interruptedTurns(turns("run-2")), false);
 });

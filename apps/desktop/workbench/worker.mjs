@@ -1064,6 +1064,16 @@ function submittedGoal(value) {
 }
 
 /**
+ * 通话标记：哪一次通话，以及用户在这次通话里亲口说过的话。
+ * @param {unknown} value 提交帧的 spoken 字段 @returns {{call: string, said: string} | undefined} 有效的标记
+ */
+function spokenMark(value) {
+	return typeof value?.call === "string" && value.call && typeof value.said === "string"
+		? { call: value.call, said: value.said }
+		: undefined;
+}
+
+/**
  * 交给 Main 查看或调整应用自己（设置、插件、定时任务），改动由 Main 弹卡片确认。
  * @param {string} session 会话 ID
  * @param {string} workspaceId 工作区 ID
@@ -1887,6 +1897,7 @@ async function historyRows(session, snapshot, owner = session) {
 			follow,
 			memoryUsed,
 			delegated,
+			spoken,
 		} = requestHistory.display(session, record);
 		const plans = plansOf.get(requestId);
 		const subagentResults = children.size ? deliveredSubagents(snapshot, record, children) : [];
@@ -1931,6 +1942,7 @@ async function historyRows(session, snapshot, owner = session) {
 			...(memoryUsed && { memoryUsed }),
 			// 往来记录的一轮带发起者与发起方的工具调用编号，右栏据此定位。
 			...(delegated && { delegated }),
+			...(spoken && { spoken }),
 		};
 	});
 }
@@ -2173,6 +2185,8 @@ port.on("message", async ({ data: frame }) => {
 							...(approval && { approve: approval.target }),
 							...(frame.follow === true && { follow: true }),
 							...(goal?.round && { goal: { round: goal.round, ...(goal.continued && { continued: true }) } }),
+							// 通话里交来的事：说明是通话模型整理的，只有 said 是用户亲口说的。
+							...(spokenMark(frame.spoken) && { spoken: spokenMark(frame.spoken) }),
 							// 群聊成员的原文由 Main 拼了别人的发言，只有 spoken 是用户在群里亲口说的，记忆判定按它。
 							...(sessionProfiles.get(frame.session)?.group && {
 								group: typeof frame.group?.spoken === "string" ? { spoken: frame.group.spoken } : {},
@@ -2189,6 +2203,26 @@ port.on("message", async ({ data: frame }) => {
 							...(note && { note }),
 						},
 						(prompt) => runtime.submit(frame.session, prompt, frame.attachments),
+					);
+					break;
+				}
+				case "append": {
+					const spoken = spokenMark(frame.spoken);
+					if (!spoken) throw new RuntimeError("invalid-input", "补记的对话没有通话标记。");
+					const item = typeof frame.item === "string" ? frame.item : undefined;
+					if (frame.first === true || item) {
+						// 上次写完、响应却丢了（工作进程退出）的重试：已经落盘的不再写一遍。
+						const { requests } = await runtime.getSession(frame.session);
+						const written = item && requestHistory.recorded(frame.session, item);
+						const accepted = frame.first === true ? requests[0] : requests.find(({ requestId }) => requestId === written);
+						if (accepted) {
+							value = requestHistory.display(frame.session, accepted);
+							break;
+						}
+					}
+					const { input, text, startedAt, endedAt } = frame;
+					value = await requestHistory.append(frame.session, { input, spoken, ...(item && { item }) }, () =>
+						runtime.appendTurn(frame.session, { input, text, startedAt, endedAt }),
 					);
 					break;
 				}

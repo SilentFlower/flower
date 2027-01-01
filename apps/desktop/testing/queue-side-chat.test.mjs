@@ -231,6 +231,14 @@ test("排队、插话、暂停继续与侧边追问经真实 Main、worker 与�
 		["第六问"],
 	);
 	assert.equal(state.queue.paused, true);
+	// 停着的这一条转去侧边追问没成：放回排队并照旧停着，不会自己在主会话里跑起来。
+	await api.openSideChat(id);
+	desktop.failNextWorkerCall((frame) => (frame.type === "submit" ? "工作进程已退出" : undefined));
+	await assert.rejects(api.queueToSideChat(id, state.queue.items[0].id));
+	await delay(200);
+	state = await api.state();
+	assert.deepEqual([state.queue.items.map(({ input }) => input), state.queue.paused], [["第六问"], true]);
+	await api.closeSideChat(id);
 	// 运行中退出的会话在重启后列入中断横幅；全部继续时先续跑中断的请求，再发送保留的排队消息。
 	state = await desktop.state((current) => current.interrupted.length);
 	assert.deepEqual(state.interrupted, [{ id, title: state.sessions[0].title }]);

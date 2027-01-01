@@ -26,7 +26,7 @@ description: 为 Flower 桌面版开发、联调、检查、打包与验收插�
 | 在 Flower 里联调 | 手册「开发流程」第 2 步（加载开发中的插件、自动重载、开发者工具） |
 | 检查、打包、发给别人 | 手册「开发流程」第 3、4 步 |
 | 插件装不上或加载失败 | 先看「插件」页显示的原因与开发者工具控制台，再对照手册「插件包与清单」「入口与 ctx」 |
-| 企业随安装包提供的扩展（主进程工具、系统提示、页面调用、密钥、麦克风） | 手册「受信扩展（随安装包提供）」，从 [受信扩展示例](../../../apps/desktop/plugin-kit/examples/trusted-demo/) 起步 |
+| 企业随安装包提供的扩展（主进程工具、系统提示、页面调用、密钥、麦克风、往会话派活与补记） | 手册「受信扩展（随安装包提供）」，从 [受信扩展示例](../../../apps/desktop/plugin-kit/examples/trusted-demo/) 起步 |
 | 企业版登录（登录界面、静默登录、令牌刷新、退出登录） | 手册「登录扩展」，从 [演示登录](../../../apps/desktop/plugin-kit/examples/login-demo/) 起步；清单 `flower` 写 1.1 |
 | 企业审计与合规（记下会话、工具、命令、模型调用、读取与写入；在工具调用、模型请求、文件写入前拒绝或要求确认；留存文件内容） | 手册「事件与裁决」「快照」，从 [审计演示](../../../apps/desktop/plugin-kit/examples/audit-demo/) 起步；清单 `flower` 写 1.1 |
 | 企业安装包（产品名、助手名字与头像、默认皮肤、必装扩展、登录、更新地址、插件限制、只用托管模型服务、花费的显示币种、可用的搜索服务、裁决失败时放行或拒绝） | 手册「企业安装包」，`enterprise.json` 与 `package:enterprise` |
@@ -46,6 +46,7 @@ description: 为 Flower 桌面版开发、联调、检查、打包与验收插�
 - 调试受信扩展：`package:enterprise … --dev` 打企业开发包（F12 开开发者工具），之后改扩展只覆盖开发包的 `resources/extensions/<id>/` 再重启，不用重新打包；开发包不发给员工。
 - 受信扩展的主进程入口与 Flower 同进程：不做同步阻塞的重活，工具 `run` 尊重取消信号；页面调用不是身份边界，涉及业务数据的操作在主进程核对。
 - 事件与裁决：`api.on` 的监听异步调用、拿冻结副本，不要指望它影响 Flower；`api.intercept` 的裁决限时 2 秒（超时按策略 `hooks` 放行或拒绝），要快（查企业服务也要在 2 秒内回来）、尊重 `signal`。`ask` 只对 `tool.call` 有效（一定出卡、只能本次允许或拒绝），对 `model.request`、`file.write` 按拒绝；事件里没有工具输出与模型正文。快照队列处理完再 `ack`，上报失败重试、别一直不确认（队列满了按策略 `audit.full` 留缺口或拦下写入）；`next()` 的循环里自己接住错误，未接住的会落在主进程里。
+- 会话接口（1.18）：`api.sessions` 派活时 `said` 只放用户亲口说过的话，别把模型整理的任务说明放进去；`decide` 前先把要批准的内容念给用户、等到明确答复，只有这一次有效。等人的卡片由 `attention.needed` 告知，计划看 `turn.finished` 之后的 `pending()`。
 - 登录扩展：持久凭证自己用 `api.secrets` 存，Flower 只在内存里持有身份；登录界面的提交调用登记时带 `{ gate: true }`（只有它们在登录前可用），校验成功后调 `api.login.complete`；`signIn`、`refresh`、`signOut` 各限时 10 秒，尊重 `signal`。
 - 托管模型服务：`api.models.provide` 只在 `activate` 里调一次；Key 只在内存，登录成功先 `setKey` 再 `api.login.complete`，静默登录同样先给 Key，`api.on("identity")` 收到 `undefined`（退出、到期）时 `setKey()` 清空。`icon` 是包里 ≤ 64 KB 的 `.svg`/`.png`，`catalog` 只能是本接口识别的内置目录模型 ID（缺省接口是 Anthropic、DeepSeek、OpenAI 三家），模型的 `effort` 是员工没选过时的默认档（须是该模型支持的档位），用到 `icon`/`description`/`catalog`/`effort` 的扩展写 `"flower": "1.3"`。网关的搜索等写法与 Flower 默认的不同时，用 `request` 在发送前改写请求体（只作用于这个服务，不能改 `model` 与 `stream`），不支持自带搜索的模型写 `webSearch: false`，这两项写 `"flower": "1.5"`。事件与快照在企业要求登录时带 `user`，审计按它归属，别自己按登录时间反推。
 - 代码块渲染的 `render` 会在输出中反复调用（原文变了换新容器、回复完成再画一次），要快、要同步，不在别处留着 `el` 的引用。

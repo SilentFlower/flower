@@ -254,6 +254,18 @@ export interface ToolResult {
 	isError: boolean;
 }
 
+/** 补记进会话的一轮问答。 */
+export interface RecordedTurn {
+	/** 用户的话。 */
+	input: string;
+	/** 回答。 */
+	text: string;
+	/** 开始时刻，毫秒时间戳。 */
+	startedAt: number;
+	/** 结束时刻，毫秒时间戳。 */
+	endedAt: number;
+}
+
 /** 宿主对一次工具调用的描述。 */
 export interface ToolDescription {
 	/** 展示目标，例如文件名或命令原文，最多保留 1000 字。 */
@@ -530,6 +542,14 @@ export interface SubjectRuntime {
 	 * @returns 写入了新检查点时为 true，没有可归纳的新对话时为 false；失败、取消时拒绝且检查点不变
 	 */
 	compact(sessionId: string, signal?: AbortSignal): Promise<boolean>;
+
+	/**
+	 * 在会话空闲时补记一轮已经完成的问答（如语音通话里直接答完的），之后的请求看得到。不调模型、不发事件。
+	 * @param sessionId 当前主体可访问的会话，还没有记录的也可以
+	 * @param turn 问答与起止时刻
+	 * @returns 状态为成功的请求记录；运行中、有排队、文字为空或宿主执行体不支持时拒绝
+	 */
+	appendTurn(sessionId: string, turn: RecordedTurn): Promise<RequestRecord>;
 
 	/**
 	 * 在会话空闲时移除最后一轮：成功的问答，或没开始过工具、没有插话的未完成请求。删除其请求记录与本轮模型消息，

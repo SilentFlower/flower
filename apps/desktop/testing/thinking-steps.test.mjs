@@ -735,3 +735,48 @@ test("会话内的后台命令行：显示命令、用时与最新输出，可�
 	assert.equal(root.hidden, true);
 	assert.equal(intervals.size, 0);
 });
+
+test("时间线：通话里说的几轮标「语音」，同一次通话只在第一轮前写时长；交给它做的事只算到开始，挂断后又做了多久不算", () => {
+	const { window, agentUI, document } = load();
+	window.flowerMarkdown = { view: () => ({ update() {}, flush() {}, dispose() {} }) };
+	window.flowerAttachments = { view: () => Object.assign(() => {}, { dispose() {} }) };
+	window.flowerBrand = { avatar: "", name: "Flower" };
+	window.flowerUsage = { summary: () => "", details: () => [] };
+	const root = document.createElement("div");
+	const scroll = document.createElement("div");
+	scroll.append(root);
+	document.body.append(scroll);
+	const thread = agentUI.thread(root, scroll, {}, document.createElement("button"));
+	const turn = (requestId, extra) => ({
+		requestId,
+		input: requestId,
+		text: "",
+		status: "succeeded",
+		steps: [],
+		...extra,
+	});
+	const spoken = (call) => ({ call, said: "" });
+	const records = [
+		turn("typed", { runId: "run-0", startedAt: 0, endedAt: 500 }),
+		turn("hello", { spoken: spoken("a"), startedAt: 1_000, endedAt: 5_000 }),
+		turn("between", { runId: "run-1", startedAt: 6_000, endedAt: 9_000 }),
+		turn("task", { spoken: spoken("a"), runId: "run-2", startedAt: 193_000, endedAt: 900_000 }),
+		turn("again", { spoken: spoken("b"), startedAt: 1_000_000, endedAt: 1_005_000 }),
+		// 还没开始的一轮没有时刻，不影响已有的时长。
+		turn("waiting", { spoken: spoken("b"), status: "queued" }),
+	];
+	thread.update(records);
+	const shown = (selector) =>
+		[...root.children].map((node) => {
+			const found = node.querySelector(selector);
+			return found.hasAttribute("hidden") ? "" : found.textContent;
+		});
+	assert.deepEqual(shown(".call-divider"), ["", "语音通话 3 分 12 秒", "", "", "语音通话 5 秒", ""]);
+	assert.deepEqual(shown(".user-message-voice"), ["", "语音", "", "语音", "语音", "语音"]);
+	// 通话还在继续：后说的一句让时长变长。
+	thread.update([...records.slice(0, 4), turn("later", { spoken: spoken("a"), startedAt: 200_000, endedAt: 241_000 })]);
+	assert.equal(shown(".call-divider")[1], "语音通话 4 分");
+	// 只派了活、没有说完的一问一答时量不出多长，不写「1 秒」。
+	thread.update([records[3], { ...records[3], requestId: "task-2", runId: "run-3", startedAt: 800_000 }]);
+	assert.deepEqual(shown(".call-divider"), ["语音通话", ""], "后一件等前一件做完才开始，不算通话时长");
+});

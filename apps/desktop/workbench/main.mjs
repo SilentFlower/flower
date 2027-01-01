@@ -184,9 +184,9 @@ import { readOnlyCommand } from "./readonly-commands.mjs";
 import { currentRoots, mergeRenamedUsage, migrateProfile, useProfileAliases } from "./rename-migration.mjs";
 import { createRunLog } from "./run-log.mjs";
 import { createRuntimeHost } from "./runtime-host.mjs";
-import { createSessionQueue, storedQueue } from "./session-queue.mjs";
+import { createSessionQueue, storedQueue, waitingMessages } from "./session-queue.mjs";
 import { copySessionPrefix, planSessionRevision, revisionPaths } from "./session-revision.mjs";
-import { interruptedTurns, searchableTurns, searchSnippets } from "./session-search.mjs";
+import { interruptedTurns, recordedTurn, searchableTurns, searchSnippets } from "./session-search.mjs";
 import { reconcileTimes, requestSpan } from "./session-times.mjs";
 import { conversationContext, firstMessageContext, generateTitle, placeholderTitle } from "./session-title.mjs";
 import { createSessionTrace } from "./session-trace.mjs";
@@ -1444,7 +1444,14 @@ export function launchWorkbench() {
 		owner: (session) => groupChat.groupOfLane(session) ?? session,
 		isCurrent: isCurrentRun,
 		changed: announce,
-		notify: (session) => remind(session, "有问题待回答"),
+		notify(session, prompt) {
+			remind(session, "有问题待回答");
+			hooks.emit("attention.needed", {
+				session: groupChat.groupOfLane(session) ?? session,
+				requestId: prompt.requestId,
+				kind: "question",
+			});
+		},
 	});
 	// 已关闭但仍有运行收尾的侧边追问与群聊成员会话，终态写盘后再清理一次记录文件。
 	const retiredSideChats = new Set();
@@ -1453,13 +1460,32 @@ export function launchWorkbench() {
 	// 启动时识别出的上次被中断的会话；用户继续、重新发送或选择忽略后移除。
 	const interrupted = new Set();
 	let interruptedDismissed = false;
+	// 正在发出的排队消息（会话 → 排队编号）与它们各自成了哪一轮（请求 ID → 排队编号）：扩展据此把派的活与后来的一轮对上，
+	// 等待时打开的附件也据此接着能看。在「已入队」事件里就对上，不等提交返回，否则「已开始」先到时还不知道。只留最近的。
+	const dispatching = new Map();
+	const sentFrom = new Map();
+	const rememberSent = (item, requestId) => {
+		sentFrom.set(requestId, item);
+		if (sentFrom.size > 200) sentFrom.delete(sentFrom.keys().next().value);
+	};
+	/** 排队消息成了哪一轮。@param {string} item 排队编号 @returns {string | undefined} 请求 ID，还没发出或太久以前的为空 */
+	const sentAs = (item) => [...sentFrom].find(([, from]) => from === item)?.[0];
 	const modelCatalogs = new Map();
 	const modelDiscovery = new WeakMap();
 	const queue = createSessionQueue({
 		find: (id) => workbench.sessions.find((entry) => entry.id === id),
 		list: () => workbench.sessions,
 		persist: record,
-		submit: submitRequest,
+		async submit(id, item) {
+			if (!item.id) return submitRequest(id, item);
+			dispatching.set(id, item.id);
+			try {
+				return await submitRequest(id, item);
+			} finally {
+				dispatching.delete(id);
+			}
+		},
+		append: appendTurn,
 		steer: (id, runId, item) => {
 			if (!host) throw new Error("工作进程已关闭");
 			// 插话也是用户亲口说的：里面的网址与直接提交的一样，打开时不用再问。
@@ -1732,7 +1758,7 @@ export function launchWorkbench() {
 			compacting.size +
 			firstSends.size +
 			shells.running() +
-			workbench.sessions.reduce((count, session) => count + (session.queuePaused ? 0 : storedQueue(session).length), 0)
+			workbench.sessions.reduce((count, session) => count + (session.queuePaused ? 0 : waitingMessages(session).length), 0)
 		);
 	}
 	/**
@@ -2235,7 +2261,11 @@ export function launchWorkbench() {
 		if (!gate.isOpen()) throw new Error("请先登录");
 		// 只记用户亲口写的网址：伙伴交来的事、群里别人的发言与目标续轮的提示都不是用户写的，不能借它们放行网址。
 		if (!frame.delegated && !frame.goal?.continued && !frame.follow)
-			knownLinks.said(frame.session, frame.group ? frame.group.spoken : frame.input);
+			knownLinks.said(
+				frame.session,
+				// 通话里交来的任务说明是通话模型整理的，里面的网址不算用户给的，只认用户这次通话里说过的话。
+				frame.group ? frame.group.spoken : frame.spoken ? frame.spoken.said : frame.input,
+			);
 		// 能不能操作电脑在这里定下，worker 只照着给工具；之后每一步仍按当时的开关与权限档再查。
 		// 新对话的第一条消息发出时会话还是草稿，没进列表。群聊成员与伙伴往来两处都没有，不给。
 		const owner = workbench.sessions.find(({ id }) => id === frame.session) ?? drafts.get(frame.session);
@@ -2327,7 +2357,7 @@ export function launchWorkbench() {
 						toolAllows: storedAllows(entry.toolAllows),
 						delegates: storedDelegates(entry.delegates),
 						queue: items.length ? items : undefined,
-						queuePaused: items.length ? true : undefined,
+						queuePaused: waitingMessages(entry).length ? true : undefined,
 					};
 				}),
 				selected: [...sessions, ...groups].some(({ id }) => id === stored?.selected) ? stored.selected : "",
@@ -2421,6 +2451,7 @@ export function launchWorkbench() {
 			for (const owner of [...workbench.sessions]) {
 				const { turns, span } = await indexedSession(owner.id);
 				if (interruptedTurns(turns)) interrupted.add(owner.id);
+				queue.catchUp(owner.id);
 				// 扫描期间会话可能已被删除，只改仍在列表中的条目。
 				if (workbench.sessions.includes(owner) && reconcileTimes(owner, span)) timed = true;
 				// 补做上次退出前没来得及整理的摘要；起点或清空之前的活动不整理，是否真要整理由 summarizeSession 判断。
@@ -2472,7 +2503,7 @@ export function launchWorkbench() {
 		const activeSessions = new Set([...activeRequests.values()].map(({ session, parent }) => parent ?? session));
 		// 已归档会话不在右栏列出；归档前已确认它没有运行中的任务与后台命令。
 		const owners = workbench.sessions.filter(
-			(owner, index) => !owner.archived && (index < 60 || activeSessions.has(owner.id) || storedQueue(owner).length),
+			(owner, index) => !owner.archived && (index < 60 || activeSessions.has(owner.id) || waitingMessages(owner).length),
 		);
 		const awaiting = new Set([...approvals.values()].map(({ prompt }) => prompt.requestId));
 		const activeChildren = new Set(
@@ -2497,7 +2528,7 @@ export function launchWorkbench() {
 				const active = new Set(
 					[...activeRequests].filter(([, request]) => request.session === id).map(([request]) => request),
 				);
-				const merged = mergeBackground(tasks, storedQueue(owner), {
+				const merged = mergeBackground(tasks, waitingMessages(owner), {
 					workspaceId: recordId(workspace),
 					active,
 					approvals: awaiting,
@@ -4848,7 +4879,9 @@ export function launchWorkbench() {
 			...(parent && { parent }),
 			...(user && { user }),
 		};
-		if (event.type === "started") hooks.emit("turn.started", base);
+		// 排过队的一轮带上排队编号：派活时拿到的是它，这时才知道成了哪一轮。
+		const queued = sentFrom.get(event.requestId);
+		if (event.type === "started") hooks.emit("turn.started", { ...base, ...(queued && { queued }) });
 		else if (event.type === "terminal") hooks.emit("turn.finished", { ...base, status: event.status });
 		else if (event.type === "tool_started")
 			hooks.emit("tool.called", {
@@ -5043,7 +5076,7 @@ export function launchWorkbench() {
 			...(remember && { remember }),
 		};
 		const answer = await new Promise((resolve) => {
-			// by：user（用户在卡片上回答）、permission（切换权限档后重判结束）、cancel（运行停止或取消）。
+			// by：user（用户在卡片上回答）、voice（扩展代用户口头回答）、permission（切换权限档后重判结束）、cancel（运行停止或取消）。
 			const finish = (decision, by = "cancel") => {
 				if (!approvals.delete(id)) return;
 				signal.removeEventListener("abort", abort);
@@ -5059,6 +5092,7 @@ export function launchWorkbench() {
 				owner.id,
 				`${subagent ? "子代理" : owner.via ? `「${owner.name}」` : ""}需要你批准${approvalActions[request.category]}`,
 			);
+			hooks.emit("attention.needed", { session: cardOwner(prompt), requestId, kind: "approval" });
 		});
 		return decided(answer.decision, answer.by, forced);
 	}
@@ -5367,8 +5401,9 @@ export function launchWorkbench() {
 				const parent = event.parent?.sessionId;
 				if (type === "queued" && drafts.has(session)) {
 					const first = firstSends.get(session);
-					if (first) promoteDraft(first.owner, first.input);
+					if (first) promoteDraft(first.owner, first.input, first.keep);
 				}
+				if (type === "queued" && dispatching.has(session)) rememberSent(dispatching.get(session), requestId);
 				const added = type === "queued" && !activeRequests.has(requestId);
 				// 从接受到开始之间要存盘、核对权限和准备工具；超过 1 秒记下耗时，便于排查「一直没开始」。
 				const queuedAt = type === "started" ? activeRequests.get(requestId)?.queuedAt : undefined;
@@ -6767,6 +6802,9 @@ export function launchWorkbench() {
 		}
 	}
 
+	/** 审批卡显示在哪个界面：群聊成员的在群里，往来记录的在发起对话里。@param {object} prompt 审批卡 @returns {string} 会话或群 */
+	const cardOwner = (prompt) => prompt.group ?? prompt.via ?? prompt.session;
+
 	/**
 	 * 改档位后按新档位重新裁决本会话（含子代理）等待中的审批，不再需要询问的立即结束等待。
 	 * 切到完全访问放行，切到只读按只读拒绝，命中拒绝规则的拒绝，其余继续等待。
@@ -6783,17 +6821,23 @@ export function launchWorkbench() {
 				entry.finish(decision, "permission");
 		}
 	}
-	handle("decide-approval", async (id, choice, prefixLength) => {
+	/**
+	 * 裁决一张审批卡，点卡片与扩展代用户裁决都走这里：放行前按当前权限再核对一次。
+	 * @param {string} id 审批编号 @param {"once" | "session" | "always" | "deny"} choice 选择 @param {number} [prefixLength] 记住的前缀词数
+	 * @param {{by?: "user" | "voice"}} [options] 裁决来源：user 为在卡片上点的，只认当前界面；voice 为扩展代用户说的，不要求停在那个会话
+	 * @returns {Promise<boolean>} 有没有按选择生效
+	 */
+	async function decideApproval(id, choice, prefixLength, { by = "user" } = {}) {
 		const entry = approvals.get(id);
 		if (!entry) return false;
 		if (!isCurrentRun(entry.prompt)) {
 			entry.finish("deny");
 			return false;
 		}
-		if ((entry.prompt.group ?? entry.prompt.via ?? entry.prompt.session) !== workbench.selected) return false;
+		if (by === "user" && cardOwner(entry.prompt) !== workbench.selected) return false;
 		if (!["once", "session", "always", "deny"].includes(choice)) throw new Error("无效的审批选择。");
 		if (choice === "deny") {
-			entry.finish("deny", "user");
+			entry.finish("deny", by);
 			return true;
 		}
 		if (entry.forced && choice !== "once")
@@ -6827,9 +6871,10 @@ export function launchWorkbench() {
 			// 保存期间任务可能已取消，审批随之收回。
 			if (approvals.get(id) !== entry) return false;
 		}
-		entry.finish("allow", "user");
+		entry.finish("allow", by);
 		return true;
-	});
+	}
+	handle("decide-approval", (id, choice, prefixLength) => decideApproval(id, choice, prefixLength));
 	handle("list-permission-rules", async () => {
 		const stored = await permissionRules.all();
 		return Object.entries(stored).map(([id, rules]) => {
@@ -7256,11 +7301,17 @@ export function launchWorkbench() {
 		void record().catch(() => {});
 	}
 
-	function promoteDraft(owner, input) {
+	/**
+	 * 草稿的第一条被接受，转为正式会话。
+	 * @param {object} owner 草稿 @param {string} input 起名的依据
+	 * @param {boolean} [keep] 这一条没带走输入框里的附件（扩展代发、补记的），留在会话的草稿里
+	 * @returns {void}
+	 */
+	function promoteDraft(owner, input, keep = false) {
 		if (!drafts.delete(owner.id)) return;
 		draftAssetIntents.delete(owner.id);
 		owner.title = placeholderTitle(input) || owner.title;
-		delete owner.attachments;
+		if (!keep) delete owner.attachments;
 		delete owner.placed;
 		addAcceptedSession(owner);
 	}
@@ -7879,15 +7930,16 @@ export function launchWorkbench() {
 	 * 向侧边追问提交一条文字消息；侧边追问不排队，回答期间拒绝新消息。
 	 * @param {object} side 侧边追问记录
 	 * @param {string} text 消息原文
+	 * @param {string} [skill] 选用的技能 @param {{call: string, said: string}} [spoken] 从排队栏转来的派活带着通话标记
 	 * @returns {Promise<object>} 请求记录
 	 */
-	async function submitSideChat(side, text, skill) {
+	async function submitSideChat(side, text, skill, spoken) {
 		if (typeof text !== "string" || !text.trim() || text.length > 16000)
 			throw new Error("请输入有效任务说明，最多 16000 字符");
 		if (!model) throw new Error("请先配置模型。");
 		if (sessionBusy(side.id)) throw new Error("侧边追问正在回答，请稍候或先停止。");
 		const runtime = await getSideRuntime(side);
-		return submitRun(runtime, { session: side.id, input: text, ...(skill && { skill }) });
+		return submitRun(runtime, { session: side.id, input: text, ...(skill && { skill }), ...(spoken && { spoken }) });
 	}
 	handle("submit-side-chat", (parent, text) => serializeTaskChange(() => submitSideChat(sideChatOf(parent), text)));
 	handle("queue-to-side-chat", (parent, itemId) =>
@@ -7895,12 +7947,15 @@ export function launchWorkbench() {
 			const owner = queueOwner(parent, itemId);
 			const side = sideChatOf(parent);
 			if (sessionBusy(side.id)) throw new Error("侧边追问正在回答，请稍候或先停止。");
+			const paused = owner.queuePaused === true;
+			const revision = runtimeRevision;
 			const item = await queue.take(parent, itemId);
 			let record;
 			try {
-				record = await submitSideChat(side, item.input, item.skill);
+				record = await submitSideChat(side, item.input, item.skill, item.spoken);
 			} catch (error) {
-				await queue.restore(parent, item);
+				// 转发途中工作进程退出了：那时这一条不在队列里，没跟着暂停，放回时补上，不能自己在主会话里跑起来。
+				await queue.restore(parent, item, paused || runtimeRevision !== revision);
 				throw error;
 			}
 			// 侧边追问只收文字，附件留在主会话的附件目录，不再被引用时回收。
@@ -9380,7 +9435,12 @@ export function launchWorkbench() {
 				if (waiting) ref = waiting.attachments?.find((item) => item.id === key);
 				else {
 					snapshot = await imageSnapshot(id);
-					({ ref, record } = historyReference(snapshot, requestId, key));
+					// 等待时打开的预览拿的是排队编号：插话送达后在所插的那一轮里，排队发出后是它成了的那一轮。
+					const turn =
+						snapshot?.requests.find(({ steers }) => steers?.some(({ steerId }) => steerId === requestId))?.requestId ??
+						sentAs(requestId) ??
+						requestId;
+					({ ref, record } = historyReference(snapshot, turn, key));
 				}
 			}
 			if (!ref) throw new Error("没有找到这个附件。");
@@ -9410,6 +9470,8 @@ export function launchWorkbench() {
 	handle("history", (id) =>
 		serializeTaskChange(async () => {
 			const runtime = await getSessionRuntime(id);
+			// 工作进程崩溃时留下的补记：打开这个会话时补上，写完会再通知页面重读。
+			queue.catchUp(id);
 			return withUsage(id, await runtime.call("history", { session: id }));
 		}),
 	);
@@ -9736,6 +9798,7 @@ export function launchWorkbench() {
 			const plan = original?.plan === true;
 			const approve = original?.approve;
 			const agent = original?.agent?.name;
+			const spoken = original?.spoken;
 			const sent = record.attachments ?? (typeof original?.file === "string" ? [fileReference(original.file)] : []);
 			// 移到工作区之前的一轮，附件与改过的文件都在原来的文件夹里。
 			const earlier = snapshot.requests.indexOf(record) < earlierCount(snapshot.requests, owner.workspace.from);
@@ -9824,6 +9887,7 @@ export function launchWorkbench() {
 				plan,
 				approve,
 				agent,
+				spoken,
 			});
 			return { ...resent, undone, unresolved };
 		}),
@@ -10001,13 +10065,15 @@ export function launchWorkbench() {
 	/**
 	 * 读取会话中可重新发送的未完成请求及其原附件。
 	 * @param {string} id 会话 ID
-	 * @param {string} [requestId] 请求 ID，缺省时取最后一条
+	 * @param {string} [requestId] 请求 ID，缺省时取最后真正做过的一条（补记可能排在它后面写进来）
 	 * @returns {Promise<{runtime: object, record: object, refs: object[], count: number}>} 运行时、历史行、原附件与会话的轮数
 	 */
 	async function unfinishedRequest(id, requestId) {
 		const runtime = await getSessionRuntime(id);
 		const rows = await runtime.call("history", { session: id });
-		const record = requestId ? rows.find((entry) => entry.requestId === requestId) : rows.at(-1);
+		const record = requestId
+			? rows.find((entry) => entry.requestId === requestId)
+			: rows.findLast((row) => !recordedTurn(row));
 		if (!record || !["failed", "cancelled", "interrupted", "denied"].includes(record.status) || !record.input)
 			throw new Error("只能重试或编辑未完成的请求。");
 		// 早期记录只有单个工作区文件字段，按同样的引用格式恢复。
@@ -10074,11 +10140,11 @@ export function launchWorkbench() {
 	/**
 	 * 把一条消息直接提交给运行时。会话有目标时附上目标标记与只交给模型的进度说明，提交后登记为目标的一轮。
 	 * @param {string} id 会话 ID
-	 * @param {{input: string, attachments?: object[], skill?: string, plan?: true, approve?: object, agent?: string, continued?: true, follow?: object[]}} item
-	 * 消息原文、附件、可选技能、计划或批准标记、点名的子代理，是否为目标自动续出的一轮，以及后台命令跑完后自动接着做时的结果
+	 * @param {{input: string, attachments?: object[], skill?: string, plan?: true, approve?: object, agent?: string, spoken?: {call: string, said: string}, continued?: true, follow?: object[]}} item
+	 * 消息原文、附件、可选技能、计划或批准标记、点名的子代理、通话标记，是否为目标自动续出的一轮，以及后台命令跑完后自动接着做时的结果
 	 * @returns {Promise<object>} 运行时请求记录
 	 */
-	async function submitRequest(id, { input, attachments = [], skill, plan, approve, agent, continued, follow }) {
+	async function submitRequest(id, { input, attachments = [], skill, plan, approve, agent, spoken, continued, follow }) {
 		requireWritableWorkbench();
 		if (!model) throw new Error("请先配置模型。");
 		requireImageSupport(attachments, id);
@@ -10099,6 +10165,7 @@ export function launchWorkbench() {
 			...(plan && { plan: true }),
 			...(approve && { approve }),
 			...(agent && { agent }),
+			...(spoken && { spoken }),
 			...(goal && { goal: goal.frame }),
 			...(goal?.note && { goalNote: goal.note }),
 			...(follow && { follow: true }),
@@ -10110,6 +10177,22 @@ export function launchWorkbench() {
 			shells.tell(ids);
 		}
 		goal?.commit?.(accepted.requestId);
+		return accepted;
+	}
+
+	/**
+	 * 把通话里已经答完的一问一答写进会话，不调模型。
+	 * @param {string} id 会话 ID
+	 * @param {{id?: string, input: string, spoken: {call: string, said: string}, reply: {text: string, startedAt: number, endedAt: number}}} turn 问答，排过队的带排队编号
+	 * @returns {Promise<object>} 请求记录
+	 */
+	async function appendTurn(id, { id: item, input, spoken, reply }) {
+		requireWritableWorkbench();
+		const runtime = await getSessionRuntime(id);
+		const accepted = await runtime.call("append", { session: id, input, ...reply, spoken, ...(item && { item }) });
+		touchSession(id, true);
+		// 补记没有运行事件，页面要另行通知：正打开的马上重读，其他的下次打开时重读。
+		send({ kind: "history-changed", session: id });
 		return accepted;
 	}
 
@@ -10139,9 +10222,11 @@ export function launchWorkbench() {
 	 * @param {boolean} [plan] 是否为计划消息
 	 * @param {string} [agent] 点名的子代理
 	 * @param {string} [naming] 给会话和文件夹起名的依据，缺省为消息文字
+	 * @param {{spoken?: {call: string, said: string}, reply?: {text: string, startedAt: number, endedAt: number}}} [voice]
+	 *   扩展代发的第一条：spoken 为通话标记，有 reply 时是补记的一问一答、不调模型；输入框里的附件都留着
 	 * @returns {Promise<object>} 请求记录
 	 */
-	async function submitFirst(owner, input, attachments, skill, plan, agent, naming = input) {
+	async function submitFirst(owner, input, attachments, skill, plan, agent, naming = input, { spoken, reply } = {}) {
 		const { id } = owner;
 		// 直接对话到这时才按首条消息定下文件夹，之后重试、恢复与分叉都沿用。
 		if (owner.workspace.direct && !owner.placed) {
@@ -10163,20 +10248,23 @@ export function launchWorkbench() {
 			...partnerFrame(owner),
 			...delegateFrame(owner),
 		});
-		const goal = goals.marker(owner);
+		const goal = reply ? undefined : goals.marker(owner);
 		let first;
 		try {
-			first = await submitRun(runtime, {
-				session: id,
-				input,
-				attachments,
-				first: true,
-				...(skill && { skill }),
-				...(plan && { plan: true }),
-				...(agent && { agent }),
-				...(goal && { goal: goal.frame }),
-				...(goal?.note && { goalNote: goal.note }),
-			});
+			first = reply
+				? await runtime.call("append", { session: id, input, ...reply, spoken, first: true })
+				: await submitRun(runtime, {
+						session: id,
+						input,
+						attachments,
+						first: true,
+						...(skill && { skill }),
+						...(plan && { plan: true }),
+						...(agent && { agent }),
+						...(spoken && { spoken }),
+						...(goal && { goal: goal.frame }),
+						...(goal?.note && { goalNote: goal.note }),
+					});
 		} catch (error) {
 			// IPC 可能在原子落盘后中断。以本机快照为准，避免把已接收的任务再次发送。
 			first = await acceptedFirst(sessionsDirectory, owner);
@@ -10187,7 +10275,9 @@ export function launchWorkbench() {
 			}
 		}
 		goal?.commit?.(first.requestId);
-		promoteDraft(owner, naming);
+		promoteDraft(owner, naming, Boolean(spoken));
+		// 补记不调模型，也不为它起名：先用这句话作标题，等真正派活或发消息时再起。
+		if (reply) owner.titlePending = true;
 		try {
 			await record();
 			await finishFirstIntent(sessionsDirectory, id).catch(() => {});
@@ -10196,13 +10286,68 @@ export function launchWorkbench() {
 			announce();
 			send({ kind: "notice", session: id, tone: "error", text: "消息已发送。会话列表暂未保存，重开时可恢复。" });
 		}
-		suggestFirstTitle(owner, naming, placeholderTitle(naming));
+		if (!reply) suggestFirstTitle(owner, naming, placeholderTitle(naming));
 		return first;
+	}
+
+	// 第一条由扩展代发的会话：页面还以为是草稿时发来的消息不是连点，按正式会话接着排。
+	const spokenFirsts = new Set();
+	/**
+	 * 占住草稿的首发：键盘发送、扩展派活与补记共用，谁先占到谁发第一条，后到的等它落定后按正式会话排队。
+	 * @param {object} owner 草稿 @param {string} input 起名的依据 @param {{keep?: boolean}} [options] keep 为扩展代发，输入框里的附件留着
+	 * @returns {object} 占位，交给 releaseFirst
+	 */
+	function claimFirst(owner, input, { keep = false } = {}) {
+		const claim = { owner, input, keep };
+		firstSends.set(owner.id, claim);
+		return claim;
+	}
+	/** 放开自己占的首发；已被后来的换掉时不动。@param {object} [claim] 占位 @returns {void} */
+	function releaseFirst(claim) {
+		if (claim && firstSends.get(claim.owner.id) === claim) firstSends.delete(claim.owner.id);
+	}
+
+	/**
+	 * 扩展代用户发一条：派活或补记一问一答。不要求停在那个会话，不碰输入框与它的附件。
+	 * @param {string} id 会话或还没发过消息的草稿 @param {string} input 任务说明或提问
+	 * @param {{call: string, said: string}} spoken 通话标记 @param {{text: string, startedAt: number, endedAt: number}} [reply] 有它时是补记
+	 * @returns {Promise<object>} 请求记录，或 {queued: 排队编号}
+	 */
+	function sendSpoken(id, input, spoken, reply) {
+		requireWritableWorkbench();
+		const draft = drafts.get(id);
+		let claim = draft && !firstSends.has(id) ? claimFirst(draft, input, { keep: true }) : undefined;
+		return serializeTaskChange(async () => {
+			if (!gate.isOpen()) throw new Error("请先登录");
+			if (!model) throw new Error("请先配置模型。");
+			// 等待期间键盘可能已经发出第一条：重新看还是不是草稿。
+			const first = drafts.get(id);
+			const owner = first ?? findSession(id);
+			// 目标的第一轮要用户自己写清楚；补记不跑模型，不受影响。
+			if (!reply && owner.goalDraft) throw new Error("「目标」开着，请先关掉再交给它做。");
+			const plan = owner.planMode === true;
+			let accepted;
+			if (first) {
+				claim ??= claimFirst(first, input, { keep: true });
+				spokenFirsts.add(id);
+				accepted = await submitFirst(first, input, [], undefined, plan, undefined, input, { spoken, reply });
+			} else {
+				// 补记不影响上次被中断的那一轮，仍可继续。
+				if (!reply) interrupted.delete(id);
+				accepted = reply
+					? await queue.record(owner, { input, spoken, reply })
+					: await queue.accept(owner, input, [], undefined, { plan, spoken });
+				if (owner.titlePending && !reply) await startAutoTitle(owner, input);
+			}
+			return accepted;
+		}).finally(() => releaseFirst(claim));
 	}
 
 	handle("submit", (id, text, firstOnly = false, skill, options) => {
 		const draft = drafts.get(id);
-		if (firstSends.has(id) || (firstOnly === true && !draft)) throw new Error("草稿首条消息已经在发送或已发送。");
+		const sending = firstSends.get(id);
+		if (sending ? !sending.keep : firstOnly === true && !draft && !spokenFirsts.has(id))
+			throw new Error("草稿首条消息已经在发送或已发送。");
 		if (
 			options !== undefined &&
 			(options === null ||
@@ -10213,7 +10358,7 @@ export function launchWorkbench() {
 				(options.agent !== undefined && (typeof options.agent !== "string" || !options.agent || options.agent.length > 64)))
 		)
 			throw new Error("无效的提交选项。");
-		if (draft) firstSends.set(id, { owner: draft, input: text });
+		let claim = draft && !sending ? claimFirst(draft, text) : undefined;
 		const stops = queue.stops(id);
 		return serializeTaskChange(async () => {
 			if (typeof text !== "string" || text.length > 16000) throw new Error("请输入有效任务说明，最多 16000 字符");
@@ -10226,7 +10371,12 @@ export function launchWorkbench() {
 			if (!written && owner.goalDraft) throw new Error("设为目标时，请写明要做到什么。");
 			const input = written ? text : attachmentWords;
 			const naming = written ? text : await attachmentNaming(id, refs);
-			if (draft) firstSends.set(id, { owner: draft, input: naming });
+			// 扩展代发的第一条可能刚好在前面落定：重新看还是不是草稿。
+			const first = drafts.get(id);
+			if (first) {
+				claim ??= claimFirst(first, naming);
+				claim.input = naming;
+			}
 			if (skill !== undefined)
 				await skills.resolve(
 					owner.workspace,
@@ -10257,7 +10407,7 @@ export function launchWorkbench() {
 				if (previousGoal) owner.goal = previousGoal;
 				else delete owner.goal;
 			};
-			if (draft) {
+			if (first) {
 				try {
 					return await submitFirst(owner, input, refs, skill, plan, agent, naming);
 				} catch (error) {
@@ -10280,12 +10430,19 @@ export function launchWorkbench() {
 			}
 			if (owner.titlePending) await startAutoTitle(owner, naming);
 			return record;
-		}).finally(() => firstSends.delete(id));
+		}).finally(() => releaseFirst(claim));
 	});
-	handle("approve-plan", (id, requestId, toolCallId, options) =>
+
+	/**
+	 * 批准一份计划并接着执行，点计划卡与扩展代用户批准都走这里。
+	 * @param {string} id 会话 @param {string} requestId 计划所在的一轮 @param {string} toolCallId 提交计划的调用
+	 * @param {{goal?: true}} [options] goal 为批准并持续执行 @param {{spoken?: true}} [source] spoken 为扩展代用户批准，不要求停在那个会话
+	 * @returns {Promise<object>} 请求记录，或 {queued: 排队编号}
+	 */
+	const approvePlan = (id, requestId, toolCallId, options, { spoken = false } = {}) =>
 		serializeTaskChange(async () => {
 			requireWritableWorkbench();
-			if (workbench.selected !== id) throw new Error("会话已切换，请在当前会话操作。");
+			if (!spoken && workbench.selected !== id) throw new Error("会话已切换，请在当前会话操作。");
 			const owner = findSession(id);
 			if (
 				typeof requestId !== "string" ||
@@ -10327,8 +10484,8 @@ export function launchWorkbench() {
 				if (planned) await changePlanMode(owner, true).catch(() => {});
 				throw error;
 			}
-		}),
-	);
+		});
+	handle("approve-plan", (id, requestId, toolCallId, options) => approvePlan(id, requestId, toolCallId, options));
 	handle("rename-session-ai", (id) =>
 		serializeTaskChange(async () => {
 			requireWritableWorkbench();
@@ -10366,7 +10523,12 @@ export function launchWorkbench() {
 			requireImageSupport(refs, id);
 			const owner = findSession(id);
 			// 计划与批准标记沿用原请求，当前草稿不受影响。
-			const marks = { plan: record.plan, approve: record.approve, agent: record.agent?.name };
+			const marks = {
+				plan: record.plan,
+				approve: record.approve,
+				agent: record.agent?.name,
+				spoken: record.spoken,
+			};
 			interrupted.delete(id);
 			// 什么都没做过的最后一轮在原处重来。能不能去掉由运行时核对：做过操作的、后面又有新一轮的会被拒绝。
 			if (!sessionBusy(id) && !storedQueue(owner).length && !owner.queuePaused && !subagentsBusy(id)) {
@@ -10423,6 +10585,7 @@ export function launchWorkbench() {
 							...(record.plan && { plan: true }),
 							...(record.approve && { approve: record.approve }),
 							...(record.agent && { agent: record.agent.name }),
+							...(record.spoken && { spoken: record.spoken }),
 							createdAt: Date.now(),
 						});
 						await queue.resume(id);
@@ -10431,6 +10594,7 @@ export function launchWorkbench() {
 							plan: record.plan,
 							approve: record.approve,
 							agent: record.agent?.name,
+							spoken: record.spoken,
 						});
 					interrupted.delete(id);
 				} catch {
@@ -10519,13 +10683,109 @@ export function launchWorkbench() {
 		if (delegateOf(id)) return cancelDelegation(requestId);
 		findSession(id);
 		if (!host) throw new Error("工作进程已关闭");
-		// 用户主动停止后队列暂停，避免下一条消息立即开始；留下的后台命令跑完也不再自动接着做。
+		// 用户主动停止后队列暂停，避免下一条消息立即开始。
 		queue.pause(id);
+		return stopRequest(id, requestId, runId);
+	});
+	/**
+	 * 停下一轮：已开始的直接停，还没开始的撤下。留下的后台命令跑完也不再自动接着做。
+	 * @param {string} id 会话 @param {string} requestId 请求 @param {string} [runId] 运行编号，还没开始时没有
+	 * @returns {Promise<object>} 请求记录
+	 */
+	async function stopRequest(id, requestId, runId) {
 		shells.dismiss(id);
 		if (runId) return cancelRun(id, requestId, runId);
 		const record = await host.call("cancel-queued", { session: id, requestId });
 		return record.status === "running" && record.runId ? cancelRun(id, requestId, record.runId) : record;
-	});
+	}
+
+	/**
+	 * 扩展停下它派的一件事：在跑的只停这一轮，还在排队的撤掉。不暂停队列，用户自己发的照常接着做。
+	 * @param {string} id 会话 @param {string} target 请求编号，或派活时拿到的排队编号
+	 * @returns {Promise<boolean>} 有没有停下，已经结束的为 false
+	 */
+	async function cancelSpoken(id, target) {
+		const owner = findSession(id);
+		const stop = async () => {
+			const requestId = activeRequests.has(target) ? target : sentAs(target);
+			const active = activeRequests.get(requestId);
+			if (!host || active?.session !== id) return false;
+			await stopRequest(id, requestId, active.running ? active.runId : undefined);
+			return true;
+		};
+		if (await stop()) return true;
+		const taken = await serializeTaskChange(async () => {
+			if (!storedQueue(owner).some((item) => item.id === target)) return false;
+			const removed = await queue.take(id, target);
+			await discardUnused(owner, removed.attachments ?? []);
+			return true;
+		});
+		// 等着改队列的这会儿它可能刚好发出去了。
+		return taken || stop();
+	}
+
+	/**
+	 * 会话正在等人的那张卡：批准、提问，或停下来等着批准的计划。
+	 * @param {string} id 会话 @returns {Promise<object | undefined>} 卡片，字段与界面上的卡片一致；没有时为空
+	 */
+	async function pendingCard(id) {
+		if (drafts.has(id)) return undefined;
+		const owner = findSession(id);
+		const approval = [...approvals.values()].find(({ prompt }) => cardOwner(prompt) === id)?.prompt;
+		if (approval) {
+			// 「本会话」「始终」的记住方式不给：口头只能允许这一次。
+			const { session, child, runId, workspace, remember, prefix, prefixes, ...card } = approval;
+			return structuredClone({ kind: "approval", ...card });
+		}
+		const question = questions.waiting(id);
+		if (question)
+			return structuredClone({
+				kind: "question",
+				id: question.id,
+				requestId: question.requestId,
+				questions: question.questions,
+			});
+		if (sessionBusy(id) || storedQueue(owner).some(({ approve }) => approve)) return undefined;
+		const row = (await sessionHistory(id)).findLast(({ plans }) => plans?.some(({ state }) => state === "pending"));
+		const plan = row?.plans.find(({ state }) => state === "pending");
+		return (
+			plan && {
+				kind: "plan",
+				requestId: row.requestId,
+				toolCallId: plan.toolCallId,
+				title: plan.title,
+				body: plan.body,
+			}
+		);
+	}
+
+	/** 会话的历史行，草稿还没有。@param {string} id 会话 @returns {Promise<object[]>} 历史行 */
+	async function sessionHistory(id) {
+		if (drafts.has(id)) return [];
+		findSession(id);
+		return (await getSessionRuntime(id)).call("history", { session: id });
+	}
+
+	// 受信扩展的 api.sessions：实时语音通话这类扩展用它派活、补记、读结果与代用户裁决。
+	const sessionAccess = {
+		// 与页面调用同一道关：退出登录或身份到期后，迟到的「可以」不能再放行。
+		check() {
+			if (!gate.isOpen()) throw new Error("请先登录");
+		},
+		current: () =>
+			drafts.has(workbench.selected) || workbench.sessions.some((entry) => entry.id === workbench.selected)
+				? workbench.selected
+				: undefined,
+		history: sessionHistory,
+		send: sendSpoken,
+		record: (id, { input, reply }, spoken) => sendSpoken(id, input, spoken, reply),
+		cancel: cancelSpoken,
+		pending: pendingCard,
+		decide: (card, choice) => decideApproval(card, choice, undefined, { by: "voice" }),
+		answer: (card, selection) => questions.answer(card, selection, { anywhere: true }),
+		approvePlan: (id, requestId, toolCallId) => approvePlan(id, requestId, toolCallId, undefined, { spoken: true }),
+		answerOf: finalAnswer,
+	};
 	// 只读元信息：限当前会话工作区内符合产物格式的路径，不启动外部程序，按修改时间与大小缓存。
 	const artifactInfos = new Map();
 	handle("artifact-info", (id, path) =>
@@ -10675,6 +10935,7 @@ export function launchWorkbench() {
 			login: enterprise?.login?.extension,
 			hooks,
 			models: provideModels,
+			sessions: sessionAccess,
 			...(enterprise && { spoolLimit: enterprise.audit.bytes }),
 		});
 		void extensionHost.ready.then(extensionsSettle);

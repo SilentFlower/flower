@@ -1,13 +1,13 @@
 # 轮次回退与空闲会话缓存生命周期
 
-> 从 `event-persistence.md` 拆出，覆盖移除最后一轮（`removeLastTurn`）与空闲会话驱逐/故障缓存清理（`sessionCache` / `evictSession`）。
+> 从 `event-persistence.md` 拆出，覆盖移除最后一轮（`removeLastTurn`）、补记一轮（`appendTurn`）与空闲会话驱逐/故障缓存清理（`sessionCache` / `evictSession`）。
 
 ## Scenario: 移除最后一轮（removeLastTurn）
 
 ### 1. Scope / Trigger
 
 - 触发：改动 `SubjectRuntime.removeLastTurn`、`context-window.ts` 的 `checkpointWithin`，或宿主实现「重新回答」一类需要在原会话删掉最后一轮问答的功能。
-- 这是除手动压缩外唯一会改写既有 `requests`/`messages` 的入口，只供宿主在会话空闲时调用；code-reviewer 与企业宿主不调用，行为不变。
+- 这是除手动压缩外唯一会改写既有 `requests`/`messages` 的入口（`appendTurn` 只追加），只供宿主在会话空闲时调用；code-reviewer 与企业宿主不调用，行为不变。
 
 ### 2. Signatures
 
@@ -51,6 +51,14 @@ export function checkpointWithin(history: readonly AgentMessage[], checkpoint?: 
   - 非最后一轮拒绝，运行中与排队时拒绝，`createExecution` 拒绝；
   - 检查点覆盖这一轮时删除，只覆盖前文时保留；
   - 本轮子代理置为已送达，更早轮次的未送达结果不变。
+
+## Scenario: 补记一轮已完成的问答（appendTurn）
+
+- 触发：改动 `SubjectRuntime.appendTurn`，或宿主要把在别处答完的问答（如语音通话）写进会话。
+- `appendTurn(sessionId, { input, text, startedAt, endedAt })` → 一条 `succeeded` 请求，没有 `runId`；同时追加提问与回答两条模型消息，提问带 `flowerRequestId`、请求带 `userMessageIndex`，与真正跑过的一轮一样，之后移除、分叉、压缩都按它定位。回答用量全为 0，不影响用量统计。
+- 整份落盘，不发事件、不调模型，检查点不动。空会话可用。
+- 有活动运行、压缩或排队请求，宿主自带执行体（`createExecution`），文字为空，时刻不对时抛 `invalid-input`。运行时不排队，先后由宿主排。
+- 测试：`packages/agent-runtime/test/context-window.test.ts`「补记一轮问答」。
 
 ## Scenario: 空闲会话内存驱逐与故障缓存清理（sessionCache / evictSession）
 

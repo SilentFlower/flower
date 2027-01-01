@@ -42,15 +42,15 @@ const chars = (value) => [...value];
 /**
  * 会话记录里已结束、有内容的轮次：原话、回复正文与结束时间，不含工具结果。
  * @param {object | undefined} snapshot 会话记录文件
- * @returns {{requestId: string, input: string, text: string, endedAt: number}[]} 轮次，按时间顺序
+ * @returns {{requestId: string, input: string, said?: string, text: string, endedAt: number}[]} 轮次，按时间顺序
  */
 export function finishedTurns(snapshot) {
 	const requests = Array.isArray(snapshot?.requests) ? snapshot.requests : [];
 	// searchableTurns 与 requests 一一对应，结束时间从同一下标的请求取。
-	return searchableTurns(snapshot).flatMap(({ requestId, input, text, status }, index) => {
+	return searchableTurns(snapshot).flatMap(({ requestId, input, said, text, status }, index) => {
 		const endedAt = requests[index]?.endedAt;
 		return finishedStatuses.has(status) && Number.isFinite(endedAt) && (input.trim() || text.trim())
-			? [{ requestId, input, text, endedAt }]
+			? [{ requestId, input, ...(said !== undefined && { said }), text, endedAt }]
 			: [];
 	});
 }
@@ -120,7 +120,7 @@ export function summaryRequest({ title, turns, previous, floor }) {
 		}),
 		through: { requestId: last.requestId, endedAt: last.endedAt },
 		incremental,
-		inputs: picked.map(({ input }) => input).filter((input) => input.trim()),
+		inputs: picked.map(({ input, said }) => said ?? input).filter((input) => input.trim()),
 	};
 }
 

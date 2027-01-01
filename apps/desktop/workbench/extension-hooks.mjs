@@ -20,6 +20,7 @@ export const hookEvents = Object.freeze([
 	"file.read",
 	"file.written",
 	"attachment.added",
+	"attention.needed",
 ]);
 /** 裁决点。 */
 export const hookPoints = Object.freeze(["tool.call", "model.request", "file.write"]);

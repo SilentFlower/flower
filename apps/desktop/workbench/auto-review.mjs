@@ -21,16 +21,18 @@ export const reviewSystemPrompt = [
 
 /**
  * 一轮里用户说过的话：原话加上已送达的插话，按先后排。总长有上限，超出时先截原话：后说的常是更正或收紧，不能丢。
- * @param {{input: string, steers?: {input: string}[]} | undefined} row 历史行
+ * 通话里交来的任务说明是通话模型整理的，不算用户的话，用这次通话里用户说过的代替。
+ * @param {{input: string, spoken?: {said: string}, steers?: {input: string}[]} | undefined} row 历史行
  * @returns {string | undefined} 交给审核的原话，没有时为空
  */
 export function spokenWords(row) {
+	const first = row?.spoken ? row.spoken.said : row?.input;
 	const later = (row?.steers ?? []).map(({ input }) => input?.trim()).filter(Boolean);
-	if (!later.length) return row?.input;
+	if (!later.length) return first;
 	const said = [...later.map((input, index) => `【过程中补充 ${index + 1}】${input}`).join("\n")];
 	// 插话自己就超长时留最后说的。
 	const kept = said.slice(-(userSlice - 200)).join("");
-	return `${slice(row.input.trim(), userSlice - [...kept].length - 2)}\n${kept}`;
+	return `${slice(first.trim(), userSlice - [...kept].length - 2)}\n${kept}`;
 }
 
 const slice = (value, limit) => {

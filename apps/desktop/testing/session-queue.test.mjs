@@ -11,6 +11,8 @@ function harness({ gather } = {}) {
 	const sent = [];
 	// 交给运行时的完整消息，核对计划与批准标记。
 	const submitted = [];
+	// 补记进会话的问答，与发给模型的按先后记在同一张表里。
+	const written = [];
 	const steered = [];
 	const notices = [];
 	// 让命令交回的运行编号、已取消的运行，以及界面刷新次数。
@@ -31,7 +33,14 @@ function harness({ gather } = {}) {
 			if (state.failSubmit) throw new Error(state.failSubmit);
 			sent.push(item.input);
 			submitted.push(item);
+			written.push(["发", item.input]);
 			state.busy = true;
+			return { requestId: randomUUID(), input: item.input };
+		},
+		append: async (_key, item) => {
+			if (state.raceAppend) state.busy = true;
+			if (state.failAppend) throw new Error(state.failAppend);
+			written.push(["记", item.input]);
 			return { requestId: randomUUID(), input: item.input };
 		},
 		steer: async (_key, runId, item) => {
@@ -61,6 +70,7 @@ function harness({ gather } = {}) {
 		queue,
 		sent,
 		submitted,
+		written,
 		steered,
 		urged,
 		cancelled,
@@ -525,4 +535,147 @@ test("停止并发送：取消失败撤回；随后用户按普通停止时照�
 	assert.equal(h.record.queuePaused, true);
 	await assert.rejects(h.queue.sendNow(h.id, first.id), /没有运行中的任务/);
 	await assert.rejects(h.queue.sendNow(h.id, randomUUID()), /已发送或已删除/);
+});
+
+/** 一轮已经答完的通话问答。@param {string} input 用户说的 @returns {object} 交给 record 的内容 */
+const talk = (input) => ({
+	input,
+	spoken: { call: "call-1", said: input },
+	reply: { text: `答：${input}`, startedAt: 1000, endedAt: 2000 },
+});
+
+test("补记：空闲时马上写进会话；忙时与派的活一起按说话的先后排，不占条数、不显示在排队栏", async () => {
+	const h = harness();
+	assert.ok((await h.queue.record(h.record, talk("今天几号"))).requestId);
+	assert.deepEqual(h.written, [["记", "今天几号"]]);
+	await h.queue.accept(h.record, "整理周报");
+	assert.ok((await h.queue.record(h.record, talk("先说第一句"))).queued);
+	await h.queue.accept(h.record, "查一下销量", [], undefined, { spoken: { call: "call-1", said: "帮我查销量" } });
+	await h.queue.record(h.record, talk("再说第二句"));
+	assert.deepEqual(
+		h.queue.view(h.id).items.map(({ input, spoken }) => [input, spoken]),
+		[["查一下销量", true]],
+		"补记项不显示",
+	);
+	// 说明是通话模型整理的，插话却按用户亲口说的算：不能插。
+	h.state.run = { runId: "run-1" };
+	await assert.rejects(h.queue.steer(h.id, h.queue.view(h.id).items[0].id), /通话里交来的事会单独运行/);
+	// 标记随排队落盘，重启后照样认得。
+	assert.deepEqual(storedQueue(JSON.parse(JSON.stringify(h.record)))[1].spoken, { call: "call-1", said: "帮我查销量" });
+	await h.finish("run-1");
+	assert.deepEqual(h.written.slice(2), [
+		["记", "先说第一句"],
+		["发", "查一下销量"],
+	]);
+	assert.deepEqual(h.submitted.at(-1).spoken, { call: "call-1", said: "帮我查销量" });
+	await h.finish("run-2");
+	assert.deepEqual(h.written.at(-1), ["记", "再说第二句"]);
+	assert.deepEqual([h.inputs(), h.record.queuePaused], [[], undefined]);
+
+	// 排满 20 条后补记照样收，再发就满了。
+	h.state.busy = true;
+	for (let index = 0; index < 20; index++) await h.queue.accept(h.record, `第 ${index} 条`);
+	await h.queue.record(h.record, talk("满了也记"));
+	await assert.rejects(h.queue.accept(h.record, "多一条"), /最多 20 条/);
+	// 重排只认看得见的；补记项留在原来的位置。
+	const ids = h.queue.view(h.id).items.map(({ id }) => id);
+	await h.queue.reorder(h.id, ids.toReversed());
+	assert.equal(h.inputs()[0], "第 19 条");
+	assert.equal(h.inputs().at(-1), "满了也记");
+	await assert.rejects(h.queue.record(h.record, { ...talk("缺标记"), spoken: undefined }), /内容无效/);
+	await assert.rejects(
+		h.queue.record(h.record, { ...talk("倒着"), reply: { text: "答", startedAt: 5, endedAt: 1 } }),
+		/内容无效/,
+	);
+});
+
+test("补记：用户停下任务后队列暂停，补记照常写进去，遇到要跑模型的才停；补记不恢复暂停的队列", async () => {
+	const h = harness();
+	await h.queue.accept(h.record, "整理周报");
+	await h.queue.record(h.record, talk("停之前说的"));
+	await h.queue.accept(h.record, "要跑模型的");
+	h.queue.pause(h.id);
+	await h.finish("run-1");
+	assert.deepEqual(h.written, [
+		["发", "整理周报"],
+		["记", "停之前说的"],
+	]);
+	assert.deepEqual([h.inputs(), h.record.queuePaused], [["要跑模型的"], true]);
+	// 前面有停住的，后说的排在它后面，免得颠倒了先后。
+	assert.ok((await h.queue.record(h.record, talk("停之后说的"))).queued);
+	await h.settle();
+	assert.deepEqual([h.inputs(), h.record.queuePaused], [["要跑模型的", "停之后说的"], true]);
+	await h.queue.resume(h.id);
+	await h.settle();
+	await h.finish("run-2");
+	assert.deepEqual(h.written.slice(2), [
+		["发", "要跑模型的"],
+		["记", "停之后说的"],
+	]);
+
+	// 只剩补记项时没有要用户点继续的。
+	h.state.busy = true;
+	await h.queue.record(h.record, talk("最后一句"));
+	h.queue.pause(h.id);
+	assert.equal(h.queue.view(h.id).paused, false);
+});
+
+test("补记：写的时候别的一轮抢先开始了，等它结束再写；写不进去时留着并说明；启动后不用点继续就补上", async () => {
+	const h = harness();
+	h.state.busy = true;
+	await h.queue.record(h.record, talk("抢先"));
+	Object.assign(h.state, { busy: false, raceAppend: true, failAppend: "会话正在运行，结束后再补记" });
+	h.queue.schedule(h.id);
+	await h.settle();
+	assert.deepEqual([h.inputs(), h.record.queuePaused, h.notices], [["抢先"], undefined, []]);
+	Object.assign(h.state, { raceAppend: false, failAppend: undefined });
+	await h.finish("run-1");
+	assert.deepEqual(h.written, [["记", "抢先"]]);
+
+	h.state.busy = true;
+	await h.queue.record(h.record, talk("盘满了"));
+	h.state.failAppend = "磁盘已满";
+	await h.finish("run-2");
+	assert.deepEqual([h.inputs(), h.record.queuePaused], [["盘满了"], true]);
+	assert.match(h.notices[0], /通话内容没能记进会话：磁盘已满/);
+	h.state.failAppend = undefined;
+	h.queue.catchUp(h.id);
+	await h.settle();
+	await h.settle();
+	assert.deepEqual([h.inputs(), h.record.queuePaused, h.written.at(-1)], [[], undefined, ["记", "盘满了"]]);
+});
+
+test("补记：暂停后删掉前面停住的一条，后面的补记跟着写进去；取走的一条没用上放回时，原来停着的仍停着", async () => {
+	const h = harness();
+	h.state.busy = true;
+	await h.queue.accept(h.record, "要跑模型的");
+	await h.queue.record(h.record, talk("后说的"));
+	h.queue.pause(h.id);
+	await h.finish("run-1");
+	assert.deepEqual(h.written, []);
+	await h.queue.take(h.id, h.queue.view(h.id).items[0].id);
+	await h.settle();
+	assert.deepEqual([h.written, h.inputs(), h.record.queuePaused], [[["记", "后说的"]], [], undefined]);
+
+	// 转去侧边追问没成：取走唯一一条时暂停随之清掉，放回时要恢复，否则用户停住的会自己发出去。
+	h.state.busy = true;
+	await h.queue.accept(h.record, "停住的");
+	h.queue.pause(h.id);
+	h.state.busy = false;
+	const taken = await h.queue.take(h.id, h.queue.view(h.id).items[0].id);
+	await h.queue.restore(h.id, taken, true);
+	await h.settle();
+	assert.deepEqual([h.inputs(), h.record.queuePaused, h.sent], [["停住的"], true, []]);
+
+	// 取出时没停，转发途中工作进程退出、其余的都暂停了：放回时不能把暂停冲掉。
+	const other = harness();
+	other.state.busy = true;
+	await other.queue.accept(other.record, "转走的");
+	await other.queue.accept(other.record, "后面的");
+	const moved = await other.queue.take(other.id, other.queue.view(other.id).items[0].id);
+	other.queue.pauseAll();
+	other.state.busy = false;
+	await other.queue.restore(other.id, moved, false);
+	await other.settle();
+	assert.deepEqual([other.inputs(), other.record.queuePaused, other.sent], [["转走的", "后面的"], true, []]);
 });
