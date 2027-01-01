@@ -39,8 +39,19 @@ def prepare(cache, target):
     return archive
 
 
+def deliver(pool, result, folder):
+    """用线程池 pool 开始上传 result 下 folder 目录里的全部成品，返回 {相对路径: 传完后给出 SHA-256 的任务}。"""
+    def send(file):
+        upload(package(os.environ["CI_JOB_ID"], file.name), file)
+        return digest(file)
+    return {f"{folder}/{file.name}": pool.submit(send, file) for file in (result / folder).iterdir()}
+
+
 def windows(cache, archive, work, result, version, label):
-    """用缓存 cache、Electron 包 archive 和临时目录 work 生成版本 version，按 label 取说明。结果放入 result。"""
+    """用缓存 cache、Electron 包 archive 和临时目录 work 生成版本 version，按 label 取说明。
+
+    成品放入 result 并传到通用包仓库，返回 {相对路径: SHA-256}。
+    """
     os.environ["RUNNER_TEMP"] = str(work)
     downloads = work / "downloads"
     downloads.mkdir()
@@ -51,17 +62,22 @@ def windows(cache, archive, work, result, version, label):
         "-Label", label, "-Electron", archive, "-Sums", cache / "SHASUMS256.txt")
     # 在安装编译器前释放测试副本，避免同一磁盘同时承载三个版本和解压后的安装载荷。
     shutil.move(work / "windows-release/updates", result / "main")
-    for name in ("qa-release-0.0.1", "qa-release-0.0.2", "windows-release"):
-        cleanup(work / name)
-    shutil.copyfile(result / "main" / portable, downloads / portable)
-    (downloads / "SHA256SUMS.txt").write_text(f"{digest(downloads / portable)}  {portable}\n")
-    inno = "innosetup-7.1.1-x64.exe"
-    shutil.copyfile(cache / inno, downloads / inno)
-    out = result / "setup"
-    run("pwsh", "-NoProfile", "-File", "apps/desktop/installer/build-windows.ps1", "-Version", version,
-        "-Downloads", downloads, "-BuildDir", work / "build", "-Output", out)
-    run("pwsh", "-NoProfile", "-File", "apps/desktop/testing/verify-setup-windows.ps1", "-Version", version,
-        "-Setup", out / f"Flower-Desktop-{version}-win32-x64-setup.exe")
+    # 写完的成品马上开始传，编译和验收安装器时不用等它。验收没过照样抛错，不写清单，传上去的没有人会取。
+    with ThreadPoolExecutor(3) as pool:
+        sent = deliver(pool, result, "main")
+        for name in ("modules", "qa-release-0.0.1", "qa-release-0.0.2", "windows-release"):
+            cleanup(work / name)
+        shutil.copyfile(result / "main" / portable, downloads / portable)
+        (downloads / "SHA256SUMS.txt").write_text(f"{digest(downloads / portable)}  {portable}\n")
+        inno = "innosetup-7.1.1-x64.exe"
+        shutil.copyfile(cache / inno, downloads / inno)
+        out = result / "setup"
+        run("pwsh", "-NoProfile", "-File", "apps/desktop/installer/build-windows.ps1", "-Version", version,
+            "-Downloads", downloads, "-BuildDir", work / "build", "-Output", out)
+        sent.update(deliver(pool, result, "setup"))
+        run("pwsh", "-NoProfile", "-File", "apps/desktop/testing/verify-setup-windows.ps1", "-Version", version,
+            "-Setup", out / f"Flower-Desktop-{version}-win32-x64-setup.exe")
+        return {name: job.result() for name, job in sent.items()}
 
 
 def release(lock, job):
@@ -175,7 +191,7 @@ def build():
                     return 75
                 run("node", "node_modules/typescript/bin/tsc", "--build", "packages/agent-runtime")
                 if not mac:
-                    windows(cache, archive, work, result, version, label)
+                    files = windows(cache, archive, work, result, version, label)
                     continue
                 args = ("--version", version, "--arch", arch, "--output", work / arch)
                 run("node", "apps/desktop/scripts/release-macos.mjs", *args, "--electron-zips", cache)
@@ -186,11 +202,11 @@ def build():
     finally:
         if mac:
             release(lock, env["CI_JOB_ID"])
-    files = {file.relative_to(result).as_posix(): digest(file) for file in result.glob("*/*")}
     # 大包单独存放，流水线制品只携带摘要和来源，避免默认制品大小限制。
     # 几个大包同时传；有一个没传成，取结果时就抛错。
-    with ThreadPoolExecutor(3) as pool:
-        list(pool.map(lambda name: upload(package(env["CI_JOB_ID"], Path(name).name), result / name), files))
+    if mac:
+        with ThreadPoolExecutor(3) as pool:
+            files = {name: job.result() for name, job in deliver(pool, result, "setup").items()}
     manifest = dict(sha=sha, label=label, job=env["CI_JOB_ID"], files=files)
     (result / (env["CI_JOB_NAME"] + ".json")).write_text(json.dumps(manifest))
     return 0

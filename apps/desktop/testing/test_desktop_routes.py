@@ -1,9 +1,11 @@
 """在可推进的虚拟时钟下检查桌面双通道、候选竞选和制品交接。"""
+from hashlib import sha256
 import os
 from pathlib import Path
 import re
 import sys
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch
 
@@ -183,6 +185,68 @@ class DesktopRoutes(unittest.TestCase):
         self.assertEqual(transfer.package("42", "ok.exe"), "/packages/generic/flower-desktop-ci/42/ok.exe")
         with self.assertRaises(ValueError):
             transfer.package("123", "../evil")
+
+    def package_windows(self, verify=lambda: None, send=lambda file: None):
+        """用替身走完 Windows 打包，返回清单与先后记录。verify 在安装验收时调用，send 在上传每个文件时调用。"""
+        log = []
+
+        def run(*args):
+            """替代外部命令，只留下后续步骤要读的文件。"""
+            step = Path(str(args[3] if args[0] == "pwsh" else args[-1])).name
+            log.append(step)
+            if step == "windows.ps1":
+                updates = work / "windows-release/updates"
+                updates.mkdir(parents=True)
+                for name in ("Flower-Desktop-0.2.0-win32-x64-portable.zip", "flower-desktop-update.json"):
+                    (updates / name).write_text(name)
+            elif step == "build-windows.ps1":
+                (result / "setup").mkdir()
+                (result / "setup/Flower-Desktop-0.2.0-win32-x64-setup.exe").write_text("setup")
+            elif step == "verify-setup-windows.ps1":
+                verify()
+                log.append("验收结束")
+
+        def upload(path, file):
+            """替代上传，记下传完的文件。"""
+            send(file)
+            log.append(path)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cache, work, result = (Path(tmp) / name for name in ("cache", "work", "result"))
+            for folder in (cache, work, result):
+                folder.mkdir()
+            (cache / "innosetup-7.1.1-x64.exe").write_text("inno")
+            with patch.object(worker, "run", run), patch.object(worker, "upload", upload), \
+                    patch.object(worker, "cleanup"), patch.dict(os.environ, {"CI_JOB_ID": "42"}):
+                files = worker.windows(cache, cache / "electron.zip", work, result, "0.2.0", "0.2.0-beta.1")
+            self.assertEqual(files["setup/Flower-Desktop-0.2.0-win32-x64-setup.exe"], sha256(b"setup").hexdigest())
+        return files, log
+
+    def test_upload_during_verify(self):
+        """验收还没结束，三个成品就已经传完；清单带上每个文件的摘要。"""
+        sent = threading.Semaphore(0)
+
+        def verify():
+            """等三个文件都传完才算验收结束；上传若排在验收后面，这里等不到。"""
+            for _ in range(3):
+                self.assertTrue(sent.acquire(timeout=5))
+
+        files, log = self.package_windows(verify, lambda file: sent.release())
+        self.assertEqual(sorted(files), [
+            "main/Flower-Desktop-0.2.0-win32-x64-portable.zip", "main/flower-desktop-update.json",
+            "setup/Flower-Desktop-0.2.0-win32-x64-setup.exe"])
+        self.assertEqual(sum(step.startswith("/packages/generic/flower-desktop-ci/42/") for step in log), 3)
+
+    def test_failed_verify_or_upload(self):
+        """安装验收没过、任一文件没传成，都让整次打包失败，给不出清单。"""
+        def refuse(*_):
+            """替代失败的步骤。"""
+            raise ValueError("没过")
+
+        for broken in (dict(verify=refuse), dict(send=refuse),
+                       dict(send=lambda file: file.suffix == ".exe" and refuse())):
+            with self.subTest(broken=list(broken)), self.assertRaisesRegex(ValueError, "没过"):
+                self.package_windows(**broken)
 
     def test_lock_recovery(self):
         """仅本程序的已退出进程可被接管，现存 mini 文件锁和其他作业不可删除。"""

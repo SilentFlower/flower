@@ -4,7 +4,11 @@ $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 $flat = Join-Path $env:RUNNER_TEMP flat
 $out = Join-Path $env:RUNNER_TEMP windows-release
-node apps/desktop/scripts/package-windows.mjs $Electron $Sums $flat --version $Version
+# 正式包和两个演练包的生产依赖一模一样，只装一次。
+$modules = Join-Path $env:RUNNER_TEMP modules
+node apps/desktop/scripts/windows-modules.mjs $modules
+if ($LASTEXITCODE) { exit $LASTEXITCODE }
+node apps/desktop/scripts/package-windows.mjs $Electron $Sums $flat --version $Version --modules $modules
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
 $notes = "apps/desktop/release-notes/$Label.txt"
 $notesArgs = @()
@@ -33,7 +37,7 @@ try {
     $v = $_
     $flat = Join-Path $env:RUNNER_TEMP "qa-flat-$v"
     $out = Join-Path $env:RUNNER_TEMP "qa-release-$v"
-    node apps/desktop/scripts/package-windows.mjs $using:Electron $using:Sums $flat --version $v --qa-source $using:source 2>&1 | ForEach-Object { "[$v] $_" }
+    node apps/desktop/scripts/package-windows.mjs $using:Electron $using:Sums $flat --version $v --qa-source $using:source --modules $using:modules 2>&1 | ForEach-Object { "[$v] $_" }
     node apps/desktop/scripts/release-windows.mjs $flat $out --sample 2>&1 | ForEach-Object { "[$v] $_" }
     Remove-Item -LiteralPath $flat -Recurse -Force
   }
