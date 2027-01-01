@@ -2,7 +2,7 @@
   "id": "12-31-desktop-release-speed",
   "name": "desktop-release-speed",
   "title": "发版提速：依赖只装一次，上传与验收同时做",
-  "status": "in_progress",
+  "status": "completed",
   "createdAt": "2026-12-31",
-  "completedAt": null
+  "completedAt": "2027-01-01"
 }
