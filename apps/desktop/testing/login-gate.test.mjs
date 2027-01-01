@@ -182,6 +182,72 @@ test("登录关卡：到期前 5 分钟刷新换身份；刷新失败 1 分钟�
 	gate.close();
 });
 
+test("登录关卡：电脑睡过到期时刻醒来，刷新与到期同时到点，先等这一次刷新；续上了不锁，没续上才锁", async (t) => {
+	t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 3_000_000 });
+	for (const renewed of [true, false]) {
+		const { gate, views } = setup();
+		const waiting = [];
+		gate.provide({
+			signIn: async () => ({ user, token: "old", expiresAt: Date.now() + 30 * minute }),
+			refresh: () => {
+				waiting.push(Promise.withResolvers());
+				return waiting.at(-1).promise;
+			},
+		});
+		await gate.start();
+		// 睡了 8 小时：两个计时在同一刻触发。
+		t.mock.timers.tick(8 * 60 * minute);
+		await settle();
+		assert.equal(waiting.length, 1, "共用一次刷新");
+		assert.equal(gate.isOpen(), true, "等结果时不锁");
+		if (renewed) waiting[0].resolve({ user, token: "new", expiresAt: Date.now() + 30 * minute });
+		else waiting[0].reject(new Error("连不上"));
+		await settle();
+		assert.equal(gate.isOpen(), renewed);
+		assert.equal(gate.current()?.token, renewed ? "new" : undefined);
+		assert.deepEqual(
+			views.map(({ state }) => state),
+			renewed ? ["open", "open"] : ["open", "locked"],
+		);
+		gate.close();
+	}
+});
+
+test("登录关卡：刷新时扩展返回 undefined 表示登录已经没有了，马上回到关卡；退出后迟到的结果作废", async (t) => {
+	t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 4_000_000 });
+	const { gate, logs } = setup();
+	let answer = Promise.withResolvers();
+	gate.provide({
+		signIn: async () => ({ user, token: "a", expiresAt: Date.now() + 30 * minute }),
+		refresh: () => answer.promise,
+	});
+	await gate.start();
+	t.mock.timers.tick(25 * minute);
+	answer.resolve(undefined);
+	await settle();
+	assert.equal(gate.isOpen(), false, "不等到期");
+	assert.ok(logs.some((entry) => entry.outcome === "locked" && entry.reason === "refresh"));
+
+	// 刷新途中退出、另一位员工登录：上一位的刷新晚到也不影响，新员工的刷新另算一次。
+	answer = Promise.withResolvers();
+	gate.complete({ user, token: "b", expiresAt: Date.now() + 30 * minute });
+	t.mock.timers.tick(25 * minute);
+	await settle();
+	await gate.signOut();
+	const late = answer;
+	answer = Promise.withResolvers();
+	const other = { id: "other", name: "另一位" };
+	gate.complete({ user: other, token: "c", expiresAt: Date.now() + 2 * minute });
+	late.resolve({ user, token: "late", expiresAt: Date.now() + 30 * minute });
+	await settle();
+	assert.equal(gate.current().token, "c");
+	t.mock.timers.tick(minute);
+	answer.resolve({ user: other, token: "d", expiresAt: Date.now() + 30 * minute });
+	await settle();
+	assert.equal(gate.current().token, "d");
+	gate.close();
+});
+
 test("登录关卡：新身份也快到期时两次刷新至少隔 1 分钟；超过计时上限的到期时间分段等", async (t) => {
 	t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 5_000_000 });
 	const { gate } = setup();

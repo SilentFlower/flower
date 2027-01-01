@@ -7,7 +7,7 @@
 import { within } from "./extension-host.mjs";
 
 const callLimit = 10_000;
-// 有到期时间时提前 5 分钟刷新；刷新失败 1 分钟后重试一次，两次刷新之间至少隔 1 分钟（新身份也快到期时不会连着刷）。
+// 有到期时间时提前 5 分钟刷新；刷新失败 1 分钟后重试一次，到期时再试最后一次；新身份也快到期时至少隔 1 分钟（到期那次除外），不会连着刷。
 const refreshLead = 5 * 60_000;
 const retryDelay = 60_000;
 // setTimeout 的上限约 24.8 天，更远的到期时间分段等。
@@ -66,6 +66,8 @@ export function createLoginGate({ log, onChange, limit = callLimit }) {
 	let provider;
 	let generation = 0;
 	let starting;
+	// 正在进行的刷新与它的代次：提前刷新、重试与到期可能同时到点，共用这一次。
+	let refreshing;
 	const timers = new Set();
 	const listeners = new Set();
 
@@ -105,7 +107,7 @@ export function createLoginGate({ log, onChange, limit = callLimit }) {
 	/**
 	 * 切换状态：旧代次的进行中调用与计时作废，开放且有到期时间时排好刷新与到期。
 	 * @param {"locked" | "open"} next 新状态 @param {object} [value] 身份
-	 * @param {"silent" | "interactive" | "sign-out"} [reason] 怎么来的，记进日志；刷新与到期不写，另有各自的记录
+	 * @param {"silent" | "interactive" | "sign-out" | "refresh"} [reason] 怎么来的，记进日志；刷新成功不写，到期另有记录
 	 */
 	function set(next, value, reason) {
 		if (reason) log({ category: "login", outcome: next, reason });
@@ -116,8 +118,13 @@ export function createLoginGate({ log, onChange, limit = callLimit }) {
 		identity = next === "open" ? value : undefined;
 		if (identity?.expiresAt) {
 			const turn = generation;
-			at(Math.max(identity.expiresAt - refreshLead, Date.now() + retryDelay), () => void refresh(turn, false));
-			at(identity.expiresAt, () => {
+			at(Math.max(identity.expiresAt - refreshLead, Date.now() + retryDelay), async () => {
+				await refresh(turn);
+				if (turn === generation) at(Date.now() + retryDelay, () => void refresh(turn));
+			});
+			at(identity.expiresAt, async () => {
+				// 电脑睡过了到期时刻，醒来时刷新与到期同时到点：先等刷新出结果，续上了就不用重新登录。
+				await refresh(turn);
 				if (turn !== generation) return;
 				log({ category: "login-expired" });
 				set("locked");
@@ -134,19 +141,27 @@ export function createLoginGate({ log, onChange, limit = callLimit }) {
 			}
 	}
 
-	/** 刷新身份；失败时重试一次，仍拿不到新身份就等到期回到关卡。@param {number} turn 代次 @param {boolean} retried 是否已重试 */
-	async function refresh(turn, retried) {
-		if (turn !== generation || !provider?.refresh) return;
-		try {
-			const result = await call((signal) => provider.refresh(identity, signal));
-			if (turn !== generation) return;
-			if (result === undefined) throw new Error("没有返回新的身份");
-			set("open", identityOf(result));
-		} catch (error) {
-			if (turn !== generation) return;
-			log({ category: "login-refresh-failed", message: String(error?.message ?? error) });
-			if (!retried) at(Date.now() + retryDelay, () => void refresh(turn, true));
-		}
+	/**
+	 * 刷新身份。扩展返回 undefined 表示登录已经没有了（如账号停用），马上回到关卡；出错算暂时没成功，身份不变。
+	 * @param {number} turn 代次 @returns {Promise<void>} 有结果时完成，成没成看代次变没变
+	 */
+	function refresh(turn) {
+		if (turn !== generation || !provider?.refresh) return Promise.resolve();
+		if (refreshing?.turn === turn) return refreshing.done;
+		const done = (async () => {
+			try {
+				const result = await call((signal) => provider.refresh(identity, signal));
+				if (turn !== generation) return;
+				if (result === undefined) set("locked", undefined, "refresh");
+				else set("open", identityOf(result));
+			} catch (error) {
+				if (turn === generation) log({ category: "login-refresh-failed", message: String(error?.message ?? error) });
+			} finally {
+				if (refreshing?.turn === turn) refreshing = undefined;
+			}
+		})();
+		refreshing = { turn, done };
+		return done;
 	}
 
 	function view() {
