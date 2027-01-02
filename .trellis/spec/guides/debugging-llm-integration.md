@@ -125,9 +125,9 @@ curl -sS -X POST https://your-gateway.example.com/v1/messages \
 
 ---
 
-## 历史案例(pi-ai anthropic.js:544 过时注释 vs Anthropic 官方文档)
+## 历史案例(pi-ai anthropic.js 过时注释 vs Anthropic 官方文档)
 
-**症状**:接 thinking effort 抽象时,想给 Claude Opus 4.7 拿到 anthropic 实际最高的 `effort: "max"`,但翻 pi-ai 源码 `node_modules/@earendil-works/pi-ai/dist/providers/anthropic.js:544` 看到一行注释 "max only Opus 4.6",于是怀疑 Opus 4.7 不支持 max。
+**症状**:接 thinking effort 抽象时,想给 Claude Opus 4.7 拿到 anthropic 实际最高的 `effort: "max"`,但翻 pi-ai 源码 `node_modules/@earendil-works/pi-ai/dist/providers/anthropic.js` 看到一行注释 "max only Opus 4.6",于是怀疑 Opus 4.7 不支持 max。
 
 **误判**:第一反应是"pi-ai 已经记录了这条规则,Opus 4.7 大概只能拿到 high",准备给项目代码加"按 model id 区分是否发 max"的特判分支。
 

@@ -45,7 +45,7 @@ async function pushToSession(url, text, isFinal) {
 import express from "express";
 ```
 
-设计上**故意只用 Node 内置 http**(`server.ts:6-11` 有注释)。路由表手写。
+设计上**故意只用 Node 内置 http**(`server.ts` 文件头有注释)。路由表手写。
 
 ### ❌ 多副本部署用内存 session
 

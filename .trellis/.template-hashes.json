@@ -7,10 +7,10 @@
     ".agents/skills/ftl-design/SKILL.md": "2404b14bd67a6d04603edc7cc1602165f142b084400e240e7e246366463fee6a",
     ".agents/skills/ftl-diff-brief/SKILL.md": "9811a43430ba258b2fb9dfdc19f004b78915d175b412f7d833925ec76a8dbd1b",
     ".agents/skills/ftl-full-chain/SKILL.md": "f2d6cd831edab6b3f85513c4772f096befc8ac06a1e76ea0083f482eef94f771",
-    ".agents/skills/ftl-loop/SKILL.md": "3abe6ce81f95ddbd62143b8f65ae0485600a7c5492743a58404a163382dd3e1a",
+    ".agents/skills/ftl-loop/SKILL.md": "ebd171df6ab116c036e2eb531034c9c723899655e50860fc20f325f12da68f52",
     ".agents/skills/ftl-mem/SKILL.md": "2516d014d82de76e7f8af2efd1627db6e254c98f01406de73bc054d22ef295b6",
     ".agents/skills/ftl-prd/SKILL.md": "ea1f39a7175b9971a05417de59eb7abd08a52f34e7a0c1a9145af23a0af74ea0",
-    ".agents/skills/ftl-push/SKILL.md": "4bf6b06730b5c886126816bbbaa70fe2227265b0d71a16809825a94dfe0ea633",
+    ".agents/skills/ftl-push/SKILL.md": "4e08b1a65089b4ce9cba0acdb53d9d08918411e7116e2b8be571c7d6e74e9df0",
     ".agents/skills/ftl-red-team/SKILL.md": "4e25c29dfc63b3958f5268191d615504c1515a21fde5c828735d2ad6d7d32d9c",
     ".agents/skills/ftl-spec/SKILL.md": "958fb1d212121be3b8544959d238c671f37c0c7d939be54fb5a31a1ceba6f833",
     ".agents/skills/ftl-update/SKILL.md": "f4155c51ab98aebeaaac77782cfc1f32dc6fa7104d564f47ce014735c05789dd",
@@ -22,10 +22,10 @@
     ".claude/skills/ftl-design/SKILL.md": "2404b14bd67a6d04603edc7cc1602165f142b084400e240e7e246366463fee6a",
     ".claude/skills/ftl-diff-brief/SKILL.md": "9811a43430ba258b2fb9dfdc19f004b78915d175b412f7d833925ec76a8dbd1b",
     ".claude/skills/ftl-full-chain/SKILL.md": "f2d6cd831edab6b3f85513c4772f096befc8ac06a1e76ea0083f482eef94f771",
-    ".claude/skills/ftl-loop/SKILL.md": "3abe6ce81f95ddbd62143b8f65ae0485600a7c5492743a58404a163382dd3e1a",
+    ".claude/skills/ftl-loop/SKILL.md": "ebd171df6ab116c036e2eb531034c9c723899655e50860fc20f325f12da68f52",
     ".claude/skills/ftl-mem/SKILL.md": "2516d014d82de76e7f8af2efd1627db6e254c98f01406de73bc054d22ef295b6",
     ".claude/skills/ftl-prd/SKILL.md": "ea1f39a7175b9971a05417de59eb7abd08a52f34e7a0c1a9145af23a0af74ea0",
-    ".claude/skills/ftl-push/SKILL.md": "4bf6b06730b5c886126816bbbaa70fe2227265b0d71a16809825a94dfe0ea633",
+    ".claude/skills/ftl-push/SKILL.md": "4e08b1a65089b4ce9cba0acdb53d9d08918411e7116e2b8be571c7d6e74e9df0",
     ".claude/skills/ftl-red-team/SKILL.md": "4e25c29dfc63b3958f5268191d615504c1515a21fde5c828735d2ad6d7d32d9c",
     ".claude/skills/ftl-spec/SKILL.md": "958fb1d212121be3b8544959d238c671f37c0c7d939be54fb5a31a1ceba6f833",
     ".claude/skills/ftl-update/SKILL.md": "f4155c51ab98aebeaaac77782cfc1f32dc6fa7104d564f47ce014735c05789dd",
@@ -33,6 +33,6 @@
     ".claude/skills/ftl-visualize/templates/template.html": "d17a1631a14f108dd469ad16c83d667d917565ebe780f42fad7321be327de442",
     ".trellis/agents/red-team.md": "f6da764a1a39da5a0c748399ae888eb3c310336d42d2d6a3165d84b49a58652b",
     ".trellis/config.yaml": "e8f8304d10380994f31d0159feb6cdb4b065ea028d5a84a8f4d4de84f6742abf",
-    ".trellis/workflow.md": "63d20ed3ccfa2afc352736f9ee5d20e57a9960d1c45a98945a50e6f8d0253afd"
+    ".trellis/workflow.md": "3cc2b252e0c3247cb8e69f83602bf1fedcaa471b7ca7fc10d6634980ec1dbe0f"
   }
 }
